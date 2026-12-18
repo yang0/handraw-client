@@ -1,4 +1,4 @@
-import { api, clear, el, toast } from "../api.js";
+import { api, clear, closeModal, el, showModal, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
 
 const SCOPE_LABELS = { core: "核心", arc: "本篇", ephemeral: "龙套" };
@@ -308,6 +308,55 @@ export function renderNovelAssetsScan(host, {
       st.designingIds.delete(key);
       if (!disposed) paint();
     }
+  }
+
+  function promptDeleteScanItem(kind, item) {
+    const label = item?.name || "该条目";
+    const run = async (block, btn) => {
+      if (btn) btn.disabled = true;
+      try {
+        const res = await api("POST", "/api/novel-studio/assets/scan/delete", {
+          dir: projectDir,
+          kind,
+          id: item?.id || "",
+          name: item?.name || "",
+          block,
+        });
+        if (st.report) {
+          const isMatch = (x) => (item?.id && x.id === item.id) || (item?.name && x.name === item.name);
+          if (kind === "character" || kind === "creature") {
+            const idx = (st.report.characters || []).findIndex(isMatch);
+            if (idx >= 0) st.report.characters.splice(idx, 1);
+          } else if (kind === "prop") {
+            const idx = (st.report.props || []).findIndex(isMatch);
+            if (idx >= 0) st.report.props.splice(idx, 1);
+          } else if (kind === "scene") {
+            const idx = (st.report.scenes || []).findIndex(isMatch);
+            if (idx >= 0) st.report.scenes.splice(idx, 1);
+          }
+        }
+        closeModal();
+        paint();
+        if (block) {
+          toast(res?.blocked ? `✓ 已删除「${label}」并加入屏蔽名单（下次重扫不再出现）` : `已从列表移除「${label}」（尚未关联资产库，暂未写入屏蔽名单）`);
+        } else {
+          toast(`✓ 已从扫描结果移除「${label}」`);
+        }
+      } catch (e) {
+        if (btn) btn.disabled = false;
+        toast(`删除失败：${e?.message || "请重试"}`, { type: "error" });
+      }
+    };
+    const cancelBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => closeModal() }, "取消");
+    const removeBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => void run(false, removeBtn) }, "仅从列表移除");
+    const blockBtn = el("button", { type: "button", class: "btn btn-sm btn-danger", onClick: () => void run(true, blockBtn) }, "删除并屏蔽");
+    showModal(
+      `删除「${label}」`,
+      el("p", { class: "muted", style: { margin: 0, fontSize: "13px", lineHeight: "1.6" } },
+        "「仅从列表移除」只从当前扫描结果中删除；「删除并屏蔽」还会写入关联资产库的屏蔽名单，以后重新扫描时自动跳过（不影响已写入资产库的正式条目）。"
+      ),
+      [cancelBtn, removeBtn, blockBtn]
+    );
   }
 
   async function applyReport(goToKit = false) {
@@ -644,7 +693,17 @@ export function renderNovelAssetsScan(host, {
             ch.matchedKitId ? el("span", { class: "anb-st is-done" }, "已有·合并") : null,
             needsDesign ? el("span", { class: "ani-info-chip", style: { color: "#9a3412", background: "rgba(194,65,12,0.10)" } }, ch.scope === "ephemeral" ? "龙套·未扩写" : "待补全") : null
           ),
-          el("div", { class: "row", style: { gap: "4px", alignItems: "center" } }, scSel, mergeSel)
+          el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
+            scSel,
+            mergeSel,
+            el("button", {
+              type: "button",
+              class: "icon-btn",
+              title: "删除此条目（可选屏蔽）",
+              style: { width: "24px", height: "24px", fontSize: "11px" },
+              onClick: () => promptDeleteScanItem(charKind, ch),
+            }, "✕")
+          )
         ),
         ch.aliases?.length ? el("div", { class: "muted", style: { fontSize: "11px" } }, `别名：${ch.aliases.join("、")}`) : null,
         appTa,
@@ -688,13 +747,22 @@ export function renderNovelAssetsScan(host, {
               el("span", { class: "ani-info-chip" }, SCOPE_LABELS[it.scope] || "本篇"),
               needsDesign ? el("span", { class: "ani-info-chip", style: { color: "#9a3412", background: "rgba(194,65,12,0.10)" } }, it.scope === "ephemeral" ? "龙套·未扩写" : "待补全") : null
             ),
-            el("button", {
-              type: "button",
-              class: "pc-link-btn",
-              style: { fontSize: "11px" },
-              disabled: isDesigning,
-              onClick: () => void designOneItem(kind, it),
-            }, isDesigning ? "设计中…" : (needsDesign ? "✨ 补全设计" : "✨ 重写"))
+            el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
+              el("button", {
+                type: "button",
+                class: "pc-link-btn",
+                style: { fontSize: "11px" },
+                disabled: isDesigning,
+                onClick: () => void designOneItem(kind, it),
+              }, isDesigning ? "设计中…" : (needsDesign ? "✨ 补全设计" : "✨ 重写")),
+              el("button", {
+                type: "button",
+                class: "icon-btn",
+                title: "删除此条目（可选屏蔽）",
+                style: { width: "22px", height: "22px", fontSize: "11px" },
+                onClick: () => promptDeleteScanItem(kind, it),
+              }, "✕")
+            )
           ),
           dIn
         ));

@@ -593,8 +593,72 @@ export async function renderAssetKits(root, ctx, params = {}) {
     styleFilter: "",
     drawerItem: null, // { kind, itemId, lookId? }
     showTrash: false,
+    selectMode: false,
+    selectedKeys: new Set(),
+    batchDeleting: false,
     stylesCatalog: [],
   };
+
+  function clearSelection() {
+    ui.selectMode = false;
+    ui.selectedKeys.clear();
+  }
+
+  async function quickDeleteItem(kit, kind, itemId, label) {
+    const ok = await confirmModal({
+      title: "移入回收站",
+      message: `确定将「${label || itemId}」移入回收站吗？（原图片文件会保留以防旧画布破图，可在回收站恢复或彻底清空）`,
+      tone: "danger",
+      confirmText: "移入回收站",
+    });
+    if (!ok) return;
+    try {
+      await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items/delete`, { kind, itemId });
+      if (ui.drawerItem?.kind === kind && ui.drawerItem?.itemId === itemId) ui.drawerItem = null;
+      ui.selectedKeys.delete(`${kind}:${itemId}`);
+      await refreshKits(kit.id);
+      toast("已移入回收站");
+    } catch (e) {
+      toast(e?.message || "删除失败", { type: "error" });
+    }
+  }
+
+  async function batchDeleteSelected(kit) {
+    const entries = Array.from(ui.selectedKeys).map((k) => {
+      const idx = k.indexOf(":");
+      return idx > 0 ? { kind: k.slice(0, idx), itemId: k.slice(idx + 1) } : null;
+    }).filter(Boolean);
+    if (!entries.length || ui.batchDeleting) return;
+    const ok = await confirmModal({
+      title: `批量移入回收站（${entries.length} 项）`,
+      message: `确定将选中的 ${entries.length} 项资产移入回收站吗？（原图片文件会保留以防旧画布破图，可在回收站恢复或彻底清空）`,
+      tone: "danger",
+      confirmText: `移入回收站 (${entries.length})`,
+    });
+    if (!ok) return;
+    ui.batchDeleting = true;
+    paint();
+    let done = 0;
+    let fail = 0;
+    try {
+      for (const { kind, itemId } of entries) {
+        try {
+          await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items/delete`, { kind, itemId });
+          if (ui.drawerItem?.kind === kind && ui.drawerItem?.itemId === itemId) ui.drawerItem = null;
+          done++;
+        } catch {
+          fail++;
+        }
+      }
+      clearSelection();
+      await refreshKits(kit.id);
+      if (fail === 0) toast(`✓ 已将 ${done} 项资产移入回收站`);
+      else toast(`已移入 ${done} 项，${fail} 项失败`, { type: "error" });
+    } finally {
+      ui.batchDeleting = false;
+      paint();
+    }
+  }
 
   async function refreshKits(selectId = "") {
     const res = await api("GET", "/api/asset-kits").catch(() => ({ items: [] }));
@@ -1649,7 +1713,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
       return el("button", {
         type: "button",
         class: "ak-kit-row" + (!ui.showTrash && k.id === ui.activeKitId ? " is-active" : ""),
-        onClick: () => { ui.showTrash = false; ui.drawerItem = null; ui.activeKitId = k.id; void loadActiveKit(); },
+        onClick: () => { ui.showTrash = false; ui.drawerItem = null; clearSelection(); ui.activeKitId = k.id; void loadActiveKit(); },
       },
         el("div", { class: "ak-kit-row-top" },
           el("span", { class: "ak-kit-row-name" }, `${k.isDefaultInbox ? "📌 " : ""}${k.name}`),
@@ -1718,7 +1782,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
       el("button", {
         type: "button",
         class: "ak-kit-row" + (ui.showTrash ? " is-active" : ""),
-        onClick: () => { ui.showTrash = true; ui.drawerItem = null; paint(); },
+        onClick: () => { ui.showTrash = true; ui.drawerItem = null; clearSelection(); paint(); },
       }, el("span", null, `🗑 当前库回收站 (${kit?.trash?.length || 0})`))
     );
 
@@ -1873,41 +1937,16 @@ export async function renderAssetKits(root, ctx, params = {}) {
         ...KIND_TABS.map((t) => el("button", {
           type: "button",
           class: "tab" + (ui.tab === t.key ? " active" : ""),
-          onClick: () => { ui.tab = t.key; paint(); },
+          onClick: () => { ui.tab = t.key; ui.selectedKeys.clear(); paint(); },
         }, `${t.label} (${counts[t.key] || 0})`))
       );
 
       const itemSearch = el("input", { class: "input input-sm", style: { width: "220px" }, value: ui.itemQuery, placeholder: "搜索名称或描述…" });
       itemSearch.addEventListener("input", () => { ui.itemQuery = itemSearch.value; paint(); });
-      const toolbar = el("div", { class: "row ak-toolbar", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-        el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
-          itemSearch,
-          ui.tab === "prompt" ? el("select", {
-            class: "select select-sm",
-            onChange: (e) => { ui.promptCat = e.target.value; paint(); },
-          },
-            el("option", { value: "all", selected: ui.promptCat === "all" }, "全部分类"),
-            ...PROMPT_CATEGORIES.map((c) => el("option", { value: c.key, selected: ui.promptCat === c.key }, c.label))
-          ) : null
-        ),
-        el("div", { class: "row", style: { gap: "6px" } },
-          el("button", {
-            type: "button",
-            class: "btn btn-primary btn-sm",
-            onClick: () => void ensureStylesCatalog().then((styles) => openAssetArchitect({
-              targetKit: kit.isDefaultInbox ? null : kit,
-              styles,
-              ctx,
-              onCommitted: (id) => void refreshKits(id),
-              onSwitchManual: () => void openCreateItemModal(ui.tab),
-            })),
-          }, "✨ AI 构建资产"),
-          el("button", { type: "button", class: "btn btn-sm", title: "手动表单 / 直接上传 Logo 或精确粘贴提示词", onClick: () => void openCreateItemModal(ui.tab) }, "＋ 手动")
-        )
-      );
 
       const qi = ui.itemQuery.trim().toLowerCase();
       const matchText = (...parts) => !qi || parts.some((p) => String(p || "").toLowerCase().includes(qi));
+      const visibleKeys = [];
 
       const content = el("div", { class: "ak-content" });
       if (ui.tab === "prompt") {
@@ -1917,20 +1956,41 @@ export async function renderAssetKits(root, ctx, params = {}) {
           pGrid.appendChild(el("p", { class: "muted" }, "暂无提示词片段，点击右上「＋ 新建提示词」添加纯文本模板（支持 {{变量}}）。"));
         } else {
           prompts.forEach((pm) => {
+            const pKey = `prompt:${pm.id}`;
+            visibleKeys.push(pKey);
+            const isChecked = ui.selectMode && ui.selectedKeys.has(pKey);
+            const togglePick = () => {
+              if (ui.selectedKeys.has(pKey)) ui.selectedKeys.delete(pKey);
+              else ui.selectedKeys.add(pKey);
+              paint();
+            };
             pGrid.appendChild(el("div", {
-              class: "ak-prompt-card" + (ui.drawerItem?.kind === "prompt" && ui.drawerItem?.itemId === pm.id ? " is-active" : ""),
-              onClick: () => { ui.drawerItem = { kind: "prompt", itemId: pm.id }; paint(); },
+              class: "ak-prompt-card" + (ui.drawerItem?.kind === "prompt" && ui.drawerItem?.itemId === pm.id ? " is-active" : "") + (isChecked ? " is-checked" : ""),
+              onClick: () => {
+                if (ui.selectMode) { togglePick(); return; }
+                ui.drawerItem = { kind: "prompt", itemId: pm.id }; paint();
+              },
             },
               el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
                 el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+                  ui.selectMode ? el("input", { type: "checkbox", checked: isChecked, onClick: (e) => { e.stopPropagation(); togglePick(); } }) : null,
                   el("span", { class: "ak-badge" }, promptCategoryLabel(pm.category)),
                   el("strong", null, pm.title)
                 ),
-                el("button", {
-                  type: "button",
-                  class: "btn btn-sm",
-                  onClick: (e) => { e.stopPropagation(); void copyText(pm.content); toast("✓ 已复制提示词"); },
-                }, "复制")
+                !ui.selectMode ? el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
+                  el("button", {
+                    type: "button",
+                    class: "btn btn-sm",
+                    onClick: (e) => { e.stopPropagation(); void copyText(pm.content); toast("✓ 已复制提示词"); },
+                  }, "复制"),
+                  el("button", {
+                    type: "button",
+                    class: "icon-btn",
+                    title: "移入回收站",
+                    style: { width: "26px", height: "26px", fontSize: "12px" },
+                    onClick: (e) => { e.stopPropagation(); void quickDeleteItem(kit, "prompt", pm.id, pm.title); },
+                  }, "🗑")
+                ) : null
               ),
               renderHighlightedPrompt(pm.content)
             ));
@@ -1941,17 +2001,28 @@ export async function renderAssetKits(root, ctx, params = {}) {
         const grid = el("div", { class: "ak-grid" });
         const galleryItems = [];
         const pushCard = (kind, item, img, title, sub, pill) => {
+          const cKey = `${kind}:${item.id}`;
+          visibleKeys.push(cKey);
           const isSel = ui.drawerItem?.kind === kind && ui.drawerItem?.itemId === item.id;
+          const isChecked = ui.selectMode && ui.selectedKeys.has(cKey);
           let galleryIdx = -1;
           if (img) {
             galleryIdx = galleryItems.length;
             galleryItems.push({ path: img, title: title || item.name || "" });
           }
-          const openDrawer = () => { ui.drawerItem = { kind, itemId: item.id }; paint(); };
+          const togglePick = () => {
+            if (ui.selectedKeys.has(cKey)) ui.selectedKeys.delete(cKey);
+            else ui.selectedKeys.add(cKey);
+            paint();
+          };
+          const openDrawer = () => {
+            if (ui.selectMode) { togglePick(); return; }
+            ui.drawerItem = { kind, itemId: item.id }; paint();
+          };
           grid.appendChild(el("div", {
             role: "button",
             tabindex: "0",
-            class: `ak-card is-${kind}${isSel ? " is-active" : ""}`,
+            class: `ak-card is-${kind}${isSel ? " is-active" : ""}${isChecked ? " is-checked" : ""}`,
             onClick: openDrawer,
             onKeydown: (e) => {
               if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
@@ -1962,16 +2033,34 @@ export async function renderAssetKits(root, ctx, params = {}) {
           },
             el("div", { class: "ak-card-media" },
               img ? el("img", { src: localImg(img), alt: title }) : el("div", { class: "ak-card-empty" }, kind === "prompt" ? "📝" : "暂无图片"),
-              img ? el("button", {
+              ui.selectMode
+                ? el("input", {
+                    type: "checkbox",
+                    class: "ak-card-check",
+                    checked: isChecked,
+                    "aria-label": `选择 ${title}`,
+                    onClick: (e) => { e.stopPropagation(); togglePick(); },
+                  })
+                : (img ? el("button", {
+                    type: "button",
+                    class: "ak-card-zoom",
+                    title: "放大预览原图",
+                    "aria-label": `放大预览 ${title}`,
+                    onClick: (e) => {
+                      e.stopPropagation();
+                      openMediaLightbox({ items: galleryItems, index: galleryIdx, title: kit.name || title });
+                    },
+                  }, "🔍") : null),
+              !ui.selectMode ? el("button", {
                 type: "button",
-                class: "ak-card-zoom",
-                title: "放大预览原图",
-                "aria-label": `放大预览 ${title}`,
+                class: "ak-card-del",
+                title: "移入回收站",
+                "aria-label": `删除 ${title}`,
                 onClick: (e) => {
                   e.stopPropagation();
-                  openMediaLightbox({ items: galleryItems, index: galleryIdx, title: kit.name || title });
+                  void quickDeleteItem(kit, kind, item.id, item.name || item.title || title);
                 },
-              }, "🔍") : null,
+              }, "🗑") : null,
               pill ? el("span", { class: "ak-card-pill" }, pill) : null
             ),
             el("div", { class: "ak-card-meta" },
@@ -2042,6 +2131,67 @@ export async function renderAssetKits(root, ctx, params = {}) {
         }
         content.appendChild(grid);
       }
+      const allVisChecked = visibleKeys.length > 0 && visibleKeys.every((k) => ui.selectedKeys.has(k));
+      const selCount = ui.selectedKeys.size;
+      const toolbar = el("div", { class: "row ak-toolbar", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+        el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+          itemSearch,
+          ui.tab === "prompt" ? el("select", {
+            class: "select select-sm",
+            onChange: (e) => { ui.promptCat = e.target.value; paint(); },
+          },
+            el("option", { value: "all", selected: ui.promptCat === "all" }, "全部分类"),
+            ...PROMPT_CATEGORIES.map((c) => el("option", { value: c.key, selected: ui.promptCat === c.key }, c.label))
+          ) : null,
+          ui.selectMode ? el("span", { class: "muted", style: { fontSize: "12px" } }, `已选 ${selCount} 项`) : null
+        ),
+        ui.selectMode
+          ? el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                disabled: visibleKeys.length === 0 || ui.batchDeleting,
+                onClick: () => {
+                  if (allVisChecked) visibleKeys.forEach((k) => ui.selectedKeys.delete(k));
+                  else visibleKeys.forEach((k) => ui.selectedKeys.add(k));
+                  paint();
+                },
+              }, allVisChecked ? "取消全选" : `全选当前 (${visibleKeys.length})`),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm btn-danger",
+                disabled: selCount === 0 || ui.batchDeleting,
+                onClick: () => void batchDeleteSelected(kit),
+              }, ui.batchDeleting ? "删除中…" : `🗑 移入回收站 (${selCount})`),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                disabled: ui.batchDeleting,
+                onClick: () => { clearSelection(); paint(); },
+              }, "完成")
+            )
+          : el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                disabled: visibleKeys.length === 0,
+                title: "多选资产批量移入回收站",
+                onClick: () => { ui.selectMode = true; ui.selectedKeys.clear(); ui.drawerItem = null; paint(); },
+              }, "☑ 批量删除"),
+              el("button", {
+                type: "button",
+                class: "btn btn-primary btn-sm",
+                onClick: () => void ensureStylesCatalog().then((styles) => openAssetArchitect({
+                  targetKit: kit.isDefaultInbox ? null : kit,
+                  styles,
+                  ctx,
+                  onCommitted: (id) => void refreshKits(id),
+                  onSwitchManual: () => void openCreateItemModal(ui.tab),
+                })),
+              }, "✨ AI 构建资产"),
+              el("button", { type: "button", class: "btn btn-sm", title: "手动表单 / 直接上传 Logo 或精确粘贴提示词", onClick: () => void openCreateItemModal(ui.tab) }, "＋ 手动")
+            )
+      );
       main.append(hero, tabBar, toolbar, content);
     }
 

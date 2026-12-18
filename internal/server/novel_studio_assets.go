@@ -572,3 +572,115 @@ func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Reques
 		"addedScenes": addedScenes,
 	}, nil
 }
+
+func (s *Server) novelStudioAssetScanDelete(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		Dir   string `json:"dir"`
+		Kind  string `json:"kind"` // character | creature | prop | scene
+		ID    string `json:"id"`
+		Name  string `json:"name"`
+		Block bool   `json:"block"` // also append to linked AssetKit tombstones
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	projAbs, err := s.activeNovelProjectDir(body.Dir)
+	if err != nil {
+		return nil, err
+	}
+	kind := strings.ToLower(strings.TrimSpace(body.Kind))
+	id := strings.TrimSpace(body.ID)
+	name := strings.TrimSpace(body.Name)
+	if id == "" && name == "" {
+		return nil, bad("缺少要删除的条目 ID 或名称")
+	}
+
+	matchItem := func(itemID, itemName string) bool {
+		if id != "" && itemID == id {
+			return true
+		}
+		if name != "" && normEntityKey(itemName) == normEntityKey(name) {
+			return true
+		}
+		return false
+	}
+
+	removed := false
+	removedName := name
+	var removedAliases []string
+	if rep := loadNovelLastScan(projAbs); rep != nil {
+		switch kind {
+		case "character", "creature", "":
+			kind = "character"
+			kept := make([]scannedAssetCharacter, 0, len(rep.Characters))
+			for _, c := range rep.Characters {
+				if !removed && matchItem(c.ID, c.Name) {
+					removed = true
+					if c.Name != "" {
+						removedName = c.Name
+					}
+					removedAliases = append([]string(nil), c.Aliases...)
+					continue
+				}
+				kept = append(kept, c)
+			}
+			rep.Characters = kept
+		case "prop":
+			kept := make([]scannedAssetSimple, 0, len(rep.Props))
+			for _, pr := range rep.Props {
+				if !removed && matchItem(pr.ID, pr.Name) {
+					removed = true
+					if pr.Name != "" {
+						removedName = pr.Name
+					}
+					continue
+				}
+				kept = append(kept, pr)
+			}
+			rep.Props = kept
+		case "scene":
+			kept := make([]scannedAssetSimple, 0, len(rep.Scenes))
+			for _, sc := range rep.Scenes {
+				if !removed && matchItem(sc.ID, sc.Name) {
+					removed = true
+					if sc.Name != "" {
+						removedName = sc.Name
+					}
+					continue
+				}
+				kept = append(kept, sc)
+			}
+			rep.Scenes = kept
+		default:
+			return nil, bad("不支持的资产类型：" + kind)
+		}
+		if removed {
+			saveNovelLastScan(projAbs, rep)
+		}
+	}
+
+	blocked := false
+	if body.Block && removedName != "" && s.DB != nil {
+		if m, _ := loadNovelStudioManifest(projAbs); m != nil && m.AssetKitID != "" {
+			s.assetKitMu.Lock()
+			kit, kErr := s.loadAssetKitDocUnlocked(m.AssetKitID)
+			if kErr == nil && kit != nil {
+				vals := append([]string{removedName}, removedAliases...)
+				switch kind {
+				case "character", "creature", "":
+					kit.Tombstones.Characters = appendTombstone(kit.Tombstones.Characters, vals...)
+				case "prop":
+					kit.Tombstones.Props = appendTombstone(kit.Tombstones.Props, vals...)
+				case "scene":
+					kit.Tombstones.Scenes = appendTombstone(kit.Tombstones.Scenes, vals...)
+				}
+				if _, sErr := s.saveAssetKitDocUnlocked(kit); sErr == nil {
+					blocked = true
+				}
+			}
+			s.assetKitMu.Unlock()
+		}
+	}
+
+	return map[string]any{"ok": true, "removed": removed, "blocked": blocked}, nil
+}

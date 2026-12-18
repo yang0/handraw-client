@@ -352,6 +352,84 @@ func TestNovelStudioDesignBatchMatching(t *testing.T) {
 	}
 }
 
+func TestNovelStudioAssetScanDeleteAndBlock(t *testing.T) {
+	srv, cancel := setupTestServer(t, "")
+	defer cancel()
+	h := srv.Handler()
+
+	call := func(method, ep string, payload any) map[string]any {
+		t.Helper()
+		rr := doReq(t, h, srv.Token, method, ep, payload)
+		if rr.Code != 200 {
+			t.Fatalf("%s %s -> %d: %s", method, ep, rr.Code, rr.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode %s: %v", ep, err)
+		}
+		return out
+	}
+
+	parentDir := t.TempDir()
+	created := call("POST", "/api/novel-studio/projects/create", map[string]any{
+		"dir":            parentDir,
+		"createSubdir":   true,
+		"title":          "山海行记",
+		"createAssetKit": true,
+	})
+	projDir := asString(created["dir"])
+	m, err := loadNovelStudioManifest(projDir)
+	if err != nil || m == nil || m.AssetKitID == "" {
+		t.Fatalf("expected project manifest with assetKitId, got %+v err=%v", m, err)
+	}
+
+	saveNovelLastScan(projDir, &novelAssetScanReport{
+		ProjectDir: projDir,
+		Characters: []scannedAssetCharacter{
+			{ID: "sc_keep", Name: "林遥", Scope: "core"},
+			{ID: "sc_drop", Name: "路人甲", Aliases: []string{"灰衣杂役"}, Scope: "ephemeral"},
+		},
+		Props: []scannedAssetSimple{
+			{ID: "sp_drop", Name: "破木凳", Scope: "ephemeral"},
+		},
+	})
+
+	// Remove prop without blocking
+	r1 := call("POST", "/api/novel-studio/assets/scan/delete", map[string]any{
+		"dir": projDir, "kind": "prop", "id": "sp_drop", "name": "破木凳", "block": false,
+	})
+	if r1["removed"] != true || r1["blocked"] != false {
+		t.Fatalf("unexpected prop delete result: %+v", r1)
+	}
+
+	// Remove character AND block (including alias)
+	r2 := call("POST", "/api/novel-studio/assets/scan/delete", map[string]any{
+		"dir": projDir, "kind": "character", "id": "sc_drop", "name": "路人甲", "block": true,
+	})
+	if r2["removed"] != true || r2["blocked"] != true {
+		t.Fatalf("unexpected char block delete result: %+v", r2)
+	}
+
+	rep := loadNovelLastScan(projDir)
+	if len(rep.Characters) != 1 || rep.Characters[0].Name != "林遥" || len(rep.Props) != 0 {
+		t.Fatalf("unexpected remaining report: %+v", rep)
+	}
+
+	srv.assetKitMu.Lock()
+	kit, kErr := srv.loadAssetKitDocUnlocked(m.AssetKitID)
+	srv.assetKitMu.Unlock()
+	if kErr != nil || kit == nil {
+		t.Fatalf("load kit failed: %v", kErr)
+	}
+	joined := strings.Join(kit.Tombstones.Characters, ",")
+	if !strings.Contains(joined, "路人甲") || !strings.Contains(joined, "灰衣杂役") {
+		t.Fatalf("expected name and alias in tombstones, got %v", kit.Tombstones.Characters)
+	}
+	if len(kit.Tombstones.Props) != 0 {
+		t.Fatalf("expected no prop tombstones for block=false, got %v", kit.Tombstones.Props)
+	}
+}
+
 func urlQueryEscape(s string) string {
 	r := strings.NewReplacer("%", "%25", " ", "%20", "&", "%26", "+", "%2B", "?", "%3F", "#", "%23", "=", "%3D")
 	return r.Replace(s)
