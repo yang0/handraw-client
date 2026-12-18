@@ -6989,6 +6989,17 @@ export async function renderCanvas(host, ctx, params = {}) {
         title: "从「我的配方」一键填入画风、图型与比例",
         onClick: () => openApplyRecipeModal(node),
       }, "📋 套用配方"));
+      tabsBar.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "将当前节点的主题/分镜提示词存为资产库提示词片段",
+        onClick: () => {
+          const prompts = Array.isArray(node.fields?.prompt) ? node.fields.prompt : [];
+          const txt = prompts.map((p) => (typeof p === "string" ? p : (p?.text || ""))).filter(Boolean).join("\n\n").trim();
+          if (!txt) { toast("请先填写至少一条主题/分镜提示词"); return; }
+          void openSaveToAssetKitModal({ kind: "prompt", name: (node.title || txt).slice(0, 20), description: txt, category: "storyboard" });
+        },
+      }, "⭐ 存提示词"));
 
       body.appendChild(tabsBar);
       if (hasOwn(node.fields || {}, "style1") || activeField === "style1") {

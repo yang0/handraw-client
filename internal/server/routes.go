@@ -96,6 +96,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/asset-kits/{id}/items/transfer", s.h(s.assetKitTransferItem))
 	m.HandleFunc("POST /api/asset-kits/{id}/trash/restore", s.h(s.assetKitTrashRestore))
 	m.HandleFunc("POST /api/asset-kits/{id}/trash/empty", s.h(s.assetKitTrashEmpty))
+	m.HandleFunc("GET /api/asset-kits/{id}/export", s.h(s.assetKitExport))
+	m.HandleFunc("POST /api/asset-kits/import", s.h(s.assetKitImport))
 
 	// chat + skills (#58, #60, #69)
 	m.HandleFunc("GET /api/skills", s.h(s.skillList))

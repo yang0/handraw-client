@@ -1,4 +1,4 @@
-import { api, clear, closeModal, confirmModal, copyText, el, localImg, showModal, toast } from "../api.js";
+import { api, clear, closeModal, confirmModal, copyText, el, getToken, localImg, showModal, toast } from "../api.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { openResourceDialog } from "./studio-controls.js";
 
@@ -74,6 +74,107 @@ export function extractPromptVars(text) {
     }
   }
   return out;
+}
+
+export async function openInsertPromptSnippetModal({ onInsert = null } = {}) {
+  const listRes = await api("GET", "/api/asset-kits").catch(() => ({ items: [] }));
+  const kits = Array.isArray(listRes?.items) ? listRes.items : [];
+  const details = await Promise.all(kits.map((k) => api("GET", `/api/asset-kits/${encodeURIComponent(k.id)}`).catch(() => null)));
+  const allPrompts = [];
+  for (const d of details) {
+    const kit = d?.kit;
+    if (!kit) continue;
+    for (const pm of (kit.prompts || [])) {
+      allPrompts.push({ ...pm, kitId: kit.id, kitName: kit.name });
+    }
+  }
+
+  let q = "";
+  let cat = "all";
+  let kitFilter = "all";
+  const listEl = el("div", { class: "col", style: { gap: "8px", maxHeight: "52vh", overflowY: "auto" } });
+
+  function finishInsert(pm) {
+    const vars = extractPromptVars(pm.content);
+    if (!vars.length) {
+      closeModal();
+      if (typeof onInsert === "function") onInsert(pm.content);
+      return;
+    }
+    const inputs = new Map();
+    const form = el("div", { class: "col", style: { gap: "8px" } },
+      el("p", { class: "muted", style: { fontSize: "12px", margin: 0 } }, "填写提示词中的变量（留空则保留原占位符）："),
+      ...vars.map((v) => {
+        const inp = el("input", { class: "input", placeholder: `输入 ${v}…` });
+        inputs.set(v, inp);
+        return el("label", { class: "col", style: { gap: "3px" } }, el("span", { style: { fontSize: "12px", fontWeight: "600" } }, v), inp);
+      })
+    );
+    showModal(`填充变量 · ${pm.title}`, form, [
+      el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"),
+      el("button", {
+        type: "button",
+        class: "btn btn-primary",
+        onClick: () => {
+          let text = pm.content;
+          for (const [k, inp] of inputs.entries()) {
+            const val = inp.value.trim();
+            if (val) text = text.replaceAll(`{{${k}}}`, val);
+          }
+          closeModal();
+          if (typeof onInsert === "function") onInsert(text);
+        },
+      }, "插入"),
+    ]);
+  }
+
+  function renderList() {
+    clear(listEl);
+    const ql = q.trim().toLowerCase();
+    const visible = allPrompts.filter((p) =>
+      (cat === "all" || p.category === cat)
+      && (kitFilter === "all" || p.kitId === kitFilter)
+      && (!ql || `${p.title} ${p.content} ${p.kitName}`.toLowerCase().includes(ql))
+    );
+    if (!visible.length) {
+      listEl.appendChild(el("p", { class: "muted", style: { textAlign: "center", padding: "24px 0" } }, "没有匹配的提示词片段"));
+      return;
+    }
+    visible.forEach((pm) => {
+      listEl.appendChild(el("button", {
+        type: "button",
+        class: "ak-prompt-card",
+        style: { textAlign: "left" },
+        onClick: () => finishInsert(pm),
+      },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+          el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+            el("span", { class: "ak-badge" }, promptCategoryLabel(pm.category)),
+            el("strong", null, pm.title)
+          ),
+          el("span", { class: "muted", style: { fontSize: "11px" } }, pm.kitName)
+        ),
+        renderHighlightedPrompt(pm.content)
+      ));
+    });
+  }
+
+  const searchIn = el("input", { class: "input input-sm", style: { flex: "1" }, placeholder: "搜索提示词标题或内容…" });
+  searchIn.addEventListener("input", () => { q = searchIn.value; renderList(); });
+  const kitSel = el("select", { class: "select select-sm", onChange: (e) => { kitFilter = e.target.value; renderList(); } },
+    el("option", { value: "all" }, "全部资产库"),
+    ...kits.map((k) => el("option", { value: k.id }, k.name))
+  );
+  const catSel = el("select", { class: "select select-sm", onChange: (e) => { cat = e.target.value; renderList(); } },
+    el("option", { value: "all" }, "全部分类"),
+    ...PROMPT_CATEGORIES.map((c) => el("option", { value: c.key }, c.label))
+  );
+
+  renderList();
+  showModal("插入提示词片段", el("div", { class: "col", style: { gap: "10px" } },
+    el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } }, searchIn, kitSel, catSel),
+    listEl
+  ), [el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "关闭")], { className: "modal-wide" });
 }
 
 export async function openSaveToAssetKitModal({
@@ -939,8 +1040,44 @@ export async function renderAssetKits(root, ctx, params = {}) {
     };
 
     const trashTotal = ui.kits.reduce((s, k) => s + (k.trashCount || 0), 0);
+    const importZipInput = el("input", { type: "file", accept: ".zip,.handraw-kit.zip", class: "hidden" });
+    importZipInput.addEventListener("change", async () => {
+      const f = importZipInput.files?.[0];
+      if (!f) return;
+      const fd = new FormData();
+      fd.append("file", f);
+      try {
+        const resp = await fetch("/api/asset-kits/import", {
+          method: "POST",
+          headers: { "X-Handraw-Token": getToken() },
+          body: fd,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data?.error || "导入失败");
+        await refreshKits(data?.kit?.id);
+        toast(`✓ 已导入资产库「${data?.kit?.name}」（${data?.importedImages || 0} 张图片）`);
+        if (Array.isArray(data?.missingStyles) && data.missingStyles.length > 0 && data?.kit) {
+          showModal("导入完成 · 检测到缺失画风", el("div", { class: "col", style: { gap: "8px" } },
+            el("p", { style: { margin: 0, fontSize: "13px" } }, `本机未找到以下画风编号（导出包仅含 ID，不含官方收费画风源码）：`),
+            el("div", { class: "mono", style: { padding: "8px 10px", borderRadius: "8px", background: "var(--paper)", fontSize: "12px" } }, data.missingStyles.join("、"))
+          ), [
+            el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "稍后处理"),
+            el("button", { type: "button", class: "btn btn-primary", onClick: () => { closeModal(); void openSwitchStyleModal(data.kit); } }, "去替换默认画风"),
+          ]);
+        }
+      } catch (e) {
+        toast(e?.message || "导入资产包失败", { type: "error" });
+      } finally {
+        importZipInput.value = "";
+      }
+    });
+
     const leftRail = el("aside", { class: "ak-rail" },
-      el("button", { type: "button", class: "btn btn-primary btn-sm", style: { width: "100%" }, onClick: openNewKitModal }, "＋ 新建资产库"),
+      el("div", { class: "row", style: { gap: "6px" } },
+        el("button", { type: "button", class: "btn btn-primary btn-sm", style: { flex: "1" }, onClick: openNewKitModal }, "＋ 新建库"),
+        el("button", { type: "button", class: "btn btn-sm", title: "导入 .handraw-kit.zip 资产包", onClick: () => importZipInput.click() }, "📥 导入"),
+        importZipInput
+      ),
       kitSearch,
       defaultKit ? el("div", { class: "ak-rail-sec" }, el("div", { class: "ak-rail-label" }, "默认收件箱"), makeKitRow(defaultKit)) : null,
       el("div", { class: "ak-rail-sec", style: { flex: "1", overflowY: "auto" } },
@@ -1025,6 +1162,28 @@ export async function renderAssetKits(root, ctx, params = {}) {
               toast("✓ 已复制整套资产库");
             },
           }, "📋 复制"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            title: "导出为单个 .handraw-kit.zip（画风仅存 ID，不含回收站条目）",
+            onClick: async () => {
+              try {
+                const resp = await fetch(`/api/asset-kits/${encodeURIComponent(kit.id)}/export`, {
+                  headers: { "X-Handraw-Token": getToken() },
+                });
+                if (!resp.ok) throw new Error("导出失败");
+                const blob = await resp.blob();
+                const a = document.createElement("a");
+                a.href = URL.createObjectURL(blob);
+                a.download = `${kit.name || kit.id}.handraw-kit.zip`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+                toast("✓ 已导出 .handraw-kit.zip");
+              } catch (e) {
+                toast(e?.message || "导出失败", { type: "error" });
+              }
+            },
+          }, "📦 导出 .zip"),
           el("button", {
             type: "button",
             class: "btn btn-primary btn-sm",

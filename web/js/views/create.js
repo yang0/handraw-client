@@ -1,5 +1,6 @@
 import { api, bindLocalImgFallback, clear, closeModal, copyText, el, ensureLoggedIn, galleryImg, isLoggedIn, isSiteImageModelRef, localImg, money, onEvent, openURL, packImg, showModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
+import { openInsertPromptSnippetModal, openSaveToAssetKitModal } from "./asset-kits.js";
 import { createAutoShareMicroPill, createAutoShareTargetRibbon } from "../autoshare.js";
 import {
   BALANCE_UPDATED_EVENT,
@@ -1616,6 +1617,28 @@ export async function renderCreate(root, ctx, params = {}) {
     el("div", { class: "make-image-composer-bottom" },
       el("div", { class: "make-image-composer-tools" },
         addRefBtn,
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "从资产库插入提示词片段（支持 {{变量}} 替换）",
+          onClick: () => void openInsertPromptSnippetModal({
+            onInsert: (txt) => {
+              subjectInput.value = subjectInput.value ? `${subjectInput.value.trimEnd()}\n${txt}` : txt;
+              subjectInput.dispatchEvent(new Event("input", { bubbles: true }));
+              subjectInput.focus();
+            },
+          }),
+        }, "📝 提示词"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "将当前输入框文字存为资产库提示词片段",
+          onClick: () => {
+            const txt = String(subjectInput.value || "").trim();
+            if (!txt) { toast("请先在输入框输入提示词文字"); return; }
+            void openSaveToAssetKitModal({ kind: "prompt", name: txt.slice(0, 20), description: txt, category: "style_note" });
+          },
+        }, "⭐ 存片段"),
         planModelField,
         imageModelField
       ),

@@ -5,6 +5,7 @@ import { categoryDefaultPrice, createAutoShareTargetRibbon, createSectionAutoSha
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import { drawPosts, openPostEditor } from "./posts.js";
+import { openSaveToAssetKitModal } from "./asset-kits.js";
 
 const state = {
   tab: "local", // local | posts | history | collections
@@ -944,7 +945,23 @@ async function openRunDetail(runId, ctx, onChanged) {
 
   const headBar = el("div", { class: "wd-head" },
     el("div", { class: "wd-title-wrap" }, titleIn, saveHint),
-    el("div", { class: "wd-head-actions" }, starBtn, isDirectPrompt ? saveInspBtn : null, trashBtn, closeBtn)
+    el("div", { class: "wd-head-actions" },
+      starBtn,
+      isDirectPrompt ? saveInspBtn : null,
+      el("button", {
+        type: "button",
+        class: "wd-ico-btn",
+        title: "存为资产库提示词片段",
+        onClick: () => {
+          const activeImg = doneImages[activeIdx] || doneImages[0];
+          const activePrompt = String(activeImg?.prompt || expandedInfo.defaultPrompt || originalReqText || run.title || "").trim();
+          if (!activePrompt) { toast("该作品暂无可保存的提示词"); return; }
+          void openSaveToAssetKitModal({ kind: "prompt", name: (run.title || activePrompt).slice(0, 20), description: activePrompt, category: "style_note" });
+        },
+      }, "📝"),
+      trashBtn,
+      closeBtn
+    )
   );
 
   // Two clean tabs

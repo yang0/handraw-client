@@ -8,6 +8,7 @@ import { inspectHmarkProjectQuick, looksLikeLocalProjectPath, openHmarkImportMod
 import { createArticleTypesetController } from "./article-typeset.js";
 import { openPublishModal } from "./publish-modal.js";
 import { importTempReferenceFile, openReferencePickerModal } from "./ref-picker.js";
+import { openInsertPromptSnippetModal } from "./asset-kits.js";
 import {
   getFileExt,
   inferVaultFileKind,
@@ -3818,6 +3819,18 @@ export async function renderArticle(root, ctx, params = {}) {
       el("div", { class: "ic-cop-composer-foot" },
         el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap", minWidth: "0" } },
           aiAtBtn,
+          el("button", {
+            type: "button",
+            class: "btn btn-sm ic-art-ai-skill-btn",
+            title: "从资产库插入提示词片段（支持 {{变量}} 替换）",
+            onClick: () => void openInsertPromptSnippetModal({
+              onInsert: (txt) => {
+                aiInput.value = aiInput.value ? `${aiInput.value.trimEnd()}\n${txt}` : txt;
+                aiInput.dispatchEvent(new Event("input", { bubbles: true }));
+                aiInput.focus();
+              },
+            }),
+          }, "📝 提示词"),
           aiPickSkillBtn,
           aiPlanFootBtn
         ),

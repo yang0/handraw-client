@@ -1,9 +1,13 @@
 package server
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -289,5 +293,119 @@ func TestAssetKitLegacyMigrationIdempotentAndSlimNovelProject(t *testing.T) {
 	}
 	if _, err := srv.DB.GetDoc(assetKitDocKind, proj.AssetKitID); err != nil {
 		t.Fatalf("linked AssetKit should be preserved after deleting NovelProject: %v", err)
+	}
+}
+
+func TestAssetKitZipExportImportRoundTrip(t *testing.T) {
+	srv, cancel := setupTestServer(t, "")
+	defer cancel()
+	h := srv.Handler()
+	pngDataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(tinyPNG(t))
+
+	// Create kit with a character, a prompt, a missing style ID, and a soft-deleted item.
+	rrCreate := doReq(t, h, srv.Token, "POST", "/api/asset-kits", map[string]any{
+		"name":           "导出测试库",
+		"defaultStyleId": "MISSING-STYLE-999",
+		"styleRefs":      []string{"MISSING-STYLE-999"},
+	})
+	var cRes struct {
+		Kit AssetKit `json:"kit"`
+	}
+	_ = json.Unmarshal(rrCreate.Body.Bytes(), &cRes)
+	kitID := cRes.Kit.ID
+
+	_ = doReq(t, h, srv.Token, "POST", "/api/asset-kits/"+kitID+"/items", map[string]any{
+		"kind":    "character",
+		"dataUrl": pngDataURL,
+		"character": map[string]any{
+			"id":         "char_keep",
+			"name":       "保留角色",
+			"appearance": "白衬衫黑发",
+		},
+	})
+	_ = doReq(t, h, srv.Token, "POST", "/api/asset-kits/"+kitID+"/items", map[string]any{
+		"kind": "character",
+		"character": map[string]any{
+			"id":         "char_trash",
+			"name":       "回收站角色",
+			"appearance": "不应被导出",
+		},
+	})
+	_ = doReq(t, h, srv.Token, "POST", "/api/asset-kits/"+kitID+"/items/delete", map[string]any{
+		"kind":   "character",
+		"itemId": "char_trash",
+	})
+	_ = doReq(t, h, srv.Token, "POST", "/api/asset-kits/"+kitID+"/items", map[string]any{
+		"kind": "prompt",
+		"prompt": map[string]any{
+			"category": "copy",
+			"title":    "测试文案",
+			"content":  "你好 {{角色名}}",
+		},
+	})
+
+	// Export zip.
+	rrExp := doReq(t, h, srv.Token, "GET", "/api/asset-kits/"+kitID+"/export", nil)
+	if rrExp.Code != http.StatusOK {
+		t.Fatalf("export failed: %d %s", rrExp.Code, rrExp.Body.String())
+	}
+	zipBytes := rrExp.Body.Bytes()
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		t.Fatalf("invalid exported zip: %v", err)
+	}
+	hasKitJSON, hasImg := false, false
+	for _, f := range zr.File {
+		if f.Name == "kit.json" {
+			hasKitJSON = true
+		}
+		if strings.HasPrefix(f.Name, "images/") {
+			hasImg = true
+		}
+	}
+	if !hasKitJSON || !hasImg {
+		t.Fatalf("expected kit.json and images/ in zip (hasKitJSON=%v hasImg=%v)", hasKitJSON, hasImg)
+	}
+
+	// Import zip via multipart/form-data.
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, err := mw.CreateFormFile("file", "export.handraw-kit.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write(zipBytes)
+	_ = mw.Close()
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8787/api/asset-kits/import", &body)
+	req.Host = "127.0.0.1:8787"
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("X-Handraw-Token", srv.Token)
+	rrImp := httptest.NewRecorder()
+	h.ServeHTTP(rrImp, req)
+	if rrImp.Code != http.StatusOK {
+		t.Fatalf("import failed: %d %s", rrImp.Code, rrImp.Body.String())
+	}
+	var impRes struct {
+		Kit            AssetKit `json:"kit"`
+		MissingStyles  []string `json:"missingStyles"`
+		ImportedImages int      `json:"importedImages"`
+	}
+	if err := json.Unmarshal(rrImp.Body.Bytes(), &impRes); err != nil {
+		t.Fatal(err)
+	}
+	if impRes.Kit.ID == kitID || impRes.Kit.Name != "导出测试库（导入）" {
+		t.Fatalf("expected new ID and deduplicated name, got id=%s name=%s", impRes.Kit.ID, impRes.Kit.Name)
+	}
+	if len(impRes.Kit.Characters) != 1 || impRes.Kit.Characters[0].Name != "保留角色" || len(impRes.Kit.Trash) != 0 {
+		t.Fatalf("expected 1 active char and 0 trash after import: %+v", impRes.Kit)
+	}
+	if impRes.ImportedImages < 1 || len(impRes.Kit.Characters[0].RefSpecs) == 0 {
+		t.Fatalf("expected imported staged image: %+v", impRes)
+	}
+	if _, err := os.Stat(impRes.Kit.Characters[0].RefSpecs[0].Path); err != nil {
+		t.Fatalf("imported image missing on disk: %v", err)
+	}
+	if len(impRes.MissingStyles) != 1 || impRes.MissingStyles[0] != "MISSING-STYLE-999" {
+		t.Fatalf("expected missing style MISSING-STYLE-999, got %v", impRes.MissingStyles)
 	}
 }
