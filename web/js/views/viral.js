@@ -1,4 +1,4 @@
-import { api, bindNativeMediaDrag, clear, closeModal, confirmModal, copyMediaToWeChat, copyText, el, localImg, onEvent, openURL, promptModal, showModal, showStackedModal, toast, viralCoverImg, viralVideoSrc } from "../api.js";
+import { api, bindNativeMediaDrag, clear, closeModal, confirmModal, copyMediaToWeChat, copyText, el, getToken, localImg, onEvent, openURL, promptModal, showModal, showStackedModal, toast, viralCoverImg, viralVideoSrc } from "../api.js";
 import { ensureYouTubeLocalVideo } from "../yt-ejs-solver.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -41,6 +41,7 @@ const VAULT_PLATFORM_FILTERS = [
   { id: "bilibili", label: "B站" },
   { id: "youtube", label: "YouTube" },
   { id: "x_article", label: "X 文章" },
+  { id: "other", label: "本地/其他" },
 ];
 
 const CLOUD_RADAR_PLATFORM_IDS = new Set(["wechat_article", "wechat_channels"]);
@@ -2911,7 +2912,8 @@ export async function renderViral(root, ctx) {
       headActions.append(
         clipperBtn,
         el("button", { type: "button", class: "btn btn-sm", onClick: () => openScreenshotImportModal() }, "📷 截图导入"),
-        el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => openManualAddModal() }, "＋ 链接收录"),
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => openManualAddModal("upload") }, "⬆ 上传素材"),
+        el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => openManualAddModal("link") }, "＋ 链接收录"),
         sizeSwitcher.el
       );
     }
@@ -6188,7 +6190,8 @@ export async function renderViral(root, ctx) {
           el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", justifyContent: "center" } },
             el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => { state.tab = "radar"; updateHeader(); renderBody(); } }, "去对标雷达逛逛"),
             el("button", { type: "button", class: "btn btn-sm", onClick: () => openScreenshotImportModal() }, "📷 截图导入"),
-            el("button", { type: "button", class: "btn btn-sm", onClick: () => openManualAddModal() }, "＋ 链接收录")
+            el("button", { type: "button", class: "btn btn-sm", onClick: () => openManualAddModal("upload") }, "⬆ 上传素材"),
+            el("button", { type: "button", class: "btn btn-sm", onClick: () => openManualAddModal("link") }, "＋ 链接收录")
           )
         )
       );
@@ -8168,7 +8171,7 @@ export async function renderViral(root, ctx) {
 
   // ==================== SINGLE-LINK AUTO-INGEST MODAL (#567) ====================
 
-  function openManualAddModal() {
+  function openManualAddModal(initialMode = "link") {
     const SUPPORTED_PLATS = [
       { id: "wechat_article", label: "公众号", hint: "免登直连抓取全文、插图与小绿书图集" },
       { id: "wechat_channels", label: "视频号", hint: "免登直连抓取文案、封面与互动数据" },
@@ -8198,15 +8201,163 @@ export async function renderViral(root, ctx) {
       return "web";
     }
 
+    let mode = initialMode === "upload" ? "upload" : "link";
     let busy = false;
     let activeJobId = "";
     let activePostId = "";
+
+    const MAX_UPLOAD_IMAGES = 24;
+    const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+    const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
+    let uploadImages = []; // Array<{ file: File, previewUrl: string }>
+    let uploadVideo = null; // { file: File, previewUrl: string, coverDataUrl: string, durationSec: number } | null
+    let dragDepth = 0;
+
+    function revokeUploadPreviews() {
+      for (const entry of uploadImages) {
+        if (entry?.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+      }
+      uploadImages = [];
+      if (uploadVideo?.previewUrl) URL.revokeObjectURL(uploadVideo.previewUrl);
+      uploadVideo = null;
+    }
+
+    function fileStem(name) {
+      const s = String(name || "").trim();
+      const idx = s.lastIndexOf(".");
+      return (idx > 0 ? s.slice(0, idx) : s).trim();
+    }
+
+    function formatBytes(n) {
+      const v = Number(n || 0);
+      if (v >= 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(1)} MB`;
+      if (v >= 1024) return `${Math.round(v / 1024)} KB`;
+      return `${v} B`;
+    }
+
+    function formatDuration(sec) {
+      const s = Math.max(0, Math.round(Number(sec || 0)));
+      if (!s) return "";
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+    }
+
+    function isImageFile(f) {
+      if (!f) return false;
+      const t = String(f.type || "").toLowerCase();
+      if (t.startsWith("image/")) return true;
+      return /\.(png|jpe?g|webp|gif)$/i.test(String(f.name || ""));
+    }
+
+    function isVideoFile(f) {
+      if (!f) return false;
+      const t = String(f.type || "").toLowerCase();
+      if (t.startsWith("video/")) return true;
+      return /\.(mp4|m4v|webm|mov|ogv)$/i.test(String(f.name || ""));
+    }
+
+    function probeVideoMeta(objectUrl) {
+      return new Promise((resolve) => {
+        const vid = document.createElement("video");
+        let settled = false;
+        const done = (res) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          vid.removeAttribute("src");
+          try { vid.load(); } catch {}
+          resolve(res);
+        };
+        const timer = setTimeout(() => done({ durationSec: 0, coverDataUrl: "" }), 3500);
+        vid.preload = "metadata";
+        vid.muted = true;
+        vid.playsInline = true;
+        vid.onloadedmetadata = () => {
+          const dur = Number.isFinite(vid.duration) ? Math.round(vid.duration) : 0;
+          try {
+            vid.currentTime = dur > 0 ? Math.min(0.4, dur * 0.1) : 0;
+          } catch {
+            done({ durationSec: dur, coverDataUrl: "" });
+          }
+        };
+        vid.onseeked = () => {
+          const dur = Number.isFinite(vid.duration) ? Math.round(vid.duration) : 0;
+          let coverDataUrl = "";
+          try {
+            const vw = vid.videoWidth || 0;
+            const vh = vid.videoHeight || 0;
+            if (vw > 0 && vh > 0) {
+              const scale = Math.min(1, 960 / Math.max(vw, vh));
+              const cw = Math.max(1, Math.round(vw * scale));
+              const ch = Math.max(1, Math.round(vh * scale));
+              const canvas = document.createElement("canvas");
+              canvas.width = cw;
+              canvas.height = ch;
+              const ctx2d = canvas.getContext("2d");
+              if (ctx2d) {
+                ctx2d.drawImage(vid, 0, 0, cw, ch);
+                coverDataUrl = canvas.toDataURL("image/jpeg", 0.84);
+              }
+            }
+          } catch {
+            coverDataUrl = "";
+          }
+          done({ durationSec: dur, coverDataUrl });
+        };
+        vid.onerror = () => done({ durationSec: 0, coverDataUrl: "" });
+        vid.src = objectUrl;
+      });
+    }
+
+    async function uploadBinaryFile(endpoint, file) {
+      const resp = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "X-Handraw-Token": getToken(),
+          "Content-Type": file.type || "application/octet-stream",
+        },
+        body: file,
+      });
+      const text = await resp.text();
+      let data = {};
+      try { data = text ? JSON.parse(text) : {}; } catch {}
+      if (!resp.ok) {
+        throw new Error(data?.error || data?.message || `上传失败（HTTP ${resp.status}）`);
+      }
+      return data;
+    }
 
     const urlIn = el("textarea", {
       class: "input vr-ingest-input",
       rows: 3,
       placeholder: "粘贴任意平台链接或 App 分享文案，按 Enter 或点击下方按钮自动抓取并跳转详情…",
     });
+
+    const titleIn = el("input", {
+      type: "text",
+      class: "input",
+      maxlength: "200",
+      placeholder: "输入爆款标题（必填，拖入文件后会自动填入文件名）",
+    });
+    const summaryIn = el("textarea", {
+      class: "input vr-ingest-input",
+      rows: 3,
+      placeholder: "可选：记录爆款亮点、正文文案、来源平台或复用思路…",
+    });
+    const fileInput = el("input", {
+      type: "file",
+      accept: "image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime,video/ogg,image/*,video/*",
+      multiple: true,
+      class: "hidden",
+    });
+    const dropzoneEl = el("div", {
+      class: "vr-upload-dropzone",
+      role: "button",
+      tabindex: "0",
+      "aria-label": "拖拽、点击选择或粘贴图片或视频",
+    });
+    const mediaPreviewSlot = el("div");
 
     const platStrip = el("div", { class: "vr-ingest-plats" });
     const detectHint = el("div", { class: "vr-ingest-hint muted" }, "支持直接贴 App 分享文案（自动提取链接并展开短链）");
@@ -8217,15 +8368,266 @@ export async function renderViral(root, ctx) {
       type: "button",
       class: "btn btn-primary",
       disabled: true,
-      onClick: () => void runIngest(),
-    }, "⚡ 抓取并收录");
+      onClick: () => {
+        if (mode === "upload") void runUpload();
+        else void runIngest();
+      },
+    }, mode === "upload" ? "⬆ 保存到爆款库" : "⚡ 抓取并收录");
 
     function syncSubmitBtnState() {
       if (busy) {
         submitBtn.disabled = true;
         return;
       }
+      if (mode === "upload") {
+        submitBtn.textContent = "⬆ 保存到爆款库";
+        const hasMedia = uploadImages.length > 0 || Boolean(uploadVideo);
+        submitBtn.disabled = !titleIn.value.trim() || !hasMedia;
+        return;
+      }
+      submitBtn.textContent = "⚡ 抓取并收录";
       submitBtn.disabled = !urlIn.value.trim();
+    }
+
+    function renderUploadMediaArea() {
+      clear(dropzoneEl);
+      clear(mediaPreviewSlot);
+      if (uploadVideo) {
+        dropzoneEl.classList.add("hidden");
+        const v = uploadVideo;
+        const metaParts = [formatBytes(v.file.size)];
+        if (v.durationSec > 0) metaParts.push(formatDuration(v.durationSec));
+        const posterEl = v.coverDataUrl
+          ? el("img", { class: "vr-upload-video-poster", src: v.coverDataUrl, alt: "" })
+          : el("div", { class: "vr-upload-video-poster", "aria-hidden": "true" }, "🎬");
+        mediaPreviewSlot.append(
+          el("div", { class: "vr-upload-video-card" },
+            posterEl,
+            el("div", { class: "vr-upload-video-meta" },
+              el("div", { class: "vr-upload-video-name", title: v.file.name }, v.file.name || "本地视频"),
+              el("div", { class: "vr-upload-video-sub" }, `视频 · ${metaParts.join(" · ")}${v.coverDataUrl ? " · 已提取首帧封面" : ""}`)
+            ),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: busy,
+              onClick: () => {
+                if (uploadVideo?.previewUrl) URL.revokeObjectURL(uploadVideo.previewUrl);
+                uploadVideo = null;
+                renderUploadMediaArea();
+                syncSubmitBtnState();
+              },
+            }, "移除")
+          )
+        );
+      } else if (uploadImages.length > 0) {
+        dropzoneEl.classList.add("hidden");
+        const grid = el("div", { class: "vr-upload-grid" });
+        uploadImages.forEach((entry, idx) => {
+          grid.append(
+            el("div", { class: "vr-upload-card" },
+              el("img", { src: entry.previewUrl, alt: entry.file.name || `图片 ${idx + 1}` }),
+              idx === 0 ? el("span", { class: "vr-upload-cover-badge" }, "封面") : null,
+              idx > 0
+                ? el("button", {
+                    type: "button",
+                    class: "vr-upload-setcover-btn",
+                    disabled: busy,
+                    onClick: () => {
+                      const picked = uploadImages.splice(idx, 1)[0];
+                      uploadImages.unshift(picked);
+                      renderUploadMediaArea();
+                    },
+                  }, "设为封面")
+                : null,
+              el("button", {
+                type: "button",
+                class: "vr-upload-rm-btn",
+                title: "移除此图",
+                "aria-label": `移除第 ${idx + 1} 张图片`,
+                disabled: busy,
+                onClick: () => {
+                  const removed = uploadImages.splice(idx, 1)[0];
+                  if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+                  renderUploadMediaArea();
+                  syncSubmitBtnState();
+                },
+              }, "✕")
+            )
+          );
+        });
+        if (uploadImages.length < MAX_UPLOAD_IMAGES) {
+          grid.append(
+            el("button", {
+              type: "button",
+              class: "vr-upload-add-tile",
+              disabled: busy,
+              onClick: () => fileInput.click(),
+            },
+              el("span", { style: { fontSize: "18px", lineHeight: "1" } }, "＋"),
+              el("span", null, `${uploadImages.length}/${MAX_UPLOAD_IMAGES}`)
+            )
+          );
+        }
+        mediaPreviewSlot.append(
+          grid,
+          el("div", { class: "muted", style: { fontSize: "11.5px", marginTop: "6px" } },
+            `已选 ${uploadImages.length} 张图片（第 1 张为封面，支持继续拖入或 Ctrl/⌘ + V 粘贴，最多 ${MAX_UPLOAD_IMAGES} 张）`
+          )
+        );
+      } else {
+        dropzoneEl.classList.remove("hidden");
+        dropzoneEl.append(
+          el("div", { class: "vr-upload-dropzone-ico", "aria-hidden": "true" }, "📤"),
+          el("div", { class: "vr-upload-dropzone-title" }, "拖拽图片或视频到这里，或点击选择文件"),
+          el("div", { class: "vr-upload-dropzone-sub" }, `支持 1–${MAX_UPLOAD_IMAGES} 张图片（PNG/JPG/WebP/GIF，单张 ≤ 8MB）或 1 个视频（MP4/WebM/MOV，≤ 200MB），也支持 Ctrl/⌘ + V 粘贴`)
+        );
+      }
+    }
+
+    function acceptUploadFiles(fileList) {
+      if (busy) return;
+      const files = Array.from(fileList || []).filter(Boolean);
+      if (!files.length) return;
+      clear(feedbackSlot);
+      const videoFiles = files.filter(isVideoFile);
+      const imageFiles = files.filter(isImageFile);
+      const unsupported = files.length - videoFiles.length - imageFiles.length;
+      if (unsupported > 0) {
+        toast(`已忽略 ${unsupported} 个不支持的文件格式`);
+      }
+      if (videoFiles.length > 0) {
+        const vf = videoFiles[0];
+        if (videoFiles.length > 1 || imageFiles.length > 0) {
+          toast("单条爆款仅支持 1 个视频或 1 组图片，已选用首个视频");
+        }
+        if (vf.size > MAX_VIDEO_BYTES) {
+          renderErrorBox(`视频「${vf.name}」超过 200MB 上限（当前 ${formatBytes(vf.size)}）`);
+          return;
+        }
+        if (uploadImages.length > 0) {
+          toast("已从图片模式切换为视频模式");
+        }
+        revokeUploadPreviews();
+        const previewUrl = URL.createObjectURL(vf);
+        const entry = { file: vf, previewUrl, coverDataUrl: "", durationSec: 0 };
+        uploadVideo = entry;
+        if (!titleIn.value.trim()) titleIn.value = fileStem(vf.name).slice(0, 200);
+        renderUploadMediaArea();
+        syncSubmitBtnState();
+        void probeVideoMeta(previewUrl).then((meta) => {
+          if (uploadVideo !== entry) return;
+          entry.durationSec = meta.durationSec || 0;
+          entry.coverDataUrl = meta.coverDataUrl || "";
+          renderUploadMediaArea();
+        });
+        return;
+      }
+      if (imageFiles.length > 0) {
+        if (uploadVideo) {
+          URL.revokeObjectURL(uploadVideo.previewUrl);
+          uploadVideo = null;
+          toast("已从视频模式切换为图片模式");
+        }
+        let skippedSize = 0;
+        let skippedCap = 0;
+        for (const f of imageFiles) {
+          if (f.size > MAX_IMAGE_BYTES) {
+            skippedSize++;
+            continue;
+          }
+          if (uploadImages.length >= MAX_UPLOAD_IMAGES) {
+            skippedCap++;
+            continue;
+          }
+          if (!titleIn.value.trim()) titleIn.value = fileStem(f.name).slice(0, 200);
+          uploadImages.push({ file: f, previewUrl: URL.createObjectURL(f) });
+        }
+        if (skippedSize > 0) toast(`已跳过 ${skippedSize} 张超过 8MB 的图片`);
+        if (skippedCap > 0) toast(`最多支持上传 ${MAX_UPLOAD_IMAGES} 张图片，超出部分已忽略`);
+        renderUploadMediaArea();
+        syncSubmitBtnState();
+      }
+    }
+
+    async function runUpload() {
+      const title = titleIn.value.trim();
+      const summary = summaryIn.value.trim();
+      if (!title) return toast("请输入爆款标题");
+      if (!uploadImages.length && !uploadVideo) return toast("请先添加 1 张以上图片或 1 个视频");
+      if (busy) return;
+      busy = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = "保存中…";
+      renderUploadMediaArea();
+      clear(feedbackSlot);
+      try {
+        let payload;
+        if (uploadVideo) {
+          renderProgressBox(25, `正在保存本地视频「${uploadVideo.file.name}」（${formatBytes(uploadVideo.file.size)}）…`, false);
+          const vRes = await uploadBinaryFile("/api/viral/clip/video", uploadVideo.file);
+          if (!vRes?.videoPath) throw new Error("视频保存失败，未返回本地路径");
+          renderProgressBox(85, "正在写入本地爆款库…", false);
+          payload = {
+            title,
+            summary,
+            rawText: summary,
+            platform: "other",
+            contentType: "video",
+            videoPath: vRes.videoPath,
+            coverDataUrl: uploadVideo.coverDataUrl || "",
+            durationSec: uploadVideo.durationSec || 0,
+            ingestMode: "manual",
+          };
+        } else {
+          const localImagePaths = [];
+          const total = uploadImages.length;
+          for (let i = 0; i < total; i++) {
+            const pct = Math.max(12, Math.round(((i + 0.5) / total) * 80));
+            renderProgressBox(pct, `正在保存第 ${i + 1} / ${total} 张图片…`, false);
+            const iRes = await uploadBinaryFile("/api/viral/upload-image", uploadImages[i].file);
+            if (!iRes?.path) throw new Error(`第 ${i + 1} 张图片保存失败`);
+            localImagePaths.push(iRes.path);
+          }
+          renderProgressBox(92, "正在写入本地爆款库…", false);
+          payload = {
+            title,
+            summary,
+            rawText: summary,
+            platform: "other",
+            contentType: localImagePaths.length > 1 ? "gallery" : "note",
+            localImagePaths,
+            ingestMode: "manual",
+          };
+        }
+        const res = await api("POST", "/api/viral", payload);
+        busy = false;
+        await loadVault();
+        state.tab = "vault";
+        updateHeader();
+        renderBody();
+        const liveItem = (res?.item?.id && state.vaultItems.find((v) => v.id === res.item.id)) || res?.item || null;
+        toast(`✓ 已收录到「我的爆款库」${liveItem?.title ? `：${liveItem.title}` : ""}`);
+        if (!stayBatchChk.checked && liveItem) {
+          activeModalDeepFetchHook = null;
+          closeModal();
+          void openVaultDetailModal(liveItem);
+          return;
+        }
+        titleIn.value = "";
+        summaryIn.value = "";
+        revokeUploadPreviews();
+        renderUploadMediaArea();
+        syncSubmitBtnState();
+        if (liveItem) renderSavedCard(liveItem, !res?.merged);
+        else clear(feedbackSlot);
+        titleIn.focus();
+      } catch (err) {
+        busy = false;
+        renderUploadMediaArea();
+        syncSubmitBtnState();
+        renderErrorBox(err?.message || "保存失败，请重试");
+      }
     }
 
     function paintPlatformPills() {
@@ -8285,7 +8687,7 @@ export async function renderViral(root, ctx) {
             )
           ),
           el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", marginTop: "10px" } },
-            el("span", { class: "muted", style: { fontSize: "12px" } }, "已清空输入框，可直接粘贴下一条链接"),
+            el("span", { class: "muted", style: { fontSize: "12px" } }, mode === "upload" ? "已清空表单，可继续上传下一条素材" : "已清空输入框，可直接粘贴下一条链接"),
             el("button", {
               type: "button",
               class: "btn btn-primary btn-sm",
@@ -8474,24 +8876,133 @@ export async function renderViral(root, ctx) {
       }
     });
 
-    const body = el("div", { class: "col vr-ingest-modal-body" },
+    const linkPane = el("div", { class: "col", style: { gap: "10px" } },
       urlIn,
       platStrip,
-      detectHint,
+      detectHint
+    );
+    const uploadPane = el("div", { class: "col", style: { gap: "10px" } },
+      el("div", { class: "vr-upload-field" },
+        el("label", { class: "vr-upload-label" }, "标题", el("span", { class: "vr-req" }, "*")),
+        titleIn
+      ),
+      el("div", { class: "vr-upload-field" },
+        el("label", { class: "vr-upload-label" }, "简介（可选）"),
+        summaryIn
+      ),
+      el("div", { class: "vr-upload-field" },
+        el("label", { class: "vr-upload-label" }, "图片或视频", el("span", { class: "vr-req" }, "*")),
+        fileInput,
+        dropzoneEl,
+        mediaPreviewSlot
+      )
+    );
+
+    const linkTabBtn = el("button", {
+      type: "button",
+      role: "tab",
+      class: "vr-ingest-tab",
+      onClick: () => setMode("link"),
+    }, "🔗 链接收录");
+    const uploadTabBtn = el("button", {
+      type: "button",
+      role: "tab",
+      class: "vr-ingest-tab",
+      onClick: () => setMode("upload"),
+    }, "📤 上传图片 / 视频");
+
+    function setMode(next) {
+      if (busy) return;
+      mode = next === "upload" ? "upload" : "link";
+      linkTabBtn.classList.toggle("is-active", mode === "link");
+      linkTabBtn.setAttribute("aria-selected", String(mode === "link"));
+      uploadTabBtn.classList.toggle("is-active", mode === "upload");
+      uploadTabBtn.setAttribute("aria-selected", String(mode === "upload"));
+      linkPane.classList.toggle("hidden", mode !== "link");
+      uploadPane.classList.toggle("hidden", mode !== "upload");
+      clear(feedbackSlot);
+      syncSubmitBtnState();
+      setTimeout(() => (mode === "upload" ? titleIn : urlIn).focus(), 20);
+    }
+
+    titleIn.addEventListener("input", syncSubmitBtnState);
+    fileInput.addEventListener("change", () => {
+      if (fileInput.files?.length) acceptUploadFiles(fileInput.files);
+      fileInput.value = "";
+    });
+    dropzoneEl.addEventListener("click", () => { if (!busy) fileInput.click(); });
+    dropzoneEl.addEventListener("keydown", (e) => {
+      if ((e.key === "Enter" || e.key === " ") && !busy) {
+        e.preventDefault();
+        fileInput.click();
+      }
+    });
+
+    const onUploadDragEnter = (e) => {
+      if (mode !== "upload" || busy) return;
+      e.preventDefault();
+      dragDepth++;
+      dropzoneEl.classList.add("is-dragover");
+    };
+    const onUploadDragOver = (e) => {
+      if (mode !== "upload" || busy) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    };
+    const onUploadDragLeave = (e) => {
+      if (mode !== "upload") return;
+      e.preventDefault();
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) dropzoneEl.classList.remove("is-dragover");
+    };
+    const onUploadDrop = (e) => {
+      if (mode !== "upload" || busy) return;
+      e.preventDefault();
+      dragDepth = 0;
+      dropzoneEl.classList.remove("is-dragover");
+      if (e.dataTransfer?.files?.length) acceptUploadFiles(e.dataTransfer.files);
+    };
+    uploadPane.addEventListener("dragenter", onUploadDragEnter);
+    uploadPane.addEventListener("dragover", onUploadDragOver);
+    uploadPane.addEventListener("dragleave", onUploadDragLeave);
+    uploadPane.addEventListener("drop", onUploadDrop);
+
+    const onModalPaste = (e) => {
+      if (mode !== "upload" || busy || !uploadPane.isConnected) return;
+      const items = Array.from(e.clipboardData?.items || []);
+      const pastedFiles = items
+        .filter((it) => it.kind === "file")
+        .map((it) => it.getAsFile())
+        .filter(Boolean);
+      if (pastedFiles.length > 0) {
+        e.preventDefault();
+        acceptUploadFiles(pastedFiles);
+      }
+    };
+    window.addEventListener("paste", onModalPaste);
+
+    renderUploadMediaArea();
+    setMode(mode);
+
+    const body = el("div", { class: "col vr-ingest-modal-body" },
+      el("div", { class: "vr-ingest-tabs", role: "tablist", "aria-label": "收录方式" }, linkTabBtn, uploadTabBtn),
+      linkPane,
+      uploadPane,
       el("label", { class: "vr-ingest-batch-toggle" },
         stayBatchChk,
-        el("span", null, "连续收录多条（完成后留在当前窗口继续粘贴，默认抓取完直接打开详情）")
+        el("span", null, "连续收录多条（完成后留在当前窗口继续收录，默认完成后直接打开详情）")
       ),
       feedbackSlot
     );
 
-    showModal("链接收录爆款", body, [cancelFooterBtn, submitBtn], {
+    showModal("收录爆款素材", body, [cancelFooterBtn, submitBtn], {
       className: "modal-works-dir-migrate modal-vr-ingest",
       onClose: () => {
         activeModalDeepFetchHook = null;
+        window.removeEventListener("paste", onModalPaste);
+        revokeUploadPreviews();
       },
     });
-    setTimeout(() => urlIn.focus(), 40);
   }
 
   // Initial load

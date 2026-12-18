@@ -903,8 +903,16 @@ func (s *Server) upsertViralFromRequest(ctx context.Context, req viralUpsertReq,
 		}
 	}
 
-	if strings.TrimSpace(item.Title) == "" && strings.TrimSpace(item.Summary) == "" && strings.TrimSpace(item.RawText) == "" && item.CoverPath == "" && item.SourceURL == "" {
-		return viral.Item{}, false, bad("请至少提供标题、链接、描述或封面图")
+	if !merged && strings.TrimSpace(req.ContentType) == "" {
+		if strings.TrimSpace(item.VideoPath) != "" || strings.TrimSpace(item.VideoURL) != "" {
+			item.ContentType = viral.ContentVideo
+		} else if len(item.ImagePaths) > 1 {
+			item.ContentType = viral.ContentGallery
+		}
+	}
+
+	if strings.TrimSpace(item.Title) == "" && strings.TrimSpace(item.Summary) == "" && strings.TrimSpace(item.RawText) == "" && item.CoverPath == "" && item.VideoPath == "" && item.SourceURL == "" {
+		return viral.Item{}, false, bad("请至少提供标题、链接、描述、封面图或视频")
 	}
 	saved, err := s.saveViralItem(item)
 	if err != nil {
@@ -929,6 +937,23 @@ func (s *Server) viralCreate(_ http.ResponseWriter, r *http.Request) (any, error
 		return nil, err
 	}
 	return map[string]any{"ok": true, "item": item, "merged": merged}, nil
+}
+
+// viralUploadImage accepts a single raw image body (PNG/JPG/WebP/GIF, <= 8 MiB)
+// and saves it into appdir.ViralMedia() so multi-image manual uploads stay well
+// within the JSON payload limit of POST /api/viral (#669).
+func (s *Server) viralUploadImage(w http.ResponseWriter, r *http.Request) (any, error) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxViralImageBytes+1)
+	defer r.Body.Close()
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, bad("读取图片失败（单张不能超过 8MB）：" + err.Error())
+	}
+	dst, err := persistViralImageBytes(raw, "img")
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "path": dst, "size": len(raw)}, nil
 }
 
 const maxViralVideoBytes = 200 << 20 // 200 MiB cap for locally cached video files (#527, #571)
@@ -1172,7 +1197,7 @@ func (s *Server) viralClipVideo(w http.ResponseWriter, r *http.Request) (any, er
 	}
 	writtenRest, err := io.Copy(tmpFile, r.Body)
 	if err != nil {
-		return nil, bad("保存视频失败（可能超过 120MB 上限）：" + err.Error())
+		return nil, bad("保存视频失败（可能超过 200MB 上限）：" + err.Error())
 	}
 	totalBytes := int64(writtenHead) + writtenRest
 	if totalBytes < 1024 {

@@ -353,6 +353,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/viral/copy-media", s.h(s.viralCopyMedia))
 	m.HandleFunc("POST /api/viral/drag-media", s.h(s.viralDragMedia))
 	m.HandleFunc("POST /api/viral", s.h(s.viralCreate))
+	m.HandleFunc("POST /api/viral/upload-image", s.h(s.viralUploadImage))
 	m.HandleFunc("POST /api/viral/clip", s.h(s.viralClip))
 	m.HandleFunc("POST /api/viral/clip/video", s.h(s.viralClipVideo))
 	m.HandleFunc("POST /api/viral/youtube/prepare-stream", s.h(s.viralYouTubePrepareStream))

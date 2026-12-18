@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -558,5 +559,120 @@ func TestViralClipLocalVideoUploadAndRangeServe(t *testing.T) {
 	}
 	if _, err := os.Stat(upResp.VideoPath); !os.IsNotExist(err) {
 		t.Fatalf("expected deleted item's local video to be cleaned up, stat err=%v", err)
+	}
+}
+
+
+func TestViralUploadImageAndManualCreate(t *testing.T) {
+	s, cancel := setupTestServer(t, "")
+	defer cancel()
+	h := s.Handler()
+
+	// 1. Reject invalid image bytes.
+	badReq := httptest.NewRequest("POST", "http://127.0.0.1/api/viral/upload-image", strings.NewReader("not-an-image"))
+	badReq.Header.Set("X-Handraw-Token", s.Token)
+	badReq.Header.Set("Content-Type", "image/png")
+	rrBad := httptest.NewRecorder()
+	h.ServeHTTP(rrBad, badReq)
+	if rrBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid image, got %d %s", rrBad.Code, rrBad.Body.String())
+	}
+
+	// 2. Upload two valid PNG images.
+	pngBytes := tinyPNG(t)
+	var paths []string
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest("POST", "http://127.0.0.1/api/viral/upload-image", bytes.NewReader(pngBytes))
+		req.Header.Set("X-Handraw-Token", s.Token)
+		req.Header.Set("Content-Type", "image/png")
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("upload image %d failed: %d %s", i, rr.Code, rr.Body.String())
+		}
+		var res struct {
+			OK   bool   `json:"ok"`
+			Path string `json:"path"`
+			Size int    `json:"size"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &res); err != nil {
+			t.Fatalf("decode upload image resp: %v", err)
+		}
+		if !res.OK || res.Path == "" || !isSubPathOf(appdir.ViralMedia(), res.Path) {
+			t.Fatalf("unexpected upload image resp: %+v", res)
+		}
+		paths = append(paths, res.Path)
+	}
+
+	// 3. Create manual gallery item without explicit contentType -> inferred as gallery.
+	rrCreate := doReq(t, h, s.Token, "POST", "/api/viral", map[string]any{
+		"title":           "本地多图爆款测试",
+		"summary":         "这是可选简介",
+		"rawText":         "这是可选简介",
+		"platform":        "other",
+		"localImagePaths": paths,
+		"ingestMode":      "manual",
+	})
+	if rrCreate.Code != http.StatusOK {
+		t.Fatalf("create gallery viral item failed: %d %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	var createRes struct {
+		OK   bool `json:"ok"`
+		Item struct {
+			ID          string   `json:"id"`
+			ContentType string   `json:"contentType"`
+			Title       string   `json:"title"`
+			Summary     string   `json:"summary"`
+			CoverPath   string   `json:"coverPath"`
+			ImagePaths  []string `json:"imagePaths"`
+			Metrics     struct {
+				ImageCount int `json:"imageCount"`
+			} `json:"metrics"`
+		} `json:"item"`
+	}
+	if err := json.Unmarshal(rrCreate.Body.Bytes(), &createRes); err != nil {
+		t.Fatalf("decode create resp: %v", err)
+	}
+	if createRes.Item.ContentType != "gallery" || len(createRes.Item.ImagePaths) != 2 || createRes.Item.CoverPath != paths[0] || createRes.Item.Metrics.ImageCount != 2 {
+		t.Fatalf("unexpected gallery item: %+v", createRes.Item)
+	}
+
+	// 4. Upload video via X-Handraw-Token and create manual video item without explicit contentType -> inferred as video.
+	mp4Bytes := make([]byte, 4096)
+	copy(mp4Bytes[0:12], []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'})
+	vReq := httptest.NewRequest("POST", "http://127.0.0.1/api/viral/clip/video", bytes.NewReader(mp4Bytes))
+	vReq.Header.Set("X-Handraw-Token", s.Token)
+	vReq.Header.Set("Content-Type", "video/mp4")
+	rrV := httptest.NewRecorder()
+	h.ServeHTTP(rrV, vReq)
+	if rrV.Code != http.StatusOK {
+		t.Fatalf("upload video failed: %d %s", rrV.Code, rrV.Body.String())
+	}
+	var vRes struct {
+		VideoPath string `json:"videoPath"`
+	}
+	_ = json.Unmarshal(rrV.Body.Bytes(), &vRes)
+	rrVC := doReq(t, h, s.Token, "POST", "/api/viral", map[string]any{
+		"title":       "本地视频爆款测试",
+		"platform":    "other",
+		"videoPath":   vRes.VideoPath,
+		"durationSec": 42,
+		"ingestMode":  "manual",
+	})
+	if rrVC.Code != http.StatusOK {
+		t.Fatalf("create video viral item failed: %d %s", rrVC.Code, rrVC.Body.String())
+	}
+	var vcRes struct {
+		Item struct {
+			ContentType string `json:"contentType"`
+			VideoPath   string `json:"videoPath"`
+			Metrics     struct {
+				DurationSec int `json:"durationSec"`
+			} `json:"metrics"`
+		} `json:"item"`
+	}
+	_ = json.Unmarshal(rrVC.Body.Bytes(), &vcRes)
+	if vcRes.Item.ContentType != "video" || vcRes.Item.VideoPath != vRes.VideoPath || vcRes.Item.Metrics.DurationSec != 42 {
+		t.Fatalf("unexpected video item: %+v", vcRes.Item)
 	}
 }
