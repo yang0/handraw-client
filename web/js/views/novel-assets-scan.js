@@ -859,15 +859,16 @@ export function renderNovelAssetsScan(host, {
       );
     };
 
-    root.append(
-      actionBar,
-      el("section", { class: "col", style: { gap: "8px" } },
-        el("div", { class: "row", style: { gap: "8px", alignItems: "baseline" } },
-          el("h3", { class: "nsas-sec-title" }, `👤 人物角色（${humans.length}）`),
-          makeSectionSelectBtn(humans.map(({ c }) => c))
-        ),
-        charGrid
-      ),
+    const sections = [
+      charGrid.childNodes.length > 0
+        ? el("section", { class: "col", style: { gap: "8px" } },
+            el("div", { class: "row", style: { gap: "8px", alignItems: "baseline" } },
+              el("h3", { class: "nsas-sec-title" }, `👤 人物角色（${humans.length}）`),
+              makeSectionSelectBtn(humans.map(({ c }) => c))
+            ),
+            charGrid
+          )
+        : null,
       creatures.length > 0 && creatureGrid.childNodes.length > 0
         ? el("section", { class: "col", style: { gap: "8px" } },
             el("div", { class: "row", style: { gap: "8px", alignItems: "baseline", flexWrap: "wrap" } },
@@ -879,8 +880,18 @@ export function renderNovelAssetsScan(host, {
           )
         : null,
       renderSimpleSection(`🗡️ 道具 / 法宝（${(rep.props || []).length}）`, "prop", rep.props),
-      renderSimpleSection(`🏞️ 场景（${(rep.scenes || []).length}）`, "scene", rep.scenes)
-    );
+      renderSimpleSection(`🏞️ 场景（${(rep.scenes || []).length}）`, "scene", rep.scenes),
+    ].filter(Boolean);
+
+    root.append(actionBar, ...sections);
+    if (sections.length === 0) {
+      const msg = !st.showEphemeral && ephCnt > 0
+        ? `当前核心/本篇条目已清空，还有 ${ephCnt} 条已折叠龙套（可点击上方展开查看），或重新扫描。`
+        : "扫描结果为空，可重新运行「开始通盘扫描」。";
+      root.append(el("div", { class: "ns-empty-stage", style: { padding: "28px 16px" } },
+        el("span", { class: "muted", style: { fontSize: "13px" } }, msg)
+      ));
+    }
   }
 
   paint();
