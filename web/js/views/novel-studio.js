@@ -36,6 +36,7 @@ export async function renderNovelStudio(host, {
     kits: [],
     articleBooks: [],
     collapsedVols: new Set(),
+    volRenderLimits: new Map(),
     sidebarCollapsed: false,
     searchQ: "",
     tab: initialTab || "read", // read | rewrite | assets | overview
@@ -44,6 +45,8 @@ export async function renderNovelStudio(host, {
     selectedAdaptationPath: "",
     chapterData: null,
     loadingChapter: false,
+    loadSeq: 0,
+    refreshingMeta: false,
     disposeTab: null,
   };
 
@@ -92,9 +95,11 @@ export async function renderNovelStudio(host, {
       st.adaptation = res.adaptation || st.manifest.activeAdaptation || "漫剧主线版";
       st.adaptations = res.adaptations || [st.adaptation];
       st.recipe = res.recipe || {};
-      st.volumes = res.volumes || [];
-      st.bundles = res.bundles || [];
-      st.flatChapters = [];
+      st.volumes.length = 0;
+      (res.volumes || []).forEach((v) => st.volumes.push(v));
+      st.bundles.length = 0;
+      (res.bundles || []).forEach((b) => st.bundles.push(b));
+      st.flatChapters.length = 0;
       st.volumes.forEach((v) => {
         (v.chapters || []).forEach((c) => st.flatChapters.push(c));
       });
@@ -120,17 +125,84 @@ export async function renderNovelStudio(host, {
     }
   }
 
+  function updateSidebarActive() {
+    const prev = sidebar.querySelectorAll(".ns-ch-item.is-active");
+    prev.forEach((n) => n.classList.remove("is-active"));
+    let target = null;
+    if (st.selectedAdaptationPath) {
+      target = sidebar.querySelector(`.ns-ch-item[data-adapt-path="${CSS.escape(st.selectedAdaptationPath)}"]`);
+    } else if (st.selectedKey) {
+      target = sidebar.querySelector(`.ns-ch-item[data-key="${CSS.escape(st.selectedKey)}"]`);
+    }
+    if (target) {
+      target.classList.add("is-active");
+    } else if (st.selectedKey && !st.selectedAdaptationPath && !st.searchQ.trim()) {
+      paintSidebar();
+    }
+  }
+
+  function updateSidebarDots() {
+    const byKey = new Map();
+    st.flatChapters.forEach((c) => byKey.set(c.key, c));
+    sidebar.querySelectorAll(".ns-ch-item[data-key]").forEach((row) => {
+      const ch = byKey.get(row.dataset.key);
+      if (!ch) return;
+      const dot = row.querySelector(".ns-dot");
+      if (!dot) return;
+      let dotCls = "is-draft";
+      let dotTitle = "未改写";
+      if (ch.status === "done") { dotCls = "is-done"; dotTitle = `已出图 ${ch.doneImages || ""} 页`; }
+      else if (ch.hasAdaptation) { dotCls = "is-rw"; dotTitle = "已改写"; }
+      dot.className = `ns-dot ${dotCls}`;
+      dot.title = dotTitle;
+    });
+  }
+
+  async function refreshTreeMetadataOnly() {
+    if (!st.activeDir || st.refreshingMeta) return;
+    st.refreshingMeta = true;
+    try {
+      const q = new URLSearchParams({ dir: st.activeDir });
+      if (st.adaptation) q.set("adaptation", st.adaptation);
+      const res = await api("GET", `/api/novel-studio/tree?${q.toString()}`);
+      const prevBundlesLen = st.bundles.length;
+      st.manifest = res.manifest || {};
+      st.adaptation = res.adaptation || st.manifest.activeAdaptation || "漫剧主线版";
+      st.adaptations = res.adaptations || [st.adaptation];
+      st.recipe = res.recipe || {};
+      st.volumes.length = 0;
+      (res.volumes || []).forEach((v) => st.volumes.push(v));
+      st.bundles.length = 0;
+      (res.bundles || []).forEach((b) => st.bundles.push(b));
+      st.flatChapters.length = 0;
+      st.volumes.forEach((v) => {
+        (v.chapters || []).forEach((c) => st.flatChapters.push(c));
+      });
+      if (st.bundles.length !== prevBundlesLen) {
+        paintSidebar();
+      } else {
+        updateSidebarDots();
+      }
+    } catch {
+      // ignore transient refresh failure
+    } finally {
+      st.refreshingMeta = false;
+    }
+  }
+
   async function loadChapter(key, { adaptationPath = "", silent = false } = {}) {
     if (!st.activeDir || (!key && !adaptationPath)) return;
+    const seq = ++st.loadSeq;
     st.selectedKey = key;
     st.selectedAdaptationPath = adaptationPath;
     st.loadingChapter = true;
-    if (!silent) paintSidebar();
+    if (!silent) updateSidebarActive();
     try {
       const q = new URLSearchParams({ dir: st.activeDir, adaptation: st.adaptation });
       if (key) q.set("key", key);
       if (adaptationPath) q.set("adaptationPath", adaptationPath);
       const res = await api("GET", `/api/novel-studio/chapter/read?${q.toString()}`);
+      if (seq !== st.loadSeq) return;
       st.chapterData = res;
       if (key) {
         const ch = st.flatChapters.find((c) => c.key === key);
@@ -140,11 +212,14 @@ export async function renderNovelStudio(host, {
         }).catch(() => {});
       }
     } catch (e) {
+      if (seq !== st.loadSeq) return;
       toast(e?.message || "读取章节失败", { type: "error" });
       st.chapterData = null;
     } finally {
-      st.loadingChapter = false;
-      paintAll();
+      if (seq === st.loadSeq) {
+        st.loadingChapter = false;
+        if (!silent) paintMain();
+      }
     }
   }
 
@@ -290,6 +365,8 @@ export async function renderNovelStudio(host, {
   }
 
   function paintSidebar() {
+    const prevTree = sidebar.querySelector(".ns-tree");
+    const prevScroll = prevTree ? prevTree.scrollTop : 0;
     clear(sidebar);
     sidebar.classList.toggle("is-collapsed", st.sidebarCollapsed);
     if (st.sidebarCollapsed) return;
@@ -326,16 +403,19 @@ export async function renderNovelStudio(host, {
 
     const treeBox = el("div", { class: "ns-tree" });
     const renderTreeList = () => {
+      const savedScroll = treeBox.scrollTop;
       clear(treeBox);
       if (!st.activeDir) return;
       const q = st.searchQ.trim().toLowerCase();
       const showVolHeaders = st.volumes.length > 1 || (st.volumes[0] && st.volumes[0].title !== "正文");
+      const frag = document.createDocumentFragment();
       st.volumes.forEach((vol) => {
-        const chs = (vol.chapters || []).filter((c) => !q || (c.title || "").toLowerCase().includes(q));
+        const allChs = vol.chapters || [];
+        const chs = q ? allChs.filter((c) => (c.title || "").toLowerCase().includes(q)) : allChs;
         if (q && !chs.length) return;
         const isCollapsed = !q && st.collapsedVols.has(vol.dir);
         if (showVolHeaders) {
-          treeBox.appendChild(el("div", {
+          frag.appendChild(el("div", {
             class: "ns-vol-row",
             onClick: () => {
               if (st.collapsedVols.has(vol.dir)) st.collapsedVols.delete(vol.dir);
@@ -349,31 +429,44 @@ export async function renderNovelStudio(host, {
           ));
         }
         if (!isCollapsed) {
-          chs.forEach((ch) => {
+          const selIdx = (!q && !st.selectedAdaptationPath) ? chs.findIndex((c) => c.key === st.selectedKey) : -1;
+          const storedLim = st.volRenderLimits.get(vol.dir) || 250;
+          const limit = q ? 250 : Math.max(storedLim, selIdx >= 0 ? selIdx + 60 : 250);
+          const slice = chs.slice(0, limit);
+          slice.forEach((ch) => {
             const isSel = ch.key === st.selectedKey && !st.selectedAdaptationPath;
             let dotCls = "is-draft";
             let dotTitle = "未改写";
             if (ch.status === "done") { dotCls = "is-done"; dotTitle = `已出图 ${ch.doneImages || ""} 页`; }
             else if (ch.hasAdaptation) { dotCls = "is-rw"; dotTitle = "已改写"; }
-            treeBox.appendChild(el("div", {
+            frag.appendChild(el("div", {
               class: `ns-ch-item${isSel ? " is-active" : ""}${showVolHeaders ? " is-indented" : ""}`,
+              dataset: { key: ch.key },
               onClick: () => void loadChapter(ch.key),
             },
               el("span", { class: `ns-dot ${dotCls}`, title: dotTitle }),
               el("span", { class: "ns-ch-name", title: ch.title }, ch.title)
             ));
           });
+          if (!q && chs.length > limit) {
+            const rest = chs.length - limit;
+            frag.appendChild(el("div", { class: "ns-tree-more" },
+              el("button", { type: "button", class: "pc-link-btn", style: { fontSize: "11.5px" }, onClick: () => { st.volRenderLimits.set(vol.dir, limit + 300); renderTreeList(); } }, `展开更多（剩余 ${rest}）`),
+              el("button", { type: "button", class: "pc-link-btn muted", style: { fontSize: "11px" }, onClick: () => { st.volRenderLimits.set(vol.dir, chs.length); renderTreeList(); } }, "全部")
+            ));
+          }
         }
       });
 
       if (st.bundles.length > 0 && !q) {
-        treeBox.appendChild(el("div", { class: "ns-vol-row", style: { marginTop: "8px" } },
+        frag.appendChild(el("div", { class: "ns-vol-row", style: { marginTop: "8px" } },
           el("strong", null, `📦 合集改写 (${st.bundles.length})`)
         ));
         st.bundles.forEach((b) => {
           const isSel = st.selectedAdaptationPath === b.path;
-          treeBox.appendChild(el("div", {
+          frag.appendChild(el("div", {
             class: `ns-ch-item is-indented${isSel ? " is-active" : ""}`,
+            dataset: { adaptPath: b.path },
             onClick: () => void loadChapter(b.sourceChapters?.[0] || "", { adaptationPath: b.path }),
           },
             el("span", { class: `ns-dot ${b.status === "done" ? "is-done" : "is-rw"}` }),
@@ -383,8 +476,10 @@ export async function renderNovelStudio(host, {
       }
 
       if (!st.flatChapters.length) {
-        treeBox.appendChild(el("div", { class: "muted", style: { padding: "24px 12px", textAlign: "center", fontSize: "12px" } }, "尚未导入章节，点击下方导入小说或新卷"));
+        frag.appendChild(el("div", { class: "muted", style: { padding: "24px 12px", textAlign: "center", fontSize: "12px" } }, "尚未导入章节，点击下方导入小说或新卷"));
       }
+      treeBox.appendChild(frag);
+      if (savedScroll > 0) treeBox.scrollTop = savedScroll;
     };
     renderTreeList();
 
@@ -399,6 +494,7 @@ export async function renderNovelStudio(host, {
     ) : null;
 
     sidebar.append(head, st.activeDir ? qIn : null, treeBox, foot);
+    if (prevScroll > 0) treeBox.scrollTop = prevScroll;
   }
 
   function renderOverview(stage) {
@@ -596,7 +692,7 @@ export async function renderNovelStudio(host, {
           await api("POST", "/api/novel-studio/projects/meta", { dir: st.activeDir, activeAdaptation: name }).catch(() => {});
           await loadTree();
         },
-        onTreeRefresh: () => void loadTree(),
+        onTreeRefresh: () => void refreshTreeMetadataOnly(),
         onOpenChapter: (k, opts) => void loadChapter(k, opts),
         onTurnComic: () => void turnCurrentToComic(),
       });

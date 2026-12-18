@@ -21,6 +21,8 @@ const QUICK_CHIPS = [
 ];
 
 const TARGET_RUNE_OPTIONS = [800, 1200, 1800, 2500, 3500, 5000, 8000];
+let _cachedSkills = null;
+const _notifiedBatchJobs = new Set();
 
 /**
  * Two-column Rewrite Studio (#662, #665):
@@ -48,7 +50,7 @@ export function renderNovelRewrite(host, {
     : (recipe.preset === "motion_comic" ? "first_person_hook" : recipe.preset);
   const initFormat = (recipe?.formatManual && recipe?.format !== "motion_comic") ? (recipe.format || "") : "";
   const st = {
-    skills: FALLBACK_SKILLS.slice(),
+    skills: _cachedSkills ? _cachedSkills.slice() : FALLBACK_SKILLS.slice(),
     curRecipe: { preset: normPreset, format: "", formatManual: false, narrativePov: normPreset === "first_person_hook" ? "first_person" : "", targetRunes: 1800, keepDialogues: true, deAI: false, stylePrompt: "", ...recipe, preset: normPreset, format: initFormat, formatManual: Boolean(recipe?.formatManual && initFormat) },
     draft: chapterData?.adaptationText || "",
     handoff: chapterData?.adaptationMeta?.handoffSummary || "",
@@ -69,6 +71,69 @@ export function renderNovelRewrite(host, {
 
   const root = el("div", { class: "nsrw-shell" });
   host.appendChild(root);
+
+  let disposed = false;
+  let pollingInFlight = false;
+
+  // Persistent batch progress banner updated in-place to avoid full-tree re-renders & jitter (#672).
+  const batchTitleEl = el("span", { class: "nsrw-batch-title" });
+  const batchCountEl = el("span", { class: "nsrw-batch-count mono" });
+  const batchFailEl = el("span", { class: "nsrw-batch-fail", hidden: true });
+  const batchFillEl = el("div", { class: "nsrw-batch-fill" });
+  const batchStopBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm nsrw-batch-stop",
+    onClick: async () => {
+      const jid = st.batchJob?.id;
+      if (!jid) return;
+      batchStopBtn.disabled = true;
+      try {
+        await api("POST", "/api/novel-studio/rewrite/batch/stop", { jobId: jid });
+        toast("已请求停止（已完成章节已保存）");
+        void pollBatchStatus();
+      } finally {
+        if (!disposed) batchStopBtn.disabled = false;
+      }
+    },
+  }, "停止");
+  const batchBanner = el("div", { class: "nsrw-batch-strip", hidden: true },
+    el("span", { class: "nsrw-batch-dot", "aria-hidden": "true" }),
+    el("div", { class: "nsrw-batch-strip-main" },
+      el("div", { class: "nsrw-batch-strip-top" },
+        el("span", { class: "nsrw-batch-label" }, "批量改写中"),
+        batchTitleEl,
+        batchFailEl,
+        batchCountEl
+      ),
+      el("div", { class: "nsrw-batch-bar" }, batchFillEl)
+    ),
+    batchStopBtn
+  );
+
+  function syncBatchBanner() {
+    const job = st.batchJob;
+    if (!job || job.status !== "running") {
+      batchBanner.hidden = true;
+      return;
+    }
+    const completed = job.completed || 0;
+    const failed = job.failed || 0;
+    const done = completed + failed;
+    const tot = Math.max(1, job.total || 1);
+    const pct = Math.min(100, Math.round((done / tot) * 100));
+    batchTitleEl.textContent = job.currentLabel || "准备中…";
+    batchTitleEl.title = job.currentLabel || "";
+    batchCountEl.textContent = `${completed} / ${job.total || 0} · ${pct}%`;
+    if (failed > 0) {
+      batchFailEl.hidden = false;
+      batchFailEl.textContent = `失败 ${failed}`;
+    } else {
+      batchFailEl.hidden = true;
+    }
+    batchFillEl.classList.toggle("is-indeterminate", done === 0);
+    batchFillEl.style.width = done === 0 ? "32%" : `${pct}%`;
+    batchBanner.hidden = false;
+  }
 
   const onDocClick = () => {
     if (st.moreMenuOpen) {
@@ -95,9 +160,26 @@ export function renderNovelRewrite(host, {
     }, 500);
   }
 
+  function notifyBatchTerminalOnce(job) {
+    if (!job?.id) return;
+    if (_notifiedBatchJobs.has(job.id)) return;
+    _notifiedBatchJobs.add(job.id);
+    if (job.status === "done") {
+      const failNote = job.failed > 0 ? `，失败 ${job.failed} 章${job.lastError ? `（${job.lastError}）` : ""}` : "";
+      toast(`✓ 批量改写完成（成功 ${job.completed || 0} 章${failNote}）`, job.failed > 0 ? { type: "warn" } : undefined);
+    } else if (job.status === "error") {
+      toast(`批量改写失败（${job.lastError || "请检查模型配置"}）`, { type: "error" });
+    } else if (job.status === "stopped") {
+      toast(`批量改写已停止（已完成 ${job.completed || 0} 章）`);
+    }
+  }
+
   async function pollBatchStatus() {
+    if (disposed || pollingInFlight) return;
+    pollingInFlight = true;
     try {
       const res = await api("GET", `/api/novel-studio/rewrite/batch/status?dir=${encodeURIComponent(projectDir)}`);
+      if (disposed) return;
       const job = res?.job || null;
       st.batchJob = job;
       if (job?.status === "running") {
@@ -105,40 +187,44 @@ export function renderNovelRewrite(host, {
           st.lastBatchCompleted = job.completed || 0;
           onTreeRefresh?.();
         }
-        paint();
+        syncBatchBanner();
       } else {
         stopPoll();
-        if (job?.status === "done") {
-          const failNote = job.failed > 0 ? `，失败 ${job.failed} 章${job.lastError ? `（${job.lastError}）` : ""}` : "";
-          toast(`✓ 批量改写完成（成功 ${job.completed} 章${failNote}）`, job.failed > 0 ? { type: "warn" } : undefined);
-          onTreeRefresh?.();
-        } else if (job?.status === "error") {
-          toast(`批量改写失败（${job.lastError || "请检查模型配置"}）`, { type: "error" });
-          onTreeRefresh?.();
-        } else if (job?.status === "stopped") {
-          toast(`批量改写已停止（已完成 ${job.completed || 0} 章）`);
-          onTreeRefresh?.();
+        if (job && (job.status === "done" || job.status === "error" || job.status === "stopped")) {
+          const wasNotified = _notifiedBatchJobs.has(job.id);
+          notifyBatchTerminalOnce(job);
+          if (!wasNotified) onTreeRefresh?.();
         }
         st.lastBatchCompleted = 0;
-        paint();
+        syncBatchBanner();
       }
     } catch {
       stopPoll();
+    } finally {
+      pollingInFlight = false;
     }
   }
 
-  void api("GET", "/api/novel-studio/skills").then((res) => {
-    if (Array.isArray(res?.items) && res.items.length) {
-      st.skills = res.items;
-      paint();
-    }
-  }).catch(() => {});
+  if (!_cachedSkills) {
+    void api("GET", "/api/novel-studio/skills").then((res) => {
+      if (Array.isArray(res?.items) && res.items.length) {
+        _cachedSkills = res.items;
+        if (!disposed) {
+          st.skills = _cachedSkills.slice();
+          paint();
+        }
+      }
+    }).catch(() => {});
+  }
 
   void api("GET", `/api/novel-studio/rewrite/batch/status?dir=${encodeURIComponent(projectDir)}`).then((res) => {
+    if (disposed) return;
     if (res?.job?.status === "running") {
       st.batchJob = res.job;
+      st.lastBatchCompleted = res.job.completed || 0;
+      stopPoll();
       st.pollTimer = setInterval(() => void pollBatchStatus(), 1800);
-      paint();
+      syncBatchBanner();
     }
   }).catch(() => {});
 
@@ -540,12 +626,13 @@ export function renderNovelRewrite(host, {
           recipe: st.curRecipe,
         });
         st.batchJob = res.job;
+        if (res.job?.id) _notifiedBatchJobs.delete(res.job.id);
         st.lastBatchCompleted = 0;
         stopPoll();
         st.pollTimer = setInterval(() => void pollBatchStatus(), 1800);
         closeModal();
         toast(`✓ 已开始批量改写 ${res.job?.total || ordered.length} 章`);
-        paint();
+        syncBatchBanner();
       } catch (e) {
         submitting = false;
         updateSummary();
@@ -635,31 +722,7 @@ export function renderNovelRewrite(host, {
       return;
     }
 
-    const batchBanner = st.batchJob?.status === "running" ? (() => {
-      const done = (st.batchJob.completed || 0) + (st.batchJob.failed || 0);
-      const tot = Math.max(1, st.batchJob.total || 1);
-      const pct = Math.min(100, Math.round((done / tot) * 100));
-      return el("div", { class: "nsrw-batch-strip" },
-        el("div", { class: "nsrw-batch-strip-main" },
-          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
-            el("span", { class: "nsrw-batch-strip-txt" }, `⏳ 批量改写 ${st.batchJob.completed || 0}/${st.batchJob.total || 0}${st.batchJob.failed ? `（失败 ${st.batchJob.failed}）` : ""} · ${st.batchJob.currentLabel || "准备中…"}`),
-            el("span", { class: "mono muted", style: { fontSize: "10.5px" } }, `${pct}%`)
-          ),
-          el("div", { class: "nsrw-batch-bar" }, el("div", { class: "nsrw-batch-fill", style: { width: `${pct}%` } }))
-        ),
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          style: { height: "22px", fontSize: "11px", flex: "0 0 auto" },
-          onClick: async () => {
-            await api("POST", "/api/novel-studio/rewrite/batch/stop", { jobId: st.batchJob.id });
-            toast("已请求停止（已完成章节已保存）");
-            void pollBatchStatus();
-          },
-        }, "停止")
-      );
-    })() : null;
-
+    syncBatchBanner();
     const grid = el("div", { class: "nsrw-split" + (st.showLeft ? "" : " is-right-only") });
 
     // === LEFT COLUMN: Top Original (flex: 1) + Bottom Pinned Rewrite Composer ===
@@ -985,6 +1048,7 @@ export function renderNovelRewrite(host, {
 
   paint();
   return () => {
+    disposed = true;
     stopPoll();
     if (st.recipeSaveTimer) clearTimeout(st.recipeSaveTimer);
     document.removeEventListener("click", onDocClick);
