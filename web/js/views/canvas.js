@@ -9138,7 +9138,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       const refHint = charDescs.length
         ? `已知固定角色：${charDescs.join("；")}。请在每页主题中直接写出具体角色名与简短核心穿搭特征。`
         : (refNodes.length ? "保持同一固定主角形象连贯出场。" : "");
-      const ask = `请将这个主题拆分为 ${count} 张连续推进、各不相同的故事场景图文分镜（严格输出 ${count} 条 fields.prompt，output.repeat 固定为 1，并为每页搭配最匹配的图型 layout）：「${seed}」。${refHint}【极其重要：生图时每张图完全无上下文，每条主题必须 40~90 字完全自包含——严禁使用「她/他/两人/他们/主角/对方/同上」等裸代词或「终于回应/约定」等抽象概括，必须写清具体是谁（名字+穿搭）、具体时间地点、可被画出来的动作神态与关键物件。】`;
+      const ask = `请将这个主题拆分为 ${count} 张连续推进、各不相同的故事场景图文分镜（严格输出 ${count} 条 fields.prompt，output.repeat 固定为 1，并为每页搭配最匹配的图型 layout）：「${seed}」。${refHint}【严禁出封面主题图：若为漫画/故事/连载，不要在第 1 页画封面海报或大标题引导页，第 1 页直接进入故事第 1 幕真实剧情开讲，优先选用 SB-006/SC-025/SB-003/SB-007/SC-005/SB-002 等故事分镜图型，不要选 SC-001 封面卡。】【极其重要：生图时每张图完全无上下文，每条主题必须 40~90 字完全自包含——严禁使用「她/他/两人/他们/主角/对方/同上」等裸代词或「终于回应/约定」等抽象概括，必须写清具体是谁（名字+穿搭）、具体时间地点、可被画出来的动作神态与关键物件。】`;
       const res = await api("POST", "/api/canvas/assistant", {
         prompt: ask,
         modelRef: state.assistantModelRef || readModelPref("canvas", "text") || "",

@@ -2240,12 +2240,21 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 	ipMode := NormalizeIPRefMode(firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
 	useIPPlanning := hasIPRefs && ipMode != IPRefModeNone
 
+	isComicBatch := isComicOrStoryText(b.Persona.Niche + " " + it.Topic)
 	var sys strings.Builder
 	sys.WriteString("你是资深小红书图文内容策划主编。请根据博主身份、单篇选题和目标图片张数，规划一套结构清晰的多页内容分镜。\n")
 	sys.WriteString("硬性要求：\n")
-	sys.WriteString(fmt.Sprintf("1. 必须严格规划 %d 页分镜：第 1 页为小红书封面图（role=cover），中间页为核心干货/步骤/对比（role=body），最后一页（张数>=3时）为总结清单或互动引导（role=summary）。\n", count))
+	if isComicBatch {
+		sys.WriteString(fmt.Sprintf("1. 必须严格规划 %d 页漫画/故事分镜：**严禁在第 1 页做封面主题图或大标题海报页！**第 1 页（role=cover）直接进入故事第 1 幕真实剧情画面与动作，中间页（role=body）顺叙推进剧情，最后一页（张数>=3时，role=summary）自然收束或留悬念。\n", count))
+	} else {
+		sys.WriteString(fmt.Sprintf("1. 必须严格规划 %d 页分镜：第 1 页为小红书封面图（role=cover），中间页为核心干货/步骤/对比（role=body），最后一页（张数>=3时）为总结清单或互动引导（role=summary）。\n", count))
+	}
 	sys.WriteString("2. 视觉构图、笔触、色调、光影与版式交由生图模型结合画风和图型自行发挥，请勿编写镜头角度或留白排版指令（如特写、镜头视角、画面留白放标题等），也不要拆分为两个字段。**单张自包含铁律**：生图模型每次只看当前这一页，没有任何上下文！每页只输出：title（简短页签，<=10字）和 theme（统一在单一字段内按「主题：……\\n文案：……」格式写出：主题部分 40~90 字，必须写齐具体人物身份/角色名（严禁裸代词「她/他/两人/主角/对方」）、具体时间地点、可被画出来的动作神态与关键物件，不用写「开头吸引画面：」「封面：」等角色标签；文案部分给出呈现在该图上的精炼小红书文案/金句/要点）。\n")
-	sys.WriteString("3. 特别注意：第 1 页（role=cover）是小红书封面图，请在 theme 中直接给出有点击欲的封面主题/主标题（可注明这是小红书封面图）；后续内容页与结尾页紧扣博主身份与本篇选题、语义自洽具体，不要在 theme 中写「小红书第X张卡片」「总主题」等元标注（系统会在生图时自动作为不显示在图上的隐藏背景附带给生图模型）。\n")
+	if isComicBatch {
+		sys.WriteString("3. 特别注意：第 1 页直接开始讲故事，不要画封面标题图；后续内容页与结尾页紧扣角色与本篇故事顺叙推进，不要在 theme 中写「封面」「小红书第X张卡片」「总主题」等元标注（系统会在生图时自动作为不显示在图上的隐藏背景附带给生图模型）。\n")
+	} else {
+		sys.WriteString("3. 特别注意：第 1 页（role=cover）是小红书封面图，请在 theme 中直接给出有点击欲的封面主题/主标题（可注明这是小红书封面图）；后续内容页与结尾页紧扣博主身份与本篇选题、语义自洽具体，不要在 theme 中写「小红书第X张卡片」「总主题」等元标注（系统会在生图时自动作为不显示在图上的隐藏背景附带给生图模型）。\n")
+	}
 	nextRule := 4
 	if useIPPlanning {
 		switch ipMode {
@@ -2444,7 +2453,11 @@ func (r *XHSBatchRunner) planSingleXHSSlide(ctx context.Context, b *XHSBatchDoc,
 	sys.WriteString(fmt.Sprintf("1. 当前目标页是第 %d/%d 页（P%d，页面角色 role=%s）。你只需输出这一页的新分镜，必须与紧邻上一页和下一页自然承接，严禁与前后页内容重复或撞车。\n", slideIdx+1, total, slideIdx+1, targetRole))
 	sys.WriteString("2. 视觉构图、笔触、色调与版式交由生图模型结合画风和图型自行发挥，请勿写镜头角度或留白排版指令（如特写、镜头视角、画面留白放标题等），也不要拆成两个字段。**单张自包含铁律**：生图模型每次只看当前这一页，没有任何上下文！只输出：title（简短页签，<=10字）和 theme（统一按「主题：……\\n文案：……」格式：主题部分 40~90 字，必须写齐具体人物身份/角色名（严禁裸代词「她/他/两人/主角/对方」）、具体时间地点、可被画出来的动作神态与关键物件，不用写「开头吸引画面：」「封面：」等标签；文案部分给出呈现在该图上的精炼文案/金句/要点）。\n")
 	if targetRole == "cover" || slideIdx == 0 {
-		sys.WriteString("3. 本页是小红书封面图（role=cover）：theme 中请直接给出更有点击欲、差异化的封面主题与主标题（可注明「小红书封面图：…」）。\n")
+		if isComicOrStoryText(b.Persona.Niche + " " + it.Topic) {
+			sys.WriteString("3. 本页是漫画/故事第 1 幕开场：**严禁做封面主题图或大标题海报页**，请直接从故事第 1 幕真实剧情画面与动作开讲。\n")
+		} else {
+			sys.WriteString("3. 本页是小红书封面图（role=cover）：theme 中请直接给出更有点击欲、差异化的封面主题与主标题（可注明「小红书封面图：…」）。\n")
+		}
 	} else {
 		sys.WriteString("3. 本页为内容页/总结页：theme 需语义自洽、干货具体，严禁写「小红书第X张卡片」「总主题」等元标注。\n")
 	}

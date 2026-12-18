@@ -75,12 +75,31 @@ var (
 		"SC-001", "IG-007", "SC-010", "IG-003", "SC-020", "SC-007",
 		"IG-008", "SC-025", "SC-024", "IG-032", "SC-005", "SC-023",
 	}
+	safeStoryLayouts = []string{
+		"SB-006", "SC-025", "SB-003", "SB-007", "SC-005", "SB-002", "SC-007", "SC-024",
+	}
+	comicOrStoryKeywords = []string{
+		"漫画", "漫剧", "条漫", "四格", "多格", "绘本", "连载", "故事", "分镜", "剧情",
+	}
 	defaultFillEmotions = []string{
 		"开心比心", "加油打气", "谢谢老板", "收到没问题",
 		"害羞捂脸", "委屈巴巴", "无语扶额", "惊呆了",
 		"晚安睡觉", "早安问候", "哈哈大笑", "摸鱼喝茶",
 	}
 )
+
+func isComicOrStoryText(s string) bool {
+	for _, kw := range comicOrStoryKeywords {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isComicOrStoryFill(req canvasSlotFillRequest) bool {
+	return req.PresetID == "role_series" || isComicOrStoryText(req.Topic)
+}
 
 func clampCanvasSlotFillReq(req *canvasSlotFillRequest) {
 	req.PresetID = strings.TrimSpace(req.PresetID)
@@ -169,6 +188,10 @@ func buildFallbackSlotFill(req canvasSlotFillRequest) canvasSlotFillResult {
 		}
 		return res
 	}
+	layoutPool := safeFillLayouts
+	if isComicOrStoryFill(req) {
+		layoutPool = safeStoryLayouts
+	}
 	for i := 0; i < req.PageCount; i++ {
 		t := cleanT
 		if req.PageCount > 1 {
@@ -177,7 +200,7 @@ func buildFallbackSlotFill(req canvasSlotFillRequest) canvasSlotFillResult {
 		res.Pages = append(res.Pages, canvasSlotPage{
 			Topic:  t,
 			Copy:   "",
-			Layout: safeFillLayouts[i%len(safeFillLayouts)],
+			Layout: layoutPool[i%len(layoutPool)],
 		})
 	}
 	return res
@@ -186,6 +209,9 @@ func buildFallbackSlotFill(req canvasSlotFillRequest) canvasSlotFillResult {
 func (s *Server) validLayoutCodeSet() map[string]bool {
 	out := make(map[string]bool, 64)
 	for _, code := range safeFillLayouts {
+		out[code] = true
+	}
+	for _, code := range safeStoryLayouts {
 		out[code] = true
 	}
 	if p := s.Pack(); p != nil {
@@ -200,7 +226,7 @@ func (s *Server) validLayoutCodeSet() map[string]bool {
 
 func stripLeadingPageTag(s string) string {
 	t := strings.TrimSpace(s)
-	for _, pref := range []string{"封面：", "封面:", "封面主视觉：", "开头吸引画面：", "结尾总结卡："} {
+	for _, pref := range []string{"封面：", "封面:", "封面图：", "漫画封面：", "故事封面：", "开篇封面：", "封面主视觉：", "开头吸引画面：", "结尾总结卡："} {
 		t = strings.TrimPrefix(t, pref)
 	}
 	return strings.TrimSpace(t)
@@ -316,7 +342,12 @@ func (s *Server) normalizeSlotFillResult(req canvasSlotFillRequest, raw *canvasS
 			pg.Layout = ""
 		} else {
 			pg.Topic = ensureSlotTopicSelfContained(pg.Topic, req.Topic, out.Characters)
-			if !validLayouts[pg.Layout] {
+			if isComicOrStoryFill(req) {
+				// Comics/story series never start with a cover card or infographic (#648).
+				if !validLayouts[pg.Layout] || pg.Layout == "SC-001" || strings.HasPrefix(pg.Layout, "IG-") {
+					pg.Layout = safeStoryLayouts[i%len(safeStoryLayouts)]
+				}
+			} else if !validLayouts[pg.Layout] {
 				pg.Layout = safeFillLayouts[i%len(safeFillLayouts)]
 			}
 		}
@@ -360,7 +391,11 @@ func buildCanvasSlotFillPrompt(req canvasSlotFillRequest) string {
 	case "xhs_batch":
 		modeHint = "同时输出 persona（name/niche/audience/tone/pillars/taboos）；pages 请严格输出 4 条差异化初始选题（topic 写高吸引标题，copy 写切入角度，layout 留空）。"
 	default:
-		modeHint = fmt.Sprintf("pages 请严格输出 %d 页连续推进且【每页完全自包含、无上下文也能独立生图】的图文分镜（copy 写精炼画面文案；不要写「封面：」前缀；layout 从 SC-001/IG-007/SC-010/IG-003/SC-020/SC-007/IG-008/SC-025/SC-024/SC-005 中按每页定位挑选，勿全部重复同一编号）。", req.PageCount)
+		if isComicOrStoryFill(req) {
+			modeHint = fmt.Sprintf("pages 请严格输出 %d 页连续推进且【每页完全自包含、无上下文也能独立生图】的漫画/故事分镜。【严禁出封面主题图】：不要在第 1 页画封面图、海报式大标题图或目录简介页，第 1 页直接进入故事第 1 幕真实剧情画面与动作，从第 1 页一路连续讲到最后 1 页！copy 写该页简短台词或剧情字幕；不要写「封面：」前缀；layout 仅从纯漫画/故事分镜图型 SB-006/SC-025/SB-003/SB-007/SC-005/SB-002/SC-007/SC-024 中按节奏轮换，严禁使用 SC-001 封面卡或 IG-* 干货信息图。", req.PageCount)
+		} else {
+			modeHint = fmt.Sprintf("pages 请严格输出 %d 页连续推进且【每页完全自包含、无上下文也能独立生图】的图文分镜（copy 写精炼画面文案；不要写「封面：」前缀；layout 从 SC-001/IG-007/SC-010/IG-003/SC-020/SC-007/IG-008/SC-025/SC-024/SC-005 中按每页定位挑选，勿全部重复同一编号）。", req.PageCount)
+		}
 	}
 	charHint := "characters 必须为空数组 []。"
 	if req.CharacterCount > 0 {

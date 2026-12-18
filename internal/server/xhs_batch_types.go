@@ -939,7 +939,11 @@ func defaultLayoutForNovelVisualKind(visualKind, formatStrategy, configuredLayou
 	vk := strings.ToLower(strings.TrimSpace(visualKind))
 	if vk == "" {
 		if idx == 0 {
-			vk = "cover"
+			if strategy == FormatStrategyComicStoryboard {
+				vk = "comic_panel"
+			} else {
+				vk = "cover"
+			}
 		} else if total >= 3 && idx == total-1 {
 			vk = "cliffhanger"
 		} else {

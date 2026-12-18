@@ -1668,7 +1668,7 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 	switch strategy {
 	case FormatStrategyComicStoryboard:
 		strategyGuide = `图型编排策略为「纯漫剧分镜流」：
-- 第 1 页（visualKind=cover）选用 SB-004（顶部大格开场）或 SC-001，给出极具悬念张力的封面大标题与开场冲突画面内容；
+- 第 1 页（visualKind=comic_panel）：**严禁出封面主题图或大标题海报页！**直接进入故事第 1 幕真实剧情画面与动作，选用 SB-006 / SB-003 / SC-025 / SB-007 开篇；
 - 中间页（visualKind=comic_panel）从 SB-002（四格起承转合）、SB-003（大格+小格）、SB-006（中央大格爆发）、SB-007（对角切割）、SB-008（Z字阅读）、SC-025（漫画型社媒卡）中按戏剧张力轮换，theme 中写清每格的动作推进与简短人物台词/旁白；
 - 最后一页（visualKind=cliffhanger）选用 SB-005（底部大格收尾），停在反转悬念最高潮处。`
 	case FormatStrategySocialStoryCards:
@@ -1683,10 +1683,10 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 - 最后一页（visualKind=cliffhanger）选用 SC-014 或 SB-005 抛出细思极恐的未解伏笔。`
 	case FormatStrategySingleLayout:
 		locked := firstStr(strings.TrimSpace(b.VisualConfig.Layout), "SB-002")
-		strategyGuide = fmt.Sprintf(`图型编排策略为「锁定单一图型」：所有页的 layout 统一填 "%s"，按封面钩子 → 冲突递进 → 结尾断章悬念规划每页剧情文案。`, locked)
+		strategyGuide = fmt.Sprintf(`图型编排策略为「锁定单一图型」：所有页的 layout 统一填 "%s"，严禁在第 1 页做封面海报图，直接从第 1 幕真实剧情开讲 → 冲突递进 → 结尾断章悬念规划每页剧情文案。`, locked)
 	default: // hybrid_promo
 		strategyGuide = `图型编排策略为「沉浸漫剧混排（漫画分镜 + 情绪故事卡，全程叙事沉浸不跳戏）」：
-- 第 1 页（role=cover, visualKind=cover）：选用 SC-001 或 SC-008 或 SB-004，写出抓人眼球的推文封面主标题与开场故事画面；
+- 第 1 页（role=cover, visualKind=comic_panel）：**严禁出独立的大标题封面海报图！**第 1 页直接进入故事第 1 幕真实剧情画面，优先选用 SB-006 / SC-025 / SB-003 / SC-005 / SC-008，用第一个具体动作或冲突瞬间直接开讲；
 - 中段核心剧情页（约占 60%~70%）：重人物对手戏、动作推进与场景转换用 visualKind=comic_panel（从 SB-002 四格起承转合、SB-003 大格+小格、SB-006 中央大格爆发、SB-007 对角切割、SB-008 Z字阅读、SC-025 漫画型社媒卡中按节奏轮换）；
 - 中段情绪喘息/独白页（约占 20%~30%）：重内心独白、情感冲击或名台词留白用 visualKind=quote_card（从 SC-005 气泡文字思考IP卡、SC-007 引号关键词文字卡、SC-003 上下双格图文卡、SC-008/SC-024 留白图文卡中优选）；
 - 最后一页（role=summary, visualKind=cliffhanger）：选用 SB-005（底部大格收尾）或 SC-014（留白主视觉悬念卡），顺着剧情高点自然断章留悬念（如「未完待续…」），严禁直接写完大结局！
@@ -1718,7 +1718,7 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 	sys.WriteString(fmt.Sprintf("硬性要求：\n1. 必须严格规划 %d 页分镜。\n", count))
 	sys.WriteString("2. " + strategyGuide + "\n")
 	sys.WriteString("3. **流畅叙事节奏与严格顺叙时间线铁律（极其重要，防闪切/防时间线错乱 · 兼顾声画同步 #387 #393）**：\n" +
-		"   - **严格顺叙与因果连贯**：第 1 页（cover）可用悬念画面定格抛出本章核心钩子；**从第 2 页到最后一页，必须严格按单一顺叙时间线（起因 → 经过 → 发展 → 转折 → 兑现/悬念）逐页推进！**严禁第 2、3 页先演后面的结果，第 4 页又倒叙跳回前面的起因造成前后逻辑错乱；每页画面动作都要自然承接上一页的结果。\n" +
+		"   - **严格顺叙与因果连贯**：**做漫画严禁出封面主题图或大标题总括海报，第 1 页直接进入故事第 1 幕真实剧情画面**（用第一个具体动作或冲突瞬间抛出钩子）；**从第 1 页到最后一页，必须严格按单一顺叙时间线（起因 → 经过 → 发展 → 转折 → 兑现/悬念）逐页推进！**严禁第 2、3 页先演后面的结果，第 4 页又倒叙跳回前面的起因造成前后逻辑错乱；每页画面动作都要自然承接上一页的结果。\n" +
 		"   - **前 3 页（第 1~3 页 · 2.5~3.5 秒流畅抓人区）**：每页聚焦「**一个清晰有信息量的剧情瞬间**」，优先选用单幅或双格清晰构图（如 SC-001、SC-008、SB-006、SB-007、SC-025、SC-005、SB-003），避免在前 3 页塞入 SB-002 / SB-008 四格长流程或多轮长对话。前 3 页每页安排 `0~1` 句精炼气泡对白（≤ 12 字），同时保证画面里包含足够看清前因后果的视觉情境，方便配音用 1 句自然流畅的话讲清来龙去脉（约 2.5~3.5 秒，绝不空洞闪切）。\n" +
 		"   - **第 4 页起至尾页（中后段稳步推进区 · 目标约 4~5.5 秒/页）**：每页承载 `1~2` 个紧凑因果动作，气泡对白控制在 `0~2` 句精炼短句（单页气泡总字数尽量 ≤ 20 字）；若原著有一段多轮长对话或连续过招，请**拆到相邻两页顺叙推进**，不要把四五句台词全堆在同一张图里。同时注意：凡已画进画面的对白气泡，下游必须 100% 完整配音（音画同步最高优先级）。\n")
 	sys.WriteString("4. **按镜精准挂载在场资产与专属造型（极其重要，决定跨画面一致性）**：每页必须从下方「设定圣经资产表」中只挑选**本页画面实际登场**的 characterIds（数组，0~3个ID）、propIds（数组，0~2个ID）与 sceneId（字符串，0~1个ID）。本页未出场的角色绝不要填入 characterIds，以免串场！封面或远景中若有已设定角色出场（如背景人物），也务必挂载其 characterId。若某登场角色拥有多套可选造型（looks）且本页剧情切换到特定造型（如潜行装/入门青衫/战损态），可额外填写 \"characterLooks\":{\"char_1\":\"look_2\"} 指定本页造型（不填则自动沿用本章默认激活造型）；场景若有状态变体可填 \"sceneVariantId\":\"var_2\"。\n")
@@ -1728,7 +1728,7 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 		sys.WriteString("7. 请从下方「可选画风候选列表」中挑选 1 个最契合本小说世界观的 style 编号（整集所有页共用同一画风），并附 15 字内 styleReason。\n")
 	}
 	sys.WriteString(`严格只输出一个 JSON 对象，不要包含 Markdown 代码块或额外说明：
-{"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","visualKind":"cover","layout":"SC-001","title":"悬念封面","theme":"清晨薄雾里，我背着半人高柴捆走在村口泥路上……主标题：……","characterIds":["char_1"],"propIds":["prop_1"],"sceneId":"scene_1","onScreenDialogues":[{"characterId":"char_1","characterName":"韩立","line":"站住！"}],"onScreenSfx":["铛！（铁剑出鞘清脆鸣响）"],"onScreenKeywords":["暗算！"]}]}`)
+{"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","visualKind":"comic_panel","layout":"SB-006","title":"第1幕开场","theme":"清晨薄雾里，韩立背着半人高柴捆走在村口泥路上，突然听到前方灌木丛传来铁剑出鞘的脆响，他猛地停住脚步警觉回头。","characterIds":["char_1"],"propIds":["prop_1"],"sceneId":"scene_1","onScreenDialogues":[{"characterId":"char_1","characterName":"韩立","line":"站住！"}],"onScreenSfx":["铛！（铁剑出鞘清脆鸣响）"],"onScreenKeywords":["暗算！"]}]}`)
 
 	var user strings.Builder
 	if bible != nil {
@@ -2380,7 +2380,11 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 	var slotGuide string
 	switch {
 	case slideIdx == 0 || targetRole == "cover":
-		slotGuide = "本页是第 1 页悬念封面（role=cover, visualKind=cover）：选用 SC-001 / SC-008 / SB-004，写出极具反差悬念的推文封面主标题与开场故事画面。"
+		if strategy == FormatStrategyComicStoryboard || strategy == FormatStrategyHybridPromo {
+			slotGuide = "本页是第 1 幕开场（严禁出封面海报或大标题总括图！）：直接进入故事第 1 幕真实剧情画面与动作，优先选用 SB-006 / SC-025 / SB-003 / SC-005 / SC-008。"
+		} else {
+			slotGuide = "本页是第 1 页开篇（role=cover, visualKind=cover）：选用 SC-001 / SC-008 / SB-004，写出极具反差悬念的开场故事画面。"
+		}
 	case total >= 3 && (slideIdx == total-1 || targetRole == "summary"):
 		slotGuide = "本页是最后一页结尾断章卡（role=summary, visualKind=cliffhanger）：选用 SB-005 或 SC-014，顺着高潮瞬间戛然而止留钩子，严禁写完大结局或硬造与原著矛盾的假悬念。"
 	case strategy == FormatStrategyInfographicDecode:

@@ -17,6 +17,18 @@ export const SAFE_MULTI_LAYOUTS = [
   "SC-023",
 ];
 
+// Comics / role_series start directly on Scene 1 (no SC-001 cover or IG-* infographic, #648).
+export const SAFE_STORY_LAYOUTS = [
+  "SB-006",
+  "SC-025",
+  "SB-003",
+  "SB-007",
+  "SC-005",
+  "SB-002",
+  "SC-007",
+  "SC-024",
+];
+
 export const PLATFORM_OPTIONS = [
   { id: "xiaohongshu", label: "小红书" },
   { id: "wechat", label: "公众号" },
@@ -517,7 +529,8 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
       if (pageCount === 1) return topic || "";
       return topic ? `主题：${topic}（第 ${i + 1} 页分镜）` : "";
     });
-    layouts = Array.from({ length: pageCount }, (_, i) => SAFE_MULTI_LAYOUTS[i % SAFE_MULTI_LAYOUTS.length]);
+    const pool = def.id === "role_series" ? SAFE_STORY_LAYOUTS : SAFE_MULTI_LAYOUTS;
+    layouts = Array.from({ length: pageCount }, (_, i) => pool[i % pool.length]);
   }
 
   const paramMode = isMatrix ? "cartesian" : (pageCount > 1 ? "zip" : "cartesian");
@@ -709,7 +722,8 @@ export function applySlotFillToProposal(proposal, fill) {
     paramsNode.fields.prompt = formattedPrompts;
     paramsNode.themeRefHints = formattedPrompts.map(() => "");
     if (Array.isArray(paramsNode.fields.layout) && proposal.presetId !== "sticker_pack" && proposal.presetId !== "style_matrix") {
-      paramsNode.fields.layout = pages.map((pg, i) => String(pg?.layout || "").trim() || SAFE_MULTI_LAYOUTS[i % SAFE_MULTI_LAYOUTS.length]);
+      const pool = proposal.presetId === "role_series" ? SAFE_STORY_LAYOUTS : SAFE_MULTI_LAYOUTS;
+      paramsNode.fields.layout = pages.map((pg, i) => String(pg?.layout || "").trim() || pool[i % pool.length]);
     }
     if (proposal.presetId !== "style_matrix" && formattedPrompts.length > 1) {
       paramsNode.mode = "zip";

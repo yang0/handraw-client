@@ -33,7 +33,7 @@ func TestCanvasArchitectFillAndTwoStageRouter(t *testing.T) {
 				],
 				"pages": [
 					{"topic": "封面：清晨早餐桌上的微妙停顿", "copy": "结婚第7天还是叫名字", "layout": "INVALID-999"},
-					{"topic": "出门前递围巾差点喊出口", "copy": "话到嘴边又咽回去", "layout": "IG-007"}
+					{"topic": "出门前递围巾差点喊出口", "copy": "话到嘴边又咽回去", "layout": "SB-002"}
 				],
 				"copyRequirement": "温暖治愈口吻，结尾问大家婚后多久改口"
 			}`
@@ -104,11 +104,11 @@ func TestCanvasArchitectFillAndTwoStageRouter(t *testing.T) {
 	if strings.HasPrefix(out1.Fill.Pages[0].Topic, "封面：") {
 		t.Fatalf("expected 封面： prefix stripped, got %q", out1.Fill.Pages[0].Topic)
 	}
-	if out1.Fill.Pages[0].Layout == "INVALID-999" || out1.Fill.Pages[0].Layout == "" {
-		t.Fatalf("expected invalid layout replaced with safe fallback, got %q", out1.Fill.Pages[0].Layout)
+	if out1.Fill.Pages[0].Layout == "INVALID-999" || out1.Fill.Pages[0].Layout == "" || out1.Fill.Pages[0].Layout == "SC-001" {
+		t.Fatalf("expected invalid layout replaced with non-cover story fallback, got %q", out1.Fill.Pages[0].Layout)
 	}
-	if out1.Fill.Pages[1].Layout != "IG-007" {
-		t.Fatalf("expected valid layout preserved, got %q", out1.Fill.Pages[1].Layout)
+	if out1.Fill.Pages[1].Layout != "SB-002" {
+		t.Fatalf("expected valid story layout preserved, got %q", out1.Fill.Pages[1].Layout)
 	}
 
 	// 2. Truncated JSON degrades gracefully with exact-length editable fallback.
@@ -181,5 +181,20 @@ func TestEnsureSlotTopicSelfContained(t *testing.T) {
 	})
 	if !strings.Contains(p, "单张自包含铁律") || !strings.Contains(p, "她终于回应") {
 		t.Fatalf("expected slot-fill prompt to contain self-contained rule and bad example")
+	}
+	if !strings.Contains(p, "严禁出封面主题图") {
+		t.Fatalf("expected role_series slot-fill prompt to forbid cover page (#648)")
+	}
+	// 4. Comic/story fill remaps SC-001 and IG-* to story layouts, while single_post preserves SC-001.
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	comicNorm := srv.normalizeSlotFillResult(
+		canvasSlotFillRequest{PresetID: "single_post", Topic: "画一套上班族猫猫漫画", PageCount: 2},
+		&canvasSlotFillResult{Pages: []canvasSlotPage{
+			{Topic: "开场", Layout: "SC-001"},
+			{Topic: "第二幕", Layout: "IG-007"},
+		}},
+	)
+	if comicNorm.Pages[0].Layout == "SC-001" || strings.HasPrefix(comicNorm.Pages[1].Layout, "IG-") {
+		t.Fatalf("expected comic topic to replace cover/infographic layouts, got %+v", comicNorm.Pages)
 	}
 }
