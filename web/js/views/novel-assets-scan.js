@@ -875,7 +875,7 @@ export function renderNovelAssetsScan(host, {
           onClick: () => promptBatchDeleteScanItems(visibleSelected),
         }, `🗑 删除已选 (${visibleSelected.length})`),
         el("button", { type: "button", class: "btn btn-sm", disabled: st.applying, onClick: () => void applyReport(false) }, st.applying ? "写入中…" : "✓ 写入资产库"),
-        el("button", { type: "button", class: "btn btn-sm btn-primary", disabled: st.applying, onClick: () => void applyReport(true) }, "✓ 写入并去资产库定妆 →")
+        el("button", { type: "button", class: "btn btn-sm btn-primary", disabled: st.applying, onClick: () => void applyReport(true) }, "✓ 写入资产库并生图 →")
       )
     );
 

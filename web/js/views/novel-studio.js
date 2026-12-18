@@ -26,19 +26,35 @@ function charHasTurnaround(ch) {
 /**
  * Full-lifecycle Novel Studio mounted inside the Article view's "📖 小说" sub-mode (#660-#664).
  */
+const NOVEL_STUDIO_STATE_KEY = "handraw.novelStudio.state.v1";
+
+function loadSavedNovelStudioState() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(NOVEL_STUDIO_STATE_KEY) || "{}");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
 export async function renderNovelStudio(host, {
   ctx,
   styles = [],
   modRes = {},
   initialProjectDir = "",
-  initialTab = "read",
+  initialTab = "",
   initialChapterKey = "",
   onSwitchToNotes = null,
 } = {}) {
   clear(host);
+  const savedState = loadSavedNovelStudioState();
+  const validTabs = new Set(["read", "rewrite", "assets", "overview"]);
+  const initDir = initialProjectDir || savedState.activeDir || "";
+  const initTab = validTabs.has(initialTab) ? initialTab : (validTabs.has(savedState.tab) ? savedState.tab : "read");
+  const initChKey = initialChapterKey || (savedState.activeDir && savedState.activeDir === initDir ? (savedState.selectedKey || "") : "");
   const st = {
     projects: [],
-    activeDir: initialProjectDir || "",
+    activeDir: initDir,
     manifest: null,
     adaptation: "漫剧主线版",
     adaptations: ["漫剧主线版"],
@@ -50,11 +66,11 @@ export async function renderNovelStudio(host, {
     articleBooks: [],
     collapsedVols: new Set(),
     volRenderLimits: new Map(),
-    sidebarCollapsed: false,
+    sidebarCollapsed: Boolean(savedState.sidebarCollapsed),
     searchQ: "",
-    tab: initialTab || "read", // read | rewrite | assets | overview
+    tab: initTab, // read | rewrite | assets | overview
     readMode: "original", // original | adaptation | split
-    selectedKey: initialChapterKey || "",
+    selectedKey: initChKey,
     selectedAdaptationPath: "",
     chapterData: null,
     readiness: {
@@ -76,6 +92,17 @@ export async function renderNovelStudio(host, {
   shell.append(sidebar, main);
   host.appendChild(shell);
 
+  function saveStudioState() {
+    try {
+      localStorage.setItem(NOVEL_STUDIO_STATE_KEY, JSON.stringify({
+        activeDir: st.activeDir || "",
+        tab: st.tab || "read",
+        selectedKey: st.selectedKey || "",
+        sidebarCollapsed: Boolean(st.sidebarCollapsed),
+      }));
+    } catch {}
+  }
+
   function cleanupTab() {
     if (typeof st.disposeTab === "function") {
       try { st.disposeTab(); } catch {}
@@ -94,6 +121,7 @@ export async function renderNovelStudio(host, {
     st.articleBooks = abRes?.items || [];
     const target = selectDir || st.activeDir || pRes?.activeDir || st.projects[0]?.dir || "";
     st.activeDir = target;
+    saveStudioState();
     if (st.activeDir) {
       await loadTree();
     } else {
@@ -226,6 +254,7 @@ export async function renderNovelStudio(host, {
       if (seq !== st.loadSeq) return;
       st.chapterData = res;
       if (key) {
+        saveStudioState();
         const ch = st.flatChapters.find((c) => c.key === key);
         void api("POST", "/api/novel-studio/reading-state", {
           dir: st.activeDir,
@@ -850,6 +879,7 @@ export async function renderNovelStudio(host, {
   }
 
   function paintMain() {
+    saveStudioState();
     cleanupTab();
     clear(main);
     if (!st.activeDir) {
@@ -916,7 +946,7 @@ export async function renderNovelStudio(host, {
           type: "button",
           class: "btn btn-sm",
           title: "折叠/展开章节目录",
-          onClick: () => { st.sidebarCollapsed = !st.sidebarCollapsed; paintSidebar(); },
+          onClick: () => { st.sidebarCollapsed = !st.sidebarCollapsed; saveStudioState(); paintSidebar(); },
         }, st.sidebarCollapsed ? "☰ 展开目录" : "☰"),
         makeStepTab("read", 1, "阅读"),
         el("span", { class: "ns-step-sep", "aria-hidden": "true" }, "›"),
@@ -991,7 +1021,7 @@ export async function renderNovelStudio(host, {
         flatChapters: st.flatChapters,
         modRes,
         ctx,
-        returnToNovel: getReturnToNovelPayload("rewrite"),
+        returnToNovel: getReturnToNovelPayload("assets"),
         onApplied: (kitId) => {
           if (st.manifest && kitId) st.manifest.assetKitId = kitId;
           void loadTree();
@@ -1009,10 +1039,18 @@ export async function renderNovelStudio(host, {
 
   await loadProjects(initialProjectDir);
   return {
-    openProject: async (dir, tab = "read", chapterKey = "") => {
-      st.tab = tab;
+    openProject: async (dir, tab = "", chapterKey = "") => {
+      const prevKey = st.selectedKey;
+      if (validTabs.has(tab)) st.tab = tab;
       if (chapterKey) st.selectedKey = chapterKey;
-      await loadProjects(dir);
+      saveStudioState();
+      if (dir && dir !== st.activeDir) {
+        await loadProjects(dir);
+      } else if (chapterKey && chapterKey !== prevKey) {
+        await loadChapter(chapterKey);
+      } else {
+        paintMain();
+      }
     },
     dispose: () => cleanupTab(),
   };

@@ -1201,14 +1201,17 @@ export async function renderArticle(root, ctx, params = {}) {
     )
   );
 
+  const ARTICLE_SUBMODE_KEY = "handraw.article.subMode.v1";
   let novelStudioCtrl = null;
   let articleEditorRoot = null;
   let novelStudioRoot = null;
   const exitNovelStudioMode = () => {
+    try { localStorage.setItem(ARTICLE_SUBMODE_KEY, "notes"); } catch {}
     if (novelStudioRoot) novelStudioRoot.classList.add("hidden");
     if (articleEditorRoot) articleEditorRoot.classList.remove("hidden");
   };
-  const enterNovelStudioMode = async ({ projectDir = "", tab = "read", chapterKey = "" } = {}) => {
+  const enterNovelStudioMode = async ({ projectDir = "", tab = "", chapterKey = "" } = {}) => {
+    try { localStorage.setItem(ARTICLE_SUBMODE_KEY, "novel"); } catch {}
     if (state.dirty) await flushAutoSave().catch(() => {});
     if (articleEditorRoot) articleEditorRoot.classList.add("hidden");
     if (novelStudioRoot) novelStudioRoot.classList.remove("hidden");
@@ -1219,12 +1222,12 @@ export async function renderArticle(root, ctx, params = {}) {
         styles,
         modRes,
         initialProjectDir: projectDir || "",
-        initialTab: tab || "read",
+        initialTab: tab || "",
         initialChapterKey: chapterKey || "",
         onSwitchToNotes: exitNovelStudioMode,
       });
-    } else if (novelStudioCtrl && projectDir) {
-      await novelStudioCtrl.openProject(projectDir, tab || "read", chapterKey || "");
+    } else if (novelStudioCtrl && (projectDir || tab || chapterKey)) {
+      await novelStudioCtrl.openProject(projectDir || "", tab || "", chapterKey || "");
     }
   };
 
@@ -9629,11 +9632,19 @@ export async function renderArticle(root, ctx, params = {}) {
   refreshMcpStatusPill();
   refreshRun().catch(() => {});
   syncActiveRunsPoller();
+  let savedSubMode = "";
+  try { savedSubMode = String(localStorage.getItem(ARTICLE_SUBMODE_KEY) || "").trim(); } catch {}
   if (params.mode === "novel") {
-    await enterNovelStudioMode({ projectDir: params.novelProjectDir || "", tab: params.novelTab || "read", chapterKey: params.novelChapterKey || "" });
-  } else if (params.openVaultFile) await openVaultFile(params.openVaultFile);
-  else if (params.docId) await loadDraft(params.docId);
-  else if (state.viewMode === "asset" && state.activeAsset) {
+    await enterNovelStudioMode({ projectDir: params.novelProjectDir || "", tab: params.novelTab || "", chapterKey: params.novelChapterKey || "" });
+  } else if (params.openVaultFile) {
+    try { localStorage.setItem(ARTICLE_SUBMODE_KEY, "notes"); } catch {}
+    await openVaultFile(params.openVaultFile);
+  } else if (params.docId) {
+    try { localStorage.setItem(ARTICLE_SUBMODE_KEY, "notes"); } catch {}
+    await loadDraft(params.docId);
+  } else if (params.mode !== "notes" && savedSubMode === "novel") {
+    await enterNovelStudioMode();
+  } else if (state.viewMode === "asset" && state.activeAsset) {
     await openVaultAsset(state.activeAsset, { fromHistory: true }).catch(() => {
       state.activeAsset = "";
       state.viewMode = "live";
