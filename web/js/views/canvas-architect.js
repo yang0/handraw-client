@@ -1151,6 +1151,72 @@ export function createCanvasArchitectController({
   }
 
   let presetFillBusy = false;
+  let assetKitsListCache = null;
+  const assetKitDetailsCache = new Map();
+
+  async function loadAssetKitsSummary() {
+    if (Array.isArray(assetKitsListCache)) return assetKitsListCache;
+    try {
+      const res = await api("GET", "/api/asset-kits");
+      assetKitsListCache = Array.isArray(res?.items) ? res.items : [];
+    } catch {
+      assetKitsListCache = [];
+    }
+    return assetKitsListCache;
+  }
+
+  async function loadAssetKitDetail(kitId) {
+    if (!kitId) return null;
+    if (assetKitDetailsCache.has(kitId)) return assetKitDetailsCache.get(kitId);
+    try {
+      const res = await api("GET", `/api/asset-kits/${encodeURIComponent(kitId)}`);
+      if (res?.kit) assetKitDetailsCache.set(kitId, res.kit);
+      return res?.kit || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function applyAssetKitToProposal(proposal, cfg) {
+    const kitId = String(cfg?.assetKitId || "").trim();
+    if (!kitId) return;
+    const kit = assetKitDetailsCache.get(kitId);
+    if (!kit) return;
+    const selIds = Array.isArray(cfg?.selectedCharIds) ? cfg.selectedCharIds : [];
+    const chosenChars = (kit.characters || []).filter((c) => selIds.includes(c.id));
+    if (kit.defaultStyleId) {
+      for (const n of (proposal.nodes || [])) {
+        if (n.type === "parameters" && n.fields) {
+          n.fields.style1 = [kit.defaultStyleId];
+        } else if (n.type === "batch_runner" || n.type === "novel_director") {
+          n.style1 = kit.defaultStyleId;
+        }
+      }
+    }
+    if (chosenChars.length > 0) {
+      const refNodes = (proposal.nodes || []).filter((n) => n.type === "reference");
+      chosenChars.forEach((ch, idx) => {
+        const rn = refNodes[idx];
+        if (!rn) return;
+        const looks = Array.isArray(ch.looks) ? ch.looks : [];
+        const activeLook = looks.find((l) => l.id === ch.activeLookId) || looks[0];
+        const img = activeLook?.refSpecs?.[0]?.path || activeLook?.refSpecs?.[0]?.localPath || ch.refSpecs?.[0]?.path || ch.refSpecs?.[0]?.localPath || "";
+        const app = activeLook?.appearance || ch.appearance || "";
+        rn.title = `第1步 · ${ch.name} 角色定妆`;
+        rn.sourceMode = "generate";
+        rn.defaultRole = "角色长相";
+        rn.portraitView = "three_view";
+        rn.defaultNote = app;
+        rn.style = activeLook?.styleId || kit.defaultStyleId || rn.style || "";
+        rn.sourceAssetRef = { kitId: kit.id, kind: "character", itemId: ch.id, lookId: activeLook?.id || "" };
+        if (img) {
+          const refObj = { path: img, thumb: img, label: `${ch.name}定妆照`, role: "角色长相", note: app, source: "local" };
+          rn.refs = [refObj];
+          rn.candidates = [refObj];
+        }
+      });
+    }
+  }
 
   async function fillAndMaterializePreset(proposal, topicInputEl = null) {
     if (!proposal || presetFillBusy || state.architectBusy) return;
@@ -1161,14 +1227,25 @@ export function createCanvasArchitectController({
       if (topicInputEl && typeof topicInputEl.focus === "function") topicInputEl.focus();
       return;
     }
+    if (cfg.assetKitId) await loadAssetKitDetail(cfg.assetKitId);
     const fresh = buildInstantPresetProposal(proposal.presetId, { ...cfg, topic });
     Object.assign(proposal, fresh);
+    proposal.presetConfig = { ...(proposal.presetConfig || {}), assetKitId: cfg.assetKitId || "", selectedCharIds: cfg.selectedCharIds || [] };
+    let effectiveTopic = topic;
+    if (cfg.assetKitId && Array.isArray(cfg.selectedCharIds) && cfg.selectedCharIds.length > 0) {
+      const kit = assetKitDetailsCache.get(cfg.assetKitId);
+      const chosen = (kit?.characters || []).filter((c) => cfg.selectedCharIds.includes(c.id));
+      if (chosen.length > 0) {
+        const roster = chosen.map((c) => `${c.name}（${c.appearance || c.roleTag || ""}）`).join("；");
+        effectiveTopic = `${topic}\n【必须使用以下已锁定出场角色（勿改名）】：${roster}`;
+      }
+    }
     presetFillBusy = true;
     paint();
     try {
       const res = await api("POST", "/api/canvas/architect/fill", {
         presetId: proposal.presetId,
-        topic,
+        topic: effectiveTopic,
         characterCount: Number(cfg.characterCount || 0),
         pageCount: Number(cfg.pageCount || 1),
         ratio: String(cfg.ratio || "3:4"),
@@ -1178,12 +1255,14 @@ export function createCanvasArchitectController({
       if (res?.fill) {
         applySlotFillToProposal(proposal, res.fill);
       }
+      applyAssetKitToProposal(proposal, proposal.presetConfig);
       if (res?.degraded) {
         toast("AI 填词暂不可用，已为你铺设完整空白骨架，可直接手动填写");
       } else {
         toast("✓ AI 已填好人设与分镜，正在铺设工作流…");
       }
     } catch (err) {
+      applyAssetKitToProposal(proposal, proposal.presetConfig);
       toast(`AI 填词未完成（${(err?.message || "连接异常").slice(0, 50)}），已为你铺设空白骨架`);
     } finally {
       presetFillBusy = false;
@@ -1613,6 +1692,12 @@ export function createCanvasArchitectController({
         const nextCfg = { ...cfg, ...patch };
         const rebuilt = buildInstantPresetProposal(presetDef.id, nextCfg);
         Object.assign(proposal, rebuilt);
+        proposal.presetConfig = {
+          ...(proposal.presetConfig || {}),
+          assetKitId: nextCfg.assetKitId || "",
+          selectedCharIds: Array.isArray(nextCfg.selectedCharIds) ? nextCfg.selectedCharIds : [],
+        };
+        applyAssetKitToProposal(proposal, proposal.presetConfig);
         proposal._slotFilled = false;
         proposal._slotDirty = true;
         paint();
@@ -1697,6 +1782,50 @@ export function createCanvasArchitectController({
         ));
       }
       if (Array.isArray(ctl.characterCount)) {
+        if (!Array.isArray(assetKitsListCache)) {
+          void loadAssetKitsSummary().then(() => paint());
+        }
+        const kits = Array.isArray(assetKitsListCache) ? assetKitsListCache : [];
+        const kitSel = el("select", { class: "select select-sm", style: { maxWidth: "240px" } },
+          el("option", { value: "" }, "不关联（本次新定妆）"),
+          ...kits.map((k) => el("option", { value: k.id, selected: k.id === (cfg.assetKitId || "") }, `${k.isDefaultInbox ? "📌 " : ""}${k.name} (${k.characterCount || 0}角色)`))
+        );
+        kitSel.addEventListener("change", async () => {
+          const kid = kitSel.value;
+          if (!kid) {
+            rebuildWith({ assetKitId: "", selectedCharIds: [] });
+            return;
+          }
+          const detail = await loadAssetKitDetail(kid);
+          const allChars = (detail?.characters || []).slice(0, 6);
+          const ids = allChars.map((c) => c.id);
+          const nextCount = ids.length > 0 ? ids.length : Number(cfg.characterCount || 1);
+          rebuildWith({ assetKitId: kid, selectedCharIds: ids, characterCount: nextCount });
+        });
+        const kitWrap = el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } }, kitSel);
+        if (cfg.assetKitId) {
+          const detail = assetKitDetailsCache.get(cfg.assetKitId);
+          if (!detail) {
+            void loadAssetKitDetail(cfg.assetKitId).then(() => paint());
+          } else if ((detail.characters || []).length > 0) {
+            const selSet = new Set(Array.isArray(cfg.selectedCharIds) ? cfg.selectedCharIds : []);
+            detail.characters.slice(0, 8).forEach((ch) => {
+              const cb = el("input", { type: "checkbox" });
+              cb.checked = selSet.has(ch.id);
+              cb.addEventListener("change", () => {
+                if (cb.checked) selSet.add(ch.id);
+                else selSet.delete(ch.id);
+                const nextIds = Array.from(selSet).slice(0, 6);
+                rebuildWith({ selectedCharIds: nextIds, characterCount: Math.max(ctl.characterCount.includes(0) ? 0 : 1, nextIds.length) });
+              });
+              kitWrap.appendChild(el("label", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "12px", cursor: "pointer" } }, cb, ch.name));
+            });
+          }
+        }
+        qRows.push(el("div", { class: "pc-architect-qcfg-row is-full" },
+          el("span", { class: "pc-architect-qcfg-label" }, "📦 关联资产库"),
+          kitWrap
+        ));
         const curChar = Number(cfg.characterCount ?? presetDef.defaults.characterCount ?? 0);
         const minChar = ctl.characterCount.includes(0) ? 0 : 1;
         qRows.push(makePillRow("固定角色", ctl.characterCount.map((n) => ({
@@ -1758,10 +1887,14 @@ export function createCanvasArchitectController({
               class: "btn",
               disabled: state.architectBusy || presetFillBusy,
               title: "不调用 AI，直接把当前确定性节点骨架铺设到画布，随后可自行填写",
-              onClick: () => {
-                const fresh = buildInstantPresetProposal(presetDef.id, proposal.presetConfig);
+              onClick: async () => {
+                const prevCfg = { ...(proposal.presetConfig || {}) };
+                if (prevCfg.assetKitId) await loadAssetKitDetail(prevCfg.assetKitId);
+                const fresh = buildInstantPresetProposal(presetDef.id, prevCfg);
                 Object.assign(proposal, fresh);
-                void materializeProposal(proposal);
+                proposal.presetConfig = { ...(proposal.presetConfig || {}), assetKitId: prevCfg.assetKitId || "", selectedCharIds: prevCfg.selectedCharIds || [] };
+                applyAssetKitToProposal(proposal, proposal.presetConfig);
+                await materializeProposal(proposal);
               },
             }, "直接铺设空白框架")
           ),
@@ -2396,9 +2529,11 @@ export function createCanvasArchitectController({
     paint,
     resetForNewCanvas,
     clearAnimTimers,
-    openOnboardingDialog: ({ fresh = false } = {}) => {
+    openOnboardingDialog: ({ fresh = false, assetKitId = "" } = {}) => {
       resetNovelPickerSelection();
       novelBooksList = null;
+      assetKitsListCache = null;
+      assetKitDetailsCache.clear();
       targetSavedDoc = null;
       showSavedDocsView = false;
       hasAnimatedOpen = false;
@@ -2407,7 +2542,30 @@ export function createCanvasArchitectController({
       state.onboardingActive = true;
       state.activePanel = "";
       renderWorkspace();
-      paint({ focusInput: true });
+      paint({ focusInput: !assetKitId });
+      if (assetKitId) {
+        const rolePreset = CANVAS_PRESETS.find((p) => p.id === "role_series") || CANVAS_PRESETS[0];
+        if (rolePreset) {
+          void Promise.all([loadAssetKitsSummary(), loadAssetKitDetail(assetKitId)]).then(([, detail]) => {
+            handlePresetClick(rolePreset);
+            const lastMsg = [...(state.architectMessages || [])].reverse().find((m) => m.proposal?.presetId);
+            if (lastMsg?.proposal && detail) {
+              const ids = (detail.characters || []).slice(0, 6).map((c) => c.id);
+              const nextCfg = {
+                ...(lastMsg.proposal.presetConfig || {}),
+                assetKitId: detail.id,
+                selectedCharIds: ids,
+                characterCount: Math.max(1, ids.length),
+              };
+              const rebuilt = buildInstantPresetProposal(lastMsg.proposal.presetId, nextCfg);
+              Object.assign(lastMsg.proposal, rebuilt);
+              lastMsg.proposal.presetConfig = { ...(lastMsg.proposal.presetConfig || {}), assetKitId: detail.id, selectedCharIds: ids };
+              applyAssetKitToProposal(lastMsg.proposal, lastMsg.proposal.presetConfig);
+              paint();
+            }
+          });
+        }
+      }
     },
     openRefactorForSavedDoc: (docId) => {
       hasAnimatedOpen = false;

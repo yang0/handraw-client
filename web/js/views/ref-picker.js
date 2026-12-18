@@ -804,7 +804,7 @@ export function openReferencePickerModal({
     // Group 1: 我的素材
     const myGroup = el("div", { class: "rp-rail-group" },
       el("div", { class: "rp-rail-heading" }, "我的素材"),
-      makeSourceBtn("mine", "🖼️", "自建图库", mineItems.length, "", { collapsible: true })
+      makeSourceBtn("mine", "📦", "资产库", mineItems.length, "", { collapsible: true })
     );
 
     // Nested categories when 自建图库 is active and expanded
@@ -2195,6 +2195,58 @@ export function openReferencePickerModal({
       loading = false;
       indexItems();
       if (dlg.open) renderAll();
+    });
+
+  // Hydrate characters/looks/props/scenes from all AssetKits into the picker (#651).
+  withTimeout(api("GET", "/api/asset-kits").catch(() => ({ items: [] })), 6000, { items: [] })
+    .then(async (kitsRes) => {
+      const kitList = Array.isArray(kitsRes?.items) ? kitsRes.items : [];
+      const details = await Promise.all(
+        kitList.map((k) => api("GET", `/api/asset-kits/${encodeURIComponent(k.id)}`).catch(() => null))
+      );
+      const extra = [];
+      for (const d of details) {
+        const kit = d?.kit;
+        if (!kit) continue;
+        for (const ch of (kit.characters || [])) {
+          const looks = Array.isArray(ch.looks) && ch.looks.length ? ch.looks : [{ id: "look_1", label: "默认常态", refSpecs: ch.refSpecs }];
+          for (const lk of looks) {
+            const img = lk.refSpecs?.[0]?.path || lk.refSpecs?.[0]?.localPath || "";
+            if (!img) continue;
+            extra.push({
+              id: `${kit.id}:${ch.id}:${lk.id}`,
+              kind: "character",
+              name: looks.length > 1 ? `${ch.name} · ${lk.label}` : ch.name,
+              image: img,
+              tags: [kit.name, ch.roleTag, lk.styleId].filter(Boolean),
+              source: "local",
+            });
+          }
+        }
+        for (const pr of (kit.props || [])) {
+          const img = pr.refSpecs?.[0]?.path || pr.refSpecs?.[0]?.localPath || "";
+          if (img) extra.push({ id: `${kit.id}:${pr.id}`, kind: "prop", name: pr.name, image: img, tags: [kit.name].filter(Boolean), source: "local" });
+        }
+        for (const sc of (kit.scenes || [])) {
+          const img = sc.refSpecs?.[0]?.path || sc.refSpecs?.[0]?.localPath || "";
+          if (img) extra.push({ id: `${kit.id}:${sc.id}`, kind: "scene", name: sc.name, image: img, tags: [kit.name].filter(Boolean), source: "local" });
+        }
+      }
+      if (extra.length) {
+        const seen = new Set(mineItems.map((x) => `${x.id}|${x.image}`));
+        for (const it of extra) {
+          const k = `${it.id}|${it.image}`;
+          if (!seen.has(k)) {
+            mineItems.push(it);
+            seen.add(k);
+          }
+        }
+        mineIds = new Set(mineItems.map((x) => x.id).filter(Boolean));
+        mineImgs = new Set(mineItems.map((x) => x.image).filter(Boolean));
+        rebuildOfficialItems();
+        indexItems();
+        if (dlg.open) renderAll();
+      }
     });
 
   // Secondary feeds hydrate progressively without blocking 自建图库.

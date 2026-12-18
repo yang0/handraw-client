@@ -9979,9 +9979,14 @@ export function createNovelPromoController({
             if (getActiveProjectId()) {
               await syncCurrentChapterToProject({ silent: true });
             }
+            const refreshed = getActiveProjectId() ? projectsById.get(getActiveProjectId()) : cachedNodeProj;
+            if (refreshed?.assetKitId && typeof ctx?.go === "function") {
+              ctx.go("asset-kits", { kitId: refreshed.assetKitId });
+              return;
+            }
             openBibleReviewStudio(node, { initialScope: "all" });
           },
-        }, "🌐 查看全书卡片")
+        }, cachedNodeProj?.assetKitId ? "📦 打开资产库" : "🌐 查看全书卡片")
       )
     );
 

@@ -90,6 +90,11 @@ function drawCatalog(stage, { kind, title, allLabel, items, groupKey, groupLabel
 
 export async function renderAtlas(root, ctx, params = {}) {
   if (params.tab) state.tab = params.tab;
+  if (state.tab === "assets") {
+    state.tab = "styles";
+    ctx?.go?.("asset-kits");
+    return;
+  }
   if (state.tab === "mine") { state.tab = "styles"; state.group = MINE; }
   if (params.group !== undefined) {
     if (state.tab === "styles") state.group = params.group;
@@ -110,7 +115,6 @@ export async function renderAtlas(root, ctx, params = {}) {
     ["layouts", `图型 (${summary.counts?.layouts || 0})`],
     ["colors", `主题色 (${summary.counts?.colors || 0})`],
     ["tones", `影调 (${summary.counts?.tones || 0})`],
-    ["assets", "自建图库"],
     ...extraGalleries.map((g) => [g.id, `${g.name || g.id} (${g.count || 0})`]),
     ["dice", "画风骰子"],
   ];

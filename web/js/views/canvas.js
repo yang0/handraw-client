@@ -13,6 +13,7 @@ import { NOVEL_PROMO_NODE_ENTRIES, createNovelPromoController, normalizeNovelPro
 import { createCanvasArchitectController } from "./canvas-architect.js";
 import { ADVANCED_TEMPLATE_IDS } from "./canvas-presets.js";
 import { buildGroupedModelSelect } from "./create.js";
+import { openPickFromAssetKitModal, openSaveToAssetKitModal } from "./asset-kits.js";
 import {
   MAX_REF_IMAGES,
   bindPageImagePaste,
@@ -6600,7 +6601,44 @@ export async function renderCanvas(host, ctx, params = {}) {
             node.sourceMode = "upload";
             recordEdit(true);
           },
-        }, "📤 已有图选图")
+        }, "📤 已有图选图"),
+        el("button", {
+          type: "button",
+          class: "pc-ref-source-tab",
+          title: "从统一资产库选取已有角色/道具/场景/参考图（自动带入外貌描述与定妆图）",
+          onClick: () => {
+            void openPickFromAssetKitModal({
+              initialKitId: node.sourceAssetRef?.kitId || "",
+              onPick: (picked) => {
+                node.sourceMode = picked.kind === "character" ? "generate" : "upload";
+                node.title = picked.name || node.title;
+                node.defaultRole = picked.role || "角色长相";
+                if (picked.note) node.defaultNote = picked.note;
+                if (picked.styleId) node.style = picked.styleId;
+                node.sourceAssetRef = {
+                  kitId: picked.kitId,
+                  kind: picked.kind,
+                  itemId: picked.itemId,
+                  lookId: picked.lookId || "",
+                };
+                if (picked.image) {
+                  const refObj = {
+                    path: picked.image,
+                    thumb: picked.image,
+                    label: picked.lookLabel ? `${picked.name} · ${picked.lookLabel}` : picked.name,
+                    role: node.defaultRole,
+                    note: picked.note || "",
+                    source: "local",
+                  };
+                  node.refs = [refObj];
+                  node.candidates = [refObj];
+                }
+                recordEdit(true);
+                toast(`✓ 已从资产库载入「${picked.name}」`);
+              },
+            });
+          },
+        }, "📦 资产库")
       ));
 
       // Upstream chained output -> reference support: let user click finished upstream images to lock!
@@ -6819,6 +6857,32 @@ export async function renderCanvas(host, ctx, params = {}) {
               ? `✅ 已锁定「${rawTitle}」定妆图，将自动带入右侧后续所有套图。`
               : "👆 点击上方任意定妆图即可锁定并传给右侧套图。"
           ));
+          if (lockedCand || (node.refs && node.refs.length > 0)) {
+            const imgPath = lockedCand?.path || node.refs?.[0]?.path || "";
+            const hasLink = Boolean(node.sourceAssetRef?.kitId && node.sourceAssetRef?.itemId);
+            body.appendChild(el("div", { class: "row", style: { gap: "6px", marginTop: "6px" } },
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                style: { width: "100%" },
+                onClick: () => {
+                  const kindMap = { "角色长相": "character", "服装道具": "prop", "场景氛围": "scene" };
+                  void openSaveToAssetKitModal({
+                    kind: node.sourceAssetRef?.kind || kindMap[node.defaultRole] || "character",
+                    name: rawTitle,
+                    description: String(node.defaultNote || "").trim(),
+                    imagePath: imgPath,
+                    styleId: String(node.style || "").trim(),
+                    sourceAssetRef: node.sourceAssetRef || null,
+                    onSaved: (saved) => {
+                      node.sourceAssetRef = { kitId: saved.kitId, kind: saved.kind, itemId: saved.itemId };
+                      recordEdit(true);
+                    },
+                  });
+                },
+              }, hasLink ? "↑ 回写更新 / 存为新造型" : "⭐ 存入资产库")
+            ));
+          }
         } else {
           body.appendChild(el("span", { class: "muted", style: { fontSize: "11px" } },
             "💡 先在这里生成 1~2 张定妆图并锁定，右侧「批量出套图」就能自动保持角色长相一致。"
@@ -9515,6 +9579,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     renderWorkspace();
     canvasArchitect.attachTranscript(tr);
     toast("✓ 口播稿已作为附件加入输入框，输入你的创作要求即可开始");
+  } else if (params?.openAssetKitId) {
+    canvasArchitect.openOnboardingDialog({ fresh: true, assetKitId: params.openAssetKitId });
   } else {
     renderWorkspace();
     if (state.onboardingActive) canvasArchitect.paint({ focusInput: true });

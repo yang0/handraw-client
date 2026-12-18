@@ -48,6 +48,7 @@ function lazyView(loader, exportName) {
 
 const VIEWS = {
   home: lazyView(() => import("./views/home.js"), "renderHome"),
+  "asset-kits": lazyView(() => import("./views/asset-kits.js"), "renderAssetKits"),
   atlas: lazyView(() => import("./views/atlas.js"), "renderAtlas"),
   create: lazyView(() => import("./views/studio.js"), "renderStudio"),
   article: lazyView(() => import("./views/article.js"), "renderArticle"),
@@ -221,6 +222,7 @@ const CORE_NAV = [
   { id: "create", ico: "✨", label: "生图", group: "create" },
   { id: "canvas", ico: "🧩", label: "画布", plugin: "canvas", group: "create" },
   { id: "article", ico: "📰", label: "文章", plugin: "article", group: "create" },
+  { id: "asset-kits", ico: "📦", label: "资产库", group: "assets" },
   { id: "atlas", ico: "🎨", label: "画廊", group: "assets" },
   { id: "works", ico: "/img/works-icon.png", label: "作品", group: "assets" },
   { id: "inspirations", ico: "💡", label: "灵感库", group: "assets" },
