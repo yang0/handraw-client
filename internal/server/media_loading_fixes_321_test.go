@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yang0/handraw-client/internal/secrets"
 	"github.com/yang0/handraw-client/internal/site"
 )
 
@@ -337,5 +338,99 @@ func TestPackImageFetcherCancelsQueuedZombieWaiters(t *testing.T) {
 	}
 	if got := zombieHits.Load(); got != 0 {
 		t.Fatalf("canceled queued requests must not invoke upstream fetch, got %d hits", got)
+	}
+}
+
+func TestRemoteImageNegativeCacheStops404RetryAmplification(t *testing.T) {
+	var hits atomic.Int32
+	var authHits atomic.Int32
+	png := tinyPNG(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/generated/deleted_work.png":
+			hits.Add(1)
+			http.NotFound(w, r)
+		case "/generated/gone_work.png":
+			hits.Add(1)
+			http.Error(w, "gone", http.StatusGone)
+		case "/generated/transient_502.png":
+			hits.Add(1)
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+		case "/generated/auth_gated.png":
+			authHits.Add(1)
+			if r.Header.Get("Authorization") == "" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(png)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	srv, _ := setupTestServer(t, upstream.URL)
+	h := srv.Handler()
+
+	// 1. 404 is negatively cached across &_r= retries so upstream is hit only once.
+	for i := 0; i < 3; i++ {
+		path := "/files/remote?url=" + url.QueryEscape("/generated/deleted_work.png") + "&w=480"
+		if i > 0 {
+			path += fmt.Sprintf("&_r=%d_%d", i, time.Now().UnixMilli())
+		}
+		rr := doReq(t, h, srv.Token, http.MethodGet, path, nil)
+		if rr.Code != http.StatusNotFound {
+			t.Fatalf("req %d expected 404, got %d", i, rr.Code)
+		}
+		if i == 0 && rr.Header().Get("X-Handraw-Cache") == "neg-hit" {
+			t.Fatalf("first 404 must not be neg-hit")
+		}
+		if i > 0 && rr.Header().Get("X-Handraw-Cache") != "neg-hit" {
+			t.Fatalf("retry %d expected X-Handraw-Cache=neg-hit, got %q", i, rr.Header().Get("X-Handraw-Cache"))
+		}
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected exactly 1 upstream hit for 404 across 3 retries, got %d", hits.Load())
+	}
+
+	// 2. 410 Gone is also negatively cached.
+	for i := 0; i < 2; i++ {
+		rr := doReq(t, h, srv.Token, http.MethodGet, "/files/remote?url="+url.QueryEscape("/generated/gone_work.png")+"&w=480", nil)
+		if rr.Code != http.StatusGone {
+			t.Fatalf("expected 410, got %d", rr.Code)
+		}
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 410 to hit upstream once (total hits=2), got %d", hits.Load())
+	}
+
+	// 3. Transient 502 must NOT be negatively cached.
+	for i := 0; i < 2; i++ {
+		rr := doReq(t, h, srv.Token, http.MethodGet, "/files/remote?url="+url.QueryEscape("/generated/transient_502.png")+"&w=480", nil)
+		if rr.Code != http.StatusBadGateway {
+			t.Fatalf("expected 502, got %d", rr.Code)
+		}
+	}
+	if hits.Load() < 4 {
+		t.Fatalf("expected 502 not to be negatively cached (hits >= 4), got %d", hits.Load())
+	}
+
+	// 4. Auth state transition must not hit stale unauthenticated 404 negative cache.
+	_ = secrets.Set(secrets.SiteToken, "")
+	t.Cleanup(func() { _ = secrets.Set(secrets.SiteToken, "") })
+	rrAnon := doReq(t, h, srv.Token, http.MethodGet, "/files/remote?url="+url.QueryEscape("/generated/auth_gated.png")+"&w=480", nil)
+	if rrAnon.Code != http.StatusNotFound {
+		t.Fatalf("expected anon 404, got %d", rrAnon.Code)
+	}
+	if err := secrets.Set(secrets.SiteToken, "fresh-session-token"); err != nil {
+		t.Fatalf("set site token: %v", err)
+	}
+	rrAuthed := doReq(t, h, srv.Token, http.MethodGet, "/files/remote?url="+url.QueryEscape("/generated/auth_gated.png")+"&w=480", nil)
+	if rrAuthed.Code != http.StatusOK {
+		t.Fatalf("expected 200 after token login without hitting stale neg-cache, got %d", rrAuthed.Code)
+	}
+	if authHits.Load() != 2 {
+		t.Fatalf("expected 2 upstream hits across anon->authed transition, got %d", authHits.Load())
 	}
 }

@@ -122,6 +122,8 @@ type Server struct {
 	galleryThumbs      *galleryThumbsPack
 	remoteBreakerMu    sync.Mutex
 	remoteBreakers     map[string]*remoteHostBreaker
+	remoteNegMu        sync.Mutex
+	remoteNegCache     map[string]remoteNegEntry
 	discoverRefreshMu  sync.Mutex
 	discoverRefreshing bool
 	windvaneRefreshMu  sync.Mutex

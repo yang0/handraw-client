@@ -25,7 +25,81 @@ const (
 	maxRemoteImgBytes      = 15 << 20
 	remoteBreakerThreshold = 5
 	remoteBreakerCooldown  = 10 * time.Second
+	remoteNegCacheTTL      = 60 * time.Second
+	remoteNegCacheMaxSize  = 512
 )
+
+type remoteNegEntry struct {
+	status    int
+	expiresAt time.Time
+}
+
+func (s *Server) remoteNegCacheKey(targetURL string) string {
+	fp := ""
+	if s != nil && s.Site != nil {
+		fp = s.Site.TokenFingerprint()
+	}
+	return fp + "\n" + targetURL
+}
+
+func (s *Server) getRemoteNegStatus(targetURL string) (int, bool) {
+	if s == nil {
+		return 0, false
+	}
+	key := s.remoteNegCacheKey(targetURL)
+	now := time.Now()
+	s.remoteNegMu.Lock()
+	defer s.remoteNegMu.Unlock()
+	if s.remoteNegCache == nil {
+		return 0, false
+	}
+	ent, ok := s.remoteNegCache[key]
+	if !ok {
+		return 0, false
+	}
+	if !now.Before(ent.expiresAt) {
+		delete(s.remoteNegCache, key)
+		return 0, false
+	}
+	return ent.status, true
+}
+
+func (s *Server) recordRemoteNegStatus(targetURL string, status int) {
+	if s == nil || (status != http.StatusNotFound && status != http.StatusGone) {
+		return
+	}
+	key := s.remoteNegCacheKey(targetURL)
+	now := time.Now()
+	s.remoteNegMu.Lock()
+	defer s.remoteNegMu.Unlock()
+	if s.remoteNegCache == nil {
+		s.remoteNegCache = map[string]remoteNegEntry{}
+	}
+	if len(s.remoteNegCache) >= remoteNegCacheMaxSize {
+		for k, ent := range s.remoteNegCache {
+			if !now.Before(ent.expiresAt) {
+				delete(s.remoteNegCache, k)
+			}
+		}
+		if len(s.remoteNegCache) >= remoteNegCacheMaxSize {
+			var oldestKey string
+			var oldestExp time.Time
+			for k, ent := range s.remoteNegCache {
+				if oldestKey == "" || ent.expiresAt.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = ent.expiresAt
+				}
+			}
+			if oldestKey != "" {
+				delete(s.remoteNegCache, oldestKey)
+			}
+		}
+	}
+	s.remoteNegCache[key] = remoteNegEntry{
+		status:    status,
+		expiresAt: now.Add(remoteNegCacheTTL),
+	}
+}
 
 type remoteHostBreaker struct {
 	failures  int
@@ -304,6 +378,13 @@ func (s *Server) serveCachedRemoteURL(w http.ResponseWriter, r *http.Request, ta
 		http.Error(w, "拉取远端缩略图失败", http.StatusBadGateway)
 		return
 	}
+	if negStatus, ok := s.getRemoteNegStatus(targetURL); ok {
+		w.Header().Set("X-Handraw-Cache", "neg-hit")
+		w.Header().Set("X-Handraw-Upstream-Status", strconv.Itoa(negStatus))
+		w.Header().Set("Cache-Control", "private, max-age=60")
+		http.Error(w, "远端缩略图不可用", negStatus)
+		return
+	}
 	hostKey := remoteHostKey(targetURL)
 	if s.remoteBreakerIsOpen(hostKey) {
 		if serveCachedRemoteImage(w, cachePath, "stale", "private, max-age=60") {
@@ -328,6 +409,9 @@ func (s *Server) serveCachedRemoteURL(w http.ResponseWriter, r *http.Request, ta
 		}
 		var upstream *site.APIError
 		if errors.As(err, &upstream) && upstream.Status >= 400 && upstream.Status < 500 {
+			if upstream.Status == http.StatusNotFound || upstream.Status == http.StatusGone {
+				s.recordRemoteNegStatus(targetURL, upstream.Status)
+			}
 			w.Header().Set("X-Handraw-Upstream-Status", strconv.Itoa(upstream.Status))
 			http.Error(w, "远端缩略图不可用", upstream.Status)
 			return
