@@ -90,18 +90,20 @@ func clampCanvasSlotFillReq(req *canvasSlotFillRequest) {
 	req.Topic = strings.TrimSpace(req.Topic)
 	if req.CharacterCount < 0 {
 		req.CharacterCount = 0
-	} else if req.CharacterCount > 4 {
-		req.CharacterCount = 4
+	} else if req.CharacterCount > 6 {
+		req.CharacterCount = 6
 	}
 	if req.PageCount < 1 {
 		req.PageCount = 1
-	} else if req.PageCount > 12 {
-		req.PageCount = 12
+	} else if req.PageCount > 24 {
+		req.PageCount = 24
 	}
 	if req.PresetID == "single_poster" {
 		req.PageCount = 1
-	} else if req.PresetID == "xhs_batch" && req.PageCount > 6 {
-		req.PageCount = 6
+	} else if req.PresetID == "xhs_batch" && req.PageCount > 20 {
+		req.PageCount = 20
+	} else if req.PresetID == "style_matrix" && req.PageCount > 10 {
+		req.PageCount = 10
 	}
 	req.Ratio = strings.TrimSpace(req.Ratio)
 	if req.Ratio == "" {
@@ -148,7 +150,8 @@ func buildFallbackSlotFill(req canvasSlotFillRequest) canvasSlotFillResult {
 			Niche: req.Topic,
 			Tone:  "干货种草",
 		}
-		for i := 0; i < req.PageCount; i++ {
+		topicCnt := 4
+		for i := 0; i < topicCnt; i++ {
 			res.Pages = append(res.Pages, canvasSlotPage{
 				Topic: fmt.Sprintf("%s · 选题 %d", cleanT, i+1),
 				Copy:  "补充本篇切入角度",
@@ -234,8 +237,9 @@ func (s *Server) normalizeSlotFillResult(req canvasSlotFillRequest, raw *canvasS
 		out.Characters = append(out.Characters, ch)
 	}
 
+	targetPages := len(fb.Pages)
 	validLayouts := s.validLayoutCodeSet()
-	for i := 0; i < req.PageCount; i++ {
+	for i := 0; i < targetPages; i++ {
 		pg := fb.Pages[i]
 		if i < len(raw.Pages) {
 			if t := stripLeadingPageTag(raw.Pages[i].Topic); t != "" {
@@ -291,7 +295,7 @@ func buildCanvasSlotFillPrompt(req canvasSlotFillRequest) string {
 	case "style_matrix":
 		modeHint = fmt.Sprintf("pages 请严格输出 %d 个适合横评不同手绘画风的画面主题（topic 只写叙事内容，copy 与 layout 留空）。", req.PageCount)
 	case "xhs_batch":
-		modeHint = fmt.Sprintf("同时输出 persona（name/niche/audience/tone/pillars/taboos）；pages 请严格输出 %d 条差异化选题（topic 写高吸引标题，copy 写切入角度，layout 留空）。", req.PageCount)
+		modeHint = "同时输出 persona（name/niche/audience/tone/pillars/taboos）；pages 请严格输出 4 条差异化初始选题（topic 写高吸引标题，copy 写切入角度，layout 留空）。"
 	default:
 		modeHint = fmt.Sprintf("pages 请严格输出 %d 页连续推进的图文分镜（topic 只写叙事内容或核心要点，不写镜头构图与留白；copy 写精炼画面文案；不要写「封面：」前缀；layout 从 SC-001/IG-007/SC-010/IG-003/SC-020/SC-007/IG-008/SC-025/SC-024/SC-005 中按每页定位挑选，勿全部重复同一编号）。", req.PageCount)
 	}
@@ -437,7 +441,7 @@ func (s *Server) classifyCanvasArchitectIntent(ctx context.Context, userPrompt, 
 	if route.Platform == "" {
 		route.Platform = "xiaohongshu"
 	}
-	if route.StyleCount < 2 || route.StyleCount > 4 {
+	if route.StyleCount < 2 || route.StyleCount > 8 {
 		route.StyleCount = 3
 	}
 	return &route, true

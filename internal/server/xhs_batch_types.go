@@ -1505,8 +1505,8 @@ func clampBatchImageCount(n, fallback int) int {
 	if n < 1 {
 		return 1
 	}
-	if n > 12 {
-		return 12
+	if n > 20 {
+		return 20
 	}
 	return n
 }
@@ -1521,8 +1521,8 @@ func clampNovelImageCount(n, fallback int) int {
 	if n < 1 {
 		return 1
 	}
-	if n > 16 {
-		return 16
+	if n > 20 {
+		return 20
 	}
 	return n
 }

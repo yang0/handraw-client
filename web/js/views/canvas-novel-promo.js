@@ -828,7 +828,7 @@ export function normalizeNovelPromoNode(n, catalog) {
   }
 
   if (n.type === "novel_source") {
-    const defImgCnt = clampInt(n.defaultImageCount, 3, 16, 8);
+    const defImgCnt = clampInt(n.defaultImageCount, 1, 20, 8);
     const rawEps = Array.isArray(n.episodes) ? n.episodes : [];
     return {
       ...n,
@@ -875,7 +875,7 @@ export function normalizeNovelPromoNode(n, catalog) {
         payoff: String(ep?.payoff || ""),
         cliffhanger: String(ep?.cliffhanger || ""),
         suspense: String(ep?.suspense || ""),
-        imageCount: clampInt(ep?.imageCount, 3, 16, defImgCnt),
+        imageCount: clampInt(ep?.imageCount, 1, 20, defImgCnt),
         styleOverride: String(ep?.styleOverride || ""),
         enabled: ep?.enabled !== false,
         status: String(ep?.status || (ep?.enabled === false ? "skipped" : "pending")),
@@ -4214,7 +4214,7 @@ export function createNovelPromoController({
           payoff: ep.payoff || "",
           cliffhanger: ep.cliffhanger || "",
           suspense: ep.suspense || "",
-          imageCount: clampInt(ep.imageCount, 4, 16, node.defaultImageCount || 8),
+          imageCount: clampInt(ep.imageCount, 1, 20, node.defaultImageCount || 8),
           enabled: true,
           status: "pending",
         }));
@@ -4449,14 +4449,14 @@ export function createNovelPromoController({
       const imgCntIn = el("input", {
         class: "input",
         type: "number",
-        min: "4",
-        max: "12",
+        min: "1",
+        max: "20",
         value: String(node.defaultImageCount || 7),
         style: { width: "64px", padding: "4px 6px" },
-        title: "自填每集图片张数（4~12 张）",
+        title: "自填每集图片张数（1~20 张）",
       });
       imgCntIn.addEventListener("change", () => {
-        node.defaultImageCount = clampInt(imgCntIn.value, 4, 16, 8);
+        node.defaultImageCount = clampInt(imgCntIn.value, 1, 20, 8);
         imgCntIn.value = String(node.defaultImageCount);
         recordEdit(false);
       });
@@ -4900,14 +4900,14 @@ export function createNovelPromoController({
         const cntIn = el("input", {
           class: "input",
           type: "number",
-          min: "3",
-          max: "12",
+          min: "1",
+          max: "20",
           value: String(ep.imageCount || 7),
           style: { width: "62px", padding: "4px 6px" },
-          title: "本集配图张数（3~12 张）",
+          title: "本集配图张数（1~20 张）",
         });
         cntIn.addEventListener("change", () => {
-          ep.imageCount = clampInt(cntIn.value, 3, 16, node.defaultImageCount || 8);
+          ep.imageCount = clampInt(cntIn.value, 1, 20, node.defaultImageCount || 8);
           cntIn.value = String(ep.imageCount);
           recordEdit(false);
           paintHeader();
@@ -6287,14 +6287,14 @@ export function createNovelPromoController({
     const imgCntIn = el("input", {
       class: "input",
       type: "number",
-      min: "4",
-      max: "12",
+      min: "1",
+      max: "20",
       value: String(node.defaultImageCount || 7),
       style: { width: "58px", padding: "4px 6px" },
-      title: "默认每集图片张数（4~12 张）",
+      title: "默认每集图片张数（1~20 张）",
     });
     imgCntIn.addEventListener("change", () => {
-      node.defaultImageCount = clampInt(imgCntIn.value, 4, 12, 7);
+      node.defaultImageCount = clampInt(imgCntIn.value, 1, 20, 7);
       imgCntIn.value = String(node.defaultImageCount);
       recordEdit(false);
     });
@@ -10171,7 +10171,7 @@ export function createNovelPromoController({
         const slideCnt = Math.max(
           Array.isArray(it.planSlides) && it.planSlides.length ? it.planSlides.length : 0,
           epImgs.length,
-          clampInt(it.imageCount, 1, 16, 8)
+          clampInt(it.imageCount, 1, 20, 8)
         );
         const doneCnt = epImgs.filter((im) => im && (im.path || im.thumb || im.remoteUrl)).length;
         const epActive = isRunning && (it.status === "planning" || it.status === "generating" || it.status === "copywriting" || it.status === "assembling");

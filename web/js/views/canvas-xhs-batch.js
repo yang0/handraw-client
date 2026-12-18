@@ -219,11 +219,11 @@ export function normalizeXhsBatchNode(n, catalog) {
       defaultStyle: String(n.defaultStyle || ""),
       defaultLayout: String(n.defaultLayout || ""),
       defaultRatio: String(n.defaultRatio || "3:4"),
-      defaultImageCount: clampInt(n.defaultImageCount, 1, 12, 6),
+      defaultImageCount: clampInt(n.defaultImageCount, 1, 20, 6),
     };
   }
   if (n.type === "topics") {
-    const defCnt = clampInt(n.defaultImageCount, 1, 12, 6);
+    const defCnt = clampInt(n.defaultImageCount, 1, 20, 6);
     const rawItems = Array.isArray(n.items) ? n.items : [];
     return {
       ...n,
@@ -238,7 +238,7 @@ export function normalizeXhsBatchNode(n, catalog) {
         index: idx,
         topic: String(it?.topic || ""),
         angle: String(it?.angle || ""),
-        imageCount: clampInt(it?.imageCount, 1, 12, defCnt),
+        imageCount: clampInt(it?.imageCount, 1, 20, defCnt),
         styleOverride: String(it?.styleOverride || ""),
         enabled: it?.enabled !== false,
         status: String(it?.status || (it?.enabled === false ? "skipped" : "pending")),
@@ -564,7 +564,7 @@ export function createXhsBatchController({
       defaultStyle: pNode.defaultStyle || "",
       defaultLayout: pNode.defaultLayout || "",
       defaultRatio: pNode.defaultRatio || "3:4",
-      defaultImageCount: clampInt(pNode.defaultImageCount, 1, 12, 6),
+      defaultImageCount: clampInt(pNode.defaultImageCount, 1, 20, 6),
     };
   }
 
@@ -720,7 +720,7 @@ export function createXhsBatchController({
       splitMode: sNode?.splitMode === "single" ? "single" : "episodes",
       episodeCount: clampInt(sNode?.episodeCount, 0, 15, 0),
       episodeCountAuto: sNode?.episodeCountAuto !== false || !Number(sNode?.episodeCount),
-      defaultImageCount: clampInt(sNode?.defaultImageCount, 3, 12, 7),
+      defaultImageCount: clampInt(sNode?.defaultImageCount, 1, 20, 7),
       imageCountAuto: Boolean(sNode?.imageCountAuto),
       narrativePov: sNode?.narrativePov || bNode?.narrativePov || "first_person",
       adaptStyle: sNode?.adaptStyle || "viral_hook",
@@ -753,7 +753,7 @@ export function createXhsBatchController({
       const bNode = upstreamNodesOf(runnerNode.id, "novel_bible")[0] || (state.graph.nodes || []).find((n) => n.type === "novel_bible");
       const cNode = upstreamNodesOf(runnerNode.id, "copy")[0];
       const novelBible = buildNovelBibleFromNode(bNode, sNode, runnerNode);
-      const defImgCnt = clampInt(sNode?.defaultImageCount, 3, 12, 7);
+      const defImgCnt = clampInt(sNode?.defaultImageCount, 1, 20, 7);
       const visualConfig = collectBatchVisualConfig(runnerNode, null);
       const canonicalBibleStyle = String(bNode?.style || novelBible?.style || runnerNode.style1 || "").trim();
       if (canonicalBibleStyle) {
@@ -782,7 +782,7 @@ export function createXhsBatchController({
         payoff: String(ep.payoff || "").trim(),
         cliffhanger: String(ep.cliffhanger || "").trim(),
         suspense: String(ep.suspense || "").trim(),
-        imageCount: clampInt(ep.imageCount, 3, 12, defImgCnt),
+        imageCount: clampInt(ep.imageCount, 1, 20, defImgCnt),
         styleOverride: String(ep.styleOverride || "").trim(),
         autoAppended: Boolean(ep.autoAppended),
         enabled: ep.enabled !== false,
@@ -830,14 +830,14 @@ export function createXhsBatchController({
     const cNode = upstreamNodesOf(runnerNode.id, "copy")[0];
     const visualConfig = collectBatchVisualConfig(runnerNode, pNode);
     const persona = personaObjFromNode(pNode);
-    if (tNode) persona.defaultImageCount = clampInt(tNode.defaultImageCount, 1, 12, 6);
+    if (tNode) persona.defaultImageCount = clampInt(tNode.defaultImageCount, 1, 20, 6);
 
     const items = (tNode?.items || []).map((it, idx) => ({
       id: it.id,
       index: idx,
       topic: String(it.topic || "").trim(),
       angle: String(it.angle || "").trim(),
-      imageCount: clampInt(it.imageCount, 1, 12, persona.defaultImageCount),
+      imageCount: clampInt(it.imageCount, 1, 20, persona.defaultImageCount),
       styleOverride: String(it.styleOverride || "").trim(),
       enabled: it.enabled !== false,
     })).filter((it) => it.topic);
@@ -1340,7 +1340,7 @@ export function createXhsBatchController({
       const res = await api("POST", "/api/canvas/topics/generate", {
         persona,
         count: clampInt(node.generateCount, 1, 30, 6),
-        defaultImageCount: clampInt(node.defaultImageCount, 1, 12, 6),
+        defaultImageCount: clampInt(node.defaultImageCount, 1, 20, 6),
         direction: node.direction || "",
         avoidTopics: append ? (node.items || []).map((it) => it.topic).filter(Boolean) : [],
         modelRef: state.assistantModelRef || node.modelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
@@ -1387,7 +1387,7 @@ export function createXhsBatchController({
     try {
       const res = await api("POST", "/api/canvas/topics/export-file", {
         personaLabel: pNode?.name || pNode?.niche || state.name || "小红书选题",
-        defaultCount: clampInt(node.defaultImageCount, 1, 12, 6),
+        defaultCount: clampInt(node.defaultImageCount, 1, 20, 6),
         styleStrategy: runner?.styleStrategy || "single",
         items,
         dir,
@@ -1414,7 +1414,7 @@ export function createXhsBatchController({
         const text = await file.text();
         const res = await api("POST", "/api/canvas/topics/import-file", {
           content: text,
-          defaultCount: clampInt(node.defaultImageCount, 1, 12, 6),
+          defaultCount: clampInt(node.defaultImageCount, 1, 20, 6),
         });
         const parsed = Array.isArray(res?.items) ? res.items : [];
         if (!parsed.length) return;
@@ -1439,7 +1439,7 @@ export function createXhsBatchController({
       clear(listBox);
       const items = node.items || [];
       const enabledItems = items.filter((it) => it.enabled !== false && String(it.topic || "").trim());
-      const totalImgs = enabledItems.reduce((acc, it) => acc + clampInt(it.imageCount, 1, 12, node.defaultImageCount), 0);
+      const totalImgs = enabledItems.reduce((acc, it) => acc + clampInt(it.imageCount, 1, 20, node.defaultImageCount), 0);
       summaryEl.textContent = `已勾选 ${enabledItems.length} / ${items.length} 篇 · 共预计 ${totalImgs} 张图`;
 
       if (!items.length) {
@@ -1458,13 +1458,13 @@ export function createXhsBatchController({
           class: "input",
           type: "number",
           min: "1",
-          max: "12",
-          value: String(clampInt(it.imageCount, 1, 12, node.defaultImageCount)),
+          max: "20",
+          value: String(clampInt(it.imageCount, 1, 20, node.defaultImageCount)),
           style: { width: "58px", textAlign: "center" },
-          title: "本篇配图张数 (1~12)",
+          title: "本篇配图张数 (1~20)",
         });
         cntIn.addEventListener("input", () => {
-          it.imageCount = clampInt(cntIn.value, 1, 12, node.defaultImageCount);
+          it.imageCount = clampInt(cntIn.value, 1, 20, node.defaultImageCount);
           paint();
           recordEdit(false);
         });
@@ -1552,7 +1552,7 @@ export function createXhsBatchController({
                 id: `tp_${Math.random().toString(36).slice(2, 8)}`,
                 topic: "",
                 angle: "",
-                imageCount: clampInt(node.defaultImageCount, 1, 12, 6),
+                imageCount: clampInt(node.defaultImageCount, 1, 20, 6),
                 styleOverride: "",
                 enabled: true,
                 status: "pending",
@@ -1605,12 +1605,12 @@ export function createXhsBatchController({
       class: "input",
       type: "number",
       min: "1",
-      max: "12",
-      value: String(clampInt(node.defaultImageCount, 1, 12, 6)),
+      max: "20",
+      value: String(clampInt(node.defaultImageCount, 1, 20, 6)),
       style: { width: "50px", textAlign: "center" },
-      title: "每篇默认图片张数",
+      title: "每篇默认图片张数 (1~20)",
     });
-    defImgIn.addEventListener("input", () => { node.defaultImageCount = clampInt(defImgIn.value, 1, 12, 6); recordEdit(false); });
+    defImgIn.addEventListener("input", () => { node.defaultImageCount = clampInt(defImgIn.value, 1, 20, 6); recordEdit(false); });
 
     const dirIn = el("input", {
       class: "input",
@@ -1639,11 +1639,11 @@ export function createXhsBatchController({
         class: "input pc-xhs-inline-cnt",
         type: "number",
         min: "1",
-        max: "12",
-        value: String(clampInt(it.imageCount, 1, 12, node.defaultImageCount)),
-        title: "本篇张数",
+        max: "20",
+        value: String(clampInt(it.imageCount, 1, 20, node.defaultImageCount)),
+        title: "本篇张数 (1~20)",
       });
-      nIn.addEventListener("input", () => { it.imageCount = clampInt(nIn.value, 1, 12, node.defaultImageCount); recordEdit(true); });
+      nIn.addEventListener("input", () => { it.imageCount = clampInt(nIn.value, 1, 20, node.defaultImageCount); recordEdit(true); });
       const stObj = it.styleOverride ? findStyleObj(it.styleOverride) : null;
       const stBadge = it.styleOverride
         ? el("span", { class: "pc-xhs-mini-style-pill", title: `本篇指定画风：${it.styleOverride}${stObj ? ` ${resourceName(stObj)}` : ""}` },

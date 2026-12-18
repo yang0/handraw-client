@@ -1336,7 +1336,7 @@ export function createCanvasArchitectController({
     const stylesRow = (!isRefactor && !showNovelPicker && displayRecs.length)
       ? el("div", { class: "pc-architect-styles-row" },
           el("span", { class: "muted", style: { fontSize: "11.5px", flexShrink: "0" } }, "🎨 预配画风："),
-          ...displayRecs.slice(0, proposal.presetId === "style_matrix" ? 4 : 3).map((rc, i) => el("button", {
+          ...displayRecs.slice(0, proposal.presetId === "style_matrix" ? Math.max(2, Math.min(8, Number(proposal.presetConfig?.styleCount || displayRecs.length || 3))) : 3).map((rc, i) => el("button", {
             type: "button",
             class: "pc-architect-style-chip" + (i === 0 ? " is-primary" : ""),
             style: { cursor: "pointer" },
@@ -1617,20 +1617,53 @@ export function createCanvasArchitectController({
         proposal._slotDirty = true;
         paint();
       };
-      const makePillRow = (label, options, activeVal, onSelect) => el("div", { class: "pc-architect-qcfg-row" },
-        el("span", { class: "pc-architect-qcfg-label" }, label),
-        el("div", { class: "pc-architect-qcfg-pills" },
-          ...options.map((opt) => {
-            const val = typeof opt === "object" ? opt.value : opt;
-            const text = typeof opt === "object" ? opt.label : String(opt);
-            return el("button", {
-              type: "button",
-              class: "pc-architect-qcfg-pill" + (activeVal === val ? " is-active" : ""),
-              onClick: () => onSelect(val),
-            }, text);
-          })
-        )
-      );
+      const makePillRow = (label, options, activeVal, onSelect, customNum = null) => {
+        let customWrap = null;
+        if (customNum) {
+          const { min = 1, max = 24, unit = "", title = "自由输入数量" } = customNum;
+          const numIn = el("input", {
+            type: "number",
+            class: "input pc-architect-qcfg-num",
+            min: String(min),
+            max: String(max),
+            value: String(activeVal),
+            title,
+            "aria-label": `${label}自定义数量`,
+          });
+          numIn.value = String(activeVal);
+          numIn.addEventListener("change", () => {
+            const parsed = Math.max(min, Math.min(max, Math.round(Number(numIn.value) || activeVal)));
+            numIn.value = String(parsed);
+            if (parsed !== activeVal) onSelect(parsed);
+          });
+          numIn.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter" && !ev.isComposing) {
+              ev.preventDefault();
+              numIn.blur();
+            }
+          });
+          customWrap = el("span", { class: "pc-architect-qcfg-custom" },
+            el("span", { class: "muted", style: { fontSize: "11px" } }, "自填"),
+            numIn,
+            unit ? el("span", { class: "muted", style: { fontSize: "11px" } }, unit) : null
+          );
+        }
+        return el("div", { class: "pc-architect-qcfg-row" },
+          el("span", { class: "pc-architect-qcfg-label" }, label),
+          el("div", { class: "pc-architect-qcfg-pills" },
+            ...options.map((opt) => {
+              const val = typeof opt === "object" ? opt.value : opt;
+              const text = typeof opt === "object" ? opt.label : String(opt);
+              return el("button", {
+                type: "button",
+                class: "pc-architect-qcfg-pill" + (activeVal === val ? " is-active" : ""),
+                onClick: () => onSelect(val),
+              }, text);
+            }),
+            customWrap
+          )
+        );
+      };
 
       const qRows = [];
       if (ctl.novelCompact) {
@@ -1665,10 +1698,11 @@ export function createCanvasArchitectController({
       }
       if (Array.isArray(ctl.characterCount)) {
         const curChar = Number(cfg.characterCount ?? presetDef.defaults.characterCount ?? 0);
+        const minChar = ctl.characterCount.includes(0) ? 0 : 1;
         qRows.push(makePillRow("固定角色", ctl.characterCount.map((n) => ({
           value: n,
           label: n === 0 ? "无角色" : (n === 2 ? "2 位（双人独立卡）" : `${n} 位`),
-        })), curChar, (v) => rebuildWith({ characterCount: v })));
+        })), curChar, (v) => rebuildWith({ characterCount: v }), { min: minChar, max: 6, unit: "位", title: `自由输入角色数（${minChar}~6 位，一角一节点）` }));
         if (ctl.portraitView && curChar >= 1) {
           qRows.push(makePillRow("定妆视图", [
             { value: "three_view", label: "三视图 16:9" },
@@ -1677,12 +1711,14 @@ export function createCanvasArchitectController({
         }
       }
       if (Array.isArray(ctl.styleCount)) {
-        qRows.push(makePillRow("对比画风", ctl.styleCount.map((n) => ({ value: n, label: `${n} 款` })), Number(cfg.styleCount || 3), (v) => rebuildWith({ styleCount: v })));
+        qRows.push(makePillRow("对比画风", ctl.styleCount.map((n) => ({ value: n, label: `${n} 款` })), Number(cfg.styleCount || 3), (v) => rebuildWith({ styleCount: v }), { min: 2, max: 8, unit: "款", title: "自由输入对比画风数量（2~8 款）" }));
       }
       if (Array.isArray(ctl.pageCount)) {
         const unit = presetDef.id === "sticker_pack" ? "个" : (presetDef.id === "style_matrix" ? "题" : "页");
         const lbl = presetDef.id === "xhs_batch" ? "每篇页数" : (presetDef.id === "style_matrix" ? "测试主题" : (presetDef.id === "sticker_pack" ? "表情数量" : "分镜页数"));
-        qRows.push(makePillRow(lbl, ctl.pageCount.map((n) => ({ value: n, label: `${n} ${unit}` })), Number(cfg.pageCount || presetDef.defaults.pageCount), (v) => rebuildWith({ pageCount: v })));
+        const maxPages = presetDef.id === "style_matrix" ? 10 : (presetDef.id === "xhs_batch" ? 20 : 24);
+        const curPages = Number(cfg.pageCount || presetDef.defaults.pageCount);
+        qRows.push(makePillRow(lbl, ctl.pageCount.map((n) => ({ value: n, label: `${n} ${unit}` })), curPages, (v) => rebuildWith({ pageCount: v }), { min: 1, max: maxPages, unit, title: `自由输入${lbl}（1~${maxPages} ${unit}）` }));
       }
       if (Array.isArray(ctl.ratio) && ctl.ratio.length > 1) {
         qRows.push(makePillRow("画面比例", ctl.ratio, String(cfg.ratio || presetDef.defaults.ratio), (v) => rebuildWith({ ratio: v })));

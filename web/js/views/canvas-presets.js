@@ -316,16 +316,17 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
     ...(rawConfig || {}),
   };
   const topic = String(cfg.topic || "").trim();
-  const charCount = Math.max(0, Math.min(4, Number(cfg.characterCount ?? def.defaults.characterCount ?? 0) || 0));
+  const charCount = Math.max(0, Math.min(6, Number(cfg.characterCount ?? def.defaults.characterCount ?? 0) || 0));
   const portraitView = cfg.portraitView === "four_view" ? "four_view" : "three_view";
   const viewLabel = portraitView === "four_view" ? "四视图" : "三视图";
-  const pageCount = Math.max(1, Math.min(12, Number(cfg.pageCount ?? def.defaults.pageCount ?? 1) || 1));
+  const maxPages = def.id === "style_matrix" ? 10 : (def.id === "xhs_batch" ? 20 : 24);
+  const pageCount = Math.max(1, Math.min(maxPages, Number(cfg.pageCount ?? def.defaults.pageCount ?? 1) || 1));
   const ratio = String(cfg.ratio || def.defaults.ratio || "3:4");
   const includeCopy = Boolean(cfg.includeCopy);
   const platform = String(cfg.platform || def.defaults.platform || "xiaohongshu");
   const platName = platformLabel(platform);
 
-  const neededStyles = def.id === "style_matrix" ? Math.max(2, Math.min(4, Number(cfg.styleCount || 3))) : 1;
+  const neededStyles = def.id === "style_matrix" ? Math.max(2, Math.min(8, Number(cfg.styleCount || 3))) : 1;
   const styleIds = pickDistinctFreeStyles(catalog, neededStyles, cfg.styleIds);
   cfg.styleIds = styleIds;
   const primaryStyle = styleIds[0] || "FA-002";

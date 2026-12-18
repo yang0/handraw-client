@@ -902,7 +902,7 @@ function normalizeGraphData(raw, catalog, recipes) {
           portraitView: ["three_view", "four_view", "full_body", "headshot"].includes(baseNode.portraitView)
             ? baseNode.portraitView
             : (baseNode.portraitRatio === "1:1" ? "headshot" : (baseNode.portraitRatio === "3:4" ? "full_body" : "three_view")),
-          portraitCount: Math.max(1, Math.min(2, Number(baseNode.portraitCount || 1) || 1)),
+          portraitCount: Math.max(1, Math.min(6, Number(baseNode.portraitCount || 1) || 1)),
           genRunId: String(baseNode.genRunId || ""),
           genCandidates: Array.isArray(baseNode.genCandidates) ? baseNode.genCandidates.filter((c) => c && c.path) : [],
           defaultRole: baseNode.defaultRole || "",
@@ -4857,7 +4857,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         sourceMode: "generate",
         portraitRatio: "16:9",
         portraitView: nextView,
-        portraitCount: Math.max(1, Math.min(2, Number(refNode.portraitCount || 1) || 1)),
+        portraitCount: Math.max(1, Math.min(6, Number(refNode.portraitCount || 1) || 1)),
         genRunId: "",
         genCandidates: [],
         defaultRole: "角色长相",
@@ -5011,7 +5011,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         return { ok: false, status: "needs_split" };
       }
     }
-    const count = Math.max(1, Math.min(2, Number(refNode.portraitCount || 1) || 1));
+    const count = Math.max(1, Math.min(6, Number(refNode.portraitCount || 1) || 1));
     const ratioHint = view === "four_view"
       ? "单人角色设定四视图（正面、左侧面、右侧面、背面），标准中立站姿整齐排列，身高比例一致，纯净浅色背景"
       : view === "three_view"
@@ -6091,7 +6091,7 @@ export async function renderCanvas(host, ctx, params = {}) {
           const linkedOut = (state.graph?.nodes || []).find((n) =>
             n.type === "output" && (state.graph?.edges || []).some((e) => e.from === node.id && e.to === n.id)
           ) || primaryOutputNode();
-          const defCnt = linkedOut && Number(linkedOut.repeat || 1) > 1 ? Math.min(12, Math.max(2, Number(linkedOut.repeat))) : 6;
+          const defCnt = linkedOut && Number(linkedOut.repeat || 1) > 1 ? Math.min(24, Math.max(2, Number(linkedOut.repeat))) : 6;
           openSplitScenesModal(node, linkedOut, defCnt);
         },
       }, "✨ AI 拆为多页");
@@ -6651,8 +6651,24 @@ export async function renderCanvas(host, ctx, params = {}) {
         }
 
         const curView = resolveRefPortraitView(node);
-        const curCount = Math.max(1, Math.min(2, Number(node.portraitCount || 1) || 1));
+        const curCount = Math.max(1, Math.min(6, Number(node.portraitCount || 1) || 1));
         const styleCode = inferCanvasPrimaryStyleCode();
+        const castCntIn = el("input", {
+          type: "number",
+          class: "input pc-architect-qcfg-num",
+          min: "1",
+          max: "6",
+          value: String(curCount),
+          style: { width: "44px" },
+          title: "自由输入定妆候选张数（1~6 张）",
+          "aria-label": "定妆候选张数",
+        });
+        castCntIn.value = String(curCount);
+        castCntIn.addEventListener("change", () => {
+          node.portraitCount = Math.max(1, Math.min(6, Math.round(Number(castCntIn.value) || 1)));
+          castCntIn.value = String(node.portraitCount);
+          recordEdit(true);
+        });
         body.appendChild(el("div", { class: "pc-ref-inline-opts" },
           el("div", { class: "pc-ref-pill-group", role: "group", "aria-label": "定妆视图与比例" },
             ...[
@@ -6671,7 +6687,9 @@ export async function renderCanvas(host, ctx, params = {}) {
               type: "button",
               class: "pc-ref-opt-pill" + (curCount === cnt ? " is-active" : ""),
               onClick: () => { node.portraitCount = cnt; recordEdit(true); },
-            }, `${cnt}张`))
+            }, `${cnt}张`)),
+            castCntIn,
+            el("span", { class: "muted", style: { fontSize: "10.5px" } }, "张")
           ),
           el("span", { class: "muted", style: { fontSize: "10.5px" } }, `画风 ${styleCode}`)
         ));
@@ -6976,8 +6994,8 @@ export async function renderCanvas(host, ctx, params = {}) {
               ? el("button", {
                   type: "button",
                   class: "pc-stage-gate-btn",
-                  onClick: () => void splitSingleThemeIntoScenes(upParamsForSplit, node, Math.min(12, Math.max(2, curRep))),
-                }, `✨ AI 拆为 ${Math.min(12, Math.max(2, curRep))} 页不同场景`)
+                  onClick: () => void splitSingleThemeIntoScenes(upParamsForSplit, node, Math.min(24, Math.max(2, curRep))),
+                }, `✨ AI 拆为 ${Math.min(24, Math.max(2, curRep))} 页不同场景`)
               : null
           )
         : null;
@@ -9076,7 +9094,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       toast("请先在「出图参数」填写主题内容");
       return false;
     }
-    const count = Math.max(2, Math.min(12, Number(targetCount) || 6));
+    const count = Math.max(2, Math.min(24, Number(targetCount) || 6));
     splittingScenesBusy = true;
     toast(`✨ 正在用 AI 将主题拆分为 ${count} 页连续不同场景分镜…`);
     try {
@@ -9124,16 +9142,16 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   function openSplitScenesModal(paramsNode, outNode, defaultCount = 6) {
-    let chosen = Math.max(2, Math.min(12, Number(defaultCount) || 6));
+    let chosen = Math.max(2, Math.min(24, Number(defaultCount) || 6));
     const seed = String((paramsNode.fields?.prompt || []).find((v) => String(v || "").trim()) || "").trim();
     const numIn = el("input", {
       type: "number",
       class: "input",
       min: "2",
-      max: "12",
+      max: "24",
       value: String(chosen),
       style: { width: "78px" },
-      onInput: (e) => { chosen = Math.max(2, Math.min(12, Number(e.currentTarget.value) || 6)); },
+      onInput: (e) => { chosen = Math.max(2, Math.min(24, Number(e.currentTarget.value) || 6)); },
     });
     const pillsWrap = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } });
     const paintPills = () => {
@@ -9184,7 +9202,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         const upParams = (uniqueItems.length === 1 && targetOut && Number(targetOut.repeat || 1) > 1)
           ? findUpstreamParamsNodeForOutput(targetOut.id)
           : null;
-        const targetSplitCnt = Math.min(12, Math.max(2, Number(targetOut?.repeat || items.length)));
+        const targetSplitCnt = Math.min(24, Math.max(2, Number(targetOut?.repeat || items.length)));
         showModal(
           "检测到重复出图组合",
           el("div", { class: "col", style: { gap: "8px" } },

@@ -805,8 +805,8 @@ func splitMultiCharacterReferenceNodes(
 		pCount := asIntCount(n["portraitCount"], 1)
 		if pCount < 1 {
 			pCount = 1
-		} else if pCount > 2 {
-			pCount = 2
+		} else if pCount > 6 {
+			pCount = 6
 		}
 		refMode := asString(n["refMode"])
 		if refMode != "variants" {
@@ -1119,8 +1119,8 @@ func sanitizeArchitectProposalGraph(rawNodes []any, rawEdges []any, wfType strin
 				}
 			}
 			if pc := asIntCount(nm["portraitCount"], 0); pc > 0 {
-				if pc > 2 {
-					pc = 2
+				if pc > 6 {
+					pc = 6
 				}
 				nm["portraitCount"] = pc
 			}

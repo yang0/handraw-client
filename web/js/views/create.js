@@ -4260,7 +4260,7 @@ export async function renderCreate(root, ctx, params = {}) {
         subjectInput.focus();
         return;
       }
-      const cnt = Math.max(1, Math.min(4, Number(state.directCount) || 1));
+      const cnt = Math.max(1, Math.min(20, Number(state.directCount) || 1));
       const directItems = Array.from({ length: cnt }, (_, idx) => ({
         id: uid("it"),
         index: idx + 1,

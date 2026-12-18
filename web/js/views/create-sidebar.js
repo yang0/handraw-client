@@ -515,18 +515,41 @@ export function createStudioSidebar(state, catalog, opts = {}) {
   };
 
   // Direct Prompt Mode pane (replaces 4-tab gallery while keeping pinned footer intact)
+  const directCountInput = el("input", {
+    type: "number",
+    class: "input",
+    min: "1",
+    max: "20",
+    value: String(Math.max(1, Math.min(20, Number(state.directCount) || 1))),
+    style: { width: "58px", padding: "3px 6px", fontSize: "12px", textAlign: "center" },
+    title: "自由输入生成张数（1~20 张）",
+    "aria-label": "自定义生成张数",
+  });
   const directCountChoices = choices("生成张数", [["1", "1 张"], ["2", "2 张"], ["4", "4 张"]], String(state.directCount || 1), (v) => {
-    state.directCount = Math.max(1, Math.min(4, Number(v) || 1));
+    state.directCount = Math.max(1, Math.min(20, Number(v) || 1));
+    directCountInput.value = String(state.directCount);
     onDirectCountChange(state.directCount);
     syncActiveParamsBar();
   }, { inline: true });
+  directCountInput.addEventListener("change", () => {
+    state.directCount = Math.max(1, Math.min(20, Math.round(Number(directCountInput.value) || 1)));
+    directCountInput.value = String(state.directCount);
+    directCountChoices.sync(String(state.directCount));
+    onDirectCountChange(state.directCount);
+    syncActiveParamsBar();
+  });
 
   const directPanel = el("div", { class: "sc-direct-panel hidden" },
     el("div", { class: "direct-mode-callout" },
       el("strong", null, "⚡ 提示词直出模式"),
       el("span", null, "跳过手绘 Skill 与 AI 规划，将你的完整提示词原样发给生图模型，适合外部采集或 Midjourney / GPT 等通用提示词直接出图。")
     ),
-    directCountChoices
+    el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+      directCountChoices,
+      el("span", { class: "muted", style: { fontSize: "11.5px" } }, "自填"),
+      directCountInput,
+      el("span", { class: "muted", style: { fontSize: "11.5px" } }, "张")
+    )
   );
 
   const sideBody = el("div", { class: "sc-side-body" },
@@ -1578,6 +1601,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
 
     whitespaceChoices.sync(state.whitespace || "");
     directCountChoices.sync(String(state.directCount || 1));
+    if (document.activeElement !== directCountInput) directCountInput.value = String(Math.max(1, Math.min(20, Number(state.directCount) || 1)));
 
     if (document.activeElement !== moodInput) moodInput.value = state.mood || "";
     if (document.activeElement !== audienceInput) audienceInput.value = state.audience || "";
