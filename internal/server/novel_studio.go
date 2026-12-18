@@ -67,15 +67,18 @@ type NovelStudioVolumeMeta struct {
 }
 
 type NovelAdaptationRecipe struct {
-	Name          string `json:"name"`
-	Preset        string `json:"preset"` // comic_drama | short_drama_adapt | first_person_hook | human_fiction | faithful_compact | suspense_fast | custom
-	Format        string `json:"format,omitempty"` // "" (auto by skill) | prose | script_md | script_triangle
-	NarrativePOV  string `json:"narrativePov,omitempty"`
-	TargetRunes   int    `json:"targetRunes,omitempty"`
-	StylePrompt   string `json:"stylePrompt,omitempty"`
-	KeepDialogues bool   `json:"keepDialogues,omitempty"`
-	DeAI          bool   `json:"deAI,omitempty"`
-	UpdatedAt     string `json:"updatedAt,omitempty"`
+	Name              string `json:"name"`
+	Preset            string `json:"preset"` // comic_drama | motion_comic | short_drama_adapt | first_person_hook | human_fiction | faithful_compact | suspense_fast | custom
+	Format            string `json:"format,omitempty"` // "" (auto by skill) | prose | script_md | script_triangle | motion_comic
+	NarrativePOV      string `json:"narrativePov,omitempty"`
+	TargetRunes       int    `json:"targetRunes,omitempty"`
+	NarrationMaxRunes int    `json:"narrationMaxRunes,omitempty"` // motion_comic: default 30
+	DialogueMaxRunes  int    `json:"dialogueMaxRunes,omitempty"`  // motion_comic: default 14
+	MonologueMaxRunes int    `json:"monologueMaxRunes,omitempty"` // motion_comic: default 12
+	StylePrompt       string `json:"stylePrompt,omitempty"`
+	KeepDialogues     bool   `json:"keepDialogues,omitempty"`
+	DeAI              bool   `json:"deAI,omitempty"`
+	UpdatedAt         string `json:"updatedAt,omitempty"`
 }
 
 type NovelOutlineEntry struct {

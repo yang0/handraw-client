@@ -188,6 +188,58 @@ func TestNovelStudioFullLifecycle(t *testing.T) {
 	}
 }
 
+func TestNovelStudioMotionComicRewriteFormat(t *testing.T) {
+	sk := getNovelRewriteSkill("motion_comic")
+	if sk.ID != "motion_comic" || sk.DefaultFormat != "motion_comic" {
+		t.Fatalf("unexpected motion_comic skill: %+v", sk)
+	}
+	if eff := resolveEffectiveRewriteFormat("", sk); eff != "motion_comic" {
+		t.Fatalf("expected motion_comic default format, got %q", eff)
+	}
+	// Default limits: 30 / 14 / 12
+	n, d, m := resolveMotionComicLimits(NovelAdaptationRecipe{})
+	if n != 30 || d != 14 || m != 12 {
+		t.Fatalf("expected default limits 30/14/12, got %d/%d/%d", n, d, m)
+	}
+	// Clamp bounds
+	n, d, m = resolveMotionComicLimits(NovelAdaptationRecipe{NarrationMaxRunes: 3, DialogueMaxRunes: 500, MonologueMaxRunes: 1})
+	if n != 10 || d != 80 || m != 4 {
+		t.Fatalf("expected clamped limits 10/80/4, got %d/%d/%d", n, d, m)
+	}
+	// Custom limits reflected in prompt instructions without rendering flags
+	rec := NovelAdaptationRecipe{
+		Name:              "动态漫版",
+		Preset:            "motion_comic",
+		Format:            "motion_comic",
+		NarrationMaxRunes: 25,
+		DialogueMaxRunes:  10,
+		MonologueMaxRunes: 8,
+	}
+	inst := novelRewriteFormatInstructions("motion_comic", rec)
+	for _, want := range []string{"第 01 拍", "画面", "旁白", "对话", "独白", "VO", "音效", "每拍必有", "≤ 25 字", "≤ 10 字", "≤ 8 字"} {
+		if !strings.Contains(inst, want) {
+			t.Fatalf("expected %q in motion_comic instructions", want)
+		}
+	}
+	for _, forbid := range []string{"是否进画面", "仅口播不进图"} {
+		if strings.Contains(inst, forbid) {
+			t.Fatalf("unexpected rendering flag %q in motion_comic instructions", forbid)
+		}
+	}
+	// Round-trip recipe save/load
+	proj := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(proj, "02-改写稿", "动态漫版"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveAdaptationRecipe(proj, "动态漫版", rec); err != nil {
+		t.Fatalf("saveAdaptationRecipe: %v", err)
+	}
+	loaded := loadAdaptationRecipe(proj, "动态漫版")
+	if loaded.Format != "motion_comic" || loaded.NarrationMaxRunes != 25 || loaded.DialogueMaxRunes != 10 || loaded.MonologueMaxRunes != 8 {
+		t.Fatalf("unexpected loaded recipe: %+v", loaded)
+	}
+}
+
 func urlQueryEscape(s string) string {
 	r := strings.NewReplacer("%", "%25", " ", "%20", "&", "%26", "+", "%2B", "?", "%3F", "#", "%23", "=", "%3D")
 	return r.Replace(s)

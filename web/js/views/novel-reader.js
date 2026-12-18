@@ -8,6 +8,46 @@ function renderProseParagraphs(text, emptyHint = "暂无内容") {
     return wrap;
   }
   const lines = raw.split("\n");
+  const isMotionComic = /(?:^|\n)#{2,3}\s*第\s*\d+\s*拍/.test(raw) && /(?:^|\n)[-•*]\s*\*{0,2}(?:画面|旁白)\*{0,2}[：:]/.test(raw);
+  if (isMotionComic) {
+    wrap.classList.add("is-motion-comic");
+    const kindMap = { "画面": "visual", "旁白": "narration", "对话": "dialogue", "独白": "monologue", "VO": "vo", "vo": "vo", "音效": "sfx" };
+    let card = null;
+    for (const ln of lines) {
+      const tr = ln.trim();
+      if (!tr) continue;
+      if (/^#{2,3}\s*第\s*\d+\s*拍/.test(tr)) {
+        card = el("div", { class: "nsr-beat-card" },
+          el("div", { class: "nsr-beat-head" }, tr.replace(/^#{2,3}\s+/, ""))
+        );
+        wrap.appendChild(card);
+        continue;
+      }
+      if (/^#\s+/.test(tr) && !card) {
+        wrap.appendChild(el("h3", { class: "nsr-h" }, tr.replace(/^#\s+/, "")));
+        continue;
+      }
+      if (/^---+$/.test(tr)) {
+        wrap.appendChild(el("hr", { class: "nsr-hr" }));
+        card = null;
+        continue;
+      }
+      const fm = tr.match(/^[-•*]?\s*\*{0,2}(画面|旁白|对话|内心独白|独白|VO|音效)\*{0,2}[：:]\s*(.*)$/i);
+      if (fm && card) {
+        const rawKey = fm[1] === "内心独白" ? "独白" : (fm[1].toUpperCase() === "VO" ? "VO" : fm[1]);
+        const kind = kindMap[rawKey] || "other";
+        card.appendChild(el("div", { class: `nsr-beat-row is-${kind}` },
+          el("span", { class: `nsr-beat-label is-${kind}` }, rawKey),
+          el("span", { class: "nsr-beat-val" }, fm[2])
+        ));
+      } else if (card) {
+        card.appendChild(el("div", { class: "nsr-beat-extra" }, tr.replace(/^[-•*]\s+/, "")));
+      } else {
+        wrap.appendChild(el("p", null, tr));
+      }
+    }
+    return wrap;
+  }
   const isScript = /(?:^|\n)(?:##\s*(?:场|EP)\d|\d+-\d+\s+(?:日|夜|昼|傍晚|清晨)\s+(?:内|外)|[△▲]\s*)/m.test(raw);
   if (isScript) wrap.classList.add("is-script");
   for (const ln of lines) {

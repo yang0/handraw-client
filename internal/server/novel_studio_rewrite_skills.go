@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 )
@@ -21,14 +22,14 @@ type NovelRewriteSkill struct {
 	Source        string `json:"source,omitempty"`
 	License       string `json:"license,omitempty"`
 	DefaultRunes  int    `json:"defaultRunes,omitempty"`
-	DefaultFormat string `json:"defaultFormat,omitempty"` // script_md | script_triangle | prose
+	DefaultFormat string `json:"defaultFormat,omitempty"` // script_md | script_triangle | motion_comic | prose
 	Placeholder   string `json:"placeholder"`
 	Prompt        string `json:"prompt"`
 }
 
 func resolveEffectiveRewriteFormat(recipeFormat string, skill NovelRewriteSkill) string {
 	switch strings.ToLower(strings.TrimSpace(recipeFormat)) {
-	case "script_md", "script_triangle", "prose":
+	case "script_md", "script_triangle", "motion_comic", "prose":
 		return strings.ToLower(strings.TrimSpace(recipeFormat))
 	}
 	if skill.DefaultFormat != "" {
@@ -37,7 +38,26 @@ func resolveEffectiveRewriteFormat(recipeFormat string, skill NovelRewriteSkill)
 	return "prose"
 }
 
-func novelRewriteFormatInstructions(format string) string {
+func resolveMotionComicLimits(recipe NovelAdaptationRecipe) (narration, dialogue, monologue int) {
+	clamp := func(v, def, minV, maxV int) int {
+		if v <= 0 {
+			return def
+		}
+		if v < minV {
+			return minV
+		}
+		if v > maxV {
+			return maxV
+		}
+		return v
+	}
+	narration = clamp(recipe.NarrationMaxRunes, 30, 10, 200)
+	dialogue = clamp(recipe.DialogueMaxRunes, 14, 4, 80)
+	monologue = clamp(recipe.MonologueMaxRunes, 12, 4, 80)
+	return
+}
+
+func novelRewriteFormatInstructions(format string, recipe NovelAdaptationRecipe) string {
 	switch format {
 	case "script_md":
 		return `【输出格式 · 标准 Markdown 短剧剧本（源自 drama-skills, MIT，严格遵守）】
@@ -88,6 +108,35 @@ func novelRewriteFormatInstructions(format string) string {
 林遥OS：三年了，这笔账该算清了。
 【音效】打印机吐纸声。`
 
+	case "motion_comic":
+		maxNar, maxDial, maxMono := resolveMotionComicLimits(recipe)
+		return fmt.Sprintf(`【输出格式 · 动态漫分镜（逐拍 1 图 = 1 拍，严格遵守）】
+按快节奏语音 + 图片轮播的节奏，将本章拆解为连续的「拍」（每拍对应 1 张独立画面）。严禁写成普通小说散文段，也不要混用 `+"`## 场1`"+` 或 `+"`△/▲`"+` 格式。第 1 拍直接进入故事动作与冲突，不要做封面页。
+
+每拍必须严格按以下 Markdown 结构输出：
+- 集标题（全文开头写一次）：`+"`# 【本集标题】`"+`
+- 拍标题：`+"`### 第 01 拍 · 景别`"+`（编号两位起递增；景别从 特写 / 近景 / 中景 / 全景 / 俯拍 / 仰拍 中选一）
+- `+"`- **画面**：`"+`**每拍必有**。40–90 字的完全自包含画面描述：写清角色准确姓名与简短外观/服装（严禁「她/他/两人/主角/对方/同上」等裸代词）、具体时间与地点、看得见的动作与神态、关键道具状态；只写常见易画动作，不写抽象心理结论。
+- `+"`- **旁白**：`"+`**每拍必有**。严格 ≤ %d 字。主叙事口播句，短促口语、有推进感，不要附加任何「进不进画面/字幕位置」等制作说明。
+- `+"`- **对话**：`"+`可选，无则整行省略。格式为 `+"`角色名：台词`"+`（台词不加引号），严格 ≤ %d 字（仅计台词本身）；每拍最多 1–2 句短交锋。
+- `+"`- **独白**：`"+`可选，无则整行省略。格式为 `+"`角色名OS：内心独白`"+`，严格 ≤ %d 字（仅计独白本身），用于点睛吐槽或言行反差。
+- `+"`- **VO**：`"+`可选，无则整行省略。格式为 `+"`说话人/来源：简短画外音`"+`（如电话声、广播声、门外喊声）。
+- `+"`- **音效**：`"+`可选，无则整行省略。1–4 字简短拟声词或音效提示（如 `+"`啪！`"+`、`+"`咔嚓！`"+`、`+"`叮——`"+`）。
+
+格式示例：
+### 第 01 拍 · 近景
+- **画面**：傍晚社区服务台内，林遥（黑长直低马尾、浅杏针织衫）把一张手写回执拍在台面上，食指用力点住右上角，眼神凌厉；窗口后的办事员（深蓝工装）微微后仰。
+- **旁白**：卡着五点交的材料，对方却一口咬定我超时了。
+- **对话**：林遥：看清楚，五点前交的！
+- **独白**：林遥OS：还好我早留了底。
+- **音效**：啪！
+
+### 第 02 拍 · 特写
+- **画面**：傍晚社区服务台窗口旁，一台白色热敏打印机正吐出机打回执，纸面清晰印着时间「16:52」；林遥（浅杏针织衫袖口）伸手准备去接。
+- **旁白**：话音刚落，他身后的打印机却突然响了。
+- **VO**：走廊同事：别吵了，后台回执出来了！
+- **音效**：滋啦——`, maxNar, maxDial, maxMono)
+
 	default: // prose
 		return `【输出格式 · 纯净小说体】
 干净分段输出改编后的正文，角色对话用中文引号「」或“”包裹，不要加“改写后：”前缀，也不要夹杂剧本场头编号。`
@@ -124,6 +173,27 @@ var builtinNovelRewriteSkills = []NovelRewriteSkill{
 4. **心声 [VO] 省着用**：画面已演明白的事不再用旁白重复解说；整章精炼 [VO] 控制在 2–4 条以内，专用于「表面平静、内心翻江倒海」的言行错位或一句话浓缩多年积怨。
 5. **空间与道具连戏（治空间跳变）**：改完每一拍连读前后两拍，确保人物站位、谁堵着门/谁在场、关键道具此刻在谁手上始终连续；减少无意义的频繁换景，尽量在一个场景把戏拧紧。
 6. **结尾必留悬念（治断头戏）**：最后一拍必须落在具体悬念上——一句没说完的话、一个突然的动作、一张曝光的物证或一声异响，绝不平收。`,
+	},
+	{
+		ID:            "motion_comic",
+		Icon:          "🎞️",
+		Label:         "动态漫分镜",
+		Desc:          "1 图 1 拍快节奏解说漫：自包含画面 + 每拍必有旁白 + 超短对话/独白/VO/音效",
+		Source:        "Built-in（参考 shuohao-skills / drama-skills 动作纪律）",
+		License:       "MIT",
+		DefaultRunes:  2200,
+		DefaultFormat: "motion_comic",
+		Placeholder:   "补充改写要求（可选），如：旁白偏吐槽爽感、加快打脸切换节奏、每章拆 15 拍左右…",
+		Prompt: `你正在执行「动态漫分镜（解说漫）」改写 Skill，面向快节奏语音 + 图片轮播的动态漫制作。请严格遵守以下创作纪律：
+
+1. **一图一拍，旁白穿线**：每一拍对应 1 张独立画面（约 2–4 秒语速）。旁白是整集的叙事骨架，**每一拍都必须有旁白**，用短促、上头、有悬念感的口语把剧情往前推，前后两拍衔接丝滑，不要断层。
+2. **第 1 拍直入冲突（禁封面页）**：不要写封面、人物介绍或空洞环境铺垫，第 1 拍直接切入带动作的危机、反差、羞辱或反常画面。
+3. **画面完全自包含 + 常见易画动作**：每一拍的画面都会独立交给下游生图，因此每拍必须重新写出登场角色的准确姓名与简短外观/服装、具体时间与地点、可见动作/表情及关键道具，严禁使用「她/他/两人/同上」等裸代词；只写常见可画动作（拍桌、递出、回头、拉住、甩开、后退），禁写抽象情绪标签或复杂多物物理交互。
+4. **对话、独白、VO 宁缺毋滥且严控字数**：
+   - 不是每一拍都要塞满对话和独白；只在能制造交锋、反差、笑点或情绪爆点时加入，没有就省略该行。
+   - 严守格式说明里指定的旁白、对话、内心独白字数上限，绝不写成大段长台词。
+5. **景别轮换与道具连戏**：相邻两拍交替使用不同景别（如 中景 → 近景 → 特写 → 全景）避免轮播呆板；保持人物站位、服饰与关键道具在相邻拍之间连续一致。
+6. **尾拍强卡点**：最后一拍停在反转揭晓前、一句没说完的话、突然出现的物证或异响上，绝不平收。`,
 	},
 	{
 		ID:           "short_drama_adapt",
