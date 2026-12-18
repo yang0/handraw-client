@@ -209,7 +209,7 @@ func TestNovelStudioPromoScriptRewriteFormat(t *testing.T) {
 		t.Fatalf("expected manual prose override to stay prose, got %q", eff)
 	}
 	inst := novelRewriteFormatInstructions("promo_script")
-	for _, want := range []string{"裸声连贯", "[场景]", "[画面]", "景别", "[旁白]", "（我）", "[SFX]", "我：台词", "顶格开头", "随身物品", "对话回合完整", "对白起头铁律", "严禁内心 OS", "第一人称有声故事"} {
+	for _, want := range []string{"裸声连贯", "[场景]", "[画面]", "景别", "[旁白]", "（我）", "[SFX]", "我：台词", "顶格开头", "随身物品", "对话回合完整", "对白起头铁律", "严禁内心 OS", "第一人称有声故事", "换时空必起新场", "说话人零串台", "## 场2", "只列本场实际露面或出声的角色"} {
 		if !strings.Contains(inst, want) {
 			t.Fatalf("expected %q in promo_script instructions", want)
 		}
