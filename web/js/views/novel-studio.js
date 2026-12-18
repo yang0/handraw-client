@@ -1,0 +1,631 @@
+import { api, clear, el, showModal, toast } from "../api.js";
+import { openNovelImportModal } from "./article-novel-import.js";
+import { renderNovelAssetsScan } from "./novel-assets-scan.js";
+import { renderNovelReader } from "./novel-reader.js";
+import { renderNovelRewrite } from "./novel-rewrite.js";
+import { openResourceDialog, resourceId, resourceName, resourceThumbUrl } from "./studio-controls.js";
+
+function findStyle(styles, code) {
+  const c = String(code || "").trim();
+  if (!c) return null;
+  return (styles || []).find((s) => resourceId(s) === c || s.number === c) || null;
+}
+
+/**
+ * Full-lifecycle Novel Studio mounted inside the Article view's "📖 小说" sub-mode (#660-#664).
+ */
+export async function renderNovelStudio(host, {
+  ctx,
+  styles = [],
+  modRes = {},
+  initialProjectDir = "",
+  initialTab = "read",
+  onSwitchToNotes = null,
+} = {}) {
+  clear(host);
+  const st = {
+    projects: [],
+    activeDir: initialProjectDir || "",
+    manifest: null,
+    adaptation: "漫剧主线版",
+    adaptations: ["漫剧主线版"],
+    recipe: {},
+    volumes: [],
+    bundles: [],
+    flatChapters: [],
+    kits: [],
+    articleBooks: [],
+    collapsedVols: new Set(),
+    sidebarCollapsed: false,
+    searchQ: "",
+    tab: initialTab || "read", // read | rewrite | assets | overview
+    readMode: "original", // original | adaptation | split
+    selectedKey: "",
+    selectedAdaptationPath: "",
+    chapterData: null,
+    loadingChapter: false,
+    disposeTab: null,
+  };
+
+  const shell = el("div", { class: "ns-shell" });
+  const sidebar = el("aside", { class: "ns-sidebar" });
+  const main = el("div", { class: "ns-main" });
+  shell.append(sidebar, main);
+  host.appendChild(shell);
+
+  function cleanupTab() {
+    if (typeof st.disposeTab === "function") {
+      try { st.disposeTab(); } catch {}
+      st.disposeTab = null;
+    }
+  }
+
+  async function loadProjects(selectDir = "") {
+    const [pRes, kRes, abRes] = await Promise.all([
+      api("GET", "/api/novel-studio/projects").catch(() => ({ items: [] })),
+      api("GET", "/api/asset-kits").catch(() => ({ items: [] })),
+      api("GET", "/api/article/novel/books").catch(() => ({ items: [] })),
+    ]);
+    st.projects = pRes?.items || [];
+    st.kits = (kRes?.items || []).filter((k) => k && !k.isDefaultInbox);
+    st.articleBooks = abRes?.items || [];
+    const target = selectDir || st.activeDir || pRes?.activeDir || st.projects[0]?.dir || "";
+    st.activeDir = target;
+    if (st.activeDir) {
+      await loadTree();
+    } else {
+      st.manifest = null;
+      st.volumes = [];
+      st.flatChapters = [];
+      st.chapterData = null;
+      paintAll();
+    }
+  }
+
+  async function loadTree(keepSelection = true) {
+    if (!st.activeDir) return;
+    try {
+      const q = new URLSearchParams({ dir: st.activeDir });
+      if (st.adaptation) q.set("adaptation", st.adaptation);
+      const res = await api("GET", `/api/novel-studio/tree?${q.toString()}`);
+      st.manifest = res.manifest || {};
+      st.adaptation = res.adaptation || st.manifest.activeAdaptation || "漫剧主线版";
+      st.adaptations = res.adaptations || [st.adaptation];
+      st.recipe = res.recipe || {};
+      st.volumes = res.volumes || [];
+      st.bundles = res.bundles || [];
+      st.flatChapters = [];
+      st.volumes.forEach((v) => {
+        (v.chapters || []).forEach((c) => st.flatChapters.push(c));
+      });
+      if (!keepSelection || !st.selectedKey || !st.flatChapters.some((c) => c.key === st.selectedKey)) {
+        const lastKey = st.manifest?.lastRead?.chapterKey;
+        if (lastKey && st.flatChapters.some((c) => c.key === lastKey)) {
+          st.selectedKey = lastKey;
+          st.readMode = st.manifest.lastRead.mode || "original";
+        } else {
+          st.selectedKey = st.flatChapters[0]?.key || "";
+        }
+        st.selectedAdaptationPath = "";
+      }
+      if (st.selectedKey) {
+        await loadChapter(st.selectedKey, { adaptationPath: st.selectedAdaptationPath, silent: true });
+      } else {
+        st.chapterData = null;
+      }
+      paintAll();
+    } catch (e) {
+      toast(e?.message || "加载小说项目失败", { type: "error" });
+      paintAll();
+    }
+  }
+
+  async function loadChapter(key, { adaptationPath = "", silent = false } = {}) {
+    if (!st.activeDir || (!key && !adaptationPath)) return;
+    st.selectedKey = key;
+    st.selectedAdaptationPath = adaptationPath;
+    st.loadingChapter = true;
+    if (!silent) paintSidebar();
+    try {
+      const q = new URLSearchParams({ dir: st.activeDir, adaptation: st.adaptation });
+      if (key) q.set("key", key);
+      if (adaptationPath) q.set("adaptationPath", adaptationPath);
+      const res = await api("GET", `/api/novel-studio/chapter/read?${q.toString()}`);
+      st.chapterData = res;
+      if (key) {
+        const ch = st.flatChapters.find((c) => c.key === key);
+        void api("POST", "/api/novel-studio/reading-state", {
+          dir: st.activeDir,
+          lastRead: { volumeDir: ch?.volumeDir || "", chapterKey: key, segmentIndex: ch?.segmentIndex ?? -1, mode: st.readMode },
+        }).catch(() => {});
+      }
+    } catch (e) {
+      toast(e?.message || "读取章节失败", { type: "error" });
+      st.chapterData = null;
+    } finally {
+      st.loadingChapter = false;
+      paintAll();
+    }
+  }
+
+  function stepChapter(delta) {
+    const idx = st.flatChapters.findIndex((c) => c.key === st.selectedKey);
+    const next = idx + delta;
+    if (next >= 0 && next < st.flatChapters.length) {
+      void loadChapter(st.flatChapters[next].key);
+    }
+  }
+
+  async function turnCurrentToComic(chapterDataOverride = null) {
+    const cd = chapterDataOverride || st.chapterData;
+    if (!cd) { toast("请先选择一章", { type: "warn" }); return; }
+    const hasAdapt = Boolean((cd.adaptationText || "").trim());
+    const goWith = (useAdaptation) => {
+      const chNode = st.flatChapters.find((c) => c.key === cd.key);
+      const idx = st.flatChapters.findIndex((c) => c.key === cd.key);
+      const prev = idx > 0 ? st.flatChapters[idx - 1] : null;
+      ctx?.go?.("canvas", {
+        fromNovelStudio: {
+          projectDir: st.activeDir,
+          bookTitle: st.manifest?.title || "未命名小说",
+          assetKitId: st.manifest?.assetKitId || "",
+          defaultStyleId: st.manifest?.defaultStyleId || "",
+          narrativePov: st.manifest?.narrativePov || "",
+          adaptation: st.adaptation,
+          adaptationPath: useAdaptation ? (cd.adaptationPath || "") : "",
+          chapterKey: cd.key,
+          chapterTitle: useAdaptation ? (cd.adaptationTitle || cd.title) : cd.title,
+          seq: chNode?.seq || (idx + 1),
+          useAdaptation,
+          canvasId: chNode?.canvasId || cd.adaptationMeta?.canvasId || "",
+          prevHandoffSummary: prev?.handoffSummary || "",
+        },
+      });
+    };
+
+    if (hasAdapt) {
+      goWith(true);
+      return;
+    }
+    let close = () => {};
+    const dlg = showModal("本章尚未改写", el("p", { style: { margin: 0, lineHeight: "1.6", fontSize: "13px" } },
+      `「${cd.title}」在当前改编本（${st.adaptation}）下还没有改写稿。推荐先用 AI 改写为紧凑的漫剧剧本再送画布，也可以直接用原作试跑。`
+    ), [
+      { label: "先去改写（推荐）", primary: true, onClick: () => { close(); st.tab = "rewrite"; paintMain(); } },
+      { label: "直接用原作进画布", onClick: () => { close(); goWith(false); } },
+      { label: "取消", onClick: () => close() },
+    ]);
+    close = dlg?._closeSelf || (() => dlg?.close?.());
+  }
+
+  function openCreateProjectModal() {
+    const titleIn = el("input", { class: "input", placeholder: "小说项目名称（如：凡人修仙传）" });
+    const dirIn = el("input", { class: "input mono", placeholder: "留空则默认建在 作品目录/小说项目/ 下", style: { flex: "1", fontSize: "12px" } });
+    const pickBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: async () => {
+        try {
+          const r = await api("POST", "/api/host/pick-directory");
+          if (r?.path) dirIn.value = r.path;
+        } catch (e) {
+          toast(e?.message || "无法打开目录选择器", { type: "error" });
+        }
+      },
+    }, "📂 选择目录");
+    const subChk = el("input", { type: "checkbox", checked: true });
+    const kitSel = el("select", { class: "select select-sm" },
+      el("option", { value: "__new__", selected: true }, "✨ 自动创建同名资产库"),
+      el("option", { value: "" }, "暂不关联"),
+      ...st.kits.map((k) => el("option", { value: k.id }, `📦 ${k.name}`))
+    );
+    let close = () => {};
+    const dlg = showModal("📖 新建独立小说项目", el("div", { class: "col", style: { gap: "12px" } },
+      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "小说名称"), titleIn),
+      el("div", { class: "col", style: { gap: "4px" } },
+        el("span", { class: "muted", style: { fontSize: "12px" } }, "存放目录（可自由指定任意本地文件夹）"),
+        el("div", { class: "row", style: { gap: "6px" } }, dirIn, pickBtn),
+        el("label", { class: "row", style: { gap: "5px", alignItems: "center", fontSize: "11.5px" } }, subChk, el("span", { class: "muted" }, "在该目录下自动以小说名新建子文件夹"))
+      ),
+      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "关联资产库"), kitSel)
+    ), [
+      { label: "取消", onClick: () => close() },
+      {
+        label: "创建项目",
+        primary: true,
+        onClick: async () => {
+          const title = titleIn.value.trim();
+          if (!title) { toast("请输入小说名称", { type: "warn" }); return; }
+          try {
+            const res = await api("POST", "/api/novel-studio/projects/create", {
+              title,
+              dir: dirIn.value.trim(),
+              createSubdir: subChk.checked,
+              createAssetKit: kitSel.value === "__new__",
+              assetKitId: kitSel.value !== "__new__" ? kitSel.value : "",
+            });
+            close();
+            toast(`✓ 已创建小说项目《${title}》`);
+            await loadProjects(res.dir);
+          } catch (e) {
+            toast(e?.message || "创建失败", { type: "error" });
+          }
+        },
+      },
+    ]);
+    close = dlg?._closeSelf || (() => dlg?.close?.());
+  }
+
+  async function openExistingProjectDir() {
+    try {
+      const r = await api("POST", "/api/host/pick-directory");
+      if (!r?.path) return;
+      const res = await api("POST", "/api/novel-studio/projects/open", { dir: r.path });
+      toast(`✓ 已打开项目《${res.manifest?.title || r.path}》`);
+      await loadProjects(res.dir);
+    } catch (e) {
+      toast(e?.message || "打开目录失败", { type: "error" });
+    }
+  }
+
+  function openImportIntoProject() {
+    if (!st.activeDir) { openCreateProjectModal(); return; }
+    void openNovelImportModal({
+      novelStudioMode: {
+        dir: st.activeDir,
+        volumes: st.volumes.map((v) => ({ dir: v.dir, title: v.title })),
+      },
+      onImported: async (res) => {
+        toast(`✓ 已导入 ${res.totalImported || 0} 章（${res.volumeCount || 1} 卷）`);
+        await loadTree(false);
+      },
+    });
+  }
+
+  function renderModeSwitcher() {
+    return el("div", { class: "ns-mode-switch", role: "tablist" },
+      el("button", { type: "button", class: "ns-mode-btn", onClick: () => { cleanupTab(); onSwitchToNotes?.(); } }, "📰 笔记"),
+      el("button", { type: "button", class: "ns-mode-btn is-active" }, "📖 小说")
+    );
+  }
+
+  function paintSidebar() {
+    clear(sidebar);
+    sidebar.classList.toggle("is-collapsed", st.sidebarCollapsed);
+    if (st.sidebarCollapsed) return;
+
+    const projSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "0" }, "aria-label": "切换小说项目" },
+      ...(st.projects.length
+        ? st.projects.map((p) => el("option", { value: p.dir, selected: p.dir === st.activeDir }, `📖 ${p.title}`))
+        : [el("option", { value: "" }, "— 暂无小说项目 —")])
+    );
+    projSel.addEventListener("change", async () => {
+      if (!projSel.value) return;
+      await api("POST", "/api/novel-studio/projects/open", { dir: projSel.value }).catch(() => {});
+      st.activeDir = projSel.value;
+      st.selectedKey = "";
+      await loadTree(false);
+    });
+
+    const head = el("div", { class: "ns-side-head" },
+      renderModeSwitcher(),
+      el("div", { class: "row", style: { gap: "4px", marginTop: "8px" } },
+        projSel,
+        el("button", { type: "button", class: "btn btn-sm", title: "新建小说项目（自选目录）", onClick: openCreateProjectModal }, "＋"),
+        el("button", { type: "button", class: "btn btn-sm", title: "打开已有本地小说目录", onClick: () => void openExistingProjectDir() }, "📂")
+      )
+    );
+
+    const qIn = el("input", {
+      class: "input",
+      style: { height: "28px", fontSize: "12px", margin: "8px 10px 4px", width: "calc(100% - 20px)" },
+      placeholder: "搜索章节…",
+      value: st.searchQ,
+    });
+    qIn.addEventListener("input", () => { st.searchQ = qIn.value; renderTreeList(); });
+
+    const treeBox = el("div", { class: "ns-tree" });
+    const renderTreeList = () => {
+      clear(treeBox);
+      if (!st.activeDir) return;
+      const q = st.searchQ.trim().toLowerCase();
+      const showVolHeaders = st.volumes.length > 1 || (st.volumes[0] && st.volumes[0].title !== "正文");
+      st.volumes.forEach((vol) => {
+        const chs = (vol.chapters || []).filter((c) => !q || (c.title || "").toLowerCase().includes(q));
+        if (q && !chs.length) return;
+        const isCollapsed = !q && st.collapsedVols.has(vol.dir);
+        if (showVolHeaders) {
+          treeBox.appendChild(el("div", {
+            class: "ns-vol-row",
+            onClick: () => {
+              if (st.collapsedVols.has(vol.dir)) st.collapsedVols.delete(vol.dir);
+              else st.collapsedVols.add(vol.dir);
+              renderTreeList();
+            },
+          },
+            el("span", { style: { fontSize: "10px", width: "12px" } }, isCollapsed ? "▸" : "▾"),
+            el("strong", { style: { flex: "1", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, vol.title),
+            el("span", { class: "muted mono", style: { fontSize: "10.5px" } }, `${vol.totalChapters}`)
+          ));
+        }
+        if (!isCollapsed) {
+          chs.forEach((ch) => {
+            const isSel = ch.key === st.selectedKey && !st.selectedAdaptationPath;
+            let dotCls = "is-draft";
+            let dotTitle = "未改写";
+            if (ch.status === "done") { dotCls = "is-done"; dotTitle = `已出图 ${ch.doneImages || ""} 页`; }
+            else if (ch.hasAdaptation) { dotCls = "is-rw"; dotTitle = "已改写"; }
+            treeBox.appendChild(el("div", {
+              class: `ns-ch-item${isSel ? " is-active" : ""}${showVolHeaders ? " is-indented" : ""}`,
+              onClick: () => void loadChapter(ch.key),
+            },
+              el("span", { class: `ns-dot ${dotCls}`, title: dotTitle }),
+              el("span", { class: "ns-ch-name", title: ch.title }, ch.title)
+            ));
+          });
+        }
+      });
+
+      if (st.bundles.length > 0 && !q) {
+        treeBox.appendChild(el("div", { class: "ns-vol-row", style: { marginTop: "8px" } },
+          el("strong", null, `📦 合集改写 (${st.bundles.length})`)
+        ));
+        st.bundles.forEach((b) => {
+          const isSel = st.selectedAdaptationPath === b.path;
+          treeBox.appendChild(el("div", {
+            class: `ns-ch-item is-indented${isSel ? " is-active" : ""}`,
+            onClick: () => void loadChapter(b.sourceChapters?.[0] || "", { adaptationPath: b.path }),
+          },
+            el("span", { class: `ns-dot ${b.status === "done" ? "is-done" : "is-rw"}` }),
+            el("span", { class: "ns-ch-name", title: b.title }, b.title)
+          ));
+        });
+      }
+
+      if (!st.flatChapters.length) {
+        treeBox.appendChild(el("div", { class: "muted", style: { padding: "24px 12px", textAlign: "center", fontSize: "12px" } }, "尚未导入章节，点击下方导入小说或新卷"));
+      }
+    };
+    renderTreeList();
+
+    const foot = st.activeDir ? el("div", { class: "ns-side-foot" },
+      el("button", { type: "button", class: "btn btn-sm btn-primary", style: { flex: "1" }, onClick: openImportIntoProject }, "＋ 导入小说 / 新卷"),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "在文件管理器中打开项目目录",
+        onClick: () => void api("POST", "/api/novel-studio/projects/reveal", { dir: st.activeDir }).catch((e) => toast(e?.message || "打开失败")),
+      }, "📂")
+    ) : null;
+
+    sidebar.append(head, st.activeDir ? qIn : null, treeBox, foot);
+  }
+
+  function renderOverview(stage) {
+    clear(stage);
+    const m = st.manifest || {};
+    const total = st.flatChapters.length;
+    const rwCnt = st.flatChapters.filter((c) => c.hasAdaptation).length;
+    const doneCnt = st.flatChapters.filter((c) => c.status === "done").length;
+    const curStyle = findStyle(styles, m.defaultStyleId);
+    const curKit = st.kits.find((k) => k.id === m.assetKitId);
+    const styleThumb = curStyle?.image ? resourceThumbUrl(curStyle) : "";
+
+    const styleBtn = el("button", {
+      type: "button",
+      class: "ak-style-cover-btn is-compact",
+      onClick: () => openResourceDialog({
+        kind: "style",
+        createKind: "style",
+        items: styles,
+        current: m.defaultStyleId || "",
+        title: "选择默认画风",
+        onPick: async (picked) => {
+          const id = resourceId(picked);
+          if (id) {
+            await api("POST", "/api/novel-studio/projects/meta", { dir: st.activeDir, defaultStyleId: id });
+            await loadTree();
+          }
+        },
+      }),
+    },
+      styleThumb ? el("img", { class: "ak-style-cover-thumb", src: styleThumb, alt: resourceName(curStyle) }) : el("span", { class: "ak-style-cover-empty" }, "🎨"),
+      el("span", { class: "ak-style-cover-name" }, curStyle ? resourceName(curStyle) : "设置默认画风")
+    );
+
+    const kitSel = el("select", { class: "select select-sm" },
+      el("option", { value: "", selected: !curKit }, "— 未关联资产库 —"),
+      ...st.kits.map((k) => el("option", { value: k.id, selected: curKit?.id === k.id }, `📦 ${k.name}`))
+    );
+    kitSel.addEventListener("change", async () => {
+      await api("POST", "/api/novel-studio/projects/meta", { dir: st.activeDir, assetKitId: kitSel.value });
+      await loadTree();
+    });
+
+    const wrap = el("div", { class: "nsas-shell" },
+      el("div", { class: "anb-hero" },
+        el("div", { class: "col", style: { gap: "8px", flex: "1" } },
+          el("h1", { style: { margin: 0, fontSize: "22px" } }, `📖 ${m.title || "未命名小说"}`),
+          el("div", { class: "muted mono", style: { fontSize: "11.5px", cursor: "pointer" }, title: "点击打开目录", onClick: () => void api("POST", "/api/novel-studio/projects/reveal", { dir: st.activeDir }) }, `📂 ${st.activeDir}`),
+          el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
+            styleBtn,
+            kitSel,
+            curKit ? el("button", { type: "button", class: "pc-link-btn", onClick: () => ctx?.go?.("asset-kits", { kitId: curKit.id }) }, "打开资产库 →") : null
+          ),
+          el("div", { class: "muted", style: { fontSize: "12.5px" } },
+            `共 ${st.volumes.length} 卷 · ${total} 章 · 已改写 ${rwCnt} 章 · 已出图 ${doneCnt} 章`
+          )
+        ),
+        el("div", { class: "row", style: { gap: "8px", alignItems: "flex-start" } },
+          el("button", { type: "button", class: "btn", onClick: openImportIntoProject }, "＋ 导入小说 / 新卷"),
+          el("button", { type: "button", class: "btn btn-primary", onClick: () => { st.tab = "assets"; paintMain(); } }, "🎭 通盘资产盘点")
+        )
+      ),
+      el("div", { class: "anb-list" },
+        ...st.flatChapters.map((ch, idx) => el("div", { class: "anb-row" },
+          el("span", { class: "anb-seq mono muted" }, String(idx + 1).padStart(3, "0")),
+          el("div", { class: "anb-row-main", onClick: () => { st.tab = "read"; void loadChapter(ch.key); } },
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+              el("strong", { class: "anb-row-title" }, ch.title),
+              ch.hookScore >= 4 ? el("span", { class: "anb-st is-done" }, `${"★".repeat(ch.hookScore)} 名场面`) : null
+            ),
+            el("span", { class: "anb-row-prev muted" }, ch.summary || ch.preview || "")
+          ),
+          ch.status === "done"
+            ? el("span", { class: "anb-st is-done" }, `✓ 已出图 ${ch.doneImages || ""}`)
+            : (ch.hasAdaptation ? el("span", { class: "anb-st is-prog" }, "已改写") : el("span", { class: "anb-st is-draft" }, "未改写")),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => { st.tab = "read"; void loadChapter(ch.key); } }, "读"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => { st.tab = "rewrite"; void loadChapter(ch.key); } }, "改"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            onClick: async () => {
+              await loadChapter(ch.key, { silent: true });
+              await turnCurrentToComic();
+            },
+          }, "🎨 转漫画")
+        ))
+      )
+    );
+    stage.appendChild(wrap);
+  }
+
+  function paintMain() {
+    cleanupTab();
+    clear(main);
+    if (!st.activeDir) {
+      const migrateBox = st.articleBooks.length > 0 ? el("div", { class: "col", style: { gap: "6px", marginTop: "16px", maxWidth: "460px", width: "100%" } },
+        el("div", { class: "muted", style: { fontSize: "12px" } }, "或将之前导入在「文章」里的小说升级为独立项目目录："),
+        ...st.articleBooks.map((bk) => el("div", { class: "pc-art-link-banner" },
+          el("span", null, `📖 ${bk.title}（${bk.totalChapters} 章）`),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            onClick: async () => {
+              try {
+                const res = await api("POST", "/api/novel-studio/migrate-article-book", { articleBookDir: bk.bookDir });
+                toast(`✓ 已迁入独立项目目录：${res.dir}`);
+                await loadProjects(res.dir);
+              } catch (e) {
+                toast(e?.message || "迁移失败", { type: "error" });
+              }
+            },
+          }, "迁入独立项目")
+        ))
+      ) : null;
+
+      main.appendChild(el("div", { class: "ns-empty-stage" },
+        el("div", { style: { fontSize: "42px" } }, "📖"),
+        el("h2", { style: { margin: 0 } }, "欢迎来到小说工坊"),
+        el("p", { class: "muted", style: { margin: 0, maxWidth: "460px", textAlign: "center", lineHeight: "1.6", fontSize: "13px" } },
+          "每部小说拥有你指定的独立本地目录（支持人界篇/灵界篇等多卷结构），严格分离原作与改写稿，支持沉浸阅读、左右对照、批量 AI 改写与整书/按卷通盘资产盘点。"
+        ),
+        el("div", { class: "row", style: { gap: "10px", marginTop: "8px" } },
+          el("button", { type: "button", class: "btn btn-primary", onClick: openCreateProjectModal }, "＋ 新建小说项目"),
+          el("button", { type: "button", class: "btn", onClick: () => void openExistingProjectDir() }, "📂 打开已有目录")
+        ),
+        migrateBox
+      ));
+      return;
+    }
+
+    const navBar = el("div", { class: "ns-main-tabs" },
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "折叠/展开章节目录",
+        onClick: () => { st.sidebarCollapsed = !st.sidebarCollapsed; paintSidebar(); },
+      }, st.sidebarCollapsed ? "☰ 展开目录" : "☰"),
+      ...[
+        ["read", "📖 阅读"],
+        ["rewrite", "✍️ 改写"],
+        ["assets", "🎭 资产盘点"],
+        ["overview", "📊 总览"],
+      ].map(([id, lbl]) => el("button", {
+        type: "button",
+        class: "ns-tab-btn" + (st.tab === id ? " is-active" : ""),
+        onClick: () => { st.tab = id; paintMain(); },
+      }, lbl))
+    );
+
+    const stage = el("div", { class: "ns-stage" });
+    main.append(navBar, stage);
+
+    const curIdx = st.flatChapters.findIndex((c) => c.key === st.selectedKey);
+    const prevHandoff = curIdx > 0 ? (st.flatChapters[curIdx - 1]?.handoffSummary || "") : "";
+
+    if (st.tab === "read") {
+      st.disposeTab = renderNovelReader(stage, {
+        projectDir: st.activeDir,
+        chapterData: st.chapterData,
+        chapterIndex: Math.max(0, curIdx),
+        totalChapters: st.flatChapters.length,
+        mode: st.readMode,
+        prefs: st.manifest?.readingPrefs,
+        onModeChange: (m) => {
+          st.readMode = m;
+          void api("POST", "/api/novel-studio/reading-state", {
+            dir: st.activeDir,
+            lastRead: { chapterKey: st.selectedKey, mode: m },
+          }).catch(() => {});
+        },
+        onPrefsChange: (p) => {
+          if (st.manifest) st.manifest.readingPrefs = p;
+          void api("POST", "/api/novel-studio/reading-state", { dir: st.activeDir, readingPrefs: p }).catch(() => {});
+        },
+        onPrev: () => stepChapter(-1),
+        onNext: () => stepChapter(1),
+        onGoRewrite: () => { st.tab = "rewrite"; paintMain(); },
+        onTurnComic: () => void turnCurrentToComic(),
+        onOriginalSaved: (res) => { if (res?.key) st.selectedKey = res.key; void loadTree(); },
+      });
+    } else if (st.tab === "rewrite") {
+      st.disposeTab = renderNovelRewrite(stage, {
+        projectDir: st.activeDir,
+        adaptation: st.adaptation,
+        adaptations: st.adaptations,
+        recipe: st.recipe,
+        volumes: st.volumes,
+        flatChapters: st.flatChapters,
+        chapterData: st.chapterData,
+        prevHandoff,
+        modRes,
+        onAdaptationSwitch: async (name) => {
+          st.adaptation = name;
+          st.selectedAdaptationPath = "";
+          await api("POST", "/api/novel-studio/projects/meta", { dir: st.activeDir, activeAdaptation: name }).catch(() => {});
+          await loadTree();
+        },
+        onTreeRefresh: () => void loadTree(),
+        onOpenChapter: (k, opts) => void loadChapter(k, opts),
+        onTurnComic: () => void turnCurrentToComic(),
+      });
+    } else if (st.tab === "assets") {
+      st.disposeTab = renderNovelAssetsScan(stage, {
+        projectDir: st.activeDir,
+        manifest: st.manifest,
+        volumes: st.volumes,
+        flatChapters: st.flatChapters,
+        modRes,
+        ctx,
+        onApplied: (kitId) => {
+          if (st.manifest && kitId) st.manifest.assetKitId = kitId;
+          void loadTree();
+        },
+      });
+    } else {
+      renderOverview(stage);
+    }
+  }
+
+  function paintAll() {
+    paintSidebar();
+    paintMain();
+  }
+
+  await loadProjects(initialProjectDir);
+  return {
+    openProject: (dir, tab = "read") => { st.tab = tab; return loadProjects(dir); },
+    dispose: () => cleanupTab(),
+  };
+}

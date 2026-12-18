@@ -103,6 +103,7 @@ func getStagedNovelPreview(id string) *stagedNovelPreview {
 type articleNovelSplitChapter struct {
 	Index         int    `json:"index"`
 	Title         string `json:"title"`
+	VolumeTitle   string `json:"volumeTitle,omitempty"`
 	ByteStart     int    `json:"byteStart"`
 	ByteEnd       int    `json:"byteEnd"`
 	RuneCount     int    `json:"runeCount"`
@@ -153,7 +154,72 @@ var (
 	reYAMLBoolOrNum     = regexp.MustCompile(`(?i)^(?:true|false|yes|no|null|~|-?\d+(?:\.\d+)?)$`)
 	reNaturalSortDigits = regexp.MustCompile(`\d+`)
 	reChapterSeqPrefix  = regexp.MustCompile(`^(\d{1,4})[-_\s]+`)
+	reNovelRuleVolume   = regexp.MustCompile(`(?i)^\s*(?:第[一二三四五六七八九十百0-9]+[卷篇部集](?:\s*[:：\-—·]?\s*[^第\r\n]{0,24})?|卷[一二三四五六七八九十百0-9]+(?:\s*[:：\-—·]?\s*.{0,24})?|(?:Volume|Vol\.|Book)\s*(?:\d+|[IVXLCDM]+)(?:\s*[:：.\-—]\s*.{0,32})?)\s*$`)
 )
+
+func assignDetectedVolumes(spans []novelLineSpan, chapters []articleNovelSplitChapter) []articleNovelSplitChapter {
+	if len(chapters) < 2 || len(spans) == 0 {
+		return chapters
+	}
+	type volMark struct {
+		byteStart int
+		title     string
+	}
+	var marks []volMark
+	for _, sp := range spans {
+		tr := strings.TrimSpace(strings.TrimLeft(sp.trimmed, "#"))
+		if tr == "" || utf8.RuneCountInString(tr) > 36 {
+			continue
+		}
+		if strings.ContainsAny(tr, "章回节幕。，；“”「」") {
+			continue
+		}
+		if reNovelRuleVolume.MatchString(tr) {
+			marks = append(marks, volMark{byteStart: sp.byteStart, title: tr})
+		}
+	}
+	if len(marks) == 0 {
+		return chapters
+	}
+	// Avoid false-positives if chapters themselves are all `第X篇` headings.
+	volSet := map[string]bool{}
+	for _, m := range marks {
+		volSet[m.title] = true
+	}
+	titleMatches := 0
+	for _, ch := range chapters {
+		if volSet[strings.TrimSpace(ch.Title)] {
+			titleMatches++
+		}
+	}
+	if titleMatches >= len(chapters)/2 && len(marks) == len(chapters) {
+		return chapters
+	}
+	// Drop any tiny stub chapter that is literally just a volume header with almost no body.
+	filtered := make([]articleNovelSplitChapter, 0, len(chapters))
+	for _, ch := range chapters {
+		if volSet[strings.TrimSpace(ch.Title)] && ch.RuneCount < 80 {
+			continue
+		}
+		filtered = append(filtered, ch)
+	}
+	if len(filtered) == 0 {
+		filtered = chapters
+	}
+	mi := 0
+	curVol := ""
+	for i := range filtered {
+		for mi < len(marks) && marks[mi].byteStart <= filtered[i].ByteStart {
+			curVol = marks[mi].title
+			mi++
+		}
+		if curVol != "" {
+			filtered[i].VolumeTitle = curVol
+		}
+		filtered[i].Index = i
+	}
+	return filtered
+}
 
 func normalizeNovelRawText(raw string) string {
 	s := strings.TrimPrefix(raw, "\uFEFF")
@@ -759,6 +825,7 @@ func runAdaptiveNovelSplit(text, strategy, customRegex string, targetRunes int) 
 		}
 	}
 
+	fullChapters = assignDetectedVolumes(spans, fullChapters)
 	res.ChapterCount = len(fullChapters)
 	limit := len(fullChapters)
 	if limit > articleNovelPreviewMaxChaptersResp {

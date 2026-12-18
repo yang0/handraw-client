@@ -56,6 +56,7 @@ export async function openNovelImportModal({
   stacked = false,
   defaultParentDir = "",
   vaultDirs = null,
+  novelStudioMode = null, // { dir, volumes: [{ dir, title }] }
   onImported = null,
 } = {}) {
   const [treeRes, kitsRes, modRes] = await Promise.all([
@@ -90,6 +91,8 @@ export async function openNovelImportModal({
     fullPreviewKey: "",
     fullPreviewLoading: false,
     parentDir: defaultParentDir || "",
+    targetVolumeDir: "",
+    targetVolumeName: "",
     createAssetKit: true,
     assetKitId: "",
   };
@@ -228,6 +231,7 @@ export async function openNovelImportModal({
     }
     st.chapters = (st.split?.chapters || []).map((c) => ({
       title: c.title,
+      volumeTitle: c.volumeTitle || "",
       byteStart: c.byteStart,
       byteEnd: c.byteEnd,
       runeCount: c.runeCount,
@@ -324,6 +328,33 @@ export async function openNovelImportModal({
     st.busyText = "正在写入文章工作台…";
     paint();
     try {
+      if (novelStudioMode?.dir) {
+        const payload = {
+          dir: novelStudioMode.dir,
+          previewId: st.previewId,
+          title: (st.title || "").trim() || "未命名小说",
+          targetVolumeDir: st.targetVolumeDir || "",
+          targetVolumeName: st.targetVolumeName || "",
+          strategy: st.strategy,
+          customRegex: st.customRegex,
+          targetRunes: st.targetRunes,
+          cleanNoise: st.cleanNoise,
+          forceMaterialize: st.forceMaterialize,
+        };
+        if (!st.split?.truncated) {
+          payload.chapters = st.chapters.map((c) => ({
+            title: c.title,
+            volumeTitle: c.volumeTitle || "",
+            byteStart: c.byteStart,
+            byteEnd: c.byteEnd,
+            skip: Boolean(c.skip),
+          }));
+        }
+        const res = await api("POST", "/api/novel-studio/import/commit", payload);
+        closeSelf();
+        onImported?.(res);
+        return;
+      }
       const payload = {
         previewId: st.previewId,
         parentDir: st.parentDir,
@@ -555,6 +586,7 @@ export async function openNovelImportModal({
         },
           chk,
           el("span", { class: "ani-ch-num mono" }, String(idx + 1).padStart(3, "0")),
+          ch.volumeTitle ? el("span", { class: "ani-info-chip", style: { fontSize: "10px", maxWidth: "78px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: ch.volumeTitle }, ch.volumeTitle) : null,
           el("span", { class: "ani-ch-title", title: ch.title }, ch.title),
           el("span", { class: "ani-ch-len muted mono" }, formatRunes(ch.runeCount)),
           (!sp.truncated && idx > 0) ? el("button", {
@@ -648,14 +680,37 @@ export async function openNovelImportModal({
 
     const keptCnt = sp.truncated ? sp.chapterCount : st.chapters.filter((c) => !c.skip).length;
 
+    const volTargetSel = novelStudioMode ? el("select", { class: "select select-sm" },
+      el("option", { value: "", selected: !st.targetVolumeDir && !st.targetVolumeName }, "自动按卷/篇归类（默认）"),
+      ...(novelStudioMode.volumes || []).map((v) => el("option", { value: v.dir, selected: st.targetVolumeDir === v.dir }, `导入到已有卷：${v.title}`)),
+      el("option", { value: "__new__" }, "新建自定义卷名…")
+    ) : null;
+    const newVolIn = novelStudioMode ? el("input", { class: "input hidden", style: { width: "140px", height: "28px", fontSize: "12px" }, placeholder: "如：灵界篇" }) : null;
+    volTargetSel?.addEventListener("change", () => {
+      if (volTargetSel.value === "__new__") {
+        st.targetVolumeDir = "";
+        newVolIn.classList.remove("hidden");
+        newVolIn.focus();
+      } else {
+        st.targetVolumeDir = volTargetSel.value;
+        st.targetVolumeName = "";
+        newVolIn.classList.add("hidden");
+      }
+    });
+    newVolIn?.addEventListener("input", () => { st.targetVolumeName = newVolIn.value.trim(); });
+
     const foot = el("div", { class: "ani-foot" },
       el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
-        el("label", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "12px" } },
-          el("span", { class: "muted" }, "存放位置"), dirSel
-        ),
-        el("label", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "12px" } },
-          el("span", { class: "muted" }, "资产库"), kitSel
-        ),
+        novelStudioMode
+          ? el("div", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12px" } }, el("span", { class: "muted" }, "目标卷/篇"), volTargetSel, newVolIn)
+          : el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
+              el("label", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "12px" } },
+                el("span", { class: "muted" }, "存放位置"), dirSel
+              ),
+              el("label", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "12px" } },
+                el("span", { class: "muted" }, "资产库"), kitSel
+              )
+            ),
         st.willIndex ? el("label", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "11.5px" }, title: "默认将原书存入 _source/ 并在书目控制台按需提取，避免一次生成大量 .md 文件" },
           forceChk,
           el("span", { class: "muted" }, "超长网文：强制全部展开为 .md")

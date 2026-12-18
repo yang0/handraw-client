@@ -9623,6 +9623,113 @@ export async function renderCanvas(host, ctx, params = {}) {
     renderWorkspace();
     if (typeof focusNodeInViewport === "function") setTimeout(() => focusNodeInViewport(nid), 60);
     toast("✓ 已打开定妆画布；生成并锁图后点击「⭐ 存入资产库」即可存回该库");
+  } else if (params?.fromNovelStudio && params.fromNovelStudio.projectDir) {
+    const req = params.fromNovelStudio;
+    if (req.canvasId) {
+      const opened = await openCanvasDocById(req.canvasId);
+      if (opened) {
+        toast(`✓ 已续接章节画布：${req.chapterTitle || ""}`);
+        hydrateLoadedCanvasRuntime();
+        return;
+      }
+    }
+    const q = new URLSearchParams({ dir: req.projectDir });
+    if (req.adaptation) q.set("adaptation", req.adaptation);
+    if (req.chapterKey) q.set("key", req.chapterKey);
+    if (req.adaptationPath) q.set("adaptationPath", req.adaptationPath);
+    const [chRes, kitRes] = await Promise.all([
+      api("GET", `/api/novel-studio/chapter/read?${q.toString()}`).catch(() => null),
+      req.assetKitId ? api("GET", `/api/asset-kits/${encodeURIComponent(req.assetKitId)}`).catch(() => null) : Promise.resolve(null),
+    ]);
+    const useAdapt = req.useAdaptation !== false && Boolean((chRes?.adaptationText || "").trim());
+    const textBody = useAdapt ? (chRes?.adaptationText || "") : (chRes?.original || "");
+    const kit = kitRes?.kit || null;
+    const styleCode = String(req.defaultStyleId || kit?.defaultStyleId || "").trim();
+    const bookLabel = req.bookTitle || "未命名小说";
+    const chLabel = req.chapterTitle || (useAdapt ? chRes?.adaptationTitle : chRes?.title) || "章节";
+    const srcNode = {
+      id: "novel_src1",
+      type: "novel_source",
+      title: "1. 剧本文稿与分集",
+      x: 36,
+      y: 52,
+      novelTitle: bookLabel,
+      sliceLabel: chLabel,
+      chapterSeq: Number(req.seq) || 1,
+      novelText: String(textBody).trim(),
+      previousContext: String(req.prevHandoffSummary || "").trim(),
+      narrativePov: String(req.narrativePov || kit?.narrativePov || "third_limited"),
+      adaptStyle: "faithful_cliffhanger",
+      defaultImageCount: 7,
+      novelStudioRef: {
+        projectDir: req.projectDir,
+        bookTitle: bookLabel,
+        adaptation: req.adaptation || chRes?.adaptation || "漫剧主线版",
+        adaptationPath: useAdapt ? (chRes?.adaptationPath || req.adaptationPath || "") : "",
+        chapterKey: req.chapterKey || chRes?.key || "",
+        chapterTitle: chLabel,
+        useAdaptation: useAdapt,
+      },
+    };
+    const bibleNode = {
+      id: "novel_bible1",
+      type: "novel_bible",
+      title: "2. 资产定妆与设定",
+      x: 436,
+      y: 52,
+      novelTitle: bookLabel,
+      style: styleCode,
+      narrativePov: srcNode.narrativePov,
+      assetKitId: kit?.id || req.assetKitId || "",
+      presetId: kit?.id || "",
+      eraSpec: kit?.eraSpec || "",
+      worldSummary: kit?.summary || "",
+      characters: Array.isArray(kit?.characters) ? JSON.parse(JSON.stringify(kit.characters)) : [],
+      props: Array.isArray(kit?.props) ? JSON.parse(JSON.stringify(kit.props)) : [],
+      scenes: Array.isArray(kit?.scenes) ? JSON.parse(JSON.stringify(kit.scenes)) : [],
+    };
+    const dirNode = {
+      id: "novel_dir1",
+      type: "novel_director",
+      title: "3. 漫画导演台",
+      x: 836,
+      y: 52,
+      formatStrategy: "hybrid_promo",
+      styleStrategy: "single",
+      style1: styleCode,
+      layout: "SB-002",
+      comicNarration: false,
+      comicBubble: true,
+      ratio: "3:4",
+      gateMode: "plan_first",
+    };
+    state.docId = "";
+    state.name = `${bookLabel} · ${chLabel}`;
+    state.nameManual = false;
+    state.onboardingActive = false;
+    state.graph = {
+      nodes: [srcNode, bibleNode, dirNode],
+      edges: [
+        { id: "e_np1", from: "novel_src1", to: "novel_bible1" },
+        { id: "e_np2", from: "novel_src1", to: "novel_dir1" },
+        { id: "e_np3", from: "novel_bible1", to: "novel_dir1" },
+      ],
+    };
+    state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
+    renderWorkspace();
+    if (typeof focusNodeInViewport === "function") setTimeout(() => focusNodeInViewport("novel_src1"), 60);
+    await saveCanvas({ silent: true, auto: true });
+    if (state.docId) {
+      void api("POST", "/api/novel-studio/chapter/sync-status", {
+        dir: req.projectDir,
+        adaptation: srcNode.novelStudioRef.adaptation,
+        adaptationPath: srcNode.novelStudioRef.adaptationPath,
+        chapterKey: srcNode.novelStudioRef.chapterKey,
+        canvasId: state.docId,
+        status: "planned",
+      }).catch(() => {});
+    }
+    toast(`✓ 已载入「${chLabel}」（${useAdapt ? "改写稿" : "原作"}）到 3 节点漫画画布`);
   } else if (params?.fromArticleChapter && params.fromArticleChapter.chapterPath) {
     const req = params.fromArticleChapter;
     if (req.canvasId) {

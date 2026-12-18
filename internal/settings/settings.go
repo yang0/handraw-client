@@ -198,6 +198,8 @@ type Settings struct {
 	CanvasProjectDirs  []string             `json:"canvasProjectDirs,omitempty"`
 	ArticleVaultDir    string               `json:"articleVaultDir,omitempty"`
 	ArticleVaultDirs   []string             `json:"articleVaultDirs,omitempty"`
+	NovelProjectDir    string               `json:"novelProjectDir,omitempty"`
+	NovelProjectDirs   []string             `json:"novelProjectDirs,omitempty"`
 	Theme              string               `json:"theme"` // light | dark | system
 	AutoSyncResources  bool                 `json:"autoSyncResources"`
 	AutoCheckUpdate    bool                 `json:"autoCheckUpdate"`
@@ -770,6 +772,25 @@ func healPollutedSettings(s *Settings, probeLoopback func(addr string) bool) boo
 			s.ArticleVaultDir = s.ArticleVaultDirs[0]
 		} else {
 			s.ArticleVaultDir = ""
+		}
+		dirty = true
+	}
+	if len(s.NovelProjectDirs) > 0 {
+		kept := make([]string, 0, len(s.NovelProjectDirs))
+		for _, nd := range s.NovelProjectDirs {
+			if isDeletedTempTestPath(nd) {
+				dirty = true
+				continue
+			}
+			kept = append(kept, nd)
+		}
+		s.NovelProjectDirs = kept
+	}
+	if isDeletedTempTestPath(s.NovelProjectDir) {
+		if len(s.NovelProjectDirs) > 0 {
+			s.NovelProjectDir = s.NovelProjectDirs[0]
+		} else {
+			s.NovelProjectDir = ""
 		}
 		dirty = true
 	}

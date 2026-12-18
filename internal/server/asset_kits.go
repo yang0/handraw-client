@@ -115,6 +115,8 @@ type AssetKit struct {
 	LinkedArticleBookDir   string `json:"linkedArticleBookDir,omitempty"`
 	LinkedArticleBookTitle string `json:"linkedArticleBookTitle,omitempty"`
 	LinkedArticleIndexPath string `json:"linkedArticleIndexPath,omitempty"`
+	LinkedNovelStudioDir   string `json:"linkedNovelStudioDir,omitempty"`
+	LinkedNovelStudioTitle string `json:"linkedNovelStudioTitle,omitempty"`
 }
 
 // NormalizeAssetPromptCategory validates and normalizes a prompt snippet category.
@@ -191,6 +193,8 @@ func NormalizeAssetKit(in *AssetKit) *AssetKit {
 	cp.LinkedArticleBookDir = ""
 	cp.LinkedArticleBookTitle = ""
 	cp.LinkedArticleIndexPath = ""
+	cp.LinkedNovelStudioDir = ""
+	cp.LinkedNovelStudioTitle = ""
 
 	// Reuse the mature NovelVaultBible normalization for characters, props, and scenes.
 	nb := NovelBible{
@@ -1236,13 +1240,22 @@ func (s *Server) assetKitGet(w http.ResponseWriter, r *http.Request) (any, error
 		kit.LinkedNovelProjectID = v.id
 		kit.LinkedNovelTitle = v.title
 	}
-	if vaultRoot, vErr := s.activeArticleVaultDir(); vErr == nil && vaultRoot != "" {
-		for _, bk := range s.listArticleNovelBooksInVault(vaultRoot) {
-			if asString(bk["assetKitId"]) == kit.ID {
-				kit.LinkedArticleBookDir = asString(bk["bookDir"])
-				kit.LinkedArticleBookTitle = asString(bk["title"])
-				kit.LinkedArticleIndexPath = asString(bk["indexPath"])
-				break
+	for _, np := range s.listAllNovelStudioProjectSummaries() {
+		if asString(np["assetKitId"]) == kit.ID {
+			kit.LinkedNovelStudioDir = asString(np["dir"])
+			kit.LinkedNovelStudioTitle = asString(np["title"])
+			break
+		}
+	}
+	if kit.LinkedNovelStudioDir == "" {
+		if vaultRoot, vErr := s.activeArticleVaultDir(); vErr == nil && vaultRoot != "" {
+			for _, bk := range s.listArticleNovelBooksInVault(vaultRoot) {
+				if asString(bk["assetKitId"]) == kit.ID {
+					kit.LinkedArticleBookDir = asString(bk["bookDir"])
+					kit.LinkedArticleBookTitle = asString(bk["title"])
+					kit.LinkedArticleIndexPath = asString(bk["indexPath"])
+					break
+				}
 			}
 		}
 	}

@@ -1,0 +1,245 @@
+import { api, clear, el, toast } from "../api.js";
+
+function renderProseParagraphs(text, emptyHint = "暂无内容") {
+  const wrap = el("div", { class: "nsr-prose" });
+  const raw = String(text || "").replace(/\r\n/g, "\n").trim();
+  if (!raw) {
+    wrap.appendChild(el("div", { class: "nsr-empty muted" }, emptyHint));
+    return wrap;
+  }
+  const lines = raw.split("\n");
+  for (const ln of lines) {
+    const tr = ln.trim();
+    if (!tr) continue;
+    if (/^---+$/.test(tr)) {
+      wrap.appendChild(el("hr", { class: "nsr-hr" }));
+    } else if (/^#{1,3}\s+/.test(tr)) {
+      wrap.appendChild(el("h3", { class: "nsr-h" }, tr.replace(/^#{1,3}\s+/, "")));
+    } else {
+      wrap.appendChild(el("p", null, tr));
+    }
+  }
+  return wrap;
+}
+
+/**
+ * Immersive reader supporting Original (read-only by default), Adaptation, and Side-by-Side modes (#661).
+ */
+export function renderNovelReader(host, {
+  projectDir,
+  chapterData, // response from GET /api/novel-studio/chapter/read
+  chapterIndex = 0,
+  totalChapters = 0,
+  mode = "original", // original | adaptation | split
+  prefs = { fontSize: 17, lineHeight: "1.9", width: "medium", theme: "paper" },
+  onModeChange = null,
+  onPrefsChange = null,
+  onPrev = null,
+  onNext = null,
+  onGoRewrite = null,
+  onTurnComic = null,
+  onOriginalSaved = null,
+} = {}) {
+  clear(host);
+  if (!chapterData) {
+    host.appendChild(el("div", { class: "ns-empty-stage" },
+      el("div", { style: { fontSize: "34px" } }, "📖"),
+      el("strong", null, "请从左侧目录选择一章开始阅读"),
+      el("span", { class: "muted", style: { fontSize: "12.5px" } }, "支持原作、改写稿与左右对照三种模式；超长网文可直接流式阅读，无需提前解压文件。")
+    ));
+    return () => {};
+  }
+
+  let curMode = mode || "original";
+  let curPrefs = { fontSize: 17, lineHeight: "1.9", width: "medium", theme: "paper", ...prefs };
+  let editingOriginal = false;
+  let origDraft = chapterData.original || "";
+  let savingOrig = false;
+  let prefsOpen = false;
+
+  const root = el("div", { class: `nsr-shell theme-${curPrefs.theme || "paper"}` });
+  host.appendChild(root);
+
+  const onKeydown = (e) => {
+    if (editingOriginal) return;
+    if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); onPrev?.(); }
+    else if (e.altKey && e.key === "ArrowRight") { e.preventDefault(); onNext?.(); }
+  };
+  window.addEventListener("keydown", onKeydown);
+
+  async function saveOriginalEdit() {
+    if (savingOrig) return;
+    savingOrig = true;
+    paint();
+    try {
+      const res = await api("PUT", "/api/novel-studio/chapter/original", {
+        dir: projectDir,
+        key: chapterData.key,
+        title: chapterData.title,
+        content: origDraft,
+      });
+      chapterData.original = origDraft;
+      chapterData.materialized = true;
+      if (res?.key) chapterData.key = res.key;
+      editingOriginal = false;
+      toast("✓ 原作修订已保存");
+      onOriginalSaved?.(res);
+    } catch (e) {
+      toast(e?.message || "保存原作失败", { type: "error" });
+    } finally {
+      savingOrig = false;
+      paint();
+    }
+  }
+
+  function updatePrefs(patch) {
+    curPrefs = { ...curPrefs, ...patch };
+    root.className = `nsr-shell theme-${curPrefs.theme || "paper"}`;
+    onPrefsChange?.(curPrefs);
+    paint();
+  }
+
+  function paint() {
+    clear(root);
+    const hasAdapt = Boolean((chapterData.adaptationText || "").trim());
+    const pct = totalChapters > 0 ? Math.round(((chapterIndex + 1) / totalChapters) * 100) : 0;
+
+    const modeTabs = [
+      ["original", "原作"],
+      ["adaptation", hasAdapt ? "改写稿" : "改写稿（空）"],
+      ["split", "左右对照"],
+    ].map(([id, label]) => el("button", {
+      type: "button",
+      class: "btn btn-sm" + (curMode === id ? " btn-primary" : ""),
+      onClick: () => { curMode = id; editingOriginal = false; onModeChange?.(id); paint(); },
+    }, label));
+
+    const prefsBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      title: "调整字号、行距、版心与背景色",
+      onClick: () => { prefsOpen = !prefsOpen; paint(); },
+    }, "Aa 排版");
+
+    const topbar = el("div", { class: "nsr-topbar" },
+      el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+        ...modeTabs,
+        el("span", { class: "muted", style: { fontSize: "12px", marginLeft: "6px" } },
+          totalChapters > 0 ? `第 ${chapterIndex + 1} / ${totalChapters} 章 (${pct}%)` : ""
+        ),
+        !chapterData.materialized ? el("span", { class: "ani-info-chip", title: "从原书索引直接流式读取，未在硬盘生成独立 .md" }, "免提取直读") : null,
+        (chapterData.sourceChapters?.length || 0) > 1 ? el("span", { class: "ani-info-chip" }, `合集（${chapterData.sourceChapters.length} 章）`) : null
+      ),
+      el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+        prefsBtn,
+        curMode !== "adaptation" && (chapterData.sourceChapters?.length || 0) <= 1 ? (
+          editingOriginal
+            ? el("div", { class: "row", style: { gap: "4px" } },
+                el("button", { type: "button", class: "btn btn-sm", onClick: () => { editingOriginal = false; origDraft = chapterData.original || ""; paint(); } }, "取消"),
+                el("button", { type: "button", class: "btn btn-sm btn-primary", disabled: savingOrig, onClick: () => void saveOriginalEdit() }, savingOrig ? "保存中…" : "💾 保存原作")
+              )
+            : el("button", { type: "button", class: "btn btn-sm", title: "原作默认只读，解锁后可修改错别字", onClick: () => { editingOriginal = true; origDraft = chapterData.original || ""; paint(); } }, "🔓 编辑原作")
+        ) : null,
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => onGoRewrite?.() }, "✍️ 改写本章"),
+        el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => onTurnComic?.() }, "🎨 转漫画")
+      )
+    );
+
+    const prefsBar = prefsOpen ? el("div", { class: "nsr-prefs-bar" },
+      el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+        el("span", { class: "muted", style: { fontSize: "12px" } }, "字号"),
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => updatePrefs({ fontSize: Math.max(14, (curPrefs.fontSize || 17) - 1) }) }, "A-"),
+        el("span", { class: "mono", style: { fontSize: "12px", minWidth: "34px", textAlign: "center" } }, `${curPrefs.fontSize}px`),
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => updatePrefs({ fontSize: Math.min(24, (curPrefs.fontSize || 17) + 1) }) }, "A+")
+      ),
+      el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
+        el("span", { class: "muted", style: { fontSize: "12px" } }, "行距"),
+        ...["1.65", "1.9", "2.15"].map((lh) => el("button", {
+          type: "button",
+          class: "btn btn-sm" + (String(curPrefs.lineHeight) === lh ? " btn-primary" : ""),
+          onClick: () => updatePrefs({ lineHeight: lh }),
+        }, lh))
+      ),
+      el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
+        el("span", { class: "muted", style: { fontSize: "12px" } }, "版心"),
+        ...[["narrow", "窄"], ["medium", "中"], ["wide", "宽"]].map(([w, lbl]) => el("button", {
+          type: "button",
+          class: "btn btn-sm" + (curPrefs.width === w ? " btn-primary" : ""),
+          onClick: () => updatePrefs({ width: w }),
+        }, lbl))
+      ),
+      el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
+        el("span", { class: "muted", style: { fontSize: "12px" } }, "纸色"),
+        ...[["paper", "暖纸"], ["green", "护眼"], ["dark", "夜读"]].map(([th, lbl]) => el("button", {
+          type: "button",
+          class: "btn btn-sm" + (curPrefs.theme === th ? " btn-primary" : ""),
+          onClick: () => updatePrefs({ theme: th }),
+        }, lbl))
+      )
+    ) : null;
+
+    const widthPx = curPrefs.width === "narrow" ? "620px" : (curPrefs.width === "wide" ? "920px" : "760px");
+    const proseStyle = {
+      fontSize: `${curPrefs.fontSize || 17}px`,
+      lineHeight: String(curPrefs.lineHeight || "1.9"),
+    };
+
+    const scroll = el("div", { class: "nsr-scroll" });
+    if (curMode === "split") {
+      const splitGrid = el("div", { class: "nsr-split-grid" },
+        el("section", { class: "nsr-col" },
+          el("div", { class: "nsr-col-head" }, `原作 · ${chapterData.originalRunes || 0} 字（只读）`),
+          el("div", { style: proseStyle }, renderProseParagraphs(chapterData.original))
+        ),
+        el("section", { class: "nsr-col" },
+          el("div", { class: "nsr-col-head" },
+            el("span", null, `改写稿（${chapterData.adaptation || ""}）· ${chapterData.adaptationRunes || 0} 字`),
+            !hasAdapt ? el("button", { type: "button", class: "pc-link-btn", onClick: () => onGoRewrite?.() }, "✨ 立即改写 →") : null
+          ),
+          el("div", { style: proseStyle }, renderProseParagraphs(chapterData.adaptationText, "本章尚未改写，点击「改写本章」即可生成或手动编写。"))
+        )
+      );
+      scroll.appendChild(splitGrid);
+    } else {
+      const page = el("article", { class: "nsr-page", style: { maxWidth: widthPx } });
+      page.appendChild(el("header", { class: "nsr-page-head" },
+        el("h1", { class: "nsr-title" }, curMode === "adaptation" ? (chapterData.adaptationTitle || chapterData.title) : chapterData.title),
+        el("div", { class: "muted", style: { fontSize: "12px" } },
+          curMode === "adaptation"
+            ? `改编本：${chapterData.adaptation || ""} · ${chapterData.adaptationRunes || 0} 字`
+            : `原作（只读）· ${chapterData.originalRunes || 0} 字`
+        )
+      ));
+      if (curMode === "original" && editingOriginal) {
+        const ta = el("textarea", {
+          class: "textarea nsr-orig-editor",
+          style: proseStyle,
+          rows: "22",
+        }, origDraft);
+        ta.addEventListener("input", () => { origDraft = ta.value; });
+        page.appendChild(ta);
+      } else if (curMode === "adaptation" && !hasAdapt) {
+        page.appendChild(el("div", { class: "nsr-empty-cta" },
+          el("p", { class: "muted" }, "本章在当前改编本下还没有改写稿。"),
+          el("button", { type: "button", class: "btn btn-primary", onClick: () => onGoRewrite?.() }, "✍️ 去改写本章")
+        ));
+      } else {
+        const text = curMode === "adaptation" ? chapterData.adaptationText : chapterData.original;
+        page.appendChild(el("div", { style: proseStyle }, renderProseParagraphs(text)));
+      }
+      page.appendChild(el("footer", { class: "nsr-pager" },
+        el("button", { type: "button", class: "btn", disabled: !onPrev || chapterIndex <= 0, onClick: () => onPrev?.() }, "← 上一章 (Alt+←)"),
+        el("span", { class: "muted", style: { fontSize: "12px" } }, `${chapterIndex + 1} / ${Math.max(1, totalChapters)}`),
+        el("button", { type: "button", class: "btn", disabled: !onNext || chapterIndex >= totalChapters - 1, onClick: () => onNext?.() }, "下一章 (Alt+→) →")
+      ));
+      scroll.appendChild(page);
+    }
+
+    root.append(topbar, prefsBar, scroll);
+  }
+
+  paint();
+  return () => {
+    window.removeEventListener("keydown", onKeydown);
+  };
+}

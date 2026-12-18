@@ -1201,7 +1201,39 @@ export async function renderArticle(root, ctx, params = {}) {
     )
   );
 
+  let novelStudioCtrl = null;
+  let articleEditorRoot = null;
+  let novelStudioRoot = null;
+  const exitNovelStudioMode = () => {
+    if (novelStudioRoot) novelStudioRoot.classList.add("hidden");
+    if (articleEditorRoot) articleEditorRoot.classList.remove("hidden");
+  };
+  const enterNovelStudioMode = async ({ projectDir = "", tab = "read" } = {}) => {
+    if (state.dirty) await flushAutoSave().catch(() => {});
+    if (articleEditorRoot) articleEditorRoot.classList.add("hidden");
+    if (novelStudioRoot) novelStudioRoot.classList.remove("hidden");
+    if (!novelStudioCtrl && novelStudioRoot) {
+      const mod = await import("./novel-studio.js");
+      novelStudioCtrl = await mod.renderNovelStudio(novelStudioRoot, {
+        ctx,
+        styles,
+        modRes,
+        initialProjectDir: projectDir || "",
+        initialTab: tab || "read",
+        onSwitchToNotes: exitNovelStudioMode,
+      });
+    } else if (novelStudioCtrl && projectDir) {
+      await novelStudioCtrl.openProject(projectDir, tab || "read");
+    }
+  };
+
   const sidebar = el("aside", { class: "ic-pv-outline ic-vault-sidebar", "aria-label": "本地 Markdown 文件树" },
+    el("div", { class: "ns-mode-switch-wrap" },
+      el("div", { class: "ns-mode-switch", role: "tablist" },
+        el("button", { type: "button", class: "ns-mode-btn is-active" }, "📰 笔记"),
+        el("button", { type: "button", class: "ns-mode-btn", onClick: () => void enterNovelStudioMode() }, "📖 小说")
+      )
+    ),
     el("div", { class: "ic-vault-head" },
       el("div", { class: "ic-vault-head-title" },
         el("strong", { class: "ic-vault-name" }, "本地文档"),
@@ -5449,11 +5481,14 @@ export async function renderArticle(root, ctx, params = {}) {
     )
   );
 
-  root.appendChild(el("div", { class: "ic-wechat-editor-root" },
+  articleEditorRoot = el("div", { class: "ic-wechat-editor-root" },
     topbar,
     el("div", { class: "ic-wechat-body" }, sidebar, sidebarResizer, centerCol, copilotBackdrop, drawerResizer, aiDrawer),
     bottombar
-  ));
+  );
+  novelStudioRoot = el("div", { class: "ns-root-host hidden" });
+  root.appendChild(articleEditorRoot);
+  root.appendChild(novelStudioRoot);
 
   // Intercept right-click cleanly on paperSheet & empty scrollArea outside flowBox when in live edit mode
   // so browser default context menu never flashes on empty margins/padding (#502).
@@ -9593,7 +9628,9 @@ export async function renderArticle(root, ctx, params = {}) {
   refreshMcpStatusPill();
   refreshRun().catch(() => {});
   syncActiveRunsPoller();
-  if (params.openVaultFile) await openVaultFile(params.openVaultFile);
+  if (params.mode === "novel") {
+    await enterNovelStudioMode({ projectDir: params.novelProjectDir || "", tab: params.novelTab || "read" });
+  } else if (params.openVaultFile) await openVaultFile(params.openVaultFile);
   else if (params.docId) await loadDraft(params.docId);
   else if (state.viewMode === "asset" && state.activeAsset) {
     await openVaultAsset(state.activeAsset, { fromHistory: true }).catch(() => {

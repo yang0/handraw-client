@@ -1779,13 +1779,19 @@ export async function renderAssetKits(root, ctx, params = {}) {
           el("div", { class: "col", style: { gap: "4px", minWidth: 0 } },
             el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
               el("h2", { style: { margin: 0, fontSize: "18px" } }, kit.name),
-              kit.linkedArticleIndexPath ? el("button", {
+              kit.linkedNovelStudioDir ? el("button", {
+                type: "button",
+                class: "ak-badge",
+                style: { cursor: "pointer", border: "1px solid var(--line)" },
+                title: `打开小说工坊中的《${kit.linkedNovelStudioTitle || kit.linkedNovelStudioDir}》`,
+                onClick: () => ctx?.go?.("article", { mode: "novel", novelProjectDir: kit.linkedNovelStudioDir, novelTab: "overview" }),
+              }, `📖 小说：${kit.linkedNovelStudioTitle || "查看项目"} →`) : (kit.linkedArticleIndexPath ? el("button", {
                 type: "button",
                 class: "ak-badge",
                 style: { cursor: "pointer", border: "1px solid var(--line)" },
                 title: `打开文章工作台中的《${kit.linkedArticleBookTitle || kit.linkedArticleBookDir}》书目控制台`,
                 onClick: () => ctx?.go?.("article", { openVaultFile: kit.linkedArticleIndexPath }),
-              }, `📖 书目：${kit.linkedArticleBookTitle || kit.linkedArticleBookDir} →`) : (kit.linkedNovelProjectId ? el("span", { class: "ak-badge" }, "📖 连载漫剧") : null),
+              }, `📖 书目：${kit.linkedArticleBookTitle || kit.linkedArticleBookDir} →`) : (kit.linkedNovelProjectId ? el("span", { class: "ak-badge" }, "📖 连载漫剧") : null)),
               createStyleCoverButton({
                 styles: ui.stylesCatalog,
                 value: kit.defaultStyleId || "",

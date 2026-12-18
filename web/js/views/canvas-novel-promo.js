@@ -1372,8 +1372,25 @@ export function createNovelPromoController({
     const { bkNode, sNode, bNode, dNode } = getGraphNovelNodes();
     if (!bkNode && !sNode && !bNode) return null;
 
-    // Always write progress back to the bound Article chapter .md frontmatter when present (#658).
-    if (sNode?.articleChapterPath) {
+    // Always write progress back to Novel Studio or Article chapter frontmatter when present (#658, #664).
+    if (sNode?.novelStudioRef?.projectDir) {
+      try {
+        if (!state.docId && typeof saveCanvas === "function") {
+          await saveCanvas({ silent: true, auto: true });
+        }
+        const nsSummary = buildCurrentChapterSummary();
+        await api("POST", "/api/novel-studio/chapter/sync-status", {
+          dir: sNode.novelStudioRef.projectDir,
+          adaptation: sNode.novelStudioRef.adaptation || "",
+          adaptationPath: sNode.novelStudioRef.adaptationPath || "",
+          chapterKey: sNode.novelStudioRef.chapterKey || "",
+          status: nsSummary.status,
+          canvasId: nsSummary.canvasId || String(state.docId || ""),
+          doneImages: nsSummary.doneImages || 0,
+          handoffSummary: nsSummary.handoffSummary || "",
+        });
+      } catch {}
+    } else if (sNode?.articleChapterPath) {
       try {
         if (!state.docId && typeof saveCanvas === "function") {
           await saveCanvas({ silent: true, auto: true });
@@ -6172,7 +6189,77 @@ export function createNovelPromoController({
       syncBookNodeDownstream(linkedBookNode, node);
     }
 
-    if (node.articleChapterPath) {
+    if (node.novelStudioRef?.projectDir) {
+      const ref = node.novelStudioRef;
+      wrap.appendChild(el("div", { class: "pc-art-link-banner" },
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center", minWidth: "0", flex: "1" } },
+          el("span", null, "📖"),
+          el("span", { class: "pc-art-link-path", title: ref.projectDir }, `${ref.chapterTitle || "章节"}（${ref.useAdaptation ? "改写稿" : "原作"}）`)
+        ),
+        el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } },
+          el("button", {
+            type: "button",
+            class: "pc-link-btn",
+            style: { fontSize: "11px" },
+            onClick: () => ctx?.go?.("article", { mode: "novel", novelProjectDir: ref.projectDir, novelTab: ref.useAdaptation ? "rewrite" : "read" }),
+          }, "回小说工坊"),
+          el("button", {
+            type: "button",
+            class: "pc-link-btn",
+            style: { fontSize: "11px" },
+            onClick: async () => {
+              try {
+                const q = new URLSearchParams({ dir: ref.projectDir, adaptation: ref.adaptation || "", key: ref.chapterKey || "" });
+                if (ref.adaptationPath) q.set("adaptationPath", ref.adaptationPath);
+                const cr = await api("GET", `/api/novel-studio/chapter/read?${q.toString()}`);
+                node.novelText = String((ref.useAdaptation && cr?.adaptationText) ? cr.adaptationText : (cr?.original || "")).trim();
+                recordEdit(false);
+                renderWorkspace();
+                toast("✓ 已同步最新文稿");
+              } catch (e) {
+                toast(e?.message || "同步失败", { type: "error" });
+              }
+            },
+          }, "🔄 同步"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            style: { fontSize: "11px", height: "22px", padding: "0 8px" },
+            onClick: async () => {
+              try {
+                await syncCurrentChapterToProject({ silent: true });
+                const tr = await api("GET", `/api/novel-studio/tree?dir=${encodeURIComponent(ref.projectDir)}&adaptation=${encodeURIComponent(ref.adaptation || "")}`);
+                const flat = [];
+                (tr?.volumes || []).forEach((v) => (v.chapters || []).forEach((c) => flat.push(c)));
+                const curIdx = flat.findIndex((c) => c.key === ref.chapterKey);
+                const nextCh = curIdx >= 0 ? flat[curIdx + 1] : null;
+                if (!nextCh) { toast("已经是本书最后一章啦！"); return; }
+                const prevSummary = buildPreviousContextFromEpisodes(node.episodes || []);
+                ctx?.go?.("canvas", {
+                  fromNovelStudio: {
+                    projectDir: ref.projectDir,
+                    bookTitle: tr?.manifest?.title || ref.bookTitle,
+                    assetKitId: tr?.manifest?.assetKitId || "",
+                    defaultStyleId: tr?.manifest?.defaultStyleId || "",
+                    narrativePov: tr?.manifest?.narrativePov || "",
+                    adaptation: ref.adaptation || "",
+                    adaptationPath: nextCh.adaptationPath || "",
+                    chapterKey: nextCh.key,
+                    chapterTitle: nextCh.adaptationTitle || nextCh.title,
+                    seq: nextCh.seq || (curIdx + 2),
+                    useAdaptation: Boolean(nextCh.hasAdaptation),
+                    canvasId: nextCh.canvasId || "",
+                    prevHandoffSummary: prevSummary,
+                  },
+                });
+              } catch (e) {
+                toast(e?.message || "跳转下一章失败", { type: "error" });
+              }
+            },
+          }, "➡️ 下一章")
+        )
+      ));
+    } else if (node.articleChapterPath) {
       const shortPath = String(node.articleChapterPath).split("/").pop() || node.articleChapterPath;
       wrap.appendChild(el("div", { class: "pc-art-link-banner" },
         el("div", { class: "row", style: { gap: "6px", alignItems: "center", minWidth: "0", flex: "1" } },
