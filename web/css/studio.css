@@ -20763,6 +20763,35 @@ dialog.modal.nsrw-batch-modal { width: min(760px, 92vw); max-width: 92vw; }
   font-weight: 600;
   white-space: nowrap;
 }
+.nsas-look-toggle.has-looks {
+  border: 1px solid rgba(186, 62, 39, 0.32);
+  background: rgba(186, 62, 39, 0.08);
+  color: var(--accent, #ba3e27);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.nsas-looks-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px dashed rgba(128, 115, 95, 0.32);
+  background: rgba(128, 115, 95, 0.05);
+}
+.nsas-look-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line, #e0d4c2);
+  background: var(--paper, #fdfaf5);
+}
 .nsas-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));

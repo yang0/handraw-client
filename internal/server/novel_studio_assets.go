@@ -17,8 +17,17 @@ import (
 
 type scannedAssetLook struct {
 	Label        string `json:"label"`
+	PeriodTag    string `json:"periodTag,omitempty"`
 	Appearance   string `json:"appearance"`
+	LockBaseRef  *bool  `json:"lockBaseRef,omitempty"` // default true for extra looks
 	FirstChapter string `json:"firstChapter,omitempty"`
+}
+
+func effectiveLookLockBase(lk scannedAssetLook) bool {
+	if lk.LockBaseRef == nil {
+		return true
+	}
+	return *lk.LockBaseRef
 }
 
 type scannedAssetCharacter struct {
@@ -28,6 +37,7 @@ type scannedAssetCharacter struct {
 	Aliases      []string           `json:"aliases,omitempty"`
 	Scope        string             `json:"scope"` // core | arc | ephemeral
 	RoleTag      string             `json:"roleTag,omitempty"`
+	BaseFeatures string             `json:"baseFeatures,omitempty"` // 跨造型恒定骨相五官与辨识印记
 	Appearance   string             `json:"appearance"`
 	FirstChapter string             `json:"firstChapter,omitempty"`
 	AppearCount  int                `json:"appearCount"`
@@ -115,13 +125,19 @@ type scanChapterInput struct {
 }
 
 type scanWindowLLMChar struct {
-	Name       string   `json:"name"`
-	Aliases    []string `json:"aliases"`
-	Scope      string   `json:"scope"`
-	RoleTag    string   `json:"roleTag"`
-	Appearance string   `json:"appearance"`
-	LookLabel  string   `json:"lookLabel"`
-	LookDesc   string   `json:"lookDesc"`
+	Name         string   `json:"name"`
+	Aliases      []string `json:"aliases"`
+	Scope        string   `json:"scope"`
+	RoleTag      string   `json:"roleTag"`
+	BaseFeatures string   `json:"baseFeatures"`
+	Appearance   string   `json:"appearance"`
+	Looks        []struct {
+		Label      string `json:"label"`
+		PeriodTag  string `json:"periodTag"`
+		Appearance string `json:"appearance"`
+	} `json:"looks"`
+	LookLabel string `json:"lookLabel"`
+	LookDesc  string `json:"lookDesc"`
 }
 
 type scanWindowLLMResult struct {
@@ -186,11 +202,15 @@ func (s *Server) scanNovelAssetWindow(ctx context.Context, modelRef, bookTitle, 
 2. 当原著只一笔带过（例如只写了「灰袍老者」「蓝衫少女」「沙虫兽」）时，**绝不允许只摘抄 5–15 个字敷衍交差**！必须严格基于作品的【全局时代与服制建筑基准】（若未提供则根据书名与正文先准确推断时代与世界观）以及该角色的身份、年龄、阶层/修为与性格，像专业概念设计师一样**主动补全可直接交给 AI 绘图模型的完整视觉设计细节**。
 3. **每条描述都必须自带明确的时代/题材归属**（例如「中国古代修仙界」「现代都市」「民国时期」），确保单看这一条描述去生图时绝不会分不清古今；严禁出现违背时代设定的元素（如古风修仙界严禁西装、拉链、牛仔、运动鞋、电灯、玻璃幕墙）。
 4. **绝不遗漏非人生物（creatures）**：凡是作为战斗对手、坐骑、灵宠、拉车巨兽、群居怪物、灵虫、傀儡登场的生物（如沙虫兽、狻狼兽、巨龟、噬金虫、妖狼等），哪怕只出场一章也必须收录进 ` + "`creatures`" + `，不要漏掉，也不要塞进 ` + "`props`" + `。
+5. **一角多造型（锁脸换装，区分真换装与临时微状态）**：
+   - 同一个角色（或妖兽）跨时期、换装或形态变化时，**严禁新建成两个角色**，必须复用原名并将新造型放入 ` + "`looks`" + ` 数组（可同时输出多套）。
+   - **仅在**发生跨时期/年龄变化（如少年 vs 青年）、明显换装（如宗门青衫 vs 沙漠灰布短打 vs 夜行装）或形态变化（如妖兽常态 vs 狂暴/巨化形态）时才建新造型；**严禁**把沾灰、少量血迹、头发微乱、手持武器、流泪皱眉等临时微状态拆成独立造型。
+   - 若【已识别资产】中已有该角色且已有同名/同类造型，直接复用，不要重复新增。
 
 只输出严格 JSON（不要 Markdown 代码块，字符串内对话用中文「」）：
 {
-` + worldFieldHint + `  "characters": [{"name":"主名","aliases":["别名"],"scope":"core|arc|ephemeral","roleTag":"定位如主角/师父/反派/商号队长","appearance":"70-130字完整可绘设计：时代归属 + 年龄段与五官神态（脸型/肤色/眉眼/胡须/疤痕） + 发型发饰冠帽 + 完整服饰层次（内衬/外袍或短打/腰带配饰/面料/主辅配色/鞋履） + 体型气质","lookLabel":"可选新造型名","lookDesc":"可选新造型完整穿搭"}],
-  "creatures": [{"name":"主名如沙虫兽/狻狼兽/巨龟","aliases":["别名"],"scope":"core|arc|ephemeral","roleTag":"妖兽|灵兽|坐骑|怪物|灵虫|傀儡","appearance":"70-120字完整可绘设计：时代题材风格 + 体型体长比例（与成人对比） + 物种轮廓原型 + 头颅/口器/眼/角/獠牙 + 表皮材质（甲壳/鳞片/鬃毛/环节纹理）与主辅配色 + 肢节尾翼/背负鞍具或灵纹光效"}],
+` + worldFieldHint + `  "characters": [{"name":"主名","aliases":["别名"],"scope":"core|arc|ephemeral","roleTag":"定位如主角/师父/反派/商号队长","baseFeatures":"25-45字跨造型恒定骨相五官、肤色与辨识印记（如脸型/眉眼/疤痕）","appearance":"70-130字默认常态完整可绘设计：时代归属 + 年龄段与五官神态 + 发型发饰冠帽 + 完整服饰层次（内衬/外袍或短打/腰带配饰/面料/主辅配色/鞋履） + 体型气质","looks":[{"label":"可选额外造型名如灵界沙漠·灰布短打","periodTag":"适用时期或场景","appearance":"70-130字该造型完整可绘设计（含时代归属）"}]}],
+  "creatures": [{"name":"主名如沙虫兽/狻狼兽/巨龟","aliases":["别名"],"scope":"core|arc|ephemeral","roleTag":"妖兽|灵兽|坐骑|怪物|灵虫|傀儡","baseFeatures":"20-40字跨形态恒定核心生物特征","appearance":"70-120字默认常态完整可绘设计：时代题材风格 + 体型体长比例（与成人对比） + 物种轮廓原型 + 头颅/口器/眼/角/獠牙 + 表皮材质（甲壳/鳞片/鬃毛/环节纹理）与主辅配色 + 肢节尾翼/背负鞍具或灵纹光效","looks":[{"label":"可选额外形态名如狂暴巨化","periodTag":"适用场景","appearance":"70-120字该形态完整可绘设计"}]}],
   "props": [{"name":"道具名","scope":"core|arc|ephemeral","description":"45-90字完整可绘设计：时代材质归属 + 尺寸形态与结构部件 + 材质肌理光泽/做旧 + 配色与符文雕花细节"}],
   "scenes": [{"name":"场景名","scope":"core|arc|ephemeral","description":"60-110字无人空镜设计：时代地域建筑风格 + 前中远景空间格局与标志物 + 材质纹理与陈设细节 + 天气/光线方向/主色调与氛围"}],
   "chapters": [{"title":"原章名","summary":"1句话≤45字梗概","mood":"氛围词","hookScore":3,"characters":["出场主名"]}]
@@ -384,7 +404,22 @@ func (s *Server) novelStudioAssetScanStart(_ http.ResponseWriter, r *http.Reques
 				if c.EntityKind == "creature" {
 					kindLbl = "生物"
 				}
-				lines = append(lines, fmt.Sprintf("%s:%s(%s) 别名:%s", kindLbl, c.Name, c.Scope, strings.Join(c.Aliases, "/")))
+				entry := fmt.Sprintf("%s:%s(%s)", kindLbl, c.Name, c.Scope)
+				if len(c.Aliases) > 0 {
+					entry += " 别名:" + strings.Join(c.Aliases, "/")
+				}
+				if len(c.Looks) > 0 {
+					var lls []string
+					for _, lk := range c.Looks {
+						if lk.Label != "" {
+							lls = append(lls, lk.Label)
+						}
+					}
+					if len(lls) > 0 {
+						entry += " 已有造型:" + strings.Join(lls, "/")
+					}
+				}
+				lines = append(lines, entry)
 			}
 			return strings.Join(lines, "；")
 		}
@@ -442,6 +477,7 @@ func (s *Server) novelStudioAssetScanStart(_ http.ResponseWriter, r *http.Reques
 						EntityKind:   kind,
 						Scope:        sc,
 						RoleTag:      roleTag,
+						BaseFeatures: strings.TrimSpace(rc.BaseFeatures),
 						Appearance:   strings.TrimSpace(rc.Appearance),
 						FirstChapter: firstChTitle,
 						AppearCount:  1,
@@ -469,6 +505,9 @@ func (s *Server) novelStudioAssetScanStart(_ http.ResponseWriter, r *http.Reques
 					if len(strings.TrimSpace(rc.Appearance)) > len(target.Appearance) {
 						target.Appearance = strings.TrimSpace(rc.Appearance)
 					}
+					if len(strings.TrimSpace(rc.BaseFeatures)) > len(target.BaseFeatures) {
+						target.BaseFeatures = strings.TrimSpace(rc.BaseFeatures)
+					}
 					if normEntityKey(name) != normEntityKey(target.Name) {
 						rc.Aliases = append(rc.Aliases, name)
 					}
@@ -491,18 +530,29 @@ func (s *Server) novelStudioAssetScanStart(_ http.ResponseWriter, r *http.Reques
 						target.Aliases = append(target.Aliases, al)
 					}
 				}
-				if ll := strings.TrimSpace(rc.LookLabel); ll != "" && strings.TrimSpace(rc.LookDesc) != "" {
-					dup := false
+				addLook := func(lbl, period, desc string) {
+					lbl = strings.TrimSpace(lbl)
+					desc = strings.TrimSpace(desc)
+					if lbl == "" || desc == "" || normEntityKey(lbl) == normEntityKey("默认常态") {
+						return
+					}
 					for _, lk := range target.Looks {
-						if normEntityKey(lk.Label) == normEntityKey(ll) {
-							dup = true
-							break
+						if normEntityKey(lk.Label) == normEntityKey(lbl) {
+							return
 						}
 					}
-					if !dup {
-						target.Looks = append(target.Looks, scannedAssetLook{Label: ll, Appearance: strings.TrimSpace(rc.LookDesc), FirstChapter: firstChTitle})
-					}
+					target.Looks = append(target.Looks, scannedAssetLook{
+						Label:        lbl,
+						PeriodTag:    strings.TrimSpace(period),
+						Appearance:   desc,
+						LockBaseRef:  boolPtr(true),
+						FirstChapter: firstChTitle,
+					})
 				}
+				for _, rl := range rc.Looks {
+					addLook(rl.Label, rl.PeriodTag, rl.Appearance)
+				}
+				addLook(rc.LookLabel, "", rc.LookDesc)
 			}
 		}
 
@@ -915,6 +965,9 @@ func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Reques
 			if len(sc.Appearance) > len(existing.Appearance) {
 				existing.Appearance = sc.Appearance
 			}
+			if len(strings.TrimSpace(sc.BaseFeatures)) > len(existing.BaseFeatures) {
+				existing.BaseFeatures = strings.TrimSpace(sc.BaseFeatures)
+			}
 			for _, lk := range sc.Looks {
 				dup := false
 				for _, el := range existing.Looks {
@@ -923,12 +976,14 @@ func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Reques
 						break
 					}
 				}
-				if !dup {
+				if !dup && strings.TrimSpace(lk.Label) != "" {
 					existing.Looks = append(existing.Looks, NovelCharacterLook{
-						ID:         "look_" + newShortID(),
-						Label:      lk.Label,
-						Appearance: lk.Appearance,
-						StyleID:    kit.DefaultStyleID,
+						ID:          "look_" + newShortID(),
+						Label:       strings.TrimSpace(lk.Label),
+						PeriodTag:   strings.TrimSpace(lk.PeriodTag),
+						Appearance:  strings.TrimSpace(lk.Appearance),
+						StyleID:     kit.DefaultStyleID,
+						LockBaseRef: effectiveLookLockBase(lk),
 					})
 				}
 			}
@@ -942,11 +997,16 @@ func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Reques
 				StyleID:    kit.DefaultStyleID,
 			}}
 			for _, lk := range sc.Looks {
+				if strings.TrimSpace(lk.Label) == "" {
+					continue
+				}
 				looks = append(looks, NovelCharacterLook{
-					ID:         "look_" + newShortID(),
-					Label:      lk.Label,
-					Appearance: lk.Appearance,
-					StyleID:    kit.DefaultStyleID,
+					ID:          "look_" + newShortID(),
+					Label:       strings.TrimSpace(lk.Label),
+					PeriodTag:   strings.TrimSpace(lk.PeriodTag),
+					Appearance:  strings.TrimSpace(lk.Appearance),
+					StyleID:     kit.DefaultStyleID,
+					LockBaseRef: effectiveLookLockBase(lk),
 				})
 			}
 			roleTag := strings.TrimSpace(sc.RoleTag)
@@ -958,6 +1018,8 @@ func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Reques
 				Name:         strings.TrimSpace(sc.Name),
 				Aliases:      sc.Aliases,
 				RoleTag:      roleTag,
+				Scope:        sc.Scope,
+				BaseFeatures: strings.TrimSpace(sc.BaseFeatures),
 				Appearance:   sc.Appearance,
 				ActiveLookID: defLookID,
 				Looks:        looks,

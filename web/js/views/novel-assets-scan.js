@@ -77,6 +77,7 @@ export function renderNovelAssetsScan(host, {
     job: null,
     report: null,
     showEphemeral: false,
+    expandedLooks: new Set(),
     applying: false,
     pollTimer: null,
   };
@@ -248,6 +249,15 @@ export function renderNovelAssetsScan(host, {
     dst.aliases = Array.from(aliases);
     dst.appearCount = (dst.appearCount || 1) + (src.appearCount || 1);
     if ((src.appearance || "").length > (dst.appearance || "").length) dst.appearance = src.appearance;
+    if ((src.baseFeatures || "").length > (dst.baseFeatures || "").length) dst.baseFeatures = src.baseFeatures;
+    if (Array.isArray(src.looks) && src.looks.length) {
+      dst.looks = Array.isArray(dst.looks) ? dst.looks : [];
+      src.looks.forEach((lk) => {
+        if (lk?.label && !dst.looks.some((e) => (e.label || "").trim() === lk.label.trim())) {
+          dst.looks.push({ ...lk, lockBaseRef: lk.lockBaseRef !== false });
+        }
+      });
+    }
     list.splice(srcIdx, 1);
     toast(`已将「${src.name}」合并到「${dst.name}」`);
     paint();
@@ -448,6 +458,70 @@ export function renderNovelAssetsScan(host, {
       const appTa = el("textarea", { class: "textarea", rows: "3", style: { fontSize: "12px", lineHeight: "1.55" } }, ch.appearance || "");
       appTa.addEventListener("input", () => { ch.appearance = appTa.value; });
 
+      const lookKey = ch.id || ch.name;
+      const looksArr = Array.isArray(ch.looks) ? ch.looks : [];
+      const isLooksOpen = st.expandedLooks.has(lookKey);
+      const lookToggleBtn = el("button", {
+        type: "button",
+        class: looksArr.length > 0 ? "nsas-look-toggle has-looks" : "pc-link-btn",
+        style: looksArr.length > 0 ? undefined : { fontSize: "11px" },
+        title: "查看、编辑或新增该角色的跨时期/换装造型（默认开启锁脸）",
+        onClick: () => {
+          if (st.expandedLooks.has(lookKey)) st.expandedLooks.delete(lookKey);
+          else st.expandedLooks.add(lookKey);
+          paint();
+        },
+      }, looksArr.length > 0 ? `👗 ${looksArr.length} 套附加造型 ${isLooksOpen ? "▴" : "▾"}` : (isLooksOpen ? "收起造型 ▴" : "＋ 造型 / 骨相"));
+
+      let looksPanel = null;
+      if (isLooksOpen) {
+        const baseIn = el("input", {
+          class: "input",
+          style: { width: "100%", height: "26px", fontSize: "11.5px" },
+          placeholder: "跨造型恒定骨相五官与辨识印记（如：皮肤黝黑、相貌平平、左眉尾细疤）",
+          value: ch.baseFeatures || "",
+        });
+        baseIn.addEventListener("input", () => { ch.baseFeatures = baseIn.value; });
+
+        const lookItems = looksArr.map((lk, li) => {
+          const lblIn = el("input", { class: "input", style: { flex: "1", minWidth: "100px", height: "24px", fontSize: "11.5px" }, placeholder: "造型名（如：沙漠·灰布短打）", value: lk.label || "" });
+          lblIn.addEventListener("input", () => { lk.label = lblIn.value; });
+          const perIn = el("input", { class: "input", style: { flex: "1", minWidth: "90px", height: "24px", fontSize: "11px" }, placeholder: "适用时期/场景（可选）", value: lk.periodTag || "" });
+          perIn.addEventListener("input", () => { lk.periodTag = perIn.value; });
+          const lockChk = el("input", { type: "checkbox", checked: lk.lockBaseRef !== false });
+          lockChk.addEventListener("change", () => { lk.lockBaseRef = lockChk.checked; });
+          const descTa = el("textarea", { class: "textarea", rows: "2", style: { fontSize: "11.5px", lineHeight: "1.5" }, placeholder: "该造型的完整外貌与服饰描述" }, lk.appearance || "");
+          descTa.addEventListener("input", () => { lk.appearance = descTa.value; });
+          return el("div", { class: "nsas-look-item" },
+            el("div", { class: "row", style: { gap: "4px", alignItems: "center", flexWrap: "wrap" } },
+              lblIn,
+              perIn,
+              el("label", { class: "row", style: { gap: "3px", alignItems: "center", fontSize: "11px", whiteSpace: "nowrap", cursor: "pointer" }, title: "生成此造型三视图时自动垫入首套主定妆图锁脸" }, lockChk, el("span", { class: "muted" }, "🔗 锁脸")),
+              el("button", { type: "button", class: "icon-btn", style: { width: "22px", height: "22px", fontSize: "11px" }, title: "删除此造型", onClick: () => { ch.looks.splice(li, 1); paint(); } }, "✕")
+            ),
+            descTa
+          );
+        });
+
+        looksPanel = el("div", { class: "nsas-looks-panel" },
+          el("label", { class: "col", style: { gap: "2px" } },
+            el("span", { class: "muted", style: { fontSize: "11px" } }, "跨造型恒定骨相五官"),
+            baseIn
+          ),
+          ...lookItems,
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            style: { alignSelf: "flex-start", height: "24px", fontSize: "11px" },
+            onClick: () => {
+              if (!Array.isArray(ch.looks)) ch.looks = [];
+              ch.looks.push({ label: "", periodTag: "", appearance: ch.appearance || "", lockBaseRef: true });
+              paint();
+            },
+          }, "＋ 新增一套造型")
+        );
+      }
+
       return el("div", { class: `nsas-item${ch.selected ? "" : " is-dim"}` },
         el("div", { class: "row", style: { gap: "6px", alignItems: "center", justifyContent: "space-between" } },
           el("div", { class: "row", style: { gap: "6px", alignItems: "center", minWidth: "0", flexWrap: "wrap" } },
@@ -460,10 +534,11 @@ export function renderNovelAssetsScan(host, {
         ),
         ch.aliases?.length ? el("div", { class: "muted", style: { fontSize: "11px" } }, `别名：${ch.aliases.join("、")}`) : null,
         appTa,
-        el("div", { class: "row", style: { justifyContent: "space-between", fontSize: "11px" } },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", fontSize: "11px" } },
           el("span", { class: "muted" }, `出场 ${ch.appearCount || 1} 窗 · 首见 ${ch.firstChapter || "—"}`),
-          ch.looks?.length ? el("span", { class: "ani-info-chip" }, `+${ch.looks.length} 造型`) : null
-        )
+          lookToggleBtn
+        ),
+        looksPanel
       );
     };
 

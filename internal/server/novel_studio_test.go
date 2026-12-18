@@ -174,12 +174,13 @@ func TestNovelStudioFullLifecycle(t *testing.T) {
 		"dir": projDir,
 		"characters": []map[string]any{
 			{
-				"name":       "韩师弟",
-				"aliases":    []string{"厉飞雨"},
-				"scope":      "core",
-				"appearance": "皮肤黝黑、相貌平平的沉稳青年，青衫长袍",
-				"looks":      []map[string]any{{"label": "筑基青衫装", "appearance": "青色道袍，腰悬灵兽袋"}},
-				"selected":   true,
+				"name":         "韩师弟",
+				"aliases":      []string{"厉飞雨"},
+				"scope":        "core",
+				"baseFeatures": "皮肤黝黑、相貌平平、眼神沉稳内敛",
+				"appearance":   "皮肤黝黑、相貌平平的沉稳青年，青衫长袍",
+				"looks":        []map[string]any{{"label": "筑基青衫装", "periodTag": "筑基期·宗门日常", "appearance": "青色道袍，腰悬灵兽袋"}},
+				"selected":     true,
 			},
 		},
 	})
@@ -209,6 +210,28 @@ func TestNovelStudioFullLifecycle(t *testing.T) {
 	kitAfter := call("GET", "/api/asset-kits/"+kitID, nil)["kit"].(map[string]any)
 	if !strings.Contains(asString(kitAfter["eraSpec"]), "东方修仙界") {
 		t.Fatalf("expected eraSpec synced to AssetKit, got %q", asString(kitAfter["eraSpec"]))
+	}
+	// Verify baseFeatures, periodTag, and default lockBaseRef=true on merged look
+	foundLook := false
+	for _, rawC := range kitAfter["characters"].([]any) {
+		cm := rawC.(map[string]any)
+		if asString(cm["name"]) == "韩立" {
+			if !strings.Contains(asString(cm["baseFeatures"]), "皮肤黝黑") {
+				t.Fatalf("expected baseFeatures synced on 韩立, got %q", asString(cm["baseFeatures"]))
+			}
+			for _, rawL := range cm["looks"].([]any) {
+				lm := rawL.(map[string]any)
+				if asString(lm["label"]) == "筑基青衫装" {
+					foundLook = true
+					if asString(lm["periodTag"]) != "筑基期·宗门日常" || lm["lockBaseRef"] != true {
+						t.Fatalf("unexpected merged look metadata: %+v", lm)
+					}
+				}
+			}
+		}
+	}
+	if !foundLook {
+		t.Fatalf("expected 筑基青衫装 look on 韩立")
 	}
 }
 
