@@ -279,6 +279,45 @@ func TestNovelStudioPromoScriptRewriteFormat(t *testing.T) {
 	}
 }
 
+func TestNovelStudioFastScanHelpers(t *testing.T) {
+	// 1. computeScanWindows groups up to 4 chapters or <= 18,000 runes
+	chs := make([]NovelStudioChapterNode, 9)
+	for i := range chs {
+		chs[i] = NovelStudioChapterNode{Key: fmt.Sprintf("k%d", i+1), Title: fmt.Sprintf("第%d章", i+1), RuneCount: 3000}
+	}
+	wins := computeScanWindows(chs)
+	if len(wins) != 3 || len(wins[0]) != 4 || len(wins[1]) != 4 || len(wins[2]) != 1 {
+		t.Fatalf("unexpected window split for 9x3000: %d", len(wins))
+	}
+	// Large chapter forces earlier split
+	big := []NovelStudioChapterNode{
+		{Key: "a", RuneCount: 12000},
+		{Key: "b", RuneCount: 10000},
+	}
+	if bw := computeScanWindows(big); len(bw) != 2 {
+		t.Fatalf("expected 2 windows for 12k+10k, got %d", len(bw))
+	}
+	// 2. Cache key determinism & invalidation
+	in1 := []scanChapterInput{{Key: "a", Title: "A", Text: "韩立走出山洞。"}}
+	in2 := []scanChapterInput{{Key: "a", Title: "A", Text: "韩立走出山洞！"}}
+	k1 := buildScanWindowCacheKey("adaptation_first", "", in1)
+	k1b := buildScanWindowCacheKey("adaptation_first", "", in1)
+	k2 := buildScanWindowCacheKey("adaptation_first", "", in2)
+	k3 := buildScanWindowCacheKey("original_only", "", in1)
+	if k1 == "" || k1 != k1b || k1 == k2 || k1 == k3 {
+		t.Fatalf("unexpected cache keys: %q %q %q %q", k1, k1b, k2, k3)
+	}
+	// 3. Cache round-trip
+	dir := t.TempDir()
+	saveNovelScanCache(dir, map[string]scanExtractWindowResult{
+		k1: {Characters: []scanExtractEntity{{Name: "韩立", Scope: "core", Clues: "青衫青年"}}},
+	})
+	loaded := loadNovelScanCache(dir)
+	if len(loaded[k1].Characters) != 1 || loaded[k1].Characters[0].Name != "韩立" {
+		t.Fatalf("unexpected loaded cache: %+v", loaded)
+	}
+}
+
 func urlQueryEscape(s string) string {
 	r := strings.NewReplacer("%", "%25", " ", "%20", "&", "%26", "+", "%2B", "?", "%3F", "#", "%23", "=", "%3D")
 	return r.Replace(s)

@@ -74,6 +74,7 @@ export function renderNovelAssetsScan(host, {
     worldSetting: manifest?.worldSetting || "",
     savingWorld: false,
     modelRef: modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+    fastModelRef: "",
     job: null,
     report: null,
     showEphemeral: false,
@@ -87,6 +88,48 @@ export function renderNovelAssetsScan(host, {
 
   const root = el("div", { class: "nsas-shell" });
   host.appendChild(root);
+
+  // Persistent smooth two-phase progress card updated in-place (#674).
+  const progLabelEl = el("span", { style: { fontWeight: "600", fontSize: "12.5px" } });
+  const progMetaEl = el("span", { class: "mono muted", style: { fontSize: "11.5px", fontVariantNumeric: "tabular-nums" } });
+  const progFillEl = el("div", { class: "nsrw-batch-fill" });
+  const progressBox = el("div", { class: "nsas-card", hidden: true },
+    el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "7px" } },
+      el("div", { class: "row", style: { gap: "7px", alignItems: "center" } },
+        el("span", { class: "nsrw-batch-dot", "aria-hidden": "true" }),
+        progLabelEl
+      ),
+      progMetaEl
+    ),
+    el("div", { class: "nsrw-batch-bar" }, progFillEl)
+  );
+
+  function syncProgressBox() {
+    const job = st.job;
+    if (!job || job.status !== "running") {
+      progressBox.hidden = true;
+      return;
+    }
+    if (job.phase === "design") {
+      const done = job.designDone || 0;
+      const tot = Math.max(1, job.designTotal || 1);
+      const pct = Math.min(100, Math.round((done / tot) * 100));
+      progLabelEl.textContent = `阶段 2/2 · 并发概念美术补全（${job.currentLabel || "龙套已跳过"}）`;
+      progMetaEl.textContent = `${done}/${job.designTotal || 0} 项 · ${pct}% · 共 ${job.foundChars || 0} 个角色/妖兽`;
+      progFillEl.classList.toggle("is-indeterminate", done === 0);
+      progFillEl.style.width = done === 0 ? "32%" : `${pct}%`;
+    } else {
+      const done = job.windowIdx || 0;
+      const tot = Math.max(1, job.windowTotal || 1);
+      const pct = Math.min(100, Math.round((done / tot) * 100));
+      const cacheNote = job.cacheHits > 0 ? ` · 缓存命中 ${job.cacheHits}` : "";
+      progLabelEl.textContent = `阶段 1/2 · 4 路并发抽取线索：${job.currentLabel || "准备中…"}`;
+      progMetaEl.textContent = `窗口 ${done}/${job.windowTotal || 0}（${job.scanned || 0}/${job.total || 0} 章${cacheNote}）· ${pct}%`;
+      progFillEl.classList.toggle("is-indeterminate", done === 0);
+      progFillEl.style.width = done === 0 ? "32%" : `${pct}%`;
+    }
+    progressBox.hidden = false;
+  }
 
   function stopPoll() {
     if (st.pollTimer) { clearInterval(st.pollTimer); st.pollTimer = null; }
@@ -131,23 +174,29 @@ export function renderNovelAssetsScan(host, {
       const res = await api("GET", `/api/novel-studio/assets/scan/status?dir=${encodeURIComponent(projectDir)}`);
       if (disposed) return;
       st.job = res?.job || null;
-      if (st.job?.report) {
-        st.report = st.job.report;
-        adoptInferredWorld(st.report);
-      }
-      if (st.job?.status !== "running") {
+      if (st.job?.status === "running") {
+        syncProgressBox();
+      } else {
         stopPoll();
+        if (st.job?.report) {
+          st.report = st.job.report;
+          adoptInferredWorld(st.report);
+        }
         if (st.job?.id && !_notifiedScanJobs.has(st.job.id)) {
           if (st.job.status === "done") {
             _notifiedScanJobs.add(st.job.id);
-            toast(`✓ 通盘资产盘点完成，共识别 ${st.job.foundChars || 0} 个角色/妖兽`);
+            const cacheNote = st.job.cacheHits > 0 ? `（命中缓存 ${st.job.cacheHits} 窗）` : "";
+            toast(`✓ 通盘资产盘点完成，共识别 ${st.job.foundChars || 0} 个角色/妖兽${cacheNote}`);
           } else if (st.job.status === "error") {
             _notifiedScanJobs.add(st.job.id);
             toast(`资产盘点失败（${st.job.lastError || "请重试"}）`, { type: "error" });
+          } else if (st.job.status === "stopped") {
+            _notifiedScanJobs.add(st.job.id);
+            toast("资产盘点已停止（已完成窗口已保存）");
           }
         }
+        paint();
       }
-      paint();
     } catch {
       stopPoll();
     } finally {
@@ -189,6 +238,7 @@ export function renderNovelAssetsScan(host, {
       eraSpec: st.eraSpec.trim(),
       worldSetting: st.worldSetting.trim(),
       modelRef: st.modelRef,
+      fastModelRef: st.fastModelRef,
     };
     if (st.scope === "range") {
       const lo = Math.max(0, st.fromNum - 1);
@@ -268,7 +318,7 @@ export function renderNovelAssetsScan(host, {
     const isRunning = st.job?.status === "running";
 
     const scopeSel = el("select", { class: "select select-sm" },
-      el("option", { value: "book", selected: st.scope === "book" }, `整本书（${flatChapters.length} 章，单次最多 120 章）`),
+      el("option", { value: "book", selected: st.scope === "book" }, `整本书（${flatChapters.length} 章，单次最多 200 章）`),
       ...(volumes.length ? [el("option", { value: "volume", selected: st.scope === "volume" }, "按指定篇 / 卷")] : []),
       el("option", { value: "range", selected: st.scope === "range" }, "按章节序号区间")
     );
@@ -298,10 +348,22 @@ export function renderNovelAssetsScan(host, {
     });
     promptIn.addEventListener("input", () => { st.userPrompt = promptIn.value; });
 
-    const modelWrap = el("div", { class: "row", style: { alignItems: "center" } });
+    const modelWrap = el("div", { class: "row", style: { alignItems: "center", gap: "8px", flexWrap: "wrap" } });
     try {
+      const fmp = createTextModelPicker(modRes, st.fastModelRef, "canvas", (v) => { st.fastModelRef = v; }, { allowEmpty: true });
+      if (fmp?.el) {
+        modelWrap.append(el("label", { class: "row", style: { alignItems: "center", gap: "4px", fontSize: "11.5px" }, title: "阶段 1 抽取名单与线索的快速模型（可选，留空则共用右侧设计模型；建议选 Flash / Turbo 类快模型）" },
+          el("span", { class: "muted", style: { whiteSpace: "nowrap" } }, "快扫"),
+          fmp.el
+        ));
+      }
       const mp = createTextModelPicker(modRes, st.modelRef, "canvas", (v) => { st.modelRef = v; }, { allowEmpty: true });
-      if (mp?.el) modelWrap.append(mp.el);
+      if (mp?.el) {
+        modelWrap.append(el("label", { class: "row", style: { alignItems: "center", gap: "4px", fontSize: "11.5px" }, title: "阶段 2 生成完整概念美术设计的模型" },
+          el("span", { class: "muted", style: { whiteSpace: "nowrap" } }, "设计"),
+          mp.el
+        ));
+      }
     } catch {}
 
     const configCard = el("div", { class: "nsas-card" },
@@ -389,17 +451,7 @@ export function renderNovelAssetsScan(host, {
       )
     );
 
-    const progressBox = isRunning ? (() => {
-      const pct = st.job.total > 0 ? Math.round((st.job.scanned / st.job.total) * 100) : 0;
-      return el("div", { class: "nsas-card" },
-        el("div", { class: "row", style: { justifyContent: "space-between", fontSize: "12.5px", marginBottom: "6px" } },
-          el("span", null, `⏳ 正在扫描：${st.job.currentLabel || "准备中…"}（窗口 ${st.job.windowIdx}/${st.job.windowTotal}）`),
-          el("span", { class: "mono muted" }, `${st.job.scanned}/${st.job.total} 章 · 已识别 ${st.job.foundChars || 0} 个角色/妖兽`)
-        ),
-        el("div", { class: "anb-progress-bar" }, el("div", { class: "anb-progress-fill", style: { width: `${pct}%` } }))
-      );
-    })() : null;
-
+    syncProgressBox();
     root.append(worldCard, configCard, progressBox);
 
     if (!st.report) {
