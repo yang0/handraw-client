@@ -100,6 +100,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/asset-kits/import", s.h(s.assetKitImport))
 	m.HandleFunc("POST /api/asset-kits/architect", s.h(s.assetKitArchitect))
 	m.HandleFunc("POST /api/asset-kits/ai-assist", s.h(s.assetKitAIAssist))
+	m.HandleFunc("POST /api/asset-kits/{id}/batch-generate/start", s.h(s.assetKitBatchGenStart))
+	m.HandleFunc("GET /api/asset-kits/{id}/batch-generate/status", s.h(s.assetKitBatchGenStatus))
+	m.HandleFunc("POST /api/asset-kits/{id}/batch-generate/stop", s.h(s.assetKitBatchGenStop))
 
 	// chat + skills (#58, #60, #69)
 	m.HandleFunc("GET /api/skills", s.h(s.skillList))

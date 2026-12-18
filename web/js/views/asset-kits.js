@@ -6,6 +6,8 @@ import { ASSET_STARTER_CARDS, openAssetArchitect } from "./asset-architect.js";
 
 let sharedStylesCache = [];
 let sharedStylesPromise = null;
+const _notifiedKitBatchJobs = new Set();
+const AK_BATCH_IMG_MODEL_KEY = "handraw.assetKit.batchImgModel.v1";
 
 async function loadAllStyles(force = false) {
   if (!force && sharedStylesCache.length > 0) return sharedStylesCache;
@@ -596,8 +598,394 @@ export async function renderAssetKits(root, ctx, params = {}) {
     selectMode: false,
     selectedKeys: new Set(),
     batchDeleting: false,
+    batchGenJob: null,
+    lastBatchGenCompleted: 0,
+    batchGenPollTimer: null,
+    singleGenKeys: new Set(),
     stylesCatalog: [],
   };
+
+  let disposed = false;
+  let batchGenPolling = false;
+
+  // Persistent smooth batch-generate progress banner updated in-place (#680).
+  const bgLabelEl = el("span", { style: { fontWeight: "600", fontSize: "12.5px" } });
+  const bgTitleEl = el("span", { class: "muted", style: { fontSize: "12px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "300px" } });
+  const bgCountEl = el("span", { class: "mono muted", style: { fontSize: "11.5px", fontVariantNumeric: "tabular-nums", marginLeft: "auto" } });
+  const bgFillEl = el("div", { class: "nsrw-batch-fill" });
+  const bgStopBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-danger",
+    style: { height: "24px", padding: "0 10px", fontSize: "11.5px", flexShrink: 0 },
+    onClick: async () => {
+      if (!ui.activeKitId) return;
+      bgStopBtn.disabled = true;
+      bgStopBtn.textContent = "终止中…";
+      try {
+        await api("POST", `/api/asset-kits/${encodeURIComponent(ui.activeKitId)}/batch-generate/stop`, {});
+        if (ui.batchGenJob) ui.batchGenJob.status = "stopped";
+        if (ui.batchGenJob?.id) _notifiedKitBatchJobs.add(ui.batchGenJob.id);
+        stopBatchGenPoll();
+        toast("已终止批量生图（已完成图片已保存）");
+        await loadActiveKit();
+      } catch (e) {
+        toast(e?.message || "终止失败", { type: "error" });
+      } finally {
+        bgStopBtn.disabled = false;
+        bgStopBtn.textContent = "⏹ 终止";
+      }
+    },
+  }, "⏹ 终止");
+  const batchGenBanner = el("div", { class: "ak-batch-banner", hidden: true },
+    el("span", { class: "nsrw-batch-dot", "aria-hidden": "true" }),
+    el("div", { class: "col", style: { flex: "1", minWidth: "0", gap: "5px" } },
+      el("div", { class: "row", style: { alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+        bgLabelEl,
+        bgTitleEl,
+        bgCountEl
+      ),
+      el("div", { class: "nsrw-batch-bar" }, bgFillEl)
+    ),
+    bgStopBtn
+  );
+
+  function stopBatchGenPoll() {
+    if (ui.batchGenPollTimer) { clearInterval(ui.batchGenPollTimer); ui.batchGenPollTimer = null; }
+  }
+
+  function syncBatchGenBanner() {
+    const job = ui.batchGenJob;
+    if (!job || job.status !== "running" || job.kitId !== ui.activeKitId) {
+      batchGenBanner.hidden = true;
+      return;
+    }
+    const done = (job.completed || 0) + (job.failed || 0);
+    const tot = Math.max(1, job.total || 1);
+    const pct = Math.min(100, Math.round((done / tot) * 100));
+    const conc = job.concurrency || 1;
+    bgLabelEl.textContent = conc > 1 ? `批量生图中 · ${conc} 路并发` : "批量生图中";
+    bgTitleEl.textContent = job.currentLabel || "准备绘制…";
+    const failTxt = job.failed > 0 ? ` · 失败 ${job.failed}` : "";
+    bgCountEl.textContent = `${job.completed || 0} / ${job.total || 0}${failTxt} · ${pct}%`;
+    bgFillEl.classList.toggle("is-indeterminate", done === 0);
+    bgFillEl.style.width = done === 0 ? "28%" : `${pct}%`;
+    batchGenBanner.hidden = false;
+  }
+
+  function syncCardGeneratingVisuals() {
+    const activeSet = new Set(ui.singleGenKeys);
+    if (ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === ui.activeKitId) {
+      (ui.batchGenJob.activeKeys || []).forEach((k) => activeSet.add(k));
+    }
+    const cards = root.querySelectorAll(".ak-card[data-ak-key]");
+    cards.forEach((card) => {
+      const k = card.getAttribute("data-ak-key") || "";
+      const isGen = activeSet.has(k);
+      card.classList.toggle("is-generating", isGen);
+      const media = card.querySelector(".ak-card-media");
+      if (!media) return;
+      const existing = media.querySelector(".ak-card-gen-overlay");
+      if (isGen && !existing) {
+        media.appendChild(el("div", { class: "ak-card-gen-overlay" },
+          el("span", { class: "ak-card-gen-badge" },
+            el("span", { class: "ak-card-gen-dot", "aria-hidden": "true" }),
+            "绘制中…"
+          )
+        ));
+      } else if (!isGen && existing) {
+        existing.remove();
+      }
+    });
+  }
+
+  async function pollBatchGenStatus() {
+    if (disposed || !root.isConnected) { stopBatchGenPoll(); return; }
+    if (batchGenPolling || !ui.activeKitId) return;
+    batchGenPolling = true;
+    const pollKitId = ui.activeKitId;
+    try {
+      const res = await api("GET", `/api/asset-kits/${encodeURIComponent(pollKitId)}/batch-generate/status`);
+      if (disposed || pollKitId !== ui.activeKitId) return;
+      const job = res?.job || null;
+      ui.batchGenJob = job;
+      if (job?.status === "running") {
+        syncBatchGenBanner();
+        if ((job.completed || 0) > ui.lastBatchGenCompleted) {
+          ui.lastBatchGenCompleted = job.completed || 0;
+          const kRes = await api("GET", `/api/asset-kits/${encodeURIComponent(pollKitId)}`).catch(() => null);
+          if (!disposed && pollKitId === ui.activeKitId && kRes?.kit) {
+            ui.activeKit = kRes.kit;
+            paint();
+            return;
+          }
+        }
+        syncCardGeneratingVisuals();
+      } else {
+        stopBatchGenPoll();
+        syncBatchGenBanner();
+        if (job?.id && !_notifiedKitBatchJobs.has(job.id) && (job.status === "done" || job.status === "error" || job.status === "stopped")) {
+          _notifiedKitBatchJobs.add(job.id);
+          if (job.status === "done") {
+            const dur = job.durationMs > 0 ? `，耗时 ${Math.max(1, Math.round(job.durationMs / 1000))} 秒` : "";
+            const failNote = job.failed > 0 ? `，失败 ${job.failed} 张${job.lastError ? `（${job.lastError}）` : ""}` : "";
+            toast(`✓ 批量生图完成（成功 ${job.completed || 0} 张${dur}${failNote}）`, job.failed > 0 ? { type: "warn" } : undefined);
+          } else if (job.status === "error") {
+            toast(`批量生图失败（${job.lastError || "请检查模型或余额"}）`, { type: "error" });
+          } else if (job.status === "stopped") {
+            const errHint = job.lastError ? `：${job.lastError}` : "";
+            toast(`批量生图已停止（已完成 ${job.completed || 0} 张${errHint}）`, job.lastError ? { type: "warn" } : undefined);
+          }
+          ui.lastBatchGenCompleted = 0;
+          const kRes = await api("GET", `/api/asset-kits/${encodeURIComponent(pollKitId)}`).catch(() => null);
+          if (!disposed && pollKitId === ui.activeKitId && kRes?.kit) {
+            ui.activeKit = kRes.kit;
+          }
+          paint();
+        } else {
+          syncCardGeneratingVisuals();
+        }
+      }
+    } catch {
+      stopBatchGenPoll();
+    } finally {
+      batchGenPolling = false;
+    }
+  }
+
+  async function openBatchGenerateModal(kit, preselectedKeys = null) {
+    if (!kit) return;
+    const [styles, modRes, createMod] = await Promise.all([
+      ensureStylesCatalog(),
+      api("GET", "/api/models").catch(() => ({})),
+      import("./create.js").catch(() => null),
+    ]);
+
+    const allItems = [
+      ...(kit.characters || []).map((c) => {
+        const looks = Array.isArray(c.looks) && c.looks.length ? c.looks : [{ id: "look_base", label: "默认常态", refSpecs: c.refSpecs || [] }];
+        const primThumb = getCharacterThumb(c);
+        const missingLooks = looks.filter((lk, i) => !(lk?.refSpecs?.[0]?.path || lk?.refSpecs?.[0]?.localPath || (i === 0 && primThumb))).length;
+        return { key: `character:${c.id}`, kind: "character", id: c.id, name: c.name, thumb: primThumb, hasImg: Boolean(primThumb), lookCount: looks.length, missingLooks, sub: c.roleTag || "角色" };
+      }),
+      ...(kit.props || []).map((p) => {
+        const thumb = getPropThumb(p);
+        return { key: `prop:${p.id}`, kind: "prop", id: p.id, name: p.name, thumb, hasImg: Boolean(thumb), lookCount: 1, missingLooks: thumb ? 0 : 1, sub: "道具" };
+      }),
+      ...(kit.scenes || []).map((s) => {
+        const thumb = getSceneThumb(s);
+        return { key: `scene:${s.id}`, kind: "scene", id: s.id, name: s.name, thumb, hasImg: Boolean(thumb), lookCount: 1, missingLooks: thumb ? 0 : 1, sub: "场景" };
+      }),
+    ];
+    if (!allItems.length) {
+      toast("当前资产库还没有可生图的角色、道具或场景", { type: "warn" });
+      return;
+    }
+
+    const picked = new Set();
+    let skipExisting = true;
+    if (preselectedKeys && preselectedKeys.size > 0) {
+      allItems.forEach((it) => { if (preselectedKeys.has(it.key)) picked.add(it.key); });
+      if (Array.from(picked).every((k) => allItems.find((x) => x.key === k)?.hasImg)) {
+        skipExisting = false;
+      }
+    } else {
+      allItems.forEach((it) => { if (!it.hasImg) picked.add(it.key); });
+      if (picked.size === 0) {
+        allItems.forEach((it) => picked.add(it.key));
+        skipExisting = false;
+      }
+    }
+
+    let filterKind = "all";
+    let styleId = kit.defaultStyleId || "";
+    let savedImgModel = "";
+    try { savedImgModel = localStorage.getItem(AK_BATCH_IMG_MODEL_KEY) || ""; } catch {}
+    let modelRef = savedImgModel || modRes?.defaultModel || "";
+    let resolution = "1k";
+    let concurrency = 3;
+    let includeExtraLooks = false;
+
+    const listEl = el("div", { class: "ak-bg-list" });
+    const startBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "✨ 开始生成");
+
+    const calcPlannedImages = () => {
+      let n = 0;
+      for (const it of allItems) {
+        if (!picked.has(it.key)) continue;
+        if (it.kind === "character" && includeExtraLooks) {
+          n += skipExisting ? it.missingLooks : it.lookCount;
+        } else {
+          if (!skipExisting || !it.hasImg) n += 1;
+        }
+      }
+      return n;
+    };
+
+    const syncSummary = () => {
+      const n = calcPlannedImages();
+      startBtn.disabled = n === 0;
+      startBtn.textContent = n > 0 ? `✨ 开始生成 ${n} 张` : "请先勾选待生图条目";
+    };
+
+    const renderList = () => {
+      clear(listEl);
+      const vis = allItems.filter((it) => filterKind === "all" || it.kind === filterKind);
+      if (!vis.length) {
+        listEl.appendChild(el("p", { class: "muted", style: { margin: "12px 4px", fontSize: "12.5px" } }, "该分类下暂无条目"));
+        return;
+      }
+      vis.forEach((it) => {
+        const isOn = picked.has(it.key);
+        const chk = el("input", { type: "checkbox", checked: isOn });
+        const toggle = () => {
+          if (picked.has(it.key)) picked.delete(it.key);
+          else picked.add(it.key);
+          chk.checked = picked.has(it.key);
+          row.classList.toggle("is-picked", chk.checked);
+          syncSummary();
+        };
+        chk.addEventListener("click", (e) => { e.stopPropagation(); toggle(); });
+        const row = el("div", { class: "ak-bg-row" + (isOn ? " is-picked" : ""), onClick: toggle },
+          chk,
+          it.thumb ? el("img", { class: "ak-bg-thumb", src: localImg(it.thumb), alt: it.name }) : el("span", { class: "ak-bg-thumb" }, "无图"),
+          el("div", { class: "col", style: { minWidth: "0", flex: "1", gap: "1px" } },
+            el("strong", { style: { fontSize: "12px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, it.name),
+            el("span", { class: "muted", style: { fontSize: "10.5px" } },
+              `${it.sub}${it.lookCount > 1 ? ` · ${it.lookCount} 造型` : ""}${it.hasImg ? " · 已有图" : ""}`
+            )
+          )
+        );
+        listEl.appendChild(row);
+      });
+      syncSummary();
+    };
+
+    const styleBtn = el("button", { type: "button", class: "ak-style-cover-btn is-compact" });
+    const renderStyleBtn = () => {
+      clear(styleBtn);
+      const stObj = findStyle(styles, styleId);
+      const thumb = stObj?.image ? resourceThumbUrl(stObj) : "";
+      styleBtn.append(
+        thumb ? el("img", { class: "ak-style-cover-thumb", src: thumb, alt: resourceName(stObj) }) : el("span", { class: "ak-style-cover-empty" }, "🎨"),
+        el("span", { class: "ak-style-cover-name" }, stObj ? resourceName(stObj) : "默认画风")
+      );
+    };
+    renderStyleBtn();
+    styleBtn.addEventListener("click", () => openResourceDialog({
+      kind: "style",
+      createKind: "style",
+      items: styles,
+      current: styleId,
+      title: "选择本次批量生图画风",
+      onPick: (p) => { styleId = resourceId(p); renderStyleBtn(); },
+    }));
+
+    const modelWrap = el("div", { class: "row", style: { alignItems: "center", gap: "4px" } });
+    try {
+      if (typeof createMod?.buildGroupedModelSelect === "function") {
+        const imgSel = createMod.buildGroupedModelSelect(modRes, modelRef, { ariaLabel: "批量生图模型" });
+        imgSel.addEventListener("change", () => {
+          modelRef = imgSel.value;
+          try { localStorage.setItem(AK_BATCH_IMG_MODEL_KEY, modelRef); } catch {}
+        });
+        modelWrap.append(el("span", { class: "muted", style: { fontSize: "11.5px" } }, "模型"), imgSel);
+      }
+    } catch {}
+
+    const resSel = el("select", { class: "select select-sm", style: { height: "28px", fontSize: "11.5px" } },
+      el("option", { value: "1k", selected: resolution === "1k" }, "1K"),
+      el("option", { value: "2k", selected: resolution === "2k" }, "2K")
+    );
+    resSel.addEventListener("change", () => { resolution = resSel.value; });
+
+    const concSel = el("select", { class: "select select-sm", style: { height: "28px", fontSize: "11.5px" } },
+      el("option", { value: "3", selected: concurrency === 3 }, "3 路并发（推荐）"),
+      el("option", { value: "2", selected: concurrency === 2 }, "2 路并发"),
+      el("option", { value: "1", selected: concurrency === 1 }, "1 路串行"),
+      el("option", { value: "4", selected: concurrency === 4 }, "4 路并发")
+    );
+    concSel.addEventListener("change", () => { concurrency = Number(concSel.value) || 3; });
+
+    const skipChk = el("input", { type: "checkbox", checked: skipExisting });
+    skipChk.addEventListener("change", () => { skipExisting = skipChk.checked; syncSummary(); });
+    const extraChk = el("input", { type: "checkbox", checked: includeExtraLooks });
+    extraChk.addEventListener("change", () => { includeExtraLooks = extraChk.checked; syncSummary(); });
+
+    const catRow = el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } });
+    const catDefs = [["all", "全部"], ["character", "角色/妖兽"], ["prop", "道具"], ["scene", "场景"]];
+    const renderCatRow = () => {
+      clear(catRow);
+      catDefs.forEach(([k, lbl]) => {
+        const cnt = k === "all" ? allItems.length : allItems.filter((x) => x.kind === k).length;
+        catRow.appendChild(el("button", {
+          type: "button",
+          class: "nsrw-chip" + (filterKind === k ? " is-used" : ""),
+          onClick: () => { filterKind = k; renderCatRow(); renderList(); },
+        }, `${lbl} (${cnt})`));
+      });
+    };
+    renderCatRow();
+
+    startBtn.addEventListener("click", async () => {
+      const itemsPayload = allItems.filter((it) => picked.has(it.key)).map((it) => ({ kind: it.kind, itemId: it.id }));
+      if (!itemsPayload.length) return;
+      startBtn.disabled = true;
+      startBtn.textContent = "启动中…";
+      try {
+        const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/batch-generate/start`, {
+          items: itemsPayload,
+          styleId,
+          modelRef,
+          resolution,
+          concurrency,
+          skipExisting,
+          includeExtraLooks,
+        });
+        ui.batchGenJob = res?.job || null;
+        if (ui.batchGenJob?.id) _notifiedKitBatchJobs.delete(ui.batchGenJob.id);
+        ui.lastBatchGenCompleted = 0;
+        clearSelection();
+        closeModal();
+        stopBatchGenPoll();
+        ui.batchGenPollTimer = setInterval(() => void pollBatchGenStatus(), 2000);
+        paint();
+        syncBatchGenBanner();
+        syncCardGeneratingVisuals();
+        toast(`✓ 已开始批量生图（共 ${ui.batchGenJob?.total || itemsPayload.length} 张，可切去其他页面后台运行）`);
+      } catch (e) {
+        startBtn.disabled = false;
+        syncSummary();
+        toast(e?.message || "启动批量生图失败", { type: "error" });
+      }
+    });
+
+    const body = el("div", { class: "col", style: { gap: "10px" } },
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap", padding: "8px 10px", borderRadius: "8px", background: "rgba(35,31,27,0.03)", border: "1px solid var(--line)" } },
+        styleBtn,
+        modelWrap,
+        el("label", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "11.5px" } }, el("span", { class: "muted" }, "清晰度"), resSel),
+        el("label", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "11.5px" } }, el("span", { class: "muted" }, "并发"), concSel)
+      ),
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+        catRow,
+        el("div", { class: "row", style: { gap: "6px" } },
+          el("button", { type: "button", class: "pc-link-btn", style: { fontSize: "11.5px" }, onClick: () => { picked.clear(); allItems.filter((x) => !x.hasImg).forEach((x) => picked.add(x.key)); renderList(); } }, "全选无图项"),
+          el("button", { type: "button", class: "pc-link-btn", style: { fontSize: "11.5px" }, onClick: () => { allItems.filter((x) => filterKind === "all" || x.kind === filterKind).forEach((x) => picked.add(x.key)); renderList(); } }, "全选当前"),
+          el("button", { type: "button", class: "pc-link-btn", style: { fontSize: "11.5px" }, onClick: () => { picked.clear(); renderList(); } }, "清空")
+        )
+      ),
+      listEl,
+      el("div", { class: "row", style: { gap: "14px", alignItems: "center", flexWrap: "wrap", fontSize: "12px" } },
+        el("label", { class: "row", style: { gap: "5px", alignItems: "center", cursor: "pointer" } }, skipChk, el("span", null, "跳过已有图片")),
+        el("label", { class: "row", style: { gap: "5px", alignItems: "center", cursor: "pointer" }, title: "默认只生成每个角色的主造型三视图；勾选后额外生成其余造型并自动锁脸" }, extraChk, el("span", null, "同时生成角色附加造型（自动锁脸）"))
+      )
+    );
+    renderList();
+    showModal(`✨ 批量生图 · ${kit.name}`, body, [
+      el("button", { type: "button", class: "btn btn-sm", onClick: () => closeModal() }, "取消"),
+      startBtn,
+    ], { className: "modal-wide" });
+  }
 
   function clearSelection() {
     ui.selectMode = false;
@@ -679,6 +1067,11 @@ export async function renderAssetKits(root, ctx, params = {}) {
       ui.activeKit = null;
     }
     paint();
+    void pollBatchGenStatus().then(() => {
+      if (ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === ui.activeKitId && !ui.batchGenPollTimer) {
+        ui.batchGenPollTimer = setInterval(() => void pollBatchGenStatus(), 2000);
+      }
+    });
   }
 
   async function ensureStylesCatalog() {
@@ -1388,6 +1781,9 @@ export async function renderAssetKits(root, ctx, params = {}) {
         type: "button",
         class: "btn btn-sm btn-primary",
         onClick: async () => {
+          const singleKey = `character:${item.id}`;
+          ui.singleGenKeys.add(singleKey);
+          syncCardGeneratingVisuals();
           genBtn.disabled = true;
           genBtn.textContent = "⏳ 绘制中…";
           try {
@@ -1412,6 +1808,8 @@ export async function renderAssetKits(root, ctx, params = {}) {
           } catch (e) {
             toast(e?.message || "生成定妆图失败", { type: "error" });
           } finally {
+            ui.singleGenKeys.delete(singleKey);
+            syncCardGeneratingVisuals();
             genBtn.disabled = false;
             genBtn.textContent = "✨ AI 生成三视图";
           }
@@ -1557,6 +1955,9 @@ export async function renderAssetKits(root, ctx, params = {}) {
         type: "button",
         class: "btn btn-sm btn-primary",
         onClick: async () => {
+          const singleKey = `${kind}:${item.id}`;
+          ui.singleGenKeys.add(singleKey);
+          syncCardGeneratingVisuals();
           otherGenBtn.disabled = true;
           otherGenBtn.textContent = "⏳ 绘制中…";
           try {
@@ -1573,6 +1974,8 @@ export async function renderAssetKits(root, ctx, params = {}) {
           } catch (e) {
             toast(e?.message || "生成失败", { type: "error" });
           } finally {
+            ui.singleGenKeys.delete(singleKey);
+            syncCardGeneratingVisuals();
             otherGenBtn.disabled = false;
             otherGenBtn.textContent = kind === "scene" ? "✨ AI 生成空镜" : "✨ AI 生成设定图";
           }
@@ -2036,10 +2439,14 @@ export async function renderAssetKits(root, ctx, params = {}) {
             if (ui.selectMode) { togglePick(); return; }
             ui.drawerItem = { kind, itemId: item.id }; paint();
           };
+          const isBatchActive = ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === kit.id && (ui.batchGenJob.activeKeys || []).includes(cKey);
+          const isGenerating = isBatchActive || ui.singleGenKeys.has(cKey);
+          const failErr = (ui.batchGenJob?.kitId === kit.id && ui.batchGenJob?.failedKeys?.[cKey]) || "";
           grid.appendChild(el("div", {
             role: "button",
             tabindex: "0",
-            class: `ak-card is-${kind}${isSel ? " is-active" : ""}${isChecked ? " is-checked" : ""}`,
+            "data-ak-key": cKey,
+            class: `ak-card is-${kind}${isSel ? " is-active" : ""}${isChecked ? " is-checked" : ""}${isGenerating ? " is-generating" : ""}`,
             onClick: openDrawer,
             onKeydown: (e) => {
               if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
@@ -2050,6 +2457,13 @@ export async function renderAssetKits(root, ctx, params = {}) {
           },
             el("div", { class: "ak-card-media" },
               img ? el("img", { src: localImg(img), alt: title }) : el("div", { class: "ak-card-empty" }, kind === "prompt" ? "📝" : "暂无图片"),
+              isGenerating ? el("div", { class: "ak-card-gen-overlay" },
+                el("span", { class: "ak-card-gen-badge" },
+                  el("span", { class: "ak-card-gen-dot", "aria-hidden": "true" }),
+                  "绘制中…"
+                )
+              ) : null,
+              !isGenerating && failErr ? el("span", { class: "ak-card-fail-badge", title: failErr }, "⚠ 生图失败") : null,
               ui.selectMode
                 ? el("input", {
                     type: "checkbox",
@@ -2150,6 +2564,12 @@ export async function renderAssetKits(root, ctx, params = {}) {
       }
       const allVisChecked = visibleKeys.length > 0 && visibleKeys.every((k) => ui.selectedKeys.has(k));
       const selCount = ui.selectedKeys.size;
+      const selGenKeys = new Set(Array.from(ui.selectedKeys).filter((k) => k.startsWith("character:") || k.startsWith("prop:") || k.startsWith("scene:")));
+      const missingImgCount = (kit.characters || []).filter((c) => !getCharacterThumb(c)).length
+        + (kit.props || []).filter((p) => !getPropThumb(p)).length
+        + (kit.scenes || []).filter((s) => !getSceneThumb(s)).length;
+      const genCapableCount = (kit.characters?.length || 0) + (kit.props?.length || 0) + (kit.scenes?.length || 0);
+      const isBatchGenRunning = ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === kit.id;
       const toolbar = el("div", { class: "row ak-toolbar", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
         el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
           itemSearch,
@@ -2174,6 +2594,12 @@ export async function renderAssetKits(root, ctx, params = {}) {
                   paint();
                 },
               }, allVisChecked ? "取消全选" : `全选当前 (${visibleKeys.length})`),
+              selGenKeys.size > 0 ? el("button", {
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                disabled: isBatchGenRunning || ui.batchDeleting,
+                onClick: () => void openBatchGenerateModal(kit, selGenKeys),
+              }, `🎨 批量生图 (${selGenKeys.size})`) : null,
               el("button", {
                 type: "button",
                 class: "btn btn-sm btn-danger",
@@ -2188,16 +2614,23 @@ export async function renderAssetKits(root, ctx, params = {}) {
               }, "完成")
             )
           : el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+              genCapableCount > 0 ? el("button", {
+                type: "button",
+                class: missingImgCount > 0 && !isBatchGenRunning ? "btn btn-sm btn-primary" : "btn btn-sm",
+                disabled: isBatchGenRunning,
+                title: "并发为未生图的角色、妖兽、道具与场景批量绘制设定图",
+                onClick: () => void openBatchGenerateModal(kit),
+              }, isBatchGenRunning ? "⏳ 批量生图中…" : (missingImgCount > 0 ? `🎨 批量生图 (${missingImgCount})` : "🎨 批量生图")) : null,
               el("button", {
                 type: "button",
                 class: "btn btn-sm",
                 disabled: visibleKeys.length === 0,
-                title: "多选资产批量移入回收站",
+                title: "多选资产批量生图或移入回收站",
                 onClick: () => { ui.selectMode = true; ui.selectedKeys.clear(); ui.drawerItem = null; paint(); },
-              }, "☑ 批量删除"),
+              }, "☑ 批量管理"),
               el("button", {
                 type: "button",
-                class: "btn btn-primary btn-sm",
+                class: missingImgCount > 0 ? "btn btn-sm" : "btn btn-primary btn-sm",
                 onClick: () => void ensureStylesCatalog().then((styles) => openAssetArchitect({
                   targetKit: kit.isDefaultInbox ? null : kit,
                   styles,
@@ -2209,7 +2642,8 @@ export async function renderAssetKits(root, ctx, params = {}) {
               el("button", { type: "button", class: "btn btn-sm", title: "手动表单 / 直接上传 Logo 或精确粘贴提示词", onClick: () => void openCreateItemModal(ui.tab) }, "＋ 手动")
             )
       );
-      main.append(hero, tabBar, toolbar, content);
+      syncBatchGenBanner();
+      main.append(hero, batchGenBanner, tabBar, toolbar, content);
     }
 
     const drawer = renderDrawer();
@@ -2221,4 +2655,9 @@ export async function renderAssetKits(root, ctx, params = {}) {
     ensureStylesCatalog(),
     refreshKits(params?.kitId || ""),
   ]).then(() => paint());
+
+  return () => {
+    disposed = true;
+    stopBatchGenPoll();
+  };
 }

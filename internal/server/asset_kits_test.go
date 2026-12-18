@@ -409,3 +409,69 @@ func TestAssetKitZipExportImportRoundTrip(t *testing.T) {
 		t.Fatalf("expected missing style MISSING-STYLE-999, got %v", impRes.MissingStyles)
 	}
 }
+
+func TestAssetKitBatchGenPlanning(t *testing.T) {
+	kit := &AssetKit{
+		ID:             "kit_plan_test",
+		DefaultStyleID: "FD-010",
+		Characters: []NovelCharacter{
+			{
+				ID:           "c1",
+				Name:         "林遥",
+				BaseFeatures: "面容清瘦",
+				Appearance:   "青衫青年",
+				Looks: []NovelCharacterLook{
+					{ID: "lk0", Label: "默认常态", Appearance: "青衫青年"},
+					{ID: "lk1", Label: "荒漠行装", Appearance: "披风斗笠", LockBaseRef: true},
+				},
+			},
+			{
+				ID:         "c2",
+				Name:       "已有图角色",
+				Appearance: "灰袍老者",
+				RefSpecs:   []generateItemRef{{Path: "/tmp/c2.png"}},
+				Looks: []NovelCharacterLook{
+					{ID: "lk_done", Label: "默认常态", RefSpecs: []generateItemRef{{Path: "/tmp/c2.png"}}},
+				},
+			},
+		},
+		Props: []NovelProp{
+			{ID: "p1", Name: "青铜镜", Description: "古旧铜镜"},
+			{ID: "p2", Name: "已有图道具", Description: "木匣", RefSpecs: []generateItemRef{{Path: "/tmp/p2.png"}}},
+		},
+		Scenes: []NovelScene{
+			{ID: "s1", Name: "荒城城门", Description: "黄沙石城"},
+		},
+	}
+
+	// Default skipExisting=true, includeExtraLooks=false: c1(1) + p1(1) + s1(1) = 3, skipped c2+p2 = 2
+	units, total, skipped := planAssetKitBatchGen(kit, assetKitBatchGenReq{})
+	if len(units) != 3 || total != 3 || skipped != 2 {
+		t.Fatalf("expected 3 units / 3 imgs / 2 skipped, got units=%d total=%d skipped=%d", len(units), total, skipped)
+	}
+	if units[0].kind != "character" || len(units[0].steps) != 1 || units[0].steps[0].layout != "IP-002" {
+		t.Fatalf("unexpected primary char step: %+v", units[0])
+	}
+
+	// includeExtraLooks=true: c1 gets 2 ordered steps (lk0 primary, lk1 lockBaseRef=true)
+	units2, total2, _ := planAssetKitBatchGen(kit, assetKitBatchGenReq{
+		Items:             []assetKitBatchGenTarget{{Kind: "character", ItemID: "c1"}},
+		IncludeExtraLooks: true,
+	})
+	if len(units2) != 1 || total2 != 2 {
+		t.Fatalf("expected 1 char unit with 2 looks, got units=%d total=%d", len(units2), total2)
+	}
+	if units2[0].steps[0].lookID != "lk0" || units2[0].steps[1].lookID != "lk1" || !units2[0].steps[1].lockBaseRef {
+		t.Fatalf("unexpected multi-look ordering/lockBaseRef: %+v", units2[0].steps)
+	}
+
+	// skipExisting=false regenerates already-imaged prop p2
+	skipFalse := false
+	units3, total3, skipped3 := planAssetKitBatchGen(kit, assetKitBatchGenReq{
+		Items:        []assetKitBatchGenTarget{{Kind: "prop", ItemID: "p2"}},
+		SkipExisting: &skipFalse,
+	})
+	if len(units3) != 1 || total3 != 1 || skipped3 != 0 {
+		t.Fatalf("expected p2 regenerated when skipExisting=false, got units=%d total=%d skipped=%d", len(units3), total3, skipped3)
+	}
+}
