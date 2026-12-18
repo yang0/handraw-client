@@ -294,6 +294,7 @@ export function createXhsBatchController({
   openRefPickerForList,
   openCanvasById = null,
   ensureNovelBibleReady = null,
+  ensureNovelPipelineReady = null,
   ensureUpstreamRefsReady = null,
   getStage1GateMode = null,
   setStage1GateMode = null,
@@ -1761,12 +1762,19 @@ export function createXhsBatchController({
     // - In plan_first mode, run missing Bible casting sheets IN PARALLEL with LLM storyboard text planning.
     // - In auto/direct-draw modes, finish locking missing Bible casting sheets FIRST so every comic panel
     //   receives locked character/prop/scene reference images!
-    if (node?.type === "novel_director" && typeof ensureNovelBibleReady === "function") {
+    if (node?.type === "novel_director") {
       const gate = node.gateMode || "plan_first";
-      if (gate === "plan_first") {
-        void ensureNovelBibleReady(node, { mode: "parallel" });
-      } else {
-        await ensureNovelBibleReady(node, { mode: "await" });
+      const castMode = gate === "plan_first" ? "parallel" : "await";
+      if (typeof ensureNovelPipelineReady === "function") {
+        const pipeRes = await ensureNovelPipelineReady(node, { mode: castMode });
+        if (pipeRes && pipeRes.ready === false) return;
+      } else if (typeof ensureNovelBibleReady === "function") {
+        if (gate === "plan_first") {
+          void ensureNovelBibleReady(node, { mode: "parallel" });
+        } else {
+          const castRes = await ensureNovelBibleReady(node, { mode: "await" });
+          if (castRes && castRes.ok === false) return;
+        }
       }
     }
     // Coordinate upstream IP character casting reference node(s) before XHS batch starts (#632):
@@ -2200,8 +2208,14 @@ export function createXhsBatchController({
         || (state.graph.nodes || []).find((n) => isBatchRunnerNode(n) && n.batchId === batchId)
         || null;
       if (targetNode) {
-        if (targetNode.type === "novel_director" && typeof ensureNovelBibleReady === "function") {
-          await ensureNovelBibleReady(targetNode, { mode: "await" });
+        if (targetNode.type === "novel_director") {
+          if (typeof ensureNovelPipelineReady === "function") {
+            const pipeRes = await ensureNovelPipelineReady(targetNode, { mode: "await" });
+            if (pipeRes && pipeRes.ready === false) return;
+          } else if (typeof ensureNovelBibleReady === "function") {
+            const castRes = await ensureNovelBibleReady(targetNode, { mode: "await" });
+            if (castRes && castRes.ok === false) return;
+          }
         }
         const { payload } = buildBatchPayloadFromNode(targetNode);
         if ((payload.styleStrategy === "pool_round_robin" || payload.styleStrategy === "pool_ai") && !(payload.stylePool || []).length) {

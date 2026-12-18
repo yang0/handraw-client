@@ -2698,6 +2698,9 @@ export async function renderCanvas(host, ctx, params = {}) {
         }
       }
     }
+    if (typeof novelPromo?.diagnoseNovelNodes === "function") {
+      issues.push(...novelPromo.diagnoseNovelNodes());
+    }
     return issues;
   }
 
@@ -3515,6 +3518,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     openRefPickerForList,
     openCanvasById: (...args) => openCanvasDocById(...args),
     ensureNovelBibleReady: (dirNode, opts) => novelPromo?.ensureUpstreamBibleAssetsReady?.(dirNode, opts),
+    ensureNovelPipelineReady: (dirNode, opts) => novelPromo?.ensureNovelPipelineReadyForDirector?.(dirNode, opts),
     ensureUpstreamRefsReady: (targetNode, opts) => ensureUpstreamStage1RefsReady(targetNode?.id, opts),
     getStage1GateMode: () => readStage1GateMode(),
     setStage1GateMode: (mode) => { writeStage1GateMode(mode); renderWorkspace(); },

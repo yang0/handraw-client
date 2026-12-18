@@ -1014,6 +1014,7 @@ export function buildNovelBibleFromNode(bNode, sNode = null, dNode = null) {
 
 export function createNovelPromoController({
   state,
+  ctx = null,
   catalog,
   modRes,
   recordEdit,
@@ -4248,6 +4249,10 @@ export function createNovelPromoController({
       const cCnt = bNode?.characters?.length || res?.bible?.characters?.length || 0;
       const pCnt = bNode?.props?.length || res?.bible?.props?.length || 0;
       const sCnt = bNode?.scenes?.length || res?.bible?.scenes?.length || 0;
+      if (cCnt > 0) node.allowNoCharacters = false;
+      if (Array.isArray(res?.warnings) && res.warnings.length > 0) {
+        toast(res.warnings[0], { type: "warn", title: "角色拆解提示" });
+      }
       toast(
         shouldAppend
           ? `已追加 ${addedCount} 集（保留前章 ${existingEps.length} 集，共 ${node.episodes.length} 集）；角色与场景设定增量合并至 ${cCnt} 人物 / ${pCnt} 道具 / ${sCnt} 场景`
@@ -6203,10 +6208,9 @@ export function createNovelPromoController({
               try {
                 const nextReq = buildNextSliceRequestPayload(node, node.sliceEndRune, node.sliceWindowRunes || 12000);
                 const res = await api("POST", `/api/canvas/novel/books/${encodeURIComponent(node.bookId)}/slice`, nextReq);
-                applySliceResultToSourceNode(node, null, res);
+                await switchChapterSliceAndHydrateNodes(node, res, { toastPrefix: "已接力切入下一章/段" });
                 node.incrementalBible = true;
                 recordEdit(true);
-                toast(`已切入下一章/段：${res.label}（拆解时将增量保留已有角色定妆）`);
               } catch (e) {
                 toast(e?.message || "切入下一段失败");
               }
@@ -6230,6 +6234,7 @@ export function createNovelPromoController({
       charBadge.textContent = formatNovelCharCount(node.novelText);
     });
     textPreviewTa.addEventListener("change", async () => {
+      clearDemoOrMarkStaleOnTextChange(node);
       if ([...node.novelText].length > LARGE_NOVEL_THRESHOLD_RUNES && !node.bookId) {
         try {
           const imp = await api("POST", "/api/canvas/novel/books/import", {
@@ -7211,7 +7216,7 @@ export function createNovelPromoController({
     return submitOneAssetJob(bibleNode, kind, item);
   }
 
-  async function triggerBatchAssetSheets(bibleNode, entries) {
+  async function triggerBatchAssetSheets(bibleNode, entries, { waitForCompletion = true } = {}) {
     const valid = (entries || []).filter(({ kind, item }) => {
       if (!item) return false;
       const key = assetJobKey(bibleNode.id, kind, item.id);
@@ -7221,7 +7226,7 @@ export function createNovelPromoController({
     });
     if (!valid.length) {
       toast("当前没有可提交生图的有效设定项（请确认已填写名称或外观描述）");
-      return;
+      return { started: false, reason: "empty" };
     }
     const { modelRef, style } = resolveEffectiveAssetVisual(bibleNode, valid[0].kind, valid[0].item);
     const checkItems = valid.map(({ kind, item }) => {
@@ -7236,7 +7241,7 @@ export function createNovelPromoController({
       actionLabel: "解锁并批量出定妆图",
       onUnlocked: () => { void triggerBatchAssetSheets(bibleNode, entries); },
     })) {
-      return;
+      return { started: false, reason: "need_unlock" };
     }
     if (typeof autoSaveExecutedCanvas === "function") {
       void autoSaveExecutedCanvas({ reason: "novel_asset_batch" });
@@ -7270,7 +7275,13 @@ export function createNovelPromoController({
       startedAt: Date.now(),
     };
     notifyAssetProgressUI({ structural: false });
-    await pumpBatchQueue();
+    const pumpPromise = pumpBatchQueue();
+    if (waitForCompletion) {
+      await pumpPromise;
+    } else {
+      void pumpPromise;
+    }
+    return { started: true, reason: "ok", total: valid.length };
   }
 
   function hasActiveAssetWorkForNode(bibleNodeId) {
@@ -7286,14 +7297,73 @@ export function createNovelPromoController({
     return false;
   }
 
+  function isDemoNovelNodeData(sNode, bNode) {
+    const eps = Array.isArray(sNode?.episodes) ? sNode.episodes : [];
+    const hasDemoEp = eps.some((e) => String(e?.id || "").startsWith("tp_novel_demo_"));
+    const chars = Array.isArray(bNode?.characters) ? bNode.characters : [];
+    const demoNames = new Set(["沈清秋", "谢危楼"]);
+    const isDemoChars = chars.length > 0 && chars.every((c) => demoNames.has(String(c?.name || "").trim()));
+    return hasDemoEp || isDemoChars || String(sNode?.novelTitle || "").trim() === "烬雪断簪录";
+  }
+
+  function isDemoNovelText(text) {
+    const t = String(text || "").trim();
+    return Boolean(t && (t.includes("谢危楼") || t.includes("沈清秋") || t.includes("青玉断簪")));
+  }
+
+  function isNovelSourceStale(sNode, bNode = null) {
+    if (!sNode) return false;
+    const text = String(sNode.novelText || "").trim();
+    if (!text) return false;
+    const eps = Array.isArray(sNode.episodes) ? sNode.episodes.filter((e) => e.enabled !== false) : [];
+    if (eps.length === 0) return false;
+    if (isDemoNovelNodeData(sNode, bNode) && !isDemoNovelText(text)) return true;
+    if (sNode.lastAnalyzedTextSig && computeNovelTextSig(text) !== sNode.lastAnalyzedTextSig) return true;
+    return false;
+  }
+
+  function clearDemoOrMarkStaleOnTextChange(sNode) {
+    if (!sNode) return;
+    const text = String(sNode.novelText || "").trim();
+    const bNode = findConnectedNode(sNode.id, "novel_bible")
+      || (state.graph?.nodes || []).find((n) => n.type === "novel_bible");
+    if (isDemoNovelNodeData(sNode, bNode) && !isDemoNovelText(text) && [...text].length >= 10) {
+      sNode.episodes = [];
+      sNode.lastAnalyzedTextSig = "";
+      sNode.storyCore = "";
+      sNode.allowNoCharacters = false;
+      if (String(sNode.novelTitle || "").trim() === "烬雪断簪录") {
+        sNode.novelTitle = "";
+      }
+      if (bNode && isDemoNovelNodeData(null, bNode)) {
+        bNode.characters = [];
+        bNode.props = [];
+        bNode.scenes = [];
+        if (String(bNode.title || "").includes("烬雪断簪录")) bNode.title = "3. 角色与场景设定";
+      }
+      toast("原文已更新，已自动清空示例数据，请点击拆解或直接启动批跑");
+      return;
+    }
+    if (sNode.lastAnalyzedTextSig && text && computeNovelTextSig(text) !== sNode.lastAnalyzedTextSig) {
+      sNode.allowNoCharacters = false;
+      if ((sNode.episodes || []).length > 0) {
+        toast("原文已修改，当前分集与设定已过期；重新拆解或启动批跑时将自动同步", { type: "warn" });
+      }
+    }
+  }
+
   async function ensureUpstreamBibleAssetsReady(dirNode, { mode = "await" } = {}) {
     const bNode = findConnectedNode(dirNode?.id, "novel_bible")
       || (state.graph?.nodes || []).find((n) => n.type === "novel_bible");
-    if (!bNode) return { triggered: 0, missing: 0 };
+    if (!bNode) return { ok: true, triggered: 0, missing: 0 };
 
+    const skipNonCore = Boolean(bNode.skipNonCorePropsScenes);
     const allEntries = collectAllBibleEntries(bNode);
     const missing = allEntries.filter(({ kind, item }) => {
       if (!item) return false;
+      if (skipNonCore && (kind === "prop" || kind === "scene") && String(item.scope || "").toLowerCase() !== "core") {
+        return false;
+      }
       const hasRef = Boolean(item.refSpecs?.[0]?.path || item.refSpecs?.[0]?.localPath);
       if (hasRef) return false;
       const k = assetJobKey(bNode.id, kind, item.id);
@@ -7306,27 +7376,28 @@ export function createNovelPromoController({
 
     const alreadyBusy = hasActiveAssetWorkForNode(bNode.id);
     if (!missing.length && !alreadyBusy) {
-      return { triggered: 0, missing: 0 };
+      return { ok: true, triggered: 0, missing: 0 };
     }
 
     if (missing.length > 0) {
+      const startRes = await triggerBatchAssetSheets(bNode, missing, { waitForCompletion: false });
+      if (!startRes?.started) {
+        return { ok: false, triggered: 0, missing: missing.length, status: startRes?.reason || "blocked" };
+      }
       toast(
         mode === "parallel"
           ? `🎨 检测到上游「角色与场景设定」尚缺 ${missing.length} 张定妆图，已自动开启定妆与分镜规划并行运行！`
           : `🎨 检测到上游「角色与场景设定」尚缺 ${missing.length} 张定妆图，先并行补齐三视图/道具/场景定妆，完成后自动继续出图…`
       );
-      // Kick off parallel casting (3 workers) on Node 3; lights up Node 3 immediately!
-      void triggerBatchAssetSheets(bNode, missing);
     } else if (alreadyBusy && mode === "await") {
       toast("⏳ 上游「角色与场景设定」正在完成定妆图，锁图完毕后将自动接力出漫剧…");
     }
 
     if (mode === "parallel") {
       renderWorkspace();
-      return { triggered: missing.length, missing: missing.length, parallel: true };
+      return { ok: true, triggered: missing.length, missing: missing.length, parallel: true };
     }
 
-    // Await until Node 3's casting queue and in-flight jobs finish (bounded safety timeout 420s for multi-asset chapters)
     const deadline = Date.now() + 420000;
     await new Promise((resolve) => setTimeout(resolve, 120));
     while (hasActiveAssetWorkForNode(bNode.id) && Date.now() < deadline) {
@@ -7336,7 +7407,65 @@ export function createNovelPromoController({
       await syncCurrentChapterToProject({ silent: true });
     }
     renderWorkspace();
-    return { triggered: missing.length, missing: missing.length, completed: true };
+    if (missing.length > 0 && batchSession.nodeId === bNode.id && batchSession.completed === 0 && (batchSession.failed > 0 || batchSession.canceled > 0)) {
+      toast("上游定妆图生成未成功，已暂停导演台出图；请检查定妆节点后重试", { type: "error" });
+      return { ok: false, triggered: missing.length, missing: missing.length, status: "failed" };
+    }
+    return { ok: true, triggered: missing.length, missing: missing.length, completed: true };
+  }
+
+  async function ensureNovelPipelineReadyForDirector(dirNode, { mode = "await", autoAnalyze = true } = {}) {
+    const sNode = findConnectedNode(dirNode?.id, "novel_source")
+      || (state.graph?.nodes || []).find((n) => n.type === "novel_source");
+    const bNode = findConnectedNode(dirNode?.id, "novel_bible")
+      || (state.graph?.nodes || []).find((n) => n.type === "novel_bible");
+
+    if (!sNode || (!String(sNode.novelText || "").trim() && !sNode.bookId)) {
+      toast("请先在「本章原文与分集」节点粘贴原文或导入小说", { type: "warn" });
+      if (sNode && typeof focusNodeInViewport === "function") focusNodeInViewport(sNode.id);
+      return { ready: false, reason: "no_source" };
+    }
+
+    const enabledEps = (sNode.episodes || []).filter((e) => e.enabled !== false);
+    const stale = isNovelSourceStale(sNode, bNode);
+    const missingChars = Boolean(bNode && !(bNode.characters || []).length && !sNode.allowNoCharacters);
+    const needsAnalyze = enabledEps.length === 0 || stale || missingChars;
+
+    if (needsAnalyze) {
+      if (!autoAnalyze) {
+        if (typeof focusNodeInViewport === "function") focusNodeInViewport(sNode.id);
+        return { ready: false, reason: "needs_analyze" };
+      }
+      clearDemoOrMarkStaleOnTextChange(sNode);
+      toast("⚡ 检测到上游原文尚未拆解或已变更，正在自动拆解分集与角色…");
+      const ok = await runNovelAnalyze(sNode);
+      const afterEps = (sNode.episodes || []).filter((e) => e.enabled !== false);
+      if (!ok || afterEps.length === 0) {
+        return { ready: false, reason: "analyze_failed" };
+      }
+    }
+
+    if (bNode && !(bNode.characters || []).length && !sNode.allowNoCharacters) {
+      const proceed = await confirmModal({
+        title: "未拆解出登场角色",
+        message: "当前「角色与场景设定」中没有角色。继续出图可能导致人物形象不统一，是否仍无角色继续？",
+        detail: "建议点「去补充角色」在节点 3 手动添加或重试拆解。",
+        tone: "warn",
+        confirmText: "仍无角色继续",
+        cancelText: "去补充角色",
+      });
+      if (!proceed) {
+        if (typeof focusNodeInViewport === "function") focusNodeInViewport(bNode.id);
+        return { ready: false, reason: "no_characters" };
+      }
+      sNode.allowNoCharacters = true;
+    }
+
+    const castRes = await ensureUpstreamBibleAssetsReady(dirNode, { mode });
+    if (castRes && castRes.ok === false) {
+      return { ready: false, reason: castRes.status || "casting_blocked" };
+    }
+    return { ready: true };
   }
 
   async function cancelAssetGeneration(key) {
@@ -9680,6 +9809,21 @@ export function createNovelPromoController({
             });
           },
         }, "🎭 打开角色与定妆工作台"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "直接从上游「本章原文与分集」节点拆解本章登场角色、道具与场景 (#650)",
+          onClick: async () => {
+            const sNode = findConnectedNode(node.id, "novel_source")
+              || (state.graph?.nodes || []).find((n) => n.type === "novel_source");
+            if (!sNode || (!String(sNode.novelText || "").trim() && !sNode.bookId)) {
+              toast("请先在上游「本章原文与分集」节点粘贴原文或导入小说");
+              if (sNode && typeof focusNodeInViewport === "function") focusNodeInViewport(sNode.id);
+              return;
+            }
+            await runNovelAnalyze(sNode);
+          },
+        }, "✨ 从上游拆解角色"),
         (activeTab === "characters" && chars.length > 0) ? (() => {
           const unvoicedChars = chars.filter((c) => !isCharacterVoiceConfigured(c));
           const aiVoiceNodeBtn = el("button", {
@@ -9785,7 +9929,23 @@ export function createNovelPromoController({
       el("span", { class: "muted" }, nodePid
         ? `🎬 本章登场 ${chars.length + props.length + scenes.length} 项 · 🌐 全书共 ${nodeVaultTotal} 项${lookDirCount ? ` · 👗 造型调度 ${lookDirCount} 条` : ""}`
         : "🎬 当前展示本章登场设定"),
-      el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+        el("label", {
+          class: "row muted",
+          style: { gap: "4px", alignItems: "center", fontSize: "11px", cursor: "pointer" },
+          title: "勾选后，启动导演台时仅强制等待角色与核心道具/场景锁图，跳过非核心道具与场景",
+        },
+          (() => {
+            const cb = el("input", { type: "checkbox" });
+            cb.checked = Boolean(node.skipNonCorePropsScenes);
+            cb.addEventListener("change", () => {
+              node.skipNonCorePropsScenes = cb.checked;
+              recordEdit(true);
+            });
+            return cb;
+          })(),
+          "跳过非核心道具/场景"
+        ),
         (chars.length + props.length + scenes.length > 0) ? el("button", {
           type: "button",
           class: "pc-link-btn",
@@ -13439,10 +13599,15 @@ export function createNovelPromoController({
         return { status: "executing", badge: "⚡ 拆解中", stage: apStage || "AI 正在拆解本章分集与人物设定…", pct: 0 };
       }
       const enCnt = Array.isArray(node.episodes) ? node.episodes.filter((e) => e.enabled !== false).length : 0;
+      const bNode = findConnectedNode(node.id, "novel_bible")
+        || (state.graph?.nodes || []).find((n) => n.type === "novel_bible");
+      if (isNovelSourceStale(node, bNode)) {
+        return { status: "warn", badge: "🟡 已过期" };
+      }
       if (enCnt > 0) {
         return { status: "done", badge: `✓ ${enCnt} 集` };
       }
-      return null;
+      return { status: "idle", badge: "⚪ 待拆解" };
     }
 
     if (node.type === "novel_bible") {
@@ -13473,13 +13638,13 @@ export function createNovelPromoController({
       }
       const locked = countBibleLockedRefs(node);
       const totalAssets = (node.characters?.length || 0) + (node.props?.length || 0) + (node.scenes?.length || 0);
-      if (locked > 0) {
+      if (totalAssets > 0 && locked >= totalAssets) {
         return { status: "done", badge: `✓ ${locked} 锁图` };
       }
       if (totalAssets > 0) {
-        return { status: "done", badge: `✓ ${totalAssets} 设定` };
+        return { status: "warn", badge: `🟡 待锁图 ${totalAssets - locked}` };
       }
-      return null;
+      return { status: "idle", badge: "⚪ 待拆解" };
     }
 
     if (node.type === "novel_director") {
@@ -13574,6 +13739,90 @@ export function createNovelPromoController({
     return null;
   }
 
+  function diagnoseNovelNodes() {
+    const out = [];
+    const nodes = state.graph?.nodes || [];
+    const sNode = nodes.find((n) => n.type === "novel_source") || null;
+    const bNode = nodes.find((n) => n.type === "novel_bible") || null;
+    const dNode = nodes.find((n) => n.type === "novel_director") || null;
+    const vNode = nodes.find((n) => n.type === "novel_video") || null;
+    const focus = (id) => { if (id && typeof focusNodeInViewport === "function") focusNodeInViewport(id); };
+
+    if (sNode) {
+      const hasText = Boolean(String(sNode.novelText || "").trim() || sNode.bookId);
+      const enCnt = (sNode.episodes || []).filter((e) => e.enabled !== false).length;
+      if (!hasText) {
+        out.push({
+          severity: "error",
+          nodeId: sNode.id,
+          title: "「本章原文与分集」缺少原文",
+          detail: "请粘贴小说正文或导入 .txt/.md 书源后再拆解。",
+          fixLabel: "去粘贴",
+          fix: () => focus(sNode.id),
+        });
+      } else if (isNovelSourceStale(sNode, bNode)) {
+        out.push({
+          severity: "warn",
+          nodeId: sNode.id,
+          title: "原文已修改，当前分集与设定已过期",
+          detail: "请重新拆解原文，确保分集大纲与角色设定与最新正文一致。",
+          fixLabel: "立即重新拆解",
+          fix: () => { clearDemoOrMarkStaleOnTextChange(sNode); void runNovelAnalyze(sNode); },
+        });
+      } else if (enCnt === 0) {
+        out.push({
+          severity: "warn",
+          nodeId: sNode.id,
+          title: "「本章原文与分集」尚未拆解",
+          detail: "需先拆解出分集大纲与登场角色后才能出漫剧。",
+          fixLabel: "立即 AI 拆解",
+          fix: () => { void runNovelAnalyze(sNode); },
+        });
+      }
+    }
+
+    if (bNode) {
+      const cCnt = bNode.characters?.length || 0;
+      const allEntries = collectAllBibleEntries(bNode);
+      const unlocked = allEntries.filter(({ item }) => item && !(item.refSpecs?.[0]?.path || item.refSpecs?.[0]?.localPath));
+      if (cCnt === 0 && sNode && (String(sNode.novelText || "").trim() || sNode.bookId)) {
+        out.push({
+          severity: "error",
+          nodeId: bNode.id,
+          title: "「角色与场景设定」尚未拆解出角色",
+          detail: "缺少角色定妆可能导致人物串脸；可从上游拆解或手动添加。",
+          fixLabel: "从上游拆解",
+          fix: () => { void runNovelAnalyze(sNode); },
+        });
+      } else if (unlocked.length > 0) {
+        out.push({
+          severity: "warn",
+          nodeId: bNode.id,
+          title: `尚有 ${unlocked.length} 项定妆图未锁图`,
+          detail: "建议先并行生成三视图/道具/场景定妆图以保证画面一致。",
+          fixLabel: `一键生成 (${unlocked.length})`,
+          fix: () => { void triggerBatchAssetSheets(bNode, unlocked); },
+        });
+      }
+    }
+
+    if (vNode && dNode) {
+      const live = dNode.batchId ? xhsBatch?.getBatchDetail?.(dNode.batchId) : null;
+      const doneImgs = live?.stats?.doneImages || 0;
+      if (doneImgs === 0) {
+        out.push({
+          severity: "warn",
+          nodeId: vNode.id,
+          title: "「漫剧视频合成」尚无上游成图",
+          detail: "请先在导演台完成分镜出图后再合成视频。",
+          fixLabel: "定位导演台",
+          fix: () => focus(dNode.id),
+        });
+      }
+    }
+    return out;
+  }
+
   return {
     renderNovelBookNodeBody,
     renderNovelSourceNodeBody,
@@ -13596,6 +13845,9 @@ export function createNovelPromoController({
     getNodeExecutionState,
     getEdgeFlowBadge,
     ensureUpstreamBibleAssetsReady,
+    ensureNovelPipelineReadyForDirector,
+    runNovelAnalyze,
+    diagnoseNovelNodes,
     handleJobSSE,
     handleAutopilotSSE,
   };

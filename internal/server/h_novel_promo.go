@@ -958,6 +958,43 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 	parsed.Bible.NarrativePOV = pov
 	normBible := NormalizeNovelBible(&parsed.Bible)
 
+	// Guard against weak models returning episodes without any extracted characters (#650).
+	if len(parsed.Episodes) > 0 && (normBible == nil || len(normBible.Characters) == 0) &&
+		len([]rune(rawText)) >= 80 && (proj == nil || len(proj.Vault.Characters) == 0) && ctx.Err() == nil {
+		charRetrySys := "你是专业漫剧分镜选角师。请仅输出一个合法 JSON 对象，格式为 {\"characters\":[{\"name\":\"角色名\",\"roleTag\":\"主角/女主/男主/配角/反派\",\"scope\":\"core\",\"appearance\":\"30~60字具体外貌、发型与服饰穿搭描述\"}]}。至少提取 1 位核心登场角色，不要输出 Markdown 代码块或任何额外解释。"
+		charRetryUser := "请从以下小说原文中提取登场角色（至少 1 位）：\n\n" + firstNRunes(rawText, 3000)
+		if cRes, cErr := s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
+			ModelRef:   strings.TrimSpace(req.ModelRef),
+			Scene:      "canvas",
+			Capability: "text",
+			System:     charRetrySys,
+			Messages:   []providers.ChatMessage{{Role: "user", Content: charRetryUser}},
+			JSONMode:   true,
+			MaxTokens:  2048,
+		}); cErr == nil {
+			cRaw := strings.TrimSpace(extractJSON(asString(cRes["text"])))
+			if cRaw == "" {
+				cRaw = strings.TrimSpace(stripJSONCandidate(asString(cRes["text"])))
+			}
+			var cParsed struct {
+				Characters []NovelCharacter `json:"characters"`
+				Bible      *struct {
+					Characters []NovelCharacter `json:"characters"`
+				} `json:"bible"`
+			}
+			if cRaw != "" && json.Unmarshal([]byte(cRaw), &cParsed) == nil {
+				extracted := cParsed.Characters
+				if len(extracted) == 0 && cParsed.Bible != nil {
+					extracted = cParsed.Bible.Characters
+				}
+				if len(extracted) > 0 {
+					parsed.Bible.Characters = extracted
+					normBible = NormalizeNovelBible(&parsed.Bible)
+				}
+			}
+		}
+	}
+
 	var chapterCorpusBuf strings.Builder
 	var episodesCorpusBuf strings.Builder
 	chapterCorpusBuf.WriteString(rawText)
@@ -1225,6 +1262,9 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 	if savedProj != nil {
 		resPayload["project"] = savedProj
 		resPayload["vault"] = savedProj.Vault
+	}
+	if normBible == nil || len(normBible.Characters) == 0 {
+		resPayload["warnings"] = []string{"未能从原文识别出登场角色，请检查原文后重试拆解或手动添加角色"}
 	}
 	return resPayload, nil
 }

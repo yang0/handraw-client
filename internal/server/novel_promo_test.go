@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1944,5 +1945,85 @@ func TestNovelBookHistoryResolvesPreviousChapterStyle(t *testing.T) {
 	}
 	if found == nil || found.Style != "S205" || found.ChapterCount != 2 || found.ProjectID == "" {
 		t.Fatalf("expected project history with style S205 & 2 chapters, got %+v", found)
+	}
+}
+
+func TestPruneUnfeaturedEphemeralCharactersNeverEmptiesAll(t *testing.T) {
+	bible := &NovelBible{
+		Characters: []NovelCharacter{
+			{ID: "c1", Name: "林晚", Scope: "ephemeral", Appearance: "浅杏色针织衫女孩"},
+		},
+	}
+	// Outline only uses pronouns ("她"), never the explicit character name.
+	got := pruneUnfeaturedEphemeralCharacters(bible, nil, "她推开咖啡馆的门，在雨夜里点了一杯热美式。")
+	if len(got.Characters) != 1 || got.Characters[0].Name != "林晚" {
+		t.Fatalf("expected sole character retained when outline uses pronouns, got %+v", got.Characters)
+	}
+}
+
+func TestNovelAnalyzeRetriesWhenCharactersMissing(t *testing.T) {
+	var calls int32
+	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		var content string
+		if n == 1 {
+			// Weak model returns episodes with empty characters array.
+			content = `{"storyCore":"雨夜重逢","bible":{"title":"雨夜咖啡馆","characters":[]},"episodes":[{"title":"第1集：推门而入","outline":"暴雨夜林晚走进老街咖啡馆，遇见许久未见的店主顾沉。"}]}`
+		} else {
+			// Targeted character recovery retry succeeds.
+			content = `{"characters":[{"name":"林晚","roleTag":"女主","scope":"core","appearance":"26岁齐肩黑发，米色风衣，手持透明雨伞"}]}`
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": content}}},
+		})
+	}))
+	t.Cleanup(mockAPI.Close)
+
+	srv, cancel := setupTestServer(t, "")
+	defer cancel()
+	_, err := settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{
+			ID:      "mockretry",
+			Name:    "MockRetry",
+			Kind:    "openai",
+			Purpose: "text",
+			BaseURL: mockAPI.URL + "/v1",
+			Enabled: true,
+			Models:  []settings.Model{{ID: "txt-1", Label: "Txt 1", Kind: "text"}},
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = secrets.Set("provider:mockretry", "sk-test")
+
+	longText := "十月的暴雨下了一整夜，老街尽头的木门咖啡馆还亮着一盏暖黄色的吊灯。二十六岁的林晚收起透明雨伞推门而入，米色风衣的肩头沾满雨水。吧台后的顾沉抬起头，手里还握着一把黄铜手冲壶，两人隔着氤氲的咖啡雾气对视了足足三秒。"
+	h := srv.Handler()
+	rr := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/analyze", map[string]any{
+		"title":     "雨夜咖啡馆",
+		"text":      longText,
+		"splitMode": "single",
+		"modelRef":  "mockretry:txt-1",
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("analyze failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		Bible    NovelBible `json:"bible"`
+		Warnings []string   `json:"warnings"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if atomic.LoadInt32(&calls) < 2 {
+		t.Fatalf("expected >= 2 LLM calls (character retry), got %d", calls)
+	}
+	if len(out.Bible.Characters) == 0 || out.Bible.Characters[0].Name != "林晚" {
+		t.Fatalf("expected recovered character 林晚, got %+v", out.Bible.Characters)
+	}
+	if len(out.Warnings) != 0 {
+		t.Fatalf("expected no zero-character warning after recovery, got %v", out.Warnings)
 	}
 }
