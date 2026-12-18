@@ -1,6 +1,7 @@
-import { api, clear, el, showModal, toast } from "../api.js";
+import { api, clear, copyText, el, showModal, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { computeParagraphDiff } from "./article-diff.js";
+import { extractVoiceoverScript, isScriptLikeText } from "./novel-reader.js";
 
 const FALLBACK_SKILLS = [
   { id: "comic_drama", icon: "🎬", label: "AI 漫剧剧本", desc: "常见可见动作 + 运动冷开场 + 短台词 + 集尾卡点，专为 AI 出图/漫剧优化", source: "shuohao-skills / drama-skills", license: "Apache-2.0 / MIT", defaultRunes: 1800, defaultFormat: "script_md", placeholder: "补充改写要求（可选），如：重点突出动作神态、强化双方对峙、每段不超过两句…", prompt: "" },
@@ -663,6 +664,17 @@ export function renderNovelRewrite(host, {
       el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
         countSpan,
         viewSwitch,
+        hasDraft && isScriptLikeText(st.draft) ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "自动剥离场头、人物、[场景]、[SFX] 与动作括号，复制纯配音口播稿",
+          onClick: async () => {
+            const vo = extractVoiceoverScript(st.draft);
+            if (!vo) { toast("没有可复制的口播内容", { type: "warn" }); return; }
+            await copyText(vo);
+            toast(`✓ 已复制纯口播稿（约 ${Array.from(vo.replace(/\s+/g, "")).length} 字）`);
+          },
+        }, "📋 复制口播稿") : null,
         saveBtn,
         el("button", {
           type: "button",

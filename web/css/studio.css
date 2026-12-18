@@ -20045,6 +20045,14 @@ dialog.modal-pick-chapter .modal-body {
   margin: 0 0 0.75em;
   font-size: 0.9em;
 }
+.nsr-tag-line.is-narration {
+  font-size: 1em;
+  margin: 0 0 0.9em;
+}
+.nsr-tag-line.is-sfx {
+  font-size: 0.84em;
+  color: var(--muted, #6b6156);
+}
 .nsr-tag-pill {
   font-size: 0.78em;
   font-weight: 700;
@@ -20053,7 +20061,16 @@ dialog.modal-pick-chapter .modal-body {
   background: rgba(35, 31, 27, 0.08);
   color: var(--muted, #5c5349);
   white-space: nowrap;
+  flex: 0 0 auto;
 }
+.nsr-tag-pill.is-narration { background: rgba(186, 62, 39, 0.11); color: var(--accent, #ba3e27); }
+.nsr-tag-pill.is-vo { background: rgba(142, 92, 163, 0.12); color: #6c4380; }
+.nsr-tag-pill.is-os { background: rgba(176, 118, 32, 0.13); color: #8a5b14; }
+.nsr-tag-pill.is-sfx { background: rgba(35, 31, 27, 0.07); color: #5c5349; }
+.nsr-shell.theme-dark .nsr-tag-pill.is-narration { background: rgba(235, 110, 88, 0.18); color: #f2a091; }
+.nsr-shell.theme-dark .nsr-tag-pill.is-vo { background: rgba(186, 138, 210, 0.18); color: #d9b8eb; }
+.nsr-shell.theme-dark .nsr-tag-pill.is-os { background: rgba(220, 165, 78, 0.18); color: #f0cb8b; }
+.nsr-shell.theme-dark .nsr-tag-pill.is-sfx { background: rgba(255, 255, 255, 0.1); color: #c7bdb0; }
 .nsr-scene-desc {
   display: flex;
   gap: 8px;

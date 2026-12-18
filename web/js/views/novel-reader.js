@@ -1,4 +1,42 @@
-import { api, clear, el, toast } from "../api.js";
+import { api, clear, copyText, el, toast } from "../api.js";
+
+const RE_SCRIPT_LIKE = /(?:^|\n)(?:##\s*(?:场|EP)\d|\d+-\d+\s+(?:日|夜|昼|傍晚|清晨)\s+(?:内|外)|[△▲]\s*|\[(?:场景|旁白)\])/m;
+
+export function isScriptLikeText(text) {
+  return RE_SCRIPT_LIKE.test(String(text || "").replace(/\r\n/g, "\n"));
+}
+
+/**
+ * Extracts only the lines meant to be spoken aloud (narration, VO, OS, dialogue),
+ * stripping scene headers, cast lines, [场景], [SFX], and parenthetical action cues.
+ */
+export function extractVoiceoverScript(text) {
+  const raw = String(text || "").replace(/\r\n/g, "\n").trim();
+  if (!raw) return "";
+  if (!RE_SCRIPT_LIKE.test(raw)) return raw;
+  const out = [];
+  for (const ln of raw.split("\n")) {
+    const tr = ln.trim();
+    if (!tr) continue;
+    if (/^(?:#{1,3}\s+|---+$|人物[：:]|[△▲【])/.test(tr)) continue;
+    if (/^\d+-\d+\s+\S+\s+(?:内|外|内外)/.test(tr)) continue;
+    if (/^\[(场景|画面|SFX|画面文字|连续性|转场)\]/i.test(tr)) continue;
+    const nar = tr.match(/^\[旁白\][：:\s]*(.+)$/);
+    if (nar) { out.push(`旁白：${nar[1].trim()}`); continue; }
+    const vo = tr.match(/^\[VO\][：:\s]*(.+)$/i);
+    if (vo) { out.push(`VO：${vo[1].trim()}`); continue; }
+    const os = tr.match(/^\[OS\][：:\s]*(.+)$/i);
+    if (os) {
+      const inner = os[1].trim().replace(/^([^\s：:（(]{1,10})\s*（[^）]{0,20}）\s*[：:]/, "$1：");
+      out.push(inner);
+      continue;
+    }
+    const dial = tr.match(/^([^\s：:「“（(，。！？；、]{1,8})(?:（[^）]{0,20}）)?(?:\s*OS)?[：:]\s*(.+)$/);
+    if (dial) { out.push(`${dial[1]}：${dial[2].trim()}`); continue; }
+    out.push(tr);
+  }
+  return out.join("\n");
+}
 
 function renderProseParagraphs(text, emptyHint = "暂无内容") {
   const wrap = el("div", { class: "nsr-prose" });
@@ -8,7 +46,7 @@ function renderProseParagraphs(text, emptyHint = "暂无内容") {
     return wrap;
   }
   const lines = raw.split("\n");
-  const isScript = /(?:^|\n)(?:##\s*(?:场|EP)\d|\d+-\d+\s+(?:日|夜|昼|傍晚|清晨)\s+(?:内|外)|[△▲]\s*|\[场景\])/m.test(raw);
+  const isScript = RE_SCRIPT_LIKE.test(raw);
   if (isScript) wrap.classList.add("is-script");
   for (const ln of lines) {
     const tr = ln.trim();
@@ -26,10 +64,17 @@ function renderProseParagraphs(text, emptyHint = "暂无内容") {
         el("span", { class: "nsr-scene-desc-tag" }, "场景"),
         el("span", null, tr.replace(/^\[场景\][：:\s]*/, ""))
       ));
+    } else if (isScript && /^\[旁白\][：:\s]*/.test(tr)) {
+      wrap.appendChild(el("div", { class: "nsr-tag-line is-narration" },
+        el("span", { class: "nsr-tag-pill is-narration" }, "旁白"),
+        el("span", null, tr.replace(/^\[旁白\][：:\s]*/, ""))
+      ));
     } else if (isScript && /^\[(OS|VO|SFX|画面文字|连续性|转场)\]/i.test(tr)) {
-      const m = tr.match(/^(\[[^\]]+\])\s*(.*)$/);
-      wrap.appendChild(el("div", { class: "nsr-tag-line" },
-        el("span", { class: "nsr-tag-pill" }, m[1]),
+      const m = tr.match(/^\[([^\]]+)\][：:\s]*(.*)$/);
+      const key = m[1].toUpperCase();
+      const cls = key === "VO" ? "is-vo" : (key === "OS" ? "is-os" : (key === "SFX" ? "is-sfx" : ""));
+      wrap.appendChild(el("div", { class: `nsr-tag-line ${cls}`.trim() },
+        el("span", { class: `nsr-tag-pill ${cls}`.trim() }, `[${m[1]}]`),
         el("span", null, m[2])
       ));
     } else if (isScript && /^[△▲【]/.test(tr)) {
@@ -169,6 +214,17 @@ export function renderNovelReader(host, {
               )
             : el("button", { type: "button", class: "btn btn-sm", title: "原作默认只读，解锁后可修改错别字", onClick: () => { editingOriginal = true; origDraft = chapterData.original || ""; paint(); } }, "🔓 编辑原作")
         ) : null,
+        curMode !== "original" && isScriptLikeText(chapterData.adaptationText) ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "自动剥离场头、人物、[场景]、[SFX] 与动作括号，复制纯配音口播稿",
+          onClick: async () => {
+            const vo = extractVoiceoverScript(chapterData.adaptationText);
+            if (!vo) { toast("没有可复制的口播内容", { type: "warn" }); return; }
+            await copyText(vo);
+            toast(`✓ 已复制纯口播稿（约 ${Array.from(vo.replace(/\s+/g, "")).length} 字）`);
+          },
+        }, "📋 复制口播稿") : null,
         el("button", { type: "button", class: "btn btn-sm", onClick: () => onGoRewrite?.() }, "✍️ 改写本章"),
         el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => onTurnComic?.() }, "🎨 转漫画")
       )
