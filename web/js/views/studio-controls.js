@@ -875,6 +875,13 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
   renderCats();
   renderGrid({ locateSelected: Boolean(selectedItemObj), smooth: false });
   requestAnimationFrame(() => search.focus({ preventScroll: true }));
+  if (selectedItemObj) {
+    locateTimer = setTimeout(() => {
+      if (scroller.isConnected && !userManuallyScrolled) {
+        scrollToSelectedCard({ smooth: false, pulse: true, pinMs: waterfall ? 1200 : 0 });
+      }
+    }, 160);
+  }
   if (waterfall) {
     loadResourceRanking(rankKind).then((fresh) => {
       if (!fresh || !fresh.order.length || fresh === ranking || !scroller.isConnected) return;

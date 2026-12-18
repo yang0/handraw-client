@@ -6873,6 +6873,7 @@ export async function renderCanvas(host, ctx, params = {}) {
                     description: String(node.defaultNote || "").trim(),
                     imagePath: imgPath,
                     styleId: String(node.style || "").trim(),
+                    targetKitId: String(node.targetAssetKitId || "").trim(),
                     sourceAssetRef: node.sourceAssetRef || null,
                     onSaved: (saved) => {
                       node.sourceAssetRef = { kitId: saved.kitId, kind: saved.kind, itemId: saved.itemId };
@@ -9590,6 +9591,37 @@ export async function renderCanvas(host, ctx, params = {}) {
     renderWorkspace();
     canvasArchitect.attachTranscript(tr);
     toast("✓ 口播稿已作为附件加入输入框，输入你的创作要求即可开始");
+  } else if (params?.createAssetForKit && params.createAssetForKit.kitId) {
+    const req = params.createAssetForKit;
+    const roleMap = { character: "角色长相", prop: "服装道具", scene: "场景氛围" };
+    const nid = uid("ref");
+    state.docId = "";
+    state.name = `构建资产 · ${req.name || "新定妆"}`;
+    state.nameManual = false;
+    state.onboardingActive = false;
+    state.graph = {
+      nodes: [{
+        id: nid,
+        type: "reference",
+        title: req.name ? `${req.name} 定妆` : (req.kind === "prop" ? "道具定妆" : (req.kind === "scene" ? "场景空镜" : "角色定妆")),
+        x: 120,
+        y: 90,
+        sourceMode: "generate",
+        portraitView: req.kind === "prop" ? "headshot" : "three_view",
+        portraitCount: 2,
+        defaultRole: roleMap[req.kind] || "角色长相",
+        defaultNote: String(req.description || "").trim(),
+        style: String(req.styleId || "").trim(),
+        targetAssetKitId: String(req.kitId).trim(),
+        refs: [],
+        candidates: [],
+      }],
+      edges: [],
+    };
+    state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
+    renderWorkspace();
+    if (typeof focusNodeInViewport === "function") setTimeout(() => focusNodeInViewport(nid), 60);
+    toast("✓ 已打开定妆画布；生成并锁图后点击「⭐ 存入资产库」即可存回该库");
   } else if (params?.openAssetKitId) {
     canvasArchitect.openOnboardingDialog({ fresh: true, assetKitId: params.openAssetKitId });
   } else {

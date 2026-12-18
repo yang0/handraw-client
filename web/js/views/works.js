@@ -951,6 +951,23 @@ async function openRunDetail(runId, ctx, onChanged) {
       el("button", {
         type: "button",
         class: "wd-ico-btn",
+        title: "存为资产库（角色/道具/场景/参考图）",
+        onClick: () => {
+          const activeImg = doneImages[activeIdx] || doneImages[0];
+          if (!activeImg?.path) { toast("暂无可保存的已完成图片"); return; }
+          const activePrompt = String(activeImg?.prompt || expandedInfo.defaultPrompt || originalReqText || run.title || "").trim();
+          void openSaveToAssetKitModal({
+            kind: "character",
+            name: (run.title || "").slice(0, 24),
+            description: activePrompt.slice(0, 120),
+            imagePath: activeImg.path,
+            styleId: parsedRec.styleIds?.[0] || "",
+          });
+        },
+      }, "📦"),
+      el("button", {
+        type: "button",
+        class: "wd-ico-btn",
         title: "存为资产库提示词片段",
         onClick: () => {
           const activeImg = doneImages[activeIdx] || doneImages[0];

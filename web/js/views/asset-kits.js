@@ -1,6 +1,122 @@
 import { api, clear, closeModal, confirmModal, copyText, el, getToken, localImg, showModal, toast } from "../api.js";
 import { openMediaLightbox } from "../lightbox.js";
-import { openResourceDialog } from "./studio-controls.js";
+import { openReferencePickerModal } from "./ref-picker.js";
+import { openResourceDialog, resourceId, resourceName, resourceThumbUrl } from "./studio-controls.js";
+
+let sharedStylesCache = [];
+let sharedStylesPromise = null;
+
+async function loadAllStyles(force = false) {
+  if (!force && sharedStylesCache.length > 0) return sharedStylesCache;
+  if (!force && sharedStylesPromise) return sharedStylesPromise;
+  sharedStylesPromise = Promise.all([
+    api("GET", "/api/resources/styles").catch(() => ({ items: [] })),
+    api("GET", "/api/mine/styles").catch(() => ({ items: [] })),
+  ]).then(([pubRes, mineRes]) => {
+    const map = new Map();
+    for (const st of [...(mineRes?.items || []), ...(pubRes?.items || [])]) {
+      const id = String(resourceId(st) || "").trim().toUpperCase();
+      if (!id || map.has(id)) continue;
+      map.set(id, st);
+    }
+    sharedStylesCache = Array.from(map.values());
+    return sharedStylesCache;
+  }).finally(() => {
+    sharedStylesPromise = null;
+  });
+  return sharedStylesPromise;
+}
+
+function findStyleObj(styles, id) {
+  const key = String(id || "").trim().toUpperCase();
+  if (!key || !Array.isArray(styles)) return null;
+  return styles.find((st) => {
+    const rid = String(resourceId(st) || "").trim().toUpperCase();
+    const cc = String(st?.communityCode || "").trim().toUpperCase();
+    return rid === key || (cc && cc === key);
+  }) || null;
+}
+
+function openStylePickerDialog(styles, currentId, onSelect, { allowClear = true, empty = "不指定画风" } = {}) {
+  openResourceDialog({
+    title: "画风",
+    items: Array.isArray(styles) ? styles : [],
+    selected: String(currentId || "").trim(),
+    onSelect: (pickedId) => {
+      if (typeof onSelect === "function") onSelect(String(pickedId || "").trim());
+    },
+    kind: "style",
+    createKind: "style",
+    allowRandom: true,
+    empty: allowClear ? empty : "",
+  });
+}
+
+function createStyleCoverButton({
+  styles = [],
+  value = "",
+  placeholder = "选择画风",
+  compact = false,
+  block = false,
+  allowClear = true,
+  empty = "不指定画风",
+  onChange = null,
+  onClick = null,
+} = {}) {
+  let cur = String(value || "").trim();
+  const btn = el("button", {
+    type: "button",
+    class: `ak-style-cover-btn${compact ? " is-compact" : ""}${block ? " is-block" : ""}`,
+  });
+  const render = () => {
+    clear(btn);
+    const st = findStyleObj(styles, cur);
+    const thumb = st?.image ? resourceThumbUrl(st) : "";
+    const label = st ? resourceName(st) : (cur ? `未找到画风（${cur}）` : placeholder);
+    btn.title = st ? `${resourceName(st)}（点击打开画风库并定位）` : placeholder;
+    if (thumb) {
+      btn.appendChild(el("img", { class: "ak-style-cover-thumb", src: thumb, alt: label }));
+    } else {
+      btn.appendChild(el("span", { class: "ak-style-cover-thumb is-empty" }, "🎨"));
+    }
+    btn.appendChild(el("span", { class: "ak-style-cover-name" }, label));
+    btn.appendChild(el("span", { class: "ak-style-cover-caret" }, "▾"));
+  };
+  btn.addEventListener("click", async () => {
+    if (typeof onClick === "function") {
+      onClick(cur);
+      return;
+    }
+    const list = styles.length ? styles : await loadAllStyles();
+    styles = list;
+    openStylePickerDialog(list, cur, (nextId) => {
+      cur = nextId;
+      render();
+      if (typeof onChange === "function") onChange(nextId);
+    }, { allowClear, empty });
+  });
+  btn.setValue = (nextId) => { cur = String(nextId || "").trim(); render(); };
+  btn.getValue = () => cur;
+  render();
+  return btn;
+}
+
+const CHAR_VIEW_OPTIONS = [
+  { key: "three_view", label: "三视图 16:9", layout: "IP-002", ratio: "16:9", hint: "" },
+  { key: "four_view", label: "四视图 16:9", layout: "IP-002", ratio: "16:9", hint: "四视图（正面/左侧/背面/右侧）" },
+  { key: "full_body", label: "全身 3:4", layout: "", ratio: "3:4", hint: "单人全身立绘定妆照" },
+  { key: "headshot", label: "头像 1:1", layout: "", ratio: "1:1", hint: "单人正面半身头像特写" },
+];
+
+const PROP_VIEW_OPTIONS = [
+  { key: "square", label: "1:1 基准图", layout: "", ratio: "1:1" },
+  { key: "wide", label: "16:9 横版", layout: "", ratio: "16:9" },
+];
+
+const SCENE_VIEW_OPTIONS = [
+  { key: "wide", label: "16:9 无人空镜", layout: "", ratio: "16:9" },
+  { key: "tall", label: "3:4 竖版空镜", layout: "", ratio: "3:4" },
+];
 
 const PROMPT_CATEGORIES = [
   { key: "world", label: "世界观" },
@@ -77,7 +193,10 @@ export function extractPromptVars(text) {
 }
 
 export async function openInsertPromptSnippetModal({ onInsert = null } = {}) {
-  const listRes = await api("GET", "/api/asset-kits").catch(() => ({ items: [] }));
+  const [listRes, styles] = await Promise.all([
+    api("GET", "/api/asset-kits").catch(() => ({ items: [] })),
+    loadAllStyles(),
+  ]);
   const kits = Array.isArray(listRes?.items) ? listRes.items : [];
   const details = await Promise.all(kits.map((k) => api("GET", `/api/asset-kits/${encodeURIComponent(k.id)}`).catch(() => null)));
   const allPrompts = [];
@@ -185,15 +304,21 @@ export async function openSaveToAssetKitModal({
   dataUrl = "",
   styleId = "",
   category = "world",
+  targetKitId = "",
   sourceAssetRef = null,
   onSaved = null,
 } = {}) {
-  const listRes = await api("GET", "/api/asset-kits").catch(() => ({ items: [], defaultKitId: "kit_default" }));
+  const [listRes, styles] = await Promise.all([
+    api("GET", "/api/asset-kits").catch(() => ({ items: [], defaultKitId: "kit_default" })),
+    loadAllStyles(),
+  ]);
   const kits = Array.isArray(listRes?.items) ? listRes.items : [];
-  const isUpdate = Boolean(sourceAssetRef?.kitId && sourceAssetRef?.itemId && kind !== "prompt");
+  let chosenKind = kind;
+  const isUpdate = Boolean(sourceAssetRef?.kitId && sourceAssetRef?.itemId && chosenKind !== "prompt");
+  const defaultTarget = sourceAssetRef?.kitId || targetKitId || listRes.defaultKitId || "kit_default";
 
   const kitSel = el("select", { class: "select" },
-    ...kits.map((k) => el("option", { value: k.id, selected: k.id === (sourceAssetRef?.kitId || listRes.defaultKitId || "kit_default") }, `${k.isDefaultInbox ? "📌 " : ""}${k.name}`)),
+    ...kits.map((k) => el("option", { value: k.id, selected: k.id === defaultTarget }, `${k.isDefaultInbox ? "📌 " : ""}${k.name}`)),
     el("option", { value: "__new__" }, "＋ 新建资产库…")
   );
   const newKitInput = el("input", { class: "input hidden", placeholder: "输入新资产库名称，如：情侣日常 IP" });
@@ -202,9 +327,22 @@ export async function openSaveToAssetKitModal({
     if (kitSel.value === "__new__") newKitInput.focus();
   });
 
-  const nameInput = el("input", { class: "input", value: name || "", placeholder: kind === "prompt" ? "提示词标题" : "名称（如：林晚）" });
-  const descInput = el("textarea", { class: "textarea", rows: "4", placeholder: kind === "prompt" ? "提示词内容（支持 {{角色名}} 变量占位）" : "自包含外貌/特征描述（40~80字）" });
+  const kindSel = el("select", { class: "select" },
+    el("option", { value: "character", selected: chosenKind === "character" }, "👤 角色"),
+    el("option", { value: "prop", selected: chosenKind === "prop" }, "🗡️ 道具"),
+    el("option", { value: "scene", selected: chosenKind === "scene" }, "🏞️ 场景"),
+    el("option", { value: "ref", selected: chosenKind === "ref" }, "🖼️ 零散参考图 / Logo")
+  );
+  kindSel.addEventListener("change", () => { chosenKind = kindSel.value; });
+
+  const nameInput = el("input", { class: "input", value: name || "", placeholder: chosenKind === "prompt" ? "提示词标题" : "名称（如：林晚）" });
+  const descInput = el("textarea", { class: "textarea", rows: "4", placeholder: chosenKind === "prompt" ? "提示词内容（支持 {{角色名}} 变量占位）" : "自包含外貌/特征描述（40~80字）" });
   descInput.value = description || "";
+
+  let chosenStyleId = String(styleId || "").trim();
+  const styleBtn = (chosenKind !== "prompt" && chosenKind !== "ref")
+    ? createStyleCoverButton({ styles, value: chosenStyleId, placeholder: "选择关联画风（选填）", block: true, onChange: (v) => { chosenStyleId = v; } })
+    : null;
 
   const catSel = el("select", { class: "select" },
     ...PROMPT_CATEGORIES.map((c) => el("option", { value: c.key, selected: c.key === category }, c.label))
@@ -222,64 +360,66 @@ export async function openSaveToAssetKitModal({
   const body = el("div", { class: "col", style: { gap: "10px" } },
     imagePath ? el("div", { class: "ak-modal-preview" }, el("img", { src: localImg(imagePath), alt: "" })) : null,
     el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "目标资产库"), kitSel, newKitInput),
-    (isUpdate && kind === "character") ? el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "回写方式"), lookModeSel, lookLabelInput) : null,
-    el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, kind === "prompt" ? "标题" : "名称"), nameInput),
-    kind === "prompt" ? el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "分类"), catSel) : null,
-    el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, kind === "prompt" ? "提示词内容" : "描述锚点"), descInput)
+    (chosenKind !== "prompt" && !isUpdate) ? el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "资产类型"), kindSel) : null,
+    (isUpdate && chosenKind === "character") ? el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "回写方式"), lookModeSel, lookLabelInput) : null,
+    styleBtn ? el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "关联画风"), styleBtn) : null,
+    el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, chosenKind === "prompt" ? "标题" : "名称"), nameInput),
+    chosenKind === "prompt" ? el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "分类"), catSel) : null,
+    el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, chosenKind === "prompt" ? "提示词内容" : "描述锚点"), descInput)
   );
 
   const saveBtn = el("button", {
     type: "button",
     class: "btn btn-primary",
     onClick: async () => {
-      let targetKitId = kitSel.value;
+      let destKitId = kitSel.value;
       saveBtn.disabled = true;
       try {
-        if (targetKitId === "__new__") {
+        if (destKitId === "__new__") {
           const kn = newKitInput.value.trim();
           if (!kn) { toast("请输入新资产库名称"); saveBtn.disabled = false; return; }
-          const created = await api("POST", "/api/asset-kits", { name: kn, defaultStyleId: styleId || "" });
-          targetKitId = created?.kit?.id;
+          const created = await api("POST", "/api/asset-kits", { name: kn, defaultStyleId: chosenStyleId || "" });
+          destKitId = created?.kit?.id;
         }
-        const payload = { kind, styleId: styleId || "", dataUrl: dataUrl || "", imagePath: imagePath || "" };
+        const payload = { kind: chosenKind, styleId: chosenStyleId || "", dataUrl: dataUrl || "", imagePath: imagePath || "" };
         const cleanName = nameInput.value.trim() || "未命名";
         const cleanDesc = descInput.value.trim();
-        if (kind === "character") {
-          payload.lookMode = (isUpdate && targetKitId === sourceAssetRef?.kitId) ? lookModeSel.value : "update";
+        if (chosenKind === "character") {
+          payload.lookMode = (isUpdate && destKitId === sourceAssetRef?.kitId) ? lookModeSel.value : "update";
           payload.lookLabel = lookLabelInput.value.trim();
           payload.character = {
-            id: (isUpdate && targetKitId === sourceAssetRef?.kitId) ? sourceAssetRef.itemId : "",
+            id: (isUpdate && destKitId === sourceAssetRef?.kitId) ? sourceAssetRef.itemId : "",
             name: cleanName,
             appearance: cleanDesc,
           };
-        } else if (kind === "prop") {
+        } else if (chosenKind === "prop") {
           payload.prop = {
-            id: (isUpdate && targetKitId === sourceAssetRef?.kitId) ? sourceAssetRef.itemId : "",
+            id: (isUpdate && destKitId === sourceAssetRef?.kitId) ? sourceAssetRef.itemId : "",
             name: cleanName,
             description: cleanDesc,
-            styleId: styleId || "",
+            styleId: chosenStyleId || "",
           };
-        } else if (kind === "scene") {
+        } else if (chosenKind === "scene") {
           payload.scene = {
-            id: (isUpdate && targetKitId === sourceAssetRef?.kitId) ? sourceAssetRef.itemId : "",
+            id: (isUpdate && destKitId === sourceAssetRef?.kitId) ? sourceAssetRef.itemId : "",
             name: cleanName,
             description: cleanDesc,
           };
-        } else if (kind === "ref") {
+        } else if (chosenKind === "ref") {
           payload.ref = {
-            id: (isUpdate && targetKitId === sourceAssetRef?.kitId) ? sourceAssetRef.itemId : "",
+            id: (isUpdate && destKitId === sourceAssetRef?.kitId) ? sourceAssetRef.itemId : "",
             name: cleanName,
             note: cleanDesc,
             category: "other",
           };
-        } else if (kind === "prompt") {
+        } else if (chosenKind === "prompt") {
           if (!cleanDesc) { toast("提示词内容不能为空"); saveBtn.disabled = false; return; }
           payload.prompt = { title: cleanName, category: catSel.value, content: cleanDesc };
         }
-        const res = await api("POST", `/api/asset-kits/${encodeURIComponent(targetKitId)}/items`, payload);
+        const res = await api("POST", `/api/asset-kits/${encodeURIComponent(destKitId)}/items`, payload);
         toast(isUpdate && payload.lookMode === "new_look" ? "✓ 已存为角色新造型" : (isUpdate ? "✓ 已回写更新到资产库" : "✓ 已存入资产库"));
         closeModal();
-        if (typeof onSaved === "function") onSaved({ kitId: targetKitId, kind, itemId: res?.itemId, kit: res?.kit });
+        if (typeof onSaved === "function") onSaved({ kitId: destKitId, kind: chosenKind, itemId: res?.itemId, kit: res?.kit });
       } catch (e) {
         toast(e?.message || "保存到资产库失败", { type: "error" });
         saveBtn.disabled = false;
@@ -288,7 +428,7 @@ export async function openSaveToAssetKitModal({
   }, isUpdate ? "确认回写" : "保存");
 
   showModal(
-    kind === "prompt" ? "存为提示词片段" : (isUpdate ? "回写更新到资产库" : "存入资产库"),
+    chosenKind === "prompt" ? "存为提示词片段" : (isUpdate ? "回写更新到资产库" : "存入资产库"),
     body,
     [el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"), saveBtn]
   );
@@ -299,7 +439,10 @@ export async function openPickFromAssetKitModal({
   initialKitId = "",
   onPick = null,
 } = {}) {
-  const listRes = await api("GET", "/api/asset-kits").catch(() => ({ items: [] }));
+  const [listRes, styles] = await Promise.all([
+    api("GET", "/api/asset-kits").catch(() => ({ items: [] })),
+    loadAllStyles(),
+  ]);
   const kits = Array.isArray(listRes?.items) ? listRes.items : [];
   let activeKitId = initialKitId || kits.find((k) => !k.isDefaultInbox && k.totalCount > 0)?.id || kits[0]?.id || "kit_default";
   let activeKit = null;
@@ -369,7 +512,10 @@ export async function openPickFromAssetKitModal({
             img ? el("img", { src: localImg(img), alt: ch.name }) : el("div", { class: "ak-pick-empty" }, "无图"),
             el("div", { class: "ak-pick-meta" },
               el("strong", null, ch.name),
-              el("span", { class: "muted", style: { fontSize: "11px" } }, `角色 · ${lk.label}${lk.styleId ? ` · ${lk.styleId}` : ""}`)
+              el("span", { class: "muted", style: { fontSize: "11px" } }, (() => {
+                const st = findStyleObj(styles, lk.styleId);
+                return `角色 · ${lk.label}${st ? ` · ${resourceName(st)}` : ""}`;
+              })())
             )
           ));
         });
@@ -463,15 +609,22 @@ export async function renderAssetKits(root, ctx, params = {}) {
 
   async function ensureStylesCatalog() {
     if (ui.stylesCatalog.length) return ui.stylesCatalog;
-    const res = await api("GET", "/api/resources/styles").catch(() => ({ items: [] }));
-    ui.stylesCatalog = Array.isArray(res?.items) ? res.items : [];
+    ui.stylesCatalog = await loadAllStyles();
     return ui.stylesCatalog;
   }
 
-  function openNewKitModal() {
+  async function openNewKitModal() {
+    const styles = await ensureStylesCatalog();
     const nameIn = el("input", { class: "input", placeholder: "如：情侣日常 IP、咖啡干货博主" });
     const sumIn = el("input", { class: "input", placeholder: "一句话简介（选填）" });
-    const styleIn = el("input", { class: "input", placeholder: "默认画风编号，如 FH-031（选填）" });
+    let pickedStyleId = "";
+    const styleBtn = createStyleCoverButton({
+      styles,
+      value: pickedStyleId,
+      placeholder: "点击选择默认画风（选填）",
+      block: true,
+      onChange: (v) => { pickedStyleId = v; },
+    });
     const btn = el("button", {
       type: "button",
       class: "btn btn-primary",
@@ -483,7 +636,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
           const res = await api("POST", "/api/asset-kits", {
             name,
             summary: sumIn.value.trim(),
-            defaultStyleId: styleIn.value.trim(),
+            defaultStyleId: pickedStyleId,
           });
           closeModal();
           ui.showTrash = false;
@@ -499,29 +652,29 @@ export async function renderAssetKits(root, ctx, params = {}) {
     showModal("新建资产库", el("div", { class: "col", style: { gap: "10px" } },
       el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "名称"), nameIn),
       el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "简介"), sumIn),
-      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "默认画风编号"), styleIn)
+      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "默认画风"), styleBtn)
     ), [el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"), btn]);
     setTimeout(() => nameIn.focus(), 40);
   }
 
-  async function openSwitchStyleModal(kit) {
+  async function openSwitchStyleModal(kit, { openPickerImmediately = false } = {}) {
     const styles = await ensureStylesCatalog();
     let picked = kit.defaultStyleId || "";
-    const styleIn = el("input", { class: "input", value: picked, placeholder: "输入画风编号，如 FH-031" });
-    const pickBtn = el("button", {
-      type: "button",
-      class: "btn btn-sm",
-      onClick: () => {
-        openResourceDialog("styles", styles, styleIn.value.trim(), (id) => { styleIn.value = id || ""; });
-      },
-    }, "从画廊挑选");
+    const styleBtn = createStyleCoverButton({
+      styles,
+      value: picked,
+      placeholder: "点击从画风库挑选",
+      block: true,
+      allowClear: false,
+      onChange: (v) => { picked = v; },
+    });
     const clearCb = el("input", { type: "checkbox" });
     const saveBtn = el("button", {
       type: "button",
       class: "btn btn-primary",
       onClick: async () => {
-        const sid = styleIn.value.trim();
-        if (!sid) { toast("请输入或选择画风编号"); return; }
+        const sid = String(picked || "").trim();
+        if (!sid) { toast("请先选择一个画风"); return; }
         saveBtn.disabled = true;
         try {
           const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/switch-style`, {
@@ -531,7 +684,8 @@ export async function renderAssetKits(root, ctx, params = {}) {
           ui.activeKit = res?.kit || ui.activeKit;
           closeModal();
           await refreshKits(kit.id);
-          toast(`✓ 默认画风已切换为 ${sid}`);
+          const stObj = findStyleObj(styles, sid);
+          toast(`✓ 默认画风已切换为「${stObj ? resourceName(stObj) : sid}」`);
         } catch (e) {
           toast(e?.message || "切换画风失败", { type: "error" });
           saveBtn.disabled = false;
@@ -539,12 +693,15 @@ export async function renderAssetKits(root, ctx, params = {}) {
       },
     }, "确认切换");
     showModal("切换默认画风", el("div", { class: "col", style: { gap: "10px" } },
-      el("div", { class: "row", style: { gap: "8px" } }, styleIn, pickBtn),
-      el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12.5px" } },
+      styleBtn,
+      el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12.5px", cursor: "pointer" } },
         clearCb,
         "同时清空旧画风的定妆图（不勾选则自动保留为带旧画风标签的历史造型）"
       )
     ), [el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"), saveBtn]);
+    if (openPickerImmediately) {
+      setTimeout(() => styleBtn.click(), 40);
+    }
   }
 
   function openKitSettingsModal(kit) {
@@ -614,10 +771,38 @@ export async function renderAssetKits(root, ctx, params = {}) {
     ), [delBtn, el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"), saveBtn].filter(Boolean));
   }
 
-  function openCreateItemModal(defaultKind) {
+  async function generateAssetSheet({ kind, id = "", name = "", roleTag = "", baseFeatures = "", lookId = "", baseRefPath = "", inscription = "", description = "", styleId = "", layout = "", ratio = "" }) {
+    const kit = ui.activeKit;
+    const res = await api("POST", "/api/canvas/novel/asset-image", {
+      kind,
+      id,
+      name,
+      roleTag,
+      baseFeatures,
+      lookId,
+      baseRefPath,
+      lockBaseRef: Boolean(baseRefPath),
+      inscription,
+      description,
+      eraSpec: kit?.eraSpec || "",
+      worldSummary: kit?.summary || "",
+      style: styleId || kit?.defaultStyleId || "",
+      layout,
+      ratio,
+      wait: true,
+    });
+    return res?.path || res?.image?.path || "";
+  }
+
+  async function openCreateItemModal(defaultKind) {
     const kit = ui.activeKit;
     if (!kit) return;
+    const styles = await ensureStylesCatalog();
     let kind = defaultKind && defaultKind !== "all" ? defaultKind : "character";
+    let sourceMode = kind === "ref" ? "works" : "generate"; // generate | works | upload
+    let viewKey = kind === "character" ? "three_view" : (kind === "prop" ? "square" : "wide");
+    let pickedStyleId = kit.defaultStyleId || "";
+    let pickedImagePath = "";
     let uploadedDataUrl = "";
 
     const kindSel = el("select", { class: "select" },
@@ -627,30 +812,61 @@ export async function renderAssetKits(root, ctx, params = {}) {
       el("option", { value: "ref", selected: kind === "ref" }, "🖼️ 零散参考图 / Logo"),
       el("option", { value: "prompt", selected: kind === "prompt" }, "📝 提示词片段（纯文本）")
     );
-    const nameIn = el("input", { class: "input", placeholder: "名称" });
+    const nameIn = el("input", { class: "input", placeholder: "名称（如：林晚）" });
     const roleIn = el("input", { class: "input", placeholder: "角色标签（如：女主 / 男主 / 配角）" });
-    const descIn = el("textarea", { class: "textarea", rows: "4", placeholder: "描述（40~80字自包含外貌与穿搭，或提示词内容）" });
+    const inscIn = el("input", { class: "input", placeholder: "表面真实铭文/题字（留空则无字）" });
+    const descIn = el("textarea", { class: "textarea", rows: "4", placeholder: "描述（40~80字自包含外貌与穿搭，AI 将据此直接生成定妆图）" });
     const catSel = el("select", { class: "select" },
       ...PROMPT_CATEGORIES.map((c) => el("option", { value: c.key }, c.label))
     );
-    const previewImg = el("img", { class: "hidden", style: { maxHeight: "140px", borderRadius: "8px", objectFit: "contain" } });
+
+    const styleBtn = createStyleCoverButton({
+      styles,
+      value: pickedStyleId,
+      placeholder: "选择生成画风（默认沿用本库画风）",
+      block: true,
+      onChange: (v) => { pickedStyleId = v; },
+    });
+
+    const viewPillsHost = el("div", { class: "ak-view-pills" });
+    const renderViewPills = () => {
+      clear(viewPillsHost);
+      const opts = kind === "character" ? CHAR_VIEW_OPTIONS : (kind === "prop" ? PROP_VIEW_OPTIONS : SCENE_VIEW_OPTIONS);
+      if (!opts.some((o) => o.key === viewKey)) viewKey = opts[0].key;
+      opts.forEach((o) => {
+        viewPillsHost.appendChild(el("button", {
+          type: "button",
+          class: "ak-view-pill" + (viewKey === o.key ? " is-active" : ""),
+          onClick: () => { viewKey = o.key; renderViewPills(); },
+        }, o.label));
+      });
+    };
+
+    const previewImg = el("img", { class: "hidden", style: { maxHeight: "150px", width: "100%", borderRadius: "8px", objectFit: "contain", background: "var(--card)" } });
     const fileIn = el("input", { type: "file", accept: "image/*", class: "hidden" });
     fileIn.addEventListener("change", async () => {
       const f = fileIn.files?.[0];
       if (!f) return;
       uploadedDataUrl = await readFileAsDataURL(f);
+      pickedImagePath = "";
       previewImg.src = uploadedDataUrl;
       previewImg.classList.remove("hidden");
     });
+
     const analyzeBtn = el("button", {
       type: "button",
       class: "btn btn-sm",
       onClick: async () => {
-        if (!uploadedDataUrl) { toast("请先上传一张参考图"); return; }
+        if (!uploadedDataUrl && !pickedImagePath) { toast("请先选择一张参考图"); return; }
         analyzeBtn.disabled = true;
         analyzeBtn.textContent = "⏳ 反推中…";
         try {
-          const res = await api("POST", "/api/mine/analyze", { kind: "style", dataUrls: [uploadedDataUrl], mode: "character" });
+          const res = await api("POST", "/api/mine/analyze", {
+            kind: "style",
+            dataUrls: uploadedDataUrl ? [uploadedDataUrl] : [],
+            imagePaths: pickedImagePath ? [pickedImagePath] : [],
+            mode: kind === "character" ? "character" : "style",
+          });
           const txt = res?.description || res?.prompt || res?.text || "";
           if (txt) descIn.value = txt;
           else toast("未提取到描述，请手动补充");
@@ -663,60 +879,193 @@ export async function renderAssetKits(root, ctx, params = {}) {
       },
     }, "✨ AI 反推描述");
 
-    const imgRow = el("div", { class: "col", style: { gap: "6px" } },
-      el("div", { class: "row", style: { gap: "8px" } },
-        el("button", { type: "button", class: "btn btn-sm", onClick: () => fileIn.click() }, "📤 上传图片"),
-        analyzeBtn
-      ),
-      fileIn,
-      previewImg
-    );
+    const sourceTabsHost = el("div", { class: "ak-source-tabs" });
+    const sourcePanel = el("div", { class: "ak-create-panel" });
+
+    const renderSourceSection = () => {
+      clear(sourceTabsHost);
+      clear(sourcePanel);
+      const tabs = kind === "ref"
+        ? [["works", "🎨 从作品选图"], ["upload", "📤 本地上传"]]
+        : [["generate", "✨ AI 生成"], ["works", "🎨 从作品选图"], ["upload", "📤 本地上传"]];
+      sourceTabsHost.style.gridTemplateColumns = `repeat(${tabs.length}, minmax(0, 1fr))`;
+      if (!tabs.some(([k]) => k === sourceMode)) sourceMode = tabs[0][0];
+      tabs.forEach(([k, label]) => {
+        sourceTabsHost.appendChild(el("button", {
+          type: "button",
+          class: `ak-source-tab${sourceMode === k ? " is-active" : ""}${k === "upload" ? " is-secondary" : ""}`,
+          onClick: () => { sourceMode = k; renderSourceSection(); syncFooter(); },
+        }, label));
+      });
+
+      if (sourceMode === "generate") {
+        renderViewPills();
+        sourcePanel.append(
+          el("div", { class: "col", style: { gap: "4px" } },
+            el("span", { class: "muted", style: { fontSize: "11.5px" } }, "生成视图 / 比例"),
+            viewPillsHost
+          ),
+          el("div", { class: "col", style: { gap: "4px" } },
+            el("span", { class: "muted", style: { fontSize: "11.5px" } }, "生成画风（点击打开画风库）"),
+            styleBtn
+          ),
+          el("span", { class: "muted", style: { fontSize: "11.5px" } }, "💡 填好下方名称与外貌描述后，点「AI 生成并入库」将直接绘制并自动锁定。")
+        );
+      } else if (sourceMode === "works") {
+        sourcePanel.append(
+          el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              onClick: () => {
+                openReferencePickerModal({
+                  stacked: true,
+                  initialTab: "works",
+                  maxCount: 1,
+                  requireSelection: true,
+                  quickConfirmOnDblClick: true,
+                  title: "从本软件作品 / 灵感库选图",
+                  onConfirm: (refs) => {
+                    if (refs?.[0]) {
+                      pickedImagePath = refs[0];
+                      uploadedDataUrl = "";
+                      previewImg.src = localImg(pickedImagePath);
+                      previewImg.classList.remove("hidden");
+                    }
+                  },
+                });
+              },
+            }, "🎨 打开作品库挑图"),
+            analyzeBtn
+          ),
+          previewImg
+        );
+      } else {
+        sourcePanel.append(
+          el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
+            el("button", { type: "button", class: "btn btn-sm", onClick: () => fileIn.click() }, "📤 选择本地图片"),
+            analyzeBtn
+          ),
+          fileIn,
+          previewImg
+        );
+      }
+    };
 
     const roleWrap = el("div", null, roleIn);
+    const inscWrap = el("div", null, inscIn);
     const catWrap = el("div", null, catSel);
+    const mediaWrap = el("div", { class: "col", style: { gap: "6px" } }, sourceTabsHost, sourcePanel);
+
+    const persistItem = async ({ runAI = false } = {}) => {
+      const nm = nameIn.value.trim();
+      const ds = descIn.value.trim();
+      if (kind === "prompt" && !ds) { toast("请输入提示词内容"); return; }
+      if (runAI && !nm && !ds) { toast("请先填写名称或外貌描述"); return; }
+      if (kind === "ref" && !uploadedDataUrl && !pickedImagePath) { toast("请先从作品库选图或上传参考图"); return; }
+
+      let finalImagePath = pickedImagePath;
+      if (runAI && sourceMode === "generate" && kind !== "prompt" && kind !== "ref") {
+        const opts = kind === "character" ? CHAR_VIEW_OPTIONS : (kind === "prop" ? PROP_VIEW_OPTIONS : SCENE_VIEW_OPTIONS);
+        const vOpt = opts.find((o) => o.key === viewKey) || opts[0];
+        const fullDesc = vOpt?.hint && ds && !ds.includes(vOpt.hint) ? `${ds}；${vOpt.hint}` : (ds || nm);
+        primaryBtn.textContent = "⏳ AI 正在绘制定妆图…";
+        finalImagePath = await generateAssetSheet({
+          kind,
+          name: nm || (kind === "character" ? "未命名角色" : (kind === "prop" ? "未命名道具" : "未命名场景")),
+          roleTag: roleIn.value.trim(),
+          inscription: inscIn.value.trim(),
+          description: fullDesc,
+          styleId: pickedStyleId,
+          layout: vOpt?.layout || "",
+          ratio: vOpt?.ratio || "16:9",
+        });
+        if (!finalImagePath) throw new Error("未获取到生成的图片路径，请稍后重试");
+      }
+
+      const payload = { kind, dataUrl: uploadedDataUrl, imagePath: finalImagePath, styleId: pickedStyleId || "" };
+      if (kind === "character") payload.character = { name: nm || "未命名角色", roleTag: roleIn.value.trim(), appearance: ds };
+      else if (kind === "prop") payload.prop = { name: nm || "未命名道具", description: ds, inscription: inscIn.value.trim(), styleId: pickedStyleId || "" };
+      else if (kind === "scene") payload.scene = { name: nm || "未命名场景", description: ds };
+      else if (kind === "ref") payload.ref = { name: nm || "未命名参考图", note: ds, category: "other" };
+      else if (kind === "prompt") payload.prompt = { title: nm || ds.slice(0, 20), category: catSel.value, content: ds };
+
+      const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, payload);
+      ui.activeKit = res?.kit || ui.activeKit;
+      if (res?.itemId) ui.drawerItem = { kind, itemId: res.itemId };
+      closeModal();
+      await refreshKits(kit.id);
+      toast(runAI ? "✓ 已生成定妆图并存入资产库" : "✓ 已添加到资产库");
+    };
+
+    const canvasBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      style: { marginRight: "auto" },
+      title: "在画布中打开独立定妆节点，可多图抽卡对比后再一键存回本库",
+      onClick: () => {
+        closeModal();
+        ctx?.go?.("canvas", {
+          createAssetForKit: {
+            kitId: kit.id,
+            kind: kind === "prompt" || kind === "ref" ? "character" : kind,
+            name: nameIn.value.trim(),
+            description: descIn.value.trim(),
+            styleId: pickedStyleId,
+          },
+        });
+      },
+    }, "🧩 去画布精修定妆 →");
+
+    const textOnlyBtn = el("button", {
+      type: "button",
+      class: "btn",
+      onClick: async () => {
+        textOnlyBtn.disabled = true;
+        primaryBtn.disabled = true;
+        try { await persistItem({ runAI: false }); } catch (e) { toast(e?.message || "保存失败", { type: "error" }); textOnlyBtn.disabled = false; primaryBtn.disabled = false; }
+      },
+    }, "仅存文字设定");
+
+    const primaryBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      onClick: async () => {
+        primaryBtn.disabled = true;
+        textOnlyBtn.disabled = true;
+        const doAI = sourceMode === "generate" && kind !== "prompt" && kind !== "ref";
+        try { await persistItem({ runAI: doAI }); } catch (e) { toast(e?.message || "操作失败", { type: "error" }); primaryBtn.disabled = false; textOnlyBtn.disabled = false; syncFooter(); }
+      },
+    }, "✨ AI 生成并入库");
+
+    const syncFooter = () => {
+      const isAI = sourceMode === "generate" && kind !== "prompt" && kind !== "ref";
+      primaryBtn.textContent = isAI ? "✨ AI 生成并入库" : "保存到资产库";
+      textOnlyBtn.classList.toggle("hidden", !isAI);
+      canvasBtn.classList.toggle("hidden", kind === "prompt" || kind === "ref");
+    };
+
     const syncFields = () => {
       kind = kindSel.value;
       roleWrap.classList.toggle("hidden", kind !== "character");
+      inscWrap.classList.toggle("hidden", kind !== "prop");
       catWrap.classList.toggle("hidden", kind !== "prompt");
-      imgRow.classList.toggle("hidden", kind === "prompt");
+      mediaWrap.classList.toggle("hidden", kind === "prompt");
+      descIn.placeholder = kind === "prompt"
+        ? "输入纯文本提示词模板（支持 {{角色名}}、{{主题}} 变量占位）"
+        : "描述（40~80字自包含外貌/材质/环境特征，AI 将据此直接生成定妆图）";
+      if (kind === "character") viewKey = "three_view";
+      else if (kind === "prop") viewKey = "square";
+      else if (kind === "scene") viewKey = "wide";
+      renderSourceSection();
+      syncFooter();
     };
     kindSel.addEventListener("change", syncFields);
     syncFields();
 
-    const saveBtn = el("button", {
-      type: "button",
-      class: "btn btn-primary",
-      onClick: async () => {
-        saveBtn.disabled = true;
-        try {
-          const payload = { kind, dataUrl: uploadedDataUrl, styleId: kit.defaultStyleId || "" };
-          const nm = nameIn.value.trim();
-          const ds = descIn.value.trim();
-          if (kind === "character") payload.character = { name: nm || "未命名角色", roleTag: roleIn.value.trim(), appearance: ds };
-          else if (kind === "prop") payload.prop = { name: nm || "未命名道具", description: ds, styleId: kit.defaultStyleId || "" };
-          else if (kind === "scene") payload.scene = { name: nm || "未命名场景", description: ds };
-          else if (kind === "ref") {
-            if (!uploadedDataUrl) { toast("请先上传参考图"); saveBtn.disabled = false; return; }
-            payload.ref = { name: nm || "未命名参考图", note: ds, category: "other" };
-          } else if (kind === "prompt") {
-            if (!ds) { toast("请输入提示词内容"); saveBtn.disabled = false; return; }
-            payload.prompt = { title: nm || ds.slice(0, 20), category: catSel.value, content: ds };
-          }
-          const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, payload);
-          ui.activeKit = res?.kit || ui.activeKit;
-          closeModal();
-          await refreshKits(kit.id);
-          toast("✓ 已添加到资产库");
-        } catch (e) {
-          toast(e?.message || "添加失败", { type: "error" });
-          saveBtn.disabled = false;
-        }
-      },
-    }, "保存");
-
     showModal("新建资产", el("div", { class: "col", style: { gap: "10px" } },
-      kindSel, nameIn, roleWrap, catWrap, imgRow, descIn
-    ), [el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"), saveBtn]);
+      kindSel, mediaWrap, nameIn, roleWrap, inscWrap, catWrap, descIn
+    ), [canvasBtn, el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"), textOnlyBtn, primaryBtn]);
   }
 
   function openTransferModal(kind, itemId, itemName) {
@@ -792,13 +1141,15 @@ export async function renderAssetKits(root, ctx, params = {}) {
       const filmstrip = el("div", { class: "ak-filmstrip" },
         ...looks.map((lk) => {
           const t = lk.refSpecs?.[0]?.path || lk.refSpecs?.[0]?.localPath || "";
+          const lkSt = findStyleObj(ui.stylesCatalog, lk.styleId);
           return el("button", {
             type: "button",
             class: "ak-look-chip" + (lk.id === activeLookId ? " is-active" : ""),
             onClick: () => { ui.drawerItem.lookId = lk.id; paint(); },
           },
             t ? el("img", { src: localImg(t), alt: lk.label }) : el("span", { class: "ak-look-dot" }),
-            el("span", null, `${lk.label}${lk.styleId ? ` · ${lk.styleId}` : ""}`)
+            el("span", null, lk.label),
+            lkSt?.image ? el("img", { class: "ak-look-style-mini", src: resourceThumbUrl(lkSt), alt: resourceName(lkSt), title: resourceName(lkSt) }) : null
           );
         }),
         el("button", {
@@ -833,52 +1184,81 @@ export async function renderAssetKits(root, ctx, params = {}) {
         paint();
       });
 
+      const applyLookImage = async (imgSrc, msg) => {
+        const updated = structuredClone(item);
+        const ls = Array.isArray(updated.looks) && updated.looks.length ? updated.looks : structuredClone(looks);
+        const target = ls.find((l) => l.id === activeLookId) || ls[0];
+        target.refSpecs = [{ path: imgSrc, role: "角色长相", label: item.name, note: target.appearance }];
+        updated.looks = ls;
+        updated.activeLookId = target.id;
+        updated.refSpecs = target.refSpecs;
+        const saved = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, { kind: "character", character: updated });
+        ui.activeKit = saved?.kit || ui.activeKit;
+        toast(msg);
+        paint();
+      };
+
       const genBtn = el("button", {
         type: "button",
-        class: "btn btn-sm",
+        class: "btn btn-sm btn-primary",
         onClick: async () => {
           genBtn.disabled = true;
-          genBtn.textContent = "⏳ 生成三视图…";
+          genBtn.textContent = "⏳ 绘制中…";
           try {
-            const res = await api("POST", "/api/canvas/novel/asset-image", {
+            const firstLookImg = looks[0]?.id !== activeLook.id && activeLook.lockBaseRef
+              ? (looks[0]?.refSpecs?.[0]?.path || looks[0]?.refSpecs?.[0]?.localPath || "")
+              : "";
+            const p = await generateAssetSheet({
               kind: "character",
               id: item.id,
               name: item.name,
               roleTag: item.roleTag || "",
               baseFeatures: item.baseFeatures || "",
               lookId: activeLook.id,
+              baseRefPath: firstLookImg,
               description: activeLook.appearance || item.appearance || "",
-              style: activeLook.styleId || kit.defaultStyleId || "",
-              portraitView: "three_view",
+              styleId: lookStyleId || kit.defaultStyleId || "",
+              layout: "IP-002",
+              ratio: "16:9",
             });
-            const p = res?.path || res?.image?.path || "";
-            if (p) {
-              const updated = structuredClone(item);
-              const ls = Array.isArray(updated.looks) && updated.looks.length ? updated.looks : structuredClone(looks);
-              const target = ls.find((l) => l.id === activeLookId) || ls[0];
-              target.refSpecs = [{ path: p, role: "角色长相", label: item.name, note: target.appearance }];
-              updated.looks = ls;
-              updated.activeLookId = target.id;
-              const saved = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, { kind: "character", character: updated });
-              ui.activeKit = saved?.kit || ui.activeKit;
-              toast("✓ 已生成 16:9 三视图并锁定");
-              paint();
-            } else {
-              toast("已提交生图任务，请稍后刷新查看");
-            }
+            if (p) await applyLookImage(p, "✓ 已生成 16:9 三视图并锁定");
+            else toast("已提交生图任务，请稍后刷新查看");
           } catch (e) {
             toast(e?.message || "生成定妆图失败", { type: "error" });
           } finally {
             genBtn.disabled = false;
-            genBtn.textContent = "✨ 生成 16:9 三视图";
+            genBtn.textContent = "✨ AI 生成三视图";
           }
         },
-      }, "✨ 生成 16:9 三视图");
+      }, "✨ AI 生成三视图");
+
+      const pickWorkBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => openReferencePickerModal({
+          initialTab: "works",
+          maxCount: 1,
+          requireSelection: true,
+          quickConfirmOnDblClick: true,
+          title: `为「${item.name}」从作品库选图`,
+          onConfirm: (refs) => { if (refs?.[0]) void applyLookImage(refs[0], "✓ 已更新造型定妆图"); },
+        }),
+      }, "🎨 作品选图");
 
       const nameIn = el("input", { class: "input", value: item.name || "" });
       const roleIn = el("input", { class: "input", value: item.roleTag || "", placeholder: "如：女主 / 男主 / 配角" });
       const lookLabelIn = el("input", { class: "input", value: activeLook.label || "", placeholder: "当前造型名称" });
-      const lookStyleIn = el("input", { class: "input", value: activeLook.styleId || "", placeholder: `画风编号（留空沿用库默认 ${kit.defaultStyleId || ""}）` });
+      let lookStyleId = activeLook.styleId || "";
+      const defaultKitStyleObj = findStyleObj(ui.stylesCatalog, kit.defaultStyleId);
+      const lookStyleBtn = createStyleCoverButton({
+        styles: ui.stylesCatalog,
+        value: lookStyleId,
+        placeholder: defaultKitStyleObj ? `沿用默认：${resourceName(defaultKitStyleObj)}` : "沿用库默认画风",
+        compact: false,
+        block: true,
+        empty: "沿用库默认画风",
+        onChange: (v) => { lookStyleId = v; },
+      });
       const appIn = el("textarea", { class: "textarea", rows: "4" });
       appIn.value = activeLook.appearance || item.appearance || "";
 
@@ -891,17 +1271,16 @@ export async function renderAssetKits(root, ctx, params = {}) {
       body.append(
         imgBox,
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => uploadIn.click() }, "📤 上传/替换图"),
           genBtn,
+          pickWorkBtn,
+          el("button", { type: "button", class: "btn btn-sm", title: "从本地电脑上传图片", onClick: () => uploadIn.click() }, "📤 上传"),
           uploadIn
         ),
         filmstrip,
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "角色名称"), nameIn),
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "角色标签"), roleIn),
-        el("div", { class: "row", style: { gap: "6px" } },
-          el("label", { class: "col", style: { gap: "3px", flex: "1" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "造型名"), lookLabelIn),
-          el("label", { class: "col", style: { gap: "3px", flex: "1" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "造型画风"), lookStyleIn)
-        ),
+        el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "当前造型名称"), lookLabelIn),
+        el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "当前造型画风"), lookStyleBtn),
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "外貌与穿搭描述（自包含）"), appIn),
         el("details", { class: "ak-adv-details" },
           el("summary", null, "高级设定（骨相 / 别名 / 配音音色）"),
@@ -922,7 +1301,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
         const ls = Array.isArray(updated.looks) && updated.looks.length ? updated.looks : structuredClone(looks);
         const target = ls.find((l) => l.id === activeLookId) || ls[0];
         target.label = lookLabelIn.value.trim() || "默认常态";
-        target.styleId = lookStyleIn.value.trim();
+        target.styleId = lookStyleId;
         target.appearance = appIn.value.trim();
         updated.looks = ls;
         updated.activeLookId = target.id;
@@ -954,8 +1333,66 @@ export async function renderAssetKits(root, ctx, params = {}) {
       const descIn = el("textarea", { class: "textarea", rows: "4" });
       descIn.value = kind === "ref" ? (item.note || "") : (item.description || "");
       const inscIn = kind === "prop" ? el("input", { class: "input", value: item.inscription || "", placeholder: "器物表面真实题字/铭文（留空则无字）" }) : null;
+      const applyOtherImage = async (imgSrc, msg) => {
+        const payload = { kind, imagePath: imgSrc };
+        if (kind === "prop") payload.prop = { ...item, name: nameIn.value.trim(), description: descIn.value.trim() };
+        else if (kind === "scene") payload.scene = { ...item, name: nameIn.value.trim(), description: descIn.value.trim() };
+        else payload.ref = { ...item, name: nameIn.value.trim(), note: descIn.value.trim() };
+        const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, payload);
+        ui.activeKit = res?.kit || ui.activeKit;
+        toast(msg);
+        paint();
+      };
+      const otherUploadIn = el("input", { type: "file", accept: "image/*", class: "hidden" });
+      otherUploadIn.addEventListener("change", async () => {
+        const f = otherUploadIn.files?.[0];
+        if (!f) return;
+        await applyOtherImage(await readFileAsDataURL(f), "✓ 已更新图片");
+      });
+      const otherGenBtn = (kind === "prop" || kind === "scene") ? el("button", {
+        type: "button",
+        class: "btn btn-sm btn-primary",
+        onClick: async () => {
+          otherGenBtn.disabled = true;
+          otherGenBtn.textContent = "⏳ 绘制中…";
+          try {
+            const p = await generateAssetSheet({
+              kind,
+              id: item.id,
+              name: nameIn.value.trim() || item.name,
+              description: descIn.value.trim() || item.description,
+              inscription: inscIn?.value?.trim() || item.inscription || "",
+              styleId: item.styleId || kit.defaultStyleId || "",
+              ratio: kind === "scene" ? "16:9" : "1:1",
+            });
+            if (p) await applyOtherImage(p, kind === "scene" ? "✓ 已生成 16:9 空镜图" : "✓ 已生成道具设定图");
+          } catch (e) {
+            toast(e?.message || "生成失败", { type: "error" });
+          } finally {
+            otherGenBtn.disabled = false;
+            otherGenBtn.textContent = kind === "scene" ? "✨ AI 生成空镜" : "✨ AI 生成设定图";
+          }
+        },
+      }, kind === "scene" ? "✨ AI 生成空镜" : "✨ AI 生成设定图") : null;
       body.append(
         img ? el("div", { class: "ak-drawer-hero", onClick: () => openMediaLightbox(img, item.name) }, el("img", { src: localImg(img), alt: item.name })) : el("div", { class: "ak-drawer-hero is-empty" }, "暂无图片"),
+        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+          otherGenBtn,
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => openReferencePickerModal({
+              initialTab: "works",
+              maxCount: 1,
+              requireSelection: true,
+              quickConfirmOnDblClick: true,
+              title: "从作品库选图",
+              onConfirm: (refs) => { if (refs?.[0]) void applyOtherImage(refs[0], "✓ 已更新图片"); },
+            }),
+          }, "🎨 作品选图"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => otherUploadIn.click() }, "📤 上传"),
+          otherUploadIn
+        ),
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "名称"), nameIn),
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "描述"), descIn),
         inscIn ? el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "铭文/题字"), inscIn) : null
@@ -1142,11 +1579,13 @@ export async function renderAssetKits(root, ctx, params = {}) {
             el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
               el("h2", { style: { margin: 0, fontSize: "18px" } }, kit.name),
               kit.linkedNovelProjectId ? el("span", { class: "ak-badge" }, "📖 连载漫剧") : null,
-              el("button", {
-                type: "button",
-                class: "ak-style-pill",
-                onClick: () => void openSwitchStyleModal(kit),
-              }, `🎨 ${kit.defaultStyleId || "设置默认画风"} ▾`)
+              createStyleCoverButton({
+                styles: ui.stylesCatalog,
+                value: kit.defaultStyleId || "",
+                placeholder: "设置默认画风",
+                compact: true,
+                onClick: () => void openSwitchStyleModal(kit, { openPickerImmediately: true }),
+              })
             ),
             el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, kit.summary || kit.eraSpec || "暂无简介")
           )
@@ -1186,9 +1625,26 @@ export async function renderAssetKits(root, ctx, params = {}) {
           }, "📦 导出 .zip"),
           el("button", {
             type: "button",
+            class: "btn btn-sm",
+            title: "携带本库默认画风与角色参考图前往生图工作台",
+            onClick: () => {
+              const refs = [];
+              const refMeta = [];
+              for (const ch of (kit.characters || [])) {
+                const img = getCharacterThumb(ch);
+                if (img && refs.length < 6) {
+                  refs.push(img);
+                  refMeta.push({ index: refs.length, source: "asset", localPath: img, label: ch.name, role: "角色长相", note: ch.appearance || "" });
+                }
+              }
+              ctx?.go?.("create", { style: kit.defaultStyleId || "", refs, refMeta });
+            },
+          }, "🎨 去生图"),
+          el("button", {
+            type: "button",
             class: "btn btn-primary btn-sm",
             onClick: () => ctx?.go?.("canvas", { openAssetKitId: kit.id }),
-          }, "✨ 用此库创作")
+          }, "✨ 去画布创作")
         )
       );
 
@@ -1316,6 +1772,8 @@ export async function renderAssetKits(root, ctx, params = {}) {
     root.appendChild(shell);
   }
 
-  void trashTotalSafe();
-  function trashTotalSafe() { return refreshKits(params?.kitId || ""); }
+  void Promise.all([
+    ensureStylesCatalog(),
+    refreshKits(params?.kitId || ""),
+  ]).then(() => paint());
 }
