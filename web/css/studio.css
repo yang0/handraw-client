@@ -20103,6 +20103,38 @@ dialog.modal-pick-chapter .modal-body {
   background: rgba(130, 165, 215, 0.18);
   color: #b7d0f2;
 }
+.nsr-shot-line {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin: 1.05em 0 0.45em;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border-left: 3px solid rgba(54, 87, 135, 0.55);
+  background: rgba(74, 111, 165, 0.065);
+  font-size: 0.85em;
+  line-height: 1.55;
+  color: #365070;
+}
+.nsr-shell.theme-dark .nsr-shot-line {
+  background: rgba(130, 165, 215, 0.08);
+  border-left-color: rgba(160, 195, 240, 0.55);
+  color: #bfd3ee;
+}
+.nsr-shot-tag {
+  flex: 0 0 auto;
+  font-size: 0.78em;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(54, 87, 135, 0.14);
+  color: #2b476e;
+  white-space: nowrap;
+}
+.nsr-shell.theme-dark .nsr-shot-tag {
+  background: rgba(160, 195, 240, 0.2);
+  color: #d7e6fa;
+}
 .nsr-orig-editor { width: 100%; min-height: 62vh; padding: 18px; font-family: inherit; }
 .nsr-empty-cta { text-align: center; padding: 64px 20px; }
 .nsr-pager {

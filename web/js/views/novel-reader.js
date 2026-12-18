@@ -1,6 +1,6 @@
 import { api, clear, copyText, el, toast } from "../api.js";
 
-const RE_SCRIPT_LIKE = /(?:^|\n)(?:##\s*(?:场|EP)\d|\d+-\d+\s+(?:日|夜|昼|傍晚|清晨)\s+(?:内|外)|[△▲]\s*|\[(?:场景|旁白)\])/m;
+const RE_SCRIPT_LIKE = /(?:^|\n)(?:##\s*(?:场|EP)\d|\d+-\d+\s+(?:日|夜|昼|傍晚|清晨)\s+(?:内|外)|[△▲]\s*|\[(?:场景|画面|旁白)\])/m;
 
 export function isScriptLikeText(text) {
   return RE_SCRIPT_LIKE.test(String(text || "").replace(/\r\n/g, "\n"));
@@ -48,6 +48,7 @@ function renderProseParagraphs(text, emptyHint = "暂无内容") {
   const lines = raw.split("\n");
   const isScript = RE_SCRIPT_LIKE.test(raw);
   if (isScript) wrap.classList.add("is-script");
+  let shotIdx = 0;
   for (const ln of lines) {
     const tr = ln.trim();
     if (!tr) continue;
@@ -63,6 +64,13 @@ function renderProseParagraphs(text, emptyHint = "暂无内容") {
       wrap.appendChild(el("div", { class: "nsr-scene-desc" },
         el("span", { class: "nsr-scene-desc-tag" }, "场景"),
         el("span", null, tr.replace(/^\[场景\][：:\s]*/, ""))
+      ));
+    } else if (isScript && /^\[画面\][：:\s]*/.test(tr)) {
+      shotIdx += 1;
+      const num = String(shotIdx).padStart(2, "0");
+      wrap.appendChild(el("div", { class: "nsr-shot-line" },
+        el("span", { class: "nsr-shot-tag mono" }, `画面 ${num}`),
+        el("span", null, tr.replace(/^\[画面\][：:\s]*/, ""))
       ));
     } else if (isScript && /^\[旁白\][：:\s]*/.test(tr)) {
       wrap.appendChild(el("div", { class: "nsr-tag-line is-narration" },
