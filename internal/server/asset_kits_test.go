@@ -475,3 +475,90 @@ func TestAssetKitBatchGenPlanning(t *testing.T) {
 		t.Fatalf("expected p2 regenerated when skipExisting=false, got units=%d total=%d skipped=%d", len(units3), total3, skipped3)
 	}
 }
+
+func TestAssetKitMultiLookDeriveModesAndDAG(t *testing.T) {
+	// 1. Auto-inference of 5 derive modes from look labels/period tags
+	cases := [][2]string{
+		{"青铜面具夜行版", "lock_outfit"},
+		{"中年沧桑期", "age_shift"},
+		{"玄铁甲·战损血污", "state_variant"},
+		{"妖化兽形变身", "independent"},
+		{"冬季大衣常服", "lock_face"},
+	}
+	for _, tc := range cases {
+		if got := inferLookDeriveMode(tc[0], "", ""); got != tc[1] {
+			t.Fatalf("inferLookDeriveMode(%q) = %q, want %q", tc[0], got, tc[1])
+		}
+	}
+
+	// 2. Topological DAG wave ordering:
+	// lk0 (base) -> Wave 0 (alongside lk_indep which is independent)
+	// lk1 (armor, src=lk0) & lk2 (mask, src=lk0, lock_outfit) -> Wave 1
+	// lk3 (battle-damaged armor, src=lk1, state_variant) -> Wave 2
+	kit := &AssetKit{
+		ID:             "kit_dag_test",
+		DefaultStyleID: "FD-010",
+		Characters: []NovelCharacter{{
+			ID:           "c1",
+			Name:         "林遥",
+			BaseFeatures: "清瘦、眉尾细疤",
+			Looks: []NovelCharacterLook{
+				{ID: "lk0", Label: "默认常态", Appearance: "青衫"},
+				{ID: "lk3", Label: "玄铁甲·战损", Appearance: "破损玄铁甲", DeriveMode: "state_variant", SourceLookID: "lk1", LockBaseRef: true},
+				{ID: "lk1", Label: "玄铁甲", Appearance: "完好玄铁甲", DeriveMode: "lock_face", SourceLookID: "lk0", LockBaseRef: true},
+				{ID: "lk2", Label: "青衫戴面具", Appearance: "青衫配青铜面具", DeriveMode: "lock_outfit", SourceLookID: "lk0", LockBaseRef: true},
+				{ID: "lk_indep", Label: "完全易容", Appearance: "络腮胡壮汉", DeriveMode: "independent", LockBaseRef: false},
+			},
+		}},
+	}
+	units, total, _ := planAssetKitBatchGen(kit, assetKitBatchGenReq{
+		Items:             []assetKitBatchGenTarget{{Kind: "character", ItemID: "c1"}},
+		IncludeExtraLooks: true,
+	})
+	if len(units) != 1 || total != 5 || len(units[0].stepWaves) != 3 {
+		t.Fatalf("expected 3 DAG waves for 5 looks, got total=%d waves=%d", total, len(units[0].stepWaves))
+	}
+	// Wave 2 must be lk3 (depends on lk1 in Wave 1 which depends on lk0 in Wave 0)
+	if len(units[0].stepWaves[2]) != 1 || units[0].stepWaves[2][0].lookID != "lk3" || units[0].stepWaves[2][0].sourceLookID != "lk1" {
+		t.Fatalf("expected lk3 in wave 2 depending on lk1, got %+v", units[0].stepWaves[2])
+	}
+
+	// 3. Cycle guard must not hang or drop looks
+	cyclic := []NovelCharacterLook{
+		{ID: "a", Label: "A", DeriveMode: "lock_face", SourceLookID: "b", LockBaseRef: true},
+		{ID: "b", Label: "B", DeriveMode: "lock_face", SourceLookID: "a", LockBaseRef: true},
+	}
+	cw := orderLooksTopologically(cyclic)
+	flatCnt := 0
+	for _, w := range cw {
+		flatCnt += len(w)
+	}
+	if flatCnt != 2 {
+		t.Fatalf("expected cycle guard to preserve all 2 looks, got %d", flatCnt)
+	}
+
+	// 4. executeNovelAssetImage preview honors deriveMode semantics
+	srv, cancel := setupTestServer(t, "")
+	defer cancel()
+	prevOutfit, err := srv.executeNovelAssetImage(t.Context(), novelAssetImageReq{
+		Kind: "character", Name: "林遥", LookLabel: "戴面具", Description: "青衫戴面具",
+		BaseRefPath: "/tmp/base.png", LockBaseRef: true, DeriveMode: "lock_outfit", PreviewOnly: true,
+	})
+	if err != nil || prevOutfit["deriveMode"] != "lock_outfit" || prevOutfit["lockBaseRef"] != true || !strings.Contains(asString(prevOutfit["theme"]), "相同的体型与全身服饰") {
+		t.Fatalf("unexpected lock_outfit preview: err=%v res=%+v", err, prevOutfit)
+	}
+	prevAge, err := srv.executeNovelAssetImage(t.Context(), novelAssetImageReq{
+		Kind: "character", Name: "林遥", LookLabel: "中年期", Description: "中年蓄须青衫",
+		BaseRefPath: "/tmp/base.png", LockBaseRef: true, DeriveMode: "age_shift", PreviewOnly: true,
+	})
+	if err != nil || prevAge["deriveMode"] != "age_shift" || !strings.Contains(asString(prevAge["theme"]), "不同年龄段") {
+		t.Fatalf("unexpected age_shift preview: err=%v res=%+v", err, prevAge)
+	}
+	prevIndep, err := srv.executeNovelAssetImage(t.Context(), novelAssetImageReq{
+		Kind: "character", Name: "林遥", LookLabel: "完全易容", Description: "络腮胡大汉",
+		BaseRefPath: "/tmp/base.png", LockBaseRef: false, DeriveMode: "independent", PreviewOnly: true,
+	})
+	if err != nil || prevIndep["deriveMode"] != "independent" || prevIndep["lockBaseRef"] != false {
+		t.Fatalf("unexpected independent preview: err=%v res=%+v", err, prevIndep)
+	}
+}

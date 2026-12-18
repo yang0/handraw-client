@@ -70,7 +70,9 @@ type NovelCharacterLook struct {
 	VoiceID      string            `json:"voiceId,omitempty"`      // 可选：该造型专属配音音色 ID（留空则共用角色主声线，#355）
 	VoicePrompt  string            `json:"voicePrompt,omitempty"`  // 可选：该造型专属声线描述（如跨年龄段成长/变身，留空共用主声线，#355）
 	AuditionLine string            `json:"auditionLine,omitempty"` // 可选：该造型专属试听台词 (#355)
-	LockBaseRef  bool              `json:"lockBaseRef,omitempty"`  // 生成新造型定妆图时默认参考首套主定妆图锁五官 (#331)
+	LockBaseRef  bool              `json:"lockBaseRef,omitempty"`  // 生成新造型定妆图时默认参考母版锁五官 (#331)
+	DeriveMode   string            `json:"deriveMode,omitempty"`   // lock_face | lock_outfit | age_shift | state_variant | independent (#681)
+	SourceLookID string            `json:"sourceLookId,omitempty"` // 参考母版造型 ID，留空默认取首套主造型 (#681)
 	RefSpecs     []generateItemRef `json:"refSpecs,omitempty"`     // 该造型专属定妆基准图
 }
 
@@ -192,24 +194,24 @@ type ChapterContinuityState struct {
 }
 
 type NovelBible struct {
-	ID           string           `json:"id,omitempty"`
-	ProjectID    string           `json:"projectId,omitempty"`    // linked NovelProject ID (#329)
-	Title        string           `json:"title"`
-	Genre        string           `json:"genre,omitempty"`
-	EraSpec      string           `json:"eraSpec,omitempty"`      // 具体朝代/年代器物服制锚点 (#329)
-	WorldSummary string           `json:"worldSummary,omitempty"`
-	Style                string           `json:"style,omitempty"`                // canonical unified art style owned by Novel Bible (#325)
-	NarrativePOV         string           `json:"narrativePov,omitempty"`         // first_person | third_person | dialogue
-	NarratorMode         string           `json:"narratorMode,omitempty"`         // custom | character (bind narrator voice to a character, e.g. 第一人称韩立, #349)
-	NarratorCharacterID  string           `json:"narratorCharacterId,omitempty"`  // bound character ID when narratorMode == "character" (#349)
-	NarratorVoiceID      string           `json:"narratorVoiceId,omitempty"`      // independent narrator Seed-TTS-2.0 fallback ID (#349)
-	NarratorVoicePrompt  string           `json:"narratorVoicePrompt,omitempty"`  // independent narrator Seed-Audio-1.5 natural-language voice prompt (#349)
-	NarratorAuditionLine string           `json:"narratorAuditionLine,omitempty"` // narrator audition line (#349)
-	LookDirectives       []ChapterLookDirective `json:"lookDirectives,omitempty"` // per-chapter approved look directives & mid-chapter switches (#373)
-	Characters           []NovelCharacter `json:"characters"`
-	Props        []NovelProp      `json:"props"`
-	Scenes       []NovelScene     `json:"scenes"`
-	Builtin      bool             `json:"builtin,omitempty"`
+	ID                   string                 `json:"id,omitempty"`
+	ProjectID            string                 `json:"projectId,omitempty"` // linked NovelProject ID (#329)
+	Title                string                 `json:"title"`
+	Genre                string                 `json:"genre,omitempty"`
+	EraSpec              string                 `json:"eraSpec,omitempty"` // 具体朝代/年代器物服制锚点 (#329)
+	WorldSummary         string                 `json:"worldSummary,omitempty"`
+	Style                string                 `json:"style,omitempty"`                // canonical unified art style owned by Novel Bible (#325)
+	NarrativePOV         string                 `json:"narrativePov,omitempty"`         // first_person | third_person | dialogue
+	NarratorMode         string                 `json:"narratorMode,omitempty"`         // custom | character (bind narrator voice to a character, e.g. 第一人称韩立, #349)
+	NarratorCharacterID  string                 `json:"narratorCharacterId,omitempty"`  // bound character ID when narratorMode == "character" (#349)
+	NarratorVoiceID      string                 `json:"narratorVoiceId,omitempty"`      // independent narrator Seed-TTS-2.0 fallback ID (#349)
+	NarratorVoicePrompt  string                 `json:"narratorVoicePrompt,omitempty"`  // independent narrator Seed-Audio-1.5 natural-language voice prompt (#349)
+	NarratorAuditionLine string                 `json:"narratorAuditionLine,omitempty"` // narrator audition line (#349)
+	LookDirectives       []ChapterLookDirective `json:"lookDirectives,omitempty"`       // per-chapter approved look directives & mid-chapter switches (#373)
+	Characters           []NovelCharacter       `json:"characters"`
+	Props                []NovelProp            `json:"props"`
+	Scenes               []NovelScene           `json:"scenes"`
+	Builtin              bool                   `json:"builtin,omitempty"`
 }
 
 type SlideOnScreenDialogue struct {
@@ -220,26 +222,26 @@ type SlideOnScreenDialogue struct {
 
 type BatchSlidePlan struct {
 	Index             int                     `json:"index"`
-	Role              string                  `json:"role,omitempty"`           // cover | body | summary | cliffhanger
-	VisualKind        string                  `json:"visualKind,omitempty"`     // cover | world_map | comic_panel | quote_card | clue_infographic | cliffhanger (#310)
+	Role              string                  `json:"role,omitempty"`       // cover | body | summary | cliffhanger
+	VisualKind        string                  `json:"visualKind,omitempty"` // cover | world_map | comic_panel | quote_card | clue_infographic | cliffhanger (#310)
 	Title             string                  `json:"title,omitempty"`
 	Theme             string                  `json:"theme"`
-	Text              string                  `json:"text,omitempty"`           // legacy only; unified into Theme (#307)
+	Text              string                  `json:"text,omitempty"` // legacy only; unified into Theme (#307)
 	Layout            string                  `json:"layout,omitempty"`
-	CharacterIDs      []string                `json:"characterIds,omitempty"`   // on-stage characters (#310)
-	CharacterLooks    map[string]string       `json:"characterLooks,omitempty"` // per-slide outfit/period override: charId -> lookId (#331)
-	PropIDs           []string                `json:"propIds,omitempty"`        // on-stage key props (#310)
-	SceneID           string                  `json:"sceneId,omitempty"`        // active scene (#310)
-	SceneVariantID    string                  `json:"sceneVariantId,omitempty"` // optional per-slide scene state variant (#331)
-	ComicNarration    *bool                   `json:"comicNarration,omitempty"` // 漫画分镜讲解/旁白文字开关（小说漫剧默认关闭 #367）
-	ComicBubble       *bool                   `json:"comicBubble,omitempty"`    // 漫画分镜对白气泡/音效拟声词/重点词开关（默认开启 #367）
+	CharacterIDs      []string                `json:"characterIds,omitempty"`      // on-stage characters (#310)
+	CharacterLooks    map[string]string       `json:"characterLooks,omitempty"`    // per-slide outfit/period override: charId -> lookId (#331)
+	PropIDs           []string                `json:"propIds,omitempty"`           // on-stage key props (#310)
+	SceneID           string                  `json:"sceneId,omitempty"`           // active scene (#310)
+	SceneVariantID    string                  `json:"sceneVariantId,omitempty"`    // optional per-slide scene state variant (#331)
+	ComicNarration    *bool                   `json:"comicNarration,omitempty"`    // 漫画分镜讲解/旁白文字开关（小说漫剧默认关闭 #367）
+	ComicBubble       *bool                   `json:"comicBubble,omitempty"`       // 漫画分镜对白气泡/音效拟声词/重点词开关（默认开启 #367）
 	OnScreenDialogues []SlideOnScreenDialogue `json:"onScreenDialogues,omitempty"` // 画面中出现的角色对白气泡原文（视频强制配音对齐 #367）
 	OnScreenSFX       []string                `json:"onScreenSfx,omitempty"`       // 画面中出现的音效拟声词（视频强制音效对齐 #367）
 	OnScreenKeywords  []string                `json:"onScreenKeywords,omitempty"`  // 画面中出现的2~4字重点冲击词 (#367)
 	UseRef            *bool                   `json:"useRef,omitempty"`
 	RefReason         string                  `json:"refReason,omitempty"`
-	ImageID           string                  `json:"imageId,omitempty"`        // pinned generated image ID (#307)
-	ImageRunID        string                  `json:"imageRunId,omitempty"`     // run ID owning ImageID (#307)
+	ImageID           string                  `json:"imageId,omitempty"`    // pinned generated image ID (#307)
+	ImageRunID        string                  `json:"imageRunId,omitempty"` // run ID owning ImageID (#307)
 }
 
 // resolveSlideComicFlags resolves the comic-storyboard explanatory narration & speech-bubble/SFX
@@ -370,26 +372,26 @@ type BatchCopyResult struct {
 }
 
 type BatchTopicItem struct {
-	ID            string           `json:"id"`
-	Index         int              `json:"index"`
-	Topic         string           `json:"topic"`
-	SourceLabel   string           `json:"sourceLabel,omitempty"`   // chapter/slice label for multi-chapter serialization (#328)
-	Angle         string           `json:"angle,omitempty"`
-	OpeningHook   string           `json:"openingHook,omitempty"`   // concrete first-screen opening hook (#323)
-	SourceExcerpt string           `json:"sourceExcerpt,omitempty"` // episode plot excerpt from original novel (#310)
-	Payoff        string           `json:"payoff,omitempty"`        // tangible episode stage payoff ("先喂肉") (#323)
-	Cliffhanger   string           `json:"cliffhanger,omitempty"`   // episode cliffhanger hook (#310)
-	Suspense      string           `json:"suspense,omitempty"`      // longer-running unresolved thread (#323)
-	ImageCount    int              `json:"imageCount"`
-	StyleOverride string           `json:"styleOverride,omitempty"`
-	ResolvedStyle string           `json:"resolvedStyle,omitempty"`
-	StyleReason   string           `json:"styleReason,omitempty"`
-	Enabled       bool             `json:"enabled"`
-	Status        string           `json:"status"` // pending | planning | plan_ready | generating | copywriting | assembling | done | partial | failed | copy_failed | skipped
-	PlanApproved  bool             `json:"planApproved,omitempty"`
-	PlanSlides    []BatchSlidePlan `json:"planSlides,omitempty"`
-	RunID         string           `json:"runId,omitempty"`
-	CopyResult    *BatchCopyResult `json:"copyResult,omitempty"`
+	ID               string           `json:"id"`
+	Index            int              `json:"index"`
+	Topic            string           `json:"topic"`
+	SourceLabel      string           `json:"sourceLabel,omitempty"` // chapter/slice label for multi-chapter serialization (#328)
+	Angle            string           `json:"angle,omitempty"`
+	OpeningHook      string           `json:"openingHook,omitempty"`   // concrete first-screen opening hook (#323)
+	SourceExcerpt    string           `json:"sourceExcerpt,omitempty"` // episode plot excerpt from original novel (#310)
+	Payoff           string           `json:"payoff,omitempty"`        // tangible episode stage payoff ("先喂肉") (#323)
+	Cliffhanger      string           `json:"cliffhanger,omitempty"`   // episode cliffhanger hook (#310)
+	Suspense         string           `json:"suspense,omitempty"`      // longer-running unresolved thread (#323)
+	ImageCount       int              `json:"imageCount"`
+	StyleOverride    string           `json:"styleOverride,omitempty"`
+	ResolvedStyle    string           `json:"resolvedStyle,omitempty"`
+	StyleReason      string           `json:"styleReason,omitempty"`
+	Enabled          bool             `json:"enabled"`
+	Status           string           `json:"status"` // pending | planning | plan_ready | generating | copywriting | assembling | done | partial | failed | copy_failed | skipped
+	PlanApproved     bool             `json:"planApproved,omitempty"`
+	PlanSlides       []BatchSlidePlan `json:"planSlides,omitempty"`
+	RunID            string           `json:"runId,omitempty"`
+	CopyResult       *BatchCopyResult `json:"copyResult,omitempty"`
 	PostID           string           `json:"postId,omitempty"`
 	VideoPath        string           `json:"videoPath,omitempty"`        // 已合成漫剧成片 MP4 本地路径 (#340)
 	SubtitlePath     string           `json:"subtitlePath,omitempty"`     // 配套 SRT 字幕路径 (#340)
@@ -397,29 +399,29 @@ type BatchTopicItem struct {
 	VideoStatus      string           `json:"videoStatus,omitempty"`      // "" | "planning" | "tts" | "rendering" | "done" | "failed" (#340)
 	VideoError       string           `json:"videoError,omitempty"`       // 视频合成失败原因 (#340)
 	AutoAppended     bool             `json:"autoAppended,omitempty"`     // appended automatically by novel autopilot slicing (#336)
-	Error         string           `json:"error,omitempty"`
-	Attempts      int              `json:"attempts,omitempty"`
+	Error            string           `json:"error,omitempty"`
+	Attempts         int              `json:"attempts,omitempty"`
 }
 
 type BatchVisualConfig struct {
-	ModelRef   string            `json:"modelRef"`
-	Resolution string            `json:"resolution"`
-	Quality    string            `json:"quality,omitempty"`
-	Style1     string            `json:"style1,omitempty"`
-	Style2     string            `json:"style2,omitempty"`
-	Layout     string            `json:"layout,omitempty"`
-	Ratio      string            `json:"ratio,omitempty"`
-	Color      string            `json:"color,omitempty"`
-	Tone       string            `json:"tone,omitempty"`
-	Mood       string            `json:"mood,omitempty"`
-	Mode       string            `json:"mode,omitempty"`
+	ModelRef          string            `json:"modelRef"`
+	Resolution        string            `json:"resolution"`
+	Quality           string            `json:"quality,omitempty"`
+	Style1            string            `json:"style1,omitempty"`
+	Style2            string            `json:"style2,omitempty"`
+	Layout            string            `json:"layout,omitempty"`
+	Ratio             string            `json:"ratio,omitempty"`
+	Color             string            `json:"color,omitempty"`
+	Tone              string            `json:"tone,omitempty"`
+	Mood              string            `json:"mood,omitempty"`
+	Mode              string            `json:"mode,omitempty"`
 	Whitespace        string            `json:"whitespace,omitempty"`
 	ComicNarration    *bool             `json:"comicNarration,omitempty"`    // 漫画分镜旁白全局默认开关 (#335)
 	ComicBubble       *bool             `json:"comicBubble,omitempty"`       // 漫画分镜气泡文字全局默认开关 (#335)
 	CoverVisualAnchor *bool             `json:"coverVisualAnchor,omitempty"` // 以首图成片锚定内页视觉一致性 (#388)
 	IPRefMode         string            `json:"ipRefMode,omitempty"`         // auto | cover_summary | all | none
-	Refs       []string          `json:"refs,omitempty"`
-	RefSpecs   []generateItemRef `json:"refSpecs,omitempty"`
+	Refs              []string          `json:"refs,omitempty"`
+	RefSpecs          []generateItemRef `json:"refSpecs,omitempty"`
 }
 
 type BatchCopyConfig struct {
@@ -431,21 +433,21 @@ type BatchCopyConfig struct {
 }
 
 type NovelAutopilotConfig struct {
-	Enabled               bool   `json:"enabled"`                         // 是否在分集列表耗尽时自动从小说书源往后切段续做 (#336)
-	BookID                string `json:"bookId,omitempty"`                // 关联的长篇小说书源 ID
-	ProjectID             string `json:"projectId,omitempty"`             // 关联的连载小说项目 ID
-	UseSegmentQueue       bool   `json:"useSegmentQueue,omitempty"`       // 按精准章节索引队列逐章全自动制作 (#362)
-	SegmentQueue          []int  `json:"segmentQueue,omitempty"`          // 待制作的章节索引队列（0-based） (#362)
-	CompletedSegments     []int  `json:"completedSegments,omitempty"`     // 本轮已拆解入列的章节索引 (#362)
-	NextStartRune         int    `json:"nextStartRune"`                   // 下一段起始字数游标
-	WindowRunes           int    `json:"windowRunes,omitempty"`           // 单次自动切段跨度（默认 12000 字）
-	SplitMode             string `json:"splitMode,omitempty"`             // episodes | single
-	EpisodeCount          int    `json:"episodeCount,omitempty"`          // 0 = AI 自动推荐集数
+	Enabled               bool   `json:"enabled"`                     // 是否在分集列表耗尽时自动从小说书源往后切段续做 (#336)
+	BookID                string `json:"bookId,omitempty"`            // 关联的长篇小说书源 ID
+	ProjectID             string `json:"projectId,omitempty"`         // 关联的连载小说项目 ID
+	UseSegmentQueue       bool   `json:"useSegmentQueue,omitempty"`   // 按精准章节索引队列逐章全自动制作 (#362)
+	SegmentQueue          []int  `json:"segmentQueue,omitempty"`      // 待制作的章节索引队列（0-based） (#362)
+	CompletedSegments     []int  `json:"completedSegments,omitempty"` // 本轮已拆解入列的章节索引 (#362)
+	NextStartRune         int    `json:"nextStartRune"`               // 下一段起始字数游标
+	WindowRunes           int    `json:"windowRunes,omitempty"`       // 单次自动切段跨度（默认 12000 字）
+	SplitMode             string `json:"splitMode,omitempty"`         // episodes | single
+	EpisodeCount          int    `json:"episodeCount,omitempty"`      // 0 = AI 自动推荐集数
 	EpisodeCountAuto      bool   `json:"episodeCountAuto,omitempty"`
 	DefaultImageCount     int    `json:"defaultImageCount,omitempty"`
 	ImageCountAuto        bool   `json:"imageCountAuto,omitempty"`
-	NarrativePOV          string `json:"narrativePov,omitempty"`          // first_person | third_person | dialogue
-	AdaptStyle            string `json:"adaptStyle,omitempty"`            // viral_hook | faithful_immersive
+	NarrativePOV          string `json:"narrativePov,omitempty"` // first_person | third_person | dialogue
+	AdaptStyle            string `json:"adaptStyle,omitempty"`   // viral_hook | faithful_immersive
 	Direction             string `json:"direction,omitempty"`
 	AnalyzeModelRef       string `json:"analyzeModelRef,omitempty"`       // 小说拆解文字模型
 	AutoCoreCharacterRefs bool   `json:"autoCoreCharacterRefs,omitempty"` // 新出场核心角色自动先补定妆基准图（默认 false）

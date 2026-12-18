@@ -28,29 +28,33 @@ type assetKitBatchGenReq struct {
 }
 
 type assetKitBatchGenJob struct {
-	ID           string             `json:"id"`
-	KitID        string             `json:"kitId"`
-	Status       string             `json:"status"` // running | done | stopped | error
-	Total        int                `json:"total"`
-	Completed    int                `json:"completed"`
-	Failed       int                `json:"failed"`
-	Skipped      int                `json:"skipped"`
-	Active       int                `json:"active,omitempty"`
-	ActiveKeys   []string           `json:"activeKeys,omitempty"` // ["character:id", "prop:id", ...]
-	FailedKeys   map[string]string  `json:"failedKeys,omitempty"`
-	Concurrency  int                `json:"concurrency,omitempty"`
-	CurrentLabel string             `json:"currentLabel,omitempty"`
-	LastError    string             `json:"lastError,omitempty"`
-	DurationMs   int64              `json:"durationMs,omitempty"`
-	StartedAt    string             `json:"startedAt"`
-	UpdatedAt    string             `json:"updatedAt"`
-	cancel       context.CancelFunc `json:"-"`
+	ID             string             `json:"id"`
+	KitID          string             `json:"kitId"`
+	Status         string             `json:"status"` // running | done | stopped | error
+	Total          int                `json:"total"`
+	Completed      int                `json:"completed"`
+	Failed         int                `json:"failed"`
+	Skipped        int                `json:"skipped"`
+	Active         int                `json:"active,omitempty"`
+	ActiveKeys     []string           `json:"activeKeys,omitempty"`     // ["character:id", "prop:id", ...]
+	ActiveLookKeys []string           `json:"activeLookKeys,omitempty"` // ["character:id:lookId", ...]
+	FailedKeys     map[string]string  `json:"failedKeys,omitempty"`
+	Concurrency    int                `json:"concurrency,omitempty"`
+	CurrentLabel   string             `json:"currentLabel,omitempty"`
+	LastError      string             `json:"lastError,omitempty"`
+	DurationMs     int64              `json:"durationMs,omitempty"`
+	StartedAt      string             `json:"startedAt"`
+	UpdatedAt      string             `json:"updatedAt"`
+	cancel         context.CancelFunc `json:"-"`
 }
 
 func cloneAssetKitBatchGenJob(j *assetKitBatchGenJob) assetKitBatchGenJob {
 	cp := *j
 	if len(j.ActiveKeys) > 0 {
 		cp.ActiveKeys = append([]string(nil), j.ActiveKeys...)
+	}
+	if len(j.ActiveLookKeys) > 0 {
+		cp.ActiveLookKeys = append([]string(nil), j.ActiveLookKeys...)
 	}
 	if len(j.FailedKeys) > 0 {
 		cp.FailedKeys = make(map[string]string, len(j.FailedKeys))
@@ -59,6 +63,117 @@ func cloneAssetKitBatchGenJob(j *assetKitBatchGenJob) assetKitBatchGenJob {
 		}
 	}
 	return cp
+}
+
+func normalizeLookDeriveMode(mode string, lockBaseRef bool) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "lock_face":
+		return "lock_face"
+	case "lock_outfit":
+		return "lock_outfit"
+	case "age_shift":
+		return "age_shift"
+	case "state_variant":
+		return "state_variant"
+	case "independent":
+		return "independent"
+	}
+	if lockBaseRef {
+		return "lock_face"
+	}
+	return "independent"
+}
+
+func inferLookDeriveMode(label, periodTag, appearance string) string {
+	txt := strings.TrimSpace(label) + " " + strings.TrimSpace(periodTag)
+	if strings.TrimSpace(txt) == "" {
+		txt = strings.TrimSpace(appearance)
+	}
+	for _, kw := range []string{"易容", "化形", "变身", "本体", "魔化", "妖化", "兽形", "分身", "换脸"} {
+		if strings.Contains(txt, kw) {
+			return "independent"
+		}
+	}
+	for _, kw := range []string{"面具", "蒙面", "面纱", "覆面", "头盔", "遮面", "斗笠遮"} {
+		if strings.Contains(txt, kw) {
+			return "lock_outfit"
+		}
+	}
+	for _, kw := range []string{"战损", "受伤", "重伤", "血污", "破损", "淋雨", "爆发", "黑化", "燃血", "觉醒", "入魔", "中毒", "狼狈"} {
+		if strings.Contains(txt, kw) {
+			return "state_variant"
+		}
+	}
+	for _, kw := range []string{"少年", "幼年", "童年", "孩童", "青年", "中年", "老年", "晚年", "苍老", "白发", "暮年", "年后", "成年", "十岁", "十二岁"} {
+		if strings.Contains(txt, kw) {
+			return "age_shift"
+		}
+	}
+	return "lock_face"
+}
+
+// orderLooksTopologically groups character look indices into dependency waves so every parent look
+// (sourceLookId, defaulting to looks[0]) finishes before its derived looks run, while independent
+// or sibling looks in the same wave can execute concurrently. Cycles fall back cleanly to order.
+func orderLooksTopologically(looks []NovelCharacterLook) [][]int {
+	n := len(looks)
+	if n == 0 {
+		return nil
+	}
+	idxByID := make(map[string]int, n)
+	for i, lk := range looks {
+		idxByID[lk.ID] = i
+	}
+	parentOf := make([]int, n)
+	for i := range looks {
+		parentOf[i] = -1
+		if i == 0 && strings.TrimSpace(looks[i].SourceLookID) == "" {
+			continue
+		}
+		dm := normalizeLookDeriveMode(looks[i].DeriveMode, looks[i].LockBaseRef)
+		if dm == "independent" {
+			continue
+		}
+		srcID := strings.TrimSpace(looks[i].SourceLookID)
+		if srcID == "" && i > 0 {
+			srcID = looks[0].ID
+		}
+		if pIdx, ok := idxByID[srcID]; ok && pIdx != i {
+			parentOf[i] = pIdx
+		}
+	}
+
+	placed := make([]bool, n)
+	var waves [][]int
+	for {
+		var wave []int
+		for i := 0; i < n; i++ {
+			if placed[i] {
+				continue
+			}
+			if parentOf[i] < 0 || placed[parentOf[i]] {
+				wave = append(wave, i)
+			}
+		}
+		if len(wave) == 0 {
+			break
+		}
+		for _, i := range wave {
+			placed[i] = true
+		}
+		waves = append(waves, wave)
+	}
+	// Cycle guard: emit any remaining looks in original order.
+	var rem []int
+	for i := 0; i < n; i++ {
+		if !placed[i] {
+			rem = append(rem, i)
+		}
+	}
+	if len(rem) > 0 {
+		waves = append(waves, rem)
+	}
+	return waves
 }
 
 var (
@@ -74,8 +189,10 @@ type assetKitBatchStep struct {
 	baseFeatures string
 	lookID       string
 	lookLabel    string
+	deriveMode   string
+	sourceLookID string
 	lockBaseRef  bool
-	baseRefPath  string // pre-existing look 0 path if any
+	baseRefPath  string // pre-existing parent look path if any
 	inscription  string
 	description  string
 	styleID      string
@@ -84,13 +201,15 @@ type assetKitBatchStep struct {
 	isPrimary    bool
 }
 
-// assetKitBatchUnit represents one entity; a character with multiple looks holds ordered steps
-// so look 0 runs before look 1..N for face-locking while distinct entities run in parallel.
+// assetKitBatchUnit represents one entity; a character with multiple looks holds topological
+// dependency waves so parent looks finish before derived looks, while sibling looks run in parallel.
 type assetKitBatchUnit struct {
-	kind   string
-	itemID string
-	name   string
-	steps  []assetKitBatchStep
+	kind             string
+	itemID           string
+	name             string
+	initialLookPaths map[string]string
+	steps            []assetKitBatchStep   // flat view for callers/tests
+	stepWaves        [][]assetKitBatchStep // ordered dependency waves
 }
 
 func refSpecsFirstPath(specs []generateItemRef) string {
@@ -151,54 +270,87 @@ func planAssetKitBatchGen(kit *AssetKit, req assetKitBatchGenReq) ([]assetKitBat
 				}
 			}
 		}
-		basePath := refSpecsFirstPath(looks[0].RefSpecs)
-		if basePath == "" {
-			basePath = refSpecsFirstPath(ch.RefSpecs)
+		initPaths := map[string]string{}
+		for i, lk := range looks {
+			p := refSpecsFirstPath(lk.RefSpecs)
+			if p == "" && i == primIdx && len(ch.Looks) == 0 {
+				p = refSpecsFirstPath(ch.RefSpecs)
+			}
+			if p != "" {
+				initPaths[lk.ID] = p
+			}
 		}
 
-		var order []int
+		var idxWaves [][]int
 		if req.IncludeExtraLooks {
-			// Always generate look 0 first so subsequent looks can face-lock onto it.
-			for i := range looks {
-				order = append(order, i)
-			}
+			idxWaves = orderLooksTopologically(looks)
 		} else {
-			order = []int{primIdx}
+			idxWaves = [][]int{{primIdx}}
 		}
 
-		var steps []assetKitBatchStep
-		for _, idx := range order {
-			lk := looks[idx]
-			existingPath := refSpecsFirstPath(lk.RefSpecs)
-			if existingPath == "" && idx == primIdx && len(ch.Looks) == 0 {
-				existingPath = refSpecsFirstPath(ch.RefSpecs)
+		var stepWaves [][]assetKitBatchStep
+		var flatSteps []assetKitBatchStep
+		for _, idxs := range idxWaves {
+			var waveSteps []assetKitBatchStep
+			for _, idx := range idxs {
+				lk := looks[idx]
+				existingPath := initPaths[lk.ID]
+				if skipExisting && existingPath != "" {
+					skipped++
+					continue
+				}
+				dm := "independent"
+				srcID := ""
+				if idx > 0 || strings.TrimSpace(lk.SourceLookID) != "" {
+					dm = normalizeLookDeriveMode(lk.DeriveMode, lk.LockBaseRef)
+					if dm != "independent" {
+						srcID = strings.TrimSpace(lk.SourceLookID)
+						if srcID == "" && idx > 0 {
+							srcID = looks[0].ID
+						}
+						if srcID == lk.ID {
+							srcID = ""
+							dm = "independent"
+						}
+					}
+				}
+				desc := firstStr(strings.TrimSpace(lk.Appearance), strings.TrimSpace(ch.Appearance), ch.Name)
+				effStyle := firstStr(strings.TrimSpace(req.StyleID), strings.TrimSpace(lk.StyleID), defaultStyle)
+				st := assetKitBatchStep{
+					kind:         "character",
+					itemID:       ch.ID,
+					name:         ch.Name,
+					roleTag:      ch.RoleTag,
+					baseFeatures: ch.BaseFeatures,
+					lookID:       lk.ID,
+					lookLabel:    lk.Label,
+					deriveMode:   dm,
+					sourceLookID: srcID,
+					lockBaseRef:  dm != "independent" && srcID != "",
+					baseRefPath:  initPaths[srcID],
+					description:  desc,
+					styleID:      effStyle,
+					layout:       "IP-002",
+					ratio:        "16:9",
+					isPrimary:    idx == 0 || idx == primIdx,
+				}
+				waveSteps = append(waveSteps, st)
+				flatSteps = append(flatSteps, st)
 			}
-			if skipExisting && existingPath != "" {
-				skipped++
-				continue
+			if len(waveSteps) > 0 {
+				stepWaves = append(stepWaves, waveSteps)
 			}
-			desc := firstStr(strings.TrimSpace(lk.Appearance), strings.TrimSpace(ch.Appearance), ch.Name)
-			effStyle := firstStr(strings.TrimSpace(req.StyleID), strings.TrimSpace(lk.StyleID), defaultStyle)
-			steps = append(steps, assetKitBatchStep{
-				kind:         "character",
-				itemID:       ch.ID,
-				name:         ch.Name,
-				roleTag:      ch.RoleTag,
-				baseFeatures: ch.BaseFeatures,
-				lookID:       lk.ID,
-				lookLabel:    lk.Label,
-				lockBaseRef:  idx > 0 && lk.LockBaseRef,
-				baseRefPath:  basePath,
-				description:  desc,
-				styleID:      effStyle,
-				layout:       "IP-002",
-				ratio:        "16:9",
-				isPrimary:    idx == 0 || idx == primIdx,
-			})
 		}
-		if len(steps) > 0 {
-			units = append(units, assetKitBatchUnit{kind: "character", itemID: ch.ID, name: ch.Name, steps: steps})
-			totalImgs += len(steps)
+		if len(flatSteps) > 0 {
+			units = append(units, assetKitBatchUnit{
+				kind:             "character",
+				itemID:           ch.ID,
+				name:             ch.Name,
+				initialLookPaths: initPaths,
+				steps:            flatSteps,
+				stepWaves:        stepWaves,
+			})
+			totalImgs += len(flatSteps)
 		}
 	}
 
@@ -211,19 +363,21 @@ func planAssetKitBatchGen(kit *AssetKit, req assetKitBatchGenReq) ([]assetKitBat
 			continue
 		}
 		effStyle := firstStr(strings.TrimSpace(req.StyleID), strings.TrimSpace(pr.StyleID), defaultStyle)
+		step := assetKitBatchStep{
+			kind:        "prop",
+			itemID:      pr.ID,
+			name:        pr.Name,
+			inscription: pr.Inscription,
+			description: firstStr(strings.TrimSpace(pr.Description), pr.Name),
+			styleID:     effStyle,
+			ratio:       "1:1",
+		}
 		units = append(units, assetKitBatchUnit{
-			kind:   "prop",
-			itemID: pr.ID,
-			name:   pr.Name,
-			steps: []assetKitBatchStep{{
-				kind:        "prop",
-				itemID:      pr.ID,
-				name:        pr.Name,
-				inscription: pr.Inscription,
-				description: firstStr(strings.TrimSpace(pr.Description), pr.Name),
-				styleID:     effStyle,
-				ratio:       "1:1",
-			}},
+			kind:      "prop",
+			itemID:    pr.ID,
+			name:      pr.Name,
+			steps:     []assetKitBatchStep{step},
+			stepWaves: [][]assetKitBatchStep{{step}},
 		})
 		totalImgs++
 	}
@@ -245,18 +399,20 @@ func planAssetKitBatchGen(kit *AssetKit, req assetKitBatchGenReq) ([]assetKitBat
 			varStyle = sc.Variants[0].StyleID
 		}
 		effStyle := firstStr(strings.TrimSpace(req.StyleID), strings.TrimSpace(varStyle), defaultStyle)
+		step := assetKitBatchStep{
+			kind:        "scene",
+			itemID:      sc.ID,
+			name:        sc.Name,
+			description: firstStr(strings.TrimSpace(sc.Description), sc.Name),
+			styleID:     effStyle,
+			ratio:       "16:9",
+		}
 		units = append(units, assetKitBatchUnit{
-			kind:   "scene",
-			itemID: sc.ID,
-			name:   sc.Name,
-			steps: []assetKitBatchStep{{
-				kind:        "scene",
-				itemID:      sc.ID,
-				name:        sc.Name,
-				description: firstStr(strings.TrimSpace(sc.Description), sc.Name),
-				styleID:     effStyle,
-				ratio:       "16:9",
-			}},
+			kind:      "scene",
+			itemID:    sc.ID,
+			name:      sc.Name,
+			steps:     []assetKitBatchStep{step},
+			stepWaves: [][]assetKitBatchStep{{step}},
 		})
 		totalImgs++
 	}
@@ -444,6 +600,7 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 		var wg sync.WaitGroup
 		waitTrue := true
 		activeSet := map[string]int{}
+		activeLookSet := map[string]int{}
 		syncActiveLocked := func() {
 			keys := make([]string, 0, len(activeSet))
 			for k, cnt := range activeSet {
@@ -452,6 +609,13 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 				}
 			}
 			job.ActiveKeys = keys
+			lKeys := make([]string, 0, len(activeLookSet))
+			for k, cnt := range activeLookSet {
+				if cnt > 0 {
+					lKeys = append(lKeys, k)
+				}
+			}
+			job.ActiveLookKeys = lKeys
 		}
 
 		for _, u := range units {
@@ -461,15 +625,26 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 			wg.Add(1)
 			go func(unit assetKitBatchUnit) {
 				defer wg.Done()
-				select {
-				case sem <- struct{}{}:
-					defer func() { <-sem }()
-				case <-ctx.Done():
-					return
-				}
-				baseRefPath := ""
 				unitKey := unit.kind + ":" + unit.itemID
-				for _, step := range unit.steps {
+				var lookMu sync.Mutex
+				lookPaths := map[string]string{}
+				for k, v := range unit.initialLookPaths {
+					lookPaths[k] = v
+				}
+				waves := unit.stepWaves
+				if len(waves) == 0 && len(unit.steps) > 0 {
+					for _, st := range unit.steps {
+						waves = append(waves, []assetKitBatchStep{st})
+					}
+				}
+
+				runStep := func(step assetKitBatchStep) {
+					select {
+					case sem <- struct{}{}:
+						defer func() { <-sem }()
+					case <-ctx.Done():
+						return
+					}
 					if ctx.Err() != nil {
 						return
 					}
@@ -477,9 +652,17 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 					if step.lookLabel != "" && step.lookLabel != "默认常态" {
 						lbl = unit.name + " · " + step.lookLabel
 					}
+					lookKey := ""
+					if step.kind == "character" && step.lookID != "" {
+						lookKey = unitKey + ":" + step.lookID
+					}
+
 					assetKitBatchGenMu.Lock()
 					job.Active++
 					activeSet[unitKey]++
+					if lookKey != "" {
+						activeLookSet[lookKey]++
+					}
 					syncActiveLocked()
 					if job.Active > 1 {
 						job.CurrentLabel = fmt.Sprintf("并发 %d 张（含 %s）", job.Active, lbl)
@@ -490,8 +673,10 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 					assetKitBatchGenMu.Unlock()
 
 					effBaseRef := ""
-					if step.lockBaseRef {
-						effBaseRef = firstStr(baseRefPath, step.baseRefPath)
+					if step.deriveMode != "independent" && step.sourceLookID != "" {
+						lookMu.Lock()
+						effBaseRef = firstStr(lookPaths[step.sourceLookID], step.baseRefPath)
+						lookMu.Unlock()
 					}
 					res, gErr := s.executeNovelAssetImage(ctx, novelAssetImageReq{
 						Kind:         step.kind,
@@ -502,7 +687,8 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 						LookID:       step.lookID,
 						LookLabel:    step.lookLabel,
 						BaseRefPath:  effBaseRef,
-						LockBaseRef:  effBaseRef != "",
+						LockBaseRef:  step.deriveMode != "independent" && effBaseRef != "",
+						DeriveMode:   step.deriveMode,
 						EraSpec:      eraSpec,
 						Inscription:  step.inscription,
 						Description:  step.description,
@@ -531,8 +717,10 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 						stagedPath, pErr := s.persistBatchGenImageToKit(kitID, step, imgPath)
 						if pErr != nil {
 							gErr = pErr
-						} else if step.isPrimary && stagedPath != "" {
-							baseRefPath = stagedPath
+						} else if step.lookID != "" && stagedPath != "" {
+							lookMu.Lock()
+							lookPaths[step.lookID] = stagedPath
+							lookMu.Unlock()
 						}
 					}
 
@@ -541,6 +729,9 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 					job.Active--
 					if activeSet[unitKey] > 0 {
 						activeSet[unitKey]--
+					}
+					if lookKey != "" && activeLookSet[lookKey] > 0 {
+						activeLookSet[lookKey]--
 					}
 					syncActiveLocked()
 					if gErr != nil {
@@ -558,8 +749,31 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 
 					if fatal {
 						cancel()
+					}
+				}
+
+				// Run waves in dependency order; sibling looks inside the same wave fan out concurrently
+				// while acquiring the shared per-step semaphore (deadlock-free).
+				for _, wave := range waves {
+					if ctx.Err() != nil {
 						return
 					}
+					if len(wave) == 1 {
+						runStep(wave[0])
+						continue
+					}
+					var waveWG sync.WaitGroup
+					for _, st := range wave {
+						if ctx.Err() != nil {
+							break
+						}
+						waveWG.Add(1)
+						go func(sStep assetKitBatchStep) {
+							defer waveWG.Done()
+							runStep(sStep)
+						}(st)
+					}
+					waveWG.Wait()
 				}
 			}(u)
 		}
@@ -568,6 +782,7 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 		assetKitBatchGenMu.Lock()
 		job.Active = 0
 		job.ActiveKeys = nil
+		job.ActiveLookKeys = nil
 		job.DurationMs = time.Since(started).Milliseconds()
 		if job.Status == "running" {
 			if ctx.Err() != nil && job.LastError == "" {
@@ -607,6 +822,7 @@ func (s *Server) assetKitBatchGenStop(_ http.ResponseWriter, r *http.Request) (a
 		j.Status = "stopped"
 		j.Active = 0
 		j.ActiveKeys = nil
+		j.ActiveLookKeys = nil
 		j.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		return map[string]any{"ok": true}, nil
 	}

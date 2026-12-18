@@ -515,13 +515,23 @@ func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Reques
 					}
 				}
 				if !dup && strings.TrimSpace(lk.Label) != "" {
+					dm := inferLookDeriveMode(lk.Label, lk.PeriodTag, lk.Appearance)
+					if !effectiveLookLockBase(lk) {
+						dm = "independent"
+					}
+					srcID := ""
+					if len(existing.Looks) > 0 && dm != "independent" {
+						srcID = existing.Looks[0].ID
+					}
 					existing.Looks = append(existing.Looks, NovelCharacterLook{
-						ID:          "look_" + newShortID(),
-						Label:       strings.TrimSpace(lk.Label),
-						PeriodTag:   strings.TrimSpace(lk.PeriodTag),
-						Appearance:  strings.TrimSpace(lk.Appearance),
-						StyleID:     kit.DefaultStyleID,
-						LockBaseRef: effectiveLookLockBase(lk),
+						ID:           "look_" + newShortID(),
+						Label:        strings.TrimSpace(lk.Label),
+						PeriodTag:    strings.TrimSpace(lk.PeriodTag),
+						Appearance:   strings.TrimSpace(lk.Appearance),
+						StyleID:      kit.DefaultStyleID,
+						LockBaseRef:  dm != "independent",
+						DeriveMode:   dm,
+						SourceLookID: srcID,
 					})
 				}
 			}
@@ -538,13 +548,23 @@ func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Reques
 				if strings.TrimSpace(lk.Label) == "" {
 					continue
 				}
+				dm := inferLookDeriveMode(lk.Label, lk.PeriodTag, lk.Appearance)
+				if !effectiveLookLockBase(lk) {
+					dm = "independent"
+				}
+				srcID := ""
+				if dm != "independent" {
+					srcID = defLookID
+				}
 				looks = append(looks, NovelCharacterLook{
-					ID:          "look_" + newShortID(),
-					Label:       strings.TrimSpace(lk.Label),
-					PeriodTag:   strings.TrimSpace(lk.PeriodTag),
-					Appearance:  strings.TrimSpace(lk.Appearance),
-					StyleID:     kit.DefaultStyleID,
-					LockBaseRef: effectiveLookLockBase(lk),
+					ID:           "look_" + newShortID(),
+					Label:        strings.TrimSpace(lk.Label),
+					PeriodTag:    strings.TrimSpace(lk.PeriodTag),
+					Appearance:   strings.TrimSpace(lk.Appearance),
+					StyleID:      kit.DefaultStyleID,
+					LockBaseRef:  dm != "independent",
+					DeriveMode:   dm,
+					SourceLookID: srcID,
 				})
 			}
 			roleTag := strings.TrimSpace(sc.RoleTag)

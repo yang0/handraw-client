@@ -8,6 +8,19 @@ let sharedStylesCache = [];
 let sharedStylesPromise = null;
 const _notifiedKitBatchJobs = new Set();
 const AK_BATCH_IMG_MODEL_KEY = "handraw.assetKit.batchImgModel.v1";
+const LOOK_DERIVE_MODES = [
+  { key: "lock_face", label: "🔒 锁脸换装（同龄换衣/发型）", short: "锁脸" },
+  { key: "lock_outfit", label: "🎭 锁衣改头面（面具/蒙面/头饰）", short: "锁衣" },
+  { key: "age_shift", label: "⏳ 跨年龄演变（留骨相变年龄）", short: "跨龄" },
+  { key: "state_variant", label: "⚡ 局部状态（战损/淋雨/爆发）", short: "状态" },
+  { key: "independent", label: "🆕 独立重绘（易容/变身/无参考）", short: "独立" },
+];
+function resolveLookDeriveMode(lk, isFirst) {
+  const m = String(lk?.deriveMode || "").trim();
+  if (LOOK_DERIVE_MODES.some((x) => x.key === m)) return m;
+  if (isFirst && !lk?.sourceLookId) return "independent";
+  return lk?.lockBaseRef === false ? "independent" : "lock_face";
+}
 
 async function loadAllStyles(force = false) {
   if (!force && sharedStylesCache.length > 0) return sharedStylesCache;
@@ -602,6 +615,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
     lastBatchGenCompleted: 0,
     batchGenPollTimer: null,
     singleGenKeys: new Set(),
+    singleGenLookKeys: new Set(),
     stylesCatalog: [],
   };
 
@@ -695,6 +709,14 @@ export async function renderAssetKits(root, ctx, params = {}) {
       } else if (!isGen && existing) {
         existing.remove();
       }
+    });
+    const activeLookSet = new Set(ui.singleGenLookKeys);
+    if (ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === ui.activeKitId) {
+      (ui.batchGenJob.activeLookKeys || []).forEach((k) => activeLookSet.add(k));
+    }
+    root.querySelectorAll(".ak-look-chip[data-ak-look-key]").forEach((chip) => {
+      const lk = chip.getAttribute("data-ak-look-key") || "";
+      chip.classList.toggle("is-generating", activeLookSet.has(lk));
     });
   }
 
@@ -1249,8 +1271,9 @@ export async function renderAssetKits(root, ctx, params = {}) {
     ), [delBtn, el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"), saveBtn].filter(Boolean));
   }
 
-  async function generateAssetSheet({ kind, id = "", name = "", roleTag = "", baseFeatures = "", lookId = "", baseRefPath = "", inscription = "", description = "", styleId = "", layout = "", ratio = "" }) {
+  async function generateAssetSheet({ kind, id = "", name = "", roleTag = "", baseFeatures = "", lookId = "", lookLabel = "", baseRefPath = "", deriveMode = "", inscription = "", description = "", styleId = "", layout = "", ratio = "" }) {
     const kit = ui.activeKit;
+    const effMode = deriveMode || (baseRefPath ? "lock_face" : "independent");
     const res = await api("POST", "/api/canvas/novel/asset-image", {
       kind,
       id,
@@ -1258,8 +1281,10 @@ export async function renderAssetKits(root, ctx, params = {}) {
       roleTag,
       baseFeatures,
       lookId,
-      baseRefPath,
-      lockBaseRef: Boolean(baseRefPath),
+      lookLabel,
+      baseRefPath: effMode === "independent" ? "" : baseRefPath,
+      lockBaseRef: effMode !== "independent" && Boolean(baseRefPath),
+      deriveMode: effMode,
       inscription,
       description,
       eraSpec: kit?.eraSpec || "",
@@ -1661,17 +1686,27 @@ export async function renderAssetKits(root, ctx, params = {}) {
           )
         : el("div", { class: "ak-drawer-hero is-empty" }, "暂无定妆图（点击下方生成或上传）");
 
+      const activeLookSet = new Set(ui.singleGenLookKeys);
+      if (ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === kit.id) {
+        (ui.batchGenJob.activeLookKeys || []).forEach((k) => activeLookSet.add(k));
+      }
       const filmstrip = el("div", { class: "ak-filmstrip" },
-        ...looks.map((lk) => {
+        ...looks.map((lk, li) => {
           const t = lk.refSpecs?.[0]?.path || lk.refSpecs?.[0]?.localPath || "";
           const lkSt = findStyleObj(ui.stylesCatalog, lk.styleId);
+          const lkKey = `character:${item.id}:${lk.id}`;
+          const isLkGen = activeLookSet.has(lkKey);
+          const dmObj = li > 0 || lk.sourceLookId ? LOOK_DERIVE_MODES.find((x) => x.key === resolveLookDeriveMode(lk, li === 0)) : null;
           return el("button", {
             type: "button",
-            class: "ak-look-chip" + (lk.id === activeLookId ? " is-active" : ""),
+            "data-ak-look-key": lkKey,
+            class: "ak-look-chip" + (lk.id === activeLookId ? " is-active" : "") + (isLkGen ? " is-generating" : ""),
+            title: dmObj ? `${lk.label}（${dmObj.label}）` : lk.label,
             onClick: () => { ui.drawerItem.lookId = lk.id; paint(); },
           },
             t ? el("img", { src: localImg(t), alt: lk.label }) : el("span", { class: "ak-look-dot" }),
-            el("span", null, lk.label),
+            el("span", null, isLkGen ? `${lk.label} · 绘制中` : lk.label),
+            dmObj ? el("span", { class: "muted", style: { fontSize: "10px" } }, dmObj.short) : null,
             lkSt?.image ? el("img", { class: "ak-look-style-mini", src: resourceThumbUrl(lkSt), alt: resourceName(lkSt), title: resourceName(lkSt) }) : null
           );
         }),
@@ -1777,28 +1812,76 @@ export async function renderAssetKits(root, ctx, params = {}) {
         paint();
       };
 
+      const activeLookIdx = looks.findIndex((l) => l.id === activeLook.id);
+      let lookDeriveMode = resolveLookDeriveMode(activeLook, activeLookIdx === 0);
+      let lookSourceId = activeLook.sourceLookId || (activeLookIdx > 0 ? looks[0].id : "");
+      if (lookSourceId === activeLook.id) lookSourceId = "";
+
+      const missingLooksCnt = looks.filter((lk) => !(lk?.refSpecs?.[0]?.path || lk?.refSpecs?.[0]?.localPath)).length;
+      const isKitBatchRunning = ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === kit.id;
+      const batchLooksBtn = looks.length > 1 && missingLooksCnt > 0 ? el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        disabled: isKitBatchRunning,
+        title: "按参考母版依赖顺序，并发生成该角色全部未出图造型（自动应用各自派生模式）",
+        onClick: async () => {
+          batchLooksBtn.disabled = true;
+          batchLooksBtn.textContent = "启动中…";
+          try {
+            let savedImgModel = "";
+            try { savedImgModel = localStorage.getItem(AK_BATCH_IMG_MODEL_KEY) || ""; } catch {}
+            const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/batch-generate/start`, {
+              items: [{ kind: "character", itemId: item.id }],
+              styleId: kit.defaultStyleId || "",
+              modelRef: savedImgModel,
+              resolution: "1k",
+              concurrency: 3,
+              skipExisting: true,
+              includeExtraLooks: true,
+            });
+            ui.batchGenJob = res?.job || null;
+            if (ui.batchGenJob?.id) _notifiedKitBatchJobs.delete(ui.batchGenJob.id);
+            ui.lastBatchGenCompleted = 0;
+            stopBatchGenPoll();
+            ui.batchGenPollTimer = setInterval(() => void pollBatchGenStatus(), 2000);
+            syncBatchGenBanner();
+            syncCardGeneratingVisuals();
+            toast(`✓ 已开始按依赖顺序批量生成「${item.name}」的 ${ui.batchGenJob?.total || missingLooksCnt} 套造型`);
+          } catch (e) {
+            batchLooksBtn.disabled = false;
+            batchLooksBtn.textContent = `🎨 批量生成造型 (${missingLooksCnt})`;
+            toast(e?.message || "启动失败", { type: "error" });
+          }
+        },
+      }, isKitBatchRunning ? "⏳ 批量绘图中…" : `🎨 批量生成造型 (${missingLooksCnt})`) : null;
+
       const genBtn = el("button", {
         type: "button",
         class: "btn btn-sm btn-primary",
         onClick: async () => {
           const singleKey = `character:${item.id}`;
+          const singleLookKey = `character:${item.id}:${activeLook.id}`;
           ui.singleGenKeys.add(singleKey);
+          ui.singleGenLookKeys.add(singleLookKey);
           syncCardGeneratingVisuals();
           genBtn.disabled = true;
           genBtn.textContent = "⏳ 绘制中…";
           try {
-            const firstLookImg = looks[0]?.id !== activeLook.id && activeLook.lockBaseRef
-              ? (looks[0]?.refSpecs?.[0]?.path || looks[0]?.refSpecs?.[0]?.localPath || "")
-              : "";
+            const srcLook = lookDeriveMode !== "independent" && lookSourceId
+              ? looks.find((l) => l.id === lookSourceId)
+              : null;
+            const srcLookImg = srcLook ? (srcLook.refSpecs?.[0]?.path || srcLook.refSpecs?.[0]?.localPath || "") : "";
             const p = await generateAssetSheet({
               kind: "character",
               id: item.id,
-              name: item.name,
-              roleTag: item.roleTag || "",
-              baseFeatures: item.baseFeatures || "",
+              name: nameIn.value.trim() || item.name,
+              roleTag: roleIn.value.trim() || item.roleTag || "",
+              baseFeatures: baseIn.value.trim() || item.baseFeatures || "",
               lookId: activeLook.id,
-              baseRefPath: firstLookImg,
-              description: activeLook.appearance || item.appearance || "",
+              lookLabel: lookLabelIn.value.trim() || activeLook.label || "",
+              baseRefPath: srcLookImg,
+              deriveMode: lookDeriveMode,
+              description: appIn.value.trim() || activeLook.appearance || item.appearance || "",
               styleId: lookStyleId || kit.defaultStyleId || "",
               layout: "IP-002",
               ratio: "16:9",
@@ -1809,6 +1892,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
             toast(e?.message || "生成定妆图失败", { type: "error" });
           } finally {
             ui.singleGenKeys.delete(singleKey);
+            ui.singleGenLookKeys.delete(singleLookKey);
             syncCardGeneratingVisuals();
             genBtn.disabled = false;
             genBtn.textContent = "✨ AI 生成三视图";
@@ -1852,15 +1936,48 @@ export async function renderAssetKits(root, ctx, params = {}) {
       const voicePromptIn = el("input", { class: "input", value: item.voicePrompt || "", placeholder: "配音音色人设描述（漫剧用）" });
       const voiceIdIn = el("input", { class: "input", value: item.voiceId || "", placeholder: "Speaker ID（选填）" });
 
-      body.append(
+      const otherLooks = looks.filter((l) => l.id !== activeLook.id);
+      let deriveRow = null;
+      if (otherLooks.length > 0) {
+        const dmSel = el("select", { class: "select select-sm", style: { fontSize: "11.5px" } },
+          ...LOOK_DERIVE_MODES.map((m) => el("option", { value: m.key, selected: lookDeriveMode === m.key }, m.label))
+        );
+        const srcSel = el("select", { class: "select select-sm", style: { fontSize: "11.5px" }, disabled: lookDeriveMode === "independent" },
+          el("option", { value: "", selected: !lookSourceId }, "无参考母版"),
+          ...otherLooks.map((ol) => el("option", { value: ol.id, selected: lookSourceId === ol.id }, `${ol.label || ol.id}${ol.refSpecs?.[0]?.path ? " ✓" : " (待出图)"}`))
+        );
+        dmSel.addEventListener("change", () => {
+          lookDeriveMode = dmSel.value;
+          srcSel.disabled = lookDeriveMode === "independent";
+          if (lookDeriveMode !== "independent" && !lookSourceId && otherLooks[0]) {
+            lookSourceId = otherLooks[0].id;
+            srcSel.value = lookSourceId;
+          }
+        });
+        srcSel.addEventListener("change", () => { lookSourceId = srcSel.value; });
+        deriveRow = el("div", { class: "ak-derive-row" },
+          el("label", { class: "col", style: { gap: "3px" } },
+            el("span", { class: "muted", style: { fontSize: "11px" } }, "派生策略（与母版的关系）"),
+            dmSel
+          ),
+          el("label", { class: "col", style: { gap: "3px" } },
+            el("span", { class: "muted", style: { fontSize: "11px" } }, "参考母版造型"),
+            srcSel
+          )
+        );
+      }
+
+      body.append(...[
         imgBox,
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
           genBtn,
+          batchLooksBtn,
           pickWorkBtn,
           el("button", { type: "button", class: "btn btn-sm", title: "从本地电脑上传图片", onClick: () => uploadIn.click() }, "📤 上传"),
           uploadIn
         ),
         filmstrip,
+        deriveRow,
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "角色名称"), nameIn),
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "角色标签"), roleIn),
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "当前造型名称"), lookLabelIn),
@@ -1890,7 +2007,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
             baseIn, aliasIn, voicePromptIn, voiceIdIn
           )
         )
-      );
+      ].filter(Boolean));
 
       onSave = async () => {
         const updated = structuredClone(item);
@@ -1905,6 +2022,9 @@ export async function renderAssetKits(root, ctx, params = {}) {
         target.label = lookLabelIn.value.trim() || "默认常态";
         target.styleId = lookStyleId;
         target.appearance = appIn.value.trim();
+        target.deriveMode = lookDeriveMode;
+        target.sourceLookId = lookDeriveMode === "independent" ? "" : lookSourceId;
+        target.lockBaseRef = lookDeriveMode !== "independent" && Boolean(target.sourceLookId);
         updated.looks = ls;
         updated.activeLookId = target.id;
         updated.appearance = target.appearance;

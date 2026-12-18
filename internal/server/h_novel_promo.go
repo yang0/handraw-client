@@ -32,14 +32,14 @@ import (
 var reNovelStoryChapterHeading = regexp.MustCompile(`(?im)^\s*(?:第[一二三四五六七八九十百千万零〇0-9]+[章节回集幕](?:\s|$|[：:、.·\-—《「【（(])|Chapter\s+\d+(?:\s|$|[：:.\-—])|【第[一二三四五六七八九十百千万零〇0-9]+[章节回集幕].*?】).*$`)
 
 type novelEpisodeGuidance struct {
-	ChapterCount       int
-	ChapterHeadings    []string
-	HasTrailingStub    bool
-	TrailingStubRunes  int
-	MinEpisodes        int
-	MaxEpisodes        int
-	PreferredHint      int
-	SplitAdvice        string
+	ChapterCount      int
+	ChapterHeadings   []string
+	HasTrailingStub   bool
+	TrailingStubRunes int
+	MinEpisodes       int
+	MaxEpisodes       int
+	PreferredHint     int
+	SplitAdvice       string
 }
 
 // analyzeNovelEpisodeStructure inspects chapter boundaries and text length to recommend
@@ -658,8 +658,8 @@ func novelAdaptStyleGuide(style string) string {
 }
 
 type novelAnalyzeParams struct {
-	ProjectID         string      `json:"projectId"`         // serialized NovelProject container (#329)
-	EraSpec           string      `json:"eraSpec"`           // concrete historical/material era anchor (#330)
+	ProjectID         string      `json:"projectId"` // serialized NovelProject container (#329)
+	EraSpec           string      `json:"eraSpec"`   // concrete historical/material era anchor (#330)
 	Title             string      `json:"title"`
 	Text              string      `json:"text"`
 	BookID            string      `json:"bookId"`
@@ -800,13 +800,13 @@ func (s *Server) executeNovelAnalyze(ctx context.Context, req novelAnalyzeParams
 
 【任务二：提取「一致性设定圣经（bible）」——只列本章实际登场资产】
 1. **只提取本段原文实际登场且有戏份的人物/道具/场景（防跨章膨胀与防背景路人铁律）**：
-   - 提取本章在已拆解分集（` + "`episodes`" + `）中真正有台词、有动作交互或直接推动情节冲突的核心人物（characters，2~6人）、本章推动剧情的关键道具（props，0~4件）、本章实际发生戏份的场景（scenes，1~4处）。
-   - **严禁把未参与对话/动作冲突的纯背景提及人物塞进 characters**：例如仅在开头一笔带过、全程熟睡打呼噜的亲属（如旁床熟睡的兄弟）、未开口的路人村民或回忆里闪过的名字，绝对不要列入 ` + "`bible.characters`" + `！
-   - 若下方提供了「全书资产总库名录」，当老角色/老道具/常驻主场景在本章再次出场（包括以小名、绰号、称谓出场）时，**必须直接复用总库中的标准 id 与 name**，并把小名/绰号填入 ` + "`aliases`" + ` 数组；**全书总库中本章完全没出场的旧场景（如前章村口/旧屋）或一次性路人，绝对不要塞进本章 bible**！
+   - 提取本章在已拆解分集（`+"`episodes`"+`）中真正有台词、有动作交互或直接推动情节冲突的核心人物（characters，2~6人）、本章推动剧情的关键道具（props，0~4件）、本章实际发生戏份的场景（scenes，1~4处）。
+   - **严禁把未参与对话/动作冲突的纯背景提及人物塞进 characters**：例如仅在开头一笔带过、全程熟睡打呼噜的亲属（如旁床熟睡的兄弟）、未开口的路人村民或回忆里闪过的名字，绝对不要列入 `+"`bible.characters`"+`！
+   - 若下方提供了「全书资产总库名录」，当老角色/老道具/常驻主场景在本章再次出场（包括以小名、绰号、称谓出场）时，**必须直接复用总库中的标准 id 与 name**，并把小名/绰号填入 `+"`aliases`"+` 数组；**全书总库中本章完全没出场的旧场景（如前章村口/旧屋）或一次性路人，绝对不要塞进本章 bible**！
 2. **具象年代基准 + 资产常驻级别（scope） + 多时期角色造型（looks）**：
-   - ` + "`eraSpec`" + `：写出具体的历史/架空朝代参照与器物服制建筑材质基准（25~50字，如「架空五代北宋乡野与江湖门派：粗麻交领短褐、夯土茅草农舍、青砖飞檐酒楼」，**严禁只写“古装/古代/现代/架空”空泛词**；若总库已有 eraSpec 则直接沿用）。
-   - 为每个人物、道具、场景标注 ` + "`scope`" + `：` + "`\"core\"`" + `（贯穿全书的核心主角/本命关键物/常驻主据点）、` + "`\"arc\"`" + `（跨数章阶段性重要配角/阶段场景）、` + "`\"ephemeral\"`" + `（仅单章/单幕过场人物或一次性过渡场景，后续章节自动归档）。
-   - 人物拆分为「跨时期恒定骨相 ` + "`baseFeatures`" + `（脸型眉眼、肤色、标志性特征与神韵，18~38字）」+「本章当前时期外貌与常服 ` + "`appearance`" + `（当前年龄体态、发型发饰与本章标志性服饰款式配色，30~65字）」+ ` + "`looks`" + ` 造型列表（` + "`[{\"id\":\"look_1\",\"label\":\"十岁山村粗布装\",\"periodTag\":\"十岁山村期\",\"appearance\":\"...\"}]`" + `）。若总库老角色在本章跨入**新年龄时期、新门派身份、或整章换了全新服饰造型**，请在 ` + "`looks`" + ` 中给出新造型（写明具象 ` + "`label`" + ` 与 ` + "`periodTag`" + `），**严禁写入单镜头临时动作或受伤流血**！
+   - `+"`eraSpec`"+`：写出具体的历史/架空朝代参照与器物服制建筑材质基准（25~50字，如「架空五代北宋乡野与江湖门派：粗麻交领短褐、夯土茅草农舍、青砖飞檐酒楼」，**严禁只写“古装/古代/现代/架空”空泛词**；若总库已有 eraSpec 则直接沿用）。
+   - 为每个人物、道具、场景标注 `+"`scope`"+`：`+"`\"core\"`"+`（贯穿全书的核心主角/本命关键物/常驻主据点）、`+"`\"arc\"`"+`（跨数章阶段性重要配角/阶段场景）、`+"`\"ephemeral\"`"+`（仅单章/单幕过场人物或一次性过渡场景，后续章节自动归档）。
+   - 人物拆分为「跨时期恒定骨相 `+"`baseFeatures`"+`（脸型眉眼、肤色、标志性特征与神韵，18~38字）」+「本章当前时期外貌与常服 `+"`appearance`"+`（当前年龄体态、发型发饰与本章标志性服饰款式配色，30~65字）」+ `+"`looks`"+` 造型列表（`+"`[{\"id\":\"look_1\",\"label\":\"十岁山村粗布装\",\"periodTag\":\"十岁山村期\",\"appearance\":\"...\"}]`"+`）。若总库老角色在本章跨入**新年龄时期、新门派身份、或整章换了全新服饰造型**，请在 `+"`looks`"+` 中给出新造型（写明具象 `+"`label`"+` 与 `+"`periodTag`"+`），**严禁写入单镜头临时动作或受伤流血**！
    - 人物的 roleTag 请准确标注其在故事中的身份与相对主角的关系（例如：男主/女主/主角之父/主角之母/师父/反派/配角），方便下游精准把握视角与称谓。
    - **叙事道具黄金判据**：一件物件该不该进 props，只问一句——*它坏了、丢了、被换掉，剧情会不会塌？* 会塌才是关键道具（信物/契约/法宝/证物），不会塌只是背景陈设（普通茶碗/桌椅/蜡烛）归场景描述管，勿塞进 props。description 只写材质、颜色、器型、尺寸与纹样（20~50字），**严禁写人物动作**。
    - 场景的 description 只能写时代建筑结构、室内外标志性陈设、主色调与光影天气氛围（25~60字），**严禁写入任何人物**。
@@ -1279,8 +1279,9 @@ type novelAssetImageReq struct {
 	BaseFeatures string `json:"baseFeatures"` // invariant facial/identity anchor (#331)
 	LookID       string `json:"lookId"`       // character look ID (#331)
 	LookLabel    string `json:"lookLabel"`    // e.g. "十四岁七玄门青衫" (#331)
-	BaseRefPath  string `json:"baseRefPath"`  // primary look sheet path for face-locked derivation (#331)
+	BaseRefPath  string `json:"baseRefPath"`  // primary/parent look sheet path for derivation (#331, #681)
 	LockBaseRef  bool   `json:"lockBaseRef"`
+	DeriveMode   string `json:"deriveMode"`  // lock_face | lock_outfit | age_shift | state_variant | independent (#681)
 	EraSpec      string `json:"eraSpec"`     // concrete historical/material era anchor (#330)
 	Inscription  string `json:"inscription"` // optional authentic lettering on prop surface (#382)
 	Description  string `json:"description"`
@@ -1388,15 +1389,44 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 		if bf := strings.TrimSpace(req.BaseFeatures); bf != "" && bf != desc {
 			baseFeatNote = "跨时期恒定面部骨相与神韵：" + firstNRunes(bf, 60) + "。"
 		}
+		effDeriveMode := normalizeLookDeriveMode(req.DeriveMode, req.LockBaseRef)
 		lockFaceNote := ""
-		if req.LockBaseRef && strings.TrimSpace(req.BaseRefPath) != "" {
-			itemRefs = []generateItemRef{{
-				Path:  strings.TrimSpace(req.BaseRefPath),
-				Role:  "角色长相",
-				Label: firstStr(name, "主角") + "（主定妆基准）",
-				Note:  "严格保持参考图中同一角色的面部骨相、五官比例与神韵一致，仅按新时期/新造型描述更换年龄体态、发型或全身服饰",
-			}}
-			lockFaceNote = "必须与参考主定妆图保持同一张脸的五官骨相与神韵一致，仅切换至本次新时期体态与服饰造型。"
+		if effDeriveMode != "independent" && strings.TrimSpace(req.BaseRefPath) != "" {
+			refPath := strings.TrimSpace(req.BaseRefPath)
+			switch effDeriveMode {
+			case "lock_outfit":
+				itemRefs = []generateItemRef{{
+					Path:  refPath,
+					Role:  "服装道具",
+					Label: firstStr(name, "主角") + "（服饰母版）",
+					Note:  "严格保持参考图中同一角色的体型比例与全身服饰版型、面料、配色一致，仅按本次造型描述更换或遮盖头部/面具/蒙面/头饰细节",
+				}}
+				lockFaceNote = "必须与参考母版保持相同的体型与全身服饰细节，仅按当前造型描述变更面具、蒙面或头饰部分。"
+			case "age_shift":
+				itemRefs = []generateItemRef{{
+					Path:  refPath,
+					Role:  "角色长相",
+					Label: firstStr(name, "主角") + "（跨龄骨相母版）",
+					Note:  "同一角色跨年龄段演变：仅保留参考图中的核心面部骨相、眉眼特征、辨识印记与神韵，必须按新年龄段自然调整脸部成熟或衰老度、肤质、发色与身高体态，不要机械复刻原年龄面容",
+				}}
+				lockFaceNote = "作为同一角色在不同年龄段的演变造型，保留核心骨相与辨识印记，同时自然呈现目标年龄段的容貌与体态变化。"
+			case "state_variant":
+				itemRefs = []generateItemRef{{
+					Path:  refPath,
+					Role:  "角色长相",
+					Label: firstStr(name, "主角") + "（原状态母版）",
+					Note:  "严格保持参考图中同一角色的面部五官与同一套服饰版型一致，仅在此基础上叠加本次描述的战损破损、血污尘土、淋雨湿发或灵气光效等局部状态变化",
+				}}
+				lockFaceNote = "严格沿用参考母版的同一张脸与同一套服饰基础，仅叠加本次描述的局部状态变化（如战损、污渍、湿发或灵气光效）。"
+			default: // lock_face
+				itemRefs = []generateItemRef{{
+					Path:  refPath,
+					Role:  "角色长相",
+					Label: firstStr(name, "主角") + "（主定妆基准）",
+					Note:  "严格保持参考图中同一角色的面部骨相、五官比例与年龄感完全一致，仅按新造型描述更换发型或全身服饰",
+				}}
+				lockFaceNote = "必须与参考母版保持同一张脸的五官骨相与年龄感一致，仅切换至本次新发型与服饰造型。"
+			}
 		}
 		title = "角色定妆 · " + firstStr(name, "主角") + lookSuffix
 		theme = fmt.Sprintf("角色形象三视图定妆基准卡：「%s」%s%s。%s%s当前造型外貌与常服设定：%s。%s硬性要求：同一角色的正面、侧面与全身标准定妆设定图，干净浅色背景，面部五官、发型与服饰细节前后高度一致，严禁出现其他无关人物。",
@@ -1419,6 +1449,7 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 			"id":                        req.ID,
 			"lookId":                    strings.TrimSpace(req.LookID),
 			"lookLabel":                 strings.TrimSpace(req.LookLabel),
+			"deriveMode":                normalizeLookDeriveMode(req.DeriveMode, req.LockBaseRef),
 			"lockBaseRef":               len(itemRefs) > 0,
 			"baseRefPath":               strings.TrimSpace(req.BaseRefPath),
 			"name":                      name,
