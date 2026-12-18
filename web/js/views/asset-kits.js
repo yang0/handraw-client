@@ -2,6 +2,7 @@ import { api, clear, closeModal, confirmModal, copyText, el, getToken, localImg,
 import { openMediaLightbox } from "../lightbox.js";
 import { openReferencePickerModal } from "./ref-picker.js";
 import { openResourceDialog, resourceId, resourceName, resourceThumbUrl } from "./studio-controls.js";
+import { ASSET_STARTER_CARDS, openAssetArchitect } from "./asset-architect.js";
 
 let sharedStylesCache = [];
 let sharedStylesPromise = null;
@@ -861,13 +862,12 @@ export async function renderAssetKits(root, ctx, params = {}) {
         analyzeBtn.disabled = true;
         analyzeBtn.textContent = "⏳ 反推中…";
         try {
-          const res = await api("POST", "/api/mine/analyze", {
-            kind: "style",
-            dataUrls: uploadedDataUrl ? [uploadedDataUrl] : [],
-            imagePaths: pickedImagePath ? [pickedImagePath] : [],
-            mode: kind === "character" ? "character" : "style",
+          const res = await api("POST", "/api/asset-kits/ai-assist", {
+            action: "extract_image",
+            kind: kind === "ref" ? "character" : kind,
+            images: [uploadedDataUrl || pickedImagePath],
           });
-          const txt = res?.description || res?.prompt || res?.text || "";
+          const txt = res?.description || "";
           if (txt) descIn.value = txt;
           else toast("未提取到描述，请手动补充");
         } catch (e) {
@@ -1155,6 +1155,62 @@ export async function renderAssetKits(root, ctx, params = {}) {
         el("button", {
           type: "button",
           class: "ak-look-chip is-add",
+          title: "输入一句换装/风格提示，由 AI 自动生成新造型描述",
+          onClick: () => {
+            const hintIn = el("input", { class: "input", placeholder: "如：冬季驼色大衣、职场西装、Q版表情包…" });
+            const quickHints = ["冬季大衣", "职场通勤", "古风汉服", "Q版表情包", "睡衣居家", "运动休闲"];
+            const genLookBtn = el("button", {
+              type: "button",
+              class: "btn btn-primary",
+              onClick: async () => {
+                const hint = hintIn.value.trim();
+                if (!hint) { toast("请输入或点选一个造型方向"); return; }
+                genLookBtn.disabled = true;
+                genLookBtn.textContent = "⏳ AI 设计中…";
+                try {
+                  const res = await api("POST", "/api/asset-kits/ai-assist", {
+                    action: "derive_look",
+                    name: item.name,
+                    baseFeatures: item.baseFeatures || "",
+                    description: activeLook.appearance || item.appearance || "",
+                    eraSpec: kit.eraSpec || "",
+                    hint,
+                  });
+                  const updated = structuredClone(item);
+                  const newId = `look_${Date.now()}`;
+                  const recStyle = res?.recommendedStyles?.[0]?.id || kit.defaultStyleId || "";
+                  updated.looks = [...looks, {
+                    id: newId,
+                    label: res?.label || hint.slice(0, 8),
+                    styleId: recStyle,
+                    appearance: res?.description || activeLook.appearance || "",
+                    lockBaseRef: true,
+                    refSpecs: [],
+                  }];
+                  updated.activeLookId = newId;
+                  const saved = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, { kind: "character", character: updated });
+                  ui.activeKit = saved?.kit || ui.activeKit;
+                  ui.drawerItem.lookId = newId;
+                  closeModal();
+                  paint();
+                  toast(`✓ 已派生造型「${res?.label || hint}」，可点「AI 生成三视图」出图`);
+                } catch (e) {
+                  toast(e?.message || "派生造型失败", { type: "error" });
+                  genLookBtn.disabled = false;
+                  genLookBtn.textContent = "✨ 生成造型设定";
+                }
+              },
+            }, "✨ 生成造型设定");
+            showModal(`AI 派生新造型 · ${item.name}`, el("div", { class: "col", style: { gap: "10px" } },
+              el("div", { class: "ak-view-pills" }, ...quickHints.map((h) => el("button", { type: "button", class: "ak-view-pill", onClick: () => { hintIn.value = h; } }, h))),
+              hintIn,
+              el("span", { class: "muted", style: { fontSize: "11.5px" } }, "默认自动锁定首套主定妆图五官，保持角色一致。")
+            ), [el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"), genLookBtn]);
+          },
+        }, "✨ AI 派生造型"),
+        el("button", {
+          type: "button",
+          class: "ak-look-chip is-add",
           onClick: async () => {
             const lbl = `造型 ${looks.length + 1}`;
             const updated = structuredClone(item);
@@ -1281,7 +1337,25 @@ export async function renderAssetKits(root, ctx, params = {}) {
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "角色标签"), roleIn),
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "当前造型名称"), lookLabelIn),
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "当前造型画风"), lookStyleBtn),
-        el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "外貌与穿搭描述（自包含）"), appIn),
+        el("div", { class: "col", style: { gap: "3px" } },
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+            el("span", { class: "muted", style: { fontSize: "11.5px" } }, "外貌与穿搭描述（自包含）"),
+            el("button", {
+              type: "button",
+              class: "pc-link-btn",
+              style: { fontSize: "11.5px" },
+              onClick: async (e) => {
+                const b = e.currentTarget;
+                b.disabled = true; b.textContent = "⏳ 润色中…";
+                try {
+                  const res = await api("POST", "/api/asset-kits/ai-assist", { action: "polish", kind: "character", name: nameIn.value.trim(), description: appIn.value.trim(), eraSpec: kit.eraSpec || "" });
+                  if (res?.description) { appIn.value = res.description; toast("✓ 已润色为自包含定妆锚点"); }
+                } catch (err) { toast(err?.message || "润色失败"); } finally { b.disabled = false; b.textContent = "✨ AI 润色"; }
+              },
+            }, "✨ AI 润色")
+          ),
+          appIn
+        ),
         el("details", { class: "ak-adv-details" },
           el("summary", null, "高级设定（骨相 / 别名 / 配音音色）"),
           el("div", { class: "col", style: { gap: "6px", marginTop: "6px" } },
@@ -1394,7 +1468,25 @@ export async function renderAssetKits(root, ctx, params = {}) {
           otherUploadIn
         ),
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "名称"), nameIn),
-        el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "描述"), descIn),
+        el("div", { class: "col", style: { gap: "3px" } },
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+            el("span", { class: "muted", style: { fontSize: "11.5px" } }, "描述"),
+            (kind === "prop" || kind === "scene") ? el("button", {
+              type: "button",
+              class: "pc-link-btn",
+              style: { fontSize: "11.5px" },
+              onClick: async (e) => {
+                const b = e.currentTarget;
+                b.disabled = true; b.textContent = "⏳ 润色中…";
+                try {
+                  const res = await api("POST", "/api/asset-kits/ai-assist", { action: "polish", kind, name: nameIn.value.trim(), description: descIn.value.trim(), eraSpec: kit.eraSpec || "" });
+                  if (res?.description) { descIn.value = res.description; toast("✓ 已润色为自包含设定描述"); }
+                } catch (err) { toast(err?.message || "润色失败"); } finally { b.disabled = false; b.textContent = "✨ AI 润色"; }
+              },
+            }, "✨ AI 润色") : null
+          ),
+          descIn
+        ),
         inscIn ? el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "铭文/题字"), inscIn) : null
       );
       onSave = async () => {
@@ -1511,7 +1603,18 @@ export async function renderAssetKits(root, ctx, params = {}) {
 
     const leftRail = el("aside", { class: "ak-rail" },
       el("div", { class: "row", style: { gap: "6px" } },
-        el("button", { type: "button", class: "btn btn-primary btn-sm", style: { flex: "1" }, onClick: openNewKitModal }, "＋ 新建库"),
+        el("button", {
+          type: "button",
+          class: "btn btn-primary btn-sm",
+          style: { flex: "1" },
+          onClick: () => void ensureStylesCatalog().then((styles) => openAssetArchitect({
+            targetKit: null,
+            styles,
+            ctx,
+            onCommitted: (id) => { ui.showTrash = false; ui.drawerItem = null; void refreshKits(id); },
+            onSwitchManual: () => void openNewKitModal(),
+          })),
+        }, "✨ AI 新建库"),
         el("button", { type: "button", class: "btn btn-sm", title: "导入 .handraw-kit.zip 资产包", onClick: () => importZipInput.click() }, "📥 导入"),
         importZipInput
       ),
@@ -1677,7 +1780,20 @@ export async function renderAssetKits(root, ctx, params = {}) {
             ...PROMPT_CATEGORIES.map((c) => el("option", { value: c.key, selected: ui.promptCat === c.key }, c.label))
           ) : null
         ),
-        el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => openCreateItemModal(ui.tab) }, `＋ 新建${ui.tab === "all" ? "资产" : KIND_TABS.find((t) => t.key === ui.tab)?.label || "资产"}`)
+        el("div", { class: "row", style: { gap: "6px" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-primary btn-sm",
+            onClick: () => void ensureStylesCatalog().then((styles) => openAssetArchitect({
+              targetKit: kit.isDefaultInbox ? null : kit,
+              styles,
+              ctx,
+              onCommitted: (id) => void refreshKits(id),
+              onSwitchManual: () => void openCreateItemModal(ui.tab),
+            })),
+          }, "✨ AI 构建资产"),
+          el("button", { type: "button", class: "btn btn-sm", title: "手动表单 / 直接上传 Logo 或精确粘贴提示词", onClick: () => void openCreateItemModal(ui.tab) }, "＋ 手动")
+        )
       );
 
       const qi = ui.itemQuery.trim().toLowerCase();
@@ -1760,7 +1876,35 @@ export async function renderAssetKits(root, ctx, params = {}) {
           });
         }
         if (!grid.childNodes.length) {
-          grid.appendChild(el("div", { class: "ak-empty-state muted" }, "这里还没有资产，点击右上「＋ 新建」开始沉淀，或在画布定妆节点点「⭐ 存入资产库」。"));
+          const inlineIn = el("input", {
+            class: "input",
+            style: { flex: "1" },
+            placeholder: "说一句你想创建的 IP、角色、场景或道具（如：新婚情侣日常漫画）…",
+          });
+          const launchAI = (prompt = "") => void ensureStylesCatalog().then((styles) => openAssetArchitect({
+            targetKit: kit.isDefaultInbox ? null : kit,
+            styles,
+            ctx,
+            initialPrompt: prompt || inlineIn.value.trim(),
+            onCommitted: (id) => void refreshKits(id),
+            onSwitchManual: () => void openCreateItemModal(ui.tab),
+          }));
+          inlineIn.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) launchAI(); });
+          grid.appendChild(el("div", { class: "ak-empty-ai" },
+            el("h3", { style: { margin: "0 0 6px" } }, "✨ 用一句话，让 AI 帮你构建整套资产"),
+            el("p", { class: "muted", style: { margin: "0 0 14px", fontSize: "13px" } }, "无需逐个填表——说出想法或点选下方模板，AI 自动生成人设、角色三视图、场景、道具与画风推荐。"),
+            el("div", { class: "row", style: { gap: "8px", width: "100%", maxWidth: "560px" } },
+              inlineIn,
+              el("button", { type: "button", class: "btn btn-primary", onClick: () => launchAI() }, "✨ 开始构建")
+            ),
+            el("div", { class: "ak-empty-starters" },
+              ...ASSET_STARTER_CARDS.slice(0, 4).map((c) => el("button", {
+                type: "button",
+                class: "aka-starter-card",
+                onClick: () => launchAI(c.prompt),
+              }, el("span", { class: "aka-starter-ico" }, c.icon), el("div", { class: "col", style: { gap: "2px" } }, el("strong", { style: { fontSize: "12.5px" } }, c.title), el("span", { class: "muted", style: { fontSize: "11px" } }, c.desc))))
+            )
+          ));
         }
         content.appendChild(grid);
       }

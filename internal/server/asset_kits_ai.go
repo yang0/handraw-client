@@ -1,0 +1,713 @@
+package server
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/yang0/handraw-client/internal/providers"
+)
+
+type assetArchitectCharacter struct {
+	TempID       string `json:"tempId"`
+	Name         string `json:"name"`
+	RoleTag      string `json:"roleTag,omitempty"`
+	Appearance   string `json:"appearance"`
+	BaseFeatures string `json:"baseFeatures,omitempty"`
+	PortraitView string `json:"portraitView,omitempty"` // three_view | four_view | full_body | headshot
+	Scope        string `json:"scope,omitempty"`        // core | arc
+	TargetCharID string `json:"targetCharId,omitempty"` // non-empty when deriving a new look for an existing character
+	LookLabel    string `json:"lookLabel,omitempty"`
+	StyleID      string `json:"styleId,omitempty"`
+	Selected     *bool  `json:"selected,omitempty"`
+}
+
+type assetArchitectProp struct {
+	TempID      string `json:"tempId"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Inscription string `json:"inscription,omitempty"`
+	Ratio       string `json:"ratio,omitempty"` // 1:1 | 16:9
+	Selected    *bool  `json:"selected,omitempty"`
+}
+
+type assetArchitectScene struct {
+	TempID      string `json:"tempId"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Ratio       string `json:"ratio,omitempty"` // 16:9 | 3:4
+	Selected    *bool  `json:"selected,omitempty"`
+}
+
+type assetArchitectPrompt struct {
+	TempID   string `json:"tempId"`
+	Category string `json:"category"` // world | style_note | negative | storyboard | copy
+	Title    string `json:"title"`
+	Content  string `json:"content"`
+	Selected *bool  `json:"selected,omitempty"`
+}
+
+type assetArchitectDraft struct {
+	Mode            string                    `json:"mode"` // new_kit | append
+	KitName         string                    `json:"kitName,omitempty"`
+	Summary         string                    `json:"summary,omitempty"`
+	EraSpec         string                    `json:"eraSpec,omitempty"`
+	Genre           string                    `json:"genre,omitempty"`
+	DefaultStyleID  string                    `json:"defaultStyleId,omitempty"`
+	SuggestedStyles []string                  `json:"suggestedStyles,omitempty"`
+	Persona         *PersonaProfile           `json:"persona,omitempty"`
+	Characters      []assetArchitectCharacter `json:"characters"`
+	Props           []assetArchitectProp      `json:"props"`
+	Scenes          []assetArchitectScene     `json:"scenes"`
+	Prompts         []assetArchitectPrompt    `json:"prompts"`
+}
+
+type assetArchitectParsed struct {
+	Status       string               `json:"status"` // ready | clarify
+	Reply        string               `json:"reply"`
+	QuickOptions []string             `json:"quickOptions"`
+	Draft        *assetArchitectDraft `json:"draft,omitempty"`
+}
+
+func normalizeAssetPortraitView(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "four_view", "4view", "四视图":
+		return "four_view"
+	case "full_body", "fullbody", "全身":
+		return "full_body"
+	case "headshot", "avatar", "头像":
+		return "headshot"
+	default:
+		return "three_view"
+	}
+}
+
+func sanitizeAssetArchitectDraft(in *assetArchitectDraft, existingKit *AssetKit) *assetArchitectDraft {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	if existingKit != nil {
+		out.Mode = "append"
+		if strings.TrimSpace(out.KitName) == "" {
+			out.KitName = existingKit.Name
+		}
+		if strings.TrimSpace(out.DefaultStyleID) == "" {
+			out.DefaultStyleID = existingKit.DefaultStyleID
+		}
+		if strings.TrimSpace(out.EraSpec) == "" {
+			out.EraSpec = existingKit.EraSpec
+		}
+	} else {
+		out.Mode = "new_kit"
+		out.KitName = firstStr(strings.TrimSpace(out.KitName), "未命名 IP 资产库")
+	}
+	out.Summary = strings.TrimSpace(out.Summary)
+	out.EraSpec = strings.TrimSpace(out.EraSpec)
+	out.Genre = strings.TrimSpace(out.Genre)
+	out.DefaultStyleID = strings.TrimSpace(out.DefaultStyleID)
+
+	// Enforce single-character-per-card invariant by auto-splitting multi-character blobs (#654).
+	chars := make([]assetArchitectCharacter, 0, len(out.Characters)+2)
+	for _, ch := range out.Characters {
+		ch.Name = strings.TrimSpace(ch.Name)
+		ch.Appearance = strings.TrimSpace(ch.Appearance)
+		ch.RoleTag = strings.TrimSpace(ch.RoleTag)
+		ch.BaseFeatures = strings.TrimSpace(ch.BaseFeatures)
+		ch.TargetCharID = strings.TrimSpace(ch.TargetCharID)
+		ch.LookLabel = strings.TrimSpace(ch.LookLabel)
+		ch.StyleID = strings.TrimSpace(ch.StyleID)
+		if ch.Name == "" && ch.Appearance == "" {
+			continue
+		}
+		if ch.Selected == nil {
+			ch.Selected = boolPtr(true)
+		}
+		ch.PortraitView = normalizeAssetPortraitView(ch.PortraitView)
+		if ch.Scope == "" {
+			ch.Scope = "core"
+		}
+		if ch.TargetCharID == "" {
+			if split := parseMultiCharacterCastingNote(ch.Appearance); len(split) >= 2 {
+				for idx, part := range split {
+					pName := firstStr(strings.TrimSpace(part.Name), fmt.Sprintf("角色%d", len(chars)+1))
+					pDesc := firstStr(strings.TrimSpace(part.Desc), ch.Appearance)
+					chars = append(chars, assetArchitectCharacter{
+						TempID:       fmt.Sprintf("dc_%d_%d", len(chars)+1, idx+1),
+						Name:         pName,
+						RoleTag:      firstStr(ch.RoleTag, "主角"),
+						Appearance:   pDesc,
+						PortraitView: "three_view",
+						Scope:        "core",
+						StyleID:      ch.StyleID,
+						Selected:     boolPtr(*ch.Selected),
+					})
+				}
+				continue
+			}
+		}
+		if ch.Name == "" {
+			ch.Name = fmt.Sprintf("角色%d", len(chars)+1)
+		}
+		if ch.TempID == "" {
+			ch.TempID = fmt.Sprintf("dc_%d", len(chars)+1)
+		}
+		chars = append(chars, ch)
+		if len(chars) >= 8 {
+			break
+		}
+	}
+	out.Characters = chars
+
+	props := make([]assetArchitectProp, 0, len(out.Props))
+	for _, pr := range out.Props {
+		pr.Name = strings.TrimSpace(pr.Name)
+		pr.Description = strings.TrimSpace(pr.Description)
+		pr.Inscription = strings.TrimSpace(pr.Inscription)
+		if pr.Name == "" && pr.Description == "" {
+			continue
+		}
+		if pr.Name == "" {
+			pr.Name = fmt.Sprintf("道具%d", len(props)+1)
+		}
+		if pr.TempID == "" {
+			pr.TempID = fmt.Sprintf("dp_%d", len(props)+1)
+		}
+		if pr.Ratio != "16:9" {
+			pr.Ratio = "1:1"
+		}
+		if pr.Selected == nil {
+			pr.Selected = boolPtr(true)
+		}
+		props = append(props, pr)
+		if len(props) >= 8 {
+			break
+		}
+	}
+	out.Props = props
+
+	scenes := make([]assetArchitectScene, 0, len(out.Scenes))
+	for _, sc := range out.Scenes {
+		sc.Name = strings.TrimSpace(sc.Name)
+		sc.Description = strings.TrimSpace(sc.Description)
+		if sc.Name == "" && sc.Description == "" {
+			continue
+		}
+		if sc.Name == "" {
+			sc.Name = fmt.Sprintf("场景%d", len(scenes)+1)
+		}
+		if sc.TempID == "" {
+			sc.TempID = fmt.Sprintf("ds_%d", len(scenes)+1)
+		}
+		if sc.Ratio != "3:4" {
+			sc.Ratio = "16:9"
+		}
+		if sc.Selected == nil {
+			sc.Selected = boolPtr(true)
+		}
+		scenes = append(scenes, sc)
+		if len(scenes) >= 6 {
+			break
+		}
+	}
+	out.Scenes = scenes
+
+	prompts := make([]assetArchitectPrompt, 0, len(out.Prompts))
+	for _, pm := range out.Prompts {
+		pm.Title = strings.TrimSpace(pm.Title)
+		pm.Content = strings.TrimSpace(pm.Content)
+		if pm.Content == "" {
+			continue
+		}
+		pm.Category = NormalizeAssetPromptCategory(pm.Category)
+		if pm.Title == "" {
+			pm.Title = firstNRunes(pm.Content, 20)
+		}
+		if pm.TempID == "" {
+			pm.TempID = fmt.Sprintf("dm_%d", len(prompts)+1)
+		}
+		if pm.Selected == nil {
+			pm.Selected = boolPtr(true)
+		}
+		prompts = append(prompts, pm)
+		if len(prompts) >= 8 {
+			break
+		}
+	}
+	out.Prompts = prompts
+
+	if out.Persona != nil {
+		p := *out.Persona
+		p.Name = strings.TrimSpace(p.Name)
+		p.Niche = strings.TrimSpace(p.Niche)
+		p.Tone = strings.TrimSpace(p.Tone)
+		p.Audience = strings.TrimSpace(p.Audience)
+		p.Taboos = strings.TrimSpace(p.Taboos)
+		p.Builtin = false
+		if p.Name == "" && p.Niche == "" && p.Tone == "" {
+			out.Persona = nil
+		} else {
+			if p.Name == "" {
+				p.Name = out.KitName
+			}
+			out.Persona = &p
+		}
+	}
+	return &out
+}
+
+func resolveImagesToDataURLs(images []string, limit int) []string {
+	if limit <= 0 {
+		limit = 4
+	}
+	var out []string
+	for _, raw := range images {
+		if len(out) >= limit {
+			break
+		}
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if strings.HasPrefix(s, "data:image/") {
+			out = append(out, s)
+			continue
+		}
+		local := normalizeLocalRef(s)
+		if local == "" {
+			local = s
+		}
+		b, err := os.ReadFile(local)
+		if err != nil || len(b) == 0 || len(b) > 15<<20 {
+			continue
+		}
+		mime := "image/png"
+		switch strings.ToLower(filepath.Ext(local)) {
+		case ".jpg", ".jpeg":
+			mime = "image/jpeg"
+		case ".webp":
+			mime = "image/webp"
+		}
+		out = append(out, "data:"+mime+";base64,"+base64.StdEncoding.EncodeToString(b))
+	}
+	return out
+}
+
+func (s *Server) describeImagesForAsset(ctx context.Context, images []string, visionModel, kind, hint string) (string, error) {
+	dataURLs := resolveImagesToDataURLs(images, 4)
+	if len(dataURLs) == 0 {
+		return "", bad("请先选择、粘贴或上传有效的参考图片")
+	}
+	focus := "画面中的核心角色（年龄感、性别、发型发色、脸型五官、服饰款式与配色、配饰、神态气质）、关键道具与环境场景"
+	switch normalizeAssetKind(kind) {
+	case "character":
+		focus = "这位角色的年龄感、性别、发型发色、脸型五官、标志性配饰、上下装款式与配色、鞋履与整体气质（仅描述静态外貌穿搭，不要编造动作或背景故事）"
+	case "prop":
+		focus = "这个道具的器型轮廓、材质质感、主副配色、表面纹样/题字（若无字请注明无字）与细节特征"
+	case "scene":
+		focus = "这个场景的建筑结构、空间布局、主要陈设物件、光影色调与时代氛围（仅描述无人空镜环境）"
+	}
+	var parts []any
+	prompt := fmt.Sprintf("请用一段具体、凝练、自包含的中文（60~120字）客观描述以下参考图中的%s。不要输出 Markdown 或多余前缀。", focus)
+	if strings.TrimSpace(hint) != "" {
+		prompt += "\n用户补充要求：" + strings.TrimSpace(hint)
+	}
+	parts = append(parts, map[string]any{"type": "text", "text": prompt})
+	for _, du := range dataURLs {
+		parts = append(parts, map[string]any{
+			"type":      "image_url",
+			"image_url": map[string]any{"url": du},
+		})
+	}
+	res, err := s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
+		ModelRef:   strings.TrimSpace(visionModel),
+		Scene:      "canvas",
+		Capability: "vision",
+		System:     "你是专业视觉美术设定师，擅长将参考图提取为可直接用于生图定妆的精准中文外观锚点。",
+		Messages:   []providers.ChatMessage{{Role: "user", Content: parts}},
+		JSONMode:   false,
+		MaxTokens:  1024,
+	})
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(asString(res["text"])), nil
+}
+
+func buildAssetArchitectSystemPrompt(existingKit *AssetKit, currentDraft *assetArchitectDraft) string {
+	var b strings.Builder
+	b.WriteString(`你是「手绘风」的 AI 资产制作人兼美术总监，帮助创作者用一句话对话和鼠标点选快速构建完整的 IP 资产库（角色、道具、场景、博主口吻与纯文本提示词片段）。
+
+【输出要求】
+请严格只输出一个合法 JSON 对象（不要输出 Markdown 代码块或任何额外说明），格式如下：
+{
+  "status": "ready" 或 "clarify",
+  "reply": "温暖精炼的一段回复（30~80字），告诉用户你拟好了什么，并引导点击右侧画风封面或下方快捷按钮微调",
+  "quickOptions": ["可直接点击的微调/追问选项1（4~12字）", "选项2", "选项3", "选项4"],
+  "draft": {
+    "mode": "new_kit" 或 "append",
+    "kitName": "资产库名称（4~14字）",
+    "summary": "一句话简介（12~36字）",
+    "eraSpec": "时代/服制/视觉基调（如：现代都市温暖日常、架空明制古风）",
+    "genre": "题材（如：情侣日常、咖啡干货、古风漫剧）",
+    "suggestedStyles": ["画风风格关键词1", "关键词2"],
+    "persona": { "name": "博主名", "niche": "领域定位", "tone": "口吻", "audience": "受众", "taboos": "避雷" },
+    "characters": [
+      {
+        "tempId": "dc_1",
+        "name": "具体角色姓名（勿用主角/女生等代称，除非用户未指定且合理）",
+        "roleTag": "女主/男主/主角/配角/反派/宠物",
+        "appearance": "45~85字自包含静态外貌与穿搭描述：年龄感、发型发色、五官特征、上下装款式与主配色、标志配饰。严禁出现第二个人物！",
+        "baseFeatures": "15~30字跨造型恒定骨相五官与标志印记",
+        "portraitView": "three_view",
+        "scope": "core",
+        "targetCharId": "若是在给已有角色派生新造型，填该已有角色 ID，否则省略",
+        "lookLabel": "派生新造型时的造型名（如：冬季大衣），否则省略"
+      }
+    ],
+    "props": [
+      { "tempId": "dp_1", "name": "道具名", "description": "30~60字材质、颜色、造型纹样", "inscription": "表面真实题字（无字留空）", "ratio": "1:1" }
+    ],
+    "scenes": [
+      { "tempId": "ds_1", "name": "场景名", "description": "40~70字空间结构、陈设、光影色调（纯无人空镜，严禁出现人物）", "ratio": "16:9" }
+    ],
+    "prompts": [
+      { "tempId": "dm_1", "category": "world|style_note|negative|storyboard|copy", "title": "标题", "content": "纯文本模板，支持 {{角色名}}、{{主题}} 变量" }
+    ]
+  }
+}
+
+【核心原则（必须遵守）】
+1. **默认直接给蓝图（status = "ready"）**：只要用户给出了哪怕一个宽泛题材（如「小红书情侣号」「咖啡博主」「橘猫表情包」），立刻给出完整可点选的默认蓝图，并在 quickOptions 里提供 3~4 个一键微调方向（如「换更复古的画风」「女生改长发」「再加一只橘猫」「补充2条文案模板」）。仅在用户完全没说主题（如「你好」「帮我建个库」）时才用 status = "clarify"。
+2. **一角一卡铁律（最高优先级）**：若涉及多个角色（情侣、夫妻、闺蜜、人+宠物等），**每位角色必须是 characters 数组里独立的一条对象**，严禁把 2 个人混写在同一条 appearance 里！默认 portraitView 填 "three_view"。
+3. **不乱塞不需要的东西**：做小红书干货/情侣 IP 可附带 persona 与 2 条实用提示词；若用户只是要「加 1 个角色」或「派生 1 套新造型」，只放需要的条目，不要顺手塞一堆无关道具。
+4. **增量修改保真**：若下方提供了【当前右侧蓝图】，请在它的基础上按用户最新要求做局部增删改，保留用户已勾选/改好的其他条目与 tempId。
+`)
+	if existingKit != nil {
+		b.WriteString("\n【当前目标资产库（模式应为 append，增量追加）】\n")
+		b.WriteString(fmt.Sprintf("- 库名：%s\n- 默认画风：%s\n- 时代基调：%s\n- 简介：%s\n", existingKit.Name, existingKit.DefaultStyleID, existingKit.EraSpec, existingKit.Summary))
+		if len(existingKit.Characters) > 0 {
+			b.WriteString("- 已有角色（派生造型时可填 targetCharId，切勿重复创建同名角色）：")
+			parts := make([]string, 0, len(existingKit.Characters))
+			for _, c := range existingKit.Characters {
+				parts = append(parts, fmt.Sprintf("%s(id=%s, %s)", c.Name, c.ID, c.RoleTag))
+			}
+			b.WriteString(strings.Join(parts, "、") + "\n")
+		}
+	}
+	if currentDraft != nil {
+		if raw, err := json.Marshal(currentDraft); err == nil {
+			b.WriteString("\n【当前右侧蓝图（请在此基础上增量修订）】\n")
+			b.WriteString(string(raw) + "\n")
+		}
+	}
+	return b.String()
+}
+
+func parseAssetArchitectJSON(raw string) (assetArchitectParsed, error) {
+	cand := strings.TrimSpace(extractJSON(raw))
+	if cand == "" {
+		cand = strings.TrimSpace(stripJSONCandidate(raw))
+	}
+	if cand == "" {
+		return assetArchitectParsed{}, fmt.Errorf("未检测到 JSON")
+	}
+	var parsed assetArchitectParsed
+	if err := json.Unmarshal([]byte(cand), &parsed); err != nil {
+		return assetArchitectParsed{}, err
+	}
+	parsed.Status = strings.ToLower(strings.TrimSpace(parsed.Status))
+	if parsed.Status != "clarify" {
+		parsed.Status = "ready"
+	}
+	parsed.Reply = strings.TrimSpace(parsed.Reply)
+	if parsed.Status == "ready" && parsed.Draft == nil && parsed.Reply == "" {
+		return assetArchitectParsed{}, fmt.Errorf("返回内容为空")
+	}
+	return parsed, nil
+}
+
+func (s *Server) buildAssetStyleRecommendations(ctx context.Context, draft *assetArchitectDraft, existingKit *AssetKit, userText string) []canvasStyleRecommendation {
+	title, content, extra := "", userText, ""
+	var suggested []string
+	if draft != nil {
+		title = draft.KitName
+		content = strings.Join([]string{draft.Genre, draft.EraSpec, draft.Summary, userText}, " ")
+		extra = draft.EraSpec
+		suggested = append(suggested, draft.SuggestedStyles...)
+		if draft.DefaultStyleID != "" {
+			suggested = append([]string{draft.DefaultStyleID}, suggested...)
+		}
+	}
+	if existingKit != nil && existingKit.DefaultStyleID != "" {
+		suggested = append([]string{existingKit.DefaultStyleID}, suggested...)
+	}
+	recs := s.recommendArticleStyles(ctx, title, content, extra, suggested, 4)
+	if existingKit != nil && strings.TrimSpace(existingKit.DefaultStyleID) != "" {
+		want := strings.ToUpper(strings.TrimSpace(existingKit.DefaultStyleID))
+		has := false
+		for _, r := range recs {
+			if strings.ToUpper(strings.TrimSpace(r.ID)) == want {
+				has = true
+				break
+			}
+		}
+		if !has {
+			recs = append([]canvasStyleRecommendation{{ID: existingKit.DefaultStyleID, Reason: "当前库默认画风"}}, recs...)
+		}
+	}
+	if len(recs) > 4 {
+		recs = recs[:4]
+	}
+	return recs
+}
+
+func (s *Server) assetKitArchitect(w http.ResponseWriter, r *http.Request) (any, error) {
+	var req struct {
+		Messages     []providers.ChatMessage `json:"messages"`
+		Images       []string                `json:"images,omitempty"`
+		TargetKitID  string                  `json:"targetKitId,omitempty"`
+		CurrentDraft *assetArchitectDraft    `json:"currentDraft,omitempty"`
+		ModelRef     string                  `json:"modelRef,omitempty"`
+		VisionModel  string                  `json:"visionModel,omitempty"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+
+	var cleanMsgs []providers.ChatMessage
+	var userTexts []string
+	for _, m := range req.Messages {
+		role := strings.ToLower(strings.TrimSpace(m.Role))
+		if role != "user" && role != "assistant" {
+			continue
+		}
+		txt := strings.TrimSpace(asString(m.Content))
+		if txt == "" {
+			continue
+		}
+		cleanMsgs = append(cleanMsgs, providers.ChatMessage{Role: role, Content: txt})
+		if role == "user" {
+			userTexts = append(userTexts, txt)
+		}
+	}
+	if len(userTexts) == 0 && len(req.Images) == 0 {
+		return nil, bad("请先说一句你的想法，或粘贴一张参考图")
+	}
+	if len(userTexts) == 0 {
+		cleanMsgs = append(cleanMsgs, providers.ChatMessage{Role: "user", Content: "请根据我提供的参考图提取并构建资产卡片"})
+		userTexts = append(userTexts, "请根据参考图构建资产")
+	}
+	if len(cleanMsgs) > 12 {
+		cleanMsgs = cleanMsgs[len(cleanMsgs)-12:]
+	}
+
+	var existingKit *AssetKit
+	if kid := strings.TrimSpace(req.TargetKitID); kid != "" && kid != defaultAssetKitID {
+		s.EnsureAssetKitsMigrated()
+		s.assetKitMu.Lock()
+		if k, err := s.loadAssetKitDocUnlocked(kid); err == nil {
+			existingKit = k
+		}
+		s.assetKitMu.Unlock()
+	}
+
+	latestUser := userTexts[len(userTexts)-1]
+	if len(req.Images) > 0 {
+		if vDesc, vErr := s.describeImagesForAsset(r.Context(), req.Images, req.VisionModel, "", latestUser); vErr == nil && vDesc != "" {
+			last := &cleanMsgs[len(cleanMsgs)-1]
+			last.Content = asString(last.Content) + "\n\n【附带参考图的视觉解析】\n" + vDesc
+		}
+	}
+
+	sysPrompt := buildAssetArchitectSystemPrompt(existingKit, req.CurrentDraft)
+	chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+		ModelRef:   strings.TrimSpace(req.ModelRef),
+		Scene:      "canvas",
+		Capability: "text",
+		System:     sysPrompt,
+		Messages:   cleanMsgs,
+		JSONMode:   true,
+		MaxTokens:  4096,
+	})
+
+	var parsed assetArchitectParsed
+	var pErr error
+	if err == nil {
+		parsed, pErr = parseAssetArchitectJSON(asString(chatRes["text"]))
+		if pErr != nil && r.Context().Err() == nil {
+			retryRes, rErr := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+				ModelRef:   strings.TrimSpace(req.ModelRef),
+				Scene:      "canvas",
+				Capability: "text",
+				System:     sysPrompt + "\n\n【格式纠偏】上一次输出无法解析为合法 JSON。请直接输出精炼完整的 JSON 对象，不要 Markdown 代码块，字符串内对话用中文「」。",
+				Messages:   cleanMsgs,
+				JSONMode:   false,
+				MaxTokens:  4096,
+			})
+			if rErr == nil {
+				parsed, pErr = parseAssetArchitectJSON(asString(retryRes["text"]))
+			}
+		}
+	} else {
+		pErr = err
+	}
+
+	combinedUser := strings.Join(userTexts, "；")
+	if pErr != nil {
+		// Graceful degraded fallback so user is never trapped.
+		fallback := req.CurrentDraft
+		if fallback == nil {
+			fallback = &assetArchitectDraft{
+				KitName: firstNRunes(latestUser, 14),
+				Summary: firstNRunes(latestUser, 40),
+				Characters: []assetArchitectCharacter{{
+					TempID:       "dc_1",
+					Name:         "主角",
+					RoleTag:      "主角",
+					Appearance:   firstNRunes(latestUser, 80),
+					PortraitView: "three_view",
+					Scope:        "core",
+					Selected:     boolPtr(true),
+				}},
+			}
+		}
+		fallback = sanitizeAssetArchitectDraft(fallback, existingKit)
+		recs := s.buildAssetStyleRecommendations(r.Context(), fallback, existingKit, combinedUser)
+		if fallback.DefaultStyleID == "" && len(recs) > 0 {
+			fallback.DefaultStyleID = recs[0].ID
+		}
+		return map[string]any{
+			"status":            "ready",
+			"reply":             "AI 暂时未能完整解析细节，已为你准备好一份可编辑的起步草案。你可以直接点右侧卡片编辑或稍后再发一句重试。",
+			"quickOptions":      []string{"帮我补全外貌细节", "再加 1 个配角", "补充 2 条文案模板"},
+			"draft":             fallback,
+			"recommendedStyles": recs,
+			"degraded":          true,
+		}, nil
+	}
+
+	var recs []canvasStyleRecommendation
+	if parsed.Draft != nil {
+		parsed.Draft = sanitizeAssetArchitectDraft(parsed.Draft, existingKit)
+		recs = s.buildAssetStyleRecommendations(r.Context(), parsed.Draft, existingKit, combinedUser)
+		if parsed.Draft.DefaultStyleID == "" && len(recs) > 0 {
+			parsed.Draft.DefaultStyleID = recs[0].ID
+		}
+	}
+	if parsed.Reply == "" {
+		if parsed.Status == "clarify" {
+			parsed.Reply = "可以告诉我你想做什么题材或角色吗？点下方卡片也可以直接开始。"
+		} else {
+			parsed.Reply = "已为你拟好资产蓝图，请在右侧点选画风封面并勾选需要的卡片，或点下方按钮继续微调。"
+		}
+	}
+	if len(parsed.QuickOptions) == 0 && parsed.Status == "ready" {
+		parsed.QuickOptions = []string{"换更温暖的画风", "再加 1 个角色", "补充 1 个核心场景", "加 2 条提示词模板"}
+	}
+	return map[string]any{
+		"status":            parsed.Status,
+		"reply":             parsed.Reply,
+		"quickOptions":      parsed.QuickOptions,
+		"draft":             parsed.Draft,
+		"recommendedStyles": recs,
+		"degraded":          false,
+	}, nil
+}
+
+func (s *Server) assetKitAIAssist(w http.ResponseWriter, r *http.Request) (any, error) {
+	var req struct {
+		Action       string   `json:"action"` // polish | derive_look | extract_image
+		Kind         string   `json:"kind"`   // character | prop | scene
+		Name         string   `json:"name"`
+		Description  string   `json:"description"`
+		Hint         string   `json:"hint"`
+		EraSpec      string   `json:"eraSpec"`
+		BaseFeatures string   `json:"baseFeatures"`
+		StyleID      string   `json:"styleId"`
+		Images       []string `json:"images,omitempty"`
+		ModelRef     string   `json:"modelRef,omitempty"`
+		VisionModel  string   `json:"visionModel,omitempty"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	kind := firstStr(normalizeAssetKind(req.Kind), "character")
+
+	switch action {
+	case "extract_image":
+		desc, err := s.describeImagesForAsset(r.Context(), req.Images, req.VisionModel, kind, req.Hint)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "description": desc}, nil
+
+	case "polish":
+		if strings.TrimSpace(req.Name) == "" && strings.TrimSpace(req.Description) == "" {
+			return nil, bad("请先填写名称或简短描述")
+		}
+		sys := "你是专业漫剧/插画美术设定师。请把用户的简短描述润色扩写为 50~85 字的自包含中文静态外观锚点（便于生图模型保持一致性）。严禁出现代词、动作剧情或第二个人物。只输出纯文本结果，不要 Markdown 或引号。"
+		user := fmt.Sprintf("类型：%s\n名称：%s\n时代基调：%s\n当前描述：%s\n补充要求：%s", kind, req.Name, req.EraSpec, req.Description, req.Hint)
+		res, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+			ModelRef:   strings.TrimSpace(req.ModelRef),
+			Scene:      "canvas",
+			Capability: "text",
+			System:     sys,
+			Messages:   []providers.ChatMessage{{Role: "user", Content: user}},
+			JSONMode:   false,
+			MaxTokens:  512,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "description": strings.TrimSpace(asString(res["text"]))}, nil
+
+	case "derive_look":
+		if strings.TrimSpace(req.Hint) == "" {
+			return nil, bad("请输入想要派生的新造型方向（如：冬季大衣、Q版表情包）")
+		}
+		sys := "你是专业角色造型设计师。请根据角色恒定特征与用户的换装/新造型提示，输出严格 JSON：{\"label\":\"简短造型名（2~8字）\",\"description\":\"50~85字自包含外貌与新穿搭描述（保留恒定五官骨相与发色，重点替换服饰配饰）\",\"suggestedStyles\":[\"若需换画风如Q版填关键词，否则空数组\"]}。不要 Markdown 代码块。"
+		user := fmt.Sprintf("角色名：%s\n恒定骨相：%s\n原外貌：%s\n时代基调：%s\n新造型提示：%s", req.Name, req.BaseFeatures, req.Description, req.EraSpec, req.Hint)
+		res, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+			ModelRef:   strings.TrimSpace(req.ModelRef),
+			Scene:      "canvas",
+			Capability: "text",
+			System:     sys,
+			Messages:   []providers.ChatMessage{{Role: "user", Content: user}},
+			JSONMode:   true,
+			MaxTokens:  512,
+		})
+		if err != nil {
+			return nil, err
+		}
+		cand := strings.TrimSpace(extractJSON(asString(res["text"])))
+		var out struct {
+			Label           string   `json:"label"`
+			Description     string   `json:"description"`
+			SuggestedStyles []string `json:"suggestedStyles"`
+		}
+		if cand == "" || json.Unmarshal([]byte(cand), &out) != nil || strings.TrimSpace(out.Description) == "" {
+			out.Label = firstNRunes(req.Hint, 8)
+			out.Description = strings.TrimSpace(firstStr(asString(res["text"]), req.Description+"；"+req.Hint))
+		}
+		var recs []canvasStyleRecommendation
+		if len(out.SuggestedStyles) > 0 {
+			recs = s.recommendArticleStyles(r.Context(), out.Label, req.Hint+" "+out.Description, req.EraSpec, out.SuggestedStyles, 3)
+		}
+		return map[string]any{
+			"ok":                true,
+			"label":             firstStr(strings.TrimSpace(out.Label), firstNRunes(req.Hint, 8)),
+			"description":       strings.TrimSpace(out.Description),
+			"recommendedStyles": recs,
+		}, nil
+
+	default:
+		return nil, bad("不支持的 AI 辅助操作：" + action)
+	}
+}
