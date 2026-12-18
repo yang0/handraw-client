@@ -150,3 +150,36 @@ func TestCanvasArchitectFillAndTwoStageRouter(t *testing.T) {
 		t.Fatalf("expected routedPreset role_series, got %+v", out3)
 	}
 }
+
+func TestEnsureSlotTopicSelfContained(t *testing.T) {
+	chars := []canvasSlotCharacter{
+		{Name: "林晚", Appearance: "26岁短发温柔女生，穿奶油白针织开衫"},
+		{Name: "顾沉", Appearance: "27岁细框眼镜男生，穿驼色宽松卫衣"},
+	}
+
+	// 1. Weak bare-pronoun summary gets enriched with overall topic & explicit character anchors (#647).
+	weak := "她终于回应，两人约定明天继续加班"
+	gotWeak := ensureSlotTopicSelfContained(weak, "深夜办公室暧昧日常", chars)
+	if !strings.Contains(gotWeak, "林晚") || !strings.Contains(gotWeak, "顾沉") || !strings.Contains(gotWeak, "深夜办公室暧昧日常") {
+		t.Fatalf("expected weak topic enriched with characters and background, got %q", gotWeak)
+	}
+
+	// 2. Rich self-contained topic stays untouched.
+	rich := "深夜的现代开放式办公室里，短发穿奶油白针织开衫的林晚坐在亮着屏幕的笔记本电脑前，抬头带着腼腆微笑轻轻点头；戴细框眼镜穿驼色卫衣的顾沉站在工位旁递过一杯热咖啡，桌上散落着文件与便利贴。"
+	if gotRich := ensureSlotTopicSelfContained(rich, "深夜办公室暧昧日常", chars); gotRich != rich {
+		t.Fatalf("expected rich self-contained topic untouched, got %q", gotRich)
+	}
+
+	// 3. Prompt builder embeds self-contained ironclad rule.
+	p := buildCanvasSlotFillPrompt(canvasSlotFillRequest{
+		PresetID:       "role_series",
+		Topic:          "深夜办公室暧昧日常",
+		CharacterCount: 2,
+		PageCount:      4,
+		Ratio:          "3:4",
+		Platform:       "xiaohongshu",
+	})
+	if !strings.Contains(p, "单张自包含铁律") || !strings.Contains(p, "她终于回应") {
+		t.Fatalf("expected slot-fill prompt to contain self-contained rule and bad example")
+	}
+}

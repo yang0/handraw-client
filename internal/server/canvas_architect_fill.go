@@ -206,6 +206,66 @@ func stripLeadingPageTag(s string) string {
 	return strings.TrimSpace(t)
 }
 
+var barePronounTokens = []string{"她", "他", "两人", "二人", "他们", "她们", "对方", "主角", "同上", "如前", "上述"}
+
+func ensureSlotTopicSelfContained(topic, overallTopic string, chars []canvasSlotCharacter) string {
+	t := strings.TrimSpace(topic)
+	if t == "" {
+		return t
+	}
+	runes := []rune(t)
+	hasBarePronoun := false
+	for _, tok := range barePronounTokens {
+		if strings.Contains(t, tok) {
+			hasBarePronoun = true
+			break
+		}
+	}
+	mentionsAnyChar := false
+	if len(chars) > 0 {
+		for _, ch := range chars {
+			if n := strings.TrimSpace(ch.Name); n != "" && strings.Contains(t, n) {
+				mentionsAnyChar = true
+				break
+			}
+		}
+	}
+	needsEnrich := len(runes) < 26 || (hasBarePronoun && len(chars) > 0 && !mentionsAnyChar) || (hasBarePronoun && len(runes) < 40)
+	if !needsEnrich {
+		return t
+	}
+	var parts []string
+	if ot := strings.TrimSpace(overallTopic); ot != "" && !strings.Contains(t, ot) {
+		parts = append(parts, "背景主题："+ot)
+	}
+	if len(chars) > 0 && !mentionsAnyChar {
+		var cDescs []string
+		for _, ch := range chars {
+			name := strings.TrimSpace(ch.Name)
+			app := strings.TrimSpace(ch.Appearance)
+			if name == "" && app == "" {
+				continue
+			}
+			if app != "" {
+				appRunes := []rune(app)
+				if len(appRunes) > 36 {
+					app = string(appRunes[:36])
+				}
+				cDescs = append(cDescs, name+"（"+app+"）")
+			} else {
+				cDescs = append(cDescs, name)
+			}
+		}
+		if len(cDescs) > 0 {
+			parts = append(parts, "出场角色："+strings.Join(cDescs, "；"))
+		}
+	}
+	if len(parts) == 0 {
+		return t
+	}
+	return t + "（" + strings.Join(parts, "；") + "）"
+}
+
 func (s *Server) normalizeSlotFillResult(req canvasSlotFillRequest, raw *canvasSlotFillResult) canvasSlotFillResult {
 	fb := buildFallbackSlotFill(req)
 	if raw == nil {
@@ -254,8 +314,11 @@ func (s *Server) normalizeSlotFillResult(req canvasSlotFillRequest, raw *canvasS
 		}
 		if req.PresetID == "sticker_pack" || req.PresetID == "style_matrix" || req.PresetID == "xhs_batch" {
 			pg.Layout = ""
-		} else if !validLayouts[pg.Layout] {
-			pg.Layout = safeFillLayouts[i%len(safeFillLayouts)]
+		} else {
+			pg.Topic = ensureSlotTopicSelfContained(pg.Topic, req.Topic, out.Characters)
+			if !validLayouts[pg.Layout] {
+				pg.Layout = safeFillLayouts[i%len(safeFillLayouts)]
+			}
 		}
 		out.Pages = append(out.Pages, pg)
 	}
@@ -293,21 +356,30 @@ func buildCanvasSlotFillPrompt(req canvasSlotFillRequest) string {
 	case "sticker_pack":
 		modeHint = fmt.Sprintf("pages 请严格输出 %d 个日常高频表情包（topic 写动作神态与干净浅色背景，copy 写 2~5 字表情配文，layout 留空）。", req.PageCount)
 	case "style_matrix":
-		modeHint = fmt.Sprintf("pages 请严格输出 %d 个适合横评不同手绘画风的画面主题（topic 只写叙事内容，copy 与 layout 留空）。", req.PageCount)
+		modeHint = fmt.Sprintf("pages 请严格输出 %d 个适合横评不同手绘画风的画面主题（每条 topic 必须完全自包含：写清具体是谁、时间地点、可见动作神态与关键物件，40~80字，禁止裸代词「她/他/两人/主角」；copy 与 layout 留空）。", req.PageCount)
 	case "xhs_batch":
 		modeHint = "同时输出 persona（name/niche/audience/tone/pillars/taboos）；pages 请严格输出 4 条差异化初始选题（topic 写高吸引标题，copy 写切入角度，layout 留空）。"
 	default:
-		modeHint = fmt.Sprintf("pages 请严格输出 %d 页连续推进的图文分镜（topic 只写叙事内容或核心要点，不写镜头构图与留白；copy 写精炼画面文案；不要写「封面：」前缀；layout 从 SC-001/IG-007/SC-010/IG-003/SC-020/SC-007/IG-008/SC-025/SC-024/SC-005 中按每页定位挑选，勿全部重复同一编号）。", req.PageCount)
+		modeHint = fmt.Sprintf("pages 请严格输出 %d 页连续推进且【每页完全自包含、无上下文也能独立生图】的图文分镜（copy 写精炼画面文案；不要写「封面：」前缀；layout 从 SC-001/IG-007/SC-010/IG-003/SC-020/SC-007/IG-008/SC-025/SC-024/SC-005 中按每页定位挑选，勿全部重复同一编号）。", req.PageCount)
 	}
 	charHint := "characters 必须为空数组 []。"
 	if req.CharacterCount > 0 {
 		charHint = fmt.Sprintf("characters 必须严格输出 %d 条独立角色（一角一条，绝不能把 2 个角色写在同一条里），每条含简短 name 与 30~60 字可直接生图的单人外貌穿搭 appearance。", req.CharacterCount)
 	}
+	selfContainedRule := ""
+	if req.PresetID != "xhs_batch" {
+		selfContainedRule = `
+5. 【单张自包含铁律 — 极其重要】：生图模型每次只看当前这 1 条 topic，完全不知道上一页和下一页画了什么！
+   - 严禁使用无上下文的裸代词或抽象概括（如「她」「他」「两人」「他们」「主角」「对方」「同上」「继续」「终于回应」「约定」「恍然大悟」）。
+   - 每条 topic（40~90字）必须写齐 4 个可被直接画出来的要素：①具体是谁（用 characters 里的明确角色名 + 简短外貌穿搭特征）；②具体时间与地点；③可见的动作、互动与神态（把心理活动转成画面动作）；④关键故事物件。（仍无需写镜头视角或留白放标题等排版指令，交由画风和图型发挥。）
+   - 反面教材：「她终于回应，两人约定明天继续加班」（缺少人物身份、外貌、场景、可见动作，无法正确生图）。
+   - 正确示范：「深夜的现代开放式办公室，窗外是微亮的城市夜景。短发穿奶油白针织开衫的林晚坐在亮着屏幕的笔记本电脑前，抬起头带着腼腆微笑看向对面轻轻点头；戴细框眼镜穿驼色卫衣的顾沉站在工位旁，手里递过一杯热咖啡，眼睛亮起笑着回应，桌上散落着文件与便利贴。」`
+	}
 	return fmt.Sprintf(`你只需为已锁定的画布模板填充纯内容，严格只输出一个 JSON 对象（不要输出 nodes、edges 或坐标）：
 {
   "title": "6~16字精炼标题",
   "characters": [{"name":"角色名","appearance":"30~60字单人五官发型与标志穿搭"}],
-  "pages": [{"topic":"叙事内容","copy":"精炼文案","layout":"SC-001"}],
+  "pages": [{"topic":"40~90字完全自包含的场景叙事（写清谁+在哪+何时+可见动作神态+关键物件）","copy":"精炼文案","layout":"SC-001"}],
   "persona": {"name":"","niche":"","audience":"","tone":"","pillars":"","taboos":""},
   "copyRequirement": "一句话说明配文语气与互动方向"
 }
@@ -315,7 +387,7 @@ func buildCanvasSlotFillPrompt(req canvasSlotFillRequest) string {
 1. 主题：「%s」（预置类型：%s，画幅：%s，平台：%s）。
 2. %s
 3. %s
-4. 若预置不是 xhs_batch，persona 省略或留空。`, req.Topic, req.PresetID, req.Ratio, req.Platform, charHint, modeHint)
+4. 若预置不是 xhs_batch，persona 省略或留空。%s`, req.Topic, req.PresetID, req.Ratio, req.Platform, charHint, modeHint, selfContainedRule)
 }
 
 func (s *Server) fillCanvasPresetSlots(ctx context.Context, req canvasSlotFillRequest) (canvasSlotFillResult, bool, string) {

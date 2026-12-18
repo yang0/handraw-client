@@ -2632,6 +2632,35 @@ export async function renderCanvas(host, ctx, params = {}) {
           fix: () => focusCanvasNode(pn.id),
         });
       }
+      if (pLen >= 2 && Array.isArray(pn.fields.prompt)) {
+        const knownCharNames = nodes
+          .filter((n) => n.type === "reference" && (n.sourceMode === "generate" || n.defaultRole === "角色长相"))
+          .map((n) => extractCharacterShortName(n))
+          .filter((nm) => nm && nm !== "固定角色" && nm !== "主角");
+        const bareRe = /(?:^|[^a-zA-Z])(她|他|两人|二人|他们|她们|对方|主角|同上|如前)(?:$|[^a-zA-Z])/;
+        const vaguePages = [];
+        pn.fields.prompt.forEach((raw, idx) => {
+          const s = String(raw || "").trim();
+          if (!s) return;
+          const themeLine = s.split(/\r?\n/)[0].replace(/^主题[：:]\s*/, "").trim();
+          const runes = [...themeLine];
+          const hasBare = bareRe.test(themeLine);
+          const namesChar = knownCharNames.some((nm) => themeLine.includes(nm));
+          if (runes.length < 18 || (hasBare && knownCharNames.length > 0 && !namesChar)) {
+            vaguePages.push(idx + 1);
+          }
+        });
+        if (vaguePages.length) {
+          issues.push({
+            severity: "warn",
+            nodeId: pn.id,
+            title: `第 ${vaguePages.slice(0, 6).join("、")}${vaguePages.length > 6 ? "…" : ""} 页主题可能缺少上下文`,
+            detail: "生图模型每次只看单页，建议每页写清具体角色名与穿搭（勿用她/他/两人）、时间地点、可见动作神态与关键物件。",
+            fixLabel: "定位补充",
+            fix: () => focusCanvasNode(pn.id),
+          });
+        }
+      }
     }
 
     for (const on of outNodes) {
@@ -9099,8 +9128,17 @@ export async function renderCanvas(host, ctx, params = {}) {
     toast(`✨ 正在用 AI 将主题拆分为 ${count} 页连续不同场景分镜…`);
     try {
       const refNodes = (state.graph?.nodes || []).filter((n) => n.type === "reference" && (n.refs?.length || n.defaultNote));
-      const refHint = refNodes.length ? "保持同一固定主角形象连贯出场。" : "";
-      const ask = `请将这个主题拆分为 ${count} 张连续推进、各不相同的故事场景图文分镜（严格输出 ${count} 条 fields.prompt，output.repeat 固定为 1，并为每页搭配最匹配的图型 layout）：「${seed}」。${refHint}`;
+      const charDescs = refNodes
+        .filter((n) => n.sourceMode === "generate" || n.defaultRole === "角色长相")
+        .map((n) => {
+          const nm = extractCharacterShortName(n);
+          const note = String(n.defaultNote || "").trim().slice(0, 60);
+          return note ? `${nm}（${note}）` : nm;
+        });
+      const refHint = charDescs.length
+        ? `已知固定角色：${charDescs.join("；")}。请在每页主题中直接写出具体角色名与简短核心穿搭特征。`
+        : (refNodes.length ? "保持同一固定主角形象连贯出场。" : "");
+      const ask = `请将这个主题拆分为 ${count} 张连续推进、各不相同的故事场景图文分镜（严格输出 ${count} 条 fields.prompt，output.repeat 固定为 1，并为每页搭配最匹配的图型 layout）：「${seed}」。${refHint}【极其重要：生图时每张图完全无上下文，每条主题必须 40~90 字完全自包含——严禁使用「她/他/两人/他们/主角/对方/同上」等裸代词或「终于回应/约定」等抽象概括，必须写清具体是谁（名字+穿搭）、具体时间地点、可被画出来的动作神态与关键物件。】`;
       const res = await api("POST", "/api/canvas/assistant", {
         prompt: ask,
         modelRef: state.assistantModelRef || readModelPref("canvas", "text") || "",

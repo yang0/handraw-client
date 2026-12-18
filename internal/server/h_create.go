@@ -993,6 +993,14 @@ func resolveItemRefsAndDirective(baseRefs []string, baseMeta []RunRefMeta, it ge
 		sp := specByPath[strings.ToLower(filepath.Clean(p))]
 		role := strings.TrimSpace(sp.Role)
 		note := strings.TrimSpace(sp.Note)
+		label := strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(sp.Label, "定妆照"), "定妆"))
+		if len(refs) >= 2 && role == "角色长相" && label != "" && !strings.Contains(note, label) {
+			if note != "" {
+				note = note + "（对应角色：「" + label + "」）"
+			} else {
+				note = "对应角色：「" + label + "」"
+			}
+		}
 		roleRule := defaultRefRoleDirective(role)
 		switch {
 		case role != "" && note != "":
