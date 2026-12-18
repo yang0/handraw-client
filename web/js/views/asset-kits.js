@@ -783,11 +783,12 @@ export async function renderAssetKits(root, ctx, params = {}) {
 
   async function openBatchGenerateModal(kit, preselectedKeys = null) {
     if (!kit) return;
-    const [styles, modRes, createMod] = await Promise.all([
-      ensureStylesCatalog(),
-      api("GET", "/api/models").catch(() => ({})),
-      import("./create.js").catch(() => null),
-    ]);
+    try {
+      const [styles, modRes, createMod] = await Promise.all([
+        ensureStylesCatalog(),
+        api("GET", "/api/models").catch(() => ({})),
+        import("./create.js").catch(() => null),
+      ]);
 
     const allItems = [
       ...(kit.characters || []).map((c) => {
@@ -909,7 +910,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
     const styleBtn = el("button", { type: "button", class: "ak-style-cover-btn is-compact" });
     const renderStyleBtn = () => {
       clear(styleBtn);
-      const stObj = findStyle(styles, styleId);
+      const stObj = findStyleObj(styles, styleId);
       const thumb = stObj?.image ? resourceThumbUrl(stObj) : "";
       styleBtn.append(
         thumb ? el("img", { class: "ak-style-cover-thumb", src: thumb, alt: resourceName(stObj) }) : el("span", { class: "ak-style-cover-empty" }, "🎨"),
@@ -1031,6 +1032,9 @@ export async function renderAssetKits(root, ctx, params = {}) {
       el("button", { type: "button", class: "btn btn-sm", onClick: () => closeModal() }, "取消"),
       startBtn,
     ], { className: "modal-wide" });
+    } catch (e) {
+      toast(`打开批量生图弹窗失败：${e?.message || "请重试"}`, { type: "error" });
+    }
   }
 
   function clearSelection() {
