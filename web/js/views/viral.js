@@ -2912,8 +2912,7 @@ export async function renderViral(root, ctx) {
       headActions.append(
         clipperBtn,
         el("button", { type: "button", class: "btn btn-sm", onClick: () => openScreenshotImportModal() }, "📷 截图导入"),
-        el("button", { type: "button", class: "btn btn-sm", onClick: () => openManualAddModal("upload") }, "⬆ 上传素材"),
-        el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => openManualAddModal("link") }, "＋ 链接收录"),
+        el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => openManualAddModal("link") }, "＋ 爆款收录"),
         sizeSwitcher.el
       );
     }
@@ -6190,8 +6189,7 @@ export async function renderViral(root, ctx) {
           el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", justifyContent: "center" } },
             el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => { state.tab = "radar"; updateHeader(); renderBody(); } }, "去对标雷达逛逛"),
             el("button", { type: "button", class: "btn btn-sm", onClick: () => openScreenshotImportModal() }, "📷 截图导入"),
-            el("button", { type: "button", class: "btn btn-sm", onClick: () => openManualAddModal("upload") }, "⬆ 上传素材"),
-            el("button", { type: "button", class: "btn btn-sm", onClick: () => openManualAddModal("link") }, "＋ 链接收录")
+            el("button", { type: "button", class: "btn btn-sm", onClick: () => openManualAddModal("link") }, "＋ 爆款收录")
           )
         )
       );
@@ -8995,7 +8993,7 @@ export async function renderViral(root, ctx) {
       feedbackSlot
     );
 
-    showModal("收录爆款素材", body, [cancelFooterBtn, submitBtn], {
+    showModal("爆款收录", body, [cancelFooterBtn, submitBtn], {
       className: "modal-works-dir-migrate modal-vr-ingest",
       onClose: () => {
         activeModalDeepFetchHook = null;
