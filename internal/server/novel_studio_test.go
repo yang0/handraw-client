@@ -209,13 +209,13 @@ func TestNovelStudioPromoScriptRewriteFormat(t *testing.T) {
 		t.Fatalf("expected manual prose override to stay prose, got %q", eff)
 	}
 	inst := novelRewriteFormatInstructions("promo_script")
-	for _, want := range []string{"闭眼可听", "[场景]", "[画面]", "景别", "[旁白]", "（我）", "[VO]", "[OS]", "[SFX]", "我（", "顶格开头", "随身物品", "半对话半旁白"} {
+	for _, want := range []string{"裸声连贯", "[场景]", "[画面]", "景别", "[旁白]", "（我）", "[SFX]", "我（", "顶格开头", "随身物品", "对话回合完整", "对白起头铁律", "严禁内心 OS"} {
 		if !strings.Contains(inst, want) {
 			t.Fatalf("expected %q in promo_script instructions", want)
 		}
 	}
-	if !strings.Contains(sk.Prompt, "闭眼可听") {
-		t.Fatalf("expected 闭眼可听 rule in first_person_hook prompt")
+	if !strings.Contains(sk.Prompt, "裸声连贯") || !strings.Contains(sk.Prompt, "不要内心 OS") {
+		t.Fatalf("expected 裸声连贯 and 不要内心 OS rules in first_person_hook prompt")
 	}
 	// Round-trip recipe save/load
 	proj := t.TempDir()
