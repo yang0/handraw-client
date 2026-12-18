@@ -2561,7 +2561,7 @@ export function createXhsBatchController({
         onClick: () => openSharedSkillPickerModal({
           selectedIds: node.skillIds || [],
           title: "挂载文案写作 Skill（可选）",
-          onConfirm: (ids) => { node.skillIds = ids; recordEdit(true); },
+          onChange: (ids) => { node.skillIds = ids; recordEdit(true); },
         }),
       }, (node.skillIds || []).length ? `🧩 Skill (${node.skillIds.length})` : "🧩 写作 Skill")
     );
