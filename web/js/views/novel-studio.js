@@ -1,4 +1,4 @@
-import { api, clear, el, showModal, toast } from "../api.js";
+import { api, clear, closeModal, el, showModal, toast } from "../api.js";
 import { openNovelImportModal } from "./article-novel-import.js";
 import { renderNovelAssetsScan } from "./novel-assets-scan.js";
 import { renderNovelReader } from "./novel-reader.js";
@@ -11,6 +11,18 @@ function findStyle(styles, code) {
   return (styles || []).find((s) => resourceId(s) === c || s.number === c) || null;
 }
 
+function charHasTurnaround(ch) {
+  const looks = Array.isArray(ch?.looks) ? ch.looks : [];
+  const active = looks.find((l) => l.id === ch?.activeLookId) || looks[0];
+  return Boolean(
+    active?.refSpecs?.[0]?.path ||
+    active?.refSpecs?.[0]?.localPath ||
+    ch?.refSpecs?.[0]?.path ||
+    ch?.refSpecs?.[0]?.localPath ||
+    looks.some((l) => l?.refSpecs?.[0]?.path || l?.refSpecs?.[0]?.localPath)
+  );
+}
+
 /**
  * Full-lifecycle Novel Studio mounted inside the Article view's "📖 小说" sub-mode (#660-#664).
  */
@@ -20,6 +32,7 @@ export async function renderNovelStudio(host, {
   modRes = {},
   initialProjectDir = "",
   initialTab = "read",
+  initialChapterKey = "",
   onSwitchToNotes = null,
 } = {}) {
   clear(host);
@@ -41,9 +54,16 @@ export async function renderNovelStudio(host, {
     searchQ: "",
     tab: initialTab || "read", // read | rewrite | assets | overview
     readMode: "original", // original | adaptation | split
-    selectedKey: "",
+    selectedKey: initialChapterKey || "",
     selectedAdaptationPath: "",
     chapterData: null,
+    readiness: {
+      loaded: false,
+      kit: null,
+      charCount: 0,
+      castCount: 0,
+      pendingScanCount: 0,
+    },
     loadingChapter: false,
     loadSeq: 0,
     refreshingMeta: false,
@@ -119,6 +139,7 @@ export async function renderNovelStudio(host, {
         st.chapterData = null;
       }
       paintAll();
+      void refreshReadiness();
     } catch (e) {
       toast(e?.message || "加载小说项目失败", { type: "error" });
       paintAll();
@@ -231,12 +252,102 @@ export async function renderNovelStudio(host, {
     }
   }
 
+  function getReturnToNovelPayload(tabOverride = "") {
+    return {
+      projectDir: st.activeDir,
+      chapterKey: st.selectedKey || "",
+      tab: tabOverride || (st.tab === "assets" ? "rewrite" : st.tab) || "rewrite",
+      title: st.manifest?.title || "小说工坊",
+      chapterTitle: st.chapterData?.title || "",
+    };
+  }
+
+  function openLinkedAssetKit(kitIdOverride = "", tabOverride = "") {
+    const kitId = kitIdOverride || st.manifest?.assetKitId || "";
+    if (!kitId) {
+      st.tab = "assets";
+      paintMain();
+      return;
+    }
+    ctx?.go?.("asset-kits", {
+      kitId,
+      returnToNovel: getReturnToNovelPayload(tabOverride),
+    });
+  }
+
+  function syncNavStatus() {
+    const rd = st.readiness;
+    const rwDot = main.querySelector("[data-ns-dot='rewrite']");
+    if (rwDot) {
+      const hasAnyRw = st.flatChapters.some((c) => c.hasAdaptation);
+      rwDot.className = "ns-status-dot" + (hasAnyRw ? " is-ok" : "");
+    }
+    const asDot = main.querySelector("[data-ns-dot='assets']");
+    if (asDot) {
+      if (rd.charCount > 0) asDot.className = "ns-status-dot is-ok";
+      else if (rd.pendingScanCount > 0) asDot.className = "ns-status-dot is-warn";
+      else asDot.className = "ns-status-dot";
+    }
+    const pill = main.querySelector("[data-ns-kit-pill]");
+    if (pill) {
+      if (!rd.loaded) {
+        pill.className = "ns-kit-pill";
+        pill.textContent = "📦 检查资产库…";
+      } else if (rd.charCount === 0 && rd.pendingScanCount > 0) {
+        pill.className = "ns-kit-pill is-warn";
+        pill.textContent = `🎭 待写入 ${rd.pendingScanCount} 项`;
+        pill.title = "已有扫描结果尚未写入资产库，点击前往查看并写入";
+      } else if (rd.charCount === 0) {
+        pill.className = "ns-kit-pill";
+        pill.textContent = "📦 资产库 · 0 角色";
+        pill.title = "尚未建立角色资产，点击前往通盘资产盘点";
+      } else if (rd.castCount === 0) {
+        pill.className = "ns-kit-pill is-warn";
+        pill.textContent = `📦 ${rd.charCount} 角色 · 0 定妆`;
+        pill.title = "已入库但尚未生成定妆照，点击前往资产库定妆";
+      } else {
+        pill.className = "ns-kit-pill is-ok";
+        pill.textContent = `✓ ${rd.charCount} 角色 · ${rd.castCount} 定妆`;
+        pill.title = "点击打开关联资产库";
+      }
+    }
+  }
+
+  async function refreshReadiness() {
+    if (!st.activeDir) return st.readiness;
+    const kitId = st.manifest?.assetKitId || "";
+    const [kitRes, scanRes] = await Promise.all([
+      kitId ? api("GET", `/api/asset-kits/${encodeURIComponent(kitId)}`).catch(() => null) : Promise.resolve(null),
+      api("GET", `/api/novel-studio/assets/scan/last?dir=${encodeURIComponent(st.activeDir)}`).catch(() => null),
+    ]);
+    const kit = kitRes?.kit || null;
+    const chars = Array.isArray(kit?.characters) ? kit.characters : [];
+    const castCount = chars.filter(charHasTurnaround).length;
+    const rep = scanRes?.report || null;
+    const pendingScanCount = rep
+      ? ((rep.characters || []).filter((c) => c.scope === "core" || c.scope === "arc").length +
+         (rep.props || []).filter((p) => p.scope === "core" || p.scope === "arc").length +
+         (rep.scenes || []).filter((s) => s.scope === "core" || s.scope === "arc").length)
+      : 0;
+    st.readiness = {
+      loaded: true,
+      kit,
+      charCount: chars.length,
+      castCount,
+      pendingScanCount,
+    };
+    syncNavStatus();
+    return st.readiness;
+  }
+
   async function turnCurrentToComic(chapterDataOverride = null) {
     const cd = chapterDataOverride || st.chapterData;
     if (!cd) { toast("请先选择一章", { type: "warn" }); return; }
     const hasAdapt = Boolean((cd.adaptationText || "").trim());
+    const chNode = st.flatChapters.find((c) => c.key === cd.key);
+    const existingCanvasId = chNode?.canvasId || cd.adaptationMeta?.canvasId || "";
+
     const goWith = (useAdaptation) => {
-      const chNode = st.flatChapters.find((c) => c.key === cd.key);
       const idx = st.flatChapters.findIndex((c) => c.key === cd.key);
       const prev = idx > 0 ? st.flatChapters[idx - 1] : null;
       ctx?.go?.("canvas", {
@@ -252,25 +363,178 @@ export async function renderNovelStudio(host, {
           chapterTitle: useAdaptation ? (cd.adaptationTitle || cd.title) : cd.title,
           seq: chNode?.seq || (idx + 1),
           useAdaptation,
-          canvasId: chNode?.canvasId || cd.adaptationMeta?.canvasId || "",
+          canvasId: existingCanvasId,
           prevHandoffSummary: prev?.handoffSummary || "",
         },
       });
     };
 
-    if (hasAdapt) {
+    // Fast path: continuing an already created chapter canvas skips the pre-flight card.
+    if (existingCanvasId) {
+      goWith(hasAdapt);
+      return;
+    }
+
+    const rd = await refreshReadiness();
+    const evaluate = () => {
+      const curStyleId = String(st.manifest?.defaultStyleId || rd.kit?.defaultStyleId || "").trim();
+      const curStyle = findStyle(styles, curStyleId);
+      const chars = Array.isArray(rd.kit?.characters) ? rd.kit.characters : [];
+      const textSample = (hasAdapt ? cd.adaptationText : cd.original) || "";
+      const mentioned = textSample
+        ? chars.filter((c) => {
+            const nm = String(c.name || "").trim();
+            if (Array.from(nm).length >= 2 && textSample.includes(nm)) return true;
+            return (c.aliases || []).some((a) => Array.from(String(a || "").trim()).length >= 2 && textSample.includes(String(a).trim()));
+          })
+        : [];
+      const mentionedCast = mentioned.filter(charHasTurnaround).length;
+
+      const scriptOk = hasAdapt;
+      const adaptLen = Array.from((cd.adaptationText || "").trim()).length;
+      const styleOk = Boolean(curStyleId);
+
+      let assetOk = false;
+      let assetDetail = "";
+      let assetActionLabel = "";
+      let assetAction = null;
+      let assetPriority = 0; // 1 = scan/apply, 2 = cast
+      if (chars.length === 0 && rd.pendingScanCount > 0) {
+        assetDetail = `已扫出 ${rd.pendingScanCount} 项核心/本篇资产，尚未写入资产库。`;
+        assetActionLabel = "去写入";
+        assetAction = () => { closeModal(); st.tab = "assets"; paintMain(); };
+        assetPriority = 1;
+      } else if (chars.length === 0) {
+        assetDetail = "关联资产库为空，直接出图容易导致不同分镜里主角长相漂移。";
+        assetActionLabel = "去盘点";
+        assetAction = () => { closeModal(); st.tab = "assets"; paintMain(); };
+        assetPriority = 1;
+      } else if ((mentioned.length > 0 && mentionedCast === 0) || rd.castCount === 0) {
+        assetDetail = mentioned.length > 0
+          ? `已入库 ${chars.length} 位角色，本章提及 ${mentioned.length} 位均尚未生成定妆照。`
+          : `已入库 ${chars.length} 位角色，尚未生成定妆照。`;
+        assetActionLabel = "去定妆";
+        assetAction = () => { closeModal(); openLinkedAssetKit("", "rewrite"); };
+        assetPriority = 2;
+      } else {
+        assetOk = true;
+        assetDetail = mentioned.length > 0
+          ? `本章提及 ${mentioned.length} 位角色（${mentionedCast} 位已定妆），共 ${chars.length} 位在库。`
+          : `已入库 ${chars.length} 位角色（${rd.castCount} 位已定妆）。`;
+        assetActionLabel = "查看资产库";
+        assetAction = () => { closeModal(); openLinkedAssetKit("", "rewrite"); };
+      }
+
+      return {
+        scriptOk,
+        adaptLen,
+        styleOk,
+        curStyle,
+        curStyleId,
+        assetOk,
+        assetDetail,
+        assetActionLabel,
+        assetAction,
+        assetPriority,
+        allOk: scriptOk && styleOk && assetOk,
+      };
+    };
+
+    if (evaluate().allOk) {
       goWith(true);
       return;
     }
-    let close = () => {};
-    const dlg = showModal("本章尚未改写", el("p", { style: { margin: 0, lineHeight: "1.6", fontSize: "13px" } },
-      `「${cd.title}」在当前改编本（${st.adaptation}）下还没有改写稿。推荐先用 AI 改写为紧凑的漫剧剧本再送画布，也可以直接用原作试跑。`
-    ), [
-      { label: "先去改写（推荐）", primary: true, onClick: () => { close(); st.tab = "rewrite"; paintMain(); } },
-      { label: "直接用原作进画布", onClick: () => { close(); goWith(false); } },
-      { label: "取消", onClick: () => close() },
-    ]);
-    close = dlg?._closeSelf || (() => dlg?.close?.());
+
+    const body = el("div", { class: "ns-pf-body" });
+    const skipBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: () => { closeModal(); goWith(hasAdapt); },
+    }, hasAdapt ? "跳过检查，直接进画布 →" : "直接用原作进画布 →");
+    const primaryBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "继续");
+    let primaryAction = () => { closeModal(); goWith(hasAdapt); };
+    primaryBtn.addEventListener("click", () => primaryAction());
+
+    const makeRow = (ok, title, detail, btnLabel, onBtn) => el("div", { class: `ns-pf-row ${ok ? "is-ok" : "is-warn"}` },
+      el("span", { class: "ns-pf-icon", "aria-hidden": "true" }, ok ? "✓" : "!"),
+      el("div", { class: "ns-pf-main" },
+        el("span", { class: "ns-pf-title" }, title),
+        el("span", { class: "ns-pf-detail" }, detail)
+      ),
+      btnLabel ? el("button", { type: "button", class: "btn btn-sm", onClick: onBtn }, btnLabel) : null
+    );
+
+    const renderBody = () => {
+      clear(body);
+      const ev = evaluate();
+      body.appendChild(el("div", { class: "ns-pf-sub" }, `《${st.manifest?.title || "未命名小说"}》 · ${cd.title || ""}`));
+      const list = el("div", { class: "ns-pf-list" },
+        makeRow(
+          ev.scriptOk,
+          "本章文稿",
+          ev.scriptOk ? `已改写（${st.adaptation} · ${ev.adaptLen} 字）` : `当前改编本（${st.adaptation}）下尚未改写，推荐先改为紧凑的漫剧/推文剧本。`,
+          ev.scriptOk ? "" : "去改写",
+          () => { closeModal(); st.tab = "rewrite"; paintMain(); }
+        ),
+        makeRow(
+          ev.styleOk,
+          "默认画风",
+          ev.styleOk ? `${ev.curStyle ? resourceName(ev.curStyle) : ev.curStyleId}${st.manifest?.eraSpec ? " · 已设时代基准" : ""}` : "未设置默认画风，选定后全书定妆与分镜将自动统一画风。",
+          ev.styleOk ? "更换" : "选择画风",
+          () => openResourceDialog({
+            kind: "style",
+            createKind: "style",
+            items: styles,
+            current: ev.curStyleId,
+            title: "选择默认画风",
+            onPick: async (picked) => {
+              const id = resourceId(picked);
+              if (!id) return;
+              await api("POST", "/api/novel-studio/projects/meta", { dir: st.activeDir, defaultStyleId: id });
+              if (st.manifest) st.manifest.defaultStyleId = id;
+              if (rd.kit) rd.kit.defaultStyleId = id;
+              toast(`✓ 已设为默认画风：${resourceName(picked)}`);
+              renderBody();
+            },
+          })
+        ),
+        makeRow(
+          ev.assetOk,
+          "角色资产与定妆",
+          ev.assetDetail,
+          ev.assetActionLabel,
+          ev.assetAction
+        )
+      );
+      body.appendChild(list);
+      if (!ev.assetOk && ev.assetPriority === 1) {
+        body.appendChild(el("div", { class: "ns-pf-tip" }, "💡 建议顺序：先盘点并写入资产库 → 为核心角色生成定妆三视图 → 再进画布，出漫一致性最好。"));
+      }
+      if (ev.allOk) {
+        primaryBtn.textContent = "✨ 全部就绪，进入画布 →";
+        primaryAction = () => { closeModal(); goWith(true); };
+        skipBtn.hidden = true;
+      } else if (!ev.scriptOk) {
+        primaryBtn.textContent = "先去改写本章 →";
+        primaryAction = () => { closeModal(); st.tab = "rewrite"; paintMain(); };
+        skipBtn.hidden = false;
+      } else if (!ev.assetOk && ev.assetPriority === 1) {
+        primaryBtn.textContent = rd.pendingScanCount > 0 ? "去写入资产库 →" : "先去盘点资产 →";
+        primaryAction = ev.assetAction;
+        skipBtn.hidden = false;
+      } else if (!ev.assetOk && ev.assetPriority === 2) {
+        primaryBtn.textContent = "去资产库定妆 →";
+        primaryAction = ev.assetAction;
+        skipBtn.hidden = false;
+      } else {
+        primaryBtn.textContent = "✨ 进入画布转漫画 →";
+        primaryAction = () => { closeModal(); goWith(hasAdapt); };
+        skipBtn.hidden = false;
+      }
+    };
+
+    renderBody();
+    showModal("🎨 转漫画准备检查", body, [skipBtn, primaryBtn], { className: "ns-preflight-modal" });
   }
 
   function openCreateProjectModal() {
@@ -294,8 +558,32 @@ export async function renderNovelStudio(host, {
       el("option", { value: "" }, "暂不关联"),
       ...st.kits.map((k) => el("option", { value: k.id }, `📦 ${k.name}`))
     );
-    let close = () => {};
-    const dlg = showModal("📖 新建独立小说项目", el("div", { class: "col", style: { gap: "12px" } },
+    const cancelBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => closeModal() }, "取消");
+    const createBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm btn-primary",
+      onClick: async () => {
+        const title = titleIn.value.trim();
+        if (!title) { toast("请输入小说名称", { type: "warn" }); return; }
+        createBtn.disabled = true;
+        try {
+          const res = await api("POST", "/api/novel-studio/projects/create", {
+            title,
+            dir: dirIn.value.trim(),
+            createSubdir: subChk.checked,
+            createAssetKit: kitSel.value === "__new__",
+            assetKitId: kitSel.value !== "__new__" ? kitSel.value : "",
+          });
+          closeModal();
+          toast(`✓ 已创建小说项目《${title}》`);
+          await loadProjects(res.dir);
+        } catch (e) {
+          createBtn.disabled = false;
+          toast(e?.message || "创建失败", { type: "error" });
+        }
+      },
+    }, "创建项目");
+    showModal("📖 新建独立小说项目", el("div", { class: "col", style: { gap: "12px" } },
       el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "小说名称"), titleIn),
       el("div", { class: "col", style: { gap: "4px" } },
         el("span", { class: "muted", style: { fontSize: "12px" } }, "存放目录（可自由指定任意本地文件夹）"),
@@ -303,32 +591,7 @@ export async function renderNovelStudio(host, {
         el("label", { class: "row", style: { gap: "5px", alignItems: "center", fontSize: "11.5px" } }, subChk, el("span", { class: "muted" }, "在该目录下自动以小说名新建子文件夹"))
       ),
       el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "关联资产库"), kitSel)
-    ), [
-      { label: "取消", onClick: () => close() },
-      {
-        label: "创建项目",
-        primary: true,
-        onClick: async () => {
-          const title = titleIn.value.trim();
-          if (!title) { toast("请输入小说名称", { type: "warn" }); return; }
-          try {
-            const res = await api("POST", "/api/novel-studio/projects/create", {
-              title,
-              dir: dirIn.value.trim(),
-              createSubdir: subChk.checked,
-              createAssetKit: kitSel.value === "__new__",
-              assetKitId: kitSel.value !== "__new__" ? kitSel.value : "",
-            });
-            close();
-            toast(`✓ 已创建小说项目《${title}》`);
-            await loadProjects(res.dir);
-          } catch (e) {
-            toast(e?.message || "创建失败", { type: "error" });
-          }
-        },
-      },
-    ]);
-    close = dlg?._closeSelf || (() => dlg?.close?.());
+    ), [cancelBtn, createBtn]);
   }
 
   async function openExistingProjectDir() {
@@ -493,7 +756,7 @@ export async function renderNovelStudio(host, {
       }, "📂")
     ) : null;
 
-    sidebar.append(head, st.activeDir ? qIn : null, treeBox, foot);
+    sidebar.append(...[head, st.activeDir ? qIn : null, treeBox, foot].filter(Boolean));
     if (prevScroll > 0) treeBox.scrollTop = prevScroll;
   }
 
@@ -546,7 +809,7 @@ export async function renderNovelStudio(host, {
           el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
             styleBtn,
             kitSel,
-            curKit ? el("button", { type: "button", class: "pc-link-btn", onClick: () => ctx?.go?.("asset-kits", { kitId: curKit.id }) }, "打开资产库 →") : null
+            curKit ? el("button", { type: "button", class: "pc-link-btn", onClick: () => openLinkedAssetKit(curKit.id, "overview") }, "打开资产库 →") : null
           ),
           el("div", { class: "muted", style: { fontSize: "12.5px" } },
             `共 ${st.volumes.length} 卷 · ${total} 章 · 已改写 ${rwCnt} 章 · 已出图 ${doneCnt} 章`
@@ -625,27 +888,50 @@ export async function renderNovelStudio(host, {
       return;
     }
 
+    const makeStepTab = (id, num, lbl, dotKey = "") => el("button", {
+      type: "button",
+      class: "ns-tab-btn ns-tab-step" + (st.tab === id ? " is-active" : ""),
+      onClick: () => { st.tab = id; paintMain(); },
+    },
+      num ? el("span", { class: "ns-step-num" }, String(num)) : null,
+      el("span", null, lbl),
+      dotKey ? el("span", { class: "ns-status-dot", "data-ns-dot": dotKey, "aria-hidden": "true" }) : null
+    );
+    const kitPill = el("button", {
+      type: "button",
+      class: "ns-kit-pill",
+      "data-ns-kit-pill": "1",
+      onClick: () => {
+        if (st.readiness.charCount === 0) {
+          st.tab = "assets";
+          paintMain();
+        } else {
+          openLinkedAssetKit();
+        }
+      },
+    }, "📦 检查资产库…");
     const navBar = el("div", { class: "ns-main-tabs" },
-      el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        title: "折叠/展开章节目录",
-        onClick: () => { st.sidebarCollapsed = !st.sidebarCollapsed; paintSidebar(); },
-      }, st.sidebarCollapsed ? "☰ 展开目录" : "☰"),
-      ...[
-        ["read", "📖 阅读"],
-        ["rewrite", "✍️ 改写"],
-        ["assets", "🎭 资产盘点"],
-        ["overview", "📊 总览"],
-      ].map(([id, lbl]) => el("button", {
-        type: "button",
-        class: "ns-tab-btn" + (st.tab === id ? " is-active" : ""),
-        onClick: () => { st.tab = id; paintMain(); },
-      }, lbl))
+      el("div", { class: "ns-tab-group" },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "折叠/展开章节目录",
+          onClick: () => { st.sidebarCollapsed = !st.sidebarCollapsed; paintSidebar(); },
+        }, st.sidebarCollapsed ? "☰ 展开目录" : "☰"),
+        makeStepTab("read", 1, "阅读"),
+        el("span", { class: "ns-step-sep", "aria-hidden": "true" }, "›"),
+        makeStepTab("rewrite", 2, "改写", "rewrite"),
+        el("span", { class: "ns-step-sep", "aria-hidden": "true" }, "›"),
+        makeStepTab("assets", 3, "资产盘点", "assets"),
+        el("span", { class: "ns-step-divider", "aria-hidden": "true" }),
+        makeStepTab("overview", 0, "总览")
+      ),
+      kitPill
     );
 
     const stage = el("div", { class: "ns-stage" });
     main.append(navBar, stage);
+    syncNavStatus();
 
     const curIdx = st.flatChapters.findIndex((c) => c.key === st.selectedKey);
     const prevHandoff = curIdx > 0 ? (st.flatChapters[curIdx - 1]?.handoffSummary || "") : "";
@@ -686,6 +972,7 @@ export async function renderNovelStudio(host, {
         chapterData: st.chapterData,
         prevHandoff,
         modRes,
+        assetsReady: !st.readiness.loaded || (st.readiness.charCount > 0 && st.readiness.castCount > 0),
         onAdaptationSwitch: async (name) => {
           st.adaptation = name;
           st.selectedAdaptationPath = "";
@@ -704,6 +991,7 @@ export async function renderNovelStudio(host, {
         flatChapters: st.flatChapters,
         modRes,
         ctx,
+        returnToNovel: getReturnToNovelPayload("rewrite"),
         onApplied: (kitId) => {
           if (st.manifest && kitId) st.manifest.assetKitId = kitId;
           void loadTree();
@@ -721,7 +1009,11 @@ export async function renderNovelStudio(host, {
 
   await loadProjects(initialProjectDir);
   return {
-    openProject: (dir, tab = "read") => { st.tab = tab; return loadProjects(dir); },
+    openProject: async (dir, tab = "read", chapterKey = "") => {
+      st.tab = tab;
+      if (chapterKey) st.selectedKey = chapterKey;
+      await loadProjects(dir);
+    },
     dispose: () => cleanupTab(),
   };
 }

@@ -39,6 +39,7 @@ export function renderNovelRewrite(host, {
   chapterData = null,
   prevHandoff = "",
   modRes = {},
+  assetsReady = true,
   onAdaptationSwitch = null,
   onTreeRefresh = null,
   onOpenChapter = null,
@@ -1118,9 +1119,11 @@ export function renderNovelRewrite(host, {
         saveBtn,
         el("button", {
           type: "button",
-          class: "btn btn-sm btn-primary",
+          class: assetsReady ? "btn btn-sm btn-primary" : "btn btn-sm",
+          style: assetsReady ? undefined : { display: "inline-flex", alignItems: "center", gap: "5px" },
+          title: assetsReady ? "进入画布将本章转为漫画" : "资产库尚未完成定妆，点击后将打开准备检查卡",
           onClick: async () => { if (st.dirty) await saveDraft(true); onTurnComic?.(); },
-        }, "🎨 转漫画 →")
+        }, "🎨 转漫画 →", assetsReady ? null : el("span", { class: "ns-status-dot is-warn", "aria-hidden": "true" }))
       )
     );
 

@@ -1208,7 +1208,7 @@ export async function renderArticle(root, ctx, params = {}) {
     if (novelStudioRoot) novelStudioRoot.classList.add("hidden");
     if (articleEditorRoot) articleEditorRoot.classList.remove("hidden");
   };
-  const enterNovelStudioMode = async ({ projectDir = "", tab = "read" } = {}) => {
+  const enterNovelStudioMode = async ({ projectDir = "", tab = "read", chapterKey = "" } = {}) => {
     if (state.dirty) await flushAutoSave().catch(() => {});
     if (articleEditorRoot) articleEditorRoot.classList.add("hidden");
     if (novelStudioRoot) novelStudioRoot.classList.remove("hidden");
@@ -1220,10 +1220,11 @@ export async function renderArticle(root, ctx, params = {}) {
         modRes,
         initialProjectDir: projectDir || "",
         initialTab: tab || "read",
+        initialChapterKey: chapterKey || "",
         onSwitchToNotes: exitNovelStudioMode,
       });
     } else if (novelStudioCtrl && projectDir) {
-      await novelStudioCtrl.openProject(projectDir, tab || "read");
+      await novelStudioCtrl.openProject(projectDir, tab || "read", chapterKey || "");
     }
   };
 
@@ -9629,7 +9630,7 @@ export async function renderArticle(root, ctx, params = {}) {
   refreshRun().catch(() => {});
   syncActiveRunsPoller();
   if (params.mode === "novel") {
-    await enterNovelStudioMode({ projectDir: params.novelProjectDir || "", tab: params.novelTab || "read" });
+    await enterNovelStudioMode({ projectDir: params.novelProjectDir || "", tab: params.novelTab || "read", chapterKey: params.novelChapterKey || "" });
   } else if (params.openVaultFile) await openVaultFile(params.openVaultFile);
   else if (params.docId) await loadDraft(params.docId);
   else if (state.viewMode === "asset" && state.activeAsset) {

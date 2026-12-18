@@ -59,6 +59,7 @@ export function renderNovelAssetsScan(host, {
   flatChapters = [],
   modRes = {},
   ctx = null,
+  returnToNovel = null,
   onApplied = null,
 } = {}) {
   clear(host);
@@ -565,7 +566,7 @@ export function renderNovelAssetsScan(host, {
       toast(`✓ 已写入资产库：新增 ${res.addedChars} / 合并 ${res.mergedChars} 角色与妖兽 · ${res.addedProps} 道具 · ${res.addedScenes} 场景`);
       onApplied?.(res.assetKitId);
       if (goToKit && res.assetKitId) {
-        ctx?.go?.("asset-kits", { kitId: res.assetKitId });
+        ctx?.go?.("asset-kits", { kitId: res.assetKitId, ...(returnToNovel ? { returnToNovel } : {}) });
       }
     } catch (e) {
       toast(e?.message || "写入资产库失败", { type: "error" });

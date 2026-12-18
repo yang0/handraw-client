@@ -1788,6 +1788,23 @@ export async function renderAssetKits(root, ctx, params = {}) {
 
     // Main area
     const main = el("section", { class: "ak-main" });
+    const retNovel = params?.returnToNovel && params.returnToNovel.projectDir ? params.returnToNovel : null;
+    if (retNovel) {
+      const chHint = retNovel.chapterTitle ? ` · ${retNovel.chapterTitle}` : "";
+      main.appendChild(el("div", { class: "ak-return-bar" },
+        el("span", null, `正在为《${retNovel.title || "小说项目"}》${chHint} 准备资产与定妆`),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          onClick: () => ctx?.go?.("article", {
+            mode: "novel",
+            novelProjectDir: retNovel.projectDir,
+            novelTab: retNovel.tab || "rewrite",
+            novelChapterKey: retNovel.chapterKey || "",
+          }),
+        }, `← 返回《${retNovel.title || "小说"}》继续转漫画`)
+      ));
+    }
     if (!kit) {
       main.appendChild(el("div", { class: "muted", style: { padding: "40px", textAlign: "center" } }, "正在加载资产库…"));
     } else if (ui.showTrash) {
