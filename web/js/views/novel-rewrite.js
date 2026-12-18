@@ -4,9 +4,8 @@ import { computeParagraphDiff } from "./article-diff.js";
 
 const FALLBACK_SKILLS = [
   { id: "comic_drama", icon: "🎬", label: "AI 漫剧剧本", desc: "常见可见动作 + 运动冷开场 + 短台词 + 集尾卡点，专为 AI 出图/漫剧优化", source: "shuohao-skills / drama-skills", license: "Apache-2.0 / MIT", defaultRunes: 1800, defaultFormat: "script_md", placeholder: "补充改写要求（可选），如：重点突出动作神态、强化双方对峙、每段不超过两句…", prompt: "" },
-  { id: "motion_comic", icon: "🎞️", label: "动态漫分镜", desc: "1 图 1 拍快节奏解说漫：自包含画面 + 每拍必有旁白 + 超短对话/独白/VO/音效", source: "Built-in（参考 shuohao-skills / drama-skills 动作纪律）", license: "MIT", defaultRunes: 2200, defaultFormat: "motion_comic", placeholder: "补充改写要求（可选），如：旁白偏吐槽爽感、加快打脸切换节奏、每章拆 15 拍左右…", prompt: "" },
   { id: "short_drama_adapt", icon: "🎭", label: "短剧冲突改编", desc: "冲突四步咬合 + 晚进早出 + 心理外化为改变处境的实打实行动", source: "zenstory-ai/drama-skills", license: "MIT", defaultRunes: 1800, defaultFormat: "script_md", placeholder: "补充改写要求（可选），如：突出反派施压、把核心物证提前亮出…", prompt: "" },
-  { id: "first_person_hook", icon: "🔥", label: "第一人称推文", desc: "强代入感第一人称 + 黄金 3 句钩子 + 短句快节奏 + 章尾强卡点", source: "drama-skills + 推文节奏法", license: "MIT", defaultRunes: 1600, placeholder: "补充改写要求（可选），如：口语更犀利、主角偏腹黑爽感…", prompt: "" },
+  { id: "first_person_hook", icon: "🔥", label: "第一人称推文", desc: "闭眼可听的漫画推文剧本：场景底座 + 连贯第一人称广播剧口播 + 可选对白/VO/OS/SFX", source: "drama-skills + 推文节奏法", license: "MIT", defaultRunes: 1800, defaultFormat: "promo_script", placeholder: "补充改写要求（可选），如：口语更犀利、主角偏腹黑爽感、多用短句反转、保留某个原著金句…", prompt: "" },
   { id: "human_fiction", icon: "🪶", label: "去 AI 味润色", desc: "消除翻案腔与机器感，让人物靠选择与对白自己把事做出来", source: "KKKKhazix/human-writing", license: "MIT", defaultRunes: 2200, placeholder: "补充改写要求（可选），如：偏克制冷峻文学风 / 偏烟火气生活流…", prompt: "" },
   { id: "faithful_compact", icon: "✂️", label: "精简忠实", desc: "严守原著视角、文风与包袱，精准删水压缩篇幅", source: "drama-skills 压缩法", license: "MIT", defaultRunes: 1800, placeholder: "补充改写要求（可选），如：保留原著某段对话、重点压缩背景说明…", prompt: "" },
   { id: "suspense_fast", icon: "⚡", label: "悬疑快节奏", desc: "放大信息差、倒计时压迫与反转张力", source: "Built-in", license: "MIT", defaultRunes: 1800, placeholder: "补充改写要求（可选），如：强化诡异氛围、提前埋下某个物证线索…", prompt: "" },
@@ -43,10 +42,12 @@ export function renderNovelRewrite(host, {
   onTurnComic = null,
 } = {}) {
   clear(host);
-  const normPreset = (recipe?.preset === "comic_script" || !recipe?.preset) ? "comic_drama" : recipe.preset;
+  const normPreset = (recipe?.preset === "comic_script" || !recipe?.preset)
+    ? "comic_drama"
+    : (recipe.preset === "motion_comic" ? "first_person_hook" : recipe.preset);
   const st = {
     skills: FALLBACK_SKILLS.slice(),
-    curRecipe: { preset: normPreset, format: "", narrativePov: "third_limited", targetRunes: 1800, narrationMaxRunes: 30, dialogueMaxRunes: 14, monologueMaxRunes: 12, keepDialogues: true, deAI: false, stylePrompt: "", ...recipe, preset: normPreset },
+    curRecipe: { preset: normPreset, format: "", narrativePov: "third_limited", targetRunes: 1800, keepDialogues: true, deAI: false, stylePrompt: "", ...recipe, preset: normPreset },
     draft: chapterData?.adaptationText || "",
     handoff: chapterData?.adaptationMeta?.handoffSummary || "",
     title: chapterData?.adaptationTitle || chapterData?.title || "",
@@ -505,9 +506,10 @@ export function renderNovelRewrite(host, {
           }
         });
 
-        const effFormat = st.curRecipe.format || curPreset.defaultFormat || "prose";
-        const fmtSel = el("select", { class: "select select-sm nsrw-len-sel", title: "输出格式：动态漫分镜 / 标准 Markdown 短剧剧本 / 片场三角符号 / 纯小说体", "aria-label": "输出格式" },
-          el("option", { value: "motion_comic", selected: effFormat === "motion_comic" }, "动态漫分镜"),
+        const rawFmt = st.curRecipe.format === "motion_comic" ? "" : st.curRecipe.format;
+        const effFormat = rawFmt || curPreset.defaultFormat || "prose";
+        const fmtSel = el("select", { class: "select select-sm nsrw-len-sel", title: "输出格式：推文剧本（闭眼可听）/ 标准 Markdown 短剧剧本 / 片场三角符号 / 纯小说体", "aria-label": "输出格式" },
+          el("option", { value: "promo_script", selected: effFormat === "promo_script" }, "推文剧本"),
           el("option", { value: "script_md", selected: effFormat === "script_md" }, "剧本(MD)"),
           el("option", { value: "script_triangle", selected: effFormat === "script_triangle" }, "片场(△▲)"),
           el("option", { value: "prose", selected: effFormat === "prose" }, "小说体")
@@ -515,41 +517,7 @@ export function renderNovelRewrite(host, {
         fmtSel.addEventListener("change", () => {
           st.curRecipe.format = fmtSel.value;
           scheduleRecipeSave();
-          paint();
         });
-
-        const makeMcLimit = (label, key, def, min, max, hint) => {
-          const curVal = Number(st.curRecipe[key]) > 0 ? Number(st.curRecipe[key]) : def;
-          const inp = el("input", {
-            type: "number",
-            class: "nsrw-mc-input mono",
-            min: String(min),
-            max: String(max),
-            step: "1",
-            value: String(curVal),
-            title: hint,
-            "aria-label": `${label}字数上限`,
-          });
-          inp.addEventListener("change", () => {
-            let v = parseInt(inp.value, 10);
-            if (!Number.isFinite(v) || v < min) v = min;
-            if (v > max) v = max;
-            inp.value = String(v);
-            st.curRecipe[key] = v;
-            scheduleRecipeSave();
-          });
-          return el("label", { class: "nsrw-mc-limit-item", title: hint },
-            el("span", { class: "muted" }, `${label}≤`),
-            inp,
-            el("span", { class: "muted" }, "字")
-          );
-        };
-        const mcLimitsRow = effFormat === "motion_comic" ? el("div", { class: "nsrw-mc-limits" },
-          makeMcLimit("旁白", "narrationMaxRunes", 30, 10, 200, "每拍旁白字数上限（默认 30，10–200）"),
-          makeMcLimit("对话", "dialogueMaxRunes", 14, 4, 80, "每拍单句对话字数上限（默认 14，4–80）"),
-          makeMcLimit("独白", "monologueMaxRunes", 12, 4, 80, "每拍内心独白字数上限（默认 12，4–80）"),
-          el("span", { class: "muted nsrw-mc-hint" }, "每拍必有旁白")
-        ) : null;
 
         const lenListId = "nsrw-len-datalist";
         const lenList = el("datalist", { id: lenListId },
@@ -631,7 +599,6 @@ export function renderNovelRewrite(host, {
                 onClick: () => appendQuickChip(txt),
               }, `+ ${txt}`))
             ),
-            mcLimitsRow,
             el("div", { class: "nsrw-composer-foot" },
               el("div", { class: "row", style: { gap: "6px", alignItems: "center", minWidth: "0", flexWrap: "wrap" } },
                 fmtSel,

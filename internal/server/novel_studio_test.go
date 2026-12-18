@@ -188,54 +188,38 @@ func TestNovelStudioFullLifecycle(t *testing.T) {
 	}
 }
 
-func TestNovelStudioMotionComicRewriteFormat(t *testing.T) {
-	sk := getNovelRewriteSkill("motion_comic")
-	if sk.ID != "motion_comic" || sk.DefaultFormat != "motion_comic" {
-		t.Fatalf("unexpected motion_comic skill: %+v", sk)
+func TestNovelStudioPromoScriptRewriteFormat(t *testing.T) {
+	sk := getNovelRewriteSkill("first_person_hook")
+	if sk.ID != "first_person_hook" || sk.DefaultFormat != "promo_script" {
+		t.Fatalf("unexpected first_person_hook skill: %+v", sk)
 	}
-	if eff := resolveEffectiveRewriteFormat("", sk); eff != "motion_comic" {
-		t.Fatalf("expected motion_comic default format, got %q", eff)
+	// Legacy motion_comic maps cleanly to first_person_hook / promo_script
+	if legacy := getNovelRewriteSkill("motion_comic"); legacy.ID != "first_person_hook" {
+		t.Fatalf("expected legacy motion_comic -> first_person_hook, got %q", legacy.ID)
 	}
-	// Default limits: 30 / 14 / 12
-	n, d, m := resolveMotionComicLimits(NovelAdaptationRecipe{})
-	if n != 30 || d != 14 || m != 12 {
-		t.Fatalf("expected default limits 30/14/12, got %d/%d/%d", n, d, m)
+	if eff := resolveEffectiveRewriteFormat("motion_comic", sk); eff != "promo_script" {
+		t.Fatalf("expected legacy motion_comic format -> promo_script, got %q", eff)
 	}
-	// Clamp bounds
-	n, d, m = resolveMotionComicLimits(NovelAdaptationRecipe{NarrationMaxRunes: 3, DialogueMaxRunes: 500, MonologueMaxRunes: 1})
-	if n != 10 || d != 80 || m != 4 {
-		t.Fatalf("expected clamped limits 10/80/4, got %d/%d/%d", n, d, m)
-	}
-	// Custom limits reflected in prompt instructions without rendering flags
-	rec := NovelAdaptationRecipe{
-		Name:              "动态漫版",
-		Preset:            "motion_comic",
-		Format:            "motion_comic",
-		NarrationMaxRunes: 25,
-		DialogueMaxRunes:  10,
-		MonologueMaxRunes: 8,
-	}
-	inst := novelRewriteFormatInstructions("motion_comic", rec)
-	for _, want := range []string{"第 01 拍", "画面", "旁白", "对话", "独白", "VO", "音效", "每拍必有", "≤ 25 字", "≤ 10 字", "≤ 8 字"} {
+	inst := novelRewriteFormatInstructions("promo_script")
+	for _, want := range []string{"闭眼可听", "[场景]", "（我）", "[VO]", "[OS]", "[SFX]", "我（", "不加序号"} {
 		if !strings.Contains(inst, want) {
-			t.Fatalf("expected %q in motion_comic instructions", want)
+			t.Fatalf("expected %q in promo_script instructions", want)
 		}
 	}
-	for _, forbid := range []string{"是否进画面", "仅口播不进图"} {
-		if strings.Contains(inst, forbid) {
-			t.Fatalf("unexpected rendering flag %q in motion_comic instructions", forbid)
-		}
+	if !strings.Contains(sk.Prompt, "闭眼可听") {
+		t.Fatalf("expected 闭眼可听 rule in first_person_hook prompt")
 	}
 	// Round-trip recipe save/load
 	proj := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(proj, "02-改写稿", "动态漫版"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(proj, "02-改写稿", "漫画推文版"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveAdaptationRecipe(proj, "动态漫版", rec); err != nil {
+	rec := NovelAdaptationRecipe{Name: "漫画推文版", Preset: "first_person_hook", Format: "promo_script", TargetRunes: 1800}
+	if err := saveAdaptationRecipe(proj, "漫画推文版", rec); err != nil {
 		t.Fatalf("saveAdaptationRecipe: %v", err)
 	}
-	loaded := loadAdaptationRecipe(proj, "动态漫版")
-	if loaded.Format != "motion_comic" || loaded.NarrationMaxRunes != 25 || loaded.DialogueMaxRunes != 10 || loaded.MonologueMaxRunes != 8 {
+	loaded := loadAdaptationRecipe(proj, "漫画推文版")
+	if loaded.Preset != "first_person_hook" || loaded.Format != "promo_script" {
 		t.Fatalf("unexpected loaded recipe: %+v", loaded)
 	}
 }

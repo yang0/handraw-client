@@ -189,7 +189,7 @@ func (s *Server) executeSingleNovelRewrite(ctx context.Context, projAbs, adaptat
 	var sys strings.Builder
 	sys.WriteString("你是资深小说改编与漫剧编剧。请严格按照以下内置 Skill、输出格式与改写参数，将给定原作改写为高质量中文改编稿。\n\n")
 	sys.WriteString(skill.Prompt + "\n\n")
-	sys.WriteString(novelRewriteFormatInstructions(effFormat, recipe) + "\n")
+	sys.WriteString(novelRewriteFormatInstructions(effFormat) + "\n")
 	if recipe.DeAI && skill.ID != "human_fiction" {
 		sys.WriteString(novelRewriteDeAIOverlay + "\n")
 	}

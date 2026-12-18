@@ -1,7 +1,6 @@
 package server
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
 )
@@ -22,14 +21,14 @@ type NovelRewriteSkill struct {
 	Source        string `json:"source,omitempty"`
 	License       string `json:"license,omitempty"`
 	DefaultRunes  int    `json:"defaultRunes,omitempty"`
-	DefaultFormat string `json:"defaultFormat,omitempty"` // script_md | script_triangle | motion_comic | prose
+	DefaultFormat string `json:"defaultFormat,omitempty"` // script_md | script_triangle | promo_script | prose
 	Placeholder   string `json:"placeholder"`
 	Prompt        string `json:"prompt"`
 }
 
 func resolveEffectiveRewriteFormat(recipeFormat string, skill NovelRewriteSkill) string {
 	switch strings.ToLower(strings.TrimSpace(recipeFormat)) {
-	case "script_md", "script_triangle", "motion_comic", "prose":
+	case "script_md", "script_triangle", "promo_script", "prose":
 		return strings.ToLower(strings.TrimSpace(recipeFormat))
 	}
 	if skill.DefaultFormat != "" {
@@ -38,26 +37,7 @@ func resolveEffectiveRewriteFormat(recipeFormat string, skill NovelRewriteSkill)
 	return "prose"
 }
 
-func resolveMotionComicLimits(recipe NovelAdaptationRecipe) (narration, dialogue, monologue int) {
-	clamp := func(v, def, minV, maxV int) int {
-		if v <= 0 {
-			return def
-		}
-		if v < minV {
-			return minV
-		}
-		if v > maxV {
-			return maxV
-		}
-		return v
-	}
-	narration = clamp(recipe.NarrationMaxRunes, 30, 10, 200)
-	dialogue = clamp(recipe.DialogueMaxRunes, 14, 4, 80)
-	monologue = clamp(recipe.MonologueMaxRunes, 12, 4, 80)
-	return
-}
-
-func novelRewriteFormatInstructions(format string, recipe NovelAdaptationRecipe) string {
+func novelRewriteFormatInstructions(format string) string {
 	switch format {
 	case "script_md":
 		return `【输出格式 · 标准 Markdown 短剧剧本（源自 drama-skills, MIT，严格遵守）】
@@ -108,34 +88,43 @@ func novelRewriteFormatInstructions(format string, recipe NovelAdaptationRecipe)
 林遥OS：三年了，这笔账该算清了。
 【音效】打印机吐纸声。`
 
-	case "motion_comic":
-		maxNar, maxDial, maxMono := resolveMotionComicLimits(recipe)
-		return fmt.Sprintf(`【输出格式 · 动态漫分镜（逐拍 1 图 = 1 拍，严格遵守）】
-按快节奏语音 + 图片轮播的节奏，将本章拆解为连续的「拍」（每拍对应 1 张独立画面）。严禁写成普通小说散文段，也不要混用 `+"`## 场1`"+` 或 `+"`△/▲`"+` 格式。第 1 拍直接进入故事动作与冲突，不要做封面页。
+	case "promo_script":
+		return `【输出格式 · 漫画推文剧本（闭眼可听 · 广播剧级连贯，严格遵守）】
+核心原则是**「声音驱动画面，闭眼可听」**：把所有 ` + "`[场景]`" + ` 与场头删掉，只把剩下的第一人称正文叙述、对白、` + "`[VO]`" + `、` + "`[OS]`" + `、` + "`[SFX]`" + ` 顺着念下来，必须是一段完整、丝滑、不断层的广播剧/有声书故事。禁止用 ` + "`1. 2. 3.`" + ` 编号把叙事切碎，也不要混用 ` + "`△/▲`" + `；第 1 场第 1 段直接进入故事冲突，不要做封面页。
 
-每拍必须严格按以下 Markdown 结构输出：
-- 集标题（全文开头写一次）：`+"`# 【本集标题】`"+`
-- 拍标题：`+"`### 第 01 拍 · 景别`"+`（编号两位起递增；景别从 特写 / 近景 / 中景 / 全景 / 俯拍 / 仰拍 中选一）
-- `+"`- **画面**：`"+`**每拍必有**。40–90 字的完全自包含画面描述：写清角色准确姓名与简短外观/服装（严禁「她/他/两人/主角/对方/同上」等裸代词）、具体时间与地点、看得见的动作与神态、关键道具状态；只写常见易画动作，不写抽象心理结论。
-- `+"`- **旁白**：`"+`**每拍必有**。严格 ≤ %d 字。主叙事口播句，短促口语、有推进感，不要附加任何「进不进画面/字幕位置」等制作说明。
-- `+"`- **对话**：`"+`可选，无则整行省略。格式为 `+"`角色名：台词`"+`（台词不加引号），严格 ≤ %d 字（仅计台词本身）；每拍最多 1–2 句短交锋。
-- `+"`- **独白**：`"+`可选，无则整行省略。格式为 `+"`角色名OS：内心独白`"+`，严格 ≤ %d 字（仅计独白本身），用于点睛吐槽或言行反差。
-- `+"`- **VO**：`"+`可选，无则整行省略。格式为 `+"`说话人/来源：简短画外音`"+`（如电话声、广播声、门外喊声）。
-- `+"`- **音效**：`"+`可选，无则整行省略。1–4 字简短拟声词或音效提示（如 `+"`啪！`"+`、`+"`咔嚓！`"+`、`+"`叮——`"+`）。
+必须按以下结构输出：
+- 集标题（可选，全文开头写一次）：` + "`# 【本集标题】`" + `
+- 场景标题（每换时空才起新场）：` + "`## 场1 内 · 地点 · 时间/天气`" + `（空间只写「内」「外」或「内外」）
+- 人物行（紧接场头）：` + "`人物：林遥（我）、办事员`" + `（必须在主角本名后注明 ` + "`（我）`" + `，用于绑定角色）
+- 场景视觉底座（紧接人物行）：` + "`[场景] ...`" + ` 一次性写清该场的环境、光线、氛围、人物外貌/穿搭、初始站位与关键道具。**` + "`[场景]`" + ` 仅供下游画师/生图参考，绝不承担剧情推进，严禁把关键数字、物证或转折只藏在 ` + "`[场景]`" + ` 里不念出来。**
+- 第一人称连贯叙述段：自然短段（每段 1–3 句），**不加序号或项目符号**。像真人讲故事一样有钩子、情绪反应和自然衔接，同时顺带写出具体可见动作（方便下游按段自然切图）。对其他角色直呼姓名或身份，少用裸「他/她」。所有关键数字、物证、结果都必须直接写进叙述或对白里。
+- 对白行：主角写 ` + "`我（可选具体动作提示）：台词`" + `，其他角色写 ` + "`角色名（可选具体动作提示）：台词`" + `；台词不加引号，短促好念。括号里只写可表演的具体动作，不写抽象情绪词。
+- 可选制作标签（克制使用，无则省略）：
+  - ` + "`[VO] ...`" + ` 主角的内心独白、吐槽或反差心声
+  - ` + "`[OS] 说话人/来源：...`" + ` 同一场景画外别人的声音（如门外喊话、电话那头）
+  - ` + "`[SFX] ...`" + ` 简短拟声词或音效（如 ` + "`啪！`" + `、` + "`咔嚓！`" + `、` + "`滋啦。`" + `）
+- 不要依赖 ` + "`[画面文字]`" + ` 单独交代剧情信息。
 
 格式示例：
-### 第 01 拍 · 近景
-- **画面**：傍晚社区服务台内，林遥（黑长直低马尾、浅杏针织衫）把一张手写回执拍在台面上，食指用力点住右上角，眼神凌厉；窗口后的办事员（深蓝工装）微微后仰。
-- **旁白**：卡着五点交的材料，对方却一口咬定我超时了。
-- **对话**：林遥：看清楚，五点前交的！
-- **独白**：林遥OS：还好我早留了底。
-- **音效**：啪！
+## 场1 内 · 社区服务台 · 傍晚
+人物：林遥（我）、办事员
+[场景] 傍晚的社区服务大厅，夕阳斜照在泛白的玻璃台面上，只剩三号窗口亮着灯。林遥（黑长直低马尾、浅杏针织衫）站在窗外，手里攥着一张折过的手写回执；窗口内坐着穿深蓝工装的办事员，身旁摆着一台白色热敏打印机。
 
-### 第 02 拍 · 特写
-- **画面**：傍晚社区服务台窗口旁，一台白色热敏打印机正吐出机打回执，纸面清晰印着时间「16:52」；林遥（浅杏针织衫袖口）伸手准备去接。
-- **旁白**：话音刚落，他身后的打印机却突然响了。
-- **VO**：走廊同事：别吵了，后台回执出来了！
-- **音效**：滋啦——`, maxNar, maxDial, maxMono)
+我是卡着五点交的材料，结果窗口里的办事员连眼皮都没抬，直接把我的文件夹推了回来。
+
+办事员（低头戳键盘）：超时了，明天再来。
+
+我当场气笑了。还好早上出门多留了个心眼，我反手把那张手写回执拍在玻璃台上，食指死死点住右上角。
+[SFX] 啪！
+
+我（压低声音）：你看清楚，我是五点前交的。
+
+[VO] 当着这么多监控的面，我倒要看看他怎么赖账。
+
+话音刚落，办事员还没来得及张嘴，他身后的热敏打印机突然自己响了起来，慢吞吞吐出一张纸条，上面清清楚楚印着提交时间：十六点五十二分。
+[SFX] 滋啦。
+
+[OS] 走廊同事：别吵了！后台的机打回执刚出来了！`
 
 	default: // prose
 		return `【输出格式 · 纯净小说体】
@@ -175,27 +164,6 @@ var builtinNovelRewriteSkills = []NovelRewriteSkill{
 6. **结尾必留悬念（治断头戏）**：最后一拍必须落在具体悬念上——一句没说完的话、一个突然的动作、一张曝光的物证或一声异响，绝不平收。`,
 	},
 	{
-		ID:            "motion_comic",
-		Icon:          "🎞️",
-		Label:         "动态漫分镜",
-		Desc:          "1 图 1 拍快节奏解说漫：自包含画面 + 每拍必有旁白 + 超短对话/独白/VO/音效",
-		Source:        "Built-in（参考 shuohao-skills / drama-skills 动作纪律）",
-		License:       "MIT",
-		DefaultRunes:  2200,
-		DefaultFormat: "motion_comic",
-		Placeholder:   "补充改写要求（可选），如：旁白偏吐槽爽感、加快打脸切换节奏、每章拆 15 拍左右…",
-		Prompt: `你正在执行「动态漫分镜（解说漫）」改写 Skill，面向快节奏语音 + 图片轮播的动态漫制作。请严格遵守以下创作纪律：
-
-1. **一图一拍，旁白穿线**：每一拍对应 1 张独立画面（约 2–4 秒语速）。旁白是整集的叙事骨架，**每一拍都必须有旁白**，用短促、上头、有悬念感的口语把剧情往前推，前后两拍衔接丝滑，不要断层。
-2. **第 1 拍直入冲突（禁封面页）**：不要写封面、人物介绍或空洞环境铺垫，第 1 拍直接切入带动作的危机、反差、羞辱或反常画面。
-3. **画面完全自包含 + 常见易画动作**：每一拍的画面都会独立交给下游生图，因此每拍必须重新写出登场角色的准确姓名与简短外观/服装、具体时间与地点、可见动作/表情及关键道具，严禁使用「她/他/两人/同上」等裸代词；只写常见可画动作（拍桌、递出、回头、拉住、甩开、后退），禁写抽象情绪标签或复杂多物物理交互。
-4. **对话、独白、VO 宁缺毋滥且严控字数**：
-   - 不是每一拍都要塞满对话和独白；只在能制造交锋、反差、笑点或情绪爆点时加入，没有就省略该行。
-   - 严守格式说明里指定的旁白、对话、内心独白字数上限，绝不写成大段长台词。
-5. **景别轮换与道具连戏**：相邻两拍交替使用不同景别（如 中景 → 近景 → 特写 → 全景）避免轮播呆板；保持人物站位、服饰与关键道具在相邻拍之间连续一致。
-6. **尾拍强卡点**：最后一拍停在反转揭晓前、一句没说完的话、突然出现的物证或异响上，绝不平收。`,
-	},
-	{
 		ID:           "short_drama_adapt",
 		Icon:         "🎭",
 		Label:        "短剧冲突改编",
@@ -218,21 +186,23 @@ var builtinNovelRewriteSkills = []NovelRewriteSkill{
 5. **巧合只送麻烦，不白送退路**：关键转折靠人物抉择与代价推动，不靠天降外援或对手突然失智。`,
 	},
 	{
-		ID:           "first_person_hook",
-		Icon:         "🔥",
-		Label:        "第一人称推文",
-		Desc:         "强代入感第一人称 + 黄金 3 句钩子 + 短句快节奏 + 章尾强卡点",
-		Source:       "drama-skills + 推文节奏法",
-		License:      "MIT",
-		DefaultRunes: 1600,
-		Placeholder:  "补充改写要求（可选），如：口语更犀利、主角偏腹黑爽感、多用短段落…",
-		Prompt: `你正在执行「第一人称爆款推文」改写 Skill：
+		ID:            "first_person_hook",
+		Icon:          "🔥",
+		Label:         "第一人称推文",
+		Desc:          "闭眼可听的漫画推文剧本：场景底座 + 连贯第一人称广播剧口播 + 可选对白/VO/OS/SFX",
+		Source:        "drama-skills + 推文节奏法",
+		License:       "MIT",
+		DefaultRunes:  1800,
+		DefaultFormat: "promo_script",
+		Placeholder:   "补充改写要求（可选），如：口语更犀利、主角偏腹黑爽感、多用短句反转、保留某个原著金句…",
+		Prompt: `你正在执行「第一人称漫画推文剧本」改写 Skill。请严格遵守以下创作纪律：
 
-1. **强代入第一人称**：全程紧贴主角视角（「我」），只写主角当下能看见、听见和算计的事，杜绝全知上帝视角剧透。
-2. **开篇黄金 3 句**：前 3 句必须直接抛出危机、反差、羞辱或反常事实，绝不用环境描写或「我叫XX，今年二十岁」慢热开场。
-3. **首章/前段四要素自然交代**：若本章含开篇前提，需在推进冲突的过程中顺带交代：主角是谁、从哪来（反差/隐藏身份）、凭什么能做到（底牌/依仗）、眼下为何非做不可。
-4. **节奏紧凑、短段为主**：每段 1–3 句，适配手机竖屏与漫剧口播；保留高光打脸对白与原著语感锋芒，大刀砍掉重复铺垫。
-5. **章尾强卡点**：在情绪最高点、反转揭晓前或新危机砸下的瞬间戛然而止。`,
+1. **「闭眼可听」铁律（广播剧级连贯）**：漫画推文是声音驱动画面。删掉所有 ` + "`[场景]`" + ` 与场头后，顺着念剩下的第一人称正文叙述、对白、` + "`[VO]`" + `、` + "`[OS]`" + ` 与 ` + "`[SFX]`" + `，必须像有声书/广播剧一样完整、丝滑、情绪不断层；绝不把关键数字、物证或剧情转折只藏在 ` + "`[场景]`" + ` 里。
+2. **场景底座 + 连贯短段**：同一时空的多个画面共享一个场头与 ` + "`[场景]`" + ` 详细视觉描述（不必每段重复环境与穿搭）；正文取消 ` + "`1. 2. 3.`" + ` 编号，用自然短段（每段 1–3 句）顺滑推进，段间保留自然的情绪反应与因果衔接，同时自带可见动作，方便下游按段落自然切图。
+3. **强代入第一人称 & 指代清晰**：全程紧贴主角视角（「我」），只写「我」当下能看见、听见和算计的事，杜绝全知上帝视角剧透；每场 ` + "`人物：`" + ` 行标清 ` + "`角色名（我）`" + `；对其他角色优先直呼姓名或身份，少用指代不清的裸「他/她」。
+4. **黄金开篇（直入冲突，禁封面）**：第 1 场第 1 段前 3 句直接抛出危机、反差、羞辱或反常事实，绝不用环境铺垫或「我叫XX，今年二十岁」慢热开场；若含开篇前提，在推进冲突的过程中顺带交代身份与底牌。
+5. **对白、` + "`[VO]`" + `、` + "`[OS]`" + `、` + "`[SFX]`" + ` 克制点缀**：用来放大交锋、反差吐槽和临场感，保留高光打脸对白与原著语感锋芒，没有就省略，不要每段硬塞。
+6. **章尾强卡点**：在情绪最高点、反转揭晓前或新危机砸下的瞬间戛然而止。`,
 	},
 	{
 		ID:           "human_fiction",
@@ -296,9 +266,11 @@ var builtinNovelRewriteSkills = []NovelRewriteSkill{
 
 func getNovelRewriteSkill(id string) NovelRewriteSkill {
 	norm := strings.ToLower(strings.TrimSpace(id))
-	// Backward compatibility with previous default preset ID.
+	// Backward compatibility with previous preset IDs.
 	if norm == "" || norm == "comic_script" {
 		norm = "comic_drama"
+	} else if norm == "motion_comic" {
+		norm = "first_person_hook"
 	}
 	for _, sk := range builtinNovelRewriteSkills {
 		if sk.ID == norm {
