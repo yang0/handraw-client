@@ -199,6 +199,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/novel-studio/chapter/sync-status", s.h(s.novelStudioSyncChapterStatus))
 	m.HandleFunc("POST /api/novel-studio/migrate-article-book", s.h(s.novelStudioMigrateFromArticleBook))
 	m.HandleFunc("POST /api/novel-studio/adaptations/create", s.h(s.novelStudioCreateAdaptation))
+	m.HandleFunc("GET /api/novel-studio/skills", s.h(s.novelStudioListSkills))
 	m.HandleFunc("PUT /api/novel-studio/adaptations/recipe", s.h(s.novelStudioSaveRecipe))
 	m.HandleFunc("PUT /api/novel-studio/chapter/adaptation", s.h(s.novelStudioSaveAdaptation))
 	m.HandleFunc("POST /api/novel-studio/adaptations/bundle", s.h(s.novelStudioCreateBundle))

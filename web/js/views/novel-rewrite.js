@@ -2,42 +2,14 @@ import { api, clear, el, showModal, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { computeParagraphDiff } from "./article-diff.js";
 
-const RECIPE_PRESETS = [
-  {
-    id: "comic_script",
-    icon: "🎬",
-    label: "漫剧剧本",
-    desc: "强画面动作 + 精炼对白，直接配分镜",
-    placeholder: "输入改写要求（可选），如：突出动作神态、去掉多余心理旁白、每段不超过两句…",
-  },
-  {
-    id: "first_person_hook",
-    icon: "🔥",
-    label: "第一人称推文",
-    desc: "强代入感 + 开篇 3 秒钩子 + 卡点",
-    placeholder: "输入改写要求（可选），如：开头直接从冲突切入、口语化更强、结尾留悬念…",
-  },
-  {
-    id: "faithful_compact",
-    icon: "✂️",
-    label: "精简忠实",
-    desc: "忠于原著视角与文风，去水约 40%",
-    placeholder: "输入改写要求（可选），如：保留核心金句、只删重复铺垫与冗长环境描写…",
-  },
-  {
-    id: "suspense_fast",
-    icon: "⚡",
-    label: "悬疑快节奏",
-    desc: "放大冲突、反差与伏笔反转",
-    placeholder: "输入改写要求（可选），如：突出反派压迫感、加快转场节奏、制造两次小反转…",
-  },
-  {
-    id: "custom",
-    icon: "✏️",
-    label: "自定义",
-    desc: "完全按你的指令自由改写",
-    placeholder: "请输入你的改写要求，如：改成轻松吐槽风格，把反派写得更蠢萌…",
-  },
+const FALLBACK_SKILLS = [
+  { id: "comic_drama", icon: "🎬", label: "AI 漫剧剧本", desc: "常见可见动作 + 运动冷开场 + 短台词 + 集尾卡点，专为 AI 出图/漫剧优化", source: "shuohao-skills / drama-skills", license: "Apache-2.0 / MIT", defaultRunes: 1800, placeholder: "补充改写要求（可选），如：重点突出动作神态、强化双方对峙、每段不超过两句…", prompt: "" },
+  { id: "short_drama_adapt", icon: "🎭", label: "短剧冲突改编", desc: "冲突四步咬合 + 晚进早出 + 心理外化为改变处境的实打实行动", source: "zenstory-ai/drama-skills", license: "MIT", defaultRunes: 1800, placeholder: "补充改写要求（可选），如：突出反派施压、把核心物证提前亮出…", prompt: "" },
+  { id: "first_person_hook", icon: "🔥", label: "第一人称推文", desc: "强代入感第一人称 + 黄金 3 句钩子 + 短句快节奏 + 章尾强卡点", source: "drama-skills + 推文节奏法", license: "MIT", defaultRunes: 1600, placeholder: "补充改写要求（可选），如：口语更犀利、主角偏腹黑爽感…", prompt: "" },
+  { id: "human_fiction", icon: "🪶", label: "去 AI 味润色", desc: "消除翻案腔与机器感，让人物靠选择与对白自己把事做出来", source: "KKKKhazix/human-writing", license: "MIT", defaultRunes: 2200, placeholder: "补充改写要求（可选），如：偏克制冷峻文学风 / 偏烟火气生活流…", prompt: "" },
+  { id: "faithful_compact", icon: "✂️", label: "精简忠实", desc: "严守原著视角、文风与包袱，精准删水压缩篇幅", source: "drama-skills 压缩法", license: "MIT", defaultRunes: 1800, placeholder: "补充改写要求（可选），如：保留原著某段对话、重点压缩背景说明…", prompt: "" },
+  { id: "suspense_fast", icon: "⚡", label: "悬疑快节奏", desc: "放大信息差、倒计时压迫与反转张力", source: "Built-in", license: "MIT", defaultRunes: 1800, placeholder: "补充改写要求（可选），如：强化诡异氛围、提前埋下某个物证线索…", prompt: "" },
+  { id: "custom", icon: "✏️", label: "自定义", desc: "完全按你的指令自由改写", source: "Built-in", license: "MIT", defaultRunes: 1800, placeholder: "请输入你的改写要求，如：改成轻松吐槽风格，把反派写得更蠢萌…", prompt: "" },
 ];
 
 const QUICK_CHIPS = [
@@ -47,7 +19,7 @@ const QUICK_CHIPS = [
   "保留高光对白",
 ];
 
-const TARGET_RUNE_OPTIONS = [1200, 1800, 2500, 3500];
+const TARGET_RUNE_OPTIONS = [800, 1200, 1800, 2500, 3500, 5000, 8000];
 
 /**
  * Two-column Rewrite Studio (#662, #665):
@@ -70,8 +42,10 @@ export function renderNovelRewrite(host, {
   onTurnComic = null,
 } = {}) {
   clear(host);
+  const normPreset = (recipe?.preset === "comic_script" || !recipe?.preset) ? "comic_drama" : recipe.preset;
   const st = {
-    curRecipe: { preset: "comic_script", narrativePov: "third_limited", targetRunes: 1800, keepDialogues: true, stylePrompt: "", ...recipe },
+    skills: FALLBACK_SKILLS.slice(),
+    curRecipe: { preset: normPreset, narrativePov: "third_limited", targetRunes: 1800, keepDialogues: true, deAI: false, stylePrompt: "", ...recipe, preset: normPreset },
     draft: chapterData?.adaptationText || "",
     handoff: chapterData?.adaptationMeta?.handoffSummary || "",
     title: chapterData?.adaptationTitle || chapterData?.title || "",
@@ -133,6 +107,13 @@ export function renderNovelRewrite(host, {
       stopPoll();
     }
   }
+
+  void api("GET", "/api/novel-studio/skills").then((res) => {
+    if (Array.isArray(res?.items) && res.items.length) {
+      st.skills = res.items;
+      paint();
+    }
+  }).catch(() => {});
 
   void api("GET", `/api/novel-studio/rewrite/batch/status?dir=${encodeURIComponent(projectDir)}`).then((res) => {
     if (res?.job?.status === "running") {
@@ -207,7 +188,7 @@ export function renderNovelRewrite(host, {
   function openNewAdaptationModal() {
     const nameIn = el("input", { class: "input", placeholder: "如：第一人称爽文版 / 精简解说版" });
     const presetSel = el("select", { class: "select" },
-      ...RECIPE_PRESETS.map((p) => el("option", { value: p.id }, `${p.icon} ${p.label} — ${p.desc}`))
+      ...st.skills.map((p) => el("option", { value: p.id }, `${p.icon} ${p.label} — ${p.desc}`))
     );
     let close = () => {};
     const dlg = showModal("新建改编本", el("div", { class: "col", style: { gap: "10px" } },
@@ -316,7 +297,7 @@ export function renderNovelRewrite(host, {
       volRow.classList.toggle("hidden", scope !== "volume");
     });
 
-    const curPreset = RECIPE_PRESETS.find((p) => p.id === st.curRecipe.preset) || RECIPE_PRESETS[0];
+    const curPreset = st.skills.find((p) => p.id === st.curRecipe.preset) || st.skills[0];
     let close = () => {};
     const dlg = showModal("📚 批量滚动改写", el("div", { class: "col", style: { gap: "12px" } },
       el("div", { class: "pc-art-link-banner" },
@@ -366,6 +347,32 @@ export function renderNovelRewrite(host, {
     close = dlg?._closeSelf || (() => dlg?.close?.());
   }
 
+  function openSkillRulesModal(skill) {
+    if (!skill) return;
+    let close = () => {};
+    const dlg = showModal(`${skill.icon} ${skill.label} · 规则说明`, el("div", { class: "col", style: { gap: "10px", maxWidth: "680px" } },
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+        el("span", { class: "muted", style: { fontSize: "12.5px" } }, skill.desc),
+        skill.source ? el("span", { class: "ani-info-chip" }, `来源：${skill.source}${skill.license ? ` (${skill.license})` : ""}`) : null
+      ),
+      el("pre", { class: "ani-snippet", style: { maxHeight: "52vh", overflowY: "auto", fontSize: "12.5px" } }, skill.prompt || "（正在加载规则…）")
+    ), [
+      { label: "关闭", onClick: () => close() },
+      ...(skill.prompt && skill.id !== "custom" ? [{
+        label: "复制到自定义指令微调",
+        onClick: () => {
+          st.curRecipe.preset = "custom";
+          st.curRecipe.stylePrompt = skill.prompt;
+          scheduleRecipeSave();
+          close();
+          toast("已切换到「自定义」并复制规则，可自由修改");
+          paint();
+        },
+      }] : []),
+    ]);
+    close = dlg?._closeSelf || (() => dlg?.close?.());
+  }
+
   function appendQuickChip(text) {
     const cur = (st.curRecipe.stylePrompt || "").trim();
     if (cur.includes(text)) return;
@@ -376,7 +383,7 @@ export function renderNovelRewrite(host, {
 
   function paint() {
     clear(root);
-    const curPreset = RECIPE_PRESETS.find((p) => p.id === st.curRecipe.preset) || RECIPE_PRESETS[0];
+    const curPreset = st.skills.find((p) => p.id === st.curRecipe.preset) || st.skills[0];
     const hasDraft = Boolean((st.draft || "").trim());
 
     if (!chapterData) {
@@ -467,10 +474,10 @@ export function renderNovelRewrite(host, {
         );
       } else {
         const presetPills = el("div", { class: "nsrw-preset-row" },
-          ...RECIPE_PRESETS.map((p) => el("button", {
+          ...st.skills.map((p) => el("button", {
             type: "button",
             class: "nsrw-preset-pill" + (st.curRecipe.preset === p.id ? " is-active" : ""),
-            title: p.desc,
+            title: `${p.desc}${p.source ? `（源自 ${p.source}）` : ""}`,
             onClick: () => {
               st.curRecipe.preset = p.id;
               scheduleRecipeSave();
@@ -495,14 +502,50 @@ export function renderNovelRewrite(host, {
           }
         });
 
-        const lenSel = el("select", { class: "select select-sm nsrw-len-sel", title: "目标字数", "aria-label": "目标字数" },
-          ...TARGET_RUNE_OPTIONS.map((n) => el("option", { value: String(n), selected: (st.curRecipe.targetRunes || 1800) === n }, `约${n}字`)),
-          ...(!TARGET_RUNE_OPTIONS.includes(st.curRecipe.targetRunes || 1800) ? [el("option", { value: String(st.curRecipe.targetRunes), selected: true }, `约${st.curRecipe.targetRunes}字`)] : [])
+        const lenListId = "nsrw-len-datalist";
+        const lenList = el("datalist", { id: lenListId },
+          ...TARGET_RUNE_OPTIONS.map((n) => el("option", { value: String(n) }))
         );
-        lenSel.addEventListener("change", () => {
-          st.curRecipe.targetRunes = Number(lenSel.value) || 1800;
+        const lenIn = el("input", {
+          type: "number",
+          class: "nsrw-len-input mono",
+          min: "200",
+          max: "30000",
+          step: "100",
+          list: lenListId,
+          value: String(st.curRecipe.targetRunes || 1800),
+          title: "输入任意目标字数（200–30000），或点下拉选常用字数",
+          "aria-label": "目标字数",
+        });
+        lenIn.addEventListener("change", () => {
+          let v = parseInt(lenIn.value, 10);
+          if (!Number.isFinite(v) || v < 200) v = 200;
+          if (v > 30000) v = 30000;
+          lenIn.value = String(v);
+          st.curRecipe.targetRunes = v;
           scheduleRecipeSave();
         });
+        const lenWrap = el("label", { class: "nsrw-len-wrap", title: "自定义改写目标字数（200–30000）" },
+          el("span", { class: "muted" }, "约"),
+          lenIn,
+          el("span", { class: "muted" }, "字"),
+          lenList
+        );
+
+        const isDeAIBuiltin = curPreset.id === "human_fiction";
+        const deAIChk = el("input", {
+          type: "checkbox",
+          checked: isDeAIBuiltin || Boolean(st.curRecipe.deAI),
+          disabled: isDeAIBuiltin,
+        });
+        deAIChk.addEventListener("change", () => {
+          st.curRecipe.deAI = deAIChk.checked;
+          scheduleRecipeSave();
+        });
+        const deAILbl = el("label", {
+          class: "nsrw-deai-toggle" + ((isDeAIBuiltin || st.curRecipe.deAI) ? " is-on" : ""),
+          title: "叠加 human-writing (MIT) 去 AI 味规则：禁翻案腔、破折号、排比与多余情绪翻译",
+        }, deAIChk, el("span", null, "去AI味"));
 
         const modelWrap = el("div", { class: "nsrw-model-mini" });
         try {
@@ -521,7 +564,15 @@ export function renderNovelRewrite(host, {
               onClick: () => { st.composerCollapsed = true; paint(); },
             }, "▾")
           ),
-          el("div", { class: "nsrw-composer-desc muted" }, curPreset.desc),
+          el("div", { class: "nsrw-composer-desc row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+            el("span", { class: "muted", style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, curPreset.desc),
+            curPreset.id !== "custom" ? el("button", {
+              type: "button",
+              class: "pc-link-btn",
+              style: { fontSize: "11px", whiteSpace: "nowrap" },
+              onClick: () => openSkillRulesModal(curPreset),
+            }, "查看规则") : null
+          ),
           el("div", { class: "nsrw-composer-card" },
             promptTa,
             el("div", { class: "nsrw-chips-row" },
@@ -532,8 +583,9 @@ export function renderNovelRewrite(host, {
               }, `+ ${txt}`))
             ),
             el("div", { class: "nsrw-composer-foot" },
-              el("div", { class: "row", style: { gap: "6px", alignItems: "center", minWidth: "0" } },
-                lenSel,
+              el("div", { class: "row", style: { gap: "6px", alignItems: "center", minWidth: "0", flexWrap: "wrap" } },
+                lenWrap,
+                deAILbl,
                 modelWrap,
                 el("button", {
                   type: "button",

@@ -68,11 +68,12 @@ type NovelStudioVolumeMeta struct {
 
 type NovelAdaptationRecipe struct {
 	Name          string `json:"name"`
-	Preset        string `json:"preset"` // comic_script | first_person_hook | faithful_compact | suspense_fast | custom
+	Preset        string `json:"preset"` // comic_drama | short_drama_adapt | first_person_hook | human_fiction | faithful_compact | suspense_fast | custom
 	NarrativePOV  string `json:"narrativePov,omitempty"`
 	TargetRunes   int    `json:"targetRunes,omitempty"`
 	StylePrompt   string `json:"stylePrompt,omitempty"`
 	KeepDialogues bool   `json:"keepDialogues,omitempty"`
+	DeAI          bool   `json:"deAI,omitempty"`
 	UpdatedAt     string `json:"updatedAt,omitempty"`
 }
 

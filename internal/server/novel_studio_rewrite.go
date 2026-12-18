@@ -178,18 +178,28 @@ func (s *Server) executeSingleNovelRewrite(ctx context.Context, projAbs, adaptat
 	if targetRunes <= 0 {
 		targetRunes = 1800
 	}
-	var sys strings.Builder
-	sys.WriteString("你是资深小说漫剧改编编剧。请根据改写配方，将给定原作章节改写为高质量、可直接用于漫画分镜与阅读的中文改编稿。\n")
-	sys.WriteString("【改写风格】" + recipePresetGuidance(recipe.Preset) + "\n")
-	if recipe.NarrativePOV != "" {
-		sys.WriteString("【叙事视角】" + recipe.NarrativePOV + "\n")
+	if targetRunes < 200 {
+		targetRunes = 200
 	}
-	fmt.Fprintf(&sys, "【目标字数】约 %d 字（根据情节密度可在 ±25%% 浮动，宁精勿水）。\n", targetRunes)
+	if targetRunes > 30000 {
+		targetRunes = 30000
+	}
+	skill := getNovelRewriteSkill(recipe.Preset)
+	var sys strings.Builder
+	sys.WriteString("你是资深小说改编与漫剧编剧。请严格按照以下内置 Skill 与改写参数，将给定原作改写为高质量中文改编稿。\n\n")
+	sys.WriteString(skill.Prompt + "\n")
+	if recipe.DeAI && skill.ID != "human_fiction" {
+		sys.WriteString(novelRewriteDeAIOverlay + "\n")
+	}
+	if recipe.NarrativePOV != "" {
+		sys.WriteString("\n【叙事视角参考】" + recipe.NarrativePOV + "\n")
+	}
+	fmt.Fprintf(&sys, "【目标字数】严格贴近约 %d 字（允许 ±15%% 浮动；宁精勿水，也不要无故截短）。\n", targetRunes)
 	if recipe.KeepDialogues {
 		sys.WriteString("【对白要求】保留并提炼原作中的高光对白，让人物性格鲜明。\n")
 	}
 	if strings.TrimSpace(recipe.StylePrompt) != "" {
-		sys.WriteString("【附加自定义指令】" + strings.TrimSpace(recipe.StylePrompt) + "\n")
+		sys.WriteString("【用户附加改写指令（高优先级）】" + strings.TrimSpace(recipe.StylePrompt) + "\n")
 	}
 	if roster := s.buildCastRosterPrompt(m.AssetKitID); roster != "" {
 		sys.WriteString("\n" + roster + "\n")
@@ -205,6 +215,14 @@ func (s *Server) executeSingleNovelRewrite(ctx context.Context, projAbs, adaptat
 	}
 	fmt.Fprintf(&user, "【本集/本章标题】%s\n\n【原作内容】\n%s", title, origText)
 
+	maxTok := 4096
+	if targetRunes >= 2000 {
+		maxTok = targetRunes * 2
+	}
+	if maxTok > 16384 {
+		maxTok = 16384
+	}
+
 	chatRes, err := s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
 		ModelRef:   strings.TrimSpace(modelRef),
 		Scene:      "article",
@@ -212,7 +230,7 @@ func (s *Server) executeSingleNovelRewrite(ctx context.Context, projAbs, adaptat
 		System:     sys.String(),
 		Messages:   []providers.ChatMessage{{Role: "user", Content: user.String()}},
 		JSONMode:   false,
-		MaxTokens:  6144,
+		MaxTokens:  maxTok,
 	})
 	if err != nil {
 		return "", "", "", err
