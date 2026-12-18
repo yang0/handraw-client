@@ -425,12 +425,13 @@ func (s *Server) novelStudioRewriteOne(w http.ResponseWriter, r *http.Request) (
 
 func (s *Server) novelStudioBatchRewriteStart(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
-		Dir           string   `json:"dir"`
-		Adaptation    string   `json:"adaptation"`
-		ChapterKeys   []string `json:"chapterKeys"`
-		SkipExisting  bool     `json:"skipExisting"`
-		ModelRef      string   `json:"modelRef"`
-		InitialHandoff string  `json:"initialHandoff"`
+		Dir            string                 `json:"dir"`
+		Adaptation     string                 `json:"adaptation"`
+		ChapterKeys    []string               `json:"chapterKeys"`
+		SkipExisting   bool                   `json:"skipExisting"`
+		ModelRef       string                 `json:"modelRef"`
+		InitialHandoff string                 `json:"initialHandoff"`
+		Recipe         *NovelAdaptationRecipe `json:"recipe,omitempty"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -444,6 +445,9 @@ func (s *Server) novelStudioBatchRewriteStart(_ http.ResponseWriter, r *http.Req
 	}
 	m, _ := loadNovelStudioManifest(projAbs)
 	adaptation := firstStr(strings.TrimSpace(body.Adaptation), m.ActiveAdaptation, novelStudioDefaultAdaptation)
+	if body.Recipe != nil && strings.TrimSpace(body.Recipe.Preset) != "" {
+		_ = saveAdaptationRecipe(projAbs, adaptation, *body.Recipe)
+	}
 
 	adaptMap, _ := scanAdaptationMap(projAbs, adaptation)
 	var queue []string
