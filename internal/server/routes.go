@@ -214,6 +214,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/novel-studio/assets/scan/apply", s.h(s.novelStudioAssetScanApply))
 	m.HandleFunc("POST /api/novel-studio/assets/scan/design-one", s.h(s.novelStudioAssetScanDesignOne))
 	m.HandleFunc("POST /api/novel-studio/assets/scan/delete", s.h(s.novelStudioAssetScanDelete))
+	m.HandleFunc("POST /api/novel-studio/assets/scan/tombstones/clear", s.h(s.novelStudioAssetScanTombstonesClear))
 
 	m.HandleFunc("POST /api/canvas/assistant", s.h(s.canvasAssistant))
 	m.HandleFunc("POST /api/canvas/architect", s.h(s.canvasArchitect))

@@ -340,12 +340,33 @@ func (s *Server) novelStudioAssetScanStop(_ http.ResponseWriter, r *http.Request
 	return map[string]any{"ok": false}, nil
 }
 
+func (s *Server) loadNovelScanTombstones(projAbs string) AssetKitTombstones {
+	out := AssetKitTombstones{}
+	if s.DB == nil {
+		return out
+	}
+	m, _ := loadNovelStudioManifest(projAbs)
+	if m == nil || m.AssetKitID == "" {
+		return out
+	}
+	s.assetKitMu.Lock()
+	kit, err := s.loadAssetKitDocUnlocked(m.AssetKitID)
+	s.assetKitMu.Unlock()
+	if err != nil || kit == nil {
+		return out
+	}
+	return kit.Tombstones
+}
+
 func (s *Server) novelStudioAssetScanLast(_ http.ResponseWriter, r *http.Request) (any, error) {
 	projAbs, err := s.activeNovelProjectDir(r.URL.Query().Get("dir"))
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"report": loadNovelLastScan(projAbs)}, nil
+	return map[string]any{
+		"report":     loadNovelLastScan(projAbs),
+		"tombstones": s.loadNovelScanTombstones(projAbs),
+	}, nil
 }
 
 func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -719,5 +740,60 @@ func (s *Server) novelStudioAssetScanDelete(_ http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	return map[string]any{"ok": true, "removed": removedCount > 0, "removedCount": removedCount, "blocked": blocked}, nil
+	return map[string]any{
+		"ok":           true,
+		"removed":      removedCount > 0,
+		"removedCount": removedCount,
+		"blocked":      blocked,
+		"tombstones":   s.loadNovelScanTombstones(projAbs),
+	}, nil
+}
+
+func (s *Server) novelStudioAssetScanTombstonesClear(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		Dir      string `json:"dir"`
+		ClearAll bool   `json:"clearAll"`
+		Kind     string `json:"kind"` // character | prop | scene
+		Name     string `json:"name"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	projAbs, err := s.activeNovelProjectDir(body.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if s.DB == nil {
+		return map[string]any{"ok": true, "tombstones": AssetKitTombstones{}}, nil
+	}
+	m, _ := loadNovelStudioManifest(projAbs)
+	if m == nil || m.AssetKitID == "" {
+		return map[string]any{"ok": true, "tombstones": AssetKitTombstones{}}, nil
+	}
+	s.assetKitMu.Lock()
+	defer s.assetKitMu.Unlock()
+	kit, kErr := s.loadAssetKitDocUnlocked(m.AssetKitID)
+	if kErr != nil || kit == nil {
+		return map[string]any{"ok": true, "tombstones": AssetKitTombstones{}}, nil
+	}
+	if body.ClearAll || (strings.TrimSpace(body.Kind) == "" && strings.TrimSpace(body.Name) == "") {
+		kit.Tombstones = AssetKitTombstones{}
+	} else {
+		name := strings.TrimSpace(body.Name)
+		switch strings.ToLower(strings.TrimSpace(body.Kind)) {
+		case "character", "creature", "characters":
+			kit.Tombstones.Characters = removeFromTombstone(kit.Tombstones.Characters, name)
+		case "prop", "props":
+			kit.Tombstones.Props = removeFromTombstone(kit.Tombstones.Props, name)
+		case "scene", "scenes":
+			kit.Tombstones.Scenes = removeFromTombstone(kit.Tombstones.Scenes, name)
+		default:
+			return nil, bad("不支持的屏蔽类型：" + body.Kind)
+		}
+	}
+	saved, sErr := s.saveAssetKitDocUnlocked(kit)
+	if sErr != nil {
+		return nil, sErr
+	}
+	return map[string]any{"ok": true, "tombstones": saved.Tombstones}, nil
 }

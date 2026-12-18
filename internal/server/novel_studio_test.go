@@ -439,6 +439,20 @@ func TestNovelStudioAssetScanDeleteAndBlock(t *testing.T) {
 	if len(kit.Tombstones.Props) != 0 {
 		t.Fatalf("expected no prop tombstones for block=false, got %v", kit.Tombstones.Props)
 	}
+
+	// Unblock single character entry, then clear all
+	_ = call("POST", "/api/novel-studio/assets/scan/tombstones/clear", map[string]any{
+		"dir": projDir, "kind": "character", "name": "路人甲",
+	})
+	_ = call("POST", "/api/novel-studio/assets/scan/tombstones/clear", map[string]any{
+		"dir": projDir, "clearAll": true,
+	})
+	srv.assetKitMu.Lock()
+	kit, _ = srv.loadAssetKitDocUnlocked(m.AssetKitID)
+	srv.assetKitMu.Unlock()
+	if len(kit.Tombstones.Characters) != 0 || len(kit.Tombstones.Scenes) != 0 {
+		t.Fatalf("expected empty tombstones after clearAll, got %+v", kit.Tombstones)
+	}
 }
 
 func urlQueryEscape(s string) string {

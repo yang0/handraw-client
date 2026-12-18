@@ -77,6 +77,7 @@ export function renderNovelAssetsScan(host, {
     fastModelRef: "",
     job: null,
     report: null,
+    tombstones: { characters: [], props: [], scenes: [] },
     showEphemeral: false,
     expandedLooks: new Set(),
     designingIds: new Set(),
@@ -216,6 +217,13 @@ export function renderNovelAssetsScan(host, {
       st.report = lRes.report;
       adoptInferredWorld(st.report);
     }
+    if (lRes?.tombstones) {
+      st.tombstones = {
+        characters: lRes.tombstones.characters || [],
+        props: lRes.tombstones.props || [],
+        scenes: lRes.tombstones.scenes || [],
+      };
+    }
     if (sRes?.job) {
       st.job = sRes.job;
       if (sRes.job.report) {
@@ -310,10 +318,97 @@ export function renderNovelAssetsScan(host, {
     }
   }
 
+  function setTombstones(tb) {
+    if (!tb) return;
+    st.tombstones = {
+      characters: Array.isArray(tb.characters) ? tb.characters : [],
+      props: Array.isArray(tb.props) ? tb.props : [],
+      scenes: Array.isArray(tb.scenes) ? tb.scenes : [],
+    };
+  }
+
+  function tombstoneTotal() {
+    return (st.tombstones?.characters?.length || 0) + (st.tombstones?.props?.length || 0) + (st.tombstones?.scenes?.length || 0);
+  }
+
+  function openTombstonesModal() {
+    const body = el("div", { class: "col", style: { gap: "10px", maxHeight: "60vh", overflowY: "auto" } });
+    const renderBody = () => {
+      clear(body);
+      const tot = tombstoneTotal();
+      if (tot === 0) {
+        body.appendChild(el("p", { class: "muted", style: { margin: "8px 0" } }, "当前屏蔽名单为空。"));
+        return;
+      }
+      body.appendChild(el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "名单中的名称在重新扫描时会被自动跳过；点击条目上的 ✕ 可解除屏蔽，或点击底部「清空全部屏蔽名单」。"));
+      const groups = [
+        ["character", "👤 角色 / 妖兽", st.tombstones.characters || []],
+        ["prop", "🗡️ 道具", st.tombstones.props || []],
+        ["scene", "🏞️ 场景", st.tombstones.scenes || []],
+      ];
+      groups.forEach(([kind, label, list]) => {
+        if (!list.length) return;
+        const wrap = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+          ...list.map((name) => el("span", { class: "ani-info-chip", style: { display: "inline-flex", alignItems: "center", gap: "4px", padding: "3px 8px" } },
+            name,
+            el("button", {
+              type: "button",
+              class: "pc-link-btn",
+              style: { fontSize: "11px", lineHeight: 1, padding: "0 2px" },
+              title: `解除屏蔽「${name}」`,
+              onClick: async () => {
+                try {
+                  const res = await api("POST", "/api/novel-studio/assets/scan/tombstones/clear", { dir: projectDir, kind, name });
+                  setTombstones(res?.tombstones);
+                  renderBody();
+                  paint();
+                } catch (e) {
+                  toast(e?.message || "操作失败", { type: "error" });
+                }
+              },
+            }, "✕")
+          ))
+        );
+        body.appendChild(el("div", { class: "col", style: { gap: "4px" } },
+          el("strong", { style: { fontSize: "12.5px" } }, `${label}（${list.length}）`),
+          wrap
+        ));
+      });
+    };
+    renderBody();
+    const closeBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => closeModal() }, "关闭");
+    const clearAllBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm btn-danger",
+      disabled: tombstoneTotal() === 0,
+      onClick: async () => {
+        clearAllBtn.disabled = true;
+        try {
+          const res = await api("POST", "/api/novel-studio/assets/scan/tombstones/clear", { dir: projectDir, clearAll: true });
+          setTombstones(res?.tombstones || { characters: [], props: [], scenes: [] });
+          closeModal();
+          paint();
+          toast("✓ 已清空屏蔽名单，现在可以重新扫描（已有缓存将秒级命中）");
+        } catch (e) {
+          clearAllBtn.disabled = false;
+          toast(e?.message || "清空失败", { type: "error" });
+        }
+      },
+    }, `清空全部屏蔽名单 (${tombstoneTotal()})`);
+    showModal("扫描屏蔽名单", body, [closeBtn, clearAllBtn], { className: "modal-wide" });
+  }
+
   function promptDeleteScanItem(kind, item) {
     const label = item?.name || "该条目";
-    const run = async (block, btn) => {
-      if (btn) btn.disabled = true;
+    const blockChk = el("input", { type: "checkbox", checked: false });
+    const confirmBtn = el("button", { type: "button", class: "btn btn-sm btn-danger" }, "确认移除");
+    blockChk.addEventListener("change", () => {
+      confirmBtn.textContent = blockChk.checked ? "删除并屏蔽" : "确认移除";
+    });
+    confirmBtn.addEventListener("click", async () => {
+      const block = blockChk.checked;
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = "删除中…";
       try {
         const res = await api("POST", "/api/novel-studio/assets/scan/delete", {
           dir: projectDir,
@@ -335,35 +430,48 @@ export function renderNovelAssetsScan(host, {
             if (idx >= 0) st.report.scenes.splice(idx, 1);
           }
         }
+        setTombstones(res?.tombstones);
         closeModal();
         paint();
         if (block) {
-          toast(res?.blocked ? `✓ 已删除「${label}」并加入屏蔽名单（下次重扫不再出现）` : `已从列表移除「${label}」（尚未关联资产库，暂未写入屏蔽名单）`);
+          toast(res?.blocked ? `✓ 已删除「${label}」并加入屏蔽名单` : `已从列表移除「${label}」（尚未关联资产库）`);
         } else {
           toast(`✓ 已从扫描结果移除「${label}」`);
         }
       } catch (e) {
-        if (btn) btn.disabled = false;
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = block ? "删除并屏蔽" : "确认移除";
         toast(`删除失败：${e?.message || "请重试"}`, { type: "error" });
       }
-    };
+    });
     const cancelBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => closeModal() }, "取消");
-    const removeBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => void run(false, removeBtn) }, "仅从列表移除");
-    const blockBtn = el("button", { type: "button", class: "btn btn-sm btn-danger", onClick: () => void run(true, blockBtn) }, "删除并屏蔽");
     showModal(
-      `删除「${label}」`,
-      el("p", { class: "muted", style: { margin: 0, fontSize: "13px", lineHeight: "1.6" } },
-        "「仅从列表移除」只从当前扫描结果中删除；「删除并屏蔽」还会写入关联资产库的屏蔽名单，以后重新扫描时自动跳过（不影响已写入资产库的正式条目）。"
+      `移除「${label}」`,
+      el("div", { class: "col", style: { gap: "10px" } },
+        el("p", { class: "muted", style: { margin: 0, fontSize: "13px", lineHeight: "1.6" } },
+          "将从当前扫描结果中移除该条目（不影响已写入资产库的正式条目；重新扫描本身也会覆盖旧列表）。"
+        ),
+        el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12.5px", cursor: "pointer" } },
+          blockChk,
+          el("span", null, "同时加入屏蔽名单（以后重新扫描时自动跳过，可在扫描栏随时清空）")
+        )
       ),
-      [cancelBtn, removeBtn, blockBtn]
+      [cancelBtn, confirmBtn]
     );
   }
 
   function promptBatchDeleteScanItems(entries) {
     if (!entries?.length) return;
     const count = entries.length;
-    const run = async (block, btn) => {
-      if (btn) { btn.disabled = true; btn.textContent = "删除中…"; }
+    const blockChk = el("input", { type: "checkbox", checked: false });
+    const confirmBtn = el("button", { type: "button", class: "btn btn-sm btn-danger" }, `确认移除 (${count})`);
+    blockChk.addEventListener("change", () => {
+      confirmBtn.textContent = blockChk.checked ? `删除并屏蔽 (${count})` : `确认移除 (${count})`;
+    });
+    confirmBtn.addEventListener("click", async () => {
+      const block = blockChk.checked;
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = "删除中…";
       try {
         const res = await api("POST", "/api/novel-studio/assets/scan/delete", {
           dir: projectDir,
@@ -376,27 +484,33 @@ export function renderNovelAssetsScan(host, {
           st.report.props = (st.report.props || []).filter((x) => !dropSet.has(x));
           st.report.scenes = (st.report.scenes || []).filter((x) => !dropSet.has(x));
         }
+        setTombstones(res?.tombstones);
         closeModal();
         paint();
         if (block) {
-          toast(res?.blocked ? `✓ 已删除 ${count} 项并加入屏蔽名单（下次重扫不再出现）` : `已从列表移除 ${count} 项（尚未关联资产库，暂未写入屏蔽名单）`);
+          toast(res?.blocked ? `✓ 已删除 ${count} 项并加入屏蔽名单` : `已从列表移除 ${count} 项（尚未关联资产库）`);
         } else {
           toast(`✓ 已从扫描结果移除 ${count} 项`);
         }
       } catch (e) {
-        if (btn) { btn.disabled = false; btn.textContent = block ? `删除并屏蔽 (${count})` : `仅从列表移除 (${count})`; }
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = block ? `删除并屏蔽 (${count})` : `确认移除 (${count})`;
         toast(`批量删除失败：${e?.message || "请重试"}`, { type: "error" });
       }
-    };
+    });
     const cancelBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => closeModal() }, "取消");
-    const removeBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => void run(false, removeBtn) }, `仅从列表移除 (${count})`);
-    const blockBtn = el("button", { type: "button", class: "btn btn-sm btn-danger", onClick: () => void run(true, blockBtn) }, `删除并屏蔽 (${count})`);
     showModal(
-      `批量删除选中的 ${count} 项`,
-      el("p", { class: "muted", style: { margin: 0, fontSize: "13px", lineHeight: "1.6" } },
-        "「仅从列表移除」只从当前扫描结果中删除；「删除并屏蔽」还会写入关联资产库的屏蔽名单，以后重新扫描时自动跳过（不影响已写入资产库的正式条目）。"
+      `批量移除选中的 ${count} 项`,
+      el("div", { class: "col", style: { gap: "10px" } },
+        el("p", { class: "muted", style: { margin: 0, fontSize: "13px", lineHeight: "1.6" } },
+          "将从当前扫描结果中移除这些条目（如果只是想重新扫描，直接点「开始通盘扫描」即可覆盖旧列表）。"
+        ),
+        el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12.5px", cursor: "pointer" } },
+          blockChk,
+          el("span", null, "同时加入屏蔽名单（谨慎：勾选后这些名称在后续重扫中都会被跳过）")
+        )
       ),
-      [cancelBtn, removeBtn, blockBtn]
+      [cancelBtn, confirmBtn]
     );
   }
 
@@ -528,7 +642,14 @@ export function renderNovelAssetsScan(host, {
                 void pollStatus();
               },
             }, "⏹ 停止扫描")
-          : el("button", { type: "button", class: "btn btn-primary", disabled: flatChapters.length === 0, onClick: () => void startScan() }, "✨ 开始通盘扫描")
+          : el("button", { type: "button", class: "btn btn-primary", disabled: flatChapters.length === 0, onClick: () => void startScan() }, "✨ 开始通盘扫描"),
+        tombstoneTotal() > 0 ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          style: { color: "#9a3412", borderColor: "rgba(194,65,12,0.35)", background: "rgba(194,65,12,0.06)" },
+          title: "查看或清空扫描屏蔽名单（名单中的条目重扫时会自动跳过）",
+          onClick: () => openTombstonesModal(),
+        }, `🚫 已屏蔽 ${tombstoneTotal()} 条 · 管理/清空`) : null
       )
     );
 
@@ -885,9 +1006,12 @@ export function renderNovelAssetsScan(host, {
 
     root.append(actionBar, ...sections);
     if (sections.length === 0) {
-      const msg = !st.showEphemeral && ephCnt > 0
-        ? `当前核心/本篇条目已清空，还有 ${ephCnt} 条已折叠龙套（可点击上方展开查看），或重新扫描。`
-        : "扫描结果为空，可重新运行「开始通盘扫描」。";
+      const tbTot = tombstoneTotal();
+      const msg = tbTot > 0
+        ? `当前有 ${tbTot} 条处于屏蔽名单中（重扫时已被跳过），可点击上方「🚫 已屏蔽 ${tbTot} 条」清空后重新扫描。`
+        : (!st.showEphemeral && ephCnt > 0
+            ? `当前核心/本篇条目已清空，还有 ${ephCnt} 条已折叠龙套（可点击上方展开查看），或重新扫描。`
+            : "扫描结果为空，可重新运行「开始通盘扫描」。");
       root.append(el("div", { class: "ns-empty-stage", style: { padding: "28px 16px" } },
         el("span", { class: "muted", style: { fontSize: "13px" } }, msg)
       ));
