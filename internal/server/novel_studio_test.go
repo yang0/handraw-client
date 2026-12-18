@@ -197,8 +197,16 @@ func TestNovelStudioPromoScriptRewriteFormat(t *testing.T) {
 	if legacy := getNovelRewriteSkill("motion_comic"); legacy.ID != "first_person_hook" {
 		t.Fatalf("expected legacy motion_comic -> first_person_hook, got %q", legacy.ID)
 	}
-	if eff := resolveEffectiveRewriteFormat("motion_comic", sk); eff != "promo_script" {
+	if eff := resolveEffectiveRewriteFormat("motion_comic", false, sk); eff != "promo_script" {
 		t.Fatalf("expected legacy motion_comic format -> promo_script, got %q", eff)
+	}
+	// Stale non-manual format ("prose" saved before promo_script existed) follows preset default
+	if eff := resolveEffectiveRewriteFormat("prose", false, sk); eff != "promo_script" {
+		t.Fatalf("expected stale non-manual prose -> promo_script, got %q", eff)
+	}
+	// Explicit manual override is honored
+	if eff := resolveEffectiveRewriteFormat("prose", true, sk); eff != "prose" {
+		t.Fatalf("expected manual prose override to stay prose, got %q", eff)
 	}
 	inst := novelRewriteFormatInstructions("promo_script")
 	for _, want := range []string{"闭眼可听", "[场景]", "（我）", "[VO]", "[OS]", "[SFX]", "我（", "不加序号"} {

@@ -185,7 +185,7 @@ func (s *Server) executeSingleNovelRewrite(ctx context.Context, projAbs, adaptat
 		targetRunes = 30000
 	}
 	skill := getNovelRewriteSkill(recipe.Preset)
-	effFormat := resolveEffectiveRewriteFormat(recipe.Format, skill)
+	effFormat := resolveEffectiveRewriteFormat(recipe.Format, recipe.FormatManual, skill)
 	var sys strings.Builder
 	sys.WriteString("你是资深小说改编与漫剧编剧。请严格按照以下内置 Skill、输出格式与改写参数，将给定原作改写为高质量中文改编稿。\n\n")
 	sys.WriteString(skill.Prompt + "\n\n")
@@ -193,7 +193,9 @@ func (s *Server) executeSingleNovelRewrite(ctx context.Context, projAbs, adaptat
 	if recipe.DeAI && skill.ID != "human_fiction" {
 		sys.WriteString(novelRewriteDeAIOverlay + "\n")
 	}
-	if recipe.NarrativePOV != "" {
+	if skill.ID == "first_person_hook" || effFormat == "promo_script" {
+		sys.WriteString("\n【叙事视角（强制）】严格使用第一人称「我」（即使原作是第三人称，也必须彻底改写为「我」的亲历视角；严禁用主角的第三人称姓名称呼自己，仅在场头 `人物：` 行写 `主角名（我）` 绑定角色）。\n")
+	} else if recipe.NarrativePOV != "" {
 		sys.WriteString("\n【叙事视角参考】" + recipe.NarrativePOV + "\n")
 	}
 	fmt.Fprintf(&sys, "【目标字数】严格贴近约 %d 字（允许 ±15%% 浮动；宁精勿水，也不要无故截短）。\n", targetRunes)
@@ -388,13 +390,14 @@ func (s *Server) novelStudioCreateBundle(_ http.ResponseWriter, r *http.Request)
 func (s *Server) novelStudioRewriteOne(w http.ResponseWriter, r *http.Request) (any, error) {
 	_ = w
 	var body struct {
-		Dir            string   `json:"dir"`
-		Adaptation     string   `json:"adaptation"`
-		SourceKey      string   `json:"sourceKey"`
-		SourceChapters []string `json:"sourceChapters"`
-		Title          string   `json:"title"`
-		PrevHandoff    string   `json:"prevHandoff"`
-		ModelRef       string   `json:"modelRef"`
+		Dir            string                 `json:"dir"`
+		Adaptation     string                 `json:"adaptation"`
+		SourceKey      string                 `json:"sourceKey"`
+		SourceChapters []string               `json:"sourceChapters"`
+		Title          string                 `json:"title"`
+		PrevHandoff    string                 `json:"prevHandoff"`
+		ModelRef       string                 `json:"modelRef"`
+		Recipe         *NovelAdaptationRecipe `json:"recipe,omitempty"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -405,6 +408,9 @@ func (s *Server) novelStudioRewriteOne(w http.ResponseWriter, r *http.Request) (
 	}
 	m, _ := loadNovelStudioManifest(projAbs)
 	adaptation := firstStr(strings.TrimSpace(body.Adaptation), m.ActiveAdaptation, novelStudioDefaultAdaptation)
+	if body.Recipe != nil && strings.TrimSpace(body.Recipe.Preset) != "" {
+		_ = saveAdaptationRecipe(projAbs, adaptation, *body.Recipe)
+	}
 	text, handoff, savedRel, err := s.executeSingleNovelRewrite(r.Context(), projAbs, adaptation, body.SourceKey, body.SourceChapters, body.Title, body.PrevHandoff, body.ModelRef)
 	if err != nil {
 		return nil, bad("AI 改写失败：" + err.Error())

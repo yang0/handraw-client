@@ -45,9 +45,10 @@ export function renderNovelRewrite(host, {
   const normPreset = (recipe?.preset === "comic_script" || !recipe?.preset)
     ? "comic_drama"
     : (recipe.preset === "motion_comic" ? "first_person_hook" : recipe.preset);
+  const initFormat = (recipe?.formatManual && recipe?.format !== "motion_comic") ? (recipe.format || "") : "";
   const st = {
     skills: FALLBACK_SKILLS.slice(),
-    curRecipe: { preset: normPreset, format: "", narrativePov: "third_limited", targetRunes: 1800, keepDialogues: true, deAI: false, stylePrompt: "", ...recipe, preset: normPreset },
+    curRecipe: { preset: normPreset, format: "", formatManual: false, narrativePov: normPreset === "first_person_hook" ? "first_person" : "", targetRunes: 1800, keepDialogues: true, deAI: false, stylePrompt: "", ...recipe, preset: normPreset, format: initFormat, formatManual: Boolean(recipe?.formatManual && initFormat) },
     draft: chapterData?.adaptationText || "",
     handoff: chapterData?.adaptationMeta?.handoffSummary || "",
     title: chapterData?.adaptationTitle || chapterData?.title || "",
@@ -80,6 +81,7 @@ export function renderNovelRewrite(host, {
   }
 
   function scheduleRecipeSave() {
+    if (recipe && typeof recipe === "object") Object.assign(recipe, st.curRecipe);
     if (st.recipeSaveTimer) clearTimeout(st.recipeSaveTimer);
     st.recipeSaveTimer = setTimeout(() => {
       st.recipeSaveTimer = null;
@@ -162,6 +164,7 @@ export function renderNovelRewrite(host, {
     paint();
     try {
       if (st.recipeSaveTimer) { clearTimeout(st.recipeSaveTimer); st.recipeSaveTimer = null; }
+      if (recipe && typeof recipe === "object") Object.assign(recipe, st.curRecipe);
       await api("PUT", "/api/novel-studio/adaptations/recipe", { dir: projectDir, adaptation, recipe: st.curRecipe }).catch(() => {});
       const res = await api("POST", "/api/novel-studio/rewrite/one", {
         dir: projectDir,
@@ -171,6 +174,7 @@ export function renderNovelRewrite(host, {
         title: st.title,
         prevHandoff,
         modelRef: st.modelRef,
+        recipe: st.curRecipe,
       });
       st.draft = res.adaptationText || "";
       st.handoff = res.handoffSummary || "";
@@ -209,7 +213,7 @@ export function renderNovelRewrite(host, {
             const res = await api("POST", "/api/novel-studio/adaptations/create", {
               dir: projectDir,
               name,
-              recipe: { ...st.curRecipe, preset: presetSel.value, format: chosenSkill?.defaultFormat || "prose", name },
+              recipe: { ...st.curRecipe, preset: presetSel.value, format: "", formatManual: false, narrativePov: chosenSkill?.id === "first_person_hook" ? "first_person" : "", name },
             });
             close();
             toast(`✓ 已新建改编本「${res.name}」`);
@@ -483,7 +487,9 @@ export function renderNovelRewrite(host, {
             title: `${p.desc}${p.source ? `（源自 ${p.source}）` : ""}`,
             onClick: () => {
               st.curRecipe.preset = p.id;
-              st.curRecipe.format = p.defaultFormat || "prose";
+              st.curRecipe.format = "";
+              st.curRecipe.formatManual = false;
+              st.curRecipe.narrativePov = p.id === "first_person_hook" ? "first_person" : "";
               scheduleRecipeSave();
               paint();
             },
@@ -506,7 +512,7 @@ export function renderNovelRewrite(host, {
           }
         });
 
-        const rawFmt = st.curRecipe.format === "motion_comic" ? "" : st.curRecipe.format;
+        const rawFmt = (st.curRecipe.formatManual && st.curRecipe.format !== "motion_comic") ? st.curRecipe.format : "";
         const effFormat = rawFmt || curPreset.defaultFormat || "prose";
         const fmtSel = el("select", { class: "select select-sm nsrw-len-sel", title: "输出格式：推文剧本（闭眼可听）/ 标准 Markdown 短剧剧本 / 片场三角符号 / 纯小说体", "aria-label": "输出格式" },
           el("option", { value: "promo_script", selected: effFormat === "promo_script" }, "推文剧本"),
@@ -515,7 +521,9 @@ export function renderNovelRewrite(host, {
           el("option", { value: "prose", selected: effFormat === "prose" }, "小说体")
         );
         fmtSel.addEventListener("change", () => {
-          st.curRecipe.format = fmtSel.value;
+          const defFmt = curPreset.defaultFormat || "prose";
+          st.curRecipe.formatManual = fmtSel.value !== defFmt;
+          st.curRecipe.format = st.curRecipe.formatManual ? fmtSel.value : "";
           scheduleRecipeSave();
         });
 

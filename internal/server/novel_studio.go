@@ -69,7 +69,8 @@ type NovelStudioVolumeMeta struct {
 type NovelAdaptationRecipe struct {
 	Name          string `json:"name"`
 	Preset        string `json:"preset"`           // comic_drama | short_drama_adapt | first_person_hook | human_fiction | faithful_compact | suspense_fast | custom
-	Format        string `json:"format,omitempty"` // "" (auto by skill) | prose | script_md | script_triangle | promo_script
+	Format        string `json:"format,omitempty"`       // "" (auto by skill) | prose | script_md | script_triangle | promo_script
+	FormatManual  bool   `json:"formatManual,omitempty"` // true only when user explicitly overrides the preset default format
 	NarrativePOV  string `json:"narrativePov,omitempty"`
 	TargetRunes   int    `json:"targetRunes,omitempty"`
 	StylePrompt   string `json:"stylePrompt,omitempty"`

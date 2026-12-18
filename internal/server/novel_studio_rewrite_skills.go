@@ -26,10 +26,12 @@ type NovelRewriteSkill struct {
 	Prompt        string `json:"prompt"`
 }
 
-func resolveEffectiveRewriteFormat(recipeFormat string, skill NovelRewriteSkill) string {
-	switch strings.ToLower(strings.TrimSpace(recipeFormat)) {
-	case "script_md", "script_triangle", "promo_script", "prose":
-		return strings.ToLower(strings.TrimSpace(recipeFormat))
+func resolveEffectiveRewriteFormat(recipeFormat string, formatManual bool, skill NovelRewriteSkill) string {
+	if formatManual {
+		switch strings.ToLower(strings.TrimSpace(recipeFormat)) {
+		case "script_md", "script_triangle", "promo_script", "prose":
+			return strings.ToLower(strings.TrimSpace(recipeFormat))
+		}
 	}
 	if skill.DefaultFormat != "" {
 		return skill.DefaultFormat
@@ -135,7 +137,7 @@ func novelRewriteFormatInstructions(format string) string {
 const novelRewriteDeAIOverlay = `
 【叠加规则 · 去 AI 味与活人感（源自 human-writing, MIT）】
 1. 禁止翻案腔：严禁使用「不是A，而是B」「不在于A，而在于B」「你以为A，其实B」「表面上A，实际上B」「与其说A，不如说B」及其变体，想下判断直接说出。
-2. 禁止 AI 腔调词与标点：成稿不用破折号「——」，冒号仅用于引出人物原话；禁「说白了」「值得注意的是」「先说结论」「赋能」「底层逻辑」；禁三项以上整齐排比；禁抽象名词配具体动词抒情（如「时间保管着细节」「焦虑显出形状」）。
+2. 禁止 AI 腔调词与标点：成稿不用破折号「——」，叙述句中不要用冒号下定义；禁「说白了」「值得注意的是」「先说结论」「赋能」「底层逻辑」；禁三项以上整齐排比；禁抽象名词配具体动词抒情（如「时间保管着细节」「焦虑显出形状」）。
 3. 删重复情绪翻译：动作或原话已写出情绪就停住，不要在「他把门打开又关上」后面追一句「他犹豫了」；神态写看得见的脸和身体，少用「神情复杂」「脸色难看」等结论词。
 4. 句子先交出主干、长短句有高低差：先说谁做了什么，一句话堆四个「的」就重写；删掉多余连词，不要每段都用一句短判断句收尾；结尾停在具体动作或后果上，绝不升华到时代与人生。`
 
