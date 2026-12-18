@@ -186,6 +186,30 @@ func TestNovelStudioFullLifecycle(t *testing.T) {
 	if int(apply2["mergedChars"].(float64)) != 1 || int(apply2["addedChars"].(float64)) != 0 {
 		t.Fatalf("expected alias merge without duplicate, got %+v", apply2)
 	}
+	// Apply creature + global eraSpec/worldSetting and verify sync to AssetKit
+	apply3 := call("POST", "/api/novel-studio/assets/scan/apply", map[string]any{
+		"dir":          projDir,
+		"genre":        "古代修仙",
+		"eraSpec":      "中国古代架空东方修仙界（参考唐宋）：交领宽袖道袍与短打、青砖飞檐、木石车驾，禁现代服饰与电子产品",
+		"worldSetting": "灵气氤氲、荒漠与仙城并存的东方古风修仙世界，色调沉稳厚重",
+		"characters": []map[string]any{
+			{
+				"name":       "沙虫兽",
+				"entityKind": "creature",
+				"roleTag":    "妖兽",
+				"scope":      "arc",
+				"appearance": "东方仙侠古风沙漠妖兽，体长数丈，土黄色厚重分节甲壳，无目圆口密布倒钩利齿",
+				"selected":   true,
+			},
+		},
+	})
+	if int(apply3["addedChars"].(float64)) != 1 {
+		t.Fatalf("expected creature addedChars=1, got %+v", apply3)
+	}
+	kitAfter := call("GET", "/api/asset-kits/"+kitID, nil)["kit"].(map[string]any)
+	if !strings.Contains(asString(kitAfter["eraSpec"]), "东方修仙界") {
+		t.Fatalf("expected eraSpec synced to AssetKit, got %q", asString(kitAfter["eraSpec"]))
+	}
 }
 
 func TestNovelStudioPromoScriptRewriteFormat(t *testing.T) {

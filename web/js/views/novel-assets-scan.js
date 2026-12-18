@@ -2,6 +2,52 @@ import { api, clear, el, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
 
 const SCOPE_LABELS = { core: "核心", arc: "本篇", ephemeral: "龙套" };
+const _notifiedScanJobs = new Set();
+
+const WORLD_PRESETS = [
+  {
+    genre: "古代修仙",
+    label: "古代修仙 / 仙侠",
+    eraSpec: "中国古代架空东方修仙界（参考唐宋）：交领宽袖道袍与粗麻短打、束发玉冠或木簪、青砖飞檐楼阁、木石车驾与法器灵具，严禁现代服饰与电子产品",
+    worldSetting: "灵气氤氲的东方古风修仙世界，荒漠、山门与仙城并存；服制材质以棉麻、丝绸、兽皮、玄铁甲片为主，色调沉稳厚重（青、墨、褐、玄金点缀灵光）",
+  },
+  {
+    genre: "古代武侠",
+    label: "古代武侠 / 权谋",
+    eraSpec: "中国古代武侠与朝堂（参考唐宋明）：交领长衫、劲装箭袖、皮质护腕与斗笠、夯土青瓦酒楼与官署，冷兵器为主，严禁现代服饰与玄幻发光特效",
+    worldSetting: "写实厚重的古代江湖与市井氛围，强调布料纹理、风尘做旧与自然光影，暖黄灯笼与青灰石巷对比鲜明",
+  },
+  {
+    genre: "现代都市",
+    label: "现代都市",
+    eraSpec: "中国当代现代都市（2020年代）：日常通勤装/西装/针织衫/运动鞋、写字楼、住宅小区、咖啡馆与智能手机汽车，自然写实",
+    worldSetting: "真实接地气的现代城市生活质感，光线明快自然，场景细节贴合当代日常",
+  },
+  {
+    genre: "民国悬疑",
+    label: "民国悬疑",
+    eraSpec: "中国民国时期（1920–1940年代）：长衫马褂、改良旗袍、呢子大衣与礼帽、洋楼石库门、黄包车、煤油灯与旧式电话机，禁当代电子设备",
+    worldSetting: "低饱和复古电影氛围，暖褐与阴雨青灰交织，强调木质百叶窗光影与旧物肌理",
+  },
+  {
+    genre: "西方奇幻",
+    label: "西方奇幻 / 剑与魔法",
+    eraSpec: "中世纪架空西方奇幻：皮甲锁子甲、斗篷长袍、中世纪石砌城堡与尖顶木屋酒馆、冷兵器与魔杖法阵，禁现代服装与枪械电子产品",
+    worldSetting: "史诗感奇幻世界，厚重石材、做旧皮革与金属甲胄质感，冷暖魔法光影层次分明",
+  },
+  {
+    genre: "末世废土",
+    label: "末世废土",
+    eraSpec: "近未来灾变后废土：破旧做旧战术服、护目镜、拼接护具、锈蚀钢筋废墟与改装越野车，禁光鲜崭新日常装",
+    worldSetting: "荒凉压抑的废土求生氛围，风沙灰黄与铁锈暗红为主色调，强调磨损、污渍与粗粝工业质感",
+  },
+  {
+    genre: "科幻赛博",
+    label: "科幻 / 赛博朋克",
+    eraSpec: "近未来科幻赛博都市：机能风外套、义体与光学目镜、高密度霓虹摩天楼、全息投影与悬浮载具",
+    worldSetting: "高对比霓虹夜景与潮湿金属质感，青蓝、品红霓虹与深灰工业阴影强烈碰撞",
+  },
+];
 
 /**
  * Full-book / per-volume / chapter-range rolling asset scanner & review staging UI (#663).
@@ -23,6 +69,10 @@ export function renderNovelAssetsScan(host, {
     toNum: Math.min(20, Math.max(1, flatChapters.length)),
     textSource: "adaptation_first",
     userPrompt: "",
+    genre: manifest?.genre || "",
+    eraSpec: manifest?.eraSpec || "",
+    worldSetting: manifest?.worldSetting || "",
+    savingWorld: false,
     modelRef: modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
     job: null,
     report: null,
@@ -31,6 +81,9 @@ export function renderNovelAssetsScan(host, {
     pollTimer: null,
   };
 
+  let disposed = false;
+  let pollingInFlight = false;
+
   const root = el("div", { class: "nsas-shell" });
   host.appendChild(root);
 
@@ -38,18 +91,66 @@ export function renderNovelAssetsScan(host, {
     if (st.pollTimer) { clearInterval(st.pollTimer); st.pollTimer = null; }
   }
 
+  function adoptInferredWorld(rep) {
+    if (!rep) return;
+    if (!st.genre && rep.genre) { st.genre = rep.genre; if (manifest) manifest.genre = rep.genre; }
+    if (!st.eraSpec && rep.eraSpec) { st.eraSpec = rep.eraSpec; if (manifest) manifest.eraSpec = rep.eraSpec; }
+    if (!st.worldSetting && rep.worldSetting) { st.worldSetting = rep.worldSetting; if (manifest) manifest.worldSetting = rep.worldSetting; }
+  }
+
+  async function saveWorldSettings(silent = false) {
+    if (st.savingWorld) return;
+    st.savingWorld = true;
+    if (!silent) paint();
+    try {
+      await api("POST", "/api/novel-studio/projects/meta", {
+        dir: projectDir,
+        genre: st.genre.trim(),
+        eraSpec: st.eraSpec.trim(),
+        worldSetting: st.worldSetting.trim(),
+      });
+      if (manifest && typeof manifest === "object") {
+        manifest.genre = st.genre.trim();
+        manifest.eraSpec = st.eraSpec.trim();
+        manifest.worldSetting = st.worldSetting.trim();
+      }
+      if (!silent) toast("✓ 全局世界观与时代设定已保存");
+    } catch (e) {
+      if (!silent) toast(e?.message || "保存设定失败", { type: "error" });
+    } finally {
+      st.savingWorld = false;
+      if (!disposed && !silent) paint();
+    }
+  }
+
   async function pollStatus() {
+    if (disposed || pollingInFlight) return;
+    pollingInFlight = true;
     try {
       const res = await api("GET", `/api/novel-studio/assets/scan/status?dir=${encodeURIComponent(projectDir)}`);
+      if (disposed) return;
       st.job = res?.job || null;
-      if (st.job?.report) st.report = st.job.report;
+      if (st.job?.report) {
+        st.report = st.job.report;
+        adoptInferredWorld(st.report);
+      }
       if (st.job?.status !== "running") {
         stopPoll();
-        if (st.job?.status === "done") toast(`✓ 通盘资产盘点完成，共识别 ${st.job.foundChars || 0} 位角色`);
+        if (st.job?.id && !_notifiedScanJobs.has(st.job.id)) {
+          if (st.job.status === "done") {
+            _notifiedScanJobs.add(st.job.id);
+            toast(`✓ 通盘资产盘点完成，共识别 ${st.job.foundChars || 0} 个角色/妖兽`);
+          } else if (st.job.status === "error") {
+            _notifiedScanJobs.add(st.job.id);
+            toast(`资产盘点失败（${st.job.lastError || "请重试"}）`, { type: "error" });
+          }
+        }
       }
       paint();
     } catch {
       stopPoll();
+    } finally {
+      pollingInFlight = false;
     }
   }
 
@@ -57,11 +158,19 @@ export function renderNovelAssetsScan(host, {
     api("GET", `/api/novel-studio/assets/scan/status?dir=${encodeURIComponent(projectDir)}`).catch(() => null),
     api("GET", `/api/novel-studio/assets/scan/last?dir=${encodeURIComponent(projectDir)}`).catch(() => null),
   ]).then(([sRes, lRes]) => {
-    if (lRes?.report) st.report = lRes.report;
+    if (disposed) return;
+    if (lRes?.report) {
+      st.report = lRes.report;
+      adoptInferredWorld(st.report);
+    }
     if (sRes?.job) {
       st.job = sRes.job;
-      if (sRes.job.report) st.report = sRes.job.report;
+      if (sRes.job.report) {
+        st.report = sRes.job.report;
+        adoptInferredWorld(st.report);
+      }
       if (sRes.job.status === "running") {
+        stopPoll();
         st.pollTimer = setInterval(() => void pollStatus(), 2000);
       }
     }
@@ -75,6 +184,9 @@ export function renderNovelAssetsScan(host, {
       volumeDir: st.volumeDir,
       textSource: st.textSource,
       userPrompt: st.userPrompt,
+      genre: st.genre.trim(),
+      eraSpec: st.eraSpec.trim(),
+      worldSetting: st.worldSetting.trim(),
       modelRef: st.modelRef,
     };
     if (st.scope === "range") {
@@ -85,6 +197,12 @@ export function renderNovelAssetsScan(host, {
     try {
       const res = await api("POST", "/api/novel-studio/assets/scan/start", payload);
       st.job = res.job;
+      if (res.job?.id) _notifiedScanJobs.delete(res.job.id);
+      if (manifest && typeof manifest === "object" && (payload.eraSpec || payload.worldSetting)) {
+        if (payload.genre) manifest.genre = payload.genre;
+        if (payload.eraSpec) manifest.eraSpec = payload.eraSpec;
+        if (payload.worldSetting) manifest.worldSetting = payload.worldSetting;
+      }
       stopPoll();
       st.pollTimer = setInterval(() => void pollStatus(), 2000);
       paint();
@@ -101,11 +219,14 @@ export function renderNovelAssetsScan(host, {
       const res = await api("POST", "/api/novel-studio/assets/scan/apply", {
         dir: projectDir,
         assetKitId: manifest.assetKitId || "",
+        genre: st.genre.trim(),
+        eraSpec: st.eraSpec.trim(),
+        worldSetting: st.worldSetting.trim(),
         characters: st.report.characters || [],
         props: st.report.props || [],
         scenes: st.report.scenes || [],
       });
-      toast(`✓ 已写入资产库：新增 ${res.addedChars} / 合并 ${res.mergedChars} 角色 · ${res.addedProps} 道具 · ${res.addedScenes} 场景`);
+      toast(`✓ 已写入资产库：新增 ${res.addedChars} / 合并 ${res.mergedChars} 角色与妖兽 · ${res.addedProps} 道具 · ${res.addedScenes} 场景`);
       onApplied?.(res.assetKitId);
       if (goToKit && res.assetKitId) {
         ctx?.go?.("asset-kits", { kitId: res.assetKitId });
@@ -177,7 +298,7 @@ export function renderNovelAssetsScan(host, {
       el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "10px" } },
         el("div", { class: "col", style: { gap: "2px" } },
           el("strong", { style: { fontSize: "15px" } }, "🎭 通盘资产盘点（整书 / 按卷 / 多章）"),
-          el("span", { class: "muted", style: { fontSize: "12px" } }, "滚动窗口扫描多章，自动合并别名、识别多造型、按 core/arc/ephemeral 分级，并顺手生成每章梗概与名场面评分。")
+          el("span", { class: "muted", style: { fontSize: "12px" } }, "AI 按概念美术师标准补全角色、妖兽/灵兽/坐骑、道具与场景设计，自动合并别名、按「核心 / 本篇 / 龙套」分级。")
         ),
         modelWrap
       ),
@@ -201,18 +322,75 @@ export function renderNovelAssetsScan(host, {
       )
     );
 
+    const eraIn = el("input", {
+      class: "input",
+      style: { width: "100%", height: "30px", fontSize: "12.5px" },
+      placeholder: "如：中国古代架空东方修仙界（参考唐宋）：交领宽袖道袍与短打、青砖飞檐、木石车驾，禁现代服饰与电子产品",
+      value: st.eraSpec,
+      "aria-label": "时代与服制建筑基准",
+    });
+    eraIn.addEventListener("input", () => { st.eraSpec = eraIn.value; });
+
+    const worldTa = el("textarea", {
+      class: "textarea",
+      rows: "2",
+      style: { width: "100%", fontSize: "12px", lineHeight: "1.5" },
+      placeholder: "可选：世界观基调、地理氛围、主色调、材质质感与视觉禁忌（留空直接扫描时，AI 会自动根据书名与首组章节推断）",
+      "aria-label": "世界观与整体视觉氛围",
+    }, st.worldSetting);
+    worldTa.addEventListener("input", () => { st.worldSetting = worldTa.value; });
+
+    const worldCard = el("div", { class: "nsas-card nsas-world-card" },
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "6px" } },
+        el("div", { class: "row", style: { gap: "8px", alignItems: "baseline", flexWrap: "wrap" } },
+          el("strong", { style: { fontSize: "13.5px" } }, "🌍 全局世界观与时代设定"),
+          el("span", { class: "muted", style: { fontSize: "11.5px" } }, "框定古今与大氛围，避免生图串台；写入资产库时同步生效到下游生图")
+        ),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          disabled: st.savingWorld,
+          onClick: () => void saveWorldSettings(false),
+        }, st.savingWorld ? "保存中…" : "💾 保存设定")
+      ),
+      el("div", { class: "nsas-preset-row" },
+        ...WORLD_PRESETS.map((wp) => el("button", {
+          type: "button",
+          class: "nsrw-chip" + (st.genre === wp.genre ? " is-used" : ""),
+          onClick: () => {
+            st.genre = wp.genre;
+            st.eraSpec = wp.eraSpec;
+            st.worldSetting = wp.worldSetting;
+            paint();
+            void saveWorldSettings(true);
+            toast(`已套用「${wp.label}」全局设定`);
+          },
+        }, wp.label))
+      ),
+      el("div", { class: "col", style: { gap: "6px", marginTop: "6px" } },
+        el("label", { class: "col", style: { gap: "3px" } },
+          el("span", { class: "muted", style: { fontSize: "11.5px" } }, "时代与服制建筑基准"),
+          eraIn
+        ),
+        el("label", { class: "col", style: { gap: "3px" } },
+          el("span", { class: "muted", style: { fontSize: "11.5px" } }, "世界观与整体视觉氛围"),
+          worldTa
+        )
+      )
+    );
+
     const progressBox = isRunning ? (() => {
       const pct = st.job.total > 0 ? Math.round((st.job.scanned / st.job.total) * 100) : 0;
       return el("div", { class: "nsas-card" },
         el("div", { class: "row", style: { justifyContent: "space-between", fontSize: "12.5px", marginBottom: "6px" } },
           el("span", null, `⏳ 正在扫描：${st.job.currentLabel || "准备中…"}（窗口 ${st.job.windowIdx}/${st.job.windowTotal}）`),
-          el("span", { class: "mono muted" }, `${st.job.scanned}/${st.job.total} 章 · 已识别 ${st.job.foundChars || 0} 位角色`)
+          el("span", { class: "mono muted" }, `${st.job.scanned}/${st.job.total} 章 · 已识别 ${st.job.foundChars || 0} 个角色/妖兽`)
         ),
         el("div", { class: "anb-progress-bar" }, el("div", { class: "anb-progress-fill", style: { width: `${pct}%` } }))
       );
     })() : null;
 
-    root.append(configCard, progressBox);
+    root.append(worldCard, configCard, progressBox);
 
     if (!st.report) {
       root.appendChild(el("div", { class: "ns-empty-stage" },
@@ -225,15 +403,18 @@ export function renderNovelAssetsScan(host, {
 
     const rep = st.report;
     const allChars = rep.characters || [];
+    const humans = allChars.map((c, idx) => ({ c, idx })).filter(({ c }) => c.entityKind !== "creature");
+    const creatures = allChars.map((c, idx) => ({ c, idx })).filter(({ c }) => c.entityKind === "creature");
     const ephCnt = allChars.filter((c) => c.scope === "ephemeral").length;
-    const selChars = allChars.filter((c) => c.selected).length;
+    const selHumans = humans.filter(({ c }) => c.selected).length;
+    const selCreatures = creatures.filter(({ c }) => c.selected).length;
     const selProps = (rep.props || []).filter((p) => p.selected).length;
     const selScenes = (rep.scenes || []).filter((s) => s.selected).length;
 
     const actionBar = el("div", { class: "nsas-action-bar" },
       el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
         el("strong", null, `扫描结果：${rep.scopeLabel || ""}`),
-        el("span", { class: "muted", style: { fontSize: "12px" } }, `已选 ${selChars} 角色 · ${selProps} 道具 · ${selScenes} 场景`),
+        el("span", { class: "muted", style: { fontSize: "12px" } }, `已选 ${selHumans} 角色 · ${selCreatures} 妖兽 · ${selProps} 道具 · ${selScenes} 场景`),
         ephCnt > 0 ? el("button", {
           type: "button",
           class: "pc-link-btn",
@@ -247,9 +428,7 @@ export function renderNovelAssetsScan(host, {
       )
     );
 
-    const charGrid = el("div", { class: "nsas-grid" });
-    allChars.forEach((ch, idx) => {
-      if (!st.showEphemeral && ch.scope === "ephemeral") return;
+    const buildCharCard = (ch, idx) => {
       const chk = el("input", { type: "checkbox", checked: Boolean(ch.selected) });
       chk.addEventListener("change", () => { ch.selected = chk.checked; paint(); });
 
@@ -266,15 +445,15 @@ export function renderNovelAssetsScan(host, {
         if (mergeSel.value !== "") mergeCharacterInto(idx, Number(mergeSel.value));
       });
 
-      const appTa = el("textarea", { class: "textarea", rows: "2", style: { fontSize: "12px", lineHeight: "1.5" } }, ch.appearance || "");
+      const appTa = el("textarea", { class: "textarea", rows: "3", style: { fontSize: "12px", lineHeight: "1.55" } }, ch.appearance || "");
       appTa.addEventListener("input", () => { ch.appearance = appTa.value; });
 
-      charGrid.appendChild(el("div", { class: `nsas-item${ch.selected ? "" : " is-dim"}` },
+      return el("div", { class: `nsas-item${ch.selected ? "" : " is-dim"}` },
         el("div", { class: "row", style: { gap: "6px", alignItems: "center", justifyContent: "space-between" } },
-          el("div", { class: "row", style: { gap: "6px", alignItems: "center", minWidth: "0" } },
+          el("div", { class: "row", style: { gap: "6px", alignItems: "center", minWidth: "0", flexWrap: "wrap" } },
             chk,
             el("strong", null, ch.name),
-            ch.roleTag ? el("span", { class: "ani-info-chip" }, ch.roleTag) : null,
+            ch.entityKind === "creature" ? el("span", { class: "nsas-creature-tag" }, `🐾 ${ch.roleTag || "妖兽"}`) : (ch.roleTag ? el("span", { class: "ani-info-chip" }, ch.roleTag) : null),
             ch.matchedKitId ? el("span", { class: "anb-st is-done" }, "已有·合并") : null
           ),
           el("div", { class: "row", style: { gap: "4px", alignItems: "center" } }, scSel, mergeSel)
@@ -285,7 +464,19 @@ export function renderNovelAssetsScan(host, {
           el("span", { class: "muted" }, `出场 ${ch.appearCount || 1} 窗 · 首见 ${ch.firstChapter || "—"}`),
           ch.looks?.length ? el("span", { class: "ani-info-chip" }, `+${ch.looks.length} 造型`) : null
         )
-      ));
+      );
+    };
+
+    const charGrid = el("div", { class: "nsas-grid" });
+    humans.forEach(({ c, idx }) => {
+      if (!st.showEphemeral && c.scope === "ephemeral") return;
+      charGrid.appendChild(buildCharCard(c, idx));
+    });
+
+    const creatureGrid = el("div", { class: "nsas-grid" });
+    creatures.forEach(({ c, idx }) => {
+      if (!st.showEphemeral && c.scope === "ephemeral") return;
+      creatureGrid.appendChild(buildCharCard(c, idx));
     });
 
     const renderSimpleSection = (title, items) => {
@@ -295,7 +486,7 @@ export function renderNovelAssetsScan(host, {
         if (!st.showEphemeral && it.scope === "ephemeral") return;
         const chk = el("input", { type: "checkbox", checked: Boolean(it.selected) });
         chk.addEventListener("change", () => { it.selected = chk.checked; paint(); });
-        const dIn = el("textarea", { class: "textarea", rows: "2", style: { fontSize: "12px" } }, it.description || "");
+        const dIn = el("textarea", { class: "textarea", rows: "3", style: { fontSize: "12px", lineHeight: "1.55" } }, it.description || "");
         dIn.addEventListener("input", () => { it.description = dIn.value; });
         g.appendChild(el("div", { class: `nsas-item${it.selected ? "" : " is-dim"}` },
           el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, chk, el("strong", null, it.name), el("span", { class: "ani-info-chip" }, SCOPE_LABELS[it.scope] || "本篇")),
@@ -308,12 +499,21 @@ export function renderNovelAssetsScan(host, {
 
     root.append(
       actionBar,
-      el("section", { class: "col", style: { gap: "8px" } }, el("h3", { class: "nsas-sec-title" }, `👤 角色（${allChars.length}）`), charGrid),
-      renderSimpleSection(`🗡️ 道具（${(rep.props || []).length}）`, rep.props),
+      el("section", { class: "col", style: { gap: "8px" } }, el("h3", { class: "nsas-sec-title" }, `👤 人物角色（${humans.length}）`), charGrid),
+      creatures.length > 0 && creatureGrid.childNodes.length > 0
+        ? el("section", { class: "col", style: { gap: "8px" } },
+            el("div", { class: "row", style: { gap: "8px", alignItems: "baseline" } },
+              el("h3", { class: "nsas-sec-title" }, `🐾 妖兽 / 灵兽 / 坐骑（${creatures.length}）`),
+              el("span", { class: "muted", style: { fontSize: "11.5px" } }, "写入资产库后同样生成独立定妆三视图，方便跨章保持一致")
+            ),
+            creatureGrid
+          )
+        : null,
+      renderSimpleSection(`🗡️ 道具 / 法宝（${(rep.props || []).length}）`, rep.props),
       renderSimpleSection(`🏞️ 场景（${(rep.scenes || []).length}）`, rep.scenes)
     );
   }
 
   paint();
-  return () => stopPoll();
+  return () => { disposed = true; stopPoll(); };
 }

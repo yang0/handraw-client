@@ -47,6 +47,9 @@ type NovelStudioManifest struct {
 	SchemaVersion    int               `json:"schemaVersion"`
 	Title            string            `json:"title"`
 	Summary          string            `json:"summary,omitempty"`
+	Genre            string            `json:"genre,omitempty"`
+	EraSpec          string            `json:"eraSpec,omitempty"`
+	WorldSetting     string            `json:"worldSetting,omitempty"`
 	AssetKitID       string            `json:"assetKitId,omitempty"`
 	DefaultStyleID   string            `json:"defaultStyleId,omitempty"`
 	NarrativePOV     string            `json:"narrativePov,omitempty"`
@@ -830,6 +833,9 @@ func (s *Server) novelStudioUpdateMeta(_ http.ResponseWriter, r *http.Request) (
 		Dir              string  `json:"dir"`
 		Title            *string `json:"title"`
 		Summary          *string `json:"summary"`
+		Genre            *string `json:"genre"`
+		EraSpec          *string `json:"eraSpec"`
+		WorldSetting     *string `json:"worldSetting"`
 		AssetKitID       *string `json:"assetKitId"`
 		DefaultStyleID   *string `json:"defaultStyleId"`
 		NarrativePOV     *string `json:"narrativePov"`
@@ -851,6 +857,15 @@ func (s *Server) novelStudioUpdateMeta(_ http.ResponseWriter, r *http.Request) (
 	}
 	if body.Summary != nil {
 		m.Summary = strings.TrimSpace(*body.Summary)
+	}
+	if body.Genre != nil {
+		m.Genre = strings.TrimSpace(*body.Genre)
+	}
+	if body.EraSpec != nil {
+		m.EraSpec = strings.TrimSpace(*body.EraSpec)
+	}
+	if body.WorldSetting != nil {
+		m.WorldSetting = strings.TrimSpace(*body.WorldSetting)
 	}
 	if body.AssetKitID != nil {
 		m.AssetKitID = strings.TrimSpace(*body.AssetKitID)

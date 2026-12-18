@@ -24,6 +24,7 @@ type scannedAssetLook struct {
 type scannedAssetCharacter struct {
 	ID           string             `json:"id"`
 	Name         string             `json:"name"`
+	EntityKind   string             `json:"entityKind,omitempty"` // character (default) | creature (妖兽/灵兽/坐骑/怪物)
 	Aliases      []string           `json:"aliases,omitempty"`
 	Scope        string             `json:"scope"` // core | arc | ephemeral
 	RoleTag      string             `json:"roleTag,omitempty"`
@@ -47,15 +48,18 @@ type scannedAssetSimple struct {
 }
 
 type novelAssetScanReport struct {
-	ProjectDir string                  `json:"projectDir"`
-	ScopeLabel string                  `json:"scopeLabel"`
-	TextSource string                  `json:"textSource"`
-	Scanned    int                     `json:"scanned"`
-	Total      int                     `json:"total"`
-	Characters []scannedAssetCharacter `json:"characters"`
-	Props      []scannedAssetSimple    `json:"props"`
-	Scenes     []scannedAssetSimple    `json:"scenes"`
-	UpdatedAt  string                  `json:"updatedAt"`
+	ProjectDir   string                  `json:"projectDir"`
+	ScopeLabel   string                  `json:"scopeLabel"`
+	TextSource   string                  `json:"textSource"`
+	Genre        string                  `json:"genre,omitempty"`
+	EraSpec      string                  `json:"eraSpec,omitempty"`
+	WorldSetting string                  `json:"worldSetting,omitempty"`
+	Scanned      int                     `json:"scanned"`
+	Total        int                     `json:"total"`
+	Characters   []scannedAssetCharacter `json:"characters"`
+	Props        []scannedAssetSimple    `json:"props"`
+	Scenes       []scannedAssetSimple    `json:"scenes"`
+	UpdatedAt    string                  `json:"updatedAt"`
 }
 
 type novelAssetScanJob struct {
@@ -110,17 +114,25 @@ type scanChapterInput struct {
 	Text  string
 }
 
+type scanWindowLLMChar struct {
+	Name       string   `json:"name"`
+	Aliases    []string `json:"aliases"`
+	Scope      string   `json:"scope"`
+	RoleTag    string   `json:"roleTag"`
+	Appearance string   `json:"appearance"`
+	LookLabel  string   `json:"lookLabel"`
+	LookDesc   string   `json:"lookDesc"`
+}
+
 type scanWindowLLMResult struct {
-	Characters []struct {
-		Name       string   `json:"name"`
-		Aliases    []string `json:"aliases"`
-		Scope      string   `json:"scope"`
-		RoleTag    string   `json:"roleTag"`
-		Appearance string   `json:"appearance"`
-		LookLabel  string   `json:"lookLabel"`
-		LookDesc   string   `json:"lookDesc"`
-	} `json:"characters"`
-	Props []struct {
+	World *struct {
+		Genre        string `json:"genre"`
+		EraSpec      string `json:"eraSpec"`
+		WorldSetting string `json:"worldSetting"`
+	} `json:"world,omitempty"`
+	Characters []scanWindowLLMChar `json:"characters"`
+	Creatures  []scanWindowLLMChar `json:"creatures"`
+	Props      []struct {
 		Name        string `json:"name"`
 		Scope       string `json:"scope"`
 		Description string `json:"description"`
@@ -139,12 +151,22 @@ type scanWindowLLMResult struct {
 	} `json:"chapters"`
 }
 
-func (s *Server) scanNovelAssetWindow(ctx context.Context, modelRef, userPrompt, knownSummary string, batch []scanChapterInput) (*scanWindowLLMResult, error) {
+func (s *Server) scanNovelAssetWindow(ctx context.Context, modelRef, bookTitle, eraSpec, worldSetting, userPrompt, knownSummary string, needWorld bool, batch []scanChapterInput) (*scanWindowLLMResult, error) {
 	var userBuf strings.Builder
-	if knownSummary != "" {
-		userBuf.WriteString("【已识别角色与资产（若出现相同实体请复用原名，别名放到 aliases；如有明显新造型/换装请填 lookLabel 与 lookDesc）】\n")
-		userBuf.WriteString(knownSummary + "\n\n")
+	if strings.TrimSpace(bookTitle) != "" {
+		fmt.Fprintf(&userBuf, "【作品名】《%s》\n", strings.TrimSpace(bookTitle))
 	}
+	if strings.TrimSpace(eraSpec) != "" {
+		fmt.Fprintf(&userBuf, "【全局时代与服制建筑基准（必须严格遵守，严禁古今串台）】%s\n", strings.TrimSpace(eraSpec))
+	}
+	if strings.TrimSpace(worldSetting) != "" {
+		fmt.Fprintf(&userBuf, "【全局世界观与视觉氛围】%s\n", strings.TrimSpace(worldSetting))
+	}
+	if knownSummary != "" {
+		userBuf.WriteString("\n【已识别资产（若出现相同实体请复用原名，别名放到 aliases；如有明显新造型/换装请填 lookLabel 与 lookDesc）】\n")
+		userBuf.WriteString(knownSummary + "\n")
+	}
+	userBuf.WriteString("\n")
 	for _, ch := range batch {
 		txt := strings.TrimSpace(ch.Text)
 		r := []rune(txt)
@@ -153,24 +175,37 @@ func (s *Server) scanNovelAssetWindow(ctx context.Context, modelRef, userPrompt,
 		}
 		fmt.Fprintf(&userBuf, "=== 章节：%s ===\n%s\n\n", ch.Title, txt)
 	}
-	sys := `你是资深漫剧资产统筹与总编剧。请通读给定连续章节，提取用于跨章漫画定妆的角色、关键道具和核心场景，并为每章写 1 句梗概。
+	worldFieldHint := ""
+	if needWorld {
+		worldFieldHint = `  "world": {"genre":"题材如古代修仙/现代都市/西方奇幻","eraSpec":"35-70字具象时代与服制建筑材质基准，严禁只写空泛的古代/现代/架空","worldSetting":"50-100字世界观基调、地理氛围、主色调与视觉禁忌（如禁现代服饰电子产品）"},` + "\n"
+	}
+	sys := `你是资深漫剧概念美术总监与资产统筹。请通读给定连续章节，提取用于跨章漫画定妆的人物角色、妖兽/灵兽/坐骑/怪物、关键道具法宝和核心场景，并为每章写 1 句梗概。
+
+【核心设计原则 · 原著锚定 + 概念美术补全】
+1. 原著明确写出的外貌、年龄、服饰、配色、伤疤、体型、器物特征必须严格遵守，不得篡改。
+2. 当原著只一笔带过（例如只写了「灰袍老者」「蓝衫少女」「沙虫兽」）时，**绝不允许只摘抄 5–15 个字敷衍交差**！必须严格基于作品的【全局时代与服制建筑基准】（若未提供则根据书名与正文先准确推断时代与世界观）以及该角色的身份、年龄、阶层/修为与性格，像专业概念设计师一样**主动补全可直接交给 AI 绘图模型的完整视觉设计细节**。
+3. **每条描述都必须自带明确的时代/题材归属**（例如「中国古代修仙界」「现代都市」「民国时期」），确保单看这一条描述去生图时绝不会分不清古今；严禁出现违背时代设定的元素（如古风修仙界严禁西装、拉链、牛仔、运动鞋、电灯、玻璃幕墙）。
+4. **绝不遗漏非人生物（creatures）**：凡是作为战斗对手、坐骑、灵宠、拉车巨兽、群居怪物、灵虫、傀儡登场的生物（如沙虫兽、狻狼兽、巨龟、噬金虫、妖狼等），哪怕只出场一章也必须收录进 ` + "`creatures`" + `，不要漏掉，也不要塞进 ` + "`props`" + `。
+
 只输出严格 JSON（不要 Markdown 代码块，字符串内对话用中文「」）：
 {
-  "characters": [{"name":"主名","aliases":["别名"],"scope":"core|arc|ephemeral","roleTag":"定位如主角/师父/反派","appearance":"40-80字外貌年龄发型穿搭气质","lookLabel":"可选新造型名","lookDesc":"可选新造型穿搭"}],
-  "props": [{"name":"道具名","scope":"core|arc|ephemeral","description":"30-60字材质外观特征"}],
-  "scenes": [{"name":"场景名","scope":"core|arc|ephemeral","description":"40-70字无人空镜环境光照建筑"}],
+` + worldFieldHint + `  "characters": [{"name":"主名","aliases":["别名"],"scope":"core|arc|ephemeral","roleTag":"定位如主角/师父/反派/商号队长","appearance":"70-130字完整可绘设计：时代归属 + 年龄段与五官神态（脸型/肤色/眉眼/胡须/疤痕） + 发型发饰冠帽 + 完整服饰层次（内衬/外袍或短打/腰带配饰/面料/主辅配色/鞋履） + 体型气质","lookLabel":"可选新造型名","lookDesc":"可选新造型完整穿搭"}],
+  "creatures": [{"name":"主名如沙虫兽/狻狼兽/巨龟","aliases":["别名"],"scope":"core|arc|ephemeral","roleTag":"妖兽|灵兽|坐骑|怪物|灵虫|傀儡","appearance":"70-120字完整可绘设计：时代题材风格 + 体型体长比例（与成人对比） + 物种轮廓原型 + 头颅/口器/眼/角/獠牙 + 表皮材质（甲壳/鳞片/鬃毛/环节纹理）与主辅配色 + 肢节尾翼/背负鞍具或灵纹光效"}],
+  "props": [{"name":"道具名","scope":"core|arc|ephemeral","description":"45-90字完整可绘设计：时代材质归属 + 尺寸形态与结构部件 + 材质肌理光泽/做旧 + 配色与符文雕花细节"}],
+  "scenes": [{"name":"场景名","scope":"core|arc|ephemeral","description":"60-110字无人空镜设计：时代地域建筑风格 + 前中远景空间格局与标志物 + 材质纹理与陈设细节 + 天气/光线方向/主色调与氛围"}],
   "chapters": [{"title":"原章名","summary":"1句话≤45字梗概","mood":"氛围词","hookScore":3,"characters":["出场主名"]}]
 }
+
 分级标准：
-- core：主角或贯穿全书的核心配角/道具/场景
-- arc：本卷/本篇重要人物（如阶段性导师、对手）
+- core：主角或贯穿全书的核心配角/灵宠/道具/场景
+- arc：本卷/本篇重要人物、主要战斗妖兽/关键坐骑（如沙虫兽、狻狼兽、巨龟）、重要法宝与主要场景
 - ephemeral：仅过场露面的龙套路人/一次性杂物
-严格一角一卡，不要把多人合并到一个角色；场景必须是无人空镜描述。`
+严格一角一卡、一兽一卡，不要把多人或多兽合并到同一条目；场景必须是无人空镜描述。`
 	if strings.TrimSpace(userPrompt) != "" {
 		sys += "\n【用户额外要求】" + strings.TrimSpace(userPrompt)
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	callCtx, cancel := context.WithTimeout(ctx, 110*time.Second)
 	defer cancel()
 	res, err := s.executeHostChatWithJSONFallback(callCtx, hostChatRequest{
 		ModelRef:   strings.TrimSpace(modelRef),
@@ -179,7 +214,7 @@ func (s *Server) scanNovelAssetWindow(ctx context.Context, modelRef, userPrompt,
 		System:     sys,
 		Messages:   []providers.ChatMessage{{Role: "user", Content: userBuf.String()}},
 		JSONMode:   true,
-		MaxTokens:  4096,
+		MaxTokens:  6144,
 	})
 	if err != nil {
 		return nil, err
@@ -210,13 +245,16 @@ func scopeRank(sc string) int {
 
 func (s *Server) novelStudioAssetScanStart(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
-		Dir         string   `json:"dir"`
-		Scope       string   `json:"scope"` // book | volume | range
-		VolumeDir   string   `json:"volumeDir"`
-		ChapterKeys []string `json:"chapterKeys"`
-		TextSource  string   `json:"textSource"` // adaptation_first | original_only
-		UserPrompt  string   `json:"userPrompt"`
-		ModelRef    string   `json:"modelRef"`
+		Dir          string   `json:"dir"`
+		Scope        string   `json:"scope"` // book | volume | range
+		VolumeDir    string   `json:"volumeDir"`
+		ChapterKeys  []string `json:"chapterKeys"`
+		TextSource   string   `json:"textSource"` // adaptation_first | original_only
+		UserPrompt   string   `json:"userPrompt"`
+		Genre        string   `json:"genre"`
+		EraSpec      string   `json:"eraSpec"`
+		WorldSetting string   `json:"worldSetting"`
+		ModelRef     string   `json:"modelRef"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -339,23 +377,44 @@ func (s *Server) novelStudioAssetScanStart(_ http.ResponseWriter, r *http.Reques
 		buildKnownSummary := func() string {
 			var lines []string
 			for i, c := range charList {
-				if i >= 28 {
+				if i >= 36 {
 					break
 				}
-				lines = append(lines, fmt.Sprintf("角色:%s(%s) 别名:%s", c.Name, c.Scope, strings.Join(c.Aliases, "/")))
+				kindLbl := "角色"
+				if c.EntityKind == "creature" {
+					kindLbl = "生物"
+				}
+				lines = append(lines, fmt.Sprintf("%s:%s(%s) 别名:%s", kindLbl, c.Name, c.Scope, strings.Join(c.Aliases, "/")))
 			}
 			return strings.Join(lines, "；")
 		}
 
-		mergeResult := func(res *scanWindowLLMResult, inputs []scanChapterInput) {
-			if res == nil {
-				return
+		curGenre := firstStr(strings.TrimSpace(body.Genre), m.Genre)
+		curEra := firstStr(strings.TrimSpace(body.EraSpec), m.EraSpec)
+		if curEra == "" && existingKit != nil {
+			curEra = strings.TrimSpace(existingKit.EraSpec)
+		}
+		if curGenre == "" && existingKit != nil {
+			curGenre = strings.TrimSpace(existingKit.Genre)
+		}
+		curWorld := firstStr(strings.TrimSpace(body.WorldSetting), m.WorldSetting)
+		if strings.TrimSpace(body.Genre) != "" || strings.TrimSpace(body.EraSpec) != "" || strings.TrimSpace(body.WorldSetting) != "" {
+			if m != nil {
+				if strings.TrimSpace(body.Genre) != "" {
+					m.Genre = curGenre
+				}
+				if strings.TrimSpace(body.EraSpec) != "" {
+					m.EraSpec = curEra
+				}
+				if strings.TrimSpace(body.WorldSetting) != "" {
+					m.WorldSetting = curWorld
+				}
+				_ = saveNovelStudioManifest(projAbs, m)
 			}
-			firstChTitle := ""
-			if len(inputs) > 0 {
-				firstChTitle = inputs[0].Title
-			}
-			for _, rc := range res.Characters {
+		}
+
+		mergeCharEntries := func(entries []scanWindowLLMChar, kind, firstChTitle string) {
+			for _, rc := range entries {
 				name := strings.TrimSpace(rc.Name)
 				if name == "" || tombChars[normEntityKey(name)] {
 					continue
@@ -372,12 +431,17 @@ func (s *Server) novelStudioAssetScanStart(_ http.ResponseWriter, r *http.Reques
 						}
 					}
 				}
+				roleTag := strings.TrimSpace(rc.RoleTag)
+				if kind == "creature" && roleTag == "" {
+					roleTag = "妖兽"
+				}
 				if target == nil {
 					target = &scannedAssetCharacter{
 						ID:           "sc_" + newShortID(),
 						Name:         name,
+						EntityKind:   kind,
 						Scope:        sc,
-						RoleTag:      strings.TrimSpace(rc.RoleTag),
+						RoleTag:      roleTag,
 						Appearance:   strings.TrimSpace(rc.Appearance),
 						FirstChapter: firstChTitle,
 						AppearCount:  1,
@@ -395,6 +459,9 @@ func (s *Server) novelStudioAssetScanStart(_ http.ResponseWriter, r *http.Reques
 					charByKey[normEntityKey(name)] = target
 				} else {
 					target.AppearCount++
+					if kind == "creature" && target.EntityKind == "" {
+						target.EntityKind = "creature"
+					}
 					if scopeRank(sc) > scopeRank(target.Scope) {
 						target.Scope = sc
 						target.Selected = sc == "core" || sc == "arc"
@@ -437,6 +504,39 @@ func (s *Server) novelStudioAssetScanStart(_ http.ResponseWriter, r *http.Reques
 					}
 				}
 			}
+		}
+
+		mergeResult := func(res *scanWindowLLMResult, inputs []scanChapterInput) {
+			if res == nil {
+				return
+			}
+			if res.World != nil {
+				changed := false
+				if curGenre == "" && strings.TrimSpace(res.World.Genre) != "" {
+					curGenre = strings.TrimSpace(res.World.Genre)
+					changed = true
+				}
+				if curEra == "" && strings.TrimSpace(res.World.EraSpec) != "" {
+					curEra = strings.TrimSpace(res.World.EraSpec)
+					changed = true
+				}
+				if curWorld == "" && strings.TrimSpace(res.World.WorldSetting) != "" {
+					curWorld = strings.TrimSpace(res.World.WorldSetting)
+					changed = true
+				}
+				if changed && m != nil {
+					m.Genre = curGenre
+					m.EraSpec = curEra
+					m.WorldSetting = curWorld
+					_ = saveNovelStudioManifest(projAbs, m)
+				}
+			}
+			firstChTitle := ""
+			if len(inputs) > 0 {
+				firstChTitle = inputs[0].Title
+			}
+			mergeCharEntries(res.Characters, "character", firstChTitle)
+			mergeCharEntries(res.Creatures, "creature", firstChTitle)
 			for _, rp := range res.Props {
 				name := strings.TrimSpace(rp.Name)
 				nk := normEntityKey(name)
@@ -547,21 +647,29 @@ func (s *Server) novelStudioAssetScanStart(_ http.ResponseWriter, r *http.Reques
 			}
 			sort.Slice(scenes, func(i, j int) bool { return scenes[i].AppearCount > scenes[j].AppearCount })
 			return &novelAssetScanReport{
-				ProjectDir: projAbs,
-				ScopeLabel: scopeLabel,
-				TextSource: textSource,
-				Scanned:    scanned,
-				Total:      len(chosen),
-				Characters: chars,
-				Props:      props,
-				Scenes:     scenes,
-				UpdatedAt:  time.Now().UTC().Format(time.RFC3339),
+				ProjectDir:   projAbs,
+				ScopeLabel:   scopeLabel,
+				TextSource:   textSource,
+				Genre:        curGenre,
+				EraSpec:      curEra,
+				WorldSetting: curWorld,
+				Scanned:      scanned,
+				Total:        len(chosen),
+				Characters:   chars,
+				Props:        props,
+				Scenes:       scenes,
+				UpdatedAt:    time.Now().UTC().Format(time.RFC3339),
 			}
 		}
 
+		bookTitle := ""
+		if m != nil {
+			bookTitle = m.Title
+		}
 		var runWithBisect func(inputs []scanChapterInput) error
 		runWithBisect = func(inputs []scanChapterInput) error {
-			res, wErr := s.scanNovelAssetWindow(ctx, body.ModelRef, body.UserPrompt, buildKnownSummary(), inputs)
+			needWorld := curEra == "" || curWorld == ""
+			res, wErr := s.scanNovelAssetWindow(ctx, body.ModelRef, bookTitle, curEra, curWorld, body.UserPrompt, buildKnownSummary(), needWorld, inputs)
 			if wErr == nil {
 				mergeResult(res, inputs)
 				return nil
@@ -707,11 +815,14 @@ func (s *Server) novelStudioAssetScanLast(_ http.ResponseWriter, r *http.Request
 
 func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
-		Dir        string                  `json:"dir"`
-		AssetKitID string                  `json:"assetKitId"`
-		Characters []scannedAssetCharacter `json:"characters"`
-		Props      []scannedAssetSimple    `json:"props"`
-		Scenes     []scannedAssetSimple    `json:"scenes"`
+		Dir          string                  `json:"dir"`
+		AssetKitID   string                  `json:"assetKitId"`
+		Genre        string                  `json:"genre"`
+		EraSpec      string                  `json:"eraSpec"`
+		WorldSetting string                  `json:"worldSetting"`
+		Characters   []scannedAssetCharacter `json:"characters"`
+		Props        []scannedAssetSimple    `json:"props"`
+		Scenes       []scannedAssetSimple    `json:"scenes"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -737,6 +848,26 @@ func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Reques
 			Name:           firstStr(m.Title, "小说资产库"),
 			Summary:        fmt.Sprintf("小说项目《%s》专属资产库", m.Title),
 			DefaultStyleID: m.DefaultStyleID,
+		}
+	}
+	if g := firstStr(strings.TrimSpace(body.Genre), m.Genre); g != "" {
+		kit.Genre = g
+		if m != nil {
+			m.Genre = g
+		}
+	}
+	if es := firstStr(strings.TrimSpace(body.EraSpec), m.EraSpec); es != "" {
+		kit.EraSpec = es
+		if m != nil {
+			m.EraSpec = es
+		}
+	}
+	if ws := firstStr(strings.TrimSpace(body.WorldSetting), m.WorldSetting); ws != "" {
+		if m != nil {
+			m.WorldSetting = ws
+		}
+		if strings.TrimSpace(kit.Summary) == "" || strings.HasPrefix(strings.TrimSpace(kit.Summary), "小说项目《") {
+			kit.Summary = ws
 		}
 	}
 
@@ -818,11 +949,15 @@ func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Reques
 					StyleID:    kit.DefaultStyleID,
 				})
 			}
+			roleTag := strings.TrimSpace(sc.RoleTag)
+			if sc.EntityKind == "creature" && roleTag == "" {
+				roleTag = "妖兽"
+			}
 			kit.Characters = append(kit.Characters, NovelCharacter{
 				ID:           "char_" + newShortID(),
 				Name:         strings.TrimSpace(sc.Name),
 				Aliases:      sc.Aliases,
-				RoleTag:      sc.RoleTag,
+				RoleTag:      roleTag,
 				Appearance:   sc.Appearance,
 				ActiveLookID: defLookID,
 				Looks:        looks,
@@ -877,7 +1012,7 @@ func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return nil, err
 	}
-	if m != nil && m.AssetKitID != saved.ID {
+	if m != nil {
 		m.AssetKitID = saved.ID
 		_ = saveNovelStudioManifest(projAbs, m)
 	}
