@@ -204,6 +204,7 @@ func (s *Server) routes() {
 	m.HandleFunc("PUT /api/novel-studio/chapter/adaptation", s.h(s.novelStudioSaveAdaptation))
 	m.HandleFunc("POST /api/novel-studio/adaptations/bundle", s.h(s.novelStudioCreateBundle))
 	m.HandleFunc("POST /api/novel-studio/rewrite/one", s.h(s.novelStudioRewriteOne))
+	m.HandleFunc("POST /api/novel-studio/rewrite/one/stream", s.novelStudioRewriteOneStream)
 	m.HandleFunc("POST /api/novel-studio/rewrite/batch/start", s.h(s.novelStudioBatchRewriteStart))
 	m.HandleFunc("GET /api/novel-studio/rewrite/batch/status", s.h(s.novelStudioBatchRewriteStatus))
 	m.HandleFunc("POST /api/novel-studio/rewrite/batch/stop", s.h(s.novelStudioBatchRewriteStop))

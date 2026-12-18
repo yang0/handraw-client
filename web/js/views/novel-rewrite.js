@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, showModal, toast } from "../api.js";
+import { api, clear, closeModal, copyText, el, getToken, showModal, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { computeParagraphDiff } from "./article-diff.js";
 import { extractVoiceoverScript, isScriptLikeText } from "./novel-reader.js";
@@ -63,6 +63,7 @@ export function renderNovelRewrite(host, {
     composerCollapsed: false,
     moreMenuOpen: false,
     modelRef: modRes?.sceneModels?.article || modRes?.defaultTextModel || "",
+    batchConcurrency: 4,
     batchJob: null,
     lastBatchCompleted: 0,
     pollTimer: null,
@@ -74,6 +75,15 @@ export function renderNovelRewrite(host, {
 
   let disposed = false;
   let pollingInFlight = false;
+  let rewriteAbort = null;
+  let rewriteTimer = null;
+
+  const streamMetaEl = el("span", { class: "mono muted", style: { fontSize: "11.5px", fontVariantNumeric: "tabular-nums" } });
+  const streamTaEl = el("textarea", {
+    class: "nsrw-editor",
+    readOnly: true,
+    placeholder: "正在等待模型首字响应（支持流式的模型将实时出字；官方聚合引擎生成完毕后整段呈现）…",
+  });
 
   // Persistent batch progress banner updated in-place to avoid full-tree re-renders & jitter (#672).
   const batchTitleEl = el("span", { class: "nsrw-batch-title" });
@@ -96,11 +106,12 @@ export function renderNovelRewrite(host, {
       }
     },
   }, "停止");
+  const batchLabelEl = el("span", { class: "nsrw-batch-label" }, "批量改写中");
   const batchBanner = el("div", { class: "nsrw-batch-strip", hidden: true },
     el("span", { class: "nsrw-batch-dot", "aria-hidden": "true" }),
     el("div", { class: "nsrw-batch-strip-main" },
       el("div", { class: "nsrw-batch-strip-top" },
-        el("span", { class: "nsrw-batch-label" }, "批量改写中"),
+        batchLabelEl,
         batchTitleEl,
         batchFailEl,
         batchCountEl
@@ -121,6 +132,8 @@ export function renderNovelRewrite(host, {
     const done = completed + failed;
     const tot = Math.max(1, job.total || 1);
     const pct = Math.min(100, Math.round((done / tot) * 100));
+    const conc = job.concurrency || 1;
+    batchLabelEl.textContent = conc > 1 ? `批量改写中 · ${conc} 路并发` : "批量改写中";
     batchTitleEl.textContent = job.currentLabel || "准备中…";
     batchTitleEl.title = job.currentLabel || "";
     batchCountEl.textContent = `${completed} / ${job.total || 0} · ${pct}%`;
@@ -166,7 +179,12 @@ export function renderNovelRewrite(host, {
     _notifiedBatchJobs.add(job.id);
     if (job.status === "done") {
       const failNote = job.failed > 0 ? `，失败 ${job.failed} 章${job.lastError ? `（${job.lastError}）` : ""}` : "";
-      toast(`✓ 批量改写完成（成功 ${job.completed || 0} 章${failNote}）`, job.failed > 0 ? { type: "warn" } : undefined);
+      let durNote = "";
+      if (job.durationMs > 0) {
+        const s = Math.max(1, Math.round(job.durationMs / 1000));
+        durNote = s >= 60 ? `，耗时 ${Math.floor(s / 60)} 分 ${s % 60} 秒` : `，耗时 ${s} 秒`;
+      }
+      toast(`✓ 批量改写完成（成功 ${job.completed || 0} 章${durNote}${failNote}）`, job.failed > 0 ? { type: "warn" } : undefined);
     } else if (job.status === "error") {
       toast(`批量改写失败（${job.lastError || "请检查模型配置"}）`, { type: "error" });
     } else if (job.status === "stopped") {
@@ -255,40 +273,136 @@ export function renderNovelRewrite(host, {
     }
   }
 
+  function stripStreamHandoff(raw) {
+    const idx = raw.indexOf("---HANDOFF---");
+    if (idx >= 0) return raw.slice(0, idx).trimEnd();
+    // Hide partial trailing marker like "\n---HAND" while streaming.
+    const marker = "---HANDOFF---";
+    for (let k = Math.min(marker.length - 1, raw.length); k >= 3; k--) {
+      if (raw.endsWith(marker.slice(0, k))) return raw.slice(0, raw.length - k).trimEnd();
+    }
+    return raw;
+  }
+
+  function stopRewriteOne() {
+    if (rewriteAbort) {
+      rewriteAbort.abort();
+      rewriteAbort = null;
+    }
+  }
+
   async function runRewriteOne() {
     if (!chapterData || st.rewriting) return;
     if (st.curRecipe.preset === "custom" && !(st.curRecipe.stylePrompt || "").trim()) {
       toast("已选「自定义」配方，请先在左下角输入框填写改写要求", { type: "warn" });
       return;
     }
+    stopRewriteOne();
+    const ac = new AbortController();
+    rewriteAbort = ac;
     st.rewriting = true;
+    streamTaEl.value = "";
+    const startedAt = performance.now();
+    let accRaw = "";
+    const updateMeta = () => {
+      const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
+      const visLen = Array.from(stripStreamHandoff(accRaw).trim()).length;
+      streamMetaEl.textContent = visLen > 0 ? `已用 ${sec}s · 已生成 ${visLen} 字` : `已用 ${sec}s · 等待首字…`;
+    };
+    updateMeta();
+    if (rewriteTimer) clearInterval(rewriteTimer);
+    rewriteTimer = setInterval(updateMeta, 200);
     paint();
     try {
       if (st.recipeSaveTimer) { clearTimeout(st.recipeSaveTimer); st.recipeSaveTimer = null; }
       if (recipe && typeof recipe === "object") Object.assign(recipe, st.curRecipe);
-      await api("PUT", "/api/novel-studio/adaptations/recipe", { dir: projectDir, adaptation, recipe: st.curRecipe }).catch(() => {});
-      const res = await api("POST", "/api/novel-studio/rewrite/one", {
-        dir: projectDir,
-        adaptation,
-        sourceKey: chapterData.key,
-        sourceChapters: chapterData.sourceChapters?.length ? chapterData.sourceChapters : [chapterData.key],
-        title: st.title,
-        prevHandoff,
-        modelRef: st.modelRef,
-        recipe: st.curRecipe,
+      const resp = await fetch("/api/novel-studio/rewrite/one/stream", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Handraw-Token": getToken(),
+        },
+        body: JSON.stringify({
+          dir: projectDir,
+          adaptation,
+          adaptationPath: chapterData.adaptationPath || "",
+          sourceKey: chapterData.key,
+          sourceChapters: chapterData.sourceChapters?.length ? chapterData.sourceChapters : [chapterData.key],
+          title: st.title,
+          prevHandoff,
+          modelRef: st.modelRef,
+          recipe: st.curRecipe,
+        }),
+        signal: ac.signal,
       });
-      st.draft = res.adaptationText || "";
-      st.handoff = res.handoffSummary || "";
-      chapterData.adaptationPath = res.adaptationPath || chapterData.adaptationPath;
+      if (!resp.ok || !resp.body) {
+        let msg = `AI 改写失败 (${resp.status})`;
+        try {
+          const j = await resp.json();
+          if (j?.error) msg = j.error;
+        } catch {}
+        throw new Error(msg);
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buf = "";
+      let curEvt = "message";
+      let donePayload = null;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl).replace(/\r$/, "");
+          buf = buf.slice(nl + 1);
+          if (line.startsWith("event:")) {
+            curEvt = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            const rawData = line.slice(5).trim();
+            if (!rawData) continue;
+            let parsed = null;
+            try { parsed = JSON.parse(rawData); } catch {}
+            if (curEvt === "delta" && parsed?.d) {
+              accRaw += parsed.d;
+              const vis = stripStreamHandoff(accRaw);
+              const nearBottom = streamTaEl.scrollHeight - streamTaEl.scrollTop - streamTaEl.clientHeight < 64;
+              streamTaEl.value = vis;
+              if (nearBottom) streamTaEl.scrollTop = streamTaEl.scrollHeight;
+              updateMeta();
+            } else if (curEvt === "error") {
+              throw new Error(parsed?.error || "AI 改写失败");
+            } else if (curEvt === "done") {
+              donePayload = parsed;
+            }
+          } else if (line === "") {
+            curEvt = "message";
+          }
+        }
+      }
+      if (!donePayload) throw new Error("连接提前结束，未收到完成结果");
+      if (disposed) return;
+      st.draft = donePayload.adaptationText || "";
+      st.handoff = donePayload.handoffSummary || "";
+      chapterData.adaptationPath = donePayload.adaptationPath || chapterData.adaptationPath;
       chapterData.adaptationText = st.draft;
       st.dirty = false;
-      toast("✓ AI 改写完成并已保存");
+      const durSec = ((donePayload.durationMs || (performance.now() - startedAt)) / 1000).toFixed(1);
+      const outLen = Array.from(st.draft.trim()).length;
+      toast(`✓ AI 改写完成并已保存（${durSec} 秒，${outLen} 字）`);
       onTreeRefresh?.();
     } catch (e) {
-      toast(e?.message || "AI 改写失败", { type: "error" });
+      if (e?.name === "AbortError") {
+        if (!disposed) toast("已停止单章改写");
+      } else if (!disposed) {
+        toast(e?.message || "AI 改写失败", { type: "error" });
+      }
     } finally {
+      if (rewriteAbort === ac) rewriteAbort = null;
+      if (rewriteTimer) { clearInterval(rewriteTimer); rewriteTimer = null; }
       st.rewriting = false;
-      paint();
+      if (!disposed) paint();
     }
   }
 
@@ -615,12 +729,12 @@ export function renderNovelRewrite(host, {
       try {
         if (st.recipeSaveTimer) { clearTimeout(st.recipeSaveTimer); st.recipeSaveTimer = null; }
         if (recipe && typeof recipe === "object") Object.assign(recipe, st.curRecipe);
-        await api("PUT", "/api/novel-studio/adaptations/recipe", { dir: projectDir, adaptation, recipe: st.curRecipe }).catch(() => {});
         const res = await api("POST", "/api/novel-studio/rewrite/batch/start", {
           dir: projectDir,
           adaptation,
           chapterKeys: ordered,
           skipExisting,
+          concurrency: st.batchConcurrency,
           modelRef: st.modelRef,
           initialHandoff: initHandoff,
           recipe: st.curRecipe,
@@ -659,9 +773,25 @@ export function renderNovelRewrite(host, {
       ),
       listEl,
       el("div", { class: "nsrw-bm-footbar" },
-        el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12px", cursor: "pointer" } }, skipChk, el("span", null, "跳过已有改写稿的章节")),
+        el("div", { class: "row", style: { gap: "12px", alignItems: "center", flexWrap: "wrap" } },
+          el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12px", cursor: "pointer" } }, skipChk, el("span", null, "跳过已有改写稿的章节")),
+          (() => {
+            const concSel = el("select", { class: "select select-sm", style: { height: "26px", fontSize: "11.5px" } },
+              el("option", { value: "4", selected: st.batchConcurrency === 4 }, "4 路并发（推荐）"),
+              el("option", { value: "2", selected: st.batchConcurrency === 2 }, "2 路并发（省限流）"),
+              el("option", { value: "6", selected: st.batchConcurrency === 6 }, "6 路并发（极速）"),
+              el("option", { value: "1", selected: st.batchConcurrency === 1 }, "1 路串行（严格接力）")
+            );
+            concSel.addEventListener("change", () => { st.batchConcurrency = Number(concSel.value) || 4; });
+            return el("label", {
+              class: "row",
+              style: { gap: "5px", alignItems: "center", fontSize: "12px" },
+              title: "并发模式自动用上一章大纲梗概与原作结尾衔接，提速约 3–4 倍；选 1 路串行则严格等待上一章改写完成后接力",
+            }, el("span", { class: "muted" }, "并发"), concSel);
+          })()
+        ),
         el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
-          el("span", { class: "muted", style: { fontSize: "11px" } }, "支持 Shift + 点击连选 · 自动传递前情提要"),
+          el("span", { class: "muted", style: { fontSize: "11px" } }, "支持 Shift + 点击连选"),
           summaryEl
         )
       )
@@ -927,13 +1057,18 @@ export function renderNovelRewrite(host, {
                   onClick: openBatchRewriteModal,
                 }, "📚 批量改写")
               ),
-              el("button", {
-                type: "button",
-                class: "btn btn-sm btn-primary",
-                disabled: st.rewriting,
-                title: "Ctrl+Enter 快速改写",
-                onClick: () => void runRewriteOne(),
-              }, st.rewriting ? "⏳ 改写中…" : (hasDraft ? "↻ 重新改写" : "✨ AI 改写"))
+              st.rewriting
+                ? el("button", {
+                    type: "button",
+                    class: "btn btn-sm btn-danger",
+                    onClick: () => stopRewriteOne(),
+                  }, "⏹ 停止改写")
+                : el("button", {
+                    type: "button",
+                    class: "btn btn-sm btn-primary",
+                    title: "Ctrl+Enter 快速改写",
+                    onClick: () => void runRewriteOne(),
+                  }, hasDraft ? "↻ 重新改写" : "✨ AI 改写")
             )
           )
         );
@@ -1011,10 +1146,34 @@ export function renderNovelRewrite(host, {
       }
       rightContent = diffBox;
     } else if (st.rewriting) {
-      rightContent = el("div", { class: "ns-empty-stage" },
-        el("div", { style: { fontSize: "28px" } }, "✨"),
-        el("strong", null, `正在按「${curPreset.icon} ${curPreset.label}」改写本章…`),
-        el("span", { class: "muted", style: { fontSize: "12px" } }, "已自动带入上一章衔接摘要与关联资产库核心角色表")
+      rightContent = el("div", { class: "col", style: { flex: "1", minHeight: "0", gap: "0" } },
+        el("div", {
+          class: "row",
+          style: {
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "8px",
+            padding: "8px 14px",
+            borderBottom: "1px solid var(--border)",
+            background: "rgba(184, 59, 36, 0.045)",
+            fontSize: "12px",
+          },
+        },
+          el("div", { class: "row", style: { gap: "7px", alignItems: "center" } },
+            el("span", { class: "nsrw-batch-dot", "aria-hidden": "true" }),
+            el("strong", null, `正在按「${curPreset.icon} ${curPreset.label}」改写本章`)
+          ),
+          el("div", { class: "row", style: { gap: "10px", alignItems: "center" } },
+            streamMetaEl,
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-danger",
+              style: { height: "22px", padding: "0 8px", fontSize: "11px" },
+              onClick: () => stopRewriteOne(),
+            }, "⏹ 停止")
+          )
+        ),
+        streamTaEl
       );
     } else {
       const ta = el("textarea", {
@@ -1050,6 +1209,8 @@ export function renderNovelRewrite(host, {
   return () => {
     disposed = true;
     stopPoll();
+    stopRewriteOne();
+    if (rewriteTimer) clearInterval(rewriteTimer);
     if (st.recipeSaveTimer) clearTimeout(st.recipeSaveTimer);
     document.removeEventListener("click", onDocClick);
   };

@@ -455,6 +455,32 @@ func TestNovelStudioAssetScanDeleteAndBlock(t *testing.T) {
 	}
 }
 
+func TestNovelStudioCastRosterPruningAndHandoff(t *testing.T) {
+	chars := []NovelCharacter{
+		{Name: "林遥", Scope: "core", Aliases: []string{"林师兄"}, Appearance: "青衫青年"},
+		{Name: "沈青", Scope: "arc", Aliases: []string{"沈掌柜"}, Appearance: "灰袍老者"},
+		{Name: "无关路人", Scope: "arc", Aliases: []string{"远方甲"}, Appearance: "黑衣"},
+	}
+	pruned := buildCastRosterPromptForText(chars, "夜色降临，沈掌柜推开木门，将木盒递给年轻人。")
+	if !strings.Contains(pruned, "林遥") {
+		t.Fatalf("expected core anchor 林遥 to be retained, got %q", pruned)
+	}
+	if !strings.Contains(pruned, "沈青") {
+		t.Fatalf("expected alias-matched 沈青 to be retained, got %q", pruned)
+	}
+	if strings.Contains(pruned, "无关路人") {
+		t.Fatalf("expected unmentioned 无关路人 to be pruned, got %q", pruned)
+	}
+
+	outline := map[string]NovelOutlineEntry{
+		"k1": {Summary: "林遥初入荒城，与沈掌柜定下交易。"},
+	}
+	h := makeChapterTailHandoff(outline, "k1", strings.Repeat("风沙呼啸。", 80)+"城门缓缓合拢。")
+	if !strings.Contains(h, "上章梗概：") || !strings.Contains(h, "城门缓缓合拢。") {
+		t.Fatalf("unexpected tail handoff: %q", h)
+	}
+}
+
 func urlQueryEscape(s string) string {
 	r := strings.NewReplacer("%", "%25", " ", "%20", "&", "%26", "+", "%2B", "?", "%3F", "#", "%23", "=", "%3D")
 	return r.Replace(s)

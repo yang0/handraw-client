@@ -18,19 +18,22 @@ import (
 )
 
 type novelRewriteJob struct {
-	ID         string             `json:"id"`
-	ProjectDir string             `json:"projectDir"`
-	Adaptation string             `json:"adaptation"`
-	Status     string             `json:"status"` // running | done | stopped | error
-	Total      int                `json:"total"`
-	Completed  int                `json:"completed"`
-	Failed     int                `json:"failed"`
-	CurrentKey string             `json:"currentKey,omitempty"`
-	CurrentLbl string             `json:"currentLabel,omitempty"`
-	LastError  string             `json:"lastError,omitempty"`
-	StartedAt  string             `json:"startedAt"`
-	UpdatedAt  string             `json:"updatedAt"`
-	cancel     context.CancelFunc `json:"-"`
+	ID          string             `json:"id"`
+	ProjectDir  string             `json:"projectDir"`
+	Adaptation  string             `json:"adaptation"`
+	Status      string             `json:"status"` // running | done | stopped | error
+	Total       int                `json:"total"`
+	Completed   int                `json:"completed"`
+	Failed      int                `json:"failed"`
+	Concurrency int                `json:"concurrency,omitempty"`
+	Active      int                `json:"active,omitempty"`
+	DurationMs  int64              `json:"durationMs,omitempty"`
+	CurrentKey  string             `json:"currentKey,omitempty"`
+	CurrentLbl  string             `json:"currentLabel,omitempty"`
+	LastError   string             `json:"lastError,omitempty"`
+	StartedAt   string             `json:"startedAt"`
+	UpdatedAt   string             `json:"updatedAt"`
+	cancel      context.CancelFunc `json:"-"`
 }
 
 var (
@@ -114,38 +117,160 @@ func writeAdaptationFile(projectAbs, adaptation, relPath, title, body, sourceKey
 	return norm, nil
 }
 
-func (s *Server) buildCastRosterPrompt(assetKitID string) string {
+func (s *Server) loadAssetKitCharacters(assetKitID string) []NovelCharacter {
 	id := strings.TrimSpace(assetKitID)
 	if id == "" || s.DB == nil {
-		return ""
+		return nil
 	}
 	s.assetKitMu.Lock()
 	kit, err := s.loadAssetKitDocUnlocked(id)
 	s.assetKitMu.Unlock()
 	if err != nil || kit == nil || len(kit.Characters) == 0 {
+		return nil
+	}
+	return append([]NovelCharacter(nil), kit.Characters...)
+}
+
+func (s *Server) buildCastRosterPrompt(assetKitID string) string {
+	return buildCastRosterPromptForText(s.loadAssetKitCharacters(assetKitID), "")
+}
+
+// buildCastRosterPromptForText prunes the cast roster to characters actually mentioned in origText
+// (plus up to 3 core anchor characters) to save prompt tokens and keep single/batch rewrites fast.
+func buildCastRosterPromptForText(chars []NovelCharacter, origText string) string {
+	if len(chars) == 0 {
 		return ""
 	}
-	var lines []string
-	for i, ch := range kit.Characters {
-		if i >= 24 {
-			break
+	filterText := strings.TrimSpace(origText)
+	var picked []NovelCharacter
+	seen := map[string]bool{}
+	add := func(ch NovelCharacter) {
+		k := normEntityKey(ch.Name)
+		if k == "" || seen[k] || len(picked) >= 16 {
+			return
 		}
+		seen[k] = true
+		picked = append(picked, ch)
+	}
+	if filterText == "" {
+		for _, ch := range chars {
+			add(ch)
+		}
+	} else {
+		// 1. Keep up to 3 core characters as anchor even if referenced indirectly.
+		coreAdded := 0
+		for _, ch := range chars {
+			if strings.EqualFold(strings.TrimSpace(ch.Scope), "core") {
+				add(ch)
+				coreAdded++
+				if coreAdded >= 3 {
+					break
+				}
+			}
+		}
+		// 2. Include any character whose name or >=2-rune alias appears in the chapter text.
+		for _, ch := range chars {
+			matched := utf8.RuneCountInString(strings.TrimSpace(ch.Name)) >= 2 && strings.Contains(filterText, strings.TrimSpace(ch.Name))
+			if !matched {
+				for _, al := range ch.Aliases {
+					a := strings.TrimSpace(al)
+					if utf8.RuneCountInString(a) >= 2 && strings.Contains(filterText, a) {
+						matched = true
+						break
+					}
+				}
+			}
+			if matched {
+				add(ch)
+			}
+		}
+	}
+	if len(picked) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(picked))
+	for _, ch := range picked {
 		alias := ""
 		if len(ch.Aliases) > 0 {
-			alias = "（别名：" + strings.Join(ch.Aliases, "、") + "）"
+			al := ch.Aliases
+			if len(al) > 4 {
+				al = al[:4]
+			}
+			alias = "（别名：" + strings.Join(al, "、") + "）"
 		}
-		lines = append(lines, fmt.Sprintf("- %s%s：%s", ch.Name, alias, makeSnippetLead(ch.Appearance, 60)))
+		lines = append(lines, fmt.Sprintf("- %s%s：%s", ch.Name, alias, makeSnippetLead(ch.Appearance, 50)))
 	}
-	return "【本项目已确认核心角色（严禁擅自改名或违背基本设定）】\n" + strings.Join(lines, "\n")
+	return "【本章涉及/核心角色（严禁擅自改名或违背基本设定）】\n" + strings.Join(lines, "\n")
+}
+
+// makeChapterTailHandoff builds a lightweight continuity cue from the previous chapter's outline
+// summary and tail text so concurrent batch rewrite workers do not have to wait serially (#677).
+func makeChapterTailHandoff(outline map[string]NovelOutlineEntry, prevKey, prevOrigText string) string {
+	var parts []string
+	if entry, ok := outline[prevKey]; ok {
+		if sum := strings.TrimSpace(entry.Summary); sum != "" {
+			parts = append(parts, "上章梗概："+sum)
+		}
+	}
+	tail := strings.TrimSpace(prevOrigText)
+	if tail != "" {
+		r := []rune(tail)
+		if len(r) > 220 {
+			tail = "…" + strings.TrimSpace(string(r[len(r)-220:]))
+		}
+		tail = strings.Join(strings.Fields(tail), " ")
+		parts = append(parts, "上章结尾："+tail)
+	}
+	return strings.Join(parts, "；")
+}
+
+type singleRewriteOpts struct {
+	projAbs        string
+	adaptation     string
+	sourceKey      string
+	sourceChapters []string
+	customTitle    string
+	prevHandoff    string
+	modelRef       string
+	knownRelPath   string
+	preloadedRec   *NovelAdaptationRecipe
+	preloadedChars []NovelCharacter
+	charsLoaded    bool
+	skipAdaptScan  bool
+	onDelta        func(delta string)
 }
 
 func (s *Server) executeSingleNovelRewrite(ctx context.Context, projAbs, adaptation, sourceKey string, sourceChapters []string, customTitle, prevHandoff, modelRef string) (string, string, string, error) {
-	m, _ := loadNovelStudioManifest(projAbs)
-	recipe := loadAdaptationRecipe(projAbs, adaptation)
+	return s.executeSingleNovelRewriteOpts(ctx, singleRewriteOpts{
+		projAbs:        projAbs,
+		adaptation:     adaptation,
+		sourceKey:      sourceKey,
+		sourceChapters: sourceChapters,
+		customTitle:    customTitle,
+		prevHandoff:    prevHandoff,
+		modelRef:       modelRef,
+	})
+}
 
-	keys := sourceChapters
-	if len(keys) == 0 && sourceKey != "" {
-		keys = []string{sourceKey}
+func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleRewriteOpts) (string, string, string, error) {
+	projAbs := opts.projAbs
+	adaptation := opts.adaptation
+	var recipe NovelAdaptationRecipe
+	if opts.preloadedRec != nil {
+		recipe = *opts.preloadedRec
+	} else {
+		recipe = loadAdaptationRecipe(projAbs, adaptation)
+	}
+	var kitChars []NovelCharacter
+	if opts.charsLoaded {
+		kitChars = opts.preloadedChars
+	} else if m, _ := loadNovelStudioManifest(projAbs); m != nil {
+		kitChars = s.loadAssetKitCharacters(m.AssetKitID)
+	}
+
+	keys := opts.sourceChapters
+	if len(keys) == 0 && opts.sourceKey != "" {
+		keys = []string{opts.sourceKey}
 	}
 	if len(keys) == 0 {
 		return "", "", "", bad("缺少要改写的原作章节")
@@ -166,7 +291,7 @@ func (s *Server) executeSingleNovelRewrite(ctx context.Context, projAbs, adaptat
 		}
 		fmt.Fprintf(&srcBuf, "【%s】\n%s", t, strings.TrimSpace(b))
 	}
-	title := firstStr(strings.TrimSpace(customTitle), firstTitle, "未命名章节")
+	title := firstStr(strings.TrimSpace(opts.customTitle), firstTitle, "未命名章节")
 	origText := srcBuf.String()
 	// Cap input at ~18,000 runes to keep LLM quality and latency stable.
 	origRunes := []rune(origText)
@@ -205,7 +330,7 @@ func (s *Server) executeSingleNovelRewrite(ctx context.Context, projAbs, adaptat
 	if strings.TrimSpace(recipe.StylePrompt) != "" {
 		sys.WriteString("【用户附加改写指令（高优先级）】" + strings.TrimSpace(recipe.StylePrompt) + "\n")
 	}
-	if roster := s.buildCastRosterPrompt(m.AssetKitID); roster != "" {
+	if roster := buildCastRosterPromptForText(kitChars, origText); roster != "" {
 		sys.WriteString("\n" + roster + "\n")
 	}
 	sys.WriteString(`
@@ -213,8 +338,8 @@ func (s *Server) executeSingleNovelRewrite(ctx context.Context, projAbs, adaptat
 在正文/剧本最后单独一行写 ` + "`---HANDOFF---`" + `，紧接着用 1–2 句话（≤80字）写出本章结尾的剧情衔接摘要（供下一章改写保持连贯）。`)
 
 	var user strings.Builder
-	if strings.TrimSpace(prevHandoff) != "" {
-		fmt.Fprintf(&user, "【上一章改写衔接摘要】\n%s\n\n", strings.TrimSpace(prevHandoff))
+	if strings.TrimSpace(opts.prevHandoff) != "" {
+		fmt.Fprintf(&user, "【上一章改写衔接摘要】\n%s\n\n", strings.TrimSpace(opts.prevHandoff))
 	}
 	fmt.Fprintf(&user, "【本集/本章标题】%s\n\n【原作内容】\n%s", title, origText)
 
@@ -226,15 +351,23 @@ func (s *Server) executeSingleNovelRewrite(ctx context.Context, projAbs, adaptat
 		maxTok = 16384
 	}
 
-	chatRes, err := s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
-		ModelRef:   strings.TrimSpace(modelRef),
+	chatReq := hostChatRequest{
+		ModelRef:   strings.TrimSpace(opts.modelRef),
 		Scene:      "article",
 		Capability: "text",
 		System:     sys.String(),
 		Messages:   []providers.ChatMessage{{Role: "user", Content: user.String()}},
 		JSONMode:   false,
 		MaxTokens:  maxTok,
-	})
+		OnDelta:    opts.onDelta,
+	}
+	var chatRes map[string]any
+	var err error
+	if opts.onDelta != nil {
+		chatRes, err = s.executeHostChat(ctx, chatReq)
+	} else {
+		chatRes, err = s.executeHostChatWithJSONFallback(ctx, chatReq)
+	}
 	if err != nil {
 		return "", "", "", err
 	}
@@ -256,14 +389,19 @@ func (s *Server) executeSingleNovelRewrite(ctx context.Context, projAbs, adaptat
 		handoff = makeSnippetLead(bodyOut, 65)
 	}
 
-	relPath := adaptationRelPathForSource(keys[0], title, 0)
-	if len(keys) > 1 {
-		relPath = path.Join("_合集", sanitizeNovelName(title, "合集")+".md")
-	}
-	// If an adaptation file already exists for this sourceKey, overwrite it in place.
-	adaptMap, _ := scanAdaptationMap(projAbs, adaptation)
-	if ex, ok := adaptMap[keys[0]]; ok && (len(keys) == 1 || len(ex.sourceChapters) == len(keys)) {
-		relPath = ex.relPath
+	relPath := strings.TrimSpace(opts.knownRelPath)
+	if relPath == "" {
+		relPath = adaptationRelPathForSource(keys[0], title, 0)
+		if len(keys) > 1 {
+			relPath = path.Join("_合集", sanitizeNovelName(title, "合集")+".md")
+		}
+		if !opts.skipAdaptScan {
+			// If an adaptation file already exists for this sourceKey, overwrite it in place.
+			adaptMap, _ := scanAdaptationMap(projAbs, adaptation)
+			if ex, ok := adaptMap[keys[0]]; ok && (len(keys) == 1 || len(ex.sourceChapters) == len(keys)) {
+				relPath = ex.relPath
+			}
+		}
 	}
 
 	savedRel, err := writeAdaptationFile(projAbs, adaptation, relPath, title, bodyOut+"\n", keys[0], keys, handoff)
@@ -387,18 +525,21 @@ func (s *Server) novelStudioCreateBundle(_ http.ResponseWriter, r *http.Request)
 	return map[string]any{"ok": true, "adaptationPath": saved, "title": title, "sourceChapters": body.SourceKeys}, nil
 }
 
+type rewriteOneReqBody struct {
+	Dir            string                 `json:"dir"`
+	Adaptation     string                 `json:"adaptation"`
+	AdaptationPath string                 `json:"adaptationPath"`
+	SourceKey      string                 `json:"sourceKey"`
+	SourceChapters []string               `json:"sourceChapters"`
+	Title          string                 `json:"title"`
+	PrevHandoff    string                 `json:"prevHandoff"`
+	ModelRef       string                 `json:"modelRef"`
+	Recipe         *NovelAdaptationRecipe `json:"recipe,omitempty"`
+}
+
 func (s *Server) novelStudioRewriteOne(w http.ResponseWriter, r *http.Request) (any, error) {
 	_ = w
-	var body struct {
-		Dir            string                 `json:"dir"`
-		Adaptation     string                 `json:"adaptation"`
-		SourceKey      string                 `json:"sourceKey"`
-		SourceChapters []string               `json:"sourceChapters"`
-		Title          string                 `json:"title"`
-		PrevHandoff    string                 `json:"prevHandoff"`
-		ModelRef       string                 `json:"modelRef"`
-		Recipe         *NovelAdaptationRecipe `json:"recipe,omitempty"`
-	}
+	var body rewriteOneReqBody
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
@@ -411,7 +552,17 @@ func (s *Server) novelStudioRewriteOne(w http.ResponseWriter, r *http.Request) (
 	if body.Recipe != nil && strings.TrimSpace(body.Recipe.Preset) != "" {
 		_ = saveAdaptationRecipe(projAbs, adaptation, *body.Recipe)
 	}
-	text, handoff, savedRel, err := s.executeSingleNovelRewrite(r.Context(), projAbs, adaptation, body.SourceKey, body.SourceChapters, body.Title, body.PrevHandoff, body.ModelRef)
+	started := time.Now()
+	text, handoff, savedRel, err := s.executeSingleNovelRewriteOpts(r.Context(), singleRewriteOpts{
+		projAbs:        projAbs,
+		adaptation:     adaptation,
+		sourceKey:      body.SourceKey,
+		sourceChapters: body.SourceChapters,
+		customTitle:    body.Title,
+		prevHandoff:    body.PrevHandoff,
+		modelRef:       body.ModelRef,
+		knownRelPath:   body.AdaptationPath,
+	})
 	if err != nil {
 		return nil, bad("AI 改写失败：" + err.Error())
 	}
@@ -420,7 +571,81 @@ func (s *Server) novelStudioRewriteOne(w http.ResponseWriter, r *http.Request) (
 		"adaptationPath": savedRel,
 		"adaptationText": text,
 		"handoffSummary": handoff,
+		"durationMs":     time.Since(started).Milliseconds(),
 	}, nil
+}
+
+// novelStudioRewriteOneStream streams SSE delta events during single-chapter rewrite so the user
+// sees text immediately (for streaming providers) and can abort mid-flight via AbortController (#677).
+func (s *Server) novelStudioRewriteOneStream(w http.ResponseWriter, r *http.Request) {
+	var body rewriteOneReqBody
+	if err := decode(r, &body); err != nil {
+		writeJSON(w, 400, map[string]any{"error": err.Error()})
+		return
+	}
+	projAbs, err := s.activeNovelProjectDir(body.Dir)
+	if err != nil {
+		writeJSON(w, 400, map[string]any{"error": err.Error()})
+		return
+	}
+	m, _ := loadNovelStudioManifest(projAbs)
+	adaptation := firstStr(strings.TrimSpace(body.Adaptation), m.ActiveAdaptation, novelStudioDefaultAdaptation)
+	if body.Recipe != nil && strings.TrimSpace(body.Recipe.Preset) != "" {
+		_ = saveAdaptationRecipe(projAbs, adaptation, *body.Recipe)
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	fl, _ := w.(http.Flusher)
+
+	var writeMu sync.Mutex
+	sendEvt := func(evt string, payload any) {
+		raw, mErr := json.Marshal(payload)
+		if mErr != nil {
+			return
+		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if r.Context().Err() != nil {
+			return
+		}
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", evt, raw)
+		if fl != nil {
+			fl.Flush()
+		}
+	}
+
+	started := time.Now()
+	text, handoff, savedRel, rErr := s.executeSingleNovelRewriteOpts(r.Context(), singleRewriteOpts{
+		projAbs:        projAbs,
+		adaptation:     adaptation,
+		sourceKey:      body.SourceKey,
+		sourceChapters: body.SourceChapters,
+		customTitle:    body.Title,
+		prevHandoff:    body.PrevHandoff,
+		modelRef:       body.ModelRef,
+		knownRelPath:   body.AdaptationPath,
+		onDelta: func(delta string) {
+			if delta != "" {
+				sendEvt("delta", map[string]string{"d": delta})
+			}
+		},
+	})
+	if rErr != nil {
+		if r.Context().Err() == nil {
+			sendEvt("error", map[string]string{"error": "AI 改写失败：" + rErr.Error()})
+		}
+		return
+	}
+	sendEvt("done", map[string]any{
+		"ok":             true,
+		"adaptationPath": savedRel,
+		"adaptationText": text,
+		"handoffSummary": handoff,
+		"durationMs":     time.Since(started).Milliseconds(),
+	})
 }
 
 func (s *Server) novelStudioBatchRewriteStart(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -429,6 +654,7 @@ func (s *Server) novelStudioBatchRewriteStart(_ http.ResponseWriter, r *http.Req
 		Adaptation     string                 `json:"adaptation"`
 		ChapterKeys    []string               `json:"chapterKeys"`
 		SkipExisting   bool                   `json:"skipExisting"`
+		Concurrency    int                    `json:"concurrency"` // default 4; 1 = strict serial handoff
 		ModelRef       string                 `json:"modelRef"`
 		InitialHandoff string                 `json:"initialHandoff"`
 		Recipe         *NovelAdaptationRecipe `json:"recipe,omitempty"`
@@ -439,6 +665,13 @@ func (s *Server) novelStudioBatchRewriteStart(_ http.ResponseWriter, r *http.Req
 	if len(body.ChapterKeys) == 0 {
 		return nil, bad("请至少选择 1 章进行批量改写")
 	}
+	concurrency := body.Concurrency
+	if concurrency <= 0 {
+		concurrency = 4
+	}
+	if concurrency > 6 {
+		concurrency = 6
+	}
 	projAbs, err := s.activeNovelProjectDir(body.Dir)
 	if err != nil {
 		return nil, err
@@ -449,85 +682,217 @@ func (s *Server) novelStudioBatchRewriteStart(_ http.ResponseWriter, r *http.Req
 		_ = saveAdaptationRecipe(projAbs, adaptation, *body.Recipe)
 	}
 
+	preloadedRec := loadAdaptationRecipe(projAbs, adaptation)
+	preloadedChars := s.loadAssetKitCharacters(m.AssetKitID)
 	adaptMap, _ := scanAdaptationMap(projAbs, adaptation)
-	var queue []string
+	outline := loadNovelOutline(projAbs)
+
+	type queueItem struct {
+		key          string
+		prevKey      string
+		knownRelPath string
+		handoff      string
+	}
+	var queue []queueItem
 	prevHandoff := strings.TrimSpace(body.InitialHandoff)
+	prevKey := ""
 	for _, k := range body.ChapterKeys {
-		if body.SkipExisting {
-			if ex, ok := adaptMap[k]; ok {
-				if ex.handoffSummary != "" {
-					prevHandoff = ex.handoffSummary
-				}
-				continue
+		ex, hasEx := adaptMap[k]
+		if body.SkipExisting && hasEx {
+			if ex.handoffSummary != "" {
+				prevHandoff = ex.handoffSummary
 			}
+			prevKey = k
+			continue
 		}
-		queue = append(queue, k)
+		knownRel := ""
+		if hasEx && len(ex.sourceChapters) <= 1 {
+			knownRel = ex.relPath
+		}
+		queue = append(queue, queueItem{
+			key:          k,
+			prevKey:      prevKey,
+			knownRelPath: knownRel,
+			handoff:      prevHandoff,
+		})
+		prevKey = k
+		// In concurrent mode, reset running handoff after passing initialHandoff to first queued item
+		// so subsequent items synthesize continuity from their immediate predecessor's outline/tail.
+		if concurrency > 1 {
+			prevHandoff = ""
+		}
 	}
 	if len(queue) == 0 {
 		return nil, bad("所选章节均已有改写稿（如需重写请取消勾选「跳过已改写」）")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	now := time.Now().UTC().Format(time.RFC3339)
+	batchStart := time.Now()
+	now := batchStart.UTC().Format(time.RFC3339)
 	job := &novelRewriteJob{
-		ID:         "nrw_" + newShortID(),
-		ProjectDir: projAbs,
-		Adaptation: adaptation,
-		Status:     "running",
-		Total:      len(queue),
-		StartedAt:  now,
-		UpdatedAt:  now,
-		cancel:     cancel,
+		ID:          "nrw_" + newShortID(),
+		ProjectDir:  projAbs,
+		Adaptation:  adaptation,
+		Status:      "running",
+		Total:       len(queue),
+		Concurrency: concurrency,
+		StartedAt:   now,
+		UpdatedAt:   now,
+		cancel:      cancel,
 	}
 	novelRewriteMu.Lock()
 	novelRewriteJobs[job.ID] = job
 	novelRewriteMu.Unlock()
 
-	go func(startHandoff string) {
+	runOneWithRetry := func(qi queueItem, title, handoff string) (string, error) {
+		_, nextH, _, rErr := s.executeSingleNovelRewriteOpts(ctx, singleRewriteOpts{
+			projAbs:        projAbs,
+			adaptation:     adaptation,
+			sourceKey:      qi.key,
+			sourceChapters: []string{qi.key},
+			customTitle:    title,
+			prevHandoff:    handoff,
+			modelRef:       body.ModelRef,
+			knownRelPath:   qi.knownRelPath,
+			preloadedRec:   &preloadedRec,
+			preloadedChars: preloadedChars,
+			charsLoaded:    true,
+			skipAdaptScan:  true,
+		})
+		if rErr != nil && ctx.Err() == nil {
+			// Single automatic retry for transient upstream rate limits / network blips.
+			select {
+			case <-time.After(800 * time.Millisecond):
+			case <-ctx.Done():
+				return "", rErr
+			}
+			_, nextH, _, rErr = s.executeSingleNovelRewriteOpts(ctx, singleRewriteOpts{
+				projAbs:        projAbs,
+				adaptation:     adaptation,
+				sourceKey:      qi.key,
+				sourceChapters: []string{qi.key},
+				customTitle:    title,
+				prevHandoff:    handoff,
+				modelRef:       body.ModelRef,
+				knownRelPath:   qi.knownRelPath,
+				preloadedRec:   &preloadedRec,
+				preloadedChars: preloadedChars,
+				charsLoaded:    true,
+				skipAdaptScan:  true,
+			})
+		}
+		return nextH, rErr
+	}
+
+	go func() {
 		defer cancel()
-		handoff := startHandoff
-		for _, k := range queue {
-			if ctx.Err() != nil {
+		if concurrency == 1 {
+			handoff := queue[0].handoff
+			for _, qi := range queue {
+				if ctx.Err() != nil {
+					break
+				}
+				t, _, _, _, _, _ := readOriginalChapterText(projAbs, qi.key)
 				novelRewriteMu.Lock()
-				job.Status = "stopped"
+				job.Active = 1
+				job.CurrentKey = qi.key
+				job.CurrentLbl = firstStr(t, qi.key)
 				job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 				novelRewriteMu.Unlock()
-				return
-			}
-			t, _, _, _, _, _ := readOriginalChapterText(projAbs, k)
-			novelRewriteMu.Lock()
-			job.CurrentKey = k
-			job.CurrentLbl = firstStr(t, k)
-			job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-			novelRewriteMu.Unlock()
 
-			_, nextHandoff, _, rErr := s.executeSingleNovelRewrite(ctx, projAbs, adaptation, k, []string{k}, t, handoff, body.ModelRef)
-			novelRewriteMu.Lock()
-			if rErr != nil {
-				job.Failed++
-				job.LastError = rErr.Error()
-			} else {
-				job.Completed++
-				if nextHandoff != "" {
-					handoff = nextHandoff
+				nextH, rErr := runOneWithRetry(qi, t, handoff)
+				novelRewriteMu.Lock()
+				job.Active = 0
+				if rErr != nil {
+					job.Failed++
+					job.LastError = rErr.Error()
+				} else {
+					job.Completed++
+					if nextH != "" {
+						handoff = nextH
+					}
 				}
+				job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+				novelRewriteMu.Unlock()
 			}
-			job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-			novelRewriteMu.Unlock()
+		} else {
+			sem := make(chan struct{}, concurrency)
+			var wg sync.WaitGroup
+			for _, qi := range queue {
+				if ctx.Err() != nil {
+					break
+				}
+				wg.Add(1)
+				go func(item queueItem) {
+					defer wg.Done()
+					select {
+					case sem <- struct{}{}:
+						defer func() { <-sem }()
+					case <-ctx.Done():
+						return
+					}
+					if ctx.Err() != nil {
+						return
+					}
+					t, _, _, _, _, _ := readOriginalChapterText(projAbs, item.key)
+					lbl := firstStr(t, item.key)
+					handoff := item.handoff
+					if handoff == "" && item.prevKey != "" {
+						if ex, ok := adaptMap[item.prevKey]; ok && ex.handoffSummary != "" {
+							handoff = ex.handoffSummary
+						} else {
+							_, prevBody, _, _, _, _ := readOriginalChapterText(projAbs, item.prevKey)
+							handoff = makeChapterTailHandoff(outline, item.prevKey, prevBody)
+						}
+					}
+
+					novelRewriteMu.Lock()
+					job.Active++
+					job.CurrentKey = item.key
+					if job.Active > 1 {
+						job.CurrentLbl = fmt.Sprintf("并发 %d 章（含 %s）", job.Active, lbl)
+					} else {
+						job.CurrentLbl = lbl
+					}
+					job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+					novelRewriteMu.Unlock()
+
+					_, rErr := runOneWithRetry(item, t, handoff)
+
+					novelRewriteMu.Lock()
+					job.Active--
+					if rErr != nil {
+						if ctx.Err() == nil {
+							job.Failed++
+							job.LastError = rErr.Error()
+						}
+					} else {
+						job.Completed++
+					}
+					job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+					novelRewriteMu.Unlock()
+				}(qi)
+			}
+			wg.Wait()
 		}
+
 		novelRewriteMu.Lock()
-		if job.Status == "running" {
+		job.Active = 0
+		job.DurationMs = time.Since(batchStart).Milliseconds()
+		if ctx.Err() != nil {
+			job.Status = "stopped"
+		} else if job.Status == "running" {
 			if job.Failed > 0 && job.Completed == 0 {
 				job.Status = "error"
 			} else {
 				job.Status = "done"
 			}
-			job.CurrentKey = ""
-			job.CurrentLbl = ""
-			job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		}
+		job.CurrentKey = ""
+		job.CurrentLbl = ""
+		job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		novelRewriteMu.Unlock()
-	}(prevHandoff)
+	}()
 
 	return map[string]any{"ok": true, "job": job}, nil
 }
