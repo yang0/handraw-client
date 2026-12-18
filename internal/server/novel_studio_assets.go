@@ -55,19 +55,27 @@ type scannedAssetSimple struct {
 }
 
 type novelAssetScanReport struct {
-	ProjectDir      string                  `json:"projectDir"`
-	ScopeLabel      string                  `json:"scopeLabel"`
-	TextSource      string                  `json:"textSource"`
-	Genre           string                  `json:"genre,omitempty"`
-	EraSpec         string                  `json:"eraSpec,omitempty"`
-	WorldSetting    string                  `json:"worldSetting,omitempty"`
-	Scanned         int                     `json:"scanned"`
-	Total           int                     `json:"total"`
-	Characters      []scannedAssetCharacter `json:"characters"`
-	Props           []scannedAssetSimple    `json:"props"`
-	Scenes          []scannedAssetSimple    `json:"scenes"`
-	UndesignedCount int                     `json:"undesignedCount,omitempty"`
-	UpdatedAt       string                  `json:"updatedAt"`
+	ProjectDir       string                  `json:"projectDir"`
+	ScopeLabel       string                  `json:"scopeLabel"`
+	TextSource       string                  `json:"textSource"`
+	Genre            string                  `json:"genre,omitempty"`
+	EraSpec          string                  `json:"eraSpec,omitempty"`
+	WorldSetting     string                  `json:"worldSetting,omitempty"`
+	Scanned          int                     `json:"scanned"`
+	Total            int                     `json:"total"`
+	Characters       []scannedAssetCharacter `json:"characters"`
+	Props            []scannedAssetSimple    `json:"props"`
+	Scenes           []scannedAssetSimple    `json:"scenes"`
+	UndesignedCount  int                     `json:"undesignedCount,omitempty"`
+	DurationMs       int64                   `json:"durationMs,omitempty"`
+	ExtractMs        int64                   `json:"extractMs,omitempty"`
+	DesignMs         int64                   `json:"designMs,omitempty"`
+	TotalRunes       int                     `json:"totalRunes,omitempty"`
+	WindowTotal      int                     `json:"windowTotal,omitempty"`
+	CacheHits        int                     `json:"cacheHits,omitempty"`
+	DesignCount      int                     `json:"designCount,omitempty"`
+	SkippedEphemeral int                     `json:"skippedEphemeral,omitempty"`
+	UpdatedAt        string                  `json:"updatedAt"`
 }
 
 type novelAssetScanJob struct {
@@ -139,17 +147,18 @@ func scopeRank(sc string) int {
 
 func (s *Server) novelStudioAssetScanStart(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
-		Dir          string   `json:"dir"`
-		Scope        string   `json:"scope"` // book | volume | range
-		VolumeDir    string   `json:"volumeDir"`
-		ChapterKeys  []string `json:"chapterKeys"`
-		TextSource   string   `json:"textSource"` // adaptation_first | original_only
-		UserPrompt   string   `json:"userPrompt"`
-		Genre        string   `json:"genre"`
-		EraSpec      string   `json:"eraSpec"`
-		WorldSetting string   `json:"worldSetting"`
-		ModelRef     string   `json:"modelRef"`
-		FastModelRef string   `json:"fastModelRef"`
+		Dir             string   `json:"dir"`
+		Scope           string   `json:"scope"` // book | volume | range
+		VolumeDir       string   `json:"volumeDir"`
+		ChapterKeys     []string `json:"chapterKeys"`
+		TextSource      string   `json:"textSource"` // adaptation_first | original_only
+		UserPrompt      string   `json:"userPrompt"`
+		Genre           string   `json:"genre"`
+		EraSpec         string   `json:"eraSpec"`
+		WorldSetting    string   `json:"worldSetting"`
+		ModelRef        string   `json:"modelRef"`
+		FastModelRef    string   `json:"fastModelRef"`
+		DesignEphemeral bool     `json:"designEphemeral"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -271,25 +280,26 @@ func (s *Server) novelStudioAssetScanStart(_ http.ResponseWriter, r *http.Reques
 	go func() {
 		defer cancel()
 		s.runTwoPhaseAssetScan(ctx, twoPhaseScanParams{
-			projAbs:     projAbs,
-			adaptation:  adaptation,
-			scopeLabel:  scopeLabel,
-			textSource:  textSource,
-			userPrompt:  body.UserPrompt,
-			designModel: body.ModelRef,
-			fastModel:   body.FastModelRef,
-			bookTitle:   bookTitle,
-			initGenre:   curGenre,
-			initEra:     curEra,
-			initWorld:   curWorld,
-			manifest:    m,
-			existingKit: existingKit,
-			tombChars:   tombChars,
-			tombProps:   tombProps,
-			tombScenes:  tombScenes,
-			windows:     windows,
-			totalChs:    len(chosen),
-			job:         job,
+			projAbs:         projAbs,
+			adaptation:      adaptation,
+			scopeLabel:      scopeLabel,
+			textSource:      textSource,
+			userPrompt:      body.UserPrompt,
+			designModel:     body.ModelRef,
+			fastModel:       body.FastModelRef,
+			designEphemeral: body.DesignEphemeral,
+			bookTitle:       bookTitle,
+			initGenre:       curGenre,
+			initEra:         curEra,
+			initWorld:       curWorld,
+			manifest:        m,
+			existingKit:     existingKit,
+			tombChars:       tombChars,
+			tombProps:       tombProps,
+			tombScenes:      tombScenes,
+			windows:         windows,
+			totalChs:        len(chosen),
+			job:             job,
 		})
 	}()
 

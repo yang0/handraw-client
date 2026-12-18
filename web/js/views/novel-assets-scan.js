@@ -75,6 +75,7 @@ export function renderNovelAssetsScan(host, {
     savingWorld: false,
     modelRef: modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
     fastModelRef: "",
+    designEphemeral: false,
     job: null,
     report: null,
     tombstones: { characters: [], props: [], scenes: [] },
@@ -281,6 +282,7 @@ export function renderNovelAssetsScan(host, {
       worldSetting: st.worldSetting.trim(),
       modelRef: st.modelRef,
       fastModelRef: st.fastModelRef,
+      designEphemeral: st.designEphemeral,
     };
     if (st.scope === "range") {
       const lo = Math.max(0, st.fromNum - 1);
@@ -631,6 +633,9 @@ export function renderNovelAssetsScan(host, {
     });
     promptIn.addEventListener("input", () => { st.userPrompt = promptIn.value; });
 
+    const ephDesignChk = el("input", { type: "checkbox", checked: st.designEphemeral });
+    ephDesignChk.addEventListener("change", () => { st.designEphemeral = ephDesignChk.checked; });
+
     const modelWrap = el("div", { class: "row", style: { alignItems: "center", gap: "8px", flexWrap: "wrap" } });
     try {
       const fmp = createTextModelPicker(modRes, st.fastModelRef, "canvas", (v) => { st.fastModelRef = v; }, { allowEmpty: true });
@@ -662,6 +667,11 @@ export function renderNovelAssetsScan(host, {
         st.scope === "volume" ? volSel : null,
         st.scope === "range" ? el("div", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "12px" } }, "第", fromIn, "至", toIn, "章") : null,
         srcSel,
+        el("label", {
+          class: "row",
+          style: { gap: "4px", alignItems: "center", fontSize: "11.5px", cursor: "pointer", whiteSpace: "nowrap" },
+          title: "默认仅对核心/本篇资产做 AI 概念美术扩写，龙套保留原文静态短线索以节省时间；勾选后龙套也会全部补全（耗时增加）",
+        }, ephDesignChk, el("span", { class: "muted" }, "同时扩写龙套")),
         promptIn,
         isRunning
           ? el("button", {
@@ -752,13 +762,63 @@ export function renderNovelAssetsScan(host, {
 
     const rep = st.report;
     const allChars = rep.characters || [];
+    const allProps = rep.props || [];
+    const allScenes = rep.scenes || [];
     const humans = allChars.map((c, idx) => ({ c, idx })).filter(({ c }) => c.entityKind !== "creature");
     const creatures = allChars.map((c, idx) => ({ c, idx })).filter(({ c }) => c.entityKind === "creature");
-    const ephCnt = allChars.filter((c) => c.scope === "ephemeral").length;
+    const ephCnt = allChars.filter((c) => c.scope === "ephemeral").length
+      + allProps.filter((p) => p.scope === "ephemeral").length
+      + allScenes.filter((s) => s.scope === "ephemeral").length;
     const selHumans = humans.filter(({ c }) => c.selected).length;
     const selCreatures = creatures.filter(({ c }) => c.selected).length;
-    const selProps = (rep.props || []).filter((p) => p.selected).length;
-    const selScenes = (rep.scenes || []).filter((s) => s.selected).length;
+    const selProps = allProps.filter((p) => p.selected).length;
+    const selScenes = allScenes.filter((s) => s.selected).length;
+
+    const fmtDur = (ms) => {
+      const s = Math.max(0, Math.round((ms || 0) / 1000));
+      if (s < 60) return `${s} 秒`;
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return r > 0 ? `${m} 分 ${r} 秒` : `${m} 分`;
+    };
+    const fmtRunes = (n) => {
+      if (!n || n <= 0) return "";
+      if (n >= 10000) return `${(n / 10000).toFixed(1)} 万字`;
+      return `${n.toLocaleString()} 字`;
+    };
+    const totalAssets = allChars.length + allProps.length + allScenes.length;
+    const coreCnt = allChars.filter((c) => c.scope === "core").length + allProps.filter((p) => p.scope === "core").length + allScenes.filter((s) => s.scope === "core").length;
+    const arcCnt = allChars.filter((c) => c.scope === "arc").length + allProps.filter((p) => p.scope === "arc").length + allScenes.filter((s) => s.scope === "arc").length;
+    const statChips = [];
+    if (rep.durationMs > 0) {
+      const sub = (rep.extractMs > 0 || rep.designMs > 0) ? `（抽线索 ${fmtDur(rep.extractMs)} · 补设计 ${fmtDur(rep.designMs)}）` : "";
+      statChips.push(`⏱ 耗时 ${fmtDur(rep.durationMs)}${sub}`);
+    }
+    const runeTxt = fmtRunes(rep.totalRunes);
+    const winTxt = rep.windowTotal > 0 ? ` · ${rep.windowTotal} 窗${rep.cacheHits > 0 ? `（命中缓存 ${rep.cacheHits}）` : ""}` : "";
+    statChips.push(`📖 ${rep.scanned || 0} 章${runeTxt ? ` · 累计 ${runeTxt}` : ""}${winTxt}`);
+    statChips.push(`📦 共 ${totalAssets} 项（核心 ${coreCnt} / 本篇 ${arcCnt} / 龙套 ${ephCnt}）· 角色 ${humans.length} · 妖兽 ${creatures.length} · 道具 ${allProps.length} · 场景 ${allScenes.length}`);
+    if (rep.designCount > 0 || rep.skippedEphemeral > 0 || rep.undesignedCount > 0) {
+      const parts = [];
+      if (rep.designCount > 0) parts.push(`已 AI 扩写 ${rep.designCount} 项`);
+      if (rep.skippedEphemeral > 0) parts.push(`跳过龙套 ${rep.skippedEphemeral} 项`);
+      if (rep.undesignedCount > 0) parts.push(`待补全 ${rep.undesignedCount} 项`);
+      statChips.push(`🎨 ${parts.join(" · ")}`);
+    }
+    const statsBar = el("div", {
+      class: "row",
+      style: {
+        gap: "8px",
+        flexWrap: "wrap",
+        alignItems: "center",
+        padding: "8px 12px",
+        borderRadius: "8px",
+        background: "rgba(35, 31, 27, 0.035)",
+        border: "1px solid var(--border)",
+        fontSize: "11.5px",
+        color: "var(--muted)",
+      },
+    }, ...statChips.map((txt) => el("span", { class: "ani-info-chip", style: { background: "var(--surface)", fontSize: "11.5px" } }, txt)));
 
     const isVisible = (it) => st.showEphemeral || it.scope !== "ephemeral";
     const visibleEntries = [
@@ -835,7 +895,12 @@ export function renderNovelAssetsScan(host, {
         if (mergeSel.value !== "") mergeCharacterInto(idx, Number(mergeSel.value));
       });
 
-      const appTa = el("textarea", { class: "textarea", rows: "3", style: { fontSize: "12px", lineHeight: "1.55" } }, ch.appearance || "");
+      const appTa = el("textarea", {
+        class: "textarea",
+        rows: "3",
+        style: { fontSize: "12px", lineHeight: "1.55" },
+        placeholder: ch.scope === "ephemeral" ? "原文未提及静态外貌（龙套默认跳过扩写，可点下方「✨ 补全设计」由 AI 按时代设定补全）" : "静态外貌与服饰定妆描述…",
+      }, ch.appearance || "");
       appTa.addEventListener("input", () => { ch.appearance = appTa.value; });
 
       const lookKey = ch.id || ch.name;
@@ -965,7 +1030,12 @@ export function renderNovelAssetsScan(host, {
         if (!st.showEphemeral && it.scope === "ephemeral") return;
         const chk = el("input", { type: "checkbox", checked: Boolean(it.selected) });
         chk.addEventListener("change", () => { it.selected = chk.checked; paint(); });
-        const dIn = el("textarea", { class: "textarea", rows: "3", style: { fontSize: "12px", lineHeight: "1.55" } }, it.description || "");
+        const dIn = el("textarea", {
+          class: "textarea",
+          rows: "3",
+          style: { fontSize: "12px", lineHeight: "1.55" },
+          placeholder: it.scope === "ephemeral" ? "原文未提及静态细节（龙套默认跳过扩写，可点右上「✨ 补全设计」补全）" : "静态视觉描述…",
+        }, it.description || "");
         dIn.addEventListener("input", () => { it.description = dIn.value; });
         const dKey = `${kind}:${it.id || it.name}`;
         const isDesigning = st.designingIds.has(dKey);
@@ -1032,7 +1102,7 @@ export function renderNovelAssetsScan(host, {
       renderSimpleSection(`🏞️ 场景（${(rep.scenes || []).length}）`, "scene", rep.scenes),
     ].filter(Boolean);
 
-    root.append(actionBar, ...sections);
+    root.append(statsBar, actionBar, ...sections);
     if (sections.length === 0) {
       const tbTot = tombstoneTotal();
       const msg = tbTot > 0

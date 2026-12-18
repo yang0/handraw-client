@@ -391,28 +391,30 @@ func (s *Server) synthesizeAssetSimpleBatch(ctx context.Context, modelRef, bookT
 }
 
 type twoPhaseScanParams struct {
-	projAbs     string
-	adaptation  string
-	scopeLabel  string
-	textSource  string
-	userPrompt  string
-	designModel string
-	fastModel   string
-	bookTitle   string
-	initGenre   string
-	initEra     string
-	initWorld   string
-	manifest    *NovelStudioManifest
-	existingKit *AssetKit
-	tombChars   map[string]bool
-	tombProps   map[string]bool
-	tombScenes  map[string]bool
-	windows     [][]NovelStudioChapterNode
-	totalChs    int
-	job         *novelAssetScanJob
+	projAbs         string
+	adaptation      string
+	scopeLabel      string
+	textSource      string
+	userPrompt      string
+	designModel     string
+	fastModel       string
+	designEphemeral bool
+	bookTitle       string
+	initGenre       string
+	initEra         string
+	initWorld       string
+	manifest        *NovelStudioManifest
+	existingKit     *AssetKit
+	tombChars       map[string]bool
+	tombProps       map[string]bool
+	tombScenes      map[string]bool
+	windows         [][]NovelStudioChapterNode
+	totalChs        int
+	job             *novelAssetScanJob
 }
 
 func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams) {
+	scanStart := time.Now()
 	adaptRoot := filepath.Join(p.projAbs, novelStudioAdaptationsDir, p.adaptation)
 	readWindowInputs := func(win []NovelStudioChapterNode) []scanChapterInput {
 		inputs := make([]scanChapterInput, 0, len(win))
@@ -722,8 +724,12 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 		}
 	}
 
+	totalRunes := 0
 	for _, oc := range outcomes {
 		firstCh := ""
+		for _, in := range oc.inputs {
+			totalRunes += utf8.RuneCountInString(in.Text)
+		}
 		if len(oc.inputs) > 0 {
 			firstCh = oc.inputs[0].Title
 		}
@@ -853,7 +859,7 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 				}
 			}
 		}
-		if c.Scope == "core" || c.Scope == "arc" {
+		if c.Scope == "core" || c.Scope == "arc" || p.designEphemeral {
 			charToDesign = append(charToDesign, designCharInput{
 				ID:         c.ID,
 				Name:       c.Name,
@@ -871,7 +877,7 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 	for _, pr := range propMap {
 		propByID[pr.ID] = pr
 		pr.Description = joinClues(*propClues[pr.ID], 180)
-		if pr.Scope == "core" || pr.Scope == "arc" {
+		if pr.Scope == "core" || pr.Scope == "arc" || p.designEphemeral {
 			propToDesign = append(propToDesign, designSimpleInput{ID: pr.ID, Name: pr.Name, Clues: pr.Description})
 		}
 	}
@@ -880,18 +886,43 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 	for _, sc := range sceneMap {
 		sceneByID[sc.ID] = sc
 		sc.Description = joinClues(*sceneClues[sc.ID], 200)
-		if sc.Scope == "core" || sc.Scope == "arc" {
+		if sc.Scope == "core" || sc.Scope == "arc" || p.designEphemeral {
 			sceneToDesign = append(sceneToDesign, designSimpleInput{ID: sc.ID, Name: sc.Name, Clues: sc.Description})
 		}
 	}
 
+	skippedEphemeral := 0
+	if !p.designEphemeral {
+		for _, c := range charList {
+			if c.Scope == "ephemeral" {
+				skippedEphemeral++
+			}
+		}
+		for _, pr := range propMap {
+			if pr.Scope == "ephemeral" {
+				skippedEphemeral++
+			}
+		}
+		for _, sc := range sceneMap {
+			if sc.Scope == "ephemeral" {
+				skippedEphemeral++
+			}
+		}
+	}
+
+	extractMs := time.Since(scanStart).Milliseconds()
+	designStart := time.Now()
 	designTotal := len(charToDesign) + len(propToDesign) + len(sceneToDesign)
+	phaseLabel := fmt.Sprintf("概念美术补全（共 %d 项，龙套已跳过）", designTotal)
+	if p.designEphemeral {
+		phaseLabel = fmt.Sprintf("概念美术补全（共 %d 项，含龙套）", designTotal)
+	}
 	novelScanMu.Lock()
 	p.job.Phase = "design"
 	p.job.FoundChars = len(charList)
 	p.job.DesignTotal = designTotal
 	p.job.DesignDone = 0
-	p.job.CurrentLabel = fmt.Sprintf("概念美术补全（共 %d 项，龙套已跳过）", designTotal)
+	p.job.CurrentLabel = phaseLabel
 	p.job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	novelScanMu.Unlock()
 
@@ -1141,23 +1172,34 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 	}
 	sort.Slice(scenes, func(i, j int) bool { return scenes[i].AppearCount > scenes[j].AppearCount })
 
+	designMs := time.Since(designStart).Milliseconds()
+	durationMs := time.Since(scanStart).Milliseconds()
 	novelScanMu.Lock()
 	scanned := p.job.Scanned
+	cacheHits := p.job.CacheHits
 	novelScanMu.Unlock()
 	finalRep := &novelAssetScanReport{
-		ProjectDir:      p.projAbs,
-		ScopeLabel:      p.scopeLabel,
-		TextSource:      p.textSource,
-		Genre:           curGenre,
-		EraSpec:         curEra,
-		WorldSetting:    curWorld,
-		Scanned:         scanned,
-		Total:           p.totalChs,
-		Characters:      chars,
-		Props:           props,
-		Scenes:          scenes,
-		UndesignedCount: undesigned,
-		UpdatedAt:       time.Now().UTC().Format(time.RFC3339),
+		ProjectDir:       p.projAbs,
+		ScopeLabel:       p.scopeLabel,
+		TextSource:       p.textSource,
+		Genre:            curGenre,
+		EraSpec:          curEra,
+		WorldSetting:     curWorld,
+		Scanned:          scanned,
+		Total:            p.totalChs,
+		Characters:       chars,
+		Props:            props,
+		Scenes:           scenes,
+		UndesignedCount:  undesigned,
+		DurationMs:       durationMs,
+		ExtractMs:        extractMs,
+		DesignMs:         designMs,
+		TotalRunes:       totalRunes,
+		WindowTotal:      len(p.windows),
+		CacheHits:        cacheHits,
+		DesignCount:      len(designedIDs),
+		SkippedEphemeral: skippedEphemeral,
+		UpdatedAt:        time.Now().UTC().Format(time.RFC3339),
 	}
 	if ctx.Err() == nil || len(chars)+len(props)+len(scenes) > 0 {
 		saveNovelLastScan(p.projAbs, finalRep)
