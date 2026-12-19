@@ -594,10 +594,12 @@ export async function renderArticle(root, ctx, params = {}) {
       }
     },
   }, "✨ AI 助手");
+  let pendingArticleBook = null;
   const triggerOpenNovelImport = (parentDir = "") => {
     void openNovelImportModal({
       defaultParentDir: parentDir || "",
       onImported: async (res) => {
+        if (res?.bookDir) pendingArticleBook = { articleBookDir: res.bookDir, vaultDir: res.vaultDir };
         await refreshVaultTree();
         if (res?.bookDir) {
           expandedDirs.add(res.bookDir);
@@ -1213,6 +1215,18 @@ export async function renderArticle(root, ctx, params = {}) {
   const enterNovelStudioMode = async ({ projectDir = "", tab = "", chapterKey = "" } = {}) => {
     try { localStorage.setItem(ARTICLE_SUBMODE_KEY, "novel"); } catch {}
     if (state.dirty) await flushAutoSave().catch(() => {});
+    if (!projectDir && pendingArticleBook) {
+      const book = pendingArticleBook;
+      try {
+        const res = await api("POST", "/api/novel-studio/migrate-article-book", book);
+        projectDir = res.dir;
+        tab = "read";
+        if (pendingArticleBook === book) pendingArticleBook = null;
+        if (!res.existing) toast("已创建独立小说项目，文章库原件已保留。两边的编辑互不影响。");
+      } catch (e) {
+        toast(e?.message || "打开小说失败，原书仍在文章库", { type: "error" });
+      }
+    }
     if (articleEditorRoot) articleEditorRoot.classList.add("hidden");
     if (novelStudioRoot) novelStudioRoot.classList.remove("hidden");
     if (!novelStudioCtrl && novelStudioRoot) {
@@ -1228,6 +1242,8 @@ export async function renderArticle(root, ctx, params = {}) {
       });
     } else if (novelStudioCtrl && (projectDir || tab || chapterKey)) {
       await novelStudioCtrl.openProject(projectDir || "", tab || "", chapterKey || "");
+    } else if (novelStudioCtrl) {
+      await novelStudioCtrl.refreshArticleBooks();
     }
   };
 

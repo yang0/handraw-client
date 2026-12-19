@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -44,6 +45,7 @@ type NovelLastRead struct {
 }
 
 type NovelStudioManifest struct {
+	ArticleBookPath  string            `json:"articleBookPath,omitempty"`
 	SchemaVersion    int               `json:"schemaVersion"`
 	Title            string            `json:"title"`
 	Summary          string            `json:"summary,omitempty"`
@@ -1433,9 +1435,26 @@ func (s *Server) novelStudioSyncChapterStatus(_ http.ResponseWriter, r *http.Req
 	return map[string]any{"ok": true}, nil
 }
 
-// novelStudioMigrateFromArticleBook moves/copies an earlier articles/<bookDir> novel into a standalone Novel Studio directory (#664).
+var articleBookProjectMu sync.Mutex
+
+func articleBookProjects() map[string]string {
+	st := settings.Get()
+	links := map[string]string{}
+	for _, dir := range dedupeVaultDirs(append([]string{st.NovelProjectDir}, st.NovelProjectDirs...)) {
+		if dir == "" {
+			continue
+		}
+		if m, err := loadNovelStudioManifest(dir); err == nil && m.ArticleBookPath != "" {
+			links[m.ArticleBookPath] = dir
+		}
+	}
+	return links
+}
+
+// First opening makes an independent working copy. Reopening never replaces edits.
 func (s *Server) novelStudioMigrateFromArticleBook(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
+		VaultDir       string `json:"vaultDir"`
 		ArticleBookDir string `json:"articleBookDir"`
 		TargetDir      string `json:"targetDir"`
 	}
@@ -1446,11 +1465,26 @@ func (s *Server) novelStudioMigrateFromArticleBook(_ http.ResponseWriter, r *htt
 	if err != nil {
 		return nil, err
 	}
-	meta, _, hasSrc, err := readNovelBookDirectory(vaultRoot, body.ArticleBookDir)
+	if body.VaultDir != "" && !sameVaultPath(body.VaultDir, vaultRoot) {
+		return nil, bad("文章库已切换，请重新选择小说")
+	}
+	articleBookProjectMu.Lock()
+	defer articleBookProjectMu.Unlock()
+	srcAbs, _, err := resolveVaultRelPath(vaultRoot, body.ArticleBookDir, false)
 	if err != nil {
 		return nil, err
 	}
-	srcAbs, _, err := resolveVaultRelPath(vaultRoot, body.ArticleBookDir, false)
+	for source, dir := range articleBookProjects() {
+		if sameVaultPath(source, srcAbs) {
+			m, err := loadNovelStudioManifest(dir)
+			if err != nil {
+				return nil, err
+			}
+			registerNovelProjectDir(dir)
+			return map[string]any{"ok": true, "dir": dir, "manifest": m, "existing": true}, nil
+		}
+	}
+	meta, _, hasSrc, err := readNovelBookDirectory(vaultRoot, body.ArticleBookDir)
 	if err != nil {
 		return nil, err
 	}
@@ -1459,35 +1493,52 @@ func (s *Server) novelStudioMigrateFromArticleBook(_ http.ResponseWriter, r *htt
 	if baseDir == "" {
 		baseDir = filepath.Join(settings.Get().WorksDir, "小说项目")
 	}
-	_ = os.MkdirAll(baseDir, 0o755)
+	if err := os.MkdirAll(baseDir, 0755); err != nil {
+		return nil, err
+	}
 	projAbs, _ := pickUniqueSubdir(baseDir, title)
+	if err := os.Mkdir(projAbs, 0755); err != nil {
+		return nil, err
+	}
 	volAbs := filepath.Join(projAbs, novelStudioOriginalsDir, novelStudioDefaultVolumeDir)
-	_ = os.MkdirAll(volAbs, 0o755)
-	_ = os.MkdirAll(filepath.Join(projAbs, novelStudioAdaptationsDir, novelStudioDefaultAdaptation), 0o755)
-	_ = os.MkdirAll(filepath.Join(projAbs, novelStudioPlanningDir), 0o755)
-
-	// Copy all markdown chapters and optional _source.
-	entries, _ := os.ReadDir(srcAbs)
-	for _, e := range entries {
-		n := e.Name()
-		if n == articleNovelIndexFileName || strings.HasPrefix(n, ".") {
-			continue
+	for _, dir := range []string{volAbs, filepath.Join(projAbs, novelStudioAdaptationsDir, novelStudioDefaultAdaptation), filepath.Join(projAbs, novelStudioPlanningDir)} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return nil, err
 		}
-		if e.IsDir() && n == articleNovelSourceDirName {
-			dstSrc := filepath.Join(volAbs, articleNovelSourceDirName)
-			_ = os.MkdirAll(dstSrc, 0o755)
-			sub, _ := os.ReadDir(filepath.Join(srcAbs, n))
-			for _, se := range sub {
-				if !se.IsDir() {
-					if b, rErr := os.ReadFile(filepath.Join(srcAbs, n, se.Name())); rErr == nil {
-						_ = os.WriteFile(filepath.Join(dstSrc, se.Name()), b, 0o644)
-					}
-				}
+	}
+	copyChapters := func(src, dst string, source bool) error {
+		entries, err := os.ReadDir(src)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			n := e.Name()
+			if !e.Type().IsRegular() || strings.HasPrefix(n, ".") || n == articleNovelIndexFileName {
+				continue
 			}
-		} else if !e.IsDir() && strings.EqualFold(filepath.Ext(n), ".md") {
-			if b, rErr := os.ReadFile(filepath.Join(srcAbs, n)); rErr == nil {
-				_ = os.WriteFile(filepath.Join(volAbs, n), b, 0o644)
+			if !source && !strings.EqualFold(filepath.Ext(n), ".md") {
+				continue
 			}
+			b, err := os.ReadFile(filepath.Join(src, n))
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(dst, n), b, 0644); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := copyChapters(srcAbs, volAbs, false); err != nil {
+		return nil, err
+	}
+	if hasSrc {
+		dst := filepath.Join(volAbs, articleNovelSourceDirName)
+		if err := os.MkdirAll(dst, 0755); err != nil {
+			return nil, err
+		}
+		if err := copyChapters(filepath.Join(srcAbs, articleNovelSourceDirName), dst, true); err != nil {
+			return nil, err
 		}
 	}
 	mode := "materialized"
@@ -1495,9 +1546,14 @@ func (s *Server) novelStudioMigrateFromArticleBook(_ http.ResponseWriter, r *htt
 		mode = "indexed"
 	}
 	vmRaw, _ := json.MarshalIndent(NovelStudioVolumeMeta{Title: "正文", Seq: 1, Mode: mode, SourceFile: meta["sourceFile"]}, "", "  ")
-	_ = os.WriteFile(filepath.Join(volAbs, novelStudioVolumeMetaFile), vmRaw, 0o644)
-	_ = saveAdaptationRecipe(projAbs, novelStudioDefaultAdaptation, defaultNovelStudioRecipe(novelStudioDefaultAdaptation))
+	if err := os.WriteFile(filepath.Join(volAbs, novelStudioVolumeMetaFile), vmRaw, 0o644); err != nil {
+		return nil, err
+	}
+	if err := saveAdaptationRecipe(projAbs, novelStudioDefaultAdaptation, defaultNovelStudioRecipe(novelStudioDefaultAdaptation)); err != nil {
+		return nil, err
+	}
 	manifest := &NovelStudioManifest{
+		ArticleBookPath:  srcAbs,
 		SchemaVersion:    1,
 		Title:            title,
 		AssetKitID:       meta["assetKitId"],
@@ -1507,7 +1563,9 @@ func (s *Server) novelStudioMigrateFromArticleBook(_ http.ResponseWriter, r *htt
 		LegacyProjectID:  meta["legacyProjectId"],
 		ReadingPrefs:     defaultReadingPrefs(),
 	}
-	_ = saveNovelStudioManifest(projAbs, manifest)
+	if err := saveNovelStudioManifest(projAbs, manifest); err != nil {
+		return nil, err
+	}
 	registerNovelProjectDir(projAbs)
 	return map[string]any{"ok": true, "dir": projAbs, "manifest": manifest}, nil
 }

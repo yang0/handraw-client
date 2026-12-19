@@ -247,6 +247,26 @@ func TestArticleNovelCommitIndexedExtractMergeSplitSync(t *testing.T) {
 		t.Fatalf("expected indexed mode for 90 chapters, got %+v", commitBig)
 	}
 	bigDir := asString(commitBig["bookDir"])
+	// Both storage modes must remain readable when opened from the Novel tab.
+	for _, tc := range []struct {
+		dir   string
+		count int
+	}{{bookDir, 3}, {bigDir, 90}} {
+		payload := map[string]any{"articleBookDir": tc.dir, "vaultDir": vaultDir, "targetDir": t.TempDir()}
+		opened := postJSON("/api/novel-studio/migrate-article-book", payload)
+		project := asString(opened["dir"])
+		vols, _, err := buildNovelStudioTree(project, novelStudioDefaultAdaptation)
+		if err != nil || len(vols) != 1 || len(vols[0].Chapters) != tc.count {
+			t.Fatalf("studio tree %s: %v volumes=%d", tc.dir, err, len(vols))
+		}
+		again := postJSON("/api/novel-studio/migrate-article-book", payload)
+		if again["existing"] != true || again["dir"] != project {
+			t.Fatal("reopening created duplicate project")
+		}
+	}
+	if len(srv.articleBooksInVault(vaultDir, true)) != 0 {
+		t.Fatal("linked books still offered for import")
+	}
 	extRes := postJSON("/api/article/novel/extract-chapters", map[string]any{
 		"bookDir": bigDir,
 		"from":    0,

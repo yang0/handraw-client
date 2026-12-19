@@ -1993,6 +1993,13 @@ func readNovelBookDirectory(vaultRoot, bookRel string) (map[string]string, []art
 }
 
 func (s *Server) listArticleNovelBooksInVault(vaultRoot string) []map[string]any {
+	return s.articleBooksInVault(vaultRoot, false)
+}
+func (s *Server) articleBooksInVault(vaultRoot string, studio bool) []map[string]any {
+	var links map[string]string
+	if studio {
+		links = articleBookProjects()
+	}
 	var out []map[string]any
 	var walk func(curAbs, curRel string, depth int)
 	walk = func(curAbs, curRel string, depth int) {
@@ -2017,6 +2024,20 @@ func (s *Server) listArticleNovelBooksInVault(vaultRoot string) []map[string]any
 			if raw, rErr := os.ReadFile(idxAbs); rErr == nil {
 				meta, _, _ := parseSimpleYAMLFrontmatter(string(raw))
 				if meta["type"] == "novel_book" {
+					if studio {
+						linked := false
+						for source := range links {
+							if sameVaultPath(source, subAbs) {
+								linked = true
+								break
+							}
+						}
+						if !linked {
+							total, _ := strconv.Atoi(meta["totalChapters"])
+							out = append(out, map[string]any{"title": firstStr(meta["title"], name), "bookDir": subRel, "totalChapters": total, "vaultDir": vaultRoot})
+						}
+						continue
+					}
 					_, chs, hasSrc, _ := readNovelBookDirectory(vaultRoot, subRel)
 					doneCnt, matCnt := 0, 0
 					for _, c := range chs {
@@ -2059,7 +2080,7 @@ func (s *Server) articleNovelListBooks(_ http.ResponseWriter, r *http.Request) (
 	if err != nil {
 		return nil, err
 	}
-	items := s.listArticleNovelBooksInVault(vaultRoot)
+	items := s.articleBooksInVault(vaultRoot, r.URL.Query().Get("studio") == "1")
 	if items == nil {
 		items = []map[string]any{}
 	}

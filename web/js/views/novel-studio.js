@@ -115,7 +115,7 @@ export async function renderNovelStudio(host, {
     const [pRes, kRes, abRes] = await Promise.all([
       api("GET", "/api/novel-studio/projects").catch(() => ({ items: [] })),
       api("GET", "/api/asset-kits").catch(() => ({ items: [] })),
-      api("GET", "/api/article/novel/books").catch(() => ({ items: [] })),
+      api("GET", "/api/article/novel/books?studio=1").catch(() => ({ items: [] })),
     ]);
     st.projects = pRes?.items || [];
     st.kits = (kRes?.items || []).filter((k) => k && !k.isDefaultInbox);
@@ -651,6 +651,31 @@ export async function renderNovelStudio(host, {
     );
   }
 
+  function resetBookSelection() {
+    st.selectedKey = "";
+    st.selectedAdaptationPath = "";
+    st.adaptation = "";
+    st.searchQ = "";
+    st.collapsedVols.clear();
+    st.volRenderLimits.clear();
+    st.readMode = "original";
+    st.sidebarCollapsed = false;
+  }
+
+  async function openArticleBook(bk) {
+    try {
+      const res = await api("POST", "/api/novel-studio/migrate-article-book", {
+        articleBookDir: bk.bookDir, vaultDir: bk.vaultDir,
+      });
+      resetBookSelection();
+      st.tab = "read";
+      await loadProjects(res.dir);
+      if (!res.existing) toast("已创建独立小说项目，文章库原件已保留。两边的编辑互不影响。");
+    } catch (e) {
+      toast(e?.message || "打开小说失败", { type: "error" });
+    }
+  }
+
   function paintSidebar() {
     const prevTree = sidebar.querySelector(".ns-tree");
     const prevScroll = prevTree ? prevTree.scrollTop : 0;
@@ -661,10 +686,20 @@ export async function renderNovelStudio(host, {
     const projSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "0" }, "aria-label": "切换小说项目" },
       ...(st.projects.length
         ? st.projects.map((p) => el("option", { value: p.dir, selected: p.dir === st.activeDir }, `📖 ${p.title}`))
-        : [el("option", { value: "" }, "— 暂无小说项目 —")])
+        : [el("option", { value: "" }, st.articleBooks.length ? "选择小说" : "— 暂无小说项目 —")]),
+      st.articleBooks.length ? el("optgroup", { label: "文章库 · 首次打开创建独立副本" },
+        ...st.articleBooks.map((bk, i) => el("option", { value: "article:" + i, title: bk.bookDir }, `${bk.title}（${bk.totalChapters} 章）`))
+      ) : null
     );
     projSel.addEventListener("change", async () => {
       if (!projSel.value) return;
+      if (projSel.value.startsWith("article:")) {
+        const bk = st.articleBooks[Number(projSel.value.slice(8))];
+        projSel.value = st.activeDir;
+        projSel.disabled = true;
+        try { await openArticleBook(bk); } finally { projSel.disabled = false; }
+        return;
+      }
       await api("POST", "/api/novel-studio/projects/open", { dir: projSel.value }).catch(() => {});
       st.activeDir = projSel.value;
       st.selectedKey = "";
@@ -879,22 +914,14 @@ export async function renderNovelStudio(host, {
     clear(main);
     if (!st.activeDir) {
       const migrateBox = st.articleBooks.length > 0 ? el("div", { class: "col", style: { gap: "6px", marginTop: "16px", maxWidth: "460px", width: "100%" } },
-        el("div", { class: "muted", style: { fontSize: "12px" } }, "或将之前导入在「文章」里的小说升级为独立项目目录："),
+        el("div", { class: "muted", style: { fontSize: "12px" } }, "文章库中的小说 · 首次打开会创建独立副本，原件保留"),
         ...st.articleBooks.map((bk) => el("div", { class: "pc-art-link-banner" },
           el("span", null, `📖 ${bk.title}（${bk.totalChapters} 章）`),
           el("button", {
             type: "button",
             class: "btn btn-sm btn-primary",
-            onClick: async () => {
-              try {
-                const res = await api("POST", "/api/novel-studio/migrate-article-book", { articleBookDir: bk.bookDir });
-                toast(`✓ 已迁入独立项目目录：${res.dir}`);
-                await loadProjects(res.dir);
-              } catch (e) {
-                toast(e?.message || "迁移失败", { type: "error" });
-              }
-            },
-          }, "迁入独立项目")
+            onClick: () => void openArticleBook(bk),
+          }, "打开小说")
         ))
       ) : null;
 
@@ -1036,7 +1063,16 @@ export async function renderNovelStudio(host, {
 
   await loadProjects(initialProjectDir);
   return {
+    refreshArticleBooks: async () => {
+      try {
+        const res = await api("GET", "/api/article/novel/books?studio=1");
+        st.articleBooks = res.items || [];
+        paintSidebar();
+        if (!st.activeDir) paintMain();
+      } catch (e) { toast(e?.message || "刷新文章书目失败", { type: "error" }); }
+    },
     openProject: async (dir, tab = "", chapterKey = "") => {
+      if (dir && dir !== st.activeDir) resetBookSelection();
       const prevKey = st.selectedKey;
       if (validTabs.has(tab)) st.tab = tab;
       if (chapterKey) st.selectedKey = chapterKey;
