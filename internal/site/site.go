@@ -261,13 +261,14 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any, aut
 	if resp.StatusCode >= 400 {
 		ae := &APIError{Status: resp.StatusCode}
 		var e struct {
-			Error   any    `json:"error"`
-			Code    string `json:"code"`
-			Message string `json:"message"`
-			Detail  string `json:"detail"`
+			Error     any    `json:"error"`
+			Code      string `json:"code"`
+			ErrorCode string `json:"errorCode"`
+			Message   string `json:"message"`
+			Detail    string `json:"detail"`
 		}
 		if json.Unmarshal(data, &e) == nil {
-			ae.Code = e.Code
+			ae.Code = firstNonEmpty(e.Code, e.ErrorCode)
 			switch v := e.Error.(type) {
 			case string:
 				ae.Message = v
@@ -360,10 +361,42 @@ func (c *Client) CloseIdleConnections() {
 	}
 }
 
+func isDeterministicRejectionCode(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "content_policy",
+		"content_policy_rejected",
+		"request_rejected",
+		"insufficient_cash",
+		"insufficient_ai_bonus",
+		"quote_expired",
+		"quote_required",
+		"quota_changed",
+		"token_scope_denied",
+		"login_required",
+		"invalid_request":
+		return true
+	}
+	return false
+}
+
+// IsDeterministicAPIError reports whether err is a known deterministic API
+// rejection (e.g. content_policy or request_rejected returned with HTTP 502)
+// that must never be retried as a transient gateway outage.
+func IsDeterministicAPIError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ae *APIError
+	return errors.As(err, &ae) && isDeterministicRejectionCode(ae.Code)
+}
+
 // IsTransientGatewayError reports whether err is a transient network or gateway
 // failure (502/503/504/520-526) safe to retry when an Idempotency-Key is supplied.
 func IsTransientGatewayError(err error) bool {
 	if err == nil {
+		return false
+	}
+	if IsDeterministicAPIError(err) {
 		return false
 	}
 	var ne *NetworkError

@@ -75,4 +75,32 @@ func TestCloudflare524ErrorTranslation(t *testing.T) {
 			t.Fatalf("expected IsTransientGatewayError(err) to be true")
 		}
 	})
+
+	t.Run("Deterministic 502 errorCode content_policy is never transient", func(t *testing.T) {
+		for _, code := range []string{"content_policy", "content_policy_rejected", "request_rejected", "insufficient_cash"} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte(`{"ok":false,"refunded":true,"errorCode":"` + code + `","error":"内容触发了上游安全过滤，请修改后再试（已自动退还额度/积分）"}`))
+			}))
+
+			c := NewWithBase(srv.URL, "0.6.59")
+			err := c.do(context.Background(), "POST", "/api/studio/generate", map[string]any{"prompt": "test"}, nil, false)
+			srv.Close()
+
+			var ae *APIError
+			if !errors.As(err, &ae) {
+				t.Fatalf("%s: expected *APIError, got %v", code, err)
+			}
+			if ae.Code != code {
+				t.Fatalf("%s: Code = %q, want %q", code, ae.Code, code)
+			}
+			if !IsDeterministicAPIError(err) {
+				t.Fatalf("%s: expected IsDeterministicAPIError(err) to be true", code)
+			}
+			if IsTransientGatewayError(err) {
+				t.Fatalf("%s: expected IsTransientGatewayError(err) to be false", code)
+			}
+		}
+	})
 }

@@ -244,3 +244,77 @@ func TestRunSiteCloudflare520RecoveryAndIdempotentRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestRunSiteContentPolicy502DoesNotRetryOrPollTask(t *testing.T) {
+	t.Setenv("HANDRAW_SECRETS", "memory")
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_policy_502")
+
+	var genCalls, taskCalls int
+	siteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/studio/generate":
+			genCalls++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"ok":false,"refunded":true,"errorCode":"content_policy","error":"内容触发了上游安全过滤，请检查是否包含著名作者或作品名称，修改后再试（已自动退还额度/积分）"}`))
+		case "/api/studio/tasks":
+			taskCalls++
+			w.WriteHeader(404)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer siteSrv.Close()
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.SiteBase = siteSrv.URL
+		return nil
+	})
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "db.sqlite"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	runDir := filepath.Join(t.TempDir(), "run_policy")
+	_ = os.MkdirAll(runDir, 0o755)
+	spec := Spec{
+		ModelRef:  "site:gpt-image-2.5",
+		Prompt:    "test",
+		Ratio:     "3:4",
+		RequestID: "req_policy_502",
+		QuoteID:   "q_policy_502",
+		SiteBody:  map[string]any{"model": "gpt-image-2.5", "mode": "text"},
+	}
+	meta, _ := json.Marshal(spec)
+	if err := db.InsertRun(&store.Run{ID: "run_policy", Mode: "text", Title: "policy", Model: "site:gpt-image-2.5", Source: "site", Status: "queued", Dir: runDir}, []store.Image{{ID: "img_policy", Idx: 0, Status: "queued", Prompt: spec.Prompt, Meta: meta}}); err != nil {
+		t.Fatalf("insert run: %v", err)
+	}
+
+	doneCh := make(chan Event, 4)
+	mgr := New(db, site.New(siteSrv.URL), func(ev Event) {
+		if ev.Type == "image" && (ev.Status == "done" || ev.Status == "failed") {
+			doneCh <- ev
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr.Start(ctx, 1)
+	mgr.Enqueue("img_policy")
+
+	select {
+	case ev := <-doneCh:
+		if ev.Status != "failed" {
+			t.Fatalf("expected failed status, got %s", ev.Status)
+		}
+		if !strings.Contains(ev.Error, "内容触发了上游安全过滤") {
+			t.Fatalf("expected content policy message preserved, got %q", ev.Error)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("timed out waiting for content_policy failure")
+	}
+
+	if genCalls != 1 || taskCalls != 0 {
+		t.Fatalf("expected 1 generate call and 0 task polls on deterministic content_policy 502, got gen=%d task=%d", genCalls, taskCalls)
+	}
+}

@@ -1235,7 +1235,7 @@ func (m *Manager) prepareSiteRefURLs(ctx context.Context, refs []string) ([]stri
 }
 
 func isTransientSiteError(err error) bool {
-	if err == nil {
+	if err == nil || site.IsDeterministicAPIError(err) {
 		return false
 	}
 	var ae *site.APIError
