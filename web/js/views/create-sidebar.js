@@ -777,22 +777,17 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       tab: { style: "styles", layout: "layouts", color: "colors", other: "tones" }[activeTab],
       styleLabel: state.fusion ? (secondary ? "场景画风" : "角色画风") : "画风",
       values: { style: secondary ? state.style2 : state.style, layout: state.layout, color: activeColorId(), tone: state.tone },
-      apply(changes) {
-        if (changes.style) {
-          if (secondary) state.style2 = changes.style;
-          else {
-            state.style = changes.style;
-            if (state.fusion && !state.style2) fusionSlot = "secondary";
-          }
-        }
-        if (changes.layout) state.layout = changes.layout;
-        if (changes.color) {
-          state.color = changes.color;
+      apply(key, id, added) {
+        const browser = { style: styleBrowser, layout: layoutBrowser, color: colorBrowser, tone: toneBrowser }[key];
+        if (key === "style" && secondary) state.style2 = id;
+        else state[key] = id;
+        if (key === "color" && !isColorEnabled()) {
           state.colorEnabled = true;
           onColorToggle(true);
         }
-        if (changes.tone) state.tone = changes.tone;
+        if (added) browser.refresh();
         notify();
+        switchTab(key === "tone" ? "other" : key, id);
       },
     };
   });

@@ -50,25 +50,15 @@ export function studioGalleryButton(ctx, catalog, snapshot) {
 async function openStudioGallery(trigger, ctx, catalog, snapshot) {
   const tabs = { style: "styles", layout: "layouts", color: "colors", tone: "tones" };
   const labels = { style: snapshot.styleLabel, layout: "图型", color: "主题色", tone: "影调" };
-  const changes = {};
   const data = new Map();
   const abort = new AbortController();
   const content = el("div", { class: "sc-gallery-content" });
   const tray = el("div", { class: "sc-gallery-tray", "aria-live": "polite" });
   const close = () => closeDialogModal(dialog);
-  const apply = el("button", { type: "button", class: "btn btn-primary", disabled: true, onClick: () => {
-    for (const [key, id] of Object.entries(changes)) {
-      const list = catalog[tabs[key]];
-      const entry = data.get(key + ":" + id);
-      if (entry && !list.some(v => resourceId(v) === id)) list.push(entry);
-    }
-    snapshot.apply(changes);
-    close();
-  } }, "应用并返回");
   const dialog = el("dialog", { class: "sc-gallery-full", "aria-label": "全屏挑选画风与图型" },
     el("header", null, el("button", { type: "button", class: "btn btn-sm", onClick: close }, "← 返回生图"),
       el("strong", null, "风格画廊"), el("small", null, "Esc 取消")),
-    content, el("footer", null, tray, apply));
+    content, el("footer", null, tray));
   dialog.addEventListener("close", () => {
     abort.abort();
     dialog.remove();
@@ -77,28 +67,29 @@ async function openStudioGallery(trigger, ctx, catalog, snapshot) {
 
   function syncButton(btn) {
     const { key, id } = btn.dataset;
-    const selected = (changes[key] || snapshot.values[key]) === id;
+    const selected = snapshot.values[key] === id;
     btn.classList.toggle("btn-primary", selected);
     btn.setAttribute("aria-pressed", String(selected));
     btn.textContent = selected ? "✓ 已选" : "选用";
   }
   function refresh() {
-    content.querySelectorAll(".sc-gallery-pick").forEach(syncButton);
-    apply.disabled = !Object.keys(changes).length;
     tray.replaceChildren(...Object.keys(tabs).map(key => {
-      const id = changes[key] || snapshot.values[key];
-      const entry = data.get(key + ":" + id) || catalog[tabs[key]].find(v => resourceId(v) === id);
+      const id = snapshot.values[key];
+      const entry = catalog[tabs[key]].find(v => resourceId(v) === id);
       const label = resourceName(entry) || id || "未指定";
       return el("button", { type: "button", title: labels[key] + " · " + label,
-        class: changes[key] ? "is-changed" : "",
         onClick: () => content.querySelector(`.atlas-tabs [data-tab="${tabs[key]}"]`)?.click(),
       }, el("small", null, labels[key]), el("span", null, label));
     }));
   }
   function pick(key, id) {
-    if (changes[key] === id || snapshot.values[key] === id) delete changes[key];
-    else changes[key] = id;
-    refresh();
+    if (!dialog.open || !id) return;
+    const list = catalog[tabs[key]];
+    const entry = data.get(key + ":" + id);
+    const added = Boolean(entry && !list.some(v => resourceId(v) === id));
+    if (added) list.push(entry);
+    close();
+    snapshot.apply(key, id, added);
   }
   const galleryCtx = {
     ...ctx,
@@ -114,7 +105,7 @@ async function openStudioGallery(trigger, ctx, catalog, snapshot) {
     go(view, params = {}) {
       const key = Object.keys(tabs).find(k => params[k]);
       if (view === "create" && key) {
-        if (changes[key] !== params[key]) pick(key, params[key]);
+        pick(key, params[key]);
         return;
       }
       close();

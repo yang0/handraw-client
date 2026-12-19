@@ -1146,7 +1146,7 @@ async function openStyleDetail(id, ctx, onRefresh) {
           }
         },
       }, `🔓 立即解锁（${cost} 积分）`));
-    } else {
+    } else if (!ctx.pickResource) {
       footerBtns.push(el("button", {
         type: "button",
         class: "btn btn-primary",
