@@ -1,3 +1,4 @@
+import { assetAutosave } from "./asset-autosave.js";
 import { createScanNotebook } from "./scan-notebook.js";
 import { api, clear, closeModal, el, showModal, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -76,7 +77,6 @@ export function renderNovelAssetsScan(host, {
     genre: manifest?.genre || "",
     eraSpec: manifest?.eraSpec || "",
     worldSetting: manifest?.worldSetting || "",
-    savingWorld: false,
     modelRef: modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
     fastModelRef: "",
     designEphemeral: false,
@@ -192,30 +192,13 @@ export function renderNovelAssetsScan(host, {
     if (!st.worldSetting && rep.worldSetting) { st.worldSetting = rep.worldSetting; if (manifest) manifest.worldSetting = rep.worldSetting; }
   }
 
-  async function saveWorldSettings(silent = false) {
-    if (st.savingWorld) return;
-    st.savingWorld = true;
-    if (!silent) paint();
-    try {
-      await api("POST", "/api/novel-studio/projects/meta", {
-        dir: projectDir,
-        genre: st.genre.trim(),
-        eraSpec: st.eraSpec.trim(),
-        worldSetting: st.worldSetting.trim(),
-      });
-      if (manifest && typeof manifest === "object") {
-        manifest.genre = st.genre.trim();
-        manifest.eraSpec = st.eraSpec.trim();
-        manifest.worldSetting = st.worldSetting.trim();
-      }
-      if (!silent) toast("✓ 全局世界观与时代设定已保存");
-    } catch (e) {
-      if (!silent) toast(e?.message || "保存设定失败", { type: "error" });
-    } finally {
-      st.savingWorld = false;
-      if (!disposed && !silent) paint();
-    }
-  }
+  const worldSave = assetAutosave(message => toast(message, { type: "error" }));
+  const worldFields = el("div", { style: { display: "contents" } });
+  const worldAuto = worldSave.bind(worldFields, async () => {
+    const fields = { genre: st.genre.trim(), eraSpec: st.eraSpec.trim(), worldSetting: st.worldSetting.trim() };
+    await api("POST", "/api/novel-studio/projects/meta", { dir: projectDir, ...fields });
+    if (manifest && typeof manifest === "object") Object.assign(manifest, fields);
+  });
 
   async function pollStatus() {
     if (disposed || pollingInFlight) return;
@@ -289,6 +272,7 @@ export function renderNovelAssetsScan(host, {
   });
 
   async function startScan() {
+    if (!await worldSave.flush()) return;
     const payload = {
       dir: projectDir,
       scope: st.scope,
@@ -495,12 +479,7 @@ export function renderNovelAssetsScan(host, {
           el("strong", { style: { fontSize: "13.5px" } }, "世界观与时代设定"),
           el("span", { class: "muted", style: { fontSize: "11.5px" } }, "盘点后同步到资产库")
         ),
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          disabled: st.savingWorld,
-          onClick: () => void saveWorldSettings(false),
-        }, st.savingWorld ? "保存中…" : "保存设定")
+        worldAuto.status
       ),
       el("div", { class: "nsas-preset-row" },
         ...WORLD_PRESETS.map((wp) => el("button", {
@@ -511,7 +490,8 @@ export function renderNovelAssetsScan(host, {
             st.eraSpec = wp.eraSpec;
             st.worldSetting = wp.worldSetting;
             paint();
-            void saveWorldSettings(true);
+            worldAuto.schedule();
+            void worldSave.flush();
             toast(`已套用「${wp.label}」全局设定`);
           },
         }, wp.label))
@@ -529,7 +509,8 @@ export function renderNovelAssetsScan(host, {
     );
 
     syncProgressBox();
-    options.appendChild(worldCard);
+    worldFields.replaceChildren(worldCard);
+    options.appendChild(worldFields);
     configCard.appendChild(options);
     root.append(configCard, progressBox);
 
@@ -543,5 +524,5 @@ export function renderNovelAssetsScan(host, {
   }
 
   paint();
-  return () => { disposed = true; clearTimeout(finishTimer); stopPoll(); disposeWorkspace?.(); };
+  return () => { void worldSave.flush(); disposed = true; clearTimeout(finishTimer); stopPoll(); disposeWorkspace?.(); };
 }

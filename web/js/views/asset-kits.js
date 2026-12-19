@@ -1,3 +1,4 @@
+import { assetAutosave } from "./asset-autosave.js";
 import { assetGalleries } from "./asset-galleries.js";
 import { chapterLook, generationTargets } from "./asset-looks.js";
 import { api, clear, cloneData, closeModal, confirmModal, copyText, el, getToken, localImg, showModal, toast } from "../api.js";
@@ -606,6 +607,28 @@ export function renderAssetKits(root, ctx, params = {}) {
   try { const saved = localStorage.getItem(modeKey); if (["image", "text"].includes(saved)) mode = saved; } catch {}
   const chosenLooks = new Map();
   const drafts = new Map();
+  const autosave = assetAutosave(message => toast(message, { type: "error" }));
+  root.addEventListener("click", autosave.guard, true);
+  async function persistEdit(kit, kind, item, payload) {
+    const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, payload);
+    const list = entityLists[kind] || kind + "s";
+    const saved = res?.kit?.[list]?.find(x => x.id === item.id);
+    if (!saved) throw new Error("未能确认资产已保存");
+    // Keep live editor references, including the active look, across saves.
+    const current = ui.activeKit?.id === kit.id && ui.activeKit[list]?.find(x => x.id === item.id);
+    for (const obj of new Set([item, current])) {
+      if (!obj) continue;
+      const looks = obj.looks;
+      for (const key of Object.keys(obj)) if (!(key in saved)) delete obj[key];
+      Object.assign(obj, saved);
+      if (looks && saved.looks) obj.looks = saved.looks.map(l => {
+        const old = looks.find(x => x.id === l.id);
+        if (!old) return l;
+        for (const key of Object.keys(old)) if (!(key in l)) delete old[key];
+        return Object.assign(old, l);
+      });
+    }
+  }
   const designing = new Set();
   const designFailed = new Set();
   const designViews = new Map();
@@ -903,8 +926,8 @@ export function renderAssetKits(root, ctx, params = {}) {
         toast("正在补全设计，请稍后再生图");
         return;
       }
-      if (targets.some(it => drafts.has(kit.id + ":" + it.draftKey))) {
-        toast("请先保存待生成资产的提示词，再开始生图", { type: "warn" });
+      if (!await autosave.flush()) {
+        toast("自动保存失败，请重试后再生图", { type: "warn" });
         return;
       }
       const itemsPayload = targets.map(({ kind, item, lookId }) => ({ kind, itemId: item.id, lookId }));
@@ -1044,7 +1067,7 @@ export function renderAssetKits(root, ctx, params = {}) {
   function reviewPanel(kind, item, target) {
     const panel = el("div", { class: "col ak-review" });
     const keys = target.chapterKeys || item.chapterKeys || [];
-    panel.append(el("span", { class: "muted" }, `共用 ${keys.length} 章 · 保存会同步修改${reviewLabel(item, target) ? " · " + reviewLabel(item, target) : ""}`));
+    panel.append(el("span", { class: "muted" }, `共用 ${keys.length} 章 · 编辑自动同步${reviewLabel(item, target) ? " · " + reviewLabel(item, target) : ""}`));
     for (const source of new Set([item, target])) {
       for (const [field, value] of Object.entries(source.suggestions || {})) {
         const resolve = use => {
@@ -1088,6 +1111,17 @@ export function renderAssetKits(root, ctx, params = {}) {
     return panel;
   }
 
+  // A card and its detail pane may be editable at the same time.
+  function linkEditors(input, kind, item, targetId) {
+    input.dataset.assetEditor = JSON.stringify([kind, item.id, targetId]);
+    input.addEventListener("input", () => {
+      if (!input.isConnected) return;
+      for (const peer of root.querySelectorAll("textarea[data-asset-editor]")) {
+        if (peer !== input && peer.dataset.assetEditor === input.dataset.assetEditor) peer.value = input.value;
+      }
+    });
+  }
+
   function textCard(kind, item, target, check, open, key, img, pick) {
     const draftKey = [ui.activeKitId, key, target.id].join(":");
     const designKey = ui.activeKitId + ":" + key;
@@ -1095,14 +1129,18 @@ export function renderAssetKits(root, ctx, params = {}) {
     const edit = el("textarea", { class: "textarea", rows: 4, "aria-label": item.name + "提示词",
       placeholder: "填写静态视觉描述…", onInput: e => drafts.set(draftKey, e.target.value) });
     edit.value = drafts.get(draftKey) ?? target[field] ?? "";
-    const save = async () => {
+    linkEditors(edit, kind, item, target.id);
+    const kit = ui.activeKit;
+    const auto = autosave.bind(edit, async () => {
+      const value = edit.value;
       const copy = cloneData(item);
       const dest = kind === "character" ? copy.looks.find(l => l.id === target.id) : copy;
-      dest[field] = edit.value.trim();
-      const result = await updateAsset(kind, copy);
-      if (result) { drafts.delete(draftKey); designFailed.delete(draftKey); }
-      return result;
-    };
+      dest[field] = value.trim();
+      if (kind === "character" && copy.activeLookId === target.id) copy.appearance = dest.appearance;
+      await persistEdit(kit, kind, item, { kind, [kind]: copy });
+      if (drafts.get(draftKey) === value) drafts.delete(draftKey);
+      designFailed.delete(draftKey);
+    });
     const select = item.looks?.length > 1 ? el("select", { class: "select select-sm", "aria-label": "当前造型", onChange: e => {
       chosenLooks.set(item.id, e.target.value);
       if (ui.drawerItem?.itemId === item.id) ui.drawerItem.lookId = e.target.value;
@@ -1116,6 +1154,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       onClick: e => {
         if (e.target.closest("button, input, textarea, select, label")) return;
         if (ui.selectedKeys.size || e.ctrlKey || e.metaKey || e.shiftKey) { check.focus({ preventScroll: true }); pick(e); }
+        else if (autosave.busy()) autosave.flush().then(ok => { if (ok && card.isConnected) open(); });
         else open();
       } },
       el("div", { class: "row ak-text-head" }, check, el("strong", null, item.name),
@@ -1144,7 +1183,9 @@ export function renderAssetKits(root, ctx, params = {}) {
               if (value?.trim()) {
                 drafts.set(draftKey, value);
                 designFailed.delete(draftKey);
-                toast(`「${item.name}」设计已填入，保存后生效`);
+                edit.value = value;
+                edit.dispatchEvent(new Event("input", { bubbles: true }));
+                if (!edit.isConnected) auto.schedule();
               } else {
                 designFailed.add(draftKey);
               }
@@ -1154,9 +1195,9 @@ export function renderAssetKits(root, ctx, params = {}) {
             }
           },
         }) : null,
-        el("button", { type: "button", class: "btn btn-sm", onClick: () => void save() }, "保存"),
+        auto.status,
         el("button", { type: "button", class: "btn btn-sm btn-primary ak-generate-one", onClick: async () => {
-          const saved = drafts.has(draftKey) ? await save() : item;
+          const saved = await autosave.flush() && item;
           if (saved) void openBatchGenerateModal(ui.activeKit, [{ kind, item: saved, hasImg: Boolean(img), force: true }]);
         } }, failed ? "重试" : img ? "重新生图" : "生图")
       )
@@ -1507,41 +1548,35 @@ export function renderAssetKits(root, ctx, params = {}) {
     const pNiche = el("input", { class: "input", value: kit.persona?.niche || "", placeholder: "领域定位（选填）" });
     const pTone = el("input", { class: "input", value: kit.persona?.tone || "", placeholder: "口吻风格（如：温暖治愈、犀利干货）" });
     const pTaboos = el("input", { class: "input", value: kit.persona?.taboos || "", placeholder: "禁忌词/避雷（选填）" });
-    const saveBtn = el("button", {
-      type: "button",
-      class: "btn btn-primary",
-      onClick: async () => {
-        saveBtn.disabled = true;
-        try {
-          const hasPersona = Boolean(pName.value.trim() || pNiche.value.trim() || pTone.value.trim());
-          const res = await api("POST", "/api/asset-kits", {
-            id: kit.id,
-            name: nameIn.value.trim(),
-            summary: sumIn.value.trim(),
-            eraSpec: eraIn.value.trim(),
-            clearPersona: !hasPersona,
-            persona: hasPersona ? {
-              ...(kit.persona || {}),
-              name: pName.value.trim() || nameIn.value.trim(),
-              niche: pNiche.value.trim(),
-              tone: pTone.value.trim(),
-              taboos: pTaboos.value.trim(),
-            } : null,
-          });
-          if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
-          closeModal();
-          await refreshKits(kit.id);
-          toast("✓ 已保存库设置");
-        } catch (e) {
-          toast(e?.message || "保存失败", { type: "error" });
-          saveBtn.disabled = false;
-        }
-      },
-    }, "保存设置");
+    const form = el("div", { class: "col", style: { gap: "10px" } });
+    const auto = autosave.bind(form, async () => {
+      const hasPersona = Boolean(pName.value.trim() || pNiche.value.trim() || pTone.value.trim() || pTaboos.value.trim());
+      const res = await api("POST", "/api/asset-kits", {
+        id: kit.id,
+        name: nameIn.value.trim(),
+        summary: sumIn.value.trim(),
+        eraSpec: eraIn.value.trim(),
+        clearPersona: !hasPersona,
+        persona: hasPersona ? {
+          ...(kit.persona || {}),
+          name: pName.value.trim() || nameIn.value.trim(),
+          niche: pNiche.value.trim(),
+          tone: pTone.value.trim(),
+          taboos: pTaboos.value.trim(),
+        } : null,
+      });
+      if (res?.kit) {
+        Object.assign(kit, res.kit);
+        const summary = ui.kits.find(k => k.id === kit.id);
+        if (summary) Object.assign(summary, res.kit);
+        if (!disposed) paint();
+      }
+    });
     const delBtn = !kit.isDefaultInbox ? el("button", {
       type: "button",
       class: "btn btn-danger",
       onClick: async () => {
+        if (!await autosave.flush()) return;
         const ok = await confirmModal({
           title: `删除资产库「${kit.name}」`,
           message: "删除后库列表将不再显示该资产库（托管图片文件会保留，避免影响历史画布）。",
@@ -1556,14 +1591,18 @@ export function renderAssetKits(root, ctx, params = {}) {
         toast("已删除资产库");
       },
     }, "删除此库") : null;
-    showModal("资产库设置与博主口吻", el("div", { class: "col", style: { gap: "10px" } },
+    form.append(
       el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "库名称"), nameIn),
       el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "简介 / 世界观摘要"), sumIn),
       el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "时代 / 服制锚点"), eraIn),
       el("hr", { style: { border: "none", borderTop: "1px dashed var(--line)", margin: "4px 0" } }),
       el("strong", { style: { fontSize: "12.5px" } }, "博主身份 / 口吻（可选，小红书批跑复用）"),
       pName, pNiche, pTone, pTaboos
-    ), [delBtn, el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"), saveBtn].filter(Boolean));
+    );
+    showModal("资产库设置与博主口吻", form, [delBtn, auto.status,
+      el("button", { type: "button", class: "btn", onClick: async () => {
+        if (await autosave.flush()) closeModal();
+      } }, "完成")].filter(Boolean));
   }
 
   async function generateAssetSheet({ kind, id = "", name = "", roleTag = "", baseFeatures = "", lookId = "", lookLabel = "", baseRefPath = "", deriveMode = "", inscription = "", description = "", styleId = "", layout = "", ratio = "" }) {
@@ -1945,10 +1984,11 @@ export function renderAssetKits(root, ctx, params = {}) {
   }
 
   async function reviewLooks(kit, item, button, dirty) {
+    const snapshot = JSON.stringify(item);
     const current = () => !disposed && ui.activeKitId === kit.id && ui.drawerItem?.itemId === item.id &&
       !dirty() && ![...drafts.keys()].some(k => k.startsWith(`${kit.id}:character:${item.id}:`)) &&
-      JSON.stringify(findEntity(ui.activeKit, "character", item.id)) === JSON.stringify(item);
-    if (!current()) return toast("请先保存角色编辑，再优化全部造型");
+      JSON.stringify(findEntity(ui.activeKit, "character", item.id)) === snapshot;
+    if (!current()) return toast("角色编辑尚未同步，请稍后重试");
     button.disabled = true;
     button.textContent = "正在对照原文与各套造型…";
     try {
@@ -2012,6 +2052,7 @@ export function renderAssetKits(root, ctx, params = {}) {
 
     const body = el("div", { class: "ak-drawer-body col", style: { gap: "10px" } });
     let onSave = async () => {};
+    const auto = autosave.bind(body, () => onSave());
     let saveAsLook = null;
 
     if (kind === "character") {
@@ -2188,7 +2229,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         class: "btn btn-sm btn-primary",
         onClick: async () => {
           try {
-            await onSave();
+            if (!await autosave.flush()) return;
             const saved = findEntity(ui.activeKit, kind, item.id);
             paint();
             if (saved) await openBatchGenerateModal(ui.activeKit, [{ kind, item: saved, hasImg: Boolean(kind === "character" ? getCharacterThumb(saved) : kind === "scene" ? getSceneThumb(saved) : getPropThumb(saved)), force: true }]);
@@ -2212,8 +2253,6 @@ export function renderAssetKits(root, ctx, params = {}) {
       const nameIn = el("input", { class: "input", value: item.name || "" });
       const roleIn = el("input", { class: "input", value: item.roleTag || "", placeholder: "如：女主 / 男主 / 配角" });
       const lookLabelIn = el("input", { class: "input", value: activeLook.label || "", placeholder: "当前造型名称" });
-      let drawerChanged = false;
-      body.addEventListener("input", () => { drawerChanged = true; });
       let lookStyleId = activeLook.styleId || "";
       const defaultKitStyleObj = findStyleObj(ui.stylesCatalog, kit.defaultStyleId);
       const lookStyleBtn = createStyleCoverButton({
@@ -2223,9 +2262,10 @@ export function renderAssetKits(root, ctx, params = {}) {
         compact: false,
         block: true,
         empty: "沿用库默认画风",
-        onChange: (v) => { lookStyleId = v; },
+        onChange: (v) => { lookStyleId = v; auto.schedule(); },
       });
       const appIn = el("textarea", { class: "textarea", rows: "4" });
+      linkEditors(appIn, kind, item, activeLook.id);
       appIn.value = activeLook.appearance || item.appearance || "";
 
       const baseIn = el("textarea", { class: "textarea", rows: "2", placeholder: "跨造型恒定骨相五官与辨识印记" });
@@ -2265,7 +2305,6 @@ export function renderAssetKits(root, ctx, params = {}) {
         );
       }
 
-      const initialAppearance = appIn.value;
       body.append(...[
         imgBox,
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
@@ -2277,7 +2316,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         ),
         filmstrip,
         looks.length > 1 ? el("div", { class: "row", style: { flexWrap: "wrap" } },
-          el("button", { type: "button", class: "btn btn-sm", onClick: e => reviewLooks(kit, item, e.currentTarget, () => drawerChanged || appIn.value !== initialAppearance || lookStyleId !== (activeLook.styleId || "")) }, "优化全部造型"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: e => reviewLooks(kit, item, e.currentTarget, autosave.busy) }, "优化全部造型"),
           el("span", { class: "muted" }, looks.some((_, i) => similarLook(looks, i)) ? "有相近描述，可对照后复用" : "按原文对照，先预览再采纳")) : null,
         deriveRow,
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "角色名称"), nameIn),
@@ -2296,7 +2335,7 @@ export function renderAssetKits(root, ctx, params = {}) {
                 b.disabled = true; b.textContent = "⏳ 润色中…";
                 try {
                   const res = await api("POST", "/api/asset-kits/ai-assist", { action: "polish", kind: "character", name: nameIn.value.trim(), description: appIn.value.trim(), eraSpec: kit.eraSpec || "" });
-                  if (res?.description) { appIn.value = res.description; toast("✓ 已润色为自包含定妆锚点"); }
+                  if (res?.description) { appIn.value = res.description; appIn.dispatchEvent(new Event("input", { bubbles: true })); toast("✓ 已润色为自包含定妆锚点"); }
                 } catch (err) { toast(err?.message || "润色失败"); } finally { b.disabled = false; b.textContent = "✨ AI 润色"; }
               },
             }, "✨ AI 润色")
@@ -2358,8 +2397,7 @@ export function renderAssetKits(root, ctx, params = {}) {
           updated.appearance = target.appearance;
           updated.refSpecs = target.refSpecs;
         }
-        const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, { kind: "character", character: updated });
-        if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
+        await persistEdit(kit, kind, item, { kind: "character", character: updated });
       };
     } else if (kind === "prompt") {
       const titleIn = el("input", { class: "input", value: item.title || "" });
@@ -2372,16 +2410,16 @@ export function renderAssetKits(root, ctx, params = {}) {
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "内容（支持 {{变量}}）"), contentIn)
       );
       onSave = async () => {
-        const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, {
+        await persistEdit(kit, kind, item, {
           kind: "prompt",
           prompt: { ...item, title: titleIn.value.trim(), category: catSel.value, content: contentIn.value.trim() },
         });
-        if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
       };
     } else {
       const img = kind === "prop" ? getPropThumb(item) : (kind === "scene" ? getSceneThumb(item) : item.image);
       const nameIn = el("input", { class: "input", value: item.name || "" });
       const descIn = el("textarea", { class: "textarea", rows: "4" });
+      linkEditors(descIn, kind, item, item.id);
       descIn.value = kind === "ref" ? (item.note || "") : (item.description || "");
       const inscIn = kind === "prop" ? el("input", { class: "input", value: item.inscription || "", placeholder: "器物表面真实题字/铭文（留空则无字）" }) : null;
       const applyOtherImage = async (imgSrc, msg) => {
@@ -2389,8 +2427,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         if (kind === "prop") payload.prop = { ...item, name: nameIn.value.trim(), description: descIn.value.trim() };
         else if (kind === "scene") payload.scene = { ...item, name: nameIn.value.trim(), description: descIn.value.trim() };
         else payload.ref = { ...item, name: nameIn.value.trim(), note: descIn.value.trim() };
-        const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, payload);
-        if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
+        await persistEdit(kit, kind, item, payload);
         toast(msg);
         paint();
       };
@@ -2405,7 +2442,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         class: "btn btn-sm btn-primary",
         onClick: async () => {
           try {
-            await onSave();
+            if (!await autosave.flush()) return;
             const saved = findEntity(ui.activeKit, kind, item.id);
             paint();
             if (saved) await openBatchGenerateModal(ui.activeKit, [{ kind, item: saved, hasImg: Boolean(kind === "character" ? getCharacterThumb(saved) : kind === "scene" ? getSceneThumb(saved) : getPropThumb(saved)), force: true }]);
@@ -2469,7 +2506,7 @@ export function renderAssetKits(root, ctx, params = {}) {
                 b.disabled = true; b.textContent = "⏳ 润色中…";
                 try {
                   const res = await api("POST", "/api/asset-kits/ai-assist", { action: "polish", kind, name: nameIn.value.trim(), description: descIn.value.trim(), eraSpec: kit.eraSpec || "" });
-                  if (res?.description) { descIn.value = res.description; toast("✓ 已润色为自包含设定描述"); }
+                  if (res?.description) { descIn.value = res.description; descIn.dispatchEvent(new Event("input", { bubbles: true })); toast("✓ 已润色为自包含设定描述"); }
                 } catch (err) { toast(err?.message || "润色失败"); } finally { b.disabled = false; b.textContent = "✨ AI 润色"; }
               },
             }, "✨ AI 润色") : null
@@ -2483,33 +2520,15 @@ export function renderAssetKits(root, ctx, params = {}) {
         if (kind === "prop") payload.prop = { ...item, name: nameIn.value.trim(), description: descIn.value.trim(), inscription: inscIn?.value?.trim() || "" };
         else if (kind === "scene") payload.scene = { ...item, name: nameIn.value.trim(), description: descIn.value.trim() };
         else payload.ref = { ...item, name: nameIn.value.trim(), note: descIn.value.trim() };
-        const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, payload);
-        if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
+        await persistEdit(kit, kind, item, payload);
       };
     }
-
-    const saveBtn = el("button", {
-      type: "button",
-      class: "btn btn-primary btn-sm",
-      onClick: async () => {
-        saveBtn.disabled = true;
-        try {
-          await onSave();
-          await refreshKits(kit.id);
-          toast("✓ 已保存");
-        } catch (e) {
-          toast(e?.message || "保存失败", { type: "error" });
-        } finally {
-          saveBtn.disabled = false;
-        }
-      },
-    }, "保存修改");
 
     if (entityLists[kind]) {
       body.prepend(reviewPanel(kind, item, kind === "character" ? currentLook(item) : item));
     }
     const foot = el("div", { class: "ak-drawer-foot" },
-      saveBtn,
+      auto.status,
       saveAsLook ? el("button", { type: "button", class: "btn btn-sm", onClick: saveAsLook }, "另存为新造型") : null,
       ...chapterActions(kind, item),
       embedded ? null : el("button", { type: "button", class: "btn btn-sm", onClick: () => openTransferModal(kind, itemId, item.name || item.title || "") }, "移动/复制"),
@@ -3231,6 +3250,8 @@ export function renderAssetKits(root, ctx, params = {}) {
   ]).then(() => paint());
 
   return () => {
+    root.removeEventListener("click", autosave.guard, true);
+    void autosave.flush();
     disposed = true;
     galleries?.dispose();
     sizeObserver?.disconnect();
