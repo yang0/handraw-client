@@ -974,7 +974,7 @@ export function renderGalleriesMarketTab(stage, ctx, helpers) {
             )
           ),
           el("div", { class: "row", style: { gap: "6px", flexShrink: 0 } },
-            el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("atlas", { tab: p.id }) }, "去画廊"),
+            el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("asset-kits", { galleryId: p.id }) }, "打开图库"),
             !p.customInstall
               ? el("button", {
                   type: "button", class: "btn btn-sm", disabled: Boolean(busyId),
@@ -1039,8 +1039,8 @@ export function renderGalleriesMarketTab(stage, ctx, helpers) {
       const actBtn = p.installed
         ? el("button", {
             type: "button", class: "pm-act done",
-            onClick: () => ctx.go("atlas", { tab: p.id }),
-          }, "去画廊")
+            onClick: () => ctx.go("asset-kits", { galleryId: p.id }),
+          }, "打开图库")
         : el("button", {
             type: "button", class: "pm-act " + (isBusy ? "busy" : "get"), disabled: Boolean(busyId),
             onClick: async () => {

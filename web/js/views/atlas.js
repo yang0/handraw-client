@@ -103,19 +103,12 @@ export async function renderAtlas(root, ctx, params = {}) {
   if (params.q !== undefined) state.q = params.q;
   clear(root);
 
-  const [summary, galRes] = await Promise.all([
-    api("GET", "/api/resources/summary").catch(() => ({ groups: [], counts: {} })),
-    api("GET", "/api/galleries").catch(() => ({ galleries: [] })),
-  ]);
-  const extraGalleries = (galRes.galleries || []).filter((g) => g && g.id && !BUILTIN_GALLERY_IDS.has(g.id));
-  const extraById = new Map(extraGalleries.map((g) => [g.id, g]));
-
+  const summary = await api("GET", "/api/resources/summary").catch(() => ({ groups: [], counts: {} }));
   const tabs = [
     ["styles", `画风 (${summary.counts?.styles || 0})`],
     ["layouts", `图型 (${summary.counts?.layouts || 0})`],
     ["colors", `主题色 (${summary.counts?.colors || 0})`],
     ["tones", `影调 (${summary.counts?.tones || 0})`],
-    ...extraGalleries.map((g) => [g.id, `${g.name || g.id} (${g.count || 0})`]),
     ["dice", "画风骰子"],
   ];
   if (!tabs.some(([k]) => k === state.tab)) state.tab = "styles";
@@ -140,8 +133,6 @@ export async function renderAtlas(root, ctx, params = {}) {
         void prefetchApi("/api/resources/colors");
       } else if (k === "tones") {
         void prefetchApi("/api/resources/tones");
-      } else if (extraById.has(k)) {
-        void prefetchApi(`/api/galleries/${encodeURIComponent(k)}/items`);
       }
     });
     tabBar.appendChild(btn);
@@ -194,19 +185,6 @@ export async function renderAtlas(root, ctx, params = {}) {
     },
   }, "🔄 更新画风图型");
 
-  const extMarketBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm atlas-market-btn",
-    title: "浏览、安装或管理扩展图库插件（支持官方市场、自定义市场源与手动安装）",
-    onClick: () => openExternalPacksModal(
-      () => renderAtlas(root, ctx),
-      (packId) => {
-        state.tab = packId;
-        renderAtlas(root, ctx);
-      }
-    ),
-  }, "🧩 扩展图库");
-
   const findByImageBtn = state.tab === "styles"
     ? el("button", {
         type: "button",
@@ -239,7 +217,7 @@ export async function renderAtlas(root, ctx, params = {}) {
 
   root.appendChild(el("div", { class: "page-head atlas-head" },
     el("h1", { class: "page-title" }, "风格画廊"),
-    el("div", { class: "row atlas-toolbar" }, tabBar, searchInput, atlasAutoToggle ? atlasAutoToggle.el : null, findByImageBtn, quickCreateHeadBtn, syncResourcesBtn, extMarketBtn)
+    el("div", { class: "row atlas-toolbar" }, tabBar, searchInput, atlasAutoToggle ? atlasAutoToggle.el : null, findByImageBtn, quickCreateHeadBtn, syncResourcesBtn)
   ));
 
   const stage = el("div");
@@ -270,7 +248,6 @@ export async function renderAtlas(root, ctx, params = {}) {
       else if (state.tab === "colors") await drawColors(stage, ctx);
       else if (state.tab === "tones") await drawTones(stage, ctx);
       else if (state.tab === "assets") await drawAssets(stage, ctx);
-      else if (extraById.has(state.tab)) await drawExtensionGallery(stage, extraById.get(state.tab), ctx);
       else if (state.tab === "dice") await drawDice(stage, ctx);
     } catch (e) {
       clear(stage);
@@ -2380,19 +2357,44 @@ function formatCacheSize(bytes) {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export async function openExternalPacksModal(onChanged, onOpenPack) {
+export async function installedGalleries() {
+  const res = await api("GET", "/api/galleries");
+  return (res.galleries || []).filter(g => g?.id && !BUILTIN_GALLERY_IDS.has(g.id));
+}
+
+function galleryStamp(name) {
+  const [ink, paper, line] = /发饰|首饰/.test(name)
+    ? ["#946083", "#f5e6ed", "M7 33L29 11M10 35L32 13M23 12C14 9 21 2 25 8C27 1 35 5 31 10C40 10 36 19 30 15M33 15L34 26M31 26L34 31L36 26Z"]
+    : /姿态|动作/.test(name)
+    ? ["#b64c2c", "#fae8da", "M19 9a3 3 0 1 0 6 0a3 3 0 1 0-6 0M6 16L19 14L27 18L35 11M20 14L17 23L8 34M17 23L26 25L30 35M14 10L9 8"]
+    : /服|衣装|穿搭/.test(name)
+    ? ["#42776d", "#e1f1eb", "M14 6L5 12L3 22L11 24L13 17L10 34Q21 37 31 33L27 17L30 24L37 21L34 11L26 6Q20 10 14 6ZM14 6L22 14M26 6L16 21M13 20L28 20M19 21L21 33"]
+    : /人像|脸/.test(name)
+    ? ["#865f3d", "#f7ead2", "M6 35Q9 29 16 28L16 25Q11 21 12 12Q15 3 23 6Q32 9 28 19Q27 22 24 25L24 28Q33 30 35 35M12 16Q19 16 22 10Q24 15 28 16M17 18H18M23 18H24M19 22Q21 23 22 22"]
+    : ["#536e8b", "#e6edf6", "M5 9L34 7L35 31L6 33ZM6 27L15 18L21 23L26 16L35 25M20 14a2 2 0 1 1-4 0a2 2 0 1 1 4 0"];
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 40 40");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", line);
+  svg.append(path);
+  return el("span", { class: "ak-gallery-stamp", "aria-hidden": "true", style: { color: ink, background: paper } }, svg);
+}
+
+export async function renderGalleryMarket(container, onChanged, onOpenPack) {
   let packs = [];
   let sources = [];
   let categories = [];
   let mirror = "gitee";
   let activeCat = ""; // "" | "__installed__" | categoryId
-  let panelMode = ""; // "" | "add-source" | "direct-url"
+  let panelMode = ""; // "" | "add-source" | "manual-install"
   let busyId = "";
 
   const host = el("div", { class: "col", style: { gap: "12px" } },
     el("p", { class: "muted", style: { margin: 0 } }, "正在加载扩展图库市场…")
   );
 
+  container.replaceChildren(host);
+  let sourcesOpen = false;
   const applyCatalog = (res) => {
     packs = Array.isArray(res?.packs) ? res.packs : [];
     sources = Array.isArray(res?.sources) ? res.sources : [];
@@ -2420,7 +2422,7 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
     return "";
   };
 
-  const renderModalBody = () => {
+  const renderMarketBody = () => {
     clear(host);
 
     // 1. Subscribed Market Sources & Quick Actions Bar
@@ -2446,7 +2448,7 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
               disabled: Boolean(busyId),
               onClick: async () => {
                 busyId = "__src__";
-                renderModalBody();
+                renderMarketBody();
                 try {
                   const res = await api("DELETE", `/api/galleries/market/sources/${encodeURIComponent(s.id)}`);
                   applyCatalog(res);
@@ -2455,7 +2457,7 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
                   toast(e?.message || "移除失败");
                 } finally {
                   busyId = "";
-                  renderModalBody();
+                  renderMarketBody();
                 }
               },
             }, "×")
@@ -2467,7 +2469,7 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
     const topSourceCard = el("div", { class: "card col", style: { padding: "11px 13px", gap: "8px", background: "var(--paper)" } },
       el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
         el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-          el("strong", { style: { fontSize: "13px" } }, "图库插件市场源"),
+          el("strong", { style: { fontSize: "13px" } }, "图库源"),
           el("a", {
             href: "https://gitee.com/yang02010/handraw-galleries",
             class: "muted",
@@ -2494,7 +2496,7 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
             disabled: Boolean(busyId),
             onClick: async () => {
               busyId = "__refresh__";
-              renderModalBody();
+              renderMarketBody();
               try {
                 await loadMarket(true);
                 toast("已刷新图库市场索引");
@@ -2502,7 +2504,7 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
                 toast(e?.message || "刷新失败");
               } finally {
                 busyId = "";
-                renderModalBody();
+                renderMarketBody();
               }
             },
           }, busyId === "__refresh__" ? "刷新中…" : "刷新市场"),
@@ -2510,14 +2512,8 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
             type: "button",
             class: "btn btn-sm" + (panelMode === "add-source" ? " btn-primary" : ""),
             disabled: Boolean(busyId),
-            onClick: () => { panelMode = panelMode === "add-source" ? "" : "add-source"; renderModalBody(); },
-          }, "+ 添加图库源"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm" + (panelMode === "manual-install" ? " btn-primary" : ""),
-            disabled: Boolean(busyId),
-            onClick: () => { panelMode = panelMode === "manual-install" ? "" : "manual-install"; renderModalBody(); },
-          }, "＋ 手动安装")
+            onClick: () => { panelMode = panelMode === "add-source" ? "" : "add-source"; renderMarketBody(); },
+          }, "+ 添加图库源")
         )
       ),
       srcChips,
@@ -2542,7 +2538,7 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
               const u = urlIn.value.trim();
               if (!u) { toast("请先输入 index.json 地址"); return; }
               busyId = "__add_src__";
-              renderModalBody();
+              renderMarketBody();
               try {
                 const res = await api("POST", "/api/galleries/market/sources", { url: u, name: nameIn.value.trim() });
                 applyCatalog(res);
@@ -2552,7 +2548,7 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
                 toast(e?.message || "添加失败");
               } finally {
                 busyId = "";
-                renderModalBody();
+                renderMarketBody();
               }
             },
           }, busyId === "__add_src__" ? "校验中…" : "确认订阅")
@@ -2585,7 +2581,7 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
               const u = srcIn.value.trim();
               if (!u) { toast("请先输入图库路径或链接"); return; }
               busyId = "__direct__";
-              renderModalBody();
+              renderMarketBody();
               try {
                 const res = await api("POST", "/api/galleries/market/install", { source: u, url: u, id: idIn.value.trim(), mirror });
                 applyCatalog(res);
@@ -2597,7 +2593,7 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
                 toast(e?.message || "安装失败");
               } finally {
                 busyId = "";
-                renderModalBody();
+                renderMarketBody();
               }
             },
           }, busyId === "__direct__" ? "安装中…" : "立即安装")
@@ -2611,17 +2607,17 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
       el("button", {
         type: "button",
         class: "pill-btn" + (activeCat === "" ? " pill-accent" : ""),
-        onClick: () => { activeCat = ""; renderModalBody(); },
+        onClick: () => { activeCat = ""; renderMarketBody(); },
       }, `全部 (${packs.length})`),
       el("button", {
         type: "button",
         class: "pill-btn" + (activeCat === "__installed__" ? " pill-accent" : ""),
-        onClick: () => { activeCat = "__installed__"; renderModalBody(); },
+        onClick: () => { activeCat = "__installed__"; renderMarketBody(); },
       }, `已安装 (${installedCount})`),
       ...categories.map((c) => el("button", {
         type: "button",
         class: "pill-btn" + (activeCat === c.id ? " pill-accent" : ""),
-        onClick: () => { activeCat = c.id; renderModalBody(); },
+        onClick: () => { activeCat = c.id; renderMarketBody(); },
       }, `${c.name} (${c.count})`))
     );
 
@@ -2629,20 +2625,18 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
       if (mirror === nextMirror || busyId) return;
       mirror = nextMirror;
       busyId = "__mirror__";
-      renderModalBody();
+      renderMarketBody();
       try {
         await loadMarket(false);
       } catch (e) {
         toast(e?.message || "切换镜像失败");
       } finally {
         busyId = "";
-        renderModalBody();
+        renderMarketBody();
       }
     };
 
-    const mirrorBar = el("div", { class: "row ext-mirror-bar", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
-      catBar,
-      el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+    const mirrorOptions = el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
         el("span", { class: "muted", style: { fontSize: "12px" } }, "镜像："),
         el("button", {
           type: "button",
@@ -2656,7 +2650,6 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
           disabled: Boolean(busyId),
           onClick: () => switchMirror("github"),
         }, "GitHub 原仓")
-      )
     );
 
     // 4. Filtered Gallery Plugin Cards
@@ -2666,7 +2659,7 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
       return true;
     });
 
-    const list = el("div", { class: "col", style: { gap: "10px" } });
+    const list = el("div", { class: "ak-market-grid" });
     if (!visiblePacks.length) {
       list.appendChild(el("div", { class: "card muted", style: { textAlign: "center", padding: "24px 12px" } },
         activeCat === "__installed__"
@@ -2683,7 +2676,7 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
       if (p.marketName) metaParts.push(`来源：${p.marketName}`);
       const statsText = p.installed
         ? `已安装${p.installedVersion ? " v" + p.installedVersion : ""} · ${p.itemCount || 0} 条 · 本地缓存 ${p.cachedFiles || 0} 张 (${formatCacheSize(p.cachedBytes)})`
-        : "未安装（按需选装）";
+        : "未安装";
 
       const actions = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", flexShrink: "0" } });
       if (p.installed) {
@@ -2693,7 +2686,6 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
             class: "btn btn-sm btn-primary",
             disabled: Boolean(busyId),
             onClick: () => {
-              closeModal();
               onOpenPack?.(p.id);
             },
           }, "去浏览"),
@@ -2704,7 +2696,7 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
                 disabled: Boolean(busyId),
                 onClick: async () => {
                   busyId = p.id;
-                  renderModalBody();
+                  renderMarketBody();
                   try {
                     const res = await api("POST", "/api/galleries/market/install", { id: p.id, mirror });
                     applyCatalog(res);
@@ -2714,7 +2706,7 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
                     toast(e?.message || "更新失败");
                   } finally {
                     busyId = "";
-                    renderModalBody();
+                    renderMarketBody();
                   }
                 },
               }, isBusy ? "更新中…" : (p.hasUpdate ? `更新至 v${p.version}` : "更新 / 切源"))
@@ -2732,7 +2724,7 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
               });
               if (!ok) return;
               busyId = p.id;
-              renderModalBody();
+              renderMarketBody();
               try {
                 const res = await api("POST", `/api/galleries/market/${encodeURIComponent(p.id)}/uninstall`, { purgeCache: true });
                 applyCatalog(res);
@@ -2742,7 +2734,7 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
                 toast(e?.message || "卸载失败");
               } finally {
                 busyId = "";
-                renderModalBody();
+                renderMarketBody();
               }
             },
           }, "卸载"),
@@ -2755,75 +2747,57 @@ export async function openExternalPacksModal(onChanged, onOpenPack) {
             disabled: Boolean(busyId),
             onClick: async () => {
               busyId = p.id;
-              renderModalBody();
+              renderMarketBody();
               try {
                 const res = await api("POST", "/api/galleries/market/install", { id: p.id, mirror });
                 applyCatalog(res);
-                toast(`已安装「${p.name}」，可立即在画廊与生图参考图中使用`);
+                toast(`已安装「${p.name}」，可立即在资产库与生图参考图中使用`);
                 onChanged?.();
               } catch (e) {
                 toast(e?.message || "安装失败");
               } finally {
                 busyId = "";
-                renderModalBody();
+                renderMarketBody();
               }
             },
           }, isBusy ? "正在安装…" : "一键安装")
         );
       }
 
-      list.appendChild(el("div", { class: "card ext-pack-card" },
-        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "flex-start", gap: "10px", flexWrap: "wrap" } },
-          el("div", { class: "col", style: { gap: "4px", flex: "1", minWidth: "240px" } },
-            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-              el("strong", { style: { fontSize: "14.5px" } }, p.name),
-              p.version ? el("span", { class: "badge mono" }, `v${p.version}`) : null,
-              p.badge ? el("span", { class: "badge badge-accent" }, p.badge) : null,
-              el("span", { class: "badge" }, sourceTypeLabel(p.sourceType)),
-              p.multiVariant ? el("span", { class: "badge" }, "多视角") : null,
-              p.installed ? el("span", { class: "badge badge-ok" }, "已安装") : null
-            ),
-            p.description ? el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", lineHeight: "1.5" } }, p.description) : null,
-            el("div", { class: "row muted", style: { gap: "10px", fontSize: "11.5px", flexWrap: "wrap" } },
-              el("span", null, statsText),
-              metaParts.length ? el("span", null, metaParts.join(" · ")) : null,
-              p.upstreamUrl
-                ? el("a", {
-                    href: p.upstreamUrl,
-                    onClick: (e) => { e.preventDefault(); openURL(p.upstreamUrl); },
-                  }, "项目主页 ↗")
-                : null
-            )
-          ),
-          actions
-        )
+      const details = el("details", { class: "ak-pack-details" },
+        el("summary", null, "图库详情"),
+        el("div", null, [p.version && "v" + p.version, sourceTypeLabel(p.sourceType), p.multiVariant && "多视角", statsText].filter(Boolean).join(" · ")),
+        el("div", null, metaParts.join(" · ")),
+        p.upstreamUrl ? el("a", { href: p.upstreamUrl, onClick: e => { e.preventDefault(); openURL(p.upstreamUrl); } }, "项目主页 ↗") : null);
+      list.appendChild(el("article", { class: "card ext-pack-card" },
+        el("div", { class: "ak-pack-title" }, galleryStamp(p.name),
+          el("div", null, el("strong", null, p.name), el("small", null, p.badge || (p.itemCount ? `${p.itemCount} 条素材` : p.author || "扩展图库"))),
+          p.installed ? el("span", { class: "badge badge-ok" }, "已安装") : null),
+        p.description ? el("p", null, p.description) : null,
+        el("footer", null, details, actions)
       ));
     });
 
-    host.append(topSourceCard);
+    const settings = el("details", { class: "ak-market-settings", open: sourcesOpen,
+      onToggle: e => { if (host.contains(e.target)) sourcesOpen = e.target.open; } },
+      el("summary", null, "管理图库源与镜像"), topSourceCard, mirrorOptions);
+    host.append(el("div", { class: "ak-market-tools" }, settings, el("button", {
+      type: "button", class: "btn btn-sm", disabled: Boolean(busyId),
+      onClick: () => { panelMode = panelMode === "manual-install" ? "" : "manual-install"; renderMarketBody(); }
+    }, panelMode === "manual-install" ? "收起手动安装" : "手动安装")));
     if (drawer) host.append(drawer);
-    host.append(mirrorBar, list);
+    host.append(catBar, list);
   };
-
-  showModal("扩展图库市场（按需选装 · 仅本机）", host, [
-    el("button", {
-      type: "button",
-      class: "btn",
-      onClick: () => {
-        closeModal();
-        if (typeof window.__handrawGo === "function") window.__handrawGo("plugins", { tab: "galleries" });
-        else location.hash = "#plugins";
-      },
-    }, "在扩展中心管理 ↗"),
-    el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
-  ], { className: "modal-ext-packs" });
 
   try {
     await loadMarket(false);
-    renderModalBody();
+    renderMarketBody();
   } catch (e) {
     clear(host);
-    host.appendChild(el("p", { class: "muted" }, `加载扩展图库市场失败：${e?.message || e}`));
+    renderMarketBody();
+    host.prepend(el("div", { class: "row" }, "暂时无法加载图库市场", el("button", {
+      class: "btn btn-sm", onClick: () => renderGalleryMarket(container, onChanged, onOpenPack)
+    }, "重试")));
   }
 }
 
@@ -2837,8 +2811,9 @@ function pickItemVariant(item, preferredKey) {
   return vars[0];
 }
 
-async function drawExtensionGallery(stage, meta, ctx) {
-  const res = await api("GET", `/api/galleries/${encodeURIComponent(meta.id)}/items`).catch(() => ({ items: [] }));
+export async function drawExtensionGallery(stage, meta, ctx, search, signal) {
+  const res = await api("GET", `/api/galleries/${encodeURIComponent(meta.id)}/items`);
+  if (signal.aborted) return;
   const allItems = res.items || [];
   if (state.groups[meta.id] === undefined) state.groups[meta.id] = "";
   const seriesStateKey = `${meta.id}__series`;
@@ -2897,13 +2872,7 @@ async function drawExtensionGallery(stage, meta, ctx) {
       meta.description ? el("span", { class: "muted", style: { fontSize: "12.5px" } }, meta.description) : null,
       gallerySourceBadge(meta.source, meta.localOnly)
     ),
-    meta.localOnly
-      ? el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          onClick: () => openExternalPacksModal(() => drawExtensionGallery(stage, meta, ctx)),
-        }, "管理扩展图库")
-      : null
+
   );
 
   right.append(headerNote, filterStrip, grid, sentinel);
@@ -3061,7 +3030,7 @@ async function drawExtensionGallery(stage, meta, ctx) {
   function paint() {
     if (io) { io.disconnect(); io = null; }
     clear(grid);
-    const query = state.q.trim().toLowerCase();
+    const query = search.value.trim().toLowerCase();
     const selCat = state.groups[meta.id];
     const selSeries = state.groups[seriesStateKey];
 
@@ -3100,6 +3069,8 @@ async function drawExtensionGallery(stage, meta, ctx) {
     }
   }
 
+  search.addEventListener("input", paint, { signal });
+  signal.addEventListener("abort", () => io?.disconnect(), { once: true });
   rebuildFilters();
   rebuildNav();
   paint();

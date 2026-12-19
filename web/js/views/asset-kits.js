@@ -1,3 +1,4 @@
+import { assetGalleries } from "./asset-galleries.js";
 import { chapterLook, generationTargets } from "./asset-looks.js";
 import { api, clear, cloneData, closeModal, confirmModal, copyText, el, getToken, localImg, showModal, toast } from "../api.js";
 import { openMediaLightbox, previewInkIcon } from "../lightbox.js";
@@ -336,7 +337,7 @@ export async function openSaveToAssetKitModal({
   const defaultTarget = sourceAssetRef?.kitId || targetKitId || listRes.defaultKitId || "kit_default";
 
   const kitSel = el("select", { class: "select" },
-    ...kits.map((k) => el("option", { value: k.id, selected: k.id === defaultTarget }, `${k.isDefaultInbox ? "📌 " : ""}${k.name}`)),
+    ...kits.map((k) => el("option", { value: k.id, selected: k.id === defaultTarget }, k.name)),
     el("option", { value: "__new__" }, "＋ 新建资产库…")
   );
   const newKitInput = el("input", { class: "input hidden", placeholder: "输入新资产库名称，如：情侣日常 IP" });
@@ -500,7 +501,7 @@ export async function openPickFromAssetKitModal({
         class: "ak-kit-btn" + (k.id === activeKitId ? " is-active" : ""),
         onClick: () => void loadKit(k.id),
       },
-        el("span", { class: "ak-kit-btn-name" }, `${k.isDefaultInbox ? "📌 " : ""}${k.name}`),
+        el("span", { class: "ak-kit-btn-name" }, k.name),
         el("span", { class: "muted", style: { fontSize: "11px" } }, `${k.totalCount || 0}`)
       ));
     });
@@ -2580,8 +2581,14 @@ export function renderAssetKits(root, ctx, params = {}) {
     root.querySelector(".ak-mode .active")?.focus({ preventScroll: true });
   }
 
+  const galleries = embedded ? null : assetGalleries(ctx, paint, params.galleryId);
+
   function paint() {
     if (disposed) return;
+    if (galleries?.active) {
+      if (!root.contains(galleries.page)) root.replaceChildren(el("div", { class: "ak-shell" }, galleries.rail(), galleries.page));
+      return;
+    }
     designViews.clear();
     const editor = root.contains(document.activeElement) && document.activeElement.matches(".ak-text-media textarea")
       ? document.activeElement : null;
@@ -2592,7 +2599,14 @@ export function renderAssetKits(root, ctx, params = {}) {
 
     // Left rail
     const kitSearch = el("input", { class: "input input-sm", value: ui.kitQuery, placeholder: "搜索资产库…" });
-    kitSearch.addEventListener("input", () => { ui.kitQuery = kitSearch.value; paint(); });
+    kitSearch.addEventListener("input", () => {
+      ui.kitQuery = kitSearch.value;
+      const pos = kitSearch.selectionStart;
+      paint();
+      const next = root.querySelector(".ak-personal input.input");
+      next?.focus({ preventScroll: true });
+      next?.setSelectionRange(pos, pos);
+    });
 
     const qk = ui.kitQuery.trim().toLowerCase();
     const filteredKits = ui.kits.filter((k) => !qk || String(k.name || "").toLowerCase().includes(qk));
@@ -2613,7 +2627,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         onClick: () => { ui.showTrash = false; ui.drawerItem = null; clearSelection(); ui.activeKitId = k.id; void loadActiveKit(); },
       },
         el("div", { class: "ak-kit-row-top" },
-          el("span", { class: "ak-kit-row-name" }, `${k.isDefaultInbox ? "📌 " : ""}${k.name}`),
+          el("span", { class: "ak-kit-row-name" }, k.name),
           k.linkedNovelProjectId ? el("span", { class: "ak-badge" }, "连载") : null
         ),
         el("span", { class: "muted", style: { fontSize: "11px" } }, stats)
@@ -2653,7 +2667,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       }
     });
 
-    const leftRail = el("aside", { class: "ak-rail" },
+    const leftRail = galleries?.rail(el("div", { class: "ak-personal" },
       el("div", { class: "row", style: { gap: "6px" } },
         el("button", {
           type: "button",
@@ -2671,17 +2685,17 @@ export function renderAssetKits(root, ctx, params = {}) {
         importZipInput
       ),
       kitSearch,
-      defaultKit ? el("div", { class: "ak-rail-sec" }, el("div", { class: "ak-rail-label" }, "默认收件箱"), makeKitRow(defaultKit)) : null,
-      el("div", { class: "ak-rail-sec", style: { flex: "1", overflowY: "auto" } },
-        el("div", { class: "ak-rail-label" }, `我的资产库 (${otherKits.length})`),
-        ...(otherKits.length ? otherKits.map(makeKitRow) : [el("p", { class: "muted", style: { fontSize: "12px", padding: "6px 8px" } }, "还没有自定义 IP 库")])
+      el("div", { class: "ak-rail-sec ak-personal-list" },
+        defaultKit ? makeKitRow(defaultKit) : null,
+        ...otherKits.map(makeKitRow),
+        filteredKits.length ? null : el("p", { class: "muted" }, qk ? "没有匹配的资料库" : "正在加载…")
       ),
       el("button", {
         type: "button",
         class: "ak-kit-row" + (ui.showTrash ? " is-active" : ""),
         onClick: () => { ui.showTrash = true; ui.drawerItem = null; clearSelection(); paint(); },
       }, el("span", null, `🗑 当前库回收站 (${kit?.trash?.length || 0})`))
-    );
+    ));
 
     // Main area
     const main = el("section", { class: "ak-main" });
@@ -3262,6 +3276,7 @@ export function renderAssetKits(root, ctx, params = {}) {
     syncCardGeneratingVisuals();
   }
 
+  galleries?.start();
   params.onRefreshReady?.(loadActiveKit);
   void Promise.all([
     ensureStylesCatalog(),
@@ -3270,6 +3285,7 @@ export function renderAssetKits(root, ctx, params = {}) {
 
   return () => {
     disposed = true;
+    galleries?.dispose();
     sizeObserver?.disconnect();
     stopBatchGenPoll();
   };

@@ -20,7 +20,7 @@ import (
 
 const (
 	assetKitsMigratedKVKey = "asset_kits_migrated_v1"
-	defaultAssetKitName    = "通用素材库"
+	defaultAssetKitName    = "默认资料库"
 )
 
 // AssetRefItem represents a standalone reference image (logo, watermark, packaging,
@@ -165,7 +165,7 @@ func NormalizeAssetKit(in *AssetKit) *AssetKit {
 	if cp.ID == defaultAssetKitID {
 		cp.IsDefaultInbox = true
 		cp.Pinned = true
-		if cp.Name == "" {
+		if cp.Name == "" || cp.Name == "通用素材库" {
 			cp.Name = defaultAssetKitName
 		}
 	} else if cp.Name == "" {
@@ -173,6 +173,9 @@ func NormalizeAssetKit(in *AssetKit) *AssetKit {
 	}
 	cp.CoverImage = strings.TrimSpace(cp.CoverImage)
 	cp.Summary = strings.TrimSpace(cp.Summary)
+	if cp.IsDefaultInbox && cp.Summary == "默认收件箱：承接零散参考图、品牌元素与通用提示词片段" {
+		cp.Summary = "收纳参考图、品牌元素和常用提示词"
+	}
 	cp.Genre = strings.TrimSpace(cp.Genre)
 	cp.EraSpec = strings.TrimSpace(cp.EraSpec)
 	cp.DefaultStyleID = strings.TrimSpace(cp.DefaultStyleID)
@@ -716,7 +719,7 @@ func (s *Server) ensureDefaultAssetKitUnlocked() *AssetKit {
 		Name:           defaultAssetKitName,
 		IsDefaultInbox: true,
 		Pinned:         true,
-		Summary:        "默认收件箱：承接零散参考图、品牌元素与通用提示词片段",
+		Summary:        "收纳参考图、品牌元素和常用提示词",
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	})
@@ -1402,7 +1405,7 @@ func (s *Server) assetKitDelete(w http.ResponseWriter, r *http.Request) (any, er
 	s.EnsureAssetKitsMigrated()
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" || id == defaultAssetKitID {
-		return nil, bad("默认「通用素材库」不可删除")
+		return nil, bad("默认资料库不可删除")
 	}
 	s.assetKitMu.Lock()
 	defer s.assetKitMu.Unlock()

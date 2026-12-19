@@ -497,7 +497,7 @@ func (s *Server) canvasNovelBibleDelete(w http.ResponseWriter, r *http.Request) 
 		return nil, bad("内置示例设定集不可删除")
 	}
 	if id == defaultAssetKitID {
-		return nil, bad("默认「通用素材库」不可删除")
+		return nil, bad("默认资料库不可删除")
 	}
 	s.EnsureAssetKitsMigrated()
 	if err := s.DB.DeleteDocHard(assetKitDocKind, id); err != nil {
