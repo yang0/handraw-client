@@ -408,9 +408,6 @@ type twoPhaseScanParams struct {
 	initWorld       string
 	manifest        *NovelStudioManifest
 	existingKit     *AssetKit
-	tombChars       map[string]bool
-	tombProps       map[string]bool
-	tombScenes      map[string]bool
 	windows         [][]NovelStudioChapterNode
 	totalChs        int
 	job             *novelAssetScanJob
@@ -597,6 +594,16 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 	}
 
 	// Reduce: deterministically merge all window extraction results in chapter order.
+	// A title shared by two people in different windows is not an identity.
+	aliasOwners := scanAliasOwners{}
+	for _, oc := range outcomes {
+		for _, res := range oc.results {
+			if res != nil {
+				aliasOwners.record(res.Characters)
+				aliasOwners.record(res.Creatures)
+			}
+		}
+	}
 	charList := []*scannedAssetCharacter{}
 	charByKey := map[string]*scannedAssetCharacter{}
 	charClues := map[string]*[]string{}
@@ -643,9 +650,10 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 
 		for _, rc := range entries {
 			name := strings.TrimSpace(rc.Name)
-			if name == "" || p.tombChars[normEntityKey(name)] {
+			if name == "" {
 				continue
 			}
+			rc.Aliases = aliasOwners.unique(name, rc.Aliases)
 			sc := normalizeBatchAssetScope(rc.Scope, "arc")
 			var target *scannedAssetCharacter
 			if ex, ok := charByKey[normEntityKey(name)]; ok {
@@ -786,7 +794,7 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 			for _, rp := range res.Props {
 				name := strings.TrimSpace(rp.Name)
 				nk := normEntityKey(name)
-				if name == "" || p.tombProps[nk] {
+				if name == "" {
 					continue
 				}
 				sc := normalizeBatchAssetScope(rp.Scope, "arc")
@@ -812,7 +820,7 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 			for _, rs := range res.Scenes {
 				name := strings.TrimSpace(rs.Name)
 				nk := normEntityKey(name)
-				if name == "" || p.tombScenes[nk] {
+				if name == "" {
 					continue
 				}
 				sc := normalizeBatchAssetScope(rs.Scope, "arc")

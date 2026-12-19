@@ -17,7 +17,7 @@ import (
 	"github.com/yang0/handraw-client/internal/store"
 )
 
-func TestAssetKitLifecycleAndTrashProtection(t *testing.T) {
+func TestAssetKitLifecycleAndDirectDeletion(t *testing.T) {
 	srv, cancel := setupTestServer(t, "")
 	defer cancel()
 	h := srv.Handler()
@@ -158,12 +158,7 @@ func TestAssetKitLifecycleAndTrashProtection(t *testing.T) {
 		t.Fatalf("expected copied prompt with new ID in default kit, got %+v", defRes.Kit.Prompts)
 	}
 
-	// 7. Soft delete character -> goes to trash + tombstone, physical file stays intact!
-	// First clear coverImage so the staged file is only referenced by the deleted character.
-	_ = doReq(t, h, srv.Token, "POST", "/api/asset-kits", map[string]any{
-		"id":         kitID,
-		"coverImage": "",
-	})
+	// Delete the asset and its unshared staged image in one step.
 	rrSoft := doReq(t, h, srv.Token, "POST", "/api/asset-kits/"+kitID+"/items/delete", map[string]any{
 		"kind":   "character",
 		"itemId": "char_linwan",
@@ -172,49 +167,11 @@ func TestAssetKitLifecycleAndTrashProtection(t *testing.T) {
 		t.Fatalf("soft delete failed: %d %s", rrSoft.Code, rrSoft.Body.String())
 	}
 	_ = json.Unmarshal(rrSoft.Body.Bytes(), &kitRes)
-	if len(kitRes.Kit.Characters) != 0 || len(kitRes.Kit.Trash) != 1 || len(kitRes.Kit.Tombstones.Characters) == 0 {
-		t.Fatalf("expected 0 active chars, 1 trash, tombstone set: %+v", kitRes.Kit)
-	}
-	if _, err := os.Stat(stagedPath); err != nil {
-		t.Fatalf("physical image file should remain after soft delete: %v", err)
-	}
-	trashID := kitRes.Kit.Trash[0].ID
-
-	// 8. Restore from trash -> character back, tombstone cleared.
-	rrRest := doReq(t, h, srv.Token, "POST", "/api/asset-kits/"+kitID+"/trash/restore", map[string]any{
-		"trashId": trashID,
-	})
-	if rrRest.Code != http.StatusOK {
-		t.Fatalf("restore failed: %d %s", rrRest.Code, rrRest.Body.String())
-	}
-	var restRes struct {
-		Kit AssetKit `json:"kit"`
-	}
-	_ = json.Unmarshal(rrRest.Body.Bytes(), &restRes)
-	if len(restRes.Kit.Characters) != 1 || len(restRes.Kit.Trash) != 0 || len(restRes.Kit.Tombstones.Characters) != 0 {
-		t.Fatalf("expected restored char and cleared tombstone: %+v", restRes.Kit)
-	}
-
-	// 9. Soft delete again and empty trash -> physical file removed.
-	_ = doReq(t, h, srv.Token, "POST", "/api/asset-kits", map[string]any{"id": kitID, "coverImage": "/nonexistent/other.png"})
-	_ = doReq(t, h, srv.Token, "POST", "/api/asset-kits/"+kitID+"/items/delete", map[string]any{
-		"kind":   "character",
-		"itemId": "char_linwan",
-	})
-	rrEmpty := doReq(t, h, srv.Token, "POST", "/api/asset-kits/"+kitID+"/trash/empty", map[string]any{})
-	if rrEmpty.Code != http.StatusOK {
-		t.Fatalf("empty trash failed: %d %s", rrEmpty.Code, rrEmpty.Body.String())
-	}
-	var emptyRes struct {
-		Purged       int `json:"purged"`
-		RemovedFiles int `json:"removedFiles"`
-	}
-	_ = json.Unmarshal(rrEmpty.Body.Bytes(), &emptyRes)
-	if emptyRes.Purged != 1 || emptyRes.RemovedFiles < 1 {
-		t.Fatalf("expected purged=1 removedFiles>=1, got %+v", emptyRes)
+	if len(kitRes.Kit.Characters) != 0 || strings.Contains(rrSoft.Body.String(), "char_linwan") {
+		t.Fatalf("deleted item still present: %s", rrSoft.Body.String())
 	}
 	if _, err := os.Stat(stagedPath); !os.IsNotExist(err) {
-		t.Fatalf("expected staged file removed after emptying trash, err=%v", err)
+		t.Fatalf("orphan remains: %v", err)
 	}
 }
 
@@ -282,7 +239,7 @@ func TestAssetKitLegacyMigrationIdempotentAndSlimNovelProject(t *testing.T) {
 		t.Fatalf("persisted novel_project should not contain vault or deletedCharacters: %s", string(rawDoc.Data))
 	}
 	proj, err := srv.loadNovelProject("np_legacy_1")
-	if err != nil || proj.AssetKitID == "" || len(proj.Vault.Characters) != 1 || len(proj.DeletedCharacters) != 1 {
+	if err != nil || proj.AssetKitID == "" || len(proj.Vault.Characters) != 1 || len(proj.DeletedCharacters) != 0 {
 		t.Fatalf("expected hydrated novel project, got %+v err=%v", proj, err)
 	}
 
@@ -396,8 +353,8 @@ func TestAssetKitZipExportImportRoundTrip(t *testing.T) {
 	if impRes.Kit.ID == kitID || impRes.Kit.Name != "导出测试库（导入）" {
 		t.Fatalf("expected new ID and deduplicated name, got id=%s name=%s", impRes.Kit.ID, impRes.Kit.Name)
 	}
-	if len(impRes.Kit.Characters) != 1 || impRes.Kit.Characters[0].Name != "保留角色" || len(impRes.Kit.Trash) != 0 {
-		t.Fatalf("expected 1 active char and 0 trash after import: %+v", impRes.Kit)
+	if len(impRes.Kit.Characters) != 1 || impRes.Kit.Characters[0].Name != "保留角色" {
+		t.Fatalf("expected only the active character after import: %+v", impRes.Kit)
 	}
 	if impRes.ImportedImages < 1 || len(impRes.Kit.Characters[0].RefSpecs) == 0 {
 		t.Fatalf("expected imported staged image: %+v", impRes)
@@ -560,5 +517,23 @@ func TestAssetKitMultiLookDeriveModesAndDAG(t *testing.T) {
 	})
 	if err != nil || prevIndep["deriveMode"] != "independent" || prevIndep["lockBaseRef"] != false {
 		t.Fatalf("unexpected independent preview: err=%v res=%+v", err, prevIndep)
+	}
+}
+
+func TestAssetKitProtectSharedFile(t *testing.T) {
+	s, cancel := setupTestServer(t, "")
+	defer cancel()
+	kit := &AssetKit{ID: "kit_shared"}
+	file, err := stageAssetKitImage(kit.ID, "test", "data:image/png;base64,"+base64.StdEncoding.EncodeToString(tinyPNG(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]string{"image": file})
+	if err := s.DB.PutDoc(&store.Doc{Kind: "canvas", ID: "canvas-test", Data: raw}); err != nil {
+		t.Fatal(err)
+	}
+	s.removeUnusedKitFiles(kit, map[string]bool{file: true})
+	if _, err := os.Stat(file); err != nil {
+		t.Fatal(err)
 	}
 }

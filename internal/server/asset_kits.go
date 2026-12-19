@@ -51,63 +51,38 @@ type AssetPrompt struct {
 	UpdatedAt string   `json:"updatedAt,omitempty"`
 }
 
-// AssetKitTombstones records deleted entity names/IDs so AI chapter re-analysis
-// never resurrects deleted characters, props, or scenes (#649).
-type AssetKitTombstones struct {
-	Characters []string `json:"characters,omitempty"`
-	Props      []string `json:"props,omitempty"`
-	Scenes     []string `json:"scenes,omitempty"`
-}
-
-// AssetTrashItem holds a soft-deleted asset so historical canvases referencing its
-// image files never break until the user explicitly empties the trash (#649).
-type AssetTrashItem struct {
-	ID        string          `json:"id"`
-	Kind      string          `json:"kind"` // character | prop | scene | ref | prompt
-	ItemID    string          `json:"itemId"`
-	Name      string          `json:"name"`
-	DeletedAt string          `json:"deletedAt"`
-	Character *NovelCharacter `json:"character,omitempty"`
-	Prop      *NovelProp      `json:"prop,omitempty"`
-	Scene     *NovelScene     `json:"scene,omitempty"`
-	Ref       *AssetRefItem   `json:"ref,omitempty"`
-	Prompt    *AssetPrompt    `json:"prompt,omitempty"`
-}
-
 // AssetKit is the single unified asset container across the entire product (#649).
 // It replaces NovelProject.Vault, standalone NovelBible docs, PersonaProfile docs,
 // and legacy "画廊 -> 自建图库" (asset / asset_category) docs.
 type AssetKit struct {
-	ID                   string             `json:"id"`
-	Name                 string             `json:"name"`
-	IsDefaultInbox       bool               `json:"isDefaultInbox,omitempty"`
-	Pinned               bool               `json:"pinned,omitempty"`
-	CoverImage           string             `json:"coverImage,omitempty"`
-	Summary              string             `json:"summary,omitempty"`
-	Genre                string             `json:"genre,omitempty"`
-	EraSpec              string             `json:"eraSpec,omitempty"`
-	DefaultStyleID       string             `json:"defaultStyleId,omitempty"`
-	NarrativePOV         string             `json:"narrativePov,omitempty"`
-	NarratorMode         string             `json:"narratorMode,omitempty"`
-	NarratorCharacterID  string             `json:"narratorCharacterId,omitempty"`
-	NarratorVoiceID      string             `json:"narratorVoiceId,omitempty"`
-	NarratorVoicePrompt  string             `json:"narratorVoicePrompt,omitempty"`
-	NarratorAuditionLine string             `json:"narratorAuditionLine,omitempty"`
-	StyleRefs            []string           `json:"styleRefs,omitempty"`
-	LayoutRefs           []string           `json:"layoutRefs,omitempty"`
-	RecipeRefs           []string           `json:"recipeRefs,omitempty"`
-	InspirationRefs      []string           `json:"inspirationRefs,omitempty"`
-	RefCategories        []AssetCategory    `json:"refCategories,omitempty"`
-	Persona              *PersonaProfile    `json:"persona,omitempty"`
-	Characters           []NovelCharacter   `json:"characters"`
-	Props                []NovelProp        `json:"props"`
-	Scenes               []NovelScene       `json:"scenes"`
-	Refs                 []AssetRefItem     `json:"refs"`
-	Prompts              []AssetPrompt      `json:"prompts"`
-	Tombstones           AssetKitTombstones `json:"tombstones"`
-	Trash                []AssetTrashItem   `json:"trash"`
-	CreatedAt            string             `json:"createdAt,omitempty"`
-	UpdatedAt            string             `json:"updatedAt,omitempty"`
+	ID                   string           `json:"id"`
+	Name                 string           `json:"name"`
+	IsDefaultInbox       bool             `json:"isDefaultInbox,omitempty"`
+	Pinned               bool             `json:"pinned,omitempty"`
+	CoverImage           string           `json:"coverImage,omitempty"`
+	Summary              string           `json:"summary,omitempty"`
+	Genre                string           `json:"genre,omitempty"`
+	EraSpec              string           `json:"eraSpec,omitempty"`
+	DefaultStyleID       string           `json:"defaultStyleId,omitempty"`
+	NarrativePOV         string           `json:"narrativePov,omitempty"`
+	NarratorMode         string           `json:"narratorMode,omitempty"`
+	NarratorCharacterID  string           `json:"narratorCharacterId,omitempty"`
+	NarratorVoiceID      string           `json:"narratorVoiceId,omitempty"`
+	NarratorVoicePrompt  string           `json:"narratorVoicePrompt,omitempty"`
+	NarratorAuditionLine string           `json:"narratorAuditionLine,omitempty"`
+	StyleRefs            []string         `json:"styleRefs,omitempty"`
+	LayoutRefs           []string         `json:"layoutRefs,omitempty"`
+	RecipeRefs           []string         `json:"recipeRefs,omitempty"`
+	InspirationRefs      []string         `json:"inspirationRefs,omitempty"`
+	RefCategories        []AssetCategory  `json:"refCategories,omitempty"`
+	Persona              *PersonaProfile  `json:"persona,omitempty"`
+	Characters           []NovelCharacter `json:"characters"`
+	Props                []NovelProp      `json:"props"`
+	Scenes               []NovelScene     `json:"scenes"`
+	Refs                 []AssetRefItem   `json:"refs"`
+	Prompts              []AssetPrompt    `json:"prompts"`
+	CreatedAt            string           `json:"createdAt,omitempty"`
+	UpdatedAt            string           `json:"updatedAt,omitempty"`
 
 	// Transient linked-novel info populated on API list/get responses (never persisted).
 	LinkedNovelProjectID   string `json:"linkedNovelProjectId,omitempty"`
@@ -340,30 +315,6 @@ func NormalizeAssetKit(in *AssetKit) *AssetKit {
 		}
 	}
 
-	cp.Tombstones = AssetKitTombstones{
-		Characters: cleanStringList(cp.Tombstones.Characters, 0),
-		Props:      cleanStringList(cp.Tombstones.Props, 0),
-		Scenes:     cleanStringList(cp.Tombstones.Scenes, 0),
-	}
-
-	trash := make([]AssetTrashItem, 0, len(cp.Trash))
-	seenTrash := map[string]bool{}
-	for _, tr := range cp.Trash {
-		tr.Kind = normalizeAssetKind(tr.Kind)
-		if tr.Kind == "" || strings.TrimSpace(tr.ItemID) == "" {
-			continue
-		}
-		if strings.TrimSpace(tr.ID) == "" {
-			tr.ID = "tr_" + newShortID()
-		}
-		if seenTrash[tr.ID] {
-			continue
-		}
-		seenTrash[tr.ID] = true
-		trash = append(trash, tr)
-	}
-	cp.Trash = trash
-
 	if cp.CoverImage == "" {
 		cp.CoverImage = inferAssetKitCover(&cp)
 	}
@@ -434,9 +385,7 @@ func (k *AssetKit) ToNovelBible(projectID string) NovelBible {
 	}
 }
 
-// ApplyNovelBible writes NovelBible fields and tombstones back into this AssetKit
-// while preserving AssetKit-only fields (Refs, Prompts, Persona, Trash, StyleRefs, etc.).
-func (k *AssetKit) ApplyNovelBible(nb *NovelBible, tombstones AssetKitTombstones) {
+func (k *AssetKit) ApplyNovelBible(nb *NovelBible) {
 	if k == nil || nb == nil {
 		return
 	}
@@ -466,14 +415,7 @@ func (k *AssetKit) ApplyNovelBible(nb *NovelBible, tombstones AssetKitTombstones
 	k.Characters = append([]NovelCharacter(nil), nb.Characters...)
 	k.Props = append([]NovelProp(nil), nb.Props...)
 	k.Scenes = append([]NovelScene(nil), nb.Scenes...)
-	k.Tombstones = AssetKitTombstones{
-		Characters: cleanStringList(tombstones.Characters, 200),
-		Props:      cleanStringList(tombstones.Props, 200),
-		Scenes:     cleanStringList(tombstones.Scenes, 200),
-	}
 }
-
-// ---------- Image Staging & Trash Cleanup ----------
 
 func assetKitDir(kitID string) string {
 	safe := sanitizePathSegment(kitID)
@@ -615,29 +557,41 @@ func collectActiveKitImagePaths(kit *AssetKit) map[string]bool {
 			return
 		}
 		if abs, err := filepath.Abs(p); err == nil {
-			out[strings.ToLower(abs)] = true
+			out[abs] = true
 		}
 	}
 	if kit == nil {
 		return out
 	}
-	add(kit.CoverImage)
+
 	for _, ch := range kit.Characters {
+		for _, p := range ch.PreviousImages {
+			add(p)
+		}
 		for _, rs := range ch.RefSpecs {
 			add(firstStr(rs.Path, rs.LocalPath))
 		}
 		for _, lk := range ch.Looks {
+			for _, p := range lk.PreviousImages {
+				add(p)
+			}
 			for _, rs := range lk.RefSpecs {
 				add(firstStr(rs.Path, rs.LocalPath))
 			}
 		}
 	}
 	for _, pr := range kit.Props {
+		for _, p := range pr.PreviousImages {
+			add(p)
+		}
 		for _, rs := range pr.RefSpecs {
 			add(firstStr(rs.Path, rs.LocalPath))
 		}
 	}
 	for _, sc := range kit.Scenes {
+		for _, p := range sc.PreviousImages {
+			add(p)
+		}
 		for _, rs := range sc.RefSpecs {
 			add(firstStr(rs.Path, rs.LocalPath))
 		}
@@ -651,47 +605,6 @@ func collectActiveKitImagePaths(kit *AssetKit) map[string]bool {
 		add(r.Image)
 	}
 	return out
-}
-
-func collectTrashItemImagePaths(tr *AssetTrashItem) []string {
-	var paths []string
-	add := func(p string) {
-		if strings.TrimSpace(p) != "" {
-			paths = append(paths, strings.TrimSpace(p))
-		}
-	}
-	if tr == nil {
-		return nil
-	}
-	if tr.Character != nil {
-		for _, rs := range tr.Character.RefSpecs {
-			add(firstStr(rs.Path, rs.LocalPath))
-		}
-		for _, lk := range tr.Character.Looks {
-			for _, rs := range lk.RefSpecs {
-				add(firstStr(rs.Path, rs.LocalPath))
-			}
-		}
-	}
-	if tr.Prop != nil {
-		for _, rs := range tr.Prop.RefSpecs {
-			add(firstStr(rs.Path, rs.LocalPath))
-		}
-	}
-	if tr.Scene != nil {
-		for _, rs := range tr.Scene.RefSpecs {
-			add(firstStr(rs.Path, rs.LocalPath))
-		}
-		for _, sv := range tr.Scene.Variants {
-			for _, rs := range sv.RefSpecs {
-				add(firstStr(rs.Path, rs.LocalPath))
-			}
-		}
-	}
-	if tr.Ref != nil {
-		add(tr.Ref.Image)
-	}
-	return paths
 }
 
 // ---------- Persistence & Migration ----------
@@ -919,11 +832,7 @@ func (s *Server) migrateLegacyAssetsToKitsUnlocked() {
 			}
 			if hasInline || kit.DefaultStyleID == "" {
 				norm := NormalizeNovelProject(&p)
-				kit.ApplyNovelBible(&norm.Vault, AssetKitTombstones{
-					Characters: norm.DeletedCharacters,
-					Props:      norm.DeletedProps,
-					Scenes:     norm.DeletedScenes,
-				})
+				kit.ApplyNovelBible(&norm.Vault)
 				if savedKit, sErr := s.saveAssetKitDocUnlocked(kit); sErr == nil && savedKit != nil {
 					kitID = savedKit.ID
 				}
@@ -959,7 +868,7 @@ func (s *Server) migrateLegacyAssetsToKitsUnlocked() {
 					Name:      firstStr(strings.TrimSpace(nb.Title), strings.TrimSpace(d.Name), "未命名设定集"),
 					CreatedAt: firstStr(d.CreatedAt, now),
 				}
-				kit.ApplyNovelBible(&nb, AssetKitTombstones{})
+				kit.ApplyNovelBible(&nb)
 				_, _ = s.saveAssetKitDocUnlocked(kit)
 			}
 			_ = s.DB.DeleteDocHard(novelBibleDocKind, d.ID)
@@ -1064,7 +973,7 @@ func (s *Server) linkedNovelProjectsByKitID() map[string]struct{ id, title strin
 }
 
 // hydrateNovelProjectFromAssetKit loads the linked AssetKit into proj.Vault and
-// proj.Deleted* (transient view). Must not hold s.assetKitMu.
+// linked asset data (transient view). Must not hold s.assetKitMu.
 func (s *Server) hydrateNovelProjectFromAssetKit(proj *NovelProject) {
 	if s == nil || s.DB == nil || proj == nil {
 		return
@@ -1091,11 +1000,7 @@ func (s *Server) hydrateNovelProjectFromAssetKit(proj *NovelProject) {
 			Name:      firstStr(strings.TrimSpace(proj.Title), strings.TrimSpace(proj.Vault.Title), "未命名连载小说"),
 			CreatedAt: proj.CreatedAt,
 		}
-		kit.ApplyNovelBible(&proj.Vault, AssetKitTombstones{
-			Characters: proj.DeletedCharacters,
-			Props:      proj.DeletedProps,
-			Scenes:     proj.DeletedScenes,
-		})
+		kit.ApplyNovelBible(&proj.Vault)
 		if saved, err := s.saveAssetKitDocUnlocked(kit); err == nil && saved != nil {
 			proj.AssetKitID = saved.ID
 			if raw, mErr := marshalPersistedNovelProject(proj); mErr == nil {
@@ -1109,9 +1014,6 @@ func (s *Server) hydrateNovelProjectFromAssetKit(proj *NovelProject) {
 		return
 	}
 	proj.Vault = kit.ToNovelBible(proj.ID)
-	proj.DeletedCharacters = append([]string(nil), kit.Tombstones.Characters...)
-	proj.DeletedProps = append([]string(nil), kit.Tombstones.Props...)
-	proj.DeletedScenes = append([]string(nil), kit.Tombstones.Scenes...)
 	if strings.TrimSpace(kit.DefaultStyleID) != "" {
 		proj.Style = strings.TrimSpace(kit.DefaultStyleID)
 	}
@@ -1126,7 +1028,7 @@ func (s *Server) hydrateNovelProjectFromAssetKit(proj *NovelProject) {
 	}
 }
 
-// syncNovelProjectToAssetKit persists proj.Vault and proj.Deleted* into the linked
+// syncNovelProjectToAssetKit persists proj.Vault into the linked
 // AssetKit (creating one if needed) and assigns proj.AssetKitID.
 func (s *Server) syncNovelProjectToAssetKit(proj *NovelProject) error {
 	if s == nil || s.DB == nil || proj == nil {
@@ -1163,11 +1065,7 @@ func (s *Server) syncNovelProjectToAssetKit(proj *NovelProject) error {
 	nb.WorldSummary = firstStr(strings.TrimSpace(proj.WorldSummary), nb.WorldSummary)
 	nb.Style = firstStr(strings.TrimSpace(proj.Style), nb.Style)
 	nb.NarrativePOV = firstStr(strings.TrimSpace(proj.NarrativePOV), nb.NarrativePOV)
-	kit.ApplyNovelBible(&nb, AssetKitTombstones{
-		Characters: proj.DeletedCharacters,
-		Props:      proj.DeletedProps,
-		Scenes:     proj.DeletedScenes,
-	})
+	kit.ApplyNovelBible(&nb)
 	saved, err := s.saveAssetKitDocUnlocked(kit)
 	if err != nil {
 		return err
@@ -1195,7 +1093,6 @@ func assetKitSummary(k *AssetKit, link *struct{ id, title string }) map[string]a
 		"sceneCount":     len(k.Scenes),
 		"refCount":       len(k.Refs),
 		"promptCount":    len(k.Prompts),
-		"trashCount":     len(k.Trash),
 		"totalCount":     len(k.Characters) + len(k.Props) + len(k.Scenes) + len(k.Refs) + len(k.Prompts),
 		"createdAt":      k.CreatedAt,
 		"updatedAt":      k.UpdatedAt,
@@ -1449,7 +1346,6 @@ func (s *Server) assetKitDuplicate(w http.ResponseWriter, r *http.Request) (any,
 	cp.IsDefaultInbox = false
 	cp.Pinned = false
 	cp.Name = firstStr(strings.TrimSpace(req.Name), src.Name+"（副本）")
-	cp.Trash = nil
 	cp.CreatedAt = ""
 	cp.UpdatedAt = ""
 	// Deep copy via JSON to avoid slice aliasing.
@@ -1651,7 +1547,6 @@ func (s *Server) assetKitUpsertItem(w http.ResponseWriter, r *http.Request) (any
 			kit.Characters = append(kit.Characters, ch)
 			savedItemID = ch.ID
 		}
-		kit.Tombstones.Characters = removeFromTombstone(kit.Tombstones.Characters, ch.ID, ch.Name)
 
 	case "prop":
 		if req.Prop == nil {
@@ -1692,7 +1587,6 @@ func (s *Server) assetKitUpsertItem(w http.ResponseWriter, r *http.Request) (any
 			kit.Props = append(kit.Props, pr)
 		}
 		savedItemID = pr.ID
-		kit.Tombstones.Props = removeFromTombstone(kit.Tombstones.Props, pr.ID, pr.Name)
 
 	case "scene":
 		if req.Scene == nil {
@@ -1745,7 +1639,6 @@ func (s *Server) assetKitUpsertItem(w http.ResponseWriter, r *http.Request) (any
 			kit.Scenes = append(kit.Scenes, sc)
 		}
 		savedItemID = sc.ID
-		kit.Tombstones.Scenes = removeFromTombstone(kit.Tombstones.Scenes, sc.ID, sc.Name)
 
 	case "ref":
 		if req.Ref == nil {
@@ -1825,50 +1718,36 @@ func (s *Server) assetKitUpsertItem(w http.ResponseWriter, r *http.Request) (any
 	return map[string]any{"kit": saved, "itemId": savedItemID, "kind": kind}, nil
 }
 
-func appendTombstone(list []string, vals ...string) []string {
-	seen := map[string]bool{}
-	out := make([]string, 0, len(list)+len(vals))
-	for _, v := range list {
-		t := strings.TrimSpace(v)
-		if t != "" && !seen[strings.ToLower(t)] {
-			seen[strings.ToLower(t)] = true
-			out = append(out, t)
-		}
+// Only unlink staged files directly owned by this kit. A shared image or
+// one still present in a saved canvas/history must remain available.
+func (s *Server) removeUnusedKitFiles(kit *AssetKit, before map[string]bool) {
+	dir := assetKitDir(kit.ID)
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return
 	}
-	for _, v := range vals {
-		t := strings.TrimSpace(v)
-		if t != "" && !seen[strings.ToLower(t)] {
-			seen[strings.ToLower(t)] = true
-			out = append(out, t)
+	active := collectActiveKitImagePaths(kit)
+	for file := range before {
+		if active[file] || file == kit.CoverImage || filepath.Dir(file) != dir {
+			continue
 		}
+		info, err := os.Lstat(file)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if s.DB.HasAssetFileReference(filepath.Base(file)) {
+			continue
+		}
+		_ = os.Remove(file)
 	}
-	return out
 }
 
-func removeFromTombstone(list []string, vals ...string) []string {
-	drop := map[string]bool{}
-	for _, v := range vals {
-		if t := strings.ToLower(strings.TrimSpace(v)); t != "" {
-			drop[t] = true
-		}
-	}
-	var out []string
-	for _, v := range list {
-		if !drop[strings.ToLower(strings.TrimSpace(v))] {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
-func (s *Server) assetKitSoftDeleteItem(w http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) assetKitDeleteItem(w http.ResponseWriter, r *http.Request) (any, error) {
 	s.EnsureAssetKitsMigrated()
 	kitID := strings.TrimSpace(r.PathValue("id"))
 	var req struct {
-		Kind         string `json:"kind"`
-		ItemID       string `json:"itemId"`
-		LookID       string `json:"lookId"` // optional: remove single look instead of entire character
-		AddTombstone *bool  `json:"addTombstone"`
+		Kind   string `json:"kind"`
+		ItemID string `json:"itemId"`
+		LookID string `json:"lookId"` // optional: remove single look instead of entire character
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
@@ -1878,18 +1757,13 @@ func (s *Server) assetKitSoftDeleteItem(w http.ResponseWriter, r *http.Request) 
 	if kind == "" || itemID == "" {
 		return nil, bad("缺少要删除的资产类型或 ID")
 	}
-	addTomb := true
-	if req.AddTombstone != nil {
-		addTomb = *req.AddTombstone
-	}
-
 	s.assetKitMu.Lock()
 	defer s.assetKitMu.Unlock()
 	kit, err := s.loadAssetKitDocUnlocked(kitID)
 	if err != nil {
 		return nil, notFound("未找到指定的资产库")
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
+	before := collectActiveKitImagePaths(kit)
 	found := false
 
 	switch kind {
@@ -1917,17 +1791,6 @@ func (s *Server) assetKitSoftDeleteItem(w http.ResponseWriter, r *http.Request) 
 			}
 			cp := kit.Characters[i]
 			kit.Characters = append(kit.Characters[:i], kit.Characters[i+1:]...)
-			kit.Trash = append(kit.Trash, AssetTrashItem{
-				ID:        "tr_" + newShortID(),
-				Kind:      "character",
-				ItemID:    cp.ID,
-				Name:      cp.Name,
-				DeletedAt: now,
-				Character: &cp,
-			})
-			if addTomb {
-				kit.Tombstones.Characters = appendTombstone(kit.Tombstones.Characters, cp.ID, cp.Name)
-			}
 			if kit.NarratorCharacterID == cp.ID {
 				kit.NarratorCharacterID = ""
 				if kit.NarratorMode == "character" {
@@ -1940,19 +1803,7 @@ func (s *Server) assetKitSoftDeleteItem(w http.ResponseWriter, r *http.Request) 
 	case "prop":
 		for i := range kit.Props {
 			if kit.Props[i].ID == itemID {
-				cp := kit.Props[i]
 				kit.Props = append(kit.Props[:i], kit.Props[i+1:]...)
-				kit.Trash = append(kit.Trash, AssetTrashItem{
-					ID:        "tr_" + newShortID(),
-					Kind:      "prop",
-					ItemID:    cp.ID,
-					Name:      cp.Name,
-					DeletedAt: now,
-					Prop:      &cp,
-				})
-				if addTomb {
-					kit.Tombstones.Props = appendTombstone(kit.Tombstones.Props, cp.ID, cp.Name)
-				}
 				found = true
 				break
 			}
@@ -1960,19 +1811,7 @@ func (s *Server) assetKitSoftDeleteItem(w http.ResponseWriter, r *http.Request) 
 	case "scene":
 		for i := range kit.Scenes {
 			if kit.Scenes[i].ID == itemID {
-				cp := kit.Scenes[i]
 				kit.Scenes = append(kit.Scenes[:i], kit.Scenes[i+1:]...)
-				kit.Trash = append(kit.Trash, AssetTrashItem{
-					ID:        "tr_" + newShortID(),
-					Kind:      "scene",
-					ItemID:    cp.ID,
-					Name:      cp.Name,
-					DeletedAt: now,
-					Scene:     &cp,
-				})
-				if addTomb {
-					kit.Tombstones.Scenes = appendTombstone(kit.Tombstones.Scenes, cp.ID, cp.Name)
-				}
 				found = true
 				break
 			}
@@ -1983,16 +1822,7 @@ func (s *Server) assetKitSoftDeleteItem(w http.ResponseWriter, r *http.Request) 
 				if kit.Refs[i].Source == "skill" || kit.Refs[i].Source == "official" {
 					return nil, bad("无法删除内置/技能参考图")
 				}
-				cp := kit.Refs[i]
 				kit.Refs = append(kit.Refs[:i], kit.Refs[i+1:]...)
-				kit.Trash = append(kit.Trash, AssetTrashItem{
-					ID:        "tr_" + newShortID(),
-					Kind:      "ref",
-					ItemID:    cp.ID,
-					Name:      cp.Name,
-					DeletedAt: now,
-					Ref:       &cp,
-				})
 				found = true
 				break
 			}
@@ -2000,16 +1830,7 @@ func (s *Server) assetKitSoftDeleteItem(w http.ResponseWriter, r *http.Request) 
 	case "prompt":
 		for i := range kit.Prompts {
 			if kit.Prompts[i].ID == itemID {
-				cp := kit.Prompts[i]
 				kit.Prompts = append(kit.Prompts[:i], kit.Prompts[i+1:]...)
-				kit.Trash = append(kit.Trash, AssetTrashItem{
-					ID:        "tr_" + newShortID(),
-					Kind:      "prompt",
-					ItemID:    cp.ID,
-					Name:      cp.Title,
-					DeletedAt: now,
-					Prompt:    &cp,
-				})
 				found = true
 				break
 			}
@@ -2018,10 +1839,14 @@ func (s *Server) assetKitSoftDeleteItem(w http.ResponseWriter, r *http.Request) 
 	if !found {
 		return nil, notFound("未找到指定的资产条目")
 	}
+	if before[kit.CoverImage] && !collectActiveKitImagePaths(kit)[kit.CoverImage] {
+		kit.CoverImage = ""
+	}
 	saved, err := s.saveAssetKitDocUnlocked(kit)
 	if err != nil {
 		return nil, err
 	}
+	s.removeUnusedKitFiles(saved, before)
 	return map[string]any{"kit": saved, "ok": true}, nil
 }
 
@@ -2178,133 +2003,6 @@ func (s *Server) assetKitTransferItem(w http.ResponseWriter, r *http.Request) (a
 		}
 	}
 	return map[string]any{"sourceKit": savedSrc, "targetKit": savedDst, "itemId": newItemID}, nil
-}
-
-func (s *Server) assetKitTrashRestore(w http.ResponseWriter, r *http.Request) (any, error) {
-	s.EnsureAssetKitsMigrated()
-	kitID := strings.TrimSpace(r.PathValue("id"))
-	var req struct {
-		TrashID string `json:"trashId"`
-	}
-	if err := decode(r, &req); err != nil {
-		return nil, err
-	}
-	trashID := strings.TrimSpace(req.TrashID)
-	if trashID == "" {
-		return nil, bad("缺少回收站条目 ID")
-	}
-	s.assetKitMu.Lock()
-	defer s.assetKitMu.Unlock()
-	kit, err := s.loadAssetKitDocUnlocked(kitID)
-	if err != nil {
-		return nil, notFound("未找到指定的资产库")
-	}
-	idx := -1
-	for i := range kit.Trash {
-		if kit.Trash[i].ID == trashID {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return nil, notFound("未找到指定的回收站条目")
-	}
-	tr := kit.Trash[idx]
-	kit.Trash = append(kit.Trash[:idx], kit.Trash[idx+1:]...)
-	switch tr.Kind {
-	case "character":
-		if tr.Character != nil {
-			kit.Characters = append(kit.Characters, *tr.Character)
-			kit.Tombstones.Characters = removeFromTombstone(kit.Tombstones.Characters, tr.Character.ID, tr.Character.Name)
-		}
-	case "prop":
-		if tr.Prop != nil {
-			kit.Props = append(kit.Props, *tr.Prop)
-			kit.Tombstones.Props = removeFromTombstone(kit.Tombstones.Props, tr.Prop.ID, tr.Prop.Name)
-		}
-	case "scene":
-		if tr.Scene != nil {
-			kit.Scenes = append(kit.Scenes, *tr.Scene)
-			kit.Tombstones.Scenes = removeFromTombstone(kit.Tombstones.Scenes, tr.Scene.ID, tr.Scene.Name)
-		}
-	case "ref":
-		if tr.Ref != nil {
-			kit.Refs = append(kit.Refs, *tr.Ref)
-		}
-	case "prompt":
-		if tr.Prompt != nil {
-			kit.Prompts = append(kit.Prompts, *tr.Prompt)
-		}
-	}
-	saved, err := s.saveAssetKitDocUnlocked(kit)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"kit": saved, "ok": true}, nil
-}
-
-func (s *Server) assetKitTrashEmpty(w http.ResponseWriter, r *http.Request) (any, error) {
-	s.EnsureAssetKitsMigrated()
-	kitID := strings.TrimSpace(r.PathValue("id"))
-	var req struct {
-		TrashID string `json:"trashId"` // empty = purge all
-	}
-	_ = decode(r, &req)
-	trashID := strings.TrimSpace(req.TrashID)
-
-	s.assetKitMu.Lock()
-	defer s.assetKitMu.Unlock()
-	kit, err := s.loadAssetKitDocUnlocked(kitID)
-	if err != nil {
-		return nil, notFound("未找到指定的资产库")
-	}
-	var removed []AssetTrashItem
-	if trashID == "" {
-		removed = kit.Trash
-		kit.Trash = nil
-	} else {
-		var kept []AssetTrashItem
-		for _, tr := range kit.Trash {
-			if tr.ID == trashID {
-				removed = append(removed, tr)
-			} else {
-				kept = append(kept, tr)
-			}
-		}
-		kit.Trash = kept
-	}
-	saved, err := s.saveAssetKitDocUnlocked(kit)
-	if err != nil {
-		return nil, err
-	}
-
-	// Remove physical files only if they live under this kit's managed directory
-	// and are no longer referenced by any active item or remaining trash entry.
-	active := collectActiveKitImagePaths(saved)
-	for i := range saved.Trash {
-		for _, p := range collectTrashItemImagePaths(&saved.Trash[i]) {
-			if abs, aErr := filepath.Abs(p); aErr == nil {
-				active[strings.ToLower(abs)] = true
-			}
-		}
-	}
-	kitManagedDir := assetKitDir(saved.ID)
-	removedFiles := 0
-	for i := range removed {
-		for _, p := range collectTrashItemImagePaths(&removed[i]) {
-			abs, aErr := filepath.Abs(p)
-			if aErr != nil {
-				continue
-			}
-			if !isPathUnderDir(abs, kitManagedDir) || active[strings.ToLower(abs)] {
-				continue
-			}
-			if os.Remove(abs) == nil {
-				removedFiles++
-			}
-		}
-	}
-	return map[string]any{"kit": saved, "purged": len(removed), "removedFiles": removedFiles}, nil
 }
 
 // ---------- Default-Kit Ref Compatibility Helpers ----------

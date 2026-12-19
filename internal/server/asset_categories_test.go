@@ -33,7 +33,7 @@ func TestGalleryBatchDelete(t *testing.T) {
 	if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &result) != nil || strings.Join(result.Deleted, ",") != "local,cloud" {
 		t.Fatalf("unexpected batch result: %d %s", rr.Code, rr.Body.String())
 	}
-	// Legacy asset docs are automatically migrated into kit_default; batch-delete soft-deletes into Trash.
+	// Legacy asset docs are automatically migrated into kit_default; batch-delete removes the selected records.
 	defKit, err := srv.loadAssetKitDocUnlocked(defaultAssetKitID)
 	if err != nil {
 		t.Fatal(err)
@@ -48,9 +48,7 @@ func TestGalleryBatchDelete(t *testing.T) {
 	if !active["locked"] || !active["other"] {
 		t.Fatalf("expected locked/other retained in active refs: %+v", defKit.Refs)
 	}
-	if len(defKit.Trash) != 2 {
-		t.Fatalf("expected 2 soft-deleted items in trash, got %d", len(defKit.Trash))
-	}
+
 }
 
 func TestCustomAssetCategoriesCRUDAndMigration(t *testing.T) {

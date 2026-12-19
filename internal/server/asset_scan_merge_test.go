@@ -50,7 +50,6 @@ func TestAssetKitUnifiedScanMigration(t *testing.T) {
 	ch := &k.Characters[0]
 	ch.Looks[0].Appearance = "手改"
 	ch.Looks[0].RefSpecs = []generateItemRef{{Path: "old.png"}}
-	ch.BlockedChapters = []string{"9"}
 	k, err = s.saveAssetKitDocUnlocked(k)
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +63,7 @@ func TestAssetKitUnifiedScanMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := k.Characters[0]
-	if len(k.Characters) != 1 || len(c.ChapterKeys) != 3 || c.ChapterKeys[2] != "10" || c.Looks[0].Appearance != "手改" || c.Looks[0].Suggestions["appearance"] != "更长的新描述" || refSpecsFirstPath(c.Looks[0].RefSpecs) != "old.png" {
+	if len(k.Characters) != 1 || len(c.ChapterKeys) != 4 || c.ChapterKeys[3] != "10" || c.Looks[0].Appearance != "手改" || c.Looks[0].Suggestions["appearance"] != "更长的新描述" || refSpecsFirstPath(c.Looks[0].RefSpecs) != "old.png" {
 		t.Fatalf("lost edit %+v", c)
 	}
 }
@@ -151,7 +150,7 @@ func TestAssetKitAutoImportAdaptationScan(t *testing.T) {
 	}
 }
 
-func TestAssetKitSharedEditsAndTrash(t *testing.T) {
+func TestAssetKitSharedEditsAndRescan(t *testing.T) {
 	s, cancel := setupTestServer(t, "")
 	defer cancel()
 	s.EnsureAssetKitsMigrated()
@@ -190,16 +189,12 @@ func TestAssetKitSharedEditsAndTrash(t *testing.T) {
 	}
 	k = call("/items/delete", map[string]any{"kind": "character", "itemId": "a"})
 	mergeScanAssets(k, scanImport{Characters: []scannedAssetCharacter{{Name: "林雪"}}}, true)
-	if len(k.Characters) != 0 {
-		t.Fatal("resurrected deleted character")
-	}
-	k = call("/trash/restore", map[string]any{"trashId": k.Trash[0].ID})
-	if len(k.Characters[0].ChapterKeys) != 2 || !k.Characters[0].Looks[1].NeedsUpdate {
-		t.Fatal("lost links on restore")
+	if len(k.Characters) != 1 || k.Characters[0].ID == "a" {
+		t.Fatal("rescan did not create a fresh character")
 	}
 }
 
-func TestAssetKitAmbiguityAndBlock(t *testing.T) {
+func TestAssetKitAmbiguityAndReattach(t *testing.T) {
 	k := &AssetKit{Props: []NovelProp{{ID: "a", Name: "剑"}, {ID: "b", Name: "剑"}}}
 	b := scanImport{Props: []scannedAssetSimple{{Name: "剑", ChapterKeys: []string{"1", "2"}}}}
 	for range 2 {
@@ -208,11 +203,10 @@ func TestAssetKitAmbiguityAndBlock(t *testing.T) {
 	if len(k.Props) != 3 || k.Props[2].Suggestions["ambiguous"] == "" {
 		t.Fatal("duplicate or overwritten ambiguous prop")
 	}
-	k.Props[2].BlockedChapters = []string{"1"}
 	k.Props[2].ChapterKeys = nil
 	mergeScanAssets(k, b, true)
-	if len(k.Props[2].ChapterKeys) != 1 || k.Props[2].ChapterKeys[0] != "2" {
-		t.Fatal("blocked chapter reappeared")
+	if len(k.Props[2].ChapterKeys) != 2 {
+		t.Fatal("missing chapter associations")
 	}
 }
 
@@ -331,5 +325,19 @@ func TestAssetKitBatchLookRoundTrip(t *testing.T) {
 	}
 	if _, err := os.Stat(c.Looks[1].RefSpecs[0].Path); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAssetKitSeparateNamesWithSharedAliases(t *testing.T) {
+	owners := scanAliasOwners{}
+	owners.record([]scanExtractEntity{{Name: "林松", Aliases: []string{"大将军", "三郎", "王爷"}}})
+	owners.record([]scanExtractEntity{{Name: "林青", Aliases: []string{"三郎", "我"}}, {Name: "柳安", Aliases: []string{"大将军"}}})
+	if got := owners.unique("林松", []string{"王爷", "三郎", "大将军"}); len(got) != 1 || got[0] != "王爷" {
+		t.Fatal(got)
+	}
+	k := &AssetKit{Characters: []NovelCharacter{{Name: "林松", ID: "a", Aliases: []string{"三郎", "大将军"}}}}
+	mergeScanAssets(k, scanImport{Characters: []scannedAssetCharacter{{Name: "林青", Aliases: []string{"三郎"}}, {Name: "柳安", Aliases: []string{"大将军"}}}}, true)
+	if len(k.Characters) != 3 || matchScanCharacter(k, "", "三郎", nil) != -2 || matchScanCharacter(k, "", "林青", []string{"三郎"}) != 1 {
+		t.Fatalf("unexpected cast: %+v", k.Characters)
 	}
 }

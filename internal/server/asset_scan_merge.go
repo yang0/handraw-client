@@ -7,10 +7,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 )
 
-// AssetReview travels with the asset (including trash and restore). An absent
+// AssetReview travels with the asset (including chapter links). An absent
 // pending flag keeps existing, manually created assets usable.
 type AssetReview struct {
 	ScanName          string            `json:"scanName,omitempty"`
@@ -20,7 +19,6 @@ type AssetReview struct {
 	Pending           bool              `json:"pending,omitempty"`
 	NeedsUpdate       bool              `json:"needsUpdate,omitempty"`
 	Suggestions       map[string]string `json:"suggestions,omitempty"`
-	BlockedChapters   []string          `json:"blockedChapters,omitempty"`
 	DetachedChapters  []string          `json:"detachedChapters,omitempty"`
 	PreferredChapters []string          `json:"preferredChapters,omitempty"`
 	ManualFields      map[string]bool   `json:"manualFields,omitempty"`
@@ -86,9 +84,8 @@ func withoutKeys(keys, exclude []string) []string {
 	return out
 }
 func (a *AssetReview) link(keys *[]string, incoming []string) {
-	allowed := withoutKeys(incoming, a.BlockedChapters)
-	*keys = appendUniqueStrings(*keys, allowed...)
-	a.DetachedChapters = withoutKeys(a.DetachedChapters, allowed)
+	*keys = appendUniqueStrings(*keys, incoming...)
+	a.DetachedChapters = withoutKeys(a.DetachedChapters, incoming)
 }
 
 // -2 denotes ambiguous names. Never choose the first of multiple matches.
@@ -129,24 +126,38 @@ func matchScanCharacter(k *AssetKit, id, name string, aliases []string) int {
 			return i
 		}
 	}
-	return matchScanItem(k.Characters, id, name, aliases, func(c NovelCharacter) (string, string, []string) { return c.ID, c.Name, c.Aliases })
-}
-
-func scanRemoved(tombs []string, vals ...string) bool {
-	for _, t := range tombs {
-		for _, v := range vals {
-			if v != "" && normEntityKey(t) == normEntityKey(v) {
-				return true
+	// Exact IDs and primary names take precedence. An alias shared by two
+	// different primary names (for instance a military rank) is insufficient.
+	exact, alternate := -1, -1
+	key := normEntityKey(name)
+	for i, c := range k.Characters {
+		if id != "" && c.ID == id {
+			return i
+		}
+		if normEntityKey(c.Name) == key {
+			if exact != -1 {
+				exact = -2
+			} else {
+				exact = i
+			}
+		} else if scanHasAlias(c.Aliases, key) || scanHasAlias(aliases, normEntityKey(c.Name)) {
+			if alternate != -1 {
+				alternate = -2
+			} else {
+				alternate = i
 			}
 		}
 	}
-	return false
+	if exact != -1 {
+		return exact
+	}
+	return alternate
 }
 
 func mergeScanAssets(k *AssetKit, b scanImport, auto bool) (added, merged, props, scenes int) {
 	for _, sc := range b.Characters {
 		name := strings.TrimSpace(sc.Name)
-		if (!auto && !sc.Selected) || name == "" || scanRemoved(k.Tombstones.Characters, append([]string{name, sc.MatchedKitID}, sc.Aliases...)...) {
+		if (!auto && !sc.Selected) || name == "" {
 			continue
 		}
 		idx := matchScanCharacter(k, sc.MatchedKitID, name, sc.Aliases)
@@ -167,9 +178,6 @@ func mergeScanAssets(k *AssetKit, b scanImport, auto bool) (added, merged, props
 			merged++
 		}
 		c := &k.Characters[idx]
-		if len(sc.ChapterKeys) > 0 && len(withoutKeys(sc.ChapterKeys, c.BlockedChapters)) == 0 {
-			continue
-		}
 		c.link(&c.ChapterKeys, sc.ChapterKeys)
 		c.Revision++
 		c.Aliases = appendUniqueStrings(c.Aliases, sc.Aliases...)
@@ -216,11 +224,11 @@ func mergeScanAssets(k *AssetKit, b scanImport, auto bool) (added, merged, props
 			if len(keys) == 0 && len(sc.ChapterKeys) == 1 {
 				keys = sc.ChapterKeys
 			}
-			l.ChapterKeys = appendUniqueStrings(l.ChapterKeys, withoutKeys(keys, c.BlockedChapters)...)
+			l.ChapterKeys = appendUniqueStrings(l.ChapterKeys, keys...)
 		}
 	}
 	for _, x := range b.Props {
-		if (!auto && !x.Selected) || strings.TrimSpace(x.Name) == "" || scanRemoved(k.Tombstones.Props, x.Name, x.MatchedKitID) {
+		if (!auto && !x.Selected) || strings.TrimSpace(x.Name) == "" {
 			continue
 		}
 		i := matchScanItem(k.Props, x.MatchedKitID, x.Name, nil, func(p NovelProp) (string, string, []string) { return p.ID, p.Name, p.Aliases })
@@ -241,14 +249,11 @@ func mergeScanAssets(k *AssetKit, b scanImport, auto bool) (added, merged, props
 			props++
 		}
 		p := &k.Props[i]
-		if len(x.ChapterKeys) > 0 && len(withoutKeys(x.ChapterKeys, p.BlockedChapters)) == 0 {
-			continue
-		}
 		p.link(&p.ChapterKeys, x.ChapterKeys)
 		mergeVisualField(&p.AssetReview, "description", &p.Description, x.Description, p.RefSpecs)
 	}
 	for _, x := range b.Scenes {
-		if (!auto && !x.Selected) || strings.TrimSpace(x.Name) == "" || scanRemoved(k.Tombstones.Scenes, x.Name, x.MatchedKitID) {
+		if (!auto && !x.Selected) || strings.TrimSpace(x.Name) == "" {
 			continue
 		}
 		i := matchScanItem(k.Scenes, x.MatchedKitID, x.Name, nil, func(p NovelScene) (string, string, []string) { return p.ID, p.Name, nil })
@@ -269,9 +274,6 @@ func mergeScanAssets(k *AssetKit, b scanImport, auto bool) (added, merged, props
 			scenes++
 		}
 		p := &k.Scenes[i]
-		if len(x.ChapterKeys) > 0 && len(withoutKeys(x.ChapterKeys, p.BlockedChapters)) == 0 {
-			continue
-		}
 		p.link(&p.ChapterKeys, x.ChapterKeys)
 		mergeVisualField(&p.AssetReview, "description", &p.Description, x.Description, p.RefSpecs)
 	}
@@ -330,8 +332,6 @@ func reviewCharacterEdits(old NovelCharacter, c *NovelCharacter) error {
 	return nil
 }
 
-// A merge is a single kit write. Keep the source in trash so its original
-// settings and images remain recoverable without suppressing the target name.
 func (s *Server) mergeKitAsset(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct{ Kind, SourceID, TargetID string }
 	if err := decode(r, &body); err != nil {
@@ -346,7 +346,6 @@ func (s *Server) mergeKitAsset(_ http.ResponseWriter, r *http.Request) (any, err
 	if err != nil {
 		return nil, err
 	}
-	tr := AssetTrashItem{ID: "tr_" + newShortID(), Kind: body.Kind, ItemID: body.SourceID, DeletedAt: time.Now().UTC().Format(time.RFC3339)}
 	merge := func(dest *AssetReview, src AssetReview, keys *[]string, extra []string) {
 		dest.link(keys, extra)
 		dest.Revision++
@@ -369,8 +368,6 @@ func (s *Server) mergeKitAsset(_ http.ResponseWriter, r *http.Request) (any, err
 			return nil, bad("角色已变更")
 		}
 		a, b := kit.Characters[src], &kit.Characters[dst]
-		tr.Name = a.Name
-		tr.Character = &a
 		merge(&b.AssetReview, a.AssetReview, &b.ChapterKeys, a.ChapterKeys)
 		b.Aliases = appendUniqueStrings(b.Aliases, append([]string{a.Name}, a.Aliases...)...)
 		b.mergeField("baseFeatures", &b.BaseFeatures, a.BaseFeatures)
@@ -401,8 +398,6 @@ func (s *Server) mergeKitAsset(_ http.ResponseWriter, r *http.Request) (any, err
 			return nil, bad("道具已变更")
 		}
 		a, b := kit.Props[src], &kit.Props[dst]
-		tr.Name = a.Name
-		tr.Prop = &a
 		merge(&b.AssetReview, a.AssetReview, &b.ChapterKeys, a.ChapterKeys)
 		b.mergeField("description", &b.Description, a.Description)
 		b.Aliases = appendUniqueStrings(b.Aliases, append([]string{a.Name}, a.Aliases...)...)
@@ -422,8 +417,6 @@ func (s *Server) mergeKitAsset(_ http.ResponseWriter, r *http.Request) (any, err
 			return nil, bad("场景已变更")
 		}
 		a, b := kit.Scenes[src], &kit.Scenes[dst]
-		tr.Name = a.Name
-		tr.Scene = &a
 		merge(&b.AssetReview, a.AssetReview, &b.ChapterKeys, a.ChapterKeys)
 		b.mergeField("description", &b.Description, a.Description)
 		b.PreviousImages = appendUniqueStrings(b.PreviousImages, refSpecsFirstPath(a.RefSpecs))
@@ -431,7 +424,6 @@ func (s *Server) mergeKitAsset(_ http.ResponseWriter, r *http.Request) (any, err
 	default:
 		return nil, bad("不支持的资产类型")
 	}
-	kit.Trash = append(kit.Trash, tr)
 	saved, err := s.saveAssetKitDocUnlocked(kit)
 	if err != nil {
 		return nil, err

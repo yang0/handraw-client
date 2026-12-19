@@ -94,7 +94,7 @@ func (s *Server) collectMissingStyleIDs(kit *AssetKit) []string {
 	return missing
 }
 
-// buildAssetKitZip packs an AssetKit (excluding trash and transient novel links)
+// buildAssetKitZip packs an AssetKit (excluding transient novel links)
 // plus all referenced local image files into a portable .handraw-kit.zip buffer.
 // Styles/layouts/recipes are exported strictly as ID references (never source prompts) (#652).
 func (s *Server) buildAssetKitZip(kit *AssetKit) ([]byte, error) {
@@ -111,7 +111,6 @@ func (s *Server) buildAssetKitZip(kit *AssetKit) ([]byte, error) {
 		return nil, err
 	}
 	exported.IsDefaultInbox = false
-	exported.Trash = nil
 	exported.LinkedNovelProjectID = ""
 	exported.LinkedNovelTitle = ""
 
@@ -332,7 +331,6 @@ func (s *Server) assetKitImport(w http.ResponseWriter, r *http.Request) (any, er
 	imported.ID = newID
 	imported.IsDefaultInbox = false
 	imported.Pinned = false
-	imported.Trash = nil
 	imported.CreatedAt = ""
 	imported.UpdatedAt = ""
 	imported.LinkedNovelProjectID = ""

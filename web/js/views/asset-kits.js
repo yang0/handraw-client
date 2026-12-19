@@ -622,7 +622,6 @@ export function renderAssetKits(root, ctx, params = {}) {
     promptCat: "all",
     styleFilter: "",
     drawerItem: null, // { kind, itemId, lookId? }
-    showTrash: false,
     selectedKeys: new Set(),
     batchDeleting: false,
     batchGenJob: null,
@@ -988,8 +987,7 @@ export function renderAssetKits(root, ctx, params = {}) {
 
   function reviewLabel(item, target) {
     return [target.pending || item.pending ? "待确认" : "", target.needsUpdate ? "待更新" : "",
-      Object.keys(item.suggestions || {}).length || Object.keys(target.suggestions || {}).length ? "待核对" : "",
-      item.blockedChapters?.length ? "有屏蔽" : ""].filter(Boolean).join(" · ");
+      Object.keys(item.suggestions || {}).length || Object.keys(target.suggestions || {}).length ? "待核对" : ""].filter(Boolean).join(" · ");
   }
 
   async function updateAsset(kind, item, message = "已保存") {
@@ -1006,13 +1004,13 @@ export function renderAssetKits(root, ctx, params = {}) {
     }
   }
 
-  async function detachChapters(entities, block = false) {
+  async function detachChapters(entities) {
     const keys = [...ui.chapterFilterKeys];
     const kitId = ui.activeKitId;
     if (!keys.length || !entities.length) return;
-    const label = block ? "屏蔽识别" : "从所选章节移除";
+    const label = "从所选章节移除";
     const range = ui.chapterFilterTitles.join("、") || keys.join("、");
-    if (!await confirmModal({ title: label, message: `${entities.length} 项资产将从以下 ${keys.length} 章移除：${range}。${block ? "重新盘点时也会跳过。" : "其他章节和原图保留，重新盘点可再次关联。"}`, confirmText: label })) return;
+    if (!await confirmModal({ title: label, message: `${entities.length} 项资产将从以下 ${keys.length} 章移除：${range}。其他章节和原图保留，重新盘点可再次关联。`, confirmText: label })) return;
     const remove = list => (list || []).filter(k => !keys.includes(k));
     ui.drawerItem = null;
     ui.batchDeleting = true;
@@ -1022,7 +1020,6 @@ export function renderAssetKits(root, ctx, params = {}) {
         const copy = cloneData(item);
         copy.chapterKeys = remove(copy.chapterKeys);
         copy.detachedChapters = [...new Set([...(item.detachedChapters || []), ...keys])];
-        if (block) copy.blockedChapters = [...new Set([...(item.blockedChapters || []), ...keys])];
         for (const l of copy.looks || []) {
           l.chapterKeys = remove(l.chapterKeys);
           l.preferredChapters = remove(l.preferredChapters);
@@ -1037,14 +1034,10 @@ export function renderAssetKits(root, ctx, params = {}) {
     const buttons = [];
     if (!entityLists[kind]) return buttons;
     if (ui.chapterFilterKeys.length) {
-      for (const block of [false, true]) buttons.push(el("button", {
-        type: "button", class: "btn btn-sm", onClick: () => void detachChapters([{ kind, item }], block),
-      }, block ? "屏蔽识别" : "从所选章节移除"));
+      buttons.push(el("button", {
+        type: "button", class: "btn btn-sm", onClick: () => void detachChapters([{ kind, item }]),
+      }, "从所选章节移除"));
     }
-    if (item.blockedChapters?.length) buttons.push(el("button", {
-      type: "button", class: "btn btn-sm",
-      onClick: () => void updateAsset(kind, { ...item, blockedChapters: [] }, "已解除屏蔽，下次盘点可重新关联"),
-    }, `解除屏蔽 (${item.blockedChapters.length} 章)`));
     return buttons;
   }
 
@@ -1079,7 +1072,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       panel.append(el("div", { class: "row" }, select, el("button", {
         type: "button", class: "btn btn-sm", onClick: async () => {
           const dest = candidates.find(x => x.id === select.value);
-          if (!dest || !await confirmModal({ title: "合并资产", message: `将「${item.name}」合并到「${dest.name}」并保留章节关联，原记录放入回收站。`, confirmText: "合并" })) return;
+          if (!dest || !await confirmModal({ title: "合并资产", message: `将「${item.name}」合并到「${dest.name}」并保留章节关联，合并后无法撤销。`, confirmText: "合并" })) return;
           try {
             const result = await api("POST", `/api/asset-kits/${encodeURIComponent(ui.activeKitId)}/items/merge`, { kind, sourceId: item.id, targetId: dest.id });
             ui.activeKit = result.kit;
@@ -1193,10 +1186,10 @@ export function renderAssetKits(root, ctx, params = {}) {
 
   async function quickDeleteItem(kit, kind, itemId, label) {
     const ok = await confirmModal({
-      title: "移入回收站",
-      message: `确定将「${label || itemId}」从整个资产库移入回收站吗？关联章节 ${findEntity(kit, kind, itemId)?.chapterKeys?.length || 0} 个。（原图片文件会保留以防旧画布破图，可在回收站恢复或彻底清空）`,
+      title: "删除",
+      message: `确定将「${label || itemId}」从整个资产库删除吗？关联章节 ${findEntity(kit, kind, itemId)?.chapterKeys?.length || 0} 个。删除后无法撤销，重新盘点可再次识别。`,
       tone: "danger",
-      confirmText: "移入回收站",
+      confirmText: "删除",
     });
     if (!ok) return;
     try {
@@ -1204,7 +1197,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       if (ui.drawerItem?.kind === kind && ui.drawerItem?.itemId === itemId) ui.drawerItem = null;
       ui.selectedKeys.delete(`${kind}:${itemId}`);
       await refreshKits(kit.id);
-      toast("已移入回收站");
+      toast("已删除");
     } catch (e) {
       toast(e?.message || "删除失败", { type: "error" });
     }
@@ -1217,10 +1210,10 @@ export function renderAssetKits(root, ctx, params = {}) {
     }).filter(Boolean);
     if (!entries.length || ui.batchDeleting) return;
     const ok = await confirmModal({
-      title: `批量移入回收站（${entries.length} 项）`,
-      message: `确定将选中的 ${entries.length} 项资产从整个资产库移入回收站吗？涉及 ${new Set(entries.flatMap(e => findEntity(kit, e.kind, e.itemId)?.chapterKeys || [])).size} 章。（原图片文件会保留以防旧画布破图，可在回收站恢复或彻底清空）`,
+      title: `批量删除（${entries.length} 项）`,
+      message: `确定将选中的 ${entries.length} 项资产从整个资产库删除吗？涉及 ${new Set(entries.flatMap(e => findEntity(kit, e.kind, e.itemId)?.chapterKeys || [])).size} 章。删除后无法撤销，重新盘点可再次识别。`,
       tone: "danger",
-      confirmText: `移入回收站 (${entries.length})`,
+      confirmText: `删除 (${entries.length})`,
     });
     if (!ok) return;
     ui.batchDeleting = true;
@@ -1239,7 +1232,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       }
       clearSelection();
       await refreshKits(kit.id);
-      if (fail === 0) toast(`✓ 已将 ${done} 项资产移入回收站`);
+      if (fail === 0) toast(`✓ 已删除 ${done} 项资产`);
       else toast(`已移入 ${done} 项，${fail} 项失败`, { type: "error" });
     } finally {
       ui.batchDeleting = false;
@@ -1352,7 +1345,7 @@ export function renderAssetKits(root, ctx, params = {}) {
 
   function isKitItemInChapterFilter(kind, item) {
     if (!ui.chapterMatch) return true;
-    if (ui.chapterFilterKeys.every(key => item.blockedChapters?.includes(key) || item.detachedChapters?.includes(key))) return false;
+    if (ui.chapterFilterKeys.every(key => item.detachedChapters?.includes(key))) return false;
     if (ui.chapterFilterKeys.length > 0 && Array.isArray(item?.chapterKeys)) {
       if (item.chapterKeys.some((k) => ui.chapterFilterKeys.includes(k))) return true;
     }
@@ -1431,7 +1424,6 @@ export function renderAssetKits(root, ctx, params = {}) {
             defaultStyleId: pickedStyleId,
           });
           closeModal();
-          ui.showTrash = false;
           ui.drawerItem = null;
           await refreshKits(res?.kit?.id);
           toast(`✓ 已创建资产库「${name}」`);
@@ -2522,7 +2514,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       ...chapterActions(kind, item),
       embedded ? null : el("button", { type: "button", class: "btn btn-sm", onClick: () => openTransferModal(kind, itemId, item.name || item.title || "") }, "移动/复制"),
       el("button", { type: "button", class: "btn btn-sm btn-danger",
-        onClick: () => void quickDeleteItem(kit, kind, itemId, item.name || item.title) }, "全库移入回收站")
+        onClick: () => void quickDeleteItem(kit, kind, itemId, item.name || item.title) }, "从资产库删除")
     );
 
     return el("aside", { class: "ak-drawer" }, head, body, foot);
@@ -2623,8 +2615,8 @@ export function renderAssetKits(root, ctx, params = {}) {
       ].filter(Boolean).join(" · ") || "空库";
       return el("button", {
         type: "button",
-        class: "ak-kit-row" + (!ui.showTrash && k.id === ui.activeKitId ? " is-active" : ""),
-        onClick: () => { ui.showTrash = false; ui.drawerItem = null; clearSelection(); ui.activeKitId = k.id; void loadActiveKit(); },
+        class: "ak-kit-row" + (k.id === ui.activeKitId ? " is-active" : ""),
+        onClick: () => { ui.drawerItem = null; clearSelection(); ui.activeKitId = k.id; void loadActiveKit(); },
       },
         el("div", { class: "ak-kit-row-top" },
           el("span", { class: "ak-kit-row-name" }, k.name),
@@ -2634,7 +2626,6 @@ export function renderAssetKits(root, ctx, params = {}) {
       );
     };
 
-    const trashTotal = ui.kits.reduce((s, k) => s + (k.trashCount || 0), 0);
     const importZipInput = el("input", { type: "file", accept: ".zip,.handraw-kit.zip", class: "hidden" });
     importZipInput.addEventListener("change", async () => {
       const f = importZipInput.files?.[0];
@@ -2677,7 +2668,7 @@ export function renderAssetKits(root, ctx, params = {}) {
             targetKit: null,
             styles,
             ctx,
-            onCommitted: (id) => { ui.showTrash = false; ui.drawerItem = null; void refreshKits(id); },
+            onCommitted: (id) => { ui.drawerItem = null; void refreshKits(id); },
             onSwitchManual: () => void openNewKitModal(),
           })),
         }, "＋ AI 新建库"),
@@ -2690,56 +2681,12 @@ export function renderAssetKits(root, ctx, params = {}) {
         ...otherKits.map(makeKitRow),
         filteredKits.length ? null : el("p", { class: "muted" }, qk ? "没有匹配的资料库" : "正在加载…")
       ),
-      el("button", {
-        type: "button",
-        class: "ak-kit-row" + (ui.showTrash ? " is-active" : ""),
-        onClick: () => { ui.showTrash = true; ui.drawerItem = null; clearSelection(); paint(); },
-      }, el("span", null, `🗑 当前库回收站 (${kit?.trash?.length || 0})`))
     ));
 
     // Main area
     const main = el("section", { class: "ak-main" });
     if (!kit) {
       main.appendChild(el("div", { class: "muted", style: { padding: "40px", textAlign: "center" } }, "正在加载资产库…"));
-    } else if (ui.showTrash) {
-      const trash = Array.isArray(kit.trash) ? kit.trash : [];
-      main.appendChild(el("div", { class: "ak-hero" },
-        el("div", null,
-          el("h2", { style: { margin: 0, fontSize: "18px" } }, `🗑 回收站 · ${kit.name}`),
-          el("p", { class: "muted", style: { margin: "4px 0 0", fontSize: "12.5px" } }, "软删除的条目仍保留物理图片文件，防止历史画布破图；点击彻底清空才会删除文件。")
-        ),
-        trash.length ? el("button", {
-          type: "button",
-          class: "btn btn-danger btn-sm",
-          onClick: async () => {
-            const ok = await confirmModal({ title: "彻底清空回收站", message: `确定永久删除这 ${trash.length} 项及其托管图片文件吗？`, tone: "danger", confirmText: "彻底清空" });
-            if (!ok) return;
-            await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/trash/empty`, {});
-            await refreshKits(kit.id);
-            toast("✓ 已清空回收站");
-          },
-        }, "彻底清空") : null
-      ));
-      const list = el("div", { class: "ak-trash-list" });
-      if (!trash.length) {
-        list.appendChild(el("p", { class: "muted" }, "回收站为空"));
-      } else {
-        trash.forEach((tr) => {
-          list.appendChild(el("div", { class: "ak-trash-row" },
-            el("div", null, el("strong", null, tr.name || tr.itemId), el("span", { class: "muted", style: { marginLeft: "8px", fontSize: "11.5px" } }, `${tr.kind} · ${(tr.deletedAt || "").slice(0, 10)}`)),
-            el("button", {
-              type: "button",
-              class: "btn btn-sm",
-              onClick: async () => {
-                await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/trash/restore`, { trashId: tr.id });
-                await refreshKits(kit.id);
-                toast(`✓ 已恢复「${tr.name}」`);
-              },
-            }, "恢复")
-          ));
-        });
-      }
-      main.appendChild(list);
     } else {
       const hero = el("div", { class: "ak-hero" },
         el("div", { class: "row ak-library-title", style: { gap: "14px", alignItems: "center", minWidth: 0 } },
@@ -2809,7 +2756,7 @@ export function renderAssetKits(root, ctx, params = {}) {
               el("button", {
                 type: "button",
                 class: "btn btn-sm",
-                title: "导出为单个 .handraw-kit.zip（画风仅存 ID，不含回收站条目）",
+                title: "导出为单个 .handraw-kit.zip（画风仅存 ID）",
                 onClick: async () => {
                   try {
                     const resp = await fetch(`/api/asset-kits/${encodeURIComponent(kit.id)}/export`, {
@@ -2966,7 +2913,7 @@ export function renderAssetKits(root, ctx, params = {}) {
                   el("button", {
                     type: "button",
                     class: "icon-btn",
-                    title: "移入回收站",
+                    title: "删除",
                     style: { width: "26px", height: "26px", fontSize: "12px" },
                     onClick: (e) => { e.stopPropagation(); void quickDeleteItem(kit, "prompt", pm.id, pm.title); },
                   }, "🗑")
@@ -3037,7 +2984,7 @@ export function renderAssetKits(root, ctx, params = {}) {
               el("button", {
                 type: "button",
                 class: "ak-card-del",
-                title: ui.chapterFilterKeys.length ? "从所选章节移除" : "移入回收站",
+                title: ui.chapterFilterKeys.length ? "从所选章节移除" : "删除",
                 "aria-label": `删除 ${title}`,
                 onClick: (e) => {
                   e.stopPropagation();
@@ -3155,7 +3102,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         el("div", { class: "ak-filters" },
           itemSearch,
           el("select", { class: "select select-sm", "aria-label": "资产状态", onChange: e => { statusFilter = e.target.value; paint(); } },
-            ...["all", "待确认", "待更新", "待核对", "有屏蔽"].map(value => el("option", { value, selected: value === statusFilter }, value === "all" ? "全部状态" : value))),
+            ...["all", "待确认", "待更新", "待核对"].map(value => el("option", { value, selected: value === statusFilter }, value === "all" ? "全部状态" : value))),
           embedded && params.currentChapterKey ? el("button", { type: "button", class: "btn btn-sm", onClick: () => void applyKitChapterFilter(kit, [params.currentChapterKey]) }, "本章") : null,
           hasLinkedNovel ? el("button", {
             type: "button",
@@ -3201,7 +3148,7 @@ export function renderAssetKits(root, ctx, params = {}) {
             el("button", {
               type: "button", class: "btn btn-sm btn-danger", disabled: ui.batchDeleting,
               onClick: () => ui.chapterFilterKeys.length ? void detachChapters(selected) : void batchDeleteSelected(kit),
-            }, ui.batchDeleting ? "删除中…" : `${ui.chapterFilterKeys.length ? "从所选章节移除" : "移入回收站"} (${count})`)
+            }, ui.batchDeleting ? "删除中…" : `${ui.chapterFilterKeys.length ? "从所选章节移除" : "删除"} (${count})`)
           );
           if (selected.length) actions.appendChild(el("button", {
             type: "button", class: "btn btn-sm btn-primary",

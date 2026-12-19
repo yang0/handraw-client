@@ -18738,20 +18738,6 @@ dialog.modal-resource-editor .modal-body {
   color: var(--muted, #7a7064);
   font-weight: 600;
 }
-.ak-trash-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.ak-trash-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 10px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--line, #e6dccd);
-  background: var(--card, #fffdf9);
-}
 .ak-empty-state {
   grid-column: 1 / -1;
   padding: 48px 20px;

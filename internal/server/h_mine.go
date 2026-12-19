@@ -864,19 +864,12 @@ func (s *Server) deleteMineDoc(kind, id string) (bool, error) {
 			if defKit.Refs[i].Source == "skill" || defKit.Refs[i].Source == "official" {
 				return false, bad("无法删除此参考图")
 			}
-			cp := defKit.Refs[i]
+			before := collectActiveKitImagePaths(defKit)
 			defKit.Refs = append(defKit.Refs[:i], defKit.Refs[i+1:]...)
-			defKit.Trash = append(defKit.Trash, AssetTrashItem{
-				ID:        "tr_" + newShortID(),
-				Kind:      "ref",
-				ItemID:    cp.ID,
-				Name:      cp.Name,
-				DeletedAt: time.Now().UTC().Format(time.RFC3339),
-				Ref:       &cp,
-			})
 			if _, err := s.saveAssetKitDocUnlocked(defKit); err != nil {
 				return false, err
 			}
+			s.removeUnusedKitFiles(defKit, before)
 			s.RemoveAutoShareByTarget(id)
 			return false, nil
 		}

@@ -81,7 +81,6 @@ export function renderNovelAssetsScan(host, {
     designEphemeral: false,
     job: null,
     report: null,
-    tombstones: { characters: [], props: [], scenes: [] },
     designingIds: new Set(),
     stopping: false,
     kitId: "",
@@ -254,13 +253,6 @@ export function renderNovelAssetsScan(host, {
       st.report = lRes.report;
       adoptInferredWorld(st.report);
     }
-    if (lRes?.tombstones) {
-      st.tombstones = {
-        characters: lRes.tombstones.characters || [],
-        props: lRes.tombstones.props || [],
-        scenes: lRes.tombstones.scenes || [],
-      };
-    }
     if (sRes?.job) {
       st.job = sRes.job;
       if (sRes.job.report) {
@@ -341,86 +333,6 @@ export function renderNovelAssetsScan(host, {
     } finally {
       st.designingIds.delete(key);
     }
-  }
-
-  function setTombstones(tb) {
-    if (!tb) return;
-    st.tombstones = {
-      characters: Array.isArray(tb.characters) ? tb.characters : [],
-      props: Array.isArray(tb.props) ? tb.props : [],
-      scenes: Array.isArray(tb.scenes) ? tb.scenes : [],
-    };
-  }
-
-  function tombstoneTotal() {
-    return (st.tombstones?.characters?.length || 0) + (st.tombstones?.props?.length || 0) + (st.tombstones?.scenes?.length || 0);
-  }
-
-  function openTombstonesModal() {
-    const body = el("div", { class: "col", style: { gap: "10px", maxHeight: "60vh", overflowY: "auto" } });
-    const renderBody = () => {
-      clear(body);
-      const tot = tombstoneTotal();
-      if (tot === 0) {
-        body.appendChild(el("p", { class: "muted", style: { margin: "8px 0" } }, "当前屏蔽名单为空。"));
-        return;
-      }
-      body.appendChild(el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "名单中的名称在重新扫描时会被自动跳过；点击条目上的 ✕ 可解除屏蔽，或点击底部「清空全部屏蔽名单」。"));
-      const groups = [
-        ["character", "👤 角色 / 妖兽", st.tombstones.characters || []],
-        ["prop", "🗡️ 道具", st.tombstones.props || []],
-        ["scene", "🏞️ 场景", st.tombstones.scenes || []],
-      ];
-      groups.forEach(([kind, label, list]) => {
-        if (!list.length) return;
-        const wrap = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-          ...list.map((name) => el("span", { class: "ani-info-chip", style: { display: "inline-flex", alignItems: "center", gap: "4px", padding: "3px 8px" } },
-            name,
-            el("button", {
-              type: "button",
-              class: "pc-link-btn",
-              style: { fontSize: "11px", lineHeight: 1, padding: "0 2px" },
-              title: `解除屏蔽「${name}」`,
-              onClick: async () => {
-                try {
-                  const res = await api("POST", "/api/novel-studio/assets/scan/tombstones/clear", { dir: projectDir, kind, name });
-                  setTombstones(res?.tombstones);
-                  renderBody();
-                  paint();
-                } catch (e) {
-                  toast(e?.message || "操作失败", { type: "error" });
-                }
-              },
-            }, "✕")
-          ))
-        );
-        body.appendChild(el("div", { class: "col", style: { gap: "4px" } },
-          el("strong", { style: { fontSize: "12.5px" } }, `${label}（${list.length}）`),
-          wrap
-        ));
-      });
-    };
-    renderBody();
-    const closeBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => closeModal() }, "关闭");
-    const clearAllBtn = el("button", {
-      type: "button",
-      class: "btn btn-sm btn-danger",
-      disabled: tombstoneTotal() === 0,
-      onClick: async () => {
-        clearAllBtn.disabled = true;
-        try {
-          const res = await api("POST", "/api/novel-studio/assets/scan/tombstones/clear", { dir: projectDir, clearAll: true });
-          setTombstones(res?.tombstones || { characters: [], props: [], scenes: [] });
-          closeModal();
-          paint();
-          toast("✓ 已清空屏蔽名单，现在可以重新扫描（已有缓存将秒级命中）");
-        } catch (e) {
-          clearAllBtn.disabled = false;
-          toast(e?.message || "清空失败", { type: "error" });
-        }
-      },
-    }, `清空全部屏蔽名单 (${tombstoneTotal()})`);
-    showModal("扫描屏蔽名单", body, [closeBtn, clearAllBtn], { className: "modal-wide" });
   }
 
   // Keep the shared grid mounted while the scan configuration is repainted.
@@ -534,13 +446,7 @@ export function renderNovelAssetsScan(host, {
               onClick: () => void stopScan(),
             }, st.stopping ? "终止中…" : "⏹ 终止扫描")
           : el("button", { type: "button", class: "btn btn-primary", disabled: flatChapters.length === 0, onClick: () => void startScan() }, "✨ 开始通盘扫描"),
-        tombstoneTotal() > 0 ? el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          style: { color: "#9a3412", borderColor: "rgba(194,65,12,0.35)", background: "rgba(194,65,12,0.06)" },
-          title: "查看或清空扫描屏蔽名单（名单中的条目重扫时会自动跳过）",
-          onClick: () => openTombstonesModal(),
-        }, `🚫 已屏蔽 ${tombstoneTotal()} 条 · 管理/清空`) : null
+
       )
     );
 

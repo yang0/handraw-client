@@ -480,7 +480,7 @@ func (s *Server) canvasNovelBibleSave(w http.ResponseWriter, r *http.Request) (a
 		}
 		kit = &AssetKit{ID: rawID, Name: norm.Title}
 	}
-	kit.ApplyNovelBible(norm, kit.Tombstones)
+	kit.ApplyNovelBible(norm)
 	saved, err := s.saveAssetKitDocUnlocked(kit)
 	if err != nil {
 		return nil, err

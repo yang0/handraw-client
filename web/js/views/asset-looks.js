@@ -11,7 +11,7 @@ export function chapterLook(character, keys) {
 }
 
 export function includedInChapter(item, key) {
-  return !item.blockedChapters?.includes(key) && !item.detachedChapters?.includes(key);
+  return !item.detachedChapters?.includes(key);
 }
 
 export function chapterCast(characters, chapterKey, text) {
