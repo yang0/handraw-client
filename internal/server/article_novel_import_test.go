@@ -265,3 +265,22 @@ func TestArticleNovelCommitIndexedExtractMergeSplitSync(t *testing.T) {
 		t.Fatalf("expected 3 on re-extract, got %+v", extRes2)
 	}
 }
+
+func TestArticleNovelPreserveLongChapters(t *testing.T) {
+	first := "第一章 山门\n" + strings.Repeat("山间落雨。\n", 9000)
+	second := "第二章 归途\n" + strings.Repeat("雨过天晴。\n", 8000)
+	for _, tc := range []struct{ strategy, pattern string }{
+		{"auto", ""}, {"regex", "^第.+章"}, {"regex", "["},
+	} {
+		for _, target := range []int{1000, 3000, 8000} {
+			res, full := runAdaptiveNovelSplit(first+second, tc.strategy, tc.pattern, target)
+			if len(full) != 2 || len(res.Chapters) != 2 || full[0].ByteStart != 0 || full[0].ByteEnd != len(first) || full[1].ByteStart != len(first) || full[1].ByteEnd != len(first+second) {
+				t.Fatalf("%s target=%d: %s count=%d", tc.strategy, target, res.Strategy, len(full))
+			}
+		}
+	}
+	_, one := runAdaptiveNovelSplit(first, "auto", "", 3000)
+	if len(one) != 1 || one[0].ByteEnd != len(first) {
+		t.Fatalf("single chapter split into %d", len(one))
+	}
+}

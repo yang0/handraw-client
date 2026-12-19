@@ -453,7 +453,7 @@ func cleanHeadingDisplayTitle(raw string, isSep bool) string {
 	return s
 }
 
-func buildChaptersFromBreakLines(text string, spans []novelLineSpan, breaks []int, titles []string, isSep bool, maxSingleRunes int) []articleNovelSplitChapter {
+func buildChaptersFromBreakLines(text string, spans []novelLineSpan, breaks []int, titles []string, isSep bool) []articleNovelSplitChapter {
 	if len(spans) == 0 {
 		return nil
 	}
@@ -533,15 +533,6 @@ func buildChaptersFromBreakLines(text string, spans []novelLineSpan, breaks []in
 	for _, sg := range segs {
 		chunk := text[sg.byteStart:sg.byteEnd]
 		rc := utf8.RuneCountInString(strings.TrimSpace(chunk))
-		if maxSingleRunes > 0 && rc > maxSingleRunes {
-			sub := splitTextByTargetRunes(chunk, maxSingleRunes/2, sg.byteStart)
-			for si, sc := range sub {
-				sc.Title = fmt.Sprintf("%s（%d/%d）", sg.title, si+1, len(sub))
-				sc.Index = len(out)
-				out = append(out, sc)
-			}
-			continue
-		}
 		out = append(out, articleNovelSplitChapter{
 			Index:         len(out),
 			Title:         sg.title,
@@ -658,6 +649,11 @@ func scoreRuleMatch(text string, spans []novelLineSpan, spec novelRuleSpec, hits
 		return -1
 	}
 	if len(hits) == 1 && totalRunes > 9000 {
+		// A single titled chapter may itself be a long import. Prefer a
+		// repeated heading pattern over an isolated prologue or epilogue.
+		if (spec.id == "cn_chapter" || spec.id == "en_chapter") && utf8.RuneCountInString(strings.TrimSpace(text[:spans[hits[0]].byteStart])) < 80 {
+			return 75
+		}
 		return -1
 	}
 	lens := make([]int, 0, len(hits))
@@ -680,9 +676,9 @@ func scoreRuleMatch(text string, spans []novelLineSpan, spec novelRuleSpec, hits
 		return -1
 	}
 	score := spec.priority
-	if median >= 500 && median <= 22000 {
+	if median >= 500 {
 		score += 25
-	} else if median >= 250 && median <= 35000 {
+	} else if median >= 250 {
 		score += 10
 	} else {
 		score -= 20
@@ -713,11 +709,6 @@ func splitNovelLines(text string, spans []novelLineSpan, strategy, customRegex s
 	}
 	totalRunes := utf8.RuneCountInString(strings.TrimSpace(text))
 
-	maxSingle := targetRunes * 6
-	if maxSingle < 24000 {
-		maxSingle = 24000
-	}
-
 	res := articleNovelSplitResult{
 		TotalRunes: totalRunes,
 	}
@@ -734,18 +725,10 @@ func splitNovelLines(text string, spans []novelLineSpan, strategy, customRegex s
 	switch strat {
 	case "regex":
 		pat := strings.TrimSpace(customRegex)
-		if pat == "" {
-			res.Warnings = append(res.Warnings, "未提供自定义正则，已退回按字数切分")
-			fullChapters = splitTextByTargetRunes(text, targetRunes, 0)
-			res.Strategy = "length"
-			res.StrategyLabel = fmt.Sprintf("按字数切分（约 %d 字/段）", targetRunes)
-			res.Confidence = "low"
-		} else if re, err := regexp.Compile(pat); err != nil {
-			res.Warnings = append(res.Warnings, "正则表达式无效："+err.Error())
-			fullChapters = splitTextByTargetRunes(text, targetRunes, 0)
-			res.Strategy = "length"
-			res.StrategyLabel = "正则无效（暂按字数预览）"
-			res.Confidence = "low"
+		if re, err := regexp.Compile(pat); err != nil || pat == "" {
+			res, fullChapters = splitNovelLines(text, spans, "auto", "", targetRunes)
+			res.Warnings = append(res.Warnings, "自定义正则为空或无效，已使用本地自动识别。")
+			return res, fullChapters
 		} else {
 			spec := novelRuleSpec{id: "regex", label: "自定义正则", re: re}
 			hits := matchRuleBreaks(spans, spec)
@@ -760,7 +743,7 @@ func splitNovelLines(text string, spans []novelLineSpan, strategy, customRegex s
 				}}
 				res.Confidence = "low"
 			} else {
-				fullChapters = buildChaptersFromBreakLines(text, spans, hits, nil, false, 0)
+				fullChapters = buildChaptersFromBreakLines(text, spans, hits, nil, false)
 				res.Confidence = "high"
 			}
 			res.Strategy = "regex"
@@ -797,7 +780,7 @@ func splitNovelLines(text string, spans []novelLineSpan, strategy, customRegex s
 			}
 		}
 		if bestScore >= 75 && len(bestHits) > 0 {
-			fullChapters = buildChaptersFromBreakLines(text, spans, bestHits, nil, bestSpec.isSeparator, maxSingle)
+			fullChapters = buildChaptersFromBreakLines(text, spans, bestHits, nil, bestSpec.isSeparator)
 			res.Strategy = bestSpec.id
 			res.StrategyLabel = bestSpec.label
 			if bestScore >= 110 {
