@@ -21517,3 +21517,22 @@ dialog.sc-gallery-full[open] { display:grid; grid-template-rows:auto minmax(0,1f
 .ak-official-info .row, .ak-official-info p { grid-column:1/-1; margin:0; flex-wrap:wrap; font-size:13px; line-height:1.6; }
 .ak-official-info strong { font-size:17px; }
 .ak-official-info .btn { grid-column:2; grid-row:2; }
+
+.nsr-mark-toggle[hidden] { display:none; }
+.nsr-mark-toggle[aria-pressed="true"] { color:#ad4128; background:#fff1e8; border-color:#edb8a5; }
+.nsr-mention { text-decoration: underline dotted var(--mark-color) 1.5px; text-underline-offset:.24em; cursor:help; border-radius:3px; }
+.nsr-mention:hover,.nsr-mention:focus-visible { background:var(--mark-bg); text-decoration-style:solid; }
+.nsr-asset-preview {
+  position:fixed; z-index:10000; pointer-events:none; box-sizing:border-box;
+  width:min(330px,calc(100vw - 24px)); padding:14px;
+  border:1px solid #decdb7; border-radius:14px 15px 12px 16px;
+  background:#fffaf1; color:#392b22;
+  box-shadow:0 9px 28px #4d2f1926,0 2px 4px #4d2f1912;
+  max-height:calc(100vh - 24px); overflow:hidden;
+}
+.nsr-preview-head { display:flex; align-items:center; gap:9px; }
+.nsr-preview-head strong { font: bold 19px/1.4 "Songti SC",SimSun,serif; overflow-wrap:anywhere; }
+.nsr-preview-head small { padding:2px 7px; border-radius:5px; color:white; font-size:12px; flex:none; }
+.nsr-preview-head span { margin-left:auto; color:#866954; font-size:12px; }
+.nsr-asset-preview img { display:block; width:100%; max-height:min(250px,50vh); object-fit:contain; border-radius:8px; margin-top:10px; }
+.nsr-asset-preview p { margin:9px 0 0; font-size:14px; line-height:1.75; display:-webkit-box; -webkit-line-clamp:8; -webkit-box-orient:vertical; overflow:hidden; }

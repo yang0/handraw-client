@@ -351,10 +351,12 @@ export async function renderNovelStudio(host, {
   async function refreshReadiness() {
     if (!st.activeDir) return st.readiness;
     const kitId = st.manifest?.assetKitId || "";
+    const dir = st.activeDir;
     const [kitRes, scanRes] = await Promise.all([
       kitId ? api("GET", `/api/asset-kits/${encodeURIComponent(kitId)}`).catch(() => null) : Promise.resolve(null),
       api("GET", `/api/novel-studio/assets/scan/last?dir=${encodeURIComponent(st.activeDir)}`).catch(() => null),
     ]);
+    if (dir !== st.activeDir || kitId !== (st.manifest?.assetKitId || "")) return st.readiness;
     const kit = kitRes?.kit || null;
     const chars = Array.isArray(kit?.characters) ? kit.characters : [];
     const castCount = chars.filter(charHasTurnaround).length;
@@ -371,6 +373,7 @@ export async function renderNovelStudio(host, {
       castCount,
       pendingScanCount,
     };
+    st.disposeTab?.setKit?.(kit);
     syncNavStatus();
     return st.readiness;
   }
@@ -948,7 +951,7 @@ export async function renderNovelStudio(host, {
     const makeStepTab = (id, num, lbl, dotKey = "") => el("button", {
       type: "button",
       class: "ns-tab-btn ns-tab-step" + (st.tab === id ? " is-active" : ""),
-      onClick: () => { st.tab = id; paintMain(); },
+      onClick: () => { st.tab = id; paintMain(); if (id === "read") void refreshReadiness(); },
     },
       num ? el("span", { class: "ns-step-num" }, String(num)) : null,
       el("span", null, lbl),
@@ -995,6 +998,7 @@ export async function renderNovelStudio(host, {
 
     if (st.tab === "read") {
       st.disposeTab = renderNovelReader(stage, {
+        assetKit: st.readiness.kit?.id === st.manifest?.assetKitId ? st.readiness.kit : null,
         projectDir: st.activeDir,
         chapterData: st.chapterData,
         chapterIndex: Math.max(0, curIdx),

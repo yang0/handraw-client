@@ -1,3 +1,4 @@
+import { markReaderAssets } from "./reader-assets.js";
 import { api, clear, copyText, el, toast } from "../api.js";
 
 const RE_SCRIPT_LIKE = /(?:^|\n)(?:##\s*(?:场|EP)\d|\d+-\d+\s+(?:日|夜|昼|傍晚|清晨)\s+(?:内|外)|[△▲]\s*|\[(?:场景|画面|旁白)\])/m;
@@ -109,6 +110,7 @@ function renderProseParagraphs(text, emptyHint = "暂无内容") {
  */
 export function renderNovelReader(host, {
   projectDir,
+  assetKit = null,
   chapterData, // response from GET /api/novel-studio/chapter/read
   chapterIndex = 0,
   totalChapters = 0,
@@ -181,7 +183,20 @@ export function renderNovelReader(host, {
     paint();
   }
 
+  let unmark;
+  let enabled = localStorage.getItem("handraw.reader.markAssets") !== "off";
+  function annotate() {
+    unmark?.();
+    const scroll = root.querySelector(".nsr-scroll");
+    const toggle = root.querySelector(".nsr-mark-toggle");
+    toggle.hidden = !assetKit || editingOriginal;
+    toggle.setAttribute("aria-pressed", String(enabled));
+    unmark = enabled && assetKit && !editingOriginal ? markReaderAssets(scroll, assetKit, chapterData) : null;
+  }
+
   function paint() {
+    unmark?.();
+    unmark = null;
     clear(root);
     const hasAdapt = Boolean((chapterData.adaptationText || "").trim());
     const pct = totalChapters > 0 ? Math.round(((chapterIndex + 1) / totalChapters) * 100) : 0;
@@ -213,6 +228,14 @@ export function renderNovelReader(host, {
         (chapterData.sourceChapters?.length || 0) > 1 ? el("span", { class: "ani-info-chip" }, `合集（${chapterData.sourceChapters.length} 章）`) : null
       ),
       el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+        el("button", {
+          type: "button", class: "btn btn-sm nsr-mark-toggle", title: "标出正文中的资产，悬停查看设定",
+          onClick: () => {
+            enabled = !enabled;
+            localStorage.setItem("handraw.reader.markAssets", enabled ? "on" : "off");
+            annotate();
+          },
+        }, "资产标注"),
         prefsBtn,
         curMode !== "adaptation" && (chapterData.sourceChapters?.length || 0) <= 1 ? (
           editingOriginal
@@ -328,11 +351,15 @@ export function renderNovelReader(host, {
       scroll.appendChild(page);
     }
 
-    root.append(topbar, prefsBar, scroll);
+    root.append(topbar, ...(prefsBar ? [prefsBar] : []), scroll);
+    annotate();
   }
 
   paint();
-  return () => {
+  const dispose = () => {
+    unmark?.();
     window.removeEventListener("keydown", onKeydown);
   };
+  dispose.setKit = kit => { assetKit = kit; annotate(); };
+  return dispose;
 }
