@@ -609,7 +609,6 @@ export async function renderAssetKits(root, ctx, params = {}) {
     styleFilter: "",
     drawerItem: null, // { kind, itemId, lookId? }
     showTrash: false,
-    selectMode: false,
     selectedKeys: new Set(),
     batchDeleting: false,
     batchGenJob: null,
@@ -781,7 +780,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
     }
   }
 
-  async function openBatchGenerateModal(kit, preselectedKeys = null) {
+  async function openBatchGenerateModal(kit, selected) {
     if (!kit) return;
     try {
       const [styles, modRes, createMod] = await Promise.all([
@@ -789,61 +788,12 @@ export async function renderAssetKits(root, ctx, params = {}) {
         api("GET", "/api/models").catch(() => ({})),
         import("./create.js").catch(() => null),
       ]);
-
-    const allItems = [
-      ...(kit.characters || []).map((c) => {
-        const looks = Array.isArray(c.looks) && c.looks.length ? c.looks : [{ id: "look_base", label: "默认常态", refSpecs: c.refSpecs || [] }];
-        const primThumb = getCharacterThumb(c);
-        const missingLooks = looks.filter((lk, i) => !(lk?.refSpecs?.[0]?.path || lk?.refSpecs?.[0]?.localPath || (i === 0 && primThumb))).length;
-        return { key: `character:${c.id}`, kind: "character", id: c.id, name: c.name, thumb: primThumb, hasImg: Boolean(primThumb), lookCount: looks.length, missingLooks, sub: c.roleTag || "角色" };
-      }),
-      ...(kit.props || []).map((p) => {
-        const thumb = getPropThumb(p);
-        return { key: `prop:${p.id}`, kind: "prop", id: p.id, name: p.name, thumb, hasImg: Boolean(thumb), lookCount: 1, missingLooks: thumb ? 0 : 1, sub: "道具" };
-      }),
-      ...(kit.scenes || []).map((s) => {
-        const thumb = getSceneThumb(s);
-        return { key: `scene:${s.id}`, kind: "scene", id: s.id, name: s.name, thumb, hasImg: Boolean(thumb), lookCount: 1, missingLooks: thumb ? 0 : 1, sub: "场景" };
-      }),
-    ];
-    if (!allItems.length) {
-      toast("当前资产库还没有可生图的角色、道具或场景", { type: "warn" });
-      return;
-    }
-
-    const picked = new Set();
-    let skipExisting = true;
-    if (preselectedKeys && preselectedKeys.size > 0) {
-      allItems.forEach((it) => { if (preselectedKeys.has(it.key)) picked.add(it.key); });
-      if (Array.from(picked).every((k) => allItems.find((x) => x.key === k)?.hasImg)) {
-        skipExisting = false;
-      }
-    } else if (ui.chapterMatch) {
-      // When browsing a chapter subset in the Asset Kit, pre-select missing assets from those chapters.
-      allItems.forEach((it) => {
-        const hit = (it.kind === "character" && ui.chapterMatch.charIds.has(it.id))
-          || (it.kind === "prop" && ui.chapterMatch.propIds.has(it.id))
-          || (it.kind === "scene" && ui.chapterMatch.sceneIds.has(it.id));
-        if (hit && !it.hasImg) picked.add(it.key);
-      });
-      if (picked.size === 0) {
-        allItems.forEach((it) => {
-          const hit = (it.kind === "character" && ui.chapterMatch.charIds.has(it.id))
-            || (it.kind === "prop" && ui.chapterMatch.propIds.has(it.id))
-            || (it.kind === "scene" && ui.chapterMatch.sceneIds.has(it.id));
-          if (hit) picked.add(it.key);
-        });
-        if (picked.size > 0) skipExisting = false;
-      }
-    } else {
-      allItems.forEach((it) => { if (!it.hasImg) picked.add(it.key); });
-      if (picked.size === 0) {
-        allItems.forEach((it) => picked.add(it.key));
-        skipExisting = false;
-      }
-    }
-
-    let filterKind = "all";
+    const allItems = selected.map(({ kind, item, hasImg }) => {
+      const looks = kind === "character" && Array.isArray(item.looks) && item.looks.length ? item.looks : [{}];
+      const missingLooks = looks.filter((look, i) => !(look?.refSpecs?.[0]?.path || look?.refSpecs?.[0]?.localPath || (i === 0 && hasImg))).length;
+      return { kind, item, hasImg, lookCount: looks.length, missingLooks };
+    });
+    let skipExisting = allItems.some(it => !it.hasImg);
     let styleId = kit.defaultStyleId || "";
     let savedImgModel = "";
     try { savedImgModel = localStorage.getItem(AK_BATCH_IMG_MODEL_KEY) || ""; } catch {}
@@ -852,13 +802,11 @@ export async function renderAssetKits(root, ctx, params = {}) {
     let concurrency = 3;
     let includeExtraLooks = false;
 
-    const listEl = el("div", { class: "ak-bg-list" });
     const startBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "✨ 开始生成");
 
     const calcPlannedImages = () => {
       let n = 0;
       for (const it of allItems) {
-        if (!picked.has(it.key)) continue;
         if (it.kind === "character" && includeExtraLooks) {
           n += skipExisting ? it.missingLooks : it.lookCount;
         } else {
@@ -871,40 +819,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
     const syncSummary = () => {
       const n = calcPlannedImages();
       startBtn.disabled = n === 0;
-      startBtn.textContent = n > 0 ? `✨ 开始生成 ${n} 张` : "请先勾选待生图条目";
-    };
-
-    const renderList = () => {
-      clear(listEl);
-      const vis = allItems.filter((it) => filterKind === "all" || it.kind === filterKind);
-      if (!vis.length) {
-        listEl.appendChild(el("p", { class: "muted", style: { margin: "12px 4px", fontSize: "12.5px" } }, "该分类下暂无条目"));
-        return;
-      }
-      vis.forEach((it) => {
-        const isOn = picked.has(it.key);
-        const chk = el("input", { type: "checkbox", checked: isOn });
-        const toggle = () => {
-          if (picked.has(it.key)) picked.delete(it.key);
-          else picked.add(it.key);
-          chk.checked = picked.has(it.key);
-          row.classList.toggle("is-picked", chk.checked);
-          syncSummary();
-        };
-        chk.addEventListener("click", (e) => { e.stopPropagation(); toggle(); });
-        const row = el("div", { class: "ak-bg-row" + (isOn ? " is-picked" : ""), onClick: toggle },
-          chk,
-          it.thumb ? el("img", { class: "ak-bg-thumb", src: localImg(it.thumb), alt: it.name }) : el("span", { class: "ak-bg-thumb" }, "无图"),
-          el("div", { class: "col", style: { minWidth: "0", flex: "1", gap: "1px" } },
-            el("strong", { style: { fontSize: "12px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, it.name),
-            el("span", { class: "muted", style: { fontSize: "10.5px" } },
-              `${it.sub}${it.lookCount > 1 ? ` · ${it.lookCount} 造型` : ""}${it.hasImg ? " · 已有图" : ""}`
-            )
-          )
-        );
-        listEl.appendChild(row);
-      });
-      syncSummary();
+      startBtn.textContent = n > 0 ? `✨ 开始生成 ${n} 张` : "没有待生成的图片";
     };
 
     const styleBtn = el("button", { type: "button", class: "ak-style-cover-btn is-compact" });
@@ -958,23 +873,8 @@ export async function renderAssetKits(root, ctx, params = {}) {
     const extraChk = el("input", { type: "checkbox", checked: includeExtraLooks });
     extraChk.addEventListener("change", () => { includeExtraLooks = extraChk.checked; syncSummary(); });
 
-    const catRow = el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } });
-    const catDefs = [["all", "全部"], ["character", "角色/妖兽"], ["prop", "道具"], ["scene", "场景"]];
-    const renderCatRow = () => {
-      clear(catRow);
-      catDefs.forEach(([k, lbl]) => {
-        const cnt = k === "all" ? allItems.length : allItems.filter((x) => x.kind === k).length;
-        catRow.appendChild(el("button", {
-          type: "button",
-          class: "nsrw-chip" + (filterKind === k ? " is-used" : ""),
-          onClick: () => { filterKind = k; renderCatRow(); renderList(); },
-        }, `${lbl} (${cnt})`));
-      });
-    };
-    renderCatRow();
-
     startBtn.addEventListener("click", async () => {
-      const itemsPayload = allItems.filter((it) => picked.has(it.key)).map((it) => ({ kind: it.kind, itemId: it.id }));
+      const itemsPayload = allItems.map(({ kind, item }) => ({ kind, itemId: item.id }));
       if (!itemsPayload.length) return;
       startBtn.disabled = true;
       startBtn.textContent = "启动中…";
@@ -1013,32 +913,23 @@ export async function renderAssetKits(root, ctx, params = {}) {
         el("label", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "11.5px" } }, el("span", { class: "muted" }, "清晰度"), resSel),
         el("label", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "11.5px" } }, el("span", { class: "muted" }, "并发"), concSel)
       ),
-      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-        catRow,
-        el("div", { class: "row", style: { gap: "6px" } },
-          el("button", { type: "button", class: "pc-link-btn", style: { fontSize: "11.5px" }, onClick: () => { picked.clear(); allItems.filter((x) => !x.hasImg).forEach((x) => picked.add(x.key)); renderList(); } }, "全选无图项"),
-          el("button", { type: "button", class: "pc-link-btn", style: { fontSize: "11.5px" }, onClick: () => { allItems.filter((x) => filterKind === "all" || x.kind === filterKind).forEach((x) => picked.add(x.key)); renderList(); } }, "全选当前"),
-          el("button", { type: "button", class: "pc-link-btn", style: { fontSize: "11.5px" }, onClick: () => { picked.clear(); renderList(); } }, "清空")
-        )
-      ),
-      listEl,
+      el("div", { class: "muted" }, `待生图资产 ${allItems.length} 项 · ${allItems.slice(0, 5).map(it => it.item.name).join("、")}${allItems.length > 5 ? "…" : ""}`),
       el("div", { class: "row", style: { gap: "14px", alignItems: "center", flexWrap: "wrap", fontSize: "12px" } },
         el("label", { class: "row", style: { gap: "5px", alignItems: "center", cursor: "pointer" } }, skipChk, el("span", null, "跳过已有图片")),
         el("label", { class: "row", style: { gap: "5px", alignItems: "center", cursor: "pointer" }, title: "默认只生成每个角色的主造型三视图；勾选后额外生成其余造型并自动锁脸" }, extraChk, el("span", null, "同时生成角色附加造型（自动锁脸）"))
       )
     );
-    renderList();
+    syncSummary();
     showModal(`✨ 批量生图 · ${kit.name}`, body, [
       el("button", { type: "button", class: "btn btn-sm", onClick: () => closeModal() }, "取消"),
       startBtn,
-    ], { className: "modal-wide" });
+    ]);
     } catch (e) {
       toast(`打开批量生图弹窗失败：${e?.message || "请重试"}`, { type: "error" });
     }
   }
 
   function clearSelection() {
-    ui.selectMode = false;
     ui.selectedKeys.clear();
   }
 
@@ -1212,6 +1103,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
     ui.chapterFilterTitles = [];
     ui.chapterMatch = null;
     try {
+      if (ui.activeKit?.id !== ui.activeKitId) clearSelection();
       const res = await api("GET", `/api/asset-kits/${encodeURIComponent(ui.activeKitId)}`);
       ui.activeKit = res?.kit || null;
     } catch {
@@ -2620,42 +2512,70 @@ export async function renderAssetKits(root, ctx, params = {}) {
       );
 
       const itemSearch = el("input", { class: "input input-sm", style: { width: "220px" }, value: ui.itemQuery, placeholder: "搜索名称或描述…" });
-      itemSearch.addEventListener("input", () => { ui.itemQuery = itemSearch.value; paint(); });
+      itemSearch.addEventListener("input", (event) => {
+        if (event.isComposing) return;
+        const caret = itemSearch.selectionStart;
+        ui.itemQuery = itemSearch.value;
+        paint();
+        const next = root.querySelector(".ak-toolbar input");
+        next.focus();
+        next.setSelectionRange(caret, caret);
+      });
 
       const qi = ui.itemQuery.trim().toLowerCase();
       const matchText = (...parts) => !qi || parts.some((p) => String(p || "").toLowerCase().includes(qi));
-      const visibleKeys = [];
+      const checks = new Map();
+      const generatable = new Map();
+      function selectionCheck(key, title, className) {
+        const check = el("input", {
+          type: "checkbox", class: className, checked: ui.selectedKeys.has(key),
+          disabled: ui.batchDeleting, "aria-label": `选择 ${title}`,
+          onClick: e => { e.stopPropagation(); togglePick(key); },
+        });
+        checks.set(key, check);
+        return check;
+      }
+      function updateCheck(key, checked) {
+        const check = checks.get(key);
+        check.checked = checked;
+        check.closest(".ak-card, .ak-prompt-card").classList.toggle("is-checked", checked);
+      }
+      function togglePick(key) {
+        if (ui.batchDeleting) return;
+        if (!ui.selectedKeys.delete(key)) ui.selectedKeys.add(key);
+        updateCheck(key, ui.selectedKeys.has(key));
+        syncSelection();
+      }
+      function setSelection(keys) {
+        ui.selectedKeys = new Set(keys);
+        checks.forEach((_, key) => updateCheck(key, ui.selectedKeys.has(key)));
+        syncSelection();
+      }
 
       const content = el("div", { class: "ak-content" });
       if (ui.tab === "prompt") {
-        const prompts = (kit.prompts || []).filter((p) => (ui.promptCat === "all" || p.category === ui.promptCat) && matchText(p.title, p.content, (p.tags || []).join(" ")));
+        const prompts = visPromptsAll.filter((p) => (ui.promptCat === "all" || p.category === ui.promptCat) && matchText(p.title, p.content, (p.tags || []).join(" ")));
         const pGrid = el("div", { class: "ak-prompt-grid" });
         if (!prompts.length) {
           pGrid.appendChild(el("p", { class: "muted" }, "暂无提示词片段，点击右上「＋ 新建提示词」添加纯文本模板（支持 {{变量}}）。"));
         } else {
           prompts.forEach((pm) => {
             const pKey = `prompt:${pm.id}`;
-            visibleKeys.push(pKey);
-            const isChecked = ui.selectMode && ui.selectedKeys.has(pKey);
-            const togglePick = () => {
-              if (ui.selectedKeys.has(pKey)) ui.selectedKeys.delete(pKey);
-              else ui.selectedKeys.add(pKey);
-              paint();
-            };
+            const isChecked = ui.selectedKeys.has(pKey);
             pGrid.appendChild(el("div", {
               class: "ak-prompt-card" + (ui.drawerItem?.kind === "prompt" && ui.drawerItem?.itemId === pm.id ? " is-active" : "") + (isChecked ? " is-checked" : ""),
-              onClick: () => {
-                if (ui.selectMode) { togglePick(); return; }
+              onClick: (event) => {
+                if (ui.selectedKeys.size || event.ctrlKey || event.metaKey) return togglePick(pKey);
                 ui.drawerItem = { kind: "prompt", itemId: pm.id }; paint();
               },
             },
               el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
                 el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
-                  ui.selectMode ? el("input", { type: "checkbox", checked: isChecked, onClick: (e) => { e.stopPropagation(); togglePick(); } }) : null,
+                  selectionCheck(pKey, pm.title, "ak-prompt-check"),
                   el("span", { class: "ak-badge" }, promptCategoryLabel(pm.category)),
                   el("strong", null, pm.title)
                 ),
-                !ui.selectMode ? el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
+                el("div", { class: "row ak-prompt-actions", style: { gap: "4px", alignItems: "center" } },
                   el("button", {
                     type: "button",
                     class: "btn btn-sm",
@@ -2668,7 +2588,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
                     style: { width: "26px", height: "26px", fontSize: "12px" },
                     onClick: (e) => { e.stopPropagation(); void quickDeleteItem(kit, "prompt", pm.id, pm.title); },
                   }, "🗑")
-                ) : null
+                )
               ),
               renderHighlightedPrompt(pm.content)
             ));
@@ -2680,21 +2600,16 @@ export async function renderAssetKits(root, ctx, params = {}) {
         const galleryItems = [];
         const pushCard = (kind, item, img, title, sub, pill) => {
           const cKey = `${kind}:${item.id}`;
-          visibleKeys.push(cKey);
           const isSel = ui.drawerItem?.kind === kind && ui.drawerItem?.itemId === item.id;
-          const isChecked = ui.selectMode && ui.selectedKeys.has(cKey);
+          const isChecked = ui.selectedKeys.has(cKey);
           let galleryIdx = -1;
           if (img) {
             galleryIdx = galleryItems.length;
             galleryItems.push({ path: img, title: title || item.name || "" });
           }
-          const togglePick = () => {
-            if (ui.selectedKeys.has(cKey)) ui.selectedKeys.delete(cKey);
-            else ui.selectedKeys.add(cKey);
-            paint();
-          };
-          const openDrawer = () => {
-            if (ui.selectMode) { togglePick(); return; }
+          if (["character", "prop", "scene"].includes(kind)) generatable.set(cKey, { kind, item, hasImg: Boolean(img) });
+          const openDrawer = (event) => {
+            if (ui.selectedKeys.size || event.ctrlKey || event.metaKey) return togglePick(cKey);
             ui.drawerItem = { kind, itemId: item.id }; paint();
           };
           const isBatchActive = ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === kit.id && (ui.batchGenJob.activeKeys || []).includes(cKey);
@@ -2709,7 +2624,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
             onKeydown: (e) => {
               if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
                 e.preventDefault();
-                openDrawer();
+                openDrawer(e);
               }
             },
           },
@@ -2722,25 +2637,18 @@ export async function renderAssetKits(root, ctx, params = {}) {
                 )
               ) : null,
               !isGenerating && failErr ? el("span", { class: "ak-card-fail-badge", title: failErr }, "⚠ 生图失败") : null,
-              ui.selectMode
-                ? el("input", {
-                    type: "checkbox",
-                    class: "ak-card-check",
-                    checked: isChecked,
-                    "aria-label": `选择 ${title}`,
-                    onClick: (e) => { e.stopPropagation(); togglePick(); },
-                  })
-                : (img ? el("button", {
-                    type: "button",
-                    class: "ak-card-zoom",
-                    title: "放大预览原图",
-                    "aria-label": `放大预览 ${title}`,
-                    onClick: (e) => {
-                      e.stopPropagation();
-                      openMediaLightbox({ items: galleryItems, index: galleryIdx, title: kit.name || title });
-                    },
-                  }, "🔍") : null),
-              !ui.selectMode ? el("button", {
+              selectionCheck(cKey, title, "ak-card-check"),
+              img ? el("button", {
+                type: "button",
+                class: "ak-card-zoom",
+                title: "放大预览原图",
+                "aria-label": `放大预览 ${title}`,
+                onClick: (e) => {
+                  e.stopPropagation();
+                  openMediaLightbox({ items: galleryItems, index: galleryIdx, title: kit.name || title });
+                },
+              }, "🔍") : null,
+              el("button", {
                 type: "button",
                 class: "ak-card-del",
                 title: "移入回收站",
@@ -2749,7 +2657,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
                   e.stopPropagation();
                   void quickDeleteItem(kit, kind, item.id, item.name || item.title || title);
                 },
-              }, "🗑") : null,
+              }, "🗑"),
               pill ? el("span", { class: "ak-card-pill" }, pill) : null
             ),
             el("div", { class: "ak-card-meta" },
@@ -2820,13 +2728,17 @@ export async function renderAssetKits(root, ctx, params = {}) {
         }
         content.appendChild(grid);
       }
-      const allVisChecked = visibleKeys.length > 0 && visibleKeys.every((k) => ui.selectedKeys.has(k));
-      const selCount = ui.selectedKeys.size;
-      const selGenKeys = new Set(Array.from(ui.selectedKeys).filter((k) => k.startsWith("character:") || k.startsWith("prop:") || k.startsWith("scene:")));
-      const missingImgCount = visCharsAll.filter((c) => !getCharacterThumb(c)).length
-        + visPropsAll.filter((p) => !getPropThumb(p)).length
-        + visScenesAll.filter((s) => !getSceneThumb(s)).length;
-      const genCapableCount = visCharsAll.length + visPropsAll.length + visScenesAll.length;
+      for (const key of ui.selectedKeys) {
+        if (!checks.has(key)) ui.selectedKeys.delete(key);
+      }
+      const missing = Array.from(generatable).filter(([, asset]) => !asset.hasImg).map(([key]) => key);
+      const selectAllCheck = el("input", {
+        type: "checkbox", disabled: ui.batchDeleting || !checks.size,
+        onChange: () => setSelection(selectAllCheck.checked ? checks.keys() : []),
+      });
+      const selectAll = el("label", { class: "ak-select-all" }, selectAllCheck, `全选当前 (${checks.size})`);
+      const countLabel = el("span", { class: "ak-selection-count", "aria-live": "polite" });
+      const actions = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } });
       const isBatchGenRunning = ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === kit.id;
       const hasLinkedNovel = Boolean(linkedNovelDirOf(kit));
       const kitChChip = ui.chapterFilterKeys.length > 0 ? el("span", {
@@ -2860,57 +2772,46 @@ export async function renderAssetKits(root, ctx, params = {}) {
             el("option", { value: "all", selected: ui.promptCat === "all" }, "全部分类"),
             ...PROMPT_CATEGORIES.map((c) => el("option", { value: c.key, selected: ui.promptCat === c.key }, c.label))
           ) : null,
-          ui.selectMode ? el("span", { class: "muted", style: { fontSize: "12px" } }, `已选 ${selCount} 项`) : null
+          selectAll,
+          missing.length ? el("button", {
+            type: "button", class: "pc-link-btn", disabled: ui.batchDeleting,
+            title: "仅选择当前结果中还没有图片的角色、道具和场景",
+            onClick: () => setSelection(missing),
+          }, `选无图项 (${missing.length})`) : null,
+          countLabel
         ),
-        ui.selectMode
-          ? el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+        actions
+      );
+      function syncSelection() {
+        const count = ui.selectedKeys.size;
+        content.classList.toggle("has-selection", count > 0);
+        selectAllCheck.checked = count > 0 && count === checks.size;
+        selectAllCheck.indeterminate = count > 0 && count < checks.size;
+        countLabel.textContent = count ? `已选 ${count} 项` : "";
+        clear(actions);
+        if (count) {
+          const selected = Array.from(ui.selectedKeys, key => generatable.get(key)).filter(Boolean);
+          actions.append(
+            el("button", {
+              type: "button", class: "btn btn-sm", disabled: ui.batchDeleting,
+              title: "取消选择 (Esc)", onClick: () => setSelection([]),
+            }, "取消选择"),
+            el("button", {
+              type: "button", class: "btn btn-sm btn-danger", disabled: ui.batchDeleting,
+              onClick: () => void batchDeleteSelected(kit),
+            }, ui.batchDeleting ? "删除中…" : `移入回收站 (${count})`)
+          );
+          if (selected.length) actions.appendChild(el("button", {
+            type: "button", class: "btn btn-sm btn-primary",
+            disabled: isBatchGenRunning || ui.batchDeleting,
+            title: "仅为选中的角色、道具和场景生图",
+            onClick: () => void openBatchGenerateModal(kit, selected),
+          }, isBatchGenRunning ? "批量生图中…" : `批量生图 (${selected.length})`));
+        } else {
+          actions.append(
               el("button", {
                 type: "button",
-                class: "btn btn-sm",
-                disabled: visibleKeys.length === 0 || ui.batchDeleting,
-                onClick: () => {
-                  if (allVisChecked) visibleKeys.forEach((k) => ui.selectedKeys.delete(k));
-                  else visibleKeys.forEach((k) => ui.selectedKeys.add(k));
-                  paint();
-                },
-              }, allVisChecked ? "取消全选" : `全选当前 (${visibleKeys.length})`),
-              selGenKeys.size > 0 ? el("button", {
-                type: "button",
-                class: "btn btn-sm btn-primary",
-                disabled: isBatchGenRunning || ui.batchDeleting,
-                onClick: () => void openBatchGenerateModal(kit, selGenKeys),
-              }, `🎨 批量生图 (${selGenKeys.size})`) : null,
-              el("button", {
-                type: "button",
-                class: "btn btn-sm btn-danger",
-                disabled: selCount === 0 || ui.batchDeleting,
-                onClick: () => void batchDeleteSelected(kit),
-              }, ui.batchDeleting ? "删除中…" : `🗑 移入回收站 (${selCount})`),
-              el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                disabled: ui.batchDeleting,
-                onClick: () => { clearSelection(); paint(); },
-              }, "完成")
-            )
-          : el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-              genCapableCount > 0 ? el("button", {
-                type: "button",
-                class: missingImgCount > 0 && !isBatchGenRunning ? "btn btn-sm btn-primary" : "btn btn-sm",
-                disabled: isBatchGenRunning,
-                title: "并发为未生图的角色、妖兽、道具与场景批量绘制设定图",
-                onClick: () => void openBatchGenerateModal(kit),
-              }, isBatchGenRunning ? "⏳ 批量生图中…" : (missingImgCount > 0 ? `🎨 批量生图 (${missingImgCount})` : "🎨 批量生图")) : null,
-              el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                disabled: visibleKeys.length === 0,
-                title: "多选资产批量生图或移入回收站",
-                onClick: () => { ui.selectMode = true; ui.selectedKeys.clear(); ui.drawerItem = null; paint(); },
-              }, "☑ 批量管理"),
-              el("button", {
-                type: "button",
-                class: missingImgCount > 0 ? "btn btn-sm" : "btn btn-primary btn-sm",
+                class: "btn btn-primary btn-sm",
                 onClick: () => void ensureStylesCatalog().then((styles) => openAssetArchitect({
                   targetKit: kit.isDefaultInbox ? null : kit,
                   styles,
@@ -2920,8 +2821,16 @@ export async function renderAssetKits(root, ctx, params = {}) {
                 })),
               }, "✨ AI 构建资产"),
               el("button", { type: "button", class: "btn btn-sm", title: "手动表单 / 直接上传 Logo 或精确粘贴提示词", onClick: () => void openCreateItemModal(ui.tab) }, "＋ 手动")
-            )
-      );
+          );
+        }
+      }
+      main.addEventListener("keydown", event => {
+        if (event.key !== "Escape" || event.isComposing || ui.batchDeleting || !ui.selectedKeys.size) return;
+        if (event.target.closest("input:not([type=checkbox]), textarea, select, [contenteditable]")) return;
+        event.preventDefault();
+        setSelection([]);
+      });
+      syncSelection();
       syncBatchGenBanner();
       main.append(hero, batchGenBanner, tabBar, toolbar, content);
     }
