@@ -1,3 +1,4 @@
+import { chapterCast } from "./asset-looks.js";
 import { api, clear, closeModal, el, showModal, toast } from "../api.js";
 import { openNovelImportModal } from "./article-novel-import.js";
 import { renderNovelAssetsScan } from "./novel-assets-scan.js";
@@ -410,14 +411,8 @@ export async function renderNovelStudio(host, {
       const curStyle = findStyle(styles, curStyleId);
       const chars = Array.isArray(rd.kit?.characters) ? rd.kit.characters : [];
       const textSample = (hasAdapt ? cd.adaptationText : cd.original) || "";
-      const mentioned = textSample
-        ? chars.filter((c) => {
-            const nm = String(c.name || "").trim();
-            if (Array.from(nm).length >= 2 && textSample.includes(nm)) return true;
-            return (c.aliases || []).some((a) => Array.from(String(a || "").trim()).length >= 2 && textSample.includes(String(a).trim()));
-          })
-        : [];
-      const mentionedCast = mentioned.filter(charHasTurnaround).length;
+      const { mentioned, missing } = chapterCast(chars, cd.key, textSample);
+      const mentionedCast = mentioned.length - missing.length;
 
       const scriptOk = hasAdapt;
       const adaptLen = Array.from((cd.adaptationText || "").trim()).length;
@@ -438,12 +433,12 @@ export async function renderNovelStudio(host, {
         assetActionLabel = "去盘点";
         assetAction = () => { closeModal(); st.tab = "assets"; paintMain(); };
         assetPriority = 1;
-      } else if ((mentioned.length > 0 && mentionedCast === 0) || rd.castCount === 0) {
+      } else if (missing.length || rd.castCount === 0) {
         assetDetail = mentioned.length > 0
-          ? `已入库 ${chars.length} 位角色，本章提及 ${mentioned.length} 位均尚未生成定妆照。`
+          ? `本章 ${mentioned.length} 位角色中，${missing.length} 位当前造型缺图或待更新（${missing.slice(0, 4).map(c => c.name).join("、")}${missing.length > 4 ? "等" : ""}）。`
           : `已入库 ${chars.length} 位角色，尚未生成定妆照。`;
         assetActionLabel = "去定妆";
-        assetAction = () => { closeModal(); st.tab = "assets"; paintMain(); };
+        assetAction = () => { closeModal(); st.tab = "assets"; paintMain(cd.key); };
         assetPriority = 2;
       } else {
         assetOk = true;
@@ -878,7 +873,7 @@ export async function renderNovelStudio(host, {
     stage.appendChild(wrap);
   }
 
-  function paintMain() {
+  function paintMain(focusAssetChapter = "") {
     saveStudioState();
     cleanupTab();
     clear(main);
@@ -1020,6 +1015,7 @@ export async function renderNovelStudio(host, {
         volumes: st.volumes,
         flatChapters: st.flatChapters,
         currentChapterKey: st.selectedKey,
+        focusAssetChapter: typeof focusAssetChapter === "string" ? focusAssetChapter : "",
         modRes,
         ctx,
         returnToNovel: getReturnToNovelPayload("assets"),

@@ -1,3 +1,4 @@
+import { chapterLook, includedInChapter } from "./asset-looks.js";
 import { api, bindLocalImgFallback, bindRemoteImgRetry, clear, cloneData, closeModal, copyText, el, hasOwn, localImg, money, onEvent, packImg, showModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import {
@@ -9672,13 +9673,11 @@ export async function renderCanvas(host, ctx, params = {}) {
       },
     };
     const chapterKey = srcNode.novelStudioRef.chapterKey;
-    const included = a => !a.detachedChapters?.includes(chapterKey) && !a.blockedChapters?.includes(chapterKey);
+    const included = a => includedInChapter(a, chapterKey);
     const chapterCharacters = cloneData(kit?.characters || []).filter(included);
     for (const ch of chapterCharacters) {
-      const look = ch.looks?.find(l => l.preferredChapters?.includes(chapterKey))
-        || ch.looks?.slice(1).find(l => l.chapterKeys?.includes(chapterKey))
-        || ch.looks?.find(l => l.chapterKeys?.includes(chapterKey));
-      if (look) {
+      const look = chapterLook(ch, [chapterKey]);
+      if (look !== ch) {
         ch.activeLookId = look.id;
         ch.appearance = look.appearance;
         ch.refSpecs = look.refSpecs || [];

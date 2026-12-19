@@ -1,3 +1,4 @@
+import { chapterLook, generationTargets } from "./asset-looks.js";
 import { api, clear, cloneData, closeModal, confirmModal, copyText, el, getToken, localImg, showModal, toast } from "../api.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { openReferencePickerModal } from "./ref-picker.js";
@@ -605,6 +606,7 @@ export function renderAssetKits(root, ctx, params = {}) {
   const chosenLooks = new Map();
   const drafts = new Map();
   let statusFilter = "all";
+  let initialChapter = params.focusAssetChapter;
   const ui = {
     kits: [],
     activeKitId: params?.kitId || params?.openKitId || "kit_default",
@@ -740,6 +742,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       const res = await api("GET", `/api/asset-kits/${encodeURIComponent(pollKitId)}/batch-generate/status`);
       if (disposed || pollKitId !== ui.activeKitId) return;
       const job = res?.job || null;
+      const changedJob = job?.id !== ui.batchGenJob?.id;
       const firstRunning = job?.status === "running" && ui.batchGenJob?.id !== job.id;
       ui.batchGenJob = job;
       if (firstRunning) paint();
@@ -776,6 +779,8 @@ export function renderAssetKits(root, ctx, params = {}) {
             ui.activeKit = kRes.kit;
           }
           paint();
+        } else if (changedJob) {
+          paint();
         } else {
           syncCardGeneratingVisuals();
         }
@@ -787,26 +792,17 @@ export function renderAssetKits(root, ctx, params = {}) {
     }
   }
 
-  async function openBatchGenerateModal(kit, selected) {
+  async function openBatchGenerateModal(kit, selected, failures = null) {
     if (!kit) return;
-    if (selected.some(({ kind, item }) => drafts.has([kit.id, kind + ":" + item.id, kind === "character" ? currentLook(item).id : item.id].join(":")))) {
-      toast("请先保存选中资产的提示词，再开始生图", { type: "warn" });
-      return;
-    }
+    const allItems = generationTargets(selected, ui.chapterFilterKeys, currentLook, failures);
+    if (!allItems.length) return;
     try {
       const [styles, modRes, createMod] = await Promise.all([
         ensureStylesCatalog(),
         api("GET", "/api/models").catch(() => ({})),
         import("./create.js").catch(() => null),
       ]);
-    const allItems = selected.map(({ kind, item, hasImg }) => {
-      const looks = kind === "character" && item.looks?.length ? item.looks : [item];
-      const look = kind === "character" ? currentLook(item) : item;
-      const missingLooks = looks.filter(l => l.needsUpdate || !(l.refSpecs?.[0]?.path || l.refSpecs?.[0]?.localPath)).length;
-      hasImg = hasImg && !look?.needsUpdate;
-      return { kind, item, lookId: kind === "character" ? look?.id : undefined, lookLabel: look?.label, hasImg, lookCount: looks.length, missingLooks };
-    });
-    let skipExisting = !selected.some(it => it.force) && allItems.some(it => !it.hasImg);
+    let skipExisting = !failures && !selected.some(it => it.force);
     let styleId = kit.defaultStyleId || "";
     let savedImgModel = "";
     try { savedImgModel = localStorage.getItem(AK_BATCH_IMG_MODEL_KEY) || ""; } catch {}
@@ -818,24 +814,14 @@ export function renderAssetKits(root, ctx, params = {}) {
 
     const startBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "✨ 开始生成");
 
-    const calcPlannedImages = () => {
-      let n = 0;
-      for (const it of allItems) {
-        if (it.kind === "character" && includeExtraLooks) {
-          n += skipExisting ? it.missingLooks : it.lookCount;
-        } else {
-          if (!skipExisting || !it.hasImg) n += 1;
-        }
-      }
-      return n;
-    };
-
+    const planned = () => allItems.filter(it => (includeExtraLooks || !it.extra) && (!skipExisting || !it.hasImg));
     const plannedLabel = el("div", { class: "muted" });
+    const targetLabel = el("div", { class: "muted" });
     const syncSummary = () => {
-      const n = calcPlannedImages();
-      const nLooks = allItems.reduce((sum, it) => sum + (it.kind !== "character" ? 0
-        : includeExtraLooks ? (skipExisting ? it.missingLooks : it.lookCount)
-        : skipExisting && it.hasImg ? 0 : 1), 0);
+      const targets = planned();
+      const n = targets.length;
+      const nLooks = targets.filter(it => it.kind === "character").length;
+      targetLabel.textContent = `${failures ? "重试失败项" : "待生图资产"} ${n} 项 · ${targets.slice(0, 5).map(it => [it.item.name, it.lookLabel].filter(Boolean).join(" · ")).join("、")}${n > 5 ? "…" : ""}`;
       plannedLabel.textContent = `本次生成 ${n} 张，包含 ${nLooks} 套角色造型`;
       startBtn.disabled = n === 0;
       startBtn.textContent = n > 0 ? `✨ 开始生成 ${n} 张` : "没有待生成的图片";
@@ -893,7 +879,12 @@ export function renderAssetKits(root, ctx, params = {}) {
     extraChk.addEventListener("change", () => { includeExtraLooks = extraChk.checked; syncSummary(); });
 
     startBtn.addEventListener("click", async () => {
-      const itemsPayload = allItems.map(({ kind, item, lookId }) => ({ kind, itemId: item.id, lookId: includeExtraLooks ? undefined : lookId }));
+      const targets = planned();
+      if (targets.some(it => drafts.has(kit.id + ":" + it.draftKey))) {
+        toast("请先保存待生成资产的提示词，再开始生图", { type: "warn" });
+        return;
+      }
+      const itemsPayload = targets.map(({ kind, item, lookId }) => ({ kind, itemId: item.id, lookId }));
       if (!itemsPayload.length) return;
       startBtn.disabled = true;
       startBtn.textContent = "启动中…";
@@ -934,10 +925,10 @@ export function renderAssetKits(root, ctx, params = {}) {
         el("label", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "11.5px" } }, el("span", { class: "muted" }, "并发"), concSel)
       ),
       plannedLabel,
-      el("div", { class: "muted" }, `待生图资产 ${allItems.length} 项 · ${allItems.slice(0, 5).map(it => [it.item.name, it.lookLabel].filter(Boolean).join(" · ")).join("、")}${allItems.length > 5 ? "…" : ""}`),
+      targetLabel,
       el("div", { class: "row", style: { gap: "14px", alignItems: "center", flexWrap: "wrap", fontSize: "12px" } },
         el("label", { class: "row", style: { gap: "5px", alignItems: "center", cursor: "pointer" } }, skipChk, el("span", null, "跳过已有且有效的图片")),
-        allItems.some(it => it.lookCount > 1) ? el("label", { class: "row", style: { gap: "5px", alignItems: "center", cursor: "pointer" }, title: "默认只生成每个角色的当前造型三视图；勾选后额外生成其余造型并自动锁脸" }, extraChk, el("span", null, "同时生成角色附加造型（自动锁脸）")) : null
+        allItems.some(it => it.extra) ? el("label", { class: "row", style: { gap: "5px", alignItems: "center", cursor: "pointer" }, title: "默认只生成每个角色的当前造型三视图；勾选后额外生成其余造型并自动锁脸" }, extraChk, el("span", null, "同时生成当前范围内的附加造型（自动锁脸）")) : null
       )
     );
     syncSummary();
@@ -960,17 +951,14 @@ export function renderAssetKits(root, ctx, params = {}) {
 
   function currentLook(item) {
     const looks = item.looks || [];
-    const eligible = looks.filter(l => !ui.chapterFilterKeys.length || !l.chapterKeys?.length || intersects(l.chapterKeys));
+    const base = chapterLook(item, ui.chapterFilterKeys);
+    const eligible = looks.filter(l => !ui.chapterFilterKeys.length || l === base || intersects(l.chapterKeys) || intersects(l.preferredChapters));
     const preferred = looks.find(l => l.id === chosenLooks.get(item.id));
     if (["待确认", "待更新", "待核对"].includes(statusFilter) && !(preferred && reviewLabel(item, preferred).includes(statusFilter))) {
       const matching = eligible.find(l => reviewLabel(item, l).includes(statusFilter));
       if (matching) return matching;
     }
-    return preferred
-      || looks.find(l => intersects(l.preferredChapters))
-      || looks.slice(1).find(l => intersects(l.chapterKeys))
-      || looks.find(l => intersects(l.chapterKeys))
-      || looks.find(l => l.id === item.activeLookId) || looks[0] || item;
+    return preferred || base;
   }
 
   function reviewLabel(item, target) {
@@ -1127,7 +1115,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         el("button", { type: "button", class: "btn btn-sm", onClick: () => void save() }, "保存"),
         el("button", { type: "button", class: "btn btn-sm btn-primary", disabled: ui.batchGenJob?.status === "running", onClick: async () => {
           const saved = drafts.has(draftKey) ? await save() : item;
-          if (saved) void openBatchGenerateModal(ui.activeKit, [{ kind, item: saved, hasImg: Boolean(img) }]);
+          if (saved) void openBatchGenerateModal(ui.activeKit, [{ kind, item: saved, hasImg: Boolean(img), force: true }]);
         } }, failed ? "重试" : img ? "重新生图" : "生图")
       )
     );
@@ -1325,7 +1313,14 @@ export function renderAssetKits(root, ctx, params = {}) {
     }
     paint();
     if (ui.activeKit && linkedNovelDirOf(ui.activeKit)) {
-      void ensureNovelTreeForKit(ui.activeKit);
+      if (initialChapter) {
+        const key = initialChapter;
+        initialChapter = "";
+        await applyKitChapterFilter(ui.activeKit, [key]);
+        if (!disposed) root.scrollIntoView({ block: "nearest" });
+      } else {
+        void ensureNovelTreeForKit(ui.activeKit);
+      }
     }
     void pollBatchGenStatus().then(() => {
       if (ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === ui.activeKitId && !ui.batchGenPollTimer) {
@@ -2993,6 +2988,15 @@ export function renderAssetKits(root, ctx, params = {}) {
             onClick: () => void openBatchGenerateModal(kit, selected),
           }, isBatchGenRunning ? "批量生图中…" : `批量生图 (${selected.length})`));
         } else {
+          const failures = ui.batchGenJob?.kitId === kit.id && ui.batchGenJob.failedKeys;
+          if (!isBatchGenRunning && failures && Object.keys(failures).length) {
+            const visible = Array.from(generatable.values());
+            const failedCount = generationTargets(visible, ui.chapterFilterKeys, currentLook, failures).length;
+            if (failedCount) actions.appendChild(el("button", {
+              type: "button", class: "btn btn-sm",
+              onClick: () => void openBatchGenerateModal(kit, visible, failures),
+            }, `重试失败项 (${failedCount})`));
+          }
           actions.append(
               el("button", {
                 type: "button",

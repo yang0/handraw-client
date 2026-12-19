@@ -58,6 +58,7 @@ export function renderNovelAssetsScan(host, {
   volumes = [],
   flatChapters = [],
   currentChapterKey = "",
+  focusAssetChapter = "",
   modRes = {},
   ctx = null,
   returnToNovel = null,
@@ -431,7 +432,7 @@ export function renderNovelAssetsScan(host, {
     mountedKit = st.kitId;
     disposeWorkspace?.();
     disposeWorkspace = renderAssetKits(workspace, ctx, {
-      kitId: st.kitId, embedded: true, projectDir, currentChapterKey, returnToNovel, designOneItem,
+      kitId: st.kitId, embedded: true, projectDir, currentChapterKey, focusAssetChapter, returnToNovel, designOneItem,
     });
     onApplied?.(st.kitId);
   }
