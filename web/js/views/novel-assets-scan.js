@@ -447,6 +447,7 @@ export function renderNovelAssetsScan(host, {
   }
 
   function paint() {
+    const scroll = root.scrollTop;
     clear(root);
     const isRunning = st.job?.status === "running";
 
@@ -611,6 +612,7 @@ export function renderNovelAssetsScan(host, {
     } else {
       root.appendChild(el("div", { class: "ns-empty-stage" }, "盘点后自动建立本书资产库，可直接在这里编辑设定和生图。"));
     }
+    root.scrollTop = scroll;
   }
 
   paint();

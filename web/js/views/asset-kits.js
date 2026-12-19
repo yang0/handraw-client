@@ -1,6 +1,6 @@
 import { chapterLook, generationTargets } from "./asset-looks.js";
 import { api, clear, cloneData, closeModal, confirmModal, copyText, el, getToken, localImg, showModal, toast } from "../api.js";
-import { openMediaLightbox } from "../lightbox.js";
+import { openMediaLightbox, previewInkIcon } from "../lightbox.js";
 import { openReferencePickerModal } from "./ref-picker.js";
 import { openResourceDialog, resourceId, resourceName, resourceThumbUrl } from "./studio-controls.js";
 import { ASSET_STARTER_CARDS, openAssetArchitect } from "./asset-architect.js";
@@ -881,11 +881,12 @@ export function renderAssetKits(root, ctx, params = {}) {
     );
     resSel.addEventListener("change", () => { resolution = resSel.value; });
 
-    const concSel = el("select", { class: "select select-sm", style: { height: "28px", fontSize: "11.5px" } },
-      el("option", { value: "3", selected: concurrency === 3 }, "3 路并发（推荐）"),
-      el("option", { value: "2", selected: concurrency === 2 }, "2 路并发"),
-      el("option", { value: "1", selected: concurrency === 1 }, "1 路串行"),
-      el("option", { value: "4", selected: concurrency === 4 }, "4 路并发")
+    const concSel = el("select", { class: "select select-sm", "aria-label": "生图并发数", style: { height: "28px", fontSize: "11.5px" } },
+      ...Array.from({ length: 15 }, (_, index) => {
+        const n = index + 1;
+        return el("option", { value: String(n), selected: concurrency === n },
+          n === 1 ? "1 路串行" : n === 3 ? "3 路并发（推荐）" : `${n} 路并发`);
+      })
     );
     concSel.disabled = running;
     if (running) concSel.title = "沿用当前队列的并发数";
@@ -1985,7 +1986,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       const imgBox = mainImg
         ? el("div", { class: "ak-drawer-hero", title: "点击放大预览", onClick: openCharLightbox },
             el("img", { src: localImg(mainImg), alt: item.name }),
-            el("button", { type: "button", class: "ak-card-zoom is-always", title: "放大预览原图", onClick: (e) => { e.stopPropagation(); openCharLightbox(); } }, "🔍")
+            el("button", { type: "button", class: "ak-card-zoom is-always", title: "放大预览原图", onClick: (e) => { e.stopPropagation(); openCharLightbox(); } }, previewInkIcon("zoom"))
           )
         : el("div", { class: "ak-drawer-hero is-empty" }, "暂无定妆图（点击下方生成或上传）");
 
@@ -2374,7 +2375,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       body.append(
         img ? el("div", { class: "ak-drawer-hero", title: "点击放大预览", onClick: openOtherLightbox },
           el("img", { src: localImg(img), alt: item.name }),
-          el("button", { type: "button", class: "ak-card-zoom is-always", title: "放大预览原图", onClick: (e) => { e.stopPropagation(); openOtherLightbox(); } }, "🔍")
+          el("button", { type: "button", class: "ak-card-zoom is-always", title: "放大预览原图", onClick: (e) => { e.stopPropagation(); openOtherLightbox(); } }, previewInkIcon("zoom"))
         ) : el("div", { class: "ak-drawer-hero is-empty" }, "暂无图片"),
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
           otherGenBtn,
@@ -2457,16 +2458,33 @@ export function renderAssetKits(root, ctx, params = {}) {
     return el("aside", { class: "ak-drawer" }, head, body, foot);
   }
 
-  // The article grid may be partly clipped by the surrounding chapter panel.
+  // The article uses one page scroller. The standalone library scrolls its grid.
+  const articlePage = embedded ? root.closest(".nsas-shell") : null;
+  const sizeObserver = articlePage ? new ResizeObserver(() => {
+    root.style.setProperty("--ak-page-height", `${articlePage.clientHeight}px`);
+  }) : null;
+  if (articlePage) sizeObserver.observe(articlePage);
   function visibleGridCenter(viewport) {
     const bounds = viewport.getBoundingClientRect();
     const panel = viewport.closest(".nsas-shell")?.getBoundingClientRect();
-    const top = Math.max(bounds.top, panel?.top || 0, 0);
+    const controls = root.querySelector(".ak-controls")?.getBoundingClientRect();
+    const top = Math.max(bounds.top, panel?.top || 0, controls?.bottom || 0, 0);
     const bottom = Math.min(bounds.bottom, panel?.bottom ?? innerHeight, innerHeight);
     return { top, bottom, x: bounds.left + viewport.clientWidth / 2, y: (top + bottom) / 2 };
   }
 
   let locatedKey = "";
+  let previousDrawerKey = "";
+  function centerCard(grid, key) {
+    const target = Array.from(grid.querySelectorAll("[data-ak-key]")).find(c => c.dataset.akKey === key);
+    if (!target) return;
+    const rect = target.getBoundingClientRect();
+    const scroller = articlePage || grid;
+    scroller.scrollTop += rect.top + rect.height / 2 - visibleGridCenter(grid).y;
+    target.classList.add("ak-located");
+    setTimeout(() => target.classList.remove("ak-located"), 1600);
+  }
+
   function switchMode(next) {
     if (next === mode) return;
     const viewport = root.querySelector(".ak-content");
@@ -2489,14 +2507,7 @@ export function renderAssetKits(root, ctx, params = {}) {
     mode = next;
     try { localStorage.setItem(modeKey, next); } catch {}
     paint();
-    const grid = root.querySelector(".ak-content");
-    const target = anchor && Array.from(grid.querySelectorAll("[data-ak-key]")).find(c => c.dataset.akKey === anchor);
-    if (target) {
-      const rect = target.getBoundingClientRect();
-      grid.scrollTop += rect.top + rect.height / 2 - visibleGridCenter(grid).y;
-      target.classList.add("ak-located");
-      setTimeout(() => target.classList.remove("ak-located"), 1600);
-    }
+    if (anchor) centerCard(root.querySelector(".ak-content"), anchor);
     root.querySelector(".ak-mode .active")?.focus({ preventScroll: true });
   }
 
@@ -2506,7 +2517,7 @@ export function renderAssetKits(root, ctx, params = {}) {
     const editor = root.contains(document.activeElement) && document.activeElement.matches(".ak-text-media textarea")
       ? document.activeElement : null;
     const editingKey = editor?.closest("[data-ak-target]")?.dataset.akTarget;
-    const scroll = root.querySelector(".ak-content")?.scrollTop || 0;
+    const scroll = (articlePage || root.querySelector(".ak-content"))?.scrollTop || 0;
     clear(root);
     const kit = ui.activeKit;
 
@@ -2939,7 +2950,7 @@ export function renderAssetKits(root, ctx, params = {}) {
                   e.stopPropagation();
                   openMediaLightbox({ items: galleryItems, index: galleryIdx, title: kit.name || title });
                 },
-              }, "🔍") : null,
+              }, previewInkIcon("zoom")) : null,
               el("button", {
                 type: "button",
                 class: "ak-card-del",
@@ -3150,15 +3161,21 @@ export function renderAssetKits(root, ctx, params = {}) {
       syncSelection();
       syncBatchGenBanner();
       if (!embedded) main.appendChild(hero);
-      main.append(batchGenBanner, viewBar, toolbar, content);
+      if (articlePage) main.append(el("div", { class: "ak-controls" }, batchGenBanner, viewBar, toolbar), content);
+      else main.append(batchGenBanner, viewBar, toolbar, content);
     }
 
     const drawer = renderDrawer();
     const shell = el("div", { class: "ak-shell" + (embedded ? " is-embedded" : "") + (drawer ? " has-drawer" : "") }, embedded ? null : leftRail, main, drawer);
     root.appendChild(shell);
     const viewport = shell.querySelector(".ak-content");
+    const drawerKey = drawer && ui.drawerItem ? ui.drawerItem.kind + ":" + ui.drawerItem.itemId : "";
+    const changedDrawer = drawerKey !== previousDrawerKey;
+    const anchor = drawerKey || previousDrawerKey;
+    previousDrawerKey = drawerKey;
     if (viewport) {
-      viewport.scrollTop = scroll;
+      (articlePage || viewport).scrollTop = scroll;
+      if (changedDrawer && anchor && scroll > 0) centerCard(viewport, anchor);
       if (editingKey) {
         const card = Array.from(viewport.querySelectorAll("[data-ak-target]")).find(c => c.dataset.akTarget === editingKey);
         const next = card?.querySelector(".ak-text-media textarea");
@@ -3184,6 +3201,7 @@ export function renderAssetKits(root, ctx, params = {}) {
 
   return () => {
     disposed = true;
+    sizeObserver?.disconnect();
     stopBatchGenPoll();
   };
 }

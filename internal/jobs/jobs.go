@@ -58,7 +58,7 @@ type Spec struct {
 }
 
 // DefaultWorkers is the default concurrent image generation limit (#154).
-const DefaultWorkers = 5
+const DefaultWorkers = settings.MaxImageConcurrency
 
 type refUploadCall struct {
 	done chan struct{}

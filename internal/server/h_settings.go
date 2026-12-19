@@ -361,8 +361,8 @@ func (s *Server) providerPut(w http.ResponseWriter, r *http.Request) (any, error
 	body.ImageProtocol = body.EffectiveImageProtocol()
 	if body.MaxConcurrency < 0 {
 		body.MaxConcurrency = 0
-	} else if body.MaxConcurrency > 8 {
-		body.MaxConcurrency = 8
+	} else if body.MaxConcurrency > settings.MaxImageConcurrency {
+		body.MaxConcurrency = settings.MaxImageConcurrency
 	}
 	if body.Models == nil {
 		body.Models = []settings.Model{}

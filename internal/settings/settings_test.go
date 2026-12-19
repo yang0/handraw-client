@@ -238,3 +238,12 @@ func TestHealUnwritableWorksDirFallsBackAndPreservesLegacy(t *testing.T) {
 		t.Fatalf("expected old WorksDir recorded in LegacyWorksDirs, got %+v", s.LegacyWorksDirs)
 	}
 }
+
+func TestImageConcurrencyLimit(t *testing.T) {
+	for configured, want := range map[int]int{-1: 0, 0: 0, 1: 1, 4: 4, 8: 8, 15: 15, 16: 15} {
+		p := Provider{MaxConcurrency: configured}
+		if got := p.EffectiveMaxConcurrency(); got != want {
+			t.Errorf("configured %d: got %d, want %d", configured, got, want)
+		}
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/site"
 )
 
@@ -23,7 +24,7 @@ type assetKitBatchGenReq struct {
 	StyleID           string                   `json:"styleId"`
 	ModelRef          string                   `json:"modelRef"`
 	Resolution        string                   `json:"resolution"`        // 1k | 2k
-	Concurrency       int                      `json:"concurrency"`       // default 3, clamp [1, 4]
+	Concurrency       int                      `json:"concurrency"`       // default 3, clamp [1, 15]
 	SkipExisting      *bool                    `json:"skipExisting"`      // default true
 	IncludeExtraLooks bool                     `json:"includeExtraLooks"` // default false
 }
@@ -692,8 +693,8 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 	if concurrency <= 0 {
 		concurrency = 3
 	}
-	if concurrency > 4 {
-		concurrency = 4
+	if concurrency > settings.MaxImageConcurrency {
+		concurrency = settings.MaxImageConcurrency
 	}
 	resMode := strings.ToLower(strings.TrimSpace(req.Resolution))
 	if resMode != "2k" && resMode != "4k" {

@@ -26,15 +26,15 @@ func testTinyPNGBytes() []byte {
 	return b
 }
 
-func TestDefaultWorkersIsFiveAndQueuesExcess(t *testing.T) {
-	if DefaultWorkers != 5 {
-		t.Fatalf("expected DefaultWorkers == 5, got %d", DefaultWorkers)
+func TestDefaultWorkersIsFifteenAndQueuesExcess(t *testing.T) {
+	if DefaultWorkers != 15 {
+		t.Fatalf("expected DefaultWorkers == 15, got %d", DefaultWorkers)
 	}
 
 	var inFlight atomic.Int32
 	var maxInFlight atomic.Int32
-	fiveReached := make(chan struct{})
-	var closedFive atomic.Bool
+	limitReached := make(chan struct{})
+	var closedLimit atomic.Bool
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cur := inFlight.Add(1)
@@ -44,11 +44,11 @@ func TestDefaultWorkersIsFiveAndQueuesExcess(t *testing.T) {
 				break
 			}
 		}
-		if cur >= 5 && closedFive.CompareAndSwap(false, true) {
-			close(fiveReached)
+		if cur >= DefaultWorkers && closedLimit.CompareAndSwap(false, true) {
+			close(limitReached)
 		}
 		select {
-		case <-fiveReached:
+		case <-limitReached:
 			time.Sleep(25 * time.Millisecond)
 		case <-time.After(1500 * time.Millisecond):
 		}
@@ -65,16 +65,16 @@ func TestDefaultWorkersIsFiveAndQueuesExcess(t *testing.T) {
 	t.Setenv("HANDRAW_HOME", t.TempDir())
 	settings.Reset()
 	t.Cleanup(func() {
-		_ = secrets.Delete(secrets.ProviderKey("mock5"))
+		_ = secrets.Delete(secrets.ProviderKey("mock15"))
 		settings.Reset()
 	})
-	_ = secrets.Set(secrets.ProviderKey("mock5"), "sk-mock5")
+	_ = secrets.Set(secrets.ProviderKey("mock15"), "sk-mock15")
 	worksDir := filepath.Join(t.TempDir(), "works")
 	_, _ = settings.Update(func(st *settings.Settings) error {
 		st.WorksDir = worksDir
 		st.Providers = append(st.Providers, settings.Provider{
-			ID:      "mock5",
-			Name:    "Mock5",
+			ID:      "mock15",
+			Name:    "Mock15",
 			Kind:    "openai",
 			Purpose: "image",
 			BaseURL: srv.URL + "/v1",
@@ -84,7 +84,7 @@ func TestDefaultWorkersIsFiveAndQueuesExcess(t *testing.T) {
 		return nil
 	})
 
-	db, err := store.Open(filepath.Join(t.TempDir(), "jobs_default5.sqlite"))
+	db, err := store.Open(filepath.Join(t.TempDir(), "jobs_default15.sqlite"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -99,16 +99,16 @@ func TestDefaultWorkersIsFiveAndQueuesExcess(t *testing.T) {
 			runDone <- ev.RunID
 		}
 	})
-	// Passing 0 exercises DefaultWorkers (5).
+	// Passing 0 exercises DefaultWorkers (15).
 	jm.Start(ctx, 0)
 
-	const totalImages = 7
-	runID := "run_default5"
+	const totalImages = 17
+	runID := "run_default15"
 	run := &store.Run{
 		ID:     runID,
 		Mode:   "article",
-		Title:  "五并发排队测试",
-		Model:  "mock5:fast-img",
+		Title:  "十五并发排队测试",
+		Model:  "mock15:fast-img",
 		Source: "provider",
 		Status: "queued",
 		Dir:    filepath.Join(worksDir, runID),
@@ -116,12 +116,12 @@ func TestDefaultWorkersIsFiveAndQueuesExcess(t *testing.T) {
 	imgs := make([]store.Image, 0, totalImages)
 	for i := 0; i < totalImages; i++ {
 		meta, _ := json.Marshal(Spec{
-			ModelRef: "mock5:fast-img",
+			ModelRef: "mock15:fast-img",
 			Prompt:   fmt.Sprintf("illustration %d", i),
 			Ratio:    "4:3",
 		})
 		imgs = append(imgs, store.Image{
-			ID:     fmt.Sprintf("img_d5_%d", i),
+			ID:     fmt.Sprintf("img_d15_%d", i),
 			RunID:  runID,
 			Idx:    i,
 			Prompt: fmt.Sprintf("illustration %d", i),
@@ -139,11 +139,11 @@ func TestDefaultWorkersIsFiveAndQueuesExcess(t *testing.T) {
 	select {
 	case <-runDone:
 	case <-time.After(10 * time.Second):
-		t.Fatalf("timed out waiting for 7 images to finish (maxInFlight=%d)", maxInFlight.Load())
+		t.Fatalf("timed out waiting for 17 images to finish (maxInFlight=%d)", maxInFlight.Load())
 	}
 
-	if got := maxInFlight.Load(); got != 5 {
-		t.Fatalf("expected peak concurrency == 5, got %d", got)
+	if got := maxInFlight.Load(); got != 15 {
+		t.Fatalf("expected peak concurrency == 15, got %d", got)
 	}
 	gotImgs, err := db.Images(runID)
 	if err != nil {

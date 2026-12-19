@@ -962,13 +962,13 @@ dialog.modal-lightbox {
   border: 0;
   border-radius: 0;
   overflow: hidden;
-  background: rgba(14, 12, 10, 0.94);
-  -webkit-backdrop-filter: blur(18px);
-  backdrop-filter: blur(18px);
+  background-color: #f8f3e9;
+  background-image: radial-gradient(#8a694317 .75px, transparent .9px);
+  background-size: 18px 18px;
   box-shadow: none;
 }
 dialog.modal-lightbox::backdrop {
-  background: rgba(10, 9, 8, 0.72);
+  background: #f8f3e9;
 }
 dialog.modal-lightbox .modal-inner,
 dialog.modal-lightbox .modal-body {
@@ -978,24 +978,23 @@ dialog.modal-lightbox .modal-body {
 }
 .lb-shell {
   position: relative;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   width: 100%;
   height: 100%;
   overflow: hidden;
-  color: #f8f5ef;
+  color: #392b21;
   user-select: none;
 }
 .lb-head {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
+  grid-row: 1;
   z-index: 4;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 20px 24px;
-  background: linear-gradient(to bottom, rgba(14, 12, 10, 0.78) 0%, rgba(14, 12, 10, 0.32) 65%, rgba(14, 12, 10, 0) 100%);
+  padding: 12px 20px;
   pointer-events: none;
 }
 .lb-head-left {
@@ -1010,7 +1009,7 @@ dialog.modal-lightbox .modal-body {
   font-weight: 700;
   padding: 3px 10px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--accent) 88%, #000);
+  background: var(--accent);
   color: #fff;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -1018,21 +1017,20 @@ dialog.modal-lightbox .modal-body {
 .lb-title {
   font-size: 14.5px;
   font-weight: 600;
-  color: #faf7f2;
+  color: #392b21;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: min(56vw, 560px);
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
 }
 .lb-dims {
   font-size: 11.5px;
-  color: rgba(248, 245, 239, 0.78);
+  color: #786957;
   white-space: nowrap;
   padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.1);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #68472520;
+  border: 1px solid #68472520;
   font-variant-numeric: tabular-nums;
 }
 .lb-close-btn {
@@ -1041,9 +1039,9 @@ dialog.modal-lightbox .modal-body {
   width: 38px;
   height: 38px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(28, 24, 21, 0.72);
-  color: #faf7f2;
+  border: 1px solid #68472520;
+  background: #fffcf6;
+  color: #392b21;
   font-size: 16px;
   display: inline-flex;
   align-items: center;
@@ -1057,8 +1055,11 @@ dialog.modal-lightbox .modal-body {
   transform: scale(1.04);
 }
 .lb-stage {
-  position: absolute;
-  inset: 0;
+  grid-row: 2;
+  position: relative;
+  min-height: 0;
+  --lb-btn: 44px;
+  --lb-gutter: 16px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1066,11 +1067,12 @@ dialog.modal-lightbox .modal-body {
   cursor: default;
 }
 .lb-img {
-  max-width: calc(100vw - 128px);
-  max-height: calc(100vh - 168px);
+  flex: none;
+  max-width: calc(100% - 24px - 2 * (var(--lb-btn) + var(--lb-gutter)));
+  max-height: calc(100% - 12px);
   object-fit: contain;
   border-radius: 8px;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);
+  box-shadow: 0 3px 14px #48311424, 0 0 0 1px #51381c1a;
   cursor: zoom-in;
   transform-origin: center center;
   transition: transform 0.15s ease;
@@ -1087,14 +1089,16 @@ dialog.modal-lightbox .modal-body {
   position: absolute;
   top: 50%;
   transform: translateY(-50%);
-  width: 46px;
-  height: 46px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  width: var(--lb-btn);
+  height: var(--lb-btn);
+  padding: 0;
+  box-shadow: 1px 2px 0 #5c39262b;
+  border: 1px solid #68472520;
   border-radius: 999px;
-  background: rgba(24, 21, 18, 0.66);
+  background: #fffcf6;
   -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
-  color: #faf7f2;
+  color: #392b21;
   font-size: 26px;
   line-height: 1;
   display: inline-flex;
@@ -1109,23 +1113,31 @@ dialog.modal-lightbox .modal-body {
   border-color: var(--accent);
 }
 .lb-nav:disabled {
-  opacity: 0.22;
+  opacity: 0.4;
   cursor: default;
 }
-.lb-nav-prev { left: 20px; }
-.lb-nav-next { right: 20px; }
+.lb-nav svg { width: 62%; height: 62%; }
+.lb-nav-next svg { transform: scaleX(-1); }
+.lb-nav-prev {
+  left: clamp(10px, calc(50% - var(--lb-half, 0px) + var(--lb-pan, 0px) - var(--lb-btn) - var(--lb-gutter)), calc(50% - var(--lb-btn) - 4px));
+}
+.lb-nav-next {
+  right: clamp(10px, calc(50% - var(--lb-half, 0px) - var(--lb-pan, 0px) - var(--lb-btn) - var(--lb-gutter)), calc(50% - var(--lb-btn) - 4px));
+}
+.lb-nav, .lb-close-btn {
+  border-radius: 52% 48% 46% 54% / 49% 46% 54% 51%;
+  border: 1.4px solid #68472570;
+}
+.lb-nav:hover:not(:disabled), .lb-close-btn:hover { color: white; }
+.lb-stage .lb-img:only-child { max-width: calc(100% - 24px); }
 .lb-bottom-wrap {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  grid-row: 3;
   z-index: 4;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  padding: 16px 20px 18px;
-  background: linear-gradient(to top, rgba(14, 12, 10, 0.82) 0%, rgba(14, 12, 10, 0.26) 72%, rgba(14, 12, 10, 0) 100%);
+  padding: 10px 16px 14px;
   pointer-events: none;
 }
 .lb-filmstrip {
@@ -1136,8 +1148,8 @@ dialog.modal-lightbox .modal-body {
   max-width: min(86vw, 760px);
   padding: 5px 8px;
   border-radius: 12px;
-  background: rgba(24, 21, 18, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #fffcf6;
+  border: 1px solid #68472520;
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   overflow-x: auto;
@@ -1151,7 +1163,7 @@ dialog.modal-lightbox .modal-body {
   border-radius: 7px;
   border: 2px solid transparent;
   overflow: hidden;
-  background: rgba(255, 255, 255, 0.06);
+  background: #68472520;
   opacity: 0.62;
   cursor: pointer;
   transition: opacity 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
@@ -1178,11 +1190,11 @@ dialog.modal-lightbox .modal-body {
   max-width: calc(100vw - 32px);
   padding: 6px 10px;
   border-radius: 999px;
-  background: rgba(26, 22, 19, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #fffcf6;
+  border: 1px solid #68472520;
   -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.38);
+  box-shadow: 0 4px 14px #48311414;
 }
 .lb-zoom-group,
 .lb-actions {
@@ -1193,21 +1205,21 @@ dialog.modal-lightbox .modal-body {
 .lb-dock-sep {
   width: 1px;
   height: 18px;
-  background: rgba(255, 255, 255, 0.16);
+  background: #68472520;
 }
 .lb-zoom-label {
   min-width: 44px;
   text-align: center;
   font-size: 12px;
   font-weight: 600;
-  color: rgba(248, 245, 239, 0.9);
+  color: #493323;
   font-variant-numeric: tabular-nums;
 }
 .lb-dock-btn {
   appearance: none;
   border: 0;
   background: transparent;
-  color: #f8f5ef;
+  color: #392b21;
   font-size: 12px;
   font-weight: 500;
   padding: 5px 10px;
@@ -1226,10 +1238,10 @@ dialog.modal-lightbox .modal-body {
   font-size: 14px;
 }
 .lb-dock-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.15);
+  background: #68472520;
 }
 .lb-dock-btn.is-active {
-  background: color-mix(in srgb, var(--accent) 85%, transparent);
+  background: var(--accent);
   color: #fff;
 }
 .lb-dock-btn:disabled {
@@ -1246,13 +1258,25 @@ dialog.modal-lightbox .modal-body {
   }
 }
 .lb-dock .btn {
-  background: rgba(255, 255, 255, 0.1);
-  border-color: rgba(255, 255, 255, 0.16);
-  color: #f8f5ef;
+  background: #68472520;
+  border-color: #68472520;
+  color: #392b21;
   border-radius: 999px;
 }
 .lb-dock .btn:hover {
-  background: rgba(255, 255, 255, 0.2);
+  background: #68472520;
+}
+@media (max-width: 780px) {
+  .lb-stage { --lb-btn: 34px; --lb-gutter: 7px; }
+  .lb-dock { border-radius: 16px; gap: 4px; }
+  .lb-dock-sep { display: none; }
+  .lb-actions { max-width: 100%; overflow-x: auto; }
+  .lb-head { padding: 8px 12px; }
+  .lb-dims { display: none; }
+}
+@media (max-height: 520px) {
+  .lb-filmstrip { display: none; }
+  .lb-bottom-wrap, .lb-head { padding-block: 4px; }
 }
 .modal-head[hidden],
 .modal-foot[hidden] {

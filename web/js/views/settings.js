@@ -2775,12 +2775,14 @@ function openProviderModal(existing, onSaved) {
     el("option", { value: "images", selected: prov.imageProtocol === "images" }, "标准 OpenAI Images（仅 /v1/images/generations & edits）"),
     el("option", { value: "chat", selected: prov.imageProtocol === "chat" }, "多模态 Chat 生图（强制 /v1/chat/completions，适配 OpenRouter / Gemini Image 等）")
   );
-  const curConc = String([0, 1, 2, 4].includes(prov.maxConcurrency) ? prov.maxConcurrency : 2);
+  const curConc = String(Math.min(15, prov.maxConcurrency));
   const concurrencySel = el("select", { class: "select", name: "maxConcurrency", "aria-label": "生图并发策略" },
-    el("option", { value: "0", selected: curConc === "0" }, "跟随全局队列（最多 5 张并发，默认）"),
-    el("option", { value: "2", selected: curConc === "2" }, "温和并发（最多 2 张同时生图，平衡速度与稳定性）"),
-    el("option", { value: "1", selected: curConc === "1" }, "稳妥顺序防限流（1 张逐页顺序生图，适合免费/严苛限流中转）"),
-    el("option", { value: "4", selected: curConc === "4" }, "高速并发（最多 4 张同时生图）")
+    el("option", { value: "0", selected: curConc === "0" }, "跟随全局队列（最多 15 张并发，默认）"),
+    ...Array.from({ length: 15 }, (_, i) => {
+      const value = String(i + 1);
+      return el("option", { value, selected: value === curConc },
+        i === 0 ? "顺序生图（一次 1 张）" : `最多 ${value} 张同时生图`);
+    })
   );
 
   const selectedCountBadge = el("span", { class: "badge" }, `已勾选 ${prov.models.length} 个`);

@@ -19367,12 +19367,13 @@ dialog.modal-asset-architect .modal-body {
   position: absolute;
   top: 8px;
   left: 8px;
-  width: 28px;
-  height: 28px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.45);
-  background: rgba(35, 31, 27, 0.58);
-  color: #fff;
+  width: 31px;
+  height: 31px;
+  border-radius: 52% 48% 55% 45% / 45% 55% 47% 53%;
+  border: 1px solid #49332380;
+  box-shadow: 1px 2px 0 #41291333;
+  background: #fffaf0f5;
+  color: #493323;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -19394,12 +19395,17 @@ dialog.modal-asset-architect .modal-body {
 .ak-card-zoom.is-always {
   left: auto;
   right: 8px;
-  opacity: 0.72;
+  opacity: 1;
 }
 .ak-card-zoom:hover {
   opacity: 1;
-  background: rgba(186, 62, 39, 0.92);
-  transform: scale(1.06);
+  color: var(--accent);
+  border-color: var(--accent);
+  transform: rotate(-6deg) scale(1.06);
+}
+.ak-card-zoom svg { width: 22px; height: 22px; }
+@media (prefers-reduced-motion: reduce) {
+  .ak-card-zoom, .ak-card-zoom:hover { transform: none; transition: none; }
 }
 .ak-card-del {
   position: absolute;
@@ -21125,10 +21131,11 @@ dialog.modal.nsrw-batch-modal { width: min(760px, 92vw); max-width: 92vw; }
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 28px 48px;
+  padding: 0 16px 24px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 8px;
+  overflow-anchor: none;
 }
 .nsas-card {
   background: var(--card, #fffdf9);
@@ -21210,9 +21217,32 @@ dialog.modal.nsrw-batch-modal { width: min(760px, 92vw); max-width: 92vw; }
 
 /* The article tab embeds only the asset grid and its existing detail drawer. */
 .nsas-assets { flex: none; min-width: 0; }
-.ak-shell.is-embedded { grid-template-columns: minmax(0, 1fr); height: max(540px, 76vh); }
+.ak-shell.is-embedded { grid-template-columns: minmax(0, 1fr); height: auto; overflow: visible; }
+.ak-shell.is-embedded .ak-main,
+.ak-shell.is-embedded .ak-content { overflow: visible; min-height: 0; }
+.ak-shell.is-embedded .ak-main { padding: 0; gap: 6px; }
+.ak-shell.is-embedded .ak-content { flex: none; padding: 0 2px; }
+.ak-controls {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--paper, #faf6ef);
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--line);
+}
+.ak-controls .ak-batch-banner { margin: 0; }
+.ak-shell.is-embedded .ak-drawer {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  height: calc(var(--ak-page-height, 75vh) - 24px);
+  max-width: 100%;
+}
 .ak-shell.is-embedded.has-drawer { grid-template-columns: minmax(0, 1fr) min(360px, 50%); }
-.is-embedded .ak-main { padding: 8px 2px; }
+
 .ak-main .nsas-grid { grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr)); }
 .ak-main .nsas-item { min-width: 0; }
 
@@ -21299,7 +21329,7 @@ dialog.modal.nsrw-batch-modal { width: min(760px, 92vw); max-width: 92vw; }
   content: ""; width: 30px; height: 30px;
   background: center/contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ae9f8b' stroke-width='1.4' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='4'/%3E%3Ccircle cx='9' cy='9' r='2'/%3E%3Cpath d='M3 17l4-4 4 4 5-6 5 5'/%3E%3C/svg%3E");
 }
-.nsas-shell .nsas-config { padding: 12px 16px; }
+.nsas-shell .nsas-config { margin-top: 12px; padding: 12px 16px; }
 .nsas-scan-row, .nsas-option-row { gap: 9px; flex-wrap: wrap; align-items: center; }
 .nsas-scan-row strong { font-size: 14px; margin-right: 5px; }
 .nsas-scan-row select { max-width: 100%; }
@@ -21363,4 +21393,15 @@ dialog.modal.nsrw-batch-modal { width: min(760px, 92vw); max-width: 92vw; }
   .ak-shell .ak-tabs .tab { flex: none; }
   .ak-shell .ak-main { overflow-y: auto; }
   .ak-shell .ak-content { min-height: 180px; }
+}
+
+@container (max-width: 940px) {
+  .ak-shell.is-embedded.has-drawer .ak-main { grid-row: 1; }
+  .ak-shell.is-embedded.has-drawer .ak-drawer {
+    position: sticky;
+    inset: 0 auto auto auto;
+    grid-column: 1 / -1;
+    grid-row: 1;
+    justify-self: end;
+  }
 }

@@ -1,5 +1,32 @@
 import { api, bindNativeMediaDrag, clear, copyMediaToWeChat, copyText, el, imgCacheKey, localImg, localRawImg, showStackedModal, toast } from "./api.js";
 
+// Ink paths have a slightly uneven second stroke, like the paper UI.
+export function previewInkIcon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 32 32");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  const paths = name === "zoom" ? [
+    "M20.6 6.6C16 1.9 7.7 3 4.8 9.2C1.4 16.8 8.3 24 15.7 22C22 20.6 25.1 12.2 20.6 6.6Z",
+    "M19.5 20.5Q23 25 27.2 28.4Q29.6 28.2 28.5 25.6L21.4 18.8",
+    "M8.9 13.3L17.7 12.7M13 8.5L13.5 17.3",
+    "M6.5 10.9Q8.1 6.7 12.1 6",
+  ] : [
+    "M27.6 15.4Q17.3 16.5 4.8 16.1M15.2 5.8Q10.9 11.2 4.3 16.2Q9.4 19.3 15.8 26.2",
+    "M6.8 16.7Q16 17.9 23.8 16.6",
+  ];
+  paths.forEach((d, i) => {
+    const path = document.createElementNS(svg.namespaceURI, "path");
+    path.setAttribute("d", d);
+    path.setAttribute("stroke-width", i === paths.length - 1 ? "1.15" : "2.25");
+    svg.appendChild(path);
+  });
+  return svg;
+}
+
 /**
  * Open a directory or highlight a specific image file inside WorksDir (#263).
  * Uses /api/works/:runId/reveal when runId is known, or /api/works/reveal-dir
@@ -85,17 +112,25 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
     "aria-label": "上一张",
     title: "上一张 (←)",
     onClick: (e) => { e.stopPropagation(); go(-1); },
-  }, "‹");
+  }, previewInkIcon("arrow"));
   const nextBtn = el("button", {
     type: "button",
     class: "lb-nav lb-nav-next",
     "aria-label": "下一张",
     title: "下一张 (→)",
     onClick: (e) => { e.stopPropagation(); go(1); },
-  }, "›");
+  }, previewInkIcon("arrow"));
   if (list.length > 1) {
     stageEl.append(prevBtn, nextBtn);
   }
+
+  function placeArrows() {
+    if (list.length < 2) return;
+    stageEl.style.setProperty("--lb-half", `${imgEl.offsetWidth * scale / 2}px`);
+    stageEl.style.setProperty("--lb-pan", `${tx}px`);
+  }
+  const sizeObserver = new ResizeObserver(placeArrows);
+  sizeObserver.observe(imgEl);
 
   function computeOneToOneScale() {
     const natW = imgEl.naturalWidth || 0;
@@ -117,6 +152,7 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
     }
     imgEl.style.transform = `translate3d(${Math.round(tx)}px, ${Math.round(ty)}px, 0) scale(${scale})`;
     stageEl.classList.toggle("is-zoomed", scale > 1);
+    placeArrows();
     zoomLabelEl.textContent = scale <= 1 ? "适应" : `${Math.round(scale * 100)}%`;
     fitBtn.disabled = scale <= 1;
     oneToOneBtn.classList.toggle("is-active", scale > 1);
@@ -215,7 +251,7 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
     toggleOneToOne(e.clientX, e.clientY);
   });
 
-  // Clicking empty dark cinema backdrop closes the lightbox cleanly (#512).
+  // Clicking empty paper backdrop closes the lightbox cleanly (#512).
   stageEl.addEventListener("click", (e) => {
     if (e.target === stageEl) closeSelf();
   });
@@ -307,7 +343,7 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
             buttonEl: cpBtn,
           });
         },
-      }, "📋 复制图片");
+      }, "复制图片");
       actionsWrap.appendChild(cpBtn);
     }
     if (cur.path) {
@@ -329,7 +365,7 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
         class: "lb-dock-btn",
         title: "在系统文件管理器中打开并高亮选中该原图",
         onClick: () => revealWorkPath({ runId: cur.runId || "", path: cur.path || "" }),
-      }, "📂 打开目录"));
+      }, "打开目录"));
     }
     if (cur.path) {
       actionsWrap.appendChild(el("button", {
@@ -339,7 +375,7 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
         onClick: async () => {
           toast((await copyText(cur.path)) ? "已复制图片完整路径" : "复制失败");
         },
-      }, "📄 复制路径"));
+      }, "复制路径"));
     }
     if (typeof extraActions === "function") {
       const extras = extraActions(cur, () => closeSelf()) || [];
@@ -418,6 +454,7 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
     hideHeader: true,
     hideFooter: true,
     onClose: () => {
+      sizeObserver.disconnect();
       window.removeEventListener("keydown", onKeyDown, true);
     },
   });
