@@ -85,6 +85,7 @@ type novelAssetScanReport struct {
 }
 
 type novelAssetScanJob struct {
+	Sketches     []scanSketch          `json:"sketches,omitempty"`
 	ID           string                `json:"id"`
 	ProjectDir   string                `json:"projectDir"`
 	Status       string                `json:"status"`          // running | done | stopped | error
@@ -272,6 +273,7 @@ func (s *Server) novelStudioAssetScanStart(_ http.ResponseWriter, r *http.Reques
 	}
 	novelScanMu.Lock()
 	novelScanJobs[job.ID] = job
+	initial := *job
 	novelScanMu.Unlock()
 
 	bookTitle := ""
@@ -301,7 +303,7 @@ func (s *Server) novelStudioAssetScanStart(_ http.ResponseWriter, r *http.Reques
 		})
 	}()
 
-	return map[string]any{"ok": true, "job": job}, nil
+	return map[string]any{"ok": true, "job": initial}, nil
 }
 
 func (s *Server) novelStudioAssetScanStatus(_ http.ResponseWriter, r *http.Request) (any, error) {

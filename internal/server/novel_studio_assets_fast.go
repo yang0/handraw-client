@@ -533,6 +533,7 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 				novelScanMu.Lock()
 				p.job.WindowIdx++
 				p.job.CacheHits++
+				p.job.showExtraction(lbl, outcomes[wi].results, true)
 				p.job.Scanned += len(win)
 				p.job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 				novelScanMu.Unlock()
@@ -553,6 +554,7 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 		outcomes[wi] = winOutcome{inputs: inputs, results: resList, err: wErr}
 		novelScanMu.Lock()
 		p.job.WindowIdx++
+		p.job.showExtraction(lbl, resList, false)
 		p.job.Scanned += len(win)
 		if wErr != nil {
 			p.job.LastError = wErr.Error()
@@ -1108,9 +1110,25 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 				for _, out := range outs {
 					applyDesignBatchResult(out, t.chars, t.props, t.scenes, charByID, propByID, sceneByID, designedIDs)
 				}
+				var finished []scanSketch
+				for _, c := range t.chars {
+					if designedIDs[c.ID] {
+						finished = append(finished, scanSketch{Kind: "角色", Name: c.Name, Detail: charByID[c.ID].Appearance, Done: true})
+					}
+				}
+				addSimple := func(kind string, items []designSimpleInput, byID map[string]*scannedAssetSimple) {
+					for _, item := range items {
+						if designedIDs[item.ID] {
+							finished = append(finished, scanSketch{Kind: kind, Name: item.Name, Detail: byID[item.ID].Description, Done: true})
+						}
+					}
+				}
+				addSimple("道具", t.props, propByID)
+				addSimple("场景", t.scenes, sceneByID)
 				applyMu.Unlock()
 
 				novelScanMu.Lock()
+				p.job.publishSketches(finished)
 				if countProgress {
 					p.job.DesignDone += len(t.chars) + len(t.props) + len(t.scenes)
 				}

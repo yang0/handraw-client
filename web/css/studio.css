@@ -21536,3 +21536,40 @@ dialog.sc-gallery-full[open] { display:grid; grid-template-rows:auto minmax(0,1f
 .nsr-preview-head span { margin-left:auto; color:#866954; font-size:12px; }
 .nsr-asset-preview img { display:block; width:100%; max-height:min(250px,50vh); object-fit:contain; border-radius:8px; margin-top:10px; }
 .nsr-asset-preview p { margin:9px 0 0; font-size:14px; line-height:1.75; display:-webkit-box; -webkit-line-clamp:8; -webkit-box-orient:vertical; overflow:hidden; }
+
+/* Novel scan notebook */
+.scan-paper { container-type:inline-size; flex:none; overflow:hidden; background:radial-gradient(#99734b20 .85px,transparent 1px) 0 0/15px 15px,#faf3e5; }
+.scan-paper[hidden], .scan-paper .btn[hidden] { display:none!important; }
+.scan-sketchbook svg { overflow:visible; }
+.scan-journal { display:flex; align-items:center; gap:18px; margin:3px 0 15px; }
+.scan-sketchbook { flex:0 0 116px; }
+.scan-sketchbook svg,.scan-ink svg { display:block;width:100%; }
+.scan-pen { animation:scan-write 2.6s ease-in-out infinite; }
+.scan-scribble { stroke-dasharray:1; animation:scan-line 2.6s ease-in-out infinite; }
+.scan-pages { flex:1; min-width:0; }
+.scan-caption { font-size:12px;color:#87664a; margin:0 0 10px; overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.scan-slip-row { display:flex; gap:13px; min-height:94px; align-items:stretch; }
+.scan-slip { --tone:#b34027; --tape:#e9af91; position:relative; flex:1; min-width:0; padding:10px 13px; border:1px solid #dfd0ba; background:#fffdf7; border-radius:3px 7px 3px 5px; box-shadow:0 3px 0 #c5ac852d,0 5px 9px #724d2110; animation:scan-place .45s both; }
+.scan-slip[data-kind="道具"] { --tone:#956320;--tape:#e6c471; }
+.scan-slip[data-kind="场景"] { --tone:#337569;--tape:#90c2af; }
+.scan-slip::before { content:""; position:absolute; top:-5px;left:42%;height:11px;width:42px; transform:rotate(-5deg); background:var(--tape); opacity:.65;clip-path:polygon(0 0,100% 0,95% 30%,100% 60%,96% 100%,1% 100%,5% 50%); }
+.scan-slip:nth-child(2) { animation-delay:.12s; transform:rotate(.5deg); }
+.scan-slip:nth-child(3) { animation-delay:.24s; transform:rotate(-.6deg); }
+.scan-name { display:flex; align-items:center; gap:6px; color:var(--tone); }
+.scan-ink { width:26px; flex:none; }
+.scan-ink path {stroke-dasharray:1; animation:scan-draw .85s ease-out both;}
+.scan-name b { color:#382c20;font:bold 17px/1.6 "Songti SC",SimSun,serif; white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
+.scan-name small,.scan-name em {flex:none;font-size:11px;}
+.scan-name em { margin-left:auto;border:1.5px solid;border-radius:3px 5px 2px 4px; color:#bb4228; transform:rotate(-7deg);font-style:normal; padding:1px 4px; animation:scan-stamp .32s .42s both; }
+.scan-note {margin-top:6px;color:#715e49;font-size:12.5px;line-height:1.55;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;}
+.scan-wait {align-self:center;color:#674d34;font:bold 18px KaiTi,serif;}
+.scan-wait i {display:block;margin-top:7px;height:3px;background:#c46038;clip-path:polygon(0 40%,90% 0,100% 60%,5% 100%);transform-origin:left;animation:scan-underline 2s infinite;}
+@keyframes scan-write {0%,100%{transform:translate(0,0)}45%{transform:translate(29px,-4px)}65%{transform:translate(14px,0)}82%{transform:translate(31px,0)}92%{transform:translate(18px,-10px)}}
+@keyframes scan-line {0%,100%{stroke-dashoffset:1}82%,92%{stroke-dashoffset:0}}
+@keyframes scan-draw {from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+@keyframes scan-place {from{opacity:0;transform:translate(8px,-7px) rotate(2deg)}}
+@keyframes scan-stamp {from{opacity:0;transform:rotate(-15deg) scale(1.55)}}
+@keyframes scan-underline {0%,100%{transform:scaleX(.08)}70%{transform:scaleX(1)}}
+@container (max-width:840px){.scan-slip:nth-child(3){display:none}.scan-sketchbook{flex-basis:86px}}
+@container (max-width:570px){.scan-slip:nth-child(2){display:none}.scan-sketchbook{flex-basis:65px}.scan-journal{gap:8px}}
+@media(prefers-reduced-motion:reduce){.scan-paper *{animation:none!important;transition:none!important}}

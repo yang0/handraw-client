@@ -1,3 +1,4 @@
+import { createScanNotebook } from "./scan-notebook.js";
 import { api, clear, closeModal, el, showModal, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { renderAssetKits } from "./asset-kits.js";
@@ -124,7 +125,8 @@ export function renderNovelAssetsScan(host, {
     onClick: () => void stopScan(),
   }, "⏹ 终止扫描");
   const progFillEl = el("div", { class: "nsrw-batch-fill" });
-  const progressBox = el("div", { class: "nsas-card", hidden: true },
+  const notebook = createScanNotebook();
+  const progressBox = el("div", { class: "nsas-card scan-paper", hidden: true },
     el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "7px" } },
       el("div", { class: "row", style: { gap: "7px", alignItems: "center" } },
         el("span", { class: "nsrw-batch-dot", "aria-hidden": "true" }),
@@ -135,11 +137,24 @@ export function renderNovelAssetsScan(host, {
         progStopBtn
       )
     ),
+    notebook.root,
     el("div", { class: "nsrw-batch-bar" }, progFillEl)
   );
 
+  let finishTimer;
   function syncProgressBox() {
     const job = st.job;
+    if (job?.status === "done" && finishTimer && job.sketches?.length) {
+      progStopBtn.hidden = true;
+      progLabelEl.textContent = "盘点完成";
+      progMetaEl.textContent = `${job.scanned} 章 · ${job.foundChars} 个角色和生物`;
+      progFillEl.classList.remove("is-indeterminate");
+      progFillEl.style.width = "100%";
+      notebook.update(job);
+      progressBox.hidden = false;
+      return;
+    }
+    progStopBtn.hidden = false;
     if (!job || job.status !== "running") {
       progressBox.hidden = true;
       return;
@@ -148,7 +163,7 @@ export function renderNovelAssetsScan(host, {
       const done = job.designDone || 0;
       const tot = Math.max(1, job.designTotal || 1);
       const pct = Math.min(100, Math.round((done / tot) * 100));
-      progLabelEl.textContent = `阶段 2/2 · 并发概念美术补全（${job.currentLabel || "龙套已跳过"}）`;
+      progLabelEl.textContent = `贰 · 补全美术设定`;
       progMetaEl.textContent = `${done}/${job.designTotal || 0} 项 · ${pct}% · 共 ${job.foundChars || 0} 个角色/妖兽`;
       progFillEl.classList.toggle("is-indeterminate", done === 0);
       progFillEl.style.width = done === 0 ? "32%" : `${pct}%`;
@@ -157,11 +172,12 @@ export function renderNovelAssetsScan(host, {
       const tot = Math.max(1, job.windowTotal || 1);
       const pct = Math.min(100, Math.round((done / tot) * 100));
       const cacheNote = job.cacheHits > 0 ? ` · 缓存命中 ${job.cacheHits}` : "";
-      progLabelEl.textContent = `阶段 1/2 · 4 路并发抽取线索：${job.currentLabel || "准备中…"}`;
-      progMetaEl.textContent = `窗口 ${done}/${job.windowTotal || 0}（${job.scanned || 0}/${job.total || 0} 章${cacheNote}）· ${pct}%`;
+      progLabelEl.textContent = `壹 · 摘录原文线索`;
+      progMetaEl.textContent = `${job.scanned || 0} / ${job.total || 0} 章${cacheNote} · ${pct}%`;
       progFillEl.classList.toggle("is-indeterminate", done === 0);
       progFillEl.style.width = done === 0 ? "32%" : `${pct}%`;
     }
+    notebook.update(job);
     progressBox.hidden = false;
   }
 
@@ -221,6 +237,11 @@ export function renderNovelAssetsScan(host, {
         if (st.job?.id && !_notifiedScanJobs.has(st.job.id)) {
           if (st.job.status === "done") {
             _notifiedScanJobs.add(st.job.id);
+            clearTimeout(finishTimer);
+            finishTimer = setTimeout(() => {
+              finishTimer = null;
+              if (!disposed && st.job?.status === "done") progressBox.hidden = true;
+            }, 4200);
             const cacheNote = st.job.cacheHits > 0 ? `（命中缓存 ${st.job.cacheHits} 窗）` : "";
             const missCnt = st.report?.undesignedCount || 0;
             const missNote = missCnt > 0 ? `，${missCnt} 项待手动点「补全设计」` : "";
@@ -261,7 +282,7 @@ export function renderNovelAssetsScan(host, {
       }
       if (sRes.job.status === "running") {
         stopPoll();
-        st.pollTimer = setInterval(() => void pollStatus(), 2000);
+        st.pollTimer = setInterval(() => void pollStatus(), 1300);
       }
     }
     paint();
@@ -296,7 +317,7 @@ export function renderNovelAssetsScan(host, {
         if (payload.worldSetting) manifest.worldSetting = payload.worldSetting;
       }
       stopPoll();
-      st.pollTimer = setInterval(() => void pollStatus(), 2000);
+      st.pollTimer = setInterval(() => void pollStatus(), 1300);
       paint();
     } catch (e) {
       toast(e?.message || "启动扫描失败", { type: "error" });
@@ -522,5 +543,5 @@ export function renderNovelAssetsScan(host, {
   }
 
   paint();
-  return () => { disposed = true; stopPoll(); disposeWorkspace?.(); };
+  return () => { disposed = true; clearTimeout(finishTimer); stopPoll(); disposeWorkspace?.(); };
 }
