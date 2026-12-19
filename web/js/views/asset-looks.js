@@ -2,10 +2,12 @@
 // A preferred look set by the author takes precedence over inferred links.
 export function chapterLook(character, keys) {
   const looks = character.looks || [];
-  const intersects = list => list?.some(key => keys.includes(key));
-  return looks.find(l => intersects(l.preferredChapters))
-    || looks.slice(1).find(l => intersects(l.chapterKeys))
-    || looks.find(l => intersects(l.chapterKeys))
+  const intersects = look => [look.preferredChapters, look.chapterKeys, look.sourceChapterKeys, look.chapters]
+    .some(list => Array.isArray(list) && list.some(key => keys.includes(key)));
+  // Chapter-scoped looks always win over the character default. Some older scans
+  // stored the link on preferredChapters, while newer scans use chapterKeys.
+  return looks.find(l => Array.isArray(l.preferredChapters) && intersects(l))
+    || looks.find(intersects)
     || looks.find(l => l.id === character.activeLookId)
     || looks[0] || character;
 }

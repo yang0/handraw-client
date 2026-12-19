@@ -1,4 +1,5 @@
 import { el, localImg } from "../api.js";
+import { openMediaLightbox } from "../lightbox.js";
 import { chapterLook, includedInChapter } from "./asset-looks.js";
 
 function indexAssets(kit, keys) {
@@ -96,6 +97,16 @@ export function markReaderAssets(scroll, kit, chapter) {
       const img = el("img", { alt: item.name });
       img.onload = place;
       img.onerror = () => { img.remove(); describe(); };
+      img.className = "nsr-preview-image";
+      img.title = "点击放大查看";
+      img.tabIndex = 0;
+      const open = (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openMediaLightbox({ items: [{ path, title: item.name || "资产预览" }], title: item.name || "资产预览" });
+      };
+      img.addEventListener("click", open);
+      img.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") open(event); });
       box.append(img);
       img.src = localImg(path, 720);
       place();
