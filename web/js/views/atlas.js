@@ -87,7 +87,16 @@ function drawCatalog(stage, { kind, title, allLabel, items, groupKey, groupLabel
   paint();
 }
 
+function styleCatalogPath() {
+  return state.q || state.group
+    ? `/api/resources/styles?q=${encodeURIComponent(state.q)}&group=${encodeURIComponent(state.group)}`
+    : "/api/resources/styles";
+}
+
 export async function renderAtlas(root, ctx, params = {}) {
+  root.releaseAtlas?.();
+  const renderKey = Symbol();
+  root.atlasRender = renderKey;
   if (params.tab) state.tab = params.tab;
   if (state.tab === "assets") {
     state.tab = "styles";
@@ -100,9 +109,13 @@ export async function renderAtlas(root, ctx, params = {}) {
     else if (state.tab === "layouts") state.groups.layouts = params.group;
   }
   if (params.q !== undefined) state.q = params.q;
-  clear(root);
+  // Prepare the next catalogue off-screen. Slow requests must not clear
+  // a gallery that is already being browsed.
+  const destination = ctx.pickResource ? document.createDocumentFragment() : root;
+  if (destination === root) clear(root);
 
   const summary = await api("GET", "/api/resources/summary").catch(() => ({ groups: [], counts: {} }));
+  if (root.atlasRender !== renderKey || ctx.gallerySignal?.aborted) return;
   const tabs = [
     ["styles", `画风 (${summary.counts?.styles || 0})`],
     ["layouts", `图型 (${summary.counts?.layouts || 0})`],
@@ -118,11 +131,15 @@ export async function renderAtlas(root, ctx, params = {}) {
       class: "tab" + (state.tab === k ? " active" : ""),
       dataset: { tab: k },
       "aria-pressed": String(state.tab === k),
-      onClick: () => { state.tab = k; renderAtlas(root, ctx); },
+      onClick: () => {
+        if (ctx.pickResource && state.tab !== k) state.q = "";
+        state.tab = k;
+        renderAtlas(root, ctx);
+      },
     }, label);
     bindIntentPrefetch(btn, () => {
       if (k === "styles") {
-        void prefetchApi(`/api/resources/styles?q=${encodeURIComponent(state.q)}&group=${encodeURIComponent(state.group)}`);
+        void prefetchApi(styleCatalogPath());
         void prefetchApi("/api/mine/styles");
       } else if (k === "layouts") {
         void prefetchApi("/api/resources/layouts");
@@ -213,21 +230,23 @@ export async function renderAtlas(root, ctx, params = {}) {
       })
     : null;
 
-  root.appendChild(el("div", { class: "page-head atlas-head" },
+  destination.appendChild(el("div", { class: "page-head atlas-head" },
     el("h1", { class: "page-title" }, "风格画廊"),
     el("div", { class: "row atlas-toolbar" }, tabBar, searchInput, atlasAutoToggle ? atlasAutoToggle.el : null, findByImageBtn, quickCreateHeadBtn, syncResourcesBtn)
   ));
 
   const stage = el("div");
-  root.appendChild(stage);
+  destination.appendChild(stage);
 
   let eventRefreshTimer = null;
   const unsubAtlasEvents = onEvent((msg) => {
-    if (!stage.isConnected) {
+    if (!root.isConnected) {
       unsubAtlasEvents();
       return;
     }
-    if (manualSyncing) return;
+    // A studio selection stays stable while the new catalogue warms up.
+    // The next tab change or explicit refresh picks up the new data.
+    if (manualSyncing || ctx.pickResource) return;
     if (msg?.type === "resources_changed" || msg?.type === "pack") {
       clearTimeout(eventRefreshTimer);
       eventRefreshTimer = setTimeout(() => {
@@ -258,7 +277,21 @@ export async function renderAtlas(root, ctx, params = {}) {
     }
   }
 
+  const release = () => {
+    clearTimeout(timer);
+    clearTimeout(eventRefreshTimer);
+    unsubAtlasEvents();
+    ctx.gallerySignal?.removeEventListener("abort", release);
+    delete root.releaseAtlas;
+  };
+  root.releaseAtlas = release;
+  ctx.gallerySignal?.addEventListener("abort", release, { once: true });
   await drawContent();
+  if (root.atlasRender !== renderKey || ctx.gallerySignal?.aborted) return;
+  if (destination !== root) {
+    root.replaceChildren(destination);
+    root.scrollTop = 0;
+  }
   if (params.openStyle) openStyleDetail(params.openStyle, ctx, () => renderAtlas(root, ctx));
 }
 
@@ -266,7 +299,7 @@ async function drawStyles(stage, groups, ctx, totalStylesCount = 0) {
   const mineOnly = state.group === MINE;
   const [res, mineRes, styleRanking] = await Promise.all([
     mineOnly ? Promise.resolve({ items: [] })
-      : api("GET", `/api/resources/styles?q=${encodeURIComponent(state.q)}&group=${encodeURIComponent(state.group)}`),
+      : api("GET", styleCatalogPath()),
     api("GET", "/api/mine/styles").catch(() => ({ items: [] })),
     mineOnly ? Promise.resolve(null) : loadResourceRanking("style").catch(() => null),
   ]);
@@ -439,7 +472,7 @@ async function drawStyles(stage, groups, ctx, totalStylesCount = 0) {
                   }
                 },
               }, `🔓 解锁 (${cost}积分)`)
-            : el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("create", { style: s.number }) }, isProtected ? "☁ 网站模型创作" : "用于创作"),
+            : ctx.pickResource?.("style", s) ?? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("create", { style: s.number }) }, isProtected ? "☁ 网站模型创作" : "用于创作"),
           compareBtn
         )
       );
@@ -1188,7 +1221,7 @@ async function drawLayouts(stage, ctx) {
                   }
                 },
               }, `🔓 解锁 (${cost}积分)`)
-            : el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("create", { layout: l.id }) }, isProtected ? "☁ 网站模型创作" : "用于创作")
+            : ctx.pickResource?.("layout", l) ?? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("create", { layout: l.id }) }, isProtected ? "☁ 网站模型创作" : "用于创作")
         )
       );
     },
@@ -1208,7 +1241,7 @@ async function drawColors(stage, ctx) {
         el("div", { class: "style-traits" }, c.quote_zh)
       ),
       el("div", { class: "style-actions" },
-        el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("create", { color: c.id }) }, "选用配色")
+        ctx.pickResource?.("color", c) ?? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("create", { color: c.id }) }, "选用配色")
       )
     ),
   });
@@ -1227,7 +1260,7 @@ async function drawTones(stage, ctx) {
         el("div", { class: "style-traits" }, t.desc_zh)
       ),
       el("div", { class: "style-actions" },
-        el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("create", { tone: t.id }) }, "选用影调")
+        ctx.pickResource?.("tone", t) ?? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("create", { tone: t.id }) }, "选用影调")
       )
     ),
   });
@@ -2033,7 +2066,7 @@ function mineStyleCard(s, ctx, reload) {
       el("div", { class: "style-traits" }, s.traits)
     ),
     el("div", { class: "style-actions" },
-      el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("create", { style: s.number }) }, "用于创作"),
+      ctx.pickResource?.("style", s) ?? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("create", { style: s.number }) }, "用于创作"),
       el("button", { type: "button", class: "btn btn-sm", onClick: edit }, "编辑"),
       publishButton("styles", s, name, reload),
       el("button", { type: "button", class: "btn btn-sm btn-ghost-danger", title: "删除", "aria-label": `删除${name}`, onClick: () => deleteMine("styles", s, name, reload) }, "删除")
@@ -2056,7 +2089,7 @@ function mineLayoutCard(l, ctx, reload) {
       el("div", { class: "style-traits" }, l.prompt_zh)
     ),
     el("div", { class: "style-actions" },
-      el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("create", { layout: l.id }) }, "用于创作"),
+      ctx.pickResource?.("layout", l) ?? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("create", { layout: l.id }) }, "用于创作"),
       el("button", { type: "button", class: "btn btn-sm", onClick: edit }, "编辑"),
       publishButton("layouts", l, l.name, reload),
       el("button", { type: "button", class: "btn btn-sm btn-ghost-danger", title: "删除", "aria-label": `删除${l.name}`, onClick: () => deleteMine("layouts", l, l.name, reload) }, "删除")

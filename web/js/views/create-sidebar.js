@@ -1,3 +1,4 @@
+import { studioGalleryButton } from "./studio-gallery.js";
 import { clear, el, toast } from "../api.js";
 import {
   DEFAULT_MOODS,
@@ -770,7 +771,33 @@ export function createStudioSidebar(state, catalog, opts = {}) {
   );
 
   // Left pane container (pure global gallery + default specs; per-image overrides live in right bar #474)
+  const galleryButton = studioGalleryButton(opts.ctx, catalog, () => {
+    const secondary = state.fusion && fusionSlot === "secondary";
+    return {
+      tab: { style: "styles", layout: "layouts", color: "colors", other: "tones" }[activeTab],
+      styleLabel: state.fusion ? (secondary ? "场景画风" : "角色画风") : "画风",
+      values: { style: secondary ? state.style2 : state.style, layout: state.layout, color: activeColorId(), tone: state.tone },
+      apply(changes) {
+        if (changes.style) {
+          if (secondary) state.style2 = changes.style;
+          else {
+            state.style = changes.style;
+            if (state.fusion && !state.style2) fusionSlot = "secondary";
+          }
+        }
+        if (changes.layout) state.layout = changes.layout;
+        if (changes.color) {
+          state.color = changes.color;
+          state.colorEnabled = true;
+          onColorToggle(true);
+        }
+        if (changes.tone) state.tone = changes.tone;
+        notify();
+      },
+    };
+  });
   const leftNode = el("section", { class: "make-image-properties sc-studio-sidebar", "aria-label": "画面属性" },
+    galleryButton,
     tabBar,
     sideBodyWrap,
     footerNode
@@ -1588,6 +1615,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     if (isLogoSelected()) state.mode = "pure-image";
     xhsMode = Boolean(state.xhsSuite && !directMode);
 
+    galleryButton.classList.toggle("hidden", directMode);
     tabBar.classList.toggle("hidden", directMode);
     directPanel.classList.toggle("hidden", !directMode);
     modeGroupNode.classList.toggle("hidden", directMode);

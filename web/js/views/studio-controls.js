@@ -367,31 +367,43 @@ function resourceCardLabel(item) {
   return privateItem ? `${code} · 🔒 私密` : code;
 }
 
-const _warmedStudioThumbs = new Set();
+// Keep speculative image loads below the WebView connection limit so controls
+// and foreground requests still have room, including on a cold disk cache.
+const thumbQueue = [];
+const pendingThumbs = new Set();
+const readyThumbs = new Map();
+let loadingThumbs = 0;
 
-export function warmResourceThumbs(items, limit = 24) {
-  if (!Array.isArray(items) || !items.length || typeof Image === "undefined") return;
-  const urls = [];
-  for (let i = 0; i < items.length && urls.length < limit; i++) {
-    const url = resourceThumbUrl(items[i]);
-    if (!url || _warmedStudioThumbs.has(url)) continue;
-    _warmedStudioThumbs.add(url);
-    urls.push(url);
+function pumpThumbs() {
+  while (loadingThumbs < 3 && thumbQueue.length) {
+    const url = thumbQueue.shift();
+    loadingThumbs++;
+    const img = new Image();
+    img.decoding = "async";
+    img.fetchPriority = "low";
+    img.onload = img.onerror = () => {
+      img.onload = img.onerror = null;
+      pendingThumbs.delete(url);
+      if (img.naturalWidth) {
+        readyThumbs.set(url, img);
+        if (readyThumbs.size > 64) readyThumbs.delete(readyThumbs.keys().next().value);
+      }
+      loadingThumbs--;
+      pumpThumbs();
+    };
+    img.src = url;
   }
-  if (!urls.length) return;
-  const run = () => {
-    urls.forEach((url) => {
-      const img = new Image();
-      img.decoding = "async";
-      try { img.fetchPriority = "low"; } catch {}
-      img.src = url;
-    });
-  };
-  if (typeof window.requestIdleCallback === "function") {
-    window.requestIdleCallback(run, { timeout: 1200 });
-  } else {
-    setTimeout(run, 120);
+}
+
+export function warmResourceThumbs(items, limit = 24, urlFor = resourceThumbUrl) {
+  if (!Array.isArray(items) || typeof Image === "undefined") return;
+  for (const item of items.slice(0, limit)) {
+    const url = urlFor(item);
+    if (!url || readyThumbs.has(url) || pendingThumbs.has(url)) continue;
+    pendingThumbs.add(url);
+    thumbQueue.push(url);
   }
+  pumpThumbs();
 }
 
 // ---- Shared 推荐 order (#168, handraw-web#548) ------------------------------

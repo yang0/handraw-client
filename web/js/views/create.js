@@ -1,4 +1,4 @@
-import { api, bindLocalImgFallback, clear, closeModal, copyText, el, ensureLoggedIn, galleryImg, isLoggedIn, isSiteImageModelRef, localImg, money, onEvent, openURL, packImg, showModal, toast } from "../api.js";
+import { api, bindLocalImgFallback, clear, closeModal, copyText, el, ensureLoggedIn, galleryImg, isLoggedIn, isSiteImageModelRef, localImg, money, onEvent, openURL, packImg, prefetchApi, showModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { openInsertPromptSnippetModal, openSaveToAssetKitModal } from "./asset-kits.js";
 import { createAutoShareMicroPill, createAutoShareTargetRibbon } from "../autoshare.js";
@@ -35,7 +35,6 @@ import {
   resourceThumbUrl,
   studioMount,
   studioSession,
-  warmResourceThumbs,
   writeModelPref,
 } from "./studio-controls.js";
 import { createStudioSidebar } from "./create-sidebar.js";
@@ -439,6 +438,8 @@ function runToTurn(run, fallbackRatio = "3:4", fallbackMode = "graphic-text") {
 
 export async function renderCreate(root, ctx, params = {}) {
   const host = studioMount(root);
+  // Queue gallery metadata before thumbnail warming fills the local connection pool.
+  for (const path of ["/api/resources/summary", "/api/mine/styles", "/api/mine/layouts"]) void prefetchApi(path);
 
   const [stylesRes, layoutsRes, colorsRes, tonesRes, recRes, modRes, settRes, balRes] = await Promise.all([
     api("GET", "/api/resources/styles").catch(() => ({ items: [] })),
@@ -454,7 +455,6 @@ export async function renderCreate(root, ctx, params = {}) {
 
   const styles = stylesRes.items || [];
   const layouts = layoutsRes.items || [];
-  warmResourceThumbs(layouts, 36);
   const colors = colorsRes.items || [];
   const tones = tonesRes.items || [];
   let recipes = recRes.items || [];
@@ -823,8 +823,7 @@ export async function renderCreate(root, ctx, params = {}) {
     el("div", { class: "row sc-head-actions" },
       headerRecipeGroup,
       el("button", { type:"button", class:"btn btn-sm btn-accent-soft", onClick:()=>ctx.go("create",{prepareRemix:true}) }, "✦ 灵感复刻"),
-      rollDiceBtn,
-      el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("atlas") }, "📖 逛画廊")
+      rollDiceBtn
     )
   ));
 
@@ -1002,6 +1001,7 @@ export async function renderCreate(root, ctx, params = {}) {
   }
 
   const controls = createStudioSidebar(state, { styles, layouts, colors, tones }, {
+    ctx,
     recSel,
     getRecipes: () => recipes,
     canShowRedraw,

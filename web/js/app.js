@@ -144,7 +144,7 @@ function getViewPrefetchURLs(viewId) {
       public: ["/api/docs/article", "/api/models", "/api/skills", "/api/resources/styles", "/api/resources/layouts", "/api/resources/colors", "/api/resources/tones"],
     },
     atlas: {
-      public: ["/api/resources/summary", "/api/galleries", "/api/resources/styles?q=&group=", "/api/mine/styles"],
+      public: ["/api/resources/summary", "/api/galleries", "/api/resources/styles", "/api/resources/layouts", "/api/mine/styles", "/api/mine/layouts"],
     },
     works: {
       public: ["/api/works?q=&mode=&starred=&published=&hasImages=1&limit=60"],
@@ -172,6 +172,14 @@ function getViewPrefetchURLs(viewId) {
     urls.push(...spec.auth);
   }
   return urls;
+}
+
+let galleryWarmTimer;
+function scheduleGalleryWarmup(delay = 0) {
+  clearTimeout(galleryWarmTimer);
+  galleryWarmTimer = setTimeout(() => {
+    void import("./views/studio-gallery.js").then(m => m.warmStudioGallery()).catch(() => {});
+  }, delay);
 }
 
 function prefetchView(viewId, { force = false } = {}) {
@@ -223,7 +231,6 @@ const CORE_NAV = [
   { id: "canvas", ico: "🧩", label: "画布", plugin: "canvas", group: "create" },
   { id: "article", ico: "📰", label: "文章", plugin: "article", group: "create" },
   { id: "asset-kits", ico: "📦", label: "资产库", group: "assets" },
-  { id: "atlas", ico: "🎨", label: "画廊", group: "assets" },
   { id: "works", ico: "/img/works-icon.png", label: "作品", group: "assets" },
   { id: "inspirations", ico: "💡", label: "灵感库", group: "assets" },
   { id: "viral", ico: "🔥", label: "爆款", group: "assets" },
@@ -1513,12 +1520,14 @@ async function start() {
     }
     if (msg.type === "resources_changed" || msg.type === "pack" || msg.type === "resource_published") {
       invalidateApiCache(["/api/resources/", "/api/mine/", "/api/site/discover"]);
+      scheduleGalleryWarmup(400);
     }
     if (msg.type === "recipes") {
       invalidateApiCache(["/api/mine/recipes"]);
     }
     if (msg.type === "account" || msg.type === "balance") {
       invalidateApiCache(["/api/resources/", "/api/models", "/api/mine/", "/api/account/balance", "/api/site/"]);
+      scheduleGalleryWarmup(400);
     }
     if (msg.type === "galleries") {
       invalidateApiCache(["/api/galleries", "/api/galleries/market"]);
@@ -1581,6 +1590,7 @@ async function start() {
     api("GET", "/api/deeplink/pending").catch(() => null),
   ]);
 
+  scheduleGalleryWarmup();
   const qView = new URLSearchParams(location.search).get("view");
   const rawInitial = (location.hash && location.hash.slice(1)) || qView || "home";
   if (pendingDL?.pending && await applyDeepLinkIntent(pendingDL.pending)) {
