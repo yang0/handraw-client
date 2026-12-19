@@ -672,7 +672,7 @@ func (s *Server) assetKitAIAssist(w http.ResponseWriter, r *http.Request) (any, 
 		if strings.TrimSpace(req.Hint) == "" {
 			return nil, bad("请输入想要派生的新造型方向（如：冬季大衣、Q版表情包）")
 		}
-		sys := "你是专业角色造型设计师。请根据角色恒定特征与用户的换装/新造型提示，输出严格 JSON：{\"label\":\"简短造型名（2~8字）\",\"description\":\"50~85字自包含外貌与新穿搭描述（保留恒定五官骨相与发色，重点替换服饰配饰）\",\"suggestedStyles\":[\"若需换画风如Q版填关键词，否则空数组\"]}。不要 Markdown 代码块。"
+		sys := "你是专业角色造型设计师。请根据角色恒定特征与用户的换装/新造型提示，输出严格 JSON：{\"label\":\"简短造型名（2~8字）\",\"description\":\"50~85字自包含外貌与新穿搭描述（保留恒定五官骨相，仅改变用户明确要求的特征，未要求换装时沿用原衣原色）\",\"suggestedStyles\":[\"若需换画风如Q版填关键词，否则空数组\"]}。不要 Markdown 代码块。"
 		user := fmt.Sprintf("角色名：%s\n恒定骨相：%s\n原外貌：%s\n时代基调：%s\n新造型提示：%s", req.Name, req.BaseFeatures, req.Description, req.EraSpec, req.Hint)
 		res, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
 			ModelRef:   strings.TrimSpace(req.ModelRef),

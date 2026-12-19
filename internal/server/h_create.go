@@ -1151,6 +1151,12 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	}
 	var built []prompt.Result
 	var itemPrompts []string
+	for i := range body.Items {
+		it := &body.Items[i]
+		if isCastingSheet(it.Layout, it.Theme) {
+			it.Theme = whiteSheet(it.Theme)
+		}
+	}
 	var itemBuiltLocally []bool
 	var itemUsesProtected []bool
 	var itemRatios []string
@@ -1202,6 +1208,9 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			}
 			pr := prompt.Result{Primary: rawPrompt, Zh: rawPrompt}
 			built = append(built, pr)
+			if isCastingSheet(it.Layout, it.Theme) {
+				rawPrompt = whiteSheet(rawPrompt)
+			}
 			itemPrompts = append(itemPrompts, rawPrompt)
 			itemBuiltLocally = append(itemBuiltLocally, false)
 			itemUsesProtected = append(itemUsesProtected, false)
@@ -1381,6 +1390,9 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			pr.Primary, pr.Zh = editPrompt, editPrompt
 		}
 		built = append(built, pr)
+		if isCastingSheet(it.Layout, it.Theme) {
+			finalPrompt = whiteSheet(finalPrompt)
+		}
 		itemPrompts = append(itemPrompts, finalPrompt)
 		itemBuiltLocally = append(itemBuiltLocally, builtLocally)
 		itemUsesProtected = append(itemUsesProtected, usesProtectedResource)
@@ -1717,6 +1729,9 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 				if seriesOutlineCtx != "" && !strings.Contains(siteTheme, "【同套系列图文一致性锚点") {
 					siteTheme = strings.TrimSpace(siteTheme + "\n\n" + seriesOutlineCtx)
 				}
+			}
+			if isCastingSheet(it.Layout, it.Theme) {
+				siteTheme = whiteSheet(siteTheme)
 			}
 			siteCreationSource := body.Mode
 			// Local desktop Markdown articles and local canvases do not have cloud articleId/canvasBatchId bindings;

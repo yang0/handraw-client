@@ -197,7 +197,7 @@ func (s *Server) scanNovelAssetExtractWindow(ctx context.Context, modelRef, book
 	sys := `你是高效的小说资产索引员。请快速通读章节，**只提取实体名单与极简原文线索**（不要写长篇美术扩写，扩写留给下一阶段），并为每章写 1 句梗概。
 要求：
 1. 绝不遗漏非人生物（战斗妖兽、灵兽、坐骑、拉车巨兽、怪物、灵虫、傀儡等，如沙虫兽、狻狼兽、巨龟），全部放入 ` + "`creatures`" + `，不要漏掉或塞进 ` + "`props`" + `。
-2. 同一角色/妖兽有跨时期、明显换装或变身时，放进 ` + "`lookClues`" + `；沾灰、血迹、手持武器、流泪等临时微状态不要建造型。
+2. 同一角色/妖兽有跨时期、明显换装或变身时，放进 ` + "`lookClues`" + `；仅章节、称谓、地点或时间变化而外观相近时复用原造型，保留原文服饰线索，不推断换装；沾灰、血迹、手持武器、流泪等临时微状态不要建造型。
 3. 每条 ` + "`clues`" + ` 保持极短（≤ 40 字），**只摘原文出现的静态、恒定视觉特征**（年龄、体型、五官、发型/毛发、常穿服饰/甲胄、配色、材质、疤痕/鳞甲/角/纹路、常佩戴物）。
    - **严禁写入**：瞬时动作与姿势（如「抬手抹脸」「转身」「手按法器」「趴伏」「冲来」「腾跃」「低吼」「挥刀」「御剑」「呼唤」）、剧情事件与来历关系（如「被提及」「被查验」「在客栈等候」「围杀取筋」「百余年起一次兽潮」）、台词/声音/心理、以及群体数量与场景背景（如「数十骑」「成群」「天边黑点」「尘土遮天」）。
    - 原文没有静态外貌描写就**直接留空 ` + `""` + `**，绝不用动作或剧情凑数。
@@ -317,6 +317,7 @@ func (s *Server) synthesizeAssetCharBatch(ctx context.Context, modelRef, bookTit
 4. 人物（entityKind=character）：` + "`baseFeatures`" + ` 25–45 字（跨造型恒定骨相五官/肤色/疤痕）；` + "`appearance`" + ` 70–130 字（时代归属 + 年龄五官与自然平静神态 + 发型发饰冠帽 + 完整服饰层次/面料/主辅配色/鞋履 + 体型气质）。
 5. 生物（entityKind=creature）：` + "`baseFeatures`" + ` 20–40 字（恒定核心生物特征）；` + "`appearance`" + ` 70–120 字（时代题材风格 + 与成人对比的单只体型比例 + 物种轮廓 + 头/口器/眼/角/獠牙 + 表皮甲壳鳞片配色 + 肢节/鞍具/灵纹光效）。
 6. 若输入包含 ` + "`looks`" + `，逐一保留 ` + "`label`" + `/` + "`periodTag`" + ` 并补全 70–130 字完整 ` + "`appearance`" + `。
+   同一角色先横向对照主造型和全部分期，再逐套写独立完整的描述。原文优先，明确的年龄、发式、服装剪裁和配饰差异不能被主造型覆盖。相近时沿用原衣原色，无证据不换装，不为区分而虚构差异。baseFeatures 不得混入衣着和分期特征。
 7. **所有输入项（无论 entityKind 是 character 还是 creature）必须统一放进 JSON 的 "characters" 数组，严格原样保留每项的 "id" 和 "name"，一项都不能遗漏！**
 只输出严格 JSON（不要 Markdown 代码块）：
 {"characters":[{"id":"...","name":"...","baseFeatures":"...","appearance":"...","looks":[{"label":"...","periodTag":"...","appearance":"..."}]}]}`
@@ -1393,6 +1394,7 @@ func applyDesignBatchResult(
 
 func (s *Server) novelStudioAssetScanDesignOne(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
+		OptimizeLooks bool                  `json:"optimizeLooks"`
 		Dir          string                `json:"dir"`
 		Kind         string                `json:"kind"` // character | creature | prop | scene
 		ID           string                `json:"id"`
@@ -1409,6 +1411,9 @@ func (s *Server) novelStudioAssetScanDesignOne(_ http.ResponseWriter, r *http.Re
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
+	}
+	if body.OptimizeLooks {
+		return s.previewCharacterLooks(r.Context(), body.KitID, body.ID, body.ModelRef, body.Dir)
 	}
 	name := strings.TrimSpace(body.Name)
 	if name == "" {

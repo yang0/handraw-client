@@ -11,7 +11,7 @@ let sharedStylesPromise = null;
 const _notifiedKitBatchJobs = new Set();
 const AK_BATCH_IMG_MODEL_KEY = "handraw.assetKit.batchImgModel.v1";
 const LOOK_DERIVE_MODES = [
-  { key: "lock_face", label: "🔒 锁脸换装（同龄换衣/发型）", short: "锁脸" },
+  { key: "lock_face", label: "🔒 锁脸（按描述保留或更换衣饰）", short: "锁脸" },
   { key: "lock_outfit", label: "🎭 锁衣改头面（面具/蒙面/头饰）", short: "锁衣" },
   { key: "age_shift", label: "⏳ 跨年龄演变（留骨相变年龄）", short: "跨龄" },
   { key: "state_variant", label: "⚡ 局部状态（战损/淋雨/爆发）", short: "状态" },
@@ -1937,6 +1937,69 @@ export function renderAssetKits(root, ctx, params = {}) {
     ), [el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"), btn]);
   }
 
+  function similarLook(looks, index) {
+    const pairs = text => {
+      const str = (text || "").replace(/[\s\p{P}]/gu, "");
+      return new Set(Array.from(str, (_, i) => str.slice(i, i + 2)));
+    };
+    const target = pairs(looks[index].appearance);
+    if (!target.size) return;
+    return looks.slice(0, index).find(l => {
+      const other = pairs(l.appearance);
+      const shared = [...target].filter(v => other.has(v)).length;
+      return 2 * shared >= 0.88 * (target.size + other.size);
+    });
+  }
+
+  async function reviewLooks(kit, item, button, dirty) {
+    const current = () => !disposed && ui.activeKitId === kit.id && ui.drawerItem?.itemId === item.id &&
+      !dirty() && ![...drafts.keys()].some(k => k.startsWith(`${kit.id}:character:${item.id}:`)) &&
+      JSON.stringify(findEntity(ui.activeKit, "character", item.id)) === JSON.stringify(item);
+    if (!current()) return toast("请先保存角色编辑，再优化全部造型");
+    button.disabled = true;
+    button.textContent = "正在对照原文与各套造型…";
+    try {
+      const result = await api("POST", "/api/novel-studio/assets/scan/design-one", {
+        kitId: kit.id, id: item.id, kind: "character", dir: linkedNovelDirOf(kit), optimizeLooks: true,
+      });
+      if (!current()) return toast("角色或编辑内容已变化，请重新优化");
+      const updated = cloneData(item);
+      const selected = new Map();
+      const apply = el("button", { type: "button", class: "btn btn-primary", disabled: true, onClick: async () => {
+        if (!current()) { closeModal(); return toast("角色已变化，请重新优化"); }
+        apply.disabled = true;
+        for (const look of updated.looks) {
+          look.appearance = selected.get(look.id) ?? item.looks.find(l => l.id === look.id).appearance;
+        }
+        updated.appearance = (updated.looks.find(l => l.id === updated.activeLookId) || updated.looks[0]).appearance;
+        if (await updateAsset("character", updated, "已更新所选描述，原图已保留")) closeModal();
+        apply.disabled = false;
+      } }, "采纳所选");
+      const rows = item.looks.map((look, index) => {
+        const p = result.looks.find(v => v.id === look.id);
+        const reuse = item.looks.find(v => v.id === p.reuseId);
+        const changed = !reuse && p.appearance.trim() !== (look.appearance || "").trim();
+        const check = changed ? el("input", { type: "checkbox", onChange: e => {
+          if (e.target.checked) selected.set(look.id, p.appearance.trim());
+          else selected.delete(look.id);
+          apply.disabled = !selected.size;
+          apply.textContent = `采纳所选（${selected.size}）`;
+        } }) : null;
+        return el("section", { style: { padding: "12px 0", borderTop: "1px solid var(--line)" } },
+          el("label", { class: "row" }, check, el("strong", null, look.label || `造型 ${index + 1}`),
+            changed ? "可采纳" : reuse ? `建议复用「${reuse.label}」` : "保留原设定"),
+          el("p", { class: "muted" }, p.reason || ""),
+          el("div", { style: { display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,190px),1fr))", lineHeight: "1.65" } },
+            el("div", { class: "muted" }, "原设定 · " + (look.appearance || "暂无")),
+            changed ? el("div", null, "建议 · " + p.appearance) : null));
+      });
+      showModal(item.name + " · 造型对照", el("div", null,
+        el("p", null, "只修改勾选的描述。原图保留并标记待更新，不自动生图或合并造型。"), ...rows),
+        [el("button", { class: "btn", onClick: closeModal }, "取消"), apply]);
+    } catch (e) { toast(e?.message || "优化失败"); }
+    finally { button.disabled = false; button.textContent = "优化全部造型"; }
+  }
+
   function renderDrawer() {
     const kit = ui.activeKit;
     if (!kit || !ui.drawerItem) return null;
@@ -2156,6 +2219,8 @@ export function renderAssetKits(root, ctx, params = {}) {
       const nameIn = el("input", { class: "input", value: item.name || "" });
       const roleIn = el("input", { class: "input", value: item.roleTag || "", placeholder: "如：女主 / 男主 / 配角" });
       const lookLabelIn = el("input", { class: "input", value: activeLook.label || "", placeholder: "当前造型名称" });
+      let drawerChanged = false;
+      body.addEventListener("input", () => { drawerChanged = true; });
       let lookStyleId = activeLook.styleId || "";
       const defaultKitStyleObj = findStyleObj(ui.stylesCatalog, kit.defaultStyleId);
       const lookStyleBtn = createStyleCoverButton({
@@ -2207,6 +2272,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         );
       }
 
+      const initialAppearance = appIn.value;
       body.append(...[
         imgBox,
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
@@ -2217,6 +2283,9 @@ export function renderAssetKits(root, ctx, params = {}) {
           uploadIn
         ),
         filmstrip,
+        looks.length > 1 ? el("div", { class: "row", style: { flexWrap: "wrap" } },
+          el("button", { type: "button", class: "btn btn-sm", onClick: e => reviewLooks(kit, item, e.currentTarget, () => drawerChanged || appIn.value !== initialAppearance || lookStyleId !== (activeLook.styleId || "")) }, "优化全部造型"),
+          el("span", { class: "muted" }, looks.some((_, i) => similarLook(looks, i)) ? "有相近描述，可对照后复用" : "按原文对照，先预览再采纳")) : null,
         deriveRow,
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "角色名称"), nameIn),
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "角色标签"), roleIn),
