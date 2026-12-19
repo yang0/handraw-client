@@ -170,9 +170,6 @@ func mergeScanAssets(k *AssetKit, b scanImport, auto bool) (added, merged, props
 		if len(sc.ChapterKeys) > 0 && len(withoutKeys(sc.ChapterKeys, c.BlockedChapters)) == 0 {
 			continue
 		}
-		if scopeRank(sc.Scope) > scopeRank(c.Scope) {
-			c.Scope = sc.Scope
-		}
 		c.link(&c.ChapterKeys, sc.ChapterKeys)
 		c.Revision++
 		c.Aliases = appendUniqueStrings(c.Aliases, sc.Aliases...)

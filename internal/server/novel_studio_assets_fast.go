@@ -39,13 +39,12 @@ type scanExtractLookClue struct {
 }
 
 type scanExtractEntity struct {
-	Continuity string                `json:"continuity,omitempty"`
-	Name       string                `json:"name"`
-	Aliases    []string              `json:"aliases,omitempty"`
-	Scope      string                `json:"scope"`
-	RoleTag    string                `json:"roleTag,omitempty"`
-	Clues      string                `json:"clues,omitempty"`
-	LookClues  []scanExtractLookClue `json:"lookClues,omitempty"`
+	Name      string                `json:"name"`
+	Aliases   []string              `json:"aliases,omitempty"`
+	Scope     string                `json:"scope"`
+	RoleTag   string                `json:"roleTag,omitempty"`
+	Clues     string                `json:"clues,omitempty"`
+	LookClues []scanExtractLookClue `json:"lookClues,omitempty"`
 }
 
 type scanExtractSimple struct {
@@ -103,7 +102,7 @@ func computeScanWindows(chosen []NovelStudioChapterNode) [][]NovelStudioChapterN
 
 func buildScanWindowCacheKey(textSource, userPrompt string, inputs []scanChapterInput) string {
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "v5|%s|%s|", strings.TrimSpace(textSource), strings.TrimSpace(userPrompt))
+	_, _ = fmt.Fprintf(h, "v4|%s|%s|", strings.TrimSpace(textSource), strings.TrimSpace(userPrompt))
 	for _, in := range inputs {
 		sum := sha256.Sum256([]byte(in.Text))
 		_, _ = fmt.Fprintf(h, "%s:%x;", in.Key, sum[:8])
@@ -203,11 +202,10 @@ func (s *Server) scanNovelAssetExtractWindow(ctx context.Context, modelRef, book
    - **严禁写入**：瞬时动作与姿势（如「抬手抹脸」「转身」「手按法器」「趴伏」「冲来」「腾跃」「低吼」「挥刀」「御剑」「呼唤」）、剧情事件与来历关系（如「被提及」「被查验」「在客栈等候」「围杀取筋」「百余年起一次兽潮」）、台词/声音/心理、以及群体数量与场景背景（如「数十骑」「成群」「天边黑点」「尘土遮天」）。
    - 原文没有静态外貌描写就**直接留空 ` + `""` + `**，绝不用动作或剧情凑数。
 4. 分级：` + "`core`" + `（主角/核心）、` + "`arc`" + `（本篇重要人物/主要妖兽/关键坐骑/重要法宝场景）、` + "`ephemeral`" + `（过场龙套/一次性杂物）。
-人物和生物按视觉复用需求判断 continuity：required=必须沿用同一形象（跨章同一人，或单章多镜头需认出同一角色），至少分为 arc，即使戏份很少；individual=有固定身份但本段只出现一次，不需复用时可为 ephemeral；generic=可互换的群演、不同地点的同称谓路人或普通兽群，无需统一外貌，即使多次出现仍为 ephemeral；mention=仅被提及、未出镜。禁止把泛称当作不同人物的共同别名。每章 characters 列出实际出镜的人物和生物主名，包括通过别名或代称出镜的角色，不含仅提及者。
 5. 严格一角一卡、一兽一卡；不要输出 Markdown 代码块，只输出严格 JSON：
 {
-` + worldField + `  "characters": [{"name":"主名","aliases":["别名"],"scope":"core|arc|ephemeral","continuity":"required|individual|generic|mention","roleTag":"定位","clues":"≤40字原文线索","lookClues":[{"label":"造型名","periodTag":"时期","chapterTitles":["使用该造型的输入章节原始标题"],"clues":"≤35字线索"}]}],
-  "creatures": [{"name":"主名","aliases":[],"scope":"core|arc|ephemeral","continuity":"required|individual|generic|mention","roleTag":"妖兽|灵兽|坐骑|怪物|灵虫|傀儡","clues":"≤40字原文线索","lookClues":[]}],
+` + worldField + `  "characters": [{"name":"主名","aliases":["别名"],"scope":"core|arc|ephemeral","roleTag":"定位","clues":"≤40字原文线索","lookClues":[{"label":"造型名","periodTag":"时期","chapterTitles":["使用该造型的输入章节原始标题"],"clues":"≤35字线索"}]}],
+  "creatures": [{"name":"主名","aliases":[],"scope":"core|arc|ephemeral","roleTag":"妖兽|灵兽|坐骑|怪物|灵虫|傀儡","clues":"≤40字原文线索","lookClues":[]}],
   "props": [{"name":"道具名","scope":"core|arc|ephemeral","clues":"≤30字原文线索"}],
   "scenes": [{"name":"场景名","scope":"core|arc|ephemeral","clues":"≤35字原文线索"}],
   "chapters": [{"title":"原章名","summary":"≤40字梗概","mood":"氛围","hookScore":3,"characters":["出场主名"]}]
@@ -613,23 +611,42 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 	sceneClues := map[string]*[]string{}
 	outline := loadNovelOutline(p.projAbs)
 
-	reuse := map[string]*scanReuseEvidence{}
-	mergeExtractChars := func(entries []scanExtractEntity, kind string, winInputs []scanChapterInput, roster []scanExtractChapter) {
+	mergeExtractChars := func(entries []scanExtractEntity, kind string, winInputs []scanChapterInput) {
 		firstChTitle := ""
 		if len(winInputs) > 0 {
 			firstChTitle = winInputs[0].Title
 		}
+		matchWinChapters := func(name string, aliases []string) []string {
+			var matched []string
+			for _, in := range winInputs {
+				hit := strings.Contains(in.Text, name) || strings.Contains(in.Title, name)
+				if !hit {
+					for _, al := range aliases {
+						al = strings.TrimSpace(al)
+						if utf8.RuneCountInString(al) >= 2 && strings.Contains(in.Text, al) {
+							hit = true
+							break
+						}
+					}
+				}
+				if hit {
+					matched = append(matched, in.Key)
+				}
+			}
+			if len(matched) == 0 {
+				for _, in := range winInputs {
+					matched = append(matched, in.Key)
+				}
+			}
+			return matched
+		}
+
 		for _, rc := range entries {
 			name := strings.TrimSpace(rc.Name)
 			if name == "" || p.tombChars[normEntityKey(name)] {
 				continue
 			}
-			rc.Continuity = strings.ToLower(strings.TrimSpace(rc.Continuity))
-			rc.Aliases = slices.DeleteFunc(slices.Clone(rc.Aliases), genericScanName)
 			sc := normalizeBatchAssetScope(rc.Scope, "arc")
-			if rc.Continuity == "generic" || rc.Continuity == "mention" {
-				sc = "ephemeral"
-			}
 			var target *scannedAssetCharacter
 			if ex, ok := charByKey[normEntityKey(name)]; ok {
 				target = ex
@@ -674,16 +691,15 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 				if scopeRank(sc) > scopeRank(target.Scope) {
 					target.Scope = sc
 				}
+				if target.AppearCount >= 3 && target.Scope == "ephemeral" {
+					target.Scope = "arc"
+				}
 				target.Selected = target.Scope == "core" || target.Scope == "arc"
-				if normEntityKey(name) != normEntityKey(target.Name) && !genericScanName(name) {
+				if normEntityKey(name) != normEntityKey(target.Name) {
 					rc.Aliases = append(rc.Aliases, name)
 				}
 			}
-			if reuse[target.ID] == nil {
-				reuse[target.ID] = &scanReuseEvidence{}
-			}
-			keys := reuse[target.ID].observe(rc, winInputs, roster)
-			target.ChapterKeys = appendUniqueStrings(target.ChapterKeys, keys...)
+			target.ChapterKeys = appendUniqueStrings(target.ChapterKeys, matchWinChapters(target.Name, rc.Aliases)...)
 			appendUniqueClue(charClues[target.ID], rc.Clues, 6)
 			for _, al := range rc.Aliases {
 				al = strings.TrimSpace(al)
@@ -751,8 +767,8 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 			if res == nil {
 				continue
 			}
-			mergeExtractChars(res.Characters, "character", oc.inputs, res.Chapters)
-			mergeExtractChars(res.Creatures, "creature", oc.inputs, res.Chapters)
+			mergeExtractChars(res.Characters, "character", oc.inputs)
+			mergeExtractChars(res.Creatures, "creature", oc.inputs)
 			matchSimpleChapters := func(name string) []string {
 				var matched []string
 				for _, in := range oc.inputs {
@@ -862,7 +878,6 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 	var charToDesign []designCharInput
 	charByID := map[string]*scannedAssetCharacter{}
 	for _, c := range charList {
-		reuse[c.ID].classify(c, existingCharByID[c.MatchedKitID])
 		charByID[c.ID] = c
 		c.Appearance = joinClues(*charClues[c.ID], 220)
 		var lookInputs []scanExtractLookClue
