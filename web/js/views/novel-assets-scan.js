@@ -425,13 +425,21 @@ export function renderNovelAssetsScan(host, {
 
   // Keep the shared grid mounted while the scan configuration is repainted.
   const workspace = el("div", { class: "nsas-assets" });
-  let disposeWorkspace;
+  let disposeWorkspace, refreshWorkspace;
   let mountedKit = "";
   function mountAssets(refresh = false) {
-    if (!st.kitId || disposed || (!refresh && mountedKit === st.kitId)) return;
+    if (!st.kitId || disposed) return;
+    if (mountedKit === st.kitId) {
+      if (refresh) {
+        void refreshWorkspace?.();
+        onApplied?.(st.kitId);
+      }
+      return;
+    }
     mountedKit = st.kitId;
     disposeWorkspace?.();
     disposeWorkspace = renderAssetKits(workspace, ctx, {
+      onRefreshReady: reload => { refreshWorkspace = reload; },
       kitId: st.kitId, embedded: true, projectDir, currentChapterKey, focusAssetChapter, returnToNovel, designOneItem,
     });
     onApplied?.(st.kitId);

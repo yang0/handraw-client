@@ -3032,6 +3032,7 @@ export function renderAssetKits(root, ctx, params = {}) {
     if (viewport) viewport.scrollTop = scroll;
   }
 
+  params.onRefreshReady?.(loadActiveKit);
   void Promise.all([
     ensureStylesCatalog(),
     refreshKits(params?.kitId || ""),
