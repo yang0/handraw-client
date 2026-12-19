@@ -605,7 +605,11 @@ export function renderAssetKits(root, ctx, params = {}) {
   try { const saved = localStorage.getItem(modeKey); if (["image", "text"].includes(saved)) mode = saved; } catch {}
   const chosenLooks = new Map();
   const drafts = new Map();
+  const designing = new Set();
+  const designFailed = new Set();
+  const designViews = new Map();
   let statusFilter = "all";
+  let selectionAnchor = "";
   let initialChapter = params.focusAssetChapter;
   const ui = {
     kits: [],
@@ -880,6 +884,10 @@ export function renderAssetKits(root, ctx, params = {}) {
 
     startBtn.addEventListener("click", async () => {
       const targets = planned();
+      if (targets.some(it => designing.has(kit.id + ":" + it.kind + ":" + it.item.id))) {
+        toast("正在补全设计，请稍后再生图");
+        return;
+      }
       if (targets.some(it => drafts.has(kit.id + ":" + it.draftKey))) {
         toast("请先保存待生成资产的提示词，再开始生图", { type: "warn" });
         return;
@@ -942,6 +950,7 @@ export function renderAssetKits(root, ctx, params = {}) {
   }
 
   function clearSelection() {
+    selectionAnchor = "";
     ui.selectedKeys.clear();
   }
 
@@ -1070,8 +1079,9 @@ export function renderAssetKits(root, ctx, params = {}) {
     return panel;
   }
 
-  function textCard(kind, item, target, check, open, key, img) {
+  function textCard(kind, item, target, check, open, key, img, pick) {
     const draftKey = [ui.activeKitId, key, target.id].join(":");
+    const designKey = ui.activeKitId + ":" + key;
     const field = kind === "character" ? "appearance" : "description";
     const edit = el("textarea", { class: "textarea", rows: 4, "aria-label": item.name + "提示词",
       placeholder: "填写静态视觉描述…", onInput: e => drafts.set(draftKey, e.target.value) });
@@ -1081,7 +1091,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       const dest = kind === "character" ? copy.looks.find(l => l.id === target.id) : copy;
       dest[field] = edit.value.trim();
       const result = await updateAsset(kind, copy);
-      if (result) drafts.delete(draftKey);
+      if (result) { drafts.delete(draftKey); designFailed.delete(draftKey); }
       return result;
     };
     const select = item.looks?.length > 1 ? el("select", { class: "select select-sm", "aria-label": "当前造型", onChange: e => {
@@ -1093,25 +1103,48 @@ export function renderAssetKits(root, ctx, params = {}) {
     const job = ui.batchGenJob?.kitId === ui.activeKitId ? ui.batchGenJob : null;
     const failed = job?.failedKeys?.[kind === "character" ? key + ":" + target.id : key];
     const active = job?.status === "running" && job.activeKeys?.includes(key);
-    return el("div", { class: "nsas-item" + (active ? " is-generating" : "") + (check.checked ? " is-checked" : ""), "data-ak-key": key },
+    const card = el("div", { class: "nsas-item" + (active ? " is-generating" : "") + (check.checked ? " is-checked" : ""), "data-ak-key": key,
+      onClick: e => {
+        if (e.target.closest("button, input, textarea, select, label")) return;
+        if (ui.selectedKeys.size || e.ctrlKey || e.metaKey || e.shiftKey) { check.focus({ preventScroll: true }); pick(e); }
+        else open();
+      } },
       el("div", { class: "row ak-text-head" }, check, el("strong", null, item.name),
         el("span", { class: "ani-info-chip" }, item.roleTag || ({ character: "角色", prop: "道具", scene: "场景" })[kind]),
         item.scope ? el("span", { class: "ani-info-chip" }, ({ core: "核心", arc: "本篇", ephemeral: "龙套" })[item.scope] || item.scope) : null,
-        label ? el("span", { class: "ak-selection-count" }, label) : null,
+        label ? el("span", { class: "ak-status" }, label) : null,
         el("button", { type: "button", class: "pc-link-btn", onClick: open }, "详情")),
       select, edit,
       failed ? el("span", { class: "muted", title: failed }, "上次生成失败，可重试") : null,
       el("div", { class: "row ak-text-head" },
         el("span", { class: "muted" }, `${item.chapterKeys?.length || 0} 章`),
-        params.designOneItem ? el("button", { type: "button", class: "pc-link-btn", onClick: async e => {
-          const button = e.currentTarget;
-          button.disabled = true;
-          try {
-            const result = await params.designOneItem(kind, { ...item, [field]: edit.value });
-            const value = result?.looks?.find(l => l.label === target.label)?.appearance || result?.[field];
-            if (value) { edit.value = value; drafts.set(draftKey, value); toast("设计已填入，保存后生效"); }
-          } finally { button.disabled = false; }
-        } }, "✨ 补全设计") : null,
+        params.designOneItem ? el("button", {
+          type: "button", class: "ak-design-btn", "aria-live": "polite",
+          onClick: async () => {
+            if (designing.has(designKey)) return;
+            designing.add(designKey);
+            const request = cloneData(item);
+            request[field] = edit.value;
+            const look = request.looks?.find(l => l.id === target.id);
+            if (look) look.appearance = edit.value;
+            designViews.get(designKey)?.();
+            try {
+              const result = await params.designOneItem(kind, request);
+              if (disposed) return;
+              const value = result?.looks?.find(l => l.label === target.label)?.appearance || result?.[field];
+              if (value?.trim()) {
+                drafts.set(draftKey, value);
+                designFailed.delete(draftKey);
+                toast(`「${item.name}」设计已填入，保存后生效`);
+              } else {
+                designFailed.add(draftKey);
+              }
+            } finally {
+              designing.delete(designKey);
+              if (!disposed) designViews.get(designKey)?.();
+            }
+          },
+        }) : null,
         el("button", { type: "button", class: "btn btn-sm", onClick: () => void save() }, "保存"),
         el("button", { type: "button", class: "btn btn-sm btn-primary", disabled: ui.batchGenJob?.status === "running", onClick: async () => {
           const saved = drafts.has(draftKey) ? await save() : item;
@@ -1119,6 +1152,27 @@ export function renderAssetKits(root, ctx, params = {}) {
         } }, failed ? "重试" : img ? "重新生图" : "生图")
       )
     );
+    if (params.designOneItem) {
+      // Update just this card so another card's editor keeps its caret and focus.
+      const button = card.querySelector(".ak-design-btn");
+      const syncDesign = () => {
+        const busy = designing.has(designKey);
+        const label = busy ? "设计中…" : designFailed.has(draftKey) ? "重试设计" : "补全设计";
+        card.classList.toggle("is-designing", busy);
+        card.setAttribute("aria-busy", String(busy));
+        button.textContent = label;
+        button.setAttribute("aria-label", label);
+        button.disabled = edit.readOnly = busy;
+        if (select) select.disabled = busy;
+        if (!busy && drafts.has(draftKey)) edit.value = drafts.get(draftKey);
+        for (const action of card.querySelectorAll(".btn")) {
+          action.disabled = busy || (action.classList.contains("btn-primary") && ui.batchGenJob?.status === "running");
+        }
+      };
+      designViews.set(designKey, syncDesign);
+      syncDesign();
+    }
+    return card;
   }
 
   async function quickDeleteItem(kit, kind, itemId, label) {
@@ -2395,6 +2449,7 @@ export function renderAssetKits(root, ctx, params = {}) {
 
   function paint() {
     if (disposed) return;
+    designViews.clear();
     const scroll = root.querySelector(".ak-content")?.scrollTop || 0;
     clear(root);
     const kit = ui.activeKit;
@@ -2475,8 +2530,8 @@ export function renderAssetKits(root, ctx, params = {}) {
             onCommitted: (id) => { ui.showTrash = false; ui.drawerItem = null; void refreshKits(id); },
             onSwitchManual: () => void openNewKitModal(),
           })),
-        }, "✨ AI 新建库"),
-        el("button", { type: "button", class: "btn btn-sm", title: "导入 .handraw-kit.zip 资产包", onClick: () => importZipInput.click() }, "📥 导入"),
+        }, "＋ AI 新建库"),
+        el("button", { type: "button", class: "btn btn-sm", title: "导入 .handraw-kit.zip 资产包", onClick: () => importZipInput.click() }, "导入"),
         importZipInput
       ),
       kitSearch,
@@ -2554,7 +2609,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       main.appendChild(list);
     } else {
       const hero = el("div", { class: "ak-hero" },
-        el("div", { class: "row", style: { gap: "14px", alignItems: "center", minWidth: 0 } },
+        el("div", { class: "row ak-library-title", style: { gap: "14px", alignItems: "center", minWidth: 0 } },
           kit.coverImage ? el("img", {
             class: "ak-hero-cover",
             src: localImg(kit.coverImage),
@@ -2562,7 +2617,7 @@ export function renderAssetKits(root, ctx, params = {}) {
             title: "点击放大预览",
             style: { cursor: "zoom-in" },
             onClick: () => openMediaLightbox({ items: [{ path: kit.coverImage, title: kit.name }], title: kit.name }),
-          }) : el("div", { class: "ak-hero-cover is-empty" }, kit.isDefaultInbox ? "📌" : "📦"),
+          }) : el("div", { class: "ak-hero-cover is-empty" }, kit.isDefaultInbox ? "收" : Array.from(kit.name || "库")[0]),
           el("div", { class: "col", style: { gap: "4px", minWidth: 0 } },
             el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
               el("h2", { style: { margin: 0, fontSize: "18px" } }, kit.name),
@@ -2572,7 +2627,7 @@ export function renderAssetKits(root, ctx, params = {}) {
                 style: { cursor: "pointer", border: "1px solid var(--line)" },
                 title: `打开小说工坊中的《${kit.linkedNovelStudioTitle || kit.linkedNovelStudioDir}》`,
                 onClick: () => ctx?.go?.("article", { mode: "novel", novelProjectDir: kit.linkedNovelStudioDir, novelTab: "overview" }),
-              }, `📖 小说：${kit.linkedNovelStudioTitle || "查看项目"} →`) : (kit.linkedArticleIndexPath ? el("button", {
+              }, `小说 · ${kit.linkedNovelStudioTitle || "查看项目"} →`) : (kit.linkedArticleIndexPath ? el("button", {
                 type: "button",
                 class: "ak-badge",
                 style: { cursor: "pointer", border: "1px solid var(--line)" },
@@ -2587,42 +2642,61 @@ export function renderAssetKits(root, ctx, params = {}) {
                 onClick: () => void openSwitchStyleModal(kit, { openPickerImmediately: true }),
               })
             ),
-            el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, kit.summary || kit.eraSpec || "暂无简介")
+            el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, kit.summary || kit.eraSpec || `${kit.characters?.length || 0} 位角色 · ${kit.props?.length || 0} 件道具 · ${kit.scenes?.length || 0} 个场景`)
           )
         ),
-        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", flexShrink: 0 } },
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => openKitSettingsModal(kit) }, "⚙️ 设置/人设"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            onClick: async () => {
-              const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/duplicate`, {});
-              await refreshKits(res?.kit?.id);
-              toast("✓ 已复制整套资产库");
-            },
-          }, "📋 复制"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            title: "导出为单个 .handraw-kit.zip（画风仅存 ID，不含回收站条目）",
-            onClick: async () => {
-              try {
-                const resp = await fetch(`/api/asset-kits/${encodeURIComponent(kit.id)}/export`, {
-                  headers: { "X-Handraw-Token": getToken() },
-                });
-                if (!resp.ok) throw new Error("导出失败");
-                const blob = await resp.blob();
-                const a = document.createElement("a");
-                a.href = URL.createObjectURL(blob);
-                a.download = `${kit.name || kit.id}.handraw-kit.zip`;
-                a.click();
-                setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-                toast("✓ 已导出 .handraw-kit.zip");
-              } catch (e) {
-                toast(e?.message || "导出失败", { type: "error" });
+        el("div", { class: "row ak-hero-actions" },
+          el("details", { class: "ak-library-menu",
+            onMousedown: e => { if (e.target.closest("button")) e.preventDefault(); },
+            onKeydown: e => {
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                e.currentTarget.open = false;
+                e.currentTarget.querySelector("summary").focus();
               }
             },
-          }, "📦 导出 .zip"),
+            onFocusout: e => {
+              const menu = e.currentTarget;
+              // Safari may report a null relatedTarget when clicking a button.
+              setTimeout(() => { if (!menu.contains(document.activeElement)) menu.open = false; }, 0);
+            },
+          },
+            el("summary", { class: "btn btn-sm" }, "管理库"),
+            el("div", { class: "ak-library-options", onClick: e => { e.currentTarget.parentElement.open = false; } },
+              el("button", { type: "button", class: "btn btn-sm", onClick: () => openKitSettingsModal(kit) }, "设置与人设"),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: async () => {
+                  const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/duplicate`, {});
+                  await refreshKits(res?.kit?.id);
+                  toast("✓ 已复制整套资产库");
+                },
+              }, "复制库"),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: "导出为单个 .handraw-kit.zip（画风仅存 ID，不含回收站条目）",
+                onClick: async () => {
+                  try {
+                    const resp = await fetch(`/api/asset-kits/${encodeURIComponent(kit.id)}/export`, {
+                      headers: { "X-Handraw-Token": getToken() },
+                    });
+                    if (!resp.ok) throw new Error("导出失败");
+                    const blob = await resp.blob();
+                    const a = document.createElement("a");
+                    a.href = URL.createObjectURL(blob);
+                    a.download = `${kit.name || kit.id}.handraw-kit.zip`;
+                    a.click();
+                    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+                    toast("✓ 已导出 .handraw-kit.zip");
+                  } catch (e) {
+                    toast(e?.message || "导出失败", { type: "error" });
+                  }
+                },
+              }, "导出资产包"),
+            )
+          ),
           el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -2639,12 +2713,12 @@ export function renderAssetKits(root, ctx, params = {}) {
               }
               ctx?.go?.("create", { style: kit.defaultStyleId || "", refs, refMeta });
             },
-          }, "🎨 去生图"),
+          }, "去生图"),
           el("button", {
             type: "button",
             class: "btn btn-primary btn-sm",
             onClick: () => ctx?.go?.("canvas", { openAssetKitId: kit.id }),
-          }, "✨ 去画布创作")
+          }, "画布创作 →")
         )
       );
 
@@ -2667,16 +2741,16 @@ export function renderAssetKits(root, ctx, params = {}) {
           type: "button",
           class: "tab" + (ui.tab === t.key ? " active" : ""),
           onClick: () => { ui.tab = t.key; statusFilter = "all"; ui.selectedKeys.clear(); paint(); },
-        }, `${t.label} (${counts[t.key] || 0})`))
+        }, t.label, el("span", { class: "ak-tab-total" }, String(counts[t.key] || 0))))
       );
 
-      const itemSearch = el("input", { class: "input input-sm", style: { width: "220px" }, value: ui.itemQuery, placeholder: "搜索名称或描述…" });
+      const itemSearch = el("input", { class: "input input-sm ak-item-search", type: "search", "aria-label": "搜索资产", value: ui.itemQuery, placeholder: "搜索资产…" });
       itemSearch.addEventListener("input", (event) => {
         if (event.isComposing) return;
         const caret = itemSearch.selectionStart;
         ui.itemQuery = itemSearch.value;
         paint();
-        const next = root.querySelector(".ak-toolbar input");
+        const next = root.querySelector(".ak-item-search");
         next.focus();
         next.setSelectionRange(caret, caret);
       });
@@ -2689,7 +2763,8 @@ export function renderAssetKits(root, ctx, params = {}) {
         const check = el("input", {
           type: "checkbox", class: className, checked: ui.selectedKeys.has(key),
           disabled: ui.batchDeleting, "aria-label": `选择 ${title}`,
-          onClick: e => { e.stopPropagation(); togglePick(key); },
+          title: "选择此项，按住 Shift 可连续选择",
+          onClick: e => { e.stopPropagation(); togglePick(key, e); },
         });
         checks.set(key, check);
         return check;
@@ -2699,13 +2774,27 @@ export function renderAssetKits(root, ctx, params = {}) {
         check.checked = checked;
         check.closest(".ak-card, .ak-prompt-card, .nsas-item").classList.toggle("is-checked", checked);
       }
-      function togglePick(key) {
+      function togglePick(key, event) {
         if (ui.batchDeleting) return;
+        if (event?.shiftKey && ui.selectedKeys.size && checks.has(selectionAnchor) && selectionAnchor !== key) {
+          const keys = [...checks.keys()];
+          const a = keys.indexOf(selectionAnchor), b = keys.indexOf(key);
+          const select = ui.selectedKeys.has(selectionAnchor);
+          for (const k of keys.slice(Math.min(a, b), Math.max(a, b) + 1)) {
+            if (select) ui.selectedKeys.add(k);
+            else ui.selectedKeys.delete(k);
+            updateCheck(k, select);
+          }
+          syncSelection();
+          return;
+        }
+        selectionAnchor = key;
         if (!ui.selectedKeys.delete(key)) ui.selectedKeys.add(key);
         updateCheck(key, ui.selectedKeys.has(key));
         syncSelection();
       }
       function setSelection(keys) {
+        selectionAnchor = "";
         ui.selectedKeys = new Set(keys);
         checks.forEach((_, key) => updateCheck(key, ui.selectedKeys.has(key)));
         syncSelection();
@@ -2724,7 +2813,7 @@ export function renderAssetKits(root, ctx, params = {}) {
             pGrid.appendChild(el("div", {
               class: "ak-prompt-card" + (ui.drawerItem?.kind === "prompt" && ui.drawerItem?.itemId === pm.id ? " is-active" : "") + (isChecked ? " is-checked" : ""),
               onClick: (event) => {
-                if (ui.selectedKeys.size || event.ctrlKey || event.metaKey) return togglePick(pKey);
+                if (ui.selectedKeys.size || event.ctrlKey || event.metaKey || event.shiftKey) return togglePick(pKey, event);
                 ui.drawerItem = { kind: "prompt", itemId: pm.id }; paint();
               },
             },
@@ -2772,12 +2861,12 @@ export function renderAssetKits(root, ctx, params = {}) {
           }
           if (["character", "prop", "scene"].includes(kind)) generatable.set(cKey, { kind, item, hasImg: Boolean(img) });
           const openDrawer = (event) => {
-            if (ui.selectedKeys.size || event.ctrlKey || event.metaKey) return togglePick(cKey);
+            if (ui.selectedKeys.size || event.ctrlKey || event.metaKey || event.shiftKey) return togglePick(cKey, event);
             ui.drawerItem = { kind, itemId: item.id, lookId: target.id }; paint();
           };
           if (mode === "text" && entityLists[kind]) {
             grid.appendChild(textCard(kind, item, target, selectionCheck(cKey, title, "ak-prompt-check"),
-              () => { ui.drawerItem = { kind, itemId: item.id, lookId: target.id }; paint(); }, cKey, img));
+              () => { ui.drawerItem = { kind, itemId: item.id, lookId: target.id }; paint(); }, cKey, img, e => togglePick(cKey, e)));
             return;
           }
           const isBatchActive = ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === kit.id && (ui.batchGenJob.activeKeys || []).includes(cKey);
@@ -2797,7 +2886,9 @@ export function renderAssetKits(root, ctx, params = {}) {
             },
           },
             el("div", { class: "ak-card-media" },
-              img ? el("img", { src: localImg(img), alt: title }) : el("div", { class: "ak-card-empty" }, kind === "prompt" ? "📝" : "暂无图片"),
+              img ? el("img", { src: localImg(img), alt: title, onError: e => {
+                e.currentTarget.replaceWith(el("div", { class: "ak-card-empty" }, "图片加载失败"));
+              } }) : el("div", { class: "ak-card-empty" }, kind === "prompt" ? "提示词" : "暂无图片"),
               isGenerating ? el("div", { class: "ak-card-gen-overlay" },
                 el("span", { class: "ak-card-gen-badge" },
                   el("span", { class: "ak-card-gen-dot", "aria-hidden": "true" }),
@@ -2827,18 +2918,18 @@ export function renderAssetKits(root, ctx, params = {}) {
                   else void quickDeleteItem(kit, kind, item.id, item.name || item.title || title);
                 },
               }, "🗑"),
-              pill ? el("span", { class: "ak-card-pill" }, pill) : null
+              pill && pill !== sub ? el("span", { class: "ak-card-pill" }, pill) : null
             ),
             el("div", { class: "ak-card-meta" },
-              el("strong", { title }, title),
-              status ? el("span", { class: "ak-selection-count" }, status) : null,
+              el("div", { class: "ak-meta-title" }, el("strong", { title }, title),
+                status ? el("span", { class: "ak-status" }, status) : null),
               el("span", { class: "muted", style: { fontSize: "11.5px" } }, sub)
             )
           ));
         };
 
         if (ui.tab === "all" || ui.tab === "character") {
-          visCharsAll.filter((c) => matchText(c.name, c.roleTag, c.appearance, (c.aliases || []).join(" "))).forEach((ch) => {
+          visCharsAll.filter((c) => matchText(c.name, c.roleTag, c.appearance, ...(c.looks || []).map(l => [l.label, l.appearance].join(" ")), (c.aliases || []).join(" "))).forEach((ch) => {
             const lookCnt = Array.isArray(ch.looks) ? ch.looks.length : 1;
             const voice = (ch.voiceId || ch.voicePrompt) ? " 🎙️" : "";
             pushCard("character", ch, getCharacterThumb(ch), `${ch.name}${voice}`, ch.roleTag || "角色", lookCnt > 1 ? `${lookCnt} 套造型` : "角色");
@@ -2908,16 +2999,16 @@ export function renderAssetKits(root, ctx, params = {}) {
         type: "checkbox", disabled: ui.batchDeleting || !checks.size,
         onChange: () => setSelection(selectAllCheck.checked ? checks.keys() : []),
       });
-      const selectAll = el("label", { class: "ak-select-all" }, selectAllCheck, `全选当前 (${checks.size})`);
+      const selectAll = el("label", { class: "ak-select-all", title: `选择当前可见的 ${checks.size} 项` }, selectAllCheck, "全选");
       const countLabel = el("span", { class: "ak-selection-count", "aria-live": "polite" });
-      const actions = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } });
+      const actions = el("div", { class: "row ak-actions" });
       const isBatchGenRunning = ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === kit.id;
       const hasLinkedNovel = Boolean(linkedNovelDirOf(kit));
       const kitChChip = ui.chapterFilterKeys.length > 0 ? el("span", {
         class: "ak-ch-filter-chip",
         title: ui.chapterFilterTitles.join("、"),
       },
-        el("span", null, `📖 仅看 ${ui.chapterFilterKeys.length} 章${ui.chapterFilterKeys.length === 1 && ui.chapterFilterTitles[0] ? `（${ui.chapterFilterTitles[0].slice(0, 12)}）` : ""}`),
+        el("span", null, `仅看 ${ui.chapterFilterKeys.length} 章${ui.chapterFilterKeys.length === 1 && ui.chapterFilterTitles[0] ? `（${ui.chapterFilterTitles[0].slice(0, 12)}）` : ""}`),
         el("button", {
           type: "button",
           class: "pc-link-btn",
@@ -2926,13 +3017,15 @@ export function renderAssetKits(root, ctx, params = {}) {
           onClick: () => void applyKitChapterFilter(kit, []),
         }, "✕")
       ) : null;
-      const toolbar = el("div", { class: "row ak-toolbar", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-        el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+      const viewBar = el("div", { class: "ak-view-bar" }, tabBar,
           el("div", { class: "tabs ak-mode", "aria-label": "资产显示模式" },
             ...[["text", "文字"], ["image", "图片"]].map(([id, label]) => el("button", {
               type: "button", class: "tab" + (mode === id ? " active" : ""), "aria-pressed": String(mode === id),
-              onClick: () => { mode = id; try { localStorage.setItem(modeKey, id); } catch {} paint(); },
-            }, label))),
+              onClick: () => { mode = id; try { localStorage.setItem(modeKey, id); } catch {} paint(); root.querySelector(".ak-mode .active")?.focus({ preventScroll: true }); },
+            }, label)))
+      );
+      const toolbar = el("div", { class: "ak-toolbar" },
+        el("div", { class: "ak-filters" },
           itemSearch,
           el("select", { class: "select select-sm", "aria-label": "资产状态", onChange: e => { statusFilter = e.target.value; paint(); } },
             ...["all", "待确认", "待更新", "待核对", "有屏蔽"].map(value => el("option", { value, selected: value === statusFilter }, value === "all" ? "全部状态" : value))),
@@ -2943,7 +3036,7 @@ export function renderAssetKits(root, ctx, params = {}) {
             disabled: ui.chapterFiltering,
             title: "仅浏览所选小说章节（可多选）涉及的角色、道具与场景",
             onClick: () => void openKitChapterPicker(kit),
-          }, ui.chapterFiltering ? "筛选中…" : (ui.chapterFilterKeys.length > 0 ? `📖 改选章节 (${ui.chapterFilterKeys.length})` : "📖 按章节筛选")) : null,
+          }, ui.chapterFiltering ? "筛选中…" : (ui.chapterFilterKeys.length > 0 ? "改选章节" : "选章节")) : null,
           kitChChip,
           ui.tab === "prompt" ? el("select", {
             class: "select select-sm",
@@ -2952,7 +3045,8 @@ export function renderAssetKits(root, ctx, params = {}) {
             el("option", { value: "all", selected: ui.promptCat === "all" }, "全部分类"),
             ...PROMPT_CATEGORIES.map((c) => el("option", { value: c.key, selected: ui.promptCat === c.key }, c.label))
           ) : null,
-          selectAll,
+        ),
+        el("div", { class: "ak-picks" }, selectAll,
           missing.length ? el("button", {
             type: "button", class: "pc-link-btn", disabled: ui.batchDeleting,
             title: "仅选择当前结果中还没有图片的角色、道具和场景",
@@ -2965,6 +3059,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       function syncSelection() {
         const count = ui.selectedKeys.size;
         content.classList.toggle("has-selection", count > 0);
+        toolbar.classList.toggle("has-selection", count > 0);
         selectAllCheck.checked = count > 0 && count === checks.size;
         selectAllCheck.indeterminate = count > 0 && count < checks.size;
         countLabel.textContent = count ? `已选 ${count} 项` : "";
@@ -3008,8 +3103,8 @@ export function renderAssetKits(root, ctx, params = {}) {
                   onCommitted: (id) => void refreshKits(id),
                   onSwitchManual: () => void openCreateItemModal(ui.tab),
                 })),
-              }, "✨ AI 构建资产"),
-              el("button", { type: "button", class: "btn btn-sm", title: "手动表单 / 直接上传 Logo 或精确粘贴提示词", onClick: () => void openCreateItemModal(ui.tab) }, "＋ 手动")
+              }, "AI 构建资产"),
+              el("button", { type: "button", class: "btn btn-sm", title: "手动表单 / 直接上传 Logo 或精确粘贴提示词", onClick: () => void openCreateItemModal(ui.tab) }, "＋ 新增")
           );
         }
       }
@@ -3022,7 +3117,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       syncSelection();
       syncBatchGenBanner();
       if (!embedded) main.appendChild(hero);
-      main.append(batchGenBanner, tabBar, toolbar, content);
+      main.append(batchGenBanner, viewBar, toolbar, content);
     }
 
     const drawer = renderDrawer();

@@ -427,6 +427,7 @@ export function renderNovelAssetsScan(host, {
   const workspace = el("div", { class: "nsas-assets" });
   let disposeWorkspace, refreshWorkspace;
   let mountedKit = "";
+  let showOptions = false;
   function mountAssets(refresh = false) {
     if (!st.kitId || disposed) return;
     if (mountedKit === st.kitId) {
@@ -449,10 +450,10 @@ export function renderNovelAssetsScan(host, {
     clear(root);
     const isRunning = st.job?.status === "running";
 
-    const scopeSel = el("select", { class: "select select-sm" },
-      el("option", { value: "book", selected: st.scope === "book" }, `整本书（${flatChapters.length} 章，单次最多 200 章）`),
-      ...(volumes.length ? [el("option", { value: "volume", selected: st.scope === "volume" }, "按指定篇 / 卷")] : []),
-      el("option", { value: "range", selected: st.scope === "range" }, "按章节序号区间")
+    const scopeSel = el("select", { class: "select select-sm", "aria-label": "盘点范围" },
+      el("option", { value: "book", selected: st.scope === "book" }, `整本书 · ${flatChapters.length > 200 ? "前 200" : flatChapters.length} 章`),
+      ...(volumes.length ? [el("option", { value: "volume", selected: st.scope === "volume" }, "按卷盘点")] : []),
+      el("option", { value: "range", selected: st.scope === "range" }, "指定章节")
     );
     scopeSel.addEventListener("change", () => { st.scope = scopeSel.value; paint(); });
 
@@ -466,9 +467,9 @@ export function renderNovelAssetsScan(host, {
     fromIn.addEventListener("input", () => { st.fromNum = Number(fromIn.value) || 1; });
     toIn.addEventListener("input", () => { st.toNum = Number(toIn.value) || st.fromNum; });
 
-    const srcSel = el("select", { class: "select select-sm" },
-      el("option", { value: "adaptation_first", selected: st.textSource === "adaptation_first" }, "优先使用改写稿（推荐，过滤删掉的路人）"),
-      el("option", { value: "original_only", selected: st.textSource === "original_only" }, "全部使用原作")
+    const srcSel = el("select", { class: "select select-sm", "aria-label": "盘点稿件", title: "优先使用当前改编本，未改写的章节使用原作" },
+      el("option", { value: "adaptation_first", selected: st.textSource === "adaptation_first" }, "优先改写稿"),
+      el("option", { value: "original_only", selected: st.textSource === "original_only" }, "仅用原作")
     );
     srcSel.addEventListener("change", () => { st.textSource = srcSel.value; });
 
@@ -501,25 +502,29 @@ export function renderNovelAssetsScan(host, {
       }
     } catch {}
 
-    const configCard = el("div", { class: "nsas-card" },
-      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "10px" } },
-        el("div", { class: "col", style: { gap: "2px" } },
-          el("strong", { style: { fontSize: "15px" } }, "🎭 通盘资产盘点（整书 / 按卷 / 多章）"),
-          el("span", { class: "muted", style: { fontSize: "12px" } }, "AI 按概念美术师标准补全角色、妖兽/灵兽/坐骑、道具与场景设计，自动合并别名、按「核心 / 本篇 / 龙套」分级。")
-        ),
-        modelWrap
-      ),
-      el("div", { class: "row", style: { gap: "10px", flexWrap: "wrap", alignItems: "center" } },
-        scopeSel,
-        st.scope === "volume" ? volSel : null,
-        st.scope === "range" ? el("div", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "12px" } }, "第", fromIn, "至", toIn, "章") : null,
-        srcSel,
+    const options = el("div", { class: "nsas-options", hidden: !showOptions },
+      el("div", { class: "row nsas-option-row" }, modelWrap,
         el("label", {
           class: "row",
           style: { gap: "4px", alignItems: "center", fontSize: "11.5px", cursor: "pointer", whiteSpace: "nowrap" },
           title: "默认仅对核心/本篇资产做 AI 概念美术扩写，龙套保留原文静态短线索以节省时间；勾选后龙套也会全部补全（耗时增加）",
         }, ephDesignChk, el("span", { class: "muted" }, "同时扩写龙套")),
         promptIn,
+      )
+    );
+    const configCard = el("div", { class: "nsas-card nsas-config" },
+      el("div", { class: "row nsas-scan-row" },
+        el("strong", null, "资产盘点"),
+        scopeSel,
+        st.scope === "volume" ? volSel : null,
+        st.scope === "range" ? el("div", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "12px" } }, "第", fromIn, "至", toIn, "章") : null,
+        srcSel,
+        el("button", { type: "button", class: "btn btn-sm nsas-options-toggle", "aria-expanded": String(showOptions),
+          onClick: e => {
+            showOptions = !showOptions;
+            options.hidden = !showOptions;
+            e.currentTarget.setAttribute("aria-expanded", String(showOptions));
+          } }, "盘点设置"),
         isRunning
           ? el("button", {
               type: "button",
@@ -559,15 +564,15 @@ export function renderNovelAssetsScan(host, {
     const worldCard = el("div", { class: "nsas-card nsas-world-card" },
       el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "6px" } },
         el("div", { class: "row", style: { gap: "8px", alignItems: "baseline", flexWrap: "wrap" } },
-          el("strong", { style: { fontSize: "13.5px" } }, "🌍 全局世界观与时代设定"),
-          el("span", { class: "muted", style: { fontSize: "11.5px" } }, "框定古今与大氛围，避免生图串台；盘点后同步到资产库")
+          el("strong", { style: { fontSize: "13.5px" } }, "世界观与时代设定"),
+          el("span", { class: "muted", style: { fontSize: "11.5px" } }, "盘点后同步到资产库")
         ),
         el("button", {
           type: "button",
           class: "btn btn-sm",
           disabled: st.savingWorld,
           onClick: () => void saveWorldSettings(false),
-        }, st.savingWorld ? "保存中…" : "💾 保存设定")
+        }, st.savingWorld ? "保存中…" : "保存设定")
       ),
       el("div", { class: "nsas-preset-row" },
         ...WORLD_PRESETS.map((wp) => el("button", {
@@ -596,7 +601,9 @@ export function renderNovelAssetsScan(host, {
     );
 
     syncProgressBox();
-    root.append(worldCard, configCard, progressBox);
+    options.appendChild(worldCard);
+    configCard.appendChild(options);
+    root.append(configCard, progressBox);
 
     if (st.kitId) {
       root.appendChild(workspace);
