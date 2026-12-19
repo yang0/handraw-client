@@ -22,12 +22,11 @@ import { loadResourceRanking, rankResourceItems, resourceThumbUrl } from "./stud
 const BUILTIN_GALLERY_IDS = new Set(["styles", "layouts", "colors", "tones", "assets", "characters", "props", "scenes"]);
 
 const state = {
-  tab: "styles", // styles | layouts | colors | tones | assets | <ext-gallery> | dice
+  tab: "styles", // styles | layouts | colors | tones
   group: "",
   groups: { layouts: "", colors: "", tones: "", assets: "" },
   q: "",
   compareStyles: new Map(), // styleCode -> style item (max 4)
-  dice: { style: null, layout: null, color: null, lockStyle: false, lockLayout: false, lockColor: false },
 };
 
 const layoutNames = {
@@ -109,7 +108,6 @@ export async function renderAtlas(root, ctx, params = {}) {
     ["layouts", `图型 (${summary.counts?.layouts || 0})`],
     ["colors", `主题色 (${summary.counts?.colors || 0})`],
     ["tones", `影调 (${summary.counts?.tones || 0})`],
-    ["dice", "画风骰子"],
   ];
   if (!tabs.some(([k]) => k === state.tab)) state.tab = "styles";
 
@@ -248,7 +246,6 @@ export async function renderAtlas(root, ctx, params = {}) {
       else if (state.tab === "colors") await drawColors(stage, ctx);
       else if (state.tab === "tones") await drawTones(stage, ctx);
       else if (state.tab === "assets") await drawAssets(stage, ctx);
-      else if (state.tab === "dice") await drawDice(stage, ctx);
     } catch (e) {
       clear(stage);
       stage.appendChild(el("div", { class: "card col", style: { gap: "8px", marginTop: "8px" } },
@@ -2277,69 +2274,6 @@ export function openEditStyleDialog(initial = {}, onSaved) {
 
 export function openEditLayoutDialog(initial = {}, onSaved) {
   return openLayoutEditorModal(initial, onSaved);
-}
-
-async function drawDice(stage, ctx) {
-  const roll = async () => {
-    const q = new URLSearchParams();
-    if (state.dice.lockStyle && state.dice.style) q.set("style", state.dice.style.number);
-    if (state.dice.lockLayout && state.dice.layout) q.set("layout", state.dice.layout.id);
-    if (state.dice.lockColor && state.dice.color) q.set("color", state.dice.color.id);
-    const res = await api("GET", "/api/resources/random?" + q.toString());
-    state.dice.style = res.style || null;
-    state.dice.layout = res.layout || null;
-    state.dice.color = res.color || null;
-    clear(stage);
-    drawDice(stage, ctx);
-  };
-
-  if (!state.dice.style) {
-    await roll();
-    return;
-  }
-
-  const d = state.dice;
-  const lockBtn = (label, on, fn) => el("button", { type: "button", class: "btn btn-sm" + (on ? " btn-primary" : ""), onClick: fn }, on ? `🔒 已锁定 ${label}` : `锁定 ${label}`);
-
-  stage.appendChild(el("div", { class: "row", style: { marginBottom: "14px" } },
-    el("button", { type: "button", class: "btn btn-primary", onClick: roll }, "🎲 再抽一次"),
-    el("button", {
-      type: "button",
-      class: "btn",
-      onClick: () => ctx.go("create", {
-        style: d.style?.number || "",
-        layout: d.layout?.id || "",
-        color: d.color?.id || "",
-      }),
-    }, "带入生图工作台 →")
-  ));
-
-  stage.appendChild(masonry({},
-    d.style ? el("div", { class: "style-card" },
-      el("img", { class: "style-thumb", src: packImg(d.style.image) }),
-      el("div", { class: "style-body" },
-        el("div", { class: "style-code" }, "画风 · " + d.style.number),
-        el("div", { class: "style-name" }, d.style.nameZh || d.style.generation_name)
-      ),
-      el("div", { class: "style-actions" }, lockBtn("画风", d.lockStyle, () => { d.lockStyle = !d.lockStyle; clear(stage); drawDice(stage, ctx); }))
-    ) : null,
-    d.layout ? el("div", { class: "style-card" },
-      el("img", { class: "style-thumb", src: packImg(d.layout.image) }),
-      el("div", { class: "style-body" },
-        el("div", { class: "style-code" }, "图型 · " + d.layout.id),
-        el("div", { class: "style-name" }, d.layout.name)
-      ),
-      el("div", { class: "style-actions" }, lockBtn("图型", d.lockLayout, () => { d.lockLayout = !d.lockLayout; clear(stage); drawDice(stage, ctx); }))
-    ) : el("div", { class: "card muted" }, "本轮纯图（无图型）"),
-    d.color ? el("div", { class: "style-card" },
-      el("img", { class: "style-thumb", src: packImg(d.color.image) }),
-      el("div", { class: "style-body" },
-        el("div", { class: "style-code" }, "主题色 · " + d.color.id),
-        el("div", { class: "style-name" }, d.color.name_zh)
-      ),
-      el("div", { class: "style-actions" }, lockBtn("主题色", d.lockColor, () => { d.lockColor = !d.lockColor; clear(stage); drawDice(stage, ctx); }))
-    ) : null
-  ));
 }
 
 function gallerySourceBadge(source, localOnly = false) {

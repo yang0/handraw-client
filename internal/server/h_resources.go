@@ -658,20 +658,15 @@ func (s *Server) resAssets(w http.ResponseWriter, r *http.Request) (any, error) 
 	return map[string]any{"items": out, "total": len(out)}, nil
 }
 
-// resRandom is the style dice: random style × layout × color, honoring locks.
+// resRandom supplies visual choices for the creation workspace’s inspiration generator.
 func (s *Server) resRandom(w http.ResponseWriter, r *http.Request) (any, error) {
 	p, err := s.packWithOnlineOfficial(r.Context(), false)
 	if err != nil {
 		return nil, err
 	}
-	q := r.URL.Query()
 	snap := s.communityCatalog(r.Context(), false)
 	out := map[string]any{}
-	if v := q.Get("style"); v != "" {
-		if st, ok := resolveStyleFromSnapshot(p, snap, v); ok {
-			out["style"] = st
-		}
-	} else if len(p.Styles) > 0 {
+	if len(p.Styles) > 0 {
 		overridden := map[string]bool{}
 		for _, st := range snap.Styles {
 			if st.PromptHidden || st.SiteModelOnly || ((st.Source == "exclusive" || st.Source == "community") && !st.Unlocked && !st.IsMine) {
@@ -690,18 +685,11 @@ func (s *Server) resRandom(w http.ResponseWriter, r *http.Request) (any, error) 
 			out["style"] = p.Styles[rand.Intn(len(p.Styles))]
 		}
 	}
-	if v := q.Get("layout"); v != "" {
-		if l, ok := p.Layout(v); ok {
-			out["layout"] = l
-		}
-	} else if q.Get("noLayout") == "" && len(p.Layouts) > 0 && rand.Intn(3) > 0 {
+	q := r.URL.Query()
+	if q.Get("noLayout") == "" && len(p.Layouts) > 0 && rand.Intn(3) > 0 {
 		out["layout"] = p.Layouts[rand.Intn(len(p.Layouts))]
 	}
-	if v := q.Get("color"); v != "" {
-		if c, ok := p.Color(v); ok {
-			out["color"] = c
-		}
-	} else if len(p.Colors) > 0 {
+	if len(p.Colors) > 0 {
 		out["color"] = p.Colors[rand.Intn(len(p.Colors))]
 	}
 	if v := q.Get("tone"); v != "" {

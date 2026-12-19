@@ -72,7 +72,6 @@ export function initPalette(ctx) {
     { label: "打开文章到图文", hint: "创作", run: () => ctx.go("article") },
     { label: "打开自由画布", hint: "创作", run: () => ctx.go("canvas") },
     { label: "浏览风格画廊", hint: "画廊", run: () => ctx.go("atlas") },
-    { label: "画风骰子", hint: "灵感", run: () => ctx.go("atlas", { tab: "dice" }) },
     { label: "本地作品库", hint: "作品", run: () => ctx.go("works") },
     {
       label: "🧩 推荐或提交插件",

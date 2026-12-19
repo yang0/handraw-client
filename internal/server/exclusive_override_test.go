@@ -170,7 +170,7 @@ func TestExclusiveStyleOverridesStaticPackCodes(t *testing.T) {
 		t.Fatalf("unexpected exclusive detail payload: %+v", detailResp)
 	}
 
-	// 4. Style dice skips paid exclusive FA-001 and returns free FA-002.
+	// 4. Inspiration sampling skips paid exclusive FA-001 and returns free FA-002.
 	for i := 0; i < 6; i++ {
 		rrRand := doReq(t, h, srv.Token, http.MethodGet, "/api/resources/random", nil)
 		if rrRand.Code != http.StatusOK {
@@ -183,7 +183,7 @@ func TestExclusiveStyleOverridesStaticPackCodes(t *testing.T) {
 		}
 		_ = json.Unmarshal(rrRand.Body.Bytes(), &randResp)
 		if randResp.Style.Number != "FA-002" {
-			t.Fatalf("expected random dice to pick free FA-002 instead of exclusive FA-001, got %q", randResp.Style.Number)
+			t.Fatalf("expected inspiration sampling to pick free FA-002 instead of exclusive FA-001, got %q", randResp.Style.Number)
 		}
 	}
 
