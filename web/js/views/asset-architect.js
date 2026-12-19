@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, localImg, onEvent, showModal, toast } from "../api.js";
+import { api, clear, cloneData, closeModal, el, localImg, onEvent, showModal, toast } from "../api.js";
 import { preflightGeneratePermissions } from "../economy.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -362,7 +362,7 @@ export async function openAssetArchitect({
     if (kind === "character") {
       const existingChar = (st.committedKit?.characters || []).find((c) => c.id === g.savedItemId);
       if (existingChar) {
-        const cloned = structuredClone(existingChar);
+        const cloned = cloneData(existingChar);
         const ls = Array.isArray(cloned.looks) ? cloned.looks : [];
         const targetLook = ls.find((l) => l.id === cloned.activeLookId) || ls[ls.length - 1];
         const rs = { path: imgPath, role: "角色长相", label: cloned.name, note: targetLook?.appearance || cloned.appearance || "" };

@@ -3,21 +3,24 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 )
 
 type scannedAssetLook struct {
-	Label        string `json:"label"`
-	PeriodTag    string `json:"periodTag,omitempty"`
-	Appearance   string `json:"appearance"`
-	LockBaseRef  *bool  `json:"lockBaseRef,omitempty"` // default true for extra looks
-	FirstChapter string `json:"firstChapter,omitempty"`
+	ChapterKeys  []string `json:"chapterKeys,omitempty"`
+	Label        string   `json:"label"`
+	PeriodTag    string   `json:"periodTag,omitempty"`
+	Appearance   string   `json:"appearance"`
+	LockBaseRef  *bool    `json:"lockBaseRef,omitempty"` // default true for extra looks
+	FirstChapter string   `json:"firstChapter,omitempty"`
 }
 
 func effectiveLookLockBase(lk scannedAssetLook) bool {
@@ -57,6 +60,7 @@ type scannedAssetSimple struct {
 }
 
 type novelAssetScanReport struct {
+	ImportedKitID    string                  `json:"importedKitId,omitempty"`
 	ProjectDir       string                  `json:"projectDir"`
 	ScopeLabel       string                  `json:"scopeLabel"`
 	TextSource       string                  `json:"textSource"`
@@ -169,6 +173,12 @@ func (s *Server) novelStudioAssetScanStart(_ http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return nil, err
 	}
+	if s.DB != nil {
+		if _, err := s.importScan(projAbs, scanImport{}, nil, true); err != nil {
+			return nil, err
+		}
+	}
+
 	m, _ := loadNovelStudioManifest(projAbs)
 	adaptation := firstStr(m.ActiveAdaptation, novelStudioDefaultAdaptation)
 	volumes, _, err := buildNovelStudioTree(projAbs, adaptation)
@@ -392,6 +402,20 @@ func (s *Server) loadNovelScanTombstones(projAbs string) AssetKitTombstones {
 	return kit.Tombstones
 }
 
+func (s *Server) novelStudioSyncAssets(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		Dir string `json:"dir"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	dir, err := s.activeNovelProjectDir(body.Dir)
+	if err != nil {
+		return nil, err
+	}
+	return s.importScan(dir, scanImport{}, nil, true)
+}
+
 func (s *Server) novelStudioAssetScanLast(_ http.ResponseWriter, r *http.Request) (any, error) {
 	projAbs, err := s.activeNovelProjectDir(r.URL.Query().Get("dir"))
 	if err != nil {
@@ -403,17 +427,19 @@ func (s *Server) novelStudioAssetScanLast(_ http.ResponseWriter, r *http.Request
 	}, nil
 }
 
+type scanImport struct {
+	Dir          string                  `json:"dir"`
+	AssetKitID   string                  `json:"assetKitId"`
+	Genre        string                  `json:"genre"`
+	EraSpec      string                  `json:"eraSpec"`
+	WorldSetting string                  `json:"worldSetting"`
+	Characters   []scannedAssetCharacter `json:"characters"`
+	Props        []scannedAssetSimple    `json:"props"`
+	Scenes       []scannedAssetSimple    `json:"scenes"`
+}
+
 func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Request) (any, error) {
-	var body struct {
-		Dir          string                  `json:"dir"`
-		AssetKitID   string                  `json:"assetKitId"`
-		Genre        string                  `json:"genre"`
-		EraSpec      string                  `json:"eraSpec"`
-		WorldSetting string                  `json:"worldSetting"`
-		Characters   []scannedAssetCharacter `json:"characters"`
-		Props        []scannedAssetSimple    `json:"props"`
-		Scenes       []scannedAssetSimple    `json:"scenes"`
-	}
+	var body scanImport
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
@@ -421,17 +447,56 @@ func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return nil, err
 	}
-	m, _ := loadNovelStudioManifest(projAbs)
-	kitID := firstStr(strings.TrimSpace(body.AssetKitID), m.AssetKitID)
+	return s.importScan(projAbs, body, nil, false)
+}
+
+func (s *Server) importScan(projAbs string, body scanImport, report *novelAssetScanReport, migrate bool) (any, error) {
 	if s.DB == nil {
 		return nil, bad("数据库未就绪")
 	}
-
 	s.assetKitMu.Lock()
 	defer s.assetKitMu.Unlock()
+	m, err := loadNovelStudioManifest(projAbs)
+	if err != nil {
+		return nil, err
+	}
+	oldManifest := *m
+	kitID := firstStr(strings.TrimSpace(body.AssetKitID), m.AssetKitID)
+	if migrate {
+		raw, readErr := os.ReadFile(filepath.Join(projAbs, novelStudioPlanningDir, novelStudioLastScanFile))
+		if readErr != nil && !os.IsNotExist(readErr) {
+			return nil, readErr
+		}
+		if readErr == nil {
+			if err := json.Unmarshal(raw, &report); err != nil {
+				return nil, fmt.Errorf("旧盘点记录无法解析，已保留原文件：%w", err)
+			}
+		}
+		if report == nil || report.ImportedKitID != "" {
+			return map[string]any{"assetKitId": kitID}, nil
+		}
+	}
 	var kit *AssetKit
 	if kitID != "" {
-		kit, _ = s.loadAssetKitDocUnlocked(kitID)
+		kit, err = s.loadAssetKitDocUnlocked(kitID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var before []byte
+	if report != nil {
+		if kit != nil {
+			before, err = json.Marshal(kit)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if migrate {
+			if err := backupScan(projAbs, kitID, s); err != nil {
+				return nil, err
+			}
+		}
+		body = scanImport{Characters: report.Characters, Props: report.Props, Scenes: report.Scenes, Genre: firstStr(m.Genre, report.Genre), EraSpec: firstStr(m.EraSpec, report.EraSpec), WorldSetting: firstStr(m.WorldSetting, report.WorldSetting)}
 	}
 	if kit == nil {
 		kit = &AssetKit{
@@ -461,190 +526,36 @@ func (s *Server) novelStudioAssetScanApply(_ http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	addedChars, mergedChars, addedProps, addedScenes := 0, 0, 0, 0
-	for _, sc := range body.Characters {
-		if !sc.Selected || strings.TrimSpace(sc.Name) == "" {
-			continue
-		}
-		nk := normEntityKey(sc.Name)
-		var existing *NovelCharacter
-		for i := range kit.Characters {
-			c := &kit.Characters[i]
-			if (sc.MatchedKitID != "" && c.ID == sc.MatchedKitID) || normEntityKey(c.Name) == nk {
-				existing = c
-				break
-			}
-			for _, al := range c.Aliases {
-				if normEntityKey(al) == nk {
-					existing = c
-					break
-				}
-			}
-			if existing != nil {
-				break
-			}
-		}
-		if existing != nil {
-			mergedChars++
-			for _, al := range sc.Aliases {
-				al = strings.TrimSpace(al)
-				if al == "" || normEntityKey(al) == normEntityKey(existing.Name) {
-					continue
-				}
-				dup := false
-				for _, e := range existing.Aliases {
-					if normEntityKey(e) == normEntityKey(al) {
-						dup = true
-						break
-					}
-				}
-				if !dup {
-					existing.Aliases = append(existing.Aliases, al)
-				}
-			}
-			if len(sc.Appearance) > len(existing.Appearance) {
-				existing.Appearance = sc.Appearance
-			}
-			if len(strings.TrimSpace(sc.BaseFeatures)) > len(existing.BaseFeatures) {
-				existing.BaseFeatures = strings.TrimSpace(sc.BaseFeatures)
-			}
-			existing.ChapterKeys = appendUniqueStrings(existing.ChapterKeys, sc.ChapterKeys...)
-			for _, lk := range sc.Looks {
-				dup := false
-				for _, el := range existing.Looks {
-					if normEntityKey(el.Label) == normEntityKey(lk.Label) {
-						dup = true
-						break
-					}
-				}
-				if !dup && strings.TrimSpace(lk.Label) != "" {
-					dm := inferLookDeriveMode(lk.Label, lk.PeriodTag, lk.Appearance)
-					if !effectiveLookLockBase(lk) {
-						dm = "independent"
-					}
-					srcID := ""
-					if len(existing.Looks) > 0 && dm != "independent" {
-						srcID = existing.Looks[0].ID
-					}
-					existing.Looks = append(existing.Looks, NovelCharacterLook{
-						ID:           "look_" + newShortID(),
-						Label:        strings.TrimSpace(lk.Label),
-						PeriodTag:    strings.TrimSpace(lk.PeriodTag),
-						Appearance:   strings.TrimSpace(lk.Appearance),
-						StyleID:      kit.DefaultStyleID,
-						LockBaseRef:  dm != "independent",
-						DeriveMode:   dm,
-						SourceLookID: srcID,
-					})
-				}
-			}
-		} else {
-			addedChars++
-			defLookID := "look_" + newShortID()
-			looks := []NovelCharacterLook{{
-				ID:         defLookID,
-				Label:      "默认常态",
-				Appearance: sc.Appearance,
-				StyleID:    kit.DefaultStyleID,
-			}}
-			for _, lk := range sc.Looks {
-				if strings.TrimSpace(lk.Label) == "" {
-					continue
-				}
-				dm := inferLookDeriveMode(lk.Label, lk.PeriodTag, lk.Appearance)
-				if !effectiveLookLockBase(lk) {
-					dm = "independent"
-				}
-				srcID := ""
-				if dm != "independent" {
-					srcID = defLookID
-				}
-				looks = append(looks, NovelCharacterLook{
-					ID:           "look_" + newShortID(),
-					Label:        strings.TrimSpace(lk.Label),
-					PeriodTag:    strings.TrimSpace(lk.PeriodTag),
-					Appearance:   strings.TrimSpace(lk.Appearance),
-					StyleID:      kit.DefaultStyleID,
-					LockBaseRef:  dm != "independent",
-					DeriveMode:   dm,
-					SourceLookID: srcID,
-				})
-			}
-			roleTag := strings.TrimSpace(sc.RoleTag)
-			if sc.EntityKind == "creature" && roleTag == "" {
-				roleTag = "妖兽"
-			}
-			kit.Characters = append(kit.Characters, NovelCharacter{
-				ID:           "char_" + newShortID(),
-				Name:         strings.TrimSpace(sc.Name),
-				Aliases:      sc.Aliases,
-				RoleTag:      roleTag,
-				Scope:        sc.Scope,
-				BaseFeatures: strings.TrimSpace(sc.BaseFeatures),
-				Appearance:   sc.Appearance,
-				ChapterKeys:  appendUniqueStrings(nil, sc.ChapterKeys...),
-				ActiveLookID: defLookID,
-				Looks:        looks,
-			})
-		}
-	}
-
-	for _, sp := range body.Props {
-		if !sp.Selected || strings.TrimSpace(sp.Name) == "" {
-			continue
-		}
-		var existingProp *NovelProp
-		for i := range kit.Props {
-			if (sp.MatchedKitID != "" && kit.Props[i].ID == sp.MatchedKitID) || normEntityKey(kit.Props[i].Name) == normEntityKey(sp.Name) {
-				existingProp = &kit.Props[i]
-				break
-			}
-		}
-		if existingProp != nil {
-			existingProp.ChapterKeys = appendUniqueStrings(existingProp.ChapterKeys, sp.ChapterKeys...)
-		} else {
-			addedProps++
-			kit.Props = append(kit.Props, NovelProp{
-				ID:          "prop_" + newShortID(),
-				Name:        strings.TrimSpace(sp.Name),
-				Description: sp.Description,
-				StyleID:     kit.DefaultStyleID,
-				ChapterKeys: appendUniqueStrings(nil, sp.ChapterKeys...),
-			})
-		}
-	}
-
-	for _, ss := range body.Scenes {
-		if !ss.Selected || strings.TrimSpace(ss.Name) == "" {
-			continue
-		}
-		var existingScene *NovelScene
-		for i := range kit.Scenes {
-			if (ss.MatchedKitID != "" && kit.Scenes[i].ID == ss.MatchedKitID) || normEntityKey(kit.Scenes[i].Name) == normEntityKey(ss.Name) {
-				existingScene = &kit.Scenes[i]
-				break
-			}
-		}
-		if existingScene != nil {
-			existingScene.ChapterKeys = appendUniqueStrings(existingScene.ChapterKeys, ss.ChapterKeys...)
-		} else {
-			addedScenes++
-			kit.Scenes = append(kit.Scenes, NovelScene{
-				ID:          "scene_" + newShortID(),
-				Name:        strings.TrimSpace(ss.Name),
-				Description: ss.Description,
-				ChapterKeys: appendUniqueStrings(nil, ss.ChapterKeys...),
-			})
-		}
-	}
-
+	addedChars, mergedChars, addedProps, addedScenes := mergeScanAssets(kit, body, report != nil)
 	saved, err := s.saveAssetKitDocUnlocked(kit)
 	if err != nil {
 		return nil, err
 	}
-	if m != nil {
-		m.AssetKitID = saved.ID
-		_ = saveNovelStudioManifest(projAbs, m)
+	m.AssetKitID = saved.ID
+	err = saveNovelStudioManifest(projAbs, m)
+	if err == nil && report != nil {
+		report.ImportedKitID = saved.ID
+		var data []byte
+		data, err = json.MarshalIndent(report, "", "  ")
+		if err == nil {
+			err = writeJSONFileAtomic(filepath.Join(projAbs, novelStudioPlanningDir, novelStudioLastScanFile), data)
+		}
+		if err != nil {
+			report.ImportedKitID = ""
+			err = errors.Join(err, saveNovelStudioManifest(projAbs, &oldManifest))
+		}
+	}
+	if err != nil {
+		if kitID == "" {
+			err = errors.Join(err, s.DB.DeleteDocHard(assetKitDocKind, saved.ID))
+		} else if before != nil {
+			var prev AssetKit
+			if json.Unmarshal(before, &prev) == nil {
+				_, rollback := s.saveAssetKitDocUnlocked(&prev)
+				err = errors.Join(err, rollback)
+			}
+		}
+		return nil, err
 	}
 	return map[string]any{
 		"ok":          true,
@@ -1043,18 +954,31 @@ func (s *Server) novelStudioChaptersMatchAssets(_ http.ResponseWriter, r *http.R
 		kit, kErr := s.loadAssetKitDocUnlocked(kitID)
 		s.assetKitMu.Unlock()
 		if kErr == nil && kit != nil {
+			matches := func(review AssetReview, keys []string, name string, aliases []string) bool {
+				for _, key := range keys {
+					if selectedKeySet[key] {
+						return true
+					}
+				}
+				for key := range selectedKeySet {
+					if slices.Contains(review.BlockedChapters, key) || slices.Contains(review.DetachedChapters, key) {
+						return false
+					}
+				}
+				return matchEntity(keys, "", name, aliases)
+			}
 			for _, c := range kit.Characters {
-				if matchEntity(c.ChapterKeys, "", c.Name, c.Aliases) {
+				if matches(c.AssetReview, c.ChapterKeys, c.Name, c.Aliases) {
 					kitChars = append(kitChars, c.ID)
 				}
 			}
 			for _, pr := range kit.Props {
-				if matchEntity(pr.ChapterKeys, "", pr.Name, pr.Aliases) {
+				if matches(pr.AssetReview, pr.ChapterKeys, pr.Name, pr.Aliases) {
 					kitProps = append(kitProps, pr.ID)
 				}
 			}
 			for _, sc := range kit.Scenes {
-				if matchEntity(sc.ChapterKeys, "", sc.Name, nil) {
+				if matches(sc.AssetReview, sc.ChapterKeys, sc.Name, nil) {
 					kitScenes = append(kitScenes, sc.ID)
 				}
 			}

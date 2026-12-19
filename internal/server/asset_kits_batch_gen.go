@@ -13,6 +13,7 @@ import (
 )
 
 type assetKitBatchGenTarget struct {
+	LookID string `json:"lookId,omitempty"`
 	Kind   string `json:"kind"` // character | prop | scene
 	ItemID string `json:"itemId"`
 }
@@ -56,7 +57,7 @@ func cloneAssetKitBatchGenJob(j *assetKitBatchGenJob) assetKitBatchGenJob {
 	if len(j.ActiveLookKeys) > 0 {
 		cp.ActiveLookKeys = append([]string(nil), j.ActiveLookKeys...)
 	}
-	if len(j.FailedKeys) > 0 {
+	if j.FailedKeys != nil {
 		cp.FailedKeys = make(map[string]string, len(j.FailedKeys))
 		for k, v := range j.FailedKeys {
 			cp.FailedKeys[k] = v
@@ -182,6 +183,8 @@ var (
 )
 
 type assetKitBatchStep struct {
+	revision     int
+	variantID    string
 	kind         string // character | prop | scene
 	itemID       string
 	name         string
@@ -234,11 +237,18 @@ func planAssetKitBatchGen(kit *AssetKit, req assetKitBatchGenReq) ([]assetKitBat
 	// Build requested filter map; empty Items means all characters + props + scenes in kit.
 	filterAll := len(req.Items) == 0
 	wanted := map[string]bool{}
+	selectedLooks := map[string]map[string]bool{}
 	for _, t := range req.Items {
 		k := normalizeAssetKind(t.Kind)
 		id := strings.TrimSpace(t.ItemID)
 		if k != "" && id != "" {
 			wanted[k+":"+id] = true
+			if k == "character" && t.LookID != "" {
+				if selectedLooks[id] == nil {
+					selectedLooks[id] = map[string]bool{}
+				}
+				selectedLooks[id][t.LookID] = true
+			}
 		}
 	}
 
@@ -282,7 +292,7 @@ func planAssetKitBatchGen(kit *AssetKit, req assetKitBatchGenReq) ([]assetKitBat
 		}
 
 		var idxWaves [][]int
-		if req.IncludeExtraLooks {
+		if req.IncludeExtraLooks || len(selectedLooks[ch.ID]) > 0 {
 			idxWaves = orderLooksTopologically(looks)
 		} else {
 			idxWaves = [][]int{{primIdx}}
@@ -294,8 +304,11 @@ func planAssetKitBatchGen(kit *AssetKit, req assetKitBatchGenReq) ([]assetKitBat
 			var waveSteps []assetKitBatchStep
 			for _, idx := range idxs {
 				lk := looks[idx]
+				if selected := selectedLooks[ch.ID]; len(selected) > 0 && !selected[lk.ID] {
+					continue
+				}
 				existingPath := initPaths[lk.ID]
-				if skipExisting && existingPath != "" {
+				if skipExisting && !lk.NeedsUpdate && existingPath != "" {
 					skipped++
 					continue
 				}
@@ -322,7 +335,7 @@ func planAssetKitBatchGen(kit *AssetKit, req assetKitBatchGenReq) ([]assetKitBat
 					name:         ch.Name,
 					roleTag:      ch.RoleTag,
 					baseFeatures: ch.BaseFeatures,
-					lookID:       lk.ID,
+					lookID:       lk.ID, revision: lk.Revision,
 					lookLabel:    lk.Label,
 					deriveMode:   dm,
 					sourceLookID: srcID,
@@ -358,7 +371,7 @@ func planAssetKitBatchGen(kit *AssetKit, req assetKitBatchGenReq) ([]assetKitBat
 		if !filterAll && !wanted["prop:"+pr.ID] {
 			continue
 		}
-		if skipExisting && refSpecsFirstPath(pr.RefSpecs) != "" {
+		if skipExisting && !pr.NeedsUpdate && refSpecsFirstPath(pr.RefSpecs) != "" {
 			skipped++
 			continue
 		}
@@ -367,7 +380,7 @@ func planAssetKitBatchGen(kit *AssetKit, req assetKitBatchGenReq) ([]assetKitBat
 			kind:        "prop",
 			itemID:      pr.ID,
 			name:        pr.Name,
-			inscription: pr.Inscription,
+			inscription: pr.Inscription, revision: pr.Revision,
 			description: firstStr(strings.TrimSpace(pr.Description), pr.Name),
 			styleID:     effStyle,
 			ratio:       "1:1",
@@ -388,21 +401,21 @@ func planAssetKitBatchGen(kit *AssetKit, req assetKitBatchGenReq) ([]assetKitBat
 		}
 		exPath := refSpecsFirstPath(sc.RefSpecs)
 		if exPath == "" && len(sc.Variants) > 0 {
-			exPath = refSpecsFirstPath(sc.Variants[0].RefSpecs)
+			exPath = refSpecsFirstPath(sc.Variants[sceneVariantIndex(sc)].RefSpecs)
 		}
-		if skipExisting && exPath != "" {
+		if skipExisting && !sc.NeedsUpdate && exPath != "" {
 			skipped++
 			continue
 		}
 		varStyle := ""
 		if len(sc.Variants) > 0 {
-			varStyle = sc.Variants[0].StyleID
+			varStyle = sc.Variants[sceneVariantIndex(sc)].StyleID
 		}
 		effStyle := firstStr(strings.TrimSpace(req.StyleID), strings.TrimSpace(varStyle), defaultStyle)
 		step := assetKitBatchStep{
-			kind:        "scene",
-			itemID:      sc.ID,
-			name:        sc.Name,
+			kind:   "scene",
+			itemID: sc.ID,
+			name:   sc.Name, revision: sc.Revision, variantID: sc.ActiveVariantID,
 			description: firstStr(strings.TrimSpace(sc.Description), sc.Name),
 			styleID:     effStyle,
 			ratio:       "16:9",
@@ -446,6 +459,65 @@ func isAssetBatchGenFatalErr(err error) bool {
 	return false
 }
 
+func sceneVariantIndex(sc NovelScene) int {
+	for i, v := range sc.Variants {
+		if v.ID == sc.ActiveVariantID {
+			return i
+		}
+	}
+	return 0
+}
+
+func batchReview(k *AssetKit, step assetKitBatchStep) (*AssetReview, string) {
+	switch step.kind {
+	case "character":
+		for i := range k.Characters {
+			c := &k.Characters[i]
+			if c.ID != step.itemID {
+				continue
+			}
+			for j := range c.Looks {
+				l := &c.Looks[j]
+				if l.ID == step.lookID {
+					return &l.AssetReview, refSpecsFirstPath(l.RefSpecs)
+				}
+			}
+		}
+	case "prop":
+		for i := range k.Props {
+			p := &k.Props[i]
+			if p.ID == step.itemID {
+				return &p.AssetReview, refSpecsFirstPath(p.RefSpecs)
+			}
+		}
+	case "scene":
+		for i := range k.Scenes {
+			sc := &k.Scenes[i]
+			if sc.ID == step.itemID && sc.ActiveVariantID == step.variantID {
+				return &sc.AssetReview, refSpecsFirstPath(sc.RefSpecs)
+			}
+		}
+	}
+	return nil, ""
+}
+
+func confirmBatchAssets(k *AssetKit, units []assetKitBatchUnit) {
+	for _, u := range units {
+		for _, st := range u.steps {
+			if review, _ := batchReview(k, st); review != nil {
+				review.Pending = false
+			}
+		}
+		if u.kind == "character" {
+			for i := range k.Characters {
+				if k.Characters[i].ID == u.itemID {
+					k.Characters[i].Pending = false
+				}
+			}
+		}
+	}
+}
+
 func (s *Server) persistBatchGenImageToKit(kitID string, st assetKitBatchStep, imgPath string) (string, error) {
 	s.assetKitMu.Lock()
 	defer s.assetKitMu.Unlock()
@@ -461,6 +533,23 @@ func (s *Server) persistBatchGenImageToKit(kitID string, st assetKitBatchStep, i
 	if sp, sErr := stageAssetKitImage(kit.ID, prefix, imgPath); sErr == nil && sp != "" {
 		staged = sp
 	}
+	review, prev := batchReview(kit, st)
+	if review == nil {
+		return staged, fmt.Errorf("资产或造型已更改，结果保留在生成记录中")
+	}
+	if review.Revision != st.revision {
+		review.PreviousImages = appendUniqueStrings(review.PreviousImages, staged)
+		if _, err := s.saveAssetKitDocUnlocked(kit); err != nil {
+			return staged, err
+		}
+		return staged, fmt.Errorf("生成期间设定已更改，旧结果已保留，未覆盖当前图片")
+	}
+	if prev != "" && prev != staged {
+		review.PreviousImages = appendUniqueStrings(review.PreviousImages, prev)
+	}
+	review.NeedsUpdate = false
+	review.Revision++
+	review.ImageVersion = review.Revision
 	switch st.kind {
 	case "character":
 		for i := range kit.Characters {
@@ -519,9 +608,9 @@ func (s *Server) persistBatchGenImageToKit(kitID string, st assetKitBatchStep, i
 			spec := []generateItemRef{{Path: staged, Role: "场景氛围", Label: kit.Scenes[i].Name, Note: kit.Scenes[i].Description}}
 			kit.Scenes[i].RefSpecs = spec
 			if len(kit.Scenes[i].Variants) > 0 {
-				kit.Scenes[i].Variants[0].RefSpecs = spec
-				if kit.Scenes[i].Variants[0].StyleID == "" && st.styleID != "" {
-					kit.Scenes[i].Variants[0].StyleID = st.styleID
+				kit.Scenes[i].Variants[sceneVariantIndex(kit.Scenes[i])].RefSpecs = spec
+				if kit.Scenes[i].Variants[sceneVariantIndex(kit.Scenes[i])].StyleID == "" && st.styleID != "" {
+					kit.Scenes[i].Variants[sceneVariantIndex(kit.Scenes[i])].StyleID = st.styleID
 				}
 			}
 			break
@@ -541,6 +630,8 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 		return nil, err
 	}
 
+	s.assetKitMu.Lock()
+	defer s.assetKitMu.Unlock()
 	assetKitBatchGenMu.Lock()
 	if cur, ok := assetKitBatchGenJobs[kitID]; ok && cur.Status == "running" {
 		assetKitBatchGenMu.Unlock()
@@ -548,9 +639,7 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 	}
 	assetKitBatchGenMu.Unlock()
 
-	s.assetKitMu.Lock()
 	kit, err := s.loadAssetKitDocUnlocked(kitID)
-	s.assetKitMu.Unlock()
 	if err != nil || kit == nil {
 		return nil, notFound("未找到指定的资产库")
 	}
@@ -560,6 +649,10 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 		return nil, bad("所选条目均已有图片（如需重绘请取消勾选「跳过已有图片」）")
 	}
 
+	confirmBatchAssets(kit, units)
+	if _, err := s.saveAssetKitDocUnlocked(kit); err != nil {
+		return nil, err
+	}
 	concurrency := req.Concurrency
 	if concurrency <= 0 {
 		concurrency = 3
@@ -591,6 +684,7 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 		cancel:      cancel,
 	}
 	assetKitBatchGenMu.Lock()
+	initialJob := cloneAssetKitBatchGenJob(job)
 	assetKitBatchGenJobs[kitID] = job
 	assetKitBatchGenMu.Unlock()
 
@@ -738,11 +832,11 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 						if ctx.Err() == nil || fatal {
 							job.Failed++
 							job.LastError = gErr.Error()
-							job.FailedKeys[unitKey] = gErr.Error()
+							job.FailedKeys[firstStr(lookKey, unitKey)] = gErr.Error()
 						}
 					} else {
 						job.Completed++
-						delete(job.FailedKeys, unitKey)
+						delete(job.FailedKeys, firstStr(lookKey, unitKey))
 					}
 					job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 					assetKitBatchGenMu.Unlock()
@@ -800,7 +894,7 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 		assetKitBatchGenMu.Unlock()
 	}()
 
-	return map[string]any{"ok": true, "job": cloneAssetKitBatchGenJob(job)}, nil
+	return map[string]any{"ok": true, "job": initialJob, "kit": kit}, nil
 }
 
 func (s *Server) assetKitBatchGenStatus(_ http.ResponseWriter, r *http.Request) (any, error) {

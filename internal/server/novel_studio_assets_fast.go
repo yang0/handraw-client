@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -31,9 +32,10 @@ const (
 )
 
 type scanExtractLookClue struct {
-	Label     string `json:"label"`
-	PeriodTag string `json:"periodTag,omitempty"`
-	Clues     string `json:"clues"`
+	ChapterTitles []string `json:"chapterTitles,omitempty"`
+	Label         string   `json:"label"`
+	PeriodTag     string   `json:"periodTag,omitempty"`
+	Clues         string   `json:"clues"`
 }
 
 type scanExtractEntity struct {
@@ -100,7 +102,7 @@ func computeScanWindows(chosen []NovelStudioChapterNode) [][]NovelStudioChapterN
 
 func buildScanWindowCacheKey(textSource, userPrompt string, inputs []scanChapterInput) string {
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "v3|%s|%s|", strings.TrimSpace(textSource), strings.TrimSpace(userPrompt))
+	_, _ = fmt.Fprintf(h, "v4|%s|%s|", strings.TrimSpace(textSource), strings.TrimSpace(userPrompt))
 	for _, in := range inputs {
 		sum := sha256.Sum256([]byte(in.Text))
 		_, _ = fmt.Fprintf(h, "%s:%x;", in.Key, sum[:8])
@@ -202,7 +204,7 @@ func (s *Server) scanNovelAssetExtractWindow(ctx context.Context, modelRef, book
 4. 分级：` + "`core`" + `（主角/核心）、` + "`arc`" + `（本篇重要人物/主要妖兽/关键坐骑/重要法宝场景）、` + "`ephemeral`" + `（过场龙套/一次性杂物）。
 5. 严格一角一卡、一兽一卡；不要输出 Markdown 代码块，只输出严格 JSON：
 {
-` + worldField + `  "characters": [{"name":"主名","aliases":["别名"],"scope":"core|arc|ephemeral","roleTag":"定位","clues":"≤40字原文线索","lookClues":[{"label":"造型名","periodTag":"时期","clues":"≤35字线索"}]}],
+` + worldField + `  "characters": [{"name":"主名","aliases":["别名"],"scope":"core|arc|ephemeral","roleTag":"定位","clues":"≤40字原文线索","lookClues":[{"label":"造型名","periodTag":"时期","chapterTitles":["使用该造型的输入章节原始标题"],"clues":"≤35字线索"}]}],
   "creatures": [{"name":"主名","aliases":[],"scope":"core|arc|ephemeral","roleTag":"妖兽|灵兽|坐骑|怪物|灵虫|傀儡","clues":"≤40字原文线索","lookClues":[]}],
   "props": [{"name":"道具名","scope":"core|arc|ephemeral","clues":"≤30字原文线索"}],
   "scenes": [{"name":"场景名","scope":"core|arc|ephemeral","clues":"≤35字原文线索"}],
@@ -599,6 +601,7 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 	charClues := map[string]*[]string{}
 	charLookClues := map[string]map[string]*struct {
 		label, period, firstCh string
+		chapters               []string
 		clues                  []string
 	}{}
 	propMap := map[string]*scannedAssetSimple{}
@@ -670,20 +673,9 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 					Selected:     sc == "core" || sc == "arc",
 				}
 				if p.existingKit != nil {
-					for _, kc := range p.existingKit.Characters {
-						if normEntityKey(kc.Name) == normEntityKey(name) {
-							target.MatchedKitID = kc.ID
-							break
-						}
-						for _, kal := range kc.Aliases {
-							if normEntityKey(kal) == normEntityKey(name) {
-								target.MatchedKitID = kc.ID
-								break
-							}
-						}
-						if target.MatchedKitID != "" {
-							break
-						}
+					idx := matchScanCharacter(p.existingKit, "", name, rc.Aliases)
+					if idx >= 0 {
+						target.MatchedKitID = p.existingKit.Characters[idx].ID
 					}
 				}
 				charList = append(charList, target)
@@ -735,6 +727,7 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 				if charLookClues[target.ID] == nil {
 					charLookClues[target.ID] = map[string]*struct {
 						label, period, firstCh string
+						chapters               []string
 						clues                  []string
 					}{}
 				}
@@ -742,12 +735,18 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 				if bucket == nil {
 					bucket = &struct {
 						label, period, firstCh string
+						chapters               []string
 						clues                  []string
 					}{label: lbl, period: strings.TrimSpace(lc.PeriodTag), firstCh: firstChTitle}
 					charLookClues[target.ID][lk] = bucket
 				}
 				if bucket.period == "" && strings.TrimSpace(lc.PeriodTag) != "" {
 					bucket.period = strings.TrimSpace(lc.PeriodTag)
+				}
+				for _, in := range winInputs {
+					if slices.Contains(lc.ChapterTitles, in.Title) || len(winInputs) == 1 || strings.Contains(in.Text, lbl) || (lc.PeriodTag != "" && strings.Contains(in.Text, lc.PeriodTag)) {
+						bucket.chapters = appendUniqueStrings(bucket.chapters, in.Key)
+					}
 				}
 				appendUniqueClue(&bucket.clues, lc.Clues, 4)
 			}
@@ -889,7 +888,7 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 					PeriodTag:    b.period,
 					Appearance:   desc,
 					LockBaseRef:  boolPtr(true),
-					FirstChapter: b.firstCh,
+					FirstChapter: b.firstCh, ChapterKeys: b.chapters,
 				})
 				lookInputs = append(lookInputs, scanExtractLookClue{Label: b.label, PeriodTag: b.period, Clues: desc})
 			}
@@ -1247,13 +1246,29 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 		SkippedEphemeral: skippedEphemeral,
 		UpdatedAt:        time.Now().UTC().Format(time.RFC3339),
 	}
-	if ctx.Err() == nil || len(chars)+len(props)+len(scenes) > 0 {
-		saveNovelLastScan(p.projAbs, finalRep)
+	var importErr error
+	for _, oc := range outcomes {
+		if len(oc.results) > 0 {
+			importErr = nil
+			break
+		}
+		if oc.err != nil {
+			importErr = oc.err
+		}
+	}
+	if ctx.Err() != nil {
+		importErr = nil
+	}
+	if importErr == nil && (ctx.Err() == nil || len(chars)+len(props)+len(scenes) > 0) {
+		_, importErr = s.importScan(p.projAbs, scanImport{}, finalRep, false)
 	}
 	_ = saveNovelOutline(p.projAbs, outline)
 
 	novelScanMu.Lock()
-	if ctx.Err() != nil {
+	if importErr != nil {
+		p.job.Status = "error"
+		p.job.LastError = "未更新资产库：" + importErr.Error()
+	} else if ctx.Err() != nil {
 		p.job.Status = "stopped"
 	} else if p.job.Status == "running" {
 		p.job.Status = "done"
@@ -1452,7 +1467,7 @@ func (s *Server) novelStudioAssetScanDesignOne(_ http.ResponseWriter, r *http.Re
 		if strings.TrimSpace(tmp.Appearance) == "" {
 			return nil, fmt.Errorf("模型未返回有效设定，请重试")
 		}
-		if rep != nil {
+		if rep != nil && rep.ImportedKitID == "" {
 			for i := range rep.Characters {
 				if rep.Characters[i].ID == itemID || normEntityKey(rep.Characters[i].Name) == normEntityKey(name) {
 					rep.Characters[i].BaseFeatures = tmp.BaseFeatures
@@ -1498,7 +1513,7 @@ func (s *Server) novelStudioAssetScanDesignOne(_ http.ResponseWriter, r *http.Re
 		if strings.TrimSpace(tmp.Description) == "" {
 			return nil, fmt.Errorf("模型未返回有效设定，请重试")
 		}
-		if rep != nil {
+		if rep != nil && rep.ImportedKitID == "" {
 			list := &rep.Props
 			if kind == "scene" {
 				list = &rep.Scenes

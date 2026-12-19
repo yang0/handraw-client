@@ -21172,3 +21172,29 @@ dialog.modal.nsrw-batch-modal { width: min(760px, 92vw); max-width: 92vw; }
   gap: 6px;
 }
 .nsas-item.is-dim { opacity: 0.5; }
+
+/* The article tab embeds only the asset grid and its existing detail drawer. */
+.nsas-assets { flex: none; min-width: 0; }
+.ak-shell.is-embedded { grid-template-columns: minmax(0, 1fr); height: max(540px, 76vh); }
+.ak-shell.is-embedded.has-drawer { grid-template-columns: minmax(0, 1fr) min(360px, 50%); }
+.is-embedded .ak-main { padding: 8px 2px; }
+.ak-main .nsas-grid { grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr)); }
+.ak-main .nsas-item { min-width: 0; }
+.ak-main .nsas-item.is-checked { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ak-text-head { flex-wrap: wrap; gap: 6px; font-size: 12px; }
+.ak-text-head strong { overflow-wrap: anywhere; }
+.ak-text-head > :last-child { margin-left: auto; }
+.ak-review { gap: 6px; font-size: 12px; }
+.ak-suggestion { padding: 8px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+.ak-mode.tabs { width: auto; flex: none; }
+.ak-mode .tab { white-space: nowrap; }
+
+.ak-drawer-body > * { flex-shrink: 0; }
+.ak-review select { min-width: 0; flex: 1; }
+.ak-main .nsas-item.is-generating::after { content: "绘制中…"; color: var(--accent); font-size: 12px; }
+.ak-main .ak-tabs { overflow-x: auto; flex-shrink: 0; }
+.ak-main .ak-tabs .tab { white-space: nowrap; }
+.ak-shell { container-type: inline-size; position: relative; }
+@container (max-width: 940px) {
+  .ak-shell.has-drawer .ak-drawer { position: absolute; inset: 0 0 0 auto; width: min(360px, 100%); z-index: 5; box-shadow: -6px 0 22px #24190818; }
+}

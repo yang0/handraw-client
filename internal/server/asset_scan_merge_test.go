@@ -1,0 +1,285 @@
+package server
+
+import (
+	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"time"
+
+	"github.com/yang0/handraw-client/internal/secrets"
+	"github.com/yang0/handraw-client/internal/settings"
+
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestAssetKitUnifiedScanMigration(t *testing.T) {
+	s, cancel := setupTestServer(t, "")
+	defer cancel()
+	dir := t.TempDir()
+	if err := saveNovelStudioManifest(dir, &NovelStudioManifest{Title: "山海"}); err != nil {
+		t.Fatal(err)
+	}
+	old := &novelAssetScanReport{
+		Characters: []scannedAssetCharacter{{Name: "林雪", Aliases: []string{"小雪"}, Appearance: "白裙", ChapterKeys: []string{"1", "8"}, Looks: []scannedAssetLook{{Label: "宴会", Appearance: "红裙", ChapterKeys: []string{"8"}}}}},
+		Props:      []scannedAssetSimple{{Name: "剑", Description: "铁剑", ChapterKeys: []string{"8"}}},
+		Scenes:     []scannedAssetSimple{{Name: "山谷", Description: "山谷", ChapterKeys: []string{"1"}}},
+	}
+	saveNovelLastScan(dir, old)
+	for range 2 {
+		if _, err := s.importScan(dir, scanImport{}, nil, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backups, _ := filepath.Glob(filepath.Join(dir, novelStudioPlanningDir, novelStudioLastScanFile+".before-unification-*"))
+	if len(backups) != 1 {
+		t.Fatalf("backups %v", backups)
+	}
+	id := loadNovelLastScan(dir).ImportedKitID
+	k, err := s.loadAssetKitDocUnlocked(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(k.Characters) != 1 || len(k.Props) != 1 || len(k.Scenes) != 1 || !k.Characters[0].Pending || len(k.Characters[0].Looks) != 2 || len(k.Characters[0].Looks[1].ChapterKeys) != 1 || k.Characters[0].Looks[1].SourceLookID != k.Characters[0].Looks[0].ID {
+		t.Fatalf("migration %+v", k)
+	}
+	ch := &k.Characters[0]
+	ch.Looks[0].Appearance = "手改"
+	ch.Looks[0].RefSpecs = []generateItemRef{{Path: "old.png"}}
+	ch.BlockedChapters = []string{"9"}
+	k, err = s.saveAssetKitDocUnlocked(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := &novelAssetScanReport{Characters: []scannedAssetCharacter{{Name: "小雪", Appearance: "更长的新描述", ChapterKeys: []string{"9", "10"}}}}
+	if _, err = s.importScan(dir, scanImport{}, report, false); err != nil {
+		t.Fatal(err)
+	}
+	k, err = s.loadAssetKitDocUnlocked(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := k.Characters[0]
+	if len(k.Characters) != 1 || len(c.ChapterKeys) != 3 || c.ChapterKeys[2] != "10" || c.Looks[0].Appearance != "手改" || c.Looks[0].Suggestions["appearance"] != "更长的新描述" || refSpecsFirstPath(c.Looks[0].RefSpecs) != "old.png" {
+		t.Fatalf("lost edit %+v", c)
+	}
+}
+
+func TestAssetKitSpecificLookVersion(t *testing.T) {
+	s, cancel := setupTestServer(t, "")
+	defer cancel()
+	k := &AssetKit{Name: "书"}
+	mergeScanAssets(k, scanImport{Characters: []scannedAssetCharacter{{Name: "林雪", Appearance: "白裙", Looks: []scannedAssetLook{{Label: "宴会", Appearance: "红裙"}}}}}, true)
+	c := &k.Characters[0]
+	l := &c.Looks[1]
+	l.RefSpecs = []generateItemRef{{Path: "old.png"}}
+	req := assetKitBatchGenReq{Items: []assetKitBatchGenTarget{{Kind: "character", ItemID: c.ID, LookID: l.ID}}}
+	if _, n, _ := planAssetKitBatchGen(k, req); n != 0 {
+		t.Fatal("should skip existing")
+	}
+	l.NeedsUpdate = true
+	units, n, _ := planAssetKitBatchGen(k, req)
+	if n != 1 || units[0].steps[0].lookID != l.ID {
+		t.Fatal("wrong look")
+	}
+	confirmBatchAssets(k, units)
+	if !c.Looks[0].Pending || l.Pending {
+		t.Fatal("confirmed wrong target")
+	}
+	l.Revision++
+	l.Appearance = "新设定"
+	saved, err := s.saveAssetKitDocUnlocked(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.persistBatchGenImageToKit(saved.ID, units[0].steps[0], "late.png"); err == nil {
+		t.Fatal("accepted stale image")
+	}
+	after, err := s.loadAssetKitDocUnlocked(saved.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l = &after.Characters[0].Looks[1]
+	if !l.NeedsUpdate || refSpecsFirstPath(l.RefSpecs) != "old.png" || len(l.PreviousImages) != 1 {
+		t.Fatalf("stale result %+v", l)
+	}
+	units, _, _ = planAssetKitBatchGen(after, req)
+	if _, err = s.persistBatchGenImageToKit(saved.ID, units[0].steps[0], "new.png"); err != nil {
+		t.Fatal(err)
+	}
+	after, err = s.loadAssetKitDocUnlocked(saved.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l = &after.Characters[0].Looks[1]
+	if l.NeedsUpdate || refSpecsFirstPath(l.RefSpecs) != "new.png" {
+		t.Fatalf("new image %+v", l)
+	}
+}
+
+func TestAssetKitAutoImportAdaptationScan(t *testing.T) {
+	s, cancel := setupTestServer(t, "")
+	defer cancel()
+	dir := t.TempDir()
+	m := &NovelStudioManifest{Title: "试读", ActiveAdaptation: "改写"}
+	if err := saveNovelStudioManifest(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, novelStudioAdaptationsDir, m.ActiveAdaptation)
+	if err := os.MkdirAll(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	const text = "林雪穿着礼服。"
+	if err := os.WriteFile(filepath.Join(root, "a.md"), []byte(text), 0644); err != nil {
+		t.Fatal(err)
+	}
+	node := NovelStudioChapterNode{Key: "ch1", Title: "第一章", HasAdaptation: true, AdaptationPath: "a.md"}
+	ck := buildScanWindowCacheKey("adaptation_first", "", []scanChapterInput{{Key: node.Key, Title: node.Title, Text: text}})
+	saveNovelScanCache(dir, map[string]scanExtractWindowResult{ck: {Characters: []scanExtractEntity{{Name: "林雪", Scope: "ephemeral", Clues: "少女", LookClues: []scanExtractLookClue{{Label: "礼服", ChapterTitles: []string{node.Title}}}}}}})
+	job := &novelAssetScanJob{Status: "running"}
+	s.runTwoPhaseAssetScan(context.Background(), twoPhaseScanParams{projAbs: dir, manifest: m, adaptation: m.ActiveAdaptation, initEra: "现代", initWorld: "城市", textSource: "adaptation_first", job: job, windows: [][]NovelStudioChapterNode{{node}}, totalChs: 1})
+	if job.Status != "done" || job.CacheHits != 1 || job.Report == nil || job.Report.ImportedKitID == "" {
+		t.Fatalf("scan %+v", job)
+	}
+	k, err := s.loadAssetKitDocUnlocked(job.Report.ImportedKitID)
+	if err != nil || len(k.Characters) != 1 || !k.Characters[0].Pending || len(k.Characters[0].Looks) != 2 || len(k.Characters[0].Looks[1].ChapterKeys) != 1 {
+		t.Fatalf("kit %+v %v", k, err)
+	}
+}
+
+func TestAssetKitSharedEditsAndTrash(t *testing.T) {
+	s, cancel := setupTestServer(t, "")
+	defer cancel()
+	s.EnsureAssetKitsMigrated()
+	k := &AssetKit{Name: "测试", Characters: []NovelCharacter{{Name: "林雪", ID: "a", ChapterKeys: []string{"a", "b"}, Looks: []NovelCharacterLook{
+		{ID: "l1", Label: "白裙", Appearance: "白裙", RefSpecs: []generateItemRef{{Path: "a.png"}}},
+		{ID: "l2", Label: "红裙", Appearance: "红裙", RefSpecs: []generateItemRef{{Path: "b.png"}}},
+	}}}}
+	k, err := s.saveAssetKitDocUnlocked(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler()
+	call := func(route string, body any) *AssetKit {
+		t.Helper()
+		r := doReq(t, h, s.Token, "POST", "/api/asset-kits/"+k.ID+route, body)
+		if r.Code != 200 {
+			t.Fatalf("%s %s", route, r.Body.String())
+		}
+		var out struct{ Kit *AssetKit }
+		if err := json.Unmarshal(r.Body.Bytes(), &out); err != nil || out.Kit == nil {
+			t.Fatal(r.Body.String())
+		}
+		return out.Kit
+	}
+	c := k.Characters[0]
+	c.Looks[1].Appearance = "蓝裙"
+	k = call("/items", map[string]any{"kind": "character", "character": c})
+	c = k.Characters[0]
+	if c.Looks[0].NeedsUpdate || !c.Looks[1].NeedsUpdate || refSpecsFirstPath(c.Looks[1].RefSpecs) != "b.png" {
+		t.Fatalf("look edit %+v", c)
+	}
+	c.BaseFeatures = "银发"
+	k = call("/items", map[string]any{"kind": "character", "character": c})
+	if !k.Characters[0].Looks[0].NeedsUpdate {
+		t.Fatal("shared change missed base look")
+	}
+	k = call("/items/delete", map[string]any{"kind": "character", "itemId": "a"})
+	mergeScanAssets(k, scanImport{Characters: []scannedAssetCharacter{{Name: "林雪"}}}, true)
+	if len(k.Characters) != 0 {
+		t.Fatal("resurrected deleted character")
+	}
+	k = call("/trash/restore", map[string]any{"trashId": k.Trash[0].ID})
+	if len(k.Characters[0].ChapterKeys) != 2 || !k.Characters[0].Looks[1].NeedsUpdate {
+		t.Fatal("lost links on restore")
+	}
+}
+
+func TestAssetKitAmbiguityAndBlock(t *testing.T) {
+	k := &AssetKit{Props: []NovelProp{{ID: "a", Name: "剑"}, {ID: "b", Name: "剑"}}}
+	b := scanImport{Props: []scannedAssetSimple{{Name: "剑", ChapterKeys: []string{"1", "2"}}}}
+	for range 2 {
+		mergeScanAssets(k, b, true)
+	}
+	if len(k.Props) != 3 || k.Props[2].Suggestions["ambiguous"] == "" {
+		t.Fatal("duplicate or overwritten ambiguous prop")
+	}
+	k.Props[2].BlockedChapters = []string{"1"}
+	k.Props[2].ChapterKeys = nil
+	mergeScanAssets(k, b, true)
+	if len(k.Props[2].ChapterKeys) != 1 || k.Props[2].ChapterKeys[0] != "2" {
+		t.Fatal("blocked chapter reappeared")
+	}
+}
+
+func TestAssetKitBatchLookRoundTrip(t *testing.T) {
+	png := base64.StdEncoding.EncodeToString(tinyPNG(t))
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/images/generations") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"b64_json": png}}})
+	}))
+	defer mock.Close()
+	s, cancel := setupTestServer(t, "")
+	defer cancel()
+	_, err := settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{ID: "mockasset", Name: "Local test", Kind: "openai", Purpose: "image", BaseURL: mock.URL + "/v1", Enabled: true, Models: []settings.Model{{ID: "sheet", Label: "Sheet", Kind: "image"}}})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := secrets.Set("provider:mockasset", "test-only"); err != nil {
+		t.Fatal(err)
+	}
+	s.EnsureAssetKitsMigrated()
+	k := &AssetKit{Name: "书"}
+	mergeScanAssets(k, scanImport{Characters: []scannedAssetCharacter{{Name: "林雪", Appearance: "白裙", Looks: []scannedAssetLook{{Label: "宴会", Appearance: "红裙"}}}}}, true)
+	k, err = s.saveAssetKitDocUnlocked(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler()
+	url := "/api/asset-kits/" + k.ID + "/batch-generate/"
+	c := k.Characters[0]
+	req := assetKitBatchGenReq{ModelRef: "mockasset:sheet", Items: []assetKitBatchGenTarget{{Kind: "character", ItemID: c.ID, LookID: c.Looks[1].ID}}}
+	rr := doReq(t, h, s.Token, "POST", url+"start", req)
+	if rr.Code != 200 {
+		t.Fatal(rr.Body.String())
+	}
+	for deadline := time.Now().Add(12 * time.Second); ; {
+		var status struct{ Job assetKitBatchGenJob }
+		rr = doReq(t, h, s.Token, "GET", url+"status", nil)
+		if err := json.Unmarshal(rr.Body.Bytes(), &status); err != nil {
+			t.Fatal(err)
+		}
+		if status.Job.Status != "running" {
+			if status.Job.Completed != 1 || status.Job.Failed != 0 {
+				t.Fatal(rr.Body.String())
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("generation timed out")
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	k, err = s.loadAssetKitDocUnlocked(k.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c = k.Characters[0]
+	if !c.Looks[0].Pending || len(c.Looks[0].RefSpecs) != 0 || c.Looks[1].Pending || len(c.Looks[1].RefSpecs) != 1 || c.Pending {
+		t.Fatalf("incorrect look writeback: %+v", c)
+	}
+	if _, err := os.Stat(c.Looks[1].RefSpecs[0].Path); err != nil {
+		t.Fatal(err)
+	}
+}

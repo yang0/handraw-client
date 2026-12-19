@@ -62,6 +62,8 @@ type PersonaProfile struct {
 }
 
 type NovelCharacterLook struct {
+	AssetReview
+	ChapterKeys  []string          `json:"chapterKeys,omitempty"`
 	ID           string            `json:"id"`                     // look_1, look_2...
 	Label        string            `json:"label"`                  // 如 "十岁山村·粗布短褂" / "十四岁七玄门·青衫" / "夜行黑斗篷"
 	StyleID      string            `json:"styleId,omitempty"`      // 可选：该造型生成时对应的画风编号（支持一角多画风，#649）
@@ -77,6 +79,7 @@ type NovelCharacterLook struct {
 }
 
 type NovelCharacter struct {
+	AssetReview
 	ID           string               `json:"id"`
 	Name         string               `json:"name"`
 	Aliases      []string             `json:"aliases,omitempty"`      // 别名/外号（如 ["二愣子"]），防同人异名重复建档 (#330)
@@ -140,6 +143,7 @@ func (ch NovelCharacter) EffectiveAuditionLine() string {
 }
 
 type NovelProp struct {
+	AssetReview
 	ID                string            `json:"id"`
 	Name              string            `json:"name"`
 	Aliases           []string          `json:"aliases,omitempty"`           // 别名/未揭晓前称谓（如 ["墨大夫的旧书"]，防跨章真名揭晓时重复建档 #382）
@@ -161,6 +165,7 @@ type NovelSceneVariant struct {
 }
 
 type NovelScene struct {
+	AssetReview
 	ID              string              `json:"id"`
 	Name            string              `json:"name"`
 	Scope           string              `json:"scope,omitempty"`           // core | arc | ephemeral (#330)
@@ -739,6 +744,8 @@ func NormalizeNovelBibleWithCaps(nb *NovelBible, maxChars, maxProps, maxScenes i
 				}
 			}
 			normLooks = append(normLooks, NovelCharacterLook{
+				AssetReview: lk.AssetReview, ChapterKeys: lk.ChapterKeys,
+				DeriveMode: lk.DeriveMode, SourceLookID: lk.SourceLookID,
 				ID:           lID,
 				Label:        lLbl,
 				StyleID:      strings.TrimSpace(lk.StyleID),
@@ -750,7 +757,7 @@ func NormalizeNovelBibleWithCaps(nb *NovelBible, maxChars, maxProps, maxScenes i
 				LockBaseRef:  lk.LockBaseRef,
 				RefSpecs:     lSpecs,
 			})
-			if len(normLooks) >= 12 {
+			if maxChars > 0 && len(normLooks) >= 12 {
 				break
 			}
 		}
@@ -804,6 +811,7 @@ func NormalizeNovelBibleWithCaps(nb *NovelBible, maxChars, maxProps, maxScenes i
 		}
 		roleTag := strings.TrimSpace(ch.RoleTag)
 		chars = append(chars, NovelCharacter{
+			AssetReview: ch.AssetReview, ChapterKeys: ch.ChapterKeys,
 			ID:           id,
 			Name:         name,
 			Aliases:      cleanStringList(ch.Aliases, 8),
@@ -845,6 +853,7 @@ func NormalizeNovelBibleWithCaps(nb *NovelBible, maxChars, maxProps, maxScenes i
 			revCopy = &v
 		}
 		props = append(props, NovelProp{
+			AssetReview: pr.AssetReview, ChapterKeys: pr.ChapterKeys,
 			ID:                id,
 			Name:              name,
 			Aliases:           cleanStringList(pr.Aliases, 8),
@@ -918,6 +927,7 @@ func NormalizeNovelBibleWithCaps(nb *NovelBible, maxChars, maxProps, maxScenes i
 			}
 		}
 		scenes = append(scenes, NovelScene{
+			AssetReview: sc.AssetReview, ChapterKeys: sc.ChapterKeys,
 			ID:              id,
 			Name:            name,
 			Scope:           NormalizeNovelAssetScope(sc.Scope, "arc"),

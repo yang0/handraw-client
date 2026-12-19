@@ -324,8 +324,8 @@ export async function renderNovelStudio(host, {
         pill.textContent = "📦 检查资产库…";
       } else if (rd.charCount === 0 && rd.pendingScanCount > 0) {
         pill.className = "ns-kit-pill is-warn";
-        pill.textContent = `🎭 待写入 ${rd.pendingScanCount} 项`;
-        pill.title = "已有扫描结果尚未写入资产库，点击前往查看并写入";
+        pill.textContent = `🎭 旧盘点 ${rd.pendingScanCount} 项`;
+        pill.title = "打开盘点页，自动导入已有记录";
       } else if (rd.charCount === 0) {
         pill.className = "ns-kit-pill";
         pill.textContent = "📦 资产库 · 0 角色";
@@ -353,7 +353,7 @@ export async function renderNovelStudio(host, {
     const chars = Array.isArray(kit?.characters) ? kit.characters : [];
     const castCount = chars.filter(charHasTurnaround).length;
     const rep = scanRes?.report || null;
-    const pendingScanCount = rep
+    const pendingScanCount = rep && !rep.importedKitId
       ? ((rep.characters || []).filter((c) => c.scope === "core" || c.scope === "arc").length +
          (rep.props || []).filter((p) => p.scope === "core" || p.scope === "arc").length +
          (rep.scenes || []).filter((s) => s.scope === "core" || s.scope === "arc").length)
@@ -429,8 +429,8 @@ export async function renderNovelStudio(host, {
       let assetAction = null;
       let assetPriority = 0; // 1 = scan/apply, 2 = cast
       if (chars.length === 0 && rd.pendingScanCount > 0) {
-        assetDetail = `已扫出 ${rd.pendingScanCount} 项核心/本篇资产，尚未写入资产库。`;
-        assetActionLabel = "去写入";
+        assetDetail = `已扫出 ${rd.pendingScanCount} 项核心/本篇资产，打开盘点页即可自动导入。`;
+        assetActionLabel = "导入旧盘点";
         assetAction = () => { closeModal(); st.tab = "assets"; paintMain(); };
         assetPriority = 1;
       } else if (chars.length === 0) {
@@ -443,7 +443,7 @@ export async function renderNovelStudio(host, {
           ? `已入库 ${chars.length} 位角色，本章提及 ${mentioned.length} 位均尚未生成定妆照。`
           : `已入库 ${chars.length} 位角色，尚未生成定妆照。`;
         assetActionLabel = "去定妆";
-        assetAction = () => { closeModal(); openLinkedAssetKit("", "rewrite"); };
+        assetAction = () => { closeModal(); st.tab = "assets"; paintMain(); };
         assetPriority = 2;
       } else {
         assetOk = true;
@@ -537,7 +537,7 @@ export async function renderNovelStudio(host, {
       );
       body.appendChild(list);
       if (!ev.assetOk && ev.assetPriority === 1) {
-        body.appendChild(el("div", { class: "ns-pf-tip" }, "💡 建议顺序：先盘点并写入资产库 → 为核心角色生成定妆三视图 → 再进画布，出漫一致性最好。"));
+        body.appendChild(el("div", { class: "ns-pf-tip" }, "💡 建议顺序：先盘点资产 → 为核心角色生成定妆三视图 → 再进画布，出漫一致性最好。"));
       }
       if (ev.allOk) {
         primaryBtn.textContent = "✨ 全部就绪，进入画布 →";
@@ -548,11 +548,11 @@ export async function renderNovelStudio(host, {
         primaryAction = () => { closeModal(); st.tab = "rewrite"; paintMain(); };
         skipBtn.hidden = false;
       } else if (!ev.assetOk && ev.assetPriority === 1) {
-        primaryBtn.textContent = rd.pendingScanCount > 0 ? "去写入资产库 →" : "先去盘点资产 →";
+        primaryBtn.textContent = rd.pendingScanCount > 0 ? "导入旧盘点 →" : "先去盘点资产 →";
         primaryAction = ev.assetAction;
         skipBtn.hidden = false;
       } else if (!ev.assetOk && ev.assetPriority === 2) {
-        primaryBtn.textContent = "去资产库定妆 →";
+        primaryBtn.textContent = "去盘点页定妆 →";
         primaryAction = ev.assetAction;
         skipBtn.hidden = false;
       } else {
@@ -1025,7 +1025,7 @@ export async function renderNovelStudio(host, {
         returnToNovel: getReturnToNovelPayload("assets"),
         onApplied: (kitId) => {
           if (st.manifest && kitId) st.manifest.assetKitId = kitId;
-          void loadTree();
+          void refreshReadiness();
         },
       });
     } else {

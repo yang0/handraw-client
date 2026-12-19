@@ -1,8 +1,7 @@
 import { api, clear, closeModal, el, showModal, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
-import { openChapterFilterModal } from "./novel-chapter-picker.js";
+import { renderAssetKits } from "./asset-kits.js";
 
-const SCOPE_LABELS = { core: "核心", arc: "本篇", ephemeral: "龙套" };
 const _notifiedScanJobs = new Set();
 
 const WORLD_PRESETS = [
@@ -82,15 +81,9 @@ export function renderNovelAssetsScan(host, {
     job: null,
     report: null,
     tombstones: { characters: [], props: [], scenes: [] },
-    chapterFilterKeys: [],
-    chapterFilterTitles: [],
-    chapterMatch: null, // { charIds: Set, propIds: Set, sceneIds: Set }
-    chapterFiltering: false,
-    showEphemeral: false,
-    expandedLooks: new Set(),
     designingIds: new Set(),
     stopping: false,
-    applying: false,
+    kitId: "",
     pollTimer: null,
   };
 
@@ -221,6 +214,8 @@ export function renderNovelAssetsScan(host, {
         stopPoll();
         if (st.job?.report) {
           st.report = st.job.report;
+          st.kitId = st.report.importedKitId || st.kitId;
+          mountAssets(true);
           adoptInferredWorld(st.report);
         }
         if (st.job?.id && !_notifiedScanJobs.has(st.job.id)) {
@@ -248,9 +243,11 @@ export function renderNovelAssetsScan(host, {
   }
 
   void Promise.all([
+    api("POST", "/api/novel-studio/assets/sync", { dir: projectDir }).catch(e => { toast(e.message, { type: "error" }); return null; }),
     api("GET", `/api/novel-studio/assets/scan/status?dir=${encodeURIComponent(projectDir)}`).catch(() => null),
     api("GET", `/api/novel-studio/assets/scan/last?dir=${encodeURIComponent(projectDir)}`).catch(() => null),
-  ]).then(([sRes, lRes]) => {
+  ]).then(([sync, sRes, lRes]) => {
+    st.kitId = sync?.assetKitId || manifest.assetKitId || "";
     if (disposed) return;
     if (lRes?.report) {
       st.report = lRes.report;
@@ -317,7 +314,6 @@ export function renderNovelAssetsScan(host, {
     const key = `${kind}:${item.id || item.name}`;
     if (st.designingIds.has(key)) return;
     st.designingIds.add(key);
-    paint();
     try {
       const payload = {
         dir: projectDir,
@@ -337,24 +333,12 @@ export function renderNovelAssetsScan(host, {
       const res = await api("POST", "/api/novel-studio/assets/scan/design-one", payload);
       const upd = res?.item;
       if (upd && !disposed) {
-        if (kind === "character" || kind === "creature") {
-          if (upd.baseFeatures) item.baseFeatures = upd.baseFeatures;
-          if (upd.appearance) item.appearance = upd.appearance;
-          if (Array.isArray(upd.looks) && Array.isArray(item.looks)) {
-            upd.looks.forEach((ul, i) => {
-              if (item.looks[i] && ul.appearance) item.looks[i].appearance = ul.appearance;
-            });
-          }
-        } else if (upd.description) {
-          item.description = upd.description;
-        }
-        toast(`✓ 已为「${item.name}」补全概念美术设计`);
+        return upd;
       }
     } catch (e) {
       toast(`「${item.name}」补全失败：${e?.message || "请重试"}`, { type: "error" });
     } finally {
       st.designingIds.delete(key);
-      if (!disposed) paint();
     }
   }
 
@@ -438,219 +422,18 @@ export function renderNovelAssetsScan(host, {
     showModal("扫描屏蔽名单", body, [closeBtn, clearAllBtn], { className: "modal-wide" });
   }
 
-  function promptDeleteScanItem(kind, item) {
-    const label = item?.name || "该条目";
-    const blockChk = el("input", { type: "checkbox", checked: false });
-    const confirmBtn = el("button", { type: "button", class: "btn btn-sm btn-danger" }, "确认移除");
-    blockChk.addEventListener("change", () => {
-      confirmBtn.textContent = blockChk.checked ? "删除并屏蔽" : "确认移除";
+  // Keep the shared grid mounted while the scan configuration is repainted.
+  const workspace = el("div", { class: "nsas-assets" });
+  let disposeWorkspace;
+  let mountedKit = "";
+  function mountAssets(refresh = false) {
+    if (!st.kitId || disposed || (!refresh && mountedKit === st.kitId)) return;
+    mountedKit = st.kitId;
+    disposeWorkspace?.();
+    disposeWorkspace = renderAssetKits(workspace, ctx, {
+      kitId: st.kitId, embedded: true, projectDir, currentChapterKey, returnToNovel, designOneItem,
     });
-    confirmBtn.addEventListener("click", async () => {
-      const block = blockChk.checked;
-      confirmBtn.disabled = true;
-      confirmBtn.textContent = "删除中…";
-      try {
-        const res = await api("POST", "/api/novel-studio/assets/scan/delete", {
-          dir: projectDir,
-          kind,
-          id: item?.id || "",
-          name: item?.name || "",
-          block,
-        });
-        if (st.report) {
-          const isMatch = (x) => (item?.id && x.id === item.id) || (item?.name && x.name === item.name);
-          if (kind === "character" || kind === "creature") {
-            const idx = (st.report.characters || []).findIndex(isMatch);
-            if (idx >= 0) st.report.characters.splice(idx, 1);
-          } else if (kind === "prop") {
-            const idx = (st.report.props || []).findIndex(isMatch);
-            if (idx >= 0) st.report.props.splice(idx, 1);
-          } else if (kind === "scene") {
-            const idx = (st.report.scenes || []).findIndex(isMatch);
-            if (idx >= 0) st.report.scenes.splice(idx, 1);
-          }
-        }
-        setTombstones(res?.tombstones);
-        closeModal();
-        paint();
-        if (block) {
-          toast(res?.blocked ? `✓ 已删除「${label}」并加入屏蔽名单` : `已从列表移除「${label}」（尚未关联资产库）`);
-        } else {
-          toast(`✓ 已从扫描结果移除「${label}」`);
-        }
-      } catch (e) {
-        confirmBtn.disabled = false;
-        confirmBtn.textContent = block ? "删除并屏蔽" : "确认移除";
-        toast(`删除失败：${e?.message || "请重试"}`, { type: "error" });
-      }
-    });
-    const cancelBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => closeModal() }, "取消");
-    showModal(
-      `移除「${label}」`,
-      el("div", { class: "col", style: { gap: "10px" } },
-        el("p", { class: "muted", style: { margin: 0, fontSize: "13px", lineHeight: "1.6" } },
-          "将从当前扫描结果中移除该条目（不影响已写入资产库的正式条目；重新扫描本身也会覆盖旧列表）。"
-        ),
-        el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12.5px", cursor: "pointer" } },
-          blockChk,
-          el("span", null, "同时加入屏蔽名单（以后重新扫描时自动跳过，可在扫描栏随时清空）")
-        )
-      ),
-      [cancelBtn, confirmBtn]
-    );
-  }
-
-  function promptBatchDeleteScanItems(entries) {
-    if (!entries?.length) return;
-    const count = entries.length;
-    const blockChk = el("input", { type: "checkbox", checked: false });
-    const confirmBtn = el("button", { type: "button", class: "btn btn-sm btn-danger" }, `确认移除 (${count})`);
-    blockChk.addEventListener("change", () => {
-      confirmBtn.textContent = blockChk.checked ? `删除并屏蔽 (${count})` : `确认移除 (${count})`;
-    });
-    confirmBtn.addEventListener("click", async () => {
-      const block = blockChk.checked;
-      confirmBtn.disabled = true;
-      confirmBtn.textContent = "删除中…";
-      try {
-        const res = await api("POST", "/api/novel-studio/assets/scan/delete", {
-          dir: projectDir,
-          items: entries.map(({ kind, item }) => ({ kind, id: item?.id || "", name: item?.name || "" })),
-          block,
-        });
-        if (st.report) {
-          const dropSet = new Set(entries.map(({ item }) => item));
-          st.report.characters = (st.report.characters || []).filter((x) => !dropSet.has(x));
-          st.report.props = (st.report.props || []).filter((x) => !dropSet.has(x));
-          st.report.scenes = (st.report.scenes || []).filter((x) => !dropSet.has(x));
-        }
-        setTombstones(res?.tombstones);
-        closeModal();
-        paint();
-        if (block) {
-          toast(res?.blocked ? `✓ 已删除 ${count} 项并加入屏蔽名单` : `已从列表移除 ${count} 项（尚未关联资产库）`);
-        } else {
-          toast(`✓ 已从扫描结果移除 ${count} 项`);
-        }
-      } catch (e) {
-        confirmBtn.disabled = false;
-        confirmBtn.textContent = block ? `删除并屏蔽 (${count})` : `确认移除 (${count})`;
-        toast(`批量删除失败：${e?.message || "请重试"}`, { type: "error" });
-      }
-    });
-    const cancelBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => closeModal() }, "取消");
-    showModal(
-      `批量移除选中的 ${count} 项`,
-      el("div", { class: "col", style: { gap: "10px" } },
-        el("p", { class: "muted", style: { margin: 0, fontSize: "13px", lineHeight: "1.6" } },
-          "将从当前扫描结果中移除这些条目（如果只是想重新扫描，直接点「开始通盘扫描」即可覆盖旧列表）。"
-        ),
-        el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12.5px", cursor: "pointer" } },
-          blockChk,
-          el("span", null, "同时加入屏蔽名单（谨慎：勾选后这些名称在后续重扫中都会被跳过）")
-        )
-      ),
-      [cancelBtn, confirmBtn]
-    );
-  }
-
-  async function applyChapterFilter(keys) {
-    const clean = Array.isArray(keys) ? keys.filter(Boolean) : [];
-    if (!clean.length) {
-      st.chapterFilterKeys = [];
-      st.chapterFilterTitles = [];
-      st.chapterMatch = null;
-      paint();
-      return;
-    }
-    st.chapterFiltering = true;
-    paint();
-    try {
-      const res = await api("POST", "/api/novel-studio/chapters/match-assets", {
-        dir: projectDir,
-        adaptation: manifest?.activeAdaptation || "",
-        assetKitId: manifest?.assetKitId || "",
-        chapterKeys: clean,
-      });
-      if (disposed) return;
-      st.chapterFilterKeys = res?.chapterKeys || clean;
-      st.chapterFilterTitles = res?.chapterTitles || [];
-      st.chapterMatch = {
-        charIds: new Set(res?.scan?.charIds || []),
-        propIds: new Set(res?.scan?.propIds || []),
-        sceneIds: new Set(res?.scan?.sceneIds || []),
-      };
-    } catch (e) {
-      toast(e?.message || "章节资产匹配失败", { type: "error" });
-    } finally {
-      st.chapterFiltering = false;
-      if (!disposed) paint();
-    }
-  }
-
-  function isItemInChapterFilter(kind, item) {
-    if (!st.chapterMatch) return true;
-    if (st.chapterFilterKeys.length > 0 && Array.isArray(item?.chapterKeys)) {
-      if (item.chapterKeys.some((k) => st.chapterFilterKeys.includes(k))) return true;
-    }
-    if (kind === "character" || kind === "creature") return st.chapterMatch.charIds.has(item.id);
-    if (kind === "prop") return st.chapterMatch.propIds.has(item.id);
-    if (kind === "scene") return st.chapterMatch.sceneIds.has(item.id);
-    return true;
-  }
-
-  async function applyReport(goToKit = false) {
-    if (!st.report || st.applying) return;
-    st.applying = true;
-    paint();
-    try {
-      const charsPayload = (st.report.characters || []).map((c) => st.chapterMatch ? { ...c, selected: Boolean(c.selected && isItemInChapterFilter("character", c)) } : c);
-      const propsPayload = (st.report.props || []).map((p) => st.chapterMatch ? { ...p, selected: Boolean(p.selected && isItemInChapterFilter("prop", p)) } : p);
-      const scenesPayload = (st.report.scenes || []).map((s) => st.chapterMatch ? { ...s, selected: Boolean(s.selected && isItemInChapterFilter("scene", s)) } : s);
-      const res = await api("POST", "/api/novel-studio/assets/scan/apply", {
-        dir: projectDir,
-        assetKitId: manifest.assetKitId || "",
-        genre: st.genre.trim(),
-        eraSpec: st.eraSpec.trim(),
-        worldSetting: st.worldSetting.trim(),
-        characters: charsPayload,
-        props: propsPayload,
-        scenes: scenesPayload,
-      });
-      toast(`✓ 已写入资产库：新增 ${res.addedChars} / 合并 ${res.mergedChars} 角色与妖兽 · ${res.addedProps} 道具 · ${res.addedScenes} 场景`);
-      onApplied?.(res.assetKitId);
-      if (goToKit && res.assetKitId) {
-        ctx?.go?.("asset-kits", { kitId: res.assetKitId, ...(returnToNovel ? { returnToNovel } : {}) });
-      }
-    } catch (e) {
-      toast(e?.message || "写入资产库失败", { type: "error" });
-    } finally {
-      st.applying = false;
-      paint();
-    }
-  }
-
-  function mergeCharacterInto(srcIdx, dstIdx) {
-    const list = st.report?.characters || [];
-    if (srcIdx === dstIdx || !list[srcIdx] || !list[dstIdx]) return;
-    const src = list[srcIdx];
-    const dst = list[dstIdx];
-    const aliases = new Set([...(dst.aliases || []), src.name, ...(src.aliases || [])].filter((x) => x && x !== dst.name));
-    dst.aliases = Array.from(aliases);
-    dst.appearCount = (dst.appearCount || 1) + (src.appearCount || 1);
-    if ((src.appearance || "").length > (dst.appearance || "").length) dst.appearance = src.appearance;
-    if ((src.baseFeatures || "").length > (dst.baseFeatures || "").length) dst.baseFeatures = src.baseFeatures;
-    if (Array.isArray(src.looks) && src.looks.length) {
-      dst.looks = Array.isArray(dst.looks) ? dst.looks : [];
-      src.looks.forEach((lk) => {
-        if (lk?.label && !dst.looks.some((e) => (e.label || "").trim() === lk.label.trim())) {
-          dst.looks.push({ ...lk, lockBaseRef: lk.lockBaseRef !== false });
-        }
-      });
-    }
-    list.splice(srcIdx, 1);
-    toast(`已将「${src.name}」合并到「${dst.name}」`);
-    paint();
+    onApplied?.(st.kitId);
   }
 
   function paint() {
@@ -768,7 +551,7 @@ export function renderNovelAssetsScan(host, {
       el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "6px" } },
         el("div", { class: "row", style: { gap: "8px", alignItems: "baseline", flexWrap: "wrap" } },
           el("strong", { style: { fontSize: "13.5px" } }, "🌍 全局世界观与时代设定"),
-          el("span", { class: "muted", style: { fontSize: "11.5px" } }, "框定古今与大氛围，避免生图串台；写入资产库时同步生效到下游生图")
+          el("span", { class: "muted", style: { fontSize: "11.5px" } }, "框定古今与大氛围，避免生图串台；盘点后同步到资产库")
         ),
         el("button", {
           type: "button",
@@ -806,413 +589,14 @@ export function renderNovelAssetsScan(host, {
     syncProgressBox();
     root.append(worldCard, configCard, progressBox);
 
-    if (!st.report) {
-      root.appendChild(el("div", { class: "ns-empty-stage" },
-        el("div", { style: { fontSize: "32px" } }, "🗺️"),
-        el("strong", null, "尚未执行通盘扫描"),
-        el("span", { class: "muted", style: { fontSize: "12.5px" } }, "建议先改写核心章节，再按「整卷」或「前 10–30 章」运行一次扫描；默认只勾选核心与本篇角色，不会把龙套全部塞进资产库。")
-      ));
-      return;
-    }
-
-    const rep = st.report;
-    const allChars = rep.characters || [];
-    const allProps = rep.props || [];
-    const allScenes = rep.scenes || [];
-    const inCh = (kind, it) => isItemInChapterFilter(kind, it);
-    const chChars = allChars.filter((c) => inCh("character", c));
-    const chProps = allProps.filter((p) => inCh("prop", p));
-    const chScenes = allScenes.filter((s) => inCh("scene", s));
-    const humans = allChars.map((c, idx) => ({ c, idx })).filter(({ c }) => c.entityKind !== "creature" && inCh("character", c));
-    const creatures = allChars.map((c, idx) => ({ c, idx })).filter(({ c }) => c.entityKind === "creature" && inCh("character", c));
-    const ephCnt = chChars.filter((c) => c.scope === "ephemeral").length
-      + chProps.filter((p) => p.scope === "ephemeral").length
-      + chScenes.filter((s) => s.scope === "ephemeral").length;
-    const selHumans = humans.filter(({ c }) => c.selected).length;
-    const selCreatures = creatures.filter(({ c }) => c.selected).length;
-    const selProps = chProps.filter((p) => p.selected).length;
-    const selScenes = chScenes.filter((s) => s.selected).length;
-
-    const fmtDur = (ms) => {
-      const s = Math.max(0, Math.round((ms || 0) / 1000));
-      if (s < 60) return `${s} 秒`;
-      const m = Math.floor(s / 60);
-      const r = s % 60;
-      return r > 0 ? `${m} 分 ${r} 秒` : `${m} 分`;
-    };
-    const fmtRunes = (n) => {
-      if (!n || n <= 0) return "";
-      if (n >= 10000) return `${(n / 10000).toFixed(1)} 万字`;
-      return `${n.toLocaleString()} 字`;
-    };
-    const totalAssets = allChars.length + allProps.length + allScenes.length;
-    const coreCnt = allChars.filter((c) => c.scope === "core").length + allProps.filter((p) => p.scope === "core").length + allScenes.filter((s) => s.scope === "core").length;
-    const arcCnt = allChars.filter((c) => c.scope === "arc").length + allProps.filter((p) => p.scope === "arc").length + allScenes.filter((s) => s.scope === "arc").length;
-    const statChips = [];
-    if (rep.durationMs > 0) {
-      const sub = (rep.extractMs > 0 || rep.designMs > 0) ? `（抽线索 ${fmtDur(rep.extractMs)} · 补设计 ${fmtDur(rep.designMs)}）` : "";
-      statChips.push(`⏱ 耗时 ${fmtDur(rep.durationMs)}${sub}`);
-    }
-    const runeTxt = fmtRunes(rep.totalRunes);
-    const winTxt = rep.windowTotal > 0 ? ` · ${rep.windowTotal} 窗${rep.cacheHits > 0 ? `（命中缓存 ${rep.cacheHits}）` : ""}` : "";
-    statChips.push(`📖 ${rep.scanned || 0} 章${runeTxt ? ` · 累计 ${runeTxt}` : ""}${winTxt}`);
-    statChips.push(`📦 共 ${totalAssets} 项（核心 ${coreCnt} / 本篇 ${arcCnt} / 龙套 ${ephCnt}）· 角色 ${humans.length} · 妖兽 ${creatures.length} · 道具 ${allProps.length} · 场景 ${allScenes.length}`);
-    if (rep.designCount > 0 || rep.skippedEphemeral > 0 || rep.undesignedCount > 0) {
-      const parts = [];
-      if (rep.designCount > 0) parts.push(`已 AI 扩写 ${rep.designCount} 项`);
-      if (rep.skippedEphemeral > 0) parts.push(`跳过龙套 ${rep.skippedEphemeral} 项`);
-      if (rep.undesignedCount > 0) parts.push(`待补全 ${rep.undesignedCount} 项`);
-      statChips.push(`🎨 ${parts.join(" · ")}`);
-    }
-    const statsBar = el("div", {
-      class: "row",
-      style: {
-        gap: "8px",
-        flexWrap: "wrap",
-        alignItems: "center",
-        padding: "8px 12px",
-        borderRadius: "8px",
-        background: "rgba(35, 31, 27, 0.035)",
-        border: "1px solid var(--border)",
-        fontSize: "11.5px",
-        color: "var(--muted)",
-      },
-    }, ...statChips.map((txt) => el("span", { class: "ani-info-chip", style: { background: "var(--surface)", fontSize: "11.5px" } }, txt)));
-
-    const isVisible = (it) => st.showEphemeral || it.scope !== "ephemeral";
-    const visibleEntries = [
-      ...humans.filter(({ c }) => isVisible(c)).map(({ c }) => ({ kind: "character", item: c })),
-      ...creatures.filter(({ c }) => isVisible(c)).map(({ c }) => ({ kind: "creature", item: c })),
-      ...chProps.filter(isVisible).map((p) => ({ kind: "prop", item: p })),
-      ...chScenes.filter(isVisible).map((s) => ({ kind: "scene", item: s })),
-    ];
-    const visibleSelected = visibleEntries.filter((e) => e.item.selected);
-    const allVisibleSelected = visibleEntries.length > 0 && visibleSelected.length === visibleEntries.length;
-
-    const makeSectionSelectBtn = (items) => {
-      const vis = (items || []).filter(isVisible);
-      if (!vis.length) return null;
-      const allSel = vis.every((x) => x.selected);
-      return el("button", {
-        type: "button",
-        class: "pc-link-btn",
-        style: { fontSize: "11.5px" },
-        onClick: () => {
-          vis.forEach((x) => { x.selected = !allSel; });
-          paint();
-        },
-      }, allSel ? "取消全选" : "全选");
-    };
-
-    const chFilterChip = st.chapterFilterKeys.length > 0 ? el("span", {
-      class: "ak-ch-filter-chip",
-      title: st.chapterFilterTitles.join("、"),
-    },
-      el("span", null, `📖 仅看 ${st.chapterFilterKeys.length} 章${st.chapterFilterKeys.length === 1 && st.chapterFilterTitles[0] ? `（${st.chapterFilterTitles[0].slice(0, 12)}）` : ""}`),
-      el("button", {
-        type: "button",
-        class: "pc-link-btn",
-        style: { fontSize: "11px", lineHeight: 1, padding: "0 2px" },
-        title: "清除章节筛选，恢复查看全部扫描资产",
-        onClick: () => void applyChapterFilter([]),
-      }, "✕")
-    ) : null;
-
-    const actionBar = el("div", { class: "nsas-action-bar" },
-      el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-        el("strong", null, `扫描结果：${rep.scopeLabel || ""}`),
-        el("span", { class: "muted", style: { fontSize: "12px" } }, `已选 ${selHumans} 角色 · ${selCreatures} 妖兽 · ${selProps} 道具 · ${selScenes} 场景`),
-        flatChapters.length > 0 ? el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          disabled: st.chapterFiltering,
-          title: "多选章节，仅查看并操作选定章节涉及的资产",
-          onClick: () => openChapterFilterModal({
-            title: "📖 仅看选定章节的资产（可多选）",
-            subtitle: "筛选后只显示所选章节涉及的角色、妖兽、道具与场景，全选/写入/删除均只作用于当前视图。",
-            volumes,
-            flatChapters,
-            selectedKeys: st.chapterFilterKeys,
-            currentChapterKey,
-            onApply: (keys) => void applyChapterFilter(keys),
-          }),
-        }, st.chapterFiltering ? "筛选中…" : (st.chapterFilterKeys.length > 0 ? `📖 改选章节 (${st.chapterFilterKeys.length})` : "📖 按章节筛选")) : null,
-        currentChapterKey && st.chapterFilterKeys.length === 0 ? el("button", {
-          type: "button",
-          class: "pc-link-btn",
-          style: { fontSize: "12px" },
-          onClick: () => void applyChapterFilter([currentChapterKey]),
-        }, "📍 只看当前章") : null,
-        chFilterChip,
-        ephCnt > 0 ? el("button", {
-          type: "button",
-          class: "pc-link-btn",
-          style: { fontSize: "12px" },
-          onClick: () => { st.showEphemeral = !st.showEphemeral; paint(); },
-        }, st.showEphemeral ? `隐藏龙套 (${ephCnt})` : `展开已折叠龙套 (${ephCnt})`) : null,
-        visibleEntries.length > 0 ? el("button", {
-          type: "button",
-          class: "pc-link-btn",
-          style: { fontSize: "12px" },
-          onClick: () => {
-            visibleEntries.forEach((e) => { e.item.selected = !allVisibleSelected; });
-            paint();
-          },
-        }, allVisibleSelected ? "取消全选" : `全选当前 (${visibleEntries.length})`) : null
-      ),
-      el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
-        el("button", {
-          type: "button",
-          class: "btn btn-sm btn-danger",
-          disabled: visibleSelected.length === 0 || st.applying,
-          title: "删除当前已勾选的可见条目（可选同时加入屏蔽名单）",
-          onClick: () => promptBatchDeleteScanItems(visibleSelected),
-        }, `🗑 删除已选 (${visibleSelected.length})`),
-        el("button", { type: "button", class: "btn btn-sm", disabled: st.applying, onClick: () => void applyReport(false) }, st.applying ? "写入中…" : "✓ 写入资产库"),
-        el("button", { type: "button", class: "btn btn-sm btn-primary", disabled: st.applying, onClick: () => void applyReport(true) }, "✓ 写入资产库并生图 →")
-      )
-    );
-
-    const buildCharCard = (ch, idx) => {
-      const chk = el("input", { type: "checkbox", checked: Boolean(ch.selected) });
-      chk.addEventListener("change", () => { ch.selected = chk.checked; paint(); });
-
-      const scSel = el("select", { class: "select select-sm", style: { height: "24px", fontSize: "11px" } },
-        ...Object.entries(SCOPE_LABELS).map(([k, v]) => el("option", { value: k, selected: ch.scope === k }, v))
-      );
-      scSel.addEventListener("change", () => { ch.scope = scSel.value; ch.selected = scSel.value !== "ephemeral"; paint(); });
-
-      const mergeSel = allChars.length > 1 ? el("select", { class: "select select-sm", style: { height: "24px", fontSize: "11px", maxWidth: "110px" } },
-        el("option", { value: "" }, "合并到…"),
-        ...allChars.map((o, oi) => oi !== idx ? el("option", { value: String(oi) }, o.name) : null)
-      ) : null;
-      mergeSel?.addEventListener("change", () => {
-        if (mergeSel.value !== "") mergeCharacterInto(idx, Number(mergeSel.value));
-      });
-
-      const appTa = el("textarea", {
-        class: "textarea",
-        rows: "3",
-        style: { fontSize: "12px", lineHeight: "1.55" },
-        placeholder: ch.scope === "ephemeral" ? "原文未提及静态外貌（龙套默认跳过扩写，可点下方「✨ 补全设计」由 AI 按时代设定补全）" : "静态外貌与服饰定妆描述…",
-      }, ch.appearance || "");
-      appTa.addEventListener("input", () => { ch.appearance = appTa.value; });
-
-      const lookKey = ch.id || ch.name;
-      const looksArr = Array.isArray(ch.looks) ? ch.looks : [];
-      const isLooksOpen = st.expandedLooks.has(lookKey);
-      const lookToggleBtn = el("button", {
-        type: "button",
-        class: looksArr.length > 0 ? "nsas-look-toggle has-looks" : "pc-link-btn",
-        style: looksArr.length > 0 ? undefined : { fontSize: "11px" },
-        title: "查看、编辑或新增该角色的跨时期/换装造型（默认开启锁脸）",
-        onClick: () => {
-          if (st.expandedLooks.has(lookKey)) st.expandedLooks.delete(lookKey);
-          else st.expandedLooks.add(lookKey);
-          paint();
-        },
-      }, looksArr.length > 0 ? `👗 ${looksArr.length} 套附加造型 ${isLooksOpen ? "▴" : "▾"}` : (isLooksOpen ? "收起造型 ▴" : "＋ 造型 / 骨相"));
-
-      let looksPanel = null;
-      if (isLooksOpen) {
-        const baseIn = el("input", {
-          class: "input",
-          style: { width: "100%", height: "26px", fontSize: "11.5px" },
-          placeholder: "跨造型恒定骨相五官与辨识印记（如：皮肤黝黑、相貌平平、左眉尾细疤）",
-          value: ch.baseFeatures || "",
-        });
-        baseIn.addEventListener("input", () => { ch.baseFeatures = baseIn.value; });
-
-        const lookItems = looksArr.map((lk, li) => {
-          const lblIn = el("input", { class: "input", style: { flex: "1", minWidth: "100px", height: "24px", fontSize: "11.5px" }, placeholder: "造型名（如：沙漠·灰布短打）", value: lk.label || "" });
-          lblIn.addEventListener("input", () => { lk.label = lblIn.value; });
-          const perIn = el("input", { class: "input", style: { flex: "1", minWidth: "90px", height: "24px", fontSize: "11px" }, placeholder: "适用时期/场景（可选）", value: lk.periodTag || "" });
-          perIn.addEventListener("input", () => { lk.periodTag = perIn.value; });
-          const lockChk = el("input", { type: "checkbox", checked: lk.lockBaseRef !== false });
-          lockChk.addEventListener("change", () => { lk.lockBaseRef = lockChk.checked; });
-          const descTa = el("textarea", { class: "textarea", rows: "2", style: { fontSize: "11.5px", lineHeight: "1.5" }, placeholder: "该造型的完整外貌与服饰描述" }, lk.appearance || "");
-          descTa.addEventListener("input", () => { lk.appearance = descTa.value; });
-          return el("div", { class: "nsas-look-item" },
-            el("div", { class: "row", style: { gap: "4px", alignItems: "center", flexWrap: "wrap" } },
-              lblIn,
-              perIn,
-              el("label", { class: "row", style: { gap: "3px", alignItems: "center", fontSize: "11px", whiteSpace: "nowrap", cursor: "pointer" }, title: "生成此造型三视图时自动垫入首套主定妆图锁脸" }, lockChk, el("span", { class: "muted" }, "🔗 锁脸")),
-              el("button", { type: "button", class: "icon-btn", style: { width: "22px", height: "22px", fontSize: "11px" }, title: "删除此造型", onClick: () => { ch.looks.splice(li, 1); paint(); } }, "✕")
-            ),
-            descTa
-          );
-        });
-
-        looksPanel = el("div", { class: "nsas-looks-panel" },
-          el("label", { class: "col", style: { gap: "2px" } },
-            el("span", { class: "muted", style: { fontSize: "11px" } }, "跨造型恒定骨相五官"),
-            baseIn
-          ),
-          ...lookItems,
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            style: { alignSelf: "flex-start", height: "24px", fontSize: "11px" },
-            onClick: () => {
-              if (!Array.isArray(ch.looks)) ch.looks = [];
-              ch.looks.push({ label: "", periodTag: "", appearance: ch.appearance || "", lockBaseRef: true });
-              paint();
-            },
-          }, "＋ 新增一套造型")
-        );
-      }
-
-      const charKind = ch.entityKind === "creature" ? "creature" : "character";
-      const dKey = `${charKind}:${ch.id || ch.name}`;
-      const isDesigning = st.designingIds.has(dKey);
-      const needsDesign = !((ch.baseFeatures || "").trim() && (ch.appearance || "").trim().length >= 50);
-      const designBtn = el("button", {
-        type: "button",
-        class: "pc-link-btn",
-        style: { fontSize: "11px" },
-        disabled: isDesigning,
-        title: "使用右侧「设计」模型为该条目生成完整静态定妆描述（自动剔除动作与剧情）",
-        onClick: () => void designOneItem(charKind, ch),
-      }, isDesigning ? "设计中…" : (needsDesign ? "✨ 补全设计" : "✨ 重写设计"));
-
-      return el("div", { class: `nsas-item${ch.selected ? "" : " is-dim"}` },
-        el("div", { class: "row", style: { gap: "6px", alignItems: "center", justifyContent: "space-between" } },
-          el("div", { class: "row", style: { gap: "6px", alignItems: "center", minWidth: "0", flexWrap: "wrap" } },
-            chk,
-            el("strong", null, ch.name),
-            ch.entityKind === "creature" ? el("span", { class: "nsas-creature-tag" }, `🐾 ${ch.roleTag || "妖兽"}`) : (ch.roleTag ? el("span", { class: "ani-info-chip" }, ch.roleTag) : null),
-            ch.matchedKitId ? el("span", { class: "anb-st is-done" }, "已有·合并") : null,
-            needsDesign ? el("span", { class: "ani-info-chip", style: { color: "#9a3412", background: "rgba(194,65,12,0.10)" } }, ch.scope === "ephemeral" ? "龙套·未扩写" : "待补全") : null
-          ),
-          el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
-            scSel,
-            mergeSel,
-            el("button", {
-              type: "button",
-              class: "icon-btn",
-              title: "删除此条目（可选屏蔽）",
-              style: { width: "24px", height: "24px", fontSize: "11px" },
-              onClick: () => promptDeleteScanItem(charKind, ch),
-            }, "✕")
-          )
-        ),
-        ch.aliases?.length ? el("div", { class: "muted", style: { fontSize: "11px" } }, `别名：${ch.aliases.join("、")}`) : null,
-        appTa,
-        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", fontSize: "11px", gap: "6px", flexWrap: "wrap" } },
-          el("span", { class: "muted" }, `出场 ${ch.appearCount || 1} 窗 · 首见 ${ch.firstChapter || "—"}`),
-          el("div", { class: "row", style: { gap: "8px", alignItems: "center" } }, designBtn, lookToggleBtn)
-        ),
-        looksPanel
-      );
-    };
-
-    const charGrid = el("div", { class: "nsas-grid" });
-    humans.forEach(({ c, idx }) => {
-      if (!st.showEphemeral && c.scope === "ephemeral") return;
-      charGrid.appendChild(buildCharCard(c, idx));
-    });
-
-    const creatureGrid = el("div", { class: "nsas-grid" });
-    creatures.forEach(({ c, idx }) => {
-      if (!st.showEphemeral && c.scope === "ephemeral") return;
-      creatureGrid.appendChild(buildCharCard(c, idx));
-    });
-
-    const renderSimpleSection = (title, kind, items) => {
-      if (!items?.length) return null;
-      const g = el("div", { class: "nsas-grid" });
-      items.forEach((it) => {
-        if (!st.showEphemeral && it.scope === "ephemeral") return;
-        const chk = el("input", { type: "checkbox", checked: Boolean(it.selected) });
-        chk.addEventListener("change", () => { it.selected = chk.checked; paint(); });
-        const dIn = el("textarea", {
-          class: "textarea",
-          rows: "3",
-          style: { fontSize: "12px", lineHeight: "1.55" },
-          placeholder: it.scope === "ephemeral" ? "原文未提及静态细节（龙套默认跳过扩写，可点右上「✨ 补全设计」补全）" : "静态视觉描述…",
-        }, it.description || "");
-        dIn.addEventListener("input", () => { it.description = dIn.value; });
-        const dKey = `${kind}:${it.id || it.name}`;
-        const isDesigning = st.designingIds.has(dKey);
-        const needsDesign = (it.description || "").trim().length < 35;
-        g.appendChild(el("div", { class: `nsas-item${it.selected ? "" : " is-dim"}` },
-          el("div", { class: "row", style: { gap: "6px", alignItems: "center", justifyContent: "space-between" } },
-            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-              chk,
-              el("strong", null, it.name),
-              el("span", { class: "ani-info-chip" }, SCOPE_LABELS[it.scope] || "本篇"),
-              needsDesign ? el("span", { class: "ani-info-chip", style: { color: "#9a3412", background: "rgba(194,65,12,0.10)" } }, it.scope === "ephemeral" ? "龙套·未扩写" : "待补全") : null
-            ),
-            el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
-              el("button", {
-                type: "button",
-                class: "pc-link-btn",
-                style: { fontSize: "11px" },
-                disabled: isDesigning,
-                onClick: () => void designOneItem(kind, it),
-              }, isDesigning ? "设计中…" : (needsDesign ? "✨ 补全设计" : "✨ 重写")),
-              el("button", {
-                type: "button",
-                class: "icon-btn",
-                title: "删除此条目（可选屏蔽）",
-                style: { width: "22px", height: "22px", fontSize: "11px" },
-                onClick: () => promptDeleteScanItem(kind, it),
-              }, "✕")
-            )
-          ),
-          dIn
-        ));
-      });
-      if (!g.childNodes.length) return null;
-      return el("section", { class: "col", style: { gap: "8px" } },
-        el("div", { class: "row", style: { gap: "8px", alignItems: "baseline" } },
-          el("h3", { class: "nsas-sec-title" }, title),
-          makeSectionSelectBtn(items)
-        ),
-        g
-      );
-    };
-
-    const sections = [
-      charGrid.childNodes.length > 0
-        ? el("section", { class: "col", style: { gap: "8px" } },
-            el("div", { class: "row", style: { gap: "8px", alignItems: "baseline" } },
-              el("h3", { class: "nsas-sec-title" }, `👤 人物角色（${humans.length}）`),
-              makeSectionSelectBtn(humans.map(({ c }) => c))
-            ),
-            charGrid
-          )
-        : null,
-      creatures.length > 0 && creatureGrid.childNodes.length > 0
-        ? el("section", { class: "col", style: { gap: "8px" } },
-            el("div", { class: "row", style: { gap: "8px", alignItems: "baseline", flexWrap: "wrap" } },
-              el("h3", { class: "nsas-sec-title" }, `🐾 妖兽 / 灵兽 / 坐骑（${creatures.length}）`),
-              makeSectionSelectBtn(creatures.map(({ c }) => c)),
-              el("span", { class: "muted", style: { fontSize: "11.5px" } }, "写入资产库后同样生成独立定妆三视图，方便跨章保持一致")
-            ),
-            creatureGrid
-          )
-        : null,
-      renderSimpleSection(`🗡️ 道具 / 法宝（${chProps.length}）`, "prop", chProps),
-      renderSimpleSection(`🏞️ 场景（${chScenes.length}）`, "scene", chScenes),
-    ].filter(Boolean);
-
-    root.append(statsBar, actionBar, ...sections);
-    if (sections.length === 0) {
-      const tbTot = tombstoneTotal();
-      const msg = st.chapterFilterKeys.length > 0
-        ? `所选 ${st.chapterFilterKeys.length} 个章节在当前扫描结果中暂无匹配的资产（可点击上方「✕」恢复查看全部，或展开已折叠龙套）。`
-        : (tbTot > 0
-            ? `当前有 ${tbTot} 条处于屏蔽名单中（重扫时已被跳过），可点击上方「🚫 已屏蔽 ${tbTot} 条」清空后重新扫描。`
-            : (!st.showEphemeral && ephCnt > 0
-                ? `当前核心/本篇条目已清空，还有 ${ephCnt} 条已折叠龙套（可点击上方展开查看），或重新扫描。`
-                : "扫描结果为空，可重新运行「开始通盘扫描」。"));
-      root.append(el("div", { class: "ns-empty-stage", style: { padding: "28px 16px" } },
-        el("span", { class: "muted", style: { fontSize: "13px" } }, msg)
-      ));
+    if (st.kitId) {
+      root.appendChild(workspace);
+      mountAssets();
+    } else {
+      root.appendChild(el("div", { class: "ns-empty-stage" }, "盘点后自动建立本书资产库，可直接在这里编辑设定和生图。"));
     }
   }
 
   paint();
-  return () => { disposed = true; stopPoll(); };
+  return () => { disposed = true; stopPoll(); disposeWorkspace?.(); };
 }

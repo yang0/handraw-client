@@ -1,4 +1,4 @@
-import { api, clear, closeModal, confirmModal, copyText, el, getToken, localImg, showModal, toast } from "../api.js";
+import { api, clear, cloneData, closeModal, confirmModal, copyText, el, getToken, localImg, showModal, toast } from "../api.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { openReferencePickerModal } from "./ref-picker.js";
 import { openResourceDialog, resourceId, resourceName, resourceThumbUrl } from "./studio-controls.js";
@@ -597,7 +597,14 @@ export async function openPickFromAssetKitModal({
   void loadKit(activeKitId);
 }
 
-export async function renderAssetKits(root, ctx, params = {}) {
+export function renderAssetKits(root, ctx, params = {}) {
+  const embedded = Boolean(params.embedded);
+  const modeKey = "handraw.assetView." + (embedded ? "article" : "library");
+  let mode = embedded ? "text" : "image";
+  try { const saved = localStorage.getItem(modeKey); if (["image", "text"].includes(saved)) mode = saved; } catch {}
+  const chosenLooks = new Map();
+  const drafts = new Map();
+  let statusFilter = "all";
   const ui = {
     kits: [],
     activeKitId: params?.kitId || params?.openKitId || "kit_default",
@@ -614,8 +621,6 @@ export async function renderAssetKits(root, ctx, params = {}) {
     batchGenJob: null,
     lastBatchGenCompleted: 0,
     batchGenPollTimer: null,
-    singleGenKeys: new Set(),
-    singleGenLookKeys: new Set(),
     chapterFilterKeys: [],
     chapterFilterTitles: [],
     chapterMatch: null, // { charIds: Set, propIds: Set, sceneIds: Set }
@@ -693,11 +698,11 @@ export async function renderAssetKits(root, ctx, params = {}) {
   }
 
   function syncCardGeneratingVisuals() {
-    const activeSet = new Set(ui.singleGenKeys);
+    const activeSet = new Set();
     if (ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === ui.activeKitId) {
       (ui.batchGenJob.activeKeys || []).forEach((k) => activeSet.add(k));
     }
-    const cards = root.querySelectorAll(".ak-card[data-ak-key]");
+    const cards = root.querySelectorAll("[data-ak-key]");
     cards.forEach((card) => {
       const k = card.getAttribute("data-ak-key") || "";
       const isGen = activeSet.has(k);
@@ -716,7 +721,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
         existing.remove();
       }
     });
-    const activeLookSet = new Set(ui.singleGenLookKeys);
+    const activeLookSet = new Set();
     if (ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === ui.activeKitId) {
       (ui.batchGenJob.activeLookKeys || []).forEach((k) => activeLookSet.add(k));
     }
@@ -735,7 +740,9 @@ export async function renderAssetKits(root, ctx, params = {}) {
       const res = await api("GET", `/api/asset-kits/${encodeURIComponent(pollKitId)}/batch-generate/status`);
       if (disposed || pollKitId !== ui.activeKitId) return;
       const job = res?.job || null;
+      const firstRunning = job?.status === "running" && ui.batchGenJob?.id !== job.id;
       ui.batchGenJob = job;
+      if (firstRunning) paint();
       if (job?.status === "running") {
         syncBatchGenBanner();
         if ((job.completed || 0) > ui.lastBatchGenCompleted) {
@@ -782,6 +789,10 @@ export async function renderAssetKits(root, ctx, params = {}) {
 
   async function openBatchGenerateModal(kit, selected) {
     if (!kit) return;
+    if (selected.some(({ kind, item }) => drafts.has([kit.id, kind + ":" + item.id, kind === "character" ? currentLook(item).id : item.id].join(":")))) {
+      toast("请先保存选中资产的提示词，再开始生图", { type: "warn" });
+      return;
+    }
     try {
       const [styles, modRes, createMod] = await Promise.all([
         ensureStylesCatalog(),
@@ -789,18 +800,21 @@ export async function renderAssetKits(root, ctx, params = {}) {
         import("./create.js").catch(() => null),
       ]);
     const allItems = selected.map(({ kind, item, hasImg }) => {
-      const looks = kind === "character" && Array.isArray(item.looks) && item.looks.length ? item.looks : [{}];
-      const missingLooks = looks.filter((look, i) => !(look?.refSpecs?.[0]?.path || look?.refSpecs?.[0]?.localPath || (i === 0 && hasImg))).length;
-      return { kind, item, hasImg, lookCount: looks.length, missingLooks };
+      const looks = kind === "character" && item.looks?.length ? item.looks : [item];
+      const look = kind === "character" ? currentLook(item) : item;
+      const missingLooks = looks.filter(l => l.needsUpdate || !(l.refSpecs?.[0]?.path || l.refSpecs?.[0]?.localPath)).length;
+      hasImg = hasImg && !look?.needsUpdate;
+      return { kind, item, lookId: kind === "character" ? look?.id : undefined, lookLabel: look?.label, hasImg, lookCount: looks.length, missingLooks };
     });
-    let skipExisting = allItems.some(it => !it.hasImg);
+    let skipExisting = !selected.some(it => it.force) && allItems.some(it => !it.hasImg);
     let styleId = kit.defaultStyleId || "";
     let savedImgModel = "";
     try { savedImgModel = localStorage.getItem(AK_BATCH_IMG_MODEL_KEY) || ""; } catch {}
     let modelRef = savedImgModel || modRes?.defaultModel || "";
     let resolution = "1k";
     let concurrency = 3;
-    let includeExtraLooks = false;
+    let includeExtraLooks = selected.some(it => it.allLooks);
+    if (includeExtraLooks) skipExisting = true;
 
     const startBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "✨ 开始生成");
 
@@ -816,8 +830,13 @@ export async function renderAssetKits(root, ctx, params = {}) {
       return n;
     };
 
+    const plannedLabel = el("div", { class: "muted" });
     const syncSummary = () => {
       const n = calcPlannedImages();
+      const nLooks = allItems.reduce((sum, it) => sum + (it.kind !== "character" ? 0
+        : includeExtraLooks ? (skipExisting ? it.missingLooks : it.lookCount)
+        : skipExisting && it.hasImg ? 0 : 1), 0);
+      plannedLabel.textContent = `本次生成 ${n} 张，包含 ${nLooks} 套角色造型`;
       startBtn.disabled = n === 0;
       startBtn.textContent = n > 0 ? `✨ 开始生成 ${n} 张` : "没有待生成的图片";
     };
@@ -874,7 +893,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
     extraChk.addEventListener("change", () => { includeExtraLooks = extraChk.checked; syncSummary(); });
 
     startBtn.addEventListener("click", async () => {
-      const itemsPayload = allItems.map(({ kind, item }) => ({ kind, itemId: item.id }));
+      const itemsPayload = allItems.map(({ kind, item, lookId }) => ({ kind, itemId: item.id, lookId: includeExtraLooks ? undefined : lookId }));
       if (!itemsPayload.length) return;
       startBtn.disabled = true;
       startBtn.textContent = "启动中…";
@@ -893,6 +912,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
         ui.lastBatchGenCompleted = 0;
         clearSelection();
         closeModal();
+        if (res?.kit && ui.activeKitId === kit.id) ui.activeKit = { ...ui.activeKit, ...res.kit };
         stopBatchGenPoll();
         ui.batchGenPollTimer = setInterval(() => void pollBatchGenStatus(), 2000);
         paint();
@@ -913,10 +933,11 @@ export async function renderAssetKits(root, ctx, params = {}) {
         el("label", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "11.5px" } }, el("span", { class: "muted" }, "清晰度"), resSel),
         el("label", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "11.5px" } }, el("span", { class: "muted" }, "并发"), concSel)
       ),
-      el("div", { class: "muted" }, `待生图资产 ${allItems.length} 项 · ${allItems.slice(0, 5).map(it => it.item.name).join("、")}${allItems.length > 5 ? "…" : ""}`),
+      plannedLabel,
+      el("div", { class: "muted" }, `待生图资产 ${allItems.length} 项 · ${allItems.slice(0, 5).map(it => [it.item.name, it.lookLabel].filter(Boolean).join(" · ")).join("、")}${allItems.length > 5 ? "…" : ""}`),
       el("div", { class: "row", style: { gap: "14px", alignItems: "center", flexWrap: "wrap", fontSize: "12px" } },
-        el("label", { class: "row", style: { gap: "5px", alignItems: "center", cursor: "pointer" } }, skipChk, el("span", null, "跳过已有图片")),
-        el("label", { class: "row", style: { gap: "5px", alignItems: "center", cursor: "pointer" }, title: "默认只生成每个角色的主造型三视图；勾选后额外生成其余造型并自动锁脸" }, extraChk, el("span", null, "同时生成角色附加造型（自动锁脸）"))
+        el("label", { class: "row", style: { gap: "5px", alignItems: "center", cursor: "pointer" } }, skipChk, el("span", null, "跳过已有且有效的图片")),
+        allItems.some(it => it.lookCount > 1) ? el("label", { class: "row", style: { gap: "5px", alignItems: "center", cursor: "pointer" }, title: "默认只生成每个角色的当前造型三视图；勾选后额外生成其余造型并自动锁脸" }, extraChk, el("span", null, "同时生成角色附加造型（自动锁脸）")) : null
       )
     );
     syncSummary();
@@ -933,10 +954,189 @@ export async function renderAssetKits(root, ctx, params = {}) {
     ui.selectedKeys.clear();
   }
 
+  const entityLists = { character: "characters", prop: "props", scene: "scenes" };
+  const findEntity = (kit, kind, id) => kit?.[entityLists[kind]]?.find(x => x.id === id);
+  const intersects = keys => keys?.some(key => ui.chapterFilterKeys.includes(key));
+
+  function currentLook(item) {
+    const looks = item.looks || [];
+    const eligible = looks.filter(l => !ui.chapterFilterKeys.length || !l.chapterKeys?.length || intersects(l.chapterKeys));
+    const preferred = looks.find(l => l.id === chosenLooks.get(item.id));
+    if (["待确认", "待更新", "待核对"].includes(statusFilter) && !(preferred && reviewLabel(item, preferred).includes(statusFilter))) {
+      const matching = eligible.find(l => reviewLabel(item, l).includes(statusFilter));
+      if (matching) return matching;
+    }
+    return preferred
+      || looks.find(l => intersects(l.preferredChapters))
+      || looks.slice(1).find(l => intersects(l.chapterKeys))
+      || looks.find(l => intersects(l.chapterKeys))
+      || looks.find(l => l.id === item.activeLookId) || looks[0] || item;
+  }
+
+  function reviewLabel(item, target) {
+    return [target.pending || item.pending ? "待确认" : "", target.needsUpdate ? "待更新" : "",
+      Object.keys(item.suggestions || {}).length || Object.keys(target.suggestions || {}).length ? "待核对" : "",
+      item.blockedChapters?.length ? "有屏蔽" : ""].filter(Boolean).join(" · ");
+  }
+
+  async function updateAsset(kind, item, message = "已保存") {
+    const id = ui.activeKitId;
+    try {
+      const res = await api("POST", `/api/asset-kits/${encodeURIComponent(id)}/items`, { kind, [kind]: item });
+      if (disposed || ui.activeKitId !== id) return;
+      ui.activeKit = { ...ui.activeKit, ...res.kit };
+      if (message) toast(message);
+      paint();
+      return findEntity(res.kit, kind, item.id);
+    } catch (e) {
+      toast(e?.message || "保存失败", { type: "error" });
+    }
+  }
+
+  async function detachChapters(entities, block = false) {
+    const keys = [...ui.chapterFilterKeys];
+    const kitId = ui.activeKitId;
+    if (!keys.length || !entities.length) return;
+    const label = block ? "屏蔽识别" : "从所选章节移除";
+    const range = ui.chapterFilterTitles.join("、") || keys.join("、");
+    if (!await confirmModal({ title: label, message: `${entities.length} 项资产将从以下 ${keys.length} 章移除：${range}。${block ? "重新盘点时也会跳过。" : "其他章节和原图保留，重新盘点可再次关联。"}`, confirmText: label })) return;
+    const remove = list => (list || []).filter(k => !keys.includes(k));
+    ui.drawerItem = null;
+    ui.batchDeleting = true;
+    try {
+      for (const { kind, item } of entities) {
+        if (ui.activeKitId !== kitId || disposed) break;
+        const copy = cloneData(item);
+        copy.chapterKeys = remove(copy.chapterKeys);
+        copy.detachedChapters = [...new Set([...(item.detachedChapters || []), ...keys])];
+        if (block) copy.blockedChapters = [...new Set([...(item.blockedChapters || []), ...keys])];
+        for (const l of copy.looks || []) {
+          l.chapterKeys = remove(l.chapterKeys);
+          l.preferredChapters = remove(l.preferredChapters);
+        }
+        if (!await updateAsset(kind, copy, "")) return;
+      }
+      toast(label);
+    } finally { ui.batchDeleting = false; paint(); }
+  }
+
+  function chapterActions(kind, item) {
+    const buttons = [];
+    if (!entityLists[kind]) return buttons;
+    if (ui.chapterFilterKeys.length) {
+      for (const block of [false, true]) buttons.push(el("button", {
+        type: "button", class: "btn btn-sm", onClick: () => void detachChapters([{ kind, item }], block),
+      }, block ? "屏蔽识别" : "从所选章节移除"));
+    }
+    if (item.blockedChapters?.length) buttons.push(el("button", {
+      type: "button", class: "btn btn-sm",
+      onClick: () => void updateAsset(kind, { ...item, blockedChapters: [] }, "已解除屏蔽，下次盘点可重新关联"),
+    }, `解除屏蔽 (${item.blockedChapters.length} 章)`));
+    return buttons;
+  }
+
+  function reviewPanel(kind, item, target) {
+    const panel = el("div", { class: "col ak-review" });
+    const keys = target.chapterKeys || item.chapterKeys || [];
+    panel.append(el("span", { class: "muted" }, `共用 ${keys.length} 章 · 保存会同步修改${reviewLabel(item, target) ? " · " + reviewLabel(item, target) : ""}`));
+    for (const source of new Set([item, target])) {
+      for (const [field, value] of Object.entries(source.suggestions || {})) {
+        const resolve = use => {
+          const copy = cloneData(item);
+          const dest = source === item ? copy : copy.looks.find(l => l.id === target.id);
+          delete dest.suggestions[field];
+          if (use) dest[field] = value;
+          void updateAsset(kind, copy);
+        };
+        const ambiguous = field === "ambiguous";
+        panel.append(el("div", { class: "ak-suggestion" },
+          el("strong", null, ambiguous ? "同名资产，请核对" : field === "baseFeatures" ? "基础特征差异" : "提示词差异"),
+          ambiguous ? null : el("div", null, "当前：" + source[field]),
+          ambiguous ? null : el("div", null, "盘点建议：" + value),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => resolve(false) }, ambiguous ? "保留独立资产" : "保留当前"),
+          ambiguous ? null : el("button", { type: "button", class: "btn btn-sm", onClick: () => resolve(true) }, "采纳建议")
+        ));
+      }
+    }
+    const candidates = ui.activeKit[entityLists[kind]].filter(other => other.id !== item.id);
+    if (candidates.length && (kind === "character" || item.suggestions?.ambiguous)) {
+      const select = el("select", { class: "select select-sm", "aria-label": "合并到已有资产" },
+        el("option", { value: "" }, "选择合并目标…"),
+        ...candidates.map(x => el("option", { value: x.id }, x.name + " · " + (x.appearance || x.description || x.id).slice(0, 16))));
+      panel.append(el("div", { class: "row" }, select, el("button", {
+        type: "button", class: "btn btn-sm", onClick: async () => {
+          const dest = candidates.find(x => x.id === select.value);
+          if (!dest || !await confirmModal({ title: "合并资产", message: `将「${item.name}」合并到「${dest.name}」并保留章节关联，原记录放入回收站。`, confirmText: "合并" })) return;
+          try {
+            const result = await api("POST", `/api/asset-kits/${encodeURIComponent(ui.activeKitId)}/items/merge`, { kind, sourceId: item.id, targetId: dest.id });
+            ui.activeKit = result.kit;
+            ui.drawerItem = { kind, itemId: dest.id };
+            paint();
+          } catch (e) { toast(e.message, { type: "error" }); }
+        },
+      }, "合并")));
+    }
+    if (target.previousImages?.length) panel.append(el("button", {
+      type: "button", class: "pc-link-btn", onClick: () => openMediaLightbox({ items: target.previousImages.map(path => ({ path, title: item.name })), index: target.previousImages.length - 1, title: "历史图片" }),
+    }, `历史图片 (${target.previousImages.length})`));
+    return panel;
+  }
+
+  function textCard(kind, item, target, check, open, key, img) {
+    const draftKey = [ui.activeKitId, key, target.id].join(":");
+    const field = kind === "character" ? "appearance" : "description";
+    const edit = el("textarea", { class: "textarea", rows: 4, "aria-label": item.name + "提示词",
+      placeholder: "填写静态视觉描述…", onInput: e => drafts.set(draftKey, e.target.value) });
+    edit.value = drafts.get(draftKey) ?? target[field] ?? "";
+    const save = async () => {
+      const copy = cloneData(item);
+      const dest = kind === "character" ? copy.looks.find(l => l.id === target.id) : copy;
+      dest[field] = edit.value.trim();
+      const result = await updateAsset(kind, copy);
+      if (result) drafts.delete(draftKey);
+      return result;
+    };
+    const select = item.looks?.length > 1 ? el("select", { class: "select select-sm", "aria-label": "当前造型", onChange: e => {
+      chosenLooks.set(item.id, e.target.value);
+      if (ui.drawerItem?.itemId === item.id) ui.drawerItem.lookId = e.target.value;
+      paint();
+    } }, ...item.looks.map(l => el("option", { value: l.id, selected: target.id === l.id }, l.label))) : null;
+    const label = reviewLabel(item, target);
+    const job = ui.batchGenJob?.kitId === ui.activeKitId ? ui.batchGenJob : null;
+    const failed = job?.failedKeys?.[kind === "character" ? key + ":" + target.id : key];
+    const active = job?.status === "running" && job.activeKeys?.includes(key);
+    return el("div", { class: "nsas-item" + (active ? " is-generating" : "") + (check.checked ? " is-checked" : ""), "data-ak-key": key },
+      el("div", { class: "row ak-text-head" }, check, el("strong", null, item.name),
+        el("span", { class: "ani-info-chip" }, item.roleTag || ({ character: "角色", prop: "道具", scene: "场景" })[kind]),
+        item.scope ? el("span", { class: "ani-info-chip" }, ({ core: "核心", arc: "本篇", ephemeral: "龙套" })[item.scope] || item.scope) : null,
+        label ? el("span", { class: "ak-selection-count" }, label) : null,
+        el("button", { type: "button", class: "pc-link-btn", onClick: open }, "详情")),
+      select, edit,
+      failed ? el("span", { class: "muted", title: failed }, "上次生成失败，可重试") : null,
+      el("div", { class: "row ak-text-head" },
+        el("span", { class: "muted" }, `${item.chapterKeys?.length || 0} 章`),
+        params.designOneItem ? el("button", { type: "button", class: "pc-link-btn", onClick: async e => {
+          const button = e.currentTarget;
+          button.disabled = true;
+          try {
+            const result = await params.designOneItem(kind, { ...item, [field]: edit.value });
+            const value = result?.looks?.find(l => l.label === target.label)?.appearance || result?.[field];
+            if (value) { edit.value = value; drafts.set(draftKey, value); toast("设计已填入，保存后生效"); }
+          } finally { button.disabled = false; }
+        } }, "✨ 补全设计") : null,
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => void save() }, "保存"),
+        el("button", { type: "button", class: "btn btn-sm btn-primary", disabled: ui.batchGenJob?.status === "running", onClick: async () => {
+          const saved = drafts.has(draftKey) ? await save() : item;
+          if (saved) void openBatchGenerateModal(ui.activeKit, [{ kind, item: saved, hasImg: Boolean(img) }]);
+        } }, failed ? "重试" : img ? "重新生图" : "生图")
+      )
+    );
+  }
+
   async function quickDeleteItem(kit, kind, itemId, label) {
     const ok = await confirmModal({
       title: "移入回收站",
-      message: `确定将「${label || itemId}」移入回收站吗？（原图片文件会保留以防旧画布破图，可在回收站恢复或彻底清空）`,
+      message: `确定将「${label || itemId}」从整个资产库移入回收站吗？关联章节 ${findEntity(kit, kind, itemId)?.chapterKeys?.length || 0} 个。（原图片文件会保留以防旧画布破图，可在回收站恢复或彻底清空）`,
       tone: "danger",
       confirmText: "移入回收站",
     });
@@ -960,7 +1160,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
     if (!entries.length || ui.batchDeleting) return;
     const ok = await confirmModal({
       title: `批量移入回收站（${entries.length} 项）`,
-      message: `确定将选中的 ${entries.length} 项资产移入回收站吗？（原图片文件会保留以防旧画布破图，可在回收站恢复或彻底清空）`,
+      message: `确定将选中的 ${entries.length} 项资产从整个资产库移入回收站吗？涉及 ${new Set(entries.flatMap(e => findEntity(kit, e.kind, e.itemId)?.chapterKeys || [])).size} 章。（原图片文件会保留以防旧画布破图，可在回收站恢复或彻底清空）`,
       tone: "danger",
       confirmText: `移入回收站 (${entries.length})`,
     });
@@ -992,6 +1192,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
   async function refreshKits(selectId = "") {
     const res = await api("GET", "/api/asset-kits").catch(() => ({ items: [] }));
     ui.kits = Array.isArray(res?.items) ? res.items : [];
+    if (embedded && !ui.kits.some(k => k.id === params.kitId)) ui.kits.push({ id: params.kitId });
     if (selectId) ui.activeKitId = selectId;
     if (!ui.kits.some((k) => k.id === ui.activeKitId)) {
       ui.activeKitId = ui.kits[0]?.id || "kit_default";
@@ -1001,6 +1202,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
 
   function linkedNovelDirOf(kit) {
     if (!kit) return "";
+    if (params.projectDir) return params.projectDir;
     if (kit.linkedNovelStudioDir) return kit.linkedNovelStudioDir;
     if (retNovelCtx?.projectDir) return retNovelCtx.projectDir;
     return "";
@@ -1032,6 +1234,8 @@ export async function renderAssetKits(root, ctx, params = {}) {
   async function applyKitChapterFilter(kit, keys) {
     const clean = Array.isArray(keys) ? keys.filter(Boolean) : [];
     if (!clean.length) {
+      ui.drawerItem = null;
+      chosenLooks.clear();
       ui.chapterFilterKeys = [];
       ui.chapterFilterTitles = [];
       ui.chapterMatch = null;
@@ -1052,6 +1256,8 @@ export async function renderAssetKits(root, ctx, params = {}) {
         chapterKeys: clean,
       });
       if (disposed || ui.activeKitId !== kit.id) return;
+      ui.drawerItem = null;
+      chosenLooks.clear();
       ui.chapterFilterKeys = res?.chapterKeys || clean;
       ui.chapterFilterTitles = res?.chapterTitles || [];
       ui.chapterMatch = {
@@ -1088,6 +1294,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
 
   function isKitItemInChapterFilter(kind, item) {
     if (!ui.chapterMatch) return true;
+    if (ui.chapterFilterKeys.every(key => item.blockedChapters?.includes(key) || item.detachedChapters?.includes(key))) return false;
     if (ui.chapterFilterKeys.length > 0 && Array.isArray(item?.chapterKeys)) {
       if (item.chapterKeys.some((k) => ui.chapterFilterKeys.includes(k))) return true;
     }
@@ -1099,12 +1306,19 @@ export async function renderAssetKits(root, ctx, params = {}) {
 
   async function loadActiveKit() {
     if (!ui.activeKitId) return;
-    ui.chapterFilterKeys = [];
-    ui.chapterFilterTitles = [];
-    ui.chapterMatch = null;
+    if (ui.activeKit?.id !== ui.activeKitId) {
+      statusFilter = "all";
+      ui.drawerItem = null;
+      chosenLooks.clear();
+      ui.chapterFilterKeys = [];
+      ui.chapterFilterTitles = [];
+      ui.chapterMatch = null;
+      clearSelection();
+    }
     try {
-      if (ui.activeKit?.id !== ui.activeKitId) clearSelection();
-      const res = await api("GET", `/api/asset-kits/${encodeURIComponent(ui.activeKitId)}`);
+      const id = ui.activeKitId;
+      const res = await api("GET", `/api/asset-kits/${encodeURIComponent(id)}`);
+      if (disposed || id !== ui.activeKitId) return;
       ui.activeKit = res?.kit || null;
     } catch {
       ui.activeKit = null;
@@ -1205,7 +1419,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
             styleId: sid,
             clearRefs: clearCb.checked,
           });
-          ui.activeKit = res?.kit || ui.activeKit;
+          if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
           closeModal();
           await refreshKits(kit.id);
           const stObj = findStyleObj(styles, sid);
@@ -1257,7 +1471,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
               taboos: pTaboos.value.trim(),
             } : null,
           });
-          ui.activeKit = res?.kit || ui.activeKit;
+          if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
           closeModal();
           await refreshKits(kit.id);
           toast("✓ 已保存库设置");
@@ -1678,6 +1892,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
 
     const body = el("div", { class: "ak-drawer-body col", style: { gap: "10px" } });
     let onSave = async () => {};
+    let saveAsLook = null;
 
     if (kind === "character") {
       const looks = Array.isArray(item.looks) && item.looks.length
@@ -1686,6 +1901,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
       let activeLookId = ui.drawerItem.lookId || item.activeLookId || looks[0].id;
       const activeLook = looks.find((l) => l.id === activeLookId) || looks[0];
       activeLookId = activeLook.id;
+      chosenLooks.set(item.id, activeLookId);
       const mainImg = activeLook.refSpecs?.[0]?.path || activeLook.refSpecs?.[0]?.localPath || "";
 
       const openCharLightbox = () => {
@@ -1710,7 +1926,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
           )
         : el("div", { class: "ak-drawer-hero is-empty" }, "暂无定妆图（点击下方生成或上传）");
 
-      const activeLookSet = new Set(ui.singleGenLookKeys);
+      const activeLookSet = new Set();
       if (ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === kit.id) {
         (ui.batchGenJob.activeLookKeys || []).forEach((k) => activeLookSet.add(k));
       }
@@ -1726,7 +1942,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
             "data-ak-look-key": lkKey,
             class: "ak-look-chip" + (lk.id === activeLookId ? " is-active" : "") + (isLkGen ? " is-generating" : ""),
             title: dmObj ? `${lk.label}（${dmObj.label}）` : lk.label,
-            onClick: () => { ui.drawerItem.lookId = lk.id; paint(); },
+            onClick: () => { ui.drawerItem.lookId = lk.id; chosenLooks.set(item.id, lk.id); paint(); },
           },
             t ? el("img", { src: localImg(t), alt: lk.label }) : el("span", { class: "ak-look-dot" }),
             el("span", null, isLkGen ? `${lk.label} · 绘制中` : lk.label),
@@ -1758,7 +1974,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
                     eraSpec: kit.eraSpec || "",
                     hint,
                   });
-                  const updated = structuredClone(item);
+                  const updated = cloneData(item);
                   const newId = `look_${Date.now()}`;
                   const recStyle = res?.recommendedStyles?.[0]?.id || kit.defaultStyleId || "";
                   updated.looks = [...looks, {
@@ -1795,10 +2011,10 @@ export async function renderAssetKits(root, ctx, params = {}) {
           class: "ak-look-chip is-add",
           onClick: async () => {
             const lbl = `造型 ${looks.length + 1}`;
-            const updated = structuredClone(item);
+            const updated = cloneData(item);
             updated.looks = [...looks, { id: `look_${Date.now()}`, label: lbl, styleId: kit.defaultStyleId || "", appearance: activeLook.appearance || "", lockBaseRef: true, refSpecs: [] }];
             const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, { kind: "character", character: updated });
-            ui.activeKit = res?.kit || ui.activeKit;
+            if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
             ui.drawerItem.lookId = updated.looks[updated.looks.length - 1].id;
             paint();
           },
@@ -1810,25 +2026,25 @@ export async function renderAssetKits(root, ctx, params = {}) {
         const f = uploadIn.files?.[0];
         if (!f) return;
         const dUrl = await readFileAsDataURL(f);
-        const updated = structuredClone(item);
-        const ls = Array.isArray(updated.looks) && updated.looks.length ? updated.looks : structuredClone(looks);
+        const updated = cloneData(item);
+        const ls = Array.isArray(updated.looks) && updated.looks.length ? updated.looks : cloneData(looks);
         const target = ls.find((l) => l.id === activeLookId) || ls[0];
         target.refSpecs = [{ path: dUrl, role: "角色长相", label: item.name, note: target.appearance }];
         updated.looks = ls;
-        updated.activeLookId = target.id;
+        if (!ui.chapterFilterKeys.length) updated.activeLookId = target.id;
         const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, { kind: "character", character: updated });
-        ui.activeKit = res?.kit || ui.activeKit;
+        if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
         toast("✓ 已上传造型定妆图");
         paint();
       });
 
       const applyLookImage = async (imgSrc, msg) => {
-        const updated = structuredClone(item);
-        const ls = Array.isArray(updated.looks) && updated.looks.length ? updated.looks : structuredClone(looks);
+        const updated = cloneData(item);
+        const ls = Array.isArray(updated.looks) && updated.looks.length ? updated.looks : cloneData(looks);
         const target = ls.find((l) => l.id === activeLookId) || ls[0];
         target.refSpecs = [{ path: imgSrc, role: "角色长相", label: item.name, note: target.appearance }];
         updated.looks = ls;
-        updated.activeLookId = target.id;
+        if (!ui.chapterFilterKeys.length) updated.activeLookId = target.id;
         updated.refSpecs = target.refSpecs;
         const saved = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, { kind: "character", character: updated });
         ui.activeKit = saved?.kit || ui.activeKit;
@@ -1841,86 +2057,26 @@ export async function renderAssetKits(root, ctx, params = {}) {
       let lookSourceId = activeLook.sourceLookId || (activeLookIdx > 0 ? looks[0].id : "");
       if (lookSourceId === activeLook.id) lookSourceId = "";
 
-      const missingLooksCnt = looks.filter((lk) => !(lk?.refSpecs?.[0]?.path || lk?.refSpecs?.[0]?.localPath)).length;
+      const missingLooksCnt = looks.filter(lk => lk.needsUpdate || !(lk.refSpecs?.[0]?.path || lk.refSpecs?.[0]?.localPath)).length;
       const isKitBatchRunning = ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === kit.id;
       const batchLooksBtn = looks.length > 1 && missingLooksCnt > 0 ? el("button", {
         type: "button",
         class: "btn btn-sm",
         disabled: isKitBatchRunning,
-        title: "按参考母版依赖顺序，并发生成该角色全部未出图造型（自动应用各自派生模式）",
-        onClick: async () => {
-          batchLooksBtn.disabled = true;
-          batchLooksBtn.textContent = "启动中…";
-          try {
-            let savedImgModel = "";
-            try { savedImgModel = localStorage.getItem(AK_BATCH_IMG_MODEL_KEY) || ""; } catch {}
-            const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/batch-generate/start`, {
-              items: [{ kind: "character", itemId: item.id }],
-              styleId: kit.defaultStyleId || "",
-              modelRef: savedImgModel,
-              resolution: "1k",
-              concurrency: 3,
-              skipExisting: true,
-              includeExtraLooks: true,
-            });
-            ui.batchGenJob = res?.job || null;
-            if (ui.batchGenJob?.id) _notifiedKitBatchJobs.delete(ui.batchGenJob.id);
-            ui.lastBatchGenCompleted = 0;
-            stopBatchGenPoll();
-            ui.batchGenPollTimer = setInterval(() => void pollBatchGenStatus(), 2000);
-            syncBatchGenBanner();
-            syncCardGeneratingVisuals();
-            toast(`✓ 已开始按依赖顺序批量生成「${item.name}」的 ${ui.batchGenJob?.total || missingLooksCnt} 套造型`);
-          } catch (e) {
-            batchLooksBtn.disabled = false;
-            batchLooksBtn.textContent = `🎨 批量生成造型 (${missingLooksCnt})`;
-            toast(e?.message || "启动失败", { type: "error" });
-          }
-        },
-      }, isKitBatchRunning ? "⏳ 批量绘图中…" : `🎨 批量生成造型 (${missingLooksCnt})`) : null;
+        title: "按母版依赖顺序生成缺图和待更新的造型",
+        onClick: () => void openBatchGenerateModal(kit, [{ kind, item, hasImg: Boolean(mainImg), allLooks: true }]),
+      }, isKitBatchRunning ? "批量绘图中…" : `批量生成造型 (${missingLooksCnt})`) : null;
 
       const genBtn = el("button", {
         type: "button",
         class: "btn btn-sm btn-primary",
         onClick: async () => {
-          const singleKey = `character:${item.id}`;
-          const singleLookKey = `character:${item.id}:${activeLook.id}`;
-          ui.singleGenKeys.add(singleKey);
-          ui.singleGenLookKeys.add(singleLookKey);
-          syncCardGeneratingVisuals();
-          genBtn.disabled = true;
-          genBtn.textContent = "⏳ 绘制中…";
           try {
-            const srcLook = lookDeriveMode !== "independent" && lookSourceId
-              ? looks.find((l) => l.id === lookSourceId)
-              : null;
-            const srcLookImg = srcLook ? (srcLook.refSpecs?.[0]?.path || srcLook.refSpecs?.[0]?.localPath || "") : "";
-            const p = await generateAssetSheet({
-              kind: "character",
-              id: item.id,
-              name: nameIn.value.trim() || item.name,
-              roleTag: roleIn.value.trim() || item.roleTag || "",
-              baseFeatures: baseIn.value.trim() || item.baseFeatures || "",
-              lookId: activeLook.id,
-              lookLabel: lookLabelIn.value.trim() || activeLook.label || "",
-              baseRefPath: srcLookImg,
-              deriveMode: lookDeriveMode,
-              description: appIn.value.trim() || activeLook.appearance || item.appearance || "",
-              styleId: lookStyleId || kit.defaultStyleId || "",
-              layout: "IP-002",
-              ratio: "16:9",
-            });
-            if (p) await applyLookImage(p, "✓ 已生成 16:9 三视图并锁定");
-            else toast("已提交生图任务，请稍后刷新查看");
-          } catch (e) {
-            toast(e?.message || "生成定妆图失败", { type: "error" });
-          } finally {
-            ui.singleGenKeys.delete(singleKey);
-            ui.singleGenLookKeys.delete(singleLookKey);
-            syncCardGeneratingVisuals();
-            genBtn.disabled = false;
-            genBtn.textContent = "✨ AI 生成三视图";
-          }
+            await onSave();
+            const saved = findEntity(ui.activeKit, kind, item.id);
+            paint();
+            if (saved) await openBatchGenerateModal(ui.activeKit, [{ kind, item: saved, hasImg: Boolean(kind === "character" ? getCharacterThumb(saved) : kind === "scene" ? getSceneThumb(saved) : getPropThumb(saved)), force: true }]);
+          } catch (e) { toast(e.message, { type: "error" }); }
         },
       }, "✨ AI 生成三视图");
 
@@ -2033,15 +2189,39 @@ export async function renderAssetKits(root, ctx, params = {}) {
         )
       ].filter(Boolean));
 
+      saveAsLook = () => {
+        const name = el("input", { class: "input", value: lookLabelIn.value + " · 新造型", "aria-label": "新造型名称" });
+        const keys = [...ui.chapterFilterKeys];
+        const submit = el("button", { type: "button", class: "btn btn-primary", onClick: async () => {
+          if (!name.value.trim() || looks.some(l => l.label === name.value.trim())) return toast("请填写不同的造型名称");
+          const copy = cloneData(item);
+          const id = "look_" + Date.now();
+          copy.looks.forEach(l => { l.preferredChapters = (l.preferredChapters || []).filter(k => !keys.includes(k)); });
+          copy.looks.push({ id, label: name.value.trim(), appearance: appIn.value.trim(), styleId: lookStyleId,
+            chapterKeys: keys, preferredChapters: keys, sourceLookId: activeLook.id, deriveMode: "lock_face", lockBaseRef: true, pending: true });
+          copy.chapterKeys = [...new Set([...(copy.chapterKeys || []), ...keys])];
+          submit.disabled = true;
+          if (await updateAsset(kind, copy)) {
+            closeModal();
+            chosenLooks.set(item.id, id);
+            ui.drawerItem = { kind, itemId, lookId: id };
+            paint();
+          }
+          submit.disabled = false;
+        } }, "另存");
+        showModal("另存为新造型", el("div", { class: "col" }, name, el("p", null,
+          keys.length ? "优先用于：" + ui.chapterFilterTitles.join("、") : "未筛选章节，新造型暂不指定章节。")), [
+          el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"), submit]);
+      };
       onSave = async () => {
-        const updated = structuredClone(item);
+        const updated = cloneData(item);
         updated.name = nameIn.value.trim() || "未命名角色";
         updated.roleTag = roleIn.value.trim();
         updated.baseFeatures = baseIn.value.trim();
         updated.aliases = aliasIn.value.split(/[、,，\s]+/).map((s) => s.trim()).filter(Boolean);
         updated.voicePrompt = voicePromptIn.value.trim();
         updated.voiceId = voiceIdIn.value.trim();
-        const ls = Array.isArray(updated.looks) && updated.looks.length ? updated.looks : structuredClone(looks);
+        const ls = Array.isArray(updated.looks) && updated.looks.length ? updated.looks : cloneData(looks);
         const target = ls.find((l) => l.id === activeLookId) || ls[0];
         target.label = lookLabelIn.value.trim() || "默认常态";
         target.styleId = lookStyleId;
@@ -2050,11 +2230,14 @@ export async function renderAssetKits(root, ctx, params = {}) {
         target.sourceLookId = lookDeriveMode === "independent" ? "" : lookSourceId;
         target.lockBaseRef = lookDeriveMode !== "independent" && Boolean(target.sourceLookId);
         updated.looks = ls;
-        updated.activeLookId = target.id;
-        updated.appearance = target.appearance;
-        updated.refSpecs = target.refSpecs;
+        // A chapter-specific look must not become the default in unrelated chapters.
+        if (!ui.chapterFilterKeys.length) updated.activeLookId = target.id;
+        if (updated.activeLookId === target.id) {
+          updated.appearance = target.appearance;
+          updated.refSpecs = target.refSpecs;
+        }
         const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, { kind: "character", character: updated });
-        ui.activeKit = res?.kit || ui.activeKit;
+        if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
       };
     } else if (kind === "prompt") {
       const titleIn = el("input", { class: "input", value: item.title || "" });
@@ -2071,7 +2254,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
           kind: "prompt",
           prompt: { ...item, title: titleIn.value.trim(), category: catSel.value, content: contentIn.value.trim() },
         });
-        ui.activeKit = res?.kit || ui.activeKit;
+        if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
       };
     } else {
       const img = kind === "prop" ? getPropThumb(item) : (kind === "scene" ? getSceneThumb(item) : item.image);
@@ -2085,7 +2268,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
         else if (kind === "scene") payload.scene = { ...item, name: nameIn.value.trim(), description: descIn.value.trim() };
         else payload.ref = { ...item, name: nameIn.value.trim(), note: descIn.value.trim() };
         const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, payload);
-        ui.activeKit = res?.kit || ui.activeKit;
+        if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
         toast(msg);
         paint();
       };
@@ -2099,30 +2282,12 @@ export async function renderAssetKits(root, ctx, params = {}) {
         type: "button",
         class: "btn btn-sm btn-primary",
         onClick: async () => {
-          const singleKey = `${kind}:${item.id}`;
-          ui.singleGenKeys.add(singleKey);
-          syncCardGeneratingVisuals();
-          otherGenBtn.disabled = true;
-          otherGenBtn.textContent = "⏳ 绘制中…";
           try {
-            const p = await generateAssetSheet({
-              kind,
-              id: item.id,
-              name: nameIn.value.trim() || item.name,
-              description: descIn.value.trim() || item.description,
-              inscription: inscIn?.value?.trim() || item.inscription || "",
-              styleId: item.styleId || kit.defaultStyleId || "",
-              ratio: kind === "scene" ? "16:9" : "1:1",
-            });
-            if (p) await applyOtherImage(p, kind === "scene" ? "✓ 已生成 16:9 空镜图" : "✓ 已生成道具设定图");
-          } catch (e) {
-            toast(e?.message || "生成失败", { type: "error" });
-          } finally {
-            ui.singleGenKeys.delete(singleKey);
-            syncCardGeneratingVisuals();
-            otherGenBtn.disabled = false;
-            otherGenBtn.textContent = kind === "scene" ? "✨ AI 生成空镜" : "✨ AI 生成设定图";
-          }
+            await onSave();
+            const saved = findEntity(ui.activeKit, kind, item.id);
+            paint();
+            if (saved) await openBatchGenerateModal(ui.activeKit, [{ kind, item: saved, hasImg: Boolean(kind === "character" ? getCharacterThumb(saved) : kind === "scene" ? getSceneThumb(saved) : getPropThumb(saved)), force: true }]);
+          } catch (e) { toast(e.message, { type: "error" }); }
         },
       }, kind === "scene" ? "✨ AI 生成空镜" : "✨ AI 生成设定图") : null;
       const openOtherLightbox = () => {
@@ -2197,7 +2362,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
         else if (kind === "scene") payload.scene = { ...item, name: nameIn.value.trim(), description: descIn.value.trim() };
         else payload.ref = { ...item, name: nameIn.value.trim(), note: descIn.value.trim() };
         const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, payload);
-        ui.activeKit = res?.kit || ui.activeKit;
+        if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
       };
     }
 
@@ -2218,25 +2383,24 @@ export async function renderAssetKits(root, ctx, params = {}) {
       },
     }, "保存修改");
 
+    if (entityLists[kind]) {
+      body.prepend(reviewPanel(kind, item, kind === "character" ? currentLook(item) : item));
+    }
     const foot = el("div", { class: "ak-drawer-foot" },
       saveBtn,
-      el("button", { type: "button", class: "btn btn-sm", onClick: () => openTransferModal(kind, itemId, item.name || item.title || "") }, "移动/复制"),
-      el("button", {
-        type: "button",
-        class: "btn btn-sm btn-danger",
-        onClick: async () => {
-          await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items/delete`, { kind, itemId });
-          ui.drawerItem = null;
-          await refreshKits(kit.id);
-          toast("已移入回收站（原图片文件保留以防旧画布破图）");
-        },
-      }, "移入回收站")
+      saveAsLook ? el("button", { type: "button", class: "btn btn-sm", onClick: saveAsLook }, "另存为新造型") : null,
+      ...chapterActions(kind, item),
+      embedded ? null : el("button", { type: "button", class: "btn btn-sm", onClick: () => openTransferModal(kind, itemId, item.name || item.title || "") }, "移动/复制"),
+      el("button", { type: "button", class: "btn btn-sm btn-danger",
+        onClick: () => void quickDeleteItem(kit, kind, itemId, item.name || item.title) }, "全库移入回收站")
     );
 
     return el("aside", { class: "ak-drawer" }, head, body, foot);
   }
 
   function paint() {
+    if (disposed) return;
+    const scroll = root.querySelector(".ak-content")?.scrollTop || 0;
     clear(root);
     const kit = ui.activeKit;
 
@@ -2507,7 +2671,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
         ...KIND_TABS.map((t) => el("button", {
           type: "button",
           class: "tab" + (ui.tab === t.key ? " active" : ""),
-          onClick: () => { ui.tab = t.key; ui.selectedKeys.clear(); paint(); },
+          onClick: () => { ui.tab = t.key; statusFilter = "all"; ui.selectedKeys.clear(); paint(); },
         }, `${t.label} (${counts[t.key] || 0})`))
       );
 
@@ -2538,7 +2702,7 @@ export async function renderAssetKits(root, ctx, params = {}) {
       function updateCheck(key, checked) {
         const check = checks.get(key);
         check.checked = checked;
-        check.closest(".ak-card, .ak-prompt-card").classList.toggle("is-checked", checked);
+        check.closest(".ak-card, .ak-prompt-card, .nsas-item").classList.toggle("is-checked", checked);
       }
       function togglePick(key) {
         if (ui.batchDeleting) return;
@@ -2596,10 +2760,14 @@ export async function renderAssetKits(root, ctx, params = {}) {
         }
         content.appendChild(pGrid);
       } else {
-        const grid = el("div", { class: "ak-grid" });
+        const grid = el("div", { class: mode === "text" ? "nsas-grid" : "ak-grid" });
         const galleryItems = [];
         const pushCard = (kind, item, img, title, sub, pill) => {
           const cKey = `${kind}:${item.id}`;
+          const target = kind === "character" ? currentLook(item) : item;
+          const status = reviewLabel(item, target);
+          if (statusFilter !== "all" && !status.includes(statusFilter)) return;
+          if (kind === "character") img = target.refSpecs?.[0]?.path || target.refSpecs?.[0]?.localPath || "";
           const isSel = ui.drawerItem?.kind === kind && ui.drawerItem?.itemId === item.id;
           const isChecked = ui.selectedKeys.has(cKey);
           let galleryIdx = -1;
@@ -2610,11 +2778,16 @@ export async function renderAssetKits(root, ctx, params = {}) {
           if (["character", "prop", "scene"].includes(kind)) generatable.set(cKey, { kind, item, hasImg: Boolean(img) });
           const openDrawer = (event) => {
             if (ui.selectedKeys.size || event.ctrlKey || event.metaKey) return togglePick(cKey);
-            ui.drawerItem = { kind, itemId: item.id }; paint();
+            ui.drawerItem = { kind, itemId: item.id, lookId: target.id }; paint();
           };
+          if (mode === "text" && entityLists[kind]) {
+            grid.appendChild(textCard(kind, item, target, selectionCheck(cKey, title, "ak-prompt-check"),
+              () => { ui.drawerItem = { kind, itemId: item.id, lookId: target.id }; paint(); }, cKey, img));
+            return;
+          }
           const isBatchActive = ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === kit.id && (ui.batchGenJob.activeKeys || []).includes(cKey);
-          const isGenerating = isBatchActive || ui.singleGenKeys.has(cKey);
-          const failErr = (ui.batchGenJob?.kitId === kit.id && ui.batchGenJob?.failedKeys?.[cKey]) || "";
+          const isGenerating = isBatchActive;
+          const failErr = (ui.batchGenJob?.kitId === kit.id && ui.batchGenJob?.failedKeys?.[kind === "character" ? cKey + ":" + target.id : cKey]) || "";
           grid.appendChild(el("div", {
             role: "button",
             tabindex: "0",
@@ -2651,17 +2824,19 @@ export async function renderAssetKits(root, ctx, params = {}) {
               el("button", {
                 type: "button",
                 class: "ak-card-del",
-                title: "移入回收站",
+                title: ui.chapterFilterKeys.length ? "从所选章节移除" : "移入回收站",
                 "aria-label": `删除 ${title}`,
                 onClick: (e) => {
                   e.stopPropagation();
-                  void quickDeleteItem(kit, kind, item.id, item.name || item.title || title);
+                  if (ui.chapterFilterKeys.length) void detachChapters([{ kind, item }]);
+                  else void quickDeleteItem(kit, kind, item.id, item.name || item.title || title);
                 },
               }, "🗑"),
               pill ? el("span", { class: "ak-card-pill" }, pill) : null
             ),
             el("div", { class: "ak-card-meta" },
               el("strong", { title }, title),
+              status ? el("span", { class: "ak-selection-count" }, status) : null,
               el("span", { class: "muted", style: { fontSize: "11.5px" } }, sub)
             )
           ));
@@ -2695,7 +2870,9 @@ export async function renderAssetKits(root, ctx, params = {}) {
             pushCard("prompt", pm, "", pm.title, promptCategoryLabel(pm.category), "提示词");
           });
         }
-        if (!grid.childNodes.length) {
+        if (!grid.childNodes.length && (statusFilter !== "all" || ui.itemQuery || ui.chapterMatch)) {
+          grid.appendChild(el("p", { class: "muted" }, "当前筛选下没有资产"));
+        } else if (!grid.childNodes.length) {
           const inlineIn = el("input", {
             class: "input",
             style: { flex: "1" },
@@ -2756,7 +2933,15 @@ export async function renderAssetKits(root, ctx, params = {}) {
       ) : null;
       const toolbar = el("div", { class: "row ak-toolbar", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
         el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+          el("div", { class: "tabs ak-mode", "aria-label": "资产显示模式" },
+            ...[["text", "文字"], ["image", "图片"]].map(([id, label]) => el("button", {
+              type: "button", class: "tab" + (mode === id ? " active" : ""), "aria-pressed": String(mode === id),
+              onClick: () => { mode = id; try { localStorage.setItem(modeKey, id); } catch {} paint(); },
+            }, label))),
           itemSearch,
+          el("select", { class: "select select-sm", "aria-label": "资产状态", onChange: e => { statusFilter = e.target.value; paint(); } },
+            ...["all", "待确认", "待更新", "待核对", "有屏蔽"].map(value => el("option", { value, selected: value === statusFilter }, value === "all" ? "全部状态" : value))),
+          embedded && params.currentChapterKey ? el("button", { type: "button", class: "btn btn-sm", onClick: () => void applyKitChapterFilter(kit, [params.currentChapterKey]) }, "本章") : null,
           hasLinkedNovel ? el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -2798,8 +2983,8 @@ export async function renderAssetKits(root, ctx, params = {}) {
             }, "取消选择"),
             el("button", {
               type: "button", class: "btn btn-sm btn-danger", disabled: ui.batchDeleting,
-              onClick: () => void batchDeleteSelected(kit),
-            }, ui.batchDeleting ? "删除中…" : `移入回收站 (${count})`)
+              onClick: () => ui.chapterFilterKeys.length ? void detachChapters(selected) : void batchDeleteSelected(kit),
+            }, ui.batchDeleting ? "删除中…" : `${ui.chapterFilterKeys.length ? "从所选章节移除" : "移入回收站"} (${count})`)
           );
           if (selected.length) actions.appendChild(el("button", {
             type: "button", class: "btn btn-sm btn-primary",
@@ -2832,12 +3017,15 @@ export async function renderAssetKits(root, ctx, params = {}) {
       });
       syncSelection();
       syncBatchGenBanner();
-      main.append(hero, batchGenBanner, tabBar, toolbar, content);
+      if (!embedded) main.appendChild(hero);
+      main.append(batchGenBanner, tabBar, toolbar, content);
     }
 
     const drawer = renderDrawer();
-    const shell = el("div", { class: "ak-shell" + (drawer ? " has-drawer" : "") }, leftRail, main, drawer);
+    const shell = el("div", { class: "ak-shell" + (embedded ? " is-embedded" : "") + (drawer ? " has-drawer" : "") }, embedded ? null : leftRail, main, drawer);
     root.appendChild(shell);
+    const viewport = shell.querySelector(".ak-content");
+    if (viewport) viewport.scrollTop = scroll;
   }
 
   void Promise.all([

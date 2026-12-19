@@ -214,7 +214,7 @@ func NormalizeAssetKit(in *AssetKit) *AssetKit {
 		Props:                cp.Props,
 		Scenes:               cp.Scenes,
 	}
-	normNB := NormalizeNovelVaultBible(&nb)
+	normNB := NormalizeNovelBibleWithCaps(&nb, 0, 0, 0)
 	if normNB == nil {
 		normNB = &NovelBible{}
 	}
@@ -338,9 +338,9 @@ func NormalizeAssetKit(in *AssetKit) *AssetKit {
 	}
 
 	cp.Tombstones = AssetKitTombstones{
-		Characters: cleanStringList(cp.Tombstones.Characters, 200),
-		Props:      cleanStringList(cp.Tombstones.Props, 200),
-		Scenes:     cleanStringList(cp.Tombstones.Scenes, 200),
+		Characters: cleanStringList(cp.Tombstones.Characters, 0),
+		Props:      cleanStringList(cp.Tombstones.Props, 0),
+		Scenes:     cleanStringList(cp.Tombstones.Scenes, 0),
 	}
 
 	trash := make([]AssetTrashItem, 0, len(cp.Trash))
@@ -1639,6 +1639,9 @@ func (s *Server) assetKitUpsertItem(w http.ResponseWriter, r *http.Request) (any
 			existing.RefSpecs = newSpecs
 			savedItemID = existing.ID
 		} else if idx >= 0 {
+			if err := reviewCharacterEdits(kit.Characters[idx], &ch); err != nil {
+				return nil, err
+			}
 			kit.Characters[idx] = ch
 			savedItemID = ch.ID
 		} else {
@@ -1674,6 +1677,13 @@ func (s *Server) assetKitUpsertItem(w http.ResponseWriter, r *http.Request) (any
 			}
 		}
 		if idx >= 0 {
+			old := kit.Props[idx]
+			if old.Description != pr.Description {
+				pr.markEdit("description")
+			}
+			if err := pr.edited(old.AssetReview, old.RefSpecs, pr.RefSpecs, old.Name != pr.Name || old.Description != pr.Description || old.Inscription != pr.Inscription || old.StyleID != pr.StyleID); err != nil {
+				return nil, err
+			}
 			kit.Props[idx] = pr
 		} else {
 			kit.Props = append(kit.Props, pr)
@@ -1710,7 +1720,23 @@ func (s *Server) assetKitUpsertItem(w http.ResponseWriter, r *http.Request) (any
 				break
 			}
 		}
+		if len(sc.Variants) > 0 {
+			v := &sc.Variants[sceneVariantIndex(sc)]
+			if idx >= 0 && sc.Description != kit.Scenes[idx].Description {
+				v.Description = sc.Description
+			}
+			if stageSrc != "" {
+				v.RefSpecs = sc.RefSpecs
+			}
+		}
 		if idx >= 0 {
+			old := kit.Scenes[idx]
+			if old.Description != sc.Description {
+				sc.markEdit("description")
+			}
+			if err := sc.edited(old.AssetReview, old.RefSpecs, sc.RefSpecs, old.Name != sc.Name || old.Description != sc.Description || old.ActiveVariantID != sc.ActiveVariantID); err != nil {
+				return nil, err
+			}
 			kit.Scenes[idx] = sc
 		} else {
 			kit.Scenes = append(kit.Scenes, sc)

@@ -9671,6 +9671,19 @@ export async function renderCanvas(host, ctx, params = {}) {
         useAdaptation: useAdapt,
       },
     };
+    const chapterKey = srcNode.novelStudioRef.chapterKey;
+    const included = a => !a.detachedChapters?.includes(chapterKey) && !a.blockedChapters?.includes(chapterKey);
+    const chapterCharacters = cloneData(kit?.characters || []).filter(included);
+    for (const ch of chapterCharacters) {
+      const look = ch.looks?.find(l => l.preferredChapters?.includes(chapterKey))
+        || ch.looks?.slice(1).find(l => l.chapterKeys?.includes(chapterKey))
+        || ch.looks?.find(l => l.chapterKeys?.includes(chapterKey));
+      if (look) {
+        ch.activeLookId = look.id;
+        ch.appearance = look.appearance;
+        ch.refSpecs = look.refSpecs || [];
+      }
+    }
     const bibleNode = {
       id: "novel_bible1",
       type: "novel_bible",
@@ -9684,9 +9697,9 @@ export async function renderCanvas(host, ctx, params = {}) {
       presetId: kit?.id || "",
       eraSpec: kit?.eraSpec || "",
       worldSummary: kit?.summary || "",
-      characters: Array.isArray(kit?.characters) ? JSON.parse(JSON.stringify(kit.characters)) : [],
-      props: Array.isArray(kit?.props) ? JSON.parse(JSON.stringify(kit.props)) : [],
-      scenes: Array.isArray(kit?.scenes) ? JSON.parse(JSON.stringify(kit.scenes)) : [],
+      characters: chapterCharacters,
+      props: cloneData(kit?.props || []).filter(included),
+      scenes: cloneData(kit?.scenes || []).filter(included),
     };
     const dirNode = {
       id: "novel_dir1",
