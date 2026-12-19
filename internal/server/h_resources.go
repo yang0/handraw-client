@@ -631,13 +631,29 @@ func (s *Server) resTones(w http.ResponseWriter, r *http.Request) (any, error) {
 }
 
 func (s *Server) resAssets(w http.ResponseWriter, r *http.Request) (any, error) {
+	if r.URL.Query().Get("official") == "1" {
+		return s.officialGallery(r)
+	}
 	p, err := s.pack()
 	if err != nil {
 		return nil, err
 	}
 	kind := r.URL.Query().Get("kind")
 	out := []resources.Asset{}
-	for _, a := range p.Assets {
+	assets := p.Assets
+	if items, ok := s.cachedOfficialItems(); ok {
+		assets = make([]resources.Asset, 0, len(items))
+		for _, item := range items {
+			file := s.officialFile(item)
+			if cachedOfficialFile(file) {
+				item.Image = file
+			} else {
+				item.Image = strings.TrimPrefix(item.Image, "/")
+			}
+			assets = append(assets, item.Asset)
+		}
+	}
+	for _, a := range assets {
 		if kind == "" || a.Kind == kind {
 			out = append(out, a)
 		}

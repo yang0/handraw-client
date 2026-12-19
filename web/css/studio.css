@@ -21522,3 +21522,12 @@ dialog.sc-gallery-full[open] { display:grid; grid-template-rows:auto minmax(0,1f
   .sc-gallery-content .atlas-head { position:static; }
   .sc-gallery-full > footer { gap:8px; }
 }
+
+.ak-official-grid { display:grid; gap:18px; margin-top:16px; grid-template-columns:repeat(auto-fill,minmax(min(410px,100%),1fr)); }
+.ak-official-grid .ak-official-card { display:flex; flex-direction:column; padding:0; overflow:hidden; border-radius:16px; }
+.ak-official-preview { padding:0; border:0; cursor:zoom-in; aspect-ratio:16/9; background:#fff; width:100%; }
+.ak-official-preview img { display:block; width:100%; height:100%; object-fit:contain; }
+.ak-official-info { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:9px; padding:16px 18px; align-items:center; overflow-wrap:anywhere; }
+.ak-official-info .row, .ak-official-info p { grid-column:1/-1; margin:0; flex-wrap:wrap; font-size:13px; line-height:1.6; }
+.ak-official-info strong { font-size:17px; }
+.ak-official-info .btn { grid-column:2; grid-row:2; }

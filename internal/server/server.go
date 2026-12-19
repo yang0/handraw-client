@@ -108,6 +108,8 @@ type Server struct {
 	pendingDL *DeepLinkIntent
 	cacheMu         sync.Mutex
 	cache           map[string]cached
+	officialCatalogMu sync.Mutex
+	officialImageMu sync.Mutex
 	swrMu           sync.Mutex
 	swrMem          map[string]swrCacheEntry
 	swrRefreshing   map[string]bool
@@ -327,6 +329,7 @@ func (s *Server) Listen(ctx context.Context, port int) (string, error) {
 		go func() { _ = s.SyncDSH(ctx) }()
 	}
 	s.StartGalleryPrewarm(ctx)
+	go s.warmOfficialGallery(ctx)
 	s.StartContentPrewarm(ctx)
 	// Extension galleries are installed on demand by the user from the Gallery
 	// Market (https://github.com/yang0/handraw-galleries) rather than auto-installed
@@ -830,7 +833,7 @@ func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request, path string)
 		return
 	}
 	curSettings := settings.Get()
-	allowed := []string{curSettings.WorksDir, s.PackDir, filepath.Dir(s.DBPathHint()), appdir.Galleries()}
+	allowed := []string{curSettings.WorksDir, s.PackDir, filepath.Dir(s.DBPathHint()), appdir.Galleries(), officialGalleryDir()}
 	if p := strings.TrimSpace(curSettings.CanvasProjectDir); p != "" {
 		allowed = append(allowed, p)
 	}
