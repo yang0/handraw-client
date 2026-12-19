@@ -51,12 +51,14 @@ async function openStudioGallery(trigger, ctx, catalog, snapshot) {
   const tabs = { style: "styles", layout: "layouts", color: "colors", tone: "tones" };
   const labels = { style: snapshot.styleLabel, layout: "图型", color: "主题色", tone: "影调" };
   const data = new Map();
+  const picks = new Map();
+  const selectedId = key => picks.get(key) ?? snapshot.values[key];
   const abort = new AbortController();
   const content = el("div", { class: "sc-gallery-content" });
   const tray = el("div", { class: "sc-gallery-tray", "aria-live": "polite" });
   const close = () => closeDialogModal(dialog);
   const dialog = el("dialog", { class: "sc-gallery-full", "aria-label": "全屏挑选画风与图型" },
-    el("header", null, el("button", { type: "button", class: "btn btn-sm", onClick: close }, "← 返回生图"),
+    el("header", null, el("button", { type: "button", class: "btn btn-sm", onClick: returnToStudio }, "← 返回生图"),
       el("strong", null, "风格画廊"), el("small", null, "Esc 取消")),
     content, el("footer", null, tray));
   dialog.addEventListener("close", () => {
@@ -67,15 +69,15 @@ async function openStudioGallery(trigger, ctx, catalog, snapshot) {
 
   function syncButton(btn) {
     const { key, id } = btn.dataset;
-    const selected = snapshot.values[key] === id;
+    const selected = selectedId(key) === id;
     btn.classList.toggle("btn-primary", selected);
     btn.setAttribute("aria-pressed", String(selected));
     btn.textContent = selected ? "✓ 已选" : "选用";
   }
   function refresh() {
     tray.replaceChildren(...Object.keys(tabs).map(key => {
-      const id = snapshot.values[key];
-      const entry = catalog[tabs[key]].find(v => resourceId(v) === id);
+      const id = selectedId(key);
+      const entry = data.get(key + ":" + id) || catalog[tabs[key]].find(v => resourceId(v) === id);
       const label = resourceName(entry) || id || "未指定";
       return el("button", { type: "button", title: labels[key] + " · " + label,
         onClick: () => content.querySelector(`.atlas-tabs [data-tab="${tabs[key]}"]`)?.click(),
@@ -84,12 +86,25 @@ async function openStudioGallery(trigger, ctx, catalog, snapshot) {
   }
   function pick(key, id) {
     if (!dialog.open || !id) return;
-    const list = catalog[tabs[key]];
-    const entry = data.get(key + ":" + id);
-    const added = Boolean(entry && !list.some(v => resourceId(v) === id));
-    if (added) list.push(entry);
+    picks.delete(key);
+    picks.set(key, id);
+    content.querySelectorAll(".sc-gallery-pick").forEach(syncButton);
+    refresh();
+  }
+
+  function returnToStudio() {
     close();
-    snapshot.apply(key, id, added);
+    if (!picks.size) return;
+    const added = new Set();
+    for (const [key, id] of picks) {
+      const list = catalog[tabs[key]];
+      const entry = data.get(key + ":" + id);
+      if (entry && !list.some(v => resourceId(v) === id)) {
+        list.push(entry);
+        added.add(key);
+      }
+    }
+    snapshot.apply(picks, added);
   }
   const galleryCtx = {
     ...ctx,

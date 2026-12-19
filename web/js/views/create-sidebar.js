@@ -777,17 +777,22 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       tab: { style: "styles", layout: "layouts", color: "colors", other: "tones" }[activeTab],
       styleLabel: state.fusion ? (secondary ? "场景画风" : "角色画风") : "画风",
       values: { style: secondary ? state.style2 : state.style, layout: state.layout, color: activeColorId(), tone: state.tone },
-      apply(key, id, added) {
-        const browser = { style: styleBrowser, layout: layoutBrowser, color: colorBrowser, tone: toneBrowser }[key];
-        if (key === "style" && secondary) state.style2 = id;
-        else state[key] = id;
-        if (key === "color" && !isColorEnabled()) {
-          state.colorEnabled = true;
-          onColorToggle(true);
+      apply(picks, added) {
+        const browsers = { style: styleBrowser, layout: layoutBrowser, color: colorBrowser, tone: toneBrowser };
+        let lastTab, lastId;
+        for (const [key, id] of picks) {
+          if (key === "style" && secondary) state.style2 = id;
+          else state[key] = id;
+          if (key === "color" && !isColorEnabled()) {
+            state.colorEnabled = true;
+            onColorToggle(true);
+          }
+          if (added.has(key)) browsers[key].refresh();
+          lastTab = key === "tone" ? "other" : key;
+          lastId = id;
         }
-        if (added) browser.refresh();
         notify();
-        switchTab(key === "tone" ? "other" : key, id);
+        switchTab(lastTab, lastId);
       },
     };
   });
