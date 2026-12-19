@@ -45,6 +45,7 @@ export async function renderNovelStudio(host, {
   initialProjectDir = "",
   initialTab = "",
   initialChapterKey = "",
+  startAtFirst = false,
   onSwitchToNotes = null,
 } = {}) {
   clear(host);
@@ -111,7 +112,7 @@ export async function renderNovelStudio(host, {
     }
   }
 
-  async function loadProjects(selectDir = "") {
+  async function loadProjects(selectDir = "", firstChapter = false) {
     const [pRes, kRes, abRes] = await Promise.all([
       api("GET", "/api/novel-studio/projects").catch(() => ({ items: [] })),
       api("GET", "/api/asset-kits").catch(() => ({ items: [] })),
@@ -124,7 +125,7 @@ export async function renderNovelStudio(host, {
     st.activeDir = target;
     saveStudioState();
     if (st.activeDir) {
-      await loadTree();
+      await loadTree(true, firstChapter);
     } else {
       st.manifest = null;
       st.volumes = [];
@@ -134,7 +135,7 @@ export async function renderNovelStudio(host, {
     }
   }
 
-  async function loadTree(keepSelection = true) {
+  async function loadTree(keepSelection = true, firstChapter = false) {
     if (!st.activeDir) return;
     try {
       const q = new URLSearchParams({ dir: st.activeDir });
@@ -152,7 +153,11 @@ export async function renderNovelStudio(host, {
       st.volumes.forEach((v) => {
         (v.chapters || []).forEach((c) => st.flatChapters.push(c));
       });
-      if (!keepSelection || !st.selectedKey || !st.flatChapters.some((c) => c.key === st.selectedKey)) {
+      if (firstChapter) {
+        st.selectedKey = st.flatChapters[0]?.key || "";
+        st.selectedAdaptationPath = "";
+        st.readMode = "original";
+      } else if (!keepSelection || !st.selectedKey || !st.flatChapters.some((c) => c.key === st.selectedKey)) {
         const lastKey = st.manifest?.lastRead?.chapterKey;
         if (lastKey && st.flatChapters.some((c) => c.key === lastKey)) {
           st.selectedKey = lastKey;
@@ -1061,7 +1066,7 @@ export async function renderNovelStudio(host, {
     paintMain();
   }
 
-  await loadProjects(initialProjectDir);
+  await loadProjects(initialProjectDir, startAtFirst);
   return {
     refreshArticleBooks: async () => {
       try {
@@ -1071,14 +1076,14 @@ export async function renderNovelStudio(host, {
         if (!st.activeDir) paintMain();
       } catch (e) { toast(e?.message || "刷新文章书目失败", { type: "error" }); }
     },
-    openProject: async (dir, tab = "", chapterKey = "") => {
-      if (dir && dir !== st.activeDir) resetBookSelection();
+    openProject: async (dir, tab = "", chapterKey = "", firstChapter = false) => {
+      if (firstChapter || (dir && dir !== st.activeDir)) resetBookSelection();
       const prevKey = st.selectedKey;
       if (validTabs.has(tab)) st.tab = tab;
       if (chapterKey) st.selectedKey = chapterKey;
       saveStudioState();
-      if (dir && dir !== st.activeDir) {
-        await loadProjects(dir);
+      if (dir && (firstChapter || dir !== st.activeDir)) {
+        await loadProjects(dir, firstChapter);
       } else if (chapterKey && chapterKey !== prevKey) {
         await loadChapter(chapterKey);
       } else {

@@ -594,17 +594,24 @@ export async function renderArticle(root, ctx, params = {}) {
       }
     },
   }, "✨ AI 助手");
-  let pendingArticleBook = null;
   const triggerOpenNovelImport = (parentDir = "") => {
     void openNovelImportModal({
       defaultParentDir: parentDir || "",
       onImported: async (res) => {
-        if (res?.bookDir) pendingArticleBook = { articleBookDir: res.bookDir, vaultDir: res.vaultDir };
-        await refreshVaultTree();
         if (res?.bookDir) {
           expandedDirs.add(res.bookDir);
           persistExpanded();
-          renderSidebar();
+          void refreshVaultTree();
+          try {
+            const project = await api("POST", "/api/novel-studio/migrate-article-book", {
+              articleBookDir: res.bookDir, vaultDir: res.vaultDir,
+            });
+            await enterNovelStudioMode({ projectDir: project.dir, tab: "read", startAtFirst: true });
+            return;
+          } catch (e) {
+            exitNovelStudioMode();
+            toast(e?.message || "打开小说失败，原书仍在文章库", { type: "error" });
+          }
         }
         if (res?.indexPath) {
           novelBookMountedDir = "";
@@ -1212,21 +1219,9 @@ export async function renderArticle(root, ctx, params = {}) {
     if (novelStudioRoot) novelStudioRoot.classList.add("hidden");
     if (articleEditorRoot) articleEditorRoot.classList.remove("hidden");
   };
-  const enterNovelStudioMode = async ({ projectDir = "", tab = "", chapterKey = "" } = {}) => {
+  const enterNovelStudioMode = async ({ projectDir = "", tab = "", chapterKey = "", startAtFirst = false } = {}) => {
     try { localStorage.setItem(ARTICLE_SUBMODE_KEY, "novel"); } catch {}
     if (state.dirty) await flushAutoSave().catch(() => {});
-    if (!projectDir && pendingArticleBook) {
-      const book = pendingArticleBook;
-      try {
-        const res = await api("POST", "/api/novel-studio/migrate-article-book", book);
-        projectDir = res.dir;
-        tab = "read";
-        if (pendingArticleBook === book) pendingArticleBook = null;
-        if (!res.existing) toast("已创建独立小说项目，文章库原件已保留。两边的编辑互不影响。");
-      } catch (e) {
-        toast(e?.message || "打开小说失败，原书仍在文章库", { type: "error" });
-      }
-    }
     if (articleEditorRoot) articleEditorRoot.classList.add("hidden");
     if (novelStudioRoot) novelStudioRoot.classList.remove("hidden");
     if (!novelStudioCtrl && novelStudioRoot) {
@@ -1238,10 +1233,11 @@ export async function renderArticle(root, ctx, params = {}) {
         initialProjectDir: projectDir || "",
         initialTab: tab || "",
         initialChapterKey: chapterKey || "",
+        startAtFirst,
         onSwitchToNotes: exitNovelStudioMode,
       });
     } else if (novelStudioCtrl && (projectDir || tab || chapterKey)) {
-      await novelStudioCtrl.openProject(projectDir || "", tab || "", chapterKey || "");
+      await novelStudioCtrl.openProject(projectDir || "", tab || "", chapterKey || "", startAtFirst);
     } else if (novelStudioCtrl) {
       await novelStudioCtrl.refreshArticleBooks();
     }
