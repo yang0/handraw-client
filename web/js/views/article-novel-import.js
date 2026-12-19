@@ -444,7 +444,7 @@ export async function openNovelImportModal({
         el("label", { class: "row", style: { gap: "7px", fontSize: "13px" } },
           el("input", { type: "checkbox", checked: st.aiDetect, onChange: e => { st.aiDetect = e.target.checked; } }),
           "AI 抽样识别章节格式",
-          el("span", { class: "muted" }, "仅发送少量候选短行，全文在本地拆章")
+          el("span", { class: "muted" }, "仅抽取候选标题和少量开头片段，全文在本地拆章")
         ),
         dropZone,
         el("div", { class: "ani-divider" }, el("span", null, "或直接粘贴文本")),
@@ -508,7 +508,7 @@ export async function openNovelImportModal({
     const aiBtn = el("button", {
       type: "button",
       class: "btn btn-sm",
-      title: "仅抽样候选短行，让 AI 识别章节格式",
+      title: "结合开头片段和更多候选标题重新识别，不发送整本",
       onClick: () => void runAIDetect(),
     }, "✨ AI 智能识别");
 
