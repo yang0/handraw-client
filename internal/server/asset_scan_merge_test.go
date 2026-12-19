@@ -217,16 +217,27 @@ func TestAssetKitAmbiguityAndBlock(t *testing.T) {
 }
 
 func TestAssetKitBatchLookRoundTrip(t *testing.T) {
+	entered := make(chan struct{}, 3)
+	release := make(chan struct{}, 2)
 	png := base64.StdEncoding.EncodeToString(tinyPNG(t))
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/images/generations") {
 			http.NotFound(w, r)
 			return
 		}
+		entered <- struct{}{}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		case <-time.After(12 * time.Second):
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"b64_json": png}}})
 	}))
 	defer mock.Close()
+	defer close(release)
 	s, cancel := setupTestServer(t, "")
 	defer cancel()
 	_, err := settings.Update(func(st *settings.Settings) error {
@@ -241,7 +252,7 @@ func TestAssetKitBatchLookRoundTrip(t *testing.T) {
 	}
 	s.EnsureAssetKitsMigrated()
 	k := &AssetKit{Name: "书"}
-	mergeScanAssets(k, scanImport{Characters: []scannedAssetCharacter{{Name: "林雪", Appearance: "白裙", Looks: []scannedAssetLook{{Label: "宴会", Appearance: "红裙"}}}}}, true)
+	mergeScanAssets(k, scanImport{Props: []scannedAssetSimple{{Name: "铜镜", Description: "铜镜"}}, Characters: []scannedAssetCharacter{{Name: "林雪", Appearance: "白裙", Looks: []scannedAssetLook{{Label: "宴会", Appearance: "红裙"}}}}}, true)
 	k, err = s.saveAssetKitDocUnlocked(k)
 	if err != nil {
 		t.Fatal(err)
@@ -249,11 +260,47 @@ func TestAssetKitBatchLookRoundTrip(t *testing.T) {
 	h := s.Handler()
 	url := "/api/asset-kits/" + k.ID + "/batch-generate/"
 	c := k.Characters[0]
-	req := assetKitBatchGenReq{ModelRef: "mockasset:sheet", Items: []assetKitBatchGenTarget{{Kind: "character", ItemID: c.ID, LookID: c.Looks[1].ID}}}
+	req := assetKitBatchGenReq{Concurrency: 1, ModelRef: "mockasset:sheet", Items: []assetKitBatchGenTarget{{Kind: "character", ItemID: c.ID, LookID: c.Looks[1].ID}}}
 	rr := doReq(t, h, s.Token, "POST", url+"start", req)
 	if rr.Code != 200 {
 		t.Fatal(rr.Body.String())
 	}
+	var first, second struct{ Job assetKitBatchGenJob }
+	if err := json.Unmarshal(rr.Body.Bytes(), &first); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(8 * time.Second):
+		t.Fatal("first look never started")
+	}
+	// A duplicate should fail before it can confirm or dispatch anything.
+	if dup := doReq(t, h, s.Token, "POST", url+"start", req); dup.Code == 200 {
+		t.Fatal("duplicate look queued")
+	}
+	req.Items = []assetKitBatchGenTarget{{Kind: "prop", ItemID: k.Props[0].ID}}
+	req.Concurrency = 4
+	rr = doReq(t, h, s.Token, "POST", url+"start", req)
+	if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &second) != nil {
+		t.Fatal(rr.Body.String())
+	}
+	job := second.Job
+	if first.Job.ID != job.ID || job.Concurrency != 1 || job.Total != 2 || job.Active != 1 ||
+		!job.PendingKeys["prop:"+k.Props[0].ID] || !job.PendingKeys["character:"+c.ID+":"+c.Looks[1].ID] {
+		t.Fatalf("incorrect shared queue %+v", job)
+	}
+	select {
+	case <-entered:
+		t.Fatal("append bypassed concurrency limit")
+	case <-time.After(120 * time.Millisecond):
+	}
+	release <- struct{}{}
+	select {
+	case <-entered:
+	case <-time.After(8 * time.Second):
+		t.Fatal("queued prop never started")
+	}
+	release <- struct{}{}
 	for deadline := time.Now().Add(12 * time.Second); ; {
 		var status struct{ Job assetKitBatchGenJob }
 		rr = doReq(t, h, s.Token, "GET", url+"status", nil)
@@ -261,7 +308,7 @@ func TestAssetKitBatchLookRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 		if status.Job.Status != "running" {
-			if status.Job.Completed != 1 || status.Job.Failed != 0 {
+			if status.Job.Completed != 2 || status.Job.Failed != 0 || len(status.Job.PendingKeys) != 0 {
 				t.Fatal(rr.Body.String())
 			}
 			break
@@ -274,6 +321,9 @@ func TestAssetKitBatchLookRoundTrip(t *testing.T) {
 	k, err = s.loadAssetKitDocUnlocked(k.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if k.Props[0].Pending || len(k.Props[0].RefSpecs) != 1 {
+		t.Fatal("queued prop was not saved")
 	}
 	c = k.Characters[0]
 	if !c.Looks[0].Pending || len(c.Looks[0].RefSpecs) != 0 || c.Looks[1].Pending || len(c.Looks[1].RefSpecs) != 1 || c.Pending {

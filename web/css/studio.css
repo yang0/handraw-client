@@ -20255,20 +20255,8 @@ dialog.ns-preflight-modal {
   color: var(--muted, #6b6156);
   padding: 2px 2px 0;
 }
-.ak-return-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 7px 14px;
-  margin-bottom: 10px;
-  border-radius: 9px;
-  border: 1px solid rgba(186, 62, 39, 0.24);
-  background: rgba(186, 62, 39, 0.05);
-  font-size: 12.5px;
-}
 /* --- Asset Kit Batch Image Generation & Live Card Animation (#680) --- */
-.ak-card.is-generating {
+.ak-card.is-generating, .nsas-item.is-generating {
   border-color: rgba(186, 62, 39, 0.55);
   box-shadow: 0 0 0 2px rgba(186, 62, 39, 0.14);
 }
@@ -21238,7 +21226,11 @@ dialog.modal.nsrw-batch-modal { width: min(760px, 92vw); max-width: 92vw; }
 
 .ak-drawer-body > * { flex-shrink: 0; }
 .ak-review select { min-width: 0; flex: 1; }
-.ak-main .nsas-item.is-generating::after { content: "绘制中…"; color: var(--accent); font-size: 12px; }
+.ak-text-media { position: relative; min-width: 0; }
+.ak-text-media textarea { display: block; width: 100%; }
+.ak-text-media .ak-card-gen-overlay { border-radius: 8px; }
+.ak-text-media:focus-within .ak-card-gen-overlay { background: transparent; align-items: end; justify-content: end; }
+.ak-card.is-generating .ak-card-fail-badge { display: none; }
 .ak-main .ak-tabs { overflow-x: auto; flex-shrink: 0; }
 .ak-main .ak-tabs .tab { white-space: nowrap; }
 .ak-shell { container-type: inline-size; position: relative; }
@@ -21271,6 +21263,16 @@ dialog.modal.nsrw-batch-modal { width: min(760px, 92vw); max-width: 92vw; }
 .ak-tab-total { font-size: 11px; font-variant-numeric: tabular-nums; opacity: .8; }
 .ak-mode { flex: none; }
 .ak-mode .tab { padding: 6px 12px; }
+.ak-view-bar .ak-mode .tab.active {
+  color: white;
+  background: var(--accent, #ba3e27);
+  box-shadow: 0 1px 3px #80281024;
+}
+.ak-main .ak-content .ak-located {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  box-shadow: 0 0 0 4px #ba3e2726;
+}
 .ak-toolbar { flex: none; column-gap: 14px; row-gap: 8px; }
 .ak-filters { flex: 1 1 235px; gap: 6px; }
 .ak-filters .ak-item-search { flex: 1 1 126px; min-width: 92px; max-width: 300px; width: 130px; height: 32px; }

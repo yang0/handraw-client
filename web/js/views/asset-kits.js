@@ -637,6 +637,7 @@ export function renderAssetKits(root, ctx, params = {}) {
 
   let disposed = false;
   let batchGenPolling = false;
+  let generationEpoch = 0;
   const retNovelCtx = params?.returnToNovel && params.returnToNovel.projectDir ? params.returnToNovel : null;
 
   // Persistent smooth batch-generate progress banner updated in-place (#680).
@@ -654,6 +655,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       bgStopBtn.textContent = "终止中…";
       try {
         await api("POST", `/api/asset-kits/${encodeURIComponent(ui.activeKitId)}/batch-generate/stop`, {});
+        generationEpoch++;
         if (ui.batchGenJob) ui.batchGenJob.status = "stopped";
         if (ui.batchGenJob?.id) _notifiedKitBatchJobs.add(ui.batchGenJob.id);
         stopBatchGenPoll();
@@ -703,37 +705,41 @@ export function renderAssetKits(root, ctx, params = {}) {
     batchGenBanner.hidden = false;
   }
 
+  function generationKey(kind, item, lookId) {
+    return kind + ":" + item.id + (kind === "character" && lookId ? ":" + lookId : "");
+  }
+
+  function generationState(key) {
+    const job = ui.batchGenJob;
+    if (job?.status !== "running" || job.kitId !== ui.activeKitId) return "";
+    if (job.activeLookKeys?.includes(key) || job.activeKeys?.includes(key)) return "绘制中…";
+    return job.pendingKeys?.[key] ? "排队中…" : "";
+  }
+
   function syncCardGeneratingVisuals() {
-    const activeSet = new Set();
-    if (ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === ui.activeKitId) {
-      (ui.batchGenJob.activeKeys || []).forEach((k) => activeSet.add(k));
-    }
-    const cards = root.querySelectorAll("[data-ak-key]");
-    cards.forEach((card) => {
-      const k = card.getAttribute("data-ak-key") || "";
-      const isGen = activeSet.has(k);
-      card.classList.toggle("is-generating", isGen);
-      const media = card.querySelector(".ak-card-media");
-      if (!media) return;
-      const existing = media.querySelector(".ak-card-gen-overlay");
-      if (isGen && !existing) {
-        media.appendChild(el("div", { class: "ak-card-gen-overlay" },
+    root.querySelectorAll("[data-ak-target]").forEach(card => {
+      const state = generationState(card.dataset.akTarget);
+      card.classList.toggle("is-generating", Boolean(state));
+      const media = card.querySelector(".ak-card-media, .ak-text-media");
+      const overlay = media.querySelector(".ak-card-gen-overlay");
+      if (state && !overlay) {
+        media.appendChild(el("div", { class: "ak-card-gen-overlay", role: "status" },
           el("span", { class: "ak-card-gen-badge" },
             el("span", { class: "ak-card-gen-dot", "aria-hidden": "true" }),
-            "绘制中…"
+            el("span", { class: "ak-gen-state" }, state)
           )
         ));
-      } else if (!isGen && existing) {
-        existing.remove();
+      } else if (state) {
+        const label = overlay.querySelector(".ak-gen-state");
+        if (label.textContent !== state) label.textContent = state;
+      } else {
+        overlay?.remove();
       }
+      const button = card.querySelector(".ak-generate-one");
+      if (button) button.disabled = Boolean(state) || card.classList.contains("is-designing");
     });
-    const activeLookSet = new Set();
-    if (ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === ui.activeKitId) {
-      (ui.batchGenJob.activeLookKeys || []).forEach((k) => activeLookSet.add(k));
-    }
-    root.querySelectorAll(".ak-look-chip[data-ak-look-key]").forEach((chip) => {
-      const lk = chip.getAttribute("data-ak-look-key") || "";
-      chip.classList.toggle("is-generating", activeLookSet.has(lk));
+    root.querySelectorAll(".ak-look-chip[data-ak-look-key]").forEach(chip => {
+      chip.classList.toggle("is-generating", Boolean(generationState(chip.dataset.akLookKey)));
     });
   }
 
@@ -742,9 +748,10 @@ export function renderAssetKits(root, ctx, params = {}) {
     if (batchGenPolling || !ui.activeKitId) return;
     batchGenPolling = true;
     const pollKitId = ui.activeKitId;
+    const epoch = generationEpoch;
     try {
       const res = await api("GET", `/api/asset-kits/${encodeURIComponent(pollKitId)}/batch-generate/status`);
-      if (disposed || pollKitId !== ui.activeKitId) return;
+      if (disposed || epoch !== generationEpoch || pollKitId !== ui.activeKitId) return;
       const job = res?.job || null;
       const changedJob = job?.id !== ui.batchGenJob?.id;
       const firstRunning = job?.status === "running" && ui.batchGenJob?.id !== job.id;
@@ -755,7 +762,8 @@ export function renderAssetKits(root, ctx, params = {}) {
         if ((job.completed || 0) > ui.lastBatchGenCompleted) {
           ui.lastBatchGenCompleted = job.completed || 0;
           const kRes = await api("GET", `/api/asset-kits/${encodeURIComponent(pollKitId)}`).catch(() => null);
-          if (!disposed && pollKitId === ui.activeKitId && kRes?.kit) {
+          if (disposed || epoch !== generationEpoch || pollKitId !== ui.activeKitId) return;
+          if (kRes?.kit) {
             ui.activeKit = kRes.kit;
             paint();
             return;
@@ -779,7 +787,8 @@ export function renderAssetKits(root, ctx, params = {}) {
           }
           ui.lastBatchGenCompleted = 0;
           const kRes = await api("GET", `/api/asset-kits/${encodeURIComponent(pollKitId)}`).catch(() => null);
-          if (!disposed && pollKitId === ui.activeKitId && kRes?.kit) {
+          if (disposed || epoch !== generationEpoch || pollKitId !== ui.activeKitId) return;
+          if (kRes?.kit) {
             ui.activeKit = kRes.kit;
           }
           paint();
@@ -790,7 +799,8 @@ export function renderAssetKits(root, ctx, params = {}) {
         }
       }
     } catch {
-      stopBatchGenPoll();
+      // A transient failure must not leave a card permanently disabled.
+      if (ui.batchGenJob?.status !== "running") stopBatchGenPoll();
     } finally {
       batchGenPolling = false;
     }
@@ -798,8 +808,10 @@ export function renderAssetKits(root, ctx, params = {}) {
 
   async function openBatchGenerateModal(kit, selected, failures = null) {
     if (!kit) return;
-    const allItems = generationTargets(selected, ui.chapterFilterKeys, currentLook, failures);
-    if (!allItems.length) return;
+    const allItems = generationTargets(selected, ui.chapterFilterKeys, currentLook, failures)
+      .filter(it => !generationState(generationKey(it.kind, it.item, it.lookId)));
+    if (!allItems.length) return toast("所选目标已在生图队列中");
+    const running = ui.batchGenJob?.kitId === kit.id && ui.batchGenJob.status === "running";
     try {
       const [styles, modRes, createMod] = await Promise.all([
         ensureStylesCatalog(),
@@ -812,7 +824,7 @@ export function renderAssetKits(root, ctx, params = {}) {
     try { savedImgModel = localStorage.getItem(AK_BATCH_IMG_MODEL_KEY) || ""; } catch {}
     let modelRef = savedImgModel || modRes?.defaultModel || "";
     let resolution = "1k";
-    let concurrency = 3;
+    let concurrency = running ? ui.batchGenJob.concurrency || 3 : 3;
     let includeExtraLooks = selected.some(it => it.allLooks);
     if (includeExtraLooks) skipExisting = true;
 
@@ -875,6 +887,8 @@ export function renderAssetKits(root, ctx, params = {}) {
       el("option", { value: "1", selected: concurrency === 1 }, "1 路串行"),
       el("option", { value: "4", selected: concurrency === 4 }, "4 路并发")
     );
+    concSel.disabled = running;
+    if (running) concSel.title = "沿用当前队列的并发数";
     concSel.addEventListener("change", () => { concurrency = Number(concSel.value) || 3; });
 
     const skipChk = el("input", { type: "checkbox", checked: skipExisting });
@@ -906,6 +920,7 @@ export function renderAssetKits(root, ctx, params = {}) {
           skipExisting,
           includeExtraLooks,
         });
+        generationEpoch++;
         ui.batchGenJob = res?.job || null;
         if (ui.batchGenJob?.id) _notifiedKitBatchJobs.delete(ui.batchGenJob.id);
         ui.lastBatchGenCompleted = 0;
@@ -915,9 +930,8 @@ export function renderAssetKits(root, ctx, params = {}) {
         stopBatchGenPoll();
         ui.batchGenPollTimer = setInterval(() => void pollBatchGenStatus(), 2000);
         paint();
-        syncBatchGenBanner();
-        syncCardGeneratingVisuals();
-        toast(`✓ 已开始批量生图（共 ${ui.batchGenJob?.total || itemsPayload.length} 张，可切去其他页面后台运行）`);
+        void pollBatchGenStatus();
+        toast(`已提交 ${itemsPayload.length} 张，可继续选择其他资产`);
       } catch (e) {
         startBtn.disabled = false;
         syncSummary();
@@ -1102,8 +1116,8 @@ export function renderAssetKits(root, ctx, params = {}) {
     const label = reviewLabel(item, target);
     const job = ui.batchGenJob?.kitId === ui.activeKitId ? ui.batchGenJob : null;
     const failed = job?.failedKeys?.[kind === "character" ? key + ":" + target.id : key];
-    const active = job?.status === "running" && job.activeKeys?.includes(key);
-    const card = el("div", { class: "nsas-item" + (active ? " is-generating" : "") + (check.checked ? " is-checked" : ""), "data-ak-key": key,
+    const genKey = generationKey(kind, item, target !== item ? target.id : "");
+    const card = el("div", { class: "nsas-item" + (check.checked ? " is-checked" : ""), "data-ak-key": key, "data-ak-target": genKey,
       onClick: e => {
         if (e.target.closest("button, input, textarea, select, label")) return;
         if (ui.selectedKeys.size || e.ctrlKey || e.metaKey || e.shiftKey) { check.focus({ preventScroll: true }); pick(e); }
@@ -1114,7 +1128,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         item.scope ? el("span", { class: "ani-info-chip" }, ({ core: "核心", arc: "本篇", ephemeral: "龙套" })[item.scope] || item.scope) : null,
         label ? el("span", { class: "ak-status" }, label) : null,
         el("button", { type: "button", class: "pc-link-btn", onClick: open }, "详情")),
-      select, edit,
+      select, el("div", { class: "ak-text-media" }, edit),
       failed ? el("span", { class: "muted", title: failed }, "上次生成失败，可重试") : null,
       el("div", { class: "row ak-text-head" },
         el("span", { class: "muted" }, `${item.chapterKeys?.length || 0} 章`),
@@ -1146,7 +1160,7 @@ export function renderAssetKits(root, ctx, params = {}) {
           },
         }) : null,
         el("button", { type: "button", class: "btn btn-sm", onClick: () => void save() }, "保存"),
-        el("button", { type: "button", class: "btn btn-sm btn-primary", disabled: ui.batchGenJob?.status === "running", onClick: async () => {
+        el("button", { type: "button", class: "btn btn-sm btn-primary ak-generate-one", onClick: async () => {
           const saved = drafts.has(draftKey) ? await save() : item;
           if (saved) void openBatchGenerateModal(ui.activeKit, [{ kind, item: saved, hasImg: Boolean(img), force: true }]);
         } }, failed ? "重试" : img ? "重新生图" : "生图")
@@ -1166,7 +1180,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         if (select) select.disabled = busy;
         if (!busy && drafts.has(draftKey)) edit.value = drafts.get(draftKey);
         for (const action of card.querySelectorAll(".btn")) {
-          action.disabled = busy || (action.classList.contains("btn-primary") && ui.batchGenJob?.status === "running");
+          action.disabled = busy || (action.classList.contains("ak-generate-one") && Boolean(generationState(genKey)));
         }
       };
       designViews.set(designKey, syncDesign);
@@ -1975,16 +1989,12 @@ export function renderAssetKits(root, ctx, params = {}) {
           )
         : el("div", { class: "ak-drawer-hero is-empty" }, "暂无定妆图（点击下方生成或上传）");
 
-      const activeLookSet = new Set();
-      if (ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === kit.id) {
-        (ui.batchGenJob.activeLookKeys || []).forEach((k) => activeLookSet.add(k));
-      }
       const filmstrip = el("div", { class: "ak-filmstrip" },
         ...looks.map((lk, li) => {
           const t = lk.refSpecs?.[0]?.path || lk.refSpecs?.[0]?.localPath || "";
           const lkSt = findStyleObj(ui.stylesCatalog, lk.styleId);
           const lkKey = `character:${item.id}:${lk.id}`;
-          const isLkGen = activeLookSet.has(lkKey);
+          const isLkGen = Boolean(generationState(lkKey));
           const dmObj = li > 0 || lk.sourceLookId ? LOOK_DERIVE_MODES.find((x) => x.key === resolveLookDeriveMode(lk, li === 0)) : null;
           return el("button", {
             type: "button",
@@ -2107,7 +2117,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       if (lookSourceId === activeLook.id) lookSourceId = "";
 
       const missingLooksCnt = looks.filter(lk => lk.needsUpdate || !(lk.refSpecs?.[0]?.path || lk.refSpecs?.[0]?.localPath)).length;
-      const isKitBatchRunning = ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === kit.id;
+      const isKitBatchRunning = looks.every(l => generationState(generationKey(kind, item, l.id)) || (!l.needsUpdate && (l.refSpecs?.[0]?.path || l.refSpecs?.[0]?.localPath)));
       const batchLooksBtn = looks.length > 1 && missingLooksCnt > 0 ? el("button", {
         type: "button",
         class: "btn btn-sm",
@@ -2447,9 +2457,55 @@ export function renderAssetKits(root, ctx, params = {}) {
     return el("aside", { class: "ak-drawer" }, head, body, foot);
   }
 
+  // The article grid may be partly clipped by the surrounding chapter panel.
+  function visibleGridCenter(viewport) {
+    const bounds = viewport.getBoundingClientRect();
+    const panel = viewport.closest(".nsas-shell")?.getBoundingClientRect();
+    const top = Math.max(bounds.top, panel?.top || 0, 0);
+    const bottom = Math.min(bounds.bottom, panel?.bottom ?? innerHeight, innerHeight);
+    return { top, bottom, x: bounds.left + viewport.clientWidth / 2, y: (top + bottom) / 2 };
+  }
+
+  let locatedKey = "";
+  function switchMode(next) {
+    if (next === mode) return;
+    const viewport = root.querySelector(".ak-content");
+    const center = visibleGridCenter(viewport);
+    let anchor = "", best = Infinity;
+    for (const card of viewport.querySelectorAll("[data-ak-key]")) {
+      const rect = card.getBoundingClientRect();
+      if (rect.bottom <= center.top || rect.top >= center.bottom) continue;
+      // When columns change, the previous anchor can move sideways within
+      // the centered row. Keep it on an immediate trip back to the other view.
+      const sameRow = rect.top <= center.y && rect.bottom >= center.y;
+      const distance = sameRow && locatedKey === card.dataset.akKey ? -1
+        : Math.hypot(rect.left + rect.width / 2 - center.x, rect.top + rect.height / 2 - center.y);
+      if (distance < best) {
+        best = distance;
+        anchor = card.dataset.akKey;
+      }
+    }
+    locatedKey = anchor;
+    mode = next;
+    try { localStorage.setItem(modeKey, next); } catch {}
+    paint();
+    const grid = root.querySelector(".ak-content");
+    const target = anchor && Array.from(grid.querySelectorAll("[data-ak-key]")).find(c => c.dataset.akKey === anchor);
+    if (target) {
+      const rect = target.getBoundingClientRect();
+      grid.scrollTop += rect.top + rect.height / 2 - visibleGridCenter(grid).y;
+      target.classList.add("ak-located");
+      setTimeout(() => target.classList.remove("ak-located"), 1600);
+    }
+    root.querySelector(".ak-mode .active")?.focus({ preventScroll: true });
+  }
+
   function paint() {
     if (disposed) return;
     designViews.clear();
+    const editor = root.contains(document.activeElement) && document.activeElement.matches(".ak-text-media textarea")
+      ? document.activeElement : null;
+    const editingKey = editor?.closest("[data-ak-target]")?.dataset.akTarget;
     const scroll = root.querySelector(".ak-content")?.scrollTop || 0;
     clear(root);
     const kit = ui.activeKit;
@@ -2549,23 +2605,6 @@ export function renderAssetKits(root, ctx, params = {}) {
 
     // Main area
     const main = el("section", { class: "ak-main" });
-    const retNovel = params?.returnToNovel && params.returnToNovel.projectDir ? params.returnToNovel : null;
-    if (retNovel) {
-      const chHint = retNovel.chapterTitle ? ` · ${retNovel.chapterTitle}` : "";
-      main.appendChild(el("div", { class: "ak-return-bar" },
-        el("span", null, `正在为《${retNovel.title || "小说项目"}》${chHint} 准备资产与定妆`),
-        el("button", {
-          type: "button",
-          class: "btn btn-sm btn-primary",
-          onClick: () => ctx?.go?.("article", {
-            mode: "novel",
-            novelProjectDir: retNovel.projectDir,
-            novelTab: retNovel.tab || "rewrite",
-            novelChapterKey: retNovel.chapterKey || "",
-          }),
-        }, `← 返回《${retNovel.title || "小说"}》继续转漫画`)
-      ));
-    }
     if (!kit) {
       main.appendChild(el("div", { class: "muted", style: { padding: "40px", textAlign: "center" } }, "正在加载资产库…"));
     } else if (ui.showTrash) {
@@ -2811,6 +2850,7 @@ export function renderAssetKits(root, ctx, params = {}) {
             const pKey = `prompt:${pm.id}`;
             const isChecked = ui.selectedKeys.has(pKey);
             pGrid.appendChild(el("div", {
+              "data-ak-key": pKey,
               class: "ak-prompt-card" + (ui.drawerItem?.kind === "prompt" && ui.drawerItem?.itemId === pm.id ? " is-active" : "") + (isChecked ? " is-checked" : ""),
               onClick: (event) => {
                 if (ui.selectedKeys.size || event.ctrlKey || event.metaKey || event.shiftKey) return togglePick(pKey, event);
@@ -2869,14 +2909,13 @@ export function renderAssetKits(root, ctx, params = {}) {
               () => { ui.drawerItem = { kind, itemId: item.id, lookId: target.id }; paint(); }, cKey, img, e => togglePick(cKey, e)));
             return;
           }
-          const isBatchActive = ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === kit.id && (ui.batchGenJob.activeKeys || []).includes(cKey);
-          const isGenerating = isBatchActive;
           const failErr = (ui.batchGenJob?.kitId === kit.id && ui.batchGenJob?.failedKeys?.[kind === "character" ? cKey + ":" + target.id : cKey]) || "";
           grid.appendChild(el("div", {
             role: "button",
             tabindex: "0",
             "data-ak-key": cKey,
-            class: `ak-card is-${kind}${isSel ? " is-active" : ""}${isChecked ? " is-checked" : ""}${isGenerating ? " is-generating" : ""}`,
+            "data-ak-target": generationKey(kind, item, target !== item ? target.id : ""),
+            class: `ak-card is-${kind}${isSel ? " is-active" : ""}${isChecked ? " is-checked" : ""}`,
             onClick: openDrawer,
             onKeydown: (e) => {
               if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
@@ -2889,13 +2928,7 @@ export function renderAssetKits(root, ctx, params = {}) {
               img ? el("img", { src: localImg(img), alt: title, onError: e => {
                 e.currentTarget.replaceWith(el("div", { class: "ak-card-empty" }, "图片加载失败"));
               } }) : el("div", { class: "ak-card-empty" }, kind === "prompt" ? "提示词" : "暂无图片"),
-              isGenerating ? el("div", { class: "ak-card-gen-overlay" },
-                el("span", { class: "ak-card-gen-badge" },
-                  el("span", { class: "ak-card-gen-dot", "aria-hidden": "true" }),
-                  "绘制中…"
-                )
-              ) : null,
-              !isGenerating && failErr ? el("span", { class: "ak-card-fail-badge", title: failErr }, "⚠ 生图失败") : null,
+              failErr ? el("span", { class: "ak-card-fail-badge", title: failErr }, "⚠ 生图失败") : null,
               selectionCheck(cKey, title, "ak-card-check"),
               img ? el("button", {
                 type: "button",
@@ -3021,7 +3054,7 @@ export function renderAssetKits(root, ctx, params = {}) {
           el("div", { class: "tabs ak-mode", "aria-label": "资产显示模式" },
             ...[["text", "文字"], ["image", "图片"]].map(([id, label]) => el("button", {
               type: "button", class: "tab" + (mode === id ? " active" : ""), "aria-pressed": String(mode === id),
-              onClick: () => { mode = id; try { localStorage.setItem(modeKey, id); } catch {} paint(); root.querySelector(".ak-mode .active")?.focus({ preventScroll: true }); },
+              onClick: () => switchMode(id),
             }, label)))
       );
       const toolbar = el("div", { class: "ak-toolbar" },
@@ -3078,10 +3111,10 @@ export function renderAssetKits(root, ctx, params = {}) {
           );
           if (selected.length) actions.appendChild(el("button", {
             type: "button", class: "btn btn-sm btn-primary",
-            disabled: isBatchGenRunning || ui.batchDeleting,
+            disabled: ui.batchDeleting,
             title: "仅为选中的角色、道具和场景生图",
             onClick: () => void openBatchGenerateModal(kit, selected),
-          }, isBatchGenRunning ? "批量生图中…" : `批量生图 (${selected.length})`));
+          }, `批量生图 (${selected.length})`));
         } else {
           const failures = ui.batchGenJob?.kitId === kit.id && ui.batchGenJob.failedKeys;
           if (!isBatchGenRunning && failures && Object.keys(failures).length) {
@@ -3124,7 +3157,23 @@ export function renderAssetKits(root, ctx, params = {}) {
     const shell = el("div", { class: "ak-shell" + (embedded ? " is-embedded" : "") + (drawer ? " has-drawer" : "") }, embedded ? null : leftRail, main, drawer);
     root.appendChild(shell);
     const viewport = shell.querySelector(".ak-content");
-    if (viewport) viewport.scrollTop = scroll;
+    if (viewport) {
+      viewport.scrollTop = scroll;
+      if (editingKey) {
+        const card = Array.from(viewport.querySelectorAll("[data-ak-target]")).find(c => c.dataset.akTarget === editingKey);
+        const next = card?.querySelector(".ak-text-media textarea");
+        if (next) {
+          next.focus({ preventScroll: true });
+          next.setSelectionRange(editor.selectionStart, editor.selectionEnd);
+          next.scrollTop = editor.scrollTop;
+        }
+      }
+      viewport.addEventListener("pointerdown", e => {
+        const card = e.target.closest("[data-ak-key]");
+        if (card) locatedKey = card.dataset.akKey;
+      });
+    }
+    syncCardGeneratingVisuals();
   }
 
   params.onRefreshReady?.(loadActiveKit);

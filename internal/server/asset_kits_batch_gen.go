@@ -28,7 +28,21 @@ type assetKitBatchGenReq struct {
 	IncludeExtraLooks bool                     `json:"includeExtraLooks"` // default false
 }
 
+// Submissions for a running kit share the same concurrency limit and cancellation.
+// All mutable fields except the semaphore are guarded by assetKitBatchGenMu.
+type assetKitBatchRun struct {
+	ctx         context.Context
+	started     time.Time
+	sem         chan struct{}
+	submissions int
+	active      map[string]int
+	looks       map[string]int
+	labels      map[string]string
+}
+
 type assetKitBatchGenJob struct {
+	run            *assetKitBatchRun
+	PendingKeys    map[string]bool    `json:"pendingKeys,omitempty"` // queued or running, by exact target
 	ID             string             `json:"id"`
 	KitID          string             `json:"kitId"`
 	Status         string             `json:"status"` // running | done | stopped | error
@@ -51,6 +65,11 @@ type assetKitBatchGenJob struct {
 
 func cloneAssetKitBatchGenJob(j *assetKitBatchGenJob) assetKitBatchGenJob {
 	cp := *j
+	cp.run = nil
+	cp.PendingKeys = make(map[string]bool, len(j.PendingKeys))
+	for k := range j.PendingKeys {
+		cp.PendingKeys[k] = true
+	}
 	if len(j.ActiveKeys) > 0 {
 		cp.ActiveKeys = append([]string(nil), j.ActiveKeys...)
 	}
@@ -632,13 +651,6 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 
 	s.assetKitMu.Lock()
 	defer s.assetKitMu.Unlock()
-	assetKitBatchGenMu.Lock()
-	if cur, ok := assetKitBatchGenJobs[kitID]; ok && cur.Status == "running" {
-		assetKitBatchGenMu.Unlock()
-		return nil, bad("该资产库已有批量生图任务正在运行，请等待完成或先终止")
-	}
-	assetKitBatchGenMu.Unlock()
-
 	kit, err := s.loadAssetKitDocUnlocked(kitID)
 	if err != nil || kit == nil {
 		return nil, notFound("未找到指定的资产库")
@@ -648,6 +660,29 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 	if totalImgs == 0 {
 		return nil, bad("所选条目均已有图片（如需重绘请取消勾选「跳过已有图片」）")
 	}
+
+	// assetKitMu serializes submissions and result writes. Do not hold the
+	// global job mutex across disk I/O.
+	keys := make([]string, 0, totalImgs)
+	for _, unit := range units {
+		for _, step := range unit.steps {
+			key := step.kind + ":" + step.itemID
+			if step.kind == "character" && step.lookID != "" {
+				key += ":" + step.lookID
+			}
+			keys = append(keys, key)
+		}
+	}
+	assetKitBatchGenMu.Lock()
+	if cur := assetKitBatchGenJobs[kitID]; cur != nil && cur.Status == "running" {
+		for _, key := range keys {
+			if cur.PendingKeys[key] {
+				assetKitBatchGenMu.Unlock()
+				return nil, bad("选中的资产或造型已在生图队列中，请勿重复提交")
+			}
+		}
+	}
+	assetKitBatchGenMu.Unlock()
 
 	confirmBatchAssets(kit, units)
 	if _, err := s.saveAssetKitDocUnlocked(kit); err != nil {
@@ -668,34 +703,40 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 	worldSummary := strings.TrimSpace(kit.Summary)
 	modelRef := strings.TrimSpace(req.ModelRef)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	started := time.Now()
-	now := started.UTC().Format(time.RFC3339)
-	job := &assetKitBatchGenJob{
-		ID:          "akg_" + newShortID(),
-		KitID:       kitID,
-		Status:      "running",
-		Total:       totalImgs,
-		Skipped:     skipped,
-		Concurrency: concurrency,
-		FailedKeys:  map[string]string{},
-		StartedAt:   now,
-		UpdatedAt:   now,
-		cancel:      cancel,
-	}
 	assetKitBatchGenMu.Lock()
+	job := assetKitBatchGenJobs[kitID]
+	now := time.Now()
+	if job == nil || job.Status != "running" || job.run.ctx.Err() != nil {
+		runCtx, cancel := context.WithCancel(context.Background())
+		job = &assetKitBatchGenJob{
+			ID: "akg_" + newShortID(), KitID: kitID, Status: "running",
+			Concurrency: concurrency, StartedAt: now.UTC().Format(time.RFC3339),
+			FailedKeys: map[string]string{}, PendingKeys: map[string]bool{}, cancel: cancel,
+			run: &assetKitBatchRun{ctx: runCtx, started: now, sem: make(chan struct{}, concurrency),
+				active: map[string]int{}, looks: map[string]int{}, labels: map[string]string{}},
+		}
+		assetKitBatchGenJobs[kitID] = job
+	}
+	job.Total += totalImgs
+	job.Skipped += skipped
+	job.UpdatedAt = now.UTC().Format(time.RFC3339)
+	for _, key := range keys {
+		job.PendingKeys[key] = true
+		delete(job.FailedKeys, key)
+	}
+	job.run.submissions++
 	initialJob := cloneAssetKitBatchGenJob(job)
-	assetKitBatchGenJobs[kitID] = job
 	assetKitBatchGenMu.Unlock()
 
 	go func() {
-		defer cancel()
-		sem := make(chan struct{}, concurrency)
+		ctx, sem := job.run.ctx, job.run.sem
 		var wg sync.WaitGroup
 		waitTrue := true
-		activeSet := map[string]int{}
-		activeLookSet := map[string]int{}
+		activeSet, activeLookSet := job.run.active, job.run.looks
 		syncActiveLocked := func() {
+			if job.Status != "running" {
+				return
+			}
 			keys := make([]string, 0, len(activeSet))
 			for k, cnt := range activeSet {
 				if cnt > 0 {
@@ -710,6 +751,15 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 				}
 			}
 			job.ActiveLookKeys = lKeys
+			job.CurrentLabel = ""
+			if job.Active > 1 {
+				job.CurrentLabel = fmt.Sprintf("正在绘制 %d 张", job.Active)
+			} else {
+				for _, label := range job.run.labels {
+					job.CurrentLabel = label
+					break
+				}
+			}
 		}
 
 		for _, u := range units {
@@ -752,17 +802,18 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 					}
 
 					assetKitBatchGenMu.Lock()
+					if ctx.Err() != nil {
+						assetKitBatchGenMu.Unlock()
+						return
+					}
 					job.Active++
 					activeSet[unitKey]++
 					if lookKey != "" {
 						activeLookSet[lookKey]++
 					}
+					targetKey := firstStr(lookKey, unitKey)
+					job.run.labels[targetKey] = lbl
 					syncActiveLocked()
-					if job.Active > 1 {
-						job.CurrentLabel = fmt.Sprintf("并发 %d 张（含 %s）", job.Active, lbl)
-					} else {
-						job.CurrentLabel = lbl
-					}
 					job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 					assetKitBatchGenMu.Unlock()
 
@@ -807,6 +858,9 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 							gErr = fmt.Errorf("未返回图片路径")
 						}
 					}
+					if gErr == nil && ctx.Err() != nil {
+						gErr = ctx.Err()
+					}
 					if gErr == nil {
 						stagedPath, pErr := s.persistBatchGenImageToKit(kitID, step, imgPath)
 						if pErr != nil {
@@ -820,7 +874,11 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 
 					fatal := isAssetBatchGenFatalErr(gErr)
 					assetKitBatchGenMu.Lock()
-					job.Active--
+					delete(job.PendingKeys, targetKey)
+					delete(job.run.labels, targetKey)
+					if job.Active > 0 {
+						job.Active--
+					}
 					if activeSet[unitKey] > 0 {
 						activeSet[unitKey]--
 					}
@@ -839,11 +897,10 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 						delete(job.FailedKeys, firstStr(lookKey, unitKey))
 					}
 					job.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-					assetKitBatchGenMu.Unlock()
-
 					if fatal {
-						cancel()
+						job.cancel()
 					}
+					assetKitBatchGenMu.Unlock()
 				}
 
 				// Run waves in dependency order; sibling looks inside the same wave fan out concurrently
@@ -874,10 +931,17 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 		wg.Wait()
 
 		assetKitBatchGenMu.Lock()
+		job.run.submissions--
+		if job.run.submissions > 0 {
+			assetKitBatchGenMu.Unlock()
+			return
+		}
+		defer job.cancel()
+		job.PendingKeys = nil
 		job.Active = 0
 		job.ActiveKeys = nil
 		job.ActiveLookKeys = nil
-		job.DurationMs = time.Since(started).Milliseconds()
+		job.DurationMs = time.Since(job.run.started).Milliseconds()
 		if job.Status == "running" {
 			if ctx.Err() != nil && job.LastError == "" {
 				job.Status = "stopped"
@@ -911,10 +975,12 @@ func (s *Server) assetKitBatchGenStop(_ http.ResponseWriter, r *http.Request) (a
 	kitID := strings.TrimSpace(r.PathValue("id"))
 	assetKitBatchGenMu.Lock()
 	defer assetKitBatchGenMu.Unlock()
-	if j, ok := assetKitBatchGenJobs[kitID]; ok && j.cancel != nil {
+	if j, ok := assetKitBatchGenJobs[kitID]; ok && j.Status == "running" && j.cancel != nil {
 		j.cancel()
 		j.Status = "stopped"
+		j.PendingKeys = nil
 		j.Active = 0
+		j.CurrentLabel = ""
 		j.ActiveKeys = nil
 		j.ActiveLookKeys = nil
 		j.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
