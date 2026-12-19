@@ -80,6 +80,7 @@ export async function openNovelImportModal({
     customRegex: "",
     targetRunes: 3000,
     cleanNoise: true,
+    aiDetect: true,
     modelRef: modRes?.sceneModels?.article || modRes?.defaultTextModel || "",
     split: null,
     willIndex: false,
@@ -113,6 +114,8 @@ export async function openNovelImportModal({
         const fd = new FormData();
         files.forEach((f) => fd.append("files", f, f.name));
         fd.append("strategy", "auto");
+        fd.append("aiDetect", String(st.aiDetect));
+        fd.append("modelRef", st.modelRef);
         fd.append("cleanNoise", String(st.cleanNoise));
         fd.append("targetRunes", String(st.targetRunes));
         res = await api("POST", "/api/article/novel/preview-split", fd);
@@ -124,6 +127,7 @@ export async function openNovelImportModal({
         res = await api("POST", "/api/article/novel/preview-split", {
           files: decoded,
           strategy: "auto",
+          aiDetect: st.aiDetect, modelRef: st.modelRef,
           cleanNoise: st.cleanNoise,
           targetRunes: st.targetRunes,
         });
@@ -145,13 +149,14 @@ export async function openNovelImportModal({
       return;
     }
     st.busy = true;
-    st.busyText = "正在自动识别章节结构…";
+    st.busyText = st.aiDetect ? "正在抽样识别章节格式并在本地拆章…" : "正在本地拆章…";
     paint();
     try {
       const res = await api("POST", "/api/article/novel/preview-split", {
         title: (st.pasteTitle || "").trim(),
         text: txt,
         strategy: "auto",
+        aiDetect: st.aiDetect, modelRef: st.modelRef,
         cleanNoise: st.cleanNoise,
         targetRunes: st.targetRunes,
       });
@@ -205,7 +210,7 @@ export async function openNovelImportModal({
         st.strategy = "regex";
         st.customRegex = res.split.customRegex;
       }
-      applyPreviewResponse({ ...res, title: st.title, fileName: st.fileName }, { keepStrategy: true });
+      applyPreviewResponse({ ...res, title: st.title, fileName: st.fileName });
       if (res?.reason) toast(`✨ ${res.reason}`);
     } catch (e) {
       toast(e?.message || "AI 识别失败", { type: "error" });
@@ -436,6 +441,11 @@ export async function openNovelImportModal({
 
     shell.append(
       el("div", { class: "ani-pick-wrap" },
+        el("label", { class: "row", style: { gap: "7px", fontSize: "13px" } },
+          el("input", { type: "checkbox", checked: st.aiDetect, onChange: e => { st.aiDetect = e.target.checked; } }),
+          "AI 抽样识别章节格式",
+          el("span", { class: "muted" }, "仅发送少量候选短行，全文在本地拆章")
+        ),
         dropZone,
         el("div", { class: "ani-divider" }, el("span", null, "或直接粘贴文本")),
         titleIn,
@@ -498,7 +508,7 @@ export async function openNovelImportModal({
     const aiBtn = el("button", {
       type: "button",
       class: "btn btn-sm",
-      title: "仅抽样前文与短行让 AI 识别奇葩章节格式（不发送整本，省 Token）",
+      title: "仅抽样候选短行，让 AI 识别章节格式",
       onClick: () => void runAIDetect(),
     }, "✨ AI 智能识别");
 
@@ -652,8 +662,10 @@ export async function openNovelImportModal({
         rightCol.append(
           el("div", { class: "ani-snippet-label muted" }, `开头预览（本章共 ${formatRunes(curCh.runeCount)}）`),
           el("pre", { class: "ani-snippet" }, curCh.head || "（空）"),
-          curCh.tail ? el("div", { class: "ani-snippet-label muted", style: { marginTop: "10px" } }, "结尾预览") : null,
-          curCh.tail ? el("pre", { class: "ani-snippet" }, curCh.tail) : null
+        );
+        if (curCh.tail) rightCol.append(
+          el("div", { class: "ani-snippet-label muted", style: { marginTop: "10px" } }, "结尾预览"),
+          el("pre", { class: "ani-snippet" }, curCh.tail)
         );
       }
     }
@@ -730,7 +742,7 @@ export async function openNovelImportModal({
     shell.append(
       head,
       stratBar,
-      warnBox,
+      ...(warnBox ? [warnBox] : []),
       el("div", { class: "ani-split-body" }, leftCol, rightCol),
       foot
     );
