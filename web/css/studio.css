@@ -21583,3 +21583,9 @@ dialog.sc-gallery-full[open] { display:grid; grid-template-rows:auto minmax(0,1f
 @container (max-width:840px){.scan-slip:nth-child(3){display:none}.scan-sketchbook{flex-basis:86px}}
 @container (max-width:570px){.scan-slip:nth-child(2){display:none}.scan-sketchbook{flex-basis:65px}.scan-journal{gap:8px}}
 @media(prefers-reduced-motion:reduce){.scan-paper *{animation:none!important;transition:none!important}}
+
+.ak-all-assets-btn { width:30px; height:30px; padding:5px; display:inline-flex; align-items:center; justify-content:center; }
+.ak-all-assets-btn svg { width:17px; height:17px; }
+.ak-kit-card { min-height:132px; padding:16px; text-align:left; align-items:flex-start; justify-content:center; gap:6px; border:1px solid var(--line); border-radius:16px 13px 17px 12px; background:var(--paper); color:var(--ink); box-shadow:1px 2px 0 rgba(73,51,35,.10); cursor:pointer; }
+.ak-kit-card:hover { transform:translateY(-2px) rotate(-.3deg); box-shadow:3px 5px 0 rgba(73,51,35,.14); }
+.ak-kit-card-icon { color:var(--vermillion,#bd5135); font-size:25px; }

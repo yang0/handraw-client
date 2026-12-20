@@ -18,7 +18,7 @@ function inkIcon(kind) {
   return svg;
 }
 
-export function assetGalleries(ctx, repaint, initialId) {
+export function assetGalleries(ctx, repaint, initialId, onAllMine = null) {
   let active = false, disposed = false, lastId = "", selected = "", entries = [];
   let controller, serial = 0, official = false;
   const page = el("section", { class: "ak-gallery-page" });
@@ -95,7 +95,7 @@ export function assetGalleries(ctx, repaint, initialId) {
       const heading = (name, icon, current, click, action) => el("div", { class: "ak-library-heading" + (current ? " is-current" : "") },
         el("button", { type: "button", "aria-expanded": String(current), onClick: click }, inkIcon(icon), name), action);
       return el("aside", { class: "ak-rail ak-library" },
-        heading("我的资产库", "folder", !active, () => { if (active) leave(); }),
+        heading("我的资产库", "folder", !active, () => { if (active) leave(); }, !active && onAllMine ? el("button", { type: "button", class: "ak-all-assets-btn", title: "全部我的资产库", "aria-label": "全部我的资产库", onClick: e => { e.stopPropagation(); onAllMine(); } }, inkIcon("photos")) : null),
         active ? null : mine,
         heading("官方图库", "star", active && official, () => open("__official__")),
         heading("扩展图库", "photos", active && !official, () => open(), el("button", {
