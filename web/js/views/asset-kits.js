@@ -2234,7 +2234,7 @@ export function renderAssetKits(root, ctx, params = {}) {
             el("button", { type: "button", class: "btn btn-sm", onClick: () => list.querySelectorAll("input").forEach(x => x.checked = false) }, "清空")
           ), list), [el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"), el("button", { type: "button", class: "btn btn-primary", onClick: () => { const ids = pick(); if (!ids.length) return toast("请至少选择一套造型", { type: "warn" }); closeModal(); void openBatchGenerateModal(kit, [{ kind, item, hasImg: Boolean(mainImg), allLooks: true, lookIds: ids, force: true }]); } }, "开始重绘")]);
       };
-      const isKitBatchRunning = looks.every(l => generationState(generationKey(kind, item, l.id)) || (!l.needsUpdate && (l.refSpecs?.[0]?.path || l.refSpecs?.[0]?.localPath)));
+      const isKitBatchRunning = looks.some(l => Boolean(generationState(generationKey(kind, item, l.id))));
       const batchLooksBtn = looks.length > 1 ? el("button", {
         type: "button",
         class: "btn btn-sm",
