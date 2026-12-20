@@ -170,6 +170,15 @@ func (s *Server) syncRecipesInternal(ctx context.Context) (map[string]any, error
 					q = fmt.Sprintf("?baseRevision=%d", d.RemoteRev)
 				}
 				_, err := s.Site.Send(ctx, "DELETE", "/api/v1/me/recipes/"+d.ID+q, nil)
+				if err != nil && isBaseRevisionRequired(err) {
+					if remoteRec, fErr := s.fetchRemoteRecipeByID(ctx, d.ID); fErr == nil {
+						if remoteRec == nil || remoteRec.DeletedAt != "" {
+							err = nil
+						} else if remoteRec.Revision > 0 {
+							_, err = s.Site.Send(ctx, "DELETE", fmt.Sprintf("/api/v1/me/recipes/%s?baseRevision=%d", d.ID, remoteRec.Revision), nil)
+						}
+					}
+				}
 				if err == nil || isNotFoundOrConflictDeleted(err) {
 					_ = s.DB.DeleteDocHard("recipe", d.ID)
 					_ = profile.DeleteRecipe(d.ID)
@@ -211,6 +220,24 @@ func (s *Server) syncRecipesInternal(ctx context.Context) (map[string]any, error
 				if s.resolveRecipeConflictFork(ctx, d, rec, string(ae.Raw)) {
 					conflictForks++
 					pushed++
+				}
+			} else if isBaseRevisionRequired(err) {
+				if remoteRec, fErr := s.fetchRemoteRecipeByID(ctx, d.ID); fErr == nil && remoteRec != nil {
+					if remoteRec.DeletedAt == "" && recipeWireMatchesLocal(*remoteRec, rec) {
+						saved := remoteRec.toProfileRecipe()
+						_ = profile.SaveRecipe(&saved)
+						sb, _ := json.Marshal(saved)
+						d.Name = saved.Name
+						d.Data = sb
+						d.RemoteID = saved.ID
+						d.RemoteRev = remoteRec.Revision
+						d.Dirty = false
+						_ = s.DB.PutDoc(&d)
+						pushed++
+					} else if s.resolveRecipeConflictForkFromRemote(ctx, d, rec, remoteRec) {
+						conflictForks++
+						pushed++
+					}
 				}
 			}
 			continue
@@ -312,12 +339,16 @@ func (s *Server) resolveRecipeConflictFork(ctx context.Context, d store.Doc, loc
 		Current *remoteRecipeWire `json:"current"`
 	}
 	_ = json.Unmarshal([]byte(errBody), &parsed)
-	if parsed.Current != nil && parsed.Current.ID != "" {
-		if parsed.Current.DeletedAt != "" {
+	return s.resolveRecipeConflictForkFromRemote(ctx, d, localRec, parsed.Current)
+}
+
+func (s *Server) resolveRecipeConflictForkFromRemote(ctx context.Context, d store.Doc, localRec profile.Recipe, current *remoteRecipeWire) bool {
+	if current != nil && current.ID != "" {
+		if current.DeletedAt != "" {
 			_ = s.DB.DeleteDocHard("recipe", d.ID)
 			_ = profile.DeleteRecipe(d.ID)
 		} else {
-			cloudRec := parsed.Current.toProfileRecipe()
+			cloudRec := current.toProfileRecipe()
 			_ = profile.SaveRecipe(&cloudRec)
 			cb, _ := json.Marshal(cloudRec)
 			_ = s.DB.PutDoc(&store.Doc{
@@ -326,7 +357,7 @@ func (s *Server) resolveRecipeConflictFork(ctx context.Context, d store.Doc, loc
 				Name:      cloudRec.Name,
 				Data:      cb,
 				RemoteID:  cloudRec.ID,
-				RemoteRev: parsed.Current.Revision,
+				RemoteRev: current.Revision,
 				Dirty:     false,
 			})
 		}
@@ -389,6 +420,72 @@ func (s *Server) resolveRecipeConflictFork(ctx context.Context, d store.Doc, loc
 		}
 	}
 	return true
+}
+
+func (s *Server) fetchRemoteRecipeByID(ctx context.Context, rid string) (*remoteRecipeWire, error) {
+	since := "0"
+	for pageNum := 0; pageNum < 20; pageNum++ {
+		raw, err := s.Site.Get(ctx, "/api/v1/me/recipes?limit=100&includeDeleted=1&since="+url.QueryEscape(since))
+		if err != nil {
+			return nil, err
+		}
+		var page struct {
+			Items      []remoteRecipeWire `json:"items"`
+			NextCursor string             `json:"nextCursor"`
+			HasMore    bool               `json:"hasMore"`
+		}
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return nil, err
+		}
+		for i := range page.Items {
+			if page.Items[i].ID == rid {
+				hit := page.Items[i]
+				return &hit, nil
+			}
+		}
+		if !page.HasMore || page.NextCursor == "" || page.NextCursor == since {
+			break
+		}
+		since = page.NextCursor
+	}
+	return nil, nil
+}
+
+func recipeWireMatchesLocal(remote remoteRecipeWire, local profile.Recipe) bool {
+	if strings.TrimSpace(remote.Name) != strings.TrimSpace(local.Name) ||
+		strings.TrimSpace(remote.LayoutID) != strings.TrimSpace(local.LayoutID) ||
+		strings.TrimSpace(remote.Whitespace) != strings.TrimSpace(local.Whitespace) ||
+		firstStr(strings.TrimSpace(remote.Ratio), "3:4") != firstStr(strings.TrimSpace(local.Ratio), "3:4") ||
+		firstStr(strings.TrimSpace(remote.Mode), "graphic-text") != firstStr(strings.TrimSpace(local.Mode), "graphic-text") ||
+		strings.TrimSpace(remote.Notes) != strings.TrimSpace(local.Notes) {
+		return false
+	}
+	eqSlice := func(a, b []string) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if a[i] != b[i] {
+				return false
+			}
+		}
+		return true
+	}
+	return eqSlice(remote.StyleIDs, local.StyleIDs) &&
+		eqSlice(remote.Colors, local.Colors) &&
+		eqSlice(remote.Tones, local.Tones) &&
+		eqSlice(remote.Moods, local.Moods)
+}
+
+func isBaseRevisionRequired(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ae *site.APIError
+	if !errors.As(err, &ae) || ae.Status != 400 {
+		return false
+	}
+	return ae.Code == "base_revision_required" || strings.Contains(string(ae.Raw), "base_revision_required")
 }
 
 func isNotFoundOrConflictDeleted(err error) bool {

@@ -538,15 +538,21 @@ func (s *Server) putRecipe(r *http.Request) (any, error) {
 	}
 	var remoteID string
 	var remoteRev int
+	recipeSyncMu.Lock()
 	if existing, err := s.DB.GetDoc("recipe", rec.ID); err == nil {
 		remoteID = existing.RemoteID
 		remoteRev = existing.RemoteRev
+	}
+	if remoteRev == 0 && rec.Remote != nil && rec.Remote.Revision > 0 && (rec.Remote.ID == "" || rec.Remote.ID == rec.ID) {
+		remoteID = firstStr(remoteID, rec.ID)
+		remoteRev = rec.Remote.Revision
 	}
 	if remoteID != "" {
 		rec.Remote = &profile.RecipeRemote{ID: remoteID, Revision: remoteRev}
 	}
 	rec.SyncStatus = "pending"
 	if err := profile.SaveRecipe(&rec); err != nil {
+		recipeSyncMu.Unlock()
 		return nil, bad(err.Error())
 	}
 	b, _ := json.Marshal(rec)
@@ -560,6 +566,7 @@ func (s *Server) putRecipe(r *http.Request) (any, error) {
 		Dirty:     true,
 		Deleted:   false,
 	})
+	recipeSyncMu.Unlock()
 	if s.Site.LoggedIn() && settings.Get().AutoSyncResources {
 		go func() { _, _ = s.syncRecipesInternal(context.Background()) }()
 	}
@@ -823,16 +830,20 @@ func (s *Server) mineDelete(w http.ResponseWriter, r *http.Request) (any, error)
 	kind := normMineKind(r.PathValue("kind"))
 	id := r.PathValue("id")
 	if kind == "recipe" {
+		recipeSyncMu.Lock()
 		_ = profile.DeleteRecipe(id)
+		shouldSync := false
 		if doc, err := s.DB.GetDoc("recipe", id); err == nil && doc.RemoteID != "" {
 			doc.Deleted = true
 			doc.Dirty = true
 			_ = s.DB.PutDoc(&doc)
-			if s.Site.LoggedIn() && settings.Get().AutoSyncResources {
-				go func() { _, _ = s.syncRecipesInternal(context.Background()) }()
-			}
+			shouldSync = true
 		} else {
 			_ = s.DB.DeleteDocHard("recipe", id)
+		}
+		recipeSyncMu.Unlock()
+		if shouldSync && s.Site.LoggedIn() && settings.Get().AutoSyncResources {
+			go func() { _, _ = s.syncRecipesInternal(context.Background()) }()
 		}
 		return okv, nil
 	}
