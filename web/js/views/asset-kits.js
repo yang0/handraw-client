@@ -1404,6 +1404,7 @@ export function renderAssetKits(root, ctx, params = {}) {
     if (!ui.activeKitId) return;
     if (ui.activeKit?.id !== ui.activeKitId) {
       statusFilter = "all";
+  let showExtras = false;
       ui.drawerItem = null;
       chosenLooks.clear();
       ui.chapterFilterKeys = [];
@@ -2985,6 +2986,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         const grid = el("div", { class: mode === "text" ? "nsas-grid" : "ak-grid" });
         const galleryItems = [];
         const pushCard = (kind, item, img, title, sub, pill) => {
+          if (!showExtras && item.scope === "ephemeral") return;
           const cKey = `${kind}:${item.id}`;
           const target = kind === "character" ? currentLook(item) : item;
           const status = reviewLabel(item, target);
@@ -3161,6 +3163,7 @@ export function renderAssetKits(root, ctx, params = {}) {
           el("select", { class: "select select-sm", "aria-label": "资产状态", onChange: e => { statusFilter = e.target.value; paint(); } },
             ...["all", "待确认", "待更新", "待核对"].map(value => el("option", { value, selected: value === statusFilter }, value === "all" ? "全部状态" : value))),
           embedded && params.currentChapterKey ? el("button", { type: "button", class: "btn btn-sm", onClick: () => void applyKitChapterFilter(kit, [params.currentChapterKey]) }, "本章") : null,
+          el("button", { type: "button", class: "btn btn-sm" + (showExtras ? " btn-primary" : ""), "aria-pressed": String(showExtras), title: showExtras ? "隐藏龙套资产" : "显示龙套资产", onClick: () => { showExtras = !showExtras; ui.selectedKeys.clear(); paint(); } }, showExtras ? "隐藏龙套" : "显示龙套"),
           hasLinkedNovel ? el("button", {
             type: "button",
             class: "btn btn-sm",

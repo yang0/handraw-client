@@ -4,6 +4,9 @@ import { api, clear, closeModal, el, showModal, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { renderAssetKits } from "./asset-kits.js";
 
+const NOVEL_SCAN_MODEL_KEY = "handraw.novelAssetScan.model.v1";
+const NOVEL_SCAN_FAST_MODEL_KEY = "handraw.novelAssetScan.fastModel.v1";
+
 const _notifiedScanJobs = new Set();
 
 const WORLD_PRESETS = [
@@ -77,8 +80,8 @@ export function renderNovelAssetsScan(host, {
     genre: manifest?.genre || "",
     eraSpec: manifest?.eraSpec || "",
     worldSetting: manifest?.worldSetting || "",
-    modelRef: modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
-    fastModelRef: "",
+    modelRef: (() => { try { return localStorage.getItem(NOVEL_SCAN_MODEL_KEY) || ""; } catch { return ""; } })() || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+    fastModelRef: (() => { try { return localStorage.getItem(NOVEL_SCAN_FAST_MODEL_KEY) || ""; } catch { return ""; } })(),
     designEphemeral: false,
     job: null,
     report: null,
@@ -404,14 +407,14 @@ export function renderNovelAssetsScan(host, {
 
     const modelWrap = el("div", { class: "row", style: { alignItems: "center", gap: "8px", flexWrap: "wrap" } });
     try {
-      const fmp = createTextModelPicker(modRes, st.fastModelRef, "canvas", (v) => { st.fastModelRef = v; }, { allowEmpty: true });
+      const fmp = createTextModelPicker(modRes, st.fastModelRef, "canvas", (v) => { st.fastModelRef = v; try { localStorage.setItem(NOVEL_SCAN_FAST_MODEL_KEY, v || ""); } catch {} }, { allowEmpty: true });
       if (fmp?.el) {
         modelWrap.append(el("label", { class: "row", style: { alignItems: "center", gap: "4px", fontSize: "11.5px" }, title: "阶段 1 抽取名单与线索的快速模型（可选，留空则共用右侧设计模型；建议选 Flash / Turbo 类快模型）" },
           el("span", { class: "muted", style: { whiteSpace: "nowrap" } }, "快扫"),
           fmp.el
         ));
       }
-      const mp = createTextModelPicker(modRes, st.modelRef, "canvas", (v) => { st.modelRef = v; }, { allowEmpty: true });
+      const mp = createTextModelPicker(modRes, st.modelRef, "canvas", (v) => { st.modelRef = v; try { localStorage.setItem(NOVEL_SCAN_MODEL_KEY, v || ""); } catch {} }, { allowEmpty: true });
       if (mp?.el) {
         modelWrap.append(el("label", { class: "row", style: { alignItems: "center", gap: "4px", fontSize: "11.5px" }, title: "阶段 2 生成完整概念美术设计的模型" },
           el("span", { class: "muted", style: { whiteSpace: "nowrap" } }, "设计"),
