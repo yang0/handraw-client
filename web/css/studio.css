@@ -21633,3 +21633,16 @@ dialog.sc-gallery-full[open] { display:grid; grid-template-rows:auto minmax(0,1f
 .ak-look-pick-copy { min-width:0; }
 .ak-look-pick-copy strong { color:#493323; font-size:14px; }
 .ak-look-pick-status { color:#9a7758; font-size:11px; }
+
+/* Capsule selection for look regeneration */
+.ak-look-select-modal .ak-look-pick-list { display:flex; flex-wrap:wrap; align-content:flex-start; gap:9px; max-height:45vh; padding:12px; border:0; background:transparent; box-shadow:none; }
+.ak-look-select-modal .ak-look-pick-row { position:relative; min-height:0; flex:1 1 145px; max-width:100%; padding:9px 13px; border:1px solid #ddc5ad; border-radius:999px; background:#fffdf8; box-shadow:1px 2px 0 rgba(100,68,40,.08); transition:transform .16s ease,background .16s ease,border-color .16s ease,box-shadow .16s ease; }
+.ak-look-select-modal .ak-look-pick-row:hover { background:#fff4e8; border-color:#c98267; transform:translateY(-1px); box-shadow:2px 3px 0 rgba(100,68,40,.12); }
+.ak-look-select-modal .ak-look-pick-row:has(input:checked) { background:#bd5135; border-color:#bd5135; color:#fffaf2; box-shadow:2px 3px 0 rgba(117,47,27,.18); }
+.ak-look-select-modal .ak-look-pick-row input { width:18px; height:18px; border-radius:50%; border-color:#b99679; }
+.ak-look-select-modal .ak-look-pick-row input:checked { background:#fffaf2; border-color:#fffaf2; }
+.ak-look-select-modal .ak-look-pick-row input:checked::after { color:#bd5135; }
+.ak-look-select-modal .ak-look-pick-copy { min-width:0; }
+.ak-look-select-modal .ak-look-pick-copy strong { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:inherit; }
+.ak-look-select-modal .ak-look-pick-status { color:#9a7758; white-space:nowrap; }
+.ak-look-select-modal .ak-look-pick-row:has(input:checked) .ak-look-pick-status { color:#ffe2d0; }
