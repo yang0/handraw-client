@@ -539,6 +539,7 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 		OnError       *string            `json:"onError"`
 		VisualConfig   *BatchVisualConfig    `json:"visualConfig"`
 		CopyConfig     *BatchCopyConfig      `json:"copyConfig"`
+		PlanSkillIDs   *[]string             `json:"planSkillIds"`
 		NovelAutopilot *NovelAutopilotConfig `json:"novelAutopilot"`
 		TopicFilePath  *string               `json:"topicFilePath"`
 		ApplyToFailed bool               `json:"applyToFailed"`
@@ -614,6 +615,15 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 	}
 	if req.CopyConfig != nil {
 		b.CopyConfig = *req.CopyConfig
+	}
+	if req.PlanSkillIDs != nil {
+		cleaned := make([]string, 0, len(*req.PlanSkillIDs))
+		for _, id := range *req.PlanSkillIDs {
+			if id = strings.TrimSpace(id); id != "" {
+				cleaned = append(cleaned, id)
+			}
+		}
+		b.PlanSkillIDs = cleaned
 	}
 	if req.NovelAutopilot != nil {
 		b.NovelAutopilot = req.NovelAutopilot

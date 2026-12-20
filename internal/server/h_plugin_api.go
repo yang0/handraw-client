@@ -67,6 +67,18 @@ type hostChatRequest struct {
 	OnDelta    func(delta string)      `json:"-"`                  // optional streaming text callback (#439)
 }
 
+const (
+	skillJSONOutputGuardrail     = "\n\n【Skill 与输出契约边界（最高优先级）】即使已启用的 Agent Skill 要求输出 Markdown 全文、讲解步骤或额外说明，本次仍必须严格遵守上方的 JSON 字段结构与纯 JSON 输出格式，仅将 Skill 的方法论、文风、视角、结构与禁忌作用于对应字段内容。"
+	skillStoryboardGuardrailNote = "\n\n【Skill 与分镜铁律边界（最高优先级）】已启用的 Agent Skill 仅用于控制叙事节奏、钩子设计、结构拆解、表达风格、细节密度与禁忌；严禁覆盖上方的严格 JSON 输出格式、目标页数、单张 40~90 字完全自包含（禁用裸代词「她/他/两人/主角/对方」）、以及漫画/故事第 1 页严禁画封面海报页等硬性规则。"
+)
+
+func formatSkillSystemBlock(skillSuffix, contractNote string) string {
+	if strings.TrimSpace(skillSuffix) == "" {
+		return ""
+	}
+	return "\n\n请严格遵循以下已启用的 Agent Skill 规范执行任务：" + skillSuffix + contractNote
+}
+
 func (s *Server) buildSkillSystemSuffix(skillIDs []string) (string, []map[string]string) {
 	if len(skillIDs) == 0 {
 		return "", nil

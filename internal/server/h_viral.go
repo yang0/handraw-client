@@ -1704,7 +1704,8 @@ func (s *Server) viralAnalyze(_ http.ResponseWriter, r *http.Request) (any, erro
 		return nil, bad("爆款数据损坏")
 	}
 	var req struct {
-		ModelRef string `json:"modelRef"`
+		ModelRef string   `json:"modelRef"`
+		SkillIDs []string `json:"skillIds,omitempty"`
 	}
 	_ = decode(r, &req)
 
@@ -1759,10 +1760,10 @@ func (s *Server) viralAnalyze(_ http.ResponseWriter, r *http.Request) (any, erro
 		}
 	}
 
-	rawOut, _, err := s.runRemixLLM(r.Context(), capability, req.ModelRef, promptText, imageURLs, imagePaths, 1800, "viral_analyze")
+	rawOut, _, err := s.runRemixLLMWithSkills(r.Context(), capability, req.ModelRef, "", promptText, imageURLs, imagePaths, 1800, "viral_analyze", req.SkillIDs)
 	if err != nil && capability == "vision" {
 		// Graceful fallback to text-only if user only has a text model configured.
-		rawOut, _, err = s.runRemixLLM(r.Context(), "text", req.ModelRef, promptText, nil, nil, 1800, "viral_analyze")
+		rawOut, _, err = s.runRemixLLMWithSkills(r.Context(), "text", req.ModelRef, "", promptText, nil, nil, 1800, "viral_analyze", req.SkillIDs)
 	}
 	if err != nil {
 		return nil, bad("AI 拆解失败：" + err.Error())

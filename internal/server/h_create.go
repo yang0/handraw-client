@@ -2218,8 +2218,9 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 		CoverRatio   string `json:"coverRatio"`
 		InlineRatio  string `json:"inlineRatio"`
 		IncludeCover *bool  `json:"includeCover"`
-		PlanScope    string `json:"planScope"` // both | cover | inline
-		ModelRef     string `json:"modelRef"`
+		PlanScope    string   `json:"planScope"` // both | cover | inline
+		ModelRef     string   `json:"modelRef"`
+		SkillIDs     []string `json:"skillIds,omitempty"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -2248,6 +2249,7 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 		// rather than inheriting a global local CLI harness (#429).
 		route = aiRoute{Mode: "auto"}
 	}
+	skillSuffix, _ := s.buildSkillSystemSuffix(body.SkillIDs)
 	planMsgs := buildArticlePlanMessages(body.Title, body.Content, planScope)
 	if len(planMsgs) > 0 {
 		var catSnap communityCatalogSnapshot
@@ -2257,6 +2259,11 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 		if catBlock := buildCompactCatalogBlock(s.Pack(), catSnap); catBlock != "" {
 			if sysStr, ok := planMsgs[0].Content.(string); ok {
 				planMsgs[0].Content = sysStr + "\n\n" + catBlock
+			}
+		}
+		if skillSuffix != "" {
+			if sysStr, ok := planMsgs[0].Content.(string); ok {
+				planMsgs[0].Content = sysStr + formatSkillSystemBlock(skillSuffix, skillJSONOutputGuardrail)
 			}
 		}
 	}
@@ -2316,6 +2323,9 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 		}), nil
 	}
 	planWithSite := func() (map[string]any, error) {
+		if skillSuffix != "" {
+			return planWithSiteAIChat()
+		}
 		if res, err := planWithSiteEndpoint(); err == nil {
 			return res, nil
 		} else {
@@ -2695,8 +2705,9 @@ func (s *Server) articleExport(w http.ResponseWriter, r *http.Request) (any, err
 
 func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
-		Prompt   string `json:"prompt"`
-		ModelRef string `json:"modelRef"`
+		Prompt   string   `json:"prompt"`
+		ModelRef string   `json:"modelRef"`
+		SkillIDs []string `json:"skillIds,omitempty"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -2704,12 +2715,21 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 	if strings.TrimSpace(body.Prompt) == "" {
 		return nil, bad("请描述你想搭建的画布流程")
 	}
+	skillSuffix, _ := s.buildSkillSystemSuffix(body.SkillIDs)
+	skillBlock := formatSkillSystemBlock(skillSuffix, skillStoryboardGuardrailNote)
+	buildAsk := func() string {
+		ask := s.buildCanvasAssistantPrompt(r.Context(), body.Prompt)
+		if skillBlock != "" {
+			ask += skillBlock
+		}
+		return ask
+	}
 	route, err := resolveAIRouteForScene("text", "canvas", body.ModelRef)
 	if err != nil {
 		return nil, err
 	}
 	buildWithHarness := func() (map[string]any, error) {
-		ask := s.buildCanvasAssistantPrompt(r.Context(), body.Prompt)
+		ask := buildAsk()
 		res, err := s.callHarnessText(r.Context(), route, []providers.ChatMessage{{Role: "user", Content: ask}}, true)
 		if err != nil {
 			return nil, err
@@ -2723,12 +2743,30 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 		return s.enrichCanvasAssistantStyles(r.Context(), body.Prompt, normalizeCanvasAssistantResponse(body.Prompt, g)), nil
 	}
 	buildWithSite := func() (map[string]any, error) {
+		if skillBlock != "" {
+			ask := buildAsk()
+			aiRes, aiErr := s.Site.AIChat(r.Context(), site.AIChatRequest{
+				Capability:   "text",
+				Messages:     []providers.ChatMessage{{Role: "user", Content: ask}},
+				JSONMode:     true,
+				FeatureScope: "canvas_assistant",
+			})
+			if aiErr != nil {
+				return nil, aiErr
+			}
+			var g map[string]any
+			if json.Unmarshal([]byte(extractJSON(firstStr(aiRes.Content, aiRes.Text))), &g) != nil {
+				return nil, bad("官方文字服务返回的画布 JSON 无法解析")
+			}
+			g["source"] = "site"
+			return s.enrichCanvasAssistantStyles(r.Context(), body.Prompt, normalizeCanvasAssistantResponse(body.Prompt, g)), nil
+		}
 		req := map[string]any{"prompt": body.Prompt}
 		raw, err := s.Site.CanvasAssistant(r.Context(), req)
 		if err != nil {
 			var ae *site.APIError
 			if errors.As(err, &ae) && (ae.Status == 404 || ae.Status == 403) {
-				ask := s.buildCanvasAssistantPrompt(r.Context(), body.Prompt)
+				ask := buildAsk()
 				aiRes, aiErr := s.Site.AIChat(r.Context(), site.AIChatRequest{
 					Capability:   "text",
 					Messages:     []providers.ChatMessage{{Role: "user", Content: ask}},
@@ -2750,7 +2788,7 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 		return s.enrichCanvasAssistantStyles(r.Context(), body.Prompt, normalizeCanvasAssistantResponse(body.Prompt, map[string]any{"raw": raw, "source": "site"})), nil
 	}
 	buildWithProvider := func(tp settings.Provider, model string) (map[string]any, error) {
-		ask := s.buildCanvasAssistantPrompt(r.Context(), body.Prompt)
+		ask := buildAsk()
 		reply, err := providers.Chat(r.Context(), tp, model, []providers.ChatMessage{{Role: "user", Content: ask}}, true)
 		if err != nil {
 			return nil, err
@@ -3023,6 +3061,9 @@ func (s *Server) executeCanvasCopy(ctx context.Context, req canvasCopyRequest) (
   "tags": ["话题标签1", "话题标签2", "话题标签3"]
 }
 其中 tags 只需返回纯标签词（不要重复带 # 号）。`)
+	if len(activeIDs) > 0 {
+		sysPrompt += skillJSONOutputGuardrail
+	}
 
 	var userMsg strings.Builder
 	userMsg.WriteString("【目标平台】" + platName + "\n")

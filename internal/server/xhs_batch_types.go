@@ -495,6 +495,7 @@ type XHSBatchDoc struct {
 	CurrentIndex      int                   `json:"currentIndex"`
 	VisualConfig      BatchVisualConfig     `json:"visualConfig"`
 	CopyConfig        BatchCopyConfig       `json:"copyConfig"`
+	PlanSkillIDs      []string              `json:"planSkillIds,omitempty"`
 	Items             []BatchTopicItem      `json:"items"`
 	TopicFilePath     string                `json:"topicFilePath,omitempty"`
 	CreatedAt         string                `json:"createdAt,omitempty"`

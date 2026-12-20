@@ -236,19 +236,30 @@ func (s *Server) digestVisionImagesInBatches(ctx context.Context, modelRef strin
 // runRemixLLM routes a remix planning or refinement prompt through the configured
 // third-party provider, local agent harness, or signed-in handraw-style.com gateway.
 func (s *Server) runRemixLLM(ctx context.Context, capability, modelRef, prompt string, imageURLs, imagePaths []string, maxTokens int, featureScope string) (string, string, error) {
+	return s.runRemixLLMWithSkills(ctx, capability, modelRef, "", prompt, imageURLs, imagePaths, maxTokens, featureScope, nil)
+}
+
+func (s *Server) runRemixLLMWithSkills(ctx context.Context, capability, modelRef, systemPrompt, prompt string, imageURLs, imagePaths []string, maxTokens int, featureScope string, skillIDs []string) (string, string, error) {
 	route, err := resolveAIRoute(capability, modelRef)
 	if err != nil {
 		return "", "", err
 	}
+	sysText := strings.TrimSpace(systemPrompt)
+	if skillSuffix, _ := s.buildSkillSystemSuffix(skillIDs); skillSuffix != "" {
+		sysText = strings.TrimSpace(sysText + formatSkillSystemBlock(skillSuffix, skillJSONOutputGuardrail))
+	}
 	var msgs []providers.ChatMessage
+	if sysText != "" {
+		msgs = append(msgs, providers.ChatMessage{Role: "system", Content: sysText})
+	}
 	if len(imageURLs) > 0 {
 		parts := []any{map[string]any{"type": "text", "text": prompt}}
 		for _, u := range imageURLs {
 			parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]string{"url": u}})
 		}
-		msgs = []providers.ChatMessage{{Role: "user", Content: parts}}
+		msgs = append(msgs, providers.ChatMessage{Role: "user", Content: parts})
 	} else {
-		msgs = []providers.ChatMessage{{Role: "user", Content: prompt}}
+		msgs = append(msgs, providers.ChatMessage{Role: "user", Content: prompt})
 	}
 	if route.Mode == "auto" && (s.Site == nil || !s.Site.LoggedIn()) {
 		p, m, ok := findTextProviderFor(capability)
@@ -270,7 +281,12 @@ func (s *Server) runRemixLLM(ctx context.Context, capability, modelRef, prompt s
 		}
 		return res.Text, res.FinishReason, nil
 	case "harness":
-		res, e := harnesses.Chat(ctx, route.Harness, harnesses.ChatRequest{Messages: []harnesses.Message{{Role: "user", Content: prompt}}, Images: imagePaths, JSONMode: true, Model: route.HarnessSubModel})
+		hMsgs := make([]harnesses.Message, 0, 2)
+		if sysText != "" {
+			hMsgs = append(hMsgs, harnesses.Message{Role: "system", Content: sysText})
+		}
+		hMsgs = append(hMsgs, harnesses.Message{Role: "user", Content: prompt})
+		res, e := harnesses.Chat(ctx, route.Harness, harnesses.ChatRequest{Messages: hMsgs, Images: imagePaths, JSONMode: true, Model: route.HarnessSubModel})
 		if e != nil {
 			return "", "", e
 		}

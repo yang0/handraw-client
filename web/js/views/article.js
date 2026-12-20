@@ -8975,6 +8975,7 @@ export async function renderArticle(root, ctx, params = {}) {
       includeCover: wantCover,
       planScope: scope,
       modelRef: modRes.sceneModels?.articlePlan || "",
+      ...(Array.isArray(state.aiSkillIds) && state.aiSkillIds.length ? { skillIds: state.aiSkillIds } : {}),
     };
     try {
       const res = await api("POST", "/api/article/plan", request);

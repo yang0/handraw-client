@@ -682,7 +682,8 @@ func (s *Server) viralTranscriptPolish(_ http.ResponseWriter, r *http.Request) (
 		return nil, bad("爆款数据损坏")
 	}
 	var req struct {
-		ModelRef string `json:"modelRef"`
+		ModelRef string   `json:"modelRef"`
+		SkillIDs []string `json:"skillIds,omitempty"`
 	}
 	_ = decode(r, &req)
 
@@ -713,7 +714,7 @@ func (s *Server) viralTranscriptPolish(_ http.ResponseWriter, r *http.Request) (
 		firstNRunes(rawScript, 12000),
 	)
 
-	rawOut, _, err := s.runRemixLLM(r.Context(), "text", req.ModelRef, promptText, nil, nil, 3000, "viral_transcript_polish")
+	rawOut, _, err := s.runRemixLLMWithSkills(r.Context(), "text", req.ModelRef, "", promptText, nil, nil, 3000, "viral_transcript_polish", req.SkillIDs)
 	if err != nil {
 		return nil, bad("AI 整理口播稿失败：" + err.Error())
 	}

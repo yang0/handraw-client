@@ -19,12 +19,12 @@ func resolveActiveSkills(all []skills.Skill, explicitIDs []string, userText stri
 	if strings.HasPrefix(userText, "/") {
 		fields := strings.SplitN(userText[1:], " ", 2)
 		cand := skills.SanitizeID(fields[0])
-		if _, ok := byID[cand]; ok {
+		if sk, ok := byID[cand]; ok && sk.Enabled {
 			invokedID = cand
 			if len(fields) > 1 && strings.TrimSpace(fields[1]) != "" {
 				cleaned = strings.TrimSpace(fields[1])
 			} else {
-				cleaned = "请按技能「" + byID[cand].Name + "」的规范开始协助我。"
+				cleaned = "请按技能「" + sk.Name + "」的规范开始协助我。"
 			}
 		}
 	}
@@ -36,7 +36,7 @@ func resolveActiveSkills(all []skills.Skill, explicitIDs []string, userText stri
 		if id == "" || seen[id] {
 			return
 		}
-		if sk, ok := byID[id]; ok {
+		if sk, ok := byID[id]; ok && sk.Enabled {
 			seen[id] = true
 			active = append(active, sk)
 		}

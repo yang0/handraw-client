@@ -268,6 +268,9 @@ func (r *XHSBatchRunner) Start(doc XHSBatchDoc) (*XHSBatchDoc, error) {
 			if doc.NovelBible == nil && existing.NovelBible != nil {
 				doc.NovelBible = existing.NovelBible
 			}
+			if doc.PlanSkillIDs == nil && len(existing.PlanSkillIDs) > 0 {
+				doc.PlanSkillIDs = existing.PlanSkillIDs
+			}
 		}
 	}
 	normalizeBatchDoc(&doc)
@@ -351,6 +354,9 @@ func (r *XHSBatchRunner) StartAutopilot(doc XHSBatchDoc, count int) (*XHSBatchDo
 				doc.NovelBible = existing.NovelBible
 			} else if doc.NovelBible != nil && existing.NovelBible != nil {
 				doc.NovelBible = mergeIncrementalNovelBible(existing.NovelBible, doc.NovelBible)
+			}
+			if doc.PlanSkillIDs == nil && len(existing.PlanSkillIDs) > 0 {
+				doc.PlanSkillIDs = existing.PlanSkillIDs
 			}
 			if doc.VideoConfig == nil && existing.VideoConfig != nil {
 				cp := *existing.VideoConfig
@@ -2325,11 +2331,16 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 	}
 
 	modelRef := strings.TrimSpace(b.CopyConfig.ModelRef)
+	planSys := sys.String()
+	if _, used := r.s.buildSkillSystemSuffix(b.PlanSkillIDs); len(used) > 0 {
+		planSys += skillStoryboardGuardrailNote
+	}
 	chatRes, err := r.s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
 		ModelRef:   modelRef,
 		Scene:      "canvas",
 		Capability: "text",
-		System:     sys.String(),
+		System:     planSys,
+		SkillIDs:   b.PlanSkillIDs,
 		Messages:   []providers.ChatMessage{{Role: "user", Content: user.String()}},
 		JSONMode:   true,
 	})
@@ -2506,11 +2517,16 @@ func (r *XHSBatchRunner) planSingleXHSSlide(ctx context.Context, b *XHSBatchDoc,
 		user.WriteString("\n【用户重规划要求（最高优先级，必须落实）】\n" + opts.Instruction + "\n")
 	}
 
+	replanSys := sys.String()
+	if _, used := r.s.buildSkillSystemSuffix(b.PlanSkillIDs); len(used) > 0 {
+		replanSys += skillStoryboardGuardrailNote
+	}
 	chatRes, err := r.s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
 		ModelRef:   strings.TrimSpace(b.CopyConfig.ModelRef),
 		Scene:      "canvas",
 		Capability: "text",
-		System:     sys.String(),
+		System:     replanSys,
+		SkillIDs:   b.PlanSkillIDs,
 		Messages:   []providers.ChatMessage{{Role: "user", Content: user.String()}},
 		JSONMode:   true,
 	})

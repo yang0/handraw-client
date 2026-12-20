@@ -1937,11 +1937,16 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 		}
 	}
 
+	planSys := sys.String()
+	if _, used := r.s.buildSkillSystemSuffix(b.PlanSkillIDs); len(used) > 0 {
+		planSys += skillStoryboardGuardrailNote
+	}
 	chatRes, err := r.s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
 		ModelRef:   strings.TrimSpace(b.CopyConfig.ModelRef),
 		Scene:      "canvas",
 		Capability: "text",
-		System:     sys.String(),
+		System:     planSys,
+		SkillIDs:   b.PlanSkillIDs,
 		Messages:   []providers.ChatMessage{{Role: "user", Content: user.String()}},
 		JSONMode:   true,
 	})
@@ -2108,7 +2113,8 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 			ModelRef:   strings.TrimSpace(b.CopyConfig.ModelRef),
 			Scene:      "canvas",
 			Capability: "text",
-			System:     sys.String() + "\n\n【格式纠偏】上一次输出未能解析出完整 JSON 数组，请严格只输出一个合法 JSON 对象 {\"style\":\"...\",\"slides\":[...]}，不要使用 Markdown 代码块，每页 theme 简洁具象（60~140字），所有引号内部请用中文「」避免破坏 JSON 转义！",
+			System:     planSys + "\n\n【格式纠偏】上一次输出未能解析出完整 JSON 数组，请严格只输出一个合法 JSON 对象 {\"style\":\"...\",\"slides\":[...]}，不要使用 Markdown 代码块，每页 theme 简洁具象（60~140字），所有引号内部请用中文「」避免破坏 JSON 转义！",
+			SkillIDs:   b.PlanSkillIDs,
 			Messages:   []providers.ChatMessage{{Role: "user", Content: user.String()}},
 			JSONMode:   true,
 		})
@@ -2637,11 +2643,16 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 		user.WriteString("\n【用户导演重规划要求（最高优先级，必须严格落实）】\n" + opts.Instruction + "\n")
 	}
 
+	planSys := sys.String()
+	if _, used := r.s.buildSkillSystemSuffix(b.PlanSkillIDs); len(used) > 0 {
+		planSys += skillStoryboardGuardrailNote
+	}
 	chatRes, err := r.s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
 		ModelRef:   strings.TrimSpace(b.CopyConfig.ModelRef),
 		Scene:      "canvas",
 		Capability: "text",
-		System:     sys.String(),
+		System:     planSys,
+		SkillIDs:   b.PlanSkillIDs,
 		Messages:   []providers.ChatMessage{{Role: "user", Content: user.String()}},
 		JSONMode:   true,
 	})

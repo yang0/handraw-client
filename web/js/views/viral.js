@@ -1,7 +1,7 @@
 import { api, bindNativeMediaDrag, clear, closeModal, confirmModal, copyMediaToWeChat, copyText, el, getToken, localImg, onEvent, openURL, promptModal, showModal, showStackedModal, toast, viralCoverImg, viralVideoSrc } from "../api.js";
 import { ensureYouTubeLocalVideo } from "../yt-ejs-solver.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
-import { createTextModelPicker } from "../skills-ui.js";
+import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { openClipperSetupModal } from "./inspirations.js";
 import { BALANCE_UPDATED_EVENT, openWallet } from "../economy.js";
 import { createHotRanksController, createTopicSearchController, openCloudBillingHistoryModal, openCloudSyncConfirmModal, renderCloudAccountSearchPane, resolveExternalPostLink, triggerCloudPostDetailWithConfirm } from "./viral_cloud.js";
@@ -7172,6 +7172,32 @@ export async function renderViral(root, ctx) {
 
       let wsPanel = null;
       if (activeRightTab === "analysis") {
+        const ANALYZE_SKILL_KEY = "handraw:viral:analyzeSkillIds";
+        const readViralSkills = (k) => {
+          try {
+            const arr = JSON.parse(localStorage.getItem(k) || "[]");
+            return Array.isArray(arr) ? arr.filter((v) => typeof v === "string" && v.trim()) : [];
+          } catch { return []; }
+        };
+        const saveViralSkills = (k, ids) => {
+          try { localStorage.setItem(k, JSON.stringify(Array.isArray(ids) ? ids.filter(Boolean) : [])); } catch {}
+        };
+        let analyzeSkillIds = readViralSkills(ANALYZE_SKILL_KEY);
+        const analyzeSkillBtn = el("button", {
+          type: "button",
+          class: "btn btn-sm" + (analyzeSkillIds.length ? " pill-accent" : ""),
+          title: "挂载爆款拆解 Skill（可选）",
+          onClick: () => openSharedSkillPickerModal({
+            selectedIds: analyzeSkillIds,
+            title: "挂载爆款拆解 Skill（可选）",
+            onChange: (ids) => {
+              analyzeSkillIds = Array.isArray(ids) ? ids.filter(Boolean) : [];
+              saveViralSkills(ANALYZE_SKILL_KEY, analyzeSkillIds);
+              analyzeSkillBtn.textContent = analyzeSkillIds.length ? `🧩 Skill (${analyzeSkillIds.length})` : "🧩 Skill";
+              analyzeSkillBtn.classList.toggle("pill-accent", analyzeSkillIds.length > 0);
+            },
+          }),
+        }, analyzeSkillIds.length ? `🧩 Skill (${analyzeSkillIds.length})` : "🧩 Skill");
         const picker = createTextModelPicker(models, models?.defaultTextModel || "site:auto", "text", () => {}, {
           ariaLabel: "拆解模型",
           className: "hm-trigger-sm",
@@ -7183,7 +7209,10 @@ export async function renderViral(root, ctx) {
             analyzeBtn.disabled = true;
             analyzeBtn.textContent = "拆解中…";
             try {
-              const res = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/analyze`, { modelRef: picker.value });
+              const res = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/analyze`, {
+                modelRef: picker.value,
+                ...(analyzeSkillIds.length ? { skillIds: analyzeSkillIds } : {}),
+              });
               it = res.item;
               toast("✓ 爆款结构拆解完成");
               await loadVault();
@@ -7200,7 +7229,7 @@ export async function renderViral(root, ctx) {
         wsPanel = el("div", { class: "vr-studio-panel col", style: { gap: "10px" } },
           el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
             el("span", { class: "muted", style: { fontSize: "12px" } }, "提取钩子、结构骨架与可复用标题"),
-            el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, picker.el, analyzeBtn)
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } }, analyzeSkillBtn, picker.el, analyzeBtn)
           )
         );
 
@@ -7410,6 +7439,32 @@ export async function renderViral(root, ctx) {
             : tr?.source === "byok_asr"
               ? `✓ 自定义语音识别`
               : "✓ 原生字幕（免费）";
+          const POLISH_SKILL_KEY = "handraw:viral:polishSkillIds";
+          const readPolishSkills = () => {
+            try {
+              const arr = JSON.parse(localStorage.getItem(POLISH_SKILL_KEY) || "[]");
+              return Array.isArray(arr) ? arr.filter((v) => typeof v === "string" && v.trim()) : [];
+            } catch { return []; }
+          };
+          const savePolishSkills = (ids) => {
+            try { localStorage.setItem(POLISH_SKILL_KEY, JSON.stringify(Array.isArray(ids) ? ids.filter(Boolean) : [])); } catch {}
+          };
+          let polishSkillIds = readPolishSkills();
+          const polishSkillBtn = el("button", {
+            type: "button",
+            class: "btn btn-sm" + (polishSkillIds.length ? " pill-accent" : ""),
+            title: "挂载口播整理 Skill（可选）",
+            onClick: () => openSharedSkillPickerModal({
+              selectedIds: polishSkillIds,
+              title: "挂载口播稿整理 Skill（可选）",
+              onChange: (ids) => {
+                polishSkillIds = Array.isArray(ids) ? ids.filter(Boolean) : [];
+                savePolishSkills(polishSkillIds);
+                polishSkillBtn.textContent = polishSkillIds.length ? `🧩 Skill (${polishSkillIds.length})` : "🧩 Skill";
+                polishSkillBtn.classList.toggle("pill-accent", polishSkillIds.length > 0);
+              },
+            }),
+          }, polishSkillIds.length ? `🧩 Skill (${polishSkillIds.length})` : "🧩 Skill");
           const polishPicker = createTextModelPicker(models, models?.defaultTextModel || "site:auto", "text", () => {}, {
             ariaLabel: "整理模型",
             className: "hm-trigger-sm",
@@ -7419,7 +7474,10 @@ export async function renderViral(root, ctx) {
             trPolishing = true;
             renderDetail();
             try {
-              const res = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/transcript/polish`, { modelRef: polishPicker.value });
+              const res = await api("POST", `/api/viral/${encodeURIComponent(it.id)}/transcript/polish`, {
+                modelRef: polishPicker.value,
+                ...(polishSkillIds.length ? { skillIds: polishSkillIds } : {}),
+              });
               if (res?.item) it = res.item;
               trSubTab = "clean";
               toast("✓ AI 口播稿整理完成");
@@ -7449,7 +7507,8 @@ export async function renderViral(root, ctx) {
               ),
               el("span", { class: "vr-saved-pill" }, sourceLabel)
             ),
-            el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+              polishSkillBtn,
               polishPicker.el,
               el("button", {
                 type: "button",

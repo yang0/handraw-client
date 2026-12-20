@@ -940,6 +940,7 @@ export function normalizeNovelPromoNode(n, catalog) {
       copyModelRef: String(n.copyModelRef || ""),
       copyRequirement: String(n.copyRequirement || ""),
       skillIds: Array.isArray(n.skillIds) ? n.skillIds.filter(Boolean) : [],
+      planSkillIds: Array.isArray(n.planSkillIds) ? n.planSkillIds.filter(Boolean) : [],
     };
   }
   return n;

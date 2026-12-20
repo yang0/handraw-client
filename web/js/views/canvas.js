@@ -9196,8 +9196,24 @@ export async function renderCanvas(host, ctx, params = {}) {
     return walk(outNodeId);
   }
 
+  const SPLIT_SKILL_PREF_KEY = "handraw:canvas:splitSkillIds";
+  function readSavedSkillIds(key) {
+    try {
+      const raw = JSON.parse(localStorage.getItem(key) || "[]");
+      return Array.isArray(raw) ? raw.filter((v) => typeof v === "string" && v.trim()) : [];
+    } catch {
+      return [];
+    }
+  }
+  function saveSkillIds(key, ids) {
+    try {
+      const cleaned = Array.isArray(ids) ? ids.filter((v) => typeof v === "string" && v.trim()) : [];
+      localStorage.setItem(key, JSON.stringify(cleaned));
+    } catch {}
+  }
+
   let splittingScenesBusy = false;
-  async function splitSingleThemeIntoScenes(paramsNode, outNode, targetCount = 6) {
+  async function splitSingleThemeIntoScenes(paramsNode, outNode, targetCount = 6, skillIds = null) {
     if (!paramsNode || splittingScenesBusy) return false;
     const prompts = Array.isArray(paramsNode.fields?.prompt) ? paramsNode.fields.prompt : [];
     const seed = String(prompts.find((v) => String(v || "").trim()) || "").trim();
@@ -9206,6 +9222,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       return false;
     }
     const count = Math.max(2, Math.min(24, Number(targetCount) || 6));
+    const effSkillIds = Array.isArray(skillIds) ? skillIds.filter(Boolean) : readSavedSkillIds(SPLIT_SKILL_PREF_KEY);
     splittingScenesBusy = true;
     toast(`✨ 正在用 AI 将主题拆分为 ${count} 页连续不同场景分镜…`);
     try {
@@ -9224,6 +9241,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       const res = await api("POST", "/api/canvas/assistant", {
         prompt: ask,
         modelRef: state.assistantModelRef || readModelPref("canvas", "text") || "",
+        ...(effSkillIds.length ? { skillIds: effSkillIds } : {}),
       });
       const nodes = res?.nodes || res?.raw?.nodes || [];
       const genParams = nodes.find((n) => n && n.type === "parameters" && n.fields && Array.isArray(n.fields.prompt) && n.fields.prompt.length >= 2);
@@ -9263,6 +9281,7 @@ export async function renderCanvas(host, ctx, params = {}) {
 
   function openSplitScenesModal(paramsNode, outNode, defaultCount = 6) {
     let chosen = Math.max(2, Math.min(24, Number(defaultCount) || 6));
+    let chosenSkillIds = readSavedSkillIds(SPLIT_SKILL_PREF_KEY);
     const seed = String((paramsNode.fields?.prompt || []).find((v) => String(v || "").trim()) || "").trim();
     const numIn = el("input", {
       type: "number",
@@ -9288,6 +9307,21 @@ export async function renderCanvas(host, ctx, params = {}) {
         }, `${n} 页`));
       }
     };
+    const skillBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm" + (chosenSkillIds.length ? " pill-accent" : ""),
+      title: "挂载已启用的分镜 Skill（仅控制叙事节奏、钩子与结构，不影响严格 JSON 与自包含规则）",
+      onClick: () => openSharedSkillPickerModal({
+        selectedIds: chosenSkillIds,
+        title: "挂载分镜拆分 Skill（可选）",
+        onChange: (ids) => {
+          chosenSkillIds = Array.isArray(ids) ? ids.filter(Boolean) : [];
+          saveSkillIds(SPLIT_SKILL_PREF_KEY, chosenSkillIds);
+          skillBtn.textContent = chosenSkillIds.length ? `🎬 分镜 Skill (${chosenSkillIds.length})` : "🎬 分镜 Skill";
+          skillBtn.classList.toggle("pill-accent", chosenSkillIds.length > 0);
+        },
+      }),
+    }, chosenSkillIds.length ? `🎬 分镜 Skill (${chosenSkillIds.length})` : "🎬 分镜 Skill");
     paintPills();
     showModal("✨ AI 拆分为多页连续分镜", el("div", { class: "col", style: { gap: "10px" } },
       el("p", { style: { margin: 0, fontSize: "13px" } }, `当前主题：「${seed.slice(0, 60)}${seed.length > 60 ? "…" : ""}」`),
@@ -9296,6 +9330,10 @@ export async function renderCanvas(host, ctx, params = {}) {
         el("span", { class: "muted", style: { fontSize: "12.5px" } }, "拆分页数"),
         pillsWrap,
         numIn
+      ),
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+        el("span", { class: "muted", style: { fontSize: "12.5px" } }, "分镜方法论"),
+        skillBtn
       )
     ), [
       el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
@@ -9304,7 +9342,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         class: "btn btn-primary",
         onClick: () => {
           closeModal();
-          void splitSingleThemeIntoScenes(paramsNode, outNode, chosen);
+          void splitSingleThemeIntoScenes(paramsNode, outNode, chosen, chosenSkillIds);
         },
       }, "✨ 开始拆分"),
     ]);

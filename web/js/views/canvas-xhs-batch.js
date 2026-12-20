@@ -275,6 +275,7 @@ export function normalizeXhsBatchNode(n, catalog) {
       copyModelRef: String(n.copyModelRef || ""),
       copyRequirement: String(n.copyRequirement || ""),
       skillIds: Array.isArray(n.skillIds) ? n.skillIds.filter(Boolean) : [],
+      planSkillIds: Array.isArray(n.planSkillIds) ? n.planSkillIds.filter(Boolean) : [],
     };
   }
   return n;
@@ -821,6 +822,7 @@ export function createXhsBatchController({
             modelRef: state.assistantModelRef || cNode?.modelRef || runnerNode.copyModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
             skillIds: Array.isArray(cNode?.skillIds) && cNode.skillIds.length ? cNode.skillIds : (runnerNode.skillIds || []),
           },
+          planSkillIds: Array.isArray(runnerNode.planSkillIds) ? runnerNode.planSkillIds.filter(Boolean) : [],
           items,
         },
       };
@@ -872,6 +874,7 @@ export function createXhsBatchController({
           modelRef: state.assistantModelRef || cNode?.modelRef || runnerNode.copyModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
           skillIds: Array.isArray(cNode?.skillIds) && cNode.skillIds.length ? cNode.skillIds : (runnerNode.skillIds || []),
         },
+        planSkillIds: Array.isArray(runnerNode.planSkillIds) ? runnerNode.planSkillIds.filter(Boolean) : [],
         items,
         topicFilePath: tNode?.topicFilePath || "",
       },
@@ -2247,6 +2250,7 @@ export function createXhsBatchController({
           onError: payload.onError,
           visualConfig: payload.visualConfig,
           copyConfig: payload.copyConfig,
+          planSkillIds: payload.planSkillIds,
           topicFilePath: payload.topicFilePath,
           applyToFailed: true,
         });
@@ -2555,6 +2559,16 @@ export function createXhsBatchController({
           recordEdit(true);
         },
       }, node.coverVisualAnchor !== false ? "🔗 首图锚定: 开" : "🔗 首图锚定: 关"),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm" + ((node.planSkillIds || []).length ? " pill-accent" : ""),
+        title: "挂载分镜拆解与重规划 Skill（控制节奏、钩子与结构，不破坏严格 JSON 与自包含规则）",
+        onClick: () => openSharedSkillPickerModal({
+          selectedIds: node.planSkillIds || [],
+          title: "挂载分镜规划 Skill（可选）",
+          onChange: (ids) => { node.planSkillIds = ids; recordEdit(true); },
+        }),
+      }, (node.planSkillIds || []).length ? `🎬 分镜 (${node.planSkillIds.length})` : "🎬 分镜 Skill"),
       el("button", {
         type: "button",
         class: "btn btn-sm",
@@ -4401,6 +4415,7 @@ export function createXhsBatchController({
         onError: payload.onError,
         visualConfig: payload.visualConfig,
         copyConfig: payload.copyConfig,
+        planSkillIds: payload.planSkillIds,
         topicFilePath: payload.topicFilePath,
         applyToFailed: true,
       });
@@ -4469,6 +4484,7 @@ export function createXhsBatchController({
             stylePool: payload.stylePool,
             visualConfig: payload.visualConfig,
             copyConfig: payload.copyConfig,
+            planSkillIds: payload.planSkillIds,
             applyToFailed: true,
           });
           toast("已将最新配置同步至后续及失败篇目");
