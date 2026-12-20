@@ -21613,3 +21613,10 @@ dialog.sc-gallery-full[open] { display:grid; grid-template-rows:auto minmax(0,1f
 .ak-kit-card strong { position:relative; z-index:1; max-width:100%; font-family:KaiTi,STKaiti,serif; font-size:17px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .ak-kit-card > .muted { position:relative; z-index:1; color:#8b6d53; font-size:12px; }
 @media (max-width:760px) { .ak-all-assets-head { margin:12px; padding:18px; align-items:stretch; flex-direction:column; } .ak-all-assets-search { width:100%; } .ak-all-assets-grid { padding:14px; grid-template-columns:repeat(2,minmax(0,1fr)); } }
+
+/* Compact centered library index cards */
+.ak-all-assets-grid { grid-template-columns:repeat(auto-fill,minmax(178px,1fr)); gap:13px; padding:20px 24px; }
+.ak-kit-card { min-height:112px; padding:18px 12px 13px; align-items:center; justify-content:center; text-align:center; gap:4px; }
+.ak-kit-card-icon { top:10px; left:50%; width:27px; height:27px; font-size:15px; transform:translateX(-50%); }
+.ak-kit-card strong { display:block; width:100%; margin-top:17px; font-size:16px; line-height:1.35; text-align:center; }
+.ak-kit-card > .muted { display:block; width:100%; font-size:11.5px; line-height:1.35; text-align:center; }
