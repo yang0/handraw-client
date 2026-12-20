@@ -32,12 +32,13 @@ export function chapterCast(characters, chapterKey, text) {
 
 // Snapshot exact targets before loading model/style options asynchronously.
 export function generationTargets(selected, keys, currentLook, failures = null) {
-  return selected.flatMap(({ kind, item, hasImg }) => {
+  return selected.flatMap(({ kind, item, hasImg, lookIds }) => {
     const key = kind + ":" + item.id;
     const character = kind === "character";
     const current = character ? currentLook(item) : item;
     const looks = character && item.looks?.length ? item.looks : [item];
     return looks.filter(look => {
+      if (Array.isArray(lookIds) && lookIds.length && !lookIds.includes(look.id)) return false;
       if (keys.length && look !== current && !keys.some(k =>
         look.chapterKeys?.includes(k) || look.preferredChapters?.includes(k))) return false;
       return !failures || failures[character && look !== item ? key + ":" + look.id : key];

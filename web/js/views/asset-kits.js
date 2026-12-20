@@ -2220,13 +2220,27 @@ export function renderAssetKits(root, ctx, params = {}) {
       if (lookSourceId === activeLook.id) lookSourceId = "";
 
       const missingLooksCnt = looks.filter(lk => lk.needsUpdate || !(lk.refSpecs?.[0]?.path || lk.refSpecs?.[0]?.localPath)).length;
+      const openLookSelection = () => {
+        const checks = looks.map(lk => el("label", { class: "row ak-look-pick-row", style: { gap: "8px", alignItems: "center", padding: "8px 10px", borderBottom: "1px dashed var(--line)" } },
+          el("input", { type: "checkbox", checked: Boolean(lk.needsUpdate || !(lk.refSpecs?.[0]?.path || lk.refSpecs?.[0]?.localPath)), "data-look-id": lk.id }),
+          el("span", { class: "col", style: { gap: "2px" } }, el("strong", null, lk.label || "默认常态"), el("small", { class: "muted" }, lk.needsUpdate ? "待更新" : (lk.refSpecs?.[0]?.path || lk.refSpecs?.[0]?.localPath) ? "已有图片" : "缺少图片"))
+        ));
+        const list = el("div", { class: "col", style: { gap: 0, maxHeight: "45vh", overflow: "auto" } }, ...checks);
+        const pick = () => [...list.querySelectorAll("input[data-look-id]:checked")].map(x => x.dataset.lookId);
+        showModal("选择要重绘的造型", el("div", { class: "col", style: { gap: "10px", minWidth: "320px" } },
+          el("p", { class: "muted", style: { margin: 0 } }, "只会重绘勾选的造型，未勾选的图片保持不变。"),
+          el("div", { class: "row", style: { gap: "6px" } },
+            el("button", { type: "button", class: "btn btn-sm", onClick: () => list.querySelectorAll("input").forEach(x => x.checked = true) }, "全选"),
+            el("button", { type: "button", class: "btn btn-sm", onClick: () => list.querySelectorAll("input").forEach(x => x.checked = false) }, "清空")
+          ), list), [el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"), el("button", { type: "button", class: "btn btn-primary", onClick: () => { const ids = pick(); if (!ids.length) return toast("请至少选择一套造型", { type: "warn" }); closeModal(); void openBatchGenerateModal(kit, [{ kind, item, hasImg: Boolean(mainImg), allLooks: true, lookIds: ids, force: true }]); } }, "开始重绘")]);
+      };
       const isKitBatchRunning = looks.every(l => generationState(generationKey(kind, item, l.id)) || (!l.needsUpdate && (l.refSpecs?.[0]?.path || l.refSpecs?.[0]?.localPath)));
       const batchLooksBtn = looks.length > 1 && missingLooksCnt > 0 ? el("button", {
         type: "button",
         class: "btn btn-sm",
         disabled: isKitBatchRunning,
         title: "按母版依赖顺序生成缺图和待更新的造型",
-        onClick: () => void openBatchGenerateModal(kit, [{ kind, item, hasImg: Boolean(mainImg), allLooks: true }]),
+        onClick: openLookSelection,
       }, isKitBatchRunning ? "批量绘图中…" : `批量生成造型 (${missingLooksCnt})`) : null;
 
       const genBtn = el("button", {
