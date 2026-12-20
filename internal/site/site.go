@@ -373,7 +373,13 @@ func isDeterministicRejectionCode(code string) bool {
 		"quota_changed",
 		"token_scope_denied",
 		"login_required",
-		"invalid_request":
+		"invalid_request",
+		"upstream_bad_params",
+		"upstream_empty_result",
+		"upstream_wechat_unavailable",
+		"upstream_insufficient_points",
+		"upstream_auth_failed",
+		"upstream_not_configured":
 		return true
 	}
 	return false

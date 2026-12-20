@@ -103,4 +103,42 @@ func TestCloudflare524ErrorTranslation(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("Deterministic upstream business errors are never transient (#740)", func(t *testing.T) {
+		for _, tc := range []struct {
+			status int
+			code   string
+		}{
+			{http.StatusServiceUnavailable, "upstream_wechat_unavailable"},
+			{http.StatusServiceUnavailable, "upstream_insufficient_points"},
+			{http.StatusServiceUnavailable, "upstream_auth_failed"},
+			{http.StatusServiceUnavailable, "upstream_not_configured"},
+			{http.StatusNotFound, "upstream_empty_result"},
+			{http.StatusBadRequest, "upstream_bad_params"},
+		} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{"ok":false,"code":"` + tc.code + `","error":"deterministic error"}`))
+			}))
+
+			c := NewWithBase(srv.URL, "0.6.59")
+			err := c.do(context.Background(), "POST", "/api/v1/viral-data/query", map[string]any{"action": "wechat.user_works"}, nil, false)
+			srv.Close()
+
+			var ae *APIError
+			if !errors.As(err, &ae) {
+				t.Fatalf("%s: expected *APIError, got %v", tc.code, err)
+			}
+			if ae.Code != tc.code {
+				t.Fatalf("%s: Code = %q, want %q", tc.code, ae.Code, tc.code)
+			}
+			if !IsDeterministicAPIError(err) {
+				t.Fatalf("%s: expected IsDeterministicAPIError(err) to be true", tc.code)
+			}
+			if IsTransientGatewayError(err) {
+				t.Fatalf("%s: expected IsTransientGatewayError(err) to be false", tc.code)
+			}
+		}
+	})
 }
