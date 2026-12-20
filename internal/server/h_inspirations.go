@@ -2011,6 +2011,49 @@ func (s *Server) inspirationsOrganize(w http.ResponseWriter, r *http.Request) (a
 	return resp, nil
 }
 
+func (s *Server) inspirationsReversePrompt(w http.ResponseWriter, r *http.Request) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	item, err := s.readInspiration(id)
+	if err != nil {
+		return nil, err
+	}
+	image := strings.TrimSpace(item.ImagePath)
+	if image == "" && strings.HasPrefix(strings.TrimSpace(item.ImageURL), "data:image/") {
+		image = item.ImageURL
+	}
+	if image == "" {
+		return nil, bad("这条灵感没有可读取的图片，请先重新保存图片")
+	}
+	dataURLs := resolveImagesToDataURLs([]string{image}, 1)
+	if len(dataURLs) == 0 {
+		return nil, bad("图片文件不存在或无法读取，请先重新保存图片")
+	}
+	system := `你是专业的生图提示词逆向分析师。只根据图片中可见内容提炼方案，不猜测图片外的故事或不可见信息。只输出合法 JSON。`
+	user := `请分析图片并生成可直接用于图像生成模型的方案。提示词必须自包含，避免“同上、她、他、主角”等指代。返回 JSON：{"prompt":"完整正向提示词","promptZh":"完整中文提示词","negativePrompt":"建议避免的内容","title":"不超过22字标题","ratio":"如 1:1/4:5/16:9，不确定留空","style":"画面风格","subject":"主体","composition":"构图与镜头","lighting":"光线与色彩","text":"可见文字，没有则为空"}`
+	res, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+		ModelRef: "", Scene: "canvas", Capability: "vision", System: system,
+		Messages: []providers.ChatMessage{{Role: "user", Content: []any{map[string]any{"type": "text", "text": user}, map[string]any{"type": "image_url", "image_url": map[string]any{"url": dataURLs[0]}}}}},
+		JSONMode: true, MaxTokens: 1800,
+	})
+	if err != nil {
+		return nil, bad("图片反推提示词失败：" + err.Error())
+	}
+	text := strings.TrimSpace(asString(res["text"]))
+	if start := strings.Index(text, "{"); start >= 0 {
+		if end := strings.LastIndex(text, "}"); end > start {
+			text = text[start : end+1]
+		}
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(text), &parsed); err != nil {
+		return nil, bad("模型未返回完整的提示词方案，请重试")
+	}
+	if strings.TrimSpace(fmt.Sprint(parsed["prompt"])) == "" && strings.TrimSpace(fmt.Sprint(parsed["promptZh"])) == "" {
+		return nil, bad("模型未返回可用的提示词，请重试")
+	}
+	return map[string]any{"ok": true, "result": parsed}, nil
+}
+
 type inspirationPublishOptions struct {
 	Title      string             `json:"title"`
 	Prompt     string             `json:"prompt"`

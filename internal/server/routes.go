@@ -102,6 +102,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/asset-kits/{id}/batch-generate/start", s.h(s.assetKitBatchGenStart))
 	m.HandleFunc("GET /api/asset-kits/{id}/batch-generate/status", s.h(s.assetKitBatchGenStatus))
 	m.HandleFunc("POST /api/asset-kits/{id}/batch-generate/stop", s.h(s.assetKitBatchGenStop))
+	m.HandleFunc("POST /api/asset-kits/{id}/batch-design/start", s.h(s.assetKitBatchDesignStart))
+	m.HandleFunc("GET /api/asset-kits/{id}/batch-design/status", s.h(s.assetKitBatchDesignStatus))
+	m.HandleFunc("POST /api/asset-kits/{id}/batch-design/stop", s.h(s.assetKitBatchDesignStop))
 
 	// chat + skills (#58, #60, #69)
 	m.HandleFunc("GET /api/skills", s.h(s.skillList))
@@ -346,6 +349,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/inspirations/clip", s.h(s.inspirationsClip))
 	m.HandleFunc("POST /api/inspirations/{id}/refetch-image", s.h(s.inspirationsRefetchImage))
 	m.HandleFunc("POST /api/inspirations/{id}/organize", s.h(s.inspirationsOrganize))
+	m.HandleFunc("POST /api/inspirations/{id}/reverse-prompt", s.h(s.inspirationsReversePrompt))
 	m.HandleFunc("POST /api/inspirations/{id}/publish", s.h(s.inspirationsPublish))
 	m.HandleFunc("POST /api/inspirations/sync-published", s.h(s.inspirationsSyncPublished))
 	m.HandleFunc("POST /api/inspirations/materialize-refs", s.h(s.inspirationsMaterializeRefs))
