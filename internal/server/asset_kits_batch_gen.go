@@ -218,6 +218,7 @@ type assetKitBatchStep struct {
 	baseRefPath  string // pre-existing parent look path if any
 	inscription  string
 	description  string
+	lookContrast string // sibling look labels and appearance summaries for contrast
 	styleID      string
 	layout       string
 	ratio        string
@@ -348,6 +349,12 @@ func planAssetKitBatchGen(kit *AssetKit, req assetKitBatchGenReq) ([]assetKitBat
 					}
 				}
 				desc := firstStr(strings.TrimSpace(lk.Appearance), strings.TrimSpace(ch.Appearance), ch.Name)
+				contrastParts := make([]string, 0, len(looks)-1)
+				for _, sibling := range looks {
+					if sibling.ID == lk.ID { continue }
+					text := firstStr(strings.TrimSpace(sibling.Appearance), strings.TrimSpace(ch.Appearance), sibling.Label)
+					contrastParts = append(contrastParts, firstStr(sibling.Label, sibling.ID)+"："+firstNRunes(text, 100))
+				}
 				effStyle := firstStr(strings.TrimSpace(req.StyleID), strings.TrimSpace(lk.StyleID), defaultStyle)
 				st := assetKitBatchStep{
 					kind:         "character",
@@ -362,6 +369,7 @@ func planAssetKitBatchGen(kit *AssetKit, req assetKitBatchGenReq) ([]assetKitBat
 					lockBaseRef:  dm != "independent" && srcID != "",
 					baseRefPath:  initPaths[srcID],
 					description:  desc,
+					lookContrast: strings.Join(contrastParts, "；"),
 					styleID:      effStyle,
 					layout:       "IP-002",
 					ratio:        "16:9",
@@ -838,6 +846,7 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 						EraSpec:      eraSpec,
 						Inscription:  step.inscription,
 						Description:  step.description,
+						LookContrast: step.lookContrast,
 						WorldSummary: worldSummary,
 						Style:        step.styleID,
 						Layout:       step.layout,

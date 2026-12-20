@@ -1285,6 +1285,7 @@ type novelAssetImageReq struct {
 	EraSpec      string `json:"eraSpec"`     // concrete historical/material era anchor (#330)
 	Inscription  string `json:"inscription"` // optional authentic lettering on prop surface (#382)
 	Description  string `json:"description"`
+	LookContrast string `json:"lookContrast"` // sibling looks to keep current outfit visually distinct
 	WorldSummary string `json:"worldSummary"`
 	Style        string `json:"style"`
 	Layout       string `json:"layout"`
@@ -1391,6 +1392,10 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 		}
 		effDeriveMode := normalizeLookDeriveMode(req.DeriveMode, req.LockBaseRef)
 		lockFaceNote := ""
+		contrastNote := ""
+		if strings.TrimSpace(req.LookContrast) != "" {
+			contrastNote = "同角色其他造型对照（仅用于避免误复制，当前造型仍以当前描述为准）：" + firstNRunes(req.LookContrast, 500) + "。"
+		}
 		if effDeriveMode != "independent" && strings.TrimSpace(req.BaseRefPath) != "" {
 			refPath := strings.TrimSpace(req.BaseRefPath)
 			switch effDeriveMode {
@@ -1436,8 +1441,8 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 		if strings.Contains(desc, "四视图") {
 			views = "四视图（正面、左侧、背面、右侧）"
 		}
-		theme = fmt.Sprintf("角色形象"+views+"定妆基准卡：「%s」%s%s。%s%s当前造型外貌与常服设定：%s。%s造型差异规则：本卡只表现当前造型，当前造型描述优先级高于参考图服装；明确写出的服装差异必须在正面、侧面、背面保持一致。硬性要求：同一角色全身等高水平排列，正面在最左侧，面部五官、发型与服饰细节前后高度一致，严禁出现其他无关人物。",
-			firstStr(name, "主角"), roleNote, lookSuffix, worldHint, baseFeatNote, desc, lockFaceNote)
+		theme = fmt.Sprintf("角色形象"+views+"定妆基准卡：「%s」%s%s。%s%s当前造型外貌与常服设定：%s。%s%s造型差异规则：本卡只表现当前造型，当前造型描述优先级高于参考图服装；明确写出的服装差异必须在正面、侧面、背面保持一致。硬性要求：同一角色全身等高水平排列，正面在最左侧，面部五官、发型与服饰细节前后高度一致，严禁出现其他无关人物。",
+			firstStr(name, "主角"), roleNote, lookSuffix, worldHint, baseFeatNote, desc, lockFaceNote, contrastNote)
 		theme = whiteSheet(theme)
 	}
 	if kind != "character" && len(itemRefs) == 0 && req.LockBaseRef && strings.TrimSpace(req.BaseRefPath) != "" {
