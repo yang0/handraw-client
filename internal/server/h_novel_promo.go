@@ -1278,7 +1278,8 @@ type novelAssetImageReq struct {
 	RoleTag      string `json:"roleTag"`
 	BaseFeatures string `json:"baseFeatures"` // invariant facial/identity anchor (#331)
 	LookID       string `json:"lookId"`       // character look ID (#331)
-	LookLabel    string `json:"lookLabel"`    // e.g. "十四岁七玄门青衫" (#331)
+	LookLabel    string `json:"lookLabel"`
+	PeriodTag    string `json:"periodTag"`    // e.g. "十四岁七玄门青衫" (#331)
 	BaseRefPath  string `json:"baseRefPath"`  // primary/parent look sheet path for derivation (#331, #681)
 	LockBaseRef  bool   `json:"lockBaseRef"`
 	DeriveMode   string `json:"deriveMode"`  // lock_face | lock_outfit | age_shift | state_variant | independent (#681)
@@ -1382,10 +1383,13 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 			roleNote = "（" + strings.TrimSpace(req.RoleTag) + "）"
 		}
 		lookLbl := strings.TrimSpace(req.LookLabel)
+		periodTag := strings.TrimSpace(req.PeriodTag)
 		lookSuffix := ""
 		if lookLbl != "" && lookLbl != "默认常态" {
 			lookSuffix = " · " + lookLbl
 		}
+		occasionNote := ""
+		if periodTag != "" { occasionNote = "出场场合与身份语境：" + firstNRunes(periodTag, 80) + "。" }
 		baseFeatNote := ""
 		if bf := strings.TrimSpace(req.BaseFeatures); bf != "" && bf != desc {
 			baseFeatNote = "跨时期恒定面部骨相与神韵：" + firstNRunes(bf, 60) + "。"
@@ -1441,8 +1445,8 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 		if strings.Contains(desc, "四视图") {
 			views = "四视图（正面、左侧、背面、右侧）"
 		}
-		theme = fmt.Sprintf("角色形象"+views+"定妆基准卡：「%s」%s%s。%s%s当前造型外貌与常服设定：%s。%s%s造型差异规则：本卡只表现当前造型，当前造型描述优先级高于参考图服装；明确写出的服装差异必须在正面、侧面、背面保持一致。硬性要求：同一角色全身等高水平排列，正面在最左侧，面部五官、发型与服饰细节前后高度一致，严禁出现其他无关人物。",
-			firstStr(name, "主角"), roleNote, lookSuffix, worldHint, baseFeatNote, desc, lockFaceNote, contrastNote)
+		theme = fmt.Sprintf("角色形象"+views+"定妆基准卡：「%s」%s%s。%s%s当前造型外貌与常服设定：%s。%s%s%s造型差异规则：本卡只表现当前造型，当前造型描述优先级高于参考图服装；明确写出的服装差异必须在正面、侧面、背面保持一致。硬性要求：同一角色全身等高水平排列，正面在最左侧，面部五官、发型与服饰细节前后高度一致，严禁出现其他无关人物。",
+			firstStr(name, "主角"), roleNote, lookSuffix, worldHint, occasionNote, baseFeatNote, desc, lockFaceNote, contrastNote)
 		theme = whiteSheet(theme)
 	}
 	if kind != "character" && len(itemRefs) == 0 && req.LockBaseRef && strings.TrimSpace(req.BaseRefPath) != "" {

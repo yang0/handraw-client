@@ -2272,6 +2272,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       const nameIn = el("input", { class: "input", value: item.name || "" });
       const roleIn = el("input", { class: "input", value: item.roleTag || "", placeholder: "如：女主 / 男主 / 配角" });
       const lookLabelIn = el("input", { class: "input", value: activeLook.label || "", placeholder: "当前造型名称" });
+      const periodTagIn = el("input", { class: "input", value: activeLook.periodTag || "", placeholder: "如：朝堂常服、寝宫夜寝、出行仪仗、战场披挂" });
       let lookStyleId = activeLook.styleId || "";
       const defaultKitStyleObj = findStyleObj(ui.stylesCatalog, kit.defaultStyleId);
       const lookStyleBtn = createStyleCoverButton({
@@ -2341,6 +2342,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "角色名称"), nameIn),
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "角色标签"), roleIn),
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "当前造型名称"), lookLabelIn),
+        el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "出场场合 / 身份语境"), periodTagIn),
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "当前造型画风"), lookStyleBtn),
         el("div", { class: "col", style: { gap: "3px" } },
           el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
@@ -2404,6 +2406,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         const ls = Array.isArray(updated.looks) && updated.looks.length ? updated.looks : cloneData(looks);
         const target = ls.find((l) => l.id === activeLookId) || ls[0];
         target.label = lookLabelIn.value.trim() || "默认常态";
+        target.periodTag = periodTagIn.value.trim();
         target.styleId = lookStyleId;
         target.appearance = appIn.value.trim();
         target.deriveMode = lookDeriveMode;

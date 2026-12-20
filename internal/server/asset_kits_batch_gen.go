@@ -212,6 +212,7 @@ type assetKitBatchStep struct {
 	baseFeatures string
 	lookID       string
 	lookLabel    string
+	periodTag    string
 	deriveMode   string
 	sourceLookID string
 	lockBaseRef  bool
@@ -364,6 +365,7 @@ func planAssetKitBatchGen(kit *AssetKit, req assetKitBatchGenReq) ([]assetKitBat
 					baseFeatures: ch.BaseFeatures,
 					lookID:       lk.ID, revision: lk.Revision,
 					lookLabel:    lk.Label,
+					periodTag:    lk.PeriodTag,
 					deriveMode:   dm,
 					sourceLookID: srcID,
 					lockBaseRef:  dm != "independent" && srcID != "",
@@ -840,6 +842,7 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 						BaseFeatures: step.baseFeatures,
 						LookID:       step.lookID,
 						LookLabel:    step.lookLabel,
+						PeriodTag:    step.periodTag,
 						BaseRefPath:  effBaseRef,
 						LockBaseRef:  step.deriveMode != "independent" && effBaseRef != "",
 						DeriveMode:   step.deriveMode,
