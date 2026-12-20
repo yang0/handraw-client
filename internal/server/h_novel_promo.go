@@ -1426,9 +1426,9 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 					Path:  refPath,
 					Role:  "角色长相",
 					Label: firstStr(name, "主角") + "（主定妆基准）",
-					Note:  "严格保持参考图中同一角色的面部骨相、五官比例与年龄感完全一致，仅参考身份，发型与服饰服从本次描述，允许同衣同色",
+					Note:  "只锁定参考图中的同一角色身份、面部骨相、五官比例与年龄感，服饰不作为本次造型依据。发型、头饰与服装必须以当前造型描述为准。当前描述若明确写出服装、颜色、材质或配饰，必须按当前描述绘制，不得把参考母版的衣服复制到本造型，也不得用相近颜色替代",
 				}}
-				lockFaceNote = "参考主定妆图保持同一张脸，锁定骨相与五官比例。本次明确写出的差异必须画出，未指定变化的部分保持原样，不强制换装或改色。"
+				lockFaceNote = "参考主定妆图保持同一张脸与身份，参考图只用于锁定面部，不能继承参考图服装。当前造型描述中明确写出的服装、颜色、材质、发型、头饰和配饰必须画出并贯穿三视图。原著没有实质差异时可以沿用同衣同色，有明确差异时严禁复制服装。"
 			}
 		}
 		title = "角色定妆 · " + firstStr(name, "主角") + lookSuffix
@@ -1436,7 +1436,7 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 		if strings.Contains(desc, "四视图") {
 			views = "四视图（正面、左侧、背面、右侧）"
 		}
-		theme = fmt.Sprintf("角色形象"+views+"定妆基准卡：「%s」%s%s。%s%s当前造型外貌与常服设定：%s。%s硬性要求：同一角色全身等高水平排列，正面在最左侧，面部五官、发型与服饰细节前后高度一致，严禁出现其他无关人物。",
+		theme = fmt.Sprintf("角色形象"+views+"定妆基准卡：「%s」%s%s。%s%s当前造型外貌与常服设定：%s。%s造型差异规则：本卡只表现当前造型，当前造型描述优先级高于参考图服装；明确写出的服装差异必须在正面、侧面、背面保持一致。硬性要求：同一角色全身等高水平排列，正面在最左侧，面部五官、发型与服饰细节前后高度一致，严禁出现其他无关人物。",
 			firstStr(name, "主角"), roleNote, lookSuffix, worldHint, baseFeatNote, desc, lockFaceNote)
 		theme = whiteSheet(theme)
 	}
