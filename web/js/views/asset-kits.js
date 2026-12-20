@@ -633,6 +633,7 @@ export function renderAssetKits(root, ctx, params = {}) {
   const designFailed = new Set();
   const designViews = new Map();
   let statusFilter = "all";
+  let showExtras = false;
   let selectionAnchor = "";
   let initialChapter = params.focusAssetChapter;
   const ui = {
@@ -1404,7 +1405,6 @@ export function renderAssetKits(root, ctx, params = {}) {
     if (!ui.activeKitId) return;
     if (ui.activeKit?.id !== ui.activeKitId) {
       statusFilter = "all";
-  let showExtras = false;
       ui.drawerItem = null;
       chosenLooks.clear();
       ui.chapterFilterKeys = [];
