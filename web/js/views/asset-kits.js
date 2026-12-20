@@ -3215,7 +3215,13 @@ export function renderAssetKits(root, ctx, params = {}) {
             disabled: ui.batchDeleting,
             title: "仅为选中的角色、道具和场景生图",
             onClick: () => void openBatchGenerateModal(kit, selected),
-          }, `批量生图 (${selected.length})`));
+          }, `批量生图 (${selected.length})`)),
+            selected.some(it => it.kind === "character" && it.item.looks?.length > 1) ? el("button", {
+              type: "button", class: "btn btn-sm",
+              disabled: ui.batchDeleting,
+              title: "重新生成所选角色的全部造型，包含已有图片的造型",
+              onClick: () => void openBatchGenerateModal(kit, selected.map(it => it.kind === "character" ? { ...it, allLooks: true, force: true } : it)),
+            }, "重生成全部造型") : null;
         } else {
           const failures = ui.batchGenJob?.kitId === kit.id && ui.batchGenJob.failedKeys;
           if (!isBatchGenRunning && failures && Object.keys(failures).length) {
