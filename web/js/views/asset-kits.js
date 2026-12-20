@@ -2235,13 +2235,13 @@ export function renderAssetKits(root, ctx, params = {}) {
           ), list), [el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"), el("button", { type: "button", class: "btn btn-primary", onClick: () => { const ids = pick(); if (!ids.length) return toast("请至少选择一套造型", { type: "warn" }); closeModal(); void openBatchGenerateModal(kit, [{ kind, item, hasImg: Boolean(mainImg), allLooks: true, lookIds: ids, force: true }]); } }, "开始重绘")]);
       };
       const isKitBatchRunning = looks.every(l => generationState(generationKey(kind, item, l.id)) || (!l.needsUpdate && (l.refSpecs?.[0]?.path || l.refSpecs?.[0]?.localPath)));
-      const batchLooksBtn = looks.length > 1 && missingLooksCnt > 0 ? el("button", {
+      const batchLooksBtn = looks.length > 1 ? el("button", {
         type: "button",
         class: "btn btn-sm",
         disabled: isKitBatchRunning,
-        title: "按母版依赖顺序生成缺图和待更新的造型",
+        title: "选择要重新生成的角色造型",
         onClick: openLookSelection,
-      }, isKitBatchRunning ? "批量绘图中…" : `批量生成造型 (${missingLooksCnt})`) : null;
+      }, isKitBatchRunning ? "批量绘图中…" : "选择造型重绘") : null;
 
       const genBtn = el("button", {
         type: "button",
