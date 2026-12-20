@@ -651,6 +651,10 @@ export function renderAssetKits(root, ctx, params = {}) {
     lastBatchGenCompleted: 0,
     batchGenPollTimer: null,
     chapterFilterKeys: [],
+    allAssetsView: false,
+    allAssetKitFilter: "all",
+    allAssets: [],
+    allAssetsLoading: false,
     chapterFilterTitles: [],
     chapterMatch: null, // { charIds: Set, propIds: Set, sceneIds: Set }
     chapterFiltering: false,
@@ -2594,6 +2598,27 @@ export function renderAssetKits(root, ctx, params = {}) {
 
   const galleries = embedded ? null : assetGalleries(ctx, paint, params.galleryId);
 
+  async function loadAllPersonalAssets() {
+    if (ui.allAssetsLoading) return;
+    ui.allAssetsLoading = true;
+    paint();
+    try {
+      const personal = ui.kits.filter(k => !k.isOfficial && !k.isExtension && !k.isBuiltin);
+      const results = await Promise.all(personal.map(async summary => {
+        try { return { summary, kit: (await api("GET", `/api/asset-kits/${encodeURIComponent(summary.id)}`))?.kit }; }
+        catch { return { summary, kit: null }; }
+      }));
+      const out = [];
+      for (const { summary, kit } of results) {
+        if (!kit) continue;
+        for (const [kind, field] of [["character", "characters"], ["prop", "props"], ["scene", "scenes"], ["ref", "refs"], ["prompt", "prompts"]]) {
+          for (const item of (kit[field] || [])) out.push({ kind, item, kitId: kit.id, kitName: kit.name || summary.name, usedAt: item.lastUsedAt || item.updatedAt || item.createdAt || kit.updatedAt || kit.createdAt || "" });
+        }
+      }
+      ui.allAssets = out.sort((a, b) => String(b.usedAt).localeCompare(String(a.usedAt)));
+    } finally { ui.allAssetsLoading = false; paint(); }
+  }
+
   function paint() {
     if (disposed) return;
     if (galleries?.active) {
@@ -2696,15 +2721,42 @@ export function renderAssetKits(root, ctx, params = {}) {
       ),
       kitSearch,
       el("div", { class: "ak-rail-sec ak-personal-list" },
+        el("div", { class: "ak-personal-heading" },
+          el("strong", null, "我的资产库"),
+          el("button", { type: "button", class: "ak-all-assets-btn", title: "查看我的全部资产", onClick: () => { ui.allAssetsView = true; void loadAllPersonalAssets(); } }, "▦ 全部资产")
+        ),
         defaultKit ? makeKitRow(defaultKit) : null,
-        ...otherKits.map(makeKitRow),
+        ...otherKits.slice(0, 10 - (defaultKit ? 1 : 0)).map(makeKitRow),
+        otherKits.length > 10 - (defaultKit ? 1 : 0) ? el("button", { type: "button", class: "ak-more-kits-btn", onClick: () => { ui.allAssetsView = true; void loadAllPersonalAssets(); } }, "⌄ 查看更多资产库") : null,
         filteredKits.length ? null : el("p", { class: "muted" }, qk ? "没有匹配的资料库" : "正在加载…")
       ),
     ));
 
     // Main area
     const main = el("section", { class: "ak-main" });
-    if (!kit) {
+    if (ui.allAssetsView) {
+      const personal = ui.allAssets.filter(x => ui.allAssetKitFilter === "all" || x.kitId === ui.allAssetKitFilter);
+      const head = el("div", { class: "ak-all-assets-head" },
+        el("div", null, el("h2", null, "全部我的资产"), el("span", { class: "muted" }, `${personal.length} 项 · 按最近使用排序`)),
+        el("div", { class: "row" },
+          el("select", { class: "select select-sm", value: ui.allAssetKitFilter, onChange: e => { ui.allAssetKitFilter = e.target.value; paint(); } },
+            el("option", { value: "all" }, "全部资料库"), ...ui.kits.filter(k => !k.isOfficial && !k.isExtension && !k.isBuiltin).map(k => el("option", { value: k.id }, k.name))),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => { ui.allAssetsView = false; void loadActiveKit(); } }, "返回当前库")
+        )
+      );
+      const grid = el("div", { class: "ak-grid ak-all-assets-grid" });
+      for (const entry of personal.slice(0, 48)) {
+        const { kind, item } = entry;
+        const img = kind === "character" ? getCharacterThumb(item) : kind === "prop" ? getPropThumb(item) : kind === "scene" ? getSceneThumb(item) : item.image || item.refSpecs?.[0]?.path || "";
+        grid.append(el("button", { type: "button", class: "ak-card ak-all-asset-card", onClick: () => { ui.allAssetsView = false; ui.activeKitId = entry.kitId; ui.drawerItem = { kind, itemId: item.id }; void loadActiveKit(); } },
+          el("div", { class: "ak-card-media" }, img ? el("img", { src: localImg(img), alt: item.name || item.title || "资产", loading: "lazy" }) : el("div", { class: "ak-card-empty" }, "暂无图片")),
+          el("strong", null, item.name || item.title || "未命名资产"), el("span", { class: "muted" }, `${entry.kitName} · ${kind === "character" ? "角色" : kind === "prop" ? "道具" : kind === "scene" ? "场景" : kind === "ref" ? "参考图" : "提示词"}`)
+        ));
+      }
+      if (ui.allAssetsLoading) grid.append(el("p", { class: "muted" }, "正在加载个人资产…"));
+      if (!personal.length && !ui.allAssetsLoading) grid.append(el("p", { class: "muted" }, "我的资产库还没有资产"));
+      main.append(head, grid);
+    } else if (!kit) {
       main.appendChild(el("div", { class: "muted", style: { padding: "40px", textAlign: "center" } }, "正在加载资产库…"));
     } else {
       const hero = el("div", { class: "ak-hero" },
