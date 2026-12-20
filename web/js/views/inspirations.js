@@ -1970,6 +1970,28 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
       },
     }, cur.aiOrganized ? "✨ 重新 AI 整理" : "✨ AI 一键整理");
 
+    const reverseResultCard = el("div", { class: "re-ai-result-card hidden", role: "region", "aria-label": "图片反推提示词结果" });
+    const renderReverseResult = (result) => {
+      clear(reverseResultCard);
+      if (!result) { reverseResultCard.classList.add("hidden"); return; }
+      reverseResultCard.classList.remove("hidden");
+      const prompt = String(result.prompt || result.promptZh || "").trim();
+      const zh = String(result.promptZh || "").trim();
+      reverseResultCard.append(
+        el("div", { class: "re-ai-result-head" }, el("strong", { class: "re-ai-result-title" }, "🧠 图片反推提示词")),
+        el("div", { class: "re-ai-result-preview" }, prompt),
+        zh && zh !== prompt ? el("div", { class: "re-ai-result-preview", style: { marginTop: "6px" } }, `中文理解：${zh}`) : null,
+        el("div", { class: "muted", style: { fontSize: "12px", marginTop: "6px" } },
+          [result.ratio && `比例 ${result.ratio}`, result.style && `风格 ${result.style}`, result.subject && `主体 ${result.subject}`, result.composition && `构图 ${result.composition}`, result.lighting && `光线 ${result.lighting}`].filter(Boolean).join(" · ")
+        ),
+        el("div", { class: "re-ai-result-actions" },
+          el("span", { class: "muted", style: { fontSize: "11.5px", marginRight: "auto" } }, "确认后可替换或追加当前提示词"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: async () => toast(await copyText(prompt) ? "提示词已复制" : "复制失败") }, "复制"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => { promptIn.value = `${promptIn.value.trim()}\n${prompt}`.trim(); renderReverseResult(null); toast("已追加到提示词"); } }, "＋ 追加"),
+          el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => { promptIn.value = prompt; if (zh) promptZhIn.value = zh; renderReverseResult(null); toast("已替换当前提示词"); } }, "✓ 替换")
+        )
+      );
+    };
     const reverseBtn = el("button", {
       type: "button", class: "btn btn-sm",
       onClick: async () => {
@@ -1977,37 +1999,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
         reverseBtn.textContent = "🧠 反推中…";
         try {
           const r = await api("POST", `/api/inspirations/${encodeURIComponent(cur.id)}/reverse-prompt`, {});
-          const result = r.result || {};
-          const fields = [
-            ["正向提示词", result.prompt || ""], ["中文提示词", result.promptZh || ""],
-            ["负面提示词", result.negativePrompt || ""], ["画面比例", result.ratio || ""],
-            ["画面风格", result.style || ""], ["主体", result.subject || ""],
-            ["构图与镜头", result.composition || ""], ["光线与色彩", result.lighting || ""],
-            ["图片文字", result.text || ""],
-          ];
-          const inputs = fields.map(([label, value]) => {
-            const input = el("textarea", { class: "input", rows: label.includes("提示词") ? 4 : 2, value, style: { resize: "vertical" } });
-            return { label, input };
-          });
-          const body = el("div", { class: "col", style: { gap: "8px", maxHeight: "70vh", overflowY: "auto" } },
-            el("p", { class: "muted", style: { margin: 0 } }, "结果来自当前图片的视觉分析，可编辑后复制或回填到灵感详情。"),
-            ...inputs.map(({ label, input }) => el("label", { class: "field" }, el("span", { class: "muted" }, label), input))
-          );
-          const copy = el("button", { type: "button", class: "btn btn-sm", onClick: async () => {
-            const prompt = inputs[0].input.value || inputs[1].input.value;
-            toast(await copyText(prompt) ? "提示词已复制" : "复制失败");
-          } }, "复制正向提示词");
-          const apply = el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => {
-            cur.prompt = inputs[0].input.value.trim();
-            cur.promptZh = inputs[1].input.value.trim();
-            cur.title = result.title || cur.title;
-            cur.rawText = cur.prompt;
-            cur.aiOrganized = true;
-            void api("PATCH", `/api/inspirations/${encodeURIComponent(cur.id)}`, { prompt: cur.prompt, promptZh: cur.promptZh, title: cur.title, rawText: cur.rawText })
-              .then(() => { closeModal(); onChanged?.(); renderModal(); toast("已回填到灵感详情"); })
-              .catch((e) => toast(e?.message || "回填失败"));
-          } }, "回填到灵感详情");
-          showModal("从图片反推提示词", body, [el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"), copy, apply]);
+          renderReverseResult(r.result || {});
         } catch (e) { toast(e?.message || "图片反推提示词失败"); }
         reverseBtn.disabled = false;
         reverseBtn.textContent = "🧠 从图片反推提示词";
@@ -2543,7 +2535,8 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
               }, "📋 复制")
             )
           ),
-          promptDisplay
+          promptDisplay,
+          reverseResultCard
         ),
         slotsEl,
         el("div", { class: "insp-remix-actions col" },
