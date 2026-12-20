@@ -2709,7 +2709,6 @@ export function renderAssetKits(root, ctx, params = {}) {
         el("button", { type: "button", class: "btn btn-sm", title: "导入 .handraw-kit.zip 资产包", onClick: () => importZipInput.click() }, "导入"),
         importZipInput
       ),
-      kitSearch,
       el("div", { class: "ak-rail-sec ak-personal-list" },
         defaultKit ? makeKitRow(defaultKit) : null,
         ...otherKits.slice(0, 10 - (defaultKit ? 1 : 0)).map(makeKitRow),
