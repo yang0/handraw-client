@@ -21589,3 +21589,6 @@ dialog.sc-gallery-full[open] { display:grid; grid-template-rows:auto minmax(0,1f
 .ak-kit-card { min-height:132px; padding:16px; text-align:left; align-items:flex-start; justify-content:center; gap:6px; border:1px solid var(--line); border-radius:16px 13px 17px 12px; background:var(--paper); color:var(--ink); box-shadow:1px 2px 0 rgba(73,51,35,.10); cursor:pointer; }
 .ak-kit-card:hover { transform:translateY(-2px) rotate(-.3deg); box-shadow:3px 5px 0 rgba(73,51,35,.14); }
 .ak-kit-card-icon { color:var(--vermillion,#bd5135); font-size:25px; }
+
+.ak-all-assets-search { width:min(420px, 52vw); margin:0 0 14px; }
+.ak-all-assets-search .input { flex:1; min-width:220px; }

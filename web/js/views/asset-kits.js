@@ -2634,20 +2634,7 @@ export function renderAssetKits(root, ctx, params = {}) {
     const kit = ui.activeKit;
 
     // Left rail
-    const kitSearch = el("input", { class: "input input-sm", value: ui.kitQuery, placeholder: "搜索资产库…" });
-    const applyKitSearch = () => {
-      ui.kitQuery = kitSearch.value;
-      const pos = kitSearch.selectionStart;
-      paint();
-      const next = root.querySelector(".ak-personal input.input");
-      next?.focus({ preventScroll: true });
-      next?.setSelectionRange(pos, pos);
-    };
-    kitSearch.addEventListener("input", e => { if (!e.isComposing) applyKitSearch(); });
-    kitSearch.addEventListener("compositionend", applyKitSearch);
-    kitSearch.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); applyKitSearch(); } });
-
-    const qk = ui.kitQuery.trim().toLowerCase();
+    const qk = "";
     const filteredKits = ui.kits.filter((k) => !qk || String(k.name || "").toLowerCase().includes(qk));
     const defaultKit = filteredKits.find((k) => k.isDefaultInbox);
     const otherKits = filteredKits.filter((k) => !k.isDefaultInbox);
@@ -2663,7 +2650,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       return el("button", {
         type: "button",
         class: "ak-kit-row" + (k.id === ui.activeKitId ? " is-active" : ""),
-        onClick: () => { ui.drawerItem = null; clearSelection(); ui.activeKitId = k.id; void loadActiveKit(); },
+        onClick: () => { ui.allAssetsView = false; ui.drawerItem = null; clearSelection(); ui.activeKitId = k.id; void loadActiveKit(); },
       },
         el("div", { class: "ak-kit-row-top" },
           el("span", { class: "ak-kit-row-name" }, k.name),
@@ -2735,10 +2722,13 @@ export function renderAssetKits(root, ctx, params = {}) {
     const main = el("section", { class: "ak-main" });
     if (ui.allAssetsView) {
       const personal = ui.kits.filter(k => !k.isOfficial && !k.isExtension && !k.isBuiltin);
-      const shown = ui.allAssetKitFilter === "all" ? personal : personal.filter(k => k.id === ui.allAssetKitFilter);
+      const allQuery = ui.kitQuery.trim().toLowerCase();
+      const filteredPersonal = personal.filter(k => !allQuery || String(k.name || "").toLowerCase().includes(allQuery));
+      const shown = ui.allAssetKitFilter === "all" ? filteredPersonal : filteredPersonal.filter(k => k.id === ui.allAssetKitFilter);
       const head = el("div", { class: "ak-all-assets-head" },
         el("div", null, el("h2", null, "全部我的资产库"), el("span", { class: "muted" }, `${shown.length} 个资料库`)),
-        el("div", { class: "row" },
+        el("div", { class: "ak-all-assets-search row" },
+          el("input", { class: "input", type: "search", value: ui.kitQuery, placeholder: "搜索我的资产库…", "aria-label": "搜索我的资产库", onInput: e => { if (e.isComposing) return; const pos = e.target.selectionStart; ui.kitQuery = e.target.value; paint(); const next = root.querySelector(".ak-all-assets-search input"); next?.focus({ preventScroll: true }); next?.setSelectionRange(pos, pos); }, onCompositionend: e => { const pos = e.target.selectionStart; ui.kitQuery = e.target.value; paint(); const next = root.querySelector(".ak-all-assets-search input"); next?.focus({ preventScroll: true }); next?.setSelectionRange(pos, pos); }, onKeydown: e => { if (e.key === "Enter") e.preventDefault(); } }),
           el("select", { class: "select select-sm", value: ui.allAssetKitFilter, onChange: e => { ui.allAssetKitFilter = e.target.value; paint(); } },
             el("option", { value: "all" }, "全部资料库"), ...personal.map(k => el("option", { value: k.id }, k.name))),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => { ui.allAssetsView = false; void loadActiveKit(); } }, "返回当前库")
@@ -2899,11 +2889,9 @@ export function renderAssetKits(root, ctx, params = {}) {
         ui.itemQuery = itemSearch.value;
         paint();
         const next = root.querySelector(".ak-item-search");
-        next.focus();
-        next.setSelectionRange(caret, caret);
+        if (next) { next.focus({ preventScroll: true }); next.setSelectionRange(caret, caret); }
       });
       itemSearch.addEventListener("compositionend", () => { ui.itemQuery = itemSearch.value; paint(); });
-      itemSearch.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); ui.itemQuery = itemSearch.value; paint(); } });
 
       const qi = ui.itemQuery.trim().toLowerCase();
       const matchText = (...parts) => !qi || parts.some((p) => String(p || "").toLowerCase().includes(qi));
