@@ -1014,6 +1014,8 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
           if (charged > 0) parts.push(`扣费 ${fmtYuanCents(charged)}`);
           else parts.push("本次免费复看");
           if (failed > 0) parts.push(`${failed} 个失败（未扣费）`);
+          const failures = (res?.results || []).filter((r) => !r?.ok && r?.error).slice(0, 3);
+          if (failures.length) parts.push(`原因：${failures.map((r) => `${r.name || "账号"}：${r.error}`).join("；")}`);
           toast(parts.join(" · "));
           if (onSynced) await onSynced(res);
         } catch (err) {

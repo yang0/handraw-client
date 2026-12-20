@@ -130,11 +130,11 @@ type CloudAccountInput struct {
 	Platform     string            `json:"platform"`    // wechat_article | wechat_channels | xiaohongshu | douyin
 	LibraryTier  string            `json:"libraryTier"` // premium | broad
 	Name         string            `json:"name"`
-	Account      string            `json:"account"`    // WeChat alias / account id
-	WxID         string            `json:"wxId"`       // WeChat origin id (gh_...)
-	BizInfo      string            `json:"bizInfo"`    // WeChat biz / Channels finderId
-	UserID       string            `json:"userId"`     // XHS userId / Douyin uid
-	SecUID       string            `json:"secUid"`     // Douyin secUid
+	Account      string            `json:"account"` // WeChat alias / account id
+	WxID         string            `json:"wxId"`    // WeChat origin id (gh_...)
+	BizInfo      string            `json:"bizInfo"` // WeChat biz / Channels finderId
+	UserID       string            `json:"userId"`  // XHS userId / Douyin uid
+	SecUID       string            `json:"secUid"`  // Douyin secUid
 	AvatarURL    string            `json:"avatarUrl"`
 	Bio          string            `json:"bio"`
 	Followers    int64             `json:"followers"`
@@ -333,6 +333,11 @@ func CloudQueryParamsForAccount(acc RadarAccount) (action string, params map[str
 			}
 			if v := strings.TrimSpace(acc.CloudParams["bizInfo"]); v != "" {
 				p["bizInfo"] = v
+			}
+			if libTier == "premium" {
+				if v := strings.TrimSpace(acc.CloudParams["name"]); v != "" {
+					p["accountName"] = v
+				}
 			}
 		}
 		if len(p) == 1 {
