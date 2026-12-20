@@ -1964,11 +1964,11 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
           }
         } catch (e) {
           orgBtn.disabled = false;
-          orgBtn.textContent = "✨ AI 一键整理";
+          orgBtn.textContent = "✨ 整理提示词";
           toast(e?.message || "AI 整理失败");
         }
       },
-    }, cur.aiOrganized ? "✨ 重新 AI 整理" : "✨ AI 一键整理");
+    }, cur.aiOrganized ? "✨ 重新整理提示词" : "✨ 整理提示词");
 
     const reverseResultCard = el("div", { class: "re-ai-result-card hidden", role: "region", "aria-label": "图片反推提示词结果" });
     const renderReverseResult = (result) => {
@@ -2004,7 +2004,17 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
         reverseBtn.textContent = "🧠 反推中…";
         try {
           const r = await api("POST", `/api/inspirations/${encodeURIComponent(cur.id)}/reverse-prompt`, {});
-          renderReverseResult(r.result || {});
+          const result = r.result || {};
+          const prompt = String(result.prompt || result.promptZh || "").trim();
+          const promptZh = String(result.promptZh || "").trim();
+          if (!prompt) throw new Error("模型未返回可用的提示词");
+          const payload = { prompt, rawText: prompt };
+          if (promptZh) payload.promptZh = promptZh;
+          const saved = await api("PATCH", `/api/inspirations/${encodeURIComponent(cur.id)}`, payload);
+          cur = saved.item || { ...cur, ...payload };
+          onChanged?.();
+          renderModal();
+          toast("已从图片反推并更新提示词");
         } catch (e) { toast(e?.message || "图片反推提示词失败"); }
         reverseBtn.disabled = false;
         reverseBtn.textContent = "🧠 从图片反推提示词";
@@ -2541,34 +2551,11 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
             )
           ),
           promptDisplay,
-          reverseResultCard
+          null
         ),
         slotsEl,
         el("div", { class: "insp-remix-actions col" },
           el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
-            el("button", {
-              type: "button",
-              class: "btn btn-accent-soft",
-              style: { flex: "1 1 140px" },
-              title: "将此灵感作为参考素材带入文章编辑器仿写长文",
-              onClick: () => {
-                const bodyText = String(cur.rawText || cur.prompt || "").trim();
-                const refLines = [
-                  cur.sourceUrl ? `> 参考来源：[查看原帖](${cur.sourceUrl})${cur.sourceAuthor ? ` · ${cur.sourceAuthor}` : ""}` : (cur.sourceAuthor ? `> 参考来源：${cur.sourceAuthor}` : ""),
-                  "",
-                  "## 参考原素材",
-                  bodyText || "（暂无文本内容）",
-                  "",
-                  "## 我的原创改写",
-                  "（可点击右上角「AI 助手」基于上方参考素材仿写为公众号风格长文）",
-                ].filter((l, idx) => !(idx === 0 && !l)).join("\n");
-                closeModal();
-                ctx.go("article", {
-                  draftTitle: cur.title ? `${cur.title}（仿写草稿）` : "灵感仿写草稿",
-                  draftContent: refLines,
-                });
-              },
-            }, "✍️ 仿写为公众号文章"),
             el("button", {
               type: "button",
               class: "btn btn-accent-soft",
