@@ -1987,8 +1987,13 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
         el("div", { class: "re-ai-result-actions" },
           el("span", { class: "muted", style: { fontSize: "11.5px", marginRight: "auto" } }, "确认后可替换或追加当前提示词"),
           el("button", { type: "button", class: "btn btn-sm", onClick: async () => toast(await copyText(prompt) ? "提示词已复制" : "复制失败") }, "复制"),
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => { promptIn.value = `${promptIn.value.trim()}\n${prompt}`.trim(); renderReverseResult(null); toast("已追加到提示词"); } }, "＋ 追加"),
-          el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => { promptIn.value = prompt; if (zh) promptZhIn.value = zh; renderReverseResult(null); toast("已替换当前提示词"); } }, "✓ 替换")
+          el("button", { type: "button", class: "btn btn-sm", onClick: async () => {
+            const next = [String(cur.prompt || "").trim(), prompt].filter(Boolean).join("\n");
+            try { const saved = await api("PATCH", `/api/inspirations/${encodeURIComponent(cur.id)}`, { prompt: next, rawText: next }); cur = saved.item || { ...cur, prompt: next, rawText: next }; renderReverseResult(null); onChanged?.(); renderModal(); toast("已追加到提示词"); } catch (e) { toast(e?.message || "追加失败"); }
+          } }, "＋ 追加"),
+          el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: async () => {
+            try { const payload = { prompt, rawText: prompt }; if (zh) payload.promptZh = zh; const saved = await api("PATCH", `/api/inspirations/${encodeURIComponent(cur.id)}`, payload); cur = saved.item || { ...cur, ...payload }; renderReverseResult(null); onChanged?.(); renderModal(); toast("已替换当前提示词"); } catch (e) { toast(e?.message || "替换失败"); }
+          } }, "✓ 替换")
         )
       );
     };
