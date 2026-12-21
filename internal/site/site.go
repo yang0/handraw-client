@@ -766,7 +766,7 @@ func (c *Client) UploadRef(ctx context.Context, dataURL, name string) (string, e
 		Path  string `json:"path"`
 	}
 	c2 := *c
-	c2.HTTP = &http.Client{Timeout: 30 * time.Second, Transport: c.transport()}
+	c2.HTTP = &http.Client{Timeout: 65 * time.Second, Transport: c.transport()}
 	err := c2.Do(ctx, "POST", endpoint, map[string]any{
 		"dataUrl": dataURL,
 		"nameZh":  name,

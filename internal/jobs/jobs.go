@@ -13,9 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	_ "image/gif"
 	"image/jpeg"
-	_ "image/png"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1001,8 +1002,121 @@ func sniffRefMime(raw []byte) string {
 	return ""
 }
 
+const (
+	siteRefTriggerBytes = 256 << 10 // Compress files above 256 KiB
+	siteRefTargetBytes  = 360 << 10 // Aim for <=360 KiB raw (~480 KiB base64)
+	siteRefMaxEdge      = 1536      // Preserve crisp detail for face/scene/style edits
+	siteRefPNGCapBytes  = 512 << 10 // Keep compact transparent PNGs before falling back to white-backed JPEG
+)
+
+type siteRefJPEGStep struct {
+	maxEdge int
+	quality int
+}
+
+var siteRefJPEGLadder = []siteRefJPEGStep{
+	{maxEdge: 1536, quality: 86},
+	{maxEdge: 1408, quality: 82},
+	{maxEdge: 1280, quality: 78},
+	{maxEdge: 1024, quality: 75},
+}
+
+func imageHasTransparency(src image.Image) bool {
+	if src == nil {
+		return false
+	}
+	if op, ok := src.(interface{ Opaque() bool }); ok && op.Opaque() {
+		return false
+	}
+	b := src.Bounds()
+	// Sample with a small stride on very large images while still catching edges/corners.
+	stepX := max(1, b.Dx()/256)
+	stepY := max(1, b.Dy()/256)
+	for y := b.Min.Y; y < b.Max.Y; y += stepY {
+		for x := b.Min.X; x < b.Max.X; x += stepX {
+			if _, _, _, a := src.At(x, y).RGBA(); a < 0xffff {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func scaleSiteRefImage(src image.Image, maxEdge int, flattenWhite bool) *image.RGBA {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	nw, nh := w, h
+	if w > maxEdge || h > maxEdge {
+		if w >= h {
+			nh = max(1, h*maxEdge/w)
+			nw = maxEdge
+		} else {
+			nw = max(1, w*maxEdge/h)
+			nh = maxEdge
+		}
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, max(1, nw), max(1, nh)))
+	if flattenWhite {
+		draw.Draw(dst, dst.Bounds(), &image.Uniform{color.White}, image.Point{}, draw.Src)
+	}
+	if nw == w && nh == h {
+		draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Over)
+	} else {
+		draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Over, nil)
+	}
+	return dst
+}
+
+// compactSiteRefBytes compresses oversized/non-JPEG reference images without ever
+// emitting WebP, targeting crisp JPEG/PNG payloads that upload reliably on slow uplinks (#748).
+func compactSiteRefBytes(raw []byte, mime string) ([]byte, string) {
+	if mime == "image/gif" {
+		return raw, mime
+	}
+	forceNonWebP := mime == "image/webp"
+	cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(raw))
+	oversizedDims := cfgErr == nil && (cfg.Width > siteRefMaxEdge || cfg.Height > siteRefMaxEdge)
+	if !forceNonWebP && mime != "" && len(raw) <= siteRefTriggerBytes && !oversizedDims {
+		return raw, mime
+	}
+	src, _, dErr := image.Decode(bytes.NewReader(raw))
+	if dErr != nil {
+		return raw, mime
+	}
+	if imageHasTransparency(src) {
+		enc := png.Encoder{CompressionLevel: png.BestCompression}
+		for _, edge := range []int{siteRefMaxEdge, 1280} {
+			var pbuf bytes.Buffer
+			if enc.Encode(&pbuf, scaleSiteRefImage(src, edge, false)) == nil {
+				if pbuf.Len() <= siteRefPNGCapBytes && (forceNonWebP || mime == "" || oversizedDims || pbuf.Len() < len(raw)) {
+					return pbuf.Bytes(), "image/png"
+				}
+			}
+		}
+	}
+	var best []byte
+	for _, step := range siteRefJPEGLadder {
+		dst := scaleSiteRefImage(src, step.maxEdge, true)
+		var buf bytes.Buffer
+		if eErr := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: step.quality}); eErr != nil {
+			continue
+		}
+		if best == nil || buf.Len() < len(best) {
+			best = buf.Bytes()
+		}
+		if buf.Len() <= siteRefTargetBytes {
+			break
+		}
+	}
+	if len(best) > 0 && (forceNonWebP || mime == "" || oversizedDims || len(best) < len(raw)) {
+		return best, "image/jpeg"
+	}
+	return raw, mime
+}
+
 // prepareSiteRefBytes reads a local reference image (or detects already-hosted URLs)
-// and compacts files >512 KiB to <=1600px JPEG so uploads stay fast on slow uplinks (#305).
+// and adaptively compacts large/oversized images to crisp JPEG/PNG (never WebP) so
+// uploads stay fast on slow uplinks (#305, #748).
 func prepareSiteRefBytes(refPath string) (raw []byte, mime string, passthrough string, err error) {
 	refPath = strings.TrimSpace(refPath)
 	if refPath == "" {
@@ -1021,33 +1135,7 @@ func prepareSiteRefBytes(refPath string) (raw []byte, mime string, passthrough s
 		return nil, "", "", fmt.Errorf("读取参考图失败：%w", err)
 	}
 	mime = sniffRefMime(raw)
-	// Re-encode large files (>512 KiB) or unknown formats to <=1600px JPEG so
-	// multi-reference uploads are dramatically smaller while keeping crisp detail.
-	if mime == "" || len(raw) > 512<<10 {
-		if src, _, dErr := image.Decode(bytes.NewReader(raw)); dErr == nil {
-			b := src.Bounds()
-			w, h := b.Dx(), b.Dy()
-			const maxEdge = 1600
-			if w > maxEdge || h > maxEdge {
-				if w >= h {
-					h = h * maxEdge / w
-					w = maxEdge
-				} else {
-					w = w * maxEdge / h
-					h = maxEdge
-				}
-			}
-			dst := image.NewRGBA(image.Rect(0, 0, w, h))
-			draw.BiLinear.Scale(dst, dst.Bounds(), src, b, draw.Over, nil)
-			var buf bytes.Buffer
-			if eErr := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 86}); eErr == nil {
-				if mime == "" || buf.Len() < len(raw) {
-					raw = buf.Bytes()
-					mime = "image/jpeg"
-				}
-			}
-		}
-	}
+	raw, mime = compactSiteRefBytes(raw, mime)
 	if mime == "" {
 		mime = "image/png"
 	}
@@ -1160,7 +1248,7 @@ func (m *Manager) resolveSiteRefURL(ctx context.Context, refPath string) (string
 	m.refInflight[key] = call
 	m.refCacheMu.Unlock()
 
-	upCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	upCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	hosted, upErr := m.Site.UploadRef(upCtx, dataURL, filepath.Base(refPath))
 	cancel()
 	if upErr == nil && hosted != "" {
