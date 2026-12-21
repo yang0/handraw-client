@@ -73,10 +73,13 @@ func TestFirstPersonStoryRewriteRequest(t *testing.T) {
 				sys += msg.Content
 			}
 		}
-		for _, rule := range []string{"交稿前只读旁白和对白", "去掉说话人标签", "转场要有来由", "禁止为补背景虚构细节", "画面只作辅助"} {
+		for _, rule := range []string{"交稿前只读旁白和对白", "去掉说话人标签", "转场要有来由", "禁止为补背景虚构细节", "画面只作辅助", "画面必须服务于旁白和对白", "只有对白时", "同镜有旁白和对白时", "保留口播"} {
 			if !strings.Contains(sys, rule) {
 				t.Errorf("missing %q from provider request", rule)
 			}
+		}
+		if strings.Index(sys, novelSpokenVisualGuide) < strings.Index(sys, "交稿前只读旁白和对白") {
+			t.Error("visual check must follow the final spoken story check")
 		}
 		if req.Stream {
 			w.Header().Set("Content-Type", "text/event-stream")

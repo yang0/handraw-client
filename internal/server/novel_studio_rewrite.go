@@ -346,7 +346,7 @@ func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleR
 	}
 	fmt.Fprintf(&sys, "【目标字数】严格贴近约 %d 字（允许 ±15%% 浮动；宁精勿水，也不要无故截短）。\n", targetRunes)
 	if effFormat == "promo_script" {
-		fmt.Fprintf(&sys, "【口播与换画面】目标字数只算旁白和对白正文。约 %d 个口播字预计写 %d 个 [画面]。交稿前按实际口播字数除以 25 复核镜头数，逐段补齐动作和反应。不得用画面说明抵扣口播字数，也不要为凑数拉长故事。交稿前逐镜核对：遮住场头、人物表和上一镜，单看本镜能否画清何时何地谁在做什么？再对照本镜下方的口播，核实两者是同一事件、同一时间和地点。错位就移动或重写画面，跨时空就另起场次，不修改口播去迁就画面。\n", targetRunes, promoShotTarget(targetRunes))
+		fmt.Fprintf(&sys, "【口播与换画面】目标字数只算旁白和对白正文。约 %d 个口播字预计写 %d 个 [画面]。交稿前按实际口播字数除以 25 复核镜头数，逐段补齐动作和反应。不得用画面说明抵扣口播字数，也不要为凑数拉长故事。\n", targetRunes, promoShotTarget(targetRunes))
 	}
 	if recipe.KeepDialogues {
 		sys.WriteString("【对白要求】保留并提炼原作中的高光对白，让人物性格鲜明。\n")
@@ -362,6 +362,10 @@ func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleR
 【交稿前只读旁白和对白】
 在心中连读全文，跳过所有视觉说明、音效、角色标签和章末摘要。逐场检查：何时何地？谁在场，谁对谁说话？我为何这样做，结果怎样，又为何转到下一场？若需要回看画面、场头或上一章摘要才能答出，就在事情发生处用一句自然的旁白或对白补足原作已有的信息。闪回要能听出从何时进入、何时回到当下。悬念的触发事件必须听得见。保留原作刻意隐瞒的真相，禁止为补背景虚构细节。只交修正后的成稿，不输出检查过程。
 `)
+	}
+	if effFormat == "promo_script" {
+		sys.WriteString("\n" + novelSpokenVisualGuide + "\n")
+		sys.WriteString("交稿前遮住场头、人物表和上一镜，单看本镜能否画清何时何地谁在做什么？按最终口播复核每一镜，时空错位就重写画面，跨时空就另起场次。\n")
 	}
 	sys.WriteString(`
 最后注意：不要用 Markdown 代码块包裹整篇输出；不要输出「好的，以下是改写后的内容」之类寒暄。

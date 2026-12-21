@@ -126,7 +126,7 @@ func TestNovelStudioPacingSingleAndBatch(t *testing.T) {
 		if len(req.Messages) == 0 || !strings.Contains(req.Messages[0].Content, "约 500 个口播字预计写 20 个 [画面]") {
 			t.Error("missing spoken target")
 		} else {
-			for _, rule := range []string{"先按口播分场", "单看本镜", "短回忆允许一场一镜", "并列名单", "时间地点", "外形识别点"} {
+			for _, rule := range []string{"先按口播分场", "单看本镜", "短回忆允许一场一镜", "并列名单", "时间地点", "外形识别点", novelSpokenVisualGuide} {
 				if !strings.Contains(req.Messages[0].Content, rule) {
 					t.Errorf("missing rule %s", rule)
 				}
@@ -194,7 +194,7 @@ func TestNovelScriptPastAndPresent(t *testing.T) {
 	if last.speaker != "大哥" || last.text != "回家吧！" {
 		t.Fatalf("dialogue changed: %+v", last)
 	}
-	if !strings.Contains(novelScriptPlanGuide, "以本段口播为准") {
+	if !strings.Contains(novelScriptPlanGuide, "以本段口播为准") || !strings.Contains(novelScriptPlanGuide, novelSpokenVisualGuide) {
 		t.Fatal("missing planning rule")
 	}
 }
