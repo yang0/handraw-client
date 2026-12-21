@@ -599,6 +599,45 @@ export async function renderViral(root, ctx) {
   const headActions = el("div", { class: "page-head-actions row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center" } });
   const bodyEl = el("div", { class: "vr-body" });
 
+  // Keep the input and its ancestors mounted across search and live sync
+  // responses. Restoring focus after a rebuild would still cancel the IME.
+  let radarSearchTimer = null;
+  let radarComposing = false;
+  function queueRadarSearch() {
+    clearTimeout(radarSearchTimer);
+    state.radarQ = radarSearch.value;
+    radarSearchTimer = setTimeout(() => void resetAndLoadRadarPosts(), 180);
+  }
+  const radarSearch = el("input", {
+    type: "search",
+    class: "input pp-search-input",
+    placeholder: "搜索标题、摘要或对标博主…",
+    value: state.radarQ,
+    onCompositionStart: () => {
+      radarComposing = true;
+      clearTimeout(radarSearchTimer);
+    },
+    onCompositionEnd: () => {
+      radarComposing = false;
+      queueRadarSearch();
+    },
+    onInput: (e) => {
+      if (!radarComposing && !e.isComposing) queueRadarSearch();
+    },
+  });
+  const radarPlatforms = el("div", { class: "pp-pack-pills", role: "tablist", "aria-label": "按平台筛选对标雷达" });
+  const radarActions = el("div", { style: { display: "contents" } });
+  const radarFilters = el("div", { class: "pp-toolbar-row2" });
+  const radarNav = el("div", { class: "vr-sticky-subnav vr-sticky-subnav-radar" },
+    el("div", { class: "pp-toolbar-shell col" },
+      el("div", { class: "pp-toolbar-row1" },
+        radarPlatforms,
+        el("div", { class: "pp-toolbar-right" }, radarActions, radarSearch)
+      ),
+      radarFilters
+    )
+  );
+
   const sizeSwitcher = createCardSizeSwitcher({
     storageKey: "handraw_viral_card_size",
     defaultSize: "2x",
@@ -1019,6 +1058,7 @@ export async function renderViral(root, ctx) {
     saveCurrentViewState(true);
     scrollHostEl?.removeEventListener("scroll", onMainScroll);
     clearTimeout(liveRefreshTimer);
+    clearTimeout(radarSearchTimer);
     clearTimeout(syncStripRetireTimer);
     activeModalDeepFetchHook = null;
     activeVaultVideoCachedHook = null;
@@ -2834,6 +2874,8 @@ export async function renderViral(root, ctx) {
   }
 
   async function resetAndLoadRadarPosts() {
+    // A filter change or sync refresh already includes the committed query.
+    clearTimeout(radarSearchTimer);
     state.radarPosts = [];
     state.radarHasMore = false;
     await loadRadarPosts(false);
@@ -3024,7 +3066,11 @@ export async function renderViral(root, ctx) {
     saveCurrentViewState(false);
     disconnectObservers();
     currentMasonryGrid = null;
-    clear(bodyEl);
+    if (state.tab === "radar" && radarNav.parentNode === bodyEl) {
+      while (radarNav.nextSibling) radarNav.nextSibling.remove();
+    } else {
+      clear(bodyEl);
+    }
     if (state.tab === "radar") {
       renderRadarTab();
     } else if (state.tab === "topic") {
@@ -3043,7 +3089,7 @@ export async function renderViral(root, ctx) {
     const platTotal = Object.values(state.radarPlatformCounts).reduce((a, b) => a + b, 0);
 
     // Toolbar shell (Row 1: platforms + search + worker status; Row 2: filters + history readout)
-    const platPills = el("div", { class: "pp-pack-pills", role: "tablist", "aria-label": "按平台筛选对标雷达" },
+    radarPlatforms.replaceChildren(
       ...RADAR_PLATFORMS.map((p) => {
         const cnt = p.id === "all" ? platTotal : (state.radarPlatformCounts[p.id] || 0);
         const isAct = state.radarPlatform === p.id;
@@ -3063,18 +3109,6 @@ export async function renderViral(root, ctx) {
         }, p.label, cnt > 0 ? el("span", { class: "pp-pill-cnt" }, String(cnt)) : null);
       })
     );
-
-    const searchIn = el("input", {
-      type: "search",
-      class: "input pp-search-input",
-      placeholder: "搜索标题、摘要或对标博主…",
-      value: state.radarQ,
-      onInput: (e) => {
-        state.radarQ = e.target.value;
-        clearTimeout(searchIn._t);
-        searchIn._t = setTimeout(() => void resetAndLoadRadarPosts(), 180);
-      },
-    });
 
     const hasExtAccounts = state.accounts.some((a) => a.engine === "extension");
     const visibleAccounts = state.radarPlatform === "all"
@@ -3192,19 +3226,9 @@ export async function renderViral(root, ctx) {
       }, `保留 ${state.settings.retentionDays} 天 · 缓存 ${fmtBytes(state.stats.cacheBytes)}`)
     );
 
-    const topShell = el("div", { class: "pp-toolbar-shell col" },
-      el("div", { class: "pp-toolbar-row1" },
-        platPills,
-        el("div", { class: "pp-toolbar-right" },
-          problemPill,
-          state.accounts.length ? creatorsTrigger : null,
-          workerPill,
-          searchIn
-        )
-      ),
-      el("div", { class: "pp-toolbar-row2" }, filterRow, row2Right)
-    );
-    bodyEl.appendChild(el("div", { class: "vr-sticky-subnav vr-sticky-subnav-radar" }, topShell));
+    radarActions.replaceChildren(...[problemPill, state.accounts.length ? creatorsTrigger : null, workerPill].filter(Boolean));
+    radarFilters.replaceChildren(filterRow, row2Right);
+    if (radarNav.parentNode !== bodyEl) bodyEl.appendChild(radarNav);
 
     // Live Account Sync Dock + Independent Single-Post Deep-Fetch Strip
     radarSyncStripHost = el("div", { class: "vr-sync-strip col" });
