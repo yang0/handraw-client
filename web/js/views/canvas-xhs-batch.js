@@ -128,6 +128,25 @@ function formatCopyStats(text) {
   return lines > 1 ? `${chars} 字 · ${lines} 行` : `${chars} 字`;
 }
 
+// A pencil follows the same curve as the ink. Keep time across server repaints.
+function reviewInkProgress(label) {
+  const art = el("span", { class: "review-ink-art", "aria-hidden": "true" });
+  art.innerHTML = `<svg viewBox="0 -12 116 78" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.9">
+    <path d="M23 18 Q53 14 86 16 L91 55 Q59 54 24 59Z" fill="#e5ceb0" stroke="#b39777" transform="translate(1 2)"/>
+    <path d="M19 14 Q55 11 86 13 L89 53 Q56 52 21 56Z" fill="#fffaf0"/>
+    <path d="M27 21l12-1m-12 6 23-1" stroke="#c8af91" stroke-width="1.5"/>
+    <path class="review-ink-line" pathLength="1" d="M29 45 Q38 34 44 39 T57 36 Q65 26 74 36" stroke="#bc472b" stroke-width="2.6"/>
+    <g class="review-ink-pencil">
+      <path d="M0 0l3-12 23-25q3-3 7 1t1 7L11-4Z" fill="#ed8058"/>
+      <path d="M0 0l3-12 8 8Z" fill="#ffe7b9"/><path d="M0 0l1-5 4 4Z" fill="currentColor"/>
+      <path d="M7-9l19-21" stroke="#fff1cf"/><path d="M22-33l8 8 3-3-8-8Z" fill="#ffebc5"/>
+    </g>
+    <path class="review-ink-spark" d="M9 27q0 6-6 7 6 0 7 6 0-6 5-7-5 0-6-6Zm87 14 4-3m-3 9 7 1" stroke="#b4472e"/>
+  </svg>`;
+  art.style.setProperty("--ink-phase", `-${performance.now() % 2400}ms`);
+  return el("div", { class: "review-ink", role: "status" }, art, el("span", null, label));
+}
+
 function bindAutoGrowTextarea(ta, minHeight = 64, maxHeight = 240) {
   const resize = () => {
     if (!ta) return;
@@ -141,8 +160,8 @@ function bindAutoGrowTextarea(ta, minHeight = 64, maxHeight = 240) {
       e.stopPropagation();
     }
   }, { passive: true });
-  requestAnimationFrame(resize);
-  return resize;
+  // The studio measures all mounted editors together before restoring the viewport.
+  ta.style.height = "auto";
 }
 
 const STYLE_STRATEGY_LABELS = {
@@ -1935,6 +1954,10 @@ export function createXhsBatchController({
       submitBtn.disabled = submitting || !canRun;
       submitBtn.textContent = submitting ? "⚡ 正在启动巡航…" : `🚀 立即连做 ${curCount} 篇`;
 
+      if (submitting) {
+        summaryBanner.appendChild(reviewInkProgress("正在启动连续制作"));
+        return;
+      }
       if (!canRun) {
         summaryBanner.style.borderColor = "rgba(183, 66, 39, 0.35)";
         appendNodes(summaryBanner,
@@ -2774,7 +2797,13 @@ export function createXhsBatchController({
       activeReviewStudio.close();
     }
 
-    const initialDetail = await refreshBatchDetail(batchId, false) || batchDetails.get(batchId);
+    const opening = reviewInkProgress("正在加载审稿台");
+    opening.classList.add("review-ink-opening");
+    const openingTimer = setTimeout(() => document.body.appendChild(opening), 250);
+    const initialDetail = await refreshBatchDetail(batchId, false).finally(() => {
+      clearTimeout(openingTimer);
+      opening.remove();
+    }) || batchDetails.get(batchId);
     if (!initialDetail?.batch) {
       toast("找不到该批次记录");
       return;
@@ -2788,7 +2817,11 @@ export function createXhsBatchController({
     let detail = initialDetail;
     let workingItems = [];
     const dirtyTopicIds = new Set();
-    const generatingSlideKeys = new Set(); // `${topicId}:${slideIdx}`
+    // The request owns its pending state until the new image is bound. A poll
+    // can still report the previous (completed) image during a redraw.
+    const generatingSlideKeys = new Set();
+    const lastSlideImages = new Map(); // null reserves a failed/cancelled preview during retry
+    const pendingActions = new Map();
     const planningSlideKeys = new Set(); // `${topicId}:${slideIdx}` (#333)
     const previousSlideSnapshots = new Map(); // `${topicId}:${slideIdx}` -> slide snapshot before single-slide replan (#333)
     const planningTopicIds = new Set();
@@ -2923,6 +2956,32 @@ export function createXhsBatchController({
 
     const shellEl = el("div", { class: "xhs-studio-body" }, railEl, mainEl);
     appendNodes(overlay, headerEl, shellEl);
+
+    let activeProgress = null;
+    const updateProgress = () => {
+      const label = [...pendingActions.values()].at(-1) || (saving ? "正在保存分镜" :
+        getBatch().status === "running" ? (getBatch().autopilotStage || "正在批量制作") : "");
+      if (closed || label === (activeProgress?.dataset.label || "")) return;
+      activeProgress?.remove();
+      activeProgress = null;
+      if (label) {
+        activeProgress = reviewInkProgress(label);
+        activeProgress.dataset.label = label;
+        overlay.appendChild(activeProgress);
+      }
+    };
+
+    const withProgress = async (key, label, action) => {
+      if (pendingActions.has(key)) return;
+      pendingActions.set(key, label);
+      updateProgress();
+      try {
+        return await action();
+      } finally {
+        pendingActions.delete(key);
+        updateProgress();
+      }
+    };
 
     const markTopicDirty = (topicId) => {
       dirtyTopicIds.add(topicId);
@@ -3066,6 +3125,7 @@ export function createXhsBatchController({
       const liveTopic = workingItems.find((x) => x.id === cur.id) || cur;
       const prevSnap = cloneSlideSnapshot(liveTopic.planSlides?.[sIdx]);
       const key = `${cur.id}:${sIdx}`;
+      if (generatingSlideKeys.has(key) || planningSlideKeys.has(key)) return;
       planningSlideKeys.add(key);
       paintActiveTopic();
       try {
@@ -3248,14 +3308,12 @@ export function createXhsBatchController({
         toast(`请先填写 P${sIdx + 1} 的本页主题`);
         return;
       }
-      const ok = await persistEdits({ silent: true });
-      if (!ok) return;
-
       const key = `${cur.id}:${sIdx}`;
+      if (generatingSlideKeys.has(key) || planningSlideKeys.has(key)) return;
       generatingSlideKeys.add(key);
       paintActiveTopic();
-      scheduleStudioPoll();
       try {
+        if (dirtyTopicIds.size && !await persistEdits({ silent: true })) return;
         const res = await api(
           "POST",
           `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(cur.id)}/slides/${sIdx}/generate`,
@@ -3275,12 +3333,14 @@ export function createXhsBatchController({
           syncWorkingItemsFromDetail(merged);
         }
         toast(`已提交 P${sIdx + 1} 单张出图`);
-        paintAll();
-        scheduleStudioPoll();
       } catch (e) {
-        generatingSlideKeys.delete(key);
         toast(e.message || "提交单张出图失败");
-        paintActiveTopic();
+      } finally {
+        generatingSlideKeys.delete(key);
+        if (!closed) {
+          paintAll();
+          scheduleStudioPoll();
+        }
       }
     };
 
@@ -3390,22 +3450,11 @@ export function createXhsBatchController({
 
     const refreshFromServer = async ({ forcePaint = false } = {}) => {
       if (closed) return;
+      const requestedDetail = detail;
       const fresh = await refreshBatchDetail(batchId, true);
-      if (closed || !fresh?.batch) return;
+      // A command or newer refresh may have installed a newer image meanwhile.
+      if (closed || !fresh?.batch || requestedDetail !== detail) return;
       syncWorkingItemsFromDetail(fresh);
-      // Clear generatingSlideKeys for slides whose image reached a terminal state.
-      const runs = getRuns();
-      const imagesMap = getImagesMap();
-      for (const key of [...generatingSlideKeys]) {
-        const [tid, idxStr] = key.split(":");
-        const sIdx = Number(idxStr);
-        const it = workingItems.find((x) => x.id === tid);
-        const sl = it?.planSlides?.[sIdx];
-        const im = resolveSlideImageFromDetail(it, sl, sIdx, runs, imagesMap);
-        if (im && im.status !== "queued" && im.status !== "running") {
-          generatingSlideKeys.delete(key);
-        }
-      }
 
       const typingInStudio = overlay.contains(document.activeElement)
         && (document.activeElement?.tagName === "TEXTAREA" || document.activeElement?.tagName === "INPUT");
@@ -3421,6 +3470,7 @@ export function createXhsBatchController({
     };
 
     const paintHeader = () => {
+      updateProgress();
       clear(headerEl);
       const b = getBatch();
       const stats = getStats();
@@ -3460,8 +3510,10 @@ export function createXhsBatchController({
           class: "pc-xhs-gate-chip" + (batchPauseAfterPlan ? " is-active" : ""),
           onClick: async () => {
             if (!batchPauseAfterPlan) {
-              await updateBatchGateMode(batchId, "plan_first", getRunnerNode());
-              await refreshFromServer({ forcePaint: false });
+              await withProgress("gate", "正在保存审稿设置", async () => {
+                await updateBatchGateMode(batchId, "plan_first", getRunnerNode());
+                await refreshFromServer({ forcePaint: false });
+              });
             }
           },
         }, "⏸ 分镜后暂停审"),
@@ -3470,8 +3522,10 @@ export function createXhsBatchController({
           class: "pc-xhs-gate-chip" + (!batchPauseAfterPlan ? " is-active" : ""),
           onClick: async () => {
             if (batchPauseAfterPlan) {
-              await updateBatchGateMode(batchId, "auto", getRunnerNode());
-              await refreshFromServer({ forcePaint: false });
+              await withProgress("gate", "正在保存审稿设置", async () => {
+                await updateBatchGateMode(batchId, "auto", getRunnerNode());
+                await refreshFromServer({ forcePaint: false });
+              });
             }
           },
         }, "▶ 不停直出")
@@ -3490,10 +3544,10 @@ export function createXhsBatchController({
           ? el("button", {
               type: "button",
               class: "btn btn-sm",
-              onClick: async () => {
+              onClick: () => withProgress("pause", "正在暂停批跑", async () => {
                 await pauseBatch(batchId);
                 await refreshFromServer({ forcePaint: true });
-              },
+              }),
             }, "⏸ 暂停批跑")
           : (remainingTopics > 0
               ? el("button", {
@@ -3501,7 +3555,7 @@ export function createXhsBatchController({
                   class: "btn btn-sm btn-primary",
                   disabled: saving,
                   title: "保存修改后，批量跑完本批剩余全部选题",
-                  onClick: () => { void triggerBatchRunAll(); },
+                  onClick: () => withProgress("run", "正在启动批量出图", triggerBatchRunAll),
                 }, `🚀 批量出图（${remainingTopics} 篇）`)
               : null),
         !isRunning && canAutopilotHere && rNodeForHeader
@@ -3523,7 +3577,7 @@ export function createXhsBatchController({
           ? el("button", {
               type: "button",
               class: "btn btn-sm",
-              onClick: () => exportAllBatchPosts(batchId),
+              onClick: () => withProgress("export", "正在打包作品", () => exportAllBatchPosts(batchId)),
             }, "📦 导出全部")
           : null
       );
@@ -3554,6 +3608,7 @@ export function createXhsBatchController({
         }, label));
       });
 
+      const railTop = railListEl.scrollTop;
       clear(railListEl);
       const q = topicSearch.trim().toLowerCase();
       const runs = getRuns();
@@ -3593,10 +3648,10 @@ export function createXhsBatchController({
           type: "button",
           class: "xhs-studio-rail-item" + (isActive ? " is-active" : ""),
           onClick: () => {
+            if (activeTopicId === it.id) return;
             activeTopicId = it.id;
             paintRail();
             paintActiveTopic();
-            mainScrollEl.scrollTop = 0;
           },
         },
           thumb,
@@ -3614,6 +3669,7 @@ export function createXhsBatchController({
           )
         ));
       });
+      railListEl.scrollTop = railTop;
     };
 
     railSearchIn.addEventListener("input", () => {
@@ -3628,12 +3684,19 @@ export function createXhsBatchController({
       const key = `${cur.id}:${sIdx}`;
       const isGen = generatingSlideKeys.has(key) || (im && (im.status === "queued" || im.status === "running"));
 
-      if (isGen) {
-        return el("div", { class: "xhs-studio-card-preview is-loading" },
-          el("span", { class: "xhs-studio-spin" }, "⚡"),
-          el("span", null, im?.status === "running" ? "生图模型绘制中…" : "排队出图中…")
+      const isPlanning = planningSlideKeys.has(key);
+      if (im?.status === "done" && (im.thumb || im.path)) lastSlideImages.set(key, im);
+      if (isGen || isPlanning) {
+        const previous = lastSlideImages.get(key);
+        const label = isPlanning ? "正在重新规划分镜" : im?.status === "queued" ? "排队等待绘制"
+          : previous ? "正在重新绘制" : "正在绘制画面";
+        return el("div", { class: "xhs-studio-card-preview is-loading" + (lastSlideImages.has(key) ? "" : " is-inline") },
+          previous ? el("img", { class: "review-ink-draft", src: localImg(previous.thumb || previous.path, 480, imgCacheKey(previous)), alt: "" }) : null,
+          reviewInkProgress(label)
         );
       }
+      if (im?.status === "failed" || im?.status === "canceled") lastSlideImages.set(key, null);
+      else if (!im?.thumb && !im?.path) lastSlideImages.delete(key);
       if (im && im.status === "done" && (im.thumb || im.path)) {
         const allDone = resolveTopicImagesFromDetail(cur, runs, imagesMap)
           .map((x, k) => ({ im: x, idx: k }))
@@ -3663,7 +3726,7 @@ export function createXhsBatchController({
       }
       if (im && (im.status === "failed" || im.status === "canceled")) {
         return el("div", { class: "xhs-studio-card-preview is-failed" },
-          el("span", { style: { fontWeight: "600" } }, "✕ 生成失败"),
+          el("span", { style: { fontWeight: "600" } }, im.status === "canceled" ? "已取消绘制" : "✕ 生成失败"),
           im.error ? el("span", { class: "muted", style: { fontSize: "11px" } }, im.error) : null
         );
       }
@@ -3677,20 +3740,38 @@ export function createXhsBatchController({
         const sIdx = Number(host.dataset.studioSlidePreview);
         const sl = cur.planSlides[sIdx];
         if (!sl) return;
-        clear(host);
-        const prev = buildSlidePreviewContent(cur, sl, sIdx);
-        if (prev) host.appendChild(prev);
+        const preview = buildSlidePreviewContent(cur, sl, sIdx);
+        host.replaceChildren(...(preview ? [preview] : []));
+        const card = host.closest(".xhs-studio-slide-card");
+        const busy = Boolean(preview?.classList.contains("is-loading"));
+        const gen = card.querySelector("[data-generate-slide]");
+        const replan = card.querySelector(".xhs-studio-replan-btn");
+        gen.disabled = replan.disabled = busy || getBatch().status === "running" || saving;
+        gen.textContent = busy && !planningSlideKeys.has(`${cur.id}:${sIdx}`) ? "绘制中…"
+          : preview?.classList.contains("has-image") ? "↻ 重出这张" : "🎨 单张出图";
       });
     };
 
+    let paintedTopicId = "";
     const paintActiveTopic = () => {
+      // Read the live position immediately before each repaint (including SSE),
+      // never the position at click time: the user may have moved on already.
+      const sameTopic = paintedTopicId === activeTopicId;
+      const top = sameTopic ? mainScrollEl.scrollTop : 0;
+      const editors = sameTopic ? [...mainGridEl.querySelectorAll(".xhs-studio-theme-ta")]
+        .map(ta => ({
+          top: ta.scrollTop, value: ta.value, height: ta.style.height,
+          selection: ta === document.activeElement ? [ta.selectionStart, ta.selectionEnd] : null,
+        })) : [];
+      const layoutChanged = mainGridEl.dataset.layout !== studioLayout;
+      mainGridEl.dataset.layout = studioLayout;
       clear(mainHeadEl);
       clear(mainGridEl);
       clear(mainFootEl);
 
       const cur = workingItems.find((it) => it.id === activeTopicId) || workingItems.find((it) => it.enabled !== false) || workingItems[0];
       if (!cur) return;
-      activeTopicId = cur.id;
+      paintedTopicId = activeTopicId = cur.id;
 
       const b = getBatch();
       const isRunning = b.status === "running";
@@ -3781,14 +3862,14 @@ export function createXhsBatchController({
           class: "btn btn-sm btn-primary",
           disabled: saving,
           title: "只生成当前这一篇的配图、文案与笔记（已单张出图成功的页面自动跳过），跑完即停",
-          onClick: () => { void triggerSingleTopicRun(cur, { redraw: false }); },
+          onClick: () => withProgress("run", "正在启动本篇出图", () => triggerSingleTopicRun(cur)),
         }, doneImgs.length > 0 && doneImgs.length < slides.length ? `▶ 补出本篇剩余 (${slides.length - doneImgs.length} 张)` : "▶ 仅出本篇") : null,
         !isRunning && slides.length > 0 && doneImgs.length > 0 ? el("button", {
           type: "button",
           class: "btn btn-sm",
           disabled: saving,
           title: "按当前修改后的分镜主题，重新绘制本篇全部图片",
-          onClick: () => { void triggerSingleTopicRun(cur, { redraw: true }); },
+          onClick: () => withProgress("run", "正在准备重绘本篇", () => triggerSingleTopicRun(cur, { redraw: true })),
         }, "↻ 重出本篇全图") : null
       );
 
@@ -3817,7 +3898,7 @@ export function createXhsBatchController({
 
       if (!slides.length) {
         mainGridEl.appendChild(el("div", { class: "xhs-studio-empty" },
-          el("strong", { style: { fontSize: "15px" } }, isPlanningThis ? "✨ 正在为本篇规划分镜主题…" : "本篇尚未生成分镜"),
+          isPlanningThis ? reviewInkProgress("正在规划本篇分镜") : el("strong", { style: { fontSize: "15px" } }, "本篇尚未生成分镜"),
           el("p", { class: "muted", style: { margin: "6px 0 14px", maxWidth: "480px", lineHeight: "1.6" } },
             "点击下方按钮即可只为本篇规划多页内容分镜（每页只保留统一主题，视觉构图交由生图模型自动设计，封面自动标注小红书封面图），或者直接手动添加分镜页。"
           ),
@@ -4062,6 +4143,12 @@ export function createXhsBatchController({
           });
           themeTa.value = sl.theme || "";
           themeTa.addEventListener("input", () => {
+            // Polling may have merged new image bindings since this editor was mounted.
+            const latest = workingItems.find(it => it.id === cur.id)?.planSlides[sIdx];
+            if (latest && latest !== sl) {
+              latest.theme = themeTa.value;
+              latest.text = "";
+            }
             sl.theme = themeTa.value;
             sl.text = "";
             statsEl.textContent = formatCopyStats(sl.theme);
@@ -4098,11 +4185,12 @@ export function createXhsBatchController({
 
           const singleGenBtn = el("button", {
             type: "button",
+            "data-generate-slide": String(sIdx),
             class: "btn btn-sm" + (hasDoneImg ? "" : " btn-primary"),
             disabled: isRunning || isSlideGen || isSlidePlanning || saving,
             title: hasDoneImg ? `按当前主题单独重出 P${sIdx + 1}` : `只生成 P${sIdx + 1} 这一张图（测试效果或单独出图）`,
             onClick: () => { void triggerSingleSlideGenerate(cur, sIdx); },
-          }, isSlideGen ? "⚡ 出图中…" : (hasDoneImg ? "↻ 重出这张" : "🎨 单张出图"));
+          }, isSlideGen ? "绘制中…" : (hasDoneImg ? "↻ 重出这张" : "🎨 单张出图"));
 
           const singleReplanBtn = el("button", {
             type: "button",
@@ -4110,10 +4198,11 @@ export function createXhsBatchController({
             disabled: isRunning || isSlidePlanning || isSlideGen || saving,
             title: `结合前后镜脉络单独重新规划 P${sIdx + 1}（可输入导演想法或一键去讲解味，不影响其他分镜）`,
             onClick: () => openSingleSlideReplanModal(cur, sl, sIdx),
-          }, isSlidePlanning ? "✨ 规划中…" : "✨ 重规划");
+          }, isSlidePlanning ? "规划中…" : "✨ 重规划");
 
-          const undoReplanBtn = prevSlideSnap && !isRunning && !isSlidePlanning ? el("button", {
+          const undoReplanBtn = prevSlideSnap ? el("button", {
             type: "button",
+            disabled: isRunning || isSlidePlanning || isSlideGen || saving,
             class: "btn btn-sm",
             title: `撤回本次单镜重规划，恢复 P${sIdx + 1} 上一版分镜文案与绑定`,
             onClick: () => {
@@ -4132,7 +4221,8 @@ export function createXhsBatchController({
             },
           }, "↩ 撤回") : null;
 
-          const moveLeftBtn = !isRunning && sIdx > 0 ? el("button", {
+          const moveLeftBtn = sIdx > 0 ? el("button", {
+            disabled: isRunning,
             type: "button",
             class: "icon-btn",
             title: "前移一页",
@@ -4144,7 +4234,8 @@ export function createXhsBatchController({
             },
           }, "‹") : null;
 
-          const moveRightBtn = !isRunning && sIdx < slides.length - 1 ? el("button", {
+          const moveRightBtn = sIdx < slides.length - 1 ? el("button", {
+            disabled: isRunning,
             type: "button",
             class: "icon-btn",
             title: "后移一页",
@@ -4170,8 +4261,9 @@ export function createXhsBatchController({
                 ipToggleBtn,
                 moveLeftBtn,
                 moveRightBtn,
-                !isRunning && slides.length > 1 ? el("button", {
+                slides.length > 1 ? el("button", {
                   type: "button",
+                  disabled: isRunning,
                   class: "icon-btn",
                   title: `删除 P${sIdx + 1}`,
                   onClick: () => {
@@ -4208,7 +4300,7 @@ export function createXhsBatchController({
                   type: "button",
                   class: "btn btn-sm",
                   title: "查看按生图栏目规则字段拼接后的完整提示词",
-                  onClick: () => { void previewAssembledPrompt(cur, sl, sIdx); },
+                  onClick: () => withProgress("prompt:" + key, "正在拼接提示词", () => previewAssembledPrompt(cur, sl, sIdx)),
                 }, "👁 提示词"),
                 el("button", {
                   type: "button",
@@ -4265,7 +4357,7 @@ export function createXhsBatchController({
             type: "button",
             class: "btn btn-sm",
             title: "将本集所有已完成分镜无损纵向拼接为一张高清竖版条漫长图",
-            onClick: () => exportLongstripBatch(batchId, cur.id),
+            onClick: () => withProgress("export", "正在拼接条漫长图", () => exportLongstripBatch(batchId, cur.id)),
           }, "📜 导出本集条漫长图") : null,
           cur.runId && doneImgs.length > 0 ? el("button", {
             type: "button",
@@ -4287,6 +4379,22 @@ export function createXhsBatchController({
           copyBody ? el("div", { class: "xhs-studio-note-body muted" }, copyBody) : null
         ));
       }
+      const fields = [...mainGridEl.querySelectorAll(".xhs-studio-theme-ta")];
+      const heights = fields.map(ta => Math.min(420, Math.max(studioLayout === "list" ? 132 : 148, ta.scrollHeight + 2)));
+      fields.forEach((ta, i) => {
+        const prev = editors[i];
+        ta.style.height = !layoutChanged && prev?.value === ta.value ? prev.height : heights[i] + "px";
+      });
+      fields.forEach((ta, i) => {
+        const prev = editors[i];
+        if (!prev || prev.value !== ta.value) return;
+        if (prev.selection) {
+          ta.focus({ preventScroll: true });
+          ta.setSelectionRange(...prev.selection);
+        }
+        if (prev.top) ta.scrollTop = prev.top;
+      });
+      mainScrollEl.scrollTop = top;
     };
 
     const paintAll = () => {

@@ -1,0 +1,128 @@
+"""Edge / Playwright regression test for the full-screen storyboard review studio.
+Run with python tools/review-studio.test.py. No live models, files or accounts.
+"""
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+
+WEB = Path(__file__).resolve().parents[1] / "web"
+
+
+def serve(route):
+    path = urlsplit(route.request.url).path
+    if path == "/":
+        return route.fulfill(content_type="text/html", body="""
+          <meta charset="utf-8"><link rel="stylesheet" href="/css/app.css">
+          <link rel="stylesheet" href="/css/studio.css">
+          <dialog id="app-dialog"><div class="modal-head"><span id="app-dialog-title"></span></div>
+          <div id="app-dialog-body"></div><div id="app-dialog-foot"></div></dialog>""")
+    if path.startswith("/files/"):
+        return route.fulfill(content_type="image/svg+xml", body="""
+          <svg xmlns="http://www.w3.org/2000/svg" width="600" height="800">
+          <circle cx="300" cy="300" r="200" fill="#bf573d"/></svg>""")
+    file = (WEB / path.lstrip("/")).resolve()
+    if file.is_relative_to(WEB) and file.suffix in (".js", ".css") and file.is_file():
+        return route.fulfill(path=file, content_type="text/javascript" if file.suffix == ".js" else "text/css")
+    return route.fulfill(json={"items": []})
+
+
+def test_review_studio():
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="msedge")
+        page = browser.new_page(viewport={"width": 1440, "height": 870})
+        page.route("**/*", serve)
+        errors = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.goto("http://localhost/")
+        page.evaluate("""async () => {
+          const { createXhsBatchController } = await import('/js/views/canvas-xhs-batch.js');
+          const { setAuthState } = await import('/js/api.js');
+          setAuthState({loggedIn:true});
+          const slides = Array.from({length:20}, (_,i) => ({
+            index:i, role:'body', imageId:'im'+i, theme:'雨夜的码头上，江面泛起涟漪。'.repeat(i%3 ? 1 : 22)
+          }));
+          const items = Array.from({length:22}, (_,index) => ({
+            id:'ep'+index, index, topic:'测试篇目'+index, status:'plan_ready', planSlides:structuredClone(slides)
+          }));
+          const images = Object.fromEntries(slides.map(({imageId:id}) => [id,{id,status:'done',path:'/files/'+id}]));
+          window.detail = {batch:{id:'test', workflowKind:'novel_promo', status:'paused_plan_review', items},
+            stats:{enabled:22, partial:0, done:1, totalImages:440, doneImages:20}, images};
+          window.pending = [];
+          window.reply = (body, status=200) => new Response(JSON.stringify(body), {
+            status, headers:{'Content-Type':'application/json'}
+          });
+          window.fetch = async (path, opts={}) => {
+            if (opts.method==='GET') return reply(detail);
+            if (opts.method==='PATCH') return reply({ok:true});
+            return new Promise(resolve => pending.push(resolve));
+          };
+          const ctrl = createXhsBatchController({ state:{graph:{nodes:[],edges:[]}}, catalog:{styles:[],layouts:[]},
+            ctx:{}, modRes:{}, recordEdit(){}, renderWorkspace(){} });
+          await ctrl.openReviewStudio('test','ep14');
+          window.sc = document.querySelector('.xhs-studio-main-scroll');
+          window.rail = document.querySelector('.xhs-studio-rail-list');
+          window.card = () => document.querySelectorAll('.xhs-studio-slide-card')[13];
+          window.position = () => [sc.scrollTop,rail.scrollTop,card().getBoundingClientRect().top];
+          rail.scrollTop = 550;
+          sc.scrollTop += card().getBoundingClientRect().top - 180;
+        }""")
+        cards = page.locator(".xhs-studio-slide-card")
+        current = cards.nth(13)
+        busy = current.locator(".review-ink")
+        start = page.evaluate("position()")
+        assert min(start[:2]) > 0
+        current.get_by_text("重出这张").click()
+        expect(busy).to_be_visible()
+        assert busy.evaluate("node => node.getAnimations({subtree:true}).length") > 0
+        assert page.evaluate("position()") == start
+        cards.nth(14).get_by_text("重出这张").click()
+        page.evaluate("""() => {
+          detail.images.im14.status = 'queued';
+          pending.pop()(reply({batch:detail.batch,image:detail.images.im14}));
+        }""")
+        # The first POST is still pending while polling the second image.
+        expect(cards.nth(14).get_by_text("排队等待绘制")).to_be_visible()
+        page.wait_for_timeout(1700)
+        expect(busy).to_be_visible()
+        assert page.evaluate("position()") == start
+        page.evaluate("""() => {
+          detail.images.im13.status = 'running';
+          pending.shift()(reply({batch:detail.batch,image:detail.images.im13}));
+          sc.scrollTop += 560;
+        }""")
+        moved = page.evaluate("position()")
+        page.evaluate("() => {detail.images.im13.status='done';detail.images.im14.status='failed'}")
+        expect(cards.nth(14).locator(".is-failed")).to_be_visible()
+        expect(busy).to_have_count(0)
+        assert page.evaluate("position()") == moved
+        page.get_by_text("宽栏长文审").click()
+        page.evaluate("sc.scrollTop += card().getBoundingClientRect().top - 180")
+        start = page.evaluate("position()")
+        page.emulate_media(reduced_motion="reduce")
+        current.get_by_text("重规划").click()
+        page.get_by_text("仅重规划此镜").click()
+        expect(busy).to_be_visible()
+        assert not busy.evaluate("node => node.getAnimations({subtree:true}).length")
+        assert page.evaluate("position()") == start
+        page.evaluate("pending.shift()(reply({error:'测试失败'},500))")
+        expect(busy).to_have_count(0)
+        assert page.evaluate("position()") == start
+        page.get_by_text("重出本篇全图").click()
+        page.evaluate("""() => {
+          detail.batch.status = 'running';
+          pending.shift()(reply({batch:detail.batch}));
+        }""")
+        status = page.locator(".xhs-studio-overlay > .review-ink")
+        expect(status).to_have_text("正在批量制作")
+        assert page.evaluate("position()") == start
+        page.evaluate("detail.batch.status = 'paused'")
+        expect(status).to_have_count(0)
+        assert page.evaluate("position()") == start
+        assert not errors, errors
+        browser.close()
+
+
+if __name__ == "__main__":
+    test_review_studio()

@@ -11574,6 +11574,108 @@ dialog.modal-resource-editor .modal-body {
   .pc-xhs-progress-fill, .pc-xhs-dir-row, .xhs-studio-rail-item { transition: none; }
 }
 
+/* Review studio: keep the page geometry stable while images decode and jobs change state. */
+.xhs-studio-main-scroll, .xhs-studio-rail-list {
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+.xhs-studio-slides, .xhs-studio-main-foot { flex-shrink: 0; }
+@media (min-width: 961px) {
+  .xhs-studio-slides.is-grid { grid-template-columns: repeat(auto-fill, minmax(350px, 1fr)); }
+}
+.xhs-studio-slide-card { min-width: 0; }
+.xhs-studio-card-foot > .btn { flex-shrink: 0; }
+.xhs-studio-card-preview:is(.has-image, .is-loading, .is-failed) { height: 280px; }
+.xhs-studio-card-preview.is-failed { justify-content: center; align-items: center; overflow-wrap: anywhere; }
+.xhs-studio-card-preview.is-loading {
+  background: repeating-linear-gradient(transparent 0 22px, #a8805214 22px 23px), #fcf5e7;
+  border: 1px dashed #cf9c7c;
+}
+/* An unillustrated page has no image slot yet. Float the progress art over
+   its theme instead of pushing the actions down while the request runs. */
+.xhs-studio-slide-card [data-studio-slide-preview] { position: relative; }
+.xhs-studio-card-preview.is-loading.is-inline {
+  position: absolute;
+  z-index: 1;
+  inset: 38px 2px auto;
+  height: 132px;
+  pointer-events: none;
+}
+.xhs-studio-slide-card:has(.xhs-studio-theme-ta:focus) .is-loading.is-inline {
+  opacity: .12;
+}
+.xhs-studio-card-preview .review-ink-draft {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: .17;
+}
+.review-ink {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  color: #8b3720;
+  font-size: 13px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+.review-ink-art { display: block; width: 122px; color: #4c3429; }
+.review-ink-art svg { display: block; width: 100%; }
+.review-ink-line { stroke-dasharray: 1; }
+.review-ink-pencil { transform: translate(74px, 36px); }
+.review-ink-spark { transform-origin: center; }
+.review-ink-opening, .xhs-studio-overlay > .review-ink {
+  position: fixed;
+  z-index: 801;
+  left: 18px;
+  bottom: 18px;
+  flex-direction: row;
+  gap: 8px;
+  background: #fff8e9;
+  padding: 6px 15px 6px 8px;
+  border: 1px solid #d9b696;
+  border-radius: 10px 7px 12px 8px;
+  box-shadow: 1px 3px 0 #66432218, 0 5px 20px #67452614;
+  pointer-events: none;
+}
+.review-ink-opening .review-ink-art, .xhs-studio-overlay > .review-ink .review-ink-art { width: 62px; }
+@media (max-width: 960px) {
+  .xhs-studio-overlay > .review-ink { bottom: auto; top: 10px; left: auto; right: 10px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .review-ink-line, .review-ink-pencil, .review-ink-spark {
+    animation: review-ink-draw 2400ms ease-in-out var(--ink-phase) infinite;
+  }
+  .review-ink-pencil {
+    transform: none;
+    offset-path: path("M29 45 Q38 34 44 39 T57 36 Q65 26 74 36");
+    offset-rotate: 0deg;
+    offset-anchor: 0 0;
+    animation-name: review-ink-trace;
+  }
+  .review-ink-spark { animation-name: review-ink-glint; }
+}
+@keyframes review-ink-draw {
+  0%, 8% { stroke-dashoffset: 1; }
+  76%, 90% { stroke-dashoffset: 0; opacity: 1; }
+  100% { stroke-dashoffset: 0; opacity: 0; }
+}
+@keyframes review-ink-trace {
+  0%, 8% { offset-distance: 0%; }
+  76%, 90% { offset-distance: 100%; }
+  100% { offset-distance: 0%; transform: translateY(-4px); }
+}
+@keyframes review-ink-glint {
+  0%, 40%, 100% { opacity: .2; transform: scale(.86); }
+  74%, 83% { opacity: 1; transform: scale(1); }
+}
+
+
 /* ==================== Novel Promo Studio (#310) ==================== */
 .pc-novel-source-node { width: 360px; }
 .pc-novel-bible-node { width: 364px; }
