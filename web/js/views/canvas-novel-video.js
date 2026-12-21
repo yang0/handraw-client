@@ -101,7 +101,7 @@ export function isCharacterVoiceConfigured(ch) {
 
 export const NOVEL_VIDEO_VOICES = [
   {
-    id: "zh_male_dayi_saturn_bigtts",
+    id: "zh_male_dayi_uranus_bigtts",
     name: "大壹 2.0（默认旁白）",
     category: "narrator",
     desc: "沉稳冷峻、极具穿透力与悬念张力的王牌说书男声",
@@ -109,49 +109,49 @@ export const NOVEL_VIDEO_VOICES = [
   },
   {
     id: "zh_female_vv_uranus_bigtts",
-    name: "云舟 2.0（清冷女旁白）",
+    name: "Vivi · 女旁白",
     category: "narrator",
     desc: "清冷克制、电影独白感强的叙事女声，适合女主第一人称视角",
     sampleText: "三年前我亲手折断他的青玉簪——如今，他成了权倾朝野的掌印。",
   },
   {
     id: "zh_male_m191_uranus_bigtts",
-    name: "冷峻权臣 · 墨辰",
+    name: "云舟 · 青年男声",
     category: "male",
     desc: "低沉压迫感青年男声，适合冷面男主、摄政王、高冷剑修",
     sampleText: "娘娘可知……满朝文武，联名请斩你全族？！",
   },
   {
-    id: "zh_male_qingshuang",
-    name: "清爽少年 · 凌风",
+    id: "zh_male_shaonianzixin_uranus_bigtts",
+    name: "少年梓辛 · 少年音",
     category: "male",
     desc: "干净利落的少年青年音，适合成长型男主、少年侠客",
     sampleText: "这一局还没到终盘——谁输谁赢，现在下定论太早了！",
   },
   {
-    id: "zh_female_wanwanxiaohe_moon_bigtts",
-    name: "清丽女主 · 清秋",
+    id: "zh_female_xiaohe_uranus_bigtts",
+    name: "小何 · 青年女声",
     category: "female",
     desc: "咬字细腻有韧劲的青年女声，适合清醒大女主、古风女角",
     sampleText: "这半截青玉断簪我留了三年……你若不信，便烧了它。",
   },
   {
-    id: "zh_female_warm",
-    name: "温柔治愈 · 晚吟",
+    id: "zh_female_kefunvsheng_uranus_bigtts",
+    name: "暖阳 · 温柔女声",
     category: "female",
     desc: "温润细腻、情绪感染力强，适合白月光、虐心独白或温婉配角",
     sampleText: "风雪这么大……你手上的伤，怎么还在流血？",
   },
   {
-    id: "zh_male_yuanboxiaoshu_moon_bigtts",
-    name: "深沉枭雄 · 玄冥",
+    id: "zh_male_liufei_uranus_bigtts",
+    name: "刘飞 · 男声",
     category: "character",
     desc: "厚重威严中老年/反派低音，适合掌门、老怪、帝王或幕后反派",
     sampleText: "呵……区区蝼蚁，也敢在本座面前妄谈天命？！",
   },
   {
-    id: "zh_female_shuangkuaisisi_moon_bigtts",
-    name: "灵动少女 · 小昭",
+    id: "zh_female_shuangkuaisisi_uranus_bigtts",
+    name: "爽快思思 · 女声",
     category: "female",
     desc: "清脆鲜活少女音，适合师妹、侍女、古灵精怪配角",
     sampleText: "不好啦！殿外朱雀长廊——有三千铁骑破门杀进来了！",
@@ -236,8 +236,8 @@ function canonicalTransitionJS(preset, presentationMode = "webtoon_cinema", shot
 }
 
 export function normalizeNovelVideoNode(n) {
-  let narr = String(n?.narratorVoiceId || "zh_male_dayi_saturn_bigtts").trim() || "zh_male_dayi_saturn_bigtts";
-  if (narr === "zh_male_dayi_saturn_bigt") narr = "zh_male_dayi_saturn_bigtts";
+  let narr = String(n?.narratorVoiceId || "zh_male_dayi_uranus_bigtts").trim() || "zh_male_dayi_uranus_bigtts";
+  if (narr === "zh_male_dayi_saturn_bigt") narr = "zh_male_dayi_uranus_bigtts";
   const spd = Number(n?.narratorSpeed);
   return {
     ...n,
@@ -323,7 +323,7 @@ export async function playVoiceAudition(voiceId, sampleText = "", btnEl = null, 
   }
   try {
     const res = await api("POST", "/api/canvas/novel/video/audition", {
-      voiceId: voiceId || "zh_male_dayi_saturn_bigtts",
+      voiceId: voiceId || "zh_male_dayi_uranus_bigtts",
       voicePrompt: String(opts?.voicePrompt || "").trim(),
       role: String(opts?.role || "narrator"),
       characterName: String(opts?.characterName || "").trim(),
@@ -464,7 +464,7 @@ export function openVolcApiKeyModal({ onSaved = null } = {}) {
         return;
       }
     }
-    await playVoiceAudition("zh_male_dayi_saturn_bigtts", "", testBtn);
+    await playVoiceAudition("zh_male_dayi_uranus_bigtts", "", testBtn);
   });
 
   clearBtn.addEventListener("click", async () => {
@@ -645,7 +645,7 @@ export function buildCharacterVoicePickerRow(charItem, onChange, ctxOpts = {}) {
       const entered = await promptModal({
         title: "自定义语音音色",
         message: "请输入火山引擎 Seed-TTS 2.0 音色 Speaker ID：",
-        placeholder: "如 zh_male_dayi_saturn_bigtts",
+        placeholder: "如 zh_male_dayi_uranus_bigtts",
         defaultValue: curVoice() || "",
         confirmText: "应用音色",
       });
@@ -732,7 +732,7 @@ export function buildCharacterVoicePickerRow(charItem, onChange, ctxOpts = {}) {
     onClick: (ev) => {
       ev.stopPropagation();
       const eff = getEffectiveCharacterVoice(charItem);
-      const targetVoice = eff.voiceId || (String(charItem.roleTag || "").includes("女") ? "zh_female_wanwanxiaohe_moon_bigtts" : "zh_male_m191_uranus_bigtts");
+      const targetVoice = eff.voiceId || (String(charItem.roleTag || "").includes("女") ? "zh_female_xiaohe_uranus_bigtts" : "zh_male_m191_uranus_bigtts");
       const line = eff.auditionLine
         || (charItem.name ? `我是${charItem.name}，这件事既然交给我，就绝不会半途而废。` : "这一局，才刚刚开始。");
       void playVoiceAudition(targetVoice, line, audBtn, {
@@ -837,7 +837,7 @@ export function buildBibleNarratorVoiceBox(bibleNode, onChange, { compact = fals
         const eff = getEffectiveCharacterVoice(boundChar);
         const line = eff.auditionLine
           || (fallbackExcerpt ? `${fallbackExcerpt.trim().slice(0, 34)}。` : `我是${boundChar.name}，那一天发生的事，改变了我的一生。`);
-        void playVoiceAudition(eff.voiceId || "zh_male_dayi_saturn_bigtts", line, audBtn, {
+        void playVoiceAudition(eff.voiceId || "zh_male_dayi_uranus_bigtts", line, audBtn, {
           voicePrompt: eff.voicePrompt || "",
           role: "character",
           characterName: boundChar.name,
@@ -846,7 +846,7 @@ export function buildBibleNarratorVoiceBox(bibleNode, onChange, { compact = fals
       }
       const line = String(bibleNode.narratorAuditionLine || "").trim()
         || (fallbackExcerpt ? `${fallbackExcerpt.trim().slice(0, 34)}。` : "那一天风雪漫天，谁也没想到故事才刚刚开始。");
-      void playVoiceAudition(bibleNode.narratorVoiceId || "zh_male_dayi_saturn_bigtts", line, audBtn, {
+      void playVoiceAudition(bibleNode.narratorVoiceId || "zh_male_dayi_uranus_bigtts", line, audBtn, {
         voicePrompt: bibleNode.narratorVoicePrompt || "",
         role: "narrator",
       });
@@ -2044,7 +2044,7 @@ export function createNovelVideoController({
           }
 
           const narrSel = el("select", { class: "select select-sm", style: { width: "185px" } },
-            ...NOVEL_VIDEO_VOICES.map((v) => el("option", { value: v.id, selected: (videoNode.narratorVoiceId || "zh_male_dayi_saturn_bigtts") === v.id }, `🎙️ ${v.name}`))
+            ...NOVEL_VIDEO_VOICES.map((v) => el("option", { value: v.id, selected: (videoNode.narratorVoiceId || "zh_male_dayi_uranus_bigtts") === v.id }, `🎙️ ${v.name}`))
           );
           narrSel.addEventListener("change", () => {
             videoNode.narratorVoiceId = narrSel.value;
@@ -2071,7 +2071,7 @@ export function createNovelVideoController({
             title: "实时试听当前旁白声线（优先 Seed-Audio-1.5 专属声线，兼容 Seed-TTS-2.0）",
             onClick: () => {
               const firstLine = videoNode.narratorAuditionLine || timeline?.shots?.[0]?.beats?.[0]?.text || "";
-              void playVoiceAudition(videoNode.narratorVoiceId || "zh_male_dayi_saturn_bigtts", firstLine, audNarrBtn, {
+              void playVoiceAudition(videoNode.narratorVoiceId || "zh_male_dayi_uranus_bigtts", firstLine, audNarrBtn, {
                 voicePrompt: videoNode.narratorVoicePrompt || "",
                 role: "narrator",
                 audioEngine: videoNode.audioEngine || "auto",
@@ -2149,7 +2149,7 @@ export function createNovelVideoController({
               bt.speakerRole = "narrator";
               bt.characterId = "";
               bt.characterName = "";
-              bt.voiceId = videoNode.narratorVoiceId || "zh_male_dayi_saturn_bigtts";
+              bt.voiceId = videoNode.narratorVoiceId || "zh_male_dayi_uranus_bigtts";
             } else if (v.startsWith("char:")) {
               const cid = v.slice(5);
               const ch = bibleChars.find((c) => c.id === cid);
@@ -2225,7 +2225,7 @@ export function createNovelVideoController({
             sh.beats.push({
               id: `bt_${sIdx + 1}_${Date.now().toString(36).slice(-4)}`,
               speakerRole: "narrator",
-              voiceId: videoNode.narratorVoiceId || "zh_male_dayi_saturn_bigtts",
+              voiceId: videoNode.narratorVoiceId || "zh_male_dayi_uranus_bigtts",
               emotionTag: "tension",
               text: "",
               speed: 1.02,
@@ -2399,7 +2399,7 @@ export function createNovelVideoController({
     });
 
     const narrVoiceSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "120px" } },
-      ...NOVEL_VIDEO_VOICES.map((v) => el("option", { value: v.id, selected: (node.narratorVoiceId || "zh_male_dayi_saturn_bigtts") === v.id }, `🎙️ ${v.name}`))
+      ...NOVEL_VIDEO_VOICES.map((v) => el("option", { value: v.id, selected: (node.narratorVoiceId || "zh_male_dayi_uranus_bigtts") === v.id }, `🎙️ ${v.name}`))
     );
     narrVoiceSel.addEventListener("change", () => {
       node.narratorVoiceId = narrVoiceSel.value;
@@ -2472,7 +2472,7 @@ export function createNovelVideoController({
         const sNode = (state.graph?.nodes || []).find((n) => n.type === "novel_source");
         const fallbackExcerpt = String(sNode?.novelText || "").split(/[。\n！？]/).find((x) => x.trim().length >= 8) || "";
         const sampleLine = node.narratorAuditionLine || (fallbackExcerpt ? `${fallbackExcerpt.trim().slice(0, 34)}。` : "");
-        void playVoiceAudition(node.narratorVoiceId || "zh_male_dayi_saturn_bigtts", sampleLine, audNarrNodeBtn, {
+        void playVoiceAudition(node.narratorVoiceId || "zh_male_dayi_uranus_bigtts", sampleLine, audNarrNodeBtn, {
           voicePrompt: node.narratorVoicePrompt || "",
           role: "narrator",
           audioEngine: node.audioEngine || "auto",

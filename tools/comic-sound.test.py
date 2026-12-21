@@ -1,0 +1,119 @@
+"""Edge regression for voice casting and comic audio/video controls with simulated APIs."""
+
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+WEB = Path(__file__).resolve().parents[1] / "web"
+
+
+def serve(route):
+    path = urlsplit(route.request.url).path
+    if path == "/":
+        return route.fulfill(
+            content_type="text/html",
+            body='<meta charset=utf-8><link rel=stylesheet href="/css/app.css"><link rel=stylesheet href="/css/studio.css"><link rel=stylesheet href="/css/comic-sound.css"><main id="root" style="height:720px"></main>',
+        )
+    f = (WEB / path.lstrip("/")).resolve()
+    if f.is_relative_to(WEB) and f.is_file() and f.suffix in (".js", ".css"):
+        return route.fulfill(
+            path=f, content_type="text/javascript" if f.suffix == ".js" else "text/css"
+        )
+    return route.fulfill(json={"items": []})
+
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(channel="msedge")
+    p = browser.new_page(viewport={"width": 1320, "height": 820})
+    p.set_default_timeout(3000)
+    p.route("**/*", serve)
+    errors = []
+    p.on("pageerror", lambda e: errors.append(str(e)))
+    p.goto("http://localhost/")
+    p.evaluate("""async () => {
+      const {setAuthState}=await import('/js/api.js');setAuthState({loggedIn:true});
+      const {renderAssetKits}=await import('/js/views/asset-kits.js');
+      const {NOVEL_VIDEO_VOICES:v}=await import('/js/views/canvas-novel-video.js');
+      const kit={id:'kit1',name:'渡船',characters:[{id:'a',name:'林遥',roleTag:'女主',looks:[{id:'l1',label:'旧衣',appearance:'白衣'}],activeLookId:'l1'}]};
+      window.stateTest={kit,ready:1};
+      const reply=obj=>new Response(JSON.stringify(obj),{headers:{'content-type':'application/json'}});
+      window.fetch=async(path,opts={})=>{
+        const body=JSON.parse(opts.body||'{}');
+        if(path==='/api/asset-kits/kit1/items')kit.characters=[body.character];
+        if(path.startsWith('/api/asset-kits'))return reply({kit,items:[kit]});
+        if(path.endsWith('design-voices'))return reply({characters:[{id:'a',voiceId:v[4].id,voicePrompt:'清亮的少女声，语气坚定',auditionLine:'船已经开了。'}]});
+        if(path.includes('/video/config'))return reply({ttsConfigured:true});
+        if(path.endsWith('audition')){window.sample=body;return reply({audioPath:'test.mp3'})}
+        if(path.endsWith('script-media')){
+          window.requested=body;
+          if(body.action!=='inspect')await new Promise(resolve=>window.finish=resolve);
+          const s=stateTest;
+          return reply({cast:[{name:'旁白 · 林遥',voice:v[4].id},{id:'a',name:'林遥',sample:'好。',voice:v[4].id},{id:'b',name:'船夫',sample:'明天再来吧',voice:v[6].id}],options:body.options||{speed:1.05,narrator:'auto'},signature:'sig',lines:3,ready:s.ready,pages:2,linked:true,audio:body.action!=='inspect'?'audio.mp3':'',video:body.action==='video'?'movie.mp4':''});
+        }
+        return reply({items:[]});
+      }
+      window.cleanup=renderAssetKits(root,{go(){}},{embedded:true,kitId:'kit1'});
+    }""")
+
+    p.locator(".cs-launch").first.click()
+    dlg = p.locator(".comic-sound")
+    dlg.get_by_text("帮我选声").click()
+    expect(dlg.locator("[aria-pressed=true]")).to_contain_text("小何")
+
+    dlg.get_by_text("试听", exact=True).click()
+    p.wait_for_function("window.sample !== undefined")
+    assert p.evaluate(
+        "sample.text==='船已经开了。' && sample.audioEngine==='seed_tts_2_0'"
+    )
+    dlg.get_by_text("保存音色").click()
+    expect(dlg).to_have_count(0)
+    assert p.evaluate(
+        "stateTest.kit.characters[0].voiceId.includes('xiaohe') && stateTest.kit.characters[0].looks[0].appearance==='白衣'"
+    )
+    p.evaluate("""async () => {
+      cleanup?.();root.replaceChildren();
+      const {createNovelPromoController}=await import('/js/views/canvas-novel-promo.js');
+      const dir={id:'d',type:'novel_director',batchId:'batch',gateMode:'plan_first'};
+      const state={graph:{nodes:[dir,{id:'bi',type:'novel_bible',assetMode:'snapshot',assetKitId:'kit1'}],edges:[{from:'bi',to:'d'}]}};
+      window.testState=state;
+      const ctrl=createNovelPromoController({state,catalog:{styles:[],layouts:[]},modRes:{},recordEdit(){},renderWorkspace(){},xhsBatch:{getBatchDetail:()=>({batch:{id:'batch',status:'paused_plan_review',items:[{id:'ep',topic:'渡船',planSlides:[]}]},stats:{done:0,partial:0,enabled:1,totalImages:2,doneImages:1}})}});
+      root.append(...ctrl.renderNovelDirectorNodeBody(dir));
+    }""")
+    p.get_by_text("配音与视频", exact=True).click()
+    expect(dlg.get_by_text("合成视频", exact=True)).to_be_disabled()
+    assert p.evaluate("requested.kitId==='kit1' && requested.topicId==='ep'")
+    dlg.get_by_label("语速").select_option("1.2")
+    dlg.get_by_text("合成音频", exact=True).click()
+    expect(dlg.locator(".cs-working")).to_be_visible()
+    assert p.evaluate("requested.options.speed===1.2")
+    p.wait_for_function("window.finish !== undefined")
+    p.evaluate("stateTest.ready=2;finish();delete window.finish")
+    expect(dlg.get_by_text("定位 MP3")).to_be_visible()
+
+    dlg.get_by_text("合成视频", exact=True).click()
+    p.wait_for_function("window.finish !== undefined")
+    p.evaluate("finish()")
+    expect(dlg.locator("video")).to_be_visible()
+    p.set_viewport_size({"width": 390, "height": 670})
+    assert dlg.evaluate("node=>node.scrollWidth<=node.clientWidth+1")
+    dlg.locator(".modal-close").click()
+    p.set_viewport_size({"width": 1320, "height": 820})
+    p.evaluate("""async () => {
+      const { createXhsBatchController } = await import('/js/views/canvas-xhs-batch.js');
+      const old = window.fetch;
+      const items=['ep','ep2'].map(id=>({id,topic:'渡船',status:'plan_ready',planSlides:[{index:0,role:'body',theme:'雨夜码头'}]}));
+      window.fetch=(path,opts)=>path.startsWith('/api/canvas/batch/')
+        ? Promise.resolve(new Response(JSON.stringify({
+          batch:{id:'batch',title:'渡船',workflowKind:'novel_promo',status:'paused_plan_review',items},
+          stats:{enabled:2,partial:0,done:0,totalImages:2,doneImages:0},images:{}
+        }),{headers:{'Content-Type':'application/json'}})) : old(path,opts);
+      const review=createXhsBatchController({state:testState,catalog:{styles:[],layouts:[]},
+        ctx:{},modRes:{},recordEdit(){},renderWorkspace(){}});
+      await review.openReviewStudio('batch','ep2',testState.graph.nodes[0]);
+    }""")
+    p.locator(".xhs-studio-head-right .cs-launch").click()
+    expect(dlg.get_by_text("合成音频", exact=True)).to_be_visible()
+    assert p.evaluate("requested.topicId==='ep2'")
+    assert not errors, errors
+    print("comic sound UI passed")

@@ -1,3 +1,4 @@
+import { comicSoundButton } from "./comic-sound.js";
 import { api, clear, closeModal, confirmModal, copyText, el, getToken, localImg, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
 import { preflightGeneratePermissions } from "../economy.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
@@ -10351,6 +10352,7 @@ export function createNovelPromoController({
     );
 
     const bNodeForDir = findConnectedNode(node.id, "novel_bible");
+    const scriptBoard = bNodeForDir?.assetMode === "snapshot" || findConnectedNode(node.id, "novel_source")?.sourceMode === "script";
     const inheritedStyle = resolveCanonicalNovelStyle(bNodeForDir, node);
     const inheritedStyleObj = (catalog?.styles || []).find((s) => String(resourceId(s) || "").toUpperCase() === String(inheritedStyle || "").toUpperCase());
     const inheritedStyleLabel = inheritedStyle
@@ -10475,6 +10477,10 @@ export function createNovelPromoController({
         class: "btn btn-sm",
         onClick: () => xhsBatch.openReviewStudio(node.batchId, "", node),
       }, "🎞️ 分镜审片台"));
+      if (scriptBoard) {
+        const episode = batch?.items?.find(it => it.enabled !== false);
+        actions.appendChild(comicSoundButton(node.batchId, episode?.id, bNodeForDir?.assetKitId));
+      }
     }
 
     if (node.batchId && stats && ((stats.done || 0) + (stats.partial || 0) > 0 || (stats.doneImages || 0) > 0)) {

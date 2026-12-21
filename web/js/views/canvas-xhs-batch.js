@@ -1,5 +1,6 @@
 import { api, clear, closeModal, copyText, el, imgCacheKey, localImg, packImg, showModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
+import { comicSoundButton } from "./comic-sound.js";
 import { openPublishModal } from "./publish-modal.js";
 import { preflightGeneratePermissions } from "../economy.js";
 import { openSharedSkillPickerModal } from "../skills-ui.js";
@@ -3531,7 +3532,13 @@ export function createXhsBatchController({
         }, "▶ 不停直出")
       );
 
+      const chapterBible = rNodeForHeader?.type === "novel_director"
+        ? upstreamNodesOf(rNodeForHeader.id, "novel_bible")[0] : null;
       const rightGroup = el("div", { class: "xhs-studio-head-right" },
+        chapterBible?.assetMode === "snapshot"
+          ? comicSoundButton(batchId, activeTopicId, chapterBible.assetKitId,
+            hasDirty || saving ? "请先保存分镜修改" : generatingSlideKeys.size ? "请等待分镜重出完成" : "")
+          : null,
         gateToggle,
         el("button", {
           type: "button",

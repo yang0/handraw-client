@@ -1559,7 +1559,7 @@ func renderMotionComicMP4(
 	hasSubtitles := cfg.SubtitleStyle != "none"
 
 	if onProgress != nil {
-		onProgress(12, "正在高精度重采样漫剧长卷与构建 60fps 追光舞台…")
+		onProgress(12, "正在准备分镜和转场…")
 	}
 
 	seamGapPx := math.Round(float64(outH) * 0.032)
@@ -1569,6 +1569,9 @@ func renderMotionComicMP4(
 	for idx, sh := range tl.Shots {
 		rgba, lErr := loadSlideRGBA(sh.ImagePath)
 		if lErr != nil {
+			if tl.ScriptMedia != nil {
+				return fmt.Errorf("第 %d 页图片读取失败，请检查后重试", idx+1)
+			}
 			continue
 		}
 		cardW, cardH, cardX0 := computeCardDimensions(rgba.Bounds().Dx(), rgba.Bounds().Dy(), outW, outH, cfg.PresentationMode, hasSubtitles)
@@ -1721,7 +1724,7 @@ func renderMotionComicMP4(
 		}
 		if onProgress != nil {
 			pct := 20 + int((float64(baseFrame+count)/float64(totalFrames))*74.0)
-			onProgress(minInt(95, pct), fmt.Sprintf("正在渲染 60fps 条漫追光帧 (%d/%d)…", baseFrame+count, totalFrames))
+			onProgress(minInt(95, pct), fmt.Sprintf("正在渲染视频帧 (%d/%d)…", baseFrame+count, totalFrames))
 		}
 	}
 
@@ -1741,7 +1744,7 @@ func renderMotionComicMP4(
 		return err
 	}
 	if onProgress != nil {
-		onProgress(100, "60fps 有声条漫 MP4 压制完成！")
+		onProgress(100, "有声漫画 MP4 合成完成")
 	}
 	return nil
 }

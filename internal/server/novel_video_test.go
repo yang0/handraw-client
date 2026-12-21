@@ -293,12 +293,12 @@ func TestNovelMotionComicVideoEndToEndWithMockVolcTTS(t *testing.T) {
 		t.Fatalf("expected valid companion .srt file at %s, err=%v", renderOut.SubtitlePath, err)
 	}
 
-	// Verify multi-cast voices (both narrator zh_male_dayi_saturn_bigtts AND character zh_male_m191_uranus_bigtts) were invoked!
+	// A legacy narrator preset must resolve to its Seed-TTS 2.0 speaker ID.
 	mu.Lock()
 	voicesCopy := append([]string{}, requestedVoices...)
 	mu.Unlock()
 	joinedVoices := strings.Join(voicesCopy, ",")
-	if !strings.Contains(joinedVoices, "zh_male_dayi_saturn_bigtts") || !strings.Contains(joinedVoices, "zh_male_m191_uranus_bigtts") {
+	if !strings.Contains(joinedVoices, "zh_male_dayi_uranus_bigtts") || !strings.Contains(joinedVoices, "zh_male_m191_uranus_bigtts") {
 		t.Fatalf("expected both narrator and character locked voices to be synthesized, got voices=%v", voicesCopy)
 	}
 

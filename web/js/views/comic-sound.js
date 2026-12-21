@@ -1,0 +1,230 @@
+import { api, el, localImg, onEvent, showStackedModal, toast } from "../api.js";
+import { revealWorkPath } from "../lightbox.js";
+import { NOVEL_VIDEO_VOICES as voices, aiDesignNovelVoices } from "./canvas-novel-video.js";
+
+const base = "/api/canvas/novel/video/";
+const button = (text, onClick, style = "") => el("button", { type: "button", class: "btn btn-sm " + style, onClick }, text);
+const option = (value, text) => el("option", { value }, text);
+const voiceName = id => voices.find(v => v.id === id)?.name || id || "自动选声";
+const note = text => el("small", { class: "cs-note" }, text);
+const request = (path, data) => api("POST", base + path, data);
+const busyChapters = new Map();
+
+// A pencil stroke with a moving nib. Its size stays fixed while the label changes.
+function ink(label) {
+  const pen = el("span", { class: "cs-pen", "aria-hidden": "true" });
+  pen.innerHTML = '<svg viewBox="0 0 76 34" fill="none" stroke="#623d2e" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.65"><path d="M4 27q10-6 19-1t14-1q7-4 14 0" stroke="#c75235" class="cs-trace"/><g><path d="m4 27 5-9L24 3q3-2 6 1t0 5L14 24Z" fill="#ffe1a8"/><path d="M9 18q5 2 5 6M21 6l6 6M6 24l2 2M12 20l11-11"/><path d="m24 3 6 6q3-3 0-5t-6-1" fill="#c75235"/></g></svg>';
+  return el("span", { class: "cs-working", role: "status" }, pen, el("span", null, label));
+}
+
+function makePanel(title) {
+  const content = el("div", { class: "cs-content" });
+  const status = el("div", { class: "cs-feedback", "aria-live": "polite" });
+  const result = el("div", { class: "cs-result" });
+  const footer = el("div", { class: "cs-actions" });
+  const key = el("input", { type: "password", class: "input", autocomplete: "off", placeholder: "豆包语音 API Key", "aria-label": "豆包语音 API Key" });
+  const settings = el("details", { class: "cs-settings" },
+    el("summary", null, "火山引擎 · 豆包语音 Seed-TTS 2.0"),
+    el("div", { class: "cs-row" }, key, button("保存密钥", () => run("正在保存", async () => {
+      if (!key.value.trim()) throw new Error("请输入豆包语音 API Key");
+      const env = await request("secret", { apiKey: key.value.trim() });
+      if (!env.ttsConfigured) throw new Error("未能保存密钥，请重试");
+      key.value = "";
+      settings.open = false;
+      toast("豆包语音已配置");
+    }))), note("使用语音服务的 VOLC_API_KEY。试听和配音可能产生服务费用。"));
+  const dlg = showStackedModal(title, el("div", { class: "cs-panel" }, content, settings, status, result), [footer], { className: "comic-sound" });
+  const stop = () => dlg.querySelectorAll("audio,video").forEach(player => player.pause());
+  dlg.addEventListener("close", stop);
+  dlg.addEventListener("play", e => {
+    dlg.querySelectorAll("audio,video").forEach(p => { if (p !== e.target) p.pause(); });
+  }, true);
+  async function run(label, work) {
+    if (dlg.hasAttribute("aria-busy")) return;
+    stop();
+    const controls = [...dlg.querySelectorAll("button:not(.modal-close):enabled, input:enabled, select:enabled, textarea:enabled")];
+    dlg.setAttribute("aria-busy", "true");
+    controls.forEach(b => { b.disabled = true; });
+    const progress = ink(label);
+    status.replaceChildren(progress);
+    try {
+      await work(progress.lastChild);
+      status.replaceChildren();
+    } catch (err) {
+      status.replaceChildren(el("span", { role: "alert" }, err.message || "操作失败，请重试"));
+    } finally {
+      controls.forEach(b => { b.disabled = false; });
+      dlg.removeAttribute("aria-busy");
+    }
+  }
+  async function requireVoice() {
+    const env = await api("GET", base + "config", null, { noCache: true });
+    if (!env.ttsConfigured) {
+      settings.open = true;
+      throw new Error("请先填写上方的豆包语音密钥");
+    }
+  }
+  function audition(voiceId, text, speed = 1.05) {
+    return run("正在生成试听", async () => {
+      await requireVoice();
+      const res = await request("audition", { voiceId, text, speed, audioEngine: "seed_tts_2_0" });
+      if (!res.audioPath) throw new Error("试听未返回音频");
+      if (!dlg.open) return;
+      result.querySelector(".cs-audition")?.remove();
+      const audio = el("audio", { class: "cs-audition", controls: true, src: localImg(res.audioPath), "aria-label": "试听" });
+      result.prepend(audio);
+      await audio.play().catch(() => {});
+    });
+  }
+  return { dlg, content, status, footer, result, run, requireVoice, audition };
+}
+
+export function designCharacterVoice(item, save) {
+  const p = makePanel((item.name || "角色") + " · 音色设计");
+  const grid = el("div", { class: "cs-presets", role: "group", "aria-label": "角色音色" });
+  const custom = el("input", { class: "input", placeholder: "自定义 Speaker ID", "aria-label": "自定义 Speaker ID" });
+  const sample = el("textarea", { class: "textarea", rows: 2, maxlength: 120, "aria-label": "试听台词", placeholder: "输入一句台词，听听这个角色的声音" });
+  const desc = el("div", { class: "cs-note" });
+  let voicePrompt = item.voicePrompt || "";
+  sample.value = item.auditionLine || "";
+  function choose(id, prompt = "") {
+    if (custom.value !== id) custom.value = id;
+    voicePrompt = prompt;
+    const preset = voices.find(v => v.id === id);
+    desc.textContent = prompt || preset?.desc || (id ? "使用自定义音色" : "由系统按角色身份自动选声");
+    sample.placeholder = preset?.sampleText || "输入一句试听台词";
+    for (const card of grid.children) card.setAttribute("aria-pressed", String(card.dataset.id === id));
+    p.result.replaceChildren();
+    listen.disabled = !id.trim();
+  }
+  for (const v of voices) {
+    const card = button(v.name, () => choose(v.id), "cs-preset");
+    card.dataset.id = v.id;
+    card.title = v.desc;
+    grid.append(card);
+  }
+  const listen = button("试听", () => p.audition(custom.value.trim(), sample.value.trim()));
+  custom.addEventListener("input", () => choose(custom.value));
+  const suggest = button("帮我选声", () => p.run("正在根据角色设定选声", async () => {
+    const { id, name, roleTag, appearance, baseFeatures } = item;
+    const data = await aiDesignNovelVoices({ target: "character", characterId: id,
+      bible: { characters: [{ id, name, roleTag, appearance, baseFeatures }] } });
+    const ch = data.characters?.find(c => c.id === id);
+    if (!ch?.voiceId) throw new Error("暂时无法推荐，请手动选声");
+    choose(ch.voiceId, ch.voicePrompt);
+    sample.value = ch.auditionLine || "";
+    listen.disabled = false;
+  }));
+  const more = el("details", null, el("summary", null, "自定义音色"), custom);
+  if (item.voiceId && !voices.some(v => v.id === item.voiceId)) more.open = true;
+  p.content.append(el("div", { class: "cs-row" }, note("所有造型共用，已有专属声线的造型优先。"), suggest),
+    grid, desc, more, el("div", { class: "cs-row" }, sample, listen),
+    note("试听可能产生语音服务费用。"));
+  choose(item.voiceId || "", voicePrompt);
+  p.footer.append(button("恢复自动", () => choose("")), button("保存音色", () => p.run("正在保存音色", async () => {
+    await save({ voiceId: custom.value.trim(), voicePrompt, auditionLine: sample.value.trim() });
+    p.dlg._closeSelf();
+    toast("已保存角色音色");
+  }), "btn-primary"));
+}
+
+export function comicSoundButton(batchId, topicId, kitId, blocked = "") {
+  return button("配音与视频", () => {
+    if (blocked) { toast(blocked); return; }
+    if (!batchId || !topicId) { toast("请先规划本章分镜"); return; }
+    openComicSound({ batchId, topicId, kitId });
+  }, "cs-launch");
+}
+
+export function openComicSound(target) {
+  const { batchId, topicId } = target;
+  const key = JSON.stringify([batchId, topicId]);
+  const p = makePanel("配音与视频");
+  let data;
+  function draw(next) {
+    if (!p.dlg.open) return;
+    data = next;
+    const [narr, ...cast] = data.cast;
+    const narrator = el("select", { class: "select", "aria-label": "旁白音色" },
+      option("auto", "自动选择"),
+      ...cast.map(c => option("character:" + c.id, c.name + " · 跟随角色")),
+      ...voices.map(v => option("voice:" + v.id, v.name)));
+    narrator.value = data.options.narrator;
+    const speed = el("select", { class: "select", "aria-label": "语速" },
+      ...[0.9,1,1.05,1.1,1.2,1.3].map(v => option(v, v + "×")));
+    speed.value = String(data.options.speed);
+    const change = () => inspect({ narrator: narrator.value, speed: Number(speed.value) });
+    narrator.onchange = speed.onchange = change;
+    const row = c => el("div", { class: "cs-speaker" }, el("strong", null, c.name),
+      note(voiceName(c.voice)), button("试听", () => p.audition(c.voice, c.sample || "", data.options.speed)));
+    const audible = cast.filter(c => c.sample);
+    const summary = el("div", { class: "cs-summary" },
+      el("strong", null, data.lines + " 句口播"), note("分镜配图 " + data.ready + " / " + data.pages),
+      note(data.linked ? "沿用资产库音色" : "沿用画布音色"));
+    const speakers = el("div", { class: "cs-cast" }, row(narr), ...audible.map(row));
+    const missing = data.pages - data.ready;
+    p.content.replaceChildren(summary, el("div", { class: "cs-row" },
+      el("label", null, "旁白", narrator), el("label", null, "语速", speed)), speakers,
+      note("按改写稿顺序朗读旁白和对白。未匹配角色的对白由旁白代读。"),
+      note(missing ? "还差 " + missing + " 张图，可先合成 MP3。补齐图片后可生成视频。" :
+        "竖屏 MP4 · 1080 × 1920 · 30 帧。已配音的分镜会直接使用现有音轨。"));
+    p.result.replaceChildren();
+    if (data.audio) {
+      p.result.append(el("div", { class: "cs-row" },
+        el("audio", { controls: true, preload: "metadata", src: localImg(data.audio), "aria-label": "完整配音" }),
+        button("定位 MP3", () => revealWorkPath({ path: data.audio }))));
+    }
+    if (data.video) p.result.append(el("div", { class: "cs-row" },
+      el("video", { controls: true, preload: "metadata", src: localImg(data.video), "aria-label": "合成视频" }),
+      button("定位 MP4", () => revealWorkPath({ path: data.video }))));
+    const video = button(data.video ? "重新合成视频" : "合成视频", () => make("video"), "btn-primary");
+    video.disabled = missing > 0;
+    const audio = button(data.audio ? "播放配音" : "合成音频", () => data.audio
+      ? p.result.querySelector('audio:not(.cs-audition)').play().catch(() => toast("请检查配音文件是否存在"))
+      : make("audio"), missing ? "btn-primary" : "");
+    p.footer.replaceChildren(note("试听与合成语音可能产生费用"), audio, video);
+  }
+  function inspect(options) {
+    return p.run("正在核对分镜和声线", async () => {
+      try {
+        draw(await request("script-media", { ...target, action: "inspect", options }));
+      } catch (err) {
+        if (data) draw(data);
+        else p.footer.replaceChildren(button("重新检查", () => inspect()));
+        throw err;
+      }
+    });
+  }
+  function make(action) {
+    return p.run(action === "video" ? "正在准备视频" : "正在整理台词", async label => {
+      if (busyChapters.has(key)) throw new Error("本章正在合成");
+      const task = (async () => {
+        if (!data.audio) await p.requireVoice();
+        return request("script-media", { ...target, action, options: data.options, signature: data.signature });
+      })();
+      busyChapters.set(key, task);
+      try {
+        await track(task, label);
+      } catch (err) {
+        // Video can fail after the audio has been saved.
+        await request("script-media", { ...target, action: "inspect", options: data.options }).then(draw).catch(() => {});
+        throw err;
+      } finally { busyChapters.delete(key); }
+    });
+  }
+  async function track(task, label) {
+    const off = onEvent(msg => {
+      const d = msg.data;
+      if ((msg.type || msg.kind) === "novel_video_progress" && d?.batchId === batchId && d.topicId === topicId && d.stage) {
+        label.textContent = d.stage.replace(/^[^\p{L}\d]+/u, "");
+      }
+    });
+    try { draw(await task); } finally { off(); }
+  }
+  const current = busyChapters.get(key);
+  if (current) p.run("正在合成", label => track(current, label).catch(err => {
+    p.footer.replaceChildren(button("查看结果", () => inspect()));
+    throw err;
+  }));
+  else inspect();
+}

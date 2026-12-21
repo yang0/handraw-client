@@ -1,0 +1,300 @@
+package server
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/yang0/handraw-client/internal/store"
+)
+
+type scriptMediaOptions struct {
+	Narrator       string  `json:"narrator"` // auto, character:<id>, voice:<speaker>
+	Speed          float64 `json:"speed"`
+	ImageSignature string  `json:"imageSignature,omitempty"`
+}
+
+type scriptCastMember struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Voice  string `json:"voice"`
+	Sample string `json:"sample,omitempty"`
+}
+
+// Only borrow voice fields. Never replace the chapter's chosen looks, refs or script.
+func scriptCast(bible *NovelBible, kit *AssetKit) *NovelBible {
+	out := &NovelBible{}
+	if bible != nil {
+		*out = *bible
+		out.Characters = append([]NovelCharacter(nil), bible.Characters...)
+	}
+	if kit == nil {
+		return out
+	}
+	for i := range out.Characters {
+		ch := &out.Characters[i]
+		for _, c := range kit.Characters {
+			if ch.ID != "" && ch.ID == c.ID {
+				ch.VoiceID, ch.VoicePrompt = c.VoiceID, c.VoicePrompt
+				break
+			}
+		}
+	}
+	return out
+}
+
+func scriptTimeline(b *XHSBatchDoc, it BatchTopicItem, bible *NovelBible, opt scriptMediaOptions) (*NovelVideoTimeline, []scriptCastMember, int, error) {
+	count := len(it.PlanSlides)
+	if count == 0 {
+		return nil, nil, 0, bad("请先规划本章分镜，配音时可以暂不出图")
+	}
+	pages := parseNovelScript(it.SourceExcerpt, count).pages
+	byName := map[string]string{}
+	byID := map[string]NovelCharacter{}
+	assigned := map[string]string{}
+	for _, ch := range bible.Characters {
+		byID[ch.ID] = ch
+		for _, alias := range ch.Aliases {
+			byName[strings.TrimSpace(alias)] = ch.ID
+		}
+		if id := ch.EffectiveVoiceID(); id != "" {
+			assigned[ch.ID] = id
+		}
+	}
+	for _, ch := range bible.Characters {
+		byName[strings.TrimSpace(ch.Name)] = ch.ID
+	}
+	narr := opt.Narrator
+	if narr == "" {
+		narr = "auto"
+		opt.Narrator = narr
+	}
+	if opt.Speed == 0 {
+		opt.Speed = 1.05
+	}
+	if opt.Speed < 0.8 || opt.Speed > 1.4 {
+		return nil, nil, 0, bad("请重新选择语速")
+	}
+	if narr == "auto" {
+		if bible.NarratorMode != "character" && bible.NarratorVoiceID == "" {
+			for _, line := range strings.Split(it.SourceExcerpt, "\n") {
+				if m := scriptLead.FindStringSubmatch(strings.TrimSpace(line)); m != nil && byName[m[1]] != "" {
+					bible.NarratorMode, bible.NarratorCharacterID = "character", byName[m[1]]
+					break
+				}
+			}
+		}
+	} else if id, ok := strings.CutPrefix(narr, "character:"); ok {
+		if _, found := byID[id]; !found {
+			return nil, nil, 0, bad("旁白角色已变更，请重新选择")
+		}
+		bible.NarratorMode, bible.NarratorCharacterID = "character", id
+	} else if id, ok := strings.CutPrefix(narr, "voice:"); ok && id != "" {
+		bible.NarratorMode, bible.NarratorVoiceID, bible.NarratorVoicePrompt = "custom", id, ""
+	} else {
+		return nil, nil, 0, bad("请选择旁白音色")
+	}
+	cfg := NormalizeNovelVideoConfig(NovelVideoConfig{AudioEngine: "seed_tts_2_0", DialogueEnabled: true, NarratorSpeed: opt.Speed, BGMMood: "none", AtmosphereMode: "none", PresentationMode: "page_spotlight", FPS: 30})
+	bound, _, narrID, _, _ := resolveEffectiveNarratorAndCast(cfg, bible)
+	cast := []scriptCastMember{{Name: "旁白", Voice: seedTTSSpeaker(narrID)}}
+	slots := map[string]int{}
+	for i := range bible.Characters {
+		ch := &bible.Characters[i]
+		if ch.EffectiveVoiceID() == "" {
+			ch.VoiceID = resolveCharacterVoice(*ch, narrID, assigned)
+		}
+		if bound != nil && ch.ID == bound.ID {
+			cast[0].Name = "旁白 · " + ch.Name
+			cast[0].Voice = seedTTSSpeaker(ch.EffectiveVoiceID())
+		}
+		slots[ch.ID] = len(cast)
+		cast = append(cast, scriptCastMember{ID: ch.ID, Name: ch.Name, Voice: seedTTSSpeaker(ch.EffectiveVoiceID())})
+	}
+	tl := &NovelVideoTimeline{BatchID: b.ID, TopicID: it.ID, Title: it.Topic, Config: cfg, ScriptMedia: &opt}
+	n := 0
+	for i, cues := range pages {
+		sl := it.PlanSlides[i]
+		sh := NovelVideoShot{Index: i, SlideIndex: i, Role: sl.Role, VisualKind: sl.VisualKind, Layout: firstStr(sl.Layout, b.VisualConfig.Layout), Atmosphere: "none", SpotlightMode: cfg.SpotlightMode}
+		for _, cue := range cues {
+			if cue.kind != "旁白框" && cue.kind != "对白气泡" {
+				continue
+			}
+			bt := NovelAudioBeat{ID: fmt.Sprintf("script_%d_%d", i, len(sh.Beats)), Text: cue.text, SpeakerRole: "narrator", Speed: opt.Speed, PauseAfterSec: 0.28}
+			slot := 0
+			if cue.kind == "对白气泡" && cue.speaker != "" {
+				if id := byName[cue.speaker]; id != "" {
+					bt.SpeakerRole, bt.CharacterID, bt.CharacterName = "character", id, byID[id].Name
+					slot = slots[id]
+				} else {
+					// Uncast dialogue uses the narrator, without reading out its speaker label.
+					bt.CharacterName = cue.speaker
+				}
+			}
+			if cast[slot].Sample == "" {
+				cast[slot].Sample = firstNRunes(cue.text, 60)
+			}
+			sh.Beats = append(sh.Beats, bt)
+			n++
+		}
+		tl.Shots = append(tl.Shots, sh)
+	}
+	if n == 0 {
+		return nil, nil, 0, bad("未找到旁白或对白，请用带有口播标记的改写稿重新规划分镜")
+	}
+	applyBibleVoicesToTimeline(tl, bible)
+	return tl, cast, n, nil
+}
+
+var scriptMediaRunning sync.Map
+
+func (s *Server) canvasScriptMedia(w http.ResponseWriter, r *http.Request) (any, error) {
+	var req struct {
+		BatchID, TopicID, KitID, Action, Signature string
+		Options                                    *scriptMediaOptions
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if req.Action != "inspect" && req.Action != "audio" && req.Action != "video" {
+		return nil, bad("请选择合成音频或视频")
+	}
+	key := novelVideoTimelineDocID(req.BatchID, req.TopicID)
+	if req.Action != "inspect" {
+		if _, busy := scriptMediaRunning.LoadOrStore(key, true); busy {
+			return nil, bad("本章正在合成，请稍候")
+		}
+		defer scriptMediaRunning.Delete(key)
+	}
+	runner := s.xhsBatch()
+	b, err := runner.loadDoc(req.BatchID)
+	if err != nil || b.WorkflowKind != WorkflowKindNovelPromo {
+		return nil, bad("未找到漫画分镜，请返回导演台重新打开")
+	}
+	idx := -1
+	for i, it := range b.Items {
+		if it.ID == req.TopicID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil, bad("未找到本集分镜")
+	}
+	it := b.Items[idx]
+	var kit *AssetKit
+	if req.KitID != "" {
+		s.assetKitMu.Lock()
+		kit, err = s.loadAssetKitDocUnlocked(req.KitID)
+		s.assetKitMu.Unlock()
+		if err != nil && err != store.ErrNotFound {
+			return nil, err
+		}
+	}
+	bible := scriptCast(b.NovelBible, kit)
+	old, _ := s.loadNovelVideoTimeline(b.ID, it.ID)
+	var opt scriptMediaOptions
+	if req.Options != nil {
+		opt = *req.Options
+	} else if old != nil && old.ScriptMedia != nil {
+		opt = *old.ScriptMedia
+	}
+	opt.ImageSignature = ""
+	tl, cast, n, err := scriptTimeline(b, it, bible, opt)
+	if err != nil {
+		return nil, err
+	}
+	sig := computeTimelineAudioSignature(tl, bible)
+	if req.Action != "inspect" && req.Signature != sig {
+		return nil, bad("台词或音色已变更，请重新打开核对后合成")
+	}
+	ready := s.collectReadySlidesForVideo(b, it)
+	images := map[int]string{}
+	hash := sha256.New()
+	for _, sw := range ready {
+		if sw.SlideIndex >= len(tl.Shots) {
+			continue
+		}
+		info, e := os.Stat(sw.ImagePath)
+		if e != nil {
+			continue
+		}
+		images[sw.SlideIndex] = sw.ImagePath
+		fmt.Fprintf(hash, "%d|%s|%d|%d\n", sw.SlideIndex, sw.ImagePath, info.Size(), info.ModTime().UnixNano())
+	}
+	imageSig := fmt.Sprintf("%x", hash.Sum(nil))
+	validFile := func(path string) bool {
+		st, e := os.Stat(path)
+		return e == nil && st.Mode().IsRegular() && st.Size() > 256
+	}
+	if old != nil && old.ScriptMedia != nil && old.AudioSignature == sig && len(old.Shots) == len(tl.Shots) && validFile(old.MasterAudioPath) {
+		tl.MasterAudioPath, tl.AudioSignature, tl.TotalDurationMs, tl.Subtitles = old.MasterAudioPath, sig, old.TotalDurationMs, old.Subtitles
+		tl.Status = "tts_ready"
+		for i := range tl.Shots {
+			sh, prev := &tl.Shots[i], old.Shots[i]
+			sh.StartMs, sh.EndMs, sh.DurationMs, sh.Beats = prev.StartMs, prev.EndMs, prev.DurationMs, prev.Beats
+		}
+		if old.ScriptMedia.ImageSignature == imageSig && validFile(old.VideoPath) {
+			tl.VideoPath = old.VideoPath
+			tl.ScriptMedia.ImageSignature = imageSig
+		}
+	}
+	if req.Action == "video" {
+		if len(images) != len(tl.Shots) {
+			return nil, bad("还有分镜未出图，请先补齐图片")
+		}
+		prev := ""
+		for i := range tl.Shots {
+			sh := &tl.Shots[i]
+			sh.ImagePath = images[i]
+			img, e := loadSlideRGBA(sh.ImagePath)
+			if e != nil {
+				return nil, bad(fmt.Sprintf("第 %d 页图片无法读取，请检查后再合成", i+1))
+			}
+			sh.CameraPreset, sh.PanelCount, sh.ImpactFlash, sh.ReadingBands = buildShotCameraChoreography(img, sh.Layout, sh.Role, sh.VisualKind, it.PlanSlides[i].Theme, tl.Config.PresentationMode, i, len(tl.Shots), prev)
+			prev = sh.CameraPreset
+		}
+	}
+	if req.Action != "inspect" {
+		if _, err := resolveExternalMediaTool("ffmpeg"); err != nil {
+			return nil, bad("请安装 FFmpeg 并重启客户端后再合成")
+		}
+		defer s.Emit("novel_video_progress", map[string]any{"batchId": b.ID, "topicId": it.ID, "done": true})
+		if tl.MasterAudioPath == "" {
+			if k, _ := resolveVolcAPIKey(); k == "" {
+				return nil, bad("请先配置火山引擎的豆包语音 API Key")
+			}
+			// Separate mixes keep a failed retry from replacing a working soundtrack.
+			tl.ID = key + "_" + sig
+			if err = s.synthesizeTimelineAudioAndSubtitles(r.Context(), tl, bible, ""); err != nil {
+				return nil, bad(err.Error())
+			}
+			output := episodeMediaBase(b, idx) + "_" + newShortID() + ".mp3"
+			if err = os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
+				return nil, bad("无法创建配音目录，请检查作品保存位置和写入权限")
+			}
+			if _, err = copyFileAtomic(tl.MasterAudioPath, output, 0o644); err != nil {
+				return nil, bad("无法保存 MP3，请检查作品目录权限和磁盘空间")
+			}
+			tl.MasterAudioPath = output
+			if err = s.saveNovelVideoTimeline(tl); err != nil {
+				return nil, err
+			}
+		}
+		if req.Action == "video" {
+			tl.ScriptMedia.ImageSignature = imageSig
+			tl.ID = key
+			if _, err = s.renderEpisodeTimeline(r.Context(), b, idx, tl); err != nil {
+				return nil, bad(err.Error())
+			}
+		}
+	}
+	return map[string]any{
+		"lines": n, "cast": cast, "options": tl.ScriptMedia, "signature": sig,
+		"pages": len(tl.Shots), "ready": len(images), "linked": kit != nil,
+		"audio": tl.MasterAudioPath, "video": tl.VideoPath, "durationMs": tl.TotalDurationMs,
+	}, nil
+}

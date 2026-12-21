@@ -294,6 +294,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/canvas/novel/video/direct-audio", s.h(s.canvasNovelVideoDirectAudio))
 	m.HandleFunc("POST /api/canvas/novel/video/tts", s.h(s.canvasNovelVideoTTS))
 	m.HandleFunc("POST /api/canvas/novel/video/render", s.h(s.canvasNovelVideoRender))
+	m.HandleFunc("POST /api/canvas/novel/video/script-media", s.h(s.canvasScriptMedia))
 	m.HandleFunc("POST /api/images/import", s.h(s.uploadImage))
 
 	// docs: articles, canvases (+ sync)

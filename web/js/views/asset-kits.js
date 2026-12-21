@@ -1,4 +1,5 @@
 import { assetAutosave } from "./asset-autosave.js";
+import { designCharacterVoice } from "./comic-sound.js";
 import { assetGalleries } from "./asset-galleries.js";
 import { chapterLook, generationTargets } from "./asset-looks.js";
 import { api, clear, cloneData, closeModal, confirmModal, copyText, el, getToken, localImg, showModal, toast } from "../api.js";
@@ -1127,6 +1128,21 @@ export function renderAssetKits(root, ctx, params = {}) {
     });
   }
 
+  function voiceButton(kit, item) {
+    return el("button", {
+      type: "button", class: "btn btn-sm cs-launch", title: "设计和试听角色音色",
+      onClick: async () => {
+        if (!await autosave.flush()) return;
+        designCharacterVoice(item, async fields => {
+          await persistEdit(kit, "character", item, {
+            kind: "character", character: { ...cloneData(item), ...fields },
+          });
+          if (!disposed && ui.activeKit?.id === kit.id) paint();
+        });
+      },
+    }, item.voiceId ? "音色 ✓" : "音色");
+  }
+
   function textCard(kind, item, target, check, open, key, img, pick) {
     const draftKey = [ui.activeKitId, key, target.id].join(":");
     const designKey = ui.activeKitId + ":" + key;
@@ -1166,6 +1182,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         el("span", { class: "ani-info-chip" }, item.roleTag || ({ character: "角色", prop: "道具", scene: "场景" })[kind]),
         item.scope ? el("span", { class: "ani-info-chip" }, ({ core: "核心", arc: "本篇", ephemeral: "龙套" })[item.scope] || item.scope) : null,
         label ? el("span", { class: "ak-status" }, label) : null,
+        kind === "character" ? voiceButton(kit, item) : null,
         el("button", { type: "button", class: "pc-link-btn", onClick: open }, "详情")),
       select, el("div", { class: "ak-text-media" }, edit),
       failed ? el("span", { class: "muted", title: failed }, "上次生成失败，可重试") : null,
@@ -2055,6 +2072,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       el("button", { type: "button", class: "btn btn-sm", onClick: () => { ui.drawerItem = null; paint(); } }, "✕")
     );
 
+    if (kind === "character") head.insertBefore(voiceButton(kit, item), head.lastElementChild);
     const body = el("div", { class: "ak-drawer-body col", style: { gap: "10px" } });
     let onSave = async () => {};
     const auto = autosave.bind(body, () => onSave());

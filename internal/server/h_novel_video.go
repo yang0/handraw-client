@@ -2094,6 +2094,10 @@ func (s *Server) executeFullEpisodeVideoRender(
 		_ = s.saveNovelVideoTimeline(tl)
 	}
 
+	return s.renderEpisodeTimeline(ctx, b, targetIdx, tl)
+}
+
+func episodeMediaBase(b *XHSBatchDoc, targetIdx int) string {
 	worksRoot := strings.TrimSpace(settings.Get().WorksDir)
 	if worksRoot == "" {
 		worksRoot = filepath.Join(appdir.Root(), "works")
@@ -2103,21 +2107,30 @@ func (s *Server) executeFullEpisodeVideoRender(
 		bookName = b.NovelBible.Title
 	}
 	folderName := sanitizeName(firstNRunes(firstStr(bookName, b.Title, "小说漫剧视频"), 22))
-	if folderName == "" {
+	if folderName == "" || strings.HasPrefix(folderName, ".") {
 		folderName = "小说漫剧视频"
 	}
 	videoDir := filepath.Join(worksRoot, "videos", folderName)
-	_ = os.MkdirAll(videoDir, 0o755)
 
 	epItem := b.Items[targetIdx]
 	epSlug := sanitizeName(firstNRunes(firstStr(epItem.Topic, fmt.Sprintf("第%02d集", targetIdx+1)), 20))
 	baseFile := fmt.Sprintf("E%02d_%s", targetIdx+1, epSlug)
-	outMP4 := filepath.Join(videoDir, baseFile+".mp4")
-	outSRT := filepath.Join(videoDir, baseFile+".srt")
+	return filepath.Join(videoDir, baseFile)
+}
+
+func (s *Server) renderEpisodeTimeline(ctx context.Context, b *XHSBatchDoc, targetIdx int, tl *NovelVideoTimeline) (*NovelVideoTimeline, error) {
+	runner := s.xhsBatch()
+	batchID, topicID := b.ID, b.Items[targetIdx].ID
+	baseFile := episodeMediaBase(b, targetIdx)
+	if tl.ScriptMedia != nil {
+		baseFile += "_" + newShortID()
+	}
+	outMP4 := baseFile + ".mp4"
+	outSRT := baseFile + ".srt"
 	workDir := filepath.Join(dataRoot(), "novel_videos", sanitizeName(novelVideoTimelineDocID(batchID, topicID)))
 
 	tl.Status = "rendering"
-	err = renderMotionComicMP4(ctx, workDir, outMP4, outSRT, tl, func(pct int, stage string) {
+	err := renderMotionComicMP4(ctx, workDir, outMP4, outSRT, tl, func(pct int, stage string) {
 		// Map internal 0..100 render progress into 28..99 so 100 is strictly terminal completion (#365).
 		mapped := 28 + (pct*71)/100
 		if mapped > 99 {
@@ -2165,7 +2178,7 @@ func (s *Server) executeFullEpisodeVideoRender(
 		"topicId":   topicID,
 		"pct":       100,
 		"done":      true,
-		"stage":     "✓ 60fps 无抖动 MP4 压制完成",
+		"stage":     "✓ MP4 合成完成",
 		"videoPath": outMP4,
 	})
 	return tl, nil

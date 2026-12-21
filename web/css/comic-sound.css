@@ -1,0 +1,63 @@
+.modal.comic-sound {
+  width: min(550px, 94vw);
+  color: #392e27;
+  background: #fffdf8;
+}
+.comic-sound .modal-body { padding: 18px 22px; }
+.comic-sound .modal-head, .comic-sound .modal-foot { padding: 14px 22px; }
+.comic-sound .modal-title { font: 700 20px/1.5 "Songti SC","STSong",serif; }
+.cs-content, .cs-panel, .cs-result { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.cs-panel { font-size: 14px; line-height: 1.55; }
+.cs-panel :is(summary, .cs-note), .cs-actions .cs-note { color: #766454; font-size: 12px; }
+.cs-panel summary { cursor: pointer; width: fit-content; }
+.cs-panel details[open] summary { margin-bottom: 8px; }
+.cs-panel .btn, .cs-actions .btn { flex-shrink: 0; }
+.cs-actions, .cs-row, .cs-summary, .cs-working { display: flex; align-items: center; gap: 10px; }
+.cs-actions, .cs-row, .cs-summary { justify-content: space-between; width: 100%; }
+.cs-row > :first-child { min-width: 0; flex: 1; }
+.cs-actions { flex-wrap: wrap; justify-content: flex-end; }
+.cs-actions > :first-child { margin-right: auto; }
+.cs-row label { display: grid; gap: 5px; font-size: 12px; color: #665044; }
+.cs-row .select, .cs-panel .input { width: 100%; min-width: 0; }
+.cs-summary { padding: 10px 13px; flex-wrap: wrap; background: #f6efe2; border-radius: 8px 11px 7px 10px; }
+.cs-summary strong { font-size: 16px; }
+.cs-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.cs-presets .cs-preset {
+  height: auto; min-height: 43px; white-space: normal;
+  font-size: 13px; justify-content: flex-start; gap: 8px; border-radius: 9px 7px 10px 8px;
+}
+.cs-preset::before {
+  content: ""; display: block; width: 12px; height: 12px; flex: 0 0 12px; border: 1px solid #ac9683;
+  border-radius: 52% 47% 48% 53%; box-sizing: border-box;
+}
+.cs-presets .cs-preset[aria-pressed=true] { background: #fff1e6; border-color: #ba5034; color: #953d24; }
+.cs-preset[aria-pressed=true]::before { background: #bc5136; border-color: #bc5136; box-shadow: inset 0 0 0 2px #fff1e6; }
+.cs-cast { max-height: 31vh; overflow: auto; }
+.cs-speaker { display: grid; grid-template-columns: minmax(70px, 1fr) 1.5fr auto; align-items: center; gap: 8px; padding: 8px 0; overflow-wrap: anywhere; }
+.cs-speaker + .cs-speaker { border-top: 1px dashed #e5d6c6; }
+.cs-panel audio { width: 100%; height: 38px; }
+.cs-panel video { max-height: 32vh; width: 100%; background: #28221e; border-radius: 9px; }
+.cs-result:empty, .cs-feedback:empty, .cs-content:empty { display: none; }
+.cs-feedback { font-size: 13px; color: #9d3925; overflow-wrap: anywhere; }
+.cs-working { color: #7c422b; }
+.cs-pen { width: 70px; flex: none; }
+.cs-pen svg { display: block; width: 100%; }
+.cs-pen g { animation: cs-write 1.8s ease-in-out infinite; }
+.cs-trace { stroke-dasharray: 54; animation: cs-mark 1.8s ease-in-out infinite; }
+@keyframes cs-write {
+  0%, 100% { transform: translate(0,0); } 24% { transform: translate(16px,-1px); }
+  47% { transform: translate(32px,1px); } 72% { transform: translate(46px,-2px); }
+  85% { transform: translate(28px,-4px); }
+}
+@keyframes cs-mark {
+  0%, 100% { stroke-dashoffset: 54; } 72%, 85% { stroke-dashoffset: 0; }
+}
+.btn.cs-launch { color: #8d3f28; border-color: #d69e82; background: #fff5ea; }
+@media (max-width: 480px) {
+  .cs-presets { grid-template-columns: 1fr; }
+  .cs-actions > small { flex-basis: 100%; }
+  .comic-sound .modal-body { padding: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cs-pen g, .cs-trace { animation: none; }
+}

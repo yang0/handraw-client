@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/secrets"
 )
@@ -32,7 +33,7 @@ const (
 	defaultVolcTTSURL = "https://openspeech.bytedance.com/api/v3/tts/unidirectional"
 	defaultVolcASRURL = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash"
 
-	DefaultVolcNarratorVoice = "zh_male_dayi_saturn_bigtts"
+	DefaultVolcNarratorVoice = "zh_male_dayi_uranus_bigtts"
 )
 
 type VolcVoicePreset struct {
@@ -46,7 +47,7 @@ type VolcVoicePreset struct {
 
 var BuiltinVolcVoices = []VolcVoicePreset{
 	{
-		ID:         "zh_male_dayi_saturn_bigtts",
+		ID:         "zh_male_dayi_uranus_bigtts",
 		Name:       "大壹 2.0（默认旁白）",
 		Category:   "narrator",
 		Gender:     "male",
@@ -55,7 +56,7 @@ var BuiltinVolcVoices = []VolcVoicePreset{
 	},
 	{
 		ID:         "zh_female_vv_uranus_bigtts",
-		Name:       "云舟 2.0（清冷女旁白）",
+		Name:       "Vivi · 女旁白",
 		Category:   "narrator",
 		Gender:     "female",
 		Desc:       "清冷克制、电影独白感强的叙事女声，适合女主第一人称视角",
@@ -63,47 +64,47 @@ var BuiltinVolcVoices = []VolcVoicePreset{
 	},
 	{
 		ID:         "zh_male_m191_uranus_bigtts",
-		Name:       "冷峻权臣 · 墨辰",
+		Name:       "云舟 · 青年男声",
 		Category:   "male",
 		Gender:     "male",
 		Desc:       "低沉压迫感青年男声，适合冷面男主、摄政王、高冷剑修",
 		SampleText: "娘娘可知……满朝文武，联名请斩你全族？！",
 	},
 	{
-		ID:         "zh_male_qingshuang",
-		Name:       "清爽少年 · 凌风",
+		ID:         "zh_male_shaonianzixin_uranus_bigtts",
+		Name:       "少年梓辛 · 少年音",
 		Category:   "male",
 		Gender:     "male",
 		Desc:       "干净利落的少年青年音，适合成长型男主、少年侠客",
 		SampleText: "这一局还没到终盘——谁输谁赢，现在下定论太早了！",
 	},
 	{
-		ID:         "zh_female_wanwanxiaohe_moon_bigtts",
-		Name:       "清丽女主 · 清秋",
+		ID:         "zh_female_xiaohe_uranus_bigtts",
+		Name:       "小何 · 青年女声",
 		Category:   "female",
 		Gender:     "female",
 		Desc:       "咬字细腻有韧劲的青年女声，适合清醒大女主、古风女角",
 		SampleText: "这半截青玉断簪我留了三年……你若不信，便烧了它。",
 	},
 	{
-		ID:         "zh_female_warm",
-		Name:       "温柔治愈 · 晚吟",
+		ID:         "zh_female_kefunvsheng_uranus_bigtts",
+		Name:       "暖阳 · 温柔女声",
 		Category:   "female",
 		Gender:     "female",
 		Desc:       "温润细腻、情绪感染力强，适合白月光、虐心独白或温婉配角",
 		SampleText: "风雪这么大……你手上的伤，怎么还在流血？",
 	},
 	{
-		ID:         "zh_male_yuanboxiaoshu_moon_bigtts",
-		Name:       "深沉枭雄 · 玄冥",
+		ID:         "zh_male_liufei_uranus_bigtts",
+		Name:       "刘飞 · 男声",
 		Category:   "character",
 		Gender:     "male",
 		Desc:       "厚重威严中老年/反派低音，适合掌门、老怪、帝王或幕后反派",
 		SampleText: "呵……区区蝼蚁，也敢在本座面前妄谈天命？！",
 	},
 	{
-		ID:         "zh_female_shuangkuaisisi_moon_bigtts",
-		Name:       "灵动少女 · 小昭",
+		ID:         "zh_female_shuangkuaisisi_uranus_bigtts",
+		Name:       "爽快思思 · 女声",
 		Category:   "female",
 		Gender:     "female",
 		Desc:       "清脆鲜活少女音，适合师妹、侍女、古灵精怪配角",
@@ -113,7 +114,7 @@ var BuiltinVolcVoices = []VolcVoicePreset{
 
 type NovelVideoConfig struct {
 	AudioEngine          string  `json:"audioEngine,omitempty"`          // auto (默认: 优先火山方舟 Seed-Audio-1.5 全景广播剧) | seed_audio_1_5 | seed_tts_2_0
-	NarratorVoiceID      string  `json:"narratorVoiceId"`                // 默认 zh_male_dayi_saturn_bigtts
+	NarratorVoiceID      string  `json:"narratorVoiceId"`                // 默认 zh_male_dayi_uranus_bigtts
 	NarratorVoicePrompt  string  `json:"narratorVoicePrompt,omitempty"`  // AI 设计或自定义的旁白声线描述（#348）
 	NarratorAuditionLine string  `json:"narratorAuditionLine,omitempty"` // 旁白试听示例句（#348）
 	NarratorSpeed        float64 `json:"narratorSpeed,omitempty"`        // 默认 1.08 (短视频叙事节奏紧凑自然)
@@ -267,6 +268,8 @@ type NovelVideoShot struct {
 }
 
 type NovelVideoTimeline struct {
+	ScriptMedia *scriptMediaOptions `json:"scriptMedia,omitempty"`
+
 	ID              string             `json:"id"`
 	BatchID         string             `json:"batchId"`
 	TopicID         string             `json:"topicId"`
@@ -296,6 +299,26 @@ func resolveVolcAPIKey() (key string, source string) {
 	return "", ""
 }
 
+// Old projects stored a mix of preset aliases and 1.0 speaker IDs.
+// Resolve only known built-ins, leaving custom speakers untouched.
+func seedTTSSpeaker(id string) string {
+	switch id {
+	case "zh_male_dayi_saturn_bigtts":
+		return "zh_male_dayi_uranus_bigtts"
+	case "zh_male_qingshuang":
+		return "zh_male_shaonianzixin_uranus_bigtts"
+	case "zh_female_wanwanxiaohe_moon_bigtts":
+		return "zh_female_xiaohe_uranus_bigtts"
+	case "zh_female_warm":
+		return "zh_female_kefunvsheng_uranus_bigtts"
+	case "zh_male_yuanboxiaoshu_moon_bigtts":
+		return "zh_male_liufei_uranus_bigtts"
+	case "zh_female_shuangkuaisisi_moon_bigtts":
+		return "zh_female_shuangkuaisisi_uranus_bigtts"
+	}
+	return id
+}
+
 // resolveCharacterVoice assigns a consistent, non-colliding Volcengine speaker ID
 // to a NovelBible character based on explicit ch.VoiceID or RoleTag/Appearance heuristics.
 func resolveCharacterVoice(ch NovelCharacter, narratorVoice string, assigned map[string]string) string {
@@ -320,14 +343,14 @@ func resolveCharacterVoice(ch NovelCharacter, narratorVoice string, assigned map
 	var candidates []string
 	if isFemale {
 		if isYoungGirl {
-			candidates = []string{"zh_female_shuangkuaisisi_moon_bigtts", "zh_female_wanwanxiaohe_moon_bigtts", "zh_female_warm", "zh_female_vv_uranus_bigtts"}
+			candidates = []string{"zh_female_shuangkuaisisi_uranus_bigtts", "zh_female_xiaohe_uranus_bigtts", "zh_female_kefunvsheng_uranus_bigtts", "zh_female_vv_uranus_bigtts"}
 		} else {
-			candidates = []string{"zh_female_wanwanxiaohe_moon_bigtts", "zh_female_warm", "zh_female_shuangkuaisisi_moon_bigtts", "zh_female_vv_uranus_bigtts"}
+			candidates = []string{"zh_female_xiaohe_uranus_bigtts", "zh_female_kefunvsheng_uranus_bigtts", "zh_female_shuangkuaisisi_uranus_bigtts", "zh_female_vv_uranus_bigtts"}
 		}
 	} else if isElderOrVillain {
-		candidates = []string{"zh_male_yuanboxiaoshu_moon_bigtts", "zh_male_m191_uranus_bigtts", "zh_male_dayi_saturn_bigtts"}
+		candidates = []string{"zh_male_liufei_uranus_bigtts", "zh_male_m191_uranus_bigtts", "zh_male_dayi_uranus_bigtts"}
 	} else {
-		candidates = []string{"zh_male_m191_uranus_bigtts", "zh_male_qingshuang", "zh_male_yuanboxiaoshu_moon_bigtts"}
+		candidates = []string{"zh_male_m191_uranus_bigtts", "zh_male_shaonianzixin_uranus_bigtts", "zh_male_liufei_uranus_bigtts"}
 	}
 
 	usedSet := map[string]bool{narratorVoice: true}
@@ -459,7 +482,7 @@ func (s *Server) synthVolcSeedTTS(ctx context.Context, apiKey, voiceID, text str
 	if strings.TrimSpace(apiKey) == "" {
 		return "", 0, fmt.Errorf("尚未配置火山引擎语音合成 API Key（请在视频节点或设置中填入 VOLC_API_KEY）")
 	}
-	speaker := strings.TrimSpace(voiceID)
+	speaker := seedTTSSpeaker(strings.TrimSpace(voiceID))
 	if speaker == "" {
 		speaker = DefaultVolcNarratorVoice
 	}
@@ -467,7 +490,7 @@ func (s *Server) synthVolcSeedTTS(ctx context.Context, apiKey, voiceID, text str
 		speed = 1.0
 	}
 
-	hashInput := fmt.Sprintf("v3|seed-tts-2.0|%s|%.2f|%s", speaker, speed, cleanText)
+	hashInput := fmt.Sprintf("v4|seed-tts-2.0|%s|%.2f|%s", speaker, speed, cleanText)
 	sum := sha256.Sum256([]byte(hashInput))
 	clipName := "tts_" + hex.EncodeToString(sum[:12]) + ".mp3"
 	outPath := filepath.Join(novelVideoCacheDir(), clipName)
@@ -485,7 +508,7 @@ func (s *Server) synthVolcSeedTTS(ctx context.Context, apiKey, voiceID, text str
 		"sample_rate": 24000,
 	}
 	if math.Abs(speed-1.0) >= 0.01 {
-		audioParams["speed_ratio"] = math.Round(speed*100) / 100
+		audioParams["speech_rate"] = int(math.Round((speed - 1) * 100))
 	}
 	payload := map[string]any{
 		"req_params": map[string]any{
@@ -504,6 +527,7 @@ func (s *Server) synthVolcSeedTTS(ctx context.Context, apiKey, voiceID, text str
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Api-Key", apiKey)
+	req.Header.Set("X-Api-Request-Id", uuid.NewString())
 	req.Header.Set("X-Api-Resource-Id", "seed-tts-2.0")
 
 	resp, err := http.DefaultClient.Do(req)
@@ -511,7 +535,10 @@ func (s *Server) synthVolcSeedTTS(ctx context.Context, apiKey, voiceID, text str
 		return "", 0, fmt.Errorf("请求火山引擎 TTS 失败：%w", err)
 	}
 	defer resp.Body.Close()
-	rawResp, _ := io.ReadAll(io.LimitReader(resp.Body, 24<<20))
+	rawResp, readErr := io.ReadAll(io.LimitReader(resp.Body, 24<<20))
+	if readErr != nil {
+		return "", 0, fmt.Errorf("语音接收中断，请重试：%w", readErr)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", 0, fmt.Errorf("火山引擎 TTS 返回 HTTP %d：%s", resp.StatusCode, firstNRunes(strings.TrimSpace(string(rawResp)), 160))
 	}
@@ -545,18 +572,21 @@ func (s *Server) synthVolcSeedTTS(ctx context.Context, apiKey, voiceID, text str
 			}
 		}
 	}
-	if lastCode != 0 && lastCode != 20000000 && audioBuf.Len() == 0 {
+	if lastCode != 0 && lastCode != 20000000 {
 		return "", 0, fmt.Errorf("火山引擎 TTS 报错 (%d)：%s", lastCode, firstStr(lastMsg, "请检查音色权限或 API Key"))
 	}
 	if audioBuf.Len() == 0 {
 		return "", 0, fmt.Errorf("火山引擎 TTS 未返回有效音频数据")
 	}
 
-	tmpPath := outPath + ".tmp"
+	tmpPath := outPath + "." + newShortID() + ".tmp"
+	defer os.Remove(tmpPath)
 	if err := os.WriteFile(tmpPath, audioBuf.Bytes(), 0o644); err != nil {
 		return "", 0, err
 	}
-	_ = os.Rename(tmpPath, outPath)
+	if err := os.Rename(tmpPath, outPath); err != nil {
+		return "", 0, err
+	}
 	durMs := probeAudioDurationMs(ctx, outPath)
 	return outPath, durMs, nil
 }
