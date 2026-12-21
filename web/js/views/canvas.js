@@ -9710,6 +9710,12 @@ export async function renderCanvas(host, ctx, params = {}) {
         useAdaptation: useAdapt,
       },
     };
+    // Only seed a new canvas. Reopening a saved board keeps its chosen page count.
+    const comicPages = useAdapt && (chRes?.comicPages || req.comicPages);
+    if (comicPages) {
+      srcNode.defaultImageCount = comicPages;
+      if (srcNode.episodes?.length === 1) srcNode.episodes[0].imageCount = comicPages;
+    }
     const chapterKey = srcNode.novelStudioRef.chapterKey;
     const included = a => includedInChapter(a, chapterKey);
     const chapterCharacters = cloneData(kit?.characters || []).filter(included);

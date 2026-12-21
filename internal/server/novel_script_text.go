@@ -25,9 +25,15 @@ var (
 	scriptLead   = regexp.MustCompile(`^([\p{L}\p{N}·_]{1,20})[（(]我[；;，,）)]`)
 )
 
-func parseNovelScript(source string, count int) novelScript {
-	if count < 1 || count > 20 || !strings.ContainsAny(source, "[【：:") {
-		return novelScript{}
+type novelScriptLines struct {
+	lines             []string
+	starts, positions []int
+	cues              []novelLettering
+}
+
+func scanNovelScript(source string) novelScriptLines {
+	if !strings.ContainsAny(source, "[【：:") {
+		return novelScriptLines{}
 	}
 	lines := strings.Split(strings.ReplaceAll(source, "\r\n", "\n"), "\n")
 	var starts []int
@@ -37,6 +43,9 @@ func parseNovelScript(source string, count int) novelScript {
 	tagged := false
 	for i, raw := range lines {
 		line := strings.TrimSpace(raw)
+		if line == "---HANDOFF---" {
+			break
+		}
 		if m := scriptLead.FindStringSubmatch(line); m != nil {
 			lead = m[1]
 			continue
@@ -60,7 +69,7 @@ func parseNovelScript(source string, count int) novelScript {
 		if cue.kind == "" || cue.kind == "对白气泡" {
 			if m := scriptSpeech.FindStringSubmatch(line); m != nil {
 				switch m[1] {
-				case "人物", "角色", "场景", "地点", "时间", "环境", "镜头", "动作", "标题", "道具", "提示", "字幕", "转场", "造型", "人物设定", "场次":
+				case "人物", "角色", "场景", "地点", "时间", "环境", "镜头", "动作", "标题", "道具", "提示", "字幕", "转场", "造型", "人物设定", "场次", "画面文字", "连续性", "OS":
 					continue
 				}
 				cue = novelLettering{"对白气泡", m[1], strings.TrimSpace(m[2])}
@@ -74,9 +83,28 @@ func parseNovelScript(source string, count int) novelScript {
 			positions = append(positions, i)
 		}
 	}
-	if !tagged || len(cues) == 0 {
+	if !tagged {
+		return novelScriptLines{}
+	}
+	return novelScriptLines{lines, starts, positions, cues}
+}
+
+func parseNovelScript(source string, count int) novelScript {
+	if count < 1 || count > 20 {
 		return novelScript{}
 	}
+	sc := scanNovelScript(source)
+	if len(sc.cues) == 0 {
+		return novelScript{}
+	}
+	// Only expand sparse legacy scripts when there is space. Existing boards
+	// with one page per explicit shot keep their original lettering assignment.
+	if count > len(sc.starts) && len(sc.starts) > 0 {
+		if paced := sc.pacedText(source); paced != source {
+			sc = scanNovelScript(paced)
+		}
+	}
+	lines, starts, positions, cues := sc.lines, sc.starts, sc.positions, sc.cues
 	if len(starts) == 0 {
 		starts = positions
 	}
@@ -98,7 +126,7 @@ func parseNovelScript(source string, count int) novelScript {
 	return novelScript{strings.Join(lines, "\n"), pages}
 }
 
-const novelScriptPlanGuide = "改写稿已按〔P页码〕指定每页内容。按标记顺序画对应动作，同页多镜按阅读顺序分格，空余页只展开相邻动作。每页 theme 用40–90字独立写清具体时间地点、人物姓名及外观衣着、可见动作神态与关键物件。原稿的旁白框、对白气泡、音效字会按原文另行排入对应画格，须为全部文字预留可读空间。不要在 theme 复述或改编文字，不添加标题或台词，不输出页码标记。"
+const novelScriptPlanGuide = "改写稿已按〔P页码〕指定每页内容。按标记顺序画对应动作，同页多镜按阅读顺序分格，每个[画面]独占一格。续镜要结合对应口播和本场设定写出具体的动作进展、物件变化或人物反应，禁止复制上一格，空余页只展开相邻动作。每页 theme 用40–90字独立写清具体时间地点、人物姓名及外观衣着、可见动作神态与关键物件。原稿的旁白框、对白气泡、音效字会按原文另行排入对应画格，须为全部文字预留可读空间。不要在 theme 复述或改编文字，不添加标题或台词，不输出页码标记。"
 
 func (sc novelScript) planSource(original string) string {
 	if len(sc.pages) == 0 {

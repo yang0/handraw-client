@@ -1,12 +1,12 @@
 import { api, clear, closeModal, copyText, el, getToken, showModal, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { computeParagraphDiff } from "./article-diff.js";
-import { extractVoiceoverScript, isScriptLikeText } from "./novel-reader.js";
+import { draftLengthLabel, extractVoiceoverScript, isScriptLikeText, spokenLength } from "./novel-voiceover.js";
 
 const FALLBACK_SKILLS = [
   { id: "comic_drama", icon: "🎬", label: "AI 漫剧剧本", desc: "常见可见动作 + 运动冷开场 + 短台词 + 集尾卡点，专为 AI 出图/漫剧优化", source: "shuohao-skills / drama-skills", license: "Apache-2.0 / MIT", defaultRunes: 1800, defaultFormat: "script_md", placeholder: "补充改写要求（可选），如：重点突出动作神态、强化双方对峙、每段不超过两句…", prompt: "" },
   { id: "short_drama_adapt", icon: "🎭", label: "短剧冲突改编", desc: "冲突四步咬合 + 晚进早出 + 心理外化为改变处境的实打实行动", source: "zenstory-ai/drama-skills", license: "MIT", defaultRunes: 1800, defaultFormat: "script_md", placeholder: "补充改写要求（可选），如：突出反派施压、把核心物证提前亮出…", prompt: "" },
-  { id: "first_person_hook", icon: "🔥", label: "第一人称推文", desc: "只听旁白和对白就能跟上故事，画面辅助表现。", source: "drama-skills + 推文节奏法", license: "MIT", defaultRunes: 1800, defaultFormat: "promo_script", placeholder: "补充改写要求（可选），如：口语更犀利、主角偏腹黑爽感、多用短句反转、保留某个原著金句…", prompt: "" },
+  { id: "first_person_hook", icon: "🔥", label: "第一人称推文", desc: "只听旁白和对白就能跟上故事，平均约 25 个口播字换一幅画面。", source: "drama-skills + 推文节奏法", license: "MIT", defaultRunes: 1800, defaultFormat: "promo_script", placeholder: "补充改写要求（可选），如：口语更犀利、主角偏腹黑爽感、多用短句反转、保留某个原著金句…", prompt: "" },
   { id: "human_fiction", icon: "🪶", label: "去 AI 味润色", desc: "消除翻案腔与机器感，让人物靠选择与对白自己把事做出来", source: "KKKKhazix/human-writing", license: "MIT", defaultRunes: 2200, placeholder: "补充改写要求（可选），如：偏克制冷峻文学风 / 偏烟火气生活流…", prompt: "" },
   { id: "faithful_compact", icon: "✂️", label: "精简忠实", desc: "严守原著视角、文风与包袱，精准删水压缩篇幅", source: "drama-skills 压缩法", license: "MIT", defaultRunes: 1800, placeholder: "补充改写要求（可选），如：保留原著某段对话、重点压缩背景说明…", prompt: "" },
   { id: "suspense_fast", icon: "⚡", label: "悬疑快节奏", desc: "放大信息差、倒计时压迫与反转张力", source: "Built-in", license: "MIT", defaultRunes: 1800, placeholder: "补充改写要求（可选），如：强化诡异氛围、提前埋下某个物证线索…", prompt: "" },
@@ -274,6 +274,12 @@ export function renderNovelRewrite(host, {
     }
   }
 
+  function draftCount(text) {
+    const recipe = st.curRecipe;
+    const format = recipe.formatManual && recipe.format || st.skills.find(p => p.id === recipe.preset)?.defaultFormat;
+    return draftLengthLabel(text, format === "promo_script");
+  }
+
   function stripStreamHandoff(raw) {
     const idx = raw.indexOf("---HANDOFF---");
     if (idx >= 0) return raw.slice(0, idx).trimEnd();
@@ -307,8 +313,8 @@ export function renderNovelRewrite(host, {
     let accRaw = "";
     const updateMeta = () => {
       const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
-      const visLen = Array.from(stripStreamHandoff(accRaw).trim()).length;
-      streamMetaEl.textContent = visLen > 0 ? `已用 ${sec}s · 已生成 ${visLen} 字` : `已用 ${sec}s · 等待首字…`;
+      const visible = stripStreamHandoff(accRaw).trim();
+      streamMetaEl.textContent = visible ? `已用 ${sec}s · 已生成 ${draftCount(visible)}` : `已用 ${sec}s · 等待首字…`;
     };
     updateMeta();
     if (rewriteTimer) clearInterval(rewriteTimer);
@@ -390,8 +396,8 @@ export function renderNovelRewrite(host, {
       chapterData.adaptationText = st.draft;
       st.dirty = false;
       const durSec = ((donePayload.durationMs || (performance.now() - startedAt)) / 1000).toFixed(1);
-      const outLen = Array.from(st.draft.trim()).length;
-      toast(`✓ AI 改写完成并已保存（${durSec} 秒，${outLen} 字）`);
+
+      toast(`✓ AI 改写完成并已保存（${durSec} 秒，${draftCount(st.draft)}）`);
       onTreeRefresh?.();
     } catch (e) {
       if (e?.name === "AbortError") {
@@ -760,7 +766,7 @@ export function renderNovelRewrite(host, {
         el("span", null, "将沿用当前配方："),
         el("strong", null, `${curPreset.icon} ${curPreset.label}`),
         el("span", { class: "nsrw-bm-pill" }, fmtNames[effFmt] || effFmt),
-        el("span", { class: "nsrw-bm-pill mono" }, `约 ${st.curRecipe.targetRunes || 1800} 字/章`),
+        el("span", { class: "nsrw-bm-pill mono" }, (effFmt === "promo_script" ? "口播目标 " : "") + (`约 ${st.curRecipe.targetRunes || 1800} 字/章`)),
         isDeAI ? el("span", { class: "nsrw-bm-pill" }, "去AI味") : null,
         el("span", { class: "muted", style: { marginLeft: "auto", fontSize: "11.5px" } }, `改编本：${adaptation}`)
       ),
@@ -962,6 +968,7 @@ export function renderNovelRewrite(host, {
           const defFmt = curPreset.defaultFormat || "prose";
           st.curRecipe.formatManual = fmtSel.value !== defFmt;
           st.curRecipe.format = st.curRecipe.formatManual ? fmtSel.value : "";
+          paint();
           scheduleRecipeSave();
         });
 
@@ -991,7 +998,7 @@ export function renderNovelRewrite(host, {
         const lenWrap = el("label", { class: "nsrw-len-wrap", title: "自定义改写目标字数（200–30000）" },
           el("span", { class: "muted" }, "约"),
           lenIn,
-          el("span", { class: "muted" }, "字"),
+          el("span", { class: "muted", title: effFormat === "promo_script" ? "仅计算旁白和对白正文，不计标点、角色名标签、场景、画面或音效" : "" }, effFormat === "promo_script" ? "口播字" : "字"),
           lenList
         );
 
@@ -1081,7 +1088,7 @@ export function renderNovelRewrite(host, {
     // === RIGHT COLUMN: Full-height Adaptation Output ===
     const titleIn = el("input", { class: "nsrw-title-flat", value: st.title, placeholder: "输入改写稿 / 本集标题" });
     titleIn.addEventListener("input", () => { st.title = titleIn.value; st.dirty = true; });
-    const countSpan = el("span", { class: "muted mono", style: { fontSize: "11.5px", whiteSpace: "nowrap" } }, `${Array.from(st.draft.trim()).length} 字`);
+    const countSpan = el("span", { class: "muted mono", style: { fontSize: "11.5px", whiteSpace: "nowrap" } }, draftCount(st.draft));
 
     const viewSwitch = el("div", { class: "nsrw-view-seg" },
       el("button", { type: "button", class: !st.showDiff ? "is-active" : "", onClick: () => { st.showDiff = false; paint(); } }, "编辑"),
@@ -1113,7 +1120,7 @@ export function renderNovelRewrite(host, {
             const vo = extractVoiceoverScript(st.draft);
             if (!vo) { toast("没有可复制的口播内容", { type: "warn" }); return; }
             await copyText(vo);
-            toast(`✓ 已复制纯口播稿（约 ${Array.from(vo.replace(/\s+/g, "")).length} 字）`);
+            toast(`✓ 已复制纯口播稿（${spokenLength(vo)} 字）`);
           },
         }, "📋 复制口播稿") : null,
         saveBtn,
@@ -1186,7 +1193,7 @@ export function renderNovelRewrite(host, {
       ta.addEventListener("input", () => {
         st.draft = ta.value;
         st.dirty = true;
-        countSpan.textContent = `${Array.from(st.draft.trim()).length} 字`;
+        countSpan.textContent = draftCount(st.draft);
         saveBtn.disabled = false;
         saveBtn.textContent = "保存*";
       });

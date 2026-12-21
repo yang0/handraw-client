@@ -1273,6 +1273,7 @@ func (s *Server) novelStudioReadChapter(_ http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	script := scanNovelScript(adaptBody)
 	return map[string]any{
 		"key":            chapterKey,
 		"title":          title,
@@ -1284,7 +1285,8 @@ func (s *Server) novelStudioReadChapter(_ http.ResponseWriter, r *http.Request) 
 		"adaptationPath": adaptPath,
 		"adaptationTitle": adaptTitle,
 		"adaptationText": adaptBody,
-		"adaptationRunes": utf8.RuneCountInString(strings.TrimSpace(adaptBody)),
+		"comicPages":      script.comicPages(),
+		"adaptationRunes": script.draftLength(adaptBody),
 		"adaptationMeta": adaptMeta,
 		"sourceChapters": sourceChapters,
 	}, nil

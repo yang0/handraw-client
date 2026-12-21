@@ -1,43 +1,7 @@
 import { markReaderAssets } from "./reader-assets.js";
 import { api, clear, copyText, el, toast } from "../api.js";
 
-const RE_SCRIPT_LIKE = /(?:^|\n)(?:##\s*(?:场|EP)\d|\d+-\d+\s+(?:日|夜|昼|傍晚|清晨)\s+(?:内|外)|[△▲]\s*|\[(?:场景|画面|旁白)\])/m;
-
-export function isScriptLikeText(text) {
-  return RE_SCRIPT_LIKE.test(String(text || "").replace(/\r\n/g, "\n"));
-}
-
-/**
- * Extracts only the lines meant to be spoken aloud (narration, VO, OS, dialogue),
- * stripping scene headers, cast lines, [场景], [SFX], and parenthetical action cues.
- */
-export function extractVoiceoverScript(text) {
-  const raw = String(text || "").replace(/\r\n/g, "\n").trim();
-  if (!raw) return "";
-  if (!RE_SCRIPT_LIKE.test(raw)) return raw;
-  const out = [];
-  for (const ln of raw.split("\n")) {
-    const tr = ln.trim();
-    if (!tr) continue;
-    if (/^(?:#{1,3}\s+|---+$|人物[：:]|[△▲【])/.test(tr)) continue;
-    if (/^\d+-\d+\s+\S+\s+(?:内|外|内外)/.test(tr)) continue;
-    if (/^\[(场景|画面|SFX|画面文字|连续性|转场)\]/i.test(tr)) continue;
-    const nar = tr.match(/^\[旁白\][：:\s]*(.+)$/);
-    if (nar) { out.push(`旁白：${nar[1].trim()}`); continue; }
-    const vo = tr.match(/^\[VO\][：:\s]*(.+)$/i);
-    if (vo) { out.push(`VO：${vo[1].trim()}`); continue; }
-    const os = tr.match(/^\[OS\][：:\s]*(.+)$/i);
-    if (os) {
-      const inner = os[1].trim().replace(/^([^\s：:（(]{1,10})\s*（[^）]{0,20}）\s*[：:]/, "$1：");
-      out.push(inner);
-      continue;
-    }
-    const dial = tr.match(/^([^\s：:「“（(，。！？；、]{1,8})(?:（[^）]{0,20}）)?(?:\s*OS)?[：:]\s*(.+)$/);
-    if (dial) { out.push(`${dial[1]}：${dial[2].trim()}`); continue; }
-    out.push(tr);
-  }
-  return out.join("\n");
-}
+import { draftLengthLabel, extractVoiceoverScript, isScriptLikeText, spokenLength } from "./novel-voiceover.js";
 
 function renderProseParagraphs(text, emptyHint = "暂无内容") {
   const wrap = el("div", { class: "nsr-prose" });
@@ -47,7 +11,7 @@ function renderProseParagraphs(text, emptyHint = "暂无内容") {
     return wrap;
   }
   const lines = raw.split("\n");
-  const isScript = RE_SCRIPT_LIKE.test(raw);
+  const isScript = isScriptLikeText(raw);
   if (isScript) wrap.classList.add("is-script");
   let shotIdx = 0;
   for (const ln of lines) {
@@ -253,7 +217,7 @@ export function renderNovelReader(host, {
             const vo = extractVoiceoverScript(chapterData.adaptationText);
             if (!vo) { toast("没有可复制的口播内容", { type: "warn" }); return; }
             await copyText(vo);
-            toast(`✓ 已复制纯口播稿（约 ${Array.from(vo.replace(/\s+/g, "")).length} 字）`);
+            toast(`✓ 已复制纯口播稿（${spokenLength(vo)} 字）`);
           },
         }, "📋 复制口播稿") : null,
         el("button", { type: "button", class: "btn btn-sm", onClick: () => onGoRewrite?.() }, "✍️ 改写本章"),
@@ -309,7 +273,7 @@ export function renderNovelReader(host, {
         ),
         el("section", { class: "nsr-col" },
           el("div", { class: "nsr-col-head" },
-            el("span", null, `改写稿（${chapterData.adaptation || ""}）· ${chapterData.adaptationRunes || 0} 字`),
+            el("span", null, `改写稿（${chapterData.adaptation || ""}）· ${draftLengthLabel(chapterData.adaptationText)}`),
             !hasAdapt ? el("button", { type: "button", class: "pc-link-btn", onClick: () => onGoRewrite?.() }, "✨ 立即改写 →") : null
           ),
           el("div", { style: proseStyle }, renderProseParagraphs(chapterData.adaptationText, "本章尚未改写，点击「改写本章」即可生成或手动编写。"))
@@ -322,7 +286,7 @@ export function renderNovelReader(host, {
         el("h1", { class: "nsr-title" }, curMode === "adaptation" ? (chapterData.adaptationTitle || chapterData.title) : chapterData.title),
         el("div", { class: "muted", style: { fontSize: "12px" } },
           curMode === "adaptation"
-            ? `改编本：${chapterData.adaptation || ""} · ${chapterData.adaptationRunes || 0} 字`
+            ? `改编本：${chapterData.adaptation || ""} · ${draftLengthLabel(chapterData.adaptationText)}`
             : `原作（只读）· ${chapterData.originalRunes || 0} 字`
         )
       ));

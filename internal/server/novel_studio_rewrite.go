@@ -345,6 +345,9 @@ func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleR
 		sys.WriteString("\n【叙事视角参考】" + recipe.NarrativePOV + "\n")
 	}
 	fmt.Fprintf(&sys, "【目标字数】严格贴近约 %d 字（允许 ±15%% 浮动；宁精勿水，也不要无故截短）。\n", targetRunes)
+	if effFormat == "promo_script" {
+		fmt.Fprintf(&sys, "【口播与换画面】目标字数只算旁白和对白正文。约 %d 个口播字预计写 %d 个 [画面]。交稿前按实际口播字数除以 25 复核镜头数，逐段补齐动作和反应。不得用画面说明抵扣口播字数，也不要为凑数拉长故事。\n", targetRunes, promoShotTarget(targetRunes))
+	}
 	if recipe.KeepDialogues {
 		sys.WriteString("【对白要求】保留并提炼原作中的高光对白，让人物性格鲜明。\n")
 	}
@@ -373,6 +376,10 @@ func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleR
 	maxTok := 4096
 	if targetRunes >= 2000 {
 		maxTok = targetRunes * 2
+	}
+	if effFormat == "promo_script" {
+		// Spoken length excludes the visual directions, cast and scene headings.
+		maxTok = max(maxTok, 2*targetRunes + 140*promoShotTarget(targetRunes))
 	}
 	if maxTok > 16384 {
 		maxTok = 16384
@@ -411,6 +418,9 @@ func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleR
 		if utf8.RuneCountInString(handoff) > 120 {
 			handoff = string([]rune(handoff)[:120])
 		}
+	}
+	if effFormat == "promo_script" {
+		bodyOut = pacePromoScript(bodyOut)
 	}
 	if handoff == "" && effFormat == "promo_script" {
 		handoff = promoSpokenTail(bodyOut)

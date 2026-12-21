@@ -390,6 +390,7 @@ export async function renderNovelStudio(host, {
       const prev = idx > 0 ? st.flatChapters[idx - 1] : null;
       ctx?.go?.("canvas", {
         fromNovelStudio: {
+          comicPages: cd.comicPages,
           projectDir: st.activeDir,
           bookTitle: st.manifest?.title || "未命名小说",
           assetKitId: st.manifest?.assetKitId || "",
