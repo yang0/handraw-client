@@ -149,6 +149,32 @@ func (s *Server) viralRadarSync(_ http.ResponseWriter, req *http.Request) (any, 
 	}, nil
 }
 
+func (s *Server) viralRadarCancelSync(_ http.ResponseWriter, req *http.Request) (any, error) {
+	r := s.viralRadar()
+	if r == nil {
+		return nil, bad("对标雷达服务尚未初始化")
+	}
+	var body struct {
+		AccountID  string   `json:"accountId"`
+		AccountIDs []string `json:"accountIds"`
+	}
+	_ = decode(req, &body)
+	var ids []string
+	if id := strings.TrimSpace(body.AccountID); id != "" {
+		ids = append(ids, id)
+	}
+	for _, id := range body.AccountIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			ids = append(ids, trimmed)
+		}
+	}
+	canceled := r.CancelSync(ids)
+	return map[string]any{
+		"ok":       true,
+		"canceled": canceled,
+	}, nil
+}
+
 func (s *Server) viralRadarListPosts(_ http.ResponseWriter, req *http.Request) (any, error) {
 	r := s.viralRadar()
 	if r == nil {

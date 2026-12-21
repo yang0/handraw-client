@@ -105,6 +105,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/asset-kits/{id}/batch-design/start", s.h(s.assetKitBatchDesignStart))
 	m.HandleFunc("GET /api/asset-kits/{id}/batch-design/status", s.h(s.assetKitBatchDesignStatus))
 	m.HandleFunc("POST /api/asset-kits/{id}/batch-design/stop", s.h(s.assetKitBatchDesignStop))
+	m.HandleFunc("POST /api/asset-kits/{id}/characters/{charId}/rescan", s.h(s.assetKitRescanCharacter))
 
 	// chat + skills (#58, #60, #69)
 	m.HandleFunc("GET /api/skills", s.h(s.skillList))
@@ -220,6 +221,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/novel-studio/assets/sync", s.h(s.novelStudioSyncAssets))
 	m.HandleFunc("POST /api/novel-studio/assets/scan/apply", s.h(s.novelStudioAssetScanApply))
 	m.HandleFunc("POST /api/novel-studio/assets/scan/design-one", s.h(s.novelStudioAssetScanDesignOne))
+	m.HandleFunc("POST /api/novel-studio/art-bible/generate", s.h(s.novelStudioGenerateArtBible))
 	m.HandleFunc("POST /api/novel-studio/chapters/match-assets", s.h(s.novelStudioChaptersMatchAssets))
 
 	m.HandleFunc("POST /api/canvas/assistant", s.h(s.canvasAssistant))
@@ -392,6 +394,7 @@ func (s *Server) routes() {
 	m.HandleFunc("PATCH /api/viral/radar/accounts/{id}", s.h(s.viralRadarPatchAccount))
 	m.HandleFunc("DELETE /api/viral/radar/accounts/{id}", s.h(s.viralRadarDeleteAccount))
 	m.HandleFunc("POST /api/viral/radar/sync", s.h(s.viralRadarSync))
+	m.HandleFunc("POST /api/viral/radar/sync/cancel", s.h(s.viralRadarCancelSync))
 	m.HandleFunc("GET /api/viral/radar/posts", s.h(s.viralRadarListPosts))
 	m.HandleFunc("DELETE /api/viral/radar/posts/{id}", s.h(s.viralRadarDeletePost))
 	m.HandleFunc("POST /api/viral/radar/posts/read", s.h(s.viralRadarMarkRead))
@@ -421,6 +424,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/viral/cloud/topic-cache", s.h(s.viralCloudTopicCacheGet))
 	m.HandleFunc("DELETE /api/viral/cloud/topic-cache", s.h(s.viralCloudTopicCacheClear))
 	m.HandleFunc("GET /api/viral/cloud/history", s.h(s.viralCloudHistory))
+	m.HandleFunc("GET /api/viral/cloud/history/{id}/snapshot", s.h(s.viralCloudHistorySnapshot))
 	m.HandleFunc("POST /api/viral/cloud/quote", s.h(s.viralCloudQuote))
 	m.HandleFunc("POST /api/viral/cloud/query", s.h(s.viralCloudQuery))
 	m.HandleFunc("POST /api/viral/cloud/accounts", s.h(s.viralCloudAddAccount))

@@ -954,6 +954,82 @@ func (s *RadarService) QueueExtensionSync(accountID string) {
 	s.priorityQueue = append(s.priorityQueue, accountID)
 }
 
+// CancelSync cancels queued/syncing radar accounts so stuck extension jobs can be
+// dismissed cleanly from the UI and removed from the priority queue (#757).
+// When accountIDs is empty, all currently queued/syncing accounts are canceled.
+func (s *RadarService) CancelSync(accountIDs []string) int {
+	target := map[string]bool{}
+	for _, id := range accountIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			target[trimmed] = true
+		}
+	}
+	cancelAll := len(target) == 0
+
+	var canceledIDs []string
+	accounts := s.ListAccounts()
+	for _, acc := range accounts {
+		if !cancelAll && !target[acc.ID] {
+			continue
+		}
+		if acc.Status == RadarStatusQueued || acc.Status == RadarStatusSyncing {
+			if strings.TrimSpace(acc.LastCheckedAt) != "" {
+				acc.Status = RadarStatusOK
+			} else {
+				acc.Status = RadarStatusIdle
+			}
+			acc.Stage = ""
+			acc.StageLabel = ""
+			acc.Progress = 0
+			_ = s.saveAccount(&acc)
+			canceledIDs = append(canceledIDs, acc.ID)
+		} else if target[acc.ID] {
+			canceledIDs = append(canceledIDs, acc.ID)
+		}
+	}
+
+	s.mu.Lock()
+	shouldRemove := func(id string) bool {
+		if cancelAll {
+			return true
+		}
+		return target[id]
+	}
+	if len(s.priorityQueue) > 0 {
+		nextQ := s.priorityQueue[:0]
+		for _, id := range s.priorityQueue {
+			if shouldRemove(id) {
+				continue
+			}
+			nextQ = append(nextQ, id)
+		}
+		s.priorityQueue = nextQ
+	}
+	for id := range s.leases {
+		if shouldRemove(id) {
+			delete(s.leases, id)
+		}
+	}
+	if s.manualOverrideID != "" && shouldRemove(s.manualOverrideID) {
+		s.manualOverrideID = ""
+	}
+	for id := range s.syncStates {
+		if shouldRemove(id) {
+			delete(s.syncStates, id)
+		}
+	}
+	s.mu.Unlock()
+
+	if len(canceledIDs) > 0 {
+		s.emit("viral_radar", map[string]any{
+			"action":     "sync_canceled",
+			"accountIds": canceledIDs,
+			"count":      len(canceledIDs),
+		})
+	}
+	return len(canceledIDs)
+}
+
 // TriggerSync triggers an immediate check for one account, one platform, or all enabled accounts.
 func (s *RadarService) TriggerSync(ctx context.Context, accountID, platform string) (directStarted int, extQueued int) {
 	accounts := s.ListAccounts()

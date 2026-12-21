@@ -353,17 +353,19 @@ function resolveAccountSyncStage(acc, act, workerOnline) {
     else if (st === "syncing") stage = "connecting";
     else if (st === "queued") stage = "queued";
     else if (st === "ok") stage = "done";
-    else stage = "queued";
+    else stage = "idle";
   }
   const pct = Number(act?.progress || acc?.progress || (
     stage === "done" || stage === "error" ? 100 :
     stage === "ingesting" ? 80 :
-    stage === "connecting" ? 48 : 18
+    stage === "connecting" ? 48 :
+    stage === "idle" ? 0 : 18
   ));
   let label = act?.stageLabel || acc?.stageLabel || "";
   if (!label) {
     if (stage === "error") label = acc?.lastError || "抓取遇到异常";
     else if (stage === "done") label = (act?.added ?? acc?.lastAdded ?? 0) > 0 ? `✓ 完成 · 新增 ${act?.added ?? acc?.lastAdded} 条` : "已完成 · 库内已是最新";
+    else if (stage === "idle") label = "待巡检";
     else if (stage === "ingesting") label = "正在解析作品与去重入库…";
     else if (stage === "connecting") label = acc?.engine === "extension" ? "Chrome 捕手已接单，正在静默抓取…" : "正在直连抓取主页与最新作品…";
     else if (acc?.engine === "extension" && !workerOnline) label = "已入队，等待 Chrome「手绘风灵感捕手」扩展接单…";
@@ -784,6 +786,23 @@ export async function renderViral(root, ctx) {
         }
         return;
       }
+      if (action === "sync_canceled") {
+        const ids = Array.isArray(ev?.accountIds) ? ev.accountIds.map(String) : (ev?.accountId ? [String(ev.accountId)] : []);
+        for (const cid of ids) {
+          state.syncActivity.set(cid, { stage: "idle", stageLabel: "", progress: 0, added: 0, finishedAt: 0, dismissed: true });
+          const cacc = state.accounts.find((a) => a.id === cid);
+          if (cacc && (cacc.status === "queued" || cacc.status === "syncing")) {
+            cacc.status = cacc.lastCheckedAt ? "ok" : "idle";
+            cacc.stage = "";
+            cacc.stageLabel = "";
+            cacc.progress = 0;
+          }
+        }
+        renderRadarSyncStrip();
+        activeAddTrackerRefresh?.();
+        activeDrawerRefresh?.();
+        return;
+      }
       const aid = String(ev?.accountId || "");
       if (aid) {
         const acc = state.accounts.find((a) => a.id === aid);
@@ -1134,20 +1153,35 @@ export async function renderViral(root, ctx) {
           ),
           el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexShrink: 0 } },
             !allFinished ? el("span", { class: "vr-deep-pct" }, `${avgPct}%`) : null,
-            allFinished
-              ? el("button", {
-                  type: "button",
-                  class: "vr-deep-dismiss",
-                  title: "收起",
-                  onClick: () => {
-                    for (const { acc } of visible) {
-                      const prev = state.syncActivity.get(acc.id) || {};
-                      state.syncActivity.set(acc.id, { ...prev, dismissed: true });
-                    }
-                    renderRadarSyncStrip();
-                  },
-                }, "×")
-              : null
+            el("button", {
+              type: "button",
+              class: "vr-deep-dismiss",
+              title: allFinished ? "收起" : "取消排队并收起",
+              "aria-label": allFinished ? "收起" : "取消排队并收起",
+              onClick: async () => {
+                const cancelIds = liveItems.map(({ acc }) => acc.id).filter(Boolean);
+                for (const { acc } of visible) {
+                  const prev = state.syncActivity.get(acc.id) || {};
+                  state.syncActivity.set(acc.id, { ...prev, stage: "idle", progress: 0, dismissed: true });
+                  if (acc.status === "queued" || acc.status === "syncing") {
+                    acc.status = acc.lastCheckedAt ? "ok" : "idle";
+                    acc.stage = "";
+                    acc.stageLabel = "";
+                    acc.progress = 0;
+                  }
+                }
+                renderRadarSyncStrip();
+                activeDrawerRefresh?.();
+                if (cancelIds.length) {
+                  try {
+                    await api("POST", "/api/viral/radar/sync/cancel", { accountIds: cancelIds });
+                    toast("已取消排队并收起");
+                  } catch (err) {
+                    toast(err?.message || "取消排队失败", "error");
+                  }
+                }
+              },
+            }, "×")
           )
         ),
         extQueuedWithoutWorker
