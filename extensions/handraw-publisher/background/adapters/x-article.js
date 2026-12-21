@@ -183,10 +183,29 @@ function normalizeMarkdownTableRow(rawLine) {
   return withStart.endsWith("|") ? withStart : `${withStart} |`;
 }
 
-// Convert Markdown into clean HTML for X Articles Draft.js paste, replacing inline image syntax
-// and GFM Markdown tables with exact placeholder paragraphs so each uploaded image or native
-// MARKDOWN table block can be placed at its exact position (#298, #589).
-export function markdownToXArticleHtml(markdown, inlineItems, tableItems = null) {
+function parseMarkdownTableCells(rawLine) {
+  let s = String(rawLine || "").trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|")) s = s.slice(0, -1);
+  return s.split("|").map((c) => c.trim());
+}
+
+function markdownTableRowsToHtml(tableRows) {
+  if (!Array.isArray(tableRows) || tableRows.length < 2) return "";
+  const headerCells = parseMarkdownTableCells(tableRows[0]);
+  const bodyRows = tableRows.slice(2).map(parseMarkdownTableCells);
+  const thead = `<thead><tr>${headerCells.map((c) => `<th>${formatInlineMarkdown(c)}</th>`).join("")}</tr></thead>`;
+  const tbody = bodyRows.length
+    ? `<tbody>${bodyRows.map((row) => `<tr>${headerCells.map((_, idx) => `<td>${formatInlineMarkdown(row[idx] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody>`
+    : "";
+  return `<table>${thead}${tbody}</table>`;
+}
+
+// Convert Markdown into clean HTML for X Articles paste (Lexical native or Draft.js fallback).
+// Inline images use placeholder paragraphs so each uploaded image can be placed at its exact slot.
+// On Lexical editors (options.nativeLexical), dividers and tables emit native <hr> and <table> HTML (#755).
+export function markdownToXArticleHtml(markdown, inlineItems, tableItems = null, options = {}) {
+  const nativeLexical = Boolean(options?.nativeLexical);
   const byPlaceholder = new Map();
   const byFilename = new Map();
   for (const it of inlineItems || []) {
@@ -234,6 +253,13 @@ export function markdownToXArticleHtml(markdown, inlineItems, tableItems = null)
         j += 1;
       }
       i = j - 1;
+      if (nativeLexical) {
+        const tblHtml = markdownTableRowsToHtml(tableRows);
+        if (tblHtml) {
+          blocks.push(tblHtml);
+          continue;
+        }
+      }
       if (Array.isArray(tableItems)) {
         const marker = `HANDRAW_TABLE_${tableItems.length + 1}_SLOT`;
         tableItems.push({ marker, markdown: tableRows.join("\n") });
@@ -251,6 +277,10 @@ export function markdownToXArticleHtml(markdown, inlineItems, tableItems = null)
     }
     if (/^(?:[-*_—]\s*){3,}$/.test(line)) {
       flushList();
+      if (nativeLexical) {
+        blocks.push("<hr>");
+        continue;
+      }
       dividerCount += 1;
       blocks.push(`<p>HANDRAW_DIVIDER_${dividerCount}_SLOT</p>`);
       continue;
@@ -542,11 +572,16 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
     }
   }
 
-  // 4. Fill article title & paste formatted HTML body (verified against Draft.js editorState, #434).
+  // 4. Fill article title & paste formatted HTML body (supports both Lexical #755 and legacy Draft.js #434).
   reportProgress("running", "正在写入标题与正文内容…", 60);
   const title = String(overrides?.title || article.title || "Untitled Article").trim();
+  const isLexicalEditor = Boolean(
+    await execMain(tab.id, () => Boolean(document.querySelector('[data-lexical-editor="true"]'))).catch(() => false)
+  );
   const tableItems = [];
-  const bodyHtml = markdownToXArticleHtml(article.markdown || article.plainText || "", inlineItems, tableItems);
+  const bodyHtml = markdownToXArticleHtml(article.markdown || article.plainText || "", inlineItems, tableItems, {
+    nativeLexical: isLexicalEditor,
+  });
   const expectedFirstMarker = inlineItems[0]?.marker || tableItems[0]?.marker || "";
 
   await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
@@ -571,6 +606,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
       await sleepMs(250);
 
       const findEditor = () =>
+        document.querySelector('[data-lexical-editor="true"]') ||
         document.querySelector('[data-testid="composer"][contenteditable="true"]') ||
         document.querySelector('.DraftEditor-editorContainer [contenteditable="true"]') ||
         [...document.querySelectorAll('[contenteditable="true"]')].at(-1);
@@ -587,6 +623,9 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
         return null;
       };
       const getDraftPlainText = (ed) => {
+        if (ed?.__lexicalEditor) {
+          return String(ed.innerText || "");
+        }
         const dn = findDraftNode(ed);
         if (dn?.props?.editorState) {
           try {
@@ -597,7 +636,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
       };
       const focusEditorCaret = (ed) => {
         if (!ed) return;
-        const firstBlk = ed.querySelector('[data-block="true"]') || ed;
+        const firstBlk = ed.querySelector('[data-block="true"], p, h1, h2, h3') || ed;
         firstBlk.click?.();
         ed.click?.();
         ed.focus?.();
@@ -610,6 +649,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           sel.addRange(range);
           document.dispatchEvent(new Event("selectionchange", { bubbles: true }));
         } catch {}
+        if (ed.__lexicalEditor) return;
         const dn = findDraftNode(ed);
         if (dn?.props?.editorState) {
           try {
@@ -684,6 +724,8 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
       async (spec, knownList, preferDialog, preferredExistingKey) => {
         const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
         const findEditor = () => {
+          const lex = document.querySelector('[data-lexical-editor="true"]');
+          if (lex) return lex;
           const sels =
             "[data-contents='true'] [contenteditable='true'], [contenteditable='true'][role='textbox'], [contenteditable='true'].public-DraftEditor-content, [contenteditable='true']";
           const all = [...document.querySelectorAll(sels)];
@@ -834,7 +876,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
             document.querySelector('.DraftEditor-editorContainer [data-contents="true"]') ||
             editor;
           if (!root) return false;
-          const blocks = [...root.querySelectorAll('[data-block="true"]')];
+          const blocks = [...root.querySelectorAll('[data-block="true"], p, h1, h2, h3, h4, li, blockquote')];
           const target =
             blocks.find((b) => (b.innerText || "").replace(/\u200b/g, "").trim() === marker) ||
             blocks.find((b) => (b.innerText || "").includes(marker));
@@ -956,10 +998,197 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
 
         const editor = findEditor();
         if (!editor) return { ok: false, error: "未找到正文编辑器" };
+
+        // ---- Lexical editor path (X Articles 2026+, #755) ----
+        const getLexicalEditor = (ed) => {
+          if (ed?.__lexicalEditor) return ed.__lexicalEditor;
+          if (!ed) return null;
+          const fk = Object.keys(ed).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
+          if (!fk) return null;
+          let f = ed[fk];
+          for (let d = 0; d < 20 && f; d++) {
+            const mp = f.memoizedProps;
+            if (mp?.editor && typeof mp.editor.getEditorState === "function") return mp.editor;
+            f = f.return;
+          }
+          return null;
+        };
+        const findLexicalFbProps = (ed) => {
+          if (!ed) return null;
+          const fk = Object.keys(ed).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
+          if (!fk) return null;
+          let f = ed[fk];
+          for (let d = 0; d < 80 && f; d++) {
+            const mp = f.memoizedProps;
+            if (mp && typeof mp.onInsertMediaFiles === "function") return mp;
+            f = f.return;
+          }
+          return null;
+        };
+        const getLexicalEmbeds = (lexEd) => {
+          try {
+            const children = lexEd.getEditorState().toJSON()?.root?.children || [];
+            const out = [];
+            for (const c of children) {
+              if (c?.type !== "article-embed" || !c.embed) continue;
+              const em = c.embed;
+              const mediaId = String(em.mediaIds?.[0] || em.assets?.[0]?.mediaId || "");
+              out.push({
+                kind: String(em.kind || ""),
+                mediaId,
+                uploadId: String(em.uploadId || ""),
+                previewUrl: String(em.previewUrl || em.assets?.[0]?.url || ""),
+              });
+            }
+            return out;
+          } catch {
+            return [];
+          }
+        };
+        const selectLexicalMarker = (ed, marker, selectFull = true) => {
+          if (!ed) return false;
+          const blocks = [...ed.querySelectorAll("p, h1, h2, h3, h4, li, blockquote, div")];
+          const target =
+            blocks.find((b) => (b.innerText || "").replace(/\u200b/g, "").trim() === marker) ||
+            blocks.find((b) => b.children.length === 0 && (b.innerText || "").includes(marker)) ||
+            blocks.find((b) => (b.innerText || "").includes(marker));
+          if (!target) return false;
+          const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+          let node;
+          while ((node = walker.nextNode())) {
+            const idx = (node.textContent || "").indexOf(marker);
+            if (idx !== -1) {
+              target.scrollIntoView({ block: "center" });
+              ed.focus?.();
+              const range = document.createRange();
+              range.setStart(node, idx);
+              if (selectFull) range.setEnd(node, idx + marker.length);
+              else range.collapse(true);
+              const sel = window.getSelection();
+              sel.removeAllRanges();
+              sel.addRange(range);
+              document.dispatchEvent(new Event("selectionchange", { bubbles: true }));
+              return true;
+            }
+          }
+          return false;
+        };
+        const lexEdInit = getLexicalEditor(editor);
+        if (lexEdInit) {
+          const liveHasMarker = () => {
+            const live = findEditor() || editor;
+            return String(live?.innerText || "").includes(spec.marker);
+          };
+          if (!liveHasMarker()) {
+            return { ok: true, alreadyReplaced: true };
+          }
+          const knownSet = new Set(knownList || []);
+          const currentEmbeds = getLexicalEmbeds(lexEdInit);
+          let newMediaId = "";
+          if (preferredExistingKey && currentEmbeds.some((e) => e.kind === "media" && e.mediaId === preferredExistingKey)) {
+            newMediaId = preferredExistingKey;
+          } else {
+            const orphan = currentEmbeds.find((e) => e.kind === "media" && e.mediaId && !knownSet.has(e.mediaId));
+            if (orphan) newMediaId = orphan.mediaId;
+          }
+
+          if (!newMediaId) {
+            const beforeMediaIds = new Set(currentEmbeds.filter((e) => e.mediaId).map((e) => e.mediaId));
+            const beforeUploadIds = new Set(currentEmbeds.filter((e) => e.uploadId).map((e) => e.uploadId));
+            const parts = String(spec.dataUrl).split(",");
+            const bin = atob(parts[1] || "");
+            const bytes = new Uint8Array(bin.length);
+            for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+            const file = new File([bytes], spec.filename || "inline.jpg", { type: spec.mime || "image/jpeg" });
+
+            selectLexicalMarker(editor, spec.marker, true);
+            await sleepMs(120);
+
+            const fbProps = findLexicalFbProps(findEditor() || editor);
+            if (!preferDialog && fbProps?.onInsertMediaFiles) {
+              fbProps.onInsertMediaFiles([file]);
+            } else {
+              const triggered = await triggerInsertMediaDialog(file);
+              if (!triggered) {
+                if (fbProps?.onInsertMediaFiles) {
+                  fbProps.onInsertMediaFiles([file]);
+                } else {
+                  return { ok: false, error: "未找到 Lexical 图片上传回调或插入媒体按钮" };
+                }
+              }
+            }
+
+            let seenUploadId = "";
+            let vanishCount = 0;
+            let toastSeenAt = 0;
+            const deadline = Date.now() + 45000;
+            while (Date.now() < deadline) {
+              await sleepMs(250);
+              clickVisibleApply();
+              const liveEd = findEditor() || editor;
+              const liveLex = getLexicalEditor(liveEd) || lexEdInit;
+              const embeds = getLexicalEmbeds(liveLex);
+              const done = embeds.find((e) => e.kind === "media" && e.mediaId && !beforeMediaIds.has(e.mediaId));
+              if (done) {
+                newMediaId = done.mediaId;
+                break;
+              }
+              const uploading = embeds.find((e) => e.kind === "mediaUpload" && e.uploadId && !beforeUploadIds.has(e.uploadId));
+              if (uploading) {
+                seenUploadId = uploading.uploadId;
+                vanishCount = 0;
+              } else if (seenUploadId) {
+                vanishCount += 1;
+                if (vanishCount >= 4) {
+                  const errTxt = findUploadErrorToast();
+                  return { ok: false, error: errTxt ? `X 拒绝上传配图 ${spec.filename}：${errTxt}` : `配图 ${spec.filename} 上传被 X 取消或失败` };
+                }
+              }
+              const errToast = findUploadErrorToast();
+              if (errToast) {
+                if (!toastSeenAt) toastSeenAt = Date.now();
+                else if (Date.now() - toastSeenAt > 1200) {
+                  return { ok: false, error: `X 拒绝上传配图 ${spec.filename}：${errToast}` };
+                }
+              } else {
+                toastSeenAt = 0;
+              }
+            }
+            if (!newMediaId) {
+              return { ok: false, error: `等待配图 ${spec.filename} 上传完成超时` };
+            }
+          }
+
+          dismissInsertMediaDialogs();
+          await sleepMs(250);
+
+          // Delete marker if it somehow survived (e.g. partial text or preferredExistingKey reuse).
+          let stillPresent = liveHasMarker();
+          if (stillPresent) {
+            const liveEd = findEditor() || editor;
+            if (selectLexicalMarker(liveEd, spec.marker, true)) {
+              try {
+                if (!document.execCommand("delete", false)) {
+                  document.execCommand("insertText", false, "");
+                }
+              } catch {}
+              await sleepMs(250);
+              stillPresent = liveHasMarker();
+            }
+          }
+          return {
+            ok: !stillPresent,
+            mediaKey: newMediaId,
+            replacedMarker: !stillPresent,
+            error: stillPresent ? `占位符 ${spec.marker} 未被替换` : "",
+          };
+        }
+
+        // ---- Legacy Draft.js editor path ----
         let draftNode = findDraftNode(editor);
         const onFilesAdded = findOnFilesAdded(editor);
         if (!draftNode) {
-          return { ok: false, error: "未找到 Draft.js 编辑器实例" };
+          return { ok: false, error: "未找到 Draft.js 或 Lexical 编辑器实例" };
         }
         if (!preferDialog && !onFilesAdded) {
           return { ok: false, error: "未找到编辑器图片上传钩子" };
@@ -1260,7 +1489,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           const selectMarkerInDom = (editor, text, selectFull = false) => {
             const root = document.querySelector('.DraftEditor-editorContainer [data-contents="true"]') || editor;
             if (!root) return false;
-            const blocks = [...root.querySelectorAll('[data-block="true"]')];
+            const blocks = [...root.querySelectorAll('[data-block="true"], p, h1, h2, h3, h4, li, blockquote')];
             const target =
               blocks.find((b) => (b.innerText || "").replace(/\u200b/g, "").trim() === text) ||
               blocks.find((b) => (b.innerText || "").includes(text));
@@ -1287,6 +1516,56 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
           };
 
           const editor = findEditor();
+          if (!editor) return { ok: false };
+          const lexDividerEd = editor.__lexicalEditor;
+          if (lexDividerEd) {
+            const findLexP = (ed, txt) => {
+              const els = [...ed.querySelectorAll("p, h1, h2, h3, li, blockquote")];
+              return els.find((b) => (b.innerText || "").replace(/\u200b/g, "").trim() === txt) ||
+                els.find((b) => (b.innerText || "").includes(txt));
+            };
+            const targetP = findLexP(editor, markerText);
+            if (!targetP) return { ok: true, alreadyReplaced: true };
+            targetP.scrollIntoView({ block: "center" });
+            editor.focus?.();
+            const walker = document.createTreeWalker(targetP, NodeFilter.SHOW_TEXT);
+            let tn;
+            while ((tn = walker.nextNode())) {
+              const idx = (tn.textContent || "").indexOf(markerText);
+              if (idx !== -1) {
+                const range = document.createRange();
+                range.setStart(tn, idx);
+                range.setEnd(tn, idx + markerText.length);
+                const sel = window.getSelection();
+                sel.removeAllRanges();
+                sel.addRange(range);
+                document.dispatchEvent(new Event("selectionchange", { bubbles: true }));
+                break;
+              }
+            }
+            await sleepMs(120);
+            let hrOk = false;
+            for (const [k] of (lexDividerEd._commands || new Map()).entries()) {
+              if (k?.type === "INSERT_HORIZONTAL_RULE_COMMAND") {
+                hrOk = Boolean(lexDividerEd.dispatchCommand(k, undefined));
+                break;
+              }
+            }
+            await sleepMs(200);
+            if ((editor.innerText || "").includes(markerText)) {
+              const tp2 = findLexP(editor, markerText);
+              if (tp2) {
+                const r = document.createRange();
+                r.selectNodeContents(tp2);
+                const s = window.getSelection();
+                s.removeAllRanges();
+                s.addRange(r);
+                try { document.execCommand("delete", false); } catch {}
+                await sleepMs(150);
+              }
+            }
+            return { ok: hrOk || !(editor.innerText || "").includes(markerText), dividerKey: "lexical_hr" };
+          }
           let draftNode = findDraftNode(editor);
           if (!editor || !draftNode) return { ok: false };
           const initialKey = findMarkerBlockKey(draftNode, markerText);
@@ -1432,6 +1711,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
         if (m) m.forEach((x) => found.add(x));
       };
       const ed =
+        document.querySelector('[data-lexical-editor="true"]') ||
         document.querySelector('.DraftEditor-editorContainer [contenteditable="true"]') ||
         document.querySelector('[data-testid="composer"][contenteditable="true"]') ||
         document.querySelector('.DraftEditor-editorContainer, [data-testid="composer"]');
@@ -1468,6 +1748,8 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
       async (markerList) => {
         const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
         const findEditor = () => {
+          const lex = document.querySelector('[data-lexical-editor="true"]');
+          if (lex) return lex;
           const sels =
             "[data-contents='true'] [contenteditable='true'], [contenteditable='true'][role='textbox'], [contenteditable='true'].public-DraftEditor-content, [contenteditable='true']";
           const all = [...document.querySelectorAll(sels)];
@@ -1493,7 +1775,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
         const selectMarkerInDom = (editor, text) => {
           const root = document.querySelector('.DraftEditor-editorContainer [data-contents="true"]') || editor;
           if (!root) return false;
-          const blocks = [...root.querySelectorAll('[data-block="true"]')];
+          const blocks = [...root.querySelectorAll('[data-block="true"], p, h1, h2, h3, h4, li, blockquote')];
           const target =
             blocks.find((b) => (b.innerText || "").replace(/\u200b/g, "").trim() === text) ||
             blocks.find((b) => (b.innerText || "").includes(text));
@@ -1596,6 +1878,8 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
       async (tables) => {
         const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
         const findEditor = () => {
+          const lex = document.querySelector('[data-lexical-editor="true"]');
+          if (lex) return lex;
           const sels =
             "[data-contents='true'] [contenteditable='true'], [contenteditable='true'][role='textbox'], [contenteditable='true'].public-DraftEditor-content, [contenteditable='true']";
           const all = [...document.querySelectorAll(sels)];
@@ -1822,6 +2106,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
       await sleepMs(250);
     }
     const ed =
+      document.querySelector('[data-lexical-editor="true"]') ||
       document.querySelector('[data-testid="composer"][contenteditable="true"]') ||
       document.querySelector('.DraftEditor-editorContainer [contenteditable="true"]');
     ed?.blur?.();
@@ -1835,6 +2120,7 @@ export async function publishXArticleDraft(jobId, article, overrides, reportProg
     await runLeftoverCleanup(2);
     await execMain(tab.id, () => {
       const ed =
+        document.querySelector('[data-lexical-editor="true"]') ||
         document.querySelector('[data-testid="composer"][contenteditable="true"]') ||
         document.querySelector('.DraftEditor-editorContainer [contenteditable="true"]');
       ed?.blur?.();
