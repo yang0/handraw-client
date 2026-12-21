@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yang0/handraw-client/internal/prompt"
 	"github.com/yang0/handraw-client/internal/resources"
 	"github.com/yang0/handraw-client/internal/store"
 )
@@ -128,6 +130,9 @@ func TestNovelScriptPreviewAndGeneration(t *testing.T) {
 	})
 	check := func(body string) {
 		t.Helper()
+		if n := strings.Count(body, "画面可服务于旁白做适当增改。"); n != 1 {
+			t.Fatalf("expected one visual adjustment instruction, got %d", n)
+		}
 		for _, word := range []string{"旁白框：「我等了三个小时。」", "音效字：「啪！」", "对白气泡（指向林遥）：「看清楚，十六点五十二分。」", "办事员）：「你确定？」", "他的手在发抖。"} {
 			if !strings.Contains(body, word) {
 				t.Fatalf("missing %q in %s", word, body)
@@ -139,7 +144,14 @@ func TestNovelScriptPreviewAndGeneration(t *testing.T) {
 			}
 		}
 	}
-	check(preview.Body.String())
+	var response struct {
+		Result prompt.Result `json:"result"`
+	}
+	if err := json.Unmarshal(preview.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	check(response.Result.Primary)
+	check(response.Result.Zh)
 	rr := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+doc.ID+"/items/ep/run", map[string]any{"redraw": false})
 	if rr.Code != 200 {
 		t.Fatal(rr.Body.String())

@@ -251,7 +251,7 @@ func (page novelPageCopy) instruction(narration, bubble bool) (string, bool, boo
 	if len(sc.pages) > 0 {
 		narration, bubble = hasNarration, hasBubble
 	}
-	return "【本页必须画出的文字】按阅读顺序逐条原样写入画面，保留标点，不省略、不改写、不另编标题或文案。只印每条最外层「」内的原文，不印标签、说话人名或外层引号。对白用尾端指向说话人的气泡；音效字紧贴发声动作。文字清晰，不遮挡脸和关键物件。\n" + strings.Join(out, "\n"), narration, bubble
+	return "画面可服务于旁白做适当增改。\n【本页必须画出的文字】按阅读顺序逐条原样写入画面，保留标点，不省略、不改写、不另编标题或文案。只印每条最外层「」内的原文，不印标签、说话人名或外层引号。对白用尾端指向说话人的气泡；音效字紧贴发声动作。文字清晰，不遮挡脸和关键物件。\n" + strings.Join(out, "\n"), narration, bubble
 }
 
 // Auto copywriting is independent of the explicitly scripted lettering.
