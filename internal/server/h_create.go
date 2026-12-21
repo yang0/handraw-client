@@ -137,6 +137,10 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 	}
 	if s.isLogoLayout(r.Context(), firstStr(localIn.Layout, in.Layout)) {
 		localIn.Mode = "pure-image"
+	} else if prompt.HasExplicitNoTextIntent(localIn.Theme) {
+		localIn.Mode = "pure-image"
+		localIn.SuppressGraphicTextSuffix = true
+		localIn.Text = ""
 	}
 	var res prompt.Result
 	if localIn.Style != "" || localIn.Layout != "" || localIn.Color != "" {
@@ -1170,7 +1174,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	firstLockedMsg := ""
 	refreshedLockedOnce := false
 	refreshedCatalogOnce := false
-	for _, it := range body.Items {
+	for itemIdx, it := range body.Items {
 		if !supportsAnyRef && len(it.RefSpecs) > 0 {
 			// Gracefully drop cover_style_anchor image refs when the selected BYOK model
 			// does not support reference images so text-only image models still succeed (#388).
@@ -1243,6 +1247,15 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		if s.isLogoLayout(ctx, in.Layout) {
 			in.Mode = "pure-image"
 			it.Mode = "pure-image"
+			body.Items[itemIdx].Mode = "pure-image"
+		} else if !body.DirectPrompt && prompt.HasExplicitNoTextIntent(it.Theme) {
+			in.Mode = "pure-image"
+			in.SuppressGraphicTextSuffix = true
+			in.Text = ""
+			it.Mode = "pure-image"
+			it.Text = ""
+			body.Items[itemIdx].Mode = "pure-image"
+			body.Items[itemIdx].Text = ""
 		}
 		// Enforce site-model-only generation for community/exclusive protected resources (#162).
 		localBuildIn := in

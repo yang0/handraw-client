@@ -73,6 +73,7 @@ type chatPlanCommon struct {
 	Style2        string   `json:"style2"`
 	Style2Name    string   `json:"style2Name"`
 	Mode          string   `json:"mode"`
+	ModeOverride  bool     `json:"modeOverride,omitempty"`
 	Ratio         string   `json:"ratio"`
 	Colors        []string `json:"colors"`
 	ColorNames    []string `json:"colorNames"`
@@ -587,7 +588,7 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
    - 只要用户表达了想输出多张图，或粘贴了一篇包含多个要点/段落/案例的笔记、文章、文案并要求分段出图、做配图、拆成多张图或做系列套图，必须设 intent="multi"、kind="multi"。
    - 输出几张（2~18 张）、每张的主题与内容如何拆分，完全由你根据原文逻辑与信息密度自主合理决定（例如封面/痛点引入 + 各核心要点 + 案例或互动收尾；每张的 items[i].subject 应忠实保留该段原文的核心观点、具体数字与金句，严禁把多段长笔记硬压成 1 张图，也严禁编造原文不存在的事实）。
    - 若只是单幅主题或单幅场景描述且无需拆图，设 kind="single"，items 只包含 1 项。
-4. 写主题（items[].subject）时绝对不要把画风考虑进去！无论用户锁定或推荐了什么画风（哪怕画风名称带有题材联想，如山海奇兽、赛博朋克、古风等），主题内容都必须 100%% 忠于用户输入，绝不允许为了迎合画风而改写、替换或偏移主题的题材、角色、时代背景或措辞；也不要在 items[].subject 里写入任何画风名称、风格特征或参数标签。若用户在 selected 中已经指定了 style1/style2/mode/ratio/colors/layout，必须尊重用户已选项；未指定时必须结合主题题材、受众与氛围从下方跨分组画风目录中挑选最契合的编号，严禁偷懒固定选列表第 1 个或 FA-002。无明确结构化版式需求时 items[].layout 优先留空 ""。
+4. 写主题（items[].subject）时绝对不要把画风考虑进去！无论用户锁定或推荐了什么画风（哪怕画风名称带有题材联想，如山海奇兽、赛博朋克、古风等），主题内容都必须 100%% 忠于用户输入，绝不允许为了迎合画风而改写、替换或偏移主题的题材、角色、时代背景或措辞；也不要在 items[].subject 里写入任何画风名称、风格特征或参数标签。若用户在 selected 中已经指定了 style1/style2/mode/ratio/colors/layout，必须尊重用户已选项；**唯一例外**：当用户本次需求中明确要求不要有文字/不要文字/不要字/无文字/不加字/纯图/不要文案/no text 时（排除“不要文字重叠/遮挡/错别字/太小/太多/乱码”等对文字质量的要求），即使 selected.mode 为 "graphic-text"，本次也必须将 common.mode 设为 "pure-image"、items[].displayCopy 留空 ""，非 Logo 场景 items[].layout 留空 ""。未指定画风时必须结合主题题材、受众与氛围从下方跨分组画风目录中挑选最契合的编号，严禁偷懒固定选列表第 1 个或 FA-002。无明确结构化版式需求时 items[].layout 优先留空 ""。
 5. 影调（tones）、情绪（moods）、留白（whitespace）、目标受众（audience）、业务场景（businessScene）属于左侧「更多设置」的用户自选项，Skill 严禁代填；若用户已填写则作为参考，未填写时不要输出或编造这些字段。%s%s
 6. 只返回严格 JSON，不要包含 Markdown 代码块或多余解释，结构如下：
 {
@@ -840,6 +841,8 @@ func parseAndNormalizeChatPlan(raw json.RawMessage, p *resources.Pack, sel chatP
 			parsedIntent = "preserve_input"
 		}
 	}
+	rawMode := strings.ToLower(strings.TrimSpace(parsed.Common.Mode))
+	llmRequestedPure := rawMode == "pure" || rawMode == "pure-image" || rawMode == "pure_image"
 	resp := &chatPlanResponse{
 		OK:     true,
 		Source: source,
@@ -852,6 +855,7 @@ func parseAndNormalizeChatPlan(raw json.RawMessage, p *resources.Pack, sel chatP
 			Style2:        strings.TrimSpace(parsed.Common.Style2),
 			Style2Name:    strings.TrimSpace(parsed.Common.Style2Name),
 			Mode:          strings.TrimSpace(parsed.Common.Mode),
+			ModeOverride:  llmRequestedPure && normalizeChatMode(sel.Mode) == "graphic-text",
 			Ratio:         strings.TrimSpace(parsed.Common.Ratio),
 			Colors:        colors,
 			ColorNames:    parsed.Common.ColorNames,
@@ -950,10 +954,28 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 	}
 
 	// Mode & Ratio.
+	// When the user defaults to graphic-text but the planner (Skill) detected an explicit
+	// pure-image / no-text request for this single turn — or the user's message directly
+	// states no text — switch ONLY this turn to pure-image without modifying their default (#753).
+	selModeNorm := ""
 	if sel.Mode != "" {
-		resp.Common.Mode = normalizeChatMode(sel.Mode)
+		selModeNorm = normalizeChatMode(sel.Mode)
+	}
+	explicitNoText := prompt.HasExplicitNoTextIntent(origMsg)
+	if !explicitNoText && len(resp.Items) == 1 {
+		explicitNoText = prompt.HasExplicitNoTextIntent(resp.Items[0].Subject)
+	}
+	rawRespMode := strings.ToLower(strings.TrimSpace(resp.Common.Mode))
+	plannerAutoPure := resp.Common.ModeOverride || rawRespMode == "pure" || rawRespMode == "pure-image" || rawRespMode == "pure_image"
+	if (selModeNorm == "" || selModeNorm == "graphic-text") && (explicitNoText || plannerAutoPure) {
+		resp.Common.Mode = "pure-image"
+		resp.Common.ModeOverride = true
+	} else if selModeNorm != "" {
+		resp.Common.Mode = selModeNorm
+		resp.Common.ModeOverride = false
 	} else {
 		resp.Common.Mode = normalizeChatMode(resp.Common.Mode)
+		resp.Common.ModeOverride = false
 	}
 	defaultRatio := "3:4"
 	if resp.Common.Mode == "poster" && sel.Ratio == "" {

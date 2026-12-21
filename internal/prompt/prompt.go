@@ -31,6 +31,58 @@ type Rules struct {
 	PlaceholderEn         string   `json:"theme_placeholder_en"`
 }
 
+var (
+	reExplicitNoTextZh = regexp.MustCompile(`(?:不要有|不要出现|不要带|不要写|不要加|不要配|不要放|不要任何|不要|别再|别出现|别带|别写|别加|别配|别放|不出现|不带|不写|不加|不配|不放|禁止出现|禁止|严禁出现|严禁|去掉所有|去掉|去除|不含|无|没有|免去)(?:任何)?(?:文字|文案|字样|字幕|标题文字|字)|纯图(?:模式|片|画)?`)
+	reNoTextQualityZh  = regexp.MustCompile(`^(?:重叠|遮挡|错误|错乱|错别字|乱码|变形|模糊|太小|太大|过多|太多|多余|杂乱|截断|溢出|丑陋|丑|拥挤|突兀|生硬|违和|死板|呆板|割裂|覆盖|重影|扭曲|残缺|发虚|糊|偏小|偏大|太密|拥挤|堆砌)`)
+	reExplicitNoTextEn = regexp.MustCompile(`(?i)\b(?:no\s+(?:text|words|letters|caption|captions|typography|writing)|without\s+(?:any\s+)?(?:text|words|letters|captions?)|text[\s-]?free|textless|pure[\s-]?image)\b`)
+	reNoTextQualityEn  = regexp.MustCompile(`(?i)^\s*(?:overlap|overlapping|errors?|artifacts?|garbled|distortion|distorted|blur|blurry|overflow|clipping|truncation|clutter|mess)\b`)
+)
+
+// HasExplicitNoTextIntent reports whether the user's text explicitly requests an
+// image without text / pure-image mode, while ignoring negative quality rules
+// such as "不要文字重叠" or "no text errors" (#753).
+func HasExplicitNoTextIntent(text string) bool {
+	s := strings.TrimSpace(text)
+	if s == "" {
+		return false
+	}
+	for _, loc := range reExplicitNoTextZh.FindAllStringIndex(s, -1) {
+		after := strings.TrimLeft(s[loc[1]:], " \t\r\n")
+		if reNoTextQualityZh.MatchString(after) {
+			continue
+		}
+		matched := s[loc[0]:loc[1]]
+		// Avoid false positives on compound words like "无关字", "无限文字", "无可字", "无字数限制", "不要字数".
+		if strings.HasPrefix(matched, "无") && (strings.HasPrefix(after, "限制") || strings.HasPrefix(after, "数")) {
+			continue
+		}
+		if strings.HasPrefix(after, "数") {
+			continue
+		}
+		// Require "不要字/不加字/无字" followed by boundary/punctuation/common verbs rather than arbitrary compound nouns like "字典/字体/字幕/字号".
+		if strings.HasSuffix(matched, "字") && !strings.HasSuffix(matched, "文字") && !strings.HasSuffix(matched, "字样") && !strings.HasSuffix(matched, "字幕") {
+			if after != "" {
+				if strings.HasPrefix(after, "天书") || strings.HasPrefix(after, "碑") {
+					continue
+				}
+				r := []rune(after)[0]
+				if strings.ContainsRune("典体号间距色号数段形迹幕牌贴画风节", r) {
+					continue
+				}
+			}
+		}
+		return true
+	}
+	for _, loc := range reExplicitNoTextEn.FindAllStringIndex(s, -1) {
+		after := s[loc[1]:]
+		if reNoTextQualityEn.MatchString(after) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // IsLogoLayoutID reports whether a layout code belongs to the LG-* logo category.
 func IsLogoLayoutID(id string) bool {
 	return strings.HasPrefix(strings.ToUpper(strings.TrimSpace(id)), "LG-")

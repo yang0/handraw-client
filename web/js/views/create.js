@@ -2772,7 +2772,7 @@ export async function renderCreate(root, ctx, params = {}) {
     const item = turn.items[idx];
     item.role = normalizeSlideRole(item.role, idx, total);
     const isDirectTurn = Boolean(turn.directPrompt || state.directPrompt);
-    const showDisplayCopy = !isDirectTurn && (turn.common?.mode || state.mode) !== "pure-image";
+    const showDisplayCopy = !isDirectTurn && ((turn.common?.modeOverride && turn.common?.mode === "pure-image") ? "pure-image" : (turn.common?.mode || state.mode)) !== "pure-image";
 
     state.selectedItemIndex = idx;
     syncLeftRecommendedPreview();
@@ -2974,7 +2974,7 @@ export async function renderCreate(root, ctx, params = {}) {
 
     const total = turn.items.length;
     const isDirectTurn = Boolean(turn.directPrompt || state.directPrompt);
-    const showDisplayCopy = !isDirectTurn && (turn.common?.mode || state.mode) !== "pure-image";
+    const showDisplayCopy = !isDirectTurn && ((turn.common?.modeOverride && turn.common?.mode === "pure-image") ? "pure-image" : (turn.common?.mode || state.mode)) !== "pure-image";
 
     turn.items.forEach((item, idx) => {
       item.role = normalizeSlideRole(item.role, idx, total);
@@ -4201,7 +4201,7 @@ export async function renderCreate(root, ctx, params = {}) {
     // Keep left-panel style & color unlocked when the user didn't pick them (#295)
     // while visually syncing the active turn's AI-recommended thumbnails onto the
     // left property cards via controls.setRecommended().
-    if (common.mode) state.mode = common.mode;
+    if (common.mode && !common.modeOverride) state.mode = common.mode;
     if (common.ratio) state.ratio = common.ratio;
     // User-only "More Settings" fields (tone/mood/whitespace/audience/businessScene)
     // are never auto-populated by Skill planning (#204, handraw-web#588).
@@ -4379,6 +4379,9 @@ export async function renderCreate(root, ctx, params = {}) {
       if (!root.isConnected) return;
 
       applyCommonBackToLeft(plan.common, Boolean(plan.styleLocked));
+      if (plan.common?.modeOverride && plan.common?.mode === "pure-image") {
+        toast("已按主题要求，本次自动关闭图文模式（纯图出图）");
+      }
 
       const plannedItems = (plan.items || []).map((it, idx) => ({
         id: uid("it"),
@@ -4501,7 +4504,7 @@ export async function renderCreate(root, ctx, params = {}) {
       const freeFallbackStyle = (styles || []).find((s) => s && !s.promptHidden && !s.siteModelOnly && s.source !== "community" && s.source !== "exclusive")?.number || "FA-002";
       const effectiveStyle = state.style || common.style1 || freeFallbackStyle;
       const effectiveStyle2 = state.style ? (state.fusion ? (state.style2 || "") : "") : (common.style2 || "");
-      const effectiveMode = state.mode || common.mode || "graphic-text";
+      const effectiveMode = (common.modeOverride && common.mode) ? common.mode : (state.mode || common.mode || "graphic-text");
       const effectiveColor = isColorEnabled() ? (state.color || (common.colors?.[0] || "")) : "";
       const effectiveTone = state.tone || "";
       const baseExtra = extraInstructions(state);
