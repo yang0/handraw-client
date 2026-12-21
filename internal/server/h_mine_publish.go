@@ -102,9 +102,11 @@ func (s *Server) publishMineInternal(ctx context.Context, kind, docID string, bo
 		// If the website reports 404 (stale remoteId or missing cloud copy),
 		// re-push the local definition once and retry publishing (#220).
 		if errors.As(err, &ae) && ae.Status == 404 {
+			s.syncResMu.Lock()
 			doc.Dirty = true
 			doc.RemoteRev = 0
 			_ = s.DB.PutDoc(&doc)
+			s.syncResMu.Unlock()
 			if _, syncErr := s.syncResourcesInternal(ctx); syncErr == nil {
 				if refreshed, gErr := s.DB.GetDoc(kind, docID); gErr == nil && refreshed.RemoteID != "" && !refreshed.Dirty {
 					doc = refreshed

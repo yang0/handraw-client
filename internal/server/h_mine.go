@@ -356,6 +356,8 @@ func (s *Server) putCustomStyle(r *http.Request) (any, error) {
 	if docID == "" {
 		docID = "mine:" + uuid.NewString()
 	}
+	cover, imgList := cleanLocalImageList(body.Image, body.Images)
+	s.syncResMu.Lock()
 	var oldStyle resources.Style
 	var oldDoc store.Doc
 	hasOld := false
@@ -371,7 +373,6 @@ func (s *Server) putCustomStyle(r *http.Request) (any, error) {
 	if strings.TrimSpace(body.License) == "" {
 		body.License = firstStr(oldStyle.License, "个人与商业创作输出允许，原包不允许再次分发")
 	}
-	cover, imgList := cleanLocalImageList(body.Image, body.Images)
 	remoteImgURL := ""
 	if cover != "" && cover == oldStyle.Image {
 		remoteImgURL = oldStyle.RemoteImageURL
@@ -402,6 +403,7 @@ func (s *Server) putCustomStyle(r *http.Request) (any, error) {
 		doc.RemoteRev = oldDoc.RemoteRev
 	}
 	if err := s.DB.PutDoc(&doc); err != nil {
+		s.syncResMu.Unlock()
 		return nil, err
 	}
 	numRaw, _ := json.Marshal(num)
@@ -416,6 +418,7 @@ func (s *Server) putCustomStyle(r *http.Request) (any, error) {
 		Examples: imgList,
 		Extra:    map[string]json.RawMessage{"local_number": numRaw},
 	})
+	s.syncResMu.Unlock()
 	if settings.Get().AutoSyncResources && s.Site.LoggedIn() {
 		go func() { _, _ = s.syncResourcesInternal(context.Background()) }()
 	}
@@ -452,6 +455,8 @@ func (s *Server) putCustomLayout(r *http.Request) (any, error) {
 	if docID == "" {
 		docID = "mine:" + uuid.NewString()
 	}
+	cover, imgList := cleanLocalImageList(body.Image, body.Images)
+	s.syncResMu.Lock()
 	var oldLay resources.Layout
 	var oldDoc store.Doc
 	hasOld := false
@@ -465,7 +470,6 @@ func (s *Server) putCustomLayout(r *http.Request) (any, error) {
 		lid = s.nextCustomCode("layout", "MY-L-")
 	}
 	lic := firstStr(body.License, oldLay.License, "个人与商业创作输出允许，原包不允许再次分发")
-	cover, imgList := cleanLocalImageList(body.Image, body.Images)
 	remoteImgURL := ""
 	if cover != "" && cover == oldLay.Image {
 		remoteImgURL = oldLay.RemoteImageURL
@@ -492,6 +496,7 @@ func (s *Server) putCustomLayout(r *http.Request) (any, error) {
 		doc.RemoteRev = oldDoc.RemoteRev
 	}
 	if err := s.DB.PutDoc(&doc); err != nil {
+		s.syncResMu.Unlock()
 		return nil, err
 	}
 	numRaw, _ := json.Marshal(lid)
@@ -506,6 +511,7 @@ func (s *Server) putCustomLayout(r *http.Request) (any, error) {
 		Examples: imgList,
 		Extra:    map[string]json.RawMessage{"local_number": numRaw},
 	})
+	s.syncResMu.Unlock()
 	if settings.Get().AutoSyncResources && s.Site.LoggedIn() {
 		go func() { _, _ = s.syncResourcesInternal(context.Background()) }()
 	}
@@ -847,16 +853,26 @@ func (s *Server) mineDelete(w http.ResponseWriter, r *http.Request) (any, error)
 		}
 		return okv, nil
 	}
+	if kind == "style" || kind == "layout" {
+		s.syncResMu.Lock()
+		needSync, err := s.deleteMineDoc(kind, id)
+		if err == nil {
+			_ = profile.DeleteLibrary(id)
+		}
+		s.syncResMu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		if needSync && settings.Get().AutoSyncResources && s.Site.LoggedIn() {
+			go func() { _, _ = s.syncResourcesInternal(context.Background()) }()
+		}
+		return okv, nil
+	}
 	needSync, err := s.deleteMineDoc(kind, id)
 	if err != nil {
 		return nil, err
 	}
-	if kind == "style" || kind == "layout" {
-		_ = profile.DeleteLibrary(id)
-		if needSync && settings.Get().AutoSyncResources && s.Site.LoggedIn() {
-			go func() { _, _ = s.syncResourcesInternal(context.Background()) }()
-		}
-	} else if kind == "asset" {
+	if kind == "asset" {
 		s.syncDeletedAssets(needSync)
 	}
 	return okv, nil
@@ -1032,6 +1048,26 @@ func (s *Server) downloadPrivateResourceCover(ctx context.Context, remoteURL str
 	return up.Path
 }
 
+type remoteResourceWire struct {
+	ID         string            `json:"id"`
+	Kind       string            `json:"kind"`
+	Name       string            `json:"name"`
+	Definition map[string]string `json:"definition"`
+	License    string            `json:"license"`
+	Examples   []string          `json:"examples"`
+	Version    string            `json:"version"`
+	Revision   int               `json:"revision"`
+	DeletedAt  string            `json:"deletedAt"`
+	Published  json.RawMessage   `json:"published"`
+}
+
+func resourcePrefix(kind string) string {
+	if kind == "layout" {
+		return "USR-L"
+	}
+	return "USR-S"
+}
+
 func (s *Server) syncResourcesInternal(ctx context.Context) (map[string]any, error) {
 	s.syncResMu.Lock()
 	defer s.syncResMu.Unlock()
@@ -1059,10 +1095,31 @@ func (s *Server) syncResourcesInternal(ctx context.Context) (map[string]any, err
 			}
 			if d.Deleted {
 				if d.RemoteID != "" {
-					_, err := s.Site.Send(ctx, "DELETE", fmt.Sprintf("/api/v1/me/resources/%s?baseRevision=%d", uid, d.RemoteRev), nil)
+					rev := d.RemoteRev
+					if rev <= 0 {
+						if sr, ok := syncState.Resources[d.ID]; ok && sr.Revision > 0 {
+							rev = sr.Revision
+						}
+					}
+					q := ""
+					if rev > 0 {
+						q = fmt.Sprintf("?baseRevision=%d", rev)
+					}
+					_, err := s.Site.Send(ctx, "DELETE", "/api/v1/me/resources/"+uid+q, nil)
+					if err != nil && (isBaseRevisionRequired(err) || isSiteConflictError(err)) {
+						if remoteRes, fErr := s.fetchRemoteResourceByID(ctx, uid); fErr == nil {
+							if remoteRes == nil || remoteRes.DeletedAt != "" {
+								err = nil
+							} else if remoteRes.Revision > 0 {
+								_, err = s.Site.Send(ctx, "DELETE", fmt.Sprintf("/api/v1/me/resources/%s?baseRevision=%d", uid, remoteRes.Revision), nil)
+							}
+						}
+					}
 					if err == nil || isNotFoundOrConflictDeleted(err) {
 						_ = s.DB.DeleteDocHard(kind, d.ID)
+						_ = profile.DeleteLibrary(d.ID)
 						delete(syncState.Resources, d.ID)
+						pushed++
 					}
 				} else {
 					_ = s.DB.DeleteDocHard(kind, d.ID)
@@ -1112,12 +1169,39 @@ func (s *Server) syncResourcesInternal(ctx context.Context) (map[string]any, err
 				"visibility":    "private",
 				"schemaVersion": 1,
 			}
-			if d.RemoteRev > 0 {
-				payload["baseRevision"] = d.RemoteRev
+			rev := d.RemoteRev
+			if rev <= 0 {
+				if sr, ok := syncState.Resources[d.ID]; ok && sr.Revision > 0 {
+					rev = sr.Revision
+					d.RemoteRev = rev
+				}
+			}
+			if rev > 0 {
+				payload["baseRevision"] = rev
 			}
 			raw, err := s.Site.Send(ctx, "PUT", "/api/v1/me/resources/"+uid, payload)
 			if err != nil {
 				var ae *site.APIError
+				if isBaseRevisionRequired(err) {
+					if remoteRes, fErr := s.fetchRemoteResourceByID(ctx, uid); fErr == nil && remoteRes != nil {
+						if remoteRes.DeletedAt == "" && resourceMatchesRemote(kind, d.Name, zh, en, lic, remoteCover, *remoteRes) {
+							d.RemoteID = firstStr(remoteRes.ID, uid)
+							d.RemoteRev = remoteRes.Revision
+							d.Dirty = false
+							_ = s.DB.PutDoc(&d)
+							syncState.Resources[d.ID] = profile.SyncResource{
+								UID:      uid,
+								Code:     resourcePrefix(kind) + strings.ToUpper(strings.ReplaceAll(uid, "-", "")),
+								Revision: d.RemoteRev,
+							}
+							pushed++
+						} else if s.resolveResourceConflictFork(ctx, d, kind, zh, en, lic, localCover, remoteCover, remoteRes, &syncState) {
+							conflicts = append(conflicts, map[string]any{"id": d.ID, "kind": kind, "name": d.Name, "error": err.Error()})
+							pushed++
+						}
+					}
+					continue
+				}
 				if errors.As(err, &ae) && ae.Status == 409 {
 					conflicts = append(conflicts, map[string]any{"id": d.ID, "kind": kind, "name": d.Name, "error": err.Error()})
 					continue
@@ -1135,13 +1219,9 @@ func (s *Server) syncResourcesInternal(ctx context.Context) (map[string]any, err
 				d.RemoteRev = res.Resource.Revision
 				d.Dirty = false
 				_ = s.DB.PutDoc(&d)
-				prefix := "USR-S"
-				if kind == "layout" {
-					prefix = "USR-L"
-				}
 				syncState.Resources[d.ID] = profile.SyncResource{
 					UID:      uid,
-					Code:     prefix + strings.ToUpper(strings.ReplaceAll(uid, "-", "")),
+					Code:     resourcePrefix(kind) + strings.ToUpper(strings.ReplaceAll(uid, "-", "")),
 					Revision: d.RemoteRev,
 				}
 				pushed++
@@ -1159,20 +1239,9 @@ func (s *Server) syncResourcesInternal(ctx context.Context) (map[string]any, err
 			break
 		}
 		var page struct {
-			Items []struct {
-				ID         string            `json:"id"`
-				Kind       string            `json:"kind"`
-				Name       string            `json:"name"`
-				Definition map[string]string `json:"definition"`
-				License    string            `json:"license"`
-				Examples   []string          `json:"examples"`
-				Version    string            `json:"version"`
-				Revision   int               `json:"revision"`
-				DeletedAt  string            `json:"deletedAt"`
-				Published  json.RawMessage   `json:"published"`
-			} `json:"items"`
-			HasMore    bool   `json:"hasMore"`
-			NextCursor string `json:"nextCursor"`
+			Items      []remoteResourceWire `json:"items"`
+			HasMore    bool                 `json:"hasMore"`
+			NextCursor string               `json:"nextCursor"`
 		}
 		if json.Unmarshal(raw, &page) != nil {
 			break
@@ -1182,6 +1251,7 @@ func (s *Server) syncResourcesInternal(ctx context.Context) (map[string]any, err
 			if it.DeletedAt != "" {
 				_ = s.DB.DeleteDocHard(it.Kind, docID)
 				_ = profile.DeleteLibrary(docID)
+				delete(syncState.Resources, docID)
 				continue
 			}
 			oldDoc, oldErr := s.DB.GetDoc(it.Kind, docID)
@@ -1189,65 +1259,7 @@ func (s *Server) syncResourcesInternal(ctx context.Context) (map[string]any, err
 				conflicts = append(conflicts, map[string]any{"id": docID, "kind": it.Kind, "name": it.Name, "remoteRev": it.Revision})
 				continue
 			}
-			zh := strings.TrimSpace(firstStr(it.Definition["zh"], it.Definition["en"]))
-			en := strings.TrimSpace(firstStr(it.Definition["en"], zh))
-			remoteCover := firstRemoteCoverURL(it.Examples)
-			var data []byte
-			var localCode string
-			var imgList []string
-			if it.Kind == "style" {
-				var prev resources.Style
-				if oldErr == nil {
-					_ = json.Unmarshal(oldDoc.Data, &prev)
-				}
-				num := firstStr(prev.Number, s.nextCustomCode("style", "MY-S-"))
-				localCode = num
-				cover := prev.Image
-				if remoteCover != "" && (remoteCover != prev.RemoteImageURL || cover == "" || !fileExists(cover)) {
-					if dl := s.downloadPrivateResourceCover(ctx, remoteCover); dl != "" {
-						cover = dl
-					}
-				}
-				cover, imgList = cleanLocalImageList(cover, prev.Images)
-				st := resources.Style{
-					Number: num, Group: "MY 我的画风 / My Styles", GroupCode: "MY", GroupZh: "我的画风", GroupEn: "My Styles",
-					Reference: firstStr(prev.Reference, "自建画风"),
-					GenerationName: it.Name, NameZh: it.Name, Traits: zh, TraitsEn: en,
-					Image: cover, Images: imgList, RemoteImageURL: firstStr(remoteCover, prev.RemoteImageURL),
-					License: it.License, Source: "mine",
-				}
-				data, _ = json.Marshal(st)
-			} else {
-				var prev resources.Layout
-				if oldErr == nil {
-					_ = json.Unmarshal(oldDoc.Data, &prev)
-				}
-				lid := firstStr(prev.ID, s.nextCustomCode("layout", "MY-L-"))
-				localCode = lid
-				cover := prev.Image
-				if remoteCover != "" && (remoteCover != prev.RemoteImageURL || cover == "" || !fileExists(cover)) {
-					if dl := s.downloadPrivateResourceCover(ctx, remoteCover); dl != "" {
-						cover = dl
-					}
-				}
-				cover, imgList = cleanLocalImageList(cover, prev.Images)
-				lay := resources.Layout{
-					ID: lid, Category: "mine", Name: it.Name, NameEn: firstStr(prev.NameEn, it.Name),
-					Image: cover, Images: imgList, RemoteImageURL: firstStr(remoteCover, prev.RemoteImageURL),
-					PromptZh: zh, PromptEn: en, License: it.License, Source: "mine",
-				}
-				data, _ = json.Marshal(lay)
-			}
-			_ = s.DB.PutDoc(&store.Doc{Kind: it.Kind, ID: docID, Name: it.Name, Data: data, RemoteID: it.ID, RemoteRev: it.Revision, Dirty: false})
-			if len(it.Published) > 2 && string(it.Published) != "null" {
-				_ = s.DB.PutDoc(&store.Doc{Kind: publishStateKind, ID: docID, Name: it.Name, Data: it.Published})
-			}
-			numRaw, _ := json.Marshal(localCode)
-			_ = profile.UpsertLibrary(profile.PersonalResource{
-				ID: docID, Kind: it.Kind, Name: it.Name, PromptZh: zh, PromptEn: en,
-				License: firstStr(it.License, "个人使用"), Version: firstStr(it.Version, "1.0.0"), Section: "owned",
-				Examples: imgList, Extra: map[string]json.RawMessage{"local_number": numRaw},
-			})
+			s.saveRemoteResourceDoc(ctx, it, &oldDoc, oldErr == nil, &syncState)
 			pulled++
 		}
 		if page.NextCursor != "" {
@@ -1269,6 +1281,239 @@ func (s *Server) syncResourcesInternal(ctx context.Context) (map[string]any, err
 	}
 	// Legacy asset_category and asset cloud sync are retired in favor of unified AssetKit (#649).
 	return map[string]any{"ok": true, "pushed": pushed, "pulled": pulled, "conflicts": conflicts}, nil
+}
+
+func (s *Server) saveRemoteResourceDoc(ctx context.Context, it remoteResourceWire, oldDoc *store.Doc, hasOld bool, syncState *profile.SyncState) {
+	docID := "mine:" + it.ID
+	zh := strings.TrimSpace(firstStr(it.Definition["zh"], it.Definition["en"]))
+	en := strings.TrimSpace(firstStr(it.Definition["en"], zh))
+	remoteCover := firstRemoteCoverURL(it.Examples)
+	var data []byte
+	var localCode string
+	var imgList []string
+	if it.Kind == "style" {
+		var prev resources.Style
+		if hasOld && oldDoc != nil {
+			_ = json.Unmarshal(oldDoc.Data, &prev)
+		}
+		num := firstStr(prev.Number, s.nextCustomCode("style", "MY-S-"))
+		localCode = num
+		cover := prev.Image
+		if remoteCover != "" && (remoteCover != prev.RemoteImageURL || cover == "" || !fileExists(cover)) {
+			if dl := s.downloadPrivateResourceCover(ctx, remoteCover); dl != "" {
+				cover = dl
+			}
+		}
+		cover, imgList = cleanLocalImageList(cover, prev.Images)
+		st := resources.Style{
+			Number: num, Group: "MY 我的画风 / My Styles", GroupCode: "MY", GroupZh: "我的画风", GroupEn: "My Styles",
+			Reference: firstStr(prev.Reference, "自建画风"),
+			GenerationName: it.Name, NameZh: it.Name, Traits: zh, TraitsEn: en,
+			Image: cover, Images: imgList, RemoteImageURL: firstStr(remoteCover, prev.RemoteImageURL),
+			License: it.License, Source: "mine",
+		}
+		data, _ = json.Marshal(st)
+	} else {
+		var prev resources.Layout
+		if hasOld && oldDoc != nil {
+			_ = json.Unmarshal(oldDoc.Data, &prev)
+		}
+		lid := firstStr(prev.ID, s.nextCustomCode("layout", "MY-L-"))
+		localCode = lid
+		cover := prev.Image
+		if remoteCover != "" && (remoteCover != prev.RemoteImageURL || cover == "" || !fileExists(cover)) {
+			if dl := s.downloadPrivateResourceCover(ctx, remoteCover); dl != "" {
+				cover = dl
+			}
+		}
+		cover, imgList = cleanLocalImageList(cover, prev.Images)
+		lay := resources.Layout{
+			ID: lid, Category: "mine", Name: it.Name, NameEn: firstStr(prev.NameEn, it.Name),
+			Image: cover, Images: imgList, RemoteImageURL: firstStr(remoteCover, prev.RemoteImageURL),
+			PromptZh: zh, PromptEn: en, License: it.License, Source: "mine",
+		}
+		data, _ = json.Marshal(lay)
+	}
+	_ = s.DB.PutDoc(&store.Doc{Kind: it.Kind, ID: docID, Name: it.Name, Data: data, RemoteID: it.ID, RemoteRev: it.Revision, Dirty: false})
+	if len(it.Published) > 2 && string(it.Published) != "null" {
+		_ = s.DB.PutDoc(&store.Doc{Kind: publishStateKind, ID: docID, Name: it.Name, Data: it.Published})
+	}
+	numRaw, _ := json.Marshal(localCode)
+	_ = profile.UpsertLibrary(profile.PersonalResource{
+		ID: docID, Kind: it.Kind, Name: it.Name, PromptZh: zh, PromptEn: en,
+		License: firstStr(it.License, "个人使用"), Version: firstStr(it.Version, "1.0.0"), Section: "owned",
+		Examples: imgList, Extra: map[string]json.RawMessage{"local_number": numRaw},
+	})
+	if syncState != nil && syncState.Resources != nil {
+		syncState.Resources[docID] = profile.SyncResource{
+			UID:      it.ID,
+			Code:     resourcePrefix(it.Kind) + strings.ToUpper(strings.ReplaceAll(it.ID, "-", "")),
+			Revision: it.Revision,
+		}
+	}
+}
+
+func (s *Server) fetchRemoteResourceByID(ctx context.Context, rid string) (*remoteResourceWire, error) {
+	since := "0"
+	for pageIdx := 0; pageIdx < 20; pageIdx++ {
+		raw, err := s.Site.Get(ctx, "/api/v1/me/resources?limit=100&since="+url.QueryEscape(since))
+		if err != nil {
+			return nil, err
+		}
+		var page struct {
+			Items      []remoteResourceWire `json:"items"`
+			HasMore    bool                 `json:"hasMore"`
+			NextCursor string               `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return nil, err
+		}
+		for i := range page.Items {
+			if page.Items[i].ID == rid {
+				hit := page.Items[i]
+				return &hit, nil
+			}
+		}
+		if !page.HasMore || page.NextCursor == "" || page.NextCursor == since || len(page.Items) == 0 {
+			break
+		}
+		since = page.NextCursor
+	}
+	return nil, nil
+}
+
+func resourceMatchesRemote(kind, name, zh, en, lic, remoteCover string, remote remoteResourceWire) bool {
+	if remote.Kind != "" && remote.Kind != kind {
+		return false
+	}
+	rZh := strings.TrimSpace(firstStr(remote.Definition["zh"], remote.Definition["en"]))
+	rEn := strings.TrimSpace(firstStr(remote.Definition["en"], rZh))
+	return strings.TrimSpace(remote.Name) == strings.TrimSpace(name) &&
+		rZh == strings.TrimSpace(zh) &&
+		rEn == strings.TrimSpace(en) &&
+		firstStr(strings.TrimSpace(remote.License), "个人使用") == firstStr(strings.TrimSpace(lic), "个人使用") &&
+		strings.TrimSpace(firstRemoteCoverURL(remote.Examples)) == strings.TrimSpace(remoteCover)
+}
+
+func (s *Server) resolveResourceConflictFork(
+	ctx context.Context,
+	d store.Doc,
+	kind, zh, en, lic, localCover, remoteCover string,
+	remote *remoteResourceWire,
+	syncState *profile.SyncState,
+) bool {
+	if remote != nil && remote.ID != "" {
+		if remote.DeletedAt != "" {
+			_ = s.DB.DeleteDocHard(kind, d.ID)
+			_ = profile.DeleteLibrary(d.ID)
+			if syncState != nil && syncState.Resources != nil {
+				delete(syncState.Resources, d.ID)
+			}
+		} else {
+			s.saveRemoteResourceDoc(ctx, *remote, &d, true, syncState)
+		}
+	}
+
+	forkName := strings.TrimSpace(d.Name)
+	const suffix = " (本地冲突副本)"
+	if !strings.HasSuffix(forkName, suffix) {
+		runes := []rune(forkName)
+		maxBase := 60 - len([]rune(suffix))
+		if len(runes) > maxBase {
+			forkName = string(runes[:maxBase])
+		}
+		forkName += suffix
+	}
+	forkUID := uuid.NewString()
+	forkDocID := "mine:" + forkUID
+	var forkData []byte
+	var localCode string
+	var imgList []string
+	_, imgList = cleanLocalImageList(localCover, nil)
+	if kind == "style" {
+		var prev resources.Style
+		_ = json.Unmarshal(d.Data, &prev)
+		localCode = s.nextCustomCode("style", "MY-S-")
+		prev.Number = localCode
+		prev.NameZh = forkName
+		prev.GenerationName = forkName
+		prev.RemoteImageURL = remoteCover
+		forkData, _ = json.Marshal(prev)
+	} else {
+		var prev resources.Layout
+		_ = json.Unmarshal(d.Data, &prev)
+		localCode = s.nextCustomCode("layout", "MY-L-")
+		prev.ID = localCode
+		prev.Name = forkName
+		prev.RemoteImageURL = remoteCover
+		forkData, _ = json.Marshal(prev)
+	}
+	forkDoc := store.Doc{
+		Kind:  kind,
+		ID:    forkDocID,
+		Name:  forkName,
+		Data:  forkData,
+		Dirty: true,
+	}
+	_ = s.DB.PutDoc(&forkDoc)
+	numRaw, _ := json.Marshal(localCode)
+	_ = profile.UpsertLibrary(profile.PersonalResource{
+		ID:       forkDocID,
+		Kind:     kind,
+		Name:     forkName,
+		PromptZh: zh,
+		PromptEn: en,
+		License:  firstStr(lic, "个人使用"),
+		Section:  "owned",
+		Examples: imgList,
+		Extra:    map[string]json.RawMessage{"local_number": numRaw},
+	})
+
+	examples := []string{}
+	if remoteCover != "" {
+		examples = append(examples, remoteCover)
+	}
+	raw, err := s.Site.Send(ctx, "PUT", "/api/v1/me/resources/"+forkUID, map[string]any{
+		"id":            forkUID,
+		"kind":          kind,
+		"name":          forkName,
+		"definition":    map[string]string{"zh": zh, "en": en},
+		"license":       firstStr(lic, "个人使用"),
+		"examples":      examples,
+		"version":       "1.0.0",
+		"visibility":    "private",
+		"schemaVersion": 1,
+	})
+	if err == nil {
+		var res struct {
+			Resource struct {
+				ID       string `json:"id"`
+				Revision int    `json:"revision"`
+			} `json:"resource"`
+		}
+		if json.Unmarshal(raw, &res) == nil {
+			forkDoc.RemoteID = firstStr(res.Resource.ID, forkUID)
+			forkDoc.RemoteRev = res.Resource.Revision
+			forkDoc.Dirty = false
+			_ = s.DB.PutDoc(&forkDoc)
+			if syncState != nil && syncState.Resources != nil {
+				syncState.Resources[forkDocID] = profile.SyncResource{
+					UID:      forkUID,
+					Code:     resourcePrefix(kind) + strings.ToUpper(strings.ReplaceAll(forkUID, "-", "")),
+					Revision: forkDoc.RemoteRev,
+				}
+			}
+		}
+	}
+	return true
+}
+
+func isSiteConflictError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ae *site.APIError
+	return errors.As(err, &ae) && ae.Status == 409
 }
 
 func clientCatToWebCat(kind string) string {
