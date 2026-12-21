@@ -1945,7 +1945,7 @@ func TestStoryboardDefaultComicNarrationAndBubbleEnabled(t *testing.T) {
 
 	// 2. Verify novel_promo defaults ComicNarration=false (no explanatory prose narration boxes on SB-*)
 	// and ComicBubble=true (dialogue bubbles, SFX onomatopoeia, impact keywords allowed), while SC-*
-	// social cards keep full graphic-text instructions, and per-slide toggles override cleanly (#367).
+	// social cards also omit auto copy by default (#769). Per-slide toggles override cleanly (#367).
 	tVal := true
 	fVal := false
 	doc := XHSBatchDoc{
@@ -1997,8 +1997,8 @@ func TestStoryboardDefaultComicNarrationAndBubbleEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetImage slide 0 failed: %v", err)
 	}
-	if strings.Contains(im0.Prompt, narrTag) || strings.Contains(im0.Prompt, bubTag) || !strings.Contains(im0.Prompt, "文字参与构图，图文一体】") {
-		t.Fatalf("SC-001 social card must keep full graphic-text suffix and omit comic tags, got: %s", im0.Prompt)
+	if strings.Contains(im0.Prompt, narrTag) || strings.Contains(im0.Prompt, bubTag) || strings.Contains(im0.Prompt, "文字参与构图，图文一体】") {
+		t.Fatalf("SC-001 in novel_promo must omit automatic copy and comic tags by default, got: %s", im0.Prompt)
 	}
 
 	im1, err := srv.DB.GetImage(ep.PlanSlides[1].ImageID)

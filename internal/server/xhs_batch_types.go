@@ -316,6 +316,9 @@ func effectiveSlideThemeForWorkflow(sl BatchSlidePlan, idx int, workflowKind str
 	}
 	if isCoverSlide(sl, idx) {
 		if NormalizeWorkflowKind(workflowKind) == WorkflowKindNovelPromo {
+			if sl.VisualKind == "comic_panel" || strings.HasPrefix(sl.Layout, "SB-") {
+				return base
+			}
 			if !strings.Contains(base, "封面") {
 				return "小说推文悬念封面：" + base
 			}
@@ -424,6 +427,7 @@ type BatchVisualConfig struct {
 	Mood              string            `json:"mood,omitempty"`
 	Mode              string            `json:"mode,omitempty"`
 	Whitespace        string            `json:"whitespace,omitempty"`
+	ComicGraphicText  bool              `json:"comicGraphicText,omitempty"`
 	ComicNarration    *bool             `json:"comicNarration,omitempty"`    // 漫画分镜旁白全局默认开关 (#335)
 	ComicBubble       *bool             `json:"comicBubble,omitempty"`       // 漫画分镜气泡文字全局默认开关 (#335)
 	CoverVisualAnchor *bool             `json:"coverVisualAnchor,omitempty"` // 以首图成片锚定内页视觉一致性 (#388)
@@ -1638,7 +1642,9 @@ func normalizeBatchDoc(b *XHSBatchDoc) {
 	if strings.TrimSpace(b.VisualConfig.Resolution) == "" {
 		b.VisualConfig.Resolution = "1k"
 	}
-	if strings.TrimSpace(b.VisualConfig.Mode) == "" {
+	if b.WorkflowKind == WorkflowKindNovelPromo {
+		b.VisualConfig.Mode = novelGraphicMode(b.VisualConfig.ComicGraphicText)
+	} else if strings.TrimSpace(b.VisualConfig.Mode) == "" {
 		b.VisualConfig.Mode = "graphic-text"
 	}
 	b.CopyConfig.Platform = normalizeCanvasCopyPlatform(b.CopyConfig.Platform)

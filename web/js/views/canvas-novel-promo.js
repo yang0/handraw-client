@@ -13,7 +13,7 @@ import {
   normalizeNovelVideoNode,
   playVoiceAudition,
 } from "./canvas-novel-video.js";
-import { isComicStoryboardLayout, openResourceDialog, randomFreeStyleCode, readModelPref, resourceId, resourceName, writeModelPref } from "./studio-controls.js";
+import { openResourceDialog, randomFreeStyleCode, readModelPref, resourceId, resourceName, writeModelPref } from "./studio-controls.js";
 
 const LARGE_NOVEL_THRESHOLD_RUNES = 18000;
 
@@ -926,6 +926,7 @@ export function normalizeNovelPromoNode(n, catalog) {
       style1: existingStyle1,
       styleUserPicked: Boolean(n.styleUserPicked),
       layout: String(n.layout || "SB-002"),
+      comicGraphicText: n.comicGraphicText === true,
       comicNarration: Boolean(n.comicNarration),
       comicBubble: n.comicBubble !== false,
       ratio: String(n.ratio || "3:4"),
@@ -10334,43 +10335,20 @@ export function createNovelPromoController({
       }, `📐 固定版式：${node.layout || "SB-002"}${layObj ? " · " + resourceName(layObj) : ""}（点击更换）`);
     }
 
-    let comicParamsRow = null;
-    if (curStrategy.id !== "single_layout" || isComicStoryboardLayout(node.layout || "SB-002", catalog?.layouts)) {
-      const narrChk = el("input", {
-        type: "checkbox",
-        checked: Boolean(node.comicNarration),
-        disabled: Boolean(isRunning),
-      });
-      const bubChk = el("input", {
-        type: "checkbox",
-        checked: node.comicBubble !== false,
-        disabled: Boolean(isRunning),
-      });
-      narrChk.addEventListener("change", () => {
-        node.comicNarration = narrChk.checked;
-        recordEdit(false);
-      });
-      bubChk.addEventListener("change", () => {
-        node.comicBubble = bubChk.checked;
-        recordEdit(false);
-      });
-      comicParamsRow = el("div", { class: "pc-comic-param-row col", style: { gap: "4px", alignItems: "stretch" } },
-        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
-          el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600" } }, "💬 漫画分镜文字开关"),
-          el("span", { class: "muted", style: { fontSize: "10.5px" } }, "社媒卡默认正常出文字")
-        ),
-        el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
-          el("label", {
-            class: "pc-comic-param-chk",
-            title: "默认关闭：漫画分镜不画小字讲解旁白框（避免与视频配音打架、看不清）；勾选后将在漫画分镜上下或格内绘制旁白陈述文字",
-          }, narrChk, el("span", null, "讲解/旁白文字")),
-          el("label", {
-            class: "pc-comic-param-chk",
-            title: "默认开启：漫画分镜可画简短角色对白气泡、音效拟声词（轰/铛/咔嚓）与重点冲击词，且视频合成自动配齐对应配音与音效",
-          }, bubChk, el("span", null, "对白·音效·重点词"))
-        )
-      );
-    }
+    const comicOption = (key, checked, label, title) => el("label", {
+      class: "pc-comic-param-chk", title,
+    }, el("input", {
+      type: "checkbox", checked, disabled: Boolean(isRunning),
+      onChange: (e) => { node[key] = e.target.checked; recordEdit(false); },
+    }), el("span", null, label));
+    const comicParamsRow = el("div", { class: "pc-comic-param-row col", style: { gap: "6px", alignItems: "stretch" } },
+      el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
+        comicOption("comicNarration", Boolean(node.comicNarration), "旁白框", "按改写稿原文绘制旁白框"),
+        comicOption("comicBubble", node.comicBubble !== false, "对白与音效", "对白气泡指向说话人，音效字靠近发声动作"),
+        comicOption("comicGraphicText", node.comicGraphicText === true, "图文模式", "开启后附加通用图文排版和自动配文指令")
+      ),
+      el("small", { class: "muted" }, "图文模式默认关闭。改写稿原文由旁白框、对白与音效开关单独控制。")
+    );
 
     const bNodeForDir = findConnectedNode(node.id, "novel_bible");
     const inheritedStyle = resolveCanonicalNovelStyle(bNodeForDir, node);
@@ -10699,6 +10677,7 @@ export function createNovelPromoController({
       formatStrategy: dNode?.formatStrategy || "hybrid_promo",
       layout: dNode?.layout || "SB-002",
       ratio: dNode?.ratio || "3:4",
+      comicGraphicText: dNode?.comicGraphicText === true,
       comicNarration: Boolean(dNode?.comicNarration),
       comicBubble: dNode?.comicBubble !== false,
       narrativePov: sNode?.narrativePov || bNode?.narrativePov || "first_person",

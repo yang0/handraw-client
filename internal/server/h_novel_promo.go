@@ -1739,6 +1739,7 @@ func canonicalizeAssetIDs(raw []string, validIDs map[string]string, max int) []s
 func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDoc, idx int) ([]BatchSlidePlan, string, string, error) {
 	it := b.Items[idx]
 	count := clampNovelImageCount(it.ImageCount, clampNovelImageCount(b.Persona.DefaultImageCount, 8))
+	script := parseNovelScript(it.SourceExcerpt, count)
 	strategy := NormalizeFormatStrategy(b.FormatStrategy)
 	fixedStyle, styleReason, aiCands := r.resolveDeterministicStyle(ctx, b, idx)
 	validLayouts := r.validLayoutMap(ctx)
@@ -1809,6 +1810,8 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 	comicNarrOn, comicBubOn := resolveSlideComicFlags(b, BatchSlidePlan{})
 	var comicTextPolicy string
 	switch {
+	case len(script.pages) > 0:
+		comicTextPolicy = novelScriptPlanGuide
 	case !comicNarrOn && comicBubOn:
 		comicTextPolicy = `**图型文字分工与声画同步铁律（极重要，专为有声视频观感设计）**：
    - **社媒卡图型（SC-*：封面/quote_card/cliffhanger）**：正常设计醒目主标题、金句独白或留白短文案，大字呈现效果好；
@@ -1826,18 +1829,27 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 	sys.WriteString("你是顶级小说漫画推文分镜导演。请结合「设定圣经」与「本集原著情节」，规划一套人物/道具/场景前后严格连贯的高完读率推文分镜。\n")
 	sys.WriteString(fmt.Sprintf("硬性要求：\n1. 必须严格规划 %d 页分镜。\n", count))
 	sys.WriteString("2. " + strategyGuide + "\n")
-	sys.WriteString("3. **流畅叙事节奏与严格顺叙时间线铁律（极其重要，防闪切/防时间线错乱 · 兼顾声画同步 #387 #393）**：\n" +
-		"   - **严格顺叙与因果连贯**：**做漫画严禁出封面主题图或大标题总括海报，第 1 页直接进入故事第 1 幕真实剧情画面**（用第一个具体动作或冲突瞬间抛出钩子）；**从第 1 页到最后一页，必须严格按单一顺叙时间线（起因 → 经过 → 发展 → 转折 → 兑现/悬念）逐页推进！**严禁第 2、3 页先演后面的结果，第 4 页又倒叙跳回前面的起因造成前后逻辑错乱；每页画面动作都要自然承接上一页的结果。\n" +
-		"   - **前 3 页（第 1~3 页 · 2.5~3.5 秒流畅抓人区）**：每页聚焦「**一个清晰有信息量的剧情瞬间**」，优先选用单幅或双格清晰构图（如 SC-001、SC-008、SB-006、SB-007、SC-025、SC-005、SB-003），避免在前 3 页塞入 SB-002 / SB-008 四格长流程或多轮长对话。前 3 页每页安排 `0~1` 句精炼气泡对白（≤ 12 字），同时保证画面里包含足够看清前因后果的视觉情境，方便配音用 1 句自然流畅的话讲清来龙去脉（约 2.5~3.5 秒，绝不空洞闪切）。\n" +
-		"   - **第 4 页起至尾页（中后段稳步推进区 · 目标约 4~5.5 秒/页）**：每页承载 `1~2` 个紧凑因果动作，气泡对白控制在 `0~2` 句精炼短句（单页气泡总字数尽量 ≤ 20 字）；若原著有一段多轮长对话或连续过招，请**拆到相邻两页顺叙推进**，不要把四五句台词全堆在同一张图里。同时注意：凡已画进画面的对白气泡，下游必须 100% 完整配音（音画同步最高优先级）。\n")
+	if len(script.pages) > 0 {
+		sys.WriteString("3. 第 1 页直接进入第一幕，严禁封面海报。严格遵循标记页码、剧情顺序和全部发言轮次，不按视频秒数裁剪。每个画格按原文长度预留足够空间。\n")
+	} else {
+		sys.WriteString("3. **流畅叙事节奏与严格顺叙时间线铁律（极其重要，防闪切/防时间线错乱 · 兼顾声画同步 #387 #393）**：\n" +
+			"   - **严格顺叙与因果连贯**：**做漫画严禁出封面主题图或大标题总括海报，第 1 页直接进入故事第 1 幕真实剧情画面**（用第一个具体动作或冲突瞬间抛出钩子）；**从第 1 页到最后一页，必须严格按单一顺叙时间线（起因 → 经过 → 发展 → 转折 → 兑现/悬念）逐页推进！**严禁第 2、3 页先演后面的结果，第 4 页又倒叙跳回前面的起因造成前后逻辑错乱；每页画面动作都要自然承接上一页的结果。\n" +
+			"   - **前 3 页（第 1~3 页 · 2.5~3.5 秒流畅抓人区）**：每页聚焦「**一个清晰有信息量的剧情瞬间**」，优先选用单幅或双格清晰构图（如 SC-001、SC-008、SB-006、SB-007、SC-025、SC-005、SB-003），避免在前 3 页塞入 SB-002 / SB-008 四格长流程或多轮长对话。前 3 页每页安排 `0~1` 句精炼气泡对白（≤ 12 字），同时保证画面里包含足够看清前因后果的视觉情境，方便配音用 1 句自然流畅的话讲清来龙去脉（约 2.5~3.5 秒，绝不空洞闪切）。\n" +
+			"   - **第 4 页起至尾页（中后段稳步推进区 · 目标约 4~5.5 秒/页）**：每页承载 `1~2` 个紧凑因果动作，气泡对白控制在 `0~2` 句精炼短句（单页气泡总字数尽量 ≤ 20 字）；若原著有一段多轮长对话或连续过招，请**拆到相邻两页顺叙推进**，不要把四五句台词全堆在同一张图里。同时注意：凡已画进画面的对白气泡，下游必须 100% 完整配音（音画同步最高优先级）。\n")
+	}
 	sys.WriteString("4. **按镜精准挂载在场资产与专属造型（极其重要，决定跨画面一致性）**：每页必须从下方「设定圣经资产表」中只挑选**本页画面实际登场**的 characterIds（数组，0~3个ID）、propIds（数组，0~2个ID）与 sceneId（字符串，0~1个ID）。本页未出场的角色绝不要填入 characterIds，以免串场！封面或远景中若有已设定角色出场（如背景人物），也务必挂载其 characterId。若某登场角色拥有多套可选造型（looks）且本页剧情切换到特定造型（如潜行装/入门青衫/战损态），可额外填写 \"characterLooks\":{\"char_1\":\"look_2\"} 指定本页造型（不填则自动沿用本章默认激活造型）；场景若有状态变体可填 \"sceneVariantId\":\"var_2\"。\n")
 	sys.WriteString("5. **分镜文案净度与沉浸铁律（极重要）**：\n   - 每页 theme 直接写清画面情境、**看得见的具体动作与物证变化**（不要写摄影机位参数或画风术语，画风由底层统一注入）；\n   - " + comicTextPolicy + "\n   - 第 1 页务必落地「开场钩子」，中段扎实兑现「本集阶段结果」，尾页紧扣「结尾断章钩子」且绝不捏造与原著已明说事实相矛盾的假悬念；\n   - **严禁版式名与序号泄漏**：绝对不要在 theme 开头写「四格起承转合：」「情绪暴击卡：」「线索对比信息图：」「IP人物关系卡：」「留白收尾卡：」等卡片类型名；多格漫画严禁使用「一、」「二、」「三、」「四、」或「1. 2. 3. 4.」编号开头（改用「左上格/右上格/左下格/右下格」或自然剧情衔接），防止编号和版式名被直接印进画面文字框！\n   - **严禁单页台词重复**：同一页内同一句人物台词只写一次，不要在动作描述后又另起一句重复抄写同一句台词，避免画面出现两个一模一样的对话气泡；严禁「眼神一冷/死死攥拳/更大危机才刚开始」等空话套词。\n")
 	sys.WriteString("6. " + novelPOVPromptGuide(pov, bible, "storyboard") + "\n")
 	if len(aiCands) > 0 {
 		sys.WriteString("7. 请从下方「可选画风候选列表」中挑选 1 个最契合本小说世界观的 style 编号（整集所有页共用同一画风），并附 15 字内 styleReason。\n")
 	}
-	sys.WriteString(`严格只输出一个 JSON 对象，不要包含 Markdown 代码块或额外说明：
+	if len(script.pages) > 0 {
+		sys.WriteString(`严格只输出 JSON，按原稿页码依次返回分镜，省略所有配字字段。
+{"style":"画风编号","styleReason":"选择理由","slides":[{"role":"body","visualKind":"comic_panel","layout":"SB-006","title":"幕名","theme":"时间地点、具名人物外观、具体动作神态及物件","characterIds":["char_1"],"characterLooks":{},"propIds":[],"sceneId":"scene_1"}]}`)
+	} else {
+		sys.WriteString(`严格只输出一个 JSON 对象，不要包含 Markdown 代码块或额外说明：
 {"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","visualKind":"comic_panel","layout":"SB-006","title":"第1幕开场","theme":"清晨薄雾里，韩立背着半人高柴捆走在村口泥路上，突然听到前方灌木丛传来铁剑出鞘的脆响，他猛地停住脚步警觉回头。","characterIds":["char_1"],"propIds":["prop_1"],"sceneId":"scene_1","onScreenDialogues":[{"characterId":"char_1","characterName":"韩立","line":"站住！"}],"onScreenSfx":["铛！（铁剑出鞘清脆鸣响）"],"onScreenKeywords":["暗算！"]}]}`)
+	}
 
 	var user strings.Builder
 	if bible != nil {
@@ -1918,7 +1930,7 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 		user.WriteString("【核心信息差/冲突抓手】" + it.Angle + "\n")
 	}
 	if it.SourceExcerpt != "" {
-		user.WriteString("【本集因果细纲与关键台词】\n" + it.SourceExcerpt + "\n")
+		user.WriteString("【本集因果细纲与关键台词】\n" + script.planSource(it.SourceExcerpt) + "\n")
 	}
 	if it.Payoff != "" {
 		user.WriteString("【本集阶段兑现（中后段务必砸实）】" + it.Payoff + "\n")
@@ -1978,6 +1990,12 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 			vk := strings.ToLower(strings.TrimSpace(sl.VisualKind))
 			if strategy == FormatStrategyHybridPromo && (vk == "world_map" || vk == "clue_infographic") {
 				vk = "comic_panel"
+			}
+			if len(script.pages) > 0 && idxNow == 0 {
+				role, vk = "body", "comic_panel"
+				if strings.EqualFold(sl.Layout, "SC-001") {
+					sl.Layout = "SB-006"
+				}
 			}
 			rawLayout := resolveSafeNovelLayout(sl.Layout, vk, strategy, b.VisualConfig.Layout, idxNow, count, validLayouts)
 			if vk == "" {
@@ -2108,6 +2126,9 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 	}
 	// If LLM returned malformed/truncated JSON with too few valid slides, automatically retry once
 	// with a concise strict-JSON repair instruction instead of silently generating placeholder junk (#393).
+	if len(script.pages) > 0 {
+		minAcceptable = count
+	}
 	if len(slides) < minAcceptable {
 		retryChat, retryErr := r.s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
 			ModelRef:   strings.TrimSpace(b.CopyConfig.ModelRef),
@@ -2123,6 +2144,15 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 			if len(rSlides) > len(slides) {
 				parsedStyle, parsedReason, slides = rStyle, rReason, rSlides
 			}
+		}
+	}
+
+	if len(script.pages) > 0 {
+		if len(slides) != count {
+			return nil, "", "", fmt.Errorf("改写稿对应 %d 页，分镜只返回 %d 页。为避免漏字或串页，已暂停出图，请重新规划分镜", count, len(slides))
+		}
+		for i := range slides {
+			script.bindSlide(&slides[i], i, charLookup)
 		}
 	}
 
@@ -2448,6 +2478,7 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 	it := b.Items[idx]
 	total := len(it.PlanSlides)
 	oldSlide := it.PlanSlides[slideIdx]
+	script := parseNovelScript(it.SourceExcerpt, total)
 	strategy := NormalizeFormatStrategy(b.FormatStrategy)
 	validLayouts := r.validLayoutMap(ctx)
 	bible := NormalizeNovelBible(b.NovelBible)
@@ -2492,6 +2523,9 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 		}
 	}
 
+	if len(script.pages) > 0 && slideIdx == 0 {
+		targetRole = "body"
+	}
 	var slotGuide string
 	switch {
 	case slideIdx == 0 || targetRole == "cover":
@@ -2529,17 +2563,25 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 	if slideIdx < 3 {
 		pacingHint = "本镜位于黄金前 3 页快切留人区（目标单镜时长 ≤ 3 秒）：只拍单一高冲击瞬间或反常特写，优先单幅/双格（如 SB-006/SB-007/SC-025/SC-008），严禁塞入四格长流程，气泡对白最多 0~1 句极短词（≤ 10 字）！"
 	}
+	if len(script.pages) > 0 {
+		pacingHint = "按本页原文长度分格，给文字留足空间。"
+	}
 	sys.WriteString("3. " + slotGuide + " " + pacingHint + "\n")
 	sys.WriteString("4. **精准挂载本镜实际在场资产与造型**：从「设定圣经资产表」中只挑本镜实际登场的 characterIds（0~3个）、propIds（0~2个）与 sceneId（0~1个）；若角色有多套造型（looks）且本镜处于特定造型可填 characterLooks，场景有变体可填 sceneVariantId。\n")
-	sys.WriteString("5. **分镜净度与沉浸铁律**：theme 直接写清具体动作细节、物证/神态变化与精炼短台词/旁白；严禁在开头写版式名（如「四格起承转合：」「情绪暴击卡：」），多格漫画严禁用「一、二、三、四」或「1. 2. 3. 4.」编号（改用「左上格/右上格/左下格/右下格」或自然衔接）；同一句台词绝不在同页写两次；严禁「眼神一冷/死死攥拳」等套话。\n")
-	sys.WriteString("6. " + novelPOVPromptGuide(pov, bible, "storyboard") + "\n")
-	if opts.Instruction != "" {
-		sys.WriteString("7. **最高优先级**：必须严格执行下方【用户导演重规划要求】对本镜镜头、动作、情绪或台词的修改指令！\n")
+	if len(script.pages) > 0 {
+		sys.WriteString("5. " + novelScriptPlanGuide + "\n按用户要求重设本页画面，文字仍由原稿逐条提供。只输出 JSON。\n")
+		sys.WriteString(`{"slide":{"role":"` + targetRole + `","visualKind":"comic_panel","layout":"SB-006","title":"简短幕名","theme":"具体情境动作","characterIds":["char_1"],"characterLooks":{},"propIds":[],"sceneId":"scene_1"}}`)
 	} else {
-		sys.WriteString("7. 用户未填写具体指令，请在承担本幕叙事职责的前提下，彻底跳出【当前旧版分镜】的平淡或出戏切法，重新设计更具戏剧张力与电影感的画面动作和台词。\n")
-	}
-	sys.WriteString(`严格只输出一个 JSON 对象，不要包含 Markdown 代码块或任何额外解释：
+		sys.WriteString("5. **分镜净度与沉浸铁律**：theme 直接写清具体动作细节、物证/神态变化与精炼短台词/旁白；严禁在开头写版式名（如「四格起承转合：」「情绪暴击卡：」），多格漫画严禁用「一、二、三、四」或「1. 2. 3. 4.」编号（改用「左上格/右上格/左下格/右下格」或自然衔接）；同一句台词绝不在同页写两次；严禁「眼神一冷/死死攥拳」等套话。\n")
+		sys.WriteString("6. " + novelPOVPromptGuide(pov, bible, "storyboard") + "\n")
+		if opts.Instruction != "" {
+			sys.WriteString("7. **最高优先级**：必须严格执行下方【用户导演重规划要求】对本镜镜头、动作、情绪或台词的修改指令！\n")
+		} else {
+			sys.WriteString("7. 用户未填写具体指令，请在承担本幕叙事职责的前提下，彻底跳出【当前旧版分镜】的平淡或出戏切法，重新设计更具戏剧张力与电影感的画面动作和台词。\n")
+		}
+		sys.WriteString(`严格只输出一个 JSON 对象，不要包含 Markdown 代码块或任何额外解释：
 {"slide":{"role":"` + targetRole + `","visualKind":"comic_panel","layout":"SB-006","title":"简短幕名","theme":"具体情境动作与台词内容","characterIds":["char_1"],"characterLooks":{},"propIds":[],"sceneId":"scene_1"}}`)
+	}
 
 	var user strings.Builder
 	if bible != nil {
@@ -2617,7 +2659,7 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 		user.WriteString("【首屏开场钩子】" + it.OpeningHook + "\n")
 	}
 	if it.SourceExcerpt != "" {
-		user.WriteString("【本集因果细纲与关键台词】\n" + it.SourceExcerpt + "\n")
+		user.WriteString("【本集因果细纲与关键台词】\n" + script.planSource(it.SourceExcerpt) + "\n")
 	}
 	if it.Payoff != "" {
 		user.WriteString("【本集阶段兑现】" + it.Payoff + "\n")
@@ -2687,6 +2729,12 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 	if strategy == FormatStrategyHybridPromo && (vk == "world_map" || vk == "clue_infographic") {
 		vk = "comic_panel"
 	}
+	if len(script.pages) > 0 && slideIdx == 0 {
+		role, vk = "body", "comic_panel"
+		if strings.EqualFold(sl.Layout, "SC-001") {
+			sl.Layout = "SB-006"
+		}
+	}
 	rawLayout := resolveSafeNovelLayout(sl.Layout, vk, strategy, b.VisualConfig.Layout, slideIdx, total, validLayouts)
 	if opts.KeepLayout && strings.TrimSpace(oldSlide.Layout) != "" {
 		rawLayout = strings.TrimSpace(oldSlide.Layout)
@@ -2751,21 +2799,28 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 		useRef = oldSlide.UseRef
 	}
 
-	return BatchSlidePlan{
-		Index:          slideIdx,
-		Role:           role,
-		VisualKind:     vk,
-		Title:          firstStr(strings.TrimSpace(sl.Title), oldSlide.Title, fmt.Sprintf("第 %d 幕", slideIdx+1)),
-		Theme:          theme,
-		Layout:         rawLayout,
-		CharacterIDs:   cIDs,
-		CharacterLooks: charLooks,
-		PropIDs:        pIDs,
-		SceneID:        sID,
-		SceneVariantID: sVarID,
-		UseRef:         useRef,
-		RefReason:      firstStr(strings.TrimSpace(sl.RefReason), oldSlide.RefReason),
-	}, nil
+	result := BatchSlidePlan{
+		ComicNarration:    oldSlide.ComicNarration,
+		ComicBubble:       oldSlide.ComicBubble,
+		OnScreenDialogues: sl.OnScreenDialogues,
+		OnScreenSFX:       sl.OnScreenSFX,
+		OnScreenKeywords:  sl.OnScreenKeywords,
+		Index:             slideIdx,
+		Role:              role,
+		VisualKind:        vk,
+		Title:             firstStr(strings.TrimSpace(sl.Title), oldSlide.Title, fmt.Sprintf("第 %d 幕", slideIdx+1)),
+		Theme:             theme,
+		Layout:            rawLayout,
+		CharacterIDs:      cIDs,
+		CharacterLooks:    charLooks,
+		PropIDs:           pIDs,
+		SceneID:           sID,
+		SceneVariantID:    sVarID,
+		UseRef:            useRef,
+		RefReason:         firstStr(strings.TrimSpace(sl.RefReason), oldSlide.RefReason),
+	}
+	script.bindSlide(&result, slideIdx, charLookup)
+	return result, nil
 }
 
 // ---------- Vertical Webtoon Long-Strip Stitching Export ----------

@@ -1,0 +1,206 @@
+package server
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/yang0/handraw-client/internal/prompt"
+)
+
+// The script, not the director's summary, owns the words printed on the page.
+// Keep them in reading order, including intentional repetitions.
+type novelLettering struct {
+	kind, speaker, text string
+}
+
+type novelScript struct {
+	annotated string
+	pages     [][]novelLettering
+}
+
+var (
+	scriptCue    = regexp.MustCompile(`(?i)^(?:[\[【](画面|旁白|VO|SFX|音效词?|拟声词|对白|台词)[\]】]|(画面|旁白|SFX|音效词?|拟声词|对白|台词)\s*[:：])\s*[:：]?\s*(.*)$`)
+	scriptSpeech = regexp.MustCompile(`^([\p{L}\p{N}·_]{1,20})(?:[（(][^）)]*[）)])?\s*[:：]\s*(.+)$`)
+	scriptLead   = regexp.MustCompile(`^([\p{L}\p{N}·_]{1,20})[（(]我[；;，,）)]`)
+)
+
+func parseNovelScript(source string, count int) novelScript {
+	if count < 1 || count > 20 || !strings.ContainsAny(source, "[【：:") {
+		return novelScript{}
+	}
+	lines := strings.Split(strings.ReplaceAll(source, "\r\n", "\n"), "\n")
+	var starts []int
+	var cues []novelLettering
+	var positions []int
+	var lead string
+	tagged := false
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if m := scriptLead.FindStringSubmatch(line); m != nil {
+			lead = m[1]
+			continue
+		}
+		var cue novelLettering
+		if m := scriptCue.FindStringSubmatch(line); m != nil {
+			tagged = true
+			line = strings.TrimSpace(m[3])
+			switch strings.ToUpper(firstStr(m[1], m[2])) {
+			case "画面":
+				starts = append(starts, i)
+				continue
+			case "旁白", "VO":
+				cue.kind, cue.text = "旁白框", line
+			case "对白", "台词":
+				cue.kind, cue.text = "对白气泡", line
+			default:
+				cue.kind, cue.text = "音效字", line
+			}
+		}
+		if cue.kind == "" || cue.kind == "对白气泡" {
+			if m := scriptSpeech.FindStringSubmatch(line); m != nil {
+				switch m[1] {
+				case "人物", "角色", "场景", "地点", "时间", "环境", "镜头", "动作", "标题", "道具", "提示", "字幕", "转场", "造型", "人物设定", "场次":
+					continue
+				}
+				cue = novelLettering{"对白气泡", m[1], strings.TrimSpace(m[2])}
+				if cue.speaker == "我" && lead != "" {
+					cue.speaker = lead
+				}
+			}
+		}
+		if cue.text != "" {
+			cues = append(cues, cue)
+			positions = append(positions, i)
+		}
+	}
+	if !tagged || len(cues) == 0 {
+		return novelScript{}
+	}
+	if len(starts) == 0 {
+		starts = positions
+	}
+	// Group adjacent shots when the user chooses fewer pages. Extra pages
+	// can expand an action without printing the same words a second time.
+	pages := make([][]novelLettering, count)
+	pageFor := func(shot int) int { return shot * count / len(starts) }
+	for i, start := range starts {
+		lines[start] = fmt.Sprintf("〔P%d〕%s", pageFor(i)+1, lines[start])
+	}
+	shot := 0
+	for i, cue := range cues {
+		for shot+1 < len(starts) && positions[i] >= starts[shot+1] {
+			shot++
+		}
+		page := pageFor(shot)
+		pages[page] = append(pages[page], cue)
+	}
+	return novelScript{strings.Join(lines, "\n"), pages}
+}
+
+const novelScriptPlanGuide = "改写稿已按〔P页码〕指定每页内容。按标记顺序画对应动作，同页多镜按阅读顺序分格，空余页只展开相邻动作。每页 theme 用40–90字独立写清具体时间地点、人物姓名及外观衣着、可见动作神态与关键物件。原稿的旁白框、对白气泡、音效字会按原文另行排入对应画格，须为全部文字预留可读空间。不要在 theme 复述或改编文字，不添加标题或台词，不输出页码标记。"
+
+func (sc novelScript) planSource(original string) string {
+	if len(sc.pages) == 0 {
+		return original
+	}
+	return sc.annotated
+}
+
+// Keep the existing audio/editor metadata consistent with the script even
+// when a model elides a line or invents its own dialogue during replanning.
+func (sc novelScript) bindSlide(sl *BatchSlidePlan, index int, ids map[string]string) {
+	if len(sc.pages) == 0 {
+		return
+	}
+	sl.OnScreenDialogues, sl.OnScreenSFX, sl.OnScreenKeywords = nil, nil, nil
+	for _, cue := range sc.pages[index] {
+		switch cue.kind {
+		case "对白气泡":
+			sl.OnScreenDialogues = append(sl.OnScreenDialogues, SlideOnScreenDialogue{
+				CharacterName: cue.speaker, CharacterID: ids[strings.ToLower(cue.speaker)], Line: cue.text,
+			})
+		case "音效字":
+			sl.OnScreenSFX = append(sl.OnScreenSFX, cue.text)
+		}
+	}
+}
+
+// Used for preview and actual generation, including existing saved storyboards.
+type novelPageCopy struct {
+	Source string         `json:"source"`
+	Count  int            `json:"count"`
+	Slide  BatchSlidePlan `json:"slide"`
+}
+
+func (page novelPageCopy) instruction(narration, bubble bool) (string, bool, bool) {
+	sl := page.Slide
+	if prompt.HasExplicitNoTextIntent(slideUnifiedTheme(sl)) {
+		return "", false, false
+	}
+	if sl.Index < 0 || sl.Index >= page.Count {
+		return "", narration, bubble
+	}
+	sc := parseNovelScript(page.Source, page.Count)
+	var cues []novelLettering
+	if len(sc.pages) > 0 {
+		cues = sc.pages[sl.Index]
+	} else {
+		for _, d := range sl.OnScreenDialogues {
+			cues = append(cues, novelLettering{"对白气泡", d.CharacterName, d.Line})
+		}
+		for _, fx := range sl.OnScreenSFX {
+			cues = append(cues, novelLettering{"音效字", "", fx})
+		}
+	}
+	var out []string
+	var hasNarration, hasBubble bool
+	for _, cue := range cues {
+		if (cue.kind == "旁白框" && !narration) || (cue.kind != "旁白框" && !bubble) {
+			continue
+		}
+		label := cue.kind
+		if cue.speaker != "" {
+			label += "（指向" + cue.speaker + "）"
+		}
+		text := strings.TrimSpace(cue.text)
+		if cue.kind == "音效字" {
+			if i := strings.IndexAny(text, "（("); i > 0 {
+				text = strings.TrimSpace(text[:i])
+			}
+		}
+		if text != "" {
+			hasNarration = hasNarration || cue.kind == "旁白框"
+			hasBubble = hasBubble || cue.kind != "旁白框"
+			out = append(out, label+"：「"+text+"」")
+		}
+	}
+	if len(out) == 0 {
+		if len(sc.pages) > 0 {
+			return "【本页为无字剧情画面】只画动作与环境，不添加旁白、气泡、音效字或标题。", false, false
+		}
+		return "", narration, bubble
+	}
+	if len(sc.pages) > 0 {
+		narration, bubble = hasNarration, hasBubble
+	}
+	return "【本页必须画出的文字】按阅读顺序逐条原样写入画面，保留标点，不省略、不改写、不另编标题或文案。只印每条最外层「」内的原文，不印标签、说话人名或外层引号。旁白用独立矩形框，长句可分框换行；对白用尾端指向说话人的气泡；音效字紧贴发声动作。文字清晰，不遮挡脸和关键物件。\n" + strings.Join(out, "\n"), narration, bubble
+}
+
+// Auto copywriting is independent of the explicitly scripted lettering.
+// The generic graphic-text suffix asks the model to invent titles and slogans.
+func novelGraphicMode(autoCopy bool) string {
+	if autoCopy {
+		return "graphic-text"
+	}
+	return "pure-image"
+}
+
+func slideSeriesContext(b *XHSBatchDoc, it BatchTopicItem, index int) string {
+	if NormalizeWorkflowKind(b.WorkflowKind) == WorkflowKindNovelPromo {
+		// The generic series hint calls P1 a title poster and the last page a
+		// summary. Neither is appropriate for a continuous comic.
+		return ""
+	}
+	return buildSlideSeriesContext(it, index)
+}

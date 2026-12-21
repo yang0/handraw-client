@@ -40,12 +40,20 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 	}
 	var body struct {
 		prompt.Input
-		GalleryRefs []GalleryRef `json:"galleryRefs,omitempty"`
+		NovelPage   *novelPageCopy `json:"novelPage,omitempty"`
+		GalleryRefs []GalleryRef   `json:"galleryRefs,omitempty"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
 	in := body.Input
+	var lettering string
+	if body.NovelPage != nil {
+		lettering, in.ComicNarration, in.ComicBubble = body.NovelPage.instruction(in.ComicNarration, in.ComicBubble)
+		if lettering != "" {
+			in.Extra = strings.TrimSpace(in.Extra + "\n\n" + lettering)
+		}
+	}
 	if len(body.GalleryRefs) > 0 {
 		gctx := s.resolveGalleryRefs(r.Context(), body.GalleryRefs)
 		if in.Style == "" && gctx.Style != "" {
@@ -158,6 +166,9 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 		base := strings.TrimSpace(localIn.Theme)
 		if s.isComicStoryboardLayout(r.Context(), in.Layout) {
 			base += prompt.ComicStoryboardTags(s.Rules(), localIn.ComicNarration, localIn.ComicBubble)
+		}
+		if lettering != "" {
+			base += "\n\n" + lettering
 		}
 		res = prompt.Result{Primary: base, Zh: base}
 	}

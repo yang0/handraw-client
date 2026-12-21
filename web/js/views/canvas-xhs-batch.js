@@ -75,6 +75,7 @@ function effectiveSlideThemeForPreview(sl, sIdx, totalSlides = 0, topic = "", wo
   const isNovel = String(workflowKind || "").trim().toLowerCase() === "novel_promo";
   if (isCoverSlide(sl, sIdx)) {
     if (isNovel) {
+      if (sl.visualKind === "comic_panel" || sl.layout?.startsWith("SB-")) return base;
       return base.includes("封面") ? base : `小说推文悬念封面：${base}`;
     }
     return base.includes("小红书封面") ? base : `小红书封面图：${base}`;
@@ -757,6 +758,8 @@ export function createXhsBatchController({
       const novelBible = buildNovelBibleFromNode(bNode, sNode, runnerNode);
       const defImgCnt = clampInt(sNode?.defaultImageCount, 1, 20, 7);
       const visualConfig = collectBatchVisualConfig(runnerNode, null);
+      visualConfig.comicGraphicText = runnerNode.comicGraphicText === true;
+      visualConfig.mode = visualConfig.comicGraphicText ? "graphic-text" : "pure-image";
       const canonicalBibleStyle = String(bNode?.style || novelBible?.style || runnerNode.style1 || "").trim();
       if (canonicalBibleStyle) {
         visualConfig.style1 = canonicalBibleStyle;
@@ -773,6 +776,12 @@ export function createXhsBatchController({
         defaultRatio: runnerNode.ratio || "3:4",
         defaultImageCount: defImgCnt,
       };
+      // A one-episode adaptation can have an older, abbreviated AI synopsis.
+      // Never substitute an entire chapter for a multi-episode excerpt.
+      const script = sNode?.episodes?.length === 1 &&
+        (sNode.sourceMode === "script" || sNode.novelStudioRef?.useAdaptation) &&
+        /^(?:\s*)[【\[](?:画面|旁白|SFX|音效)[】\]]/im.test(sNode.novelText || "")
+        ? sNode.novelText : "";
       const items = (sNode?.episodes || []).map((ep, idx) => ({
         id: ep.id,
         index: idx,
@@ -780,7 +789,7 @@ export function createXhsBatchController({
         sourceLabel: String(ep.sourceLabel || "").trim(),
         openingHook: String(ep.openingHook || "").trim(),
         angle: String(ep.angle || "").trim(),
-        sourceExcerpt: String(ep.sourceExcerpt || "").trim(),
+        sourceExcerpt: String(script || ep.sourceExcerpt || "").trim(),
         payoff: String(ep.payoff || "").trim(),
         cliffhanger: String(ep.cliffhanger || "").trim(),
         suspense: String(ep.suspense || "").trim(),
@@ -2976,8 +2985,9 @@ export function createXhsBatchController({
       const styleCode = cur.styleOverride || cur.resolvedStyle || vc.style1 || b.persona?.defaultStyle || "";
       const layoutCode = sl.layout || vc.layout || b.persona?.defaultLayout || "";
       const ratio = vc.ratio || b.persona?.defaultRatio || "3:4";
-      const mode = vc.mode || "graphic-text";
-      const isComicLay = mode !== "pure-image" && isComicStoryboardLayout(layoutCode, catalog?.layouts);
+      const novel = isNovelPromo();
+      const mode = novel ? (vc.comicGraphicText ? "graphic-text" : "pure-image") : (vc.mode || "graphic-text");
+      const isComicLay = novel || (mode !== "pure-image" && isComicStoryboardLayout(layoutCode, catalog?.layouts));
       const defaultNarr = !isNovelPromo();
       const payload = {
         style: styleCode,
@@ -2995,6 +3005,8 @@ export function createXhsBatchController({
         tone: vc.tone || "",
         mood: vc.mood || "",
         theme: effTheme,
+        novelPage: novel ? { source: cur.sourceExcerpt || "", count: cur.planSlides.length, slide: { ...sl, index: sIdx } } : undefined,
+        suppressGraphicTextSuffix: novel && !vc.comicGraphicText,
         ratio,
         mode,
         extra: vc.whitespace ? `留白程度：${vc.whitespace}` : "",
@@ -3005,11 +3017,11 @@ export function createXhsBatchController({
         const assembled = promptObj.primary || promptObj.zh || promptObj.en || effTheme;
         const body = el("div", { class: "col", style: { gap: "10px" } },
           el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-            isCoverSlide(sl, sIdx) ? el("span", { class: "badge badge-accent" }, "📕 小红书封面图") : el("span", { class: "badge" }, `P${sIdx + 1}`),
+            !novel && isCoverSlide(sl, sIdx) ? el("span", { class: "badge badge-accent" }, "📕 小红书封面图") : el("span", { class: "badge" }, `P${sIdx + 1}`),
             styleCode ? el("span", { class: "badge" }, `画风 ${styleCode}`) : null,
             layoutCode ? el("span", { class: "badge" }, `图型 ${layoutCode}`) : null,
             el("span", { class: "badge" }, `比例 ${ratio}`),
-            el("span", { class: "badge" }, mode === "pure-image" ? "纯图" : "图文一体")
+            el("span", { class: "badge" }, mode === "pure-image" ? (novel ? "图文模式关 · 按分镜配字" : "纯图") : "图文一体")
           ),
           res?.siteModelOnlyNotice
             ? el("p", { class: "muted", style: { margin: 0, fontSize: "12px", color: "var(--accent)" } }, res.siteModelOnlyNotice)
@@ -3865,8 +3877,8 @@ export function createXhsBatchController({
                 selected: slideEffLayout,
                 onPick: (picked) => {
                   sl.layout = picked || "";
-                  if (isComicStoryboardLayout(picked, catalog?.layouts)) {
-                    if (typeof sl.comicNarration !== "boolean") sl.comicNarration = !isNovelPromo();
+                  if (!isNovelPromo() && isComicStoryboardLayout(picked, catalog?.layouts)) {
+                    if (typeof sl.comicNarration !== "boolean") sl.comicNarration = true;
                     if (typeof sl.comicBubble !== "boolean") sl.comicBubble = true;
                   }
                   markTopicDirty(cur.id);
@@ -3877,7 +3889,7 @@ export function createXhsBatchController({
           }, slideEffLayout ? `📐 ${slideEffLayout}${slideLayObj ? " " + resourceName(slideLayObj) : ""}` : "📐 自动图型");
 
           let slideComicBar = null;
-          if (isComicStoryboardLayout(slideEffLayout, catalog?.layouts)) {
+          if (isNovelPromo() || isComicStoryboardLayout(slideEffLayout, catalog?.layouts)) {
             const defNarr = !isNovelPromo();
             const effNarr = typeof sl.comicNarration === "boolean"
               ? sl.comicNarration
@@ -3914,7 +3926,7 @@ export function createXhsBatchController({
               el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "漫画分镜："),
               el("label", {
                 class: "pc-comic-param-chk",
-                title: "关闭时不画小字讲解旁白框（社媒卡不受影响）；勾选后恢复绘制旁白陈述文字框",
+                title: "控制本页的旁白框，改写稿中的旁白按原文绘制",
               }, narrChk, el("span", null, "讲解/旁白文字")),
               el("label", {
                 class: "pc-comic-param-chk",

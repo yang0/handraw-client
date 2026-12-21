@@ -1003,7 +1003,7 @@ func (r *XHSBatchRunner) GenerateSingleSlide(ctx context.Context, batchID, topic
 		OutputRelDir:    batchOutputRelDir(&snap),
 		OutputSubDir:    fmt.Sprintf("%02d_%s", it.Index+1, topicSub),
 		SubRun:          len(it.PlanSlides) > 1 || strings.TrimSpace(it.RunID) != "",
-		SeriesOutline:   buildSlideSeriesContext(it, slideIdx),
+		SeriesOutline:   slideSeriesContext(&snap, it, slideIdx),
 		Items:           []generateItem{item},
 	}
 
@@ -2749,11 +2749,22 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int, coverAn
 	}
 	ratio := firstStr(b.VisualConfig.Ratio, b.Persona.DefaultRatio, "3:4")
 	mode := firstStr(b.VisualConfig.Mode, "graphic-text")
+	comicNarr, comicBub := resolveSlideComicFlags(b, sl)
 	var extraParts []string
 	if b.VisualConfig.Whitespace != "" {
 		extraParts = append(extraParts, "留白程度："+b.VisualConfig.Whitespace)
 	}
 	var slideSpecs []generateItemRef
+	if isNovel {
+		mode = novelGraphicMode(b.VisualConfig.ComicGraphicText)
+		sl.Index = sIdx
+		page := novelPageCopy{Source: it.SourceExcerpt, Count: len(it.PlanSlides), Slide: sl}
+		var directive string
+		directive, comicNarr, comicBub = page.instruction(comicNarr, comicBub)
+		if directive != "" {
+			extraParts = append(extraParts, directive)
+		}
+	}
 	if isNovel && b.NovelBible != nil {
 		novelSpecs, anchorBlock := assembleNovelSlideRefsAndAnchors(b.NovelBible, sl, sIdx, firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
 		slideSpecs = append(slideSpecs, novelSpecs...)
@@ -2796,24 +2807,24 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int, coverAn
 		}
 	}
 	slotIdx := sIdx
-	comicNarr, comicBub := resolveSlideComicFlags(b, sl)
 	return generateItem{
-		Theme:          effectiveSlideThemeForGeneration(sl, sIdx, len(it.PlanSlides), it.Topic, b.WorkflowKind),
-		Text:           "", // unified into Theme so prompt.Build assembles structured fields like Create tab (#307)
-		Style:          it.ResolvedStyle,
-		Style2:         b.VisualConfig.Style2,
-		Layout:         layout,
-		Color:          b.VisualConfig.Color,
-		Tone:           b.VisualConfig.Tone,
-		Mood:           b.VisualConfig.Mood,
-		Ratio:          ratio,
-		Mode:           mode,
-		ComicNarration: comicNarr,
-		ComicBubble:    comicBub,
-		Extra:          strings.Join(extraParts, "\n\n"),
-		SlotIndex:      &slotIdx,
-		Refs:           slideRefs,
-		RefSpecs:       slideSpecs,
+		SuppressGraphicTextSuffix: isNovel && !b.VisualConfig.ComicGraphicText,
+		Theme:                     effectiveSlideThemeForGeneration(sl, sIdx, len(it.PlanSlides), it.Topic, b.WorkflowKind),
+		Text:                      "", // unified into Theme so prompt.Build assembles structured fields like Create tab (#307)
+		Style:                     it.ResolvedStyle,
+		Style2:                    b.VisualConfig.Style2,
+		Layout:                    layout,
+		Color:                     b.VisualConfig.Color,
+		Tone:                      b.VisualConfig.Tone,
+		Mood:                      b.VisualConfig.Mood,
+		Ratio:                     ratio,
+		Mode:                      mode,
+		ComicNarration:            comicNarr,
+		ComicBubble:               comicBub,
+		Extra:                     strings.Join(extraParts, "\n\n"),
+		SlotIndex:                 &slotIdx,
+		Refs:                      slideRefs,
+		RefSpecs:                  slideSpecs,
 	}
 }
 
@@ -3012,7 +3023,7 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 	if topicSub == "" {
 		topicSub = fmt.Sprintf("笔记%02d", it.Index+1)
 	}
-	seriesOutline := buildSlideSeriesContext(it, -1)
+	seriesOutline := slideSeriesContext(b, it, -1)
 	coverAnchorPath := ""
 	if len(resolved) > 0 && resolved[0] != nil && resolved[0].Status == "done" && resolved[0].Path != "" {
 		coverAnchorPath = resolved[0].Path
@@ -3042,7 +3053,7 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 			OutputRelDir:    batchOutputRelDir(b),
 			OutputSubDir:    fmt.Sprintf("%02d_%s", it.Index+1, topicSub),
 			SubRun:          strings.TrimSpace(it.RunID) != "",
-			SeriesOutline:   buildSlideSeriesContext(it, 0),
+			SeriesOutline:   slideSeriesContext(b, it, 0),
 			Items:           []generateItem{coverItem},
 		}
 		coverRes, cErr := r.s.executeGenerate(ctx, coverReq)

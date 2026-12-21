@@ -1193,6 +1193,7 @@ type autopilotLaunchParams struct {
 	FormatStrategy    string
 	Layout            string
 	Ratio             string
+	ComicGraphicText  bool
 	ComicNarration    bool
 	ComicBubble       bool
 	NarrativePOV      string
@@ -1710,14 +1711,15 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 			AutoRenderVideo: p.AutoRenderVideo,
 			VideoConfig:     &vCfg,
 			VisualConfig: BatchVisualConfig{
-				ModelRef:       p.ImageModelRef,
-				Resolution:     p.Resolution,
-				Style1:         firstStr(chapterBible.Style, p.Style),
-				Layout:         firstStr(p.Layout, "SB-002"),
-				Ratio:          firstStr(p.Ratio, "3:4"),
-				ComicNarration: &comicNarrVal,
-				ComicBubble:    &comicBubVal,
-				IPRefMode:      "auto",
+				ModelRef:         p.ImageModelRef,
+				Resolution:       p.Resolution,
+				Style1:           firstStr(chapterBible.Style, p.Style),
+				Layout:           firstStr(p.Layout, "SB-002"),
+				Ratio:            firstStr(p.Ratio, "3:4"),
+				ComicGraphicText: p.ComicGraphicText,
+				ComicNarration:   &comicNarrVal,
+				ComicBubble:      &comicBubVal,
+				IPRefMode:        "auto",
 			},
 			CopyConfig: BatchCopyConfig{
 				Platform: "xiaohongshu",
@@ -1893,6 +1895,7 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 		FormatStrategy    string            `json:"formatStrategy"`
 		Layout            string            `json:"layout"`
 		Ratio             string            `json:"ratio"`
+		ComicGraphicText  bool              `json:"comicGraphicText"`
 		ComicNarration    *bool             `json:"comicNarration"`
 		ComicBubble       *bool             `json:"comicBubble"`
 		NarrativePOV      string            `json:"narrativePov"`
@@ -2103,6 +2106,7 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 		FormatStrategy:    strings.TrimSpace(req.FormatStrategy),
 		Layout:            strings.TrimSpace(req.Layout),
 		Ratio:             strings.TrimSpace(req.Ratio),
+		ComicGraphicText:  req.ComicGraphicText,
 		ComicNarration:    comicNarr,
 		ComicBubble:       comicBub,
 		NarrativePOV:      pov,
