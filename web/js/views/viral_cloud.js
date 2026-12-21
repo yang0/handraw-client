@@ -36,9 +36,104 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
   let page = 1;
   let statusFilter = "all";
   let categoryFilter = initialCategory || "all";
+  let dateFilter = "";
   let loading = true;
   let error = "";
   let data = null;
+
+  const fmtLocalDay = (d) => {
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  };
+  const todayObj = new Date();
+  const minDateObj = new Date(todayObj.getTime() - 180 * 86400 * 1000);
+  const maxDateStr = fmtLocalDay(todayObj);
+  const minDateStr = fmtLocalDay(minDateObj);
+
+  const openSnapshotReplayModal = (rowMeta) => {
+    const wrap = el("div", { class: "col", style: { gap: "10px", maxHeight: "68vh", overflowY: "auto" } },
+      el("div", { class: "muted", style: { fontSize: "12.5px", padding: "18px 0", textAlign: "center" } }, "正在免费读取服务端归档的历史快照…")
+    );
+    let snapDlg = null;
+    let snapData = null;
+    const copyBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      disabled: true,
+      onClick: async () => {
+        if (!snapData) return;
+        try {
+          await navigator.clipboard.writeText(JSON.stringify(snapData.items || [], null, 2));
+          toast("✓ 已复制历史快照 JSON");
+        } catch {
+          toast("复制失败，请手动选中复制");
+        }
+      },
+    }, "复制 JSON");
+    const footBar = el("div", { class: "row", style: { justifyContent: "space-between", width: "100%", gap: "8px" } },
+      copyBtn,
+      el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => snapDlg?._closeSelf?.() }, "关闭")
+    );
+    const bodyWrap = el("div", { class: "col", style: { gap: "10px" } }, wrap, footBar);
+    snapDlg = showStackedModal(`🕘 历史快照 · ${rowMeta.label || rowMeta.action}`, bodyWrap, [], {
+      hideFooter: true,
+      className: "modal-cloud-billing",
+    });
+    api("GET", `/api/viral/cloud/history/${encodeURIComponent(rowMeta.id)}/snapshot`)
+      .then((res) => {
+        snapData = res;
+        copyBtn.disabled = false;
+        clear(wrap);
+        const list = Array.isArray(res?.items) ? res.items : [];
+        wrap.append(
+          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+            el("span", { class: "vr-cloud-pill is-free" }, "✓ 历史免费回放 · ¥0.00（未调用红狐）"),
+            el("span", { class: "vr-cloud-pill" }, `共 ${res?.itemCount ?? list.length} 条`),
+            res?.fetchedAt ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, `抓取于 ${fmtTimeShort(res.fetchedAt)}`) : null
+          ),
+          res?.paramsSummary ? el("div", { class: "muted", style: { fontSize: "12px" } }, `查询参数：${res.paramsSummary}`) : null
+        );
+        if (!list.length) {
+          wrap.append(el("div", { class: "muted", style: { fontSize: "12.5px", padding: "12px 0" } }, "该次历史快照返回为空列表。"));
+          return;
+        }
+        const rowsEl = el("div", { class: "vr-cloud-acc-list", style: { gap: "6px" } });
+        list.slice(0, 100).forEach((entry, idx) => {
+          const title = String(entry?.title || entry?.name || entry?.nickname || entry?.keyword || entry?.content || `条目 ${idx + 1}`).slice(0, 120);
+          const author = String(entry?.authorName || entry?.author || entry?.accountName || entry?.nickname || "").trim();
+          const link = String(entry?.url || entry?.link || entry?.articleUrl || entry?.noteUrl || entry?.shareUrl || "").trim();
+          const metrics = [
+            entry?.readNum ? `阅读 ${entry.readNum}` : "",
+            entry?.viewNum || entry?.views ? `播放 ${entry.viewNum || entry.views}` : "",
+            entry?.likeNum || entry?.likes ? `赞 ${entry.likeNum || entry.likes}` : "",
+            entry?.collectNum || entry?.collects ? `藏 ${entry.collectNum || entry.collects}` : "",
+            entry?.commentNum || entry?.comments ? `评 ${entry.commentNum || entry.comments}` : "",
+            entry?.shareNum || entry?.shares ? `转 ${entry.shareNum || entry.shares}` : "",
+          ].filter(Boolean).join(" · ");
+          rowsEl.append(
+            el("div", { class: "vr-cloud-acc-row", style: { alignItems: "flex-start", padding: "8px 10px", gap: "8px" } },
+              el("div", { class: "col", style: { gap: "3px", minWidth: 0, flex: 1 } },
+                el("strong", { style: { fontSize: "12.5px", lineHeight: "1.4" } }, `${idx + 1}. ${title}`),
+                (author || metrics)
+                  ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, [author, metrics].filter(Boolean).join(" · "))
+                  : null
+              ),
+              /^https?:\/\//i.test(link)
+                ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(link) }, "打开 ↗")
+                : null
+            )
+          );
+        });
+        wrap.append(rowsEl);
+        if (list.length > 100) {
+          wrap.append(el("div", { class: "muted", style: { fontSize: "11.5px", textAlign: "center" } }, `仅预览前 100 条，共 ${list.length} 条（可点下方「复制 JSON」获取全部）`));
+        }
+      })
+      .catch((err) => {
+        clear(wrap);
+        wrap.append(el("div", { class: "vr-cloud-err" }, err?.message || "读取历史快照失败"));
+      });
+  };
 
   const cleanBase = String(siteBase || "https://handraw-style.com").replace(/\/+$/, "");
   const webBillingUrl = `${cleanBase}/?view=wallet&tab=viral-usage`;
@@ -82,6 +177,7 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
           status: statusFilter,
           category: categoryFilter,
         });
+        if (dateFilter) sp.set("date", dateFilter);
         data = await api("GET", `/api/viral/cloud/history?${sp.toString()}`);
       }
     } catch (err) {
@@ -142,7 +238,7 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
             onClick: () => { if (statusFilter !== k) { statusFilter = k; page = 1; void load(); } },
           }, lbl))
         ),
-        el("div", { class: "row", style: { gap: "4px" } },
+        el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } },
           ...catTabs.map(([k, lbl]) => el("button", {
             type: "button",
             class: "vr-sample-chip" + (categoryFilter === k ? " is-active" : ""),
@@ -151,6 +247,38 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
         )
       )
     );
+
+    if (!isAudio) {
+      const availDates = Array.isArray(data?.availableDates) ? data.availableDates : [];
+      const dateIn = el("input", {
+        type: "date",
+        class: "input input-sm",
+        value: dateFilter,
+        min: minDateStr,
+        max: maxDateStr,
+        "aria-label": "按天筛选历史记录（近180天）",
+        style: { width: "138px", padding: "3px 6px", fontSize: "12px" },
+        onChange: (e) => {
+          dateFilter = String(e.currentTarget.value || "").trim();
+          page = 1;
+          void load();
+        },
+      });
+      shell.append(
+        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center", flexShrink: 0 } },
+          el("span", { class: "muted", style: { fontSize: "11.5px" } }, "按天查（近180天）："),
+          dateIn,
+          dateFilter
+            ? el("button", { type: "button", class: "vr-sample-chip", onClick: () => { dateFilter = ""; page = 1; void load(); } }, "清除日期")
+            : null,
+          ...availDates.slice(0, 6).map((d) => el("button", {
+            type: "button",
+            class: "vr-sample-chip" + (dateFilter === d ? " is-active" : ""),
+            onClick: () => { dateFilter = d; page = 1; void load(); },
+          }, d.slice(5)))
+        )
+      );
+    }
 
     if (error) {
       shell.append(el("div", { class: "vr-billing-state" }, el("div", { class: "vr-cloud-err" }, error)));
@@ -191,13 +319,24 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
             ),
             el("span", { class: "muted", style: { fontSize: "11.5px" } }, subText)
           ),
-          el("strong", {
-            style: {
-              fontSize: "13px",
-              whiteSpace: "nowrap",
-              color: isZero ? "#176037" : "var(--ink)",
-            },
-          }, amtText)
+          el("div", { class: "col", style: { alignItems: "flex-end", gap: "4px", flexShrink: 0 } },
+            el("strong", {
+              style: {
+                fontSize: "13px",
+                whiteSpace: "nowrap",
+                color: isZero ? "#176037" : "var(--ink)",
+              },
+            }, amtText),
+            (!isAudio && it.hasSnapshot)
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  style: { fontSize: "11px", padding: "2px 8px" },
+                  title: "免费回放本次历史快照（¥0，不调红狐）",
+                  onClick: () => openSnapshotReplayModal(it),
+                }, it.itemCount > 0 ? `免费回看 (${it.itemCount})` : "免费回看")
+              : null
+          )
         )
       );
     }
