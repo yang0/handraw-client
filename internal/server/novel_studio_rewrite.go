@@ -203,6 +203,27 @@ func buildCastRosterPromptForText(chars []NovelCharacter, origText string) strin
 	return "【本章涉及/核心角色（严禁擅自改名或违背基本设定）】\n" + strings.Join(lines, "\n")
 }
 
+// If the model omits the handoff, carry the end of the spoken story forward
+// instead of the title, wardrobe and scene setup at the start of the script.
+func promoSpokenTail(body string) string {
+	script := parseNovelScript(body, 1)
+	if len(script.pages) == 0 {
+		return ""
+	}
+	var lines []string
+	for _, cue := range script.pages[0] {
+		switch cue.kind {
+		case "旁白框", "对白气泡":
+			lines = append(lines, cue.text)
+		}
+	}
+	tail := []rune(strings.Join(lines, " "))
+	if len(tail) > 120 {
+		return "…" + string(tail[len(tail)-119:])
+	}
+	return string(tail)
+}
+
 // makeChapterTailHandoff builds a lightweight continuity cue from the previous chapter's outline
 // summary and tail text so concurrent batch rewrite workers do not have to wait serially (#677).
 func makeChapterTailHandoff(outline map[string]NovelOutlineEntry, prevKey, prevOrigText string) string {
@@ -319,7 +340,7 @@ func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleR
 		sys.WriteString(novelRewriteDeAIOverlay + "\n")
 	}
 	if skill.ID == "first_person_hook" || effFormat == "promo_script" {
-		sys.WriteString("\n【叙事视角（强制）】严格使用第一人称「我」（即使原作是第三人称，也必须彻底改写为「我」的亲历视角；严禁用主角的第三人称姓名称呼自己，仅在场头 `人物：` 行写 `主角名（我）` 绑定角色）。\n")
+		sys.WriteString("\n【叙事视角（强制）】口播中始终以「我」讲亲历的故事。角色可自然叫出我的名字。人物表和画面描述按格式使用角色本名。\n")
 	} else if recipe.NarrativePOV != "" {
 		sys.WriteString("\n【叙事视角参考】" + recipe.NarrativePOV + "\n")
 	}
@@ -332,6 +353,12 @@ func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleR
 	}
 	if roster := buildCastRosterPromptForText(kitChars, origText); roster != "" {
 		sys.WriteString("\n" + roster + "\n")
+	}
+	if skill.ID == "first_person_hook" || effFormat == "promo_script" {
+		sys.WriteString(`
+【交稿前只读旁白和对白】
+在心中连读全文，跳过所有视觉说明、音效、角色标签和章末摘要。逐场检查：何时何地？谁在场，谁对谁说话？我为何这样做，结果怎样，又为何转到下一场？若需要回看画面、场头或上一章摘要才能答出，就在事情发生处用一句自然的旁白或对白补足原作已有的信息。闪回要能听出从何时进入、何时回到当下。悬念的触发事件必须听得见。保留原作刻意隐瞒的真相，禁止为补背景虚构细节。只交修正后的成稿，不输出检查过程。
+`)
 	}
 	sys.WriteString(`
 最后注意：不要用 Markdown 代码块包裹整篇输出；不要输出「好的，以下是改写后的内容」之类寒暄。
@@ -384,6 +411,9 @@ func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleR
 		if utf8.RuneCountInString(handoff) > 120 {
 			handoff = string([]rune(handoff)[:120])
 		}
+	}
+	if handoff == "" && effFormat == "promo_script" {
+		handoff = promoSpokenTail(bodyOut)
 	}
 	if handoff == "" {
 		handoff = makeSnippetLead(bodyOut, 65)
