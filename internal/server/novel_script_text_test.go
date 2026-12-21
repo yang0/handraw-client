@@ -133,7 +133,7 @@ func TestNovelScriptPreviewAndGeneration(t *testing.T) {
 				t.Fatalf("missing %q in %s", word, body)
 			}
 		}
-		for _, word := range []string{"滋啦", "旧稿声", "压低声音", "手拍桌子", "[旁白]", "[SFX]", "图文模式：", "封面主卡", "悬念封面"} {
+		for _, word := range []string{"滋啦", "旧稿声", "压低声音", "手拍桌子", "[旁白]", "[SFX]", "图文模式：", "封面主卡", "悬念封面", "旁白用独立矩形框", "长句可分框换行"} {
 			if strings.Contains(body, word) {
 				t.Fatalf("unexpected %q in %s", word, body)
 			}
