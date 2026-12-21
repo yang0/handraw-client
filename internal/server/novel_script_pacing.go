@@ -40,7 +40,7 @@ func promoCuts(cues []novelLettering) []promoPause {
 				penalty = -1
 			case strings.ContainsRune("。！？!?；;…", r):
 				penalty = 1
-			case strings.ContainsRune("，、：—", r) && penalty < 0:
+			case r == '，' && penalty < 0:
 				penalty = 4
 			case strings.ContainsRune(",.", r) && (off+1 == len(cue.text) || cue.text[off+1] < '0' || cue.text[off+1] > '9'):
 				penalty = 4
@@ -77,10 +77,6 @@ func promoCuts(cues []novelLettering) []promoPause {
 		pauses = pauses[best+1:]
 	}
 	return cuts
-}
-
-func pacePromoScript(source string) string {
-	return scanNovelScript(source).pacedText(source)
 }
 
 func (sc novelScriptLines) draftLength(source string) int {
@@ -127,43 +123,53 @@ func (sc novelScriptLines) extraCuts() []promoPause {
 	return cuts
 }
 
-// When the writer missed a cut, leave the actual action design to the comic
-// planner. Avoid inventing plot facts or paraphrasing words that must be read.
-func (sc novelScriptLines) pacedText(source string) string {
+// Split only the planner's copy of the spoken tracks. An extra beat starts
+// directly on a cue; only the writer can supply an actual visual direction.
+func (sc novelScriptLines) planningBeats() novelScriptLines {
 	cuts := sc.extraCuts()
 	if len(cuts) == 0 {
-		return source
+		return sc
 	}
-	for i := 0; i < len(cuts); {
-		idx := cuts[i].cue
-		line, cue := sc.positions[idx], sc.cues[idx]
-		raw := sc.lines[line]
-		start := strings.LastIndex(raw, cue.text)
-		if start < 0 {
-			return source
+	result := novelScriptLines{visualRefs: sc.visualRefs}
+	shot, cue := 0, 0
+	for i, raw := range sc.lines {
+		if shot < len(sc.starts) && sc.starts[shot] == i {
+			result.starts = append(result.starts, len(result.lines))
+			shot++
 		}
-		var out strings.Builder
+		if cue >= len(sc.positions) || sc.positions[cue] != i {
+			result.lines = append(result.lines, raw)
+			continue
+		}
+		c := sc.cues[cue]
+		prefix := strings.TrimSuffix(strings.TrimSpace(raw), c.text)
 		from := 0
-		for ; i < len(cuts) && cuts[i].cue == idx; i++ {
-			off := cuts[i].offset
-			if off > 0 {
-				out.WriteString(raw[from : start+off])
-				out.WriteByte('\n')
-				from = start + off
-			}
-			focus := "随本段旁白推进动作，突出此刻发生的变化。"
-			if cue.speaker != "" {
-				focus = "突出" + cue.speaker + "说出这句话时的神情与动作。"
-			} else if i%2 == 1 {
-				focus = "随本段旁白转向现场人物的反应或关键物件的变化。"
-			}
-			out.WriteString("[画面] 续镜，" + focus + "\n")
-			if off > 0 {
-				out.WriteString(raw[:start])
-			}
+		emit := func(end int) {
+			part := c
+			part.text = strings.TrimSpace(c.text[from:end])
+			result.positions = append(result.positions, len(result.lines))
+			result.lines = append(result.lines, prefix+part.text)
+			result.cues = append(result.cues, part)
+			from = end
 		}
-		out.WriteString(raw[from:])
-		sc.lines[line] = out.String()
+		for len(cuts) > 0 && cuts[0].cue == cue {
+			if cuts[0].offset > from {
+				emit(cuts[0].offset)
+			}
+			result.starts = append(result.starts, len(result.lines))
+			cuts = cuts[1:]
+		}
+		emit(len(c.text))
+		cue++
 	}
-	return strings.Join(sc.lines, "\n")
+	return result
+}
+
+// Older builds inserted these exact stock directions between fragments of
+// speech. They carry no scene information. Never erase a user-written shot
+// merely because it starts with the same word.
+func isLegacyPromoFiller(direction string) bool {
+	return direction == "续镜，随本段旁白推进动作，突出此刻发生的变化。" ||
+		direction == "续镜，随本段旁白转向现场人物的反应或关键物件的变化。" ||
+		(strings.HasPrefix(direction, "续镜，突出") && strings.HasSuffix(direction, "说出这句话时的神情与动作。"))
 }

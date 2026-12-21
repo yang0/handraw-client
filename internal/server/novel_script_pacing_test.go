@@ -11,19 +11,24 @@ import (
 	"unicode"
 )
 
-func sparsePromoFixture() string {
+func promoFixture(dense bool) string {
 	const sentence = "我走到三号窗口前，发现柜台上还放着那张已经盖章的回执。"
-	return "## 场1 内 · 大厅 · 黄昏\n人物：\n林遥（我；白衣）\n场景：大厅。\n" +
-		"[画面] 林遥走向窗口。\n[旁白] " + strings.Repeat(sentence, 7) +
-		"\n[SFX] 啪！（拍桌子）\n[画面] 林遥抬头。\n我：" + strings.Repeat(sentence, 7) +
-		"\n[画面] 办事员接过单子。\n办事员（低声）：" + strings.Repeat(sentence, 6)
+	track := func(shot, label string, n int) string {
+		header := "[画面] " + shot + "\n" + label
+		if dense {
+			return strings.Repeat(header+sentence+"\n", n)
+		}
+		return header + strings.Repeat(sentence, n) + "\n"
+	}
+	return strings.TrimSpace("## 场1 内 · 大厅 · 黄昏\n人物：\n林遥（我；白衣）\n场景：大厅。\n" +
+		track("林遥走向窗口。", "[旁白] ", 7) + "[SFX] 啪！（拍桌子）\n" +
+		track("林遥抬头。", "我：", 7) + track("办事员接过单子。", "办事员（低声）：", 6))
 }
 
 func TestNovelScriptPacing(t *testing.T) {
-	src := sparsePromoFixture()
-	paced := pacePromoScript(src)
-	if scanNovelScript(src).comicPages() != 20 || strings.Count(paced, "[画面]") != 20 || pacePromoScript(paced) != paced {
-		t.Fatalf("wrong number of shots or not idempotent: %s", paced)
+	src, paced := promoFixture(false), promoFixture(true)
+	if scanNovelScript(src).comicPages() != 20 || scanNovelScript(paced).comicPages() != 20 {
+		t.Fatal("sparse or dense page count")
 	}
 	for _, text := range []string{src, paced} {
 		sc := parseNovelScript(text, 20)
@@ -51,7 +56,7 @@ func TestNovelScriptPacing(t *testing.T) {
 				t.Fatalf("page %d has %d spoken characters: %+v", i+1, spoken, page)
 			}
 		}
-		if before.String() != after.String() || strings.Count(sc.annotated, "〔P") != 20 {
+		if before.String() != after.String() || strings.Count(sc.annotated, "〔P") != 20 || strings.Contains(sc.annotated, "续镜") || strings.Count(sc.annotated, "[画面]") != strings.Count(text, "[画面]") {
 			t.Fatal("spoken text, SFX or panel order changed")
 		}
 	}
@@ -61,7 +66,7 @@ func TestNovelScriptPacing(t *testing.T) {
 	if got := parseNovelScript(paced, 4); len(got.pages) != 4 || strings.Count(got.annotated, "〔P1〕") != 5 {
 		t.Fatal("lost panels on compact pages")
 	}
-	if pacePromoScript(letteringFixture) != letteringFixture || scanNovelScript("小说散文，没有分镜。").comicPages() != 0 {
+	if scanNovelScript(letteringFixture).comicPages() != 2 || scanNovelScript("小说散文，没有分镜。").comicPages() != 0 {
 		t.Fatal("short or non-script text changed")
 	}
 }
@@ -69,7 +74,7 @@ func TestNovelScriptPacing(t *testing.T) {
 func TestNovelScriptPacingSample(t *testing.T) {
 	_, sample, _ := strings.Cut(novelRewriteFormatInstructions("promo_script"), "格式示例：")
 	sc := scanNovelScript(sample)
-	if len(sc.starts) < 10 || pacePromoScript(sample) != sample {
+	if len(sc.starts) < 10 || len(sc.extraCuts()) != 0 {
 		t.Fatalf("sparse sample: %s", sample)
 	}
 	for i, page := range parseNovelScript(sample, len(sc.starts)).pages {
@@ -83,6 +88,10 @@ func TestNovelScriptPacingSample(t *testing.T) {
 					n++
 				}
 			}
+		}
+		shot := sc.lines[sc.starts[i]]
+		if !strings.Contains(shot, "社区服务") || !strings.Contains(shot, "林遥") || !strings.ContainsAny(shot, "点晚") || !(strings.Contains(shot, "针织衫") || strings.Contains(shot, "马尾")) {
+			t.Errorf("shot needs previous visual: %s", shot)
 		}
 		if n < 15 || n > 32 {
 			t.Errorf("sample shot %d has %d spoken characters", i+1, n)
@@ -116,9 +125,15 @@ func TestNovelStudioPacingSingleAndBatch(t *testing.T) {
 		}
 		if len(req.Messages) == 0 || !strings.Contains(req.Messages[0].Content, "约 500 个口播字预计写 20 个 [画面]") {
 			t.Error("missing spoken target")
+		} else {
+			for _, rule := range []string{"先按口播分场", "单看本镜", "短回忆允许一场一镜", "并列名单", "时间地点", "外形识别点"} {
+				if !strings.Contains(req.Messages[0].Content, rule) {
+					t.Errorf("missing rule %s", rule)
+				}
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": sparsePromoFixture()}}}})
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": promoFixture(false)}}}})
 	})
 	h := srv.Handler()
 	call := func(method, ep string, body any) map[string]any {
@@ -132,8 +147,8 @@ func TestNovelStudioPacingSingleAndBatch(t *testing.T) {
 	}
 	body := map[string]any{"dir": dir, "modelRef": model, "adaptation": "推文", "sourceKey": "1.md", "chapterKeys": []string{"2.md"}, "recipe": map[string]any{"preset": "first_person_hook", "targetRunes": 500, "targetMode": "fixed"}}
 	single := call("POST", "rewrite/one", body)
-	if strings.Count(asString(single["adaptationText"]), "[画面]") != 20 {
-		t.Fatal("single rewrite lost cuts")
+	if asString(single["adaptationText"]) != promoFixture(false) {
+		t.Fatal("single rewrite inserted synthetic directions")
 	}
 	job := call("POST", "rewrite/batch/start", body)["job"].(map[string]any)
 	deadline := time.Now().Add(8 * time.Second)
@@ -145,7 +160,52 @@ func TestNovelStudioPacingSingleAndBatch(t *testing.T) {
 		t.Fatalf("batch failed: %+v", job)
 	}
 	read := call("GET", "chapter/read?dir="+urlQueryEscape(dir)+"&adaptation="+urlQueryEscape("推文")+"&key=2.md", nil)
-	if read["adaptationRunes"] != float64(500) || read["comicPages"] != float64(20) || strings.Count(asString(read["adaptationText"]), "[画面]") != 20 {
+	if read["adaptationRunes"] != float64(500) || read["comicPages"] != float64(20) || strings.TrimSpace(asString(read["adaptationText"])) != promoFixture(false) {
 		t.Fatalf("batch readback: %+v", read)
+	}
+}
+
+func TestNovelScriptPastAndPresent(t *testing.T) {
+	const source = `## 场1 内 · 车站 · 深夜
+[画面] 林遥走下火车。
+[旁白] 十岁那年，爸爸从渔港乘船出海，再没回来。
+[画面] 续镜，随本段旁白推进动作，突出此刻发生的变化。
+[旁白] 家里的大哥、二哥、
+[画面] 续镜，随本段旁白转向现场人物的反应或关键物件的变化。
+[旁白] 小妹一起搬到城里，日子过得紧巴巴的。
+[画面] 深夜车站，背帆布包的林遥在站台认出穿旧棉袄的大哥。
+[旁白] 十年后，我下了火车，在站台上看见了大哥。
+[画面] 续镜，突出大哥说出这句话时的神情与动作。
+大哥：回家吧！`
+	const list = "大哥、二哥、小妹"
+	sc := parseNovelScript(source, scanNovelScript(source).comicPages())
+	if strings.Contains(sc.annotated, "续镜") || !strings.Contains(sc.annotated, list) || strings.Contains(sc.annotated, "〔P1〕[画面] 林遥走下火车") {
+		t.Fatalf("misleading shot or broken list: %s", sc.annotated)
+	}
+	if len(sc.pages) < 3 || len(sc.pages[0]) != 1 || !strings.Contains(sc.pages[0][0].text, "渔港") {
+		t.Fatalf("flashback timing: %+v", sc.pages)
+	}
+	var last novelLettering
+	for _, page := range sc.pages {
+		for _, cue := range page {
+			last = cue
+		}
+	}
+	if last.speaker != "大哥" || last.text != "回家吧！" {
+		t.Fatalf("dialogue changed: %+v", last)
+	}
+	if !strings.Contains(novelScriptPlanGuide, "以本段口播为准") {
+		t.Fatal("missing planning rule")
+	}
+}
+
+func TestNovelScriptNoCutWithinList(t *testing.T) {
+	const src = "[画面] 码头。\n[旁白] 台风过去的第二天清晨，我带着家里的大哥、二哥、小妹一起赶到码头，结果远处的渔船早就离开了。"
+	for _, c := range parseNovelScript(src, 2).pages {
+		for _, cue := range c {
+			if strings.HasSuffix(cue.text, "、") {
+				t.Fatalf("split list: %s", cue.text)
+			}
+		}
 	}
 }

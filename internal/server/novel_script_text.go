@@ -29,6 +29,7 @@ type novelScriptLines struct {
 	lines             []string
 	starts, positions []int
 	cues              []novelLettering
+	visualRefs        []string
 }
 
 func scanNovelScript(source string) novelScriptLines {
@@ -40,6 +41,8 @@ func scanNovelScript(source string) novelScriptLines {
 	var cues []novelLettering
 	var positions []int
 	var lead string
+	var visualRefs []string
+	joinList := false
 	tagged := false
 	for i, raw := range lines {
 		line := strings.TrimSpace(raw)
@@ -56,6 +59,21 @@ func scanNovelScript(source string) novelScriptLines {
 			line = strings.TrimSpace(m[3])
 			switch strings.ToUpper(firstStr(m[1], m[2])) {
 			case "画面":
+				if isLegacyPromoFiller(line) {
+					// An old direction could summarize an entire sequence. Keep it
+					// available as reference without binding it to the first beat.
+					if len(starts) > 0 {
+						at := starts[len(starts)-1]
+						if lines[at] != "" {
+							visualRefs = append(visualRefs, lines[at])
+							lines[at] = ""
+						}
+					}
+					lines[i] = ""
+					joinList = len(cues) > 0 && strings.HasSuffix(cues[len(cues)-1].text, "、")
+					continue
+				}
+				joinList = false
 				starts = append(starts, i)
 				continue
 			case "旁白", "VO":
@@ -79,6 +97,16 @@ func scanNovelScript(source string) novelScriptLines {
 			}
 		}
 		if cue.text != "" {
+			if joinList {
+				joinList = false
+				prev := len(cues) - 1
+				if cue.kind != "音效字" && cue.kind == cues[prev].kind && cue.speaker == cues[prev].speaker {
+					cues[prev].text += cue.text
+					lines[positions[prev]] = strings.TrimSpace(lines[positions[prev]]) + cue.text
+					lines[i] = ""
+					continue
+				}
+			}
 			cues = append(cues, cue)
 			positions = append(positions, i)
 		}
@@ -86,7 +114,7 @@ func scanNovelScript(source string) novelScriptLines {
 	if !tagged {
 		return novelScriptLines{}
 	}
-	return novelScriptLines{lines, starts, positions, cues}
+	return novelScriptLines{lines: lines, starts: starts, positions: positions, cues: cues, visualRefs: visualRefs}
 }
 
 func parseNovelScript(source string, count int) novelScript {
@@ -100,9 +128,7 @@ func parseNovelScript(source string, count int) novelScript {
 	// Only expand sparse legacy scripts when there is space. Existing boards
 	// with one page per explicit shot keep their original lettering assignment.
 	if count > len(sc.starts) && len(sc.starts) > 0 {
-		if paced := sc.pacedText(source); paced != source {
-			sc = scanNovelScript(paced)
-		}
+		sc = sc.planningBeats()
 	}
 	lines, starts, positions, cues := sc.lines, sc.starts, sc.positions, sc.cues
 	if len(starts) == 0 {
@@ -123,10 +149,16 @@ func parseNovelScript(source string, count int) novelScript {
 		page := pageFor(shot)
 		pages[page] = append(pages[page], cue)
 	}
-	return novelScript{strings.Join(lines, "\n"), pages}
+	annotated := strings.Join(lines, "\n")
+	if len(sc.visualRefs) > 0 {
+		annotated = "【旧稿备选动作，未绑定页码，仅在口播讲到对应事件时参考】\n" + strings.Join(sc.visualRefs, "\n") + "\n【按以下逐页口播重新判断时空】\n" + annotated
+	}
+	return novelScript{annotated, pages}
 }
 
-const novelScriptPlanGuide = "改写稿已按〔P页码〕指定每页内容。按标记顺序画对应动作，同页多镜按阅读顺序分格，每个[画面]独占一格。续镜要结合对应口播和本场设定写出具体的动作进展、物件变化或人物反应，禁止复制上一格，空余页只展开相邻动作。每页 theme 用40–90字独立写清具体时间地点、人物姓名及外观衣着、可见动作神态与关键物件。原稿的旁白框、对白气泡、音效字会按原文另行排入对应画格，须为全部文字预留可读空间。不要在 theme 复述或改编文字，不添加标题或台词，不输出页码标记。"
+const novelScriptPlanGuide = `改写稿已按〔P页码〕指定每页内容。以每个标记下的旁白和对白确定这一格正在发生的事件。若旧稿的场头或画面与口播错位，以本段口播为准，重建对应时空和出镜人物，禁止提前画出后面的情节。只有口播没有画面说明的格子也要独立设计具体动作。
+按口播顺序分场，回忆开始、回到当下、跨日或换地点时重新确定场景、光线、人物年龄和衣着。叙述者未在场就不画入回忆。只在对话里提及往事时仍画当前说话现场。同页多个〔P页码〕标记按顺序分别成格，空余页只展开相邻动作。
+每页 theme 用40–90字独立写清具体时间地点、人物姓名及外观衣着、可见动作神态与关键物件。禁止用“同上”“续镜”或“突出反应”等依赖前图的指令代替具体内容。原稿的旁白框、对白气泡、音效字会按原文另行排入对应画格，须为全部文字预留可读空间。不要在 theme 复述或改编文字，不添加标题或台词，不输出页码标记。`
 
 func (sc novelScript) planSource(original string) string {
 	if len(sc.pages) == 0 {
