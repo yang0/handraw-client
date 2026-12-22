@@ -301,6 +301,9 @@ func TestCustomStyleSiteGenerateSetsPromptFromSkillAndRawUserPrompt(t *testing.T
 		t.Fatalf("expected SiteBody.rawUserPrompt=踏青的女孩, got %q", gotRaw)
 	}
 	gotPrompt, _ := spec.SiteBody["prompt"].(string)
+	if putOut.Style.Reference != "" || strings.Contains(gotPrompt, "参考作者/风格名称") || strings.Contains(gotPrompt, "自建画风") {
+		t.Fatalf("custom source leaked into prompt: %s", gotPrompt)
+	}
 	if !strings.Contains(gotPrompt, "宋韵摄影风格") || !strings.Contains(gotPrompt, "孙郡古风摄影作品") {
 		t.Fatalf("expected SiteBody.prompt to include custom style name and traits, got %q", gotPrompt)
 	}
@@ -343,6 +346,9 @@ func TestPutCustomStylePromotesCachedRemixCoverAndIsIdempotent(t *testing.T) {
 	}
 	if err := json.Unmarshal(rr1.Body.Bytes(), &out1); err != nil {
 		t.Fatalf("decode put style response: %v", err)
+	}
+	if out1.Style.Reference != "" {
+		t.Fatalf("legacy remix provenance persisted as author: %q", out1.Style.Reference)
 	}
 	if out1.Style.Image == "" || out1.Style.Image == cachedCover {
 		t.Fatalf("expected cached cover to be promoted into durable library/uploads, got %q", out1.Style.Image)

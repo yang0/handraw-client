@@ -687,9 +687,6 @@ func mergeOnlineOfficialPack(base *resources.Pack, snap communityCatalogSnapshot
 				st.Image = existing.Image
 			}
 		}
-		if strings.TrimSpace(st.Reference) == "" {
-			st.Reference = firstStr(strings.TrimSpace(st.GenerationName), strings.TrimSpace(st.NameZh), strings.TrimSpace(st.Number))
-		}
 		extraStyles = append(extraStyles, st)
 	}
 	var extraLayouts []resources.Layout

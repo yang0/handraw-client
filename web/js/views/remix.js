@@ -311,7 +311,6 @@ export async function renderRemix(root,ctx,params={}) {
         traitsEn: traits,
         image: leadImg || "",
         images: leadImg ? [leadImg] : [],
-        reference: "灵感复刻提取",
       });
       const st = res?.style || {};
       if (res?.docId) d.savedStyleDocId = res.docId;

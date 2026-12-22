@@ -4780,7 +4780,6 @@ export async function renderCreate(root, ctx, params = {}) {
           traitsEn: ss.traits || "",
           image: coverPath,
           images: [coverPath],
-          reference: "灵感复刻提取",
         }).then((res) => {
           ss.coverReplaced = true;
           ss._replacing = false;

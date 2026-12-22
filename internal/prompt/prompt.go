@@ -528,12 +528,17 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 		res.Labels = append(res.Labels, "主题色 "+strings.TrimSpace(c.ID+" "+c.NameZh))
 	}
 	var style *resources.Style
+	var authorZh, authorEn string
 	if in.Style != "" {
 		s, ok := p.Style(in.Style)
 		if !ok {
 			return res, fmt.Errorf("找不到画风 %s", in.Style)
 		}
 		style = &s
+		if ref := s.PromptReference(); ref != "" {
+			authorZh = "参考作者/风格名称：" + strings.TrimRight(ref, "。") + "。"
+			authorEn = " Reference author/style name: " + strings.TrimRight(ref, ".") + "."
+		}
 		res.StyleID = s.Number
 		res.Labels = append(res.Labels, "画风 "+s.Number+" "+s.GenerationName)
 	}
@@ -604,7 +609,7 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 			d := Resolve(p, r, in.Model, *style)
 			biasGuard := StyleHasSubjectBias(style.GenerationName, style.Traits)
 			if lang == "zh" {
-				parts = append(parts, fmt.Sprintf("风格名称：%s。参考作者/风格名称：%s。", style.GenerationName, style.Reference))
+				parts = append(parts, "风格名称："+style.GenerationName+"。"+authorZh)
 				if d.Traits != "" {
 					parts = append(parts, "核心风格特征："+strings.TrimRight(d.Traits, "。")+"。")
 				}
@@ -612,7 +617,7 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 					parts = append(parts, "主体忠实约束：画风仅控制笔触、线条、配色与材质肌理，画面中的人物性别、身份、年龄、服饰与场景必须严格以「主题」及所附参考图为准，严禁擅自混入风格例图中与主题或参考图无关的人物、动物或场景。")
 				}
 			} else {
-				parts = append(parts, fmt.Sprintf("Style name: %s. Reference author/style name: %s.", style.GenerationName, style.Reference))
+				parts = append(parts, "Style name: "+style.GenerationName+"."+authorEn)
 				if d.Traits != "" {
 					parts = append(parts, "Core style traits: "+d.Traits+".")
 				}
@@ -735,11 +740,11 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 		colZh, colEn = color.PromptZh, " "+color.PromptEn
 	}
 	if in.OrderedComicText {
-		prefix := fmt.Sprintf("风格名称：%s。%s参考作者/风格名称：%s。", style.GenerationName, colZh, style.Reference)
+		prefix := "风格名称：" + style.GenerationName + "。" + colZh + authorZh
 		return orderedComicResult(res, prefix+traitsZh+refZh+zhX+extZh, in, r), nil
 	}
-	res.Zh = fmt.Sprintf("风格名称：%s。%s主题：%s。参考作者/风格名称：%s。%s%s%s%s%s", style.GenerationName, colZh, in.Theme, style.Reference, traitsZh, refZh, zhX, redZh, suffix) + extZh
-	res.En = fmt.Sprintf("Style name: %s.%s Theme: %s. Reference author/style name: %s.%s%s%s%s%s", style.GenerationName, colEn, in.Theme, style.Reference, traitsEn, refEn, enX, redEn, suffix) + extEn
+	res.Zh = "风格名称：" + style.GenerationName + "。" + colZh + "主题：" + in.Theme + "。" + authorZh + traitsZh + refZh + zhX + redZh + suffix + extZh
+	res.En = "Style name: " + style.GenerationName + "." + colEn + " Theme: " + in.Theme + "." + authorEn + traitsEn + refEn + enX + redEn + suffix + extEn
 	res.Language = DetectLanguage(in.Theme)
 	res.Primary = pick(res)
 	res.Tags = tags(res)
@@ -799,8 +804,13 @@ func extensions(p *resources.Pack, in Input) (zh, en string) {
 	var z, e []string
 	if in.Style2 != "" {
 		if s, ok := p.Style(in.Style2); ok {
-			z = append(z, fmt.Sprintf("融合第二画风：%s（%s），两种画风的笔触与材质有机融合，不要拼贴。", s.GenerationName, s.Reference))
-			e = append(e, fmt.Sprintf("Fuse with a second style: %s (%s); blend linework and materials organically, no collage.", s.GenerationName, s.Reference))
+			zhName, enName := s.GenerationName, s.GenerationName
+			if ref := s.PromptReference(); ref != "" {
+				zhName += "（" + ref + "）"
+				enName += " (" + ref + ")"
+			}
+			z = append(z, "融合第二画风："+zhName+"，两种画风的笔触与材质有机融合，不要拼贴。")
+			e = append(e, "Fuse with a second style: "+enName+"; blend linework and materials organically, no collage.")
 		}
 	}
 	if in.Tone != "" {

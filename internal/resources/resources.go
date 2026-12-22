@@ -59,6 +59,29 @@ type Style struct {
 	SiteModelOnly bool   `json:"siteModelOnly,omitempty"`
 }
 
+// CleanStyleReference drops provenance labels written by legacy editors.
+// Do not filter free-form traits, names or user-provided prompt text.
+func CleanStyleReference(raw string) string {
+	ref := strings.TrimSpace(raw)
+	switch strings.ToLower(strings.TrimSpace(strings.TrimRight(ref, "。.！!"))) {
+	case "", "-", "—", "无", "暂无", "未知", "未设置", "自建画风", "灵感复刻提取", "n/a", "none", "null":
+		return ""
+	}
+	return ref
+}
+
+// PromptReference omits aliases and IDs used as metadata fallbacks by older
+// catalogs, keeping genuine artist names and alternative style descriptions.
+func (s Style) PromptReference() string {
+	ref := CleanStyleReference(s.Reference)
+	for _, alias := range []string{s.GenerationName, s.NameZh, s.Number, s.CommunityCode} {
+		if strings.EqualFold(ref, strings.TrimSpace(alias)) {
+			return ""
+		}
+	}
+	return ref
+}
+
 type Layout struct {
 	ID             string   `json:"id"`
 	Category       string   `json:"category"`

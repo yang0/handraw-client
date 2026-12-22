@@ -383,7 +383,7 @@ func (s *Server) putCustomStyle(r *http.Request) (any, error) {
 		GroupCode:      "MY",
 		GroupZh:        "我的画风",
 		GroupEn:        "My Styles",
-		Reference:      firstStr(body.Reference, oldStyle.Reference, "自建画风"),
+		Reference:      firstStr(resources.CleanStyleReference(body.Reference), resources.CleanStyleReference(oldStyle.Reference)),
 		GenerationName: firstStr(body.GenerationName, name),
 		NameZh:         name,
 		Traits:         traits,
@@ -1307,7 +1307,7 @@ func (s *Server) saveRemoteResourceDoc(ctx context.Context, it remoteResourceWir
 		cover, imgList = cleanLocalImageList(cover, prev.Images)
 		st := resources.Style{
 			Number: num, Group: "MY 我的画风 / My Styles", GroupCode: "MY", GroupZh: "我的画风", GroupEn: "My Styles",
-			Reference: firstStr(prev.Reference, "自建画风"),
+			Reference: resources.CleanStyleReference(prev.Reference),
 			GenerationName: it.Name, NameZh: it.Name, Traits: zh, TraitsEn: en,
 			Image: cover, Images: imgList, RemoteImageURL: firstStr(remoteCover, prev.RemoteImageURL),
 			License: it.License, Source: "mine",
