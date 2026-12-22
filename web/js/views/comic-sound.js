@@ -10,6 +10,24 @@ const note = text => el("small", { class: "cs-note" }, text);
 const request = (path, data) => api("POST", base + path, data);
 const busyChapters = new Map();
 
+const VOLC_AUDIO_DOCS_URL = "https://docs.volcengine.com/docs/ark/seed-audio-1-5?lang=zh";
+
+function volcAudioDocsLink(label = "查看开通文档") {
+  return el("a", {
+    href: VOLC_AUDIO_DOCS_URL,
+    target: "_blank",
+    rel: "noopener noreferrer",
+    class: "cs-doc-link",
+    style: { color: "var(--accent)", fontWeight: "600", textDecoration: "underline" },
+    onClick: (ev) => {
+      ev.preventDefault();
+      api("POST", "/api/open", { url: VOLC_AUDIO_DOCS_URL }).catch(() => {
+        window.open(VOLC_AUDIO_DOCS_URL, "_blank", "noopener");
+      });
+    },
+  }, label);
+}
+
 // A pencil stroke with a moving nib. Its size stays fixed while the label changes.
 function ink(label) {
   const pen = el("span", { class: "cs-pen", "aria-hidden": "true" });
@@ -32,7 +50,9 @@ function makePanel(title) {
       key.value = "";
       settings.open = false;
       toast("豆包语音已配置");
-    }))), note("使用语音服务的 VOLC_API_KEY。试听和配音可能产生服务费用。"));
+    }))), note("使用语音服务的 VOLC_API_KEY。试听和配音可能产生服务费用。"),
+    el("div", { class: "cs-note cs-provider-note" },
+      "火山方舟 Seed-Audio-1.5 · 配音合成约 1 元/分钟 · ", volcAudioDocsLink()));
   const dlg = showStackedModal(title, el("div", { class: "cs-panel" }, content, settings, status, result), [footer], { className: "comic-sound" });
   const stop = () => dlg.querySelectorAll("audio,video").forEach(player => player.pause());
   dlg.addEventListener("close", stop);
@@ -123,7 +143,9 @@ export function designCharacterVoice(item, save) {
   }));
   const more = el("details", null, el("summary", null, "自定义音色"), custom);
   if (item.voiceId && !voices.some(v => v.id === item.voiceId)) more.open = true;
-  p.content.append(el("div", { class: "cs-row" }, note("所有造型共用，已有专属声线的造型优先。"), suggest),
+  p.content.append(el("div", { class: "cs-note cs-provider-note" },
+    "火山方舟 Seed-Audio-1.5 · 配音合成约 1 元/分钟 · ", volcAudioDocsLink()),
+    el("div", { class: "cs-row" }, note("所有造型共用，已有专属声线的造型优先。"), suggest),
     grid, desc, more, el("div", { class: "cs-row" }, sample, listen),
     note("试听可能产生语音服务费用。"));
   choose(item.voiceId || "", voicePrompt);
@@ -214,7 +236,10 @@ export function openComicSound(target, onVideoReady) {
       note(data.linked ? "沿用资产库音色" : "沿用画布音色"));
     const speakers = audible.length ? el("div", { class: "cs-cast" }, ...audible.map(row)) : null;
     const missing = data.pages - data.ready;
-    p.content.replaceChildren(settingsPanel, summary, speakers,
+    p.content.replaceChildren(
+      el("div", { class: "cs-note cs-provider-note" },
+        "火山方舟 Seed-Audio-1.5 · 配音合成约 1 元/分钟 · ", volcAudioDocsLink()),
+      settingsPanel, summary, speakers,
       note("按改写稿顺序朗读旁白和对白。未匹配角色的对白由旁白代读。"),
       note(missing ? "还差 " + missing + " 张图，可先合成 MP3。补齐图片后可生成视频。" :
         "竖屏 MP4 · 1080 × 1920 · 30 帧。合成视频时自动配音，已有音轨会直接复用。"));
@@ -288,7 +313,7 @@ export function openComicSound(target, onVideoReady) {
     const audio = button(data.audio ? "播放配音" : "合成音频", () => data.audio
       ? p.result.querySelector('audio:not(.cs-audition)').play().catch(() => toast("请检查配音文件是否存在"))
       : make("audio"), missing ? "btn-primary" : "");
-    p.footer.replaceChildren(note("回放免费，生成语音可能产生费用"), audio, video);
+    p.footer.replaceChildren(note("回放免费，配音合成约 1 元/分钟"), audio, video);
     syncEditor();
   }
   function inspect(options, save = false) {

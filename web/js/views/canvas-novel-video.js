@@ -351,7 +351,7 @@ export async function playVoiceAudition(voiceId, sampleText = "", btnEl = null, 
 }
 
 const VOLC_ARK_APIKEY_URL = "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey";
-const VOLC_ARK_DOCS_URL = "https://www.volcengine.com/docs/82379";
+const VOLC_ARK_DOCS_URL = "https://docs.volcengine.com/docs/ark/seed-audio-1-5?lang=zh";
 const VOLC_SPEECH_CONSOLE_URL = "https://console.volcengine.com/speech";
 const VOLC_SPEECH_DOCS_URL = "https://www.volcengine.com/docs/6561";
 
@@ -407,12 +407,13 @@ export function openVolcApiKeyModal({ onSaved = null } = {}) {
       el("strong", { style: { fontSize: "12px" } }, "📖 3 步快速开通火山方舟 API Key（推荐）"),
       el("div", { class: "row", style: { gap: "10px", alignItems: "center" } },
         makeExternalGuideLink("↗ 注册/获取 API Key", VOLC_ARK_APIKEY_URL, "打开火山方舟控制台 API Key 管理页"),
-        makeExternalGuideLink("📚 火山方舟官方文档", VOLC_ARK_DOCS_URL, "查看火山方舟 API Key 获取与模型开通官方指南")
+        makeExternalGuideLink("📚 Seed-Audio-1.5 开通文档", VOLC_ARK_DOCS_URL, "查看 Seed-Audio-1.5 官方开通与接入文档")
       )
     ),
     el("div", { class: "muted" }, "1. 点右上「注册/获取 API Key」登录火山方舟控制台（首次使用先完成实名认证）；"),
     el("div", { class: "muted" }, "2. 在左侧「开通管理 / 模型广场」开通音频大模型 Doubao-Seed-Audio-1.5（全景广播剧 + 拟音 + 配乐）；"),
-    el("div", { class: "muted" }, "3. 在左侧「API Key 管理」点击「创建 API Key」，复制密钥粘贴到下方输入框并保存即可。")
+    el("div", { class: "muted" }, "3. 在左侧「API Key 管理」点击「创建 API Key」，复制密钥粘贴到下方输入框并保存即可。"),
+    el("div", { style: { color: "var(--accent)", fontWeight: "600" } }, "费用提示：配音合成约 1 元/分钟，试听和正式合成都可能产生费用。")
   );
   const saveBtn = el("button", { type: "button", class: "btn btn-primary" }, "保存配置");
   const testBtn = el("button", { type: "button", class: "btn" }, "🔊 试听大壹 2.0");
