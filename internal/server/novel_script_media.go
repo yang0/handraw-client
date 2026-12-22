@@ -13,7 +13,8 @@ import (
 )
 
 type scriptMediaOptions struct {
-	Narrator       string  `json:"narrator"` // auto, character:<id>, voice:<speaker>
+	Narrator       string  `json:"narrator"` // auto, custom, character:<id>, voice:<speaker>
+	NarratorPrompt string  `json:"narratorPrompt,omitempty"`
 	Speed          float64 `json:"speed"`
 	ImageSignature string  `json:"imageSignature,omitempty"`
 }
@@ -122,7 +123,17 @@ func scriptTimeline(b *XHSBatchDoc, it BatchTopicItem, bible *NovelBible, opt sc
 	if opt.Speed < 0.8 || opt.Speed > 1.4 {
 		return nil, nil, 0, bad("请重新选择语速")
 	}
-	if narr == "auto" {
+	opt.NarratorPrompt = strings.TrimSpace(opt.NarratorPrompt)
+	if len([]rune(opt.NarratorPrompt)) > 500 {
+		return nil, nil, 0, bad("旁白声音描述最多 500 字")
+	}
+	if narr == "custom" {
+		if opt.NarratorPrompt == "" {
+			return nil, nil, 0, bad("请先填写旁白声音描述")
+		}
+		bible.NarratorMode, bible.NarratorCharacterID = "custom", ""
+		bible.NarratorVoiceID, bible.NarratorVoicePrompt = "", opt.NarratorPrompt
+	} else if narr == "auto" {
 		if bible.NarratorMode != "character" && bible.NarratorVoiceID == "" && bible.NarratorVoicePrompt == "" {
 			for _, line := range strings.Split(it.SourceExcerpt, "\n") {
 				if m := scriptLead.FindStringSubmatch(strings.TrimSpace(line)); m != nil && byName[m[1]] != "" {
@@ -212,7 +223,8 @@ func (s *Server) canvasScriptMedia(w http.ResponseWriter, r *http.Request) (any,
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	if req.Action != "inspect" && req.Action != "audio" && req.Action != "video" && req.Action != "retime" {
+	checkOnly := req.Action == "inspect" || req.Action == "configure"
+	if !checkOnly && req.Action != "audio" && req.Action != "video" && req.Action != "retime" {
 		return nil, bad("请选择合成音频或视频")
 	}
 	key := novelVideoTimelineDocID(req.BatchID, req.TopicID)
@@ -250,10 +262,21 @@ func (s *Server) canvasScriptMedia(w http.ResponseWriter, r *http.Request) (any,
 	bible := scriptCast(b.NovelBible, kit)
 	old, _ := s.loadNovelVideoTimeline(b.ID, it.ID)
 	var opt scriptMediaOptions
+	settingsKey := "comic_narrator:" + key
 	if req.Options != nil {
 		opt = *req.Options
-	} else if old != nil && old.ScriptMedia != nil {
+	} else if s.DB.GetKV(settingsKey, &opt) != nil && old != nil && old.ScriptMedia != nil {
 		opt = *old.ScriptMedia
+	}
+	// A removed character should not prevent opening the selector to pick another.
+	if id, bound := strings.CutPrefix(opt.Narrator, "character:"); bound && req.Action == "inspect" && req.Options == nil {
+		opt.Narrator = "auto"
+		for _, ch := range bible.Characters {
+			if ch.ID == id {
+				opt.Narrator = "character:" + id
+				break
+			}
+		}
 	}
 	opt.ImageSignature = ""
 	tl, cast, n, err := scriptTimeline(b, it, bible, opt)
@@ -261,7 +284,12 @@ func (s *Server) canvasScriptMedia(w http.ResponseWriter, r *http.Request) (any,
 		return nil, err
 	}
 	sig := computeTimelineAudioSignature(tl, bible)
-	if req.Action != "inspect" && req.Signature != sig {
+	if req.Action == "configure" {
+		if err := s.DB.SetKV(settingsKey, tl.ScriptMedia); err != nil {
+			return nil, err
+		}
+	}
+	if !checkOnly && req.Signature != sig {
 		return nil, bad("台词或音色已变更，请重新打开核对后合成")
 	}
 	ready := s.collectReadySlidesForVideo(b, it)
@@ -328,7 +356,7 @@ func (s *Server) canvasScriptMedia(w http.ResponseWriter, r *http.Request) (any,
 				return nil, err
 			}
 		}
-	} else if req.Action != "inspect" {
+	} else if !checkOnly {
 		if _, err := resolveExternalMediaTool("ffmpeg"); err != nil {
 			return nil, bad("请安装 FFmpeg 并重启客户端后再合成")
 		}
@@ -383,7 +411,7 @@ func (s *Server) canvasScriptMedia(w http.ResponseWriter, r *http.Request) (any,
 	// A changed script, cast or image invalidates reuse, not playback.
 	// Keep the last output separate from the current generation inputs.
 	var previousAudio, previousVideo string
-	if req.Action == "inspect" {
+	if checkOnly {
 		if old != nil && old.ScriptMedia != nil {
 			if tl.MasterAudioPath == "" && validFile(old.MasterAudioPath) {
 				previousAudio = old.MasterAudioPath

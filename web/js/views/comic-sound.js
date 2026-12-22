@@ -64,10 +64,16 @@ function makePanel(title) {
       throw new Error("请先填写上方的豆包语音密钥");
     }
   }
-  function audition(voiceId, text, speed = 1.05) {
+  function audition(voiceId, text, speed = 1.05, voicePrompt = "", characterName = "") {
     return run("正在生成试听", async () => {
-      await requireVoice();
-      const res = await request("audition", { voiceId, text, speed, audioEngine: "seed_tts_2_0" });
+      if (voicePrompt) {
+        const env = await api("GET", base + "config", null, { noCache: true });
+        if (!env.arkConfigured) throw new Error("自定义声音描述需要配置火山方舟 API Key");
+      } else await requireVoice();
+      const res = await request("audition", {
+        voiceId, text, speed, voicePrompt, characterName, role: characterName ? "character" : "narrator",
+        audioEngine: voicePrompt ? "seed_audio_1_5" : "seed_tts_2_0",
+      });
       if (!res.audioPath) throw new Error("试听未返回音频");
       if (!dlg.open) return;
       result.querySelector(".cs-audition")?.remove();
@@ -147,15 +153,49 @@ export function openComicSound(target, onVideoReady) {
     data = next;
     const [narr, ...cast] = data.cast;
     const narrator = el("select", { class: "select", "aria-label": "旁白音色" },
-      option("auto", "自动选择"),
-      ...cast.map(c => option("character:" + c.id, c.name + " · 跟随角色")),
-      ...voices.map(v => option("voice:" + v.id, v.name)));
+      option("auto", narr.name?.startsWith("旁白 · ") && data.options.narrator === "auto" ? "自动 · " + narr.name.slice(5) : "自动选择"),
+      option("custom", "自定义旁白"),
+      cast.length ? el("optgroup", { label: "跟随角色音色" }, ...cast.map(c => option("character:" + c.id, c.name))) : null,
+      el("optgroup", { label: "预设音色" }, ...voices.map(v => option("voice:" + v.id, v.name))));
     narrator.value = data.options.narrator;
     const speed = el("select", { class: "select", "aria-label": "语速" },
       ...[0.9,1,1.05,1.1,1.2,1.3].map(v => option(v, v + "×")));
     speed.value = String(data.options.speed);
-    const change = () => inspect({ narrator: narrator.value, speed: Number(speed.value) });
-    narrator.onchange = speed.onchange = change;
+    const description = el("textarea", { class: "textarea", rows: 2, maxlength: 500,
+      "aria-label": "旁白声音描述", placeholder: "例如，清冷的年轻女声，咬字清楚，像在回忆往事，情绪克制。" });
+    description.value = data.options.narratorPrompt || "";
+    const options = () => ({ narrator: narrator.value, speed: Number(speed.value), narratorPrompt: description.value.trim() });
+    const save = button("保存旁白", () => inspect(options(), true), "btn-primary");
+    const listen = button("试听旁白", () => {
+      const custom = narrator.value === "custom";
+      if (custom && !description.value.trim()) return description.focus();
+      return p.audition(custom ? "" : narr.voice, narr.sample || "我一直记得，那天的风很轻，天也很蓝。",
+        Number(speed.value), custom ? description.value.trim() : narr.prompt, custom ? "" : narr.actor);
+    }, "cs-launch");
+    listen.title = "用本章旁白试听，可能产生语音费用";
+    const hint = note("");
+    const settingsPanel = el("section", { class: "cs-narrator" },
+      el("div", { class: "cs-row" }, el("strong", null, "旁白音色"), listen),
+      el("div", { class: "cs-narrator-fields" }, narrator, el("label", null, "生成语速", speed)),
+      description, el("div", { class: "cs-row" }, hint, save));
+    function syncEditor() {
+      const custom = narrator.value === "custom";
+      const dirty = custom && (data.options.narrator !== "custom" ||
+        description.value.trim() !== data.options.narratorPrompt || Number(speed.value) !== data.options.speed);
+      description.hidden = !custom;
+      save.hidden = !dirty;
+      save.disabled = listen.disabled = custom && !description.value.trim();
+      hint.textContent = dirty ? "保存后用于本章旁白，角色对白不变。" : custom ? "本章自定义旁白 · 火山方舟" :
+        (narr.prompt || voiceName(narr.voice)) + " · 仅本章生效";
+      for (const btn of p.footer.querySelectorAll("button")) btn.disabled = dirty || (btn === video && missing > 0);
+    }
+    narrator.onchange = speed.onchange = () => {
+      if (narrator.value === "custom") {
+        syncEditor();
+        if (description.value === "") description.focus();
+      } else inspect(options(), true);
+    };
+    description.oninput = syncEditor;
     const row = c => {
       const preview = c.auditionPath ? button("回放", () => {
         p.stop();
@@ -172,10 +212,9 @@ export function openComicSound(target, onVideoReady) {
     const summary = el("div", { class: "cs-summary" },
       el("strong", null, data.lines + " 句口播"), note("分镜配图 " + data.ready + " / " + data.pages),
       note(data.linked ? "沿用资产库音色" : "沿用画布音色"));
-    const speakers = el("div", { class: "cs-cast" }, row(narr), ...audible.map(row));
+    const speakers = audible.length ? el("div", { class: "cs-cast" }, ...audible.map(row)) : null;
     const missing = data.pages - data.ready;
-    p.content.replaceChildren(summary, el("div", { class: "cs-row" },
-      el("label", null, "旁白", narrator), el("label", { title: "修改后需要重新配音，已有音视频可在下方同步调速" }, "生成语速", speed)), speakers,
+    p.content.replaceChildren(settingsPanel, summary, speakers,
       note("按改写稿顺序朗读旁白和对白。未匹配角色的对白由旁白代读。"),
       note(missing ? "还差 " + missing + " 张图，可先合成 MP3。补齐图片后可生成视频。" :
         "竖屏 MP4 · 1080 × 1920 · 30 帧。合成视频时自动配音，已有音轨会直接复用。"));
@@ -250,11 +289,12 @@ export function openComicSound(target, onVideoReady) {
       ? p.result.querySelector('audio:not(.cs-audition)').play().catch(() => toast("请检查配音文件是否存在"))
       : make("audio"), missing ? "btn-primary" : "");
     p.footer.replaceChildren(note("回放免费，生成语音可能产生费用"), audio, video);
+    syncEditor();
   }
-  function inspect(options) {
-    return p.run("正在核对分镜和声线", async () => {
+  function inspect(options, save = false) {
+    return p.run(save ? "正在保存本章旁白" : "正在核对分镜和声线", async () => {
       try {
-        draw(await request("script-media", { ...target, action: "inspect", options }));
+        draw(await request("script-media", { ...target, action: save ? "configure" : "inspect", options }));
       } catch (err) {
         if (data) draw(data);
         else p.footer.replaceChildren(button("重新检查", () => inspect()));

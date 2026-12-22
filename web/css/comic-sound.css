@@ -38,6 +38,19 @@
 .cs-panel audio { width: 100%; height: 38px; }
 .cs-panel video { max-height: 32vh; width: 100%; background: #28221e; border-radius: 9px; }
 .cs-result:empty, .cs-feedback:empty, .cs-content:empty { display: none; }
+.cs-narrator { display: grid; gap: 9px; min-width: 0; padding: 12px 14px; border: 1px solid #e6d2b8; border-radius: 13px 10px 14px 10px; background: #fff9f0; }
+.cs-narrator [hidden] { display: none; }
+.cs-narrator strong { font: 700 17px "Songti SC","SimSun",serif; }
+.cs-narrator-fields { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.cs-narrator-fields label { font-size: 12px; color: #766454; display: flex; gap: 6px; align-items: center; }
+.cs-narrator .select { max-width: 100%; min-width: 0; width: 100%; }
+.cs-narrator-fields label .select { width: 83px; }
+.cs-narrator .textarea { width: 100%; min-width: 0; resize: vertical; line-height: 1.6; }
+.cs-narrator .cs-note { overflow-wrap: anywhere; }
+@media (max-width: 430px) {
+  .cs-narrator-fields { grid-template-columns: minmax(0, 1fr); }
+  .cs-narrator-fields label { justify-content: space-between; }
+}
 .cs-rate { display: grid; gap: 9px; padding: 11px 12px; border: 1px solid #e9d7c1; background: #fff8ee; border-radius: 12px 9px 13px 10px; font-variant-numeric: tabular-nums; }
 .cs-rate .cs-row > strong { font-size: 13px; }
 .cs-rates { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
