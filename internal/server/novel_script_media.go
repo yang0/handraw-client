@@ -309,14 +309,34 @@ func (s *Server) canvasScriptMedia(w http.ResponseWriter, r *http.Request) (any,
 	if err != nil {
 		return nil, err
 	}
+	// Reattach a previously designed score/Foley plan when the underlying script
+	// is unchanged. This keeps inspect, retime and retry actions on one signature
+	// without copying sound direction onto a changed manuscript.
+	baseSig := computeTimelineAudioSignature(tl, bible)
+	if old != nil && old.ScriptMedia != nil && len(old.Shots) == len(tl.Shots) {
+		oldBase := *old
+		oldBase.ScoreDirection = ""
+		oldBase.Shots = append([]NovelVideoShot(nil), old.Shots...)
+		for i := range oldBase.Shots {
+			oldBase.Shots[i].SceneFoley = ""
+		}
+		if computeTimelineAudioSignature(&oldBase, bible) == baseSig {
+			tl.ScoreDirection = old.ScoreDirection
+			for i := range tl.Shots {
+				tl.Shots[i].SceneFoley = old.Shots[i].SceneFoley
+			}
+		}
+	}
+	// Validate the user's inspection snapshot before adding fresh audio direction.
+	// The design step changes the signature by design, so it runs after this check.
 	sig := computeTimelineAudioSignature(tl, bible)
+	if !checkOnly && req.Signature != sig {
+		return nil, bad("台词或音色已变更，请重新打开核对后合成")
+	}
 	if req.Action == "configure" {
 		if err := s.DB.SetKV(settingsKey, tl.ScriptMedia); err != nil {
 			return nil, err
 		}
-	}
-	if !checkOnly && req.Signature != sig {
-		return nil, bad("台词或音色已变更，请重新打开核对后合成")
 	}
 	ready := s.collectReadySlidesForVideo(b, it)
 	images := map[int]string{}
@@ -333,6 +353,16 @@ func (s *Server) canvasScriptMedia(w http.ResponseWriter, r *http.Request) (any,
 		fmt.Fprintf(hash, "%d|%s|%d|%d\n", sw.SlideIndex, sw.ImagePath, info.Size(), info.ModTime().UnixNano())
 	}
 	imageSig := fmt.Sprintf("%x", hash.Sum(nil))
+	if req.Action == "video" && len(images) != len(tl.Shots) {
+		return nil, bad("还有分镜未出图，请先补齐图片")
+	}
+	// The compact "配音与成片" entry point used to skip the audio director.
+	// Design the score arc and per-shot Foley immediately before synthesis, while
+	// keeping inspect/configure free of model calls and billable work.
+	if req.Action == "audio" || req.Action == "video" {
+		s.enrichTimelineAudioDirection(r.Context(), tl, bible, false)
+		sig = computeTimelineAudioSignature(tl, bible)
+	}
 	validFile := func(path string) bool {
 		st, e := os.Stat(path)
 		return e == nil && st.Mode().IsRegular() && st.Size() > 256
