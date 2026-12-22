@@ -32,6 +32,17 @@ func TestScriptTimeline(t *testing.T) {
 	if cast[0].Voice != cast[1].Voice || tl.Shots[0].Beats[0].VoiceID != tl.Shots[1].Beats[1].VoiceID || tl.Shots[1].Beats[0].VoiceID != "uncle" {
 		t.Fatalf("casting %+v %+v", cast, tl)
 	}
+	if tl.Config.BGMMood != "auto" || tl.Config.AtmosphereMode != "auto" || !tl.Config.SFXEnabled {
+		t.Fatalf("script media should enable the audible bed by default: %+v", tl.Config)
+	}
+	if tl.Shots[0].Atmosphere == "none" || tl.Shots[1].Atmosphere == "none" {
+		t.Fatalf("script media should infer per-shot atmosphere: %+v", tl.Shots)
+	}
+	mutedBatch := &XHSBatchDoc{VideoConfig: &NovelVideoConfig{BGMMood: "none", AtmosphereMode: "none", SFXEnabled: false}}
+	muted, _, _, e := scriptTimeline(mutedBatch, it, scriptCast(bible, nil), scriptMediaOptions{})
+	if e != nil || muted.Config.BGMMood != "none" || muted.Config.AtmosphereMode != "none" || muted.Config.SFXEnabled || muted.Shots[0].Atmosphere != "none" {
+		t.Fatalf("explicitly disabled audio settings must be preserved: %v %+v", e, muted)
+	}
 	explicit, _, _, e := scriptTimeline(&XHSBatchDoc{}, it, scriptCast(bible, nil), scriptMediaOptions{Narrator: "voice:other"})
 	if e != nil || explicit.Shots[0].Beats[0].VoiceID != "other" || explicit.Shots[1].Beats[1].VoiceID == "other" {
 		t.Fatal("independent narrator")

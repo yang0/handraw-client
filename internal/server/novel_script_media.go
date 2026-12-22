@@ -152,7 +152,25 @@ func scriptTimeline(b *XHSBatchDoc, it BatchTopicItem, bible *NovelBible, opt sc
 	} else {
 		return nil, nil, 0, bad("请选择旁白音色")
 	}
-	cfg := NormalizeNovelVideoConfig(NovelVideoConfig{AudioEngine: "seed_tts_2_0", DialogueEnabled: true, NarratorSpeed: opt.Speed, BGMMood: "none", AtmosphereMode: "none", PresentationMode: "page_spotlight", FPS: 30})
+	// Direct script-media synthesis should sound like the normal comic-video flow.
+	// Keep an explicit batch configuration, while new/legacy batches without one
+	// get the audible BGM, SFX and atmosphere defaults.
+	cfgInput := NovelVideoConfig{
+		AudioEngine:      "seed_tts_2_0",
+		DialogueEnabled:  true,
+		SFXEnabled:       true,
+		NarratorSpeed:    opt.Speed,
+		BGMMood:          "auto",
+		AtmosphereMode:   "auto",
+		PresentationMode: "page_spotlight",
+		FPS:              30,
+	}
+	if b != nil && b.VideoConfig != nil {
+		cfgInput = *b.VideoConfig
+	}
+	cfgInput.DialogueEnabled = true
+	cfgInput.NarratorSpeed = opt.Speed
+	cfg := NormalizeNovelVideoConfig(cfgInput)
 	bound, _, narrID, _, _ := resolveEffectiveNarratorAndCast(cfg, bible)
 	cast := []scriptCastMember{{Name: "旁白", Voice: seedTTSSpeaker(narrID)}}
 	custom := customScriptVoices(bible)
@@ -180,7 +198,15 @@ func scriptTimeline(b *XHSBatchDoc, it BatchTopicItem, bible *NovelBible, opt sc
 	n := 0
 	for i, cues := range pages {
 		sl := it.PlanSlides[i]
-		sh := NovelVideoShot{Index: i, SlideIndex: i, Role: sl.Role, VisualKind: sl.VisualKind, Layout: firstStr(sl.Layout, b.VisualConfig.Layout), Atmosphere: "none", SpotlightMode: cfg.SpotlightMode}
+		sh := NovelVideoShot{
+			Index:         i,
+			SlideIndex:    i,
+			Role:          sl.Role,
+			VisualKind:    sl.VisualKind,
+			Layout:        firstStr(sl.Layout, b.VisualConfig.Layout),
+			Atmosphere:    inferShotAtmosphere(cfg.AtmosphereMode, slideUnifiedTheme(sl), i),
+			SpotlightMode: cfg.SpotlightMode,
+		}
 		for _, cue := range cues {
 			if cue.kind != "旁白框" && cue.kind != "对白气泡" {
 				continue
