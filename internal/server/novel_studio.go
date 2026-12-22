@@ -850,6 +850,8 @@ func (s *Server) novelStudioUpdateMeta(_ http.ResponseWriter, r *http.Request) (
 	if err != nil {
 		return nil, err
 	}
+	s.assetKitMu.Lock()
+	defer s.assetKitMu.Unlock()
 	m, err := loadNovelStudioManifest(abs)
 	if err != nil {
 		return nil, err
@@ -881,7 +883,12 @@ func (s *Server) novelStudioUpdateMeta(_ http.ResponseWriter, r *http.Request) (
 	if body.ActiveAdaptation != nil && strings.TrimSpace(*body.ActiveAdaptation) != "" {
 		m.ActiveAdaptation = strings.TrimSpace(*body.ActiveAdaptation)
 	}
-	if err := saveNovelStudioManifest(abs, m); err != nil {
+	if body.DefaultStyleID != nil {
+		err = s.saveNovelStyleUnlocked(abs, m)
+	} else {
+		err = saveNovelStudioManifest(abs, m)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true, "manifest": m}, nil

@@ -526,7 +526,7 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 			p.manifest.Genre = curGenre
 			p.manifest.EraSpec = curEra
 			p.manifest.WorldSetting = curWorld
-			_ = saveNovelStudioManifest(p.projAbs, p.manifest)
+			_ = s.saveScanWorld(p.projAbs, curGenre, curEra, curWorld)
 		}
 	}
 

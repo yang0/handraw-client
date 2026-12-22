@@ -2,6 +2,7 @@ import { assetAutosave } from "./asset-autosave.js";
 import { createScanNotebook } from "./scan-notebook.js";
 import { api, clear, closeModal, el, showModal, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
+import { createStyleCoverButton } from "./asset-style-picker.js";
 import { renderAssetKits } from "./asset-kits.js";
 
 const NOVEL_SCAN_MODEL_KEY = "handraw.novelAssetScan.model.v1";
@@ -345,7 +346,19 @@ export function renderNovelAssetsScan(host, {
 
   // Keep the shared grid mounted while the scan configuration is repainted.
   const workspace = el("div", { class: "nsas-assets" });
-  let disposeWorkspace, refreshWorkspace;
+  let disposeWorkspace, refreshWorkspace, flushWorkspace;
+  const defaultStyle = createStyleCoverButton({
+    caption: "默认画风",
+    value: manifest.defaultStyleId || "",
+    placeholder: "选择画风",
+    empty: "清除默认画风",
+    onChange: async id => {
+      if (disposed || (flushWorkspace && !await flushWorkspace())) return false;
+      await api("POST", "/api/novel-studio/projects/meta", { dir: projectDir, defaultStyleId: id });
+      manifest.defaultStyleId = id;
+      if (!disposed) await refreshWorkspace?.();
+    },
+  });
   let mountedKit = "";
   let showOptions = false;
   function mountAssets(refresh = false) {
@@ -360,7 +373,9 @@ export function renderNovelAssetsScan(host, {
     mountedKit = st.kitId;
     disposeWorkspace?.();
     disposeWorkspace = renderAssetKits(workspace, ctx, {
-      onRefreshReady: reload => { refreshWorkspace = reload; },
+      onRefreshReady: (reload, flush) => { refreshWorkspace = reload; flushWorkspace = flush; },
+      projectStyle: () => manifest.defaultStyleId || "",
+      onKitLoaded: kit => defaultStyle.setValue(manifest.defaultStyleId || kit.defaultStyleId),
       kitId: st.kitId, embedded: true, projectDir, currentChapterKey, focusAssetChapter, returnToNovel, designOneItem,
     });
     onApplied?.(st.kitId);
@@ -434,8 +449,12 @@ export function renderNovelAssetsScan(host, {
       )
     );
     const configCard = el("div", { class: "nsas-card nsas-config" },
-      el("div", { class: "row nsas-scan-row" },
+      el("div", { class: "nsas-style-row" },
         el("strong", null, "资产盘点"),
+        defaultStyle,
+        el("span", { class: "muted" }, "未单独设置的造型和新漫画画布会沿用此画风，已有图片保持不变。"),
+      ),
+      el("div", { class: "row nsas-scan-row" },
         scopeSel,
         st.scope === "volume" ? volSel : null,
         st.scope === "range" ? el("div", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "12px" } }, "第", fromIn, "至", toIn, "章") : null,

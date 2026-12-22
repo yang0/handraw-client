@@ -4,6 +4,8 @@ import { openNovelImportModal } from "./article-novel-import.js";
 import { renderNovelAssetsScan } from "./novel-assets-scan.js";
 import { renderNovelReader } from "./novel-reader.js";
 import { renderNovelRewrite } from "./novel-rewrite.js";
+import { createStyleCoverButton } from "./asset-style-picker.js";
+
 import { openResourceDialog, resourceId, resourceName, resourceThumbUrl } from "./studio-controls.js";
 
 function findStyle(styles, code) {
@@ -834,31 +836,17 @@ export async function renderNovelStudio(host, {
     const total = st.flatChapters.length;
     const rwCnt = st.flatChapters.filter((c) => c.hasAdaptation).length;
     const doneCnt = st.flatChapters.filter((c) => c.status === "done").length;
-    const curStyle = findStyle(styles, m.defaultStyleId);
     const curKit = st.kits.find((k) => k.id === m.assetKitId);
-    const styleThumb = curStyle?.image ? resourceThumbUrl(curStyle) : "";
-
-    const styleBtn = el("button", {
-      type: "button",
-      class: "ak-style-cover-btn is-compact",
-      onClick: () => openResourceDialog({
-        kind: "style",
-        createKind: "style",
-        items: styles,
-        current: m.defaultStyleId || "",
-        title: "选择默认画风",
-        onPick: async (picked) => {
-          const id = resourceId(picked);
-          if (id) {
-            await api("POST", "/api/novel-studio/projects/meta", { dir: st.activeDir, defaultStyleId: id });
-            await loadTree();
-          }
-        },
-      }),
-    },
-      styleThumb ? el("img", { class: "ak-style-cover-thumb", src: styleThumb, alt: resourceName(curStyle) }) : el("span", { class: "ak-style-cover-empty" }, "🎨"),
-      el("span", { class: "ak-style-cover-name" }, curStyle ? resourceName(curStyle) : "设置默认画风")
-    );
+    const styleBtn = createStyleCoverButton({
+      styles, compact: true, caption: "默认画风",
+      value: m.defaultStyleId || curKit?.defaultStyleId || "",
+      empty: "清除默认画风",
+      onChange: async id => {
+        await api("POST", "/api/novel-studio/projects/meta", { dir: st.activeDir, defaultStyleId: id });
+        if (curKit) curKit.defaultStyleId = id;
+        await loadTree();
+      },
+    });
 
     const kitSel = el("select", { class: "select select-sm" },
       el("option", { value: "", selected: !curKit }, "— 未关联资产库 —"),

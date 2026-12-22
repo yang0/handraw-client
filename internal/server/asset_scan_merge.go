@@ -195,7 +195,7 @@ func mergeScanAssets(k *AssetKit, b scanImport, auto bool) (added, merged, props
 		}
 		if len(c.Looks) == 0 {
 			c.ActiveLookID = "look_" + newShortID()
-			c.Looks = []NovelCharacterLook{{ID: c.ActiveLookID, Label: "默认常态", StyleID: k.DefaultStyleID, Appearance: c.Appearance, RefSpecs: c.RefSpecs, AssetReview: AssetReview{Pending: c.Pending}}}
+			c.Looks = []NovelCharacterLook{{ID: c.ActiveLookID, Label: "默认常态", Appearance: c.Appearance, RefSpecs: c.RefSpecs, AssetReview: AssetReview{Pending: c.Pending}}}
 		}
 		base := &c.Looks[0]
 		mergeVisualField(&base.AssetReview, "appearance", &base.Appearance, sc.Appearance, base.RefSpecs)
@@ -211,7 +211,7 @@ func mergeScanAssets(k *AssetKit, b scanImport, auto bool) (added, merged, props
 				if !effectiveLookLockBase(lk) {
 					mode = "independent"
 				}
-				look := NovelCharacterLook{ID: "look_" + newShortID(), Label: label, PeriodTag: lk.PeriodTag, StyleID: k.DefaultStyleID, LockBaseRef: mode != "independent", DeriveMode: mode}
+				look := NovelCharacterLook{ID: "look_" + newShortID(), Label: label, PeriodTag: lk.PeriodTag, LockBaseRef: mode != "independent", DeriveMode: mode}
 				if look.LockBaseRef {
 					look.SourceLookID = c.Looks[0].ID
 				}

@@ -67,6 +67,7 @@ type NovelCharacterLook struct {
 	ID           string            `json:"id"`                     // look_1, look_2...
 	Label        string            `json:"label"`                  // 如 "十岁山村·粗布短褂" / "十四岁七玄门·青衫" / "夜行黑斗篷"
 	StyleID      string            `json:"styleId,omitempty"`      // 可选：该造型生成时对应的画风编号（支持一角多画风，#649）
+	StylePinned  bool              `json:"stylePinned,omitempty"`
 	PeriodTag    string            `json:"periodTag,omitempty"`    // 适用时期或场景说明 (#331)
 	Appearance   string            `json:"appearance"`             // 该时期/造型完整静态外貌与服饰描述
 	VoiceID      string            `json:"voiceId,omitempty"`      // 可选：该造型专属配音音色 ID（留空则共用角色主声线，#355）
@@ -754,6 +755,7 @@ func NormalizeNovelBibleWithCaps(nb *NovelBible, maxChars, maxProps, maxScenes i
 				ID:           lID,
 				Label:        lLbl,
 				StyleID:      strings.TrimSpace(lk.StyleID),
+				StylePinned:  lk.StylePinned && strings.TrimSpace(lk.StyleID) != "",
 				PeriodTag:    strings.TrimSpace(lk.PeriodTag),
 				Appearance:   lApp,
 				VoiceID:      strings.TrimSpace(lk.VoiceID),

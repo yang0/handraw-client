@@ -256,7 +256,9 @@ func (s *Server) novelStudioAssetScanStart(_ http.ResponseWriter, r *http.Reques
 		if strings.TrimSpace(body.WorldSetting) != "" {
 			m.WorldSetting = curWorld
 		}
-		_ = saveNovelStudioManifest(projAbs, m)
+		if err := s.saveScanWorld(projAbs, m.Genre, m.EraSpec, m.WorldSetting); err != nil {
+			return nil, err
+		}
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

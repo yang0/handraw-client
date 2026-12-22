@@ -197,6 +197,7 @@ func NormalizeAssetKit(in *AssetKit) *AssetKit {
 		normNB = &NovelBible{}
 	}
 	cp.Characters = normNB.Characters
+	normalizeLookStyles(&cp)
 	if cp.Characters == nil {
 		cp.Characters = []NovelCharacter{}
 	}
@@ -1486,6 +1487,10 @@ func (s *Server) assetKitUpsertItem(w http.ResponseWriter, r *http.Request) (any
 		if strings.TrimSpace(ch.ID) == "" {
 			ch.ID = "char_" + newShortID()
 		}
+		if len(ch.Looks) == 0 && strings.TrimSpace(req.StyleID) != "" && req.LookMode != "new_look" {
+			ch.ActiveLookID = "look_" + newShortID()
+			ch.Looks = []NovelCharacterLook{{ID: ch.ActiveLookID, Label: "默认常态", Appearance: ch.Appearance, RefSpecs: ch.RefSpecs}}
+		}
 		if stageSrc != "" {
 			staged, sErr := stageAssetKitImage(kit.ID, ch.ID, stageSrc)
 			if sErr != nil {
@@ -1504,6 +1509,7 @@ func (s *Server) assetKitUpsertItem(w http.ResponseWriter, r *http.Request) (any
 		for j := range ch.Looks {
 			if strings.TrimSpace(ch.Looks[j].StyleID) == "" && strings.TrimSpace(req.StyleID) != "" {
 				ch.Looks[j].StyleID = strings.TrimSpace(req.StyleID)
+				ch.Looks[j].StylePinned = true
 			}
 			stageRefSpecsForKit(kit.ID, ch.ID+"_"+ch.Looks[j].ID, ch.Looks[j].RefSpecs)
 		}
@@ -1528,7 +1534,8 @@ func (s *Server) assetKitUpsertItem(w http.ResponseWriter, r *http.Request) (any
 			existing.Looks = append(existing.Looks, NovelCharacterLook{
 				ID:          newLookID,
 				Label:       newLabel,
-				StyleID:     firstStr(strings.TrimSpace(req.StyleID), kit.DefaultStyleID),
+				StyleID:     strings.TrimSpace(req.StyleID),
+				StylePinned: strings.TrimSpace(req.StyleID) != "",
 				Appearance:  newApp,
 				LockBaseRef: true,
 				RefSpecs:    newSpecs,

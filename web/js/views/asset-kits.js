@@ -5,12 +5,11 @@ import { chapterLook, generationTargets } from "./asset-looks.js";
 import { api, clear, cloneData, closeModal, confirmModal, copyText, el, getToken, localImg, showModal, toast } from "../api.js";
 import { openMediaLightbox, previewInkIcon } from "../lightbox.js";
 import { openReferencePickerModal } from "./ref-picker.js";
-import { openResourceDialog, resourceId, resourceName, resourceThumbUrl } from "./studio-controls.js";
+import { resourceName, resourceThumbUrl } from "./studio-controls.js";
+import { loadAllStyles, findStyleObj, createStyleCoverButton } from "./asset-style-picker.js";
 import { ASSET_STARTER_CARDS, openAssetArchitect } from "./asset-architect.js";
 import { openChapterFilterModal } from "./novel-chapter-picker.js";
 
-let sharedStylesCache = [];
-let sharedStylesPromise = null;
 const _notifiedKitBatchJobs = new Set();
 const AK_BATCH_IMG_MODEL_KEY = "handraw.assetKit.batchImgModel.v1";
 const LOOK_DERIVE_MODES = [
@@ -25,101 +24,6 @@ function resolveLookDeriveMode(lk, isFirst) {
   if (LOOK_DERIVE_MODES.some((x) => x.key === m)) return m;
   if (isFirst && !lk?.sourceLookId) return "independent";
   return lk?.lockBaseRef === false ? "independent" : "lock_face";
-}
-
-async function loadAllStyles(force = false) {
-  if (!force && sharedStylesCache.length > 0) return sharedStylesCache;
-  if (!force && sharedStylesPromise) return sharedStylesPromise;
-  sharedStylesPromise = Promise.all([
-    api("GET", "/api/resources/styles").catch(() => ({ items: [] })),
-    api("GET", "/api/mine/styles").catch(() => ({ items: [] })),
-  ]).then(([pubRes, mineRes]) => {
-    const map = new Map();
-    for (const st of [...(mineRes?.items || []), ...(pubRes?.items || [])]) {
-      const id = String(resourceId(st) || "").trim().toUpperCase();
-      if (!id || map.has(id)) continue;
-      map.set(id, st);
-    }
-    sharedStylesCache = Array.from(map.values());
-    return sharedStylesCache;
-  }).finally(() => {
-    sharedStylesPromise = null;
-  });
-  return sharedStylesPromise;
-}
-
-function findStyleObj(styles, id) {
-  const key = String(id || "").trim().toUpperCase();
-  if (!key || !Array.isArray(styles)) return null;
-  return styles.find((st) => {
-    const rid = String(resourceId(st) || "").trim().toUpperCase();
-    const cc = String(st?.communityCode || "").trim().toUpperCase();
-    return rid === key || (cc && cc === key);
-  }) || null;
-}
-
-function openStylePickerDialog(styles, currentId, onSelect, { allowClear = true, empty = "不指定画风" } = {}) {
-  openResourceDialog({
-    title: "画风",
-    items: Array.isArray(styles) ? styles : [],
-    selected: String(currentId || "").trim(),
-    onSelect: (pickedId) => {
-      if (typeof onSelect === "function") onSelect(String(pickedId || "").trim());
-    },
-    kind: "style",
-    createKind: "style",
-    allowRandom: true,
-    empty: allowClear ? empty : "",
-  });
-}
-
-function createStyleCoverButton({
-  styles = [],
-  value = "",
-  placeholder = "选择画风",
-  compact = false,
-  block = false,
-  allowClear = true,
-  empty = "不指定画风",
-  onChange = null,
-  onClick = null,
-} = {}) {
-  let cur = String(value || "").trim();
-  const btn = el("button", {
-    type: "button",
-    class: `ak-style-cover-btn${compact ? " is-compact" : ""}${block ? " is-block" : ""}`,
-  });
-  const render = () => {
-    clear(btn);
-    const st = findStyleObj(styles, cur);
-    const thumb = st?.image ? resourceThumbUrl(st) : "";
-    const label = st ? resourceName(st) : (cur ? `未找到画风（${cur}）` : placeholder);
-    btn.title = st ? `${resourceName(st)}（点击打开画风库并定位）` : placeholder;
-    if (thumb) {
-      btn.appendChild(el("img", { class: "ak-style-cover-thumb", src: thumb, alt: label }));
-    } else {
-      btn.appendChild(el("span", { class: "ak-style-cover-thumb is-empty" }, "🎨"));
-    }
-    btn.appendChild(el("span", { class: "ak-style-cover-name" }, label));
-    btn.appendChild(el("span", { class: "ak-style-cover-caret" }, "▾"));
-  };
-  btn.addEventListener("click", async () => {
-    if (typeof onClick === "function") {
-      onClick(cur);
-      return;
-    }
-    const list = styles.length ? styles : await loadAllStyles();
-    styles = list;
-    openStylePickerDialog(list, cur, (nextId) => {
-      cur = nextId;
-      render();
-      if (typeof onChange === "function") onChange(nextId);
-    }, { allowClear, empty });
-  });
-  btn.setValue = (nextId) => { cur = String(nextId || "").trim(); render(); };
-  btn.getValue = () => cur;
-  render();
-  return btn;
 }
 
 const CHAR_VIEW_OPTIONS = [
@@ -848,7 +752,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         import("./create.js").catch(() => null),
       ]);
     let skipExisting = !failures && !selected.some(it => it.force);
-    let styleId = kit.defaultStyleId || "";
+    let styleId = "";
     let savedImgModel = "";
     try { savedImgModel = localStorage.getItem(AK_BATCH_IMG_MODEL_KEY) || ""; } catch {}
     let modelRef = savedImgModel || modRes?.defaultModel || "";
@@ -872,25 +776,11 @@ export function renderAssetKits(root, ctx, params = {}) {
       startBtn.textContent = n > 0 ? `✨ 开始生成 ${n} 张` : "没有待生成的图片";
     };
 
-    const styleBtn = el("button", { type: "button", class: "ak-style-cover-btn is-compact" });
-    const renderStyleBtn = () => {
-      clear(styleBtn);
-      const stObj = findStyleObj(styles, styleId);
-      const thumb = stObj?.image ? resourceThumbUrl(stObj) : "";
-      styleBtn.append(
-        thumb ? el("img", { class: "ak-style-cover-thumb", src: thumb, alt: resourceName(stObj) }) : el("span", { class: "ak-style-cover-empty" }, "🎨"),
-        el("span", { class: "ak-style-cover-name" }, stObj ? resourceName(stObj) : "默认画风")
-      );
-    };
-    renderStyleBtn();
-    styleBtn.addEventListener("click", () => openResourceDialog({
-      kind: "style",
-      createKind: "style",
-      items: styles,
-      current: styleId,
-      title: "选择本次批量生图画风",
-      onPick: (p) => { styleId = resourceId(p); renderStyleBtn(); },
-    }));
+    const styleBtn = createStyleCoverButton({
+      styles, compact: true,
+      placeholder: "沿用各造型设置", empty: "沿用各造型设置",
+      onChange: id => { styleId = id; },
+    });
 
     const modelWrap = el("div", { class: "row", style: { alignItems: "center", gap: "4px" } });
     try {
@@ -944,6 +834,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/batch-generate/start`, {
           items: itemsPayload,
           styleId,
+          projectStyleId: params.projectStyle?.() || "",
           modelRef,
           resolution,
           concurrency,
@@ -1437,6 +1328,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       const res = await api("GET", `/api/asset-kits/${encodeURIComponent(id)}`);
       if (disposed || id !== ui.activeKitId) return;
       ui.activeKit = res?.kit || null;
+      if (ui.activeKit) params.onKitLoaded?.(ui.activeKit);
     } catch {
       ui.activeKit = null;
     }
@@ -1648,7 +1540,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       description,
       eraSpec: kit?.eraSpec || "",
       worldSummary: kit?.summary || "",
-      style: styleId || kit?.defaultStyleId || "",
+      style: styleId || params.projectStyle?.() || kit?.defaultStyleId || "",
       layout,
       ratio,
       wait: true,
@@ -1663,7 +1555,7 @@ export function renderAssetKits(root, ctx, params = {}) {
     let kind = defaultKind && defaultKind !== "all" ? defaultKind : "character";
     let sourceMode = kind === "ref" ? "works" : "generate"; // generate | works | upload
     let viewKey = kind === "character" ? "three_view" : (kind === "prop" ? "square" : "wide");
-    let pickedStyleId = kit.defaultStyleId || "";
+    let pickedStyleId = "";
     let pickedImagePath = "";
     let uploadedDataUrl = "";
 
@@ -1685,7 +1577,9 @@ export function renderAssetKits(root, ctx, params = {}) {
     const styleBtn = createStyleCoverButton({
       styles,
       value: pickedStyleId,
-      placeholder: "选择生成画风（默认沿用本库画风）",
+      inherit: params.projectStyle?.() || kit.defaultStyleId || "",
+      placeholder: "选择画风",
+      empty: "跟随默认画风",
       block: true,
       onChange: (v) => { pickedStyleId = v; },
     });
@@ -1881,7 +1775,7 @@ export function renderAssetKits(root, ctx, params = {}) {
             kind: kind === "prompt" || kind === "ref" ? "character" : kind,
             name: nameIn.value.trim(),
             description: descIn.value.trim(),
-            styleId: pickedStyleId,
+            styleId: pickedStyleId || params.projectStyle?.() || kit.defaultStyleId || "",
           },
         });
       },
@@ -2116,7 +2010,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       const filmstrip = el("div", { class: "ak-filmstrip" },
         ...looks.map((lk, li) => {
           const t = lk.refSpecs?.[0]?.path || lk.refSpecs?.[0]?.localPath || "";
-          const lkSt = findStyleObj(ui.stylesCatalog, lk.styleId);
+          const lkSt = findStyleObj(ui.stylesCatalog, lk.styleId || params.projectStyle?.() || kit.defaultStyleId);
           const lkKey = `character:${item.id}:${lk.id}`;
           const isLkGen = Boolean(generationState(lkKey));
           const dmObj = li > 0 || lk.sourceLookId ? LOOK_DERIVE_MODES.find((x) => x.key === resolveLookDeriveMode(lk, li === 0)) : null;
@@ -2195,7 +2089,7 @@ export function renderAssetKits(root, ctx, params = {}) {
           onClick: async () => {
             const lbl = `造型 ${looks.length + 1}`;
             const updated = cloneData(item);
-            updated.looks = [...looks, { id: `look_${Date.now()}`, label: lbl, styleId: kit.defaultStyleId || "", appearance: activeLook.appearance || "", lockBaseRef: true, refSpecs: [] }];
+            updated.looks = [...looks, { id: `look_${Date.now()}`, label: lbl, styleId: "", appearance: activeLook.appearance || "", lockBaseRef: true, refSpecs: [] }];
             const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, { kind: "character", character: updated });
             if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
             ui.drawerItem.lookId = updated.looks[updated.looks.length - 1].id;
@@ -2295,11 +2189,10 @@ export function renderAssetKits(root, ctx, params = {}) {
       const lookLabelIn = el("input", { class: "input", value: activeLook.label || "", placeholder: "当前造型名称" });
       const periodTagIn = el("input", { class: "input", value: activeLook.periodTag || "", placeholder: "如：朝堂常服、寝宫夜寝、出行仪仗、战场披挂" });
       let lookStyleId = activeLook.styleId || "";
-      const defaultKitStyleObj = findStyleObj(ui.stylesCatalog, kit.defaultStyleId);
       const lookStyleBtn = createStyleCoverButton({
         styles: ui.stylesCatalog,
         value: lookStyleId,
-        placeholder: defaultKitStyleObj ? `沿用默认：${resourceName(defaultKitStyleObj)}` : "沿用库默认画风",
+        inherit: params.projectStyle?.() || kit.defaultStyleId || "",
         compact: false,
         block: true,
         empty: "沿用库默认画风",
@@ -2400,7 +2293,7 @@ export function renderAssetKits(root, ctx, params = {}) {
           const copy = cloneData(item);
           const id = "look_" + Date.now();
           copy.looks.forEach(l => { l.preferredChapters = (l.preferredChapters || []).filter(k => !keys.includes(k)); });
-          copy.looks.push({ id, label: name.value.trim(), appearance: appIn.value.trim(), styleId: lookStyleId,
+          copy.looks.push({ id, label: name.value.trim(), appearance: appIn.value.trim(), styleId: lookStyleId, stylePinned: !!lookStyleId,
             chapterKeys: keys, preferredChapters: keys, sourceLookId: activeLook.id, deriveMode: "lock_face", lockBaseRef: true, pending: true });
           copy.chapterKeys = [...new Set([...(copy.chapterKeys || []), ...keys])];
           submit.disabled = true;
@@ -2429,6 +2322,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         target.label = lookLabelIn.value.trim() || "默认常态";
         target.periodTag = periodTagIn.value.trim();
         target.styleId = lookStyleId;
+        target.stylePinned = !!lookStyleId;
         target.appearance = appIn.value.trim();
         target.deriveMode = lookDeriveMode;
         target.sourceLookId = lookDeriveMode === "independent" ? "" : lookSourceId;
@@ -3328,7 +3222,7 @@ export function renderAssetKits(root, ctx, params = {}) {
   }
 
   galleries?.start();
-  params.onRefreshReady?.(loadActiveKit);
+  params.onRefreshReady?.(loadActiveKit, () => autosave.flush());
   void Promise.all([
     ensureStylesCatalog(),
     refreshKits(params?.kitId || ""),

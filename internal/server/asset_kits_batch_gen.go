@@ -22,6 +22,7 @@ type assetKitBatchGenTarget struct {
 type assetKitBatchGenReq struct {
 	Items             []assetKitBatchGenTarget `json:"items"`
 	StyleID           string                   `json:"styleId"`
+	ProjectStyleID    string                   `json:"projectStyleId"`
 	ModelRef          string                   `json:"modelRef"`
 	Resolution        string                   `json:"resolution"`        // 1k | 2k
 	Concurrency       int                      `json:"concurrency"`       // default 3, clamp [1, 15]
@@ -288,7 +289,6 @@ func planAssetKitBatchGen(kit *AssetKit, req assetKitBatchGenReq) ([]assetKitBat
 				ID:         "look_base",
 				Label:      "默认常态",
 				Appearance: ch.Appearance,
-				StyleID:    defaultStyle,
 				RefSpecs:   ch.RefSpecs,
 			}}
 		}
@@ -356,7 +356,7 @@ func planAssetKitBatchGen(kit *AssetKit, req assetKitBatchGenReq) ([]assetKitBat
 					text := firstStr(strings.TrimSpace(sibling.Appearance), strings.TrimSpace(ch.Appearance), sibling.Label)
 					contrastParts = append(contrastParts, firstStr(sibling.Label, sibling.ID)+"："+firstNRunes(text, 100))
 				}
-				effStyle := firstStr(strings.TrimSpace(req.StyleID), strings.TrimSpace(lk.StyleID), defaultStyle)
+				effStyle := firstStr(strings.TrimSpace(req.StyleID), strings.TrimSpace(lk.StyleID), strings.TrimSpace(req.ProjectStyleID), defaultStyle)
 				st := assetKitBatchStep{
 					kind:         "character",
 					itemID:       ch.ID,
@@ -593,7 +593,6 @@ func (s *Server) persistBatchGenImageToKit(kitID string, st assetKitBatchStep, i
 					ID:         firstStr(st.lookID, "look_base"),
 					Label:      firstStr(st.lookLabel, "默认常态"),
 					Appearance: firstStr(ch.Appearance, st.description),
-					StyleID:    st.styleID,
 					RefSpecs:   spec,
 				}}
 				ch.ActiveLookID = ch.Looks[0].ID
@@ -603,9 +602,6 @@ func (s *Server) persistBatchGenImageToKit(kitID string, st assetKitBatchStep, i
 				for j := range ch.Looks {
 					if ch.Looks[j].ID == st.lookID {
 						ch.Looks[j].RefSpecs = spec
-						if ch.Looks[j].StyleID == "" && st.styleID != "" {
-							ch.Looks[j].StyleID = st.styleID
-						}
 						matched = true
 						break
 					}
