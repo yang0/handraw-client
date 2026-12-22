@@ -252,4 +252,58 @@ func TestNovelScriptPreviewAndGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(restored["image"].(store.Image).Prompt)
+
+	// Editing just the theme should still compose the style, layout and suffix.
+	const revised = "天快亮时，窗口终于开了。\n音效字：「咔哒！」"
+	current, err := r.loadDoc(doc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sl := &current.Items[0].PlanSlides[0]
+	sl.Theme, sl.ThemeEdited = revised, true
+	rr = doReq(t, h, srv.Token, http.MethodPatch, "/api/canvas/batch/"+doc.ID+"/items", map[string]any{"items": current.Items})
+	if rr.Code != http.StatusOK {
+		t.Fatal(rr.Body.String())
+	}
+	current, err = r.loadDoc(doc.ID)
+	if err != nil || !current.Items[0].PlanSlides[0].ThemeEdited || current.Items[0].SourceExcerpt != letteringFixture || current.Items[0].PlanSlides[1].ThemeEdited {
+		t.Fatalf("review edit did not stay local to the slide: %v", err)
+	}
+	verify := func(value string) {
+		t.Helper()
+		if !strings.Contains(value, "主题："+revised+"\n\n按顺序显示主题中的文字。") || strings.Contains(value, "三个小时") || strings.Contains(value, "十六点") || !strings.HasSuffix(value, srv.Rules().GraphicTextSuffix) {
+			t.Fatalf("unexpected prompt after editing theme: %s", value)
+		}
+	}
+	preview = doReq(t, h, srv.Token, http.MethodPost, "/api/prompt", map[string]any{
+		"mode": "graphic-text", "style": "FA-002", "theme": revised, "layout": "SB-002", "comicNarration": true, "comicBubble": true,
+		"novelPage": novelPageCopy{Source: letteringFixture, Count: 2, Slide: current.Items[0].PlanSlides[0]},
+	})
+	response.EditablePrompt = ""
+	if err := json.Unmarshal(preview.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	verify(response.EditablePrompt)
+	rr = doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+doc.ID+"/items/ep/slides/0/generate", map[string]any{})
+	reply.Image = store.Image{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &reply); err != nil || rr.Code != 200 {
+		t.Fatal(rr.Body.String())
+	}
+	verify(reply.Image.Prompt)
+	patch(edited)
+	manual, err := r.GenerateSingleSlide(ctx, doc.ID, "ep", 0)
+	if err != nil || manual["image"].(store.Image).Prompt != edited {
+		t.Fatalf("manual prompt did not take precedence: %v", err)
+	}
+	patch("")
+	rr = doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+doc.ID+"/items/ep/run", map[string]any{"redraw": true})
+	if rr.Code != 200 {
+		t.Fatal(rr.Body.String())
+	}
+	done = waitForBatchStatus(t, srv, doc.ID, "completed")
+	im, err := srv.DB.GetImage(done.Items[0].PlanSlides[0].ImageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify(im.Prompt)
 }

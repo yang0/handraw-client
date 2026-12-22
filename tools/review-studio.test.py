@@ -60,6 +60,10 @@ def test_review_studio():
               return reply({batch:detail.batch});
             }
             if (path === '/api/prompt') {
+              const body = JSON.parse(opts.body);
+              if (body.novelPage.slide.themeEdited) {
+                return reply({editablePrompt:'主题：'+body.theme});
+              }
               return reply({editablePrompt:"画面以远处的船为主，人物立在岸边。",result:{primary:"自动预览"}});
             }
             window.lastPath = path;
@@ -146,6 +150,20 @@ def test_review_studio():
         expect(current.locator("textarea")).to_have_value(original)
         page.keyboard.press("Control+s")
         page.wait_for_function("!detail.batch.items[14].planSlides[13].promptOverride", timeout=4000)
+        revised = "夜风吹散了雾，渡船靠岸了。"
+        current.locator("textarea").fill(revised)
+        current.get_by_text("编辑提示词").click()
+        expect(field).to_have_value("主题：" + revised)
+        current.get_by_text("重出这张").click()
+        expect(busy).to_be_visible()
+        page.wait_for_function("detail.batch.items[14].planSlides[13].themeEdited && pending.length")
+        assert page.evaluate("detail.batch.items[14].planSlides[13].theme") == revised
+        assert page.evaluate("detail.batch.items[14].planSlides.filter(sl=>sl.themeEdited).length") == 1
+        assert not page.evaluate("detail.batch.items[14].planSlides[13].promptOverride")
+        page.evaluate("pending.shift()(reply({batch:detail.batch,image:detail.images.im13}))")
+        expect(busy).to_have_count(0)
+        current.get_by_text("恢复自动").click()
+        expect(current.locator("textarea")).to_have_value(revised)
         page.get_by_text("重出本篇全图").click()
         page.evaluate("""() => {
           detail.batch.status = 'running';

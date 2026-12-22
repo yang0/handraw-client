@@ -101,6 +101,7 @@ func (s *Server) canvasBatchRefreshChapter(_ http.ResponseWriter, req *http.Requ
 			}
 			if sl.Theme == "" || (len(before.pages) == n && strings.TrimSpace(sl.Theme) == before.pageTopic(i)) {
 				sl.Theme = next
+				sl.ThemeEdited = false
 			}
 			after.bindSlide(sl, i, names)
 			changed = append(changed, i+1)

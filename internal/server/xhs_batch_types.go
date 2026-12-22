@@ -230,6 +230,7 @@ type SlideOnScreenDialogue struct {
 }
 
 type BatchSlidePlan struct {
+	ThemeEdited       bool                    `json:"themeEdited,omitempty"` // reviewer's per-slide text takes precedence over the manuscript
 	PromptOverride    string                  `json:"promptOverride,omitempty"` // user-edited composition, independent of the script and theme
 	Index             int                     `json:"index"`
 	Role              string                  `json:"role,omitempty"`       // cover | body | summary | cliffhanger

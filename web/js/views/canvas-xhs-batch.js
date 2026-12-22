@@ -3140,6 +3140,11 @@ export function createXhsBatchController({
     const persistEdits = async ({ silent = false } = {}) => {
       if (saving) return false;
       for (const it of workingItems) {
+        const blank = it.planSlides.findIndex(sl => sl.themeEdited && sl.promptOverride == null && !sl.theme?.trim());
+        if (blank >= 0) {
+          toast(`${it.topic} · P${blank + 1} 主题为空，请填写本镜主题`);
+          return false;
+        }
         const empty = it.planSlides.findIndex(sl => sl.promptOverride != null && !sl.promptOverride.trim());
         if (empty >= 0) {
           toast(`${it.topic} · P${empty + 1} 提示词为空，请填写或恢复自动拼接`);
@@ -4363,6 +4368,9 @@ export function createXhsBatchController({
               : "输入本页主题与核心内容要点（支持多行与长文案）。视觉构图与排版将由生图模型结合画风与图型自动设计…",
           });
           themeTa.value = editorValue || "";
+          if (isNovelPromo() && !editingPrompt) {
+            themeTa.placeholder = "输入本镜主题，修改后将用于出图，不改动原稿";
+          }
           if (editingPrompt) {
             themeTa.dataset.promptEditor = String(sIdx);
             themeTa.placeholder = "填写这张图的提示词，或点击「恢复自动」";
@@ -4383,6 +4391,11 @@ export function createXhsBatchController({
               statsEl.textContent = formatCopyStats(themeTa.value);
               markTopicDirty(cur.id);
               return;
+            }
+            if (isNovelPromo()) {
+              promptDrafts.delete(key);
+              sl.themeEdited = true;
+              if (latest) latest.themeEdited = true;
             }
             if (latest && latest !== sl) {
               latest.theme = themeTa.value;

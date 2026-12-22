@@ -285,6 +285,14 @@ func (sc novelScript) lettering(sl BatchSlidePlan, narration, bubble bool) (stri
 // Separate printable text from visual-only fallbacks. Preview and submission
 // must make the same choice, independent of how the slide was originally planned.
 func (sc novelScript) composition(sl BatchSlidePlan, theme string, narration, bubble bool) (subject, extra string, ordered, narr, bub bool) {
+	// New plans mirror the script, but legacy themes may be visual summaries.
+	// Only an explicit review edit should override the script's printable text.
+	if edited := slideUnifiedTheme(sl); sl.ThemeEdited && edited != "" {
+		if prompt.HasExplicitNoTextIntent(edited) || (!narration && !bubble) {
+			return edited, "", false, false, false
+		}
+		return edited, "", true, narration, bubble
+	}
 	text, narr, bub := sc.lettering(sl, narration, bubble)
 	if len(sc.pages) > 0 && (narr || bub) && text != "" {
 		return text, "", true, narr, bub
