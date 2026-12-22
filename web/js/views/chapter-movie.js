@@ -46,8 +46,24 @@ export function connectChapterMovie(graph, req, fresh = false) {
       Object.assign(bible, chapterNarrator(incoming));
     }
   }
+  // Reuse an existing video node. Older chapter graphs may already contain the
+  // full video node under a different id, so adding novel_video1 would duplicate it.
+  const existingVideos = graph.nodes.filter(n => n.type === "novel_video");
+  if (existingVideos.length) {
+    const video = existingVideos.find(n => !n.chapterMovie) || existingVideos[0];
+    if (video.title === "4. 配音与成片") video.title = "4. 漫剧视频合成";
+    if (!graph.edges.some(e => e.from === director.id && e.to === video.id)) {
+      graph.edges.push({ id: `e_chapter_movie_${video.id}`, from: director.id, to: video.id });
+    }
+    const generatedDuplicate = existingVideos.find(n => n !== video && n.chapterMovie && n.id === "novel_video1");
+    if (generatedDuplicate) {
+      graph.nodes = graph.nodes.filter(n => n !== generatedDuplicate);
+      graph.edges = graph.edges.filter(e => e.from !== generatedDuplicate.id && e.to !== generatedDuplicate.id);
+    }
+    return;
+  }
   // Upgrade only the original three-node layout. Preserve custom boards and edits.
-  if (graph.nodes.length !== 3 || !src.novelStudioRef || graph.nodes.some(n => n.id === "novel_video1") ||
+  if (graph.nodes.length !== 3 || !src.novelStudioRef ||
       graph.edges.some(e => e.id === "e_chapter_movie")) return;
   const video = { id: "novel_video1", type: "novel_video", title: "4. 漫剧视频合成",
     chapterMovie: true, autoRenderOnBatch: false, dialogueEnabled: true, fps: 30,
