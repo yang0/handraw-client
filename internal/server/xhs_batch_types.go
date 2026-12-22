@@ -1091,6 +1091,10 @@ func resolveSceneVariantForSlide(sc NovelScene, sl BatchSlidePlan, inlineVarID s
 // key props (<=2 refs), and active scene (<=1 ref, variant-aware #331) within the 6-reference
 // budget, while always returning a structured textual anchor block (#310).
 func assembleNovelSlideRefsAndAnchors(bible *NovelBible, sl BatchSlidePlan, idx int, ipMode string) ([]generateItemRef, string) {
+	return novelScript{}.slideAssets(bible, sl, idx, ipMode)
+}
+
+func (sc novelScript) slideAssets(bible *NovelBible, sl BatchSlidePlan, idx int, ipMode string) ([]generateItemRef, string) {
 	if bible == nil {
 		return nil, ""
 	}
@@ -1146,7 +1150,9 @@ func assembleNovelSlideRefsAndAnchors(bible *NovelBible, sl BatchSlidePlan, idx 
 			activeChars = append(activeChars, ch)
 		}
 	}
-	if len(activeChars) == 0 && len(bible.Characters) > 0 {
+	// A scripted shot can show an unlisted character or an empty location.
+	// Never cast the narrator just because this is the opening page.
+	if len(sc.pages) == 0 && len(activeChars) == 0 && len(bible.Characters) > 0 {
 		vk := strings.ToLower(strings.TrimSpace(sl.VisualKind))
 		if vk == "world_map" {
 			for _, ch := range bible.Characters {

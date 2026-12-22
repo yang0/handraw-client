@@ -49,7 +49,9 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 	in := body.Input
 	var lettering string
 	if body.NovelPage != nil {
-		lettering, in.ComicNarration, in.ComicBubble = body.NovelPage.instruction(in.ComicNarration, in.ComicBubble)
+		sc := body.NovelPage.script()
+		in.Theme = sc.visualTheme(body.NovelPage.Slide.Index, in.Theme)
+		lettering, in.ComicNarration, in.ComicBubble = sc.lettering(body.NovelPage.Slide, in.ComicNarration, in.ComicBubble)
 		if lettering != "" {
 			in.Extra = strings.TrimSpace(in.Extra + "\n\n" + lettering)
 		}

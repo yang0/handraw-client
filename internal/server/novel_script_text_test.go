@@ -130,6 +130,9 @@ func TestNovelScriptPreviewAndGeneration(t *testing.T) {
 	})
 	check := func(body string) {
 		t.Helper()
+		if strings.Count(body, eventMarker) != 1 || !strings.Contains(body, eventMarker+"我等了三个小时；他的手在发抖") {
+			t.Fatalf("missing or duplicate visual subject: %s", body)
+		}
 		if n := strings.Count(body, "画面可服务于旁白做适当增改。"); n != 1 {
 			t.Fatalf("expected one visual adjustment instruction, got %d", n)
 		}

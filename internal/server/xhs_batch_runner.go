@@ -2594,8 +2594,13 @@ func (r *XHSBatchRunner) refreshFailedImageForRetry(b *XHSBatchDoc, it BatchTopi
 	}
 	var slideSpecs []generateItemRef
 	var anchorBlock string
-	if NormalizeWorkflowKind(b.WorkflowKind) == WorkflowKindNovelPromo && b.NovelBible != nil {
-		novelSpecs, anchor := assembleNovelSlideRefsAndAnchors(b.NovelBible, sl, im.Idx, firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
+	var script novelScript
+	isNovel := NormalizeWorkflowKind(b.WorkflowKind) == WorkflowKindNovelPromo
+	if isNovel {
+		script = parseNovelScript(it.SourceExcerpt, len(it.PlanSlides))
+	}
+	if isNovel && b.NovelBible != nil {
+		novelSpecs, anchor := script.slideAssets(b.NovelBible, sl, im.Idx, firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
 		slideSpecs = append(slideSpecs, novelSpecs...)
 		anchorBlock = anchor
 	} else if slideShouldUseIPRef(b, sl, im.Idx, len(it.PlanSlides), hasIPRefs) {
@@ -2633,7 +2638,19 @@ func (r *XHSBatchRunner) refreshFailedImageForRetry(b *XHSBatchDoc, it BatchTopi
 	resolvedRefs, refDir, _ := resolveItemRefsAndDirective(nil, nil, generateItem{RefSpecs: slideSpecs}, "")
 	spec.Refs = resolvedRefs
 
-	basePrompt := stripNovelAnchorBlock(stripRefDirectiveBlock(firstStr(spec.Prompt, im.Prompt)))
+	// Retries reuse a fully assembled prompt (including lettering and style).
+	// Add the missing beat to older jobs once, without replacing that prompt.
+	retryBase := func(raw string) string {
+		base := stripNovelAnchorBlock(stripRefDirectiveBlock(raw))
+		if strings.Contains(base, eventMarker) {
+			return base
+		}
+		if beat := script.mainVisual(im.Idx); beat != "" {
+			return beat + "\n\n" + base
+		}
+		return base
+	}
+	basePrompt := retryBase(firstStr(spec.Prompt, im.Prompt))
 	var suffixParts []string
 	if anchorBlock != "" {
 		suffixParts = append(suffixParts, anchorBlock)
@@ -2662,7 +2679,7 @@ func (r *XHSBatchRunner) refreshFailedImageForRetry(b *XHSBatchDoc, it BatchTopi
 	}
 	if spec.SiteBody != nil {
 		if rawTheme, ok := spec.SiteBody["theme"].(string); ok && strings.TrimSpace(rawTheme) != "" {
-			cleanTheme := stripNovelAnchorBlock(stripRefDirectiveBlock(rawTheme))
+			cleanTheme := retryBase(rawTheme)
 			if suffix != "" {
 				spec.SiteBody["theme"] = strings.TrimSpace(cleanTheme + "\n\n" + suffix)
 			} else {
@@ -2670,7 +2687,7 @@ func (r *XHSBatchRunner) refreshFailedImageForRetry(b *XHSBatchDoc, it BatchTopi
 			}
 		}
 		if rawP, ok := spec.SiteBody["prompt"].(string); ok && strings.TrimSpace(rawP) != "" {
-			cleanP := stripNovelAnchorBlock(stripRefDirectiveBlock(rawP))
+			cleanP := retryBase(rawP)
 			if suffix != "" {
 				spec.SiteBody["prompt"] = strings.TrimSpace(cleanP + "\n\n" + suffix)
 			} else {
@@ -2755,18 +2772,19 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int, coverAn
 		extraParts = append(extraParts, "留白程度："+b.VisualConfig.Whitespace)
 	}
 	var slideSpecs []generateItemRef
+	var script novelScript
 	if isNovel {
 		mode = novelGraphicMode(b.VisualConfig.ComicGraphicText)
 		sl.Index = sIdx
-		page := novelPageCopy{Source: it.SourceExcerpt, Count: len(it.PlanSlides), Slide: sl}
+		script = parseNovelScript(it.SourceExcerpt, len(it.PlanSlides))
 		var directive string
-		directive, comicNarr, comicBub = page.instruction(comicNarr, comicBub)
+		directive, comicNarr, comicBub = script.lettering(sl, comicNarr, comicBub)
 		if directive != "" {
 			extraParts = append(extraParts, directive)
 		}
 	}
 	if isNovel && b.NovelBible != nil {
-		novelSpecs, anchorBlock := assembleNovelSlideRefsAndAnchors(b.NovelBible, sl, sIdx, firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
+		novelSpecs, anchorBlock := script.slideAssets(b.NovelBible, sl, sIdx, firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
 		slideSpecs = append(slideSpecs, novelSpecs...)
 		if anchorBlock != "" {
 			extraParts = append(extraParts, anchorBlock)
@@ -2807,9 +2825,13 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int, coverAn
 		}
 	}
 	slotIdx := sIdx
+	theme := effectiveSlideThemeForGeneration(sl, sIdx, len(it.PlanSlides), it.Topic, b.WorkflowKind)
+	if len(script.pages) > 0 {
+		theme = script.visualTheme(sIdx, slideUnifiedTheme(sl))
+	}
 	return generateItem{
 		SuppressGraphicTextSuffix: isNovel && !b.VisualConfig.ComicGraphicText,
-		Theme:                     effectiveSlideThemeForGeneration(sl, sIdx, len(it.PlanSlides), it.Topic, b.WorkflowKind),
+		Theme:                     theme,
 		Text:                      "", // unified into Theme so prompt.Build assembles structured fields like Create tab (#307)
 		Style:                     it.ResolvedStyle,
 		Style2:                    b.VisualConfig.Style2,

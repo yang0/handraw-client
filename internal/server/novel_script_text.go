@@ -162,17 +162,10 @@ const novelSpokenVisualGuide = `【画面必须服务于旁白和对白】
 同镜有旁白和对白时，既要表现旁白里的事件，也要让对白的意图看得出来。例如旁白说退件、对白说超时，画办事员指向时钟并推回申请材料，不能只画大厅或只画时钟。若两者是先后发生的不同动作，就在语义停顿处分镜，保持原有顺序。
 逐镜自检：这幅画具体帮助读者理解哪一句话？若只能烘托气氛、重复上一镜或提前揭示后文，就换成服务于本段的画面。保留口播，不为迁就构图改词、删句或添加新剧情。`
 
-const novelScriptPlanGuide = novelSpokenVisualGuide + `
+const novelScriptPlanGuide = novelSpokenVisualGuide + "\n" + scriptEventGuide + `
 改写稿已按〔P页码〕指定每页内容。以每个标记下的旁白和对白确定这一格正在发生的事件。若旧稿的场头或画面与口播错位，以本段口播为准，重建对应时空和出镜人物，禁止提前画出后面的情节。只有口播没有画面说明的格子也要独立设计具体动作。
 按口播顺序分场，回忆开始、回到当下、跨日或换地点时重新确定场景、光线、人物年龄和衣着。叙述者未在场就不画入回忆。只在对话里提及往事时仍画当前说话现场。同页多个〔P页码〕标记按顺序分别成格，空余页只展开相邻动作。
 每页 theme 用40–90字独立写清具体时间地点、人物姓名及外观衣着、可见动作神态与关键物件。禁止用“同上”“续镜”或“突出反应”等依赖前图的指令代替具体内容。原稿的旁白框、对白气泡、音效字会按原文另行排入对应画格，须为全部文字预留可读空间。不要在 theme 复述或改编文字，不添加标题或台词，不输出页码标记。`
-
-func (sc novelScript) planSource(original string) string {
-	if len(sc.pages) == 0 {
-		return original
-	}
-	return sc.annotated
-}
 
 // Keep the existing audio/editor metadata consistent with the script even
 // when a model elides a line or invents its own dialogue during replanning.
@@ -201,16 +194,22 @@ type novelPageCopy struct {
 }
 
 func (page novelPageCopy) instruction(narration, bubble bool) (string, bool, bool) {
-	sl := page.Slide
+	return page.script().lettering(page.Slide, narration, bubble)
+}
+
+func (page novelPageCopy) script() novelScript {
+	return parseNovelScript(page.Source, page.Count)
+}
+
+func (sc novelScript) lettering(sl BatchSlidePlan, narration, bubble bool) (string, bool, bool) {
 	if prompt.HasExplicitNoTextIntent(slideUnifiedTheme(sl)) {
 		return "", false, false
 	}
-	if sl.Index < 0 || sl.Index >= page.Count {
-		return "", narration, bubble
-	}
-	sc := parseNovelScript(page.Source, page.Count)
 	var cues []novelLettering
 	if len(sc.pages) > 0 {
+		if sl.Index < 0 || sl.Index >= len(sc.pages) {
+			return "", narration, bubble
+		}
 		cues = sc.pages[sl.Index]
 	} else {
 		for _, d := range sl.OnScreenDialogues {
