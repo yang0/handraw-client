@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, localImg, onEvent, promptModal, showModal, toast } from "../api.js";
+import { api, clear, closeModal, confirmModal, el, localImg, onEvent, promptModal, showModal, toast } from "../api.js";
 import { revealWorkPath } from "../lightbox.js";
 
 function appendSafe(parent, ...items) {
@@ -165,8 +165,8 @@ const AUDIO_ENGINE_OPTIONS = [
 ];
 
 const PRESENTATION_MODE_OPTIONS = [
-  ["webtoon_cinema", "📜 60fps 沉浸条漫长卷滚屏 + 2.5D 景深（推荐 · 不裁切不乱晃）"],
-  ["page_spotlight", "🔦 60fps 整幅稳态画幅 + 漫书翻页演播"],
+  ["webtoon_cinema", "长卷滚动 · 2.5D 景深"],
+  ["page_spotlight", "整页展示 · 漫书翻页"],
 ];
 
 const TRANSITION_PRESET_OPTIONS = [
@@ -178,7 +178,7 @@ const TRANSITION_PRESET_OPTIONS = [
 ];
 
 const BGM_MOOD_OPTIONS = [
-  ["auto", "✨ AI 导演自动推荐（按题材与剧情自由配器 · 推荐）"],
+  ["auto", "AI 随剧情配乐"],
   ["palace_suspense", "🏮 古风悬疑（古琴低音弦与空灵泛音）"],
   ["epic_tension", "⚔️ 燃战对峙（脉冲张力弦垫）"],
   ["warm_melancholy", "🍂 质朴叙事（竹笛温润泛音留白）"],
@@ -1151,29 +1151,99 @@ export function createNovelVideoController({
     }, 600);
   };
 
-  void ensureVideoEnvConfig();
+  let disposed = false;
+  if (!cachedVideoEnv) {
+    void ensureVideoEnvConfig().then(() => {
+      if (!disposed && state.graph?.nodes?.some((node) => node.type === "novel_video")) renderWorkspace();
+    });
+  }
 
-  onEvent((msg) => {
+  // SSE is a notification, never the source of truth. Reconcile on entry and
+  // during work so a dropped terminal event cannot strand an episode.
+  const watched = new Map();
+  const pending = new Set();
+  const notice = (task) => task.stopping ? "正在停止…" :
+    (String(task.stage || "").includes("音频总导演") ? "正在编排配乐与音效" : task.stage || "正在合成");
+
+  async function reconcile(batchId) {
+    const watch = watched.get(batchId);
+    if (!watch || disposed) return;
+    if (watch.loading) { watch.again = true; return; }
+    watch.loading = true;
+    clearTimeout(watch.timer);
+    watch.timer = null;
+    try {
+      const { tasks } = await api("GET", `/api/canvas/novel/video/tasks?batchId=${encodeURIComponent(batchId)}`, null, { noCache: true });
+      if (disposed || !Array.isArray(tasks)) return;
+      watch.retries = 0;
+      const keys = new Set();
+      let changed = false;
+      let ended = false;
+      for (const task of tasks) {
+        const key = `${batchId}:${task.topicId}`;
+        keys.add(key);
+        const old = busyByKey.get(key);
+        if (old?.taskId !== task.taskId || old?.pct !== task.pct || old?.stage !== task.stage || old?.stopping !== task.stopping) {
+          busyByKey.set(key, task);
+          changed = true;
+        }
+      }
+      for (const [key, task] of busyByKey) {
+        if (task.batchId !== batchId || keys.has(key) || (!task.taskId && pending.has(key))) continue;
+        busyByKey.delete(key);
+        renderStampByKey.set(key, Date.now());
+        changed = ended = true;
+      }
+      if (changed) {
+        if (activeVideoStudio?.batchId === batchId) activeVideoStudio.onProgress();
+        renderWorkspace();
+      }
+      if (ended && xhsBatch?.refreshBatchDetail) {
+        await xhsBatch.refreshBatchDetail(batchId, true);
+        if (!disposed) renderWorkspace();
+      }
+    } catch {
+      watch.again = ++watch.retries <= 2;
+    } finally {
+      watch.loading = false;
+      const delay = watch.again && !watch.retries ? 180 : 2000;
+      if (!disposed && (watch.again || getBatchVideoBusyState(batchId) || activeVideoStudio?.isWorking(batchId))) {
+        watch.timer = setTimeout(() => reconcile(batchId), delay);
+      }
+      watch.again = false;
+    }
+  }
+
+  function watchBatch(batchId) {
+    if (!batchId || watched.has(batchId)) return;
+    watched.set(batchId, { retries: 0 });
+    void reconcile(batchId);
+  }
+
+  const unsubscribe = onEvent((msg) => {
     if ((msg?.type || msg?.kind) !== "novel_video_progress") return;
     const d = msg.data || {};
-    if (!d.batchId) return;
-    const key = `${d.batchId}:${d.topicId || ""}`;
-    const pct = Number(d.pct || 0);
-    if (d.done || pct >= 100) {
-      busyByKey.delete(key);
-      renderStampByKey.set(key, Date.now());
-      if (xhsBatch?.refreshBatchDetail) {
-        void xhsBatch.refreshBatchDetail(d.batchId, true).then(() => renderWorkspace());
-      }
-    } else {
-      busyByKey.set(key, { pct, stage: String(d.stage || "") });
-    }
-    if (activeVideoStudio && activeVideoStudio.batchId === d.batchId) {
-      activeVideoStudio.onProgress(d);
-    } else {
-      renderWorkspace();
-    }
+    const watch = watched.get(d.batchId);
+    if (!watch) return;
+    if (d.done || !busyByKey.get(`${d.batchId}:${d.topicId}`)?.taskId) void reconcile(d.batchId);
   });
+
+  const stopControl = (task) => el("button", {
+    type: "button", class: "btn btn-sm nv-stop", disabled: !!task.stopping,
+    onClick: async (event) => {
+      const btn = event.currentTarget;
+      btn.disabled = true;
+      try {
+        if (!task.taskId) await reconcile(task.batchId);
+        const target = task.taskId ? task : busyByKey.get(`${task.batchId}:${task.topicId}`);
+        if (!target?.taskId) { toast("任务正在接入，请稍后再试"); return; }
+        const { batchId, topicId, taskId } = target;
+        await api("POST", "/api/canvas/novel/video/stop", { batchId, topicId, taskId });
+        await reconcile(batchId);
+      } catch (e) { toast(e?.message || "停止失败，请重试"); }
+      finally { if (btn.isConnected) btn.disabled = false; }
+    },
+  }, task.stopping ? "停止中…" : "停止");
 
   function findUpstreamDirectorNode(videoNode) {
     const edges = state.graph?.edges || [];
@@ -1231,7 +1301,11 @@ export function createNovelVideoController({
       return null;
     }
     const key = `${batchId}:${topicId}`;
-    busyByKey.set(key, { pct: 4, stage: "🎬 正在生成全景广播剧音轨与 60fps 条漫时间轴…" });
+    if (pending.has(key) || busyByKey.has(key)) return null;
+    watchBatch(batchId);
+    pending.add(key);
+    busyByKey.set(key, { batchId, topicId, pct: 1, stage: "正在准备合成" });
+    void reconcile(batchId);
     renderWorkspace();
     try {
       persistCanvasQuietly(true);
@@ -1244,7 +1318,6 @@ export function createNovelVideoController({
         config: extractVideoConfigFromNode(videoNode),
         reveal,
       });
-      busyByKey.delete(key);
       renderStampByKey.set(key, String(Date.now()));
       if (batchId && xhsBatch?.refreshBatchDetail) {
         await xhsBatch.refreshBatchDetail(batchId, true);
@@ -1253,10 +1326,14 @@ export function createNovelVideoController({
       toast(`🎞️ 60fps 有声漫成片已生成（${((res?.durationMs || 0) / 1000).toFixed(1)} 秒）`);
       return res;
     } catch (err) {
-      busyByKey.delete(key);
-      renderWorkspace();
-      toast(err?.message || "漫剧视频合成失败");
-      return null;
+      const stopped = /已停止|context canceled/i.test(err?.message || "") || busyByKey.get(key)?.stopping;
+      toast(stopped ? "已停止合成" : err?.message || "漫剧视频合成失败");
+      return stopped ? { stopped: true } : null;
+    } finally {
+      pending.delete(key);
+      if (!busyByKey.get(key)?.taskId) busyByKey.delete(key);
+      void reconcile(batchId);
+      if (!disposed) renderWorkspace();
     }
   }
 
@@ -1270,7 +1347,7 @@ export function createNovelVideoController({
       });
       return;
     }
-    const targets = items.filter((it) => it.status === "done" || it.status === "partial");
+    const targets = items.filter((it) => it.status === "done" || it.status === "partial" || it.planSlides?.some((slide) => slide.imageId));
     if (!targets.length) {
       toast("暂无已完成配图的分集，请先在「分镜审稿与出图」节点生成配图");
       return;
@@ -1280,6 +1357,7 @@ export function createNovelVideoController({
       const it = targets[i];
       toast(`🎞️ 正在合成第 ${i + 1}/${targets.length} 集：《${(it.topic || "").slice(0, 14)}》…`);
       const res = await renderOneEpisodeMP4(videoNode, batchId, it.id, { reveal: false });
+      if (res?.stopped || disposed) return;
       if (res?.videoPath) okCnt++;
     }
     toast(`✅ 批量视频合成完成（成功 ${okCnt}/${targets.length} 集）`);
@@ -1311,6 +1389,16 @@ export function createNovelVideoController({
     videoNode.selectedTopicId = curTopicId;
 
     let timeline = null;
+    let shotIndex = 0;
+    let tab = "shot";
+    let stripOffset = 0;
+    let saveQueue = Promise.resolve();
+    let saveState = "";
+    let revision = 0;
+    let audioEdited = false;
+    let loading = false;
+    const currentTask = () => busyByKey.get(`${batchId}:${curTopicId}`);
+    watchBatch(batchId);
     let busyStage = "";
     let busyPct = 0;
     let isPlaying = false;
@@ -1323,12 +1411,12 @@ export function createNovelVideoController({
     const masterAudioEl = new Audio();
 
     const overlay = el("div", {
-      class: "xhs-studio-overlay",
+      class: "xhs-studio-overlay nv-studio",
       role: "dialog",
       "aria-modal": "true",
-      "aria-label": "60fps 有声漫视频合成导演台",
+      "aria-label": "视频导演台",
     });
-    const headerEl = el("header", { class: "xhs-studio-header" });
+    const headerEl = el("header", { class: "nv-header" });
     const stagePane = el("div", { class: "pc-nv-studio-stage" });
     const shotsPane = el("div", { class: "pc-nv-studio-shots" });
     const bodyEl = el("div", { class: "pc-nv-studio-body" }, stagePane, shotsPane);
@@ -1618,6 +1706,7 @@ export function createNovelVideoController({
     const stopPlayback = () => {
       isPlaying = false;
       cancelAnimationFrame(rafId);
+      stagePane.querySelector("video")?.pause();
       try { masterAudioEl.pause(); } catch {}
     };
 
@@ -1669,20 +1758,32 @@ export function createNovelVideoController({
     const loadOrPlanEpisode = async (forceReplan = false) => {
       stopPlayback();
       playClockMs = 0;
+      shotIndex = stripOffset = 0;
       if (!forceReplan) {
+        loading = true;
+        timeline = null;
+        paintAll();
         try {
-          const got = await api("GET", `/api/canvas/novel/video/${encodeURIComponent(batchId)}/${encodeURIComponent(curTopicId)}`);
+          const got = await api("GET", `/api/canvas/novel/video/${encodeURIComponent(batchId)}/${encodeURIComponent(curTopicId)}`, null, { noCache: true });
+          if (closed) return;
+          loading = false;
           if (got?.timeline?.shots?.length) {
             timeline = got.timeline;
             previewMode = timeline.videoPath ? "mp4" : "canvas";
             paintAll();
             return;
           }
-        } catch {}
+        } catch (e) {
+          loading = false;
+          toast(e?.message || "读取时间轴失败，请重试");
+          paintAll();
+          return;
+        }
       }
-      busyStage = "✨ 正在对齐原漫旁白气泡、拟音脚本与 60fps 条漫时间轴…";
-      busyPct = 20;
+      busyStage = "正在对齐分镜与台词";
+      busyPct = 1;
       paintAll();
+      void reconcile(batchId);
       try {
         const res = await api("POST", "/api/canvas/novel/video/plan", {
           batchId,
@@ -1692,30 +1793,74 @@ export function createNovelVideoController({
         });
         timeline = res?.timeline || null;
         previewMode = "canvas";
-        toast("✨ 已生成声画对齐台本与 60fps 条漫演播时间轴！");
+        audioEdited = false;
       } catch (e) {
         toast(e?.message || "规划漫剧脚本失败");
       } finally {
         busyStage = "";
         busyPct = 0;
+        void reconcile(batchId);
         paintAll();
       }
     };
 
-    const saveTimelineQuietly = async () => {
+    const saveLabel = () => {
+      const label = headerEl.querySelector(".nv-save");
+      if (!label) return;
+      label.textContent = saveState;
+      label.classList.toggle("is-error", saveState === "保存失败，点击重试");
+      label.disabled = !label.classList.contains("is-error");
+    };
+    const saveTimelineQuietly = (audioChange = true) => {
       if (!timeline) return;
+      if (audioChange) {
+        audioEdited = true;
+        const hint = stagePane.querySelector(".nv-hint");
+        if (hint) hint.textContent = "声音有改动，重新合成后生效";
+      }
+      const version = ++revision;
+      const path = `/api/canvas/novel/video/${encodeURIComponent(batchId)}/${encodeURIComponent(curTopicId)}`;
+      const snapshot = JSON.parse(JSON.stringify(timeline));
+      saveState = "保存中…";
+      saveLabel();
+      saveQueue = saveQueue.then(async () => {
+        if (version !== revision) return;
+        try {
+          await api("PUT", path, { timeline: snapshot });
+          if (version === revision) saveState = "已保存";
+        } catch {
+          if (version === revision) saveState = "保存失败，点击重试";
+        }
+        saveLabel();
+      });
+      return saveQueue;
+    };
+    const flushEdits = async () => {
+      if (shotsPane.contains(document.activeElement)) document.activeElement.blur();
+      while (saveState === "保存中…") await saveQueue;
+      if (saveState.startsWith("保存失败")) {
+        toast("修改尚未保存，请点击顶部重试");
+        return false;
+      }
+      return true;
+    };
+    const afterSave = async (action) => {
+      if (loading || busyStage || currentTask() || shotsPane.inert) return;
       try {
-        await api("PUT", `/api/canvas/novel/video/${encodeURIComponent(batchId)}/${encodeURIComponent(curTopicId)}`, {
-          timeline,
-        });
-      } catch {}
+        const ready = flushEdits();
+        shotsPane.inert = true;
+        if (await ready && !closed && !busyStage && !currentTask()) await action();
+      } finally {
+        if (!closed && !busyStage && !currentTask()) shotsPane.inert = false;
+      }
     };
 
     const runDirectAudio = async () => {
       stopPlayback();
-      busyStage = "🎼 AI 音频总导演正在设计整集配乐弧线与逐镜动作拟音…";
+      busyStage = "正在编排配乐与音效";
       busyPct = 20;
       paintHeader();
+      void reconcile(batchId);
       try {
         if (timeline) timeline.config = extractVideoConfigFromNode(videoNode);
         const res = await api("POST", "/api/canvas/novel/video/direct-audio", {
@@ -1728,13 +1873,15 @@ export function createNovelVideoController({
         });
         if (res?.timeline) {
           timeline = res.timeline;
-          toast("🎼 AI 已完成整集配乐编排与逐页动作拟音设计！点击「🎭 重新合成广播剧音轨」即可生效");
+          audioEdited = true;
+          toast("配乐与音效已更新，合成后生效");
         }
       } catch (e) {
         toast(e?.message || "AI 导演音效与配乐失败");
       } finally {
         busyStage = "";
         busyPct = 0;
+        void reconcile(batchId);
         paintAll();
       }
     };
@@ -1750,9 +1897,10 @@ export function createNovelVideoController({
         return;
       }
       stopPlayback();
-      busyStage = "🎭 正在合成全景广播剧（多角色对白 + 场景动作拟音 + 电影配乐）…";
+      busyStage = "正在合成配音";
       busyPct = 15;
       paintHeader();
+      void reconcile(batchId);
       try {
         persistCanvasQuietly(true);
         timeline.config = extractVideoConfigFromNode(videoNode);
@@ -1768,13 +1916,15 @@ export function createNovelVideoController({
           timeline = res.timeline;
           masterAudioEl.src = localImg(timeline.masterAudioPath) + `&_t=${Date.now()}`;
           previewMode = "canvas";
-          toast("🎭 广播剧音轨与字级时间轴对齐完成！点击播放即可 60fps 实时预演");
+          audioEdited = false;
+          toast("配音已合成，可以播放预览");
         }
       } catch (e) {
         toast(e?.message || "配音合成失败");
       } finally {
         busyStage = "";
         busyPct = 0;
+        void reconcile(batchId);
         paintAll();
       }
     };
@@ -1790,9 +1940,10 @@ export function createNovelVideoController({
         return;
       }
       stopPlayback();
-      busyStage = "🎞️ 正在渲染 60fps 2.5D 条漫长卷并压制 1080×1920 高清 MP4…";
+      busyStage = "正在合成视频";
       busyPct = 10;
       paintHeader();
+      void reconcile(batchId);
       try {
         persistCanvasQuietly(true);
         if (timeline) timeline.config = extractVideoConfigFromNode(videoNode);
@@ -1810,19 +1961,25 @@ export function createNovelVideoController({
           if (xhsBatch?.refreshBatchDetail) {
             await xhsBatch.refreshBatchDetail(batchId, true);
           }
-          toast("✅ 1080×1920 @ 60fps 有声条漫 MP4 导出完成！");
+          audioEdited = false;
+          toast("视频已合成");
         }
       } catch (e) {
         toast(e?.message || "渲染 MP4 失败");
       } finally {
         busyStage = "";
         busyPct = 0;
+        void reconcile(batchId);
         paintAll();
       }
     };
 
-    const closeStudio = () => {
+    const closeStudio = async () => {
       if (closed) return;
+      if (!(await flushEdits()) && !(await confirmModal({
+        title: "还有未保存的修改", message: "可以返回导演台重试保存。直接退出会丢失未保存的修改。",
+        confirmText: "放弃修改并退出", cancelText: "返回编辑", tone: "warn",
+      }))) return;
       closed = true;
       stopPlayback();
       activeVideoStudio = null;
@@ -1831,82 +1988,58 @@ export function createNovelVideoController({
     };
 
     const paintHeader = () => {
+      if (closed) return;
       clear(headerEl);
-      const epSel = el("select", { class: "select select-sm", style: { maxWidth: "280px", fontWeight: "600" } },
+      const task = currentTask();
+      const working = !!(busyStage || task);
+      const locked = working || loading;
+      shotsPane.inert = locked;
+      const epSel = el("select", { class: "select select-sm", "aria-label": "选择分集", disabled: locked },
         ...readyItems.map((it, i) => el("option", { value: it.id, selected: it.id === curTopicId },
-          `E${i + 1} · ${(it.topic || "未命名分集").slice(0, 20)}${it.videoPath ? " ✓已出片" : ""}`
-        ))
+          `E${i + 1} · ${(it.topic || "未命名分集").slice(0, 24)}`))
       );
-      epSel.addEventListener("change", () => {
-        curTopicId = epSel.value;
-        videoNode.selectedTopicId = curTopicId;
+      epSel.addEventListener("change", async () => {
+        const next = epSel.value;
+        epSel.disabled = true;
+        shotsPane.inert = true;
+        if (!(await flushEdits())) { paintHeader(); return; }
+        curTopicId = videoNode.selectedTopicId = next;
+        saveState = "";
+        audioEdited = false;
         recordEdit(false);
-        void loadOrPlanEpisode(false);
+        void loadOrPlanEpisode();
       });
-
+      const disabled = locked || !timeline?.shots?.length;
       appendSafe(headerEl,
-        el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
-          el("strong", { style: { fontSize: "15px" } }, "🎞️ 60fps 有声漫视频导演台"),
-          epSel,
-          busyStage
-            ? el("span", { class: "badge badge-accent" }, `${busyStage} ${busyPct ? `${busyPct}%` : ""}`)
-            : (timeline?.totalDurationMs ? el("span", { class: "badge mono" }, `总长 ${(timeline.totalDurationMs / 1000).toFixed(1)}s · ${timeline.shots?.length || 0} 页 · 60fps`) : null)
-        ),
-        el("div", { class: "row", style: { gap: "7px", alignItems: "center", flexWrap: "wrap" } },
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            onClick: () => openVolcApiKeyModal({ onSaved: () => paintHeader() }),
-          }, "🔑 火山密钥"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            disabled: Boolean(busyStage),
-            onClick: () => { void loadOrPlanEpisode(true); },
-          }, "↻ 重新对齐台本与转场"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            disabled: Boolean(busyStage) || !timeline?.shots?.length,
-            title: "由 AI 音频总导演通读本集台词与分镜，一键编排整集配乐弧线与每页真实动作拟音（SFX/Foley）",
-            onClick: () => { void runDirectAudio(); },
-          }, "🎼 AI 导演音效与配乐"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            disabled: Boolean(busyStage) || !timeline?.shots?.length,
-            onClick: () => { void runSynthesizeTTS(""); },
-          }, timeline?.masterAudioPath ? "🎭 重新合成广播剧音轨" : "🎭 合成全景广播剧音轨"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm btn-primary",
-            disabled: Boolean(busyStage) || !timeline?.shots?.length,
-            onClick: () => { void runExportMP4(); },
-          }, "🎞️ 导出 60fps 1080P MP4"),
-          timeline?.videoPath ? el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            onClick: () => revealWorkPath({ path: timeline.videoPath }),
-          }, "📂 定位成片") : null,
-          el("button", { type: "button", class: "btn btn-sm", onClick: closeStudio }, "关闭 ✕")
-        )
+        el("div", { class: "nv-title" }, el("strong", null, "视频导演台"), epSel,
+          el("button", { class: "nv-save", onClick: () => saveTimelineQuietly(false) })),
+        working ? el("div", { class: "nv-tools nv-working", role: "status" },
+          el("span", {}, task ? notice(task) : busyStage),
+          el("strong", {}, `${task?.pct || busyPct}%`),
+          stopControl(task || { batchId, topicId: curTopicId }))
+        : el("div", { class: "nv-tools" },
+          el("button", { class: "btn", disabled, onClick: () => afterSave(() => runSynthesizeTTS()) }, "合成配音"),
+          el("button", { class: "btn btn-primary", disabled, onClick: () => afterSave(runExportMP4) }, "合成视频")),
+        el("button", { class: "icon-btn nv-close", title: "关闭导演台", "aria-label": "关闭导演台", onClick: closeStudio }, "×")
       );
+      saveLabel();
     };
 
     const paintStagePane = () => {
+      stagePane.querySelector("video")?.pause();
       clear(stagePane);
       const modeSwitch = timeline?.videoPath
         ? el("div", { class: "xhs-studio-layout-seg", style: { alignSelf: "center" } },
             el("button", {
               type: "button",
               class: "pc-xhs-gate-chip" + (previewMode === "canvas" ? " is-active" : ""),
-              onClick: () => { previewMode = "canvas"; paintStagePane(); },
-            }, "🎛️ 60fps 实时条漫预览"),
+              onClick: () => { stopPlayback(); previewMode = "canvas"; paintStagePane(); },
+            }, "实时预览"),
             el("button", {
               type: "button",
               class: "pc-xhs-gate-chip" + (previewMode === "mp4" ? " is-active" : ""),
               onClick: () => { stopPlayback(); previewMode = "mp4"; paintStagePane(); },
-            }, "🎬 已压制 MP4 成片")
+            }, "上次成片")
           )
         : null;
 
@@ -1920,14 +2053,14 @@ export function createNovelVideoController({
         appendSafe(stagePane,
           modeSwitch,
           vid,
-          el("div", { class: "muted mono", style: { fontSize: "11px", textAlign: "center", wordBreak: "break-all" } }, timeline.videoPath)
+          el("button", { class: "pc-link-btn", onClick: () => revealWorkPath({ path: timeline.videoPath }) }, "打开成片目录 ↗")
         );
         return;
       }
 
       const total = Math.max(1000, Number(timeline?.totalDurationMs || 10000));
       scrubInput = el("input", {
-        type: "range",
+        type: "range", "aria-label": "预览进度",
         min: "0",
         max: String(total),
         step: "16",
@@ -1949,7 +2082,8 @@ export function createNovelVideoController({
         type: "button",
         class: "btn btn-sm btn-primary",
         onClick: () => { void togglePlay(); },
-      }, isPlaying ? "⏸ 暂停" : "▶ 60fps 预演");
+        disabled: !timeline?.shots?.length,
+      }, isPlaying ? "暂停" : "▶ 播放");
 
       appendSafe(stagePane,
         modeSwitch,
@@ -1959,11 +2093,8 @@ export function createNovelVideoController({
           scrubInput,
           timeReadout
         ),
-        el("span", { class: "muted", style: { fontSize: "11px", textAlign: "center" } },
-          timeline?.masterAudioPath
-            ? "✓ 已挂载全景广播剧母带（多角色对白 + 场景拟音 + 配乐）"
-            : "💡 当前为静音长卷预演；点右上「🎭 合成全景广播剧音轨」即可对齐真实人声与拟音"
-        )
+        el("span", { class: "nv-hint" }, audioEdited ? "声音有改动，重新合成后生效"
+          : timeline?.masterAudioPath ? "当前预览含配音" : "静音预览 · 合成配音后可试听")
       );
       paintCanvasFrame();
     };
@@ -1971,142 +2102,195 @@ export function createNovelVideoController({
     const paintShotsPane = () => {
       clear(shotsPane);
       if (!timeline?.shots?.length) {
-        shotsPane.appendChild(el("div", { class: "muted", style: { padding: "32px 16px", textAlign: "center" } }, "正在准备 60fps 有声条漫演播时间轴…"));
+        shotsPane.appendChild(loading || busyStage
+          ? el("div", { class: "muted" }, "正在准备时间轴…")
+          : el("button", { class: "btn", onClick: () => loadOrPlanEpisode() }, "重新加载时间轴"));
         return;
       }
 
+      const shots = timeline.shots;
+      shotIndex = Math.min(shotIndex, shots.length - 1);
+      const jumpTo = (ms) => {
+        stopPlayback();
+        previewMode = "canvas";
+        playClockMs = Math.max(0, ms || 0);
+        paintStagePane();
+      };
+      const selectShot = (index) => {
+        shotIndex = index;
+        jumpTo(shots[index].startMs);
+        paintShotsPane();
+      };
+      const switchTab = (which) => {
+        tab = which;
+        shotsPane.scrollTop = 0;
+        paintShotsPane();
+      };
+      const tabButton = (key, name) => el("button", {
+        class: tab === key ? "is-active" : "", "aria-pressed": String(tab === key), onClick: () => switchTab(key),
+      }, name);
+      shotsPane.appendChild(el("div", { class: "nv-tabs" },
+        tabButton("shot", "逐镜编辑"), tabButton("all", "全片设置"),
+        el("span", {}, `${shots.length} 镜 · ${(timeline.totalDurationMs / 1000 || 0).toFixed(1)} 秒`)));
       const bibleChars = bibleNode?.characters || [];
       const presMode = timeline.config?.presentationMode || videoNode.presentationMode || "webtoon_cinema";
 
-      const modeBar = el("div", { class: "card col", style: { gap: "8px", padding: "10px 12px" } },
-        el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
-          el("span", { class: "muted", style: { fontSize: "12px", fontWeight: "600" } }, "🎬 画面演播模式："),
-          (() => {
-            const sel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "220px" } },
-              ...PRESENTATION_MODE_OPTIONS.map(([v, l]) => el("option", { value: v, selected: presMode === v }, l))
-            );
-            sel.addEventListener("change", () => {
-              videoNode.presentationMode = sel.value;
-              if (timeline.config) timeline.config.presentationMode = sel.value;
-              recordEdit(false);
-              paintCanvasFrame();
-              void saveTimelineQuietly();
-            });
-            return sel;
-          })()
-        ),
-        (() => {
-          const sNode = (state.graph?.nodes || []).find((n) => n.type === "novel_source");
-          const scoreIn = el("input", {
-            type: "text",
-            class: "input",
-            value: timeline.scoreDirection || "",
-            placeholder: "AI 音频总导演编排的整集配乐弧线（如：开场古琴清冷泛音入场，中段大提琴推进冲突，结尾悬念延展）…",
-            style: { flex: "1", minWidth: "220px", fontSize: "12px" },
-          });
-          scoreIn.addEventListener("change", () => {
-            timeline.scoreDirection = scoreIn.value.trim();
-            void saveTimelineQuietly();
-          });
-          const scoreRow = el("div", { class: "col", style: { gap: "4px" } },
-            el("div", { class: "row", style: { gap: "6px", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" } },
-              el("span", { class: "muted", style: { fontSize: "12px", fontWeight: "600" } }, "🎼 整集影视配乐编排弧线（Seed-Audio-1.5 实时作曲）"),
-              el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                style: { color: "var(--accent)", fontSize: "11px", padding: "2px 8px" },
-                disabled: Boolean(busyStage),
-                onClick: () => { void runDirectAudio(); },
-              }, "✨ AI 重新编排配乐+逐页拟音")
-            ),
-            scoreIn
-          );
-
-          if (bibleNode) {
-            const studioNarrBox = buildBibleNarratorVoiceBox(bibleNode, (rerender) => {
-              if (bibleNode.narratorMode !== "character") {
-                if (bibleNode.narratorVoiceId) videoNode.narratorVoiceId = bibleNode.narratorVoiceId;
-                if (bibleNode.narratorVoicePrompt) videoNode.narratorVoicePrompt = bibleNode.narratorVoicePrompt;
-                if (bibleNode.narratorAuditionLine) videoNode.narratorAuditionLine = bibleNode.narratorAuditionLine;
-                if (timeline.config) {
-                  timeline.config.narratorVoiceId = videoNode.narratorVoiceId;
-                  timeline.config.narratorVoicePrompt = videoNode.narratorVoicePrompt;
-                  timeline.config.narratorAuditionLine = videoNode.narratorAuditionLine;
-                }
-              }
-              recordEdit(false);
-              void saveTimelineQuietly();
-              if (rerender) paintShotsPane();
-            }, {
-              compact: false,
-              getSampleText: () => sNode?.novelText || timeline?.shots?.[0]?.beats?.[0]?.text || "",
-            });
-            return el("div", { class: "col", style: { gap: "8px" } }, studioNarrBox, scoreRow);
-          }
-
-          const narrSel = el("select", { class: "select select-sm", style: { width: "185px" } },
-            ...NOVEL_VIDEO_VOICES.map((v) => el("option", { value: v.id, selected: (videoNode.narratorVoiceId || "zh_male_dayi_uranus_bigtts") === v.id }, `🎙️ ${v.name}`))
-          );
-          narrSel.addEventListener("change", () => {
-            videoNode.narratorVoiceId = narrSel.value;
-            if (timeline.config) timeline.config.narratorVoiceId = narrSel.value;
-            recordEdit(false);
-            void saveTimelineQuietly();
-          });
-          const narrPromptIn = el("input", {
-            type: "text",
-            class: "input",
-            value: videoNode.narratorVoicePrompt || "",
-            placeholder: "旁白声线描述（如：28岁低沉磁性男说书人，吐字沉稳克制、富有山村烟火气与悬念感）…",
-            style: { flex: "1", minWidth: "220px", fontSize: "12px" },
-          });
-          narrPromptIn.addEventListener("change", () => {
-            videoNode.narratorVoicePrompt = narrPromptIn.value.trim();
-            if (timeline.config) timeline.config.narratorVoicePrompt = videoNode.narratorVoicePrompt;
-            recordEdit(false);
-            void saveTimelineQuietly();
-          });
-          const audNarrBtn = el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            title: "实时试听当前旁白声线（优先 Seed-Audio-1.5 专属声线，兼容 Seed-TTS-2.0）",
-            onClick: () => {
-              const firstLine = videoNode.narratorAuditionLine || timeline?.shots?.[0]?.beats?.[0]?.text || "";
-              void playVoiceAudition(videoNode.narratorVoiceId || "zh_male_dayi_uranus_bigtts", firstLine, audNarrBtn, {
-                voicePrompt: videoNode.narratorVoicePrompt || "",
-                role: "narrator",
-                audioEngine: videoNode.audioEngine || "auto",
-                speed: videoNode.narratorSpeed || 1.08,
+      if (tab === "all") {
+        const modeBar = el("div", { class: "nv-panel nv-settings" },
+          el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
+            el("span", { class: "muted", style: { fontSize: "12px", fontWeight: "600" } }, "画面模式"),
+            (() => {
+              const sel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "220px" } },
+                ...PRESENTATION_MODE_OPTIONS.map(([v, l]) => el("option", { value: v, selected: presMode === v }, l))
+              );
+              sel.addEventListener("change", () => {
+                videoNode.presentationMode = sel.value;
+                if (timeline.config) timeline.config.presentationMode = sel.value;
+                recordEdit(false);
+                jumpTo(playClockMs);
+                void saveTimelineQuietly(false);
               });
-            },
-          }, "🔊 试听旁白");
-          return el("div", { class: "col", style: { gap: "8px" } },
-            el("div", { class: "col", style: { gap: "6px" } },
-              el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-                el("span", { class: "muted", style: { fontSize: "12px", fontWeight: "600" } }, "🎙️ 旁白声线："),
-                narrSel,
-                audNarrBtn
+              return sel;
+            })()
+          ),
+          (() => {
+            const sNode = (state.graph?.nodes || []).find((n) => n.type === "novel_source");
+            const scoreIn = el("input", {
+              type: "text",
+              class: "input",
+              value: timeline.scoreDirection || "",
+              placeholder: "例如，古琴开场，冲突时加入低音弦乐，结尾渐弱…",
+              style: { flex: "1", minWidth: "220px", fontSize: "12px" },
+            });
+            scoreIn.addEventListener("change", () => {
+              timeline.config = extractVideoConfigFromNode(videoNode);
+              timeline.scoreDirection = scoreIn.value.trim();
+              void saveTimelineQuietly();
+            });
+            const scoreRow = el("div", { class: "col", style: { gap: "4px" } },
+              el("div", { class: "row", style: { gap: "6px", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" } },
+                el("span", { class: "muted", style: { fontSize: "12px", fontWeight: "600" } }, "全片配乐"),
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  style: { color: "var(--accent)", fontSize: "11px", padding: "2px 8px" },
+                  disabled: Boolean(busyStage),
+                  onClick: async () => {
+                    if (await confirmModal({
+                      title: "重新编排配乐与音效？", message: "AI 将替换全片配乐和各镜头的音效描述，台词保持不变。",
+                      confirmText: "重新编排",
+                    })) await afterSave(runDirectAudio);
+                  },
+                }, "✦ AI 编排配乐与音效")
               ),
-              narrPromptIn
-            ),
-            scoreRow
-          );
-        })()
-      );
-      shotsPane.appendChild(modeBar);
+              scoreIn
+            );
 
-      timeline.shots.forEach((sh, sIdx) => {
+            if (bibleNode) {
+              const studioNarrBox = buildBibleNarratorVoiceBox(bibleNode, (rerender) => {
+                if (bibleNode.narratorMode !== "character") {
+                  if (bibleNode.narratorVoiceId) videoNode.narratorVoiceId = bibleNode.narratorVoiceId;
+                  if (bibleNode.narratorVoicePrompt) videoNode.narratorVoicePrompt = bibleNode.narratorVoicePrompt;
+                  if (bibleNode.narratorAuditionLine) videoNode.narratorAuditionLine = bibleNode.narratorAuditionLine;
+                  if (timeline.config) {
+                    timeline.config.narratorVoiceId = videoNode.narratorVoiceId;
+                    timeline.config.narratorVoicePrompt = videoNode.narratorVoicePrompt;
+                    timeline.config.narratorAuditionLine = videoNode.narratorAuditionLine;
+                  }
+                }
+                recordEdit(false);
+                void saveTimelineQuietly();
+                if (rerender) paintShotsPane();
+              }, {
+                compact: false,
+                getSampleText: () => sNode?.novelText || timeline?.shots?.[0]?.beats?.[0]?.text || "",
+              });
+              return el("div", { class: "col", style: { gap: "8px" } }, studioNarrBox, scoreRow);
+            }
+
+            const narrSel = el("select", { class: "select select-sm", style: { width: "185px" } },
+              ...NOVEL_VIDEO_VOICES.map((v) => el("option", { value: v.id, selected: (videoNode.narratorVoiceId || "zh_male_dayi_uranus_bigtts") === v.id }, `🎙️ ${v.name}`))
+            );
+            narrSel.addEventListener("change", () => {
+              videoNode.narratorVoiceId = narrSel.value;
+              if (timeline.config) timeline.config.narratorVoiceId = narrSel.value;
+              recordEdit(false);
+              void saveTimelineQuietly();
+            });
+            const narrPromptIn = el("input", {
+              type: "text",
+              class: "input",
+              value: videoNode.narratorVoicePrompt || "",
+              placeholder: "旁白声线描述（如：28岁低沉磁性男说书人，吐字沉稳克制、富有山村烟火气与悬念感）…",
+              style: { flex: "1", minWidth: "220px", fontSize: "12px" },
+            });
+            narrPromptIn.addEventListener("change", () => {
+              videoNode.narratorVoicePrompt = narrPromptIn.value.trim();
+              if (timeline.config) timeline.config.narratorVoicePrompt = videoNode.narratorVoicePrompt;
+              recordEdit(false);
+              void saveTimelineQuietly();
+            });
+            const audNarrBtn = el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              title: "实时试听当前旁白声线（优先 Seed-Audio-1.5 专属声线，兼容 Seed-TTS-2.0）",
+              onClick: () => {
+                const firstLine = videoNode.narratorAuditionLine || timeline?.shots?.[0]?.beats?.[0]?.text || "";
+                void playVoiceAudition(videoNode.narratorVoiceId || "zh_male_dayi_uranus_bigtts", firstLine, audNarrBtn, {
+                  voicePrompt: videoNode.narratorVoicePrompt || "",
+                  role: "narrator",
+                  audioEngine: videoNode.audioEngine || "auto",
+                  speed: videoNode.narratorSpeed || 1.08,
+                });
+              },
+            }, "🔊 试听旁白");
+            return el("div", { class: "col", style: { gap: "8px" } },
+              el("div", { class: "col", style: { gap: "6px" } },
+                el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+                  el("span", { class: "muted", style: { fontSize: "12px", fontWeight: "600" } }, "🎙️ 旁白声线："),
+                  narrSel,
+                  audNarrBtn
+                ),
+                narrPromptIn
+              ),
+              scoreRow
+            );
+          })()
+        );
+        shotsPane.append(modeBar, el("div", { class: "nv-reset" },
+          el("span", {}, "用最新分镜重建时间轴，替换手动修改"),
+          el("button", { class: "btn btn-sm", onClick: async () => {
+            if (await confirmModal({ title: "重建时间轴？", message: "将按分镜重新生成台词、转场和音效。当前编辑会被替换，已导出的成片保留。", confirmText: "重建时间轴", tone: "warn" })) {
+              await afterSave(() => loadOrPlanEpisode(true));
+            }
+          } }, "重建时间轴")));
+        return;
+      }
+
+      const strip = el("div", { class: "nv-strip", "aria-label": "选择镜头" },
+        ...shots.map((shot, index) => el("button", {
+          class: index === shotIndex ? "is-active" : "", "aria-pressed": String(index === shotIndex),
+          "aria-label": `第 ${index + 1} 镜`, onClick: () => selectShot(index),
+        }, el("img", { src: localImg(shot.imagePath, 160), loading: "lazy", alt: "" }),
+        el("span", {}, String(index + 1).padStart(2, "0")))));
+      shotsPane.appendChild(strip);
+      strip.scrollLeft = stripOffset;
+      strip.addEventListener("scroll", () => { stripOffset = strip.scrollLeft; });
+      const active = strip.children[shotIndex];
+      if (active.offsetLeft < strip.scrollLeft || active.offsetLeft + active.offsetWidth > strip.scrollLeft + strip.clientWidth) {
+        strip.scrollLeft = active.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2;
+      }
+      const sh = shots[shotIndex];
+      const sIdx = shotIndex;
+      {
         const curTrans = canonicalTransitionJS(sh.cameraPreset, presMode, sIdx);
         const transSel = el("select", { class: "select select-sm", style: { width: "176px" }, title: "进入本页漫画时的转场方式" },
           ...TRANSITION_PRESET_OPTIONS.map(([v, l]) => el("option", { value: v, selected: curTrans === v }, l))
         );
         transSel.addEventListener("change", () => {
           sh.cameraPreset = transSel.value;
-          playClockMs = Math.max(0, (sh.startMs || 0) - 360);
-          previewMode = "canvas";
-          syncTimeReadout();
-          paintCanvasFrame();
-          void saveTimelineQuietly();
+          jumpTo((sh.startMs || 0) - 360);
+          void saveTimelineQuietly(false);
         });
 
         const atmosSel = el("select", { class: "select select-sm", style: { width: "126px" } },
@@ -2114,9 +2298,7 @@ export function createNovelVideoController({
         );
         atmosSel.addEventListener("change", () => {
           sh.atmosphere = atmosSel.value;
-          playClockMs = sh.startMs || 0;
-          previewMode = "canvas";
-          paintCanvasFrame();
+          jumpTo(sh.startMs);
           void saveTimelineQuietly();
         });
 
@@ -2124,7 +2306,7 @@ export function createNovelVideoController({
           type: "text",
           class: "input",
           value: sh.sceneFoley || "",
-          placeholder: "本页场景与动作拟音（如：竹旱烟杆磕鞋底两下，咚地按在木桌上）…",
+          placeholder: "例如，雨打屋檐，木门轻响…",
           style: { fontSize: "12px" },
         });
         foleyIn.addEventListener("change", () => {
@@ -2135,13 +2317,13 @@ export function createNovelVideoController({
         const beatsCol = el("div", { class: "col", style: { gap: "8px", marginTop: "4px" } });
         (sh.beats || []).forEach((bt, bIdx) => {
           const speakerSel = el("select", { class: "select select-sm", style: { width: "136px", fontWeight: "600" } },
-            el("option", { value: "narrator", selected: bt.speakerRole !== "character" }, "🎙️ 旁白叙述"),
+            el("option", { value: "narrator", selected: bt.speakerRole !== "character" }, "旁白"),
             ...bibleChars.map((ch) => el("option", {
               value: `char:${ch.id}`,
               selected: bt.speakerRole === "character" && (bt.characterId === ch.id || bt.characterName === ch.name),
-            }, `🎭 ${ch.name || "角色"}`)),
+            }, `${ch.name || "角色"}`)),
             bt.speakerRole === "character" && bt.characterName && !bibleChars.some((c) => c.id === bt.characterId || c.name === bt.characterName)
-              ? el("option", { value: `custom:${bt.characterName}`, selected: true }, `🎭 ${bt.characterName}`)
+              ? el("option", { value: `custom:${bt.characterName}`, selected: true }, `${bt.characterName}`)
               : null
           );
           speakerSel.addEventListener("change", () => {
@@ -2168,7 +2350,7 @@ export function createNovelVideoController({
             class: "textarea",
             rows: "2",
             style: { minHeight: "48px", fontSize: "12.5px", lineHeight: "1.5" },
-            placeholder: "与原漫旁白框/气泡对齐的演播台词…",
+            placeholder: "输入旁白或对白…", "aria-label": "台词",
           });
           textTa.value = bt.text || "";
           textTa.addEventListener("input", () => {
@@ -2177,44 +2359,35 @@ export function createNovelVideoController({
           });
           textTa.addEventListener("change", () => { void saveTimelineQuietly(); });
 
-          const punctBar = el("div", { class: "row", style: { gap: "4px", alignItems: "center", flexWrap: "wrap" } },
-            ...[["……", "悬念停顿"], ["——", "冷峻转折"], ["？！", "反差钩子"]].map(([sym, tip]) => el("button", {
-              type: "button",
-              class: "pc-xhs-mini-link",
-              title: `在光标处插入韵律标点「${sym}」（${tip}）`,
-              onClick: () => {
-                const start = textTa.selectionStart ?? textTa.value.length;
-                const end = textTa.selectionEnd ?? textTa.value.length;
-                textTa.value = textTa.value.slice(0, start) + sym + textTa.value.slice(end);
-                bt.text = textTa.value;
-                textTa.focus();
-                void saveTimelineQuietly();
-              },
-            }, `+ ${sym}`)),
-            el("span", { class: "muted mono", style: { fontSize: "11px", marginLeft: "auto" } },
-              `${((bt.startMs || 0) / 1000).toFixed(1)}s → ${((bt.endMs || 0) / 1000).toFixed(1)}s`
-            ),
-            sh.beats.length > 1 ? el("button", {
-              type: "button",
-              class: "icon-btn",
-              style: { width: "22px", height: "22px" },
-              title: "删除此节拍",
-              onClick: () => {
-                sh.beats.splice(bIdx, 1);
-                paintShotsPane();
-                void saveTimelineQuietly();
-              },
-            }, "×") : null
-          );
-
-          beatsCol.appendChild(el("div", {
-            class: "col",
-            style: { gap: "5px", padding: "8px 10px", borderRadius: "8px", background: "var(--paper)", border: "1px solid var(--line)" },
-          },
-            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } }, speakerSel),
-            textTa,
-            punctBar
-          ));
+          const tone = el("select", { class: "select select-sm", "aria-label": "演绎语气" },
+            ...[["tension", "叙事"], ["hook", "引入"], ["cold", "冷静"], ["climax", "激昂"], ["cliffhanger", "悬念"]]
+              .map(([value, label]) => el("option", { value, selected: bt.emotionTag === value }, label)));
+          tone.onchange = () => {
+            bt.emotionTag = tone.value;
+            bt.audioPath = "";
+            void saveTimelineQuietly();
+          };
+          const move = (step) => {
+            const dest = bIdx + step;
+            [sh.beats[dest], sh.beats[bIdx]] = [bt, sh.beats[dest]];
+            paintShotsPane();
+            void saveTimelineQuietly();
+          };
+          const tool = (label, icon, action, disabled = false) => el("button", {
+            type: "button", title: label, "aria-label": label, disabled, onClick: action,
+          }, icon);
+          speakerSel.setAttribute("aria-label", "说话人");
+          beatsCol.appendChild(el("div", { class: "nv-line" },
+            el("div", { class: "nv-line-row" }, speakerSel, tone,
+              el("div", { class: "nv-line-tools" },
+                tool("上移台词", "↑", () => move(-1), !bIdx),
+                tool("下移台词", "↓", () => move(1), bIdx === sh.beats.length - 1),
+                tool("删除台词", "×", () => {
+                  sh.beats.splice(bIdx, 1);
+                  paintShotsPane();
+                  void saveTimelineQuietly();
+                }, sh.beats.length === 1))),
+            textTa));
         });
 
         beatsCol.appendChild(el("button", {
@@ -2233,43 +2406,25 @@ export function createNovelVideoController({
               pauseAfterSec: 0.4,
             });
             paintShotsPane();
+            void saveTimelineQuietly();
+            const inputs = shotsPane.querySelectorAll(".nv-line textarea");
+            inputs[inputs.length - 1]?.focus();
           },
-        }, "＋ 追加一段角色对白 / 旁白节拍"));
+        }, "＋ 添加台词"));
 
-        shotsPane.appendChild(el("article", { class: "card col", style: { gap: "8px", padding: "12px" } },
-          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-            el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
-              el("img", {
-                src: localImg(sh.imagePath, 160),
-                alt: "",
-                style: { width: "44px", height: "58px", objectFit: "cover", borderRadius: "6px", cursor: "pointer", border: "1px solid var(--line)" },
-                title: "点击跳到此页实时预览",
-                onClick: () => {
-                  previewMode = "canvas";
-                  playClockMs = sh.startMs || 0;
-                  paintStagePane();
-                },
-              }),
-              el("div", { class: "col", style: { gap: "2px" } },
-                el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
-                  el("strong", null, `第 ${sIdx + 1} 页`),
-                  sh.layout ? el("span", { class: "badge mono" }, sh.layout) : null,
-                  el("span", { class: "badge badge-accent" }, "完整画幅不裁切")
-                ),
-                el("span", { class: "muted mono", style: { fontSize: "11px" } },
-                  `${((sh.startMs || 0) / 1000).toFixed(1)}s → ${((sh.endMs || 0) / 1000).toFixed(1)}s（时长 ${((sh.durationMs || 0) / 1000).toFixed(1)}s）`
-                )
-              )
-            ),
-            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } }, transSel, atmosSel)
-          ),
-          el("label", { class: "pc-xhs-field" },
-            el("span", null, "🔊 本页场景环境与动作拟音（Seed-Audio-1.5 实时合成）"),
-            foleyIn
-          ),
-          beatsCol
+        const field = (label, input) => el("label", { class: "nv-field" }, el("span", {}, label), input);
+        shotsPane.appendChild(el("article", { class: "nv-panel" },
+          el("div", { class: "nv-shot-head" },
+            el("strong", {}, `第 ${sIdx + 1} 镜`),
+            el("span", {}, `${((sh.startMs || 0) / 1000).toFixed(1)} – ${((sh.endMs || 0) / 1000).toFixed(1)} 秒`),
+            el("div", { class: "nv-step" },
+              el("button", { disabled: !sIdx, onClick: () => selectShot(sIdx - 1), "aria-label": "上一镜" }, "‹"),
+              el("button", { disabled: sIdx === shots.length - 1, onClick: () => selectShot(sIdx + 1), "aria-label": "下一镜" }, "›"))),
+          el("div", { class: "nv-pair" }, field("转场", transSel), field("氛围", atmosSel)),
+          field("环境与动作音效", foleyIn),
+          el("section", { class: "nv-lines" }, el("strong", {}, "旁白与对白"), beatsCol)
         ));
-      });
+      }
     };
 
     const paintAll = () => {
@@ -2281,11 +2436,8 @@ export function createNovelVideoController({
 
     activeVideoStudio = {
       batchId,
-      onProgress: (d) => {
-        busyPct = Number(d.pct || 0);
-        busyStage = String(d.stage || "");
-        paintHeader();
-      },
+      isWorking: (id) => batchId === id && !!busyStage,
+      onProgress: paintHeader,
       close: closeStudio,
     };
 
@@ -2302,12 +2454,13 @@ export function createNovelVideoController({
     const dirNode = findUpstreamDirectorNode(node);
     const bibleNode = findUpstreamBibleNode(dirNode);
     const batchId = String(dirNode?.batchId || "");
+    watchBatch(batchId);
     const live = batchId ? xhsBatch?.getBatchDetail?.(batchId) : null;
     if (batchId && !live && xhsBatch?.refreshBatchDetail) {
       xhsBatch.refreshBatchDetail(batchId, true).then((d) => { if (d) renderWorkspace(); });
     }
     const items = (live?.batch?.items || []).filter((it) => it.enabled !== false);
-    const readyItems = items.filter((it) => it.status === "done" || it.status === "partial");
+    const readyItems = items.filter((it) => it.status === "done" || it.status === "partial" || it.planSlides?.some((slide) => slide.imageId));
     const doneVideoItems = items.filter((it) => it.videoPath);
 
     const volcReady = Boolean(cachedVideoEnv?.volcConfigured);
@@ -2327,14 +2480,14 @@ export function createNovelVideoController({
     },
       el("span", { style: { fontWeight: "600", color: volcReady ? "#25694b" : "var(--accent)" } },
         arkReady
-          ? "🎭 火山方舟 Seed-Audio-1.5 全景广播剧已就绪"
+          ? "●  Seed-Audio-1.5 已就绪"
           : (volcReady ? "🎙️ 火山 Seed-TTS 2.0 已就绪" : "🔑 待配置火山方舟 / 豆包语音密钥")
       ),
       el("button", {
         type: "button",
         class: "pc-link-btn",
         onClick: () => openVolcApiKeyModal({ onSaved: () => renderWorkspace() }),
-      }, volcReady ? "设置/更换" : "填入密钥 →")
+      }, volcReady ? "设置" : "填入密钥 →")
     );
 
     const engineSel = el("select", { class: "select select-sm" },
@@ -2541,7 +2694,7 @@ export function createNovelVideoController({
         recordEdit(true);
       });
       epRow = el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
-        el("span", { class: "muted", style: { fontSize: "11.5px", flexShrink: "0" } }, `已就绪 (${doneVideoItems.length}/${readyItems.length} 集):`),
+        el("span", { class: "muted", style: { fontSize: "11.5px", flexShrink: "0" } }, `成片 ${doneVideoItems.length} / ${readyItems.length}`),
         epSel
       );
     } else {
@@ -2550,8 +2703,8 @@ export function createNovelVideoController({
       );
     }
 
-    let activeBusy = null;
-    if (batchId) {
+    let activeBusy = selectedEp && busyByKey.get(`${batchId}:${selectedEp.id}`);
+    if (!activeBusy && batchId) {
       for (const [k, v] of busyByKey.entries()) {
         if (k.startsWith(batchId + ":")) {
           activeBusy = v;
@@ -2562,8 +2715,9 @@ export function createNovelVideoController({
     const busyBox = activeBusy
       ? el("div", { class: "col", style: { gap: "4px", padding: "7px 9px", borderRadius: "8px", background: "var(--paper)", border: "1px solid var(--line)" } },
           el("div", { class: "row", style: { justifyContent: "space-between", fontSize: "11.5px" } },
-            el("span", { style: { color: "var(--accent)", fontWeight: "600" } }, activeBusy.stage || "合成中…"),
-            el("span", { class: "mono muted" }, `${activeBusy.pct || 0}%`)
+            el("span", { class: "nv-stage-label", title: notice(activeBusy) }, notice(activeBusy)),
+            el("span", { class: "mono muted" }, `${activeBusy.pct || 0}%`),
+            stopControl(activeBusy)
           ),
           el("div", { class: "pc-xhs-progress-track" },
             el("div", { class: "pc-xhs-progress-fill", style: { width: `${Math.min(100, Math.max(5, activeBusy.pct || 8))}%` } })
@@ -2593,32 +2747,28 @@ export function createNovelVideoController({
       );
     }
 
-    const actions = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+    const actions = el("div", { class: "nv-actions" },
       el("button", {
-        type: "button",
-        class: "btn btn-sm btn-primary",
-        style: { flex: "1" },
-        disabled: Boolean(activeBusy) || !readyItems.length,
-        onClick: () => { void openNovelVideoStudioModal(node, selectedEp?.id || ""); },
-      }, "🎬 打开漫剧视频台（60fps 预览/精修）"),
-      selectedEp ? el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        disabled: Boolean(activeBusy),
+        type: "button", class: "btn btn-primary",
+        disabled: !!activeBusy || !selectedEp,
+        title: selectedEp?.videoPath ? "重新合成本集，保留上次成片" : "自动合成配音并导出本集 MP4",
         onClick: () => { void renderOneEpisodeMP4(node, batchId, selectedEp.id); },
-      }, selectedEp.videoPath ? "↻ 重出本集 MP4" : "⚡ 合成当前集 MP4") : null,
+      }, "合成视频"),
+      el("button", {
+        type: "button", class: "btn",
+        disabled: !!activeBusy || !selectedEp,
+        onClick: () => { void openNovelVideoStudioModal(node, selectedEp.id); },
+      }, "打开视频导演台")
+    );
+    const extras = el("div", { class: "nv-extras" },
       readyItems.length > 1 ? el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        disabled: Boolean(activeBusy),
+        type: "button", class: "pc-link-btn", disabled: !!activeBusy,
         onClick: () => { void batchRenderAllReadyEpisodes(node, batchId, readyItems); },
-      }, `🚀 批量合成 (${readyItems.length} 集)`) : null,
+      }, `批量合成 · ${readyItems.length} 集`) : null,
       typeof onOpenSeriesTheater === "function" ? el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        title: "集中查看本书已做章节数，并连续播放检阅全部章节的 MP4 成片",
+        type: "button", class: "pc-link-btn",
         onClick: () => { void onOpenSeriesTheater({ initialBatchId: batchId, initialTopicId: selectedEp?.id || "" }); },
-      }, "🎞️ 全书成片检阅") : null
+      }, "全书成片检阅") : null
     );
 
     const engShort = (node.audioEngine || "auto") === "seed_tts_2_0" ? "TTS2.0" : "Seed-Audio";
@@ -2626,7 +2776,7 @@ export function createNovelVideoController({
     const subShort = (node.subtitleStyle || "none") === "none" ? "原漫无字幕" : "烧录字幕";
     const advVideoDrawer = buildNodeAdvancedDrawer(
       node.id,
-      "⚙️ 音画高级参数",
+      "音画参数",
       `${engShort} · ${presShort} · ${subShort}`,
       () => { if (typeof drawEdges === "function") drawEdges(); },
       el("label", { class: "pc-xhs-field" },
@@ -2652,14 +2802,15 @@ export function createNovelVideoController({
       keyBar,
       narrVoiceBox,
       el("label", { class: "pc-xhs-field" },
-        el("span", null, "🎵 配乐基调（支持 AI 自动推荐与自然语言自由配器）"),
+        el("span", null, "配乐基调"),
         bgmSel,
         bgmPromptIn
       ),
       epRow,
       busyBox,
-      videoThumbBox,
       actions,
+      extras,
+      videoThumbBox,
       advVideoDrawer
     );
     return [wrap];
@@ -2669,7 +2820,7 @@ export function createNovelVideoController({
     if (!batchId) return null;
     for (const [k, v] of busyByKey.entries()) {
       if (k.startsWith(batchId + ":")) {
-        return { busy: true, key: k, pct: Number(v.pct || 0), stage: String(v.stage || "") };
+        return { busy: true, key: k, pct: Number(v.pct || 0), stage: notice(v), stopping: !!v.stopping };
       }
     }
     return null;
@@ -2679,5 +2830,11 @@ export function createNovelVideoController({
     renderNovelVideoNodeBody,
     openNovelVideoStudioModal,
     getBatchVideoBusyState,
+    dispose: () => {
+      disposed = true;
+      unsubscribe();
+      for (const watch of watched.values()) clearTimeout(watch.timer);
+      watched.clear();
+    },
   };
 }

@@ -1,0 +1,83 @@
+/* Motion-comic node and director */
+.nv-actions { display:grid; grid-template-columns:1.25fr 1fr; gap:8px; }
+.nv-actions .btn { height:38px; justify-content:center; padding:0 6px; font-size:13px; }
+.nv-extras { display:flex; justify-content:flex-end; gap:12px; }
+.nv-extras:empty { display:none; }
+.nv-stop { flex:none; color:var(--accent); border-color:color-mix(in srgb,var(--accent) 30%,var(--line)); }
+.nv-studio.xhs-studio-overlay { background:var(--paper); color:var(--ink); padding:0; gap:0; }
+.nv-studio .nv-header, .nv-title, .nv-tools, .nv-shot-head, .nv-tabs,
+.nv-line-row, .nv-line-tools, .nv-step, .nv-reset { display:flex; align-items:center; gap:10px; }
+.nv-studio .nv-header { padding:14px 24px; border-bottom:1px solid var(--line); background:var(--paper); }
+.nv-title { min-width:0; flex:1; gap:16px; }
+.nv-title strong { font:700 21px/1.35 "STSong","SimSun",serif; white-space:nowrap; }
+.nv-title strong::before { content:""; display:inline-block; width:5px; height:19px; background:var(--accent); vertical-align:-2px; margin-right:10px; border-radius:2px; transform:rotate(5deg); }
+.nv-title .select { min-width:0; width:auto; max-width:260px; }
+.nv-title .nv-save { border:0; background:none; color:#48765a; white-space:nowrap; font-size:12px; }
+.nv-title .nv-save:disabled { opacity:1; cursor:default; }
+.nv-save.is-error { color:var(--accent); cursor:pointer; }
+.nv-tools .btn { padding:8px 18px; }
+.nv-working { font-size:13px; max-width:46%; color:var(--accent); }
+.nv-working span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.nv-header .nv-close { margin-left:6px; font-size:22px; }
+.nv-studio .pc-nv-studio-body { grid-template-columns:minmax(340px, 44fr) minmax(440px,56fr); }
+.nv-studio .pc-nv-studio-stage { min-height:0; padding:16px; gap:14px; background:radial-gradient(#7361431b .85px,transparent 1px) 0 0 / 18px 18px, color-mix(in srgb,var(--paper) 91%,#7a6449); }
+.nv-studio :is(.pc-nv-preview-canvas,.pc-nv-preview-video) { height:min(calc(100dvh - 235px), 72vw, 820px); width:auto; max-width:100%; object-fit:contain; border-radius:9px; box-shadow:0 8px 26px #40250e26; flex:none; }
+.nv-studio .pc-nv-studio-stage input { min-width:30px; }
+.nv-studio .nv-hint, .nv-tabs span, .nv-shot-head span, .nv-reset span { color:var(--ink-muted); font-size:12px; font-variant-numeric:tabular-nums; }
+.nv-studio .pc-nv-studio-shots { min-width:0; padding:0 clamp(18px,3vw,54px) 32px; gap:16px; overscroll-behavior:contain; }
+.nv-studio .pc-nv-studio-shots > * { flex:none; width:100%; max-width:800px; align-self:center; }
+.nv-tabs { gap:24px; padding-top:9px; border-bottom:1px solid var(--line); position:sticky; top:0; z-index:1; background:var(--paper); }
+.nv-tabs button, .nv-line-tools button, .nv-step button { padding:0; cursor:pointer; background:none; color:var(--ink-muted); border:0; }
+.nv-tabs button { padding:12px 0; font-weight:600; border-bottom:3px solid transparent; }
+.nv-tabs button.is-active { color:var(--accent); border-color:currentColor; }
+.nv-tabs span, .nv-line-tools, .nv-step { margin-left:auto; }
+.nv-strip { position:relative; display:flex; overflow-x:auto; gap:9px; padding:1px 0 8px; scrollbar-width:thin; scrollbar-color:#b4998266 transparent; }
+.nv-strip button { flex:none; position:relative; cursor:pointer; width:72px; height:95px; padding:2px; border:2px solid transparent; border-radius:10px; background:var(--paper); }
+.nv-strip button:hover, .nv-strip button.is-active { border-color:var(--accent); }
+.nv-strip img { display:block; width:100%; height:100%; border-radius:6px; object-fit:cover; background:#decfbd; }
+.nv-strip button span { position:absolute; bottom:6px; left:6px; background:#241911ad; border-radius:4px; font:bold 11px/1.5 monospace; padding:0 5px; color:white; }
+.nv-strip .is-active span { background:var(--accent); }
+.nv-panel { display:grid; gap:17px; background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:20px; box-shadow:0 3px 10px #59411c06; min-width:0; }
+.nv-panel > * { min-width:0; }
+.nv-shot-head { padding-bottom:12px; border-bottom:1px dashed var(--line); }
+.nv-shot-head strong { font-size:17px; }
+.nv-step, .nv-line-tools { gap:4px; }
+.nv-step button, .nv-line-tools button { width:30px; height:29px; border:1px solid var(--line); border-radius:8px; font-size:17px; line-height:1; color:var(--ink); }
+.nv-step button { font-size:22px; }
+.nv-step button:disabled, .nv-line-tools button:disabled { opacity:.32; cursor:default; }
+.nv-step button:enabled:hover, .nv-line-tools button:enabled:hover { background:#bd472016; color:var(--accent); }
+.nv-pair { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+.nv-field { min-width:0; display:grid; gap:7px; grid-template-columns:minmax(0,1fr); }
+.nv-field > span, .nv-lines > strong { font-size:13px; font-weight:600; }
+.nv-field :is(.input,.select) { width:100%!important; min-width:0; font-size:13px!important; height:36px; }
+.nv-line { padding:11px 12px; border-radius:11px; background:var(--paper); border:1px solid var(--line); }
+.nv-line-row { margin-bottom:8px; flex-wrap:wrap; gap:6px; }
+.nv-line-row select { max-width:42%; }
+.nv-line-row select:nth-child(2) { width:91px; }
+.nv-line .textarea { display:block; width:100%; resize:vertical; font-size:14px!important; }
+.nv-lines > strong { display:block; margin-bottom:9px; }
+.nv-reset { justify-content:space-between; flex-wrap:wrap; }
+@media(max-width:880px) {
+  .nv-studio .pc-nv-studio-body { grid-template-columns:1fr; overflow-y:auto; display:block; }
+  .nv-studio .pc-nv-studio-shots { overflow-y:visible; }
+  .nv-studio :is(.pc-nv-preview-canvas,.pc-nv-preview-video) { height:36vh; }
+  .nv-studio .nv-header { padding:10px 14px; flex-wrap:wrap; gap:8px; }
+  .nv-title { gap:8px; }
+  .nv-tools .btn { padding:7px 10px; }
+  .nv-tabs { gap:16px; }
+}
+@media(max-width:640px) {
+  .nv-title { flex-basis:100%; }
+  .nv-title .select { flex:1; }
+  .nv-header .nv-close { margin-left:auto; }
+  .nv-panel { padding:12px; }
+  .nv-working { max-width:85%; }
+}
+
+.nv-stage-label { min-width:0; flex:1; color:var(--accent); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.nv-working strong { white-space:nowrap; }
+.nv-studio .pc-nv-studio-shots[inert] { opacity:.65; }
+@media (prefers-reduced-motion:no-preference) {
+  .nv-working strong { animation:nv-pulse 1.6s ease-in-out infinite; }
+  @keyframes nv-pulse { 50% { opacity:.55; } }
+}

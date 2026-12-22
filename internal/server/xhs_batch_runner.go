@@ -118,6 +118,7 @@ func (r *XHSBatchRunner) loadDoc(id string) (*XHSBatchDoc, error) {
 	}
 	b.UpdatedAt = doc.UpdatedAt
 	normalizeBatchDoc(&b)
+	r.s.videoTasks.recoverInterrupted(&b)
 	return &b, nil
 }
 

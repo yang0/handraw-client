@@ -112,10 +112,10 @@ with sync_playwright() as pw:
             expect(p.locator('input[value="古琴"]')).to_have_count(1)
         expect(p.locator(".cm-output")).to_have_count(0)
         expect(p.get_by_text("🎙️ 旁白声线", exact=True)).to_be_visible()
-        expect(p.get_by_role("button", name="🎬 打开漫剧视频台（60fps 预览/精修）", exact=True)).to_be_disabled()
+        expect(p.get_by_role("button", name="打开视频导演台", exact=True)).to_be_disabled()
     p.evaluate("finishImages()")
-    expect(p.get_by_role("button", name="⚡ 合成当前集 MP4", exact=True)).to_be_enabled()
-    expect(p.get_by_role("button", name="🎬 打开漫剧视频台（60fps 预览/精修）", exact=True)).to_be_enabled()
+    expect(p.get_by_role("button", name="合成视频", exact=True)).to_be_enabled()
+    expect(p.get_by_role("button", name="打开视频导演台", exact=True)).to_be_enabled()
     p.evaluate("""async () => {
       const {openComicSound}=await import('/js/views/comic-sound.js');
       openComicSound({batchId:'batch',topicId:'ep',kitId:'kit1'});

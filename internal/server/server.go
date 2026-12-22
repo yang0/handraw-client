@@ -78,6 +78,7 @@ func (nopHost) SetHotkey(string) error    { return nil }
 func (nopHost) SetAutoStart(bool) error   { return nil }
 
 type Server struct {
+	videoTasks videoTasks
 	Version  string
 	Token    string
 	DB       *store.DB
@@ -250,7 +251,12 @@ func (s *Server) hasDirtySyncDocs() bool {
 }
 
 // Emit pushes an event to every open page.
-func (s *Server) Emit(kind string, data any) { s.events.send(kind, data) }
+func (s *Server) Emit(kind string, data any) {
+	if kind == "novel_video_progress" && !s.videoTasks.progress(data) {
+		return
+	}
+	s.events.send(kind, data)
+}
 
 // Pack returns the current pack with the user's own styles and layouts merged in.
 func (s *Server) Pack() *resources.Pack {

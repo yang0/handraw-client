@@ -288,6 +288,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/canvas/novel/asset-image", s.h(s.canvasNovelAssetImage))
 	m.HandleFunc("POST /api/canvas/novel/asset-status", s.h(s.canvasNovelAssetStatus))
 	// Novel promo motion-comic video synthesis & Volcengine Seed-TTS 2.0 (#340)
+	m.HandleFunc("GET /api/canvas/novel/video/tasks", s.h(s.canvasVideoTasks))
+	m.HandleFunc("POST /api/canvas/novel/video/stop", s.h(s.canvasStopVideoTask))
 	m.HandleFunc("GET /api/canvas/novel/video/config", s.h(s.canvasNovelVideoConfig))
 	m.HandleFunc("POST /api/canvas/novel/video/secret", s.h(s.canvasNovelVideoSecret))
 	m.HandleFunc("POST /api/canvas/novel/video/design-voices", s.h(s.canvasNovelVideoDesignVoices))

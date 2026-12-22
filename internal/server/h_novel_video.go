@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -616,6 +617,14 @@ func (s *Server) planEpisodeVideoTimeline(
 		return nil, bad("该集尚未生成已完成的配图，请先在「4. 漫画推文导演台」完成出图后再规划视频")
 	}
 
+	if ctx.Value(videoTaskKey{}) != (videoTaskKey{batchID, targetItem.ID}) {
+		var finish func()
+		ctx, finish, err = s.beginVideoTask(ctx, batchID, targetItem.ID, "正在对齐分镜与台词")
+		if err != nil {
+			return nil, err
+		}
+		defer finish()
+	}
 	readySlides := s.collectReadySlidesForVideo(b, *targetItem)
 	cfg := NormalizeNovelVideoConfig(rawCfg)
 	bible := b.NovelBible
@@ -738,6 +747,9 @@ func (s *Server) planEpisodeVideoTimeline(
 		Shots:           shots,
 		TotalDurationMs: shots[len(shots)-1].EndMs,
 		Status:          "draft",
+	}
+	if ctx.Err() != nil {
+		return nil, bad("任务已停止")
 	}
 	if err := s.saveNovelVideoTimeline(tl); err != nil {
 		return nil, err
@@ -1778,7 +1790,7 @@ func (s *Server) enrichTimelineAudioDirection(ctx context.Context, tl *NovelVide
 		tl.ScoreDirection = firstStr(strings.TrimSpace(tl.Config.BGMPrompt), defaultScoreDirectionForMood(tl.Config.BGMMood, bibleGenre))
 	}
 	for i := range tl.Shots {
-		if force || strings.TrimSpace(tl.Shots[i].SceneFoley) == "" {
+		if strings.TrimSpace(tl.Shots[i].SceneFoley) == "" {
 			tl.Shots[i].SceneFoley = inferFoleyFromBeatsAndAtmosphere(tl.Shots[i], i == 0)
 		}
 	}
@@ -1819,9 +1831,17 @@ func (s *Server) canvasNovelVideoDirectAudio(w http.ResponseWriter, r *http.Requ
 		}
 		tl.Config = newCfg
 	}
+	ctx, finish, err := s.beginVideoTask(r.Context(), tl.BatchID, tl.TopicID, "正在准备音轨")
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
 	effectiveBible := s.resolveEffectiveNovelBible(tl.BatchID, body.Bible)
 	applyBibleVoicesToTimeline(tl, effectiveBible)
-	s.enrichTimelineAudioDirection(r.Context(), tl, effectiveBible, body.Force || true)
+	s.enrichTimelineAudioDirection(ctx, tl, effectiveBible, true)
+	if ctx.Err() != nil {
+		return nil, bad("任务已停止")
+	}
 	if err := s.saveNovelVideoTimeline(tl); err != nil {
 		return nil, err
 	}
@@ -1861,16 +1881,30 @@ func (s *Server) canvasNovelVideoTTS(w http.ResponseWriter, r *http.Request) (an
 		}
 		tl.Config = newCfg
 	}
+	ctx, finish, err := s.beginVideoTask(r.Context(), tl.BatchID, tl.TopicID, "正在准备音轨")
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
 	effectiveBible := s.resolveEffectiveNovelBible(tl.BatchID, body.Bible)
 	applyBibleVoicesToTimeline(tl, effectiveBible)
 	if strings.TrimSpace(body.BeatID) == "" {
-		s.enrichTimelineAudioDirection(r.Context(), tl, effectiveBible, false)
+		s.enrichTimelineAudioDirection(ctx, tl, effectiveBible, false)
 	}
 
-	if err := s.synthesizeTimelineAudioAndSubtitles(r.Context(), tl, effectiveBible, strings.TrimSpace(body.BeatID)); err != nil {
+	if ctx.Err() != nil {
+		return nil, bad("任务已停止")
+	}
+	if err := s.synthesizeTimelineAudioAndSubtitles(ctx, tl, effectiveBible, strings.TrimSpace(body.BeatID)); err != nil {
+		if ctx.Err() != nil {
+			return nil, bad("任务已停止")
+		}
 		return nil, bad(err.Error())
 	}
 	tl.AudioSignature = computeTimelineAudioSignature(tl, effectiveBible)
+	if ctx.Err() != nil {
+		return nil, bad("任务已停止")
+	}
 	if err := s.saveNovelVideoTimeline(tl); err != nil {
 		return nil, err
 	}
@@ -1912,6 +1946,9 @@ func (s *Server) synthesizeTimelineAudioAndSubtitles(ctx context.Context, tl *No
 			})
 			return nil
 		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		// If AudioEngine == "auto" and Seed-TTS-2.0 key is available, fall back smoothly; otherwise report error.
 		if tl.Config.AudioEngine == "seed_audio_1_5" || ttsKey == "" {
 			return err
@@ -1942,6 +1979,9 @@ func (s *Server) synthesizeTimelineAudioAndSubtitles(ctx context.Context, tl *No
 		sh := &tl.Shots[sIdx]
 		for bIdx := range sh.Beats {
 			bt := &sh.Beats[bIdx]
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			doneBeats++
 			if onlyBeatID != "" && bt.ID != onlyBeatID && bt.AudioPath != "" {
 				if st, err := os.Stat(bt.AudioPath); err == nil && st.Size() > 256 {
@@ -2002,6 +2042,9 @@ func (s *Server) canvasNovelVideoRender(w http.ResponseWriter, r *http.Request) 
 
 	tl, err := s.executeFullEpisodeVideoRender(r.Context(), body.BatchID, body.TopicID, body.Bible, body.Config, body.Timeline)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil, bad("合成已停止")
+		}
 		return nil, bad(err.Error())
 	}
 	if body.Reveal && tl.VideoPath != "" && s.Host != nil {
@@ -2039,6 +2082,27 @@ func (s *Server) executeFullEpisodeVideoRender(
 	if targetIdx < 0 {
 		return nil, fmt.Errorf("未找到已完成配图的分集，请先生成分镜配图")
 	}
+
+	ctx, finish, err := s.beginVideoTask(ctx, batchID, topicID, "正在准备视频")
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
+	defer func() {
+		if ctx.Err() == nil {
+			return
+		}
+		_, _ = runner.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
+			if item.VideoStatus == "done" {
+				return
+			}
+			item.VideoStatus = ""
+			if item.VideoPath != "" {
+				item.VideoStatus = "done"
+			}
+			item.VideoError = "合成已停止，可以重新合成"
+		})
+	}()
 
 	_, _ = runner.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
 		item.VideoStatus = "rendering"
@@ -2085,6 +2149,9 @@ func (s *Server) executeFullEpisodeVideoRender(
 		})
 		planned, pErr := s.planEpisodeVideoTimeline(ctx, batchID, topicID, effectiveBible, cfg)
 		if pErr != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			_, _ = runner.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
 				item.VideoStatus = "failed"
 				item.VideoError = pErr.Error()
@@ -2105,6 +2172,9 @@ func (s *Server) executeFullEpisodeVideoRender(
 	// missing ScoreDirection / per-shot Foley via AI Audio Director (#350).
 	applyBibleVoicesToTimeline(tl, effectiveBible)
 	s.enrichTimelineAudioDirection(ctx, tl, effectiveBible, false)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 
 	// Re-synthesize audio whenever master audio is missing OR any voice/narrator-binding/BGM/Foley/beat changed!
 	wantAudioSig := computeTimelineAudioSignature(tl, effectiveBible)
@@ -2122,6 +2192,9 @@ func (s *Server) executeFullEpisodeVideoRender(
 			"stage":   "🎙️ 正在合成多角色广播剧对白、旁白与场景拟音…",
 		})
 		if err := s.synthesizeTimelineAudioAndSubtitles(ctx, tl, effectiveBible, ""); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			_, _ = runner.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
 				item.VideoStatus = "failed"
 				item.VideoError = err.Error()
@@ -2135,10 +2208,16 @@ func (s *Server) executeFullEpisodeVideoRender(
 			})
 			return nil, err
 		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		tl.AudioSignature = wantAudioSig
 		_ = s.saveNovelVideoTimeline(tl)
 	}
 
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	return s.renderEpisodeTimeline(ctx, b, targetIdx, tl)
 }
 
@@ -2167,7 +2246,8 @@ func (s *Server) renderEpisodeTimeline(ctx context.Context, b *XHSBatchDoc, targ
 	runner := s.xhsBatch()
 	batchID, topicID := b.ID, b.Items[targetIdx].ID
 	baseFile := episodeMediaBase(b, targetIdx)
-	if tl.ScriptMedia != nil {
+	// Never replace an existing export (including its subtitles) during a retry.
+	if _, err := os.Stat(baseFile + ".mp4"); tl.ScriptMedia != nil || !os.IsNotExist(err) {
 		baseFile += "_" + newShortID()
 	}
 	outMP4 := baseFile + ".mp4"
@@ -2189,6 +2269,9 @@ func (s *Server) renderEpisodeTimeline(ctx context.Context, b *XHSBatchDoc, targ
 		})
 	})
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		tl.Status = "failed"
 		_ = s.saveNovelVideoTimeline(tl)
 		_, _ = runner.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {

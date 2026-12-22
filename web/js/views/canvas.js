@@ -9594,6 +9594,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       unbindPaste();
       canvasArchitect.clearAnimTimers();
       xhsBatch.closeReviewStudio();
+      novelPromo.disposeVideo();
       novelPromo.closeBibleStudio();
       unsub();
       return;

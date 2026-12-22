@@ -253,6 +253,14 @@ func (s *Server) canvasScriptMedia(w http.ResponseWriter, r *http.Request) (any,
 	if !checkOnly && req.Action != "audio" && req.Action != "video" && req.Action != "retime" {
 		return nil, bad("请选择合成音频或视频")
 	}
+	if !checkOnly {
+		ctx, finish, err := s.beginVideoTask(r.Context(), req.BatchID, req.TopicID, "正在准备音视频")
+		if err != nil {
+			return nil, err
+		}
+		defer finish()
+		r = r.WithContext(ctx)
+	}
 	key := novelVideoTimelineDocID(req.BatchID, req.TopicID)
 	if req.Action != "inspect" {
 		if _, busy := scriptMediaRunning.LoadOrStore(key, true); busy {
@@ -361,6 +369,9 @@ func (s *Server) canvasScriptMedia(w http.ResponseWriter, r *http.Request) (any,
 	// keeping inspect/configure free of model calls and billable work.
 	if req.Action == "audio" || req.Action == "video" {
 		s.enrichTimelineAudioDirection(r.Context(), tl, bible, false)
+		if r.Context().Err() != nil {
+			return nil, bad("合成已停止")
+		}
 		sig = computeTimelineAudioSignature(tl, bible)
 	}
 	validFile := func(path string) bool {

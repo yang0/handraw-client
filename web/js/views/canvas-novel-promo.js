@@ -13914,13 +13914,12 @@ export function createNovelPromoController({
       const live = batchId ? xhsBatch?.getBatchDetail?.(batchId) : null;
       const batch = live?.batch || null;
       const items = (batch?.items || []).filter((it) => it.enabled !== false);
-      const synthItem = items.find((it) => ["planning", "tts", "rendering"].includes(it.videoStatus));
       const batchInVidSynth = Boolean(batch?.status === "running" && String(batch.autopilotStage || "").includes("MP4"));
-      if (vidBusy || synthItem || batchInVidSynth || (apActive && apPhase === "rendering_video")) {
+      if (vidBusy || batchInVidSynth || (apActive && apPhase === "rendering_video")) {
         const pct = Number(vidBusy?.pct || 0);
         return {
           status: "executing",
-          badge: pct > 0 ? `🎞️ 压制 ${pct}%` : "🎞️ 合成视频",
+          badge: vidBusy?.stopping ? "停止中" : pct > 0 ? `合成 ${pct}%` : "合成视频",
           stage: vidBusy?.stage || batch?.autopilotStage || apStage || "正在合成多角色配音与 60fps MP4 视频…",
           pct,
         };
@@ -14055,6 +14054,7 @@ export function createNovelPromoController({
     renderNovelSourceNodeBody,
     renderNovelBibleNodeBody,
     renderNovelDirectorNodeBody,
+    disposeVideo: novelVideo.dispose,
     renderNovelVideoNodeBody: novelVideo.renderNovelVideoNodeBody,
     openNovelVideoStudioModal: (...args) => novelVideo.openNovelVideoStudioModal(...args),
     openBibleReviewStudio,
