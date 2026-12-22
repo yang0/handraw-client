@@ -76,14 +76,46 @@ with sync_playwright() as pw:
     p.evaluate("""async () => {
       cleanup?.();root.replaceChildren();
       const {createNovelPromoController}=await import('/js/views/canvas-novel-promo.js');
-      const dir={id:'d',type:'novel_director',batchId:'batch',gateMode:'plan_first'};
+      const dir={id:'d',type:'novel_director',x:420,y:50,batchId:'batch',gateMode:'plan_first'};
       const state={graph:{nodes:[dir,{id:'bi',type:'novel_bible',assetMode:'snapshot',assetKitId:'kit1'}],edges:[{from:'bi',to:'d'}]}};
+      const {connectChapterMovie}=await import('/js/views/chapter-movie.js');
+      state.graph.nodes.push({id:'src',type:'novel_source',sourceMode:'script',novelStudioRef:{}});
+      state.graph.edges.push({from:'src',to:'bi'});
+      connectChapterMovie(state.graph,{assetKitId:'kit1'},true);
+      const video=state.graph.nodes.find(n=>n.type==='novel_video');
+      if (!video || video.chapterMovie || video.autoRenderOnBatch) throw Error('unexpected chapter video defaults');
       window.testState=state;
-      const ctrl=createNovelPromoController({state,catalog:{styles:[],layouts:[]},modRes:{},recordEdit(){},renderWorkspace(){},xhsBatch:{getBatchDetail:()=>({batch:{id:'batch',status:'paused_plan_review',items:[{id:'ep',topic:'渡船',planSlides:[]}]},stats:{done:0,partial:0,enabled:1,totalImages:2,doneImages:1}})}});
-      root.append(...ctrl.renderNovelDirectorNodeBody(dir));
+      const episode={id:'ep',topic:'渡船',planSlides:[{},{}]};
+      const detail={batch:{id:'batch',status:'paused_plan_review',items:[episode]},
+        stats:{done:0,partial:0,enabled:1,totalImages:2,doneImages:0}};
+      const ctrl=createNovelPromoController({state,catalog:{styles:[],layouts:[]},modRes:{},
+        recordEdit(){}, renderWorkspace(){}, xhsBatch:{getBatchDetail:()=>detail}});
+      window.finishImages = () => {
+        episode.status='done';
+        detail.batch.status='completed';
+        detail.stats.done=1;
+        detail.stats.doneImages=2;
+        root.replaceChildren(...ctrl.renderNovelVideoNodeBody(video));
+      };
+      root.append(...ctrl.renderNovelDirectorNodeBody(dir), ...ctrl.renderNovelVideoNodeBody(video));
+      window.renderLegacy = () => {
+        Object.assign(video,{chapterMovie:true,title:'4. 配音与成片',bgmPrompt:'古琴'});
+        connectChapterMovie(state.graph,{preserveSnapshot:true});
+        root.replaceChildren(...ctrl.renderNovelVideoNodeBody(video));
+        return video.title;
+      };
     }""")
     expect(p.get_by_text("配音与视频", exact=True)).to_have_count(0)
-    expect(p.get_by_role("button", name="🎬 打开漫剧视频台", exact=True)).to_have_count(1)
+    for legacy in (False, True):
+        if legacy:
+            assert p.evaluate("renderLegacy()") == "4. 漫剧视频合成"
+            expect(p.locator('input[value="古琴"]')).to_have_count(1)
+        expect(p.locator(".cm-output")).to_have_count(0)
+        expect(p.get_by_text("🎙️ 旁白声线", exact=True)).to_be_visible()
+        expect(p.get_by_role("button", name="🎬 打开漫剧视频台（60fps 预览/精修）", exact=True)).to_be_disabled()
+    p.evaluate("finishImages()")
+    expect(p.get_by_role("button", name="⚡ 合成当前集 MP4", exact=True)).to_be_enabled()
+    expect(p.get_by_role("button", name="🎬 打开漫剧视频台（60fps 预览/精修）", exact=True)).to_be_enabled()
     p.evaluate("""async () => {
       const {openComicSound}=await import('/js/views/comic-sound.js');
       openComicSound({batchId:'batch',topicId:'ep',kitId:'kit1'});

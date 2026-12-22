@@ -242,7 +242,7 @@ export function normalizeNovelVideoNode(n) {
   return {
     ...n,
     type: "novel_video",
-    title: n?.title || "5. 漫剧视频合成",
+    title: n?.title === "4. 配音与成片" ? "4. 漫剧视频合成" : (n?.title || "5. 漫剧视频合成"),
     audioEngine: AUDIO_ENGINE_OPTIONS.some(([k]) => k === n?.audioEngine) ? n.audioEngine : "auto",
     presentationMode: PRESENTATION_MODE_OPTIONS.some(([k]) => k === n?.presentationMode) ? n.presentationMode : "webtoon_cinema",
     narratorVoiceId: narr,
@@ -2546,7 +2546,7 @@ export function createNovelVideoController({
       );
     } else {
       epRow = el("div", { class: "muted", style: { fontSize: "11.5px", padding: "4px 2px" } },
-        dirNode ? "⏳ 等待上游「4. 分镜审稿与出图」出图完成后即可一键合成 60fps 有声漫视频" : "🔗 请将左侧「4. 分镜审稿与出图」连入本节点"
+        dirNode ? "在「分镜审稿与出图」完成配图后，即可合成视频。" : "请连接「分镜审稿与出图」节点。"
       );
     }
 

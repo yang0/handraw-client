@@ -46,16 +46,21 @@ export function connectChapterMovie(graph, req, fresh = false) {
       Object.assign(bible, chapterNarrator(incoming));
     }
   }
-  // Reuse an existing video node. Older chapter graphs may already contain the
-  // full video node under a different id, so adding novel_video1 would duplicate it.
+  // The old chapter flag is only useful for identifying an untouched placeholder.
+  // Never discard a video node with its own settings or additional connections.
   const existingVideos = graph.nodes.filter(n => n.type === "novel_video");
   if (existingVideos.length) {
     const video = existingVideos.find(n => !n.chapterMovie) || existingVideos[0];
+    if (video.chapterMovie) delete video.chapterMovie;
     if (video.title === "4. 配音与成片") video.title = "4. 漫剧视频合成";
     if (!graph.edges.some(e => e.from === director.id && e.to === video.id)) {
       graph.edges.push({ id: `e_chapter_movie_${video.id}`, from: director.id, to: video.id });
     }
-    const generatedDuplicate = existingVideos.find(n => n !== video && n.chapterMovie && n.id === "novel_video1");
+    const generatedDuplicate = existingVideos.find(n => n !== video && n.chapterMovie && n.id === "novel_video1" &&
+      ["4. 配音与成片", "4. 漫剧视频合成"].includes(n.title) &&
+      n.autoRenderOnBatch !== true && n.dialogueEnabled !== false && (n.fps == null || n.fps === 30) &&
+      Object.keys(n).every(k => ["id", "type", "title", "chapterMovie", "x", "y", "autoRenderOnBatch", "dialogueEnabled", "fps"].includes(k)) &&
+      !graph.edges.some(e => e.from === n.id || (e.to === n.id && e.from !== director.id)));
     if (generatedDuplicate) {
       graph.nodes = graph.nodes.filter(n => n !== generatedDuplicate);
       graph.edges = graph.edges.filter(e => e.from !== generatedDuplicate.id && e.to !== generatedDuplicate.id);
@@ -66,7 +71,7 @@ export function connectChapterMovie(graph, req, fresh = false) {
   if (graph.nodes.length !== 3 || !src.novelStudioRef ||
       graph.edges.some(e => e.id === "e_chapter_movie")) return;
   const video = { id: "novel_video1", type: "novel_video", title: "4. 漫剧视频合成",
-    chapterMovie: true, autoRenderOnBatch: false, dialogueEnabled: true, fps: 30,
+    autoRenderOnBatch: false, dialogueEnabled: true,
     x: director.x + 420, y: director.y };
   graph.nodes.push(video);
   graph.edges.push({ id: "e_chapter_movie", from: director.id, to: video.id });
@@ -133,36 +138,4 @@ export function chapterVoiceList(bible, dialogue, editVoice) {
     });
   }
   return el("section", { class: "cm-section" }, el("strong", null, "角色音色"), list, player);
-}
-
-export function chapterMovieCard(director, bible, live, focus, refresh, videoNode, openVideoStudio) {
-  const item = live?.batch?.items?.find(i => i.enabled !== false);
-  const total = item?.planSlides?.length || 0;
-  const done = Math.min(total, live?.stats?.doneImages || 0);
-  const ready = total > 0 && done === total;
-  const canOpen = Boolean(videoNode && director?.batchId && total);
-  const title = item?.videoPath ? "成片已生成" : ready ? "配图已齐，可以合成" : total ? "等待分镜出图" : "等待分镜";
-  const action = el("button", {
-    type: "button",
-    class: canOpen ? "btn btn-primary" : "btn",
-    title: canOpen ? "打开漫剧视频台，配置配音、音效、背景音乐并合成 MP4" : "先在分镜审稿与出图节点完成分镜规划",
-    onClick: () => {
-      if (!canOpen) {
-        focus?.(director?.id);
-        return;
-      }
-      openVideoStudio?.(videoNode, item?.id || "");
-    },
-  }, !canOpen ? "查看分镜节点" : item?.videoPath ? "查看漫剧视频台" : "🎬 打开漫剧视频台");
-  action.disabled = !canOpen && !director;
-  const stage = (label, value, ok) => el("div", { class: "cm-stage" + (ok ? " is-ready" : "") },
-    el("span", null, label), el("strong", null, value));
-  return [el("section", { class: "cm-output" },
-    el("div", { class: "cm-head" }, el("strong", null, title), el("small", null, "竖屏 MP4")),
-    stage("分镜配图", total ? done + " / " + total + " 张" : "待规划", ready),
-    stage("配音、音效与视频", canOpen ? "在漫剧视频台完成" : "等待分镜", canOpen),
-    el("p", null, !canOpen ? "先在分镜审稿与出图节点完成规划和出图。"
-      : ready ? "进入漫剧视频台，可配置角色配音、音效和背景音乐并导出 MP4。"
-      : "可以先查看配音设置，补齐分镜图片后再合成视频。"),
-    action)];
 }
