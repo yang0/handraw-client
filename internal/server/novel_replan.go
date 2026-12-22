@@ -9,11 +9,12 @@ import (
 )
 
 type batchReplanRequest struct {
-	RequestID string       `json:"requestId"`
-	Stop      bool         `json:"stop"`
-	UpdatedAt string       `json:"updatedAt"`
-	Direction string       `json:"direction"`
-	Workflow  *XHSBatchDoc `json:"workflow,omitempty"`
+	OnlyMissing bool         `json:"onlyMissing"`
+	RequestID   string       `json:"requestId"`
+	Stop        bool         `json:"stop"`
+	UpdatedAt   string       `json:"updatedAt"`
+	Direction   string       `json:"direction"`
+	Workflow    *XHSBatchDoc `json:"workflow,omitempty"`
 }
 
 func (s *Server) canvasBatchReplan(_ http.ResponseWriter, req *http.Request) (any, error) {
@@ -63,7 +64,7 @@ func (r *XHSBatchRunner) trackSingleOpLocked(id string) func() {
 
 // Apply the current director settings to a private copy only. Never import
 // output bindings, task states or approvals from the client.
-func applyReplanInputs(b, workflow *XHSBatchDoc) error {
+func applyReplanInputs(b, workflow *XHSBatchDoc, onlyMissing bool) error {
 	if workflow == nil {
 		return nil
 	}
@@ -77,7 +78,7 @@ func applyReplanInputs(b, workflow *XHSBatchDoc) error {
 			return conflict("工作流篇目已变化，请先同步篇目再重新规划")
 		}
 		it.Enabled = src.Enabled
-		if !src.Enabled {
+		if !src.Enabled || (onlyMissing && len(it.PlanSlides) > 0) {
 			continue
 		}
 		it.Topic, it.SourceLabel, it.SourceExcerpt = src.Topic, src.SourceLabel, src.SourceExcerpt
@@ -135,11 +136,14 @@ func (r *XHSBatchRunner) replanAll(ctx context.Context, id string, in batchRepla
 		r.mu.Unlock()
 	}()
 
-	if err := applyReplanInputs(b, in.Workflow); err != nil {
+	if err := applyReplanInputs(b, in.Workflow, in.OnlyMissing); err != nil {
 		return nil, err
 	}
 	var indices []int
 	for i, it := range b.Items {
+		if !it.Enabled || (in.OnlyMissing && len(it.PlanSlides) > 0) {
+			continue
+		}
 		switch it.VideoStatus {
 		case "planning", "tts", "rendering":
 			return nil, conflict("请等视频合成结束后再重新规划")
@@ -149,11 +153,12 @@ func (r *XHSBatchRunner) replanAll(ctx context.Context, id string, in batchRepla
 				return nil, conflict("请等在途图片完成后再重新规划")
 			}
 		}
-		if it.Enabled {
-			indices = append(indices, i)
-		}
+		indices = append(indices, i)
 	}
 	if len(indices) == 0 {
+		if in.OnlyMissing {
+			return nil, conflict("已有完整分镜，请直接进入审片台")
+		}
 		return nil, bad("请先启用至少一篇内容")
 	}
 	for ordinal, idx := range indices {
@@ -192,7 +197,7 @@ func (r *XHSBatchRunner) replanAll(ctx context.Context, id string, in batchRepla
 	}
 	b.CurrentIndex, b.PlanApproved = indices[0], false
 	b.RunQuotaRemaining, b.RunQuotaTarget, b.RunQuotaCompleted, b.AutopilotStage = 0, 0, 0, ""
-	b.Status, b.PauseReason = "paused_plan_review", "全部分镜已重新规划，请审阅后再出图"
+	b.Status, b.PauseReason = "paused_plan_review", "分镜已就绪，请审阅后再出图"
 
 	r.mu.Lock()
 	defer r.mu.Unlock()

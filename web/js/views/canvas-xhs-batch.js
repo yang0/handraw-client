@@ -1791,18 +1791,30 @@ export function createXhsBatchController({
   }
 
   // ==================== Node 3: Batch Runner (Single Source of Truth for Style) ====================
+  async function planDirectorScripts(node) {
+    if (busyNodes.has(node.id)) return;
+    busyNodes.add(node.id);
+    try {
+      if (node.batchId) {
+        const detail = await refreshBatchDetail(node.batchId, false);
+        if (detail?.batch) openReplanAll(detail.batch, node);
+        return;
+      }
+      await startOrSyncBatch(node, { planOnly: true });
+    } finally {
+      busyNodes.delete(node.id);
+    }
+  }
+
   async function startOrSyncBatch(node, opts = {}) {
-    // Coordinate upstream Node 3 (Novel Bible) casting sheets BEFORE/IN PARALLEL with Node 4 (#368):
-    // - In plan_first mode, run missing Bible casting sheets IN PARALLEL with LLM storyboard text planning.
-    // - In auto/direct-draw modes, finish locking missing Bible casting sheets FIRST so every comic panel
-    //   receives locked character/prop/scene reference images!
+    // Explicit script planning must never trigger upstream casting jobs.
     if (node?.type === "novel_director") {
       const gate = node.gateMode || "plan_first";
-      const castMode = gate === "plan_first" ? "parallel" : "await";
+      const castMode = opts.planOnly ? "plan_only" : gate === "plan_first" ? "parallel" : "await";
       if (typeof ensureNovelPipelineReady === "function") {
         const pipeRes = await ensureNovelPipelineReady(node, { mode: castMode });
         if (pipeRes && pipeRes.ready === false) return;
-      } else if (typeof ensureNovelBibleReady === "function") {
+      } else if (!opts.planOnly && typeof ensureNovelBibleReady === "function") {
         if (gate === "plan_first") {
           void ensureNovelBibleReady(node, { mode: "parallel" });
         } else {
@@ -1822,6 +1834,7 @@ export function createXhsBatchController({
       if (!gateRes?.ready) return;
     }
     const { payload } = buildBatchPayloadFromNode(node);
+    if (opts.planOnly) payload.gateMode = "plan_first";
     if (!payload.items.some((it) => it.enabled)) {
       toast(node?.type === "novel_director"
         ? "请先在「1. 小说原作与分集」节点拆解或添加至少 1 集推文大纲"
@@ -1832,7 +1845,7 @@ export function createXhsBatchController({
       toast("已选择「风格池」模式，请先至少添加 1 个画风到风格池");
       return;
     }
-    if (preflightGeneratePermissions({
+    if (!opts.planOnly && preflightGeneratePermissions({
       modelRef: payload.visualConfig?.modelRef || "",
       items: buildBatchPermissionCheckItems(payload),
       styles: catalog?.styles || [],
@@ -1865,7 +1878,7 @@ export function createXhsBatchController({
         } else {
           await saveCanvas();
         }
-        toast(node?.type === "novel_director" ? "小说推文工作流已启动" : "批量小红书任务已启动");
+        toast(opts.planOnly ? "正在规划分镜，完成后进入审片台" : node?.type === "novel_director" ? "小说推文工作流已启动" : "批量小红书任务已启动");
       }
     } catch (e) {
       toast(e.message || "启动批跑失败");
@@ -2789,37 +2802,67 @@ export function createXhsBatchController({
     const workflow = node?.type === "novel_director" ? buildBatchPayloadFromNode(node).payload : null;
     const enabled = (workflow || batch).items.filter(it => it.enabled !== false);
     if (!enabled.length) return toast("请先启用至少一篇内容");
-    const count = enabled.reduce((n, it) => n + (it.imageCount || it.planSlides?.length || 0), 0);
-    const scope = `${enabled.length} 篇 · ${count} 镜`;
+    const planned = new Map((batch.items || []).filter(it => it.planSlides?.length).map(it => [it.id, it.planSlides.length]));
+    const missing = enabled.filter(it => !planned.has(it.id));
+    // The review studio already has an explicit "replan all" action. The
+    // director offers one planning entry and preserves existing scripts by default.
+    const chooseScope = !onApplied && missing.length < enabled.length;
+    const overwrite = el("input", { type: "checkbox" });
+    const scopeLabel = el("strong");
+    const scopeDescription = el("span");
     const fromScript = enabled.every(hasScriptText);
     const input = el("input", {
       type: "text", class: "input", maxlength: "300", placeholder: fromScript ? "例如，对话用双格，转折用单幅" : "例如，开篇节奏紧凑，结尾保留悬念",
       "aria-label": "调整要求",
     });
-    const note = el("div", { class: "muted" },
-      dirty ? "新脚本会替换当前分镜，包括未保存的修改和手改提示词。" : "新脚本会替换当前分镜和手改提示词。",
-      "旧成图文件保留，不再关联到新分镜。");
+    const note = el("div", { class: "muted" });
+    const adjust = el("label", { class: "col", style: { gap: "6px" } },
+      el("span", null, "调整要求 ", el("small", { class: "muted" }, "选填")), input);
     const form = el("div", { class: "replan-all-form" },
-      el("div", { class: "replan-all-scope" },
-        el("strong", null, scope), el("span", null, fromScript ? "保留原稿配字，重选图型和资产" : "仅规划脚本，完成后审稿")),
-      el("label", { class: "col", style: { gap: "6px" } },
-        el("span", null, "调整要求 ", el("small", { class: "muted" }, "选填")), input),
-      note);
+      el("div", { class: "replan-all-scope", "aria-live": "polite" }, scopeLabel, scopeDescription),
+      chooseScope ? el("label", { class: "replan-overwrite" }, overwrite, "覆盖已有分镜") : null,
+      adjust, note);
     const error = el("div", { role: "alert", class: "replan-all-error" });
     const body = el("div", null, form, error);
     const cancel = el("button", { type: "button", class: "btn" }, "取消");
     cancel.onclick = () => dlg._closeSelf();
-    const start = el("button", { type: "button", class: "btn btn-primary" }, "开始规划");
-    const dlg = showStackedModal("重新规划全部分镜", body, [
-      el("small", { class: "muted", style: { marginRight: "auto" } }, "仅调用文字模型 · 不出图"),
-      cancel, start,
+    const start = el("button", { type: "button", class: "btn btn-primary" });
+    const cost = el("small", { class: "muted", style: { marginRight: "auto" } });
+    const dlg = showStackedModal(onApplied ? "重新规划全部分镜" : "规划分镜", body, [
+      cost, cancel, start,
     ], { className: "modal-replan-all" });
+    let scope = "";
+    const updateScope = () => {
+      const keep = chooseScope && !overwrite.checked;
+      const reviewOnly = keep && !missing.length;
+      const targets = keep && !reviewOnly ? missing : enabled;
+      const count = targets.reduce((n, it) => n + (reviewOnly ? planned.get(it.id) : it.imageCount || it.planSlides?.length || 0), 0);
+      scope = `${targets.length} 篇 · ${count} 镜`;
+      scopeLabel.textContent = scope;
+      scopeDescription.textContent = reviewOnly ? "已有完整分镜" : keep ? `保留已规划的 ${enabled.length - missing.length} 篇`
+        : fromScript ? "保留原稿配字，重选图型和资产" : "仅规划脚本，完成后审稿";
+      adjust.hidden = reviewOnly;
+      note.hidden = !onApplied && !chooseScope;
+      note.textContent = keep ? (reviewOnly ? "直接审稿可保留现有分镜和成图。勾选后可重新规划。" : "只补齐未规划的篇目，已有分镜和成图保持不变。")
+        : (dirty ? "将替换当前分镜、未保存的修改和手改提示词。" : "将替换已有分镜和手改提示词。") + "旧成图文件保留，不再关联到新分镜。";
+      cost.textContent = reviewOnly ? "不调用模型" : "仅调用文字模型 · 不出图";
+      start.textContent = reviewOnly ? "进入审片台" : keep ? "补齐分镜" : chooseScope ? "覆盖并规划" : "开始规划";
+      error.replaceChildren();
+    };
+    overwrite.addEventListener("change", updateScope);
+    updateScope();
     const closeBtn = dlg.querySelector(".modal-close");
     dlg.addEventListener("cancel", e => { if (replanning.has(id)) e.preventDefault(); });
     start.onclick = async () => {
       if (replanning.has(id)) return;
+      const onlyMissing = !onApplied && !overwrite.checked;
+      if (onlyMissing && !missing.length) {
+        dlg._closeSelf();
+        await openReviewStudio(id, "", node);
+        return;
+      }
       const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      const progress = reviewInkProgress(`正在重新规划 ${scope}`);
+      const progress = reviewInkProgress(`正在规划 ${scope}`);
       replanning.set(id, { requestId, progress });
       dlg.setAttribute("closedby", "none");
       closeBtn.disabled = start.disabled = true;
@@ -2839,7 +2882,7 @@ export function createXhsBatchController({
       let res;
       try {
         res = await api("POST", `/api/canvas/batch/${encodeURIComponent(id)}/replan`, {
-          requestId, updatedAt: batch.updatedAt, direction: input.value.trim(), workflow,
+          requestId, updatedAt: batch.updatedAt, direction: input.value.trim(), workflow, onlyMissing,
         });
         if (res?.stopped) {
           dlg._closeSelf();
@@ -2871,9 +2914,9 @@ export function createXhsBatchController({
       if (onApplied) onApplied(res);
       else {
         renderWorkspace();
-        await openReviewStudio(id, "", node);
+        await openReviewStudio(id, onlyMissing ? missing[0].id : "", node);
       }
-      toast(`已重新规划 ${scope}，请审阅分镜`);
+      toast(`已规划 ${scope}，请审阅分镜`);
     };
   }
 
@@ -5615,7 +5658,7 @@ export function createXhsBatchController({
     renderBatchRunnerNodeBody,
     renderBatchDrawer,
     openReviewStudio,
-    openReplanAll,
+    planDirectorScripts,
     closeReviewStudio,
     checkRecoverableBatches,
     syncRecoverBannerVisibility: () => paintRecoverableBannerFromCache(),

@@ -158,7 +158,7 @@ def test_review_studio():
         expect(status).to_have_count(0)
         assert page.evaluate("position()") == start
         # Whole-workflow replanning protects the current draft until all episodes succeed.
-        action = page.get_by_text("重新规划全部分镜", exact=False)
+        action = page.get_by_role("button", name="↻ 重新规划全部分镜")
         modal = page.locator("dialog.modal-replan-all[open]")
         current.locator("textarea").fill("手改草稿")
         action.click()
@@ -202,6 +202,26 @@ def test_review_studio():
         expect(modal).to_have_count(0)
         expect(current.locator("textarea")).to_have_value("ep14 新分镜 13")
         assert page.evaluate("pending.length === 0")
+        # The director has one entry. It fills gaps unless the user explicitly selects overwrite.
+        page.get_by_role("button", name="← 返回画布").click()
+        page.evaluate("""async () => {
+          detail.batch.items[1].planSlides = [];
+          detail.batch.items[1].imageCount = 3;
+          detail.batch.items[2].enabled = false;
+          await ctrl.planDirectorScripts({id:"director",batchId:"test"});
+        }""")
+        checkbox = modal.get_by_label("覆盖已有分镜")
+        expect(checkbox).not_to_be_checked()
+        expect(modal).to_contain_text("1 篇 · 3 镜")
+        expect(modal).to_contain_text("保留已规划的 20 篇")
+        checkbox.check()
+        expect(modal).to_contain_text("21 篇 · 403 镜")
+        expect(modal.get_by_text("覆盖并规划")).to_be_visible()
+        checkbox.uncheck()
+        modal.get_by_text("补齐分镜").click()
+        assert page.evaluate("lastBody.onlyMissing && pending.length === 1")
+        page.evaluate("pending.shift()(reply({stopped:true}))")
+        expect(modal).to_have_count(0)
         assert not errors, errors
         browser.close()
 

@@ -7680,6 +7680,7 @@ export function createNovelPromoController({
       sNode.allowNoCharacters = true;
     }
 
+    if (mode === "plan_only") return { ready: true };
     const castRes = await ensureUpstreamBibleAssetsReady(dirNode, { mode });
     if (castRes && castRes.ok === false) {
       return { ready: false, reason: castRes.status || "casting_blocked" };
@@ -10457,32 +10458,28 @@ export function createNovelPromoController({
         style: { flex: "1" },
         onClick: () => xhsBatch.resumeBatch(node.batchId, node),
       }, batch?.status === "paused_plan_review" ? "▶ 确认分镜并出图" : "▶ 继续生成"));
+    } else if ((node.gateMode || "plan_first") !== "plan_first") {
       actions.appendChild(el("button", {
-        type: "button",
-        class: "btn btn-sm",
+        type: "button", class: "btn btn-sm btn-primary",
         onClick: () => xhsBatch.startOrSyncBatch(node),
-      }, "↻ 重启"));
-    } else {
-      actions.appendChild(el("button", {
-        type: "button",
-        class: "btn btn-sm btn-primary",
-        style: { flex: "1" },
-        onClick: () => xhsBatch.startOrSyncBatch(node),
-      }, node.gateMode === "plan_first" ? "🎬 规划分镜脚本" : "▶ 启动推文生成"));
+      }, "▶ 启动推文生成"));
     }
 
+    if (!isRunning) {
+      const firstPlan = !node.batchId && (node.gateMode || "plan_first") === "plan_first";
+      actions.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm" + (firstPlan ? " btn-primary" : ""),
+        title: "仅规划脚本，已有分镜可选择保留或覆盖",
+        onClick: () => xhsBatch.planDirectorScripts(node),
+      }, "🎬 规划分镜"));
+    }
     if (node.batchId) {
       actions.appendChild(el("button", {
         type: "button",
         class: "btn btn-sm",
         onClick: () => xhsBatch.openReviewStudio(node.batchId, "", node),
       }, "🎞️ 分镜审片台"));
-      if (batch && !isRunning) {
-        actions.appendChild(el("button", {
-          type: "button", class: "btn btn-sm",
-          onClick: () => xhsBatch.openReplanAll(batch, node),
-        }, "↻ 重新规划全部分镜"));
-      }
       if (scriptBoard && !state.graph.edges.some(e => e.from === node.id &&
           state.graph.nodes.some(n => n.id === e.to && n.chapterMovie))) {
         const episode = batch?.items?.find(it => it.enabled !== false);

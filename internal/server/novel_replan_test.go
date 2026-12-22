@@ -123,6 +123,42 @@ func TestNovelReplanInFlight(t *testing.T) {
 	}
 }
 
+func TestNovelReplanOnlyMissing(t *testing.T) {
+	s, _ := setupTestServer(t, "http://127.0.0.1:1")
+	_, text, images := setupMockOpenAIForBatch(t)
+	r := s.xhsBatch()
+	b := &XHSBatchDoc{ID: "fill", WorkflowKind: WorkflowKindNovelPromo, Status: "paused_plan_review",
+		VisualConfig: BatchVisualConfig{Style1: "FA-002"}, CopyConfig: BatchCopyConfig{ModelRef: "mockxhs:txt-1"},
+		Items: []BatchTopicItem{
+			{ID: "done", Topic: "已完成", Enabled: true, ImageCount: 1, Status: "done", PostID: "p", RunID: "r",
+				PlanSlides: []BatchSlidePlan{{Theme: "原稿", PromptOverride: "手改", ImageID: "img"}}},
+			{ID: "off", Topic: "已停用", Enabled: false, ImageCount: 2},
+			{ID: "todo", Topic: "待补齐", Enabled: true, ImageCount: 2, Status: "failed"},
+		}}
+	if err := r.saveDocLocked(b); err != nil {
+		t.Fatal(err)
+	}
+	w, err := r.loadDoc(b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Items[0].ImageCount = 5
+	w.Items[0].SourceExcerpt = "不可覆盖的上游修改"
+	req := batchReplanRequest{UpdatedAt: b.UpdatedAt, Workflow: w, OnlyMissing: true}
+	got, err := r.replanAll(context.Background(), b.ID, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Items[:2], b.Items[:2]) || got.CurrentIndex != 2 || got.Status != "paused_plan_review" ||
+		len(got.Items[2].PlanSlides) != 2 || text.Load() != 1 || images.Load() != 0 {
+		t.Fatalf("partial plan: %+v", got)
+	}
+	req.UpdatedAt = got.UpdatedAt
+	if _, err := r.replanAll(context.Background(), b.ID, req); err == nil || text.Load() != 1 {
+		t.Fatal("full plan was overwritten")
+	}
+}
+
 func TestNovelReplanAll(t *testing.T) {
 	s, _ := setupTestServer(t, "http://127.0.0.1:1")
 	_, textHits, imgHits := setupMockOpenAIForBatch(t)

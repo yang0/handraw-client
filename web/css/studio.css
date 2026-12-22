@@ -11177,6 +11177,9 @@ dialog.modal-replan-all { max-width: min(460px, 92vw); }
   font-size: 13px;
 }
 .modal-replan-all .replan-all-scope strong { color: var(--accent); font-size: 16px; }
+.modal-replan-all .replan-all-form [hidden] { display: none; }
+.modal-replan-all .replan-overwrite { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.modal-replan-all .replan-overwrite input { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
 .modal-replan-all .muted { font-size: 12px; line-height: 1.65; }
 .modal-replan-all .replan-all-error:not(:empty) {
   display: grid;
