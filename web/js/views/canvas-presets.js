@@ -218,12 +218,12 @@ export const CANVAS_PRESETS = [
     icon: "📖",
     badge: "漫剧与视频",
     title: "小说漫画推文工坊",
-    desc: "从文章选章或粘贴短篇 → AI 分集与资产库定妆锁脸 → 漫画导演台出图（可选追加动态漫视频）",
+    desc: "从文章选章或粘贴短篇 → AI 分集与资产库定妆锁脸 → 漫画导演台出图 → 漫剧视频合成",
     controls: {
-      novelCompact: true,
+      novelCompact: false,
     },
     defaults: {
-      novelCompact: true,
+      novelCompact: false,
     },
   },
 ];

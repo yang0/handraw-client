@@ -1,7 +1,6 @@
 import { scriptDialogue } from "./dialogue-status.js";
 import { createChapterRefresh } from "./chapter-refresh.js";
 import { chapterVoiceList, chapterMovieCard } from "./chapter-movie.js";
-import { comicSoundButton } from "./comic-sound.js";
 import { api, clear, closeModal, confirmModal, copyText, el, getToken, localImg, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
 import { preflightGeneratePermissions } from "../economy.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
@@ -10483,11 +10482,6 @@ export function createNovelPromoController({
         class: "btn btn-sm",
         onClick: () => xhsBatch.openReviewStudio(node.batchId, "", node),
       }, "🎞️ 分镜审片台"));
-      if (scriptBoard && !state.graph.edges.some(e => e.from === node.id &&
-          state.graph.nodes.some(n => n.id === e.to && n.chapterMovie))) {
-        const episode = batch?.items?.find(it => it.enabled !== false);
-        actions.appendChild(comicSoundButton(node.batchId, episode?.id, bNodeForDir?.assetKitId));
-      }
     }
 
     if (node.batchId && stats && ((stats.done || 0) + (stats.partial || 0) > 0 || (stats.doneImages || 0) > 0)) {
