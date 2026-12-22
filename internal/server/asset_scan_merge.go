@@ -178,6 +178,7 @@ func mergeScanAssets(k *AssetKit, b scanImport, auto bool) (added, merged, props
 			merged++
 		}
 		c := &k.Characters[idx]
+		fillCharacterVoice(c, sc.VoicePrompt)
 		c.link(&c.ChapterKeys, sc.ChapterKeys)
 		c.Revision++
 		c.Aliases = appendUniqueStrings(c.Aliases, sc.Aliases...)

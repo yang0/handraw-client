@@ -31,6 +31,7 @@ func effectiveLookLockBase(lk scannedAssetLook) bool {
 }
 
 type scannedAssetCharacter struct {
+	VoicePrompt  string             `json:"voicePrompt,omitempty"`
 	ID           string             `json:"id"`
 	Name         string             `json:"name"`
 	EntityKind   string             `json:"entityKind,omitempty"` // character (default) | creature (妖兽/灵兽/坐骑/怪物)

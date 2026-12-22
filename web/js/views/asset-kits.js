@@ -1203,6 +1203,9 @@ export function renderAssetKits(root, ctx, params = {}) {
               if (disposed) return;
               const value = result?.looks?.find(l => l.label === target.label)?.appearance || result?.[field];
               if (value?.trim()) {
+                if (kind === "character" && result.voicePrompt && !item.voicePrompt && !item.voiceId) {
+                  item.voicePrompt = result.voicePrompt;
+                }
                 drafts.set(draftKey, value);
                 designFailed.delete(draftKey);
                 edit.value = value;
