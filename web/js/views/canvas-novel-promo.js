@@ -1,3 +1,4 @@
+import { scriptDialogue } from "./dialogue-status.js";
 import { chapterVoiceList, chapterMovieCard } from "./chapter-movie.js";
 import { comicSoundButton } from "./comic-sound.js";
 import { api, clear, closeModal, confirmModal, copyText, el, getToken, localImg, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
@@ -9786,6 +9787,9 @@ export function createNovelPromoController({
     const chars = node.characters || [];
     const props = node.props || [];
     const scenes = node.scenes || [];
+    const source = findConnectedNode(node.id, "novel_source");
+    const dialogue = scriptDialogue(node, source?.novelText);
+    const editVoice = node.assetKitId ? ch => ctx.go("asset-kits", { kitId: node.assetKitId, voiceCharacterId: ch.id }) : null;
     const activeTab = ["characters", "props", "scenes"].includes(node.activeTab) ? node.activeTab : "characters";
 
     // Live Generation Progress Banner on the Canvas Node (#314)
@@ -9902,12 +9906,7 @@ export function createNovelPromoController({
         item.scope === "ephemeral" ? el("span", { class: "pc-novel-scope-pill is-ephemeral" }, "过场") : null,
         statusPill,
         curKind === "character"
-          ? (isCharacterVoiceConfigured(item)
-              ? el("span", {
-                  class: "badge badge-ok pc-novel-mini-badge",
-                  title: effCharVoice?.voicePrompt || effCharVoice?.voiceId || "",
-                }, effCharVoice?.isLookOverride ? "🎭 造型配声" : "🎙️ 已配声")
-              : el("span", { class: "badge pc-novel-mini-badge", style: { opacity: "0.72" } }, "○ 待配声"))
+          ? dialogue.badge(item, item.looks?.find(l => l.id === item.activeLookId), editVoice && (() => editVoice(item)))
           : null,
         (curKind === "character" && node.narratorMode === "character" && (node.narratorCharacterId === item.id || (item.name && node.narratorCharacterId === item.name)))
           ? el("span", { class: "badge badge-accent pc-novel-mini-badge", title: "本书第一人称旁白已绑定使用该角色声线" }, "📢 兼任旁白")

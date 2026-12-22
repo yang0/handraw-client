@@ -18967,6 +18967,66 @@ dialog.modal-resource-editor .modal-body {
   font-size: 14px;
   color: var(--muted, #7a7064);
 }
+.voice-status {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: #f3eee6;
+  color: #735f50;
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: normal;
+  text-align: left;
+}
+.voice-status::before { content: ""; flex: none; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.voice-status.is-ready { color: #38634d; background: #e9f2e9; }
+.voice-status.is-missing { color: #9e4025; background: #ffeddf; border-color: #f3cfb9; }
+.voice-status.is-silent { color: #73695e; background: #f2f0ec; }
+.voice-status.is-silent::before { background: transparent; border: 1px solid; }
+button.voice-status { cursor: pointer; }
+button.voice-status:hover, button.voice-status:focus-visible { border-color: currentColor; }
+.ak-card-meta .voice-status { margin-top: 4px; }
+.ak-look-voice { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.ak-look-voice select { flex: 1 1 78px; width: 0; min-width: 0; }
+.ak-look-voice .voice-status { align-self: center; }
+.cm-voice .voice-status { align-self: center; margin-left: auto; max-width: 50%; flex-shrink: 0; }
+.cm-voice > div { flex: 1; }
+.ns-comic-choices { display: grid; gap: 12px; padding: 2px; }
+.ns-comic-choices small { display: block; font-size: 12px; line-height: 1.65; color: var(--muted); }
+.ns-comic-choice {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 15px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+}
+.ns-comic-choice strong { display: block; margin-bottom: 3px; font-size: 14px; }
+.ns-comic-choice > span {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 12px 14px 10px 15px;
+  font-size: 22px;
+  color: #835c36;
+  background: #f6ebdb;
+}
+.ns-comic-choice:last-of-type > span { color: #ac4125; background: #ffecdf; }
+.ns-comic-choice i { font: 22px/1 sans-serif; color: var(--muted); }
+.ns-comic-choice:hover, .ns-comic-choice:focus-visible { border-color: var(--accent); background: var(--paper); }
 .nsas-style-row {
   display: flex;
   align-items: center;

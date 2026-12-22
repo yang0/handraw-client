@@ -1,0 +1,81 @@
+"""Edge tests for status filters and opening a character from a workflow."""
+
+from pathlib import Path
+from playwright.sync_api import sync_playwright, expect
+from urllib.parse import urlsplit
+import re
+
+WEB = Path(__file__).resolve().parents[1] / "web"
+
+
+def serve(r):
+    path = urlsplit(r.request.url).path
+    if path == "/":
+        return r.fulfill(
+            content_type="text/html",
+            body=re.sub(
+                r"<script.*?</script>",
+                "",
+                (WEB / "index.html").read_text(encoding="utf8"),
+                flags=re.S,
+            ),
+        )
+    f = (WEB / path.lstrip("/")).resolve()
+    if f.is_relative_to(WEB) and f.is_file() and f.suffix in (".js", ".css"):
+        return r.fulfill(
+            path=f, content_type="text/javascript" if f.suffix == ".js" else "text/css"
+        )
+    return r.fulfill(json={"items": []})
+
+
+with sync_playwright() as pw:
+    b = pw.chromium.launch(channel="msedge")
+    p = b.new_page(viewport={"width": 1320, "height": 860})
+    p.set_default_timeout(3600)
+    p.route("**/*", serve)
+    errors = []
+    p.on("pageerror", lambda e: (errors.append(str(e)), print(e.stack)))
+    p.goto("http://localhost/")
+    p.evaluate("""async () => {
+   document.body.innerHTML='<main id="root" style="height:820px;width:100%;overflow:auto"></main>'+document.querySelector('#app-dialog').outerHTML;
+   const {setAuthState}=await import('/js/api.js');setAuthState({loggedIn:true});
+   const {renderNovelAssetsScan}=await import('/js/views/novel-assets-scan.js');
+   const kit=window.kit={id:'kit1',name:'渡船',defaultStyleId:'FA-001',characters:[{id:'a',name:'林遥',roleTag:'女主',looks:[{id:'l1',label:'旧衣',appearance:'白衣'},{id:'l2',label:'新衣',appearance:'蓝衣'}],activeLookId:'l1'}]};
+   kit.characters.push({id:'b',name:'阿良',looks:[{id:'f',label:'常服'}]},{id:'c',name:'小花',voicePrompt:'轻柔',looks:[{id:'w',label:'常服'}]},{id:'d',name:'客官',looks:[{id:'k',label:'常服'}]});
+   const manifest=window.m={assetKitId:'kit1'};
+   const reply=obj=>new Response(JSON.stringify(obj),{headers:{'content-type':'application/json'}});
+   const style=(number,name,color)=>({number,name,image:'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="'+color+'"/><circle cx="32" cy="32" r="18" fill="ivory"/></svg>')});
+   window.fetch=async(path,opts={})=>{
+    const body=JSON.parse(opts.body||'{}');
+    if(path==='/api/asset-kits/dialogue-status')return reply({statuses:{a:'spoken',b:'silent',c:'spoken',d:'unknown'}});
+    if(path==='/api/novel-studio/assets/sync')return reply({assetKitId:'kit1'});
+    if(path==='/api/novel-studio/projects/meta'){kit.defaultStyleId=body.defaultStyleId;return reply({ok:true});}
+    if(path==='/api/resources/styles')return reply({items:[style('FA-001','暖色水彩','sandybrown'), style('FA-002','青绿山水','teal')]});
+    if(path==='/api/asset-kits/kit1/items')kit.characters=[body.character];
+    if(path.startsWith('/api/asset-kits'))return reply({kit,items:[kit]});
+    return reply({items:[]});
+   }
+   window.cleanup=renderNovelAssetsScan(root,{projectDir:'test',manifest,ctx:{go(){}}});
+ }""")
+
+    for mode in ("文字", "图片"):
+        p.locator(".ak-mode").get_by_text(mode, exact=True).click()
+        for kind in ["silent", "missing", "ready", "unknown"]:
+            expect(p.locator(".voice-status.is-" + kind)).to_have_count(1)
+        filt = p.locator('[aria-label="资产状态"]')
+        filt.select_option("待设计音色")
+        expect(p.locator(".voice-status")).to_have_count(1)
+        p.locator(".voice-status.is-missing").click()
+        expect(p.get_by_label("声音描述", exact=True)).to_be_visible()
+        p.keyboard.press("Escape")
+        filt.select_option("all")
+    p.evaluate("""async () => {
+    cleanup();
+    const { renderAssetKits } = await import('/js/views/asset-kits.js');
+    window.cleanup = renderAssetKits(root, {go(){}}, {kitId:'kit1',voiceCharacterId:'a'});
+ }""")
+    expect(p.get_by_label("声音描述", exact=True)).to_be_visible()
+    p.keyboard.press("Escape")
+    expect(p.locator(".voice-status.is-missing").first).to_be_visible()
+    assert not errors, errors
+    print("badges, filter, voice shortcut PASS")

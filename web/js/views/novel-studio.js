@@ -410,10 +410,34 @@ export async function renderNovelStudio(host, {
       });
     };
 
-    // Fast path: continuing an already created chapter canvas skips the pre-flight card.
+    // An existing canvas can be continued, or rebuilt from current assets even when the manuscript is unchanged.
     if (existingCanvasId) {
-      goWith(hasAdapt);
-      return;
+      const resume = () => goWith(hasAdapt);
+      const rebuild = () => {
+        const idx = st.flatChapters.findIndex((c) => c.key === cd.key);
+        const prev = idx > 0 ? st.flatChapters[idx - 1] : null;
+        ctx?.go?.("canvas", { fromNovelStudio: {
+          comicPages: cd.comicPages, projectDir: st.activeDir,
+          bookTitle: st.manifest?.title || "未命名小说",
+          assetKitId: st.manifest?.assetKitId || "",
+          defaultStyleId: st.manifest?.defaultStyleId || "",
+          narrativePov: st.manifest?.narrativePov || "",
+          adaptation: st.adaptation, adaptationPath: hasAdapt ? (cd.adaptationPath || "") : "",
+          chapterKey: cd.key, chapterTitle: hasAdapt ? (cd.adaptationTitle || cd.title) : cd.title,
+          seq: chNode?.seq || (idx + 1), useAdaptation: hasAdapt, canvasId: "",
+          expectedCanvasId: existingCanvasId, prevHandoffSummary: prev?.handoffSummary || "",
+        } });
+      };
+      return chooseComicContinuation({
+        title: cd.adaptationTitle || cd.title,
+        changed: false,
+        action: (label, run) => {
+          const b = el("button", { type: "button", class: "btn btn-sm", onClick: () => { closeModal(); run(); } }, label);
+          return b;
+        },
+        cancel: el("button", { type: "button", class: "btn btn-sm", onClick: closeModal }, "取消"),
+        resume, rebuild,
+      });
     }
 
     const rd = await refreshReadiness();

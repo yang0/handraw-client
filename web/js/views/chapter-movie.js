@@ -20,6 +20,7 @@ export function chapterNarrator(kit) {
 }
 
 export function connectChapterMovie(graph, req, fresh = false) {
+  if (req.preserveSnapshot) return;
   const src = graph.nodes.find(n => n.type === "novel_source" && n.sourceMode === "script");
   const bible = graph.nodes.find(n => n.type === "novel_bible" && n.assetMode === "snapshot");
   const director = graph.nodes.find(n => n.type === "novel_director");
@@ -80,7 +81,7 @@ function savedTakes(bible) {
   return previews.get(bible);
 }
 
-export function chapterVoiceList(bible) {
+export function chapterVoiceList(bible, dialogue, editVoice) {
   if (!bible.characters?.length) return null;
   const clips = savedTakes(bible);
   const player = el("div", { class: "cm-player" });
@@ -95,7 +96,8 @@ export function chapterVoiceList(bible) {
     const copy = el("details", null, el("summary", null, c.name),
       el("div", { class: "cm-description" }, binding === look ? "造型专属 · " : "", desc));
     const preview = el("span", { class: "cm-snippet", title: desc }, desc);
-    list.append(el("div", { class: "cm-voice" }, el("div", null, copy, preview), play));
+    const mark = dialogue?.badge(c, look, editVoice && (() => editVoice(c)));
+    list.append(el("div", { class: "cm-voice" }, el("div", null, copy, preview), mark, play));
     clips.then(saved => {
       const clip = saved.get(c.id);
       if (!clip?.audioPath) {

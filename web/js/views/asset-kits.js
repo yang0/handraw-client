@@ -1,3 +1,4 @@
+import { dialogueIndex, voiceFilters } from "./dialogue-status.js";
 import { assetAutosave } from "./asset-autosave.js";
 import { designCharacterVoice } from "./comic-sound.js";
 import { assetGalleries } from "./asset-galleries.js";
@@ -538,6 +539,13 @@ export function renderAssetKits(root, ctx, params = {}) {
   const designFailed = new Set();
   const designViews = new Map();
   let statusFilter = "all";
+  let dialogue = dialogueIndex(null);
+  let focusVoice = params.voiceCharacterId;
+  function voiceBadge(kit, item, target) {
+    return dialogue.badge(item, target, async () => {
+      if (await autosave.flush()) launchCharacterStudio(kit, item, { lookId: target.id, initialMode: "voice", initialOpenAI: false });
+    });
+  }
   let showExtras = false;
   let selectionAnchor = "";
   let initialChapter = params.focusAssetChapter;
@@ -1075,7 +1083,8 @@ export function renderAssetKits(root, ctx, params = {}) {
         label ? el("span", { class: "ak-status" }, label) : null,
         kind === "character" ? voiceButton(kit, item) : null,
         el("button", { type: "button", class: "pc-link-btn", onClick: open }, "详情")),
-      select, el("div", { class: "ak-text-media" }, edit),
+      kind === "character" ? el("div", { class: "ak-look-voice" }, select, voiceBadge(kit, item, target)) : select,
+      el("div", { class: "ak-text-media" }, edit),
       failed ? el("span", { class: "muted", title: failed }, "上次生成失败，可重试") : null,
       el("div", { class: "row ak-text-head" },
         el("span", { class: "muted" }, `${item.chapterKeys?.length || 0} 章`),
@@ -1096,6 +1105,7 @@ export function renderAssetKits(root, ctx, params = {}) {
               if (value?.trim()) {
                 if (kind === "character" && result.voicePrompt && !item.voicePrompt && !item.voiceId) {
                   item.voicePrompt = result.voicePrompt;
+                  card.querySelector(".voice-status")?.replaceWith(voiceBadge(kit, item, target));
                 }
                 drafts.set(draftKey, value);
                 designFailed.delete(draftKey);
@@ -1328,11 +1338,26 @@ export function renderAssetKits(root, ctx, params = {}) {
       const res = await api("GET", `/api/asset-kits/${encodeURIComponent(id)}`);
       if (disposed || id !== ui.activeKitId) return;
       ui.activeKit = res?.kit || null;
-      if (ui.activeKit) params.onKitLoaded?.(ui.activeKit);
+      if (ui.activeKit) {
+        params.onKitLoaded?.(ui.activeKit);
+        const dir = linkedNovelDirOf(ui.activeKit);
+        dialogue = dialogueIndex(ui.activeKit.characters?.length ? { kitId: id, dir } : null);
+        const current = dialogue;
+        if (voiceFilters.includes(statusFilter)) {
+          await current.done;
+          if (disposed || current !== dialogue || id !== ui.activeKitId) return;
+        }
+      }
     } catch {
       ui.activeKit = null;
     }
     paint();
+    if (focusVoice && ui.activeKit?.id === params.kitId) {
+      const ch = ui.activeKit.characters?.find(c => c.id === focusVoice);
+      focusVoice = "";
+      if (ch) launchCharacterStudio(ui.activeKit, ch, { initialMode: "voice", initialOpenAI: false });
+      else toast("角色已从资产库移除");
+    }
     if (ui.activeKit && linkedNovelDirOf(ui.activeKit)) {
       if (initialChapter) {
         const key = initialChapter;
@@ -2922,7 +2947,9 @@ export function renderAssetKits(root, ctx, params = {}) {
           const cKey = `${kind}:${item.id}`;
           const target = kind === "character" ? currentLook(item) : item;
           const status = reviewLabel(item, target);
-          if (statusFilter !== "all" && !status.includes(statusFilter)) return;
+          if (voiceFilters.includes(statusFilter)) {
+            if (kind !== "character" || dialogue.get(item, target).filter !== statusFilter) return;
+          } else if (statusFilter !== "all" && !status.includes(statusFilter)) return;
           if (kind === "character") img = target.refSpecs?.[0]?.path || target.refSpecs?.[0]?.localPath || "";
           const isSel = ui.drawerItem?.kind === kind && ui.drawerItem?.itemId === item.id;
           const isChecked = ui.selectedKeys.has(cKey);
@@ -2988,7 +3015,8 @@ export function renderAssetKits(root, ctx, params = {}) {
             el("div", { class: "ak-card-meta" },
               el("div", { class: "ak-meta-title" }, el("strong", { title }, title),
                 status ? el("span", { class: "ak-status" }, status) : null),
-              el("span", { class: "muted", style: { fontSize: "11.5px" } }, sub)
+              el("span", { class: "muted", style: { fontSize: "11.5px" } }, sub),
+              kind === "character" ? voiceBadge(kit, item, target) : null
             )
           ));
         };
@@ -2996,8 +3024,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         if (ui.tab === "all" || ui.tab === "character") {
           visCharsAll.filter((c) => matchText(c.name, c.roleTag, c.appearance, ...(c.looks || []).map(l => [l.label, l.appearance].join(" ")), (c.aliases || []).join(" "))).forEach((ch) => {
             const lookCnt = Array.isArray(ch.looks) ? ch.looks.length : 1;
-            const voice = (ch.voiceId || ch.voicePrompt) ? " 🎙️" : "";
-            pushCard("character", ch, getCharacterThumb(ch), `${ch.name}${voice}`, ch.roleTag || "角色", lookCnt > 1 ? `${lookCnt} 套造型` : "角色");
+            pushCard("character", ch, getCharacterThumb(ch), ch.name, ch.roleTag || "角色", lookCnt > 1 ? `${lookCnt} 套造型` : "角色");
           });
         }
         if (ui.tab === "all" || ui.tab === "prop") {
@@ -3092,8 +3119,15 @@ export function renderAssetKits(root, ctx, params = {}) {
       const toolbar = el("div", { class: "ak-toolbar" },
         el("div", { class: "ak-filters" },
           itemSearch,
-          el("select", { class: "select select-sm", "aria-label": "资产状态", onChange: e => { statusFilter = e.target.value; paint(); } },
-            ...["all", "待确认", "待更新", "待核对"].map(value => el("option", { value, selected: value === statusFilter }, value === "all" ? "全部状态" : value))),
+          el("select", { class: "select select-sm", "aria-label": "资产状态", onChange: async e => {
+            const filter = e.target.value;
+            if (voiceFilters.includes(filter)) await dialogue.done;
+            if (!e.target.isConnected || e.target.value !== filter) return;
+            statusFilter = filter;
+            ui.selectedKeys.clear();
+            paint();
+          } },
+            ...["all", "待确认", "待更新", "待核对", ...(["all", "character"].includes(ui.tab) ? voiceFilters : [])].map(value => el("option", { value, selected: value === statusFilter }, value === "all" ? "全部状态" : value))),
           embedded && params.currentChapterKey ? el("button", { type: "button", class: "btn btn-sm", onClick: () => void applyKitChapterFilter(kit, [params.currentChapterKey]) }, "本章") : null,
           el("button", { type: "button", class: "btn btn-sm" + (showExtras ? " btn-primary" : ""), "aria-pressed": String(showExtras), title: showExtras ? "隐藏龙套资产" : "显示龙套资产", onClick: () => { showExtras = !showExtras; ui.selectedKeys.clear(); paint(); } }, showExtras ? "隐藏龙套" : "显示龙套"),
           hasLinkedNovel ? el("button", {

@@ -91,6 +91,7 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/asset-kits/{id}", s.h(s.assetKitDelete))
 	m.HandleFunc("POST /api/asset-kits/{id}/duplicate", s.h(s.assetKitDuplicate))
 	m.HandleFunc("POST /api/asset-kits/{id}/switch-style", s.h(s.assetKitSwitchStyle))
+	m.HandleFunc("POST /api/asset-kits/dialogue-status", s.h(s.assetDialogueStatus))
 	m.HandleFunc("POST /api/asset-kits/{id}/voice-design", s.h(s.assetVoiceDesign))
 	m.HandleFunc("POST /api/asset-kits/{id}/items", s.h(s.assetKitUpsertItem))
 	m.HandleFunc("POST /api/asset-kits/{id}/items/delete", s.h(s.assetKitDeleteItem))

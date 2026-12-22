@@ -28,12 +28,13 @@ func fillCharacterVoice(c *NovelCharacter, prompt string) bool {
 
 // Index speech once per chapter. Ambiguous aliases must never cast a voice.
 type voiceEvidence struct {
-	owners  map[string]string
-	samples map[string][]string
+	owners   map[string]string
+	samples  map[string][]string
+	coverage *dialogueCoverage
 }
 
 func newVoiceEvidence(chars []NovelCharacter) *voiceEvidence {
-	v := &voiceEvidence{map[string]string{}, map[string][]string{}}
+	v := &voiceEvidence{owners: map[string]string{}, samples: map[string][]string{}}
 	for _, c := range chars {
 		for _, name := range append([]string{c.Name}, c.Aliases...) {
 			key := strings.ToLower(strings.TrimSpace(name))
@@ -59,7 +60,11 @@ var proseVoiceAfter = regexp.MustCompile(`^\s*` + voiceQuotation + `\s*` + voice
 
 func (v *voiceEvidence) read(text string) {
 	add := func(name, line string) {
-		id := v.owners[strings.ToLower(strings.TrimSpace(name))]
+		key := strings.ToLower(strings.TrimSpace(name))
+		id, known := v.owners[key]
+		if v.coverage != nil && known && id == "" {
+			v.coverage.ambiguous[key] = true
+		}
 		line = strings.TrimSpace(line)
 		if id != "" && line != "" && len(v.samples[id]) < 3 {
 			v.samples[id] = appendUniqueStrings(v.samples[id], truncateRunes(line, 100))
@@ -146,6 +151,9 @@ func (v *voiceEvidence) readProject(dir string, chars []NovelCharacter, manual b
 	for _, vol := range vols {
 		for _, ch := range vol.Chapters {
 			if !keys[ch.Key] && !keys[ch.Title] {
+				if v.coverage != nil && needsFallback && fallback >= 20 {
+					v.coverage.partial = true
+				}
 				if !needsFallback || fallback >= 20 {
 					continue
 				}
@@ -176,16 +184,26 @@ func (v *voiceEvidence) readProject(dir string, chars []NovelCharacter, manual b
 					}
 				}
 			}
+			gotOriginal, gotAdaptation := false, !ch.HasAdaptation
 			if ch.HasAdaptation && ch.AdaptationPath != "" {
 				if path, _, e := safeNovelSubPath(filepath.Join(dir, novelStudioAdaptationsDir, adapt), ch.AdaptationPath); e == nil {
 					if data, e := os.ReadFile(path); e == nil {
 						_, _, body := parseSimpleYAMLFrontmatter(string(data))
+						gotAdaptation = strings.TrimSpace(body) != ""
 						read(body)
 					}
 				}
 			}
 			if _, body, _, _, _, e := readOriginalChapterText(dir, ch.Key); e == nil {
+				gotOriginal = strings.TrimSpace(body) != ""
 				read(body)
+			}
+			if v.coverage != nil {
+				if gotOriginal && gotAdaptation {
+					v.coverage.read[ch.Key], v.coverage.read[ch.Title] = true, true
+				} else {
+					v.coverage.partial = true
+				}
 			}
 			complete := true
 			for _, c := range chars {

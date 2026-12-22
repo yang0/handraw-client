@@ -9760,7 +9760,10 @@ export async function renderCanvas(host, ctx, params = {}) {
       gateMode: "plan_first",
     };
     state.docId = "";
-    state.name = `${bookLabel} · ${chLabel}`;
+    const edition = req.expectedCanvasId ? " · " + new Date().toLocaleString("zh-CN", {
+      month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+    }) : "";
+    state.name = `${bookLabel} · ${chLabel}${edition}`;
     state.nameManual = false;
     state.onboardingActive = false;
     state.graph = {
