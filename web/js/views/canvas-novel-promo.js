@@ -1,3 +1,4 @@
+import { chapterVoiceList, chapterMovieCard } from "./chapter-movie.js";
 import { comicSoundButton } from "./comic-sound.js";
 import { api, clear, closeModal, confirmModal, copyText, el, getToken, localImg, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
 import { preflightGeneratePermissions } from "../economy.js";
@@ -10477,7 +10478,8 @@ export function createNovelPromoController({
         class: "btn btn-sm",
         onClick: () => xhsBatch.openReviewStudio(node.batchId, "", node),
       }, "🎞️ 分镜审片台"));
-      if (scriptBoard) {
+      if (scriptBoard && !state.graph.edges.some(e => e.from === node.id &&
+          state.graph.nodes.some(n => n.id === e.to && n.chapterMovie))) {
         const episode = batch?.items?.find(it => it.enabled !== false);
         actions.appendChild(comicSoundButton(node.batchId, episode?.id, bNodeForDir?.assetKitId));
       }
@@ -10509,7 +10511,7 @@ export function createNovelPromoController({
     const gateShort = (node.gateMode || "plan_first") === "plan_first" ? "先审分镜" : "直出";
     const dirAdvDrawer = buildNodeAdvancedDrawer(
       node.id,
-      "⚙️ 导演参数与批量连跑",
+      scriptBoard ? "更多出图设置" : "⚙️ 导演参数与批量连跑",
       `${fmtShort} · ${(node.resolution || "1k").toUpperCase()} · ${gateShort}`,
       () => { if (typeof drawEdges === "function") drawEdges(); },
       el("label", { class: "pc-xhs-field" },
@@ -13666,7 +13668,9 @@ export function createNovelPromoController({
     const lockedRefs = bibNode ? countBibleLockedRefs(bibNode) : 0;
     const batchLive = dirNode?.batchId ? xhsBatch?.getBatchDetail?.(dirNode.batchId) : null;
     const batchItems = (batchLive?.batch?.items || []).filter((it) => it.enabled !== false);
-    const doneComicCnt = batchItems.filter((it) => it.status === "done" || it.status === "partial").length;
+    const doneComicCnt = batchItems.filter((it) => it.status === "done" ||
+      (it.status === "partial" && (!vidNode?.chapterMovie || (batchLive.stats?.totalImages > 0 &&
+        batchLive.stats.doneImages >= batchLive.stats.totalImages)))).length;
     const doneVidCnt = batchItems.filter((it) => it.videoPath).length;
 
     const steps = [
@@ -14022,7 +14026,7 @@ export function createNovelPromoController({
       }
     }
 
-    if (vNode && dNode) {
+    if (vNode && dNode && !vNode.chapterMovie) {
       const live = dNode.batchId ? xhsBatch?.getBatchDetail?.(dNode.batchId) : null;
       const doneImgs = live?.stats?.doneImages || 0;
       if (doneImgs === 0) {
@@ -14044,7 +14048,17 @@ export function createNovelPromoController({
     renderNovelSourceNodeBody,
     renderNovelBibleNodeBody,
     renderNovelDirectorNodeBody,
-    renderNovelVideoNodeBody: (node) => novelVideo.renderNovelVideoNodeBody(node),
+    renderNovelVideoNodeBody: (node) => {
+      if (!node.chapterMovie) return novelVideo.renderNovelVideoNodeBody(node);
+      const upstream = (id, type) => state.graph.nodes.find(n => n.type === type &&
+        state.graph.edges.some(e => e.to === id && e.from === n.id));
+      const director = upstream(node.id, "novel_director");
+      const bible = director && upstream(director.id, "novel_bible");
+      const live = director?.batchId ? xhsBatch.getBatchDetail(director.batchId) : null;
+      return chapterMovieCard(director, bible, live, focusNodeInViewport, async () => {
+        if (await xhsBatch.refreshBatchDetail?.(director.batchId, true)) renderWorkspace();
+      });
+    },
     openNovelVideoStudioModal: (...args) => novelVideo.openNovelVideoStudioModal(...args),
     openBibleReviewStudio,
     closeBibleStudio,

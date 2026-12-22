@@ -136,7 +136,7 @@ export function comicSoundButton(batchId, topicId, kitId, blocked = "") {
   }, "cs-launch");
 }
 
-export function openComicSound(target) {
+export function openComicSound(target, onVideoReady) {
   const { batchId, topicId } = target;
   const key = JSON.stringify([batchId, topicId]);
   const p = makePanel("配音与视频");
@@ -155,8 +155,18 @@ export function openComicSound(target) {
     speed.value = String(data.options.speed);
     const change = () => inspect({ narrator: narrator.value, speed: Number(speed.value) });
     narrator.onchange = speed.onchange = change;
-    const row = c => el("div", { class: "cs-speaker" }, el("strong", null, c.name),
-      note(voiceName(c.voice)), button("试听", () => p.audition(c.voice, c.sample || "", data.options.speed)));
+    const row = c => {
+      const preview = c.auditionPath ? button("回放", () => {
+        p.stop();
+        p.result.querySelector(".cs-audition")?.remove();
+        const audio = el("audio", { controls: true, class: "cs-audition", src: localImg(c.auditionPath),
+          title: c.auditionText || "", "aria-label": c.name + "的上次试听" });
+        p.result.prepend(audio);
+        audio.play().catch(() => {});
+      }, "cs-launch") : button("试听", () => p.audition(c.voice, c.sample || "", data.options.speed, c.prompt, c.actor));
+      const label = c.prompt ? el("details", null, el("summary", null, "自定义音色"), note(c.prompt)) : note(voiceName(c.voice));
+      return el("div", { class: "cs-speaker" }, el("strong", null, c.name), label, preview);
+    };
     const audible = cast.filter(c => c.sample);
     const summary = el("div", { class: "cs-summary" },
       el("strong", null, data.lines + " 句口播"), note("分镜配图 " + data.ready + " / " + data.pages),
@@ -167,7 +177,7 @@ export function openComicSound(target) {
       el("label", null, "旁白", narrator), el("label", null, "语速", speed)), speakers,
       note("按改写稿顺序朗读旁白和对白。未匹配角色的对白由旁白代读。"),
       note(missing ? "还差 " + missing + " 张图，可先合成 MP3。补齐图片后可生成视频。" :
-        "竖屏 MP4 · 1080 × 1920 · 30 帧。已配音的分镜会直接使用现有音轨。"));
+        "竖屏 MP4 · 1080 × 1920 · 30 帧。合成视频时自动配音，已有音轨会直接复用。"));
     p.result.replaceChildren();
     if (data.audio) {
       p.result.append(el("div", { class: "cs-row" },
@@ -182,7 +192,7 @@ export function openComicSound(target) {
     const audio = button(data.audio ? "播放配音" : "合成音频", () => data.audio
       ? p.result.querySelector('audio:not(.cs-audition)').play().catch(() => toast("请检查配音文件是否存在"))
       : make("audio"), missing ? "btn-primary" : "");
-    p.footer.replaceChildren(note("试听与合成语音可能产生费用"), audio, video);
+    p.footer.replaceChildren(note("回放免费，生成语音可能产生费用"), audio, video);
   }
   function inspect(options) {
     return p.run("正在核对分镜和声线", async () => {
@@ -205,6 +215,7 @@ export function openComicSound(target) {
       busyChapters.set(key, task);
       try {
         await track(task, label);
+        if (action === "video") void onVideoReady?.();
       } catch (err) {
         // Video can fail after the audio has been saved.
         await request("script-media", { ...target, action: "inspect", options: data.options }).then(draw).catch(() => {});

@@ -19,12 +19,15 @@ type scriptMediaOptions struct {
 }
 
 type scriptCastMember struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Voice  string `json:"voice"`
-	Sample string `json:"sample,omitempty"`
-	Prompt string `json:"prompt,omitempty"`
-	Actor  string `json:"actor,omitempty"`
+	AuditionPath string `json:"auditionPath,omitempty"`
+	AuditionText string `json:"auditionText,omitempty"`
+	auditionID   string
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Voice        string `json:"voice"`
+	Sample       string `json:"sample,omitempty"`
+	Prompt       string `json:"prompt,omitempty"`
+	Actor        string `json:"actor,omitempty"`
 }
 
 // A description without a speaker ID is a custom Ark voice. Older projects
@@ -45,6 +48,8 @@ func customScriptVoices(bible *NovelBible) map[string]scriptCastMember {
 		if bound != nil {
 			voices[""] = voices[bound.ID]
 		}
+	} else if bible.NarratorVoiceID == "" && strings.TrimSpace(bible.NarratorVoicePrompt) != "" {
+		voices[""] = scriptCastMember{Prompt: strings.TrimSpace(bible.NarratorVoicePrompt)}
 	}
 	return voices
 }
@@ -56,16 +61,30 @@ func scriptCast(bible *NovelBible, kit *AssetKit) *NovelBible {
 		*out = *bible
 		out.Characters = append([]NovelCharacter(nil), bible.Characters...)
 	}
-	if kit == nil {
-		return out
-	}
 	for i := range out.Characters {
 		ch := &out.Characters[i]
-		for _, c := range kit.Characters {
-			if ch.ID != "" && ch.ID == c.ID {
-				ch.VoiceID, ch.VoicePrompt = c.VoiceID, c.VoicePrompt
+		ch.Looks = append([]NovelCharacterLook(nil), ch.Looks...)
+		if kit != nil {
+			for _, c := range kit.Characters {
+				if ch.ID == "" || ch.ID != c.ID {
+					continue
+				}
+				ch.VoiceID, ch.VoicePrompt, ch.AuditionLine = c.VoiceID, c.VoicePrompt, c.AuditionLine
+				for j := range ch.Looks {
+					for _, l := range c.Looks {
+						if l.ID != "" && ch.Looks[j].ID == l.ID {
+							ch.Looks[j].VoiceID, ch.Looks[j].VoicePrompt, ch.Looks[j].AuditionLine = l.VoiceID, l.VoicePrompt, l.AuditionLine
+							break
+						}
+					}
+				}
 				break
 			}
+		}
+		// A look-specific description and a shared Speaker ID are different
+		// engines. Select the entire look binding before resolving narration.
+		if l := ch.ActiveLook(); l != nil && (l.VoiceID != "" || l.VoicePrompt != "") {
+			ch.VoiceID, ch.VoicePrompt = l.VoiceID, l.VoicePrompt
 		}
 	}
 	return out
@@ -104,7 +123,7 @@ func scriptTimeline(b *XHSBatchDoc, it BatchTopicItem, bible *NovelBible, opt sc
 		return nil, nil, 0, bad("请重新选择语速")
 	}
 	if narr == "auto" {
-		if bible.NarratorMode != "character" && bible.NarratorVoiceID == "" {
+		if bible.NarratorMode != "character" && bible.NarratorVoiceID == "" && bible.NarratorVoicePrompt == "" {
 			for _, line := range strings.Split(it.SourceExcerpt, "\n") {
 				if m := scriptLead.FindStringSubmatch(strings.TrimSpace(line)); m != nil && byName[m[1]] != "" {
 					bible.NarratorMode, bible.NarratorCharacterID = "character", byName[m[1]]
@@ -134,10 +153,11 @@ func scriptTimeline(b *XHSBatchDoc, it BatchTopicItem, bible *NovelBible, opt sc
 		}
 		if bound != nil && ch.ID == bound.ID {
 			cast[0].Name = "旁白 · " + ch.Name
+			cast[0].auditionID = ch.ID
 			cast[0].Voice = seedTTSSpeaker(ch.EffectiveVoiceID())
 		}
 		slots[ch.ID] = len(cast)
-		cast = append(cast, scriptCastMember{ID: ch.ID, Name: ch.Name, Voice: seedTTSSpeaker(ch.EffectiveVoiceID())})
+		cast = append(cast, scriptCastMember{auditionID: ch.ID, ID: ch.ID, Name: ch.Name, Voice: seedTTSSpeaker(ch.EffectiveVoiceID())})
 	}
 	for i := range cast {
 		c := &cast[i]
@@ -318,6 +338,27 @@ func (s *Server) canvasScriptMedia(w http.ResponseWriter, r *http.Request) (any,
 			if _, err = s.renderEpisodeTimeline(r.Context(), b, idx, tl); err != nil {
 				return nil, bad(err.Error())
 			}
+		}
+	}
+	// Preview clips are only for manual playback. They never enter the
+	// timeline or its signature: every beat speaks the current manuscript.
+	if kit != nil {
+		byID := map[string]NovelCharacter{}
+		for _, ch := range kit.Characters {
+			byID[ch.ID] = ch
+		}
+		previews := map[string]map[string]any{}
+		for i := range cast {
+			id := cast[i].auditionID
+			ch, ok := byID[id]
+			if id == "" || !ok || cast[i].Sample == "" {
+				continue
+			}
+			if _, loaded := previews[id]; !loaded {
+				previews[id], _ = s.readCharacterAudition(kit.ID, ch)
+			}
+			cast[i].AuditionPath = asString(previews[id]["audioPath"])
+			cast[i].AuditionText = asString(previews[id]["text"])
 		}
 	}
 	return map[string]any{

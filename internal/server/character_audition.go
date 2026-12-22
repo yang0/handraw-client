@@ -102,11 +102,15 @@ func (s *Server) lastCharacterAudition(_ http.ResponseWriter, r *http.Request) (
 	if err != nil {
 		return nil, err
 	}
-	key := characterAuditionKey(kitID, id)
+	return s.readCharacterAudition(kitID, c)
+}
+
+func (s *Server) readCharacterAudition(kitID string, c NovelCharacter) (map[string]any, error) {
+	key := characterAuditionKey(kitID, c.ID)
 	s.assetKitMu.Lock()
 	defer s.assetKitMu.Unlock()
 	var last savedAudition
-	err = s.DB.GetKV(key, &last)
+	err := s.DB.GetKV(key, &last)
 	legacy := errors.Is(err, store.ErrNotFound)
 	if legacy {
 		last = legacyAudition(c)

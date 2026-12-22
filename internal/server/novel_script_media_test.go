@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -38,6 +39,23 @@ func TestScriptTimeline(t *testing.T) {
 	it.SourceExcerpt = "[画面] 空镜\n[SFX] 哗啦"
 	if _, _, _, e := scriptTimeline(&XHSBatchDoc{}, it, bible, scriptMediaOptions{}); e == nil {
 		t.Fatal("must not speak directions")
+	}
+}
+
+func TestChapterMovieLookVoice(t *testing.T) {
+	original := &NovelBible{Characters: []NovelCharacter{{Name: "林遥", ID: "a", ActiveLookID: "night", VoiceID: "old",
+		Looks: []NovelCharacterLook{{ID: "night", Appearance: "夜行衣", VoiceID: "previous"}}}}}
+	kit := &AssetKit{Characters: []NovelCharacter{{Name: "林遥", ID: "a", ActiveLookID: "day", VoiceID: "shared",
+		Looks: []NovelCharacterLook{{ID: "day", VoiceID: "day"}, {ID: "night", VoicePrompt: "平静克制", Appearance: "礼服"}}}}}
+	cast := scriptCast(original, kit)
+	ch := cast.Characters[0]
+	if original.Characters[0].Looks[0].VoiceID != "previous" || ch.ActiveLookID != "night" || ch.ActiveLook().Appearance != "夜行衣" || ch.EffectiveVoiceID() != "" || customScriptVoices(cast)["a"].Prompt != "平静克制" {
+		t.Fatalf("incorrect look inheritance %+v", ch)
+	}
+	cast.NarratorVoicePrompt = "沉稳的讲述者"
+	_, voices, _, err := scriptTimeline(&XHSBatchDoc{}, BatchTopicItem{SourceExcerpt: soundScript, PlanSlides: make([]BatchSlidePlan, 2)}, cast, scriptMediaOptions{})
+	if err != nil || voices[0].Prompt != "沉稳的讲述者" || voices[1].Prompt != "平静克制" {
+		t.Fatal(err, voices)
 	}
 }
 
@@ -79,6 +97,16 @@ func TestScriptMediaAudioBeforeImages(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	clip := filepath.Join(dataRoot(), "auditions", "role_000000000123.mp3")
+	if err := os.MkdirAll(filepath.Dir(clip), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(clip, makeShortToneWAVBytes(t, 300), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.rememberAudition(characterAuditionKey(kit.ID, "a"), clip, "这是旧试听。"); err != nil {
+		t.Fatal(err)
+	}
 	b := &XHSBatchDoc{ID: "test_script_sound", Title: "渡船", WorkflowKind: WorkflowKindNovelPromo, NovelBible: bible, Items: []BatchTopicItem{
 		{ID: "ep", Topic: "赶船", Enabled: true, ImageCount: 2, SourceExcerpt: soundScript, PlanSlides: []BatchSlidePlan{{Index: 0, ImageID: "im1"}, {Index: 1, ImageID: "im2"}}},
 	}}
@@ -90,6 +118,7 @@ func TestScriptMediaAudioBeforeImages(t *testing.T) {
 	}
 	h := srv.Handler()
 	var resp struct {
+		Cast                    []scriptCastMember
 		Signature, Audio, Video string
 		Ready, Lines            int
 	}
@@ -106,6 +135,9 @@ func TestScriptMediaAudioBeforeImages(t *testing.T) {
 		}
 	}
 	call("inspect", true)
+	if len(resp.Cast) != 3 || resp.Cast[0].AuditionPath != clip || resp.Cast[1].AuditionText != "这是旧试听。" || resp.Cast[2].AuditionPath != "" {
+		t.Fatalf("wrong saved previews: %+v", resp.Cast)
+	}
 	if resp.Ready != 0 || resp.Lines != 3 {
 		t.Fatal(resp)
 	}
@@ -133,6 +165,11 @@ func TestScriptMediaAudioBeforeImages(t *testing.T) {
 	if st, e := os.Stat(resp.Video); e != nil || st.Size() < 256 || resp.Audio != audio {
 		t.Fatal("missing MP4 or reused audio", e, resp)
 	}
+	ff, _ := resolveExternalMediaTool("ffmpeg")
+	cmd := newHiddenCmd(context.Background(), ff, "-v", "error", "-i", resp.Video, "-map", "0:a:0", "-t", "0.1", "-f", "s16le", "-")
+	if samples, err := cmd.Output(); err != nil || len(samples) == 0 {
+		t.Fatalf("no decodable MP4 audio: %v", err)
+	}
 	mu.Lock()
 	got := strings.Join(calls, "|")
 	mu.Unlock()
@@ -147,6 +184,15 @@ func TestScriptMediaAudioBeforeImages(t *testing.T) {
 	call("inspect", true)
 	if resp.Audio != "" || resp.Video != "" {
 		t.Fatalf("stale media %+v", resp)
+	}
+	// Default final step must synthesize the new soundtrack without a separate MP3 click.
+	call("video", true)
+	if resp.Audio == "" || resp.Audio == audio || resp.Video == "" {
+		t.Fatal("video action did not produce both files")
+	}
+	cmd = newHiddenCmd(context.Background(), ff, "-v", "error", "-i", resp.Video, "-map", "0:a:0", "-t", "0.1", "-f", "s16le", "-")
+	if decoded, err := cmd.Output(); err != nil || len(decoded) == 0 {
+		t.Fatalf("automatic voice track failed: %v", err)
 	}
 }
 
