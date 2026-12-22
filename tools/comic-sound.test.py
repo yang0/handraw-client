@@ -49,7 +49,8 @@ with sync_playwright() as pw:
           window.requested=body;
           if(body.action!=='inspect')await new Promise(resolve=>window.finish=resolve);
           const s=stateTest;
-          return reply({cast:[{name:'旁白 · 林遥',voice:v[4].id},{id:'a',name:'林遥',sample:'好。',voice:v[4].id},{id:'b',name:'船夫',sample:'明天再来吧',voice:v[6].id}],options:body.options||{speed:1.05,narrator:'auto'},signature:'sig',lines:3,ready:s.ready,pages:2,linked:true,audio:body.action!=='inspect'?'audio.mp3':'',video:body.action==='video'?'movie.mp4':''});
+          const previous = body.action==='inspect' && !body.options ? {previousAudio:'past.mp3',previousVideo:'past.mp4'} : {};
+          return reply({...previous,cast:[{name:'旁白 · 林遥',voice:v[4].id},{id:'a',name:'林遥',sample:'好。',voice:v[4].id},{id:'b',name:'船夫',sample:'明天再来吧',voice:v[6].id}],options:body.options||{speed:1.05,narrator:'auto'},signature:'sig',lines:3,ready:s.ready,pages:2,linked:true,audio:body.action!=='inspect'?'audio.mp3':'',video:body.action==='video'?'movie.mp4':''});
         }
         return reply({items:[]});
       }
@@ -83,6 +84,11 @@ with sync_playwright() as pw:
     p.get_by_text("配音与视频", exact=True).click()
     expect(dlg.get_by_text("合成视频", exact=True)).to_be_disabled()
     assert p.evaluate("requested.kitId==='kit1' && requested.topicId==='ep'")
+    dlg.get_by_text("上次生成的配音与视频").click()
+    expect(dlg.get_by_label("上次生成的 MP3")).to_be_visible()
+    expect(dlg.get_by_label("上次生成的 MP4")).to_be_visible()
+    expect(dlg.get_by_text("合成音频", exact=True)).to_be_enabled()
+    dlg.get_by_text("上次生成的配音与视频").click()
     dlg.get_by_label("语速").select_option("1.2")
     dlg.get_by_text("合成音频", exact=True).click()
     expect(dlg.locator(".cs-working")).to_be_visible()

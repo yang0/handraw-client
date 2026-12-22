@@ -10605,7 +10605,19 @@ export function createNovelPromoController({
             onClick: () => xhsBatch.openReviewStudio(node.batchId, it.id, node),
           },
             (imgPath || remoteSrc)
-              ? el("img", { src: imgPath ? localImg(imgPath, 160) : remoteSrc, alt: `P${sIdx + 1}` })
+              ? el("img", {
+                  src: imgPath ? localImg(imgPath, 160) : remoteSrc, alt: `P${sIdx + 1}`,
+                  onError: ({ currentTarget: img }) => {
+                    if (!img.parentElement) return;
+                    if (im?.thumb && im.path && im.path !== im.thumb && !img.dataset.triedOriginal) {
+                      img.dataset.triedOriginal = "1";
+                      img.src = localImg(im.path, 160);
+                      return;
+                    }
+                    img.parentElement.title = "无法读取本地图片，请检查作品目录";
+                    img.replaceWith(el("span", { class: "muted" }, "图片不可用"));
+                  },
+                })
               : el("span", { class: "mono" }, isSlotGen ? "⚡绘" : `P${sIdx + 1}`),
             el("span", { class: "pc-director-slide-tag mono" }, `P${sIdx + 1}`)
           ));

@@ -118,9 +118,10 @@ func TestScriptMediaAudioBeforeImages(t *testing.T) {
 	}
 	h := srv.Handler()
 	var resp struct {
-		Cast                    []scriptCastMember
-		Signature, Audio, Video string
-		Ready, Lines            int
+		Cast                         []scriptCastMember
+		Signature, Audio, Video      string
+		PreviousAudio, PreviousVideo string
+		Ready, Lines                 int
 	}
 	call := func(action string, success bool) {
 		t.Helper()
@@ -176,6 +177,7 @@ func TestScriptMediaAudioBeforeImages(t *testing.T) {
 	if got != "new:我赶到的时候，船已经开了。|boat:明天再来吧。|new:好。" {
 		t.Fatal(got)
 	}
+	previousVideo := resp.Video
 	kit.Characters[0].VoiceID = "changed"
 	if _, e = srv.saveAssetKitDocUnlocked(kit); e != nil {
 		t.Fatal(e)
@@ -184,6 +186,9 @@ func TestScriptMediaAudioBeforeImages(t *testing.T) {
 	call("inspect", true)
 	if resp.Audio != "" || resp.Video != "" {
 		t.Fatalf("stale media %+v", resp)
+	}
+	if resp.PreviousAudio != audio || resp.PreviousVideo != previousVideo {
+		t.Fatal("changed voice hid the last playable media")
 	}
 	// Default final step must synthesize the new soundtrack without a separate MP3 click.
 	call("video", true)

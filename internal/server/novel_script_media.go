@@ -361,9 +361,26 @@ func (s *Server) canvasScriptMedia(w http.ResponseWriter, r *http.Request) (any,
 			cast[i].AuditionText = asString(previews[id]["text"])
 		}
 	}
+	// A changed script, cast or image invalidates reuse, not playback.
+	// Keep the last output separate from the current generation inputs.
+	var previousAudio, previousVideo string
+	if req.Action == "inspect" {
+		if old != nil && old.ScriptMedia != nil {
+			if tl.MasterAudioPath == "" && validFile(old.MasterAudioPath) {
+				previousAudio = old.MasterAudioPath
+			}
+			if tl.VideoPath == "" && validFile(old.VideoPath) {
+				previousVideo = old.VideoPath
+			}
+		}
+		if tl.VideoPath == "" && previousVideo == "" && validFile(it.VideoPath) {
+			previousVideo = it.VideoPath
+		}
+	}
 	return map[string]any{
 		"lines": n, "cast": cast, "options": tl.ScriptMedia, "signature": sig,
 		"pages": len(tl.Shots), "ready": len(images), "linked": kit != nil,
 		"audio": tl.MasterAudioPath, "video": tl.VideoPath, "durationMs": tl.TotalDurationMs,
+		"previousAudio": previousAudio, "previousVideo": previousVideo,
 	}, nil
 }

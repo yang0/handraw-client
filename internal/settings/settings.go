@@ -750,6 +750,14 @@ func healPollutedSettings(s *Settings, probeLoopback func(addr string) bool) boo
 
 	defWorks := appdir.DefaultWorks()
 	if !strings.EqualFold(filepath.Clean(s.WorksDir), filepath.Clean(defWorks)) && isKnownTestOutputPath(s.WorksDir) {
+		// Like a manual directory switch, keep existing works readable after
+		// repairing the output location. Never grant access to a temp parent.
+		prev := filepath.Clean(strings.TrimSpace(s.WorksDir))
+		if filepath.IsAbs(prev) && !strings.EqualFold(prev, filepath.Clean(os.TempDir())) {
+			if info, err := os.Lstat(prev); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+				s.LegacyWorksDirs = appendUniqueDirSetting(s.LegacyWorksDirs, prev)
+			}
+		}
 		s.WorksDir = defWorks
 		dirty = true
 	}

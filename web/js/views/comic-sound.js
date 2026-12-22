@@ -187,6 +187,18 @@ export function openComicSound(target, onVideoReady) {
     if (data.video) p.result.append(el("div", { class: "cs-row" },
       el("video", { controls: true, preload: "metadata", src: localImg(data.video), "aria-label": "合成视频" }),
       button("定位 MP4", () => revealWorkPath({ path: data.video }))));
+    if (data.previousAudio || data.previousVideo) {
+      const previous = el("details", { class: "cs-previous" },
+        el("summary", null, "上次生成的" + (data.previousAudio && data.previousVideo ? "配音与视频" : data.previousAudio ? "配音" : "视频")),
+        note("可回放旧版，重新合成时使用当前设置。"));
+      for (const [kind, path, label] of [["audio", data.previousAudio, "MP3"], ["video", data.previousVideo, "MP4"]]) {
+        if (!path) continue;
+        previous.append(el("div", { class: "cs-row" },
+          el(kind, { controls: true, preload: "none", src: localImg(path), "aria-label": "上次生成的 " + label }),
+          button("定位 " + label, () => revealWorkPath({ path }))));
+      }
+      p.result.append(previous);
+    }
     const video = button(data.video ? "重新合成视频" : "合成视频", () => make("video"), "btn-primary");
     video.disabled = missing > 0;
     const audio = button(data.audio ? "播放配音" : "合成音频", () => data.audio
