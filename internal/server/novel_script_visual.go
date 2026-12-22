@@ -1,7 +1,6 @@
 package server
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
 
@@ -25,8 +24,6 @@ func narrationFocus(text string) string {
 	return firstStr(focus, line)
 }
 
-const scriptEventGuide = `先从本页旁白里找出事件主体、关键动作及直接后果，让读者遮住文字仍能看懂发生了什么。连续动作可用同页小格接续，不能只画事后的神情或空景。第一人称是讲述口吻，“我几岁”只是时间线索，不代表叙述者在场。回忆直接画事发现场。旧画面、相邻镜头和资产表只提供相符的细节，不能取代本页事件。没有对应资产时直接描述当事人，未出镜的角色和不符的场景 ID 留空。`
-
 // Keep speech separate: a character mentioning an event in dialogue does
 // not move the camera away from the speaker.
 func pageNarration(cues []novelLettering) string {
@@ -42,22 +39,6 @@ func pageNarration(cues []novelLettering) string {
 		events = append(events, "动作细节："+strings.Join(actions, "，"))
 	}
 	return strings.Join(events, "；")
-}
-
-func (sc novelScript) visualBrief(index int) string {
-	var lines []string
-	for i, cues := range sc.pages {
-		if index >= 0 && i != index {
-			continue
-		}
-		if event := pageNarration(cues); event != "" {
-			lines = append(lines, fmt.Sprintf("P%d 必画事件｜%s", i+1, event))
-		}
-	}
-	if len(lines) == 0 {
-		return ""
-	}
-	return "\n【按页核对主画面，以下内容仅供构图】\n" + strings.Join(lines, "\n") + "\n"
 }
 
 const eventMarker = "【本页主画面，勿印成字】"
@@ -124,18 +105,4 @@ func eventDirections(cues []novelLettering, theme string) []string {
 		}
 	}
 	return out
-}
-
-func (sc novelScript) missingVisuals(slides []BatchSlidePlan, start int) string {
-	var missing []string
-	for i, sl := range slides {
-		idx := start + i
-		if idx >= len(sc.pages) {
-			break
-		}
-		if actions := eventDirections(sc.pages[idx], sl.Theme); len(actions) > 0 {
-			missing = append(missing, fmt.Sprintf("第%d页需画出%s", idx+1, strings.Join(actions, "，")))
-		}
-	}
-	return strings.Join(missing, "；")
 }

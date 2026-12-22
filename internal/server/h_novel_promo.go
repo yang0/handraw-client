@@ -1832,8 +1832,11 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 	var sys strings.Builder
 	sys.WriteString("你是顶级小说漫画推文分镜导演。请结合「设定圣经」与「本集原著情节」，规划一套人物/道具/场景前后严格连贯的高完读率推文分镜。\n")
 	sys.WriteString(fmt.Sprintf("硬性要求：\n1. 必须严格规划 %d 页分镜。\n", count))
-	if len(script.pages) > 0 && strategy != FormatStrategySingleLayout {
-		strategyGuide = "改写稿直接按标记进入剧情，按动作选择漫画版式，单幅可用 SB-006，连续动作可用 SB-003 或 SB-007。"
+	if len(script.pages) > 0 {
+		strategyGuide = "按各页文字长度和对话轮次选择漫画图型，如 SB-006、SB-003 或 SB-007。"
+		if strategy == FormatStrategySingleLayout {
+			strategyGuide = "各页图型统一使用 " + firstStr(b.VisualConfig.Layout, "SB-002") + "。"
+		}
 	}
 	sys.WriteString("2. " + strategyGuide + "\n")
 	if len(script.pages) > 0 {
@@ -1856,7 +1859,7 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 	}
 	if len(script.pages) > 0 {
 		sys.WriteString(`严格只输出 JSON，按原稿页码依次返回分镜，省略所有配字字段。
-{"style":"画风编号","styleReason":"选择理由","slides":[{"role":"body","visualKind":"comic_panel","layout":"SB-006","title":"幕名","theme":"时间地点、具名人物外观、具体动作神态及物件","characterIds":[],"characterLooks":{},"propIds":[],"sceneId":""}]}`)
+{"style":"画风编号","styleReason":"选择理由","slides":[{"role":"body","visualKind":"comic_panel","layout":"SB-006","title":"幕名","characterIds":[],"characterLooks":{},"propIds":[],"sceneId":""}]}`)
 	} else {
 		sys.WriteString(`严格只输出一个 JSON 对象，不要包含 Markdown 代码块或额外说明：
 {"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","visualKind":"comic_panel","layout":"SB-006","title":"第1幕开场","theme":"清晨薄雾里，韩立背着半人高柴捆走在村口泥路上，突然听到前方灌木丛传来铁剑出鞘的脆响，他猛地停住脚步警觉回头。","characterIds":["char_1"],"propIds":["prop_1"],"sceneId":"scene_1","onScreenDialogues":[{"characterId":"char_1","characterName":"韩立","line":"站住！"}],"onScreenSfx":["铛！（铁剑出鞘清脆鸣响）"],"onScreenKeywords":["暗算！"]}]}`)
@@ -1932,7 +1935,7 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 	}
 	user.WriteString("【本集推文标题】" + it.Topic + "\n")
 	if len(script.pages) > 0 {
-		user.WriteString("【改写稿，画面说明仅供参考】\n" + script.annotated + "\n")
+		user.WriteString("【改写稿逐页原文】\n" + script.planningText() + "\n")
 	} else {
 		if priorCtx := resolvePriorEpisodeContinuity(r.s, b, idx, bible); priorCtx != "" {
 			user.WriteString("【前章/上集剧情承接（开篇请顺势衔接，切勿突兀跳戏或重复已演过的情节）】\n" + priorCtx + "\n")
@@ -1964,7 +1967,6 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 		}
 	}
 
-	user.WriteString(script.visualBrief(-1))
 	if direction != "" {
 		fmt.Fprintf(&user, "\n本次分镜调整要求（保留原稿配字、页数和角色设定）：%s\n", direction)
 	}
@@ -1988,14 +1990,19 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 		parsedStyle, parsedReason, parsedSlides := parseNovelPromoSlidesResponse(rawText)
 		var out []BatchSlidePlan
 		for _, sl := range parsedSlides {
-			theme := sanitizeNovelSlideTheme(slideUnifiedTheme(sl))
-			if theme == "" {
-				theme = strings.TrimSpace(sl.Title)
-			}
-			if theme == "" || isGenericPlaceholderSlideTheme(theme) {
-				continue
-			}
 			idxNow := len(out)
+			theme := sanitizeNovelSlideTheme(slideUnifiedTheme(sl))
+			if len(script.pages) > 0 {
+				if !hasPlanFields(sl) {
+					return parsedStyle, parsedReason, nil
+				}
+				theme = script.pageTopic(idxNow)
+			} else {
+				theme = firstStr(theme, strings.TrimSpace(sl.Title))
+				if theme == "" || isGenericPlaceholderSlideTheme(theme) {
+					continue
+				}
+			}
 			role := strings.TrimSpace(sl.Role)
 			if role == "" {
 				if idxNow == 0 {
@@ -2143,8 +2150,7 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 	if count >= 3 {
 		minAcceptable = maxInt(2, (count+1)/2)
 	}
-	// Share one corrective pass between malformed JSON and missing action
-	// beats. Never request a separate review for each page.
+	// Retry incomplete JSON once. Visual interpretation belongs to the image model.
 	if len(script.pages) > 0 {
 		minAcceptable = count
 	}
@@ -2154,8 +2160,6 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 		if len(script.pages) == 0 {
 			repair += "每页 theme 简洁具象（60~140字），所有引号内部请用中文「」避免破坏 JSON 转义！"
 		}
-	} else if missing := script.missingVisuals(slides, 0); missing != "" {
-		repair = "【画面纠偏】" + missing + "。请按原页码重新输出完整 JSON，theme 必须写出上述实际动作，不能仅靠旁白交代。"
 	}
 	if repair != "" {
 		retryChat, retryErr := r.s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
@@ -2169,7 +2173,7 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 		})
 		if retryErr == nil {
 			rStyle, rReason, rSlides := parseRawToSlides(strings.TrimSpace(asString(retryChat["text"])))
-			if len(rSlides) > len(slides) || (len(rSlides) == count && script.missingVisuals(rSlides, 0) == "") {
+			if len(rSlides) > len(slides) {
 				parsedStyle, parsedReason, slides = rStyle, rReason, rSlides
 			}
 		}
@@ -2177,10 +2181,7 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 
 	if len(script.pages) > 0 {
 		if len(slides) != count {
-			return nil, "", "", fmt.Errorf("改写稿对应 %d 页，分镜只返回 %d 页。为避免漏字或串页，已暂停出图，请重新规划分镜", count, len(slides))
-		}
-		if missing := script.missingVisuals(slides, 0); missing != "" {
-			return nil, "", "", bad("分镜未能对应旁白，已暂停出图。" + missing + "。请重新规划分镜。")
+			return nil, "", "", bad(fmt.Sprintf("需要 %d 镜，文字模型返回了 %d 镜。请重试或更换文字模型。", count, len(slides)))
 		}
 		for i := range slides {
 			script.bindSlide(&slides[i], i, charLookup)
@@ -2190,7 +2191,7 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 	// Never silently flood an entire episode with generic placeholder text ("围绕「...」推进第 X 幕核心冲突情节")
 	// and waste image/video generation credits (#393)!
 	if len(slides) == 0 || (count >= 3 && len(slides) < 2) {
-		return nil, "", "", fmt.Errorf("AI 分镜规划返回格式异常（仅解析出 %d/%d 页有效分镜），已自动暂停以免生成无效占位画面，请点击重试或切换文字模型", len(slides), count)
+		return nil, "", "", bad(fmt.Sprintf("文字模型只返回了 %d/%d 镜有效脚本，请重试或更换文字模型。", len(slides), count))
 	}
 
 	// If LLM produced almost all slides (e.g. missing only the final cliffhanger card) and we have a real
@@ -2299,6 +2300,10 @@ func resolvePriorEpisodeContinuity(s *Server, b *XHSBatchDoc, idx int, bible *No
 	return ""
 }
 
+func hasPlanFields(sl BatchSlidePlan) bool {
+	return firstStr(sl.Layout, sl.Title, sl.Theme, sl.Text) != ""
+}
+
 // parseNovelPromoSlidesResponse parses LLM storyboard JSON defensively per slide so a minor
 // schema quirk on one optional field (e.g. characterLooks=[] or onScreenSfx="铛！") never
 // discards the entire episode's slides (#393).
@@ -2362,7 +2367,7 @@ func parseNovelPromoSlidesResponse(raw string) (string, string, []BatchSlidePlan
 	out := make([]BatchSlidePlan, 0, len(rawSlides))
 	for _, rEl := range rawSlides {
 		var sl BatchSlidePlan
-		if json.Unmarshal(rEl, &sl) == nil && (strings.TrimSpace(sl.Theme) != "" || strings.TrimSpace(sl.Title) != "" || strings.TrimSpace(sl.Text) != "") {
+		if json.Unmarshal(rEl, &sl) == nil && hasPlanFields(sl) {
 			out = append(out, sl)
 			continue
 		}
@@ -2371,7 +2376,7 @@ func parseNovelPromoSlidesResponse(raw string) (string, string, []BatchSlidePlan
 			continue
 		}
 		sl = decodeFlexibleSlideMap(m)
-		if strings.TrimSpace(sl.Theme) != "" || strings.TrimSpace(sl.Title) != "" || strings.TrimSpace(sl.Text) != "" {
+		if hasPlanFields(sl) {
 			out = append(out, sl)
 		}
 	}
@@ -2590,7 +2595,7 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 	sys.WriteString("你是顶级小说漫画推文分镜导演。当前本集分镜其余各页均已定稿锁定，请你**只针对指定的单独一镜**进行重新规划。\n")
 	sys.WriteString(fmt.Sprintf("硬性要求：\n1. 目标槽位为第 %d/%d 镜（P%d，role=%s）。只需输出这一镜的新方案，严禁输出整集列表。\n", slideIdx+1, total, slideIdx+1, targetRole))
 	if len(script.pages) > 0 {
-		sys.WriteString("2. 相邻镜只供辨认人物和时间先后。时空切换时按本页口播重新构图，勿沿用上一镜的地点或在场人物。\n")
+		sys.WriteString("2. 按本页原文选择图型和资产。相邻页只供辨认人物和时间先后。\n")
 	} else {
 		sys.WriteString("2. **前后镜无缝桥接铁律**：必须紧承紧邻上一镜（如有）的动作、空间位置与情绪往下推进，并自然过渡到紧邻下一镜（如有）；**严禁重复上一镜已演过的动作/台词，严禁抢演下一镜才发生的反转或高潮**。\n")
 	}
@@ -2599,13 +2604,17 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 		pacingHint = "本镜位于黄金前 3 页快切留人区（目标单镜时长 ≤ 3 秒）：只拍单一高冲击瞬间或反常特写，优先单幅/双格（如 SB-006/SB-007/SC-025/SC-008），严禁塞入四格长流程，气泡对白最多 0~1 句极短词（≤ 10 字）！"
 	}
 	if len(script.pages) > 0 {
-		pacingHint = "按本页原文长度分格，给文字留足空间。"
+		slotGuide = "第 1 页直接进入剧情，禁止封面海报。"
+		if opts.KeepLayout && oldSlide.Layout != "" {
+			slotGuide += "锁定图型 " + oldSlide.Layout + "。"
+		}
+		pacingHint = "根据本页字数和发言轮次选择图型。"
 	}
 	sys.WriteString("3. " + slotGuide + " " + pacingHint + "\n")
 	sys.WriteString("4. **精准挂载本镜实际在场资产与造型**：从「设定圣经资产表」中只挑本镜实际登场的 characterIds（0~3个）、propIds（0~2个）与 sceneId（0~1个）；若角色有多套造型（looks）且本镜处于特定造型可填 characterLooks，场景有变体可填 sceneVariantId。\n")
 	if len(script.pages) > 0 {
-		sys.WriteString("5. " + novelScriptPlanGuide + "\n按用户要求重设本页画面，文字仍由原稿逐条提供。只输出 JSON。\n")
-		sys.WriteString(`{"slide":{"role":"` + targetRole + `","visualKind":"comic_panel","layout":"SB-006","title":"简短幕名","theme":"具体情境动作","characterIds":[],"characterLooks":{},"propIds":[],"sceneId":""}}`)
+		sys.WriteString("5. " + novelScriptPlanGuide + "\n只输出 JSON。\n")
+		sys.WriteString(`{"slide":{"role":"` + targetRole + `","visualKind":"comic_panel","layout":"SB-006","title":"简短幕名","characterIds":[],"characterLooks":{},"propIds":[],"sceneId":""}}`)
 	} else {
 		sys.WriteString("5. **分镜净度与沉浸铁律**：theme 直接写清具体动作细节、物证/神态变化与精炼短台词/旁白；严禁在开头写版式名（如「四格起承转合：」「情绪暴击卡：」），多格漫画严禁用「一、二、三、四」或「1. 2. 3. 4.」编号（改用「左上格/右上格/左下格/右下格」或自然衔接）；同一句台词绝不在同页写两次；严禁「眼神一冷/死死攥拳」等套话。\n")
 		sys.WriteString("6. " + novelPOVPromptGuide(pov, bible, "storyboard") + "\n")
@@ -2688,7 +2697,7 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 	}
 	user.WriteString("【本集推文标题】" + it.Topic + "\n")
 	if len(script.pages) > 0 {
-		user.WriteString("【改写稿，画面说明仅供参考】\n" + script.annotated + "\n")
+		user.WriteString("【改写稿逐页原文】\n" + script.planningText() + "\n")
 	} else {
 		if priorCtx := resolvePriorEpisodeContinuity(r.s, b, idx, bible); priorCtx != "" {
 			user.WriteString("【前章/上集剧情承接（开篇请顺势衔接，切勿突兀跳戏或重复已演过的情节）】\n" + priorCtx + "\n")
@@ -2710,11 +2719,8 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 	for i, s := range it.PlanSlides {
 		tag := fmt.Sprintf("P%d", i+1)
 		if len(script.pages) > 0 {
-			if i == slideIdx {
-				tag += "（本页旧版，按本页口播重新构图）"
-			} else {
-				tag += "（仅供参考）"
-			}
+			fmt.Fprintf(&user, "- %s [%s / %s]\n", tag, firstStr(s.Role, "body"), firstStr(s.Layout, "auto"))
+			continue
 		} else {
 			switch {
 			case i == slideIdx-1:
@@ -2732,56 +2738,42 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 		user.WriteString("\n【用户导演重规划要求（最高优先级，必须严格落实）】\n" + opts.Instruction + "\n")
 	}
 
-	user.WriteString(script.visualBrief(slideIdx))
 	planSys := sys.String()
 	if _, used := r.s.buildSkillSystemSuffix(b.PlanSkillIDs); len(used) > 0 {
 		planSys += skillStoryboardGuardrailNote
 	}
 	var sl BatchSlidePlan
-	var theme string
-	for attempt := 0; ; attempt++ {
-		chatRes, err := r.s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
-			ModelRef:   strings.TrimSpace(b.CopyConfig.ModelRef),
-			Scene:      "canvas",
-			Capability: "text",
-			System:     planSys,
-			SkillIDs:   b.PlanSkillIDs,
-			Messages:   []providers.ChatMessage{{Role: "user", Content: user.String()}},
-			JSONMode:   true,
-		})
-		if err != nil {
-			return BatchSlidePlan{}, err
-		}
-		raw := strings.TrimSpace(asString(chatRes["text"]))
-		cand := stripJSONCandidate(raw)
-		var wrapper struct {
-			Slide  *BatchSlidePlan  `json:"slide"`
-			Slides []BatchSlidePlan `json:"slides"`
-		}
-		sl = BatchSlidePlan{}
-		if json.Unmarshal([]byte(cand), &wrapper) == nil && wrapper.Slide != nil && (strings.TrimSpace(wrapper.Slide.Theme) != "" || strings.TrimSpace(wrapper.Slide.Text) != "") {
-			sl = *wrapper.Slide
-		} else if len(wrapper.Slides) > 0 {
-			sl = wrapper.Slides[0]
-		} else {
-			_ = json.Unmarshal([]byte(cand), &sl)
-		}
-
-		theme = sanitizeNovelSlideTheme(slideUnifiedTheme(sl))
-		if theme == "" {
-			theme = strings.TrimSpace(sl.Title)
-		}
-		if theme == "" {
-			return BatchSlidePlan{}, bad("模型未返回有效的单镜重规划内容，请重试")
-		}
-		missing := script.missingVisuals([]BatchSlidePlan{{Theme: theme}}, slideIdx)
-		if missing == "" {
-			break
-		}
-		if attempt > 0 {
-			return BatchSlidePlan{}, bad("新分镜未能对应旁白，已保留原分镜。" + missing + "。请重试。")
-		}
-		planSys += "\n【画面纠偏】" + missing + "。请在 theme 中写出实际动作，不能仅靠旁白交代。"
+	chatRes, err := r.s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
+		ModelRef:   strings.TrimSpace(b.CopyConfig.ModelRef),
+		Scene:      "canvas",
+		Capability: "text",
+		System:     planSys,
+		SkillIDs:   b.PlanSkillIDs,
+		Messages:   []providers.ChatMessage{{Role: "user", Content: user.String()}},
+		JSONMode:   true,
+	})
+	if err != nil {
+		return BatchSlidePlan{}, err
+	}
+	raw := strings.TrimSpace(asString(chatRes["text"]))
+	cand := stripJSONCandidate(raw)
+	var wrapper struct {
+		Slide  *BatchSlidePlan  `json:"slide"`
+		Slides []BatchSlidePlan `json:"slides"`
+	}
+	if json.Unmarshal([]byte(cand), &wrapper) == nil && wrapper.Slide != nil {
+		sl = *wrapper.Slide
+	} else if len(wrapper.Slides) > 0 {
+		sl = wrapper.Slides[0]
+	} else {
+		_ = json.Unmarshal([]byte(cand), &sl)
+	}
+	theme := firstStr(sanitizeNovelSlideTheme(slideUnifiedTheme(sl)), strings.TrimSpace(sl.Title))
+	if len(script.pages) > 0 && hasPlanFields(sl) {
+		theme = script.pageTopic(slideIdx)
+	}
+	if theme == "" {
+		return BatchSlidePlan{}, bad("文字模型未返回有效的单镜脚本，请重试")
 	}
 
 	role := firstStr(strings.TrimSpace(sl.Role), targetRole)

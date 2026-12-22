@@ -188,8 +188,10 @@ def test_review_studio():
         modal.get_by_text("开始规划").click()
         page.evaluate("pending.shift()(reply({error:'模拟规划失败'},400))")
         expect(modal.get_by_role("alert")).to_contain_text("模拟规划失败")
+        expect(modal.get_by_role("alert")).to_contain_text("原分镜已保留")
+        expect(modal.get_by_text("返回审片台")).to_be_visible()
         expect(current.locator("textarea")).to_have_value("手改草稿")
-        modal.get_by_text("开始规划").click()
+        modal.get_by_text("重试规划").click()
         page.evaluate("""() => {
           detail.batch.status = 'paused_plan_review';
           detail.batch.items.forEach(it => {

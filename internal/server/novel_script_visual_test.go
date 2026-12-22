@@ -31,16 +31,8 @@ func TestNovelScriptEventAndLettering(t *testing.T) {
 		}
 	}
 	sc := parseNovelScript(flashbackScript, 2)
-	if !strings.Contains(sc.visualBrief(-1), "P1 必画事件｜父王坠马被踩死") || sc.visualBrief(1) != "" {
-		t.Fatal(sc.visualBrief(-1))
-	}
-	for _, line := range []string{"[旁白] 我差点坠马。", "[旁白] 如果将军坠马了呢？", "[对白] 守将：听说有人坠马了。", "[SFX] 马蹄声"} {
-		if m := parseNovelScript(line, 1).missingVisuals([]BatchSlidePlan{{Theme: "守将蹙眉"}}, 0); m != "" {
-			t.Errorf("%s: %s", line, m)
-		}
-	}
-	if m := sc.missingVisuals([]BatchSlidePlan{{Theme: "黄昏猎场，皇帝失衡跌落马背。"}}, 0); !strings.Contains(m, "踩踏") || strings.Contains(m, "脱离马鞍") {
-		t.Fatal(m)
+	if strings.Contains(sc.planningText(), "深夜宫殿") || !strings.Contains(sc.planningText(), "〔P1〕父王坠马被踩死那年，我十一岁。") {
+		t.Fatal(sc.planningText())
 	}
 
 	b := &XHSBatchDoc{WorkflowKind: WorkflowKindNovelPromo, VisualConfig: BatchVisualConfig{IPRefMode: IPRefModeAll, ComicNarration: boolPtr(true)},
@@ -73,7 +65,7 @@ func TestNovelScriptEventAndLettering(t *testing.T) {
 	}
 }
 
-func TestNovelScriptVisualRepair(t *testing.T) {
+func TestNovelScriptDelegatesVisualsToImageModel(t *testing.T) {
 	s, _ := setupTestServer(t, "http://127.0.0.1:1")
 	var calls atomic.Int32
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -91,14 +83,15 @@ func TestNovelScriptVisualRepair(t *testing.T) {
 		for _, msg := range body.Messages {
 			all += msg.Content
 		}
-		if !strings.Contains(all, "P1 必画事件｜父王坠马被踩死") || strings.Contains(all, "错误钩子") || (n%2 == 0) != strings.Contains(all, "画面纠偏") {
-			t.Errorf("unexpected event brief or repair on request %d", n)
+		if !strings.Contains(all, "〔P1〕父王坠马被踩死那年，我十一岁。") || strings.Contains(all, "错误钩子") ||
+			strings.Contains(all, "深夜宫殿") || strings.Contains(all, "必画事件") || strings.Contains(all, "画面纠偏") ||
+			strings.Contains(all, "具体情境动作") || strings.Contains(all, "脱离马鞍") {
+			t.Errorf("unexpected planning request %d", n)
 		}
-		theme := "深夜皇宫，宫装少女站在殿门后。"
-		if n == 2 || n == 4 {
-			theme = "清晨猎场，金袍皇帝被惊马掀得离鞍摔落，身后奔马的前蹄落向倒地的皇帝，侍卫勒缰。"
+		reply := `{"slides":[{"theme":"深夜皇宫，宫装少女站在殿门后。","layout":"SB-006"},{"layout":"SB-003"}]}`
+		if n == 2 {
+			reply = `{"slide":{"layout":"SB-007","role":"body"}}`
 		}
-		reply := `{"slides":[{"theme":"` + theme + `","layout":"SB-006"},{"theme":"宫门前，守将举戟。"}]}`
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": reply}}}})
 	}))
@@ -114,18 +107,12 @@ func TestNovelScriptVisualRepair(t *testing.T) {
 	r := s.xhsBatch()
 	ctx := context.Background()
 	slides, _, _, err := r.planNovelPromoSlides(ctx, b, 0)
-	if err != nil || len(slides) != 2 || !strings.Contains(slides[0].Theme, "离鞍") || calls.Load() != 2 {
+	if err != nil || len(slides) != 2 || slides[0].Theme != "父王坠马被踩死那年，我十一岁。" || !strings.Contains(slides[1].Theme, "谁敢再进一步") || calls.Load() != 1 {
 		t.Fatalf("plan %+v %v %d", slides, err, calls.Load())
 	}
 	sl, err := r.planSingleNovelPromoSlide(ctx, b, 0, 0, PlanSingleSlideOptions{})
-	if err != nil || !strings.Contains(sl.Theme, "离鞍") || calls.Load() != 4 {
+	if err != nil || sl.Theme != slides[0].Theme || calls.Load() != 2 {
 		t.Fatalf("single %+v %v", sl, err)
-	}
-	if _, err = r.planSingleNovelPromoSlide(ctx, b, 0, 0, PlanSingleSlideOptions{}); err == nil || !strings.Contains(err.Error(), "踩踏") || calls.Load() != 6 {
-		t.Fatalf("invalid shot accepted: %v", err)
-	}
-	if _, _, _, err = r.planNovelPromoSlides(ctx, b, 0); err == nil || !strings.Contains(err.Error(), "第1页") || calls.Load() != 8 {
-		t.Fatalf("invalid plan accepted: %v", err)
 	}
 	preview := doReq(t, s.Handler(), s.Token, http.MethodPost, "/api/prompt", map[string]any{"theme": "宫殿", "comicNarration": true, "novelPage": novelPageCopy{Source: flashbackScript, Count: 2, Slide: b.Items[0].PlanSlides[0]}})
 	var res struct {

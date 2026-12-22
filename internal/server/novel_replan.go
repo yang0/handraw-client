@@ -171,10 +171,10 @@ func (r *XHSBatchRunner) replanAll(ctx context.Context, id string, in batchRepla
 			return nil, ctx.Err()
 		}
 		if err != nil {
-			return nil, bad(fmt.Sprintf("第 %d 篇规划失败，原分镜已保留。%v", idx+1, err))
+			return nil, bad(fmt.Sprintf("第 %d 篇 · %v", idx+1, err))
 		}
 		if len(slides) != it.ImageCount {
-			return nil, bad(fmt.Sprintf("第 %d 篇需要 %d 镜，实际返回 %d 镜，原分镜已保留", idx+1, it.ImageCount, len(slides)))
+			return nil, bad(fmt.Sprintf("第 %d 篇需要 %d 镜，实际返回 %d 镜。请重试或更换文字模型。", idx+1, it.ImageCount, len(slides)))
 		}
 		// Preserve page-level lettering switches. Old images/posts remain in
 		// Works, but must not count as completed renders of the new script.

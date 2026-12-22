@@ -2779,6 +2779,10 @@ export function createXhsBatchController({
   }
 
   // ==================== Full-Screen Editorial Review Studio (#307) ====================
+  function hasScriptText(item) {
+    return /^\s*(?:[\[【](?:画面|旁白|VO|SFX|音效词?|拟声词|对白|台词)[\]】]|(?:画面|旁白|SFX|音效词?|拟声词|对白|台词)\s*[:：])/im.test(item?.sourceExcerpt || "");
+  }
+
   function openReplanAll(batch, node, onApplied = null, dirty = false) {
     const id = batch?.id;
     if (!id || replanning.has(id) || batch.status === "running") return;
@@ -2787,8 +2791,9 @@ export function createXhsBatchController({
     if (!enabled.length) return toast("请先启用至少一篇内容");
     const count = enabled.reduce((n, it) => n + (it.imageCount || it.planSlides?.length || 0), 0);
     const scope = `${enabled.length} 篇 · ${count} 镜`;
+    const fromScript = enabled.every(hasScriptText);
     const input = el("input", {
-      type: "text", class: "input", maxlength: "300", placeholder: "例如，突出人物动作，让回忆和现实更易区分",
+      type: "text", class: "input", maxlength: "300", placeholder: fromScript ? "例如，对话用双格，转折用单幅" : "例如，开篇节奏紧凑，结尾保留悬念",
       "aria-label": "调整要求",
     });
     const note = el("div", { class: "muted" },
@@ -2796,7 +2801,7 @@ export function createXhsBatchController({
       "旧成图文件保留，不再关联到新分镜。");
     const form = el("div", { class: "replan-all-form" },
       el("div", { class: "replan-all-scope" },
-        el("strong", null, scope), el("span", null, "仅规划脚本，完成后审稿")),
+        el("strong", null, scope), el("span", null, fromScript ? "保留原稿配字，重选图型和资产" : "仅规划脚本，完成后审稿")),
       el("label", { class: "col", style: { gap: "6px" } },
         el("span", null, "调整要求 ", el("small", { class: "muted" }, "选填")), input),
       note);
@@ -2806,7 +2811,7 @@ export function createXhsBatchController({
     cancel.onclick = () => dlg._closeSelf();
     const start = el("button", { type: "button", class: "btn btn-primary" }, "开始规划");
     const dlg = showStackedModal("重新规划全部分镜", body, [
-      el("small", { class: "muted", style: { marginRight: "auto" } }, "调用文字模型，不会出图"),
+      el("small", { class: "muted", style: { marginRight: "auto" } }, "仅调用文字模型 · 不出图"),
       cancel, start,
     ], { className: "modal-replan-all" });
     const closeBtn = dlg.querySelector(".modal-close");
@@ -2844,12 +2849,19 @@ export function createXhsBatchController({
         if (!res?.batch) throw new Error("未收到完整分镜，请刷新审片台");
       } catch (e) {
         cancel.disabled = false;
-        error.textContent = e.message || "规划失败，请稍后重试";
+        error.replaceChildren(
+          el("strong", null, "脚本未更新，原分镜已保留"),
+          el("div", null, e.message || "文字模型暂时没有返回结果，请稍后重试。"),
+        );
         body.replaceChildren(form, error);
         start.hidden = start.disabled = closeBtn.disabled = false;
         dlg.removeAttribute("closedby");
-        cancel.textContent = "取消";
-        cancel.onclick = () => dlg._closeSelf();
+        start.textContent = "重试规划";
+        cancel.textContent = "返回审片台";
+        cancel.onclick = () => {
+          dlg._closeSelf();
+          if (!onApplied) void openReviewStudio(id, "", node);
+        };
         return;
       } finally {
         replanning.delete(id);
@@ -3304,7 +3316,10 @@ export function createXhsBatchController({
       const nextSl = sIdx + 1 < total ? slides[sIdx + 1] : null;
       const slideEffLayout = String(sl?.layout || b.visualConfig?.layout || "").trim();
 
-      const presets = isNovelPromo()
+      const fromScript = isNovelPromo() && hasScriptText(cur);
+      const presets = fromScript
+        ? ["▣ 单幅漫画", "◫ 双格漫画", "▦ 四格漫画", "◩ 对角切割"]
+        : isNovelPromo()
         ? [
             ...(isCover ? ["🔥 强化首屏反差悬念与冲突钩子，主标题更抓人"] : []),
             "🎬 改为纯故事画面与人物动作推进，彻底去掉知识讲解/说教总结味",
@@ -3323,7 +3338,9 @@ export function createXhsBatchController({
       const dirTa = el("textarea", {
         class: "textarea",
         rows: "3",
-        placeholder: isNovelPromo()
+        placeholder: fromScript
+          ? "选填，例如用双格漫画，沿用本章角色造型"
+          : isNovelPromo()
           ? "可选：输入你对这一镜的修改想法（例如：不要讲背景设定，改成我在悬崖半空手滑抓紧竹竿、崖顶舞岩冷笑往下看的四格分镜）… 留空则由 AI 结合前后镜自动换新切法"
           : "可选：输入你对这一页的修改方向（例如：改成新手最容易踩的 3 个水温误区对比）… 留空则结合上下文自动换新切法",
       });
@@ -3389,7 +3406,7 @@ export function createXhsBatchController({
 
       const body = el("div", { class: "col", style: { gap: "12px" } },
         el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", lineHeight: "1.55" } },
-          `AI 将读取前后分镜脉络与${isNovelPromo() ? "当前章节设定圣经" : "本篇选题定位"}，只重新规划 P${sIdx + 1} 这一页，其余 ${Math.max(0, total - 1)} 页及已生成的图片完全保持不变。`
+          fromScript ? "保留本镜的旁白、对白和音效词。AI 只调整图型和资产关联，画面由生图模型决定。" : `AI 将读取前后分镜脉络与${isNovelPromo() ? "当前章节设定圣经" : "本篇选题定位"}，只重新规划 P${sIdx + 1} 这一页，其余 ${Math.max(0, total - 1)} 页及已生成的图片完全保持不变。`
         ),
         ctxBox,
         el("div", { class: "pc-xhs-field" },
@@ -4382,7 +4399,7 @@ export function createXhsBatchController({
             type: "button",
             class: "btn btn-sm xhs-studio-replan-btn" + (isSlidePlanning ? " is-busy" : ""),
             disabled: isRunning || isSlidePlanning || isSlideGen || saving,
-            title: `结合前后镜脉络单独重新规划 P${sIdx + 1}（可输入导演想法或一键去讲解味，不影响其他分镜）`,
+            title: `仅重新规划 P${sIdx + 1}，不影响其他分镜`,
             onClick: () => openSingleSlideReplanModal(cur, sl, sIdx),
           }, isSlidePlanning ? "规划中…" : "✨ 重规划");
 

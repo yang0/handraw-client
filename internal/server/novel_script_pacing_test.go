@@ -194,7 +194,7 @@ func TestNovelScriptPastAndPresent(t *testing.T) {
 	if last.speaker != "大哥" || last.text != "回家吧！" {
 		t.Fatalf("dialogue changed: %+v", last)
 	}
-	if !strings.Contains(novelScriptPlanGuide, "以本段口播为准") || !strings.Contains(novelScriptPlanGuide, novelSpokenVisualGuide) {
+	if !strings.Contains(novelScriptPlanGuide, "以本段口播为准") || strings.Contains(novelScriptPlanGuide, novelSpokenVisualGuide) {
 		t.Fatal("missing planning rule")
 	}
 }

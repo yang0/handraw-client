@@ -11178,7 +11178,20 @@ dialog.modal-replan-all { max-width: min(460px, 92vw); }
 }
 .modal-replan-all .replan-all-scope strong { color: var(--accent); font-size: 16px; }
 .modal-replan-all .muted { font-size: 12px; line-height: 1.65; }
-.modal-replan-all .replan-all-error:not(:empty) { margin-top: 10px; color: var(--accent); font-size: 13px; }
+.modal-replan-all .replan-all-error:not(:empty) {
+  display: grid;
+  gap: 4px;
+  margin-top: 14px;
+  padding: 11px 14px;
+  border-left: 3px solid var(--accent);
+  border-radius: 4px 10px 10px 4px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.modal-replan-all .replan-all-error strong { color: var(--accent); }
 .modal-replan-all .review-ink { display: flex; padding: 24px 0; }
 .modal-replan-all .modal-foot { flex-wrap: wrap; }
 .xhs-studio-header {

@@ -2,15 +2,62 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/yang0/handraw-client/internal/settings"
 )
+
+func TestNovelReplanScriptOnly(t *testing.T) {
+	s, _ := setupTestServer(t, "http://127.0.0.1:1")
+	var text, images atomic.Int32
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !strings.HasSuffix(req.URL.Path, "/chat/completions") {
+			images.Add(1)
+			http.NotFound(w, req)
+			return
+		}
+		text.Add(1)
+		slides := make([]BatchSlidePlan, 17)
+		for i := range slides {
+			slides[i] = BatchSlidePlan{Index: i, Layout: "SB-006"}
+		}
+		slides[0].Theme = "旧版模型额外返回的无关画面。"
+		resp, _ := json.Marshal(map[string]any{"slides": slides})
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": string(resp)}}}})
+	}))
+	defer mock.Close()
+	if _, err := settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{ID: "check", Name: "check", Kind: "openai", Purpose: "both", BaseURL: mock.URL + "/v1", Enabled: true, Models: []settings.Model{{ID: "txt", Label: "txt", Kind: "text"}}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h, r := s.Handler(), s.xhsBatch()
+	b := &XHSBatchDoc{ID: "review", WorkflowKind: WorkflowKindNovelPromo, Status: "paused_plan_review",
+		FormatStrategy: FormatStrategyComicStoryboard, VisualConfig: BatchVisualConfig{Style1: "FA-002"}, CopyConfig: BatchCopyConfig{ModelRef: "check:txt"},
+		Items: []BatchTopicItem{{ID: "ep", Topic: "回忆", SourceExcerpt: flashbackScript + strings.Repeat("\n[画面] 门口士兵举戟。\n[旁白] 落日映红了旗帜。", 15), Enabled: true, ImageCount: 17,
+			PlanSlides: []BatchSlidePlan{{Theme: "旧稿", PromptOverride: "手改", ImageID: "old"}}}}}
+	if err := r.saveDocLocked(b); err != nil {
+		t.Fatal(err)
+	}
+	res := doReq(t, h, s.Token, http.MethodPost, "/api/canvas/batch/review/replan", batchReplanRequest{UpdatedAt: b.UpdatedAt})
+	if res.Code != 200 || strings.Contains(res.Body.String(), "暂停出图") {
+		t.Fatalf("unexpected plan response: %d %s", res.Code, res.Body.String())
+	}
+	got, err := r.loadDoc(b.ID)
+	if err != nil || len(got.Items[0].PlanSlides) != 17 || got.Status != "paused_plan_review" ||
+		got.Items[0].PlanSlides[0].Theme != "父王坠马被踩死那年，我十一岁。" || text.Load() != 1 || images.Load() != 0 {
+		t.Fatalf("unexpected script-only plan: %v, text requests %d, image requests %d", err, text.Load(), images.Load())
+	}
+}
 
 func TestNovelReplanInFlight(t *testing.T) {
 	s, _ := setupTestServer(t, "http://127.0.0.1:1")
