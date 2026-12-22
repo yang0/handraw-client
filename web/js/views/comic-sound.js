@@ -141,6 +141,7 @@ export function openComicSound(target, onVideoReady) {
   const key = JSON.stringify([batchId, topicId]);
   const p = makePanel("配音与视频");
   let data;
+  let rate = 1;
   function draw(next) {
     if (!p.dlg.open) return;
     data = next;
@@ -174,7 +175,7 @@ export function openComicSound(target, onVideoReady) {
     const speakers = el("div", { class: "cs-cast" }, row(narr), ...audible.map(row));
     const missing = data.pages - data.ready;
     p.content.replaceChildren(summary, el("div", { class: "cs-row" },
-      el("label", null, "旁白", narrator), el("label", null, "语速", speed)), speakers,
+      el("label", null, "旁白", narrator), el("label", { title: "修改后需要重新配音，已有音视频可在下方同步调速" }, "生成语速", speed)), speakers,
       note("按改写稿顺序朗读旁白和对白。未匹配角色的对白由旁白代读。"),
       note(missing ? "还差 " + missing + " 张图，可先合成 MP3。补齐图片后可生成视频。" :
         "竖屏 MP4 · 1080 × 1920 · 30 帧。合成视频时自动配音，已有音轨会直接复用。"));
@@ -187,6 +188,50 @@ export function openComicSound(target, onVideoReady) {
     if (data.video) p.result.append(el("div", { class: "cs-row" },
       el("video", { controls: true, preload: "metadata", src: localImg(data.video), "aria-label": "合成视频" }),
       button("定位 MP4", () => revealWorkPath({ path: data.video }))));
+    if (data.audio && data.mediaKey) {
+      const players = [...p.result.querySelectorAll("audio, video")];
+      const duration = el("span", { class: "cs-note", "aria-live": "polite" });
+      const actions = el("div", { class: "cs-rate-actions" });
+      const clock = ms => {
+        const seconds = Math.round(ms / 1000);
+        return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+      };
+      const presets = [0.8, 1, 1.1, 1.2, 1.25, 1.5, 2];
+      const choices = presets.map(v => button(v + "×", () => setRate(v)));
+      function setRate(v) {
+        rate = v;
+        for (const player of players) {
+          player.preservesPitch = true;
+          if (player.defaultPlaybackRate !== v) player.defaultPlaybackRate = v;
+          if (player.playbackRate !== v) player.playbackRate = v;
+        }
+        choices.forEach((btn, i) => btn.setAttribute("aria-pressed", String(presets[i] === v)));
+        duration.textContent = (data.durationMs ? clock(data.durationMs) + (v === 1 ? "" : " → " + clock(data.durationMs / v)) : "") +
+          (presets.includes(v) ? "" : " · " + v + "×");
+        const saved = data.rateExport;
+        const controls = [];
+        if (v !== 1 && v !== saved?.rate && v >= 0.8 && v <= 2) {
+          controls.push(button("导出 " + v + "× " + (data.video ? "音视频" : "配音"), () => make("retime"), "btn-primary"));
+        }
+        if (saved && (v === 1 || v === saved.rate)) {
+          controls.push(button(saved.rate + "× MP3", () => revealWorkPath({ path: saved.audio })));
+          if (saved.video) controls.push(button(saved.rate + "× MP4", () => revealWorkPath({ path: saved.video })));
+        }
+        const hint = saved && (v === 1 || v === saved.rate) ? "已另存 · 点击定位" :
+          (v < 0.8 || v > 2 ? "仅预览 · 导出请选择上方倍速" : "本地变速不变调 · 保留原版");
+        actions.replaceChildren(note(hint), ...controls);
+      }
+      for (const player of players) {
+        player.addEventListener("ratechange", () => {
+          if (player.isConnected && player.playbackRate !== rate && !p.dlg.hasAttribute("aria-busy")) setRate(player.playbackRate);
+        });
+      }
+      p.result.prepend(el("div", { class: "cs-rate" },
+        el("div", { class: "cs-row" }, el("strong", null, data.video ? "音视频同步调速" : "配音调速"), duration),
+        el("div", { class: "cs-rates", role: "group", "aria-label": "预览和导出倍速" }, ...choices),
+        actions));
+      setRate(rate);
+    }
     if (data.previousAudio || data.previousVideo) {
       const previous = el("details", { class: "cs-previous" },
         el("summary", null, "上次生成的" + (data.previousAudio && data.previousVideo ? "配音与视频" : data.previousAudio ? "配音" : "视频")),
@@ -218,9 +263,12 @@ export function openComicSound(target, onVideoReady) {
     });
   }
   function make(action) {
-    return p.run(action === "video" ? "正在准备视频" : "正在整理台词", async label => {
+    return p.run(action === "retime" ? "正在同步调速" : action === "video" ? "正在准备视频" : "正在整理台词", async label => {
       if (busyChapters.has(key)) throw new Error("本章正在合成");
       const task = (async () => {
+        if (action === "retime") {
+          return request("script-media", { ...target, action, options: data.options, signature: data.signature, mediaKey: data.mediaKey, rate });
+        }
         if (!data.audio) await p.requireVoice();
         return request("script-media", { ...target, action, options: data.options, signature: data.signature });
       })();
@@ -228,6 +276,7 @@ export function openComicSound(target, onVideoReady) {
       try {
         await track(task, label);
         if (action === "video") void onVideoReady?.();
+        if (action === "retime") toast("已另存 " + rate + "× 版本，原文件已保留");
       } catch (err) {
         // Video can fail after the audio has been saved.
         await request("script-media", { ...target, action: "inspect", options: data.options }).then(draw).catch(() => {});

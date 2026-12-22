@@ -121,6 +121,8 @@ func TestScriptMediaAudioBeforeImages(t *testing.T) {
 		Cast                         []scriptCastMember
 		Signature, Audio, Video      string
 		PreviousAudio, PreviousVideo string
+		MediaKey                     string
+		RateExport                   *comicRateExport
 		Ready, Lines                 int
 	}
 	call := func(action string, success bool) {
@@ -142,9 +144,33 @@ func TestScriptMediaAudioBeforeImages(t *testing.T) {
 	if resp.Ready != 0 || resp.Lines != 3 {
 		t.Fatal(resp)
 	}
+	export := func(rate float64, mediaKey string, wantOK bool) {
+		t.Helper()
+		rec := doReq(t, h, srv.Token, "POST", "/api/canvas/novel/video/script-media", map[string]any{
+			"batchId": b.ID, "topicId": "ep", "kitId": kit.ID, "action": "retime", "signature": resp.Signature, "mediaKey": mediaKey, "rate": rate,
+		})
+		if (rec.Code == 200) != wantOK {
+			t.Fatalf("rate %.2f: %d %s", rate, rec.Code, rec.Body.String())
+		}
+		if wantOK {
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.RateExport == nil || resp.RateExport.Rate != rate {
+				t.Fatal("missing export", err)
+			}
+		}
+	}
 	call("video", false)
+	export(1.25, "", false)
 	call("audio", true)
 	audio := resp.Audio
+	export(1.2, "stale", false)
+	export(3, resp.MediaKey, false)
+	export(0.8, resp.MediaKey, true)
+	if resp.Audio != audio || resp.RateExport.Audio == audio || resp.RateExport.Video != "" {
+		t.Fatal("audio-only export changed its source")
+	}
+	if got, want := probeAudioDurationMs(context.Background(), resp.RateExport.Audio), probeAudioDurationMs(context.Background(), audio); got <= want {
+		t.Fatalf("expected slower audio: %d vs %d", got, want)
+	}
 	if _, ok := pathWithinRoot(settings.Get().WorksDir, audio); !ok {
 		t.Fatal("audio must be accessible from the works folder")
 	}
@@ -171,6 +197,27 @@ func TestScriptMediaAudioBeforeImages(t *testing.T) {
 	if samples, err := cmd.Output(); err != nil || len(samples) == 0 {
 		t.Fatalf("no decodable MP4 audio: %v", err)
 	}
+	originalVideo := resp.Video
+	export(1.25, resp.MediaKey, true)
+	copyPath := resp.RateExport.Video
+	if copyPath == "" || copyPath == originalVideo || resp.Video != originalVideo || resp.Audio != audio {
+		t.Fatal("missing or overwritten video")
+	}
+	adjusted := probeAudioDurationMs(context.Background(), copyPath)
+	sourceMs := probeAudioDurationMs(context.Background(), originalVideo)
+	soundMs := probeAudioDurationMs(context.Background(), resp.RateExport.Audio)
+	if delta := adjusted - sourceMs*4/5; delta < -60 || delta > 60 || soundMs-adjusted > 100 || adjusted-soundMs > 100 {
+		t.Fatalf("unexpected durations: original %d, adjusted %d, MP3 %d", sourceMs, adjusted, soundMs)
+	}
+	resp.RateExport = nil
+	call("inspect", true)
+	if resp.RateExport == nil || resp.RateExport.Video != copyPath {
+		t.Fatal("reopen lost rate export")
+	}
+	export(1.25, resp.MediaKey, true)
+	if resp.RateExport.Video != copyPath {
+		t.Fatal("duplicate export")
+	}
 	mu.Lock()
 	got := strings.Join(calls, "|")
 	mu.Unlock()
@@ -184,7 +231,7 @@ func TestScriptMediaAudioBeforeImages(t *testing.T) {
 	}
 	call("audio", false)
 	call("inspect", true)
-	if resp.Audio != "" || resp.Video != "" {
+	if resp.Audio != "" || resp.Video != "" || resp.RateExport != nil {
 		t.Fatalf("stale media %+v", resp)
 	}
 	if resp.PreviousAudio != audio || resp.PreviousVideo != previousVideo {

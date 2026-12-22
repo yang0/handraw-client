@@ -49,8 +49,9 @@ with sync_playwright() as pw:
           window.requested=body;
           if(body.action!=='inspect')await new Promise(resolve=>window.finish=resolve);
           const s=stateTest;
+          if (body.action==='retime') s.exported={rate:body.rate,audio:'faster.mp3',video:'faster.mp4'};
           const previous = body.action==='inspect' && !body.options ? {previousAudio:'past.mp3',previousVideo:'past.mp4'} : {};
-          return reply({...previous,cast:[{name:'旁白 · 林遥',voice:v[4].id},{id:'a',name:'林遥',sample:'好。',voice:v[4].id},{id:'b',name:'船夫',sample:'明天再来吧',voice:v[6].id}],options:body.options||{speed:1.05,narrator:'auto'},signature:'sig',lines:3,ready:s.ready,pages:2,linked:true,audio:body.action!=='inspect'?'audio.mp3':'',video:body.action==='video'?'movie.mp4':''});
+          return reply({...previous,mediaKey:'key',durationMs:100000,rateExport:s.exported,cast:[{name:'旁白 · 林遥',voice:v[4].id},{id:'a',name:'林遥',sample:'好。',voice:v[4].id},{id:'b',name:'船夫',sample:'明天再来吧',voice:v[6].id}],options:body.options||{speed:1.05,narrator:'auto'},signature:'sig',lines:3,ready:s.ready,pages:2,linked:true,audio:body.action!=='inspect'?'audio.mp3':'',video:['video','retime'].includes(body.action)?'movie.mp4':''});
         }
         return reply({items:[]});
       }
@@ -101,6 +102,15 @@ with sync_playwright() as pw:
     p.wait_for_function("window.finish !== undefined")
     p.evaluate("finish()")
     expect(dlg.locator("video")).to_be_visible()
+    dlg.get_by_role("button", name="1.25×", exact=True).click()
+    expect(dlg.get_by_text("1:40 → 1:20")).to_be_visible()
+    assert dlg.locator(".cs-result audio,.cs-result video").evaluate_all("list=>list.length===2 && list.every(m=>m.playbackRate===1.25 && m.preservesPitch)")
+    dlg.get_by_text("导出 1.25× 音视频").click()
+    p.wait_for_function("window.finish !== undefined")
+    assert p.evaluate("requested.action==='retime' && requested.mediaKey==='key' && requested.rate===1.25 && requested.options.speed===1.2")
+    p.evaluate("finish();delete window.finish")
+    expect(dlg.get_by_text("1.25× MP4")).to_be_visible()
+    expect(dlg.get_by_text("1.25× MP3")).to_be_visible()
     p.set_viewport_size({"width": 390, "height": 670})
     assert dlg.evaluate("node=>node.scrollWidth<=node.clientWidth+1")
     dlg.locator(".modal-close").click()

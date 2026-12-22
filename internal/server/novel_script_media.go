@@ -205,12 +205,14 @@ var scriptMediaRunning sync.Map
 func (s *Server) canvasScriptMedia(w http.ResponseWriter, r *http.Request) (any, error) {
 	var req struct {
 		BatchID, TopicID, KitID, Action, Signature string
+		MediaKey                                   string
+		Rate                                       float64
 		Options                                    *scriptMediaOptions
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	if req.Action != "inspect" && req.Action != "audio" && req.Action != "video" {
+	if req.Action != "inspect" && req.Action != "audio" && req.Action != "video" && req.Action != "retime" {
 		return nil, bad("请选择合成音频或视频")
 	}
 	key := novelVideoTimelineDocID(req.BatchID, req.TopicID)
@@ -309,7 +311,24 @@ func (s *Server) canvasScriptMedia(w http.ResponseWriter, r *http.Request) (any,
 			prev = sh.CameraPreset
 		}
 	}
-	if req.Action != "inspect" {
+	if req.Action == "retime" {
+		if req.MediaKey == "" || req.MediaKey != comicMediaKey(tl) {
+			return nil, bad("原配音或视频已变化，请重新打开配音与视频后再试")
+		}
+		last := s.lastRateExport(key, req.MediaKey)
+		if last == nil || last.Rate != req.Rate {
+			defer s.Emit("novel_video_progress", map[string]any{"batchId": b.ID, "topicId": it.ID, "done": true})
+			out, e := exportComicRate(r.Context(), tl, episodeMediaBase(b, idx), req.Rate, func(pct int) {
+				s.Emit("novel_video_progress", map[string]any{"batchId": b.ID, "topicId": it.ID, "pct": pct, "stage": fmt.Sprintf("正在同步调速 · %d%%", pct)})
+			})
+			if e != nil {
+				return nil, e
+			}
+			if err := s.DB.SetKV("comic_rate:"+key, out); err != nil {
+				return nil, err
+			}
+		}
+	} else if req.Action != "inspect" {
 		if _, err := resolveExternalMediaTool("ffmpeg"); err != nil {
 			return nil, bad("请安装 FFmpeg 并重启客户端后再合成")
 		}
@@ -377,7 +396,9 @@ func (s *Server) canvasScriptMedia(w http.ResponseWriter, r *http.Request) (any,
 			previousVideo = it.VideoPath
 		}
 	}
+	mediaKey := comicMediaKey(tl)
 	return map[string]any{
+		"mediaKey": mediaKey, "rateExport": s.lastRateExport(key, mediaKey),
 		"lines": n, "cast": cast, "options": tl.ScriptMedia, "signature": sig,
 		"pages": len(tl.Shots), "ready": len(images), "linked": kit != nil,
 		"audio": tl.MasterAudioPath, "video": tl.VideoPath, "durationMs": tl.TotalDurationMs,

@@ -38,6 +38,18 @@
 .cs-panel audio { width: 100%; height: 38px; }
 .cs-panel video { max-height: 32vh; width: 100%; background: #28221e; border-radius: 9px; }
 .cs-result:empty, .cs-feedback:empty, .cs-content:empty { display: none; }
+.cs-rate { display: grid; gap: 9px; padding: 11px 12px; border: 1px solid #e9d7c1; background: #fff8ee; border-radius: 12px 9px 13px 10px; font-variant-numeric: tabular-nums; }
+.cs-rate .cs-row > strong { font-size: 13px; }
+.cs-rates { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.cs-rates .btn { min-width: 0; padding: 6px 0; font-size: 12px; background: transparent; border: 1px solid transparent; box-shadow: none; }
+.cs-rates .btn:hover { background: #f6e8d5; }
+.cs-rates .btn[aria-pressed="true"] { background: #b9472c; border-color: #a23e25; color: white; border-radius: 8px 6px 9px 6px; }
+.cs-rate-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.cs-rate-actions .cs-note { margin-right: auto; }
+@media (max-width: 430px) {
+  .cs-rates { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .cs-rate-actions .btn { padding-inline: 7px; }
+}
 .cs-feedback { font-size: 13px; color: #9d3925; overflow-wrap: anywhere; }
 .cs-working { color: #7c422b; }
 .cs-pen { width: 70px; flex: none; }
