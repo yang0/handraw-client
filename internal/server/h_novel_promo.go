@@ -21,6 +21,7 @@ import (
 
 	xdraw "golang.org/x/image/draw"
 
+	"github.com/yang0/handraw-client/internal/jobs"
 	"github.com/yang0/handraw-client/internal/providers"
 	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/store"
@@ -1314,13 +1315,14 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 	}
 
 	var (
-		theme    string
-		layout   string
-		ratio    string
-		mode     string
-		refRole  string
-		title    string
-		itemRefs []generateItemRef
+		theme     string
+		layout    string
+		ratio     string
+		mode      string
+		refRole   string
+		title     string
+		itemRefs  []generateItemRef
+		sheetName string
 	)
 	worldHint := ""
 	var worldParts []string
@@ -1437,16 +1439,27 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 					Label: firstStr(name, "主角") + "（主定妆基准）",
 					Note:  "只锁定参考图中的同一角色身份、面部骨相、五官比例与年龄感，服饰不作为本次造型依据。发型、头饰与服装必须以当前造型描述为准。当前描述若明确写出服装、颜色、材质或配饰，必须按当前描述绘制，不得把参考母版的衣服复制到本造型，也不得用相近颜色替代",
 				}}
-				lockFaceNote = "参考主定妆图保持同一张脸与身份，参考图只用于锁定面部，不能继承参考图服装。当前造型描述中明确写出的服装、颜色、材质、发型、头饰和配饰必须画出并贯穿三视图。原著没有实质差异时可以沿用同衣同色，有明确差异时严禁复制服装。"
+				lockFaceNote = "参考主定妆图保持同一张脸与身份，参考图只用于锁定面部，不能继承参考图服装。当前造型描述中明确写出的服装、颜色、材质、发型、头饰和配饰必须画出并贯穿各视角。原著没有实质差异时不强制换装，可以沿用同衣同色，有明确差异时严禁复制服装。"
 			}
 		}
 		title = "角色定妆 · " + firstStr(name, "主角") + lookSuffix
 		views := "三视图（正面、侧面、背面）"
-		if strings.Contains(desc, "四视图") {
+		fourView := strings.Contains(desc, "四视图")
+		if fourView {
+			if name == "" || name == "未命名角色" {
+				return nil, bad("请先填写角色名称，四视图会在底部标注姓名")
+			}
 			views = "四视图（正面、左侧、背面、右侧）"
 		}
-		theme = fmt.Sprintf("角色形象"+views+"定妆基准卡：「%s」%s%s。%s%s当前造型外貌与常服设定：%s。%s%s%s造型差异规则：本卡只表现当前造型，当前造型描述优先级高于参考图服装；明确写出的服装差异必须在正面、侧面、背面保持一致。硬性要求：同一角色全身等高水平排列，正面在最左侧，面部五官、发型与服饰细节前后高度一致，严禁出现其他无关人物。",
+		theme = fmt.Sprintf("角色形象"+views+"定妆基准卡：「%s」%s%s。%s%s%s当前造型外貌与常服设定：%s。%s%s造型差异规则：本卡只表现当前造型，当前造型描述优先级高于参考图服装；明确写出的服装差异必须在所有视角保持一致。硬性要求：同一角色全身等高水平排列，正面在最左侧，面部五官、发型与服饰细节前后高度一致，严禁出现其他无关人物。",
 			firstStr(name, "主角"), roleNote, lookSuffix, worldHint, occasionNote, baseFeatNote, desc, lockFaceNote, contrastNote)
+		if fourView {
+			if !req.PreviewOnly && !jobs.CanLabelSheet(name) {
+				return nil, bad("系统字体无法完整显示角色名「" + name + "」，请检查名称或安装支持该名称的字体后重启客户端。尚未提交生图。")
+			}
+			sheetName = name
+			theme += "\n底部居中预留约 8% 高度的纯白区域，供客户端标注角色名称。人物全身含鞋底均须在留白上方，画面内不要另写文字。"
+		}
 		theme = whiteSheet(theme)
 	}
 	if kind != "character" && len(itemRefs) == 0 && req.LockBaseRef && strings.TrimSpace(req.BaseRefPath) != "" {
@@ -1491,6 +1504,7 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 		OutputRelDir:    filepath.ToSlash(filepath.Join("工作流", "小说设定圣经")),
 		Items: []generateItem{
 			{
+				sheetName:                 sheetName,
 				Theme:                     theme,
 				Style:                     styleCode,
 				Layout:                    layout,

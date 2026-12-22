@@ -888,6 +888,7 @@ type generateItemRef struct {
 }
 
 type generateItem struct {
+	sheetName string // local lettering, set only by the casting sheet builder
 	orderedComicText bool
 	customSlidePrompt bool // internal only: Theme already contains the edited storyboard prompt
 	Theme    string            `json:"theme"`
@@ -1763,6 +1764,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			}
 		}
 		spec := jobs.Spec{
+			SheetName:  it.sheetName,
 			ModelRef:   body.ModelRef,
 			Prompt:     finalItemPrompt,
 			Ratio:      itemRatios[i],

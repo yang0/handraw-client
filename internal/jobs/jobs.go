@@ -43,6 +43,7 @@ type Event struct {
 
 // Spec is everything needed to generate one image; stored in image meta.
 type Spec struct {
+	SheetName  string            `json:"sheetName,omitempty"` // local lettering for character turnarounds
 	ModelRef   string            `json:"modelRef"` // site:<id> | <providerId>:<modelId>
 	Prompt     string            `json:"prompt"`
 	Ratio      string            `json:"ratio"`
@@ -768,6 +769,14 @@ func (m *Manager) process(parent context.Context, imageID string) {
 		m.fail(im, err.Error())
 		return
 	}
+	if spec.SheetName != "" {
+		data, err = labelSheet(data, spec.SheetName)
+		if err != nil {
+			m.clearBusyState(imageID)
+			m.fail(im, "标注角色名称失败："+err.Error())
+			return
+		}
+	}
 	if isSite && siteRes.previewOnly && siteRes.remoteURL != "" {
 		baseName, previewPath, saveErr := m.savePreview(im, data, cost)
 		if saveErr != nil {
@@ -779,7 +788,7 @@ func (m *Manager) process(parent context.Context, imageID string) {
 		m.refreshRun(im.RunID)
 		m.Emit(Event{Type: "image", RunID: im.RunID, ImageID: imageID, Status: "done"})
 		m.Emit(Event{Type: "balance"})
-		m.startOriginalUpgrade(parent, im, baseName, siteRes.remoteURL, previewPath)
+		m.startOriginalUpgrade(parent, im, baseName, siteRes.remoteURL, previewPath, spec.SheetName)
 		return
 	}
 	if err := m.save(im, data, cost); err != nil {
@@ -1846,7 +1855,7 @@ func (m *Manager) savePreview(im store.Image, data []byte, cost int) (string, st
 	return baseName, previewPath, WriteRunJSON(m.DB, im.RunID)
 }
 
-func (m *Manager) startOriginalUpgrade(parent context.Context, im store.Image, baseName, remoteURL, previewPath string) {
+func (m *Manager) startOriginalUpgrade(parent context.Context, im store.Image, baseName, remoteURL, previewPath, sheetName string) {
 	if m.Site == nil || strings.TrimSpace(remoteURL) == "" {
 		return
 	}
@@ -1856,14 +1865,14 @@ func (m *Manager) startOriginalUpgrade(parent context.Context, im store.Image, b
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-		m.upgradeOriginal(parent, im, baseName, remoteURL, previewPath)
+		m.upgradeOriginal(parent, im, baseName, remoteURL, previewPath, sheetName)
 	}()
 }
 
 // upgradeOriginal performs Stage-2 background sync: downloads ?original=1 lossless
 // bytes into run.Dir, updates DB dimensions/path/sha256 and run.json, and emits a
 // refresh event without blocking the UI or occupying a siteInFlight slot (#305).
-func (m *Manager) upgradeOriginal(parent context.Context, im store.Image, baseName, remoteURL, previewPath string) {
+func (m *Manager) upgradeOriginal(parent context.Context, im store.Image, baseName, remoteURL, previewPath, sheetName string) {
 	if parent.Err() != nil {
 		return
 	}
@@ -1883,6 +1892,11 @@ func (m *Manager) upgradeOriginal(parent context.Context, im store.Image, baseNa
 		return
 	}
 	if err := os.MkdirAll(run.Dir, 0o755); err != nil {
+		return
+	}
+	// Never replace a named preview with the unlabelled remote original.
+	origData, err = labelSheet(origData, sheetName)
+	if err != nil {
 		return
 	}
 	ext := sniffExt(origData)

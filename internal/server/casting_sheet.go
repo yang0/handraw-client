@@ -29,10 +29,27 @@ func sheetHeadBounds(im image.Image) (image.Rectangle, bool) {
 	if w*10 < h*14 || w > h*2 || h < 400 {
 		return image.Rectangle{}, false
 	}
+	// The bottom label on a four-view sheet is not a fifth silhouette.
+	// Ignore the footer only if a white row separates it from the figures.
+	endY := b.Max.Y
+	for y := b.Max.Y - h/14; y < b.Max.Y-h/18; y++ {
+		blank := true
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, g, bl, a := im.At(x, y).RGBA()
+			if a > 0xafff && min(r, g, bl) < 0xd800 {
+				blank = false
+				break
+			}
+		}
+		if blank {
+			endY = y
+			break
+		}
+	}
 	var spans []image.Rectangle
 	for x := b.Min.X; x < b.Max.X; x++ {
 		top, bottom, count := b.Max.Y, b.Min.Y, 0
-		for y := b.Min.Y; y < b.Max.Y; y++ {
+		for y := b.Min.Y; y < endY; y++ {
 			r, g, bl, a := im.At(x, y).RGBA()
 			if a > 0xafff && min(r, g, bl) < 0xd800 {
 				top = min(y, top)

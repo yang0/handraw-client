@@ -1754,10 +1754,19 @@ export function renderAssetKits(root, ctx, params = {}) {
       if (kind === "ref" && !uploadedDataUrl && !pickedImagePath) { toast("请先从作品库选图或上传参考图"); return; }
 
       let finalImagePath = pickedImagePath;
+      let appearance = ds;
       if (runAI && sourceMode === "generate" && kind !== "prompt" && kind !== "ref") {
         const opts = kind === "character" ? CHAR_VIEW_OPTIONS : (kind === "prop" ? PROP_VIEW_OPTIONS : SCENE_VIEW_OPTIONS);
         const vOpt = opts.find((o) => o.key === viewKey) || opts[0];
-        const fullDesc = vOpt?.hint && ds && !ds.includes(vOpt.hint) ? `${ds}；${vOpt.hint}` : (ds || nm);
+        if (kind === "character" && viewKey === "four_view" && !nm) {
+          toast("请先填写角色名称，四视图会在底部标注姓名");
+          nameIn.focus();
+          return;
+        }
+        const fullDesc = vOpt?.hint && (ds || viewKey === "four_view") && !ds.includes(vOpt.hint)
+          ? [ds, vOpt.hint].filter(Boolean).join("；") : (ds || nm);
+        // Repainting a saved look uses its appearance as the sheet description.
+        if (kind === "character" && viewKey === "four_view") appearance = fullDesc;
         primaryBtn.textContent = "⏳ AI 正在绘制定妆图…";
         finalImagePath = await generateAssetSheet({
           kind,
@@ -1773,7 +1782,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       }
 
       const payload = { kind, dataUrl: uploadedDataUrl, imagePath: finalImagePath, styleId: pickedStyleId || "" };
-      if (kind === "character") payload.character = { name: nm || "未命名角色", roleTag: roleIn.value.trim(), appearance: ds };
+      if (kind === "character") payload.character = { name: nm || "未命名角色", roleTag: roleIn.value.trim(), appearance };
       else if (kind === "prop") payload.prop = { name: nm || "未命名道具", description: ds, inscription: inscIn.value.trim(), styleId: pickedStyleId || "" };
       else if (kind === "scene") payload.scene = { name: nm || "未命名场景", description: ds };
       else if (kind === "ref") payload.ref = { name: nm || "未命名参考图", note: ds, category: "other" };
