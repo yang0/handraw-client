@@ -1,4 +1,5 @@
 import { scriptDialogue } from "./dialogue-status.js";
+import { createChapterRefresh } from "./chapter-refresh.js";
 import { chapterVoiceList, chapterMovieCard } from "./chapter-movie.js";
 import { comicSoundButton } from "./comic-sound.js";
 import { api, clear, closeModal, confirmModal, copyText, el, getToken, localImg, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
@@ -17,6 +18,10 @@ import {
   playVoiceAudition,
 } from "./canvas-novel-video.js";
 import { openResourceDialog, randomFreeStyleCode, readModelPref, resourceId, resourceName, writeModelPref } from "./studio-controls.js";
+
+export const DIRECTOR_TEXT_OPTIONS = Object.freeze({
+  comicGraphicText: true, comicNarration: true, comicBubble: true,
+});
 
 const LARGE_NOVEL_THRESHOLD_RUNES = 18000;
 
@@ -929,9 +934,7 @@ export function normalizeNovelPromoNode(n, catalog) {
       style1: existingStyle1,
       styleUserPicked: Boolean(n.styleUserPicked),
       layout: String(n.layout || "SB-002"),
-      comicGraphicText: n.comicGraphicText === true,
-      comicNarration: Boolean(n.comicNarration),
-      comicBubble: n.comicBubble !== false,
+      ...DIRECTOR_TEXT_OPTIONS,
       ratio: String(n.ratio || "3:4"),
       onError: n.onError === "skip" ? "skip" : "pause",
       autopilotCount: clampInt(n.autopilotCount, 1, 50, 10),
@@ -1027,6 +1030,10 @@ export function createNovelPromoController({
   drawEdges = null,
   focusNodeInViewport = null,
 }) {
+  const chapterRefresh = createChapterRefresh({
+    state, xhsBatch, recordEdit, renderWorkspace, saveCanvas,
+    signature: computeNovelTextSig, buildBible: buildNovelBibleFromNode,
+  });
   let biblesCache = [];
   let biblesLoaded = false;
   let projectsList = [];
@@ -5719,8 +5726,7 @@ export function createNovelPromoController({
             style1: dirStyle,
             styleUserPicked: Boolean(dirStyle && (inheritedStyle || bib.styleUserPicked)),
             layout: "SB-002",
-            comicNarration: false,
-            comicBubble: true,
+            ...DIRECTOR_TEXT_OPTIONS,
             ratio: "3:4",
             gateMode: "auto",
           }, catalog);
@@ -6192,6 +6198,14 @@ export function createNovelPromoController({
     const linkedBookNode = findLinkedUpstreamBookNode(node);
     if (linkedBookNode) {
       syncBookNodeDownstream(linkedBookNode, node);
+    }
+
+    if (node.sourceMode === "script" && node.episodes?.length === 1 && !linkedBookNode) {
+      const ep = node.episodes[0];
+      const ref = node.novelStudioRef;
+      wrap.appendChild(el("div", { class: "pc-chapter-heading" },
+        el("strong", { class: "pc-script-heading" }, ep.topic),
+        ref?.projectDir && ref.useAdaptation ? chapterRefresh(node) : null));
     }
 
     if (node.novelStudioRef?.projectDir) {
@@ -9791,6 +9805,10 @@ export function createNovelPromoController({
     const source = findConnectedNode(node.id, "novel_source");
     const dialogue = scriptDialogue(node, source?.novelText);
     const editVoice = node.assetKitId ? ch => ctx.go("asset-kits", { kitId: node.assetKitId, voiceCharacterId: ch.id }) : null;
+    if (node.assetMode === "snapshot") {
+      wrap.appendChild(el("div", { class: "pc-chapter-heading" }, bibleStyleChip,
+        source?.novelStudioRef?.useAdaptation && node.assetKitId ? chapterRefresh(node) : null));
+    }
     const activeTab = ["characters", "props", "scenes"].includes(node.activeTab) ? node.activeTab : "characters";
 
     // Live Generation Progress Banner on the Canvas Node (#314)
@@ -10337,21 +10355,6 @@ export function createNovelPromoController({
       }, `📐 固定版式：${node.layout || "SB-002"}${layObj ? " · " + resourceName(layObj) : ""}（点击更换）`);
     }
 
-    const comicOption = (key, checked, label, title) => el("label", {
-      class: "pc-comic-param-chk", title,
-    }, el("input", {
-      type: "checkbox", checked, disabled: Boolean(isRunning),
-      onChange: (e) => { node[key] = e.target.checked; recordEdit(false); },
-    }), el("span", null, label));
-    const comicParamsRow = el("div", { class: "pc-comic-param-row col", style: { gap: "6px", alignItems: "stretch" } },
-      el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
-        comicOption("comicNarration", Boolean(node.comicNarration), "旁白", "在主题中按原文保留旁白"),
-        comicOption("comicBubble", node.comicBubble !== false, "对白与音效", "对白气泡指向说话人，音效字靠近发声动作"),
-        comicOption("comicGraphicText", node.comicGraphicText === true, "图文模式", "有配字的改写稿按原文顺序显示，开启后追加图文模式提示词")
-      ),
-      el("small", { class: "muted" }, "旁白、对白和音效按原稿顺序入画。图文模式控制是否追加图文排版提示词。")
-    );
-
     const bNodeForDir = findConnectedNode(node.id, "novel_bible");
     const scriptBoard = bNodeForDir?.assetMode === "snapshot" || findConnectedNode(node.id, "novel_source")?.sourceMode === "script";
     const inheritedStyle = resolveCanonicalNovelStyle(bNodeForDir, node);
@@ -10631,7 +10634,6 @@ export function createNovelPromoController({
         el("span", null, "📐 画面比例（小红书推文选 3:4 · 抖音/视频号选 9:16）"),
         ratioSel
       ),
-      comicParamsRow,
       progressBox,
       liveEpisodeStripBox,
       actions,
@@ -10687,9 +10689,7 @@ export function createNovelPromoController({
       formatStrategy: dNode?.formatStrategy || "hybrid_promo",
       layout: dNode?.layout || "SB-002",
       ratio: dNode?.ratio || "3:4",
-      comicGraphicText: dNode?.comicGraphicText === true,
-      comicNarration: Boolean(dNode?.comicNarration),
-      comicBubble: dNode?.comicBubble !== false,
+      ...DIRECTOR_TEXT_OPTIONS,
       narrativePov: sNode?.narrativePov || bNode?.narrativePov || "first_person",
       adaptStyle: sNode?.adaptStyle || "viral_hook",
       direction: sNode?.direction || "",

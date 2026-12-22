@@ -354,7 +354,7 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
           { id: "novel_book1", type: "novel_book", title: "1. 小说导入与管理", x: 24, y: 52 },
           { id: "novel_src1", type: "novel_source", title: "2. 本章原文与分集", x: 412, y: 52, narrativePov: "first_person", adaptStyle: "viral_hook", defaultImageCount: 7 },
           { id: "novel_bible1", type: "novel_bible", title: "3. 角色与场景设定", x: 800, y: 52, style: primaryStyle, narrativePov: "first_person" },
-          { id: "novel_dir1", type: "novel_director", title: "4. 漫画推文导演台", x: 1196, y: 52, formatStrategy: "hybrid_promo", styleStrategy: "single", style1: primaryStyle, layout: "SB-002", comicNarration: false, comicBubble: true, ratio: "3:4", gateMode: "plan_first" },
+          { id: "novel_dir1", type: "novel_director", title: "4. 漫画推文导演台", x: 1196, y: 52, formatStrategy: "hybrid_promo", styleStrategy: "single", style1: primaryStyle, layout: "SB-002", comicNarration: true, comicBubble: true, comicGraphicText: true, ratio: "3:4", gateMode: "plan_first" },
           { id: "novel_video1", type: "novel_video", title: "5. 漫剧视频合成", x: 1592, y: 52, narratorVoiceId: "zh_male_dayi_saturn_bigtts", dialogueEnabled: true, bgmMood: "auto", sfxEnabled: true, atmosphereMode: "auto", subtitleStyle: "none" },
         ];
     let edges = tplData?.edges
@@ -385,7 +385,8 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
       if (n.type === "novel_bible" && primaryStyle) n.style = primaryStyle;
       if (n.type === "novel_director" && primaryStyle) {
         n.style1 = primaryStyle;
-        n.comicNarration = false;
+        n.comicNarration = true;
+        n.comicGraphicText = true;
         n.comicBubble = true;
       }
     });

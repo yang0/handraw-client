@@ -64,6 +64,9 @@ export function connectChapterMovie(graph, req, fresh = false) {
 }
 
 const previews = new WeakMap();
+export function invalidateChapterTakes(bible) {
+  previews.delete(bible);
+}
 // Limit local reads on long chapters and reuse them across canvas redraws.
 function savedTakes(bible) {
   if (!previews.has(bible)) {
@@ -108,7 +111,7 @@ export function chapterVoiceList(bible, dialogue, editVoice) {
       play.hidden = false;
       play.onclick = () => {
         player.querySelector("audio")?.pause();
-        const audio = el("audio", { controls: true, src: localImg(clip.audioPath), "aria-label": c.name + "的上次试听" });
+        const audio = el("audio", { controls: true, src: localImg(clip.audioPath, undefined, bible.assetRefreshVersion), "aria-label": c.name + "的上次试听" });
         player.replaceChildren(el("small", null, c.name + " · " + (clip.text || "上次试听")), audio);
         audio.play().catch(() => {});
       };

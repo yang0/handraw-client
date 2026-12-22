@@ -8,7 +8,7 @@ import { extractVideoConfigFromNode } from "./canvas-novel-video.js";
 import { buildGroupedModelSelect } from "./create.js";
 import { RATIOS, isComicStoryboardLayout, openResourceDialog, randomFreeStyleCode, randomFreeStyleCodes, readModelPref, resourceDisplayCode, resourceId, resourceName, writeModelPref } from "./studio-controls.js";
 import {
-  buildNovelBibleFromNode,
+  buildNovelBibleFromNode, DIRECTOR_TEXT_OPTIONS,
   normalizeNovelCharacterItem,
   normalizeNovelPropItem,
   normalizeNovelSceneItem,
@@ -523,7 +523,7 @@ export function createXhsBatchController({
       style1: String(runnerNode.style1 || "").trim() || upStyle1 || personaNode?.defaultStyle || runnerNode.stylePool?.[0] || fallbackStyle,
       style2: upStyle2,
       layout: runnerNode.layout !== undefined ? String(runnerNode.layout || "").trim() : (upLayout || personaNode?.defaultLayout || ""),
-      comicNarration: runnerNode?.type === "novel_director" ? Boolean(runnerNode.comicNarration) : (runnerNode.comicNarration !== false),
+      comicNarration: runnerNode.comicNarration !== false,
       comicBubble: runnerNode.comicBubble !== false,
       ratio: String(runnerNode.ratio || "").trim() || upRatio || personaNode?.defaultRatio || "3:4",
       color,
@@ -780,8 +780,7 @@ export function createXhsBatchController({
       const novelBible = buildNovelBibleFromNode(bNode, sNode, runnerNode);
       const defImgCnt = clampInt(sNode?.defaultImageCount, 1, 20, 7);
       const visualConfig = collectBatchVisualConfig(runnerNode, null);
-      visualConfig.comicGraphicText = runnerNode.comicGraphicText === true;
-      visualConfig.mode = visualConfig.comicGraphicText ? "graphic-text" : "pure-image";
+      Object.assign(visualConfig, DIRECTOR_TEXT_OPTIONS, { mode: "graphic-text" });
       const canonicalBibleStyle = String(bNode?.style || novelBible?.style || runnerNode.style1 || "").trim();
       if (canonicalBibleStyle) {
         visualConfig.style1 = canonicalBibleStyle;
@@ -5671,6 +5670,12 @@ export function createXhsBatchController({
     exportAllBatchPosts,
     exportLongstripBatch,
     getBatchDetail: (batchId) => batchDetails.get(batchId),
+    async refreshChapter(batchId, patch, detail) {
+      const result = await api("PATCH", "/api/canvas/batch/" + encodeURIComponent(batchId) + "/chapter", patch);
+      if (result?.batch?.id !== batchId) throw new Error("分镜同步未完成，请重新刷新");
+      batchDetails.set(batchId, { ...detail, ...result });
+      return result;
+    },
     resolveTopicImages: (batchId, item) => {
       const d = batchDetails.get(batchId);
       if (!d || !item) return [];

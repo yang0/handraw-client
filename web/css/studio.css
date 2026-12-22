@@ -20107,6 +20107,38 @@ dialog.modal-pick-chapter .modal-body {
 }
 .apcm-ch-btn:hover { border-color: var(--accent, #ba3e27); }
 
+/* Linked chapter inputs */
+.pc-chapter-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pc-chapter-heading > :first-child { min-width: 0; flex: 1 1 120px; }
+.pc-chapter-refresh {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  padding: 4px 8px;
+  color: var(--accent);
+  background: #fff8ee;
+  border: 1px solid #e7cebb;
+  border-radius: 9px;
+  font-weight: 600;
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.pc-chapter-refresh:is(:hover,:focus-visible) { background: #ffeddf; border-color: var(--accent); }
+.pc-chapter-refresh span { font: bold 17px/1 sans-serif; }
+.pc-chapter-refresh:disabled { cursor: progress; opacity: .72; }
+@media (prefers-reduced-motion: no-preference) {
+  .pc-chapter-refresh:disabled span { animation: pc-chapter-turn .9s linear infinite; }
+  @keyframes pc-chapter-turn { to { transform: rotate(360deg); } }
+}
+
 /* --- Canvas Article Link & Legacy Banner (#658, #659) --- */
 .pc-art-link-banner {
   display: flex;

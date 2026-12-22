@@ -8331,7 +8331,12 @@ export async function renderCanvas(host, ctx, params = {}) {
   async function openCanvasDocById(docId) {
     const cleanId = String(docId || "").trim();
     if (!cleanId) return false;
-    if (state.docId === cleanId) return true;
+    if (state.docId === cleanId) {
+      // A new mount can reuse the session graph, but not its DOM or batch cache.
+      renderWorkspace();
+      hydrateLoadedCanvasRuntime();
+      return true;
+    }
     if (state.dirty && state.docId) {
       await saveCanvas({ silent: true, auto: true });
     }
@@ -9754,8 +9759,9 @@ export async function renderCanvas(host, ctx, params = {}) {
       styleStrategy: "single",
       style1: styleCode,
       layout: "SB-002",
-      comicNarration: false,
+      comicNarration: true,
       comicBubble: true,
+      comicGraphicText: true,
       ratio: "3:4",
       gateMode: "plan_first",
     };
@@ -9854,8 +9860,9 @@ export async function renderCanvas(host, ctx, params = {}) {
       styleStrategy: "single",
       style1: styleCode,
       layout: "SB-002",
-      comicNarration: false,
+      comicNarration: true,
       comicBubble: true,
+      comicGraphicText: true,
       ratio: "3:4",
       gateMode: "plan_first",
     };

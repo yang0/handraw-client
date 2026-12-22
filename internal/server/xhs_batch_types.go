@@ -1652,6 +1652,13 @@ func normalizeBatchDoc(b *XHSBatchDoc) {
 		b.VisualConfig.Resolution = "1k"
 	}
 	if b.WorkflowKind == WorkflowKindNovelPromo {
+		// Existing canvas batches may predate the director's fixed text defaults.
+		// Preserve explicit per-slide overrides and non-canvas callers.
+		if b.NodeID != "" {
+			b.VisualConfig.ComicNarration = boolPtr(true)
+			b.VisualConfig.ComicBubble = boolPtr(true)
+			b.VisualConfig.ComicGraphicText = true
+		}
 		b.VisualConfig.Mode = novelGraphicMode(b.VisualConfig.ComicGraphicText)
 	} else if strings.TrimSpace(b.VisualConfig.Mode) == "" {
 		b.VisualConfig.Mode = "graphic-text"
