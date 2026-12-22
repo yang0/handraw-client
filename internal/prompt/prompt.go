@@ -121,13 +121,13 @@ func ComicStoryboardTags(r Rules, narration, bubble bool) string {
 		return b.String()
 	}
 	if bubble {
-		b.WriteString("【漫画分镜禁写讲解旁白框：严禁在漫画分镜上方、底部或格内绘制讲解说明文字或长段旁白陈述框；仅允许保留清晰简短的角色对白气泡、夸张漫画音效拟声词（如轰/铛/咔嚓/刷）或2~4字大号重点冲击词】")
+		b.WriteString("【漫画分镜禁写讲解旁白：严禁在漫画分镜上方、底部或格内添加讲解说明文字或旁白；仅允许保留清晰简短的角色对白气泡、夸张漫画音效拟声词（如轰/铛/咔嚓/刷）或2~4字大号重点冲击词】")
 		if strings.TrimSpace(r.ComicBubbleInstruction) != "" {
 			b.WriteString(r.ComicBubbleInstruction)
 		}
 		return b.String()
 	}
-	b.WriteString("【纯视觉无字漫画分镜：画面内严禁任何旁白框、讲解说明文字与对话气泡，仅通过人物神态、构图与动作画面叙事】")
+	b.WriteString("【纯视觉无字漫画分镜：画面内严禁任何旁白、讲解说明文字与对话气泡，仅通过人物神态、构图与动作画面叙事】")
 	return b.String()
 }
 

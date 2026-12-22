@@ -165,7 +165,7 @@ const novelSpokenVisualGuide = `【画面必须服务于旁白和对白】
 const novelScriptPlanGuide = novelSpokenVisualGuide + "\n" + scriptEventGuide + `
 改写稿已按〔P页码〕指定每页内容。以每个标记下的旁白和对白确定这一格正在发生的事件。若旧稿的场头或画面与口播错位，以本段口播为准，重建对应时空和出镜人物，禁止提前画出后面的情节。只有口播没有画面说明的格子也要独立设计具体动作。
 按口播顺序分场，回忆开始、回到当下、跨日或换地点时重新确定场景、光线、人物年龄和衣着。叙述者未在场就不画入回忆。只在对话里提及往事时仍画当前说话现场。同页多个〔P页码〕标记按顺序分别成格，空余页只展开相邻动作。
-每页 theme 用40–90字独立写清具体时间地点、人物姓名及外观衣着、可见动作神态与关键物件。禁止用“同上”“续镜”或“突出反应”等依赖前图的指令代替具体内容。原稿的旁白框、对白气泡、音效字会按原文另行排入对应画格，须为全部文字预留可读空间。不要在 theme 复述或改编文字，不添加标题或台词，不输出页码标记。`
+每页 theme 用40–90字独立写清具体时间地点、人物姓名及外观衣着、可见动作神态与关键物件。禁止用“同上”“续镜”或“突出反应”等依赖前图的指令代替具体内容。原稿的旁白、对白气泡、音效字会按原文另行排入对应画格，须为全部文字预留可读空间。不要在 theme 复述或改编文字，不添加标题或台词，不输出页码标记。`
 
 // Keep the existing audio/editor metadata consistent with the script even
 // when a model elides a line or invents its own dialogue during replanning.
@@ -226,6 +226,9 @@ func (sc novelScript) lettering(sl BatchSlidePlan, narration, bubble bool) (stri
 			continue
 		}
 		label := cue.kind
+		if label == "旁白框" {
+			label = "旁白"
+		}
 		if cue.speaker != "" {
 			label += "（指向" + cue.speaker + "）"
 		}
@@ -250,7 +253,7 @@ func (sc novelScript) lettering(sl BatchSlidePlan, narration, bubble bool) (stri
 	if len(sc.pages) > 0 {
 		narration, bubble = hasNarration, hasBubble
 	}
-	return "画面可服务于旁白做适当增改。\n【本页必须画出的文字】按阅读顺序逐条原样写入画面，保留标点，不省略、不改写、不另编标题或文案。只印每条最外层「」内的原文，不印标签、说话人名或外层引号。对白用尾端指向说话人的气泡；音效字紧贴发声动作。文字清晰，不遮挡脸和关键物件。\n" + strings.Join(out, "\n"), narration, bubble
+	return "画面可服务于旁白做适当增改。\n图文一体，文字参与构图。\n【本页必须画出的文字】按阅读顺序逐条原样写入画面，保留标点，不省略、不改写、不另编标题或文案。只印每条最外层「」内的原文，不印标签、说话人名或外层引号。对白用尾端指向说话人的气泡；音效字紧贴发声动作。文字清晰，不遮挡脸和关键物件。\n" + strings.Join(out, "\n"), narration, bubble
 }
 
 // Auto copywriting is independent of the explicitly scripted lettering.

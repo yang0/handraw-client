@@ -1820,7 +1820,7 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 	case !comicNarrOn && !comicBubOn:
 		comicTextPolicy = `**图型文字分工铁律**：
    - **社媒卡图型（SC-*：封面/quote_card/cliffhanger）**：正常设计醒目主标题、金句或悬念短文案；
-   - **漫画分镜图型（SB-*：comic_panel）**：当前已关闭漫画分镜讲解文字与对白气泡，请只描写纯粹的画面动作、神态与环境冲突，**不要在漫画分镜中安排任何旁白框或对白文字**（如画面有关键动作拟音可记录在 "onScreenSfx" 供视频配音效）。`
+   - **漫画分镜图型（SB-*：comic_panel）**：当前已关闭漫画分镜讲解文字与对白气泡，请只描写纯粹的画面动作、神态与环境冲突，**不要在漫画分镜中安排任何旁白或对白文字**（如画面有关键动作拟音可记录在 "onScreenSfx" 供视频配音效）。`
 	default:
 		comicTextPolicy = `**声画对齐登记**：凡是在画面中安排出现的角色对白气泡，同步填入 "onScreenDialogues": [{"characterId":"char_1","characterName":"韩立","line":"对白原文"}]；凡是画面中出现的音效拟声词（如轰！/铛！/咔嚓！），同步填入 "onScreenSfx": ["铛！（金属碰撞声）"]，确保视频合成时自动配齐对应角色配音与音效。`
 	}

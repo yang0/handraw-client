@@ -51,12 +51,12 @@ func TestNovelScriptLettering(t *testing.T) {
 		t.Fatal(narr)
 	}
 	dlg, n, b := page.instruction(false, true)
-	if n || !b || !strings.Contains(dlg, "看清楚") || strings.Contains(dlg, "他的手在发抖。") {
+	if n || !b || strings.Count(dlg, "图文一体，文字参与构图。") != 1 || !strings.Contains(dlg, "看清楚") || strings.Contains(dlg, "他的手在发抖。") {
 		t.Fatal(dlg)
 	}
 	page.Count, page.Slide.Index = 4, 1
 	blank, n, b := page.instruction(true, true)
-	if n || b || !strings.Contains(blank, "无字剧情画面") {
+	if n || b || !strings.Contains(blank, "无字剧情画面") || strings.Contains(blank, "文字参与构图") {
 		t.Fatal(blank)
 	}
 	page.Source = "普通小说细纲，在大雨中奔跑。"
@@ -136,12 +136,15 @@ func TestNovelScriptPreviewAndGeneration(t *testing.T) {
 		if n := strings.Count(body, "画面可服务于旁白做适当增改。"); n != 1 {
 			t.Fatalf("expected one visual adjustment instruction, got %d", n)
 		}
-		for _, word := range []string{"旁白框：「我等了三个小时。」", "音效字：「啪！」", "对白气泡（指向林遥）：「看清楚，十六点五十二分。」", "办事员）：「你确定？」", "他的手在发抖。"} {
+		for _, word := range []string{"旁白：「我等了三个小时。」", "音效字：「啪！」", "对白气泡（指向林遥）：「看清楚，十六点五十二分。」", "办事员）：「你确定？」", "他的手在发抖。"} {
 			if !strings.Contains(body, word) {
 				t.Fatalf("missing %q in %s", word, body)
 			}
 		}
-		for _, word := range []string{"滋啦", "旧稿声", "压低声音", "手拍桌子", "[旁白]", "[SFX]", "图文模式：", "封面主卡", "悬念封面", "旁白用独立矩形框", "长句可分框换行"} {
+		if strings.Count(body, "图文一体，文字参与构图。") != 1 {
+			t.Fatalf("expected exactly one text composition instruction: %s", body)
+		}
+		for _, word := range []string{"旁白框", "滋啦", "旧稿声", "压低声音", "手拍桌子", "[旁白]", "[SFX]", "图文模式：", "封面主卡", "悬念封面", "旁白用独立矩形框", "长句可分框换行"} {
 			if strings.Contains(body, word) {
 				t.Fatalf("unexpected %q in %s", word, body)
 			}
