@@ -814,7 +814,7 @@ export function createXhsBatchController({
         cliffhanger: String(ep.cliffhanger || "").trim(),
         suspense: String(ep.suspense || "").trim(),
         imageCount: clampInt(ep.imageCount, 1, 20, defImgCnt),
-        styleOverride: String(ep.styleOverride || "").trim(),
+        styleOverride: canonicalBibleStyle ? "" : String(ep.styleOverride || "").trim(),
         autoAppended: Boolean(ep.autoAppended),
         enabled: ep.enabled !== false,
       })).filter((it) => it.topic);
@@ -840,8 +840,8 @@ export function createXhsBatchController({
           nodeId: runnerNode.id,
           persona,
           gateMode: runnerNode.gateMode || "plan_first",
-          styleStrategy: runnerNode.styleStrategy || "single",
-          stylePool: Array.isArray(runnerNode.stylePool) ? runnerNode.stylePool : [],
+          styleStrategy: canonicalBibleStyle ? "single" : runnerNode.styleStrategy || "single",
+          stylePool: canonicalBibleStyle ? [] : (Array.isArray(runnerNode.stylePool) ? runnerNode.stylePool : []),
           onError: runnerNode.onError || "pause",
           visualConfig,
           copyConfig: {
@@ -4009,7 +4009,7 @@ export function createXhsBatchController({
       const calcTotalChars = () => slides.reduce((sum, sl) => sum + [...String(sl.theme || "")].length, 0);
       const totalCharsEl = el("span", { class: "muted mono", style: { fontSize: "12px" } }, `${slides.length} 页分镜 · 已出 ${doneImgs.length}/${slides.length} 图 · 共 ${calcTotalChars()} 字`);
 
-      const styleChip = renderStyleChip(styleCode || "未指定", {
+      const styleChip = isNovelPromo() ? null : renderStyleChip(styleCode || "未指定", {
         size: "xs",
         reason: cur.styleOverride ? "本篇指定" : (cur.styleReason || "点击可为本篇换画风"),
         onClick: isRunning ? null : () => {
@@ -5678,6 +5678,11 @@ export function createXhsBatchController({
     exportAllBatchPosts,
     exportLongstripBatch,
     getBatchDetail: (batchId) => batchDetails.get(batchId),
+    async switchNovelStyle(batchId, novelStyle) {
+      const result = await api("PATCH", `/api/canvas/batch/${encodeURIComponent(batchId)}/items`, { novelStyle });
+      if (result?.batch?.id !== batchId) throw new Error("分镜画风未能同步，请重新选择");
+      batchDetails.set(batchId, { ...batchDetails.get(batchId), ...result });
+    },
     async refreshChapter(batchId, patch, detail) {
       const result = await api("PATCH", "/api/canvas/batch/" + encodeURIComponent(batchId) + "/chapter", patch);
       if (result?.batch?.id !== batchId) throw new Error("分镜同步未完成，请重新刷新");

@@ -543,6 +543,7 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 		NovelAutopilot *NovelAutopilotConfig `json:"novelAutopilot"`
 		TopicFilePath  *string               `json:"topicFilePath"`
 		ApplyToFailed bool               `json:"applyToFailed"`
+		NovelStyle    string             `json:"novelStyle"`
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
@@ -553,6 +554,23 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 	if err != nil {
 		runner.mu.Unlock()
 		return nil, err
+	}
+	// A deliberate style switch on the cast node also governs redraws of
+	// existing chapters. Keep the plans, manual prompts and all image links.
+	if style := strings.TrimSpace(req.NovelStyle); style != "" {
+		if b.WorkflowKind != WorkflowKindNovelPromo || b.Status == "running" || runner.active[id] != nil || runner.singleOps[id] > 0 {
+			runner.mu.Unlock()
+			return nil, conflict("请在漫画分镜任务结束后再切换画风")
+		}
+		b.VisualConfig.Style1, b.Persona.DefaultStyle = style, style
+		b.StyleStrategy, b.StylePool = StyleStrategySingle, nil
+		if b.NovelBible != nil {
+			b.NovelBible.Style = style
+		}
+		for i := range b.Items {
+			it := &b.Items[i]
+			it.StyleOverride, it.ResolvedStyle, it.StyleReason = "", style, "跟随画风与角色"
+		}
 	}
 	prevStrategy := b.StyleStrategy
 	prevPool := strings.Join(cleanStylePool(b.StylePool), ",")

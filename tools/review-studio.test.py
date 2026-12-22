@@ -81,6 +81,7 @@ def test_review_studio():
           rail.scrollTop = 550;
           sc.scrollTop += card().getBoundingClientRect().top - 180;
         }""")
+        expect(page.locator(".pc-xhs-style-chip.is-clickable")).to_have_count(0)
         cards = page.locator(".xhs-studio-slide-card")
         current = cards.nth(13)
         busy = current.locator(".review-ink")
@@ -240,6 +241,12 @@ def test_review_studio():
         assert page.evaluate("lastBody.onlyMissing && pending.length === 1")
         page.evaluate("pending.shift()(reply({stopped:true}))")
         expect(modal).to_have_count(0)
+        page.evaluate("""async () => {
+          ctrl.closeReviewStudio();
+          detail.batch.workflowKind = "xhs_batch";
+          await ctrl.openReviewStudio("test", "ep14");
+        }""")
+        expect(page.locator(".pc-xhs-style-chip.is-clickable")).to_be_visible()
         assert not errors, errors
         browser.close()
 

@@ -65,3 +65,31 @@ func TestNovelChapterRefresh(t *testing.T) {
 		t.Fatalf("unexpected assets: %+v, %+v", ch, got.Items[0])
 	}
 }
+
+func TestNovelDirectorStyleSwitchPreservesShots(t *testing.T) {
+	s, stop := setupTestServer(t, "")
+	defer stop()
+	r := s.xhsBatch()
+	b := &XHSBatchDoc{ID: "chapter", WorkflowKind: WorkflowKindNovelPromo, Status: "completed",
+		NovelBible: &NovelBible{Style: "old"},
+		Items: []BatchTopicItem{{ID: "ep", Enabled: true, Topic: "渡口", Status: "done", StyleOverride: "old", ResolvedStyle: "old",
+			PlanSlides: []BatchSlidePlan{{Theme: "船来了。", ImageID: "original", PromptOverride: "手动提示词"}}}}}
+	if err := r.saveDocLocked(b); err != nil {
+		t.Fatal(err)
+	}
+	res := doReq(t, s.Handler(), s.Token, http.MethodPatch, "/api/canvas/batch/chapter/items", map[string]string{"novelStyle": "MY-S-003"})
+	if res.Code != http.StatusOK {
+		t.Fatal(res.Body.String())
+	}
+	got, err := r.loadDoc(b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := got.Items[0]
+	if got.NovelBible.Style != "MY-S-003" || got.VisualConfig.Style1 != "MY-S-003" || it.ResolvedStyle != "MY-S-003" || it.StyleOverride != "" {
+		t.Fatal("redraw is still using the old style")
+	}
+	if it.Status != "done" || it.PlanSlides[0].ImageID != "original" || it.PlanSlides[0].PromptOverride != "手动提示词" {
+		t.Fatal("switching style changed the storyboard or its output")
+	}
+}

@@ -1912,6 +1912,14 @@ export function createNovelPromoController({
     if (!cleanStyle) return;
     const { dNode: graphD } = getGraphNovelNodes();
     const effDir = dirNode || graphD;
+    if (!clearBatch && effDir?.batchId && cleanStyle !== bibleNode?.style) {
+      try {
+        await xhsBatch.switchNovelStyle(effDir.batchId, cleanStyle);
+      } catch (e) {
+        toast(e?.message || "分镜画风未能同步，已保留原设置");
+        return;
+      }
+    }
     applyCanonicalNovelStyle(bibleNode, cleanStyle, { userPicked: true, dirNode: effDir });
 
     let clearedLocal = 0;
@@ -10356,36 +10364,8 @@ export function createNovelPromoController({
 
     const bNodeForDir = findConnectedNode(node.id, "novel_bible");
     const scriptBoard = bNodeForDir?.assetMode === "snapshot" || findConnectedNode(node.id, "novel_source")?.sourceMode === "script";
-    const inheritedStyle = resolveCanonicalNovelStyle(bNodeForDir, node);
-    const inheritedStyleObj = (catalog?.styles || []).find((s) => String(resourceId(s) || "").toUpperCase() === String(inheritedStyle || "").toUpperCase());
-    const inheritedStyleLabel = inheritedStyle
-      ? `${inheritedStyle}${inheritedStyleObj ? " · " + resourceName(inheritedStyleObj) : ""}`
-      : "未选定（请先在「角色与场景设定」选择画风）";
-    const styleInheritBar = el("div", {
-      class: "row",
-      style: {
-        justifyContent: "space-between",
-        alignItems: "center",
-        gap: "8px",
-        padding: "7px 10px",
-        borderRadius: "8px",
-        background: "var(--paper)",
-        border: "1px dashed var(--line)",
-        fontSize: "12px",
-      },
-    },
-      el("div", { class: "col", style: { gap: "2px", minWidth: "0", flex: "1" } },
-        el("span", { class: "muted", style: { fontSize: "11px" } }, "🔗 统一画风（继承自「角色与场景设定」）"),
-        el("strong", { style: { fontSize: "12.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: inheritedStyleLabel }, inheritedStyleLabel)
-      ),
-      bNodeForDir ? el("button", {
-        type: "button",
-        class: "pc-link-btn",
-        disabled: isRunning,
-        title: "打开「角色与定妆工作台」调整统一画风",
-        onClick: () => openBibleReviewStudio(bNodeForDir),
-      }, "去设定工作台调整") : null
-    );
+    // Keep legacy canvases in sync without a second style control.
+    resolveCanonicalNovelStyle(bNodeForDir, node);
 
     const ratioSel = el("select", { class: "select select-sm", style: { flex: "1" }, disabled: isRunning },
       ...[
@@ -10634,7 +10614,6 @@ export function createNovelPromoController({
     }
 
     appendNodes(wrap,
-      styleInheritBar,
       el("label", { class: "pc-xhs-field" },
         el("span", null, "📐 画面比例（小红书推文选 3:4 · 抖音/视频号选 9:16）"),
         ratioSel

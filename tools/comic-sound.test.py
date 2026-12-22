@@ -97,7 +97,13 @@ with sync_playwright() as pw:
         detail.stats.doneImages=2;
         root.replaceChildren(...ctrl.renderNovelVideoNodeBody(video));
       };
+      const bible = state.graph.nodes.find(n=>n.type==='novel_bible');
+      bible.style='MY-S-001';
+      bible.styleUserPicked=true;
+      dir.style1='MY-S-002';
       root.append(...ctrl.renderNovelDirectorNodeBody(dir), ...ctrl.renderNovelVideoNodeBody(video));
+      if(dir.style1!==bible.style || root.textContent.includes("本章画风") || root.textContent.includes("MY-S-001"))
+        throw Error("director must inherit the upstream style without duplicating its UI");
       window.renderLegacy = () => {
         Object.assign(video,{chapterMovie:true,title:'4. 配音与成片',bgmPrompt:'古琴'});
         connectChapterMovie(state.graph,{preserveSnapshot:true});
