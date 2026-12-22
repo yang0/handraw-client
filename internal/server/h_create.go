@@ -50,8 +50,10 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 	var lettering string
 	if body.NovelPage != nil {
 		sc := body.NovelPage.script()
-		in.Theme = sc.visualTheme(body.NovelPage.Slide.Index, in.Theme)
-		lettering, in.ComicNarration, in.ComicBubble = sc.lettering(body.NovelPage.Slide, in.ComicNarration, in.ComicBubble)
+		in.Theme, lettering, in.OrderedComicText, in.ComicNarration, in.ComicBubble = sc.composition(body.NovelPage.Slide, in.Theme, in.ComicNarration, in.ComicBubble)
+		if len(sc.pages) > 0 && !in.OrderedComicText {
+			in.Mode, in.SuppressGraphicTextSuffix = "pure-image", true
+		}
 		if lettering != "" {
 			in.Extra = strings.TrimSpace(in.Extra + "\n\n" + lettering)
 		}
@@ -100,6 +102,7 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 		in.Extra = strings.Join(extraBlocks, "\n")
 	}
 	// The user's own published resources resolve to their local copy (#170).
+	requestedStyle := strings.TrimSpace(in.Style)
 	in.Style = s.resolveOwnCode(r.Context(), "style", in.Style)
 	in.Style2 = s.resolveOwnCode(r.Context(), "style", in.Style2)
 	in.Layout = s.resolveOwnCode(r.Context(), "layout", in.Layout)
@@ -147,7 +150,7 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 	}
 	if s.isLogoLayout(r.Context(), firstStr(localIn.Layout, in.Layout)) {
 		localIn.Mode = "pure-image"
-	} else if prompt.HasExplicitNoTextIntent(localIn.Theme) {
+	} else if !localIn.OrderedComicText && prompt.HasExplicitNoTextIntent(localIn.Theme) {
 		localIn.Mode = "pure-image"
 		localIn.SuppressGraphicTextSuffix = true
 		localIn.Text = ""
@@ -158,7 +161,7 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 		if err != nil {
 			return nil, bad(err.Error())
 		}
-		if localIn.Layout == "" && s.isComicStoryboardLayout(r.Context(), in.Layout) {
+		if !localIn.OrderedComicText && localIn.Layout == "" && s.isComicStoryboardLayout(r.Context(), in.Layout) {
 			if cTags := prompt.ComicStoryboardTags(s.Rules(), localIn.ComicNarration, localIn.ComicBubble); cTags != "" {
 				res.Primary += cTags
 				res.Zh += cTags
@@ -166,7 +169,12 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 		}
 	} else {
 		base := strings.TrimSpace(localIn.Theme)
-		if s.isComicStoryboardLayout(r.Context(), in.Layout) {
+		if localIn.OrderedComicText {
+			base = prompt.ComicTextBlock(base)
+			if localIn.Mode == "graphic-text" && !localIn.SuppressGraphicTextSuffix {
+				base += "\n\n" + s.Rules().GraphicTextSuffix
+			}
+		} else if s.isComicStoryboardLayout(r.Context(), in.Layout) {
 			base += prompt.ComicStoryboardTags(s.Rules(), localIn.ComicNarration, localIn.ComicBubble)
 		}
 		if lettering != "" {
@@ -206,6 +214,18 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 			preview["toneName"] = t.NameZh
 		}
 	}
+	// Keep the public selection in the UI while using the owner's local
+	// definition for generation and thumbnail lookup.
+	if requestedStyle != in.Style && res.StyleID == in.Style && in.Style != "" {
+		preview["localStyleId"] = in.Style
+		res.StyleID = requestedStyle
+		res.Tags = strings.Replace(res.Tags, "画风："+in.Style+" ", "画风："+requestedStyle+" ", 1)
+		for i, label := range res.Labels {
+			if strings.HasPrefix(label, "画风 "+in.Style+" ") {
+				res.Labels[i] = strings.Replace(label, in.Style, requestedStyle, 1)
+			}
+		}
+	}
 	out := map[string]any{"result": res, "preview": preview}
 	if body.NovelPage != nil {
 		// The editor owns the visible composition only. Reference directives
@@ -213,6 +233,9 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 		editable := prompt.ForGeneration(res, s.Rules())
 		if siteModelOnly {
 			editable = strings.TrimSpace(in.Theme + "\n\n" + in.Extra)
+			if in.OrderedComicText {
+				editable += "\n\n" + prompt.ComicReadingOrder
+			}
 		}
 		out["editablePrompt"] = editable
 	}
@@ -865,6 +888,7 @@ type generateItemRef struct {
 }
 
 type generateItem struct {
+	orderedComicText bool
 	customSlidePrompt bool // internal only: Theme already contains the edited storyboard prompt
 	Theme    string            `json:"theme"`
 	Style    string            `json:"style"`
@@ -1221,6 +1245,9 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			}
 		}
 		iRefs, iRefDir, iMetas := resolveItemRefsAndDirective(body.Refs, body.RefMeta, it, "")
+		if it.orderedComicText {
+			iRefDir = comicReferenceKeys(iMetas)
+		}
 		itemRefsList = append(itemRefsList, iRefs)
 		itemRefDirectives = append(itemRefDirectives, iRefDir)
 		collectedItemRefMetas = append(collectedItemRefMetas, iMetas...)
@@ -1262,6 +1289,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			ComicNarration: it.ComicNarration, ComicBubble: it.ComicBubble, Extra: effExtra,
 			SuppressStyleRefIsolation: isSite || len(iRefs) > 0 || !canRef,
 			SuppressGraphicTextSuffix: it.SuppressGraphicTextSuffix,
+			OrderedComicText: it.orderedComicText,
 		}
 		// The user's own published resources resolve to their local copy (#170).
 		in.Style = s.resolveOwnCode(ctx, "style", in.Style)
@@ -1271,7 +1299,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			in.Mode = "pure-image"
 			it.Mode = "pure-image"
 			body.Items[itemIdx].Mode = "pure-image"
-		} else if !body.DirectPrompt && prompt.HasExplicitNoTextIntent(it.Theme) {
+		} else if !body.DirectPrompt && !it.orderedComicText && prompt.HasExplicitNoTextIntent(it.Theme) {
 			in.Mode = "pure-image"
 			in.SuppressGraphicTextSuffix = true
 			in.Text = ""
@@ -1398,7 +1426,9 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		if len(galCtx.PromptCues) > 0 {
 			finalPrompt += "\n" + strings.Join(galCtx.PromptCues, "\n")
 		}
-		if iRefDir != "" {
+		if it.orderedComicText {
+			finalPrompt = withComicReferences(finalPrompt, iRefDir)
+		} else if iRefDir != "" {
 			finalPrompt += "\n\n" + iRefDir
 		}
 		globalEditExtra := strings.TrimSpace(firstStr(it.Extra, body.Input.Extra))
@@ -1757,12 +1787,16 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 				if len(galCtx.PromptCues) > 0 {
 					siteTheme = strings.TrimSpace(siteTheme + "\n" + strings.Join(galCtx.PromptCues, "\n"))
 				}
-				if s.isComicStoryboardLayout(ctx, firstStr(it.Layout, galCtx.Layout)) {
+				if it.orderedComicText {
+					siteTheme += "\n\n" + prompt.ComicReadingOrder
+				} else if !it.customSlidePrompt && s.isComicStoryboardLayout(ctx, firstStr(it.Layout, galCtx.Layout)) {
 					if cTags := prompt.ComicStoryboardTags(s.Rules(), it.ComicNarration, it.ComicBubble); cTags != "" {
 						siteTheme = strings.TrimSpace(siteTheme + "\n" + cTags)
 					}
 				}
-				if itemRefDirectives[i] != "" {
+				if it.orderedComicText {
+					siteTheme = withComicReferences(siteTheme, itemRefDirectives[i])
+				} else if itemRefDirectives[i] != "" {
 					siteTheme = strings.TrimSpace(siteTheme + "\n\n" + itemRefDirectives[i])
 				}
 				if extraStr := strings.TrimSpace(it.Extra); extraStr != "" && !strings.Contains(siteTheme, extraStr) {

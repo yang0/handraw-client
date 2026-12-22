@@ -52,7 +52,7 @@ func TestNovelScriptEventAndLettering(t *testing.T) {
 		{Role: "cover", Theme: "夜色中的宫殿"}, {Index: 1, Theme: "宫门前的守将"},
 	}}
 	first := buildSlideGenerateItem(b, it, 0, "")
-	if strings.Contains(first.Theme, "宫殿") || !strings.HasPrefix(first.Theme, eventMarker+"父王坠马被踩死") || !strings.Contains(first.Theme, "脱离马鞍") || !strings.Contains(first.Theme, "踩踏动作") || strings.Contains(first.Theme, "十一岁") || strings.Contains(first.Extra, "公主") || len(first.Refs) > 0 || !strings.Contains(first.Extra, "旁白：「父王坠马被踩死那年，我十一岁。」") {
+	if first.Theme != "父王坠马被踩死那年，我十一岁。" || !first.orderedComicText || first.Extra != "" || len(first.Refs) > 0 {
 		t.Fatalf("%+v", first)
 	}
 	second := buildSlideGenerateItem(b, it, 1, "")
@@ -131,7 +131,7 @@ func TestNovelScriptVisualRepair(t *testing.T) {
 	var res struct {
 		Result prompt.Result `json:"result"`
 	}
-	if err := json.Unmarshal(preview.Body.Bytes(), &res); err != nil || strings.Count(res.Result.Primary, eventMarker) != 1 || !strings.Contains(res.Result.Primary, "脱离马鞍") || !strings.Contains(res.Result.Primary, "踩踏动作") {
+	if err := json.Unmarshal(preview.Body.Bytes(), &res); err != nil || res.Result.Primary != "主题：父王坠马被踩死那年，我十一岁。\n\n按顺序显示主题中的文字。" {
 		t.Fatalf("preview: %s", preview.Body.String())
 	}
 }

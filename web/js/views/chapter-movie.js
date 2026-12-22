@@ -25,6 +25,7 @@ export function connectChapterMovie(graph, req, fresh = false) {
   const bible = graph.nodes.find(n => n.type === "novel_bible" && n.assetMode === "snapshot");
   const director = graph.nodes.find(n => n.type === "novel_director");
   if (!src || !bible || !director || (req.assetKitId && bible.assetKitId && req.assetKitId !== bible.assetKitId)) return;
+  if (fresh) director.comicGraphicText ??= true;
   const incoming = req.prepared;
   const code = chapterStyle(req.defaultStyleId, incoming, incoming?.characters);
   if (!bible.styleUserPicked && !director.styleUserPicked && code && (fresh || !bible.style)) {

@@ -241,7 +241,11 @@ func (sc novelScript) lettering(sl BatchSlidePlan, narration, bubble bool) (stri
 		if text != "" {
 			hasNarration = hasNarration || cue.kind == "旁白框"
 			hasBubble = hasBubble || cue.kind != "旁白框"
-			out = append(out, label+"：「"+text+"」")
+			if len(sc.pages) > 0 && cue.kind == "旁白框" {
+				out = append(out, text)
+			} else {
+				out = append(out, label+"：「"+text+"」")
+			}
 		}
 	}
 	if len(out) == 0 {
@@ -251,9 +255,51 @@ func (sc novelScript) lettering(sl BatchSlidePlan, narration, bubble bool) (stri
 		return "", narration, bubble
 	}
 	if len(sc.pages) > 0 {
-		narration, bubble = hasNarration, hasBubble
+		return strings.Join(out, "\n"), hasNarration, hasBubble
 	}
 	return "画面可服务于旁白做适当增改。\n图文一体，文字参与构图。\n【本页必须画出的文字】按阅读顺序逐条原样写入画面，保留标点，不省略、不改写、不另编标题或文案。只印每条最外层「」内的原文，不印标签、说话人名或外层引号。对白用尾端指向说话人的气泡；音效字紧贴发声动作。文字清晰，不遮挡脸和关键物件。\n" + strings.Join(out, "\n"), narration, bubble
+}
+
+// Separate printable text from visual-only fallbacks. Preview and submission
+// must make the same choice, independent of how the slide was originally planned.
+func (sc novelScript) composition(sl BatchSlidePlan, theme string, narration, bubble bool) (subject, extra string, ordered, narr, bub bool) {
+	text, narr, bub := sc.lettering(sl, narration, bubble)
+	if len(sc.pages) > 0 && (narr || bub) && text != "" {
+		return text, "", true, narr, bub
+	}
+	if len(sc.pages) > 0 {
+		theme = sc.visualTheme(sl.Index, slideUnifiedTheme(sl))
+	}
+	return theme, text, false, narr, bub
+}
+
+// Reference indices must follow the resolved attachments, including when
+// a retry swaps a reference. Keep descriptions out of the printable text.
+func comicReferenceKeys(refs []RunRefMeta) string {
+	var keys []string
+	for i, ref := range refs {
+		if name := firstStr(ref.Label, ref.Role); name != "" {
+			keys = append(keys, fmt.Sprintf("图%d=%s", i+1, strings.Join(strings.Fields(name), " ")))
+		}
+	}
+	return strings.Join(keys, "、")
+}
+
+func withComicReferences(raw, keys string) string {
+	const marker = "【参考图对应】"
+	if before, after, ok := strings.Cut(raw, marker); ok && (before == "" || strings.HasSuffix(before, "\n\n")) {
+		if _, rest, found := strings.Cut(after, "\n\n"); found {
+			raw = before + rest
+		}
+	}
+	if keys == "" {
+		return raw
+	}
+	line := marker + keys + "\n\n"
+	if before, after, ok := strings.Cut(raw, "\n\n主题："); ok {
+		return before + "\n\n" + line + "主题：" + after
+	}
+	return line + raw
 }
 
 // Auto copywriting is independent of the explicitly scripted lettering.

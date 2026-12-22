@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yang0/handraw-client/internal/jobs"
+	"github.com/yang0/handraw-client/internal/prompt"
 	"github.com/yang0/handraw-client/internal/providers"
 	"github.com/yang0/handraw-client/internal/resources"
 	"github.com/yang0/handraw-client/internal/settings"
@@ -2635,13 +2636,24 @@ func (r *XHSBatchRunner) refreshFailedImageForRetry(b *XHSBatchDoc, it BatchTopi
 			}
 		}
 	}
-	resolvedRefs, refDir, _ := resolveItemRefsAndDirective(nil, nil, generateItem{RefSpecs: slideSpecs}, "")
+	resolvedRefs, refDir, refMeta := resolveItemRefsAndDirective(nil, nil, generateItem{RefSpecs: slideSpecs}, "")
 	spec.Refs = resolvedRefs
 
 	// Retries reuse a fully assembled prompt (including lettering and style).
 	// Add the missing beat to older jobs once, without replacing that prompt.
+	siteTheme, _ := spec.SiteBody["theme"].(string)
+	ordered := sl.PromptOverride == "" && (strings.Contains(firstStr(spec.Prompt, im.Prompt), prompt.ComicReadingOrder) || strings.Contains(siteTheme, prompt.ComicReadingOrder))
+	if ordered {
+		anchorBlock, refDir = "", ""
+	}
 	retryBase := func(raw string) string {
 		base := stripNovelAnchorBlock(stripRefDirectiveBlock(raw))
+		if ordered {
+			if strings.Contains(base, prompt.ComicReadingOrder) {
+				return withComicReferences(base, comicReferenceKeys(refMeta))
+			}
+			return base
+		}
 		if strings.TrimSpace(sl.PromptOverride) != "" || strings.Contains(base, eventMarker) {
 			return base
 		}
@@ -2773,12 +2785,17 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int, coverAn
 	}
 	var slideSpecs []generateItemRef
 	var script novelScript
+	theme := effectiveSlideThemeForGeneration(sl, sIdx, len(it.PlanSlides), it.Topic, b.WorkflowKind)
+	ordered := false
 	if isNovel {
 		mode = novelGraphicMode(b.VisualConfig.ComicGraphicText)
 		sl.Index = sIdx
 		script = parseNovelScript(it.SourceExcerpt, len(it.PlanSlides))
 		var directive string
-		directive, comicNarr, comicBub = script.lettering(sl, comicNarr, comicBub)
+		theme, directive, ordered, comicNarr, comicBub = script.composition(sl, theme, comicNarr, comicBub)
+		if len(script.pages) > 0 && !ordered {
+			mode = "pure-image"
+		}
 		if directive != "" {
 			extraParts = append(extraParts, directive)
 		}
@@ -2795,7 +2812,7 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int, coverAn
 	if isNovel && b.NovelBible != nil {
 		novelSpecs, anchorBlock := script.slideAssets(b.NovelBible, sl, sIdx, firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
 		slideSpecs = append(slideSpecs, novelSpecs...)
-		if anchorBlock != "" {
+		if anchorBlock != "" && (!ordered || override != "") {
 			extraParts = append(extraParts, anchorBlock)
 		}
 	} else if slideShouldUseIPRef(b, sl, sIdx, len(it.PlanSlides), hasIPRefs) {
@@ -2834,12 +2851,9 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int, coverAn
 		}
 	}
 	slotIdx := sIdx
-	theme := effectiveSlideThemeForGeneration(sl, sIdx, len(it.PlanSlides), it.Topic, b.WorkflowKind)
-	if len(script.pages) > 0 {
-		theme = script.visualTheme(sIdx, slideUnifiedTheme(sl))
-	}
 	return generateItem{
-		SuppressGraphicTextSuffix: isNovel && !b.VisualConfig.ComicGraphicText,
+		orderedComicText:          ordered && override == "",
+		SuppressGraphicTextSuffix: isNovel && mode != "graphic-text",
 		customSlidePrompt:         override != "",
 		Theme:                     firstStr(override, theme),
 		Text:                      "", // unified into Theme so prompt.Build assembles structured fields like Create tab (#307)

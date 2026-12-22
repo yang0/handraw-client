@@ -52,7 +52,7 @@ func TestOwnPublishedResourcesAreNotDuplicated(t *testing.T) {
 		}
 	}
 	put("style", "mine:rid-style", "rid-style", "暖纸手绘", resources.Style{Number: "MY-S-001", GroupCode: "MY",
-		NameZh: "暖纸手绘", GenerationName: "暖纸手绘", Traits: "纸质肌理与细线描", Source: "mine"})
+		NameZh: "暖纸手绘", GenerationName: "暖纸手绘", Traits: "水墨长卷（只参考风格，不要出现原作角色）。纸质肌理与细线描", Source: "mine"})
 	put("style", "mine:rid-two", "rid-two", "原名画风", resources.Style{Number: "MY-S-002", GroupCode: "MY",
 		NameZh: "原名画风", GenerationName: "原名画风", Traits: "蜡笔叠色", Source: "mine"})
 	put(publishStateKind, "mine:rid-two", "", "原名画风", map[string]any{"code": "USR-S200", "status": "approved"})
@@ -173,7 +173,7 @@ func TestOwnPublishedResourcesAreNotDuplicated(t *testing.T) {
 		Decision map[string]any  `json:"decision"`
 	}
 	rr = doReq(t, h, srv.Token, http.MethodGet, "/api/resources/styles/USR-S100", nil)
-	if err := json.Unmarshal(rr.Body.Bytes(), &detail); err != nil || detail.Style.Number != "MY-S-001" || detail.Style.Traits == "" {
+	if err := json.Unmarshal(rr.Body.Bytes(), &detail); err != nil || detail.Style.Number != "USR-S100" || detail.Style.Traits == "" {
 		t.Fatalf("own community style detail must resolve to local copy with prompt: %v %s", err, rr.Body.String())
 	}
 	if hidden, _ := detail.Decision["promptHidden"].(bool); hidden {
@@ -185,6 +185,20 @@ func TestOwnPublishedResourcesAreNotDuplicated(t *testing.T) {
 	}
 	if hidden, _ := detail.Decision["promptHidden"].(bool); !hidden {
 		t.Fatalf("other user's style must report promptHidden: %s", rr.Body.String())
+	}
+
+	rr = doReq(t, h, srv.Token, http.MethodPost, "/api/prompt", map[string]any{"style": "USR-S100", "theme": "山水", "layout": "USR-L100"})
+	var built struct {
+		Result struct {
+			Primary string `json:"primary"`
+			StyleID string `json:"styleId"`
+			Tags    string `json:"tags"`
+		} `json:"result"`
+		Preview map[string]string `json:"preview"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &built); err != nil || built.Result.StyleID != "USR-S100" || !strings.Contains(built.Result.Tags, "USR-S100") ||
+		built.Preview["localStyleId"] != "MY-S-001" || !strings.Contains(built.Result.Primary, "水墨长卷（只参考风格，不要出现原作角色）") {
+		t.Fatalf("lost custom traits or alias: %s", rr.Body.String())
 	}
 
 	// Own community codes are not treated as protected when building prompts.

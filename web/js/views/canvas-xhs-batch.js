@@ -6,7 +6,7 @@ import { preflightGeneratePermissions } from "../economy.js";
 import { openSharedSkillPickerModal } from "../skills-ui.js";
 import { extractVideoConfigFromNode } from "./canvas-novel-video.js";
 import { buildGroupedModelSelect } from "./create.js";
-import { RATIOS, isComicStoryboardLayout, openResourceDialog, randomFreeStyleCode, randomFreeStyleCodes, readModelPref, resourceId, resourceName, writeModelPref } from "./studio-controls.js";
+import { RATIOS, isComicStoryboardLayout, openResourceDialog, randomFreeStyleCode, randomFreeStyleCodes, readModelPref, resourceDisplayCode, resourceId, resourceName, writeModelPref } from "./studio-controls.js";
 import {
   buildNovelBibleFromNode,
   normalizeNovelCharacterItem,
@@ -380,7 +380,7 @@ export function createXhsBatchController({
   function findStyleObj(code) {
     if (!code) return null;
     const key = String(code).trim().toUpperCase();
-    return (catalog?.styles || []).find((s) => String(resourceId(s) || "").toUpperCase() === key) || null;
+    return (catalog?.styles || []).find(s => String(resourceId(s)).toUpperCase() === key || resourceDisplayCode(s).toUpperCase() === key) || null;
   }
 
   function findLayoutObj(code) {
@@ -404,12 +404,13 @@ export function createXhsBatchController({
   function renderStyleChip(code, { size = "sm", reason = "", onRemove = null, onClick = null, modelRef = "" } = {}) {
     const st = findStyleObj(code);
     const name = st ? resourceName(st) : "";
+    const displayCode = resourceDisplayCode(st) || code;
     const imgSrc = st?.image ? packImg(st.image, 160) : "";
     const warn = modelRef ? styleModelCompatibilityWarning(code, modelRef) : "";
     const tag = onClick ? "button" : "div";
     const attrs = {
       class: `pc-xhs-style-chip is-${size}` + (onClick ? " is-clickable" : "") + (warn ? " is-warn" : ""),
-      title: [code, name, warn ? `⚠ ${warn}` : "", reason].filter(Boolean).join(" · "),
+      title: [displayCode, resourceId(st) && resourceId(st) !== displayCode ? "本地 " + resourceId(st) : "", name, warn ? `⚠ ${warn}` : "", reason].filter(Boolean).join(" · "),
     };
     if (onClick) {
       attrs.type = "button";
@@ -419,8 +420,8 @@ export function createXhsBatchController({
       ? el("img", { class: "pc-xhs-style-thumb", src: imgSrc, alt: name || code, loading: "lazy" })
       : el("span", { class: "pc-xhs-style-thumb is-placeholder" }, "🎨");
     const subText = warn
-      ? `${code} · ⚠ ${warn}`
-      : (reason ? `${code} · ${reason}` : code);
+      ? `${displayCode} · ⚠ ${warn}`
+      : (reason ? `${displayCode} · ${reason}` : displayCode);
     const textCol = el("div", { class: "pc-xhs-style-meta" },
       el("strong", null, name || code || "未选择"),
       el("span", { class: "muted mono" + (warn ? " pc-xhs-warn-txt" : "") }, subText)
@@ -3713,7 +3714,7 @@ export function createXhsBatchController({
             el("div", { class: "xhs-studio-rail-meta" },
               el("span", { class: "badge " + tm.cls, style: { fontSize: "10px", padding: "0 5px" } }, tm.label),
               el("span", { class: "muted mono", style: { fontSize: "10.5px" } }, `${doneImgs.length}/${it.planSlides.length || it.imageCount}图`),
-              styleCode ? el("span", { class: "muted mono", style: { fontSize: "10.5px" } }, styleCode) : null
+              styleCode ? el("span", { class: "muted mono", style: { fontSize: "10.5px" } }, resourceDisplayCode(findStyleObj(styleCode)) || styleCode) : null
             )
           )
         ));

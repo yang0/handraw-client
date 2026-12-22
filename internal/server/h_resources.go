@@ -443,7 +443,12 @@ func (s *Server) resStyle(w http.ResponseWriter, r *http.Request) (any, error) {
 	// overrides take precedence over bundled static styles (#211).
 	if st, ok := p.Style(id); ok && (st.Source == "mine" || !strings.EqualFold(id, rawID)) {
 		model := r.URL.Query().Get("model")
-		return map[string]any{"style": st, "decision": promptDecision(s, p, model, st)}, nil
+		decision := promptDecision(s, p, model, st)
+		if !strings.EqualFold(id, rawID) {
+			st.Number = rawID
+			return map[string]any{"style": st, "decision": decision, "localStyleId": id}, nil
+		}
+		return map[string]any{"style": st, "decision": decision}, nil
 	}
 	if cst, ok := s.findCommunityStyle(r.Context(), id); ok {
 		if !cst.PromptHidden && !cst.SiteModelOnly {

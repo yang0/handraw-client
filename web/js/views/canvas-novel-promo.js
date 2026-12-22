@@ -10344,11 +10344,11 @@ export function createNovelPromoController({
     }), el("span", null, label));
     const comicParamsRow = el("div", { class: "pc-comic-param-row col", style: { gap: "6px", alignItems: "stretch" } },
       el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
-        comicOption("comicNarration", Boolean(node.comicNarration), "旁白框", "按改写稿原文绘制旁白框"),
+        comicOption("comicNarration", Boolean(node.comicNarration), "旁白", "在主题中按原文保留旁白"),
         comicOption("comicBubble", node.comicBubble !== false, "对白与音效", "对白气泡指向说话人，音效字靠近发声动作"),
-        comicOption("comicGraphicText", node.comicGraphicText === true, "图文模式", "开启后附加通用图文排版和自动配文指令")
+        comicOption("comicGraphicText", node.comicGraphicText === true, "图文模式", "有配字的改写稿按原文顺序显示，开启后追加图文模式提示词")
       ),
-      el("small", { class: "muted" }, "图文模式默认关闭。改写稿原文由旁白框、对白与音效开关单独控制。")
+      el("small", { class: "muted" }, "旁白、对白和音效按原稿顺序入画。图文模式控制是否追加图文排版提示词。")
     );
 
     const bNodeForDir = findConnectedNode(node.id, "novel_bible");

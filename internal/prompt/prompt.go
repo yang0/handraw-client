@@ -230,6 +230,7 @@ func merge(r, over Rules) Rules {
 
 // Input is one prompt request. Fields mirror prompt_style.py's arguments.
 type Input struct {
+	OrderedComicText bool `json:"-"` // script lettering is the entire theme
 	Style    string `json:"style"`
 	Style2   string `json:"style2,omitempty"` // fusion: second style (client extension)
 	Layout   string `json:"layout"`
@@ -355,7 +356,9 @@ func Resolve(p *resources.Pack, r Rules, model string, s resources.Style) Decisi
 	}
 	na := orDefault(entry["name_activation"], "unknown")
 	ta := orDefault(entry["traits_activation"], "unknown")
-	keepRaw := false
+	// Self-authored style notes can include exclusions in the very same
+	// sentence as the reference. Do not drop that entire sentence.
+	keepRaw := s.Source == "mine"
 	for _, k := range r.KeepRawStyles {
 		if k == s.Number {
 			keepRaw = true
@@ -486,6 +489,9 @@ func resolveColor(p *resources.Pack, q string) (colorInfo, error) {
 // then appends client extensions (tone, mood, fusion, extra) which the Skill
 // does not have; with those empty the output equals the Skill's.
 func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
+	if in.OrderedComicText {
+		in.Language = "zh"
+	}
 	res := Result{Labels: []string{}}
 	if in.Mode == "" {
 		in.Mode = "pure-image"
@@ -575,7 +581,11 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 			layoutPrompt = l.Description
 		}
 		if lang == "zh" {
-			parts = []string{"图型：" + l.Name + "。", "主题：" + in.Theme + "。", "排版要求：" + layoutPrompt}
+			parts = []string{"图型：" + l.Name + "。"}
+			if !in.OrderedComicText {
+				parts = append(parts, "主题："+in.Theme+"。")
+			}
+			parts = append(parts, "排版要求："+layoutPrompt)
 		} else {
 			name := l.NameEn
 			if name == "" {
@@ -596,7 +606,7 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 			if lang == "zh" {
 				parts = append(parts, fmt.Sprintf("风格名称：%s。参考作者/风格名称：%s。", style.GenerationName, style.Reference))
 				if d.Traits != "" {
-					parts = append(parts, "核心风格特征："+d.Traits+"。")
+					parts = append(parts, "核心风格特征："+strings.TrimRight(d.Traits, "。")+"。")
 				}
 				if biasGuard {
 					parts = append(parts, "主体忠实约束：画风仅控制笔触、线条、配色与材质肌理，画面中的人物性别、身份、年龄、服饰与场景必须严格以「主题」及所附参考图为准，严禁擅自混入风格例图中与主题或参考图无关的人物、动物或场景。")
@@ -625,10 +635,17 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 		}
 		if lang == "zh" {
 			if extraZh != "" {
-				parts = append(parts, "；"+extraZh)
+				if in.OrderedComicText {
+					parts = append(parts, extraZh)
+				} else {
+					parts = append(parts, "；"+extraZh)
+				}
 			}
 		} else if extraEn != "" {
 			parts = append(parts, extraEn+".")
+		}
+		if in.OrderedComicText {
+			return orderedComicResult(res, strings.Join(parts, "")+extZh, in, r), nil
 		}
 		if isComic {
 			if cTags := ComicStoryboardTags(r, in.ComicNarration, in.ComicBubble); cTags != "" {
@@ -680,6 +697,9 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 		redZh, redEn = r.RedrawZh, " "+r.RedrawEn
 	}
 	if style == nil {
+		if in.OrderedComicText {
+			return orderedComicResult(res, color.PromptZh+zhX+extZh, in, r), nil
+		}
 		res.Zh = fmt.Sprintf("%s主题：%s。%s%s%s", color.PromptZh, in.Theme, zhX, redZh, suffix) + extZh
 		res.En = fmt.Sprintf("%s Theme: %s.%s%s%s", color.PromptEn, in.Theme, enX, redEn, suffix) + extEn
 		res.Language = DetectLanguage(in.Theme)
@@ -693,7 +713,7 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 	res.ReferenceImage = d.ReferencePath
 	traitsZh, traitsEn := "", ""
 	if d.Traits != "" {
-		traitsZh = "核心风格特征：" + d.Traits + "。"
+		traitsZh = "核心风格特征：" + strings.TrimRight(d.Traits, "。") + "。"
 		traitsEn = " Core style traits: " + d.Traits + "."
 	}
 	if StyleHasSubjectBias(style.GenerationName, style.Traits) {
@@ -714,12 +734,34 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 	if color != nil {
 		colZh, colEn = color.PromptZh, " "+color.PromptEn
 	}
+	if in.OrderedComicText {
+		prefix := fmt.Sprintf("风格名称：%s。%s参考作者/风格名称：%s。", style.GenerationName, colZh, style.Reference)
+		return orderedComicResult(res, prefix+traitsZh+refZh+zhX+extZh, in, r), nil
+	}
 	res.Zh = fmt.Sprintf("风格名称：%s。%s主题：%s。参考作者/风格名称：%s。%s%s%s%s%s", style.GenerationName, colZh, in.Theme, style.Reference, traitsZh, refZh, zhX, redZh, suffix) + extZh
 	res.En = fmt.Sprintf("Style name: %s.%s Theme: %s. Reference author/style name: %s.%s%s%s%s%s", style.GenerationName, colEn, in.Theme, style.Reference, traitsEn, refEn, enX, redEn, suffix) + extEn
 	res.Language = DetectLanguage(in.Theme)
 	res.Primary = pick(res)
 	res.Tags = tags(res)
 	return res, nil
+}
+
+const ComicReadingOrder = "按顺序显示主题中的文字。"
+
+// ComicTextBlock keeps the actual words separate from layout/style directions.
+func ComicTextBlock(text string) string {
+	return "主题：" + text + "\n\n" + ComicReadingOrder
+}
+
+func orderedComicResult(res Result, prefix string, in Input, r Rules) Result {
+	res.Language = "zh"
+	res.GraphicText = in.Mode == "graphic-text" && !in.SuppressGraphicTextSuffix
+	res.Zh = strings.TrimSpace(prefix + "\n\n" + ComicTextBlock(in.Theme))
+	if res.GraphicText && r.GraphicTextSuffix != "" {
+		res.Zh += "\n\n" + r.GraphicTextSuffix
+	}
+	res.Primary, res.Tags = res.Zh, tags(res)
+	return res
 }
 
 // ForGeneration rewrites a prompt for direct API use: the "please upload

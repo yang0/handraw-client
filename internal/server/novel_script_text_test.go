@@ -51,7 +51,7 @@ func TestNovelScriptLettering(t *testing.T) {
 		t.Fatal(narr)
 	}
 	dlg, n, b := page.instruction(false, true)
-	if n || !b || strings.Count(dlg, "图文一体，文字参与构图。") != 1 || !strings.Contains(dlg, "看清楚") || strings.Contains(dlg, "他的手在发抖。") {
+	if n || !b || strings.Contains(dlg, "文字参与构图") || !strings.Contains(dlg, "看清楚") || strings.Contains(dlg, "他的手在发抖。") {
 		t.Fatal(dlg)
 	}
 	page.Count, page.Slide.Index = 4, 1
@@ -67,6 +67,18 @@ func TestNovelScriptLettering(t *testing.T) {
 	}
 }
 
+func TestNovelScriptReferenceKeys(t *testing.T) {
+	raw := "图型：对角切割。画幅：3:4\n\n" + prompt.ComicTextBlock("我听见门响了。\n音效字：「砰！」") + "\n\n图文后缀"
+	keys := comicReferenceKeys([]RunRefMeta{{Label: "阿青", Note: "跑过长廊"}, {Label: "小林", Note: "推开殿门"}})
+	bound := withComicReferences(raw, keys)
+	if !strings.Contains(bound, "图1=阿青、图2=小林\n\n主题：") || strings.Contains(bound, "长廊") || strings.Contains(bound, "殿门") || !strings.HasSuffix(bound, "图文后缀") {
+		t.Fatal(bound)
+	}
+	if withComicReferences(bound, keys) != bound || withComicReferences(bound, "") != raw {
+		t.Fatal("reference mapping changed the original prompt on retry")
+	}
+}
+
 func TestNovelScriptPromptOverrideKeepsCast(t *testing.T) {
 	b := &XHSBatchDoc{WorkflowKind: WorkflowKindNovelPromo, VisualConfig: BatchVisualConfig{IPRefMode: IPRefModeAll},
 		NovelBible: NormalizeNovelBible(&NovelBible{Characters: []NovelCharacter{
@@ -76,6 +88,11 @@ func TestNovelScriptPromptOverrideKeepsCast(t *testing.T) {
 		{Theme: "拍下回执", CharacterIDs: []string{"lin"}, PromptOverride: "窗口特写"},
 	}}
 	item := buildSlideGenerateItem(b, it, 0, "")
+	it.PlanSlides[0].PromptOverride = ""
+	auto := buildSlideGenerateItem(b, it, 0, "")
+	if !auto.orderedComicText || len(auto.Refs) != 1 || auto.Extra != "" || strings.Contains(auto.Theme, "拍下回执") || strings.Contains(auto.Theme, "浅色风衣") {
+		t.Fatalf("visual details leaked into lettering or reference lost: %+v", auto)
+	}
 	if !item.customSlidePrompt || item.Theme != "窗口特写" || len(item.Refs) != 1 || item.Refs[0] != "lin.png" || !strings.Contains(item.Extra, "浅色风衣") || strings.Contains(item.Extra, "三个小时") {
 		t.Fatalf("wrong prompt or cast binding: %+v", item)
 	}
@@ -127,10 +144,9 @@ func TestNovelScriptPreviewAndGeneration(t *testing.T) {
 		t.Fatalf("%+v", first)
 	}
 	doc.VisualConfig.ComicGraphicText = true
-	if on := buildSlideGenerateItem(&doc, doc.Items[0], 0, ""); on.Mode != "graphic-text" || on.SuppressGraphicTextSuffix || !strings.Contains(on.Extra, "啪！") {
+	if on := buildSlideGenerateItem(&doc, doc.Items[0], 0, ""); on.Mode != "graphic-text" || on.SuppressGraphicTextSuffix || !strings.Contains(on.Theme, "啪！") || on.Extra != "" {
 		t.Fatalf("%+v", on)
 	}
-	doc.VisualConfig.ComicGraphicText = false
 	r.mu.Lock()
 	err = r.saveDocLocked(&doc)
 	r.mu.Unlock()
@@ -139,26 +155,25 @@ func TestNovelScriptPreviewAndGeneration(t *testing.T) {
 	}
 	h := srv.Handler()
 	preview := doReq(t, h, srv.Token, http.MethodPost, "/api/prompt", map[string]any{
-		"mode": "pure-image", "style": "FA-002", "theme": first.Theme, "layout": "SB-002", "comicNarration": true, "comicBubble": true,
-		"suppressGraphicTextSuffix": true, "novelPage": novelPageCopy{Source: letteringFixture, Count: 2, Slide: doc.Items[0].PlanSlides[0]},
+		"mode": "graphic-text", "style": "FA-002", "theme": doc.Items[0].PlanSlides[0].Theme, "layout": "SB-002", "comicNarration": true, "comicBubble": true,
+		"suppressGraphicTextSuffix": false, "novelPage": novelPageCopy{Source: letteringFixture, Count: 2, Slide: doc.Items[0].PlanSlides[0]},
 	})
 	check := func(body string) {
 		t.Helper()
-		if strings.Count(body, eventMarker) != 1 || !strings.Contains(body, eventMarker+"我等了三个小时；他的手在发抖") {
-			t.Fatalf("missing or duplicate visual subject: %s", body)
+		theme := "主题：我等了三个小时。\n音效字：「啪！」\n对白气泡（指向林遥）：「看清楚，十六点五十二分。」\n对白气泡（指向办事员）：「你确定？」\n他的手在发抖。\n\n按顺序显示主题中的文字。"
+		suffix := srv.Rules().GraphicTextSuffix
+		if !strings.HasSuffix(body, theme+"\n\n"+suffix) || strings.Count(body, "按顺序显示主题中的文字。") != 1 || strings.Count(body, suffix) != 1 {
+			t.Fatalf("wrong comic text order or suffix: %s", body)
 		}
-		if n := strings.Count(body, "画面可服务于旁白做适当增改。"); n != 1 {
-			t.Fatalf("expected one visual adjustment instruction, got %d", n)
-		}
-		for _, word := range []string{"旁白：「我等了三个小时。」", "音效字：「啪！」", "对白气泡（指向林遥）：「看清楚，十六点五十二分。」", "办事员）：「你确定？」", "他的手在发抖。"} {
-			if !strings.Contains(body, word) {
-				t.Fatalf("missing %q in %s", word, body)
+		last := -1
+		for _, part := range []string{"图型：", "排版要求：", "风格名称：", "主题：我等了"} {
+			if pos := strings.Index(body, part); pos <= last {
+				t.Fatalf("wrong position of %q in %s", part, body)
+			} else {
+				last = pos
 			}
 		}
-		if strings.Count(body, "图文一体，文字参与构图。") != 1 {
-			t.Fatalf("expected exactly one text composition instruction: %s", body)
-		}
-		for _, word := range []string{"旁白框", "滋啦", "旧稿声", "压低声音", "手拍桌子", "[旁白]", "[SFX]", "图文模式：", "封面主卡", "悬念封面", "旁白用独立矩形框", "长句可分框换行"} {
+		for _, word := range []string{eventMarker, "旁白：", "拍下回执", "本页必须画出的文字", "画面可服务", "旁白框", "滋啦", "旧稿声", "压低声音", "手拍桌子", "[旁白]", "[SFX]", "封面主卡", "悬念封面"} {
 			if strings.Contains(body, word) {
 				t.Fatalf("unexpected %q in %s", word, body)
 			}
