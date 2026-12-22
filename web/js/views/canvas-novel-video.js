@@ -1272,7 +1272,7 @@ export function createNovelVideoController({
     }
     const targets = items.filter((it) => it.status === "done" || it.status === "partial");
     if (!targets.length) {
-      toast("暂无已完成配图的分集，请先在「4. 漫画推文导演台」生成配图");
+      toast("暂无已完成配图的分集，请先在「分镜审稿与出图」节点生成配图");
       return;
     }
     let okCnt = 0;
@@ -1291,7 +1291,7 @@ export function createNovelVideoController({
     const bibleNode = findUpstreamBibleNode(dirNode);
     const batchId = String(dirNode?.batchId || "");
     if (!batchId) {
-      toast("请先在左侧「4. 漫画推文导演台」生成分镜与配图，再打开漫剧视频台");
+      toast("请先在左侧「分镜审稿与出图」节点生成分镜与配图，再打开漫剧视频台");
       return;
     }
     let detail = xhsBatch?.getBatchDetail?.(batchId) || null;
@@ -2546,7 +2546,7 @@ export function createNovelVideoController({
       );
     } else {
       epRow = el("div", { class: "muted", style: { fontSize: "11.5px", padding: "4px 2px" } },
-        dirNode ? "⏳ 等待上游「4. 漫画推文导演台」出图完成后即可一键合成 60fps 有声漫视频" : "🔗 请将左侧「4. 漫画推文导演台」连入本节点"
+        dirNode ? "⏳ 等待上游「4. 分镜审稿与出图」出图完成后即可一键合成 60fps 有声漫视频" : "🔗 请将左侧「4. 分镜审稿与出图」连入本节点"
       );
     }
 

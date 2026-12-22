@@ -43,7 +43,7 @@ export const NOVEL_PROMO_NODE_ENTRIES = [
   },
   {
     type: "novel_director",
-    name: "🎬 漫画推文导演台",
+    name: "🎬 分镜审稿与出图",
     group: "小说推文",
     detail: "支持漫画分镜、社媒卡、信息图混合编排，独立选择分镜文字模型与生图厂商模型，导出套图或竖版条漫长图",
     in: true,
@@ -925,7 +925,7 @@ export function normalizeNovelPromoNode(n, catalog) {
     const validStrategies = NOVEL_FORMAT_STRATEGIES.map((s) => s.id);
     return {
       ...n,
-      title: n.title || "3. 漫画推文导演台",
+      title: n.title || "3. 分镜审稿与出图",
       batchId: String(n.batchId || ""),
       gateMode: ["plan_first", "plan_each", "canary", "auto"].includes(n.gateMode) ? n.gateMode : "plan_first",
       formatStrategy: validStrategies.includes(n.formatStrategy) ? n.formatStrategy : "hybrid_promo",
@@ -4841,7 +4841,7 @@ export function createNovelPromoController({
             : null,
           node.aiPacingReason
             ? el("div", { class: "pc-novel-pacing-note" }, `✨ AI 推荐说明：${node.aiPacingReason}`)
-            : (!node.aiStoryCore ? el("span", { class: "muted", style: { fontSize: "12px" } }, "每集大纲将直接送入右侧「角色与场景设定 + 漫画推文导演台」生成分镜，可在此逐集精修开场钩子、因果细纲、阶段兑现与断章悬念。") : null)
+            : (!node.aiStoryCore ? el("span", { class: "muted", style: { fontSize: "12px" } }, "每集大纲将直接送入右侧「角色与场景设定 + 分镜审稿与出图」生成分镜，可在此逐集精修开场钩子、因果细纲、阶段兑现与断章悬念。") : null)
         ),
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
           el("button", {
@@ -5718,7 +5718,7 @@ export function createNovelPromoController({
           dir = normalizeNovelPromoNode({
             id: shortId("novel_dir"),
             type: "novel_director",
-            title: "4. 漫画推文导演台",
+            title: "4. 分镜审稿与出图",
             x: Number(bib.x || baseX + 776) + 388,
             y: baseY,
             formatStrategy: "hybrid_promo",
@@ -10468,11 +10468,10 @@ export function createNovelPromoController({
     }
 
     if (!isRunning) {
-      const firstPlan = !node.batchId && (node.gateMode || "plan_first") === "plan_first";
       actions.appendChild(el("button", {
         type: "button",
-        class: "btn btn-sm" + (firstPlan ? " btn-primary" : ""),
-        title: "仅规划脚本，已有分镜可选择保留或覆盖",
+        class: "btn btn-sm btn-primary",
+        title: "规划或重新规划分镜脚本，完成后可进入审片台出图",
         onClick: () => xhsBatch.planDirectorScripts(node),
       }, "🎬 规划分镜"));
     }
@@ -14065,7 +14064,7 @@ export function createNovelPromoController({
       const live = director?.batchId ? xhsBatch.getBatchDetail(director.batchId) : null;
       return chapterMovieCard(director, bible, live, focusNodeInViewport, async () => {
         if (await xhsBatch.refreshBatchDetail?.(director.batchId, true)) renderWorkspace();
-      });
+      }, node, (videoNode, topicId) => novelVideo.openNovelVideoStudioModal(videoNode, topicId));
     },
     openNovelVideoStudioModal: (...args) => novelVideo.openNovelVideoStudioModal(...args),
     openBibleReviewStudio,

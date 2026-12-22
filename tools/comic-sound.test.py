@@ -82,7 +82,12 @@ with sync_playwright() as pw:
       const ctrl=createNovelPromoController({state,catalog:{styles:[],layouts:[]},modRes:{},recordEdit(){},renderWorkspace(){},xhsBatch:{getBatchDetail:()=>({batch:{id:'batch',status:'paused_plan_review',items:[{id:'ep',topic:'渡船',planSlides:[]}]},stats:{done:0,partial:0,enabled:1,totalImages:2,doneImages:1}})}});
       root.append(...ctrl.renderNovelDirectorNodeBody(dir));
     }""")
-    p.get_by_text("配音与视频", exact=True).click()
+    expect(p.get_by_text("配音与视频", exact=True)).to_have_count(0)
+    expect(p.get_by_role("button", name="🎬 打开漫剧视频台", exact=True)).to_have_count(1)
+    p.evaluate("""async () => {
+      const {openComicSound}=await import('/js/views/comic-sound.js');
+      openComicSound({batchId:'batch',topicId:'ep',kitId:'kit1'});
+    }""")
     expect(dlg.get_by_text("合成视频", exact=True)).to_be_disabled()
     assert p.evaluate("requested.kitId==='kit1' && requested.topicId==='ep'")
     dlg.get_by_text("上次生成的配音与视频").click()
@@ -141,8 +146,7 @@ with sync_playwright() as pw:
         ctx:{},modRes:{},recordEdit(){},renderWorkspace(){}});
       await review.openReviewStudio('batch','ep2',testState.graph.nodes[0]);
     }""")
-    p.locator(".xhs-studio-head-right .cs-launch").click()
-    expect(dlg.get_by_text("合成音频", exact=True)).to_be_visible()
-    assert p.evaluate("requested.topicId==='ep2'")
+    expect(p.locator(".xhs-studio-head-right .cs-launch")).to_have_count(0)
+    expect(p.get_by_text("配音与视频", exact=True)).to_have_count(0)
     assert not errors, errors
     print("comic sound UI passed")

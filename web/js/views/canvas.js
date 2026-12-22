@@ -2896,7 +2896,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         { type: "novel_book", label: "📚 小说导入与管理", hint: "导入全书 / 管理书库与章节" },
         { type: "novel_source", label: "📖 本章原文与分集", hint: "拆解本章推文分集大纲" },
         { type: "novel_bible", label: "🎭 角色与场景设定", hint: "人物/道具/场景定妆锁脸" },
-        { type: "novel_director", label: "🎬 漫画推文导演台", hint: "分镜脚本与整集出图" },
+        { type: "novel_director", label: "🎬 分镜审稿与出图", hint: "分镜脚本与整集出图" },
         { type: "novel_video", label: "🎞️ 漫剧视频合成", hint: "多角色配音与 9:16 动态漫" },
         { type: "reference", label: "🖼️ 参考图", hint: "挂载统一角色或风格参考图" },
       ];
@@ -3213,7 +3213,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (n.type === "novel_book") return n.title || "小说导入与管理";
     if (n.type === "novel_source") return n.title || "本章原文与分集";
     if (n.type === "novel_bible") return n.title || "角色与场景设定";
-    if (n.type === "novel_director") return n.title || "漫画推文导演台";
+    if (n.type === "novel_director") return n.title || "分镜审稿与出图";
     if (n.type === "novel_video") return n.title || "漫剧视频合成";
     return n.type;
   }
@@ -3260,12 +3260,12 @@ export async function renderCanvas(host, ctx, params = {}) {
       if (t === "novel_source") {
         return [
           { type: "novel_bible", label: "🎭 角色与场景设定", hint: "提取并锁定人物/道具/场景定妆", recommended: true },
-          { type: "novel_director", label: "🎬 漫画推文导演台", hint: "直接提供分集推文大纲" },
+          { type: "novel_director", label: "🎬 分镜审稿与出图", hint: "直接提供分集推文大纲" },
         ];
       }
       if (t === "novel_bible") {
         return [
-          { type: "novel_director", label: "🎬 漫画推文导演台", hint: "按镜注入在场参考图与锚点词", recommended: true },
+          { type: "novel_director", label: "🎬 分镜审稿与出图", hint: "按镜注入在场参考图与锚点词", recommended: true },
         ];
       }
       if (t === "novel_director") {
@@ -3331,7 +3331,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
     if (t === "novel_video") {
       return [
-        { type: "novel_director", label: "🎬 漫画推文导演台", hint: "提供分集漫剧成图与角色定妆", recommended: true },
+        { type: "novel_director", label: "🎬 分镜审稿与出图", hint: "提供分集漫剧成图与角色定妆", recommended: true },
       ];
     }
     return [];
@@ -4054,15 +4054,15 @@ export async function renderCanvas(host, ctx, params = {}) {
       if (fromNode.type !== "novel_source") return "角色与场景设定节点仅接收「本章原文与分集」节点";
     } else if (toNode.type === "novel_director") {
       if (!["novel_source", "novel_bible", "reference", "copy", "parameters"].includes(fromNode.type)) {
-        return "漫画推文导演台仅接收本章原文、角色与场景设定、参考图、参数或文案节点";
+        return "分镜审稿与出图仅接收本章原文、角色与场景设定、参考图、参数或文案节点";
       }
     } else if (toNode.type === "novel_video") {
-      if (fromNode.type !== "novel_director") return "漫剧视频合成节点仅接收「漫画推文导演台」节点";
+      if (fromNode.type !== "novel_director") return "漫剧视频合成节点仅接收「分镜审稿与出图」节点";
     } else if (fromNode.type === "novel_book" || fromNode.type === "novel_source" || fromNode.type === "novel_bible" || fromNode.type === "novel_director" || fromNode.type === "novel_video") {
       if (fromNode.type === "novel_book") return "小说导入与管理节点请连接到「本章原文与分集」节点";
-      if (fromNode.type === "novel_source") return "本章原文节点只能连到「角色与场景设定」或「漫画推文导演台」";
-      if (fromNode.type === "novel_bible") return "角色与场景设定节点只能连到「漫画推文导演台」";
-      if (fromNode.type === "novel_director") return "漫画推文导演台请连接到「漫剧视频合成」节点";
+      if (fromNode.type === "novel_source") return "本章原文节点只能连到「角色与场景设定」或「分镜审稿与出图」";
+      if (fromNode.type === "novel_bible") return "角色与场景设定节点只能连到「分镜审稿与出图」";
+      if (fromNode.type === "novel_director") return "分镜审稿与出图请连接到「漫剧视频合成」节点";
       return "漫剧视频合成节点已是流水线终点";
     } else if (toNode.type === "post") {
       if (fromNode.type !== "output" && fromNode.type !== "copy") return "笔记节点只接收「批量出图」和「文案生成」节点";
@@ -6278,7 +6278,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       : node.type === "novel_book" ? (node.title || "小说导入与管理")
       : node.type === "novel_source" ? (node.title || "本章原文与分集")
       : node.type === "novel_bible" ? (node.title || "角色与场景设定")
-      : node.type === "novel_director" ? (node.title || "漫画推文导演台")
+      : node.type === "novel_director" ? (node.title || "分镜审稿与出图")
       : node.type === "novel_video" ? (node.title || "漫剧视频合成")
       : (node.title || "批量出图");
 
@@ -8541,7 +8541,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       node = normalizeNovelPromoNode({
         id,
         type: "novel_director",
-        title: hasBook ? "4. 漫画推文导演台" : "3. 漫画推文导演台",
+        title: hasBook ? "4. 分镜审稿与出图" : "3. 分镜审稿与出图",
         style1: inheritedStyle,
         styleUserPicked: Boolean(inheritedStyle && (bibSrc?.styleUserPicked || bkSrc?.styleUserPicked || bkSrc?.style)),
         x,

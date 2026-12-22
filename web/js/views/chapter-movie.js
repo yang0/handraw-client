@@ -1,5 +1,4 @@
 import { api, el, localImg } from "../api.js";
-import { openComicSound } from "./comic-sound.js";
 
 // Keep the library link rather than persisting absolute MP3 paths in the graph.
 export function chapterStyle(project, kit, characters) {
@@ -50,7 +49,7 @@ export function connectChapterMovie(graph, req, fresh = false) {
   // Upgrade only the original three-node layout. Preserve custom boards and edits.
   if (graph.nodes.length !== 3 || !src.novelStudioRef || graph.nodes.some(n => n.id === "novel_video1") ||
       graph.edges.some(e => e.id === "e_chapter_movie")) return;
-  const video = { id: "novel_video1", type: "novel_video", title: "4. 配音与成片",
+  const video = { id: "novel_video1", type: "novel_video", title: "4. 漫剧视频合成",
     chapterMovie: true, autoRenderOnBatch: false, dialogueEnabled: true, fps: 30,
     x: director.x + 420, y: director.y };
   graph.nodes.push(video);
@@ -120,26 +119,34 @@ export function chapterVoiceList(bible, dialogue, editVoice) {
   return el("section", { class: "cm-section" }, el("strong", null, "角色音色"), list, player);
 }
 
-export function chapterMovieCard(director, bible, live, focus, refresh) {
+export function chapterMovieCard(director, bible, live, focus, refresh, videoNode, openVideoStudio) {
   const item = live?.batch?.items?.find(i => i.enabled !== false);
   const total = item?.planSlides?.length || 0;
   const done = Math.min(total, live?.stats?.doneImages || 0);
   const ready = total > 0 && done === total;
-  const target = { batchId: director?.batchId, topicId: item?.id, kitId: bible?.assetKitId };
-  const canOpen = !!(target.batchId && target.topicId && total);
-  const title = item?.videoPath ? "成片已生成" : ready ? "配图已齐，可以合成" : canOpen ? "可先合成配音" : "等待分镜";
-  const action = el("button", { type: "button", class: canOpen ? "btn btn-primary" : "btn", onClick: () =>
-    canOpen ? openComicSound(target, refresh) : focus?.(director?.id) },
-    !canOpen ? "查看分镜节点" : item?.videoPath ? "查看配音与成片" : "配音与视频");
+  const canOpen = Boolean(videoNode && director?.batchId && total);
+  const title = item?.videoPath ? "成片已生成" : ready ? "配图已齐，可以合成" : total ? "等待分镜出图" : "等待分镜";
+  const action = el("button", {
+    type: "button",
+    class: canOpen ? "btn btn-primary" : "btn",
+    title: canOpen ? "打开漫剧视频台，配置配音、音效、背景音乐并合成 MP4" : "先在分镜审稿与出图节点完成分镜规划",
+    onClick: () => {
+      if (!canOpen) {
+        focus?.(director?.id);
+        return;
+      }
+      openVideoStudio?.(videoNode, item?.id || "");
+    },
+  }, !canOpen ? "查看分镜节点" : item?.videoPath ? "查看漫剧视频台" : "🎬 打开漫剧视频台");
   action.disabled = !canOpen && !director;
   const stage = (label, value, ok) => el("div", { class: "cm-stage" + (ok ? " is-ready" : "") },
     el("span", null, label), el("strong", null, value));
   return [el("section", { class: "cm-output" },
     el("div", { class: "cm-head" }, el("strong", null, title), el("small", null, "竖屏 MP4")),
     stage("分镜配图", total ? done + " / " + total + " 张" : "待规划", ready),
-    stage("旁白与对白", canOpen ? "按改写稿配音" : "等待分镜", canOpen),
-    el("p", null, !canOpen ? "先规划分镜，审稿后确认出图。"
-      : ready ? "合成视频时自动配音，已有的完整音轨会直接复用。"
-      : "可先合成 MP3，补齐剩余 " + (total - done) + " 张图后再合成视频。"),
+    stage("配音、音效与视频", canOpen ? "在漫剧视频台完成" : "等待分镜", canOpen),
+    el("p", null, !canOpen ? "先在分镜审稿与出图节点完成规划和出图。"
+      : ready ? "进入漫剧视频台，可配置角色配音、音效和背景音乐并导出 MP4。"
+      : "可以先查看配音设置，补齐分镜图片后再合成视频。"),
     action)];
 }
