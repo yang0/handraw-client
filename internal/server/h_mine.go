@@ -279,12 +279,21 @@ func promoteCachedResourceImage(raw string) string {
 	}
 	cacheRoot := filepath.Clean(appdir.Cache())
 	cleanP := filepath.Clean(p)
-	rel, err := filepath.Rel(cacheRoot, cleanP)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return p
+	rel, relErr := filepath.Rel(cacheRoot, cleanP)
+	if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		// Covers can originate from completed works or article uploads. Copy
+		// existing external files into the durable library before persisting.
+		// Previously only cache/ was promoted, so cleanup of works/ broke covers.
+		if !filepath.IsAbs(cleanP) {
+			return p
+		}
+		libraryRel, libraryErr := filepath.Rel(filepath.Clean(appdir.Library()), cleanP)
+		if libraryErr == nil && libraryRel != ".." && !strings.HasPrefix(libraryRel, ".."+string(filepath.Separator)) {
+			return p
+		}
 	}
 	data, err := os.ReadFile(cleanP)
-	if err != nil || len(data) == 0 {
+	if err != nil || len(data) == 0 || len(data) > 40<<20 {
 		return p
 	}
 	saved, err := saveUploadedBytes(data, filepath.Base(cleanP))

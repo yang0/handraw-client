@@ -689,15 +689,27 @@ func isDeletedTempTestPath(raw string) bool {
 		return false
 	}
 	for _, seg := range origSegs {
-		if strings.HasPrefix(seg, "Test") && len(seg) > 4 {
+		if isKnownTestOutputSegment(seg) {
 			return true
 		}
-		low := strings.ToLower(seg)
-		if strings.HasPrefix(low, "handraw-test-") ||
-			strings.HasPrefix(low, "hw") ||
-			low == "demo-vault" ||
-			low == "sync-test-vault" ||
-			low == "harness-vault" {
+	}
+	return false
+}
+
+func isKnownTestOutputSegment(seg string) bool {
+	low := strings.ToLower(strings.TrimSpace(seg))
+	return (len(seg) > 4 && (strings.HasPrefix(seg, "TestRun") || strings.HasPrefix(seg, "TestSite"))) ||
+		strings.HasPrefix(low, "handraw-test-") || strings.HasPrefix(low, "hw") ||
+		low == "demo-vault" || low == "sync-test-vault" || low == "harness-vault"
+}
+
+func isKnownTestOutputPath(raw string) bool {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return false
+	}
+	for _, seg := range strings.Split(strings.ReplaceAll(filepath.Clean(p), string(rune(92)), "/"), "/") {
+		if isKnownTestOutputSegment(seg) {
 			return true
 		}
 	}
@@ -737,7 +749,7 @@ func healPollutedSettings(s *Settings, probeLoopback func(addr string) bool) boo
 	}
 
 	defWorks := appdir.DefaultWorks()
-	if !strings.EqualFold(filepath.Clean(s.WorksDir), filepath.Clean(defWorks)) && isDeletedTempTestPath(s.WorksDir) {
+	if !strings.EqualFold(filepath.Clean(s.WorksDir), filepath.Clean(defWorks)) && isKnownTestOutputPath(s.WorksDir) {
 		s.WorksDir = defWorks
 		dirty = true
 	}
