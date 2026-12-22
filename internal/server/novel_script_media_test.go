@@ -149,3 +149,85 @@ func TestScriptMediaAudioBeforeImages(t *testing.T) {
 		t.Fatalf("stale media %+v", resp)
 	}
 }
+
+func TestScriptCustomVoiceMatchesAudition(t *testing.T) {
+	if _, err := resolveExternalMediaTool("ffmpeg"); err != nil {
+		t.Skip("requires ffmpeg")
+	}
+	srv, stop := setupTestServer(t, "")
+	defer stop()
+	t.Setenv("ARK_API_KEY", "test-ark")
+	t.Setenv("VOLC_API_KEY", "test-tts")
+	wav := makeShortToneWAVBytes(t, 240)
+	var mu sync.Mutex
+	var lines []string
+	var ark *httptest.Server
+	ark = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sample" {
+			_, _ = w.Write(wav)
+			return
+		}
+		var body struct{ Content []struct{ Text string } }
+		if e := json.NewDecoder(r.Body).Decode(&body); e != nil || len(body.Content) != 1 {
+			t.Error("invalid voice request")
+			http.Error(w, "bad", 400)
+			return
+		}
+		line := body.Content[0].Text
+		if strings.Contains(line, "故障测试") {
+			http.Error(w, "voice unavailable", 502)
+			return
+		}
+		mu.Lock()
+		lines = append(lines, line)
+		mu.Unlock()
+		fmt.Fprintf(w, `{"content":{"audios":[{"url":"%s/sample"}]}}`, ark.URL)
+	}))
+	defer ark.Close()
+	srv.volcArkAudioEndpoint = ark.URL
+	tts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("unexpected fallback to a preset")
+		http.Error(w, "unexpected", 500)
+	}))
+	defer tts.Close()
+	srv.volcTTSEndpoint = tts.URL
+	const voice = "声音清亮，语气坚定"
+	const sample = "我赶到的时候，船已经开了。"
+	h := srv.Handler()
+	audition := func(line string) int {
+		return doReq(t, h, srv.Token, "POST", "/api/canvas/novel/video/audition", map[string]any{
+			"audioEngine": "seed_audio_1_5", "voicePrompt": voice, "characterName": "林遥", "role": "character", "text": line,
+		}).Code
+	}
+	if audition("故障测试") == 200 {
+		t.Fatal("custom voice failure must not switch speakers")
+	}
+	if audition(sample) != 200 {
+		t.Fatal("audition failed")
+	}
+	source := "林遥（我；白衣）\n[画面] 码头\n[旁白] " + sample + "\n我：下一班几点出发？"
+	bible := scriptCast(&NovelBible{Characters: []NovelCharacter{{ID: "a", Name: "林遥", VoiceID: "old"}}},
+		&AssetKit{Characters: []NovelCharacter{{ID: "a", Name: "林遥", VoicePrompt: voice}}})
+	tl, cast, _, err := scriptTimeline(&XHSBatchDoc{ID: "voice"}, BatchTopicItem{ID: "ep", SourceExcerpt: source, PlanSlides: make([]BatchSlidePlan, 1)}, bible, scriptMediaOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cast {
+		if c.Prompt != voice || c.Actor != "林遥" || c.Voice != "" {
+			t.Fatal(c)
+		}
+	}
+	if err = srv.synthesizeTimelineAudioAndSubtitles(t.Context(), tl, bible, ""); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(lines) != 2 || !strings.Contains(lines[0], sample) || !strings.Contains(lines[1], "下一班几点出发？") {
+		t.Fatalf("audition was not reused: %v", lines)
+	}
+	for _, line := range lines {
+		if !strings.Contains(line, voice) || !strings.Contains(line, "角色「林遥」") {
+			t.Fatal(line)
+		}
+	}
+}

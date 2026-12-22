@@ -435,6 +435,9 @@ func (s *Server) canvasNovelVideoAudition(w http.ResponseWriter, r *http.Request
 
 	enginePref := strings.ToLower(strings.TrimSpace(body.AudioEngine))
 	voicePrompt := strings.TrimSpace(body.VoicePrompt)
+	if enginePref == "seed_audio_1_5" && arkKey == "" {
+		return nil, bad("自定义声音描述需要配置火山方舟 API Key")
+	}
 	useSeedAudio := arkKey != "" && enginePref != "seed_tts_2_0" && (voicePrompt != "" || ttsKey == "" || enginePref == "seed_audio_1_5")
 
 	if useSeedAudio {
@@ -457,7 +460,7 @@ func (s *Server) canvasNovelVideoAudition(w http.ResponseWriter, r *http.Request
 				"text":        sample,
 			}, nil
 		}
-		if ttsKey == "" {
+		if ttsKey == "" || enginePref == "seed_audio_1_5" {
 			return nil, bad(err.Error())
 		}
 	}
@@ -1890,13 +1893,23 @@ func (s *Server) synthesizeTimelineAudioAndSubtitles(ctx context.Context, tl *No
 		}
 	}
 
-	if ttsKey == "" {
-		return fmt.Errorf("请先配置火山方舟 API Key（ARK_API_KEY）或豆包语音 API Key（VOLC_API_KEY）")
+	// Check all required services before making any billable requests.
+	var custom map[string]scriptCastMember
+	if tl.ScriptMedia != nil {
+		custom = customScriptVoices(bible)
 	}
-
 	totalBeats := 0
 	for _, sh := range tl.Shots {
-		totalBeats += len(sh.Beats)
+		for _, bt := range sh.Beats {
+			totalBeats++
+			if custom[bt.CharacterID].Prompt != "" {
+				if arkKey == "" {
+					return fmt.Errorf("自定义声音描述需要配置火山方舟 API Key")
+				}
+			} else if ttsKey == "" {
+				return fmt.Errorf("请先配置豆包语音 API Key（VOLC_API_KEY）")
+			}
+		}
 	}
 	doneBeats := 0
 
@@ -1918,7 +1931,14 @@ func (s *Server) synthesizeTimelineAudioAndSubtitles(ctx context.Context, tl *No
 				"pct":     int((float64(doneBeats) / float64(maxInt(1, totalBeats))) * 60),
 				"stage":   fmt.Sprintf("🎙️ 正在合成语音节拍 (%d/%d)：%s", doneBeats, totalBeats, firstNRunes(bt.Text, 16)),
 			})
-			clipPath, durMs, err := s.synthVolcSeedTTS(ctx, ttsKey, voiceID, bt.Text, bt.Speed)
+			var clipPath string
+			var durMs int
+			var err error
+			if v := custom[bt.CharacterID]; v.Prompt != "" {
+				clipPath, durMs, err = s.synthesizeSeedAudio15Audition(ctx, arkKey, filepath.Join(dataRoot(), "auditions"), v.Prompt, "character", v.Actor, bt.Text, bt.Speed)
+			} else {
+				clipPath, durMs, err = s.synthVolcSeedTTS(ctx, ttsKey, voiceID, bt.Text, bt.Speed)
+			}
 			if err != nil {
 				return err
 			}

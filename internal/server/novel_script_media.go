@@ -23,6 +23,30 @@ type scriptCastMember struct {
 	Name   string `json:"name"`
 	Voice  string `json:"voice"`
 	Sample string `json:"sample,omitempty"`
+	Prompt string `json:"prompt,omitempty"`
+	Actor  string `json:"actor,omitempty"`
+}
+
+// A description without a speaker ID is a custom Ark voice. Older projects
+// can carry both a speaker ID and notes about it; keep their explicit ID.
+func customScriptVoices(bible *NovelBible) map[string]scriptCastMember {
+	voices := map[string]scriptCastMember{}
+	if bible == nil {
+		return voices
+	}
+	for _, ch := range bible.Characters {
+		if prompt := ch.EffectiveVoicePrompt(); prompt != "" && ch.EffectiveVoiceID() == "" && ch.ID != "" {
+			voices[ch.ID] = scriptCastMember{Actor: ch.Name, Prompt: prompt}
+		}
+	}
+	// Empty key represents the narrator, including unassigned dialogue.
+	if bible.NarratorMode == "character" {
+		bound, _, _, _, _ := resolveEffectiveNarratorAndCast(NovelVideoConfig{}, bible)
+		if bound != nil {
+			voices[""] = voices[bound.ID]
+		}
+	}
+	return voices
 }
 
 // Only borrow voice fields. Never replace the chapter's chosen looks, refs or script.
@@ -101,10 +125,11 @@ func scriptTimeline(b *XHSBatchDoc, it BatchTopicItem, bible *NovelBible, opt sc
 	cfg := NormalizeNovelVideoConfig(NovelVideoConfig{AudioEngine: "seed_tts_2_0", DialogueEnabled: true, NarratorSpeed: opt.Speed, BGMMood: "none", AtmosphereMode: "none", PresentationMode: "page_spotlight", FPS: 30})
 	bound, _, narrID, _, _ := resolveEffectiveNarratorAndCast(cfg, bible)
 	cast := []scriptCastMember{{Name: "旁白", Voice: seedTTSSpeaker(narrID)}}
+	custom := customScriptVoices(bible)
 	slots := map[string]int{}
 	for i := range bible.Characters {
 		ch := &bible.Characters[i]
-		if ch.EffectiveVoiceID() == "" {
+		if ch.EffectiveVoiceID() == "" && custom[ch.ID].Prompt == "" {
 			ch.VoiceID = resolveCharacterVoice(*ch, narrID, assigned)
 		}
 		if bound != nil && ch.ID == bound.ID {
@@ -113,6 +138,12 @@ func scriptTimeline(b *XHSBatchDoc, it BatchTopicItem, bible *NovelBible, opt sc
 		}
 		slots[ch.ID] = len(cast)
 		cast = append(cast, scriptCastMember{ID: ch.ID, Name: ch.Name, Voice: seedTTSSpeaker(ch.EffectiveVoiceID())})
+	}
+	for i := range cast {
+		c := &cast[i]
+		if v := custom[c.ID]; v.Prompt != "" {
+			c.Voice, c.Prompt, c.Actor = "", v.Prompt, v.Actor
+		}
 	}
 	tl := &NovelVideoTimeline{BatchID: b.ID, TopicID: it.ID, Title: it.Topic, Config: cfg, ScriptMedia: &opt}
 	n := 0
@@ -264,9 +295,6 @@ func (s *Server) canvasScriptMedia(w http.ResponseWriter, r *http.Request) (any,
 		}
 		defer s.Emit("novel_video_progress", map[string]any{"batchId": b.ID, "topicId": it.ID, "done": true})
 		if tl.MasterAudioPath == "" {
-			if k, _ := resolveVolcAPIKey(); k == "" {
-				return nil, bad("请先配置火山引擎的豆包语音 API Key")
-			}
 			// Separate mixes keep a failed retry from replacing a working soundtrack.
 			tl.ID = key + "_" + sig
 			if err = s.synthesizeTimelineAudioAndSubtitles(r.Context(), tl, bible, ""); err != nil {
