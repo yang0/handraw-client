@@ -1640,7 +1640,13 @@ func renderMotionComicMP4(
 	if hasASS {
 		ffArgs = append(ffArgs, "-vf", "ass=subtitles.ass")
 	}
+	// The frame producer owns the timeline. MP3 padding and accumulated
+	// per-beat duration rounding can make the decoded mix shorter than it.
+	// With -shortest FFmpeg can exit successfully while Go is still writing.
+	duration := strconv.FormatFloat(float64(totalFrames)/float64(fps), 'f', 9, 64)
 	ffArgs = append(ffArgs,
+		"-map", "0:v:0", "-map", "1:a:0",
+		"-af", "apad=whole_dur="+duration+",atrim=duration="+duration,
 		"-c:v", "libx264",
 		"-preset", "veryfast",
 		"-crf", "20",
@@ -1649,7 +1655,6 @@ func renderMotionComicMP4(
 		"-pix_fmt", "yuv420p",
 		"-c:a", "aac",
 		"-b:a", "192k",
-		"-shortest",
 		"-movflags", "+faststart",
 		tmpOutMP4,
 	)
@@ -1661,10 +1666,7 @@ func renderMotionComicMP4(
 		return err
 	}
 	var stderrBuf strings.Builder
-	cmd.Stderr = &writerFunc{fn: func(p []byte) (int, error) {
-		stderrBuf.Write(p)
-		return len(p), nil
-	}}
+	cmd.Stderr = &stderrBuf
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("启动 ffmpeg 失败：%w", err)
 	}
@@ -1682,6 +1684,7 @@ func renderMotionComicMP4(
 	}
 
 	var writeErr error
+	written := 0
 	fpsFloat := float64(fps)
 	for baseFrame := 0; baseFrame < totalFrames; baseFrame += batchSize {
 		if ctx.Err() != nil {
@@ -1718,6 +1721,7 @@ func renderMotionComicMP4(
 				writeErr = wErr
 				break
 			}
+			written++
 		}
 		if writeErr != nil {
 			break
@@ -1730,13 +1734,9 @@ func renderMotionComicMP4(
 
 	_ = stdin.Close()
 	waitErr := cmd.Wait()
-	if writeErr != nil {
+	if err := videoEncodeError(ctx, writeErr, waitErr, stderrBuf.String(), written, totalFrames); err != nil {
 		_ = os.Remove(tmpOutMP4)
-		return fmt.Errorf("写入视频帧流中断：%w (%s)", writeErr, firstNRunes(stderrBuf.String(), 200))
-	}
-	if waitErr != nil {
-		_ = os.Remove(tmpOutMP4)
-		return fmt.Errorf("ffmpeg 编码 MP4 失败：%w (%s)", waitErr, firstNRunes(stderrBuf.String(), 240))
+		return err
 	}
 
 	_ = os.Remove(absOutMP4)
@@ -1749,8 +1749,20 @@ func renderMotionComicMP4(
 	return nil
 }
 
-type writerFunc struct {
-	fn func([]byte) (int, error)
+// Wait for FFmpeg before diagnosing a broken pipe. A reader that failed
+// to open an audio file, for example, also closes its video input.
+func videoEncodeError(ctx context.Context, writeErr, waitErr error, stderr string, written, total int) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if writeErr == nil && waitErr == nil {
+		return nil
+	}
+	if detail := strings.TrimSpace(stderr); detail != "" {
+		return fmt.Errorf("视频合成失败（已写入 %d/%d 帧），FFmpeg 提示：%s", written, total, firstNRunes(detail, 360))
+	}
+	if waitErr != nil {
+		return fmt.Errorf("视频编码器异常退出（已写入 %d/%d 帧），请检查系统可用内存和磁盘空间后重试。%w", written, total, waitErr)
+	}
+	return fmt.Errorf("视频编码器提前结束（已写入 %d/%d 帧），请检查音轨和分镜时长后重试", written, total)
 }
-
-func (wf *writerFunc) Write(p []byte) (int, error) { return wf.fn(p) }
