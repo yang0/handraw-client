@@ -288,6 +288,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/canvas/novel/video/config", s.h(s.canvasNovelVideoConfig))
 	m.HandleFunc("POST /api/canvas/novel/video/secret", s.h(s.canvasNovelVideoSecret))
 	m.HandleFunc("POST /api/canvas/novel/video/design-voices", s.h(s.canvasNovelVideoDesignVoices))
+	m.HandleFunc("GET /api/asset-kits/{id}/characters/{charId}/audition", s.h(s.lastCharacterAudition))
 	m.HandleFunc("POST /api/canvas/novel/video/audition", s.h(s.canvasNovelVideoAudition))
 	m.HandleFunc("GET /api/canvas/novel/video/{batchId}/{topicId}", s.h(s.canvasNovelVideoGet))
 	m.HandleFunc("PUT /api/canvas/novel/video/{batchId}/{topicId}", s.h(s.canvasNovelVideoPut))

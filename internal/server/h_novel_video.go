@@ -395,6 +395,8 @@ func (s *Server) canvasNovelVideoDesignVoices(w http.ResponseWriter, r *http.Req
 // with automatic fallback to Seed-TTS-2.0 (#348).
 func (s *Server) canvasNovelVideoAudition(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
+		KitID         string  `json:"kitId"`
+		CharacterID   string  `json:"characterId"`
 		VoiceID       string  `json:"voiceId"`
 		VoicePrompt   string  `json:"voicePrompt"`
 		Role          string  `json:"role"`          // narrator | character
@@ -405,6 +407,13 @@ func (s *Server) canvasNovelVideoAudition(w http.ResponseWriter, r *http.Request
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
+	}
+	var key string
+	if body.KitID != "" || body.CharacterID != "" {
+		if _, err := s.auditionCharacter(body.KitID, body.CharacterID); err != nil {
+			return nil, err
+		}
+		key = characterAuditionKey(body.KitID, body.CharacterID)
 	}
 	arkKey, _ := resolveVolcArkAPIKey()
 	ttsKey, _ := resolveVolcAPIKey()
@@ -431,7 +440,15 @@ func (s *Server) canvasNovelVideoAudition(w http.ResponseWriter, r *http.Request
 	}
 
 	audDir := filepath.Join(dataRoot(), "auditions")
-	_ = os.MkdirAll(audDir, 0o755)
+	if err := os.MkdirAll(audDir, 0755); err != nil {
+		return nil, bad("无法创建试听音频目录，请检查数据目录权限")
+	}
+	// Explicit workbench generation must not return an older take with
+	// identical parameters. Ordinary timeline requests keep their cache.
+	var take string
+	if key != "" {
+		take = filepath.Join(audDir, "role_"+newShortID()+".mp3")
+	}
 
 	enginePref := strings.ToLower(strings.TrimSpace(body.AudioEngine))
 	voicePrompt := strings.TrimSpace(body.VoicePrompt)
@@ -448,9 +465,12 @@ func (s *Server) canvasNovelVideoAudition(w http.ResponseWriter, r *http.Request
 			r.Context(), arkKey, audDir, voicePrompt,
 			firstStr(strings.TrimSpace(body.Role), "narrator"),
 			strings.TrimSpace(body.CharacterName),
-			sample, spd,
+			sample, spd, take,
 		)
 		if err == nil {
+			if err := s.rememberAudition(key, clipPath, sample); err != nil {
+				return nil, err
+			}
 			return map[string]any{
 				"audioPath":   clipPath,
 				"durationMs":  durMs,
@@ -468,14 +488,19 @@ func (s *Server) canvasNovelVideoAudition(w http.ResponseWriter, r *http.Request
 	if ttsKey == "" {
 		return nil, bad("请先配置火山引擎语音合成 API Key")
 	}
-	clipPath, durMs, err := s.synthVolcSeedTTS(r.Context(), ttsKey, vid, sample, spd)
+	clipPath, durMs, err := s.synthVolcSeedTTS(r.Context(), ttsKey, vid, sample, spd, take)
 	if err != nil {
 		return nil, bad(err.Error())
 	}
 	dst := filepath.Join(audDir, filepath.Base(clipPath))
-	if raw, rErr := os.ReadFile(clipPath); rErr == nil {
-		_ = os.WriteFile(dst, raw, 0o644)
-		clipPath = dst
+	if take == "" && !auditionExists(dst) {
+		if _, err := copyFileAtomic(clipPath, dst, 0644); err != nil {
+			return nil, bad("未能保存试听音频，请检查数据目录空间和权限")
+		}
+	}
+	clipPath = dst
+	if err := s.rememberAudition(key, clipPath, sample); err != nil {
+		return nil, err
 	}
 	return map[string]any{
 		"audioPath":   clipPath,
@@ -1935,9 +1960,9 @@ func (s *Server) synthesizeTimelineAudioAndSubtitles(ctx context.Context, tl *No
 			var durMs int
 			var err error
 			if v := custom[bt.CharacterID]; v.Prompt != "" {
-				clipPath, durMs, err = s.synthesizeSeedAudio15Audition(ctx, arkKey, filepath.Join(dataRoot(), "auditions"), v.Prompt, "character", v.Actor, bt.Text, bt.Speed)
+				clipPath, durMs, err = s.synthesizeSeedAudio15Audition(ctx, arkKey, filepath.Join(dataRoot(), "auditions"), v.Prompt, "character", v.Actor, bt.Text, bt.Speed, "")
 			} else {
-				clipPath, durMs, err = s.synthVolcSeedTTS(ctx, ttsKey, voiceID, bt.Text, bt.Speed)
+				clipPath, durMs, err = s.synthVolcSeedTTS(ctx, ttsKey, voiceID, bt.Text, bt.Speed, "")
 			}
 			if err != nil {
 				return err

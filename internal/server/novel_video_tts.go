@@ -472,9 +472,14 @@ func novelVideoCacheDir() string {
 	return d
 }
 
+func seedTTSFileName(speaker string, speed float64, text string) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("v4|seed-tts-2.0|%s|%.2f|%s", speaker, speed, text)))
+	return "tts_" + hex.EncodeToString(sum[:12]) + ".mp3"
+}
+
 // synthVolcSeedTTS calls Volcengine v3 HTTP unidirectional Seed-TTS 2.0 API
 // and caches synthesized MP3 clips by content hash.
-func (s *Server) synthVolcSeedTTS(ctx context.Context, apiKey, voiceID, text string, speed float64) (string, int, error) {
+func (s *Server) synthVolcSeedTTS(ctx context.Context, apiKey, voiceID, text string, speed float64, outPath string) (string, int, error) {
 	cleanText := strings.TrimSpace(text)
 	if cleanText == "" {
 		return "", 0, fmt.Errorf("配音文本为空")
@@ -490,10 +495,9 @@ func (s *Server) synthVolcSeedTTS(ctx context.Context, apiKey, voiceID, text str
 		speed = 1.0
 	}
 
-	hashInput := fmt.Sprintf("v4|seed-tts-2.0|%s|%.2f|%s", speaker, speed, cleanText)
-	sum := sha256.Sum256([]byte(hashInput))
-	clipName := "tts_" + hex.EncodeToString(sum[:12]) + ".mp3"
-	outPath := filepath.Join(novelVideoCacheDir(), clipName)
+	if outPath == "" {
+		outPath = filepath.Join(novelVideoCacheDir(), seedTTSFileName(speaker, speed, cleanText))
+	}
 	if st, err := os.Stat(outPath); err == nil && st.Size() > 256 {
 		return outPath, probeAudioDurationMs(ctx, outPath), nil
 	}

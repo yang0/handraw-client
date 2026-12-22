@@ -410,22 +410,8 @@ func defaultNarratorVoicePromptForID(voiceID string) string {
 	return "二十八岁青年男性讲述者，低沉磁性男中音，咬字干净利落、富有影视说书张力"
 }
 
-// synthesizeSeedAudio15Audition generates (and caches by hash) a clean, zero-BGM audition clip
-// using Volcengine Ark Doubao-Seed-Audio-1.5 so users hear the exact vocal timbre of any
-// AI-designed or user-edited voicePrompt (#348).
-func (s *Server) synthesizeSeedAudio15Audition(
-	ctx context.Context,
-	arkKey string,
-	outDir string,
-	voicePrompt string,
-	speakerRole string,
-	speakerName string,
-	sampleText string,
-	speed float64,
-) (clipPath string, durMs int, err error) {
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		return "", 0, err
-	}
+// Keep legacy lookup and synthesis on exactly the same cache key.
+func seedAuditionSpec(voicePrompt, speakerRole, speakerName, sampleText string, speed float64) (string, int, string) {
 	cleanLine := cleanSpokenLineForSeedAudio(sampleText)
 	if cleanLine == "" {
 		cleanLine = "风雪推开残门，这一局，才刚刚开始。"
@@ -452,7 +438,31 @@ func (s *Server) synthesizeSeedAudio15Audition(
 	)
 
 	sum := sha256.Sum256([]byte(defaultSeedAudioModelID + fmt.Sprintf("|aud|sr=%d|", speechRate) + script))
-	cachedMP3 := filepath.Join(outDir, "aud_seed_"+hex.EncodeToString(sum[:10])+".mp3")
+	return script, speechRate, "aud_seed_" + hex.EncodeToString(sum[:10]) + ".mp3"
+}
+
+// synthesizeSeedAudio15Audition generates (and caches by hash) a clean, zero-BGM audition clip
+// using Volcengine Ark Doubao-Seed-Audio-1.5 so users hear the exact vocal timbre of any
+// AI-designed or user-edited voicePrompt (#348).
+func (s *Server) synthesizeSeedAudio15Audition(
+	ctx context.Context,
+	arkKey string,
+	outDir string,
+	voicePrompt string,
+	speakerRole string,
+	speakerName string,
+	sampleText string,
+	speed float64,
+	take string,
+) (clipPath string, durMs int, err error) {
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return "", 0, err
+	}
+	script, speechRate, name := seedAuditionSpec(voicePrompt, speakerRole, speakerName, sampleText, speed)
+	cachedMP3 := take
+	if take == "" {
+		cachedMP3 = filepath.Join(outDir, name)
+	}
 	if st, sErr := os.Stat(cachedMP3); sErr == nil && st.Size() > 1024 {
 		return cachedMP3, probeAudioDurationMs(ctx, cachedMP3), nil
 	}
@@ -519,7 +529,12 @@ func (s *Server) synthesizeSeedAudio15Audition(
 	if err != nil || len(audioBytes) < 1024 {
 		return "", 0, fmt.Errorf("下载 Seed-Audio-1.5 试听音频失败：%v", err)
 	}
-	if err := os.WriteFile(cachedMP3, audioBytes, 0o644); err != nil {
+	tmp := cachedMP3 + "." + newShortID() + ".tmp"
+	defer os.Remove(tmp)
+	if err := os.WriteFile(tmp, audioBytes, 0o644); err != nil {
+		return "", 0, err
+	}
+	if err := os.Rename(tmp, cachedMP3); err != nil {
 		return "", 0, err
 	}
 	return cachedMP3, probeAudioDurationMs(ctx, cachedMP3), nil
