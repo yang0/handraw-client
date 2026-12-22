@@ -861,17 +861,6 @@ export async function renderNovelStudio(host, {
     const rwCnt = st.flatChapters.filter((c) => c.hasAdaptation).length;
     const doneCnt = st.flatChapters.filter((c) => c.status === "done").length;
     const curKit = st.kits.find((k) => k.id === m.assetKitId);
-    const styleBtn = createStyleCoverButton({
-      styles, compact: true, caption: "默认画风",
-      value: m.defaultStyleId || curKit?.defaultStyleId || "",
-      empty: "清除默认画风",
-      onChange: async id => {
-        await api("POST", "/api/novel-studio/projects/meta", { dir: st.activeDir, defaultStyleId: id });
-        if (curKit) curKit.defaultStyleId = id;
-        await loadTree();
-      },
-    });
-
     const kitSel = el("select", { class: "select select-sm" },
       el("option", { value: "", selected: !curKit }, "— 未关联资产库 —"),
       ...st.kits.map((k) => el("option", { value: k.id, selected: curKit?.id === k.id }, `📦 ${k.name}`))
@@ -887,7 +876,6 @@ export async function renderNovelStudio(host, {
           el("h1", { style: { margin: 0, fontSize: "22px" } }, `📖 ${m.title || "未命名小说"}`),
           el("div", { class: "muted mono", style: { fontSize: "11.5px", cursor: "pointer" }, title: "点击打开目录", onClick: () => void api("POST", "/api/novel-studio/projects/reveal", { dir: st.activeDir }) }, `📂 ${st.activeDir}`),
           el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
-            styleBtn,
             kitSel,
             curKit ? el("button", { type: "button", class: "pc-link-btn", onClick: () => openLinkedAssetKit(curKit.id, "overview") }, "打开资产库 →") : null
           ),
@@ -983,6 +971,27 @@ export async function renderNovelStudio(host, {
         }
       },
     }, "📦 检查资产库…");
+    // Keep the picker outside the tab body. Changing style must not remount
+    // the manuscript editor or discard an in-progress asset edit.
+    const projectDir = st.activeDir;
+    const linkedKit = () => st.kits.find(k => k.id === st.manifest?.assetKitId);
+    let workspace;
+    const styleBtn = createStyleCoverButton({
+      compact: true, caption: "默认画风",
+      value: st.manifest?.defaultStyleId || linkedKit()?.defaultStyleId || "",
+      empty: "清除默认画风",
+      onChange: async id => {
+        if (workspace && !await workspace.flush()) return false;
+        if (!styleBtn.isConnected || projectDir !== st.activeDir) return false;
+        await api("POST", "/api/novel-studio/projects/meta", { dir: projectDir, defaultStyleId: id });
+        if (projectDir !== st.activeDir) return false;
+        st.manifest.defaultStyleId = id;
+        const kit = linkedKit();
+        if (kit) kit.defaultStyleId = id;
+        if (styleBtn.isConnected) await workspace?.reload();
+        else main.querySelector(".ns-tab-group .ak-style-cover-btn")?.setValue(id);
+      },
+    });
     const navBar = el("div", { class: "ns-main-tabs" },
       el("div", { class: "ns-tab-group" },
         el("button", {
@@ -997,7 +1006,8 @@ export async function renderNovelStudio(host, {
         el("span", { class: "ns-step-sep", "aria-hidden": "true" }, "›"),
         makeStepTab("assets", 3, "资产盘点", "assets"),
         el("span", { class: "ns-step-divider", "aria-hidden": "true" }),
-        makeStepTab("overview", 0, "总览")
+        makeStepTab("overview", 0, "总览"),
+        styleBtn
       ),
       kitPill
     );
@@ -1068,6 +1078,12 @@ export async function renderNovelStudio(host, {
         modRes,
         ctx,
         returnToNovel: getReturnToNovelPayload("assets"),
+        onWorkspaceReady: controls => { workspace = controls; },
+        onKitLoaded: kit => {
+          const summary = linkedKit();
+          if (summary) summary.defaultStyleId = kit.defaultStyleId;
+          styleBtn.setValue(st.manifest.defaultStyleId || kit.defaultStyleId);
+        },
         onApplied: (kitId) => {
           if (st.manifest && kitId) st.manifest.assetKitId = kitId;
           void refreshReadiness();

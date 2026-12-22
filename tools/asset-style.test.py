@@ -39,28 +39,44 @@ with sync_playwright() as pw:
     p.evaluate("""async () => {
    document.body.innerHTML='<main id="root" style="height:820px;width:100%;overflow:auto"></main>'+document.querySelector('#app-dialog').outerHTML;
    const {setAuthState}=await import('/js/api.js');setAuthState({loggedIn:true});
-   const {renderNovelAssetsScan}=await import('/js/views/novel-assets-scan.js');
+   const {renderNovelStudio}=await import('/js/views/novel-studio.js');
    const kit=window.kit={id:'kit1',name:'渡船',defaultStyleId:'FA-001',characters:[{id:'a',name:'林遥',roleTag:'女主',looks:[{id:'l1',label:'旧衣',appearance:'白衣'},{id:'l2',label:'新衣',appearance:'蓝衣'}],activeLookId:'l1'}]};
    const manifest=window.m={assetKitId:'kit1'};
    const reply=obj=>new Response(JSON.stringify(obj),{headers:{'content-type':'application/json'}});
    const style=(number,name,color)=>({number,name,image:'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="'+color+'"/><circle cx="32" cy="32" r="18" fill="ivory"/></svg>')});
    window.fetch=async(path,opts={})=>{
     const body=JSON.parse(opts.body||'{}');
+    if(path.startsWith('/api/novel-studio/tree?'))return reply({manifest, volumes:[]});
     if(path==='/api/novel-studio/assets/sync')return reply({assetKitId:'kit1'});
-    if(path==='/api/novel-studio/projects/meta'){kit.defaultStyleId=body.defaultStyleId;return reply({ok:true});}
+    if(path==='/api/novel-studio/projects/meta'){manifest.defaultStyleId=kit.defaultStyleId=body.defaultStyleId;return reply({ok:true});}
     if(path==='/api/resources/styles')return reply({items:[style('FA-001','暖色水彩','sandybrown'), style('FA-002','青绿山水','teal')]});
     if(path==='/api/asset-kits/kit1/items')kit.characters=[body.character];
     if(path.startsWith('/api/asset-kits'))return reply({kit,items:[kit]});
     return reply({items:[]});
    }
-   window.cleanup=renderNovelAssetsScan(root,{projectDir:'test',manifest,ctx:{go(){}}});
+   await renderNovelStudio(root,{initialProjectDir:'test',initialTab:'assets',ctx:{go(){}}});
  }""")
-    top = p.locator(".nsas-style-row button")
+    tabs = p.locator(".ns-tab-group")
+    top = tabs.locator(".ns-tab-btn + .ak-style-cover-btn")
+    expect(p.locator(".nsas-style-row")).to_have_count(0)
+    expect(p.locator(".nsas-scan-row")).to_be_visible()
+    overview = tabs.get_by_text("总览", exact=True)
+    for width in (1320, 960, 720):
+        p.set_viewport_size({"width": width, "height": 820})
+        expect(top).to_be_in_viewport(ratio=1)
+        assert tabs.evaluate("e => e.scrollWidth === e.clientWidth")
+        assert abs(overview.bounding_box()["y"] - top.bounding_box()["y"]) < 10
+    p.set_viewport_size({"width": 1320, "height": 820})
     expect(top).to_contain_text("暖色水彩")
     top.click()
     p.locator(".studio-resource-option").filter(has_text="青绿山水").first.click()
     p.wait_for_function("m.defaultStyleId==='FA-002' && kit.defaultStyleId==='FA-002'")
     expect(top).to_contain_text("青绿山水")
+
+    overview.click()
+    expect(p.locator(".ns-main .ak-style-cover-btn")).to_have_count(1)
+    expect(top).to_contain_text("青绿山水")
+    tabs.get_by_text("资产盘点", exact=True).click()
 
     def enter():
         p.get_by_role("button", name="角色工作台", exact=True).first.click()
