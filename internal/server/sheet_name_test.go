@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yang0/handraw-client/internal/jobs"
 	"github.com/yang0/handraw-client/internal/secrets"
 	"github.com/yang0/handraw-client/internal/settings"
 )
@@ -38,25 +37,18 @@ func TestCastingSheetNameScope(t *testing.T) {
 			t.Fatal(err)
 		}
 		theme := asString(out["theme"])
-		if strings.Contains(theme, "标注角色名称") != tc.want || tc.want && !strings.Contains(theme, "任雁行") {
+		if strings.Contains(theme, "标注角色名称") != tc.want || tc.want && !strings.Contains(theme, "标注角色名称「任雁行」") {
 			t.Fatal(theme)
 		}
 	}
 	if _, err := s.executeNovelAssetImage(context.Background(), novelAssetImageReq{Kind: "character", Description: "四视图", PreviewOnly: true}); err == nil {
 		t.Fatal("missing name not rejected")
 	}
-	_, err := s.executeNovelAssetImage(context.Background(), novelAssetImageReq{Kind: "character", Name: "角色\U0010ffff", Description: "四视图"})
-	if err == nil || !strings.Contains(err.Error(), "系统字体") {
-		t.Fatalf("unsupported glyph should stop before generation: %v", err)
-	}
 }
 
-// A provider that never draws text should still produce a named local file.
-func TestCastingSheetNameInSavedImage(t *testing.T) {
+// The provider owns lettering. Saving must preserve its pixels and encoding.
+func TestCastingSheetNameInModelPrompt(t *testing.T) {
 	const name = "任雁行"
-	if !jobs.CanLabelSheet(name) {
-		t.Skip("no local CJK font")
-	}
 	src := image.NewRGBA(image.Rect(0, 0, 960, 540))
 	draw.Draw(src, src.Bounds(), image.White, image.Point{}, draw.Src)
 	for i := 0; i < 4; i++ {
@@ -68,7 +60,19 @@ func TestCastingSheetNameInSavedImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	response := base64.StdEncoding.EncodeToString(buf.Bytes())
+	requests := make(chan string, 1)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Prompt string `json:"prompt"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		select {
+		case requests <- req.Prompt:
+		default:
+			t.Error("unexpected second generation request")
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"b64_json": response}}})
 	}))
@@ -95,37 +99,16 @@ func TestCastingSheetNameInSavedImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := png.Decode(bytes.NewReader(data))
-	if err != nil {
-		t.Fatal(err)
+	if !bytes.Equal(data, buf.Bytes()) {
+		t.Fatal("client changed model output")
 	}
-	if result.Bounds() != src.Bounds() {
-		t.Fatal("dimensions changed")
+	var actual string
+	select {
+	case actual = <-requests:
+	default:
+		t.Fatal("no model request")
 	}
-	if _, ok := sheetHeadBounds(result); !ok {
-		t.Fatal("name interfered with head extraction")
-	}
-	ink := 0
-	for y := 505; y < 540; y++ {
-		for x := 0; x < 960; x++ {
-			r, _, _, _ := result.At(x, y).RGBA()
-			if r < 0xc000 {
-				if x < 437 || x > 523 {
-					t.Fatal("footer did not clear or center")
-				}
-				ink++
-			}
-		}
-	}
-	if ink < 60 {
-		t.Fatalf("missing name, only %d dark pixels", ink)
-	}
-	images, err := s.DB.Images(asString(out["runId"]))
-	if err != nil || len(images) != 1 {
-		t.Fatalf("images: %v", err)
-	}
-	var spec jobs.Spec
-	if json.Unmarshal(images[0].Meta, &spec) != nil || spec.SheetName != name {
-		t.Fatal("expected the role name only, without costume or age")
+	if !strings.Contains(actual, "标注角色名称「"+name+"」") || !strings.Contains(actual, "只写一次姓名原文") || strings.Contains(actual, "客户端标注") {
+		t.Fatal(actual)
 	}
 }

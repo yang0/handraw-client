@@ -21,7 +21,6 @@ import (
 
 	xdraw "golang.org/x/image/draw"
 
-	"github.com/yang0/handraw-client/internal/jobs"
 	"github.com/yang0/handraw-client/internal/providers"
 	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/store"
@@ -1315,14 +1314,13 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 	}
 
 	var (
-		theme     string
-		layout    string
-		ratio     string
-		mode      string
-		refRole   string
-		title     string
-		itemRefs  []generateItemRef
-		sheetName string
+		theme    string
+		layout   string
+		ratio    string
+		mode     string
+		refRole  string
+		title    string
+		itemRefs []generateItemRef
 	)
 	worldHint := ""
 	var worldParts []string
@@ -1454,11 +1452,7 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 		theme = fmt.Sprintf("角色形象"+views+"定妆基准卡：「%s」%s%s。%s%s%s当前造型外貌与常服设定：%s。%s%s造型差异规则：本卡只表现当前造型，当前造型描述优先级高于参考图服装；明确写出的服装差异必须在所有视角保持一致。硬性要求：同一角色全身等高水平排列，正面在最左侧，面部五官、发型与服饰细节前后高度一致，严禁出现其他无关人物。",
 			firstStr(name, "主角"), roleNote, lookSuffix, worldHint, occasionNote, baseFeatNote, desc, lockFaceNote, contrastNote)
 		if fourView {
-			if !req.PreviewOnly && !jobs.CanLabelSheet(name) {
-				return nil, bad("系统字体无法完整显示角色名「" + name + "」，请检查名称或安装支持该名称的字体后重启客户端。尚未提交生图。")
-			}
-			sheetName = name
-			theme += "\n底部居中预留约 8% 高度的纯白区域，供客户端标注角色名称。人物全身含鞋底均须在留白上方，画面内不要另写文字。"
+			theme += fmt.Sprintf("\n【四视图署名】请在整张图底部正中用清晰的深色印刷体标注角色名称「%s」。只写一次姓名原文，不加引号、前缀、视角标签或其他文字。底部留足白边，姓名与人物分开，完整展示头顶到脚底。", name)
 		}
 		theme = whiteSheet(theme)
 	}
@@ -1504,7 +1498,6 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 		OutputRelDir:    filepath.ToSlash(filepath.Join("工作流", "小说设定圣经")),
 		Items: []generateItem{
 			{
-				sheetName:                 sheetName,
 				Theme:                     theme,
 				Style:                     styleCode,
 				Layout:                    layout,
