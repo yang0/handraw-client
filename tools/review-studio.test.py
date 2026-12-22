@@ -63,10 +63,12 @@ def test_review_studio():
               return reply({editablePrompt:"画面以远处的船为主，人物立在岸边。",result:{primary:"自动预览"}});
             }
             window.lastPath = path;
+            window.lastBody = JSON.parse(opts.body || '{}');
             return new Promise(resolve => pending.push(resolve));
           };
           const ctrl = createXhsBatchController({ state:{graph:{nodes:[],edges:[]}}, catalog:{styles:[],layouts:[]},
             ctx:{}, modRes:{}, recordEdit(){}, renderWorkspace(){} });
+          window.ctrl = ctrl;
           await ctrl.openReviewStudio('test','ep14');
           window.sc = document.querySelector('.xhs-studio-main-scroll');
           window.rail = document.querySelector('.xhs-studio-rail-list');
@@ -155,6 +157,49 @@ def test_review_studio():
         page.evaluate("detail.batch.status = 'paused'")
         expect(status).to_have_count(0)
         assert page.evaluate("position()") == start
+        # Whole-workflow replanning protects the current draft until all episodes succeed.
+        action = page.get_by_text("重新规划全部分镜", exact=False)
+        modal = page.locator("dialog.modal-replan-all[open]")
+        current.locator("textarea").fill("手改草稿")
+        action.click()
+        expect(modal).to_contain_text("22 篇 · 440 镜")
+        expect(modal).to_contain_text("未保存")
+        page.keyboard.press("Escape")
+        expect(modal).to_have_count(0)
+        expect(current.locator("textarea")).to_have_value("手改草稿")
+        action.click()
+        modal.get_by_label("调整要求").fill("突出动作")
+        modal.get_by_text("开始规划").click()
+        expect(modal.locator(".review-ink")).to_be_visible()
+        assert page.evaluate("lastPath.endsWith('/test/replan') && lastBody.direction === '突出动作' && pending.length === 1")
+        page.evaluate("""() => ctrl.handleBatchSSE({replan:{
+          id:'test',current:2,total:22,requestId:lastBody.requestId
+        }})""")
+        expect(modal.locator(".review-ink")).to_contain_text("第 2 篇")
+        modal.get_by_text("停止规划").click()
+        page.evaluate("""() => {
+          if (!lastBody.stop) throw Error("missing stop");
+          pending.pop()(reply({stopped:true}));
+          pending.shift()(reply({stopped:true}));
+        }""")
+        expect(modal).to_have_count(0)
+        expect(current.locator("textarea")).to_have_value("手改草稿")
+        action.click()
+        modal.get_by_text("开始规划").click()
+        page.evaluate("pending.shift()(reply({error:'模拟规划失败'},400))")
+        expect(modal.get_by_role("alert")).to_contain_text("模拟规划失败")
+        expect(current.locator("textarea")).to_have_value("手改草稿")
+        modal.get_by_text("开始规划").click()
+        page.evaluate("""() => {
+          detail.batch.status = 'paused_plan_review';
+          detail.batch.items.forEach(it => {
+            it.planSlides = it.planSlides.map((sl,index) => ({index,theme:it.id+' 新分镜 '+index}));
+          });
+          pending.shift()(reply({batch:detail.batch,stats:detail.stats}));
+        }""")
+        expect(modal).to_have_count(0)
+        expect(current.locator("textarea")).to_have_value("ep14 新分镜 13")
+        assert page.evaluate("pending.length === 0")
         assert not errors, errors
         browser.close()
 

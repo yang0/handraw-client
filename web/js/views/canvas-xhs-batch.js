@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, imgCacheKey, localImg, packImg, showModal, toast } from "../api.js";
+import { api, clear, closeModal, copyText, el, imgCacheKey, localImg, packImg, showModal, showStackedModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { comicSoundButton } from "./comic-sound.js";
 import { openPublishModal } from "./publish-modal.js";
@@ -333,6 +333,7 @@ export function createXhsBatchController({
   let drawerLastAutoCanaryBatchId = "";
   let drawerLastAutoPlanReviewBatchId = "";
   let lastAutoStudioKey = "";
+  const replanning = new Map();
   let activeReviewStudio = null; // { batchId, refreshFromServer, close }
   let slideReviewModalOpen = false;
   let slideEditsDirty = false;
@@ -2778,6 +2779,92 @@ export function createXhsBatchController({
   }
 
   // ==================== Full-Screen Editorial Review Studio (#307) ====================
+  function openReplanAll(batch, node, onApplied = null, dirty = false) {
+    const id = batch?.id;
+    if (!id || replanning.has(id) || batch.status === "running") return;
+    const workflow = node?.type === "novel_director" ? buildBatchPayloadFromNode(node).payload : null;
+    const enabled = (workflow || batch).items.filter(it => it.enabled !== false);
+    if (!enabled.length) return toast("请先启用至少一篇内容");
+    const count = enabled.reduce((n, it) => n + (it.imageCount || it.planSlides?.length || 0), 0);
+    const scope = `${enabled.length} 篇 · ${count} 镜`;
+    const input = el("input", {
+      type: "text", class: "input", maxlength: "300", placeholder: "例如，突出人物动作，让回忆和现实更易区分",
+      "aria-label": "调整要求",
+    });
+    const note = el("div", { class: "muted" },
+      dirty ? "新脚本会替换当前分镜，包括未保存的修改和手改提示词。" : "新脚本会替换当前分镜和手改提示词。",
+      "旧成图文件保留，不再关联到新分镜。");
+    const form = el("div", { class: "replan-all-form" },
+      el("div", { class: "replan-all-scope" },
+        el("strong", null, scope), el("span", null, "仅规划脚本，完成后审稿")),
+      el("label", { class: "col", style: { gap: "6px" } },
+        el("span", null, "调整要求 ", el("small", { class: "muted" }, "选填")), input),
+      note);
+    const error = el("div", { role: "alert", class: "replan-all-error" });
+    const body = el("div", null, form, error);
+    const cancel = el("button", { type: "button", class: "btn" }, "取消");
+    cancel.onclick = () => dlg._closeSelf();
+    const start = el("button", { type: "button", class: "btn btn-primary" }, "开始规划");
+    const dlg = showStackedModal("重新规划全部分镜", body, [
+      el("small", { class: "muted", style: { marginRight: "auto" } }, "调用文字模型，不会出图"),
+      cancel, start,
+    ], { className: "modal-replan-all" });
+    const closeBtn = dlg.querySelector(".modal-close");
+    dlg.addEventListener("cancel", e => { if (replanning.has(id)) e.preventDefault(); });
+    start.onclick = async () => {
+      if (replanning.has(id)) return;
+      const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const progress = reviewInkProgress(`正在重新规划 ${scope}`);
+      replanning.set(id, { requestId, progress });
+      dlg.setAttribute("closedby", "none");
+      closeBtn.disabled = start.disabled = true;
+      error.textContent = "";
+      body.replaceChildren(progress);
+      start.hidden = true;
+      cancel.textContent = "停止规划";
+      cancel.onclick = async () => {
+        cancel.disabled = true;
+        try {
+          await api("POST", `/api/canvas/batch/${encodeURIComponent(id)}/replan`, { requestId, stop: true });
+        } catch (e) {
+          toast(e.message || "停止规划失败");
+          cancel.disabled = false;
+        }
+      };
+      let res;
+      try {
+        res = await api("POST", `/api/canvas/batch/${encodeURIComponent(id)}/replan`, {
+          requestId, updatedAt: batch.updatedAt, direction: input.value.trim(), workflow,
+        });
+        if (res?.stopped) {
+          dlg._closeSelf();
+          toast("已停止规划，原分镜已保留");
+          return;
+        }
+        if (!res?.batch) throw new Error("未收到完整分镜，请刷新审片台");
+      } catch (e) {
+        cancel.disabled = false;
+        error.textContent = e.message || "规划失败，请稍后重试";
+        body.replaceChildren(form, error);
+        start.hidden = start.disabled = closeBtn.disabled = false;
+        dlg.removeAttribute("closedby");
+        cancel.textContent = "取消";
+        cancel.onclick = () => dlg._closeSelf();
+        return;
+      } finally {
+        replanning.delete(id);
+      }
+      dlg._closeSelf();
+      batchDetails.set(id, res);
+      if (onApplied) onApplied(res);
+      else {
+        renderWorkspace();
+        await openReviewStudio(id, "", node);
+      }
+      toast(`已重新规划 ${scope}，请审阅分镜`);
+    };
+  }
+
   function closeReviewStudio() {
     if (activeReviewStudio && typeof activeReviewStudio.close === "function") {
       activeReviewStudio.close();
@@ -3583,6 +3670,27 @@ export function createXhsBatchController({
             hasDirty || saving ? "请先保存分镜修改" : generatingSlideKeys.size ? "请等待分镜重出完成" : "")
           : null,
         gateToggle,
+        isNovelPromo() ? el("button", {
+          type: "button", class: "btn btn-sm",
+          disabled: isRunning || saving,
+          onClick: () => {
+            if (hasAnyActiveWork() || planningSlideKeys.size || planningTopicIds.size || pendingActions.size) {
+              return toast("请等当前任务结束后再重新规划");
+            }
+            openReplanAll(getBatch(), getRunnerNode(), res => {
+              dirtyTopicIds.clear();
+              slideEditsDirty = false;
+              promptDrafts.clear();
+              previousSlideSnapshots.clear();
+              lastSlideImages.clear();
+              syncWorkingItemsFromDetail(res);
+              if (!workingItems.some(it => it.id === activeTopicId && it.enabled !== false)) {
+                activeTopicId = workingItems.find(it => it.enabled !== false)?.id;
+              }
+              paintAll();
+            }, dirtyTopicIds.size > 0);
+          },
+        }, "↻ 重新规划全部分镜") : null,
         el("button", {
           type: "button",
           class: "btn btn-sm" + (hasDirty ? " is-dirty-btn" : ""),
@@ -4499,6 +4607,7 @@ export function createXhsBatchController({
     };
 
     const onKeyDown = (e) => {
+      if (document.querySelector("dialog.modal-replan-all[open]")) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         void persistEdits({ silent: false });
@@ -5423,6 +5532,14 @@ export function createXhsBatchController({
   }
 
   function handleBatchSSE(data) {
+    if (data?.replan) {
+      const { id, requestId, current, total } = data.replan;
+      const pending = replanning.get(id);
+      if (pending && pending.requestId === requestId) {
+        pending.progress.lastElementChild.textContent = `正在规划第 ${current} 篇，共 ${total} 篇`;
+      }
+      return;
+    }
     if (!data?.batch?.id) return;
     const prev = batchDetails.get(data.batch.id) || {};
     const prevDoneImgs = Number(prev.stats?.doneImages || 0);
@@ -5445,7 +5562,7 @@ export function createXhsBatchController({
     if (!runnerNode) return;
 
     // Auto-open the Full-Screen Review Studio once when entering paused_plan_review (#307).
-    if (data.batch.status === "paused_plan_review" && !activeReviewStudio) {
+    if (data.batch.status === "paused_plan_review" && !activeReviewStudio && !replanning.has(data.batch.id)) {
       const autoKey = `${data.batch.id}:${data.batch.updatedAt || ""}:${data.batch.currentIndex ?? 0}`;
       if (lastAutoStudioKey !== autoKey) {
         lastAutoStudioKey = autoKey;
@@ -5481,6 +5598,7 @@ export function createXhsBatchController({
     renderBatchRunnerNodeBody,
     renderBatchDrawer,
     openReviewStudio,
+    openReplanAll,
     closeReviewStudio,
     checkRecoverableBatches,
     syncRecoverBannerVisibility: () => paintRecoverableBannerFromCache(),

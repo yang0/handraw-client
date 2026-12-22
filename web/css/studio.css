@@ -11162,6 +11162,25 @@ dialog.modal-resource-editor .modal-body {
   color: var(--ink);
   overflow: hidden;
 }
+dialog.modal-replan-all { max-width: min(460px, 92vw); }
+.modal-replan-all .replan-all-form { display: grid; gap: 16px; font-size: 14px; }
+.modal-replan-all .replan-all-scope {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 12px 14px;
+  background: var(--paper);
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.modal-replan-all .replan-all-scope strong { color: var(--accent); font-size: 16px; }
+.modal-replan-all .muted { font-size: 12px; line-height: 1.65; }
+.modal-replan-all .replan-all-error:not(:empty) { margin-top: 10px; color: var(--accent); font-size: 13px; }
+.modal-replan-all .review-ink { display: flex; padding: 24px 0; }
+.modal-replan-all .modal-foot { flex-wrap: wrap; }
 .xhs-studio-header {
   display: flex;
   align-items: center;

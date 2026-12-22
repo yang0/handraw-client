@@ -28,6 +28,8 @@ type XHSBatchRunner struct {
 	s            *Server
 	mu           sync.Mutex
 	active       map[string]context.CancelFunc
+	singleOps    map[string]int // concurrent single-page operations outside active
+	replans      map[string]string // batch ID → current replan request ID
 	pollInterval time.Duration
 	parentCtx    context.Context
 }
@@ -704,6 +706,7 @@ func (r *XHSBatchRunner) PlanSingleTopic(ctx context.Context, batchID, topicID s
 		r.mu.Unlock()
 		return nil, notFound("找不到对应选题条目")
 	}
+	defer r.trackSingleOpLocked(batchID)()
 	b.Items[found].Enabled = true
 	b.Items[found].Status = "planning"
 	b.Items[found].Error = ""
@@ -772,6 +775,7 @@ func (r *XHSBatchRunner) PlanSingleSlide(ctx context.Context, batchID, topicID s
 		r.mu.Unlock()
 		return nil, bad("分镜页码超出范围")
 	}
+	defer r.trackSingleOpLocked(batchID)()
 	oldSlide := b.Items[found].PlanSlides[slideIdx]
 	snap := *b
 	snap.Items = append([]BatchTopicItem(nil), b.Items...)
@@ -958,6 +962,7 @@ func (r *XHSBatchRunner) GenerateSingleSlide(ctx context.Context, batchID, topic
 		r.mu.Unlock()
 		return nil, bad("请先填写该页主题后再出图")
 	}
+	defer r.trackSingleOpLocked(batchID)()
 	snap := *b
 	r.mu.Unlock()
 

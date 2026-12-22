@@ -10477,6 +10477,12 @@ export function createNovelPromoController({
         class: "btn btn-sm",
         onClick: () => xhsBatch.openReviewStudio(node.batchId, "", node),
       }, "🎞️ 分镜审片台"));
+      if (batch && !isRunning) {
+        actions.appendChild(el("button", {
+          type: "button", class: "btn btn-sm",
+          onClick: () => xhsBatch.openReplanAll(batch, node),
+        }, "↻ 重新规划全部分镜"));
+      }
       if (scriptBoard && !state.graph.edges.some(e => e.from === node.id &&
           state.graph.nodes.some(n => n.id === e.to && n.chapterMovie))) {
         const episode = batch?.items?.find(it => it.enabled !== false);

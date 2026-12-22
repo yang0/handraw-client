@@ -1737,6 +1737,10 @@ func canonicalizeAssetIDs(raw []string, validIDs map[string]string, max int) []s
 }
 
 func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDoc, idx int) ([]BatchSlidePlan, string, string, error) {
+	return r.planNovelPromoSlidesWithDirection(ctx, b, idx, "")
+}
+
+func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, b *XHSBatchDoc, idx int, direction string) ([]BatchSlidePlan, string, string, error) {
 	it := b.Items[idx]
 	count := clampNovelImageCount(it.ImageCount, clampNovelImageCount(b.Persona.DefaultImageCount, 8))
 	script := parseNovelScript(it.SourceExcerpt, count)
@@ -1961,6 +1965,9 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 	}
 
 	user.WriteString(script.visualBrief(-1))
+	if direction != "" {
+		fmt.Fprintf(&user, "\n本次分镜调整要求（保留原稿配字、页数和角色设定）：%s\n", direction)
+	}
 	planSys := sys.String()
 	if _, used := r.s.buildSkillSystemSuffix(b.PlanSkillIDs); len(used) > 0 {
 		planSys += skillStoryboardGuardrailNote

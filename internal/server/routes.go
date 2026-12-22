@@ -246,6 +246,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/canvas/batch/{id}/resume", s.h(s.canvasBatchResume))
 	m.HandleFunc("POST /api/canvas/batch/{id}/cancel", s.h(s.canvasBatchCancel))
 	m.HandleFunc("PATCH /api/canvas/batch/{id}/items", s.h(s.canvasBatchPatchItems))
+	m.HandleFunc("POST /api/canvas/batch/{id}/replan", s.h(s.canvasBatchReplan))
 	m.HandleFunc("POST /api/canvas/batch/{id}/items/{topicId}/plan", s.h(s.canvasBatchPlanTopic))
 	m.HandleFunc("POST /api/canvas/batch/{id}/items/{topicId}/run", s.h(s.canvasBatchRunTopic))
 	m.HandleFunc("POST /api/canvas/batch/{id}/items/{topicId}/slides/{slideIndex}/plan", s.h(s.canvasBatchPlanSlide))
