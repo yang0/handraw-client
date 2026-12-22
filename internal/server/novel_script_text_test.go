@@ -67,6 +67,20 @@ func TestNovelScriptLettering(t *testing.T) {
 	}
 }
 
+func TestNovelScriptPromptOverrideKeepsCast(t *testing.T) {
+	b := &XHSBatchDoc{WorkflowKind: WorkflowKindNovelPromo, VisualConfig: BatchVisualConfig{IPRefMode: IPRefModeAll},
+		NovelBible: NormalizeNovelBible(&NovelBible{Characters: []NovelCharacter{
+			{ID: "lin", Name: "林遥", Appearance: "浅色风衣", RefSpecs: []generateItemRef{{Path: "lin.png"}}},
+		}})}
+	it := BatchTopicItem{SourceExcerpt: letteringFixture, PlanSlides: []BatchSlidePlan{
+		{Theme: "拍下回执", CharacterIDs: []string{"lin"}, PromptOverride: "窗口特写"},
+	}}
+	item := buildSlideGenerateItem(b, it, 0, "")
+	if !item.customSlidePrompt || item.Theme != "窗口特写" || len(item.Refs) != 1 || item.Refs[0] != "lin.png" || !strings.Contains(item.Extra, "浅色风衣") || strings.Contains(item.Extra, "三个小时") {
+		t.Fatalf("wrong prompt or cast binding: %+v", item)
+	}
+}
+
 func TestNovelScriptPreviewAndGeneration(t *testing.T) {
 	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
 	layouts := `[{"id":"SB-002","category":"comic-storyboard","name":"四格","prompt_zh":"四格漫画。"}]`
@@ -151,11 +165,13 @@ func TestNovelScriptPreviewAndGeneration(t *testing.T) {
 		}
 	}
 	var response struct {
-		Result prompt.Result `json:"result"`
+		Result         prompt.Result `json:"result"`
+		EditablePrompt string        `json:"editablePrompt"`
 	}
 	if err := json.Unmarshal(preview.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
+	check(response.EditablePrompt)
 	check(response.Result.Primary)
 	check(response.Result.Zh)
 	rr := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+doc.ID+"/items/ep/run", map[string]any{"redraw": false})
@@ -183,4 +199,42 @@ func TestNovelScriptPreviewAndGeneration(t *testing.T) {
 		t.Fatalf("missing redraw: %T", redrawn["image"])
 	}
 	check(img.Prompt)
+
+	// Use the same PATCH + single-generation endpoints as the review card.
+	const edited = "夕阳下的窗口，浅色风衣的林遥举起回执。只画倒影，不加字。"
+	patch := func(value string) {
+		t.Helper()
+		current, err := r.loadDoc(doc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current.Items[0].PlanSlides[0].PromptOverride = value
+		rr := doReq(t, h, srv.Token, http.MethodPatch, "/api/canvas/batch/"+doc.ID+"/items", map[string]any{"items": current.Items})
+		if rr.Code != http.StatusOK {
+			t.Fatal(rr.Body.String())
+		}
+	}
+	patch(edited)
+	rr = doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+doc.ID+"/items/ep/slides/0/generate", map[string]any{})
+	var reply struct {
+		Image store.Image `json:"image"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &reply); err != nil || reply.Image.Prompt != edited {
+		t.Fatalf("expected exact edited prompt, got %q (status %d, %v)", reply.Image.Prompt, rr.Code, err)
+	}
+	saved, err := r.loadDoc(doc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := saved.Items[0]
+	if it.PlanSlides[0].Theme != doc.Items[0].PlanSlides[0].Theme || it.SourceExcerpt != letteringFixture ||
+		it.PlanSlides[0].PromptOverride != edited || it.PlanSlides[1].PromptOverride != "" || it.PlanSlides[1].ImageID != done.Items[0].PlanSlides[1].ImageID {
+		t.Fatal("prompt edit changed the script, theme or a neighboring slide")
+	}
+	patch("")
+	restored, err := r.GenerateSingleSlide(ctx, doc.ID, "ep", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(restored["image"].(store.Image).Prompt)
 }

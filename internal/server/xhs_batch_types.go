@@ -230,6 +230,7 @@ type SlideOnScreenDialogue struct {
 }
 
 type BatchSlidePlan struct {
+	PromptOverride    string                  `json:"promptOverride,omitempty"` // user-edited composition, independent of the script and theme
 	Index             int                     `json:"index"`
 	Role              string                  `json:"role,omitempty"`       // cover | body | summary | cliffhanger
 	VisualKind        string                  `json:"visualKind,omitempty"` // cover | world_map | comic_panel | quote_card | clue_infographic | cliffhanger (#310)

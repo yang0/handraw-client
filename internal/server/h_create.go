@@ -207,6 +207,15 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 		}
 	}
 	out := map[string]any{"result": res, "preview": preview}
+	if body.NovelPage != nil {
+		// The editor owns the visible composition only. Reference directives
+		// are resolved at submission and protected styles stay on the server.
+		editable := prompt.ForGeneration(res, s.Rules())
+		if siteModelOnly {
+			editable = strings.TrimSpace(in.Theme + "\n\n" + in.Extra)
+		}
+		out["editablePrompt"] = editable
+	}
 	if siteModelOnly {
 		out["siteModelOnly"] = true
 		notice := "已选社区受保护画风/图型，提示词已加密隐藏，仅支持使用网站模型云端生图。"
@@ -856,6 +865,7 @@ type generateItemRef struct {
 }
 
 type generateItem struct {
+	customSlidePrompt bool // internal only: Theme already contains the edited storyboard prompt
 	Theme    string            `json:"theme"`
 	Style    string            `json:"style"`
 	Style2   string            `json:"style2"`
@@ -1379,6 +1389,12 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			pr.Primary, pr.Zh = it.Theme, it.Theme
 		}
 		finalPrompt := prompt.ForGeneration(pr, s.Rules())
+		if it.customSlidePrompt && !usesProtectedResource {
+			// Keep the style reference resolved by Build, but do not apply its
+			// text, lettering or composition rules a second time.
+			finalPrompt = strings.TrimSpace(it.Theme + "\n\n" + it.Extra)
+			builtLocally = true
+		}
 		if len(galCtx.PromptCues) > 0 {
 			finalPrompt += "\n" + strings.Join(galCtx.PromptCues, "\n")
 		}

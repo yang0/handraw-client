@@ -55,7 +55,14 @@ def test_review_studio():
           });
           window.fetch = async (path, opts={}) => {
             if (opts.method==='GET') return reply(detail);
-            if (opts.method==='PATCH') return reply({ok:true});
+            if (opts.method==='PATCH') {
+              detail.batch.items = JSON.parse(opts.body).items;
+              return reply({batch:detail.batch});
+            }
+            if (path === '/api/prompt') {
+              return reply({editablePrompt:"画面以远处的船为主，人物立在岸边。",result:{primary:"自动预览"}});
+            }
+            window.lastPath = path;
             return new Promise(resolve => pending.push(resolve));
           };
           const ctrl = createXhsBatchController({ state:{graph:{nodes:[],edges:[]}}, catalog:{styles:[],layouts:[]},
@@ -109,6 +116,34 @@ def test_review_studio():
         page.evaluate("pending.shift()(reply({error:'测试失败'},500))")
         expect(busy).to_have_count(0)
         assert page.evaluate("position()") == start
+        # Editing should not open a second dialog or overwrite the script.
+        original = current.locator("textarea").input_value()
+        current.get_by_text("编辑提示词").click()
+        field = current.get_by_label("P14 出图提示词")
+        expect(field).to_be_focused(timeout=4000)
+        expect(field).to_have_value("画面以远处的船为主，人物立在岸边。")
+        assert page.evaluate("position()") == start
+        edited = "清晨码头，近景是打在船舷上的浪花。"
+        field.fill(edited)
+        current.get_by_text("重出这张").click()
+        expect(busy).to_be_visible()
+        page.wait_for_function("lastPath.endsWith('/ep14/slides/13/generate')", timeout=4000)
+        assert page.evaluate("detail.batch.items[14].planSlides[13].promptOverride") == edited
+        assert page.evaluate("detail.batch.items[14].planSlides[13].theme") == original
+        assert page.evaluate("detail.batch.items[14].planSlides.filter(sl=>sl.promptOverride).length") == 1
+        page.evaluate("pending.shift()(reply({error:'模拟出图失败'},500))")
+        expect(busy).to_have_count(0)
+        expect(field).to_have_value(edited)
+        field.press("Control+Enter")
+        expect(busy).to_be_visible()
+        page.evaluate("pending.shift()(reply({batch:detail.batch,image:detail.images.im13}))")
+        expect(busy).to_have_count(0)
+        expect(field).to_have_value(edited)
+        assert page.evaluate("position()") == start
+        current.get_by_text("恢复自动").click()
+        expect(current.locator("textarea")).to_have_value(original)
+        page.keyboard.press("Control+s")
+        page.wait_for_function("!detail.batch.items[14].planSlides[13].promptOverride", timeout=4000)
         page.get_by_text("重出本篇全图").click()
         page.evaluate("""() => {
           detail.batch.status = 'running';

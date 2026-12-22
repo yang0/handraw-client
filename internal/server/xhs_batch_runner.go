@@ -2642,7 +2642,7 @@ func (r *XHSBatchRunner) refreshFailedImageForRetry(b *XHSBatchDoc, it BatchTopi
 	// Add the missing beat to older jobs once, without replacing that prompt.
 	retryBase := func(raw string) string {
 		base := stripNovelAnchorBlock(stripRefDirectiveBlock(raw))
-		if strings.Contains(base, eventMarker) {
+		if strings.TrimSpace(sl.PromptOverride) != "" || strings.Contains(base, eventMarker) {
 			return base
 		}
 		if beat := script.mainVisual(im.Idx); beat != "" {
@@ -2783,6 +2783,15 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int, coverAn
 			extraParts = append(extraParts, directive)
 		}
 	}
+	// A manual edit replaces the visible prompt, not the live cast,
+	// prop and scene bindings. Keep those outside the editable text.
+	override := ""
+	if isNovel {
+		override = strings.TrimSpace(sl.PromptOverride)
+		if override != "" {
+			extraParts = nil
+		}
+	}
 	if isNovel && b.NovelBible != nil {
 		novelSpecs, anchorBlock := script.slideAssets(b.NovelBible, sl, sIdx, firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
 		slideSpecs = append(slideSpecs, novelSpecs...)
@@ -2831,7 +2840,8 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int, coverAn
 	}
 	return generateItem{
 		SuppressGraphicTextSuffix: isNovel && !b.VisualConfig.ComicGraphicText,
-		Theme:                     theme,
+		customSlidePrompt:         override != "",
+		Theme:                     firstStr(override, theme),
 		Text:                      "", // unified into Theme so prompt.Build assembles structured fields like Create tab (#307)
 		Style:                     it.ResolvedStyle,
 		Style2:                    b.VisualConfig.Style2,

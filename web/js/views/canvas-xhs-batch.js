@@ -2823,6 +2823,9 @@ export function createXhsBatchController({
     const generatingSlideKeys = new Set();
     const lastSlideImages = new Map(); // null reserves a failed/cancelled preview during retry
     const pendingActions = new Map();
+    // A preview stays transient until the user types. Only edits pin a prompt.
+    const promptDrafts = new Map();
+    let editRevision = 0;
     const planningSlideKeys = new Set(); // `${topicId}:${slideIdx}` (#333)
     const previousSlideSnapshots = new Map(); // `${topicId}:${slideIdx}` -> slide snapshot before single-slide replan (#333)
     const planningTopicIds = new Set();
@@ -2985,6 +2988,7 @@ export function createXhsBatchController({
     };
 
     const markTopicDirty = (topicId) => {
+      editRevision++;
       dirtyTopicIds.add(topicId);
       slideEditsDirty = true;
       paintHeader();
@@ -2993,6 +2997,14 @@ export function createXhsBatchController({
 
     const persistEdits = async ({ silent = false } = {}) => {
       if (saving) return false;
+      for (const it of workingItems) {
+        const empty = it.planSlides.findIndex(sl => sl.promptOverride != null && !sl.promptOverride.trim());
+        if (empty >= 0) {
+          toast(`${it.topic} · P${empty + 1} 提示词为空，请填写或恢复自动拼接`);
+          return false;
+        }
+      }
+      const revision = editRevision;
       saving = true;
       paintHeader();
       try {
@@ -3009,14 +3021,20 @@ export function createXhsBatchController({
         if (res?.batch) {
           const merged = { ...(batchDetails.get(batchId) || detail || {}), ...res };
           batchDetails.set(batchId, merged);
-          dirtyTopicIds.clear();
-          slideEditsDirty = false;
+          if (revision === editRevision) {
+            dirtyTopicIds.clear();
+            slideEditsDirty = false;
+          }
           syncWorkingItemsFromDetail(merged);
-        } else {
+        } else if (revision === editRevision) {
           dirtyTopicIds.clear();
           slideEditsDirty = false;
         }
-        if (!silent) toast("分镜主题修改已保存");
+        if (revision !== editRevision) {
+          toast("保存期间有新修改，请再次保存或出图");
+          return false;
+        }
+        if (!silent) toast("分镜修改已保存");
         return true;
       } catch (e) {
         toast(e.message || "保存分镜修改失败");
@@ -3048,7 +3066,7 @@ export function createXhsBatchController({
       const novel = isNovelPromo();
       const mode = novel ? (vc.comicGraphicText ? "graphic-text" : "pure-image") : (vc.mode || "graphic-text");
       const isComicLay = novel || (mode !== "pure-image" && isComicStoryboardLayout(layoutCode, catalog?.layouts));
-      const defaultNarr = !isNovelPromo();
+      const defaultNarr = !novel;
       const payload = {
         style: styleCode,
         style2: vc.style2 || "",
@@ -3071,17 +3089,33 @@ export function createXhsBatchController({
         mode,
         extra: vc.whitespace ? `留白程度：${vc.whitespace}` : "",
       };
+      const requestedRevision = editRevision;
       try {
         const res = await api("POST", "/api/prompt", payload);
         const promptObj = res?.result || res || {};
         const assembled = promptObj.primary || promptObj.zh || promptObj.en || effTheme;
+        if (novel) {
+          if (closed || activeTopicId !== cur.id) return;
+          if (requestedRevision !== editRevision) {
+            toast("分镜刚刚有修改，请重新打开提示词");
+            return;
+          }
+          const live = workingItems.find(it => it.id === cur.id)?.planSlides[sIdx];
+          if (!live || live.theme !== sl.theme || live.promptOverride != null) return;
+          promptDrafts.set(`${cur.id}:${sIdx}`, {
+            value: res?.editablePrompt || assembled, theme: sl.theme, protected: Boolean(res?.siteModelOnly),
+          });
+          paintActiveTopic();
+          mainGridEl.querySelector(`[data-prompt-editor="${sIdx}"]`)?.focus({ preventScroll: true });
+          return;
+        }
         const body = el("div", { class: "col", style: { gap: "10px" } },
           el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-            !novel && isCoverSlide(sl, sIdx) ? el("span", { class: "badge badge-accent" }, "📕 小红书封面图") : el("span", { class: "badge" }, `P${sIdx + 1}`),
+            isCoverSlide(sl, sIdx) ? el("span", { class: "badge badge-accent" }, "📕 小红书封面图") : el("span", { class: "badge" }, `P${sIdx + 1}`),
             styleCode ? el("span", { class: "badge" }, `画风 ${styleCode}`) : null,
             layoutCode ? el("span", { class: "badge" }, `图型 ${layoutCode}`) : null,
             el("span", { class: "badge" }, `比例 ${ratio}`),
-            el("span", { class: "badge" }, mode === "pure-image" ? (novel ? "图文模式关 · 按分镜配字" : "纯图") : "图文一体")
+            el("span", { class: "badge" }, mode === "pure-image" ? "纯图" : "图文一体")
           ),
           res?.siteModelOnlyNotice
             ? el("p", { class: "muted", style: { margin: 0, fontSize: "12px", color: "var(--accent)" } }, res.siteModelOnlyNotice)
@@ -3109,6 +3143,9 @@ export function createXhsBatchController({
     }) : null;
 
     const clearTopicSlideSnapshots = (topicId) => {
+      for (const k of promptDrafts.keys()) {
+        if (k.startsWith(`${topicId}:`)) promptDrafts.delete(k);
+      }
       for (const k of [...previousSlideSnapshots.keys()]) {
         if (k.startsWith(`${topicId}:`)) previousSlideSnapshots.delete(k);
       }
@@ -3140,6 +3177,7 @@ export function createXhsBatchController({
           }
         );
         if (prevSnap) {
+          promptDrafts.delete(key);
           previousSlideSnapshots.set(key, prevSnap);
         }
         if (res?.batch) {
@@ -3300,6 +3338,10 @@ export function createXhsBatchController({
     };
 
     const triggerSingleSlideGenerate = async (cur, sIdx) => {
+      cur = workingItems.find(it => it.id === cur.id);
+      if (saving || !cur?.planSlides[sIdx]) return;
+      const image = resolveSlideImageFromDetail(cur, cur.planSlides[sIdx], sIdx, getRuns(), getImagesMap());
+      if (image?.status === "queued" || image?.status === "running") return;
       if (getBatch().status === "running") {
         toast("批量任务正在运行中，请先点击顶部「⏸ 暂停批跑」后再单张出图");
         return;
@@ -3936,7 +3978,11 @@ export function createXhsBatchController({
           const isSlidePlanning = planningSlideKeys.has(key);
           const prevSlideSnap = previousSlideSnapshots.get(key) || null;
           const hasDoneImg = Boolean(im && im.status === "done" && (im.thumb || im.path));
-          const statsEl = el("span", { class: "pc-xhs-copy-stat mono" }, formatCopyStats(sl.theme));
+          const draft = promptDrafts.get(key);
+          const editingPrompt = isNovelPromo() && (sl.promptOverride != null || (draft && draft.theme === sl.theme));
+          const manualHint = "正在编辑出图提示词，点击「恢复自动」后可调整此项";
+          const editorValue = editingPrompt ? (sl.promptOverride ?? draft.value) : sl.theme;
+          const statsEl = el("span", { class: "pc-xhs-copy-stat mono" }, formatCopyStats(editorValue));
 
           const roleSel = el("select", {
             class: "select select-sm pc-xhs-role-sel" + (isCover ? " is-cover" : ""),
@@ -3956,8 +4002,8 @@ export function createXhsBatchController({
           const slideLayPill = el("button", {
             type: "button",
             class: "pc-novel-slide-layout-pill",
-            disabled: isRunning,
-            title: "点击切换本页图型（可自由选 漫画分镜 SB-* / 社媒卡 SC-* / 信息图 IG-* / IP卡 IP-*）",
+            disabled: isRunning || editingPrompt,
+            title: editingPrompt ? manualHint : "点击切换本页图型（可自由选 漫画分镜 SB-* / 社媒卡 SC-* / 信息图 IG-* / IP卡 IP-*）",
             onClick: () => {
               openResourceDialog({
                 title: `切换 P${sIdx + 1} 图型版式（漫画分镜 / 社媒卡 / 信息图）`,
@@ -3988,12 +4034,12 @@ export function createXhsBatchController({
             const narrChk = el("input", {
               type: "checkbox",
               checked: effNarr,
-              disabled: isRunning,
+              disabled: isRunning || editingPrompt,
             });
             const bubChk = el("input", {
               type: "checkbox",
               checked: effBub,
-              disabled: isRunning,
+              disabled: isRunning || editingPrompt,
             });
             narrChk.addEventListener("change", () => {
               sl.comicNarration = narrChk.checked;
@@ -4014,11 +4060,11 @@ export function createXhsBatchController({
               el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" } }, "漫画分镜："),
               el("label", {
                 class: "pc-comic-param-chk",
-                title: "控制本页的旁白框，改写稿中的旁白按原文绘制",
+                title: editingPrompt ? manualHint : "控制本页的旁白，改写稿中的旁白按原文绘制",
               }, narrChk, el("span", null, "讲解/旁白文字")),
               el("label", {
                 class: "pc-comic-param-chk",
-                title: "保留简短角色对白气泡、音效拟声词（轰/铛/咔嚓）与重点冲击词，视频自动对齐配音和音效",
+                title: editingPrompt ? manualHint : "保留简短角色对白气泡、音效拟声词（轰/铛/咔嚓）与重点冲击词，视频自动对齐配音和音效",
               }, bubChk, el("span", null, "对白·音效·重点词")),
               syncCues.length ? el("span", { class: "badge mono", style: { fontSize: "10.5px" }, title: "画面中登记的对白与音效词，视频合成时自动配齐配音与真实音效" }, syncCues.join(" · ")) : null
             );
@@ -4148,10 +4194,28 @@ export function createXhsBatchController({
               ? "输入小红书封面图主题（例如：手冲咖啡新手 5 大避坑指南｜照着做不再又苦又涩）。生图时会自动标注为「小红书封面图」，画面设计由生图模型结合画风/图型自动发挥…"
               : "输入本页主题与核心内容要点（支持多行与长文案）。视觉构图与排版将由生图模型结合画风与图型自动设计…",
           });
-          themeTa.value = sl.theme || "";
+          themeTa.value = editorValue || "";
+          if (editingPrompt) {
+            themeTa.dataset.promptEditor = String(sIdx);
+            themeTa.placeholder = "填写这张图的提示词，或点击「恢复自动」";
+            themeTa.setAttribute("aria-label", `P${sIdx + 1} 出图提示词`);
+            themeTa.addEventListener("keydown", (e) => {
+              if (e.isComposing || e.repeat || e.key !== "Enter" || !(e.ctrlKey || e.metaKey)) return;
+              e.preventDefault();
+              e.stopPropagation();
+              void triggerSingleSlideGenerate(cur, sIdx);
+            });
+          }
           themeTa.addEventListener("input", () => {
             // Polling may have merged new image bindings since this editor was mounted.
             const latest = workingItems.find(it => it.id === cur.id)?.planSlides[sIdx];
+            if (editingPrompt) {
+              sl.promptOverride = themeTa.value;
+              if (latest) latest.promptOverride = themeTa.value;
+              statsEl.textContent = formatCopyStats(themeTa.value);
+              markTopicDirty(cur.id);
+              return;
+            }
             if (latest && latest !== sl) {
               latest.theme = themeTa.value;
               latest.text = "";
@@ -4162,7 +4226,13 @@ export function createXhsBatchController({
             totalCharsEl.textContent = `${slides.length} 页分镜 · 已出 ${doneImgs.length}/${slides.length} 图 · 共 ${calcTotalChars()} 字`;
             markTopicDirty(cur.id);
           });
-          bindAutoGrowTextarea(themeTa, studioLayout === "list" ? 132 : 148, 420);
+          if (editingPrompt) {
+            themeTa.addEventListener("wheel", e => {
+              if (themeTa.scrollHeight > themeTa.clientHeight) e.stopPropagation();
+            }, { passive: true });
+          } else {
+            bindAutoGrowTextarea(themeTa, studioLayout === "list" ? 132 : 148, 420);
+          }
 
           let ipToggleBtn = null;
           if (hasIP) {
@@ -4193,9 +4263,9 @@ export function createXhsBatchController({
           const singleGenBtn = el("button", {
             type: "button",
             "data-generate-slide": String(sIdx),
-            class: "btn btn-sm" + (hasDoneImg ? "" : " btn-primary"),
+            class: "btn btn-sm" + (hasDoneImg && !editingPrompt ? "" : " btn-primary"),
             disabled: isRunning || isSlideGen || isSlidePlanning || saving,
-            title: hasDoneImg ? `按当前主题单独重出 P${sIdx + 1}` : `只生成 P${sIdx + 1} 这一张图（测试效果或单独出图）`,
+            title: editingPrompt ? "保存提示词并仅重绘本镜（Ctrl / ⌘ + Enter）" : hasDoneImg ? `按当前主题单独重出 P${sIdx + 1}` : `只生成 P${sIdx + 1} 这一张图（测试效果或单独出图）`,
             onClick: () => { void triggerSingleSlideGenerate(cur, sIdx); },
           }, isSlideGen ? "绘制中…" : (hasDoneImg ? "↻ 重出这张" : "🎨 单张出图"));
 
@@ -4296,25 +4366,40 @@ export function createXhsBatchController({
             slideComicBar,
             previewHost,
             el("label", { class: "pc-xhs-field xhs-studio-theme-field" },
-              el("span", null, isCover ? "封面主题（视觉与版式由生图模型自动设计）" : "本页主题（视觉与版式由生图模型自动设计）"),
+              editingPrompt
+                ? el("span", {
+                    style: { color: "var(--accent)" },
+                    title: "仅修改本镜出图，角色参考图和配音保留。恢复自动后可重新拼接图型、旁白和气泡。",
+                  }, draft?.protected ? "出图提示词 · 云端补充画风" : "出图提示词 · 仅本镜", "　Ctrl / ⌘ + Enter 出图")
+                : el("span", null, isNovelPromo() ? "本页主题" : (isCover ? "封面主题（视觉与版式由生图模型自动设计）" : "本页主题（视觉与版式由生图模型自动设计）")),
               themeTa
             ),
             el("div", { class: "xhs-studio-card-foot" },
               el("div", { class: "row", style: { gap: "4px", alignItems: "center", flexWrap: "wrap" } },
                 singleReplanBtn,
                 undoReplanBtn,
-                el("button", {
-                  type: "button",
-                  class: "btn btn-sm",
-                  title: "查看按生图栏目规则字段拼接后的完整提示词",
+                editingPrompt ? el("button", {
+                  type: "button", class: "btn btn-sm", disabled: isRunning || saving,
+                  title: "移除本镜手动提示词，恢复根据主题、画风和原稿自动拼接",
+                  onClick: () => {
+                    promptDrafts.delete(key);
+                    const live = workingItems.find(it => it.id === cur.id)?.planSlides[sIdx];
+                    if (live?.promptOverride != null) {
+                      delete live.promptOverride;
+                      markTopicDirty(cur.id);
+                    }
+                    paintActiveTopic();
+                  },
+                }, "恢复自动") : el("button", {
+                  type: "button", class: "btn btn-sm",
+                  title: isNovelPromo() ? "在本卡片编辑拼接后的出图提示词" : "查看按生图栏目规则字段拼接后的完整提示词",
                   onClick: () => withProgress("prompt:" + key, "正在拼接提示词", () => previewAssembledPrompt(cur, sl, sIdx)),
-                }, "👁 提示词"),
+                }, isNovelPromo() ? "编辑提示词" : "👁 提示词"),
                 el("button", {
-                  type: "button",
-                  class: "btn btn-sm",
-                  title: "复制本页主题内容",
-                  onClick: async () => toast((await copyText(sl.theme || "")) ? `已复制 P${sIdx + 1} 主题` : "复制失败"),
-                }, "📋 复制")
+                  type: "button", class: "btn btn-sm",
+                  title: editingPrompt ? "复制出图提示词" : "复制本页主题内容",
+                  onClick: async () => toast((await copyText(themeTa.value)) ? `已复制 P${sIdx + 1} ${editingPrompt ? "提示词" : "主题"}` : "复制失败"),
+                }, isNovelPromo() ? "复制" : "📋 复制")
               ),
               singleGenBtn
             )
@@ -4390,7 +4475,9 @@ export function createXhsBatchController({
       const heights = fields.map(ta => Math.min(420, Math.max(studioLayout === "list" ? 132 : 148, ta.scrollHeight + 2)));
       fields.forEach((ta, i) => {
         const prev = editors[i];
-        ta.style.height = !layoutChanged && prev?.value === ta.value ? prev.height : heights[i] + "px";
+        const promptEditor = ta.hasAttribute("data-prompt-editor");
+        const reuse = !layoutChanged && prev && (promptEditor || prev.value === ta.value);
+        ta.style.height = reuse ? prev.height : (promptEditor ? 196 : heights[i]) + "px";
       });
       fields.forEach((ta, i) => {
         const prev = editors[i];

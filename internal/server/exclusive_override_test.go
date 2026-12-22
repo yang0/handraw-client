@@ -375,4 +375,24 @@ func TestExclusiveStyleWithLayoutOmitsPromptFromSkill(t *testing.T) {
 	if spec.SiteBody["style1"] != "FA-001" || spec.SiteBody["layout"] != "SC-001" || spec.SiteBody["theme"] != "窗台小猫喝咖啡" {
 		t.Fatalf("unexpected SiteBody fields for server-side composition: %+v", spec.SiteBody)
 	}
+
+	// A per-slide edit replaces only the visible text for protected styles.
+	const revised = "雨后窗台，小猫抬爪拍打玻璃上的雨滴。"
+	doc := XHSBatchDoc{WorkflowKind: WorkflowKindNovelPromo}
+	it := BatchTopicItem{ResolvedStyle: "FA-001", SourceExcerpt: "[旁白] 旧配字", PlanSlides: []BatchSlidePlan{
+		{Theme: "旧画面", PromptOverride: revised, Layout: "SC-001"},
+	}}
+	res, err := srv.executeGenerate(context.Background(), generateRequest{
+		Mode: "canvas", ModelRef: "site:seedream-4.5", Items: []generateItem{buildSlideGenerateItem(&doc, it, 0, "")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var edited jobs.Spec
+	if err := json.Unmarshal(res["images"].([]store.Image)[0].Meta, &edited); err != nil {
+		t.Fatal(err)
+	}
+	if edited.SiteBody["promptFromSkill"] == true || edited.SiteBody["style1"] != "FA-001" || edited.SiteBody["theme"] != revised {
+		t.Fatal("manual prompt bypassed protected style composition or retained old copy")
+	}
 }
