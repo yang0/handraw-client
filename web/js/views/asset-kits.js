@@ -1,15 +1,17 @@
 import { dialogueIndex, voiceFilters } from "./dialogue-status.js";
 import { assetAutosave } from "./asset-autosave.js";
-import { designCharacterVoice } from "./comic-sound.js";
 import { assetGalleries } from "./asset-galleries.js";
-import { chapterLook, generationTargets } from "./asset-looks.js";
-import { api, clear, cloneData, closeModal, confirmModal, copyText, el, getToken, localImg, showModal, toast } from "../api.js";
+import { chapterLook, generationTargets, isBaseModelLook } from "./asset-looks.js";
+import { api, clear, cloneData, closeModal, confirmModal, copyText, el, getToken, localImg, showModal, showStackedModal, toast } from "../api.js";
 import { openMediaLightbox, previewInkIcon } from "../lightbox.js";
 import { openReferencePickerModal } from "./ref-picker.js";
 import { resourceName, resourceThumbUrl } from "./studio-controls.js";
 import { loadAllStyles, findStyleObj, createStyleCoverButton } from "./asset-style-picker.js";
 import { ASSET_STARTER_CARDS, openAssetArchitect } from "./asset-architect.js";
 import { openChapterFilterModal } from "./novel-chapter-picker.js";
+import { buildLookTreeOrder, lookImagePath, openCharacterStudio, openGenerationReviewModal } from "./character-studio.js";
+import { createSketchOverlay, createSketchSpinnerSvg, setElementSketchOverlay } from "./sketch-fx.js";
+import { dismissActiveCoachmark, showHandrawCoachmark } from "../handraw-coachmark.js";
 
 const _notifiedKitBatchJobs = new Set();
 const AK_BATCH_IMG_MODEL_KEY = "handraw.assetKit.batchImgModel.v1";
@@ -564,6 +566,9 @@ export function renderAssetKits(root, ctx, params = {}) {
     batchGenJob: null,
     lastBatchGenCompleted: 0,
     batchGenPollTimer: null,
+    batchDesignJob: null,
+    lastBatchDesignCompleted: 0,
+    batchDesignPollTimer: null,
     chapterFilterKeys: [],
     allAssetsView: false,
     allAssetKitFilter: "all",
@@ -578,6 +583,8 @@ export function renderAssetKits(root, ctx, params = {}) {
 
   let disposed = false;
   let batchGenPolling = false;
+  let batchDesignPolling = false;
+  let designEpoch = 0;
   let generationEpoch = 0;
   const retNovelCtx = params?.returnToNovel && params.returnToNovel.projectDir ? params.returnToNovel : null;
 
@@ -611,7 +618,7 @@ export function renderAssetKits(root, ctx, params = {}) {
     },
   }, "⏹ 终止");
   const batchGenBanner = el("div", { class: "ak-batch-banner", hidden: true },
-    el("span", { class: "nsrw-batch-dot", "aria-hidden": "true" }),
+    createSketchSpinnerSvg({ size: 22, className: "ak-banner-sketch" }),
     el("div", { class: "col", style: { flex: "1", minWidth: "0", gap: "5px" } },
       el("div", { class: "row", style: { alignItems: "center", gap: "8px", flexWrap: "wrap" } },
         bgLabelEl,
@@ -622,6 +629,77 @@ export function renderAssetKits(root, ctx, params = {}) {
     ),
     bgStopBtn
   );
+
+  // Persistent batch-design progress banner (#697).
+  const bdLabelEl = el("span", { style: { fontWeight: "600", fontSize: "12.5px" } });
+  const bdTitleEl = el("span", { class: "muted", style: { fontSize: "12px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "300px" } });
+  const bdCountEl = el("span", { class: "mono muted", style: { fontSize: "11.5px", fontVariantNumeric: "tabular-nums", marginLeft: "auto" } });
+  const bdFillEl = el("div", { class: "nsrw-batch-fill", style: { width: "0%" } });
+  const bdStopBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-danger",
+    style: { height: "24px", padding: "0 10px", fontSize: "11.5px", flexShrink: 0 },
+    onClick: async () => {
+      if (!ui.activeKitId) return;
+      bdStopBtn.disabled = true;
+      bdStopBtn.textContent = "终止中…";
+      try {
+        await api("POST", `/api/asset-kits/${encodeURIComponent(ui.activeKitId)}/batch-design/stop`, {});
+        designEpoch++;
+        if (ui.batchDesignJob) ui.batchDesignJob.status = "stopped";
+        stopBatchDesignPoll();
+        toast("已终止批量补全设计（已完成条目已保存）");
+        await loadActiveKit();
+      } catch (e) {
+        toast(e?.message || "终止失败", { type: "error" });
+      } finally {
+        bdStopBtn.disabled = false;
+        bdStopBtn.textContent = "⏹ 终止";
+      }
+    },
+  }, "⏹ 终止");
+  const batchDesignBanner = el("div", { class: "ak-batch-banner", hidden: true },
+    createSketchSpinnerSvg({ size: 22, className: "ak-banner-sketch" }),
+    el("div", { class: "col", style: { flex: "1", minWidth: "0", gap: "5px" } },
+      el("div", { class: "row", style: { alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+        bdLabelEl,
+        bdTitleEl,
+        bdCountEl
+      ),
+      el("div", { class: "nsrw-batch-bar" }, bdFillEl)
+    ),
+    bdStopBtn
+  );
+
+  function stopBatchDesignPoll() {
+    if (ui.batchDesignPollTimer) { clearInterval(ui.batchDesignPollTimer); ui.batchDesignPollTimer = null; }
+  }
+
+  function syncBatchDesignBanner() {
+    const job = ui.batchDesignJob;
+    if (!job || job.status !== "running" || job.kitId !== ui.activeKitId) {
+      batchDesignBanner.hidden = true;
+      return;
+    }
+    const done = (job.completed || 0) + (job.failed || 0);
+    const tot = Math.max(1, job.total || 1);
+    const pct = Math.min(100, Math.round((done / tot) * 100));
+    const conc = job.concurrency || 1;
+    bdLabelEl.textContent = conc > 1 ? `批量补全设计中 · ${conc} 路并发` : "批量补全设计中";
+    bdTitleEl.textContent = job.currentLabel || "正在构思概念设定…";
+    const failTxt = job.failed > 0 ? ` · 失败 ${job.failed}` : "";
+    bdCountEl.textContent = `${job.completed || 0} / ${job.total || 0}${failTxt} · ${pct}%`;
+    bdFillEl.classList.toggle("is-indeterminate", done === 0);
+    bdFillEl.style.width = done === 0 ? "28%" : `${pct}%`;
+    batchDesignBanner.hidden = false;
+  }
+
+  function designJobState(cKey) {
+    const job = ui.batchDesignJob;
+    if (job?.status !== "running" || job.kitId !== ui.activeKitId || !cKey) return "";
+    if (job.activeKeys?.includes(cKey)) return "设计中…";
+    return job.pendingKeys?.[cKey] ? "排队中…" : "";
+  }
 
   function stopBatchGenPoll() {
     if (ui.batchGenPollTimer) { clearInterval(ui.batchGenPollTimer); ui.batchGenPollTimer = null; }
@@ -657,14 +735,21 @@ export function renderAssetKits(root, ctx, params = {}) {
     return job.pendingKeys?.[key] ? "排队中…" : "";
   }
 
+  let activeStudioSync = null;
+
   function syncCardGeneratingVisuals() {
     root.querySelectorAll("[data-ak-target]").forEach(card => {
-      const state = generationState(card.dataset.akTarget);
-      card.classList.toggle("is-generating", Boolean(state));
+      const genState = generationState(card.dataset.akTarget);
+      const desState = designJobState(card.dataset.akKey);
+      const state = genState || desState;
+      card.classList.toggle("is-generating", Boolean(genState));
+      card.classList.toggle("is-designing", Boolean(desState));
       const media = card.querySelector(".ak-card-media, .ak-text-media");
+      if (!media) return;
       const overlay = media.querySelector(".ak-card-gen-overlay");
       if (state && !overlay) {
         media.appendChild(el("div", { class: "ak-card-gen-overlay", role: "status" },
+          createSketchSpinnerSvg({ size: 32, className: "ak-card-gen-sketch" }),
           el("span", { class: "ak-card-gen-badge" },
             el("span", { class: "ak-card-gen-dot", "aria-hidden": "true" }),
             el("span", { class: "ak-gen-state" }, state)
@@ -672,16 +757,110 @@ export function renderAssetKits(root, ctx, params = {}) {
         ));
       } else if (state) {
         const label = overlay.querySelector(".ak-gen-state");
-        if (label.textContent !== state) label.textContent = state;
+        if (label && label.textContent !== state) label.textContent = state;
       } else {
         overlay?.remove();
       }
-      const button = card.querySelector(".ak-generate-one");
-      if (button) button.disabled = Boolean(state) || card.classList.contains("is-designing");
+      const button = card.querySelector(".ak-generate-one, .ak-card-gen");
+      if (button) button.disabled = Boolean(genState) || Boolean(desState) || card.classList.contains("is-designing");
     });
-    root.querySelectorAll(".ak-look-chip[data-ak-look-key]").forEach(chip => {
-      chip.classList.toggle("is-generating", Boolean(generationState(chip.dataset.akLookKey)));
+    root.querySelectorAll(".ak-look-chip[data-ak-look-key], .ak-tree-row[data-ak-look-key]").forEach(chip => {
+      const key = chip.dataset.akLookKey;
+      chip.classList.toggle("is-generating", Boolean(generationState(key)));
     });
+    const drawerHero = root.querySelector(".ak-drawer-hero[data-ak-look-key]");
+    if (drawerHero) {
+      const dKey = drawerHero.dataset.akLookKey;
+      const dState = generationState(dKey);
+      setElementSketchOverlay(drawerHero, Boolean(dState), {
+        title: dState === "排队中…" ? "排队等待绘制…" : "正在手绘定妆图…",
+        stage: drawerHero.dataset.akLookLabel || "",
+        compact: true,
+      });
+    }
+    activeStudioSync?.(ui.activeKit, ui.batchGenJob);
+  }
+
+  async function pollBatchDesignStatus() {
+    if (disposed || !root.isConnected) { stopBatchDesignPoll(); return; }
+    if (batchDesignPolling || !ui.activeKitId) return;
+    batchDesignPolling = true;
+    const pollKitId = ui.activeKitId;
+    const epoch = designEpoch;
+    try {
+      const res = await api("GET", `/api/asset-kits/${encodeURIComponent(pollKitId)}/batch-design/status`);
+      if (disposed || epoch !== designEpoch || pollKitId !== ui.activeKitId) return;
+      const job = res?.job || null;
+      const wasRunning = ui.batchDesignJob?.status === "running";
+      const firstRunning = job?.status === "running" && !wasRunning;
+      ui.batchDesignJob = job;
+      if (firstRunning) paint();
+      if (job?.status === "running") {
+        syncBatchDesignBanner();
+        if ((job.completed || 0) > ui.lastBatchDesignCompleted) {
+          ui.lastBatchDesignCompleted = job.completed || 0;
+          const kRes = await api("GET", `/api/asset-kits/${encodeURIComponent(pollKitId)}`).catch(() => null);
+          if (disposed || epoch !== designEpoch || pollKitId !== ui.activeKitId) return;
+          if (kRes?.kit) {
+            ui.activeKit = kRes.kit;
+            paint();
+            return;
+          }
+        }
+        syncCardGeneratingVisuals();
+      } else {
+        stopBatchDesignPoll();
+        syncBatchDesignBanner();
+        if (wasRunning && job && (job.status === "done" || job.status === "error" || job.status === "stopped")) {
+          if (job.status === "done") {
+            const dur = job.durationMs > 0 ? `，耗时 ${Math.max(1, Math.round(job.durationMs / 1000))} 秒` : "";
+            const failNote = job.failed > 0 ? `，失败 ${job.failed} 项${job.lastError ? `（${job.lastError}）` : ""}` : "";
+            toast(`✓ 批量补全设计完成（成功 ${job.completed || 0} 项${dur}${failNote}）`, job.failed > 0 ? { type: "warn" } : undefined);
+          } else if (job.status === "error") {
+            toast(`批量补全设计失败（${job.lastError || "请检查模型配置"}）`, { type: "error" });
+          } else if (job.status === "stopped") {
+            toast(`批量补全设计已停止（已完成 ${job.completed || 0} 项）`, { type: "warn" });
+          }
+          ui.lastBatchDesignCompleted = 0;
+          const kRes = await api("GET", `/api/asset-kits/${encodeURIComponent(pollKitId)}`).catch(() => null);
+          if (disposed || epoch !== designEpoch || pollKitId !== ui.activeKitId) return;
+          if (kRes?.kit) ui.activeKit = kRes.kit;
+          paint();
+        }
+      }
+    } catch {
+      // Transient polling error; keep existing state
+    } finally {
+      batchDesignPolling = false;
+    }
+  }
+
+  async function startBatchDesign(kit, selectedEntries) {
+    const entries = (selectedEntries || []).filter(s => ["character", "prop", "scene"].includes(s?.kind) && s?.item?.id);
+    if (!entries.length) {
+      toast("请先选择角色、道具或场景卡片");
+      return;
+    }
+    try {
+      // Drop stale inline drafts for selected items so freshly designed copy renders cleanly.
+      entries.forEach(({ kind, item }) => {
+        for (const k of Array.from(drafts.keys())) {
+          if (k === `${kind}:${item.id}` || k.startsWith(`${kind}:${item.id}:`)) drafts.delete(k);
+        }
+      });
+      const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/batch-design/start`, {
+        items: entries.map(({ kind, item }) => ({ kind, itemId: item.id })),
+      });
+      designEpoch++;
+      ui.batchDesignJob = res?.job || null;
+      ui.lastBatchDesignCompleted = 0;
+      stopBatchDesignPoll();
+      ui.batchDesignPollTimer = setInterval(() => void pollBatchDesignStatus(), 1200);
+      paint();
+      void pollBatchDesignStatus();
+    } catch (e) {
+      toast(e?.message || "启动批量补全设计失败", { type: "error" });
+    }
   }
 
   async function pollBatchGenStatus() {
@@ -754,12 +933,76 @@ export function renderAssetKits(root, ctx, params = {}) {
     if (!allItems.length) return toast("所选目标已在生图队列中");
     const running = ui.batchGenJob?.kitId === kit.id && ui.batchGenJob.status === "running";
     try {
-      const [styles, modRes, createMod] = await Promise.all([
+      const novelDir = linkedNovelDirOf(kit);
+      const resolveChapterScope = async () => {
+        if (ui.chapterFilterKeys.length > 0 && ui.chapterMatch) {
+          return {
+            keys: [...ui.chapterFilterKeys],
+            titles: [...ui.chapterFilterTitles],
+            match: ui.chapterMatch,
+          };
+        }
+        if (!novelDir) return { keys: [], titles: [], match: null };
+        const treeInfo = await ensureNovelTreeForKit(kit);
+        const fallbackKey = params.currentChapterKey
+          || (retNovelCtx && retNovelCtx.projectDir === novelDir ? retNovelCtx.chapterKey : "")
+          || treeInfo?.lastReadKey
+          || "";
+        if (!fallbackKey) return { keys: [], titles: [], match: null };
+        const fallbackTitle = treeInfo?.flatChapters?.find(c => c.key === fallbackKey)?.title || fallbackKey;
+        try {
+          const res = await api("POST", "/api/novel-studio/chapters/match-assets", {
+            dir: novelDir,
+            adaptation: treeInfo?.adaptation || "",
+            assetKitId: kit.id,
+            chapterKeys: [fallbackKey],
+          });
+          return {
+            keys: res?.chapterKeys?.length ? res.chapterKeys : [fallbackKey],
+            titles: res?.chapterTitles?.length ? res.chapterTitles : [fallbackTitle],
+            match: {
+              charIds: new Set(res?.kit?.charIds || []),
+              propIds: new Set(res?.kit?.propIds || []),
+              sceneIds: new Set(res?.kit?.sceneIds || []),
+            },
+          };
+        } catch {
+          return { keys: [fallbackKey], titles: [fallbackTitle], match: null };
+        }
+      };
+      const [styles, modRes, createMod, chapterScope] = await Promise.all([
         ensureStylesCatalog(),
         api("GET", "/api/models").catch(() => ({})),
         import("./create.js").catch(() => null),
+        resolveChapterScope(),
       ]);
+    const scopeKeys = chapterScope.keys || [];
+    const scopeTitles = chapterScope.titles || [];
+    const scopeMatch = chapterScope.match || null;
+    const isTargetNeededForChapter = (it) => {
+      if (!scopeKeys.length) return true;
+      const { kind, item, lookId } = it;
+      if (scopeKeys.every(k => item?.detachedChapters?.includes(k) || item?.blockedChapters?.includes(k))) {
+        return false;
+      }
+      const linkedByKey = Array.isArray(item?.chapterKeys) && item.chapterKeys.some(k => scopeKeys.includes(k));
+      const linkedByMatch = scopeMatch
+        ? (kind === "character" ? scopeMatch.charIds.has(item.id)
+          : kind === "prop" ? scopeMatch.propIds.has(item.id)
+          : kind === "scene" ? scopeMatch.sceneIds.has(item.id) : false)
+        : false;
+      if (!linkedByKey && !linkedByMatch) return false;
+      if (kind !== "character" || !lookId || !Array.isArray(item?.looks) || !item.looks.length) return true;
+      const lk = item.looks.find(l => l.id === lookId);
+      if (!lk) return false;
+      const base = chapterLook(item, scopeKeys);
+      if (lk === base) return true;
+      return [lk.preferredChapters, lk.chapterKeys, lk.sourceChapterKeys, lk.chapters]
+        .some(list => Array.isArray(list) && list.some(k => scopeKeys.includes(k)));
+    };
+
     let skipExisting = !failures && !selected.some(it => it.force);
+    let onlyCurrentChapter = false;
     let styleId = "";
     let savedImgModel = "";
     try { savedImgModel = localStorage.getItem(AK_BATCH_IMG_MODEL_KEY) || ""; } catch {}
@@ -767,19 +1010,38 @@ export function renderAssetKits(root, ctx, params = {}) {
     let resolution = "1k";
     let concurrency = running ? ui.batchGenJob.concurrency || 3 : 3;
     let includeExtraLooks = selected.some(it => it.allLooks);
-    if (includeExtraLooks) skipExisting = true;
+    if (includeExtraLooks && !selected.some(it => it.force)) skipExisting = true;
 
     const startBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "✨ 开始生成");
 
-    const planned = () => allItems.filter(it => (includeExtraLooks || !it.extra) && (!skipExisting || !it.hasImg));
+    const planned = () => allItems.filter(it => {
+      if (skipExisting && it.hasImg) return false;
+      if (onlyCurrentChapter) return isTargetNeededForChapter(it);
+      return includeExtraLooks || !it.extra;
+    });
     const plannedLabel = el("div", { class: "muted" });
     const targetLabel = el("div", { class: "muted" });
+    const chapterChkText = el("span", null, "");
+    const refreshChapterChkText = () => {
+      if (!scopeKeys.length) {
+        chapterChkText.textContent = "仅补齐本章所需的资产图片（请先选定章节）";
+        return;
+      }
+      const nMatch = allItems.filter(it => (!skipExisting || !it.hasImg) && isTargetNeededForChapter(it)).length;
+      if (scopeKeys.length === 1) {
+        const shortTitle = scopeTitles[0] ? String(scopeTitles[0]).slice(0, 12) : "当前章";
+        chapterChkText.textContent = `仅补齐本章所需的资产图片（${shortTitle} · ${nMatch} 张）`;
+      } else {
+        chapterChkText.textContent = `仅补齐所选 ${scopeKeys.length} 章所需的资产图片（${nMatch} 张）`;
+      }
+    };
     const syncSummary = () => {
       const targets = planned();
       const n = targets.length;
       const nLooks = targets.filter(it => it.kind === "character").length;
       targetLabel.textContent = `${failures ? "重试失败项" : "待生图资产"} ${n} 项 · ${targets.slice(0, 5).map(it => [it.item.name, it.lookLabel].filter(Boolean).join(" · ")).join("、")}${n > 5 ? "…" : ""}`;
       plannedLabel.textContent = `本次生成 ${n} 张，包含 ${nLooks} 套角色造型`;
+      refreshChapterChkText();
       startBtn.disabled = n === 0;
       startBtn.textContent = n > 0 ? `✨ 开始生成 ${n} 张` : "没有待生成的图片";
     };
@@ -821,6 +1083,15 @@ export function renderAssetKits(root, ctx, params = {}) {
 
     const skipChk = el("input", { type: "checkbox", checked: skipExisting });
     skipChk.addEventListener("change", () => { skipExisting = skipChk.checked; syncSummary(); });
+    const chapterChk = el("input", { type: "checkbox", checked: onlyCurrentChapter, disabled: !scopeKeys.length });
+    chapterChk.addEventListener("change", () => {
+      onlyCurrentChapter = chapterChk.checked;
+      if (onlyCurrentChapter && !skipExisting) {
+        skipExisting = true;
+        skipChk.checked = true;
+      }
+      syncSummary();
+    });
     const extraChk = el("input", { type: "checkbox", checked: includeExtraLooks });
     extraChk.addEventListener("change", () => { includeExtraLooks = extraChk.checked; syncSummary(); });
 
@@ -847,7 +1118,7 @@ export function renderAssetKits(root, ctx, params = {}) {
           resolution,
           concurrency,
           skipExisting,
-          includeExtraLooks,
+          includeExtraLooks: includeExtraLooks || onlyCurrentChapter,
         });
         generationEpoch++;
         ui.batchGenJob = res?.job || null;
@@ -858,7 +1129,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         if (res?.kit && ui.activeKitId === kit.id) ui.activeKit = { ...ui.activeKit, ...res.kit };
         stopBatchGenPoll();
         ui.batchGenPollTimer = setInterval(() => void pollBatchGenStatus(), 2000);
-        paint();
+        if (!switchToImageWithCoachmark()) paint();
         void pollBatchGenStatus();
         toast(`已提交 ${itemsPayload.length} 张，可继续选择其他资产`);
       } catch (e) {
@@ -867,6 +1138,10 @@ export function renderAssetKits(root, ctx, params = {}) {
         toast(e?.message || "启动批量生图失败", { type: "error" });
       }
     });
+
+    const chapterTooltip = scopeKeys.length
+      ? `当前范围：${scopeTitles.join("、") || scopeKeys.join("、")}。勾选后仅补齐该章节涉及的角色造型、道具与场景缺图（场景图仍为可选，未出图时会自动拼接文字提示词；后端仍会自动补齐缺失的父素模依赖）`
+      : "当前资产库未识别到关联小说章节，请先在上方选定章节";
 
     const body = el("div", { class: "col", style: { gap: "10px" } },
       el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap", padding: "8px 10px", borderRadius: "8px", background: "rgba(35,31,27,0.03)", border: "1px solid var(--line)" } },
@@ -879,6 +1154,11 @@ export function renderAssetKits(root, ctx, params = {}) {
       targetLabel,
       el("div", { class: "row", style: { gap: "14px", alignItems: "center", flexWrap: "wrap", fontSize: "12px" } },
         el("label", { class: "row", style: { gap: "5px", alignItems: "center", cursor: "pointer" } }, skipChk, el("span", null, "跳过已有且有效的图片")),
+        novelDir ? el("label", {
+          class: "row",
+          style: { gap: "5px", alignItems: "center", cursor: scopeKeys.length ? "pointer" : "not-allowed", opacity: scopeKeys.length ? "1" : "0.6" },
+          title: chapterTooltip,
+        }, chapterChk, chapterChkText) : null,
         allItems.some(it => it.extra) ? el("label", { class: "row", style: { gap: "5px", alignItems: "center", cursor: "pointer" }, title: "默认只生成每个角色的当前造型三视图；勾选后额外生成其余造型并自动锁脸" }, extraChk, el("span", null, "同时生成当前范围内的附加造型（自动锁脸）")) : null
       )
     );
@@ -985,8 +1265,8 @@ export function renderAssetKits(root, ctx, params = {}) {
         const ambiguous = field === "ambiguous";
         panel.append(el("div", { class: "ak-suggestion" },
           el("strong", null, ambiguous ? "同名资产，请核对" : field === "baseFeatures" ? "基础特征差异" : "提示词差异"),
-          ambiguous ? null : el("div", null, "当前：" + source[field]),
-          ambiguous ? null : el("div", null, "盘点建议：" + value),
+          ambiguous ? null : el("div", null, "当前：" + (source[field] ?? "")),
+          ambiguous ? null : el("div", null, "盘点建议：" + (value ?? "")),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => resolve(false) }, ambiguous ? "保留独立资产" : "保留当前"),
           ambiguous ? null : el("button", { type: "button", class: "btn btn-sm", onClick: () => resolve(true) }, "采纳建议")
         ));
@@ -1016,6 +1296,33 @@ export function renderAssetKits(root, ctx, params = {}) {
     return panel;
   }
 
+  async function fallbackDesignOneItem(kind, item) {
+    const kit = ui.activeKit || {};
+    try {
+      const payload = {
+        dir: kit.linkedNovelStudioDir || "",
+        kitId: kit.id || "",
+        kind,
+        id: item.id || "",
+        name: item.name || "",
+        roleTag: item.roleTag || "",
+        identity: item.identity || item.roleTag || "",
+        outfitScene: item.outfitScene || "",
+        aliases: item.aliases || [],
+        clues: kind === "character" ? (item.appearance || "") : (item.description || ""),
+        looks: (item.looks || []).map((lk) => ({ label: lk.label || "", periodTag: lk.periodTag || "", identity: lk.identity || item.roleTag || "", outfitScene: lk.outfitScene || lk.periodTag || "", clues: lk.appearance || "" })),
+        genre: kit.genre || "",
+        eraSpec: kit.eraSpec || "",
+        worldSetting: kit.worldSetting || kit.summary || "",
+      };
+      const res = await api("POST", "/api/novel-studio/assets/scan/design-one", payload);
+      return res?.item || null;
+    } catch (e) {
+      toast(`「${item.name}」补全失败：${e?.message || "请重试"}`, { type: "error" });
+      return null;
+    }
+  }
+
   // A card and its detail pane may be editable at the same time.
   function linkEditors(input, kind, item, targetId) {
     input.dataset.assetEditor = JSON.stringify([kind, item.id, targetId]);
@@ -1027,22 +1334,18 @@ export function renderAssetKits(root, ctx, params = {}) {
     });
   }
 
-  function voiceButton(kit, item) {
+  function characterStudioButton(kit, item, lookId, primary = false) {
     return el("button", {
-      type: "button", class: "btn btn-sm cs-launch", title: "设计和试听角色音色",
+      type: "button", class: "btn btn-sm " + (primary ? "btn-primary" : "cs-launch"),
+      title: "编辑角色造型、档案和音色",
       onClick: async () => {
-        if (!await autosave.flush()) return;
-        designCharacterVoice(item, async fields => {
-          await persistEdit(kit, "character", item, {
-            kind: "character", character: { ...cloneData(item), ...fields },
-          });
-          if (!disposed && ui.activeKit?.id === kit.id) paint();
-        });
+        if (await autosave.flush()) launchCharacterStudio(kit, item, { lookId });
       },
-    }, item.voiceId ? "音色 ✓" : "音色");
+    }, "角色工作台");
   }
 
   function textCard(kind, item, target, check, open, key, img, pick) {
+    const designOne = params.designOneItem || fallbackDesignOneItem;
     const draftKey = [ui.activeKitId, key, target.id].join(":");
     const designKey = ui.activeKitId + ":" + key;
     const field = kind === "character" ? "appearance" : "description";
@@ -1081,14 +1384,14 @@ export function renderAssetKits(root, ctx, params = {}) {
         el("span", { class: "ani-info-chip" }, item.roleTag || ({ character: "角色", prop: "道具", scene: "场景" })[kind]),
         item.scope ? el("span", { class: "ani-info-chip" }, ({ core: "核心", arc: "本篇", ephemeral: "龙套" })[item.scope] || item.scope) : null,
         label ? el("span", { class: "ak-status" }, label) : null,
-        kind === "character" ? voiceButton(kit, item) : null,
+        kind === "character" ? characterStudioButton(kit, item, target.id) : null,
         el("button", { type: "button", class: "pc-link-btn", onClick: open }, "详情")),
       kind === "character" ? el("div", { class: "ak-look-voice" }, select, voiceBadge(kit, item, target)) : select,
       el("div", { class: "ak-text-media" }, edit),
       failed ? el("span", { class: "muted", title: failed }, "上次生成失败，可重试") : null,
       el("div", { class: "row ak-text-head" },
         el("span", { class: "muted" }, `${item.chapterKeys?.length || 0} 章`),
-        params.designOneItem ? el("button", {
+        designOne ? el("button", {
           type: "button", class: "ak-design-btn", "aria-live": "polite",
           onClick: async () => {
             if (designing.has(designKey)) return;
@@ -1099,7 +1402,7 @@ export function renderAssetKits(root, ctx, params = {}) {
             if (look) look.appearance = edit.value;
             designViews.get(designKey)?.();
             try {
-              const result = await params.designOneItem(kind, request);
+              const result = await designOne(kind, request);
               if (disposed) return;
               const value = result?.looks?.find(l => l.label === target.label)?.appearance || result?.[field];
               if (value?.trim()) {
@@ -1128,7 +1431,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         } }, failed ? "重试" : img ? "重新生图" : "生图")
       )
     );
-    if (params.designOneItem) {
+    if (designOne) {
       // Update just this card so another card's editor keeps its caret and focus.
       const button = card.querySelector(".ak-design-btn");
       const syncDesign = () => {
@@ -1373,6 +1676,11 @@ export function renderAssetKits(root, ctx, params = {}) {
         ui.batchGenPollTimer = setInterval(() => void pollBatchGenStatus(), 2000);
       }
     });
+    void pollBatchDesignStatus().then(() => {
+      if (ui.batchDesignJob?.status === "running" && ui.batchDesignJob.kitId === ui.activeKitId && !ui.batchDesignPollTimer) {
+        ui.batchDesignPollTimer = setInterval(() => void pollBatchDesignStatus(), 1200);
+      }
+    });
   }
 
   async function ensureStylesCatalog() {
@@ -1547,7 +1855,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       } }, "完成")].filter(Boolean));
   }
 
-  async function generateAssetSheet({ kind, id = "", name = "", roleTag = "", baseFeatures = "", lookId = "", lookLabel = "", baseRefPath = "", deriveMode = "", inscription = "", description = "", styleId = "", layout = "", ratio = "" }) {
+  async function generateAssetSheet({ kind, id = "", name = "", roleTag = "", baseFeatures = "", lookId = "", lookLabel = "", periodTag = "", age = "", identity = "", outfitScene = "", baseRefPath = "", deriveMode = "", inscription = "", description = "", styleId = "", layout = "", ratio = "" }) {
     const kit = ui.activeKit;
     const effMode = deriveMode || (baseRefPath ? "lock_face" : "independent");
     const res = await api("POST", "/api/canvas/novel/asset-image", {
@@ -1558,6 +1866,9 @@ export function renderAssetKits(root, ctx, params = {}) {
       baseFeatures,
       lookId,
       lookLabel,
+      periodTag,
+      identity,
+      outfitScene,
       baseRefPath: effMode === "independent" ? "" : baseRefPath,
       lockBaseRef: effMode !== "independent" && Boolean(baseRefPath),
       deriveMode: effMode,
@@ -1922,68 +2233,341 @@ export function renderAssetKits(root, ctx, params = {}) {
     ), [el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"), btn]);
   }
 
-  function similarLook(looks, index) {
-    const pairs = text => {
-      const str = (text || "").replace(/[\s\p{P}]/gu, "");
-      return new Set(Array.from(str, (_, i) => str.slice(i, i + 2)));
-    };
-    const target = pairs(looks[index].appearance);
-    if (!target.size) return;
-    return looks.slice(0, index).find(l => {
-      const other = pairs(l.appearance);
-      const shared = [...target].filter(v => other.has(v)).length;
-      return 2 * shared >= 0.88 * (target.size + other.size);
-    });
+  async function startDirectCharacterGenerate(kit, item, genIds, opts = {}) {
+    if (!kit || !item) return;
+    const ids = [...new Set((Array.isArray(genIds) ? genIds : []).filter(Boolean))];
+    if (!ids.length) return toast("没有可生成的造型", { type: "warn" });
+    if (designing.has(kit.id + ":character:" + item.id)) {
+      return toast("正在补全设计，请稍后再生图");
+    }
+    if (!await autosave.flush()) {
+      return toast("自动保存失败，请重试后再生图", { type: "warn" });
+    }
+    const itemsPayload = ids.map((lookId) => ({ kind: "character", itemId: item.id, lookId }));
+    const savedModel = (() => {
+      try { return localStorage.getItem(AK_BATCH_IMG_MODEL_KEY) || ""; } catch { return ""; }
+    })();
+    try {
+      const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/batch-generate/start`, {
+        items: itemsPayload,
+        styleId: opts.styleId || "",
+        projectStyleId: params.projectStyle?.() || "",
+        modelRef: opts.modelRef || savedModel || "",
+        resolution: opts.resolution || "1k",
+        concurrency: 3,
+        skipExisting: false,
+        includeExtraLooks: true,
+      });
+      generationEpoch++;
+      ui.batchGenJob = res?.job || null;
+      if (ui.batchGenJob?.id) _notifiedKitBatchJobs.delete(ui.batchGenJob.id);
+      ui.lastBatchGenCompleted = 0;
+      if (res?.kit && ui.activeKitId === kit.id) ui.activeKit = { ...ui.activeKit, ...res.kit };
+      stopBatchGenPoll();
+      ui.batchGenPollTimer = setInterval(() => void pollBatchGenStatus(), 2000);
+      if (!switchToImageWithCoachmark()) paint();
+      void pollBatchGenStatus();
+      toast(`✓ 已提交 ${itemsPayload.length} 张生图任务`);
+    } catch (e) {
+      toast(e?.message || "启动生图失败", { type: "error" });
+    }
   }
 
-  async function reviewLooks(kit, item, button, dirty) {
-    const snapshot = JSON.stringify(item);
-    const current = () => !disposed && ui.activeKitId === kit.id && ui.drawerItem?.itemId === item.id &&
-      !dirty() && ![...drafts.keys()].some(k => k.startsWith(`${kit.id}:character:${item.id}:`)) &&
-      JSON.stringify(findEntity(ui.activeKit, "character", item.id)) === snapshot;
-    if (!current()) return toast("角色编辑尚未同步，请稍后重试");
-    button.disabled = true;
-    button.textContent = "正在对照原文与各套造型…";
+  function openLookSelectionModal(kit, item, { stacked = false } = {}) {
+    const looks = Array.isArray(item.looks) && item.looks.length
+      ? item.looks
+      : [{ id: "look_1", label: "默认常态", appearance: item.appearance || "", refSpecs: item.refSpecs || [] }];
+    const orderedNodes = buildLookTreeOrder(looks);
+    const basePickNodes = orderedNodes.filter((n) => n.isBase);
+    const formalPickNodes = orderedNodes.filter((n) => !n.isBase);
+    const renderPickRow = (node) => {
+      const lk = node.look;
+      const hasImg = Boolean(lookImagePath(lk));
+      return el("label", { class: "row ak-look-pick-row", style: { gap: "10px", alignItems: "center" } },
+        el("input", { type: "checkbox", checked: Boolean(lk.needsUpdate || !hasImg), "data-look-id": lk.id }),
+        el("span", { class: "col ak-look-pick-copy", style: { gap: "2px" } },
+          el("strong", null, lk.label || "默认常态"),
+          el("small", { class: "ak-look-pick-status" }, lk.needsUpdate ? "待更新" : hasImg ? "已有图片" : "缺少图片")
+        )
+      );
+    };
+    const list = el("div", { class: "col ak-look-pick-list", style: { gap: 0, maxHeight: "45vh", overflow: "auto" } },
+      ...[
+        basePickNodes.length ? el("div", { class: "ak-tree-group-label" }, `素模基准 · ${basePickNodes.length}`) : null,
+        ...basePickNodes.map(renderPickRow),
+        (basePickNodes.length && formalPickNodes.length) ? el("div", { class: "ak-tree-group-label is-second" }, `正式造型 · ${formalPickNodes.length}`) : null,
+        ...formalPickNodes.map(renderPickRow),
+      ].filter(Boolean)
+    );
+    const pick = () => [...list.querySelectorAll("input[data-look-id]:checked")].map((x) => x.dataset.lookId);
+    const openFn = stacked ? showStackedModal : showModal;
+    let dlg = null;
+    const dismiss = () => { if (stacked && dlg?._closeSelf) dlg._closeSelf(); else closeModal(); };
+    dlg = openFn("选择要重绘的造型", el("div", { class: "col ak-look-select-modal", style: { gap: "12px", minWidth: "340px" } },
+      el("p", { class: "muted", style: { margin: 0 } }, "只会重绘勾选的造型，未勾选的图片保持不变。素模依赖会自动按层级优先生成。"),
+      el("div", { class: "row", style: { gap: "6px" } },
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => list.querySelectorAll("input").forEach((x) => { x.checked = true; }) }, "全选"),
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => list.querySelectorAll("input").forEach((x) => { x.checked = false; }) }, "清空")
+      ),
+      list
+    ), [
+      el("button", { type: "button", class: "btn", onClick: dismiss }, "取消"),
+      el("button", {
+        type: "button",
+        class: "btn btn-primary",
+        onClick: () => {
+          const ids = pick();
+          if (!ids.length) return toast("请至少选择一套造型", { type: "warn" });
+          dismiss();
+          openGenerationReviewModal({
+            kit,
+            item,
+            lookIds: ids,
+            onConfirm: (genIds, opts) => {
+              void startDirectCharacterGenerate(kit, item, genIds, opts);
+            },
+          });
+        },
+      }, "下一步 · 出图检查"),
+    ]);
+  }
+
+  async function openRescanCharModal(kit, item, { triggerBtn = null, stacked = false, onDone = null } = {}) {
+    const savedModelRef = (() => {
+      try { return localStorage.getItem("handraw.novelAssetScan.model.v1") || ""; } catch { return ""; }
+    })();
+    const savedFastModelRef = (() => {
+      try { return localStorage.getItem("handraw.novelAssetScan.fastModel.v1") || ""; } catch { return ""; }
+    })();
+    const savedSource = (() => {
+      try { return localStorage.getItem("handraw.assetKit.rescanSource.v1") || "adaptation_first"; } catch { return "adaptation_first"; }
+    })();
+    const filterKeys = Array.isArray(ui.chapterFilterKeys) ? ui.chapterFilterKeys.filter(Boolean) : [];
+    const filterLabel = (ui.chapterFilterTitles?.length ? ui.chapterFilterTitles.slice(0, 2).join("、") + (ui.chapterFilterTitles.length > 2 ? ` 等 ${ui.chapterFilterTitles.length} 章` : "") : `${filterKeys.length} 章`);
+    const linkedKeySet = new Set([...(item.chapterKeys || []), ...(item.looks || []).flatMap((l) => l.chapterKeys || [])].filter(Boolean));
+    const linkedCount = linkedKeySet.size;
+    const openFn = stacked ? showStackedModal : showModal;
+    const chosen = await new Promise((resolve) => {
+      let textSource = savedSource === "original_only" ? "original_only" : "adaptation_first";
+      let scopeMode = filterKeys.length > 0 ? "filtered" : (linkedCount > 0 ? "linked" : "full_book");
+      let settled = false;
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+      const scopeSel = el("select", { class: "select select-sm", "aria-label": "重盘点章节范围" },
+        filterKeys.length > 0
+          ? el("option", { value: "filtered", selected: scopeMode === "filtered" }, `仅当前筛选章节（${filterLabel}）`)
+          : null,
+        linkedCount > 0
+          ? el("option", { value: "linked", selected: scopeMode === "linked" }, `仅该角色已关联章节（${linkedCount} 章）`)
+          : null,
+        el("option", { value: "full_book", selected: scopeMode === "full_book" }, "扩展扫描全书提及章节")
+      );
+      scopeSel.addEventListener("change", () => { scopeMode = scopeSel.value; });
+      const srcSel = el("select", { class: "select select-sm", "aria-label": "重盘点稿件来源" },
+        el("option", { value: "adaptation_first", selected: textSource === "adaptation_first" }, "优先改写稿"),
+        el("option", { value: "original_only", selected: textSource === "original_only" }, "仅用原作")
+      );
+      srcSel.addEventListener("change", () => {
+        textSource = srcSel.value;
+        try { localStorage.setItem("handraw.assetKit.rescanSource.v1", textSource); } catch {}
+      });
+      const body = el("div", { class: "col", style: { gap: "12px" } },
+        el("p", { style: { margin: 0, lineHeight: 1.6, fontSize: "13px" } },
+          `将清空「${item.name}」现有的所有造型提示词与定妆图，改用与主窗口一致的整章上下文与同章场景氛围重新盘点。（角色名、别名、配音和章节关联会保留；旧图片文件保留在磁盘以防历史画布破图）`
+        ),
+        el("label", { class: "row", style: { gap: "8px", alignItems: "center", fontSize: "12.5px" } },
+          el("span", { class: "muted" }, "扫描范围："),
+          scopeSel
+        ),
+        el("label", { class: "row", style: { gap: "8px", alignItems: "center", fontSize: "12.5px" } },
+          el("span", { class: "muted" }, "读取稿件："),
+          srcSel
+        ),
+        savedModelRef || savedFastModelRef
+          ? el("div", { class: "muted", style: { fontSize: "11.5px" } }, `模型：复用主窗口 Map-Reduce（快扫：${savedFastModelRef || "跟随设计"} / 设计：${savedModelRef || "默认"}）`)
+          : el("div", { class: "muted", style: { fontSize: "11.5px" } }, "模型：使用默认文本模型（可在主窗口资产盘点中指定）")
+      );
+      let dlg = null;
+      const dismiss = () => { if (stacked && dlg?._closeSelf) dlg._closeSelf(); else closeModal(); };
+      const footer = [
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => { finish(null); dismiss(); } }, "取消"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-danger",
+          onClick: () => {
+            finish({
+              textSource,
+              modelRef: savedModelRef,
+              fastModelRef: savedFastModelRef,
+              scope: scopeMode === "full_book" ? "full_book" : "linked",
+              chapterKeys: scopeMode === "filtered" ? filterKeys : [],
+            });
+            dismiss();
+          },
+        }, "清空并重新盘点"),
+      ];
+      dlg = openFn("完全重新盘点角色", body, footer, { onClose: () => finish(null) });
+    });
+    if (!chosen) return;
+    const origTxt = triggerBtn?.textContent || "";
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = "⏳ 盘点中…";
+    }
+    const studioShell = stacked ? document.querySelector("dialog.modal.ak-cs-modal[open] .ak-cs-shell") : null;
+    const drawerEl = studioShell || triggerBtn?.closest(".ak-drawer") || root.querySelector(".ak-drawer") || root;
+    const stages = [
+      "正在读取完整关联章节与同章场景…",
+      "正在顺序提取特征与场合氛围并归并造型…",
+      "正在重构克制且贴合场景的静态定妆…",
+      "正在整理素模锁头锚点…",
+    ];
+    const sketchOv = createSketchOverlay({
+      title: `正在重绘「${item.name}」设定`,
+      stages,
+    });
+    drawerEl?.appendChild(sketchOv.el);
     try {
-      const result = await api("POST", "/api/novel-studio/assets/scan/design-one", {
-        kitId: kit.id, id: item.id, kind: "character", dir: linkedNovelDirOf(kit), optimizeLooks: true,
+      const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/characters/${encodeURIComponent(item.id)}/rescan`, {
+        dir: kit.linkedNovelStudioDir || "",
+        modelRef: chosen.modelRef,
+        fastModelRef: chosen.fastModelRef,
+        textSource: chosen.textSource,
+        scope: chosen.scope,
+        chapterKeys: chosen.chapterKeys,
       });
-      if (!current()) return toast("角色或编辑内容已变化，请重新优化");
-      const updated = cloneData(item);
-      const selected = new Map();
-      const apply = el("button", { type: "button", class: "btn btn-primary", disabled: true, onClick: async () => {
-        if (!current()) { closeModal(); return toast("角色已变化，请重新优化"); }
-        apply.disabled = true;
-        for (const look of updated.looks) {
-          look.appearance = selected.get(look.id) ?? item.looks.find(l => l.id === look.id).appearance;
+      if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
+      const nextChar = res?.character || (ui.activeKit?.characters || []).find((x) => x.id === item.id);
+      const nextLookId = nextChar?.activeLookId || nextChar?.looks?.[0]?.id || "";
+      if (ui.drawerItem && ui.drawerItem.itemId === item.id) {
+        ui.drawerItem.lookId = nextLookId;
+        chosenLooks.set(item.id, nextLookId);
+      }
+      for (const k of Array.from(drafts.keys())) {
+        if (k === `character:${item.id}` || k.startsWith(`character:${item.id}:`)) drafts.delete(k);
+      }
+      paint();
+      onDone?.(ui.activeKit, nextChar);
+      const srcNote = res?.textSource === "original_only" ? "仅原作" : (res?.adaptHitCount > 0 ? `命中改写 ${res.adaptHitCount} 章` : "优先改写稿(回落原作)");
+      const winNote = res?.windowCount > 0 ? ` · ${res.windowCount} 窗口 Map-Reduce` : "";
+      const evNote = !res?.hasNovelLink
+        ? "（未找到关联小说目录，已按设定重绘）"
+        : res?.evidenceCount > 0
+          ? `（${srcNote} · 读 ${res.evidenceCount}/${res.totalHitsCount || res.evidenceCount} 整章${winNote} · ${res.clueCount || 0} 条线索）`
+          : "（关联章未检索到新线索，已按设定重绘）";
+      toast(`✓ 已完全重新盘点「${item.name}」：共 ${res?.lookCount || 1} 套正式造型${evNote}`);
+    } catch (err) {
+      toast(`重新盘点失败：${err?.message || "请重试"}`, { type: "error" });
+    } finally {
+      sketchOv.destroy();
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = origTxt;
+      }
+    }
+  }
+
+  function openSaveAsLookModal(kit, item, baseLook, { stacked = false, onDone = null } = {}) {
+    const looks = Array.isArray(item.looks) ? item.looks : [];
+    const baseLabel = baseLook?.label || item.name || "默认";
+    const name = el("input", { class: "input", value: `${baseLabel} · 新造型`, "aria-label": "新造型名称" });
+    const keys = [...ui.chapterFilterKeys];
+    const openFn = stacked ? showStackedModal : showModal;
+    let dlg = null;
+    const dismiss = () => { if (stacked && dlg?._closeSelf) dlg._closeSelf(); else closeModal(); };
+    const submit = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      onClick: async () => {
+        if (!name.value.trim() || looks.some((l) => l.label === name.value.trim())) return toast("请填写不同的造型名称");
+        const copy = cloneData(item);
+        const id = "look_" + Date.now();
+        copy.looks = Array.isArray(copy.looks) ? copy.looks : [];
+        copy.looks.forEach((l) => { l.preferredChapters = (l.preferredChapters || []).filter((k) => !keys.includes(k)); });
+        copy.looks.push({
+          id,
+          label: name.value.trim(),
+          age: baseLook?.age || "",
+          baseAge: baseLook?.baseAge || baseLook?.age || "",
+          identity: baseLook?.identity || item.roleTag || "",
+          outfitScene: baseLook?.outfitScene || "",
+          appearance: baseLook?.appearance || item.appearance || "",
+          styleId: "",
+          chapterKeys: keys,
+          preferredChapters: keys,
+          sourceLookId: baseLook?.id || "",
+          deriveMode: "lock_face",
+          lockBaseRef: Boolean(baseLook?.id),
+          pending: true,
+        });
+        copy.chapterKeys = [...new Set([...(copy.chapterKeys || []), ...keys])];
+        submit.disabled = true;
+        if (await updateAsset("character", copy)) {
+          dismiss();
+          chosenLooks.set(item.id, id);
+          if (ui.drawerItem?.itemId === item.id) ui.drawerItem.lookId = id;
+          paint();
+          onDone?.(ui.activeKit, findEntity(ui.activeKit, "character", item.id) || copy, id);
         }
-        updated.appearance = (updated.looks.find(l => l.id === updated.activeLookId) || updated.looks[0]).appearance;
-        if (await updateAsset("character", updated, "已更新所选描述，原图已保留")) closeModal();
-        apply.disabled = false;
-      } }, "采纳所选");
-      const rows = item.looks.map((look, index) => {
-        const p = result.looks.find(v => v.id === look.id);
-        const reuse = item.looks.find(v => v.id === p.reuseId);
-        const changed = !reuse && p.appearance.trim() !== (look.appearance || "").trim();
-        const check = changed ? el("input", { type: "checkbox", onChange: e => {
-          if (e.target.checked) selected.set(look.id, p.appearance.trim());
-          else selected.delete(look.id);
-          apply.disabled = !selected.size;
-          apply.textContent = `采纳所选（${selected.size}）`;
-        } }) : null;
-        return el("section", { style: { padding: "12px 0", borderTop: "1px solid var(--line)" } },
-          el("label", { class: "row" }, check, el("strong", null, look.label || `造型 ${index + 1}`),
-            changed ? "可采纳" : reuse ? `建议复用「${reuse.label}」` : "保留原设定"),
-          el("p", { class: "muted" }, p.reason || ""),
-          el("div", { style: { display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,190px),1fr))", lineHeight: "1.65" } },
-            el("div", { class: "muted" }, "原设定 · " + (look.appearance || "暂无")),
-            changed ? el("div", null, "建议 · " + p.appearance) : null));
-      });
-      showModal(item.name + " · 造型对照", el("div", null,
-        el("p", null, "只修改勾选的描述。原图保留并标记待更新，不自动生图或合并造型。"), ...rows),
-        [el("button", { class: "btn", onClick: closeModal }, "取消"), apply]);
-    } catch (e) { toast(e?.message || "优化失败"); }
-    finally { button.disabled = false; button.textContent = "优化全部造型"; }
+        submit.disabled = false;
+      },
+    }, "另存");
+    dlg = openFn("另存为新造型", el("div", { class: "col", style: { gap: "8px" } },
+      name,
+      el("p", { class: "muted", style: { margin: 0, fontSize: "12px" } },
+        keys.length ? "优先用于：" + ui.chapterFilterTitles.join("、") : "未筛选章节，新造型暂不指定章节。"
+      )
+    ), [el("button", { type: "button", class: "btn", onClick: dismiss }, "取消"), submit]);
+  }
+
+  async function launchCharacterStudio(kit, item, { lookId = "", initialMode = "edit", initialOpenAI = true } = {}) {
+    const linkedDir = linkedNovelDirOf(kit);
+    const chapterInfo = (linkedDir && ui.novelTreeCache.get(linkedDir)) || await ensureNovelTreeForKit(kit);
+    openCharacterStudio({
+      kit: ui.activeKit || kit,
+      item: findEntity(ui.activeKit || kit, "character", item.id) || item,
+      initialLookId: lookId || ui.drawerItem?.lookId || item.activeLookId || "",
+      initialMode,
+      initialOpenAI,
+      stylesCatalog: ui.stylesCatalog,
+      lookDeriveModes: LOOK_DERIVE_MODES,
+      projectStyleId: params.projectStyle?.() || "",
+      onKitUpdated: (nextKit, nextChar) => {
+        if (nextKit) ui.activeKit = { ...ui.activeKit, ...nextKit };
+        if (nextChar && ui.drawerItem?.itemId === nextChar.id) {
+          chosenLooks.set(nextChar.id, nextChar.activeLookId || ui.drawerItem.lookId || "");
+        }
+        paint();
+      },
+      onStartGenerate: (curKit, curItem, genIds, opts) => {
+        void startDirectCharacterGenerate(curKit, curItem, genIds, opts);
+      },
+      onOpenBatchSelect: (curKit, curItem) => {
+        openLookSelectionModal(curKit, curItem, { stacked: true });
+      },
+      onOpenRescan: (curKit, curItem, onRescanDone) => {
+        void openRescanCharModal(curKit, curItem, { stacked: true, onDone: onRescanDone });
+      },
+      onDeleteItem: (curKit, curItem) => {
+        closeModal();
+        void quickDeleteItem(curKit, "character", curItem.id, curItem.name);
+      },
+      onSaveAsLook: (curKit, curItem, baseLook) => {
+        openSaveAsLookModal(curKit, curItem, baseLook, { stacked: true });
+      },
+      onTransferItem: embedded ? null : (curKit, curItem) => {
+        closeModal();
+        openTransferModal("character", curItem.id, curItem.name || "");
+      },
+      getGenerationState: (key) => generationState(key),
+      registerSync: (fn) => {
+        activeStudioSync = fn;
+        return () => { if (activeStudioSync === fn) activeStudioSync = null; };
+      },
+    });
   }
 
   function renderDrawer() {
@@ -1999,11 +2583,16 @@ export function renderAssetKits(root, ctx, params = {}) {
     if (!item) return null;
 
     const head = el("div", { class: "ak-drawer-head" },
-      el("strong", null, kind === "prompt" ? (item.title || "提示词") : (item.name || "资产详情")),
+      el("div", { class: "col", style: { gap: "2px", minWidth: 0, flex: "1" } },
+        el("strong", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, kind === "prompt" ? (item.title || "提示词") : (item.name || "资产详情")),
+        kind === "character" && item.roleTag ? el("span", { class: "muted", style: { fontSize: "11px" } }, item.roleTag) : null
+      ),
+      kind === "character"
+        ? characterStudioButton(kit, item, ui.drawerItem.lookId || item.activeLookId, true)
+        : null,
       el("button", { type: "button", class: "btn btn-sm", onClick: () => { ui.drawerItem = null; paint(); } }, "✕")
     );
 
-    if (kind === "character") head.insertBefore(voiceButton(kit, item), head.lastElementChild);
     const body = el("div", { class: "ak-drawer-body col", style: { gap: "10px" } });
     let onSave = async () => {};
     const auto = autosave.bind(body, () => onSave());
@@ -2017,7 +2606,9 @@ export function renderAssetKits(root, ctx, params = {}) {
       const activeLook = looks.find((l) => l.id === activeLookId) || looks[0];
       activeLookId = activeLook.id;
       chosenLooks.set(item.id, activeLookId);
-      const mainImg = activeLook.refSpecs?.[0]?.path || activeLook.refSpecs?.[0]?.localPath || "";
+      const mainImg = lookImagePath(activeLook);
+      const isActiveLookBase = isBaseModelLook(activeLook);
+      const isActiveLookDefault = activeLook.id === item.activeLookId;
 
       const openCharLightbox = () => {
         const lbItems = [];
@@ -2034,103 +2625,14 @@ export function renderAssetKits(root, ctx, params = {}) {
         }
         openMediaLightbox({ items: lbItems, index: idx, title: item.name });
       };
+      const heroLookKey = generationKey(kind, item, activeLook.id);
+      const isActiveLookMaster = isActiveLookBase && (activeLook.baseRole === "master" || String(activeLook.label || "").trim() === "基准素模");
       const imgBox = mainImg
-        ? el("div", { class: "ak-drawer-hero", title: "点击放大预览", onClick: openCharLightbox },
+        ? el("div", { class: "ak-drawer-hero", "data-ak-look-key": heroLookKey, "data-ak-look-label": activeLook.label || "", title: "点击放大预览", onClick: openCharLightbox },
             el("img", { src: localImg(mainImg), alt: item.name }),
             el("button", { type: "button", class: "ak-card-zoom is-always", title: "放大预览原图", onClick: (e) => { e.stopPropagation(); openCharLightbox(); } }, previewInkIcon("zoom"))
           )
-        : el("div", { class: "ak-drawer-hero is-empty" }, "暂无定妆图（点击下方生成或上传）");
-
-      const filmstrip = el("div", { class: "ak-filmstrip" },
-        ...looks.map((lk, li) => {
-          const t = lk.refSpecs?.[0]?.path || lk.refSpecs?.[0]?.localPath || "";
-          const lkSt = findStyleObj(ui.stylesCatalog, lk.styleId || params.projectStyle?.() || kit.defaultStyleId);
-          const lkKey = `character:${item.id}:${lk.id}`;
-          const isLkGen = Boolean(generationState(lkKey));
-          const dmObj = li > 0 || lk.sourceLookId ? LOOK_DERIVE_MODES.find((x) => x.key === resolveLookDeriveMode(lk, li === 0)) : null;
-          return el("button", {
-            type: "button",
-            "data-ak-look-key": lkKey,
-            class: "ak-look-chip" + (lk.id === activeLookId ? " is-active" : "") + (isLkGen ? " is-generating" : ""),
-            title: dmObj ? `${lk.label}（${dmObj.label}）` : lk.label,
-            onClick: () => { ui.drawerItem.lookId = lk.id; chosenLooks.set(item.id, lk.id); paint(); },
-          },
-            t ? el("img", { src: localImg(t), alt: lk.label }) : el("span", { class: "ak-look-dot" }),
-            el("span", null, isLkGen ? `${lk.label} · 绘制中` : lk.label),
-            dmObj ? el("span", { class: "muted", style: { fontSize: "10px" } }, dmObj.short) : null,
-            lkSt?.image ? el("img", { class: "ak-look-style-mini", src: resourceThumbUrl(lkSt), alt: resourceName(lkSt), title: resourceName(lkSt) }) : null
-          );
-        }),
-        el("button", {
-          type: "button",
-          class: "ak-look-chip is-add",
-          title: "输入一句换装/风格提示，由 AI 自动生成新造型描述",
-          onClick: () => {
-            const hintIn = el("input", { class: "input", placeholder: "如：冬季驼色大衣、职场西装、Q版表情包…" });
-            const quickHints = ["冬季大衣", "职场通勤", "古风汉服", "Q版表情包", "睡衣居家", "运动休闲"];
-            const genLookBtn = el("button", {
-              type: "button",
-              class: "btn btn-primary",
-              onClick: async () => {
-                const hint = hintIn.value.trim();
-                if (!hint) { toast("请输入或点选一个造型方向"); return; }
-                genLookBtn.disabled = true;
-                genLookBtn.textContent = "⏳ AI 设计中…";
-                try {
-                  const res = await api("POST", "/api/asset-kits/ai-assist", {
-                    action: "derive_look",
-                    name: item.name,
-                    baseFeatures: item.baseFeatures || "",
-                    description: activeLook.appearance || item.appearance || "",
-                    eraSpec: kit.eraSpec || "",
-                    hint,
-                  });
-                  const updated = cloneData(item);
-                  const newId = `look_${Date.now()}`;
-                  const recStyle = res?.recommendedStyles?.[0]?.id || kit.defaultStyleId || "";
-                  updated.looks = [...looks, {
-                    id: newId,
-                    label: res?.label || hint.slice(0, 8),
-                    styleId: recStyle,
-                    appearance: res?.description || activeLook.appearance || "",
-                    lockBaseRef: true,
-                    refSpecs: [],
-                  }];
-                  updated.activeLookId = newId;
-                  const saved = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, { kind: "character", character: updated });
-                  ui.activeKit = saved?.kit || ui.activeKit;
-                  ui.drawerItem.lookId = newId;
-                  closeModal();
-                  paint();
-                  toast(`✓ 已派生造型「${res?.label || hint}」，可点「AI 生成三视图」出图`);
-                } catch (e) {
-                  toast(e?.message || "派生造型失败", { type: "error" });
-                  genLookBtn.disabled = false;
-                  genLookBtn.textContent = "✨ 生成造型设定";
-                }
-              },
-            }, "✨ 生成造型设定");
-            showModal(`AI 派生新造型 · ${item.name}`, el("div", { class: "col", style: { gap: "10px" } },
-              el("div", { class: "ak-view-pills" }, ...quickHints.map((h) => el("button", { type: "button", class: "ak-view-pill", onClick: () => { hintIn.value = h; } }, h))),
-              hintIn,
-              el("span", { class: "muted", style: { fontSize: "11.5px" } }, "默认自动锁定首套主定妆图五官，保持角色一致。")
-            ), [el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"), genLookBtn]);
-          },
-        }, "✨ AI 派生造型"),
-        el("button", {
-          type: "button",
-          class: "ak-look-chip is-add",
-          onClick: async () => {
-            const lbl = `造型 ${looks.length + 1}`;
-            const updated = cloneData(item);
-            updated.looks = [...looks, { id: `look_${Date.now()}`, label: lbl, styleId: "", appearance: activeLook.appearance || "", lockBaseRef: true, refSpecs: [] }];
-            const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, { kind: "character", character: updated });
-            if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
-            ui.drawerItem.lookId = updated.looks[updated.looks.length - 1].id;
-            paint();
-          },
-        }, "＋ 新增造型")
-      );
+        : el("div", { class: "ak-drawer-hero is-empty", "data-ak-look-key": heroLookKey, "data-ak-look-label": activeLook.label || "" }, isActiveLookMaster ? "全龄素模待生成（正视图合排锁头）" : (isActiveLookBase ? "年龄素模待生成（四视图锁头）" : "暂无定妆图（点击下方重绘或进入角色工作台）"));
 
       const uploadIn = el("input", { type: "file", accept: "image/*", class: "hidden" });
       uploadIn.addEventListener("change", async () => {
@@ -2163,204 +2665,193 @@ export function renderAssetKits(root, ctx, params = {}) {
         paint();
       };
 
-      const activeLookIdx = looks.findIndex((l) => l.id === activeLook.id);
-      let lookDeriveMode = resolveLookDeriveMode(activeLook, activeLookIdx === 0);
-      let lookSourceId = activeLook.sourceLookId || (activeLookIdx > 0 ? looks[0].id : "");
-      if (lookSourceId === activeLook.id) lookSourceId = "";
-
-      const missingLooksCnt = looks.filter(lk => lk.needsUpdate || !(lk.refSpecs?.[0]?.path || lk.refSpecs?.[0]?.localPath)).length;
-      const openLookSelection = () => {
-        const checks = looks.map(lk => el("label", { class: "row ak-look-pick-row", style: { gap: "10px", alignItems: "center" } },
-          el("input", { type: "checkbox", checked: Boolean(lk.needsUpdate || !(lk.refSpecs?.[0]?.path || lk.refSpecs?.[0]?.localPath)), "data-look-id": lk.id }),
-          el("span", { class: "col ak-look-pick-copy", style: { gap: "2px" } }, el("strong", null, lk.label || "默认常态"), el("small", { class: "ak-look-pick-status" }, lk.needsUpdate ? "待更新" : (lk.refSpecs?.[0]?.path || lk.refSpecs?.[0]?.localPath) ? "已有图片" : "缺少图片"))
-        ));
-        const list = el("div", { class: "col ak-look-pick-list", style: { gap: 0, maxHeight: "45vh", overflow: "auto" } }, ...checks);
-        const pick = () => [...list.querySelectorAll("input[data-look-id]:checked")].map(x => x.dataset.lookId);
-        showModal("选择要重绘的造型", el("div", { class: "col ak-look-select-modal", style: { gap: "12px", minWidth: "340px" } },
-          el("p", { class: "muted", style: { margin: 0 } }, "只会重绘勾选的造型，未勾选的图片保持不变。"),
-          el("div", { class: "row", style: { gap: "6px" } },
-            el("button", { type: "button", class: "btn btn-sm", onClick: () => list.querySelectorAll("input").forEach(x => x.checked = true) }, "全选"),
-            el("button", { type: "button", class: "btn btn-sm", onClick: () => list.querySelectorAll("input").forEach(x => x.checked = false) }, "清空")
-          ), list), [el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"), el("button", { type: "button", class: "btn btn-primary", onClick: () => { const ids = pick(); if (!ids.length) return toast("请至少选择一套造型", { type: "warn" }); closeModal(); void openBatchGenerateModal(kit, [{ kind, item, hasImg: Boolean(mainImg), allLooks: true, lookIds: ids, force: true }]); } }, "开始重绘")]);
+      const clearLookImage = async () => {
+        if (!await confirmModal({
+          title: "删除当前造型图片",
+          message: `确定删除「${item.name || "角色"} · ${activeLook.label || "默认造型"}」的图片吗？仅清除当前图片，外貌描述与提示词将完整保留（旧图仍可在历史图片中查看）。`,
+          confirmText: "删除图片",
+          danger: true,
+        })) return;
+        const updated = cloneData(item);
+        const ls = Array.isArray(updated.looks) && updated.looks.length ? updated.looks : cloneData(looks);
+        const target = ls.find((l) => l.id === activeLookId) || ls[0];
+        target.refSpecs = [];
+        target.needsUpdate = false;
+        updated.looks = ls;
+        if (updated.activeLookId === target.id) {
+          updated.refSpecs = [];
+        }
+        try {
+          const saved = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, { kind: "character", character: updated });
+          if (saved?.kit) ui.activeKit = { ...ui.activeKit, ...saved.kit };
+          toast("✓ 已删除图片（提示词已保留）");
+          paint();
+        } catch (err) {
+          toast(err?.message || "删除图片失败", { type: "error" });
+        }
       };
-      const isKitBatchRunning = looks.some(l => Boolean(generationState(generationKey(kind, item, l.id))));
-      const batchLooksBtn = looks.length > 1 ? el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        disabled: isKitBatchRunning,
-        title: "选择要重新生成的角色造型",
-        onClick: openLookSelection,
-      }, isKitBatchRunning ? "批量绘图中…" : "选择造型重绘") : null;
 
-      const genBtn = el("button", {
+      const isActiveGen = Boolean(generationState(generationKey(kind, item, activeLook.id)));
+      const redrawBtn = el("button", {
         type: "button",
         class: "btn btn-sm btn-primary",
+        disabled: isActiveGen,
+        title: "先检查缺少的素模依赖并确认顺序，再提交出图",
         onClick: async () => {
           try {
             if (!await autosave.flush()) return;
-            const saved = findEntity(ui.activeKit, kind, item.id);
-            paint();
-            if (saved) await openBatchGenerateModal(ui.activeKit, [{ kind, item: saved, hasImg: Boolean(kind === "character" ? getCharacterThumb(saved) : kind === "scene" ? getSceneThumb(saved) : getPropThumb(saved)), force: true }]);
-          } catch (e) { toast(e.message, { type: "error" }); }
+            const saved = findEntity(ui.activeKit, kind, item.id) || item;
+            openGenerationReviewModal({
+              kit: ui.activeKit,
+              item: saved,
+              lookIds: [activeLook.id],
+              onConfirm: (genIds, opts) => {
+                void startDirectCharacterGenerate(ui.activeKit, saved, genIds, opts);
+              },
+            });
+          } catch (e) { toast(e?.message || "启动失败", { type: "error" }); }
         },
-      }, "✨ AI 生成三视图");
+      }, isActiveGen ? "绘制中…" : "✨ 重绘当前");
 
-      const pickWorkBtn = el("button", {
+      const compareBtn = el("button", {
         type: "button",
         class: "btn btn-sm",
-        onClick: () => openReferencePickerModal({
-          initialTab: "works",
-          maxCount: 1,
-          requireSelection: true,
-          quickConfirmOnDblClick: true,
-          title: `为「${item.name}」从作品库选图`,
-          onConfirm: (refs) => { if (refs?.[0]) void applyLookImage(refs[0], "✓ 已更新造型定妆图"); },
-        }),
-      }, "🎨 作品选图");
+        title: "全屏横向对比该角色全部造型",
+        onClick: () => launchCharacterStudio(kit, item, { lookId: activeLook.id, initialMode: "compare", initialOpenAI: false }),
+      }, "▤ 对比");
 
-      const nameIn = el("input", { class: "input", value: item.name || "" });
-      const roleIn = el("input", { class: "input", value: item.roleTag || "", placeholder: "如：女主 / 男主 / 配角" });
-      const lookLabelIn = el("input", { class: "input", value: activeLook.label || "", placeholder: "当前造型名称" });
-      const periodTagIn = el("input", { class: "input", value: activeLook.periodTag || "", placeholder: "如：朝堂常服、寝宫夜寝、出行仪仗、战场披挂" });
-      let lookStyleId = activeLook.styleId || "";
-      const lookStyleBtn = createStyleCoverButton({
-        styles: ui.stylesCatalog,
-        value: lookStyleId,
-        inherit: params.projectStyle?.() || kit.defaultStyleId || "",
-        compact: false,
-        block: true,
-        empty: "沿用库默认画风",
-        onChange: (v) => { lookStyleId = v; auto.schedule(); },
-      });
-      const appIn = el("textarea", { class: "textarea", rows: "4" });
+      const openMoreMenu = () => {
+        const menuItems = [
+          (!isActiveLookBase && looks.length > 1 && !isActiveLookDefault)
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: async () => {
+                  closeModal();
+                  const updated = cloneData(item);
+                  updated.activeLookId = activeLook.id;
+                  updated.appearance = activeLook.appearance || item.appearance || "";
+                  if (activeLook.refSpecs?.length) updated.refSpecs = activeLook.refSpecs;
+                  try {
+                    const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, { kind: "character", character: updated });
+                    if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
+                    paint();
+                    toast(`✓ 已将「${activeLook.label}」设为默认造型`);
+                  } catch (err) { toast(err?.message || "设置默认造型失败", { type: "error" }); }
+                },
+              }, `★ 将「${activeLook.label || "当前造型"}」设为默认`)
+            : null,
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => {
+              openReferencePickerModal({
+                initialTab: "works",
+                maxCount: 1,
+                requireSelection: true,
+                quickConfirmOnDblClick: true,
+                title: `为「${item.name}」从作品库选图`,
+                onConfirm: (refs) => { if (refs?.[0]) void applyLookImage(refs[0], "✓ 已更新造型定妆图"); },
+              });
+            },
+          }, "🎨 从作品库选图"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => { closeModal(); uploadIn.click(); } }, "📤 上传本地图片"),
+          mainImg ? el("button", { type: "button", class: "btn btn-sm", onClick: () => { closeModal(); void clearLookImage(); } }, "🗑 删除图片（保留提示词）") : null,
+          looks.length > 1
+            ? el("button", { type: "button", class: "btn btn-sm", onClick: () => { openLookSelectionModal(kit, item); } }, "▤ 批量勾选绘制造型")
+            : null,
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => { void openRescanCharModal(kit, item); } }, "🔄 从章节重新盘点"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => { openSaveAsLookModal(kit, item, activeLook); } }, "＋ 另存为新造型"),
+          embedded ? null : el("button", { type: "button", class: "btn btn-sm", onClick: () => { openTransferModal("character", itemId, item.name || ""); } }, "⇄ 移动 / 复制到其他库"),
+          el("button", { type: "button", class: "btn btn-sm btn-danger", onClick: () => { void quickDeleteItem(kit, "character", itemId, item.name); } }, "从资产库删除该角色"),
+        ].filter(Boolean);
+        showModal(`更多操作 · ${item.name || "角色"}`, el("div", { class: "col", style: { gap: "6px", minWidth: "240px" } }, ...menuItems), [
+          el("button", { type: "button", class: "btn btn-sm", onClick: closeModal }, "关闭"),
+        ]);
+      };
+
+      const treeNodes = buildLookTreeOrder(looks);
+      const baseDrawerNodes = treeNodes.filter((n) => n.isBase);
+      const formalDrawerNodes = treeNodes.filter((n) => !n.isBase);
+      const renderDrawerTreeRow = (node) => {
+        const lk = node.look;
+        const t = lookImagePath(lk);
+        const lkKey = `character:${item.id}:${lk.id}`;
+        const isLkGen = Boolean(generationState(lkKey));
+        const isDefault = !node.isBase && lk.id === item.activeLookId;
+        const lkSt = findStyleObj(ui.stylesCatalog, lk.styleId || params.projectStyle?.() || kit.defaultStyleId);
+        return el("button", {
+          type: "button",
+          "data-ak-look-key": lkKey,
+          class: "ak-tree-row" + (lk.id === activeLookId ? " is-active" : "") + (node.isBase ? " is-base" : "") + (isLkGen ? " is-generating" : ""),
+          style: { "--tree-depth": String(node.depth) },
+          title: node.isMasterBase
+            ? "全龄基准素模：横向排列所有年龄段正视图（严禁三视图）"
+            : (node.isBase ? "年龄素模：单一年龄段四视图（正面/左侧/背面/右侧），供同龄造型锁头参考" : (node.parentLabel ? `${lk.label}（参考：${node.parentLabel}）` : (lk.label || "造型"))),
+          onClick: () => { ui.drawerItem.lookId = lk.id; chosenLooks.set(item.id, lk.id); paint(); },
+        },
+          node.depth > 0 ? el("span", { class: "ak-tree-branch", "aria-hidden": "true" }) : null,
+          t ? el("img", { class: "ak-tree-thumb", src: localImg(t, 120), alt: lk.label || "" }) : el("span", { class: "ak-tree-dot" }),
+          el("span", { class: "ak-tree-main" },
+            el("span", { class: "ak-tree-name" }, isLkGen ? `${lk.label} · 绘制中` : (lk.label || "默认常态")),
+            el("span", { class: "ak-tree-badges" },
+              node.isMasterBase ? el("span", { class: "ak-lc-badge is-base" }, "全龄") : null,
+              !node.isMasterBase && node.isBase ? el("span", { class: "ak-lc-badge is-base" }, "素模") : null,
+              isDefault ? el("span", { class: "ak-lc-badge is-default" }, "默认") : null,
+              lk.needsUpdate ? el("span", { class: "ak-lc-badge is-warn" }, "待绘") : null,
+              lkSt?.image ? el("img", { class: "ak-look-style-mini", src: resourceThumbUrl(lkSt), alt: resourceName(lkSt), title: resourceName(lkSt) }) : null
+            )
+          )
+        );
+      };
+      const lookTreeEl = el("div", { class: "ak-cs-tree ak-drawer-tree" },
+        baseDrawerNodes.length ? el("div", { class: "ak-tree-group-label" }, `素模基准 · ${baseDrawerNodes.length}`) : null,
+        ...baseDrawerNodes.map(renderDrawerTreeRow),
+        (baseDrawerNodes.length && formalDrawerNodes.length) ? el("div", { class: "ak-tree-group-label is-second" }, `正式造型 · ${formalDrawerNodes.length}`) : null,
+        ...formalDrawerNodes.map(renderDrawerTreeRow)
+      );
+
+      const appIn = el("textarea", { class: "textarea", rows: "4", placeholder: "描述该造型的五官神态、发式、服饰剪裁与材质…" });
       linkEditors(appIn, kind, item, activeLook.id);
       appIn.value = activeLook.appearance || item.appearance || "";
 
-      const baseIn = el("textarea", { class: "textarea", rows: "2", placeholder: "跨造型恒定骨相五官与辨识印记" });
-      baseIn.value = item.baseFeatures || "";
-      const aliasIn = el("input", { class: "input", value: (item.aliases || []).join("、"), placeholder: "别名，用顿号或逗号分隔" });
-      const voicePromptIn = el("input", { class: "input", value: item.voicePrompt || "", placeholder: "配音音色人设描述（漫剧用）" });
-      const voiceIdIn = el("input", { class: "input", value: item.voiceId || "", placeholder: "Speaker ID（选填）" });
-
-      const otherLooks = looks.filter((l) => l.id !== activeLook.id);
-      let deriveRow = null;
-      if (otherLooks.length > 0) {
-        const dmSel = el("select", { class: "select select-sm", style: { fontSize: "11.5px" } },
-          ...LOOK_DERIVE_MODES.map((m) => el("option", { value: m.key, selected: lookDeriveMode === m.key }, m.label))
-        );
-        const srcSel = el("select", { class: "select select-sm", style: { fontSize: "11.5px" }, disabled: lookDeriveMode === "independent" },
-          el("option", { value: "", selected: !lookSourceId }, "无参考母版"),
-          ...otherLooks.map((ol) => el("option", { value: ol.id, selected: lookSourceId === ol.id }, `${ol.label || ol.id}${ol.refSpecs?.[0]?.path ? " ✓" : " (待出图)"}`))
-        );
-        dmSel.addEventListener("change", () => {
-          lookDeriveMode = dmSel.value;
-          srcSel.disabled = lookDeriveMode === "independent";
-          if (lookDeriveMode !== "independent" && !lookSourceId && otherLooks[0]) {
-            lookSourceId = otherLooks[0].id;
-            srcSel.value = lookSourceId;
-          }
-        });
-        srcSel.addEventListener("change", () => { lookSourceId = srcSel.value; });
-        deriveRow = el("div", { class: "ak-derive-row" },
-          el("label", { class: "col", style: { gap: "3px" } },
-            el("span", { class: "muted", style: { fontSize: "11px" } }, "派生策略（与母版的关系）"),
-            dmSel
-          ),
-          el("label", { class: "col", style: { gap: "3px" } },
-            el("span", { class: "muted", style: { fontSize: "11px" } }, "参考母版造型"),
-            srcSel
-          )
-        );
-      }
-
-      body.append(...[
+      body.append(
         imgBox,
-        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-          genBtn,
-          batchLooksBtn,
-          pickWorkBtn,
-          el("button", { type: "button", class: "btn btn-sm", title: "从本地电脑上传图片", onClick: () => uploadIn.click() }, "📤 上传"),
+        el("div", { class: "row ak-drawer-action-row", style: { gap: "6px", flexWrap: "nowrap", alignItems: "center" } },
+          redrawBtn,
+          compareBtn,
+          mainImg ? el("button", { type: "button", class: "btn btn-sm", title: "仅删除当前图片，保留外貌描述与提示词", onClick: () => void clearLookImage() }, "🗑 删图") : null,
+          el("button", { type: "button", class: "btn btn-sm", style: { marginLeft: "auto" }, title: "更多操作（默认造型/选图/上传/批量绘制/重盘点/删除）", onClick: openMoreMenu }, "⋯ 更多"),
           uploadIn
         ),
-        filmstrip,
-        looks.length > 1 ? el("div", { class: "row", style: { flexWrap: "wrap" } },
-          el("button", { type: "button", class: "btn btn-sm", onClick: e => reviewLooks(kit, item, e.currentTarget, autosave.busy) }, "优化全部造型"),
-          el("span", { class: "muted" }, looks.some((_, i) => similarLook(looks, i)) ? "有相近描述，可对照后复用" : "按原文对照，先预览再采纳")) : null,
-        deriveRow,
-        el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "角色名称"), nameIn),
-        el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "角色标签"), roleIn),
-        el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "当前造型名称"), lookLabelIn),
-        el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "出场场合 / 身份语境"), periodTagIn),
-        el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "当前造型画风"), lookStyleBtn),
-        el("div", { class: "col", style: { gap: "3px" } },
+        el("div", { class: "col", style: { gap: "4px" } },
           el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
-            el("span", { class: "muted", style: { fontSize: "11.5px" } }, "外貌与穿搭描述（自包含）"),
+            el("span", { class: "muted", style: { fontSize: "11px", fontWeight: "600" } }, `造型层级树（${looks.length}）`),
+            !isActiveLookBase && isActiveLookDefault && looks.length > 1
+              ? el("span", { class: "ak-status", style: { fontSize: "10.5px" } }, "当前为默认")
+              : null
+          ),
+          lookTreeEl
+        ),
+        el("div", { class: "col", style: { gap: "4px" } },
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+            el("span", { class: "muted", style: { fontSize: "11.5px" } }, `${activeLook.label || "当前造型"} · 外貌与穿搭`),
             el("button", {
               type: "button",
-              class: "pc-link-btn",
-              style: { fontSize: "11.5px" },
-              onClick: async (e) => {
-                const b = e.currentTarget;
-                b.disabled = true; b.textContent = "⏳ 润色中…";
-                try {
-                  const res = await api("POST", "/api/asset-kits/ai-assist", { action: "polish", kind: "character", name: nameIn.value.trim(), description: appIn.value.trim(), eraSpec: kit.eraSpec || "" });
-                  if (res?.description) { appIn.value = res.description; appIn.dispatchEvent(new Event("input", { bubbles: true })); toast("✓ 已润色为自包含定妆锚点"); }
-                } catch (err) { toast(err?.message || "润色失败"); } finally { b.disabled = false; b.textContent = "✨ AI 润色"; }
-              },
-            }, "✨ AI 润色")
+              class: "ak-inline-link-btn",
+              onClick: () => launchCharacterStudio(kit, item, { lookId: activeLook.id, initialMode: "edit", initialOpenAI: true }),
+            }, "完整表单与 AI 精修 →")
           ),
           appIn
-        ),
-        el("details", { class: "ak-adv-details" },
-          el("summary", null, "高级设定（骨相 / 别名 / 配音音色）"),
-          el("div", { class: "col", style: { gap: "6px", marginTop: "6px" } },
-            baseIn, aliasIn, voicePromptIn, voiceIdIn
-          )
         )
-      ].filter(Boolean));
+      );
 
-      saveAsLook = () => {
-        const name = el("input", { class: "input", value: lookLabelIn.value + " · 新造型", "aria-label": "新造型名称" });
-        const keys = [...ui.chapterFilterKeys];
-        const submit = el("button", { type: "button", class: "btn btn-primary", onClick: async () => {
-          if (!name.value.trim() || looks.some(l => l.label === name.value.trim())) return toast("请填写不同的造型名称");
-          const copy = cloneData(item);
-          const id = "look_" + Date.now();
-          copy.looks.forEach(l => { l.preferredChapters = (l.preferredChapters || []).filter(k => !keys.includes(k)); });
-          copy.looks.push({ id, label: name.value.trim(), appearance: appIn.value.trim(), styleId: lookStyleId, stylePinned: !!lookStyleId,
-            chapterKeys: keys, preferredChapters: keys, sourceLookId: activeLook.id, deriveMode: "lock_face", lockBaseRef: true, pending: true });
-          copy.chapterKeys = [...new Set([...(copy.chapterKeys || []), ...keys])];
-          submit.disabled = true;
-          if (await updateAsset(kind, copy)) {
-            closeModal();
-            chosenLooks.set(item.id, id);
-            ui.drawerItem = { kind, itemId, lookId: id };
-            paint();
-          }
-          submit.disabled = false;
-        } }, "另存");
-        showModal("另存为新造型", el("div", { class: "col" }, name, el("p", null,
-          keys.length ? "优先用于：" + ui.chapterFilterTitles.join("、") : "未筛选章节，新造型暂不指定章节。")), [
-          el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"), submit]);
-      };
+      saveAsLook = () => openSaveAsLookModal(kit, item, activeLook);
       onSave = async () => {
         const updated = cloneData(item);
-        updated.name = nameIn.value.trim() || "未命名角色";
-        updated.roleTag = roleIn.value.trim();
-        updated.baseFeatures = baseIn.value.trim();
-        updated.aliases = aliasIn.value.split(/[、,，\s]+/).map((s) => s.trim()).filter(Boolean);
-        updated.voicePrompt = voicePromptIn.value.trim();
-        updated.voiceId = voiceIdIn.value.trim();
         const ls = Array.isArray(updated.looks) && updated.looks.length ? updated.looks : cloneData(looks);
         const target = ls.find((l) => l.id === activeLookId) || ls[0];
-        target.label = lookLabelIn.value.trim() || "默认常态";
-        target.periodTag = periodTagIn.value.trim();
-        target.styleId = lookStyleId;
-        target.stylePinned = !!lookStyleId;
         target.appearance = appIn.value.trim();
-        target.deriveMode = lookDeriveMode;
-        target.sourceLookId = lookDeriveMode === "independent" ? "" : lookSourceId;
-        target.lockBaseRef = lookDeriveMode !== "independent" && Boolean(target.sourceLookId);
         updated.looks = ls;
         // A chapter-specific look must not become the default in unrelated chapters.
         if (!ui.chapterFilterKeys.length) updated.activeLookId = target.id;
@@ -2442,6 +2933,45 @@ export function renderAssetKits(root, ctx, params = {}) {
         }
         openMediaLightbox({ items: lbItems, index: idx, title: item.name });
       };
+      const clearOtherImage = async () => {
+        if (!await confirmModal({
+          title: "删除图片",
+          message: `确定删除「${item.name || "资产"}」的图片吗？仅清除当前图片，描述与提示词将完整保留（旧图仍可在历史图片中查看）。`,
+          confirmText: "删除图片",
+          danger: true,
+        })) return;
+        const payload = { kind };
+        if (kind === "prop") {
+          payload.prop = {
+            ...item,
+            name: nameIn.value.trim(),
+            description: descIn.value.trim(),
+            inscription: inscIn?.value?.trim() || "",
+            refSpecs: [],
+          };
+        } else if (kind === "scene") {
+          const updatedScene = {
+            ...item,
+            name: nameIn.value.trim(),
+            description: descIn.value.trim(),
+            refSpecs: [],
+          };
+          if (Array.isArray(item.variants) && item.variants.length) {
+            const activeIdx = Math.max(0, item.variants.findIndex((v) => v.id === item.activeVariantId));
+            updatedScene.variants = item.variants.map((v, i) => (i === activeIdx ? { ...v, refSpecs: [] } : v));
+          }
+          payload.scene = updatedScene;
+        } else {
+          payload.ref = { ...item, name: nameIn.value.trim(), note: descIn.value.trim(), image: "" };
+        }
+        try {
+          await persistEdit(kit, kind, item, payload);
+          toast("✓ 已删除图片（提示词已保留）");
+          paint();
+        } catch (err) {
+          toast(err?.message || "删除图片失败", { type: "error" });
+        }
+      };
       body.append(
         img ? el("div", { class: "ak-drawer-hero", title: "点击放大预览", onClick: openOtherLightbox },
           el("img", { src: localImg(img), alt: item.name }),
@@ -2462,6 +2992,7 @@ export function renderAssetKits(root, ctx, params = {}) {
             }),
           }, "🎨 作品选图"),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => otherUploadIn.click() }, "📤 上传"),
+          img ? el("button", { type: "button", class: "btn btn-sm", title: "仅删除图片，保留名称与描述/提示词", onClick: () => void clearOtherImage() }, "🗑 删除图片") : null,
           otherUploadIn
         ),
         el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "名称"), nameIn),
@@ -2484,8 +3015,10 @@ export function renderAssetKits(root, ctx, params = {}) {
           ),
           descIn
         ),
-        inscIn ? el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "铭文/题字"), inscIn) : null
       );
+      if (inscIn) {
+        body.append(el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "铭文/题字"), inscIn));
+      }
       onSave = async () => {
         const payload = { kind };
         if (kind === "prop") payload.prop = { ...item, name: nameIn.value.trim(), description: descIn.value.trim(), inscription: inscIn?.value?.trim() || "" };
@@ -2498,14 +3031,19 @@ export function renderAssetKits(root, ctx, params = {}) {
     if (entityLists[kind]) {
       body.prepend(reviewPanel(kind, item, kind === "character" ? currentLook(item) : item));
     }
-    const foot = el("div", { class: "ak-drawer-foot" },
-      auto.status,
-      saveAsLook ? el("button", { type: "button", class: "btn btn-sm", onClick: saveAsLook }, "另存为新造型") : null,
-      ...chapterActions(kind, item),
-      embedded ? null : el("button", { type: "button", class: "btn btn-sm", onClick: () => openTransferModal(kind, itemId, item.name || item.title || "") }, "移动/复制"),
-      el("button", { type: "button", class: "btn btn-sm btn-danger",
-        onClick: () => void quickDeleteItem(kit, kind, itemId, item.name || item.title) }, "从资产库删除")
-    );
+    const foot = kind === "character"
+      ? el("div", { class: "ak-drawer-foot" },
+          auto.status,
+          ...chapterActions(kind, item)
+        )
+      : el("div", { class: "ak-drawer-foot" },
+          auto.status,
+          saveAsLook ? el("button", { type: "button", class: "btn btn-sm", onClick: saveAsLook }, "另存为新造型") : null,
+          ...chapterActions(kind, item),
+          embedded ? null : el("button", { type: "button", class: "btn btn-sm", onClick: () => openTransferModal(kind, itemId, item.name || item.title || "") }, "移动/复制"),
+          el("button", { type: "button", class: "btn btn-sm btn-danger",
+            onClick: () => void quickDeleteItem(kit, kind, itemId, item.name || item.title) }, "从资产库删除")
+        );
 
     return el("aside", { class: "ak-drawer" }, head, body, foot);
   }
@@ -2563,6 +3101,23 @@ export function renderAssetKits(root, ctx, params = {}) {
     root.querySelector(".ak-mode .active")?.focus({ preventScroll: true });
   }
 
+  function switchToImageWithCoachmark() {
+    if (mode !== "text") return false;
+    switchMode("image");
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (disposed || !root.isConnected || mode !== "image") return;
+      showHandrawCoachmark({
+        target: () => root.querySelector('.ak-mode [data-ak-mode="text"]'),
+        title: "已为你切换到图片模式",
+        text: "生图期间这里会实时显示绘制进度与成图；\n点击「文字」按钮可随时切回文字模式。",
+        placement: "bottom",
+        closeLabel: "知道了",
+        onceKey: "handraw.coach.akModeBackToText.v1",
+      });
+    }));
+    return true;
+  }
+
   const galleries = embedded ? null : assetGalleries(ctx, paint, params.galleryId, () => { ui.allAssetsView = true; void loadAllPersonalAssets(); });
 
   async function loadAllPersonalAssets() {
@@ -2597,6 +3152,9 @@ export function renderAssetKits(root, ctx, params = {}) {
       ? document.activeElement : null;
     const editingKey = editor?.closest("[data-ak-target]")?.dataset.akTarget;
     const scroll = (articlePage || root.querySelector(".ak-content"))?.scrollTop || 0;
+    // Switching looks rebuilds both nested scroll containers in the drawer.
+    const drawerScroll = root.querySelector(".ak-drawer-body")?.scrollTop || 0;
+    const treeScroll = root.querySelector(".ak-drawer-tree")?.scrollTop || 0;
     clear(root);
     const kit = ui.activeKit;
 
@@ -3007,7 +3565,36 @@ export function renderAssetKits(root, ctx, params = {}) {
                   e.stopPropagation();
                   openMediaLightbox({ items: galleryItems, index: galleryIdx, title: kit.name || title });
                 },
-              }, previewInkIcon("zoom")) : null,
+              }, previewInkIcon("zoom")) : (["character", "prop", "scene"].includes(kind) ? el("button", {
+                type: "button",
+                class: "ak-card-gen",
+                title: failErr ? `重试生图（上次失败：${failErr}）` : "生成图片",
+                "aria-label": `为 ${title} 生成图片`,
+                disabled: Boolean(generationState(generationKey(kind, item, target !== item ? target.id : ""))),
+                onClick: (e) => {
+                  e.stopPropagation();
+                  void openBatchGenerateModal(kit, [{ kind, item, hasImg: false, force: true }]);
+                },
+              }, (() => {
+                const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+                svg.setAttribute("viewBox", "0 0 24 24");
+                svg.setAttribute("aria-hidden", "true");
+                svg.setAttribute("fill", "none");
+                svg.setAttribute("stroke", "currentColor");
+                svg.setAttribute("stroke-linecap", "round");
+                svg.setAttribute("stroke-linejoin", "round");
+                [
+                  ["M11.5 3.5Q12.2 9.4 17.8 10.2Q12.1 11 11.4 17Q10.6 11 5 10.1Q10.7 9.4 11.5 3.5Z", "1.75"],
+                  ["M18.6 14.4L18.8 18.8M16.4 16.6L20.8 16.5", "1.65"],
+                  ["M5.4 16.8L5.5 19.6M4.1 18.2L6.9 18.1", "1.45"],
+                ].forEach(([d, w]) => {
+                  const p = document.createElementNS(svg.namespaceURI, "path");
+                  p.setAttribute("d", d);
+                  p.setAttribute("stroke-width", w);
+                  svg.appendChild(p);
+                });
+                return svg;
+              })()) : null),
               el("button", {
                 type: "button",
                 class: "ak-card-del",
@@ -3121,7 +3708,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       const viewBar = el("div", { class: "ak-view-bar" }, tabBar,
           el("div", { class: "tabs ak-mode", "aria-label": "资产显示模式" },
             ...[["text", "文字"], ["image", "图片"]].map(([id, label]) => el("button", {
-              type: "button", class: "tab" + (mode === id ? " active" : ""), "aria-pressed": String(mode === id),
+              type: "button", "data-ak-mode": id, class: "tab" + (mode === id ? " active" : ""), "aria-pressed": String(mode === id),
               onClick: () => switchMode(id),
             }, label)))
       );
@@ -3185,18 +3772,26 @@ export function renderAssetKits(root, ctx, params = {}) {
               onClick: () => ui.chapterFilterKeys.length ? void detachChapters(selected) : void batchDeleteSelected(kit),
             }, ui.batchDeleting ? "删除中…" : `${ui.chapterFilterKeys.length ? "从所选章节移除" : "删除"} (${count})`)
           );
-          if (selected.length) actions.appendChild(el("button", {
-            type: "button", class: "btn btn-sm btn-primary",
-            disabled: ui.batchDeleting,
-            title: "仅为选中的角色、道具和场景生图",
-            onClick: () => void openBatchGenerateModal(kit, selected),
-          }, `批量生图 (${selected.length})`)),
+          if (selected.length) actions.append(
+            el("button", {
+              type: "button", class: "btn btn-sm",
+              disabled: ui.batchDeleting || ui.batchDesignJob?.status === "running",
+              title: "并发批量补全选中角色、道具与场景的概念美术设计",
+              onClick: () => void startBatchDesign(kit, selected),
+            }, ui.batchDesignJob?.status === "running" ? "补全中…" : `✨ 补全设计 (${selected.length})`),
+            el("button", {
+              type: "button", class: "btn btn-sm btn-primary",
+              disabled: ui.batchDeleting,
+              title: "仅为选中的角色、道具和场景生图",
+              onClick: () => void openBatchGenerateModal(kit, selected),
+            }, `批量生图 (${selected.length})`),
             selected.some(it => it.kind === "character" && it.item.looks?.length > 1) ? el("button", {
               type: "button", class: "btn btn-sm",
               disabled: ui.batchDeleting,
               title: "重新生成所选角色的全部造型，包含已有图片的造型",
               onClick: () => void openBatchGenerateModal(kit, selected.map(it => it.kind === "character" ? { ...it, allLooks: true, force: true } : it)),
-            }, "重生成全部造型") : null;
+            }, "重生成全部造型") : null
+          );
         } else {
           const failures = ui.batchGenJob?.kitId === kit.id && ui.batchGenJob.failedKeys;
           if (!isBatchGenRunning && failures && Object.keys(failures).length) {
@@ -3231,9 +3826,10 @@ export function renderAssetKits(root, ctx, params = {}) {
       });
       syncSelection();
       syncBatchGenBanner();
+      syncBatchDesignBanner();
       if (!embedded) main.appendChild(hero);
-      if (articlePage) main.append(el("div", { class: "ak-controls" }, batchGenBanner, viewBar, toolbar), content);
-      else main.append(batchGenBanner, viewBar, toolbar, content);
+      if (articlePage) main.append(el("div", { class: "ak-controls" }, batchGenBanner, batchDesignBanner, viewBar, toolbar), content);
+      else main.append(batchGenBanner, batchDesignBanner, viewBar, toolbar, content);
     }
 
     const drawer = renderDrawer();
@@ -3242,6 +3838,11 @@ export function renderAssetKits(root, ctx, params = {}) {
     const viewport = shell.querySelector(".ak-content");
     const drawerKey = drawer && ui.drawerItem ? ui.drawerItem.kind + ":" + ui.drawerItem.itemId : "";
     const changedDrawer = drawerKey !== previousDrawerKey;
+    if (drawer && !changedDrawer) {
+      if (drawerScroll) drawer.querySelector(".ak-drawer-body").scrollTop = drawerScroll;
+      const tree = drawer.querySelector(".ak-drawer-tree");
+      if (tree && treeScroll) tree.scrollTop = treeScroll;
+    }
     const anchor = drawerKey || previousDrawerKey;
     previousDrawerKey = drawerKey;
     if (viewport) {
@@ -3275,8 +3876,10 @@ export function renderAssetKits(root, ctx, params = {}) {
     root.removeEventListener("click", autosave.guard, true);
     void autosave.flush();
     disposed = true;
+    dismissActiveCoachmark("dispose");
     galleries?.dispose();
     sizeObserver?.disconnect();
     stopBatchGenPoll();
+    stopBatchDesignPoll();
   };
 }
