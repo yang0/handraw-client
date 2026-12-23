@@ -12,8 +12,10 @@ import {
   PLATFORM_OPTIONS,
   applySlotFillToProposal,
   buildPresetProposal,
+  clearPresetHabits,
   defaultPresetConfig,
   getPresetDef,
+  savePresetHabits,
 } from "./canvas-presets.js";
 
 // Legacy alias kept internally for reference; unified 7 core presets live in canvas-presets.js (#643).
@@ -1251,6 +1253,7 @@ export function createCanvasArchitectController({
         pageCount: Number(cfg.pageCount || 1),
         ratio: String(cfg.ratio || "3:4"),
         platform: String(cfg.platform || "xiaohongshu"),
+        layouts: Array.isArray(cfg.layouts) && cfg.layouts.length ? cfg.layouts : undefined,
         modelRef: state.assistantModelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
       });
       if (res?.fill) {
@@ -1691,6 +1694,7 @@ export function createCanvasArchitectController({
       const ctl = presetDef.controls || {};
       const rebuildWith = (patch) => {
         const nextCfg = { ...cfg, ...patch };
+        savePresetHabits(presetDef.id, nextCfg);
         const rebuilt = buildInstantPresetProposal(presetDef.id, nextCfg);
         Object.assign(proposal, rebuilt);
         proposal.presetConfig = {
@@ -1897,11 +1901,32 @@ export function createCanvasArchitectController({
         }
       }
       if (qRows.length) {
+        if (cfg._fromHabits) {
+          qRows.push(el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", fontSize: "11px" } },
+            el("span", { class: "muted" }, "✨ 已按你上次的使用习惯自动带出配置"),
+            el("button", {
+              type: "button",
+              class: "pc-link-btn",
+              style: { fontSize: "11px" },
+              onClick: () => {
+                clearPresetHabits(presetDef.id);
+                const freshCfg = defaultPresetConfig(presetDef.id, catalog);
+                const rebuilt = buildInstantPresetProposal(presetDef.id, freshCfg);
+                Object.assign(proposal, rebuilt);
+                proposal._slotFilled = false;
+                proposal._slotDirty = true;
+                paint();
+                toast("已恢复该预置默认配置");
+              },
+            }, "恢复默认")
+          ));
+        }
         quickCfgEl = el("div", { class: "pc-architect-quick-cfg" }, ...qRows);
       }
     }
 
     const isSlotFillPreset = Boolean(presetDef && !showNovelPicker);
+    const isEcommercePreset = presetDef?.id === "ecommerce_batch";
     const footEl = isSlotFillPreset
       ? el("div", { class: "pc-architect-blueprint-foot" },
           el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center" } },
@@ -1910,20 +1935,28 @@ export function createCanvasArchitectController({
               class: "btn btn-primary pc-architect-confirm-btn",
               disabled: state.architectBusy || presetFillBusy,
               onClick: () => {
+                savePresetHabits(presetDef.id, proposal.presetConfig || {});
                 if (proposal._slotFilled && !proposal._slotDirty) {
                   void materializeProposal(proposal);
                   return;
                 }
                 void fillAndMaterializePreset(proposal, quickTopicInput);
               },
-            }, presetFillBusy ? "⏳ AI 正在填充人设与分镜…" : (proposal._slotFilled && !proposal._slotDirty ? "✨ 确认创建节点与工作流" : "✨ AI 填充人设与分镜并创建")),
+            }, presetFillBusy
+              ? (isEcommercePreset ? "⏳ AI 正在填充电商分镜…" : "⏳ AI 正在填充人设与分镜…")
+              : (proposal._slotFilled && !proposal._slotDirty
+                  ? "✨ 确认创建节点与工作流"
+                  : (isEcommercePreset ? "✨ AI 填充电商分镜并创建" : "✨ AI 填充人设与分镜并创建"))),
             el("button", {
               type: "button",
               class: "btn",
               disabled: state.architectBusy || presetFillBusy,
-              title: "不调用 AI，直接把当前确定性节点骨架铺设到画布，随后可自行填写",
+              title: isEcommercePreset
+                ? "不调用 AI，直接铺设电商工作流节点，进画布后可上传产品图并用「📊 表格导入」批量填词"
+                : "不调用 AI，直接把当前确定性节点骨架铺设到画布，随后可自行填写",
               onClick: async () => {
                 const prevCfg = { ...(proposal.presetConfig || {}) };
+                savePresetHabits(presetDef.id, prevCfg);
                 if (prevCfg.assetKitId) await loadAssetKitDetail(prevCfg.assetKitId);
                 const fresh = buildInstantPresetProposal(presetDef.id, prevCfg);
                 Object.assign(proposal, fresh);
@@ -1931,7 +1964,7 @@ export function createCanvasArchitectController({
                 applyAssetKitToProposal(proposal, proposal.presetConfig);
                 await materializeProposal(proposal);
               },
-            }, "直接铺设空白框架")
+            }, isEcommercePreset ? "直接铺设框架（稍后表格导入）" : "直接铺设空白框架")
           ),
           el("span", { class: "muted", style: { fontSize: "11.5px" } }, "拓扑由系统锁定，AI 仅填充内容，不改节点与连线")
         )

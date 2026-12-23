@@ -12,7 +12,8 @@ import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.
 import { XHS_BATCH_NODE_ENTRIES, createXhsBatchController, normalizeXhsBatchNode } from "./canvas-xhs-batch.js";
 import { NOVEL_PROMO_NODE_ENTRIES, createNovelPromoController, normalizeNovelPromoNode } from "./canvas-novel-promo.js";
 import { createCanvasArchitectController } from "./canvas-architect.js";
-import { ADVANCED_TEMPLATE_IDS } from "./canvas-presets.js";
+import { ADVANCED_TEMPLATE_IDS, savePresetHabits } from "./canvas-presets.js";
+import { openCanvasTableImportModal } from "./canvas-table-import.js";
 import { buildGroupedModelSelect } from "./create.js";
 import { openPickFromAssetKitModal, openSaveToAssetKitModal } from "./asset-kits.js";
 import {
@@ -40,6 +41,7 @@ import {
 
 const REF_ROLES = [
   "角色长相",
+  "产品主体",
   "构图姿势",
   "画风质感",
   "服装道具",
@@ -5743,33 +5745,80 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
     const wrap = el("div", { class: "col", style: { gap: "8px" } });
 
+    const syncEcommerceHabitFromNode = () => {
+      if (node?.type !== "parameters" || node.presetId !== "ecommerce_batch") return;
+      const patch = {};
+      if (Array.isArray(node.fields?.style1) && node.fields.style1[0]) patch.styleIds = [String(node.fields.style1[0])];
+      if (Array.isArray(node.fields?.ratio) && node.fields.ratio[0]) patch.ratio = String(node.fields.ratio[0]);
+      if (Array.isArray(node.fields?.layout) && node.fields.layout.length) {
+        const cleanL = node.fields.layout.map((x) => String(x || "").trim().toUpperCase()).filter(Boolean);
+        if (cleanL.length) patch.layouts = cleanL;
+      }
+      if (Array.isArray(node.fields?.prompt) && node.fields.prompt.length) patch.pageCount = node.fields.prompt.length;
+      savePresetHabits("ecommerce_batch", patch);
+    };
+
     values.forEach((val, idx) => {
       const card = el("div", { class: "pc-candidate" });
+      const canReorder = (fieldName === "layout" || fieldName === "prompt") && values.length > 1;
+      const swapItems = (fromIdx, toIdx) => {
+        if (toIdx < 0 || toIdx >= values.length) return;
+        [values[fromIdx], values[toIdx]] = [values[toIdx], values[fromIdx]];
+        if (fieldName === "prompt" && node?.type === "parameters") {
+          if (Array.isArray(node.themeRefs) && node.themeRefs.length > Math.max(fromIdx, toIdx)) {
+            [node.themeRefs[fromIdx], node.themeRefs[toIdx]] = [node.themeRefs[toIdx], node.themeRefs[fromIdx]];
+          }
+          if (Array.isArray(node.themeRefHints) && node.themeRefHints.length > Math.max(fromIdx, toIdx)) {
+            [node.themeRefHints[fromIdx], node.themeRefHints[toIdx]] = [node.themeRefHints[toIdx], node.themeRefHints[fromIdx]];
+          }
+        }
+        syncEcommerceHabitFromNode();
+        recordEdit(true);
+      };
       card.appendChild(el("div", { class: "pc-candidate-heading" },
         el("span", null, `${PARAM_LABELS[fieldName] || fieldName} ${idx + 1}`),
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          style: { padding: "1px 6px", fontSize: "10.5px" },
-          onClick: () => {
-            if (values.length === 1) {
-              values[0] = initialCandidate(fieldName, catalog, [val]);
-              if (fieldName === "prompt" && node?.type === "parameters") {
-                if (!Array.isArray(node.themeRefs)) node.themeRefs = [[]];
-                else node.themeRefs[0] = [];
-                if (!Array.isArray(node.themeRefHints)) node.themeRefHints = [""];
-                else node.themeRefHints[0] = "";
+        el("div", { class: "row", style: { gap: "3px", alignItems: "center" } },
+          canReorder ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            style: { padding: "1px 5px", fontSize: "10.5px" },
+            disabled: idx === 0,
+            title: "上移顺序",
+            onClick: () => swapItems(idx, idx - 1),
+          }, "↑") : null,
+          canReorder ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            style: { padding: "1px 5px", fontSize: "10.5px" },
+            disabled: idx === values.length - 1,
+            title: "下移顺序",
+            onClick: () => swapItems(idx, idx + 1),
+          }, "↓") : null,
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            style: { padding: "1px 6px", fontSize: "10.5px" },
+            onClick: () => {
+              if (values.length === 1) {
+                values[0] = initialCandidate(fieldName, catalog, [val]);
+                if (fieldName === "prompt" && node?.type === "parameters") {
+                  if (!Array.isArray(node.themeRefs)) node.themeRefs = [[]];
+                  else node.themeRefs[0] = [];
+                  if (!Array.isArray(node.themeRefHints)) node.themeRefHints = [""];
+                  else node.themeRefHints[0] = "";
+                }
+              } else {
+                values.splice(idx, 1);
+                if (fieldName === "prompt" && node?.type === "parameters") {
+                  if (Array.isArray(node.themeRefs)) node.themeRefs.splice(idx, 1);
+                  if (Array.isArray(node.themeRefHints)) node.themeRefHints.splice(idx, 1);
+                }
               }
-            } else {
-              values.splice(idx, 1);
-              if (fieldName === "prompt" && node?.type === "parameters") {
-                if (Array.isArray(node.themeRefs)) node.themeRefs.splice(idx, 1);
-                if (Array.isArray(node.themeRefHints)) node.themeRefHints.splice(idx, 1);
-              }
-            }
-            recordEdit(true);
-          },
-        }, "移除")
+              syncEcommerceHabitFromNode();
+              recordEdit(true);
+            },
+          }, "移除")
+        )
       ));
 
       if (fieldName === "refs") {
@@ -5960,6 +6009,7 @@ export async function renderCanvas(host, ctx, params = {}) {
               openResourceDialog(lbl, catalog.styles, code, (picked) => {
                 pair[subKey] = picked;
                 values[idx] = !pair.style1 ? "" : (pair.style2 ? pair : pair.style1);
+                syncEcommerceHabitFromNode();
                 recordEdit(true);
               }, { empty: subKey === "style2" ? "不融合第二画风" : "", kind: "style" });
             },
@@ -5995,6 +6045,7 @@ export async function renderCanvas(host, ctx, params = {}) {
                 if (node.comicNarration === undefined) node.comicNarration = true;
                 if (node.comicBubble === undefined) node.comicBubble = true;
               }
+              syncEcommerceHabitFromNode();
               recordEdit(true);
             }, { empty: "自由构图", kind: "layout" });
           },
@@ -6027,13 +6078,13 @@ export async function renderCanvas(host, ctx, params = {}) {
         }
       } else if (fieldName === "ratio") {
         const inp = el("input", { class: "input", style: { fontSize: "12px", fontFamily: "var(--font-mono)" }, value: String(val || "3:4"), placeholder: "如 3:4 或 16:9" });
-        inp.addEventListener("input", () => { values[idx] = inp.value.trim(); recordEdit(false); });
+        inp.addEventListener("input", () => { values[idx] = inp.value.trim(); syncEcommerceHabitFromNode(); recordEdit(false); });
         const pills = el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } },
           ...RATIOS.slice(0, 5).map(([rv, rl]) => el("button", {
             type: "button",
             class: "btn btn-sm" + (val === rv ? " btn-primary" : ""),
             style: { padding: "2px 7px", fontSize: "11px" },
-            onClick: () => { values[idx] = rv; recordEdit(true); },
+            onClick: () => { values[idx] = rv; syncEcommerceHabitFromNode(); recordEdit(true); },
           }, `${rl} ${rv}`))
         );
         card.append(pills, inp);
@@ -6113,6 +6164,66 @@ export async function renderCanvas(host, ctx, params = {}) {
     }, fieldName === "refs" ? "＋ 添加下一组参考图方案" : `＋ 添加${PARAM_LABELS[fieldName] || fieldName}候选`);
 
     if (fieldName === "prompt" && node?.type === "parameters") {
+      const tableBtn = el("button", {
+        type: "button",
+        class: "pc-add-candidate",
+        style: { flexShrink: "0" },
+        title: "上传 .xlsx / .csv / .tsv 或直接粘贴任意格式表格，由 AI 智能识别列并按顺序导入",
+        onClick: () => {
+          openCanvasTableImportModal({
+            node,
+            catalog,
+            modelRef: state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+            onApply: ({ rows, importMode }) => {
+              if (!Array.isArray(rows) || !rows.length) return;
+              const newPrompts = rows.map((r) => {
+                const t = String(r.topic || "").trim();
+                const c = String(r.copy || "").trim();
+                if (t && c) return `主题：${t}\n文案：${c}`;
+                return t || c;
+              });
+              const newHints = rows.map((r) => String(r.refHint || "").trim() || (node.presetId === "ecommerce_batch" ? "可选：为这一页单独上传背景图或过场人物图，不传则直接文生" : ""));
+              const newLayouts = rows.map((r) => String(r.layout || "").trim().toUpperCase());
+              const hasAnyLayout = newLayouts.some(Boolean);
+              const existingPrompts = Array.isArray(node.fields?.prompt) ? node.fields.prompt : [];
+              const existingLayouts = Array.isArray(node.fields?.layout) ? node.fields.layout : [];
+              const existingRefs = Array.isArray(node.themeRefs) ? node.themeRefs : [];
+              const existingHints = Array.isArray(node.themeRefHints) ? node.themeRefHints : [];
+              if (importMode === "append" && existingPrompts.some((p) => String(p || "").trim())) {
+                node.fields.prompt = [...existingPrompts, ...newPrompts];
+                node.themeRefs = [...existingRefs, ...newPrompts.map(() => [])];
+                node.themeRefHints = [...existingHints, ...newHints];
+                if (hasAnyLayout) {
+                  const baseL = existingLayouts.length ? existingLayouts : existingPrompts.map(() => "");
+                  const fallbackL = baseL[0] || newLayouts.find(Boolean) || "";
+                  const paddedBase = existingPrompts.map((_, i) => baseL[i % baseL.length] || fallbackL);
+                  node.fields.layout = [...paddedBase, ...newLayouts.map((c) => c || fallbackL)];
+                  if (!node.fieldOrder.includes("layout")) node.fieldOrder.push("layout");
+                }
+              } else {
+                node.fields.prompt = newPrompts;
+                node.themeRefs = newPrompts.map(() => []);
+                node.themeRefHints = newHints;
+                if (hasAnyLayout) {
+                  const fallbackL = existingLayouts[0] || newLayouts.find(Boolean) || "EC-001";
+                  node.fields.layout = newLayouts.map((c, i) => c || existingLayouts[i % Math.max(1, existingLayouts.length)] || fallbackL);
+                  if (!node.fieldOrder.includes("layout")) node.fieldOrder.push("layout");
+                }
+              }
+              const firstRowRatio = rows.find((r) => r.ratio)?.ratio;
+              if (firstRowRatio && Array.isArray(node.fields?.ratio)) {
+                node.fields.ratio = [firstRowRatio];
+              }
+              if ((node.fields.prompt || []).length > 1) {
+                node.mode = "zip";
+              }
+              syncEcommerceHabitFromNode();
+              recordEdit(true);
+              toast(`已导入 ${rows.length} 页分镜（按顺序一一配对）`);
+            },
+          });
+        },
+      }, "📊 表格导入");
       const splitBtn = el("button", {
         type: "button",
         class: "pc-add-candidate",
@@ -6131,7 +6242,7 @@ export async function renderCanvas(host, ctx, params = {}) {
           openSplitScenesModal(node, linkedOut, defCnt);
         },
       }, "✨ AI 拆为多页");
-      wrap.appendChild(el("div", { class: "row", style: { gap: "6px", alignItems: "stretch" } }, addBtn, splitBtn));
+      wrap.appendChild(el("div", { class: "row", style: { gap: "6px", alignItems: "stretch", flexWrap: "wrap" } }, addBtn, tableBtn, splitBtn));
     } else {
       wrap.appendChild(addBtn);
     }

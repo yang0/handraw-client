@@ -947,6 +947,8 @@ func defaultRefRoleDirective(role string) string {
 	switch strings.TrimSpace(role) {
 	case "角色长相":
 		return "必须严格参考该图中的人物/角色五官、发型、神态与标志性外观特征作为画面主角，不得替换为其他无关角色"
+	case "产品主体":
+		return "必须严格参考该图中的商品主体外观、器型轮廓、材质纹理、色彩配色、品牌文字/Logo与结构比例，完整还原产品本身，严禁擅自篡改商品形态、颜色或虚构错乱商标"
 	case "构图姿势":
 		return "必须严格参考该图的画面构图、主体动作姿势与镜头机位角度"
 	case "画风质感":

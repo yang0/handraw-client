@@ -11,13 +11,14 @@ import (
 )
 
 type canvasSlotFillRequest struct {
-	PresetID       string `json:"presetId"`
-	Topic          string `json:"topic"`
-	CharacterCount int    `json:"characterCount"`
-	PageCount      int    `json:"pageCount"`
-	Ratio          string `json:"ratio"`
-	Platform       string `json:"platform"`
-	ModelRef       string `json:"modelRef"`
+	PresetID       string   `json:"presetId"`
+	Topic          string   `json:"topic"`
+	CharacterCount int      `json:"characterCount"`
+	PageCount      int      `json:"pageCount"`
+	Ratio          string   `json:"ratio"`
+	Platform       string   `json:"platform"`
+	ModelRef       string   `json:"modelRef"`
+	Layouts        []string `json:"layouts,omitempty"`
 }
 
 type canvasSlotCharacter struct {
@@ -63,13 +64,14 @@ type canvasIntentRoute struct {
 
 var (
 	validCanvasPresetIDs = map[string]bool{
-		"single_poster": true,
-		"single_post":   true,
-		"role_series":   true,
-		"sticker_pack":  true,
-		"style_matrix":  true,
-		"xhs_batch":     true,
-		"novel_promo":   true,
+		"single_poster":   true,
+		"single_post":     true,
+		"role_series":     true,
+		"sticker_pack":    true,
+		"style_matrix":    true,
+		"ecommerce_batch": true,
+		"xhs_batch":       true,
+		"novel_promo":     true,
 	}
 	safeFillLayouts = []string{
 		"SC-001", "IG-007", "SC-010", "IG-003", "SC-020", "SC-007",
@@ -77,6 +79,10 @@ var (
 	}
 	safeStoryLayouts = []string{
 		"SB-006", "SC-025", "SB-003", "SB-007", "SC-005", "SB-002", "SC-007", "SC-024",
+	}
+	safeEcommerceLayouts = []string{
+		"EC-001", "EC-005", "EC-009", "EC-010", "EC-003", "EC-008",
+		"EC-006", "EC-007", "EC-012", "EC-013", "EC-002", "EC-004",
 	}
 	comicOrStoryKeywords = []string{
 		"漫画", "漫剧", "条漫", "四格", "多格", "绘本", "连载", "故事", "分镜", "剧情",
@@ -188,6 +194,21 @@ func buildFallbackSlotFill(req canvasSlotFillRequest) canvasSlotFillResult {
 		}
 		return res
 	}
+	if req.PresetID == "ecommerce_batch" {
+		req.CharacterCount = 0
+		for i := 0; i < req.PageCount; i++ {
+			lay := safeEcommerceLayouts[i%len(safeEcommerceLayouts)]
+			if i < len(req.Layouts) && strings.TrimSpace(req.Layouts[i]) != "" {
+				lay = strings.ToUpper(strings.TrimSpace(req.Layouts[i]))
+			}
+			res.Pages = append(res.Pages, canvasSlotPage{
+				Topic:  fmt.Sprintf("%s（第 %d 张电商图 · %s，展示真实光影环境与产品主体细节）", cleanT, i+1, lay),
+				Copy:   fmt.Sprintf("%s核心卖点 %d", cleanT, i+1),
+				Layout: lay,
+			})
+		}
+		return res
+	}
 	layoutPool := safeFillLayouts
 	if isComicOrStoryFill(req) {
 		layoutPool = safeStoryLayouts
@@ -212,6 +233,9 @@ func (s *Server) validLayoutCodeSet() map[string]bool {
 		out[code] = true
 	}
 	for _, code := range safeStoryLayouts {
+		out[code] = true
+	}
+	for _, code := range safeEcommerceLayouts {
 		out[code] = true
 	}
 	if p := s.Pack(); p != nil {
@@ -342,7 +366,14 @@ func (s *Server) normalizeSlotFillResult(req canvasSlotFillRequest, raw *canvasS
 			pg.Layout = ""
 		} else {
 			pg.Topic = ensureSlotTopicSelfContained(pg.Topic, req.Topic, out.Characters)
-			if isComicOrStoryFill(req) {
+			if req.PresetID == "ecommerce_batch" {
+				// Respect explicit user-ordered layout sequence first; otherwise keep valid EC-* or fallback in order (#836).
+				if i < len(req.Layouts) && validLayouts[strings.ToUpper(strings.TrimSpace(req.Layouts[i]))] {
+					pg.Layout = strings.ToUpper(strings.TrimSpace(req.Layouts[i]))
+				} else if !validLayouts[pg.Layout] {
+					pg.Layout = safeEcommerceLayouts[i%len(safeEcommerceLayouts)]
+				}
+			} else if isComicOrStoryFill(req) {
 				// Comics/story series never start with a cover card or infographic (#648).
 				if !validLayouts[pg.Layout] || pg.Layout == "SC-001" || strings.HasPrefix(pg.Layout, "IG-") {
 					pg.Layout = safeStoryLayouts[i%len(safeStoryLayouts)]
@@ -388,6 +419,16 @@ func buildCanvasSlotFillPrompt(req canvasSlotFillRequest) string {
 		modeHint = fmt.Sprintf("pages 请严格输出 %d 个日常高频表情包（topic 写动作神态与干净浅色背景，copy 写 2~5 字表情配文，layout 留空）。", req.PageCount)
 	case "style_matrix":
 		modeHint = fmt.Sprintf("pages 请严格输出 %d 个适合横评不同手绘画风的画面主题（每条 topic 必须完全自包含：写清具体是谁、时间地点、可见动作神态与关键物件，40~80字，禁止裸代词「她/他/两人/主角」；copy 与 layout 留空）。", req.PageCount)
+	case "ecommerce_batch":
+		seq := make([]string, 0, req.PageCount)
+		for i := 0; i < req.PageCount; i++ {
+			if i < len(req.Layouts) && strings.TrimSpace(req.Layouts[i]) != "" {
+				seq = append(seq, strings.ToUpper(strings.TrimSpace(req.Layouts[i])))
+			} else {
+				seq = append(seq, safeEcommerceLayouts[i%len(safeEcommerceLayouts)])
+			}
+		}
+		modeHint = fmt.Sprintf("这是【电商套图批量出图】任务，用户会提供固定产品参考图，请严格按顺序生成 %d 张差异化电商图，依次对应图型序列：%s。每页 topic（40~90字）必须完全自包含：明确写清商品主体（不要虚构改变商品外观）、本页背景环境、光影质感以及按需出现的过场人物动作与神态（如 EC-001 单品主图干净高级背景、EC-009 生活场景、EC-010 人物使用体验、EC-003 细节材质特写、EC-005 卖点标注等）；copy 写精炼高转化电商卖点文案（可含简短主标+副标）；layout 严格按上述顺序对应填入。", req.PageCount, strings.Join(seq, " → "))
 	case "xhs_batch":
 		modeHint = "同时输出 persona（name/niche/audience/tone/pillars/taboos）；pages 请严格输出 4 条差异化初始选题（topic 写高吸引标题，copy 写切入角度，layout 留空）。"
 	default:
@@ -486,7 +527,7 @@ func (s *Server) canvasArchitectFill(w http.ResponseWriter, r *http.Request) (an
 func (s *Server) classifyCanvasArchitectIntent(ctx context.Context, userPrompt, modelRef string) (*canvasIntentRoute, bool) {
 	sys := `你是画布工作流意图路由器。根据用户输入，严格只输出一个 JSON 对象：
 {
-  "presetId": "single_poster | single_post | role_series | sticker_pack | style_matrix | xhs_batch | novel_promo | custom",
+  "presetId": "single_poster | single_post | role_series | sticker_pack | style_matrix | ecommerce_batch | xhs_batch | novel_promo | custom",
   "topic": "提炼后的核心主题（若用户完全没给主题则留空）",
   "characterCount": 0,
   "pageCount": 6,
@@ -502,6 +543,7 @@ func (s *Server) classifyCanvasArchitectIntent(ctx context.Context, userPrompt, 
 - role_series：固定角色多场景连载/绘本/情侣故事（情侣/双人/母女/夫妻等 characterCount=2）。
 - sticker_pack：角色表情包一套（ratio="1:1"，pageCount 6/8/12）。
 - style_matrix：对比/横评多种画风（styleCount 2~4）。
+- ecommerce_batch：批量做电商图/商品主图/详情页卖点图/套图（固定产品参考图 + 按顺序 EC-* 电商图型，characterCount=0，ratio 默认 "3:4" 或 "1:1"）。
 - xhs_batch：批量做多篇/运营账号矩阵。
 - novel_promo：小说推文/漫剧/动态漫视频。
 - custom：需要复杂自定义多分支、特殊 combine 融合或无法归入以上 7 类时。`

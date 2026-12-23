@@ -29,6 +29,71 @@ export const SAFE_STORY_LAYOUTS = [
   "SC-024",
 ];
 
+// Ordered e-commerce套图 sequence using built-in EC-* layouts (#836).
+export const SAFE_ECOMMERCE_LAYOUTS = [
+  "EC-001",
+  "EC-005",
+  "EC-009",
+  "EC-010",
+  "EC-003",
+  "EC-008",
+  "EC-006",
+  "EC-007",
+  "EC-012",
+  "EC-013",
+  "EC-002",
+  "EC-004",
+];
+
+const PRESET_HABITS_STORAGE_KEY = "handraw:canvas-preset-habits:v1";
+
+function readAllPresetHabits() {
+  try {
+    const raw = localStorage.getItem(PRESET_HABITS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function loadPresetHabits(presetId) {
+  if (!presetId) return null;
+  const all = readAllPresetHabits();
+  const hit = all[presetId];
+  return hit && typeof hit === "object" ? hit : null;
+}
+
+export function savePresetHabits(presetId, patch) {
+  if (!presetId || !patch || typeof patch !== "object") return;
+  try {
+    const all = readAllPresetHabits();
+    const prev = all[presetId] && typeof all[presetId] === "object" ? all[presetId] : {};
+    const next = { ...prev };
+    for (const k of ["ratio", "pageCount", "characterCount", "portraitView", "includeCopy", "platform", "styleCount"]) {
+      if (patch[k] !== undefined && patch[k] !== null && patch[k] !== "") next[k] = patch[k];
+    }
+    if (Array.isArray(patch.styleIds) && patch.styleIds.length) {
+      next.styleIds = patch.styleIds.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 8);
+    }
+    if (Array.isArray(patch.layouts) && patch.layouts.length) {
+      next.layouts = patch.layouts.map((x) => String(x || "").trim().toUpperCase()).filter(Boolean).slice(0, 24);
+    }
+    all[presetId] = next;
+    localStorage.setItem(PRESET_HABITS_STORAGE_KEY, JSON.stringify(all));
+  } catch {}
+}
+
+export function clearPresetHabits(presetId) {
+  if (!presetId) return;
+  try {
+    const all = readAllPresetHabits();
+    delete all[presetId];
+    localStorage.setItem(PRESET_HABITS_STORAGE_KEY, JSON.stringify(all));
+  } catch {}
+}
+
 export const PLATFORM_OPTIONS = [
   { id: "xiaohongshu", label: "小红书" },
   { id: "wechat", label: "公众号" },
@@ -189,6 +254,31 @@ export const CANVAS_PRESETS = [
     },
   },
   {
+    id: "ecommerce_batch",
+    templateId: "tpl_ecommerce_batch",
+    icon: "🛍️",
+    badge: "固定产品图",
+    title: "电商套图批量出图",
+    desc: "固定产品参考图 + 固定画风 + 按顺序排布 EC-* 电商图型，支持 AI 一键填词或任意表格智能导入，每页可独立调整背景与过场人物",
+    topicPlaceholder: "例如：轻量316不锈钢保温杯，一键弹盖，12小时长效保温，主打职场通勤与户外露营",
+    controls: {
+      topic: true,
+      pageCount: [4, 6, 8, 12],
+      ratio: ["3:4", "1:1", "9:16", "16:9"],
+      includeCopy: false,
+      platform: false,
+    },
+    defaults: {
+      topic: "",
+      characterCount: 0,
+      portraitView: "three_view",
+      pageCount: 6,
+      ratio: "3:4",
+      includeCopy: false,
+      platform: "xiaohongshu",
+    },
+  },
+  {
     id: "xhs_batch",
     templateId: "tpl_xhs_batch_factory",
     icon: "📕",
@@ -270,8 +360,36 @@ export function pickDistinctFreeStyles(catalog, count = 1, preferred = []) {
 export function defaultPresetConfig(presetId, catalog) {
   const def = getPresetDef(presetId);
   const base = { ...(def?.defaults || {}) };
+  const habits = loadPresetHabits(presetId);
+  if (habits) {
+    if (habits.ratio && (!Array.isArray(def?.controls?.ratio) || def.controls.ratio.includes(habits.ratio))) {
+      base.ratio = habits.ratio;
+    }
+    if (Number.isFinite(Number(habits.pageCount)) && Number(habits.pageCount) >= 1) {
+      base.pageCount = Math.min(24, Math.max(1, Math.round(Number(habits.pageCount))));
+    }
+    if (Number.isFinite(Number(habits.characterCount)) && Array.isArray(def?.controls?.characterCount)) {
+      base.characterCount = Math.max(0, Math.min(6, Math.round(Number(habits.characterCount))));
+    }
+    if (habits.portraitView === "four_view" || habits.portraitView === "three_view") {
+      base.portraitView = habits.portraitView;
+    }
+    if (typeof habits.includeCopy === "boolean" && def?.controls?.includeCopy) {
+      base.includeCopy = habits.includeCopy;
+    }
+    if (habits.platform && def?.controls?.platform) {
+      base.platform = habits.platform;
+    }
+    if (Number.isFinite(Number(habits.styleCount)) && Array.isArray(def?.controls?.styleCount)) {
+      base.styleCount = Math.max(2, Math.min(8, Math.round(Number(habits.styleCount))));
+    }
+    if (Array.isArray(habits.layouts) && habits.layouts.length) {
+      base.layouts = habits.layouts.slice();
+    }
+    base._fromHabits = true;
+  }
   const styleCnt = presetId === "style_matrix" ? (base.styleCount || 3) : 1;
-  base.styleIds = pickDistinctFreeStyles(catalog, styleCnt);
+  base.styleIds = pickDistinctFreeStyles(catalog, styleCnt, habits?.styleIds || []);
   return base;
 }
 
@@ -494,7 +612,79 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
     };
   }
 
-  // Custom graph deterministic presets: single_poster, single_post, role_series, sticker_pack, style_matrix
+  // Custom graph deterministic presets: single_poster, single_post, role_series, sticker_pack, style_matrix, ecommerce_batch
+  if (def.id === "ecommerce_batch") {
+    const savedLayouts = Array.isArray(cfg.layouts) && cfg.layouts.length ? cfg.layouts : SAFE_ECOMMERCE_LAYOUTS;
+    const seqLayouts = Array.from({ length: pageCount }, (_, i) => savedLayouts[i % savedLayouts.length]);
+    const prompts = seqLayouts.map((code, i) => {
+      if (topic) {
+        return `主题：${topic}（第 ${i + 1} 张 · ${code}，保留产品主体外观，自由描述本页背景环境或过场人物动作）\n文案：补充本页卖点文案`;
+      }
+      return `主题：第 ${i + 1} 张电商图（${code}，描述产品摆放背景、光影氛围与可选过场人物）\n文案：本页核心卖点文案`;
+    });
+    const productRefNode = {
+      id: "ref_product_1",
+      type: "reference",
+      title: "第1步 · 固定产品参考图",
+      sourceMode: "upload",
+      refMode: "bundle",
+      defaultRole: "产品主体",
+      defaultNote: "保持商品主体外观、配色、材质、Logo与比例高度一致",
+      refs: [],
+      x: 36,
+      y: 36,
+    };
+    const paramsNode = {
+      id: "params",
+      type: "parameters",
+      title: `第2步 · 电商套图参数（${pageCount} 张按序）`,
+      presetId: "ecommerce_batch",
+      mode: "zip",
+      x: 36,
+      y: 416,
+      fieldOrder: ["prompt", "style1", "layout", "ratio", "mode"],
+      fields: {
+        prompt: prompts,
+        style1: [primaryStyle],
+        layout: seqLayouts,
+        ratio: [ratio],
+        mode: ["graphic-text"],
+      },
+      themeRefHints: prompts.map(() => "可选：为这一页单独上传背景图或过场人物图，不传则直接文生"),
+    };
+    const outNode = {
+      id: "output",
+      type: "output",
+      title: "第3步 · 批量出图",
+      mode: "cartesian",
+      repeat: 1,
+      resolution: "1k",
+      x: 500,
+      y: 52,
+    };
+    const nodes = [productRefNode, paramsNode, outNode];
+    const edges = [
+      { id: "e_ec_ref_out", from: "ref_product_1", to: "output" },
+      { id: "e_ec_param_out", from: "params", to: "output" },
+    ];
+    const nodePreview = [
+      { id: "ref_product_1", type: "reference", label: "🛍️ 固定产品参考图", detail: "上传 1~3 张产品实拍/白底图，全套锁定商品外观" },
+      { id: "params", type: "parameters", label: `🎛️ ${pageCount} 张电商按序分镜`, detail: `画风 ${primaryStyle} · ${ratio} · ${seqLayouts.slice(0, 3).join("→")}… · 支持表格导入` },
+      { id: "output", type: "output", label: "🚀 批量出图", detail: `按顺序一一配对 · 预计 ${pageCount} 张` },
+    ];
+    return {
+      presetId: def.id,
+      presetConfig: { ...cfg, layouts: seqLayouts },
+      title: topic ? `${topic.slice(0, 14)} · 电商套图` : "电商套图批量出图",
+      summary: `固定产品主图 + 固定画风 ${primaryStyle} → ${pageCount} 张 ${ratio} 按序电商图（支持 AI 填词与任意表格智能导入，单页可独立换背景/过场人物）`,
+      workflowType: "custom_graph",
+      nodePreview,
+      recommendedStyles: recStyles,
+      nodes,
+      edges,
+    };
+  }
+
   const nodes = [];
   const edges = [];
   const refNodes = makeCharacterRefNodes(charCount, portraitView, 36);
@@ -718,9 +908,13 @@ export function applySlotFillToProposal(proposal, fill) {
       return t || c;
     });
     paramsNode.fields.prompt = formattedPrompts;
-    paramsNode.themeRefHints = formattedPrompts.map(() => "");
+    paramsNode.themeRefHints = formattedPrompts.map(() =>
+      proposal.presetId === "ecommerce_batch" ? "可选：为这一页单独上传背景图或过场人物图，不传则直接文生" : ""
+    );
     if (Array.isArray(paramsNode.fields.layout) && proposal.presetId !== "sticker_pack" && proposal.presetId !== "style_matrix") {
-      const pool = proposal.presetId === "role_series" ? SAFE_STORY_LAYOUTS : SAFE_MULTI_LAYOUTS;
+      const pool = proposal.presetId === "ecommerce_batch"
+        ? (Array.isArray(proposal.presetConfig?.layouts) && proposal.presetConfig.layouts.length ? proposal.presetConfig.layouts : SAFE_ECOMMERCE_LAYOUTS)
+        : (proposal.presetId === "role_series" ? SAFE_STORY_LAYOUTS : SAFE_MULTI_LAYOUTS);
       paramsNode.fields.layout = pages.map((pg, i) => String(pg?.layout || "").trim() || pool[i % pool.length]);
     }
     if (proposal.presetId !== "style_matrix" && formattedPrompts.length > 1) {
