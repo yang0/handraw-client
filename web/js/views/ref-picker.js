@@ -413,17 +413,6 @@ export function openReferencePickerModal({
     placeholder: "搜索编号、名称、角度或分类…",
     "aria-label": "搜索参考图",
   });
-  const quickUploadBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm rp-upload-quick-btn",
-    title: "从本机文件夹直接选择图片（仅作为本次临时参考图，不存入资产库）",
-    onClick: () => localFileInput.click(),
-  }, "📁 本地图片");
-  const quickPasteBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm rp-paste-btn",
-    title: "读取剪贴板图片（仅作为本次临时参考图，不存入资产库；也可按 Ctrl/⌘ + V）",
-  }, "📋 粘贴");
   const toolbarExtras = el("div", { class: "rp-toolbar-extras" });
   const statusStrip = el("div", { class: "rp-status-strip muted", role: "status" }, "");
 
@@ -495,7 +484,7 @@ export function openReferencePickerModal({
 
   function triggerConfirm() {
     if (requireSelection && selectedRefs.length === 0) {
-      toast("请先点击选择图片，或点击「📁 本地图片」导入");
+      toast("请先点击选择图片，或在左侧「本地上传 / 粘贴」导入");
       return;
     }
     const result = [...selectedRefs];
@@ -1190,7 +1179,7 @@ export function openReferencePickerModal({
       }
     }
 
-    toolbarEl.append(searchInput, toolbarExtras, quickUploadBtn, quickPasteBtn);
+    toolbarEl.append(searchInput, toolbarExtras);
   }
 
   // ---------- Center Grid (我的资产库 / 官方图库 / 我的作品 / 灵感库) ----------
@@ -1230,7 +1219,7 @@ export function openReferencePickerModal({
     });
 
     statusStrip.textContent = quickConfirmOnDblClick
-      ? `共 ${visible.length} 项 · 单击选中、双击直接插入，也可点右上「📁 本地图片」或按 Ctrl/⌘ + V 粘贴`
+      ? `共 ${visible.length} 项 · 单击选中、双击直接插入，也可拖入文件或按 Ctrl/⌘ + V 粘贴`
       : `共 ${visible.length} 项 · 单击图片直接选用/取消，也可拖入文件或按 Ctrl/⌘ + V 粘贴`;
 
     if (!pool.length) {
@@ -1807,6 +1796,7 @@ export function openReferencePickerModal({
 
   let uploadDestBar = null;
   let uploadDropBtn = null;
+  let uploadPasteBtn = null;
   let uploadStatusText = null;
 
   function syncUploadMetaVisibility() {
@@ -1852,11 +1842,12 @@ export function openReferencePickerModal({
 
   function setUploadingState(busy, message = "") {
     isUploading = busy;
-    quickUploadBtn.disabled = busy;
-    quickPasteBtn.disabled = busy;
     if (uploadDropBtn) {
       uploadDropBtn.disabled = busy;
       uploadDropBtn.textContent = busy ? "正在处理图片…" : "＋ 选择本地图片";
+    }
+    if (uploadPasteBtn) {
+      uploadPasteBtn.disabled = busy;
     }
     if (uploadStatusText) {
       const saving = willSaveToLibrary();
@@ -1973,7 +1964,7 @@ export function openReferencePickerModal({
     if (files.length) await processIncomingFiles(files, "上传");
   });
 
-  quickPasteBtn.addEventListener("click", async () => {
+  async function triggerClipboardPaste() {
     try {
       const res = await readClipboardImagesViaApi();
       if (!res.supported) {
@@ -1988,7 +1979,7 @@ export function openReferencePickerModal({
     } catch {
       toast("请直接按 Ctrl/⌘ + V 粘贴剪贴板图片");
     }
-  });
+  }
 
   function renderUploadPanel() {
     clear(uploadHost);
@@ -2069,10 +2060,10 @@ export function openReferencePickerModal({
       onClick: () => localFileInput.click(),
     }, "＋ 选择本地图片");
 
-    const pasteNowBtn = el("button", {
+    uploadPasteBtn = el("button", {
       type: "button",
       class: "btn btn-sm",
-      onClick: () => quickPasteBtn.click(),
+      onClick: () => { void triggerClipboardPaste(); },
     }, "📋 读取剪贴板图片");
 
     uploadStatusText = el("p", { class: "muted", style: { margin: 0, fontSize: "12px" } }, "");
@@ -2081,7 +2072,7 @@ export function openReferencePickerModal({
       el("div", { class: "ref-picker-dropzone-title" }, "选择本地图片、拖拽至此，或直接按 Ctrl/⌘ + V 粘贴图片"),
       el("div", { class: "row", style: { gap: "8px", justifyContent: "center", flexWrap: "wrap" } },
         uploadDropBtn,
-        pasteNowBtn
+        uploadPasteBtn
       ),
       uploadStatusText
     );

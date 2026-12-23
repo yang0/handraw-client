@@ -21015,8 +21015,14 @@ dialog.modal.modal-wallet-recharge .modal-foot {
 }
 
 /* Reference Picker flat top-level rail & Asset Library tree menu (#840) */
-.rp-workspace {
-  grid-template-columns: 226px minmax(0, 1fr) 308px;
+dialog.modal.modal-picker.modal-ref-picker-studio {
+  width: min(1480px, 96vw);
+  max-width: min(1480px, 96vw);
+  height: min(92vh, 960px);
+  max-height: calc(100vh - 32px);
+}
+.modal-ref-picker-studio .rp-workspace {
+  grid-template-columns: 236px minmax(0, 1fr) 324px;
 }
 .rp-rail.is-flat-rail {
   gap: 3px;
@@ -21149,7 +21155,7 @@ dialog.modal.modal-wallet-recharge .modal-foot {
   font-size: 12.5px;
 }
 @media (max-width: 900px) {
-  .rp-workspace {
+  .modal-ref-picker-studio .rp-workspace {
     grid-template-columns: 1fr;
   }
 }
