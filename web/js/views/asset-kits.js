@@ -3598,8 +3598,8 @@ export function renderAssetKits(root, ctx, params = {}) {
               el("button", {
                 type: "button",
                 class: "ak-card-del",
-                title: ui.chapterFilterKeys.length ? "从所选章节移除" : "删除",
-                "aria-label": `删除 ${title}`,
+                title: ui.chapterFilterKeys.length ? "从所选章节移除（如需彻底删除，请勾选后点击「彻底删除」或打开详情）" : "删除",
+                "aria-label": ui.chapterFilterKeys.length ? `从所选章节移除 ${title}` : `删除 ${title}`,
                 onClick: (e) => {
                   e.stopPropagation();
                   if (ui.chapterFilterKeys.length) void detachChapters([{ kind, item }]);
@@ -3762,36 +3762,45 @@ export function renderAssetKits(root, ctx, params = {}) {
         clear(actions);
         if (count) {
           const selected = Array.from(ui.selectedKeys, key => generatable.get(key)).filter(Boolean);
-          actions.append(
+          const selBtns = [
             el("button", {
               type: "button", class: "btn btn-sm", disabled: ui.batchDeleting,
               title: "取消选择 (Esc)", onClick: () => setSelection([]),
             }, "取消选择"),
+            ui.chapterFilterKeys.length ? el("button", {
+              type: "button", class: "btn btn-sm", disabled: ui.batchDeleting,
+              title: "仅移除与所选章节的关联，保留其他章节和原图",
+              onClick: () => void detachChapters(selected),
+            }, ui.batchDeleting ? "处理中…" : `从所选章节移除 (${count})`) : null,
             el("button", {
               type: "button", class: "btn btn-sm btn-danger", disabled: ui.batchDeleting,
-              onClick: () => ui.chapterFilterKeys.length ? void detachChapters(selected) : void batchDeleteSelected(kit),
-            }, ui.batchDeleting ? "删除中…" : `${ui.chapterFilterKeys.length ? "从所选章节移除" : "删除"} (${count})`)
-          );
-          if (selected.length) actions.append(
-            el("button", {
-              type: "button", class: "btn btn-sm",
-              disabled: ui.batchDeleting || ui.batchDesignJob?.status === "running",
-              title: "并发批量补全选中角色、道具与场景的概念美术设计",
-              onClick: () => void startBatchDesign(kit, selected),
-            }, ui.batchDesignJob?.status === "running" ? "补全中…" : `✨ 补全设计 (${selected.length})`),
-            el("button", {
-              type: "button", class: "btn btn-sm btn-primary",
-              disabled: ui.batchDeleting,
-              title: "仅为选中的角色、道具和场景生图",
-              onClick: () => void openBatchGenerateModal(kit, selected),
-            }, `批量生图 (${selected.length})`),
-            selected.some(it => it.kind === "character" && it.item.looks?.length > 1) ? el("button", {
-              type: "button", class: "btn btn-sm",
-              disabled: ui.batchDeleting,
-              title: "重新生成所选角色的全部造型，包含已有图片的造型",
-              onClick: () => void openBatchGenerateModal(kit, selected.map(it => it.kind === "character" ? { ...it, allLooks: true, force: true } : it)),
-            }, "重生成全部造型") : null
-          );
+              title: ui.chapterFilterKeys.length ? "从整个资产库永久删除选中资产" : "从资产库删除选中资产",
+              onClick: () => void batchDeleteSelected(kit),
+            }, ui.batchDeleting ? "删除中…" : `${ui.chapterFilterKeys.length ? "彻底删除" : "删除"} (${count})`),
+          ];
+          if (selected.length) {
+            selBtns.push(
+              el("button", {
+                type: "button", class: "btn btn-sm",
+                disabled: ui.batchDeleting || ui.batchDesignJob?.status === "running",
+                title: "并发批量补全选中角色、道具与场景的概念美术设计",
+                onClick: () => void startBatchDesign(kit, selected),
+              }, ui.batchDesignJob?.status === "running" ? "补全中…" : `✨ 补全设计 (${selected.length})`),
+              el("button", {
+                type: "button", class: "btn btn-sm btn-primary",
+                disabled: ui.batchDeleting,
+                title: "仅为选中的角色、道具和场景生图",
+                onClick: () => void openBatchGenerateModal(kit, selected),
+              }, `批量生图 (${selected.length})`),
+              selected.some(it => it.kind === "character" && it.item.looks?.length > 1) ? el("button", {
+                type: "button", class: "btn btn-sm",
+                disabled: ui.batchDeleting,
+                title: "重新生成所选角色的全部造型，包含已有图片的造型",
+                onClick: () => void openBatchGenerateModal(kit, selected.map(it => it.kind === "character" ? { ...it, allLooks: true, force: true } : it)),
+              }, "重生成全部造型") : null
+            );
+          }
+          actions.append(...selBtns.filter(Boolean));
         } else {
           const failures = ui.batchGenJob?.kitId === kit.id && ui.batchGenJob.failedKeys;
           if (!isBatchGenRunning && failures && Object.keys(failures).length) {
