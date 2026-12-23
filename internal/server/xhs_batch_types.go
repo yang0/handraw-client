@@ -488,7 +488,8 @@ type XHSBatchDoc struct {
 	ID                string                `json:"id"`
 	Title             string                `json:"title"`
 	WorkflowKind      string                `json:"workflowKind,omitempty"`   // xhs_batch (default) | novel_promo (#310)
-	FormatStrategy    string                `json:"formatStrategy,omitempty"` // hybrid_promo | comic_storyboard | social_story_cards | infographic_decode | single_layout (#310)
+	FormatStrategy       string                `json:"formatStrategy,omitempty"`       // hybrid_promo | comic_storyboard | social_story_cards | infographic_decode | single_layout | custom (#310, #830)
+	CustomLayoutStrategy *CustomLayoutStrategy `json:"customLayoutStrategy,omitempty"` // user-defined pool/slots/sequence layout choreography (#830)
 	NovelBible        *NovelBible           `json:"novelBible,omitempty"`     // world consistency bible (#310)
 	CanvasID          string                `json:"canvasId,omitempty"`
 	NodeID            string                `json:"nodeId,omitempty"`
@@ -602,6 +603,8 @@ func NormalizeFormatStrategy(raw string) string {
 		return FormatStrategyInfographicDecode
 	case FormatStrategySingleLayout, "single", "locked":
 		return FormatStrategySingleLayout
+	case FormatStrategyCustom:
+		return FormatStrategyCustom
 	default:
 		return FormatStrategyHybridPromo
 	}
@@ -1660,6 +1663,9 @@ func batchRefsSignature(b *XHSBatchDoc) string {
 	parts = append(parts, "mode:"+NormalizeIPRefMode(firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode)))
 	parts = append(parts, "wf:"+NormalizeWorkflowKind(b.WorkflowKind))
 	parts = append(parts, "fmt:"+NormalizeFormatStrategy(b.FormatStrategy))
+	if NormalizeFormatStrategy(b.FormatStrategy) == FormatStrategyCustom && b.CustomLayoutStrategy != nil {
+		parts = append(parts, "cls:"+b.CustomLayoutStrategy.Fingerprint())
+	}
 	if b.NovelBible != nil {
 		parts = append(parts, "era:"+b.NovelBible.EraSpec)
 		for _, ch := range b.NovelBible.Characters {
@@ -1758,6 +1764,9 @@ func normalizeBatchDoc(b *XHSBatchDoc) {
 	b.WorkflowKind = NormalizeWorkflowKind(b.WorkflowKind)
 	if b.WorkflowKind == WorkflowKindNovelPromo || b.FormatStrategy != "" {
 		b.FormatStrategy = NormalizeFormatStrategy(b.FormatStrategy)
+	}
+	if b.CustomLayoutStrategy != nil {
+		b.CustomLayoutStrategy = NormalizeCustomLayoutStrategy(b.CustomLayoutStrategy)
 	}
 	if b.NovelBible != nil {
 		b.NovelBible = NormalizeNovelBible(b.NovelBible)

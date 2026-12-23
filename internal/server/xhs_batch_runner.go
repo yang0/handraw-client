@@ -269,6 +269,9 @@ func (r *XHSBatchRunner) Start(doc XHSBatchDoc) (*XHSBatchDoc, error) {
 			if doc.FormatStrategy == "" {
 				doc.FormatStrategy = existing.FormatStrategy
 			}
+			if doc.CustomLayoutStrategy == nil && existing.CustomLayoutStrategy != nil {
+				doc.CustomLayoutStrategy = existing.CustomLayoutStrategy.Clone()
+			}
 			if doc.NovelBible == nil && existing.NovelBible != nil {
 				doc.NovelBible = existing.NovelBible
 			}
@@ -353,6 +356,9 @@ func (r *XHSBatchRunner) StartAutopilot(doc XHSBatchDoc, count int) (*XHSBatchDo
 			}
 			if doc.FormatStrategy == "" {
 				doc.FormatStrategy = existing.FormatStrategy
+			}
+			if doc.CustomLayoutStrategy == nil && existing.CustomLayoutStrategy != nil {
+				doc.CustomLayoutStrategy = existing.CustomLayoutStrategy.Clone()
 			}
 			if doc.NovelBible == nil && existing.NovelBible != nil {
 				doc.NovelBible = existing.NovelBible
@@ -2790,6 +2796,8 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int, coverAn
 			layout = strings.TrimSpace(b.VisualConfig.Layout)
 		} else if strings.TrimSpace(sl.Layout) != "" {
 			layout = strings.TrimSpace(sl.Layout)
+		} else if b.FormatStrategy == FormatStrategyCustom && b.CustomLayoutStrategy != nil {
+			layout = b.CustomLayoutStrategy.ResolveForSlide("", sIdx, len(it.PlanSlides), "", nil)
 		} else {
 			layout = defaultLayoutForNovelVisualKind(sl.VisualKind, b.FormatStrategy, b.VisualConfig.Layout, sIdx, len(it.PlanSlides))
 		}

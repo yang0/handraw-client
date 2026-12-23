@@ -1805,6 +1805,8 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 	case FormatStrategySingleLayout:
 		locked := firstStr(strings.TrimSpace(b.VisualConfig.Layout), "SB-002")
 		strategyGuide = fmt.Sprintf(`图型编排策略为「锁定单一图型」：所有页的 layout 统一填 "%s"，严禁在第 1 页做封面海报图，直接从第 1 幕真实剧情开讲 → 冲突递进 → 结尾断章悬念规划每页剧情文案。`, locked)
+	case FormatStrategyCustom:
+		strategyGuide = customLayoutGuide(b.CustomLayoutStrategy, r.layoutNameMap(), validLayouts)
 	default: // hybrid_promo
 		strategyGuide = `图型编排策略为「沉浸漫剧混排（漫画分镜 + 情绪故事卡，全程叙事沉浸不跳戏）」：
 - 第 1 页（role=cover, visualKind=comic_panel）：**严禁出独立的大标题封面海报图！**第 1 页直接进入故事第 1 幕真实剧情画面，优先选用 SB-006 / SC-025 / SB-003 / SC-005 / SC-008，用第一个具体动作或冲突瞬间直接开讲；
@@ -1840,7 +1842,11 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 	sys.WriteString("你是顶级小说漫画推文分镜导演。请结合「设定圣经」与「本集原著情节」，规划一套人物/道具/场景前后严格连贯的高完读率推文分镜。\n")
 	sys.WriteString(fmt.Sprintf("硬性要求：\n1. 必须严格规划 %d 页分镜。\n", count))
 	if len(script.pages) > 0 {
-		strategyGuide = scriptLayoutGuide(strategy, b.VisualConfig.Layout)
+		if strategy == FormatStrategyCustom && b.CustomLayoutStrategy != nil {
+			strategyGuide = customLayoutGuide(b.CustomLayoutStrategy, r.layoutNameMap(), validLayouts)
+		} else {
+			strategyGuide = scriptLayoutGuide(strategy, b.VisualConfig.Layout)
+		}
 	}
 	sys.WriteString("2. " + strategyGuide + "\n")
 	if len(script.pages) > 0 {
@@ -2190,7 +2196,9 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 		for i := range slides {
 			script.bindSlide(&slides[i], i, charLookup)
 		}
-		if err := newScriptLayouts(strategy, b.VisualConfig.Layout, validLayouts).apply(slides); err != nil {
+		if strategy == FormatStrategyCustom && b.CustomLayoutStrategy != nil {
+			applyCustomLayoutsToSlides(slides, b.CustomLayoutStrategy, validLayouts)
+		} else if err := newScriptLayouts(strategy, b.VisualConfig.Layout, validLayouts).apply(slides); err != nil {
 			return nil, "", "", err
 		}
 	}
@@ -2240,6 +2248,9 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 				UseRef:       boolPtr(true),
 			})
 		}
+	}
+	if len(script.pages) == 0 && strategy == FormatStrategyCustom && b.CustomLayoutStrategy != nil {
+		applyCustomLayoutsToSlides(slides, b.CustomLayoutStrategy, validLayouts)
 	}
 
 	resolvedStyle := fixedStyle
@@ -2597,6 +2608,8 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 	case strategy == FormatStrategySingleLayout:
 		locked := firstStr(strings.TrimSpace(b.VisualConfig.Layout), oldSlide.Layout, "SB-002")
 		slotGuide = fmt.Sprintf("本篇锁定单一图型，layout 请填 %q。", locked)
+	case strategy == FormatStrategyCustom && b.CustomLayoutStrategy != nil:
+		slotGuide = customLayoutSlotGuide(b.CustomLayoutStrategy, slideIdx, total, r.layoutNameMap(), validLayouts)
 	default: // hybrid_promo / comic_storyboard
 		slotGuide = "本页是中段沉浸叙事页：对手戏与动作推进优先用 visualKind=comic_panel（SB-002 四格、SB-003 大小格、SB-006 中央大格爆发、SB-007 对角切割、SB-008 Z字阅读、SC-025 漫画社媒卡）；内心独白或名台词留白可用 visualKind=quote_card（SC-005/SC-007/SC-003/SC-008/SC-024）。**严禁使用 IP-008 人物关系图或 IG-* 知识讲解/线索表版式，全程保持故事沉浸感不跳戏！**"
 	}
@@ -2622,7 +2635,11 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 		pacingHint = "本镜位于黄金前 3 页快切留人区（目标单镜时长 ≤ 3 秒）：只拍单一高冲击瞬间或反常特写，优先单幅/双格（如 SB-006/SB-007/SC-025/SC-008），严禁塞入四格长流程，气泡对白最多 0~1 句极短词（≤ 10 字）！"
 	}
 	if len(script.pages) > 0 {
-		slotGuide = scriptLayoutGuide(strategy, b.VisualConfig.Layout)
+		if strategy == FormatStrategyCustom && b.CustomLayoutStrategy != nil {
+			slotGuide = customLayoutSlotGuide(b.CustomLayoutStrategy, slideIdx, total, r.layoutNameMap(), validLayouts)
+		} else {
+			slotGuide = scriptLayoutGuide(strategy, b.VisualConfig.Layout)
+		}
 		if opts.KeepLayout && oldSlide.Layout != "" {
 			slotGuide = scriptLayoutGuide(FormatStrategySingleLayout, oldSlide.Layout)
 		}
@@ -2901,12 +2918,38 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 	if len(script.pages) > 0 {
 		if opts.KeepLayout && strings.TrimSpace(oldSlide.Layout) != "" {
 			setScriptLayout(&result, oldSlide.Layout)
+		} else if strategy == FormatStrategyCustom && b.CustomLayoutStrategy != nil {
+			prev := ""
+			if slideIdx > 0 && slideIdx-1 < len(it.PlanSlides) {
+				prev = it.PlanSlides[slideIdx-1].Layout
+			}
+			chosen := b.CustomLayoutStrategy.ResolveForSlide(result.Layout, slideIdx, total, prev, validLayouts)
+			if chosen != "" {
+				setScriptLayout(&result, chosen)
+				if slideIdx == 0 && chosen == "SC-001" {
+					result.Role = "cover"
+					result.VisualKind = "cover"
+				}
+			}
 		} else {
 			one := []BatchSlidePlan{result}
 			if err := newScriptLayouts(strategy, b.VisualConfig.Layout, validLayouts).apply(one); err != nil {
 				return BatchSlidePlan{}, err
 			}
 			result = one[0]
+		}
+	} else if strategy == FormatStrategyCustom && b.CustomLayoutStrategy != nil && !(opts.KeepLayout && strings.TrimSpace(oldSlide.Layout) != "") {
+		prev := ""
+		if slideIdx > 0 && slideIdx-1 < len(it.PlanSlides) {
+			prev = it.PlanSlides[slideIdx-1].Layout
+		}
+		chosen := b.CustomLayoutStrategy.ResolveForSlide(result.Layout, slideIdx, total, prev, validLayouts)
+		if chosen != "" {
+			setScriptLayout(&result, chosen)
+			if slideIdx == 0 && chosen == "SC-001" {
+				result.Role = "cover"
+				result.VisualKind = "cover"
+			}
 		}
 	}
 	return result, nil

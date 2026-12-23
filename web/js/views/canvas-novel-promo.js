@@ -17,6 +17,12 @@ import {
   playVoiceAudition,
 } from "./canvas-novel-video.js";
 import { openResourceDialog, randomFreeStyleCode, readModelPref, resourceId, resourceName, writeModelPref } from "./studio-controls.js";
+import {
+  normalizeCustomLayoutStrategy,
+  openCustomLayoutStrategyModal,
+  presetToCustomLayoutStrategy,
+  summarizeCustomLayoutStrategy,
+} from "./layout-strategy-modal.js";
 
 export const DIRECTOR_TEXT_OPTIONS = Object.freeze({
   comicGraphicText: true, comicNarration: true, comicBubble: true,
@@ -88,6 +94,12 @@ export const NOVEL_FORMAT_STRATEGIES = [
     label: "🎯 锁定单一图型（整篇固定同一版式）",
     short: "单版式锁定",
     desc: "整篇所有分镜固定使用下方选定的单一版式（仍可在审片台逐页微调）",
+  },
+  {
+    id: "custom",
+    label: "🎛️ 自定义图型编排（图型池 / 幕位 / 序列）",
+    short: "自定义编排",
+    desc: "自由组合允许与禁用图型池、按开场/留人/中段/尾页配规则，或拖拽固定逐页序列，支持保存模板复用",
   },
 ];
 
@@ -929,6 +941,7 @@ export function normalizeNovelPromoNode(n, catalog) {
       batchId: String(n.batchId || ""),
       gateMode: ["plan_first", "plan_each", "canary", "auto"].includes(n.gateMode) ? n.gateMode : "plan_first",
       formatStrategy: validStrategies.includes(n.formatStrategy) ? n.formatStrategy : "hybrid_promo",
+      customLayoutStrategy: n.customLayoutStrategy ? normalizeCustomLayoutStrategy(n.customLayoutStrategy) : null,
       styleStrategy: "single",
       style1: existingStyle1,
       styleUserPicked: Boolean(n.styleUserPicked),
@@ -10331,13 +10344,55 @@ export function createNovelPromoController({
     const isPaused = batch && ["paused", "paused_canary", "paused_plan_review", "paused_error", "paused_recovered"].includes(batch.status);
 
     const curStrategy = NOVEL_FORMAT_STRATEGIES.find((s) => s.id === node.formatStrategy) || NOVEL_FORMAT_STRATEGIES[0];
+    const openStrategyBuilder = (seedPreset = curStrategy.id) => {
+      openCustomLayoutStrategyModal({
+        value: node.formatStrategy === "custom" ? node.customLayoutStrategy : null,
+        basePreset: seedPreset === "custom" ? "hybrid_promo" : seedPreset,
+        lockedLayout: node.layout || "SB-002",
+        catalog,
+        onApply: (cs) => {
+          node.formatStrategy = "custom";
+          node.customLayoutStrategy = cs;
+          recordEdit(true);
+          toast("已应用自定义图型编排策略");
+        },
+        onResetPreset: node.formatStrategy === "custom" ? () => {
+          node.formatStrategy = "hybrid_promo";
+          recordEdit(true);
+          toast("已切回「沉浸漫剧混排」预置");
+        } : null,
+      });
+    };
     const fmtSel = el("select", { class: "select select-sm", disabled: isRunning },
       ...NOVEL_FORMAT_STRATEGIES.map((s) => el("option", { value: s.id, selected: curStrategy.id === s.id }, s.label))
     );
     fmtSel.addEventListener("change", () => {
-      node.formatStrategy = fmtSel.value;
+      const next = fmtSel.value;
+      const prev = node.formatStrategy || "hybrid_promo";
+      if (next === "custom") {
+        if (!node.customLayoutStrategy) {
+          node.customLayoutStrategy = presetToCustomLayoutStrategy(prev === "custom" ? "hybrid_promo" : prev, node.layout || "SB-002");
+        }
+        node.formatStrategy = "custom";
+        recordEdit(true);
+        openStrategyBuilder(prev);
+        return;
+      }
+      node.formatStrategy = next;
       recordEdit(true);
     });
+
+    const customStrategyBar = el("div", { class: "row cls-node-bar" },
+      curStrategy.id === "custom"
+        ? el("span", { class: "cls-node-summary", title: summarizeCustomLayoutStrategy(node.customLayoutStrategy) }, summarizeCustomLayoutStrategy(node.customLayoutStrategy))
+        : el("span", { class: "muted", style: { fontSize: "11px", flex: "1" } }, "想只用特定图型或自排节奏？"),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm" + (curStrategy.id === "custom" ? " btn-primary" : ""),
+        disabled: isRunning,
+        onClick: () => openStrategyBuilder(curStrategy.id),
+      }, curStrategy.id === "custom" ? "🎛️ 配置编排" : "基于此自定义")
+    );
 
     let lockedLayoutRow = null;
     if (curStrategy.id === "single_layout") {
@@ -10485,7 +10540,9 @@ export function createNovelPromoController({
       );
     }
 
-    const fmtShort = curStrategy.id === "pure_comic" ? "纯分镜" : (curStrategy.id === "single_layout" ? "固定版式" : "漫剧混排");
+    const fmtShort = curStrategy.id === "comic_storyboard"
+      ? "纯分镜"
+      : (curStrategy.id === "single_layout" ? "固定版式" : (curStrategy.id === "custom" ? "自定义编排" : "漫剧混排"));
     const gateShort = (node.gateMode || "plan_first") === "plan_first" ? "先审分镜" : "直出";
     const dirAdvDrawer = buildNodeAdvancedDrawer(
       node.id,
@@ -10493,10 +10550,11 @@ export function createNovelPromoController({
       `${fmtShort} · ${(node.resolution || "1k").toUpperCase()} · ${gateShort}`,
       () => { if (typeof drawEdges === "function") drawEdges(); },
       el("label", { class: "pc-xhs-field" },
-        el("span", null, "图型编排策略（支持漫画 / 社媒卡 / 信息图）"),
+        el("span", null, "图型编排策略（支持漫画 / 社媒卡 / 信息图 / 自定义）"),
         fmtSel,
         el("span", { class: "muted", style: { fontSize: "11px", lineHeight: "1.4" } }, curStrategy.desc)
       ),
+      customStrategyBar,
       lockedLayoutRow,
       el("div", { class: "row", style: { gap: "6px", alignItems: "center", justifyContent: "space-between" } },
         el("span", { class: "muted", style: { fontSize: "11.5px" } }, "生图清晰度："),
@@ -10671,6 +10729,7 @@ export function createNovelPromoController({
       segmentEnd: Number.isFinite(Number(segmentEnd)) ? Number(segmentEnd) : Number(segmentStart || 0),
       style: effStyle,
       formatStrategy: dNode?.formatStrategy || "hybrid_promo",
+      customLayoutStrategy: dNode?.formatStrategy === "custom" ? (dNode.customLayoutStrategy || undefined) : undefined,
       layout: dNode?.layout || "SB-002",
       ratio: dNode?.ratio || "3:4",
       ...DIRECTOR_TEXT_OPTIONS,

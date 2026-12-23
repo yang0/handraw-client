@@ -4,6 +4,7 @@ import { openPublishModal } from "./publish-modal.js";
 import { preflightGeneratePermissions } from "../economy.js";
 import { openSharedSkillPickerModal } from "../skills-ui.js";
 import { extractVideoConfigFromNode } from "./canvas-novel-video.js";
+import { summarizeCustomLayoutStrategy } from "./layout-strategy-modal.js";
 import { buildGroupedModelSelect } from "./create.js";
 import { RATIOS, isComicStoryboardLayout, openResourceDialog, randomFreeStyleCode, randomFreeStyleCodes, readModelPref, resourceDisplayCode, resourceId, resourceName, writeModelPref } from "./studio-controls.js";
 import {
@@ -835,6 +836,7 @@ export function createXhsBatchController({
           title: batchTitle,
           workflowKind: "novel_promo",
           formatStrategy: runnerNode.formatStrategy || "hybrid_promo",
+          customLayoutStrategy: runnerNode.formatStrategy === "custom" ? (runnerNode.customLayoutStrategy || undefined) : undefined,
           novelBible,
           canvasId: state.docId || "",
           nodeId: runnerNode.id,
@@ -2042,7 +2044,7 @@ export function createXhsBatchController({
       el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600" } }, "🔒 沿用当前已调优参数："),
       el("span", { class: "badge" }, `画风 ${vc.style1 || "自动"}`),
       bookState.isNovel
-        ? el("span", { class: "badge" }, `编排 ${payload.formatStrategy || "hybrid_promo"}`)
+        ? el("span", { class: "badge" }, payload.formatStrategy === "custom" ? `编排 自定义（${summarizeCustomLayoutStrategy(payload.customLayoutStrategy)}）` : `编排 ${payload.formatStrategy || "hybrid_promo"}`)
         : (vc.layout ? el("span", { class: "badge" }, `图型 ${vc.layout}`) : null),
       (bookState.isNovel || isComicStoryboardLayout(vc.layout, catalog?.layouts))
         ? el("span", { class: "badge" }, `漫画分镜：${(typeof vc.comicNarration === "boolean" ? vc.comicNarration : !bookState.isNovel) ? "讲解字✓" : "讲解字×"} ${vc.comicBubble !== false ? "对白音效✓" : "对白音效×"}`)
@@ -2288,6 +2290,7 @@ export function createXhsBatchController({
           items: payload.items,
           workflowKind: payload.workflowKind,
           formatStrategy: payload.formatStrategy,
+          customLayoutStrategy: payload.customLayoutStrategy,
           novelBible: payload.novelBible,
           persona: payload.persona,
           gateMode: payload.gateMode,
@@ -2808,13 +2811,15 @@ export function createXhsBatchController({
     const overwrite = el("input", { type: "checkbox" });
     const scopeLabel = el("strong");
     const scopeDescription = el("span");
-    const strategyName = ({
-      hybrid_promo: "沉浸漫剧混排",
-      comic_storyboard: "纯漫画分镜",
-      social_story_cards: "金句社媒故事卡",
-      infographic_decode: "设定解密信息图",
-      single_layout: "锁定单一图型",
-    })[workflow?.formatStrategy || batch.formatStrategy] || "";
+    const strategyName = (workflow?.formatStrategy || batch.formatStrategy) === "custom"
+      ? `自定义（${summarizeCustomLayoutStrategy(workflow?.customLayoutStrategy || batch.customLayoutStrategy)}）`
+      : ({
+          hybrid_promo: "沉浸漫剧混排",
+          comic_storyboard: "纯漫画分镜",
+          social_story_cards: "金句社媒故事卡",
+          infographic_decode: "设定解密信息图",
+          single_layout: "锁定单一图型",
+        })[workflow?.formatStrategy || batch.formatStrategy] || "";
     const fromScript = enabled.every(hasScriptText);
     const input = el("input", {
       type: "text", class: "input", maxlength: "300", placeholder: fromScript ? "例如，对话用双格，转折用单幅" : "例如，开篇节奏紧凑，结尾保留悬念",
@@ -5447,6 +5452,7 @@ export function createXhsBatchController({
             items: payload.items,
             workflowKind: payload.workflowKind,
             formatStrategy: payload.formatStrategy,
+            customLayoutStrategy: payload.customLayoutStrategy,
             novelBible: payload.novelBible,
             persona: payload.persona,
             gateMode: payload.gateMode,

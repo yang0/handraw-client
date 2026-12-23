@@ -1189,9 +1189,10 @@ type autopilotLaunchParams struct {
 	ProjectID         string
 	CanvasID          string
 	DirectorNodeID    string
-	Style             string
-	FormatStrategy    string
-	Layout            string
+	Style                string
+	FormatStrategy       string
+	CustomLayoutStrategy *CustomLayoutStrategy
+	Layout               string
 	Ratio             string
 	ComicGraphicText  bool
 	ComicNarration    bool
@@ -1700,9 +1701,10 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 		chBatch := XHSBatchDoc{
 			ID:              chBatchID,
 			Title:           fmt.Sprintf("《%s》·%s", meta.Title, shortChapterLbl),
-			WorkflowKind:    WorkflowKindNovelPromo,
-			FormatStrategy:  firstStr(p.FormatStrategy, "hybrid_promo"),
-			NovelBible:      &bibleForBatch,
+			WorkflowKind:         WorkflowKindNovelPromo,
+			FormatStrategy:       firstStr(p.FormatStrategy, "hybrid_promo"),
+			CustomLayoutStrategy: p.CustomLayoutStrategy.Clone(),
+			NovelBible:           &bibleForBatch,
 			CanvasID:        p.CanvasID,
 			NodeID:          firstStr(p.DirectorNodeID, "novel_dir1"),
 			GateMode:        GateAuto,
@@ -1891,9 +1893,10 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 		SegmentIndices    []int             `json:"segmentIndices"`
 		SegmentStart      *int              `json:"segmentStart"`
 		SegmentEnd        *int              `json:"segmentEnd"`
-		Style             string            `json:"style"`
-		FormatStrategy    string            `json:"formatStrategy"`
-		Layout            string            `json:"layout"`
+		Style                string                `json:"style"`
+		FormatStrategy       string                `json:"formatStrategy"`
+		CustomLayoutStrategy *CustomLayoutStrategy `json:"customLayoutStrategy"`
+		Layout               string                `json:"layout"`
 		Ratio             string            `json:"ratio"`
 		ComicGraphicText  bool              `json:"comicGraphicText"`
 		ComicNarration    *bool             `json:"comicNarration"`
@@ -2102,9 +2105,10 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 		ProjectID:         proj.ID,
 		CanvasID:          strings.TrimSpace(req.CanvasID),
 		DirectorNodeID:    strings.TrimSpace(req.DirectorNodeID),
-		Style:             chosenStyle,
-		FormatStrategy:    strings.TrimSpace(req.FormatStrategy),
-		Layout:            strings.TrimSpace(req.Layout),
+		Style:                chosenStyle,
+		FormatStrategy:       strings.TrimSpace(req.FormatStrategy),
+		CustomLayoutStrategy: NormalizeCustomLayoutStrategy(req.CustomLayoutStrategy),
+		Layout:               strings.TrimSpace(req.Layout),
 		Ratio:             strings.TrimSpace(req.Ratio),
 		ComicGraphicText:  req.ComicGraphicText,
 		ComicNarration:    comicNarr,

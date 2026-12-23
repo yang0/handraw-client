@@ -529,9 +529,10 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 	var req struct {
 		Items          []BatchTopicItem   `json:"items"`
 		Merge          bool               `json:"merge"`
-		WorkflowKind   *string            `json:"workflowKind"`
-		FormatStrategy *string            `json:"formatStrategy"`
-		NovelBible     *NovelBible        `json:"novelBible"`
+		WorkflowKind         *string               `json:"workflowKind"`
+		FormatStrategy       *string               `json:"formatStrategy"`
+		CustomLayoutStrategy *CustomLayoutStrategy `json:"customLayoutStrategy"`
+		NovelBible           *NovelBible           `json:"novelBible"`
 		Persona        *PersonaProfile    `json:"persona"`
 		GateMode       *string            `json:"gateMode"`
 		StyleStrategy *string            `json:"styleStrategy"`
@@ -593,6 +594,9 @@ func (s *Server) canvasBatchPatchItems(w http.ResponseWriter, r *http.Request) (
 	}
 	if req.FormatStrategy != nil {
 		b.FormatStrategy = NormalizeFormatStrategy(*req.FormatStrategy)
+	}
+	if req.CustomLayoutStrategy != nil {
+		b.CustomLayoutStrategy = NormalizeCustomLayoutStrategy(req.CustomLayoutStrategy)
 	}
 	if req.NovelBible != nil {
 		b.NovelBible = NormalizeNovelBible(req.NovelBible)

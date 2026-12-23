@@ -69,10 +69,13 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /files/dsh-client/{id}", s.observeMedia("GET /files/dsh-client", s.dshClientFile))
 	m.HandleFunc("GET /files/market-icon", s.observeMedia("GET /files/market-icon", s.marketIcon))
 
-	// my styles / layouts / recipes / custom asset categories
+	// my styles / layouts / recipes / custom asset categories / layout strategies
 	m.HandleFunc("GET /api/mine/asset-categories", s.h(s.mineAssetCategoriesList))
 	m.HandleFunc("POST /api/mine/asset-categories", s.h(s.mineAssetCategorySave))
 	m.HandleFunc("DELETE /api/mine/asset-categories/{key}", s.h(s.mineAssetCategoryDelete))
+	m.HandleFunc("GET /api/mine/layout-strategies", s.h(s.listLayoutStrategies))
+	m.HandleFunc("POST /api/mine/layout-strategies", s.h(s.upsertLayoutStrategy))
+	m.HandleFunc("DELETE /api/mine/layout-strategies/{id}", s.h(s.deleteLayoutStrategy))
 	m.HandleFunc("GET /api/mine/{kind}", s.h(s.mineList))
 	m.HandleFunc("POST /api/mine/{kind}", s.h(s.minePut))
 	m.HandleFunc("POST /api/mine/assets/batch-delete", s.h(s.mineAssetsBatchDelete))
