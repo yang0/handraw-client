@@ -1,6 +1,11 @@
 import { api, bindRemoteImgRetry, el, localImg, toast } from "../api.js";
-
 import { openMediaLightbox } from "../lightbox.js";
+import {
+  ASSET_LIBRARY_SECTIONS,
+  OFFICIAL_GALLERY_CHOICES,
+  OFFICIAL_GALLERY_KINDS,
+  matchesOfficialChoice,
+} from "./asset-library-sections.js";
 
 function inkIcon(kind) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -94,15 +99,28 @@ export function assetGalleries(ctx, repaint, initialId, onAllMine = null) {
     rail(mine) {
       const heading = (name, icon, current, click, action) => el("div", { class: "ak-library-heading" + (current ? " is-current" : "") },
         el("button", { type: "button", "aria-expanded": String(current), onClick: click }, inkIcon(icon), name), action);
-      return el("aside", { class: "ak-rail ak-library" },
-        heading("我的资产库", "folder", !active, () => { if (active) leave(); }, !active && onAllMine ? el("button", { type: "button", class: "ak-all-assets-btn", title: "全部我的资产库", "aria-label": "全部我的资产库", onClick: e => { e.stopPropagation(); onAllMine(); } }, inkIcon("photos")) : null),
-        active ? null : mine,
-        heading("官方图库", "star", active && official, () => open("__official__")),
-        heading("扩展图库", "photos", active && !official, () => open(), el("button", {
-          class: "ak-install", type: "button", title: "安装扩展图库", "aria-label": "安装扩展图库",
-          onClick: () => open("__market__"),
-        }, inkIcon("add"))),
-        active && !official ? list : null);
+      const nodes = [];
+      for (const sec of ASSET_LIBRARY_SECTIONS) {
+        if (sec.id === "mine") {
+          nodes.push(
+            heading(sec.label, sec.icon, !active, () => { if (active) leave(); }, !active && onAllMine
+              ? el("button", { type: "button", class: "ak-all-assets-btn", title: `全部${sec.label}`, "aria-label": `全部${sec.label}`, onClick: e => { e.stopPropagation(); onAllMine(); } }, inkIcon("photos"))
+              : null)
+          );
+          if (!active && mine) nodes.push(mine);
+        } else if (sec.id === "official") {
+          nodes.push(heading(sec.label, sec.icon, active && official, () => open("__official__")));
+        } else if (sec.id === "extensions") {
+          nodes.push(
+            heading(sec.label, sec.icon, active && !official, () => open(), el("button", {
+              class: "ak-install", type: "button", title: `安装${sec.label}`, "aria-label": `安装${sec.label}`,
+              onClick: () => open("__market__"),
+            }, inkIcon("add")))
+          );
+          if (active && !official) nodes.push(list);
+        }
+      }
+      return el("aside", { class: "ak-rail ak-library" }, ...nodes);
     },
   };
   return gallery;
@@ -112,13 +130,13 @@ async function drawOfficialGallery(page, ctx, signal) {
   const result = await api("GET", "/api/resources/assets?official=1");
   if (signal.aborted) return;
   const items = result.items || [];
-  const kinds = { character: "角色", prop: "道具", scene: "场景" };
+  const kinds = OFFICIAL_GALLERY_KINDS;
   const search = el("input", { class: "input", type: "search", placeholder: "搜索品牌、素材或编号…", "aria-label": "搜索官方图库", onInput: paint });
   const grid = el("div", { class: "ak-official-grid" });
   const filters = el("div", { class: "row" });
   let active = "";
-  const choices = [["", "全部"], ["brand", "品牌合作"], ...Object.entries(kinds)];
-  const matches = (a, key) => !key || (key === "brand" ? Boolean(a.brand) : a.kind === key);
+  const choices = OFFICIAL_GALLERY_CHOICES;
+  const matches = matchesOfficialChoice;
   function paint() {
     const query = search.value.trim().toLowerCase();
     const shown = items.filter(a => matches(a, active) &&

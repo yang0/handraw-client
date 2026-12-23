@@ -1,6 +1,20 @@
 import { api, clear, closeModal, el, galleryImg, getCachedApi, localImg, onEvent, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
-
-const BUILTIN_EXT_IGNORE = new Set(["styles", "layouts", "colors", "tones", "assets", "characters", "props", "scenes"]);
+import {
+  ASSET_KIT_IMAGE_KINDS,
+  ASSET_KIT_KIND_LABELS,
+  ASSET_LIBRARY_SECTIONS,
+  OFFICIAL_GALLERY_CHOICES,
+  OFFICIAL_GALLERY_KINDS,
+  fetchExtensionGalleries,
+  fetchOfficialGalleryItems,
+  fetchPersonalAssetLibrary,
+  getCachedPersonalAssetLibrary,
+  matchesOfficialChoice,
+  mergeExtensionGalleries,
+  normalizeOfficialItems,
+  resolveOfficialOriginalImage,
+  saveImageDataUrlToAssetKit,
+} from "./asset-library-sections.js";
 
 export const MAX_REF_IMAGES = 6;
 
@@ -279,9 +293,9 @@ function galleryIcon(g) {
 }
 
 /**
- * Studio 3-Zone Reference Image Picker Modal (#110):
- * - Left Rail: Sources (自建图库, 官方图库, 本地上传/粘贴, 扩展视觉参考库) + nested series/categories
- * - Center Canvas: Single compact toolbar + generous image-first card grid
+ * Studio 3-Zone Reference Image Picker Modal (#110, #840):
+ * - Left Rail (flat 1st-level menu): 本地上传/粘贴 (top, default), 资产库 ▸ (synced dynamically with Asset Library sections: 我的资产库 / 官方图库 / 扩展图库), 我的作品, 灵感库
+ * - Center Canvas: Dynamic sub-filter strip + single compact toolbar + image-first card grid / upload dropzone
  * - Right Dock: Live high-res preview & 5-angle visual picker + readable 已选参考图 list
  * - Global drag-and-drop overlay & Ctrl/⌘ + V clipboard paste anywhere in modal
  */
@@ -289,7 +303,7 @@ export function openReferencePickerModal({
   currentRefs = [],
   maxCount = MAX_REF_IMAGES,
   title = "选择参考图",
-  initialTab = "mine",
+  initialTab = "upload",
   stacked = false,
   confirmLabel = "✓ 确认选用",
   requireSelection = false,
@@ -303,39 +317,83 @@ export function openReferencePickerModal({
     if (p && !selectedRefs.includes(p)) selectedRefs.push(p);
   }
 
-  let categories = BUILTIN_ASSET_CATEGORIES.map((c) => ({ ...c }));
-  let mineItems = [];
+  function resolveInitialState(raw) {
+    const t = String(raw || "").trim();
+    if (!t || t === "upload") return { tab: "upload", extId: "" };
+    if (t === "works") return { tab: "works", extId: "" };
+    if (t === "inspirations") return { tab: "inspirations", extId: "" };
+    if (t === "mine" || t === "assets" || t === "asset:mine") return { tab: "asset:mine", extId: "" };
+    if (t === "official" || t === "asset:official") return { tab: "asset:official", extId: "" };
+    if (t === "extensions" || t === "asset:extensions") return { tab: "asset:extensions", extId: "" };
+    if (t.startsWith("ext:")) return { tab: "asset:extensions", extId: t.slice(4) };
+    return { tab: "upload", extId: "" };
+  }
+
+  const init = resolveInitialState(initialTab);
+
+  // Synced Asset Library data
+  let personalKits = [];
+  let defaultKitId = "kit_default";
+  let personalItems = [];
+  let officialItems = [];
+  let extGalleries = [];
   let workItems = [];
   let inspItems = [];
-  let officialItems = [];
-  let extGalleries = []; // merged installed galleries + catalog packs
+
   const extItemsCache = new Map();
   const extLoadingSet = new Set();
   const extInstallingSet = new Set();
   const extKeyToPath = new Map();
   const itemByPath = new Map();
-  const deleting = new Set();
 
-  let loading = true;
-  let activeTab = initialTab || "mine"; // "mine" | "works" | "inspirations" | "official" | "ext:<kind>" | "upload"
-  let activeCategory = "ALL";
-  const expandedTabs = new Set([activeTab]);
+  let loadingPersonal = true;
+  let loadingOfficial = true;
+
+  // Navigation & filter state
+  let activeTab = init.tab; // "upload" | "asset:mine" | "asset:official" | "asset:extensions" | "works" | "inspirations"
+  let lastAssetTab = activeTab.startsWith("asset:") ? activeTab : "asset:mine";
+  let assetsExpanded = true;
+
+  let activeKitId = "ALL"; // "ALL" or specific kit.id
+  let activeAssetKind = "ALL"; // "ALL" | "character" | "prop" | "scene" | "ref"
+  let activeOfficialFilter = ""; // "" | "brand" | "character" | "prop" | "scene"
+
+  let activeExtId = init.extId || "";
   let extSeries = "";
+  let extCategory = "ALL";
   let extAngle = "front";
   let extPageLimit = 48;
 
   // Right inspector state: { mode: "ext"|"asset", gal?, item, angleKey? }
   let inspected = null;
   let inspectStageSeq = 0;
-
   let materializingKey = "";
-  let uploadCategory = ""; // Empty = temporary reference only; only saved to gallery when user explicitly selects a category (#627)
-  let showNewCatForm = false;
+
+  // Upload panel state (default: temp-only, never auto-saves to Asset Library)
+  let saveToAssetKit = false;
+  let uploadKitId = defaultKitId;
+  let uploadAssetKind = "ref";
   let isUploading = false;
   let searchQuery = "";
   let newlyAddedPath = "";
 
-  const willSaveToLibrary = () => activeTab === "upload" && Boolean(String(uploadCategory || "").trim());
+  const willSaveToLibrary = () => activeTab === "upload" && saveToAssetKit;
+
+  function activeKitName(id) {
+    const hit = personalKits.find((k) => k.id === id);
+    return hit?.name || (id === "kit_default" ? "默认资料库" : id || "默认资料库");
+  }
+
+  function activeExtGallery() {
+    if (activeTab !== "asset:extensions" || !extGalleries.length) return null;
+    if (activeExtId) {
+      const hit = extGalleries.find((g) => g.id === activeExtId);
+      if (hit) return hit;
+    }
+    const fallback = extGalleries.find((g) => g.installed) || extGalleries[0] || null;
+    if (fallback) activeExtId = fallback.id;
+    return fallback;
+  }
 
   // DOM shells
   const localFileInput = el("input", {
@@ -345,7 +403,8 @@ export function openReferencePickerModal({
     class: "hidden",
   });
 
-  const leftRail = el("aside", { class: "rp-rail", "aria-label": "参考图来源与分类" });
+  const leftRail = el("aside", { class: "rp-rail is-flat-rail", "aria-label": "参考图来源与资产库" });
+  const subfilterBar = el("div", { class: "rp-subfilter-bar hidden" });
   const toolbarEl = el("div", { class: "rp-toolbar" });
   const searchInput = el("input", {
     type: "search",
@@ -356,21 +415,21 @@ export function openReferencePickerModal({
   const quickUploadBtn = el("button", {
     type: "button",
     class: "btn btn-sm rp-upload-quick-btn",
-    title: "从本机文件夹直接选择图片（仅作为本次临时参考图，不存入自建图库）",
+    title: "从本机文件夹直接选择图片（仅作为本次临时参考图，不存入资产库）",
     onClick: () => localFileInput.click(),
   }, "📁 本地图片");
   const quickPasteBtn = el("button", {
     type: "button",
     class: "btn btn-sm rp-paste-btn",
-    title: "读取剪贴板图片（仅作为本次临时参考图，不存入自建图库；也可按 Ctrl/⌘ + V）",
+    title: "读取剪贴板图片（仅作为本次临时参考图，不存入资产库；也可按 Ctrl/⌘ + V）",
   }, "📋 粘贴");
   const toolbarExtras = el("div", { class: "rp-toolbar-extras" });
-  const statusStrip = el("div", { class: "rp-status-strip muted", role: "status" }, "正在加载图库…");
+  const statusStrip = el("div", { class: "rp-status-strip muted", role: "status" }, "");
 
   const grid = el("div", { class: "rp-grid" });
-  const batch = createGalleryBatch(grid, renderAll, removeReferences);
   const uploadHost = el("div", { class: "rp-upload-host hidden" });
   const centerPane = el("section", { class: "rp-center", "aria-label": "参考图画布" },
+    subfilterBar,
     toolbarEl,
     statusStrip,
     uploadHost,
@@ -382,7 +441,7 @@ export function openReferencePickerModal({
   const rightDock = el("aside", { class: "rp-dock" }, inspectorHost, selectedDock);
 
   const dropOverlayTitle = el("strong", null, "松开鼠标即可添加为本次临时参考图");
-  const dropOverlaySub = el("span", { class: "muted", style: { fontSize: "12px" } }, "仅用于本次创作，不会存入自建图库");
+  const dropOverlaySub = el("span", { class: "muted", style: { fontSize: "12px" } }, "仅用于本次创作，不会存入资产库");
   const dropOverlay = el("div", { class: "rp-drop-overlay hidden", "aria-hidden": "true" },
     el("div", { class: "rp-drop-overlay-box" },
       el("span", { style: { fontSize: "26px" } }, "📥"),
@@ -390,14 +449,16 @@ export function openReferencePickerModal({
       dropOverlaySub
     )
   );
+
   const syncDropOverlayCopy = () => {
     if (willSaveToLibrary()) {
-      const catLbl = assetCategoryLabel(uploadCategory, categories);
-      dropOverlayTitle.textContent = `松开即添加，并存入自建图库 ·「${catLbl}」`;
-      dropOverlaySub.textContent = `将自动归类到「${catLbl}」便于后续复用`;
+      const kitLbl = activeKitName(uploadKitId);
+      const kindLbl = ASSET_KIT_KIND_LABELS[uploadAssetKind] || "参考图";
+      dropOverlayTitle.textContent = `松开即添加，并存入资产库 ·「${kitLbl} / ${kindLbl}」`;
+      dropOverlaySub.textContent = `将自动归类到「${kitLbl}」的「${kindLbl}」便于后续复用`;
     } else {
       dropOverlayTitle.textContent = "松开鼠标即可添加为本次临时参考图";
-      dropOverlaySub.textContent = "仅用于本次创作，不会存入自建图库";
+      dropOverlaySub.textContent = "仅用于本次创作，不会存入资产库";
     }
   };
 
@@ -433,7 +494,6 @@ export function openReferencePickerModal({
   }
 
   function triggerConfirm() {
-    if (deleting.size || batch.managing) return;
     if (requireSelection && selectedRefs.length === 0) {
       toast("请先点击选择图片，或点击「📁 本地图片」导入");
       return;
@@ -452,6 +512,15 @@ export function openReferencePickerModal({
           localPath: p,
         };
       }
+      if (meta?.source === "official") {
+        return {
+          index: idx + 1,
+          source: "official",
+          id: meta.id || "",
+          label: meta.name || "",
+          localPath: p,
+        };
+      }
       if (meta?.source === "work" || meta?.source === "inspiration") {
         return {
           index: idx + 1,
@@ -463,11 +532,12 @@ export function openReferencePickerModal({
           localPath: p,
         };
       }
-      if (meta?.id) {
+      if (meta?.source === "asset" || meta?.id) {
         return {
           index: idx + 1,
           source: "asset",
-          assetId: meta.id,
+          assetId: meta.rawId || meta.id || "",
+          kitId: meta.kitId || "",
           label: meta.name || "",
           localPath: p,
         };
@@ -492,24 +562,54 @@ export function openReferencePickerModal({
   const uploadNameInput = el("input", {
     type: "text",
     class: "input",
-    placeholder: "图参名称（选填，留空默认使用文件名或时间戳）",
-    "aria-label": "图参名称",
+    placeholder: "资产名称（选填，留空默认使用文件名或时间戳）",
+    "aria-label": "资产名称",
   });
 
   function indexItems() {
-    for (const it of [...mineItems, ...workItems, ...inspItems, ...officialItems]) {
+    for (const it of [...personalItems, ...workItems, ...inspItems]) {
       if (it?.image) itemByPath.set(it.image, it);
+    }
+    for (const it of officialItems) {
+      if (it?.localPath) itemByPath.set(it.localPath, { ...it, image: it.localPath });
     }
   }
 
-  function currentPool() {
-    if (activeTab === "works") return workItems;
-    if (activeTab === "inspirations") return inspItems;
-    if (activeTab === "official") return officialItems;
-    return mineItems;
+  function itemSelectedPath(it) {
+    if (!it) return "";
+    if (it.source === "official") return it.localPath || "";
+    return it.image || "";
   }
 
   async function selectGridItem(it) {
+    if (!it) return;
+    if (it.source === "official") {
+      if (it.localPath) {
+        toggleSelectPath(it.localPath);
+        inspected = { mode: "asset", item: it };
+        renderInspector();
+        return;
+      }
+      if (materializingKey) return;
+      materializingKey = `official:${it.id}`;
+      renderGrid();
+      renderInspector();
+      try {
+        const localPath = await resolveOfficialOriginalImage(it.id);
+        it.localPath = localPath;
+        itemByPath.set(localPath, { ...it, image: localPath });
+        toggleSelectPath(localPath);
+        inspected = { mode: "asset", item: it };
+      } catch (e) {
+        toast(e?.message || "官方原图加载失败");
+      } finally {
+        materializingKey = "";
+        renderGrid();
+        renderInspector();
+      }
+      return;
+    }
+
     if (it.image) {
       toggleSelectPath(it.image);
       inspected = { mode: "asset", item: it };
@@ -537,56 +637,6 @@ export function openReferencePickerModal({
     }
   }
 
-  function activeExtGallery() {
-    if (!activeTab.startsWith("ext:")) return null;
-    const id = activeTab.slice(4);
-    return extGalleries.find((g) => g.id === id) || null;
-  }
-
-  function mergeExtGalleries(galList, packList) {
-    const byId = new Map();
-    for (const g of (galList || [])) {
-      if (!g || !g.id || BUILTIN_EXT_IGNORE.has(g.id)) continue;
-      if (!g.supportsRefImage) continue;
-      byId.set(g.id, {
-        ...g,
-        installed: true,
-        count: Number(g.count || 0),
-      });
-    }
-    for (const p of (packList || [])) {
-      if (!p || !p.id) continue;
-      const existing = byId.get(p.id);
-      if (existing) {
-        existing.badge = p.badge || existing.badge;
-        existing.description = p.description || existing.description;
-        existing.multiVariant = Boolean(existing.multiVariant || p.multiVariant);
-        existing.localOnly = true;
-      } else {
-        byId.set(p.id, {
-          id: p.id,
-          name: p.name || p.id,
-          nameEn: p.nameEn || "",
-          description: p.description || "",
-          badge: p.badge || "",
-          multiVariant: Boolean(p.multiVariant),
-          localOnly: true,
-          supportsRefImage: true,
-          installed: Boolean(p.installed),
-          count: Number(p.itemCount || 0),
-        });
-      }
-    }
-    // Keep RuiC packs in a stable intuitive order: poses -> costumes -> faces -> others
-    const order = ["ruic-poses", "ruic-costumes", "ruic-faces"];
-    return Array.from(byId.values()).sort((a, b) => {
-      const ia = order.indexOf(a.id);
-      const ib = order.indexOf(b.id);
-      if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-      return String(a.name || a.id).localeCompare(String(b.name || b.id), "zh-CN");
-    });
-  }
-
   function ensureExtItemsLoaded(gal, force = false) {
     if (!gal || !gal.installed) return;
     if (!force && (extItemsCache.has(gal.id) || extLoadingSet.has(gal.id))) return;
@@ -595,7 +645,7 @@ export function openReferencePickerModal({
       .then((res) => {
         const list = Array.isArray(res?.items) ? res.items : [];
         extItemsCache.set(gal.id, list);
-        if (activeTab === `ext:${gal.id}` && gal.multiVariant && list.length && (!inspected || inspected.gal?.id !== gal.id)) {
+        if (activeTab === "asset:extensions" && activeExtId === gal.id && gal.multiVariant && list.length && (!inspected || inspected.gal?.id !== gal.id)) {
           inspected = { mode: "ext", gal, item: list[0], angleKey: extAngle };
         }
       })
@@ -604,7 +654,7 @@ export function openReferencePickerModal({
       })
       .finally(() => {
         extLoadingSet.delete(gal.id);
-        if (activeTab === `ext:${gal.id}`) renderAll();
+        if (activeTab === "asset:extensions" && activeExtId === gal.id && dlg?.open) renderAll();
       });
   }
 
@@ -615,14 +665,14 @@ export function openReferencePickerModal({
     try {
       await api("POST", "/api/galleries/packs/install", { id: gal.id, mirror: "gitee" });
       toast(`已安装「${gal.name}」到本地`);
-      await refreshGalleryMetadata(true);
+      await refreshExtensionGalleries(true);
       const updated = extGalleries.find((g) => g.id === gal.id);
       if (updated) ensureExtItemsLoaded(updated, true);
     } catch (e) {
       toast(e?.message || `安装「${gal.name}」失败`);
     } finally {
       extInstallingSet.delete(gal.id);
-      renderAll();
+      if (dlg?.open) renderAll();
     }
   }
 
@@ -641,7 +691,7 @@ export function openReferencePickerModal({
     if (materializingKey) return;
     materializingKey = compKey;
     renderInspector();
-    if (activeTab === `ext:${gal.id}`) renderExtGrid();
+    if (activeTab === "asset:extensions") renderExtGrid();
     try {
       const res = await api("POST", `/api/galleries/${encodeURIComponent(gal.id)}/items/${encodeURIComponent(item.id)}/materialize`, {
         variant: vKey,
@@ -670,7 +720,7 @@ export function openReferencePickerModal({
     } finally {
       materializingKey = "";
       renderInspector();
-      if (activeTab === `ext:${gal.id}`) renderExtGrid();
+      if (activeTab === "asset:extensions") renderExtGrid();
     }
   }
 
@@ -695,75 +745,28 @@ export function openReferencePickerModal({
     syncSelectionUI();
   }
 
-  function createInlineCategoryForm({ onCreated, onCancel }) {
-    const nameIn = el("input", {
-      type: "text",
-      class: "input",
-      placeholder: "输入新分类名…",
-      maxlength: "24",
-      style: { width: "100%", padding: "5px 8px", fontSize: "12px" },
-    });
-    const createBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "创建");
-    const submit = async () => {
-      const label = nameIn.value.trim();
-      if (!label) return toast("请输入分类名称");
-      createBtn.disabled = true;
-      try {
-        const res = await saveAssetCategory({ label });
-        if (Array.isArray(res?.items) && res.items.length) categories = res.items;
-        toast(`已创建分类「${label}」`);
-        onCreated?.(res?.category);
-      } catch (e) {
-        createBtn.disabled = false;
-        toast(e?.message || "创建分类失败");
-      }
-    };
-    createBtn.addEventListener("click", submit);
-    nameIn.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); submit(); }
-      else if (e.key === "Escape") { e.preventDefault(); onCancel?.(); }
-    });
-    queueMicrotask(() => nameIn.focus());
-    return el("div", { class: "rp-rail-newcat" },
-      nameIn,
-      el("div", { class: "row", style: { gap: "4px", justifyContent: "flex-end" } },
-        el("button", { type: "button", class: "btn btn-sm", onClick: () => onCancel?.() }, "取消"),
-        createBtn
-      )
-    );
-  }
-
-  function switchTab(nextTab, { collapsible = false } = {}) {
-    if (activeTab === nextTab) {
-      if (collapsible) {
-        if (expandedTabs.has(nextTab)) {
-          expandedTabs.delete(nextTab);
-        } else {
-          expandedTabs.add(nextTab);
-        }
-        renderRail();
-      }
-      return;
-    }
-    batch.reset();
-    // Always reset archive category when leaving upload tab to prevent accidental cross-tab saves (#627).
+  function switchTab(nextTab) {
+    if (activeTab === nextTab) return;
+    // Always reset archive opt-in when leaving upload tab to prevent accidental cross-tab saves (#627).
     if (activeTab === "upload" && nextTab !== "upload") {
-      uploadCategory = "";
-      showUploadNewCatForm = false;
+      saveToAssetKit = false;
     }
     activeTab = nextTab;
-    expandedTabs.clear();
-    expandedTabs.add(nextTab);
-    activeCategory = "ALL";
-    extSeries = "";
+    if (nextTab.startsWith("asset:")) {
+      lastAssetTab = nextTab;
+      assetsExpanded = true;
+    }
     extPageLimit = 48;
-    showNewCatForm = false;
-    const gal = activeExtGallery();
-    if (gal) {
-      ensureExtItemsLoaded(gal);
-      const cached = extItemsCache.get(gal.id);
-      if (gal.multiVariant && cached?.length) {
-        inspected = { mode: "ext", gal, item: cached[0], angleKey: extAngle };
+    if (nextTab === "asset:extensions") {
+      const gal = activeExtGallery();
+      if (gal) {
+        ensureExtItemsLoaded(gal);
+        const cached = extItemsCache.get(gal.id);
+        if (gal.multiVariant && cached?.length) {
+          inspected = { mode: "ext", gal, item: cached[0], angleKey: extAngle };
+        } else {
+          inspected = null;
+        }
       } else {
         inspected = null;
       }
@@ -773,189 +776,227 @@ export function openReferencePickerModal({
     renderAll();
   }
 
-  // ---------- Left Navigation Rail ----------
+  // ---------- Left Navigation Rail (Flat 1st-Level Menu + Synced Asset Library Submenu) ----------
 
   function renderRail() {
     const prevScroll = leftRail.scrollTop;
     clear(leftRail);
 
-    const makeSourceBtn = (id, ico, label, countText, extraBadge = "", opts = {}) => {
-      const active = activeTab === id;
+    const makePrimaryBtn = (id, ico, label, countText, opts = {}) => {
+      const active = Boolean(opts.isActive ?? (activeTab === id));
       const collapsible = Boolean(opts.collapsible);
-      const expanded = collapsible && active && expandedTabs.has(id);
+      const expanded = collapsible && Boolean(opts.expanded);
       const attrs = {
         type: "button",
         role: "tab",
         class: "rp-rail-item" + (active ? " is-active" : "") + (expanded ? " is-expanded" : ""),
         "aria-selected": String(active),
         "data-ref-tab": id,
-        onClick: () => switchTab(id, { collapsible }),
+        onClick: opts.onClick || (() => switchTab(id)),
       };
       if (collapsible) attrs["aria-expanded"] = String(expanded);
       return el("button", attrs,
         el("span", { class: "rp-rail-ico", "aria-hidden": "true" }, ico),
         el("span", { class: "rp-rail-label" }, label),
-        extraBadge ? el("span", { class: "rp-rail-tag" }, extraBadge) : null,
-        countText !== "" ? el("span", { class: "rp-rail-count" }, String(countText)) : null,
+        countText !== "" && countText !== null && countText !== undefined
+          ? el("span", { class: "rp-rail-count" }, String(countText))
+          : null,
         collapsible ? el("span", { class: "rp-rail-caret", "aria-hidden": "true" }, "▸") : null
       );
     };
 
-    // Group 1: 我的素材
-    const myGroup = el("div", { class: "rp-rail-group" },
-      el("div", { class: "rp-rail-heading" }, "我的素材"),
-      makeSourceBtn("mine", "📦", "资产库", mineItems.length, "", { collapsible: true })
-    );
+    // 1. 本地上传 / 粘贴 (1st-level, top-most & default)
+    leftRail.appendChild(makePrimaryBtn("upload", "📤", "本地上传 / 粘贴", ""));
 
-    // Nested categories when 自建图库 is active and expanded
-    if (activeTab === "mine" && expandedTabs.has("mine")) {
-      const subList = el("div", { class: "rp-rail-sublist", role: "group", "aria-label": "自建图库分类" });
-      const known = new Set(categories.map((c) => c.key));
-      const catEntries = [
-        { key: "ALL", label: "全部", count: mineItems.length },
-        ...categories.map((c) => ({
-          key: c.key,
-          label: c.label,
-          count: mineItems.filter((x) => (x.kind || "other") === c.key).length,
-        })),
-      ];
-      for (const it of mineItems) {
-        const k = it.kind || "other";
-        if (!known.has(k)) {
-          known.add(k);
-          catEntries.push({ key: k, label: k, count: mineItems.filter((x) => (x.kind || "other") === k).length });
+    // 2. 资产库 (1st-level, expandable; 2nd-level dynamically synced with ASSET_LIBRARY_SECTIONS)
+    const isAssetActive = activeTab.startsWith("asset:");
+    leftRail.appendChild(makePrimaryBtn("assets", "📦", "资产库", "", {
+      isActive: isAssetActive,
+      collapsible: true,
+      expanded: assetsExpanded,
+      onClick: () => {
+        if (isAssetActive) {
+          assetsExpanded = !assetsExpanded;
+          renderRail();
+        } else {
+          assetsExpanded = true;
+          switchTab(lastAssetTab || "asset:mine");
         }
-      }
-      if (!catEntries.some((c) => c.key === activeCategory)) activeCategory = "ALL";
-      catEntries.forEach((c) => {
+      },
+    }));
+
+    if (assetsExpanded) {
+      const subList = el("div", { class: "rp-rail-sublist", role: "group", "aria-label": "资产库栏目" });
+      const installedExtCount = extGalleries.filter((g) => g.installed).length;
+      for (const sec of ASSET_LIBRARY_SECTIONS) {
+        const subTabId = `asset:${sec.id}`;
+        let countText = "";
+        if (sec.id === "mine") {
+          countText = String(personalItems.length);
+        } else if (sec.id === "official") {
+          countText = String(officialItems.length);
+        } else if (sec.id === "extensions") {
+          countText = installedExtCount > 0 ? String(installedExtCount) : (extGalleries.length > 0 ? "可装" : "0");
+        }
         subList.appendChild(el("button", {
           type: "button",
-          class: "rp-rail-sub" + (activeCategory === c.key ? " is-active" : ""),
-          dataset: { subKey: c.key },
-          onClick: () => {
-            activeCategory = c.key;
-            subList.querySelectorAll(".rp-rail-sub[data-sub-key]").forEach((b) => {
-              b.classList.toggle("is-active", b.dataset.subKey === c.key);
-            });
-            renderGrid();
-          },
-        }, el("span", null, c.label), el("span", { class: "rp-rail-count" }, String(c.count))));
-      });
-      if (showNewCatForm) {
-        subList.appendChild(createInlineCategoryForm({
-          onCreated: (created) => {
-            showNewCatForm = false;
-            if (created?.key) { activeCategory = created.key; }
-            renderRail();
-            renderGrid();
-          },
-          onCancel: () => { showNewCatForm = false; renderRail(); },
-        }));
-      } else {
-        subList.appendChild(el("button", {
-          type: "button",
-          class: "rp-rail-sub rp-rail-sub-add",
-          onClick: () => { showNewCatForm = true; renderRail(); },
-        }, "＋ 新建分类"));
+          class: "rp-rail-sub" + (activeTab === subTabId ? " is-active" : ""),
+          "data-ref-tab": subTabId,
+          "aria-current": activeTab === subTabId ? "page" : "false",
+          onClick: () => switchTab(subTabId),
+        },
+          el("span", { class: "rp-rail-sub-left" },
+            el("span", { class: "rp-rail-sub-ico", "aria-hidden": "true" }, sec.emoji || "📁"),
+            el("span", null, sec.label)
+          ),
+          countText !== "" ? el("span", { class: "rp-rail-count" }, countText) : null
+        ));
       }
-      myGroup.appendChild(subList);
+      leftRail.appendChild(subList);
     }
 
-    myGroup.appendChild(makeSourceBtn("works", "🎨", "我的作品", workItems.length));
-    myGroup.appendChild(makeSourceBtn("inspirations", "💡", "灵感库", inspItems.length));
-    if (officialItems.length > 0) {
-      myGroup.appendChild(makeSourceBtn("official", "✨", "官方图库", officialItems.length));
-    }
-    myGroup.appendChild(makeSourceBtn("upload", "📤", "本地上传 / 粘贴", ""));
-    leftRail.appendChild(myGroup);
+    // 3. 我的作品 (1st-level)
+    leftRail.appendChild(makePrimaryBtn("works", "🎨", "我的作品", workItems.length));
 
-    // Group 2: 视觉参考库 (RuiC-PoseAtlas & any installed extension galleries)
-    if (extGalleries.length > 0) {
-      const extGroup = el("div", { class: "rp-rail-group" },
-        el("div", { class: "rp-rail-heading" },
-          el("span", null, "视觉参考库"),
-          el("span", { class: "rp-rail-lock", title: "仅存本机，不同步至网站" }, "🔒 仅本机")
-        )
-      );
-      extGalleries.forEach((g) => {
-        const tabId = `ext:${g.id}`;
-        const countDisplay = g.installed ? (g.count || "") : "未装";
-        const cachedItems = g.installed && extItemsCache.has(g.id) ? (extItemsCache.get(g.id) || []) : null;
-        let extSeriesMap = null;
-        let extCatMap = null;
-        let hasExtSub = false;
-        if (cachedItems) {
-          extSeriesMap = new Map();
-          cachedItems.forEach((it) => {
-            const sk = it.meta?.series;
-            if (!sk) return;
-            if (!extSeriesMap.has(sk)) extSeriesMap.set(sk, { key: sk, label: it.meta?.seriesShort || sk, count: 0 });
-            extSeriesMap.get(sk).count++;
-          });
-          if (extSeriesMap.size > 1) {
-            hasExtSub = true;
-          } else {
-            extCatMap = new Map();
-            cachedItems.forEach((it) => {
-              const ck = it.category || "other";
-              if (!extCatMap.has(ck)) extCatMap.set(ck, { key: ck, label: it.categoryName || ck, count: 0 });
-              extCatMap.get(ck).count++;
-            });
-            hasExtSub = extCatMap.size > 1 && extCatMap.size <= 12;
-          }
-        }
-        extGroup.appendChild(makeSourceBtn(tabId, galleryIcon(g), g.name || g.id, countDisplay, g.multiVariant ? "5视角" : "", { collapsible: hasExtSub }));
+    // 4. 灵感库 (1st-level)
+    leftRail.appendChild(makePrimaryBtn("inspirations", "💡", "灵感库", inspItems.length));
 
-        // Nested series or categories right underneath the active and expanded extension library
-        if (activeTab === tabId && hasExtSub && expandedTabs.has(tabId)) {
-          const items = cachedItems;
-          const subList = el("div", { class: "rp-rail-sublist", role: "group", "aria-label": `${g.name} 筛选` });
-          if (extSeriesMap && extSeriesMap.size > 1) {
-            [{ key: "", label: "全部系列", count: items.length }, ...extSeriesMap.values()].forEach((s) => {
-              subList.appendChild(el("button", {
-                type: "button",
-                class: "rp-rail-sub" + (extSeries === s.key ? " is-active" : ""),
-                dataset: { subKey: s.key },
-                onClick: () => {
-                  extSeries = s.key;
-                  activeCategory = "ALL";
-                  extPageLimit = 48;
-                  subList.querySelectorAll(".rp-rail-sub[data-sub-key]").forEach((b) => {
-                    b.classList.toggle("is-active", b.dataset.subKey === s.key);
-                  });
-                  renderToolbar();
-                  renderExtGrid();
-                },
-              }, el("span", null, s.label), el("span", { class: "rp-rail-count" }, String(s.count))));
-            });
-            extGroup.appendChild(subList);
-          } else if (extCatMap) {
-            [{ key: "ALL", label: "全部", count: items.length }, ...extCatMap.values()].forEach((c) => {
-              subList.appendChild(el("button", {
-                type: "button",
-                class: "rp-rail-sub" + (activeCategory === c.key ? " is-active" : ""),
-                dataset: { subKey: c.key },
-                onClick: () => {
-                  activeCategory = c.key;
-                  extPageLimit = 48;
-                  subList.querySelectorAll(".rp-rail-sub[data-sub-key]").forEach((b) => {
-                    b.classList.toggle("is-active", b.dataset.subKey === c.key);
-                  });
-                  renderExtGrid();
-                },
-              }, el("span", null, c.label), el("span", { class: "rp-rail-count" }, String(c.count))));
-            });
-            extGroup.appendChild(subList);
-          }
-        }
-      });
-      leftRail.appendChild(extGroup);
-    }
     leftRail.scrollTop = prevScroll;
     requestAnimationFrame(() => { leftRail.scrollTop = prevScroll; });
   }
 
-  // ---------- Center Top Toolbar (Single Clean Row!) ----------
+  // ---------- Dynamic Sub-Filter Strip inside Center Pane ----------
+
+  function renderSubfilterBar() {
+    clear(subfilterBar);
+
+    if (activeTab === "asset:mine") {
+      subfilterBar.classList.remove("hidden");
+      if (activeKitId !== "ALL" && !personalKits.some((k) => k.id === activeKitId)) {
+        activeKitId = "ALL";
+      }
+      const kitSel = el("select", {
+        class: "select rp-subfilter-select",
+        "aria-label": "按资料库筛选",
+        onChange: () => {
+          activeKitId = kitSel.value;
+          activeAssetKind = "ALL";
+          renderSubfilterBar();
+          renderGrid();
+        },
+      },
+        el("option", { value: "ALL", selected: activeKitId === "ALL" }, `全部资料库 (${personalItems.length})`),
+        ...personalKits.map((k) =>
+          el("option", { value: k.id, selected: activeKitId === k.id }, `${k.name} (${k.imageCount})`)
+        )
+      );
+
+      const scoped = activeKitId === "ALL"
+        ? personalItems
+        : personalItems.filter((it) => it.kitId === activeKitId);
+
+      const kindEntries = [
+        { key: "ALL", label: "全部", count: scoped.length },
+        ...ASSET_KIT_IMAGE_KINDS.map((k) => ({
+          key: k.key,
+          label: k.label,
+          count: scoped.filter((it) => it.kind === k.key).length,
+        })).filter((k) => k.count > 0),
+      ];
+      if (!kindEntries.some((k) => k.key === activeAssetKind)) activeAssetKind = "ALL";
+
+      const pills = el("div", { class: "rp-subfilter-pills", role: "group", "aria-label": "按资产类型筛选" },
+        ...kindEntries.map((k) => el("button", {
+          type: "button",
+          class: "rp-subfilter-pill" + (activeAssetKind === k.key ? " is-active" : ""),
+          onClick: () => {
+            activeAssetKind = k.key;
+            renderSubfilterBar();
+            renderGrid();
+          },
+        },
+          el("span", null, k.label),
+          el("span", { class: "rp-subfilter-pill-cnt" }, String(k.count))
+        ))
+      );
+
+      subfilterBar.append(kitSel, pills);
+      return;
+    }
+
+    if (activeTab === "asset:official") {
+      const choices = OFFICIAL_GALLERY_CHOICES.filter(([k]) => !k || officialItems.some((a) => matchesOfficialChoice(a, k)));
+      if (!choices.some(([k]) => k === activeOfficialFilter)) activeOfficialFilter = "";
+      if (choices.length <= 1) {
+        subfilterBar.classList.add("hidden");
+        return;
+      }
+      subfilterBar.classList.remove("hidden");
+      const pills = el("div", { class: "rp-subfilter-pills", role: "group", "aria-label": "按官方图库分类筛选" },
+        ...choices.map(([k, label]) => {
+          const cnt = officialItems.filter((a) => matchesOfficialChoice(a, k)).length;
+          return el("button", {
+            type: "button",
+            class: "rp-subfilter-pill" + (activeOfficialFilter === k ? " is-active" : ""),
+            onClick: () => {
+              activeOfficialFilter = k;
+              renderSubfilterBar();
+              renderGrid();
+            },
+          },
+            el("span", null, label),
+            el("span", { class: "rp-subfilter-pill-cnt" }, String(cnt))
+          );
+        })
+      );
+      subfilterBar.append(pills);
+      return;
+    }
+
+    if (activeTab === "asset:extensions") {
+      if (!extGalleries.length) {
+        subfilterBar.classList.add("hidden");
+        return;
+      }
+      subfilterBar.classList.remove("hidden");
+      const curGal = activeExtGallery();
+      const pills = el("div", { class: "rp-subfilter-pills", role: "group", "aria-label": "切换扩展图库" },
+        ...extGalleries.map((g) => {
+          const isCur = curGal?.id === g.id;
+          const cntTxt = g.installed ? String(g.count || 0) : "未装";
+          return el("button", {
+            type: "button",
+            class: "rp-subfilter-pill" + (isCur ? " is-active" : ""),
+            dataset: { extSwitch: g.id },
+            onClick: () => {
+              if (activeExtId === g.id) return;
+              activeExtId = g.id;
+              extSeries = "";
+              extCategory = "ALL";
+              extPageLimit = 48;
+              ensureExtItemsLoaded(g);
+              const cached = extItemsCache.get(g.id);
+              inspected = (g.multiVariant && cached?.length)
+                ? { mode: "ext", gal: g, item: cached[0], angleKey: extAngle }
+                : null;
+              renderAll();
+            },
+          },
+            el("span", { "aria-hidden": "true" }, galleryIcon(g)),
+            el("span", null, g.name || g.id),
+            g.multiVariant ? el("span", { class: "rp-rail-tag" }, "5视角") : null,
+            el("span", { class: "rp-subfilter-pill-cnt" }, cntTxt)
+          );
+        })
+      );
+      subfilterBar.append(pills, el("span", { class: "rp-rail-lock", title: "扩展图库仅存本机，不同步至网站" }, "🔒 仅本机"));
+      return;
+    }
+
+    subfilterBar.classList.add("hidden");
+  }
+
+  // ---------- Center Top Toolbar ----------
 
   function renderToolbar() {
     clear(toolbarEl);
@@ -1000,90 +1041,99 @@ export function openReferencePickerModal({
         }
       }
 
-      // Sub-category compact select when series exist in sidebar (e.g. poses 21 sub-categories) or > 12 categories
+      // Dynamic series selector if multiple series exist
+      const sMap = new Map();
+      items.forEach((it) => {
+        const sk = it.meta?.series;
+        if (!sk) return;
+        if (!sMap.has(sk)) sMap.set(sk, { key: sk, label: it.meta?.seriesShort || sk, count: 0 });
+        sMap.get(sk).count++;
+      });
+      if (extSeries && !sMap.has(extSeries)) extSeries = "";
+      if (sMap.size > 1) {
+        const sSel = el("select", {
+          class: "select rp-subcat-select",
+          "aria-label": "按系列筛选",
+          onChange: () => {
+            extSeries = sSel.value;
+            extCategory = "ALL";
+            extPageLimit = 48;
+            renderToolbar();
+            renderExtGrid();
+          },
+        },
+          el("option", { value: "", selected: extSeries === "" }, `全部系列 (${items.length})`),
+          ...Array.from(sMap.values()).map((s) =>
+            el("option", { value: s.key, selected: extSeries === s.key }, `${s.label} (${s.count})`)
+          )
+        );
+        toolbarExtras.appendChild(sSel);
+      }
+
+      // Dynamic sub-category selector
       const basePool = extSeries ? items.filter((it) => (it.meta?.series || "") === extSeries) : items;
-      const hasSeriesInRail = new Set(items.map((it) => it.meta?.series).filter(Boolean)).size > 1;
       const cMap = new Map();
       basePool.forEach((it) => {
         const ck = it.category || "other";
         if (!cMap.has(ck)) cMap.set(ck, { key: ck, label: it.categoryName || ck, count: 0 });
         cMap.get(ck).count++;
       });
-      if (activeCategory !== "ALL" && !cMap.has(activeCategory)) activeCategory = "ALL";
-      if ((hasSeriesInRail && cMap.size > 1) || cMap.size > 12) {
-        const sel = el("select", {
+      if (extCategory !== "ALL" && !cMap.has(extCategory)) extCategory = "ALL";
+      if (cMap.size > 1) {
+        const cSel = el("select", {
           class: "select rp-subcat-select",
           "aria-label": "按细分分类筛选",
           onChange: () => {
-            activeCategory = sel.value;
+            extCategory = cSel.value;
             extPageLimit = 48;
             renderExtGrid();
           },
         },
-          el("option", { value: "ALL", selected: activeCategory === "ALL" }, `全部分类 (${basePool.length})`),
+          el("option", { value: "ALL", selected: extCategory === "ALL" }, `全部分类 (${basePool.length})`),
           ...Array.from(cMap.values()).map((c) =>
-            el("option", { value: c.key, selected: activeCategory === c.key }, `${c.label} (${c.count})`)
+            el("option", { value: c.key, selected: extCategory === c.key }, `${c.label} (${c.count})`)
           )
         );
-        toolbarExtras.appendChild(sel);
+        toolbarExtras.appendChild(cSel);
       }
     }
 
     toolbarEl.append(searchInput, toolbarExtras, quickUploadBtn, quickPasteBtn);
   }
 
-  async function deleteReference(it, button) {
-    if (deleting.has(it.id) || !await confirmGalleryDelete({ asset: it, selected: selectedRefs.includes(it.image) })) return;
-    deleting.add(it.id);
-    button.disabled = confirmBtn.disabled = true;
-    try {
-      await api("DELETE", `/api/mine/assets/${encodeURIComponent(it.id)}`);
-    } catch (err) {
-      button.disabled = false;
-      toast(err?.message || "删除失败");
-      return;
-    } finally {
-      deleting.delete(it.id);
-      confirmBtn.disabled = batch.managing || deleting.size > 0 || (requireSelection && !selectedRefs.length);
-    }
-    removeReferences([it]);
-    if (dlg.open) {
-      renderAll();
-      toast("已从自建图库删除");
-    }
-  }
-
-  function removeReferences(removed) {
-    const ids = new Set(removed.map(a => a.id));
-    const paths = new Set(removed.map(a => a.image));
-    mineItems = mineItems.filter(a => !ids.has(a.id));
-    selectedRefs = selectedRefs.filter(path => !paths.has(path));
-    if (removed.includes(inspected?.item)) inspected = null;
-    for (const it of removed) {
-      if (itemByPath.get(it.image) === it) itemByPath.delete(it.image);
-    }
-    indexItems();
-  }
-
-  // ---------- Center Grid (自建图库 / 官方图库) ----------
+  // ---------- Center Grid (我的资产库 / 官方图库 / 我的作品 / 灵感库) ----------
 
   function renderGrid() {
     clear(grid);
     grid.classList.remove("is-ext-grid");
-    if (loading) {
-      statusStrip.textContent = "正在加载图库…";
-      grid.appendChild(el("p", { class: "muted rp-grid-msg" }, "正在加载自建图库…"));
+
+    if (activeTab === "asset:mine" && loadingPersonal) {
+      statusStrip.textContent = "正在加载我的资产库…";
+      grid.appendChild(el("p", { class: "muted rp-grid-msg" }, "正在加载我的资产库…"));
       return;
     }
-    const pool = currentPool();
+    if (activeTab === "asset:official" && loadingOfficial) {
+      statusStrip.textContent = "正在加载官方图库…";
+      grid.appendChild(el("p", { class: "muted rp-grid-msg" }, "正在加载官方图库…"));
+      return;
+    }
+
+    let pool = [];
+    if (activeTab === "asset:mine") pool = personalItems;
+    else if (activeTab === "asset:official") pool = officialItems;
+    else if (activeTab === "works") pool = workItems;
+    else if (activeTab === "inspirations") pool = inspItems;
+
     const q = searchQuery.trim().toLowerCase();
     const visible = pool.filter((it) => {
-      if (activeTab === "mine") {
-        const k = it.kind || "other";
-        if (activeCategory !== "ALL" && k !== activeCategory) return false;
+      if (activeTab === "asset:mine") {
+        if (activeKitId !== "ALL" && it.kitId !== activeKitId) return false;
+        if (activeAssetKind !== "ALL" && it.kind !== activeAssetKind) return false;
+      } else if (activeTab === "asset:official") {
+        if (!matchesOfficialChoice(it, activeOfficialFilter)) return false;
       }
       if (!q) return true;
-      const hay = `${it.id || ""} ${it.name || ""} ${it.nameEn || ""} ${it.subLabel || ""} ${it.folder || ""} ${it.prompt || ""} ${assetCategoryLabel(it.kind, categories)} ${(it.tags || []).join(" ")}`.toLowerCase();
+      const hay = `${it.id || ""} ${it.name || ""} ${it.nameEn || ""} ${it.brand || ""} ${it.kitName || ""} ${it.kindLabel || ""} ${it.subLabel || ""} ${it.folder || ""} ${it.prompt || ""} ${(it.tags || []).join(" ")}`.toLowerCase();
       return hay.includes(q);
     });
 
@@ -1091,43 +1141,35 @@ export function openReferencePickerModal({
       ? `共 ${visible.length} 项 · 单击选中、双击直接插入，也可点右上「📁 本地图片」或按 Ctrl/⌘ + V 粘贴`
       : `共 ${visible.length} 项 · 单击图片直接选用/取消，也可拖入文件或按 Ctrl/⌘ + V 粘贴`;
 
-    if (activeTab === "mine" && batch.render(statusStrip, visible)) return;
-    if (!pool.length && activeTab === "mine") {
-      grid.appendChild(el("div", { class: "ref-picker-empty" },
-        el("strong", null, "自建图库还没有参考图"),
-        el("p", { class: "muted" }, "可在左侧切换「我的作品 / 灵感库」或「姿态 / 衣装 / 人像图鉴」选图，或点下方上传/粘贴本地图片。"),
-        el("div", { class: "row", style: { gap: "8px", justifyContent: "center", flexWrap: "wrap" } },
-          el("button", {
-            type: "button",
-            class: "btn btn-primary btn-sm",
-            onClick: () => switchTab("upload"),
-          }, "＋ 本地上传 / 粘贴图片"),
-          workItems.length > 0
-            ? el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                onClick: () => switchTab("works"),
-              }, `🎨 从我的作品选 (${workItems.length})`)
-            : null,
-          inspItems.length > 0
-            ? el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                onClick: () => switchTab("inspirations"),
-              }, `💡 从灵感库选 (${inspItems.length})`)
-            : null
-        )
-      ));
-      return;
-    }
-
-    if (!pool.length && (activeTab === "works" || activeTab === "inspirations")) {
-      grid.appendChild(el("div", { class: "ref-picker-empty" },
-        el("strong", null, activeTab === "works" ? "还没有本地作品图片" : "灵感库里还没有带图条目"),
-        el("p", { class: "muted" }, "可以切换到「本地上传 / 粘贴」直接拖入或 Ctrl/⌘ + V 粘贴图片。"),
-        el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => switchTab("upload") }, "＋ 本地上传 / 粘贴图片")
-      ));
-      return;
+    if (!pool.length) {
+      if (activeTab === "asset:mine") {
+        grid.appendChild(el("div", { class: "ref-picker-empty" },
+          el("strong", null, "我的资产库还没有带图资产"),
+          el("p", { class: "muted" }, "可直接切换到「本地上传 / 粘贴」拖入或粘贴图片，也可以从「我的作品 / 灵感库 / 官方图库 / 扩展图库」选图。"),
+          el("div", { class: "row", style: { gap: "8px", justifyContent: "center", flexWrap: "wrap" } },
+            el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => switchTab("upload") }, "📤 本地上传 / 粘贴"),
+            workItems.length > 0
+              ? el("button", { type: "button", class: "btn btn-sm", onClick: () => switchTab("works") }, `🎨 从我的作品选 (${workItems.length})`)
+              : null
+          )
+        ));
+        return;
+      }
+      if (activeTab === "asset:official") {
+        grid.appendChild(el("div", { class: "ref-picker-empty" },
+          el("strong", null, "暂无官方图库素材"),
+          el("p", { class: "muted" }, "可以先使用「本地上传 / 粘贴」或切换其他资产库栏目。")
+        ));
+        return;
+      }
+      if (activeTab === "works" || activeTab === "inspirations") {
+        grid.appendChild(el("div", { class: "ref-picker-empty" },
+          el("strong", null, activeTab === "works" ? "还没有本地作品图片" : "灵感库里还没有带图条目"),
+          el("p", { class: "muted" }, "可以切换到「本地上传 / 粘贴」直接拖入或 Ctrl/⌘ + V 粘贴图片。"),
+          el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => switchTab("upload") }, "📤 本地上传 / 粘贴")
+        ));
+        return;
+      }
     }
 
     if (!visible.length) {
@@ -1136,9 +1178,15 @@ export function openReferencePickerModal({
     }
 
     visible.forEach((it, idx) => {
-      const isSel = Boolean(it.image && selectedRefs.includes(it.image));
-      const isBusy = materializingKey === `insp:${it.id}`;
-      const thumbSrc = it.image ? localImg(it.thumb || it.image) : (it.remoteUrl ? remoteThumb(it.remoteUrl) : "");
+      const selPath = itemSelectedPath(it);
+      const isSel = Boolean(selPath && selectedRefs.includes(selPath));
+      const isBusy = materializingKey === `insp:${it.id}` || materializingKey === `official:${it.id}`;
+      let thumbSrc = "";
+      if (it.source === "official") {
+        thumbSrc = it.localPath ? localImg(it.localPath) : (it.officialImage ? localImg(it.officialImage, 480) : "");
+      } else {
+        thumbSrc = it.image ? localImg(it.thumb || it.image) : (it.remoteUrl ? remoteThumb(it.remoteUrl) : "");
+      }
       const isFullFrame = activeTab === "works" || activeTab === "inspirations";
       const wrap = el("div", { class: "rp-thumb-wrap" + (isFullFrame ? " is-contain-thumb" : ""), dataset: { fallback: it.id || "图" } });
       const img = el("img", {
@@ -1151,7 +1199,7 @@ export function openReferencePickerModal({
       img.addEventListener("error", () => { img.classList.add("is-error"); wrap.classList.add("is-error"); });
       if (img.complete && img.naturalWidth > 0) img.classList.add("is-loaded", "is-instant");
 
-      const checkBadge = el("span", { class: "rp-check-badge", "aria-hidden": "true" }, isBusy ? "下载中…" : (isSel ? "✓ 已选" : ""));
+      const checkBadge = el("span", { class: "rp-check-badge", "aria-hidden": "true" }, isBusy ? "准备中…" : (isSel ? "✓ 已选" : ""));
       const previewBtn = el("button", {
         type: "button",
         class: "rp-card-quick-btn",
@@ -1163,45 +1211,39 @@ export function openReferencePickerModal({
         },
       }, "预览");
       wrap.append(img, checkBadge, previewBtn);
-      if (activeTab === "mine" && it.id && it.source !== "skill" && it.source !== "official") {
-        wrap.classList.add("can-delete");
-        const remove = el("button", {
-          type: "button",
-          class: "rp-card-quick-btn rp-delete",
-          title: "从自建图库删除",
-          "aria-label": `从自建图库删除 ${it.name || it.id}`,
-          onClick: (e) => {
-            e.stopPropagation();
-            void deleteReference(it, remove);
-          },
-          onDblclick: (e) => e.stopPropagation(),
-        });
-        remove.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>';
-        wrap.append(remove);
-      }
 
-      const metaSub = activeTab === "works"
-        ? (it.subLabel || "作品")
-        : (activeTab === "inspirations" ? (it.folder || "灵感") : `${it.id || ""} · ${assetCategoryLabel(it.kind, categories)}`);
+      let metaSub = "";
+      if (activeTab === "works") {
+        metaSub = it.subLabel || "我的作品";
+      } else if (activeTab === "inspirations") {
+        metaSub = it.folder || "灵感库";
+      } else if (activeTab === "asset:official") {
+        metaSub = it.brand ? `品牌合作 · ${it.brand}` : (OFFICIAL_GALLERY_KINDS[it.kind] || "官方精选");
+      } else {
+        metaSub = activeKitId === "ALL"
+          ? `${it.kitName || "资产库"} · ${it.kindLabel || "参考图"}`
+          : (it.kindLabel || "参考图");
+      }
 
       const card = el("div", {
         role: "button",
         tabindex: "0",
-        class: "rp-card" + (isSel ? " is-selected" : "") + (newlyAddedPath && it.image === newlyAddedPath ? " is-just-added" : ""),
+        class: "rp-card" + (isSel ? " is-selected" : "") + (newlyAddedPath && selPath === newlyAddedPath ? " is-just-added" : ""),
         "aria-pressed": String(isSel),
-        dataset: { refPath: it.image || "", assetId: it.id || "" },
+        dataset: { refPath: selPath || "", assetId: it.id || "" },
         onClick: () => { void selectGridItem(it); },
         onDblclick: async (e) => {
           if (!quickConfirmOnDblClick) return;
           e.preventDefault();
-          if (!it.image && it.remoteUrl) {
+          if (!itemSelectedPath(it)) {
             await selectGridItem(it);
           }
-          if (it.image) {
+          const finalPath = itemSelectedPath(it);
+          if (finalPath) {
             if (limit === 1) {
-              selectedRefs = [it.image];
-            } else if (!selectedRefs.includes(it.image)) {
-              if (selectedRefs.length < limit) selectedRefs.push(it.image);
+              selectedRefs = [finalPath];
+            } else if (!selectedRefs.includes(finalPath) && selectedRefs.length < limit) {
+              selectedRefs.push(finalPath);
             }
             triggerConfirm();
           }
@@ -1233,13 +1275,20 @@ export function openReferencePickerModal({
     }
   }
 
-  // ---------- Center Grid (Extension Visual Libraries: 姿态 / 衣装 / 人像) ----------
+  // ---------- Center Grid (扩展图库: 姿态 / 衣装 / 人像 / 自定义扩展图库) ----------
 
   function renderExtGrid() {
-    const gal = activeExtGallery();
-    if (!gal) return;
     clear(grid);
     grid.classList.add("is-ext-grid");
+    const gal = activeExtGallery();
+    if (!gal) {
+      statusStrip.textContent = "暂无可用的扩展图库";
+      grid.appendChild(el("div", { class: "ref-picker-empty" },
+        el("strong", null, "暂无扩展图库"),
+        el("p", { class: "muted" }, "可在「资产库 → 扩展图库」安装姿态、衣装、人像等视觉参考图库。")
+      ));
+      return;
+    }
 
     if (!gal.installed) {
       const installing = extInstallingSet.has(gal.id);
@@ -1268,7 +1317,7 @@ export function openReferencePickerModal({
     const q = searchQuery.trim().toLowerCase();
     const visible = items.filter((it) => {
       if (extSeries && (it.meta?.series || "") !== extSeries) return false;
-      if (activeCategory !== "ALL" && (it.category || "other") !== activeCategory) return false;
+      if (extCategory !== "ALL" && (it.category || "other") !== extCategory) return false;
       if (!q) return true;
       const hay = `${it.id || ""} ${it.name || ""} ${it.nameEn || ""} ${it.categoryName || ""} ${it.traits || ""} ${(it.tags || []).join(" ")}`.toLowerCase();
       return hay.includes(q);
@@ -1283,7 +1332,6 @@ export function openReferencePickerModal({
       return;
     }
 
-    // Auto-focus first visible pose in Right Inspector if nothing in this gallery is inspected yet
     if (gal.multiVariant && (!inspected || inspected.gal?.id !== gal.id)) {
       inspected = { mode: "ext", gal, item: visible[0], angleKey: extAngle };
       renderInspector();
@@ -1331,7 +1379,6 @@ export function openReferencePickerModal({
         ? el("span", { class: "rp-angle-pill", "aria-hidden": "true" }, `${vars.length}视角`)
         : null;
 
-      // Hover quick action button
       const quickAction = vars.length > 1
         ? el("button", {
             type: "button",
@@ -1367,7 +1414,6 @@ export function openReferencePickerModal({
           if (vars.length > 1) {
             inspected = { mode: "ext", gal, item: it, angleKey: activeVar?.key || vars[0].key };
             renderInspector();
-            // Highlight active card without resetting grid scroll
             grid.querySelectorAll(".rp-card.is-focused").forEach((c) => c.classList.remove("is-focused"));
             card.classList.add("is-focused");
           } else {
@@ -1404,7 +1450,7 @@ export function openReferencePickerModal({
     }
   }
 
-  // ---------- Right Inspector (5-Angle Pose Picker / Large Preview) ----------
+  // ---------- Right Inspector ----------
 
   function renderInspector() {
     clear(inspectorHost);
@@ -1414,12 +1460,11 @@ export function openReferencePickerModal({
     }
     inspectorHost.classList.remove("hidden");
 
-    // Case A: Extension gallery item (5-angle pose OR costume/face preview)
     if (inspected.mode === "ext") {
       const { gal, item } = inspected;
       const vars = Array.isArray(item.variants) ? item.variants : [];
       const isPose = vars.length > 1;
-      let activeVar = isPose
+      const activeVar = isPose
         ? (vars.find((v) => v.key === inspected.angleKey) || vars.find((v) => v.key === extAngle) || vars[0])
         : null;
       if (activeVar) inspected.angleKey = activeVar.key;
@@ -1472,9 +1517,7 @@ export function openReferencePickerModal({
               onClick: () => stepAngle(1),
             }, "›")
           : null,
-        activeVar
-          ? el("span", { class: "rp-stage-angle-tag" }, activeVar.label)
-          : null
+        activeVar ? el("span", { class: "rp-stage-angle-tag" }, activeVar.label) : null
       );
 
       let strip = null;
@@ -1558,13 +1601,18 @@ export function openReferencePickerModal({
       return;
     }
 
-    // Case B: Personal / works / inspiration / official asset preview
     const item = inspected.item;
-    const isSel = Boolean(item.image && selectedRefs.includes(item.image));
-    const stageSrc = item.image ? localImg(item.image) : (item.remoteUrl ? remoteThumb(item.remoteUrl) : "");
+    const selPath = itemSelectedPath(item);
+    const isSel = Boolean(selPath && selectedRefs.includes(selPath));
+    const isBusy = materializingKey === `official:${item.id}` || materializingKey === `insp:${item.id}`;
+    const stageSrc = item.source === "official"
+      ? (item.localPath ? localImg(item.localPath) : (item.officialImage ? localImg(item.officialImage, 960) : ""))
+      : (item.image ? localImg(item.image) : (item.remoteUrl ? remoteThumb(item.remoteUrl) : ""));
     const subMeta = item.source === "work"
       ? (item.subLabel || "我的作品")
-      : (item.source === "inspiration" ? (item.folder || "灵感库") : assetCategoryLabel(item.kind, categories));
+      : (item.source === "inspiration"
+        ? (item.folder || "灵感库")
+        : (item.sourceLabel || item.kindLabel || "资产库"));
     inspectorHost.append(
       el("div", { class: "rp-inspect-head" },
         el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
@@ -1585,8 +1633,9 @@ export function openReferencePickerModal({
       el("button", {
         type: "button",
         class: "btn btn-sm rp-inspect-cta" + (isSel ? "" : " btn-primary"),
+        disabled: isBusy,
         onClick: () => { void selectGridItem(item); },
-      }, isSel ? "✓ 已选用（点击取消）" : "＋ 选用为参考图")
+      }, isBusy ? "准备原图…" : (isSel ? "✓ 已选用（点击取消）" : "＋ 选用为参考图"))
     );
   }
 
@@ -1610,7 +1659,7 @@ export function openReferencePickerModal({
     if (!selectedRefs.length) {
       selectedDock.appendChild(
         el("div", { class: "rp-selected-empty muted" },
-          "暂未选择参考图。点选左侧图片、直接拖入本地图片，或按 Ctrl/⌘ + V 粘贴。"
+          "暂未选择参考图。可直接拖入/粘贴本地图片，或在左侧切换到资产库、我的作品、灵感库点选。"
         )
       );
       return;
@@ -1620,7 +1669,7 @@ export function openReferencePickerModal({
     selectedRefs.forEach((rp, idx) => {
       const meta = itemByPath.get(rp);
       const label = meta?.name || `参考图 ${idx + 1}`;
-      const sub = meta?.sourceLabel || (meta?.kind ? assetCategoryLabel(meta.kind, categories) : "本次临时参考图");
+      const sub = meta?.sourceLabel || meta?.kindLabel || "本次临时参考图";
       list.appendChild(el("div", { class: "rp-selected-row" },
         el("img", { class: "rp-selected-thumb", src: localImg(rp), alt: label }),
         el("div", { class: "rp-selected-meta" },
@@ -1644,16 +1693,16 @@ export function openReferencePickerModal({
 
   function syncSelectionUI() {
     confirmBtn.textContent = formatConfirmText();
-    confirmBtn.disabled = batch.managing || deleting.size > 0 || (requireSelection && !selectedRefs.length);
+    confirmBtn.disabled = requireSelection && !selectedRefs.length;
     clearBtn.disabled = selectedRefs.length === 0;
     renderSelectedDock();
     renderInspector();
-    if (activeExtGallery()) {
+    if (activeTab === "asset:extensions") {
       renderExtGrid();
     } else if (activeTab !== "upload") {
       grid.querySelectorAll(".rp-card").forEach((card) => {
         const p = card.dataset.refPath || "";
-        const isSel = selectedRefs.includes(p);
+        const isSel = Boolean(p && selectedRefs.includes(p));
         card.classList.toggle("is-selected", isSel);
         card.setAttribute("aria-pressed", String(isSel));
         const badge = card.querySelector(".rp-check-badge");
@@ -1664,17 +1713,14 @@ export function openReferencePickerModal({
 
   // ---------- Local Upload / Clipboard Panel ----------
 
-  let uploadMetaRow = null;
-  let uploadCatFieldset = null;
   let uploadDestBar = null;
   let uploadDropBtn = null;
   let uploadStatusText = null;
-  let showUploadNewCatForm = false;
 
   function syncUploadMetaVisibility() {
     const saving = willSaveToLibrary();
-    const catLbl = saving ? assetCategoryLabel(uploadCategory, categories) : "";
-    if (uploadMetaRow) uploadMetaRow.classList.toggle("hidden", !saving);
+    const kitLbl = activeKitName(uploadKitId);
+    const kindLbl = ASSET_KIT_KIND_LABELS[uploadAssetKind] || "参考图";
     if (uploadDestBar) {
       uploadDestBar.classList.toggle("is-saving", saving);
       clear(uploadDestBar);
@@ -1682,14 +1728,14 @@ export function openReferencePickerModal({
         uploadDestBar.append(
           el("div", { class: "rp-upload-dest-copy" },
             el("span", { "aria-hidden": "true" }, "📁"),
-            el("strong", null, `将同时存入自建图库 ·「${catLbl}」`),
+            el("strong", null, `将同时存入资产库 ·「${kitLbl} / ${kindLbl}」`),
             el("span", { class: "muted", style: { fontSize: "11.5px" } }, "后续创作可随时复用")
           ),
           el("button", {
             type: "button",
             class: "rp-upload-dest-clear",
             onClick: () => {
-              uploadCategory = "";
+              saveToAssetKit = false;
               renderUploadPanel();
             },
           }, "取消入库")
@@ -1698,16 +1744,16 @@ export function openReferencePickerModal({
         uploadDestBar.append(
           el("div", { class: "rp-upload-dest-copy" },
             el("span", { "aria-hidden": "true" }, "🍃"),
-            el("strong", null, "仅本次使用 · 不会存入自建图库"),
-            el("span", { class: "muted", style: { fontSize: "11.5px" } }, "临时导入，用完不占图库")
+            el("strong", null, "仅本次使用 · 不会存入资产库"),
+            el("span", { class: "muted", style: { fontSize: "11.5px" } }, "临时导入，用完不占资产库")
           )
         );
       }
     }
     if (!isUploading && uploadStatusText) {
       uploadStatusText.textContent = saving
-        ? `上传或粘贴后将存入自建图库「${catLbl}」并勾选为本次参考图`
-        : "直接上传或粘贴即可；如需同时收藏到自建图库，请先在上方点选一个类目";
+        ? `上传或粘贴后将存入「${kitLbl} · ${kindLbl}」并勾选为本次参考图`
+        : "直接上传、拖拽或 Ctrl/⌘ + V 粘贴即可；如需同步收藏，可勾选下方「同时存入资产库」";
     }
     syncDropOverlayCopy();
   }
@@ -1722,10 +1768,11 @@ export function openReferencePickerModal({
     }
     if (uploadStatusText) {
       const saving = willSaveToLibrary();
-      const catLbl = saving ? assetCategoryLabel(uploadCategory, categories) : "";
+      const kitLbl = activeKitName(uploadKitId);
+      const kindLbl = ASSET_KIT_KIND_LABELS[uploadAssetKind] || "参考图";
       uploadStatusText.textContent = message || (saving
-        ? `上传或粘贴后将存入自建图库「${catLbl}」并勾选为本次参考图`
-        : "直接上传或粘贴即可；如需同时收藏到自建图库，请先在上方点选一个类目");
+        ? `上传或粘贴后将存入「${kitLbl} · ${kindLbl}」并勾选为本次参考图`
+        : "直接上传、拖拽或 Ctrl/⌘ + V 粘贴即可；如需同步收藏，可勾选下方「同时存入资产库」");
     }
   }
 
@@ -1740,9 +1787,11 @@ export function openReferencePickerModal({
       return;
     }
 
-    const targetKind = String(uploadCategory || "").trim();
-    const shouldSave = activeTab === "upload" && Boolean(targetKind);
-    const targetKindLabel = shouldSave ? assetCategoryLabel(targetKind, categories) : "";
+    const shouldSave = willSaveToLibrary();
+    const targetKit = uploadKitId || defaultKitId || "kit_default";
+    const targetKind = uploadAssetKind || "ref";
+    const targetKitLabel = activeKitName(targetKit);
+    const targetKindLabel = ASSET_KIT_KIND_LABELS[targetKind] || "参考图";
     if (!shouldSave && limit > 1 && selectedRefs.length >= limit) {
       toast(`最多选用 ${limit} 张参考图，请先移除一张`);
       return;
@@ -1759,17 +1808,25 @@ export function openReferencePickerModal({
         const f = imgFiles[i];
         if (shouldSave) {
           const name = fileDisplayName(f, customName, i, imgFiles.length);
-          const asset = await saveReferenceToAssetLibrary(f, { kind: targetKind, name });
-          mineItems = [asset, ...mineItems.filter((x) => x.id !== asset.id && x.image !== asset.image)];
+          const dataUrl = await fileToDataUrl(f);
+          const { item } = await saveImageDataUrlToAssetKit({
+            kitId: targetKit,
+            kind: targetKind,
+            name,
+            dataUrl,
+          });
+          personalItems = [item, ...personalItems.filter((x) => x.id !== item.id && x.image !== item.image)];
+          const kitEntry = personalKits.find((k) => k.id === targetKit);
+          if (kitEntry) kitEntry.imageCount = personalItems.filter((x) => x.kitId === targetKit).length;
           indexItems();
           savedToLibCount++;
-          newlyAddedPath = asset.image;
+          newlyAddedPath = item.image;
           if (limit === 1) {
-            selectedRefs = [asset.image];
+            selectedRefs = [item.image];
             addedToSelection = 1;
-          } else if (!selectedRefs.includes(asset.image)) {
+          } else if (!selectedRefs.includes(item.image)) {
             if (selectedRefs.length < limit) {
-              selectedRefs.push(asset.image);
+              selectedRefs.push(item.image);
               addedToSelection++;
             } else {
               skippedByLimit++;
@@ -1781,7 +1838,11 @@ export function openReferencePickerModal({
             continue;
           }
           const path = await importTempReferenceFile(f);
-          itemByPath.set(path, { name: fileDisplayName(f, customName, i, imgFiles.length), image: path, sourceLabel: `${sourceLabel}临时参考图` });
+          itemByPath.set(path, {
+            name: fileDisplayName(f, customName, i, imgFiles.length),
+            image: path,
+            sourceLabel: `${sourceLabel}临时参考图`,
+          });
           if (limit === 1) {
             selectedRefs = [path];
             addedToSelection = 1;
@@ -1794,23 +1855,18 @@ export function openReferencePickerModal({
 
       uploadNameInput.value = "";
       if (savedToLibCount > 0) {
-        activeTab = "mine";
-        activeCategory = targetKind;
-        uploadCategory = "";
-        showUploadNewCatForm = false;
-        renderAll();
-      } else {
-        syncSelectionUI();
+        renderRail();
       }
+      syncSelectionUI();
 
       if (savedToLibCount > 0) {
         toast(skippedByLimit > 0
-          ? `已存入自建图库「${targetKindLabel}」${savedToLibCount} 张（已达 ${limit} 张上限，部分未自动勾选）`
-          : `已${sourceLabel} ${savedToLibCount} 张图片并存入自建图库 ·「${targetKindLabel}」`);
+          ? `已存入「${targetKitLabel} · ${targetKindLabel}」${savedToLibCount} 张（已达 ${limit} 张上限，部分未自动勾选）`
+          : `已${sourceLabel} ${savedToLibCount} 张图片并存入资产库 ·「${targetKitLabel} / ${targetKindLabel}」`);
       } else if (addedToSelection > 0) {
         toast(skippedByLimit > 0
           ? `已添加 ${addedToSelection} 张临时参考图（最多 ${limit} 张，超出已忽略）`
-          : `已${sourceLabel} ${addedToSelection} 张临时参考图（未存入自建图库）`);
+          : `已${sourceLabel} ${addedToSelection} 张临时参考图（未存入资产库）`);
       }
     } catch (e) {
       toast(e?.message || `${sourceLabel}图片失败`);
@@ -1844,64 +1900,75 @@ export function openReferencePickerModal({
 
   function renderUploadPanel() {
     clear(uploadHost);
-    if (uploadCategory && !categories.some((c) => c.key === uploadCategory)) {
-      uploadCategory = "";
+    if (personalKits.length && !personalKits.some((k) => k.id === uploadKitId)) {
+      uploadKitId = defaultKitId || personalKits[0].id;
     }
-    const catPillsWrap = el("div", { class: "ref-picker-cat-pills", role: "group", "aria-label": "可选收藏类目（点选即同时存入自建图库）" });
-    categories.forEach((c) => {
-      const active = uploadCategory === c.key;
-      const btn = el("button", {
-        type: "button",
-        class: "btn btn-sm ref-picker-cat-pill" + (active ? " btn-primary is-selected" : ""),
-        dataset: { catKey: c.key },
-        "aria-pressed": String(active),
-        onClick: () => {
-          if (isUploading) return;
-          uploadCategory = uploadCategory === c.key ? "" : c.key;
-          catPillsWrap.querySelectorAll(".ref-picker-cat-pill[data-cat-key]").forEach((p) => {
-            const isSel = p.dataset.catKey === uploadCategory;
-            p.classList.toggle("btn-primary", isSel);
-            p.classList.toggle("is-selected", isSel);
-            p.setAttribute("aria-pressed", String(isSel));
-            const lblSpan = p.querySelector(".rp-cat-pill-lbl");
-            if (lblSpan) lblSpan.textContent = isSel ? `✓ ${p.dataset.catLabel}` : p.dataset.catLabel;
-          });
-          syncUploadMetaVisibility();
-        },
-      }, el("span", { class: "rp-cat-pill-lbl" }, active ? `✓ ${c.label}` : c.label));
-      btn.dataset.catLabel = c.label;
-      catPillsWrap.appendChild(btn);
-    });
-    catPillsWrap.appendChild(el("button", {
-      type: "button",
-      class: "btn btn-sm ref-picker-add-cat-btn",
-      onClick: () => { showUploadNewCatForm = !showUploadNewCatForm; renderUploadPanel(); },
-    }, "＋ 新建分类"));
 
     uploadDestBar = el("div", { class: "rp-upload-dest-bar", role: "status", "aria-live": "polite" });
 
-    uploadMetaRow = el("div", { class: "ref-picker-upload-meta" },
-      el("label", { class: "ref-picker-field-label" }, "图参名称"),
-      uploadNameInput
+    const archiveCheck = el("input", {
+      type: "checkbox",
+      checked: saveToAssetKit,
+      onChange: () => {
+        saveToAssetKit = archiveCheck.checked;
+        renderUploadPanel();
+      },
+    });
+
+    const kitOptions = personalKits.length
+      ? personalKits.map((k) => el("option", { value: k.id, selected: k.id === uploadKitId }, k.name))
+      : [el("option", { value: "kit_default", selected: true }, "默认资料库")];
+    const kitSelect = el("select", {
+      class: "select",
+      "aria-label": "选择目标资产库",
+      onChange: () => {
+        uploadKitId = kitSelect.value;
+        syncUploadMetaVisibility();
+      },
+    }, ...kitOptions);
+
+    const kindPillsWrap = el("div", { class: "ref-picker-cat-pills", role: "group", "aria-label": "选择存入资产类型" },
+      ...ASSET_KIT_IMAGE_KINDS.map((k) => {
+        const active = uploadAssetKind === k.key;
+        return el("button", {
+          type: "button",
+          class: "btn btn-sm ref-picker-cat-pill" + (active ? " btn-primary is-selected" : ""),
+          "aria-pressed": String(active),
+          onClick: () => {
+            if (isUploading) return;
+            uploadAssetKind = k.key;
+            renderUploadPanel();
+          },
+        }, active ? `✓ ${k.label}` : k.label);
+      })
     );
 
-    uploadCatFieldset = el("div", { class: "rp-upload-archive-box" },
+    const archiveFields = saveToAssetKit
+      ? el("div", { class: "rp-upload-archive-fields" },
+          el("div", { class: "rp-upload-archive-row" },
+            el("span", { class: "ref-picker-field-label" }, "目标资料库"),
+            kitSelect
+          ),
+          el("div", { class: "rp-upload-archive-row" },
+            el("span", { class: "ref-picker-field-label" }, "资产类型"),
+            kindPillsWrap
+          ),
+          el("div", { class: "ref-picker-upload-meta" },
+            el("label", { class: "ref-picker-field-label" }, "资产名称"),
+            uploadNameInput
+          )
+        )
+      : null;
+
+    const archiveBox = el("div", { class: "rp-upload-archive-box" },
       el("div", { class: "rp-upload-archive-head" },
-        el("span", { class: "rp-upload-archive-title" }, "收藏到自建图库（可选）"),
-        el("span", { class: "muted", style: { fontSize: "11.5px" } }, "点选一个类目即同时入库，再点可取消")
+        el("label", { class: "rp-upload-archive-toggle" },
+          archiveCheck,
+          el("span", null, "同时存入资产库（可选）")
+        ),
+        el("span", { class: "muted", style: { fontSize: "11.5px" } }, "勾选后同步保存到所选资料库")
       ),
-      catPillsWrap,
-      showUploadNewCatForm
-        ? createInlineCategoryForm({
-            onCreated: (created) => {
-              showUploadNewCatForm = false;
-              if (created?.key) uploadCategory = created.key;
-              renderUploadPanel();
-            },
-            onCancel: () => { showUploadNewCatForm = false; renderUploadPanel(); },
-          })
-        : null,
-      uploadMetaRow
+      archiveFields
     );
 
     uploadDropBtn = el("button", {
@@ -1928,9 +1995,9 @@ export function openReferencePickerModal({
     );
 
     uploadHost.appendChild(el("div", { class: "ref-picker-upload-card" },
+      dropzone,
       uploadDestBar,
-      uploadCatFieldset,
-      dropzone
+      archiveBox
     ));
     syncUploadMetaVisibility();
     setUploadingState(isUploading);
@@ -1938,14 +2005,17 @@ export function openReferencePickerModal({
 
   function renderCenter() {
     const isUpload = activeTab === "upload";
-    const extGal = activeExtGallery();
+    const isExt = activeTab === "asset:extensions";
+    renderSubfilterBar();
     renderToolbar();
     grid.classList.toggle("hidden", isUpload);
     uploadHost.classList.toggle("hidden", !isUpload);
 
     if (isUpload) {
       renderUploadPanel();
-    } else if (extGal) {
+    } else if (isExt) {
+      const gal = activeExtGallery();
+      if (gal && gal.installed) ensureExtItemsLoaded(gal);
       renderExtGrid();
     } else {
       renderGrid();
@@ -1958,7 +2028,7 @@ export function openReferencePickerModal({
     renderInspector();
     renderSelectedDock();
     confirmBtn.textContent = formatConfirmText();
-    confirmBtn.disabled = batch.managing || deleting.size > 0 || (requireSelection && !selectedRefs.length);
+    confirmBtn.disabled = requireSelection && !selectedRefs.length;
     clearBtn.disabled = selectedRefs.length === 0;
   }
 
@@ -1976,7 +2046,6 @@ export function openReferencePickerModal({
     e.preventDefault();
   });
   workspace.addEventListener("dragleave", (e) => {
-    if (!e.dataTransfer?.types?.includes("Files")) return;
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0) dropOverlay.classList.add("hidden");
   });
@@ -1996,7 +2065,7 @@ export function openReferencePickerModal({
     extPageLimit = 48;
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
-      if (activeExtGallery()) renderExtGrid();
+      if (activeTab === "asset:extensions") renderExtGrid();
       else renderGrid();
     }, 60);
   });
@@ -2026,10 +2095,33 @@ export function openReferencePickerModal({
 
   const body = el("div", { class: "ref-picker-studio-body" }, localFileInput, workspace);
 
-  const unsubEvents = onEvent((ev) => {
-    if (ev?.kind === "galleries" && dlg?.open) {
-      refreshGalleryMetadata(true);
+  async function refreshPersonalLibrary() {
+    const res = await fetchPersonalAssetLibrary();
+    personalKits = res.kits;
+    defaultKitId = res.defaultKitId || "kit_default";
+    if (!personalKits.some((k) => k.id === uploadKitId)) uploadKitId = defaultKitId;
+    personalItems = res.items;
+    loadingPersonal = false;
+    indexItems();
+    if (dlg?.open) renderAll();
+  }
+
+  async function refreshExtensionGalleries(reloadActiveExt = false) {
+    extGalleries = await fetchExtensionGalleries();
+    if (reloadActiveExt) {
+      const curGal = activeExtGallery();
+      if (curGal && curGal.installed) ensureExtItemsLoaded(curGal, true);
     }
+    if (dlg?.open) {
+      renderRail();
+      if (activeTab === "asset:extensions") renderCenter();
+    }
+  }
+
+  const unsubEvents = onEvent((ev) => {
+    if (!dlg?.open) return;
+    if (ev?.kind === "galleries") void refreshExtensionGalleries(true);
+    if (ev?.kind === "asset-kits") void refreshPersonalLibrary();
   });
 
   const openModalFn = stacked ? showStackedModal : showModal;
@@ -2049,61 +2141,11 @@ export function openReferencePickerModal({
   document.addEventListener("paste", onDialogPaste);
   document.addEventListener("keydown", onDialogKeydown);
 
-  async function refreshGalleryMetadata(reloadActiveExt = false) {
-    const [galRes, packsRes] = await Promise.all([
-      api("GET", "/api/galleries").catch(() => ({ galleries: [] })),
-      api("GET", "/api/galleries/packs").catch(() => ({ packs: [] })),
-    ]);
-    extGalleries = mergeExtGalleries(galRes?.galleries || [], packsRes?.packs || []);
-    if (reloadActiveExt) {
-      const curGal = activeExtGallery();
-      if (curGal && curGal.installed) ensureExtItemsLoaded(curGal, true);
-    }
-    renderRail();
-    renderCenter();
-  }
-
-  renderAll();
-
-  // Initial hydration: seed synchronously from SWR cache (when warm) so the modal
-  // opens instantly without flashing "正在加载图库…", then silently refresh (#635).
   const withTimeout = (promise, ms, fallback) =>
     Promise.race([
       promise,
       new Promise((resolve) => setTimeout(() => resolve(fallback), ms)),
     ]);
-
-  let mineIds = new Set();
-  let mineImgs = new Set();
-  let rawPackItems = [];
-  let rawGalList = [];
-  let rawPackList = [];
-
-  function rebuildOfficialItems() {
-    const oMap = new Map();
-    for (const a of rawPackItems) {
-      if (!a?.image) continue;
-      if ((a.id && mineIds.has(a.id)) || mineImgs.has(a.image)) continue;
-      const key = a.id || a.image;
-      if (!oMap.has(key)) oMap.set(key, a);
-    }
-    officialItems = Array.from(oMap.values());
-  }
-
-  function applyPrimaryHydration(cats, mineRes, packRes) {
-    if (Array.isArray(cats) && cats.length) categories = cats;
-    const mMap = new Map();
-    for (const a of (Array.isArray(mineRes?.items) ? mineRes.items : [])) {
-      if (!a?.image) continue;
-      const key = a.id || a.image;
-      if (!mMap.has(key)) mMap.set(key, a);
-    }
-    mineItems = Array.from(mMap.values());
-    mineIds = new Set(mineItems.map((x) => x.id).filter(Boolean));
-    mineImgs = new Set(mineItems.map((x) => x.image).filter(Boolean));
-    rawPackItems = Array.isArray(packRes?.items) ? packRes.items : [];
-    rebuildOfficialItems();
-  }
 
   function applyWorksHydration(worksRes) {
     const wSeen = new Set();
@@ -2121,6 +2163,7 @@ export function openReferencePickerModal({
           thumb: im.thumb || im.path,
           kind: "work",
           subLabel: run.modelLabel || run.mode || "作品",
+          sourceLabel: "我的作品",
           prompt: String(im.prompt || run.originalRequest || im.subject || "").trim(),
           promptZh: String(im.subject || run.originalRequest || "").trim(),
           source: "work",
@@ -2146,6 +2189,7 @@ export function openReferencePickerModal({
         remoteUrl: ru,
         kind: "inspiration",
         folder: it.folder || it.category || "灵感库",
+        sourceLabel: "灵感库",
         tags: Array.isArray(it.tags) ? it.tags : [],
         prompt: String(it.prompt || it.promptZh || it.rawText || "").trim(),
         promptZh: String(it.promptZh || it.prompt || it.rawText || "").trim(),
@@ -2154,129 +2198,83 @@ export function openReferencePickerModal({
     }
   }
 
-  const cachedCatsRes = getCachedApi("/api/mine/asset-categories");
-  const cachedMineRes = getCachedApi("/api/mine/assets");
-  const cachedPackRes = getCachedApi("/api/resources/assets");
-  if (cachedMineRes || cachedPackRes) {
-    applyPrimaryHydration(
-      Array.isArray(cachedCatsRes?.items) && cachedCatsRes.items.length ? cachedCatsRes.items : null,
-      cachedMineRes || { items: [] },
-      cachedPackRes || { items: [] }
-    );
-    loading = false;
+  // Synchronous SWR seed if cache is warm
+  const cachedPersonal = getCachedPersonalAssetLibrary();
+  if (cachedPersonal) {
+    personalKits = cachedPersonal.kits;
+    defaultKitId = cachedPersonal.defaultKitId || "kit_default";
+    uploadKitId = defaultKitId;
+    personalItems = cachedPersonal.items;
+    loadingPersonal = false;
+  }
+  const cachedOfficialRes = getCachedApi("/api/resources/assets?official=1");
+  if (cachedOfficialRes) {
+    officialItems = normalizeOfficialItems(cachedOfficialRes.items || []);
+    loadingOfficial = false;
   }
   const cachedWorksRes = getCachedApi("/api/works?hasImages=1&limit=80") || getCachedApi("/api/works?q=&mode=&starred=&published=&hasImages=1&limit=60");
   if (cachedWorksRes) applyWorksHydration(cachedWorksRes);
   const cachedInspRes = getCachedApi("/api/inspirations?limit=150") || getCachedApi("/api/inspirations");
   if (cachedInspRes) applyInspirationsHydration(cachedInspRes);
   const cachedGalRes = getCachedApi("/api/galleries");
-  if (cachedGalRes) rawGalList = Array.isArray(cachedGalRes.galleries) ? cachedGalRes.galleries : [];
   const cachedPacksRes = getCachedApi("/api/galleries/packs");
-  if (cachedPacksRes) rawPackList = Array.isArray(cachedPacksRes.packs) ? cachedPacksRes.packs : [];
-  if (cachedGalRes || cachedPacksRes) extGalleries = mergeExtGalleries(rawGalList, rawPackList);
-  if (!loading) {
-    indexItems();
-    renderAll();
+  if (cachedGalRes || cachedPacksRes) {
+    extGalleries = mergeExtensionGalleries(cachedGalRes?.galleries || [], cachedPacksRes?.packs || []);
   }
+  indexItems();
+  renderAll();
 
-  Promise.allSettled([
-    withTimeout(fetchAssetCategories(), 6000, BUILTIN_ASSET_CATEGORIES.map((c) => ({ ...c }))),
-    withTimeout(api("GET", "/api/mine/assets").catch(() => ({ items: [] })), 8000, { items: [] }),
-    withTimeout(api("GET", "/api/resources/assets").catch(() => ({ items: [] })), 8000, { items: [] }),
-  ])
-    .then(([catsRes, mineSettled, packSettled]) => {
-      const cats = catsRes.status === "fulfilled" ? catsRes.value : null;
-      const mineRes = mineSettled.status === "fulfilled" ? mineSettled.value : { items: [] };
-      const packRes = packSettled.status === "fulfilled" ? packSettled.value : { items: [] };
-      applyPrimaryHydration(cats, mineRes, packRes);
-    })
-    .catch(() => {})
-    .finally(() => {
-      loading = false;
-      indexItems();
-      if (dlg.open) renderAll();
-    });
+  // Progressive background hydration (non-blocking — upload tab is immediately interactive!)
+  withTimeout(fetchPersonalAssetLibrary(), 8000, null).then((res) => {
+    if (res) {
+      personalKits = res.kits;
+      defaultKitId = res.defaultKitId || "kit_default";
+      if (!personalKits.some((k) => k.id === uploadKitId)) uploadKitId = defaultKitId;
+      personalItems = res.items;
+    }
+    loadingPersonal = false;
+    indexItems();
+    if (dlg.open) {
+      renderRail();
+      if (activeTab === "asset:mine" || activeTab === "upload") renderCenter();
+    }
+  });
 
-  // Hydrate characters/looks/props/scenes from all AssetKits into the picker (#651).
-  withTimeout(api("GET", "/api/asset-kits").catch(() => ({ items: [] })), 6000, { items: [] })
-    .then(async (kitsRes) => {
-      const kitList = Array.isArray(kitsRes?.items) ? kitsRes.items : [];
-      const details = await Promise.all(
-        kitList.map((k) => api("GET", `/api/asset-kits/${encodeURIComponent(k.id)}`).catch(() => null))
-      );
-      const extra = [];
-      for (const d of details) {
-        const kit = d?.kit;
-        if (!kit) continue;
-        for (const ch of (kit.characters || [])) {
-          const looks = Array.isArray(ch.looks) && ch.looks.length ? ch.looks : [{ id: "look_1", label: "默认常态", refSpecs: ch.refSpecs }];
-          for (const lk of looks) {
-            const img = lk.refSpecs?.[0]?.path || lk.refSpecs?.[0]?.localPath || "";
-            if (!img) continue;
-            extra.push({
-              id: `${kit.id}:${ch.id}:${lk.id}`,
-              kind: "character",
-              name: looks.length > 1 ? `${ch.name} · ${lk.label}` : ch.name,
-              image: img,
-              tags: [kit.name, ch.roleTag, lk.styleId].filter(Boolean),
-              source: "local",
-            });
-          }
-        }
-        for (const pr of (kit.props || [])) {
-          const img = pr.refSpecs?.[0]?.path || pr.refSpecs?.[0]?.localPath || "";
-          if (img) extra.push({ id: `${kit.id}:${pr.id}`, kind: "prop", name: pr.name, image: img, tags: [kit.name].filter(Boolean), source: "local" });
-        }
-        for (const sc of (kit.scenes || [])) {
-          const img = sc.refSpecs?.[0]?.path || sc.refSpecs?.[0]?.localPath || "";
-          if (img) extra.push({ id: `${kit.id}:${sc.id}`, kind: "scene", name: sc.name, image: img, tags: [kit.name].filter(Boolean), source: "local" });
-        }
-      }
-      if (extra.length) {
-        const seen = new Set(mineItems.map((x) => `${x.id}|${x.image}`));
-        for (const it of extra) {
-          const k = `${it.id}|${it.image}`;
-          if (!seen.has(k)) {
-            mineItems.push(it);
-            seen.add(k);
-          }
-        }
-        mineIds = new Set(mineItems.map((x) => x.id).filter(Boolean));
-        mineImgs = new Set(mineItems.map((x) => x.image).filter(Boolean));
-        rebuildOfficialItems();
-        indexItems();
-        if (dlg.open) renderAll();
-      }
-    });
+  withTimeout(fetchOfficialGalleryItems(), 8000, null).then((items) => {
+    if (items) officialItems = items;
+    loadingOfficial = false;
+    indexItems();
+    if (dlg.open) {
+      renderRail();
+      if (activeTab === "asset:official") renderCenter();
+    }
+  });
 
-  // Secondary feeds hydrate progressively without blocking 自建图库.
+  withTimeout(fetchExtensionGalleries(), 8000, null).then((gals) => {
+    if (gals) extGalleries = gals;
+    if (dlg.open) {
+      renderRail();
+      if (activeTab === "asset:extensions") renderCenter();
+    }
+  });
+
   withTimeout(api("GET", "/api/works?hasImages=1&limit=80").catch(() => ({ items: [] })), 8000, { items: [] })
     .then((worksRes) => {
       applyWorksHydration(worksRes);
       indexItems();
-      if (dlg.open) renderAll();
+      if (dlg.open) {
+        renderRail();
+        if (activeTab === "works") renderCenter();
+      }
     });
 
   withTimeout(api("GET", "/api/inspirations?limit=150").catch(() => ({ items: [] })), 8000, { items: [] })
     .then((inspRes) => {
       applyInspirationsHydration(inspRes);
       indexItems();
-      if (dlg.open) renderAll();
-    });
-
-  withTimeout(api("GET", "/api/galleries").catch(() => ({ galleries: [] })), 8000, { galleries: [] })
-    .then((galRes) => {
-      rawGalList = Array.isArray(galRes?.galleries) ? galRes.galleries : [];
-      extGalleries = mergeExtGalleries(rawGalList, rawPackList);
-      indexItems();
-      if (dlg.open) renderAll();
-    });
-
-  withTimeout(api("GET", "/api/galleries/packs").catch(() => ({ packs: [] })), 6000, { packs: [] })
-    .then((packsRes) => {
-      rawPackList = Array.isArray(packsRes?.packs) ? packsRes.packs : [];
-      extGalleries = mergeExtGalleries(rawGalList, rawPackList);
-      indexItems();
-      if (dlg.open) renderAll();
+      if (dlg.open) {
+        renderRail();
+        if (activeTab === "inspirations") renderCenter();
+      }
     });
 }

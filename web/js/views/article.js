@@ -8489,7 +8489,7 @@ export async function renderArticle(root, ctx, params = {}) {
         el("button", {
           type: "button",
           class: "btn btn-sm",
-          title: "从参考图弹窗（作品库/自建图库/灵感库）或本地文件直接选图",
+          title: "从参考图弹窗（本地上传/资产库/作品/灵感库）直接选图",
           onClick: () => pickImageForSlot(sl, { initialTab: "works" }),
         }, sl.imagePath ? "🖼 换图" : "🖼 选图"),
         el("button", {

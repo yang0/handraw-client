@@ -1361,7 +1361,7 @@ export async function renderCreate(root, ctx, params = {}) {
   const addRefBtn = el("button", {
     type: "button",
     class: "make-image-add-reference",
-    title: "从自建图库选择、上传或粘贴参考图（也支持直接 Ctrl/⌘ + V 粘贴）",
+    title: "选择本地图片、资产库、作品或粘贴参考图（也支持直接 Ctrl/⌘ + V 粘贴）",
     "aria-label": "添加参考图",
     onClick: () => openReferencePickerModal({
       currentRefs: state.refs || [],
