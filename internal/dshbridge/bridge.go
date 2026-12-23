@@ -135,7 +135,7 @@ func DetectNode() (string, string) {
 		if st, err := os.Stat(c); err != nil || st.IsDir() {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		cmd := exec.CommandContext(ctx, c, "-v")
 		hideWindow(cmd)
 		out, err := cmd.Output()
@@ -325,24 +325,62 @@ func (m *Manager) ensureRunningLocked() error {
 		return fmt.Errorf("启动 Node Sidecar 失败：%w", err)
 	}
 
-	// Drain stderr in background so Node never blocks on pipe buffers.
+	// Capture early stderr for startup diagnostics while keeping the pipe drained.
+	var stderrMu sync.Mutex
+	var stderrBuf bytes.Buffer
+	stderrDone := make(chan struct{})
 	go func() {
-		_, _ = io.Copy(io.Discard, stderr)
+		defer close(stderrDone)
+		buf := make([]byte, 512)
+		for {
+			n, rerr := stderr.Read(buf)
+			if n > 0 {
+				stderrMu.Lock()
+				if stderrBuf.Len() < 2048 {
+					rem := 2048 - stderrBuf.Len()
+					if n < rem {
+						rem = n
+					}
+					_, _ = stderrBuf.Write(buf[:rem])
+				}
+				stderrMu.Unlock()
+			}
+			if rerr != nil {
+				return
+			}
+		}
 	}()
+	readStderr := func() string {
+		stderrMu.Lock()
+		defer stderrMu.Unlock()
+		return strings.TrimSpace(stderrBuf.String())
+	}
 
 	readyCh := make(chan string, 1)
 	errCh := make(chan error, 1)
 	go func() {
 		sc := bufio.NewScanner(stdout)
+		gotReady := false
 		for sc.Scan() {
 			line := sc.Text()
 			if strings.HasPrefix(line, "READY ") {
+				gotReady = true
 				readyCh <- strings.TrimPrefix(line, "READY ")
 				break
 			}
 		}
 		if err := sc.Err(); err != nil {
 			errCh <- err
+		} else if !gotReady {
+			select {
+			case <-stderrDone:
+			case <-time.After(500 * time.Millisecond):
+			}
+			if msg := readStderr(); msg != "" {
+				errCh <- fmt.Errorf("未收到 READY 握手：%s", msg)
+			} else {
+				errCh <- errors.New("未收到 READY 握手即退出")
+			}
 		}
 		// Keep draining stdout.
 		_, _ = io.Copy(io.Discard, stdout)
@@ -354,8 +392,11 @@ func (m *Manager) ensureRunningLocked() error {
 	case err := <-errCh:
 		_ = cmd.Process.Kill()
 		return fmt.Errorf("Node Sidecar 启动异常：%w", err)
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		_ = cmd.Process.Kill()
+		if msg := readStderr(); msg != "" {
+			return fmt.Errorf("Node Sidecar 启动超时：%s", msg)
+		}
 		return errors.New("Node Sidecar 启动超时")
 	}
 

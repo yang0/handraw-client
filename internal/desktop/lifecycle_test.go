@@ -4,7 +4,6 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
-	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -102,6 +101,14 @@ func TestQuitWatchdogCancelPreventsFire(t *testing.T) {
 	}
 }
 
+func TestWaitForPIDExitChildHelper(t *testing.T) {
+	if os.Getenv("HANDRAW_WAIT_PID_HELPER") != "1" {
+		return
+	}
+	time.Sleep(250 * time.Millisecond)
+	os.Exit(0)
+}
+
 func TestWaitForPIDExitWaitsForRealChild(t *testing.T) {
 	// Invalid / self PIDs return immediately.
 	if !WaitForPIDExit(0, 50*time.Millisecond) {
@@ -111,14 +118,10 @@ func TestWaitForPIDExitWaitsForRealChild(t *testing.T) {
 		t.Fatal("WaitForPIDExit(self) should return true")
 	}
 
-	// Spawn a short-lived child process that exits after ~250ms and verify
-	// WaitForPIDExit actually blocks until it finishes.
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Milliseconds 250")
-	} else {
-		cmd = exec.Command("/bin/sh", "-c", "sleep 0.25")
-	}
+	// Spawn this test binary itself as a short-lived child process that exits
+	// after ~250ms, avoiding PowerShell CLR cold-start timeouts on Windows CI (#845).
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWaitForPIDExitChildHelper$")
+	cmd.Env = append(os.Environ(), "HANDRAW_WAIT_PID_HELPER=1")
 	if err := cmd.Start(); err != nil {
 		t.Skipf("unable to spawn helper child: %v", err)
 	}
