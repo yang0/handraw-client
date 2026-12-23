@@ -7716,6 +7716,7 @@ body.is-vault-dragging * {
   font-size: 12px;
 }
 .pc-plan-item input { margin-top: 3px; accent-color: var(--accent); }
+.pc-plan-trial-btn { flex-shrink: 0; padding: 2px 8px; font-size: 11px; align-self: center; }
 .pc-gallery { display: grid; gap: 10px; }
 .pc-gallery article {
   display: flex;

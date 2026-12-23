@@ -1170,6 +1170,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       selectedOrdinals: new Set(),
       activeFieldTabs: new Map(),
       expandedOutputNodeIds: new Set(),
+      trialOutputRuns: new Map(),
       graph: freshGraph,
       ownedRunIds: new Set(),
       activeRun: null,
@@ -1218,6 +1219,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.activeBatchId = "";
     state.outputNodeId = "";
     state.selectedOrdinals = new Set();
+    state.trialOutputRuns = new Map();
     if (state.activePanel === "batch" || state.activePanel === "preview") {
       state.activePanel = "";
     }
@@ -7252,6 +7254,14 @@ export async function renderCanvas(host, ctx, params = {}) {
         refWarn,
         el("div", { class: "row", style: { flexWrap: "wrap", gap: "6px" } },
           el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => runOutputNode(node, false) }, "▶ 运行生成"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            hidden: Boolean(exp.error || exp.items.length <= 1),
+            dataset: { outputTrialBtn: node.id },
+            title: "只试跑第 1 张查看效果，满意后再跑其余图片",
+            onClick: () => runOutputNode(node, false, false, { onlyIndex: 0 }),
+          }, "试跑 1 张"),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => { state.outputNodeId = node.id; state.activePanel = "preview"; renderDrawer(); } }, "预览清单")
         ),
       ].filter(Boolean));
@@ -7333,10 +7343,33 @@ export async function renderCanvas(host, ctx, params = {}) {
                   : `展开全部 ${imgs.length} 张（+${imgs.length - 6}）`))
           : null;
 
+        const trialMeta = state.trialOutputRuns instanceof Map ? state.trialOutputRuns.get(node.id) : null;
+        const canRunRemainingAfterTrial = Boolean(
+          trialMeta
+          && trialMeta.runId === nodeRun.id
+          && imgs.length === 1
+          && doneCnt === 1
+          && activeCnt === 0
+          && failCnt === 0
+          && !exp.error
+          && exp.items.length > 1
+          && trialMeta.itemIndex >= 0
+          && trialMeta.itemIndex < exp.items.length
+          && canvasSingleItemSig(exp.items[trialMeta.itemIndex]) === trialMeta.itemSig
+        );
+
         body.appendChild(el("div", { class: "pc-out-results" },
           el("div", { class: "pc-out-results-head" },
-            el("span", null, activeCnt > 0 ? `绘制中 ${doneCnt}/${imgs.length}` : `最近结果 ${doneCnt}/${imgs.length}${failCnt ? ` · 失败 ${failCnt}` : ""}`),
+            el("span", null, activeCnt > 0 ? `绘制中 ${doneCnt}/${imgs.length}` : (canRunRemainingAfterTrial ? "试跑完成 1/1" : `最近结果 ${doneCnt}/${imgs.length}${failCnt ? ` · 失败 ${failCnt}` : ""}`)),
             el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap", justifyContent: "flex-end" } },
+              canRunRemainingAfterTrial ? el("button", {
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                style: { padding: "1px 7px", fontSize: "10.5px" },
+                title: `跳过已试跑的第 ${trialMeta.itemIndex + 1} 张，直接生成其余 ${exp.items.length - 1} 张`,
+                onPointerdown: (e) => e.stopPropagation(),
+                onClick: (e) => { e.stopPropagation(); void runOutputNode(node, false, false, { skipIndex: trialMeta.itemIndex }); },
+              }, `▶ 跑其余 ${exp.items.length - 1} 张`) : null,
               failCnt > 0 ? el("button", {
                 type: "button",
                 class: "btn btn-sm btn-primary",
@@ -8335,7 +8368,19 @@ export async function renderCanvas(host, ctx, params = {}) {
             el("strong", null, `${idx + 1}. ${it.theme.slice(0, 48)}`),
             el("span", { class: "muted" }, [it.style, it.style2, it.layout, it.ratio, it.color].filter(Boolean).join(" · ")),
             refRow
-          )
+          ),
+          exp.items.length > 1
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm pc-plan-trial-btn",
+                title: `只试跑第 ${idx + 1} 张预览效果`,
+                onClick: (e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void runOutputNode(out, false, false, { onlyIndex: idx });
+                },
+              }, "试跑")
+            : null
         ));
       });
 
@@ -8370,13 +8415,20 @@ export async function renderCanvas(host, ctx, params = {}) {
     undoBtn.disabled = !state.undoStack.length;
     redoBtn.disabled = !state.redoStack.length;
     state.graph.nodes.filter((n) => n.type === "output").forEach((n) => {
-      const badge = findMountedCardEl(n.id)?.querySelector("[data-output-summary]");
-      if (badge) {
+      const cardEl = findMountedCardEl(n.id);
+      const badge = cardEl?.querySelector("[data-output-summary]");
+      const trialBtn = cardEl?.querySelector("[data-output-trial-btn]");
+      if (badge || trialBtn) {
         try {
           const exp = expandOutputNode(n);
           const curRes = RESOLUTIONS.includes(n.resolution) ? n.resolution : "1k";
-          badge.className = "badge" + (exp.error ? " badge-warn" : " badge-accent");
-          badge.textContent = exp.error || `预计输出 ${exp.count} 张 · ${curRes.toUpperCase()}`;
+          if (badge) {
+            badge.className = "badge" + (exp.error ? " badge-warn" : " badge-accent");
+            badge.textContent = exp.error || `预计输出 ${exp.count} 张 · ${curRes.toUpperCase()}`;
+          }
+          if (trialBtn) {
+            trialBtn.hidden = Boolean(exp.error || exp.items.length <= 1);
+          }
         } catch (err) {
           console.error("[canvas] expandOutputNode summary failed:", err);
         }
@@ -9252,7 +9304,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
   }
 
-  async function runOutputNode(outNode, confirmed, skipStageGate = false) {
+  async function runOutputNode(outNode, confirmed, skipStageGate = false, runOpts = null) {
     let exp = expandOutputNode(outNode);
     if (exp.error || !exp.items.length) {
       toast(exp.error || "请先连接包含有效主题、画风或参考图的节点");
@@ -9261,8 +9313,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (!skipStageGate && !confirmed) {
       const gateRes = await ensureUpstreamStage1RefsReady(outNode.id, {
         downstreamLabel: outNode.title || "批量出图",
-        continueFn: () => { void runOutputNode(outNode, confirmed, true); },
-        skipFn: () => { void runOutputNode(outNode, confirmed, true); },
+        continueFn: () => { void runOutputNode(outNode, confirmed, true, runOpts); },
+        skipFn: () => { void runOutputNode(outNode, confirmed, true, runOpts); },
       });
       if (!gateRes?.ready) return;
       // Re-expand so newly locked upstream character reference image(s) flow into every output item (#632).
@@ -9272,27 +9324,50 @@ export async function renderCanvas(host, ctx, params = {}) {
         return;
       }
     }
+    if (runOpts && Number.isInteger(runOpts.onlyIndex)) {
+      const idx = Math.max(0, Math.min(exp.items.length - 1, runOpts.onlyIndex));
+      const one = exp.items[idx];
+      await runItems([one], confirmed, outNode, true, {
+        isTrial: true,
+        trialIndex: idx,
+        trialSig: canvasSingleItemSig(one),
+      });
+      return;
+    }
+    if (runOpts && Number.isInteger(runOpts.skipIndex)) {
+      const remaining = exp.items.filter((_, i) => i !== runOpts.skipIndex);
+      if (!remaining.length) {
+        toast("所有待出图已生成完成");
+        return;
+      }
+      await runItems(remaining, confirmed, outNode, false);
+      return;
+    }
     await runItems(exp.items, confirmed, outNode);
+  }
+
+  function canvasSingleItemSig(it) {
+    return JSON.stringify([
+      String(it?.theme || "").trim(),
+      String(it?.text || "").trim(),
+      String(it?.style || "").trim(),
+      String(it?.style2 || "").trim(),
+      String(it?.layout || "").trim(),
+      String(it?.color || "").trim(),
+      String(it?.tone || "").trim(),
+      String(it?.mood || "").trim(),
+      String(it?.ratio || "").trim(),
+      String(it?.mode || "").trim(),
+      String(it?.extra || "").trim(),
+      Array.isArray(it?.refs) ? it.refs : [],
+    ]);
   }
 
   function dedupeCanvasGenerateItems(items) {
     const seen = new Set();
     const unique = [];
     for (const it of items || []) {
-      const sig = JSON.stringify([
-        String(it?.theme || "").trim(),
-        String(it?.text || "").trim(),
-        String(it?.style || "").trim(),
-        String(it?.style2 || "").trim(),
-        String(it?.layout || "").trim(),
-        String(it?.color || "").trim(),
-        String(it?.tone || "").trim(),
-        String(it?.mood || "").trim(),
-        String(it?.ratio || "").trim(),
-        String(it?.mode || "").trim(),
-        String(it?.extra || "").trim(),
-        Array.isArray(it?.refs) ? it.refs : [],
-      ]);
+      const sig = canvasSingleItemSig(it);
       if (!seen.has(sig)) {
         seen.add(sig);
         unique.push(it);
@@ -9473,8 +9548,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     ]);
   }
 
-  async function runItems(items, confirmed, outNode = null, batchConfirmed = false) {
+  async function runItems(items, confirmed, outNode = null, batchConfirmed = false, metaOpts = null) {
     if (!items.length) return;
+    const isTrialRun = Boolean(metaOpts?.isTrial && items.length === 1);
     const targetOut = outNode || primaryOutputNode();
     const effModel = state.modelRef || targetOut?.modelRef;
     const effRes = RESOLUTIONS.includes(targetOut?.resolution) ? targetOut.resolution : "1k";
@@ -9521,9 +9597,21 @@ export async function renderCanvas(host, ctx, params = {}) {
       if (items.length >= 16) {
         showModal(
           "大批量出图确认",
-          el("p", { style: { margin: 0 } }, `本次预计批量生成 ${items.length} 张图片（${effRes.toUpperCase()}）。如果预期张数没这么多，请取消后将多参数卡切换为「按顺序一一配对」。`),
+          el("p", { style: { margin: 0 } }, `本次预计批量生成 ${items.length} 张图片（${effRes.toUpperCase()}）。如果预期张数没这么多，请取消后将多参数卡切换为「按顺序一一配对」，或先试跑 1 张查看效果。`),
           [
             el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+            el("button", {
+              type: "button",
+              class: "btn",
+              onClick: () => {
+                closeModal();
+                runItems([items[0]], false, targetOut, true, {
+                  isTrial: true,
+                  trialIndex: 0,
+                  trialSig: canvasSingleItemSig(items[0]),
+                });
+              },
+            }, "先试跑 1 张"),
             el("button", { type: "button", class: "btn btn-primary", onClick: () => { closeModal(); runItems(items, false, targetOut, true); } }, `确认生成 ${items.length} 张`),
           ]
         );
@@ -9538,7 +9626,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       actionLabel: "继续生成",
       onUnlocked: () => {
         renderWorkspace();
-        runItems(items, confirmed, targetOut, true);
+        runItems(items, confirmed, targetOut, true, metaOpts);
       },
     })) {
       return;
@@ -9568,9 +9656,9 @@ export async function renderCanvas(host, ctx, params = {}) {
         items,
       });
       if (res.needConfirm) {
-        showModal("画布组合费用确认", el("p", null, `本次将批量生成 ${res.count} 张图片（${effRes.toUpperCase()}），预计 ${money(res.totalCents)}。确认执行？`), [
+        showModal("画布组合费用确认", el("p", null, `本次将${isTrialRun ? "试跑" : "批量生成"} ${res.count} 张图片（${effRes.toUpperCase()}），预计 ${money(res.totalCents)}。确认执行？`), [
           el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
-          el("button", { type: "button", class: "btn btn-primary", onClick: () => { closeModal(); runItems(items, true, targetOut, true); } }, "确认生成"),
+          el("button", { type: "button", class: "btn btn-primary", onClick: () => { closeModal(); runItems(items, true, targetOut, true, metaOpts); } }, "确认生成"),
         ]);
         return;
       }
@@ -9599,10 +9687,24 @@ export async function renderCanvas(host, ctx, params = {}) {
       state.ownedRunIds.add(runObj.id);
       upsertRun(runObj);
       state.activeRun = runObj;
-      if (targetOut) targetOut.runId = runObj.id;
+      if (targetOut) {
+        targetOut.runId = runObj.id;
+        if (!(state.trialOutputRuns instanceof Map)) state.trialOutputRuns = new Map();
+        if (isTrialRun) {
+          state.trialOutputRuns.set(targetOut.id, {
+            runId: runObj.id,
+            itemIndex: Number.isInteger(metaOpts?.trialIndex) ? metaOpts.trialIndex : 0,
+            itemSig: String(metaOpts?.trialSig || canvasSingleItemSig(items[0])),
+          });
+        } else {
+          state.trialOutputRuns.delete(targetOut.id);
+        }
+      }
       renderWorkspace();
       void autoSaveExecutedCanvas({ reason: "generate_items" });
-      toast(`已提交 ${items.length} 张组合生图（${effRes.toUpperCase()}），完成后可在节点或「作品」查看`);
+      toast(isTrialRun
+        ? `已提交试跑 1 张（${effRes.toUpperCase()}），完成后可在节点内直接预览效果`
+        : `已提交 ${items.length} 张组合生图（${effRes.toUpperCase()}），完成后可在节点或「作品」查看`);
     } catch (e) {
       if (maybeHandleAssetLockedError(e, {
         styles: catalog.styles,
@@ -9610,7 +9712,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         actionLabel: "继续生成",
         onUnlocked: () => {
           renderWorkspace();
-          runItems(items, confirmed, targetOut);
+          runItems(items, confirmed, targetOut, batchConfirmed, metaOpts);
         },
       })) {
         return;
@@ -9620,7 +9722,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         onSwitchTo1k: () => {
           if (targetOut) targetOut.resolution = "1k";
           renderWorkspace();
-          runItems(items, false, targetOut);
+          runItems(items, false, targetOut, batchConfirmed, metaOpts);
         },
       })) {
         toast(e.message);
