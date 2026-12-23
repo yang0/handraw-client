@@ -84,8 +84,8 @@ func TestCustomStyleLayoutSingleDescAndBidirectionalSync(t *testing.T) {
 	if layResp.Layout.ID != "MY-L-001" || layResp.Layout.PromptZh != "左右 1:1 对称双栏，上方留白主标题区" || layResp.Layout.PromptEn != layResp.Layout.PromptZh {
 		t.Fatalf("unexpected custom layout: %+v", layResp.Layout)
 	}
-	if layResp.Layout.Image != tmpImg {
-		t.Fatalf("expected cover %q, got %q", tmpImg, layResp.Layout.Image)
+	if layResp.Layout.Image == "" || !fileExists(layResp.Layout.Image) || !strings.Contains(filepath.ToSlash(layResp.Layout.Image), "/library/uploads/") {
+		t.Fatalf("expected cover promoted into durable library/uploads, got %q", layResp.Layout.Image)
 	}
 
 	// 2. Sync pushes layout + private cover image, and pulls cloud style + its remote cover image

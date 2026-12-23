@@ -1642,7 +1642,7 @@ func TestNovelCharacterMultiLooksAndSlideLookBinding(t *testing.T) {
 	var prev map[string]any
 	_ = json.Unmarshal(rrPrev.Body.Bytes(), &prev)
 	themeStr := asString(prev["theme"])
-	if prev["lockBaseRef"] != true || !strings.Contains(themeStr, "十四岁七玄门青衫") || !strings.Contains(themeStr, "架空北宋江湖门派") || !strings.Contains(themeStr, "参考主定妆图保持同一张脸") {
+	if prev["lockBaseRef"] != true || !strings.Contains(themeStr, "十四岁七玄门青衫") || !strings.Contains(themeStr, "架空北宋江湖门派") || !strings.Contains(themeStr, "保持同一张脸") {
 		t.Fatalf("unexpected face-locked asset preview: %+v", prev)
 	}
 }

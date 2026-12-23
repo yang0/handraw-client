@@ -859,8 +859,13 @@ func TestNovelAnalyzeTombstonesCameoAndSceneRetention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(projAfterDel.DeletedCharacters) == 0 {
-		t.Fatalf("expected DeletedCharacters tombstone recorded, got empty")
+	if len(projAfterDel.Vault.Characters) != 1 || projAfterDel.Vault.Characters[0].Name != "韩立" {
+		t.Fatalf("expected deleted character 韩父 removed from project vault, got %+v", projAfterDel.Vault.Characters)
+	}
+	// #709 removed persistent deleted-asset blocklists (tombstones) so direct deletion
+	// never leaves stale alias filters that mis-merge or block future scans.
+	if len(projAfterDel.DeletedCharacters) != 0 {
+		t.Fatalf("expected no persisted DeletedCharacters blocklist after #709, got %+v", projAfterDel.DeletedCharacters)
 	}
 
 	reExtracted := &NovelBible{
@@ -869,12 +874,14 @@ func TestNovelAnalyzeTombstonesCameoAndSceneRetention(t *testing.T) {
 			{ID: "char_new_hf", Name: "韩父", Aliases: []string{"爹"}, Scope: "arc"},
 		},
 	}
-	filteredDel := filterBibleExcludingDeleted(projAfterDel, reExtracted)
+	inMemTombstone := *projAfterDel
+	inMemTombstone.DeletedCharacters = []string{"韩父", "爹"}
+	filteredDel := filterBibleExcludingDeleted(&inMemTombstone, reExtracted)
 	if len(filteredDel.Characters) != 1 || filteredDel.Characters[0].Name != "韩立" {
-		t.Fatalf("expected deleted character 韩父 blocked on re-analysis, got %+v", filteredDel.Characters)
+		t.Fatalf("expected in-memory filterBibleExcludingDeleted to exclude 韩父, got %+v", filteredDel.Characters)
 	}
 
-	// Clear deleted blocklist -> 韩父 allowed again
+	// Clear deleted endpoint remains backwards-compatible HTTP 200 no-op
 	rrClr := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/novel/projects/"+pid+"/delete-asset", map[string]any{
 		"clearDeleted": true,
 	})
@@ -886,7 +893,7 @@ func TestNovelAnalyzeTombstonesCameoAndSceneRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(projCleared.DeletedCharacters) != 0 {
-		t.Fatalf("expected DeletedCharacters cleared, got %+v", projCleared.DeletedCharacters)
+		t.Fatalf("expected DeletedCharacters empty, got %+v", projCleared.DeletedCharacters)
 	}
 
 	// 2. Unfeatured ephemeral cameo (韩铸) pruned when absent from episodesCorpus
