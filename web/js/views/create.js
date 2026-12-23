@@ -17,6 +17,7 @@ import { openPublishModal } from "./publish-modal.js";
 import { mountSlotPanels } from "../plugins-host.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { bindPageImagePaste, importTempReferenceFile, MAX_REF_IMAGES, openReferencePickerModal } from "./ref-picker.js";
+import { createPlanningStage } from "./sketch-fx.js";
 import {
   RATIOS,
   choices,
@@ -650,6 +651,14 @@ export async function renderCreate(root, ctx, params = {}) {
   // Runtime transient state
   let isPlanning = false;
   let planningPrompt = "";
+  let planningStartedAt = 0;
+  let activePlanningStage = null;
+  const destroyPlanningStage = () => {
+    if (activePlanningStage) {
+      activePlanningStage.destroy();
+      activePlanningStage = null;
+    }
+  };
   let isSubmitting = false;
   let isRollingThemes = false;
   let rollSeq = 0;
@@ -2280,6 +2289,8 @@ export async function renderCreate(root, ctx, params = {}) {
   }
 
   function renderEmptyOrThinking() {
+    destroyPlanningStage();
+    stageBox.classList.remove("hidden");
     clear(stageBox);
     gridBox.classList.add("hidden");
     thumbRail.classList.add("hidden");
@@ -2290,11 +2301,22 @@ export async function renderCreate(root, ctx, params = {}) {
     lastStageRenderKey = "";
 
     if (isPlanning) {
-      stageBox.appendChild(el("div", { class: "sc-thinking-card" },
-        el("span", { class: "dot-pulse" }),
-        el("strong", null, "正在结合手绘风画风库规划画面方案…"),
-        planningPrompt ? el("p", { class: "muted", style: { margin: 0, maxWidth: "520px", textAlign: "center" } }, `「${planningPrompt.slice(0, 80)}」`) : null
-      ));
+      const rawPickerLabel = String(
+        textModelPicker?.el?.querySelector?.(".hm-trigger-label")?.textContent
+        || textModelPicker?.el?.textContent
+        || ""
+      ).replace(/[▾▼▸]/g, "").trim();
+      const engineLabel = rawPickerLabel || (state.textModelRef ? "智能规划" : "官网规划");
+      const isXhsSuite = Boolean(state.xhsSuite);
+      const pageCount = isXhsSuite ? clampXhsPageCount(state.xhsPageCount) : 1;
+      activePlanningStage = createPlanningStage({
+        prompt: planningPrompt,
+        isMultiSuite: isXhsSuite,
+        pageCount,
+        engineLabel,
+        startedAt: planningStartedAt || Date.now(),
+      });
+      stageBox.appendChild(activePlanningStage.el);
       return;
     }
 
@@ -3896,6 +3918,7 @@ export async function renderCreate(root, ctx, params = {}) {
     if (isPlanning || !activeTurn) {
       renderEmptyOrThinking();
     } else {
+      destroyPlanningStage();
       renderStage(false);
       renderGridView();
       renderThumbRail();
@@ -4353,6 +4376,7 @@ export async function renderCreate(root, ctx, params = {}) {
 
     isPlanning = true;
     planningPrompt = message;
+    planningStartedAt = Date.now();
     state.draftInput = "";
     subjectInput.value = "";
     syncComposerState();
@@ -4436,6 +4460,8 @@ export async function renderCreate(root, ctx, params = {}) {
 
       isPlanning = false;
       planningPrompt = "";
+      planningStartedAt = 0;
+      destroyPlanningStage();
       renderAll();
       session.persist();
 
@@ -4449,6 +4475,8 @@ export async function renderCreate(root, ctx, params = {}) {
     } catch (e) {
       isPlanning = false;
       planningPrompt = "";
+      planningStartedAt = 0;
+      destroyPlanningStage();
       state.draftInput = message;
       syncComposerState();
       renderOutput();
