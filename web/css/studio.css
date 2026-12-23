@@ -23605,3 +23605,9 @@ dialog.modal.ak-cs-modal .modal-body {
 .pc-script-gallery button:hover { border-color: var(--accent); }
 .pc-script-gallery img { display: block; width: 100%; height: 100px; object-fit: contain; }
 .pc-script-gallery span { display: block; padding: 5px; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+
+/* Role workbench look deletion stays hidden until the navigation row is hovered. */
+.ak-tree-delete { display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; margin-left:auto; border-radius:7px; color:#b84b35; font-size:18px; line-height:1; opacity:0; transition:opacity .16s ease, background .16s ease, transform .16s ease; }
+.ak-tree-row:hover .ak-tree-delete, .ak-tree-delete:focus-visible { opacity:1; }
+.ak-tree-delete:hover, .ak-tree-delete:focus-visible { background:#f9ddd4; transform:scale(1.08); outline:none; }
