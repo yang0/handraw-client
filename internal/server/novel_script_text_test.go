@@ -475,3 +475,162 @@ func TestBuildPromptReturnsNovelSceneFallbackWithoutPollutingEditable(t *testing
 		t.Fatalf("unexpected fallback marker when scene image exists: zh=%q primary=%q", resp2.Result.Zh, resp2.Result.Primary)
 	}
 }
+
+func TestNovelPromptInlineTakeOverFlags(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	layouts := `[{"id":"SB-002","category":"comic-storyboard","name":"四格","prompt_zh":"四格漫画。"}]`
+	if err := os.WriteFile(filepath.Join(srv.PackDir, "references", "layouts.json"), []byte(layouts), 0644); err != nil {
+		t.Fatal(err)
+	}
+	pack, err := resources.Load(srv.PackDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources.SetCurrent(pack)
+
+	bible := NormalizeNovelBible(&NovelBible{
+		Characters: []NovelCharacter{
+			{ID: "lin", Name: "林遥", Appearance: "浅色风衣", RefSpecs: []generateItemRef{{Path: "lin.png"}}},
+		},
+		Scenes: []NovelScene{
+			{ID: "hall", Name: "办事大厅", Description: "灰白大理石地面，长条木质柜台与冷白顶灯"},
+		},
+	})
+	doc := &XHSBatchDoc{
+		WorkflowKind: WorkflowKindNovelPromo,
+		VisualConfig: BatchVisualConfig{IPRefMode: IPRefModeAll},
+		NovelBible:   bible,
+	}
+
+	// 1. skipAutoSceneAnchor with character + scene: keeps character anchor, omits scene line.
+	it := BatchTopicItem{
+		SourceExcerpt: letteringFixture,
+		PlanSlides: []BatchSlidePlan{{
+			Index:               0,
+			Theme:               "拍下回执",
+			CharacterIDs:        []string{"lin"},
+			SceneID:             "hall",
+			PromptOverride:      "自定义构图：大厅雨夜",
+			SkipAutoSceneAnchor: true,
+		}},
+	}
+	gi := buildSlideGenerateItem(doc, it, 0, "")
+	if !strings.Contains(gi.Extra, "林遥") || !strings.Contains(gi.Extra, "浅色风衣") {
+		t.Fatalf("expected character anchor preserved, got %q", gi.Extra)
+	}
+	if strings.Contains(gi.Extra, "办事大厅") || strings.Contains(gi.Extra, novelSceneFallbackMarker) {
+		t.Fatalf("expected scene line stripped from Extra, got %q", gi.Extra)
+	}
+
+	// 2. skipAutoSceneAnchor with scene only: Extra becomes empty.
+	itSceneOnly := BatchTopicItem{
+		SourceExcerpt: letteringFixture,
+		PlanSlides: []BatchSlidePlan{{
+			Index:               0,
+			Theme:               "空镜",
+			SceneID:             "hall",
+			PromptOverride:      "自定义空镜",
+			SkipAutoSceneAnchor: true,
+		}},
+	}
+	if giOnly := buildSlideGenerateItem(doc, itSceneOnly, 0, ""); giOnly.Extra != "" {
+		t.Fatalf("expected empty Extra for scene-only takeover, got %q", giOnly.Extra)
+	}
+
+	// 3. skipAutoAnchor: drops entire anchor block.
+	itFull := BatchTopicItem{
+		SourceExcerpt: letteringFixture,
+		PlanSlides: []BatchSlidePlan{{
+			Index:          0,
+			Theme:          "拍下回执",
+			CharacterIDs:   []string{"lin"},
+			SceneID:        "hall",
+			PromptOverride: "完整接管正文",
+			SkipAutoAnchor: true,
+		}},
+	}
+	if giFull := buildSlideGenerateItem(doc, itFull, 0, ""); giFull.Extra != "" {
+		t.Fatalf("expected empty Extra for full anchor takeover, got %q", giFull.Extra)
+	}
+
+	// 4. Inline marker safeguard even without flags.
+	itMarker := BatchTopicItem{
+		SourceExcerpt: letteringFixture,
+		PlanSlides: []BatchSlidePlan{{
+			Index:          0,
+			Theme:          "拍下回执",
+			CharacterIDs:   []string{"lin"},
+			SceneID:        "hall",
+			PromptOverride: novelSceneFallbackMarker + "自改大厅\n\n拍下回执",
+		}},
+	}
+	giMarker := buildSlideGenerateItem(doc, itMarker, 0, "")
+	if !strings.Contains(giMarker.Extra, "林遥") || strings.Contains(giMarker.Extra, "办事大厅") {
+		t.Fatalf("expected inline scene marker to prevent duplicate scene line, got %q", giMarker.Extra)
+	}
+	itAnchorMarker := BatchTopicItem{
+		SourceExcerpt: letteringFixture,
+		PlanSlides: []BatchSlidePlan{{
+			Index:          0,
+			Theme:          "拍下回执",
+			CharacterIDs:   []string{"lin"},
+			SceneID:        "hall",
+			PromptOverride: "正文\n\n" + novelAnchorMarker + "\n- 林遥",
+		}},
+	}
+	if giAM := buildSlideGenerateItem(doc, itAnchorMarker, 0, ""); giAM.Extra != "" {
+		t.Fatalf("expected inline anchor marker to prevent duplicate anchor block, got %q", giAM.Extra)
+	}
+
+	// 5. POST /api/prompt respects skipAutoSceneAnchor & skipAutoAnchor.
+	h := srv.Handler()
+	rr := doReq(t, h, srv.Token, http.MethodPost, "/api/prompt", map[string]any{
+		"mode":           "graphic-text",
+		"style":          "FA-002",
+		"theme":          "拍下回执",
+		"layout":         "SB-002",
+		"comicNarration": true,
+		"comicBubble":    true,
+		"novelPage":      novelPageCopy{Source: letteringFixture, Count: 2, Slide: it.PlanSlides[0]},
+		"novelBible":     bible,
+		"ipRefMode":      IPRefModeAll,
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		SceneFallbackPrompt string `json:"sceneFallbackPrompt"`
+		AnchorBlockPrompt   string `json:"anchorBlockPrompt"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.SceneFallbackPrompt != "" || !strings.Contains(resp.AnchorBlockPrompt, "林遥") || strings.Contains(resp.AnchorBlockPrompt, "办事大厅") {
+		t.Fatalf("unexpected /api/prompt reply with skipAutoSceneAnchor: %+v", resp)
+	}
+
+	rrFull := doReq(t, h, srv.Token, http.MethodPost, "/api/prompt", map[string]any{
+		"mode":           "graphic-text",
+		"style":          "FA-002",
+		"theme":          "拍下回执",
+		"layout":         "SB-002",
+		"comicNarration": true,
+		"comicBubble":    true,
+		"novelPage":      novelPageCopy{Source: letteringFixture, Count: 2, Slide: itFull.PlanSlides[0]},
+		"novelBible":     bible,
+		"ipRefMode":      IPRefModeAll,
+	})
+	if rrFull.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rrFull.Code, rrFull.Body.String())
+	}
+	var respFull struct {
+		SceneFallbackPrompt string `json:"sceneFallbackPrompt"`
+		AnchorBlockPrompt   string `json:"anchorBlockPrompt"`
+	}
+	if err := json.Unmarshal(rrFull.Body.Bytes(), &respFull); err != nil {
+		t.Fatal(err)
+	}
+	if respFull.SceneFallbackPrompt != "" || respFull.AnchorBlockPrompt != "" {
+		t.Fatalf("expected empty auto-append prompts with skipAutoAnchor, got %+v", respFull)
+	}
+}

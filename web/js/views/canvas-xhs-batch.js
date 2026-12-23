@@ -3385,13 +3385,50 @@ export function createXhsBatchController({
       const isRunning = b.status === "running";
       const runs = getRuns();
       const imagesMap = getImagesMap();
+      const initialSlide = workingItems.find(it => it.id === cur.id)?.planSlides[startIdx];
       let idx = startIdx;
       let baseline = "";
+      let pendingSkipScene = Boolean(initialSlide?.skipAutoSceneAnchor);
+      let pendingSkipAnchor = Boolean(initialSlide?.skipAutoAnchor);
+      let baselineSkipScene = pendingSkipScene;
+      let baselineSkipAnchor = pendingSkipAnchor;
       let isProtected = Boolean(seed?.isProtected);
       let sceneFallbackPrompt = String(seed?.sceneFallbackPrompt || "");
       let anchorBlockPrompt = String(seed?.anchorBlockPrompt || "");
       let meta = { styleCode: seed?.styleCode || "", layoutCode: seed?.layoutCode || "", ratio: seed?.ratio || "3:4" };
       let dlg = null;
+
+      const stripAnchorSceneLine = (block) => {
+        const text = String(block || "").trim();
+        if (!text) return "";
+        const lines = text.split(/\r?\n/);
+        if (!lines.length) return "";
+        const header = lines[0];
+        let hasAssetLine = false;
+        const kept = [];
+        for (const ln of lines.slice(1)) {
+          const t = ln.trim();
+          if (!t || t.startsWith("- 场景（")) continue;
+          if (!t.startsWith("- 画面文字视角提醒：")) hasAssetLine = true;
+          kept.push(ln);
+        }
+        return hasAssetLine ? `${header}\n${kept.join("\n")}` : "";
+      };
+
+      const insertBeforeTheme = (raw, block) => {
+        const bText = String(block || "").trim();
+        const rText = String(raw || "");
+        if (!bText || rText.includes(bText)) return rText;
+        const marker = "\n\n主题：";
+        const pos = rText.indexOf(marker);
+        if (pos >= 0) {
+          return `${rText.slice(0, pos).replace(/\n+$/, "")}\n\n${bText}${rText.slice(pos)}`;
+        }
+        if (rText.startsWith("主题：")) {
+          return `${bText}\n\n${rText}`;
+        }
+        return [bText, rText.trim()].filter(Boolean).join("\n\n");
+      };
 
       const metaBar = el("div", { class: "xhs-pe-meta" });
       const sideCol = el("aside", { class: "xhs-pe-side" });
@@ -3416,8 +3453,10 @@ export function createXhsBatchController({
           if (!live) return;
           reloadBtn.disabled = true;
           try {
-            const fresh = await fetchAssembledPromptForSlide(cur, live, idx);
+            const fresh = await fetchAssembledPromptForSlide(cur, { ...live, skipAutoSceneAnchor: false, skipAutoAnchor: false }, idx);
             ta.value = fresh.text;
+            pendingSkipScene = false;
+            pendingSkipAnchor = false;
             isProtected = fresh.isProtected;
             sceneFallbackPrompt = fresh.sceneFallbackPrompt || "";
             anchorBlockPrompt = fresh.anchorBlockPrompt || "";
@@ -3440,9 +3479,12 @@ export function createXhsBatchController({
           const live = workingItems.find(it => it.id === cur.id)?.planSlides[idx];
           const k = `${cur.id}:${idx}`;
           promptDrafts.delete(k);
-          if (live?.promptOverride != null) {
-            delete live.promptOverride;
-            markTopicDirty(cur.id);
+          if (live) {
+            let changed = false;
+            if (live.promptOverride != null) { delete live.promptOverride; changed = true; }
+            if (live.skipAutoSceneAnchor) { delete live.skipAutoSceneAnchor; changed = true; }
+            if (live.skipAutoAnchor) { delete live.skipAutoAnchor; changed = true; }
+            if (changed) markTopicDirty(cur.id);
           }
           paintActiveTopic();
           dlg?._closeSelf?.();
@@ -3482,37 +3524,95 @@ export function createXhsBatchController({
       }, "保存并出图");
 
       const currentSlide = () => workingItems.find(it => it.id === cur.id)?.planSlides[idx];
-      const isDirty = () => ta.value !== baseline;
+      const isDirty = () => ta.value !== baseline || pendingSkipScene !== baselineSkipScene || pendingSkipAnchor !== baselineSkipAnchor;
 
       const renderAutoAppendBlock = () => {
         clear(autoAppendHost);
         const sl = currentSlide();
         const hasOverride = sl?.promptOverride != null;
-        const appendText = hasOverride ? anchorBlockPrompt : sceneFallbackPrompt;
-        if (!appendText) {
-          autoAppendHost.hidden = true;
+        if (pendingSkipAnchor) {
+          autoAppendHost.hidden = false;
+          autoAppendHost.appendChild(
+            el("div", { class: "xhs-pe-auto-append is-taken-over" },
+              el("div", { class: "xhs-pe-auto-append-hint" }, "✓ 本镜设定锚点已写入编辑框并由本镜自行接管，出图时不再重复追加。如需恢复自动同步，请点击左下角「恢复自动」。")
+            )
+          );
           return;
         }
+        let appendText = "";
+        let label = "";
+        let subHint = "";
+        let takeoverMode = "";
+        if (pendingSkipScene) {
+          const remaining = stripAnchorSceneLine(anchorBlockPrompt);
+          if (!remaining) {
+            autoAppendHost.hidden = false;
+            autoAppendHost.appendChild(
+              el("div", { class: "xhs-pe-auto-append is-taken-over" },
+                el("div", { class: "xhs-pe-auto-append-hint" }, "✓ 场景文字设定已写入编辑框并由本镜自行接管，出图时不再重复追加。保存后生效；如需恢复自动同步，请点击左下角「恢复自动」。")
+              )
+            );
+            return;
+          }
+          appendText = remaining;
+          label = "已接管场景 · 出图时仍自动拼接以下设定锚点";
+          subHint = "场景设定已写入上方编辑框；以下设定锚点仍会在出图时自动拼接，也可以一并写入接管。";
+          takeoverMode = "anchor";
+        } else {
+          appendText = hasOverride ? anchorBlockPrompt : sceneFallbackPrompt;
+          if (!appendText) {
+            autoAppendHost.hidden = true;
+            return;
+          }
+          label = hasOverride
+            ? "出图时自动拼接 · 本镜设定锚点（角色 / 道具 / 场景）"
+            : "出图时自动拼接 · 场景文字设定（当前无场景参考图）";
+          subHint = hasOverride
+            ? "已保留在独立区，避免手动覆盖时丢失或重复；如需修改文字设定请前往「资产盘点」，或点击右上角写入编辑框并自行接管。"
+            : "修改场景描述请前往「资产盘点」；补齐场景参考图后会自动切换为参考图。如需单镜微调，可点击右上角写入编辑框并自行接管。";
+          takeoverMode = hasOverride ? "anchor" : "scene";
+        }
         autoAppendHost.hidden = false;
-        const label = hasOverride
-          ? "出图时自动拼接 · 本镜设定锚点（角色 / 道具 / 场景）"
-          : "出图时自动拼接 · 场景文字设定（当前无场景参考图）";
-        const subHint = hasOverride
-          ? "已保留在独立区，避免手动覆盖时丢失或重复；如需修改文字设定请前往「资产盘点」。"
-          : "修改场景描述请前往「资产盘点」；补齐场景参考图后会自动切换为参考图，此处无需重复手写。";
         autoAppendHost.appendChild(
           el("div", { class: "xhs-pe-auto-append" },
             el("div", { class: "xhs-pe-auto-append-head" },
               el("span", { class: "xhs-pe-auto-append-title" }, label),
-              el("button", {
-                type: "button",
-                class: "btn btn-sm xhs-pe-auto-copy",
-                title: "复制编辑框正文 + 自动拼接设定",
-                onClick: async () => {
-                  const full = [String(ta.value || "").trim(), appendText.trim()].filter(Boolean).join("\n\n");
-                  toast((await copyText(full)) ? `已复制 P${idx + 1} 完整提示词（含自动拼接）` : "复制失败");
-                },
-              }, "📋 复制含拼接")
+              el("div", { class: "xhs-pe-auto-append-actions" },
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm xhs-pe-auto-takeover",
+                  disabled: isRunning,
+                  title: takeoverMode === "scene"
+                    ? "将场景文字设定插入编辑框，并标记本镜出图时不再重复追加该场景文字"
+                    : "将以下设定锚点追加到编辑框末尾，并标记本镜出图时不再重复追加",
+                  onClick: () => {
+                    if (takeoverMode === "scene") {
+                      ta.value = insertBeforeTheme(ta.value, appendText);
+                      pendingSkipScene = true;
+                      toast("已将场景设定写入编辑框（保存后出图不再重复追加场景）");
+                    } else {
+                      const trimmed = appendText.trim();
+                      if (!String(ta.value || "").includes(trimmed)) {
+                        ta.value = [String(ta.value || "").trim(), trimmed].filter(Boolean).join("\n\n");
+                      }
+                      pendingSkipAnchor = true;
+                      toast("已将设定锚点写入编辑框（保存后出图不再重复追加）");
+                    }
+                    paintSide();
+                    updateLiveHeader();
+                    ta.focus({ preventScroll: true });
+                  },
+                }, "写入编辑框并自行接管"),
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm xhs-pe-auto-copy",
+                  title: "复制编辑框正文 + 自动拼接设定",
+                  onClick: async () => {
+                    const full = [String(ta.value || "").trim(), appendText.trim()].filter(Boolean).join("\n\n");
+                    toast((await copyText(full)) ? `已复制 P${idx + 1} 完整提示词（含自动拼接）` : "复制失败");
+                  },
+                }, "📋 复制含拼接")
+              )
             ),
             el("pre", { class: "xhs-pe-auto-append-body" }, appendText),
             el("div", { class: "xhs-pe-auto-append-hint" }, subHint)
@@ -3591,10 +3691,13 @@ export function createXhsBatchController({
               const wantVar = String(sl.sceneVariantId || "").trim();
               const activeVar = vars.length ? ((wantVar && vars.find((x) => x.id === wantVar)) || vars.find((x) => x.id === sc.activeVariantId) || vars[0]) : null;
               const hasScImg = Boolean(activeVar?.refSpecs?.[0]?.path || activeVar?.refSpecs?.[0]?.localPath || sc.refSpecs?.[0]?.path || sc.refSpecs?.[0]?.localPath);
+              const takenOver = Boolean(pendingSkipScene || pendingSkipAnchor);
               chips.push(el("span", {
                 class: "xhs-pe-chip" + (hasScImg ? "" : " is-scene-text"),
-                title: hasScImg ? "将绑定场景参考图" : "无场景参考图，出图时已自动拼接场景文字提示词（见编辑框下方）",
-              }, `🏯 ${sc.name}${hasScImg ? "" : " · 文字兜底"}`));
+                title: hasScImg
+                  ? "将绑定场景参考图"
+                  : (takenOver ? "场景文字设定已写入编辑框并由本镜自行接管" : "无场景参考图，出图时已自动拼接场景文字提示词（见编辑框下方）"),
+              }, `🏯 ${sc.name}${hasScImg ? "" : (takenOver ? " · 文字已接管" : " · 文字兜底")}`));
             }
           }
         }
@@ -3622,7 +3725,13 @@ export function createXhsBatchController({
         const live = currentSlide();
         if (!live) return false;
         live.promptOverride = val;
+        if (pendingSkipScene) live.skipAutoSceneAnchor = true;
+        else delete live.skipAutoSceneAnchor;
+        if (pendingSkipAnchor) live.skipAutoAnchor = true;
+        else delete live.skipAutoAnchor;
         baseline = val;
+        baselineSkipScene = pendingSkipScene;
+        baselineSkipAnchor = pendingSkipAnchor;
         promptDrafts.set(`${cur.id}:${idx}`, { value: val, theme: live.theme, protected: isProtected });
         markTopicDirty(cur.id);
         paintActiveTopic();
@@ -3634,6 +3743,10 @@ export function createXhsBatchController({
         const live = workingItems.find(it => it.id === cur.id)?.planSlides[targetIdx];
         if (!live) return;
         idx = targetIdx;
+        pendingSkipScene = Boolean(live.skipAutoSceneAnchor);
+        pendingSkipAnchor = Boolean(live.skipAutoAnchor);
+        baselineSkipScene = pendingSkipScene;
+        baselineSkipAnchor = pendingSkipAnchor;
         if (initialTextOverride !== null) {
           ta.value = initialTextOverride;
           baseline = live.promptOverride != null ? live.promptOverride : initialTextOverride;
@@ -5027,9 +5140,12 @@ export function createXhsBatchController({
                   onClick: () => {
                     promptDrafts.delete(key);
                     const live = workingItems.find(it => it.id === cur.id)?.planSlides[sIdx];
-                    if (live?.promptOverride != null) {
-                      delete live.promptOverride;
-                      markTopicDirty(cur.id);
+                    if (live) {
+                      let changed = false;
+                      if (live.promptOverride != null) { delete live.promptOverride; changed = true; }
+                      if (live.skipAutoSceneAnchor) { delete live.skipAutoSceneAnchor; changed = true; }
+                      if (live.skipAutoAnchor) { delete live.skipAutoAnchor; changed = true; }
+                      if (changed) markTopicDirty(cur.id);
                     }
                     paintActiveTopic();
                   },

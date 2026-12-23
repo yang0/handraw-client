@@ -2610,6 +2610,7 @@ func (r *XHSBatchRunner) refreshFailedImageForRetry(b *XHSBatchDoc, it BatchTopi
 	if isNovel && b.NovelBible != nil {
 		novelSpecs, anchor, scFallback := script.slideAssetsWithSceneFallback(b.NovelBible, sl, im.Idx, firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
 		slideSpecs = append(slideSpecs, novelSpecs...)
+		anchor, scFallback = applySlideAutoAnchorOverrides(sl, strings.TrimSpace(sl.PromptOverride), anchor, scFallback)
 		anchorBlock = anchor
 		sceneFallback = scFallback
 	} else if slideShouldUseIPRef(b, sl, im.Idx, len(it.PlanSlides), hasIPRefs) {
@@ -2655,7 +2656,13 @@ func (r *XHSBatchRunner) refreshFailedImageForRetry(b *XHSBatchDoc, it BatchTopi
 		anchorBlock, refDir = "", ""
 	}
 	retryBase := func(raw string) string {
-		base := stripNovelSceneFallback(stripNovelAnchorBlock(stripRefDirectiveBlock(raw)))
+		base := stripRefDirectiveBlock(raw)
+		if !sl.SkipAutoAnchor {
+			base = stripNovelAnchorBlock(base)
+		}
+		if !sl.SkipAutoSceneAnchor {
+			base = stripNovelSceneFallback(base)
+		}
 		if ordered {
 			if strings.Contains(base, prompt.ComicReadingOrder) {
 				if sceneFallback != "" {
@@ -2823,6 +2830,7 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int, coverAn
 	if isNovel && b.NovelBible != nil {
 		novelSpecs, anchorBlock, sceneFallback := script.slideAssetsWithSceneFallback(b.NovelBible, sl, sIdx, firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
 		slideSpecs = append(slideSpecs, novelSpecs...)
+		anchorBlock, sceneFallback = applySlideAutoAnchorOverrides(sl, override, anchorBlock, sceneFallback)
 		if anchorBlock != "" && (!ordered || override != "") {
 			extraParts = append(extraParts, anchorBlock)
 		} else if ordered && sceneFallback != "" {

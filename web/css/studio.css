@@ -22261,17 +22261,42 @@ dialog.modal.xhs-prompt-editor-modal .modal-body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
+}
+.xhs-pe-auto-append-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 .xhs-pe-auto-append-title {
   font-size: 12px;
   font-weight: 600;
   color: var(--accent, #bd5135);
 }
+.xhs-pe-auto-takeover,
 .xhs-pe-auto-copy {
   flex-shrink: 0;
   height: 24px;
   padding: 0 8px;
   font-size: 11px;
+}
+.xhs-pe-auto-takeover {
+  border-color: color-mix(in srgb, var(--accent, #bd5135) 45%, var(--line, #d9c6af));
+  color: var(--accent, #bd5135);
+  background: var(--surface, #fffdf9);
+}
+.xhs-pe-auto-takeover:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent, #bd5135) 10%, var(--surface, #fffdf9));
+}
+.xhs-pe-auto-append.is-taken-over {
+  padding: 8px 12px;
+  background: color-mix(in srgb, #4f7d4b 7%, var(--paper, #fffdf9));
+  border-style: solid;
+  border-color: color-mix(in srgb, #4f7d4b 28%, var(--line, #d9c6af));
+}
+.xhs-pe-auto-append.is-taken-over .xhs-pe-auto-append-hint {
+  color: #3f663c;
 }
 .xhs-pe-auto-append-body {
   margin: 0;

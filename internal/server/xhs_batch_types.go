@@ -237,8 +237,10 @@ type SlideOnScreenDialogue struct {
 }
 
 type BatchSlidePlan struct {
-	ThemeEdited       bool                    `json:"themeEdited,omitempty"`    // reviewer's per-slide text takes precedence over the manuscript
-	PromptOverride    string                  `json:"promptOverride,omitempty"` // user-edited composition, independent of the script and theme
+	ThemeEdited         bool                    `json:"themeEdited,omitempty"`         // reviewer's per-slide text takes precedence over the manuscript
+	PromptOverride      string                  `json:"promptOverride,omitempty"`      // user-edited composition, independent of the script and theme
+	SkipAutoSceneAnchor bool                    `json:"skipAutoSceneAnchor,omitempty"` // user took over scene text inline (#828)
+	SkipAutoAnchor      bool                    `json:"skipAutoAnchor,omitempty"`      // user took over full anchor block inline (#828)
 	Index             int                     `json:"index"`
 	Role              string                  `json:"role,omitempty"`       // cover | body | summary | cliffhanger
 	VisualKind        string                  `json:"visualKind,omitempty"` // cover | world_map | comic_panel | quote_card | clue_infographic | cliffhanger (#310)
@@ -1002,6 +1004,51 @@ func stripNovelAnchorBlock(raw string) string {
 		return strings.TrimSpace(raw)
 	}
 	return strings.TrimSpace(raw[:idx])
+}
+
+// stripNovelAnchorSceneLine removes the "- 场景（..." line from an anchor block.
+// Returns "" if no character/prop anchor lines remain beneath the marker header
+// (a lone first-person POV reminder without cast/props is dropped too).
+func stripNovelAnchorSceneLine(block string) string {
+	block = strings.TrimSpace(block)
+	if block == "" {
+		return ""
+	}
+	lines := strings.Split(block, "\n")
+	if len(lines) == 0 {
+		return ""
+	}
+	kept := make([]string, 0, len(lines))
+	hasAssetLine := false
+	header := lines[0]
+	for _, ln := range lines[1:] {
+		t := strings.TrimSpace(ln)
+		if t == "" || strings.HasPrefix(t, "- 场景（") {
+			continue
+		}
+		if !strings.HasPrefix(t, "- 画面文字视角提醒：") {
+			hasAssetLine = true
+		}
+		kept = append(kept, ln)
+	}
+	if !hasAssetLine {
+		return ""
+	}
+	return header + "\n" + strings.Join(kept, "\n")
+}
+
+// applySlideAutoAnchorOverrides applies per-slide inline take-over flags (#828)
+// and marker safeguards so user-edited prompts never get duplicate scene or
+// anchor blocks at generation, retry, or preview time.
+func applySlideAutoAnchorOverrides(sl BatchSlidePlan, overrideText, anchorBlock, sceneFallback string) (string, string) {
+	if sl.SkipAutoAnchor || (overrideText != "" && strings.Contains(overrideText, novelAnchorMarker)) {
+		return "", ""
+	}
+	if sl.SkipAutoSceneAnchor || (overrideText != "" && strings.Contains(overrideText, novelSceneFallbackMarker)) {
+		sceneFallback = ""
+		anchorBlock = stripNovelAnchorSceneLine(anchorBlock)
+	}
+	return anchorBlock, sceneFallback
 }
 
 func defaultLayoutForNovelVisualKind(visualKind, formatStrategy, configuredLayout string, idx, total int) string {

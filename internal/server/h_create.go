@@ -62,6 +62,7 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 		}
 		if body.NovelBible != nil {
 			_, novelAnchorBlock, novelSceneFallback = sc.slideAssetsWithSceneFallback(body.NovelBible, body.NovelPage.Slide, body.NovelPage.Slide.Index, body.IPRefMode)
+			novelAnchorBlock, novelSceneFallback = applySlideAutoAnchorOverrides(body.NovelPage.Slide, "", novelAnchorBlock, novelSceneFallback)
 		}
 	}
 	if len(body.GalleryRefs) > 0 {
