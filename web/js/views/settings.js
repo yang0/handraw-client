@@ -1,4 +1,4 @@
-import { api, clear, cloneData, closeModal, copyText, el, money, onEvent, openURL, setColorScheme, showModal, showSupportModal, toast } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, clear, cloneData, closeModal, copyText, el, money, onEvent, openURL, registerSaveShortcut, setColorScheme, showModal, showSupportModal, toast } from "../api.js";
 import { openWallet, economySyncHint, formatQuotaSummary, formatYuanMicros, parseEconomy } from "../economy.js";
 import { openPrivacyConsentDialog } from "../consent.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -1689,7 +1689,7 @@ export async function renderSettings(root, ctx, params = {}) {
     ),
     el("div", { class: "row", style: { justifyContent: "space-between" } },
       el("div", { class: "row" },
-        el("button", { type: "submit", class: "btn btn-primary btn-sm" }, "保存偏好设置"),
+        el("button", { type: "submit", class: "btn btn-primary btn-sm", title: `保存偏好设置（${SAVE_SHORTCUT_HINT}）` }, "保存偏好设置"),
         el("button", {
           type: "button",
           class: "btn btn-sm",
@@ -1706,6 +1706,17 @@ export async function renderSettings(root, ctx, params = {}) {
       prefStatus
     )
   );
+
+  registerSaveShortcut({
+    id: "settings-preferences",
+    element: prefForm,
+    priority: 10,
+    when: () => !document.querySelector("dialog[open]"),
+    onSave: () => {
+      if (typeof prefForm.requestSubmit === "function") prefForm.requestSubmit();
+      else prefForm.dispatchEvent(new Event("submit", { cancelable: true }));
+    },
+  });
 
   let curClipToken = settRes.clipToken || settings.clipToken || "";
   const curClipEndpoint = String(settRes.clipEndpoint || location.origin)

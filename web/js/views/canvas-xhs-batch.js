@@ -1,4 +1,4 @@
-import { api, clear, closeModal, confirmModal, copyText, el, imgCacheKey, localImg, packImg, showModal, showStackedModal, toast } from "../api.js";
+import { api, clear, closeModal, confirmModal, copyText, el, imgCacheKey, localImg, packImg, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { openPublishModal } from "./publish-modal.js";
 import { preflightGeneratePermissions } from "../economy.js";
@@ -6115,13 +6115,16 @@ export function createXhsBatchController({
       paintActiveTopic();
     };
 
+    const unregXhsReviewSave = registerSaveShortcut({
+      id: "canvas-xhs-review",
+      element: overlay,
+      priority: 30,
+      when: () => !document.querySelector("dialog.modal-replan-all[open]"),
+      onSave: () => persistEdits({ silent: false }),
+    });
+
     const onKeyDown = (e) => {
       if (document.querySelector("dialog.modal-replan-all[open]")) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        void persistEdits({ silent: false });
-        return;
-      }
       if (e.key === "Escape") {
         // Don't close full-screen studio if a sub-modal (prompt preview / style picker / lightbox) is open on top.
         if (document.querySelector(".modal-backdrop:not([hidden]), .lightbox-backdrop, .media-lightbox")) return;
@@ -6134,6 +6137,7 @@ export function createXhsBatchController({
       if (closed) return;
       closed = true;
       clearTimeout(pollTimer);
+      unregXhsReviewSave();
       document.removeEventListener("keydown", onKeyDown);
       overlay.remove();
       slideReviewModalOpen = false;

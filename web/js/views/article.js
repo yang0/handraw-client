@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, getToken, localImg, money, onEvent, packImg, randomId, showModal, toast } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, clear, closeModal, el, getToken, localImg, money, onEvent, packImg, randomId, registerSaveShortcut, showModal, toast } from "../api.js";
 import { maybeHandleInsufficientCashError, preflightGeneratePermissions } from "../economy.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { computeParagraphDiff, mergeAcceptedHunks, renderCopilotMarkdown, renderInlineWordDiff } from "./article-diff.js";
@@ -671,7 +671,7 @@ export async function renderArticle(root, ctx, params = {}) {
     title: "将当前文稿 / 章节一键送到画布转漫画",
     onClick: () => void triggerTurnArticleToComic(),
   }, "🎨 转漫画");
-  const saveBtn = el("button", { type: "button", class: "btn btn-sm", onClick: saveDraft }, "💾 保存");
+  const saveBtn = el("button", { type: "button", class: "btn btn-sm", title: `保存当前文稿（${SAVE_SHORTCUT_HINT}）`, onClick: saveDraft }, "💾 保存");
 
   const topbar = el("header", { class: "ic-wechat-topbar" },
     el("div", { class: "row", style: { minWidth: "0", gap: "6px" } },
@@ -5486,12 +5486,6 @@ export async function renderArticle(root, ctx, params = {}) {
       moreParamsBtn
     ),
     el("div", { class: "ic-wechat-bottombar-right" },
-      el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        title: "批量导入手绘图注（handraw-mark）项目的最新标注图片",
-        onClick: () => openHmarkImporter(),
-      }, "📌 图注导图"),
       planWrap,
       batchBtn,
       publishBtn,
@@ -5524,10 +5518,8 @@ export async function renderArticle(root, ctx, params = {}) {
       document.removeEventListener("keydown", onArticleGlobalKeydown);
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-      e.preventDefault();
-      saveDraft();
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l" && state.editorActive) {
+    if (articleEditorRoot?.classList.contains("hidden")) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l" && state.editorActive) {
       e.preventDefault();
       toggleAiDrawer();
     } else if ((e.ctrlKey || e.metaKey) && e.key === "\\") {
@@ -5550,6 +5542,14 @@ export async function renderArticle(root, ctx, params = {}) {
     }
   };
   document.addEventListener("keydown", onArticleGlobalKeydown);
+
+  registerSaveShortcut({
+    id: "article-editor",
+    element: articleEditorRoot,
+    priority: 10,
+    when: () => state.editorActive && !document.querySelector("dialog[open]"),
+    onSave: () => saveDraft(),
+  });
 
   // Paragraph helpers
   function paragraphBlocks() {

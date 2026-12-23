@@ -1,4 +1,4 @@
-import { api, bindLocalImgFallback, clear, closeModal, copyText, el, ensureLoggedIn, galleryImg, isLoggedIn, isSiteImageModelRef, localImg, money, onEvent, openURL, packImg, prefetchApi, showModal, toast } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, bindLocalImgFallback, clear, closeModal, copyText, el, ensureLoggedIn, galleryImg, isLoggedIn, isSiteImageModelRef, localImg, money, onEvent, openURL, packImg, prefetchApi, registerSaveShortcut, showModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { openInsertPromptSnippetModal, openSaveToAssetKitModal } from "./asset-kits.js";
 import { createAutoShareMicroPill, createAutoShareTargetRibbon } from "../autoshare.js";
@@ -806,7 +806,14 @@ export async function renderCreate(root, ctx, params = {}) {
     title: "查看、新建、编辑或导入导出配方",
     onClick: openRecipesManager,
   }, "管理");
-  const saveRecipeBtn = el("button", { type: "button", class: "btn btn-sm", onClick: saveCurrentRecipe }, "💾 存为配方");
+  const saveRecipeBtn = el("button", { type: "button", class: "btn btn-sm", title: `存为个人配方（${SAVE_SHORTCUT_HINT}）`, onClick: saveCurrentRecipe }, "💾 存为配方");
+  registerSaveShortcut({
+    id: "create-recipe",
+    element: root,
+    priority: 10,
+    when: () => !document.querySelector("dialog[open]"),
+    onSave: () => saveCurrentRecipe(),
+  });
   const headerRecipeGroup = el("div", { class: "sc-head-recipe-group", role: "group", "aria-label": "个人配方" },
     recSel,
     manageRecipesBtn,

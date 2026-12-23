@@ -1,7 +1,7 @@
 import { scriptDialogue } from "./dialogue-status.js";
 import { createChapterRefresh } from "./chapter-refresh.js";
 import { chapterVoiceList } from "./chapter-movie.js";
-import { api, clear, closeModal, confirmModal, copyText, el, getToken, localImg, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
+import { api, clear, closeModal, confirmModal, copyText, el, getToken, localImg, registerSaveShortcut, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
 import { preflightGeneratePermissions } from "../economy.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -5130,13 +5130,17 @@ export function createNovelPromoController({
       paintEpisodesPane();
     };
 
-    const onKeyDown = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-        e.preventDefault();
+    const unregSourceStudioSave = registerSaveShortcut({
+      id: "canvas-novel-source-studio",
+      element: overlay,
+      priority: 30,
+      onSave: () => {
         recordEdit(false);
-        toast("已保存原文与分集修改");
-        return;
-      }
+        toast("✓ 已保存原文与分集修改");
+      },
+    });
+
+    const onKeyDown = (e) => {
       if (e.key === "Escape") {
         if (document.querySelector(".modal-backdrop:not([hidden]), .lightbox-backdrop, .media-lightbox, .lb-backdrop")) return;
         e.preventDefault();
@@ -5147,6 +5151,7 @@ export function createNovelPromoController({
     const close = () => {
       if (closed) return;
       closed = true;
+      unregSourceStudioSave();
       document.removeEventListener("keydown", onKeyDown);
       overlay.remove();
       activeSourceStudio = null;
@@ -9634,13 +9639,15 @@ export function createNovelPromoController({
       }
     };
 
+    const unregBibleStudioSave = registerSaveShortcut({
+      id: "canvas-novel-bible-studio",
+      element: overlay,
+      priority: 30,
+      when: () => !bibleNode.isVirtual,
+      onSave: () => saveBibleToLibrary(),
+    });
+
     const onKeyDown = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-        if (bibleNode.isVirtual) return;
-        e.preventDefault();
-        void saveBibleToLibrary();
-        return;
-      }
       if (e.key === "Escape") {
         if (document.querySelector(".modal-backdrop:not([hidden]), .lightbox-backdrop, .media-lightbox, .lb-backdrop")) return;
         e.preventDefault();
@@ -9651,6 +9658,7 @@ export function createNovelPromoController({
     const close = () => {
       if (closed) return;
       closed = true;
+      unregBibleStudioSave();
       try { plannerAdvisor.destroy(); } catch {}
       document.removeEventListener("keydown", onKeyDown);
       overlay.remove();

@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, localImg, money, onEvent, showModal, toast } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, clear, closeModal, el, localImg, money, onEvent, registerSaveShortcut, showModal, toast } from "../api.js";
 import { maybeHandleInsufficientCashError, preflightGeneratePermissions } from "../economy.js";
 import { buildGroupedModelSelect } from "./create.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -64,7 +64,7 @@ export async function renderSeries(host, ctx, params = {}) {
     ),
     el("div", { class: "row" },
       draftSel,
-      el("button", { type: "button", class: "btn btn-sm", onClick: saveDraft }, "💾 保存草稿"),
+      el("button", { type: "button", class: "btn btn-sm", title: `保存系列草稿（${SAVE_SHORTCUT_HINT}）`, onClick: saveDraft }, "💾 保存草稿"),
       el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("works") }, "查看作品库")
     )
   ));
@@ -633,6 +633,13 @@ export async function renderSeries(host, ctx, params = {}) {
   syncStrategy();
   renderStage();
   refreshQuote();
+  registerSaveShortcut({
+    id: "series",
+    element: root,
+    priority: 10,
+    when: () => !document.querySelector("dialog[open]"),
+    onSave: () => saveDraft(),
+  });
   if (params.docId && params.docId !== state.docId) await loadDraft(params.docId);
   if (state.activeRun?.id) {
     const runId = state.activeRun.id;

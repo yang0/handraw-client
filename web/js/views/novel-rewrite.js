@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, getToken, showModal, toast } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, clear, closeModal, copyText, el, getToken, registerSaveShortcut, showModal, toast } from "../api.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { computeParagraphDiff } from "./article-diff.js";
 import { draftLengthLabel, extractVoiceoverScript, isScriptLikeText, spokenLength } from "./novel-voiceover.js";
@@ -1167,6 +1167,7 @@ export function renderNovelRewrite(host, {
     const saveBtn = el("button", {
       type: "button",
       class: "btn btn-sm",
+      title: `保存改写稿（${SAVE_SHORTCUT_HINT}）`,
       disabled: st.saving || (!st.dirty && hasDraft),
       onClick: () => void saveDraft(false),
     }, st.saving ? "保存中…" : (st.dirty ? "保存*" : (hasDraft ? "已保存" : "保存")));
@@ -1290,9 +1291,25 @@ export function renderNovelRewrite(host, {
     root.appendChild(grid);
   }
 
+  const unregRewriteSave = registerSaveShortcut({
+    id: "novel-rewrite",
+    element: root,
+    priority: 20,
+    when: () => !disposed && Boolean(chapterData) && !document.querySelector("dialog[open]"),
+    onSave: () => {
+      if (st.saving) return;
+      if (!st.dirty && Boolean((chapterData?.adaptationText || "").trim())) {
+        toast("✓ 改写稿已是最新");
+        return;
+      }
+      return saveDraft(false);
+    },
+  });
+
   paint();
   return () => {
     disposed = true;
+    unregRewriteSave();
     stopPoll();
     stopRewriteOne();
     if (rewriteTimer) clearInterval(rewriteTimer);

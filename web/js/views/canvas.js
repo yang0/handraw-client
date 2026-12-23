@@ -1,7 +1,7 @@
 import { chapterLook, includedInChapter } from "./asset-looks.js";
 import { chapterNarrator, chapterStyle, connectChapterMovie } from "./chapter-movie.js";
 import { comicEpisode, prepareComicAssets } from "./novel-comic.js";
-import { api, bindLocalImgFallback, bindRemoteImgRetry, clear, cloneData, closeModal, copyText, el, hasOwn, localImg, money, onEvent, packImg, showModal, toast } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, bindLocalImgFallback, bindRemoteImgRetry, clear, cloneData, closeModal, copyText, el, hasOwn, isMainModalOpen, localImg, money, onEvent, packImg, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import {
   findLockedPaidAssets,
@@ -16,6 +16,21 @@ import { computeNovelTextSig, NOVEL_PROMO_NODE_ENTRIES, createNovelPromoControll
 import { createCanvasArchitectController } from "./canvas-architect.js";
 import { ADVANCED_TEMPLATE_IDS, savePresetHabits } from "./canvas-presets.js";
 import { openCanvasTableImportModal } from "./canvas-table-import.js";
+import { openCanvasDirectTableImportModal } from "./canvas-table-direct-import.js";
+import {
+  SHEET_AUTO_THRESHOLD,
+  buildSheetTelemetryHud,
+  createSheetRow,
+  demoteSheetToFields,
+  expandSheetRows,
+  mergeJobSnapshotIntoSheet,
+  normalizeSheetState,
+  openCanvasBatchSheetModal,
+  openSheetLaunchModal,
+  promoteFieldsToSheet,
+  resolveRowPrompt,
+  sheetSummaryStats,
+} from "./canvas-batch-sheet.js";
 import { buildGroupedModelSelect } from "./create.js";
 import { openSaveToAssetKitModal } from "./asset-kits.js";
 import {
@@ -37,6 +52,7 @@ import {
   readModelPref,
   resourceId,
   resourceName,
+  resourceThumbUrl,
   studioMount,
   writeModelPref,
 } from "./studio-controls.js";
@@ -630,6 +646,9 @@ function normalizeParametersNode(n, catalog) {
   out.themeRefHints = cleanThemeHints;
   if (!rawNodeMode && pLen > 1 && Array.isArray(cleanFields.layout) && cleanFields.layout.length === pLen && (cleanFields.style1?.length || 1) <= 1) {
     out.mode = "zip";
+  }
+  if (out.sheet && typeof out.sheet === "object") {
+    out.sheet = normalizeSheetState(out.sheet, out);
   }
   return out;
 }
@@ -1310,6 +1329,12 @@ export async function renderCanvas(host, ctx, params = {}) {
         }
       }).catch(() => {});
     });
+    // Hydrate any persisted large-batch sheet jobs so restart resumes cleanly (#839)
+    (state.graph.nodes || []).forEach((n) => {
+      if (n.type === "parameters" && n.sheet?.activeJobId) {
+        void hydrateCanvasSheetJob(n.sheet.activeJobId, n);
+      }
+    });
   }
 
   if (shouldFetchRequestedDoc && state.docId) {
@@ -1340,9 +1365,11 @@ export async function renderCanvas(host, ctx, params = {}) {
 
   function recordEdit(reRender = false) {
     const snap = JSON.stringify({ name: state.name, graph: state.graph });
+    const hasLargeSheet = (state.graph?.nodes || []).some((n) => (n?.sheet?.rows?.length || 0) > 50);
+    const maxUndo = hasLargeSheet ? 10 : 40;
     if (snap !== state.lastSnapshot) {
       state.undoStack.push(state.lastSnapshot);
-      if (state.undoStack.length > 40) state.undoStack.shift();
+      while (state.undoStack.length > maxUndo) state.undoStack.shift();
       state.redoStack = [];
       state.lastSnapshot = snap;
       state.dirty = true;
@@ -1375,6 +1402,10 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   function buildParametersFieldSources(node) {
+    if (node?.sheet?.enabled) {
+      const expSheet = expandSheetRows(node);
+      if (expSheet) return [expSheet];
+    }
     const order = (node.fieldOrder || Object.keys(node.fields || {})).filter((f) => hasOwn(node.fields || {}, f));
     const tRefs = Array.isArray(node.themeRefs) ? node.themeRefs : [];
     const hasAnyThemeRef = tRefs.some((g) => Array.isArray(g) && normalizeRefList(g).length > 0);
@@ -1462,15 +1493,20 @@ export async function renderCanvas(host, ctx, params = {}) {
         });
       } else if (src.type === "parameters") {
         const fieldSources = buildParametersFieldSources(src);
-        const combined = expandSourceList(fieldSources, src.mode || "cartesian");
-        list.push({
-          combinedRows: combined.rows,
-          count: combined.rows.length,
-          name: "出图参数",
-          error: combined.error || "",
-          mode: src.mode || "cartesian",
-          fieldCountSummary: fieldSources.filter((s) => (s.values || []).length > 1).map((s) => `${s.values.length} 个${s.name}`),
-        });
+        const isSheetSrc = Boolean(src.sheet?.enabled && fieldSources.length === 1 && fieldSources[0]?.isSheet);
+        if (isSheetSrc) {
+          list.push(fieldSources[0]);
+        } else {
+          const combined = expandSourceList(fieldSources, src.mode || "cartesian");
+          list.push({
+            combinedRows: combined.rows,
+            count: combined.rows.length,
+            name: "出图参数",
+            error: combined.error || "",
+            mode: src.mode || "cartesian",
+            fieldCountSummary: fieldSources.filter((s) => (s.values || []).length > 1).map((s) => `${s.values.length} 个${s.name}`),
+          });
+        }
       } else if (src.type === "combine") {
         const up = upstreamSources(src.id, visited);
         const expanded = expandRowsFromSources(up, src.mode || "cartesian");
@@ -1518,6 +1554,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       }
       return { rows, error: "", count: rows.length };
     }
+    const maxLimit = sources.some((s) => s.isSheet) ? 2000 : 200;
     // cartesian (with multi-ref merging!)
     let rows = [{}];
     for (const arr of normalized) {
@@ -1528,8 +1565,8 @@ export async function renderCanvas(host, ctx, params = {}) {
         }
       }
       rows = next;
-      if (rows.length > 200) {
-        return { rows: rows.slice(0, 200), error: "组合数已超 200 张上限，请适当精简候选数量", count: rows.length };
+      if (rows.length > maxLimit) {
+        return { rows: rows.slice(0, maxLimit), error: `组合数已超 ${maxLimit} 张上限，请适当精简候选数量`, count: rows.length };
       }
     }
     return { rows, error: "", count: rows.length };
@@ -1626,13 +1663,15 @@ export async function renderCanvas(host, ctx, params = {}) {
     const mode = sources.length === 1 ? "cartesian" : (outNode.mode || "cartesian");
     const expanded = expandRowsFromSources(sources, mode);
     if (expanded.error) return { items: [], rows: [], error: expanded.error, count: expanded.count, formula: "" };
+    const hasSheetSource = sources.some((s) => s.isSheet);
+    const maxOutLimit = hasSheetSource ? 2000 : 200;
     const repeat = Math.max(1, Math.min(200, Number(outNode.repeat ?? 1)));
     const rows = [];
     for (const row of expanded.rows) {
       for (let r = 0; r < repeat; r++) rows.push(row);
     }
-    if (rows.length > 200) {
-      return { items: [], rows: [], error: `总计 ${rows.length} 张，超过单批 200 张上限`, count: rows.length, formula: "" };
+    if (rows.length > maxOutLimit) {
+      return { items: [], rows: [], error: `总计 ${rows.length} 张，超过单批 ${maxOutLimit} 张上限`, count: rows.length, formula: "" };
     }
     let formula = "";
     if (sources.length === 1 && sources[0].combinedRows) {
@@ -1847,7 +1886,7 @@ export async function renderCanvas(host, ctx, params = {}) {
   const titleSaveBtn = el("button", {
     type: "button",
     class: "pc-title-save-btn",
-    title: "保存当前画布（Ctrl+S）",
+    title: `保存当前画布（${SAVE_SHORTCUT_HINT}）`,
     "aria-label": "保存画布",
     onClick: async (e) => {
       e.stopPropagation();
@@ -3786,13 +3825,6 @@ export async function renderCanvas(host, ctx, params = {}) {
   document.addEventListener("click", onDocClick);
 
   root.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-      e.preventDefault();
-      if (state.onboardingActive) return;
-      if (state.docId) void saveCanvas();
-      else openSaveDialog();
-      return;
-    }
     if (e.key === "Escape") {
       const anyOpen = !ctxMenuEl.hidden
         || recentWrap.classList.contains("is-open")
@@ -3935,6 +3967,25 @@ export async function renderCanvas(host, ctx, params = {}) {
   window.addEventListener("keydown", onWinKeyDown);
   window.addEventListener("keyup", onWinKeyUp);
   window.addEventListener("blur", onWinBlur);
+
+  const triggerCanvasSaveShortcut = () => {
+    if (state.onboardingActive) return;
+    const trimmed = titleIn.value.trim();
+    if (trimmed && trimmed !== state.name) {
+      state.name = trimmed;
+      state.nameManual = !isPlaceholderCanvasTitle(trimmed);
+    }
+    if (state.docId) void saveCanvas({ silent: false });
+    else openSaveDialog();
+  };
+
+  const unregCanvasSaveShortcut = registerSaveShortcut({
+    id: "canvas",
+    element: root,
+    priority: 10,
+    when: () => !state.onboardingActive && !hasBlockingOverlay(),
+    onSave: triggerCanvasSaveShortcut,
+  });
 
   function startBoardPan(e, clearSelectionState = false) {
     e.preventDefault();
@@ -4574,6 +4625,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       currentRefs: existing.map((r) => r.path),
       maxCount: MAX_REF_IMAGES,
       title,
+      stacked: isMainModalOpen(),
       onConfirm: (nextPaths, nextMeta) => {
         const metaByPath = new Map((nextMeta || []).map((m) => [m.localPath, m]));
         const merged = (nextPaths || []).map((p) => {
@@ -6174,59 +6226,75 @@ export async function renderCanvas(host, ctx, params = {}) {
         type: "button",
         class: "pc-add-candidate",
         style: { flexShrink: "0" },
-        title: "上传 .xlsx / .csv / .tsv 或直接粘贴任意格式表格，由 AI 智能识别列并按顺序导入",
+        title: "支持 0 Token 直通列映射导入最多 2000 行（.xlsx / .csv / .tsv / Ctrl+V），或切换 AI 智能解析",
         onClick: () => {
-          openCanvasTableImportModal({
+          const applyAITableRows = ({ rows, importMode }) => {
+            if (!Array.isArray(rows) || !rows.length) return;
+            const newPrompts = rows.map((r) => {
+              const t = String(r.topic || "").trim();
+              const c = String(r.copy || "").trim();
+              if (t && c) return `主题：${t}\n文案：${c}`;
+              return t || c;
+            });
+            const newHints = rows.map((r) => String(r.refHint || "").trim() || (node.presetId === "ecommerce_batch" ? "可选：为这一页单独上传背景图或过场人物图，不传则直接文生" : ""));
+            const newLayouts = rows.map((r) => String(r.layout || "").trim().toUpperCase());
+            const hasAnyLayout = newLayouts.some(Boolean);
+            const existingPrompts = Array.isArray(node.fields?.prompt) ? node.fields.prompt : [];
+            const existingLayouts = Array.isArray(node.fields?.layout) ? node.fields.layout : [];
+            const existingRefs = Array.isArray(node.themeRefs) ? node.themeRefs : [];
+            const existingHints = Array.isArray(node.themeRefHints) ? node.themeRefHints : [];
+            if (importMode === "append" && existingPrompts.some((p) => String(p || "").trim())) {
+              node.fields.prompt = [...existingPrompts, ...newPrompts];
+              node.themeRefs = [...existingRefs, ...newPrompts.map(() => [])];
+              node.themeRefHints = [...existingHints, ...newHints];
+              if (hasAnyLayout) {
+                const baseL = existingLayouts.length ? existingLayouts : existingPrompts.map(() => "");
+                const fallbackL = baseL[0] || newLayouts.find(Boolean) || "";
+                const paddedBase = existingPrompts.map((_, i) => baseL[i % baseL.length] || fallbackL);
+                node.fields.layout = [...paddedBase, ...newLayouts.map((c) => c || fallbackL)];
+                if (!node.fieldOrder.includes("layout")) node.fieldOrder.push("layout");
+              }
+            } else {
+              node.fields.prompt = newPrompts;
+              node.themeRefs = newPrompts.map(() => []);
+              node.themeRefHints = newHints;
+              if (hasAnyLayout) {
+                const fallbackL = existingLayouts[0] || newLayouts.find(Boolean) || "EC-001";
+                node.fields.layout = newLayouts.map((c, i) => c || existingLayouts[i % Math.max(1, existingLayouts.length)] || fallbackL);
+                if (!node.fieldOrder.includes("layout")) node.fieldOrder.push("layout");
+              }
+            }
+            const firstRowRatio = rows.find((r) => r.ratio)?.ratio;
+            if (firstRowRatio && Array.isArray(node.fields?.ratio)) {
+              node.fields.ratio = [firstRowRatio];
+            }
+            if ((node.fields.prompt || []).length > 1) node.mode = "zip";
+            syncEcommerceHabitFromNode();
+            recordEdit(true);
+            toast(`已导入 ${rows.length} 页分镜（按顺序一一配对）`);
+          };
+          openCanvasDirectTableImportModal({
             node,
             catalog,
             modelRef: state.assistantModelRef || readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
-            onApply: ({ rows, importMode }) => {
-              if (!Array.isArray(rows) || !rows.length) return;
-              const newPrompts = rows.map((r) => {
-                const t = String(r.topic || "").trim();
-                const c = String(r.copy || "").trim();
-                if (t && c) return `主题：${t}\n文案：${c}`;
-                return t || c;
-              });
-              const newHints = rows.map((r) => String(r.refHint || "").trim() || (node.presetId === "ecommerce_batch" ? "可选：为这一页单独上传背景图或过场人物图，不传则直接文生" : ""));
-              const newLayouts = rows.map((r) => String(r.layout || "").trim().toUpperCase());
-              const hasAnyLayout = newLayouts.some(Boolean);
-              const existingPrompts = Array.isArray(node.fields?.prompt) ? node.fields.prompt : [];
-              const existingLayouts = Array.isArray(node.fields?.layout) ? node.fields.layout : [];
-              const existingRefs = Array.isArray(node.themeRefs) ? node.themeRefs : [];
-              const existingHints = Array.isArray(node.themeRefHints) ? node.themeRefHints : [];
-              if (importMode === "append" && existingPrompts.some((p) => String(p || "").trim())) {
-                node.fields.prompt = [...existingPrompts, ...newPrompts];
-                node.themeRefs = [...existingRefs, ...newPrompts.map(() => [])];
-                node.themeRefHints = [...existingHints, ...newHints];
-                if (hasAnyLayout) {
-                  const baseL = existingLayouts.length ? existingLayouts : existingPrompts.map(() => "");
-                  const fallbackL = baseL[0] || newLayouts.find(Boolean) || "";
-                  const paddedBase = existingPrompts.map((_, i) => baseL[i % baseL.length] || fallbackL);
-                  node.fields.layout = [...paddedBase, ...newLayouts.map((c) => c || fallbackL)];
-                  if (!node.fieldOrder.includes("layout")) node.fieldOrder.push("layout");
-                }
+            onApplyDirect: ({ rows: imported, varColumns, importMode }) => {
+              const sheet = promoteFieldsToSheet(node);
+              const newRows = imported.map((r) => createSheetRow(r));
+              if (importMode === "overwrite") {
+                sheet.rows = newRows;
+                sheet.varColumns = [...varColumns];
+              } else if (sheet.rows.length === 1 && !sheet.rows[0].prompt && !sheet.rows[0].text) {
+                sheet.rows = newRows;
+                sheet.varColumns = [...new Set([...(sheet.varColumns || []), ...varColumns])];
               } else {
-                node.fields.prompt = newPrompts;
-                node.themeRefs = newPrompts.map(() => []);
-                node.themeRefHints = newHints;
-                if (hasAnyLayout) {
-                  const fallbackL = existingLayouts[0] || newLayouts.find(Boolean) || "EC-001";
-                  node.fields.layout = newLayouts.map((c, i) => c || existingLayouts[i % Math.max(1, existingLayouts.length)] || fallbackL);
-                  if (!node.fieldOrder.includes("layout")) node.fieldOrder.push("layout");
-                }
+                sheet.rows = [...sheet.rows, ...newRows];
+                sheet.varColumns = [...new Set([...(sheet.varColumns || []), ...varColumns])];
               }
-              const firstRowRatio = rows.find((r) => r.ratio)?.ratio;
-              if (firstRowRatio && Array.isArray(node.fields?.ratio)) {
-                node.fields.ratio = [firstRowRatio];
-              }
-              if ((node.fields.prompt || []).length > 1) {
-                node.mode = "zip";
-              }
-              syncEcommerceHabitFromNode();
               recordEdit(true);
-              toast(`已导入 ${rows.length} 页分镜（按顺序一一配对）`);
+              toast(`✓ 已导入 ${newRows.length} 行到批量数据表`);
+              openBatchSheetForParamsNode(node);
             },
+            onApplyAI: applyAITableRows,
           });
         },
       }, "📊 表格导入");
@@ -7029,6 +7097,125 @@ export async function renderCanvas(host, ctx, params = {}) {
         }
       }
     } else if (node.type === "parameters") {
+      const promptCount = Array.isArray(node.fields?.prompt) ? node.fields.prompt.length : 0;
+      if (!node.sheet?.enabled && promptCount >= SHEET_AUTO_THRESHOLD) {
+        promoteFieldsToSheet(node);
+      }
+      if (node.sheet?.enabled) {
+        const stats = sheetSummaryStats(node);
+        const defStyle = String(typeof node.fields?.style1?.[0] === "object" ? (node.fields.style1[0]?.style1 || "") : (node.fields?.style1?.[0] || ""));
+        const defLayout = String(node.fields?.layout?.[0] || "").toUpperCase();
+        const defRatio = String(node.fields?.ratio?.[0] || "3:4");
+        const activeJob = node.sheet.activeJobId ? sheetJobsById.get(node.sheet.activeJobId) : null;
+        const pct = stats.enabled > 0 ? Math.min(100, Math.round((stats.done / stats.enabled) * 100)) : 0;
+        const previewRows = (node.sheet.rows || []).slice(0, 3);
+        const liveHud = activeJob ? buildSheetTelemetryHud(activeJob, {
+          compact: true,
+          onPause: () => void pauseCanvasSheetJob(activeJob.id, node),
+          onResume: (retryFailed) => void resumeCanvasSheetJob(activeJob.id, node, { retryFailed }),
+          onRetryFailed: () => void resumeCanvasSheetJob(activeJob.id, node, { retryFailed: true }),
+          onStop: () => void stopCanvasSheetJob(activeJob.id, node),
+        }) : null;
+
+        const defStyleObj = catalog.styles.find((s) => String(resourceId(s) || "").toUpperCase() === String(defStyle || "").toUpperCase());
+        const defLayoutObj = catalog.layouts.find((l) => String(resourceId(l) || "").toUpperCase() === String(defLayout || "").toUpperCase());
+        const defStyleThumb = defStyleObj?.image ? resourceThumbUrl(defStyleObj) : "";
+        const defLayoutThumb = defLayoutObj?.image ? resourceThumbUrl(defLayoutObj) : "";
+
+        body.append(...[
+          el("div", { class: "pc-sheet-summary" },
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+              el("strong", { style: { fontSize: "13px" } }, `📋 批量数据表 · ${stats.total} 行`),
+              el("span", { class: "badge badge-accent mono" }, `已勾选 ${stats.enabled} · 已出图 ${stats.done}${stats.failed ? ` · 失败 ${stats.failed}` : ""}`)
+            ),
+            el("div", { class: "pc-hud-bar", style: { marginTop: "6px" } },
+              el("div", { class: "pc-hud-fill", style: { width: `${pct}%` } })
+            ),
+            el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center", marginTop: "8px", fontSize: "11.5px" } },
+              el("button", {
+                type: "button",
+                class: "pc-sh-res-chip" + (defStyleThumb ? " is-custom" : " is-empty"),
+                title: `全局画风：${defStyleObj ? `${defStyle} ${resourceName(defStyleObj)}` : (defStyle || "随机")}（点击更换）`,
+                onClick: () => openResourceDialog({
+                  title: "全局默认画风",
+                  items: catalog.styles,
+                  selected: defStyle,
+                  kind: "style",
+                  createKind: "style",
+                  allowRandom: true,
+                  empty: "不指定画风",
+                  onSelect: (picked) => {
+                    node.fields.style1 = picked ? [picked] : [""];
+                    recordEdit(true);
+                  },
+                }),
+              }, defStyleThumb ? el("img", { src: defStyleThumb, alt: defStyle || "画风" }) : el("span", { class: "pc-sh-res-chip-ph" }, "画风")),
+              el("button", {
+                type: "button",
+                class: "pc-sh-res-chip" + (defLayoutThumb ? " is-custom" : " is-inherit is-empty"),
+                title: `默认图型：${defLayoutObj ? `${defLayout} ${resourceName(defLayoutObj)}` : (defLayout || "纯视觉/不套图型")}（点击更换）`,
+                onClick: () => openResourceDialog({
+                  title: "全局默认图型",
+                  items: catalog.layouts,
+                  selected: defLayout,
+                  kind: "layout",
+                  createKind: "layout",
+                  allowRandom: true,
+                  empty: "不指定图型",
+                  onSelect: (picked) => {
+                    node.fields.layout = picked ? [picked] : [""];
+                    recordEdit(true);
+                  },
+                }),
+              }, defLayoutThumb ? el("img", { src: defLayoutThumb, alt: defLayout || "图型" }) : el("span", { class: "pc-sh-res-chip-ph" }, "图型")),
+              el("span", { class: "pc-sh-ratio-pill" }, defRatio),
+              node.sheet.template ? el("span", { class: "ak-cs-pill" }, `🧩 模板变量 (${(node.sheet.varColumns || []).length})`) : null
+            ),
+            el("div", { class: "pc-sheet-summary-list" },
+              ...previewRows.map((r, i) => el("div", { class: "pc-sheet-summary-row" },
+                el("span", { class: "mono muted" }, `#${i + 1}`),
+                r.group ? el("span", { class: "ak-tree-pill" }, r.group) : null,
+                el("span", { class: "pc-sheet-summary-txt" }, (resolveRowPrompt(r, node.sheet) || r.text || "（空白行）").slice(0, 38)),
+                r.activeImagePath ? el("span", { class: "pc-sheet-summary-ok" }, "✓") : null
+              )),
+              stats.total > 3 ? el("div", { class: "muted", style: { fontSize: "11px", paddingTop: "2px" } }, `…其余 ${stats.total - 3} 行请在全屏数据表中浏览与编辑`) : null
+            )
+          ),
+          liveHud,
+          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+            el("button", { type: "button", class: "btn btn-sm btn-primary", style: { flex: "1 1 auto" }, onClick: () => openBatchSheetForParamsNode(node) }, "⤢ 打开批量数据表"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => openCanvasDirectTableImportModal({
+                node,
+                catalog,
+                modelRef: state.assistantModelRef || readModelPref("canvas", "text") || "",
+                onApplyDirect: ({ rows: imported, varColumns, importMode }) => {
+                  const s = promoteFieldsToSheet(node);
+                  const newRows = imported.map((r) => createSheetRow(r));
+                  if (importMode === "overwrite") {
+                    s.rows = newRows;
+                    s.varColumns = [...varColumns];
+                  } else {
+                    s.rows = [...s.rows, ...newRows];
+                    s.varColumns = [...new Set([...(s.varColumns || []), ...varColumns])];
+                  }
+                  recordEdit(true);
+                  toast(`✓ 已导入 ${newRows.length} 行（共 ${s.rows.length} 行）`);
+                },
+              }),
+            }, "📊 导入表格"),
+            el("button", { type: "button", class: "btn btn-sm", onClick: () => openApplyRecipeModal(node), title: "修改公共默认画风/图型/比例，自动对全表未覆盖的行生效" }, "📋 全局配方")
+          ),
+          stats.total <= 12 ? el("button", {
+            type: "button",
+            class: "pc-link-btn",
+            style: { alignSelf: "flex-end", fontSize: "11px" },
+            onClick: () => { demoteSheetToFields(node); recordEdit(true); },
+          }, "切换回卡片逐条编辑") : null,
+        ].filter(Boolean));
+      } else {
       const order = (node.fieldOrder || Object.keys(node.fields || {})).filter((f) => hasOwn(node.fields || {}, f));
       const activeField = order.includes(state.activeFieldTabs.get(node.id)) ? state.activeFieldTabs.get(node.id) : (order[0] || "prompt");
       state.activeFieldTabs.set(node.id, activeField);
@@ -7069,6 +7256,11 @@ export async function renderCanvas(host, ctx, params = {}) {
 
       tabsBar.appendChild(el("button", {
         type: "button",
+        title: "在全屏批量数据表中浏览、编辑、导入（支持 10~2000 行与 {{变量}} 模板）",
+        onClick: () => openBatchSheetForParamsNode(node),
+      }, "⤢ 数据表"));
+      tabsBar.appendChild(el("button", {
+        type: "button",
         title: "从「我的配方」一键填入画风、图型与比例",
         onClick: () => openApplyRecipeModal(node),
       }, "📋 套用配方"));
@@ -7105,6 +7297,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         }
       }
       if (!guidedMode) body.appendChild(buildMatchingBlock(node));
+      }
     } else if (node.type === "parameter") {
       if (node.parameter === "style1") {
         const recStrip = renderRecommendedStylesStrip(node, "node");
@@ -7227,6 +7420,19 @@ export async function renderCanvas(host, ctx, params = {}) {
           }, "试跑 1 张"),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => { state.outputNodeId = node.id; state.activePanel = "preview"; renderDrawer(); } }, "预览清单")
         ),
+        (() => {
+          const upParams = findUpstreamParamsNodeForOutput(node.id);
+          const sJob = upParams?.sheet?.activeJobId ? sheetJobsById.get(upParams.sheet.activeJobId) : null;
+          if (!sJob) return null;
+          return buildSheetTelemetryHud(sJob, {
+            compact: true,
+            onPause: () => void pauseCanvasSheetJob(sJob.id, upParams),
+            onResume: (retryFailed) => void resumeCanvasSheetJob(sJob.id, upParams, { retryFailed }),
+            onRetryFailed: () => void resumeCanvasSheetJob(sJob.id, upParams, { retryFailed: true }),
+            onStop: () => void stopCanvasSheetJob(sJob.id, upParams),
+            onOpenSheet: () => openBatchSheetForParamsNode(upParams),
+          });
+        })(),
       ].filter(Boolean));
 
       // Embedded Live Results & Result-to-Reference Loop inside Output Node (#155, #156, #597)
@@ -8373,7 +8579,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     titleAiNameBtn.hidden = Boolean(state.onboardingActive);
     titleSaveBtn.hidden = Boolean(state.onboardingActive);
     titleSaveBtn.classList.toggle("is-dirty", Boolean(state.dirty || !state.docId));
-    titleSaveBtn.title = state.dirty ? "保存画布（有未保存改动 · Ctrl+S）" : "保存当前画布（Ctrl+S）";
+    titleSaveBtn.title = state.dirty ? `保存画布（有未保存改动 · ${SAVE_SHORTCUT_HINT}）` : `保存当前画布（${SAVE_SHORTCUT_HINT}）`;
     titleDelBtn.hidden = Boolean(state.onboardingActive || !state.docId);
     undoBtn.disabled = !state.undoStack.length;
     redoBtn.disabled = !state.redoStack.length;
@@ -8966,11 +9172,13 @@ export async function renderCanvas(host, ctx, params = {}) {
         }
       },
     }, "✨ AI 缩略起名");
-    showModal("保存画布", el("div", { class: "col", style: { gap: "8px", minWidth: "min(420px, 84vw)" } },
+    const useStacked = isMainModalOpen();
+    let closeSaveDlg = () => closeModal();
+    const dlg = (useStacked ? showStackedModal : showModal)("保存画布", el("div", { class: "col", style: { gap: "8px", minWidth: "min(420px, 84vw)" } },
       el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, nameInput, aiSuggestBtn),
       el("span", { class: "muted", style: { fontSize: "11.5px" } }, "执行过的画布会自动保存；也可随时在顶部标题栏或「📂 打开」菜单中重命名、打开或删除。")
     ), [
-      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+      el("button", { type: "button", class: "btn", onClick: () => closeSaveDlg() }, "取消"),
       el("button", {
         type: "button",
         class: "btn btn-primary",
@@ -8978,11 +9186,12 @@ export async function renderCanvas(host, ctx, params = {}) {
           const trimmed = nameInput.value.trim();
           state.name = trimmed || "未命名画布";
           state.nameManual = Boolean(trimmed && !isPlaceholderCanvasTitle(trimmed));
-          closeModal();
+          closeSaveDlg();
           await saveCanvas();
         },
       }, "保存"),
     ]);
+    if (useStacked && dlg?._closeSelf) closeSaveDlg = dlg._closeSelf;
     nameInput.focus();
     nameInput.select();
   }
@@ -9267,6 +9476,198 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
   }
 
+  // ==================== Persistent Large-Batch Sheet Job Manager (#839) ====================
+  const sheetJobsById = new Map();
+  const sheetJobTimers = new Map();
+  let activeSheetJobSync = null;
+
+  function stopSheetJobPoll(jobId) {
+    const t = sheetJobTimers.get(jobId);
+    if (t) {
+      clearInterval(t);
+      sheetJobTimers.delete(jobId);
+    }
+  }
+
+  function applySheetJobUpdate(job, paramsNode) {
+    if (!job?.id) return;
+    sheetJobsById.set(job.id, job);
+    if (paramsNode?.sheet) {
+      paramsNode.sheet.activeJobId = job.id;
+      const changed = mergeJobSnapshotIntoSheet(paramsNode, job);
+      if (changed) {
+        state.dirty = true;
+        scheduleAutoSave();
+      }
+    }
+    activeSheetJobSync?.(job);
+    const activeTag = document.activeElement?.tagName;
+    const isTyping = activeTag === "INPUT" || activeTag === "TEXTAREA";
+    if (!isTyping) renderWorkspace();
+  }
+
+  function startSheetJobPoll(jobId, paramsNode) {
+    stopSheetJobPoll(jobId);
+    const poll = async () => {
+      if (!host.isConnected) { stopSheetJobPoll(jobId); return; }
+      try {
+        const res = await api("GET", `/api/canvas/sheet-jobs/${encodeURIComponent(jobId)}`);
+        const job = res?.job;
+        if (!job) return;
+        const prev = sheetJobsById.get(jobId);
+        applySheetJobUpdate(job, paramsNode);
+        if (job.status !== "running") {
+          stopSheetJobPoll(jobId);
+          if (prev?.status === "running") {
+            if (job.status === "done") toast(`✓ 批量出图完成：成功 ${job.completed} 张${job.failed ? `，失败 ${job.failed} 张` : ""}`, job.failed ? { type: "warn" } : undefined);
+            else if (job.status === "paused") toast("⏸ 批量出图已暂停，可随时断点续跑");
+            else if (job.status === "stopped") toast(`⏹ 已终止批量出图（已完成 ${job.completed} 张）`);
+            else if (job.status === "error") toast(`批量出图失败：${job.lastError || "请检查模型配置"}`, { type: "error" });
+          }
+          void saveCanvas({ silent: true, auto: true });
+        }
+      } catch {
+        // transient poll error
+      }
+    };
+    sheetJobTimers.set(jobId, setInterval(() => void poll(), 1200));
+  }
+
+  async function hydrateCanvasSheetJob(jobId, paramsNode) {
+    if (!jobId) return;
+    try {
+      const res = await api("GET", `/api/canvas/sheet-jobs/${encodeURIComponent(jobId)}`);
+      const job = res?.job;
+      if (!job) return;
+      applySheetJobUpdate(job, paramsNode);
+      if (job.status === "running") startSheetJobPoll(job.id, paramsNode);
+    } catch {}
+  }
+
+  async function pauseCanvasSheetJob(jobId, paramsNode) {
+    try {
+      const res = await api("POST", `/api/canvas/sheet-jobs/${encodeURIComponent(jobId)}/pause`, {});
+      if (res?.job) applySheetJobUpdate(res.job, paramsNode);
+    } catch (e) { toast(e?.message || "暂停失败", { type: "error" }); }
+  }
+
+  async function resumeCanvasSheetJob(jobId, paramsNode, opts = {}) {
+    try {
+      const res = await api("POST", `/api/canvas/sheet-jobs/${encodeURIComponent(jobId)}/resume`, {
+        retryFailed: Boolean(opts.retryFailed),
+        rowIds: Array.isArray(opts.rowIds) ? opts.rowIds : [],
+        concurrency: opts.concurrency || 0,
+      });
+      if (res?.job) {
+        applySheetJobUpdate(res.job, paramsNode);
+        startSheetJobPoll(res.job.id, paramsNode);
+        toast("▶ 已从断点恢复批量出图");
+      }
+    } catch (e) { toast(e?.message || "续跑失败", { type: "error" }); }
+  }
+
+  async function stopCanvasSheetJob(jobId, paramsNode) {
+    try {
+      const res = await api("POST", `/api/canvas/sheet-jobs/${encodeURIComponent(jobId)}/stop`, {});
+      stopSheetJobPoll(jobId);
+      if (res?.job) applySheetJobUpdate(res.job, paramsNode);
+    } catch (e) { toast(e?.message || "终止失败", { type: "error" }); }
+  }
+
+  function findDownstreamOutputForParams(paramsNodeId) {
+    const outEdge = (state.graph?.edges || []).find((e) => e.from === paramsNodeId);
+    if (outEdge) {
+      const direct = (state.graph?.nodes || []).find((n) => n.id === outEdge.to && n.type === "output");
+      if (direct) return direct;
+    }
+    return primaryOutputNode();
+  }
+
+  async function startCanvasSheetJob({ node, outNode = null, runMode = "all", trialCount = 3, rowIds = null, modelRef = "", resolution = "", concurrency = 3 }) {
+    const targetOut = outNode || findDownstreamOutputForParams(node.id);
+    let exp = targetOut ? expandOutputNode(targetOut) : null;
+    if (!exp || exp.error || !exp.rows?.length) {
+      const directSheet = expandSheetRows(node);
+      if (!directSheet || directSheet.error) {
+        return toast(directSheet?.error || exp?.error || "没有可执行的出图行", { type: "warn" });
+      }
+      exp = { rows: directSheet.combinedRows, items: directSheet.combinedRows.map(rowToGenerateItem) };
+    }
+    const idFilter = Array.isArray(rowIds) && rowIds.length ? new Set(rowIds) : null;
+    const payloadItems = [];
+    for (let i = 0; i < exp.rows.length; i++) {
+      const r = exp.rows[i];
+      const rid = r._sheetRowId || `row_${i + 1}`;
+      if (idFilter && !idFilter.has(rid)) continue;
+      payloadItems.push({
+        rowId: rid,
+        rowIndex: r._sheetRowIndex || (i + 1),
+        group: r._sheetGroup || "",
+        title: r._sheetTitle || String(exp.items[i]?.theme || "").slice(0, 20),
+        item: exp.items[i],
+      });
+    }
+    if (!payloadItems.length) return toast("所选范围内没有待出图的行", { type: "warn" });
+
+    const effModel = modelRef || state.modelRef || targetOut?.modelRef || readModelPref("canvas", "image") || "";
+    const effRes = resolution || targetOut?.resolution || "1k";
+    try {
+      const res = await api("POST", "/api/canvas/sheet-jobs/start", {
+        canvasDocId: state.docId || state.workspaceKey || "",
+        paramsNodeId: node.id,
+        outputNodeId: targetOut?.id || "",
+        title: state.name || node.title || "画布批量出图",
+        outputRelDir: state.outputRelDir || "",
+        modelRef: effModel,
+        resolution: effRes,
+        concurrency: concurrency || 3,
+        runMode,
+        trialCount: trialCount || 3,
+        items: payloadItems,
+      });
+      const job = res?.job;
+      if (!job?.id) return;
+      promoteFieldsToSheet(node);
+      applySheetJobUpdate(job, node);
+      startSheetJobPoll(job.id, node);
+      toast(`🚀 已启动 ${job.total} 张批量出图任务（${job.concurrency} 路并发）`);
+    } catch (e) {
+      toast(e?.message || "启动批量作业失败", { type: "error" });
+    }
+  }
+
+  function openBatchSheetForParamsNode(paramsNode) {
+    const outNode = findDownstreamOutputForParams(paramsNode.id);
+    const activeJob = paramsNode.sheet?.activeJobId ? sheetJobsById.get(paramsNode.sheet.activeJobId) : null;
+    openCanvasBatchSheetModal({
+      node: paramsNode,
+      catalog,
+      modelRef: state.assistantModelRef || readModelPref("canvas", "text") || "",
+      defaultImageModel: state.modelRef || outNode?.modelRef || readModelPref("canvas", "image") || "",
+      defaultResolution: outNode?.resolution || "1k",
+      activeJob,
+      onChanged: () => { recordEdit(false); },
+      onSave: () => { triggerCanvasSaveShortcut(); },
+      onStartSheetJob: (opts) => void startCanvasSheetJob({ ...opts, outNode }),
+      onPauseJob: (jid) => void pauseCanvasSheetJob(jid, paramsNode),
+      onResumeJob: (jid, opts) => void resumeCanvasSheetJob(jid, paramsNode, opts),
+      onStopJob: (jid) => void stopCanvasSheetJob(jid, paramsNode),
+      onPickRefs: (row, done) => {
+        openRefPickerForList(row.refs || [], {
+          defaultRole: "角色长相",
+          defaultNote: row.refHint || "",
+          title: `为本行选择专属参考图`,
+          onPicked: (next) => done(next),
+        });
+      },
+      registerJobSync: (fn) => {
+        activeSheetJobSync = fn;
+        return () => { if (activeSheetJobSync === fn) activeSheetJobSync = null; };
+      },
+      onClosed: () => { renderWorkspace(); },
+    });
+  }
+
   async function runOutputNode(outNode, confirmed, skipStageGate = false, runOpts = null) {
     let exp = expandOutputNode(outNode);
     if (exp.error || !exp.items.length) {
@@ -9286,6 +9687,37 @@ export async function renderCanvas(host, ctx, params = {}) {
         toast(exp.error || "请先连接包含有效主题、画风或参考图的节点");
         return;
       }
+    }
+    // Route sheet-backed or large batches (>10 images) through the persistent resumable Canvas Sheet Runner (#839)
+    const upParams = findUpstreamParamsNodeForOutput(outNode.id);
+    if (!runOpts && upParams && (upParams.sheet?.enabled || exp.items.length > 10)) {
+      promoteFieldsToSheet(upParams);
+      const stats = sheetSummaryStats(upParams);
+      const pendingCnt = upParams.sheet.rows.filter((r) => r.enabled !== false && r.status !== "done").length;
+      const totalToRun = pendingCnt > 0 ? pendingCnt : stats.enabled;
+      void openSheetLaunchModal({
+        title: state.name || outNode.title || "画布批量出图",
+        totalCount: totalToRun || exp.items.length,
+        failedCount: stats.failed,
+        defaultModelRef: state.modelRef || outNode.modelRef || readModelPref("canvas", "image") || "",
+        defaultResolution: outNode.resolution || "1k",
+        onLaunch: ({ runMode, trialCount, modelRef, resolution, concurrency }) => {
+          let targetIds = null;
+          if (runMode === "failed") targetIds = upParams.sheet.rows.filter((r) => r.status === "failed" || r.needsRedraw).map((r) => r.id);
+          else if (runMode === "all" && pendingCnt > 0) targetIds = upParams.sheet.rows.filter((r) => r.enabled !== false && r.status !== "done").map((r) => r.id);
+          void startCanvasSheetJob({
+            node: upParams,
+            outNode,
+            runMode,
+            trialCount,
+            rowIds: targetIds,
+            modelRef,
+            resolution,
+            concurrency,
+          });
+        },
+      });
+      return;
     }
     if (runOpts && Number.isInteger(runOpts.onlyIndex)) {
       const idx = Math.max(0, Math.min(exp.items.length - 1, runOpts.onlyIndex));
@@ -9776,6 +10208,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       window.removeEventListener("keydown", onWinKeyDown);
       window.removeEventListener("keyup", onWinKeyUp);
       window.removeEventListener("blur", onWinBlur);
+      unregCanvasSaveShortcut();
       unbindPaste();
       canvasArchitect.clearAnimTimers();
       xhsBatch.closeReviewStudio();

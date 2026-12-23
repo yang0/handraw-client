@@ -2259,3 +2259,113 @@ export function connectEvents() {
   if (document.readyState === "complete") openES();
   else window.addEventListener("load", openES, { once: true });
 }
+
+// ==================== Global Ctrl+S / Cmd+S Save Shortcut Registry (#841) ====================
+export const SAVE_SHORTCUT_HINT =
+  typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || "")
+    ? "⌘S"
+    : "Ctrl+S";
+
+const _saveShortcutEntries = [];
+let _saveShortcutSeq = 0;
+let _saveShortcutInstalled = false;
+
+function isSaveScopeVisible(elNode) {
+  if (!elNode) return true;
+  if (!elNode.isConnected) return false;
+  if (elNode.tagName === "DIALOG" && !elNode.open && !elNode.hasAttribute("open")) return false;
+  if (elNode.closest?.(".hidden, [hidden]")) return false;
+  if (typeof elNode.getClientRects === "function" && elNode.getClientRects().length === 0) return false;
+  return true;
+}
+
+export function selectActiveSaveShortcut(entries, event = null, isVisible = isSaveScopeVisible) {
+  const candidates = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry.onSave !== "function") continue;
+    if (entry.element && !isVisible(entry.element)) continue;
+    if (typeof entry.when === "function") {
+      try {
+        if (!entry.when(event)) continue;
+      } catch {
+        continue;
+      }
+    }
+    candidates.push(entry);
+  }
+  candidates.sort((a, b) => ((b.priority || 0) - (a.priority || 0)) || ((b.seq || 0) - (a.seq || 0)));
+  return candidates[0] || null;
+}
+
+function isSaveKeyEvent(e) {
+  if (!e || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return false;
+  const k = String(e.key || "").toLowerCase();
+  return k === "s" || e.code === "KeyS";
+}
+
+function installGlobalSaveShortcutListener() {
+  if (_saveShortcutInstalled || typeof window === "undefined") return;
+  _saveShortcutInstalled = true;
+  window.addEventListener("keydown", (e) => {
+    if (!isSaveKeyEvent(e)) return;
+    // Always suppress WebView / browser "Save Webpage As" dialog inside the desktop app.
+    e.preventDefault();
+    if (e.repeat) return;
+
+    // Auto-prune entries whose DOM scope has been unmounted.
+    for (let i = _saveShortcutEntries.length - 1; i >= 0; i--) {
+      const ent = _saveShortcutEntries[i];
+      if (ent.element && !ent.element.isConnected) _saveShortcutEntries.splice(i, 1);
+    }
+
+    const winner = selectActiveSaveShortcut(_saveShortcutEntries, e);
+    if (winner) {
+      e.stopPropagation();
+      try {
+        void Promise.resolve(winner.onSave(e)).catch((err) => {
+          if (err?.message) toast(err.message, { type: "error" });
+        });
+      } catch (err) {
+        if (err?.message) toast(err.message, { type: "error" });
+      }
+      return;
+    }
+
+    // Fallback: if an open dialog has a primary "保存" button in its footer, trigger it.
+    const openDialogs = Array.from(document.querySelectorAll("dialog.modal[open], html.no-dialog dialog.modal[open]"));
+    const topDialog = openDialogs[openDialogs.length - 1];
+    if (topDialog) {
+      const saveBtn = Array.from(topDialog.querySelectorAll(".modal-foot button.btn-primary, .modal-foot button[type='submit']"))
+        .find((b) => !b.disabled && /保存/.test(b.textContent || ""));
+      if (saveBtn) {
+        e.stopPropagation();
+        saveBtn.click();
+      }
+    }
+  }, true);
+}
+
+installGlobalSaveShortcutListener();
+
+/**
+ * Registers a Ctrl+S / Cmd+S handler scoped to a view, sub-workspace, or modal.
+ * Higher `priority` wins (e.g. stacked modal 40 > fullscreen studio/sheet 30 > sub-workspace 20 > view 10).
+ * Automatically skips hidden scopes and prunes detached elements.
+ */
+export function registerSaveShortcut({ id = "", element = null, priority = 10, when = null, onSave } = {}) {
+  if (typeof onSave !== "function") return () => {};
+  installGlobalSaveShortcutListener();
+  const entry = {
+    id: String(id || ""),
+    element,
+    priority: Number(priority) || 0,
+    when,
+    onSave,
+    seq: ++_saveShortcutSeq,
+  };
+  _saveShortcutEntries.push(entry);
+  return () => {
+    const idx = _saveShortcutEntries.indexOf(entry);
+    if (idx >= 0) _saveShortcutEntries.splice(idx, 1);
+  };
+}

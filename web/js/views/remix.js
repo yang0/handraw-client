@@ -1,4 +1,4 @@
-import { api, el, clear, localImg, toast, openURL, viralVideoSrc } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, el, clear, localImg, registerSaveShortcut, toast, openURL, viralVideoSrc } from "../api.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { bindPageImagePaste, importTempReferenceFile } from "./ref-picker.js";
@@ -875,9 +875,17 @@ export async function renderRemix(root,ctx,params={}) {
   saveViralBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
-    title: "将当前原图、标题/正文描述、社媒互动数据及读图拆解持久保存到本地「爆款」库",
+    title: `将当前原图、标题/正文描述、社媒互动数据及读图拆解持久保存到本地「爆款」库（${SAVE_SHORTCUT_HINT}）`,
     onClick: () => saveCurrentToViral(),
   }, d.savedViralId ? "✓ 已收藏到爆款库" : "🔥 收藏到爆款库");
+
+  registerSaveShortcut({
+    id: "remix-viral",
+    element: page,
+    priority: 10,
+    when: () => !document.querySelector("dialog[open]"),
+    onSave: () => saveCurrentToViral({ silent: false }),
+  });
 
   const autoSaveViralChk = el("input", {
     type: "checkbox",

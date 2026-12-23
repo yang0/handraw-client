@@ -1,7 +1,7 @@
 // Works → 笔记 (#166): list of finished social notes plus a phone-style
 // preview / editor. The preview is a neutral "小红书风格" mock in the app's
 // own paper/ink look — no third-party logos or brand colors.
-import { api, clear, closeModal, copyText, el, localImg, showModal, toast } from "../api.js";
+import { api, clear, closeModal, copyText, el, localImg, registerSaveShortcut, showModal, toast } from "../api.js";
 import { openPublishModal } from "./publish-modal.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { masonry } from "../masonry.js";
@@ -560,4 +560,18 @@ export async function openPostEditor(root, ctx, postId, onBack) {
 
   drawPhone();
   drawEditor();
+  registerSaveShortcut({
+    id: "post-editor",
+    element: head,
+    priority: 20,
+    when: () => !document.querySelector("dialog[open]"),
+    onSave: async () => {
+      if (Object.keys(pending).length) {
+        await flush();
+        if (saveState.textContent === "已保存") toast("✓ 笔记已保存");
+      } else {
+        toast("✓ 笔记已是最新");
+      }
+    },
+  });
 }

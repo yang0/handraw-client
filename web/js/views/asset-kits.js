@@ -2,7 +2,7 @@ import { dialogueIndex, voiceFilters } from "./dialogue-status.js";
 import { assetAutosave } from "./asset-autosave.js";
 import { assetGalleries } from "./asset-galleries.js";
 import { chapterLook, generationTargets, isBaseModelLook } from "./asset-looks.js";
-import { api, clear, cloneData, closeModal, confirmModal, copyText, el, getToken, localImg, showModal, showStackedModal, toast } from "../api.js";
+import { api, clear, cloneData, closeModal, confirmModal, copyText, el, getToken, localImg, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
 import { openMediaLightbox, previewInkIcon } from "../lightbox.js";
 import { openReferencePickerModal } from "./ref-picker.js";
 import { resourceName, resourceThumbUrl } from "./studio-controls.js";
@@ -3744,7 +3744,23 @@ export function renderAssetKits(root, ctx, params = {}) {
     refreshKits(params?.kitId || ""),
   ]).then(() => paint());
 
+  const unregAssetSave = registerSaveShortcut({
+    id: "asset-kits",
+    element: root,
+    priority: 10,
+    when: () => !disposed && !document.querySelector("dialog[open]"),
+    onSave: async () => {
+      if (autosave.busy()) {
+        const ok = await autosave.flush();
+        if (ok) toast("✓ 资产修改已保存");
+      } else {
+        toast("✓ 当前资产已自动保存");
+      }
+    },
+  });
+
   return () => {
+    unregAssetSave();
     root.removeEventListener("click", autosave.guard, true);
     void autosave.flush();
     disposed = true;

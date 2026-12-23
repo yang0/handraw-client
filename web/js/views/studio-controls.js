@@ -856,7 +856,8 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
   // If #app-dialog is already open (e.g. inside slot prompt or settings dialog),
   // stack a dedicated native top-layer <dialog> instead of overwriting it.
   let activeDialog = null;
-  if (document.getElementById("app-dialog")?.open) {
+  const appDialogEl = document.getElementById("app-dialog");
+  if (appDialogEl?.open || appDialogEl?.hasAttribute?.("open")) {
     const titleId = `nested-dlg-title-${++fieldSequence}`;
     const nested = el("dialog", { class: "modal modal-picker", closedby: "any", "aria-labelledby": titleId },
       el("div", { class: "modal-inner" },

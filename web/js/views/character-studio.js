@@ -1,6 +1,6 @@
 import { characterVoiceEditor } from "./comic-sound.js";
 import { mergeStudioEdits } from "./character-studio-edits.js";
-import { api, clear, cloneData, closeModal, confirmModal, copyText, el, localImg, showModal, showStackedModal, toast } from "../api.js";
+import { api, clear, cloneData, closeModal, confirmModal, copyText, el, hasStackedModalOpen, localImg, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
 import { openMediaLightbox, previewInkIcon } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { renderCopilotMarkdown, renderInlineWordDiff } from "./article-diff.js";
@@ -1640,12 +1640,23 @@ export function openCharacterStudio({
   };
 
   renderAll();
+  const unregStudioSave = registerSaveShortcut({
+    id: "character-studio",
+    element: root,
+    priority: 30,
+    when: () => !hasStackedModalOpen(),
+    onSave: async () => {
+      const ok = await flushSave();
+      if (ok) toast("✓ 角色设定已保存");
+    },
+  });
   showModal(`${item.name || "角色"} · 角色工作台`, root, [], {
     className: "ak-cs-modal",
     flush: true,
     hideHeader: true,
     hideFooter: true,
     onClose: () => {
+      unregStudioSave();
       stopVoice();
       if (saveState === "dirty") void flushSave();
       unregisterSync?.();
