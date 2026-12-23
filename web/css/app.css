@@ -21194,24 +21194,34 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
 }
 .sc-plan-emblem {
   position: relative;
-  width: 54px;
-  height: 54px;
-  flex: 0 0 54px;
+  width: 58px;
+  height: 58px;
+  flex: 0 0 58px;
   border-radius: 50%;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   color: var(--accent);
   background: var(--paper);
-  border: 1.5px solid color-mix(in srgb, var(--accent) 26%, var(--line));
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 10%, transparent);
 }
 .sc-plan-emblem::before {
   content: "";
   position: absolute;
-  inset: -6px;
+  inset: -4px;
   border-radius: 50%;
-  border: 1px dashed color-mix(in srgb, var(--accent) 34%, transparent);
+  border: 1px dashed color-mix(in srgb, var(--accent) 30%, transparent);
   animation: scPlanOrbit 14s linear infinite;
+  pointer-events: none;
+}
+.sc-plan-emblem .ak-rescan-sketch {
+  width: 50px;
+  height: 50px;
+  display: block;
+  flex-shrink: 0;
+}
+.sc-plan-emblem .ak-rescan-ring {
+  transform-origin: 36px 36px;
 }
 .sc-plan-hero-copy {
   display: flex;
