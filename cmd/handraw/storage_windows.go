@@ -77,6 +77,43 @@ func checkPointer(root string) error {
 	return nil
 }
 
+func switchToFreshDir(parent string) bool {
+	f, e := lockStorage(true)
+	var dst string
+	if e == nil {
+		defer f.Close()
+		dst, e = storagehealth.SwitchToDir(parent, storagehealth.Pin)
+	}
+	if e != nil {
+		dialog("切换目录失败，原配置未改动。\n"+e.Error(), windows.MB_ICONERROR)
+		return false
+	}
+	_ = storagehealth.Cancel()
+	appdir.SetRoot(dst)
+	dialog("已切换数据目录至：\n"+dst+"\n\n客户端将立即使用该目录启动。", windows.MB_OK)
+	return true
+}
+
+func resetToDefaultDir(oldRoot string) bool {
+	prompt := fmt.Sprintf("确定重置数据目录配置并自动选择本机默认磁盘吗？\n\n仅移除失效的目录记录（%s），不会删除硬盘中已有文件。\n如果原移动硬盘之后重新插回，可随时再切换回去。", oldRoot)
+	if dialog(prompt, windows.MB_YESNO|windows.MB_DEFBUTTON2) != 6 {
+		return false
+	}
+	f, e := lockStorage(true)
+	if e == nil {
+		defer f.Close()
+		e = storagehealth.ResetPointer()
+	}
+	if e != nil {
+		dialog("重置目录配置失败。\n"+e.Error(), windows.MB_ICONERROR)
+		return false
+	}
+	_ = storagehealth.Cancel()
+	newRoot := appdir.ResetCachedRoot()
+	dialog("已重置数据目录，将使用本机默认位置启动：\n"+newRoot, windows.MB_OK)
+	return true
+}
+
 func openStorage(gui bool) (*store.DB, func(), error) {
 	noop := func() {}
 	enabled := storagehealth.Enabled()
@@ -119,11 +156,39 @@ func openStorage(gui bool) (*store.DB, func(), error) {
 		if !gui {
 			return nil, noop, e
 		}
-		msg := "无法打开或写入本地数据库\n" + appdir.DBPath() + "\n" + e.Error() + "\n\n是 → 重试\n否 → 恢复选项和诊断\n取消 → 退出"
+		missing := storagehealth.RootMissing(appdir.Root())
+		var msg string
+		if missing {
+			msg = "无法访问原数据目录（可能移动硬盘已拔出或文件夹已移除）\n" + appdir.DBPath() + "\n" + e.Error() + "\n\n是 → 重试（如已重新插回原硬盘）\n否 → 切换本机新目录或重置默认位置\n取消 → 退出"
+		} else {
+			msg = "无法打开或写入本地数据库\n" + appdir.DBPath() + "\n" + e.Error() + "\n\n是 → 重试\n否 → 恢复选项和诊断\n取消 → 退出"
+		}
 		switch dialog(msg, windows.MB_YESNOCANCEL|windows.MB_ICONWARNING) {
 		case 6:
 			continue
 		case 7:
+			if missing {
+				choice := dialog("原数据目录当前不可用：\n"+appdir.Root()+"\n\n是 → 选择本机新目录启动（可选空文件夹或已有备份，不迁移原目录）\n否 → 重置为本机默认本地盘位置（自动避开移动硬盘）\n取消 → 返回", windows.MB_YESNOCANCEL)
+				if choice == 6 {
+					if !enabled {
+						dialog("当前通过环境变量 HANDRAW_HOME 指定了数据目录，请先修改或清除该环境变量后再重试。", windows.MB_ICONWARNING)
+						continue
+					}
+					parent, err := desktop.PickDirectoryOS()
+					if err != nil {
+						dialog(err.Error(), windows.MB_ICONERROR)
+					} else if parent != "" {
+						switchToFreshDir(parent)
+					}
+				} else if choice == 7 {
+					if !enabled {
+						dialog("当前通过环境变量 HANDRAW_HOME 指定了数据目录，请先修改或清除该环境变量后再重试。", windows.MB_ICONWARNING)
+						continue
+					}
+					resetToDefaultDir(appdir.Root())
+				}
+				continue
+			}
 			choice := dialog("是 → 选择新位置并迁移原数据\n否 → 导出脱敏诊断到临时目录\n取消 → 返回", windows.MB_YESNOCANCEL)
 			if choice == 6 {
 				if !enabled {

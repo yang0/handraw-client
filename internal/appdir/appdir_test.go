@@ -203,6 +203,21 @@ func TestRootIsolatesTestingAndHonorsDynamicHandrawHome(t *testing.T) {
 	if got := Root(); got != customEnv {
 		t.Fatalf("expected clearing SetRoot to fall back to HANDRAW_HOME %q, got %q", customEnv, got)
 	}
+
+	// 4. ResetCachedRoot clears both customRoot and defaultCached (#837).
+	SetRoot(override)
+	mu.Lock()
+	defaultCached = filepath.Join(t.TempDir(), "stale-cache")
+	mu.Unlock()
+	if got := ResetCachedRoot(); got != customEnv {
+		t.Fatalf("expected ResetCachedRoot to clear override and return HANDRAW_HOME %q, got %q", customEnv, got)
+	}
+	mu.Lock()
+	cachedAfter := defaultCached
+	mu.Unlock()
+	if cachedAfter != "" {
+		t.Fatalf("expected defaultCached cleared after ResetCachedRoot, got %q", cachedAfter)
+	}
 }
 
 // selectWindowsRoot builds paths with filepath.Join, which only understands

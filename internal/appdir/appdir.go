@@ -80,6 +80,16 @@ func SetRoot(dir string) {
 	}
 }
 
+// ResetCachedRoot clears any explicit override and cached default root so
+// Root() re-evaluates the data directory (e.g. after resetting data-dir.txt).
+func ResetCachedRoot() string {
+	mu.Lock()
+	customRoot = ""
+	defaultCached = ""
+	mu.Unlock()
+	return Root()
+}
+
 func ControlDir() string { return windowsAppDataDir() }
 
 func windowsAppDataDir() string {

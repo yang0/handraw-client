@@ -61,6 +61,92 @@ func Pin(dir string) error {
 	}
 	return atomicFile(filepath.Join(appdir.ControlDir(), "data-dir.txt"), []byte(dir+"\n"))
 }
+
+// ResetPointer removes the persisted Windows data-dir pointer so the next
+// root resolution re-discovers a local fixed drive (#837).
+func ResetPointer() error {
+	if !Enabled() {
+		return errors.New("当前环境无法重置数据位置")
+	}
+	err := os.Remove(filepath.Join(appdir.ControlDir(), "data-dir.txt"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+// RootMissing reports whether dir (or its Windows drive volume) is currently
+// absent or unreachable — for example when a pinned removable/external drive
+// has been disconnected (#837).
+func RootMissing(dir string) bool {
+	clean := strings.TrimSpace(dir)
+	if clean == "" {
+		return true
+	}
+	if runtime.GOOS == "windows" {
+		if vol := filepath.VolumeName(clean); len(vol) == 2 {
+			if _, err := os.Stat(vol + `\`); err != nil && !os.IsPermission(err) {
+				return true
+			}
+		}
+	}
+	_, err := os.Stat(clean)
+	return err != nil && os.IsNotExist(err)
+}
+
+func hasExistingAppData(dir string) bool {
+	for _, name := range []string{"db.sqlite", "settings.json"} {
+		if st, err := os.Stat(filepath.Join(dir, name)); err == nil && !st.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// SwitchToDir switches the pinned data directory to target without requiring
+// the previous root to exist (#837). If target already contains handraw data
+// (db.sqlite/settings.json) or is already named "handraw-client", target is
+// used directly; otherwise a "handraw-client" subfolder inside target is used.
+func SwitchToDir(target string, pin func(string) error) (string, error) {
+	raw := strings.TrimSpace(target)
+	if raw == "" || !filepath.IsAbs(raw) || (runtime.GOOS == "windows" && len(filepath.VolumeName(raw)) != 2) {
+		return "", errors.New("请选择本地磁盘上的绝对路径")
+	}
+	st, err := os.Stat(raw)
+	if err != nil {
+		return "", err
+	}
+	if !st.IsDir() {
+		return "", errors.New("请选择文件夹")
+	}
+	resolved, err := filepath.EvalSymlinks(raw)
+	if err != nil {
+		return "", err
+	}
+	if runtime.GOOS == "windows" && len(filepath.VolumeName(resolved)) != 2 {
+		return "", errors.New("请选择本地磁盘上的目录")
+	}
+	resolved = filepath.Clean(resolved)
+
+	dst := resolved
+	if !hasExistingAppData(resolved) && !strings.EqualFold(filepath.Base(resolved), appdir.AppName) {
+		dst = filepath.Join(resolved, appdir.AppName)
+	}
+	_, beforeErr := os.Stat(dst)
+	created := os.IsNotExist(beforeErr)
+	if err := appdir.CheckDir(dst); err != nil {
+		return "", fmt.Errorf("所选目录无法写入：%w", err)
+	}
+	if pin != nil {
+		if err := pin(dst); err != nil {
+			if created {
+				_ = os.Remove(dst)
+			}
+			return "", err
+		}
+	}
+	return dst, nil
+}
 func atomicFile(path string, b []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
