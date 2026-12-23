@@ -424,7 +424,7 @@ func (s *Server) canvasScriptMedia(w http.ResponseWriter, r *http.Request) (any,
 			}
 		}
 	} else if !checkOnly {
-		if _, err := resolveExternalMediaTool("ffmpeg"); err != nil {
+		if err := ensureFFmpeg(r.Context()); err != nil {
 			return nil, bad("请安装 FFmpeg 并重启客户端后再合成")
 		}
 		defer s.Emit("novel_video_progress", map[string]any{"batchId": b.ID, "topicId": it.ID, "done": true})

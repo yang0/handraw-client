@@ -1535,9 +1535,12 @@ func renderMotionComicMP4(
 	tl *NovelVideoTimeline,
 	onProgress func(pct int, stage string),
 ) error {
+	if err := ensureFFmpeg(ctx); err != nil {
+		return fmt.Errorf("未检测到本机 ffmpeg，无法压制 MP4 视频：%w", err)
+	}
 	ff, err := resolveExternalMediaTool("ffmpeg")
 	if err != nil {
-		return fmt.Errorf("未检测到本机 ffmpeg，无法压制 MP4 视频：%w", err)
+		return fmt.Errorf("FFmpeg 安装后仍不可用：%w", err)
 	}
 	if len(tl.Shots) == 0 {
 		return fmt.Errorf("视频时间轴中没有可用分镜")

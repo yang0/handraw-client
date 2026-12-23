@@ -23,8 +23,8 @@ import (
 )
 
 const (
-	defaultVolcArkAudioURL   = "https://ark.cn-beijing.volces.com/api/v3/contents/generations"
-	defaultSeedAudioModelID  = "doubao-seed-audio-1-5-261128"
+	defaultVolcArkAudioURL  = "https://ark.cn-beijing.volces.com/api/v3/contents/generations"
+	defaultSeedAudioModelID = "doubao-seed-audio-1-5-261128"
 )
 
 // resolveVolcArkAPIKey resolves the Volcengine Ark API key used by Doubao-Seed-Audio-1.5:
@@ -1051,8 +1051,11 @@ func alignTimelineToSeedAudioCharTimings(tl *NovelVideoTimeline, chars []seedAud
 // (door crash, pipe slam, sword draw) trigger subtle frame-accurate visual pulses!
 func extractAudioImpactEnvelope(ctx context.Context, audioPath string, fps, totalFrames int) []float32 {
 	out := make([]float32, maxInt(1, totalFrames))
+	if err := ensureFFmpeg(ctx); err != nil || strings.TrimSpace(audioPath) == "" || fps <= 0 || totalFrames <= 0 {
+		return out
+	}
 	ff, err := resolveExternalMediaTool("ffmpeg")
-	if err != nil || strings.TrimSpace(audioPath) == "" || fps <= 0 || totalFrames <= 0 {
+	if err != nil {
 		return out
 	}
 	sr := 16000

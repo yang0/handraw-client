@@ -63,9 +63,12 @@ func exportComicRate(ctx context.Context, tl *NovelVideoTimeline, base string, r
 	if source == "" {
 		return nil, bad("原文件已变化，请重新打开配音与视频")
 	}
+	if err := ensureFFmpeg(ctx); err != nil {
+		return nil, bad(err.Error())
+	}
 	ff, err := resolveExternalMediaTool("ffmpeg")
 	if err != nil {
-		return nil, bad("请安装 FFmpeg 并重启客户端后再调速")
+		return nil, bad("FFmpeg 安装后仍不可用，请重试")
 	}
 	dir := filepath.Dir(base)
 	if err = os.MkdirAll(dir, 0755); err != nil {

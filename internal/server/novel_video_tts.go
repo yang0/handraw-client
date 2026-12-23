@@ -118,20 +118,20 @@ type NovelVideoConfig struct {
 	NarratorVoicePrompt  string  `json:"narratorVoicePrompt,omitempty"`  // AI 设计或自定义的旁白声线描述（#348）
 	NarratorAuditionLine string  `json:"narratorAuditionLine,omitempty"` // 旁白试听示例句（#348）
 	NarratorSpeed        float64 `json:"narratorSpeed,omitempty"`        // 默认 1.08 (短视频叙事节奏紧凑自然)
-	DialogueEnabled  bool    `json:"dialogueEnabled"`            // 多角色台词交错演播
-	PresentationMode string  `json:"presentationMode,omitempty"` // webtoon_cinema (默认: 60fps 2.5D条漫长卷) | page_spotlight (整幅稳态演播)
-	SpotlightMode    string  `json:"spotlightMode,omitempty"`    // auto | soft_sweep | off
-	BGMMood          string  `json:"bgmMood,omitempty"`          // auto (默认: AI 导演按题材剧情自由配器) | palace_suspense | epic_tension | warm_melancholy | mystery_night | custom | none
-	BGMPrompt        string  `json:"bgmPrompt,omitempty"`        // 可选：用户手写自然语言配乐风格描述（不限流派乐器，#351）
-	CustomBGMPath    string  `json:"customBgmPath,omitempty"`    // 自选本地音乐文件
-	BGMVolume        float64 `json:"bgmVolume,omitempty"`        // 0.0 ~ 1.0 (默认 0.24)
-	SFXEnabled       bool    `json:"sfxEnabled"`                 // 翻页/悬念重音点睛音效
-	AtmosphereMode   string  `json:"atmosphereMode,omitempty"`   // auto | snow | rain | embers | candle | dust | none
-	SubtitleStyle    string  `json:"subtitleStyle,omitempty"`    // none (默认: 不烧录字幕，保留原漫文字) | cinema_safe | minimal
-	ScriptModelRef   string  `json:"scriptModelRef,omitempty"`   // 台词节拍拆解文字模型
-	FPS              int     `json:"fps,omitempty"`              // 默认 60
-	Width            int     `json:"width,omitempty"`            // 默认 1080
-	Height           int     `json:"height,omitempty"`           // 默认 1920
+	DialogueEnabled      bool    `json:"dialogueEnabled"`                // 多角色台词交错演播
+	PresentationMode     string  `json:"presentationMode,omitempty"`     // webtoon_cinema (默认: 60fps 2.5D条漫长卷) | page_spotlight (整幅稳态演播)
+	SpotlightMode        string  `json:"spotlightMode,omitempty"`        // auto | soft_sweep | off
+	BGMMood              string  `json:"bgmMood,omitempty"`              // auto (默认: AI 导演按题材剧情自由配器) | palace_suspense | epic_tension | warm_melancholy | mystery_night | custom | none
+	BGMPrompt            string  `json:"bgmPrompt,omitempty"`            // 可选：用户手写自然语言配乐风格描述（不限流派乐器，#351）
+	CustomBGMPath        string  `json:"customBgmPath,omitempty"`        // 自选本地音乐文件
+	BGMVolume            float64 `json:"bgmVolume,omitempty"`            // 0.0 ~ 1.0 (默认 0.24)
+	SFXEnabled           bool    `json:"sfxEnabled"`                     // 翻页/悬念重音点睛音效
+	AtmosphereMode       string  `json:"atmosphereMode,omitempty"`       // auto | snow | rain | embers | candle | dust | none
+	SubtitleStyle        string  `json:"subtitleStyle,omitempty"`        // none (默认: 不烧录字幕，保留原漫文字) | cinema_safe | minimal
+	ScriptModelRef       string  `json:"scriptModelRef,omitempty"`       // 台词节拍拆解文字模型
+	FPS                  int     `json:"fps,omitempty"`                  // 默认 60
+	Width                int     `json:"width,omitempty"`                // 默认 1080
+	Height               int     `json:"height,omitempty"`               // 默认 1920
 }
 
 func NormalizeNovelVideoConfig(in NovelVideoConfig) NovelVideoConfig {
@@ -245,26 +245,26 @@ type NovelReadingBand struct {
 }
 
 type NovelVideoShot struct {
-	Index           int                   `json:"index"`
-	SlideIndex      int                   `json:"slideIndex"`
-	Role            string                `json:"role,omitempty"`            // cover | body | climax | cliffhanger
-	VisualKind      string                `json:"visualKind,omitempty"`      // cover | comic_panel | quote_card | world_map | cliffhanger
-	Layout          string                `json:"layout,omitempty"`          // SB-002 | SC-008 ...
-	ImagePath       string                `json:"imagePath"`                 // source slide image
-	CameraPreset    string                `json:"cameraPreset"`              // transition/stage mode: scroll_glide | page_curl | comic_slash | ink_dissolve | flash_cut
+	Index             int                     `json:"index"`
+	SlideIndex        int                     `json:"slideIndex"`
+	Role              string                  `json:"role,omitempty"`              // cover | body | climax | cliffhanger
+	VisualKind        string                  `json:"visualKind,omitempty"`        // cover | comic_panel | quote_card | world_map | cliffhanger
+	Layout            string                  `json:"layout,omitempty"`            // SB-002 | SC-008 ...
+	ImagePath         string                  `json:"imagePath"`                   // source slide image
+	CameraPreset      string                  `json:"cameraPreset"`                // transition/stage mode: scroll_glide | page_curl | comic_slash | ink_dissolve | flash_cut
 	SpotlightMode     string                  `json:"spotlightMode,omitempty"`     // auto | soft_sweep | off
 	SceneFoley        string                  `json:"sceneFoley,omitempty"`        // 场景环境与动作拟音提示（供 Seed-Audio-1.5 生成真实拟音，#342）
 	OnScreenDialogues []SlideOnScreenDialogue `json:"onScreenDialogues,omitempty"` // 画面对白气泡原文（声画强对齐 #367）
 	OnScreenSFX       []string                `json:"onScreenSfx,omitempty"`       // 画面音效拟声词（声画强对齐 #367）
 	ReadingBands      []NovelReadingBand      `json:"readingBands,omitempty"`      // full-width horizontal reading tiers [0..1] for spotlight guide
-	Atmosphere      string                `json:"atmosphere"`                // snow | rain | embers | candle | dust | none
-	ImpactFlash     bool                  `json:"impactFlash,omitempty"`     // subtle warm film flash at climax entry
-	PanelCount      int                   `json:"panelCount,omitempty"`      // detected horizontal reading tiers on this slide
-	CameraKeyframes []NovelCameraKeyframe `json:"cameraKeyframes,omitempty"` // legacy compatibility
-	Beats           []NovelAudioBeat      `json:"beats"`                     // narrator + character voice beats within this shot
-	StartMs         int                   `json:"startMs"`                   // global start ms
-	EndMs           int                   `json:"endMs"`                     // global end ms
-	DurationMs      int                   `json:"durationMs"`                // EndMs - StartMs
+	Atmosphere        string                  `json:"atmosphere"`                  // snow | rain | embers | candle | dust | none
+	ImpactFlash       bool                    `json:"impactFlash,omitempty"`       // subtle warm film flash at climax entry
+	PanelCount        int                     `json:"panelCount,omitempty"`        // detected horizontal reading tiers on this slide
+	CameraKeyframes   []NovelCameraKeyframe   `json:"cameraKeyframes,omitempty"`   // legacy compatibility
+	Beats             []NovelAudioBeat        `json:"beats"`                       // narrator + character voice beats within this shot
+	StartMs           int                     `json:"startMs"`                     // global start ms
+	EndMs             int                     `json:"endMs"`                       // global end ms
+	DurationMs        int                     `json:"durationMs"`                  // EndMs - StartMs
 }
 
 type NovelVideoTimeline struct {
@@ -378,6 +378,18 @@ var reCmdWrappedExe = regexp.MustCompile(`(?i)"([^"]+\.exe)"`)
 // unwrapping .cmd/.bat shims (such as npm ffmpeg-static wrappers) to the real .exe
 // so subprocesses run directly without cmd.exe argument-quoting hazards or console flashes.
 func resolveExternalMediaTool(toolName string) (string, error) {
+	// Prefer the per-user runtime directory so an installed media tool survives client updates.
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		for _, dir := range []string{filepath.Join(appdir.Root(), "runtime", "ffmpeg"), filepath.Join(appdir.Root(), "runtime", "ffmpeg", "bin")} {
+			candidate := filepath.Join(dir, toolName)
+			if runtime.GOOS == "windows" {
+				candidate += ".exe"
+			}
+			if st, statErr := os.Stat(candidate); statErr == nil && !st.IsDir() {
+				return candidate, nil
+			}
+		}
+	}
 	p, err := exec.LookPath(toolName)
 	if err != nil {
 		return "", err
