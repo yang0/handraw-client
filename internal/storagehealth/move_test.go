@@ -130,6 +130,15 @@ func TestRootMissing(t *testing.T) {
 }
 
 func TestSwitchToDir(t *testing.T) {
+	canon := func(p string) string {
+		t.Helper()
+		resolved, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			t.Fatalf("EvalSymlinks(%q): %v", p, err)
+		}
+		return filepath.Clean(resolved)
+	}
+
 	// 1. Plain parent -> creates <parent>\handraw-client
 	parent := t.TempDir()
 	var pinned string
@@ -140,7 +149,7 @@ func TestSwitchToDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SwitchToDir plain parent failed: %v", err)
 	}
-	wantPlain := filepath.Join(parent, appdir.AppName)
+	wantPlain := filepath.Join(canon(parent), appdir.AppName)
 	if !strings.EqualFold(dst, wantPlain) || !strings.EqualFold(pinned, wantPlain) {
 		t.Fatalf("expected %q, got dst=%q pinned=%q", wantPlain, dst, pinned)
 	}
@@ -157,8 +166,9 @@ func TestSwitchToDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SwitchToDir named dir failed: %v", err)
 	}
-	if !strings.EqualFold(dst, named) || !strings.EqualFold(pinned, named) {
-		t.Fatalf("expected %q without nesting, got dst=%q pinned=%q", named, dst, pinned)
+	wantNamed := canon(named)
+	if !strings.EqualFold(dst, wantNamed) || !strings.EqualFold(pinned, wantNamed) {
+		t.Fatalf("expected %q without nesting, got dst=%q pinned=%q", wantNamed, dst, pinned)
 	}
 
 	// 3. Directory already containing existing app data -> reused directly
@@ -176,8 +186,9 @@ func TestSwitchToDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SwitchToDir existing backup failed: %v", err)
 	}
-	if !strings.EqualFold(dst, backup) || !strings.EqualFold(pinned, backup) {
-		t.Fatalf("expected existing data dir %q reused directly, got dst=%q pinned=%q", backup, dst, pinned)
+	wantBackup := canon(backup)
+	if !strings.EqualFold(dst, wantBackup) || !strings.EqualFold(pinned, wantBackup) {
+		t.Fatalf("expected existing data dir %q reused directly, got dst=%q pinned=%q", wantBackup, dst, pinned)
 	}
 
 	// 4. Reject empty / relative / file targets
