@@ -64,16 +64,22 @@ type PersonaProfile struct {
 type NovelCharacterLook struct {
 	AssetReview
 	ChapterKeys  []string          `json:"chapterKeys,omitempty"`
-	ID           string            `json:"id"`                     // look_1, look_2...
-	Label        string            `json:"label"`                  // 如 "十岁山村·粗布短褂" / "十四岁七玄门·青衫" / "夜行黑斗篷"
-	StyleID      string            `json:"styleId,omitempty"`      // 可选：该造型生成时对应的画风编号（支持一角多画风，#649）
-	StylePinned  bool              `json:"stylePinned,omitempty"`
-	PeriodTag    string            `json:"periodTag,omitempty"`    // 适用时期或场景说明 (#331)
+	ID           string            `json:"id"`                    // look_1, look_2...
+	Label        string            `json:"label"`                 // 如 "十岁山村·粗布短褂" / "十四岁七玄门·青衫" / "夜行黑斗篷"
+	StyleID      string            `json:"styleId,omitempty"`     // 空值跟随默认画风
+	StylePinned  bool              `json:"stylePinned,omitempty"` // 显式选择，与旧版自动填充区分
+	PeriodTag    string            `json:"periodTag,omitempty"`   // 适用时期或场景说明 (#331)
+	Age          string            `json:"age,omitempty"`
+	BaseAge      string            `json:"baseAge,omitempty"`
+	Identity     string            `json:"identity,omitempty"`     // 该造型对应的身份/职业语境
+	OutfitScene  string            `json:"outfitScene,omitempty"`  // 该造型的着装场景
 	Appearance   string            `json:"appearance"`             // 该时期/造型完整静态外貌与服饰描述
 	VoiceID      string            `json:"voiceId,omitempty"`      // 可选：该造型专属配音音色 ID（留空则共用角色主声线，#355）
 	VoicePrompt  string            `json:"voicePrompt,omitempty"`  // 可选：该造型专属声线描述（如跨年龄段成长/变身，留空共用主声线，#355）
 	AuditionLine string            `json:"auditionLine,omitempty"` // 可选：该造型专属试听台词 (#355)
 	LockBaseRef  bool              `json:"lockBaseRef,omitempty"`  // 生成新造型定妆图时默认参考母版锁五官 (#331)
+	IsBaseModel  bool              `json:"isBaseModel,omitempty"`  // 素模锁头基准造型：纯白极简打底衣裤，仅锁头部/骨相/体型，不参与章节出场 (#732)
+	BaseRole     string            `json:"baseRole,omitempty"`     // "" | "master"（全龄基准正视图）| "age"（单龄素模四视图）(#747, #758)
 	DeriveMode   string            `json:"deriveMode,omitempty"`   // lock_face | lock_outfit | age_shift | state_variant | independent (#681)
 	SourceLookID string            `json:"sourceLookId,omitempty"` // 参考母版造型 ID，留空默认取首套主造型 (#681)
 	RefSpecs     []generateItemRef `json:"refSpecs,omitempty"`     // 该造型专属定妆基准图
@@ -216,6 +222,7 @@ type NovelBible struct {
 	NarratorVoiceID      string                 `json:"narratorVoiceId,omitempty"`      // independent narrator Seed-TTS-2.0 fallback ID (#349)
 	NarratorVoicePrompt  string                 `json:"narratorVoicePrompt,omitempty"`  // independent narrator Seed-Audio-1.5 natural-language voice prompt (#349)
 	NarratorAuditionLine string                 `json:"narratorAuditionLine,omitempty"` // narrator audition line (#349)
+	ShotLookNotes        []string               `json:"shotLookNotes,omitempty"`        // scene and line choices from the manuscript reader
 	LookDirectives       []ChapterLookDirective `json:"lookDirectives,omitempty"`       // per-chapter approved look directives & mid-chapter switches (#373)
 	Characters           []NovelCharacter       `json:"characters"`
 	Props                []NovelProp            `json:"props"`
@@ -230,7 +237,7 @@ type SlideOnScreenDialogue struct {
 }
 
 type BatchSlidePlan struct {
-	ThemeEdited       bool                    `json:"themeEdited,omitempty"` // reviewer's per-slide text takes precedence over the manuscript
+	ThemeEdited       bool                    `json:"themeEdited,omitempty"`    // reviewer's per-slide text takes precedence over the manuscript
 	PromptOverride    string                  `json:"promptOverride,omitempty"` // user-edited composition, independent of the script and theme
 	Index             int                     `json:"index"`
 	Role              string                  `json:"role,omitempty"`       // cover | body | summary | cliffhanger
@@ -754,11 +761,17 @@ func NormalizeNovelBibleWithCaps(nb *NovelBible, maxChars, maxProps, maxScenes i
 			normLooks = append(normLooks, NovelCharacterLook{
 				AssetReview: lk.AssetReview, ChapterKeys: lk.ChapterKeys,
 				DeriveMode: lk.DeriveMode, SourceLookID: lk.SourceLookID,
+				IsBaseModel:  lk.IsBaseModel,
+				BaseRole:     strings.TrimSpace(lk.BaseRole),
 				ID:           lID,
 				Label:        lLbl,
 				StyleID:      strings.TrimSpace(lk.StyleID),
 				StylePinned:  lk.StylePinned && strings.TrimSpace(lk.StyleID) != "",
 				PeriodTag:    strings.TrimSpace(lk.PeriodTag),
+				Age:          strings.TrimSpace(lk.Age),
+				BaseAge:      strings.TrimSpace(lk.BaseAge),
+				Identity:     strings.TrimSpace(lk.Identity),
+				OutfitScene:  strings.TrimSpace(lk.OutfitScene),
 				Appearance:   lApp,
 				VoiceID:      strings.TrimSpace(lk.VoiceID),
 				VoicePrompt:  strings.TrimSpace(lk.VoicePrompt),
@@ -1240,7 +1253,7 @@ func (sc novelScript) slideAssets(bible *NovelBible, sl BatchSlidePlan, idx int,
 			if sceneVarLabel != "" {
 				scTitle += " · " + sceneVarLabel
 			}
-			anchorLines = append(anchorLines, fmt.Sprintf("- 所在场景「%s」：%s", scTitle, sceneDesc))
+			anchorLines = append(anchorLines, fmt.Sprintf("- 场景（如果主题中有非当下的脑补情节请自行完善）：%s｜地点设定：%s", scTitle, sceneDesc))
 		}
 	}
 	if NormalizeNovelPOV(bible.NarrativePOV) == "first_person" && len(anchorLines) > 0 {
@@ -1813,7 +1826,7 @@ var (
 // Supported line formats:
 //   - "选题内容 | 6"
 //   - "选题内容 | 6 | FA-002"
-//   - "选题内容\t6\tFA-002"
+//   - "选题内容	6	FA-002"
 //   - "选题内容 (6图)" / "选题内容，6张"
 //   - "选题内容" (uses header default_count or fallback defaultCount)
 func ParseTopicsText(raw string, defaultCount int) ([]BatchTopicItem, TopicsTextMeta) {
@@ -1860,8 +1873,8 @@ func ParseTopicsText(raw string, defaultCount int) ([]BatchTopicItem, TopicsText
 		var cols []string
 		if strings.Contains(normalizedSep, "|") {
 			cols = strings.Split(normalizedSep, "|")
-		} else if strings.Contains(normalizedSep, "\t") {
-			cols = strings.Split(normalizedSep, "\t")
+		} else if strings.Contains(normalizedSep, "	") {
+			cols = strings.Split(normalizedSep, "	")
 		} else {
 			cols = []string{normalizedSep}
 		}
