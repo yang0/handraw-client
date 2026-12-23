@@ -18,6 +18,10 @@ type scannedAssetLook struct {
 	ChapterKeys  []string `json:"chapterKeys,omitempty"`
 	Label        string   `json:"label"`
 	PeriodTag    string   `json:"periodTag,omitempty"`
+	Age          string   `json:"age,omitempty"`
+	BaseAge      string   `json:"baseAge,omitempty"`
+	Identity     string   `json:"identity,omitempty"`
+	OutfitScene  string   `json:"outfitScene,omitempty"`
 	Appearance   string   `json:"appearance"`
 	LockBaseRef  *bool    `json:"lockBaseRef,omitempty"` // default true for extra looks
 	FirstChapter string   `json:"firstChapter,omitempty"`
@@ -285,6 +289,14 @@ func (s *Server) novelStudioAssetScanStart(_ http.ResponseWriter, r *http.Reques
 	}
 	go func() {
 		defer cancel()
+		if strings.TrimSpace(curEra) == "" || strings.TrimSpace(curWorld) == "" {
+			if bm := s.ensureNovelArtBible(ctx, projAbs, body.ModelRef); bm != nil {
+				curGenre = firstStr(curGenre, bm.Genre)
+				curEra = firstStr(curEra, bm.EraSpec)
+				curWorld = firstStr(curWorld, bm.WorldSetting)
+				m = bm
+			}
+		}
 		s.runTwoPhaseAssetScan(ctx, twoPhaseScanParams{
 			projAbs:         projAbs,
 			adaptation:      adaptation,

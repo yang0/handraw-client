@@ -123,16 +123,17 @@ def test_review_studio():
         page.evaluate("pending.shift()(reply({error:'测试失败'},500))")
         expect(busy).to_have_count(0)
         assert page.evaluate("position()") == start
-        # Editing should not open a second dialog or overwrite the script.
+        # Editing opens the spacious dual-pane stacked editor without overwriting the script (#823).
         original = current.locator("textarea").input_value()
         current.get_by_text("编辑提示词").click()
-        field = current.get_by_label("P14 出图提示词")
+        editor_modal = page.locator("dialog.xhs-prompt-editor-modal[open]")
+        expect(editor_modal).to_be_visible()
+        field = editor_modal.get_by_label("P14 出图提示词")
         expect(field).to_be_focused(timeout=4000)
         expect(field).to_have_value("画面以远处的船为主，人物立在岸边。")
-        assert page.evaluate("position()") == start
         edited = "清晨码头，近景是打在船舷上的浪花。"
         field.fill(edited)
-        current.get_by_text("重出这张").click()
+        editor_modal.get_by_role("button", name="保存并出图").click()
         expect(busy).to_be_visible()
         page.wait_for_function("lastPath.endsWith('/ep14/slides/13/generate')", timeout=4000)
         assert page.evaluate("detail.batch.items[14].planSlides[13].promptOverride") == edited
@@ -140,14 +141,18 @@ def test_review_studio():
         assert page.evaluate("detail.batch.items[14].planSlides.filter(sl=>sl.promptOverride).length") == 1
         page.evaluate("pending.shift()(reply({error:'模拟出图失败'},500))")
         expect(busy).to_have_count(0)
+        expect(current.locator(".xhs-studio-override-snippet")).to_contain_text(edited)
+        current.get_by_text("编辑提示词").click()
+        expect(editor_modal).to_be_visible()
         expect(field).to_have_value(edited)
         field.press("Control+Enter")
         expect(busy).to_be_visible()
+        page.wait_for_function("pending.length > 0", timeout=4000)
         page.evaluate("pending.shift()(reply({batch:detail.batch,image:detail.images.im13}))")
         expect(busy).to_have_count(0)
-        expect(field).to_have_value(edited)
+        expect(current.locator(".xhs-studio-override-snippet")).to_contain_text(edited)
         assert page.evaluate("position()") == start
-        current.get_by_text("恢复自动").click()
+        current.get_by_role("button", name="恢复自动").click()
         expect(current.locator("textarea")).to_have_value(original)
         page.keyboard.press("Control+s")
         page.wait_for_function("!detail.batch.items[14].planSlides[13].promptOverride", timeout=4000)
@@ -155,7 +160,7 @@ def test_review_studio():
         current.locator("textarea").fill(revised)
         current.get_by_text("编辑提示词").click()
         expect(field).to_have_value("主题：" + revised)
-        current.get_by_text("重出这张").click()
+        editor_modal.get_by_role("button", name="保存并出图").click()
         expect(busy).to_be_visible()
         page.wait_for_function("detail.batch.items[14].planSlides[13].themeEdited && pending.length")
         assert page.evaluate("detail.batch.items[14].planSlides[13].theme") == revised
@@ -163,7 +168,6 @@ def test_review_studio():
         assert not page.evaluate("detail.batch.items[14].planSlides[13].promptOverride")
         page.evaluate("pending.shift()(reply({batch:detail.batch,image:detail.images.im13}))")
         expect(busy).to_have_count(0)
-        current.get_by_text("恢复自动").click()
         expect(current.locator("textarea")).to_have_value(revised)
         page.get_by_text("重出本篇全图").click()
         page.evaluate("""() => {
@@ -221,6 +225,45 @@ def test_review_studio():
         expect(modal).to_have_count(0)
         expect(current.locator("textarea")).to_have_value("ep14 新分镜 13")
         assert page.evaluate("pending.length === 0")
+
+        # Progressive Storyboard Controls & Slide Lock Partial Replan (#835)
+        current.locator(".xhs-slide-lock-btn").click()
+        expect(current).to_have_class("xhs-studio-slide-card is-locked")
+        expect(current.locator(".xhs-slide-locked-pill")).to_be_visible()
+        action.click()
+        expect(modal).to_contain_text("保留已锁定的 1 镜")
+        modal.get_by_text("纯漫画分镜").click()
+        modal.locator(".sb-adv-toggle").click()
+        expect(modal.locator(".sb-adv-body")).to_be_visible()
+        modal.locator(".sb-adv-body").get_by_text("少一点").click()
+        modal.locator(".sb-adv-body").get_by_text("少字气泡").click()
+        modal.get_by_label("调整要求").fill("冷青雨夜电影打光")
+        modal.get_by_text("开始规划").click()
+        assert page.evaluate("""
+          lastPath.endsWith('/test/replan')
+          && lastBody.preserveLocked === true
+          && Array.isArray(lastBody.lockedSlides?.ep14) && lastBody.lockedSlides.ep14.includes(13)
+          && lastBody.formatStrategy === 'comic_storyboard'
+          && lastBody.episodeCounts?.ep14 === 14
+          && lastBody.storyboardStrategy?.textDensity === 'minimal'
+          && lastBody.direction === '冷青雨夜电影打光'
+          && pending.length === 1
+        """)
+        page.evaluate("pending.shift()(reply({stopped:true}))")
+        expect(modal).to_have_count(0)
+
+        # Batch prompt patch modal sends slideIndices + skipLocked=true (#835)
+        page.get_by_role("button", name="✨ 批量改提示词").click()
+        patch_modal = page.locator("dialog.modal-replan-all[open]")
+        expect(patch_modal).to_be_visible()
+        patch_modal.locator("textarea").fill("统一改为黄昏逆光")
+        patch_modal.get_by_role("button", name="✨ 开始批量微调").click()
+        page.wait_for_function("lastPath.endsWith('/ep14/slides/batch-patch') && pending.length === 1", timeout=4000)
+        assert page.evaluate("lastBody.skipLocked === true && lastBody.instruction === '统一改为黄昏逆光' && !lastBody.slideIndices.includes(13)")
+        page.evaluate("pending.shift()(reply({batch:detail.batch,stats:detail.stats,updatedCount:19}))")
+        expect(patch_modal).to_have_count(0)
+        current.locator(".xhs-slide-lock-btn").click()
+
         # The director has one entry. It fills gaps unless the user explicitly selects overwrite.
         page.get_by_role("button", name="← 返回画布").click()
         page.evaluate("""async () => {

@@ -370,6 +370,66 @@ func TestNovelScriptSceneTextFallbackWhenImageMissing(t *testing.T) {
 	}
 }
 
+func TestStabilizeIntraSceneLooksPreservesRealTransitions(t *testing.T) {
+	bible := NormalizeNovelBible(&NovelBible{
+		Characters: []NovelCharacter{
+			{
+				ID:           "ren",
+				Name:         "任雁行",
+				ActiveLookID: "look_robe",
+				Looks: []NovelCharacterLook{
+					{ID: "look_robe", Label: "明光铠外罩素袍"},
+					{ID: "look_armor", Label: "明光铠"},
+					{ID: "look_boy", Label: "明光铠少年"},
+				},
+			},
+		},
+	})
+
+	// Case 1: Isolated A -> B -> A -> C -> A flickers inside the same scene MUST be smoothed.
+	flicker := []BatchSlidePlan{
+		{Index: 0, SceneID: "sc1", CharacterIDs: []string{"ren"}, Theme: "城楼上并肩说话"},
+		{Index: 1, SceneID: "sc1", CharacterIDs: []string{"ren"}, CharacterLooks: map[string]string{"ren": "look_armor"}, Theme: "护宫时伤了好几处，他笑嘻嘻挂上花球"},
+		{Index: 2, SceneID: "sc1", CharacterIDs: []string{"ren"}, Theme: "我瞥了眼淡笑"},
+		{Index: 3, SceneID: "sc1", CharacterIDs: []string{"ren"}, CharacterLooks: map[string]string{"ren": "look_boy"}, Theme: "三月头上没肯好好开花"},
+		{Index: 4, SceneID: "sc1", CharacterIDs: []string{"ren"}, Theme: "等情势平稳我让人重建清河宫"},
+	}
+	stabilizeIntraSceneLooks(flicker, bible)
+	for i, sl := range flicker {
+		if got := resolveCharacterLookForSlide(bible.Characters[0], sl, nil).ID; got != "look_robe" {
+			t.Fatalf("slide %d flicker was not smoothed: got %q", i, got)
+		}
+	}
+
+	// Case 2: Genuine sticky mid-scene transition (A -> A -> B -> B) MUST be preserved!
+	sticky := []BatchSlidePlan{
+		{Index: 0, SceneID: "sc1", CharacterIDs: []string{"ren"}, Theme: "城楼初见"},
+		{Index: 1, SceneID: "sc1", CharacterIDs: []string{"ren"}, Theme: "警钟骤响"},
+		{Index: 2, SceneID: "sc1", CharacterIDs: []string{"ren"}, CharacterLooks: map[string]string{"ren": "look_armor"}, Theme: "他一把脱下外罩素袍露出明光铠"},
+		{Index: 3, SceneID: "sc1", CharacterIDs: []string{"ren"}, CharacterLooks: map[string]string{"ren": "look_armor"}, Theme: "拔刀迎敌"},
+	}
+	stabilizeIntraSceneLooks(sticky, bible)
+	if resolveCharacterLookForSlide(bible.Characters[0], sticky[2], nil).ID != "look_armor" ||
+		resolveCharacterLookForSlide(bible.Characters[0], sticky[3], nil).ID != "look_armor" {
+		t.Fatalf("genuine mid-scene transition was wrongly overwritten: %+v", sticky)
+	}
+
+	// Case 3: Explicit [用户指定] override MUST NEVER be smoothed even if isolated.
+	bibleWithUser := NormalizeNovelBible(&NovelBible{
+		Characters:    bible.Characters,
+		ShotLookNotes: []string{"第10行：任雁行(ren) → 明光铠(look_armor) [用户指定]"},
+	})
+	userPinned := []BatchSlidePlan{
+		{Index: 0, SceneID: "sc1", CharacterIDs: []string{"ren"}, Theme: "一"},
+		{Index: 1, SceneID: "sc1", CharacterIDs: []string{"ren"}, CharacterLooks: map[string]string{"ren": "look_armor"}, Theme: "二"},
+		{Index: 2, SceneID: "sc1", CharacterIDs: []string{"ren"}, Theme: "三"},
+	}
+	stabilizeIntraSceneLooks(userPinned, bibleWithUser)
+	if resolveCharacterLookForSlide(bibleWithUser.Characters[0], userPinned[1], nil).ID != "look_armor" {
+		t.Fatalf("user-specified look was wrongly smoothed")
+	}
+}
+
 func TestBuildPromptReturnsNovelSceneFallbackWithoutPollutingEditable(t *testing.T) {
 	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
 	layouts := `[{"id":"SB-002","category":"comic-storyboard","name":"四格","prompt_zh":"四格漫画。"}]`

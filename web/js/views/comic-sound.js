@@ -1,6 +1,7 @@
 import { api, el, localImg, onEvent, showStackedModal, toast } from "../api.js";
+import { characterAudition } from "./character-audition.js";
 import { revealWorkPath } from "../lightbox.js";
-import { NOVEL_VIDEO_VOICES as voices, aiDesignNovelVoices } from "./canvas-novel-video.js";
+import { NOVEL_VIDEO_VOICES as voices } from "./canvas-novel-video.js";
 
 const base = "/api/canvas/novel/video/";
 const button = (text, onClick, style = "") => el("button", { type: "button", class: "btn btn-sm " + style, onClick }, text);
@@ -9,7 +10,6 @@ const voiceName = id => voices.find(v => v.id === id)?.name || id || "自动选�
 const note = text => el("small", { class: "cs-note" }, text);
 const request = (path, data) => api("POST", base + path, data);
 const busyChapters = new Map();
-
 const VOLC_AUDIO_DOCS_URL = "https://docs.volcengine.com/docs/ark/seed-audio-1-5?lang=zh";
 
 function volcAudioDocsLink(label = "查看开通文档") {
@@ -40,121 +40,208 @@ function makePanel(title) {
   const status = el("div", { class: "cs-feedback", "aria-live": "polite" });
   const result = el("div", { class: "cs-result" });
   const footer = el("div", { class: "cs-actions" });
-  const key = el("input", { type: "password", class: "input", autocomplete: "off", placeholder: "豆包语音 API Key", "aria-label": "豆包语音 API Key" });
-  const settings = el("details", { class: "cs-settings" },
-    el("summary", null, "火山引擎 · 豆包语音 Seed-TTS 2.0"),
-    el("div", { class: "cs-row" }, key, button("保存密钥", () => run("正在保存", async () => {
-      if (!key.value.trim()) throw new Error("请输入豆包语音 API Key");
-      const env = await request("secret", { apiKey: key.value.trim() });
-      if (!env.ttsConfigured) throw new Error("未能保存密钥，请重试");
+  function keyField(ark) {
+    const name = ark ? "火山方舟" : "豆包语音";
+    const key = el("input", { type: "password", class: "input", autocomplete: "off",
+      placeholder: name + " API Key", "aria-label": name + " API Key" });
+    const row = el("div", { class: "cs-row" }, key, button("保存密钥", () => run("正在保存", async () => {
+      if (!key.value.trim()) throw new Error("请输入" + name + " API Key");
+      const env = await request("secret", { [ark ? "arkApiKey" : "apiKey"]: key.value.trim() });
+      if (!env[ark ? "arkConfigured" : "ttsConfigured"]) throw new Error("未能保存密钥，请重试");
       key.value = "";
       settings.open = false;
-      toast("豆包语音已配置");
-    }))), note("使用语音服务的 VOLC_API_KEY。试听和配音可能产生服务费用。"),
-    el("div", { class: "cs-note cs-provider-note" },
-      "火山方舟 Seed-Audio-1.5 · 配音合成约 1 元/分钟 · ", volcAudioDocsLink()));
-  const dlg = showStackedModal(title, el("div", { class: "cs-panel" }, content, settings, status, result), [footer], { className: "comic-sound" });
+      toast(name + "已配置");
+    })));
+    return row;
+  }
+  const arkKey = keyField(true), ttsKey = keyField(false);
+  const settings = el("details", { class: "cs-settings" },
+    el("summary", null, "语音服务设置"), arkKey, ttsKey);
+  function showKeys(ark, tts) {
+    arkKey.hidden = !ark;
+    ttsKey.hidden = !tts;
+    settings.firstChild.textContent = ark && tts ? "语音服务设置" : ark ? "火山方舟 · Seed-Audio 1.5" : "豆包语音 · Seed-TTS 2.0";
+  }
+  const panel = el("section", { class: "cs-panel" }, content, status, result, settings);
+  const dlg = title ? showStackedModal(title, panel, [footer], { className: "comic-sound" }) : panel;
+
   const stop = () => dlg.querySelectorAll("audio,video").forEach(player => player.pause());
   dlg.addEventListener("close", stop);
   dlg.addEventListener("play", e => {
     dlg.querySelectorAll("audio,video").forEach(p => { if (p !== e.target) p.pause(); });
   }, true);
-  async function run(label, work) {
+  async function run(label, work, feedback = status) {
     if (dlg.hasAttribute("aria-busy")) return;
     stop();
     const controls = [...dlg.querySelectorAll("button:not(.modal-close):enabled, input:enabled, select:enabled, textarea:enabled")];
     dlg.setAttribute("aria-busy", "true");
     controls.forEach(b => { b.disabled = true; });
     const progress = ink(label);
-    status.replaceChildren(progress);
+    status.replaceChildren();
+    feedback.replaceChildren(progress);
     try {
       await work(progress.lastChild);
-      status.replaceChildren();
+      feedback.replaceChildren();
     } catch (err) {
-      status.replaceChildren(el("span", { role: "alert" }, err.message || "操作失败，请重试"));
+      feedback.replaceChildren(el("span", { role: "alert" }, err.message || "操作失败，请重试"));
     } finally {
       controls.forEach(b => { b.disabled = false; });
       dlg.removeAttribute("aria-busy");
     }
   }
-  async function requireVoice() {
+  async function requireVoice(ark = false, tts = true) {
     const env = await api("GET", base + "config", null, { noCache: true });
-    if (!env.ttsConfigured) {
+    if ((ark && !env.arkConfigured) || (tts && !env.ttsConfigured)) {
       settings.open = true;
-      throw new Error("请先填写上方的豆包语音密钥");
+      throw new Error("请先配置" + (ark && !env.arkConfigured ? "火山方舟" : "豆包语音") + "密钥");
     }
   }
-  function audition(voiceId, text, speed = 1.05, voicePrompt = "", characterName = "") {
-    return run("正在生成试听", async () => {
-      if (voicePrompt) {
-        const env = await api("GET", base + "config", null, { noCache: true });
-        if (!env.arkConfigured) throw new Error("自定义声音描述需要配置火山方舟 API Key");
-      } else await requireVoice();
+  function audition(voiceId, text, speed = 1.05, voicePrompt = "", characterName = "", saveClip) {
+    async function generate(scope) {
+      await requireVoice(!!voicePrompt, !voicePrompt);
       const res = await request("audition", {
-        voiceId, text, speed, voicePrompt, characterName, role: characterName ? "character" : "narrator",
+        ...scope, voiceId, voicePrompt, text, speed, characterName, role: characterName ? "character" : "narrator",
         audioEngine: voicePrompt ? "seed_audio_1_5" : "seed_tts_2_0",
       });
       if (!res.audioPath) throw new Error("试听未返回音频");
-      if (!dlg.open) return;
+      return res;
+    }
+    if (saveClip) return saveClip(generate);
+    return run("正在生成试听", async () => {
+      const res = await generate();
+      if (!result.closest("dialog")?.open) return;
       result.querySelector(".cs-audition")?.remove();
       const audio = el("audio", { class: "cs-audition", controls: true, src: localImg(res.audioPath), "aria-label": "试听" });
       result.prepend(audio);
       await audio.play().catch(() => {});
     });
   }
-  return { dlg, content, status, footer, result, run, requireVoice, audition };
+  return { dlg, content, status, footer, result, run, requireVoice, audition, stop, showKeys };
 }
 
-export function designCharacterVoice(item, save) {
-  const p = makePanel((item.name || "角色") + " · 音色设计");
-  const grid = el("div", { class: "cs-presets", role: "group", "aria-label": "角色音色" });
-  const custom = el("input", { class: "input", placeholder: "自定义 Speaker ID", "aria-label": "自定义 Speaker ID" });
-  const sample = el("textarea", { class: "textarea", rows: 2, maxlength: 120, "aria-label": "试听台词", placeholder: "输入一句台词，听听这个角色的声音" });
-  const desc = el("div", { class: "cs-note" });
-  let voicePrompt = item.voicePrompt || "";
-  sample.value = item.auditionLine || "";
-  function choose(id, prompt = "") {
-    if (custom.value !== id) custom.value = id;
-    voicePrompt = prompt;
-    const preset = voices.find(v => v.id === id);
-    desc.textContent = prompt || preset?.desc || (id ? "使用自定义音色" : "由系统按角色身份自动选声");
-    sample.placeholder = preset?.sampleText || "输入一句试听台词";
-    for (const card of grid.children) card.setAttribute("aria-pressed", String(card.dataset.id === id));
-    p.result.replaceChildren();
-    listen.disabled = !id.trim();
+// Voice settings live in the workbench. Changes use the same save queue as the role profile.
+export function characterVoiceEditor(item, onChange, designVoice, kitId) {
+  const p = makePanel();
+  p.dlg.classList.add("cs-editor");
+  const prompt = el("textarea", {
+    class: "textarea", rows: 3, maxlength: 500, "aria-label": "声音描述",
+    placeholder: "描述年龄感、音高、语气和说话习惯，例如声音偏低，语气平静，句尾收得很轻。",
+  });
+  const id = el("input", { class: "input", autocomplete: "off", "aria-label": "自定义音色 ID",
+    placeholder: "输入火山引擎 Speaker ID" });
+  const sample = el("textarea", { class: "textarea", rows: 2, maxlength: 120, "aria-label": "试听台词",
+    placeholder: "写一句这个角色会说的话" });
+  const defaultLine = "我一直记得，那天的风很轻，天也很蓝。";
+  prompt.value = item.voicePrompt || "";
+  id.value = item.voiceId || "";
+  sample.value = item.auditionLine || defaultLine;
+  let useID = !!id.value;
+  let savedAsID = useID;
+  const field = el("div", { class: "cs-field" });
+  const mode = button("", () => {
+    useID = !useID;
+    paintMode();
+    // Switching to an empty field is exploratory. Only persist an actual edit.
+    if (current().value.trim()) updateVoice();
+  }, "cs-mode");
+  const listen = button("试听", () => {
+    const text = sample.value.trim() || defaultLine;
+    p.audition(useID ? id.value.trim() : "", text, 1.05,
+      useID ? "" : prompt.value.trim(), item.name, saveClip);
+  }, "btn-primary");
+  const label = el("strong");
+  const hint = el("input", { class: "input", maxlength: 160, autocomplete: "off",
+    "aria-label": "音色要求", placeholder: "留空由 AI 设计，或写下偏好，如语速慢一点" });
+  const feedback = el("div", { class: "cs-feedback", "aria-live": "polite" });
+  const receipt = el("div", { class: "cs-receipt", role: "status" });
+  const wand = button("", () => expand(designer.hidden), "cs-wand");
+  wand.title = "AI 设计音色";
+  wand.setAttribute("aria-label", wand.title);
+  wand.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m3 18 10-10 3 3L6 21q-1 1-3-1t0-2Zm7-7 3 3"/><path d="m18 2 1 3 3 1-3 1-1 3-1-3-3-1 3-1Z" fill="currentColor" stroke-width=".7"/><path d="M6 3v5M3.5 5.5h5M18 15v5m-2.5-2.5h5"/></svg>';
+  const design = button("设计音色", generate, "btn-primary");
+  const designer = el("div", { class: "cs-designer" }, hint, design);
+  function expand(open) {
+    designer.hidden = !open;
+    wand.setAttribute("aria-expanded", String(open));
+    feedback.replaceChildren();
+    if (open) hint.focus({ preventScroll: true });
   }
-  for (const v of voices) {
-    const card = button(v.name, () => choose(v.id), "cs-preset");
-    card.dataset.id = v.id;
-    card.title = v.desc;
-    grid.append(card);
+  hint.addEventListener("keydown", e => {
+    if (e.isComposing || e.keyCode === 229 || !["Enter", "Escape"].includes(e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Enter") generate();
+    else { expand(false); wand.focus({ preventScroll: true }); }
+  });
+  async function generate() {
+    if (p.dlg.hasAttribute("aria-busy") || useID) return;
+    const previous = prompt.value;
+    const restoreID = savedAsID;
+    const dialog = p.dlg.closest("dialog");
+    receipt.replaceChildren();
+    await p.run("正在为" + (item.name || "角色") + "设计音色", async () => {
+      const res = await designVoice(hint.value.trim());
+      if (!p.dlg.isConnected || (dialog && !dialog.open)) return;
+      const next = res?.voicePrompt?.trim();
+      if (!next) throw new Error("没有生成声音描述，请重试");
+      prompt.value = next;
+      updateVoice();
+      expand(false);
+      hint.value = "";
+      receipt.append(note(res.referencedNovel ? "已参考小说和角色设定" : "已参考角色设定"));
+      if (restoreID || previous !== next) receipt.append(button("撤销", () => {
+        prompt.value = previous;
+        if (restoreID) { useID = true; paintMode(); }
+        updateVoice();
+      }, "cs-mode"));
+    }, feedback);
   }
-  const listen = button("试听", () => p.audition(custom.value.trim(), sample.value.trim()));
-  custom.addEventListener("input", () => choose(custom.value));
-  const suggest = button("帮我选声", () => p.run("正在根据角色设定选声", async () => {
-    const { id, name, roleTag, appearance, baseFeatures } = item;
-    const data = await aiDesignNovelVoices({ target: "character", characterId: id,
-      bible: { characters: [{ id, name, roleTag, appearance, baseFeatures }] } });
-    const ch = data.characters?.find(c => c.id === id);
-    if (!ch?.voiceId) throw new Error("暂时无法推荐，请手动选声");
-    choose(ch.voiceId, ch.voicePrompt);
-    sample.value = ch.auditionLine || "";
-    listen.disabled = false;
-  }));
-  const more = el("details", null, el("summary", null, "自定义音色"), custom);
-  if (item.voiceId && !voices.some(v => v.id === item.voiceId)) more.open = true;
-  p.content.append(el("div", { class: "cs-note cs-provider-note" },
-    "火山方舟 Seed-Audio-1.5 · 配音合成约 1 元/分钟 · ", volcAudioDocsLink()),
-    el("div", { class: "cs-row" }, note("所有造型共用，已有专属声线的造型优先。"), suggest),
-    grid, desc, more, el("div", { class: "cs-row" }, sample, listen),
-    note("试听可能产生语音服务费用。"));
-  choose(item.voiceId || "", voicePrompt);
-  p.footer.append(button("恢复自动", () => choose("")), button("保存音色", () => p.run("正在保存音色", async () => {
-    await save({ voiceId: custom.value.trim(), voicePrompt, auditionLine: sample.value.trim() });
-    p.dlg._closeSelf();
-    toast("已保存角色音色");
-  }), "btn-primary"));
+  function current() { return useID ? id : prompt; }
+  function invalidate() {
+    p.status.replaceChildren();
+    listen.disabled = !current().value.trim();
+  }
+  function updateVoice() {
+    savedAsID = useID && !!id.value.trim();
+    receipt.replaceChildren();
+    feedback.replaceChildren();
+    invalidate();
+    onChange({ voiceId: useID ? id.value.trim() : "", voicePrompt: useID ? "" : prompt.value.trim() });
+  }
+  function paintMode() {
+    wand.hidden = useID || !designVoice;
+    expand(false);
+    receipt.replaceChildren();
+    label.textContent = useID ? "自定义音色 ID" : "声音描述";
+    mode.textContent = useID ? "改用声音描述" : "使用音色 ID";
+    field.replaceChildren(current());
+    p.showKeys(!useID, useID);
+    invalidate();
+  }
+  for (const input of [prompt, id]) input.addEventListener("input", updateVoice);
+  sample.addEventListener("input", () => {
+    invalidate();
+    onChange({ auditionLine: sample.value.trim() });
+  });
+  const hasLookVoice = item.looks?.some(look => look.voiceId || look.voicePrompt);
+  const sharedHint = hasLookVoice ? "已有专属音色的造型会保留原设置。" : "不同造型共用这份设置。";
+  const wave = el("span", { class: "cs-wave", "aria-hidden": "true" },
+    ...[6,13,21,11,30,18,9,23,37,17,11,25,15,9,5].map(h => el("i", { style: { height: h + "px" } })));
+  p.content.append(
+    el("div", { class: "cs-note cs-provider-note" },
+      "火山方舟 Seed-Audio-1.5 · 配音合成约 1 元/分钟 · ", volcAudioDocsLink()),
+    el("header", { class: "cs-row cs-identity" },
+      el("div", null, el("h3", null, item.name || "角色", " · 自定义音色"), note(sharedHint)), wave),
+    el("div", { class: "cs-row" }, el("div", { class: "cs-voice-label" }, label, wand), mode),
+    designer, feedback, field, receipt,
+    el("strong", null, "试听台词"), sample,
+    el("div", { class: "cs-row" }, note("生成试听可能产生语音服务费用。"), listen)
+  );
+  paintMode();
+  const saveClip = kitId && item.id ? characterAudition(p, listen, kitId, item.id) : null;
+  return p.dlg;
 }
+
 
 export function comicSoundButton(batchId, topicId, kitId, blocked = "") {
   return button("配音与视频", () => {
@@ -334,7 +421,10 @@ export function openComicSound(target, onVideoReady) {
         if (action === "retime") {
           return request("script-media", { ...target, action, options: data.options, signature: data.signature, mediaKey: data.mediaKey, rate });
         }
-        if (!data.audio) await p.requireVoice();
+        if (!data.audio) {
+          const speakers = data.cast.filter(c => c.sample);
+          await p.requireVoice(speakers.some(c => c.prompt), speakers.some(c => !c.prompt));
+        }
         return request("script-media", { ...target, action, options: data.options, signature: data.signature });
       })();
       busyChapters.set(key, task);

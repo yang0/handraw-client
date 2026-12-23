@@ -620,19 +620,233 @@ func (s *Server) assetKitArchitect(w http.ResponseWriter, r *http.Request) (any,
 	}, nil
 }
 
+func buildCleanCharacterDigest(ch *NovelCharacter) map[string]any {
+	if ch == nil {
+		return nil
+	}
+	looks := make([]map[string]any, 0, len(ch.Looks))
+	for _, lk := range ch.Looks {
+		looks = append(looks, map[string]any{
+			"id":           lk.ID,
+			"label":        lk.Label,
+			"age":          lk.Age,
+			"baseAge":      lk.BaseAge,
+			"isBaseModel":  lk.IsBaseModel,
+			"baseRole":     lk.BaseRole,
+			"identity":     lk.Identity,
+			"outfitScene":  lk.OutfitScene,
+			"periodTag":    lk.PeriodTag,
+			"deriveMode":   lk.DeriveMode,
+			"sourceLookId": lk.SourceLookID,
+			"appearance":   lk.Appearance,
+			"hasImage":     refSpecsFirstPath(lk.RefSpecs) != "",
+			"chapterKeys":  cleanStringList(lk.ChapterKeys, 6),
+		})
+	}
+	return map[string]any{
+		"id":           ch.ID,
+		"name":         ch.Name,
+		"aliases":      ch.Aliases,
+		"roleTag":      ch.RoleTag,
+		"baseFeatures": ch.BaseFeatures,
+		"activeLookId": ch.ActiveLookID,
+		"looks":        looks,
+	}
+}
+
+func (s *Server) collectCharacterAssistExcerpts(kit *AssetKit, ch *NovelCharacter, targetLookID string) (string, int) {
+	if kit == nil || ch == nil {
+		return "", 0
+	}
+	linkedDir := strings.TrimSpace(kit.LinkedNovelStudioDir)
+	if linkedDir == "" {
+		return "", 0
+	}
+	projAbs, err := s.activeNovelProjectDir(linkedDir)
+	if err != nil {
+		return "", 0
+	}
+	m, _ := loadNovelStudioManifest(projAbs)
+	activeAdapt := novelStudioDefaultAdaptation
+	if m != nil {
+		activeAdapt = firstStr(strings.TrimSpace(m.ActiveAdaptation), novelStudioDefaultAdaptation)
+	}
+	var seedKeys []string
+	for _, lk := range ch.Looks {
+		if lk.ID == targetLookID && len(lk.ChapterKeys) > 0 {
+			seedKeys = append(seedKeys, lk.ChapterKeys...)
+			break
+		}
+	}
+	if len(seedKeys) == 0 {
+		seedKeys = append(seedKeys, ch.ChapterKeys...)
+	}
+	if len(seedKeys) > 3 {
+		seedKeys = seedKeys[:3]
+	}
+	if len(seedKeys) == 0 {
+		return "", 0
+	}
+	names := filterSearchNames(ch.Name, ch.Aliases)
+	evs, _, _, _, _, _ := collectRescanChapterEvidences(projAbs, activeAdapt, "adaptation_first", "linked", names, seedKeys)
+	if len(evs) == 0 {
+		return "", 0
+	}
+	var buf strings.Builder
+	used := 0
+	count := 0
+	for _, ev := range evs {
+		if count >= 2 || used >= 1800 {
+			break
+		}
+		ex := extractCharVisualExcerpts(ev.content, names, 3, 900)
+		if len(ex) == 0 {
+			continue
+		}
+		snippet := strings.Join(ex, "\n")
+		if used+len([]rune(snippet)) > 1800 {
+			snippet = firstNRunes(snippet, max(200, 1800-used))
+		}
+		fmt.Fprintf(&buf, "[%s]\n%s\n\n", ev.title, snippet)
+		used += len([]rune(snippet))
+		count++
+	}
+	return strings.TrimSpace(buf.String()), count
+}
+
+func sanitizeChatRefineOutput(out map[string]any, ch *NovelCharacter, targetLookID string) ([]map[string]any, []map[string]any) {
+	allowedChar := map[string]bool{"baseFeatures": true, "appearance": true, "roleTag": true, "wardrobe": true}
+	allowedLook := map[string]bool{
+		"label": true, "periodTag": true, "age": true, "baseAge": true,
+		"identity": true, "outfitScene": true, "appearance": true,
+		"deriveMode": true, "sourceLookId": true, "lockBaseRef": true, "styleId": true,
+	}
+	validDerive := map[string]bool{"lock_face": true, "lock_outfit": true, "age_shift": true, "state_variant": true, "independent": true}
+	lookByID := map[string]string{}
+	lookByLabel := map[string]string{}
+	if ch != nil {
+		for _, lk := range ch.Looks {
+			lookByID[lk.ID] = lk.ID
+			if nk := normEntityKey(lk.Label); nk != "" {
+				lookByLabel[nk] = lk.ID
+			}
+		}
+	}
+
+	var cleanChanges []map[string]any
+	if rawChanges, ok := out["changes"].([]any); ok {
+		for _, item := range rawChanges {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			scope := strings.ToLower(strings.TrimSpace(asString(m["scope"])))
+			field := strings.TrimSpace(asString(m["field"]))
+			if scope == "character" && !allowedChar[field] {
+				continue
+			}
+			if scope == "look" && !allowedLook[field] {
+				continue
+			}
+			if scope != "character" && scope != "look" {
+				continue
+			}
+			val := m["value"]
+			if field == "deriveMode" {
+				dm := strings.ToLower(strings.TrimSpace(asString(val)))
+				if !validDerive[dm] {
+					continue
+				}
+				val = dm
+			}
+			entry := map[string]any{
+				"scope":  scope,
+				"field":  field,
+				"value":  val,
+				"reason": strings.TrimSpace(asString(m["reason"])),
+			}
+			if scope == "look" {
+				rawLID := strings.TrimSpace(asString(m["lookId"]))
+				resolvedID := lookByID[rawLID]
+				if resolvedID == "" && rawLID != "" {
+					resolvedID = lookByLabel[normEntityKey(rawLID)]
+				}
+				if resolvedID == "" {
+					resolvedID = lookByID[strings.TrimSpace(targetLookID)]
+				}
+				if resolvedID == "" {
+					continue
+				}
+				entry["lookId"] = resolvedID
+			}
+			cleanChanges = append(cleanChanges, entry)
+		}
+	}
+
+	var cleanNewLooks []map[string]any
+	if rawNew, ok := out["newLooks"].([]any); ok {
+		for _, item := range rawNew {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			app := strings.TrimSpace(asString(m["appearance"]))
+			if app == "" {
+				continue
+			}
+			dm := strings.ToLower(strings.TrimSpace(asString(m["deriveMode"])))
+			if !validDerive[dm] {
+				dm = "lock_face"
+			}
+			lockRef := true
+			if rawLock, has := m["lockBaseRef"]; has {
+				if b, isBool := rawLock.(bool); isBool {
+					lockRef = b
+				}
+			}
+			if dm == "independent" {
+				lockRef = false
+			}
+			age := strings.TrimSpace(asString(m["age"]))
+			baseAge := firstStr(strings.TrimSpace(asString(m["baseAge"])), age)
+			cleanNewLooks = append(cleanNewLooks, map[string]any{
+				"label":        firstStr(strings.TrimSpace(asString(m["label"])), "AI 补充造型"),
+				"periodTag":    strings.TrimSpace(asString(m["periodTag"])),
+				"age":          age,
+				"baseAge":      baseAge,
+				"identity":     strings.TrimSpace(asString(m["identity"])),
+				"outfitScene":  strings.TrimSpace(asString(m["outfitScene"])),
+				"appearance":   app,
+				"deriveMode":   dm,
+				"sourceLookId": strings.TrimSpace(asString(m["sourceLookId"])),
+				"lockBaseRef":  lockRef,
+			})
+		}
+	}
+	return cleanChanges, cleanNewLooks
+}
+
 func (s *Server) assetKitAIAssist(w http.ResponseWriter, r *http.Request) (any, error) {
 	var req struct {
-		Action       string   `json:"action"` // polish | derive_look | extract_image
-		Kind         string   `json:"kind"`   // character | prop | scene
-		Name         string   `json:"name"`
-		Description  string   `json:"description"`
-		Hint         string   `json:"hint"`
-		EraSpec      string   `json:"eraSpec"`
-		BaseFeatures string   `json:"baseFeatures"`
-		StyleID      string   `json:"styleId"`
-		Images       []string `json:"images,omitempty"`
-		ModelRef     string   `json:"modelRef,omitempty"`
-		VisionModel  string   `json:"visionModel,omitempty"`
+		Action          string                  `json:"action"` // polish | derive_look | extract_image | chat_refine
+		KitID           string                  `json:"kitId,omitempty"`
+		Mode            string                  `json:"mode,omitempty"` // advise | edit (default edit)
+		Kind            string                  `json:"kind"`           // character | prop | scene
+		Name            string                  `json:"name"`
+		Description     string                  `json:"description"`
+		Hint            string                  `json:"hint"`
+		EraSpec         string                  `json:"eraSpec"`
+		WorldSummary    string                  `json:"worldSummary,omitempty"`
+		BaseFeatures    string                  `json:"baseFeatures"`
+		StyleID         string                  `json:"styleId"`
+		SkillIDs        []string                `json:"skillIds,omitempty"`
+		UseNovelContext *bool                   `json:"useNovelContext,omitempty"`
+		Images          []string                `json:"images,omitempty"`
+		ModelRef        string                  `json:"modelRef,omitempty"`
+		VisionModel     string                  `json:"visionModel,omitempty"`
+		Messages        []providers.ChatMessage `json:"messages,omitempty"`
+		Character       *NovelCharacter         `json:"character,omitempty"`
+		TargetLookID    string                  `json:"targetLookId,omitempty"`
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
@@ -641,6 +855,166 @@ func (s *Server) assetKitAIAssist(w http.ResponseWriter, r *http.Request) (any, 
 	kind := firstStr(normalizeAssetKind(req.Kind), "character")
 
 	switch action {
+	case "chat_refine":
+		if req.Character == nil || strings.TrimSpace(req.Character.Name) == "" {
+			return nil, bad("缺少要辅助设计的角色")
+		}
+		chatMode := strings.ToLower(strings.TrimSpace(req.Mode))
+		if chatMode != "advise" {
+			chatMode = "edit"
+		}
+		var history []providers.ChatMessage
+		for _, m := range req.Messages {
+			role := strings.ToLower(strings.TrimSpace(m.Role))
+			if role != "user" && role != "assistant" {
+				continue
+			}
+			content := strings.TrimSpace(asString(m.Content))
+			if content != "" {
+				history = append(history, providers.ChatMessage{Role: role, Content: content})
+			}
+		}
+		if len(history) > 16 {
+			history = history[len(history)-16:]
+		}
+		if len(history) == 0 && strings.TrimSpace(req.Hint) != "" {
+			history = append(history, providers.ChatMessage{Role: "user", Content: strings.TrimSpace(req.Hint)})
+		}
+		if len(history) == 0 {
+			return nil, bad("请先说出想修正或补充的内容")
+		}
+
+		eraSpec := strings.TrimSpace(req.EraSpec)
+		worldSummary := strings.TrimSpace(req.WorldSummary)
+		var loadedKit *AssetKit
+		if kitID := strings.TrimSpace(req.KitID); kitID != "" {
+			s.assetKitMu.Lock()
+			if kit, kErr := s.loadAssetKitDocUnlocked(kitID); kErr == nil && kit != nil {
+				loadedKit = kit
+				eraSpec = firstStr(eraSpec, strings.TrimSpace(kit.EraSpec))
+				worldSummary = firstStr(worldSummary, strings.TrimSpace(kit.Summary))
+			}
+			s.assetKitMu.Unlock()
+		}
+		useNovel := req.UseNovelContext == nil || *req.UseNovelContext
+		novelExcerpts := ""
+		excerptCount := 0
+		if useNovel && loadedKit != nil {
+			novelExcerpts, excerptCount = s.collectCharacterAssistExcerpts(loadedKit, req.Character, req.TargetLookID)
+		}
+
+		skillSuffix, usedSkills := s.buildSkillSystemSuffix(req.SkillIDs)
+		digestJSON, _ := json.Marshal(buildCleanCharacterDigest(req.Character))
+		var ctxBuf strings.Builder
+		fmt.Fprintf(&ctxBuf, "【时代与服制基准】%s\n", firstStr(eraSpec, "未指定时代"))
+		fmt.Fprintf(&ctxBuf, "【世界观与视觉氛围】%s\n", firstStr(worldSummary, "未指定世界观"))
+		fmt.Fprintf(&ctxBuf, "【当前目标造型 ID】%s\n", firstStr(strings.TrimSpace(req.TargetLookID), "未指定"))
+		fmt.Fprintf(&ctxBuf, "【角色精简档案 JSON】\n%s\n", string(digestJSON))
+		if novelExcerpts != "" {
+			fmt.Fprintf(&ctxBuf, "\n【关联章节原文摘录（供核对身份、年龄、服饰与场景氛围）】\n%s\n", novelExcerpts)
+		}
+
+		// Multi-turn messages: prepend context as first user turn, then replay real user/assistant turns.
+		msgs := make([]providers.ChatMessage, 0, len(history)+1)
+		msgs = append(msgs, providers.ChatMessage{
+			Role:    "user",
+			Content: "以下是当前角色的完整上下文，请结合我们接下来的多轮对话进行分析与设计（不要复述整段 JSON）：\n\n" + ctxBuf.String(),
+		})
+		msgs = append(msgs, history...)
+
+		if chatMode == "advise" {
+			sys := `你是资深漫剧角色美术总监，正在与创作者进行**多轮讨论与诊断**。
+请直接用清晰、有结构、接地气的中文 Markdown 回答（可以使用要点列表和加粗，不要输出 JSON，也不要强行给出字段补丁）。
+分析原则：
+1. 结合角色身份（roleTag）、时代世界观与关联章节原文，直指问题根源（如：素色≠粗布平民、清瘦苍白≠病弱书生、同龄多造型过于相近、年龄感漂移、三级素模关系混乱等）；
+2. 给出 2–4 条具体可执行的美术改进建议（明确落到面料精粗、剪裁廓形、功能结构件、鞋履与神态气场）；
+3. 尊重三级素模规则：全龄基准素模（baseRole="master"）仅作全龄正视图合排（严禁三/四视图），年龄素模（baseRole="age"）仅作单龄四视图（正面/左侧/背面/右侧），严禁素模带妆容/饰品/外袍/武器。` + skillSuffix
+			res, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+				ModelRef:   strings.TrimSpace(req.ModelRef),
+				Scene:      "canvas",
+				Capability: "text",
+				System:     sys,
+				SkillIDs:   req.SkillIDs,
+				Messages:   msgs,
+				JSONMode:   false,
+				MaxTokens:  2048,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{
+				"ok":           true,
+				"mode":         "advise",
+				"reply":        strings.TrimSpace(asString(res["text"])),
+				"changes":      []map[string]any{},
+				"newLooks":     []map[string]any{},
+				"usedSkills":   usedSkills,
+				"excerptCount": excerptCount,
+			}, nil
+		}
+
+		sys := `你是资产库角色造型的对话式美术总监。请结合前文多轮对话、世界观与原文摘录，提出**局部精准、立即可执行**的修改方案。
+核心准则（适用于所有题材）：
+1. 若用户只对某套造型不满意，只修改该 lookId；补充遗漏年龄段或新造型时放入 newLooks。
+2. 色调与阶层分开：原文或用户要求「素色/朴素/简装」时保持低饱和素色与克制纹饰，但**面料精粗、剪裁挺度、功能结构件、鞋履与体态眼神必须匹配角色身份与阶层**（素色 ≠ 粗布平民，清瘦苍白 ≠ 病弱书生），严禁套用「哑光粗布 + 素色布带 + 素面布履 + 气质清冷沉静」千篇一律模板。
+3. 遵守三级素模规则：全龄基准素模（baseRole="master"）仅作全龄正视图合排（严禁三/四视图），年龄素模（baseRole="age"）仅作单龄四视图（正面/左侧/背面/右侧），**严禁在素模描述中要求妆容/饰品/外袍/武器，也严禁在全龄基准素模中要求三/四视图/侧面/背面**。
+4. appearance 必须是自包含的静态外观描述（70–130 字，严禁代词、瞬时动作剧情、背景环境或第二个人物）。
+5. changes 必须是字段级变更：
+   - scope="character" 时 field 仅限：baseFeatures / appearance / roleTag / wardrobe；
+   - scope="look" 时 field 仅限：label / periodTag / age / baseAge / identity / outfitScene / appearance / deriveMode / sourceLookId / lockBaseRef / styleId，且必须带准确的 lookId（从角色精简档案 JSON 中原样复制）；
+   - deriveMode 仅限：lock_face / lock_outfit / age_shift / state_variant / independent；
+   - 每条 change 带简短中文 reason 说明改动目的。
+6. 只输出严格 JSON（不要 Markdown 代码块）：{"reply":"简短中文说明（2-4句讲清改了什么、为什么这么改）","changes":[...],"newLooks":[...]}` + skillSuffix
+		res, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+			ModelRef:   strings.TrimSpace(req.ModelRef),
+			Scene:      "canvas",
+			Capability: "text",
+			System:     sys,
+			SkillIDs:   req.SkillIDs,
+			Messages:   msgs,
+			JSONMode:   true,
+			MaxTokens:  3072,
+		})
+		if err != nil {
+			return nil, err
+		}
+		candidate := strings.TrimSpace(extractJSON(asString(res["text"])))
+		var out map[string]any
+		if candidate == "" || json.Unmarshal([]byte(candidate), &out) != nil {
+			// Graceful fallback: return the raw prose reply so multi-turn conversation never crashes silently.
+			rawReply := strings.TrimSpace(asString(res["text"]))
+			if rawReply == "" {
+				return nil, fmt.Errorf("AI 未返回有效内容，请重试")
+			}
+			return map[string]any{
+				"ok":           true,
+				"mode":         "advise",
+				"reply":        rawReply,
+				"changes":      []map[string]any{},
+				"newLooks":     []map[string]any{},
+				"usedSkills":   usedSkills,
+				"excerptCount": excerptCount,
+			}, nil
+		}
+		cleanChanges, cleanNewLooks := sanitizeChatRefineOutput(out, req.Character, req.TargetLookID)
+		reply := strings.TrimSpace(asString(out["reply"]))
+		if reply == "" {
+			if len(cleanChanges)+len(cleanNewLooks) > 0 {
+				reply = fmt.Sprintf("已整理 %d 处字段修改与 %d 套新造型建议，请核对下方差异后采纳。", len(cleanChanges), len(cleanNewLooks))
+			} else {
+				reply = "当前对话未产生明确字段改动。可以告诉我具体想改哪套造型的哪个细节，或切换到「讨论诊断」模式先聊方案。"
+			}
+		}
+		return map[string]any{
+			"ok":           true,
+			"mode":         "edit",
+			"reply":        reply,
+			"changes":      cleanChanges,
+			"newLooks":     cleanNewLooks,
+			"usedSkills":   usedSkills,
+			"excerptCount": excerptCount,
+		}, nil
+
 	case "extract_image":
 		desc, err := s.describeImagesForAsset(r.Context(), req.Images, req.VisionModel, kind, req.Hint)
 		if err != nil {

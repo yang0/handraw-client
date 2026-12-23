@@ -60,8 +60,8 @@ func TestParseFormatAndMergeTopicsText(t *testing.T) {
 	if items[4].Topic != "北方暖气房室内外温差穿搭" || items[4].ImageCount != 5 {
 		t.Fatalf("item 4 default_count fallback mismatch: %+v", items[4])
 	}
-	if items[5].ImageCount != 12 {
-		t.Fatalf("expected imageCount clamped to 12, got %d", items[5].ImageCount)
+	if items[5].ImageCount != 20 {
+		t.Fatalf("expected imageCount clamped to 20, got %d", items[5].ImageCount)
 	}
 
 	formatted := FormatTopicsText("穿搭博主", 5, StyleStrategyPoolAI, items)

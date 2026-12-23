@@ -3,7 +3,7 @@ import { api, clear, copyText, el, toast } from "../api.js";
 
 import { draftLengthLabel, extractVoiceoverScript, isScriptLikeText, spokenLength } from "./novel-voiceover.js";
 
-function renderProseParagraphs(text, emptyHint = "暂无内容") {
+export function renderProseParagraphs(text, emptyHint = "暂无内容") {
   const wrap = el("div", { class: "nsr-prose" });
   const raw = String(text || "").replace(/\r\n/g, "\n").trim();
   if (!raw) {
@@ -14,7 +14,7 @@ function renderProseParagraphs(text, emptyHint = "暂无内容") {
   const isScript = isScriptLikeText(raw);
   if (isScript) wrap.classList.add("is-script");
   let shotIdx = 0;
-  for (const ln of lines) {
+  for (const [line, ln] of lines.entries()) {
     const tr = ln.trim();
     if (!tr) continue;
     if (/^---+$/.test(tr)) {
@@ -65,6 +65,8 @@ function renderProseParagraphs(text, emptyHint = "暂无内容") {
     } else {
       wrap.appendChild(el("p", null, tr));
     }
+    // Anchor reader edits to manuscript lines, not generated shot numbers.
+    wrap.lastElementChild.dataset.sourceLine = String(line + 1);
   }
   return wrap;
 }
@@ -155,7 +157,7 @@ export function renderNovelReader(host, {
     const toggle = root.querySelector(".nsr-mark-toggle");
     toggle.hidden = !assetKit || editingOriginal;
     toggle.setAttribute("aria-pressed", String(enabled));
-    unmark = enabled && assetKit && !editingOriginal ? markReaderAssets(scroll, assetKit, chapterData) : null;
+    unmark = enabled && assetKit && !editingOriginal ? markReaderAssets(scroll, assetKit, chapterData, projectDir, curMode) : null;
   }
 
   function paint() {
@@ -221,7 +223,7 @@ export function renderNovelReader(host, {
           },
         }, "📋 复制口播稿") : null,
         el("button", { type: "button", class: "btn btn-sm", onClick: () => onGoRewrite?.() }, "✍️ 改写本章"),
-        el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => onTurnComic?.() }, "🎨 转漫画")
+        el("button", { type: "button", class: "btn btn-sm btn-primary", "data-make-comic": "1", onClick: () => onTurnComic?.() }, chapterData.adaptationMeta?.canvasId ? "继续制作" : "制作漫画")
       )
     );
 

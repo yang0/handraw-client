@@ -72,16 +72,18 @@ type NovelStudioVolumeMeta struct {
 }
 
 type NovelAdaptationRecipe struct {
-	Name          string `json:"name"`
-	Preset        string `json:"preset"`           // comic_drama | short_drama_adapt | first_person_hook | human_fiction | faithful_compact | suspense_fast | custom
-	Format        string `json:"format,omitempty"`       // "" (auto by skill) | prose | script_md | script_triangle | promo_script
-	FormatManual  bool   `json:"formatManual,omitempty"` // true only when user explicitly overrides the preset default format
-	NarrativePOV  string `json:"narrativePov,omitempty"`
-	TargetRunes   int    `json:"targetRunes,omitempty"`
-	StylePrompt   string `json:"stylePrompt,omitempty"`
-	KeepDialogues bool   `json:"keepDialogues,omitempty"`
-	DeAI          bool   `json:"deAI,omitempty"`
-	UpdatedAt     string `json:"updatedAt,omitempty"`
+	Name          string   `json:"name"`
+	Preset        string   `json:"preset"`                 // comic_drama | short_drama_adapt | first_person_hook | human_fiction | faithful_compact | suspense_fast | custom
+	Format        string   `json:"format,omitempty"`       // "" (auto by skill) | prose | script_md | script_triangle | promo_script
+	FormatManual  bool     `json:"formatManual,omitempty"` // true only when user explicitly overrides the preset default format
+	NarrativePOV  string   `json:"narrativePov,omitempty"`
+	TargetRunes   int      `json:"targetRunes,omitempty"`
+	TargetMode    string   `json:"targetMode,omitempty"`
+	SkillIDs      []string `json:"skillIds,omitempty"`
+	StylePrompt   string   `json:"stylePrompt,omitempty"`
+	KeepDialogues bool     `json:"keepDialogues,omitempty"`
+	DeAI          bool     `json:"deAI,omitempty"`
+	UpdatedAt     string   `json:"updatedAt,omitempty"`
 }
 
 type NovelOutlineEntry struct {
@@ -134,7 +136,7 @@ func defaultNovelStudioRecipe(name string) NovelAdaptationRecipe {
 		Name:          firstStr(strings.TrimSpace(name), novelStudioDefaultAdaptation),
 		Preset:        "comic_script",
 		NarrativePOV:  "third_limited",
-		TargetRunes:   1800,
+		TargetMode:    "half",
 		KeepDialogues: true,
 		UpdatedAt:     time.Now().UTC().Format(time.RFC3339),
 	}
@@ -1280,8 +1282,11 @@ func (s *Server) novelStudioReadChapter(_ http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	edits, editErr := readReaderLooks(projAbs, chapterKey)
 	script := scanNovelScript(adaptBody)
 	return map[string]any{
+		"readerLooks":    edits,
+		"readerLookError": editErr != nil,
 		"key":            chapterKey,
 		"title":          title,
 		"original":       origBody,
@@ -1386,16 +1391,20 @@ func (s *Server) novelStudioSaveReadingState(_ http.ResponseWriter, r *http.Requ
 	return map[string]any{"ok": true}, nil
 }
 
+// Serialize manuscript saves with progress updates to the same frontmatter.
+var novelStudioWriteMu sync.Mutex
+
 func (s *Server) novelStudioSyncChapterStatus(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
-		Dir            string `json:"dir"`
-		Adaptation     string `json:"adaptation"`
-		AdaptationPath string `json:"adaptationPath"`
-		ChapterKey     string `json:"chapterKey"`
-		Status         string `json:"status"`
-		CanvasID       string `json:"canvasId"`
-		DoneImages     *int   `json:"doneImages"`
-		HandoffSummary string `json:"handoffSummary"`
+		Dir              string  `json:"dir"`
+		Adaptation       string  `json:"adaptation"`
+		AdaptationPath   string  `json:"adaptationPath"`
+		ChapterKey       string  `json:"chapterKey"`
+		Status           string  `json:"status"`
+		CanvasID         string  `json:"canvasId"`
+		ExpectedCanvasID *string `json:"expectedCanvasId"`
+		DoneImages       *int    `json:"doneImages"`
+		HandoffSummary   string  `json:"handoffSummary"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -1422,11 +1431,16 @@ func (s *Server) novelStudioSyncChapterStatus(_ http.ResponseWriter, r *http.Req
 	if targetAbs == "" {
 		return map[string]any{"ok": false, "reason": "no materialized target"}, nil
 	}
+	novelStudioWriteMu.Lock()
+	defer novelStudioWriteMu.Unlock()
 	raw, err := os.ReadFile(targetAbs)
 	if err != nil {
 		return map[string]any{"ok": false, "reason": "file not found"}, nil
 	}
 	meta, order, mdBody := parseSimpleYAMLFrontmatter(string(raw))
+	if body.ExpectedCanvasID != nil && meta["canvasId"] != *body.ExpectedCanvasID {
+		return map[string]any{"ok": false, "reason": "本章已关联其他画布"}, nil
+	}
 	if st := strings.TrimSpace(body.Status); st != "" {
 		meta["status"] = st
 	}
@@ -1440,7 +1454,9 @@ func (s *Server) novelStudioSyncChapterStatus(_ http.ResponseWriter, r *http.Req
 		meta["handoffSummary"] = hs
 	}
 	pref := append([]string{"type", "title", "seq", "sourceKey", "sourceChapters", "status", "canvasId", "doneImages", "handoffSummary"}, order...)
-	_ = os.WriteFile(targetAbs, []byte(renderSimpleYAMLFrontmatter(meta, pref, mdBody)), 0o644)
+	if err := writeFileAtomic(targetAbs, []byte(renderSimpleYAMLFrontmatter(meta, pref, mdBody))); err != nil {
+		return nil, err
+	}
 	return map[string]any{"ok": true}, nil
 }
 

@@ -149,6 +149,14 @@ func TestNovelStudioFullLifecycle(t *testing.T) {
 		"canvasId":       "cvs_ep1",
 		"doneImages":     6,
 	})
+	// An older canvas must not reclaim an adaptation or reset its completed pages.
+	stale := call("POST", "/api/novel-studio/chapter/sync-status", map[string]any{
+		"dir": projDir, "adaptation": "第一人称爽文版", "adaptationPath": bPath,
+		"canvasId": "old", "expectedCanvasId": "old", "doneImages": 0, "status": "planned",
+	})
+	if stale["ok"] != false {
+		t.Fatal("stale canvas changed the chapter binding")
+	}
 	rawAd, _ := os.ReadFile(filepath.Join(projDir, novelStudioAdaptationsDir, "第一人称爽文版", filepath.FromSlash(bPath)))
 	adMeta, _, _ := parseSimpleYAMLFrontmatter(string(rawAd))
 	if adMeta["status"] != "done" || adMeta["canvasId"] != "cvs_ep1" || adMeta["doneImages"] != "6" {
@@ -256,12 +264,12 @@ func TestNovelStudioPromoScriptRewriteFormat(t *testing.T) {
 		t.Fatalf("expected manual prose override to stay prose, got %q", eff)
 	}
 	inst := novelRewriteFormatInstructions("promo_script")
-	for _, want := range []string{"裸声连贯", "[场景]", "[画面]", "不要写景别", "无主肢体", "40–80 字", "[旁白]", "（我）", "[SFX]", "我：台词", "顶格开头", "随身物品", "对话回合完整", "对白起头铁律", "严禁内心 OS", "第一人称有声故事", "换时空必起新场", "说话人零串台", "## 场2", "只列本场实际露面或出声的角色"} {
+	for _, want := range []string{"裸声连贯", "场景：", "[画面]", "不要写景别", "无主肢体", "40–80 字", "[旁白]", "我；", "[SFX]", "我：台词", "顶格开头", "随身物品", "对话回合完整", "对白起头铁律", "严禁内心 OS", "第一人称有声故事", "换时空/换回忆/跨日必起新场", "说话人零串台", "## 场2", "只列本场实际露面或出声的角色", "不需要再重复写人物造型", "闪回"} {
 		if !strings.Contains(inst, want) {
 			t.Fatalf("expected %q in promo_script instructions", want)
 		}
 	}
-	if !strings.Contains(sk.Prompt, "裸声连贯") || !strings.Contains(sk.Prompt, "克制冷补刀") || !strings.Contains(sk.Prompt, "严禁使用 `[VO]`") {
+	if !strings.Contains(sk.Prompt, "裸声连贯") || !strings.Contains(sk.Prompt, "克制冷补刀") || !strings.Contains(sk.Prompt, "严禁使用 `[VO]`") || !strings.Contains(sk.Prompt, "另起一个新场") {
 		t.Fatalf("expected updated viral-story rules in first_person_hook prompt")
 	}
 	// Round-trip recipe save/load
@@ -316,10 +324,19 @@ func TestNovelStudioFastScanHelpers(t *testing.T) {
 	if len(loaded[k1].Characters) != 1 || loaded[k1].Characters[0].Name != "韩立" {
 		t.Fatalf("unexpected loaded cache: %+v", loaded)
 	}
+	// 4. Scan responses tolerate common JSON-mode relay defects instead of
+	// surfacing the raw "unexpected end of JSON input" parser error.
+	var parsed scanExtractWindowResult
+	if err := unmarshalAssetScanJSON("```json\n{\"characters\":[{\"name\":\"韩立\",}],}\n```", &parsed); err != nil || len(parsed.Characters) != 1 || parsed.Characters[0].Name != "韩立" {
+		t.Fatalf("expected repaired scan JSON, err=%v parsed=%+v", err, parsed)
+	}
+	if err := unmarshalAssetScanJSON("", &parsed); err == nil || !strings.Contains(err.Error(), "未返回有效的盘点 JSON") {
+		t.Fatalf("expected readable empty scan response error, got %v", err)
+	}
 }
 
 func TestNovelStudioDesignBatchMatching(t *testing.T) {
-	c1 := &scannedAssetCharacter{ID: "sc_1", Name: "林遥", EntityKind: "character", Appearance: "青衫"}
+	c1 := &scannedAssetCharacter{ID: "sc_1", Name: "林遥", EntityKind: "character", Appearance: "青衫", Looks: []scannedAssetLook{{Label: "执事常服", Appearance: "青衫"}}}
 	c2 := &scannedAssetCharacter{ID: "sc_2", Name: "沙原巨狼", EntityKind: "creature", Appearance: "青毛独角"}
 	c3 := &scannedAssetCharacter{ID: "sc_3", Name: "铁甲百夫长", EntityKind: "character", Appearance: "铁甲、络腮胡"}
 	batch := []designCharInput{
@@ -332,7 +349,15 @@ func TestNovelStudioDesignBatchMatching(t *testing.T) {
 
 	out := &designBatchOutput{
 		Characters: []designCharOut{
-			{ID: "sc_1", Name: "林遥", BaseFeatures: "面容清瘦、肤色偏白、眉眼沉静", Appearance: "中国古代玄幻背景的青年旅人，二十余岁，束发配素布发带，身着洗旧青灰粗布长衫与深色布靴，体态挺拔。"},
+			{ID: "sc_1", Name: "林遥", BaseFeatures: "面容清瘦、肤色偏白、眉眼沉静", Appearance: "中国古代玄幻背景的青年旅人，二十余岁，束发配素布发带，身着洗旧青灰粗布长衫与深色布靴，体态挺拔。", Looks: []struct {
+				Label       string `json:"label"`
+				PeriodTag   string `json:"periodTag,omitempty"`
+				Age         string `json:"age,omitempty"`
+				BaseAge     string `json:"baseAge,omitempty"`
+				Identity    string `json:"identity,omitempty"`
+				OutfitScene string `json:"outfitScene,omitempty"`
+				Appearance  string `json:"appearance"`
+			}{{Label: "执事常服", Identity: "宗门执事", OutfitScene: "白日宗门内务", Appearance: "青灰窄袖长衫，乌木腰牌与深色皮靴。"}}},
 		},
 		// Model splits creature into "creatures" and alters the ID; should still match by Name.
 		Creatures: []designCharOut{
@@ -349,6 +374,9 @@ func TestNovelStudioDesignBatchMatching(t *testing.T) {
 	}
 	if c2.BaseFeatures == "" || c2.Appearance == "青毛独角" {
 		t.Fatalf("expected creature split-key + name fallback to update c2, got %+v", c2)
+	}
+	if c1.Looks[0].Identity != "宗门执事" || c1.Looks[0].OutfitScene != "白日宗门内务" {
+		t.Fatalf("expected structured look fields to propagate, got %+v", c1.Looks[0])
 	}
 }
 

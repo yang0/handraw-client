@@ -437,15 +437,15 @@ func (s *Server) putCustomStyle(r *http.Request) (any, error) {
 
 func (s *Server) putCustomLayout(r *http.Request) (any, error) {
 	var body struct {
-		DocID       string   `json:"docId"`
-		ID          string   `json:"id"`
-		Name        string   `json:"name"`
-		NameEn      string   `json:"name_en"`
-		Description string   `json:"description"`
-		PromptZh    string   `json:"prompt_zh"`
-		PromptEn    string   `json:"prompt_en"`
-		Image       string   `json:"image"`
-		Images      []string `json:"images"`
+		DocID          string   `json:"docId"`
+		ID             string   `json:"id"`
+		Name           string   `json:"name"`
+		NameEn         string   `json:"name_en"`
+		Description    string   `json:"description"`
+		PromptZh       string   `json:"prompt_zh"`
+		PromptEn       string   `json:"prompt_en"`
+		Image          string   `json:"image"`
+		Images         []string `json:"images"`
 		Keywords       []string `json:"keywords"`
 		License        string   `json:"license"`
 		AutoShareSkip  bool     `json:"autoShareSkip"`
@@ -1316,7 +1316,7 @@ func (s *Server) saveRemoteResourceDoc(ctx context.Context, it remoteResourceWir
 		cover, imgList = cleanLocalImageList(cover, prev.Images)
 		st := resources.Style{
 			Number: num, Group: "MY 我的画风 / My Styles", GroupCode: "MY", GroupZh: "我的画风", GroupEn: "My Styles",
-			Reference: resources.CleanStyleReference(prev.Reference),
+			Reference:      resources.CleanStyleReference(prev.Reference),
 			GenerationName: it.Name, NameZh: it.Name, Traits: zh, TraitsEn: en,
 			Image: cover, Images: imgList, RemoteImageURL: firstStr(remoteCover, prev.RemoteImageURL),
 			License: it.License, Source: "mine",

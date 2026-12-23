@@ -67,39 +67,39 @@ export const NOVEL_PROMO_NODE_ENTRIES = [
 export const NOVEL_FORMAT_STRATEGIES = [
   {
     id: "hybrid_promo",
-    label: "🔥 沉浸漫剧混排（漫画分镜 + 情绪故事卡，推荐）",
-    short: "沉浸漫剧混排",
-    desc: "全篇故事沉浸不跳戏：封面钩子 + 多格漫画名场面 + 情绪独白/名台词故事卡 + 留白断章悬念卡（不含知识讲解类信息图）",
+    label: "🔥 漫剧混排（漫画格 + 金句故事卡，新手推荐）",
+    short: "漫剧混排",
+    desc: "动作和对话用多格漫画，关键金句和心理独白穿插大字留白插画卡——观感最有起伏，适合大多数小说推文、小红书图文和解说视频。",
   },
   {
     id: "comic_storyboard",
-    label: "🎞️ 纯漫剧分镜流（全篇 SB-* 多格漫画）",
+    label: "🎞️ 纯漫画分镜（全篇连贯漫画格）",
     short: "纯漫画分镜",
-    desc: "全篇采用顶部开场、四格起承转合、对角切割、中央爆发与底部收尾漫画分镜版式",
+    desc: "从头到尾全是连贯的多格漫画（四格、对角分镜、中央大格等），不插金句卡片——像看漫画书，适合连载漫剧、打斗和条漫阅读。",
   },
   {
     id: "social_story_cards",
-    label: "🃏 金句社媒故事卡（SC-* 图文卡为主）",
-    short: "社媒故事卡",
-    desc: "适合言情/治愈/现实推文，突出高共鸣原文摘录、气泡独白与角色情境插画",
+    label: "🃏 金句故事卡（大图 + 醒目金句为主）",
+    short: "金句故事卡",
+    desc: "以「插画大图 + 醒目金句/独白文字」为主，节奏舒缓、文字清晰好读——适合言情、治愈、现实情感和鸡汤共鸣类推文。",
   },
   {
     id: "infographic_decode",
-    label: "🧩 设定解密信息图（IG-* 线索/关系混排）",
-    short: "解密信息图",
-    desc: "适合悬疑推理/无限流/规则怪谈，高频穿插时间轴复盘、双列对比、证物图鉴与关键现场漫画格",
+    label: "🧩 悬疑解密信息图（漫画 + 线索/时间轴图鉴）",
+    short: "悬疑解密图",
+    desc: "在漫画里穿插时间轴复盘、双列线索对比和证物图鉴卡，帮读者理清烧脑设定——适合悬疑推理、无限流和规则怪谈。",
   },
   {
     id: "single_layout",
-    label: "🎯 锁定单一图型（整篇固定同一版式）",
-    short: "单版式锁定",
-    desc: "整篇所有分镜固定使用下方选定的单一版式（仍可在审片台逐页微调）",
+    label: "🎯 整篇固定同一种版式",
+    short: "固定单版式",
+    desc: "整篇所有分镜统一用同一套构图模板，排版最整齐统一（之后仍可在审片台对单张微调）。",
   },
   {
     id: "custom",
-    label: "🎛️ 自定义图型编排（图型池 / 幕位 / 序列）",
+    label: "🎛️ 高阶自定义编排（自选版式池 / 逐页排）",
     short: "自定义编排",
-    desc: "自由组合允许与禁用图型池、按开场/留人/中段/尾页配规则，或拖拽固定逐页序列，支持保存模板复用",
+    desc: "给进阶创作者：自由勾选用哪些版式、按开场/中段/尾页配规则，或指定每页固定版式并存为模板。",
   },
 ];
 
@@ -135,6 +135,12 @@ const NOVEL_ASSET_SCOPE_OPTIONS = [
   ["ephemeral", "○ 本章过场（下章自动归档）"],
 ];
 
+export function computeNovelTextSig(text) {
+  const clean = String(text || "").replace(/\s+/g, "").trim();
+  if (!clean) return "";
+  return `${clean.length}:${clean.slice(0, 48)}:${clean.slice(-48)}`;
+}
+
 export function normalizeNovelAssetScope(raw, fallback = "arc") {
   const s = String(raw || "").trim().toLowerCase();
   if (s === "core" || s === "arc" || s === "ephemeral") return s;
@@ -158,6 +164,9 @@ export function syncCharacterActiveLookFields(ch) {
       id: String(lk?.id || `look_${idx + 1}`),
       label: String(lk?.label || (idx === 0 ? "默认常态" : `造型${idx + 1}`)),
       periodTag: String(lk?.periodTag || ""),
+      age: String(lk?.age || ""),
+      identity: String(lk?.identity || ""),
+      outfitScene: String(lk?.outfitScene || ""),
       appearance: String(lk?.appearance || ""),
       voiceId: String(lk?.voiceId || ""),
       voicePrompt: String(lk?.voicePrompt || ""),
@@ -981,6 +990,8 @@ export function buildNovelBibleFromNode(bNode, sNode = null, dNode = null) {
     narratorVoiceId: String(bNode.narratorVoiceId || "").trim(),
     narratorVoicePrompt: String(bNode.narratorVoicePrompt || "").trim(),
     narratorAuditionLine: String(bNode.narratorAuditionLine || "").trim(),
+    ...(bNode.shotLookNotes?.length && bNode.chapterScopedTextSig === computeNovelTextSig(sNode?.novelText)
+      ? { shotLookNotes: bNode.shotLookNotes } : {}),
     ...(Array.isArray(bNode.lookDirectives) && bNode.lookDirectives.length ? { lookDirectives: bNode.lookDirectives } : {}),
     characters: (bNode.characters || []).map((rawCh, idx) => {
       const ch = normalizeNovelCharacterItem(rawCh, idx);
@@ -1410,8 +1421,9 @@ export function createNovelPromoController({
           chapterKey: sNode.novelStudioRef.chapterKey || "",
           status: nsSummary.status,
           canvasId: nsSummary.canvasId || String(state.docId || ""),
+          expectedCanvasId: String(state.docId || ""),
           doneImages: nsSummary.doneImages || 0,
-          handoffSummary: nsSummary.handoffSummary || "",
+          handoffSummary: sNode.sourceMode === "script" ? "" : nsSummary.handoffSummary || "",
         });
       } catch {}
     } else if (sNode?.articleChapterPath) {
@@ -3064,12 +3076,6 @@ export function createNovelPromoController({
       startRune: Number(refNode?.sliceEndRune ?? fallbackEndRune ?? 0),
       windowRunes: Number(refNode?.sliceWindowRunes || fallbackWinRunes || 12000),
     };
-  }
-
-  function computeNovelTextSig(text) {
-    const clean = String(text || "").replace(/\s+/g, "").trim();
-    if (!clean) return "";
-    return `${clean.length}:${clean.slice(0, 48)}:${clean.slice(-48)}`;
   }
 
   function detectEpisodeSourceLabel(node) {
@@ -6226,6 +6232,28 @@ export function createNovelPromoController({
       wrap.appendChild(el("div", { class: "pc-chapter-heading" },
         el("strong", { class: "pc-script-heading" }, ep.topic),
         ref?.projectDir && ref.useAdaptation ? chapterRefresh(node) : null));
+      const dir = findConnectedNode(node.id, "novel_director");
+      const pages = el("input", {
+        type: "number", class: "input", min: 1, max: 20, step: 1, value: ep.imageCount,
+        "aria-label": "漫画页数", disabled: Boolean(dir?.batchId), style: { width: "70px" },
+      });
+      pages.addEventListener("change", () => {
+        node.defaultImageCount = ep.imageCount = clampInt(Math.round(Number(pages.value)), 1, 20, ep.imageCount);
+        pages.value = String(ep.imageCount);
+        recordEdit(false);
+      });
+      appendNodes(wrap,
+        el("div", { class: "muted" }, [ref?.adaptation, formatNovelCharCount(ep.sourceExcerpt)].filter(Boolean).join(" · ")),
+        el("div", { class: "pc-script-preview", tabindex: "0" }, ep.sourceExcerpt),
+        el("div", { class: "row", style: { justifyContent: "space-between" } },
+          el("label", { class: "row" }, "漫画页数", pages),
+          ref?.projectDir ? el("button", { type: "button", class: "pc-link-btn",
+            onClick: () => ctx.go("article", { mode: "novel", novelProjectDir: ref.projectDir,
+              novelTab: "rewrite", novelChapterKey: ref.chapterKey, novelAdaptation: ref.adaptation, novelAdaptationPath: ref.adaptationPath }),
+          }, "返回改写稿") : null),
+        el("small", { class: "muted" }, dir?.batchId ? "本集已进入制作，请在导演台查看分镜。" : "整稿作为一集，确认页数后到导演台规划分镜。")
+      );
+      return [wrap];
     }
 
     if (node.novelStudioRef?.projectDir) {
@@ -6240,7 +6268,7 @@ export function createNovelPromoController({
             type: "button",
             class: "pc-link-btn",
             style: { fontSize: "11px" },
-            onClick: () => ctx?.go?.("article", { mode: "novel", novelProjectDir: ref.projectDir, novelTab: ref.useAdaptation ? "rewrite" : "read" }),
+            onClick: () => ctx?.go?.("article", { mode: "novel", novelProjectDir: ref.projectDir, novelChapterKey: ref.chapterKey, novelTab: ref.useAdaptation ? "rewrite" : "read" }),
           }, "回小说工坊"),
           el("button", {
             type: "button",
@@ -6251,7 +6279,9 @@ export function createNovelPromoController({
                 const q = new URLSearchParams({ dir: ref.projectDir, adaptation: ref.adaptation || "", key: ref.chapterKey || "" });
                 if (ref.adaptationPath) q.set("adaptationPath", ref.adaptationPath);
                 const cr = await api("GET", `/api/novel-studio/chapter/read?${q.toString()}`);
-                node.novelText = String((ref.useAdaptation && cr?.adaptationText) ? cr.adaptationText : (cr?.original || "")).trim();
+                const latest = String((ref.useAdaptation ? cr?.adaptationText : cr?.original) || "").trim();
+                if (!latest) throw new Error("未找到对应文稿，已保留画布内容");
+                node.novelText = latest;
                 recordEdit(false);
                 renderWorkspace();
                 toast("✓ 已同步最新文稿");
@@ -8474,7 +8504,7 @@ export function createNovelPromoController({
         el("span", { style: { fontSize: "20px" } }, meta.icon),
         el("span", null, kind === "character"
           ? "尚未生成角色三视图 · 可点右下「🎨 单张生图」或顶部「🚀 批量出图」"
-          : (kind === "prop" ? "尚未生成关键道具图 · 可单张生图或批量补齐" : "尚未生成场景无人空镜图 · 可单张生图或批量补齐"))
+          : (kind === "prop" ? "尚未生成关键道具图 · 可单张生图或批量补齐" : "尚未生成场景参考图（可选）· 未出图时自动拼接场景文字提示词"))
       );
     };
 
@@ -9828,6 +9858,30 @@ export function createNovelPromoController({
     if (node.assetMode === "snapshot") {
       wrap.appendChild(el("div", { class: "pc-chapter-heading" }, bibleStyleChip,
         source?.novelStudioRef?.useAdaptation && node.assetKitId ? chapterRefresh(node) : null));
+      const images = [];
+      const add = (title, item) => {
+        const path = item.refSpecs?.[0]?.path || item.refSpecs?.[0]?.localPath;
+        if (path) images.push({ title, path, thumb: path });
+      };
+      for (const ch of chars) {
+        if (!ch.looks?.length) add(ch.name, ch);
+        else for (const look of ch.looks) add([ch.name, look.age, look.label].filter(Boolean).join(" · "), look);
+      }
+      for (const item of [...scenes, ...props]) add(item.name, item);
+      appendNodes(wrap,
+        el("div", { class: "pc-script-gallery" }, ...images.map((image, index) =>
+          el("button", { type: "button", title: image.title,
+            onClick: () => openMediaLightbox({ items: images, index, title: "本章参考图" }),
+          }, el("img", { src: localImg(image.path, 220, node.assetRefreshVersion), alt: image.title, loading: "lazy" }),
+          el("span", null, image.title)))),
+        chapterVoiceList(node, dialogue, editVoice),
+        node.shotLookNotes?.length ? el("details", { class: "pc-script-notes" },
+          el("summary", null, "造型关联 · " + node.shotLookNotes.length),
+          ...node.shotLookNotes.map(note => el("div", null, note))) : null,
+        node.chapterScopedTextSig === "" && source?.novelStudioRef?.useAdaptation
+          ? el("small", { class: "muted" }, "稿件已更新，如有角色或造型变化，请刷新资产。") : null
+      );
+      return [wrap];
     }
     const activeTab = ["characters", "props", "scenes"].includes(node.activeTab) ? node.activeTab : "characters";
 
@@ -10170,7 +10224,7 @@ export function createNovelPromoController({
         type: "button",
         class: "btn btn-sm",
         disabled: isBatchForNode,
-        title: `一键批量为全部 ${missingAssets.length} 个未锁图的人物/道具/场景生成定妆基准图`,
+        title: `一键批量为全部 ${missingAssets.length} 个未锁图的人物/道具/场景生成定妆基准图（场景图可选，未生成也会自动拼接文字提示词）`,
         onClick: () => { void triggerBatchAssetSheets(node, missingAssets); },
       }, isBatchForNode ? "⚡ 批量生图中…" : `⚡ 批量出图 (${missingAssets.length})`) : (allEntries.length ? el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
         el("span", { class: "muted", style: { fontSize: "11px" } }, "✓ 全部已锁图"),
@@ -10531,7 +10585,7 @@ export function createNovelPromoController({
           title: "按分镜顺序无损拼接竖版高清条漫长图（适配公众号/微博长图/社群分享）",
           onClick: () => xhsBatch.exportLongstripBatch(node.batchId),
         }, "📜 条漫长图"),
-        el("button", {
+        bNodeForDir?.assetMode === "snapshot" ? null : el("button", {
           type: "button",
           class: "btn btn-sm",
           title: "封存本章分段与成片，自动复用角色与场景设定（含全部定妆图与统一画风）继续制作下一章",
@@ -13718,7 +13772,14 @@ export function createNovelPromoController({
         batchLive.stats.doneImages >= batchLive.stats.totalImages)))).length;
     const doneVidCnt = batchItems.filter((it) => it.videoPath).length;
 
-    const steps = [
+    const steps = srcNode?.sourceMode === "script" && !bkNode ? [
+      { node: srcNode, done: hasText && epCnt > 0, label: "① 改写稿", tip: "查看本集文稿并调整漫画页数" },
+      bibNode && { node: bibNode, done: lockedRefs > 0, label: "② 画风与角色", tip: "检查本章造型和音色，回放已保存的试听" },
+      dirNode && { node: dirNode, done: doneComicCnt > 0,
+        label: doneComicCnt ? "③ 漫画成图" : batchLive?.batch?.status === "paused_plan_review" ? "③ 审核分镜" : "③ 分镜与出图",
+        tip: "规划分镜、审核并出图" },
+      vidNode && { node: vidNode, done: doneVidCnt > 0, label: "④ 漫剧视频合成", tip: "配音、合成有声视频或查看成片" },
+    ].filter(Boolean) : [
       bkNode || srcNode ? {
         node: bkNode || srcNode,
         done: hasText,
@@ -14049,7 +14110,7 @@ export function createNovelPromoController({
       const cCnt = bNode.characters?.length || 0;
       const allEntries = collectAllBibleEntries(bNode);
       const unlocked = allEntries.filter(({ item }) => item && !(item.refSpecs?.[0]?.path || item.refSpecs?.[0]?.localPath));
-      if (cCnt === 0 && sNode && (String(sNode.novelText || "").trim() || sNode.bookId)) {
+      if (cCnt === 0 && sNode && !sNode.allowNoCharacters && (String(sNode.novelText || "").trim() || sNode.bookId)) {
         out.push({
           severity: "error",
           nodeId: bNode.id,

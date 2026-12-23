@@ -251,7 +251,7 @@ func (s *Server) assetVoiceDesign(_ http.ResponseWriter, r *http.Request) (any, 
 	info := map[string]any{"角色": c.Name, "身份": c.RoleTag, "别名": c.Aliases, "基本特征": c.BaseFeatures, "设定": c.Appearance, "当前声线": c.VoicePrompt, "要求": truncateRunes(strings.TrimSpace(req.Hint), 160)}
 	for _, l := range c.Looks {
 		if l.ID == req.LookID {
-			info["当前造型"] = []string{l.Label, l.PeriodTag, l.Appearance}
+			info["当前造型"] = []string{l.Label, l.PeriodTag, l.Age, l.Identity, l.Appearance}
 			break
 		}
 	}

@@ -272,12 +272,34 @@ func (r *XHSBatchRunner) Start(doc XHSBatchDoc) (*XHSBatchDoc, error) {
 			if doc.CustomLayoutStrategy == nil && existing.CustomLayoutStrategy != nil {
 				doc.CustomLayoutStrategy = existing.CustomLayoutStrategy.Clone()
 			}
+			if doc.StoryboardStrategy == nil && existing.StoryboardStrategy != nil {
+				cp := *existing.StoryboardStrategy
+				doc.StoryboardStrategy = &cp
+			}
 			if doc.NovelBible == nil && existing.NovelBible != nil {
 				doc.NovelBible = existing.NovelBible
 			}
 			if doc.PlanSkillIDs == nil && len(existing.PlanSkillIDs) > 0 {
 				doc.PlanSkillIDs = existing.PlanSkillIDs
 			}
+		}
+	}
+	doc.StoryboardStrategy = NormalizeStoryboardStrategy(doc.StoryboardStrategy)
+	if doc.StoryboardStrategy != nil {
+		switch doc.StoryboardStrategy.TextDensity {
+		case "none":
+			f := false
+			doc.VisualConfig.ComicNarration = &f
+			doc.VisualConfig.ComicBubble = &f
+		case "minimal":
+			f := false
+			t := true
+			doc.VisualConfig.ComicNarration = &f
+			doc.VisualConfig.ComicBubble = &t
+		case "full":
+			t := true
+			doc.VisualConfig.ComicNarration = &t
+			doc.VisualConfig.ComicBubble = &t
 		}
 	}
 	normalizeBatchDoc(&doc)
@@ -2343,6 +2365,9 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 		}
 	}
 
+	if stratBlock := buildStoryboardStrategyPromptBlock(b.StoryboardStrategy); stratBlock != "" {
+		user.WriteString(stratBlock)
+	}
 	modelRef := strings.TrimSpace(b.CopyConfig.ModelRef)
 	planSys := sys.String()
 	if _, used := r.s.buildSkillSystemSuffix(b.PlanSkillIDs); len(used) > 0 {

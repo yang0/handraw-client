@@ -12,6 +12,8 @@ export function openChapterFilterModal({
   selectedKeys = [],
   currentChapterKey = "",
   onApply = null,
+  scanLimit = 0,
+  rangeStartKey = "",
 } = {}) {
   const items = [];
   if (Array.isArray(volumes) && volumes.length > 0) {
@@ -45,11 +47,24 @@ export function openChapterFilterModal({
     return;
   }
 
-  const selected = new Set(Array.isArray(selectedKeys) ? selectedKeys.filter((k) => items.some((x) => x.key === k)) : []);
+  const byKey = new Map(items.map(it => [it.key, it]));
+  const selected = new Set(selectedKeys.filter(k => byKey.has(k)));
+  let start = byKey.get(rangeStartKey);
+  let onlySelected = false;
+  const rangeHint = el("div", { class: "ns-pick-range" });
+  const reviewBtn = el("button", { type: "button", class: "btn btn-sm nsrw-bm-qbtn", onClick: () => {
+    onlySelected = !onlySelected;
+    query = searchIn.value = "";
+    filterVol = "";
+    if (volSel) volSel.value = "";
+    lastClickedFilteredIdx = -1;
+    listEl.scrollTop = 0;
+    renderList();
+  } }, "只看已选");
   const curIdx = Math.max(0, items.findIndex((x) => x.key === currentChapterKey));
   let query = "";
   let filterVol = "";
-  let renderLimit = Math.max(300, curIdx + 120);
+  let renderLimit = Math.max(300, curIdx + 120, (byKey.get(selectedKeys[0])?.idx || 0) + 20);
   let lastClickedFilteredIdx = -1;
   let filtered = items.slice();
 
@@ -90,6 +105,16 @@ export function openChapterFilterModal({
   }, "应用筛选");
 
   function updateSummary() {
+    reviewBtn.textContent = onlySelected ? "返回全部" : `只看已选 (${selected.size})`;
+    reviewBtn.setAttribute("aria-pressed", String(onlySelected));
+    if (scanLimit) {
+      applyBtn.disabled = !selected.size || selected.size > scanLimit;
+      applyBtn.textContent = `确定盘点范围 (${selected.size})`;
+      summaryEl.textContent = selected.size > scanLimit
+        ? `单次最多 ${scanLimit} 章，已超出 ${selected.size - scanLimit} 章`
+        : `已选 ${selected.size} / ${scanLimit} 章`;
+      return;
+    }
     if (selected.size === 0) {
       summaryEl.textContent = "未勾选章节（留空应用将浏览全部资产）";
       applyBtn.textContent = "浏览全部资产";
@@ -100,6 +125,7 @@ export function openChapterFilterModal({
   }
 
   function syncVisibleRowStates() {
+    if (onlySelected) { renderList(); return; }
     listEl.querySelectorAll(".nsrw-bm-row").forEach((row) => {
       const k = row.dataset.key;
       const on = selected.has(k);
@@ -111,12 +137,19 @@ export function openChapterFilterModal({
   }
 
   function renderList() {
+    clear(rangeHint);
+    if (start) rangeHint.append(
+      el("span", null, `起点 · ${start.volTitle} ${start.title}，选择终点将包含中间所有章节`),
+      el("button", { type: "button", class: "pc-link-btn", onClick: () => { start = null; renderList(); } }, "取消起点")
+    );
     const q = query.trim().toLowerCase();
     filtered = items.filter((it) => {
+      if (onlySelected && !selected.has(it.key)) return false;
       if (filterVol && it.volDir !== filterVol) return false;
       if (q && !it.title.toLowerCase().includes(q) && !String(it.idx).includes(q)) return false;
       return true;
     });
+    const scroll = listEl.scrollTop;
     clear(listEl);
     if (!filtered.length) {
       listEl.appendChild(el("div", { class: "nsrw-bm-empty muted" }, "没有符合条件的章节"));
@@ -127,7 +160,27 @@ export function openChapterFilterModal({
     const frag = document.createDocumentFragment();
     slice.forEach((it, fIdx) => {
       const on = selected.has(it.key);
-      const chk = el("input", { type: "checkbox", checked: on });
+      const chk = el("input", { type: "checkbox", checked: on, "aria-label": it.title });
+      const rangeBtn = scanLimit ? el("button", {
+        type: "button", class: "pc-link-btn ns-pick-end",
+        onClick: e => {
+          e.stopPropagation();
+          if (start) {
+            const lo = Math.min(start.idx, it.idx), hi = Math.max(start.idx, it.idx);
+            const range = items.slice(lo - 1, hi);
+            if (range.length > scanLimit) {
+              toast(`这段共 ${range.length} 章，单次最多 ${scanLimit} 章，请选近一些的终点`, { type: "warn" });
+              return;
+            }
+            range.forEach(ch => selected.add(ch.key));
+            start = null;
+          } else {
+            start = it;
+          }
+          lastClickedFilteredIdx = -1;
+          renderList();
+        },
+      }, start ? "选到这里" : "设为起点") : null;
       const row = el("div", {
         class: "nsrw-bm-row" + (on ? " is-selected" : "") + (it.key === currentChapterKey ? " is-current" : ""),
         dataset: { key: it.key },
@@ -155,7 +208,8 @@ export function openChapterFilterModal({
         volumes.length > 1 && it.volTitle ? el("span", { class: "nsrw-bm-vol muted" }, it.volTitle) : null,
         it.hasAdaptation
           ? el("span", { class: "anb-st is-prog" }, "已改写")
-          : el("span", { class: "anb-st is-draft" }, "原作")
+          : el("span", { class: "anb-st is-draft" }, "原作"),
+        rangeBtn
       );
       frag.appendChild(row);
     });
@@ -167,11 +221,12 @@ export function openChapterFilterModal({
       ));
     }
     listEl.appendChild(frag);
+    listEl.scrollTop = scroll;
     updateSummary();
   }
 
-  searchIn.addEventListener("input", () => { query = searchIn.value; lastClickedFilteredIdx = -1; renderList(); });
-  volSel?.addEventListener("change", () => { filterVol = volSel.value; lastClickedFilteredIdx = -1; renderList(); });
+  searchIn.addEventListener("input", () => { query = searchIn.value; lastClickedFilteredIdx = -1; listEl.scrollTop = 0; renderList(); });
+  volSel?.addEventListener("change", () => { filterVol = volSel.value; lastClickedFilteredIdx = -1; listEl.scrollTop = 0; renderList(); });
 
   const pickFirstN = (n) => {
     const start = currentChapterKey ? curIdx : 0;
@@ -189,14 +244,14 @@ export function openChapterFilterModal({
       currentChapterKey ? el("button", {
         type: "button",
         class: "btn btn-sm nsrw-bm-qbtn",
-        onClick: () => { selected.clear(); selected.add(currentChapterKey); syncVisibleRowStates(); },
-      }, "📍 仅当前章") : null,
+        onClick: () => { start = null; selected.clear(); selected.add(currentChapterKey); onlySelected = Boolean(scanLimit); query = searchIn.value = ""; filterVol = ""; if (volSel) volSel.value = ""; lastClickedFilteredIdx = -1; renderList(); },
+      }, "仅当前章") : null,
       el("button", { type: "button", class: "btn btn-sm nsrw-bm-qbtn", onClick: () => { filtered.forEach((it) => selected.add(it.key)); syncVisibleRowStates(); } }, "全选当前"),
-      el("button", { type: "button", class: "btn btn-sm nsrw-bm-qbtn", onClick: () => { selected.clear(); syncVisibleRowStates(); } }, "清空"),
+      el("button", { type: "button", class: "btn btn-sm nsrw-bm-qbtn", onClick: () => { start = null; selected.clear(); onlySelected = false; lastClickedFilteredIdx = -1; renderList(); } }, "清空"),
       el("button", { type: "button", class: "btn btn-sm nsrw-bm-qbtn", onClick: () => pickFirstN(5) }, currentChapterKey ? "+ 含当前共 5 章" : "选前 5 章"),
       el("button", { type: "button", class: "btn btn-sm nsrw-bm-qbtn", onClick: () => pickFirstN(10) }, currentChapterKey ? "+ 含当前共 10 章" : "选前 10 章")
     ),
-    el("div", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "11.5px" } },
+    scanLimit ? reviewBtn : el("div", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "11.5px" } },
       el("span", { class: "muted" }, "序号"),
       fromIn,
       el("span", { class: "muted" }, "–"),
@@ -217,26 +272,27 @@ export function openChapterFilterModal({
     )
   );
 
-  const body = el("div", { class: "nsrw-bm-body" },
+  const body = el("div", { class: "nsrw-bm-body" + (scanLimit ? " ns-scan-picker" : "") },
     subtitle ? el("div", { class: "nsrw-bm-recipe" }, el("span", null, subtitle)) : null,
     el("div", { class: "nsrw-bm-toolbar" },
       el("div", { class: "nsrw-bm-filter-row" }, searchIn, volSel),
-      quickRow
+      quickRow, rangeHint
     ),
     listEl,
     el("div", { class: "nsrw-bm-footbar" },
-      el("span", { class: "muted", style: { fontSize: "11.5px" } }, "支持 Shift + 点击连选多章；不选则浏览全部资产"),
+      el("span", { class: "muted", style: { fontSize: "11.5px" } }, scanLimit ? "点击勾选，按住 Shift 连选。跨卷可先设起点，再搜索终点。" : "支持 Shift + 点击连选多章；不选则浏览全部资产"),
       summaryEl
     )
   );
 
   renderList();
-  const footer = Array.isArray(selectedKeys) && selectedKeys.length > 0
+  const footer = !scanLimit && Array.isArray(selectedKeys) && selectedKeys.length > 0
     ? [cancelBtn, clearAllBtn, applyBtn]
     : [cancelBtn, applyBtn];
   showModal(title, body, footer, { className: "nsrw-batch-modal" });
   requestAnimationFrame(() => {
-    const curRow = listEl.querySelector(".nsrw-bm-row.is-current");
+    const curRow = listEl.querySelector(".nsrw-bm-row.is-selected") || listEl.querySelector(".nsrw-bm-row.is-current");
     if (curRow) curRow.scrollIntoView({ block: "center" });
+    searchIn.focus({ preventScroll: true });
   });
 }

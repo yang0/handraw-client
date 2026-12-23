@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -87,6 +90,472 @@ func cloneAssetKitBatchGenJob(j *assetKitBatchGenJob) assetKitBatchGenJob {
 	return cp
 }
 
+func isBaseModelLabel(label string) bool {
+	s := strings.TrimSpace(label)
+	return s == "素模基准" || s == "基准素模" || s == "素模" || s == "白模" || s == "锁头素模" || s == "年龄素模" ||
+		strings.HasPrefix(s, "素模基准 ·") || strings.HasPrefix(s, "年龄素模 ·")
+}
+
+func isBaseModelLook(lk NovelCharacterLook) bool {
+	return lk.IsBaseModel || isBaseModelLabel(lk.Label)
+}
+
+func effectiveBaseRole(lk NovelCharacterLook) string {
+	r := strings.ToLower(strings.TrimSpace(lk.BaseRole))
+	if r == "master" || r == "age" {
+		return r
+	}
+	if strings.TrimSpace(lk.Label) == "基准素模" || strings.Contains(lk.Age, "、") || strings.Contains(lk.BaseAge, "、") {
+		return "master"
+	}
+	return "age"
+}
+
+var (
+	reExplicitAgeNum = regexp.MustCompile(`(\d{1,3})\s*(余|多|来)?\s*岁\s*(出头|左右|上下)?`)
+	reChineseAge     = regexp.MustCompile(`([一二三四五六七八九十百两]{1,4})\s*(余|多|来)?\s*岁\s*(出头|左右|上下)?`)
+	reCompareAdult   = regexp.MustCompile(`与成人(?:相比|对比)|成人(?:对比|相比|比例|体型)`)
+	ageStageKeywords = []struct {
+		kw   string
+		rank int
+	}{
+		{"婴儿", 1}, {"婴孩", 1}, {"幼年", 5}, {"童年", 8}, {"孩童", 8}, {"幼童", 7}, {"女童", 8}, {"男童", 8},
+		{"少年", 15}, {"少女", 15}, {"豆蔻", 14}, {"及笄", 15}, {"弱冠", 20},
+		{"青年", 25}, {"少妇", 26}, {"壮年", 35}, {"中年", 45}, {"不惑", 40}, {"知天命", 50},
+		{"花甲", 60}, {"老年", 70}, {"晚年", 75}, {"暮年", 80}, {"苍老", 75}, {"老者", 70}, {"老妇", 70},
+		{"成年", 24},
+	}
+)
+
+func parseChineseAgeNumber(s string) int {
+	digits := map[rune]int{'一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
+	runes := []rune(s)
+	total := 0
+	cur := 0
+	for _, r := range runes {
+		if d, ok := digits[r]; ok {
+			cur = d
+		} else if r == '十' {
+			if cur == 0 {
+				cur = 1
+			}
+			total += cur * 10
+			cur = 0
+		} else if r == '百' {
+			if cur == 0 {
+				cur = 1
+			}
+			total += cur * 100
+			cur = 0
+		}
+	}
+	return total + cur
+}
+
+// canonicalizeAgeKey normalizes synonymous numeric/Chinese age expressions
+// (e.g. "十二岁" -> "12岁", "三十多岁" / "30来岁" -> "30余岁") so same-age looks
+// share one age bucket instead of spawning duplicate age base models (#751).
+func canonicalizeAgeKey(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	normSuffix := func(suf string) string {
+		switch strings.TrimSpace(suf) {
+		case "余", "多", "来":
+			return "余岁"
+		case "出头":
+			return "岁出头"
+		case "左右", "上下":
+			return "岁左右"
+		default:
+			return "岁"
+		}
+	}
+	if m := reExplicitAgeNum.FindStringSubmatch(s); len(m) >= 2 {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 && n <= 150 {
+			suf := ""
+			if len(m) >= 4 && strings.TrimSpace(m[3]) != "" {
+				suf = m[3]
+			} else if len(m) >= 3 {
+				suf = m[2]
+			}
+			return strconv.Itoa(n) + normSuffix(suf)
+		}
+	}
+	if m := reChineseAge.FindStringSubmatch(s); len(m) >= 2 {
+		if n := parseChineseAgeNumber(m[1]); n > 0 && n <= 150 {
+			suf := ""
+			if len(m) >= 4 && strings.TrimSpace(m[3]) != "" {
+				suf = m[3]
+			} else if len(m) >= 3 {
+				suf = m[2]
+			}
+			return strconv.Itoa(n) + normSuffix(suf)
+		}
+	}
+	for _, st := range ageStageKeywords {
+		if strings.Contains(s, st.kw) {
+			return st.kw
+		}
+	}
+	return s
+}
+
+func inferLookAgeKey(lk NovelCharacterLook) string {
+	if a := canonicalizeAgeKey(lk.Age); a != "" {
+		return a
+	}
+	if a := strings.TrimSpace(lk.BaseAge); a != "" && !strings.Contains(a, "、") {
+		if c := canonicalizeAgeKey(a); c != "" {
+			return c
+		}
+	}
+	// Primary structured fields first.
+	for _, src := range []string{lk.Label, lk.PeriodTag, lk.Identity, lk.OutfitScene} {
+		s := strings.TrimSpace(src)
+		if s == "" {
+			continue
+		}
+		if c := canonicalizeAgeKey(s); c != "" && c != s {
+			return c
+		}
+	}
+	// Conservative fallback: scan Appearance for explicit age or stage words
+	// while stripping creature scale comparisons like "与成人对比".
+	app := strings.TrimSpace(reCompareAdult.ReplaceAllString(lk.Appearance, ""))
+	if app != "" {
+		if m := reExplicitAgeNum.FindStringSubmatch(app); len(m) >= 2 {
+			if c := canonicalizeAgeKey(m[0]); c != "" {
+				return c
+			}
+		}
+		if m := reChineseAge.FindStringSubmatch(app); len(m) >= 2 {
+			if c := canonicalizeAgeKey(m[0]); c != "" {
+				return c
+			}
+		}
+		for _, st := range ageStageKeywords {
+			if st.kw == "成年" {
+				continue
+			}
+			if strings.Contains(app, st.kw) {
+				return st.kw
+			}
+		}
+	}
+	return ""
+}
+
+func ageSortRank(age string) int {
+	s := strings.TrimSpace(age)
+	if s == "" || s == "默认" {
+		return 500
+	}
+	if m := reExplicitAgeNum.FindStringSubmatch(s); len(m) == 2 {
+		if n, err := strconv.Atoi(m[1]); err == nil {
+			return n
+		}
+	}
+	if m := reChineseAge.FindStringSubmatch(s); len(m) == 2 {
+		if n := parseChineseAgeNumber(m[1]); n > 0 {
+			return n
+		}
+	}
+	for _, st := range ageStageKeywords {
+		if strings.Contains(s, st.kw) {
+			return st.rank
+		}
+	}
+	return 500
+}
+
+// ensureCharacterBaseModelLook enforces the 3-tier base-model hierarchy (#747):
+//   - 0–1 real outfit looks: NO base model needed (drops empty auto-created base models).
+//   - 2+ real looks in 1 age group: 1 single "年龄素模" (front view, no master base model).
+//   - 2+ real looks across 2+ age groups:
+//     1) 1 "基准素模" (baseRole="master"): 16:9 front-view lineup of ALL ages youngest→oldest (NEVER 3-view).
+//     2) 1 "年龄素模 · <age>" (baseRole="age") per age group: references master (age_shift, full lineup).
+//     3) Each lock_face / age_shift real outfit look references its matching "年龄素模 · <age>".
+//   - ActiveLookID always points to a real outfit look, never a base model.
+func ensureCharacterBaseModelLook(ch *NovelCharacter, _ string) bool {
+	if ch == nil {
+		return false
+	}
+	realLooks := make([]NovelCharacterLook, 0, len(ch.Looks))
+	existingBases := make([]NovelCharacterLook, 0, 4)
+	for _, lk := range ch.Looks {
+		if isBaseModelLook(lk) {
+			existingBases = append(existingBases, lk)
+		} else {
+			realLooks = append(realLooks, lk)
+		}
+	}
+
+	// Case A: Single (or zero) real outfit look — NO base model needed.
+	// Keep any base model that already has a generated image to avoid deleting user assets.
+	if len(realLooks) < 2 {
+		changed := false
+		var kept []NovelCharacterLook
+		for _, b := range existingBases {
+			if refSpecsFirstPath(b.RefSpecs) != "" {
+				kept = append(kept, b)
+			} else {
+				changed = true
+			}
+		}
+		if changed {
+			ch.Looks = append(kept, realLooks...)
+		}
+		if len(realLooks) == 1 && ch.ActiveLookID != realLooks[0].ID {
+			ch.ActiveLookID = realLooks[0].ID
+			changed = true
+		}
+		return changed
+	}
+
+	// Determine age bucket for every real outfit look.
+	realAges := make([]string, len(realLooks))
+	explicitCounts := map[string]int{}
+	firstExplicit := ""
+	for i, lk := range realLooks {
+		ak := inferLookAgeKey(lk)
+		realAges[i] = ak
+		if ak != "" {
+			explicitCounts[ak]++
+			if firstExplicit == "" {
+				firstExplicit = ak
+			}
+		}
+	}
+	defaultAge := "默认"
+	if firstExplicit != "" {
+		// Assign un-aged outfits to the most common (or first) explicit age to avoid spurious buckets.
+		bestAge := firstExplicit
+		bestCnt := -1
+		for _, ak := range realAges {
+			if ak != "" && explicitCounts[ak] > bestCnt {
+				bestCnt = explicitCounts[ak]
+				bestAge = ak
+			}
+		}
+		defaultAge = bestAge
+	}
+	ageSet := map[string]bool{}
+	var ageList []string
+	for i := range realLooks {
+		if realAges[i] == "" {
+			realAges[i] = defaultAge
+		}
+		if !ageSet[realAges[i]] {
+			ageSet[realAges[i]] = true
+			ageList = append(ageList, realAges[i])
+		}
+	}
+	sort.SliceStable(ageList, func(i, j int) bool {
+		return ageSortRank(ageList[i]) < ageSortRank(ageList[j])
+	})
+
+	multiAge := len(ageList) >= 2
+	baseAppearance := firstStr(strings.TrimSpace(ch.BaseFeatures), "仅保留角色面部五官骨相、发型轮廓、肤色与身高体型比例；穿着极简纯白色素面圆领短袖T恤与浅灰白色平角短裤、赤脚，不暴露、无任何花纹配饰")
+
+	// Index existing base models so we preserve IDs and already-generated images.
+	var existingMaster *NovelCharacterLook
+	existingAgeByKey := map[string]*NovelCharacterLook{}
+	var unmatchedBases []*NovelCharacterLook
+	for i := range existingBases {
+		b := &existingBases[i]
+		role := effectiveBaseRole(*b)
+		bAge := strings.TrimSpace(firstStr(b.Age, b.BaseAge))
+		if role == "master" && existingMaster == nil && strings.Contains(bAge, "、") {
+			existingMaster = b
+			continue
+		}
+		if role == "master" && existingMaster == nil && b.Label == "基准素模" {
+			existingMaster = b
+			continue
+		}
+		if bAge != "" && !strings.Contains(bAge, "、") && existingAgeByKey[bAge] == nil {
+			existingAgeByKey[bAge] = b
+			continue
+		}
+		unmatchedBases = append(unmatchedBases, b)
+	}
+
+	changed := false
+	takeReusable := func() *NovelCharacterLook {
+		if len(unmatchedBases) == 0 {
+			return nil
+		}
+		b := unmatchedBases[0]
+		unmatchedBases = unmatchedBases[1:]
+		return b
+	}
+
+	var outBases []NovelCharacterLook
+	masterID := ""
+	if multiAge {
+		// Case C: Multi-age — create/update master "基准素模" holding ALL ages as front views.
+		ageSummary := strings.Join(ageList, "、")
+		var m NovelCharacterLook
+		if existingMaster != nil {
+			m = *existingMaster
+		} else if reused := takeReusable(); reused != nil {
+			m = *reused
+			changed = true
+		} else {
+			m = NovelCharacterLook{ID: "look_master_" + newShortID()}
+			changed = true
+		}
+		if m.Label != "基准素模" || m.BaseRole != "master" || m.Age != ageSummary || m.BaseAge != ageSummary || !m.IsBaseModel || m.DeriveMode != "independent" || m.SourceLookID != "" || m.LockBaseRef {
+			m.Label = "基准素模"
+			m.PeriodTag = "全龄正视图"
+			m.Age = ageSummary
+			m.BaseAge = ageSummary
+			m.IsBaseModel = true
+			m.BaseRole = "master"
+			m.DeriveMode = "independent"
+			m.SourceLookID = ""
+			m.LockBaseRef = false
+			if strings.TrimSpace(m.Appearance) == "" {
+				m.Appearance = baseAppearance
+			}
+			changed = true
+		}
+		masterID = m.ID
+		outBases = append(outBases, m)
+	} else {
+		// Case B: Single age — NO master base model needed; reuse it as the single age base if empty or keep only if it already has an image.
+		if existingMaster != nil && len(unmatchedBases) == 0 && existingAgeByKey[ageList[0]] == nil {
+			unmatchedBases = append(unmatchedBases, existingMaster)
+			existingMaster = nil
+		} else if existingMaster != nil && refSpecsFirstPath(existingMaster.RefSpecs) != "" {
+			outBases = append(outBases, *existingMaster)
+		} else if existingMaster != nil {
+			changed = true
+		}
+	}
+
+	// Ensure 1 "年龄素模" per age bucket.
+	ageBaseID := map[string]string{}
+	for _, age := range ageList {
+		lbl := "年龄素模"
+		if age != "默认" {
+			lbl = "年龄素模 · " + age
+		}
+		var ab NovelCharacterLook
+		if ex := existingAgeByKey[age]; ex != nil {
+			ab = *ex
+			delete(existingAgeByKey, age)
+		} else if reused := takeReusable(); reused != nil {
+			ab = *reused
+			changed = true
+		} else {
+			ab = NovelCharacterLook{ID: "look_age_" + newShortID()}
+			changed = true
+		}
+		wantDM := "independent"
+		wantSrc := ""
+		wantLock := false
+		wantPeriod := "锁头素模"
+		if multiAge {
+			wantDM = "age_shift"
+			wantSrc = masterID
+			wantLock = true
+			wantPeriod = "锁头素模 · 参考基准素模"
+		}
+		wantAge := age
+		if age == "默认" {
+			wantAge = ""
+		}
+		if ab.Label != lbl || ab.BaseRole != "age" || !ab.IsBaseModel || ab.DeriveMode != wantDM || ab.SourceLookID != wantSrc || ab.LockBaseRef != wantLock || ab.Age != wantAge {
+			ab.Label = lbl
+			ab.PeriodTag = wantPeriod
+			ab.Age = wantAge
+			ab.BaseAge = wantAge
+			ab.IsBaseModel = true
+			ab.BaseRole = "age"
+			ab.DeriveMode = wantDM
+			ab.SourceLookID = wantSrc
+			ab.LockBaseRef = wantLock
+			if strings.TrimSpace(ab.Appearance) == "" {
+				ab.Appearance = baseAppearance
+			}
+			changed = true
+		}
+		ageBaseID[age] = ab.ID
+		outBases = append(outBases, ab)
+	}
+
+	// Keep any remaining unmatched base models ONLY if they already hold a generated image.
+	for _, extra := range existingAgeByKey {
+		if refSpecsFirstPath(extra.RefSpecs) != "" {
+			outBases = append(outBases, *extra)
+		} else {
+			changed = true
+		}
+	}
+	for _, extra := range unmatchedBases {
+		if refSpecsFirstPath(extra.RefSpecs) != "" {
+			outBases = append(outBases, *extra)
+		} else {
+			changed = true
+		}
+	}
+
+	// Point every lock_face / age_shift real outfit look to its matching "年龄素模".
+	for i := range realLooks {
+		lk := &realLooks[i]
+		dm := normalizeLookDeriveMode(lk.DeriveMode, lk.LockBaseRef)
+		if strings.TrimSpace(lk.DeriveMode) == "" {
+			dm = inferLookDeriveMode(lk.Label, lk.PeriodTag, lk.Appearance)
+		}
+		if dm == "lock_face" || dm == "age_shift" {
+			targetBaseID := ageBaseID[realAges[i]]
+			if targetBaseID != "" && (lk.SourceLookID != targetBaseID || !lk.LockBaseRef || lk.DeriveMode != "lock_face") {
+				lk.DeriveMode = "lock_face"
+				lk.LockBaseRef = true
+				lk.SourceLookID = targetBaseID
+				changed = true
+			}
+		}
+	}
+
+	// Check ordering / count change.
+	nextLooks := append(outBases, realLooks...)
+	if len(nextLooks) != len(ch.Looks) {
+		changed = true
+	} else {
+		for i := range nextLooks {
+			if nextLooks[i].ID != ch.Looks[i].ID {
+				changed = true
+				break
+			}
+		}
+	}
+	ch.Looks = nextLooks
+
+	// Ensure ActiveLookID always points to a real outfit look, never a base model.
+	validActive := false
+	firstRealID := ""
+	for i := range ch.Looks {
+		if isBaseModelLook(ch.Looks[i]) {
+			continue
+		}
+		if firstRealID == "" {
+			firstRealID = ch.Looks[i].ID
+		}
+		if ch.Looks[i].ID == ch.ActiveLookID {
+			validActive = true
+		}
+	}
+	if !validActive && firstRealID != "" {
+		ch.ActiveLookID = firstRealID
+		changed = true
+	}
+	return changed
+}
+
 func normalizeLookDeriveMode(mode string, lockBaseRef bool) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "lock_face":
@@ -126,7 +595,7 @@ func inferLookDeriveMode(label, periodTag, appearance string) string {
 			return "state_variant"
 		}
 	}
-	for _, kw := range []string{"少年", "幼年", "童年", "孩童", "青年", "中年", "老年", "晚年", "苍老", "白发", "暮年", "年后", "成年", "十岁", "十二岁"} {
+	for _, kw := range []string{"少年", "幼年", "童年", "孩童", "青年", "中年", "老年", "晚年", "苍老", "白发", "暮年", "年后", "成年"} {
 		if strings.Contains(txt, kw) {
 			return "age_shift"
 		}
@@ -149,6 +618,16 @@ func orderLooksTopologically(looks []NovelCharacterLook) [][]int {
 	parentOf := make([]int, n)
 	for i := range looks {
 		parentOf[i] = -1
+		if isBaseModelLook(looks[i]) {
+			// Master base model has no parent; age base model depends on master via SourceLookID (#747).
+			if effectiveBaseRole(looks[i]) == "master" || strings.TrimSpace(looks[i].SourceLookID) == "" {
+				continue
+			}
+			if pIdx, ok := idxByID[strings.TrimSpace(looks[i].SourceLookID)]; ok && pIdx != i {
+				parentOf[i] = pIdx
+			}
+			continue
+		}
 		if i == 0 && strings.TrimSpace(looks[i].SourceLookID) == "" {
 			continue
 		}
@@ -214,7 +693,13 @@ type assetKitBatchStep struct {
 	lookID       string
 	lookLabel    string
 	periodTag    string
+	age          string
+	baseAge      string
+	baseRole     string // "" | "master" | "age" (#747)
+	identity     string
+	outfitScene  string
 	deriveMode   string
+	isBaseModel  bool
 	sourceLookID string
 	lockBaseRef  bool
 	baseRefPath  string // pre-existing parent look path if any
@@ -322,21 +807,82 @@ func planAssetKitBatchGen(kit *AssetKit, req assetKitBatchGenReq) ([]assetKitBat
 
 		var stepWaves [][]assetKitBatchStep
 		var flatSteps []assetKitBatchStep
+		requiredLooks := map[string]bool{}
+		if selected := selectedLooks[ch.ID]; len(selected) > 0 {
+			byID := map[string]NovelCharacterLook{}
+			for _, lk := range looks {
+				byID[lk.ID] = lk
+			}
+			var require func(string)
+			require = func(id string) {
+				if id == "" || requiredLooks[id] {
+					return
+				}
+				requiredLooks[id] = true
+				// If an auto-pulled upstream look already has an image (and was not
+				// explicitly selected by the user), reuse it and stop recursing (#747).
+				if !selected[id] && initPaths[id] != "" {
+					return
+				}
+				if parent, ok := byID[id]; ok {
+					require(strings.TrimSpace(parent.SourceLookID))
+				}
+			}
+			for id := range selected {
+				lk, exists := byID[id]
+				if !exists {
+					continue
+				}
+				// Do NOT pull parent base models into the queue when the selected child look
+				// will itself be skipped because it already has a valid up-to-date image.
+				if skipExisting && !lk.NeedsUpdate && initPaths[lk.ID] != "" {
+					continue
+				}
+				require(id)
+				for idx, item := range looks {
+					if item.ID != id || idx == 0 {
+						continue
+					}
+					dm := normalizeLookDeriveMode(item.DeriveMode, item.LockBaseRef)
+					if strings.TrimSpace(item.SourceLookID) == "" && dm != "independent" && !isBaseModelLook(item) {
+						require(looks[0].ID)
+					}
+				}
+			}
+		}
 		for _, idxs := range idxWaves {
 			var waveSteps []assetKitBatchStep
 			for _, idx := range idxs {
 				lk := looks[idx]
-				if selected := selectedLooks[ch.ID]; len(selected) > 0 && !selected[lk.ID] {
+				if selected := selectedLooks[ch.ID]; len(selected) > 0 && !selected[lk.ID] && !requiredLooks[lk.ID] {
 					continue
 				}
 				existingPath := initPaths[lk.ID]
+				isExplicit := len(selectedLooks[ch.ID]) == 0 || selectedLooks[ch.ID][lk.ID]
+				// Never force-redraw an already-existing upstream dependency that the
+				// user did not explicitly select (#747).
+				if !isExplicit && existingPath != "" {
+					skipped++
+					continue
+				}
 				if skipExisting && !lk.NeedsUpdate && existingPath != "" {
 					skipped++
 					continue
 				}
 				dm := "independent"
 				srcID := ""
-				if idx > 0 || strings.TrimSpace(lk.SourceLookID) != "" {
+				isBase := isBaseModelLook(lk)
+				bRole := ""
+				if isBase {
+					bRole = effectiveBaseRole(lk)
+					if bRole == "age" && strings.TrimSpace(lk.SourceLookID) != "" && strings.TrimSpace(lk.SourceLookID) != lk.ID {
+						dm = "age_shift"
+						srcID = strings.TrimSpace(lk.SourceLookID)
+					} else {
+						dm = "independent"
+						srcID = ""
+					}
+				} else if idx > 0 || strings.TrimSpace(lk.SourceLookID) != "" {
 					dm = normalizeLookDeriveMode(lk.DeriveMode, lk.LockBaseRef)
 					if dm != "independent" {
 						srcID = strings.TrimSpace(lk.SourceLookID)
@@ -350,13 +896,13 @@ func planAssetKitBatchGen(kit *AssetKit, req assetKitBatchGenReq) ([]assetKitBat
 					}
 				}
 				desc := firstStr(strings.TrimSpace(lk.Appearance), strings.TrimSpace(ch.Appearance), ch.Name)
-				contrastParts := make([]string, 0, len(looks)-1)
-				for _, sibling := range looks {
-					if sibling.ID == lk.ID { continue }
-					text := firstStr(strings.TrimSpace(sibling.Appearance), strings.TrimSpace(ch.Appearance), sibling.Label)
-					contrastParts = append(contrastParts, firstStr(sibling.Label, sibling.ID)+"："+firstNRunes(text, 100))
-				}
 				effStyle := firstStr(strings.TrimSpace(req.StyleID), strings.TrimSpace(lk.StyleID), strings.TrimSpace(req.ProjectStyleID), defaultStyle)
+				stepLayout := "IP-002"
+				stepRatio := "16:9"
+				if bRole == "master" {
+					// Only the multi-age frontal lineup omits the casting sheet layout.
+					stepLayout = ""
+				}
 				st := assetKitBatchStep{
 					kind:         "character",
 					itemID:       ch.ID,
@@ -366,15 +912,20 @@ func planAssetKitBatchGen(kit *AssetKit, req assetKitBatchGenReq) ([]assetKitBat
 					lookID:       lk.ID, revision: lk.Revision,
 					lookLabel:    lk.Label,
 					periodTag:    lk.PeriodTag,
+					age:          lk.Age,
+					baseAge:      lk.BaseAge,
+					baseRole:     bRole,
+					identity:     lk.Identity,
+					outfitScene:  lk.OutfitScene,
 					deriveMode:   dm,
+					isBaseModel:  isBase,
 					sourceLookID: srcID,
-					lockBaseRef:  dm != "independent" && srcID != "",
+					lockBaseRef:  (!isBase || bRole == "age") && dm != "independent" && srcID != "",
 					baseRefPath:  initPaths[srcID],
 					description:  desc,
-					lookContrast: strings.Join(contrastParts, "；"),
 					styleID:      effStyle,
-					layout:       "IP-002",
-					ratio:        "16:9",
+					layout:       stepLayout,
+					ratio:        stepRatio,
 					isPrimary:    idx == 0 || idx == primIdx,
 				}
 				waveSteps = append(waveSteps, st)
@@ -663,6 +1214,26 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 		return nil, notFound("未找到指定的资产库")
 	}
 
+	targetCharIDs := map[string]bool{}
+	for _, t := range req.Items {
+		if strings.EqualFold(strings.TrimSpace(t.Kind), "character") {
+			targetCharIDs[strings.TrimSpace(t.ItemID)] = true
+		}
+	}
+	baseAdded := false
+	for i := range kit.Characters {
+		if len(targetCharIDs) == 0 || targetCharIDs[kit.Characters[i].ID] {
+			if ensureCharacterBaseModelLook(&kit.Characters[i], kit.DefaultStyleID) {
+				baseAdded = true
+			}
+		}
+	}
+	if baseAdded {
+		if _, err := s.saveAssetKitDocUnlocked(kit); err != nil {
+			return nil, err
+		}
+	}
+
 	units, totalImgs, skipped := planAssetKitBatchGen(kit, req)
 	if totalImgs == 0 {
 		return nil, bad("所选条目均已有图片（如需重绘请取消勾选「跳过已有图片」）")
@@ -839,8 +1410,14 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 						LookID:       step.lookID,
 						LookLabel:    step.lookLabel,
 						PeriodTag:    step.periodTag,
+						Age:          step.age,
+						BaseAge:      step.baseAge,
+						BaseRole:     step.baseRole,
+						Identity:     step.identity,
+						OutfitScene:  step.outfitScene,
 						BaseRefPath:  effBaseRef,
-						LockBaseRef:  step.deriveMode != "independent" && effBaseRef != "",
+						LockBaseRef:  step.baseRole != "master" && step.deriveMode != "independent" && effBaseRef != "",
+						IsBaseModel:  step.isBaseModel,
 						DeriveMode:   step.deriveMode,
 						EraSpec:      eraSpec,
 						Inscription:  step.inscription,

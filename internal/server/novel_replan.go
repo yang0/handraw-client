@@ -9,12 +9,20 @@ import (
 )
 
 type batchReplanRequest struct {
-	OnlyMissing bool         `json:"onlyMissing"`
-	RequestID   string       `json:"requestId"`
-	Stop        bool         `json:"stop"`
-	UpdatedAt   string       `json:"updatedAt"`
-	Direction   string       `json:"direction"`
-	Workflow    *XHSBatchDoc `json:"workflow,omitempty"`
+	OnlyMissing          bool                  `json:"onlyMissing"`
+	PreserveLocked       bool                  `json:"preserveLocked,omitempty"`       // keep locked slides verbatim, replan unlocked slots (#835)
+	LockedSlides         map[string][]int      `json:"lockedSlides,omitempty"`         // optional live unsaved lock indices per topicId (#835)
+	TargetImageCount     int                   `json:"targetImageCount,omitempty"`     // optional global in-place page count override (1..20) (#835)
+	EpisodeCounts        map[string]int        `json:"episodeCounts,omitempty"`        // optional per-episode page count overrides (#835)
+	FormatStrategy       string                `json:"formatStrategy,omitempty"`       // optional in-place formatStrategy override (#835)
+	CustomLayoutStrategy *CustomLayoutStrategy `json:"customLayoutStrategy,omitempty"` // optional in-place custom layout strategy (#835)
+	StoryboardStrategy   *StoryboardStrategy   `json:"storyboardStrategy,omitempty"`   // structured progressive storyboard strategy (#835)
+	PlanSkillIDs         *[]string             `json:"planSkillIds,omitempty"`         // optional in-place storyboard skills (#835)
+	RequestID            string                `json:"requestId"`
+	Stop                 bool                  `json:"stop"`
+	UpdatedAt            string                `json:"updatedAt"`
+	Direction            string                `json:"direction"`
+	Workflow             *XHSBatchDoc          `json:"workflow,omitempty"`
 }
 
 func (s *Server) canvasBatchReplan(_ http.ResponseWriter, req *http.Request) (any, error) {
@@ -87,6 +95,12 @@ func applyReplanInputs(b, workflow *XHSBatchDoc, onlyMissing bool) error {
 		it.ImageCount, it.StyleOverride = src.ImageCount, src.StyleOverride
 	}
 	b.Persona, b.FormatStrategy = workflow.Persona, workflow.FormatStrategy
+	if workflow.CustomLayoutStrategy != nil {
+		b.CustomLayoutStrategy = NormalizeCustomLayoutStrategy(workflow.CustomLayoutStrategy)
+	}
+	if workflow.StoryboardStrategy != nil {
+		b.StoryboardStrategy = NormalizeStoryboardStrategy(workflow.StoryboardStrategy)
+	}
 	b.StyleStrategy, b.StylePool = workflow.StyleStrategy, workflow.StylePool
 	b.VisualConfig, b.CopyConfig = workflow.VisualConfig, workflow.CopyConfig
 	b.PlanSkillIDs = workflow.PlanSkillIDs
@@ -95,6 +109,85 @@ func applyReplanInputs(b, workflow *XHSBatchDoc, onlyMissing bool) error {
 	}
 	normalizeBatchDoc(b)
 	return nil
+}
+
+// applyReplanStrategyOverrides applies optional in-place controls submitted directly
+// from the progressive storyboard planning modal (#835).
+func applyReplanStrategyOverrides(b *XHSBatchDoc, in batchReplanRequest) {
+	if strings.TrimSpace(in.FormatStrategy) != "" {
+		b.FormatStrategy = NormalizeFormatStrategy(in.FormatStrategy)
+	}
+	if in.CustomLayoutStrategy != nil {
+		b.CustomLayoutStrategy = NormalizeCustomLayoutStrategy(in.CustomLayoutStrategy)
+	}
+	if in.StoryboardStrategy != nil {
+		b.StoryboardStrategy = NormalizeStoryboardStrategy(in.StoryboardStrategy)
+		// Apply textDensity shorthand onto global comic lettering flags when explicitly chosen
+		switch b.StoryboardStrategy.TextDensity {
+		case "none":
+			f := false
+			b.VisualConfig.ComicNarration = &f
+			b.VisualConfig.ComicBubble = &f
+		case "minimal":
+			f := false
+			t := true
+			b.VisualConfig.ComicNarration = &f
+			b.VisualConfig.ComicBubble = &t
+		case "full":
+			t := true
+			b.VisualConfig.ComicNarration = &t
+			b.VisualConfig.ComicBubble = &t
+		}
+	}
+	if in.PlanSkillIDs != nil {
+		cleaned := make([]string, 0, len(*in.PlanSkillIDs))
+		for _, sid := range *in.PlanSkillIDs {
+			if sid = strings.TrimSpace(sid); sid != "" {
+				cleaned = append(cleaned, sid)
+			}
+		}
+		b.PlanSkillIDs = cleaned
+	}
+	globalCnt := in.TargetImageCount
+	if globalCnt <= 0 && b.StoryboardStrategy != nil && b.StoryboardStrategy.TargetImageCount > 0 {
+		globalCnt = b.StoryboardStrategy.TargetImageCount
+	}
+	for i := range b.Items {
+		it := &b.Items[i]
+		if !it.Enabled || (in.OnlyMissing && len(it.PlanSlides) > 0) {
+			continue
+		}
+		if ec, ok := in.EpisodeCounts[it.ID]; ok && ec >= 1 && ec <= 20 {
+			it.ImageCount = ec
+		} else if globalCnt >= 1 && globalCnt <= 20 {
+			it.ImageCount = globalCnt
+		}
+	}
+	normalizeBatchDoc(b)
+}
+
+func buildLockedSlidesDirectionSuffix(slides []BatchSlidePlan) (string, map[int]BatchSlidePlan) {
+	lockedMap := make(map[int]BatchSlidePlan)
+	var lines []string
+	for j, sl := range slides {
+		if !sl.Locked {
+			continue
+		}
+		lockedMap[j] = sl
+		lines = append(lines, fmt.Sprintf("- P%d [已锁定，严禁改动，角色=%s] %s：%s",
+			j+1,
+			strings.Join(sl.CharacterIDs, ","),
+			firstStr(strings.TrimSpace(sl.Title), fmt.Sprintf("第%d镜", j+1)),
+			firstNRunes(slideUnifiedTheme(sl), 160),
+		))
+	}
+	if len(lockedMap) == 0 {
+		return "", nil
+	}
+	var sb strings.Builder
+	sb.WriteString("\n【已锁定分镜锚点（严禁修改这些页码的剧情内容；你只需重新构思未锁定页码，并确保未锁定页与前后已锁定页在剧情因果、时间线与角色造型上自然衔接）】\n")
+	sb.WriteString(strings.Join(lines, "\n"))
+	return sb.String(), lockedMap
 }
 
 func (r *XHSBatchRunner) replanAll(ctx context.Context, id string, in batchReplanRequest) (*XHSBatchDoc, error) {
@@ -139,6 +232,8 @@ func (r *XHSBatchRunner) replanAll(ctx context.Context, id string, in batchRepla
 	if err := applyReplanInputs(b, in.Workflow, in.OnlyMissing); err != nil {
 		return nil, err
 	}
+	applyReplanStrategyOverrides(b, in)
+
 	var indices []int
 	for i, it := range b.Items {
 		if !it.Enabled || (in.OnlyMissing && len(it.PlanSlides) > 0) {
@@ -171,7 +266,33 @@ func (r *XHSBatchRunner) replanAll(ctx context.Context, id string, in batchRepla
 				"id": id, "requestId": in.RequestID, "current": ordinal + 1, "total": len(indices),
 			}})
 		}
-		slides, style, reason, err := r.planNovelPromoSlidesWithDirection(ctx, b, idx, strings.TrimSpace(in.Direction))
+
+		var lockedMap map[int]BatchSlidePlan
+		effDirection := strings.TrimSpace(in.Direction)
+		if in.PreserveLocked && len(it.PlanSlides) > 0 {
+			if reqLocked, ok := in.LockedSlides[it.ID]; ok {
+				for _, li := range reqLocked {
+					if li >= 0 && li < len(it.PlanSlides) {
+						it.PlanSlides[li].Locked = true
+					}
+				}
+			}
+			var lockedSuffix string
+			lockedSuffix, lockedMap = buildLockedSlidesDirectionSuffix(it.PlanSlides)
+			// If every single slide is locked and imageCount unchanged, skip replanning this episode.
+			if len(lockedMap) == len(it.PlanSlides) && len(it.PlanSlides) == it.ImageCount {
+				continue
+			}
+			if lockedSuffix != "" {
+				if effDirection != "" {
+					effDirection += "\n" + lockedSuffix
+				} else {
+					effDirection = lockedSuffix
+				}
+			}
+		}
+
+		slides, style, reason, err := r.planNovelPromoSlidesWithDirection(ctx, b, idx, effDirection)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -181,9 +302,17 @@ func (r *XHSBatchRunner) replanAll(ctx context.Context, id string, in batchRepla
 		if len(slides) != it.ImageCount {
 			return nil, bad(fmt.Sprintf("第 %d 篇需要 %d 镜，实际返回 %d 镜。请重试或更换文字模型。", idx+1, it.ImageCount, len(slides)))
 		}
-		// Preserve page-level lettering switches. Old images/posts remain in
-		// Works, but must not count as completed renders of the new script.
+		// Preserve locked slides verbatim when PreserveLocked is enabled; preserve page lettering switches otherwise.
+		hasPreservedImages := false
 		for j := range slides {
+			if lockedSlide, ok := lockedMap[j]; ok {
+				lockedSlide.Index = j
+				slides[j] = lockedSlide
+				if strings.TrimSpace(lockedSlide.ImageID) != "" {
+					hasPreservedImages = true
+				}
+				continue
+			}
 			if j < len(it.PlanSlides) {
 				slides[j].ComicNarration = it.PlanSlides[j].ComicNarration
 				slides[j].ComicBubble = it.PlanSlides[j].ComicBubble
@@ -191,7 +320,10 @@ func (r *XHSBatchRunner) replanAll(ctx context.Context, id string, in batchRepla
 		}
 		it.PlanSlides, it.ResolvedStyle, it.StyleReason = slides, style, reason
 		it.Status, it.PlanApproved, it.Error = "plan_ready", false, ""
-		it.RunID, it.PostID, it.CopyResult = "", "", nil
+		if !hasPreservedImages {
+			it.RunID = ""
+		}
+		it.PostID, it.CopyResult = "", nil
 		it.VideoStatus, it.VideoError, it.VideoPath, it.SubtitlePath, it.VideoDurationSec = "", "", "", "", 0
 		it.Attempts++
 	}

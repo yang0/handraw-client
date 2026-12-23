@@ -1,19 +1,49 @@
 // One chapter uses the same default in the asset grid, preflight and canvas.
 // A preferred look set by the author takes precedence over inferred links.
-export function chapterLook(character, keys) {
+export function isBaseModelLook(look) {
+  if (!look) return false;
+  if (look.isBaseModel) return true;
+  const s = String(look.label || "").trim();
+  return ["素模基准", "基准素模", "素模", "白模", "锁头素模", "年龄素模"].includes(s)
+    || s.startsWith("素模基准 ·")
+    || s.startsWith("年龄素模 ·");
+}
+
+function realLookPool(character) {
   const looks = character.looks || [];
-  const intersects = look => [look.preferredChapters, look.chapterKeys, look.sourceChapterKeys, look.chapters]
+  const realLooks = looks.filter(l => !isBaseModelLook(l));
+  return realLooks.length ? realLooks : looks;
+}
+
+function lookIntersectsKeys(look, keys) {
+  return [look.preferredChapters, look.chapterKeys, look.sourceChapterKeys, look.chapters]
     .some(list => Array.isArray(list) && list.some(key => keys.includes(key)));
-  // Chapter-scoped looks always win over the character default. Some older scans
-  // stored the link on preferredChapters, while newer scans use chapterKeys.
-  return looks.find(l => Array.isArray(l.preferredChapters) && intersects(l))
-    || looks.find(intersects)
-    || looks.find(l => l.id === character.activeLookId)
-    || looks[0] || character;
+}
+
+// Returns ALL real looks linked to the given chapter keys (preferred first),
+// falling back to the character's active/first real look when none are chapter-scoped.
+export function chapterLooks(character, keys = []) {
+  const pool = realLookPool(character);
+  if (!pool.length) return [character];
+  if (Array.isArray(keys) && keys.length) {
+    const preferred = pool.filter(l => Array.isArray(l.preferredChapters) && l.preferredChapters.some(k => keys.includes(k)));
+    const linked = pool.filter(l => lookIntersectsKeys(l, keys));
+    const ordered = [];
+    for (const lk of [...preferred, ...linked]) {
+      if (!ordered.includes(lk)) ordered.push(lk);
+    }
+    if (ordered.length) return ordered;
+  }
+  const fallback = pool.find(l => l.id === character.activeLookId) || pool[0];
+  return [fallback || character];
+}
+
+export function chapterLook(character, keys) {
+  return chapterLooks(character, keys)[0] || character;
 }
 
 export function includedInChapter(item, key) {
-  return !item.detachedChapters?.includes(key);
+  return !item.detachedChapters?.includes(key) && !item.blockedChapters?.includes(key);
 }
 
 export function chapterCast(characters, chapterKey, text) {

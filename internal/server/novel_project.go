@@ -16,27 +16,27 @@ import (
 const novelProjectDocKind = "novel_project"
 
 type NovelProjectChapter struct {
-	ID                 string           `json:"id"`
-	Seq                int              `json:"seq"`
-	SegmentIndex       *int             `json:"segmentIndex,omitempty"` // 0-based book segment index (#363)
-	Title              string           `json:"title"`
-	SliceLabel         string           `json:"sliceLabel,omitempty"`
-	StartRune          int              `json:"startRune,omitempty"`
-	EndRune            int              `json:"endRune,omitempty"`
-	CanvasID           string           `json:"canvasId,omitempty"`
-	ArticleChapterPath string           `json:"articleChapterPath,omitempty"` // thin link to vault .md (#658)
-	BatchID            string           `json:"batchId,omitempty"`
-	EpisodeCount       int              `json:"episodeCount,omitempty"`
-	DoneImages         int              `json:"doneImages,omitempty"`
-	Status             string           `json:"status,omitempty"` // draft | analyzed | planned | running | done
-	HandoffSummary     string           `json:"handoffSummary,omitempty"`
-	StoryCore          string           `json:"storyCore,omitempty"`    // Node 2 storyCore snapshot (#363)
-	PacingReason       string           `json:"pacingReason,omitempty"` // Node 2 pacingReason snapshot (#363)
-	Episodes           []BatchTopicItem `json:"episodes,omitempty"`     // Node 2 episode outlines snapshot (#363)
-	ChapterBible       *NovelBible      `json:"chapterBible,omitempty"` // Node 3 scoped chapter Bible snapshot (#363)
-	ActiveCharacterIDs []string                `json:"activeCharacterIds,omitempty"`
-	ActivePropIDs      []string                `json:"activePropIds,omitempty"`
-	ActiveSceneIDs     []string                `json:"activeSceneIds,omitempty"`
+	ID                   string                  `json:"id"`
+	Seq                  int                     `json:"seq"`
+	SegmentIndex         *int                    `json:"segmentIndex,omitempty"` // 0-based book segment index (#363)
+	Title                string                  `json:"title"`
+	SliceLabel           string                  `json:"sliceLabel,omitempty"`
+	StartRune            int                     `json:"startRune,omitempty"`
+	EndRune              int                     `json:"endRune,omitempty"`
+	CanvasID             string                  `json:"canvasId,omitempty"`
+	ArticleChapterPath   string                  `json:"articleChapterPath,omitempty"` // thin link to vault .md (#658)
+	BatchID              string                  `json:"batchId,omitempty"`
+	EpisodeCount         int                     `json:"episodeCount,omitempty"`
+	DoneImages           int                     `json:"doneImages,omitempty"`
+	Status               string                  `json:"status,omitempty"` // draft | analyzed | planned | running | done
+	HandoffSummary       string                  `json:"handoffSummary,omitempty"`
+	StoryCore            string                  `json:"storyCore,omitempty"`    // Node 2 storyCore snapshot (#363)
+	PacingReason         string                  `json:"pacingReason,omitempty"` // Node 2 pacingReason snapshot (#363)
+	Episodes             []BatchTopicItem        `json:"episodes,omitempty"`     // Node 2 episode outlines snapshot (#363)
+	ChapterBible         *NovelBible             `json:"chapterBible,omitempty"` // Node 3 scoped chapter Bible snapshot (#363)
+	ActiveCharacterIDs   []string                `json:"activeCharacterIds,omitempty"`
+	ActivePropIDs        []string                `json:"activePropIds,omitempty"`
+	ActiveSceneIDs       []string                `json:"activeSceneIds,omitempty"`
 	LookAssignments      map[string]string       `json:"lookAssignments,omitempty"`      // charID/Name -> active lookID (#373)
 	LookDirectives       []ChapterLookDirective  `json:"lookDirectives,omitempty"`       // per-chapter look switch & delta directives (#373)
 	EndState             *ChapterContinuityState `json:"endState,omitempty"`             // end-of-chapter continuity anchor snapshot (#373)
@@ -99,7 +99,7 @@ type NovelProject struct {
 	NarrativePOV      string                `json:"narrativePov,omitempty"`
 	AdaptStyle        string                `json:"adaptStyle,omitempty"`
 	BookID            string                `json:"bookId,omitempty"`
-	AssetKitID        string                `json:"assetKitId,omitempty"` // sole persisted asset container (#649)
+	AssetKitID        string                `json:"assetKitId,omitempty"`      // sole persisted asset container (#649)
 	ArticleVaultDir   string                `json:"articleVaultDir,omitempty"` // thin link to article vault (#658)
 	ArticleBookDir    string                `json:"articleBookDir,omitempty"`  // thin link to book folder (#658)
 	DeletedCharacters []string              `json:"deletedCharacters,omitempty"`
@@ -216,26 +216,26 @@ func NormalizeNovelProject(in *NovelProject) *NovelProject {
 			epCnt = len(ch.Episodes)
 		}
 		chapters = append(chapters, NovelProjectChapter{
-			ID:                 cid,
-			Seq:                seq,
-			SegmentIndex:       segCopy,
-			Title:              title,
-			SliceLabel:         strings.TrimSpace(ch.SliceLabel),
-			StartRune:          ch.StartRune,
-			EndRune:            ch.EndRune,
-			CanvasID:           strings.TrimSpace(ch.CanvasID),
-			BatchID:            strings.TrimSpace(ch.BatchID),
-			EpisodeCount:       epCnt,
-			DoneImages:         ch.DoneImages,
-			Status:             status,
-			HandoffSummary:     strings.TrimSpace(ch.HandoffSummary),
-			StoryCore:          strings.TrimSpace(ch.StoryCore),
-			PacingReason:       strings.TrimSpace(ch.PacingReason),
-			Episodes:           append([]BatchTopicItem(nil), ch.Episodes...),
-			ChapterBible:       normChBible,
-			ActiveCharacterIDs: cleanStringList(ch.ActiveCharacterIDs, 36),
-			ActivePropIDs:      cleanStringList(ch.ActivePropIDs, 24),
-			ActiveSceneIDs:     cleanStringList(ch.ActiveSceneIDs, 24),
+			ID:                   cid,
+			Seq:                  seq,
+			SegmentIndex:         segCopy,
+			Title:                title,
+			SliceLabel:           strings.TrimSpace(ch.SliceLabel),
+			StartRune:            ch.StartRune,
+			EndRune:              ch.EndRune,
+			CanvasID:             strings.TrimSpace(ch.CanvasID),
+			BatchID:              strings.TrimSpace(ch.BatchID),
+			EpisodeCount:         epCnt,
+			DoneImages:           ch.DoneImages,
+			Status:               status,
+			HandoffSummary:       strings.TrimSpace(ch.HandoffSummary),
+			StoryCore:            strings.TrimSpace(ch.StoryCore),
+			PacingReason:         strings.TrimSpace(ch.PacingReason),
+			Episodes:             append([]BatchTopicItem(nil), ch.Episodes...),
+			ChapterBible:         normChBible,
+			ActiveCharacterIDs:   cleanStringList(ch.ActiveCharacterIDs, 36),
+			ActivePropIDs:        cleanStringList(ch.ActivePropIDs, 24),
+			ActiveSceneIDs:       cleanStringList(ch.ActiveSceneIDs, 24),
 			LookAssignments:      cloneStringMap(ch.LookAssignments),
 			LookDirectives:       append([]ChapterLookDirective(nil), ch.LookDirectives...),
 			EndState:             cloneChapterContinuityState(ch.EndState),
@@ -392,6 +392,12 @@ func mergeBibleIntoNovelVault(vault *NovelBible, incoming *NovelBible) *NovelBib
 					}
 					if dst.PeriodTag == "" && incLk.PeriodTag != "" {
 						dst.PeriodTag = incLk.PeriodTag
+					}
+					if dst.Identity == "" && incLk.Identity != "" {
+						dst.Identity = incLk.Identity
+					}
+					if dst.OutfitScene == "" && incLk.OutfitScene != "" {
+						dst.OutfitScene = incLk.OutfitScene
 					}
 					if incLk.VoiceID != "" {
 						dst.VoiceID = incLk.VoiceID

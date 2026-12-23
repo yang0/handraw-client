@@ -1,18 +1,14 @@
-import { chapterCast } from "./asset-looks.js";
-import { api, clear, closeModal, el, showModal, toast } from "../api.js";
+import { chooseComicContinuation } from "./comic-continuation.js";
+import { prepareComicAssets } from "./novel-comic.js";
+import { chapterNarrator, chapterStyle } from "./chapter-movie.js";
+import { openArticleContextMenu } from "./article-links.js";
+import { openChapterFilterModal } from "./novel-chapter-picker.js";
+import { api, clear, closeModal, copyText, el, showModal, toast } from "../api.js";
 import { openNovelImportModal } from "./article-novel-import.js";
 import { renderNovelAssetsScan } from "./novel-assets-scan.js";
 import { renderNovelReader } from "./novel-reader.js";
 import { renderNovelRewrite } from "./novel-rewrite.js";
 import { createStyleCoverButton } from "./asset-style-picker.js";
-
-import { openResourceDialog, resourceId, resourceName, resourceThumbUrl } from "./studio-controls.js";
-
-function findStyle(styles, code) {
-  const c = String(code || "").trim();
-  if (!c) return null;
-  return (styles || []).find((s) => resourceId(s) === c || s.number === c) || null;
-}
 
 function charHasTurnaround(ch) {
   const looks = Array.isArray(ch?.looks) ? ch.looks : [];
@@ -42,11 +38,12 @@ function loadSavedNovelStudioState() {
 
 export async function renderNovelStudio(host, {
   ctx,
-  styles = [],
   modRes = {},
   initialProjectDir = "",
   initialTab = "",
   initialChapterKey = "",
+  initialAdaptation = "",
+  initialAdaptationPath = "",
   startAtFirst = false,
   onSwitchToNotes = null,
 } = {}) {
@@ -60,7 +57,7 @@ export async function renderNovelStudio(host, {
     projects: [],
     activeDir: initDir,
     manifest: null,
-    adaptation: "漫剧主线版",
+    adaptation: initialAdaptation || "漫剧主线版",
     adaptations: ["漫剧主线版"],
     recipe: {},
     volumes: [],
@@ -75,7 +72,7 @@ export async function renderNovelStudio(host, {
     tab: initTab, // read | rewrite | assets | overview
     readMode: "original", // original | adaptation | split
     selectedKey: initChKey,
-    selectedAdaptationPath: "",
+    selectedAdaptationPath: initialAdaptationPath,
     chapterData: null,
     readiness: {
       loaded: false,
@@ -90,6 +87,8 @@ export async function renderNovelStudio(host, {
     disposeTab: null,
   };
 
+  const scanRanges = new Map();
+  let selectScanChapters = null;
   const shell = el("div", { class: "ns-shell" });
   const sidebar = el("aside", { class: "ns-sidebar" });
   const main = el("div", { class: "ns-main" });
@@ -108,6 +107,7 @@ export async function renderNovelStudio(host, {
   }
 
   function cleanupTab() {
+    selectScanChapters = null;
     if (typeof st.disposeTab === "function") {
       try { st.disposeTab(); } catch {}
       st.disposeTab = null;
@@ -169,6 +169,7 @@ export async function renderNovelStudio(host, {
         }
         st.selectedAdaptationPath = "";
       }
+      if (!st.bundles.some(b => b.path === st.selectedAdaptationPath)) st.selectedAdaptationPath = "";
       if (st.selectedKey) {
         await loadChapter(st.selectedKey, { adaptationPath: st.selectedAdaptationPath, silent: true });
       } else {
@@ -380,220 +381,118 @@ export async function renderNovelStudio(host, {
     return st.readiness;
   }
 
-  async function turnCurrentToComic(chapterDataOverride = null) {
-    const cd = chapterDataOverride || st.chapterData;
-    if (!cd) { toast("请先选择一章", { type: "warn" }); return; }
-    const hasAdapt = Boolean((cd.adaptationText || "").trim());
-    const chNode = st.flatChapters.find((c) => c.key === cd.key);
-    const existingCanvasId = chNode?.canvasId || cd.adaptationMeta?.canvasId || "";
+  let checkingComic = false;
+  async function turnCurrentToComic(current = st.chapterData, stillSaved = () => true, rebuildFor = "") {
+    if (checkingComic) return;
+    if (!current || st.loadingChapter) return toast("请先打开章节");
+    const dir = st.activeDir, adaptation = st.adaptation, tab = st.tab;
+    const valid = () => main.isConnected && st.activeDir === dir && st.adaptation === adaptation && st.tab === tab &&
+      st.chapterData === current && !st.loadingChapter && stillSaved();
+    const action = (label, run, primary = false) => el("button", {
+      type: "button", class: "btn btn-sm" + (primary ? " btn-primary" : ""),
+      onClick: () => {
+        closeModal();
+        if (!valid()) return toast("文稿已变化，请重新检查");
+        run();
+      },
+    }, label);
+    const cancel = el("button", { type: "button", class: "btn btn-sm", onClick: closeModal }, "取消");
+    const showIssues = (title, messages, label, run, optionalNotes = []) => showModal(title,
+      el("div", { class: "ns-pf-body" },
+        el("div", { class: "ns-pf-sub" }, [adaptation, current.adaptationTitle || current.title].join(" · ")),
+        el("div", { class: "ns-pf-list", style: { maxHeight: "48vh", overflowY: "auto" } },
+          ...messages.map(msg => el("div", { class: "ns-pf-row is-warn" },
+            el("span", { class: "ns-pf-icon" }, "!"), el("span", { class: "ns-pf-title" }, msg))),
+          ...(optionalNotes.length ? [
+            el("div", { class: "ns-pf-tip", style: { marginTop: "6px" } }, "以下场景图片为可选项（无需补齐也可制作）："),
+            ...optionalNotes.map(note => el("div", { class: "ns-pf-row is-info" },
+              el("span", { class: "ns-pf-icon" }, "i"), el("span", { class: "ns-pf-detail" }, note.label || String(note)))),
+          ] : []))
+      ), [cancel, action(label, run, true)], { className: "ns-preflight-modal" });
 
-    const goWith = (useAdaptation) => {
-      const idx = st.flatChapters.findIndex((c) => c.key === cd.key);
-      const prev = idx > 0 ? st.flatChapters[idx - 1] : null;
-      ctx?.go?.("canvas", {
-        fromNovelStudio: {
-          comicPages: cd.comicPages,
-          projectDir: st.activeDir,
-          bookTitle: st.manifest?.title || "未命名小说",
-          assetKitId: st.manifest?.assetKitId || "",
-          defaultStyleId: st.manifest?.defaultStyleId || "",
-          narrativePov: st.manifest?.narrativePov || "",
-          adaptation: st.adaptation,
-          adaptationPath: useAdaptation ? (cd.adaptationPath || "") : "",
-          chapterKey: cd.key,
-          chapterTitle: useAdaptation ? (cd.adaptationTitle || cd.title) : cd.title,
-          seq: chNode?.seq || (idx + 1),
-          useAdaptation,
-          canvasId: existingCanvasId,
-          prevHandoffSummary: prev?.handoffSummary || "",
-        },
-      });
-    };
-
-    // An existing canvas can be continued, or rebuilt from current assets even when the manuscript is unchanged.
-    if (existingCanvasId) {
-      const resume = () => goWith(hasAdapt);
-      const rebuild = () => {
-        const idx = st.flatChapters.findIndex((c) => c.key === cd.key);
-        const prev = idx > 0 ? st.flatChapters[idx - 1] : null;
-        ctx?.go?.("canvas", { fromNovelStudio: {
-          comicPages: cd.comicPages, projectDir: st.activeDir,
-          bookTitle: st.manifest?.title || "未命名小说",
-          assetKitId: st.manifest?.assetKitId || "",
-          defaultStyleId: st.manifest?.defaultStyleId || "",
-          narrativePov: st.manifest?.narrativePov || "",
-          adaptation: st.adaptation, adaptationPath: hasAdapt ? (cd.adaptationPath || "") : "",
-          chapterKey: cd.key, chapterTitle: hasAdapt ? (cd.adaptationTitle || cd.title) : cd.title,
-          seq: chNode?.seq || (idx + 1), useAdaptation: hasAdapt, canvasId: "",
-          expectedCanvasId: existingCanvasId, prevHandoffSummary: prev?.handoffSummary || "",
-        } });
-      };
-      return chooseComicContinuation({
-        title: cd.adaptationTitle || cd.title,
-        changed: false,
-        action: (label, run) => {
-          const b = el("button", { type: "button", class: "btn btn-sm", onClick: () => { closeModal(); run(); } }, label);
-          return b;
-        },
-        cancel: el("button", { type: "button", class: "btn btn-sm", onClick: closeModal }, "取消"),
-        resume, rebuild,
-      });
+    checkingComic = true;
+    const btn = main.querySelector("[data-make-comic]");
+    const originalLabel = btn?.textContent;
+    if (btn) { btn.disabled = true; btn.textContent = "检查中…"; }
+    try {
+      const q = new URLSearchParams({ dir, adaptation });
+      if (current.key) q.set("key", current.key);
+      if (current.adaptationPath) q.set("adaptationPath", current.adaptationPath);
+      const cd = await api("GET", "/api/novel-studio/chapter/read?" + q);
+      if (!valid()) return;
+      if (!cd.adaptationText?.trim() || !cd.adaptationPath) {
+        return showIssues("请先完成改写稿", ["本章还没有可用的改写稿，请先改写或手动填写并保存。"],
+          "去改写", () => { st.tab = "rewrite"; paintMain(); });
+      }
+      const existing = cd.adaptationMeta?.canvasId || "";
+      if (rebuildFor && rebuildFor !== existing) return toast("本章的关联画布已变化，请重新打开");
+      if (existing && !rebuildFor) {
+        const rebuild = () => turnCurrentToComic(current, stillSaved, existing);
+        const { items } = await api("GET", "/api/docs/canvas?scope=all");
+        if (!valid()) return;
+        if (!items?.some(d => d.id === existing)) {
+          return showIssues("找不到原画布", ["原画布可能已删除，可以使用当前改写稿与最新资产重新制作。"], "新建画布", rebuild);
+        }
+        const { doc } = await api("GET", "/api/docs/canvas/" + encodeURIComponent(existing));
+        if (!valid()) return;
+        const data = typeof doc.data === "string" ? JSON.parse(doc.data) : doc.data;
+        const source = data.nodes?.find(n => n.type === "novel_source");
+        const ref = source?.novelStudioRef;
+        if (ref?.adaptationPath !== cd.adaptationPath || ref?.adaptation !== adaptation || ref?.projectDir !== dir) {
+          return showIssues("画布与当前改写稿不匹配", ["新建画布将保留原画布的内容。"], "新建画布", rebuild);
+        }
+        const resume = () => ctx.go("canvas", { fromNovelStudio: { projectDir: dir, canvasId: existing, preserveSnapshot: true } });
+        return chooseComicContinuation({
+          title: cd.adaptationTitle || cd.title,
+          changed: source.novelText?.trim() !== cd.adaptationText.trim(),
+          action, cancel, resume, rebuild,
+        });
+      }
+      if (cd.readerLookError) throw new Error("无法读取造型关联，已暂停制作，避免使用错误造型");
+      const project = rebuildFor
+        ? (await api("GET", "/api/novel-studio/tree?" + new URLSearchParams({ dir, adaptation }), null, { noCache: true })).manifest
+        : st.manifest;
+      if (!valid()) return;
+      const kitId = project?.assetKitId;
+      const kit = kitId ? (await api("GET", "/api/asset-kits/" + encodeURIComponent(kitId), null, { noCache: true })).kit : null;
+      const input = kit && await prepareComicAssets(cd, kit);
+      if (!valid()) return;
+      if (input?.missing.length) {
+        const stale = input.missing.some(msg => msg.includes("造型已失效"));
+        return showIssues("请先完成本章图片设计", input.missing, stale ? "检查造型关联" : "去完成图片设计", () => {
+          if (stale) { st.chapterData = cd; st.readiness.kit = kit; st.readMode = "adaptation"; st.tab = "read"; paintMain(); }
+          else { st.tab = "assets"; paintMain(cd.key); }
+        }, input.sceneFallbacks || []);
+      }
+      if (!input || !(input.characters.length || input.scenes.length || input.props.length)) {
+        return showIssues("请先盘点本章资产", ["未找到与本稿关联的角色、场景或道具。请先盘点并完成图片设计。"],
+          "去盘点", () => { st.tab = "assets"; paintMain(cd.key); });
+      }
+      const { sceneFallbacks = [], ...preparedAssets } = input;
+      if (sceneFallbacks.length) {
+        const names = sceneFallbacks.slice(0, 2).map(s => s.name).filter(Boolean).join("、");
+        const suffix = sceneFallbacks.length > 2 ? ` 等 ${sceneFallbacks.length} 个场景` : "场景";
+        toast(`已进入画布：${names ? `「${names}」` : ""}${suffix}未出参考图，将自动拼接场景文字提示词`);
+      }
+      const idx = st.flatChapters.findIndex(c => c.key === cd.key);
+      const chapterTitle = cd.adaptationTitle || cd.title || "未命名章节";
+      const style = chapterStyle(project?.defaultStyleId, kit, preparedAssets.characters);
+      return ctx.go("canvas", { fromNovelStudio: {
+        comicPages: cd.comicPages,
+        projectDir: dir, bookTitle: project?.title || "未命名小说",
+        assetKitId: kitId, defaultStyleId: style, narrativePov: project?.narrativePov || kit.narrativePov,
+        adaptation, adaptationPath: cd.adaptationPath, chapterKey: cd.key, chapterTitle,
+        seq: st.flatChapters[idx]?.seq || Math.max(1, idx + 1), useAdaptation: true, canvasId: "",
+        prevHandoffSummary: st.flatChapters[idx - 1]?.handoffSummary || "",
+        expectedCanvasId: cd.adaptationMeta?.canvasId || "",
+        prepared: { text: cd.adaptationText.trim(), ...preparedAssets, ...chapterNarrator(kit), defaultStyleId: style, eraSpec: kit.eraSpec, summary: kit.summary },
+      } });
+    } catch (err) {
+      if (valid()) toast(err.message || "制作漫画检查失败，请重试", { type: "error" });
+    } finally {
+      checkingComic = false;
+      if (btn) { btn.disabled = false; btn.textContent = originalLabel; }
     }
-
-    const rd = await refreshReadiness();
-    const evaluate = () => {
-      const curStyleId = String(st.manifest?.defaultStyleId || rd.kit?.defaultStyleId || "").trim();
-      const curStyle = findStyle(styles, curStyleId);
-      const chars = Array.isArray(rd.kit?.characters) ? rd.kit.characters : [];
-      const textSample = (hasAdapt ? cd.adaptationText : cd.original) || "";
-      const { mentioned, missing } = chapterCast(chars, cd.key, textSample);
-      const mentionedCast = mentioned.length - missing.length;
-
-      const scriptOk = hasAdapt;
-      const adaptLen = Array.from((cd.adaptationText || "").trim()).length;
-      const styleOk = Boolean(curStyleId);
-
-      let assetOk = false;
-      let assetDetail = "";
-      let assetActionLabel = "";
-      let assetAction = null;
-      let assetPriority = 0; // 1 = scan/apply, 2 = cast
-      if (chars.length === 0 && rd.pendingScanCount > 0) {
-        assetDetail = `已扫出 ${rd.pendingScanCount} 项核心/本篇资产，打开盘点页即可自动导入。`;
-        assetActionLabel = "导入旧盘点";
-        assetAction = () => { closeModal(); st.tab = "assets"; paintMain(); };
-        assetPriority = 1;
-      } else if (chars.length === 0) {
-        assetDetail = "关联资产库为空，直接出图容易导致不同分镜里主角长相漂移。";
-        assetActionLabel = "去盘点";
-        assetAction = () => { closeModal(); st.tab = "assets"; paintMain(); };
-        assetPriority = 1;
-      } else if (missing.length || rd.castCount === 0) {
-        assetDetail = mentioned.length > 0
-          ? `本章 ${mentioned.length} 位角色中，${missing.length} 位当前造型缺图或待更新（${missing.slice(0, 4).map(c => c.name).join("、")}${missing.length > 4 ? "等" : ""}）。`
-          : `已入库 ${chars.length} 位角色，尚未生成定妆照。`;
-        assetActionLabel = "去定妆";
-        assetAction = () => { closeModal(); st.tab = "assets"; paintMain(cd.key); };
-        assetPriority = 2;
-      } else {
-        assetOk = true;
-        assetDetail = mentioned.length > 0
-          ? `本章提及 ${mentioned.length} 位角色（${mentionedCast} 位已定妆），共 ${chars.length} 位在库。`
-          : `已入库 ${chars.length} 位角色（${rd.castCount} 位已定妆）。`;
-        assetActionLabel = "查看资产库";
-        assetAction = () => { closeModal(); openLinkedAssetKit("", "rewrite"); };
-      }
-
-      return {
-        scriptOk,
-        adaptLen,
-        styleOk,
-        curStyle,
-        curStyleId,
-        assetOk,
-        assetDetail,
-        assetActionLabel,
-        assetAction,
-        assetPriority,
-        allOk: scriptOk && styleOk && assetOk,
-      };
-    };
-
-    if (evaluate().allOk) {
-      goWith(true);
-      return;
-    }
-
-    const body = el("div", { class: "ns-pf-body" });
-    const skipBtn = el("button", {
-      type: "button",
-      class: "btn btn-sm",
-      onClick: () => { closeModal(); goWith(hasAdapt); },
-    }, hasAdapt ? "跳过检查，直接进画布 →" : "直接用原作进画布 →");
-    const primaryBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "继续");
-    let primaryAction = () => { closeModal(); goWith(hasAdapt); };
-    primaryBtn.addEventListener("click", () => primaryAction());
-
-    const makeRow = (ok, title, detail, btnLabel, onBtn) => el("div", { class: `ns-pf-row ${ok ? "is-ok" : "is-warn"}` },
-      el("span", { class: "ns-pf-icon", "aria-hidden": "true" }, ok ? "✓" : "!"),
-      el("div", { class: "ns-pf-main" },
-        el("span", { class: "ns-pf-title" }, title),
-        el("span", { class: "ns-pf-detail" }, detail)
-      ),
-      btnLabel ? el("button", { type: "button", class: "btn btn-sm", onClick: onBtn }, btnLabel) : null
-    );
-
-    const renderBody = () => {
-      clear(body);
-      const ev = evaluate();
-      body.appendChild(el("div", { class: "ns-pf-sub" }, `《${st.manifest?.title || "未命名小说"}》 · ${cd.title || ""}`));
-      const list = el("div", { class: "ns-pf-list" },
-        makeRow(
-          ev.scriptOk,
-          "本章文稿",
-          ev.scriptOk ? `已改写（${st.adaptation} · ${ev.adaptLen} 字）` : `当前改编本（${st.adaptation}）下尚未改写，推荐先改为紧凑的漫剧/推文剧本。`,
-          ev.scriptOk ? "" : "去改写",
-          () => { closeModal(); st.tab = "rewrite"; paintMain(); }
-        ),
-        makeRow(
-          ev.styleOk,
-          "默认画风",
-          ev.styleOk ? `${ev.curStyle ? resourceName(ev.curStyle) : ev.curStyleId}${st.manifest?.eraSpec ? " · 已设时代基准" : ""}` : "未设置默认画风，选定后全书定妆与分镜将自动统一画风。",
-          ev.styleOk ? "更换" : "选择画风",
-          () => openResourceDialog({
-            kind: "style",
-            createKind: "style",
-            items: styles,
-            current: ev.curStyleId,
-            title: "选择默认画风",
-            onPick: async (picked) => {
-              const id = resourceId(picked);
-              if (!id) return;
-              await api("POST", "/api/novel-studio/projects/meta", { dir: st.activeDir, defaultStyleId: id });
-              if (st.manifest) st.manifest.defaultStyleId = id;
-              if (rd.kit) rd.kit.defaultStyleId = id;
-              toast(`✓ 已设为默认画风：${resourceName(picked)}`);
-              renderBody();
-            },
-          })
-        ),
-        makeRow(
-          ev.assetOk,
-          "角色资产与定妆",
-          ev.assetDetail,
-          ev.assetActionLabel,
-          ev.assetAction
-        )
-      );
-      body.appendChild(list);
-      if (!ev.assetOk && ev.assetPriority === 1) {
-        body.appendChild(el("div", { class: "ns-pf-tip" }, "💡 建议顺序：先盘点资产 → 为核心角色生成定妆三视图 → 再进画布，出漫一致性最好。"));
-      }
-      if (ev.allOk) {
-        primaryBtn.textContent = "✨ 全部就绪，进入画布 →";
-        primaryAction = () => { closeModal(); goWith(true); };
-        skipBtn.hidden = true;
-      } else if (!ev.scriptOk) {
-        primaryBtn.textContent = "先去改写本章 →";
-        primaryAction = () => { closeModal(); st.tab = "rewrite"; paintMain(); };
-        skipBtn.hidden = false;
-      } else if (!ev.assetOk && ev.assetPriority === 1) {
-        primaryBtn.textContent = rd.pendingScanCount > 0 ? "导入旧盘点 →" : "先去盘点资产 →";
-        primaryAction = ev.assetAction;
-        skipBtn.hidden = false;
-      } else if (!ev.assetOk && ev.assetPriority === 2) {
-        primaryBtn.textContent = "去盘点页定妆 →";
-        primaryAction = ev.assetAction;
-        skipBtn.hidden = false;
-      } else {
-        primaryBtn.textContent = "✨ 进入画布转漫画 →";
-        primaryAction = () => { closeModal(); goWith(hasAdapt); };
-        skipBtn.hidden = false;
-      }
-    };
-
-    renderBody();
-    showModal("🎨 转漫画准备检查", body, [skipBtn, primaryBtn], { className: "ns-preflight-modal" });
   }
 
   function openCreateProjectModal() {
@@ -684,6 +583,86 @@ export async function renderNovelStudio(host, {
       el("button", { type: "button", class: "ns-mode-btn", onClick: () => { cleanupTab(); onSwitchToNotes?.(); } }, "📰 笔记"),
       el("button", { type: "button", class: "ns-mode-btn is-active" }, "📖 小说")
     );
+  }
+
+  function setChapterScan(keys) {
+    if (st.tab === "assets" && selectScanChapters) {
+      selectScanChapters(keys);
+      return;
+    }
+    scanRanges.set(st.activeDir, { scope: "range", keys });
+    st.tab = "assets";
+    paintMain();
+  }
+
+  function chapterMenu(event, chapter, adaptationPath = "") {
+    const dir = st.activeDir;
+    const keys = adaptationPath ? chapter.sourceChapters || [] : [chapter.key];
+    const key = keys[0] || "";
+    const open = tab => {
+      st.tab = tab;
+      if (tab === "read") st.readMode = adaptationPath ? "adaptation" : "original";
+      void loadChapter(key, { adaptationPath });
+    };
+    const read = async () => {
+      const q = new URLSearchParams({ dir, adaptation: st.adaptation, key, adaptationPath });
+      return api("GET", `/api/novel-studio/chapter/read?${q}`);
+    };
+    const copy = async field => {
+      try {
+        const value = field === "title" ? chapter.title : (await read())[field];
+        if (!value) return toast("本章暂无可复制的内容");
+        toast(await copyText(value) ? "已复制" : "复制失败，请重试");
+      } catch (err) { toast(err.message, { type: "error" }); }
+    };
+    const row = event.target.closest(".ns-ch-item");
+    row?.classList.add("is-menu-open");
+    openArticleContextMenu(event, [
+      { header: chapter.title || key },
+      { label: adaptationPath ? "阅读合集" : "阅读原文", icon: "阅", onClick: () => open("read") },
+      { label: adaptationPath ? "编辑合集" : "改写本章", icon: "✎", onClick: () => open("rewrite") },
+      { label: "制作漫画", icon: "▧", onClick: async () => {
+        try {
+          const data = await read();
+          if (dir !== st.activeDir) return;
+          st.chapterData = data;
+          st.selectedKey = key;
+          st.selectedAdaptationPath = adaptationPath;
+          updateSidebarActive();
+          paintMain();
+          await turnCurrentToComic(data);
+        } catch (err) { toast(err.message, { type: "error" }); }
+      } },
+      { sep: true },
+      { label: adaptationPath ? "盘点合集来源章节" : "盘点本章资产", icon: "◎",
+        disabled: !keys.length || keys.length > 200, onClick: () => setChapterScan(keys) },
+      !adaptationPath && { label: "从本章开始选", icon: "↳", onClick: () => openChapterFilterModal({
+        title: "选择要盘点的章节", volumes: st.volumes, flatChapters: st.flatChapters,
+        currentChapterKey: key, rangeStartKey: key, scanLimit: 200,
+        onApply: selected => { if (dir === st.activeDir) setChapterScan(selected); },
+      }) },
+      !adaptationPath && { label: "查看本章资产", icon: "▦", onClick: () => {
+        st.tab = "assets";
+        paintMain(key);
+      } },
+      { sep: true },
+      { label: "复制标题", icon: "⧉", onClick: () => void copy("title") },
+      !adaptationPath && { label: "复制原文", onClick: () => void copy("original") },
+      (chapter.hasAdaptation || adaptationPath) && { label: "复制改写稿", onClick: () => void copy("adaptationText") },
+    ], { onClose: () => row?.classList.remove("is-menu-open") });
+  }
+
+  function chapterActions(ch, adaptationPath = "") {
+    return el("button", {
+      type: "button", class: "ns-ch-more", "aria-label": `${ch.title} 的更多操作`,
+      "aria-haspopup": "menu", title: "更多操作（也可右键章节）",
+      onClick: event => {
+        event.stopPropagation();
+        const rect = event.currentTarget.getBoundingClientRect();
+        chapterMenu({ target: event.currentTarget, clientX: rect.right, clientY: rect.top }, ch, adaptationPath);
+        document.querySelector(".ic-ctx-menu button:not(:disabled)")?.focus();
+      },
+    }, "•••");
   }
 
   function resetBookSelection() {
@@ -788,7 +767,7 @@ export async function renderNovelStudio(host, {
         if (!isCollapsed) {
           const selIdx = (!q && !st.selectedAdaptationPath) ? chs.findIndex((c) => c.key === st.selectedKey) : -1;
           const storedLim = st.volRenderLimits.get(vol.dir) || 250;
-          const limit = q ? 250 : Math.max(storedLim, selIdx >= 0 ? selIdx + 60 : 250);
+          const limit = Math.max(storedLim, selIdx >= 0 ? selIdx + 60 : 250);
           const slice = chs.slice(0, limit);
           slice.forEach((ch) => {
             const isSel = ch.key === st.selectedKey && !st.selectedAdaptationPath;
@@ -799,13 +778,17 @@ export async function renderNovelStudio(host, {
             frag.appendChild(el("div", {
               class: `ns-ch-item${isSel ? " is-active" : ""}${showVolHeaders ? " is-indented" : ""}`,
               dataset: { key: ch.key },
-              onClick: () => void loadChapter(ch.key),
+              onContextmenu: e => chapterMenu(e, ch),
+              onClick: () => {
+                if (st.tab === "assets") scanRanges.set(st.activeDir, { scope: "range", keys: [ch.key] });
+                void loadChapter(ch.key);
+              },
             },
               el("span", { class: `ns-dot ${dotCls}`, title: dotTitle }),
-              el("span", { class: "ns-ch-name", title: ch.title }, ch.title)
+              el("span", { class: "ns-ch-name", title: ch.title }, ch.title), chapterActions(ch)
             ));
           });
-          if (!q && chs.length > limit) {
+          if (chs.length > limit) {
             const rest = chs.length - limit;
             frag.appendChild(el("div", { class: "ns-tree-more" },
               el("button", { type: "button", class: "pc-link-btn", style: { fontSize: "11.5px" }, onClick: () => { st.volRenderLimits.set(vol.dir, limit + 300); renderTreeList(); } }, `展开更多（剩余 ${rest}）`),
@@ -824,10 +807,11 @@ export async function renderNovelStudio(host, {
           frag.appendChild(el("div", {
             class: `ns-ch-item is-indented${isSel ? " is-active" : ""}`,
             dataset: { adaptPath: b.path },
+            onContextmenu: e => chapterMenu(e, b, b.path),
             onClick: () => void loadChapter(b.sourceChapters?.[0] || "", { adaptationPath: b.path }),
           },
             el("span", { class: `ns-dot ${b.status === "done" ? "is-done" : "is-rw"}` }),
-            el("span", { class: "ns-ch-name", title: b.title }, b.title)
+            el("span", { class: "ns-ch-name", title: b.title }, b.title), chapterActions(b, b.path)
           ));
         });
       }
@@ -910,7 +894,7 @@ export async function renderNovelStudio(host, {
               await loadChapter(ch.key, { silent: true });
               await turnCurrentToComic();
             },
-          }, "🎨 转漫画")
+          }, ch.canvasId && ch.hasAdaptation ? "继续制作" : "制作漫画")
         ))
       )
     );
@@ -1042,7 +1026,7 @@ export async function renderNovelStudio(host, {
         onPrev: () => stepChapter(-1),
         onNext: () => stepChapter(1),
         onGoRewrite: () => { st.tab = "rewrite"; paintMain(); },
-        onTurnComic: () => void turnCurrentToComic(),
+        onTurnComic: stillSaved => turnCurrentToComic(st.chapterData, stillSaved),
         onOriginalSaved: (res) => { if (res?.key) st.selectedKey = res.key; void loadTree(); },
       });
     } else if (st.tab === "rewrite") {
@@ -1056,7 +1040,6 @@ export async function renderNovelStudio(host, {
         chapterData: st.chapterData,
         prevHandoff,
         modRes,
-        assetsReady: !st.readiness.loaded || (st.readiness.charCount > 0 && st.readiness.castCount > 0),
         onAdaptationSwitch: async (name) => {
           st.adaptation = name;
           st.selectedAdaptationPath = "";
@@ -1065,10 +1048,13 @@ export async function renderNovelStudio(host, {
         },
         onTreeRefresh: () => void refreshTreeMetadataOnly(),
         onOpenChapter: (k, opts) => void loadChapter(k, opts),
-        onTurnComic: () => void turnCurrentToComic(),
+        onTurnComic: stillSaved => turnCurrentToComic(st.chapterData, stillSaved),
       });
     } else if (st.tab === "assets") {
+      if (!scanRanges.has(st.activeDir)) scanRanges.set(st.activeDir, {});
       st.disposeTab = renderNovelAssetsScan(stage, {
+        scanRange: scanRanges.get(st.activeDir),
+        onRangeReady: select => { selectScanChapters = select; },
         projectDir: st.activeDir,
         manifest: st.manifest,
         volumes: st.volumes,

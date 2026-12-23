@@ -35,7 +35,13 @@ type scanExtractLookClue struct {
 	ChapterTitles []string `json:"chapterTitles,omitempty"`
 	Label         string   `json:"label"`
 	PeriodTag     string   `json:"periodTag,omitempty"`
-	Clues         string   `json:"clues"`
+	Age           string   `json:"age,omitempty"`
+	BaseAge       string   `json:"baseAge,omitempty"`
+
+	Identity string `json:"identity,omitempty"`
+
+	OutfitScene string `json:"outfitScene,omitempty"`
+	Clues       string `json:"clues"`
 }
 
 type scanExtractEntity struct {
@@ -102,7 +108,7 @@ func computeScanWindows(chosen []NovelStudioChapterNode) [][]NovelStudioChapterN
 
 func buildScanWindowCacheKey(textSource, userPrompt string, inputs []scanChapterInput) string {
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "v4|%s|%s|", strings.TrimSpace(textSource), strings.TrimSpace(userPrompt))
+	_, _ = fmt.Fprintf(h, "v5|%s|%s|", strings.TrimSpace(textSource), strings.TrimSpace(userPrompt))
 	for _, in := range inputs {
 		sum := sha256.Sum256([]byte(in.Text))
 		_, _ = fmt.Fprintf(h, "%s:%x;", in.Key, sum[:8])
@@ -147,6 +153,23 @@ func extractJSONObject(raw string) string {
 	return s
 }
 
+// unmarshalAssetScanJSON applies the shared LLM JSON cleanup before decoding
+// scan/map-reduce responses. Scan providers commonly add fences or trailing
+// commas even when JSON mode is requested.
+func unmarshalAssetScanJSON(raw string, dst any) error {
+	candidate, ok := extractAndRepairJSON(raw)
+	if !ok || strings.TrimSpace(candidate) == "" {
+		candidate = strings.TrimSpace(extractJSONObject(raw))
+	}
+	if strings.TrimSpace(candidate) == "" {
+		return fmt.Errorf("模型未返回有效的盘点 JSON")
+	}
+	if err := json.Unmarshal([]byte(candidate), dst); err != nil {
+		return fmt.Errorf("盘点模型返回的 JSON 无法解析：%w", err)
+	}
+	return nil
+}
+
 func appendUniqueClue(dst *[]string, clue string, maxItems int) {
 	c := strings.TrimSpace(clue)
 	if c == "" || len(*dst) >= maxItems {
@@ -169,8 +192,35 @@ func joinClues(clues []string, maxRunes int) string {
 	return s
 }
 
+func formatExistingKitLookHints(chars []NovelCharacter) string {
+	if len(chars) == 0 {
+		return ""
+	}
+	var lines []string
+	for _, ch := range chars {
+		if len(lines) >= 40 {
+			break
+		}
+		var lks []string
+		for _, lk := range ch.Looks {
+			if lk.IsBaseModel || isBaseModelLabel(lk.Label) || strings.TrimSpace(lk.Label) == "" || strings.TrimSpace(lk.Label) == "默认常态" {
+				continue
+			}
+			if age := strings.TrimSpace(lk.Age); age != "" {
+				lks = append(lks, fmt.Sprintf("%s(%s)", strings.TrimSpace(lk.Label), age))
+			} else {
+				lks = append(lks, strings.TrimSpace(lk.Label))
+			}
+		}
+		if len(lks) > 0 {
+			lines = append(lines, fmt.Sprintf("- %s：%s", ch.Name, strings.Join(lks, "、")))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // Phase 1 (Map): fast lightweight extraction of names + ultra-short raw clues (no long concept-art prose).
-func (s *Server) scanNovelAssetExtractWindow(ctx context.Context, modelRef, bookTitle, eraSpec, worldSetting, userPrompt string, needWorld bool, batch []scanChapterInput) (*scanExtractWindowResult, error) {
+func (s *Server) scanNovelAssetExtractWindow(ctx context.Context, modelRef, bookTitle, eraSpec, worldSetting, existingLookHints, userPrompt string, needWorld bool, batch []scanChapterInput) (*scanExtractWindowResult, error) {
 	var userBuf strings.Builder
 	if strings.TrimSpace(bookTitle) != "" {
 		fmt.Fprintf(&userBuf, "【作品名】《%s》\n", strings.TrimSpace(bookTitle))
@@ -180,6 +230,9 @@ func (s *Server) scanNovelAssetExtractWindow(ctx context.Context, modelRef, book
 	}
 	if strings.TrimSpace(worldSetting) != "" {
 		fmt.Fprintf(&userBuf, "【世界观】%s\n", strings.TrimSpace(worldSetting))
+	}
+	if strings.TrimSpace(existingLookHints) != "" {
+		fmt.Fprintf(&userBuf, "【资产库已有角色与造型名（同一套服饰务必原样复用已有造型名，严禁换别名或加年龄后缀重复建造型）】\n%s\n", strings.TrimSpace(existingLookHints))
 	}
 	userBuf.WriteString("\n")
 	for _, ch := range batch {
@@ -197,15 +250,18 @@ func (s *Server) scanNovelAssetExtractWindow(ctx context.Context, modelRef, book
 	sys := `你是高效的小说资产索引员。请快速通读章节，**只提取实体名单与极简原文线索**（不要写长篇美术扩写，扩写留给下一阶段），并为每章写 1 句梗概。
 要求：
 1. 绝不遗漏非人生物（战斗妖兽、灵兽、坐骑、拉车巨兽、怪物、灵虫、傀儡等，如沙虫兽、狻狼兽、巨龟），全部放入 ` + "`creatures`" + `，不要漏掉或塞进 ` + "`props`" + `。
-2. 同一角色/妖兽有跨时期、明显换装或变身时，放进 ` + "`lookClues`" + `；仅章节、称谓、地点或时间变化而外观相近时复用原造型，保留原文服饰线索，不推断换装；沾灰、血迹、手持武器、流泪等临时微状态不要建造型。
+2. 同一角色/妖兽有跨时期、明显换装或变身时，放进 ` + "`lookClues`" + `；仅章节、称谓、地点或时间变化而外观相近时复用原造型，保留原文服饰线索，不推断换装；沾灰、血迹、手持武器、流泪等临时微状态不要建造型。**造型命名硬性规则**：` + "`lookClues.label`" + ` 只写核心服装/形态名称（2–8字，如 ` + "`明光铠`" + `、` + "`明光铠外罩素袍`" + `、` + "`素色宫装`" + `），**严禁把年龄或「少年/少女/青年/造型/装扮」塞进造型名里**（例如不要把同一套 ` + "`明光铠`" + ` 拆成 ` + "`明光铠`" + ` 和 ` + "`明光铠少年`" + `，年龄只填在 ` + "`age`" + ` 字段）；若资产库已有同套服饰的造型名，必须原样复用。
 3. 每条 ` + "`clues`" + ` 保持极短（≤ 40 字），**只摘原文出现的静态、恒定视觉特征**（年龄、体型、五官、发型/毛发、常穿服饰/甲胄、配色、材质、疤痕/鳞甲/角/纹路、常佩戴物）。
-   - **严禁写入**：瞬时动作与姿势（如「抬手抹脸」「转身」「手按法器」「趴伏」「冲来」「腾跃」「低吼」「挥刀」「御剑」「呼唤」）、剧情事件与来历关系（如「被提及」「被查验」「在客栈等候」「围杀取筋」「百余年起一次兽潮」）、台词/声音/心理、以及群体数量与场景背景（如「数十骑」「成群」「天边黑点」「尘土遮天」）。
-   - 原文没有静态外貌描写就**直接留空 ` + `""` + `**，绝不用动作或剧情凑数。
+   - **年龄段必须结合语境判断（极其重要，适用于所有题材）**：原文有明确岁数时直接采用并统一用阿拉伯数字（如 ` + "`12岁`" + `、` + "`30余岁`" + `）；原文**未直接写出确切岁数**时，**绝不要直接留空**，必须结合上下文综合推断最合理的年龄段（如 ` + "`幼年/童年/少年/青年/壮年/中年/老年`" + ` 或 ` + "`20岁出头`" + `、` + "`40余岁`" + `）：
+     - 参考线索包括：角色定位与学段/人生阶段（幼童/学生/新人/执事/掌门/退居幕后）、职业职级与资历（刚入行/执掌多年/久经沙场）、亲属称谓与辈分（父辈/长辈/晚辈/兄姊/幼子/孙辈）、他人互动口吻与称呼、以及章节时间跳跃或回忆闪回（“多年前”“长大后”“十年后”等）。
+     - 同一角色在同一时间线/同一时期的多套造型，**` + "`age`" + ` 表述必须完全一致**（例如统一写 ` + "`12岁`" + `，不要一套写 ` + "`十二岁`" + ` 一套写 ` + "`少女期`" + `）；仅在明确跨时期/闪回/成长后才拉开年龄段。
+   - **严禁写入** ` + "`clues`" + `：瞬时动作与姿势（如「抬手抹脸」「转身」「手按法器」「趴伏」「冲来」「腾跃」「低吼」「挥刀」「御剑」「呼唤」）、剧情事件与来历关系（如「被提及」「被查验」「在客栈等候」「围杀取筋」「百余年起一次兽潮」）、台词/声音/心理、以及群体数量与场景背景（如「数十骑」「成群」「天边黑点」「尘土遮天」）。
+   - 除 ` + "`age`" + ` 需结合语境推断外，原文没有其他静态外貌描写就**留空 ` + `""` + `**，绝不用动作或剧情凑数。
 4. 分级：` + "`core`" + `（主角/核心关键道具/主据点）、` + "`arc`" + `（本篇重要人物/主要妖兽/关键坐骑/反复出现的重要道具或阶段场景）、` + "`ephemeral`" + `（过场龙套人物或一次性过渡场景）。
    - **道具（props）严控门槛**：只提取**独立展示且跨场/跨章反复出现、承担剧情关键作用或必须保持外观一致**的道具（` + "`core`" + ` 或 ` + "`arc`" + `，如核心信物、密信、独特法宝、关键证物、标志性专名兵器）。**严禁提取**：① 仅单幕顺口带过的过场/一次性杂物（普通酒盏、茶碗、零散纸张等）；② **非独立展示、属于人物造型一部分的服饰与穿戴物**（衣袍、铠甲、发冠/玉冠、发簪、腰带、鞋靴、普通配饰或泛称武器组合如「左戟右剑」），这类外观一律归入对应角色的 ` + "`lookClues`" + ` 描述，不要拆成独立道具。
 5. 严格一角一卡、一兽一卡；不要输出 Markdown 代码块，只输出严格 JSON：
 {
-` + worldField + `  "characters": [{"name":"主名","aliases":["别名"],"scope":"core|arc|ephemeral","roleTag":"定位","clues":"≤40字原文线索","lookClues":[{"label":"造型名","periodTag":"时期","chapterTitles":["使用该造型的输入章节原始标题"],"clues":"≤35字线索"}]}],
+` + worldField + `  "characters": [{"name":"主名","aliases":["别名"],"scope":"core|arc|ephemeral","roleTag":"定位","age":"语境推断的当前年龄或年龄段","clues":"≤40字原文线索","lookClues":[{"label":"造型名","periodTag":"时期","age":"具体岁数(阿拉伯数字)或语境推断年龄段，必须填写且同龄表述统一","identity":"该造型下的身份/职业","outfitScene":"具体着装场景，如朝堂常服、夜行、战场","chapterTitles":["使用该造型的输入章节原始标题"],"clues":"≤35字线索"}]}],
   "creatures": [{"name":"主名","aliases":[],"scope":"core|arc|ephemeral","roleTag":"妖兽|灵兽|坐骑|怪物|灵虫|傀儡","clues":"≤40字原文线索","lookClues":[]}],
   "props": [{"name":"仅反复出现的独立关键道具名","scope":"core|arc","clues":"≤30字原文线索"}],
   "scenes": [{"name":"场景名","scope":"core|arc|ephemeral","clues":"≤35字原文线索"}],
@@ -230,7 +286,7 @@ func (s *Server) scanNovelAssetExtractWindow(ctx context.Context, modelRef, book
 		return nil, err
 	}
 	var parsed scanExtractWindowResult
-	if err := json.Unmarshal([]byte(extractJSONObject(asString(res["text"]))), &parsed); err != nil {
+	if err := unmarshalAssetScanJSON(asString(res["text"]), &parsed); err != nil {
 		return nil, err
 	}
 	parsed.CachedAt = time.Now().UTC().Format(time.RFC3339)
@@ -259,12 +315,22 @@ type designCharOut struct {
 	VoicePrompt  string `json:"voicePrompt,omitempty"`
 	ID           string `json:"id"`
 	Name         string `json:"name,omitempty"`
+	Age          string `json:"age,omitempty"`
+	BaseAge      string `json:"baseAge,omitempty"`
 	BaseFeatures string `json:"baseFeatures"`
 	Appearance   string `json:"appearance"`
+	Identity     string `json:"identity,omitempty"`
+	OutfitScene  string `json:"outfitScene,omitempty"`
 	Looks        []struct {
-		Label      string `json:"label"`
-		PeriodTag  string `json:"periodTag,omitempty"`
-		Appearance string `json:"appearance"`
+		Label     string `json:"label"`
+		PeriodTag string `json:"periodTag,omitempty"`
+		Age       string `json:"age,omitempty"`
+		BaseAge   string `json:"baseAge,omitempty"`
+
+		Identity string `json:"identity,omitempty"`
+
+		OutfitScene string `json:"outfitScene,omitempty"`
+		Appearance  string `json:"appearance"`
 	} `json:"looks,omitempty"`
 }
 
@@ -310,7 +376,18 @@ func (s *Server) synthesizeAssetCharBatch(ctx context.Context, modelRef, bookTit
 
 	sys := `你是资深漫剧概念美术总监。根据给定【全局时代与服制建筑基准】和每个实体的跨章原文线索，输出可直接交给 AI 绘图模型使用的完整视觉定妆描述。
 原则：
-1. 原著 clues 中写明的**静态外貌/服饰特征**必须严格保留；线索缺失或为空时，必须结合时代背景、名称、身份定位、年龄/阶层**主动补全**，绝不敷衍。
+1. 原著 clues 中写明的**静态外貌/服饰特征**必须严格保留；线索缺失或为空时，必须结合时代背景、名称、` + "`roleTag`" + ` 身份/职业、社会阶层与年龄**主动补全**，绝不敷衍。
+   **将「色调纹饰克制」与「身份阶层质感」严格分开（极其重要！适用于所有题材）**：
+   - **色调与纹饰忠实原著**：原文若写明「素色 / 素衣 / 素服 / 朴素 / 简装 / 清冷 / 素雅」，则保持低饱和素色系与克制纹饰，不擅自追加金纹、朱红撞色、繁复刺绣或堆砌珠串。
+   - **面料精粗与剪裁必须匹配 ` + "`roleTag`" + ` 身份与阶层（素色 ≠ 粗布平民！）**：除非原文明确写角色是贫民/乞丐/苦力或身着粗布麻衣，否则**严禁**把「素色/简装」自动降级成「哑光粗布 + 素色布带 + 素面布履」的平民模板！贵族/王室/高官/精英/将领/掌权者即便穿素色，也要用**精纺暗纹丝绸/细呢/精裁挺括面料、工整走线、合身利落的领肩剪裁、质感革带/玉扣/金属搭扣与对应阶层的鞋靴**体现身份与家底。
+   - **功能性轮廓与体态必须落地 ` + "`roleTag`" + ` 职业（清瘦/苍白 ≠ 病弱书生！）**：盖住名字单看描述，也必须能一眼认出角色干什么、处于什么阶层。每个有明确身份/职业的角色至少落实 **3 项功能性视觉锚点**：
+     1. **剪裁与功能结构件**（如外勤/武职/行动派的合身窄袖、束腰革带、护腕/绑腿/战术带/干练搭扣；文职/礼制/权贵的挺直高领、层次披帛/大袖/定制翻领；工匠/科研/医疗/技术者的实用口袋/围裙/工具扣/防护配件等，按时代克制选用）；
+     2. **匹配职业的鞋履与下装**（武职/军警/行旅/外勤配干练皮靴、作战靴、绑腿或耐磨工装鞋，严禁乱配软弱素面布履；文人/内廷/居家再配软履或布鞋）；
+     3. **体态骨感与眼神气场**（即便身形单薄/清瘦、面色苍白，也要用**挺拔肩背、利落颈线、紧实合度的领口发束与沉稳锐利/警觉/笃定的目光**外化职业训练与身份底气；严禁给非文弱角色套用「塌肩弱质 + 气质清冷沉静」的千篇一律书生收尾）。
+   **概念美术三法则（避免填表式平庸模板，让角色高级耐看）**：
+   - **唯一视觉记忆点**：每个角色只打造 1–2 个一眼可辨的焦点（如极简发冠/长簪、一缕垂落鬓发、利落肩领剪裁、克制的革带扣/佩饰、一道疤痕或职业信物），拒绝把全套饰品堆满全身；
+   - **配色比例与材质对比**：遵循 60% 主色 / 30% 辅色 / ≤10% 点缀色（素装则 85%+ 统一素色系，仅靠明度差与极小点缀拉开层次），突出**符合阶层的面料肌理对比**（如精纺微光与哑光皮革、细绸与暗铁/乌木、粗麻与旧革）；
+   - **身份与处境反推廓形**：用肩线宽窄、衣领开合、腰封松紧、发髻规整度与眉眼神态同时表达「他是谁（职业/阶层）」与「他此刻经历什么（处境/情绪）」，避免所有角色长成同一张网文模板脸。
 2. **静态定妆禁令（极其重要）**：描述用于绘制**单人/单只、纯色背景、自然站立的静态定妆三视图**。输入 clues 中若混入以下内容，**必须彻底剔除，绝不照抄**：
    - 瞬时动作与战斗姿势（如「抬手抹脸」「手按法器」「冲来」「腾跃」「趴伏」「低吼」「挥刀」「御剑」「呼唤」）；
    - 剧情事件、来历关系、台词与声音（如「嗓音粗犷」「被提及」「围杀取筋」「曾被查验」「久驯灵兽」）；
@@ -318,13 +395,13 @@ func (s *Server) synthesizeAssetCharBatch(ctx context.Context, modelRef, bookTit
    - 看不见的抽象修为/心理状态（如「毫无灵气外放」「修为高深」）。
    常佩武器/饰品只写静态佩戴（如「腰间悬一柄鞘中长剑」），不要写正在挥舞或施法。
 3. **每条描述必须自带明确时代/题材归属**（如「中国古代修仙界」「现代都市」），确保单看描述绝不会分不清古今；严禁违背时代的现代元素（如古风禁西装/拉链/牛仔/运动鞋）。
-4. 人物（entityKind=character）：` + "`baseFeatures`" + ` 25–45 字（跨造型恒定骨相五官/肤色/疤痕）；` + "`appearance`" + ` 70–130 字（时代归属 + 年龄五官与自然平静神态 + 发型发饰冠帽 + 完整服饰层次/面料/主辅配色/鞋履 + 体型气质）。
+4. 人物（entityKind=character）：顶层输出 ` + "`age`" + `（语境推断年龄或年龄段，显式岁数统一用阿拉伯数字如 ` + "`15岁`" + `、` + "`30余岁`" + `；原文未写数字时结合身份/学段/职级/辈分/资历/时间线合理判断，绝不留空）、` + "`baseFeatures`" + ` 25–45 字（跨造型恒定骨相五官/肤色/疤痕）；` + "`appearance`" + ` 70–130 字（时代归属 + 年龄五官与自然平静神态 + 发型发饰冠帽 + 完整服饰层次/面料/主辅配色/鞋履 + 体型气质）。
 5. 生物（entityKind=creature）：` + "`baseFeatures`" + ` 20–40 字（恒定核心生物特征）；` + "`appearance`" + ` 70–120 字（时代题材风格 + 与成人对比的单只体型比例 + 物种轮廓 + 头/口器/眼/角/獠牙 + 表皮甲壳鳞片配色 + 肢节/鞍具/灵纹光效）。
-6. 若输入包含 ` + "`looks`" + `，逐一保留 ` + "`label`" + `/` + "`periodTag`" + ` 并补全 70–130 字完整 ` + "`appearance`" + `。
+6. 若输入包含 ` + "`looks`" + `，逐一保留真正不同服饰/时期的造型（若输入中同龄存在仅因加了「少年/少女/年龄」后缀而实质相同的重复造型，如 ` + "`明光铠`" + ` 与 ` + "`明光铠少年`" + `，请合并为 1 套干净的纯服装名造型，不要重复输出），并为每套造型输出 ` + "`age`" + `、` + "`identity`" + `、` + "`outfitScene`" + ` 与 ` + "`appearance`" + ` 四个字段。**年龄判断必须综合语境而非仅看数字**：显式岁数统一规范为阿拉伯数字（如 ` + "`12岁`" + `、` + "`30余岁`" + `），无显式岁数时依据身份、职级、学段、辈分、资历、回忆/时间跳跃给出准确年龄段；**同一角色处于同一时期的多套造型必须使用完全相同的 ` + "`age`" + ` 标签**（避免同龄出现 ` + "`12岁`" + ` 与 ` + "`十二岁`" + ` 或 ` + "`少年期`" + ` 混用导致误拆年龄素模）。身份写清该套服装承载的职业/社会角色，着装场景写清具体时空与使用场合，造型描述补全 70–130 字完整静态外貌与服饰。参考原文但允许独立美术判断，不要求完全一致。不同造型必须在剪裁廓形、面料、主辅配色或标志性配件中至少有两项一眼可见的差异，严禁只改造型名或复用同一套服装提示词。
    同一角色先横向对照主造型和全部分期，再逐套写独立完整的描述。原文优先，明确的年龄、发式、服装剪裁和配饰差异不能被主造型覆盖。相近时沿用原衣原色，无证据不换装，不为区分而虚构差异。baseFeatures 不得混入衣着和分期特征。
 7. **所有输入项（无论 entityKind 是 character 还是 creature）必须统一放进 JSON 的 "characters" 数组，严格原样保留每项的 "id" 和 "name"，一项都不能遗漏！**
 只输出严格 JSON（不要 Markdown 代码块）：
-{"characters":[{"id":"...","name":"...","baseFeatures":"...","appearance":"...","looks":[{"label":"...","periodTag":"...","appearance":"..."}]}]}`
+{"characters":[{"id":"...","name":"...","age":"...","baseFeatures":"...","appearance":"...","looks":[{"label":"...","periodTag":"...","age":"...","identity":"...","outfitScene":"...","appearance":"..."}]}]}`
 	if strings.TrimSpace(userPrompt) != "" {
 		sys += "\n【用户额外要求】" + strings.TrimSpace(userPrompt)
 	}
@@ -354,7 +431,7 @@ func (s *Server) synthesizeAssetCharBatch(ctx context.Context, modelRef, bookTit
 		return nil, err
 	}
 	var out designBatchOutput
-	if err := json.Unmarshal([]byte(extractJSONObject(asString(res["text"]))), &out); err != nil {
+	if err := unmarshalAssetScanJSON(asString(res["text"]), &out); err != nil {
 		return nil, err
 	}
 	// Enforce eligibility even if the model invents voices or mislabels an ID.
@@ -411,7 +488,7 @@ func (s *Server) synthesizeAssetSimpleBatch(ctx context.Context, modelRef, bookT
 		return nil, err
 	}
 	var out designBatchOutput
-	if err := json.Unmarshal([]byte(extractJSONObject(asString(res["text"]))), &out); err != nil {
+	if err := unmarshalAssetScanJSON(asString(res["text"]), &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -480,12 +557,17 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 
 	fastModel := firstStr(strings.TrimSpace(p.fastModel), strings.TrimSpace(p.designModel))
 
+	existingLookHints := ""
+	if p.existingKit != nil {
+		existingLookHints = formatExistingKitLookHints(p.existingKit.Characters)
+	}
+
 	var extractWithBisect func(inputs []scanChapterInput, needWorld bool) ([]*scanExtractWindowResult, error)
 	extractWithBisect = func(inputs []scanChapterInput, needWorld bool) ([]*scanExtractWindowResult, error) {
 		worldMu.Lock()
 		es, ws := curEra, curWorld
 		worldMu.Unlock()
-		res, wErr := s.scanNovelAssetExtractWindow(ctx, fastModel, p.bookTitle, es, ws, p.userPrompt, needWorld, inputs)
+		res, wErr := s.scanNovelAssetExtractWindow(ctx, fastModel, p.bookTitle, es, ws, existingLookHints, p.userPrompt, needWorld, inputs)
 		if wErr == nil {
 			return []*scanExtractWindowResult{res}, nil
 		}
@@ -634,9 +716,9 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 	charByKey := map[string]*scannedAssetCharacter{}
 	charClues := map[string]*[]string{}
 	charLookClues := map[string]map[string]*struct {
-		label, period, firstCh string
-		chapters               []string
-		clues                  []string
+		label, period, age, identity, outfitScene, firstCh string
+		chapters                                           []string
+		clues                                              []string
 	}{}
 	propMap := map[string]*scannedAssetSimple{}
 	propClues := map[string]*[]string{}
@@ -761,22 +843,44 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 				lk := normEntityKey(lbl)
 				if charLookClues[target.ID] == nil {
 					charLookClues[target.ID] = map[string]*struct {
-						label, period, firstCh string
-						chapters               []string
-						clues                  []string
+						label, period, age, identity, outfitScene, firstCh string
+						chapters                                           []string
+						clues                                              []string
 					}{}
 				}
 				bucket := charLookClues[target.ID][lk]
 				if bucket == nil {
+					// Deduplicate synonymous same-age outfit labels across windows ("明光铠" vs "明光铠少年") (#831).
+					for _, cand := range charLookClues[target.ID] {
+						if looksCompatibleForDedup(cand.label, cand.age, cand.period, "", lbl, lc.Age, lc.PeriodTag, "") {
+							bucket = cand
+							// Prefer cleaner/shorter garment-only label without age/filler suffixes.
+							if utf8.RuneCountInString(lbl) < utf8.RuneCountInString(bucket.label) {
+								bucket.label = lbl
+							}
+							break
+						}
+					}
+				}
+				if bucket == nil {
 					bucket = &struct {
-						label, period, firstCh string
-						chapters               []string
-						clues                  []string
-					}{label: lbl, period: strings.TrimSpace(lc.PeriodTag), firstCh: firstChTitle}
+						label, period, age, identity, outfitScene, firstCh string
+						chapters                                           []string
+						clues                                              []string
+					}{label: lbl, period: strings.TrimSpace(lc.PeriodTag), age: strings.TrimSpace(lc.Age), identity: strings.TrimSpace(lc.Identity), outfitScene: strings.TrimSpace(lc.OutfitScene), firstCh: firstChTitle}
 					charLookClues[target.ID][lk] = bucket
 				}
 				if bucket.period == "" && strings.TrimSpace(lc.PeriodTag) != "" {
 					bucket.period = strings.TrimSpace(lc.PeriodTag)
+				}
+				if bucket.age == "" && strings.TrimSpace(lc.Age) != "" {
+					bucket.age = strings.TrimSpace(lc.Age)
+				}
+				if bucket.identity == "" && strings.TrimSpace(lc.Identity) != "" {
+					bucket.identity = strings.TrimSpace(lc.Identity)
+				}
+				if bucket.outfitScene == "" && strings.TrimSpace(lc.OutfitScene) != "" {
+					bucket.outfitScene = strings.TrimSpace(lc.OutfitScene)
 				}
 				for _, in := range winInputs {
 					if slices.Contains(lc.ChapterTitles, in.Title) || len(winInputs) == 1 || strings.Contains(in.Text, lbl) || (lc.PeriodTag != "" && strings.Contains(in.Text, lc.PeriodTag)) {
@@ -931,11 +1035,15 @@ func (s *Server) runTwoPhaseAssetScan(ctx context.Context, p twoPhaseScanParams)
 				c.Looks = append(c.Looks, scannedAssetLook{
 					Label:        b.label,
 					PeriodTag:    b.period,
+					Age:          b.age,
+					BaseAge:      b.age,
+					Identity:     b.identity,
+					OutfitScene:  b.outfitScene,
 					Appearance:   desc,
 					LockBaseRef:  boolPtr(true),
 					FirstChapter: b.firstCh, ChapterKeys: b.chapters,
 				})
-				lookInputs = append(lookInputs, scanExtractLookClue{Label: b.label, PeriodTag: b.period, Clues: desc})
+				lookInputs = append(lookInputs, scanExtractLookClue{Label: b.label, PeriodTag: b.period, Age: b.age, BaseAge: b.age, Identity: b.identity, OutfitScene: b.outfitScene, Clues: desc})
 			}
 		}
 		samples := voices.samples[c.ID]
@@ -1404,6 +1512,8 @@ func applyDesignBatchResult(
 		if app != "" {
 			target.Appearance = app
 		}
+		topAge := canonicalizeAgeKey(dc.Age)
+		topBaseAge := firstStr(canonicalizeAgeKey(dc.BaseAge), topAge)
 		for _, dl := range dc.Looks {
 			if strings.TrimSpace(dl.Appearance) == "" {
 				continue
@@ -1414,8 +1524,34 @@ func applyDesignBatchResult(
 					if strings.TrimSpace(dl.PeriodTag) != "" {
 						target.Looks[li].PeriodTag = strings.TrimSpace(dl.PeriodTag)
 					}
+					if a := canonicalizeAgeKey(dl.Age); a != "" {
+						target.Looks[li].Age = a
+					} else if target.Looks[li].Age == "" && topAge != "" {
+						target.Looks[li].Age = topAge
+					}
+					if ba := canonicalizeAgeKey(dl.BaseAge); ba != "" {
+						target.Looks[li].BaseAge = ba
+					} else if target.Looks[li].Age != "" {
+						target.Looks[li].BaseAge = target.Looks[li].Age
+					} else if target.Looks[li].BaseAge == "" && topBaseAge != "" {
+						target.Looks[li].BaseAge = topBaseAge
+					}
+					if strings.TrimSpace(dl.Identity) != "" {
+						target.Looks[li].Identity = strings.TrimSpace(dl.Identity)
+					}
+					if strings.TrimSpace(dl.OutfitScene) != "" {
+						target.Looks[li].OutfitScene = strings.TrimSpace(dl.OutfitScene)
+					}
 					break
 				}
+			}
+		}
+		if len(dc.Looks) == 0 && len(target.Looks) > 0 && topAge != "" {
+			if strings.TrimSpace(target.Looks[0].Age) == "" {
+				target.Looks[0].Age = topAge
+			}
+			if strings.TrimSpace(target.Looks[0].BaseAge) == "" {
+				target.Looks[0].BaseAge = topBaseAge
 			}
 		}
 		if designedIDs != nil && utf8.RuneCountInString(app) >= 35 && (bf != "" || target.BaseFeatures != "") {
@@ -1477,8 +1613,8 @@ func applyDesignBatchResult(
 func (s *Server) novelStudioAssetScanDesignOne(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
 		OptimizeLooks bool                  `json:"optimizeLooks"`
-		KitID         string                `json:"kitId"`
 		Dir           string                `json:"dir"`
+		KitID         string                `json:"kitId"`
 		Kind          string                `json:"kind"` // character | creature | prop | scene
 		ID            string                `json:"id"`
 		Name          string                `json:"name"`
@@ -1486,6 +1622,8 @@ func (s *Server) novelStudioAssetScanDesignOne(_ http.ResponseWriter, r *http.Re
 		Aliases       []string              `json:"aliases"`
 		Clues         string                `json:"clues"`
 		Looks         []scanExtractLookClue `json:"looks"`
+		Identity      string                `json:"identity"`
+		OutfitScene   string                `json:"outfitScene"`
 		ModelRef      string                `json:"modelRef"`
 		Genre         string                `json:"genre"`
 		EraSpec       string                `json:"eraSpec"`
@@ -1502,27 +1640,46 @@ func (s *Server) novelStudioAssetScanDesignOne(_ http.ResponseWriter, r *http.Re
 	if name == "" {
 		return nil, fmt.Errorf("名称不能为空")
 	}
-	kitID := strings.TrimSpace(body.KitID)
-	if body.Dir == "" && kitID != "" {
-		body.Dir = s.voiceNovelDir(kitID)
-	}
-	projAbs, err := s.activeNovelProjectDir(body.Dir)
-	if err != nil {
-		return nil, err
-	}
-	m, _ := loadNovelStudioManifest(projAbs)
-	rep := loadNovelLastScan(projAbs)
 
 	bookTitle, eraSpec, worldSetting := "", "", ""
-	if m != nil {
-		kitID = m.AssetKitID
-		bookTitle = m.Title
-		eraSpec = m.EraSpec
-		worldSetting = m.WorldSetting
+	var projAbs string
+	var rep *novelAssetScanReport
+	kitID := strings.TrimSpace(body.KitID)
+	projDir := strings.TrimSpace(body.Dir)
+	if projDir == "" && strings.TrimSpace(body.KitID) != "" {
+		s.EnsureAssetKitsMigrated()
+		s.assetKitMu.Lock()
+		kit, kErr := s.loadAssetKitDocUnlocked(strings.TrimSpace(body.KitID))
+		s.assetKitMu.Unlock()
+		if kErr == nil && kit != nil {
+			bookTitle = kit.Name
+			eraSpec = kit.EraSpec
+			worldSetting = kit.Summary
+			projDir = s.voiceNovelDir(kit.ID)
+		}
 	}
-	if rep != nil {
-		eraSpec = firstStr(eraSpec, rep.EraSpec)
-		worldSetting = firstStr(worldSetting, rep.WorldSetting)
+	if projDir != "" {
+		var err error
+		projAbs, err = s.activeNovelProjectDir(projDir)
+		if err != nil {
+			if strings.TrimSpace(body.Dir) != "" {
+				return nil, err
+			}
+			projAbs = ""
+		} else {
+			m, _ := loadNovelStudioManifest(projAbs)
+			rep = loadNovelLastScan(projAbs)
+			if m != nil {
+				kitID = m.AssetKitID
+				bookTitle = firstStr(m.Title, bookTitle)
+				eraSpec = firstStr(m.EraSpec, eraSpec)
+				worldSetting = firstStr(m.WorldSetting, worldSetting)
+			}
+			if rep != nil {
+				eraSpec = firstStr(eraSpec, rep.EraSpec)
+				worldSetting = firstStr(worldSetting, rep.WorldSetting)
+			}
+		}
 	}
 	eraSpec = firstStr(strings.TrimSpace(body.EraSpec), eraSpec)
 	worldSetting = firstStr(strings.TrimSpace(body.WorldSetting), worldSetting)
@@ -1544,6 +1701,9 @@ func (s *Server) novelStudioAssetScanDesignOne(_ http.ResponseWriter, r *http.Re
 			Aliases:    body.Aliases,
 			Clues:      strings.TrimSpace(body.Clues),
 			Looks:      body.Looks,
+		}
+		if len(in.Looks) == 0 && (strings.TrimSpace(body.Identity) != "" || strings.TrimSpace(body.OutfitScene) != "") {
+			in.Looks = append(in.Looks, scanExtractLookClue{Label: firstStr(body.Name, "默认常态"), Identity: strings.TrimSpace(body.Identity), OutfitScene: strings.TrimSpace(body.OutfitScene), Clues: strings.TrimSpace(body.Clues)})
 		}
 		if kind == "character" && projAbs != "" {
 			chars := s.loadAssetKitCharacters(kitID)
@@ -1583,7 +1743,7 @@ func (s *Server) novelStudioAssetScanDesignOne(_ http.ResponseWriter, r *http.Re
 		}
 		tmp := &scannedAssetCharacter{ID: itemID, Name: name, EntityKind: kind, RoleTag: in.RoleTag}
 		for _, lk := range body.Looks {
-			tmp.Looks = append(tmp.Looks, scannedAssetLook{Label: lk.Label, PeriodTag: lk.PeriodTag, Appearance: lk.Clues, LockBaseRef: boolPtr(true)})
+			tmp.Looks = append(tmp.Looks, scannedAssetLook{Label: lk.Label, PeriodTag: lk.PeriodTag, Identity: lk.Identity, OutfitScene: lk.OutfitScene, Appearance: lk.Clues, LockBaseRef: boolPtr(true)})
 		}
 		applyDesignBatchResult(out, []designCharInput{in}, nil, nil, map[string]*scannedAssetCharacter{itemID: tmp}, nil, nil, nil)
 		if strings.TrimSpace(tmp.Appearance) == "" {

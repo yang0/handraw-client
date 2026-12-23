@@ -4,7 +4,7 @@ import { openPublishModal } from "./publish-modal.js";
 import { preflightGeneratePermissions } from "../economy.js";
 import { openSharedSkillPickerModal } from "../skills-ui.js";
 import { extractVideoConfigFromNode } from "./canvas-novel-video.js";
-import { summarizeCustomLayoutStrategy } from "./layout-strategy-modal.js";
+import { openCustomLayoutStrategyModal, presetToCustomLayoutStrategy, summarizeCustomLayoutStrategy } from "./layout-strategy-modal.js";
 import { buildGroupedModelSelect } from "./create.js";
 import { RATIOS, isComicStoryboardLayout, openResourceDialog, randomFreeStyleCode, randomFreeStyleCodes, readModelPref, resourceDisplayCode, resourceId, resourceName, writeModelPref } from "./studio-controls.js";
 import {
@@ -837,6 +837,7 @@ export function createXhsBatchController({
           workflowKind: "novel_promo",
           formatStrategy: runnerNode.formatStrategy || "hybrid_promo",
           customLayoutStrategy: runnerNode.formatStrategy === "custom" ? (runnerNode.customLayoutStrategy || undefined) : undefined,
+          storyboardStrategy: runnerNode.storyboardStrategy || undefined,
           novelBible,
           canvasId: state.docId || "",
           nodeId: runnerNode.id,
@@ -1800,7 +1801,16 @@ export function createXhsBatchController({
         if (detail?.batch) openReplanAll(detail.batch, node);
         return;
       }
-      await startOrSyncBatch(node, { planOnly: true });
+      // First-time planning: open the exact same 2-layer progressive storyboard modal
+      // so beginners can click "开始规划" in 1 click while power users can adjust count/rules first (#835).
+      const { payload } = buildBatchPayloadFromNode(node);
+      if (!payload.items.some((it) => it.enabled !== false)) {
+        toast(node?.type === "novel_director"
+          ? "请先在「1. 小说原作与分集」节点拆解或添加至少 1 集推文大纲"
+          : "请先在上游「批量选题」节点中启用至少 1 条选题");
+        return;
+      }
+      openReplanAll(payload, node, null, false, { initialStart: true });
     } finally {
       busyNodes.delete(node.id);
     }
@@ -2797,41 +2807,404 @@ export function createXhsBatchController({
     return /^\s*(?:[\[【](?:画面|旁白|VO|SFX|音效词?|拟声词|对白|台词)[\]】]|(?:画面|旁白|SFX|音效词?|拟声词|对白|台词)\s*[:：])/im.test(item?.sourceExcerpt || "");
   }
 
-  function openReplanAll(batch, node, onApplied = null, dirty = false) {
-    const id = batch?.id;
-    if (!id || replanning.has(id) || batch.status === "running") return;
+  // ==================== Progressive Storyboard Planning Controls (#835) ====================
+  const STORYBOARD_TEMPLATES_KEY = "hw_storyboard_strategy_templates_v1";
+  const STORYBOARD_ADV_OPEN_KEY = "hw_replan_adv_open_v1";
+
+  // 3 plain-language primary layout cards (eliminates duplicate preset vs formatStrategy concepts)
+  const PRIMARY_STYLE_CARDS = [
+    {
+      id: "hybrid_promo",
+      icon: "🔥",
+      label: "漫剧 + 金句卡",
+      badge: "推荐",
+      desc: "动作画漫画，金句穿插大字卡",
+    },
+    {
+      id: "comic_storyboard",
+      icon: "📖",
+      label: "纯漫画分镜",
+      badge: "追漫感",
+      desc: "从头到尾连贯漫画，不插文字卡",
+    },
+    {
+      id: "social_story_cards",
+      icon: "🃏",
+      label: "大图金句卡",
+      badge: "好读",
+      desc: "大图配醒目文字，适合言情治愈",
+    },
+  ];
+
+  const EXTRA_FORMAT_OPTIONS = [
+    ["infographic_decode", "悬疑解密图（漫画 + 线索/时间轴卡）"],
+    ["single_layout", "整篇固定同一种版式"],
+    ["custom", "高阶自定义编排…"],
+  ];
+
+  const FORMAT_STRATEGY_SHORT = {
+    hybrid_promo: "漫剧 + 金句卡",
+    comic_storyboard: "纯漫画分镜",
+    social_story_cards: "大图金句卡",
+    infographic_decode: "悬疑解密图",
+    single_layout: "固定单版式",
+    custom: "自定义编排",
+  };
+
+  function loadCustomStoryboardTemplates() {
+    try {
+      const raw = window.localStorage.getItem(STORYBOARD_TEMPLATES_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr.filter((x) => x && x.id && x.name) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveCustomStoryboardTemplates(list) {
+    try {
+      window.localStorage.setItem(STORYBOARD_TEMPLATES_KEY, JSON.stringify((list || []).slice(0, 12)));
+    } catch {}
+  }
+
+  function readAdvDrawerOpen() {
+    try {
+      return window.localStorage.getItem(STORYBOARD_ADV_OPEN_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  function writeAdvDrawerOpen(open) {
+    try {
+      window.localStorage.setItem(STORYBOARD_ADV_OPEN_KEY, open ? "1" : "0");
+    } catch {}
+  }
+
+  function openReplanAll(batch, node, onApplied = null, dirty = false, { initialStart = false } = {}) {
+    const id = batch?.id || "";
+    const isInitial = Boolean(initialStart || !id);
+    if (!isInitial && (!id || replanning.has(id) || batch.status === "running")) return;
     const workflow = node?.type === "novel_director" ? buildBatchPayloadFromNode(node).payload : null;
     const enabled = (workflow || batch).items.filter(it => it.enabled !== false);
     if (!enabled.length) return toast("请先启用至少一篇内容");
     const planned = new Map((batch.items || []).filter(it => it.planSlides?.length).map(it => [it.id, it.planSlides.length]));
+    const lockedCountByTopic = new Map(
+      (batch.items || []).map(it => [it.id, (it.planSlides || []).filter(sl => sl?.locked).length])
+    );
     const missing = enabled.filter(it => !planned.has(it.id));
-    // The review studio already has an explicit "replan all" action. The
-    // director offers one planning entry and preserves existing scripts by default.
-    const chooseScope = !onApplied && missing.length < enabled.length;
+    const chooseScope = !isInitial && !onApplied && missing.length < enabled.length;
+
+    const initStrategy = {
+      ...(batch.storyboardStrategy || {}),
+      ...(node?.storyboardStrategy || {}),
+    };
+    const stCtrl = {
+      formatStrategy: workflow?.formatStrategy || batch.formatStrategy || "hybrid_promo",
+      customLayoutStrategy: workflow?.customLayoutStrategy || batch.customLayoutStrategy || null,
+      countMode: initStrategy.targetImageCount > 0 ? "fixed" : "keep", // keep | scale | fixed
+      densityScale: 1.0,
+      targetImageCount: clampInt(initStrategy.targetImageCount || enabled[0]?.imageCount || 8, 1, 20, 8),
+      episodeCounts: {},
+      textDensity: initStrategy.textDensity || "",
+      planSkillIds: Array.isArray(workflow?.planSkillIds)
+        ? [...workflow.planSkillIds]
+        : (Array.isArray(batch.planSkillIds) ? [...batch.planSkillIds] : []),
+      advOpen: readAdvDrawerOpen(),
+      customTemplates: loadCustomStoryboardTemplates(),
+      strategyTouched: false,
+    };
+
     const overwrite = el("input", { type: "checkbox" });
+    const preserveLockedCb = el("input", { type: "checkbox", checked: true });
     const scopeLabel = el("strong");
     const scopeDescription = el("span");
-    const strategyName = (workflow?.formatStrategy || batch.formatStrategy) === "custom"
-      ? `自定义（${summarizeCustomLayoutStrategy(workflow?.customLayoutStrategy || batch.customLayoutStrategy)}）`
-      : ({
-          hybrid_promo: "沉浸漫剧混排",
-          comic_storyboard: "纯漫画分镜",
-          social_story_cards: "金句社媒故事卡",
-          infographic_decode: "设定解密信息图",
-          single_layout: "锁定单一图型",
-        })[workflow?.formatStrategy || batch.formatStrategy] || "";
     const fromScript = enabled.every(hasScriptText);
     const input = el("input", {
-      type: "text", class: "input", maxlength: "300", placeholder: fromScript ? "例如，对话用双格，转折用单幅" : "例如，开篇节奏紧凑，结尾保留悬念",
+      type: "text",
+      class: "input",
+      maxlength: "300",
+      value: isInitial ? (initStrategy.direction || "") : "",
+      placeholder: fromScript
+        ? "比如：多给人物特写、对话用双格、整体偏雨夜冷色调…"
+        : "比如：开篇节奏紧凑、多人物特写、结尾留悬念、雨夜氛围…",
       "aria-label": "调整要求",
     });
-    const note = el("div", { class: "muted" });
-    const adjust = el("label", { class: "col", style: { gap: "6px" } },
-      el("span", null, "调整要求 ", el("small", { class: "muted" }, "选填")), input);
+    const note = el("div", { class: "muted", style: { fontSize: "12px" } });
+
+    const adjust = el("label", { class: "col", style: { gap: "5px" } },
+      el("span", { style: { fontSize: "12.5px", fontWeight: "600" } }, "还有什么要求？ ", el("small", { class: "muted", style: { fontWeight: "400" } }, "选填，直接说人话就行")),
+      input
+    );
+
+    const styleCardsHost = el("div", { class: "col", style: { gap: "6px" } });
+    const lockOptionWrap = el("label", { class: "replan-overwrite sb-lock-preserve-row" },
+      preserveLockedCb,
+      el("span", { class: "sb-lock-preserve-txt" })
+    );
+    const advToggleBtn = el("button", { type: "button", class: "sb-adv-toggle" });
+    const advBodyHost = el("div", { class: "sb-adv-body col" });
+
+    const formatStrategySummary = () => stCtrl.formatStrategy === "custom"
+      ? `自定义（${summarizeCustomLayoutStrategy(stCtrl.customLayoutStrategy)}）`
+      : (FORMAT_STRATEGY_SHORT[stCtrl.formatStrategy] || stCtrl.formatStrategy);
+
+    const effectiveCountForTopic = (it, reviewOnly) => {
+      const baseCnt = it.imageCount || it.planSlides?.length || 0;
+      if (reviewOnly || fromScript) return planned.get(it.id) || baseCnt;
+      if (stCtrl.episodeCounts[it.id] >= 1) return stCtrl.episodeCounts[it.id];
+      if (stCtrl.countMode === "fixed") return clampInt(stCtrl.targetImageCount, 1, 20, 8);
+      if (stCtrl.countMode === "scale" && stCtrl.densityScale && stCtrl.densityScale !== 1.0 && baseCnt > 0) {
+        const minScaled = Math.min(baseCnt, 3);
+        return clampInt(Math.round(baseCnt * stCtrl.densityScale), minScaled, 20, baseCnt);
+      }
+      return baseCnt;
+    };
+
+    const paintStyleCards = () => {
+      clear(styleCardsHost);
+      const grid = el("div", { class: "sb-preset-grid is-3col" },
+        ...PRIMARY_STYLE_CARDS.map((p) => el("button", {
+          type: "button",
+          class: "sb-preset-card" + (stCtrl.formatStrategy === p.id ? " is-active" : ""),
+          onClick: () => {
+            stCtrl.formatStrategy = p.id;
+            stCtrl.strategyTouched = true;
+            paintStyleCards();
+            paintAdvBody();
+            updateScope();
+          },
+        },
+          el("div", { class: "sb-preset-head row" },
+            el("span", { class: "sb-preset-title" }, `${p.icon} ${p.label}`),
+            el("span", { class: "sb-preset-badge" }, p.badge)
+          ),
+          el("div", { class: "sb-preset-desc" }, p.desc)
+        ))
+      );
+      styleCardsHost.append(
+        el("span", { style: { fontSize: "12.5px", fontWeight: "600" } }, "画面风格怎么排？"),
+        grid
+      );
+      if (stCtrl.customTemplates.length > 0) {
+        const tplRow = el("div", { class: "sb-custom-tpl-row row" },
+          el("span", { class: "muted", style: { fontSize: "11.5px" } }, "我的常用："),
+          ...stCtrl.customTemplates.map((tpl) => el("span", { class: "sb-tpl-chip" },
+            el("button", {
+              type: "button",
+              class: "sb-tpl-chip-apply",
+              onClick: () => {
+                stCtrl.formatStrategy = tpl.formatStrategy || "hybrid_promo";
+                stCtrl.customLayoutStrategy = tpl.customLayoutStrategy || null;
+                if (!fromScript && tpl.densityScale && tpl.densityScale !== 1.0) {
+                  stCtrl.countMode = "scale";
+                  stCtrl.densityScale = tpl.densityScale;
+                } else if (!fromScript && tpl.targetImageCount > 0) {
+                  stCtrl.countMode = "fixed";
+                  stCtrl.targetImageCount = tpl.targetImageCount;
+                } else {
+                  stCtrl.countMode = "keep";
+                  stCtrl.densityScale = 1.0;
+                }
+                stCtrl.textDensity = tpl.textDensity || "";
+                if (tpl.direction && !input.value.trim()) input.value = tpl.direction;
+                stCtrl.strategyTouched = true;
+                paintStyleCards();
+                paintAdvBody();
+                updateScope();
+                toast(`已套用「${tpl.name}」`);
+              },
+            }, `★ ${tpl.name}`),
+            el("button", {
+              type: "button",
+              class: "sb-tpl-chip-del",
+              title: "删除模板",
+              onClick: () => {
+                stCtrl.customTemplates = stCtrl.customTemplates.filter((x) => x.id !== tpl.id);
+                saveCustomStoryboardTemplates(stCtrl.customTemplates);
+                paintStyleCards();
+              },
+            }, "×")
+          ))
+        );
+        styleCardsHost.append(tplRow);
+      }
+    };
+
+    const paintAdvToggle = () => {
+      const bits = [];
+      if (!fromScript) {
+        if (stCtrl.countMode === "fixed") bits.push(`固定 ${stCtrl.targetImageCount} 张`);
+        else if (stCtrl.countMode === "scale" && stCtrl.densityScale < 1) bits.push("张数少一点");
+        else if (stCtrl.countMode === "scale" && stCtrl.densityScale > 1) bits.push("张数多一点");
+      }
+      if (stCtrl.textDensity === "none") bits.push("无字纯画");
+      else if (stCtrl.textDensity === "minimal") bits.push("少字气泡");
+      else if (stCtrl.textDensity === "full") bits.push("完整对白");
+      if (!PRIMARY_STYLE_CARDS.some((c) => c.id === stCtrl.formatStrategy)) bits.push(formatStrategySummary());
+      advToggleBtn.replaceChildren(
+        ...[
+          el("span", { style: { fontWeight: "600" } }, stCtrl.advOpen ? "⚙ 收起更多微调 ▴" : "⚙ 更多微调（张数 / 图上文字 / 其他排版）▾"),
+          bits.length ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, bits.join(" · ")) : null,
+        ].filter(Boolean)
+      );
+      advBodyHost.hidden = !stCtrl.advOpen;
+    };
+
+    const paintAdvBody = () => {
+      paintAdvToggle();
+      clear(advBodyHost);
+      if (!stCtrl.advOpen) return;
+
+      // 1) Compact single-line count control
+      const cntInput = el("input", {
+        type: "number",
+        class: "input input-sm sb-count-num",
+        min: "1",
+        max: "20",
+        value: String(stCtrl.targetImageCount),
+      });
+      cntInput.addEventListener("input", () => {
+        stCtrl.targetImageCount = clampInt(cntInput.value, 1, 20, 8);
+        stCtrl.countMode = "fixed";
+        stCtrl.strategyTouched = true;
+        updateScope();
+        paintAdvToggle();
+      });
+
+      const countLine = fromScript
+        ? el("div", { class: "row", style: { gap: "8px", alignItems: "center", fontSize: "12px" } },
+            el("span", { class: "sb-adv-label", style: { flexShrink: 0 } }, "出图张数"),
+            el("span", { class: "muted" }, "已与改写稿逐页对齐（规划后可在审片台加减镜）")
+          )
+        : el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+            el("span", { class: "sb-adv-label", style: { flexShrink: 0, marginRight: "2px" } }, "出图张数"),
+            el("button", {
+              type: "button",
+              class: "pc-xhs-gate-chip" + (stCtrl.countMode === "keep" ? " is-active" : ""),
+              onClick: () => { stCtrl.countMode = "keep"; stCtrl.densityScale = 1.0; stCtrl.strategyTouched = true; paintAdvBody(); updateScope(); },
+            }, "按章节自动"),
+            el("button", {
+              type: "button",
+              class: "pc-xhs-gate-chip" + (stCtrl.countMode === "scale" && stCtrl.densityScale < 1 ? " is-active" : ""),
+              onClick: () => { stCtrl.countMode = "scale"; stCtrl.densityScale = 0.7; stCtrl.strategyTouched = true; paintAdvBody(); updateScope(); },
+            }, "少一点"),
+            el("button", {
+              type: "button",
+              class: "pc-xhs-gate-chip" + (stCtrl.countMode === "scale" && stCtrl.densityScale > 1 ? " is-active" : ""),
+              onClick: () => { stCtrl.countMode = "scale"; stCtrl.densityScale = 1.3; stCtrl.strategyTouched = true; paintAdvBody(); updateScope(); },
+            }, "多一点"),
+            el("button", {
+              type: "button",
+              class: "pc-xhs-gate-chip" + (stCtrl.countMode === "fixed" ? " is-active" : ""),
+              onClick: () => { stCtrl.countMode = "fixed"; stCtrl.densityScale = 1.0; stCtrl.strategyTouched = true; paintAdvBody(); updateScope(); },
+            }, "手填"),
+            stCtrl.countMode === "fixed" ? el("span", { class: "row", style: { gap: "4px", alignItems: "center" } }, cntInput, el("span", { class: "muted", style: { fontSize: "12px" } }, "张")) : null
+          );
+
+      // 2) Compact single-line text density
+      const textLine = el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+        el("span", { class: "sb-adv-label", style: { flexShrink: 0, marginRight: "2px" } }, "图上文字"),
+        ...[
+          ["", "自动"],
+          ["none", "无字纯画"],
+          ["minimal", "少字气泡"],
+          ["full", "完整对白"],
+        ].map(([k, lbl]) => el("button", {
+          type: "button",
+          class: "pc-xhs-gate-chip" + (stCtrl.textDensity === k ? " is-active" : ""),
+          onClick: () => { stCtrl.textDensity = k; stCtrl.strategyTouched = true; paintAdvBody(); },
+        }, lbl))
+      );
+
+      // 3) Compact single-line extra options (extra formats + custom layout + skill + save template)
+      const extraFmtSel = el("select", { class: "select select-sm", style: { maxWidth: "200px" }, "aria-label": "其他排版方式" },
+        el("option", { value: "", selected: PRIMARY_STYLE_CARDS.some((c) => c.id === stCtrl.formatStrategy) }, "其他排版方式…"),
+        ...EXTRA_FORMAT_OPTIONS.map(([k, lbl]) => el("option", { value: k, selected: stCtrl.formatStrategy === k }, lbl))
+      );
+      extraFmtSel.addEventListener("change", () => {
+        const next = extraFmtSel.value;
+        if (!next) return;
+        if (next === "custom" && !stCtrl.customLayoutStrategy) {
+          stCtrl.customLayoutStrategy = presetToCustomLayoutStrategy(stCtrl.formatStrategy === "custom" ? "hybrid_promo" : stCtrl.formatStrategy, batch.visualConfig?.layout || "SB-002");
+        }
+        stCtrl.formatStrategy = next;
+        stCtrl.strategyTouched = true;
+        paintStyleCards();
+        paintAdvBody();
+        updateScope();
+      });
+
+      const extraLine = el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap", justifyContent: "space-between", paddingTop: "4px", borderTop: "1px dashed var(--line)" } },
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+          extraFmtSel,
+          stCtrl.formatStrategy === "custom" ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => openCustomLayoutStrategyModal({
+              layouts: catalog.layouts || [],
+              value: stCtrl.customLayoutStrategy,
+              onSave: (cs) => {
+                stCtrl.customLayoutStrategy = cs;
+                stCtrl.strategyTouched = true;
+                paintAdvBody();
+                updateScope();
+              },
+            }),
+          }, "编排…") : null,
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-ghost" + (stCtrl.planSkillIds.length ? " pill-accent" : ""),
+            onClick: () => openSharedSkillPickerModal({
+              selectedIds: stCtrl.planSkillIds,
+              title: "挂载分镜规划 Skill（可选）",
+              onChange: (ids) => { stCtrl.planSkillIds = ids; stCtrl.strategyTouched = true; paintAdvBody(); },
+            }),
+          }, stCtrl.planSkillIds.length ? `分镜技巧 (${stCtrl.planSkillIds.length})` : "分镜技巧")
+        ),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-ghost",
+          onClick: () => {
+            const name = window.prompt("给这套设置起个名字，方便下次一键套用：", formatStrategySummary());
+            const clean = String(name || "").trim();
+            if (!clean) return;
+            const tpl = {
+              id: "tpl_" + Date.now().toString(36),
+              name: clean.slice(0, 18),
+              formatStrategy: stCtrl.formatStrategy,
+              customLayoutStrategy: stCtrl.formatStrategy === "custom" ? stCtrl.customLayoutStrategy : null,
+              densityScale: stCtrl.countMode === "scale" ? stCtrl.densityScale : 1.0,
+              targetImageCount: stCtrl.countMode === "fixed" ? stCtrl.targetImageCount : 0,
+              textDensity: stCtrl.textDensity,
+              direction: input.value.trim(),
+            };
+            stCtrl.customTemplates = [tpl, ...stCtrl.customTemplates.filter((x) => x.name !== tpl.name)].slice(0, 10);
+            saveCustomStoryboardTemplates(stCtrl.customTemplates);
+            paintStyleCards();
+            toast(`✓ 已保存「${tpl.name}」`);
+          },
+        }, "💾 存为常用")
+      );
+
+      advBodyHost.append(countLine, textLine, extraLine);
+    };
+
+    advToggleBtn.addEventListener("click", () => {
+      stCtrl.advOpen = !stCtrl.advOpen;
+      writeAdvDrawerOpen(stCtrl.advOpen);
+      paintAdvBody();
+    });
+
     const form = el("div", { class: "replan-all-form" },
       el("div", { class: "replan-all-scope", "aria-live": "polite" }, scopeLabel, scopeDescription),
       chooseScope ? el("label", { class: "replan-overwrite" }, overwrite, "覆盖已有分镜") : null,
-      adjust, note);
+      lockOptionWrap,
+      styleCardsHost,
+      adjust,
+      el("div", { class: "sb-adv-box col" }, advToggleBtn, advBodyHost),
+      note
+    );
     const error = el("div", { role: "alert", class: "replan-all-error" });
     const body = el("div", null, form, error);
     const cancel = el("button", { type: "button", class: "btn" }, "取消");
@@ -2846,26 +3219,95 @@ export function createXhsBatchController({
       const keep = chooseScope && !overwrite.checked;
       const reviewOnly = keep && !missing.length;
       const targets = keep && !reviewOnly ? missing : enabled;
-      const count = targets.reduce((n, it) => n + (reviewOnly ? planned.get(it.id) : it.imageCount || it.planSlides?.length || 0), 0);
+      const count = targets.reduce((n, it) => n + effectiveCountForTopic(it, reviewOnly), 0);
+      const lockedTotal = targets.reduce((n, it) => n + (lockedCountByTopic.get(it.id) || 0), 0);
+      lockOptionWrap.hidden = reviewOnly || lockedTotal === 0;
+      if (lockedTotal > 0) {
+        const txtEl = lockOptionWrap.querySelector(".sb-lock-preserve-txt");
+        if (txtEl) {
+          txtEl.textContent = `🔒 保留已锁定的 ${lockedTotal} 镜（仅重做其余 ${Math.max(0, count - lockedTotal)} 镜）`;
+        }
+      }
       scope = `${targets.length} 篇 · ${count} 镜`;
       scopeLabel.textContent = scope;
-      const modeHint = strategyName ? ` · 本次图型策略：${strategyName}` : "";
+      const modeHint = ` · ${formatStrategySummary()}`;
       scopeDescription.textContent = (reviewOnly ? "已有完整分镜" : keep ? `保留已规划的 ${enabled.length - missing.length} 篇`
-        : fromScript ? "保留原稿配字，重选图型和资产" : "仅规划脚本，完成后审稿") + modeHint;
+        : fromScript ? "保留原稿配字，重选画面排版" : "仅规划脚本，完成后审稿") + modeHint;
+      styleCardsHost.hidden = reviewOnly;
       adjust.hidden = reviewOnly;
+      advToggleBtn.parentElement.hidden = reviewOnly;
       note.hidden = !onApplied && !chooseScope;
-      note.textContent = keep ? (reviewOnly ? "直接审稿可保留现有分镜和成图。勾选后可重新规划。" : "只补齐未规划的篇目，已有分镜和成图保持不变。")
-        : (dirty ? "将替换当前分镜、未保存的修改和手改提示词。" : "将替换已有分镜和手改提示词。") + "旧成图文件保留，不再关联到新分镜。";
+      const keepLockedNow = lockedTotal > 0 && preserveLockedCb.checked;
+      note.textContent = keep
+        ? (reviewOnly ? "已有分镜，点「进入审片台」可直接微调；想换风格重做请勾选上方「覆盖已有分镜」。" : "只补齐未规划的篇目，已有分镜和成图保持不变。")
+        : (keepLockedNow
+            ? `已锁定的 ${lockedTotal} 镜及其成图将原样保留。`
+            : (dirty ? "将替换当前分镜、未保存的修改和手改提示词。" : "将替换已有分镜和手改提示词。") + "旧成图保留在作品里。");
       cost.textContent = reviewOnly ? "不调用模型" : "仅调用文字模型 · 不出图";
       start.textContent = reviewOnly ? "进入审片台" : keep ? "补齐分镜" : chooseScope ? "覆盖并规划" : "开始规划";
       error.replaceChildren();
     };
     overwrite.addEventListener("change", updateScope);
+    preserveLockedCb.addEventListener("change", updateScope);
+    paintStyleCards();
+    paintAdvBody();
     updateScope();
     const closeBtn = dlg.querySelector(".modal-close");
     dlg.addEventListener("cancel", e => { if (replanning.has(id)) e.preventDefault(); });
     start.onclick = async () => {
-      if (replanning.has(id)) return;
+      if (!isInitial && replanning.has(id)) return;
+
+      const storyboardStrategyPayload = (stCtrl.strategyTouched || stCtrl.textDensity || stCtrl.countMode === "fixed" || (isInitial && input.value.trim()))
+        ? {
+            targetImageCount: stCtrl.countMode === "fixed" ? stCtrl.targetImageCount : 0,
+            textDensity: stCtrl.textDensity || "",
+            direction: isInitial ? input.value.trim() : "",
+          }
+        : undefined;
+
+      const resolvedEpisodeCounts = {};
+      if (!fromScript && (stCtrl.countMode === "scale" || Object.keys(stCtrl.episodeCounts).length > 0)) {
+        for (const ep of enabled) {
+          const eff = effectiveCountForTopic(ep, false);
+          if (eff >= 1 && eff !== (ep.imageCount || ep.planSlides?.length || 0)) {
+            resolvedEpisodeCounts[ep.id] = eff;
+          }
+        }
+      }
+
+      if (isInitial) {
+        if (node) {
+          if (stCtrl.strategyTouched || storyboardStrategyPayload) {
+            node.formatStrategy = stCtrl.formatStrategy;
+            if (stCtrl.formatStrategy === "custom" && stCtrl.customLayoutStrategy) {
+              node.customLayoutStrategy = stCtrl.customLayoutStrategy;
+            }
+            if (storyboardStrategyPayload) node.storyboardStrategy = storyboardStrategyPayload;
+            node.planSkillIds = [...stCtrl.planSkillIds];
+          }
+          if (!fromScript && node.type === "novel_director" && (stCtrl.countMode === "fixed" || Object.keys(resolvedEpisodeCounts).length > 0)) {
+            const sNode = upstreamNodesOf(node.id, "novel_script")[0] || upstreamNodesOf(node.id, "novel_story")[0];
+            if (sNode && Array.isArray(sNode.episodes)) {
+              for (const ep of sNode.episodes) {
+                if (resolvedEpisodeCounts[ep.id] >= 1) {
+                  ep.imageCount = resolvedEpisodeCounts[ep.id];
+                } else if (stCtrl.countMode === "fixed") {
+                  ep.imageCount = stCtrl.targetImageCount;
+                }
+              }
+              if (stCtrl.countMode === "fixed") {
+                sNode.imageCountMode = "custom";
+                sNode.defaultImageCount = stCtrl.targetImageCount;
+              }
+            }
+          }
+          recordEdit(false);
+        }
+        dlg._closeSelf();
+        await startOrSyncBatch(node, { planOnly: true });
+        return;
+      }
+
       const onlyMissing = !onApplied && !overwrite.checked;
       if (onlyMissing && !missing.length) {
         dlg._closeSelf();
@@ -2890,11 +3332,39 @@ export function createXhsBatchController({
           cancel.disabled = false;
         }
       };
+
+      const reqPayload = {
+        requestId,
+        updatedAt: batch.updatedAt,
+        direction: input.value.trim(),
+        workflow,
+        onlyMissing,
+        preserveLocked: Boolean(preserveLockedCb.checked && !lockOptionWrap.hidden),
+      };
+      if (reqPayload.preserveLocked) {
+        const lockedSlides = {};
+        for (const it of (batch.items || [])) {
+          const idxs = (it.planSlides || []).map((sl, j) => (sl?.locked ? j : -1)).filter((j) => j >= 0);
+          if (idxs.length) lockedSlides[it.id] = idxs;
+        }
+        if (Object.keys(lockedSlides).length) reqPayload.lockedSlides = lockedSlides;
+      }
+      if (stCtrl.strategyTouched || stCtrl.countMode === "fixed" || Object.keys(resolvedEpisodeCounts).length > 0) {
+        reqPayload.formatStrategy = stCtrl.formatStrategy;
+        if (stCtrl.formatStrategy === "custom" && stCtrl.customLayoutStrategy) {
+          reqPayload.customLayoutStrategy = stCtrl.customLayoutStrategy;
+        }
+        if (!fromScript && stCtrl.countMode === "fixed") reqPayload.targetImageCount = stCtrl.targetImageCount;
+        if (!fromScript && Object.keys(resolvedEpisodeCounts).length > 0) reqPayload.episodeCounts = resolvedEpisodeCounts;
+        reqPayload.planSkillIds = stCtrl.planSkillIds;
+      }
+      if (storyboardStrategyPayload) {
+        reqPayload.storyboardStrategy = storyboardStrategyPayload;
+      }
+
       let res;
       try {
-        res = await api("POST", `/api/canvas/batch/${encodeURIComponent(id)}/replan`, {
-          requestId, updatedAt: batch.updatedAt, direction: input.value.trim(), workflow, onlyMissing,
-        });
+        res = await api("POST", `/api/canvas/batch/${encodeURIComponent(id)}/replan`, reqPayload);
         if (res?.stopped) {
           dlg._closeSelf();
           toast("已停止规划，原分镜已保留");
@@ -2920,6 +3390,26 @@ export function createXhsBatchController({
       } finally {
         replanning.delete(id);
       }
+
+      if (node && (stCtrl.strategyTouched || storyboardStrategyPayload)) {
+        node.formatStrategy = stCtrl.formatStrategy;
+        if (stCtrl.formatStrategy === "custom" && stCtrl.customLayoutStrategy) {
+          node.customLayoutStrategy = stCtrl.customLayoutStrategy;
+        }
+        if (storyboardStrategyPayload) node.storyboardStrategy = storyboardStrategyPayload;
+        node.planSkillIds = [...stCtrl.planSkillIds];
+        if (node.type === "novel_director") {
+          const sNode = upstreamNodesOf(node.id, "novel_script")[0] || upstreamNodesOf(node.id, "novel_story")[0];
+          if (sNode && Array.isArray(sNode.episodes)) {
+            for (const ep of sNode.episodes) {
+              const updatedEp = (res.batch.items || []).find((x) => x.id === ep.id);
+              if (updatedEp && updatedEp.imageCount) ep.imageCount = updatedEp.imageCount;
+            }
+          }
+        }
+        recordEdit(false);
+      }
+
       dlg._closeSelf();
       batchDetails.set(id, res);
       if (onApplied) onApplied(res);
@@ -4327,7 +4817,14 @@ export function createXhsBatchController({
             if (hasAnyActiveWork() || planningSlideKeys.size || planningTopicIds.size || pendingActions.size) {
               return toast("请等当前任务结束后再重新规划");
             }
-            openReplanAll(getBatch(), getRunnerNode(), res => {
+            const liveBatch = {
+              ...getBatch(),
+              items: workingItems.map((wit) => {
+                const baseIt = (getBatch().items || []).find((x) => x.id === wit.id) || wit;
+                return { ...baseIt, planSlides: wit.planSlides, imageCount: wit.planSlides?.length || wit.imageCount };
+              }),
+            };
+            openReplanAll(liveBatch, getRunnerNode(), res => {
               dirtyTopicIds.clear();
               slideEditsDirty = false;
               promptDrafts.clear();
@@ -4640,25 +5137,320 @@ export function createXhsBatchController({
         }, "☰ 宽栏长文审")
       );
 
+      // ==================== Phase 2 Director Slide Ops (#835) ====================
+      const openInsertSlideModal = (topicItem, afterIndex) => {
+        if (!topicItem || getBatch().status === "running") return;
+        if ((topicItem.planSlides || []).length >= 20) return toast("单篇最多支持 20 镜");
+        let mode = "ai";
+        let busy = false;
+        const posText = afterIndex < 0 ? "第 1 镜之前" : `P${afterIndex + 1} 之后`;
+        const instrTa = el("textarea", {
+          class: "textarea",
+          rows: "3",
+          placeholder: "选填：告诉 AI 这镜要补什么过渡画面（如：插入 1 镜韩立低头凝视小绿瓶的手部特写）；空白模式将直接作为新镜主题",
+        });
+        const modeRow = el("div", { class: "row", style: { gap: "6px" } });
+        const paintModes = () => {
+          clear(modeRow);
+          [
+            ["ai", "✨ AI 按上下文智能补镜"],
+            ["blank", "📝 新建空白镜手写"],
+          ].forEach(([m, lbl]) => {
+            modeRow.appendChild(el("button", {
+              type: "button",
+              class: "pc-xhs-gate-chip" + (mode === m ? " is-active" : ""),
+              onClick: () => { mode = m; paintModes(); },
+            }, lbl));
+          });
+        };
+        paintModes();
+        const errEl = el("div", { class: "replan-all-error" });
+        const bodyEl = el("div", { class: "col", style: { gap: "10px" } },
+          el("div", { class: "muted", style: { fontSize: "12.5px" } }, `将在 ${posText} 插入 1 镜，总镜数变为 ${(topicItem.planSlides || []).length + 1} 镜。`),
+          modeRow,
+          el("label", { class: "col", style: { gap: "4px" } },
+            el("span", { style: { fontSize: "12px", fontWeight: "600" } }, "插入画面说明（选填）"),
+            instrTa
+          ),
+          errEl
+        );
+        const cancelBtn = el("button", { type: "button", class: "btn" }, "取消");
+        const okBtn = el("button", { type: "button", class: "btn btn-primary" }, "确认插入");
+        const dlg = showStackedModal(`＋ 在 ${posText} 插入分镜`, bodyEl, [cancelBtn, okBtn], { className: "modal-replan-all" });
+        cancelBtn.onclick = () => { if (!busy) dlg._closeSelf(); };
+        okBtn.onclick = async () => {
+          if (busy) return;
+          busy = true;
+          okBtn.disabled = cancelBtn.disabled = true;
+          okBtn.textContent = mode === "ai" ? "✨ AI 正在补镜…" : "正在插入…";
+          errEl.textContent = "";
+          try {
+            if (dirtyTopicIds.size > 0) await persistEdits({ silent: true });
+            const res = await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(topicItem.id)}/slides/insert`, {
+              afterIndex,
+              mode,
+              instruction: instrTa.value.trim(),
+            });
+            if (res?.batch) {
+              batchDetails.set(batchId, { ...(batchDetails.get(batchId) || {}), ...res });
+              syncWorkingItemsFromDetail(res);
+            }
+            dlg._closeSelf();
+            paintAll();
+            toast(`✓ 已在 ${posText} 插入新分镜`);
+          } catch (e) {
+            busy = false;
+            okBtn.disabled = cancelBtn.disabled = false;
+            okBtn.textContent = "确认插入";
+            errEl.textContent = e?.message || "插入分镜失败";
+          }
+        };
+      };
+
+      const openSplitSlideModal = (topicItem, slideIdx) => {
+        const targetSlide = topicItem?.planSlides?.[slideIdx];
+        if (!targetSlide || getBatch().status === "running") return;
+        if (targetSlide.locked) return toast("该镜已锁定，请先解锁后再拆分");
+        if ((topicItem.planSlides || []).length >= 20) return toast("单篇最多支持 20 镜");
+        let busy = false;
+        const instrIn = el("input", {
+          type: "text",
+          class: "input",
+          placeholder: "选填：例如「前半镜写推门动作，后半镜写众人震惊特写」",
+        });
+        const errEl = el("div", { class: "replan-all-error" });
+        const bodyEl = el("div", { class: "col", style: { gap: "10px" } },
+          el("div", { class: "muted", style: { fontSize: "12.5px" } }, `将 P${slideIdx + 1} 拆分为前后连贯的 2 镜，自动保留角色与场景资产设定。`),
+          el("div", { class: "sb-split-preview" }, String(targetSlide.theme || "").slice(0, 180)),
+          el("label", { class: "col", style: { gap: "4px" } },
+            el("span", { style: { fontSize: "12px", fontWeight: "600" } }, "拆分侧重点（选填）"),
+            instrIn
+          ),
+          errEl
+        );
+        const cancelBtn = el("button", { type: "button", class: "btn" }, "取消");
+        const okBtn = el("button", { type: "button", class: "btn btn-primary" }, "✂ AI 拆成两镜");
+        const dlg = showStackedModal(`✂ 拆分 P${slideIdx + 1} 为两镜`, bodyEl, [cancelBtn, okBtn], { className: "modal-replan-all" });
+        cancelBtn.onclick = () => { if (!busy) dlg._closeSelf(); };
+        okBtn.onclick = async () => {
+          if (busy) return;
+          busy = true;
+          okBtn.disabled = cancelBtn.disabled = true;
+          okBtn.textContent = "✨ 正在拆分…";
+          errEl.textContent = "";
+          try {
+            if (dirtyTopicIds.size > 0) await persistEdits({ silent: true });
+            const res = await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(topicItem.id)}/slides/${slideIdx}/split`, {
+              instruction: instrIn.value.trim(),
+            });
+            if (res?.batch) {
+              batchDetails.set(batchId, { ...(batchDetails.get(batchId) || {}), ...res });
+              syncWorkingItemsFromDetail(res);
+            }
+            dlg._closeSelf();
+            paintAll();
+            toast(`✓ 已将 P${slideIdx + 1} 拆分为 2 镜`);
+          } catch (e) {
+            busy = false;
+            okBtn.disabled = cancelBtn.disabled = false;
+            okBtn.textContent = "✂ AI 拆成两镜";
+            errEl.textContent = e?.message || "拆分分镜失败";
+          }
+        };
+      };
+
+      const mergeSlideWithNext = (topicItem, slideIdx) => {
+        const list = topicItem?.planSlides;
+        if (!Array.isArray(list) || slideIdx < 0 || slideIdx >= list.length - 1) return;
+        const a = list[slideIdx];
+        const bSl = list[slideIdx + 1];
+        if (a.locked || bSl.locked) return toast("涉及已锁定分镜，请先解锁后再合并");
+        const mergedTheme = [String(a.theme || "").trim(), String(bSl.theme || "").trim()].filter(Boolean).join("\n");
+        const uniq = (arr) => [...new Set((arr || []).filter(Boolean))];
+        a.theme = mergedTheme;
+        a.themeEdited = true;
+        a.characterIds = uniq([...(a.characterIds || []), ...(bSl.characterIds || [])]);
+        a.propIds = uniq([...(a.propIds || []), ...(bSl.propIds || [])]);
+        if (Array.isArray(bSl.onScreenDialogues) && bSl.onScreenDialogues.length) {
+          a.onScreenDialogues = [...(a.onScreenDialogues || []), ...bSl.onScreenDialogues];
+        }
+        list.splice(slideIdx + 1, 1);
+        list.forEach((s, i) => { s.index = i; });
+        topicItem.imageCount = list.length;
+        clearTopicSlideSnapshots(topicItem.id);
+        markTopicDirty(topicItem.id);
+        paintActiveTopic();
+        toast(`🔗 已合并 P${slideIdx + 1} 与 P${slideIdx + 2}（记得点右上角保存）`);
+      };
+
+      const openBatchPromptPatchModal = (topicItem) => {
+        const list = topicItem?.planSlides || [];
+        if (!list.length || getBatch().status === "running") return;
+        let scopeMode = "unlocked"; // unlocked | all | custom
+        const pickedIndices = new Set(list.map((sl, i) => (sl.locked ? -1 : i)).filter((i) => i >= 0));
+        let busy = false;
+
+        const instrTa = el("textarea", {
+          class: "textarea",
+          rows: "3",
+          placeholder: "例如：把所选镜头的氛围统一改成黄昏逆光雨夜、或把所有对话气泡精简到 12 字以内",
+        });
+        const patchChips = el("div", { class: "sb-quick-chips row" },
+          ...[
+            "统一改为黄昏逆光电影光影",
+            "精简台词气泡至 12 字以内",
+            "强化人物眼神与手部微动作",
+            "加强前后镜头画面连贯性",
+          ].map((txt) => el("button", {
+            type: "button",
+            class: "sb-quick-chip",
+            onClick: () => {
+              const curV = instrTa.value.trim();
+              if (!curV.includes(txt)) instrTa.value = curV ? `${curV}；${txt}` : txt;
+              instrTa.focus();
+            },
+          }, `+ ${txt}`))
+        );
+
+        const scopeSeg = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } });
+        const customPickerHost = el("div", { class: "sb-patch-slide-picker row" });
+        const paintScope = () => {
+          clear(scopeSeg);
+          const unlockedCnt = list.filter((s) => !s.locked).length;
+          [
+            ["unlocked", `仅未锁定 (${unlockedCnt} 镜)`],
+            ["all", `全部镜头 (${list.length} 镜)`],
+            ["custom", "手动勾选镜头"],
+          ].forEach(([m, lbl]) => {
+            scopeSeg.appendChild(el("button", {
+              type: "button",
+              class: "pc-xhs-gate-chip" + (scopeMode === m ? " is-active" : ""),
+              onClick: () => {
+                scopeMode = m;
+                if (m === "unlocked") {
+                  pickedIndices.clear();
+                  list.forEach((s, i) => { if (!s.locked) pickedIndices.add(i); });
+                } else if (m === "all") {
+                  list.forEach((_, i) => pickedIndices.add(i));
+                }
+                paintScope();
+              },
+            }, lbl));
+          });
+          clear(customPickerHost);
+          customPickerHost.hidden = scopeMode !== "custom";
+          if (scopeMode === "custom") {
+            list.forEach((sl, i) => {
+              customPickerHost.appendChild(el("button", {
+                type: "button",
+                class: "sb-quick-chip" + (pickedIndices.has(i) ? " is-active" : ""),
+                title: sl.locked ? "已锁定镜头" : "",
+                onClick: () => {
+                  if (pickedIndices.has(i)) pickedIndices.delete(i);
+                  else pickedIndices.add(i);
+                  paintScope();
+                },
+              }, `${sl.locked ? "🔒 " : ""}P${i + 1}`));
+            });
+          }
+        };
+        paintScope();
+
+        const errEl = el("div", { class: "replan-all-error" });
+        const bodyEl = el("div", { class: "col", style: { gap: "10px" } },
+          el("div", { class: "muted", style: { fontSize: "12.5px" } }, "只批量精修所选镜头的文案/提示词，不改动总镜数、图型和已生成的图片绑定。"),
+          scopeSeg,
+          customPickerHost,
+          el("label", { class: "col", style: { gap: "4px" } },
+            el("span", { style: { fontSize: "12px", fontWeight: "600" } }, "批量微调指令"),
+            instrTa
+          ),
+          patchChips,
+          errEl
+        );
+        const cancelBtn = el("button", { type: "button", class: "btn" }, "取消");
+        const okBtn = el("button", { type: "button", class: "btn btn-primary" }, "✨ 开始批量微调");
+        const dlg = showStackedModal("✨ 批量微调分镜提示词", bodyEl, [cancelBtn, okBtn], { className: "modal-replan-all" });
+        cancelBtn.onclick = () => { if (!busy) dlg._closeSelf(); };
+        okBtn.onclick = async () => {
+          if (busy) return;
+          const instr = instrTa.value.trim();
+          if (!instr) { errEl.textContent = "请输入批量微调指令"; return; }
+          const targetIdxs = scopeMode === "all"
+            ? list.map((_, i) => i)
+            : (scopeMode === "unlocked"
+                ? list.map((s, i) => (s.locked ? -1 : i)).filter((i) => i >= 0)
+                : [...pickedIndices].sort((a, b) => a - b));
+          if (!targetIdxs.length) { errEl.textContent = "请至少选择 1 个镜头"; return; }
+          busy = true;
+          okBtn.disabled = cancelBtn.disabled = true;
+          okBtn.textContent = `✨ 正在微调 ${targetIdxs.length} 镜…`;
+          errEl.textContent = "";
+          try {
+            if (dirtyTopicIds.size > 0) await persistEdits({ silent: true });
+            const res = await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(topicItem.id)}/slides/batch-patch`, {
+              slideIndices: targetIdxs,
+              instruction: instr,
+              target: "auto",
+              skipLocked: scopeMode === "unlocked",
+            });
+            if (res?.batch) {
+              batchDetails.set(batchId, { ...(batchDetails.get(batchId) || {}), ...res });
+              syncWorkingItemsFromDetail(res);
+            }
+            dlg._closeSelf();
+            paintAll();
+            toast(`✨ 已批量微调 ${res?.updatedCount || targetIdxs.length} 镜提示词`);
+          } catch (e) {
+            busy = false;
+            okBtn.disabled = cancelBtn.disabled = false;
+            okBtn.textContent = "✨ 开始批量微调";
+            errEl.textContent = e?.message || "批量微调失败";
+          }
+        };
+      };
+
+      const lockedCount = slides.filter((sl) => sl?.locked).length;
+      const doneIndices = imgs.map((im, i) => (im && im.status === "done" && (im.thumb || im.path) ? i : -1)).filter((i) => i >= 0);
+      const unlockedDoneCount = doneIndices.filter((i) => !slides[i]?.locked).length;
+
       const topicActions = el("div", { class: "row xhs-studio-topic-acts", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } });
       appendNodes(topicActions,
         layoutToggle,
-        !isRunning && slides.length < 12 ? el("button", {
+        !isRunning && slides.length > 0 && unlockedDoneCount > 0 ? el("button", {
           type: "button",
           class: "btn btn-sm",
+          title: "锁定全部已出图镜头，后续重新规划时自动保留它们不被覆盖",
           onClick: () => {
-            slides.push({
-              index: slides.length,
-              role: slides.length === 0 ? "cover" : "body",
-              theme: "",
-              text: "",
-              useRef: hasIP ? getIPConfig().mode === "all" : false,
-              refReason: hasIP ? "新增分镜页" : "",
-            });
+            doneIndices.forEach((i) => { if (slides[i]) slides[i].locked = true; });
             markTopicDirty(cur.id);
             paintActiveTopic();
+            toast(`🔒 已锁定 ${doneIndices.length} 张已出图镜头`);
           },
-        }, "＋ 新增一页") : null,
+        }, `🔒 锁已出图 (${doneIndices.length})`) : null,
+        !isRunning && lockedCount > 0 ? el("button", {
+          type: "button",
+          class: "btn btn-sm btn-ghost",
+          title: "取消本篇全部分镜锁定",
+          onClick: () => {
+            slides.forEach((sl) => { if (sl) delete sl.locked; });
+            markTopicDirty(cur.id);
+            paintActiveTopic();
+            toast("🔓 已解锁本篇全部分镜");
+          },
+        }, `🔓 解锁全部 (${lockedCount})`) : null,
+        !isRunning && slides.length > 0 ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "用一句话批量精修多镜提示词（自动保护已锁定镜头）",
+          onClick: () => openBatchPromptPatchModal(cur),
+        }, "✨ 批量改提示词") : null,
+        !isRunning && slides.length < 20 ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "在末尾或指定位置插入 1 镜（支持 AI 智能补镜或空白新建）",
+          onClick: () => openInsertSlideModal(cur, slides.length - 1),
+        }, "＋ 插入分镜") : null,
         !isRunning && !slides.length ? el("button", {
           type: "button",
           class: "btn btn-sm btn-primary",
@@ -5067,32 +5859,98 @@ export function createXhsBatchController({
             },
           }, "›") : null;
 
+          const isSlideLocked = Boolean(sl.locked);
+          const lockBtn = el("button", {
+            disabled: isRunning,
+            type: "button",
+            class: "xhs-slide-mini-btn xhs-slide-lock-btn" + (isSlideLocked ? " is-locked" : ""),
+            "aria-pressed": String(isSlideLocked),
+            title: isSlideLocked ? `P${sIdx + 1} 已锁定（重规划时自动保留；点击解锁）` : `锁定 P${sIdx + 1}（重规划时不被覆盖）`,
+            onClick: () => {
+              sl.locked = !sl.locked;
+              markTopicDirty(cur.id);
+              paintActiveTopic();
+              toast(sl.locked ? `🔒 已锁定 P${sIdx + 1}` : `🔓 已解锁 P${sIdx + 1}`);
+            },
+          }, isSlideLocked ? "🔒 已锁" : "🔓 锁镜");
+
+          const moreMenuEl = el("div", { class: "xhs-slide-more-menu", hidden: true });
+          const closeMoreMenu = () => { moreMenuEl.hidden = true; };
+          const mkMenuItem = (label, onClick, disabled = false, danger = false) => el("button", {
+            type: "button",
+            class: "xhs-slide-more-item" + (danger ? " is-danger" : ""),
+            disabled,
+            onClick: (e) => {
+              e.stopPropagation();
+              closeMoreMenu();
+              onClick();
+            },
+          }, label);
+          const moreWrap = el("div", { class: "xhs-slide-more-wrap" },
+            el("button", {
+              type: "button",
+              disabled: isRunning,
+              class: "xhs-slide-mini-btn",
+              title: "插镜、拆镜、合并或调序",
+              onClick: (e) => {
+                e.stopPropagation();
+                const willOpen = moreMenuEl.hidden;
+                mainGridEl.querySelectorAll(".xhs-slide-more-menu").forEach((m) => { m.hidden = true; });
+                if (willOpen) {
+                  clear(moreMenuEl);
+                  appendNodes(moreMenuEl,
+                    slides.length < 20 ? mkMenuItem("＋ 在后面插入一镜", () => openInsertSlideModal(cur, sIdx)) : null,
+                    slides.length < 20 ? mkMenuItem("✂ 拆成两镜", () => openSplitSlideModal(cur, sIdx), isSlideLocked) : null,
+                    sIdx < slides.length - 1 ? mkMenuItem("🔗 与下一镜合并", () => mergeSlideWithNext(cur, sIdx), isSlideLocked || Boolean(slides[sIdx + 1]?.locked)) : null,
+                    sIdx > 0 ? mkMenuItem("‹ 往前移一页", () => {
+                      clearTopicSlideSnapshots(cur.id);
+                      [slides[sIdx - 1], slides[sIdx]] = [slides[sIdx], slides[sIdx - 1]];
+                      markTopicDirty(cur.id);
+                      paintActiveTopic();
+                    }) : null,
+                    sIdx < slides.length - 1 ? mkMenuItem("› 往后移一页", () => {
+                      clearTopicSlideSnapshots(cur.id);
+                      [slides[sIdx], slides[sIdx + 1]] = [slides[sIdx + 1], slides[sIdx]];
+                      markTopicDirty(cur.id);
+                      paintActiveTopic();
+                    }) : null,
+                    slides.length > 1 ? mkMenuItem("🗑 删除这镜", () => {
+                      if (sl.locked) return toast("该镜已锁定，请先解锁再删除");
+                      clearTopicSlideSnapshots(cur.id);
+                      slides.splice(sIdx, 1);
+                      slides.forEach((s, idx2) => { s.index = idx2; });
+                      cur.imageCount = slides.length;
+                      markTopicDirty(cur.id);
+                      paintActiveTopic();
+                    }, isSlideLocked, true) : null
+                  );
+                  moreMenuEl.hidden = false;
+                  const onDocClick = () => {
+                    closeMoreMenu();
+                    document.removeEventListener("click", onDocClick);
+                  };
+                  setTimeout(() => document.addEventListener("click", onDocClick), 0);
+                }
+              },
+            }, "⋯"),
+            moreMenuEl
+          );
+
           const card = el("article", {
-            class: "xhs-studio-slide-card" + (isCover ? " is-cover" : "") + (hasDoneImg ? " has-done-img" : "") + (isSlidePlanning ? " is-replanning" : ""),
+            class: "xhs-studio-slide-card" + (isCover ? " is-cover" : "") + (hasDoneImg ? " has-done-img" : "") + (isSlidePlanning ? " is-replanning" : "") + (isSlideLocked ? " is-locked" : ""),
           },
             el("div", { class: "xhs-studio-card-head" },
               el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
                 el("span", { class: "pc-xhs-slide-num mono" + (isCover ? " is-cover" : "") }, `P${sIdx + 1}`),
+                isSlideLocked ? el("span", { class: "xhs-slide-locked-pill" }, "已锁定") : null,
                 roleSel,
                 slideLayPill,
                 statsEl
               ),
-              el("div", { class: "row", style: { gap: "3px", alignItems: "center" } },
+              el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
+                lockBtn,
                 ipToggleBtn,
-                moveLeftBtn,
-                moveRightBtn,
-                slides.length > 1 ? el("button", {
-                  type: "button",
-                  disabled: isRunning,
-                  class: "icon-btn",
-                  title: `删除 P${sIdx + 1}`,
-                  onClick: () => {
-                    clearTopicSlideSnapshots(cur.id);
-                    slides.splice(sIdx, 1);
-                    markTopicDirty(cur.id);
-                    paintActiveTopic();
-                  },
-                }, "×") : null
+                moreWrap
               )
             ),
             isCover

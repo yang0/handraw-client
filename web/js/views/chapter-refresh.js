@@ -54,7 +54,7 @@ async function loadAssets(source, bible, director, cd, slides) {
     throw new Error("项目关联的资产库已变化，请先在资产盘点中核对");
   if (cd.readerLookError) throw new Error("未能读取本章造型关联，请在阅读页检查后再刷新");
   const { prepareComicAssets } = await import("./novel-comic.js");
-  const { missing, ...data } = await prepareComicAssets({ ...cd, adaptationText: source.novelText }, kit);
+  const { missing, sceneFallbacks = [], ...data } = await prepareComicAssets({ ...cd, adaptationText: source.novelText }, kit);
   if (missing.length) throw new Error("已保留原资产，请先在资产盘点补齐 " + missing.slice(0, 3).join("、") +
     (missing.length > 3 ? " 等 " + missing.length + " 项" : ""));
   if (!data.characters.length && !data.props.length && !data.scenes.length)
@@ -62,7 +62,7 @@ async function loadAssets(source, bible, director, cd, slides) {
   const style = bible.styleUserPicked || director.styleUserPicked
     ? bible.style || director.style1 : chapterStyle(manifest.defaultStyleId, kit, data.characters) || bible.style;
   retainBindings(data, bible, slides);
-  return { ...data, ...chapterNarrator(kit), style, eraSpec: kit.eraSpec || "", worldSummary: kit.summary || "" };
+  return { ...data, ...chapterNarrator(kit), style, eraSpec: kit.eraSpec || "", worldSummary: kit.summary || "", sceneFallbackCount: sceneFallbacks.length };
 }
 
 export function createChapterRefresh({ state, xhsBatch, recordEdit, renderWorkspace, saveCanvas, signature, buildBible }) {
@@ -111,11 +111,13 @@ export function createChapterRefresh({ state, xhsBatch, recordEdit, renderWorksp
     valid();
     let note;
     if (assets) {
-      Object.assign(bible, changes, { assetRefreshVersion: Date.now() });
+      const { sceneFallbackCount = 0, ...assetChanges } = changes;
+      Object.assign(bible, assetChanges, { assetRefreshVersion: Date.now() });
       invalidateChapterTakes(bible);
       director.style1 = bible.style;
       source.allowNoCharacters = !bible.characters.length;
-      note = "本章资产已刷新" + (slides.length ? "，已有成图保持不变" : "");
+      note = "本章资产已刷新" + (slides.length ? "，已有成图保持不变" : "") +
+        (sceneFallbackCount ? `；${sceneFallbackCount} 个场景无图，将自动拼接场景文字提示词` : "");
     } else {
       ep.sourceExcerpt = source.novelText = patch.source;
       source.lastAnalyzedTextSig = signature(patch.source);

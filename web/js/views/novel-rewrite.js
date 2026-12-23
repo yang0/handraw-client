@@ -1,5 +1,5 @@
 import { api, clear, closeModal, copyText, el, getToken, showModal, toast } from "../api.js";
-import { createTextModelPicker } from "../skills-ui.js";
+import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { computeParagraphDiff } from "./article-diff.js";
 import { draftLengthLabel, extractVoiceoverScript, isScriptLikeText, spokenLength } from "./novel-voiceover.js";
 
@@ -39,7 +39,6 @@ export function renderNovelRewrite(host, {
   chapterData = null,
   prevHandoff = "",
   modRes = {},
-  assetsReady = true,
   onAdaptationSwitch = null,
   onTreeRefresh = null,
   onOpenChapter = null,
@@ -52,7 +51,12 @@ export function renderNovelRewrite(host, {
   const initFormat = (recipe?.formatManual && recipe?.format !== "motion_comic") ? (recipe.format || "") : "";
   const st = {
     skills: _cachedSkills ? _cachedSkills.slice() : FALLBACK_SKILLS.slice(),
-    curRecipe: { preset: normPreset, format: "", formatManual: false, narrativePov: normPreset === "first_person_hook" ? "first_person" : "", targetRunes: 1800, keepDialogues: true, deAI: false, stylePrompt: "", ...recipe, preset: normPreset, format: initFormat, formatManual: Boolean(recipe?.formatManual && initFormat) },
+    curRecipe: {
+      narrativePov: normPreset === "first_person_hook" ? "first_person" : "",
+      keepDialogues: true, deAI: false, stylePrompt: "", ...recipe,
+      preset: normPreset, skillIds: normPreset === "custom" && Array.isArray(recipe.skillIds) ? recipe.skillIds : [],
+      format: initFormat, formatManual: Boolean(recipe?.formatManual && initFormat),
+    },
     draft: chapterData?.adaptationText || "",
     handoff: chapterData?.adaptationMeta?.handoffSummary || "",
     title: chapterData?.adaptationTitle || chapterData?.title || "",
@@ -71,10 +75,46 @@ export function renderNovelRewrite(host, {
     recipeSaveTimer: null,
   };
 
+  const rec = st.curRecipe;
+  rec.targetMode = rec.targetMode || (rec.targetRunes && rec.targetRunes !== 1800 ? "fixed" : "half");
+  const halfLength = Math.max(1, Math.ceil((chapterData?.originalRunes || Array.from((chapterData?.original || "").trim()).length) / 2));
+  const skillNames = new Map();
+  const selectedNames = () => rec.skillIds.map(id => skillNames.get(id) || id).join("、");
+  const recipeLabel = p => p.id === "custom" ? (selectedNames() || p.label) : p.icon + " " + p.label;
+  function choosePreset(id, skillIds = []) {
+    if (rec.preset !== id) {
+      rec.preset = id;
+      rec.format = "";
+      rec.formatManual = false;
+      rec.narrativePov = id === "first_person_hook" ? "first_person" : "";
+    }
+    rec.skillIds = skillIds;
+    scheduleRecipeSave();
+    paint();
+  }
+  function pickSkills() {
+    void openSharedSkillPickerModal({
+      title: "选择改写 Skill",
+      selectedIds: rec.skillIds,
+      onChange(ids, skills) {
+        if (disposed) return;
+        skills.forEach(sk => skillNames.set(sk.id, sk.name));
+        choosePreset("custom", ids);
+      },
+    });
+  }
+
   const root = el("div", { class: "nsrw-shell" });
   host.appendChild(root);
 
   let disposed = false;
+  if (rec.skillIds.length) {
+    void api("GET", "/api/skills").then(res => {
+      if (disposed) return;
+      for (const sk of res.items || []) skillNames.set(sk.id, sk.name);
+      paint();
+    }).catch(() => {});
+  }
   let pollingInFlight = false;
   let rewriteAbort = null;
   let rewriteTimer = null;
@@ -164,14 +204,16 @@ export function renderNovelRewrite(host, {
   function scheduleRecipeSave() {
     if (recipe && typeof recipe === "object") Object.assign(recipe, st.curRecipe);
     if (st.recipeSaveTimer) clearTimeout(st.recipeSaveTimer);
-    st.recipeSaveTimer = setTimeout(() => {
-      st.recipeSaveTimer = null;
-      void api("PUT", "/api/novel-studio/adaptations/recipe", {
-        dir: projectDir,
-        adaptation,
-        recipe: st.curRecipe,
-      }).catch(() => {});
-    }, 500);
+    st.recipeSaveTimer = setTimeout(saveRecipe, 500);
+  }
+
+  function saveRecipe() {
+    st.recipeSaveTimer = null;
+    void api("PUT", "/api/novel-studio/adaptations/recipe", {
+      dir: projectDir,
+      adaptation,
+      recipe: st.curRecipe,
+    }).catch(() => toast("改写配方保存失败，请重试", { type: "error" }));
   }
 
   function notifyBatchTerminalOnce(job) {
@@ -250,6 +292,7 @@ export function renderNovelRewrite(host, {
   async function saveDraft(silent = false) {
     if (!chapterData || st.saving) return;
     st.saving = true;
+    const { draft, title, handoff } = st;
     try {
       const res = await api("PUT", "/api/novel-studio/chapter/adaptation", {
         dir: projectDir,
@@ -262,11 +305,15 @@ export function renderNovelRewrite(host, {
         handoffSummary: st.handoff,
       });
       if (res?.adaptationPath) chapterData.adaptationPath = res.adaptationPath;
-      chapterData.adaptationText = st.draft;
-      st.dirty = false;
-      if (!silent) toast("✓ 改写稿已保存");
+      chapterData.adaptationText = draft;
+      chapterData.adaptationTitle = title;
+      st.dirty = draft !== st.draft || title !== st.title || handoff !== st.handoff;
+      if (st.dirty) toast("保存期间文稿有变化，请再次保存");
+      else if (!silent) toast("✓ 改写稿已保存");
       onTreeRefresh?.();
-      paint();
+      st.saving = false;
+      if (!disposed) paint();
+      return !st.dirty;
     } catch (e) {
       toast(e?.message || "保存改写稿失败", { type: "error" });
     } finally {
@@ -300,8 +347,8 @@ export function renderNovelRewrite(host, {
 
   async function runRewriteOne() {
     if (!chapterData || st.rewriting) return;
-    if (st.curRecipe.preset === "custom" && !(st.curRecipe.stylePrompt || "").trim()) {
-      toast("已选「自定义」配方，请先在左下角输入框填写改写要求", { type: "warn" });
+    if (rec.preset === "custom" && !rec.skillIds.length && !(st.curRecipe.stylePrompt || "").trim()) {
+      toast("请选择 Skill 或填写改写要求", { type: "warn" });
       return;
     }
     stopRewriteOne();
@@ -434,7 +481,7 @@ export function renderNovelRewrite(host, {
             const res = await api("POST", "/api/novel-studio/adaptations/create", {
               dir: projectDir,
               name,
-              recipe: { ...st.curRecipe, preset: presetSel.value, format: "", formatManual: false, narrativePov: chosenSkill?.id === "first_person_hook" ? "first_person" : "", name },
+              recipe: { ...st.curRecipe, skillIds: presetSel.value === "custom" ? rec.skillIds : [], preset: presetSel.value, format: "", formatManual: false, narrativePov: chosenSkill?.id === "first_person_hook" ? "first_person" : "", name },
             });
             closeModal();
             toast(`✓ 已新建改编本「${res.name}」`);
@@ -497,8 +544,8 @@ export function renderNovelRewrite(host, {
       toast("当前已有批量改写任务正在运行，请等待完成或先点击停止", { type: "warn" });
       return;
     }
-    if (st.curRecipe.preset === "custom" && !(st.curRecipe.stylePrompt || "").trim()) {
-      toast("已选「自定义」配方，请先在左下角输入框填写改写要求", { type: "warn" });
+    if (rec.preset === "custom" && !rec.skillIds.length && !(st.curRecipe.stylePrompt || "").trim()) {
+      toast("请选择 Skill 或填写改写要求", { type: "warn" });
       return;
     }
 
@@ -764,9 +811,9 @@ export function renderNovelRewrite(host, {
     const body = el("div", { class: "nsrw-bm-body" },
       el("div", { class: "nsrw-bm-recipe" },
         el("span", null, "将沿用当前配方："),
-        el("strong", null, `${curPreset.icon} ${curPreset.label}`),
+        el("strong", null, recipeLabel(curPreset)),
         el("span", { class: "nsrw-bm-pill" }, fmtNames[effFmt] || effFmt),
-        el("span", { class: "nsrw-bm-pill mono" }, (effFmt === "promo_script" ? "口播目标 " : "") + (`约 ${st.curRecipe.targetRunes || 1800} 字/章`)),
+        el("span", { class: "nsrw-bm-pill mono" }, (effFmt === "promo_script" ? "口播目标 " : "") + (rec.targetMode === "half" ? "每章原稿的 50%" : `约 ${rec.targetRunes} 字/章`)),
         isDeAI ? el("span", { class: "nsrw-bm-pill" }, "去AI味") : null,
         el("span", { class: "muted", style: { marginLeft: "auto", fontSize: "11.5px" } }, `改编本：${adaptation}`)
       ),
@@ -826,14 +873,12 @@ export function renderNovelRewrite(host, {
         type: "button",
         class: "btn btn-sm btn-primary",
         onClick: () => {
-          st.curRecipe.preset = "custom";
-          st.curRecipe.stylePrompt = skill.prompt;
-          scheduleRecipeSave();
+          rec.stylePrompt = skill.prompt;
           closeModal();
-          toast("已切换到「自定义」并复制规则，可自由修改");
-          paint();
+          choosePreset("custom");
+          toast("已复制规则，可直接修改");
         },
-      }, "复制到自定义指令微调")] : []),
+      }, "复制到输入框微调")] : []),
     ]);
   }
 
@@ -911,9 +956,9 @@ export function renderNovelRewrite(host, {
       let composer;
       if (st.composerCollapsed) {
         composer = el("div", { class: "nsrw-composer-mini", onClick: () => { st.composerCollapsed = false; paint(); } },
-          el("span", { class: "nsrw-preset-tag" }, `${curPreset.icon} ${curPreset.label}`),
+          el("span", { class: "nsrw-preset-tag" }, recipeLabel(curPreset)),
           el("span", { class: "muted", style: { fontSize: "12px", flex: "1", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } },
-            st.curRecipe.stylePrompt || curPreset.desc
+            rec.stylePrompt || curPreset.desc
           ),
           el("button", {
             type: "button",
@@ -927,23 +972,22 @@ export function renderNovelRewrite(host, {
         const presetPills = el("div", { class: "nsrw-preset-row" },
           ...st.skills.map((p) => el("button", {
             type: "button",
-            class: "nsrw-preset-pill" + (st.curRecipe.preset === p.id ? " is-active" : ""),
-            title: `${p.desc}${p.source ? `（源自 ${p.source}）` : ""}`,
-            onClick: () => {
-              st.curRecipe.preset = p.id;
-              st.curRecipe.format = "";
-              st.curRecipe.formatManual = false;
-              st.curRecipe.narrativePov = p.id === "first_person_hook" ? "first_person" : "";
-              scheduleRecipeSave();
-              paint();
-            },
-          }, el("span", null, p.icon), el("span", null, p.label)))
+            class: "nsrw-preset-pill" + (rec.preset === p.id && !rec.skillIds.length ? " is-active" : ""),
+            title: p.desc,
+            onClick: () => choosePreset(p.id),
+          }, p.icon + " " + p.label)),
+          el("button", {
+            type: "button",
+            class: "nsrw-preset-pill" + (rec.skillIds.length ? " is-active" : ""),
+            title: "搜索、导入或多选改写 Skill",
+            onClick: pickSkills,
+          }, "选择 Skill")
         );
 
         const promptTa = el("textarea", {
           class: "nsrw-prompt-box",
           rows: "3",
-          placeholder: curPreset.placeholder,
+          placeholder: rec.skillIds.length ? "补充改写要求（可选）" : curPreset.placeholder,
         }, st.curRecipe.stylePrompt || "");
         promptTa.addEventListener("input", () => {
           st.curRecipe.stylePrompt = promptTa.value;
@@ -981,10 +1025,11 @@ export function renderNovelRewrite(host, {
           class: "nsrw-len-input mono",
           min: "200",
           max: "30000",
-          step: "100",
+          step: "1",
           list: lenListId,
-          value: String(st.curRecipe.targetRunes || 1800),
-          title: "输入任意目标字数（200–30000），或点下拉选常用字数",
+          value: String(rec.targetMode === "half" ? halfLength : rec.targetRunes),
+          readOnly: rec.targetMode === "half",
+          title: rec.targetMode === "half" ? "自动按每章原稿字数的一半计算" : "输入目标字数（200–30000）",
           "aria-label": "目标字数",
         });
         lenIn.addEventListener("change", () => {
@@ -995,8 +1040,19 @@ export function renderNovelRewrite(host, {
           st.curRecipe.targetRunes = v;
           scheduleRecipeSave();
         });
-        const lenWrap = el("label", { class: "nsrw-len-wrap", title: "自定义改写目标字数（200–30000）" },
-          el("span", { class: "muted" }, "约"),
+        const lenMode = el("select", {
+          "aria-label": "改写字数模式",
+          style: { background: "transparent", border: "none", color: "inherit", font: "inherit" },
+          onChange: e => {
+            rec.targetMode = e.target.value;
+            if (rec.targetMode === "fixed") rec.targetRunes = rec.targetRunes || Math.min(30000, Math.max(200, halfLength));
+            scheduleRecipeSave();
+            paint();
+          },
+        }, el("option", { value: "half", selected: rec.targetMode === "half" }, "原稿 50%"),
+           el("option", { value: "fixed", selected: rec.targetMode === "fixed" }, "固定字数"));
+        const lenWrap = el("div", { class: "nsrw-len-wrap" },
+          lenMode,
           lenIn,
           el("span", { class: "muted", title: effFormat === "promo_script" ? "仅计算旁白和对白正文，不计标点、角色名标签、场景、画面或音效" : "" }, effFormat === "promo_script" ? "口播字" : "字"),
           lenList
@@ -1035,7 +1091,7 @@ export function renderNovelRewrite(host, {
             }, "▾")
           ),
           el("div", { class: "nsrw-composer-desc row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
-            el("span", { class: "muted", style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, curPreset.desc),
+            el("span", { class: "muted", style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, rec.skillIds.length ? "已加载改写规则，可在下方补充要求" : curPreset.desc),
             curPreset.id !== "custom" ? el("button", {
               type: "button",
               class: "pc-link-btn",
@@ -1043,6 +1099,16 @@ export function renderNovelRewrite(host, {
               onClick: () => openSkillRulesModal(curPreset),
             }, "查看规则") : null
           ),
+          rec.preset === "custom" && rec.skillIds.length ? el("div", { class: "nsrw-preset-row" },
+            ...rec.skillIds.map(id => el("button", {
+              type: "button", class: "nsrw-preset-pill is-active", title: "移除 " + id,
+              onClick: () => {
+                rec.skillIds = rec.skillIds.filter(v => v !== id);
+                scheduleRecipeSave();
+                paint();
+              },
+            }, (skillNames.get(id) || id) + " ×"))
+          ) : null,
           el("div", { class: "nsrw-composer-card" },
             promptTa,
             el("div", { class: "nsrw-chips-row" },
@@ -1052,31 +1118,34 @@ export function renderNovelRewrite(host, {
                 onClick: () => appendQuickChip(txt),
               }, `+ ${txt}`))
             ),
-            el("div", { class: "nsrw-composer-foot" },
+            el("div", { class: "nsrw-composer-foot", style: { flexWrap: "wrap" } },
               el("div", { class: "row", style: { gap: "6px", alignItems: "center", minWidth: "0", flexWrap: "wrap" } },
                 fmtSel,
                 lenWrap,
                 deAILbl,
-                modelWrap,
+                modelWrap
+              ),
+              el("div", { class: "row nsrw-rewrite-actions", style: { gap: "6px", flexShrink: "0", marginLeft: "auto" } },
                 el("button", {
                   type: "button",
                   class: "btn btn-sm nsrw-batch-btn",
+                  style: { height: "28px" },
                   title: "勾选多章或整卷，按当前配方批量改写",
                   onClick: openBatchRewriteModal,
-                }, "📚 批量改写")
-              ),
-              st.rewriting
-                ? el("button", {
+                }, "📚 批量改写"),
+                st.rewriting
+                  ? el("button", {
                     type: "button",
                     class: "btn btn-sm btn-danger",
                     onClick: () => stopRewriteOne(),
                   }, "⏹ 停止改写")
-                : el("button", {
+                  : el("button", {
                     type: "button",
                     class: "btn btn-sm btn-primary",
                     title: "Ctrl+Enter 快速改写",
                     onClick: () => void runRewriteOne(),
                   }, hasDraft ? "↻ 重新改写" : "✨ AI 改写")
+              )
             )
           )
         );
@@ -1126,11 +1195,17 @@ export function renderNovelRewrite(host, {
         saveBtn,
         el("button", {
           type: "button",
-          class: assetsReady ? "btn btn-sm btn-primary" : "btn btn-sm",
-          style: assetsReady ? undefined : { display: "inline-flex", alignItems: "center", gap: "5px" },
-          title: assetsReady ? "进入画布将本章转为漫画" : "资产库尚未完成定妆，点击后将打开准备检查卡",
-          onClick: async () => { if (st.dirty) await saveDraft(true); onTurnComic?.(); },
-        }, "🎨 转漫画 →", assetsReady ? null : el("span", { class: "ns-status-dot is-warn", "aria-hidden": "true" }))
+          class: "btn btn-sm btn-primary",
+          "data-make-comic": "1",
+          disabled: st.rewriting || st.saving,
+          title: "保存改写稿并检查本章图片，进入画布后先审分镜",
+          onClick: async () => {
+            if (!st.draft.trim()) return toast("请先完成本章改写稿", { type: "warn" });
+            if (st.saving || st.rewriting || st.batchJob?.status === "running") return toast("请等待改写和保存完成");
+            if (st.dirty && !await saveDraft(true)) return;
+            if (!disposed) await onTurnComic?.(() => !disposed && !st.dirty && !st.rewriting);
+          },
+        }, chapterData.adaptationMeta?.canvasId ? "继续制作" : "制作漫画")
       )
     );
 
@@ -1171,7 +1246,7 @@ export function renderNovelRewrite(host, {
         },
           el("div", { class: "row", style: { gap: "7px", alignItems: "center" } },
             el("span", { class: "nsrw-batch-dot", "aria-hidden": "true" }),
-            el("strong", null, `正在按「${curPreset.icon} ${curPreset.label}」改写本章`)
+            el("strong", null, `正在按「${recipeLabel(curPreset)}」改写本章`)
           ),
           el("div", { class: "row", style: { gap: "10px", alignItems: "center" } },
             streamMetaEl,
@@ -1221,7 +1296,7 @@ export function renderNovelRewrite(host, {
     stopPoll();
     stopRewriteOne();
     if (rewriteTimer) clearInterval(rewriteTimer);
-    if (st.recipeSaveTimer) clearTimeout(st.recipeSaveTimer);
+    if (st.recipeSaveTimer) { clearTimeout(st.recipeSaveTimer); saveRecipe(); }
     document.removeEventListener("click", onDocClick);
   };
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,7 +26,7 @@ func TestAssetKitUnifiedScanMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := &novelAssetScanReport{
-		Characters: []scannedAssetCharacter{{Name: "林雪", Aliases: []string{"小雪"}, Appearance: "白裙", ChapterKeys: []string{"1", "8"}, Looks: []scannedAssetLook{{Label: "宴会", Appearance: "红裙", ChapterKeys: []string{"8"}}}}},
+		Characters: []scannedAssetCharacter{{Name: "林雪", Aliases: []string{"小雪"}, Appearance: "白裙", ChapterKeys: []string{"1", "8"}, Looks: []scannedAssetLook{{Label: "宴会", Identity: "王府嫡女", OutfitScene: "夜宴礼服", Appearance: "红裙", ChapterKeys: []string{"8"}}}}},
 		Props:      []scannedAssetSimple{{Name: "剑", Description: "铁剑", ChapterKeys: []string{"8"}}},
 		Scenes:     []scannedAssetSimple{{Name: "山谷", Description: "山谷", ChapterKeys: []string{"1"}}},
 	}
@@ -44,12 +45,12 @@ func TestAssetKitUnifiedScanMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(k.Characters) != 1 || len(k.Props) != 1 || len(k.Scenes) != 1 || !k.Characters[0].Pending || len(k.Characters[0].Looks) != 2 || len(k.Characters[0].Looks[1].ChapterKeys) != 1 || k.Characters[0].Looks[1].SourceLookID != k.Characters[0].Looks[0].ID {
+	if len(k.Characters) != 1 || len(k.Props) != 1 || len(k.Scenes) != 1 || !k.Characters[0].Pending || len(k.Characters[0].Looks) != 3 || !k.Characters[0].Looks[0].IsBaseModel || len(k.Characters[0].Looks[2].ChapterKeys) != 1 || k.Characters[0].Looks[2].SourceLookID != k.Characters[0].Looks[0].ID {
 		t.Fatalf("migration %+v", k)
 	}
 	ch := &k.Characters[0]
-	ch.Looks[0].Appearance = "手改"
-	ch.Looks[0].RefSpecs = []generateItemRef{{Path: "old.png"}}
+	ch.Looks[1].Appearance = "手改"
+	ch.Looks[1].RefSpecs = []generateItemRef{{Path: "old.png"}}
 	k, err = s.saveAssetKitDocUnlocked(k)
 	if err != nil {
 		t.Fatal(err)
@@ -63,8 +64,20 @@ func TestAssetKitUnifiedScanMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := k.Characters[0]
-	if len(k.Characters) != 1 || len(c.ChapterKeys) != 4 || c.ChapterKeys[3] != "10" || c.Looks[0].Appearance != "手改" || c.Looks[0].Suggestions["appearance"] != "更长的新描述" || refSpecsFirstPath(c.Looks[0].RefSpecs) != "old.png" {
+	if len(k.Characters) != 1 || len(c.ChapterKeys) != 4 || c.ChapterKeys[3] != "10" || !c.Looks[0].IsBaseModel || c.Looks[1].Appearance != "手改" || c.Looks[1].Suggestions["appearance"] != "更长的新描述" || refSpecsFirstPath(c.Looks[1].RefSpecs) != "old.png" {
 		t.Fatalf("lost edit %+v", c)
+	}
+}
+
+func TestAssetKitLookDesignFieldsPersistOnMerge(t *testing.T) {
+	k := &AssetKit{Name: "字段测试"}
+	mergeScanAssets(k, scanImport{Characters: []scannedAssetCharacter{{Name: "林雪", Appearance: "白裙", Looks: []scannedAssetLook{{Label: "宴会", Identity: "王府嫡女", OutfitScene: "夜宴礼服", Appearance: "红裙"}}}}}, true)
+	if len(k.Characters) != 1 || len(k.Characters[0].Looks) < 2 {
+		t.Fatalf("expected character look, got %+v", k.Characters)
+	}
+	look := k.Characters[0].Looks[len(k.Characters[0].Looks)-1]
+	if look.Identity != "王府嫡女" || look.OutfitScene != "夜宴礼服" {
+		t.Fatalf("structured look fields were lost: %+v", look)
 	}
 }
 
@@ -74,7 +87,8 @@ func TestAssetKitSpecificLookVersion(t *testing.T) {
 	k := &AssetKit{Name: "书"}
 	mergeScanAssets(k, scanImport{Characters: []scannedAssetCharacter{{Name: "林雪", Appearance: "白裙", Looks: []scannedAssetLook{{Label: "宴会", Appearance: "红裙"}}}}}, true)
 	c := &k.Characters[0]
-	l := &c.Looks[1]
+	c.Looks[0].RefSpecs = []generateItemRef{{Path: "base.png"}}
+	l := &c.Looks[2]
 	l.RefSpecs = []generateItemRef{{Path: "old.png"}}
 	req := assetKitBatchGenReq{Items: []assetKitBatchGenTarget{{Kind: "character", ItemID: c.ID, LookID: l.ID}}}
 	if _, n, _ := planAssetKitBatchGen(k, req); n != 0 {
@@ -86,7 +100,7 @@ func TestAssetKitSpecificLookVersion(t *testing.T) {
 		t.Fatal("wrong look")
 	}
 	confirmBatchAssets(k, units)
-	if !c.Looks[0].Pending || l.Pending {
+	if !c.Looks[1].Pending || l.Pending {
 		t.Fatal("confirmed wrong target")
 	}
 	l.Revision++
@@ -102,7 +116,7 @@ func TestAssetKitSpecificLookVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l = &after.Characters[0].Looks[1]
+	l = &after.Characters[0].Looks[2]
 	if !l.NeedsUpdate || refSpecsFirstPath(l.RefSpecs) != "old.png" || len(l.PreviousImages) != 1 {
 		t.Fatalf("stale result %+v", l)
 	}
@@ -114,7 +128,7 @@ func TestAssetKitSpecificLookVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l = &after.Characters[0].Looks[1]
+	l = &after.Characters[0].Looks[2]
 	if l.NeedsUpdate || refSpecsFirstPath(l.RefSpecs) != "new.png" {
 		t.Fatalf("new image %+v", l)
 	}
@@ -145,7 +159,7 @@ func TestAssetKitAutoImportAdaptationScan(t *testing.T) {
 		t.Fatalf("scan %+v", job)
 	}
 	k, err := s.loadAssetKitDocUnlocked(job.Report.ImportedKitID)
-	if err != nil || len(k.Characters) != 1 || !k.Characters[0].Pending || len(k.Characters[0].Looks) != 2 || len(k.Characters[0].Looks[1].ChapterKeys) != 1 {
+	if err != nil || len(k.Characters) != 1 || !k.Characters[0].Pending || len(k.Characters[0].Looks) != 3 || !k.Characters[0].Looks[0].IsBaseModel || len(k.Characters[0].Looks[2].ChapterKeys) != 1 {
 		t.Fatalf("kit %+v %v", k, err)
 	}
 }
@@ -179,12 +193,12 @@ func TestAssetKitSharedEditsAndRescan(t *testing.T) {
 	c.Looks[1].Appearance = "蓝裙"
 	k = call("/items", map[string]any{"kind": "character", "character": c})
 	c = k.Characters[0]
-	if c.Looks[0].NeedsUpdate || !c.Looks[1].NeedsUpdate || refSpecsFirstPath(c.Looks[1].RefSpecs) != "b.png" {
+	if !c.Looks[0].IsBaseModel || c.Looks[1].NeedsUpdate || !c.Looks[2].NeedsUpdate || refSpecsFirstPath(c.Looks[2].RefSpecs) != "b.png" {
 		t.Fatalf("look edit %+v", c)
 	}
 	c.BaseFeatures = "银发"
 	k = call("/items", map[string]any{"kind": "character", "character": c})
-	if !k.Characters[0].Looks[0].NeedsUpdate {
+	if !k.Characters[0].Looks[1].NeedsUpdate {
 		t.Fatal("shared change missed base look")
 	}
 	k = call("/items/delete", map[string]any{"kind": "character", "itemId": "a"})
@@ -215,7 +229,7 @@ func TestAssetKitBatchLookRoundTrip(t *testing.T) {
 	release := make(chan struct{}, 2)
 	png := base64.StdEncoding.EncodeToString(tinyPNG(t))
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/images/generations") {
+		if !strings.HasSuffix(r.URL.Path, "/images/generations") && !strings.HasSuffix(r.URL.Path, "/images/edits") {
 			http.NotFound(w, r)
 			return
 		}
@@ -254,6 +268,15 @@ func TestAssetKitBatchLookRoundTrip(t *testing.T) {
 	h := s.Handler()
 	url := "/api/asset-kits/" + k.ID + "/batch-generate/"
 	c := k.Characters[0]
+	// Pre-populate the auto-created age base model with a real temp PNG so this test verifies queuing just [Looks[1], prop].
+	baseImgPath := filepath.Join(t.TempDir(), "existing_base.png")
+	if err := os.WriteFile(baseImgPath, tinyPNG(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c.Looks[0].RefSpecs = []generateItemRef{{Path: baseImgPath}}
+	if _, err := s.saveAssetKitDocUnlocked(k); err != nil {
+		t.Fatal(err)
+	}
 	req := assetKitBatchGenReq{Concurrency: 1, ModelRef: "mockasset:sheet", Items: []assetKitBatchGenTarget{{Kind: "character", ItemID: c.ID, LookID: c.Looks[1].ID}}}
 	rr := doReq(t, h, s.Token, "POST", url+"start", req)
 	if rr.Code != 200 {
@@ -320,7 +343,7 @@ func TestAssetKitBatchLookRoundTrip(t *testing.T) {
 		t.Fatal("queued prop was not saved")
 	}
 	c = k.Characters[0]
-	if !c.Looks[0].Pending || len(c.Looks[0].RefSpecs) != 0 || c.Looks[1].Pending || len(c.Looks[1].RefSpecs) != 1 || c.Pending {
+	if !c.Looks[0].IsBaseModel || !c.Looks[2].Pending || len(c.Looks[2].RefSpecs) != 0 || c.Looks[1].Pending || len(c.Looks[1].RefSpecs) != 1 || c.Pending {
 		t.Fatalf("incorrect look writeback: %+v", c)
 	}
 	if _, err := os.Stat(c.Looks[1].RefSpecs[0].Path); err != nil {
@@ -339,6 +362,53 @@ func TestAssetKitSeparateNamesWithSharedAliases(t *testing.T) {
 	mergeScanAssets(k, scanImport{Characters: []scannedAssetCharacter{{Name: "林青", Aliases: []string{"三郎"}}, {Name: "柳安", Aliases: []string{"大将军"}}}}, true)
 	if len(k.Characters) != 3 || matchScanCharacter(k, "", "三郎", nil) != -2 || matchScanCharacter(k, "", "林青", []string{"三郎"}) != 1 {
 		t.Fatalf("unexpected cast: %+v", k.Characters)
+	}
+}
+
+func TestMergeScanAssetsDeduplicatesSynonymousSameAgeLooks(t *testing.T) {
+	k := &AssetKit{
+		Characters: []NovelCharacter{
+			{
+				ID:           "char_ren",
+				Name:         "任雁行",
+				ActiveLookID: "look_armor",
+				Looks: []NovelCharacterLook{
+					{ID: "look_armor", Label: "明光铠", Age: "15岁", PeriodTag: "血夜护宫", ChapterKeys: []string{"ch1"}},
+				},
+			},
+		},
+	}
+	mergeScanAssets(k, scanImport{
+		Characters: []scannedAssetCharacter{
+			{
+				Name: "任雁行",
+				Looks: []scannedAssetLook{
+					// Same age + synonymous label with age/gender suffix -> MUST merge into 明光铠
+					{Label: "明光铠少年", Age: "15岁", PeriodTag: "出使前后", ChapterKeys: []string{"ch2"}},
+					{Label: "15岁明光铠", Age: "15岁", ChapterKeys: []string{"ch3"}},
+					// Distinct garment (adds outer robe) -> MUST stay separate
+					{Label: "明光铠外罩素袍", Age: "15岁", PeriodTag: "垂帘初期", ChapterKeys: []string{"ch2"}},
+					// Battle-damaged state variant -> MUST stay separate
+					{Label: "明光铠战损", Age: "15岁", ChapterKeys: []string{"ch4"}},
+					// Different age -> MUST stay separate
+					{Label: "明光铠", Age: "25岁", ChapterKeys: []string{"ch10"}},
+				},
+			},
+		},
+	}, true)
+
+	ch := k.Characters[0]
+	var formal []NovelCharacterLook
+	for _, lk := range ch.Looks {
+		if !lk.IsBaseModel && !isBaseModelLabel(lk.Label) {
+			formal = append(formal, lk)
+		}
+	}
+	if len(formal) != 4 {
+		t.Fatalf("expected 4 distinct formal looks (明光铠, 明光铠外罩素袍, 明光铠战损, 明光铠@25岁), got %d: %+v", len(formal), formal)
+	}
+	if formal[0].Label != "明光铠" || !slices.Contains(formal[0].ChapterKeys, "ch2") || !slices.Contains(formal[0].ChapterKeys, "ch3") {
+		t.Fatalf("expected synonymous looks merged into 明光铠 with chapters ch1/ch2/ch3, got %+v", formal[0])
 	}
 }
 

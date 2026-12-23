@@ -1279,9 +1279,15 @@ type novelAssetImageReq struct {
 	BaseFeatures string `json:"baseFeatures"` // invariant facial/identity anchor (#331)
 	LookID       string `json:"lookId"`       // character look ID (#331)
 	LookLabel    string `json:"lookLabel"`
-	PeriodTag    string `json:"periodTag"`    // e.g. "十四岁七玄门青衫" (#331)
-	BaseRefPath  string `json:"baseRefPath"`  // primary/parent look sheet path for derivation (#331, #681)
+	PeriodTag    string `json:"periodTag"` // e.g. "十四岁七玄门青衫" (#331)
+	Age          string `json:"age"`
+	BaseAge      string `json:"baseAge"`
+	Identity     string `json:"identity"`    // 该造型对应的身份/职业语境
+	OutfitScene  string `json:"outfitScene"` // 该造型的着装场景
+	BaseRefPath  string `json:"baseRefPath"` // primary/parent look sheet path for derivation (#331, #681)
 	LockBaseRef  bool   `json:"lockBaseRef"`
+	IsBaseModel  bool   `json:"isBaseModel"` // 素模锁头基准造型 (#732)
+	BaseRole     string `json:"baseRole"`    // "" | "master"（全龄基准正视图）| "age"（单龄素模四视图）(#747, #758)
 	DeriveMode   string `json:"deriveMode"`  // lock_face | lock_outfit | age_shift | state_variant | independent (#681)
 	EraSpec      string `json:"eraSpec"`     // concrete historical/material era anchor (#330)
 	Inscription  string `json:"inscription"` // optional authentic lettering on prop surface (#382)
@@ -1389,18 +1395,60 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 			lookSuffix = " · " + lookLbl
 		}
 		occasionNote := ""
-		if periodTag != "" { occasionNote = "出场场合与身份语境：" + firstNRunes(periodTag, 80) + "。" }
+		if periodTag != "" {
+			occasionNote += "原文时期标签：" + firstNRunes(periodTag, 80) + "。"
+		}
+		if identity := strings.TrimSpace(req.Identity); identity != "" {
+			occasionNote += "角色身份：" + firstNRunes(identity, 80) + "。"
+		}
+		if scene := strings.TrimSpace(req.OutfitScene); scene != "" {
+			occasionNote += "着装场景：" + firstNRunes(scene, 100) + "。"
+		}
 		baseFeatNote := ""
 		if bf := strings.TrimSpace(req.BaseFeatures); bf != "" && bf != desc {
 			baseFeatNote = "跨时期恒定面部骨相与神韵：" + firstNRunes(bf, 60) + "。"
 		}
 		effDeriveMode := normalizeLookDeriveMode(req.DeriveMode, req.LockBaseRef)
-		lockFaceNote := ""
-		contrastNote := ""
-		if strings.TrimSpace(req.LookContrast) != "" {
-			contrastNote = "同角色其他造型对照（仅用于避免误复制，当前造型仍以当前描述为准）：" + firstNRunes(req.LookContrast, 500) + "。"
+		isBaseModelLook := req.IsBaseModel || isBaseModelLabel(req.LookLabel)
+		baseRole := strings.ToLower(strings.TrimSpace(req.BaseRole))
+		if isBaseModelLook && baseRole != "master" && baseRole != "age" {
+			lbl := strings.TrimSpace(req.LookLabel)
+			if lbl == "基准素模" || lbl == "素模基准" || strings.Contains(req.Age, "、") || strings.Contains(req.BaseAge, "、") {
+				baseRole = "master"
+			} else {
+				baseRole = "age"
+			}
 		}
-		if effDeriveMode != "independent" && strings.TrimSpace(req.BaseRefPath) != "" {
+		if isBaseModelLook {
+			// Keep preview and generation consistent even for older clients sending a blank layout.
+			if baseRole == "age" {
+				layout = "IP-002"
+				mode = "graphic-text"
+			} else {
+				layout = ""
+				mode = "pure-visual"
+			}
+			ratio = firstStr(strings.TrimSpace(req.Ratio), "16:9")
+			if baseRole == "master" || strings.TrimSpace(req.BaseRefPath) == "" {
+				effDeriveMode = "independent"
+			} else {
+				effDeriveMode = "age_shift"
+			}
+		}
+		lockFaceNote := ""
+		if isBaseModelLook && baseRole == "age" && strings.TrimSpace(req.BaseRefPath) != "" {
+			// Age base model pulls reference directly from the FULL multi-age master front-view sheet.
+			// NEVER pass master through sheetHeadReference (which would crop only the leftmost age!).
+			refPath := strings.TrimSpace(req.BaseRefPath)
+			targetAge := firstStr(strings.TrimSpace(req.Age), strings.TrimSpace(req.BaseAge), "目标年龄")
+			itemRefs = []generateItemRef{{
+				Path:  refPath,
+				Role:  "角色长相",
+				Label: firstStr(name, "主角") + "（全龄基准素模正视图）",
+				Note:  fmt.Sprintf("参考图中从左到右横向排列了同一角色各年龄段的正视图；请仅锁定【%s】对应的同一人物身份辨识特征（瞳色、发色、眉眼走势、痣/疤痕等印记），并严格按【%s】年龄段还原漫画比例：头身比与头肩比、眼睛相对大小与三庭位置、下颌锐度及该年龄段的发型成熟度。单独绘制该年龄段的全身四视图（正面、左侧、背面、右侧），严禁画出其他年龄段", targetAge, targetAge),
+			}}
+			lockFaceNote = fmt.Sprintf("严格参考全龄基准素模正视图中「%s」对应的同一人物面貌与年龄阶段特征，准确还原该年龄段的头身比、头肩比、眼占比、三庭比例与发型轮廓，单独生成该年龄段的全身四视图（正面、左侧、背面、右侧）。", targetAge)
+		} else if !isBaseModelLook && effDeriveMode != "independent" && strings.TrimSpace(req.BaseRefPath) != "" {
 			refPath := strings.TrimSpace(req.BaseRefPath)
 			switch effDeriveMode {
 			case "lock_outfit":
@@ -1412,13 +1460,16 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 				}}
 				lockFaceNote = "必须与参考母版保持相同的体型与全身服饰细节，仅按当前造型描述变更面具、蒙面或头饰部分。"
 			case "age_shift":
+				if !req.PreviewOnly {
+					refPath = s.sheetHeadReference(refPath)
+				}
 				itemRefs = []generateItemRef{{
 					Path:  refPath,
 					Role:  "角色长相",
 					Label: firstStr(name, "主角") + "（跨龄骨相母版）",
-					Note:  "同一角色跨年龄段演变：仅保留参考图中的核心面部骨相、眉眼特征、辨识印记与神韵，必须按新年龄段自然调整脸部成熟或衰老度、肤质、发色与身高体态，不要机械复刻原年龄面容",
+					Note:  "同一角色跨年龄段演变：仅保留参考图中的核心身份辨识特征（瞳色、发色、眉眼基本走势、痣/疤痕/胎记等印记），必须按漫画跨龄设计自然调整头肩比/头身比、眼睛相对大小与眼位、中下庭长度、下颌线锐度、肤质与符合新年龄阶段的发型，服饰完全以当前造型描述为准",
 				}}
-				lockFaceNote = "作为同一角色在不同年龄段的演变造型，保留核心骨相与辨识印记，同时自然呈现目标年龄段的容貌与体态变化。"
+				lockFaceNote = "作为同一角色在不同年龄段的演变造型，保留核心骨相与辨识印记，同时自然呈现目标年龄段的容貌、体态与新服饰变化。"
 			case "state_variant":
 				itemRefs = []generateItemRef{{
 					Path:  refPath,
@@ -1434,23 +1485,39 @@ func (s *Server) executeNovelAssetImage(ctx context.Context, req novelAssetImage
 				itemRefs = []generateItemRef{{
 					Path:  refPath,
 					Role:  "角色长相",
-					Label: firstStr(name, "主角") + "（主定妆基准）",
+					Label: firstStr(name, "主角") + "（锁头基准）",
 					Note:  "只锁定参考图中的同一角色身份、面部骨相、五官比例与年龄感，服饰不作为本次造型依据。发型、头饰与服装必须以当前造型描述为准。当前描述若明确写出服装、颜色、材质或配饰，必须按当前描述绘制，不得把参考母版的衣服复制到本造型，也不得用相近颜色替代",
 				}}
-				lockFaceNote = "参考主定妆图保持同一张脸与身份，参考图只用于锁定面部，不能继承参考图服装。当前造型描述中明确写出的服装、颜色、材质、发型、头饰和配饰必须画出并贯穿各视角。原著没有实质差异时不强制换装，可以沿用同衣同色，有明确差异时严禁复制服装。"
+				lockFaceNote = "参考锁头基准图保持同一张脸与身份，参考图只用于锁定面部，不能继承参考图服装。当前造型描述中明确写出的服装、颜色、材质、发型、头饰和配饰必须画出并贯穿各视角。原著没有实质差异时不强制换装，可以沿用同衣同色，有明确差异时严禁复制服装。"
 			}
 		}
 		title = "角色定妆 · " + firstStr(name, "主角") + lookSuffix
 		views := "三视图（正面、侧面、背面）"
 		fourView := strings.Contains(desc, "四视图")
+		if isBaseModelLook {
+			fourView = baseRole == "age"
+		}
 		if fourView {
 			if name == "" || name == "未命名角色" {
 				return nil, bad("请先填写角色名称，四视图会在底部标注姓名")
 			}
 			views = "四视图（正面、左侧、背面、右侧）"
 		}
-		theme = fmt.Sprintf("角色形象"+views+"定妆基准卡：「%s」%s%s。%s%s%s当前造型外貌与常服设定：%s。%s%s造型差异规则：本卡只表现当前造型，当前造型描述优先级高于参考图服装；明确写出的服装差异必须在所有视角保持一致。硬性要求：同一角色全身等高水平排列，正面在最左侧，面部五官、发型与服饰细节前后高度一致，严禁出现其他无关人物。",
-			firstStr(name, "主角"), roleNote, lookSuffix, worldHint, occasionNote, baseFeatNote, desc, lockFaceNote, contrastNote)
+		if isBaseModelLook {
+			const comicAgingRule = "漫画跨年龄段造型硬性要求（严禁同一张脸等比缩放或复制同一发型）：1）头身比与头肩比：幼童/童年约4–5.5头身（头偏大、肩宽约等于或略窄于头宽、颈短、四肢未抽条）；少年/少女约6–6.5头身（肩宽初展约为1.3–1.6倍头宽、颈线初现、身形修长单薄）；青年/壮年约7–7.5头身（头相对小巧、肩宽明显大于头宽、颈肩与骨骼线条清晰成型）；中老年骨相更沉稳立体（颧骨/眉弓/下颌折角更明显，视体质略显厚重或微驼）。2）眼睛大小与三庭比例：年龄越小眼裂越圆越大、虹膜占比大、眼位偏中线以下、脸颊圆润、鼻到下巴（下庭）偏短；年龄越大眼裂相对收敛变窄、眼占比变小、眼位相对上移、中下庭逐步拉长、鼻梁更挺直、下颌线更清晰利落。3）发型与发际线必须随年龄演进：保持发色、发质与核心辨识特征一致，但各年龄段的发型轮廓、刘海/碎发松紧、发际线利落度与束发方式必须明显区分（如幼年蓬松童发/短刘海 → 少年少女清爽半束或过渡碎发 → 青年壮年利落规整的成熟造型 → 中老年简洁稳重或鬓角微霜）。"
+			if baseRole == "master" {
+				agesText := firstStr(strings.TrimSpace(req.Age), strings.TrimSpace(req.BaseAge), "各年龄段")
+				theme = fmt.Sprintf("角色全龄基准素模正视图合排卡：「%s」%s。%s%s必须涵盖的全部年龄段（从左到右按年龄从小到大等距横向排列）：%s。人物核心身份特征与辨识印记：%s。硬性版式要求：整幅 16:9 横图仅画**各年龄段的单人正面站立视图**，**严禁三视图、严禁侧面、严禁背面、严禁转身**；所有人必须是同一角色在不同年龄段的连续成长。%s跨龄一致性边界：必须保持一脉相承的瞳色、发色、眉眼基本走势与痣/疤痕/胎记等辨识印记；但头肩比、眼睛大小、脸部三庭比例、下颌线与发型必须清晰渐进区分，绝不能画成同一身高、同一头肩比、同一双大眼或同一发型复制粘贴。服装硬性要求：全员统一穿着最少量的纯白色素面圆领短袖T恤与浅灰色素面平角短裤，端庄遮盖、赤脚不穿鞋袜，严禁妆容、眼影、口红、珠宝、花纹、文字、刺绣、外袍、披风、盔甲、武器、血迹、伤口、污渍或战损。%s",
+					firstStr(name, "主角"), roleNote, worldHint, baseFeatNote, agesText, desc, comicAgingRule, "背景纯白，无分割线，无多余人物。")
+			} else {
+				targetAge := firstStr(req.Age, req.BaseAge, "未指定")
+				theme = fmt.Sprintf("角色年龄素模锁头"+views+"基准卡：「%s」%s。%s%s目标年龄：%s。人物面部、发型与体型特征：%s。%s硬性版式要求：整幅 16:9 横图仅画同一角色在该年龄段的**全身等高水平排列四视图（最左侧为正面、其次左侧面、背面、右侧面）**，面部五官、头身比、发型前后轮廓与体型比例在四个视角间高度一致，不表现其他年龄，不表现动作，不出现第二人物。年龄比例硬性要求：请严格按【%s】对应的漫画年龄段呈现头身比与头肩比（幼小头大肩窄、少年过渡、成年头小肩宽）、眼睛相对大小与三庭比例（幼小眼大偏圆下庭短、成年眼收敛中下庭长下颌清晰）以及符合该年龄段的发型成熟度与发际线；切勿套用其他年龄段的比例或照搬不符年龄的大眼/童发/成人发型。服装硬性要求：固定穿着最少量的纯白色素面圆领短袖T恤与浅灰色素面平角短裤，端庄遮盖、赤脚不穿鞋袜，严禁妆容、眼影、口红、腮红、珠宝、花纹、文字、刺绣、外袍、披风、盔甲、武器、血迹、伤口、污渍、战损或任何瞬时状态。本卡只锁定该年龄的常态面部、发型、发际线、肤色、头肩与身高体型比例。",
+					firstStr(name, "主角"), roleNote, worldHint, baseFeatNote, targetAge, desc, lockFaceNote, targetAge)
+			}
+		} else {
+			theme = fmt.Sprintf("角色形象"+views+"定妆基准卡：「%s」%s%s。%s%s%s当前造型外貌与常服设定：%s。%s造型差异规则：本卡只表现当前造型，当前造型描述优先级高于参考图服装；明确写出的服装差异必须在所有视角保持一致。硬性要求：同一角色全身等高水平排列，正面在最左侧，面部五官、发型与服饰细节前后高度一致，严禁出现其他无关人物。",
+				firstStr(name, "主角"), roleNote, lookSuffix, worldHint, occasionNote, baseFeatNote, desc, lockFaceNote)
+		}
 		if fourView {
 			theme += fmt.Sprintf("\n【四视图署名】请在整张图底部正中用清晰的深色印刷体标注角色名称「%s」。只写一次姓名原文，不加引号、前缀、视角标签或其他文字。底部留足白边，姓名与人物分开，完整展示头顶到脚底。", name)
 		}
@@ -1857,7 +1924,7 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 			"   - **前 3 页（第 1~3 页 · 2.5~3.5 秒流畅抓人区）**：每页聚焦「**一个清晰有信息量的剧情瞬间**」，优先选用单幅或双格清晰构图（如 SC-001、SC-008、SB-006、SB-007、SC-025、SC-005、SB-003），避免在前 3 页塞入 SB-002 / SB-008 四格长流程或多轮长对话。前 3 页每页安排 `0~1` 句精炼气泡对白（≤ 12 字），同时保证画面里包含足够看清前因后果的视觉情境，方便配音用 1 句自然流畅的话讲清来龙去脉（约 2.5~3.5 秒，绝不空洞闪切）。\n" +
 			"   - **第 4 页起至尾页（中后段稳步推进区 · 目标约 4~5.5 秒/页）**：每页承载 `1~2` 个紧凑因果动作，气泡对白控制在 `0~2` 句精炼短句（单页气泡总字数尽量 ≤ 20 字）；若原著有一段多轮长对话或连续过招，请**拆到相邻两页顺叙推进**，不要把四五句台词全堆在同一张图里。同时注意：凡已画进画面的对白气泡，下游必须 100% 完整配音（音画同步最高优先级）。\n")
 	}
-	sys.WriteString("4. **按镜精准挂载在场资产与专属造型（极其重要，决定跨画面一致性）**：每页必须从下方「设定圣经资产表」中挑选**本页画面实际登场**的 characterIds（数组，**至少1个ID，按本页实际在场人数填写，严禁完全无人空镜**）、propIds（数组，0~2个ID）与 sceneId（字符串，0~1个ID）。本页未出场的无关角色不要滥填，以免串场；但如果原稿本页偏环境描写、氛围过渡或纯旁白，请优先挂载当前视角主角、说话人或紧邻上一页的在场角色，确保每张图至少有 1 位角色在场（远景或背影亦可）。若某登场角色拥有多套可选造型（looks）且本页剧情切换到特定造型（如潜行装/入门青衫/战损态），可额外填写 \"characterLooks\":{\"char_1\":\"look_2\"} 指定本页造型（不填则自动沿用本章默认激活造型）；场景若有状态变体可填 \"sceneVariantId\":\"var_2\"。\n")
+	sys.WriteString("4. **按镜精准挂载在场资产与专属造型（极其重要，决定跨画面一致性）**：每页必须从下方「设定圣经资产表」中挑选**本页画面实际登场**的 characterIds（数组，**至少1个ID，按本页实际在场人数填写，严禁完全无人空镜**）、propIds（数组，0~2个ID）与 sceneId（字符串，0~1个ID）。本页未出场的无关角色不要滥填，以免串场；但如果原稿本页偏环境描写、氛围过渡或纯旁白，请优先挂载当前视角主角、说话人或紧邻上一页的在场角色，确保每张图至少有 1 位角色在场（远景或背影亦可）。若某登场角色拥有多套可选造型（looks）且本页剧情切换到特定造型（如潜行装/入门青衫/战损态），可额外填写 \"characterLooks\":{\"char_1\":\"look_2\"} 指定本页造型（不填则自动沿用本章默认激活造型）。**同场造型连贯原则**：同一场景（相同 sceneId）内，角色应保持造型连续，仅在剧情明确换装、战损/淋雨等状态变化或用户显式指定时才切换 characterLooks，严禁因零碎台词或回忆提及在同一场内反复来回变装；场景若有状态变体可填 \"sceneVariantId\":\"var_2\"。\n")
 	if len(script.pages) > 0 {
 		sys.WriteString("5. " + comicTextPolicy + "\n")
 	} else {
@@ -1869,7 +1936,7 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 	}
 	if len(script.pages) > 0 {
 		sys.WriteString(`严格只输出 JSON，按原稿页码依次返回分镜，省略所有配字字段。
-{"style":"画风编号","styleReason":"选择理由","slides":[{"role":"body","visualKind":"comic_panel","layout":"所选图型编号","title":"幕名","characterIds":["char_1"],"characterLooks":{},"propIds":[],"sceneId":""}]}`)
+{"style":"画风编号","styleReason":"选择理由","slides":[{"role":"body","layout":"所选图型编号","title":"幕名","characterIds":["char_1"],"characterLooks":{},"propIds":[],"sceneId":""}]}`)
 	} else {
 		sys.WriteString(`严格只输出一个 JSON 对象，不要包含 Markdown 代码块或额外说明：
 {"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","visualKind":"comic_panel","layout":"SB-006","title":"第1幕开场","theme":"清晨薄雾里，韩立背着半人高柴捆走在村口泥路上，突然听到前方灌木丛传来铁剑出鞘的脆响，他猛地停住脚步警觉回头。","characterIds":["char_1"],"propIds":["prop_1"],"sceneId":"scene_1","onScreenDialogues":[{"characterId":"char_1","characterName":"韩立","line":"站住！"}],"onScreenSfx":["铛！（铁剑出鞘清脆鸣响）"],"onScreenKeywords":["暗算！"]}]}`)
@@ -1925,6 +1992,12 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 			}
 			user.WriteString(fmt.Sprintf("- 场景 %s：%s｜环境：%s%s\n", sc.ID, sc.Name, sc.Description, varHint))
 		}
+		if len(bible.ShotLookNotes) > 0 {
+			user.WriteString("\n【改写稿的造型关联】将以下记录按场次和正文对应到分镜，角色出场时在 characterLooks 中填写角色 ID 到造型 ID 的映射。用户指定优先于自动参考，具体位置的指定优先于本场默认；同场没有换装依据时保持造型一致。不要将定位信息作为画面文字。\n")
+			for _, note := range bible.ShotLookNotes {
+				user.WriteString("- " + note + "\n")
+			}
+		}
 		if len(bible.LookDirectives) > 0 {
 			user.WriteString("\n【本章经审核的造型与换装调度指令（必须严格遵照执行，不得无故改穿默认造型）】\n")
 			for _, d := range bible.LookDirectives {
@@ -1977,6 +2050,9 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 		}
 	}
 
+	if stratBlock := buildStoryboardStrategyPromptBlock(b.StoryboardStrategy); stratBlock != "" {
+		user.WriteString(stratBlock)
+	}
 	if direction != "" {
 		fmt.Fprintf(&user, "\n本次分镜调整要求（保留原稿配字、页数和角色设定）：%s\n", direction)
 	}
@@ -2218,6 +2294,8 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 			}
 			ensureNovelSlideHasCharacter(&slides[i], bible, slides, i, charLookup, text)
 		}
+		// Smooth isolated A -> B -> A mid-scene look flickers while preserving genuine transitions (#831).
+		stabilizeIntraSceneLooks(slides, bible)
 	}
 
 	// If LLM produced almost all slides (e.g. missing only the final cliffhanger card) and we have a real
@@ -2650,7 +2728,7 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 	sys.WriteString("4. **精准挂载本镜实际在场资产与造型**：从「设定圣经资产表」中挑选本镜登场的 characterIds（**至少1个，按本镜实际在场人数填写，严禁完全无人空镜**；若原稿本镜偏环境描写或过渡旁白，优先挂载当前视角主角、说话人或紧邻分镜在场角色）、propIds（0~2个）与 sceneId（0~1个）；若角色有多套造型（looks）且本镜处于特定造型可填 characterLooks，场景有变体可填 sceneVariantId。\n")
 	if len(script.pages) > 0 {
 		sys.WriteString("5. " + novelScriptPlanGuide + "\n只输出 JSON。\n")
-		sys.WriteString(`{"slide":{"role":"` + targetRole + `","visualKind":"comic_panel","layout":"所选图型编号","title":"简短幕名","characterIds":["char_1"],"characterLooks":{},"propIds":[],"sceneId":""}}`)
+		sys.WriteString(`{"slide":{"role":"` + targetRole + `","layout":"所选图型编号","title":"简短幕名","characterIds":["char_1"],"characterLooks":{},"propIds":[],"sceneId":""}}`)
 	} else {
 		sys.WriteString("5. **分镜净度与沉浸铁律**：theme 直接写清具体动作细节、物证/神态变化与精炼短台词/旁白；严禁在开头写版式名（如「四格起承转合：」「情绪暴击卡：」），多格漫画严禁用「一、二、三、四」或「1. 2. 3. 4.」编号（改用「左上格/右上格/左下格/右下格」或自然衔接）；同一句台词绝不在同页写两次；严禁「眼神一冷/死死攥拳」等套话。\n")
 		sys.WriteString("6. " + novelPOVPromptGuide(pov, bible, "storyboard") + "\n")
@@ -2712,6 +2790,12 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 				varHint = "｜状态变体：" + strings.Join(vOpts, ", ")
 			}
 			user.WriteString(fmt.Sprintf("- 场景 %s：%s｜环境：%s%s\n", sc.ID, sc.Name, sc.Description, varHint))
+		}
+		if len(bible.ShotLookNotes) > 0 {
+			user.WriteString("\n【改写稿的造型关联】将以下记录按场次和正文对应到分镜，角色出场时在 characterLooks 中填写角色 ID 到造型 ID 的映射。用户指定优先于自动参考，具体位置的指定优先于本场默认；同场没有换装依据时保持造型一致。不要将定位信息作为画面文字。\n")
+			for _, note := range bible.ShotLookNotes {
+				user.WriteString("- " + note + "\n")
+			}
 		}
 		if len(bible.LookDirectives) > 0 {
 			user.WriteString("\n【本章经审核的造型与换装调度指令（必须严格遵照执行，不得无故改穿默认造型）】\n")

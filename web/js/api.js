@@ -622,8 +622,45 @@ export function isErrorToastMessage(msg, opts = {}) {
   return ERROR_TOAST_HINT_RE.test(text);
 }
 
-function promoteToastRegion() {
+const _openModalStack = [];
+
+function removeFromOpenModalStack(dlg) {
+  for (let i = _openModalStack.length - 1; i >= 0; i--) {
+    if (_openModalStack[i] === dlg || !_openModalStack[i]?.isConnected) {
+      _openModalStack.splice(i, 1);
+    }
+  }
+}
+
+function getTopOpenModalDialog(excludeDlg = null) {
+  for (let i = _openModalStack.length - 1; i >= 0; i--) {
+    const d = _openModalStack[i];
+    if (!d || d === excludeDlg || !d.isConnected) continue;
+    if (d.open || d.hasAttribute("open")) return d;
+  }
+  const openDialogs = Array.from(document.querySelectorAll("dialog[open]"));
+  for (let i = openDialogs.length - 1; i >= 0; i--) {
+    const d = openDialogs[i];
+    if (d && d !== excludeDlg) return d;
+  }
+  return null;
+}
+
+function syncToastRegionHost(excludeDlg = null) {
   const reg = document.getElementById("toast-region");
+  if (!reg) return null;
+  const topModal = getTopOpenModalDialog(excludeDlg);
+  const targetParent = topModal || document.body;
+  if (reg.parentElement !== targetParent) {
+    // Keep #toast-region inside the topmost active modal <dialog> so Top Layer
+    // inertness never blocks error-toast Copy / Help / Close buttons (#694).
+    targetParent.appendChild(reg);
+  }
+  return reg;
+}
+
+function promoteToastRegion(opts = {}) {
+  const reg = syncToastRegionHost(opts?.excludeDialog || null);
   if (!reg) return;
   if (typeof reg.showPopover === "function" && reg.hasAttribute("popover")) {
     try {
@@ -1109,7 +1146,7 @@ export async function copyText(text) {
     return true;
   } catch {
     const ta = el("textarea", { style: { position: "fixed", opacity: "0" } }, text);
-    document.body.appendChild(ta);
+    (getTopOpenModalDialog() || document.body).appendChild(ta);
     ta.select();
     const ok = document.execCommand("copy");
     ta.remove();
@@ -1335,6 +1372,15 @@ export function setColorScheme(mode) {
 
 export function openDialogModal(dlg) {
   if (!dlg) return;
+  removeFromOpenModalStack(dlg);
+  _openModalStack.push(dlg);
+  if (!dlg._toastCloseHook) {
+    dlg._toastCloseHook = true;
+    dlg.addEventListener("close", () => {
+      removeFromOpenModalStack(dlg);
+      promoteToastRegion({ excludeDialog: dlg });
+    }, { capture: true });
+  }
   if (typeof dlg.showModal === "function") {
     if (!dlg.open) dlg.showModal();
     promoteToastRegion();
@@ -1367,6 +1413,8 @@ export function openDialogModal(dlg) {
 
 export function closeDialogModal(dlg, returnValue = "") {
   if (!dlg) return;
+  removeFromOpenModalStack(dlg);
+  promoteToastRegion({ excludeDialog: dlg });
   if (typeof dlg.close === "function") {
     if (dlg.open) dlg.close(returnValue);
     return;
@@ -1389,6 +1437,7 @@ const _parkedModalsByView = new Map(); // in-memory only; naturally cleared when
 let _activeModalMeta = null;
 let _activeModalCleanup = null;
 let _detachActiveModalClose = null;
+let _activeModalSeq = 0;
 let _onModalBackdropSidebarNav = null;
 
 export function configureModalNavBridge({ onBackdropSidebarNav } = {}) {
@@ -1603,8 +1652,13 @@ export function showModal(title, bodyNode, footerNodes = [], opts = {}) {
   if (bodyNode) bodyEl.appendChild(bodyNode);
   for (const fn of footerNodes) footEl.appendChild(fn);
 
+  const mySeq = ++_activeModalSeq;
   const onCloseFn = typeof opts.onClose === "function" ? opts.onClose : null;
   const handler = () => {
+    // Ignore stale queued "close" events from a prior closeModal() call
+    // when showModal() immediately reopened the same <dialog> element.
+    if (mySeq !== _activeModalSeq || dlg.open || dlg.hasAttribute("open")) return;
+    dlg.removeEventListener("close", handler);
     if (_activeModalCleanup === cleanup) _activeModalCleanup = null;
     if (_detachActiveModalClose === detachOnly) _detachActiveModalClose = null;
     _activeModalMeta = null;
@@ -1620,7 +1674,7 @@ export function showModal(title, bodyNode, footerNodes = [], opts = {}) {
   };
   _detachActiveModalClose = detachOnly;
   _activeModalCleanup = cleanup;
-  dlg.addEventListener("close", handler, { once: true });
+  dlg.addEventListener("close", handler);
 
   dlg.returnValue = "";
   openDialogModal(dlg);

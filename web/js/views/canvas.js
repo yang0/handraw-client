@@ -1,4 +1,6 @@
 import { chapterLook, includedInChapter } from "./asset-looks.js";
+import { chapterNarrator, chapterStyle, connectChapterMovie } from "./chapter-movie.js";
+import { comicEpisode, prepareComicAssets } from "./novel-comic.js";
 import { api, bindLocalImgFallback, bindRemoteImgRetry, clear, cloneData, closeModal, copyText, el, hasOwn, localImg, money, onEvent, packImg, showModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import {
@@ -10,7 +12,7 @@ import {
 } from "../economy.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { XHS_BATCH_NODE_ENTRIES, createXhsBatchController, normalizeXhsBatchNode } from "./canvas-xhs-batch.js";
-import { NOVEL_PROMO_NODE_ENTRIES, createNovelPromoController, normalizeNovelPromoNode } from "./canvas-novel-promo.js";
+import { computeNovelTextSig, NOVEL_PROMO_NODE_ENTRIES, createNovelPromoController, normalizeNovelPromoNode } from "./canvas-novel-promo.js";
 import { createCanvasArchitectController } from "./canvas-architect.js";
 import { ADVANCED_TEMPLATE_IDS, savePresetHabits } from "./canvas-presets.js";
 import { openCanvasTableImportModal } from "./canvas-table-import.js";
@@ -2795,9 +2797,11 @@ export async function renderCanvas(host, ctx, params = {}) {
       return summary;
     }
 
-    runAllLabelEl.textContent = summary.isBatchOnly ? "启动批跑" : "运行生成";
+    const planScript = summary.isBatchOnly && state.graph.nodes.some(n => n.sourceMode === "script") &&
+      state.graph.nodes.some(n => n.type === "novel_director" && n.gateMode === "plan_first" && !n.batchId);
+    runAllLabelEl.textContent = planScript ? "规划分镜" : summary.isBatchOnly ? "启动批跑" : "运行生成";
     runAllStopLabelEl.textContent = "终止生成";
-    runAllBtn.title = summary.isBatchOnly ? "启动当前画布的批量出图与文案工厂" : "运行当前画布的全部有效出图与文案节点";
+    runAllBtn.title = planScript ? "先规划本集分镜，审核后再出图" : summary.isBatchOnly ? "启动当前画布的批量出图与文案工厂" : "运行当前画布的全部有效出图与文案节点";
     return summary;
   }
 
@@ -9200,10 +9204,15 @@ export async function renderCanvas(host, ctx, params = {}) {
     const outNodes = state.graph.nodes.filter((n) => n.type === "output");
     const copyNodes = state.graph.nodes.filter((n) => n.type === "copy");
     if (batchRunners.length && !outNodes.length) {
+      const targetRunner = batchRunners[0];
+      if (targetRunner?.type === "novel_director" && (targetRunner.gateMode || "plan_first") === "plan_first") {
+        await xhsBatch.planDirectorScripts(targetRunner);
+        return;
+      }
       state.runAllSubmitting = true;
       syncRunAllButton();
       try {
-        await xhsBatch.startOrSyncBatch(batchRunners[0]);
+        await xhsBatch.startOrSyncBatch(targetRunner);
       } finally {
         state.runAllSubmitting = false;
         syncRunAllButton();
@@ -9782,25 +9791,34 @@ export async function renderCanvas(host, ctx, params = {}) {
   } else if (params?.fromNovelStudio && params.fromNovelStudio.projectDir) {
     const req = params.fromNovelStudio;
     if (req.canvasId) {
-      const opened = await openCanvasDocById(req.canvasId);
-      if (opened) {
-        toast(`✓ 已续接章节画布：${req.chapterTitle || ""}`);
-        hydrateLoadedCanvasRuntime();
-        return;
+      if (!await openCanvasDocById(req.canvasId)) throw new Error("无法打开原画布，请重试。未创建重复画布。");
+      const before = JSON.stringify(state.graph);
+      connectChapterMovie(state.graph, req);
+      if (JSON.stringify(state.graph) !== before) {
+        recordEdit(true);
+        await saveCanvas({ silent: true, auto: true });
+        setTimeout(fitView, 60);
       }
+      return;
     }
     const q = new URLSearchParams({ dir: req.projectDir });
     if (req.adaptation) q.set("adaptation", req.adaptation);
     if (req.chapterKey) q.set("key", req.chapterKey);
     if (req.adaptationPath) q.set("adaptationPath", req.adaptationPath);
-    const [chRes, kitRes] = await Promise.all([
-      api("GET", `/api/novel-studio/chapter/read?${q.toString()}`).catch(() => null),
-      req.assetKitId ? api("GET", `/api/asset-kits/${encodeURIComponent(req.assetKitId)}`).catch(() => null) : Promise.resolve(null),
+    const useAdapt = req.useAdaptation !== false;
+    const [chRes, kitRes] = req.prepared ? [null, null] : await Promise.all([
+      api("GET", "/api/novel-studio/chapter/read?" + q),
+      req.assetKitId ? api("GET", "/api/asset-kits/" + encodeURIComponent(req.assetKitId)) : null,
     ]);
-    const useAdapt = req.useAdaptation !== false && Boolean((chRes?.adaptationText || "").trim());
-    const textBody = useAdapt ? (chRes?.adaptationText || "") : (chRes?.original || "");
-    const kit = kitRes?.kit || null;
-    const styleCode = String(req.defaultStyleId || kit?.defaultStyleId || "").trim();
+    const textBody = req.prepared?.text || (useAdapt ? chRes?.adaptationText : chRes?.original);
+    if (!textBody?.trim()) throw new Error("文稿为空，请返回文章完成文稿");
+    const kit = req.prepared || kitRes?.kit;
+    const prepared = req.prepared || (useAdapt && kit ? await prepareComicAssets(chRes, kit) : null);
+    if (useAdapt && (chRes?.readerLookError || !prepared || prepared.missing.length ||
+        !(prepared.characters.length || prepared.scenes.length || prepared.props.length))) {
+      throw new Error("请返回文章检查造型关联并补齐角色/道具图片：" + (prepared?.missing || []).join("、"));
+    }
+    const styleCode = chapterStyle(req.defaultStyleId, kit, prepared?.characters);
     const bookLabel = req.bookTitle || "未命名小说";
     const chLabel = req.chapterTitle || (useAdapt ? chRes?.adaptationTitle : chRes?.title) || "章节";
     const srcNode = {
@@ -9827,6 +9845,14 @@ export async function renderCanvas(host, ctx, params = {}) {
         useAdaptation: useAdapt,
       },
     };
+    if (prepared) {
+      const ep = comicEpisode(srcNode.novelText, chLabel);
+      Object.assign(srcNode, {
+        title: "1. 改写稿与页数", sourceMode: "script", splitMode: "single", imageCountMode: "custom",
+        defaultImageCount: ep.imageCount, episodes: [ep], allowNoCharacters: !prepared.characters.length,
+        lastAnalyzedTextSig: computeNovelTextSig(srcNode.novelText),
+      });
+    }
     // Only seed a new canvas. Reopening a saved board keeps its chosen page count.
     const comicPages = useAdapt && (chRes?.comicPages || req.comicPages);
     if (comicPages) {
@@ -9835,8 +9861,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
     const chapterKey = srcNode.novelStudioRef.chapterKey;
     const included = a => includedInChapter(a, chapterKey);
-    const chapterCharacters = cloneData(kit?.characters || []).filter(included);
-    for (const ch of chapterCharacters) {
+    const chapterCharacters = prepared ? cloneData(prepared.characters) : cloneData(kit?.characters || []).filter(included);
+    if (!prepared) for (const ch of chapterCharacters) {
       const look = chapterLook(ch, [chapterKey]);
       if (look !== ch) {
         ch.activeLookId = look.id;
@@ -9847,7 +9873,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     const bibleNode = {
       id: "novel_bible1",
       type: "novel_bible",
-      title: "2. 资产定妆与设定",
+      title: prepared ? "2. 本章图片与造型" : "2. 资产定妆与设定",
+      assetMode: prepared ? "snapshot" : "editable",
+      ...chapterNarrator(kit),
       x: 436,
       y: 52,
       novelTitle: bookLabel,
@@ -9858,8 +9886,10 @@ export async function renderCanvas(host, ctx, params = {}) {
       eraSpec: kit?.eraSpec || "",
       worldSummary: kit?.summary || "",
       characters: chapterCharacters,
-      props: cloneData(kit?.props || []).filter(included),
-      scenes: cloneData(kit?.scenes || []).filter(included),
+      shotLookNotes: prepared?.shotLookNotes || [],
+      chapterScopedTextSig: srcNode.lastAnalyzedTextSig || "",
+      props: prepared ? cloneData(prepared.props) : cloneData(kit?.props || []).filter(included),
+      scenes: prepared ? cloneData(prepared.scenes) : cloneData(kit?.scenes || []).filter(included),
     };
     const dirNode = {
       id: "novel_dir1",
@@ -9867,7 +9897,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       title: "3. 漫画导演台",
       x: 836,
       y: 52,
-      formatStrategy: "hybrid_promo",
+      formatStrategy: prepared ? "comic_storyboard" : "hybrid_promo",
       styleStrategy: "single",
       style1: styleCode,
       layout: "SB-002",
@@ -9882,7 +9912,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
     }) : "";
     state.name = `${bookLabel} · ${chLabel}${edition}`;
-    state.nameManual = false;
+    state.nameManual = true;
     state.onboardingActive = false;
     state.graph = {
       nodes: [srcNode, bibleNode, dirNode],
@@ -9892,21 +9922,33 @@ export async function renderCanvas(host, ctx, params = {}) {
         { id: "e_np3", from: "novel_bible1", to: "novel_dir1" },
       ],
     };
+    if (prepared) connectChapterMovie(state.graph, req, true);
     state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
     renderWorkspace();
-    if (typeof focusNodeInViewport === "function") setTimeout(() => focusNodeInViewport("novel_src1"), 60);
+    setTimeout(fitView, 60);
     await saveCanvas({ silent: true, auto: true });
-    if (state.docId) {
-      void api("POST", "/api/novel-studio/chapter/sync-status", {
+    if (!state.docId) {
+      state.dirty = true;
+      toast("画布保存失败，请手动保存后再继续", { type: "error" });
+      return;
+    }
+    try {
+      const linked = await api("POST", "/api/novel-studio/chapter/sync-status", {
         dir: req.projectDir,
         adaptation: srcNode.novelStudioRef.adaptation,
         adaptationPath: srcNode.novelStudioRef.adaptationPath,
         chapterKey: srcNode.novelStudioRef.chapterKey,
         canvasId: state.docId,
+        expectedCanvasId: req.expectedCanvasId,
+        doneImages: 0,
         status: "planned",
-      }).catch(() => {});
+      });
+      if (linked?.ok === false) throw new Error(linked.reason || "无法写入章节状态");
+    } catch (err) {
+      toast("画布已保存，但未关联到本章，请从画布列表打开：" + err.message, { type: "warn" });
+      return;
     }
-    toast(`✓ 已载入「${chLabel}」（${useAdapt ? "改写稿" : "原作"}）到 3 节点漫画画布`);
+    toast(`✓ 已载入「${chLabel}」（${useAdapt ? "改写稿" : "原作"}）到漫画画布`);
   } else if (params?.fromArticleChapter && params.fromArticleChapter.chapterPath) {
     const req = params.fromArticleChapter;
     if (req.canvasId) {

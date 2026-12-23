@@ -102,6 +102,27 @@ CREATE TABLE IF NOT EXISTS viral_rank_cache (
 );
 CREATE INDEX IF NOT EXISTS idx_viral_rank_cache_action_date ON viral_rank_cache(action, rank_date);
 CREATE INDEX IF NOT EXISTS idx_viral_rank_cache_fetched ON viral_rank_cache(fetched_at DESC);
+CREATE TABLE IF NOT EXISTS viral_archive_versions (
+  id TEXT PRIMARY KEY,
+  cache_key TEXT NOT NULL,
+  snapshot_id TEXT NOT NULL DEFAULT '',
+  request_id TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL,
+  label TEXT NOT NULL DEFAULT '',
+  scope TEXT NOT NULL DEFAULT '',
+  rank_date TEXT NOT NULL DEFAULT '',
+  canonical_params TEXT NOT NULL DEFAULT '{}',
+  payload TEXT NOT NULL,
+  item_count INTEGER NOT NULL DEFAULT 0,
+  fetched_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_viral_archive_versions_key_fetched ON viral_archive_versions(cache_key, fetched_at DESC);
+CREATE INDEX IF NOT EXISTS idx_viral_archive_versions_fetched ON viral_archive_versions(fetched_at DESC);
+CREATE TABLE IF NOT EXISTS viral_archive_pins (
+  cache_key TEXT PRIMARY KEY,
+  pinned_at TEXT NOT NULL
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS runs_fts USING fts5(run_id UNINDEXED, text, tokenize='trigram');
 `
 
@@ -127,6 +148,11 @@ func Open(path string) (*DB, error) {
 	for _, ddl := range []string{
 		`ALTER TABLE runs ADD COLUMN published_inspiration_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN published_inspiration_url TEXT NOT NULL DEFAULT ''`,
+		// Backfill legacy viral_rank_cache rows into viral_archive_versions once (#834).
+		`INSERT OR IGNORE INTO viral_archive_versions(id, cache_key, snapshot_id, request_id, action, label, scope, rank_date, canonical_params, payload, item_count, fetched_at, expires_at)
+		 SELECT 'legacy:' || cache_key, cache_key, '', '', action, '', scope, rank_date, '{}', payload, item_count, fetched_at, expires_at
+		 FROM viral_rank_cache
+		 WHERE NOT EXISTS (SELECT 1 FROM viral_archive_versions v WHERE v.cache_key = viral_rank_cache.cache_key)`,
 	} {
 		_, _ = d.Exec(ddl)
 	}

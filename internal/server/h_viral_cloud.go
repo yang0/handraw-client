@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -197,49 +199,99 @@ func buildLocalTopicCacheKey(action string, params map[string]any) (cacheKey, ke
 	return cacheKey, kw, scopeMeta, true
 }
 
+var viralActionDisplayLabels = map[string]string{
+	"rank.wechat_10w":       "公众号 10W+ 爆文榜",
+	"rank.wechat_lowfan":    "公众号低粉爆文榜",
+	"rank.wechat_surge":     "公众号飙升榜",
+	"rank.xhs_hot":          "小红书热门笔记榜",
+	"rank.xhs_lowfan":       "小红书低粉爆款榜",
+	"rank.xhs_surge":        "小红书飙升榜",
+	"rank.douyin_hot":       "抖音热门视频榜",
+	"rank.douyin_lowfan":    "抖音低粉爆款榜",
+	"rank.channels_hot":     "视频号热门榜",
+	"rank.hotspot":          "全网热搜榜",
+	"wechat.search_works":   "公众号找选题",
+	"xhs.search_works":      "小红书找选题",
+	"xhs.viral_insight":     "小红书爆款洞察",
+	"douyin.search_works":   "抖音找选题",
+	"channels.search_works": "视频号找选题",
+}
+
+func defaultViralActionLabel(action string) string {
+	act := strings.TrimSpace(action)
+	if lbl, ok := viralActionDisplayLabels[act]; ok {
+		return lbl
+	}
+	return act
+}
+
+func deriveLocalArchiveKey(action string, params map[string]any, fallbackCloudKey string) (cacheKey, scope, rankDate string, ttl time.Duration, ok bool) {
+	act := strings.TrimSpace(action)
+	now := time.Now().UTC()
+	if strings.HasPrefix(act, "rank.") {
+		scope, rankDate = extractRankCacheScopeAndDate(params)
+		cacheKey = buildLocalRankCacheKey(act, scope, rankDate)
+		return cacheKey, scope, rankDate, localRankCacheTTL(act, rankDate, now), true
+	}
+	if localTopicCacheActions[act] {
+		ck, kw, scopeMeta, valid := buildLocalTopicCacheKey(act, params)
+		if valid {
+			return ck, kw, scopeMeta, 24 * time.Hour, true
+		}
+	}
+	if strings.TrimSpace(fallbackCloudKey) != "" {
+		return "cloud:" + strings.TrimSpace(fallbackCloudKey), "", "", 24 * time.Hour, true
+	}
+	return "", "", "", 0, false
+}
+
 func (s *Server) saveLocalRankCacheIfApplicable(action string, params map[string]any, raw json.RawMessage) {
 	if s.DB == nil || len(raw) == 0 {
 		return
 	}
 	var parsed struct {
-		Items []any `json:"items"`
+		Items           []any          `json:"items"`
+		SnapshotID      string         `json:"snapshotId"`
+		RequestID       string         `json:"requestId"`
+		Label           string         `json:"label"`
+		FetchedAt       string         `json:"fetchedAt"`
+		CanonicalParams map[string]any `json:"canonicalParams"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return
 	}
-	now := time.Now().UTC()
-	if strings.HasPrefix(action, "rank.") {
-		scope, rankDate := extractRankCacheScopeAndDate(params)
-		key := buildLocalRankCacheKey(action, scope, rankDate)
-		ttl := localRankCacheTTL(action, rankDate, now)
-		_ = s.DB.PutViralRankCache(store.ViralRankCacheEntry{
-			CacheKey:  key,
-			Action:    action,
-			Scope:     scope,
-			RankDate:  rankDate,
-			Payload:   raw,
-			ItemCount: len(parsed.Items),
-			FetchedAt: now.Format(time.RFC3339),
-			ExpiresAt: now.Add(ttl).Format(time.RFC3339),
-		})
+	effParams := params
+	if len(parsed.CanonicalParams) > 0 {
+		effParams = parsed.CanonicalParams
+	}
+	key, scope, rankDate, ttl, ok := deriveLocalArchiveKey(action, effParams, "")
+	if !ok {
 		return
 	}
-	if localTopicCacheActions[strings.TrimSpace(action)] {
-		key, kw, scopeMeta, ok := buildLocalTopicCacheKey(action, params)
-		if !ok {
-			return
-		}
-		_ = s.DB.PutViralRankCache(store.ViralRankCacheEntry{
-			CacheKey:  key,
-			Action:    strings.TrimSpace(action),
-			Scope:     kw,
-			RankDate:  scopeMeta,
-			Payload:   raw,
-			ItemCount: len(parsed.Items),
-			FetchedAt: now.Format(time.RFC3339),
-			ExpiresAt: now.Add(24 * time.Hour).Format(time.RFC3339),
-		})
+	now := time.Now().UTC()
+	fetchedAt := strings.TrimSpace(parsed.FetchedAt)
+	if fetchedAt == "" {
+		fetchedAt = now.Format(time.RFC3339)
 	}
+	label := strings.TrimSpace(parsed.Label)
+	if label == "" {
+		label = defaultViralActionLabel(action)
+	}
+	paramsBytes, _ := json.Marshal(effParams)
+	_ = s.DB.PutViralArchiveVersion(store.ViralArchiveVersion{
+		CacheKey:        key,
+		SnapshotID:      strings.TrimSpace(parsed.SnapshotID),
+		RequestID:       strings.TrimSpace(parsed.RequestID),
+		Action:          strings.TrimSpace(action),
+		Label:           label,
+		Scope:           scope,
+		RankDate:        rankDate,
+		CanonicalParams: paramsBytes,
+		Payload:         raw,
+		ItemCount:       len(parsed.Items),
+		FetchedAt:       fetchedAt,
+		ExpiresAt:       now.Add(ttl).Format(time.RFC3339),
+	})
 }
 
 func (s *Server) viralCloudRankCacheGet(_ http.ResponseWriter, req *http.Request) (any, error) {
@@ -271,32 +323,35 @@ func (s *Server) viralCloudRankCacheGet(_ http.ResponseWriter, req *http.Request
 		}
 		key = buildLocalRankCacheKey(action, q.Get("scope"), q.Get("date"))
 	}
-	entry, err := s.DB.GetViralRankCache(key)
+	ver, versions, prevKeys, err := s.DB.GetViralArchiveVersion(key, q.Get("versionId"))
 	if err != nil {
 		return nil, err
 	}
-	if entry == nil {
+	if ver == nil {
 		return map[string]any{"hit": false, "cacheKey": key}, nil
 	}
 	var payload any
-	if err := json.Unmarshal(entry.Payload, &payload); err != nil {
+	if err := json.Unmarshal(ver.Payload, &payload); err != nil {
 		return map[string]any{"hit": false, "cacheKey": key}, nil
 	}
-	fresh := false
-	if t, err := time.Parse(time.RFC3339, entry.ExpiresAt); err == nil {
-		fresh = time.Now().UTC().Before(t)
-	}
 	return map[string]any{
-		"hit":       true,
-		"fresh":     fresh,
-		"cacheKey":  entry.CacheKey,
-		"action":    entry.Action,
-		"scope":     entry.Scope,
-		"rankDate":  entry.RankDate,
-		"itemCount": entry.ItemCount,
-		"fetchedAt": entry.FetchedAt,
-		"expiresAt": entry.ExpiresAt,
-		"result":    payload,
+		"hit":          true,
+		"fresh":        ver.Fresh,
+		"archived":     true,
+		"cacheKey":     ver.CacheKey,
+		"versionId":    ver.ID,
+		"snapshotId":   ver.SnapshotID,
+		"requestId":    ver.RequestID,
+		"action":       ver.Action,
+		"scope":        ver.Scope,
+		"rankDate":     ver.RankDate,
+		"itemCount":    ver.ItemCount,
+		"fetchedAt":    ver.FetchedAt,
+		"expiresAt":    ver.ExpiresAt,
+		"versionCount": len(versions),
+		"versions":     versions,
+		"prevItemKeys": prevKeys,
+		"result":       payload,
 	}, nil
 }
 
@@ -348,33 +403,501 @@ func (s *Server) viralCloudTopicCacheGet(_ http.ResponseWriter, req *http.Reques
 	if !ok {
 		return nil, bad("缺少关键词")
 	}
-	entry, err := s.DB.GetViralRankCache(key)
+	ver, versions, prevKeys, err := s.DB.GetViralArchiveVersion(key, q.Get("versionId"))
 	if err != nil {
 		return nil, err
 	}
-	if entry == nil {
+	if ver == nil {
 		return map[string]any{"hit": false, "cacheKey": key, "action": act, "keyword": kw, "scopeMeta": scopeMeta}, nil
 	}
 	var payload any
-	if err := json.Unmarshal(entry.Payload, &payload); err != nil {
+	if err := json.Unmarshal(ver.Payload, &payload); err != nil {
 		return map[string]any{"hit": false, "cacheKey": key, "action": act, "keyword": kw, "scopeMeta": scopeMeta}, nil
 	}
-	fresh := false
-	if t, err := time.Parse(time.RFC3339, entry.ExpiresAt); err == nil {
-		fresh = time.Now().UTC().Before(t)
+	return map[string]any{
+		"hit":          true,
+		"fresh":        ver.Fresh,
+		"archived":     true,
+		"cacheKey":     ver.CacheKey,
+		"versionId":    ver.ID,
+		"snapshotId":   ver.SnapshotID,
+		"requestId":    ver.RequestID,
+		"action":       ver.Action,
+		"keyword":      ver.Scope,
+		"scopeMeta":    ver.RankDate,
+		"itemCount":    ver.ItemCount,
+		"fetchedAt":    ver.FetchedAt,
+		"expiresAt":    ver.ExpiresAt,
+		"versionCount": len(versions),
+		"versions":     versions,
+		"prevItemKeys": prevKeys,
+		"result":       payload,
+	}, nil
+}
+
+func (s *Server) viralCloudArchiveList(_ http.ResponseWriter, req *http.Request) (any, error) {
+	q := req.URL.Query()
+	cat := strings.ToLower(strings.TrimSpace(q.Get("category")))
+	if cat == "" {
+		cat = "all"
+	}
+	queryStr := strings.TrimSpace(q.Get("q"))
+	limit := 300
+	if limRaw := strings.TrimSpace(q.Get("limit")); limRaw != "" {
+		if n, err := strconv.Atoi(limRaw); err == nil && n > 0 && n <= 1000 {
+			limit = n
+		}
+	}
+
+	var (
+		localEntries []store.ViralArchiveEntry
+		storageBytes int64
+		err          error
+	)
+	if s.DB != nil {
+		localEntries, storageBytes, err = s.DB.ListViralArchiveEntries(cat, queryStr, limit)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// Ensure every local entry has a readable label
+	byKey := make(map[string]*store.ViralArchiveEntry, len(localEntries))
+	merged := make([]store.ViralArchiveEntry, len(localEntries))
+	for i := range localEntries {
+		merged[i] = localEntries[i]
+		if strings.TrimSpace(merged[i].Label) == "" {
+			merged[i].Label = defaultViralActionLabel(merged[i].Action)
+		}
+		byKey[merged[i].CacheKey] = &merged[i]
+	}
+
+	cloudSynced := false
+	savedCents := 0
+	freeReplayCalls := 0
+	cloudOnlyCount := 0
+	if q.Get("sync") != "0" && s.Site != nil && s.Site.LoggedIn() {
+		ctx, cancel := context.WithTimeout(req.Context(), 5*time.Second)
+		defer cancel()
+		vals := url.Values{}
+		if cat != "" && cat != "all" {
+			vals.Set("category", cat)
+		}
+		if queryStr != "" {
+			vals.Set("q", queryStr)
+		}
+		vals.Set("limit", strconv.Itoa(limit))
+		cloudPath := "/api/v1/viral-data/archive?" + vals.Encode()
+		if raw, cerr := s.Site.Get(ctx, cloudPath); cerr == nil && len(raw) > 0 {
+			var cloudResp struct {
+				OK      bool `json:"ok"`
+				Summary struct {
+					SavedCents      int `json:"savedCents"`
+					FreeReplayCalls int `json:"freeReplayCalls"`
+				} `json:"summary"`
+				Items []struct {
+					CacheKey         string         `json:"cacheKey"`
+					Action           string         `json:"action"`
+					Label            string         `json:"label"`
+					Category         string         `json:"category"`
+					ParamsSummary    string         `json:"paramsSummary"`
+					CanonicalParams  map[string]any `json:"canonicalParams"`
+					LatestRequestID  string         `json:"latestRequestId"`
+					LatestSnapshotID string         `json:"latestSnapshotId"`
+					LatestFetchedAt  string         `json:"latestFetchedAt"`
+					ItemCount        int            `json:"itemCount"`
+					VersionCount     int            `json:"versionCount"`
+					Versions         []struct {
+						RequestID  string `json:"requestId"`
+						SnapshotID string `json:"snapshotId"`
+						FetchedAt  string `json:"fetchedAt"`
+						ItemCount  int    `json:"itemCount"`
+					} `json:"versions"`
+				} `json:"items"`
+			}
+			if json.Unmarshal(raw, &cloudResp) == nil && cloudResp.OK {
+				cloudSynced = true
+				savedCents = cloudResp.Summary.SavedCents
+				freeReplayCalls = cloudResp.Summary.FreeReplayCalls
+				for _, ci := range cloudResp.Items {
+					localKey, scope, rankDate, _, ok := deriveLocalArchiveKey(ci.Action, ci.CanonicalParams, ci.CacheKey)
+					if !ok {
+						continue
+					}
+					paramsBytes, _ := json.Marshal(ci.CanonicalParams)
+					lbl := strings.TrimSpace(ci.Label)
+					if lbl == "" {
+						lbl = defaultViralActionLabel(ci.Action)
+					}
+					if existing, found := byKey[localKey]; found {
+						existing.Source = "synced"
+						if existing.LatestRequestID == "" {
+							existing.LatestRequestID = ci.LatestRequestID
+						}
+						if existing.LatestSnapshotID == "" {
+							existing.LatestSnapshotID = ci.LatestSnapshotID
+						}
+						if len(existing.CanonicalParams) <= 2 && len(paramsBytes) > 2 {
+							existing.CanonicalParams = paramsBytes
+						}
+						// Merge any cloud-only historical versions into the version selector list.
+						seenSnap := map[string]bool{}
+						seenReq := map[string]bool{}
+						for _, vm := range existing.Versions {
+							if vm.SnapshotID != "" {
+								seenSnap[vm.SnapshotID] = true
+							}
+							if vm.RequestID != "" {
+								seenReq[vm.RequestID] = true
+							}
+						}
+						for _, cv := range ci.Versions {
+							if (cv.SnapshotID != "" && seenSnap[cv.SnapshotID]) || (cv.RequestID != "" && seenReq[cv.RequestID]) {
+								continue
+							}
+							existing.Versions = append(existing.Versions, store.ViralArchiveVersionMeta{
+								ID:         "cloud:" + cv.RequestID,
+								SnapshotID: cv.SnapshotID,
+								RequestID:  cv.RequestID,
+								ItemCount:  cv.ItemCount,
+								FetchedAt:  cv.FetchedAt,
+								Fresh:      false,
+							})
+						}
+						sort.Slice(existing.Versions, func(i, j int) bool {
+							return existing.Versions[i].FetchedAt > existing.Versions[j].FetchedAt
+						})
+						if len(existing.Versions) > 10 {
+							existing.Versions = existing.Versions[:10]
+						}
+						if len(existing.Versions) > existing.VersionCount {
+							existing.VersionCount = len(existing.Versions)
+						}
+						continue
+					}
+					// Cloud-only archive (e.g. fetched on another device or after local cache clear)
+					cloudOnlyCount++
+					cVers := make([]store.ViralArchiveVersionMeta, 0, len(ci.Versions))
+					for _, cv := range ci.Versions {
+						cVers = append(cVers, store.ViralArchiveVersionMeta{
+							ID:         "cloud:" + cv.RequestID,
+							SnapshotID: cv.SnapshotID,
+							RequestID:  cv.RequestID,
+							ItemCount:  cv.ItemCount,
+							FetchedAt:  cv.FetchedAt,
+							Fresh:      false,
+						})
+					}
+					ent := store.ViralArchiveEntry{
+						CacheKey:         localKey,
+						Action:           ci.Action,
+						Label:            lbl,
+						Category:         ci.Category,
+						Scope:            scope,
+						RankDate:         rankDate,
+						CanonicalParams:  paramsBytes,
+						LatestVersionID:  "cloud:" + ci.LatestRequestID,
+						LatestSnapshotID: ci.LatestSnapshotID,
+						LatestRequestID:  ci.LatestRequestID,
+						ItemCount:        ci.ItemCount,
+						FetchedAt:        ci.LatestFetchedAt,
+						Fresh:            false,
+						VersionCount:     max(ci.VersionCount, len(cVers)),
+						Versions:         cVers,
+						Source:           "cloud",
+					}
+					merged = append(merged, ent)
+				}
+			}
+		}
+	}
+
+	// Re-sort merged list: pinned first, then newest fetchedAt
+	sort.Slice(merged, func(i, j int) bool {
+		if merged[i].Pinned != merged[j].Pinned {
+			return merged[i].Pinned
+		}
+		if merged[i].Pinned && merged[i].PinnedAt != merged[j].PinnedAt {
+			return merged[i].PinnedAt > merged[j].PinnedAt
+		}
+		if merged[i].FetchedAt != merged[j].FetchedAt {
+			return merged[i].FetchedAt > merged[j].FetchedAt
+		}
+		return merged[i].CacheKey < merged[j].CacheKey
+	})
+
+	totalItems := 0
+	localCount := 0
+	for _, it := range merged {
+		totalItems += it.ItemCount
+		if it.Source != "cloud" {
+			localCount++
+		}
 	}
 	return map[string]any{
-		"hit":       true,
-		"fresh":     fresh,
-		"cacheKey":  entry.CacheKey,
-		"action":    entry.Action,
-		"keyword":   entry.Scope,
-		"scopeMeta": entry.RankDate,
-		"itemCount": entry.ItemCount,
-		"fetchedAt": entry.FetchedAt,
-		"expiresAt": entry.ExpiresAt,
-		"result":    payload,
+		"ok":            true,
+		"maxReplayDays": 180,
+		"cloudSynced":   cloudSynced,
+		"summary": map[string]any{
+			"totalArchives":   len(merged),
+			"localCount":      localCount,
+			"cloudOnlyCount":  cloudOnlyCount,
+			"totalItems":      totalItems,
+			"storageBytes":    storageBytes,
+			"savedCents":      savedCents,
+			"freeReplayCalls": freeReplayCalls,
+		},
+		"items": merged,
 	}, nil
+}
+
+func (s *Server) viralCloudArchiveReplay(_ http.ResponseWriter, req *http.Request) (any, error) {
+	q := req.URL.Query()
+	cacheKey := strings.TrimSpace(q.Get("cacheKey"))
+	versionID := strings.TrimSpace(q.Get("versionId"))
+	requestID := strings.TrimSpace(q.Get("requestId"))
+
+	// If versionId is "cloud:<reqId>", treat it as a cloud requestId replay.
+	if strings.HasPrefix(versionID, "cloud:") {
+		if requestID == "" {
+			requestID = strings.TrimPrefix(versionID, "cloud:")
+		}
+		versionID = ""
+	}
+
+	// 1) Try local SQLite first (0ms, works offline).
+	if s.DB != nil && cacheKey != "" {
+		lookupVid := versionID
+		if lookupVid == "" && requestID != "" {
+			lookupVid = requestID
+		}
+		ver, versions, prevKeys, err := s.DB.GetViralArchiveVersion(cacheKey, lookupVid)
+		if err == nil && ver != nil {
+			// If caller explicitly requested a specific requestId, only return local if it matches that requestId.
+			if requestID == "" || ver.RequestID == requestID || ver.SnapshotID == requestID {
+				var payload any
+				if json.Unmarshal(ver.Payload, &payload) == nil {
+					return map[string]any{
+						"ok":              true,
+						"hit":             true,
+						"fresh":           ver.Fresh,
+						"archived":        true,
+						"fromCloudReplay": false,
+						"cacheKey":        ver.CacheKey,
+						"versionId":       ver.ID,
+						"snapshotId":      ver.SnapshotID,
+						"requestId":       ver.RequestID,
+						"action":          ver.Action,
+						"label":           ver.Label,
+						"scope":           ver.Scope,
+						"rankDate":        ver.RankDate,
+						"canonicalParams": ver.CanonicalParams,
+						"itemCount":       ver.ItemCount,
+						"fetchedAt":       ver.FetchedAt,
+						"expiresAt":       ver.ExpiresAt,
+						"versionCount":    len(versions),
+						"versions":        versions,
+						"prevItemKeys":    prevKeys,
+						"result":          payload,
+					}, nil
+				}
+			}
+		}
+	}
+
+	// 2) Hydrate from cloud <=180d snapshot (¥0) and persist into local SQLite.
+	if requestID == "" {
+		return map[string]any{"ok": true, "hit": false, "cacheKey": cacheKey}, nil
+	}
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后从云端免费恢复 180 天档案"}
+	}
+	raw, err := s.Site.Get(req.Context(), "/api/v1/viral-data/history/"+url.PathEscape(requestID)+"/snapshot")
+	if err != nil {
+		return nil, wrapSiteErr(err)
+	}
+	var snap struct {
+		OK              bool           `json:"ok"`
+		RequestID       string         `json:"requestId"`
+		CacheKey        string         `json:"cacheKey"`
+		Action          string         `json:"action"`
+		Label           string         `json:"label"`
+		Category        string         `json:"category"`
+		CanonicalParams map[string]any `json:"canonicalParams"`
+		ParamsSummary   string         `json:"paramsSummary"`
+		SnapshotID      string         `json:"snapshotId"`
+		FetchedAt       string         `json:"fetchedAt"`
+		CreatedAt       string         `json:"createdAt"`
+		ItemCount       int            `json:"itemCount"`
+		Items           []any          `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		return nil, err
+	}
+	effKey, scope, rankDate, ttl, ok := deriveLocalArchiveKey(snap.Action, snap.CanonicalParams, snap.CacheKey)
+	if !ok {
+		effKey = cacheKey
+	}
+	if effKey == "" {
+		effKey = "cloud:" + requestID
+	}
+	fetchedStr := strings.TrimSpace(snap.FetchedAt)
+	if fetchedStr == "" {
+		fetchedStr = strings.TrimSpace(snap.CreatedAt)
+	}
+	fetchedT := time.Now().UTC()
+	if t, perr := time.Parse(time.RFC3339Nano, fetchedStr); perr == nil {
+		fetchedT = t.UTC()
+	} else if t, perr := time.Parse(time.RFC3339, fetchedStr); perr == nil {
+		fetchedT = t.UTC()
+	}
+	expiresStr := fetchedT.Add(ttl).UTC().Format(time.RFC3339)
+	label := strings.TrimSpace(snap.Label)
+	if label == "" {
+		label = defaultViralActionLabel(snap.Action)
+	}
+	paramsBytes, _ := json.Marshal(snap.CanonicalParams)
+
+	// Normalize hydrated payload shape so renderCloudCardsGrid consumes it identically to live queries.
+	normalizedPayloadObj := map[string]any{
+		"ok":              true,
+		"action":          snap.Action,
+		"label":           label,
+		"snapshotId":      snap.SnapshotID,
+		"requestId":       snap.RequestID,
+		"fetchedAt":       fetchedT.Format(time.RFC3339),
+		"canonicalParams": snap.CanonicalParams,
+		"itemCount":       len(snap.Items),
+		"items":           snap.Items,
+		"replay":          true,
+		"billing": map[string]any{
+			"status":       "free_archive_replay",
+			"chargedCents": 0,
+		},
+	}
+	payloadBytes, _ := json.Marshal(normalizedPayloadObj)
+
+	var (
+		versions []store.ViralArchiveVersionMeta
+		prevKeys []string
+		verID    = "snap:" + snap.SnapshotID
+		fresh    = time.Now().UTC().Before(fetchedT.Add(ttl))
+	)
+	if s.DB != nil {
+		_ = s.DB.PutViralArchiveVersion(store.ViralArchiveVersion{
+			CacheKey:        effKey,
+			SnapshotID:      snap.SnapshotID,
+			RequestID:       snap.RequestID,
+			Action:          snap.Action,
+			Label:           label,
+			Scope:           scope,
+			RankDate:        rankDate,
+			CanonicalParams: paramsBytes,
+			Payload:         payloadBytes,
+			ItemCount:       len(snap.Items),
+			FetchedAt:       fetchedT.Format(time.RFC3339),
+			ExpiresAt:       expiresStr,
+		})
+		if hydrated, vlist, pkeys, gerr := s.DB.GetViralArchiveVersion(effKey, snap.SnapshotID); gerr == nil && hydrated != nil {
+			verID = hydrated.ID
+			fresh = hydrated.Fresh
+			versions = vlist
+			prevKeys = pkeys
+		}
+	}
+	return map[string]any{
+		"ok":              true,
+		"hit":             true,
+		"fresh":           fresh,
+		"archived":        true,
+		"fromCloudReplay": true,
+		"cacheKey":        effKey,
+		"versionId":       verID,
+		"snapshotId":      snap.SnapshotID,
+		"requestId":       snap.RequestID,
+		"action":          snap.Action,
+		"label":           label,
+		"scope":           scope,
+		"rankDate":        rankDate,
+		"canonicalParams": snap.CanonicalParams,
+		"itemCount":       len(snap.Items),
+		"fetchedAt":       fetchedT.Format(time.RFC3339),
+		"expiresAt":       expiresStr,
+		"versionCount":    len(versions),
+		"versions":        versions,
+		"prevItemKeys":    prevKeys,
+		"result":          normalizedPayloadObj,
+	}, nil
+}
+
+func (s *Server) viralCloudArchiveSearch(_ http.ResponseWriter, req *http.Request) (any, error) {
+	if s.DB == nil {
+		return map[string]any{"ok": true, "items": []any{}}, nil
+	}
+	q := req.URL.Query()
+	queryStr := strings.TrimSpace(q.Get("q"))
+	if queryStr == "" {
+		return map[string]any{"ok": true, "q": "", "items": []any{}}, nil
+	}
+	limit := 80
+	if limRaw := strings.TrimSpace(q.Get("limit")); limRaw != "" {
+		if n, err := strconv.Atoi(limRaw); err == nil && n > 0 && n <= 200 {
+			limit = n
+		}
+	}
+	hits, err := s.DB.SearchViralArchiveItems(queryStr, limit)
+	if err != nil {
+		return nil, err
+	}
+	for i := range hits {
+		if strings.TrimSpace(hits[i].ArchiveLabel) == "" {
+			hits[i].ArchiveLabel = defaultViralActionLabel(hits[i].Action)
+		}
+	}
+	return map[string]any{
+		"ok":    true,
+		"q":     queryStr,
+		"total": len(hits),
+		"items": hits,
+	}, nil
+}
+
+func (s *Server) viralCloudArchivePin(_ http.ResponseWriter, req *http.Request) (any, error) {
+	if s.DB == nil {
+		return map[string]any{"ok": true}, nil
+	}
+	var body struct {
+		CacheKey string `json:"cacheKey"`
+		Pinned   bool   `json:"pinned"`
+	}
+	if err := decode(req, &body); err != nil {
+		return nil, err
+	}
+	ck := strings.TrimSpace(body.CacheKey)
+	if ck == "" {
+		return nil, bad("缺少 cacheKey")
+	}
+	if err := s.DB.SetViralArchivePinned(ck, body.Pinned); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "cacheKey": ck, "pinned": body.Pinned}, nil
+}
+
+func (s *Server) viralCloudArchiveDelete(_ http.ResponseWriter, req *http.Request) (any, error) {
+	if s.DB == nil {
+		return map[string]any{"ok": true, "deleted": 0}, nil
+	}
+	q := req.URL.Query()
+	ck := strings.TrimSpace(q.Get("cacheKey"))
+	vid := strings.TrimSpace(q.Get("versionId"))
+	if ck == "" {
+		return nil, bad("缺少 cacheKey")
+	}
+	n, err := s.DB.DeleteViralArchive(ck, vid)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "deleted": n, "cacheKey": ck, "versionId": vid}, nil
 }
 
 func (s *Server) viralCloudTopicCacheClear(_ http.ResponseWriter, req *http.Request) (any, error) {

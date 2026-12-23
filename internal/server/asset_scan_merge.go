@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // AssetReview travels with the asset (including chapter links). An absent
@@ -154,6 +156,52 @@ func matchScanCharacter(k *AssetKit, id, name string, aliases []string) int {
 	return alternate
 }
 
+var (
+	reLookLabelAgePrefix = regexp.MustCompile(`^(?:\d{1,3}|[一二三四五六七八九十百零两]{1,4})(?:余|多)?岁(?:左右|出头)?`)
+	reLookLabelFillers   = regexp.MustCompile(`幼童|幼年|童年|少年|少女|青年|壮年|中年|老年|成年|时期|阶段|造型|装扮|服饰|外观|形象|常态|默认|版本|版|款`)
+)
+
+// coreOutfitLabelKey strips age and generic wrapper words from a look label so
+// synonymous names for the same outfit ("明光铠" vs "明光铠少年" vs "15岁明光铠")
+// normalize to the same key, while distinct garments ("明光铠外罩素袍") stay separate (#831).
+func coreOutfitLabelKey(label string) string {
+	s := strings.TrimSpace(label)
+	if s == "" {
+		return ""
+	}
+	s = reLookLabelAgePrefix.ReplaceAllString(s, "")
+	s = reLookLabelFillers.ReplaceAllString(s, "")
+	core := normEntityKey(s)
+	if utf8.RuneCountInString(core) < 2 {
+		return normEntityKey(label)
+	}
+	return core
+}
+
+func looksCompatibleForDedup(labelA, ageA, periodA, modeA, labelB, ageB, periodB, modeB string) bool {
+	na, nb := normEntityKey(labelA), normEntityKey(labelB)
+	if na == "" || nb == "" {
+		return false
+	}
+	ka, kb := canonicalizeAgeKey(ageA), canonicalizeAgeKey(ageB)
+	if ka != "" && kb != "" && ka != kb {
+		return false
+	}
+	if na == nb {
+		return true
+	}
+	ca, cb := coreOutfitLabelKey(labelA), coreOutfitLabelKey(labelB)
+	if utf8.RuneCountInString(ca) < 2 || ca != cb {
+		return false
+	}
+	isStateA := strings.EqualFold(strings.TrimSpace(modeA), "state_variant") || inferLookDeriveMode(labelA, periodA, "") == "state_variant"
+	isStateB := strings.EqualFold(strings.TrimSpace(modeB), "state_variant") || inferLookDeriveMode(labelB, periodB, "") == "state_variant"
+	if isStateA != isStateB {
+		return false
+	}
+	return true
+}
+
 func mergeScanAssets(k *AssetKit, b scanImport, auto bool) (added, merged, props, scenes int) {
 	for _, sc := range b.Characters {
 		name := strings.TrimSpace(sc.Name)
@@ -197,7 +245,14 @@ func mergeScanAssets(k *AssetKit, b scanImport, auto bool) (added, merged, props
 			c.ActiveLookID = "look_" + newShortID()
 			c.Looks = []NovelCharacterLook{{ID: c.ActiveLookID, Label: "默认常态", Appearance: c.Appearance, RefSpecs: c.RefSpecs, AssetReview: AssetReview{Pending: c.Pending}}}
 		}
-		base := &c.Looks[0]
+		baseIdx := 0
+		for i := range c.Looks {
+			if !c.Looks[i].IsBaseModel && !isBaseModelLabel(c.Looks[i].Label) {
+				baseIdx = i
+				break
+			}
+		}
+		base := &c.Looks[baseIdx]
 		mergeVisualField(&base.AssetReview, "appearance", &base.Appearance, sc.Appearance, base.RefSpecs)
 		base.ChapterKeys = appendUniqueStrings(base.ChapterKeys, c.ChapterKeys...)
 		for _, lk := range sc.Looks {
@@ -205,13 +260,18 @@ func mergeScanAssets(k *AssetKit, b scanImport, auto bool) (added, merged, props
 			if label == "" {
 				continue
 			}
-			i := slices.IndexFunc(c.Looks, func(l NovelCharacterLook) bool { return normEntityKey(l.Label) == normEntityKey(label) })
+			i := slices.IndexFunc(c.Looks, func(l NovelCharacterLook) bool {
+				if l.IsBaseModel || isBaseModelLabel(l.Label) {
+					return false
+				}
+				return looksCompatibleForDedup(l.Label, l.Age, l.PeriodTag, l.DeriveMode, label, lk.Age, lk.PeriodTag, inferLookDeriveMode(label, lk.PeriodTag, lk.Appearance))
+			})
 			if i < 0 {
 				mode := inferLookDeriveMode(label, lk.PeriodTag, lk.Appearance)
 				if !effectiveLookLockBase(lk) {
 					mode = "independent"
 				}
-				look := NovelCharacterLook{ID: "look_" + newShortID(), Label: label, PeriodTag: lk.PeriodTag, LockBaseRef: mode != "independent", DeriveMode: mode}
+				look := NovelCharacterLook{ID: "look_" + newShortID(), Label: label, PeriodTag: lk.PeriodTag, Age: lk.Age, BaseAge: lk.BaseAge, Identity: lk.Identity, OutfitScene: lk.OutfitScene, LockBaseRef: mode != "independent", DeriveMode: mode}
 				if look.LockBaseRef {
 					look.SourceLookID = c.Looks[0].ID
 				}
@@ -220,6 +280,18 @@ func mergeScanAssets(k *AssetKit, b scanImport, auto bool) (added, merged, props
 				c.Looks = append(c.Looks, look)
 			}
 			l := &c.Looks[i]
+			if strings.TrimSpace(lk.Identity) != "" {
+				l.Identity = strings.TrimSpace(lk.Identity)
+			}
+			if strings.TrimSpace(lk.Age) != "" {
+				l.Age = strings.TrimSpace(lk.Age)
+			}
+			if strings.TrimSpace(lk.BaseAge) != "" {
+				l.BaseAge = strings.TrimSpace(lk.BaseAge)
+			}
+			if strings.TrimSpace(lk.OutfitScene) != "" {
+				l.OutfitScene = strings.TrimSpace(lk.OutfitScene)
+			}
 			mergeVisualField(&l.AssetReview, "appearance", &l.Appearance, lk.Appearance, l.RefSpecs)
 			keys := lk.ChapterKeys
 			if len(keys) == 0 && len(sc.ChapterKeys) == 1 {
@@ -227,6 +299,11 @@ func mergeScanAssets(k *AssetKit, b scanImport, auto bool) (added, merged, props
 			}
 			l.ChapterKeys = appendUniqueStrings(l.ChapterKeys, keys...)
 		}
+		// Avoid creating a redundant "默认常态" image when the scan already supplies 2+ named looks.
+		if len(c.Looks) >= 3 && c.Looks[0].Label == "默认常态" && len(c.Looks[0].RefSpecs) == 0 {
+			c.Looks = c.Looks[1:]
+		}
+		ensureCharacterBaseModelLook(c, k.DefaultStyleID)
 	}
 	for _, x := range b.Props {
 		if (!auto && !x.Selected) || strings.TrimSpace(x.Name) == "" {

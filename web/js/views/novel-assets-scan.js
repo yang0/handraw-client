@@ -2,6 +2,7 @@ import { assetAutosave } from "./asset-autosave.js";
 import { createScanNotebook } from "./scan-notebook.js";
 import { api, clear, closeModal, el, showModal, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
+import { openChapterFilterModal } from "./novel-chapter-picker.js";
 import { renderAssetKits } from "./asset-kits.js";
 
 const NOVEL_SCAN_MODEL_KEY = "handraw.novelAssetScan.model.v1";
@@ -64,6 +65,8 @@ export function renderNovelAssetsScan(host, {
   flatChapters = [],
   currentChapterKey = "",
   focusAssetChapter = "",
+  scanRange = {},
+  onRangeReady = null,
   modRes = {},
   ctx = null,
   returnToNovel = null,
@@ -72,11 +75,13 @@ export function renderNovelAssetsScan(host, {
   onWorkspaceReady = null,
 } = {}) {
   clear(host);
+  const chapters = new Map(flatChapters.map(ch => [ch.key, ch]));
+  const current = chapters.get(currentChapterKey);
+  const limit = 200;
   const st = {
-    scope: volumes.length > 1 ? "volume" : "book", // book | volume | range
-    volumeDir: volumes[0]?.dir || "",
-    fromNum: 1,
-    toNum: Math.min(20, Math.max(1, flatChapters.length)),
+    scope: scanRange.scope || (flatChapters.length > limit && current ? "range" : volumes.length > 1 ? "volume" : "book"),
+    volumeDir: scanRange.volumeDir ?? volumes.find(v => v.chapters?.some(c => c.key === currentChapterKey))?.dir ?? volumes[0]?.dir ?? "",
+    chapterKeys: (scanRange.keys || (current ? [currentChapterKey] : [])).filter(k => chapters.has(k)),
     textSource: "adaptation_first",
     userPrompt: "",
     genre: manifest?.genre || "",
@@ -292,9 +297,8 @@ export function renderNovelAssetsScan(host, {
       designEphemeral: st.designEphemeral,
     };
     if (st.scope === "range") {
-      const lo = Math.max(0, st.fromNum - 1);
-      const hi = Math.min(flatChapters.length, st.toNum);
-      payload.chapterKeys = flatChapters.slice(lo, hi).map((c) => c.key);
+      if (!st.chapterKeys.length || st.chapterKeys.length > limit) return chooseChapters();
+      payload.chapterKeys = [...st.chapterKeys];
     }
     try {
       const res = await api("POST", "/api/novel-studio/assets/scan/start", payload);
@@ -324,9 +328,11 @@ export function renderNovelAssetsScan(host, {
         id: item.id || "",
         name: item.name || "",
         roleTag: item.roleTag || "",
+        identity: item.identity || item.roleTag || "",
+        outfitScene: item.outfitScene || "",
         aliases: item.aliases || [],
         clues: kind === "character" || kind === "creature" ? (item.appearance || "") : (item.description || ""),
-        looks: (item.looks || []).map((lk) => ({ label: lk.label || "", periodTag: lk.periodTag || "", clues: lk.appearance || "" })),
+        looks: (item.looks || []).map((lk) => ({ label: lk.label || "", periodTag: lk.periodTag || "", identity: lk.identity || item.roleTag || "", outfitScene: lk.outfitScene || lk.periodTag || "", clues: lk.appearance || "" })),
         modelRef: st.modelRef,
         genre: st.genre.trim(),
         eraSpec: st.eraSpec.trim(),
@@ -373,6 +379,29 @@ export function renderNovelAssetsScan(host, {
     onApplied?.(st.kitId);
   }
 
+  function rememberRange() {
+    Object.assign(scanRange, { scope: st.scope, volumeDir: st.volumeDir, keys: [...st.chapterKeys] });
+  }
+
+  function selectChapters(keys) {
+    if (disposed) return;
+    st.scope = "range";
+    st.chapterKeys = keys.filter(key => chapters.has(key));
+    rememberRange();
+    paint();
+    root.scrollTop = 0;
+  }
+
+  function chooseChapters() {
+    openChapterFilterModal({
+      title: "选择要盘点的章节", volumes, flatChapters, currentChapterKey,
+      selectedKeys: st.scope === "range" ? st.chapterKeys : [],
+      scanLimit: limit, onApply: selectChapters,
+    });
+  }
+
+  onRangeReady?.(selectChapters);
+
   function paint() {
     const scroll = root.scrollTop;
     clear(root);
@@ -383,17 +412,32 @@ export function renderNovelAssetsScan(host, {
       ...(volumes.length ? [el("option", { value: "volume", selected: st.scope === "volume" }, "按卷盘点")] : []),
       el("option", { value: "range", selected: st.scope === "range" }, "指定章节")
     );
-    scopeSel.addEventListener("change", () => { st.scope = scopeSel.value; paint(); });
+    scopeSel.addEventListener("change", () => {
+      if (scopeSel.value === "range") {
+        scopeSel.value = st.scope;
+        chooseChapters();
+        return;
+      }
+      st.scope = scopeSel.value;
+      rememberRange();
+      paint();
+    });
 
     const volSel = el("select", { class: "select select-sm" },
-      ...volumes.map((v) => el("option", { value: v.dir, selected: v.dir === st.volumeDir }, `${v.title}（${v.totalChapters} 章）`))
+      ...volumes.map((v) => el("option", { value: v.dir, selected: v.dir === st.volumeDir }, `${v.title}（${v.totalChapters > limit ? "前 " + limit : v.totalChapters} 章）`))
     );
-    volSel.addEventListener("change", () => { st.volumeDir = volSel.value; });
+    volSel.addEventListener("change", () => { st.volumeDir = volSel.value; rememberRange(); });
 
-    const fromIn = el("input", { class: "input", type: "number", min: "1", value: String(st.fromNum), style: { width: "74px", height: "30px" } });
-    const toIn = el("input", { class: "input", type: "number", min: "1", value: String(st.toNum), style: { width: "74px", height: "30px" } });
-    fromIn.addEventListener("input", () => { st.fromNum = Number(fromIn.value) || 1; });
-    toIn.addEventListener("input", () => { st.toNum = Number(toIn.value) || st.fromNum; });
+    const names = st.chapterKeys.map(key => chapters.get(key)?.title || key);
+    const chooseLabel = st.scope !== "range" || !names.length ? "按章名选择"
+      : names.length === 1 ? names[0] : `${names.length} 章 · ${names[0]} 等`;
+    const chooseBtn = el("button", {
+      type: "button", class: "btn btn-sm nsas-pick-chapters", "aria-label": "选择盘点章节",
+      title: st.scope === "range" ? names.join("\n") : "按章节标题搜索，可跨卷多选",
+      onClick: chooseChapters,
+    }, el("span", null, chooseLabel), "⌄");
+    const useCurrent = current && !(st.scope === "range" && names.length === 1 && st.chapterKeys[0] === currentChapterKey)
+      ? el("button", { type: "button", class: "btn btn-sm", title: current.title, onClick: () => selectChapters([currentChapterKey]) }, "仅当前章") : null;
 
     const srcSel = el("select", { class: "select select-sm", "aria-label": "盘点稿件", title: "优先使用当前改编本，未改写的章节使用原作" },
       el("option", { value: "adaptation_first", selected: st.textSource === "adaptation_first" }, "优先改写稿"),
@@ -444,7 +488,7 @@ export function renderNovelAssetsScan(host, {
       el("div", { class: "row nsas-scan-row" },
         scopeSel,
         st.scope === "volume" ? volSel : null,
-        st.scope === "range" ? el("div", { class: "row", style: { gap: "4px", alignItems: "center", fontSize: "12px" } }, "第", fromIn, "至", toIn, "章") : null,
+        chooseBtn, useCurrent,
         srcSel,
         el("button", { type: "button", class: "btn btn-sm nsas-options-toggle", "aria-expanded": String(showOptions),
           onClick: e => {
@@ -459,7 +503,7 @@ export function renderNovelAssetsScan(host, {
               disabled: st.stopping,
               onClick: () => void stopScan(),
             }, st.stopping ? "终止中…" : "⏹ 终止扫描")
-          : el("button", { type: "button", class: "btn btn-primary", disabled: flatChapters.length === 0, onClick: () => void startScan() }, "✨ 开始通盘扫描"),
+          : el("button", { type: "button", class: "btn btn-primary", disabled: flatChapters.length === 0, onClick: () => void startScan() }, st.scope === "range" ? `开始盘点（${st.chapterKeys.length} 章）` : "✨ 开始通盘扫描"),
 
       )
     );
@@ -482,13 +526,50 @@ export function renderNovelAssetsScan(host, {
     }, st.worldSetting);
     worldTa.addEventListener("input", () => { st.worldSetting = worldTa.value; });
 
+    const artBibleBtn = el("button", {
+      type: "button",
+      class: "pc-link-btn",
+      style: { fontSize: "11.5px" },
+      title: "默认在首次改写/盘点时自动生成；需要重新校准全书色板、材质与禁忌时可点此刷新",
+      onClick: async (e) => {
+        const b = e.currentTarget;
+        const origTxt = b.textContent;
+        b.disabled = true;
+        b.textContent = "⏳ 刷新中…";
+        try {
+          const res = await api("POST", "/api/novel-studio/art-bible/generate", {
+            dir: projectDir,
+            modelRef: st.modelRef || "",
+          });
+          if (res?.genre) st.genre = res.genre;
+          if (res?.eraSpec) st.eraSpec = res.eraSpec;
+          if (res?.worldSetting) st.worldSetting = res.worldSetting;
+          if (manifest && typeof manifest === "object") {
+            manifest.genre = st.genre;
+            manifest.eraSpec = st.eraSpec;
+            manifest.worldSetting = st.worldSetting;
+          }
+          paint();
+          toast(`✓ 已刷新全书美术圣经（抽样 ${res?.sampledCount || 0} 章），已同步至改写与资产库`);
+        } catch (err) {
+          toast(`刷新失败：${err?.message || "请重试"}`, { type: "error" });
+        } finally {
+          b.disabled = false;
+          b.textContent = origTxt;
+        }
+      },
+    }, "↻ 重新推导");
+
     const worldCard = el("div", { class: "nsas-card nsas-world-card" },
       el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "6px" } },
         el("div", { class: "row", style: { gap: "8px", alignItems: "baseline", flexWrap: "wrap" } },
           el("strong", { style: { fontSize: "13.5px" } }, "世界观与时代设定"),
-          el("span", { class: "muted", style: { fontSize: "11.5px" } }, "盘点后同步到资产库")
+          el("span", { class: "muted", style: { fontSize: "11.5px" } }, "首次改写/盘点时自动生成，并同步至资产库")
         ),
-        worldAuto.status
+        el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+          artBibleBtn,
+          worldAuto.status
+        )
       ),
       el("div", { class: "nsas-preset-row" },
         ...WORLD_PRESETS.map((wp) => el("button", {

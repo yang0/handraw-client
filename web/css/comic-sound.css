@@ -21,17 +21,57 @@
 .cs-row .select, .cs-panel .input { width: 100%; min-width: 0; }
 .cs-summary { padding: 10px 13px; flex-wrap: wrap; background: #f6efe2; border-radius: 8px 11px 7px 10px; }
 .cs-summary strong { font-size: 16px; }
-.cs-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.cs-presets .cs-preset {
-  height: auto; min-height: 43px; white-space: normal;
-  font-size: 13px; justify-content: flex-start; gap: 8px; border-radius: 9px 7px 10px 8px;
+.cs-settings .cs-row[hidden] { display: none; }
+.cs-settings .cs-row + .cs-row { margin-top: 8px; }
+.ak-cs-center .cs-editor {
+  align-self: center; width: min(100%, 590px); box-sizing: border-box;
+  margin-block: auto; padding: clamp(16px, 2.4vw, 30px);
+  border: 1px solid #dfcbb6; border-radius: 16px 13px 18px 12px;
+  background: #fffdf8; box-shadow: 2px 4px 0 #b48a6030;
 }
-.cs-preset::before {
-  content: ""; display: block; width: 12px; height: 12px; flex: 0 0 12px; border: 1px solid #ac9683;
-  border-radius: 52% 47% 48% 53%; box-sizing: border-box;
+.cs-editor .cs-identity {
+  padding-bottom: 16px; margin-bottom: 4px;
+  border-bottom: 1px dashed #d7bfa9;
 }
-.cs-presets .cs-preset[aria-pressed=true] { background: #fff1e6; border-color: #ba5034; color: #953d24; }
-.cs-preset[aria-pressed=true]::before { background: #bc5136; border-color: #bc5136; box-shadow: inset 0 0 0 2px #fff1e6; }
+.cs-editor h3 { margin: 0 0 4px; font: 700 21px/1.5 "Songti SC","STSong",serif; overflow-wrap: anywhere; }
+.cs-editor .cs-mode { background: transparent; border: none; box-shadow: none; color: #aa432b; }
+.cs-editor .textarea { width: 100%; line-height: 1.7; resize: vertical; min-height: 72px; }
+.cs-editor .btn-primary { min-width: 94px; }
+.cs-editor .cs-wave { display: flex; align-items: center; gap: 3px; padding-inline: 5px; transform: rotate(-4deg); }
+.cs-editor .cs-wave i { display: block; width: 3px; background: #bb5036; border-radius: 60% 35% 64% 30%; }
+.cs-editor .cs-settings { padding-top: 12px; border-top: 1px dashed #e5d6c6; }
+.cs-editor .cs-voice-label, .cs-editor .cs-receipt {
+  display: flex; align-items: center; gap: 8px;
+}
+.cs-editor .btn.cs-wand {
+  display: grid; place-items: center; width: 30px; height: 29px; padding: 0;
+  color: #ae4026; background: #fff0df; border: 1px solid #eac4a4;
+  border-radius: 9px 7px 10px 7px; box-shadow: 1px 2px 0 #ae402616;
+}
+.cs-wand svg { width: 19px; height: 19px; }
+.cs-editor .btn.cs-wand:is(:hover, [aria-expanded=true]) { color: #fffcf6; background: #b44830; border-color: #a83e28; }
+.cs-editor .cs-designer {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px;
+  padding: 6px; background: #fff3e6; border: 1px solid #e9c6a8; border-radius: 12px 9px 12px 10px;
+}
+.cs-editor .cs-designer:focus-within { border-color: #ce8164; box-shadow: 0 0 0 3px #be513413; }
+.cs-editor .cs-designer input.input {
+  min-width: 0; width: 100%; background: transparent; border: 0; box-shadow: none;
+  padding: 6px; font-size: 13px;
+}
+.cs-editor .cs-designer .btn { min-width: 0; padding: 6px 12px; }
+.cs-editor .cs-receipt { justify-content: flex-end; margin-top: -9px; }
+.cs-editor .cs-receipt .btn { padding: 2px 5px; font-size: 12px; }
+.cs-editor .cs-receipt:empty, .cs-editor .cs-designer[hidden], .cs-editor .cs-wand[hidden] { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .cs-designer, .cs-receipt { animation: cs-unfold .2s ease-out; }
+  .cs-wand:hover svg { transform: rotate(-12deg); transition: transform .2s ease; }
+  .cs-editor[aria-busy] .cs-wave i { animation: cs-pulse .65s ease-in-out infinite alternate; }
+  .cs-editor[aria-busy] .cs-wave i:nth-child(3n) { animation-delay: -.48s; }
+  .cs-editor[aria-busy] .cs-wave i:nth-child(3n+1) { animation-delay: -.24s; }
+}
+@keyframes cs-unfold { from { opacity: 0; transform: translateY(-5px); } }
+@keyframes cs-pulse { from { transform: scaleY(.35); } to { transform: scaleY(1.15); } }
 .cs-cast { max-height: 31vh; overflow: auto; }
 .cs-speaker { display: grid; grid-template-columns: minmax(70px, 1fr) 1.5fr auto; align-items: center; gap: 8px; padding: 8px 0; overflow-wrap: anywhere; }
 .cs-speaker + .cs-speaker { border-top: 1px dashed #e5d6c6; }
@@ -79,7 +119,7 @@
 }
 .btn.cs-launch { color: #8d3f28; border-color: #d69e82; background: #fff5ea; }
 @media (max-width: 480px) {
-  .cs-presets { grid-template-columns: 1fr; }
+  .cs-editor .cs-wave { display: none; }
   .cs-actions > small { flex-basis: 100%; }
   .comic-sound .modal-body { padding: 12px; }
 }

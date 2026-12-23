@@ -168,6 +168,9 @@ func TestNovelPromoEndToEndAnalyzeAssetSheetHybridPlanAndLongstrip(t *testing.T)
 					]
 				}`
 			case strings.Contains(sysMsg, "小说漫画推文分镜导演"):
+				if len(req.Messages) < 2 || !strings.Contains(req.Messages[len(req.Messages)-1].Content, "冷宫偏殿全场指定造型") {
+					t.Error("reader look selection missing from storyboard prompt")
+				}
 				reply = `{
 					"style": "FA-002",
 					"styleReason": "手绘水彩质感契合古风",
@@ -284,6 +287,7 @@ func TestNovelPromoEndToEndAnalyzeAssetSheetHybridPlanAndLongstrip(t *testing.T)
 	}
 	analyzeOut.Bible.Scenes[0].RefSpecs = []generateItemRef{sceneAssetOut.RefSpec}
 
+	analyzeOut.Bible.ShotLookNotes = []string{"冷宫偏殿全场指定造型：沈清秋(char_1) → 常服(look_1)"}
 	// 5. Start Novel Promo batch in plan_first + hybrid_promo mode -> pauses after hybrid storyboard planning!
 	rrStart := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/start", map[string]any{
 		"title":          "烬雪断簪录",

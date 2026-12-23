@@ -83,6 +83,8 @@ func writeAdaptationFile(projectAbs, adaptation, relPath, title, body, sourceKey
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return "", err
 	}
+	novelStudioWriteMu.Lock()
+	defer novelStudioWriteMu.Unlock()
 	meta := map[string]string{
 		"type":   "novel_adaptation",
 		"status": "rewritten",
@@ -245,6 +247,25 @@ func makeChapterTailHandoff(outline map[string]NovelOutlineEntry, prevKey, prevO
 	return strings.Join(parts, "；")
 }
 
+func (r NovelAdaptationRecipe) rewriteTarget(sourceRunes int) int {
+	// Older recipes persisted 1800 even when the user had never chosen a length.
+	if r.TargetMode == "half" || r.TargetRunes <= 0 || (r.TargetMode == "" && r.TargetRunes == 1800) {
+		return max(1, (sourceRunes+1)/2)
+	}
+	return min(30000, max(200, r.TargetRunes))
+}
+
+func (s *Server) rewriteSkillRules(r NovelAdaptationRecipe) (string, error) {
+	if r.Preset != "custom" || len(r.SkillIDs) == 0 {
+		return "", nil
+	}
+	rules, used := s.buildSkillSystemSuffix(r.SkillIDs)
+	if len(used) != len(r.SkillIDs) {
+		return "", bad("部分改写 Skill 已停用或不存在，请重新选择或移除")
+	}
+	return "请遵循以下改写 Skill 的写作规则，并保持指定的输出格式和目标字数。" + rules + "\n", nil
+}
+
 type singleRewriteOpts struct {
 	projAbs        string
 	adaptation     string
@@ -255,6 +276,7 @@ type singleRewriteOpts struct {
 	modelRef       string
 	knownRelPath   string
 	preloadedRec   *NovelAdaptationRecipe
+	skillRules     string
 	preloadedChars []NovelCharacter
 	charsLoaded    bool
 	skipAdaptScan  bool
@@ -298,6 +320,7 @@ func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleR
 	}
 
 	var srcBuf strings.Builder
+	sourceRunes := 0
 	firstTitle := ""
 	for _, k := range keys {
 		t, b, _, _, _, err := readOriginalChapterText(projAbs, k)
@@ -310,6 +333,7 @@ func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleR
 		if srcBuf.Len() > 0 {
 			srcBuf.WriteString("\n\n---\n\n")
 		}
+		sourceRunes += utf8.RuneCountInString(strings.TrimSpace(b))
 		fmt.Fprintf(&srcBuf, "【%s】\n%s", t, strings.TrimSpace(b))
 	}
 	title := firstStr(strings.TrimSpace(opts.customTitle), firstTitle, "未命名章节")
@@ -320,21 +344,21 @@ func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleR
 		origText = string(origRunes[:18000])
 	}
 
-	targetRunes := recipe.TargetRunes
-	if targetRunes <= 0 {
-		targetRunes = 1800
-	}
-	if targetRunes < 200 {
-		targetRunes = 200
-	}
-	if targetRunes > 30000 {
-		targetRunes = 30000
+	targetRunes := recipe.rewriteTarget(sourceRunes)
+	rules := opts.skillRules
+	if rules == "" {
+		var err error
+		rules, err = s.rewriteSkillRules(recipe)
+		if err != nil {
+			return "", "", "", err
+		}
 	}
 	skill := getNovelRewriteSkill(recipe.Preset)
 	effFormat := resolveEffectiveRewriteFormat(recipe.Format, recipe.FormatManual, skill)
 	var sys strings.Builder
 	sys.WriteString("你是资深小说改编与漫剧编剧。请严格按照以下内置 Skill、输出格式与改写参数，将给定原作改写为高质量中文改编稿。\n\n")
 	sys.WriteString(skill.Prompt + "\n\n")
+	sys.WriteString(rules)
 	sys.WriteString(novelRewriteFormatInstructions(effFormat) + "\n")
 	if recipe.DeAI && skill.ID != "human_fiction" {
 		sys.WriteString(novelRewriteDeAIOverlay + "\n")
@@ -591,7 +615,9 @@ func (s *Server) novelStudioRewriteOne(w http.ResponseWriter, r *http.Request) (
 	m, _ := loadNovelStudioManifest(projAbs)
 	adaptation := firstStr(strings.TrimSpace(body.Adaptation), m.ActiveAdaptation, novelStudioDefaultAdaptation)
 	if body.Recipe != nil && strings.TrimSpace(body.Recipe.Preset) != "" {
-		_ = saveAdaptationRecipe(projAbs, adaptation, *body.Recipe)
+		if err := saveAdaptationRecipe(projAbs, adaptation, *body.Recipe); err != nil {
+			return nil, err
+		}
 	}
 	started := time.Now()
 	text, handoff, savedRel, err := s.executeSingleNovelRewriteOpts(r.Context(), singleRewriteOpts{
@@ -632,7 +658,10 @@ func (s *Server) novelStudioRewriteOneStream(w http.ResponseWriter, r *http.Requ
 	m, _ := loadNovelStudioManifest(projAbs)
 	adaptation := firstStr(strings.TrimSpace(body.Adaptation), m.ActiveAdaptation, novelStudioDefaultAdaptation)
 	if body.Recipe != nil && strings.TrimSpace(body.Recipe.Preset) != "" {
-		_ = saveAdaptationRecipe(projAbs, adaptation, *body.Recipe)
+		if err := saveAdaptationRecipe(projAbs, adaptation, *body.Recipe); err != nil {
+			writeJSON(w, 400, map[string]any{"error": err.Error()})
+			return
+		}
 	}
 
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -720,10 +749,16 @@ func (s *Server) novelStudioBatchRewriteStart(_ http.ResponseWriter, r *http.Req
 	m, _ := loadNovelStudioManifest(projAbs)
 	adaptation := firstStr(strings.TrimSpace(body.Adaptation), m.ActiveAdaptation, novelStudioDefaultAdaptation)
 	if body.Recipe != nil && strings.TrimSpace(body.Recipe.Preset) != "" {
-		_ = saveAdaptationRecipe(projAbs, adaptation, *body.Recipe)
+		if err := saveAdaptationRecipe(projAbs, adaptation, *body.Recipe); err != nil {
+			return nil, err
+		}
 	}
 
 	preloadedRec := loadAdaptationRecipe(projAbs, adaptation)
+	skillRules, err := s.rewriteSkillRules(preloadedRec)
+	if err != nil {
+		return nil, err
+	}
 	preloadedChars := s.loadAssetKitCharacters(m.AssetKitID)
 	adaptMap, _ := scanAdaptationMap(projAbs, adaptation)
 	outline := loadNovelOutline(projAbs)
@@ -796,6 +831,7 @@ func (s *Server) novelStudioBatchRewriteStart(_ http.ResponseWriter, r *http.Req
 			modelRef:       body.ModelRef,
 			knownRelPath:   qi.knownRelPath,
 			preloadedRec:   &preloadedRec,
+			skillRules:     skillRules,
 			preloadedChars: preloadedChars,
 			charsLoaded:    true,
 			skipAdaptScan:  true,
@@ -817,6 +853,7 @@ func (s *Server) novelStudioBatchRewriteStart(_ http.ResponseWriter, r *http.Req
 				modelRef:       body.ModelRef,
 				knownRelPath:   qi.knownRelPath,
 				preloadedRec:   &preloadedRec,
+				skillRules:     skillRules,
 				preloadedChars: preloadedChars,
 				charsLoaded:    true,
 				skipAdaptScan:  true,

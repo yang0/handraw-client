@@ -122,15 +122,34 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
   }, previewInkIcon("arrow"));
   if (list.length > 1) {
     stageEl.append(prevBtn, nextBtn);
+    let lastPointerY = null;
+    // Show nav whenever cursor Y falls within the image band (including left/right margins),
+    // expanded to at least the centered button height so short/thin images stay easy to click.
+    const updateNavByY = (clientY) => {
+      if (clientY == null) return;
+      const stageRect = stageEl.getBoundingClientRect();
+      if (!stageRect.height) return;
+      const imgRect = imgEl.getBoundingClientRect();
+      const btnHalf = Math.max(22, (prevBtn.offsetHeight || 40) / 2);
+      const centerY = stageRect.top + stageRect.height / 2;
+      const bandTop = Math.max(stageRect.top, Math.min(imgRect.height ? imgRect.top : centerY, centerY - btnHalf));
+      const bandBottom = Math.min(stageRect.bottom, Math.max(imgRect.height ? imgRect.bottom : centerY, centerY + btnHalf));
+      stageEl.classList.toggle("show-nav", clientY >= bandTop && clientY <= bandBottom);
+    };
+    const onPointer = (e) => {
+      lastPointerY = e.clientY;
+      updateNavByY(lastPointerY);
+    };
+    stageEl.addEventListener("pointerenter", onPointer);
+    stageEl.addEventListener("pointermove", onPointer);
+    stageEl.addEventListener("pointerleave", () => {
+      lastPointerY = null;
+      stageEl.classList.remove("show-nav");
+    });
+    imgEl.addEventListener("load", () => {
+      if (lastPointerY !== null) updateNavByY(lastPointerY);
+    });
   }
-
-  function placeArrows() {
-    if (list.length < 2) return;
-    stageEl.style.setProperty("--lb-half", `${imgEl.offsetWidth * scale / 2}px`);
-    stageEl.style.setProperty("--lb-pan", `${tx}px`);
-  }
-  const sizeObserver = new ResizeObserver(placeArrows);
-  sizeObserver.observe(imgEl);
 
   function computeOneToOneScale() {
     const natW = imgEl.naturalWidth || 0;
@@ -152,7 +171,6 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
     }
     imgEl.style.transform = `translate3d(${Math.round(tx)}px, ${Math.round(ty)}px, 0) scale(${scale})`;
     stageEl.classList.toggle("is-zoomed", scale > 1);
-    placeArrows();
     zoomLabelEl.textContent = scale <= 1 ? "适应" : `${Math.round(scale * 100)}%`;
     fitBtn.disabled = scale <= 1;
     oneToOneBtn.classList.toggle("is-active", scale > 1);
@@ -454,7 +472,6 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
     hideHeader: true,
     hideFooter: true,
     onClose: () => {
-      sizeObserver.disconnect();
       window.removeEventListener("keydown", onKeyDown, true);
     },
   });

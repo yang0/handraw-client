@@ -237,6 +237,7 @@ type SlideOnScreenDialogue struct {
 }
 
 type BatchSlidePlan struct {
+	Locked              bool                    `json:"locked,omitempty"`              // reviewer locked this slide against partial replan / batch patch (#835)
 	ThemeEdited         bool                    `json:"themeEdited,omitempty"`         // reviewer's per-slide text takes precedence over the manuscript
 	PromptOverride      string                  `json:"promptOverride,omitempty"`      // user-edited composition, independent of the script and theme
 	SkipAutoSceneAnchor bool                    `json:"skipAutoSceneAnchor,omitempty"` // user took over scene text inline (#828)
@@ -484,12 +485,100 @@ type NovelAutopilotConfig struct {
 	LastSliceLabel        string `json:"lastSliceLabel,omitempty"`
 }
 
+// StoryboardStrategy captures user-controlled storyboard planning parameters
+// shared across beginner presets and the advanced collapsible strategy drawer (#835).
+type StoryboardStrategy struct {
+	PresetID         string `json:"presetId,omitempty"`         // standard | fast_hook | cinematic | pure_comic | custom
+	TargetImageCount int    `json:"targetImageCount,omitempty"` // 0 = follow episode/auto; 1..20 = override
+	TextDensity      string `json:"textDensity,omitempty"`      // "" | none | minimal | full
+	ShotBias         string `json:"shotBias,omitempty"`         // "" | balanced | closeup | wide
+	Direction        string `json:"direction,omitempty"`        // one-line director intent used on initial batch start (#835)
+	GlobalPromptRule string `json:"globalPromptRule,omitempty"` // global visual/lighting/atmosphere directive injected into every slide
+	AvoidRule        string `json:"avoidRule,omitempty"`        // global forbidden/negative rules
+	CustomSystemHint string `json:"customSystemHint,omitempty"` // optional advanced director rule appended before JSON guardrails
+}
+
+func NormalizeStoryboardStrategy(in *StoryboardStrategy) *StoryboardStrategy {
+	if in == nil {
+		return nil
+	}
+	out := &StoryboardStrategy{
+		PresetID:         strings.TrimSpace(in.PresetID),
+		TargetImageCount: in.TargetImageCount,
+		Direction:        strings.TrimSpace(in.Direction),
+		GlobalPromptRule: strings.TrimSpace(in.GlobalPromptRule),
+		AvoidRule:        strings.TrimSpace(in.AvoidRule),
+		CustomSystemHint: strings.TrimSpace(in.CustomSystemHint),
+	}
+	if out.TargetImageCount < 0 {
+		out.TargetImageCount = 0
+	} else if out.TargetImageCount > 20 {
+		out.TargetImageCount = 20
+	}
+	switch strings.ToLower(strings.TrimSpace(in.TextDensity)) {
+	case "none", "minimal", "full":
+		out.TextDensity = strings.ToLower(strings.TrimSpace(in.TextDensity))
+	}
+	switch strings.ToLower(strings.TrimSpace(in.ShotBias)) {
+	case "balanced", "closeup", "wide":
+		out.ShotBias = strings.ToLower(strings.TrimSpace(in.ShotBias))
+	}
+	if out.PresetID == "" && out.TargetImageCount == 0 && out.TextDensity == "" && out.ShotBias == "" &&
+		out.Direction == "" && out.GlobalPromptRule == "" && out.AvoidRule == "" && out.CustomSystemHint == "" {
+		return nil
+	}
+	return out
+}
+
+// buildStoryboardStrategyPromptBlock converts structured StoryboardStrategy rules
+// into concise, high-priority director instructions for the planning LLM (#835).
+func buildStoryboardStrategyPromptBlock(st *StoryboardStrategy) string {
+	norm := NormalizeStoryboardStrategy(st)
+	if norm == nil {
+		return ""
+	}
+	var lines []string
+	switch norm.TextDensity {
+	case "none":
+		lines = append(lines, "- **画面文字密度（纯画面无字）**：严禁在画面中安排对话气泡、旁白文字框或大字标题，全部通过纯视觉动作、表情与构图讲故事（onScreenDialogues 留空）。")
+	case "minimal":
+		lines = append(lines, "- **画面文字密度（精简气泡）**：以视觉画面为主导，单页最多 1 句高冲击短台词气泡（≤ 12 字）或 1 个音效拟声词，严禁堆砌长段解说文字。")
+	case "full":
+		lines = append(lines, "- **画面文字密度（完整对白+旁白）**：允许在画面合理留白处安排清晰的对白气泡与简短叙事旁白，完整传达关键台词与内心独白。")
+	}
+	switch norm.ShotBias {
+	case "closeup":
+		lines = append(lines, "- **镜头景别倾向（多特写重情绪）**：高潮与心理转折页优先安排面部近景/大特写、眼神光影与手部微动作细节，强化情绪张力。")
+	case "wide":
+		lines = append(lines, "- **镜头景别倾向（多全景重氛围）**：多安排环境全景、空间纵深与光影构图，让角色置身于有故事感的场景氛围中，留足电影感呼吸空间。")
+	case "balanced":
+		lines = append(lines, "- **镜头景别倾向（景别均衡）**：远景建置环境、中景推进互动、近景特写放大情绪高点，相邻镜头景别交替变化。")
+	}
+	if norm.Direction != "" {
+		lines = append(lines, "- **本次导演意图**："+norm.Direction)
+	}
+	if norm.GlobalPromptRule != "" {
+		lines = append(lines, "- **全局视觉/光影/叙事统一定调（每镜必须贯彻）**："+norm.GlobalPromptRule)
+	}
+	if norm.AvoidRule != "" {
+		lines = append(lines, "- **全局避坑与禁止项（严格回避）**："+norm.AvoidRule)
+	}
+	if norm.CustomSystemHint != "" {
+		lines = append(lines, "- **导演附加分镜规则**："+norm.CustomSystemHint)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "\n【用户自定义分镜策略（高优先级，在不破坏 JSON 格式与单镜自包含铁律的前提下严格执行）】\n" + strings.Join(lines, "\n") + "\n"
+}
+
 type XHSBatchDoc struct {
-	ID                string                `json:"id"`
-	Title             string                `json:"title"`
-	WorkflowKind      string                `json:"workflowKind,omitempty"`   // xhs_batch (default) | novel_promo (#310)
-	FormatStrategy       string                `json:"formatStrategy,omitempty"`       // hybrid_promo | comic_storyboard | social_story_cards | infographic_decode | single_layout | custom (#310, #830)
+	ID                   string                `json:"id"`
+	Title                string                `json:"title"`
+	WorkflowKind         string                `json:"workflowKind,omitempty"`   // xhs_batch (default) | novel_promo (#310)
+	FormatStrategy       string                `json:"formatStrategy,omitempty"` // hybrid_promo | comic_storyboard | social_story_cards | infographic_decode | single_layout | custom (#310, #830)
 	CustomLayoutStrategy *CustomLayoutStrategy `json:"customLayoutStrategy,omitempty"` // user-defined pool/slots/sequence layout choreography (#830)
+	StoryboardStrategy   *StoryboardStrategy   `json:"storyboardStrategy,omitempty"`   // user progressive storyboard controls (#835)
 	NovelBible        *NovelBible           `json:"novelBible,omitempty"`     // world consistency bible (#310)
 	CanvasID          string                `json:"canvasId,omitempty"`
 	NodeID            string                `json:"nodeId,omitempty"`
@@ -1506,6 +1595,142 @@ func ensureNovelSlideHasCharacter(sl *BatchSlidePlan, bible *NovelBible, neighbo
 	}
 	// 4. Fallback to the first character in the bible (protagonist).
 	pick(bible.Characters[0].ID)
+}
+
+var (
+	rePastRecallCue = regexp.MustCompile(`(?:那时|当时|彼时|当年|昔日|曾经|从前|以前|那晚|那夜|此前|先前|年幼时|小时候|幼时|[\p{Han}]{1,4}时)[^。！？；\n]{0,14}(?:伤|血|战损|穿着|披着|戴着|负伤|受伤|重伤)`)
+	reLookSwitchCue = regexp.MustCompile(`换上|换了|换回|换穿|换下|换掉|脱下|脱去|褪下|卸下|卸去|卸甲|穿上|披上|罩上|套上|戴上|摘下|揭下|蒙面|易容|伪装|乔装|变装|变身|化形|染血|溅血|血污|浑身是血|满身是血|负伤|重伤|吐血|撕裂|破损|淋雨|湿透`)
+)
+
+func slideHasExplicitLookSwitchCue(sl BatchSlidePlan) bool {
+	var parts []string
+	if t := strings.TrimSpace(sl.Theme); t != "" {
+		parts = append(parts, t)
+	}
+	if t := strings.TrimSpace(sl.Title); t != "" {
+		parts = append(parts, t)
+	}
+	for _, d := range sl.OnScreenDialogues {
+		if l := strings.TrimSpace(d.Line); l != "" {
+			parts = append(parts, l)
+		}
+	}
+	cleaned := rePastRecallCue.ReplaceAllString(strings.Join(parts, "\n"), " ")
+	return reLookSwitchCue.MatchString(cleaned)
+}
+
+// stabilizeIntraSceneLooks eliminates isolated A -> B -> A mid-scene look flickers
+// caused by stray keyword guesses while preserving genuine mid-scene transitions
+// (e.g. A -> A -> B -> B, explicit costume/injury cues, [用户指定], or LookDirectives) (#831).
+func stabilizeIntraSceneLooks(slides []BatchSlidePlan, bible *NovelBible) {
+	if len(slides) < 3 || bible == nil || len(bible.Characters) == 0 {
+		return
+	}
+	protectedCharLook := map[string]bool{}
+	protectedChar := map[string]bool{}
+	for _, note := range bible.ShotLookNotes {
+		if !strings.Contains(note, "[用户指定]") {
+			continue
+		}
+		for _, ch := range bible.Characters {
+			if ch.ID != "" && strings.Contains(note, "("+ch.ID+")") {
+				for _, lk := range ch.Looks {
+					if lk.ID != "" && strings.Contains(note, "("+lk.ID+")") {
+						protectedCharLook[ch.ID+"|"+lk.ID] = true
+					}
+				}
+			}
+		}
+	}
+	for _, d := range bible.LookDirectives {
+		if strings.TrimSpace(d.SwitchToLookID) != "" || strings.TrimSpace(d.SwitchTrigger) != "" {
+			if cid := strings.TrimSpace(d.CharacterID); cid != "" {
+				protectedChar[cid] = true
+			}
+		}
+	}
+
+	// Process each contiguous run sharing the same non-empty sceneId.
+	for start := 0; start < len(slides); {
+		sid := strings.TrimSpace(slides[start].SceneID)
+		end := start + 1
+		if sid != "" {
+			for end < len(slides) && strings.EqualFold(strings.TrimSpace(slides[end].SceneID), sid) {
+				end++
+			}
+		}
+		if sid == "" || end-start < 3 {
+			start = end
+			continue
+		}
+		for _, ch := range bible.Characters {
+			if len(ch.Looks) <= 1 || protectedChar[ch.ID] {
+				continue
+			}
+			defaultLookID := resolveCharacterLookForSlide(ch, BatchSlidePlan{}, nil).ID
+			type app struct {
+				slideIdx int
+				lookID   string
+			}
+			var seq []app
+			for i := start; i < end; i++ {
+				present := false
+				for _, cid := range slides[i].CharacterIDs {
+					if strings.EqualFold(strings.TrimSpace(cid), ch.ID) {
+						present = true
+						break
+					}
+				}
+				if !present {
+					continue
+				}
+				seq = append(seq, app{
+					slideIdx: i,
+					lookID:   resolveCharacterLookForSlide(ch, slides[i], nil).ID,
+				})
+			}
+			if len(seq) < 3 {
+				continue
+			}
+			for pass := 0; pass < 2; pass++ {
+				changed := false
+				for k := 1; k < len(seq)-1; k++ {
+					prevL := seq[k-1].lookID
+					curL := seq[k].lookID
+					nextL := seq[k+1].lookID
+					if prevL == "" || prevL != nextL || curL == prevL {
+						continue
+					}
+					if protectedCharLook[ch.ID+"|"+curL] {
+						continue
+					}
+					if slideHasExplicitLookSwitchCue(slides[seq[k].slideIdx]) {
+						continue
+					}
+					seq[k].lookID = prevL
+					sl := &slides[seq[k].slideIdx]
+					if strings.EqualFold(prevL, defaultLookID) {
+						if len(sl.CharacterLooks) > 0 {
+							delete(sl.CharacterLooks, ch.ID)
+							if len(sl.CharacterLooks) == 0 {
+								sl.CharacterLooks = nil
+							}
+						}
+					} else {
+						if sl.CharacterLooks == nil {
+							sl.CharacterLooks = map[string]string{}
+						}
+						sl.CharacterLooks[ch.ID] = prevL
+					}
+					changed = true
+				}
+				if !changed {
+					break
+				}
+			}
+		}
+		start = end
+	}
 }
 
 func cleanPersonaRefSpecs(specs []generateItemRef, fallbackNote string) []generateItemRef {

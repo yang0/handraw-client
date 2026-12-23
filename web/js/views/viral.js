@@ -4,7 +4,7 @@ import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { openClipperSetupModal } from "./inspirations.js";
 import { BALANCE_UPDATED_EVENT, openWallet } from "../economy.js";
-import { createHotRanksController, createTopicSearchController, openCloudBillingHistoryModal, openCloudSyncConfirmModal, renderCloudAccountSearchPane, resolveExternalPostLink, triggerCloudPostDetailWithConfirm } from "./viral_cloud.js";
+import { createCloudArchiveController, createHotRanksController, createTopicSearchController, openCloudBillingHistoryModal, openCloudSyncConfirmModal, renderCloudAccountSearchPane, resolveExternalPostLink, triggerCloudPostDetailWithConfirm } from "./viral_cloud.js";
 
 const PLATFORM_META = {
   douyin: { label: "抖音", short: "抖音", tone: "dy" },
@@ -575,6 +575,7 @@ export async function renderViral(root, ctx) {
     // Vault state
     vaultItems: [],
     vaultTotal: 0,
+    archiveCount: 0,
     vaultPlatformCounts: {},
     vaultPlatform: prevState.vaultPlatform || "all",
     vaultSort: prevState.vaultSort || "latest", // latest | likes | heat
@@ -762,6 +763,25 @@ export async function renderViral(root, ctx) {
   };
   const hotRanksCtrl = createHotRanksController(cloudCardCallbacks);
   const topicSearchCtrl = createTopicSearchController(cloudCardCallbacks);
+  const archiveCtrl = createCloudArchiveController({
+    ...cloudCardCallbacks,
+    onCountChange: (n) => {
+      if (state.archiveCount !== n) {
+        state.archiveCount = n;
+        if (root.isConnected) updateHeader();
+      }
+    },
+  });
+  const openBillingWithArchive = (opts = {}) => openCloudBillingHistoryModal({
+    ...opts,
+    onOpenInArchive: ({ cacheKey, requestId }) => {
+      state.tab = "archive";
+      updateHeader();
+      renderBody();
+      archiveCtrl.openSnapshot(bodyEl, { cacheKey, requestId });
+    },
+  });
+  void archiveCtrl.preloadCount();
 
   // #607: Refresh hot-rank & topic-search quotes when balance updates or when
   // returning to the desktop window after recharging on the website.
@@ -774,6 +794,7 @@ export async function renderViral(root, ctx) {
     }
     hotRanksCtrl.onBalanceRefresh({ force: true });
     topicSearchCtrl.onBalanceRefresh({ force: true });
+    archiveCtrl.onBalanceRefresh();
   };
   const onViralWindowFocus = () => {
     if (!root.isConnected) {
@@ -786,6 +807,7 @@ export async function renderViral(root, ctx) {
     lastViralFocusQuoteAt = now;
     hotRanksCtrl.onBalanceRefresh({ force: false });
     topicSearchCtrl.onBalanceRefresh({ force: false });
+    archiveCtrl.onBalanceRefresh();
   };
   window.addEventListener(BALANCE_UPDATED_EVENT, onViralBalanceUpdated);
   window.addEventListener("focus", onViralWindowFocus);
@@ -2913,6 +2935,7 @@ export async function renderViral(root, ctx) {
       mkTab("radar", "对标雷达", unreadCount, unreadCount > 0),
       mkTab("topic", "🔍 关键词选题", 0),
       mkTab("ranks", "🏆 热门榜单", 0),
+      mkTab("archive", "🗂 已购档案", state.archiveCount),
       mkTab("vault", "我的爆款库", state.vaultTotal)
     );
 
@@ -2935,7 +2958,7 @@ export async function renderViral(root, ctx) {
           type: "button",
           class: "btn btn-sm",
           title: "查看云端雷达与爆款榜单计费明细",
-          onClick: () => openCloudBillingHistoryModal(),
+          onClick: () => openBillingWithArchive(),
         }, "🧾 计费明细"),
         el("button", {
           type: "button",
@@ -2959,8 +2982,14 @@ export async function renderViral(root, ctx) {
         el("button", {
           type: "button",
           class: "btn btn-sm",
+          title: "查看 180 天内已买过的所有红狐榜单与选题档案",
+          onClick: () => { state.tab = "archive"; updateHeader(); renderBody(); },
+        }, "🗂 已购档案"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
           title: "查看爆款选题、榜单与云端查询计费明细",
-          onClick: () => openCloudBillingHistoryModal(),
+          onClick: () => openBillingWithArchive(),
         }, "🧾 计费明细"),
         el("button", {
           type: "button",
@@ -2974,8 +3003,14 @@ export async function renderViral(root, ctx) {
         el("button", {
           type: "button",
           class: "btn btn-sm",
+          title: "查看 180 天内已买过的所有红狐榜单与选题档案",
+          onClick: () => { state.tab = "archive"; updateHeader(); renderBody(); },
+        }, "🗂 已购档案"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
           title: "查看爆款榜单与公众号/视频号云端查询计费明细",
-          onClick: () => openCloudBillingHistoryModal(),
+          onClick: () => openBillingWithArchive(),
         }, "🧾 计费明细"),
         el("button", {
           type: "button",
@@ -2983,6 +3018,21 @@ export async function renderViral(root, ctx) {
           title: "重新拉取最新榜单目录与状态",
           onClick: () => hotRanksCtrl.refresh(bodyEl),
         }, "↻ 刷新目录")
+      );
+    } else if (state.tab === "archive") {
+      headActions.append(
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "查看爆款数据计费明细",
+          onClick: () => openBillingWithArchive(),
+        }, "🧾 计费明细"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "同步当前账号近 180 天云端归档记录",
+          onClick: () => archiveCtrl.refresh(bodyEl, { syncCloud: true }),
+        }, "☁ 同步云端")
       );
     } else {
       headActions.append(
@@ -3077,6 +3127,8 @@ export async function renderViral(root, ctx) {
       topicSearchCtrl.mount(bodyEl);
     } else if (state.tab === "ranks") {
       hotRanksCtrl.mount(bodyEl);
+    } else if (state.tab === "archive") {
+      archiveCtrl.mount(bodyEl);
     } else {
       renderVaultTab();
     }
@@ -5135,7 +5187,7 @@ export async function renderViral(root, ctx) {
         renderCloudAccountSearchPane(cloudHost, modalFoot, {
           groupInput: groupIn,
           initialPlatform,
-          openBillingHistory: openCloudBillingHistoryModal,
+          openBillingHistory: openBillingWithArchive,
           onAccountAdded: async () => {
             await loadRadarOverview();
             if (state.tab === "radar") renderBody();

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/jobs"
 	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/store"
@@ -326,5 +327,30 @@ func TestCanvasProjectDirStorageAndReveal(t *testing.T) {
 	h.ServeHTTP(rrImg, reqImg)
 	if rrImg.Code != 200 {
 		t.Fatalf("expected 200 serving image from CanvasProjectDir, got %d", rrImg.Code)
+	}
+
+	// Reveal also supports asset kits, secondary canvas dirs, and rejects internal dot dirs (#694).
+	kitImgDir := filepath.Join(appdir.AssetKits(), "kit_demo", "chars")
+	if err := os.MkdirAll(kitImgDir, 0o755); err != nil {
+		t.Fatalf("mkdir asset kit dir: %v", err)
+	}
+	kitImg := filepath.Join(kitImgDir, "lead.png")
+	if err := os.WriteFile(kitImg, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, 0o644); err != nil {
+		t.Fatalf("write asset kit img: %v", err)
+	}
+	recHost.openedPath = ""
+	rrKit := doReq(t, h, srv.Token, http.MethodPost, "/api/works/reveal-dir", map[string]any{
+		"path": kitImg,
+	})
+	if rrKit.Code != 200 || !sameCleanPath(recHost.openedPath, kitImg) {
+		t.Fatalf("expected reveal-dir for asset kit path %q to succeed, got code=%d opened=%q body=%s", kitImg, rrKit.Code, recHost.openedPath, rrKit.Body.String())
+	}
+
+	recHost.openedPath = ""
+	rrDot := doReq(t, h, srv.Token, http.MethodPost, "/api/works/reveal-dir", map[string]any{
+		"path": filepath.Join(appdir.AssetKits(), "kit_demo", ".trash", "old.png"),
+	})
+	if rrDot.Code != 400 || recHost.openedPath != "" {
+		t.Fatalf("expected 400 for hidden dot dir inside asset kits, got code=%d opened=%q", rrDot.Code, recHost.openedPath)
 	}
 }

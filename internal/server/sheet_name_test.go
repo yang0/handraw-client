@@ -27,7 +27,9 @@ func TestCastingSheetNameScope(t *testing.T) {
 		want              bool
 	}{
 		{"character", "蓝衣，四视图", "夜行装", true},
+		{"character", "短发", "年龄素模", true},
 		{"character", "日常装", "常态", false},
+		{"character", "不画四视图", "基准素模", false},
 		{"scene", "四视图", "庭院", false},
 		{"prop", "四视图", "宝剑", false},
 	} {

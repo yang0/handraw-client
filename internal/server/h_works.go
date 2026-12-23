@@ -23,7 +23,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/jobs"
+	"github.com/yang0/handraw-client/internal/profile"
+	"github.com/yang0/handraw-client/internal/resources"
 	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/site"
 	"github.com/yang0/handraw-client/internal/store"
@@ -892,11 +895,97 @@ func pathWithinRoot(root, clean string) (string, bool) {
 		return "", false
 	}
 	rClean := filepath.Clean(root)
-	rel, err := filepath.Rel(rClean, clean)
+	if abs, err := filepath.Abs(rClean); err == nil {
+		rClean = abs
+	}
+	cClean := filepath.Clean(clean)
+	if abs, err := filepath.Abs(cClean); err == nil {
+		cClean = abs
+	}
+	rel, err := filepath.Rel(rClean, cClean)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return "", false
 	}
 	return rel, true
+}
+
+func (s *Server) revealAllowedRoots() []string {
+	st := settings.Get()
+	roots := make([]string, 0, 16)
+	seen := make(map[string]struct{}, 16)
+	add := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		clean := filepath.Clean(trimmed)
+		if abs, err := filepath.Abs(clean); err == nil {
+			clean = abs
+		}
+		key := strings.ToLower(clean)
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		roots = append(roots, clean)
+	}
+	add(st.WorksDir)
+	for _, ld := range st.LegacyWorksDirs {
+		add(ld)
+	}
+	if canvasRoot, hasCustom := canvasProjectRoot(st); hasCustom {
+		add(canvasRoot)
+	}
+	for _, pd := range st.CanvasProjectDirs {
+		add(pd)
+	}
+	add(st.NovelProjectDir)
+	for _, nd := range st.NovelProjectDirs {
+		add(nd)
+	}
+	add(st.ArticleVaultDir)
+	for _, ad := range st.ArticleVaultDirs {
+		add(ad)
+	}
+	add(appdir.AssetKits())
+	add(appdir.Library())
+	add(appdir.Galleries())
+	add(appdir.ViralMedia())
+	add(appdir.ViralSources())
+	add(appdir.Resources())
+	add(appdir.Cache())
+	if tk := profile.TukuDir(); tk != "" {
+		add(tk)
+	}
+	if s != nil && s.PackDir != "" {
+		add(s.PackDir)
+	}
+	if cur := resources.Current(); cur != nil && cur.ImageRoot != "" {
+		add(cur.ImageRoot)
+	}
+	return roots
+}
+
+func (s *Server) matchAllowedRevealPath(p string) (matchedRoot string, matchedRel string, clean string, isDotDir bool) {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return "", "", "", false
+	}
+	clean = filepath.Clean(trimmed)
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
+	for _, root := range s.revealAllowedRoots() {
+		if rel, ok := pathWithinRoot(root, clean); ok {
+			for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+				if strings.HasPrefix(seg, ".") && seg != "." {
+					return root, rel, clean, true
+				}
+			}
+			return root, rel, clean, false
+		}
+	}
+	return "", "", clean, false
 }
 
 func (s *Server) workReveal(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -909,37 +998,15 @@ func (s *Server) workReveal(w http.ResponseWriter, r *http.Request) (any, error)
 	}
 	_ = decode(r, &body)
 	target := run.Dir
-	if p := strings.TrimSpace(body.Path); p != "" {
-		clean := filepath.Clean(p)
-		st := settings.Get()
-		_, inWorks := pathWithinRoot(st.WorksDir, clean)
-		_, inCanvas := pathWithinRoot(st.CanvasProjectDir, clean)
-		if !inCanvas {
-			for _, pd := range st.CanvasProjectDirs {
-				if _, ok := pathWithinRoot(pd, clean); ok {
-					inCanvas = true
-					break
-				}
-			}
-		}
-		if !inWorks && !inCanvas {
-			for _, ld := range st.LegacyWorksDirs {
-				if _, ok := pathWithinRoot(ld, clean); ok {
-					inWorks = true
-					break
-				}
-			}
-		}
-		if inWorks || inCanvas {
-			if _, stErr := os.Stat(clean); stErr == nil {
-				target = clean
-			}
+	if matchedRoot, _, clean, isDotDir := s.matchAllowedRevealPath(body.Path); matchedRoot != "" && !isDotDir {
+		if _, stErr := os.Stat(clean); stErr == nil {
+			target = clean
 		}
 	}
 	return map[string]any{"ok": true, "path": target}, s.Host.OpenPath(target)
 }
 
-// workRevealDir opens a workflow, canvas project, or studio directory (#263, #461).
+// workRevealDir opens a workflow, asset kit, canvas project, or studio directory (#263, #461, #694).
 // Rejects any path escaping allowed roots or targeting internal dot directories.
 func (s *Server) workRevealDir(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
@@ -953,7 +1020,7 @@ func (s *Server) workRevealDir(w http.ResponseWriter, r *http.Request) (any, err
 	}
 	st := settings.Get()
 	worksRoot := filepath.Clean(st.WorksDir)
-	canvasRoot, hasCustomCanvasRoot := canvasProjectRoot(st)
+	canvasRoot, _ := canvasProjectRoot(st)
 	isCanvasScope := strings.EqualFold(strings.TrimSpace(body.Scope), "canvas")
 
 	activeRoot := worksRoot
@@ -978,25 +1045,12 @@ func (s *Server) workRevealDir(w http.ResponseWriter, r *http.Request) (any, err
 			target = filepath.Join(worksRoot, cleanRel)
 		}
 	} else if p := strings.TrimSpace(body.Path); p != "" {
-		clean := filepath.Clean(p)
-		matchedRel := ""
-		matchedRoot := ""
-		if rel, ok := pathWithinRoot(worksRoot, clean); ok {
-			matchedRel = rel
-			matchedRoot = worksRoot
-		} else if hasCustomCanvasRoot {
-			if rel, ok := pathWithinRoot(canvasRoot, clean); ok {
-				matchedRel = rel
-				matchedRoot = canvasRoot
-			}
-		}
+		matchedRoot, _, clean, isDotDir := s.matchAllowedRevealPath(p)
 		if matchedRoot == "" {
-			return nil, bad("只允许打开作品存储目录或画布项目目录内的文件夹")
+			return nil, bad("只允许打开手绘风存储目录或项目目录内的文件夹")
 		}
-		for _, seg := range strings.Split(filepath.ToSlash(matchedRel), "/") {
-			if strings.HasPrefix(seg, ".") && seg != "." {
-				return nil, bad("不允许打开内部隐藏目录")
-			}
+		if isDotDir {
+			return nil, bad("不允许打开内部隐藏目录")
 		}
 		activeRoot = matchedRoot
 		target = clean

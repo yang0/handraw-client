@@ -3,6 +3,7 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"mime/multipart"
@@ -103,9 +104,12 @@ func TestAssetKitLifecycleAndDirectDeletion(t *testing.T) {
 	if rrNewLook.Code != http.StatusOK {
 		t.Fatalf("add new_look failed: %d %s", rrNewLook.Code, rrNewLook.Body.String())
 	}
+	kitRes = struct {
+		Kit AssetKit `json:"kit"`
+	}{}
 	_ = json.Unmarshal(rrNewLook.Body.Bytes(), &kitRes)
-	if len(kitRes.Kit.Characters[0].Looks) != 2 || kitRes.Kit.Characters[0].Looks[1].StyleID != "AN-008" {
-		t.Fatalf("expected 2 looks with second style AN-008, got %+v", kitRes.Kit.Characters[0].Looks)
+	if len(kitRes.Kit.Characters[0].Looks) != 3 || !kitRes.Kit.Characters[0].Looks[0].IsBaseModel || kitRes.Kit.Characters[0].Looks[2].StyleID != "AN-008" {
+		t.Fatalf("expected 3 looks (base model + 2 outfits) with AN-008, got %+v", kitRes.Kit.Characters[0].Looks)
 	}
 
 	// 4. Switch kit default style without clearing refs -> untagged previous look inherits FH-031.
@@ -116,8 +120,11 @@ func TestAssetKitLifecycleAndDirectDeletion(t *testing.T) {
 	if rrSw.Code != http.StatusOK {
 		t.Fatalf("switch-style failed: %d %s", rrSw.Code, rrSw.Body.String())
 	}
+	kitRes = struct {
+		Kit AssetKit `json:"kit"`
+	}{}
 	_ = json.Unmarshal(rrSw.Body.Bytes(), &kitRes)
-	if kitRes.Kit.DefaultStyleID != "FD-020" || len(kitRes.Kit.Characters[0].Looks) != 2 || kitRes.Kit.Characters[0].Looks[0].StyleID != "FH-031" {
+	if kitRes.Kit.DefaultStyleID != "FD-020" || len(kitRes.Kit.Characters[0].Looks) != 3 || kitRes.Kit.Characters[0].Looks[1].StyleID != "FH-031" {
 		t.Fatalf("expected look 0 tagged FH-031 after style switch, got %+v", kitRes.Kit.Characters[0].Looks)
 	}
 
@@ -518,6 +525,250 @@ func TestAssetKitMultiLookDeriveModesAndDAG(t *testing.T) {
 	if err != nil || prevIndep["deriveMode"] != "independent" || prevIndep["lockBaseRef"] != false {
 		t.Fatalf("unexpected independent preview: err=%v res=%+v", err, prevIndep)
 	}
+
+	prevBase, err := srv.executeNovelAssetImage(t.Context(), novelAssetImageReq{
+		Kind: "character", Name: "林遥", LookLabel: "基准素模", Age: "12岁、20岁", IsBaseModel: true, BaseRole: "master",
+		Description: "青年男子，剑眉星目，穿青色道袍佩剑",
+		BaseRefPath: "/tmp/base.png", LockBaseRef: true, DeriveMode: "lock_face",
+		LookContrast: "黑袍战损：满身血污黑色长袍", PreviewOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("master base model preview failed: %v", err)
+	}
+	baseTheme := asString(prevBase["theme"])
+	if prevBase["lockBaseRef"] != false || asString(prevBase["layout"]) != "" || !strings.Contains(baseTheme, "12岁、20岁") || !strings.Contains(baseTheme, "严禁三视图") || !strings.Contains(baseTheme, "漫画跨年龄段造型硬性要求") || !strings.Contains(baseTheme, "头身比与头肩比") || !strings.Contains(baseTheme, "眼睛大小与三庭比例") || !strings.Contains(baseTheme, "发型与发际线必须随年龄演进") || !strings.Contains(baseTheme, "纯白色素面圆领短袖T恤") || !strings.Contains(baseTheme, "浅灰色素面平角短裤") || strings.Contains(baseTheme, "同角色其他造型对照") {
+		t.Fatalf("unexpected master base model preview: theme=%q res=%+v", baseTheme, prevBase)
+	}
+
+	prevAgeBase, err := srv.executeNovelAssetImage(t.Context(), novelAssetImageReq{
+		Kind: "character", Name: "林遥", LookLabel: "年龄素模 · 20岁", Age: "20岁", IsBaseModel: true, BaseRole: "age",
+		Description: "二十岁青年，剑眉星目",
+		BaseRefPath: "/tmp/master.png", LockBaseRef: true, DeriveMode: "age_shift",
+		PreviewOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("age base model preview failed: %v", err)
+	}
+	ageTheme := asString(prevAgeBase["theme"])
+	if prevAgeBase["lockBaseRef"] != true || prevAgeBase["layout"] != "IP-002" || prevAgeBase["mode"] != "graphic-text" || prevAgeBase["ratio"] != "16:9" || !strings.Contains(ageTheme, "20岁") || !strings.Contains(ageTheme, "四视图（正面、左侧、背面、右侧）") || strings.Contains(ageTheme, "严禁三视图") || !strings.Contains(ageTheme, "全龄基准素模") {
+		t.Fatalf("unexpected age base model preview: theme=%q res=%+v", ageTheme, prevAgeBase)
+	}
+
+	// 5. Case A: Single real look -> NO base model (#747)
+	single := NovelCharacter{
+		ID:           "c_single",
+		Name:         "配角甲",
+		BaseFeatures: "普通青年",
+		Looks:        []NovelCharacterLook{{ID: "lk_only", Label: "常服", Appearance: "灰布衣"}},
+	}
+	ensureCharacterBaseModelLook(&single, "FD-010")
+	if len(single.Looks) != 1 || single.Looks[0].IsBaseModel {
+		t.Fatalf("expected single real look to have NO base model, got %+v", single.Looks)
+	}
+
+	// 6. Case B: 2+ real looks in SAME age -> 1 single age base model, NO master base model (#747)
+	sameAge := NovelCharacter{
+		ID:           "c_same_age",
+		Name:         "韩立",
+		BaseFeatures: "青年修士，面容清冷",
+		Looks: []NovelCharacterLook{
+			{ID: "lk_a", Label: "荒漠行装", Appearance: "灰布斗篷"},
+			{ID: "lk_b", Label: "青衫长袍", Appearance: "青色长袍"},
+		},
+	}
+	if !ensureCharacterBaseModelLook(&sameAge, "FD-010") {
+		t.Fatalf("expected ensureCharacterBaseModelLook to insert age base model for 2 same-age looks")
+	}
+	if len(sameAge.Looks) != 3 || !sameAge.Looks[0].IsBaseModel || sameAge.Looks[0].BaseRole != "age" || sameAge.ActiveLookID != "lk_a" {
+		t.Fatalf("unexpected same-age looks: active=%q looks=%+v", sameAge.ActiveLookID, sameAge.Looks)
+	}
+	if sameAge.Looks[1].SourceLookID != sameAge.Looks[0].ID || sameAge.Looks[2].SourceLookID != sameAge.Looks[0].ID {
+		t.Fatalf("expected real looks to point to age base model %q, got %+v", sameAge.Looks[0].ID, sameAge.Looks)
+	}
+
+	// 7. Case C: Multi-age looks -> Wave 0 master -> Wave 1 age bases -> Wave 2 outfits (#747)
+	multiAge := NovelCharacter{
+		ID:           "c_multi_age",
+		Name:         "安妤",
+		BaseFeatures: "清冷少女至青年长公主，鹅蛋脸杏眼",
+		Looks: []NovelCharacterLook{
+			{ID: "lk_12_a", Label: "十二岁寝衣", Appearance: "素白寝衣"},
+			{ID: "lk_12_b", Label: "十二岁宫装", Appearance: "素色宫装"},
+			{ID: "lk_20_a", Label: "二十岁朝服", Appearance: "端肃朝服"},
+			{ID: "lk_20_b", Label: "二十岁常服", Appearance: "清雅常服"},
+		},
+	}
+	if !ensureCharacterBaseModelLook(&multiAge, "FD-010") {
+		t.Fatalf("expected ensureCharacterBaseModelLook to build 3-tier hierarchy")
+	}
+	if len(multiAge.Looks) != 7 {
+		t.Fatalf("expected 1 master + 2 age bases + 4 outfits = 7 looks, got %d: %+v", len(multiAge.Looks), multiAge.Looks)
+	}
+	master := multiAge.Looks[0]
+	age12 := multiAge.Looks[1]
+	age20 := multiAge.Looks[2]
+	if master.BaseRole != "master" || (master.Age != "12岁、20岁" && master.Age != "十二岁、二十岁") || master.SourceLookID != "" || master.DeriveMode != "independent" {
+		t.Fatalf("unexpected master base model: %+v", master)
+	}
+	if age12.BaseRole != "age" || age12.SourceLookID != master.ID || age12.DeriveMode != "age_shift" || !age12.LockBaseRef {
+		t.Fatalf("unexpected age12 base model: %+v", age12)
+	}
+	if age20.BaseRole != "age" || age20.SourceLookID != master.ID || age20.DeriveMode != "age_shift" || !age20.LockBaseRef {
+		t.Fatalf("unexpected age20 base model: %+v", age20)
+	}
+	if multiAge.Looks[3].SourceLookID != age12.ID || multiAge.Looks[4].SourceLookID != age12.ID || multiAge.Looks[5].SourceLookID != age20.ID || multiAge.Looks[6].SourceLookID != age20.ID {
+		t.Fatalf("expected outfits to reference their matching age base models, got %+v", multiAge.Looks[3:])
+	}
+	waves := orderLooksTopologically(multiAge.Looks)
+	if len(waves) != 3 || len(waves[0]) != 1 || waves[0][0] != 0 || len(waves[1]) != 2 || len(waves[2]) != 4 {
+		t.Fatalf("expected exact 3-wave order [[0] [1 2] [3 4 5 6]], got %+v", waves)
+	}
+}
+
+func TestExtractCharVisualExcerptsMultipleMentions(t *testing.T) {
+	body := strings.Join([]string{
+		"第一章开始，韩立迈步走入青石巷，身形清瘦，面色蜡黄，一头黑发以木簪束起。",
+		strings.Repeat("无关过场对话与赶路描写。", 25),
+		"众人停在茶棚下。韩立腰间悬着一只淡青色储物袋，外罩青灰粗麻长衫，脚穿旧布靴。",
+		strings.Repeat("继续商议路径与天色。", 25),
+		"夜色深沉，韩立披上黑色斗篷，戴上青铜面具，只露出一双冷静的眼眸。",
+	}, "\n")
+	ex := extractCharVisualExcerpts(body, []string{"韩立"}, 6, 1800)
+	if len(ex) < 3 {
+		t.Fatalf("expected at least 3 distinct excerpts, got %d: %+v", len(ex), ex)
+	}
+	joined := strings.Join(ex, "\n")
+	for _, want := range []string{"木簪", "粗麻长衫", "青铜面具"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected excerpt set to contain %q, got:\n%s", want, joined)
+		}
+	}
+}
+
+func TestBuildChapterContextForChar(t *testing.T) {
+	shortBody := "大华末年深冬，破败清河宫寒风呼啸，廊下残灯摇曳。\n安妤坐在矮榻上，穿一袭素白细麻寝衣，神情沉静。\n宫门外火光闪烁，铁甲声逼近。"
+	gotShort, scShort := buildChapterContextForChar(shortBody, []string{"安妤"})
+	if gotShort != shortBody || scShort <= 0 {
+		t.Fatalf("expected full short chapter verbatim with positive score, got score=%d text=%q", scShort, gotShort)
+	}
+
+	longBody := "开篇交代残破深宫与冷冽气氛。\n" + strings.Repeat("朝堂权谋议论与环境铺垫。", 320) + "\n尾声时安妤换上素青宫装，乌发高髻以素银小冠束紧，静立帘后。"
+	gotLong, _ := buildChapterContextForChar(longBody, []string{"安妤"})
+	if !strings.Contains(gotLong, "开篇交代残破深宫与冷冽气氛") || !strings.Contains(gotLong, "素银小冠") {
+		t.Fatalf("expected long chapter context to preserve both opening scene and late costume change, got len=%d", len([]rune(gotLong)))
+	}
+
+	if gotMiss, _ := buildChapterContextForChar("完全没有提到目标角色的章节。", []string{"安妤"}); gotMiss != "" {
+		t.Fatalf("expected empty context when character absent, got %q", gotMiss)
+	}
+}
+
+func TestCollectRescanChapterEvidencesScopeAndAdaptationDir(t *testing.T) {
+	proj := t.TempDir()
+	origDir := filepath.Join(proj, novelStudioOriginalsDir, novelStudioDefaultVolumeDir)
+	adaptDir := filepath.Join(proj, novelStudioAdaptationsDir, novelStudioDefaultAdaptation)
+	if err := os.MkdirAll(origDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(adaptDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ch1Key := novelStudioDefaultVolumeDir + "/0001-护国长公主.md"
+	ch2Key := novelStudioDefaultVolumeDir + "/0002-十年后成年.md"
+	if err := os.WriteFile(filepath.Join(origDir, "0001-护国长公主.md"), []byte("# 护国长公主\n\n十二岁那年，安妤成为护国长公主垂帘听政。"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(origDir, "0002-十年后成年.md"), []byte("# 十年后\n\n十年后安妤已步入成年期，身着玄金大袖朝服登殿。"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	adaptContent := "---\nsourceKey: " + ch1Key + "\n---\n## 场1 内 · 清河宫 · 血夜\n人物：\n安妤（我；十二岁少女，素色寝衣）\n\n## 场2 内 · 正殿 · 三日后\n人物：\n安妤（我；十二岁少女，素色宫装垂帘听政）\n"
+	if err := os.WriteFile(filepath.Join(adaptDir, "0001-护国长公主.md"), []byte(adaptContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. scope=linked with ch1 only: MUST read 02-改写稿 (not non-existent "adaptations") and MUST NOT leak into ch2!
+	evs, _, scanned, adaptHits, _, _ := collectRescanChapterEvidences(proj, "", "adaptation_first", "linked", []string{"安妤"}, []string{ch1Key})
+	if scanned != 1 || len(evs) != 1 || adaptHits != 1 {
+		t.Fatalf("expected 1 scanned/evidence/adaptHit for linked ch1, got scanned=%d len=%d adaptHits=%d", scanned, len(evs), adaptHits)
+	}
+	if !strings.Contains(evs[0].content, "素色寝衣") || !strings.Contains(evs[0].content, "素色宫装") {
+		t.Fatalf("expected adaptation content with both ch1 looks, got: %s", evs[0].content)
+	}
+	if strings.Contains(evs[0].content, "成年期") {
+		t.Fatalf("unexpected ch2 adult leak in linked ch1 rescan")
+	}
+
+	// 2. scope=full_book explicitly opts into scanning both chapters.
+	evsFull, _, scannedFull, adaptHitsFull, _, _ := collectRescanChapterEvidences(proj, "", "adaptation_first", "full_book", []string{"安妤"}, []string{ch1Key})
+	if scannedFull != 2 || len(evsFull) != 2 || adaptHitsFull != 1 {
+		t.Fatalf("expected 2 scanned/evidences (1 adapted) for full_book, got scanned=%d len=%d adaptHits=%d", scannedFull, len(evsFull), adaptHitsFull)
+	}
+	_ = ch2Key
+}
+
+func TestExtractScriptCastWardrobesAndNoSpuriousAgeShift(t *testing.T) {
+	script := strings.Join([]string{
+		"## 场1 内 · 清河宫 · 血夜",
+		"人物：",
+		"安妤（我；十二岁少女，素白细麻寝衣，外披月白薄氅）",
+		"任雁行（十五岁少年，明光铠沾血）",
+		"场景：破败宫门外火光晃动。",
+		"## 场2 内 · 清河宫正殿 · 三日后",
+		"人物：",
+		"安妤（我；十二岁少女，素色宫装，浅青灰长褙子，乌发高髻）",
+		"光霁（八岁幼童，明黄旧袍）",
+		"场景：正殿残破，晨光斜照。",
+	}, "\n")
+	ws := extractScriptCastWardrobes("ch1", "护国长公主", script, []string{"安妤"})
+	if len(ws) != 2 {
+		t.Fatalf("expected 2 distinct script wardrobe entries for 安妤, got %d: %+v", len(ws), ws)
+	}
+	if !strings.Contains(ws[0].Description, "寝衣") || !strings.Contains(ws[1].Description, "宫装") {
+		t.Fatalf("expected 寝衣 and 宫装 entries, got %+v", ws)
+	}
+	if strings.Contains(ws[0].Description, "我；") {
+		t.Fatalf("expected leading 我； stripped from wardrobe description, got %q", ws[0].Description)
+	}
+	if got := inferLookDeriveMode("素色宫装（十二岁宫乱时）", "", "十二岁少女"); got != "lock_face" {
+		t.Fatalf("expected same-age baseline look with 十二岁 to be lock_face (not age_shift), got %q", got)
+	}
+}
+
+func TestScriptVisualLineArtDirectorPatch(t *testing.T) {
+	src := strings.Join([]string{
+		"## 场1 内 · 清河宫 · 深夜",
+		"人物：",
+		"安妤（我；素色寝衣）",
+		"任雁行（明光铠）",
+		"场景：大殿昏暗，烛火摇曳。",
+		"[画面] 安妤抬头看帘外。",
+		"[旁白] 我站在珠帘后，没有说话。",
+		"任雁行：公主，该议事了。",
+		"[SFX] 帘幕轻晃。",
+	}, "\n")
+	lines, items := extractScriptVisualLines(src)
+	if len(items) != 4 || items[0].Kind != "人物" || items[1].Kind != "人物" || items[2].Kind != "场景" || items[3].Kind != "画面" {
+		t.Fatalf("expected 4 visual lines (2 cast + scene + frame), got %+v", items)
+	}
+	out := applyScriptVisualUpdates(lines, items, map[int]string{
+		items[0].LineIdx: "安妤（我；素冷月白细麻寝衣外披薄氅，松髻斜插素银小簪）",
+		items[1].LineIdx: "任雁行（略宽大的旧银灰明光铠，素布发带沾烟灰）",
+		items[2].LineIdx: "场景：幽暗宫殿内珠帘垂落，素冷烛光斜照青砖。",
+		items[3].LineIdx: "安妤隔着珠帘微抬下颌望向殿门。",
+	})
+	for _, want := range []string{
+		"安妤（我；素冷月白细麻寝衣外披薄氅，松髻斜插素银小簪）",
+		"任雁行（略宽大的旧银灰明光铠，素布发带沾烟灰）",
+		"场景：幽暗宫殿内珠帘垂落，素冷烛光斜照青砖。",
+		"[画面] 安妤隔着珠帘微抬下颌望向殿门。",
+		"[旁白] 我站在珠帘后，没有说话。",
+		"任雁行：公主，该议事了。",
+		"[SFX] 帘幕轻晃。",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in output:\n%s", want, out)
+		}
+	}
 }
 
 func TestAssetKitProtectSharedFile(t *testing.T) {
@@ -535,5 +786,266 @@ func TestAssetKitProtectSharedFile(t *testing.T) {
 	s.removeUnusedKitFiles(kit, map[string]bool{file: true})
 	if _, err := os.Stat(file); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBuildCleanCharacterDigestAndSanitizeChatRefine(t *testing.T) {
+	ch := &NovelCharacter{
+		ID:           "char_1",
+		Name:         "林远",
+		Aliases:      []string{"小远"},
+		RoleTag:      "少年校尉",
+		BaseFeatures: "剑眉星目，轮廓清朗",
+		ActiveLookID: "look_a",
+		RefSpecs:     []generateItemRef{{Path: "data:image/png;base64,HUGE_NOISE"}},
+		Looks: []NovelCharacterLook{
+			{
+				ID:          "look_a",
+				Label:       "常服校尉",
+				Age:         "18岁",
+				Identity:    "校尉",
+				OutfitScene: "军营巡视",
+				Appearance:  "玄色窄袖劲装",
+				RefSpecs:    []generateItemRef{{Path: "/abs/path/a.png"}},
+			},
+			{
+				ID:          "look_b",
+				Label:       "战甲披挂",
+				Age:         "18岁",
+				Identity:    "先锋校尉",
+				OutfitScene: "城门守战",
+				Appearance:  "暗铁鳞甲",
+			},
+		},
+	}
+
+	digest := buildCleanCharacterDigest(ch)
+	if _, hasRef := digest["refSpecs"]; hasRef {
+		t.Fatalf("digest must not include top-level refSpecs")
+	}
+	looks := digest["looks"].([]map[string]any)
+	if len(looks) != 2 {
+		t.Fatalf("expected 2 looks, got %d", len(looks))
+	}
+	if _, hasRef := looks[0]["refSpecs"]; hasRef {
+		t.Fatalf("look digest must not include raw refSpecs")
+	}
+	if looks[0]["hasImage"] != true || looks[1]["hasImage"] != false {
+		t.Fatalf("unexpected hasImage flags: %#v / %#v", looks[0]["hasImage"], looks[1]["hasImage"])
+	}
+
+	rawOut := map[string]any{
+		"changes": []any{
+			map[string]any{"scope": "character", "field": "roleTag", "value": "边军少年校尉", "reason": "强化身份"},
+			map[string]any{"scope": "character", "field": "refSpecs", "value": "bad"},
+			map[string]any{"scope": "look", "lookId": "战甲披挂", "field": "appearance", "value": "玄铁鳞甲配护颈"},
+			map[string]any{"scope": "look", "lookId": "nonexistent_id", "field": "outfitScene", "value": "夜巡"},
+			map[string]any{"scope": "look", "lookId": "look_a", "field": "deriveMode", "value": "invalid_mode"},
+			map[string]any{"scope": "look", "lookId": "look_a", "field": "deriveMode", "value": "state_variant"},
+		},
+		"newLooks": []any{
+			map[string]any{"label": "雨夜负伤", "appearance": "玄色劲装肩头裂口带血", "deriveMode": "state_variant"},
+			map[string]any{"label": "空白无效", "appearance": "   "},
+		},
+	}
+	changes, newLooks := sanitizeChatRefineOutput(rawOut, ch, "look_a")
+	if len(changes) != 4 {
+		t.Fatalf("expected 4 sanitized changes, got %d: %#v", len(changes), changes)
+	}
+	if changes[1]["lookId"] != "look_b" {
+		t.Fatalf("expected look label to resolve to look_b, got %#v", changes[1]["lookId"])
+	}
+	if changes[2]["lookId"] != "look_a" {
+		t.Fatalf("expected unknown lookId to fall back to targetLookID look_a, got %#v", changes[2]["lookId"])
+	}
+	if changes[3]["value"] != "state_variant" {
+		t.Fatalf("expected valid deriveMode state_variant, got %#v", changes[3]["value"])
+	}
+	if len(newLooks) != 1 || newLooks[0]["label"] != "雨夜负伤" {
+		t.Fatalf("expected 1 sanitized newLook, got %#v", newLooks)
+	}
+}
+
+func TestCanonicalizeAgeKeyAndInferLookAgeKey(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"十二岁", "12岁"},
+		{"12 岁", "12岁"},
+		{"三十余岁", "30余岁"},
+		{"三十多岁", "30余岁"},
+		{"30来岁", "30余岁"},
+		{"二十岁出头", "20岁出头"},
+		{"少年时期", "少年"},
+		{"中年将领", "中年"},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := canonicalizeAgeKey(tc.in); got != tc.want {
+			t.Fatalf("canonicalizeAgeKey(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// Ignore creature scale comparison ("与成人对比") when falling back to Appearance.
+	if got := inferLookAgeKey(NovelCharacterLook{Label: "巨狼", Appearance: "与成人对比肩高三米，灰黑皮毛"}); got != "" {
+		t.Fatalf("expected empty age for creature comparison text, got %q", got)
+	}
+	if got := inferLookAgeKey(NovelCharacterLook{Label: "巡城常服", Appearance: "中国古代末年，三十余岁武将，身形挺拔"}); got != "30余岁" {
+		t.Fatalf("expected 30余岁 from appearance fallback, got %q", got)
+	}
+	if got := inferLookAgeKey(NovelCharacterLook{Label: "常服", Identity: "中年掌柜"}); got != "中年" {
+		t.Fatalf("expected 中年 from identity fallback, got %q", got)
+	}
+
+	// Synonymous ages ("12岁" vs "十二岁") must stay in 1 age bucket (no spurious master base model).
+	ch := &NovelCharacter{
+		ID:   "c_same_age",
+		Name: "测试角",
+		Looks: []NovelCharacterLook{
+			{ID: "l1", Label: "常服", Age: "12岁", Appearance: "月白上襦"},
+			{ID: "l2", Label: "礼服", Age: "十二岁", Appearance: "浅青长裙"},
+		},
+	}
+	ensureCharacterBaseModelLook(ch, "")
+	var masters, ages int
+	for _, lk := range ch.Looks {
+		if !isBaseModelLook(lk) {
+			continue
+		}
+		if effectiveBaseRole(lk) == "master" {
+			masters++
+		} else {
+			ages++
+		}
+	}
+	if masters != 0 || ages != 1 {
+		t.Fatalf("expected 0 master and 1 age base for synonymous 12岁/十二岁, got masters=%d ages=%d", masters, ages)
+	}
+}
+
+func TestBaseModelPromptsEnforceComicAgingProportions(t *testing.T) {
+	s := &Server{}
+	masterRes, err := s.executeNovelAssetImage(context.Background(), novelAssetImageReq{
+		Kind:        "character",
+		ID:          "char_age_test",
+		Name:        "周明",
+		RoleTag:     "主角",
+		LookLabel:   "基准素模",
+		IsBaseModel: true,
+		BaseRole:    "master",
+		Age:         "8岁、15岁、25岁",
+		BaseAge:     "8岁、15岁、25岁",
+		Description: "黑发深褐瞳，右眉尾小痣",
+		PreviewOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("master preview failed: %v", err)
+	}
+	masterTheme := asString(masterRes["theme"])
+	for _, want := range []string{"头身比与头肩比", "眼睛大小与三庭比例", "发型与发际线必须随年龄演进", "严禁三视图"} {
+		if !strings.Contains(masterTheme, want) {
+			t.Fatalf("master prompt missing %q: %s", want, masterTheme)
+		}
+	}
+	if strings.Contains(masterTheme, "不能突然改变发色、核心五官比例、发际线") {
+		t.Fatalf("master prompt still contains contradictory wording: %s", masterTheme)
+	}
+
+	ageRes, err := s.executeNovelAssetImage(context.Background(), novelAssetImageReq{
+		Kind:        "character",
+		ID:          "char_age_test",
+		Name:        "周明",
+		RoleTag:     "主角",
+		LookLabel:   "年龄素模 · 15岁",
+		IsBaseModel: true,
+		BaseRole:    "age",
+		Age:         "15岁",
+		BaseAge:     "15岁",
+		BaseRefPath: "/fake/master.png",
+		LockBaseRef: true,
+		Description: "少年期正视图",
+		PreviewOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("age preview failed: %v", err)
+	}
+	ageTheme := asString(ageRes["theme"])
+	for _, want := range []string{"头身比与头肩比", "眼睛相对大小与三庭比例", "发型成熟度", "四视图（正面、左侧、背面、右侧）"} {
+		if !strings.Contains(ageTheme, want) {
+			t.Fatalf("age prompt missing %q: %s", want, ageTheme)
+		}
+	}
+	if strings.Contains(ageTheme, "严禁三视图") {
+		t.Fatalf("age prompt should no longer forbid multi-view: %s", ageTheme)
+	}
+}
+
+func TestPlanBatchGenSkipsExistingUpstreamBaseWhenRedrawingChild(t *testing.T) {
+	skipFalse := false
+	masterLook := NovelCharacterLook{
+		ID:          "master",
+		Label:       "基准素模",
+		IsBaseModel: true,
+		BaseRole:    "master",
+		RefSpecs:    []generateItemRef{{Path: "/fake/master.png"}},
+	}
+	masterLook.NeedsUpdate = true // Even if marked needsUpdate, existing image must NOT be redrawn unless selected.
+	ageLook := NovelCharacterLook{
+		ID:           "age_15",
+		Label:        "年龄素模 · 15岁",
+		Age:          "15岁",
+		IsBaseModel:  true,
+		BaseRole:     "age",
+		SourceLookID: "master",
+		RefSpecs:     []generateItemRef{{Path: "/fake/age15.png"}},
+	}
+	ageLook.NeedsUpdate = true
+	kit := &AssetKit{
+		ID: "kit_test_dep",
+		Characters: []NovelCharacter{
+			{
+				ID:   "char_dep",
+				Name: "苏清",
+				Looks: []NovelCharacterLook{
+					masterLook,
+					ageLook,
+					{
+						ID:           "formal_15",
+						Label:        "15岁常服",
+						Age:          "15岁",
+						DeriveMode:   "lock_face",
+						SourceLookID: "age_15",
+						LockBaseRef:  true,
+						RefSpecs:     []generateItemRef{{Path: "/fake/formal15.png"}},
+					},
+				},
+			},
+		},
+	}
+	units, totalImgs, skipped := planAssetKitBatchGen(kit, assetKitBatchGenReq{
+		Items:             []assetKitBatchGenTarget{{Kind: "character", ItemID: "char_dep", LookID: "formal_15"}},
+		SkipExisting:      &skipFalse,
+		IncludeExtraLooks: true,
+	})
+	if totalImgs != 1 || len(units) != 1 || len(units[0].steps) != 1 || units[0].steps[0].lookID != "formal_15" {
+		t.Fatalf("expected ONLY formal_15 to be redrawn, got totalImgs=%d skipped=%d units=%+v", totalImgs, skipped, units)
+	}
+	if skipped != 1 {
+		t.Fatalf("expected age_15 to be skipped without recursing to master, got skipped=%d", skipped)
+	}
+
+	// If age_15 has NO image, it IS pulled in, while existing master stays skipped.
+	kit.Characters[0].Looks[1].RefSpecs = nil
+	units2, totalImgs2, _ := planAssetKitBatchGen(kit, assetKitBatchGenReq{
+		Items:             []assetKitBatchGenTarget{{Kind: "character", ItemID: "char_dep", LookID: "formal_15"}},
+		SkipExisting:      &skipFalse,
+		IncludeExtraLooks: true,
+	})
+	if totalImgs2 != 2 || len(units2) != 1 || len(units2[0].steps) != 2 {
+		t.Fatalf("expected age_15 + formal_15 (skipping existing master), got totalImgs=%d units=%+v", totalImgs2, units2)
+	}
+	if units2[0].steps[0].layout != "IP-002" || units2[0].steps[0].lookID != "age_15" || units2[0].steps[1].lookID != "formal_15" {
+		t.Fatalf("unexpected wave order: %+v", units2[0].steps)
 	}
 }

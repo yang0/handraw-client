@@ -1219,7 +1219,7 @@ export async function renderArticle(root, ctx, params = {}) {
     if (novelStudioRoot) novelStudioRoot.classList.add("hidden");
     if (articleEditorRoot) articleEditorRoot.classList.remove("hidden");
   };
-  const enterNovelStudioMode = async ({ projectDir = "", tab = "", chapterKey = "", startAtFirst = false } = {}) => {
+  const enterNovelStudioMode = async ({ projectDir = "", tab = "", chapterKey = "", adaptation = "", adaptationPath = "", startAtFirst = false } = {}) => {
     try { localStorage.setItem(ARTICLE_SUBMODE_KEY, "novel"); } catch {}
     if (state.dirty) await flushAutoSave().catch(() => {});
     if (articleEditorRoot) articleEditorRoot.classList.add("hidden");
@@ -1233,6 +1233,8 @@ export async function renderArticle(root, ctx, params = {}) {
         initialProjectDir: projectDir || "",
         initialTab: tab || "",
         initialChapterKey: chapterKey || "",
+        initialAdaptation: adaptation,
+        initialAdaptationPath: adaptationPath,
         startAtFirst,
         onSwitchToNotes: exitNovelStudioMode,
       });
@@ -9648,7 +9650,7 @@ export async function renderArticle(root, ctx, params = {}) {
   let savedSubMode = "";
   try { savedSubMode = String(localStorage.getItem(ARTICLE_SUBMODE_KEY) || "").trim(); } catch {}
   if (params.mode === "novel") {
-    await enterNovelStudioMode({ projectDir: params.novelProjectDir || "", tab: params.novelTab || "", chapterKey: params.novelChapterKey || "" });
+    await enterNovelStudioMode({ projectDir: params.novelProjectDir || "", tab: params.novelTab || "", chapterKey: params.novelChapterKey || "", adaptation: params.novelAdaptation, adaptationPath: params.novelAdaptationPath });
   } else if (params.openVaultFile) {
     try { localStorage.setItem(ARTICLE_SUBMODE_KEY, "notes"); } catch {}
     await openVaultFile(params.openVaultFile);

@@ -25,8 +25,8 @@ import (
 type Provider struct {
 	ID             string  `json:"id"`
 	Name           string  `json:"name"`
-	Kind           string  `json:"kind"`                     // "openai" (OpenAI compatible)
-	Purpose        string  `json:"purpose"`                  // "all" (mixed), "image", or "text" (legacy)
+	Kind           string  `json:"kind"`    // "openai" (OpenAI compatible)
+	Purpose        string  `json:"purpose"` // "all" (mixed), "image", or "text" (legacy)
 	BaseURL        string  `json:"baseUrl"`
 	ImageProtocol  string  `json:"imageProtocol,omitempty"`  // "auto" (default) | "images" | "chat" (#390)
 	MaxConcurrency int     `json:"maxConcurrency,omitempty"` // 0 => follow global pool; 1 => sequential anti-429; max 15 (#390)
@@ -64,7 +64,7 @@ func (p Provider) EffectiveMaxConcurrency() int {
 type Model struct {
 	ID          string   `json:"id"`
 	Label       string   `json:"label"`
-	Kind        string   `json:"kind,omitempty"` // "image" | "text" (empty falls back to Provider.Purpose)
+	Kind        string   `json:"kind,omitempty"`  // "image" | "text" (empty falls back to Provider.Purpose)
 	Sizes       []string `json:"sizes,omitempty"` // e.g. 1024x1024
 	PriceCents  int      `json:"priceCents,omitempty"`
 	CanEdit     bool     `json:"canEdit"`
@@ -193,43 +193,43 @@ func DefaultPromptPackMarkets() []PromptPackMarketSource {
 }
 
 type Settings struct {
-	SiteBase           string               `json:"siteBase"`
-	WorksDir           string               `json:"worksDir"`
-	LegacyWorksDirs    []string             `json:"legacyWorksDirs,omitempty"`
-	CanvasProjectDir   string               `json:"canvasProjectDir,omitempty"`
-	CanvasProjectDirs  []string             `json:"canvasProjectDirs,omitempty"`
-	ArticleVaultDir    string               `json:"articleVaultDir,omitempty"`
-	ArticleVaultDirs   []string             `json:"articleVaultDirs,omitempty"`
-	NovelProjectDir    string               `json:"novelProjectDir,omitempty"`
-	NovelProjectDirs   []string             `json:"novelProjectDirs,omitempty"`
-	Theme              string               `json:"theme"` // light | dark | system
-	AutoSyncResources  bool                 `json:"autoSyncResources"`
-	AutoCheckUpdate    bool                 `json:"autoCheckUpdate"`
+	SiteBase          string   `json:"siteBase"`
+	WorksDir          string   `json:"worksDir"`
+	LegacyWorksDirs   []string `json:"legacyWorksDirs,omitempty"`
+	CanvasProjectDir  string   `json:"canvasProjectDir,omitempty"`
+	CanvasProjectDirs []string `json:"canvasProjectDirs,omitempty"`
+	ArticleVaultDir   string   `json:"articleVaultDir,omitempty"`
+	ArticleVaultDirs  []string `json:"articleVaultDirs,omitempty"`
+	NovelProjectDir   string   `json:"novelProjectDir,omitempty"`
+	NovelProjectDirs  []string `json:"novelProjectDirs,omitempty"`
+	Theme             string   `json:"theme"` // light | dark | system
+	AutoSyncResources bool     `json:"autoSyncResources"`
+	AutoCheckUpdate   bool     `json:"autoCheckUpdate"`
 	// AutoUpdateMode controls desktop auto-updates: "auto" (silent download &
 	// apply on quit, default), "notify" (check & notify only), or "off" (#182).
-	AutoUpdateMode     string               `json:"autoUpdateMode,omitempty"`
-	CostLimitCents              int    `json:"costLimitCents"`
-	DefaultModel                string `json:"defaultModel"`                          // "site:<id>" or "<providerId>:<modelId>"
-	DefaultModelMigratedVersion string `json:"defaultModelMigratedVersion,omitempty"` // one-time migration marker (#309)
-	DefaultTextModel            string `json:"defaultTextModel"`                      // "", "site:auto", "site:<id>", "<providerId>:<modelId>", or "harness:<id>"
-	DefaultVisionModel string               `json:"defaultVisionModel"` // "", "site:auto", "site:<id>", or "<providerId>:<modelId>"
-	QuickShotHotkey    string               `json:"quickShotHotkey"`
-	QuickShotEnabled   bool                 `json:"quickShotEnabled"`
-	MinimizeToTray     bool                 `json:"minimizeToTray"`
-	LaunchAtLogin      bool                 `json:"launchAtLogin"`
-	Providers          []Provider           `json:"providers"`
-	Harnesses          []harnesses.Config       `json:"harnesses,omitempty"`   // local CLI AI harness overrides & custom CLIs (#119)
-	MCPServers         []mcpclient.ServerConfig `json:"mcpServers,omitempty"`  // user-configured stdio/http MCP servers (#436)
-	SceneModels        map[string]string        `json:"sceneModels,omitempty"` // per-scene text/planning model overrides (#119)
-	Plugins               map[string]bool        `json:"plugins"`
-	PluginConfig          map[string]any         `json:"pluginConfig"`
-	PreferredMarketMirror string                 `json:"preferredMarketMirror,omitempty"` // gitee | github (#127)
-	PluginMarkets         []PluginMarketSource     `json:"pluginMarkets,omitempty"`
-	GalleryMarkets        []GalleryMarketSource    `json:"galleryMarkets,omitempty"`
-	PromptPackMarkets     []PromptPackMarketSource `json:"promptPackMarkets,omitempty"`
-	SkillMarkets          []SkillMarketSource      `json:"skillMarkets,omitempty"`
-	LastRecipeID          string                 `json:"lastRecipeId"`
-	Onboarded          bool                 `json:"onboarded"`
+	AutoUpdateMode              string                   `json:"autoUpdateMode,omitempty"`
+	CostLimitCents              int                      `json:"costLimitCents"`
+	DefaultModel                string                   `json:"defaultModel"`                          // "site:<id>" or "<providerId>:<modelId>"
+	DefaultModelMigratedVersion string                   `json:"defaultModelMigratedVersion,omitempty"` // one-time migration marker (#309)
+	DefaultTextModel            string                   `json:"defaultTextModel"`                      // "", "site:auto", "site:<id>", "<providerId>:<modelId>", or "harness:<id>"
+	DefaultVisionModel          string                   `json:"defaultVisionModel"`                    // "", "site:auto", "site:<id>", or "<providerId>:<modelId>"
+	QuickShotHotkey             string                   `json:"quickShotHotkey"`
+	QuickShotEnabled            bool                     `json:"quickShotEnabled"`
+	MinimizeToTray              bool                     `json:"minimizeToTray"`
+	LaunchAtLogin               bool                     `json:"launchAtLogin"`
+	Providers                   []Provider               `json:"providers"`
+	Harnesses                   []harnesses.Config       `json:"harnesses,omitempty"`   // local CLI AI harness overrides & custom CLIs (#119)
+	MCPServers                  []mcpclient.ServerConfig `json:"mcpServers,omitempty"`  // user-configured stdio/http MCP servers (#436)
+	SceneModels                 map[string]string        `json:"sceneModels,omitempty"` // per-scene text/planning model overrides (#119)
+	Plugins                     map[string]bool          `json:"plugins"`
+	PluginConfig                map[string]any           `json:"pluginConfig"`
+	PreferredMarketMirror       string                   `json:"preferredMarketMirror,omitempty"` // gitee | github (#127)
+	PluginMarkets               []PluginMarketSource     `json:"pluginMarkets,omitempty"`
+	GalleryMarkets              []GalleryMarketSource    `json:"galleryMarkets,omitempty"`
+	PromptPackMarkets           []PromptPackMarketSource `json:"promptPackMarkets,omitempty"`
+	SkillMarkets                []SkillMarketSource      `json:"skillMarkets,omitempty"`
+	LastRecipeID                string                   `json:"lastRecipeId"`
+	Onboarded                   bool                     `json:"onboarded"`
 	// KeepSiteGenerationsPrivate stops website-model images from being
 	// published to the community automatically (the website default is public).
 	KeepSiteGenerationsPrivate bool `json:"keepSiteGenerationsPrivate"`
@@ -385,29 +385,29 @@ func (s Settings) HasPrivacyConsent() bool {
 
 func Defaults() Settings {
 	return Settings{
-		SiteBase:          "https://handraw-style.com",
-		WorksDir:          appdir.DefaultWorks(),
-		Theme:             "light",
-		AutoSyncResources: true,
-		AutoCheckUpdate:   true,
-		AutoUpdateMode:    "auto",
+		SiteBase:                    "https://handraw-style.com",
+		WorksDir:                    appdir.DefaultWorks(),
+		Theme:                       "light",
+		AutoSyncResources:           true,
+		AutoCheckUpdate:             true,
+		AutoUpdateMode:              "auto",
 		CostLimitCents:              200,
 		DefaultModel:                DefaultSiteImageModelRef,
 		DefaultModelMigratedVersion: CurrentDefaultModelMigration,
 		QuickShotHotkey:             "Alt+Space",
-		QuickShotEnabled:  true,
-		MinimizeToTray:    true,
-		LaunchAtLogin:     false,
-		TelemetryDisabled: true,
-		SceneModels:           map[string]string{},
-		Plugins:               map[string]bool{},
-		PluginConfig:          map[string]any{},
-		PreferredMarketMirror: "gitee",
-		PluginMarkets:         DefaultPluginMarkets(),
-		GalleryMarkets:        DefaultGalleryMarkets(),
-		PromptPackMarkets:     DefaultPromptPackMarkets(),
-		SkillMarkets:          DefaultSkillMarkets(),
-		AutoShare:             DefaultAutoShare(),
+		QuickShotEnabled:            true,
+		MinimizeToTray:              true,
+		LaunchAtLogin:               false,
+		TelemetryDisabled:           true,
+		SceneModels:                 map[string]string{},
+		Plugins:                     map[string]bool{},
+		PluginConfig:                map[string]any{},
+		PreferredMarketMirror:       "gitee",
+		PluginMarkets:               DefaultPluginMarkets(),
+		GalleryMarkets:              DefaultGalleryMarkets(),
+		PromptPackMarkets:           DefaultPromptPackMarkets(),
+		SkillMarkets:                DefaultSkillMarkets(),
+		AutoShare:                   DefaultAutoShare(),
 	}
 }
 
@@ -708,7 +708,7 @@ func isKnownTestOutputPath(raw string) bool {
 	if p == "" {
 		return false
 	}
-	for _, seg := range strings.Split(strings.ReplaceAll(filepath.Clean(p), string(rune(92)), "/"), "/") {
+	for _, seg := range strings.Split(strings.ReplaceAll(filepath.Clean(p), `\`, "/"), "/") {
 		if isKnownTestOutputSegment(seg) {
 			return true
 		}

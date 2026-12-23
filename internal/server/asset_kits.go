@@ -1543,14 +1543,17 @@ func (s *Server) assetKitUpsertItem(w http.ResponseWriter, r *http.Request) (any
 			existing.ActiveLookID = newLookID
 			existing.Appearance = newApp
 			existing.RefSpecs = newSpecs
+			ensureCharacterBaseModelLook(existing, kit.DefaultStyleID)
 			savedItemID = existing.ID
 		} else if idx >= 0 {
 			if err := reviewCharacterEdits(kit.Characters[idx], &ch); err != nil {
 				return nil, err
 			}
+			ensureCharacterBaseModelLook(&ch, kit.DefaultStyleID)
 			kit.Characters[idx] = ch
 			savedItemID = ch.ID
 		} else {
+			ensureCharacterBaseModelLook(&ch, kit.DefaultStyleID)
 			kit.Characters = append(kit.Characters, ch)
 			savedItemID = ch.ID
 		}
