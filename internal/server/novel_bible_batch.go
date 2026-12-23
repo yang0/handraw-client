@@ -1997,6 +1997,7 @@ func (s *Server) canvasNovelBibleBatchPlan(w http.ResponseWriter, r *http.Reques
 
 核心设计原则（极其重要）：
 0. **严格基于拆解结果建档、拒绝无关路人与闲杂场景（最高优先级）**：若目标章节附带了【已拆解分集大纲】与【已确认真实出镜主体】，你**必须只为真实进入分集画面的角色、核心道具与关键场景建档及设计造型**；原文摘录仅用于核对服饰/长相/器物细节，严禁把未在分集出镜的背景路人、口头提及人物或过场一句话地名塞进圣经！
+1. **参考图完整性要求**：凡角色或场景会在分镜中实际出镜，必须在资产盘点阶段生成可复用的角色参考图或场景参考图，并把图片路径写入资产记录；后续分镜不得只引用文字设定直接出图。场景以旁白和对白明确发生的地点、空间关系、固定陈设和光线为依据设计，角色以旁白和对白中真实参与行动或发言的人物为依据设计。一次性出现且不承担识别或连续性作用的普通道具不要建立资产。
 1. **读写分离、保护前章**：若有「只读衔接锚点」，只用它校对服装/地点/伤势的连续性，绝不要改写或重排锚点章，只规划目标章节列表（segmentIndices）。
 2. **复用优先、真名晋升与后文探针（极重要，防跨章分裂与封皮错印标签）**：
    - 凡是「全书资产总库」里已存在的角色/道具/场景，**必须沿用其原 ID**，把别称收进 aliases，绝不重复建档。
@@ -2379,11 +2380,26 @@ func (s *Server) scanBatchWindowOnce(
 
 	// Ground & enrich every character/prop/scene against the rolling vault while recording real origVault IsExisting
 	plan := BatchBiblePlanPayload{
-		BookID:         env.bookID,
-		Title:          env.meta.Title,
-		Genre:          firstStr(strings.TrimSpace(parsed.Genre), func() string { if env.proj != nil { return env.proj.Genre }; return "" }()),
-		EraSpec:        firstStr(strings.TrimSpace(parsed.EraSpec), func() string { if env.proj != nil { return env.proj.EraSpec }; return "" }()),
-		WorldSummary:   firstStr(strings.TrimSpace(parsed.WorldSummary), func() string { if env.proj != nil { return env.proj.WorldSummary }; return "" }()),
+		BookID: env.bookID,
+		Title:  env.meta.Title,
+		Genre: firstStr(strings.TrimSpace(parsed.Genre), func() string {
+			if env.proj != nil {
+				return env.proj.Genre
+			}
+			return ""
+		}()),
+		EraSpec: firstStr(strings.TrimSpace(parsed.EraSpec), func() string {
+			if env.proj != nil {
+				return env.proj.EraSpec
+			}
+			return ""
+		}()),
+		WorldSummary: firstStr(strings.TrimSpace(parsed.WorldSummary), func() string {
+			if env.proj != nil {
+				return env.proj.WorldSummary
+			}
+			return ""
+		}()),
 		SegmentIndices: segs,
 		Anchor:         anchorInfo,
 		Summary:        strings.TrimSpace(parsed.Summary),
