@@ -21050,6 +21050,7 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
   gap: 4px;
   flex-shrink: 0;
 }
+.rp-rail-item.is-ancestor,
 .rp-rail-sub.is-ancestor {
   color: var(--ink);
   font-weight: 600;

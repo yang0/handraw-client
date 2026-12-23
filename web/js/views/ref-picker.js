@@ -339,6 +339,7 @@ export function openReferencePickerModal({
   let extGalleries = [];
   let workItems = [];
   let inspItems = [];
+  let inspFolders = []; // dynamically synced from /api/inspirations folderItems/folders
 
   const extItemsCache = new Map();
   const extLoadingSet = new Set();
@@ -355,10 +356,12 @@ export function openReferencePickerModal({
   let assetsExpanded = true;
   let mineExpanded = activeTab === "asset:mine";
   let extExpanded = activeTab === "asset:extensions";
+  let inspExpanded = activeTab === "inspirations";
 
   let activeKitId = "ALL"; // "ALL" or specific kit.id
   let activeAssetKind = "ALL"; // "ALL" | "character" | "prop" | "scene" | "ref"
   let activeOfficialFilter = ""; // "" | "brand" | "character" | "prop" | "scene"
+  let activeInspFolder = ""; // "" = all | "__ungrouped__" | folder name
 
   let activeExtId = init.extId || "";
   let extSeries = "";
@@ -1018,8 +1021,85 @@ export function openReferencePickerModal({
     // 3. 我的作品 (1st-level)
     leftRail.appendChild(makePrimaryBtn("works", "🎨", "我的作品", workItems.length));
 
-    // 4. 灵感库 (1st-level)
-    leftRail.appendChild(makePrimaryBtn("inspirations", "💡", "灵感库", inspItems.length));
+    // 4. 灵感库 (1st-level, expandable tree dynamically synced with /api/inspirations folders)
+    const hasInspFolders = inspFolders.length > 0;
+    const isInspExactActive = activeTab === "inspirations" && activeInspFolder === "";
+    const isInspAncestor = activeTab === "inspirations" && activeInspFolder !== "";
+    const inspCaret = hasInspFolders
+      ? el("span", {
+          class: "rp-rail-caret",
+          role: "button",
+          tabindex: "-1",
+          title: inspExpanded ? "收起灵感库分类" : "展开灵感库分类",
+          "aria-label": inspExpanded ? "收起灵感库分类" : "展开灵感库分类",
+          onClick: (e) => {
+            e.stopPropagation();
+            inspExpanded = !inspExpanded;
+            renderRail();
+          },
+        }, "▸")
+      : null;
+
+    leftRail.appendChild(el("button", {
+      type: "button",
+      role: "tab",
+      class: "rp-rail-item"
+        + (isInspExactActive ? " is-active" : "")
+        + (isInspAncestor ? " is-ancestor" : "")
+        + (hasInspFolders && inspExpanded ? " is-expanded" : ""),
+      "aria-selected": String(activeTab === "inspirations"),
+      "aria-expanded": hasInspFolders ? String(inspExpanded) : undefined,
+      "data-ref-tab": "inspirations",
+      onClick: () => {
+        if (activeTab === "inspirations" && activeInspFolder === "") {
+          if (hasInspFolders) {
+            inspExpanded = !inspExpanded;
+            renderRail();
+          }
+        } else {
+          if (activeTab === "upload") saveToAssetKit = false;
+          activeTab = "inspirations";
+          activeInspFolder = "";
+          if (hasInspFolders) inspExpanded = true;
+          inspected = null;
+          renderAll();
+        }
+      },
+    },
+      el("span", { class: "rp-rail-ico", "aria-hidden": "true" }, "💡"),
+      el("span", { class: "rp-rail-label" }, "灵感库"),
+      el("span", { class: "rp-rail-count" }, String(inspItems.length)),
+      inspCaret
+    ));
+
+    if (hasInspFolders && inspExpanded) {
+      const inspTree = el("div", { class: "rp-rail-sublist", role: "group", "aria-label": "灵感库分类" });
+      for (const f of inspFolders) {
+        const fActive = activeTab === "inspirations" && activeInspFolder === f.key;
+        inspTree.appendChild(el("button", {
+          type: "button",
+          class: "rp-rail-sub" + (fActive ? " is-active" : ""),
+          "data-ref-insp-folder": f.key,
+          "aria-current": fActive ? "page" : "false",
+          title: f.label,
+          onClick: () => {
+            if (activeTab === "upload") saveToAssetKit = false;
+            activeTab = "inspirations";
+            activeInspFolder = f.key;
+            inspExpanded = true;
+            inspected = null;
+            renderAll();
+          },
+        },
+          el("span", { class: "rp-rail-sub-left" },
+            el("span", { class: "rp-rail-sub-ico", "aria-hidden": "true" }, f.key === "__ungrouped__" ? "📄" : "📂"),
+            el("span", null, f.label)
+          ),
+          el("span", { class: "rp-rail-count" }, String(f.count))
+        ));
+      }
+      leftRail.appendChild(inspTree);
+    }
 
     leftRail.scrollTop = prevScroll;
     requestAnimationFrame(() => { leftRail.scrollTop = prevScroll; });
@@ -1212,6 +1292,12 @@ export function openReferencePickerModal({
         if (activeAssetKind !== "ALL" && it.kind !== activeAssetKind) return false;
       } else if (activeTab === "asset:official") {
         if (!matchesOfficialChoice(it, activeOfficialFilter)) return false;
+      } else if (activeTab === "inspirations" && activeInspFolder) {
+        if (activeInspFolder === "__ungrouped__") {
+          if (it.rawFolder) return false;
+        } else if (it.rawFolder !== activeInspFolder) {
+          return false;
+        }
       }
       if (!q) return true;
       const hay = `${it.id || ""} ${it.name || ""} ${it.nameEn || ""} ${it.brand || ""} ${it.kitName || ""} ${it.kindLabel || ""} ${it.subLabel || ""} ${it.folder || ""} ${it.prompt || ""} ${(it.tags || []).join(" ")}`.toLowerCase();
@@ -2204,9 +2290,21 @@ export function openReferencePickerModal({
     if (!dlg?.open) return;
     if (ev?.kind === "galleries") void refreshExtensionGalleries(true);
     if (ev?.kind === "asset-kits") void refreshPersonalLibrary();
+    if (ev?.kind === "inspirations") {
+      api("GET", "/api/inspirations?limit=150").then((inspRes) => {
+        applyInspirationsHydration(inspRes);
+        indexItems();
+        if (dlg?.open) {
+          renderRail();
+          if (activeTab === "inspirations") renderCenter();
+        }
+      }).catch(() => {});
+    }
   });
 
-  const openModalFn = stacked ? showStackedModal : showModal;
+  const appDlg = document.getElementById("app-dialog");
+  const useStacked = Boolean(stacked || appDlg?.open || appDlg?.hasAttribute?.("open"));
+  const openModalFn = useStacked ? showStackedModal : showModal;
   const dlg = openModalFn(title, body, [cancelBtn, confirmBtn], {
     className: "modal-picker modal-ref-picker modal-ref-picker-studio",
     flush: true,
@@ -2217,7 +2315,7 @@ export function openReferencePickerModal({
       document.removeEventListener("keydown", onDialogKeydown);
     },
   });
-  if (stacked && dlg?._closeSelf) {
+  if (useStacked && dlg?._closeSelf) {
     closeThisModal = dlg._closeSelf;
   }
   document.addEventListener("paste", onDialogPaste);
@@ -2264,19 +2362,53 @@ export function openReferencePickerModal({
       const dedupKey = lp || ru;
       if (iSeen.has(dedupKey)) continue;
       iSeen.add(dedupKey);
+      const rawFolder = String(it?.folder || "").trim();
       inspItems.push({
         id: it.id || dedupKey,
         name: it.title || it.name || "灵感参考",
         image: lp,
         remoteUrl: ru,
         kind: "inspiration",
-        folder: it.folder || it.category || "灵感库",
-        sourceLabel: "灵感库",
+        rawFolder,
+        folder: rawFolder || it.category || "未分组",
+        sourceLabel: rawFolder ? `灵感库 · ${rawFolder}` : "灵感库",
         tags: Array.isArray(it.tags) ? it.tags : [],
         prompt: String(it.prompt || it.promptZh || it.rawText || "").trim(),
         promptZh: String(it.promptZh || it.prompt || it.rawText || "").trim(),
         source: "inspiration",
       });
+    }
+
+    // Build dynamic folder list in exact order returned by /api/inspirations
+    const folderOrder = [];
+    const seenFolder = new Set();
+    const pushFolderName = (raw) => {
+      const clean = String(raw || "").trim();
+      if (!clean || clean === "__ungrouped__" || seenFolder.has(clean)) return;
+      seenFolder.add(clean);
+      folderOrder.push(clean);
+    };
+    if (Array.isArray(inspRes?.folderItems)) {
+      for (const f of inspRes.folderItems) pushFolderName(f?.name);
+    } else if (Array.isArray(inspRes?.folders)) {
+      for (const name of inspRes.folders) pushFolderName(name);
+    }
+    for (const it of inspItems) {
+      if (it.rawFolder) pushFolderName(it.rawFolder);
+    }
+
+    const nextFolders = folderOrder.map((name) => ({
+      key: name,
+      label: name,
+      count: inspItems.filter((it) => it.rawFolder === name).length,
+    }));
+    const ungroupedCount = inspItems.filter((it) => !it.rawFolder).length;
+    if (nextFolders.length > 0 && ungroupedCount > 0) {
+      nextFolders.push({ key: "__ungrouped__", label: "未分组", count: ungroupedCount });
+    }
+    inspFolders = nextFolders;
+    if (activeInspFolder && !inspFolders.some((f) => f.key === activeInspFolder)) {
+      activeInspFolder = "";
     }
   }
 
