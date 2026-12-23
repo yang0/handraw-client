@@ -635,6 +635,106 @@ async function extractXPostDeepInPage(targetUrl) {
       break;
     }
   }
+  // X uses MSE blob: streams in DOM <video>; query in-page GraphQL TweetDetail with
+  // logged-in ct0 session cookie to extract highest-bitrate MP4 (works even on
+  // protected/subscriber/age-restricted tweets where public FxTwitter fails) (#842).
+  if (!videoUrl && hasVideoPlayer && statusId) {
+    try {
+      const ct0 = (document.cookie.match(/(?:^|;\s*)ct0=([^;]+)/) || [])[1] || "";
+      if (ct0) {
+        let qid = "";
+        const scripts = Array.from(document.querySelectorAll('script[src*="abs.twimg.com/responsive-web/client-web/"]'))
+          .map((s) => s.src)
+          .sort((a, b) => (b.includes("/main.") ? 1 : 0) - (a.includes("/main.") ? 1 : 0));
+        for (const src of scripts.slice(0, 4)) {
+          try {
+            const sr = await fetch(src, { cache: "force-cache" });
+            if (!sr.ok) continue;
+            const st = await sr.text();
+            const qm = st.match(/queryId:"([A-Za-z0-9_-]+)",operationName:"TweetDetail"/);
+            if (qm) { qid = qm[1]; break; }
+          } catch {}
+        }
+        if (qid) {
+          const bearer = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
+          const qs = new URLSearchParams({
+            variables: JSON.stringify({
+              focalTweetId: statusId,
+              with_rux_injections: false,
+              rankingMode: "Relevance",
+              includePromotedContent: true,
+              withCommunity: true,
+              withQuickPromoteEligibilityTweetFields: true,
+              withBirdwatchNotes: true,
+              withVoice: true,
+            }),
+            features: JSON.stringify({
+              rweb_video_screen_enabled: false,
+              creator_subscriptions_tweet_preview_api_enabled: true,
+              responsive_web_graphql_timeline_navigation_enabled: true,
+              responsive_web_graphql_skip_user_profile_image_extensions_enabled: false,
+              view_counts_everywhere_api_enabled: true,
+              longform_notetweets_consumption_enabled: true,
+              responsive_web_twitter_article_tweet_consumption_enabled: true,
+              tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled: true,
+              longform_notetweets_rich_text_read_enabled: true,
+              longform_notetweets_inline_media_enabled: true,
+              responsive_web_edit_tweet_api_enabled: true,
+              graphql_is_translatable_rweb_tweet_is_translatable_enabled: true,
+              freedom_of_speech_not_reach_fetch_enabled: true,
+              standardized_nudges_misinfo: true,
+              responsive_web_enhance_cards_enabled: false,
+            }),
+          });
+          const gr = await fetch(`/i/api/graphql/${qid}/TweetDetail?${qs.toString()}`, {
+            method: "GET",
+            credentials: "include",
+            headers: {
+              authorization: `Bearer ${bearer}`,
+              "x-csrf-token": decodeURIComponent(ct0),
+              "x-twitter-auth-type": "OAuth2Session",
+              "x-twitter-active-user": "yes",
+            },
+          });
+          if (gr.ok) {
+            const gd = await gr.json();
+            const pickFromTweet = (rawRes) => {
+              const tr = rawRes?.__typename === "TweetWithVisibilityResults" ? rawRes.tweet : rawRes;
+              const medias = tr?.legacy?.extended_entities?.media || tr?.legacy?.entities?.media || [];
+              let best = "";
+              let bestBr = -1;
+              for (const m of medias) {
+                const vars = m?.video_info?.variants || [];
+                for (const v of vars) {
+                  const ct = String(v?.content_type || "").toLowerCase();
+                  const u = String(v?.url || "").trim();
+                  if (!u || !ct.includes("mp4") || u.toLowerCase().includes(".m3u8")) continue;
+                  const br = Number(v?.bitrate || 0);
+                  if (!best || br > bestBr) { best = u; bestBr = br; }
+                }
+              }
+              return best;
+            };
+            const instrs = gd?.data?.threaded_conversation_with_injections_v2?.instructions || [];
+            for (const ins of instrs) {
+              for (const ent of ins?.entries || []) {
+                const r0 = ent?.content?.itemContent?.tweet_results?.result;
+                if (r0) {
+                  const tr = r0.__typename === "TweetWithVisibilityResults" ? r0.tweet : r0;
+                  const tid = String(tr?.rest_id || tr?.legacy?.id_str || "");
+                  if (!tid || tid === statusId) {
+                    const got = pickFromTweet(r0) || pickFromTweet(tr?.quoted_status_result?.result);
+                    if (got) { videoUrl = got; break; }
+                  }
+                }
+              }
+              if (videoUrl) break;
+            }
+          }
+        }
+      }
+    } catch {}
+  }
 
   const topComments = [];
   const seenC = new Set();

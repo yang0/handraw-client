@@ -425,6 +425,7 @@ let savedViralViewState = null;
 const activeYouTubeCaches = new Map();     // ytVid -> { vid, sourceUrl, postId, itemId, title, pct, msg, listeners: Set }
 const cachedYouTubeVideoPaths = new Map(); // ytVid -> local videoPath
 const cachedBilibiliVideoPaths = new Map(); // bvid -> local videoPath
+const cachedXVideoPaths = new Map(); // statusId -> local videoPath
 let activeModalDeepFetchHook = null;
 let activeVaultVideoCachedHook = null;
 let activeRadarVideoCachedHook = null;
@@ -438,6 +439,14 @@ function extractYouTubeVid(raw) {
 function extractBilibiliBvid(raw) {
   const m = String(raw || "").match(/\b(BV[0-9A-Za-z]{8,14})\b/);
   return m ? m[1] : "";
+}
+
+function extractXStatusId(raw) {
+  const s = String(raw || "").trim();
+  const m = s.match(/(?:x|twitter|fxtwitter|vxtwitter|fixupx|fixvx)\.com\/(?:i\/web|[^/\s?#]+)\/status\/(\d+)/i);
+  if (m) return m[1];
+  const ck = s.match(/^x:(\d+)$/i);
+  return ck ? ck[1] : "";
 }
 
 // Unified cross-platform video detection so all video posts show 「🎬 视频截帧做同款」 instead of 「做同款图文」 (#585).
@@ -1026,21 +1035,26 @@ export async function renderViral(root, ctx) {
         const matchedItems = (state.vaultItems || []).filter((x) => ev?.id && x.id === ev.id);
         let evYtVid = extractYouTubeVid(ev?.sourceUrl || "");
         let evBvid = String(ev?.bvid || "").trim() || extractBilibiliBvid(ev?.sourceUrl || "");
+        let evXid = String(ev?.statusId || "").trim() || extractXStatusId(ev?.sourceUrl || "");
         for (const x of matchedItems) {
           x.videoPath = ev.videoPath;
           if (!evYtVid && x.platform === "youtube") evYtVid = extractYouTubeVid(x.sourceUrl);
           if (!evBvid && x.platform === "bilibili") evBvid = extractBilibiliBvid(x.sourceUrl || x.canonicalKey);
+          if (!evXid && x.platform === "x_article") evXid = extractXStatusId(x.sourceUrl || x.canonicalKey);
         }
         for (const rp of state.radarPosts) {
           const rpVid = rp.platform === "youtube" ? extractYouTubeVid(rp.sourceUrl) : "";
           const rpBvid = rp.platform === "bilibili" ? extractBilibiliBvid(rp.sourceUrl || rp.canonicalKey) : "";
+          const rpXid = rp.platform === "x_article" ? extractXStatusId(rp.sourceUrl || rp.canonicalKey) : "";
           if ((ev?.postId && rp.id === ev.postId)
               || (ev?.id && rp.savedViralId === ev.id)
               || (evYtVid && rpVid === evYtVid)
-              || (evBvid && rpBvid === evBvid)) {
+              || (evBvid && rpBvid === evBvid)
+              || (evXid && rpXid === evXid)) {
             rp.videoUrl = ev.videoPath;
             if (!evYtVid && rpVid) evYtVid = rpVid;
             if (!evBvid && rpBvid) evBvid = rpBvid;
+            if (!evXid && rpXid) evXid = rpXid;
           }
         }
         if (evYtVid) {
@@ -1050,6 +1064,10 @@ export async function renderViral(root, ctx) {
         if (evBvid) {
           cachedBilibiliVideoPaths.set(evBvid, ev.videoPath);
           ev.bvid = evBvid;
+        }
+        if (evXid) {
+          cachedXVideoPaths.set(evXid, ev.videoPath);
+          ev.statusId = evXid;
         }
         activeVaultVideoCachedHook?.(ev);
         activeRadarVideoCachedHook?.(ev);
@@ -2203,6 +2221,9 @@ export async function renderViral(root, ctx) {
       } else if (it.platform === "bilibili" && it.videoPath) {
         const bvid = extractBilibiliBvid(it.sourceUrl || it.canonicalKey);
         if (bvid) cachedBilibiliVideoPaths.set(bvid, it.videoPath);
+      } else if (it.platform === "x_article" && it.videoPath) {
+        const xid = extractXStatusId(it.sourceUrl || it.canonicalKey);
+        if (xid) cachedXVideoPaths.set(xid, it.videoPath);
       }
     }
     state.vaultTotal = res.total || 0;
@@ -2483,7 +2504,9 @@ export async function renderViral(root, ctx) {
               : (onRequestVideoFetch
                 ? (platform === "wechat_channels"
                     ? "已收录基础信息 · 点击下方按钮免费下载本地 MP4（支持离线播放与截帧，限流时可切云端兜底）"
-                    : "暂未缓存视频流 · 点击尝试深抓直链")
+                    : (platform === "x_article"
+                        ? "暂未缓存本地视频 · 点击下方按钮直接解析并下载 X 原视频 MP4（离线播放/截帧）"
+                        : "暂未缓存视频流 · 点击尝试深抓直链"))
                 : "点击前往原帖播放完整视频"))
         ),
         el("div", { class: "row", style: { gap: "8px", justifyContent: "center", flexWrap: "wrap" } },
@@ -2491,7 +2514,9 @@ export async function renderViral(root, ctx) {
             ? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => onRequestVideoFetch() },
                 (embedInfo?.provider === "youtube" || embedInfo?.provider === "bilibili")
                   ? "⬇ 缓存本地视频（离线播放/截帧）"
-                  : (platform === "wechat_channels" ? "⬇ 免费下载本地视频（离线播放/截帧）" : "获取视频直链"))
+                  : (platform === "wechat_channels"
+                      ? "⬇ 免费下载本地视频（离线播放/截帧）"
+                      : (platform === "x_article" ? "⬇ 下载 X 原视频（离线播放/截帧）" : "获取视频直链")))
             : null,
           sourceUrl
             ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(sourceUrl) }, "原帖播放 ↗")
@@ -4089,22 +4114,28 @@ export async function renderViral(root, ctx) {
     }
     const postYtVid = post.platform === "youtube" ? extractYouTubeVid(post.sourceUrl) : "";
     const postBiliBvid = post.platform === "bilibili" ? extractBilibiliBvid(post.sourceUrl || post.canonicalKey) : "";
-    if (!post.videoUrl) {
+    const postXStatusId = post.platform === "x_article" ? extractXStatusId(post.sourceUrl || post.canonicalKey) : "";
+    const postHasLocalFile = Boolean(post.videoUrl && !/^https?:\/\//i.test(String(post.videoUrl)) && !String(post.videoUrl).startsWith("/"));
+    if (!postHasLocalFile) {
       if (postYtVid && cachedYouTubeVideoPaths.get(postYtVid)) {
         post.videoUrl = cachedYouTubeVideoPaths.get(postYtVid);
       } else if (postBiliBvid && cachedBilibiliVideoPaths.get(postBiliBvid)) {
         post.videoUrl = cachedBilibiliVideoPaths.get(postBiliBvid);
+      } else if (postXStatusId && cachedXVideoPaths.get(postXStatusId)) {
+        post.videoUrl = cachedXVideoPaths.get(postXStatusId);
       } else {
         const vMatch = (state.vaultItems || []).find((x) =>
           (post.savedViralId && x.id === post.savedViralId) ||
           (post.canonicalKey && x.canonicalKey === post.canonicalKey) ||
           (postYtVid && x.platform === "youtube" && extractYouTubeVid(x.sourceUrl) === postYtVid) ||
-          (postBiliBvid && x.platform === "bilibili" && extractBilibiliBvid(x.sourceUrl || x.canonicalKey) === postBiliBvid)
+          (postBiliBvid && x.platform === "bilibili" && extractBilibiliBvid(x.sourceUrl || x.canonicalKey) === postBiliBvid) ||
+          (postXStatusId && x.platform === "x_article" && extractXStatusId(x.sourceUrl || x.canonicalKey) === postXStatusId)
         );
         if (vMatch?.videoPath) {
           post.videoUrl = vMatch.videoPath;
           if (postYtVid) cachedYouTubeVideoPaths.set(postYtVid, vMatch.videoPath);
           if (postBiliBvid) cachedBilibiliVideoPaths.set(postBiliBvid, vMatch.videoPath);
+          if (postXStatusId) cachedXVideoPaths.set(postXStatusId, vMatch.videoPath);
         }
       }
     }
@@ -4315,6 +4346,58 @@ export async function renderViral(root, ctx) {
         }
       };
 
+      let radarXCaching = false;
+      const postHasLocalVideo = Boolean(post.videoUrl && !/^https?:\/\//i.test(String(post.videoUrl)) && !String(post.videoUrl).startsWith("/"));
+      const isRadarXVideoDownloadable = post.platform === "x_article"
+        && !postHasLocalVideo
+        && Boolean(postXStatusId || /^https?:\/\//i.test(String(post.videoUrl || "").trim()));
+      const runRadarXCacheMP4 = async () => {
+        if (radarXCaching || (!post.sourceUrl && !post.videoUrl)) return;
+        radarXCaching = true;
+        const steps = ["解析 X 视频直链", "下载原视频 MP4", "保存到电脑"];
+        radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 0, pct: 18, steps, label: "正在解析 X 高清 MP4 视频直链（无需打开浏览器）…" });
+        const timer = window.setTimeout(() => {
+          if (radarXCaching) {
+            radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 1, pct: 56, steps, label: "正在下载 X 原视频 MP4 到电脑，完成后支持离线播放与手动截帧…" });
+          }
+        }, 1200);
+        try {
+          const res = await api("POST", "/api/viral/x/cache-mp4", {
+            sourceUrl: post.sourceUrl || "",
+            videoUrl: /^https?:\/\//i.test(String(post.videoUrl || "").trim()) ? post.videoUrl : "",
+            itemId: post.savedViralId && post.savedViralId !== "saved" ? post.savedViralId : "",
+            postId: post.id,
+          });
+          window.clearTimeout(timer);
+          radarXCaching = false;
+          if (res?.videoPath) {
+            post.videoUrl = res.videoPath;
+            const xid = res.statusId || postXStatusId;
+            if (xid) cachedXVideoPaths.set(xid, res.videoPath);
+            for (const rp of state.radarPosts) {
+              if (rp.id === post.id || (xid && rp.platform === "x_article" && extractXStatusId(rp.sourceUrl || rp.canonicalKey) === xid)) {
+                rp.videoUrl = res.videoPath;
+              }
+            }
+            for (const x of (state.vaultItems || [])) {
+              if ((post.savedViralId && x.id === post.savedViralId) || (xid && x.platform === "x_article" && extractXStatusId(x.sourceUrl || x.canonicalKey) === xid)) {
+                x.videoPath = res.videoPath;
+              }
+            }
+            const mb = res.size > 0 ? `（${(res.size / (1024 * 1024)).toFixed(1)} MB）` : "";
+            toast(`✓ 已下载 X 原视频到电脑${mb}：支持离线播放与手动截帧`);
+            renderModalContent();
+            return;
+          }
+          radarMediaStage?.setParsingState?.({ active: false });
+        } catch (err) {
+          window.clearTimeout(timer);
+          radarXCaching = false;
+          radarMediaStage?.setParsingState?.({ active: false });
+          toast(err?.message || "下载 X 本地视频失败");
+        }
+      };
+
       const leftPane = hasMedia
         ? (() => {
             radarMediaStage = createMediaStage({
@@ -4335,6 +4418,10 @@ export async function renderViral(root, ctx) {
                 ? () => {
                     if (isSphVideoDownloadable) {
                       void runRadarSphVideoParse();
+                      return;
+                    }
+                    if (isRadarXVideoDownloadable) {
+                      void runRadarXCacheMP4();
                       return;
                     }
                     if (post.platform === "bilibili" && post.sourceUrl) {
@@ -4380,6 +4467,18 @@ export async function renderViral(root, ctx) {
               cloudVideoBtn.disabled = false;
             },
           }, "⬇ 免费下载本地视频")
+        : null;
+      const radarXVideoBtn = (isRadarXVideoDownloadable && (post.contentType === "video" || /^https?:\/\//i.test(String(post.videoUrl || ""))))
+        ? el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            title: "直接解析并下载 X 高清原视频 MP4 到电脑（无需打开浏览器，支持离线播放与手动截帧）",
+            onClick: async () => {
+              radarXVideoBtn.disabled = true;
+              await runRadarXCacheMP4();
+              radarXVideoBtn.disabled = false;
+            },
+          }, "⬇ 下载 X 本地视频")
         : null;
       const deepBtn = !canDeepFetch
         ? null
@@ -4906,13 +5005,16 @@ export async function renderViral(root, ctx) {
             }
             const canDl = Boolean(
               isSphVideoDownloadable
+              || isRadarXVideoDownloadable
               || (post.platform === "bilibili" && post.sourceUrl)
               || (post.platform === "youtube" && post.sourceUrl)
               || (canDeepFetch && !isUnfetchableChannels && post.sourceUrl)
             );
             const dlLabel = isSphVideoDownloadable
               ? "立即免费下载视频到本地"
-              : ((post.platform === "bilibili" || post.platform === "youtube") ? "立即缓存视频到本地（免费）" : "立即深抓并下载视频");
+              : (isRadarXVideoDownloadable || post.platform === "bilibili" || post.platform === "youtube"
+                  ? "立即下载视频到本地（免费）"
+                  : "立即深抓并下载视频");
             await promptDownloadVideoFirst({
               platform: post.platform,
               canDownload: canDl,
@@ -4920,6 +5022,8 @@ export async function renderViral(root, ctx) {
               onDownload: () => {
                 if (isSphVideoDownloadable) {
                   void runRadarSphVideoParse();
+                } else if (isRadarXVideoDownloadable) {
+                  void runRadarXCacheMP4();
                 } else if (post.platform === "bilibili") {
                   void runRadarBilibiliCacheMP4();
                 } else if (post.platform === "youtube") {
@@ -4989,6 +5093,7 @@ export async function renderViral(root, ctx) {
               }, "复制正文")
             : null,
           cloudVideoBtn,
+          radarXVideoBtn,
           (hasLocalPost && !liveDeep && deepBtn) ? deepBtn : null,
           post.accountId === "rank_feed"
             ? null
@@ -5072,6 +5177,7 @@ export async function renderViral(root, ctx) {
         if (latestLive) Object.assign(post, latestLive);
         if (!post.videoUrl && postYtVid && cachedYouTubeVideoPaths.get(postYtVid)) post.videoUrl = cachedYouTubeVideoPaths.get(postYtVid);
         if (!post.videoUrl && postBiliBvid && cachedBilibiliVideoPaths.get(postBiliBvid)) post.videoUrl = cachedBilibiliVideoPaths.get(postBiliBvid);
+        if (postXStatusId && cachedXVideoPaths.get(postXStatusId) && (!post.videoUrl || /^https?:\/\//i.test(post.videoUrl))) post.videoUrl = cachedXVideoPaths.get(postXStatusId);
         if (post.videoUrl !== prevVid || post.fullFetchedAt !== prevFull) {
           renderModalContent();
         }
@@ -6470,10 +6576,13 @@ export async function renderViral(root, ctx) {
     let it = latestVault || initialItem;
     const vaultYtVid = it?.platform === "youtube" ? extractYouTubeVid(it.sourceUrl) : "";
     const vaultBiliBvid = it?.platform === "bilibili" ? extractBilibiliBvid(it.sourceUrl || it.canonicalKey) : "";
+    const vaultXStatusId = it?.platform === "x_article" ? extractXStatusId(it.sourceUrl || it.canonicalKey) : "";
     if (vaultYtVid && !it.videoPath && cachedYouTubeVideoPaths.get(vaultYtVid)) {
       it = { ...it, videoPath: cachedYouTubeVideoPaths.get(vaultYtVid) };
     } else if (vaultBiliBvid && !it.videoPath && cachedBilibiliVideoPaths.get(vaultBiliBvid)) {
       it = { ...it, videoPath: cachedBilibiliVideoPaths.get(vaultBiliBvid) };
+    } else if (vaultXStatusId && !it.videoPath && cachedXVideoPaths.get(vaultXStatusId)) {
+      it = { ...it, videoPath: cachedXVideoPaths.get(vaultXStatusId) };
     }
     const models = await ensureModels();
     const isVideoVaultInitial = isVideoContentItem(it);
@@ -6608,6 +6717,10 @@ export async function renderViral(root, ctx) {
         && /^https?:\/\//i.test(String(it.sourceUrl || "").trim());
       const isVaultBilibiliFetchable = it.platform === "bilibili"
         && Boolean(vaultBiliBvid || /^https?:\/\//i.test(String(it.sourceUrl || "").trim()));
+      const isVaultXVideoDownloadable = it.platform === "x_article"
+        && !it.videoPath
+        && Boolean(vaultXStatusId || /^https?:\/\//i.test(String(it.videoUrl || "").trim()))
+        && (it.contentType === "video" || Boolean(it.videoUrl));
       const vaultYouTubeNeedsEnrich = isVaultYouTubeFetchable
         && (!Array.isArray(it.topComments) || it.topComments.length === 0);
 
@@ -6802,6 +6915,53 @@ export async function renderViral(root, ctx) {
         }
       };
 
+      const runVaultXCacheMP4 = async () => {
+        if (isCachingVideo || (!it.sourceUrl && !it.videoUrl)) return;
+        isCachingVideo = true;
+        const steps = ["解析 X 视频直链", "下载 MP4", "落盘本机"];
+        vaultMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 0, pct: 18, steps, label: "正在解析 X 高清 MP4 视频直链…" });
+        const timer = window.setTimeout(() => {
+          if (isCachingVideo) {
+            vaultMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 1, pct: 56, steps, label: "正在下载 X 原视频 MP4 到本机，完成后支持离线播放与手动截帧…" });
+          }
+        }, 1200);
+        try {
+          const cached = await api("POST", "/api/viral/x/cache-mp4", {
+            sourceUrl: it.sourceUrl || "",
+            videoUrl: /^https?:\/\//i.test(String(it.videoUrl || "").trim()) ? it.videoUrl : "",
+            itemId: it.id,
+          });
+          window.clearTimeout(timer);
+          isCachingVideo = false;
+          if (cached?.item) {
+            it = cached.item;
+          } else if (cached?.videoPath) {
+            it.videoPath = cached.videoPath;
+          }
+          if (cached?.videoPath) {
+            const xid = cached.statusId || vaultXStatusId;
+            if (xid) {
+              cachedXVideoPaths.set(xid, cached.videoPath);
+              for (const rp of state.radarPosts) {
+                if (rp.platform === "x_article" && extractXStatusId(rp.sourceUrl || rp.canonicalKey) === xid) {
+                  rp.videoUrl = cached.videoPath;
+                }
+              }
+            }
+          }
+          await loadVault();
+          renderBody();
+          renderDetail();
+          const mb = cached?.size > 0 ? `（${(cached.size / (1024 * 1024)).toFixed(1)} MB）` : "";
+          toast(`✓ X 原视频已下载到本机${mb}，可离线播放或点「🎬 视频截帧做同款」`);
+        } catch (err) {
+          window.clearTimeout(timer);
+          isCachingVideo = false;
+          vaultMediaStage?.setParsingState?.({ active: false });
+          toast(err?.message || "下载 X 本地视频失败");
+        }
+      };
+
       const leftPane = hasMedia
         ? (() => {
             vaultMediaStage = createMediaStage({
@@ -6820,9 +6980,11 @@ export async function renderViral(root, ctx) {
                 : "",
               onRequestVideoFetch: isVaultSphDownloadable
                 ? () => void runVaultSphVideoParse()
-                : (isVaultYouTubeFetchable && !rawVideo
-                  ? () => void runVaultYouTubeCacheMP4()
-                  : (isVaultBilibiliFetchable && !rawVideo ? () => void runVaultBilibiliCacheMP4() : null)),
+                : (isVaultXVideoDownloadable
+                  ? () => void runVaultXCacheMP4()
+                  : (isVaultYouTubeFetchable && !rawVideo
+                    ? () => void runVaultYouTubeCacheMP4()
+                    : (isVaultBilibiliFetchable && !rawVideo ? () => void runVaultBilibiliCacheMP4() : null))),
               onRegisterCleanup: (fn) => stageCleanups.push(fn),
             });
             const activeVaultYt = (!rawVideo && vaultYtVid) ? activeYouTubeCaches.get(vaultYtVid) : null;
@@ -7234,6 +7396,8 @@ export async function renderViral(root, ctx) {
         try {
           if (isVaultSphDownloadable) {
             await runVaultSphVideoParse();
+          } else if (isVaultXVideoDownloadable) {
+            await runVaultXCacheMP4();
           } else if (isVaultBilibiliFetchable) {
             await runVaultBilibiliCacheMP4();
           } else if (isVaultYouTubeFetchable) {
@@ -7471,7 +7635,7 @@ export async function renderViral(root, ctx) {
             )
           );
         } else if (!effectiveRaw) {
-          const canAutoDl = Boolean(isVaultSphDownloadable || isVaultBilibiliFetchable || isVaultYouTubeFetchable);
+          const canAutoDl = Boolean(isVaultSphDownloadable || isVaultXVideoDownloadable || isVaultBilibiliFetchable || isVaultYouTubeFetchable);
           const needsVideoCache = Boolean(trQuote?.needsVideo);
           let quoteInfoEl = null;
           if (trDownloadingVideo) {
@@ -8072,11 +8236,25 @@ export async function renderViral(root, ctx) {
           }, vaultYouTubeFetching ? "灵感捕手抓取中…" : (vaultYouTubeNeedsEnrich ? "⚡ 补抓字幕与热评" : "刷新字幕与热评"))
         : null;
 
+      const vaultXVideoBtn = isVaultXVideoDownloadable
+        ? el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            title: "直接解析并下载 X 原视频 MP4 到电脑（支持离线播放、截帧复刻与提取口播稿）",
+            onClick: async () => {
+              vaultXVideoBtn.disabled = true;
+              await runVaultXCacheMP4();
+              vaultXVideoBtn.disabled = false;
+            },
+          }, "⬇ 下载 X 本地视频")
+        : null;
+
       const isLongFormVaultItem = isLongFormArticleForWorkbench(it);
       const isVideoRemixTarget = isVideoContentItem(it);
       const hasReadyVaultVideo = hasDownloadedVideoForRemix(it);
       const convertBar = el("div", { class: "vr-studio-foot" },
         vaultSphBtn,
+        vaultXVideoBtn,
         vaultYtBtn,
         isLongFormVaultItem
           ? el("button", {
@@ -8121,16 +8299,17 @@ export async function renderViral(root, ctx) {
                     toast("当前 YouTube 视频正在下载缓存到本地，请稍候完成后再点击「🎬 视频截帧做同款」");
                     return;
                   }
-                  const canDl = Boolean(isVaultSphDownloadable || isVaultYouTubeFetchable || isVaultBilibiliFetchable);
+                  const canDl = Boolean(isVaultSphDownloadable || isVaultXVideoDownloadable || isVaultYouTubeFetchable || isVaultBilibiliFetchable);
                   const dlLabel = isVaultSphDownloadable
                     ? "立即免费下载视频到本地"
-                    : "立即缓存视频到本地（免费）";
+                    : "立即下载视频到本地（免费）";
                   await promptDownloadVideoFirst({
                     platform: it.platform,
                     canDownload: canDl,
                     downloadLabel: dlLabel,
                     onDownload: () => {
                       if (isVaultSphDownloadable) void runVaultSphVideoParse();
+                      else if (isVaultXVideoDownloadable) void runVaultXCacheMP4();
                       else if (isVaultBilibiliFetchable) void runVaultBilibiliCacheMP4();
                       else if (isVaultYouTubeFetchable) void runVaultYouTubeCacheMP4();
                     },
@@ -8186,6 +8365,7 @@ export async function renderViral(root, ctx) {
         if (latestItem) it = latestItem;
         if (!it.videoPath && vaultYtVid && cachedYouTubeVideoPaths.get(vaultYtVid)) it.videoPath = cachedYouTubeVideoPaths.get(vaultYtVid);
         if (!it.videoPath && vaultBiliBvid && cachedBilibiliVideoPaths.get(vaultBiliBvid)) it.videoPath = cachedBilibiliVideoPaths.get(vaultBiliBvid);
+        if (!it.videoPath && vaultXStatusId && cachedXVideoPaths.get(vaultXStatusId)) it.videoPath = cachedXVideoPaths.get(vaultXStatusId);
         if (it.videoPath !== prevVp) {
           renderDetail();
         }

@@ -362,10 +362,18 @@ func fetchViralViaFxTwitter(ctx context.Context, userSeg, statusID string) (*vir
 		return nil, fmt.Errorf("fxtwitter http %d", resp.StatusCode)
 	}
 
+	type fxMediaFormat struct {
+		URL         string `json:"url"`
+		ContentType string `json:"content_type"`
+		Container   string `json:"container"`
+		Bitrate     int64  `json:"bitrate"`
+	}
 	type fxMediaVideo struct {
-		URL          string  `json:"url"`
-		ThumbnailURL string  `json:"thumbnail_url"`
-		Duration     float64 `json:"duration"`
+		URL          string          `json:"url"`
+		ThumbnailURL string          `json:"thumbnail_url"`
+		Duration     float64         `json:"duration"`
+		Formats      []fxMediaFormat `json:"formats"`
+		Variants     []fxMediaFormat `json:"variants"`
 	}
 	type fxRichTweet struct {
 		URL          string `json:"url"`
@@ -464,10 +472,37 @@ func fetchViralViaFxTwitter(ctx context.Context, userSeg, statusID string) (*vir
 			images = appendUniqueURL(images, normalizeTwitterMediaOrig(ph.URL))
 		}
 		for _, vd := range tw.Media.Videos {
-			if videoURL == "" && strings.TrimSpace(vd.URL) != "" {
-				videoURL = strings.TrimSpace(vd.URL)
-				if vd.Duration > 0 {
-					durSec = int(vd.Duration)
+			if videoURL == "" {
+				best := ""
+				if u := strings.TrimSpace(vd.URL); u != "" && !strings.Contains(strings.ToLower(u), ".m3u8") {
+					best = u
+				}
+				var bestBr int64 = -1
+				for _, list := range [][]fxMediaFormat{vd.Formats, vd.Variants} {
+					for _, fm := range list {
+						u := strings.TrimSpace(fm.URL)
+						if u == "" || strings.Contains(strings.ToLower(u), ".m3u8") {
+							continue
+						}
+						ct := strings.ToLower(strings.TrimSpace(fm.ContentType))
+						cnt := strings.ToLower(strings.TrimSpace(fm.Container))
+						if cnt == "m3u8" || strings.Contains(ct, "mpegurl") {
+							continue
+						}
+						if (cnt != "" && cnt != "mp4") || (ct != "" && !strings.Contains(ct, "mp4")) {
+							continue
+						}
+						if best == "" || fm.Bitrate > bestBr {
+							best = u
+							bestBr = fm.Bitrate
+						}
+					}
+				}
+				if best != "" {
+					videoURL = best
+					if vd.Duration > 0 {
+						durSec = int(vd.Duration + 0.5)
+					}
 				}
 			}
 			if vd.ThumbnailURL != "" {
