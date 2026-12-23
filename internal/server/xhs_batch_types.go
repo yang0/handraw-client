@@ -1443,6 +1443,68 @@ func (sc novelScript) slideAssetsWithSceneFallback(bible *NovelBible, sl BatchSl
 
 func boolPtr(v bool) *bool { return &v }
 
+// ensureNovelSlideHasCharacter guarantees a planned comic storyboard slide has
+// at least one valid character ID whenever the novel bible defines characters (#829).
+// Priority: dialogue speaker -> explicit name in slide text -> nearest neighbor slide -> first bible character.
+func ensureNovelSlideHasCharacter(sl *BatchSlidePlan, bible *NovelBible, neighbors []BatchSlidePlan, slideIdx int, charLookup map[string]string, slideText string) {
+	if sl == nil || bible == nil || len(bible.Characters) == 0 || len(sl.CharacterIDs) > 0 {
+		return
+	}
+	valid := make(map[string]bool, len(bible.Characters))
+	for _, ch := range bible.Characters {
+		if id := strings.TrimSpace(ch.ID); id != "" {
+			valid[id] = true
+		}
+	}
+	pick := func(id string) bool {
+		id = strings.TrimSpace(id)
+		if id != "" && valid[id] {
+			sl.CharacterIDs = []string{id}
+			return true
+		}
+		return false
+	}
+	// 1. Prefer dialogue speaker on this slide.
+	for _, dlg := range sl.OnScreenDialogues {
+		if pick(dlg.CharacterID) {
+			return
+		}
+		if cname := strings.ToLower(strings.TrimSpace(dlg.CharacterName)); cname != "" && charLookup != nil {
+			if pick(charLookup[cname]) {
+				return
+			}
+		}
+	}
+	// 2. Prefer character explicitly named in this slide's text.
+	if text := strings.TrimSpace(slideText); text != "" {
+		for _, ch := range bible.Characters {
+			name := strings.TrimSpace(ch.Name)
+			if name != "" && strings.Contains(text, name) && pick(ch.ID) {
+				return
+			}
+		}
+	}
+	// 3. Inherit from the nearest populated neighboring slide (preferring previous slide for continuity).
+	for dist := 1; dist < len(neighbors); dist++ {
+		if prev := slideIdx - dist; prev >= 0 && prev < len(neighbors) {
+			for _, cid := range neighbors[prev].CharacterIDs {
+				if pick(cid) {
+					return
+				}
+			}
+		}
+		if next := slideIdx + dist; next >= 0 && next < len(neighbors) {
+			for _, cid := range neighbors[next].CharacterIDs {
+				if pick(cid) {
+					return
+				}
+			}
+		}
+	}
+	// 4. Fallback to the first character in the bible (protagonist).
+	pick(bible.Characters[0].ID)
+}
+
 func cleanPersonaRefSpecs(specs []generateItemRef, fallbackNote string) []generateItemRef {
 	if len(specs) == 0 {
 		return nil

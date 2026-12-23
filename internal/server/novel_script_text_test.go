@@ -634,3 +634,110 @@ func TestNovelPromptInlineTakeOverFlags(t *testing.T) {
 		t.Fatalf("expected empty auto-append prompts with skipAutoAnchor, got %+v", respFull)
 	}
 }
+
+func TestNovelStoryboardEnsuresAtLeastOneCharacter(t *testing.T) {
+	bible := NormalizeNovelBible(&NovelBible{
+		Characters: []NovelCharacter{
+			{ID: "lead", Name: "林遥", Appearance: "浅色风衣"},
+			{ID: "clerk", Name: "办事员", Appearance: "深蓝制服"},
+			{ID: "guard", Name: "守卫", Appearance: "灰甲"},
+		},
+		Scenes: []NovelScene{
+			{ID: "hall", Name: "办事大厅", Description: "冷白顶灯与木质柜台"},
+		},
+	})
+	lookup := map[string]string{"lin": "lead", "林遥": "lead", "clerk": "clerk", "办事员": "clerk", "guard": "guard", "守卫": "guard"}
+
+	// 1. Priority 1: dialogue speaker wins over neighbor and first character.
+	sDlg := BatchSlidePlan{OnScreenDialogues: []SlideOnScreenDialogue{{CharacterName: "办事员", Line: "你确定？"}}}
+	ensureNovelSlideHasCharacter(&sDlg, bible, []BatchSlidePlan{{CharacterIDs: []string{"guard"}}, sDlg}, 1, lookup, "空镜描述")
+	if len(sDlg.CharacterIDs) != 1 || sDlg.CharacterIDs[0] != "clerk" {
+		t.Fatalf("expected speaker clerk, got %v", sDlg.CharacterIDs)
+	}
+
+	// 2. Priority 2: explicit name in slide text wins over neighbor.
+	sTxt := BatchSlidePlan{}
+	ensureNovelSlideHasCharacter(&sTxt, bible, []BatchSlidePlan{{CharacterIDs: []string{"lead"}}, sTxt}, 1, lookup, "守卫转身关上铁门")
+	if len(sTxt.CharacterIDs) != 1 || sTxt.CharacterIDs[0] != "guard" {
+		t.Fatalf("expected mentioned guard, got %v", sTxt.CharacterIDs)
+	}
+
+	// 3. Priority 3: nearest neighbor slide (preferring previous slide on tie).
+	sNei := BatchSlidePlan{}
+	ensureNovelSlideHasCharacter(&sNei, bible, []BatchSlidePlan{
+		{CharacterIDs: []string{"clerk"}},
+		sNei,
+		{CharacterIDs: []string{"guard"}},
+	}, 1, lookup, "雨夜街道")
+	if len(sNei.CharacterIDs) != 1 || sNei.CharacterIDs[0] != "clerk" {
+		t.Fatalf("expected nearest previous clerk, got %v", sNei.CharacterIDs)
+	}
+
+	// 4. Priority 4: fallback to first bible character when no clue or populated neighbor exists.
+	sFirst := BatchSlidePlan{}
+	ensureNovelSlideHasCharacter(&sFirst, bible, []BatchSlidePlan{sFirst}, 0, lookup, "远景城楼")
+	if len(sFirst.CharacterIDs) != 1 || sFirst.CharacterIDs[0] != "lead" {
+		t.Fatalf("expected fallback lead, got %v", sFirst.CharacterIDs)
+	}
+
+	// 5. Already populated slide stays untouched.
+	sKeep := BatchSlidePlan{CharacterIDs: []string{"guard"}}
+	ensureNovelSlideHasCharacter(&sKeep, bible, []BatchSlidePlan{{CharacterIDs: []string{"lead"}}}, 1, lookup, "林遥走进大厅")
+	if len(sKeep.CharacterIDs) != 1 || sKeep.CharacterIDs[0] != "guard" {
+		t.Fatalf("expected existing guard preserved, got %v", sKeep.CharacterIDs)
+	}
+
+	// 6. Empty bible is a safe no-op.
+	sEmpty := BatchSlidePlan{}
+	ensureNovelSlideHasCharacter(&sEmpty, &NovelBible{}, nil, 0, lookup, "远景城楼")
+	if len(sEmpty.CharacterIDs) != 0 {
+		t.Fatalf("expected empty CharacterIDs with empty bible, got %v", sEmpty.CharacterIDs)
+	}
+
+	// 7. Integration: planNovelPromoSlides & planSingleNovelPromoSlide enforce >=1 char even when LLM returns [].
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	layouts := `[{"id":"SB-006","category":"comic-storyboard","name":"单幅","prompt_zh":"单幅漫画。"}]`
+	if err := os.WriteFile(filepath.Join(srv.PackDir, "references", "layouts.json"), []byte(layouts), 0644); err != nil {
+		t.Fatal(err)
+	}
+	pack, err := resources.Load(srv.PackDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources.SetCurrent(pack)
+	setupMockOpenAIForBatch(t)
+	r := srv.xhsBatch()
+	doc := XHSBatchDoc{
+		ID:             "batch_no_empty_cast",
+		WorkflowKind:   WorkflowKindNovelPromo,
+		FormatStrategy: FormatStrategyComicStoryboard,
+		VisualConfig:   BatchVisualConfig{Style1: "FA-002", Layout: "SB-006", ModelRef: "mockxhs:img-1"},
+		CopyConfig:     BatchCopyConfig{Platform: "xiaohongshu", ModelRef: "mockxhs:txt-1"},
+		NovelBible:     bible,
+		Items: []BatchTopicItem{{
+			ID:            "ep",
+			Topic:         "大厅风波",
+			SourceExcerpt: letteringFixture,
+			Enabled:       true,
+			ImageCount:    2,
+			PlanSlides:    []BatchSlidePlan{{Index: 0, Theme: "大厅"}, {Index: 1, Theme: "柜台", CharacterIDs: []string{"guard"}}},
+		}},
+	}
+	planned, _, _, err := r.planNovelPromoSlides(context.Background(), &doc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, sl := range planned {
+		if len(sl.CharacterIDs) == 0 {
+			t.Fatalf("planned slide P%d must have >=1 character, got %+v", i+1, sl)
+		}
+	}
+	doc.Items[0].PlanSlides = planned
+	replanned, err := r.planSingleNovelPromoSlide(context.Background(), &doc, 0, 0, PlanSingleSlideOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(replanned.CharacterIDs) == 0 {
+		t.Fatalf("replanned slide P1 must have >=1 character, got %+v", replanned)
+	}
+}
