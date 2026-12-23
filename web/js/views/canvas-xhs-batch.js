@@ -2808,6 +2808,13 @@ export function createXhsBatchController({
     const overwrite = el("input", { type: "checkbox" });
     const scopeLabel = el("strong");
     const scopeDescription = el("span");
+    const strategyName = ({
+      hybrid_promo: "沉浸漫剧混排",
+      comic_storyboard: "纯漫画分镜",
+      social_story_cards: "金句社媒故事卡",
+      infographic_decode: "设定解密信息图",
+      single_layout: "锁定单一图型",
+    })[workflow?.formatStrategy || batch.formatStrategy] || "";
     const fromScript = enabled.every(hasScriptText);
     const input = el("input", {
       type: "text", class: "input", maxlength: "300", placeholder: fromScript ? "例如，对话用双格，转折用单幅" : "例如，开篇节奏紧凑，结尾保留悬念",
@@ -2837,8 +2844,9 @@ export function createXhsBatchController({
       const count = targets.reduce((n, it) => n + (reviewOnly ? planned.get(it.id) : it.imageCount || it.planSlides?.length || 0), 0);
       scope = `${targets.length} 篇 · ${count} 镜`;
       scopeLabel.textContent = scope;
-      scopeDescription.textContent = reviewOnly ? "已有完整分镜" : keep ? `保留已规划的 ${enabled.length - missing.length} 篇`
-        : fromScript ? "保留原稿配字，重选图型和资产" : "仅规划脚本，完成后审稿";
+      const modeHint = strategyName ? ` · 本次图型策略：${strategyName}` : "";
+      scopeDescription.textContent = (reviewOnly ? "已有完整分镜" : keep ? `保留已规划的 ${enabled.length - missing.length} 篇`
+        : fromScript ? "保留原稿配字，重选图型和资产" : "仅规划脚本，完成后审稿") + modeHint;
       adjust.hidden = reviewOnly;
       note.hidden = !onApplied && !chooseScope;
       note.textContent = keep ? (reviewOnly ? "直接审稿可保留现有分镜和成图。勾选后可重新规划。" : "只补齐未规划的篇目，已有分镜和成图保持不变。")

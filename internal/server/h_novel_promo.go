@@ -1840,10 +1840,7 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 	sys.WriteString("你是顶级小说漫画推文分镜导演。请结合「设定圣经」与「本集原著情节」，规划一套人物/道具/场景前后严格连贯的高完读率推文分镜。\n")
 	sys.WriteString(fmt.Sprintf("硬性要求：\n1. 必须严格规划 %d 页分镜。\n", count))
 	if len(script.pages) > 0 {
-		strategyGuide = "按各页文字长度和对话轮次选择漫画图型，如 SB-006、SB-003 或 SB-007。"
-		if strategy == FormatStrategySingleLayout {
-			strategyGuide = "各页图型统一使用 " + firstStr(b.VisualConfig.Layout, "SB-002") + "。"
-		}
+		strategyGuide = scriptLayoutGuide(strategy, b.VisualConfig.Layout)
 	}
 	sys.WriteString("2. " + strategyGuide + "\n")
 	if len(script.pages) > 0 {
@@ -1866,7 +1863,7 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 	}
 	if len(script.pages) > 0 {
 		sys.WriteString(`严格只输出 JSON，按原稿页码依次返回分镜，省略所有配字字段。
-{"style":"画风编号","styleReason":"选择理由","slides":[{"role":"body","visualKind":"comic_panel","layout":"SB-006","title":"幕名","characterIds":[],"characterLooks":{},"propIds":[],"sceneId":""}]}`)
+{"style":"画风编号","styleReason":"选择理由","slides":[{"role":"body","visualKind":"comic_panel","layout":"所选图型编号","title":"幕名","characterIds":[],"characterLooks":{},"propIds":[],"sceneId":""}]}`)
 	} else {
 		sys.WriteString(`严格只输出一个 JSON 对象，不要包含 Markdown 代码块或额外说明：
 {"style":"画风编号(如有候选)","styleReason":"选择理由","slides":[{"role":"cover","visualKind":"comic_panel","layout":"SB-006","title":"第1幕开场","theme":"清晨薄雾里，韩立背着半人高柴捆走在村口泥路上，突然听到前方灌木丛传来铁剑出鞘的脆响，他猛地停住脚步警觉回头。","characterIds":["char_1"],"propIds":["prop_1"],"sceneId":"scene_1","onScreenDialogues":[{"characterId":"char_1","characterName":"韩立","line":"站住！"}],"onScreenSfx":["铛！（铁剑出鞘清脆鸣响）"],"onScreenKeywords":["暗算！"]}]}`)
@@ -2192,6 +2189,9 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 		}
 		for i := range slides {
 			script.bindSlide(&slides[i], i, charLookup)
+		}
+		if err := newScriptLayouts(strategy, b.VisualConfig.Layout, validLayouts).apply(slides); err != nil {
+			return nil, "", "", err
 		}
 	}
 
@@ -2611,17 +2611,18 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 		pacingHint = "本镜位于黄金前 3 页快切留人区（目标单镜时长 ≤ 3 秒）：只拍单一高冲击瞬间或反常特写，优先单幅/双格（如 SB-006/SB-007/SC-025/SC-008），严禁塞入四格长流程，气泡对白最多 0~1 句极短词（≤ 10 字）！"
 	}
 	if len(script.pages) > 0 {
-		slotGuide = "第 1 页直接进入剧情，禁止封面海报。"
+		slotGuide = scriptLayoutGuide(strategy, b.VisualConfig.Layout)
 		if opts.KeepLayout && oldSlide.Layout != "" {
-			slotGuide += "锁定图型 " + oldSlide.Layout + "。"
+			slotGuide = scriptLayoutGuide(FormatStrategySingleLayout, oldSlide.Layout)
 		}
+		slotGuide += "第 1 页直接进入剧情，禁止封面海报。"
 		pacingHint = "根据本页字数和发言轮次选择图型。"
 	}
 	sys.WriteString("3. " + slotGuide + " " + pacingHint + "\n")
 	sys.WriteString("4. **精准挂载本镜实际在场资产与造型**：从「设定圣经资产表」中只挑本镜实际登场的 characterIds（0~3个）、propIds（0~2个）与 sceneId（0~1个）；若角色有多套造型（looks）且本镜处于特定造型可填 characterLooks，场景有变体可填 sceneVariantId。\n")
 	if len(script.pages) > 0 {
 		sys.WriteString("5. " + novelScriptPlanGuide + "\n只输出 JSON。\n")
-		sys.WriteString(`{"slide":{"role":"` + targetRole + `","visualKind":"comic_panel","layout":"SB-006","title":"简短幕名","characterIds":[],"characterLooks":{},"propIds":[],"sceneId":""}}`)
+		sys.WriteString(`{"slide":{"role":"` + targetRole + `","visualKind":"comic_panel","layout":"所选图型编号","title":"简短幕名","characterIds":[],"characterLooks":{},"propIds":[],"sceneId":""}}`)
 	} else {
 		sys.WriteString("5. **分镜净度与沉浸铁律**：theme 直接写清具体动作细节、物证/神态变化与精炼短台词/旁白；严禁在开头写版式名（如「四格起承转合：」「情绪暴击卡：」），多格漫画严禁用「一、二、三、四」或「1. 2. 3. 4.」编号（改用「左上格/右上格/左下格/右下格」或自然衔接）；同一句台词绝不在同页写两次；严禁「眼神一冷/死死攥拳」等套话。\n")
 		sys.WriteString("6. " + novelPOVPromptGuide(pov, bible, "storyboard") + "\n")
@@ -2879,6 +2880,17 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 		RefReason:         firstStr(strings.TrimSpace(sl.RefReason), oldSlide.RefReason),
 	}
 	script.bindSlide(&result, slideIdx, charLookup)
+	if len(script.pages) > 0 {
+		if opts.KeepLayout && strings.TrimSpace(oldSlide.Layout) != "" {
+			setScriptLayout(&result, oldSlide.Layout)
+		} else {
+			one := []BatchSlidePlan{result}
+			if err := newScriptLayouts(strategy, b.VisualConfig.Layout, validLayouts).apply(one); err != nil {
+				return BatchSlidePlan{}, err
+			}
+			result = one[0]
+		}
+	}
 	return result, nil
 }
 
