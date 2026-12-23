@@ -740,4 +740,12 @@ func TestNovelStoryboardEnsuresAtLeastOneCharacter(t *testing.T) {
 	if len(replanned.CharacterIDs) == 0 {
 		t.Fatalf("replanned slide P1 must have >=1 character, got %+v", replanned)
 	}
+
+	// 8. Planning canonicalization must not truncate slides with >3 on-stage characters.
+	fourIDs := canonicalizeAssetIDs([]string{"lead", "clerk", "guard", "extra"}, map[string]string{
+		"lead": "lead", "clerk": "clerk", "guard": "guard", "extra": "extra",
+	}, 0)
+	if len(fourIDs) != 4 {
+		t.Fatalf("expected all 4 characters preserved without max-3 cap, got %v", fourIDs)
+	}
 }

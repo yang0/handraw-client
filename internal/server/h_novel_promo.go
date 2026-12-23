@@ -1851,7 +1851,7 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 			"   - **前 3 页（第 1~3 页 · 2.5~3.5 秒流畅抓人区）**：每页聚焦「**一个清晰有信息量的剧情瞬间**」，优先选用单幅或双格清晰构图（如 SC-001、SC-008、SB-006、SB-007、SC-025、SC-005、SB-003），避免在前 3 页塞入 SB-002 / SB-008 四格长流程或多轮长对话。前 3 页每页安排 `0~1` 句精炼气泡对白（≤ 12 字），同时保证画面里包含足够看清前因后果的视觉情境，方便配音用 1 句自然流畅的话讲清来龙去脉（约 2.5~3.5 秒，绝不空洞闪切）。\n" +
 			"   - **第 4 页起至尾页（中后段稳步推进区 · 目标约 4~5.5 秒/页）**：每页承载 `1~2` 个紧凑因果动作，气泡对白控制在 `0~2` 句精炼短句（单页气泡总字数尽量 ≤ 20 字）；若原著有一段多轮长对话或连续过招，请**拆到相邻两页顺叙推进**，不要把四五句台词全堆在同一张图里。同时注意：凡已画进画面的对白气泡，下游必须 100% 完整配音（音画同步最高优先级）。\n")
 	}
-	sys.WriteString("4. **按镜精准挂载在场资产与专属造型（极其重要，决定跨画面一致性）**：每页必须从下方「设定圣经资产表」中挑选**本页画面实际登场**的 characterIds（数组，**至少1个、最多3个ID，严禁完全无人空镜**）、propIds（数组，0~2个ID）与 sceneId（字符串，0~1个ID）。本页未出场的无关角色不要滥填，以免串场；但如果原稿本页偏环境描写、氛围过渡或纯旁白，请优先挂载当前视角主角、说话人或紧邻上一页的在场角色，确保每张图至少有 1 位角色在场（远景或背影亦可）。若某登场角色拥有多套可选造型（looks）且本页剧情切换到特定造型（如潜行装/入门青衫/战损态），可额外填写 \"characterLooks\":{\"char_1\":\"look_2\"} 指定本页造型（不填则自动沿用本章默认激活造型）；场景若有状态变体可填 \"sceneVariantId\":\"var_2\"。\n")
+	sys.WriteString("4. **按镜精准挂载在场资产与专属造型（极其重要，决定跨画面一致性）**：每页必须从下方「设定圣经资产表」中挑选**本页画面实际登场**的 characterIds（数组，**至少1个ID，按本页实际在场人数填写，严禁完全无人空镜**）、propIds（数组，0~2个ID）与 sceneId（字符串，0~1个ID）。本页未出场的无关角色不要滥填，以免串场；但如果原稿本页偏环境描写、氛围过渡或纯旁白，请优先挂载当前视角主角、说话人或紧邻上一页的在场角色，确保每张图至少有 1 位角色在场（远景或背影亦可）。若某登场角色拥有多套可选造型（looks）且本页剧情切换到特定造型（如潜行装/入门青衫/战损态），可额外填写 \"characterLooks\":{\"char_1\":\"look_2\"} 指定本页造型（不填则自动沿用本章默认激活造型）；场景若有状态变体可填 \"sceneVariantId\":\"var_2\"。\n")
 	if len(script.pages) > 0 {
 		sys.WriteString("5. " + comicTextPolicy + "\n")
 	} else {
@@ -2066,7 +2066,7 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 			if len(charLooks) == 0 {
 				charLooks = nil
 			}
-			cIDs := canonicalizeAssetIDs(rawCharTokens, charLookup, 3)
+			cIDs := canonicalizeAssetIDs(rawCharTokens, charLookup, 0)
 			pIDs := canonicalizeAssetIDs(sl.PropIDs, propLookup, 2)
 			sID := ""
 			sVarID := strings.TrimSpace(sl.SceneVariantID)
@@ -2630,7 +2630,7 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 		pacingHint = "根据本页字数和发言轮次选择图型。"
 	}
 	sys.WriteString("3. " + slotGuide + " " + pacingHint + "\n")
-	sys.WriteString("4. **精准挂载本镜实际在场资产与造型**：从「设定圣经资产表」中挑选本镜登场的 characterIds（**至少1个、最多3个，严禁完全无人空镜**；若原稿本镜偏环境描写或过渡旁白，优先挂载当前视角主角、说话人或紧邻分镜在场角色）、propIds（0~2个）与 sceneId（0~1个）；若角色有多套造型（looks）且本镜处于特定造型可填 characterLooks，场景有变体可填 sceneVariantId。\n")
+	sys.WriteString("4. **精准挂载本镜实际在场资产与造型**：从「设定圣经资产表」中挑选本镜登场的 characterIds（**至少1个，按本镜实际在场人数填写，严禁完全无人空镜**；若原稿本镜偏环境描写或过渡旁白，优先挂载当前视角主角、说话人或紧邻分镜在场角色）、propIds（0~2个）与 sceneId（0~1个）；若角色有多套造型（looks）且本镜处于特定造型可填 characterLooks，场景有变体可填 sceneVariantId。\n")
 	if len(script.pages) > 0 {
 		sys.WriteString("5. " + novelScriptPlanGuide + "\n只输出 JSON。\n")
 		sys.WriteString(`{"slide":{"role":"` + targetRole + `","visualKind":"comic_panel","layout":"所选图型编号","title":"简短幕名","characterIds":["char_1"],"characterLooks":{},"propIds":[],"sceneId":""}}`)
@@ -2848,7 +2848,7 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 	if len(charLooks) == 0 {
 		charLooks = nil
 	}
-	cIDs := canonicalizeAssetIDs(rawCharTokens, charLookup, 3)
+	cIDs := canonicalizeAssetIDs(rawCharTokens, charLookup, 0)
 	pIDs := canonicalizeAssetIDs(sl.PropIDs, propLookup, 2)
 	sID := ""
 	sVarID := strings.TrimSpace(sl.SceneVariantID)
