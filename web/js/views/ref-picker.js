@@ -353,6 +353,8 @@ export function openReferencePickerModal({
   let activeTab = init.tab; // "upload" | "asset:mine" | "asset:official" | "asset:extensions" | "works" | "inspirations"
   let lastAssetTab = activeTab.startsWith("asset:") ? activeTab : "asset:mine";
   let assetsExpanded = true;
+  let mineExpanded = activeTab === "asset:mine";
+  let extExpanded = activeTab === "asset:extensions";
 
   let activeKitId = "ALL"; // "ALL" or specific kit.id
   let activeAssetKind = "ALL"; // "ALL" | "character" | "prop" | "scene" | "ref"
@@ -404,7 +406,6 @@ export function openReferencePickerModal({
   });
 
   const leftRail = el("aside", { class: "rp-rail is-flat-rail", "aria-label": "参考图来源与资产库" });
-  const subfilterBar = el("div", { class: "rp-subfilter-bar hidden" });
   const toolbarEl = el("div", { class: "rp-toolbar" });
   const searchInput = el("input", {
     type: "search",
@@ -429,7 +430,6 @@ export function openReferencePickerModal({
   const grid = el("div", { class: "rp-grid" });
   const uploadHost = el("div", { class: "rp-upload-host hidden" });
   const centerPane = el("section", { class: "rp-center", "aria-label": "参考图画布" },
-    subfilterBar,
     toolbarEl,
     statusStrip,
     uploadHost,
@@ -756,6 +756,11 @@ export function openReferencePickerModal({
       lastAssetTab = nextTab;
       assetsExpanded = true;
     }
+    if (nextTab === "asset:mine") {
+      mineExpanded = true;
+    } else if (nextTab === "asset:extensions") {
+      extExpanded = true;
+    }
     extPageLimit = 48;
     if (nextTab === "asset:extensions") {
       const gal = activeExtGallery();
@@ -776,7 +781,40 @@ export function openReferencePickerModal({
     renderAll();
   }
 
-  // ---------- Left Navigation Rail (Flat 1st-Level Menu + Synced Asset Library Submenu) ----------
+  function selectKitLeaf(kitId) {
+    if (activeTab === "upload") saveToAssetKit = false;
+    activeTab = "asset:mine";
+    lastAssetTab = "asset:mine";
+    assetsExpanded = true;
+    mineExpanded = true;
+    activeKitId = kitId || "ALL";
+    activeAssetKind = "ALL";
+    inspected = null;
+    renderAll();
+  }
+
+  function selectExtLeaf(gal) {
+    if (!gal) return;
+    if (activeTab === "upload") saveToAssetKit = false;
+    activeTab = "asset:extensions";
+    lastAssetTab = "asset:extensions";
+    assetsExpanded = true;
+    extExpanded = true;
+    if (activeExtId !== gal.id) {
+      activeExtId = gal.id;
+      extSeries = "";
+      extCategory = "ALL";
+      extPageLimit = 48;
+    }
+    ensureExtItemsLoaded(gal);
+    const cached = extItemsCache.get(gal.id);
+    inspected = (gal.multiVariant && cached?.length)
+      ? { mode: "ext", gal, item: cached[0], angleKey: extAngle }
+      : null;
+    renderAll();
+  }
+
+  // ---------- Left Navigation Rail (Flat 1st-Level Menu + Synced Asset Library Tree) ----------
 
   function renderRail() {
     const prevScroll = leftRail.scrollTop;
@@ -808,7 +846,7 @@ export function openReferencePickerModal({
     // 1. 本地上传 / 粘贴 (1st-level, top-most & default)
     leftRail.appendChild(makePrimaryBtn("upload", "📤", "本地上传 / 粘贴", ""));
 
-    // 2. 资产库 (1st-level, expandable; 2nd-level dynamically synced with ASSET_LIBRARY_SECTIONS)
+    // 2. 资产库 (1st-level, expandable; tree synced dynamically with ASSET_LIBRARY_SECTIONS)
     const isAssetActive = activeTab.startsWith("asset:");
     leftRail.appendChild(makePrimaryBtn("assets", "📦", "资产库", "", {
       isActive: isAssetActive,
@@ -828,16 +866,149 @@ export function openReferencePickerModal({
     if (assetsExpanded) {
       const subList = el("div", { class: "rp-rail-sublist", role: "group", "aria-label": "资产库栏目" });
       const installedExtCount = extGalleries.filter((g) => g.installed).length;
+      const curGal = activeTab === "asset:extensions" ? activeExtGallery() : null;
+
       for (const sec of ASSET_LIBRARY_SECTIONS) {
         const subTabId = `asset:${sec.id}`;
-        let countText = "";
+
         if (sec.id === "mine") {
-          countText = String(personalItems.length);
-        } else if (sec.id === "official") {
-          countText = String(officialItems.length);
-        } else if (sec.id === "extensions") {
-          countText = installedExtCount > 0 ? String(installedExtCount) : (extGalleries.length > 0 ? "可装" : "0");
+          const isExactActive = activeTab === "asset:mine" && activeKitId === "ALL";
+          const isAncestor = activeTab === "asset:mine" && activeKitId !== "ALL";
+          const hasChildren = personalKits.length > 0;
+          const caretBtn = hasChildren
+            ? el("span", {
+                class: "rp-tree-caret" + (mineExpanded ? " is-expanded" : ""),
+                role: "button",
+                tabindex: "-1",
+                title: mineExpanded ? "收起资料库列表" : "展开资料库列表",
+                "aria-label": mineExpanded ? "收起资料库列表" : "展开资料库列表",
+                onClick: (e) => {
+                  e.stopPropagation();
+                  mineExpanded = !mineExpanded;
+                  renderRail();
+                },
+              }, "▸")
+            : null;
+
+          subList.appendChild(el("button", {
+            type: "button",
+            class: "rp-rail-sub" + (isExactActive ? " is-active" : "") + (isAncestor ? " is-ancestor" : "") + (mineExpanded ? " is-expanded" : ""),
+            "data-ref-tab": subTabId,
+            "aria-expanded": hasChildren ? String(mineExpanded) : undefined,
+            "aria-current": isExactActive ? "page" : "false",
+            onClick: () => {
+              if (activeTab === "asset:mine" && activeKitId === "ALL") {
+                mineExpanded = !mineExpanded;
+                renderRail();
+              } else {
+                selectKitLeaf("ALL");
+              }
+            },
+          },
+            el("span", { class: "rp-rail-sub-left" },
+              el("span", { class: "rp-rail-sub-ico", "aria-hidden": "true" }, sec.emoji || "📁"),
+              el("span", null, sec.label)
+            ),
+            el("span", { class: "rp-rail-sub-right" },
+              el("span", { class: "rp-rail-count" }, String(personalItems.length)),
+              caretBtn
+            )
+          ));
+
+          if (mineExpanded && hasChildren) {
+            const kitTree = el("div", { class: "rp-rail-sublist is-level-3", role: "group", "aria-label": "我的资产库资料库列表" });
+            for (const k of personalKits) {
+              const kitActive = activeTab === "asset:mine" && activeKitId === k.id;
+              kitTree.appendChild(el("button", {
+                type: "button",
+                class: "rp-rail-leaf" + (kitActive ? " is-active" : ""),
+                "data-ref-kit": k.id,
+                "aria-current": kitActive ? "page" : "false",
+                title: k.name,
+                onClick: () => selectKitLeaf(k.id),
+              },
+                el("span", { class: "rp-rail-leaf-label" }, k.name),
+                el("span", { class: "rp-rail-count" }, String(k.imageCount || 0))
+              ));
+            }
+            subList.appendChild(kitTree);
+          }
+          continue;
         }
+
+        if (sec.id === "extensions") {
+          const isAncestor = activeTab === "asset:extensions" && Boolean(curGal);
+          const isExactActive = activeTab === "asset:extensions" && !curGal;
+          const hasChildren = extGalleries.length > 0;
+          const countText = installedExtCount > 0 ? String(installedExtCount) : (extGalleries.length > 0 ? "可装" : "0");
+          const caretBtn = hasChildren
+            ? el("span", {
+                class: "rp-tree-caret" + (extExpanded ? " is-expanded" : ""),
+                role: "button",
+                tabindex: "-1",
+                title: extExpanded ? "收起扩展图库列表" : "展开扩展图库列表",
+                "aria-label": extExpanded ? "收起扩展图库列表" : "展开扩展图库列表",
+                onClick: (e) => {
+                  e.stopPropagation();
+                  extExpanded = !extExpanded;
+                  renderRail();
+                },
+              }, "▸")
+            : null;
+
+          subList.appendChild(el("button", {
+            type: "button",
+            class: "rp-rail-sub" + (isExactActive ? " is-active" : "") + (isAncestor ? " is-ancestor" : "") + (extExpanded ? " is-expanded" : ""),
+            "data-ref-tab": subTabId,
+            "aria-expanded": hasChildren ? String(extExpanded) : undefined,
+            "aria-current": isExactActive ? "page" : "false",
+            onClick: () => {
+              if (activeTab === "asset:extensions") {
+                extExpanded = !extExpanded;
+                renderRail();
+              } else {
+                extExpanded = true;
+                switchTab(subTabId);
+              }
+            },
+          },
+            el("span", { class: "rp-rail-sub-left" },
+              el("span", { class: "rp-rail-sub-ico", "aria-hidden": "true" }, sec.emoji || "🖼️"),
+              el("span", null, sec.label)
+            ),
+            el("span", { class: "rp-rail-sub-right" },
+              el("span", { class: "rp-rail-count" }, countText),
+              caretBtn
+            )
+          ));
+
+          if (extExpanded && hasChildren) {
+            const extTree = el("div", { class: "rp-rail-sublist is-level-3", role: "group", "aria-label": "扩展图库列表" });
+            for (const g of extGalleries) {
+              const leafActive = activeTab === "asset:extensions" && curGal?.id === g.id;
+              const cntTxt = g.installed ? String(g.count || 0) : "未装";
+              extTree.appendChild(el("button", {
+                type: "button",
+                class: "rp-rail-leaf" + (leafActive ? " is-active" : ""),
+                "data-ref-ext": g.id,
+                "aria-current": leafActive ? "page" : "false",
+                title: `${g.name || g.id}（仅存本机）`,
+                onClick: () => selectExtLeaf(g),
+              },
+                el("span", { class: "rp-rail-sub-left" },
+                  el("span", { class: "rp-rail-leaf-ico", "aria-hidden": "true" }, galleryIcon(g)),
+                  el("span", { class: "rp-rail-leaf-label" }, g.name || g.id)
+                ),
+                el("span", { class: "rp-rail-count" }, cntTxt)
+              ));
+            }
+            subList.appendChild(extTree);
+          }
+          continue;
+        }
+
+        // Default section (e.g. 官方图库 or any future section added to ASSET_LIBRARY_SECTIONS)
+        const countText = sec.id === "official" ? String(officialItems.length) : "";
         subList.appendChild(el("button", {
           type: "button",
           class: "rp-rail-sub" + (activeTab === subTabId ? " is-active" : ""),
@@ -846,7 +1017,7 @@ export function openReferencePickerModal({
           onClick: () => switchTab(subTabId),
         },
           el("span", { class: "rp-rail-sub-left" },
-            el("span", { class: "rp-rail-sub-ico", "aria-hidden": "true" }, sec.emoji || "📁"),
+            el("span", { class: "rp-rail-sub-ico", "aria-hidden": "true" }, sec.emoji || "⭐"),
             el("span", null, sec.label)
           ),
           countText !== "" ? el("span", { class: "rp-rail-count" }, countText) : null
@@ -865,138 +1036,7 @@ export function openReferencePickerModal({
     requestAnimationFrame(() => { leftRail.scrollTop = prevScroll; });
   }
 
-  // ---------- Dynamic Sub-Filter Strip inside Center Pane ----------
-
-  function renderSubfilterBar() {
-    clear(subfilterBar);
-
-    if (activeTab === "asset:mine") {
-      subfilterBar.classList.remove("hidden");
-      if (activeKitId !== "ALL" && !personalKits.some((k) => k.id === activeKitId)) {
-        activeKitId = "ALL";
-      }
-      const kitSel = el("select", {
-        class: "select rp-subfilter-select",
-        "aria-label": "按资料库筛选",
-        onChange: () => {
-          activeKitId = kitSel.value;
-          activeAssetKind = "ALL";
-          renderSubfilterBar();
-          renderGrid();
-        },
-      },
-        el("option", { value: "ALL", selected: activeKitId === "ALL" }, `全部资料库 (${personalItems.length})`),
-        ...personalKits.map((k) =>
-          el("option", { value: k.id, selected: activeKitId === k.id }, `${k.name} (${k.imageCount})`)
-        )
-      );
-
-      const scoped = activeKitId === "ALL"
-        ? personalItems
-        : personalItems.filter((it) => it.kitId === activeKitId);
-
-      const kindEntries = [
-        { key: "ALL", label: "全部", count: scoped.length },
-        ...ASSET_KIT_IMAGE_KINDS.map((k) => ({
-          key: k.key,
-          label: k.label,
-          count: scoped.filter((it) => it.kind === k.key).length,
-        })).filter((k) => k.count > 0),
-      ];
-      if (!kindEntries.some((k) => k.key === activeAssetKind)) activeAssetKind = "ALL";
-
-      const pills = el("div", { class: "rp-subfilter-pills", role: "group", "aria-label": "按资产类型筛选" },
-        ...kindEntries.map((k) => el("button", {
-          type: "button",
-          class: "rp-subfilter-pill" + (activeAssetKind === k.key ? " is-active" : ""),
-          onClick: () => {
-            activeAssetKind = k.key;
-            renderSubfilterBar();
-            renderGrid();
-          },
-        },
-          el("span", null, k.label),
-          el("span", { class: "rp-subfilter-pill-cnt" }, String(k.count))
-        ))
-      );
-
-      subfilterBar.append(kitSel, pills);
-      return;
-    }
-
-    if (activeTab === "asset:official") {
-      const choices = OFFICIAL_GALLERY_CHOICES.filter(([k]) => !k || officialItems.some((a) => matchesOfficialChoice(a, k)));
-      if (!choices.some(([k]) => k === activeOfficialFilter)) activeOfficialFilter = "";
-      if (choices.length <= 1) {
-        subfilterBar.classList.add("hidden");
-        return;
-      }
-      subfilterBar.classList.remove("hidden");
-      const pills = el("div", { class: "rp-subfilter-pills", role: "group", "aria-label": "按官方图库分类筛选" },
-        ...choices.map(([k, label]) => {
-          const cnt = officialItems.filter((a) => matchesOfficialChoice(a, k)).length;
-          return el("button", {
-            type: "button",
-            class: "rp-subfilter-pill" + (activeOfficialFilter === k ? " is-active" : ""),
-            onClick: () => {
-              activeOfficialFilter = k;
-              renderSubfilterBar();
-              renderGrid();
-            },
-          },
-            el("span", null, label),
-            el("span", { class: "rp-subfilter-pill-cnt" }, String(cnt))
-          );
-        })
-      );
-      subfilterBar.append(pills);
-      return;
-    }
-
-    if (activeTab === "asset:extensions") {
-      if (!extGalleries.length) {
-        subfilterBar.classList.add("hidden");
-        return;
-      }
-      subfilterBar.classList.remove("hidden");
-      const curGal = activeExtGallery();
-      const pills = el("div", { class: "rp-subfilter-pills", role: "group", "aria-label": "切换扩展图库" },
-        ...extGalleries.map((g) => {
-          const isCur = curGal?.id === g.id;
-          const cntTxt = g.installed ? String(g.count || 0) : "未装";
-          return el("button", {
-            type: "button",
-            class: "rp-subfilter-pill" + (isCur ? " is-active" : ""),
-            dataset: { extSwitch: g.id },
-            onClick: () => {
-              if (activeExtId === g.id) return;
-              activeExtId = g.id;
-              extSeries = "";
-              extCategory = "ALL";
-              extPageLimit = 48;
-              ensureExtItemsLoaded(g);
-              const cached = extItemsCache.get(g.id);
-              inspected = (g.multiVariant && cached?.length)
-                ? { mode: "ext", gal: g, item: cached[0], angleKey: extAngle }
-                : null;
-              renderAll();
-            },
-          },
-            el("span", { "aria-hidden": "true" }, galleryIcon(g)),
-            el("span", null, g.name || g.id),
-            g.multiVariant ? el("span", { class: "rp-rail-tag" }, "5视角") : null,
-            el("span", { class: "rp-subfilter-pill-cnt" }, cntTxt)
-          );
-        })
-      );
-      subfilterBar.append(pills, el("span", { class: "rp-rail-lock", title: "扩展图库仅存本机，不同步至网站" }, "🔒 仅本机"));
-      return;
-    }
-
-    subfilterBar.classList.add("hidden");
-  }
-
-  // ---------- Center Top Toolbar ----------
+  // ---------- Center Top Toolbar (Single Clean Row — Tree Navigation Lives in Left Rail) ----------
 
   function renderToolbar() {
     clear(toolbarEl);
@@ -1005,6 +1045,58 @@ export function openReferencePickerModal({
     toolbarEl.classList.toggle("hidden", isUpload);
     statusStrip.classList.toggle("hidden", isUpload);
     if (isUpload) return;
+
+    if (activeTab === "asset:mine") {
+      if (activeKitId !== "ALL" && !personalKits.some((k) => k.id === activeKitId)) {
+        activeKitId = "ALL";
+      }
+      const scoped = activeKitId === "ALL"
+        ? personalItems
+        : personalItems.filter((it) => it.kitId === activeKitId);
+      const kindEntries = ASSET_KIT_IMAGE_KINDS.map((k) => ({
+        key: k.key,
+        label: k.label,
+        count: scoped.filter((it) => it.kind === k.key).length,
+      })).filter((k) => k.count > 0);
+      if (activeAssetKind !== "ALL" && !kindEntries.some((k) => k.key === activeAssetKind)) {
+        activeAssetKind = "ALL";
+      }
+      if (kindEntries.length > 1) {
+        const kindSel = el("select", {
+          class: "select rp-subcat-select",
+          "aria-label": "按资产类型筛选",
+          onChange: () => {
+            activeAssetKind = kindSel.value;
+            renderGrid();
+          },
+        },
+          el("option", { value: "ALL", selected: activeAssetKind === "ALL" }, `全部类型 (${scoped.length})`),
+          ...kindEntries.map((k) =>
+            el("option", { value: k.key, selected: activeAssetKind === k.key }, `${k.label} (${k.count})`)
+          )
+        );
+        toolbarExtras.appendChild(kindSel);
+      }
+    } else if (activeTab === "asset:official") {
+      const choices = OFFICIAL_GALLERY_CHOICES.filter(([k]) => !k || officialItems.some((a) => matchesOfficialChoice(a, k)));
+      if (!choices.some(([k]) => k === activeOfficialFilter)) activeOfficialFilter = "";
+      if (choices.length > 1) {
+        const offSel = el("select", {
+          class: "select rp-subcat-select",
+          "aria-label": "按官方图库分类筛选",
+          onChange: () => {
+            activeOfficialFilter = offSel.value;
+            renderGrid();
+          },
+        },
+          ...choices.map(([k, label]) => {
+            const cnt = officialItems.filter((a) => matchesOfficialChoice(a, k)).length;
+            return el("option", { value: k, selected: activeOfficialFilter === k }, `${label} (${cnt})`);
+          })
+        );
+        toolbarExtras.appendChild(offSel);
+      }
+    }
 
     const gal = activeExtGallery();
     if (gal && gal.installed && extItemsCache.has(gal.id)) {
@@ -2006,7 +2098,6 @@ export function openReferencePickerModal({
   function renderCenter() {
     const isUpload = activeTab === "upload";
     const isExt = activeTab === "asset:extensions";
-    renderSubfilterBar();
     renderToolbar();
     grid.classList.toggle("hidden", isUpload);
     uploadHost.classList.toggle("hidden", !isUpload);
