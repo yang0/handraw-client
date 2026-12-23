@@ -19711,59 +19711,6 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   max-height: 150px;
   object-fit: contain;
 }
-.ak-picker-shell {
-  display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
-  gap: 12px;
-  height: 60vh;
-}
-.ak-picker-rail {
-  border-right: 1px solid var(--line, #e6dccd);
-  padding-right: 8px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.ak-picker-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 10px;
-  overflow-y: auto;
-  align-content: start;
-}
-.ak-pick-card {
-  display: flex;
-  flex-direction: column;
-  padding: 0;
-  border-radius: 10px;
-  overflow: hidden;
-  border: 1px solid var(--line, #e6dccd);
-  background: var(--card, #fffdf9);
-  cursor: pointer;
-  text-align: left;
-  color: inherit;
-}
-.ak-pick-card:hover {
-  border-color: var(--accent, #ba3e27);
-}
-.ak-pick-card img, .ak-pick-empty {
-  width: 100%;
-  aspect-ratio: 16 / 10;
-  object-fit: cover;
-  background: var(--paper, #faf6ef);
-  display: grid;
-  place-items: center;
-  font-size: 11.5px;
-  color: var(--muted, #7a7064);
-}
-.ak-pick-meta {
-  padding: 6px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  font-size: 12px;
-}
 @media (prefers-reduced-motion: reduce) {
   .ak-kit-row, .ak-kit-btn, .ak-card { transition: none; }
 }

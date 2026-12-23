@@ -17,7 +17,7 @@ import { createCanvasArchitectController } from "./canvas-architect.js";
 import { ADVANCED_TEMPLATE_IDS, savePresetHabits } from "./canvas-presets.js";
 import { openCanvasTableImportModal } from "./canvas-table-import.js";
 import { buildGroupedModelSelect } from "./create.js";
-import { openPickFromAssetKitModal, openSaveToAssetKitModal } from "./asset-kits.js";
+import { openSaveToAssetKitModal } from "./asset-kits.js";
 import {
   MAX_REF_IMAGES,
   bindPageImagePaste,
@@ -4597,7 +4597,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     });
   }
 
-  function renderReferenceItemsEditor(refList, { defaultRole = "", defaultNote = "", onChange, emptyText = "点击选择参考图（自建图库 / 扩展图鉴 / 本地上传 / 粘贴）" } = {}) {
+  function renderReferenceItemsEditor(refList, { defaultRole = "", defaultNote = "", onChange, emptyText = "点击选择参考图（本地上传 / 粘贴 / 资产库 / 作品 / 灵感库）" } = {}) {
     const listWrap = el("div", { class: "pc-ref-list" });
     const items = normalizeRefList(refList, defaultRole, defaultNote);
 
@@ -6720,44 +6720,7 @@ export async function renderCanvas(host, ctx, params = {}) {
             node.sourceMode = "upload";
             recordEdit(true);
           },
-        }, "📤 已有图选图"),
-        el("button", {
-          type: "button",
-          class: "pc-ref-source-tab",
-          title: "从统一资产库选取已有角色/道具/场景/参考图（自动带入外貌描述与定妆图）",
-          onClick: () => {
-            void openPickFromAssetKitModal({
-              initialKitId: node.sourceAssetRef?.kitId || "",
-              onPick: (picked) => {
-                node.sourceMode = picked.kind === "character" ? "generate" : "upload";
-                node.title = picked.name || node.title;
-                node.defaultRole = picked.role || "角色长相";
-                if (picked.note) node.defaultNote = picked.note;
-                if (picked.styleId) node.style = picked.styleId;
-                node.sourceAssetRef = {
-                  kitId: picked.kitId,
-                  kind: picked.kind,
-                  itemId: picked.itemId,
-                  lookId: picked.lookId || "",
-                };
-                if (picked.image) {
-                  const refObj = {
-                    path: picked.image,
-                    thumb: picked.image,
-                    label: picked.lookLabel ? `${picked.name} · ${picked.lookLabel}` : picked.name,
-                    role: node.defaultRole,
-                    note: picked.note || "",
-                    source: "local",
-                  };
-                  node.refs = [refObj];
-                  node.candidates = [refObj];
-                }
-                recordEdit(true);
-                toast(`✓ 已从资产库载入「${picked.name}」`);
-              },
-            });
-          },
-        }, "📦 资产库")
+        }, "📤 已有图选图")
       ));
 
       // Upstream chained output -> reference support: let user click finished upstream images to lock!
