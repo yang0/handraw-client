@@ -307,3 +307,171 @@ func TestNovelScriptPreviewAndGeneration(t *testing.T) {
 	}
 	verify(im.Prompt)
 }
+
+func TestNovelScriptSceneTextFallbackWhenImageMissing(t *testing.T) {
+	b := &XHSBatchDoc{
+		WorkflowKind: WorkflowKindNovelPromo,
+		VisualConfig: BatchVisualConfig{IPRefMode: IPRefModeAll},
+		NovelBible: NormalizeNovelBible(&NovelBible{
+			Characters: []NovelCharacter{
+				{ID: "lin", Name: "林遥", Appearance: "浅色风衣", RefSpecs: []generateItemRef{{Path: "lin.png"}}},
+			},
+			Scenes: []NovelScene{
+				{ID: "hall", Name: "办事大厅", Description: "灰白大理石地面，长条木质柜台与冷白顶灯"},
+			},
+		}),
+	}
+	it := BatchTopicItem{
+		SourceExcerpt: letteringFixture,
+		PlanSlides: []BatchSlidePlan{
+			{Theme: "拍下回执", CharacterIDs: []string{"lin"}, SceneID: "hall"},
+		},
+	}
+
+	// 1. Missing scene image: keep scene text prompt in orderedComicText mode without leaking character appearance.
+	noImg := buildSlideGenerateItem(b, it, 0, "")
+	if !noImg.orderedComicText {
+		t.Fatalf("expected orderedComicText=true, got %+v", noImg)
+	}
+	if len(noImg.Refs) != 1 || noImg.Refs[0] != "lin.png" {
+		t.Fatalf("expected only character ref when scene has no image, got %+v", noImg.Refs)
+	}
+	if !strings.Contains(noImg.Extra, novelSceneFallbackMarker) ||
+		!strings.Contains(noImg.Extra, "办事大厅") ||
+		!strings.Contains(noImg.Extra, "灰白大理石地面") {
+		t.Fatalf("expected scene text fallback in Extra, got %q", noImg.Extra)
+	}
+	if strings.Contains(noImg.Extra, "浅色风衣") {
+		t.Fatalf("character appearance leaked into ordered Extra: %q", noImg.Extra)
+	}
+
+	// 2. Retry helper inserts fallback before 主题： without duplication and strips cleanly when image is added later.
+	raw := "图型：四格。画幅：3:4\n\n" + prompt.ComicTextBlock("我等了三个小时。")
+	withFallback := insertBeforeComicTheme(raw, noImg.Extra)
+	if strings.Count(withFallback, novelSceneFallbackMarker) != 1 ||
+		strings.Index(withFallback, novelSceneFallbackMarker) >= strings.Index(withFallback, "主题：") {
+		t.Fatalf("unexpected fallback placement: %s", withFallback)
+	}
+	if again := insertBeforeComicTheme(withFallback, noImg.Extra); again != withFallback {
+		t.Fatalf("fallback duplicated on second insert: %s", again)
+	}
+	if stripped := stripNovelSceneFallback(withFallback); strings.Contains(stripped, novelSceneFallbackMarker) || !strings.Contains(stripped, "主题：我等了三个小时。") {
+		t.Fatalf("unexpected strip result: %s", stripped)
+	}
+
+	// 3. Present scene image: attach scene ref and skip redundant text fallback in orderedComicText mode.
+	b.NovelBible.Scenes[0].RefSpecs = []generateItemRef{{Path: "hall.png"}}
+	withImg := buildSlideGenerateItem(b, it, 0, "")
+	if len(withImg.Refs) != 2 || withImg.Refs[1] != "hall.png" {
+		t.Fatalf("expected scene ref attached, got %+v", withImg.Refs)
+	}
+	if withImg.Extra != "" {
+		t.Fatalf("expected empty Extra when scene image is present, got %q", withImg.Extra)
+	}
+}
+
+func TestBuildPromptReturnsNovelSceneFallbackWithoutPollutingEditable(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	layouts := `[{"id":"SB-002","category":"comic-storyboard","name":"四格","prompt_zh":"四格漫画。"}]`
+	if err := os.WriteFile(filepath.Join(srv.PackDir, "references", "layouts.json"), []byte(layouts), 0644); err != nil {
+		t.Fatal(err)
+	}
+	pack, err := resources.Load(srv.PackDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources.SetCurrent(pack)
+
+	slide := BatchSlidePlan{
+		Index:        0,
+		Theme:        "拍下回执",
+		CharacterIDs: []string{"lin"},
+		SceneID:      "hall",
+	}
+	makeBible := func(withSceneImg bool) *NovelBible {
+		sc := NovelScene{
+			ID:          "hall",
+			Name:        "办事大厅",
+			Description: "灰白大理石地面，长条木质柜台与冷白顶灯",
+		}
+		if withSceneImg {
+			sc.RefSpecs = []generateItemRef{{Path: "hall.png"}}
+		}
+		return NormalizeNovelBible(&NovelBible{
+			Characters: []NovelCharacter{
+				{ID: "lin", Name: "林遥", Appearance: "浅色风衣", RefSpecs: []generateItemRef{{Path: "lin.png"}}},
+			},
+			Scenes: []NovelScene{sc},
+		})
+	}
+
+	h := srv.Handler()
+	// 1. Missing scene image: sceneFallbackPrompt + result.* contain fallback, editablePrompt stays clean.
+	rr := doReq(t, h, srv.Token, http.MethodPost, "/api/prompt", map[string]any{
+		"mode":           "graphic-text",
+		"style":          "FA-002",
+		"theme":          slide.Theme,
+		"layout":         "SB-002",
+		"comicNarration": true,
+		"comicBubble":    true,
+		"novelPage":      novelPageCopy{Source: letteringFixture, Count: 2, Slide: slide},
+		"novelBible":     makeBible(false),
+		"ipRefMode":      IPRefModeAll,
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		Result              prompt.Result `json:"result"`
+		EditablePrompt      string        `json:"editablePrompt"`
+		SceneFallbackPrompt string        `json:"sceneFallbackPrompt"`
+		AnchorBlockPrompt   string        `json:"anchorBlockPrompt"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(resp.SceneFallbackPrompt, novelSceneFallbackMarker) ||
+		!strings.Contains(resp.SceneFallbackPrompt, "办事大厅") ||
+		!strings.Contains(resp.SceneFallbackPrompt, "灰白大理石地面") {
+		t.Fatalf("expected sceneFallbackPrompt with marker, name, and description, got %q", resp.SceneFallbackPrompt)
+	}
+	if !strings.Contains(resp.Result.Zh, novelSceneFallbackMarker) ||
+		!strings.Contains(resp.Result.Primary, novelSceneFallbackMarker) {
+		t.Fatalf("expected fallback marker in result.zh/primary, got zh=%q primary=%q", resp.Result.Zh, resp.Result.Primary)
+	}
+	if strings.Contains(resp.EditablePrompt, novelSceneFallbackMarker) {
+		t.Fatalf("editablePrompt must not contain scene fallback marker (to prevent duplication on override save): %q", resp.EditablePrompt)
+	}
+	if !strings.Contains(resp.AnchorBlockPrompt, "办事大厅") {
+		t.Fatalf("expected anchorBlockPrompt to retain scene description for override mode, got %q", resp.AnchorBlockPrompt)
+	}
+
+	// 2. Scene image present: sceneFallbackPrompt is empty and result.* omits fallback marker.
+	rr2 := doReq(t, h, srv.Token, http.MethodPost, "/api/prompt", map[string]any{
+		"mode":           "graphic-text",
+		"style":          "FA-002",
+		"theme":          slide.Theme,
+		"layout":         "SB-002",
+		"comicNarration": true,
+		"comicBubble":    true,
+		"novelPage":      novelPageCopy{Source: letteringFixture, Count: 2, Slide: slide},
+		"novelBible":     makeBible(true),
+		"ipRefMode":      IPRefModeAll,
+	})
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr2.Code, rr2.Body.String())
+	}
+	var resp2 struct {
+		Result              prompt.Result `json:"result"`
+		SceneFallbackPrompt string        `json:"sceneFallbackPrompt"`
+	}
+	if err := json.Unmarshal(rr2.Body.Bytes(), &resp2); err != nil {
+		t.Fatal(err)
+	}
+	if resp2.SceneFallbackPrompt != "" {
+		t.Fatalf("expected empty sceneFallbackPrompt when scene image exists, got %q", resp2.SceneFallbackPrompt)
+	}
+	if strings.Contains(resp2.Result.Zh, novelSceneFallbackMarker) || strings.Contains(resp2.Result.Primary, novelSceneFallbackMarker) {
+		t.Fatalf("unexpected fallback marker when scene image exists: zh=%q primary=%q", resp2.Result.Zh, resp2.Result.Primary)
+	}
+}

@@ -1,4 +1,4 @@
-import { api, clear, closeModal, copyText, el, imgCacheKey, localImg, packImg, showModal, showStackedModal, toast } from "../api.js";
+import { api, clear, closeModal, confirmModal, copyText, el, imgCacheKey, localImg, packImg, showModal, showStackedModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { openPublishModal } from "./publish-modal.js";
 import { preflightGeneratePermissions } from "../economy.js";
@@ -3221,6 +3221,22 @@ export function createXhsBatchController({
       const mode = novel ? (vc.comicGraphicText ? "graphic-text" : "pure-image") : (vc.mode || "graphic-text");
       const isComicLay = novel || (mode !== "pure-image" && isComicStoryboardLayout(layoutCode, catalog?.layouts));
       const defaultNarr = !novel;
+      const buildSlideNovelBiblePayload = (nb, sl) => {
+        if (!nb) return undefined;
+        const cSet = new Set((Array.isArray(sl?.characterIds) ? sl.characterIds : []).map((x) => String(x || "").split(":")[0].trim().toLowerCase()).filter(Boolean));
+        const pSet = new Set((Array.isArray(sl?.propIds) ? sl.propIds : []).map((x) => String(x || "").trim().toLowerCase()).filter(Boolean));
+        const sKey = String(sl?.sceneId || "").split(":")[0].trim().toLowerCase();
+        const matchAny = (item, set) => set.has(String(item?.id || "").trim().toLowerCase()) || set.has(String(item?.name || "").trim().toLowerCase());
+        return {
+          eraSpec: nb.eraSpec || "",
+          worldSummary: nb.worldSummary || "",
+          narrativePov: nb.narrativePov || "",
+          characters: (nb.characters || []).filter((c) => matchAny(c, cSet)),
+          props: (nb.props || []).filter((p) => matchAny(p, pSet)),
+          scenes: sKey ? (nb.scenes || []).filter((s) => String(s?.id || "").trim().toLowerCase() === sKey || String(s?.name || "").trim().toLowerCase() === sKey) : [],
+        };
+      };
+
       const payload = {
         style: styleCode,
         style2: vc.style2 || "",
@@ -3238,6 +3254,8 @@ export function createXhsBatchController({
         mood: vc.mood || "",
         theme: effTheme,
         novelPage: novel ? { source: cur.sourceExcerpt || "", count: cur.planSlides.length, slide: { ...sl, index: sIdx } } : undefined,
+        novelBible: novel ? buildSlideNovelBiblePayload(b.novelBible, sl) : undefined,
+        ipRefMode: novel ? (vc.ipRefMode || b.persona?.ipRefMode || "") : undefined,
         suppressGraphicTextSuffix: novel && !vc.comicGraphicText,
         ratio,
         mode,
@@ -3255,15 +3273,26 @@ export function createXhsBatchController({
             return;
           }
           const live = workingItems.find(it => it.id === cur.id)?.planSlides[sIdx];
-          if (!live || live.theme !== sl.theme || live.promptOverride != null) return;
+          if (!live || live.theme !== sl.theme) return;
           promptDrafts.set(`${cur.id}:${sIdx}`, {
-            value: res?.editablePrompt || assembled, theme: sl.theme, protected: Boolean(res?.siteModelOnly),
+            value: res?.editablePrompt || assembled,
+            theme: sl.theme,
+            protected: Boolean(res?.siteModelOnly),
+            sceneFallbackPrompt: res?.sceneFallbackPrompt || "",
+            anchorBlockPrompt: res?.anchorBlockPrompt || "",
           });
-          paintActiveTopic();
-          mainGridEl.querySelector(`[data-prompt-editor="${sIdx}"]`)?.focus({ preventScroll: true });
+          openNovelPromptEditorModal(cur, sIdx, {
+            initialText: live.promptOverride != null ? live.promptOverride : (res?.editablePrompt || assembled),
+            isProtected: Boolean(res?.siteModelOnly),
+            sceneFallbackPrompt: res?.sceneFallbackPrompt || "",
+            anchorBlockPrompt: res?.anchorBlockPrompt || "",
+            styleCode,
+            layoutCode,
+            ratio,
+          });
           return;
         }
-        const body = el("div", { class: "col", style: { gap: "10px" } },
+        const body = el("div", { class: "col", style: { gap: "10px", minWidth: "min(720px, 86vw)" } },
           el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
             isCoverSlide(sl, sIdx) ? el("span", { class: "badge badge-accent" }, "📕 小红书封面图") : el("span", { class: "badge" }, `P${sIdx + 1}`),
             styleCode ? el("span", { class: "badge" }, `画风 ${styleCode}`) : null,
@@ -3276,17 +3305,453 @@ export function createXhsBatchController({
             : el("p", { class: "muted", style: { margin: 0, fontSize: "12px" } }, "以下提示词与「生图」栏目使用完全相同的结构化字段拼接引擎，视觉构图由生图模型自动发挥："),
           el("pre", { class: "xhs-studio-prompt-pre" }, assembled)
         );
-        showModal(`👁 P${sIdx + 1} 拼接提示词预览`, body, [
+        let prevDlg = null;
+        prevDlg = showStackedModal(`👁 P${sIdx + 1} 拼接提示词预览`, body, [
           el("button", {
             type: "button",
             class: "btn",
             onClick: async () => toast((await copyText(assembled)) ? "已复制完整生图提示词" : "复制失败"),
           }, "📋 复制提示词"),
-          el("button", { type: "button", class: "btn btn-primary", onClick: closeModal }, "关闭"),
+          el("button", { type: "button", class: "btn btn-primary", onClick: () => prevDlg?._closeSelf?.() }, "关闭"),
         ]);
       } catch (e) {
         toast(e.message || "提示词预览失败");
       }
+    };
+
+    const fetchAssembledPromptForSlide = async (cur, sl, sIdx) => {
+      const b = getBatch();
+      const vc = b.visualConfig || {};
+      const styleCode = cur.styleOverride || cur.resolvedStyle || vc.style1 || b.persona?.defaultStyle || "";
+      const layoutCode = sl.layout || vc.layout || b.persona?.defaultLayout || "";
+      const ratio = vc.ratio || b.persona?.defaultRatio || "3:4";
+      const novel = isNovelPromo();
+      const mode = novel ? (vc.comicGraphicText ? "graphic-text" : "pure-image") : (vc.mode || "graphic-text");
+      const isComicLay = novel || (mode !== "pure-image" && isComicStoryboardLayout(layoutCode, catalog?.layouts));
+      const buildMiniBible = (nb, slide) => {
+        if (!nb) return undefined;
+        const cSet = new Set((Array.isArray(slide?.characterIds) ? slide.characterIds : []).map((x) => String(x || "").split(":")[0].trim().toLowerCase()).filter(Boolean));
+        const pSet = new Set((Array.isArray(slide?.propIds) ? slide.propIds : []).map((x) => String(x || "").trim().toLowerCase()).filter(Boolean));
+        const sKey = String(slide?.sceneId || "").split(":")[0].trim().toLowerCase();
+        const matchAny = (item, set) => set.has(String(item?.id || "").trim().toLowerCase()) || set.has(String(item?.name || "").trim().toLowerCase());
+        return {
+          eraSpec: nb.eraSpec || "",
+          worldSummary: nb.worldSummary || "",
+          narrativePov: nb.narrativePov || "",
+          characters: (nb.characters || []).filter((c) => matchAny(c, cSet)),
+          props: (nb.props || []).filter((p) => matchAny(p, pSet)),
+          scenes: sKey ? (nb.scenes || []).filter((s) => String(s?.id || "").trim().toLowerCase() === sKey || String(s?.name || "").trim().toLowerCase() === sKey) : [],
+        };
+      };
+      const payload = {
+        style: styleCode,
+        style2: vc.style2 || "",
+        layout: layoutCode,
+        comicNarration: isComicLay
+          ? (typeof sl.comicNarration === "boolean"
+              ? sl.comicNarration
+              : (typeof vc.comicNarration === "boolean" ? vc.comicNarration : !novel))
+          : false,
+        comicBubble: isComicLay
+          ? (typeof sl.comicBubble === "boolean" ? sl.comicBubble : (vc.comicBubble !== false))
+          : false,
+        color: vc.color || "",
+        tone: vc.tone || "",
+        mood: vc.mood || "",
+        theme: String(sl.theme || cur.topic || "").trim(),
+        novelPage: novel ? { source: cur.sourceExcerpt || "", count: cur.planSlides.length, slide: { ...sl, index: sIdx } } : undefined,
+        novelBible: novel ? buildMiniBible(b.novelBible, sl) : undefined,
+        ipRefMode: novel ? (vc.ipRefMode || b.persona?.ipRefMode || "") : undefined,
+        suppressGraphicTextSuffix: novel && !vc.comicGraphicText,
+        ratio,
+        mode,
+        extra: vc.whitespace ? `留白程度：${vc.whitespace}` : "",
+      };
+      const res = await api("POST", "/api/prompt", payload);
+      const promptObj = res?.result || res || {};
+      return {
+        text: res?.editablePrompt || promptObj.primary || promptObj.zh || promptObj.en || String(sl.theme || "").trim(),
+        isProtected: Boolean(res?.siteModelOnly),
+        sceneFallbackPrompt: res?.sceneFallbackPrompt || "",
+        anchorBlockPrompt: res?.anchorBlockPrompt || "",
+        styleCode,
+        layoutCode,
+        ratio,
+      };
+    };
+
+    const openNovelPromptEditorModal = (cur, startIdx, seed = null) => {
+      const b = getBatch();
+      const isRunning = b.status === "running";
+      const runs = getRuns();
+      const imagesMap = getImagesMap();
+      let idx = startIdx;
+      let baseline = "";
+      let isProtected = Boolean(seed?.isProtected);
+      let sceneFallbackPrompt = String(seed?.sceneFallbackPrompt || "");
+      let anchorBlockPrompt = String(seed?.anchorBlockPrompt || "");
+      let meta = { styleCode: seed?.styleCode || "", layoutCode: seed?.layoutCode || "", ratio: seed?.ratio || "3:4" };
+      let dlg = null;
+
+      const metaBar = el("div", { class: "xhs-pe-meta" });
+      const sideCol = el("aside", { class: "xhs-pe-side" });
+      const autoAppendHost = el("div", { class: "xhs-pe-auto-append-host" });
+      const hintEl = el("span", { class: "xhs-pe-hint" });
+      const liveStatsEl = el("span", { class: "pc-xhs-copy-stat mono" });
+      const ta = el("textarea", {
+        class: "textarea xhs-pe-textarea",
+        placeholder: "填写这一镜的完整出图提示词，或点击下方「恢复自动」",
+        disabled: isRunning,
+      });
+
+      const prevBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => { void switchSlide(idx - 1); } }, "‹ 上一镜");
+      const nextBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => { void switchSlide(idx + 1); } }, "下一镜 ›");
+      const reloadBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "重新按当前主题、画风、图型与原稿拉取最新自动拼接提示词",
+        disabled: isRunning,
+        onClick: async () => {
+          const live = workingItems.find(it => it.id === cur.id)?.planSlides[idx];
+          if (!live) return;
+          reloadBtn.disabled = true;
+          try {
+            const fresh = await fetchAssembledPromptForSlide(cur, live, idx);
+            ta.value = fresh.text;
+            isProtected = fresh.isProtected;
+            sceneFallbackPrompt = fresh.sceneFallbackPrompt || "";
+            anchorBlockPrompt = fresh.anchorBlockPrompt || "";
+            meta = { styleCode: fresh.styleCode, layoutCode: fresh.layoutCode, ratio: fresh.ratio };
+            updateLiveHeader();
+            toast("已载入最新自动拼接提示词（保存后生效）");
+          } catch (e) {
+            toast(e?.message || "重新读取失败", { type: "error" });
+          } finally {
+            reloadBtn.disabled = isRunning;
+          }
+        },
+      }, "↺ 重读拼接");
+      const restoreBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "移除本镜手动提示词，恢复根据主题、画风和原稿自动拼接",
+        disabled: isRunning || saving,
+        onClick: () => {
+          const live = workingItems.find(it => it.id === cur.id)?.planSlides[idx];
+          const k = `${cur.id}:${idx}`;
+          promptDrafts.delete(k);
+          if (live?.promptOverride != null) {
+            delete live.promptOverride;
+            markTopicDirty(cur.id);
+          }
+          paintActiveTopic();
+          dlg?._closeSelf?.();
+          toast(`已恢复 P${idx + 1} 为自动拼接提示词`);
+        },
+      }, "恢复自动");
+      const copyBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: async () => toast((await copyText(ta.value)) ? `已复制 P${idx + 1} 提示词` : "复制失败"),
+      }, "📋 复制");
+      const cancelBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => dlg?._closeSelf?.() }, "取消");
+      const saveBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        disabled: isRunning,
+        onClick: () => {
+          if (!commitCurrent()) return;
+          dlg?._closeSelf?.();
+          toast(`已保存 P${idx + 1} 自定义提示词`);
+        },
+      }, "保存提示词");
+      const saveAndGenBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm btn-primary",
+        disabled: isRunning,
+        title: "保存提示词并仅重绘本镜（Ctrl / ⌘ + Enter）",
+        onClick: () => {
+          const live = currentSlide();
+          if (live && (live.promptOverride != null || isDirty())) {
+            if (!commitCurrent()) return;
+          }
+          const targetIdx = idx;
+          dlg?._closeSelf?.();
+          void triggerSingleSlideGenerate(cur, targetIdx);
+        },
+      }, "保存并出图");
+
+      const currentSlide = () => workingItems.find(it => it.id === cur.id)?.planSlides[idx];
+      const isDirty = () => ta.value !== baseline;
+
+      const renderAutoAppendBlock = () => {
+        clear(autoAppendHost);
+        const sl = currentSlide();
+        const hasOverride = sl?.promptOverride != null;
+        const appendText = hasOverride ? anchorBlockPrompt : sceneFallbackPrompt;
+        if (!appendText) {
+          autoAppendHost.hidden = true;
+          return;
+        }
+        autoAppendHost.hidden = false;
+        const label = hasOverride
+          ? "出图时自动拼接 · 本镜设定锚点（角色 / 道具 / 场景）"
+          : "出图时自动拼接 · 场景文字设定（当前无场景参考图）";
+        const subHint = hasOverride
+          ? "已保留在独立区，避免手动覆盖时丢失或重复；如需修改文字设定请前往「资产盘点」。"
+          : "修改场景描述请前往「资产盘点」；补齐场景参考图后会自动切换为参考图，此处无需重复手写。";
+        autoAppendHost.appendChild(
+          el("div", { class: "xhs-pe-auto-append" },
+            el("div", { class: "xhs-pe-auto-append-head" },
+              el("span", { class: "xhs-pe-auto-append-title" }, label),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm xhs-pe-auto-copy",
+                title: "复制编辑框正文 + 自动拼接设定",
+                onClick: async () => {
+                  const full = [String(ta.value || "").trim(), appendText.trim()].filter(Boolean).join("\n\n");
+                  toast((await copyText(full)) ? `已复制 P${idx + 1} 完整提示词（含自动拼接）` : "复制失败");
+                },
+              }, "📋 复制含拼接")
+            ),
+            el("pre", { class: "xhs-pe-auto-append-body" }, appendText),
+            el("div", { class: "xhs-pe-auto-append-hint" }, subHint)
+          )
+        );
+      };
+
+      const updateLiveHeader = () => {
+        const sl = currentSlide();
+        const text = ta.value || "";
+        const chars = Array.from(text.trim()).length;
+        const lines = text ? text.split(/\r?\n/).length : 0;
+        liveStatsEl.textContent = `${chars} 字 · ${lines} 行`;
+        const hasOverride = sl?.promptOverride != null;
+        clear(metaBar);
+        appendNodes(metaBar,
+          el("span", { class: "badge mono" + (isCoverSlide(sl || {}, idx) ? " badge-accent" : "") }, `P${idx + 1} / ${cur.planSlides.length}`),
+          hasOverride
+            ? el("span", { class: "badge xhs-pe-badge-custom" }, "已自定义覆盖")
+            : el("span", { class: "badge" }, "基于自动拼接"),
+          isDirty() ? el("span", { class: "badge xhs-pe-badge-dirty" }, "未保存修改") : null,
+          isProtected ? el("span", { class: "badge" }, "云端补充画风") : null,
+          meta.styleCode ? el("span", { class: "badge" }, `画风 ${meta.styleCode}`) : null,
+          meta.layoutCode ? el("span", { class: "badge" }, `图型 ${meta.layoutCode}`) : null,
+          meta.ratio ? el("span", { class: "badge" }, meta.ratio) : null
+        );
+        hintEl.textContent = isProtected
+          ? "云端受保护画风：仅编辑本镜提示词主体，角色参考图与配音保留"
+          : "仅影响本镜出图，角色参考图与配音保留 · Ctrl / ⌘ + Enter 保存并出图";
+        renderAutoAppendBlock();
+        restoreBtn.disabled = isRunning || saving || !hasOverride;
+        prevBtn.disabled = idx <= 0;
+        nextBtn.disabled = idx >= cur.planSlides.length - 1;
+        const titleEl = dlg?.querySelector(".modal-title");
+        if (titleEl) titleEl.textContent = `P${idx + 1} 出图提示词`;
+        ta.setAttribute("aria-label", `P${idx + 1} 出图提示词`);
+        ta.dataset.promptEditor = String(idx);
+      };
+
+      const paintSide = () => {
+        clear(sideCol);
+        const sl = currentSlide();
+        if (!sl) return;
+        const im = resolveSlideImageFromDetail(cur, sl, idx, runs, imagesMap);
+        const imgSrc = im && im.status === "done" && (im.thumb || im.path)
+          ? localImg(im.thumb || im.path, 520)
+          : "";
+        const fullSrc = im && im.status === "done" ? (im.path || im.thumb || "") : "";
+        const previewEl = imgSrc
+          ? el("button", {
+              type: "button",
+              class: "xhs-pe-thumb-btn",
+              title: "点击放大查看当前分镜图",
+              onClick: () => openMediaLightbox({ items: [{ path: fullSrc, title: `P${idx + 1}` }], index: 0, title: `P${idx + 1}` }),
+            }, el("img", { src: imgSrc, alt: `P${idx + 1}` }), el("span", { class: "xhs-pe-thumb-zoom" }, "⤢ 放大"))
+          : el("div", { class: "xhs-pe-thumb-empty" }, el("span", null, "本镜尚未出图"));
+
+        const nb = b.novelBible;
+        const chips = [];
+        if (nb) {
+          (Array.isArray(sl.characterIds) ? sl.characterIds : []).forEach((cid) => {
+            const ch = (nb.characters || []).find(c => c.id === cid);
+            if (!ch) return;
+            const lid = sl.characterLooks?.[cid] || ch.activeLookId || "";
+            const lk = (ch.looks || []).find(l => l.id === lid);
+            chips.push(el("span", { class: "xhs-pe-chip" }, `👤 ${ch.name}${lk?.label ? ` · ${lk.label}` : ""}`));
+          });
+          (Array.isArray(sl.propIds) ? sl.propIds : []).forEach((pid) => {
+            const pr = (nb.props || []).find(p => p.id === pid);
+            if (pr) chips.push(el("span", { class: "xhs-pe-chip" }, `🧰 ${pr.name}`));
+          });
+          if (sl.sceneId) {
+            const sc = (nb.scenes || []).find(s => s.id === sl.sceneId);
+            if (sc) {
+              const vars = Array.isArray(sc.variants) ? sc.variants : [];
+              const wantVar = String(sl.sceneVariantId || "").trim();
+              const activeVar = vars.length ? ((wantVar && vars.find((x) => x.id === wantVar)) || vars.find((x) => x.id === sc.activeVariantId) || vars[0]) : null;
+              const hasScImg = Boolean(activeVar?.refSpecs?.[0]?.path || activeVar?.refSpecs?.[0]?.localPath || sc.refSpecs?.[0]?.path || sc.refSpecs?.[0]?.localPath);
+              chips.push(el("span", {
+                class: "xhs-pe-chip" + (hasScImg ? "" : " is-scene-text"),
+                title: hasScImg ? "将绑定场景参考图" : "无场景参考图，出图时已自动拼接场景文字提示词（见编辑框下方）",
+              }, `🏯 ${sc.name}${hasScImg ? "" : " · 文字兜底"}`));
+            }
+          }
+        }
+
+        appendNodes(sideCol,
+          previewEl,
+          el("div", { class: "xhs-pe-side-card" },
+            el("div", { class: "xhs-pe-side-label" }, "原主题对照"),
+            el("div", { class: "xhs-pe-side-text" }, sl.theme || "（未填写本镜主题）")
+          ),
+          chips.length ? el("div", { class: "xhs-pe-side-card" },
+            el("div", { class: "xhs-pe-side-label" }, "本镜绑定资产"),
+            el("div", { class: "xhs-pe-chips" }, ...chips)
+          ) : null
+        );
+      };
+
+      const commitCurrent = () => {
+        const val = ta.value;
+        if (!val.trim()) {
+          toast("提示词不能为空，请填写或点击「恢复自动」", { type: "warn" });
+          ta.focus();
+          return false;
+        }
+        const live = currentSlide();
+        if (!live) return false;
+        live.promptOverride = val;
+        baseline = val;
+        promptDrafts.set(`${cur.id}:${idx}`, { value: val, theme: live.theme, protected: isProtected });
+        markTopicDirty(cur.id);
+        paintActiveTopic();
+        updateLiveHeader();
+        return true;
+      };
+
+      const loadSlideIntoModal = async (targetIdx, initialTextOverride = null) => {
+        const live = workingItems.find(it => it.id === cur.id)?.planSlides[targetIdx];
+        if (!live) return;
+        idx = targetIdx;
+        if (initialTextOverride !== null) {
+          ta.value = initialTextOverride;
+          baseline = live.promptOverride != null ? live.promptOverride : initialTextOverride;
+          paintSide();
+          updateLiveHeader();
+          return;
+        }
+        if (live.promptOverride != null) {
+          const vc = b.visualConfig || {};
+          meta = {
+            styleCode: cur.styleOverride || cur.resolvedStyle || vc.style1 || b.persona?.defaultStyle || "",
+            layoutCode: live.layout || vc.layout || b.persona?.defaultLayout || "",
+            ratio: vc.ratio || b.persona?.defaultRatio || "3:4",
+          };
+          sceneFallbackPrompt = "";
+          anchorBlockPrompt = "";
+          ta.value = live.promptOverride;
+          baseline = live.promptOverride;
+          paintSide();
+          updateLiveHeader();
+          // Fetch fresh auto-appended anchor/scene metadata for display without overwriting user text.
+          void fetchAssembledPromptForSlide(cur, live, targetIdx).then((fresh) => {
+            if (idx !== targetIdx) return;
+            sceneFallbackPrompt = fresh.sceneFallbackPrompt || "";
+            anchorBlockPrompt = fresh.anchorBlockPrompt || "";
+            renderAutoAppendBlock();
+          }).catch(() => {});
+          return;
+        }
+        ta.value = "正在拼接该镜提示词…";
+        ta.disabled = true;
+        sceneFallbackPrompt = "";
+        anchorBlockPrompt = "";
+        paintSide();
+        updateLiveHeader();
+        try {
+          const fresh = await fetchAssembledPromptForSlide(cur, live, targetIdx);
+          if (idx !== targetIdx) return;
+          isProtected = fresh.isProtected;
+          sceneFallbackPrompt = fresh.sceneFallbackPrompt || "";
+          anchorBlockPrompt = fresh.anchorBlockPrompt || "";
+          meta = { styleCode: fresh.styleCode, layoutCode: fresh.layoutCode, ratio: fresh.ratio };
+          ta.value = fresh.text;
+          baseline = fresh.text;
+          promptDrafts.set(`${cur.id}:${targetIdx}`, {
+            value: fresh.text,
+            theme: live.theme,
+            protected: fresh.isProtected,
+            sceneFallbackPrompt,
+            anchorBlockPrompt,
+          });
+        } catch (e) {
+          ta.value = "";
+          baseline = "";
+          toast(e?.message || "读取提示词失败", { type: "error" });
+        } finally {
+          ta.disabled = isRunning;
+          updateLiveHeader();
+          ta.focus({ preventScroll: true });
+        }
+      };
+
+      const switchSlide = async (nextIdx) => {
+        if (nextIdx < 0 || nextIdx >= cur.planSlides.length || nextIdx === idx) return;
+        if (isDirty()) {
+          const saveFirst = await confirmModal({
+            title: `P${idx + 1} 提示词有未保存修改`,
+            message: `切换到 P${nextIdx + 1} 前，是否先保存当前修改？`,
+            confirmText: "保存并切换",
+            cancelText: "放弃修改并切换",
+          });
+          if (saveFirst && !commitCurrent()) return;
+        }
+        await loadSlideIntoModal(nextIdx);
+      };
+
+      ta.addEventListener("input", updateLiveHeader);
+      ta.addEventListener("keydown", (e) => {
+        if (e.isComposing || e.repeat) return;
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          e.stopPropagation();
+          const live = currentSlide();
+          if (live && (live.promptOverride != null || isDirty())) {
+            if (!commitCurrent()) return;
+          }
+          const targetIdx = idx;
+          dlg?._closeSelf?.();
+          void triggerSingleSlideGenerate(cur, targetIdx);
+        }
+      });
+
+      const body = el("div", { class: "xhs-pe-body" },
+        el("div", { class: "xhs-pe-topbar" }, metaBar, liveStatsEl),
+        el("div", { class: "xhs-pe-layout" },
+          sideCol,
+          el("div", { class: "xhs-pe-main" },
+            el("div", { class: "xhs-pe-hint-bar" }, hintEl),
+            ta,
+            autoAppendHost
+          )
+        )
+      );
+
+      const footLeft = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+        prevBtn, nextBtn, copyBtn, reloadBtn, restoreBtn
+      );
+      const footRight = el("div", { class: "row", style: { gap: "6px", alignItems: "center", marginLeft: "auto" } },
+        cancelBtn, saveBtn, saveAndGenBtn
+      );
+
+      dlg = showStackedModal(`P${idx + 1} 出图提示词`, body, [
+        el("div", { class: "xhs-pe-foot" }, footLeft, footRight),
+      ], { className: "xhs-prompt-editor-modal", flush: true });
+
+      void loadSlideIntoModal(startIdx, seed?.initialText ?? null).then(() => {
+        setTimeout(() => { ta.focus({ preventScroll: true }); }, 20);
+      });
     };
 
     const cloneSlideSnapshot = (sl) => sl ? ({
@@ -4154,11 +4619,10 @@ export function createXhsBatchController({
           const isSlidePlanning = planningSlideKeys.has(key);
           const prevSlideSnap = previousSlideSnapshots.get(key) || null;
           const hasDoneImg = Boolean(im && im.status === "done" && (im.thumb || im.path));
-          const draft = promptDrafts.get(key);
-          const editingPrompt = isNovelPromo() && (sl.promptOverride != null || (draft && draft.theme === sl.theme));
-          const manualHint = "正在编辑出图提示词，点击「恢复自动」后可调整此项";
-          const editorValue = editingPrompt ? (sl.promptOverride ?? draft.value) : sl.theme;
-          const statsEl = el("span", { class: "pc-xhs-copy-stat mono" }, formatCopyStats(editorValue));
+          const editingPrompt = isNovelPromo() && sl.promptOverride != null;
+          const manualHint = "已启用手动出图提示词，点击「恢复自动」后可调整此项";
+          const editorValue = sl.theme;
+          const statsEl = el("span", { class: "pc-xhs-copy-stat mono" }, formatCopyStats(editingPrompt ? sl.promptOverride : editorValue));
 
           const roleSel = el("select", {
             class: "select select-sm pc-xhs-role-sel" + (isCover ? " is-cover" : ""),
@@ -4365,36 +4829,19 @@ export function createXhsBatchController({
           const themeTa = el("textarea", {
             class: "textarea xhs-studio-theme-ta",
             rows: studioLayout === "list" ? "5" : "6",
-            disabled: isRunning,
+            disabled: isRunning || editingPrompt,
+            title: editingPrompt ? manualHint : undefined,
             placeholder: isCover
               ? "输入小红书封面图主题（例如：手冲咖啡新手 5 大避坑指南｜照着做不再又苦又涩）。生图时会自动标注为「小红书封面图」，画面设计由生图模型结合画风/图型自动发挥…"
               : "输入本页主题与核心内容要点（支持多行与长文案）。视觉构图与排版将由生图模型结合画风与图型自动设计…",
           });
           themeTa.value = editorValue || "";
-          if (isNovelPromo() && !editingPrompt) {
+          if (isNovelPromo()) {
             themeTa.placeholder = "输入本镜主题，修改后将用于出图，不改动原稿";
-          }
-          if (editingPrompt) {
-            themeTa.dataset.promptEditor = String(sIdx);
-            themeTa.placeholder = "填写这张图的提示词，或点击「恢复自动」";
-            themeTa.setAttribute("aria-label", `P${sIdx + 1} 出图提示词`);
-            themeTa.addEventListener("keydown", (e) => {
-              if (e.isComposing || e.repeat || e.key !== "Enter" || !(e.ctrlKey || e.metaKey)) return;
-              e.preventDefault();
-              e.stopPropagation();
-              void triggerSingleSlideGenerate(cur, sIdx);
-            });
           }
           themeTa.addEventListener("input", () => {
             // Polling may have merged new image bindings since this editor was mounted.
             const latest = workingItems.find(it => it.id === cur.id)?.planSlides[sIdx];
-            if (editingPrompt) {
-              sl.promptOverride = themeTa.value;
-              if (latest) latest.promptOverride = themeTa.value;
-              statsEl.textContent = formatCopyStats(themeTa.value);
-              markTopicDirty(cur.id);
-              return;
-            }
             if (isNovelPromo()) {
               promptDrafts.delete(key);
               sl.themeEdited = true;
@@ -4410,13 +4857,7 @@ export function createXhsBatchController({
             totalCharsEl.textContent = `${slides.length} 页分镜 · 已出 ${doneImgs.length}/${slides.length} 图 · 共 ${calcTotalChars()} 字`;
             markTopicDirty(cur.id);
           });
-          if (editingPrompt) {
-            themeTa.addEventListener("wheel", e => {
-              if (themeTa.scrollHeight > themeTa.clientHeight) e.stopPropagation();
-            }, { passive: true });
-          } else {
-            bindAutoGrowTextarea(themeTa, studioLayout === "list" ? 132 : 148, 420);
-          }
+          bindAutoGrowTextarea(themeTa, studioLayout === "list" ? 132 : 148, 420);
 
           let ipToggleBtn = null;
           if (hasIP) {
@@ -4550,18 +4991,36 @@ export function createXhsBatchController({
             slideComicBar,
             previewHost,
             el("label", { class: "pc-xhs-field xhs-studio-theme-field" },
-              editingPrompt
-                ? el("span", {
-                    style: { color: "var(--accent)" },
-                    title: "仅修改本镜出图，角色参考图和配音保留。恢复自动后可重新拼接图型、旁白和气泡。",
-                  }, draft?.protected ? "出图提示词 · 云端补充画风" : "出图提示词 · 仅本镜", "　Ctrl / ⌘ + Enter 出图")
-                : el("span", null, isNovelPromo() ? "本页主题" : (isCover ? "封面主题（视觉与版式由生图模型自动设计）" : "本页主题（视觉与版式由生图模型自动设计）")),
+              el("span", null, isNovelPromo() ? (editingPrompt ? "本页主题（已启用自定义提示词，恢复自动后可改）" : "本页主题") : (isCover ? "封面主题（视觉与版式由生图模型自动设计）" : "本页主题（视觉与版式由生图模型自动设计）")),
               themeTa
             ),
+            editingPrompt ? el("div", {
+              class: "xhs-studio-override-bar",
+              title: "点击「编辑提示词」在宽敞双栏窗口中修改完整出图提示词",
+            },
+              el("div", { class: "xhs-studio-override-head" },
+                el("span", { class: "xhs-studio-override-label" }, `已自定义出图提示词 · ${Array.from(String(sl.promptOverride || "").trim()).length} 字`),
+                el("button", {
+                  type: "button",
+                  class: "pc-link-btn",
+                  onClick: () => openNovelPromptEditorModal(cur, sIdx),
+                }, "⤢ 放大编辑")
+              ),
+              el("div", { class: "xhs-studio-override-snippet" }, String(sl.promptOverride || "").trim() || "（空）")
+            ) : null,
             el("div", { class: "xhs-studio-card-foot" },
               el("div", { class: "row", style: { gap: "4px", alignItems: "center", flexWrap: "wrap" } },
                 singleReplanBtn,
                 undoReplanBtn,
+                editingPrompt ? el("button", {
+                  type: "button", class: "btn btn-sm",
+                  title: "在宽敞双栏窗口中编辑本镜手动提示词",
+                  onClick: () => openNovelPromptEditorModal(cur, sIdx),
+                }, "编辑提示词") : el("button", {
+                  type: "button", class: "btn btn-sm",
+                  title: isNovelPromo() ? "在宽敞双栏窗口中编辑拼接后的出图提示词" : "查看按生图栏目规则字段拼接后的完整提示词",
+                  onClick: () => withProgress("prompt:" + key, "正在拼接提示词", () => previewAssembledPrompt(cur, sl, sIdx)),
+                }, isNovelPromo() ? "编辑提示词" : "👁 提示词"),
                 editingPrompt ? el("button", {
                   type: "button", class: "btn btn-sm", disabled: isRunning || saving,
                   title: "移除本镜手动提示词，恢复根据主题、画风和原稿自动拼接",
@@ -4574,15 +5033,11 @@ export function createXhsBatchController({
                     }
                     paintActiveTopic();
                   },
-                }, "恢复自动") : el("button", {
-                  type: "button", class: "btn btn-sm",
-                  title: isNovelPromo() ? "在本卡片编辑拼接后的出图提示词" : "查看按生图栏目规则字段拼接后的完整提示词",
-                  onClick: () => withProgress("prompt:" + key, "正在拼接提示词", () => previewAssembledPrompt(cur, sl, sIdx)),
-                }, isNovelPromo() ? "编辑提示词" : "👁 提示词"),
+                }, "恢复自动") : null,
                 el("button", {
                   type: "button", class: "btn btn-sm",
                   title: editingPrompt ? "复制出图提示词" : "复制本页主题内容",
-                  onClick: async () => toast((await copyText(themeTa.value)) ? `已复制 P${sIdx + 1} ${editingPrompt ? "提示词" : "主题"}` : "复制失败"),
+                  onClick: async () => toast((await copyText(editingPrompt ? String(sl.promptOverride || "") : themeTa.value)) ? `已复制 P${sIdx + 1} ${editingPrompt ? "提示词" : "主题"}` : "复制失败"),
                 }, isNovelPromo() ? "复制" : "📋 复制")
               ),
               singleGenBtn

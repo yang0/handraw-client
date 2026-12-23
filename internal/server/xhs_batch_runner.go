@@ -2601,15 +2601,17 @@ func (r *XHSBatchRunner) refreshFailedImageForRetry(b *XHSBatchDoc, it BatchTopi
 	}
 	var slideSpecs []generateItemRef
 	var anchorBlock string
+	var sceneFallback string
 	var script novelScript
 	isNovel := NormalizeWorkflowKind(b.WorkflowKind) == WorkflowKindNovelPromo
 	if isNovel {
 		script = parseNovelScript(it.SourceExcerpt, len(it.PlanSlides))
 	}
 	if isNovel && b.NovelBible != nil {
-		novelSpecs, anchor := script.slideAssets(b.NovelBible, sl, im.Idx, firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
+		novelSpecs, anchor, scFallback := script.slideAssetsWithSceneFallback(b.NovelBible, sl, im.Idx, firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
 		slideSpecs = append(slideSpecs, novelSpecs...)
 		anchorBlock = anchor
+		sceneFallback = scFallback
 	} else if slideShouldUseIPRef(b, sl, im.Idx, len(it.PlanSlides), hasIPRefs) {
 		slideSpecs = append(slideSpecs, ipSpecs...)
 	}
@@ -2653,9 +2655,12 @@ func (r *XHSBatchRunner) refreshFailedImageForRetry(b *XHSBatchDoc, it BatchTopi
 		anchorBlock, refDir = "", ""
 	}
 	retryBase := func(raw string) string {
-		base := stripNovelAnchorBlock(stripRefDirectiveBlock(raw))
+		base := stripNovelSceneFallback(stripNovelAnchorBlock(stripRefDirectiveBlock(raw)))
 		if ordered {
 			if strings.Contains(base, prompt.ComicReadingOrder) {
+				if sceneFallback != "" {
+					base = insertBeforeComicTheme(base, sceneFallback)
+				}
 				return withComicReferences(base, comicReferenceKeys(refMeta))
 			}
 			return base
@@ -2816,10 +2821,12 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int, coverAn
 		}
 	}
 	if isNovel && b.NovelBible != nil {
-		novelSpecs, anchorBlock := script.slideAssets(b.NovelBible, sl, sIdx, firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
+		novelSpecs, anchorBlock, sceneFallback := script.slideAssetsWithSceneFallback(b.NovelBible, sl, sIdx, firstStr(b.VisualConfig.IPRefMode, b.Persona.IPRefMode))
 		slideSpecs = append(slideSpecs, novelSpecs...)
 		if anchorBlock != "" && (!ordered || override != "") {
 			extraParts = append(extraParts, anchorBlock)
+		} else if ordered && sceneFallback != "" {
+			extraParts = append(extraParts, sceneFallback)
 		}
 	} else if slideShouldUseIPRef(b, sl, sIdx, len(it.PlanSlides), hasIPRefs) {
 		slideSpecs = append(slideSpecs, ipSpecs...)

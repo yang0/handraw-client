@@ -41,6 +41,8 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 	var body struct {
 		prompt.Input
 		NovelPage   *novelPageCopy `json:"novelPage,omitempty"`
+		NovelBible  *NovelBible    `json:"novelBible,omitempty"`
+		IPRefMode   string         `json:"ipRefMode,omitempty"`
 		GalleryRefs []GalleryRef   `json:"galleryRefs,omitempty"`
 	}
 	if err := decode(r, &body); err != nil {
@@ -48,6 +50,7 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 	}
 	in := body.Input
 	var lettering string
+	var novelAnchorBlock, novelSceneFallback string
 	if body.NovelPage != nil {
 		sc := body.NovelPage.script()
 		in.Theme, lettering, in.OrderedComicText, in.ComicNarration, in.ComicBubble = sc.composition(body.NovelPage.Slide, in.Theme, in.ComicNarration, in.ComicBubble)
@@ -56,6 +59,9 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 		}
 		if lettering != "" {
 			in.Extra = strings.TrimSpace(in.Extra + "\n\n" + lettering)
+		}
+		if body.NovelBible != nil {
+			_, novelAnchorBlock, novelSceneFallback = sc.slideAssetsWithSceneFallback(body.NovelBible, body.NovelPage.Slide, body.NovelPage.Slide.Index, body.IPRefMode)
 		}
 	}
 	if len(body.GalleryRefs) > 0 {
@@ -229,7 +235,9 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 	out := map[string]any{"result": res, "preview": preview}
 	if body.NovelPage != nil {
 		// The editor owns the visible composition only. Reference directives
-		// are resolved at submission and protected styles stay on the server.
+		// and scene text fallbacks are resolved at submission (and surfaced
+		// separately in sceneFallbackPrompt / anchorBlockPrompt) so saving a
+		// promptOverride never duplicates or freezes stale asset descriptions (#827).
 		editable := prompt.ForGeneration(res, s.Rules())
 		if siteModelOnly {
 			editable = strings.TrimSpace(in.Theme + "\n\n" + in.Extra)
@@ -238,6 +246,29 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 			}
 		}
 		out["editablePrompt"] = editable
+		if novelSceneFallback != "" {
+			out["sceneFallbackPrompt"] = novelSceneFallback
+			if in.OrderedComicText {
+				if strings.TrimSpace(res.Zh) != "" {
+					res.Zh = insertBeforeComicTheme(res.Zh, novelSceneFallback)
+				}
+				if strings.TrimSpace(res.Primary) != "" {
+					res.Primary = insertBeforeComicTheme(res.Primary, novelSceneFallback)
+				}
+			}
+		}
+		if novelAnchorBlock != "" {
+			out["anchorBlockPrompt"] = novelAnchorBlock
+			if !in.OrderedComicText {
+				if strings.TrimSpace(res.Zh) != "" && !strings.Contains(res.Zh, novelAnchorMarker) {
+					res.Zh = strings.TrimSpace(res.Zh + "\n\n" + novelAnchorBlock)
+				}
+				if strings.TrimSpace(res.Primary) != "" && !strings.Contains(res.Primary, novelAnchorMarker) {
+					res.Primary = strings.TrimSpace(res.Primary + "\n\n" + novelAnchorBlock)
+				}
+			}
+		}
+		out["result"] = res
 	}
 	if siteModelOnly {
 		out["siteModelOnly"] = true

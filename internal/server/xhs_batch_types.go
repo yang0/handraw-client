@@ -967,6 +967,34 @@ func NormalizeNovelBibleWithCaps(nb *NovelBible, maxChars, maxProps, maxScenes i
 }
 
 const novelAnchorMarker = "【本镜一致性设定锚点（跨分镜必须严格统一外貌、道具与环境细节）】"
+const novelSceneFallbackMarker = "【本镜场景设定（仅作画面环境参考，不写入画面文字）】"
+
+func stripNovelSceneFallback(raw string) string {
+	idx := strings.Index(raw, novelSceneFallbackMarker)
+	if idx < 0 {
+		return raw
+	}
+	before := raw[:idx]
+	rest := raw[idx:]
+	if nl := strings.Index(rest, "\n\n"); nl >= 0 {
+		return strings.TrimRight(before, " \t\n") + "\n\n" + strings.TrimLeft(rest[nl+2:], "\n")
+	}
+	return strings.TrimSpace(before)
+}
+
+func insertBeforeComicTheme(raw, block string) string {
+	block = strings.TrimSpace(block)
+	if block == "" || strings.Contains(raw, block) {
+		return raw
+	}
+	if before, after, ok := strings.Cut(raw, "\n\n主题："); ok {
+		return strings.TrimRight(before, "\n") + "\n\n" + block + "\n\n主题：" + after
+	}
+	if strings.HasPrefix(raw, "主题：") {
+		return block + "\n\n" + raw
+	}
+	return strings.TrimSpace(block + "\n\n" + raw)
+}
 
 func stripNovelAnchorBlock(raw string) string {
 	idx := strings.Index(raw, novelAnchorMarker)
@@ -1106,12 +1134,18 @@ func resolveSceneVariantForSlide(sc NovelScene, sl BatchSlidePlan, inlineVarID s
 // key props (<=2 refs), and active scene (<=1 ref, variant-aware #331) within the 6-reference
 // budget, while always returning a structured textual anchor block (#310).
 func assembleNovelSlideRefsAndAnchors(bible *NovelBible, sl BatchSlidePlan, idx int, ipMode string) ([]generateItemRef, string) {
-	return novelScript{}.slideAssets(bible, sl, idx, ipMode)
+	specs, anchor, _ := novelScript{}.slideAssetsWithSceneFallback(bible, sl, idx, ipMode)
+	return specs, anchor
 }
 
 func (sc novelScript) slideAssets(bible *NovelBible, sl BatchSlidePlan, idx int, ipMode string) ([]generateItemRef, string) {
+	specs, anchor, _ := sc.slideAssetsWithSceneFallback(bible, sl, idx, ipMode)
+	return specs, anchor
+}
+
+func (sc novelScript) slideAssetsWithSceneFallback(bible *NovelBible, sl BatchSlidePlan, idx int, ipMode string) ([]generateItemRef, string, string) {
 	if bible == nil {
-		return nil, ""
+		return nil, "", ""
 	}
 	charByKey := map[string]NovelCharacter{}
 	for _, ch := range bible.Characters {
@@ -1244,7 +1278,7 @@ func (sc novelScript) slideAssets(bible *NovelBible, sl BatchSlidePlan, idx int,
 			anchorLines = append(anchorLines, fmt.Sprintf("- 关键道具「%s」：%s", pr.Name, strings.TrimSpace(pr.Description)))
 		}
 	}
-	var sceneVarLabel, sceneDesc string
+	var sceneVarLabel, sceneDesc, sceneAnchorLine string
 	var sceneSpecs []generateItemRef
 	if activeScene != nil {
 		sceneVarLabel, sceneDesc, sceneSpecs = resolveSceneVariantForSlide(*activeScene, sl, inlineSceneVar)
@@ -1253,7 +1287,8 @@ func (sc novelScript) slideAssets(bible *NovelBible, sl BatchSlidePlan, idx int,
 			if sceneVarLabel != "" {
 				scTitle += " · " + sceneVarLabel
 			}
-			anchorLines = append(anchorLines, fmt.Sprintf("- 场景（如果主题中有非当下的脑补情节请自行完善）：%s｜地点设定：%s", scTitle, sceneDesc))
+			sceneAnchorLine = fmt.Sprintf("场景（如果主题中有非当下的脑补情节请自行完善）：%s｜地点设定：%s", scTitle, sceneDesc)
+			anchorLines = append(anchorLines, "- "+sceneAnchorLine)
 		}
 	}
 	if NormalizeNovelPOV(bible.NarrativePOV) == "first_person" && len(anchorLines) > 0 {
@@ -1264,10 +1299,14 @@ func (sc novelScript) slideAssets(bible *NovelBible, sl BatchSlidePlan, idx int,
 	if len(anchorLines) > 0 {
 		anchorBlock = novelAnchorMarker + "\n" + strings.Join(anchorLines, "\n")
 	}
+	sceneFallback := ""
+	if sceneAnchorLine != "" {
+		sceneFallback = novelSceneFallbackMarker + sceneAnchorLine
+	}
 
 	allowVisualRefs := NormalizeIPRefMode(ipMode) != IPRefModeNone && (sl.UseRef == nil || *sl.UseRef)
 	if !allowVisualRefs {
-		return nil, anchorBlock
+		return nil, anchorBlock, sceneFallback
 	}
 
 	seenRefPath := map[string]bool{}
@@ -1337,16 +1376,22 @@ func (sc novelScript) slideAssets(bible *NovelBible, sl BatchSlidePlan, idx int,
 		addSpec(pr.RefSpecs[0], "服装道具", pr.Name, note, propRefCap)
 	}
 
+	hasSceneRef := false
 	if activeScene != nil && len(sceneSpecs) > 0 && len(specs) < 6 {
+		beforeLen := len(specs)
 		scLabel := activeScene.Name
 		if sceneVarLabel != "" {
 			scLabel += " · " + sceneVarLabel
 		}
 		note := fmt.Sprintf("本镜场景「%s」空间与光影基准：%s。仅参考环境建筑结构与光影色调，不要引入多余路人", scLabel, firstStr(sceneDesc, "保持参考图环境与光影氛围一致"))
 		addSpec(sceneSpecs[0], "场景氛围", scLabel, note, 6)
+		hasSceneRef = len(specs) > beforeLen
+	}
+	if hasSceneRef {
+		sceneFallback = ""
 	}
 
-	return specs, anchorBlock
+	return specs, anchorBlock, sceneFallback
 }
 
 func boolPtr(v bool) *bool { return &v }
