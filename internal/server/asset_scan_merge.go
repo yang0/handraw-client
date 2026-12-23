@@ -239,6 +239,10 @@ func mergeScanAssets(k *AssetKit, b scanImport, auto bool) (added, merged, props
 			}
 		}
 		if i < 0 {
+			// Skip auto-importing one-off ephemeral props during background scans (#833).
+			if auto && strings.EqualFold(strings.TrimSpace(x.Scope), "ephemeral") {
+				continue
+			}
 			p := NovelProp{ID: "prop_" + newShortID(), Name: x.Name, StyleID: k.DefaultStyleID, Scope: x.Scope}
 			p.Pending = auto
 			if i == -2 {

@@ -341,3 +341,39 @@ func TestAssetKitSeparateNamesWithSharedAliases(t *testing.T) {
 		t.Fatalf("unexpected cast: %+v", k.Characters)
 	}
 }
+
+func TestMergeScanSkipsAutoEphemeralProps(t *testing.T) {
+	k := &AssetKit{
+		Name:  "护国长公主",
+		Props: []NovelProp{{ID: "prop_seal", Name: "玉玺", Scope: "core", ChapterKeys: []string{"ch1"}}},
+	}
+	// 1. Auto scan skips new ephemeral passing props, keeps core/arc, and still updates existing props.
+	mergeScanAssets(k, scanImport{
+		Props: []scannedAssetSimple{
+			{Name: "写意小画", Scope: "ephemeral", Description: "两张薄纸", ChapterKeys: []string{"ch1"}},
+			{Name: "素玉小冠", Scope: "ephemeral", Description: "光霁所戴发冠", ChapterKeys: []string{"ch2"}},
+			{Name: "密信", Scope: "arc", Description: "火漆封口密函", ChapterKeys: []string{"ch1", "ch2"}},
+			{Name: "玉玺", Scope: "ephemeral", Description: "传国玉玺", ChapterKeys: []string{"ch2"}},
+		},
+	}, true)
+	if len(k.Props) != 2 {
+		t.Fatalf("expected only existing 玉玺 + new arc 密信, got %d: %+v", len(k.Props), k.Props)
+	}
+	if k.Props[0].Name != "玉玺" || len(k.Props[0].ChapterKeys) != 2 {
+		t.Fatalf("expected existing 玉玺 chapterKeys updated, got %+v", k.Props[0])
+	}
+	if k.Props[1].Name != "密信" || k.Props[1].Scope != "arc" {
+		t.Fatalf("expected arc 密信 added, got %+v", k.Props[1])
+	}
+
+	// 2. Manual apply (auto=false) honors explicit user selection even if ephemeral.
+	mergeScanAssets(k, scanImport{
+		Props: []scannedAssetSimple{
+			{Name: "临别酒盏", Scope: "ephemeral", Selected: true, Description: "青瓷小盏", ChapterKeys: []string{"ch3"}},
+			{Name: "普通茶碗", Scope: "ephemeral", Selected: false, Description: "粗瓷茶碗", ChapterKeys: []string{"ch3"}},
+		},
+	}, false)
+	if len(k.Props) != 3 || k.Props[2].Name != "临别酒盏" {
+		t.Fatalf("expected explicitly selected prop imported, got %+v", k.Props)
+	}
+}
