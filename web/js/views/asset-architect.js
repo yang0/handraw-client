@@ -3,15 +3,16 @@ import { preflightGeneratePermissions } from "../economy.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { openReferencePickerModal } from "./ref-picker.js";
+import { renderCopilotMarkdown } from "./article-diff.js";
 import { openResourceDialog, readModelPref, resourceId, resourceName, resourceThumbUrl, writeModelPref } from "./studio-controls.js";
 
 export const ASSET_STARTER_CARDS = [
-  { icon: "💑", title: "情侣/双人日常 IP", desc: "2位独立主角 + 1个家居场景 + 文案模板", prompt: "我想做一个新婚情侣日常小红书漫画 IP，女生温柔有点小俏皮，男生微社恐但很宠妻，配一个温暖的出租屋客厅和 2 条吐槽开场文案模板" },
-  { icon: "☕", title: "干货博主 IP", desc: "人设口吻 + 博主形象 + 专属道具", prompt: "我想做一个手冲咖啡干货博主 IP，风格温暖治愈，需要博主口吻设定、1位店主角色、1个木质手冲吧台空镜场景、1把黄铜手冲壶道具和 2 条文案模板" },
+  { icon: "💑", title: "情侣/双人日常 IP", desc: "2位独立主角 + 1个家居场景", prompt: "我想做一个新婚情侣日常小红书漫画 IP，女生温柔有点小俏皮，男生微社恐但很宠妻，配一个温暖的出租屋客厅场景" },
+  { icon: "☕", title: "干货博主 IP", desc: "博主形象 + 专属场景 + 标志道具", prompt: "我想做一个手冲咖啡干货博主 IP，风格温暖治愈，需要1位店主角色、1个木质手冲吧台空镜场景和1把黄铜手冲壶道具" },
   { icon: "🐱", title: "萌宠/Q版表情包", desc: "高辨识度单主角 + 适合系列连载", prompt: "帮我设计一只圆滚滚的胖橘猫打工人 IP 主角，系着歪领带拿着咖啡杯，适合做 Q 版表情包和日常条漫" },
   { icon: "⚔️", title: "原创漫剧世界观", desc: "核心角色 + 关键信物 + 标志场景", prompt: "我想做一个架空古风悬疑漫剧，需要一位清冷聪慧的女主和一位表面散漫实则深沉的男主，配一件关键玉佩信物和一处雨夜客栈场景" },
   { icon: "👗", title: "给角色加新造型", desc: "保留五官骨相，派生换装/新画风", prompt: "给当前库里的主角增加一套冬季驼色大衣造型，再来一套 Q 版表情包造型" },
-  { icon: "🖼️", title: "丢一张图反推建档", desc: "从作品库挑图或 Ctrl+V 直接粘贴", action: "pick_image" },
+  { icon: "🖼️", title: "丢一张图反推建档", desc: "直接拖图进来、从作品库挑图或 Ctrl+V 粘贴", action: "pick_image" },
 ];
 
 const CHAR_VIEW_OPTS = [
@@ -20,14 +21,6 @@ const CHAR_VIEW_OPTS = [
   { key: "full_body", label: "全身 3:4", layout: "", ratio: "3:4", hint: "单人全身立绘定妆照" },
   { key: "headshot", label: "头像 1:1", layout: "", ratio: "1:1", hint: "单人正面半身头像特写" },
 ];
-
-const PROMPT_CAT_LABELS = {
-  world: "世界观",
-  style_note: "画风补充",
-  negative: "负向约束",
-  storyboard: "分镜模板",
-  copy: "文案/口癖",
-};
 
 function findStyle(styles, id) {
   const key = String(id || "").trim().toUpperCase();
@@ -39,6 +32,21 @@ function findStyle(styles, id) {
   }) || null;
 }
 
+function isImageFile(file) {
+  if (!file) return false;
+  if (String(file.type || "").startsWith("image/")) return true;
+  return /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(String(file.name || ""));
+}
+
+function hasFileTransfer(ev) {
+  const types = ev?.dataTransfer?.types;
+  if (!types) return false;
+  for (let i = 0; i < types.length; i++) {
+    if (types[i] === "Files") return true;
+  }
+  return false;
+}
+
 function readFileAsDataURL(file) {
   return new Promise((resolve, reject) => {
     const fr = new FileReader();
@@ -48,13 +56,227 @@ function readFileAsDataURL(file) {
   });
 }
 
-function renderHighlightedVars(text) {
-  const wrap = el("div", { class: "aka-card-desc" });
-  String(text || "").split(/(\{\{[^}]+\}\})/g).forEach((p) => {
-    if (/^\{\{[^}]+\}\}$/.test(p)) wrap.appendChild(el("span", { class: "ak-prompt-var" }, p));
-    else if (p) wrap.appendChild(document.createTextNode(p));
-  });
-  return wrap;
+export const ASSET_ARCHITECT_SESSION_EVENT = "handraw:asset-architect-session";
+const ARCHITECT_STORAGE_PREFIX = "handraw.assetArchitect.session.v1:";
+const LIVE_SESSIONS = new Map();
+
+function architectSessionKey(targetKit) {
+  const isAppend = Boolean(targetKit && !targetKit.isDefaultInbox && targetKit.id);
+  return isAppend ? `kit:${targetKit.id}` : "new";
+}
+
+function hasArchitectContent(st) {
+  if (!st) return false;
+  return Boolean(
+    st.busy ||
+    st.committing ||
+    (Array.isArray(st.messages) && st.messages.length > 0) ||
+    (Array.isArray(st.pendingImages) && st.pendingImages.length > 0) ||
+    String(st.inputDraft || "").trim() ||
+    st.draft
+  );
+}
+
+function sanitizeImageForStorage(src) {
+  const s = String(src || "").trim();
+  if (!s) return "";
+  if (s.startsWith("data:") && s.length > 160000) return "";
+  return s;
+}
+
+function saveArchitectSnapshot(st) {
+  if (!st || !st.sessionKey) return;
+  const storageKey = ARCHITECT_STORAGE_PREFIX + st.sessionKey;
+  if (!hasArchitectContent(st)) {
+    try { localStorage.removeItem(storageKey); } catch {}
+    return;
+  }
+  const sanitizeDraft = (d) => {
+    if (!d) return null;
+    const cloned = cloneData(d);
+    for (const arr of [cloned.characters, cloned.props, cloned.scenes]) {
+      (arr || []).forEach((it) => {
+        if (it?.refImage) it.refImage = sanitizeImageForStorage(it.refImage);
+      });
+    }
+    return cloned;
+  };
+  const payload = {
+    savedAt: Date.now(),
+    messages: (st.messages || []).map((m) => ({
+      role: m.role,
+      content: m.content || "",
+      images: (m.images || []).map(sanitizeImageForStorage).filter(Boolean),
+      quickOptions: Array.isArray(m.quickOptions) ? m.quickOptions : [],
+    })),
+    pendingImages: (st.pendingImages || []).map(sanitizeImageForStorage).filter(Boolean),
+    inputDraft: String(st.inputDraft || ""),
+    draft: sanitizeDraft(st.draft),
+    recommendedStyles: Array.isArray(st.recommendedStyles) ? st.recommendedStyles : [],
+    selectedStyleId: st.selectedStyleId || "",
+    committedKitId: st.committedKitId || "",
+    modelRef: st.modelRef || "",
+    imageModelRef: st.imageModelRef || "",
+    genState: Array.from((st.genState || new Map()).entries()).map(([k, v]) => [k, {
+      status: v?.status || "idle",
+      kind: v?.kind || "",
+      runId: v?.runId || "",
+      path: v?.path || "",
+      savedItemId: v?.savedItemId || "",
+      error: v?.error || "",
+    }]),
+  };
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(payload));
+  } catch {
+    // Retry without inline images if localStorage quota is tight.
+    try {
+      payload.pendingImages = [];
+      payload.messages = payload.messages.map((m) => ({ ...m, images: [] }));
+      localStorage.setItem(storageKey, JSON.stringify(payload));
+    } catch {}
+  }
+}
+
+function loadArchitectSnapshot(key) {
+  try {
+    const raw = localStorage.getItem(ARCHITECT_STORAGE_PREFIX + key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function notifySessionChanged(st) {
+  saveArchitectSnapshot(st);
+  try {
+    window.dispatchEvent(new CustomEvent(ASSET_ARCHITECT_SESSION_EVENT, {
+      detail: { key: st?.sessionKey || "" },
+    }));
+  } catch {}
+}
+
+function stopSessionPolling(st) {
+  if (!st) return;
+  if (st.pollTimer) { clearInterval(st.pollTimer); st.pollTimer = null; }
+  if (typeof st.unsubSSE === "function") { st.unsubSSE(); st.unsubSSE = null; }
+}
+
+function clearArchitectSession(st) {
+  if (!st) return;
+  st.epoch = (st.epoch || 0) + 1;
+  stopSessionPolling(st);
+  st.busy = false;
+  st.committing = false;
+  st.messages = [];
+  st.pendingImages = [];
+  st.inputDraft = "";
+  st.draft = null;
+  st.recommendedStyles = [];
+  st.editingIds = new Set();
+  st.genState = new Map();
+  st.committedKit = null;
+  st.committedKitId = st.isAppend ? (st.targetKit?.id || "") : "";
+  LIVE_SESSIONS.delete(st.sessionKey);
+  try { localStorage.removeItem(ARCHITECT_STORAGE_PREFIX + st.sessionKey); } catch {}
+  try {
+    window.dispatchEvent(new CustomEvent(ASSET_ARCHITECT_SESSION_EVENT, {
+      detail: { key: st.sessionKey },
+    }));
+  } catch {}
+}
+
+export function getAssetArchitectSessionSummary(targetKitId = "") {
+  const key = String(targetKitId || "").trim() ? `kit:${String(targetKitId).trim()}` : "new";
+  const live = LIVE_SESSIONS.get(key);
+  if (live && hasArchitectContent(live)) {
+    const entries = Array.from((live.genState || new Map()).values());
+    const runningCount = entries.filter((g) => g?.status === "running" || g?.status === "queued").length;
+    const doneCount = entries.filter((g) => g?.status === "done").length;
+    return {
+      key,
+      hasContent: true,
+      busy: Boolean(live.busy),
+      committing: Boolean(live.committing || runningCount > 0),
+      hasDraft: Boolean(live.draft),
+      kitName: live.draft?.kitName || "",
+      doneCount,
+      runningCount,
+    };
+  }
+  const snap = loadArchitectSnapshot(key);
+  if (snap && (snap.draft || (snap.messages && snap.messages.length) || (snap.pendingImages && snap.pendingImages.length) || String(snap.inputDraft || "").trim())) {
+    return {
+      key,
+      hasContent: true,
+      busy: false,
+      committing: false,
+      hasDraft: Boolean(snap.draft),
+      kitName: snap.draft?.kitName || "",
+      doneCount: 0,
+      runningCount: 0,
+    };
+  }
+  return null;
+}
+
+function hydrateSessionState(sessionKey, { isAppend, targetKit, modRes, savedImgModel }) {
+  const existing = LIVE_SESSIONS.get(sessionKey);
+  if (existing) {
+    existing.isAppend = isAppend;
+    existing.targetKit = targetKit;
+    if (!existing.modelRef) existing.modelRef = modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "";
+    if (!existing.imageModelRef) existing.imageModelRef = savedImgModel || modRes?.defaultModel || "";
+    return { st: existing, restored: hasArchitectContent(existing) };
+  }
+  const snap = loadArchitectSnapshot(sessionKey);
+  const st = {
+    sessionKey,
+    isAppend,
+    targetKit,
+    epoch: 0,
+    messages: Array.isArray(snap?.messages) ? snap.messages : [],
+    pendingImages: Array.isArray(snap?.pendingImages) ? snap.pendingImages : [],
+    inputDraft: String(snap?.inputDraft || ""),
+    draft: snap?.draft || null,
+    recommendedStyles: Array.isArray(snap?.recommendedStyles) ? snap.recommendedStyles : [],
+    selectedStyleId: snap?.selectedStyleId || targetKit?.defaultStyleId || "",
+    busy: false,
+    committing: false,
+    committedKitId: snap?.committedKitId || (isAppend ? targetKit.id : ""),
+    committedKit: null,
+    editingIds: new Set(),
+    modelRef: snap?.modelRef || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
+    imageModelRef: snap?.imageModelRef || savedImgModel || modRes?.defaultModel || "",
+    genState: new Map(),
+    pollTimer: null,
+    unsubSSE: null,
+    checkingStatus: false,
+    viewPaint: null,
+    viewScrollBottom: null,
+    viewPending: null,
+    viewOnCommitted: null,
+  };
+  if (Array.isArray(snap?.genState) && st.draft) {
+    const itemById = new Map();
+    for (const [kind, arr] of [["character", st.draft.characters], ["prop", st.draft.props], ["scene", st.draft.scenes]]) {
+      (arr || []).forEach((it) => { if (it?.tempId) itemById.set(it.tempId, { kind, item: it }); });
+    }
+    for (const [tempId, g] of snap.genState) {
+      if (!tempId || !g) continue;
+      const found = itemById.get(tempId);
+      st.genState.set(tempId, {
+        ...g,
+        kind: g.kind || found?.kind || "",
+        item: found?.item || null,
+      });
+    }
+  }
+  LIVE_SESSIONS.set(sessionKey, st);
+  return { st, restored: hasArchitectContent(st) };
 }
 
 export async function openAssetArchitect({
@@ -62,40 +284,89 @@ export async function openAssetArchitect({
   styles = [],
   ctx = null,
   initialPrompt = "",
+  initialDraft = null,
+  initialImages = [],
+  initialNotice = "",
+  replaceSession = false,
+  hostEl = null,
+  onCloseView = null,
+  backLabel = "← 返回资产库",
   onCommitted = null,
   onProceedCanvas = null,
   onSwitchManual = null,
   onSkip = null,
   skipLabel = "跳过，直接进画布 →",
 } = {}) {
+  const isInline = Boolean(hostEl);
   const isAppend = Boolean(targetKit && !targetKit.isDefaultInbox);
+  const sessionKey = architectSessionKey(targetKit);
   const [modRes, createMod] = await Promise.all([
     api("GET", "/api/models").catch(() => ({})),
     import("./create.js").catch(() => ({})),
   ]);
   const savedImgModel = readModelPref("asset_architect", "image") || readModelPref("studio", "image") || "";
+  let { st, restored } = hydrateSessionState(sessionKey, { isAppend, targetKit, modRes, savedImgModel });
+  st.viewOnCommitted = typeof onCommitted === "function" ? onCommitted : st.viewOnCommitted;
 
-  const st = {
-    messages: [], // { role, content, images?, quickOptions? }
-    pendingImages: [], // dataURL or localPath
-    draft: null,
-    recommendedStyles: [],
-    selectedStyleId: targetKit?.defaultStyleId || "",
-    includePersona: true,
-    busy: false,
-    committing: false,
-    committedKitId: isAppend ? targetKit.id : "",
-    committedKit: null,
-    editingIds: new Set(),
-    modelRef: modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
-    imageModelRef: savedImgModel || modRes?.defaultModel || "",
-    // tempId -> { status: "idle"|"queued"|"running"|"done"|"error", kind, item, runId, path, savedItemId, error }
-    genState: new Map(),
-    pollTimer: null,
-    unsubSSE: null,
-    checkingStatus: false,
-    closed: false,
-  };
+  if (initialDraft && typeof initialDraft === "object") {
+    if (replaceSession && !st.committing && !st.busy) {
+      clearArchitectSession(st);
+      LIVE_SESSIONS.set(sessionKey, st);
+      restored = false;
+    }
+    if (!st.committing && !st.busy && (!restored || replaceSession)) {
+      st.draft = cloneData(initialDraft);
+      if (initialDraft.defaultStyleId && (!st.selectedStyleId || !isAppend)) {
+        st.selectedStyleId = initialDraft.defaultStyleId;
+      }
+      if (Array.isArray(initialImages) && initialImages.length) {
+        st.pendingImages = initialImages.filter(Boolean).slice(0, 4);
+      }
+      if (initialNotice) {
+        st.messages = [{
+          role: "assistant",
+          content: initialNotice,
+          images: [],
+          quickOptions: ["按当前设定补全细节", "统一换成温暖手绘水彩风", "给主角增加一套日常换装"],
+        }];
+      }
+      restored = true;
+      notifySessionChanged(st);
+    }
+  } else if (Array.isArray(initialImages) && initialImages.length && !restored) {
+    st.pendingImages = initialImages.filter(Boolean).slice(0, 4);
+  }
+
+  let suppressCloseToast = false;
+  let cleanedUp = false;
+  let cleanupModal = () => {};
+  function closeArchitectView({ silent = false } = {}) {
+    if (silent) suppressCloseToast = true;
+    if (isInline) {
+      cleanupModal();
+      if (hostEl) clear(hostEl);
+      if (typeof onCloseView === "function") onCloseView();
+    } else {
+      closeModal();
+    }
+  }
+
+  function triggerPaint({ scrollBottom = false } = {}) {
+    notifySessionChanged(st);
+    try { st.viewPaint?.(); } catch {}
+    if (scrollBottom) {
+      try { st.viewScrollBottom?.(); } catch {}
+    }
+  }
+
+  function triggerPending() {
+    notifySessionChanged(st);
+    try { st.viewPending?.(); } catch {}
+  }
+
+  function stopPolling() {
+    stopSessionPolling(st);
+  }
 
   async function ensureLocalRefPath(src, label = "ref") {
     const s = String(src || "").trim();
@@ -107,11 +378,6 @@ export async function openAssetArchitect({
     } catch {
       return "";
     }
-  }
-
-  function stopPolling() {
-    if (st.pollTimer) { clearInterval(st.pollTimer); st.pollTimer = null; }
-    if (typeof st.unsubSSE === "function") { st.unsubSSE(); st.unsubSSE = null; }
   }
 
   function getSelectedVisualItems() {
@@ -142,17 +408,21 @@ export async function openAssetArchitect({
 
   async function sendMessage(textOverride = null) {
     if (st.busy || st.committing) return;
+    const myEpoch = st.epoch;
     const rawText = String(textOverride !== null ? textOverride : inputTa.value).trim();
     const imgs = st.pendingImages.slice(0, 4);
     if (!rawText && !imgs.length) return;
 
     const userDisplay = rawText || `（附带 ${imgs.length} 张参考图）`;
     st.messages.push({ role: "user", content: userDisplay, images: imgs });
-    if (textOverride === null) inputTa.value = "";
+    if (textOverride === null) {
+      inputTa.value = "";
+      st.inputDraft = "";
+    }
     st.pendingImages = [];
     st.busy = true;
-    paint();
-    scrollChatBottom();
+    triggerPending();
+    triggerPaint({ scrollBottom: true });
 
     try {
       const apiMsgs = st.messages.map((m) => ({ role: m.role, content: m.content }));
@@ -164,6 +434,7 @@ export async function openAssetArchitect({
         currentDraft: st.draft || null,
         modelRef: st.modelRef || "",
       });
+      if (myEpoch !== st.epoch) return;
       st.messages.push({
         role: "assistant",
         content: res?.reply || "已更新蓝图，请在右侧查看。",
@@ -194,7 +465,6 @@ export async function openAssetArchitect({
         if (res.draft.defaultStyleId && (!st.selectedStyleId || !isAppend)) {
           st.selectedStyleId = res.draft.defaultStyleId;
         }
-        if (res.draft.persona && st.includePersona === undefined) st.includePersona = true;
       }
       if (Array.isArray(res?.recommendedStyles) && res.recommendedStyles.length) {
         st.recommendedStyles = res.recommendedStyles;
@@ -205,17 +475,20 @@ export async function openAssetArchitect({
       }
       if (res?.degraded) {
         toast("AI 暂不可用，已生成起步草案供你直接编辑", { type: "warn" });
+      } else if (!st.viewPaint) {
+        toast("✨ AI 资产蓝图已生成，点击「继续 AI 工坊」即可查看");
       }
     } catch (e) {
+      if (myEpoch !== st.epoch) return;
       st.messages.push({
         role: "assistant",
         content: `抱歉，刚才遇到一点问题：${e?.message || "请求失败"}。你可以点击重试或换一句话说说。`,
         quickOptions: ["重试上一步"],
       });
     } finally {
+      if (myEpoch !== st.epoch) return;
       st.busy = false;
-      paint();
-      scrollChatBottom();
+      triggerPaint({ scrollBottom: true });
     }
   }
 
@@ -231,14 +504,13 @@ export async function openAssetArchitect({
         eraSpec: draft.eraSpec || "",
         genre: draft.genre || "",
         defaultStyleId: styleId,
-        persona: st.includePersona && draft.persona ? draft.persona : null,
       });
       kitId = created?.kit?.id;
       st.committedKitId = kitId;
       st.committedKit = created?.kit || null;
     }
 
-    // Save selected characters, props, scenes, prompts.
+    // Save selected visual assets (characters, props, scenes).
     for (const ch of (draft.characters || [])) {
       if (ch.selected === false) continue;
       const g = st.genState.get(ch.tempId) || {};
@@ -284,17 +556,6 @@ export async function openAssetArchitect({
       st.committedKit = res?.kit || st.committedKit;
       st.genState.set(sc.tempId, { ...g, status: g.status || "idle", savedItemId: res?.itemId || "" });
     }
-    for (const pm of (draft.prompts || [])) {
-      if (pm.selected === false) continue;
-      const g = st.genState.get(pm.tempId) || {};
-      if (g.savedItemId) continue;
-      const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kitId)}/items`, {
-        kind: "prompt",
-        prompt: { category: pm.category || "world", title: pm.title || "", content: pm.content || "" },
-      });
-      st.committedKit = res?.kit || st.committedKit;
-      st.genState.set(pm.tempId, { ...g, status: "done", savedItemId: res?.itemId || "" });
-    }
     return kitId;
   }
 
@@ -319,8 +580,9 @@ export async function openAssetArchitect({
       }
     }
     // Clear stale runId so the watcher never reads an older finished run on redraw (#655).
+    const myEpoch = st.epoch;
     st.genState.set(item.tempId, { ...g, kind, item, status: "running", runId: "", error: "" });
-    paint();
+    triggerPaint();
     try {
       const res = await api("POST", "/api/canvas/novel/asset-image", {
         kind,
@@ -340,18 +602,20 @@ export async function openAssetArchitect({
         modelRef: st.imageModelRef || "",
         wait: false,
       });
+      if (myEpoch !== st.epoch) return;
       if (res?.path) {
         await persistFinishedImage(kitId, kind, item, res.path);
       } else if (res?.runId) {
         st.genState.set(item.tempId, { ...st.genState.get(item.tempId), kind, item, status: "running", runId: res.runId });
         ensureStatusWatcher(kitId);
-        paint();
+        triggerPaint();
       } else {
         throw new Error("未返回生成任务 ID");
       }
     } catch (e) {
+      if (myEpoch !== st.epoch) return;
       st.genState.set(item.tempId, { ...st.genState.get(item.tempId), kind, item, status: "error", error: e?.message || "生成失败" });
-      paint();
+      triggerPaint();
     }
   }
 
@@ -388,14 +652,15 @@ export async function openAssetArchitect({
     } catch (e) {
       st.genState.set(item.tempId, { ...g, status: "done", path: imgPath });
     }
-    paint();
+    triggerPaint();
   }
 
   function ensureStatusWatcher(kitId) {
-    if (st.closed || (st.pollTimer && st.unsubSSE)) return;
+    if (st.pollTimer && st.unsubSSE) return;
+    const myEpoch = st.epoch;
     stopPolling();
     const check = async () => {
-      if (st.closed || st.checkingStatus) return;
+      if (myEpoch !== st.epoch || st.checkingStatus) return;
       st.checkingStatus = true;
       try {
         const pending = [];
@@ -413,13 +678,15 @@ export async function openAssetArchitect({
             stopPolling();
             if (st.committing) {
               st.committing = false;
-              paint();
+              triggerPaint();
             }
-            if (kitId && typeof onCommitted === "function") onCommitted(kitId, { silent: true });
+            const doneKitId = kitId || st.committedKitId;
+            if (doneKitId && typeof st.viewOnCommitted === "function") st.viewOnCommitted(doneKitId, { silent: true });
           }
           return;
         }
         const res = await api("POST", "/api/canvas/novel/asset-status", { runIds: pending });
+        if (myEpoch !== st.epoch) return;
         const runs = res?.runs || {};
         for (const [rid, entry] of byRun.entries()) {
           const run = runs[rid];
@@ -430,15 +697,20 @@ export async function openAssetArchitect({
             await persistFinishedImage(kitId || st.committedKitId, entry.kind, entry.item, im.path);
           } else if (im?.status === "failed" || im?.status === "canceled" || run?.status === "failed") {
             st.genState.set(entry.tempId, { ...cur, status: "error", error: im?.error || "生成失败" });
-            paint();
+            triggerPaint();
           }
         }
         const stillBusy = Array.from(st.genState.values()).some((g) => g?.status === "running" || g?.status === "queued");
         if (!stillBusy) {
           stopPolling();
-          if (st.committing) st.committing = false;
-          paint();
-          if ((kitId || st.committedKitId) && typeof onCommitted === "function") onCommitted(kitId || st.committedKitId, { silent: true });
+          const wasCommitting = st.committing;
+          st.committing = false;
+          triggerPaint();
+          const doneKitId = kitId || st.committedKitId;
+          if (doneKitId && typeof st.viewOnCommitted === "function") st.viewOnCommitted(doneKitId, { silent: true });
+          if (wasCommitting && !st.viewPaint) {
+            toast("✓ AI 资产工坊的全部定妆图已生成并入库");
+          }
         }
       } catch {} finally {
         st.checkingStatus = false;
@@ -455,6 +727,7 @@ export async function openAssetArchitect({
 
   async function commitDraft({ generateImages = true } = {}) {
     if (!st.draft || st.committing || st.busy) return;
+    const myEpoch = st.epoch;
     const visuals = getSelectedVisualItems();
     const styleId = st.selectedStyleId || st.draft.defaultStyleId || "";
     if (generateImages && visuals.length > 0) {
@@ -475,14 +748,17 @@ export async function openAssetArchitect({
     }
 
     st.committing = true;
-    paint();
+    triggerPaint();
     try {
       const kitId = await saveDraftMetadataFirst();
+      if (myEpoch !== st.epoch) return;
       if (!generateImages || visuals.length === 0) {
         st.committing = false;
         inkFeedback("已保存到资产库", { tone: "seal" });
-        closeModal();
-        if (typeof onCommitted === "function") onCommitted(kitId);
+        const cb = st.viewOnCommitted;
+        clearArchitectSession(st);
+        closeArchitectView({ silent: true });
+        if (typeof cb === "function") cb(kitId);
         return;
       }
       // Queue with concurrency = 3.
@@ -490,29 +766,31 @@ export async function openAssetArchitect({
       todo.forEach(({ kind, item }) => {
         st.genState.set(item.tempId, { ...st.genState.get(item.tempId), kind, item, status: "queued" });
       });
-      paint();
+      triggerPaint();
       ensureStatusWatcher(kitId);
       let cursor = 0;
       const worker = async () => {
-        while (cursor < todo.length && !st.closed) {
+        while (cursor < todo.length && myEpoch === st.epoch) {
           const entry = todo[cursor++];
           await submitOneVisualItem(kitId, entry);
         }
       };
       await Promise.all([worker(), worker(), worker()]);
+      if (myEpoch !== st.epoch) return;
       // Check if all resolved synchronously.
       const stillRunning = visuals.some(({ item }) => st.genState.get(item.tempId)?.status === "running");
       if (!stillRunning) {
         stopPolling();
         st.committing = false;
-        paint();
+        triggerPaint();
         toast("✓ 全部定妆图已生成并锁定到资产库");
-        if (typeof onCommitted === "function") onCommitted(kitId, { silent: true });
+        if (typeof st.viewOnCommitted === "function") st.viewOnCommitted(kitId, { silent: true });
       }
     } catch (e) {
+      if (myEpoch !== st.epoch) return;
       st.committing = false;
       toast(e?.message || "保存资产失败", { type: "error" });
-      paint();
+      triggerPaint();
     }
   }
 
@@ -524,8 +802,13 @@ export async function openAssetArchitect({
     class: "aka-input",
     rows: "2",
     placeholder: isAppend
-      ? `说说想给「${targetKit.name}」加什么，或 Ctrl+V 贴图…`
-      : "说说你想创建的 IP 或角色（如：新婚情侣日常漫画），或 Ctrl+V 贴图…",
+      ? `说说想给「${targetKit.name}」加什么，或直接拖图 / Ctrl+V 贴图…`
+      : "说说你想创建的 IP 或角色（如：新婚情侣日常漫画），或直接拖图 / Ctrl+V 贴图…",
+  });
+  inputTa.value = st.inputDraft || "";
+  inputTa.addEventListener("input", () => {
+    st.inputDraft = inputTa.value;
+    saveArchitectSnapshot(st);
   });
   inputTa.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -533,25 +816,40 @@ export async function openAssetArchitect({
       void sendMessage();
     }
   });
-  inputTa.addEventListener("paste", async (e) => {
-    const items = Array.from(e.clipboardData?.items || []);
-    for (const it of items) {
-      if (it.type.startsWith("image/")) {
-        const f = it.getAsFile();
-        if (f && st.pendingImages.length < 4) {
-          st.pendingImages.push(await readFileAsDataURL(f));
-          renderPendingStrip();
-        }
+  async function addPendingImageFiles(fileList) {
+    const files = Array.from(fileList || []).filter(isImageFile);
+    if (!files.length) {
+      toast("请拖入或粘贴图片文件（PNG / JPG / WebP）");
+      return 0;
+    }
+    const room = Math.max(0, 4 - st.pendingImages.length);
+    if (room === 0) {
+      toast("单轮最多附带 4 张参考图，可先发送或移除后再添加");
+      return 0;
+    }
+    let added = 0;
+    for (const f of files.slice(0, room)) {
+      try {
+        st.pendingImages.push(await readFileAsDataURL(f));
+        added++;
+      } catch {}
+    }
+    if (added > 0) {
+      renderPendingStrip();
+      inputTa.focus();
+      if (files.length > room) {
+        toast(`已添加 ${added} 张参考图（单轮最多 4 张，已忽略多余图片）`);
+      } else {
+        inkFeedback(added > 1 ? `已添加 ${added} 张参考图` : "已添加参考图", { tone: "seal" });
       }
     }
-  });
+    return added;
+  }
   const fileIn = el("input", { type: "file", accept: "image/*", multiple: true, class: "hidden" });
   fileIn.addEventListener("change", async () => {
-    for (const f of Array.from(fileIn.files || [])) {
-      if (st.pendingImages.length < 4) st.pendingImages.push(await readFileAsDataURL(f));
-    }
+    const chosen = Array.from(fileIn.files || []);
     fileIn.value = "";
-    renderPendingStrip();
+    if (chosen.length) await addPendingImageFiles(chosen);
   });
   function pickWorkImages() {
     openReferencePickerModal({
@@ -586,6 +884,7 @@ export async function openAssetArchitect({
   function renderPendingStrip() {
     clear(pendingStrip);
     pendingStrip.classList.toggle("hidden", st.pendingImages.length === 0);
+    saveArchitectSnapshot(st);
     st.pendingImages.forEach((src, idx) => {
       pendingStrip.appendChild(el("div", { class: "aka-pending-thumb" },
         el("img", {
@@ -646,8 +945,8 @@ export async function openAssetArchitect({
       chatScroll.appendChild(el("div", { class: "aka-welcome" },
         el("p", { style: { margin: "0 0 10px", fontSize: "13px", lineHeight: "1.6" } },
           isAppend
-            ? `告诉我你想给「${targetKit.name}」补充什么（新角色、新造型、道具、场景或文案模板），或直接点下方快捷入口：`
-            : "告诉我你想做什么 IP 或资产，我会帮你补齐整套人设、角色外貌、场景道具、提示词并推荐带封面的画风："
+            ? `告诉我你想给「${targetKit.name}」补充什么（新角色、新造型、道具或场景），或直接点下方快捷入口：`
+            : "告诉我你想做什么 IP 或资产，我会帮你设计角色外貌、场景、道具并推荐带封面的画风："
         ),
         el("div", { class: "aka-starter-grid" },
           ...ASSET_STARTER_CARDS.map((card) => el("button", {
@@ -681,7 +980,9 @@ export async function openAssetArchitect({
             title: "对话参考图",
           }),
         }))) : null,
-        el("div", { class: "aka-msg-text" }, m.content)
+        m.role === "assistant"
+          ? el("div", { class: "aka-msg-text" }, renderCopilotMarkdown(m.content || ""))
+          : el("div", { class: "aka-msg-text" }, m.content)
       );
       chatScroll.appendChild(bubble);
       if (m.role === "assistant" && idx === st.messages.length - 1 && Array.isArray(m.quickOptions) && m.quickOptions.length && !st.busy) {
@@ -716,10 +1017,9 @@ export async function openAssetArchitect({
 
     const headerLeft = el("div", { class: "row", style: { gap: "8px", alignItems: "center", minWidth: 0 } },
       cb,
-      el("strong", { style: { fontSize: "13.5px" } }, kind === "prompt" ? (item.title || "提示词") : (item.name || "未命名")),
+      el("strong", { style: { fontSize: "13.5px" } }, item.name || "未命名"),
       kind === "character" && item.targetCharId ? el("span", { class: "ak-badge" }, `新造型 · ${item.lookLabel || ""}`) : null,
-      kind === "character" && item.roleTag && !item.targetCharId ? el("span", { class: "ak-badge" }, item.roleTag) : null,
-      kind === "prompt" ? el("span", { class: "ak-badge" }, PROMPT_CAT_LABELS[item.category] || "世界观") : null
+      kind === "character" && item.roleTag && !item.targetCharId ? el("span", { class: "ak-badge" }, item.roleTag) : null
     );
 
     const viewSel = kind === "character" ? el("select", {
@@ -749,18 +1049,15 @@ export async function openAssetArchitect({
 
     let bodyEl;
     if (isEdit) {
-      const nIn = el("input", { class: "input input-sm", value: kind === "prompt" ? (item.title || "") : (item.name || "") });
-      nIn.addEventListener("input", () => { if (kind === "prompt") item.title = nIn.value; else item.name = nIn.value; });
+      const nIn = el("input", { class: "input input-sm", value: item.name || "" });
+      nIn.addEventListener("input", () => { item.name = nIn.value; });
       const dIn = el("textarea", { class: "textarea", rows: "3" });
-      dIn.value = kind === "character" ? (item.appearance || "") : (kind === "prompt" ? (item.content || "") : (item.description || ""));
+      dIn.value = kind === "character" ? (item.appearance || "") : (item.description || "");
       dIn.addEventListener("input", () => {
         if (kind === "character") item.appearance = dIn.value;
-        else if (kind === "prompt") item.content = dIn.value;
         else item.description = dIn.value;
       });
       bodyEl = el("div", { class: "col", style: { gap: "6px", marginTop: "6px" } }, nIn, dIn);
-    } else if (kind === "prompt") {
-      bodyEl = renderHighlightedVars(item.content);
     } else {
       bodyEl = el("div", { class: "aka-card-desc" }, kind === "character" ? (item.appearance || "") : (item.description || ""));
     }
@@ -789,7 +1086,7 @@ export async function openAssetArchitect({
               onClick: () => {
                 stopPolling();
                 st.closed = true;
-                closeModal();
+                closeArchitectView({ silent: true });
                 ctx?.go?.("canvas", { createAssetForKit: { kitId: st.committedKitId, kind, name: item.name, description: item.appearance || item.description, styleId: st.selectedStyleId } });
               },
             }, "🧩 画布精修")
@@ -859,12 +1156,58 @@ export async function openAssetArchitect({
           }, "📎 添加参考图（作品 / 本地 / 粘贴）")
     ) : null;
 
-    return el("div", { class: `aka-draft-card${!isSel ? " is-unchecked" : ""}` },
+    const cardEl = el("div", { class: `aka-draft-card${!isSel ? " is-unchecked" : ""}` },
       el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } }, headerLeft, headerRight),
       bodyEl,
       refRow,
       mediaEl
     );
+    if (isVisual) {
+      let cardDragDepth = 0;
+      cardEl.addEventListener("dragenter", (ev) => {
+        if (!hasFileTransfer(ev)) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        cardDragDepth++;
+        cardEl.classList.add("is-dragover");
+        setShellDropVisible(false);
+      });
+      cardEl.addEventListener("dragover", (ev) => {
+        if (!hasFileTransfer(ev)) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
+        cardEl.classList.add("is-dragover");
+        setShellDropVisible(false);
+      });
+      cardEl.addEventListener("dragleave", (ev) => {
+        if (!hasFileTransfer(ev)) return;
+        ev.stopPropagation();
+        cardDragDepth = Math.max(0, cardDragDepth - 1);
+        if (cardDragDepth === 0) cardEl.classList.remove("is-dragover");
+      });
+      cardEl.addEventListener("drop", async (ev) => {
+        if (!hasFileTransfer(ev)) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        cardDragDepth = 0;
+        cardEl.classList.remove("is-dragover");
+        resetModalDragState();
+        const imgFile = Array.from(ev.dataTransfer?.files || []).find(isImageFile);
+        if (!imgFile) {
+          toast("请拖入图片文件（PNG / JPG / WebP）");
+          return;
+        }
+        try {
+          item.refImage = await readFileAsDataURL(imgFile);
+          paintRight();
+          inkFeedback(`已为「${item.name || "该资产"}」绑定参考图`, { tone: "seal" });
+        } catch (err) {
+          toast(err?.message || "读取图片失败");
+        }
+      });
+    }
+    return cardEl;
   }
 
   function paintRight() {
@@ -876,7 +1219,7 @@ export async function openAssetArchitect({
         el("div", { style: { fontSize: "34px", marginBottom: "8px" } }, "🎨"),
         el("h3", { style: { margin: "0 0 6px" } }, "实时资产蓝图将在这里生成"),
         el("p", { class: "muted", style: { margin: 0, fontSize: "13px", maxWidth: "340px", lineHeight: "1.6" } },
-          "1. 在左侧说一句话、点模板卡或粘贴参考图\n2. 在这里点选画风封面、勾选或轻点微调卡片\n3. 一键批量生成全部定妆图并入库"
+          "1. 在左侧说一句话、点模板卡，或直接拖入 / 粘贴参考图\n2. 在这里点选画风封面、勾选或轻点微调卡片\n3. 一键批量生成全部定妆图并入库"
         )
       ));
       return;
@@ -940,20 +1283,11 @@ export async function openAssetArchitect({
         el("div", { class: "col", style: { gap: "2px" } },
           el("strong", { style: { fontSize: "15px" } }, `📦 ${st.draft.kitName || "未命名资产库"}`),
           el("span", { class: "muted", style: { fontSize: "12px" } }, [st.draft.summary, st.draft.eraSpec].filter(Boolean).join(" · "))
-        ),
-        st.draft.persona ? el("label", { class: "row", style: { gap: "5px", fontSize: "12px", cursor: "pointer" } },
-          (() => {
-            const pcb = el("input", { type: "checkbox" });
-            pcb.checked = st.includePersona;
-            pcb.addEventListener("change", () => { st.includePersona = pcb.checked; });
-            return pcb;
-          })(),
-          `附带博主口吻「${st.draft.persona.name}」`
-        ) : null
+        )
       ));
     }
 
-    // 3. Asset sections.
+    // 3. Visual asset sections only (#859).
     const addSec = (title, kind, list) => {
       if (!Array.isArray(list) || list.length === 0) return;
       rightBody.appendChild(el("div", { class: "aka-sec" },
@@ -964,32 +1298,34 @@ export async function openAssetArchitect({
     addSec("👤 角色（一角一卡）", "character", st.draft.characters);
     addSec("🗡️ 道具", "prop", st.draft.props);
     addSec("🏞️ 场景（无人空镜）", "scene", st.draft.scenes);
-    addSec("📝 提示词片段", "prompt", st.draft.prompts);
 
     // 4. Footer actions.
     const visuals = getSelectedVisualItems();
-    const promptCnt = (st.draft.prompts || []).filter((p) => p.selected !== false).length;
     const doneCnt = visuals.filter(({ item }) => st.genState.get(item.tempId)?.status === "done").length;
     const allVisualsDone = visuals.length > 0 && doneCnt === visuals.length && Boolean(st.committedKitId) && !st.committing;
 
-    const summaryTxt = `已选 ${(st.draft.characters || []).filter((c) => c.selected !== false).length} 角色 · ${(st.draft.props || []).filter((p) => p.selected !== false).length} 道具 · ${(st.draft.scenes || []).filter((s) => s.selected !== false).length} 场景 · ${promptCnt} 提示词`;
+    const summaryTxt = `已选 ${(st.draft.characters || []).filter((c) => c.selected !== false).length} 角色 · ${(st.draft.props || []).filter((p) => p.selected !== false).length} 道具 · ${(st.draft.scenes || []).filter((s) => s.selected !== false).length} 场景`;
 
     rightFoot.appendChild(el("span", { class: "muted", style: { fontSize: "12px" } },
       st.committing ? `⏳ 正在并行生成定妆图 (${doneCnt}/${visuals.length})…` : summaryTxt
     ));
 
     if (allVisualsDone) {
+      const doneKitId = st.committedKitId;
       rightFoot.appendChild(el("div", { class: "row", style: { gap: "8px" } },
-        el("button", { type: "button", class: "btn btn-sm", onClick: () => { stopPolling(); st.closed = true; closeModal(); if (typeof onCommitted === "function") onCommitted(st.committedKitId); } }, "查看资产库"),
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => {
+          clearArchitectSession(st);
+          closeArchitectView({ silent: true });
+          if (typeof onCommitted === "function") onCommitted(doneKitId);
+        } }, "查看资产库"),
         el("button", {
           type: "button",
           class: "btn btn-primary btn-sm",
           onClick: () => {
-            stopPolling();
-            st.closed = true;
-            closeModal();
-            if (typeof onProceedCanvas === "function") onProceedCanvas(st.committedKitId);
-            else ctx?.go?.("canvas", { openAssetKitId: st.committedKitId });
+            clearArchitectSession(st);
+            closeArchitectView({ silent: true });
+            if (typeof onProceedCanvas === "function") onProceedCanvas(doneKitId);
+            else ctx?.go?.("canvas", { openAssetKitId: doneKitId });
           },
         }, typeof onProceedCanvas === "function" ? "✨ 进入画布转漫画 →" : "✨ 去画布创作")
       ));
@@ -998,9 +1334,9 @@ export async function openAssetArchitect({
         el("button", {
           type: "button",
           class: "btn btn-sm",
-          disabled: st.committing || st.busy || (visuals.length === 0 && promptCnt === 0),
+          disabled: st.committing || st.busy || visuals.length === 0,
           onClick: () => void commitDraft({ generateImages: false }),
-        }, "先只存文字"),
+        }, "先只存设定"),
         el("button", {
           type: "button",
           class: "btn btn-primary",
@@ -1011,49 +1347,213 @@ export async function openAssetArchitect({
     }
   }
 
+  const topRightActions = el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } });
+  function renderTopRightActions() {
+    clear(topRightActions);
+    if (st.committing) {
+      topRightActions.appendChild(el("span", {
+        class: "muted",
+        style: { fontSize: "11.5px" },
+        title: "关闭弹窗后定妆图会在后台继续生成并入库，可随时重新打开工坊查看进度",
+      }, "⚡ 可安全关闭，后台继续生成"));
+    } else if (hasArchitectContent(st) && !st.busy) {
+      topRightActions.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "清空当前对话与蓝图草稿，重新开始构建",
+        onClick: () => {
+          clearArchitectSession(st);
+          LIVE_SESSIONS.set(sessionKey, st);
+          inputTa.value = "";
+          renderPendingStrip();
+          paint();
+          inputTa.focus();
+          inkFeedback("已清空当前工坊草稿", { tone: "ink" });
+        },
+      }, "清空重来"));
+    }
+    if (typeof onSkip === "function") {
+      topRightActions.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => {
+          closeArchitectView({ silent: true });
+          onSkip();
+        },
+      }, skipLabel));
+    }
+    if (typeof onSwitchManual === "function") {
+      topRightActions.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        disabled: st.committing,
+        title: st.committing
+          ? "定妆图正在生成中，可直接返回资产库让后台继续完成"
+          : "切到手动表单（会自动保留当前工坊进度，随时可点「切回 AI 工坊」恢复）",
+        onClick: () => {
+          st.inputDraft = inputTa.value;
+          notifySessionChanged(st);
+          closeArchitectView({ silent: true });
+          onSwitchManual();
+        },
+      }, "切换到手动表单"));
+    }
+  }
+
   function paint() {
     renderChat();
     paintRight();
+    renderTopRightActions();
   }
 
   const topBar = el("div", { class: "aka-topbar" },
-    el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+    el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
+      isInline
+        ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => closeArchitectView(),
+          }, backLabel)
+        : null,
+      isInline ? el("strong", { style: { fontSize: "14.5px" } }, "✨ AI 资产构建工坊") : null,
       el("span", { class: "ak-badge" }, isAppend ? `追加到「${targetKit.name}」` : "新建整套资产库"),
       modelPickerWrap
     ),
-    el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
-      typeof onSkip === "function" ? el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        onClick: () => { stopPolling(); st.closed = true; closeModal(); onSkip(); },
-      }, skipLabel) : null,
-      typeof onSwitchManual === "function" ? el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        onClick: () => { stopPolling(); st.closed = true; closeModal(); onSwitchManual(); },
-      }, "切换到手动表单") : null
-    )
+    topRightActions
   );
 
-  const shell = el("div", { class: "aka-shell" },
+  const dropOverlay = el("div", { class: "aka-drop-overlay", hidden: true, "aria-hidden": "true" },
+    el("div", { class: "aka-drop-overlay-card" },
+      el("span", { class: "aka-drop-overlay-ico" }, "🖼️"),
+      el("strong", null, "松开鼠标，将图片添加为资产参考图"),
+      el("span", { class: "muted", style: { fontSize: "12px" } }, "支持单轮最多 4 张；直接拖到右侧具体卡片上可为该资产单独绑图")
+    )
+  );
+  let modalDragDepth = 0;
+  function setShellDropVisible(show) {
+    dropOverlay.hidden = !show;
+    shell.classList.toggle("is-dragover", Boolean(show));
+  }
+  function resetModalDragState() {
+    modalDragDepth = 0;
+    setShellDropVisible(false);
+  }
+
+  const shell = el("div", { class: "aka-shell" + (isInline ? " is-fullscreen" : "") },
     topBar,
     el("div", { class: "aka-split" },
       el("div", { class: "aka-left" }, chatScroll, composer),
       el("div", { class: "aka-right" }, rightBody, rightFoot)
-    )
+    ),
+    dropOverlay
   );
 
-  const dlg = showModal("✨ AI 资产构建工坊", shell, [], {
-    className: "modal-asset-architect",
-    onClose: () => { st.closed = true; stopPolling(); },
-  });
-  dlg?.addEventListener?.("close", () => { st.closed = true; stopPolling(); }, { once: true });
+  const dropAc = new AbortController();
+  cleanupModal = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    st.inputDraft = inputTa.value;
+    st.viewPaint = null;
+    st.viewScrollBottom = null;
+    st.viewPending = null;
+    resetModalDragState();
+    dropAc.abort();
+    notifySessionChanged(st);
+    if (!suppressCloseToast) {
+      if (st.busy || st.committing) {
+        toast("AI 资产构建工坊已转入后台继续运行，点击「回到 AI 工坊」可随时查看进度");
+      } else if (hasArchitectContent(st)) {
+        toast("已自动暂存当前对话与资产蓝图，重新打开工坊即可继续");
+      }
+    }
+  };
+
+  st.viewPaint = paint;
+  st.viewScrollBottom = scrollChatBottom;
+  st.viewPending = renderPendingStrip;
+
+  let dropHost = shell;
+  if (isInline) {
+    clear(hostEl);
+    hostEl.appendChild(shell);
+    dropHost = hostEl;
+  } else {
+    const dlg = showModal("✨ AI 资产构建工坊", shell, [], {
+      className: "modal-asset-architect",
+      onClose: cleanupModal,
+    });
+    dropHost = dlg || shell;
+  }
+  const sig = { signal: dropAc.signal };
+  dropHost.addEventListener("dragenter", (ev) => {
+    if (!hasFileTransfer(ev)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    modalDragDepth++;
+    setShellDropVisible(true);
+  }, sig);
+  dropHost.addEventListener("dragover", (ev) => {
+    if (!hasFileTransfer(ev)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
+    if (modalDragDepth === 0) modalDragDepth = 1;
+    setShellDropVisible(true);
+  }, sig);
+  dropHost.addEventListener("dragleave", (ev) => {
+    if (!hasFileTransfer(ev)) return;
+    ev.stopPropagation();
+    modalDragDepth = Math.max(0, modalDragDepth - 1);
+    if (modalDragDepth === 0) setShellDropVisible(false);
+  }, sig);
+  dropHost.addEventListener("drop", (ev) => {
+    if (!hasFileTransfer(ev)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    resetModalDragState();
+    const files = ev.dataTransfer?.files;
+    if (files && files.length) void addPendingImageFiles(files);
+  }, sig);
+  dropHost.addEventListener("paste", (ev) => {
+    const items = Array.from(ev.clipboardData?.items || []);
+    const imgFiles = items
+      .filter((it) => it.type && it.type.startsWith("image/"))
+      .map((it) => it.getAsFile())
+      .filter(Boolean);
+    if (!imgFiles.length) return;
+    ev.preventDefault();
+    void addPendingImageFiles(imgFiles);
+  }, sig);
+
+  // Resume status watcher if any generation task is still active from a previous modal view.
+  const hasRunningGen = Array.from(st.genState.values()).some((g) => g?.status === "running" || g?.status === "queued");
+  if ((st.committing || hasRunningGen) && st.committedKitId) {
+    ensureStatusWatcher(st.committedKitId);
+  }
 
   renderPendingStrip();
   paint();
-  if (String(initialPrompt || "").trim()) {
-    void sendMessage(String(initialPrompt).trim());
+  const seedPrompt = String(initialPrompt || "").trim();
+  if (seedPrompt && !restored) {
+    void sendMessage(seedPrompt);
   } else {
+    if (seedPrompt && restored && !st.inputDraft.trim()) {
+      const alreadyFirst = st.messages?.[0]?.role === "user" && st.messages[0].content === seedPrompt;
+      if (!alreadyFirst) {
+        inputTa.value = seedPrompt;
+        st.inputDraft = seedPrompt;
+      }
+    }
+    if (restored) {
+      scrollChatBottom();
+    }
     setTimeout(() => inputTa.focus(), 60);
   }
+
+  return {
+    dispose: () => {
+      suppressCloseToast = true;
+      cleanupModal();
+    },
+  };
 }

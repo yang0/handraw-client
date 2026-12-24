@@ -147,8 +147,8 @@ func decodeRemixDraft(raw string) (visualRemixPlan, error) {
 	if len(pages) == 0 {
 		return plan, bad("识图模型没有返回分镜列表，请确认模型支持图文分析和 JSON 输出")
 	}
-	if len(pages) > 12 {
-		return plan, bad(fmt.Sprintf("模型返回了 %d 页，超过 12 页上限，请减少页数后再分析", len(pages)))
+	if len(pages) > maxRemixImages {
+		return plan, bad(fmt.Sprintf("模型返回了 %d 页，超过 %d 页上限，请减少页数后再分析", len(pages), maxRemixImages))
 	}
 	for _, item := range pages {
 		row, _ := item.(map[string]any)

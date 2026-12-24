@@ -258,3 +258,378 @@ func TestRemixPlanUpTo20AndAutoBatchesOnImageLimit(t *testing.T) {
 		t.Fatalf("unexpected plan: %+v", got)
 	}
 }
+
+func TestExactRemixPlanAttachesSourceImagesAndNativeAspectRatios(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+	var seenPrompts []string
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := ioReadAll(r.Body)
+		seenPrompts = append(seenPrompts, string(raw))
+		resp := `{"summary":"1:1 逐图精确还原","style":"细黑钢笔线稿配低饱和暖黄水彩肌理","characters":[],"pages":[{"title":"方形封面","subject":"画面正中央一只圆脸白猫端坐在木桌咖啡杯旁，左上角留白排版黑体主标题","copy":"早安猫咪","cast":[]},{"title":"宽屏内页","subject":"横版全景书桌俯拍，左侧摊开方格手账本，右侧摆放黄铜钢笔","copy":"今日清单","cast":[]}],"title":"猫咪陪读的一天","content":"安静记录桌面日常。","tags":["手账","猫咪"]}`
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": resp}}}})
+	}))
+	defer mock.Close()
+
+	rrProv := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id": "exact-vision", "name": "vision", "kind": "openai", "purpose": "text",
+		"baseUrl": mock.URL + "/v1", "apiKey": "mock", "enabled": true,
+		"models": []any{map[string]any{"id": "gpt-4o", "kind": "text", "canVision": true}},
+	})
+	if rrProv.Code != 200 {
+		t.Fatal(rrProv.Body.String())
+	}
+
+	tmp := t.TempDir()
+	writeJPEG := func(name string, wPx, hPx int) string {
+		p := filepath.Join(tmp, name)
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, wPx, hPx)), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, buf.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	squarePath := writeJPEG("sq.jpg", 120, 120)
+	widePath := writeJPEG("wide.jpg", 160, 90)
+
+	// Even if caller passes stale count/strength, exact=true forces 1:1 count=2 and strength=100.
+	rr := doReq(t, h, srv.Token, "POST", "/api/remix/plan", map[string]any{
+		"paths":      []string{squarePath, widePath},
+		"count":      5,
+		"strength":   100,
+		"exact":      true,
+		"characters": "auto",
+		"modelRef":   "exact-vision:gpt-4o",
+	})
+	if rr.Code != 200 {
+		t.Fatalf("exact plan failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if len(seenPrompts) == 0 || !bytes.Contains([]byte(seenPrompts[0]), []byte("1:1 像素级精确复刻模式")) {
+		t.Fatalf("expected 1:1 exact remix directive in vision prompt, got: %v", seenPrompts)
+	}
+	var got visualRemixPlan
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Exact || len(got.Pages) != 2 {
+		t.Fatalf("expected exact=true with 2 pages, got: %+v", got)
+	}
+	if got.Pages[0].SourceImage != squarePath || got.Pages[0].Ratio != "1:1" {
+		t.Fatalf("page 0 expected square sourceImage & 1:1 ratio, got: %+v", got.Pages[0])
+	}
+	if got.Pages[1].SourceImage != widePath || got.Pages[1].Ratio != "16:9" {
+		t.Fatalf("page 1 expected wide sourceImage & 16:9 ratio, got: %+v", got.Pages[1])
+	}
+
+	// Refine must preserve exact=true, sourceImage, and ratio on each page.
+	rrRef := doReq(t, h, srv.Token, "POST", "/api/remix/refine", map[string]any{
+		"plan":        got,
+		"exact":       true,
+		"instruction": "把第一页图中文字改为「午安猫咪」",
+		"characters":  "auto",
+		"modelRef":    "exact-vision:gpt-4o",
+	})
+	if rrRef.Code != 200 {
+		t.Fatalf("exact refine failed: %d %s", rrRef.Code, rrRef.Body.String())
+	}
+	var refined visualRemixPlan
+	if err := json.Unmarshal(rrRef.Body.Bytes(), &refined); err != nil {
+		t.Fatal(err)
+	}
+	if !refined.Exact || refined.Pages[0].SourceImage != squarePath || refined.Pages[0].Ratio != "1:1" || refined.Pages[1].Ratio != "16:9" {
+		t.Fatalf("expected refine to preserve exact sourceImage & ratio metadata, got: %+v", refined)
+	}
+}
+
+func TestExactRemixGenerateValidatesRefSupportAndDirective(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+
+	tmp := t.TempDir()
+	origPath := filepath.Join(tmp, "orig.jpg")
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 90, 120)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(origPath, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Register one text-only image model (canRefImage=false) and one ref-capable image model (canRefImage=true).
+	rrProv := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id": "img-prov", "name": "img", "kind": "openai", "purpose": "image",
+		"baseUrl": "http://127.0.0.1:1/v1", "apiKey": "mock", "enabled": true,
+		"models": []any{
+			map[string]any{"id": "no-ref-img", "kind": "image", "canRefImage": false},
+			map[string]any{"id": "ref-img", "kind": "image", "canRefImage": true},
+		},
+	})
+	if rrProv.Code != 200 {
+		t.Fatal(rrProv.Body.String())
+	}
+
+	// 1. exactRemix without any reference image must fail with 400.
+	rrNoImg := doReq(t, h, srv.Token, "POST", "/api/generate", map[string]any{
+		"mode":         "single",
+		"modelRef":     "img-prov:ref-img",
+		"directPrompt": true,
+		"exactRemix":   true,
+		"items":        []any{map[string]any{"theme": "test", "prompt": "test", "ratio": "3:4"}},
+	})
+	if rrNoImg.Code != 400 || !bytes.Contains(rrNoImg.Body.Bytes(), []byte("精确复刻")) {
+		t.Fatalf("expected 400 when exactRemix has no source image, got %d %s", rrNoImg.Code, rrNoImg.Body.String())
+	}
+
+	// 2. exactRemix on a model without reference image capability must fail cleanly with 400.
+	rrNoCap := doReq(t, h, srv.Token, "POST", "/api/generate", map[string]any{
+		"mode":         "single",
+		"modelRef":     "img-prov:no-ref-img",
+		"directPrompt": true,
+		"exactRemix":   true,
+		"items": []any{map[string]any{
+			"theme":  "精确复刻测试",
+			"prompt": "精确复刻测试",
+			"ratio":  "3:4",
+			"refs":   []string{origPath},
+			"refSpecs": []any{map[string]any{
+				"path": origPath, "localPath": origPath, "source": "exact_remix", "role": "精确复刻原图", "label": "原图 1",
+			}},
+		}},
+	})
+	if rrNoCap.Code != 400 || !bytes.Contains(rrNoCap.Body.Bytes(), []byte("不支持参考图")) {
+		t.Fatalf("expected 400 when model lacks ref capability, got %d %s", rrNoCap.Code, rrNoCap.Body.String())
+	}
+
+	// 3. Verify resolveItemRefsAndDirective emits 1:1 exact replica directive and resolves origPath.
+	refs, dir, metas := resolveItemRefsAndDirective(nil, nil, generateItem{
+		Refs: []string{origPath},
+		RefSpecs: []generateItemRef{{
+			Path: origPath, LocalPath: origPath, Source: "exact_remix", Role: "精确复刻原图", Label: "原图 1",
+		}},
+	}, "")
+	if len(refs) != 1 || refs[0] != origPath || len(metas) != 1 || !bytes.Contains([]byte(dir), []byte("1:1 像素级精确复刻基准图")) {
+		t.Fatalf("unexpected resolved exact replica directive: refs=%v dir=%q metas=%+v", refs, dir, metas)
+	}
+}
+
+func TestRemixPlanEnforcesRequestedPageCountLessThanImages(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+
+	// Helper to build 3 temporary reference JPEGs
+	tmp := t.TempDir()
+	var paths []string
+	var imgBytes bytes.Buffer
+	if err := jpeg.Encode(&imgBytes, image.NewRGBA(image.Rect(0, 0, 30, 40)), nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		p := filepath.Join(tmp, string(rune('a'+i))+".jpg")
+		if err := os.WriteFile(p, imgBytes.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, p)
+	}
+
+	// Case 1: Vision model mistakenly returns 3 pages for a 1-page request -> backend auto-condenses to 1 page.
+	var callNum int
+	var firstPrompt string
+	var secondPrompt string
+	mockCondense := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := ioReadAll(r.Body)
+		callNum++
+		if callNum == 1 {
+			firstPrompt = string(raw)
+			// Stubbornly return 3 pages even though count=1
+			resp := `{"summary":"三图分析","style":"暖纸水彩手绘","characters":["小满，短发"],"pages":[{"title":"图1","subject":"场景A","copy":"标题A","cast":[1]},{"title":"图2","subject":"场景B","copy":"要点B","cast":[1]},{"title":"图3","subject":"场景C","copy":"总结C","cast":[]}],"title":"笔记标题","content":"笔记正文","tags":["手绘"]}`
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": resp}}}})
+			return
+		}
+		secondPrompt = string(raw)
+		condensed := `{"summary":"已将三张参考图浓缩为一页","style":"暖纸水彩手绘","characters":["小满，短发"],"pages":[{"title":"单图精华","subject":"融合三张图精华的一页完整手绘构图","copy":"精华标题","cast":[1]}],"title":"笔记标题","content":"笔记正文","tags":["手绘"]}`
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": condensed}}}})
+	}))
+	defer mockCondense.Close()
+
+	if rr := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id": "vision-condense", "name": "vision", "kind": "openai", "purpose": "text",
+		"baseUrl": mockCondense.URL + "/v1", "apiKey": "mock", "enabled": true,
+		"models": []any{map[string]any{"id": "gpt-4o", "kind": "text", "canVision": true}},
+	}); rr.Code != 200 {
+		t.Fatal(rr.Body.String())
+	}
+
+	rr1 := doReq(t, h, srv.Token, "POST", "/api/remix/plan", map[string]any{
+		"paths": paths, "count": 1, "characters": "auto", "strength": 65, "exact": false, "modelRef": "vision-condense:gpt-4o",
+	})
+	if rr1.Code != 200 {
+		t.Fatalf("plan failed: %d %s", rr1.Code, rr1.Body.String())
+	}
+	if !bytes.Contains([]byte(firstPrompt), []byte("只能包含 1 个元素")) {
+		t.Fatalf("expected explicit 1-page constraint in vision prompt, got: %s", firstPrompt)
+	}
+	if callNum != 2 || !bytes.Contains([]byte(secondPrompt), []byte("只想要 1 页单图")) {
+		t.Fatalf("expected automatic condense pass when vision returned 3 pages for count=1 (calls=%d)", callNum)
+	}
+	var got1 visualRemixPlan
+	if err := json.Unmarshal(rr1.Body.Bytes(), &got1); err != nil {
+		t.Fatal(err)
+	}
+	if len(got1.Pages) != 1 || got1.Pages[0].Title != "单图精华" || len(got1.Warnings) != 0 {
+		t.Fatalf("expected clean 1-page condensed plan, got: %+v", got1)
+	}
+
+	// Case 2: Both vision & condense stubbornly return 3 pages -> hard fallback trims to 1 page and prunes unreferenced characters.
+	mockStubborn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		resp := `{"summary":"三图分析","style":"暖纸水彩手绘","characters":["只出现在第二页的路人","主角小满"],"pages":[{"title":"第一页","subject":"主角小满在书桌前","copy":"一页搞定","cast":[2]},{"title":"第二页","subject":"路人甲走过","copy":"","cast":[1]},{"title":"第三页","subject":"结尾","copy":"","cast":[]}],"title":"标题","content":"正文","tags":["手绘"]}`
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": resp}}}})
+	}))
+	defer mockStubborn.Close()
+
+	if rr := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id": "vision-stubborn", "name": "vision", "kind": "openai", "purpose": "text",
+		"baseUrl": mockStubborn.URL + "/v1", "apiKey": "mock", "enabled": true,
+		"models": []any{map[string]any{"id": "gpt-4o", "kind": "text", "canVision": true}},
+	}); rr.Code != 200 {
+		t.Fatal(rr.Body.String())
+	}
+
+	rr2 := doReq(t, h, srv.Token, "POST", "/api/remix/plan", map[string]any{
+		"paths": paths, "count": 1, "characters": "auto", "strength": 65, "exact": false, "modelRef": "vision-stubborn:gpt-4o",
+	})
+	if rr2.Code != 200 {
+		t.Fatalf("stubborn plan failed: %d %s", rr2.Code, rr2.Body.String())
+	}
+	var got2 visualRemixPlan
+	if err := json.Unmarshal(rr2.Body.Bytes(), &got2); err != nil {
+		t.Fatal(err)
+	}
+	if len(got2.Pages) != 1 {
+		t.Fatalf("expected hard trim to 1 page, got %d pages: %+v", len(got2.Pages), got2)
+	}
+	if len(got2.Characters) != 1 || got2.Characters[0] != "主角小满" || len(got2.Pages[0].Cast) != 1 || got2.Pages[0].Cast[0] != 1 {
+		t.Fatalf("expected unreferenced character pruned and cast remapped to [1], got chars=%v cast=%v", got2.Characters, got2.Pages[0].Cast)
+	}
+}
+
+func TestModularRemixIntentsStyleLayoutAssetCustomAndRefine(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+
+	tmp := t.TempDir()
+	writeJPEG := func(name string, wPx, hPx int) string {
+		p := filepath.Join(tmp, name)
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, wPx, hPx)), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, buf.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	wideImg := writeJPEG("wide.jpg", 160, 90)
+	tallImg := writeJPEG("tall.jpg", 90, 120)
+
+	var nextReply string
+	var seenPrompt string
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := ioReadAll(r.Body)
+		seenPrompt = string(raw)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": nextReply}}},
+		})
+	}))
+	defer mock.Close()
+
+	if rr := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id": "mod-vision", "name": "vision", "kind": "openai", "purpose": "text",
+		"baseUrl": mock.URL + "/v1", "apiKey": "mock", "enabled": true,
+		"models": []any{map[string]any{"id": "gpt-4o", "kind": "text", "canVision": true}},
+	}); rr.Code != 200 {
+		t.Fatal(rr.Body.String())
+	}
+
+	// 1. Style intent
+	nextReply = `{"summary":"暖宣水彩钢笔手账质感","extractedStyle":{"name":"暖宣钢笔水彩风","traits":"细黑钢笔勾线配低饱和暖黄水彩平涂，明显棉浆纸纹肌理与柔和自然窗光","traitsEn":"Fine black ink linework with muted warm watercolor wash on textured cotton paper","tags":["水彩","暖纸","手账"],"palette":["暖宣白","朱砂红","松烟墨"]}}`
+	rrStyle := doReq(t, h, srv.Token, "POST", "/api/remix/plan", map[string]any{
+		"paths": []string{tallImg}, "intent": "style", "stylePreserve": "faithful", "modelRef": "mod-vision:gpt-4o",
+	})
+	if rrStyle.Code != 200 {
+		t.Fatalf("style intent failed: %d %s", rrStyle.Code, rrStyle.Body.String())
+	}
+	var stPlan visualRemixPlan
+	_ = json.Unmarshal(rrStyle.Body.Bytes(), &stPlan)
+	if stPlan.Intent != "style" || stPlan.RecommendedTarget != "style" || stPlan.ExtractedStyle == nil || stPlan.ExtractedStyle.Name != "暖宣钢笔水彩风" || stPlan.ExtractedStyle.CoverImage != tallImg {
+		t.Fatalf("unexpected style plan: %+v", stPlan)
+	}
+
+	// 2. Layout intent (auto-detects 16:9 from wideImg when ratio omitted)
+	nextReply = `{"summary":"左右对比信息图骨架","extractedLayout":{"name":"左右反差干货卡","nameEn":"Split Contrast Card","category":"IG","description":"顶部大标题+左右等宽对比栏","promptZh":"顶部通栏手绘标题区，下方左右两栏等宽对比结构，留白25%","promptEn":"Top banner title with symmetrical two-column comparison layout","keywords":["对比","干货"]}}`
+	rrLayout := doReq(t, h, srv.Token, "POST", "/api/remix/plan", map[string]any{
+		"paths": []string{wideImg}, "intent": "layout", "layoutCategory": "IG", "modelRef": "mod-vision:gpt-4o",
+	})
+	if rrLayout.Code != 200 {
+		t.Fatalf("layout intent failed: %d %s", rrLayout.Code, rrLayout.Body.String())
+	}
+	var lyPlan visualRemixPlan
+	_ = json.Unmarshal(rrLayout.Body.Bytes(), &lyPlan)
+	if lyPlan.Intent != "layout" || lyPlan.ExtractedLayout == nil || lyPlan.ExtractedLayout.Ratio != "16:9" || lyPlan.ExtractedLayout.Category != "IG" {
+		t.Fatalf("unexpected layout plan: %+v", lyPlan)
+	}
+
+	// 3. Asset intent (multi-character invariant: 2 independent characters + prop + scene + auto turnaround fallback)
+	nextReply = `{"summary":"提取出2位独立角色与1个场景","extractedAssets":{"characters":[{"name":"红衣少女阿梨","role":"主角","ageGender":"20岁女性","appearance":"圆眼齐耳黑发，笑起来有小虎牙","outfit":"朱红针织开衫配米白百褶裙","signatureItems":["黄铜钢笔"],"turnaroundPrompt":"","sourceImageIndex":1},{"name":"橘猫豆包","role":"宠物搭档","ageGender":"胖橘猫","appearance":"圆滚滚橘白花纹，戴红色小铃铛","outfit":"红绳小铃铛","turnaroundPrompt":"16:9 独立角色定妆三视图，仅画橘猫豆包","sourceImageIndex":2}],"props":[{"name":"黄铜钢笔","category":"文具","appearance":"做旧拉丝黄铜笔身","sourceImageIndex":1}],"scenes":[{"name":"午后窗边书桌","timeOfDay":"午后斜阳","mood":"安静治愈","appearance":"原木桌面配蕾丝窗帘与暖光斑","sourceImageIndex":2}]}}`
+	rrAsset := doReq(t, h, srv.Token, "POST", "/api/remix/plan", map[string]any{
+		"paths": []string{wideImg, tallImg}, "intent": "asset", "assetScope": "all", "modelRef": "mod-vision:gpt-4o",
+	})
+	if rrAsset.Code != 200 {
+		t.Fatalf("asset intent failed: %d %s", rrAsset.Code, rrAsset.Body.String())
+	}
+	if !bytes.Contains([]byte(seenPrompt), []byte("多角色严格独立定妆铁律")) {
+		t.Fatalf("expected multi-character casting invariant in asset prompt")
+	}
+	var asPlan visualRemixPlan
+	_ = json.Unmarshal(rrAsset.Body.Bytes(), &asPlan)
+	if asPlan.ExtractedAssets == nil || len(asPlan.ExtractedAssets.Characters) != 2 || len(asPlan.ExtractedAssets.Props) != 1 || len(asPlan.ExtractedAssets.Scenes) != 1 {
+		t.Fatalf("unexpected asset plan: %+v", asPlan)
+	}
+	// Character 0 had blank turnaroundPrompt -> backend must synthesize an independent 16:9 turnaround prompt
+	if !bytes.Contains([]byte(asPlan.ExtractedAssets.Characters[0].TurnaroundPrompt), []byte("16:9")) || asPlan.ExtractedAssets.Characters[0].SourceImage != wideImg {
+		t.Fatalf("expected synthesized 16:9 turnaround & wideImg on char 0: %+v", asPlan.ExtractedAssets.Characters[0])
+	}
+	if asPlan.ExtractedAssets.Characters[1].SourceImage != tallImg {
+		t.Fatalf("expected tallImg mapped by sourceImageIndex=2 on char 1: %+v", asPlan.ExtractedAssets.Characters[1])
+	}
+
+	// 4. Custom intent combining style + layout
+	nextReply = `{"summary":"组合提取画风与构图","recommendedTarget":"style","extractedStyle":{"name":"柔和粉彩风","traits":"粉彩颗粒质感与低对比暖灰调"},"extractedLayout":{"name":"三栏卡片式","category":"IG","description":"三列并排信息块","promptZh":"顶部标题加三列等宽圆角信息卡"}}`
+	rrCustom := doReq(t, h, srv.Token, "POST", "/api/remix/plan", map[string]any{
+		"paths": []string{tallImg}, "intent": "custom", "dimensions": []string{"style", "layout"}, "request": "提取粉彩画风和三栏构图", "modelRef": "mod-vision:gpt-4o",
+	})
+	if rrCustom.Code != 200 {
+		t.Fatalf("custom intent failed: %d %s", rrCustom.Code, rrCustom.Body.String())
+	}
+	var cuPlan visualRemixPlan
+	_ = json.Unmarshal(rrCustom.Body.Bytes(), &cuPlan)
+	if cuPlan.ExtractedStyle == nil || cuPlan.ExtractedLayout == nil || cuPlan.RecommendedTarget != "style" {
+		t.Fatalf("unexpected custom plan: %+v", cuPlan)
+	}
+
+	// 5. Refine works cleanly on modular style plan (without requiring pages)
+	nextReply = `{"summary":"已把色调微调得更明亮清新","extractedStyle":{"name":"清透水彩手账风","traits":"明亮通透的水彩浅染与干净细线稿，去除暗角","traitsEn":"Bright airy watercolor wash with clean fine ink lines","tags":["清透","水彩"],"palette":["乳白","樱粉","天青"]}}`
+	rrRef := doReq(t, h, srv.Token, "POST", "/api/remix/refine", map[string]any{
+		"plan": stPlan, "instruction": "去掉暗角，色调更明亮清新", "modelRef": "mod-vision:gpt-4o",
+	})
+	if rrRef.Code != 200 {
+		t.Fatalf("modular style refine failed: %d %s", rrRef.Code, rrRef.Body.String())
+	}
+	var refPlan visualRemixPlan
+	_ = json.Unmarshal(rrRef.Body.Bytes(), &refPlan)
+	if refPlan.ExtractedStyle == nil || refPlan.ExtractedStyle.Name != "清透水彩手账风" || refPlan.ExtractedStyle.CoverImage != tallImg {
+		t.Fatalf("expected refined style preserving coverImage, got: %+v", refPlan)
+	}
+}

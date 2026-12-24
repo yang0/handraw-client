@@ -7,7 +7,7 @@ import { openMediaLightbox, previewInkIcon } from "../lightbox.js";
 import { openReferencePickerModal } from "./ref-picker.js";
 import { resourceName, resourceThumbUrl } from "./studio-controls.js";
 import { loadAllStyles, findStyleObj, createStyleCoverButton } from "./asset-style-picker.js";
-import { ASSET_STARTER_CARDS, openAssetArchitect } from "./asset-architect.js";
+import { ASSET_ARCHITECT_SESSION_EVENT, ASSET_STARTER_CARDS, getAssetArchitectSessionSummary, openAssetArchitect } from "./asset-architect.js";
 import { openChapterFilterModal } from "./novel-chapter-picker.js";
 import { buildLookTreeOrder, lookImagePath, openCharacterStudio, openGenerationReviewModal } from "./character-studio.js";
 import { createSketchOverlay, createSketchSpinnerSvg, setElementSketchOverlay } from "./sketch-fx.js";
@@ -442,7 +442,44 @@ export function renderAssetKits(root, ctx, params = {}) {
     chapterFiltering: false,
     novelTreeCache: new Map(), // projectDir -> { volumes, flatChapters, lastReadKey }
     stylesCatalog: [],
+    architectOpen: false,
   };
+
+  let architectHost = null;
+  let architectHandle = null;
+
+  async function launchArchitectView(opts = {}) {
+    if (disposed) return;
+    if (embedded) {
+      await openAssetArchitect(opts);
+      return;
+    }
+    if (architectHandle) {
+      try { architectHandle.dispose?.(); } catch {}
+      architectHandle = null;
+    }
+    const host = el("div", { class: "aka-fullscreen-host" });
+    architectHost = host;
+    ui.architectOpen = true;
+    clear(root);
+    root.appendChild(host);
+    const handle = await openAssetArchitect({
+      ...opts,
+      hostEl: host,
+      onCloseView: () => {
+        ui.architectOpen = false;
+        architectHandle = null;
+        architectHost = null;
+        if (typeof opts.onCloseView === "function") opts.onCloseView();
+        paint();
+      },
+    });
+    if (disposed || architectHost !== host) {
+      try { handle?.dispose?.(); } catch {}
+      return;
+    }
+    architectHandle = handle;
+  }
 
   let disposed = false;
   let batchGenPolling = false;
@@ -1587,17 +1624,19 @@ export function renderAssetKits(root, ctx, params = {}) {
         }
       },
     }, "创建");
+    const newKitSession = getAssetArchitectSessionSummary("");
     const switchAIBtn = el("button", {
       type: "button",
-      class: "btn btn-sm",
+      class: "btn btn-sm" + (newKitSession ? " btn-accent-soft" : ""),
       style: { marginRight: "auto" },
+      title: newKitSession ? "切回 AI 资产构建工坊并恢复刚才的对话与蓝图进度" : "切换到对话式 AI 资产构建工坊",
       onClick: () => {
         const seed = [nameIn.value.trim(), sumIn.value.trim()].filter(Boolean).join("：");
         closeModal();
         if (typeof onSwitchAI === "function") onSwitchAI(seed);
-        else openAssetArchitect({ targetKit: null, styles, ctx, initialPrompt: seed, onCommitted: (id) => void refreshKits(id), onSwitchManual: () => void openNewKitModal() });
+        else void launchArchitectView({ targetKit: null, styles, ctx, initialPrompt: seed, onCommitted: (id) => void refreshKits(id), onSwitchManual: () => void openNewKitModal() });
       },
-    }, "✨ 切换到 AI 构建工坊");
+    }, newKitSession?.committing || newKitSession?.busy ? "⏳ 切回 AI 工坊（生成中）" : (newKitSession ? "✨ 切回 AI 工坊（恢复进度）" : "✨ 切换到 AI 构建工坊"));
     showModal("新建资产库（手动）", el("div", { class: "col", style: { gap: "10px" } },
       el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "名称"), nameIn),
       el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "简介"), sumIn),
@@ -1751,7 +1790,7 @@ export function renderAssetKits(root, ctx, params = {}) {
     const kit = ui.activeKit;
     if (!kit) return;
     const styles = await ensureStylesCatalog();
-    let kind = defaultKind && defaultKind !== "all" ? defaultKind : "character";
+    let kind = defaultKind && defaultKind !== "all" && defaultKind !== "prompt" ? defaultKind : "character";
     let sourceMode = kind === "ref" ? "works" : "generate"; // generate | works | upload
     let viewKey = kind === "character" ? "three_view" : (kind === "prop" ? "square" : "wide");
     let pickedStyleId = "";
@@ -1762,8 +1801,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       el("option", { value: "character", selected: kind === "character" }, "👤 角色（支持多造型/多画风）"),
       el("option", { value: "prop", selected: kind === "prop" }, "🗡️ 道具"),
       el("option", { value: "scene", selected: kind === "scene" }, "🏞️ 场景"),
-      el("option", { value: "ref", selected: kind === "ref" }, "🖼️ 零散参考图 / Logo"),
-      el("option", { value: "prompt", selected: kind === "prompt" }, "📝 提示词片段（纯文本）")
+      el("option", { value: "ref", selected: kind === "ref" }, "🖼️ 零散参考图 / Logo")
     );
     const nameIn = el("input", { class: "input", placeholder: "名称（如：林晚）" });
     const roleIn = el("input", { class: "input", placeholder: "角色标签（如：女主 / 男主 / 配角）" });
@@ -2035,15 +2073,16 @@ export function renderAssetKits(root, ctx, params = {}) {
     kindSel.addEventListener("change", syncFields);
     syncFields();
 
+    const curKitSession = getAssetArchitectSessionSummary(kit.isDefaultInbox ? "" : kit.id);
     const backToAIBtn = el("button", {
       type: "button",
-      class: "btn btn-sm",
-      title: "切回对话式 AI 资产构建工坊，保留当前已填文字",
+      class: "btn btn-sm" + (curKitSession ? " btn-accent-soft" : ""),
+      title: curKitSession ? "切回对话式 AI 资产构建工坊并恢复刚才的进度" : "切回对话式 AI 资产构建工坊，保留当前已填文字",
       onClick: () => {
         const seed = [nameIn.value.trim(), descIn.value.trim()].filter(Boolean).join("：");
         closeModal();
         if (typeof onSwitchAI === "function") onSwitchAI(seed);
-        else openAssetArchitect({
+        else void launchArchitectView({
           targetKit: kit.isDefaultInbox ? null : kit,
           styles,
           ctx,
@@ -2052,7 +2091,7 @@ export function renderAssetKits(root, ctx, params = {}) {
           onSwitchManual: () => void openCreateItemModal(defaultKind),
         });
       },
-    }, "✨ 切回 AI 工坊");
+    }, curKitSession?.committing || curKitSession?.busy ? "⏳ 切回 AI 工坊（生成中）" : (curKitSession ? "✨ 切回 AI 工坊（恢复进度）" : "✨ 切回 AI 工坊"));
 
     showModal("新建资产（手动）", el("div", { class: "col", style: { gap: "10px" } },
       kindSel, mediaWrap, nameIn, roleWrap, inscWrap, catWrap, descIn
@@ -3006,6 +3045,7 @@ export function renderAssetKits(root, ctx, params = {}) {
 
   function paint() {
     if (disposed) return;
+    if (ui.architectOpen && architectHost && root.contains(architectHost)) return;
     if (galleries?.active) {
       if (!root.contains(galleries.page)) root.replaceChildren(el("div", { class: "ak-shell" }, galleries.rail(), galleries.page));
       return;
@@ -3080,20 +3120,25 @@ export function renderAssetKits(root, ctx, params = {}) {
       }
     });
 
+    const newKitAiSess = getAssetArchitectSessionSummary("");
+    const newKitAiLabel = newKitAiSess?.committing || newKitAiSess?.busy
+      ? "⏳ 回到 AI 新建库"
+      : (newKitAiSess ? "✨ 继续 AI 新建库" : "＋ AI 新建库");
     const leftRail = galleries?.rail(el("div", { class: "ak-personal" },
       el("div", { class: "row", style: { gap: "6px" } },
         el("button", {
           type: "button",
           class: "btn btn-primary btn-sm",
           style: { flex: "1" },
-          onClick: () => void ensureStylesCatalog().then((styles) => openAssetArchitect({
+          title: newKitAiSess ? "继续上次未完成的 AI 资产构建工坊进度" : "打开全屏 AI 资产构建工坊创建整套资产库",
+          onClick: () => void ensureStylesCatalog().then((styles) => launchArchitectView({
             targetKit: null,
             styles,
             ctx,
             onCommitted: (id) => { ui.drawerItem = null; void refreshKits(id); },
             onSwitchManual: () => void openNewKitModal(),
           })),
-        }, "＋ AI 新建库"),
+        }, newKitAiLabel),
         el("button", { type: "button", class: "btn btn-sm", title: "导入 .handraw-kit.zip 资产包", onClick: () => importZipInput.click() }, "导入"),
         importZipInput
       ),
@@ -3261,8 +3306,10 @@ export function renderAssetKits(root, ctx, params = {}) {
         ref: visRefsAll.length,
         prompt: visPromptsAll.length,
       };
+      const visibleKindTabs = KIND_TABS.filter((t) => t.key !== "prompt" || counts.prompt > 0);
+      if (ui.tab === "prompt" && counts.prompt === 0) ui.tab = "all";
       const tabBar = el("div", { class: "tabs ak-tabs" },
-        ...KIND_TABS.map((t) => el("button", {
+        ...visibleKindTabs.map((t) => el("button", {
           type: "button",
           class: "tab" + (ui.tab === t.key ? " active" : ""),
           onClick: () => { ui.tab = t.key; statusFilter = "all"; ui.selectedKeys.clear(); paint(); },
@@ -3515,7 +3562,7 @@ export function renderAssetKits(root, ctx, params = {}) {
             style: { flex: "1" },
             placeholder: "说一句你想创建的 IP、角色、场景或道具（如：新婚情侣日常漫画）…",
           });
-          const launchAI = (prompt = "") => void ensureStylesCatalog().then((styles) => openAssetArchitect({
+          const launchAI = (prompt = "") => void ensureStylesCatalog().then((styles) => launchArchitectView({
             targetKit: kit.isDefaultInbox ? null : kit,
             styles,
             ctx,
@@ -3526,7 +3573,7 @@ export function renderAssetKits(root, ctx, params = {}) {
           inlineIn.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) launchAI(); });
           grid.appendChild(el("div", { class: "ak-empty-ai" },
             el("h3", { style: { margin: "0 0 6px" } }, "✨ 用一句话，让 AI 帮你构建整套资产"),
-            el("p", { class: "muted", style: { margin: "0 0 14px", fontSize: "13px" } }, "无需逐个填表——说出想法或点选下方模板，AI 自动生成人设、角色三视图、场景、道具与画风推荐。"),
+            el("p", { class: "muted", style: { margin: "0 0 14px", fontSize: "13px" } }, "无需逐个填表——说出想法或点选下方模板，AI 自动生成角色三视图、场景、道具与画风推荐。"),
             el("div", { class: "row", style: { gap: "8px", width: "100%", maxWidth: "560px" } },
               inlineIn,
               el("button", { type: "button", class: "btn btn-primary", onClick: () => launchAI() }, "✨ 开始构建")
@@ -3674,18 +3721,23 @@ export function renderAssetKits(root, ctx, params = {}) {
               onClick: () => void openBatchGenerateModal(kit, visible, failures),
             }, `重试失败项 (${failedCount})`));
           }
+          const kitAiSess = getAssetArchitectSessionSummary(kit.isDefaultInbox ? "" : kit.id);
+          const kitAiLabel = kitAiSess?.committing || kitAiSess?.busy
+            ? "⏳ 回到 AI 工坊"
+            : (kitAiSess ? "✨ 继续 AI 工坊" : "AI 构建资产");
           actions.append(
               el("button", {
                 type: "button",
                 class: "btn btn-primary btn-sm",
-                onClick: () => void ensureStylesCatalog().then((styles) => openAssetArchitect({
+                title: kitAiSess ? "恢复上次未完成的 AI 资产构建工坊会话与蓝图" : "打开全屏 AI 资产构建工坊",
+                onClick: () => void ensureStylesCatalog().then((styles) => launchArchitectView({
                   targetKit: kit.isDefaultInbox ? null : kit,
                   styles,
                   ctx,
                   onCommitted: (id) => void refreshKits(id),
                   onSwitchManual: () => void openCreateItemModal(ui.tab),
                 })),
-              }, "AI 构建资产"),
+              }, kitAiLabel),
               el("button", { type: "button", class: "btn btn-sm", title: "手动表单 / 直接上传 Logo 或精确粘贴提示词", onClick: () => void openCreateItemModal(ui.tab) }, "＋ 新增")
           );
         }
@@ -3742,7 +3794,30 @@ export function renderAssetKits(root, ctx, params = {}) {
   void Promise.all([
     ensureStylesCatalog(),
     refreshKits(params?.kitId || ""),
-  ]).then(() => paint());
+  ]).then(() => {
+    if (disposed) return;
+    if (params?.openArchitect) {
+      const seed = params.architectSeed || {};
+      const explicitKitId = String(seed.targetKitId || params.targetKitId || "").trim();
+      const targetKit = explicitKitId
+        ? (ui.kits.find((k) => k.id === explicitKitId && !k.isDefaultInbox) || null)
+        : null;
+      void launchArchitectView({
+        targetKit,
+        styles: ui.stylesCatalog,
+        ctx,
+        initialPrompt: seed.prompt || "",
+        initialDraft: seed.draft || null,
+        initialImages: Array.isArray(seed.images) ? seed.images : [],
+        initialNotice: seed.notice || "",
+        replaceSession: Boolean(seed.draft),
+        onCommitted: (id) => { ui.drawerItem = null; void refreshKits(id); },
+        onSwitchManual: () => void openNewKitModal(),
+      });
+      return;
+    }
+    paint();
+  });
 
   const unregAssetSave = registerSaveShortcut({
     id: "asset-kits",
@@ -3759,7 +3834,30 @@ export function renderAssetKits(root, ctx, params = {}) {
     },
   });
 
+  const readArchitectSummaryKey = () => {
+    const sNew = getAssetArchitectSessionSummary("");
+    const activeKitId = ui.activeKit && !ui.activeKit.isDefaultInbox ? ui.activeKit.id : "";
+    const sCur = activeKitId ? getAssetArchitectSessionSummary(activeKitId) : null;
+    const fmt = (s) => (s ? `${s.hasContent ? 1 : 0}:${s.busy ? 1 : 0}:${s.committing ? 1 : 0}` : "0");
+    return `${fmt(sNew)}|${activeKitId}:${fmt(sCur)}`;
+  };
+  let lastArchitectSummaryKey = readArchitectSummaryKey();
+  const onArchitectSessionChanged = () => {
+    if (disposed) return;
+    const nextKey = readArchitectSummaryKey();
+    if (nextKey === lastArchitectSummaryKey) return;
+    lastArchitectSummaryKey = nextKey;
+    paint();
+  };
+  window.addEventListener(ASSET_ARCHITECT_SESSION_EVENT, onArchitectSessionChanged);
+
   return () => {
+    window.removeEventListener(ASSET_ARCHITECT_SESSION_EVENT, onArchitectSessionChanged);
+    if (architectHandle) {
+      try { architectHandle.dispose?.(); } catch {}
+      architectHandle = null;
+    }
+    architectHost = null;
     unregAssetSave();
     root.removeEventListener("click", autosave.guard, true);
     void autosave.flush();

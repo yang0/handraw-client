@@ -1,8 +1,26 @@
 import { SAVE_SHORTCUT_HINT, api, el, clear, inkFeedback, localImg, pulseAnchor, registerSaveShortcut, toast, openURL, viralVideoSrc } from "../api.js";
+import { createHandrawLoaderOverlay } from "../handraw-loader.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { bindPageImagePaste, importTempReferenceFile } from "./ref-picker.js";
+import { renderModularExtractionPanel } from "./remix-extract-panels.js";
 import { ensureYouTubeLocalVideo } from "../yt-ejs-solver.js";
+
+const REMIX_INTENTS = [
+  { id: "note", icon: "📝", label: "复刻图文", short: "套图 / 单图 + 文案", seal: "复", btn: "✨ 读图并生成图文方案", placeholder: "可选：如「保留画风，换成职场效率主题、更口语真诚」…" },
+  { id: "style", icon: "🎨", label: "只学画风", short: "提炼笔触 / 配色 / 质感", seal: "风", btn: "🎨 提炼自建画风配方", placeholder: "可选：如「去掉暗角，色调更温暖柔和，适合儿童绘本」…" },
+  { id: "layout", icon: "📐", label: "只学构图", short: "抽象版式骨架 / 图型", seal: "构", btn: "📐 拆解构图与图型配方", placeholder: "可选：如「抽象成通用小红书对比干货卡，留足顶部标题区」…" },
+  { id: "asset", icon: "👤", label: "提取角色/资产", short: "拆解人物 / 道具 / 场景去生图", seal: "角", btn: "👤 提取独立角色与资产", placeholder: "可选：如「只提取穿红衣的女孩和桌上猫头鹰，保留服装细节」…" },
+  { id: "custom", icon: "✨", label: "自定义", short: "自由组合复刻维度", seal: "炼", btn: "✨ 按自定义要求拆解", placeholder: "说清你要学什么、改什么、想拿去做什么（配合上方复选维度更精准）…" },
+];
+
+const CUSTOM_DIMENSIONS = [
+  { id: "style", label: "🎨 画风笔触" },
+  { id: "layout", label: "📐 构图版式" },
+  { id: "asset", label: "👤 角色形象" },
+  { id: "palette", label: "🌈 配色光影" },
+  { id: "copy", label: "📝 图文与文案" },
+];
 
 const REMIX_AUTO_SAVE_VIRAL_KEY = "handraw_remix_auto_save_viral";
 function getAutoSaveViralPref() {
@@ -43,13 +61,67 @@ function fmtVideoTime(sec) {
   return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
 }
 
+const STANDARD_REMIX_RATIOS = [
+  ["3:4", 3 / 4],
+  ["1:1", 1],
+  ["4:3", 4 / 3],
+  ["16:9", 16 / 9],
+  ["9:16", 9 / 16],
+  ["2.35:1", 2.35],
+];
+
+function snapAspectRatio(w, h) {
+  if (!(w > 0 && h > 0)) return "3:4";
+  const aspect = w / h;
+  let best = "3:4";
+  let bestDiff = Infinity;
+  for (const [label, val] of STANDARD_REMIX_RATIOS) {
+    const diff = Math.abs(Math.log(aspect / val));
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = label;
+    }
+  }
+  return best;
+}
+
+function probeLocalImageRatio(path) {
+  if (!path) return Promise.resolve("3:4");
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ratio) => {
+      if (settled) return;
+      settled = true;
+      resolve(ratio || "3:4");
+    };
+    const timer = setTimeout(() => finish("3:4"), 2500);
+    const img = new Image();
+    img.onload = () => {
+      clearTimeout(timer);
+      finish(snapAspectRatio(img.naturalWidth, img.naturalHeight));
+    };
+    img.onerror = () => {
+      clearTimeout(timer);
+      finish("3:4");
+    };
+    img.src = localImg(path, 480);
+  });
+}
+
 let draft;
 function newDraft(rawNote) {
   const note = rawNote && typeof rawNote === "object" ? rawNote : {};
   const images = [...new Set(note.refs || [])];
   const rawVideo = String(note.videoPath || note.videoUrl || "").trim();
   return { ...note, images, selected: new Set(images.slice(0,20)), strength:note.strength || 65,
-    count:Math.min(20,images.length || 1), characters:"auto", request:"", plan:null,
+    exact: Boolean(note.exact),
+    intent: note.intent || "note",
+    dimensions: Array.isArray(note.dimensions) && note.dimensions.length ? [...note.dimensions] : ["style", "layout"],
+    stylePreserve: note.stylePreserve || "faithful",
+    layoutCategory: note.layoutCategory || "auto",
+    assetScope: note.assetScope || "auto",
+    targetAssetKitId: note.targetAssetKitId || "",
+    count:Math.min(20,images.length || 1), userCount:Math.min(20,images.length || 1), characters:"auto", request:"", plan:null,
     prevPlan:null, refineText:"", refineStatus:"", refineError:false, refineModelRef:"",
     saveAsStyle:true, styleName:"", savedStyleDocId:"", savedStyleNumber:"",
     savedViralId: note.viralId || "",
@@ -99,7 +171,7 @@ export async function renderRemix(root,ctx,params={}) {
   const d=draft;
   const page=el("section",{class:"rm-page"});
   root.append(page);
-  const models=await api("GET","/api/models").catch(()=>({}));
+  const models = await api("GET", "/api/models").catch(() => ({}));
   if(!root.isConnected)return;
   const left=el("fieldset",{class:"rm-panel"}), right=el("section",{class:"rm-panel rm-result"});
   const grid=el("div",{class:"rm-images"}), counter=el("span",{class:"muted"});
@@ -120,13 +192,49 @@ export async function renderRemix(root,ctx,params={}) {
   function renderPlan(){
     clear(right);
     const plan=d.plan;
+    const selPaths = d.images.filter(p => d.selected.has(p));
+    const curIntent = REMIX_INTENTS.find((x) => x.id === (d.intent || "note")) || REMIX_INTENTS[0];
     if(!plan){
-      right.append(el("h2",null,"出图方案"),el("div",{class:"rm-empty"},
-        el("strong",null,"先读图，再决定怎么画"),
-        el("p",null,"在左侧选图并填写改写要求。分析后可编辑统一画风、角色设定、每页画面和笔记文案。"),
-        el("p",{class:"muted"},"确认方案后才进入生图工作台。原图只用于视觉分析，不作为生图参考图。")));
+      const emptyTips = {
+        note: [
+          d.exact ? "🎯 已开启精确复刻：1:1 锁定原图构图与细节" : "先读图，再决定怎么画",
+          d.exact
+            ? "点击左侧「读图并生成图文方案」可逐字提取图中文字、精细构图与配套文案；若无需改字也可直接点左侧「⚡ 免拆解直接 1:1 复刻」。"
+            : "在左侧选图并填写改写要求。分析后可编辑统一画风、角色设定、每页画面和笔记文案，确认后进入生图工作台。",
+          d.exact
+            ? "确认生图时，每页将自动挂载对应原图作为像素级视觉参考，并自动对齐原图画幅比例。"
+            : "小提示：若只想学画风、构图或提取角色去 AI 资产工坊生图，可在左侧顶部切换「复刻目标」。",
+        ],
+        style: [
+          "🎨 只学画风：提炼可跨题材复用的画风配方",
+          "AI 会自动过滤原图中的具体物体与情节，只抽取出绘画媒介、线条笔触、色彩体系、材质肌理与光影氛围。",
+          "完成后可一键存入「我的画风」永久复用，或直接带入生图工作台创作新主题。",
+        ],
+        layout: [
+          "📐 只学构图：抽离具象物体，提炼通用图型骨架",
+          "AI 会分析画面分区比例、留白节奏、标题与文字层级、视觉动线，生成一套去具象化的自定义图型配方。",
+          "完成后可一键存入「我的图型」，或直接套用该构图进入生图工作台。",
+        ],
+        asset: [
+          "👤 提取角色 / 道具 / 场景，引导至 AI 资产工坊生图",
+          "AI 会逐一识别图中的主角、配角、关键道具与场景环境；多位角色将严格拆分为独立卡片并生成独立 16:9 三视图定妆描述。",
+          "完成后可一键带入全屏「AI 资产构建工坊」继续微调并批量生成定妆图，或直接带图去生图工作台。",
+        ],
+        custom: [
+          "✨ 自定义复刻：只学你勾选的维度",
+          "自由组合画风、构图、角色、配色光影与图文结构，并在补充要求里用一句话写清你的意图。",
+          "右侧将按你的选择动态呈现对应结果卡片，并智能匹配最顺手的出口。",
+        ],
+      };
+      const [h3, p1, p2] = emptyTips[curIntent.id] || emptyTips.note;
+      right.append(el("h2",null, curIntent.id === "note" ? "出图方案" : `${curIntent.icon} 拆解预览`),
+        el("div",{class:"rm-empty"},
+          el("strong",null,h3),
+          el("p",null,p1),
+          el("p",{class:"muted"},p2)));
       return;
     }
+    const isModularPlan = Boolean(plan.intent && plan.intent !== "note");
     const cast=plan.characters ||= [];
     plan.tagLine ??= (plan.tags||[]).join(" ");
     const undoBtn = d.prevPlan ? el("button",{type:"button",class:"btn btn-sm rm-undo-btn",disabled:isRefining,
@@ -138,13 +246,21 @@ export async function renderRemix(root,ctx,params={}) {
         renderPlan();
       }},"↩ 撤销上次精修") : null;
 
+    const refinePlaceholder = isModularPlan
+      ? ({
+          style: "说说想怎么微调画风？如：线条更细、去掉暗角、纸纹更明显…（Ctrl+Enter）",
+          layout: "说说想怎么微调构图？如：顶部标题区加大、改成左右三栏对比…（Ctrl+Enter）",
+          asset: "说说想怎么微调资产？如：把角色年龄调小一点、衣服改成浅蓝针织…（Ctrl+Enter）",
+        }[plan.intent] || "说说想怎么调整当前拆解结果…（Ctrl+Enter 提交）")
+      : "说说你想怎么改？如：标题更有悬念、第 2 页换成咖啡桌俯拍、正文去掉说教感…（Ctrl+Enter 提交）";
+
     const refineInput=el("textarea",{class:"input rm-refine-input",rows:2,disabled:isRefining,
       "aria-label":"AI 修改建议",
-      placeholder:"说说你想怎么改？如：标题更有悬念、第 2 页换成咖啡桌俯拍、正文去掉说教感…（Ctrl+Enter 提交）",
+      placeholder:refinePlaceholder,
       onInput:e=>{d.refineText=e.target.value;}});
     refineInput.value=d.refineText||"";
     const refineBtn=el("button",{type:"button",class:"btn btn-primary rm-refine-submit",disabled:isRefining,
-      onClick:()=>refinePlan()},"✨ AI 精修方案");
+      onClick:()=>refinePlan()},"✨ AI 精修");
     refineInput.addEventListener("keydown",e=>{
       if((e.ctrlKey||e.metaKey)&&e.key==="Enter"){e.preventDefault();refinePlan();}
     });
@@ -157,18 +273,22 @@ export async function renderRemix(root,ctx,params={}) {
       d.refineStatus="";
       d.refineError=false;
       const rev=d.revision;
-      const snapshot={
-        summary:d.plan.summary||"",style:d.plan.style||"",characters:[...(d.plan.characters||[])],
-        pages:(d.plan.pages||[]).map(p=>({title:p.title||"",subject:p.subject||"",copy:p.copy||"",cast:[...(p.cast||[])]})),
-        title:d.plan.title||"",content:d.plan.content||"",
-        tags:String(d.plan.tagLine ?? (d.plan.tags||[]).join(" ")).split(/[\s,，#＃]+/).filter(Boolean),
-      };
+      const snapshot = isModularPlan
+        ? clonePlan(d.plan)
+        : {
+            summary:d.plan.summary||"",style:d.plan.style||"",characters:[...(d.plan.characters||[])],
+            exact:Boolean(d.exact||d.plan.exact),
+            pages:(d.plan.pages||[]).map(p=>({title:p.title||"",subject:p.subject||"",copy:p.copy||"",cast:[...(p.cast||[])],sourceImage:p.sourceImage||"",ratio:p.ratio||""})),
+            title:d.plan.title||"",content:d.plan.content||"",
+            tags:String(d.plan.tagLine ?? (d.plan.tags||[]).join(" ")).split(/[\s,，#＃]+/).filter(Boolean),
+          };
       refineBtn.textContent="✨ 精修中…";
       refineBtn.disabled=true;
       refineInput.disabled=true;
       try{
         const next=await api("POST","/api/remix/refine",{
           plan:snapshot,instruction,characters:d.characters||"auto",
+          exact:Boolean(d.exact||d.plan.exact),
           modelRef:d.refineModelRef==="site:auto"?"site:text":d.refineModelRef,
         });
         if(rev!==d.revision||draft!==d)return;
@@ -193,19 +313,36 @@ export async function renderRemix(root,ctx,params={}) {
       el("div",{class:"rm-refine-head"},
         el("div",{class:"rm-refine-title-group"},
           el("strong",null,"✨ AI 辅助精修"),
-          el("span",{class:"muted"},"输入建议，智能修正分镜、画风或正文")),
+          el("span",{class:"muted"}, isModularPlan ? "一句话让 AI 精准微调当前提炼结果" : "输入建议，智能修正分镜、画风或正文")),
         refinePicker.el),
-      el("div",{class:"rm-refine-chips"},
-        ...REFINE_PRESETS.map(p=>el("button",{type:"button",class:"rm-refine-chip",disabled:isRefining,
-          onClick:()=>{
-            const cur=(refineInput.value||"").trim();
-            refineInput.value=cur?(cur.includes(p.prompt)?cur:`${cur}；${p.prompt}`):p.prompt;
-            d.refineText=refineInput.value;
-            refineInput.focus();
-          }},p.label))),
+      !isModularPlan
+        ? el("div",{class:"rm-refine-chips"},
+            ...REFINE_PRESETS.map(p=>el("button",{type:"button",class:"rm-refine-chip",disabled:isRefining,
+              onClick:()=>{
+                const cur=(refineInput.value||"").trim();
+                refineInput.value=cur?(cur.includes(p.prompt)?cur:`${cur}；${p.prompt}`):p.prompt;
+                d.refineText=refineInput.value;
+                refineInput.focus();
+              }},p.label)))
+        : null,
       el("div",{class:"rm-refine-row"},refineInput,refineBtn),
       d.refineStatus?el("div",{class:"rm-refine-note"+(d.refineError?" is-error":""),role:"status"},d.refineStatus):null
     );
+
+    if (isModularPlan) {
+      const modularNodes = renderModularExtractionPanel({
+        plan,
+        d,
+        selPaths,
+        ctx,
+        refineBox,
+        undoBtn,
+        renderPlan,
+        probeLocalImageRatio,
+      });
+      right.append(...modularNodes);
+      return;
+    }
 
     const leadImg = d.images.find(p => d.selected.has(p)) || d.images[0] || "";
     if (!d.styleName) d.styleName = suggestRemixStyleName(plan, d);
@@ -262,9 +399,50 @@ export async function renderRemix(root,ctx,params={}) {
       right.append(box);
     }
     renderCast();
+    const isExactPlan = Boolean(d.exact || plan.exact);
     plan.pages.forEach((p,i)=>{
       p.cast ||= [];
-      const row=el("section",{class:"rm-slide"},el("strong",null,"第 "+(i+1)+" 页"),
+      const mappedSrc = p.sourceImage || (selPaths.length === plan.pages.length ? selPaths[i] : (isExactPlan && selPaths.length ? selPaths[Math.min(i, selPaths.length - 1)] : ""));
+      const removePageBtn = plan.pages.length > 1
+        ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            style: { marginLeft: "auto", padding: "2px 8px", fontSize: "11.5px" },
+            title: "从当前出图方案中移除这一页",
+            onClick: () => {
+              plan.pages.splice(i, 1);
+              // Prune characters no longer referenced by any remaining page and remap cast indices.
+              if (Array.isArray(plan.characters) && plan.characters.length) {
+                const used = new Set();
+                plan.pages.forEach((pg) => (pg.cast || []).forEach((n) => used.add(n)));
+                const remap = new Map();
+                const kept = [];
+                plan.characters.forEach((desc, idx) => {
+                  if (used.has(idx + 1)) {
+                    kept.push(desc);
+                    remap.set(idx + 1, kept.length);
+                  }
+                });
+                plan.characters = kept;
+                plan.pages.forEach((pg) => {
+                  pg.cast = [...new Set((pg.cast || []).map((n) => remap.get(n)).filter(Boolean))];
+                });
+              }
+              renderPlan();
+            },
+          }, "× 移除此页")
+        : null;
+      const slideHead = el("div", { class: "rm-slide-head" },
+        el("strong", null, "第 " + (i + 1) + " 页"),
+        mappedSrc
+          ? el("span", { class: "rm-slide-src-chip" + (isExactPlan ? " is-exact" : ""), title: isExactPlan ? "生图时将直接挂载此原图进行 1:1 像素级视觉锁定" : "对应分析原图（当前为自由文字复刻，不附带原图）" },
+              el("img", { src: localImg(mappedSrc, 64), alt: `原图 ${i + 1}` }),
+              el("span", null, `${isExactPlan ? "🎯 1:1 直参原图" : "对应原图"} ${Math.min(i + 1, selPaths.length || i + 1)}${p.ratio ? ` · ${p.ratio}` : ""}`)
+            )
+          : null,
+        removePageBtn
+      );
+      const row=el("section",{class:"rm-slide"},slideHead,
         edit(p,"title","页标题"),edit(p,"subject","画面描述",4),edit(p,"copy","画面文字",2));
       if(cast.length)row.append(el("div",{class:"rm-line"},"出镜",
         ...cast.map((_,idx)=>el("label",null,el("input",{type:"checkbox",checked:p.cast.includes(idx+1),
@@ -272,7 +450,7 @@ export async function renderRemix(root,ctx,params={}) {
       right.append(row);
     });
     plan.tagLine ??= (plan.tags||[]).join(" ");
-    const confirmBtn = button("确认方案，进入生图工作台 →",async ()=>{
+    const confirmBtn = button(isExactPlan ? "确认方案，携带原图 1:1 精确复刻 →" : "确认方案，进入生图工作台 →",async ()=>{
         if(!plan.style.trim()||plan.pages.some(p=>!p.subject.trim())||!plan.title.trim()||!plan.content.trim())return toast("请补全画面、视觉设定和笔记文案");
         if(d.characters==="fixed"&&!cast.length)return toast("请添加固定角色，或切换为不固定");
         if(cast.some((v,i)=>!v.trim()||!plan.pages.some(p=>p.cast.includes(i+1))))return toast("请补全角色特征，并至少勾选一个出镜页");
@@ -285,9 +463,19 @@ export async function renderRemix(root,ctx,params={}) {
           if (getAutoSaveViralPref()) {
             await saveCurrentToViral({ silent: true });
           }
-          const pages=plan.pages.map(p=>({title:p.title,subject:p.subject,copy:p.copy,
-            characterGuide:p.cast.map(n=>"角色 "+n+"："+cast[n-1]).join("\n")}));
-          ctx.go("create",{preparedRemix:{pages,style:plan.style,title:plan.title,content:plan.content,
+          const pages = await Promise.all(plan.pages.map(async (p, idx) => {
+            const srcImg = p.sourceImage || (selPaths.length === plan.pages.length ? selPaths[idx] : (isExactPlan && selPaths.length ? selPaths[Math.min(idx, selPaths.length - 1)] : ""));
+            const ratio = p.ratio || (srcImg ? await probeLocalImageRatio(srcImg) : "3:4");
+            return {
+              title: p.title,
+              subject: p.subject,
+              copy: p.copy,
+              sourceImage: srcImg || "",
+              ratio,
+              characterGuide: p.cast.map(n=>"角色 "+n+"："+cast[n-1]).join("\n"),
+            };
+          }));
+          ctx.go("create",{preparedRemix:{exact:isExactPlan,pages,style:plan.style,title:plan.title,content:plan.content,
             tags:plan.tagLine.split(/[\s,，#＃]+/).filter(Boolean),
             savedStyle:savedStyleMeta}});
         } finally {
@@ -392,11 +580,60 @@ export async function renderRemix(root,ctx,params={}) {
     if(!paths.length)return toast("请先选择要分析的图片");
     left.disabled=true;
     const revision=d.revision;
-    status.textContent="正在分析 "+paths.length+" 张图并改写文案…";
+    const intent = d.intent || "note";
+    const intentMeta = REMIX_INTENTS.find((x) => x.id === intent) || REMIX_INTENTS[0];
+    const loaderSteps = {
+      note: [
+        { label: `精读 ${paths.length} 张参考图画面与文字层级`, durationMs: 1800 },
+        { label: `按设定生成 ${d.exact ? paths.length : d.count} 页分镜与画风`, durationMs: 3600 },
+        { label: "整理配套笔记标题、正文与话题", durationMs: 3200 },
+      ],
+      style: [
+        { label: `观察 ${paths.length} 张参考图笔触、材质与光影`, durationMs: 1600 },
+        { label: "剥离具体画面物体，抽象通用画风基因", durationMs: 3000 },
+        { label: "生成中英双语画风配方与配色标签", durationMs: 2600 },
+      ],
+      layout: [
+        { label: `分析 ${paths.length} 张参考图版面分区与留白`, durationMs: 1600 },
+        { label: "抽离具体题材，提炼通用构图骨架", durationMs: 3000 },
+        { label: "输出可复用图型指令与画幅建议", durationMs: 2600 },
+      ],
+      asset: [
+        { label: `逐图识别人物、道具与标志性场景`, durationMs: 1800 },
+        { label: "按单角色独立成卡原则拆解外貌与服饰", durationMs: 3400 },
+        { label: "补全每位角色的独立 16:9 三视图定妆词", durationMs: 3000 },
+      ],
+      custom: [
+        { label: `按你勾选的维度定向读图 (${paths.length} 张)`, durationMs: 1800 },
+        { label: "融合自定义要求，拆解对应模块卡片", durationMs: 3400 },
+        { label: "匹配最佳去向并整理输出", durationMs: 2800 },
+      ],
+    };
+    status.textContent="";
+    const loader = createHandrawLoaderOverlay(right, {
+      title: `AI 正在${intentMeta.label}`,
+      subtitle: `正在深度拆解所选 ${paths.length} 张参考图，请稍候片刻`,
+      sealText: intentMeta.seal || "墨",
+      steps: loaderSteps[intent] || loaderSteps.note,
+    });
     try {
-      const plan=await api("POST","/api/remix/plan",{paths,title:d.title||"",text:d.text||"",
-        request:d.request,strength:d.strength,count:d.count,characters:d.characters,modelRef:d.modelRef==="site:auto"?"site:vision":d.modelRef});
+      const effCount = (intent === "note" && d.exact) ? paths.length : d.count;
+      const effStrength = (intent === "note" && d.exact) ? 100 : d.strength;
+      const plan=await api("POST","/api/remix/plan",{
+        paths,
+        intent,
+        dimensions: intent === "custom" ? (d.dimensions || ["style", "layout"]) : undefined,
+        stylePreserve: intent === "style" ? (d.stylePreserve || "faithful") : undefined,
+        layoutCategory: intent === "layout" ? (d.layoutCategory || "auto") : undefined,
+        assetScope: intent === "asset" ? (d.assetScope || "auto") : undefined,
+        title:d.title||"",text:d.text||"",
+        request:d.request,strength:effStrength,count:effCount,exact:intent === "note" && Boolean(d.exact),
+        characters:d.characters,modelRef:d.modelRef==="site:auto"?"site:vision":d.modelRef,
+      });
       if(revision!==d.revision||draft!==d)return;
+      loader.finish("✨ 拆解完成！");
+      await new Promise((r) => setTimeout(r, 220));
+      loader.destroy();
       d.plan=plan;
       d.prevPlan=null;
       d.refineStatus="";
@@ -405,13 +642,24 @@ export async function renderRemix(root,ctx,params={}) {
       if (getAutoSaveViralPref()) {
         void saveCurrentToViral({ silent: true });
       }
-      status.textContent=plan.warnings?.length ? "已保留可用分镜，请查看方案中的提示。" : "已完成 "+plan.pages.length+" 页方案，请检查并调整。";
+      if (intent === "note") {
+        status.textContent=plan.warnings?.length ? "已保留可用分镜，请查看方案中的提示。" : "已完成 "+plan.pages.length+" 页方案，请检查并调整。";
+      } else {
+        status.textContent = plan.summary || "已完成定向拆解，可在右侧微调后继续生图或保存配方。";
+      }
       if (right.isConnected) right.scrollIntoView({block:"start"});
-    }catch(e){status.textContent=e.message||"识图失败，请更换模型重试";}finally{left.disabled=false;}
+    }catch(e){
+      loader.destroy();
+      status.textContent=e.message||"识图失败，请更换模型重试";
+    }finally{
+      left.disabled=false;
+    }
   }
+  let syncExactControls = () => {};
   function renderImages(){
     clear(grid);
     counter.textContent="已导入 "+d.images.length+(d.total>d.images.length?" / "+d.total:"")+" 张 · 选中 "+d.selected.size+" 张";
+    syncExactControls();
     const lightboxItems = d.images.map((p, idx) => ({
       path: p,
       thumb: p,
@@ -496,6 +744,7 @@ export async function renderRemix(root,ctx,params={}) {
     d.frameMeta[savedPath] = tsLabel || fmtVideoTime(videoEl.currentTime);
     if (wasEmpty) {
       d.count = Math.max(1, d.selected.size);
+      d.userCount = d.count;
       const sel = pageCount.querySelector("select");
       if (sel) sel.value = String(d.count);
     }
@@ -781,6 +1030,7 @@ export async function renderRemix(root,ctx,params={}) {
           }
           if (okCount > 0) {
             d.count = Math.min(20, Math.max(1, d.selected.size));
+            d.userCount = d.count;
             const sel = pageCount.querySelector("select");
             if (sel) sel.value = String(d.count);
             toast(`✨ 已自动抽取 ${okCount} 张关键帧并勾选，可直接点「读图并生成方案」`);
@@ -828,7 +1078,7 @@ export async function renderRemix(root,ctx,params={}) {
       }catch(e){toast(e.message);}
     }
     if (addedImg) {
-      if(empty){d.count=Math.max(1,d.selected.size);pageCount.querySelector("select").value=String(d.count);}
+      if(empty){d.count=Math.max(1,d.selected.size);d.userCount=d.count;pageCount.querySelector("select").value=String(d.count);}
       invalidate();renderImages();
     }
   }
@@ -842,11 +1092,259 @@ export async function renderRemix(root,ctx,params={}) {
   root._onUnmount=()=>{ unbind(); revokeOwnedBlobUrl(); autoCaptureCancel = true; };
   page.ondragover=e=>e.preventDefault();
   page.ondrop=e=>{e.preventDefault();add([...e.dataTransfer.files]);};
-  const pageCount=choice(d,"count","生成页数",Array.from({length:20},(_,i)=>[i+1,(i+1)+" 页"]),invalidate);
+  const pageCount=choice(d,"count","生成页数",Array.from({length:20},(_,i)=>[i+1,(i+1)+" 页"]),()=>{
+    if (!d.exact) d.userCount = d.count;
+    invalidate();
+  });
+  const pageCountSel = pageCount.querySelector("select");
   const amount=el("strong",null,d.strength+"%");
   const slider=el("input",{type:"range","aria-label":"相似度",min:20,max:95,step:5,value:d.strength,
     onInput:e=>{d.strength=Number(e.target.value);amount.textContent=d.strength+"%";invalidate();}});
+  const bottomNote = el("small",{class:"muted"},"读图时会将所选图片与笔记内容发给所选模型。此步骤不会生成图片。");
+
+  const exactChk = el("input", {
+    type: "checkbox",
+    class: "rm-exact-chk",
+    checked: Boolean(d.exact),
+    onChange: (e) => {
+      d.exact = Boolean(e.target.checked);
+      syncExactControls();
+      invalidate();
+      renderPlan();
+      pulseAnchor(null, d.exact ? "seal" : "muted");
+    },
+  });
+  const exactDesc = el("p", { class: "rm-exact-desc muted" }, "");
+  const fastExactBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-accent-soft rm-exact-fast-btn",
+    hidden: true,
+    title: "跳过 AI 识图拆解与文案改写，直接将已选原图按真实比例带入生图工作台进行 1:1 像素级复刻",
+    onClick: async () => {
+      const paths = d.images.filter((p) => d.selected.has(p));
+      if (!paths.length) return toast("请先选择要复刻的原图");
+      fastExactBtn.disabled = true;
+      const prevLabel = fastExactBtn.textContent;
+      fastExactBtn.textContent = "正在读取原图规格…";
+      try {
+        if (getAutoSaveViralPref()) {
+          await saveCurrentToViral({ silent: true });
+        }
+        const customReq = String(d.request || "").trim();
+        const ratios = await Promise.all(paths.map((p) => probeLocalImageRatio(p)));
+        const pages = paths.map((p, idx) => ({
+          title: paths.length > 1 ? `第 ${idx + 1} 页` : (String(d.title || "").trim() || "精确复刻"),
+          subject: customReq
+            ? `严格以所附原图为 1:1 像素级基准完整还原整体构图比例、主体造型姿态、色彩光影、线条笔触与文字排版布局；在此基础上仅应用以下定向调整：${customReq}`
+            : "严格以所附原图为 1:1 像素级基准，完整还原原图的画幅构图比例、镜头视角、主体造型姿态与神情服饰、背景环境与道具、精确色彩搭配与明暗光影、线条笔触肌理以及画面原有文字与排版布局，保持与原图几乎完全一致。",
+          copy: "",
+          sourceImage: p,
+          ratio: ratios[idx] || "3:4",
+          characterGuide: "",
+        }));
+        const rawTitle = String(d.title || "").trim();
+        const rawText = String(d.text || "").trim();
+        ctx.go("create", {
+          preparedRemix: {
+            exact: true,
+            hasCopy: Boolean(rawTitle && rawText),
+            pages,
+            style: "严格继承参考原图的绘画媒介、线条粗细、上色笔触、色彩光影与整体版式质感",
+            title: rawTitle || "1:1 精确复刻",
+            content: rawText,
+            tags: [],
+          },
+        });
+      } finally {
+        fastExactBtn.disabled = false;
+        fastExactBtn.textContent = prevLabel;
+      }
+    },
+  }, "⚡ 免拆解直接 1:1 复刻出图 →");
+
+  const exactCard = el("div", { class: "rm-exact-card" + (d.exact ? " is-active" : "") },
+    el("div", { class: "rm-exact-head" },
+      el("label", { class: "rm-exact-toggle" },
+        exactChk,
+        el("span", { class: "rm-exact-switch", "aria-hidden": "true" }),
+        el("span", { class: "rm-exact-title" }, "🎯 精确复刻"),
+        el("span", { class: "rm-exact-badge" }, "1:1 原图直参")
+      ),
+      fastExactBtn
+    ),
+    exactDesc
+  );
+
+  syncExactControls = () => {
+    const selCount = d.images.filter((p) => d.selected.has(p)).length;
+    exactChk.checked = Boolean(d.exact);
+    exactCard.classList.toggle("is-active", Boolean(d.exact));
+    if (d.exact) {
+      d.count = Math.max(1, Math.min(20, selCount || 1));
+      if (pageCountSel) {
+        pageCountSel.value = String(d.count);
+        pageCountSel.disabled = true;
+        pageCountSel.title = "精确复刻模式下，生成页数与已选原图数量 1:1 自动对齐";
+      }
+      slider.disabled = true;
+      slider.value = "95";
+      amount.textContent = "100% · 原图直参";
+      exactDesc.textContent = selCount > 1
+        ? `已开启：当前选中 ${selCount} 张原图，精确复刻会按 1:1 生成 ${selCount} 页（若只想合成 1 页，请关闭「精确复刻」或只勾选 1 张原图）。`
+        : "已开启：出图时每页直接挂载对应原图作为 1:1 像素级视觉基准并锁定原图画幅比例，复刻结果与原图几乎完全一致（可在「改写要求」中填写仅需微调的文字或局部细节）。";
+      fastExactBtn.hidden = selCount === 0;
+      bottomNote.textContent = "读图时将逐字提取图中文字与精细构图；确认进入生图台后每页自动携带原图做 1:1 高保真复刻。";
+    } else {
+      const restored = Math.max(1, Math.min(20, Number(d.userCount || d.count) || 1));
+      d.count = restored;
+      if (pageCountSel) {
+        pageCountSel.value = String(d.count);
+        pageCountSel.disabled = false;
+        pageCountSel.title = "";
+      }
+      slider.disabled = false;
+      slider.value = String(d.strength || 65);
+      amount.textContent = (d.strength || 65) + "%";
+      exactDesc.textContent = "关闭时仅按文字方案自由重绘（保留适度创意差异，不传原图）；开启后每页直传原图做 1:1 视觉锁定，追求与原图极高一致性。";
+      fastExactBtn.hidden = true;
+      bottomNote.textContent = "读图时会将所选图片与笔记内容发给所选模型。此步骤不会生成图片。";
+    }
+  };
+
   const link=el("input",{class:"input",placeholder:"粘贴小红书分享链接","aria-label":"小红书链接"});
+  const requestField = edit(d, "request", "补充要求（可选）", 2, invalidate);
+  const requestInput = requestField.querySelector("textarea");
+
+  // Intent selector ("预置 + 自定义") & dynamic form sections (#887)
+  const intentBar = el("div", { class: "rm-intent-grid", role: "radiogroup", "aria-label": "选择复刻目标" });
+  const customDimBar = el("div", { class: "rm-dim-wrap" });
+
+  const stylePreserveField = choice(d, "stylePreserve", "画风还原倾向", [
+    ["faithful", "忠实还原原图画风"],
+    ["tuned", "保留基因并按要求微调"],
+  ], invalidate);
+  const layoutCatField = choice(d, "layoutCategory", "目标图型类别", [
+    ["auto", "自动判断最适合类型"],
+    ["SC", "SC · 社媒封面 / 单图"],
+    ["IG", "IG · 信息图 / 对比 / 清单"],
+    ["SB", "SB · 漫画 / 多格分镜"],
+  ], invalidate);
+  const assetScopeField = choice(d, "assetScope", "提取资产范围", [
+    ["auto", "自动识别全部可用资产"],
+    ["character", "仅提取人物 / IP 角色"],
+    ["all", "角色 + 道具 + 场景全提取"],
+  ], invalidate);
+
+  const noteMetaFold = el("details", { class: "rm-meta-fold", open: Boolean(d.title || d.text) },
+    el("summary", null, "原笔记链接与文字参考（可选展开）"),
+    el("div", { class: "col", style: { gap: "10px", paddingTop: "8px" } },
+      el("div", { class: "rm-line" }, link, button("打开笔记 ↗", () => {
+        const url = link.value.match(/https:\/\/(?:[\w-]+\.)*(?:xiaohongshu\.com|xhslink\.(?:com|cn))\/[^\s，。！）<>"'【】]+/i)?.[0];
+        if (!url) return toast("请粘贴小红书笔记链接");
+        openURL(url); toast("打开后点击笔记页的「灵感复刻」");
+      })),
+      edit(d, "title", "原笔记标题", 1, invalidate),
+      edit(d, "text", "原笔记描述", 3, invalidate)
+    )
+  );
+
+  const noteOptsRow = el("div", { class: "rm-options" },
+    choice(d, "characters", "角色一致性", [["auto", "自动判断"], ["fixed", "固定角色"], ["off", "不固定"]], invalidate),
+    pageCount
+  );
+  const strengthRow = el("div", { class: "rm-line" }, "相似度", slider, amount);
+  const customCountWrap = el("div", { class: "rm-custom-count-wrap" });
+
+  const renderCustomDims = () => {
+    clear(customDimBar);
+    const activeSet = new Set(d.dimensions || ["style", "layout"]);
+    customDimBar.append(
+      el("span", { class: "rm-dim-label" }, "勾选要从原图里复刻的维度（可多选）："),
+      el("div", { class: "rm-dim-chips" },
+        ...CUSTOM_DIMENSIONS.map((dm) => {
+          const on = activeSet.has(dm.id);
+          return el("button", {
+            type: "button",
+            class: "rm-dim-chip" + (on ? " is-on" : ""),
+            "aria-pressed": String(on),
+            onClick: () => {
+              if (activeSet.has(dm.id)) {
+                if (activeSet.size > 1) activeSet.delete(dm.id);
+              } else {
+                activeSet.add(dm.id);
+              }
+              d.dimensions = Array.from(activeSet);
+              invalidate();
+              syncIntentUI();
+            },
+          }, (on ? "✓ " : "") + dm.label);
+        })
+      )
+    );
+  };
+
+  const syncIntentUI = () => {
+    const cur = d.intent || "note";
+    const meta = REMIX_INTENTS.find((x) => x.id === cur) || REMIX_INTENTS[0];
+    clear(intentBar);
+    REMIX_INTENTS.forEach((it) => {
+      const on = it.id === cur;
+      intentBar.append(
+        el("button", {
+          type: "button",
+          role: "radio",
+          "aria-checked": String(on),
+          class: "rm-intent-card" + (on ? " is-active" : ""),
+          onClick: () => {
+            if (d.intent === it.id) return;
+            d.intent = it.id;
+            if (d.intent !== "note") d.exact = false;
+            invalidate();
+            syncIntentUI();
+            renderPlan();
+            pulseAnchor(null, "ink");
+          },
+        },
+          el("span", { class: "rm-intent-title" }, `${it.icon} ${it.label}`),
+          el("span", { class: "rm-intent-sub" }, it.short)
+        )
+      );
+    });
+
+    const isNote = cur === "note";
+    const isStyle = cur === "style";
+    const isLayout = cur === "layout";
+    const isAsset = cur === "asset";
+    const isCustom = cur === "custom";
+    const customHasCopy = isCustom && Array.isArray(d.dimensions) && d.dimensions.includes("copy");
+
+    customDimBar.hidden = !isCustom;
+    if (isCustom) renderCustomDims();
+
+    exactCard.hidden = !isNote;
+    noteOptsRow.hidden = !isNote;
+    strengthRow.hidden = !isNote;
+    stylePreserveField.hidden = !isStyle;
+    layoutCatField.hidden = !isLayout;
+    assetScopeField.hidden = !isAsset;
+
+    // Show standalone page count selector in custom mode only when "图文与文案" dimension is checked
+    clear(customCountWrap);
+    customCountWrap.hidden = !customHasCopy;
+    if (customHasCopy) {
+      customCountWrap.append(
+        choice(d, "count", "生成图文页数", Array.from({ length: 20 }, (_, i) => [i + 1, (i + 1) + " 页"]), () => {
+          d.userCount = d.count;
+          invalidate();
+        })
+      );
+    }
+
+    if (requestInput) requestInput.placeholder = meta.placeholder;
+    analyze.textContent = meta.btn;
+    syncExactControls();
+  };
+
   left.append(
     el("div",{class:"rm-line rm-media-head",style:{justifyContent:"space-between",gap:"8px"}},
       el("div",{class:"row",style:{gap:"8px",alignItems:"baseline"}},
@@ -862,16 +1360,24 @@ export async function renderRemix(root,ctx,params={}) {
     ),
     videoHost,
     grid,
-    el("small",{class:"muted"},d.blocked||d.total>d.images.length||d.truncated?"图片不全时可手动翻看笔记后重新导入，或在此粘贴截图。":"点击选择，最多分析 20 张（支持拖入图片或视频截帧）。也可以直接粘贴截图。"),
-    el("div",{class:"rm-line"},link,button("打开笔记 ↗",()=>{
-      const url=link.value.match(/https:\/\/(?:[\w-]+\.)*(?:xiaohongshu\.com|xhslink\.(?:com|cn))\/[^\s，。！）<>"'【】]+/i)?.[0];
-      if(!url)return toast("请粘贴小红书笔记链接");
-      openURL(url);toast("打开后点击笔记页的「灵感复刻」");
-    })),edit(d,"title","原笔记标题",1,invalidate),edit(d,"text","原笔记描述",3,invalidate),
-    edit(d,"request","改写要求（可选）",2,invalidate),
-    el("div",{class:"rm-options"},choice(d,"characters","角色一致性",[["auto","自动判断"],["fixed","固定角色"],["off","不固定"]],invalidate),pageCount),
-    el("div",{class:"rm-line"},"相似度",slider,amount),el("div",{class:"rm-line"},"识图模型",picker.el),
-    el("small",{class:"muted"},"读图时会将所选图片与笔记内容发给所选模型。此步骤不会生成图片。"),analyze,status);
+    el("small",{class:"muted"},d.blocked||d.total>d.images.length||d.truncated?"图片不全时可手动翻看笔记后重新导入，或在此粘贴截图。":"点击勾选要分析的参考图，最多 20 张（支持拖入图片、粘贴截图或视频截帧）。"),
+    el("div", { class: "rm-intent-section" },
+      el("span", { class: "rm-section-kicker" }, "你想从这些参考图里复刻什么？"),
+      intentBar,
+      customDimBar
+    ),
+    requestField,
+    stylePreserveField,
+    layoutCatField,
+    assetScopeField,
+    customCountWrap,
+    exactCard,
+    noteOptsRow,
+    strengthRow,
+    noteMetaFold,
+    el("div",{class:"rm-line"},"识图模型",picker.el),
+    bottomNote,analyze,status);
+  syncIntentUI();
   saveViralBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
