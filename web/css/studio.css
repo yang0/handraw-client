@@ -24,7 +24,28 @@
   flex-shrink: 0;
 }
 .creation-page textarea { resize: vertical; }
-.creation-page :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.creation-page :focus-visible { outline: 2px solid color-mix(in srgb, var(--ink) 32%, transparent); outline-offset: 2px; }
+.creation-page .agp-textarea,
+.creation-page .ic-cop-input,
+.creation-page .pc-architect-input,
+.creation-page .make-image-composer-subject,
+.creation-page .nsrw-prompt-box {
+  resize: none;
+}
+.creation-page .agp-textarea:focus,
+.creation-page .agp-textarea:focus-visible,
+.creation-page .ic-cop-input:focus,
+.creation-page .ic-cop-input:focus-visible,
+.creation-page .pc-architect-input:focus,
+.creation-page .pc-architect-input:focus-visible,
+.creation-page .make-image-composer-subject:focus,
+.creation-page .make-image-composer-subject:focus-visible,
+.creation-page .nsrw-prompt-box:focus,
+.creation-page .nsrw-prompt-box:focus-visible {
+  outline: none !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
 
 /* Row 1: Output mode & fusion toggles */
 .make-image-top-row {
@@ -14751,8 +14772,11 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   line-height: 1.55;
   min-height: 44px;
 }
-.pc-architect-input:focus {
+.pc-architect-input:focus,
+.pc-architect-input:focus-visible {
   outline: none !important;
+  border: 0 !important;
+  box-shadow: none !important;
 }
 
 /* Staggered Node & Wire Materialization Animations */
@@ -22289,6 +22313,12 @@ dialog.modal.nsrw-batch-modal { width: min(760px, 92vw); max-width: 92vw; }
   color: var(--ink, #231f1b);
   min-height: 58px;
   max-height: 120px;
+}
+.nsrw-prompt-box:focus,
+.nsrw-prompt-box:focus-visible {
+  outline: none !important;
+  border: 0 !important;
+  box-shadow: none !important;
 }
 .nsrw-composer-foot {
   display: flex;

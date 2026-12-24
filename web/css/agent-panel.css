@@ -182,7 +182,8 @@
 }
 
 .agp-history-search:focus {
-  border-color: color-mix(in srgb, var(--accent, #b74227) 55%, transparent);
+  border-color: color-mix(in srgb, var(--ink, #1f1c18) 28%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ink, #1f1c18) 6%, transparent);
 }
 
 .agp-history-list {
@@ -929,11 +930,13 @@
   box-shadow: none;
 }
 
+.agp-composer-card .agp-textarea:focus,
+.agp-composer-card .agp-textarea:focus-visible,
 .agp-textarea:focus,
 .agp-textarea:focus-visible {
-  outline: none;
-  box-shadow: none;
-  border: 0;
+  outline: none !important;
+  box-shadow: none !important;
+  border: 0 !important;
 }
 
 .agp-textarea::placeholder {
@@ -1022,7 +1025,7 @@
   max-width: 190px;
 }
 
-.agp-model-slot .hm-picker-trigger {
+.agp-model-slot .hm-trigger {
   height: 28px;
   padding: 0 8px;
   border-radius: 8px;
@@ -1033,11 +1036,14 @@
   box-shadow: none;
 }
 
-.agp-model-slot .hm-picker-trigger:hover,
-.agp-model-slot .hm-picker-trigger.is-open {
+.agp-model-slot .hm-trigger:hover,
+.agp-model-slot .hm-trigger.is-open,
+.agp-model-slot .hm-trigger:focus-visible {
   background: color-mix(in srgb, var(--ink, #1f1c18) 6%, transparent);
   color: var(--ink, #1f1c18);
   border-color: transparent;
+  box-shadow: none;
+  outline: none;
 }
 
 /* Circular Send / Stop Action Button */

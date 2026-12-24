@@ -10646,6 +10646,13 @@ dialog.modal.modal-viral-lightbox .modal-inner {
   scrollbar-width: thin;
 }
 
+.home-composer-input:focus,
+.home-composer-input:focus-visible {
+  outline: none !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+
 .home-composer-input::placeholder {
   color: color-mix(in srgb, var(--ink-muted) 78%, transparent);
 }
