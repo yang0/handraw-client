@@ -17,6 +17,7 @@ import (
 
 	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/settings"
+	"github.com/yang0/handraw-client/internal/viral"
 )
 
 func makeTinyJPEGDataURL(t *testing.T) string {
@@ -674,5 +675,393 @@ func TestViralUploadImageAndManualCreate(t *testing.T) {
 	_ = json.Unmarshal(rrVC.Body.Bytes(), &vcRes)
 	if vcRes.Item.ContentType != "video" || vcRes.Item.VideoPath != vRes.VideoPath || vcRes.Item.Metrics.DurationSec != 42 {
 		t.Fatalf("unexpected video item: %+v", vcRes.Item)
+	}
+}
+
+func TestViralTranscriptSearchBudgetAndCommentInsights(t *testing.T) {
+	srv, h, modelRef, setReply, _ := setupMockTopicEditorLLM(t)
+
+	// 1. Save a viral video item with timestamped Transcript + TopComments
+	it := viral.Item{
+		Schema:      viral.SchemaItem,
+		ID:          "vi_tr_861",
+		Platform:    viral.PlatformBilibili,
+		ContentType: viral.ContentVideo,
+		Title:       "十分钟搭好个人知识库",
+		AuthorName:  "知识匠人",
+		Transcript: &viral.Transcript{
+			RawText:     "大家好今天分享一个逆向复盘卡片法，记住每天只写三句话。",
+			CleanScript: "大家好，今天分享一个逆向复盘卡片法，记住每天只写三句话。",
+			Segments: []viral.TranscriptSegment{
+				{StartMs: 0, EndMs: 5000, Text: "大家好今天聊聊个人知识库"},
+				{StartMs: 83000, EndMs: 91000, Text: "核心秘诀就是逆向复盘卡片法每天只写三句话"},
+			},
+		},
+		TopComments: []viral.RadarComment{
+			{Author: "读者A", Content: "这个逆向模板在哪里领？求链接", Likes: 99},
+			{Author: "读者B", Content: "手机端同步老是报错太烦了", Likes: 45},
+		},
+		CapturedAt: "2026-12-24T01:00:00Z",
+		UpdatedAt:  "2026-12-24T01:00:00Z",
+	}
+	if _, err := srv.saveViralItem(it); err != nil {
+		t.Fatalf("saveViralItem: %v", err)
+	}
+
+	// Search by transcript phrase -> returns transcriptMatches with exact startMs=83000
+	rrSearch := doReq(t, h, srv.Token, http.MethodGet, "/api/viral?q="+url.QueryEscape("逆向复盘卡片法"), nil)
+	if rrSearch.Code != http.StatusOK {
+		t.Fatalf("search transcript failed: %d %s", rrSearch.Code, rrSearch.Body.String())
+	}
+	var searchResp struct {
+		Total             int                            `json:"total"`
+		TranscriptMatches map[string]transcriptSearchHit `json:"transcriptMatches"`
+	}
+	if err := json.Unmarshal(rrSearch.Body.Bytes(), &searchResp); err != nil {
+		t.Fatalf("decode search resp: %v", err)
+	}
+	if searchResp.Total != 1 {
+		t.Fatalf("expected 1 match for transcript phrase, got %d", searchResp.Total)
+	}
+	hit, ok := searchResp.TranscriptMatches[it.ID]
+	if !ok || hit.StartMs != 83000 || !strings.Contains(hit.Snippet, "逆向复盘卡片法") {
+		t.Fatalf("unexpected transcript match hit: %+v", searchResp.TranscriptMatches)
+	}
+
+	// Search by TopComments phrase -> also matches
+	rrComment := doReq(t, h, srv.Token, http.MethodGet, "/api/viral?q="+url.QueryEscape("手机端同步老是报错"), nil)
+	if rrComment.Code != http.StatusOK {
+		t.Fatalf("search comment failed: %d", rrComment.Code)
+	}
+	var commentResp struct {
+		Total int `json:"total"`
+	}
+	_ = json.Unmarshal(rrComment.Body.Bytes(), &commentResp)
+	if commentResp.Total != 1 {
+		t.Fatalf("expected 1 match for comment text, got %d", commentResp.Total)
+	}
+
+	// 2. Daily cloud budget GET / PUT + spend cap enforcement
+	rrPut := doReq(t, h, srv.Token, http.MethodPut, "/api/viral/cloud/budget", map[string]any{
+		"dailyBudgetCents": 100,
+	})
+	if rrPut.Code != http.StatusOK {
+		t.Fatalf("budget PUT failed: %d %s", rrPut.Code, rrPut.Body.String())
+	}
+	srv.addTodayCloudSpendCents(80)
+	if err := srv.checkDailyCloudBudget(15); err != nil {
+		t.Fatalf("expected 80+15<=100 allowed, got %v", err)
+	}
+	if err := srv.checkDailyCloudBudget(25); err == nil {
+		t.Fatalf("expected 80+25>100 blocked by budget cap")
+	}
+	rrGet := doReq(t, h, srv.Token, http.MethodGet, "/api/viral/cloud/budget", nil)
+	var bResp struct {
+		TodaySpendCents  int64 `json:"todaySpendCents"`
+		DailyBudgetCents int64 `json:"dailyBudgetCents"`
+	}
+	_ = json.Unmarshal(rrGet.Body.Bytes(), &bResp)
+	if bResp.TodaySpendCents != 80 || bResp.DailyBudgetCents != 100 {
+		t.Fatalf("unexpected budget GET response: %+v", bResp)
+	}
+	// 0 = unlimited
+	_ = doReq(t, h, srv.Token, http.MethodPut, "/api/viral/cloud/budget", map[string]any{"dailyBudgetCents": 0})
+	if err := srv.checkDailyCloudBudget(9999); err != nil {
+		t.Fatalf("expected unlimited budget (0) to allow calls, got %v", err)
+	}
+
+	// 3. AI viralAnalyze distills commentInsights when TopComments exist
+	setReply(`{"hookFormula":"反差+限时","whyItWorked":"低门槛方法论","structure":["钩子","方法","模板"],"visualStyleNotes":"手绘白底卡片","recommendedStyles":["001"],"titleTemplates":["10分钟搞定X"],"remixPages":["封面"],"commentInsights":{"questions":["三句话怎么选"],"complaints":["手机端同步报错"],"toolRequests":["求逆向模板链接"],"moreRequests":["出手机端教程"],"angles":["专门做一篇手机端无痛同步避坑"]}}`)
+	rrAna := doReq(t, h, srv.Token, http.MethodPost, "/api/viral/"+it.ID+"/analyze", map[string]any{
+		"modelRef": modelRef,
+	})
+	if rrAna.Code != http.StatusOK {
+		t.Fatalf("viralAnalyze failed: %d %s", rrAna.Code, rrAna.Body.String())
+	}
+	var anaResp struct {
+		Item viral.Item `json:"item"`
+	}
+	if err := json.Unmarshal(rrAna.Body.Bytes(), &anaResp); err != nil {
+		t.Fatalf("decode analyze resp: %v", err)
+	}
+	ci := anaResp.Item.Analysis.CommentInsights
+	if ci == nil || len(ci.Questions) == 0 || len(ci.Complaints) == 0 || len(ci.ToolRequests) == 0 || len(ci.MoreRequests) == 0 || len(ci.Angles) == 0 {
+		t.Fatalf("expected full commentInsights persisted, got %+v", anaResp.Item.Analysis)
+	}
+}
+
+func TestViralP0LabelsAndWhitespaceDedup(t *testing.T) {
+	if lbl := defaultViralActionLabel("rank.douyin_hot_works"); lbl != "抖音每日热门作品榜" {
+		t.Fatalf("unexpected label for rank.douyin_hot_works: %q", lbl)
+	}
+	if lbl := defaultViralActionLabel("rank.xhs_dark_horse"); lbl != "小红书黑马爆文榜" {
+		t.Fatalf("unexpected label for rank.xhs_dark_horse: %q", lbl)
+	}
+	if lbl := defaultViralActionLabel("wechat.search_account"); lbl != "公众号搜号" {
+		t.Fatalf("unexpected label for wechat.search_account: %q", lbl)
+	}
+	k1, _, _, ok1 := buildLocalTopicCacheKey("xhs.viral_insight", map[string]any{"keyword": "亚马逊广告"})
+	k2, _, _, ok2 := buildLocalTopicCacheKey("xhs.viral_insight", map[string]any{"keyword": "亚马逊 广告"})
+	if !ok1 || !ok2 || k1 != k2 {
+		t.Fatalf("expected whitespace-normalized CJK keys equal, got k1=%q k2=%q", k1, k2)
+	}
+}
+
+func TestViralP1AccountsDashboardBatchAndAIGroup(t *testing.T) {
+	srv, h, modelRef, setReply, _ := setupMockTopicEditorLLM(t)
+
+	// Add 2 accounts
+	_ = doReq(t, h, srv.Token, http.MethodPost, "/api/viral/radar/accounts", map[string]any{"url": "https://www.xiaohongshu.com/user/profile/5f1234560000000001001111"})
+	_ = doReq(t, h, srv.Token, http.MethodPost, "/api/viral/radar/accounts", map[string]any{"url": "https://www.xiaohongshu.com/user/profile/5f1234560000000001002222"})
+	accs := srv.viralRadar().ListAccounts()
+	if len(accs) != 2 {
+		t.Fatalf("expected 2 accounts, got %d", len(accs))
+	}
+	id1, id2 := accs[0].ID, accs[1].ID
+
+	// Patch learnTags / notes / isSelf
+	rrPatch := doReq(t, h, srv.Token, http.MethodPatch, "/api/viral/radar/accounts/"+id1, map[string]any{
+		"learnTags": []string{"学封面", "学钩子"},
+		"notes":     "反差封面很强",
+		"isSelf":    true,
+	})
+	if rrPatch.Code != http.StatusOK {
+		t.Fatalf("patch account failed: %d %s", rrPatch.Code, rrPatch.Body.String())
+	}
+
+	// GET dashboard
+	rrDash := doReq(t, h, srv.Token, http.MethodGet, "/api/viral/accounts/dashboard", nil)
+	if rrDash.Code != http.StatusOK {
+		t.Fatalf("dashboard failed: %d %s", rrDash.Code, rrDash.Body.String())
+	}
+	var dash struct {
+		OK       bool                    `json:"ok"`
+		Accounts []viralDashboardAccount `json:"accounts"`
+		Summary  struct {
+			Total     int `json:"total"`
+			Ungrouped int `json:"ungrouped"`
+			SelfCount int `json:"selfCount"`
+		} `json:"summary"`
+		Platforms []viralPlatformConnection `json:"platforms"`
+	}
+	if err := json.Unmarshal(rrDash.Body.Bytes(), &dash); err != nil {
+		t.Fatalf("decode dashboard: %v", err)
+	}
+	if !dash.OK || dash.Summary.Total != 2 || dash.Summary.Ungrouped != 2 || dash.Summary.SelfCount != 1 || len(dash.Platforms) < 7 {
+		t.Fatalf("unexpected dashboard summary: %+v platforms=%d", dash.Summary, len(dash.Platforms))
+	}
+
+	// AI auto-group (dry-run then apply)
+	setReply(`{"groups":[{"group":"手绘视觉","accountIds":["` + id1 + `"],"reason":"封面党"},{"group":"AI 工具","accountIds":["` + id2 + `"],"reason":"教程"}]}`)
+	rrAI := doReq(t, h, srv.Token, http.MethodPost, "/api/viral/radar/accounts/ai-group", map[string]any{
+		"onlyUngrouped": true,
+		"apply":         false,
+		"modelRef":      modelRef,
+	})
+	if rrAI.Code != http.StatusOK {
+		t.Fatalf("ai-group dry-run failed: %d %s", rrAI.Code, rrAI.Body.String())
+	}
+	var aiRes struct {
+		Groups []struct {
+			Group      string   `json:"group"`
+			AccountIDs []string `json:"accountIds"`
+		} `json:"groups"`
+	}
+	_ = json.Unmarshal(rrAI.Body.Bytes(), &aiRes)
+	if len(aiRes.Groups) != 2 {
+		t.Fatalf("expected 2 AI groups, got %+v", aiRes.Groups)
+	}
+	rrApply := doReq(t, h, srv.Token, http.MethodPost, "/api/viral/radar/accounts/ai-group", map[string]any{
+		"apply":       true,
+		"assignments": aiRes.Groups,
+	})
+	if rrApply.Code != http.StatusOK {
+		t.Fatalf("ai-group apply failed: %d %s", rrApply.Code, rrApply.Body.String())
+	}
+
+	// Batch set_group + set_enabled + delete
+	rrBG := doReq(t, h, srv.Token, http.MethodPost, "/api/viral/radar/accounts/batch", map[string]any{
+		"ids":    []string{id1, id2},
+		"action": "set_group",
+		"group":  "核心对标",
+	})
+	if rrBG.Code != http.StatusOK {
+		t.Fatalf("batch set_group failed: %d", rrBG.Code)
+	}
+	rrBE := doReq(t, h, srv.Token, http.MethodPost, "/api/viral/radar/accounts/batch", map[string]any{
+		"ids":     []string{id2},
+		"action":  "set_enabled",
+		"enabled": false,
+	})
+	if rrBE.Code != http.StatusOK {
+		t.Fatalf("batch set_enabled failed: %d", rrBE.Code)
+	}
+	a2, _ := srv.viralRadar().GetAccount(id2)
+	if a2.Group != "核心对标" || a2.Enabled {
+		t.Fatalf("unexpected batch result on acc2: %+v", a2)
+	}
+	rrBD := doReq(t, h, srv.Token, http.MethodPost, "/api/viral/radar/accounts/batch", map[string]any{
+		"ids":    []string{id2},
+		"action": "delete",
+	})
+	if rrBD.Code != http.StatusOK || len(srv.viralRadar().ListAccounts()) != 1 {
+		t.Fatalf("batch delete failed: %d count=%d", rrBD.Code, len(srv.viralRadar().ListAccounts()))
+	}
+}
+
+func TestViralP2BookmarksOrganizeSynthesizeResurfaceAndRecall(t *testing.T) {
+	srv, h, modelRef, setReply, _ := setupMockTopicEditorLLM(t)
+	clipTok := settings.EnsureClipToken()
+
+	// 1. Bookmark sync job queue: start -> worker/next (clip token) -> worker/progress -> worker/report
+	rrStart := doReq(t, h, srv.Token, http.MethodPost, "/api/viral/bookmarks/sync/start", map[string]any{
+		"platform": "bilibili",
+		"maxItems": 30,
+	})
+	if rrStart.Code != http.StatusOK {
+		t.Fatalf("bookmark sync start failed: %d %s", rrStart.Code, rrStart.Body.String())
+	}
+	var startRes struct {
+		Job BookmarkSyncJob `json:"job"`
+	}
+	_ = json.Unmarshal(rrStart.Body.Bytes(), &startRes)
+
+	nextReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/viral/bookmarks/worker/next", nil)
+	nextReq.Header.Set("X-Handraw-Clip-Token", clipTok)
+	rrNext := httptest.NewRecorder()
+	h.ServeHTTP(rrNext, nextReq)
+	if rrNext.Code != http.StatusOK || !strings.Contains(rrNext.Body.String(), startRes.Job.ID) {
+		t.Fatalf("bookmark worker/next failed: %d %s", rrNext.Code, rrNext.Body.String())
+	}
+
+	progBody, _ := json.Marshal(map[string]any{"jobId": startRes.Job.ID, "percent": 60, "stageLabel": "读取中"})
+	progReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/viral/bookmarks/worker/progress", bytes.NewReader(progBody))
+	progReq.Header.Set("Content-Type", "application/json")
+	progReq.Header.Set("X-Handraw-Clip-Token", clipTok)
+	rrProg := httptest.NewRecorder()
+	h.ServeHTTP(rrProg, progReq)
+	if rrProg.Code != http.StatusOK {
+		t.Fatalf("bookmark worker/progress failed: %d %s", rrProg.Code, rrProg.Body.String())
+	}
+
+	repBody, _ := json.Marshal(map[string]any{
+		"jobId":  startRes.Job.ID,
+		"status": "ok",
+		"items": []map[string]any{
+			{
+				"title":      "手绘构图三分法避坑实战",
+				"summary":    "用 3 张草稿对比讲透重心与留白",
+				"sourceUrl":  "https://www.bilibili.com/video/BV1xx411c7mD",
+				"authorName": "构图阿杰",
+				"folder":     "绘画教程",
+				"metrics":    map[string]any{"views": 52000, "collects": 3100},
+			},
+			{
+				"title":      "手绘构图三分法避坑实战",
+				"summary":    "重复项应去重",
+				"sourceUrl":  "https://www.bilibili.com/video/BV1xx411c7mD",
+				"authorName": "构图阿杰",
+				"folder":     "绘画教程",
+			},
+			{
+				"title":      "普通人怎么把收藏夹做成选题库",
+				"summary":    "告别信息囤积，用 AI 批量聚类和旧藏唤醒",
+				"sourceUrl":  "https://www.bilibili.com/video/BV1yy411c7mE",
+				"authorName": "效率小林",
+			},
+		},
+	})
+	repReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/viral/bookmarks/worker/report", bytes.NewReader(repBody))
+	repReq.Header.Set("Content-Type", "application/json")
+	repReq.Header.Set("X-Handraw-Clip-Token", clipTok)
+	rrRep := httptest.NewRecorder()
+	h.ServeHTTP(rrRep, repReq)
+	if rrRep.Code != http.StatusOK {
+		t.Fatalf("bookmark worker/report failed: %d %s", rrRep.Code, rrRep.Body.String())
+	}
+	var repRes struct {
+		Job BookmarkSyncJob `json:"job"`
+	}
+	_ = json.Unmarshal(rrRep.Body.Bytes(), &repRes)
+	if repRes.Job.Added != 2 || repRes.Job.Merged != 1 {
+		t.Fatalf("expected added=2 merged=1 dedup, got %+v", repRes.Job)
+	}
+
+	items := srv.loadAllViralItems()
+	if len(items) != 2 {
+		t.Fatalf("expected 2 unique vault items, got %d", len(items))
+	}
+
+	// 2. AI Organize (dry-run + apply)
+	setReply(`{"clusters":[{"name":"内容效率","summary":"盘活旧收藏","itemIds":["` + items[0].ID + `","` + items[1].ID + `"]}],"items":[{"id":"` + items[0].ID + `","folder":"内容效率","structureTag":"对比","reuseSummary":"可改写成避坑对照卡","tags":["构图"]},{"id":"` + items[1].ID + `","folder":"内容效率","structureTag":"清单","reuseSummary":"可直接做选题工作流","tags":["效率"]}]}`)
+	rrOrg := doReq(t, h, srv.Token, http.MethodPost, "/api/viral/ai-organize", map[string]any{
+		"scope":    "all",
+		"apply":    false,
+		"modelRef": modelRef,
+	})
+	if rrOrg.Code != http.StatusOK {
+		t.Fatalf("ai-organize dry-run failed: %d %s", rrOrg.Code, rrOrg.Body.String())
+	}
+	var orgRes struct {
+		Patches []vaultOrganizePatch `json:"patches"`
+	}
+	_ = json.Unmarshal(rrOrg.Body.Bytes(), &orgRes)
+	if len(orgRes.Patches) != 2 {
+		t.Fatalf("expected 2 patches, got %+v", orgRes.Patches)
+	}
+	rrOrgApply := doReq(t, h, srv.Token, http.MethodPost, "/api/viral/ai-organize", map[string]any{
+		"apply":   true,
+		"patches": orgRes.Patches,
+	})
+	if rrOrgApply.Code != http.StatusOK {
+		t.Fatalf("ai-organize apply failed: %d %s", rrOrgApply.Code, rrOrgApply.Body.String())
+	}
+
+	// 3. Multi-item Synthesize
+	setReply(`{"title":"别再吃灰收藏了！我用三分法把 100 条废稿变爆款","subtitle":"跨平台融合实战","hook":"你的收藏夹其实藏着 10 篇 10W+","synthesisNote":"结合构图对比与收藏夹唤醒","angles":["对比卡"],"outline":["痛点","三分法","唤醒"],"draftMarkdown":"# 标题\n正文","visualPlan":"左右对比手绘卡"}`)
+	rrSyn := doReq(t, h, srv.Token, http.MethodPost, "/api/viral/synthesize", map[string]any{
+		"itemIds":  []string{items[0].ID, items[1].ID},
+		"target":   "article",
+		"modelRef": modelRef,
+	})
+	if rrSyn.Code != http.StatusOK {
+		t.Fatalf("synthesize failed: %d %s", rrSyn.Code, rrSyn.Body.String())
+	}
+	if !strings.Contains(rrSyn.Body.String(), "别再吃灰收藏了") {
+		t.Fatalf("unexpected synthesize response: %s", rrSyn.Body.String())
+	}
+
+	// 4. Daily Resurface + Cross-Page Recall
+	rrResurf := doReq(t, h, srv.Token, http.MethodGet, "/api/viral/resurface?limit=3", nil)
+	if rrResurf.Code != http.StatusOK || !strings.Contains(rrResurf.Body.String(), `"stats"`) {
+		t.Fatalf("resurface failed: %d %s", rrResurf.Code, rrResurf.Body.String())
+	}
+	rrRecall := doReq(t, h, srv.Token, http.MethodGet, "/api/viral/recall?q="+url.QueryEscape("手绘构图怎么避坑"), nil)
+	if rrRecall.Code != http.StatusOK || !strings.Contains(rrRecall.Body.String(), "手绘构图三分法避坑实战") {
+		t.Fatalf("recall failed: %d %s", rrRecall.Code, rrRecall.Body.String())
+	}
+
+	// 5. Stopword noise filtering & requireSubstance gate (#874)
+	_ = doReq(t, h, srv.Token, http.MethodPost, "/api/viral", map[string]any{
+		"title":    "一只手，看懂人体14种器官",
+		"platform": "xiaohongshu",
+	})
+	_ = doReq(t, h, srv.Token, http.MethodPost, "/api/viral", map[string]any{
+		"title":    "猫咪手冲咖啡纯标题空壳",
+		"platform": "xiaohongshu",
+	})
+	rrCat := doReq(t, h, srv.Token, http.MethodGet, "/api/viral/recall?q="+url.QueryEscape("一只猫"), nil)
+	if rrCat.Code != http.StatusOK {
+		t.Fatalf("recall 一只猫 HTTP %d", rrCat.Code)
+	}
+	if strings.Contains(rrCat.Body.String(), "人体14种器官") {
+		t.Fatalf("stopword bigram '一只' must not match unrelated item: %s", rrCat.Body.String())
+	}
+	rrSub := doReq(t, h, srv.Token, http.MethodGet, "/api/viral/recall?requireSubstance=1&q="+url.QueryEscape("猫咪手冲咖啡"), nil)
+	if rrSub.Code != http.StatusOK {
+		t.Fatalf("recall requireSubstance HTTP %d", rrSub.Code)
+	}
+	if strings.Contains(rrSub.Body.String(), "猫咪手冲咖啡纯标题空壳") {
+		t.Fatalf("bare-title bookmark without substance must be skipped when requireSubstance=1: %s", rrSub.Body.String())
 	}
 }

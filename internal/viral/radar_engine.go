@@ -39,15 +39,19 @@ type radarGuardRecord struct {
 
 // RadarListQuery filters paginated waterfall queries for radar posts.
 type RadarListQuery struct {
-	Platform     string
-	AccountID    string
-	Group        string
-	Query        string
-	TimeRange    string // "" | "24h" | "7d" | "30d"
-	OnlyUnread   bool
-	OnlyOutliers bool
-	Offset       int
-	Limit        int
+	Platform       string
+	AccountID      string
+	Group          string
+	Query          string
+	TimeRange      string // "" | "24h" | "7d" | "30d"
+	OnlyUnread     bool
+	OnlyOutliers   bool
+	OnlyRising     bool
+	OnlyIgnored    bool
+	IncludeIgnored bool
+	SortBy         string // "" | "time" | "growth" | "outlier"
+	Offset         int
+	Limit          int
 }
 
 // RadarListResult returns one page of waterfall posts plus facet counts.
@@ -61,6 +65,8 @@ type RadarListResult struct {
 	GroupCounts    map[string]int `json:"groupCounts"`
 	UnreadTotal    int            `json:"unreadTotal"`
 	OutlierTotal   int            `json:"outlierTotal"`
+	RisingTotal    int            `json:"risingTotal"`
+	IgnoredTotal   int            `json:"ignoredTotal"`
 }
 
 // RadarService manages benchmark creator tracking, silent scheduling,
@@ -879,31 +885,70 @@ func (s *RadarService) AddAccountsFromText(ctx context.Context, rawText, group s
 }
 
 // PatchAccount updates mutable fields (name, group, enabled, intervalMinutes).
+// RadarAccountPatch defines optional fields updated via PatchAccountEx (#864).
+type RadarAccountPatch struct {
+	Name            *string
+	Group           *string
+	Enabled         *bool
+	IntervalMinutes *int
+	LearnTags       *[]string
+	Notes           *string
+	IsSelf          *bool
+}
+
 func (s *RadarService) PatchAccount(id string, name, group *string, enabled *bool, intervalMinutes *int) (*RadarAccount, error) {
+	return s.PatchAccountEx(id, RadarAccountPatch{
+		Name:            name,
+		Group:           group,
+		Enabled:         enabled,
+		IntervalMinutes: intervalMinutes,
+	})
+}
+
+func (s *RadarService) PatchAccountEx(id string, patch RadarAccountPatch) (*RadarAccount, error) {
 	acc, err := s.GetAccount(id)
 	if err != nil {
 		return nil, err
 	}
 	groupChanged := false
-	if name != nil && strings.TrimSpace(*name) != "" {
-		acc.Name = strings.TrimSpace(*name)
+	if patch.Name != nil && strings.TrimSpace(*patch.Name) != "" {
+		acc.Name = strings.TrimSpace(*patch.Name)
 	}
-	if group != nil {
-		g := strings.TrimSpace(*group)
+	if patch.Group != nil {
+		g := strings.TrimSpace(*patch.Group)
 		if g != acc.Group {
 			acc.Group = g
 			groupChanged = true
 		}
 	}
-	if enabled != nil {
-		acc.Enabled = *enabled
+	if patch.Enabled != nil {
+		acc.Enabled = *patch.Enabled
 	}
-	if intervalMinutes != nil {
-		iv := *intervalMinutes
+	if patch.IntervalMinutes != nil {
+		iv := *patch.IntervalMinutes
 		if iv < 0 {
 			iv = 0
 		}
 		acc.IntervalMinutes = iv
+	}
+	if patch.LearnTags != nil {
+		seen := map[string]bool{}
+		var clean []string
+		for _, raw := range *patch.LearnTags {
+			t := strings.TrimSpace(raw)
+			if t == "" || seen[strings.ToLower(t)] {
+				continue
+			}
+			seen[strings.ToLower(t)] = true
+			clean = append(clean, t)
+		}
+		acc.LearnTags = clean
+	}
+	if patch.Notes != nil {
+		acc.Notes = strings.TrimSpace(*patch.Notes)
+	}
+	if patch.IsSelf != nil {
+		acc.IsSelf = *patch.IsSelf
 	}
 	if err := s.saveAccount(acc); err != nil {
 		return nil, err
@@ -918,6 +963,64 @@ func (s *RadarService) PatchAccount(id string, name, group *string, enabled *boo
 	}
 	s.emit("viral_radar", map[string]any{"action": "account_updated", "accountId": acc.ID})
 	return acc, nil
+}
+
+// ComputeAccountHealthStats calculates outlier rates, rising counts, avg engagement,
+// latest post timestamps, and up to 5 recent post titles per tracked account (#864).
+func (s *RadarService) ComputeAccountHealthStats() map[string]AccountHealthStats {
+	out := map[string]AccountHealthStats{}
+	type accAgg struct {
+		count    int
+		outliers int
+		rising   int
+		engSum   int64
+		latest   string
+		titles   []string
+	}
+	aggs := map[string]*accAgg{}
+	posts := s.loadAllPosts()
+	for _, p := range posts {
+		if p.AccountID == "" || p.IsIgnored {
+			continue
+		}
+		a := aggs[p.AccountID]
+		if a == nil {
+			a = &accAgg{}
+			aggs[p.AccountID] = a
+		}
+		a.count++
+		if p.OutlierRatio >= 2.0 {
+			a.outliers++
+		}
+		if p.IsRising {
+			a.rising++
+		}
+		a.engSum += p.EngagementScore
+		ts := firstNonEmptyStr(strings.TrimSpace(p.PublishedAt), strings.TrimSpace(p.FetchedAt))
+		if ts > a.latest {
+			a.latest = ts
+		}
+		if len(a.titles) < 5 && strings.TrimSpace(p.Title) != "" {
+			a.titles = append(a.titles, strings.TrimSpace(p.Title))
+		}
+	}
+	for id, a := range aggs {
+		var rate float64
+		var avg int64
+		if a.count > 0 {
+			rate = math.Round((float64(a.outliers)/float64(a.count))*1000) / 10
+			avg = a.engSum / int64(a.count)
+		}
+		out[id] = AccountHealthStats{
+			OutlierCount:  a.outliers,
+			OutlierRate:   rate,
+			RisingCount:   a.rising,
+			AvgEngagement: avg,
+			LatestPostAt:  a.latest,
+			RecentTitles:  a.titles,
+		}
+	}
+	return out
 }
 
 // DeleteAccount removes a tracked creator and optionally all its cached radar posts
@@ -1596,33 +1699,41 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 			coverURL = mediaURLs[0]
 		}
 		fullText := firstNonEmptyStr(trimRuneLen(strings.TrimSpace(wp.FullText), 16000), prev.FullText)
+		mergedMetrics := mergeRadarMetrics(prev.Metrics, wp.Metrics)
+		curScore := computeRadarEngagementScore(acc.Platform, mergedMetrics)
+		snaps := recordMetricSnapshot(prev.MetricSnapshots, curScore, mergedMetrics, now)
 		post := RadarPost{
-			ID:            postID,
-			CanonicalKey:  ck,
-			AccountID:     acc.ID,
-			Platform:      acc.Platform,
-			AuthorName:    acc.Name,
-			AuthorHandle:  acc.Handle,
-			AuthorAvatar:  acc.AvatarURL,
-			Group:         acc.Group,
-			ContentType:   InferContentType(acc.Platform, wp.ContentType),
-			Title:         firstNonEmptyStr(title, prev.Title, "未命名作品"),
-			Summary:       firstNonEmptyStr(strings.TrimSpace(wp.Summary), prev.Summary),
-			FullText:      fullText,
-			SourceURL:     firstNonEmptyStr(srcURL, prev.SourceURL),
-			CoverURL:      coverURL,
-			VideoURL:      firstNonEmptyStr(normalizeHTTPURL(wp.VideoURL), prev.VideoURL),
-			MediaURLs:     mediaURLs,
-			Tags:          prev.Tags,
-			TopComments:   prev.TopComments,
-			CoverWidth:    wp.CoverWidth,
-			CoverHeight:   wp.CoverHeight,
-			PublishedAt:   pubAt,
-			FetchedAt:     nowStr,
-			FullFetchedAt: prev.FullFetchedAt,
-			Metrics:       mergeRadarMetrics(prev.Metrics, wp.Metrics),
-			IsRead:        prev.IsRead,
-			SavedViralID:  prev.SavedViralID,
+			ID:              postID,
+			CanonicalKey:    ck,
+			AccountID:       acc.ID,
+			Platform:        acc.Platform,
+			AuthorName:      acc.Name,
+			AuthorHandle:    acc.Handle,
+			AuthorAvatar:    acc.AvatarURL,
+			Group:           acc.Group,
+			ContentType:     InferContentType(acc.Platform, wp.ContentType),
+			Title:           firstNonEmptyStr(title, prev.Title, "未命名作品"),
+			Summary:         firstNonEmptyStr(strings.TrimSpace(wp.Summary), prev.Summary),
+			FullText:        fullText,
+			SourceURL:       firstNonEmptyStr(srcURL, prev.SourceURL),
+			CoverURL:        coverURL,
+			VideoURL:        firstNonEmptyStr(normalizeHTTPURL(wp.VideoURL), prev.VideoURL),
+			MediaURLs:       mediaURLs,
+			Tags:            prev.Tags,
+			TopComments:     prev.TopComments,
+			CoverWidth:      wp.CoverWidth,
+			CoverHeight:     wp.CoverHeight,
+			PublishedAt:     pubAt,
+			FetchedAt:       nowStr,
+			FullFetchedAt:   prev.FullFetchedAt,
+			Metrics:         mergedMetrics,
+			MetricSnapshots: snaps,
+			EngagementScore: curScore,
+			Growth24h:       prev.Growth24h,
+			IsRising:        prev.IsRising,
+			IsIgnored:       prev.IsIgnored,
+			IsRead:          prev.IsRead,
+			SavedViralID:    prev.SavedViralID,
 		}
 		if post.CoverWidth <= 0 && prev.CoverWidth > 0 {
 			post.CoverWidth = prev.CoverWidth
@@ -1648,9 +1759,13 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 	acc.LastError = ""
 	for i := range accPosts {
 		p := &accPosts[i]
+		growth, rising := ComputeGrowth24h(p.MetricSnapshots, p.EngagementScore, baseline)
+		growthChanged := growth != p.Growth24h || rising != p.IsRising
+		p.Growth24h = growth
+		p.IsRising = rising
 		metaChanged := p.AuthorName != acc.Name || p.AuthorHandle != acc.Handle || p.AuthorAvatar != acc.AvatarURL || p.Group != acc.Group
 		outlierChanged := p.OutlierRatio != prevOutliers[p.ID]
-		if dirtyIDs[p.ID] || metaChanged || outlierChanged {
+		if dirtyIDs[p.ID] || metaChanged || outlierChanged || growthChanged {
 			p.AuthorName = acc.Name
 			p.AuthorHandle = acc.Handle
 			p.AuthorAvatar = acc.AvatarURL
@@ -1854,6 +1969,136 @@ func (s *RadarService) DeletePost(id string) error {
 	return nil
 }
 
+func computeRadarEngagementScore(platform string, m Metrics) int64 {
+	if platform == PlatformBilibili || platform == PlatformYouTube {
+		return m.Views
+	}
+	sc := m.Likes + m.Collects*2 + m.Comments*3 + m.Shares*2
+	if sc == 0 && m.Views > 0 {
+		sc = m.Views / 30
+	}
+	return sc
+}
+
+const (
+	maxMetricSnapshots     = 6
+	minSnapshotIntervalSec = 30 * 60
+)
+
+func recordMetricSnapshot(prev []MetricSnapshot, score int64, m Metrics, now time.Time) []MetricSnapshot {
+	out := make([]MetricSnapshot, 0, maxMetricSnapshots)
+	for _, s := range prev {
+		if strings.TrimSpace(s.At) != "" {
+			out = append(out, s)
+		}
+	}
+	nowStr := now.UTC().Format(time.RFC3339)
+	if len(out) == 0 {
+		return []MetricSnapshot{{At: nowStr, Engagement: score, Likes: m.Likes, Views: m.Views}}
+	}
+	last := out[len(out)-1]
+	lastT := parseAnyRFC3339(last.At)
+	if !lastT.IsZero() && now.Sub(lastT) < minSnapshotIntervalSec*time.Second {
+		// Update latest bucket in place when polled inside 30 min window.
+		if score >= last.Engagement || m.Likes > last.Likes || m.Views > last.Views {
+			out[len(out)-1] = MetricSnapshot{
+				At:         last.At,
+				Engagement: maxInt64(last.Engagement, score),
+				Likes:      maxInt64(last.Likes, m.Likes),
+				Views:      maxInt64(last.Views, m.Views),
+			}
+		}
+		return out
+	}
+	out = append(out, MetricSnapshot{At: nowStr, Engagement: score, Likes: m.Likes, Views: m.Views})
+	if len(out) > maxMetricSnapshots {
+		out = out[len(out)-maxMetricSnapshots:]
+	}
+	return out
+}
+
+// ComputeGrowth24h estimates 24-hour engagement growth from retained snapshots.
+func ComputeGrowth24h(snaps []MetricSnapshot, currentScore, baseline int64) (int64, bool) {
+	if len(snaps) < 2 {
+		return 0, false
+	}
+	latest := snaps[len(snaps)-1]
+	latestT := parseAnyRFC3339(latest.At)
+	if latestT.IsZero() {
+		return 0, false
+	}
+	cur := maxInt64(currentScore, latest.Engagement)
+	// Pick the oldest snapshot within 30h (falling back to the earliest snapshot).
+	ref := snaps[0]
+	for _, s := range snaps[:len(snaps)-1] {
+		st := parseAnyRFC3339(s.At)
+		if !st.IsZero() && latestT.Sub(st) <= 30*time.Hour {
+			ref = s
+			break
+		}
+	}
+	refT := parseAnyRFC3339(ref.At)
+	if refT.IsZero() {
+		return 0, false
+	}
+	elapsedMin := latestT.Sub(refT).Minutes()
+	if elapsedMin < 30 {
+		return 0, false
+	}
+	delta := cur - ref.Engagement
+	if delta <= 0 {
+		return 0, false
+	}
+	growth24h := int64(math.Round(float64(delta) * (1440.0 / elapsedMin)))
+	if elapsedMin >= 20*60 {
+		growth24h = delta
+	}
+	threshold := int64(50)
+	if baseCut := int64(math.Round(float64(baseline) * 0.35)); baseCut > threshold {
+		threshold = baseCut
+	}
+	return growth24h, growth24h >= threshold
+}
+
+func maxInt64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// SetPostsIgnored toggles the non-destructive IsIgnored flag on radar posts while preserving
+// dedup IDs and creator baseline medians (#861).
+func (s *RadarService) SetPostsIgnored(ids []string, ignored bool) int {
+	seen := make(map[string]bool, len(ids))
+	changed := 0
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		p, err := s.GetPost(id)
+		if err != nil || p == nil {
+			continue
+		}
+		if p.IsIgnored == ignored && (!ignored || p.IsRead) {
+			continue
+		}
+		p.IsIgnored = ignored
+		if ignored {
+			p.IsRead = true
+		}
+		if s.savePost(p) == nil {
+			changed++
+		}
+	}
+	if changed > 0 {
+		s.emit("viral_radar", map[string]any{"action": "ignored", "ignored": ignored, "count": changed})
+	}
+	return changed
+}
+
 // MarkRead marks a single radar post, a single account's posts, a platform's posts, or all posts as read.
 func (s *RadarService) MarkRead(postID, accountID, platform string) int {
 	posts := s.loadAllPosts()
@@ -1922,7 +2167,13 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 	groupCounts := map[string]int{}
 	unreadTotal := 0
 	outlierTotal := 0
+	risingTotal := 0
+	ignoredTotal := 0
 	for _, p := range all {
+		if p.IsIgnored {
+			ignoredTotal++
+			continue
+		}
 		platCounts[p.Platform]++
 		if p.Group != "" {
 			groupCounts[p.Group]++
@@ -1932,6 +2183,9 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 		}
 		if p.OutlierRatio >= 2.0 {
 			outlierTotal++
+		}
+		if p.IsRising {
+			risingTotal++
 		}
 	}
 
@@ -1953,6 +2207,13 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 
 	filtered := make([]RadarPost, 0, len(all))
 	for _, p := range all {
+		if q.OnlyIgnored {
+			if !p.IsIgnored {
+				continue
+			}
+		} else if !q.IncludeIgnored && p.IsIgnored {
+			continue
+		}
 		if pFilter != "" && p.Platform != pFilter {
 			continue
 		}
@@ -1968,6 +2229,9 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 		if q.OnlyOutliers && p.OutlierRatio < 2.0 {
 			continue
 		}
+		if q.OnlyRising && !p.IsRising {
+			continue
+		}
 		if !cutoff.IsZero() {
 			ts := parseAnyRFC3339(firstNonEmptyStr(p.PublishedAt, p.FetchedAt))
 			if !ts.IsZero() && ts.Before(cutoff) {
@@ -1981,6 +2245,23 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 			}
 		}
 		filtered = append(filtered, p)
+	}
+
+	switch strings.ToLower(strings.TrimSpace(q.SortBy)) {
+	case "growth":
+		sort.SliceStable(filtered, func(i, j int) bool {
+			if filtered[i].Growth24h != filtered[j].Growth24h {
+				return filtered[i].Growth24h > filtered[j].Growth24h
+			}
+			return filtered[i].OutlierRatio > filtered[j].OutlierRatio
+		})
+	case "outlier":
+		sort.SliceStable(filtered, func(i, j int) bool {
+			if filtered[i].OutlierRatio != filtered[j].OutlierRatio {
+				return filtered[i].OutlierRatio > filtered[j].OutlierRatio
+			}
+			return filtered[i].Growth24h > filtered[j].Growth24h
+		})
 	}
 
 	total := len(filtered)
@@ -2013,6 +2294,8 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 		GroupCounts:    groupCounts,
 		UnreadTotal:    unreadTotal,
 		OutlierTotal:   outlierTotal,
+		RisingTotal:    risingTotal,
+		IgnoredTotal:   ignoredTotal,
 	}
 }
 

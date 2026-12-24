@@ -56,18 +56,29 @@ type Metrics struct {
 	MetricSource string `json:"metricSource,omitempty"` // clipper | screenshot_ocr | api | feed | pack | command | manual
 }
 
+// CommentInsights distills top comments into four actionable demand quadrants
+// plus concrete differentiated remix angles (#861).
+type CommentInsights struct {
+	Questions    []string `json:"questions,omitempty"`    // 高频提问（观众没看懂什么）
+	Complaints   []string `json:"complaints,omitempty"`   // 吐槽抱怨（真实情绪与痛点）
+	ToolRequests []string `json:"toolRequests,omitempty"` // 求推荐/求模板/求链接（变现信号）
+	MoreRequests []string `json:"moreRequests,omitempty"` // 催更/想要更多（续集切角）
+	Angles       []string `json:"angles,omitempty"`       // 评论区未满足痛点衍生的新选题切角
+}
+
 // Analysis stores structured AI or curator breakdown of why an item went viral.
 type Analysis struct {
-	HookFormula       string   `json:"hookFormula,omitempty"`
-	WhyItWorked       string   `json:"whyItWorked,omitempty"`
-	Structure         []string `json:"structure,omitempty"`
-	VisualStyleNotes  string   `json:"visualStyleNotes,omitempty"`
-	RecommendedStyles []string `json:"recommendedStyles,omitempty"`
-	TitleTemplates    []string `json:"titleTemplates,omitempty"`
-	RemixPages        []string `json:"remixPages,omitempty"`
-	CuratorNote       string   `json:"curatorNote,omitempty"`
-	AnalyzedAt        string   `json:"analyzedAt,omitempty"`
-	Model             string   `json:"model,omitempty"`
+	HookFormula       string           `json:"hookFormula,omitempty"`
+	WhyItWorked       string           `json:"whyItWorked,omitempty"`
+	Structure         []string         `json:"structure,omitempty"`
+	VisualStyleNotes  string           `json:"visualStyleNotes,omitempty"`
+	RecommendedStyles []string         `json:"recommendedStyles,omitempty"`
+	TitleTemplates    []string         `json:"titleTemplates,omitempty"`
+	RemixPages        []string         `json:"remixPages,omitempty"`
+	CommentInsights   *CommentInsights `json:"commentInsights,omitempty"`
+	CuratorNote       string           `json:"curatorNote,omitempty"`
+	AnalyzedAt        string           `json:"analyzedAt,omitempty"`
+	Model             string           `json:"model,omitempty"`
 }
 
 // TranscriptWord is one word/character-level timestamp entry returned by Volcengine ASR (#618).
@@ -126,12 +137,17 @@ type Item struct {
 	PublishedAt   string         `json:"publishedAt,omitempty"`
 	CapturedAt    string         `json:"capturedAt"`
 	UpdatedAt     string         `json:"updatedAt"`
-	Category      string         `json:"category,omitempty"`
-	Folder        string         `json:"folder,omitempty"`
-	Tags          []string       `json:"tags,omitempty"`
-	Notes         string         `json:"notes,omitempty"`
-	Favorite      bool           `json:"favorite,omitempty"`
-	IngestMode    string         `json:"ingestMode,omitempty"` // clipper | remix | screenshot | extension | push | manual
+	Category         string         `json:"category,omitempty"`
+	Folder           string         `json:"folder,omitempty"`
+	Tags             []string       `json:"tags,omitempty"`
+	Notes            string         `json:"notes,omitempty"`
+	Favorite         bool           `json:"favorite,omitempty"`
+	DigestStatus     string         `json:"digestStatus,omitempty"`     // "" | evergreen | reused | archived (#865)
+	ReuseSummary     string         `json:"reuseSummary,omitempty"`     // 1-line AI-distilled reuse value (#865)
+	StructureTag     string         `json:"structureTag,omitempty"`     // e.g. 钩子/对比/清单/教程/故事 (#865)
+	UsedInRefs       []string       `json:"usedInRefs,omitempty"`       // linked article/topic/canvas refs (#865)
+	LastResurfacedAt string         `json:"lastResurfacedAt,omitempty"` // last time shown in daily resurface (#865)
+	IngestMode       string         `json:"ingestMode,omitempty"`       // clipper | remix | screenshot | extension | push | manual | bookmark_sync
 	SourceExtID   string         `json:"sourceExtId,omitempty"`
 	Metrics       Metrics        `json:"metrics"`
 	Analysis      *Analysis      `json:"analysis,omitempty"`

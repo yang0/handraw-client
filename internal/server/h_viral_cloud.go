@@ -120,7 +120,7 @@ func buildLocalTopicCacheKey(action string, params map[string]any) (cacheKey, ke
 	if runes := []rune(kw); len(runes) > 48 {
 		kw = string(runes[:48])
 	}
-	kwLower := strings.ToLower(kw)
+	kwLower := normalizeTopicKeywordKey(kw)
 
 	page := intParam(1, "page", "pageNum")
 	offset := intParam(0, "offset")
@@ -200,21 +200,58 @@ func buildLocalTopicCacheKey(action string, params map[string]any) (cacheKey, ke
 }
 
 var viralActionDisplayLabels = map[string]string{
-	"rank.wechat_10w":       "公众号 10W+ 爆文榜",
-	"rank.wechat_lowfan":    "公众号低粉爆文榜",
-	"rank.wechat_surge":     "公众号飙升榜",
-	"rank.xhs_hot":          "小红书热门笔记榜",
-	"rank.xhs_lowfan":       "小红书低粉爆款榜",
-	"rank.xhs_surge":        "小红书飙升榜",
-	"rank.douyin_hot":       "抖音热门视频榜",
-	"rank.douyin_lowfan":    "抖音低粉爆款榜",
-	"rank.channels_hot":     "视频号热门榜",
-	"rank.hotspot":          "全网热搜榜",
-	"wechat.search_works":   "公众号找选题",
-	"xhs.search_works":      "小红书找选题",
-	"xhs.viral_insight":     "小红书爆款洞察",
-	"douyin.search_works":   "抖音找选题",
-	"channels.search_works": "视频号找选题",
+	"rank.wechat_10w":          "公众号 10W+ 爆文榜",
+	"rank.wechat_lowfan":       "公众号低粉爆文榜",
+	"rank.wechat_surge":        "公众号飙升榜",
+	"rank.wechat_original":     "公众号原创爆款榜",
+	"rank.wechat_dark_horse":   "公众号头条增长黑马",
+	"rank.wechat_read_surge":   "公众号阅读增长榜",
+	"rank.wechat_power":        "公众号综合实力榜",
+	"rank.xhs_hot":             "小红书热门笔记榜",
+	"rank.xhs_lowfan":          "小红书低粉爆款榜",
+	"rank.xhs_surge":           "小红书飙升榜",
+	"rank.xhs_daily":           "小红书每日爆款榜",
+	"rank.xhs_7d":              "小红书七日爆款榜",
+	"rank.xhs_dark_horse":      "小红书黑马爆文榜",
+	"rank.xhs_topic":           "小红书热点话题榜",
+	"rank.douyin_hot":          "抖音热门视频榜",
+	"rank.douyin_hot_works":    "抖音每日热门作品榜",
+	"rank.douyin_surge":        "抖音每日飙升榜",
+	"rank.douyin_7d_surge":     "抖音七日点赞飙升榜",
+	"rank.douyin_lowfan":       "抖音低粉爆款榜",
+	"rank.channels_hot":        "视频号热门榜",
+	"rank.hotspot":             "全网热搜榜",
+	"wechat.search_works":      "公众号找选题",
+	"wechat.search_account":    "公众号搜号",
+	"wechat.search_accounts":   "公众号搜号",
+	"xhs.search_works":         "小红书找选题",
+	"xhs.viral_insight":        "小红书爆款洞察",
+	"douyin.search_works":      "抖音找选题",
+	"channels.search_works":    "视频号找选题",
+	"channels.search_account":  "视频号搜号",
+	"channels.search_accounts": "视频号搜号",
+}
+
+func isCJKRune(r rune) bool {
+	return (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3400 && r <= 0x4DBF) || (r >= 0x3040 && r <= 0x30FF) || (r >= 0xAC00 && r <= 0xD7AF)
+}
+
+// normalizeTopicKeywordKey collapses whitespace between CJK characters so
+// "亚马逊广告" and "亚马逊 广告" deduplicate cleanly to the same archive key (#863).
+func normalizeTopicKeywordKey(kw string) string {
+	low := strings.ToLower(strings.Join(strings.Fields(kw), " "))
+	rs := []rune(low)
+	if len(rs) < 3 {
+		return low
+	}
+	var out strings.Builder
+	for i, r := range rs {
+		if r == ' ' && i > 0 && i+1 < len(rs) && isCJKRune(rs[i-1]) && isCJKRune(rs[i+1]) {
+			continue
+		}
+		out.WriteRune(r)
+	}
+	return out.String()
 }
 
 func defaultViralActionLabel(action string) string {
@@ -1205,6 +1242,98 @@ func (s *Server) viralCloudQuote(_ http.ResponseWriter, req *http.Request) (any,
 	return out, nil
 }
 
+// ---------- Daily Cloud Spend Ledger & Budget Guard (#861) ----------
+
+func viralCloudSpendKVKey(day string) string {
+	if strings.TrimSpace(day) == "" {
+		day = time.Now().Format("2006-01-02")
+	}
+	return "viral_cloud_spend_" + day
+}
+
+func (s *Server) getTodayCloudSpendCents() int64 {
+	if s.DB == nil {
+		return 0
+	}
+	var val int64
+	_ = s.DB.GetKV(viralCloudSpendKVKey(""), &val)
+	if val < 0 {
+		return 0
+	}
+	return val
+}
+
+func (s *Server) addTodayCloudSpendCents(delta int64) int64 {
+	if s.DB == nil || delta <= 0 {
+		return s.getTodayCloudSpendCents()
+	}
+	next := s.getTodayCloudSpendCents() + delta
+	_ = s.DB.SetKV(viralCloudSpendKVKey(""), next)
+	return next
+}
+
+func (s *Server) getDailyCloudBudgetCents() int64 {
+	r := s.viralRadar()
+	if r == nil {
+		return 500
+	}
+	return int64(r.GetSettings().DailyCloudBudgetCents)
+}
+
+func (s *Server) checkDailyCloudBudget(estCents int64) error {
+	budget := s.getDailyCloudBudgetCents()
+	if budget <= 0 || estCents <= 0 {
+		return nil
+	}
+	spent := s.getTodayCloudSpendCents()
+	if spent+estCents > budget {
+		return &apiError{
+			Status: http.StatusPaymentRequired,
+			Msg:    fmt.Sprintf("已触及今日云端预算上限（已花 ¥%.2f / 上限 ¥%.2f），已自动拦截避免误扣费。点击顶栏预算胶囊可调整上限；免费通道与 180 天已购档案不受影响。", float64(spent)/100, float64(budget)/100),
+		}
+	}
+	return nil
+}
+
+// GET /api/viral/cloud/budget (#861)
+func (s *Server) viralCloudBudgetGet(_ http.ResponseWriter, _ *http.Request) (any, error) {
+	return map[string]any{
+		"ok":               true,
+		"date":             time.Now().Format("2006-01-02"),
+		"todaySpendCents":  s.getTodayCloudSpendCents(),
+		"dailyBudgetCents": s.getDailyCloudBudgetCents(),
+	}, nil
+}
+
+// PUT /api/viral/cloud/budget (#861)
+func (s *Server) viralCloudBudgetSave(_ http.ResponseWriter, req *http.Request) (any, error) {
+	r := s.viralRadar()
+	if r == nil {
+		return nil, bad("对标雷达服务尚未初始化")
+	}
+	var body struct {
+		DailyBudgetCents int `json:"dailyBudgetCents"`
+	}
+	if err := decode(req, &body); err != nil {
+		return nil, err
+	}
+	if body.DailyBudgetCents < 0 || body.DailyBudgetCents > 100000 {
+		return nil, bad("日预算上限需在 0（不限）到 ¥1000 之间")
+	}
+	cfg := r.GetSettings()
+	cfg.DailyCloudBudgetCents = body.DailyBudgetCents
+	saved, err := r.SaveSettings(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"ok":               true,
+		"date":             time.Now().Format("2006-01-02"),
+		"todaySpendCents":  s.getTodayCloudSpendCents(),
+		"dailyBudgetCents": int64(saved.DailyCloudBudgetCents),
+	}, nil
+}
+
 func (s *Server) viralCloudQuery(_ http.ResponseWriter, req *http.Request) (any, error) {
 	if s.Site == nil || !s.Site.LoggedIn() {
 		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后再使用云端爆款数据"}
@@ -1221,6 +1350,9 @@ func (s *Server) viralCloudQuery(_ http.ResponseWriter, req *http.Request) (any,
 	act := strings.TrimSpace(body.Action)
 	if act == "" {
 		return nil, bad("缺少 action 参数")
+	}
+	if err := s.checkDailyCloudBudget(2); err != nil {
+		return nil, err
 	}
 	idem := strings.TrimSpace(req.Header.Get("Idempotency-Key"))
 	if idem == "" {
@@ -1239,6 +1371,14 @@ func (s *Server) viralCloudQuery(_ http.ResponseWriter, req *http.Request) (any,
 	err := s.doViralCloudWithRetry(req.Context(), "POST", "/api/v1/viral-data/query", payload, &raw, 2)
 	if err != nil {
 		return nil, wrapSiteErr(err)
+	}
+	var billingProbe struct {
+		Billing struct {
+			ChargedCents int64 `json:"chargedCents"`
+		} `json:"billing"`
+	}
+	if json.Unmarshal(raw, &billingProbe) == nil && billingProbe.Billing.ChargedCents > 0 {
+		s.addTodayCloudSpendCents(billingProbe.Billing.ChargedCents)
 	}
 	var out any
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -1393,6 +1533,16 @@ func (s *Server) viralCloudSync(_ http.ResponseWriter, req *http.Request) (any, 
 	results := make([]map[string]any, 0, len(targets))
 
 	for _, acc := range targets {
+		if err := s.checkDailyCloudBudget(2); err != nil {
+			failed++
+			results = append(results, map[string]any{
+				"accountId": acc.ID,
+				"name":      acc.Name,
+				"ok":        false,
+				"error":     err.Error(),
+			})
+			break
+		}
 		act, params, ok := viral.CloudQueryParamsForAccount(acc)
 		if !ok {
 			failed++
@@ -1430,6 +1580,9 @@ func (s *Server) viralCloudSync(_ http.ResponseWriter, req *http.Request) (any, 
 		}
 
 		totalCharged += resp.Billing.ChargedCents
+		if resp.Billing.ChargedCents > 0 {
+			s.addTodayCloudSpendCents(resp.Billing.ChargedCents)
+		}
 		lastBalance = resp.Billing.BalanceCents
 		hasBalance = true
 
@@ -1694,6 +1847,9 @@ func (s *Server) viralCloudPostDetail(_ http.ResponseWriter, req *http.Request) 
 		return out, nil
 	}
 
+	if err := s.checkDailyCloudBudget(2); err != nil {
+		return nil, err
+	}
 	payload := map[string]any{
 		"action":         act,
 		"params":         params,
@@ -1703,6 +1859,9 @@ func (s *Server) viralCloudPostDetail(_ http.ResponseWriter, req *http.Request) 
 	var resp cloudQueryResp
 	if err := s.doViralCloudWithRetry(req.Context(), "POST", "/api/v1/viral-data/query", payload, &resp, 2); err != nil {
 		return nil, wrapSiteErr(err)
+	}
+	if resp.Billing.ChargedCents > 0 {
+		s.addTodayCloudSpendCents(resp.Billing.ChargedCents)
 	}
 	videoCaching := false
 	if len(resp.Items) > 0 {

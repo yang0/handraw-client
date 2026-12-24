@@ -177,6 +177,7 @@ export function isNonMutatingPostPath(cleanPath) {
   if (/^\/api\/works\/[^/]+\/(?:reveal|export|open)$/.test(p)) return true;
   if (/^\/api\/files\/[^/]+\/(?:reveal|open)$/.test(p)) return true;
   if (/^\/api\/harnesses\/[^/]+\/(?:test|reset-session)$/.test(p)) return true;
+  if (/^\/api\/topic-editors\/[^/]+\/samples\/ai-recommend$/.test(p)) return true;
   return false;
 }
 

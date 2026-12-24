@@ -24,15 +24,189 @@ const CLOUD_PLATFORM_LABELS = {
   multi: "全网热点",
 };
 
+const ARCHIVE_ACTION_LABELS = {
+  "rank.wechat_10w": "公众号 10W+ 爆文榜",
+  "rank.wechat_lowfan": "公众号低粉爆文榜",
+  "rank.wechat_surge": "公众号飙升榜",
+  "rank.wechat_original": "公众号原创爆款榜",
+  "rank.wechat_dark_horse": "公众号头条增长黑马",
+  "rank.wechat_read_surge": "公众号阅读增长榜",
+  "rank.wechat_power": "公众号综合实力榜",
+  "rank.xhs_hot": "小红书热门笔记榜",
+  "rank.xhs_lowfan": "小红书低粉爆款榜",
+  "rank.xhs_surge": "小红书飙升榜",
+  "rank.xhs_daily": "小红书每日爆款榜",
+  "rank.xhs_7d": "小红书七日爆款榜",
+  "rank.xhs_dark_horse": "小红书黑马爆文榜",
+  "rank.xhs_topic": "小红书热点话题榜",
+  "rank.douyin_hot": "抖音热门视频榜",
+  "rank.douyin_hot_works": "抖音每日热门作品榜",
+  "rank.douyin_surge": "抖音每日飙升榜",
+  "rank.douyin_7d_surge": "抖音七日点赞飙升榜",
+  "rank.douyin_lowfan": "抖音低粉爆款榜",
+  "rank.channels_hot": "视频号热门榜",
+  "rank.hotspot": "全网热搜榜",
+  "wechat.search_works": "公众号找选题",
+  "wechat.search_account": "公众号搜号",
+  "wechat.search_accounts": "公众号搜号",
+  "xhs.search_works": "小红书找选题",
+  "xhs.viral_insight": "小红书爆款洞察",
+  "douyin.search_works": "抖音找选题",
+  "channels.search_works": "视频号找选题",
+  "channels.search_account": "视频号搜号",
+  "channels.search_accounts": "视频号搜号",
+};
+
 export function fmtYuanCents(cents) {
   return `¥${(Number(cents || 0) / 100).toFixed(2)}`;
+}
+
+let activeViralMoreMenuCloser = null;
+
+/**
+ * Compact WebKit-15-safe overflow action menu used across Viral headers and cards (#885)
+ * to avoid crowding toolbars and cards with secondary buttons.
+ */
+export function createViralMoreMenu({
+  label = "⋯",
+  title = "更多操作",
+  btnClass = "btn btn-sm",
+  warnDot = false,
+  align = "right",
+  items = [],
+} = {}) {
+  const validItems = (items || []).filter(Boolean);
+  if (!validItems.length) return null;
+
+  const wrap = el("div", { class: "vr-more-wrap" });
+  const pop = el("div", {
+    class: "vr-more-popover" + (align === "left" ? " is-left" : ""),
+    role: "menu",
+    hidden: true,
+  });
+  const btn = el("button", {
+    type: "button",
+    class: `${btnClass} vr-more-trigger`,
+    title,
+    "aria-haspopup": "menu",
+    "aria-expanded": "false",
+  },
+    label,
+    warnDot ? el("span", { class: "vr-more-dot", "aria-hidden": "true" }) : null
+  );
+
+  let open = false;
+  const onDocPointer = (ev) => {
+    if (!wrap.isConnected) {
+      closeMenu();
+      return;
+    }
+    if (!wrap.contains(ev.target) && !pop.contains(ev.target)) {
+      closeMenu();
+    }
+  };
+  const onDocKey = (ev) => {
+    if (ev.key === "Escape") closeMenu();
+  };
+  const onScrollOrResize = () => {
+    if (open) closeMenu();
+  };
+
+  function positionPopover() {
+    const rect = btn.getBoundingClientRect();
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1080;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 760;
+    const popRect = pop.getBoundingClientRect();
+    const pw = popRect.width || 240;
+    const ph = popRect.height || 180;
+    let left = align === "left" ? rect.left : rect.right - pw;
+    left = Math.max(8, Math.min(vw - pw - 8, left));
+    let top = rect.bottom + 6;
+    if (top + ph > vh - 10 && rect.top - ph - 6 > 8) {
+      top = rect.top - ph - 6;
+    }
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+  }
+
+  function closeMenu() {
+    if (!open) return;
+    open = false;
+    pop.hidden = true;
+    if (pop.parentNode) pop.parentNode.removeChild(pop);
+    wrap.classList.remove("is-open");
+    btn.setAttribute("aria-expanded", "false");
+    document.removeEventListener("pointerdown", onDocPointer, true);
+    document.removeEventListener("keydown", onDocKey, true);
+    window.removeEventListener("scroll", onScrollOrResize, true);
+    window.removeEventListener("resize", onScrollOrResize);
+    if (activeViralMoreMenuCloser === closeMenu) {
+      activeViralMoreMenuCloser = null;
+    }
+  }
+
+  function openMenu() {
+    if (open) return;
+    if (activeViralMoreMenuCloser && activeViralMoreMenuCloser !== closeMenu) {
+      activeViralMoreMenuCloser();
+    }
+    open = true;
+    activeViralMoreMenuCloser = closeMenu;
+    pop.hidden = false;
+    document.body.appendChild(pop);
+    positionPopover();
+    wrap.classList.add("is-open");
+    btn.setAttribute("aria-expanded", "true");
+    document.addEventListener("pointerdown", onDocPointer, true);
+    document.addEventListener("keydown", onDocKey, true);
+    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
+  }
+
+  btn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (open) closeMenu();
+    else openMenu();
+  });
+
+  for (const entry of validItems) {
+    if (entry.divider) {
+      pop.append(el("div", { class: "vr-more-sep", role: "separator" }));
+      continue;
+    }
+    pop.append(
+      el("button", {
+        type: "button",
+        role: "menuitem",
+        class: "vr-more-item" + (entry.danger ? " is-danger" : ""),
+        disabled: Boolean(entry.disabled),
+        title: entry.title || undefined,
+        onClick: (ev) => {
+          ev.stopPropagation();
+          closeMenu();
+          if (typeof entry.onClick === "function") {
+            void entry.onClick(ev);
+          }
+        },
+      },
+        el("div", { class: "vr-more-item-main" },
+          el("span", { class: "vr-more-item-label" }, entry.label || ""),
+          entry.badge ? el("span", { class: "vr-more-item-badge" + (entry.badgeWarn ? " is-warn" : "") }, entry.badge) : null
+        ),
+        entry.sub ? el("span", { class: "vr-more-item-sub" }, entry.sub) : null
+      )
+    );
+  }
+
+  wrap.append(btn);
+  return wrap;
 }
 
 /**
  * Open unified native desktop billing history modal for Viral Data Relay (#540 / #867),
  * linked directly to the Web Wallet's unified `/?view=wallet&tab=viral-usage` view.
  */
-export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style.com", initialCategory = "all", onOpenInArchive = null } = {}) {
+export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style.com", initialCategory = "all", onOpenInArchive = null, onSendToTopicEditor = null } = {}) {
   let page = 1;
   let statusFilter = "all";
   let categoryFilter = initialCategory || "all";
@@ -102,10 +276,33 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
         clear(wrap);
         const list = Array.isArray(res?.items) ? res.items : [];
         wrap.append(
-          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
-            el("span", { class: "vr-cloud-pill is-free" }, "✓ 历史免费回放 · ¥0.00（未调用红狐）"),
-            el("span", { class: "vr-cloud-pill" }, `共 ${res?.itemCount ?? list.length} 条`),
-            res?.fetchedAt ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, `抓取于 ${fmtTimeShort(res.fetchedAt)}`) : null
+          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" } },
+            el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+              el("span", { class: "vr-cloud-pill is-free" }, "✓ 历史免费回放 · ¥0.00（未调用红狐）"),
+              el("span", { class: "vr-cloud-pill" }, `共 ${res?.itemCount ?? list.length} 条`),
+              res?.fetchedAt ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, `抓取于 ${fmtTimeShort(res.fetchedAt)}`) : null
+            ),
+            (list.length > 0 && typeof onSendToTopicEditor === "function")
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm btn-primary",
+                  title: "把这批历史免费快照直接送进「选题主编」漏斗筛料",
+                  onClick: () => {
+                    const mapped = list.slice(0, 60).map((entry, idx) => ({
+                      title: String(entry?.title || entry?.name || entry?.nickname || entry?.keyword || entry?.content || `条目 ${idx + 1}`).slice(0, 120),
+                      summary: String(entry?.summary || entry?.desc || "").slice(0, 220),
+                      authorName: String(entry?.authorName || entry?.author || entry?.accountName || entry?.nickname || "").trim(),
+                      sourceUrl: String(entry?.url || entry?.link || entry?.articleUrl || entry?.noteUrl || entry?.shareUrl || "").trim(),
+                      likes: Number(entry?.likeNum || entry?.likes || 0) || 0,
+                      collects: Number(entry?.collectNum || entry?.collects || 0) || 0,
+                      views: Number(entry?.readNum || entry?.viewNum || entry?.views || 0) || 0,
+                    }));
+                    snapDlg?._closeSelf?.();
+                    closeBillingModal();
+                    onSendToTopicEditor(mapped);
+                  },
+                }, `🎯 送主编筛料 (${Math.min(list.length, 60)})`)
+              : null
           ),
           res?.paramsSummary ? el("div", { class: "muted", style: { fontSize: "12px" } }, `查询参数：${res.paramsSummary}`) : null
         );
@@ -718,10 +915,36 @@ function renderCloudCardsGrid(wrap, items, {
   onTrackedAccount,
   onOpenRankItem,
   onSearchTopic,
+  onSendToTopicEditor,
+  onFeedTopicSample,
 } = {}) {
   if (!Array.isArray(items) || !items.length) {
     wrap.append(el("div", { class: "vr-rank-empty muted" }, emptyText));
     return;
+  }
+
+  if (typeof onSendToTopicEditor === "function" && items.length > 0) {
+    wrap.append(
+      el("div", { class: "row", style: { justifyContent: "flex-end", alignItems: "center", gap: "8px" } },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "把当前这批内容一键送入「选题主编」漏斗筛料，自动去重与毒舌挑出今日主推",
+          onClick: () => onSendToTopicEditor(items.slice(0, 60).map((it) => ({
+            id: it.id || "",
+            title: it.title || it.authorName || "",
+            summary: it.summary || "",
+            platform: it.platform || "",
+            sourceUrl: it.sourceUrl || it.url || "",
+            authorName: it.authorName || "",
+            likes: Number(it.metrics?.likes || 0) || 0,
+            collects: Number(it.metrics?.collects || 0) || 0,
+            views: Number(it.metrics?.views || 0) || 0,
+            comments: Number(it.metrics?.comments || 0) || 0,
+          }))),
+        }, `🎯 送这 ${Math.min(items.length, 60)} 条给选题主编筛选`)
+      )
+    );
   }
   const prevKeySet = prevItemKeys instanceof Set
     ? prevItemKeys
@@ -757,11 +980,35 @@ function renderCloudCardsGrid(wrap, items, {
     return saveBtn;
   }
 
-  function buildCloudTrackBtn(it) {
+  function resolveTrackableCloudAuthor(it) {
+    const accName = it.authorName || it.name || it.nickName || it.wxName || it.title || it.alias || it.account || "";
+    const accId = it.authorId || it.account || it.wxId || it.alias || it.biz || "";
+    const accAvatar = it.authorAvatar || it.avatarUrl || it.avatar || it.headImg || it.coverUrl || "";
     const canTrackAuthor = Boolean(
-      it.authorName && (it.platform === "wechat_article" || it.platform === "wechat_channels")
+      accName && (it.platform === "wechat_article" || it.platform === "wechat_channels" || it.kind === "account" || it.kind === "account_rank")
     );
     if (!canTrackAuthor) return null;
+    return {
+      accName,
+      accId,
+      accAvatar,
+      track: async () => {
+        await api("POST", "/api/viral/cloud/accounts", {
+          platform: it.platform || "wechat_article",
+          name: accName,
+          account: accId,
+          avatarUrl: accAvatar,
+          group: it.category || "",
+        });
+        inkFeedback("已加入对标雷达", { tone: "seal" });
+        if (onTrackedAccount) await onTrackedAccount();
+      },
+    };
+  }
+
+  function buildCloudTrackBtn(it) {
+    const info = resolveTrackableCloudAuthor(it);
+    if (!info) return null;
     const trackBtn = el("button", {
       type: "button",
       class: "btn btn-sm btn-ghost",
@@ -769,16 +1016,8 @@ function renderCloudCardsGrid(wrap, items, {
       onClick: async () => {
         trackBtn.disabled = true;
         try {
-          await api("POST", "/api/viral/cloud/accounts", {
-            platform: it.platform,
-            name: it.authorName,
-            account: it.authorId || "",
-            avatarUrl: it.authorAvatar || "",
-            group: it.category || "",
-          });
+          await info.track();
           trackBtn.textContent = "✓ 已追踪";
-          inkFeedback("已加入对标雷达", { tone: "seal" });
-          if (onTrackedAccount) await onTrackedAccount();
         } catch (err) {
           trackBtn.disabled = false;
           toast(err?.message || "追踪失败");
@@ -848,14 +1087,33 @@ function renderCloudCardsGrid(wrap, items, {
                 }, "🔍 搜同款")
               : null,
             buildCloudSaveBtn(it, saveKey),
-            extLink
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-sm btn-ghost",
-                  title: extLink.title,
-                  onClick: () => openURL(extLink.url),
-                }, extLink.label)
-              : null
+            createViralMoreMenu({
+              label: "⋯",
+              title: "更多操作",
+              btnClass: "btn btn-sm btn-ghost vr-card-more-btn",
+              items: [
+                onFeedTopicSample
+                  ? {
+                      label: "🧪 喂给选题主编当训练样例",
+                      onClick: () => onFeedTopicSample({
+                        sourceType: "cloud",
+                        sourceId: it.id || "",
+                        platform: it.platform || "",
+                        title: it.title || "",
+                        content: it.summary || "",
+                        sourceUrl: it.sourceUrl || it.url || "",
+                      }),
+                    }
+                  : null,
+                extLink
+                  ? {
+                      label: extLink.label || "↗ 打开原帖",
+                      title: extLink.title,
+                      onClick: () => openURL(extLink.url),
+                    }
+                  : null,
+              ],
+            })
           )
         )
       );
@@ -872,14 +1130,17 @@ function renderCloudCardsGrid(wrap, items, {
       const m = it.metrics || {};
       const rankTier = rankNo === 1 ? " is-gold" : (rankNo === 2 ? " is-silver" : (rankNo === 3 ? " is-bronze" : ""));
       const saveKey = it.id || `${keyPrefix}:${i}`;
-      const avatarSrc = it.authorAvatar || it.coverUrl || "";
-      const initialChar = (it.authorName || it.title || "号").slice(0, 1);
+      const accName = it.authorName || it.name || it.nickName || it.wxName || it.title || it.alias || it.account || `#${rankNo}`;
+      const accHandle = it.alias || it.account || it.wxId || it.authorHandle || "";
+      const accSummary = it.summary || it.intro || it.bio || it.description || it.desc || "";
+      const avatarSrc = it.authorAvatar || it.avatarUrl || it.avatar || it.headImg || it.coverUrl || "";
+      const initialChar = String(accName || "号").slice(0, 1);
 
       const avatarNode = avatarSrc
         ? el("img", {
             class: "vr-account-avatar",
             src: viralCoverImg(avatarSrc),
-            alt: it.authorName || it.title || "",
+            alt: accName,
             loading: "lazy",
             onError: (e) => {
               e.currentTarget.replaceWith(el("span", { class: "vr-account-avatar-fallback" }, initialChar));
@@ -892,6 +1153,7 @@ function renderCloudCardsGrid(wrap, items, {
         m.likes ? el("span", { class: "vr-rank-metric" }, `👍 ${fmtShortNum(m.likes)}`) : null,
         m.collects ? el("span", { class: "vr-rank-metric" }, `在看 ${fmtShortNum(m.collects)}`) : null,
         m.shares ? el("span", { class: "vr-rank-metric" }, `转发 ${fmtShortNum(m.shares)}`) : null,
+        m.followers ? el("span", { class: "vr-rank-metric" }, `粉丝 ${fmtShortNum(m.followers)}`) : null,
         m.growthPct ? el("span", { class: "vr-rank-metric is-lowfan" }, m.growthPct) : null,
       ].filter(Boolean);
 
@@ -903,24 +1165,25 @@ function renderCloudCardsGrid(wrap, items, {
               el("div", { class: "vr-account-name-row" },
                 showRankSeal ? el("span", { class: `vr-rank-seal is-inline${rankTier}` }, `#${rankNo}`) : null,
                 isNewComparedToPrev(it) ? el("span", { class: "vr-new-badge" }, "🆕 新上榜") : null,
-                el("strong", { class: "vr-account-name" }, it.authorName || it.title || `#${rankNo}`)
+                el("strong", { class: "vr-account-name" }, accName)
               ),
               el("div", { class: "vr-account-sub" },
                 it.platform ? el("span", { class: "vr-hotspot-plat" }, CLOUD_PLATFORM_LABELS[it.platform] || it.platform) : null,
-                it.category ? el("span", { class: "vr-hotspot-cat" }, `#${it.category}`) : null
+                it.category ? el("span", { class: "vr-hotspot-cat" }, `#${it.category}`) : null,
+                accHandle && accHandle !== accName ? el("span", { class: "muted", style: { fontSize: "11px" } }, `@${accHandle}`) : null
               )
             )
           ),
-          it.summary ? el("p", { class: "vr-hotspot-summary" }, it.summary) : null,
+          accSummary ? el("p", { class: "vr-hotspot-summary" }, accSummary) : null,
           metricChips.length ? el("div", { class: "vr-rank-card-metrics" }, ...metricChips) : null,
           el("div", { class: "vr-hotspot-acts" },
-            buildCloudTrackBtn(it),
-            buildCloudSaveBtn(it, saveKey),
+            buildCloudTrackBtn({ ...it, authorName: accName }),
+            buildCloudSaveBtn({ ...it, title: it.title || accName, authorName: accName }, saveKey),
             onSearchTopic
               ? el("button", {
                   type: "button",
                   class: "btn btn-sm btn-ghost",
-                  onClick: () => onSearchTopic({ ...it, title: it.authorName || it.title }),
+                  onClick: () => onSearchTopic({ ...it, title: accName }),
                 }, "🔍 搜同款")
               : null
           )
@@ -943,7 +1206,7 @@ function renderCloudCardsGrid(wrap, items, {
     const rankTier = rankNo === 1 ? " is-gold" : (rankNo === 2 ? " is-silver" : (rankNo === 3 ? " is-bronze" : ""));
 
     const saveBtn = buildCloudSaveBtn(it, saveKey);
-    const trackBtn = buildCloudTrackBtn(it);
+    const trackInfo = resolveTrackableCloudAuthor(it);
 
     const handleOpenDetail = () => {
       if (onOpenRankItem) {
@@ -1025,10 +1288,42 @@ function renderCloudCardsGrid(wrap, items, {
             ),
             el("div", { class: "vr-rank-card-acts" },
               saveBtn,
-              trackBtn,
-              extLink
-                ? el("button", { type: "button", class: "btn btn-sm btn-ghost", title: extLink.title, onClick: () => openURL(extLink.url) }, extLink.label)
-                : null
+              createViralMoreMenu({
+                label: "⋯",
+                title: "更多操作",
+                btnClass: "btn btn-sm btn-ghost vr-card-more-btn",
+                items: [
+                  trackInfo
+                    ? {
+                        label: `＋ 追踪作者「${trackInfo.accName.slice(0, 12)}」`,
+                        onClick: async () => {
+                          try { await trackInfo.track(); } catch (err) { toast(err?.message || "追踪失败"); }
+                        },
+                      }
+                    : null,
+                  onFeedTopicSample
+                    ? {
+                        label: "🧪 喂给选题主编当训练样例",
+                        onClick: () => onFeedTopicSample({
+                          sourceType: "cloud",
+                          sourceId: it.id || "",
+                          platform: it.platform || "",
+                          title: it.title || "",
+                          content: it.summary || "",
+                          sourceUrl: it.sourceUrl || it.url || "",
+                          coverUrl: it.coverUrl || "",
+                        }),
+                      }
+                    : null,
+                  extLink
+                    ? {
+                        label: extLink.label || "↗ 打开原帖",
+                        title: extLink.title,
+                        onClick: () => openURL(extLink.url),
+                      }
+                    : null,
+                ],
+              })
             )
           )
         )
@@ -1684,7 +1979,22 @@ function saveHotRankState(rs) {
   } catch {}
 }
 
-export function createHotRanksController({ onSavedToVault, onTrackedAccount, onOpenRankItem, openWallet, onSearchTopic } = {}) {
+export function createHotRanksController({ onSavedToVault, onTrackedAccount, onOpenRankItem, openWallet, onSearchTopic, onSendToTopicEditor, onFeedTopicSample, onOpenArchive } = {}) {
+  let recentRankArchives = [];
+  let recentArchivesLoaded = false;
+  async function loadRecentRankArchives(hostEl) {
+    if (recentArchivesLoaded) return;
+    recentArchivesLoaded = true;
+    try {
+      const res = await api("GET", "/api/viral/cloud/archive?sync=0&limit=30");
+      recentRankArchives = (Array.isArray(res?.items) ? res.items : [])
+        .filter((x) => x.category === "rank" || String(x.action || "").startsWith("rank."))
+        .slice(0, 6);
+      if (recentRankArchives.length && hostEl?.isConnected) render(hostEl);
+    } catch {
+      recentArchivesLoaded = false;
+    }
+  }
   const localMemCache = sharedRankMemCache;
   const cachedKeySet = sharedCachedKeySet;
   const restored = loadSavedHotRankState();
@@ -2437,6 +2747,8 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
         onTrackedAccount,
         onOpenRankItem,
         onSearchTopic,
+        onSendToTopicEditor,
+        onFeedTopicSample,
       });
     } else {
       const catSuffix = (meta?.categories?.length && rankState.category) ? ` · ${rankState.category}` : "";
@@ -2476,6 +2788,26 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
           )
         )
       );
+      if (!recentArchivesLoaded) void loadRecentRankArchives(hostEl);
+      if (recentRankArchives.length > 0) {
+        wrap.append(
+          el("div", { class: "vr-rank-recent-archives" },
+            el("span", { class: "vr-rank-recent-label" }, "📦 已购近期榜单（¥0 秒开）："),
+            ...recentRankArchives.map((ent) => {
+              const title = ARCHIVE_ACTION_LABELS[ent.action] || ent.label || ent.action;
+              const sub = [ent.scope, ent.rankDate].filter(Boolean).join(" · ");
+              return el("button", {
+                type: "button",
+                class: "vr-sample-chip is-archived",
+                title: `${title}${sub ? " · " + sub : ""} · 点击免费秒开`,
+                onClick: () => {
+                  if (typeof onOpenArchive === "function") onOpenArchive(ent);
+                },
+              }, `${title}${ent.scope ? " · " + ent.scope : ""}`);
+            })
+          )
+        );
+      }
     }
 
     hostEl.append(wrap);
@@ -2652,7 +2984,7 @@ function parseTopicScopeMeta(scopeMeta) {
   return out;
 }
 
-export function createTopicSearchController({ onSavedToVault, onTrackedAccount, onOpenRankItem, openWallet, onSearchTopic } = {}) {
+export function createTopicSearchController({ onSavedToVault, onTrackedAccount, onOpenRankItem, openWallet, onSearchTopic, onSendToTopicEditor, onFeedTopicSample, getSuggestedKeywords } = {}) {
   const saved = loadSavedTopicState();
   const initialProfile = TOPIC_SEARCH_PROFILES.find((p) => p.id === saved.profileId) || TOPIC_SEARCH_PROFILES[0];
 
@@ -3445,6 +3777,8 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
         onTrackedAccount,
         onOpenRankItem,
         onSearchTopic,
+        onSendToTopicEditor,
+        onFeedTopicSample,
       });
     } else {
       bodySlotEl.append(
@@ -3458,7 +3792,19 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
           hasKw
             ? el("div", { class: "vr-rank-gate-actions" }, buildActionBtn())
             : el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", justifyContent: "center" } },
-                ...["亚马逊广告", "AI 提示词", "小红书起号", "独立开发"].map((sample) => el("button", {
+                ...(() => {
+                  const dyn = typeof getSuggestedKeywords === "function" ? (getSuggestedKeywords() || []) : [];
+                  const merged = [];
+                  const seen = new Set();
+                  for (const kw of [...dyn, "亚马逊广告", "AI 提示词", "小红书起号", "独立开发"]) {
+                    const s = String(kw || "").trim();
+                    if (!s || seen.has(s.toLowerCase())) continue;
+                    seen.add(s.toLowerCase());
+                    merged.push(s);
+                    if (merged.length >= 8) break;
+                  }
+                  return merged;
+                })().map((sample) => el("button", {
                   type: "button",
                   class: "vr-sample-chip",
                   onClick: () => {
@@ -3549,6 +3895,8 @@ export function createCloudArchiveController({
   onOpenRankItem,
   openWallet,
   onSearchTopic,
+  onSendToTopicEditor,
+  onFeedTopicSample,
   onCountChange,
 } = {}) {
   const st = {
@@ -3599,7 +3947,9 @@ export function createCloudArchiveController({
     if (!ent) return "未命名档案";
     const act = String(ent.action || "");
     const scope = String(ent.scope || "").trim();
-    const label = String(ent.label || "").trim() || act;
+    const rawLabel = String(ent.label || "").trim();
+    const mappedLabel = ARCHIVE_ACTION_LABELS[act] || "";
+    const label = (rawLabel && !rawLabel.includes(".")) ? rawLabel : (mappedLabel || rawLabel || act);
     if (act.startsWith("rank.")) {
       const parts = [label];
       if (scope) parts.push(scope);
@@ -4458,6 +4808,8 @@ export function createCloudArchiveController({
         onTrackedAccount,
         onOpenRankItem,
         onSearchTopic,
+        onSendToTopicEditor,
+        onFeedTopicSample,
       });
     }
 

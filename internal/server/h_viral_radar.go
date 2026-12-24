@@ -103,15 +103,26 @@ func (s *Server) viralRadarPatchAccount(_ http.ResponseWriter, req *http.Request
 	}
 	id := strings.TrimSpace(req.PathValue("id"))
 	var body struct {
-		Name            *string `json:"name"`
-		Group           *string `json:"group"`
-		Enabled         *bool   `json:"enabled"`
-		IntervalMinutes *int    `json:"intervalMinutes"`
+		Name            *string   `json:"name"`
+		Group           *string   `json:"group"`
+		Enabled         *bool     `json:"enabled"`
+		IntervalMinutes *int      `json:"intervalMinutes"`
+		LearnTags       *[]string `json:"learnTags"`
+		Notes           *string   `json:"notes"`
+		IsSelf          *bool     `json:"isSelf"`
 	}
 	if err := decode(req, &body); err != nil {
 		return nil, err
 	}
-	acc, err := r.PatchAccount(id, body.Name, body.Group, body.Enabled, body.IntervalMinutes)
+	acc, err := r.PatchAccountEx(id, viral.RadarAccountPatch{
+		Name:            body.Name,
+		Group:           body.Group,
+		Enabled:         body.Enabled,
+		IntervalMinutes: body.IntervalMinutes,
+		LearnTags:       body.LearnTags,
+		Notes:           body.Notes,
+		IsSelf:          body.IsSelf,
+	})
 	if err != nil {
 		return nil, notFound(err.Error())
 	}
@@ -184,15 +195,19 @@ func (s *Server) viralRadarListPosts(_ http.ResponseWriter, req *http.Request) (
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	res := r.ListPosts(viral.RadarListQuery{
-		Platform:     strings.TrimSpace(q.Get("platform")),
-		AccountID:    strings.TrimSpace(q.Get("accountId")),
-		Group:        strings.TrimSpace(q.Get("group")),
-		Query:        strings.TrimSpace(q.Get("q")),
-		TimeRange:    strings.TrimSpace(q.Get("timeRange")),
-		OnlyUnread:   q.Get("onlyUnread") == "1" || q.Get("onlyUnread") == "true",
-		OnlyOutliers: q.Get("onlyOutliers") == "1" || q.Get("onlyOutliers") == "true",
-		Offset:       offset,
-		Limit:        limit,
+		Platform:       strings.TrimSpace(q.Get("platform")),
+		AccountID:      strings.TrimSpace(q.Get("accountId")),
+		Group:          strings.TrimSpace(q.Get("group")),
+		Query:          strings.TrimSpace(q.Get("q")),
+		TimeRange:      strings.TrimSpace(q.Get("timeRange")),
+		OnlyUnread:     q.Get("onlyUnread") == "1" || q.Get("onlyUnread") == "true",
+		OnlyOutliers:   q.Get("onlyOutliers") == "1" || q.Get("onlyOutliers") == "true",
+		OnlyRising:     q.Get("onlyRising") == "1" || q.Get("onlyRising") == "true",
+		OnlyIgnored:    q.Get("onlyIgnored") == "1" || q.Get("onlyIgnored") == "true",
+		IncludeIgnored: q.Get("includeIgnored") == "1" || q.Get("includeIgnored") == "true",
+		SortBy:         strings.TrimSpace(q.Get("sort")),
+		Offset:         offset,
+		Limit:          limit,
 	})
 	var hydrateIDs []string
 	for _, p := range res.Posts {
@@ -234,6 +249,35 @@ func (s *Server) viralRadarMarkRead(_ http.ResponseWriter, req *http.Request) (a
 	_ = decode(req, &body)
 	changed := r.MarkRead(strings.TrimSpace(body.PostID), strings.TrimSpace(body.AccountID), strings.TrimSpace(body.Platform))
 	return map[string]any{"ok": true, "changed": changed}, nil
+}
+
+// POST /api/viral/radar/posts/ignore (#861)
+func (s *Server) viralRadarIgnorePosts(_ http.ResponseWriter, req *http.Request) (any, error) {
+	r := s.viralRadar()
+	if r == nil {
+		return nil, bad("对标雷达服务尚未初始化")
+	}
+	var body struct {
+		IDs     []string `json:"ids"`
+		PostID  string   `json:"postId"`
+		Ignored *bool    `json:"ignored"`
+	}
+	if err := decode(req, &body); err != nil {
+		return nil, err
+	}
+	ids := body.IDs
+	if strings.TrimSpace(body.PostID) != "" {
+		ids = append(ids, strings.TrimSpace(body.PostID))
+	}
+	if len(ids) == 0 {
+		return nil, bad("请提供要操作的动态 ID")
+	}
+	ignored := true
+	if body.Ignored != nil {
+		ignored = *body.Ignored
+	}
+	changed := r.SetPostsIgnored(ids, ignored)
+	return map[string]any{"ok": true, "changed": changed, "ignored": ignored}, nil
 }
 
 func (s *Server) saveRadarPostToVault(ctx context.Context, post *viral.RadarPost, titleOvr, summaryOvr, rawTextOvr string) (viral.Item, bool, error) {

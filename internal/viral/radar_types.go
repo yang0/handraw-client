@@ -102,10 +102,23 @@ type RadarAccount struct {
 	LastCheckedAt      string `json:"lastCheckedAt,omitempty"`
 	NextCheckAt        string `json:"nextCheckAt,omitempty"`
 	PostCount          int    `json:"postCount,omitempty"`
-	UnreadCount        int    `json:"unreadCount,omitempty"`
-	BaselineEngagement int64  `json:"baselineEngagement,omitempty"` // median engagement across recent posts
-	CreatedAt          string `json:"createdAt"`
-	UpdatedAt          string `json:"updatedAt"`
+	UnreadCount        int      `json:"unreadCount,omitempty"`
+	BaselineEngagement int64    `json:"baselineEngagement,omitempty"` // median engagement across recent posts
+	LearnTags          []string `json:"learnTags,omitempty"`          // 学封面 | 学钩子 | 学选题 | 学变现 | 学分镜 (#864)
+	Notes              string   `json:"notes,omitempty"`              // creator notes / benchmark takeaways (#864)
+	IsSelf             bool     `json:"isSelf,omitempty"`             // user's own account for Topic Editor feedback (#864)
+	CreatedAt          string   `json:"createdAt"`
+	UpdatedAt          string   `json:"updatedAt"`
+}
+
+// AccountHealthStats aggregates per-account performance metrics for the Account Management workbench (#864).
+type AccountHealthStats struct {
+	OutlierCount  int     `json:"outlierCount"`
+	OutlierRate   float64 `json:"outlierRate"`
+	RisingCount   int     `json:"risingCount"`
+	AvgEngagement int64   `json:"avgEngagement"`
+	LatestPostAt  string  `json:"latestPostAt,omitempty"`
+	RecentTitles  []string `json:"recentTitles,omitempty"`
 }
 
 // RadarComment stores a top/hot comment captured during single-post deep full-content fetch (#518).
@@ -116,36 +129,48 @@ type RadarComment struct {
 	Time    string `json:"time,omitempty"`
 }
 
+// MetricSnapshot records one lightweight engagement observation for 24h growth velocity (#861).
+type MetricSnapshot struct {
+	At         string `json:"at"`
+	Engagement int64  `json:"engagement"`
+	Likes      int64  `json:"likes,omitempty"`
+	Views      int64  `json:"views,omitempty"`
+}
+
 // RadarPost is one newly discovered piece of content from a tracked benchmark creator.
 type RadarPost struct {
-	ID              string         `json:"id"`           // deterministic canonical id (e.g. dy:74..., xhs:67..., bili:BV..., yt:dQw...)
-	CanonicalKey    string         `json:"canonicalKey"` // matches ViralItem.CanonicalKey for dedup when saving to vault
-	AccountID       string         `json:"accountId"`
-	Platform        string         `json:"platform"`
-	AuthorName      string         `json:"authorName"`
-	AuthorHandle    string         `json:"authorHandle,omitempty"`
-	AuthorAvatar    string         `json:"authorAvatar,omitempty"`
-	Group           string         `json:"group,omitempty"`
-	ContentType     string         `json:"contentType"` // video | note | article | gallery
-	Title           string         `json:"title"`
-	Summary         string         `json:"summary,omitempty"`
-	FullText        string         `json:"fullText,omitempty"`  // complete untruncated post/article body for local reading
-	SourceURL       string         `json:"sourceUrl"`
-	CoverURL        string         `json:"coverUrl,omitempty"`
-	VideoURL        string         `json:"videoUrl,omitempty"`  // direct playable MP4/stream URL captured by deep fetch (#521)
-	MediaURLs       []string       `json:"mediaUrls,omitempty"` // all attached images (e.g. XHS/X/WeChat full gallery)
-	Tags            []string       `json:"tags,omitempty"`      // hashtags / topics captured by deep fetch
-	TopComments     []RadarComment `json:"topComments,omitempty"`
-	CoverWidth      int            `json:"coverWidth,omitempty"`
-	CoverHeight     int            `json:"coverHeight,omitempty"`
-	PublishedAt     string         `json:"publishedAt,omitempty"`
-	FetchedAt       string         `json:"fetchedAt"`
-	FullFetchedAt   string         `json:"fullFetchedAt,omitempty"` // set when single-post deep fetch completed
-	Metrics         Metrics        `json:"metrics"`
-	EngagementScore int64          `json:"engagementScore,omitempty"`
-	OutlierRatio    float64        `json:"outlierRatio,omitempty"` // >= 2.0 highlights breakout hits vs creator's median
-	IsRead          bool           `json:"isRead"`
-	SavedViralID    string         `json:"savedViralId,omitempty"`
+	ID              string           `json:"id"`           // deterministic canonical id (e.g. dy:74..., xhs:67..., bili:BV..., yt:dQw...)
+	CanonicalKey    string           `json:"canonicalKey"` // matches ViralItem.CanonicalKey for dedup when saving to vault
+	AccountID       string           `json:"accountId"`
+	Platform        string           `json:"platform"`
+	AuthorName      string           `json:"authorName"`
+	AuthorHandle    string           `json:"authorHandle,omitempty"`
+	AuthorAvatar    string           `json:"authorAvatar,omitempty"`
+	Group           string           `json:"group,omitempty"`
+	ContentType     string           `json:"contentType"` // video | note | article | gallery
+	Title           string           `json:"title"`
+	Summary         string           `json:"summary,omitempty"`
+	FullText        string           `json:"fullText,omitempty"`  // complete untruncated post/article body for local reading
+	SourceURL       string           `json:"sourceUrl"`
+	CoverURL        string           `json:"coverUrl,omitempty"`
+	VideoURL        string           `json:"videoUrl,omitempty"`  // direct playable MP4/stream URL captured by deep fetch (#521)
+	MediaURLs       []string         `json:"mediaUrls,omitempty"` // all attached images (e.g. XHS/X/WeChat full gallery)
+	Tags            []string         `json:"tags,omitempty"`      // hashtags / topics captured by deep fetch
+	TopComments     []RadarComment   `json:"topComments,omitempty"`
+	CoverWidth      int              `json:"coverWidth,omitempty"`
+	CoverHeight     int              `json:"coverHeight,omitempty"`
+	PublishedAt     string           `json:"publishedAt,omitempty"`
+	FetchedAt       string           `json:"fetchedAt"`
+	FullFetchedAt   string           `json:"fullFetchedAt,omitempty"` // set when single-post deep fetch completed
+	Metrics         Metrics          `json:"metrics"`
+	MetricSnapshots []MetricSnapshot `json:"metricSnapshots,omitempty"`
+	EngagementScore int64            `json:"engagementScore,omitempty"`
+	Growth24h       int64            `json:"growth24h,omitempty"`
+	IsRising        bool             `json:"isRising,omitempty"`
+	IsIgnored       bool             `json:"isIgnored,omitempty"`
+	OutlierRatio    float64          `json:"outlierRatio,omitempty"` // >= 2.0 highlights breakout hits vs creator's median
+	IsRead          bool             `json:"isRead"`
+	SavedViralID    string           `json:"savedViralId,omitempty"`
 }
 
 // RadarPlatformPolicy defines per-platform polling cadence and anti-risk guardrails.
@@ -344,24 +369,26 @@ type RadarSettings struct {
 	XhsMaxPerDay       int                            `json:"xhsMaxPerDay"`       // legacy mirror of platforms.xiaohongshu.maxPerDay
 	QuietHoursEnabled  bool                           `json:"quietHoursEnabled"`  // legacy global quiet hours toggle
 	Platforms          map[string]RadarPlatformPolicy `json:"platforms,omitempty"`
-	RetentionDays      int                            `json:"retentionDays"`      // auto-prune radar posts older than N days; default 30
-	MaxPostsPerAccount int                            `json:"maxPostsPerAccount"` // cap retained posts per creator; default 60
-	CoverCacheMaxMB    int                            `json:"coverCacheMaxMB"`    // disk budget for cache/viral-covers; default 250
+	RetentionDays         int                            `json:"retentionDays"`      // auto-prune radar posts older than N days; default 30
+	MaxPostsPerAccount    int                            `json:"maxPostsPerAccount"` // cap retained posts per creator; default 60
+	CoverCacheMaxMB       int                            `json:"coverCacheMaxMB"`    // disk budget for cache/viral-covers; default 250
+	DailyCloudBudgetCents int                            `json:"dailyCloudBudgetCents"`
 }
 
 // DefaultRadarSettings returns balanced defaults for silent polling, per-platform safety, and history governance.
 func DefaultRadarSettings() RadarSettings {
 	return RadarSettings{
-		AutoEnabled:        true,
-		IntervalMinutes:    120,
-		XhsIntervalMinutes: 360,
-		XhsMaxPerHour:      4,
-		XhsMaxPerDay:       24,
-		QuietHoursEnabled:  true,
-		Platforms:          DefaultPlatformPolicies(),
-		RetentionDays:      30,
-		MaxPostsPerAccount: 60,
-		CoverCacheMaxMB:    250,
+		AutoEnabled:           true,
+		IntervalMinutes:       120,
+		XhsIntervalMinutes:    360,
+		XhsMaxPerHour:         4,
+		XhsMaxPerDay:          24,
+		QuietHoursEnabled:     true,
+		Platforms:             DefaultPlatformPolicies(),
+		RetentionDays:         30,
+		MaxPostsPerAccount:    60,
+		CoverCacheMaxMB:       250,
+		DailyCloudBudgetCents: 500,
 	}
 }
 
@@ -468,6 +495,12 @@ func (s RadarSettings) Normalize() RadarSettings {
 	}
 	if out.CoverCacheMaxMB > 2048 {
 		out.CoverCacheMaxMB = 2048
+	}
+	if out.DailyCloudBudgetCents < 0 {
+		out.DailyCloudBudgetCents = 0
+	}
+	if out.DailyCloudBudgetCents > 100000 {
+		out.DailyCloudBudgetCents = 100000
 	}
 	return out
 }

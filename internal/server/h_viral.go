@@ -507,6 +507,55 @@ func (s *Server) viralVideoProxy(w http.ResponseWriter, r *http.Request) {
 
 // ---------- Vault CRUD & Clip Endpoints ----------
 
+type transcriptSearchHit struct {
+	StartMs int    `json:"startMs"`
+	Snippet string `json:"snippet"`
+}
+
+func findTranscriptMatch(tr *viral.Transcript, queryLower string) *transcriptSearchHit {
+	if tr == nil || queryLower == "" {
+		return nil
+	}
+	makeSnippet := func(src string) string {
+		clean := strings.Join(strings.Fields(strings.TrimSpace(src)), " ")
+		if clean == "" {
+			return ""
+		}
+		low := strings.ToLower(clean)
+		pos := strings.Index(low, queryLower)
+		if pos < 0 {
+			return ""
+		}
+		prefixRunes := []rune(clean[:pos])
+		matchLen := len([]rune(queryLower))
+		allRunes := []rune(clean)
+		start := max(0, len(prefixRunes)-22)
+		end := min(len(allRunes), len(prefixRunes)+matchLen+30)
+		snip := string(allRunes[start:end])
+		if start > 0 {
+			snip = "…" + snip
+		}
+		if end < len(allRunes) {
+			snip += "…"
+		}
+		return snip
+	}
+	for _, seg := range tr.Segments {
+		if strings.Contains(strings.ToLower(seg.Text), queryLower) {
+			return &transcriptSearchHit{
+				StartMs: seg.StartMs,
+				Snippet: makeSnippet(seg.Text),
+			}
+		}
+	}
+	for _, candidate := range []string{tr.CleanScript, tr.RawText, tr.Hook, strings.Join(tr.KeyPoints, " · ")} {
+		if snip := makeSnippet(candidate); snip != "" {
+			return &transcriptSearchHit{StartMs: 0, Snippet: snip}
+		}
+	}
+	return nil
+}
+
 func (s *Server) viralList(_ http.ResponseWriter, r *http.Request) (any, error) {
 	q := r.URL.Query()
 	platform := strings.ToLower(strings.TrimSpace(q.Get("platform")))
@@ -515,18 +564,48 @@ func (s *Server) viralList(_ http.ResponseWriter, r *http.Request) (any, error) 
 	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
 	sortBy := strings.ToLower(strings.TrimSpace(q.Get("sort")))
 	favOnly := q.Get("favorite") == "1" || q.Get("favorite") == "true"
+	digestFilter := strings.ToLower(strings.TrimSpace(q.Get("digestStatus")))
 
 	all := s.loadAllViralItems()
 	platformCounts := map[string]int{}
 	foldersMap := map[string]int{}
+	digestStats := map[string]int{
+		"total":       len(all),
+		"digested":    0,
+		"reused":      0,
+		"evergreen":   0,
+		"archived":    0,
+		"analyzed":    0,
+		"unorganized": 0,
+	}
 	for _, it := range all {
 		platformCounts[it.Platform]++
 		if it.Folder != "" {
 			foldersMap[it.Folder]++
+		} else {
+			digestStats["unorganized"]++
+		}
+		hasAna := it.Analysis != nil && (it.Analysis.HookFormula != "" || it.Analysis.WhyItWorked != "")
+		if hasAna {
+			digestStats["analyzed"]++
+		}
+		ds := strings.ToLower(strings.TrimSpace(it.DigestStatus))
+		if ds == "reused" || len(it.UsedInRefs) > 0 {
+			digestStats["reused"]++
+			digestStats["digested"]++
+		} else if ds == "evergreen" {
+			digestStats["evergreen"]++
+			digestStats["digested"]++
+		} else if ds == "archived" {
+			digestStats["archived"]++
+			digestStats["digested"]++
+		} else if hasAna || strings.TrimSpace(it.ReuseSummary) != "" {
+			digestStats["digested"]++
 		}
 	}
 
 	filtered := make([]viral.Item, 0, len(all))
+	transcriptMatches := map[string]transcriptSearchHit{}
 	for _, it := range all {
 		if platform != "" && platform != "all" && it.Platform != platform {
 			continue
@@ -540,10 +619,47 @@ func (s *Server) viralList(_ http.ResponseWriter, r *http.Request) (any, error) 
 		if favOnly && !it.Favorite {
 			continue
 		}
+		if digestFilter != "" && digestFilter != "all" {
+			ds := strings.ToLower(strings.TrimSpace(it.DigestStatus))
+			switch digestFilter {
+			case "undigested":
+				if ds == "reused" || ds == "evergreen" || ds == "archived" || len(it.UsedInRefs) > 0 {
+					continue
+				}
+			case "reused":
+				if ds != "reused" && len(it.UsedInRefs) == 0 {
+					continue
+				}
+			default:
+				if ds != digestFilter {
+					continue
+				}
+			}
+		}
 		if search != "" {
-			hay := strings.ToLower(it.Title + " " + it.Summary + " " + it.RawText + " " + it.AuthorName + " " + it.Notes + " " + strings.Join(it.Tags, " "))
+			var extra strings.Builder
+			if it.Transcript != nil {
+				extra.WriteString(" ")
+				extra.WriteString(it.Transcript.RawText)
+				extra.WriteString(" ")
+				extra.WriteString(it.Transcript.CleanScript)
+				extra.WriteString(" ")
+				extra.WriteString(it.Transcript.Hook)
+				if len(it.Transcript.KeyPoints) > 0 {
+					extra.WriteString(" ")
+					extra.WriteString(strings.Join(it.Transcript.KeyPoints, " "))
+				}
+			}
+			for _, cm := range it.TopComments {
+				extra.WriteString(" ")
+				extra.WriteString(cm.Content)
+			}
+			hay := strings.ToLower(it.Title + " " + it.Summary + " " + it.RawText + " " + it.AuthorName + " " + it.Notes + " " + strings.Join(it.Tags, " ") + extra.String())
 			if !strings.Contains(hay, search) {
 				continue
+			}
+			if hit := findTranscriptMatch(it.Transcript, search); hit != nil {
+				transcriptMatches[it.ID] = *hit
 			}
 		}
 		filtered = append(filtered, it)
@@ -575,13 +691,19 @@ func (s *Server) viralList(_ http.ResponseWriter, r *http.Request) (any, error) 
 	}
 	sort.Strings(folders)
 
-	return map[string]any{
+	out := map[string]any{
 		"items":          filtered,
 		"total":          len(all),
 		"filteredTotal":  len(filtered),
 		"platformCounts": platformCounts,
 		"folders":        folders,
-	}, nil
+		"folderCounts":   foldersMap,
+		"digestStats":    digestStats,
+	}
+	if len(transcriptMatches) > 0 {
+		out["transcriptMatches"] = transcriptMatches
+	}
+	return out, nil
 }
 
 type viralUpsertReq struct {
@@ -1279,14 +1401,52 @@ func (s *Server) viralPatch(_ http.ResponseWriter, r *http.Request) (any, error)
 		Category     *string         `json:"category"`
 		Folder       *string         `json:"folder"`
 		Tags         *[]string       `json:"tags"`
-		Notes        *string         `json:"notes"`
-		Favorite     *bool           `json:"favorite"`
-		Metrics      *viral.Metrics        `json:"metrics"`
-		Analysis     *viral.Analysis       `json:"analysis"`
-		TopComments  *[]viral.RadarComment `json:"topComments"`
+		Notes            *string               `json:"notes"`
+		Favorite         *bool                 `json:"favorite"`
+		DigestStatus     *string               `json:"digestStatus"`
+		ReuseSummary     *string               `json:"reuseSummary"`
+		StructureTag     *string               `json:"structureTag"`
+		AppendUsedInRef  *string               `json:"appendUsedInRef"`
+		LastResurfacedAt *string               `json:"lastResurfacedAt"`
+		Metrics          *viral.Metrics        `json:"metrics"`
+		Analysis         *viral.Analysis       `json:"analysis"`
+		TopComments      *[]viral.RadarComment `json:"topComments"`
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
+	}
+	if req.DigestStatus != nil {
+		ds := strings.ToLower(strings.TrimSpace(*req.DigestStatus))
+		if ds == "" || ds == "evergreen" || ds == "reused" || ds == "archived" {
+			it.DigestStatus = ds
+		}
+	}
+	if req.ReuseSummary != nil {
+		it.ReuseSummary = strings.TrimSpace(*req.ReuseSummary)
+	}
+	if req.StructureTag != nil {
+		it.StructureTag = strings.TrimSpace(*req.StructureTag)
+	}
+	if req.AppendUsedInRef != nil {
+		ref := strings.TrimSpace(*req.AppendUsedInRef)
+		if ref != "" {
+			exists := false
+			for _, old := range it.UsedInRefs {
+				if old == ref {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				it.UsedInRefs = append(it.UsedInRefs, ref)
+			}
+			if it.DigestStatus == "" || it.DigestStatus == "evergreen" {
+				it.DigestStatus = "reused"
+			}
+		}
+	}
+	if req.LastResurfacedAt != nil {
+		it.LastResurfacedAt = strings.TrimSpace(*req.LastResurfacedAt)
 	}
 	if req.Title != nil {
 		it.Title = strings.TrimSpace(*req.Title)
@@ -1725,6 +1885,18 @@ func (s *Server) viralAnalyze(_ http.ResponseWriter, r *http.Request) (any, erro
 		}
 	}
 
+	commentSchema := ""
+	if len(it.TopComments) > 0 {
+		commentSchema = `,
+  "commentInsights": {
+    "questions": ["高频提问（观众没看懂什么，严格依据评论原文提炼，最多4条，无则留空数组）"],
+    "complaints": ["吐槽抱怨（真实情绪与痛点，最多4条，无则留空数组）"],
+    "toolRequests": ["求推荐/求模板/求链接（强需求/变现信号，最多4条，无则留空数组）"],
+    "moreRequests": ["催更/想要更多（适合做续集或系列化的需求，最多4条，无则留空数组）"],
+    "angles": ["基于以上评论区未满足需求提炼的3-4个差异化二创选题切角（每条一句话，可直接拿来做选题）"]
+  }`
+	}
+
 	promptText := fmt.Sprintf(`你是一位资深的跨平台爆款内容拆解编辑。请拆解以下爆款素材的传播基因，并严格输出一个 JSON 对象（不要输出 Markdown 代码块）：
 {
   "hookFormula": "一句话提炼标题/前3秒钩子公式（可套用模板）",
@@ -1732,7 +1904,7 @@ func (s *Server) viralAnalyze(_ http.ResponseWriter, r *http.Request) (any, erro
   "structure": ["第1步：开头钩子...", "第2步：核心干货/反转...", "第3步：收尾互动..."],
   "visualStyleNotes": "封面/配图的构图、配色、大字排版与视觉抓手建议",
   "recommendedStyles": ["推荐适合手绘风复刻的视觉风格关键词或画风编号，2-3个"],
-  "titleTemplates": ["可直接套用到其他选题的3个爆款标题公式"]
+  "titleTemplates": ["可直接套用到其他选题的3个爆款标题公式"]%s
 }
 
 素材信息：
@@ -1741,6 +1913,7 @@ func (s *Server) viralAnalyze(_ http.ResponseWriter, r *http.Request) (any, erro
 - 作者：%s
 - 互动数据：浏览 %d / 点赞 %d / 收藏 %d / 评论 %d / 转发 %d
 - 简介与正文：%s%s`,
+		commentSchema,
 		it.Platform, it.ContentType, it.Title, it.AuthorName,
 		it.Metrics.Views, it.Metrics.Likes, it.Metrics.Collects, it.Metrics.Comments, it.Metrics.Shares,
 		firstNRunes(firstStr(it.RawText, it.Summary), 2500),
@@ -1778,6 +1951,9 @@ func (s *Server) viralAnalyze(_ http.ResponseWriter, r *http.Request) (any, erro
 	}
 	if it.Analysis != nil && len(it.Analysis.RemixPages) > 0 && len(parsed.RemixPages) == 0 {
 		parsed.RemixPages = it.Analysis.RemixPages
+	}
+	if it.Analysis != nil && it.Analysis.CommentInsights != nil && parsed.CommentInsights == nil && len(it.TopComments) == 0 {
+		parsed.CommentInsights = it.Analysis.CommentInsights
 	}
 	parsed.AnalyzedAt = time.Now().UTC().Format(time.RFC3339)
 	parsed.Model = firstStr(req.ModelRef, "auto")

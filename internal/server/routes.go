@@ -538,6 +538,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/topic-editors/{id}/samples", s.h(s.topicEditorSamplesAdd))
 	m.HandleFunc("POST /api/topic-editors/{id}/samples/batch-import", s.h(s.topicEditorSamplesBatchImport))
 	m.HandleFunc("POST /api/topic-editors/{id}/samples/ai-recommend", s.h(s.topicEditorSamplesAIRecommend))
+	m.HandleFunc("PATCH /api/topic-editors/{id}/samples/{sid}", s.h(s.topicEditorSamplesPatch))
 	m.HandleFunc("DELETE /api/topic-editors/{id}/samples/{sid}", s.h(s.topicEditorSamplesDelete))
 	m.HandleFunc("POST /api/topic-editors/{id}/compile", s.h(s.topicEditorCompile))
 	m.HandleFunc("POST /api/topic-editors/{id}/ai-tune", s.h(s.topicEditorAITune))
