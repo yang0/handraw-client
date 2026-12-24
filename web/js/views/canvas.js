@@ -1,7 +1,7 @@
 import { chapterLook, includedInChapter } from "./asset-looks.js";
 import { chapterNarrator, chapterStyle, connectChapterMovie } from "./chapter-movie.js";
 import { comicEpisode, prepareComicAssets } from "./novel-comic.js";
-import { SAVE_SHORTCUT_HINT, api, bindLocalImgFallback, bindRemoteImgRetry, clear, cloneData, closeModal, copyText, el, hasOwn, isMainModalOpen, localImg, money, onEvent, packImg, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, bindLocalImgFallback, bindRemoteImgRetry, clear, cloneData, closeModal, copyText, el, hasOwn, inkFeedback, isMainModalOpen, localImg, money, onEvent, packImg, pulseAnchor, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import {
   findLockedPaidAssets,
@@ -1971,7 +1971,7 @@ export async function renderCanvas(host, ctx, params = {}) {
               }
               syncRecentBtnLabel();
               renderRecentMenu();
-              toast(`已删除画布「${name}」`);
+              pulseAnchor(null, "muted");
             } catch (err) {
               toast(err?.message || "删除画布失败");
             } finally {
@@ -2050,7 +2050,7 @@ export async function renderCanvas(host, ctx, params = {}) {
               }
               closeModal();
               renderRecentMenu();
-              toast(`已重命名为「${nextName}」`);
+              pulseAnchor();
             } catch (err) {
               toast(err?.message || "重命名失败");
             }
@@ -2141,7 +2141,7 @@ export async function renderCanvas(host, ctx, params = {}) {
 
       if (recentWrap.classList.contains("is-open")) renderRecentMenu();
       if (!silentToast) {
-        toast(`已切换项目：${activeProjectName()}`);
+        pulseAnchor();
       }
       return true;
     } catch (err) {
@@ -2193,7 +2193,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         }
       }
       if (recentWrap.classList.contains("is-open")) renderRecentMenu();
-      toast(`已从列表移出「${projItem.name || projItem.dir}」（本地文件已保留）`);
+      pulseAnchor(null, "muted");
     } catch (err) {
       toast(err?.message || "移出项目目录失败");
     }
@@ -2363,7 +2363,7 @@ export async function renderCanvas(host, ctx, params = {}) {
                 renderWorkspace();
                 hydrateLoadedCanvasRuntime();
                 setTimeout(fitView, 20);
-                toast(`已打开画布「${r.doc.name || d.id}」`);
+                pulseAnchor();
               }
             } catch (err) { toast(err.message || "打开画布失败"); }
           },
@@ -2595,7 +2595,7 @@ export async function renderCanvas(host, ctx, params = {}) {
             }
             recordEdit(true);
             updateStatusAndSummaries();
-            toast(`已将「${rn.title || "参考图"}」连向下游节点`);
+            pulseAnchor();
           },
         });
       }
@@ -2647,7 +2647,7 @@ export async function renderCanvas(host, ctx, params = {}) {
             }
             recordEdit(true);
             updateStatusAndSummaries();
-            toast(`已将「${pn.title || "出图参数"}」连向下游`);
+            pulseAnchor();
           },
         });
       }
@@ -2665,7 +2665,7 @@ export async function renderCanvas(host, ctx, params = {}) {
             pn.mode = "zip";
             recordEdit(true);
             updateStatusAndSummaries();
-            toast("已切换为「按顺序一一配对」");
+            pulseAnchor();
           },
         });
       }
@@ -2726,7 +2726,7 @@ export async function renderCanvas(host, ctx, params = {}) {
               on.repeat = 1;
               recordEdit(true);
               updateStatusAndSummaries();
-              toast("已将「每题重复」重置为 1");
+              pulseAnchor();
             },
           });
         }
@@ -2754,7 +2754,7 @@ export async function renderCanvas(host, ctx, params = {}) {
   function openCanvasHealthModal() {
     const issues = diagnoseCanvasGraph();
     if (!issues.length) {
-      toast("✓ 当前工作流结构健康，可直接运行生成");
+      inkFeedback("流程健康", { tone: "seal" });
       return;
     }
     const list = el("div", { class: "col", style: { gap: "8px", maxHeight: "52vh", overflowY: "auto" } });
@@ -3158,7 +3158,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       wheelMode = wheelMode === "pan" ? "zoom" : "pan";
       try { localStorage.setItem(WHEEL_MODE_KEY, wheelMode); } catch {}
       syncWheelModeBtn();
-      toast(wheelMode === "pan" ? "滚轮已切换为「平移画布」（Ctrl+滚轮缩放）" : "滚轮已切换为「直接缩放」（以光标为中心）");
+      inkFeedback(wheelMode === "pan" ? "滚轮：平移画布" : "滚轮：直接缩放", { icon: "none" });
     },
   });
   function syncWheelModeBtn() {
@@ -3638,7 +3638,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.activePanel = "";
     recordEdit(true);
     setTimeout(fitView, 20);
-    toast("已进入自由搭建画布，可随时拖放节点或点击上方 ✨ AI 助手");
+    pulseAnchor();
   }
 
   const canvasArchitect = createCanvasArchitectController({
@@ -3800,7 +3800,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     });
     recordEdit(true);
     setTimeout(fitView, 20);
-    toast("已按流程层级自动整理排布");
+    inkFeedback("已自动整理排布", { icon: "spark" });
   }
 
   // Global dismiss & keyboard shortcuts
@@ -3893,7 +3893,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
     state.selectedId = id;
     recordEdit(true);
-    toast(`已创建参考图节点并连入流程，可选择每张图的作用`);
+    pulseAnchor();
   }
 
   const unbindPaste = bindPageImagePaste(root, (files) => createReferenceNodeFromFiles(files, null));
@@ -4546,7 +4546,7 @@ export async function renderCanvas(host, ctx, params = {}) {
           const text = promptTa.value.trim();
           if (!text) { toast("提示词为空"); return; }
           await copyText(text);
-          toast("已复制提示词");
+          inkFeedback("已复制提示词", { icon: "copy" });
         },
       }, "📋 复制提示词"),
       retryBtn,
@@ -4781,7 +4781,7 @@ export async function renderCanvas(host, ctx, params = {}) {
           paramsNode.fieldOrder = Array.from(order);
           closeModal();
           recordEdit(true);
-          toast(`已套用配方：${rec.name || s1}`);
+          pulseAnchor();
         },
       },
       el("div", { class: "row", style: { gap: "10px", minWidth: "0" } },
@@ -5787,7 +5787,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.selectedId = id;
     if (state.view === "guided") state.view = "free";
     recordEdit(true);
-    toast("已将成品图转为新的「参考图」节点，可继续连线迭代创作");
+    inkFeedback("已转为参考图节点");
   }
 
   // ==================== Parameter Field Editor ====================
@@ -6037,7 +6037,7 @@ export async function renderCanvas(host, ctx, params = {}) {
                 syncTaHeight();
                 recordEdit(false);
                 closeModal();
-                toast("已更新画面文字");
+                pulseAnchor();
               },
             }, "保存并关闭"),
           ], { className: "modal-canvas-longtext" });
@@ -6097,7 +6097,7 @@ export async function renderCanvas(host, ctx, params = {}) {
                 const modesArr = Array.isArray(node.fields.mode) ? node.fields.mode : [];
                 modesArr[idx] = "pure-image";
                 node.fields.mode = modesArr;
-                toast("已选中 Logo 设计图型，已强制切换为纯图模式");
+                inkFeedback("Logo 图型已切纯图", { icon: "spark" });
               }
               if (isComicStoryboardLayout(picked, catalog?.layouts)) {
                 if (node.comicNarration === undefined) node.comicNarration = true;
@@ -6157,7 +6157,7 @@ export async function renderCanvas(host, ctx, params = {}) {
             onClick: () => {
               if (logoActive && mv !== "pure-image") {
                 values[idx] = "pure-image";
-                toast("Logo 设计图型强制使用纯图模式");
+                inkFeedback("Logo 图型已切纯图", { icon: "spark" });
                 recordEdit(true);
                 return;
               }
@@ -6410,7 +6410,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.graph.nodes.push(copy);
     state.selectedId = copy.id;
     recordEdit(true);
-    toast("已复制节点");
+    inkFeedback("已复制节点", { icon: "copy" });
   }
 
   function renderNodeCard(node, guidedMode = false) {
@@ -7355,7 +7355,7 @@ export async function renderCanvas(host, ctx, params = {}) {
                 onClick: () => {
                   const next = curStage1Mode === "auto" ? "confirm" : "auto";
                   writeStage1GateMode(next);
-                  toast(next === "auto" ? "已切换：角色定妆完成后自动锁定并直跑下游" : "已切换：角色定妆完成后先弹窗确认选图，再自动续跑下游");
+                  pulseAnchor();
                   renderWorkspace();
                 },
               }, curStage1Mode === "auto" ? "⚡ 全自动直跑" : "⏸ 定妆后确认")
@@ -7705,7 +7705,7 @@ export async function renderCanvas(host, ctx, params = {}) {
             const contentText = String(res.content || "").trim();
             const tagLine = tags.map((tg) => `#${String(tg).replace(/^#+/, "")}`).join(" ");
             const full = [headLine, contentText, tagLine].filter(Boolean).join("\n\n");
-            copyTextToClipboard(full).then(() => toast("已复制完整笔记（标题 + 正文 + 话题标签）"));
+            copyTextToClipboard(full).then(() => inkFeedback("已复制完整笔记", { icon: "copy" }));
           },
         }, "📋 复制完整笔记");
 
@@ -8025,19 +8025,19 @@ export async function renderCanvas(host, ctx, params = {}) {
       if (mode === "append") {
         const has = cur.some((v) => String(typeof v === "object" && v ? v.style1 : v).trim().toUpperCase() === key);
         if (has) {
-          toast(`「${label}」已在当前画风方案中`);
+          inkFeedback("已在画风方案中", { tone: "muted", icon: "none" });
           return;
         }
         target.fields.style1 = [...cur.filter(Boolean), styleId];
         recordEdit(true);
         if (state.activePanel === "assistant") renderDrawer();
-        toast(`已追加对比画风：${label}（共 ${target.fields.style1.length} 种画风）`);
+        pulseAnchor();
         return;
       }
       target.fields.style1 = [styleId];
       recordEdit(true);
       if (state.activePanel === "assistant") renderDrawer();
-      toast(`已应用推荐画风：${label}`);
+      pulseAnchor();
       return;
     }
 
@@ -8046,19 +8046,19 @@ export async function renderCanvas(host, ctx, params = {}) {
       if (mode === "append") {
         const has = cur.some((v) => String(typeof v === "object" && v ? v.style1 : v).trim().toUpperCase() === key);
         if (has) {
-          toast(`「${label}」已在当前画风方案中`);
+          inkFeedback("已在画风方案中", { tone: "muted", icon: "none" });
           return;
         }
         target.values = [...cur.filter(Boolean), styleId];
         recordEdit(true);
         if (state.activePanel === "assistant") renderDrawer();
-        toast(`已追加对比画风：${label}（共 ${target.values.length} 种画风）`);
+        pulseAnchor();
         return;
       }
       target.values = [styleId];
       recordEdit(true);
       if (state.activePanel === "assistant") renderDrawer();
-      toast(`已应用推荐画风：${label}`);
+      pulseAnchor();
     }
   }
 
@@ -8693,7 +8693,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         renderWorkspace();
         hydrateLoadedCanvasRuntime();
         setTimeout(fitView, 20);
-        toast(`已切换至「${r.doc.name || cleanId}」`);
+        pulseAnchor();
         return true;
       }
     } catch (err) {
@@ -9219,7 +9219,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         if (projectState.active) projectState.active.canvasCount = docs.length;
         syncRecentBtnLabel();
         updateStatusAndSummaries();
-        if (!silent) toast("画布已保存到本地");
+        if (!silent) inkFeedback("已保存画布", { tone: "seal" });
         else if (auto && saveDot) {
           saveDot.title = "已自动保存";
           saveDot.setAttribute("aria-label", "已自动保存");
@@ -9281,7 +9281,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         } catch {}
       }
       if (showToast) {
-        toast(`已为画布起名：「${shortTitle}」`);
+        pulseAnchor();
       }
       return res;
     } catch {
@@ -10170,7 +10170,7 @@ export async function renderCanvas(host, ctx, params = {}) {
             closeModal();
             recordEdit(true);
             setTimeout(fitView, 20);
-            toast("已套用模板：" + tpl.name);
+            pulseAnchor();
           },
         }, "套用模板")
       );

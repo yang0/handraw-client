@@ -305,8 +305,8 @@ func isCoverSlide(sl BatchSlidePlan, idx int) bool {
 // For legacy batches saved before #307 that separated Theme and Text, it
 // preserves both without losing copy.
 func slideUnifiedTheme(sl BatchSlidePlan) string {
-	theme := strings.TrimSpace(sl.Theme)
-	text := strings.TrimSpace(sl.Text)
+	theme := trimOuterBlankLines(sl.Theme)
+	text := trimOuterBlankLines(sl.Text)
 	if theme == "" {
 		return text
 	}

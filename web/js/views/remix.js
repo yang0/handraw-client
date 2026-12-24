@@ -1,4 +1,4 @@
-import { SAVE_SHORTCUT_HINT, api, el, clear, localImg, registerSaveShortcut, toast, openURL, viralVideoSrc } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, el, clear, inkFeedback, localImg, pulseAnchor, registerSaveShortcut, toast, openURL, viralVideoSrc } from "../api.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { bindPageImagePaste, importTempReferenceFile } from "./ref-picker.js";
@@ -376,7 +376,7 @@ export async function renderRemix(root,ctx,params={}) {
       const res = await api("POST", "/api/viral", payload);
       d.savedViralId = res?.item?.id || d.savedViralId || "saved";
       if (saveViralBtn) saveViralBtn.textContent = d.plan ? "✓ 已更新到爆款库" : "✓ 已收藏到爆款库";
-      if (!silent) toast(d.plan ? "✓ 已连同原图、社媒数据与读图方案收藏到爆款库" : "✓ 已将原图、描述与社媒数据收藏到爆款库");
+      if (!silent) inkFeedback("已收藏到爆款库", { icon: "heart", tone: "seal" });
       return true;
     } catch (e) {
       if (saveViralBtn) saveViralBtn.textContent = "🔥 收藏到爆款库";
@@ -719,7 +719,7 @@ export async function renderRemix(root,ctx,params={}) {
           void shutterFlash.offsetWidth;
           shutterFlash.classList.add("is-flash");
           await captureFrameFromVideo(videoEl, ts);
-          toast(`📸 已截取 ${ts} 帧并自动勾选用于读图`);
+          inkFeedback(`已截取 ${ts} 帧`);
         } catch (err) {
           toast(err?.message || "截帧失败，请确认视频已加载出画面");
         } finally {
@@ -892,7 +892,7 @@ export async function renderRemix(root,ctx,params={}) {
     checked: getAutoSaveViralPref(),
     onChange: (e) => {
       setAutoSaveViralPref(Boolean(e.target.checked));
-      toast(e.target.checked ? "已开启：复刻读图或确认时自动顺便收藏到爆款库" : "已关闭复刻自动收藏");
+      pulseAnchor(null, e.target.checked ? "ink" : "muted");
     },
   });
 

@@ -1,7 +1,7 @@
 import { scriptDialogue } from "./dialogue-status.js";
 import { createChapterRefresh } from "./chapter-refresh.js";
 import { chapterVoiceList } from "./chapter-movie.js";
-import { api, clear, closeModal, confirmModal, copyText, el, getToken, localImg, registerSaveShortcut, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
+import { api, clear, closeModal, confirmModal, copyText, el, getToken, inkFeedback, localImg, pulseAnchor, registerSaveShortcut, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
 import { preflightGeneratePermissions } from "../economy.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -1787,7 +1787,7 @@ export function createNovelPromoController({
     if (typeof autoSaveExecutedCanvas === "function") {
       void autoSaveExecutedCanvas({ reason: "bible_clear_chapter", triggerAIName: false });
     }
-    toast("🧹 已清空当前章节全部角色、道具与场景设定");
+    pulseAnchor(null, "muted");
   }
 
   // Permanent delete: removes asset from current node, local snapshots, NovelProject Vault &
@@ -1870,7 +1870,7 @@ export function createNovelPromoController({
     if (typeof autoSaveExecutedCanvas === "function") {
       void autoSaveExecutedCanvas({ reason: "bible_delete", triggerAIName: false });
     }
-    toast(`🗑️ 已彻底删除「${itemName || "设定项"}」（已同步从本书设定库移除，不会再次出现）`);
+    pulseAnchor(null, "muted");
   }
 
   async function unbindBibleAssetRef(bibleNode, kind, item, { lookId = "", onDone = null } = {}) {
@@ -1998,7 +1998,7 @@ export function createNovelPromoController({
     const styleLabel = styleObj ? `${cleanStyle} · ${resourceName(styleObj)}` : cleanStyle;
 
     if (clearRefs) {
-      toast(`🎨 已切换统一画风为「${styleLabel}」并清空旧画风定妆图${clearBatch ? "与旧成片绑定" : ""}，可直接按新画风重做！`);
+      inkFeedback(`已切换画风 · ${styleLabel}`, { tone: "seal" });
       if (autoRedrawChapter && bibleNode) {
         const toDraw = collectAllBibleEntries(bibleNode).filter(({ kind, item }) => item.name || getAssetDescText(kind, item));
         if (toDraw.length > 0) {
@@ -2006,7 +2006,7 @@ export function createNovelPromoController({
         }
       }
     } else {
-      toast(`🎨 已切换统一画风为「${styleLabel}」（已同步保存至本书设定库）`);
+      inkFeedback(`已切换画风 · ${styleLabel}`, { tone: "seal" });
     }
     return clearedLocal;
   }
@@ -2160,7 +2160,7 @@ export function createNovelPromoController({
     recordEdit(false);
     if (activeBibleStudio) activeBibleStudio.paintAll();
     else renderWorkspace();
-    toast(`📥 已将「${removed?.name || "设定项"}」归档至全书总库（移出本章登场，后续章节可随时一键召回）`);
+    inkFeedback("已移入全书总库", { tone: "muted", icon: "none" });
   }
 
   function recallVaultAssetToChapter(bibleNode, kind, vaultItem) {
@@ -2175,7 +2175,7 @@ export function createNovelPromoController({
           recordEdit(false);
           if (activeBibleStudio) activeBibleStudio.paintAll();
           else renderWorkspace();
-          toast(`＋ 已将「${vaultItem.name}」固定至本章登场列表`);
+          pulseAnchor();
           return true;
         }
         toast(`「${vaultItem.name}」已在本章登场列表中`);
@@ -2193,7 +2193,7 @@ export function createNovelPromoController({
           recordEdit(false);
           if (activeBibleStudio) activeBibleStudio.paintAll();
           else renderWorkspace();
-          toast(`＋ 已将「${vaultItem.name}」固定至本章登场列表`);
+          pulseAnchor();
           return true;
         }
         toast(`「${vaultItem.name}」已在本章登场列表中`);
@@ -2211,7 +2211,7 @@ export function createNovelPromoController({
           recordEdit(false);
           if (activeBibleStudio) activeBibleStudio.paintAll();
           else renderWorkspace();
-          toast(`＋ 已将「${vaultItem.name}」固定至本章登场列表`);
+          pulseAnchor();
           return true;
         }
         toast(`「${vaultItem.name}」已在本章登场列表中`);
@@ -2224,7 +2224,7 @@ export function createNovelPromoController({
     recordEdit(false);
     if (activeBibleStudio) activeBibleStudio.paintAll();
     else renderWorkspace();
-    toast(`＋ 已召回「${vaultItem.name}」（含全部定妆图与历史造型）至本章登场`);
+    inkFeedback("已召回至本章", { tone: "seal" });
     return true;
   }
 
@@ -2465,7 +2465,7 @@ export function createNovelPromoController({
           if (synced) projectsById.set(synced.id, synced);
           closeModal();
           renderWorkspace();
-          toast(`已保存《${proj.title}》项目设置与当前章进度`);
+          inkFeedback("已保存项目设置", { tone: "seal" });
         },
       }, "💾 保存并同步本章"),
     ]);
@@ -2985,7 +2985,7 @@ export function createNovelPromoController({
     if (!forceRemake && ch.canvasId && ch.canvasId !== state.docId && typeof openCanvasById === "function") {
       const opened = await openCanvasById(ch.canvasId);
       if (opened !== false) {
-        toast(`📂 已加载第 ${ch.seq} 章历史画布`);
+        pulseAnchor();
         return;
       }
     }
@@ -3843,7 +3843,7 @@ export function createNovelPromoController({
                   }
                   renaming = false;
                   paintRow();
-                  toast(`已重命名为《${nextTitle}》`);
+                  pulseAnchor();
                 } catch (e) {
                   toast(e?.message || "重命名失败");
                 }
@@ -4008,7 +4008,7 @@ export function createNovelPromoController({
                       recordEdit(false);
                       renderWorkspace();
                       renderRows();
-                      toast(`已从书库移除《${bk.title}》`);
+                      pulseAnchor(null, "muted");
                     } catch (e) {
                       toast(e?.message || "删除书源失败");
                     }
@@ -4783,7 +4783,7 @@ export function createNovelPromoController({
               const taEl = sourcePaneEl.querySelector(".pc-novel-source-ta");
               if (taEl) taEl.scrollTop = taEl.scrollHeight;
             });
-            toast(`✅ 已追加：${endHead || "下一章"}（当前共 ${mergedRunes} 字）`);
+            pulseAnchor();
           } catch (e) {
             toast(e?.message || "追加下一章失败");
           } finally {
@@ -4806,7 +4806,7 @@ export function createNovelPromoController({
           });
           recordEdit(false);
           paintAll();
-          toast("已撤回刚才追加的章节");
+          pulseAnchor(null, "muted");
         };
 
         const spanCount = (rawStartSeg >= 0 && rawEndSeg >= rawStartSeg) ? (rawEndSeg - rawStartSeg + 1) : 1;
@@ -5136,7 +5136,7 @@ export function createNovelPromoController({
       priority: 30,
       onSave: () => {
         recordEdit(false);
-        toast("✓ 已保存原文与分集修改");
+        inkFeedback("已保存修改", { tone: "seal" });
       },
     });
 
@@ -5221,7 +5221,7 @@ export function createNovelPromoController({
     state.graph.edges = state.graph.edges || [];
     state.graph.edges.push({ id: shortId("edge"), from: bk.id, to: sourceNode.id });
     recordEdit(true);
-    toast("📚 已在左侧挂载独立的「小说导入与管理」节点");
+    pulseAnchor();
     return bk;
   }
 
@@ -5668,7 +5668,7 @@ export function createNovelPromoController({
         } else {
           recordEdit(true);
           if (typeof drawEdges === "function") drawEdges();
-          toast(clean.length > 1 ? `已选择 ${clean.length} 章（${formatCompactSegSummary(clean)}）` : `当前章节：第 ${clean[0] + 1} 章`);
+          pulseAnchor();
         }
       };
 
@@ -5790,7 +5790,7 @@ export function createNovelPromoController({
         syncBookNodeDownstream(node, src, bib);
         recordEdit(true);
         if (typeof drawEdges === "function") drawEdges();
-        toast(includeVideo ? "已补齐并连线完整 5 步多章流水线" : "已补齐并连线至漫画分镜导演台");
+        pulseAnchor();
       };
 
       // Unified Chapter Status Card: shows Current Chapter + Selected Chapters + ONE "选择章节" button (#470).
@@ -6063,7 +6063,7 @@ export function createNovelPromoController({
                   dNode.batchId = "";
                   state.activeBatchId = "";
                   recordEdit(true);
-                  toast("已切换至重新制作模式，可修改分集或重新出图");
+                  pulseAnchor();
                   return;
                 }
                 try {
@@ -6289,7 +6289,7 @@ export function createNovelPromoController({
                 node.novelText = latest;
                 recordEdit(false);
                 renderWorkspace();
-                toast("✓ 已同步最新文稿");
+                inkFeedback("已同步最新文稿");
               } catch (e) {
                 toast(e?.message || "同步失败", { type: "error" });
               }
@@ -6363,7 +6363,7 @@ export function createNovelPromoController({
                 node.novelText = body.trim();
                 recordEdit(false);
                 renderWorkspace();
-                toast("✓ 已同步文章最新正文");
+                inkFeedback("已同步最新正文");
               } catch (e) {
                 toast(e?.message || "同步失败", { type: "error" });
               }
@@ -6998,7 +6998,7 @@ export function createNovelPromoController({
           recordEdit(false);
           closeModal();
           if (typeof onDone === "function") onDone();
-          toast(`已新增并切换至造型「${lbl}」，可点「🎨 单张生图」生成锁脸衍生定妆图`);
+          pulseAnchor();
         },
       }, "＋ 添加并切换至此造型"),
     ]);
@@ -7037,7 +7037,7 @@ export function createNovelPromoController({
           recordEdit(false);
           closeModal();
           if (typeof onDone === "function") onDone();
-          toast(`已为场景「${sc.name}」添加变体「${lbl}」`);
+          pulseAnchor();
         },
       }, "保存变体"),
     ]);
@@ -8011,7 +8011,7 @@ export function createNovelPromoController({
             void syncCurrentChapterToProject({ silent: true });
           }
           refreshLiveSlots();
-          toast(`已为「${target.item.name || meta.label}」绑定本地定妆参考图`);
+          inkFeedback("已绑定定妆参考图", { tone: "seal" });
         }
       } catch (e) {
         toast(e?.message || "导入定妆参考图失败");
@@ -8326,7 +8326,7 @@ export function createNovelPromoController({
           await ensureBiblesLoaded();
         }
         recordEdit(false);
-        toast(`已保存角色设定集「${payload.title || "未命名"}」及定妆绑定`);
+        inkFeedback("已保存设定集", { tone: "seal" });
       } catch (e) {
         toast(e?.message || "保存角色设定集失败");
       } finally {
@@ -9808,7 +9808,7 @@ export function createNovelPromoController({
           node.presetId = CUSTOM_BIBLE_ID;
           await ensureBiblesLoaded();
           renderWorkspace();
-          toast("已删除设定集");
+          pulseAnchor(null, "muted");
         } catch (e) {
           toast(e?.message || "删除失败");
         }
@@ -10295,7 +10295,7 @@ export function createNovelPromoController({
                 activeBibleStudio?.syncProject?.(res.project);
               }
               renderWorkspace();
-              toast("♻️ 已清空删除屏蔽列表，重新拆解或 AI 规划时将允许再次提取这些设定");
+              inkFeedback("已清空屏蔽列表");
             } catch (e) {
               toast(e?.message || "清空删除屏蔽失败");
             }
@@ -10416,12 +10416,12 @@ export function createNovelPromoController({
           node.formatStrategy = "custom";
           node.customLayoutStrategy = cs;
           recordEdit(true);
-          toast("已应用自定义图型编排策略");
+          pulseAnchor();
         },
         onResetPreset: node.formatStrategy === "custom" ? () => {
           node.formatStrategy = "hybrid_promo";
           recordEdit(true);
-          toast("已切回「沉浸漫剧混排」预置");
+          pulseAnchor();
         } : null,
       });
     };
@@ -11129,7 +11129,7 @@ export function createNovelPromoController({
               paintHeader();
               try {
                 await persistDirtyDrafts();
-                toast("✓ 已将校对后的章节名称与原文写回书源");
+                inkFeedback("已写回书源", { tone: "seal" });
               } catch (e) {
                 toast(e?.message || "保存校对失败");
               } finally {
@@ -11499,7 +11499,7 @@ export function createNovelPromoController({
       stopScanTimer();
       if (scanning) {
         scanning = false;
-        if (!silent) toast("已取消本次 AI 规划扫描");
+        if (!silent) pulseAnchor(null, "muted");
         if (!destroyed) paintAll();
       }
     };
@@ -11510,7 +11510,7 @@ export function createNovelPromoController({
       }
       if (chatBusy) {
         chatBusy = false;
-        if (!silent) toast("已取消 AI 顾问回复");
+        if (!silent) pulseAnchor(null, "muted");
         if (!destroyed) paintChat();
       }
     };
@@ -12948,7 +12948,7 @@ export function createNovelPromoController({
           }
           renderWorkspace();
           dlgRef?._closeSelf?.();
-          toast("✓ 已保存新名称");
+          inkFeedback("已保存名称", { tone: "seal" });
           if (typeof onSaved === "function") await onSaved({ chapterTitle: nextCh, episodeTitle: nextEp, canvasName: nextCv });
         } catch (e) {
           toast(e?.message || "重命名失败");
@@ -13045,7 +13045,7 @@ export function createNovelPromoController({
           }
           renderWorkspace();
           dlgRef?._closeSelf?.();
-          toast("🗑 已清理所选重复记录");
+          pulseAnchor(null, "muted");
           if (typeof onDeleted === "function") await onDeleted();
         } catch (e) {
           toast(e?.message || "删除失败");
@@ -13203,7 +13203,7 @@ export function createNovelPromoController({
             } else if (ap.batchId) {
               await api("POST", `/api/canvas/batch/${encodeURIComponent(ap.batchId)}/pause`, { reason: "用户手动暂停多章托管，可随时抽检或继续" });
             }
-            toast("⏸ 已暂停 AI 多章连跑，可回画布调优或稍后继续");
+            pulseAnchor(null, "muted");
             await fetchFreshOverview({ preserveVideoPlayback: true });
           },
         }, "⏸ 暂停 AI 托管") : null,
@@ -13212,7 +13212,7 @@ export function createNovelPromoController({
           class: "btn btn-sm btn-primary",
           onClick: async () => {
             await api("POST", `/api/canvas/batch/${encodeURIComponent(ap.batchId)}/resume`, {});
-            toast("▶ 已继续 AI 多章全自动托管");
+            pulseAnchor();
             await fetchFreshOverview({ preserveVideoPlayback: true });
           },
         }, "▶ 继续 AI 托管") : null,

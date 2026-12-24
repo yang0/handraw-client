@@ -1,6 +1,6 @@
 import { assetAutosave } from "./asset-autosave.js";
 import { createScanNotebook } from "./scan-notebook.js";
-import { api, clear, closeModal, el, showModal, toast } from "../api.js";
+import { api, clear, closeModal, el, pulseAnchor, showModal, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { openChapterFilterModal } from "./novel-chapter-picker.js";
 import { renderAssetKits } from "./asset-kits.js";
@@ -114,7 +114,7 @@ export function renderNovelAssetsScan(host, {
       if (st.job) st.job.status = "stopped";
       if (st.job?.id) _notifiedScanJobs.add(st.job.id);
       stopPoll();
-      toast("已终止扫描（已完成窗口已自动保存）");
+      pulseAnchor(null, "muted");
       paint();
     } catch (e) {
       toast(`终止失败：${e?.message || "请重试"}`, { type: "error" });
@@ -582,7 +582,7 @@ export function renderNovelAssetsScan(host, {
             paint();
             worldAuto.schedule();
             void worldSave.flush();
-            toast(`已套用「${wp.label}」全局设定`);
+            pulseAnchor();
           },
         }, wp.label))
       ),

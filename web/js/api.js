@@ -13,16 +13,25 @@ import {
   setAuthState,
 } from "./auth-gate.js";
 
+import {
+  inkFeedback,
+  initInkInteractionTracker,
+  pulseAnchor,
+} from "./ink-feedback.js";
+
 export {
   AUTH_CANCELED_MESSAGE,
   configureAuthGateHooks,
   createAuthCanceledError,
   ensureLoggedIn,
   getAuthSnapshot,
+  inkFeedback,
+  initInkInteractionTracker,
   isAuthCanceledError,
   isLoggedIn,
   isSiteImageModelRef,
   openAuthPromptModal,
+  pulseAnchor,
   setAuthState,
 };
 
@@ -1186,10 +1195,11 @@ export async function copyMediaToWeChat({ path = "", url = "", kind = "image", t
   }
   try {
     const res = await api("POST", "/api/viral/copy-media", { path, url, kind, title });
-    toast(
+    inkFeedback(
       (res?.kind || kind) === "video"
-        ? `✓ 视频已复制到剪贴板，切到微信按 ${pasteKey} 即可发送`
-        : `✓ 图片已复制到剪贴板，切到微信按 ${pasteKey} 即可发送`
+        ? `已复制视频 · ${pasteKey} 粘贴`
+        : `已复制图片 · ${pasteKey} 粘贴`,
+      { icon: "copy" }
     );
     return res;
   } catch (err) {
@@ -1315,7 +1325,7 @@ export function bindNativeMediaDrag(targetEl, getInfo, { onRegisterCleanup = nul
           syncHtmlDraggable();
           toast("当前环境不支持系统文件直拖，已切回浏览器拖拽或使用「复制」");
         } else if (res?.dropped) {
-          toast(`✓ 已将${(curTrack.info.kind || "image") === "video" ? "视频" : "图片"}拖入目标应用`);
+          inkFeedback(`已拖出${(curTrack.info.kind || "image") === "video" ? "视频" : "图片"}`, { icon: "check" });
         }
       } catch (err) {
         toast(err?.message || "拖拽文件失败，可使用「复制」直接粘贴到微信");
@@ -2093,7 +2103,7 @@ export function showLogsModal() {
         await api("POST", "/api/logs/clear", null, { skipAuthGate: true, silentAuth: true });
         _clientLogRing.length = 0;
         await loadLogs();
-        toast("已清空运行日志");
+        inkFeedback("已清空日志", { tone: "muted" });
       } catch (e) {
         toast(e?.message || "清空日志失败", { type: "error" });
       }
@@ -2196,7 +2206,8 @@ export function showLogsModal() {
     onClick: async () => {
       const ok = await copyText(buildDiagnosticBundle()).catch(() => false);
       copyBtn.textContent = ok ? "✓ 已复制诊断日志" : "复制失败";
-      toast(ok ? "已复制完整运行日志（已自动脱敏），可直接发给群主或在论坛粘贴" : "复制失败");
+      if (ok) inkFeedback("已复制运行日志", { icon: "copy" });
+      else toast("复制失败");
       setTimeout(() => {
         if (copyBtn.isConnected) copyBtn.textContent = "📋 一键复制日志";
       }, 2000);

@@ -1,4 +1,4 @@
-import { api, clear, closeDialogModal, copyText, el, invalidateApiCache, onEvent, openDialogModal, toast } from "./api.js";
+import { api, clear, closeDialogModal, copyText, el, inkFeedback, invalidateApiCache, onEvent, openDialogModal, toast } from "./api.js";
 
 /**
  * Unified Auth-Gate & Friendly Register/Login Onboarding Layer (#375).
@@ -581,7 +581,8 @@ export function openAuthPromptModal({
                 class: "btn btn-sm",
                 onClick: async () => {
                   const ok = await copyText(st.userCode);
-                  toast(ok ? "已复制核对码" : "复制失败");
+                  if (ok) inkFeedback("已复制核对码", { icon: "copy" });
+                  else toast("复制失败");
                 },
               }, "复制核对码") : null
             )

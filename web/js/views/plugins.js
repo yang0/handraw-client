@@ -1,4 +1,4 @@
-import { api, bindIntentPrefetch, canSoftRefreshView, clear, closeModal, el, getCachedApi, onEvent, openURL, prefetchApi, showModal, toast } from "../api.js";
+import { api, bindIntentPrefetch, canSoftRefreshView, clear, closeModal, el, getCachedApi, inkFeedback, onEvent, openURL, prefetchApi, pulseAnchor, showModal, toast } from "../api.js";
 import { fallbackPluginIcon } from "../plugin-icons.js";
 import {
   mirrorTag,
@@ -154,7 +154,7 @@ export async function renderPlugins(root, ctx, params = {}) {
     state.mirrorLoaded = true;
     try {
       await api("PATCH", "/api/settings", { preferredMarketMirror: nextMirror });
-      toast(nextMirror === "gitee" ? "已切换为 Gitee 国内镜像" : "已切换为 GitHub 官方原仓");
+      pulseAnchor();
     } catch {}
     renderPlugins(root, ctx);
   };
@@ -564,7 +564,7 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
         syncElapsedTimer();
         if (stage.isConnected) paint();
       }
-      toast(`已取消安装「${p.title || p.name}」`);
+      pulseAnchor(null, "muted");
     } catch (e) {
       toast(e?.message || "取消失败");
     }
@@ -752,7 +752,7 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
           try {
             await api("POST", "/api/plugins/market/sources", { url: urlIn.value.trim(), name: nameIn.value.trim() });
             closeModal();
-            toast("已添加插件市场源");
+            inkFeedback("已添加市场源", { tone: "seal" });
             loadMarket(true);
           } catch (e) { toast(e.message); }
         },
@@ -793,7 +793,7 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
           onClick: async () => {
             try {
               await api("DELETE", `/api/plugins/market/sources/${encodeURIComponent(src.id)}`);
-              toast("已移除市场源");
+              pulseAnchor(null, "muted");
               loadMarket(true);
             } catch (e) { toast(e.message); }
           },
@@ -1133,7 +1133,7 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
       } else if (unknown.length > 0) {
         toast(`已检查插件均为最新（${unknown.length} 个检查失败）`);
       } else {
-        toast("所有插件均已是最新版本");
+        inkFeedback("已是最新");
       }
     } catch (e) {
       toast("检查更新失败：" + e.message);
@@ -1175,7 +1175,7 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
       } else if (okN > 0) {
         toast(`已全部更新 ${okN} 个插件`);
       } else {
-        toast("当前没有可更新的插件");
+        inkFeedback("暂无可更新");
       }
     } catch (e) {
       toast("批量更新失败：" + e.message);
@@ -1238,7 +1238,7 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
       try {
         await api("PATCH", `/api/plugins/community:${encodeURIComponent(c.id)}`, { enabled: chk.checked });
         ctx.refreshNav?.();
-        toast(chk.checked ? "插件已启用" : "插件已停用");
+        pulseAnchor();
         renderPlugins(root, ctx);
       } catch (e) {
         chk.checked = !chk.checked;
@@ -1335,7 +1335,7 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
             state.lastCheck = null;
             ctx.refreshNav?.();
             renderPlugins(root, ctx);
-            toast("已卸载插件");
+            pulseAnchor(null, "muted");
           },
         }, "卸载")
       )
@@ -1375,7 +1375,7 @@ function renderBuiltinTab(stage, ctx, builtins) {
         await api("PATCH", `/api/plugins/${encodeURIComponent(b.id)}`, { enabled: chk.checked });
         statusText.textContent = chk.checked ? "已开启" : "已关闭";
         ctx.refreshNav?.();
-        toast(chk.checked ? `已启用「${b.name}」` : `已停用「${b.name}」`);
+        pulseAnchor();
       } catch (e) {
         chk.checked = !chk.checked;
         toast(e.message);
@@ -1401,7 +1401,7 @@ function renderBuiltinTab(stage, ctx, builtins) {
       }
       ctrl.addEventListener("change", async () => {
         await api("PATCH", `/api/plugins/${encodeURIComponent(b.id)}`, { config: { ...b.config, [sf.key]: ctrl.value } });
-        toast("已更新模块配置");
+        inkFeedback("已保存配置", { tone: "seal" });
       });
       row.appendChild(el("div", { class: "row", style: { justifyContent: "space-between", paddingTop: "6px", borderTop: "1px dashed var(--line)" } },
         el("label", { for: sfId, class: "muted" }, sf.title || sf.key),

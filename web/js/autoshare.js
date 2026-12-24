@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, localImg, onEvent, openURL, remoteThumb, showModal, toast } from "./api.js";
+import { api, clear, closeModal, el, inkFeedback, localImg, onEvent, openURL, pulseAnchor, remoteThumb, showModal, toast } from "./api.js";
 
 function isPopoverOpen(popEl) {
   if (!popEl) return false;
@@ -346,7 +346,7 @@ function renderAutoSharePopoverBody(popEl, snap) {
           try {
             const res = await api("POST", "/api/auto-share/skip-all", {});
             applySnapshot(res);
-            toast("已跳过所有待发布项");
+            pulseAnchor(null, "muted");
           } catch (e) { toast(e.message || "操作失败"); }
         },
       }, "全部跳过") : null,
@@ -491,7 +491,7 @@ function renderAutoShareQueueRow(it, clockOffsetMs) {
         try {
           const res = await api("POST", `/api/auto-share/${encodeURIComponent(it.id)}/retry`, {});
           applySnapshot(res);
-          toast("已重新发布成功");
+          inkFeedback("已重新发布", { tone: "seal" });
         } catch (e) {
           toast(e.message || "重试失败");
           fetchAutoShareSnapshot();
@@ -512,7 +512,7 @@ function renderAutoShareQueueRow(it, clockOffsetMs) {
           try {
             const res = await api("POST", `/api/auto-share/${encodeURIComponent(it.id)}/retry`, {});
             applySnapshot(res);
-            toast("已发布至社区");
+            inkFeedback("已发布", { tone: "seal" });
           } catch (e) {
             toast(e.message || "发布失败");
             fetchAutoShareSnapshot();
@@ -915,9 +915,7 @@ export function openCategoryPriceDialog(kind, { mode = "enable" } = {}) {
       }
       await fetchAutoShareSnapshot();
       closeModal();
-      toast(mode === "reprice"
-        ? `「${meta.title}」默认发布价已更新为 ${selectedPrice} 积分`
-        : `已开启「${meta.title}」自动发布（默认 ${selectedPrice} 积分）`);
+      inkFeedback(mode === "reprice" ? `默认 ${selectedPrice} 积分` : "已开启自动发布", { tone: "seal" });
     } catch (e) {
       toast(e.message || "保存失败");
       submitBtn.disabled = false;
@@ -985,7 +983,7 @@ export function createSectionAutoShareToggle({ kind, label = "自动发布" } = 
         applySnapshot({ ...getAutoShareSnapshot(), config: res.settings.autoShare, serverNow: Date.now() });
       }
       await fetchAutoShareSnapshot();
-      toast(`已关闭「${meta.title}」自动发布`);
+      pulseAnchor(null, "muted");
     } catch (e) {
       toast(e.message || "关闭失败");
     } finally {

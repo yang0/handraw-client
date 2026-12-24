@@ -1,4 +1,4 @@
-import { api, bindLocalImgFallback, clear, connectEvents, el, localImg, onEvent, setColorScheme, setToken, toast } from "./api.js";
+import { api, bindLocalImgFallback, clear, connectEvents, el, inkFeedback, localImg, onEvent, setColorScheme, setToken, toast } from "./api.js";
 import { buildGroupedModelSelect } from "./views/create.js";
 
 async function startQuick() {
@@ -143,7 +143,7 @@ async function startQuick() {
     stage.appendChild(el("div", { class: "col", style: { flex: "1" } },
       el("strong", null, run?.title || "已完成"),
       el("div", { class: "row" },
-        el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => api("POST", `/api/images/${encodeURIComponent(im.id)}/copy`).then(() => toast("已复制到剪贴板")) }, "📋 复制图片"),
+        el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => api("POST", `/api/images/${encodeURIComponent(im.id)}/copy`).then(() => inkFeedback("已复制图片", { icon: "copy" })) }, "📋 复制图片"),
         el("button", { type: "button", class: "btn btn-sm", onClick: () => api("POST", `/api/works/${encodeURIComponent(run.id)}/reveal`) }, "📂 目录"),
         el("button", { type: "button", class: "btn btn-sm", onClick: () => api("POST", "/api/window/main") }, "在主窗口打开")
       )

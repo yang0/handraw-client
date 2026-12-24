@@ -1,4 +1,4 @@
-import { api, canSoftRefreshView, clear, closeModal, confirmModal, el, getCachedApi, onEvent, openURL, showModal, toast } from "../api.js";
+import { api, canSoftRefreshView, clear, closeModal, confirmModal, el, getCachedApi, inkFeedback, onEvent, openURL, pulseAnchor, showModal, toast } from "../api.js";
 import { formatSkillSourceLabel, openHarnessSkillImportModal } from "../skills-ui.js";
 
 export function mirrorTag(m) {
@@ -887,7 +887,7 @@ export function renderGalleriesMarketTab(stage, ctx, helpers) {
       paint();
       try {
         data = await api("DELETE", `/api/galleries/market/sources/${encodeURIComponent(s.id)}`);
-        toast(`已移除图库源「${s.name || s.id}」`);
+        pulseAnchor(null, "muted");
       } catch (e) { toast(e.message || "移除失败"); }
       finally { busyId = ""; if (stage.isConnected) paint(); }
     });
@@ -934,7 +934,7 @@ export function renderGalleriesMarketTab(stage, ctx, helpers) {
             busyId = "__add__"; paint();
             try {
               data = await api("POST", "/api/galleries/market/sources", { url: urlIn.value.trim(), name: nameIn.value.trim() });
-              panelMode = ""; toast("已订阅图库市场源");
+              panelMode = ""; inkFeedback("已订阅市场源", { tone: "seal" });
             } catch (e) { toast(e.message || "添加失败"); }
             finally { busyId = ""; if (stage.isConnected) paint(); }
           },
@@ -982,7 +982,7 @@ export function renderGalleriesMarketTab(stage, ctx, helpers) {
                     busyId = p.id; paint();
                     try {
                       data = await api("POST", "/api/galleries/market/install", { id: p.id, mirror: getMirror() });
-                      toast(`已更新「${p.name}」`);
+                      inkFeedback("已更新");
                     } catch (e) { toast(e.message || "更新失败"); }
                     finally { busyId = ""; if (stage.isConnected) paint(); }
                   },
@@ -1010,7 +1010,7 @@ export function renderGalleriesMarketTab(stage, ctx, helpers) {
                 busyId = p.id; paint();
                 try {
                   data = await api("POST", `/api/galleries/market/${encodeURIComponent(p.id)}/uninstall`, { purgeCache: true });
-                  toast(`已卸载「${p.name}」`); refreshHub?.();
+                  pulseAnchor(null, "muted"); refreshHub?.();
                 } catch (e) { toast(e.message || "卸载失败"); }
                 finally { busyId = ""; if (stage.isConnected) paint(); }
               },
@@ -1047,7 +1047,7 @@ export function renderGalleriesMarketTab(stage, ctx, helpers) {
               busyId = p.id; paint();
               try {
                 data = await api("POST", "/api/galleries/market/install", { id: p.id, mirror: getMirror() });
-                toast(`已安装「${p.name}」`);
+                inkFeedback("已安装", { tone: "seal" });
                 refreshHub?.();
               } catch (e) { toast(e.message || "安装失败"); }
               finally { busyId = ""; if (stage.isConnected) paint(); }
@@ -1063,7 +1063,7 @@ export function renderGalleriesMarketTab(stage, ctx, helpers) {
                     busyId = p.id; paint();
                     try {
                       data = await api("POST", "/api/galleries/market/install", { id: p.id, mirror: getMirror() });
-                      toast(`已更新「${p.name}」`);
+                      inkFeedback("已更新");
                     } catch (e) { toast(e.message || "更新失败"); }
                     finally { busyId = ""; if (stage.isConnected) paint(); }
                   },
@@ -1082,7 +1082,7 @@ export function renderGalleriesMarketTab(stage, ctx, helpers) {
                 busyId = p.id; paint();
                 try {
                   data = await api("POST", `/api/galleries/market/${encodeURIComponent(p.id)}/uninstall`, { purgeCache: true });
-                  toast(`已卸载「${p.name}」`); refreshHub?.();
+                  pulseAnchor(null, "muted"); refreshHub?.();
                 } catch (e) { toast(e.message || "卸载失败"); }
                 finally { busyId = ""; if (stage.isConnected) paint(); }
               },
@@ -1188,7 +1188,7 @@ export function renderSkillsHubTab(stage, root, ctx, initialInstalledSkills, hel
           if (!urlIn.value.trim()) return toast("请填写市场源地址");
           try {
             marketData = await api("POST", "/api/skills/market/sources", { url: urlIn.value.trim(), name: nameIn.value.trim() });
-            closeModal(); toast("已订阅 Skill 市场源"); paint();
+            closeModal(); inkFeedback("已订阅市场源", { tone: "seal" }); paint();
           } catch (e) { toast(e.message || "添加失败"); }
         },
       }, "添加"),
@@ -1216,7 +1216,7 @@ export function renderSkillsHubTab(stage, root, ctx, initialInstalledSkills, hel
           if (!srcIn.value.trim()) return toast("请输入 Skill 路径或链接");
           try {
             const res = await api("POST", "/api/skills/install", { source: srcIn.value.trim() });
-            closeModal(); toast(`已安装 Skill「${res.skill?.name || res.skill?.id}」`);
+            closeModal(); inkFeedback("已安装 Skill", { tone: "seal" });
             await loadMarket(false); refreshHub?.();
           } catch (e) { toast(e.message); }
         },
@@ -1241,7 +1241,7 @@ export function renderSkillsHubTab(stage, root, ctx, initialInstalledSkills, hel
         onClick: async () => {
           try {
             await api("PATCH", `/api/skills/${encodeURIComponent(sk.id)}`, { content: editor.value });
-            closeModal(); toast("已保存 Skill 内容"); await loadMarket(false);
+            closeModal(); inkFeedback("已保存 Skill", { tone: "seal" }); await loadMarket(false);
           } catch (e) { toast(e.message); }
         },
       }, "保存修改"),
@@ -1262,7 +1262,7 @@ export function renderSkillsHubTab(stage, root, ctx, initialInstalledSkills, hel
           busyId = "__rm__"; paint();
           try {
             marketData = await api("DELETE", `/api/skills/market/sources/${encodeURIComponent(s.id)}`);
-            toast(`已移除 Skill 源「${s.name || s.id}」`);
+            pulseAnchor(null, "muted");
           } catch (e) { toast(e.message || "移除失败"); }
           finally { busyId = ""; if (stage.isConnected) paint(); }
         })
@@ -1381,7 +1381,7 @@ export function renderSkillsHubTab(stage, root, ctx, initialInstalledSkills, hel
         try {
           await api("PATCH", `/api/skills/${encodeURIComponent(sk.id)}`, { enabled: chk.checked });
           sk.enabled = chk.checked;
-          toast(chk.checked ? `已启用「${sk.name}」` : `已停用「${sk.name}」`);
+          pulseAnchor();
         } catch (e) { chk.checked = !chk.checked; toast(e.message); }
       });
 
@@ -1422,7 +1422,7 @@ export function renderSkillsHubTab(stage, root, ctx, initialInstalledSkills, hel
                   onClick: async () => {
                     try {
                       await api("DELETE", `/api/skills/${encodeURIComponent(sk.id)}`);
-                      toast(`已删除 Skill「${sk.name}」`);
+                      pulseAnchor(null, "muted");
                       await loadMarket(false); refreshHub?.();
                     } catch (e) { toast(e.message); }
                   },
@@ -1551,7 +1551,7 @@ export function renderPromptPacksMarketTab(stage, ctx, { getMirror, refreshHub, 
       paint();
       try {
         data = await api("DELETE", `/api/prompt-packs/market/sources/${encodeURIComponent(s.id)}`);
-        toast(`已移除提示词库源「${s.name || s.id}」`);
+        pulseAnchor(null, "muted");
       } catch (e) { toast(e.message || "移除失败"); }
       finally { busyId = ""; if (stage.isConnected) paint(); }
     });
@@ -1598,7 +1598,7 @@ export function renderPromptPacksMarketTab(stage, ctx, { getMirror, refreshHub, 
             busyId = "__add__"; paint();
             try {
               data = await api("POST", "/api/prompt-packs/market/sources", { url: urlIn.value.trim(), name: nameIn.value.trim() });
-              panelMode = ""; toast("已订阅提示词库市场源");
+              panelMode = ""; inkFeedback("已订阅市场源", { tone: "seal" });
             } catch (e) { toast(e.message || "添加失败"); }
             finally { busyId = ""; if (stage.isConnected) paint(); }
           },
@@ -1641,7 +1641,7 @@ export function renderPromptPacksMarketTab(stage, ctx, { getMirror, refreshHub, 
               try {
                 const res = await api("POST", "/api/prompt-packs/market/install", { id: p.id, mirror: getMirror() });
                 data = { ...data, packs: res?.packs || data.packs, sources: res?.sources || data.sources };
-                toast(`✓ 已安装「${p.name}」`);
+                inkFeedback("已安装", { tone: "seal" });
                 refreshHub?.();
               } catch (e) { toast(e.message || "安装失败"); }
               finally { busyId = ""; if (stage.isConnected) paint(); }
@@ -1657,7 +1657,7 @@ export function renderPromptPacksMarketTab(stage, ctx, { getMirror, refreshHub, 
                     busyId = p.id; paint();
                     try {
                       const r = await api("POST", `/api/prompt-packs/${encodeURIComponent(p.id)}/cache/clear`, {});
-                      toast(`已清理 ${r?.removedFiles || 0} 张缓存图（释放 ${formatBytes(r?.freedBytes)}）`);
+                      inkFeedback(`释放 ${formatBytes(r?.freedBytes)}`, { tone: "muted", icon: "none" });
                       await load(false);
                     } catch (e) { toast(e.message || "清理失败"); }
                     finally { busyId = ""; if (stage.isConnected) paint(); }
@@ -1672,7 +1672,7 @@ export function renderPromptPacksMarketTab(stage, ctx, { getMirror, refreshHub, 
                     try {
                       const res = await api("POST", "/api/prompt-packs/market/install", { id: p.id, mirror: getMirror() });
                       data = { ...data, packs: res?.packs || data.packs, sources: res?.sources || data.sources };
-                      toast(`已更新「${p.name}」`);
+                      inkFeedback("已更新");
                     } catch (e) { toast(e.message || "更新失败"); }
                     finally { busyId = ""; if (stage.isConnected) paint(); }
                   },
@@ -1692,7 +1692,7 @@ export function renderPromptPacksMarketTab(stage, ctx, { getMirror, refreshHub, 
                 try {
                   const res = await api("POST", `/api/prompt-packs/market/${encodeURIComponent(p.id)}/uninstall`, { purgeCache: true });
                   data = { ...data, packs: res?.packs || data.packs, sources: res?.sources || data.sources };
-                  toast(`已卸载「${p.name}」`);
+                  pulseAnchor(null, "muted");
                   refreshHub?.();
                 } catch (e) { toast(e.message || "卸载失败"); }
                 finally { busyId = ""; if (stage.isConnected) paint(); }

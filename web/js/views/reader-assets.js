@@ -1,4 +1,4 @@
-import { api, el, localImg, toast } from "../api.js";
+import { api, el, inkFeedback, localImg, pulseAnchor, toast } from "../api.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { chapterLooks, includedInChapter, isBaseModelLook } from "./asset-looks.js";
 
@@ -444,7 +444,8 @@ export function markReaderAssets(scroll, kit, chapter, projectDir, mode = "origi
         edits.push(res.edit);
         binding = res.edit;
         activeIdx = indexOfBinding();
-        toast(lookId ? (wholeScene ? "已统一本场该角色的造型" : "已保存此处造型") : "已恢复自动匹配");
+        if (lookId) inkFeedback(wholeScene ? "已统一本场造型" : "已保存造型", { tone: "seal" });
+        else pulseAnchor(null, "muted");
       } catch (e) {
         toast(e.message || "保存造型失败", { type: "error" });
       } finally {

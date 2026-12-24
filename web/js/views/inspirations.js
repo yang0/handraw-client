@@ -1,4 +1,4 @@
-import { api, bindIntentPrefetch, canSoftRefreshView, clear, closeModal, copyText, el, getCachedApi, isLoggedIn, localImg, onEvent, openURL, prefetchApi, remoteThumb, showModal, toast } from "../api.js";
+import { api, bindIntentPrefetch, canSoftRefreshView, clear, closeModal, copyText, el, getCachedApi, inkFeedback, isLoggedIn, localImg, onEvent, openURL, prefetchApi, pulseAnchor, remoteThumb, showModal, toast } from "../api.js";
 import { createAutoShareMicroPill, createSectionAutoShareToggle } from "../autoshare.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openBatchShareInspirationsModal, openInspirationRemixModal, openShareInspirationModal } from "./work-remix-modal.js";
@@ -1597,7 +1597,7 @@ function openCreateInspirationModal(ctx, onCreated, clipMeta = {}) {
       if (!failed.length) {
         closeModal();
         if (total === 1) {
-          toast(lastSaved?.aiOrganized ? "已保存并由 AI 自动起标题整理！" : "已收进灵感库");
+          inkFeedback(lastSaved?.aiOrganized ? "已保存并整理" : "已收进灵感库", { icon: "heart", tone: "seal" });
         } else {
           toast(useAI ? `已批量收录 ${succeeded} 条灵感，AI 已自动起标题并整理！` : `已批量收录 ${succeeded} 条灵感！`);
         }
@@ -1658,7 +1658,7 @@ function openCreateFolderModal(existingFolders, onCreated) {
     try {
       const res = await api("POST", "/api/inspirations/folders", { name });
       closeModal();
-      toast(`已新建分组「${res.name || name}」`);
+      pulseAnchor();
       onCreated?.(res.name || name);
     } catch (e) {
       saveBtn.disabled = false;
@@ -1726,7 +1726,7 @@ function openManageFoldersModal(initialFolderItems, onChanged) {
       items.push({ name: res.name || name, count: 0 });
       renderList();
       onChanged?.();
-      toast(`已新建分组「${res.name || name}」`);
+      pulseAnchor();
     } catch (e) {
       toast(e?.message || "创建失败");
     } finally {
@@ -1766,7 +1766,7 @@ function openManageFoldersModal(initialFolderItems, onChanged) {
             editingName = "";
             renderList();
             onChanged?.();
-            toast(`已重命名为「${renamed}」`);
+            pulseAnchor();
           } catch (e) {
             toast(e?.message || "重命名失败");
           }
@@ -1810,7 +1810,7 @@ function openManageFoldersModal(initialFolderItems, onChanged) {
                 items = items.filter((x) => x.name !== f.name);
                 renderList();
                 onChanged?.();
-                toast(`已删除分组「${f.name}」，原有灵感已移回未分组`);
+                pulseAnchor(null, "muted");
               } catch (e) {
                 toast(e?.message || "删除分组失败");
               }
@@ -1889,9 +1889,7 @@ function openBatchMoveFolderModal(ids, folderItems, onMoved) {
           folder: targetFolder,
         });
         closeModal();
-        toast(targetFolder
-          ? `已将 ${res.updatedCount || ids.length} 项移入「${targetFolder}」`
-          : `已将 ${res.updatedCount || ids.length} 项移回未分组`);
+        inkFeedback(targetFolder ? `已移入「${targetFolder}」` : "已移回未分组");
         onMoved?.(targetFolder);
       } catch (e) {
         submitBtn.disabled = false;
@@ -2074,7 +2072,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
         if (r.item) {
           cur = r.item;
           if (!foldersList.includes(cur.folder)) foldersList.push(cur.folder);
-          toast(`已移入分组「${cur.folder}」`);
+          pulseAnchor();
           onChanged?.();
           renderModal();
         }
@@ -2103,7 +2101,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
         const r = await api("PATCH", `/api/inspirations/${encodeURIComponent(cur.id)}`, { folder: nextFolder });
         if (r.item) {
           cur = r.item;
-          toast(nextFolder ? `已移入「${nextFolder}」` : "已移回未分组");
+          pulseAnchor();
           onChanged?.();
         }
       } catch (e) {
@@ -2173,7 +2171,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
             const r = await api("POST", `/api/inspirations/${encodeURIComponent(cur.id)}/refetch-image`, {});
             if (r?.item) {
               cur = r.item;
-              toast("图片已重新保存到本地灵感库");
+              inkFeedback("已保存到本地", { tone: "seal" });
               onChanged?.();
               renderModal();
               return;
@@ -2389,7 +2387,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
           if (cur.publishedId) {
             isEditing = false;
             if (r?.cloudSynced === true) {
-              toast("✓ 已保存修改并同步到网上！");
+              inkFeedback("已保存并同步", { tone: "seal" });
             } else {
               toast(`已保存到本地；同步到网上未完成：${r?.cloudSyncError || "请先登录手绘风账号"}`);
             }
@@ -2421,7 +2419,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
           }
 
           isEditing = false;
-          toast("✓ 已保存到本地灵感库");
+          inkFeedback("已保存", { tone: "seal" });
           renderModal();
         } catch (e) {
           setEditLock(false);
@@ -2490,7 +2488,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
           try {
             const r = await api("POST", "/api/inspirations/sync-published", { ids: [cur.id] });
             if (Number(r?.synced || 0) > 0) {
-              toast("✓ 已将最新提示词同步到网上！");
+              inkFeedback("已同步到线上", { tone: "seal" });
             } else {
               const errMsg = r?.errors?.[0]?.error || "请确认已登录账号且提示词不为空";
               toast(`同步到网上失败：${errMsg}`);
@@ -2613,7 +2611,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
         try {
           await api("DELETE", `/api/inspirations/${encodeURIComponent(cur.id)}`);
           closeModal();
-          toast("已从灵感库删除");
+          pulseAnchor(null, "muted");
           onChanged?.();
         } catch (e) { toast(e.message); }
       },
@@ -3027,7 +3025,7 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
             if (selectedCount >= currentItems.length) {
               viewState.batchMode = false;
             }
-            toast(`已从本地灵感库删除 ${n} 条灵感`);
+            pulseAnchor(null, "muted");
             await loadVault();
           } catch (e) {
             confirmBtn.disabled = false;
@@ -3397,7 +3395,8 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
           favBtn.disabled = true;
           try {
             await api("PATCH", `/api/inspirations/${encodeURIComponent(item.id)}`, { favorite: localFav });
-            toast(localFav ? `♥ 已收藏「${item.title || "灵感"}」` : "已取消收藏");
+            if (localFav) inkFeedback("已收藏", { icon: "heart", tone: "seal" });
+            else pulseAnchor(null, "muted");
             if (viewState.onlyFavorited && !localFav) {
               loadVault();
             }
@@ -3826,7 +3825,7 @@ async function renderPlazaTab(stage, ctx) {
       if (resp && resp.syncError) {
         toast("已在本地取消屏蔽，云端同步稍后重试");
       } else {
-        toast("已取消屏蔽");
+        pulseAnchor();
       }
       if (reload) loadPlaza();
     } catch (err) {
@@ -3915,7 +3914,7 @@ async function renderPlazaTab(stage, ctx) {
       if (resp && resp.syncError) {
         toast("已在本地更新安全过滤，云端同步稍后重试");
       } else {
-        toast(plazaHideNsfw ? "已开启 18+/擦边内容屏蔽" : "已关闭安全过滤，显示全部灵感");
+        pulseAnchor();
       }
       plazaMemoryCache.clear();
       loadPlaza();
@@ -4086,7 +4085,8 @@ async function renderPlazaTab(stage, ctx) {
             it.favoriteCount = favCnt;
             syncPlazaSocial();
             writePlazaCacheEntry(cacheKey, onCacheMutated?.());
-            toast(favorited ? `♥ 已收藏「${it.title || "灵感"}」` : "已取消收藏");
+            if (favorited) inkFeedback("已收藏", { icon: "heart", tone: "seal" });
+            else pulseAnchor(null, "muted");
             if (String(viewState.plazaFilter || "").startsWith("favorited:") && !favorited) {
               loadPlaza();
             }

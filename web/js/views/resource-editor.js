@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, localImg, showModal, showStackedModal, toast } from "../api.js";
+import { api, clear, closeModal, el, inkFeedback, localImg, pulseAnchor, showModal, showStackedModal, toast } from "../api.js";
 import { createAutoShareMicroPill } from "../autoshare.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import {
@@ -176,7 +176,7 @@ function openResourceEditor(kind, initial = {}, onSaved, opts = {}) {
             renderPromptOffer();
             syncActionButtons();
             descIn.focus();
-            toast(`已带入该${sourceLabel}的提示词`);
+            pulseAnchor();
           },
         }, "替换填入"),
         el("button", {
@@ -188,7 +188,7 @@ function openResourceEditor(kind, initial = {}, onSaved, opts = {}) {
             renderPromptOffer();
             syncActionButtons();
             descIn.focus();
-            toast(`已追加该${sourceLabel}的提示词`);
+            pulseAnchor();
           },
         }, "追加"),
         el("button", {
@@ -234,7 +234,7 @@ function openResourceEditor(kind, initial = {}, onSaved, opts = {}) {
         onClick: () => {
           pendingAIResult = null;
           renderAIResultCard();
-          toast("已放弃本次 AI 提取结果，原描述未改动");
+          pulseAnchor(null, "muted");
         },
       }, "放弃"),
       hasExisting
@@ -248,7 +248,7 @@ function openResourceEditor(kind, initial = {}, onSaved, opts = {}) {
               renderAIResultCard();
               syncActionButtons();
               descIn.focus();
-              toast("已追加到描述末尾");
+              pulseAnchor();
             },
           }, "＋ 追加")
         : null,
@@ -268,7 +268,7 @@ function openResourceEditor(kind, initial = {}, onSaved, opts = {}) {
           renderAIResultCard();
           syncActionButtons();
           descIn.focus();
-          toast(hasExisting ? `已替换为 AI 提取的${label}描述` : `已填入 AI 提取的${label}描述`);
+          pulseAnchor();
         },
       }, hasExisting ? "✓ 替换描述" : "✓ 填入描述")
     ));
@@ -284,7 +284,7 @@ function openResourceEditor(kind, initial = {}, onSaved, opts = {}) {
       renderPromptOffer();
       syncActionButtons();
       uploadStatus.textContent = `已带入该${sourceLabel}的提示词，可手动微调或点「从提示词提炼」`;
-      toast(`已带入该${sourceLabel}的提示词`);
+      pulseAnchor();
     } else if (descIn.value.trim() !== clean) {
       pendingPromptOffer = { text: clean, sourceLabel };
       renderPromptOffer();
@@ -502,7 +502,7 @@ function openResourceEditor(kind, initial = {}, onSaved, opts = {}) {
       nameIn.value = suggested;
       nameIn.focus();
       nameIn.select();
-      toast(`已推荐${label}名称：${suggested}`);
+      pulseAnchor();
     } catch (e) {
       toast(e?.message || "AI 推荐名称失败，请检查模型配置");
     } finally {
@@ -538,7 +538,7 @@ function openResourceEditor(kind, initial = {}, onSaved, opts = {}) {
           images: singleImages,
           autoShareSkip: Boolean(resAutoSharePill.getValue().skip),
         });
-        toast(isEdit ? "图型已更新并准备同步" : "图型已创建");
+        inkFeedback(isEdit ? "已更新图型" : "已创建图型", { tone: "seal" });
         closeThisModal();
         window.dispatchEvent(new CustomEvent("handraw:custom-resource-saved", { detail: { kind: "layout", item: res?.layout || res } }));
         onSaved?.(res?.layout || res);
@@ -557,7 +557,7 @@ function openResourceEditor(kind, initial = {}, onSaved, opts = {}) {
         if (res.violations?.length) {
           toast("已保存，建议后续移除特征中的主体词：" + res.violations.join("、"));
         } else {
-          toast(isEdit ? "画风已更新并准备同步" : "画风已创建");
+          inkFeedback(isEdit ? "已更新画风" : "已创建画风", { tone: "seal" });
         }
         closeThisModal();
         window.dispatchEvent(new CustomEvent("handraw:custom-resource-saved", { detail: { kind: "style", item: res?.style || res } }));

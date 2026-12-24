@@ -1,4 +1,4 @@
-import { api, bindIntentPrefetch, bindLocalImgFallback, bindRemoteImgRetry, canSoftRefreshView, clear, closeModal, copyText, el, getCachedApi, localImg, localRawImg, onEvent, openURL, prefetchApi, remoteThumb, showModal, toast, toWebp } from "../api.js";
+import { api, bindIntentPrefetch, bindLocalImgFallback, bindRemoteImgRetry, canSoftRefreshView, clear, closeModal, copyText, el, getCachedApi, inkFeedback, localImg, localRawImg, onEvent, openURL, prefetchApi, pulseAnchor, remoteThumb, showModal, toast, toWebp } from "../api.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { isLoggedIn } from "../auth-gate.js";
 import { categoryDefaultPrice, createAutoShareTargetRibbon, createSectionAutoShareToggle, getAutoShareSnapshot } from "../autoshare.js";
@@ -215,7 +215,7 @@ async function drawLocal(stage, ctx, root) {
         if (res?.opened === false && res?.path) {
           toast(`回收站目录：${res.path}`);
         } else {
-          toast("已打开本地 .trash 回收站目录");
+          pulseAnchor();
         }
       } catch (e) {
         toast(e?.message || "打开回收站目录失败");
@@ -771,7 +771,7 @@ async function openRunDetail(runId, ctx, onChanged) {
     const im = doneImages[activeIdx];
     if (!im) return;
     await api("POST", `/api/images/${encodeURIComponent(im.id)}/copy`);
-    toast("图片已复制到剪贴板");
+    inkFeedback("已复制图片", { icon: "copy" });
   });
   editImgBtn.addEventListener("click", () => {
     const im = doneImages[activeIdx];
@@ -881,7 +881,8 @@ async function openRunDetail(runId, ctx, onChanged) {
       starBtn.textContent = next ? "★" : "☆";
       starBtn.classList.toggle("is-starred", next);
       starBtn.title = next ? "取消标星收藏" : "标星收藏";
-      toast(next ? "已标星收藏" : "已取消星标");
+      if (next) inkFeedback("已标星", { icon: "star", tone: "seal" });
+      else pulseAnchor(null, "muted");
       onChanged?.();
     },
   }, run.starred ? "★" : "☆");
@@ -905,7 +906,7 @@ async function openRunDetail(runId, ctx, onChanged) {
           suggestedStyle: isDirectPrompt ? "" : (parsedRec.styleIds[0] || ""),
         });
         const savedFolder = res?.item?.folder;
-        toast(savedFolder ? `已暂存到灵感库「${savedFolder}」，可随时 AI 整理或定价分享` : "已暂存到本地灵感库，可随时 AI 整理或定价分享");
+        inkFeedback("已存入灵感库", { icon: "heart", tone: "seal" });
       } catch (e) { toast(e.message); }
     },
   }, "💡");
@@ -930,7 +931,7 @@ async function openRunDetail(runId, ctx, onChanged) {
       clearTimeout(trashTimer);
       await api("DELETE", `/api/works/${encodeURIComponent(run.id)}`);
       closeModal();
-      toast("已移至 .trash 回收站");
+      inkFeedback("已移入回收站", { tone: "muted", icon: "none" });
       onChanged?.();
     },
   }, "🗑");
@@ -1652,7 +1653,7 @@ async function drawSiteHistory(stage, ctx, { listenSWR = true } = {}) {
                 closeModal();
                 try {
                   await api("DELETE", "/api/site/history");
-                  toast("已清空网站生图历史");
+                  pulseAnchor(null, "muted");
                   clear(stage);
                   await drawSiteHistory(stage, ctx);
                 } catch (e) { toast(e.message || "清空失败"); }
@@ -1694,7 +1695,7 @@ async function drawSiteHistory(stage, ctx, { listenSWR = true } = {}) {
                   workId: it.workId || it.publishedWorkId || "",
                   workUrl: (it.workId || it.publishedWorkId) ? pageURL : "",
                 });
-                toast("已保存到本地作品库");
+                inkFeedback("已存到本地作品库", { tone: "seal" });
                 state.tab = "local";
                 renderWorks(stage.parentElement, ctx, { openRun: dl.run?.id });
               } catch (e) { toast(e.message); }
@@ -1716,7 +1717,7 @@ async function drawSiteHistory(stage, ctx, { listenSWR = true } = {}) {
                     try {
                       await api("DELETE", `/api/site/history/${encodeURIComponent(histId)}`);
                       cardEl?.remove();
-                      toast("已删除网站生图记录");
+                      pulseAnchor(null, "muted");
                     } catch (e) { toast(e.message || "删除失败"); }
                   },
                 }, "确认删除"),
@@ -1961,7 +1962,7 @@ async function drawSiteCollections(stage, ctx) {
               clear(listHost);
               listHost.appendChild(el("div", { class: "card muted" }, "该分类下已无收藏内容。"));
             }
-            toast(`已取消收藏「${item.title.slice(0, 20)}」`);
+            pulseAnchor(null, "muted");
           } catch (err) {
             btn.disabled = false;
             toast(err?.message || "取消收藏失败");

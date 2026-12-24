@@ -26,13 +26,13 @@ func seriesCards(raw json.RawMessage) []map[string]string {
 	}
 	var out []map[string]string
 	for i, row := range rows {
-		theme := firstStr(planString(row, "theme"), planString(row, "subject"), planString(row, "prompt"))
+		theme := firstStr(planPreserveString(row, "theme"), planPreserveString(row, "subject"), planPreserveString(row, "prompt"))
 		if theme == "" {
 			continue
 		}
 		out = append(out, map[string]string{
 			"theme": theme, "title": firstStr(planString(row, "title"), fmt.Sprintf("第 %d 张", i+1)),
-			"text": planString(row, "text"), "layout": normalizePlanLayoutID(planString(row, "layout")),
+			"text": planPreserveString(row, "text"), "layout": normalizePlanLayoutID(planString(row, "layout")),
 		})
 	}
 	return out
@@ -41,6 +41,11 @@ func seriesCards(raw json.RawMessage) []map[string]string {
 func planString(row map[string]any, key string) string {
 	v, _ := row[key].(string)
 	return strings.TrimSpace(v)
+}
+
+func planPreserveString(row map[string]any, key string) string {
+	v, _ := row[key].(string)
+	return trimOuterBlankLines(v)
 }
 
 func normalizePlanLayoutID(raw string) string {

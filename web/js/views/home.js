@@ -1,4 +1,4 @@
-import { api, bindRemoteImgRetry, clear, el, isLoggedIn, localImg, onEvent, openAuthPromptModal, openURL, remoteThumb, toast } from "../api.js";
+import { api, bindRemoteImgRetry, clear, el, inkFeedback, isLoggedIn, localImg, onEvent, openAuthPromptModal, openURL, remoteThumb, toast } from "../api.js";
 import { mountSlotPanels } from "../plugins-host.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openInspirationRemixModal, openWorkRemixModal } from "./work-remix-modal.js";
@@ -93,8 +93,7 @@ function discoveryCard(item, siteBase, ctx) {
               syncCollection: true,
             });
             btn.textContent = "★ 已收藏";
-            const savedFolder = res?.item?.folder;
-            toast(savedFolder ? `已收进灵感库「${savedFolder}」` : "已收进灵感库");
+            inkFeedback("已收进灵感库", { anchor: btn, icon: "heart", tone: "seal" });
           } catch (err) {
             btn.disabled = false;
             toast(err?.message || "收藏失败");

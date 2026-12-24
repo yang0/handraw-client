@@ -1,4 +1,4 @@
-import { api, bindNativeMediaDrag, clear, closeModal, confirmModal, copyMediaToWeChat, copyText, el, getToken, localImg, onEvent, openURL, promptModal, showModal, showStackedModal, toast, viralCoverImg, viralVideoSrc } from "../api.js";
+import { api, bindNativeMediaDrag, clear, closeModal, confirmModal, copyMediaToWeChat, copyText, el, getToken, inkFeedback, localImg, onEvent, openURL, promptModal, pulseAnchor, showModal, showStackedModal, toast, viralCoverImg, viralVideoSrc } from "../api.js";
 import { ensureYouTubeLocalVideo } from "../yt-ejs-solver.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
@@ -1255,7 +1255,7 @@ export async function renderViral(root, ctx) {
                 if (cancelIds.length) {
                   try {
                     await api("POST", "/api/viral/radar/sync/cancel", { accountIds: cancelIds });
-                    toast("已取消排队并收起");
+                    pulseAnchor(null, "muted");
                   } catch (err) {
                     toast(err?.message || "取消排队失败", "error");
                   }
@@ -1773,7 +1773,7 @@ export async function renderViral(root, ctx) {
         activeModalDeepFetchHook = null;
         closeModal();
       }
-      toast("已删除卡片");
+      pulseAnchor(null, "muted");
       void loadRadarOverview();
       return true;
     } catch (err) {
@@ -2096,7 +2096,7 @@ export async function renderViral(root, ctx) {
       }
       renderDeepFetchStrip();
       syncDeepFetchButtons();
-      toast("已取消深抓");
+      pulseAnchor(null, "muted");
     } catch (err) {
       renderDeepFetchStrip();
       syncDeepFetchButtons();
@@ -3289,7 +3289,7 @@ export async function renderViral(root, ctx) {
                 platform: state.radarPlatform,
                 accountId: state.radarAccountId,
               });
-              toast("已全部标为已读");
+              inkFeedback("已全部标为已读");
               await loadRadarOverview();
               await resetAndLoadRadarPosts();
             },
@@ -3341,7 +3341,7 @@ export async function renderViral(root, ctx) {
               class: "btn btn-sm btn-primary",
               onClick: async () => {
                 await api("POST", "/api/viral/radar/guard/resume", { platform: meta.id });
-                toast(`已恢复 ${meta.label} 自动更新`);
+                pulseAnchor();
                 await loadRadarOverview();
                 renderBody();
               },
@@ -3610,7 +3610,7 @@ export async function renderViral(root, ctx) {
           card.querySelector(".vr-new-pill")?.remove();
           quickSaveBtn.classList.add("is-saved");
           quickSaveBtn.textContent = "★ 已收";
-          toast("✓ 已连同完整图文收入「我的爆款库」");
+          inkFeedback("已收入爆款库", { icon: "heart", tone: "seal" });
           await loadVault();
         } catch (err) {
           toast(err?.message || "收藏失败");
@@ -3824,7 +3824,7 @@ export async function renderViral(root, ctx) {
           card.querySelector(".vr-wx-unread-dot")?.remove();
           quickSaveBtn.classList.add("is-saved");
           quickSaveBtn.textContent = "★";
-          toast(`✓ 已收入「我的爆款库」：${rawTitle}`);
+          inkFeedback("已收入爆款库", { icon: "heart", tone: "seal" });
           await loadVault();
         } catch (err) {
           toast(err?.message || "收藏失败");
@@ -3939,7 +3939,7 @@ export async function renderViral(root, ctx) {
           post.isRead = true;
           card.classList.remove("is-unread");
           saveBtn.textContent = "✓ 已进爆款库";
-          toast(`✓ 已永久收入「我的爆款库」：${post.title}`);
+          inkFeedback("已收入爆款库", { icon: "heart", tone: "seal" });
           await loadVault();
         } catch (err) {
           toast(err?.message || "收藏失败");
@@ -4975,7 +4975,7 @@ export async function renderViral(root, ctx) {
                         : "",
                     });
                     post.savedViralId = res?.item?.id || "saved";
-                    toast(hasTranslatedToSave ? "✓ 已连同中文译文更新到「我的爆款库」" : "✓ 已连同完整正文、全图与热评收入「我的爆款库」");
+                    inkFeedback(hasTranslatedToSave ? "已同步译文入库" : "已收入爆款库", { icon: "heart", tone: "seal" });
                     syncDeepFetchButtons();
                     await loadVault();
                     renderModalContent();
@@ -5669,7 +5669,7 @@ export async function renderViral(root, ctx) {
             if (nextG === null) return;
             try {
               await api("PATCH", `/api/viral/radar/accounts/${encodeURIComponent(acc.id)}`, { group: nextG.trim() });
-              toast("分组已更新");
+              pulseAnchor();
               await loadRadarOverview();
               await resetAndLoadRadarPosts();
               paintFilters();
@@ -5728,7 +5728,7 @@ export async function renderViral(root, ctx) {
                       const nextEn = !acc.enabled;
                       await api("PATCH", `/api/viral/radar/accounts/${encodeURIComponent(acc.id)}`, { enabled: nextEn });
                       acc.enabled = nextEn;
-                      toast(nextEn ? "已恢复自动巡检" : "已暂停自动巡检");
+                      pulseAnchor(null, nextEn ? "ink" : "muted");
                       paintList();
                     },
                   }, acc.enabled ? "暂停" : "恢复"),
@@ -5763,7 +5763,7 @@ export async function renderViral(root, ctx) {
                   });
                   if (!ok) return;
                   await api("DELETE", `/api/viral/radar/accounts/${encodeURIComponent(acc.id)}`);
-                  toast("已移除");
+                  pulseAnchor(null, "muted");
                   await loadRadarOverview();
                   await resetAndLoadRadarPosts();
                   paintFilters();
@@ -5984,7 +5984,7 @@ export async function renderViral(root, ctx) {
                 class: "btn btn-sm btn-primary",
                 onClick: async () => {
                   await api("POST", "/api/viral/radar/guard/resume", { platform: meta.id });
-                  toast(`已恢复 ${meta.label} 自动更新`);
+                  pulseAnchor();
                   await loadRadarOverview();
                   renderSettingsBody();
                   if (state.tab === "radar") renderBody();
@@ -6063,7 +6063,7 @@ export async function renderViral(root, ctx) {
               style: { fontSize: "11.5px" },
               onClick: () => {
                 draft.platforms = defaultPlatformPolicies();
-                toast("已恢复全部平台默认安全策略（点击保存生效）");
+                pulseAnchor();
                 renderSettingsBody();
               },
             }, "恢复全部默认")
@@ -6176,7 +6176,7 @@ export async function renderViral(root, ctx) {
             maxPostsPerAccount: draft.maxPostsPerAccount,
             coverCacheMaxMB: draft.coverCacheMaxMB,
           });
-          toast("✓ 全平台风控护栏与存储设置已保存");
+          inkFeedback("已保存设置", { tone: "seal" });
           closeModal();
           await loadRadarOverview();
           if (state.tab === "radar") renderBody();
@@ -6217,7 +6217,7 @@ export async function renderViral(root, ctx) {
         cardEl.remove();
         currentMasonryGrid?.relayout?.();
       }
-      toast("✓ 已从爆款库删除");
+      pulseAnchor(null, "muted");
       await loadVault();
       updateHeader();
       renderBody();
@@ -7014,7 +7014,8 @@ export async function renderViral(root, ctx) {
           try {
             const res = await api("PATCH", `/api/viral/${encodeURIComponent(it.id)}`, { favorite: next });
             it = res.item;
-            toast(next ? "★ 已标星" : "已取消标星");
+            if (next) inkFeedback("已标星", { icon: "star", tone: "seal" });
+            else pulseAnchor(null, "muted");
             await loadVault();
             renderBody();
             renderDetail();
@@ -7179,7 +7180,7 @@ export async function renderViral(root, ctx) {
                 const res = await api("PATCH", `/api/viral/${encodeURIComponent(it.id)}`, { metrics: nextMetrics });
                 it = res.item;
                 showMetricsEdit = false;
-                toast("✓ 互动数据已保存");
+                inkFeedback("已保存数据", { tone: "seal" });
                 await loadVault();
                 renderBody();
                 renderDetail();
@@ -8202,7 +8203,7 @@ export async function renderViral(root, ctx) {
                 try {
                   const res = await api("PATCH", `/api/viral/${encodeURIComponent(it.id)}`, { notes: notesIn.value });
                   it = res.item;
-                  toast("✓ 笔记已保存");
+                  inkFeedback("已保存笔记", { tone: "seal" });
                   await loadVault();
                   renderBody();
                   renderDetail();
@@ -8853,7 +8854,7 @@ export async function renderViral(root, ctx) {
           return;
         }
         if (uploadImages.length > 0) {
-          toast("已从图片模式切换为视频模式");
+          pulseAnchor();
         }
         revokeUploadPreviews();
         const previewUrl = URL.createObjectURL(vf);
@@ -8874,7 +8875,7 @@ export async function renderViral(root, ctx) {
         if (uploadVideo) {
           URL.revokeObjectURL(uploadVideo.previewUrl);
           uploadVideo = null;
-          toast("已从视频模式切换为图片模式");
+          pulseAnchor();
         }
         let skippedSize = 0;
         let skippedCap = 0;

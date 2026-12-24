@@ -1,6 +1,6 @@
 import { characterVoiceEditor } from "./comic-sound.js";
 import { mergeStudioEdits } from "./character-studio-edits.js";
-import { api, clear, cloneData, closeModal, confirmModal, copyText, el, hasStackedModalOpen, localImg, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
+import { api, clear, cloneData, closeModal, confirmModal, copyText, el, hasStackedModalOpen, inkFeedback, localImg, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
 import { openMediaLightbox, previewInkIcon } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { renderCopilotMarkdown, renderInlineWordDiff } from "./article-diff.js";
@@ -784,7 +784,7 @@ export function openCharacterStudio({
       );
       let prevDlg = null;
       prevDlg = showStackedModal(`生图提示词预览 · ${lk.label || "默认常态"}`, body, [
-        el("button", { type: "button", class: "btn btn-sm", onClick: () => copyText(prev.theme || "").then(() => toast("✓ 已复制提示词")).catch(() => toast("复制失败", { type: "error" })) }, "复制提示词"),
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => copyText(prev.theme || "").then(() => inkFeedback("已复制提示词", { icon: "copy" })).catch(() => toast("复制失败", { type: "error" })) }, "复制提示词"),
         el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => closeDlg(prevDlg) }, "关闭"),
       ]);
     } catch (e) {
@@ -1647,7 +1647,7 @@ export function openCharacterStudio({
     when: () => !hasStackedModalOpen(),
     onSave: async () => {
       const ok = await flushSave();
-      if (ok) toast("✓ 角色设定已保存");
+      if (ok) inkFeedback("已保存设定", { tone: "seal" });
     },
   });
   showModal(`${item.name || "角色"} · 角色工作台`, root, [], {

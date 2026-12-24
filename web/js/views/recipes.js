@@ -1,4 +1,4 @@
-import { api, clear, closeModal, confirmModal, el, localImg, packImg, showModal, toast } from "../api.js";
+import { api, clear, closeModal, confirmModal, el, inkFeedback, localImg, packImg, pulseAnchor, showModal, toast } from "../api.js";
 
 function exportRecipeFile(rec) {
   const clean = { ...rec };
@@ -297,7 +297,7 @@ export async function openRecipeManagerModal({ activeRecipeId = "", catalog = nu
               if (!ok) return;
               try {
                 await api("DELETE", `/api/mine/recipes/${encodeURIComponent(rec.id)}`);
-                toast("已删除配方");
+                pulseAnchor(null, "muted");
                 await reload();
                 await onChanged?.();
               } catch (e) { toast(e.message); }
@@ -328,7 +328,7 @@ export async function openRecipeManagerModal({ activeRecipeId = "", catalog = nu
         if (res.pushed) parts.push(`上传 ${res.pushed} 条`);
         if (res.pulled) parts.push(`拉取 ${res.pulled} 条`);
         if (res.conflictForks) parts.push(`保留 ${res.conflictForks} 条冲突副本`);
-        toast(parts.length ? `配方同步完成：${parts.join("，")}` : "配方已是最新状态");
+        inkFeedback(parts.length ? `已同步配方` : "已是最新");
         await reload();
         await onChanged?.();
       } catch (e) {
@@ -359,7 +359,7 @@ export async function openRecipeManagerModal({ activeRecipeId = "", catalog = nu
         return;
       }
       await api("POST", "/api/mine/recipes", obj);
-      toast("已导入配方：" + obj.name);
+      inkFeedback("已导入配方", { tone: "seal" });
       await reload();
       await onChanged?.();
     } catch (e) { toast("导入失败：" + e.message); }
@@ -521,7 +521,7 @@ export async function openRecipeEditor(initial = {}, onSaved, onCancel, opts = {
           notes: notesIn.value.trim(),
         });
         closeModal();
-        toast(isEdit ? "配方已更新" : "配方已保存");
+        inkFeedback(isEdit ? "已更新配方" : "已保存配方", { tone: "seal" });
         if (onSaved) await onSaved();
       } catch (e) {
         saveBtn.disabled = false;

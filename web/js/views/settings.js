@@ -1,4 +1,4 @@
-import { SAVE_SHORTCUT_HINT, api, clear, cloneData, closeModal, copyText, el, money, onEvent, openURL, registerSaveShortcut, setColorScheme, showModal, showSupportModal, toast } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, clear, cloneData, closeModal, copyText, el, inkFeedback, money, onEvent, openURL, pulseAnchor, registerSaveShortcut, setColorScheme, showModal, showSupportModal, toast } from "../api.js";
 import { openWallet, economySyncHint, formatQuotaSummary, formatYuanMicros, parseEconomy } from "../economy.js";
 import { openPrivacyConsentDialog } from "../consent.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -239,7 +239,7 @@ export async function renderSettings(root, ctx, params = {}) {
                 class: "btn btn-sm",
                 onClick: async () => {
                   await refreshStorage("cancel");
-                  toast("已取消待执行的迁移计划");
+                  pulseAnchor(null, "muted");
                 },
               }, "取消迁移")
             : el("button", {
@@ -495,7 +495,8 @@ export async function renderSettings(root, ctx, params = {}) {
             class: "btn btn-sm",
             onClick: async () => {
               const ok = await copyText(st.userCode);
-              toast(ok ? "已复制核对码" : "复制失败");
+              if (ok) inkFeedback("已复制核对码", { icon: "copy" });
+              else toast("复制失败");
             },
           }, "复制核对码") : null
         )
@@ -644,7 +645,7 @@ export async function renderSettings(root, ctx, params = {}) {
           onClick: async () => {
             await ctx.refreshTopbar?.(true);
             await renderSettings(root, ctx, { preserveScroll: true });
-            toast("已刷新账户与资产状态");
+            inkFeedback("已刷新状态");
           },
         }, "刷新额度"),
         el("button", { type: "button", class: "btn btn-sm", onClick: () => openWallet(`${siteBase}/?view=wallet`) }, "充值钱包"),
@@ -656,7 +657,7 @@ export async function renderSettings(root, ctx, params = {}) {
             await api("POST", "/api/account/logout");
             await ctx.refreshTopbar?.(true);
             renderSettings(root, ctx, { tab: "settings-account" });
-            toast("已退出登录");
+            inkFeedback("已退出登录", { tone: "muted", icon: "none" });
           },
         }, "退出登录")
       )
@@ -825,7 +826,7 @@ export async function renderSettings(root, ctx, params = {}) {
             onClick: async () => {
               await api("DELETE", `/api/providers/${encodeURIComponent(p.id)}`);
               renderSettings(root, ctx, { tab: "settings-models", preserveScroll: true });
-              toast("已删除接口");
+              pulseAnchor(null, "muted");
             },
           }, "删除")
         )
@@ -924,7 +925,7 @@ export async function renderSettings(root, ctx, params = {}) {
             payload.model = "doubao-asr-2.0";
           }
           const updated = await api("PUT", "/api/settings/asr", payload);
-          toast("✓ 语音转写配置已保存");
+          inkFeedback("已保存配置", { tone: "seal" });
           renderAsrSettingsCard(updated);
         } catch (err) {
           toast(err?.message || "保存语音转写配置失败");
@@ -965,7 +966,7 @@ export async function renderSettings(root, ctx, params = {}) {
   defaultTextSel.addEventListener("change", async () => {
     try {
       await api("PATCH", "/api/settings", { defaultTextModel: defaultTextSel.value });
-      toast("已更新通用默认文字引擎");
+      pulseAnchor();
     } catch (e) {
       toast(e.message || "保存失败");
     }
@@ -984,7 +985,7 @@ export async function renderSettings(root, ctx, params = {}) {
       try {
         await api("PATCH", "/api/settings", { sceneModels: { [sc.key]: sel.value } });
         sceneModels[sc.key] = sel.value;
-        toast(`已更新「${sc.label}」引擎`);
+        pulseAnchor();
       } catch (e) {
         toast(e.message || "保存失败");
       }
@@ -1067,7 +1068,7 @@ export async function renderSettings(root, ctx, params = {}) {
             workDir: h.workDir || "",
             timeoutSec: h.timeoutSec || 180,
           });
-          toast(h.enabled ? `已停用 ${h.name}` : `已启用 ${h.name}`);
+          pulseAnchor();
           renderSettings(root, ctx, { tab: "settings-harnesses", preserveScroll: true });
         } catch (err) {
           toast(err.message || "操作失败");
@@ -1123,7 +1124,7 @@ export async function renderSettings(root, ctx, params = {}) {
                 class: "btn btn-sm btn-danger",
                 onClick: async () => {
                   await api("DELETE", `/api/harnesses/${encodeURIComponent(h.id)}`);
-                  toast(`已删除 ${h.name}`);
+                  pulseAnchor(null, "muted");
                   renderSettings(root, ctx, { tab: "settings-harnesses", preserveScroll: true });
                 },
               }, "删除")
@@ -1133,7 +1134,7 @@ export async function renderSettings(root, ctx, params = {}) {
                     class: "btn btn-sm",
                     onClick: async () => {
                       await api("DELETE", `/api/harnesses/${encodeURIComponent(h.id)}`);
-                      toast(`已重置 ${h.name} 为自动检测默认配置`);
+                      inkFeedback("已重置默认", { tone: "muted", icon: "none" });
                       renderSettings(root, ctx, { tab: "settings-harnesses", preserveScroll: true });
                     },
                   }, "重置")
@@ -1214,7 +1215,7 @@ export async function renderSettings(root, ctx, params = {}) {
   themeSel.addEventListener("change", async () => {
     setColorScheme(themeSel.value);
     await api("PATCH", "/api/settings", { theme: themeSel.value });
-    toast("外观主题已切换");
+    pulseAnchor();
   });
 
   let savedWorksDir = settings.worksDir || "";
@@ -1323,7 +1324,7 @@ export async function renderSettings(root, ctx, params = {}) {
       worksIn.value = savedWorksDir;
       syncWorksDirState();
       prefStatus.textContent = "目录已切换";
-      toast("本地作品保存目录已切换并生效");
+      inkFeedback("目录已生效", { tone: "seal" });
       return { switched: true, canceled: false };
     }
 
@@ -1607,7 +1608,7 @@ export async function renderSettings(root, ctx, params = {}) {
         if (!dirHandled && nextWorksDir) payload.worksDir = nextWorksDir;
         await api("PATCH", "/api/settings", payload);
         prefStatus.textContent = "已保存";
-        if (!dirHandled) toast("偏好设置已保存");
+        if (!dirHandled) inkFeedback("已保存设置", { tone: "seal" });
       } catch (err) {
         toast(err.message);
       }
@@ -2112,7 +2113,8 @@ export async function renderSettings(root, ctx, params = {}) {
               class: "btn btn-sm",
               onClick: async () => {
                 const ok = await copyText(diagText).catch(() => false);
-                toast(ok ? "已复制升级报错与环境信息，可直接发给群主或贴到论坛" : "复制失败");
+                if (ok) inkFeedback("已复制排查信息", { icon: "copy" });
+                else toast("复制失败");
               },
             }, "📋 复制报错信息")
           )
@@ -2328,7 +2330,7 @@ export async function renderSettings(root, ctx, params = {}) {
           mcpItems = Array.isArray(r.items) ? r.items : mcpItems;
           closeModal();
           renderMCPList();
-          toast(isEdit ? `已更新 MCP：${id}` : `已添加 MCP：${id}`);
+          inkFeedback(isEdit ? "已更新 MCP" : "已添加 MCP", { tone: "seal" });
         } catch (err) {
           toast(err?.message || "保存 MCP 失败");
         } finally {
@@ -2430,7 +2432,7 @@ export async function renderSettings(root, ctx, params = {}) {
               renderMCPList();
               impBtn.className = "btn btn-sm";
               impBtn.textContent = "✓ 已导入";
-              toast(`已导入 MCP：${it.id}`);
+              inkFeedback("已导入 MCP", { tone: "seal" });
             } catch (err) {
               impBtn.disabled = false;
               impBtn.textContent = "导入";
@@ -2542,7 +2544,7 @@ export async function renderSettings(root, ctx, params = {}) {
             const r = await api("POST", "/api/mcp/servers", { ...item, enabled: !item.enabled });
             mcpItems = Array.isArray(r.items) ? r.items : mcpItems;
             renderMCPList();
-            toast(!item.enabled ? `已启用 MCP：${item.id}` : `已停用 MCP：${item.id}`);
+            pulseAnchor();
           } catch (err) {
             toast(err?.message || "切换状态失败");
           }
@@ -2558,7 +2560,7 @@ export async function renderSettings(root, ctx, params = {}) {
             const r = await api("DELETE", `/api/mcp/servers/${encodeURIComponent(item.id)}`);
             mcpItems = Array.isArray(r.items) ? r.items : mcpItems.filter((x) => x.id !== item.id);
             renderMCPList();
-            toast(`已删除 MCP：${item.id}`);
+            pulseAnchor(null, "muted");
           } catch (err) {
             toast(err?.message || "删除失败");
           }
@@ -2831,7 +2833,7 @@ function openProviderModal(existing, onSaved) {
     if (addModelEntry(id, { kind, isImage: kind === "image", canVision: kind === "text" && looksVisionModelId(id) })) {
       manualIdIn.value = "";
       syncModelSelectionUI();
-      toast(`已添加 ${kind === "image" ? "生图" : "文字/视觉"} 模型：${id}`);
+      pulseAnchor();
     } else {
       toast("该模型已在勾选列表中");
     }
@@ -3370,7 +3372,7 @@ function openProviderModal(existing, onSaved) {
           await saveProviderPayload();
           closeModal();
           onSaved?.();
-          toast("第三方接口已保存");
+          inkFeedback("已保存接口", { tone: "seal" });
         } catch (e) { toast(e.message); }
       },
     }, "保存"),
@@ -3559,7 +3561,7 @@ function openHarnessModal(existing, onSaved) {
           await api("PUT", `/api/harnesses/${encodeURIComponent(payload.id)}`, payload);
           closeModal();
           onSaved?.();
-          toast("本地 Harness 配置已保存");
+          inkFeedback("已保存配置", { tone: "seal" });
         } catch (err) {
           toast(err.message || "保存失败");
         }

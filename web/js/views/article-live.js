@@ -1,4 +1,4 @@
-import { clear, closeModal, el, showModal, toast } from "../api.js";
+import { clear, closeModal, el, inkFeedback, showModal, toast } from "../api.js";
 import { INLINE_MATH_RE, isEscapedAt, renderMathHTML } from "../math-render.js";
 import {
   Decoration,
@@ -397,7 +397,7 @@ class CodeHeaderWidget extends WidgetType {
           ev.preventDefault();
           ev.stopPropagation();
           navigator.clipboard?.writeText(this.codeText).catch(() => {});
-          toast("已复制代码块");
+          inkFeedback("已复制代码块", { icon: "copy" });
         },
       }, "复制")
     );
@@ -1667,7 +1667,7 @@ export function createArticleLiveEditor(opts) {
           label: `复制 [[${target}]]`,
           onClick: () => {
             navigator.clipboard?.writeText(`[[${target}]]`).catch(() => {});
-            toast(`已复制 [[${target}]]`);
+            inkFeedback("已复制双链", { icon: "copy" });
           },
         },
         { sep: true }
@@ -1852,7 +1852,7 @@ export function createArticleLiveEditor(opts) {
             disabled: !canClip,
             onClick: () => {
               navigator.clipboard?.writeText(clipText).catch(() => {});
-              toast(isStandaloneImgClip ? "已复制图片，按 Ctrl+V 粘贴" : "已复制选中文本");
+              inkFeedback(isStandaloneImgClip ? "已复制图片" : "已复制文本", { icon: "copy" });
               cmView.focus();
             },
           },
@@ -2336,7 +2336,7 @@ export function createArticleLiveEditor(opts) {
             ev.preventDefault();
             ev.clipboardData?.setData("text/plain", imgLine.text);
             navigator.clipboard?.writeText(imgLine.text).catch(() => {});
-            toast("已复制图片，按 Ctrl+V 粘贴");
+            inkFeedback("已复制图片", { icon: "copy" });
             return true;
           },
           cut: (ev, view) => {

@@ -2405,6 +2405,9 @@ func (r *XHSBatchRunner) planTopicSlides(ctx context.Context, b *XHSBatchDoc, id
 		if theme == "" {
 			continue
 		}
+		if hasIntentionalHorizontalSpacing(it.Topic) {
+			theme = restoreSourceLineWhitespace(it.Topic, theme)
+		}
 		role := strings.TrimSpace(sl.Role)
 		if role == "" {
 			if i == 0 {
@@ -2592,6 +2595,9 @@ func (r *XHSBatchRunner) planSingleXHSSlide(ctx context.Context, b *XHSBatchDoc,
 	}
 	if theme == "" {
 		return BatchSlidePlan{}, bad("模型未返回有效的单镜重规划内容，请重试")
+	}
+	if hasIntentionalHorizontalSpacing(it.Topic) {
+		theme = restoreSourceLineWhitespace(it.Topic, theme)
 	}
 	role := firstStr(strings.TrimSpace(picked.Role), targetRole)
 	out := BatchSlidePlan{

@@ -1,4 +1,4 @@
-import { SAVE_SHORTCUT_HINT, api, clear, closeModal, el, getToken, localImg, money, onEvent, packImg, randomId, registerSaveShortcut, showModal, toast } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, clear, closeModal, el, getToken, inkFeedback, localImg, money, onEvent, packImg, pulseAnchor, randomId, registerSaveShortcut, showModal, toast } from "../api.js";
 import { maybeHandleInsufficientCashError, preflightGeneratePermissions } from "../economy.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { computeParagraphDiff, mergeAcceptedHunks, renderCopilotMarkdown, renderInlineWordDiff } from "./article-diff.js";
@@ -404,7 +404,7 @@ export async function renderArticle(root, ctx, params = {}) {
       liveEditor.resetEditing();
       renderAll();
       session.persist();
-      toast("已导入文稿，将自动保存到本地 Markdown");
+      pulseAnchor();
     } catch (e) {
       toast(e.message);
     }
@@ -760,7 +760,7 @@ export async function renderArticle(root, ctx, params = {}) {
       toggleHiddenBtn.setAttribute("aria-pressed", String(showHiddenFiles));
       toggleHiddenBtn.title = showHiddenFiles ? "正在显示 . 开头的隐藏目录与文件（点击隐藏）" : "显示 . 开头的隐藏目录（如 .agents / .handraw）";
       await refreshVaultTree();
-      toast(showHiddenFiles ? "已显示 . 开头的目录" : "已隐藏 . 开头的目录");
+      pulseAnchor();
     },
   }, ".*");
   const collapseAllBtn = el("button", {
@@ -968,7 +968,7 @@ export async function renderArticle(root, ctx, params = {}) {
       const notes = [];
       if (res.updatedMediaCount > 0) notes.push(`已自动修正 ${res.updatedMediaCount} 处相对图片/媒体路径`);
       if (res.updatedLinkFiles > 0) notes.push(`已同步更新 ${res.updatedLinkFiles} 篇双链`);
-      toast(`已移动到${destLabel}${notes.length ? `（${notes.join("，")}）` : ""}`);
+      pulseAnchor();
     } catch (e) {
       toast(e.message || "移动失败");
     }
@@ -997,7 +997,7 @@ export async function renderArticle(root, ctx, params = {}) {
       if (commitDrop && dropToAi && src?.path) {
         addContextPath(src.path);
         aiInput.focus();
-        toast(`已添加参考：${src.name || src.path}`);
+        pulseAnchor();
       } else if (commitDrop && targetDir !== null && canDropVaultNode(src, targetDir)) {
         moveVaultNodeToDir(src, targetDir);
       }
@@ -1557,7 +1557,7 @@ export async function renderArticle(root, ctx, params = {}) {
     renderStageMode();
     renderCopilotPanel();
     session.persist();
-    toast("已撤销上次 AI 改稿");
+    inkFeedback("已撤销改稿", { tone: "muted", icon: "none" });
   }
 
   function captureCurrentEditorSelection() {
@@ -1741,7 +1741,7 @@ export async function renderArticle(root, ctx, params = {}) {
     renderCopilotPanel();
     session.persist();
     saveActiveAiChatSession();
-    toast(isDraft ? "已写入新文章到当前页，可继续精修或点击底部「规划配图」" : "已应用 AI 改稿到正文，将自动保存");
+    inkFeedback(isDraft ? "已写入当前页" : "已应用改稿", { tone: "seal" });
   }
 
   async function saveDraftAsNewArticle(msg, customPathOverride) {
@@ -1903,7 +1903,7 @@ export async function renderArticle(root, ctx, params = {}) {
         renderStageMode();
         renderCopilotPanel();
         session.persist();
-        toast("已应用选中的 AI 改动");
+        inkFeedback("已应用改动", { tone: "seal" });
       }
     };
 
@@ -2118,7 +2118,7 @@ export async function renderArticle(root, ctx, params = {}) {
       renderStageMode();
       renderCopilotPanel();
       session.persist();
-      if (!silent) toast(`已恢复历史对话：${sess.title || "未命名对话"}`);
+      if (!silent) pulseAnchor();
       return true;
     } catch (e) {
       if (!silent) toast(e.message || "读取历史对话失败");
@@ -2171,7 +2171,7 @@ export async function renderArticle(root, ctx, params = {}) {
     renderStageMode();
     renderCopilotPanel();
     session.persist();
-    if (!silent) toast("已新建对话（先前记录保存在「历史」中）");
+    if (!silent) pulseAnchor();
     setTimeout(() => aiInput.focus(), 40);
   }
 
@@ -2258,7 +2258,7 @@ export async function renderArticle(root, ctx, params = {}) {
             state.aiIgnoreRules = !state.aiIgnoreRules;
             renderWorkspaceRulesBadge();
             session.persist();
-            toast(state.aiIgnoreRules ? "已暂停使用个人文风规范" : "已恢复自动应用个人文风规范");
+            pulseAnchor();
           },
         }, muted ? "已暂停" : "生效中")
       );
@@ -2520,7 +2520,7 @@ export async function renderArticle(root, ctx, params = {}) {
                       session.persist();
                     }
                     renderHistoryListOnly();
-                    toast("已删除该历史对话");
+                    pulseAnchor(null, "muted");
                   } catch (err) {
                     toast(err.message || "删除失败");
                   }
@@ -3326,7 +3326,7 @@ export async function renderArticle(root, ctx, params = {}) {
         });
         await refreshVaultTree();
         await openVaultFile(res.path || mdPath);
-        toast(`已新建双链笔记：${baseTitle}`);
+        pulseAnchor();
       } catch (err) {
         toast(err.message || "创建笔记失败");
       }
@@ -3413,7 +3413,7 @@ export async function renderArticle(root, ctx, params = {}) {
           });
           closeModal();
           await refreshVaultTree();
-          toast(`已提取为新笔记「${cleanTitle}」并替换为双链`);
+          inkFeedback("已转为双链笔记", { tone: "seal" });
           finish(cleanTitle);
         } catch (err) {
           toast(err.message || "提取新笔记失败");
@@ -3685,7 +3685,7 @@ export async function renderArticle(root, ctx, params = {}) {
               label: `复制嵌入 ![[${leaf}]]`,
               onClick: () => {
                 navigator.clipboard?.writeText(`![[${leaf}]]`).catch(() => {});
-                toast(`已复制 ![[${leaf}]]`);
+                inkFeedback("已复制图片引用", { icon: "copy" });
               },
             },
             {
@@ -3704,7 +3704,7 @@ export async function renderArticle(root, ctx, params = {}) {
               label: `复制双链 [[${base}]]`,
               onClick: () => {
                 navigator.clipboard?.writeText(`[[${base}]]`).catch(() => {});
-                toast(`已复制 [[${base}]]`);
+                inkFeedback("已复制双链", { icon: "copy" });
               },
             },
             {
@@ -3712,7 +3712,7 @@ export async function renderArticle(root, ctx, params = {}) {
               label: `复制嵌入 ![[${base}]]`,
               onClick: () => {
                 navigator.clipboard?.writeText(`![[${base}]]`).catch(() => {});
-                toast(`已复制 ![[${base}]]`);
+                inkFeedback("已复制嵌入引用", { icon: "copy" });
               },
             },
             {
@@ -3834,9 +3834,7 @@ export async function renderArticle(root, ctx, params = {}) {
           try { localStorage.setItem(ARTICLE_TOOL_MODE_KEY, val); } catch {}
           syncToolBtns();
           session.persist();
-          toast(val === "full-access"
-            ? "已切换为「⚡ 本地命令」：AI 助手与 CLI 可执行本机命令"
-            : (val === "workspace-write" ? "已切换为「📁 文章库可写」" : "已切换为「🔒 只读」"));
+          pulseAnchor();
         },
       }, label);
       btns.push({ val, btn });
@@ -3851,7 +3849,7 @@ export async function renderArticle(root, ctx, params = {}) {
         try { localStorage.setItem(ARTICLE_REQUIRE_APPROVAL_KEY, state.aiRequireApproval ? "1" : "0"); } catch {}
         syncAll();
         session.persist();
-        toast(state.aiRequireApproval ? "已开启「🛡 执行前确认」" : "已关闭「执行前确认」（变更工具将自动执行）");
+        pulseAnchor();
       },
     }, "🛡 确认");
     const syncAll = () => {
@@ -4008,7 +4006,7 @@ export async function renderArticle(root, ctx, params = {}) {
     if (ref?.path) {
       addContextPath(ref.path);
       aiInput.focus();
-      toast(`已添加参考：${ref.name || ref.path}`);
+      pulseAnchor();
     }
   });
   const aiPaneBody = el("div", { class: "ic-obs-drawer-pane" }, aiPaneHead, aiHistoryPanel, copilotFeed, aiPaneComposer);
@@ -4604,7 +4602,7 @@ export async function renderArticle(root, ctx, params = {}) {
               onClick: async () => {
                 try {
                   await navigator.clipboard.writeText(msg.reply || "");
-                  toast("已复制大纲内容");
+                  inkFeedback("已复制大纲", { icon: "copy" });
                 } catch { toast("复制失败"); }
               },
             }, "复制"),
@@ -4644,7 +4642,7 @@ export async function renderArticle(root, ctx, params = {}) {
               onClick: async () => {
                 try {
                   await navigator.clipboard.writeText(msg.reply || "");
-                  toast("已复制回复内容");
+                  inkFeedback("已复制回复", { icon: "copy" });
                 } catch { toast("复制失败"); }
               },
             }, "复制"),
@@ -4780,7 +4778,7 @@ export async function renderArticle(root, ctx, params = {}) {
               onClick: async () => {
                 try {
                   await navigator.clipboard.writeText(rev.content || "");
-                  toast("已复制全文 Markdown");
+                  inkFeedback("已复制全文", { icon: "copy" });
                 } catch { toast("复制失败"); }
               },
             }, "复制"),
@@ -5356,7 +5354,7 @@ export async function renderArticle(root, ctx, params = {}) {
           researchSteps: liveAiSteps.filter((s) => s.phase === "tool_done"),
         });
         saveActiveAiChatSession({ immediate: true });
-        toast("已停止本次执行");
+        pulseAnchor(null, "muted");
       } else {
         state.aiChat.push({
           id: `err_${Date.now()}`,
@@ -5722,7 +5720,7 @@ export async function renderArticle(root, ctx, params = {}) {
         treeQuery = "";
         vaultFilterIn.value = "";
         applyVaultPayload(res, { resetEditor: true });
-        toast(`已切换目录：${vault.name || vault.dir}`);
+        pulseAnchor();
       } catch (e) {
         toast(e.message || "切换目录失败");
       }
@@ -5737,7 +5735,7 @@ export async function renderArticle(root, ctx, params = {}) {
     }
     applyVaultPayload(res, { resetEditor: activate });
     if (showHiddenFiles) await refreshVaultTree();
-    toast(`已添加本地目录：${res.name || dir}`);
+    pulseAnchor();
   }
 
   async function removeVaultDir(v, { skipConfirm = false } = {}) {
@@ -5756,7 +5754,7 @@ export async function renderArticle(root, ctx, params = {}) {
           vaultFilterIn.value = "";
         }
         applyVaultPayload(res, { resetEditor: wasActive });
-        toast(`已从列表移出「${v.name}」（本地文件未删除）`);
+        pulseAnchor(null, "muted");
       } catch (e) {
         toast(e.message || "移出目录失败");
       }
@@ -6099,7 +6097,7 @@ export async function renderArticle(root, ctx, params = {}) {
         state.selectedDir = parentDirOf(created.path);
         await refreshVaultTree();
         await openVaultFile(created.path);
-        toast(`已创建 ${created.path}`);
+        pulseAnchor();
       } catch (e) { toast(e.message); }
     };
 
@@ -6146,7 +6144,7 @@ export async function renderArticle(root, ctx, params = {}) {
         state.treeFocus = "dir";
         await refreshVaultTree();
         session.persist();
-        toast(`已新建文件夹 ${state.selectedDir}`);
+        pulseAnchor();
       } catch (e) { toast(e.message); }
     };
 
@@ -6257,9 +6255,11 @@ export async function renderArticle(root, ctx, params = {}) {
           await openVaultFile(state.activeFile);
         }
         session.persist();
-        toast(res.updatedLinkFiles > 0
-          ? `已重命名为 ${nextPath}（已同步更新 ${res.updatedLinkFiles} 篇关联文档双链）`
-          : `已重命名为 ${nextPath}`);
+        if (res.updatedLinkFiles > 0) {
+          inkFeedback(`已更新 ${res.updatedLinkFiles} 处双链`, { tone: "seal" });
+        } else {
+          pulseAnchor();
+        }
       } catch (e) { toast(e.message); }
     };
 
@@ -6297,7 +6297,7 @@ export async function renderArticle(root, ctx, params = {}) {
       persistExpanded();
       await refreshVaultTree();
       if (res.path) await openVaultFile(res.path);
-      toast(`已创建副本 ${res.path}`);
+      pulseAnchor();
     } catch (e) {
       toast(e.message || "创建副本失败");
     }
@@ -6306,7 +6306,7 @@ export async function renderArticle(root, ctx, params = {}) {
   async function revealVaultPath(relPath) {
     try {
       await api("POST", "/api/article/vault/reveal", { path: relPath || "" });
-      toast("已在系统文件管理器中打开");
+      pulseAnchor();
     } catch (e) {
       toast(e.message || "打开系统目录失败");
     }
@@ -6316,7 +6316,7 @@ export async function renderArticle(root, ctx, params = {}) {
     if (!relPath) return;
     try {
       await api("POST", "/api/article/vault/reveal", { path: relPath, openFile: true });
-      toast("已调用系统默认程序打开");
+      pulseAnchor();
     } catch (e) {
       toast(e.message || "系统打开文件失败");
     }
@@ -6335,7 +6335,7 @@ export async function renderArticle(root, ctx, params = {}) {
         document.execCommand("copy");
         ta.remove();
       }
-      toast(`已复制路径：${text}`);
+      inkFeedback("已复制路径", { icon: "copy" });
     } catch {
       toast("复制路径失败");
     }
@@ -6373,7 +6373,7 @@ export async function renderArticle(root, ctx, params = {}) {
             await refreshVaultTree();
             renderStageMode();
             session.persist();
-            toast(`已删除 ${node.name || node.path}`);
+            pulseAnchor(null, "muted");
           } catch (err) { toast(err.message); }
         },
       }, "确认删除"),
@@ -6422,7 +6422,7 @@ export async function renderArticle(root, ctx, params = {}) {
             await refreshVaultTree();
             renderStageMode();
             session.persist();
-            toast(`已删除文件夹 ${node.name || node.path}`);
+            pulseAnchor(null, "muted");
           } catch (err) { toast(err.message); }
         },
       }, "确认删除"),
@@ -6479,7 +6479,7 @@ export async function renderArticle(root, ctx, params = {}) {
               if (!window.confirm(`确定将「${base}」合并到上一章末尾并删除当前文件吗？`)) return;
               try {
                 const mr = await api("POST", "/api/article/novel/merge-chapter", { chapterPath: relPath });
-                toast("✓ 已合并到上一章");
+                inkFeedback("已合并到上一章");
                 await refreshVaultTree();
                 if (mr?.mergedIntoPath) await openVaultFile(mr.mergedIntoPath);
               } catch (e) {
@@ -6499,7 +6499,7 @@ export async function renderArticle(root, ctx, params = {}) {
               if (newTitle === null) return;
               try {
                 const sr = await api("POST", "/api/article/novel/split-chapter", { chapterPath: relPath, splitOffset: offset, newTitle });
-                toast("✓ 已拆分为新章");
+                inkFeedback("已拆分为新章");
                 await refreshVaultTree();
                 if (sr?.newChapterPath) await openVaultFile(sr.newChapterPath);
               } catch (e) {
@@ -6514,7 +6514,7 @@ export async function renderArticle(root, ctx, params = {}) {
           icon: ICONS.copy,
           run: () => {
             navigator.clipboard?.writeText(`[[${base}]]`).catch(() => {});
-            toast(`已复制 [[${base}]]`);
+            inkFeedback("已复制双链", { icon: "copy" });
           },
         },
         {
@@ -6522,7 +6522,7 @@ export async function renderArticle(root, ctx, params = {}) {
           icon: ICONS.copy,
           run: () => {
             navigator.clipboard?.writeText(`![[${base}]]`).catch(() => {});
-            toast(`已复制 ![[${base}]]`);
+            inkFeedback("已复制嵌入引用", { icon: "copy" });
           },
         },
         {
@@ -6563,7 +6563,7 @@ export async function renderArticle(root, ctx, params = {}) {
           icon: ICONS.copy,
           run: () => {
             navigator.clipboard?.writeText(`![[${leaf}]]`).catch(() => {});
-            toast(`已复制 ![[${leaf}]]`);
+            inkFeedback("已复制图片引用", { icon: "copy" });
           },
         },
         {
@@ -6571,7 +6571,7 @@ export async function renderArticle(root, ctx, params = {}) {
           icon: ICONS.copy,
           run: () => {
             navigator.clipboard?.writeText(mdLink).catch(() => {});
-            toast(`已复制 ${mdLink}`);
+            inkFeedback("已复制 Markdown 链接", { icon: "copy" });
           },
         },
         { sep: true },
@@ -6843,7 +6843,7 @@ export async function renderArticle(root, ctx, params = {}) {
       state.slots = Array.isArray(data.slots) ? data.slots : [];
       renderAll({ skipSidebarRebuild: true });
       session.persist();
-      toast("已加载文章草稿");
+      pulseAnchor();
     } catch (e) {
       if (e?.name === "AbortError" || seq !== fileOpenSeq) return;
       toast(e.message);
@@ -7490,7 +7490,7 @@ export async function renderArticle(root, ctx, params = {}) {
       state.slots.unshift(coverSlot);
     }
     applyPickedImageToSlot(coverSlot, clean);
-    toast("已设置文章封面图");
+    pulseAnchor();
   }
 
   async function insertMarkdownImagesAt(cursorPos, items) {
@@ -7725,7 +7725,7 @@ export async function renderArticle(root, ctx, params = {}) {
       liveEditor.replaceLineRange(fromPos, toPos, `![${nextAlt}](${href})`);
       closeModal();
       renderPreviewStage();
-      toast("已更新图片说明");
+      pulseAnchor();
     };
     altIn.addEventListener("keydown", (e) => {
       if (e.key === "Enter") { e.preventDefault(); submit(); }
@@ -7839,7 +7839,7 @@ export async function renderArticle(root, ctx, params = {}) {
         const picked = Array.isArray(paths) && paths.length ? paths[paths.length - 1] : "";
         if (!picked) return;
         applyPickedImageToSlot(sl, picked);
-        toast(isCover ? "已选定文章封面图" : "已选定插图");
+        pulseAnchor();
       },
     });
   }
@@ -7993,7 +7993,7 @@ export async function renderArticle(root, ctx, params = {}) {
                 renderPreviewStage();
                 session.persist();
                 persistArticleMeta();
-                toast(`已切换到版本 ${i + 1}`);
+                pulseAnchor();
               },
             }, el("img", { src: localImg(vp), alt: `版本 ${i + 1}` })))
           )
@@ -8142,7 +8142,7 @@ export async function renderArticle(root, ctx, params = {}) {
           renderFlow();
           session.persist();
           persistArticleMeta();
-          toast("已更新封面关联平台");
+          pulseAnchor();
         },
       }, "保存关联"),
     ]);
@@ -8658,7 +8658,7 @@ export async function renderArticle(root, ctx, params = {}) {
           onCopyEmbed: (pv) => {
             const leaf = pv.name || pv.path.split("/").pop() || pv.path;
             navigator.clipboard?.writeText(`![[${leaf}]]`).catch(() => {});
-            toast(`已复制 ![[${leaf}]]`);
+            inkFeedback("已复制图片引用", { icon: "copy" });
           },
           onOpenExternal: (p) => openVaultExternal(p),
           onReveal: (p) => revealVaultPath(p),
@@ -9264,7 +9264,7 @@ export async function renderArticle(root, ctx, params = {}) {
       });
       if (copyToClipboard && res.html) {
         try { await navigator.clipboard.writeText(res.html); } catch {}
-        toast("已生成公众号 HTML 并复制到剪贴板：" + res.path);
+        inkFeedback("已复制公众号 HTML", { icon: "copy", tone: "seal" });
       } else {
         toast("已导出到：" + res.path);
       }
@@ -9378,7 +9378,7 @@ export async function renderArticle(root, ctx, params = {}) {
         }
         if (!articleDisposed) syncTopbarBreadcrumb();
         session.persist();
-        if (!silent) toast("文稿与配图位已保存");
+        if (!silent) inkFeedback("已保存", { tone: "seal" });
         return true;
       } catch (e) {
         autoSaveStatus = "error";

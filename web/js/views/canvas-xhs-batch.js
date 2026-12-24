@@ -1,4 +1,4 @@
-import { api, clear, closeModal, confirmModal, copyText, el, imgCacheKey, localImg, packImg, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
+import { api, clear, closeModal, confirmModal, copyText, el, imgCacheKey, inkFeedback, localImg, packImg, pulseAnchor, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { openPublishModal } from "./publish-modal.js";
 import { preflightGeneratePermissions } from "../economy.js";
@@ -1039,7 +1039,7 @@ export function createXhsBatchController({
           fillPresets();
           recordEdit(false);
           closeModal();
-          toast(`已删除常用身份「${cur.name}」`);
+          pulseAnchor(null, "muted");
         } catch (e) {
           toast(e.message || "删除身份失败");
         } finally {
@@ -1082,7 +1082,7 @@ export function createXhsBatchController({
         taboosIn.value = "";
         syncDelBtn();
         recordEdit(true);
-        toast("已切换为空白自定义身份，请填写博主身份定位");
+        pulseAnchor();
         return;
       }
       const picked = personasCache.find((p) => p.id === presetSel.value);
@@ -1100,7 +1100,7 @@ export function createXhsBatchController({
       if (picked.defaultRatio) node.defaultRatio = picked.defaultRatio;
       if (picked.defaultImageCount) node.defaultImageCount = picked.defaultImageCount;
       recordEdit(true);
-      toast(`已套用身份：${picked.name}`);
+      pulseAnchor();
     });
 
     const savePresetBtn = el("button", {
@@ -1151,7 +1151,7 @@ export function createXhsBatchController({
               fillPresets();
               recordEdit(false);
               closeModal();
-              toast(`已保存常用身份「${res.persona.name}」`);
+              inkFeedback("已保存身份", { tone: "seal" });
             }
           } catch (e) {
             toast(e.message || "保存身份失败");
@@ -2400,7 +2400,7 @@ export function createXhsBatchController({
                   if (typeof setStage1GateMode !== "function") return;
                   const next = curStage1Mode === "auto" ? "confirm" : "auto";
                   setStage1GateMode(next);
-                  toast(next === "auto" ? "已切换：前置定妆完成后自动锁定并直跑批跑" : "已切换：前置定妆完成后先确认选图，再自动续跑");
+                  pulseAnchor();
                 },
               }, curStage1Mode === "auto" ? `⚡ 自动先定妆再直跑` : `✨ 自动先定妆（确认后续跑）`)
             : null)
@@ -2795,7 +2795,7 @@ export function createXhsBatchController({
         batchDetails.set(batchId, { ...(batchDetails.get(batchId) || {}), ...res });
       }
       const meta = GATE_MODES.find((g) => g.id === nextGate);
-      toast(`已切换为「${meta?.label || nextGate}」`);
+      pulseAnchor();
       renderWorkspace();
     } catch (e) {
       toast(e.message || "切换衔接模式失败");
@@ -3012,7 +3012,7 @@ export function createXhsBatchController({
                 paintStyleCards();
                 paintAdvBody();
                 updateScope();
-                toast(`已套用「${tpl.name}」`);
+                pulseAnchor();
               },
             }, `★ ${tpl.name}`),
             el("button", {
@@ -3182,7 +3182,7 @@ export function createXhsBatchController({
             stCtrl.customTemplates = [tpl, ...stCtrl.customTemplates.filter((x) => x.name !== tpl.name)].slice(0, 10);
             saveCustomStoryboardTemplates(stCtrl.customTemplates);
             paintStyleCards();
-            toast(`✓ 已保存「${tpl.name}」`);
+            inkFeedback("已保存方案", { tone: "seal" });
           },
         }, "💾 存为常用")
       );
@@ -3367,7 +3367,7 @@ export function createXhsBatchController({
         res = await api("POST", `/api/canvas/batch/${encodeURIComponent(id)}/replan`, reqPayload);
         if (res?.stopped) {
           dlg._closeSelf();
-          toast("已停止规划，原分镜已保留");
+          pulseAnchor(null, "muted");
           return;
         }
         if (!res?.batch) throw new Error("未收到完整分镜，请刷新审片台");
@@ -3683,7 +3683,7 @@ export function createXhsBatchController({
           toast("保存期间有新修改，请再次保存或出图");
           return false;
         }
-        if (!silent) toast("分镜修改已保存");
+        if (!silent) inkFeedback("已保存分镜", { tone: "seal" });
         return true;
       } catch (e) {
         toast(e.message || "保存分镜修改失败");
@@ -3957,7 +3957,7 @@ export function createXhsBatchController({
             anchorBlockPrompt = fresh.anchorBlockPrompt || "";
             meta = { styleCode: fresh.styleCode, layoutCode: fresh.layoutCode, ratio: fresh.ratio };
             updateLiveHeader();
-            toast("已载入最新自动拼接提示词（保存后生效）");
+            pulseAnchor();
           } catch (e) {
             toast(e?.message || "重新读取失败", { type: "error" });
           } finally {
@@ -3983,7 +3983,7 @@ export function createXhsBatchController({
           }
           paintActiveTopic();
           dlg?._closeSelf?.();
-          toast(`已恢复 P${idx + 1} 为自动拼接提示词`);
+          pulseAnchor();
         },
       }, "恢复自动");
       const copyBtn = el("button", {
@@ -3999,7 +3999,7 @@ export function createXhsBatchController({
         onClick: () => {
           if (!commitCurrent()) return;
           dlg?._closeSelf?.();
-          toast(`已保存 P${idx + 1} 自定义提示词`);
+          inkFeedback("已保存提示词", { tone: "seal" });
         },
       }, "保存提示词");
       const saveAndGenBtn = el("button", {
@@ -4084,14 +4084,14 @@ export function createXhsBatchController({
                     if (takeoverMode === "scene") {
                       ta.value = insertBeforeTheme(ta.value, appendText);
                       pendingSkipScene = true;
-                      toast("已将场景设定写入编辑框（保存后出图不再重复追加场景）");
+                      pulseAnchor();
                     } else {
                       const trimmed = appendText.trim();
                       if (!String(ta.value || "").includes(trimmed)) {
                         ta.value = [String(ta.value || "").trim(), trimmed].filter(Boolean).join("\n\n");
                       }
                       pendingSkipAnchor = true;
-                      toast("已将设定锚点写入编辑框（保存后出图不再重复追加）");
+                      pulseAnchor();
                     }
                     paintSide();
                     updateLiveHeader();
@@ -5197,7 +5197,7 @@ export function createXhsBatchController({
             }
             dlg._closeSelf();
             paintAll();
-            toast(`✓ 已在 ${posText} 插入新分镜`);
+            inkFeedback("已插入分镜");
           } catch (e) {
             busy = false;
             okBtn.disabled = cancelBtn.disabled = false;
@@ -5249,7 +5249,7 @@ export function createXhsBatchController({
             }
             dlg._closeSelf();
             paintAll();
-            toast(`✓ 已将 P${slideIdx + 1} 拆分为 2 镜`);
+            inkFeedback("已拆分为 2 镜");
           } catch (e) {
             busy = false;
             okBtn.disabled = cancelBtn.disabled = false;
@@ -5280,7 +5280,7 @@ export function createXhsBatchController({
         clearTopicSlideSnapshots(topicItem.id);
         markTopicDirty(topicItem.id);
         paintActiveTopic();
-        toast(`🔗 已合并 P${slideIdx + 1} 与 P${slideIdx + 2}（记得点右上角保存）`);
+        inkFeedback("已合并分镜");
       };
 
       const openBatchPromptPatchModal = (topicItem) => {
@@ -5400,7 +5400,7 @@ export function createXhsBatchController({
             }
             dlg._closeSelf();
             paintAll();
-            toast(`✨ 已批量微调 ${res?.updatedCount || targetIdxs.length} 镜提示词`);
+            inkFeedback(`已微调 ${res?.updatedCount || targetIdxs.length} 镜`, { icon: "spark", tone: "seal" });
           } catch (e) {
             busy = false;
             okBtn.disabled = cancelBtn.disabled = false;
@@ -5425,7 +5425,7 @@ export function createXhsBatchController({
             doneIndices.forEach((i) => { if (slides[i]) slides[i].locked = true; });
             markTopicDirty(cur.id);
             paintActiveTopic();
-            toast(`🔒 已锁定 ${doneIndices.length} 张已出图镜头`);
+            inkFeedback(`已锁 ${doneIndices.length} 镜`, { icon: "lock", tone: "seal" });
           },
         }, `🔒 锁已出图 (${doneIndices.length})`) : null,
         !isRunning && lockedCount > 0 ? el("button", {
@@ -5436,7 +5436,7 @@ export function createXhsBatchController({
             slides.forEach((sl) => { if (sl) delete sl.locked; });
             markTopicDirty(cur.id);
             paintActiveTopic();
-            toast("🔓 已解锁本篇全部分镜");
+            pulseAnchor(null, "muted");
           },
         }, `🔓 解锁全部 (${lockedCount})`) : null,
         !isRunning && slides.length > 0 ? el("button", {
@@ -5829,7 +5829,7 @@ export function createXhsBatchController({
               markTopicDirty(cur.id);
               paintActiveTopic();
               void persistEdits({ silent: true });
-              toast(`↩ 已恢复 P${sIdx + 1} 重规划前的上一版分镜`);
+              inkFeedback("已撤回上一版", { tone: "muted", icon: "none" });
             },
           }, "↩ 撤回") : null;
 
@@ -5870,7 +5870,8 @@ export function createXhsBatchController({
               sl.locked = !sl.locked;
               markTopicDirty(cur.id);
               paintActiveTopic();
-              toast(sl.locked ? `🔒 已锁定 P${sIdx + 1}` : `🔓 已解锁 P${sIdx + 1}`);
+              if (sl.locked) inkFeedback(`已锁定 P${sIdx + 1}`, { icon: "lock", tone: "seal" });
+              else pulseAnchor(null, "muted");
             },
           }, isSlideLocked ? "🔒 已锁" : "🔓 锁镜");
 

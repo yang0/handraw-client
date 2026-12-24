@@ -17948,6 +17948,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   border-radius: 9px;
   font-size: 13px;
   line-height: 1.58;
+  white-space: pre-wrap;
 }
 .sc-grid-copy-wrap {
   display: flex;

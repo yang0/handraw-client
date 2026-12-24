@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, packImg, showStackedModal, toast } from "../api.js";
+import { api, clear, closeModal, el, packImg, pulseAnchor, showStackedModal, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import {
   applyBookBibleHydration,
@@ -1916,7 +1916,7 @@ export function createCanvasArchitectController({
                 proposal._slotFilled = false;
                 proposal._slotDirty = true;
                 paint();
-                toast("已恢复该预置默认配置");
+                pulseAnchor();
               },
             }, "恢复默认")
           ));

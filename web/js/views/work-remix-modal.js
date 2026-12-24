@@ -1,4 +1,4 @@
-import { api, bindLocalImgFallback, bindRemoteImgRetry, clear, closeModal, copyText, el, localImg, localRawImg, openURL, remoteThumb, showModal, toast, toWebp } from "../api.js";
+import { api, bindLocalImgFallback, bindRemoteImgRetry, clear, closeModal, copyText, el, inkFeedback, localImg, localRawImg, openURL, pulseAnchor, remoteThumb, showModal, toast, toWebp } from "../api.js";
 import { categoryDefaultPrice, getAutoShareSnapshot } from "../autoshare.js";
 
 function absSiteUrl(pathOrUrl, siteBase) {
@@ -938,7 +938,7 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
             });
             saveBtn.textContent = "★ 已收进灵感库";
             const savedFolder = res?.item?.folder;
-            toast(savedFolder ? `已收藏进灵感库「${savedFolder}」` : "已收藏进本地灵感库");
+            inkFeedback("已收藏进灵感库", { icon: "heart", tone: "seal" });
           } catch (e) {
             saveBtn.disabled = false;
             toast(e?.message || "收藏失败");
@@ -1198,7 +1198,7 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
             });
             saveBtn.textContent = "★ 已收进灵感库";
             const savedFolder = res?.item?.folder;
-            toast(savedFolder ? `已保存到灵感库「${savedFolder}」` : "已保存到本地灵感库");
+            inkFeedback("已保存到灵感库", { icon: "heart", tone: "seal" });
           } catch (e) {
             saveBtn.disabled = false;
             toast(e?.message || "保存失败");
@@ -1362,7 +1362,7 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
           const postRes = await api("POST", `/api/site/inspirations/${encodeURIComponent(inspId)}/comments`, { text: txt });
           commentIn.value = "";
           if (postRes.topicId) item.topicId = postRes.topicId;
-          toast("评论已发布，该灵感已自动同步进入论坛「贴图与提示词」板块");
+          inkFeedback("已发布评论", { tone: "seal" });
           await loadComments();
         } catch (err) {
           const msg = err?.message || "发送失败";
@@ -1396,7 +1396,7 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
               try {
                 await api("POST", `/api/site/inspirations/${encodeURIComponent(inspId)}/unhide`, {});
                 item.hidden = false;
-                toast("已取消屏蔽");
+                pulseAnchor();
                 renderDetail(d);
                 opts.onHiddenChanged?.(inspId, false);
               } catch (err) {
@@ -1461,7 +1461,7 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
           const nextHidden = !Boolean(item.hidden);
           await api("POST", `/api/site/inspirations/${encodeURIComponent(inspId)}/${nextHidden ? "hide" : "unhide"}`, {});
           item.hidden = nextHidden;
-          toast(nextHidden ? "已屏蔽此灵感" : "已取消屏蔽");
+          pulseAnchor(null, nextHidden ? "muted" : "ink");
           renderDetail(d);
           opts.onHiddenChanged?.(inspId, nextHidden);
         } catch (err) {

@@ -1,4 +1,4 @@
-import { SAVE_SHORTCUT_HINT, api, clear, closeModal, copyText, el, getToken, registerSaveShortcut, showModal, toast } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, clear, closeModal, copyText, el, getToken, inkFeedback, pulseAnchor, registerSaveShortcut, showModal, toast } from "../api.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { computeParagraphDiff } from "./article-diff.js";
 import { draftLengthLabel, extractVoiceoverScript, isScriptLikeText, spokenLength } from "./novel-voiceover.js";
@@ -140,7 +140,7 @@ export function renderNovelRewrite(host, {
       batchStopBtn.disabled = true;
       try {
         await api("POST", "/api/novel-studio/rewrite/batch/stop", { jobId: jid });
-        toast("已请求停止（已完成章节已保存）");
+        pulseAnchor(null, "muted");
         void pollBatchStatus();
       } finally {
         if (!disposed) batchStopBtn.disabled = false;
@@ -309,7 +309,7 @@ export function renderNovelRewrite(host, {
       chapterData.adaptationTitle = title;
       st.dirty = draft !== st.draft || title !== st.title || handoff !== st.handoff;
       if (st.dirty) toast("保存期间文稿有变化，请再次保存");
-      else if (!silent) toast("✓ 改写稿已保存");
+      else if (!silent) inkFeedback("已保存改写稿", { tone: "seal" });
       onTreeRefresh?.();
       st.saving = false;
       if (!disposed) paint();
@@ -484,7 +484,7 @@ export function renderNovelRewrite(host, {
               recipe: { ...st.curRecipe, skillIds: presetSel.value === "custom" ? rec.skillIds : [], preset: presetSel.value, format: "", formatManual: false, narrativePov: chosenSkill?.id === "first_person_hook" ? "first_person" : "", name },
             });
             closeModal();
-            toast(`✓ 已新建改编本「${res.name}」`);
+            pulseAnchor();
             onAdaptationSwitch?.(res.name);
           } catch (e) {
             toast(e?.message || "创建失败", { type: "error" });
@@ -528,7 +528,7 @@ export function renderNovelRewrite(host, {
               sourceKeys: ordered,
             });
             closeModal();
-            toast(`✓ 已创建合集「${res.title}」`);
+            pulseAnchor();
             onOpenChapter?.(ordered[0], { adaptationPath: res.adaptationPath });
           } catch (e) {
             toast(e?.message || "创建合集失败", { type: "error" });
@@ -876,7 +876,7 @@ export function renderNovelRewrite(host, {
           rec.stylePrompt = skill.prompt;
           closeModal();
           choosePreset("custom");
-          toast("已复制规则，可直接修改");
+          inkFeedback("已复制规则", { icon: "copy" });
         },
       }, "复制到输入框微调")] : []),
     ]);
@@ -1190,7 +1190,7 @@ export function renderNovelRewrite(host, {
             const vo = extractVoiceoverScript(st.draft);
             if (!vo) { toast("没有可复制的口播内容", { type: "warn" }); return; }
             await copyText(vo);
-            toast(`✓ 已复制纯口播稿（${spokenLength(vo)} 字）`);
+            inkFeedback(`已复制口播稿（${spokenLength(vo)} 字）`, { icon: "copy" });
           },
         }, "📋 复制口播稿") : null,
         saveBtn,
@@ -1299,7 +1299,7 @@ export function renderNovelRewrite(host, {
     onSave: () => {
       if (st.saving) return;
       if (!st.dirty && Boolean((chapterData?.adaptationText || "").trim())) {
-        toast("✓ 改写稿已是最新");
+        inkFeedback("已是最新");
         return;
       }
       return saveDraft(false);

@@ -141,7 +141,7 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	body.Message = strings.TrimSpace(body.Message)
+	body.Message = trimOuterBlankLines(body.Message)
 	if body.Message == "" {
 		return nil, bad("请先输入想画的内容或修改意见")
 	}
@@ -368,6 +368,13 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 			}
 			res.Items = []chatPlanItem{first}
 			res.Kind = "single"
+		} else if hasIntentionalHorizontalSpacing(body.Message) {
+			for i := range res.Items {
+				res.Items[i].Subject = restoreSourceLineWhitespace(body.Message, res.Items[i].Subject)
+				if res.Items[i].DisplayCopy != "" {
+					res.Items[i].DisplayCopy = restoreSourceLineWhitespace(body.Message, res.Items[i].DisplayCopy)
+				}
+			}
 		}
 		finalizeChatPlanWithOverrides(res, p, snap, body.Selected, body.Message)
 		if body.TargetCount >= 2 {
@@ -587,6 +594,7 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 3. 多图拆分与数量规划（完全由你自主判断，不要硬塞成 1 张）：
    - 只要用户表达了想输出多张图，或粘贴了一篇包含多个要点/段落/案例的笔记、文章、文案并要求分段出图、做配图、拆成多张图或做系列套图，必须设 intent="multi"、kind="multi"。
    - 输出几张（2~18 张）、每张的主题与内容如何拆分，完全由你根据原文逻辑与信息密度自主合理决定（例如封面/痛点引入 + 各核心要点 + 案例或互动收尾；每张的 items[i].subject 应忠实保留该段原文的核心观点、具体数字与金句，严禁把多段长笔记硬压成 1 张图，也严禁编造原文不存在的事实）。
+   - **严禁破坏空格与缩进对齐结构**：若原文包含树状图、词根分支图、流程图、表格或依赖行首空格/连续多空格上下对齐的排版文本，拆分到每页 items[i].subject 时必须**逐字逐空格原样保留每一行的行首缩进和行内连续空格**，严禁去掉行首空格或把多个空格压缩成单个空格！
    - 若只是单幅主题或单幅场景描述且无需拆图，设 kind="single"，items 只包含 1 项。
 4. 写主题（items[].subject）时绝对不要把画风考虑进去！无论用户锁定或推荐了什么画风（哪怕画风名称带有题材联想，如山海奇兽、赛博朋克、古风等），主题内容都必须 100%% 忠于用户输入，绝不允许为了迎合画风而改写、替换或偏移主题的题材、角色、时代背景或措辞；也不要在 items[].subject 里写入任何画风名称、风格特征或参数标签。若用户在 selected 中已经指定了 style1/style2/mode/ratio/colors/layout，必须尊重用户已选项；**唯一例外**：当用户本次需求中明确要求不要有文字/不要文字/不要字/无文字/不加字/纯图/不要文案/no text 时（排除“不要文字重叠/遮挡/错别字/太小/太多/乱码”等对文字质量的要求），即使 selected.mode 为 "graphic-text"，本次也必须将 common.mode 设为 "pure-image"、items[].displayCopy 留空 ""，非 Logo 场景 items[].layout 留空 ""。未指定画风时必须结合主题题材、受众与氛围从下方跨分组画风目录中挑选最契合的编号，严禁偷懒固定选列表第 1 个或 FA-002。无明确结构化版式需求时 items[].layout 优先留空 ""。
 5. 影调（tones）、情绪（moods）、留白（whitespace）、目标受众（audience）、业务场景（businessScene）属于左侧「更多设置」的用户自选项，Skill 严禁代填；若用户已填写则作为参考，未填写时不要输出或编造这些字段。%s%s
@@ -870,7 +878,7 @@ func parseAndNormalizeChatPlan(raw json.RawMessage, p *resources.Pack, sel chatP
 		if i >= 18 {
 			break
 		}
-		subj := firstStr(strings.TrimSpace(it.Subject), strings.TrimSpace(it.Theme), strings.TrimSpace(it.Prompt))
+		subj := firstStr(trimOuterBlankLines(it.Subject), trimOuterBlankLines(it.Theme), trimOuterBlankLines(it.Prompt))
 		if subj == "" {
 			continue
 		}
@@ -879,7 +887,7 @@ func parseAndNormalizeChatPlan(raw json.RawMessage, p *resources.Pack, sel chatP
 			Role:        strings.ToLower(strings.TrimSpace(it.Role)),
 			Title:       firstStr(strings.TrimSpace(it.Title), fmt.Sprintf("图 %d", len(resp.Items)+1)),
 			Subject:     subj,
-			DisplayCopy: firstStr(strings.TrimSpace(it.DisplayCopy), strings.TrimSpace(it.Text)),
+			DisplayCopy: firstStr(trimOuterBlankLines(it.DisplayCopy), trimOuterBlankLines(it.Text)),
 			Layout:      strings.TrimSpace(it.Layout),
 			LayoutName:  strings.TrimSpace(it.LayoutName),
 			Ratio:       strings.TrimSpace(it.Ratio),
@@ -1054,7 +1062,7 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 			it.Role = ""
 		}
 		if resp.Intent != "preserve_input" {
-			it.Subject = strings.TrimSpace(reStrayCopyLine.ReplaceAllString(it.Subject, ""))
+			it.Subject = trimOuterBlankLines(reStrayCopyLine.ReplaceAllString(it.Subject, ""))
 		}
 		it.Mood = ""
 		if it.Title == "" {

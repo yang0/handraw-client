@@ -1,4 +1,4 @@
-import { api, clear, closeModal, confirmModal, copyText, el, invalidateApiCache, openURL, showModal, toast } from "../api.js";
+import { api, clear, closeModal, confirmModal, copyText, el, inkFeedback, invalidateApiCache, openURL, pulseAnchor, showModal, toast } from "../api.js";
 import { masonry } from "../masonry.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 
@@ -209,7 +209,8 @@ export async function openPromptPackDetailModal(packId, itemId, ctx, { onFavorit
         favBtn.textContent = favorited ? "♥ 已收藏" : "♡ 收藏";
         favBtn.classList.toggle("pp-btn-fav-active", favorited);
         onFavoriteChanged?.(packId, itemId, favorited);
-        toast(favorited ? "♥ 已加入提示词收藏" : "已取消收藏");
+        if (favorited) inkFeedback("已收藏", { icon: "heart", tone: "seal" });
+        else pulseAnchor(null, "muted");
       } catch (e) {
         favorited = prev;
         favBtn.textContent = favorited ? "♥ 已收藏" : "♡ 收藏";
@@ -335,7 +336,7 @@ export async function openPromptPackDetailModal(packId, itemId, ctx, { onFavorit
       try {
         await api("POST", `/api/prompt-packs/${encodeURIComponent(packId)}/items/${encodeURIComponent(itemId)}/save-to-vault`, {});
         invalidateApiCache(["/api/inspirations"]);
-        toast("✓ 已收入「我的灵感库」（含配图与变量）");
+        inkFeedback("已收入灵感库", { icon: "heart", tone: "seal" });
         saveVaultBtn.textContent = "✓ 已收入私库";
         onSavedToVault?.();
       } catch (e) {
@@ -477,7 +478,7 @@ export async function openPromptPackMarketModal(ctx, { onChanged, onSelectPack }
                 paint();
                 try {
                   data = await api("DELETE", `/api/prompt-packs/market/sources/${encodeURIComponent(s.id)}`);
-                  toast(`已移除市场源「${s.name}」`);
+                  pulseAnchor(null, "muted");
                 } catch (e) { toast(e?.message || "移除失败"); }
                 finally { busyId = ""; paint(); }
               },
@@ -595,7 +596,7 @@ export async function openPromptPackMarketModal(ctx, { onChanged, onSelectPack }
               data = await api("POST", "/api/prompt-packs/market/sources", { url: u, name: srcNameIn.value.trim() });
               invalidateApiCache(["/api/prompt-packs/market"]);
               panelMode = "";
-              toast("已订阅新的提示词库市场源");
+              inkFeedback("已订阅市场源", { tone: "seal" });
             } catch (e) { toast(e?.message || "订阅失败"); }
             finally { busyId = ""; if (host.isConnected) paint(); }
           },
@@ -688,7 +689,7 @@ export async function openPromptPackMarketModal(ctx, { onChanged, onSelectPack }
                     paint();
                     try {
                       const r = await api("POST", `/api/prompt-packs/${encodeURIComponent(p.id)}/cache/clear`, {});
-                      toast(`已清理 ${r?.removedFiles || 0} 张缓存图（释放 ${formatBytes(r?.freedBytes)}）`);
+                      inkFeedback(`释放 ${formatBytes(r?.freedBytes)}`, { tone: "muted", icon: "none" });
                       await load(false);
                       onChanged?.();
                     } catch (e) { toast(e?.message || "清理失败"); }
@@ -708,7 +709,7 @@ export async function openPromptPackMarketModal(ctx, { onChanged, onSelectPack }
                       const res = await api("POST", "/api/prompt-packs/market/install", { id: p.id, mirror });
                       invalidateApiCache(["/api/prompt-packs", "/api/prompt-packs/market"]);
                       data = { ...data, packs: res?.packs || data.packs, sources: res?.sources || data.sources };
-                      toast(`已更新「${p.name}」`);
+                      inkFeedback("已更新");
                       onChanged?.();
                     } catch (e) { toast(e?.message || "更新失败"); }
                     finally { busyId = ""; if (host.isConnected) paint(); }
@@ -733,7 +734,7 @@ export async function openPromptPackMarketModal(ctx, { onChanged, onSelectPack }
                   const res = await api("POST", `/api/prompt-packs/market/${encodeURIComponent(p.id)}/uninstall`, { purgeCache: true });
                   invalidateApiCache(["/api/prompt-packs", "/api/prompt-packs/market"]);
                   data = { ...data, packs: res?.packs || data.packs, sources: res?.sources || data.sources };
-                  toast(`已卸载「${p.name}」`);
+                  pulseAnchor(null, "muted");
                   onChanged?.();
                 } catch (e) { toast(e?.message || "卸载失败"); }
                 finally { busyId = ""; if (host.isConnected) paint(); }
@@ -1215,7 +1216,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
         onClick: async () => {
           try {
             const r = await api("POST", `/api/prompt-packs/${encodeURIComponent(curPack.id)}/cache/clear`, {});
-            toast(`已清理 ${r?.removedFiles || 0} 张缓存图（释放 ${formatBytes(r?.freedBytes)}）`);
+            inkFeedback(`释放 ${formatBytes(r?.freedBytes)}`, { tone: "muted", icon: "none" });
             await loadAll();
           } catch (e) { toast(e?.message || "清理缓存失败"); }
         },

@@ -1,4 +1,4 @@
-import { api, clear, closeDialogModal, el, openDialogModal, openURL, toast } from "./api.js";
+import { api, clear, closeDialogModal, el, inkFeedback, openDialogModal, openURL, toast } from "./api.js";
 
 /**
  * First-run & reviewable Privacy / Usage Notice modal (#191).
@@ -107,7 +107,7 @@ export function openPrivacyConsentDialog(settingsObj = {}, { initialGate = false
             autoUpdateMode: "auto",
             autoCheckUpdate: true,
           });
-          if (!initialGate) toast("隐私与使用偏好已保存");
+          if (!initialGate) inkFeedback("已保存", { tone: "seal" });
           finish(true, res?.settings || null);
         } catch (err) {
           statusBox.textContent = err?.message || "保存设置失败，请重试";

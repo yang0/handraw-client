@@ -1,4 +1,4 @@
-import { api, clear, confirmModal, el, showStackedModal, toast } from "../api.js";
+import { api, clear, confirmModal, el, inkFeedback, pulseAnchor, showStackedModal, toast } from "../api.js";
 import { resourceCategory, resourceId, resourceName, resourceThumbUrl } from "./studio-controls.js";
 
 const MODE_OPTIONS = [
@@ -429,7 +429,7 @@ export function openCustomLayoutStrategyModal({
     draft.slots.ending = keep(draft.slots.ending);
     draft.sequence = keep(draft.sequence);
     renderAll();
-    toast("已清理当前图型库中不存在的编号");
+    pulseAnchor(null, "muted");
   };
 
   const renderChipList = (codes, onRemove, emptyText = "未限制（继承默认）", allowRepeatIndex = false) => {
@@ -477,7 +477,7 @@ export function openCustomLayoutStrategyModal({
         }
         draft = normalizeCustomLayoutStrategy(found.strategy);
         renderAll();
-        toast(`已载入策略「${found.name}」`);
+        pulseAnchor();
       },
     }, "套用");
     const delBtn = el("button", {
@@ -502,7 +502,7 @@ export function openCustomLayoutStrategyModal({
           const res = await api("DELETE", `/api/mine/layout-strategies/${encodeURIComponent(found.id)}`);
           savedPresets = Array.isArray(res?.strategies) ? res.strategies : [];
           renderPresetBar();
-          toast("已删除策略");
+          pulseAnchor(null, "muted");
         } catch (e) {
           toast(e?.message || "删除失败", { type: "error" });
         }
@@ -545,7 +545,7 @@ export function openCustomLayoutStrategyModal({
             });
             savedPresets = Array.isArray(res?.strategies) ? res.strategies : [];
             renderPresetBar();
-            toast(`已保存策略「${name}」`);
+            inkFeedback("已保存策略", { tone: "seal" });
             saveDlg?._closeSelf?.();
           } catch (e) {
             toast(e?.message || "保存失败", { type: "error" });
@@ -580,7 +580,7 @@ export function openCustomLayoutStrategyModal({
           onClick: () => {
             draft = presetToCustomLayoutStrategy(id, lockedLayout);
             renderAll();
-            toast(`已基于「${label}」展开，可自由增删`);
+            pulseAnchor();
           },
         }, label))
       )

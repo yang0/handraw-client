@@ -1,4 +1,4 @@
-import { api, el, clear, localImg, toast, showModal, showStackedModal, closeModal, onEvent, copyText } from "../api.js";
+import { api, el, clear, inkFeedback, localImg, pulseAnchor, toast, showModal, showStackedModal, closeModal, onEvent, copyText } from "../api.js";
 import { getAllTypesetThemes, loadTypesetConfig, saveTypesetConfig } from "./article-typeset.js";
 
 const PLATFORM_DEFS = [
@@ -1526,7 +1526,7 @@ export async function openPublishModal(opts = {}) {
         renderSummaryLine();
         renderTuning();
         schedulePreflight();
-        toast(writeBackChk?.checked ? "已应用去 AI 味润色并同步回正文" : "已应用去 AI 味润色（仅本次发布生效）");
+        inkFeedback("已应用去 AI 味润色", { icon: "spark", tone: "seal" });
         dlg?.close?.();
       },
     }, "应用到本次发布");
@@ -1621,7 +1621,7 @@ export async function openPublishModal(opts = {}) {
               renderSummaryLine();
               renderTuning();
               schedulePreflight();
-              toast("已恢复原文");
+              pulseAnchor(null, "muted");
             },
           }, "恢复原文") : null,
           el("button", {

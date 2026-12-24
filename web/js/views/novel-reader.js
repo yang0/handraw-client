@@ -1,5 +1,5 @@
 import { markReaderAssets } from "./reader-assets.js";
-import { api, clear, copyText, el, toast } from "../api.js";
+import { api, clear, copyText, el, inkFeedback, toast } from "../api.js";
 
 import { draftLengthLabel, extractVoiceoverScript, isScriptLikeText, spokenLength } from "./novel-voiceover.js";
 
@@ -132,7 +132,7 @@ export function renderNovelReader(host, {
       chapterData.materialized = true;
       if (res?.key) chapterData.key = res.key;
       editingOriginal = false;
-      toast("✓ 原作修订已保存");
+      inkFeedback("已保存修订", { tone: "seal" });
       onOriginalSaved?.(res);
     } catch (e) {
       toast(e?.message || "保存原作失败", { type: "error" });
@@ -219,7 +219,7 @@ export function renderNovelReader(host, {
             const vo = extractVoiceoverScript(chapterData.adaptationText);
             if (!vo) { toast("没有可复制的口播内容", { type: "warn" }); return; }
             await copyText(vo);
-            toast(`✓ 已复制纯口播稿（${spokenLength(vo)} 字）`);
+            inkFeedback(`已复制口播稿（${spokenLength(vo)} 字）`, { icon: "copy" });
           },
         }, "📋 复制口播稿") : null,
         el("button", { type: "button", class: "btn btn-sm", onClick: () => onGoRewrite?.() }, "✍️ 改写本章"),

@@ -1,5 +1,5 @@
 import { studioGalleryButton } from "./studio-gallery.js";
-import { clear, el, toast } from "../api.js";
+import { clear, el, inkFeedback, pulseAnchor, toast } from "../api.js";
 import {
   DEFAULT_MOODS,
   RATIOS,
@@ -344,7 +344,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       state.layout = next;
       if (isLogoLayout(next, layouts) && state.mode !== "pure-image") {
         state.mode = "pure-image";
-        toast("已选中 Logo 设计图型，已强制切换为纯图模式");
+        inkFeedback("Logo 图型已切纯图", { icon: "spark" });
       }
       notify();
     },
@@ -699,7 +699,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
         if (isLogoSelected() && val !== "pure-image") {
           state.mode = "pure-image";
           syncModeBar();
-          toast("Logo 设计图型强制使用纯图模式");
+          inkFeedback("Logo 图型已切纯图", { icon: "spark" });
           notify();
           return;
         }
@@ -1085,7 +1085,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     state.comicBubble = true;
     if (recSel) recSel.value = "";
     notify();
-    toast("已清空已选画面参数（保留输入框文字）");
+    pulseAnchor(null, "muted");
   }
 
   function renderActiveParamsBar() {
@@ -1204,7 +1204,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
         onClick: () => {
           state.style = recPreview.style1;
           notify();
-          toast(`已锁定画风：${recObj ? resourceName(recObj) : recPreview.style1}`);
+          inkFeedback("已锁定画风", { icon: "lock", tone: "seal" });
         },
       }));
     }
@@ -1310,7 +1310,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
         onClick: () => {
           state.layout = recPreview.layout;
           notify();
-          toast(`已锁定图型：${recL ? resourceName(recL) : recPreview.layout}`);
+          inkFeedback("已锁定图型", { icon: "lock", tone: "seal" });
         },
       }));
     }
@@ -1398,7 +1398,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
         onClick: () => {
           state.color = recPreview.color;
           notify();
-          toast(`已锁定主题色：${recC ? resourceName(recC) : recPreview.color}`);
+          inkFeedback("已锁定主题色", { icon: "lock", tone: "seal" });
         },
       }));
     }

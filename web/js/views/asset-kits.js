@@ -2,7 +2,7 @@ import { dialogueIndex, voiceFilters } from "./dialogue-status.js";
 import { assetAutosave } from "./asset-autosave.js";
 import { assetGalleries } from "./asset-galleries.js";
 import { chapterLook, generationTargets, isBaseModelLook } from "./asset-looks.js";
-import { api, clear, cloneData, closeModal, confirmModal, copyText, el, getToken, localImg, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
+import { api, clear, cloneData, closeModal, confirmModal, copyText, el, getToken, inkFeedback, localImg, pulseAnchor, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
 import { openMediaLightbox, previewInkIcon } from "../lightbox.js";
 import { openReferencePickerModal } from "./ref-picker.js";
 import { resourceName, resourceThumbUrl } from "./studio-controls.js";
@@ -354,7 +354,7 @@ export async function openSaveToAssetKitModal({
           payload.prompt = { title: cleanName, category: catSel.value, content: cleanDesc };
         }
         const res = await api("POST", `/api/asset-kits/${encodeURIComponent(destKitId)}/items`, payload);
-        toast(isUpdate && payload.lookMode === "new_look" ? "✓ 已存为角色新造型" : (isUpdate ? "✓ 已回写更新到资产库" : "✓ 已存入资产库"));
+        inkFeedback(isUpdate && payload.lookMode === "new_look" ? "已存为新造型" : (isUpdate ? "已更新到资产库" : "已存入资产库"), { tone: "seal" });
         closeModal();
         if (typeof onSaved === "function") onSaved({ kitId: destKitId, kind: chosenKind, itemId: res?.itemId, kit: res?.kit });
       } catch (e) {
@@ -470,7 +470,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         if (ui.batchGenJob) ui.batchGenJob.status = "stopped";
         if (ui.batchGenJob?.id) _notifiedKitBatchJobs.add(ui.batchGenJob.id);
         stopBatchGenPoll();
-        toast("已终止批量生图（已完成图片已保存）");
+        pulseAnchor(null, "muted");
         await loadActiveKit();
       } catch (e) {
         toast(e?.message || "终止失败", { type: "error" });
@@ -511,7 +511,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         designEpoch++;
         if (ui.batchDesignJob) ui.batchDesignJob.status = "stopped";
         stopBatchDesignPoll();
-        toast("已终止批量补全设计（已完成条目已保存）");
+        pulseAnchor(null, "muted");
         await loadActiveKit();
       } catch (e) {
         toast(e?.message || "终止失败", { type: "error" });
@@ -1330,7 +1330,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       if (ui.drawerItem?.kind === kind && ui.drawerItem?.itemId === itemId) ui.drawerItem = null;
       ui.selectedKeys.delete(`${kind}:${itemId}`);
       await refreshKits(kit.id);
-      toast("已删除");
+      pulseAnchor(null, "muted");
     } catch (e) {
       toast(e?.message || "删除失败", { type: "error" });
     }
@@ -1365,7 +1365,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       }
       clearSelection();
       await refreshKits(kit.id);
-      if (fail === 0) toast(`✓ 已删除 ${done} 项资产`);
+      if (fail === 0) pulseAnchor(null, "muted");
       else toast(`已移入 ${done} 项，${fail} 项失败`, { type: "error" });
     } finally {
       ui.batchDeleting = false;
@@ -1522,7 +1522,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       const ch = ui.activeKit.characters?.find(c => c.id === focusVoice);
       focusVoice = "";
       if (ch) launchCharacterStudio(ui.activeKit, ch, { initialMode: "voice", initialOpenAI: false });
-      else toast("角色已从资产库移除");
+      else pulseAnchor(null, "muted");
     }
     if (ui.activeKit && linkedNovelDirOf(ui.activeKit)) {
       if (initialChapter) {
@@ -1580,7 +1580,7 @@ export function renderAssetKits(root, ctx, params = {}) {
           closeModal();
           ui.drawerItem = null;
           await refreshKits(res?.kit?.id);
-          toast(`✓ 已创建资产库「${name}」`);
+          pulseAnchor();
         } catch (e) {
           toast(e?.message || "创建失败", { type: "error" });
           btn.disabled = false;
@@ -1634,7 +1634,7 @@ export function renderAssetKits(root, ctx, params = {}) {
           closeModal();
           await refreshKits(kit.id);
           const stObj = findStyleObj(styles, sid);
-          toast(`✓ 默认画风已切换为「${stObj ? resourceName(stObj) : sid}」`);
+          pulseAnchor();
         } catch (e) {
           toast(e?.message || "切换画风失败", { type: "error" });
           saveBtn.disabled = false;
@@ -1701,7 +1701,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         closeModal();
         ui.drawerItem = null;
         await refreshKits("kit_default");
-        toast("已删除资产库");
+        pulseAnchor(null, "muted");
       },
     }, "删除此库") : null;
     form.append(
@@ -1967,7 +1967,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       if (res?.itemId) ui.drawerItem = { kind, itemId: res.itemId };
       closeModal();
       await refreshKits(kit.id);
-      toast(runAI ? "✓ 已生成定妆图并存入资产库" : "✓ 已添加到资产库");
+      inkFeedback(runAI ? "已生成并存入" : "已添加到资产库", { tone: "seal" });
     };
 
     const canvasBtn = el("button", {
@@ -2083,7 +2083,7 @@ export function renderAssetKits(root, ctx, params = {}) {
           closeModal();
           if (modeSel.value === "move") ui.drawerItem = null;
           await refreshKits(ui.activeKitId);
-          toast(modeSel.value === "move" ? `✓ 已移动「${itemName}」` : `✓ 已复制「${itemName}」`);
+          pulseAnchor();
         } catch (e) {
           toast(e?.message || "操作失败", { type: "error" });
           btn.disabled = false;
@@ -2510,7 +2510,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         if (!ui.chapterFilterKeys.length) updated.activeLookId = target.id;
         const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, { kind: "character", character: updated });
         if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
-        toast("✓ 已上传造型定妆图");
+        pulseAnchor();
         paint();
       });
 
@@ -2547,7 +2547,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         try {
           const saved = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, { kind: "character", character: updated });
           if (saved?.kit) ui.activeKit = { ...ui.activeKit, ...saved.kit };
-          toast("✓ 已删除图片（提示词已保留）");
+          pulseAnchor(null, "muted");
           paint();
         } catch (err) {
           toast(err?.message || "删除图片失败", { type: "error" });
@@ -2599,7 +2599,7 @@ export function renderAssetKits(root, ctx, params = {}) {
                     const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/items`, { kind: "character", character: updated });
                     if (res?.kit) ui.activeKit = { ...ui.activeKit, ...res.kit };
                     paint();
-                    toast(`✓ 已将「${activeLook.label}」设为默认造型`);
+                    inkFeedback("已设为默认造型", { icon: "star", tone: "seal" });
                   } catch (err) { toast(err?.message || "设置默认造型失败", { type: "error" }); }
                 },
               }, `★ 将「${activeLook.label || "当前造型"}」设为默认`)
@@ -2829,7 +2829,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         }
         try {
           await persistEdit(kit, kind, item, payload);
-          toast("✓ 已删除图片（提示词已保留）");
+          pulseAnchor(null, "muted");
           paint();
         } catch (err) {
           toast(err?.message || "删除图片失败", { type: "error" });
@@ -2871,7 +2871,7 @@ export function renderAssetKits(root, ctx, params = {}) {
                 b.disabled = true; b.textContent = "⏳ 润色中…";
                 try {
                   const res = await api("POST", "/api/asset-kits/ai-assist", { action: "polish", kind, name: nameIn.value.trim(), description: descIn.value.trim(), eraSpec: kit.eraSpec || "" });
-                  if (res?.description) { descIn.value = res.description; descIn.dispatchEvent(new Event("input", { bubbles: true })); toast("✓ 已润色为自包含设定描述"); }
+                  if (res?.description) { descIn.value = res.description; descIn.dispatchEvent(new Event("input", { bubbles: true })); inkFeedback("已润色描述", { icon: "spark" }); }
                 } catch (err) { toast(err?.message || "润色失败"); } finally { b.disabled = false; b.textContent = "✨ AI 润色"; }
               },
             }, "✨ AI 润色") : null
@@ -3195,7 +3195,7 @@ export function renderAssetKits(root, ctx, params = {}) {
                 onClick: async () => {
                   const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/duplicate`, {});
                   await refreshKits(res?.kit?.id);
-                  toast("✓ 已复制整套资产库");
+                  inkFeedback("已复制资产库", { icon: "copy" });
                 },
               }, "复制库"),
               el("button", {
@@ -3214,7 +3214,7 @@ export function renderAssetKits(root, ctx, params = {}) {
                     a.download = `${kit.name || kit.id}.handraw-kit.zip`;
                     a.click();
                     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-                    toast("✓ 已导出 .handraw-kit.zip");
+                    inkFeedback("已导出资产包", { tone: "seal" });
                   } catch (e) {
                     toast(e?.message || "导出失败", { type: "error" });
                   }
@@ -3353,7 +3353,7 @@ export function renderAssetKits(root, ctx, params = {}) {
                   el("button", {
                     type: "button",
                     class: "btn btn-sm",
-                    onClick: (e) => { e.stopPropagation(); void copyText(pm.content); toast("✓ 已复制提示词"); },
+                    onClick: (e) => { e.stopPropagation(); void copyText(pm.content); inkFeedback("已复制提示词", { anchor: e.currentTarget, icon: "copy" }); },
                   }, "复制"),
                   el("button", {
                     type: "button",
@@ -3752,9 +3752,9 @@ export function renderAssetKits(root, ctx, params = {}) {
     onSave: async () => {
       if (autosave.busy()) {
         const ok = await autosave.flush();
-        if (ok) toast("✓ 资产修改已保存");
+        if (ok) inkFeedback("已保存", { tone: "seal" });
       } else {
-        toast("✓ 当前资产已自动保存");
+        inkFeedback("已保存", { tone: "seal" });
       }
     },
   });

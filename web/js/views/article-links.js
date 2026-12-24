@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, getToken, openURL, showModal, toast } from "../api.js";
+import { api, clear, closeModal, el, getToken, inkFeedback, openURL, pulseAnchor, showModal, toast } from "../api.js";
 
 const WIKILINK_RE = /(!)?\[\[([^\[\]\r\n]+)\]\]/g;
 
@@ -1587,7 +1587,7 @@ export function createArticleLinksController(opts) {
       if (!localPath) return;
       try {
         await api("POST", "/api/article/vault/reveal", { path: localPath, openFile: true });
-        toast("已调用系统默认程序打开");
+        pulseAnchor();
       } catch (e) {
         toast(e.message || "系统打开失败");
       }
@@ -2094,7 +2094,7 @@ export function createArticleLinksController(opts) {
               label: `复制双链 [[${node.label}]]`,
               onClick: () => {
                 navigator.clipboard?.writeText(`[[${node.label}]]`).catch(() => {});
-                toast(`已复制 [[${node.label}]]`);
+                inkFeedback("已复制双链", { icon: "copy" });
               },
             },
             node.exists && node.path ? {
@@ -2323,7 +2323,7 @@ export function createArticleLinksController(opts) {
                     matchText: u.matchText,
                     targetName: activeNote?.basename || activePath.split("/").pop().replace(/\.(md|markdown)$/i, ""),
                   });
-                  toast(`已在「${u.sourceName}」中转为双链`);
+                  inkFeedback("已转为双链", { tone: "seal" });
                   await refresh(activePath);
                 } catch (err) {
                   toast(err.message || "转换双链失败");

@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, localImg, packImg, showModal, toast } from "../api.js";
+import { api, clear, closeModal, el, inkFeedback, localImg, packImg, pulseAnchor, showModal, toast } from "../api.js";
 import { masonry } from "../masonry.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 
@@ -768,7 +768,7 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
     const picked = pool[Math.floor(Math.random() * pool.length)];
     const id = resourceId(picked);
     choose(id);
-    toast(`🎲 已随机选择${title}：${id} ${resourceName(picked)}`);
+    pulseAnchor();
   };
 
   const randomBtn = allowRandom && items.length > 1
@@ -1115,7 +1115,7 @@ export function recipeControls(state, catalog, onChange = () => {}, { article = 
     if (isLogoSelected() && v !== "pure-image") {
       state.mode = "pure-image";
       modes.sync("pure-image");
-      toast("Logo 设计图型强制使用纯图模式");
+      inkFeedback("Logo 图型已切纯图", { icon: "spark" });
       change();
       return;
     }
@@ -1142,7 +1142,7 @@ export function recipeControls(state, catalog, onChange = () => {}, { article = 
     if (isLogoLayout(v, catalog.layouts || []) && state.mode !== "pure-image") {
       state.mode = "pure-image";
       modes.sync("pure-image");
-      toast("已选中 Logo 设计图型，已强制切换为纯图模式");
+      inkFeedback("Logo 图型已切纯图", { icon: "spark" });
     }
     syncSpecialLayoutFields();
     change();
@@ -1535,7 +1535,7 @@ export function createInlineResourceBrowser(opts = {}) {
           const picked = pool[Math.floor(Math.random() * pool.length)];
           const id = resourceId(picked);
           onSelect(id, picked);
-          toast(`🎲 已随机选择${title}：${resourceName(picked)}`);
+          pulseAnchor();
         },
       }, "🎲")
     : null;

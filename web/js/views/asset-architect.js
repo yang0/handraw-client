@@ -1,4 +1,4 @@
-import { api, clear, cloneData, closeModal, el, localImg, onEvent, showModal, toast } from "../api.js";
+import { api, clear, cloneData, closeModal, el, inkFeedback, localImg, onEvent, showModal, toast } from "../api.js";
 import { preflightGeneratePermissions } from "../economy.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -480,7 +480,7 @@ export async function openAssetArchitect({
       const kitId = await saveDraftMetadataFirst();
       if (!generateImages || visuals.length === 0) {
         st.committing = false;
-        toast("✓ 已将资产设定保存到资产库");
+        inkFeedback("已保存到资产库", { tone: "seal" });
         closeModal();
         if (typeof onCommitted === "function") onCommitted(kitId);
         return;

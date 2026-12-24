@@ -1,4 +1,4 @@
-import { api, clear, closeDialogModal, el, openDialogModal, toast } from "./api.js";
+import { api, clear, closeDialogModal, el, inkFeedback, openDialogModal, toast } from "./api.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./views/resource-editor.js";
 import { openExtensionSubmitModal } from "./views/plugins-channels.js";
 
@@ -79,7 +79,7 @@ export function initPalette(ctx) {
       run: () => openExtensionSubmitModal(ctx, { channel: "plugin", role: "recommend" }),
     },
     { label: "插件与官方市场", hint: "插件", run: () => ctx.go("plugins") },
-    { label: "检查版本更新", hint: "操作", run: () => api("POST", "/api/update/check").then(() => toast("已检查更新")) },
+    { label: "检查版本更新", hint: "操作", run: () => api("POST", "/api/update/check").then(() => inkFeedback("已检查更新")) },
     {
       label: "复制最后一张图",
       hint: "操作",
@@ -88,7 +88,7 @@ export function initPalette(ctx) {
         const im = w.items?.[0]?.images?.[0];
         if (!im) return toast("暂无已生成的图片");
         await api("POST", `/api/images/${encodeURIComponent(im.id)}/copy`);
-        toast("已复制到剪贴板");
+        inkFeedback("已复制图片", { icon: "copy" });
       },
     },
   ];

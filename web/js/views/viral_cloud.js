@@ -1,4 +1,4 @@
-import { api, clear, closeModal, confirmModal, el, openURL, randomId, showModal, showStackedModal, toast, viralCoverImg } from "../api.js";
+import { api, clear, closeModal, confirmModal, el, inkFeedback, openURL, pulseAnchor, randomId, showModal, showStackedModal, toast, viralCoverImg } from "../api.js";
 import { markExternalWalletOpened } from "../economy.js";
 
 function openWalletRecharge(openWalletFn) {
@@ -64,7 +64,7 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
         if (!snapData) return;
         try {
           await navigator.clipboard.writeText(JSON.stringify(snapData.items || [], null, 2));
-          toast("✓ 已复制历史快照 JSON");
+          inkFeedback("已复制快照 JSON", { icon: "copy" });
         } catch {
           toast("复制失败，请手动选中复制");
         }
@@ -659,7 +659,7 @@ function exportArchiveItems(items, format, titleBase = "红狐爆款档案") {
   if (format === "titles") {
     const text = list.map((it, i) => `${i + 1}. ${String(it?.title || it?.authorName || "").trim()}`).filter(Boolean).join("\n");
     navigator.clipboard.writeText(text).then(
-      () => toast(`✓ 已复制 ${list.length} 条爆款标题`),
+      () => inkFeedback(`已复制 ${list.length} 条标题`, { icon: "copy" }),
       () => toast("复制失败，请检查剪贴板权限")
     );
     return;
@@ -680,7 +680,7 @@ function exportArchiveItems(items, format, titleBase = "红狐爆款档案") {
       lines.push(`| ${idx + 1} | ${esc(it?.title)} | ${esc(it?.authorName)} | ${esc(CLOUD_PLATFORM_LABELS[it?.platform] || it?.platform)} | ${m.views || 0} | ${m.likes || 0} | ${m.collects || 0} | ${m.followers || 0} | ${link ? `[原文](${link})` : ""} |`);
     });
     downloadTextFile(`${safeName}_${day}.md`, lines.join("\n"), "text/markdown;charset=utf-8");
-    toast(`✓ 已导出 Markdown（${list.length} 条）`);
+    inkFeedback(`已导出 Markdown`, { tone: "seal" });
     return;
   }
   if (format === "csv") {
@@ -703,7 +703,7 @@ function exportArchiveItems(items, format, titleBase = "红狐爆款档案") {
       ].map(csvEsc).join(","));
     });
     downloadTextFile(`${safeName}_${day}.csv`, "\uFEFF" + rows.join("\n"), "text/csv;charset=utf-8");
-    toast(`✓ 已导出 CSV（${list.length} 条）`);
+    inkFeedback(`已导出 CSV`, { tone: "seal" });
   }
 }
 
@@ -745,7 +745,7 @@ function renderCloudCardsGrid(wrap, items, {
           const res = await api("POST", "/api/viral/cloud/save-item", it);
           savedKeys?.add(saveKey);
           saveBtn.textContent = "✓ 已收藏";
-          toast(`✓ 已收藏到「我的爆款库」：${it.title}`);
+          inkFeedback("已收藏到爆款库", { icon: "heart", tone: "seal" });
           if (onSavedToVault) await onSavedToVault(res?.item);
         } catch (err) {
           saveBtn.disabled = false;
@@ -777,7 +777,7 @@ function renderCloudCardsGrid(wrap, items, {
             group: it.category || "",
           });
           trackBtn.textContent = "✓ 已追踪";
-          toast(`已加入对标雷达：${it.authorName}`);
+          inkFeedback("已加入对标雷达", { tone: "seal" });
           if (onTrackedAccount) await onTrackedAccount();
         } catch (err) {
           trackBtn.disabled = false;
@@ -2195,7 +2195,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
           onClick: () => {
             const next = !readViralAutoUnlock();
             writeViralAutoUnlock(next);
-            toast(next ? "已开启自动解锁扣费，切换榜单将自动拉取" : "已关闭自动解锁扣费，恢复每次手动确认");
+            pulseAnchor(null, next ? "ink" : "muted");
             render(hostEl);
             if (next && q && !q.entitled) void fetchQuote(hostEl);
           },
@@ -2465,7 +2465,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
                     onChange: (e) => {
                       const next = Boolean(e.currentTarget.checked);
                       writeViralAutoUnlock(next);
-                      toast(next ? "已开启自动解锁扣费，可随时在上方关闭" : "已关闭自动解锁扣费，恢复每次手动确认");
+                      pulseAnchor(null, next ? "ink" : "muted");
                       render(hostEl);
                       if (next && q && !q.entitled) void fetchQuote(hostEl);
                     },
@@ -2961,11 +2961,11 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
     const exists = st.pins.findIndex((p) => p.profileId === prof.id && p.keyword.toLowerCase() === kw.toLowerCase());
     if (exists >= 0) {
       st.pins.splice(exists, 1);
-      toast(`已取消收藏关键词「${kw}」`);
+      pulseAnchor(null, "muted");
     } else {
       st.pins.unshift({ profileId: prof.id, action: prof.action, keyword: kw });
       st.pins = st.pins.slice(0, 24);
-      toast(`已收藏关键词「${kw}」，下次点击可先读本地缓存`);
+      inkFeedback("已收藏关键词", { icon: "star", tone: "seal" });
     }
     saveTopicPins(st.pins);
     render(hostEl);
@@ -3850,7 +3850,8 @@ export function createCloudArchiveController({
       await api("POST", "/api/viral/cloud/archive/pin", { cacheKey: ent.cacheKey, pinned: next });
       ent.pinned = next;
       ent.pinnedAt = next ? new Date().toISOString() : "";
-      toast(next ? `★ 已置顶「${archiveDisplayTitle(ent)}」` : `已取消置顶`);
+      if (next) inkFeedback("已置顶", { icon: "pin", tone: "seal" });
+      else pulseAnchor(null, "muted");
       await loadArchiveList(hostEl, { syncCloud: false });
     } catch (err) {
       toast(err?.message || "置顶操作失败");
@@ -3869,7 +3870,7 @@ export function createCloudArchiveController({
       const qs = new URLSearchParams({ cacheKey: ent.cacheKey });
       if (versionId) qs.set("versionId", versionId);
       await api("DELETE", `/api/viral/cloud/archive/item?${qs.toString()}`);
-      toast("✓ 已清理本机缓存（云端 180 天归档不受影响）");
+      inkFeedback("已清理本机缓存", { tone: "muted", icon: "none" });
       if (!versionId && st.selectedKey === ent.cacheKey) {
         st.selectedKey = "";
         st.detailData = null;
@@ -3965,7 +3966,7 @@ export function createCloudArchiveController({
               try { await api("DELETE", `/api/viral/cloud/archive/item?cacheKey=${encodeURIComponent(ent.cacheKey)}`); } catch {}
             }
             closeModal();
-            toast(`✓ 已清理 ${oldUnpinned.length} 份 30 天前的非置顶本机缓存`);
+            inkFeedback(`已清理 ${oldUnpinned.length} 份缓存`, { tone: "muted", icon: "none" });
             await loadArchiveList(hostEl, { syncCloud: false });
           },
         }, `清理 30 天前非置顶缓存（${oldUnpinned.length} 份）`),
@@ -3979,7 +3980,7 @@ export function createCloudArchiveController({
               try { await api("DELETE", `/api/viral/cloud/archive/item?cacheKey=${encodeURIComponent(ent.cacheKey)}`); } catch {}
             }
             closeModal();
-            toast(`✓ 已清理 ${targets.length} 份非置顶本机缓存（置顶与云端归档均保留）`);
+            inkFeedback(`已清理 ${targets.length} 份缓存`, { tone: "muted", icon: "none" });
             st.selectedKey = "";
             st.detailData = null;
             await loadArchiveList(hostEl, { syncCloud: false });

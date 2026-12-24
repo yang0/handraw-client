@@ -1,4 +1,4 @@
-import { SAVE_SHORTCUT_HINT, api, clear, closeModal, copyText, el, hasStackedModalOpen, localImg, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, clear, closeModal, copyText, el, hasStackedModalOpen, inkFeedback, localImg, pulseAnchor, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { openResourceDialog, resourceDisplayCode, resourceId, resourceName, resourceThumbUrl } from "./studio-controls.js";
 import { createSketchSpinnerSvg } from "./sketch-fx.js";
@@ -406,9 +406,21 @@ export function demoteSheetToFields(node) {
   node.sheet.enabled = false;
 }
 
+function trimOuterBlankLinesOnly(raw) {
+  const s = String(raw ?? "").replace(/\r\n?/g, "\n");
+  if (!s.trim()) return "";
+  const lines = s.split("\n");
+  if (!lines.some((ln) => /^[ \t\u3000]+\S/.test(ln) || /\S[ \t\u3000]{2,}\S/.test(ln))) return s.trim();
+  let a = 0;
+  let b = lines.length;
+  while (a < b && !lines[a].trim()) a++;
+  while (b > a && !lines[b - 1].trim()) b--;
+  return lines.slice(a, b).map((ln) => ln.replace(/[ \t\u3000]+$/g, "")).join("\n");
+}
+
 export function resolveRowPrompt(row, sheet) {
-  const tpl = String(sheet?.template || "").trim();
-  const base = String(row?.prompt || "").trim();
+  const tpl = trimOuterBlankLinesOnly(sheet?.template || "");
+  const base = trimOuterBlankLinesOnly(row?.prompt || "");
   if (!tpl) return base;
   const rendered = renderTemplateText(tpl, row?.vars || {});
   if (rendered && base) return `${rendered}\n${base}`;
@@ -416,8 +428,8 @@ export function resolveRowPrompt(row, sheet) {
 }
 
 export function resolveRowText(row, sheet) {
-  const tpl = String(sheet?.textTemplate || "").trim();
-  const base = String(row?.text || "").trim();
+  const tpl = trimOuterBlankLinesOnly(sheet?.textTemplate || "");
+  const base = trimOuterBlankLinesOnly(row?.text || "");
   if (!tpl) return base;
   const rendered = renderTemplateText(tpl, row?.vars || {});
   if (rendered && base) return `${rendered}\n${base}`;
@@ -1101,7 +1113,7 @@ export function openCanvasBatchSheetModal({
           applyBulkRowPatch(sheet.rows, ids, { style1: pickedId });
           notifyEdit();
           renderAll();
-          toast(pickedId ? `✓ 已将 ${ids.size} 行画风设为 ${pickedId}` : `✓ 已将 ${ids.size} 行恢复沿用画布默认画风`);
+          pulseAnchor();
         },
       });
       return;
@@ -1115,7 +1127,7 @@ export function openCanvasBatchSheetModal({
           applyBulkRowPatch(sheet.rows, ids, { layout: pickedId });
           notifyEdit();
           renderAll();
-          toast(pickedId ? `✓ 已将 ${ids.size} 行图型设为 ${pickedId}` : `✓ 已将 ${ids.size} 行恢复沿用画布默认图型`);
+          pulseAnchor();
         },
       });
       return;
@@ -1142,7 +1154,7 @@ export function openCanvasBatchSheetModal({
           notifyEdit();
           dlg?._closeSelf?.();
           renderAll();
-          toast(`✓ 已更新 ${ids.size} 行的${label}`);
+          pulseAnchor();
         },
       }, "应用"),
     ]);
@@ -1173,7 +1185,7 @@ export function openCanvasBatchSheetModal({
           dlg?._closeSelf?.();
           renderFilterBar();
           renderStage();
-          toast("✓ 已恢复自适应行高");
+          pulseAnchor();
         },
       }, "恢复自适应"),
       el("button", { type: "button", class: "btn btn-sm", onClick: () => dlg?._closeSelf?.() }, "取消"),
@@ -1193,7 +1205,7 @@ export function openCanvasBatchSheetModal({
           dlg?._closeSelf?.();
           renderFilterBar();
           renderStage();
-          toast(`✓ 已设置行高为 ${val}px`);
+          pulseAnchor();
         },
       }, "应用"),
     ]);
@@ -1218,7 +1230,7 @@ export function openCanvasBatchSheetModal({
           notifyEdit();
           dlg?._closeSelf?.();
           renderStage();
-          toast(`✓ 已自适应列宽 (${fit}px)`);
+          pulseAnchor();
         },
       }, "自适应内容"),
       el("button", { type: "button", class: "btn btn-sm", onClick: () => dlg?._closeSelf?.() }, "取消"),
@@ -1231,7 +1243,7 @@ export function openCanvasBatchSheetModal({
           notifyEdit();
           dlg?._closeSelf?.();
           renderStage();
-          toast(`✓ 已设置列宽为 ${val}px`);
+          pulseAnchor();
         },
       }, "应用"),
     ]);
@@ -1254,7 +1266,7 @@ export function openCanvasBatchSheetModal({
           notifyEdit();
           dlg?._closeSelf?.();
           renderAll();
-          toast(`✓ 已填充 ${targets.length} 行的「${col.label}」`);
+          pulseAnchor();
         },
       }, "执行填充"),
     ]);
@@ -1271,7 +1283,7 @@ export function openCanvasBatchSheetModal({
         notifyEdit();
         renderStage();
         renderInspector();
-        toast("✓ 已粘贴到单元格");
+        pulseAnchor();
         return;
       }
     } catch (_) {
@@ -1290,7 +1302,7 @@ export function openCanvasBatchSheetModal({
           dlg?._closeSelf?.();
           renderStage();
           renderInspector();
-          toast("✓ 已写入单元格");
+          pulseAnchor();
         },
       }, "确定"),
     ]);
@@ -1309,7 +1321,7 @@ export function openCanvasBatchSheetModal({
     notifyEdit();
     renderFilterBar();
     renderStage();
-    toast("✓ 已自动适配全部列宽与行高");
+    pulseAnchor();
   };
 
   const resetTableLayout = () => {
@@ -1322,7 +1334,7 @@ export function openCanvasBatchSheetModal({
     notifyEdit();
     renderFilterBar();
     renderStage();
-    toast("✓ 已重置列宽、行高与隐藏列");
+    pulseAnchor();
   };
 
   const openFindReplaceDialog = () => {
@@ -1352,7 +1364,7 @@ export function openCanvasBatchSheetModal({
           notifyEdit();
           dlg?._closeSelf?.();
           renderAll();
-          toast(`✓ 已替换 ${n} 行`);
+          inkFeedback(`已替换 ${n} 行`);
         },
       }, "执行替换"),
     ]);
@@ -1463,7 +1475,7 @@ export function openCanvasBatchSheetModal({
     const a = el("a", { href: url, download: `${(node.title || "批量数据表").replace(/[<>:"/\\|?*]/g, "_")}.csv` });
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toast("✓ 已导出 CSV 表格");
+    inkFeedback("已导出 CSV", { tone: "seal" });
   };
 
   const triggerLaunch = () => {
@@ -1523,7 +1535,7 @@ export function openCanvasBatchSheetModal({
         selectedIds.clear();
         notifyEdit();
         renderAll();
-        toast(`✓ 已无损导入 ${newRows.length} 行（当前共 ${sheet.rows.length} 行）`);
+        inkFeedback(`已导入 ${newRows.length} 行`);
       },
       onApplyAI: onApplyAIImport
         ? (payload) => {
@@ -1759,7 +1771,7 @@ export function openCanvasBatchSheetModal({
                   notifyEdit();
                   renderFilterBar();
                   renderStage();
-                  toast("✓ 已显示全部隐藏列");
+                  pulseAnchor();
                 },
               }, `👁️ 显示隐藏列 (${view.hiddenCols.length})`)
             : null,
@@ -1936,7 +1948,7 @@ export function openCanvasBatchSheetModal({
               notifyEdit();
               applyGridMetricsLive();
               syncMountedRowPositions();
-              toast(`✓ 已自适应「${col.label}」列宽 (${fit}px)`);
+              pulseAnchor();
             },
           },
           { icon: "📐", label: "设置列宽…", hint: `${col.width}px`, onClick: () => openColWidthDialog(col) }
@@ -1964,7 +1976,7 @@ export function openCanvasBatchSheetModal({
               sortSheetRowsByColumn(sheet.rows, col.key, "asc", sheet);
               notifyEdit();
               renderStage();
-              toast(`✓ 已按「${col.label}」升序排列`);
+              pulseAnchor();
             },
           },
           {
@@ -1974,7 +1986,7 @@ export function openCanvasBatchSheetModal({
               sortSheetRowsByColumn(sheet.rows, col.key, "desc", sheet);
               notifyEdit();
               renderStage();
-              toast(`✓ 已按「${col.label}」降序排列`);
+              pulseAnchor();
             },
           }
         );
@@ -1992,7 +2004,7 @@ export function openCanvasBatchSheetModal({
               for (const r of targets) setCellTextValue(r, col, "");
               notifyEdit();
               renderAll();
-              toast(`✓ 已清空 ${targets.length} 行的「${col.label}」`);
+              pulseAnchor(null, "muted");
             },
           }
         );
@@ -2049,7 +2061,7 @@ export function openCanvasBatchSheetModal({
       const copySelectedTSV = () => {
         const exportCols = cols.filter((c) => c.key !== "chk" && c.key !== "idx");
         const lines = targetRows.map((r) => exportCols.map((c) => getCellTextValue(r, c).replace(/[\t\r\n]+/g, " ")).join("\t"));
-        void copyText(lines.join("\n")).then(() => toast(`✓ 已复制 ${targetRows.length} 行（可直接粘贴到 Excel）`));
+        void copyText(lines.join("\n")).then(() => inkFeedback(`已复制 ${targetRows.length} 行`, { icon: "copy" }));
       };
 
       const entries = [
@@ -2059,7 +2071,7 @@ export function openCanvasBatchSheetModal({
           disabled: !col || col.key === "chk" || col.key === "idx",
           onClick: () => {
             const val = getCellTextValue(row, col);
-            void copyText(val).then(() => toast("✓ 已复制单元格内容"));
+            void copyText(val).then(() => inkFeedback("已复制单元格", { icon: "copy" }));
           },
         },
         {
@@ -2102,7 +2114,7 @@ export function openCanvasBatchSheetModal({
             if (nr) activeRowId = nr.id;
             notifyEdit();
             renderAll();
-            toast("✓ 已复制新增 1 行");
+            pulseAnchor();
           },
         },
         { divider: true },
@@ -2128,7 +2140,7 @@ export function openCanvasBatchSheetModal({
             notifyEdit();
             renderFilterBar();
             syncMountedRowPositions();
-            toast(`✓ 已恢复 ${scopeLabel} 自适应行高`);
+            pulseAnchor();
           },
         },
         {
@@ -2147,7 +2159,7 @@ export function openCanvasBatchSheetModal({
             notifyEdit();
             applyGridMetricsLive();
             syncMountedRowPositions();
-            toast(`✓ 已自适应「${col.label}」列宽 (${fit}px)`);
+            pulseAnchor();
           },
         } : null,
         col?.resizable ? {
@@ -2190,7 +2202,7 @@ export function openCanvasBatchSheetModal({
             if (!sheet.rows.some((r) => r.id === activeRowId)) activeRowId = sheet.rows[0].id;
             notifyEdit();
             renderAll();
-            toast(`✓ 已删除 ${targetRows.length} 行`);
+            pulseAnchor(null, "muted");
           },
         },
       ].filter(Boolean);
@@ -2227,7 +2239,7 @@ export function openCanvasBatchSheetModal({
         notifyEdit();
         applyGridMetricsLive();
         syncMountedRowPositions();
-        toast(`✓ 已自适应「${col.label}」列宽 (${fit}px)`);
+        pulseAnchor();
       });
       handleEl.addEventListener("pointerdown", (ev) => {
         if (ev.button !== 0) return;
@@ -2273,7 +2285,7 @@ export function openCanvasBatchSheetModal({
         view.autoRowHeight = true;
         notifyEdit();
         syncMountedRowPositions();
-        toast(`✓ 已恢复第 #${origIdx} 行自适应行高`);
+        pulseAnchor();
       });
       handleEl.addEventListener("pointerdown", (ev) => {
         if (ev.button !== 0) return;
@@ -2890,7 +2902,7 @@ export function openCanvasBatchSheetModal({
     if (built.varColumns.length) showTemplateBar = true;
     notifyEdit();
     renderAll();
-    toast(`✓ 已粘贴追加 ${added.length} 行`);
+    inkFeedback(`已追加 ${added.length} 行`);
   };
 
   // Keyboard shortcuts for Review Wall
@@ -2936,7 +2948,7 @@ export function openCanvasBatchSheetModal({
     onSave: () => {
       notifyEdit();
       if (typeof onSave === "function") return onSave();
-      toast(`✓ 数据表修改已同步（${SAVE_SHORTCUT_HINT}）`);
+      inkFeedback("已同步保存", { tone: "seal" });
     },
   });
 

@@ -3,7 +3,7 @@ import { prepareComicAssets } from "./novel-comic.js";
 import { chapterNarrator, chapterStyle } from "./chapter-movie.js";
 import { openArticleContextMenu } from "./article-links.js";
 import { openChapterFilterModal } from "./novel-chapter-picker.js";
-import { api, clear, closeModal, copyText, el, showModal, toast } from "../api.js";
+import { api, clear, closeModal, copyText, el, pulseAnchor, showModal, toast } from "../api.js";
 import { openNovelImportModal } from "./article-novel-import.js";
 import { renderNovelAssetsScan } from "./novel-assets-scan.js";
 import { renderNovelReader } from "./novel-reader.js";
@@ -533,7 +533,7 @@ export async function renderNovelStudio(host, {
             assetKitId: kitSel.value !== "__new__" ? kitSel.value : "",
           });
           closeModal();
-          toast(`✓ 已创建小说项目《${title}》`);
+          pulseAnchor();
           await loadProjects(res.dir);
         } catch (e) {
           createBtn.disabled = false;
@@ -557,7 +557,7 @@ export async function renderNovelStudio(host, {
       const r = await api("POST", "/api/host/pick-directory");
       if (!r?.path) return;
       const res = await api("POST", "/api/novel-studio/projects/open", { dir: r.path });
-      toast(`✓ 已打开项目《${res.manifest?.title || r.path}》`);
+      pulseAnchor();
       await loadProjects(res.dir);
     } catch (e) {
       toast(e?.message || "打开目录失败", { type: "error" });

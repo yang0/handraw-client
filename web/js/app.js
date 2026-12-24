@@ -1,4 +1,4 @@
-import { api, bindIntentPrefetch, clear, clearSuspendedModal, closeModal, configureAuthGateHooks, configureModalNavBridge, connectEvents, el, getCachedApi, getToken, installDialogLightDismiss, invalidateApiCache, isAuthCanceledError, isLoggedIn, isMainModalOpen, money, onEvent, openAuthPromptModal, openURL, prefetchApi, remoteThumb, reportClientError, restoreSuspendedModal, setColorScheme, setToken, showLogsModal, showModal, suspendActiveModalToMemory, toast } from "./api.js";
+import { api, bindIntentPrefetch, clear, clearSuspendedModal, closeModal, configureAuthGateHooks, configureModalNavBridge, connectEvents, el, getCachedApi, getToken, inkFeedback, installDialogLightDismiss, invalidateApiCache, isAuthCanceledError, isLoggedIn, isMainModalOpen, money, onEvent, openAuthPromptModal, openURL, prefetchApi, remoteThumb, reportClientError, restoreSuspendedModal, setColorScheme, setToken, showLogsModal, showModal, suspendActiveModalToMemory, toast } from "./api.js";
 import {
   BALANCE_UPDATED_EVENT,
   clearPendingExternalWalletReturn,
@@ -1248,7 +1248,7 @@ async function start() {
         class: "btn btn-sm",
         onClick: async () => {
           await refreshTopbar();
-          toast("已刷新资产状态");
+          inkFeedback("已刷新");
         },
       }, "刷新"),
       el("button", {
@@ -1441,10 +1441,6 @@ async function start() {
       if (intent.color) p.color = intent.color;
       if (intent.theme) p.theme = intent.theme;
       await go("create", p);
-      const tags = [intent.style, intent.layout, intent.color].filter(Boolean);
-      if (tags.length) {
-        toast(`已载入配方：${tags.join(" · ")}`);
-      }
       return true;
     }
     if (intent.action === "article") {

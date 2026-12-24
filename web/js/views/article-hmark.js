@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, getToken, showModal, showStackedModal, toast } from "../api.js";
+import { api, clear, closeModal, el, getToken, inkFeedback, showModal, showStackedModal, toast } from "../api.js";
 
 function withAuthToken(rawUrl) {
   const url = String(rawUrl || "").trim();
@@ -354,7 +354,7 @@ export function openHmarkImportModal({ initialPath = "", notePath = "", defaultM
           const dump = buildExtractedTextDump();
           try {
             await navigator.clipboard?.writeText?.(dump);
-            toast("已复制全部标注与便签文字");
+            inkFeedback("已复制全部标注", { icon: "copy" });
           } catch {
             toast("当前容器不支持直接写入剪贴板，可勾选下方「附带标注文字」直接导入正文");
           }

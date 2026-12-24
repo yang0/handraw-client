@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, galleryImg, getCachedApi, localImg, onEvent, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
+import { api, clear, closeModal, el, galleryImg, getCachedApi, localImg, onEvent, pulseAnchor, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
 import {
   ASSET_KIT_IMAGE_KINDS,
   ASSET_KIT_KIND_LABELS,
@@ -86,7 +86,8 @@ export function createGalleryBatch(grid, redraw, removeDeleted) {
         removeDeleted(removed);
         const failed = batch.length - removed.length;
         if (!failed) reset();
-        toast(failed ? `已删除 ${removed.length} 张，${failed} 张未删除，请重试` : `已删除 ${removed.length} 张参考图`);
+        if (failed) toast(`已删除 ${removed.length} 张，${failed} 张未删除，请重试`);
+        else pulseAnchor(null, "muted");
       } catch (err) {
         toast(err?.message || "批量删除失败，请重试");
       } finally {

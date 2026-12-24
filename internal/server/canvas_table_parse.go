@@ -572,8 +572,14 @@ func (s *Server) canvasTableParse(w http.ResponseWriter, r *http.Request) (any, 
 		if len(outRows) >= maxRows {
 			break
 		}
-		topic := stripLeadingPageTag(row.Topic)
-		copyText := strings.TrimSpace(row.Copy)
+		topic := stripLeadingPageTag(trimOuterBlankLines(row.Topic))
+		copyText := trimOuterBlankLines(row.Copy)
+		if hasIntentionalHorizontalSpacing(rawText) {
+			topic = restoreSourceLineWhitespace(rawText, topic)
+			if copyText != "" {
+				copyText = restoreSourceLineWhitespace(rawText, copyText)
+			}
+		}
 		if topic == "" && copyText == "" {
 			continue
 		}

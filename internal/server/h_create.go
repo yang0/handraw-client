@@ -175,7 +175,7 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 			}
 		}
 	} else {
-		base := strings.TrimSpace(localIn.Theme)
+		base := trimOuterBlankLines(localIn.Theme)
 		if localIn.OrderedComicText {
 			base = prompt.ComicTextBlock(base)
 			if localIn.Mode == "graphic-text" && !localIn.SuppressGraphicTextSuffix {
@@ -387,7 +387,7 @@ func (s *Server) expandTheme(w http.ResponseWriter, r *http.Request) (any, error
 		}
 		// Preserve user theme verbatim when no text model is available (#234: never invent visual scene details).
 		return map[string]any{
-			"theme":  strings.TrimSpace(body.Theme),
+			"theme":  trimOuterBlankLines(body.Theme),
 			"source": "local",
 		}, nil
 	}
@@ -2148,14 +2148,21 @@ func (s *Server) seriesPlan(w http.ResponseWriter, r *http.Request) (any, error)
 		return nil, err
 	}
 	applyFixed := func(cards []map[string]string) {
-		if body.LayoutMode == "fixed" {
-			for _, c := range cards {
+		preserveSrc := trimOuterBlankLines(body.Topic)
+		for _, c := range cards {
+			if body.LayoutMode == "fixed" {
 				c["layout"] = body.FixedLayout
+			}
+			if hasIntentionalHorizontalSpacing(preserveSrc) {
+				c["theme"] = restoreSourceLineWhitespace(preserveSrc, c["theme"])
+				if c["text"] != "" {
+					c["text"] = restoreSourceLineWhitespace(preserveSrc, c["text"])
+				}
 			}
 		}
 	}
 	planWithHarness := func() (map[string]any, error) {
-		promptTxt := fmt.Sprintf("将主题「%s」拆分为 %d 张连贯系列插画分镜。图型策略 %s，固定图型 %s，图型要求 %s。返回 JSON 数组：[{\"title\":\"\",\"theme\":\"\",\"text\":\"\",\"layout\":\"\"}]", body.Topic, body.Count, body.LayoutMode, body.FixedLayout, body.LayoutRequirement)
+		promptTxt := fmt.Sprintf("将主题「%s」拆分为 %d 张连贯系列插画分镜。若原文包含缩进或连续空格对齐的树状/流程结构，必须逐空格原样保留行首缩进与行内多空格。图型策略 %s，固定图型 %s，图型要求 %s。返回 JSON 数组：[{\"title\":\"\",\"theme\":\"\",\"text\":\"\",\"layout\":\"\"}]", body.Topic, body.Count, body.LayoutMode, body.FixedLayout, body.LayoutRequirement)
 		res, err := s.callHarnessText(r.Context(), route, []providers.ChatMessage{{Role: "user", Content: promptTxt}}, false)
 		if err != nil {
 			return nil, err
@@ -2184,7 +2191,7 @@ func (s *Server) seriesPlan(w http.ResponseWriter, r *http.Request) (any, error)
 		return map[string]any{"cards": cards, "source": planningSource(raw)}, nil
 	}
 	planWithProvider := func(tp settings.Provider, model string) (map[string]any, error) {
-		promptTxt := fmt.Sprintf("将主题「%s」拆分为 %d 张连贯系列插画分镜。图型策略 %s，固定图型 %s，图型要求 %s。返回 JSON 数组：[{\"title\":\"\",\"theme\":\"\",\"text\":\"\",\"layout\":\"\"}]", body.Topic, body.Count, body.LayoutMode, body.FixedLayout, body.LayoutRequirement)
+		promptTxt := fmt.Sprintf("将主题「%s」拆分为 %d 张连贯系列插画分镜。若原文包含缩进或连续空格对齐的树状/流程结构，必须逐空格原样保留行首缩进与行内多空格。图型策略 %s，固定图型 %s，图型要求 %s。返回 JSON 数组：[{\"title\":\"\",\"theme\":\"\",\"text\":\"\",\"layout\":\"\"}]", body.Topic, body.Count, body.LayoutMode, body.FixedLayout, body.LayoutRequirement)
 		reply, err := providers.Chat(r.Context(), tp, model, []providers.ChatMessage{{Role: "user", Content: promptTxt}}, false)
 		if err != nil {
 			return nil, err

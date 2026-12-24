@@ -1,4 +1,4 @@
-import { SAVE_SHORTCUT_HINT, api, bindLocalImgFallback, clear, closeModal, copyText, el, ensureLoggedIn, galleryImg, isLoggedIn, isSiteImageModelRef, localImg, money, onEvent, openURL, packImg, prefetchApi, registerSaveShortcut, showModal, toast } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, bindLocalImgFallback, clear, closeModal, copyText, el, ensureLoggedIn, galleryImg, inkFeedback, isLoggedIn, isSiteImageModelRef, localImg, money, onEvent, openURL, packImg, prefetchApi, pulseAnchor, registerSaveShortcut, showModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { openInsertPromptSnippetModal, openSaveToAssetKitModal } from "./asset-kits.js";
 import { createAutoShareMicroPill, createAutoShareTargetRibbon } from "../autoshare.js";
@@ -894,7 +894,7 @@ export async function renderCreate(root, ctx, params = {}) {
       catalog: { styles, layouts, colors, tones },
       onApply: (rec) => {
         applyRecipeObj(rec);
-        toast(`已套用配方：${rec.name}`);
+        pulseAnchor();
       },
       onChanged: reloadRecipes,
     });
@@ -1186,9 +1186,9 @@ export async function renderCreate(root, ctx, params = {}) {
           state.refs = [...current, path];
           renderRefs();
           session.persist();
-          toast("已添加参考图");
+          pulseAnchor();
         } else {
-          toast("该参考图已在当前列表里");
+          inkFeedback("已在参考图列表中", { tone: "muted", icon: "none" });
         }
       }
     } catch (e) { toast(e.message); }
@@ -1483,7 +1483,7 @@ export async function renderCreate(root, ctx, params = {}) {
       renderAll();
       refreshQuote();
       session.persist();
-      toast("已清空表单并开启新创作");
+      pulseAnchor(null, "muted");
       subjectInput.focus();
     },
   }, "清空表单");
@@ -1726,7 +1726,6 @@ export async function renderCreate(root, ctx, params = {}) {
     savedSideW = 0;
     workspace.style.removeProperty("--sc-side-w");
     writeSidebarWidthPref(0);
-    toast("已恢复默认左右分栏宽度");
   };
 
   let splitDrag = null;
@@ -2014,7 +2013,7 @@ export async function renderCreate(root, ctx, params = {}) {
           controls.sync();
           renderBatchActionBar();
           session.persist();
-          toast(state.coverVisualAnchor ? "已开启首图视觉锚定（先出封面再锚定内页）" : "已关闭首图视觉锚定（全套并发生成）");
+          pulseAnchor();
         },
       },
         el("span", { class: "sc-batch-pill-dot", "aria-hidden": "true" }),
@@ -2210,7 +2209,7 @@ export async function renderCreate(root, ctx, params = {}) {
           syncLeftControls();
           renderAll();
           session.persist();
-          toast(`已锁定画风「${fullLabel}」到左侧`);
+          inkFeedback("已锁定画风", { icon: "lock", tone: "seal" });
         },
       }, thumbNode, el("span", null, `✨ AI 推荐画风：${fullLabel} · 锁定`));
     })();
@@ -2259,7 +2258,7 @@ export async function renderCreate(root, ctx, params = {}) {
           syncLeftControls();
           renderAll();
           session.persist();
-          toast(`已锁定主题色「${cName}」到左侧`);
+          inkFeedback("已锁定主题色", { icon: "lock", tone: "seal" });
         },
       }, `🎨 推荐色：${cName} · 锁定`);
     })();
@@ -2412,7 +2411,7 @@ export async function renderCreate(root, ctx, params = {}) {
               controls.sync();
               renderEmptyOrThinking();
               session.persist();
-              toast(state.coverVisualAnchor ? "已开启首图视觉锚定（先出封面再锚定内页）" : "已关闭首图视觉锚定（全套并发生成）");
+              pulseAnchor();
             },
           },
             el("span", { class: "sc-batch-pill-dot", "aria-hidden": "true" }),
@@ -2531,7 +2530,7 @@ export async function renderCreate(root, ctx, params = {}) {
                 await api("POST", `/api/images/${encodeURIComponent(item.imageId)}/cancel`).catch(() => {});
                 item.status = "canceled";
                 renderAll();
-                toast("已取消该图生成");
+                pulseAnchor(null, "muted");
               },
             }, "取消这张")
           : null
@@ -2607,7 +2606,7 @@ export async function renderCreate(root, ctx, params = {}) {
               if (!item.imageId) return;
               try {
                 await api("POST", `/api/images/${encodeURIComponent(item.imageId)}/copy`);
-                toast("图片已复制到剪贴板");
+                inkFeedback("已复制图片", { icon: "copy" });
               } catch (e) { toast(e.message); }
             },
           }, "📋 复制"),
@@ -2620,7 +2619,7 @@ export async function renderCreate(root, ctx, params = {}) {
               }
               renderRefs();
               session.persist();
-              toast("已将该图加入底部参考图");
+              inkFeedback("已设为参考图", { icon: "check" });
             },
           }, "🔁 设为参考图"),
           el("button", {
@@ -2689,7 +2688,7 @@ export async function renderCreate(root, ctx, params = {}) {
         if (isLogoLayout(lid, layouts) && state.mode !== "pure-image") {
           state.mode = "pure-image";
           controls.sync();
-          toast("已选中 Logo 设计图型，已强制切换为纯图模式");
+          inkFeedback("Logo 图型已切纯图", { icon: "spark" });
         }
         syncLeftRecommendedPreview();
         controls.syncActiveParamsBar();
@@ -3242,7 +3241,6 @@ export async function renderCreate(root, ctx, params = {}) {
         lastStageRenderKey = "";
         renderAll();
         session.persist();
-        toast(`已调整分镜顺序：P${from + 1} → P${idx + 1}`);
       });
 
       gridBox.appendChild(card);
@@ -4159,8 +4157,7 @@ export async function renderCreate(root, ctx, params = {}) {
       rollDiceBtn.textContent = "🎲 摇灵感";
       if (!currentTurn()) renderOutput();
       session.persist();
-      const suffix = res?.source && res.source !== "local" ? "AI 已生成 3 个新主题" : "已换新主题";
-      toast(`已摇到：${state.style}${state.layout ? " + " + state.layout : ""}（${suffix}）`);
+      inkFeedback("已换新灵感", { icon: "spark" });
     } catch (e) {
       if (seq === rollSeq) {
         isRollingThemes = false;
@@ -4206,7 +4203,7 @@ export async function renderCreate(root, ctx, params = {}) {
     lastStageRenderKey = "";
     renderAll();
     session.persist();
-    toast("已停止当前生成任务");
+    pulseAnchor(null, "muted");
   }
 
   async function retryOrGenerateItem(turn, item) {
@@ -4217,7 +4214,7 @@ export async function renderCreate(root, ctx, params = {}) {
         item.error = "";
         lastStageRenderKey = "";
         renderAll();
-        toast("已重新入队");
+        pulseAnchor();
         return;
       } catch {
         // Fall back to creating a fresh generation for this item
@@ -4283,23 +4280,36 @@ export async function renderCreate(root, ctx, params = {}) {
       }
     }
 
+    const preserveTrimInput = (raw) => {
+      const s = String(raw ?? "").replace(/\r\n?/g, "\n");
+      if (!s.trim()) return "";
+      const lines = s.split("\n");
+      const hasIndentOrMultiSpace = lines.some((ln) => /^[ \t\u3000]+\S/.test(ln) || /\S[ \t\u3000]{2,}\S/.test(ln));
+      if (!hasIndentOrMultiSpace) return s.trim();
+      let a = 0;
+      let b = lines.length;
+      while (a < b && !lines[a].trim()) a++;
+      while (b > a && !lines[b - 1].trim()) b--;
+      return lines.slice(a, b).map((ln) => ln.replace(/[ \t\u3000]+$/g, "")).join("\n");
+    };
+
     // Mode 1: Editing a specific card's prompt -> directly generate/redraw just that card
     if (state.composerMode === "image") {
       const turn = currentTurn();
       const item = currentItem();
       if (!turn || !item) return;
-      const subj = subjectInput.value.trim();
+      const subj = preserveTrimInput(subjectInput.value);
       if (!subj) {
         toast("请先输入当前画面的描述词");
         subjectInput.focus();
         return;
       }
-      if (subj !== String(item.subject || "").trim()) {
+      if (subj !== preserveTrimInput(item.subject || "")) {
         item.subjectEdited = true;
       }
       item.subject = subj;
       if (item.subjectEdited) {
-        item.title = subj.replace(/\s+/g, " ").slice(0, 18) || item.title;
+        item.title = subj.replace(/\s+/g, " ").trim().slice(0, 18) || item.title;
       }
       await generateTurnItems(turn, [item], false);
       return;
@@ -4307,7 +4317,7 @@ export async function renderCreate(root, ctx, params = {}) {
 
     // Mode 2A: Direct-prompt mode (skip handraw-skill & chat-plan, send verbatim prompt!) (#87)
     if (state.directPrompt) {
-      const message = subjectInput.value.trim();
+      const message = preserveTrimInput(subjectInput.value);
       if (!message) {
         toast("请先输入或粘贴完整提示词");
         subjectInput.focus();
@@ -4317,7 +4327,7 @@ export async function renderCreate(root, ctx, params = {}) {
       const directItems = Array.from({ length: cnt }, (_, idx) => ({
         id: uid("it"),
         index: idx + 1,
-        title: cnt > 1 ? `直出第 ${idx + 1} 张` : message.slice(0, 20),
+        title: cnt > 1 ? `直出第 ${idx + 1} 张` : message.trim().slice(0, 20),
         subject: message,
         displayCopy: "",
         layout: "",
@@ -4361,7 +4371,7 @@ export async function renderCreate(root, ctx, params = {}) {
     }
 
     // Keep note data out of chat history and require an explicit submit.
-    const message = subjectInput.value.trim();
+    const message = preserveTrimInput(subjectInput.value);
     if (!message) {
       toast("请先描述想画的内容");
       subjectInput.focus();

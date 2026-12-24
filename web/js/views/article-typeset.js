@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, getToken, localImg, showModal, toast } from "../api.js";
+import { api, clear, closeModal, el, getToken, inkFeedback, localImg, pulseAnchor, showModal, toast } from "../api.js";
 import { replaceInlineMath, renderMathHTML } from "../math-render.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 
@@ -1084,7 +1084,7 @@ async function copyRichHTMLToClipboard(html, plainText) {
           "text/plain": new Blob([plainText], { type: "text/plain" }),
         }),
       ]);
-      toast("✓ 已复制带样式富文本，直接去微信公众号后台 Ctrl+V 粘贴！");
+      inkFeedback("已复制富文本", { icon: "copy", tone: "seal" });
       return;
     }
   } catch {
@@ -1104,7 +1104,7 @@ async function copyRichHTMLToClipboard(html, plainText) {
   sel.addRange(range);
   try {
     document.execCommand("copy");
-    toast("✓ 已复制带样式富文本，直接去微信公众号后台 Ctrl+V 粘贴！");
+    inkFeedback("已复制富文本", { icon: "copy", tone: "seal" });
   } catch {
     toast("复制失败，请切换到「内联 HTML」手动复制");
   } finally {
@@ -1284,7 +1284,7 @@ export function createArticleTypesetController(opts) {
       onApplyMarkdown?.(nextMd);
       closeModal();
       render(container);
-      toast("✓ 已修改并实时更新排版预览");
+      pulseAnchor();
     };
     showModal("✏️ 修改当前段落文字（同步写回正文）", el("div", { class: "col", style: { gap: "8px" } },
       el("p", { class: "muted", style: { margin: 0, fontSize: "12px" } }, "保存后直接更新 Markdown 原文并即时刷新当前排版，无需重排。"),
@@ -1354,7 +1354,7 @@ export function createArticleTypesetController(opts) {
       useAiHtmlInPreview = true;
       inlineEditMode = false;
       savePersistedAiHtmlState(aiHtmlState, useAiHtmlInPreview);
-      toast("✓ 已保留原版式结构并同步最新正文");
+      inkFeedback("已同步最新正文");
     } catch (e) {
       toast(e?.message || "同步正文到当前版式失败");
     } finally {
@@ -1539,7 +1539,7 @@ export function createArticleTypesetController(opts) {
         }
         persist();
         closeModal();
-        toast(`✓ 已保存 AI 风格「${nameVal}」，下次在左侧点 ★ 卡片或 ✨ 按钮即可一键复用！`);
+        inkFeedback("已保存 AI 风格", { tone: "seal" });
         if (container && container.isConnected) render(container);
       } catch (e) {
         toast("保存失败：" + (e?.message || e));
@@ -1637,7 +1637,7 @@ export function createArticleTypesetController(opts) {
         if (isEdit) {
           await api("PATCH", `/api/skills/${encodeURIComponent(existingSkill.id)}`, { content: contentVal });
           await refreshSkillsFromServer();
-          toast(`✓ 已更新排版 Skill「${existingSkill.name || existingSkill.id}」`);
+          inkFeedback("已更新排版 Skill", { tone: "seal" });
         } else {
           const slug = nameVal.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
           const id = `typeset-${slug ? slug.slice(0, 20) + "-" : ""}${Date.now().toString(36)}`;
@@ -1655,7 +1655,7 @@ export function createArticleTypesetController(opts) {
             cfg.skillIds = Array.from(set);
             persist();
           }
-          toast(`✓ 已创建并挂载自定义排版 Skill「${nameVal}」`);
+          inkFeedback("已创建排版 Skill", { tone: "seal" });
         }
         closeModal();
         if (lastContainer) render(lastContainer);
@@ -1760,7 +1760,7 @@ export function createArticleTypesetController(opts) {
         if (t.linkMode === "accent" || t.linkMode === "plain") cfg.linkMode = t.linkMode;
         useAiHtmlInPreview = false;
         persist();
-        toast(`✨ AI 主题「${t.name}」已应用到预览`);
+        pulseAnchor();
       } else if (mode === "html") {
         const curTheme = aiDesignTheme || getAllTypesetThemes().find((t) => t.id === cfg.themeId) || TYPESET_THEMES[0];
         const { markdown: tokenizedMd, imageMap } = prepareTokenizedMarkdownForAiHtml(content, slots, activeFile);
@@ -1852,7 +1852,7 @@ export function createArticleTypesetController(opts) {
             onClick: () => {
               onApplyMarkdown?.(nextMd);
               closeModal();
-              toast("✓ 已应用 AI 结构优化到文章正文");
+              inkFeedback("已应用到正文", { tone: "seal" });
               if (lastContainer) render(lastContainer);
             },
           }, "✓ 应用到文章正文"),
@@ -2044,7 +2044,7 @@ export function createArticleTypesetController(opts) {
           aiDesignTheme = null;
           aiDesignSummary = "";
           persist();
-          toast(`✓ 已保存自定义主题「${saved.name}」，下次点击即可复用（发布公众号也可选）`);
+          inkFeedback("已保存主题", { tone: "seal" });
           rerenderBoth();
         },
       }, "💾 存为我的自定义主题")
@@ -2420,7 +2420,7 @@ export function createArticleTypesetController(opts) {
               aiHtmlState.templateHtml = dehydrateEditedPreviewHtml(activeMountEl, aiHtmlState.imageMap, activeTheme, cfg);
               aiHtmlState.blueprint = null;
               savePersistedAiHtmlState(aiHtmlState, useAiHtmlInPreview);
-              toast("✓ 已保存排版文字微调，复制/发布将直接使用新版文字");
+              inkFeedback("已保存微调", { tone: "seal" });
             }
             inlineEditMode = false;
             render(container);
@@ -2448,7 +2448,7 @@ export function createArticleTypesetController(opts) {
               aiHtmlState.templateHtml = dehydrateEditedPreviewHtml(activeMountEl, aiHtmlState.imageMap, activeTheme, cfg);
               aiHtmlState.blueprint = null;
               savePersistedAiHtmlState(aiHtmlState, useAiHtmlInPreview);
-              toast("✓ 已保存排版文字微调");
+              inkFeedback("已保存微调", { tone: "seal" });
             }
             inlineEditMode = !inlineEditMode;
             render(container);
@@ -2480,7 +2480,7 @@ export function createArticleTypesetController(opts) {
           class: "btn btn-sm",
           onClick: () => {
             navigator.clipboard?.writeText(compiledHTML).catch(() => {});
-            toast("已复制纯内联 HTML 代码");
+            inkFeedback("已复制内联 HTML", { icon: "copy" });
           },
         }, "</> 复制 HTML"),
         el("button", { type: "button", class: "btn btn-sm", onClick: () => onExport?.("markdown_zip", false) }, "📦 MD+图 ZIP"),

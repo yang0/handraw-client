@@ -1,4 +1,4 @@
-import { api, bindIntentPrefetch, bindRemoteImgRetry, clear, closeModal, confirmModal, copyText, el, galleryImg, localImg, onEvent, openURL, packImg, prefetchApi, showModal, toast, toWebp } from "../api.js";
+import { api, bindIntentPrefetch, bindRemoteImgRetry, clear, closeModal, confirmModal, copyText, el, galleryImg, inkFeedback, localImg, onEvent, openURL, packImg, prefetchApi, pulseAnchor, showModal, toast, toWebp } from "../api.js";
 import { categoryDefaultPrice, createSectionAutoShareToggle, getAutoShareSnapshot } from "../autoshare.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -186,7 +186,7 @@ export async function renderAtlas(root, ctx, params = {}) {
         if (res?.minePulled > 0) parts.push(`个人云端 ${res.minePulled} 条`);
         if (res?.changed > 0) parts.push(`基础包 ${res.changed} 文件`);
         if (res?.skillUpdated) parts.push("内置 Skill 已升级");
-        toast(parts.length ? `已更新：${parts.join("，")}` : "已是最新画风与图型");
+        inkFeedback(parts.length ? "已更新画风图型" : "已是最新");
         await renderAtlas(root, ctx);
       } catch (e) {
         toast(e?.message || "同步画风与图型失败");
@@ -987,7 +987,7 @@ function openFindStyleByImageModal(ctx, onRefresh) {
                   onClick: () => {
                     if (state.compareStyles.size < 4) {
                       state.compareStyles.set(m.number, m);
-                      toast(`已将 ${m.number} 加入对比台`);
+                      pulseAnchor();
                       onRefresh?.();
                     } else {
                       toast("对比台最多同时对比 4 个画风");
@@ -1381,7 +1381,7 @@ async function drawAssets(stage, ctx) {
             const res = await saveAssetCategory({ key, label: nextLabel });
             if (Array.isArray(res?.items)) categories = res.items;
             editingCatKey = "";
-            toast(`已重命名为「${nextLabel}」`);
+            pulseAnchor();
             renderSidebar();
             renderMain();
           } catch (e) { toast(e?.message || "重命名失败"); }
@@ -1438,7 +1438,7 @@ async function drawAssets(stage, ctx) {
             try {
               await deleteAssetCategory(key);
               if (state.groups.assets === key) state.groups.assets = "";
-              toast(count > 0 ? `已删除分类「${cat.label}」，${count} 张图片已归入「其他」` : `已删除分类「${cat.label}」`);
+              pulseAnchor(null, "muted");
               reload();
             } catch (err) { toast(err?.message || "删除分类失败"); }
           },
@@ -1473,7 +1473,7 @@ async function drawAssets(stage, ctx) {
           if (Array.isArray(res?.items)) categories = res.items;
           showNewCatForm = false;
           if (res?.category?.key) state.groups.assets = res.category.key;
-          toast(`已创建分类「${label}」`);
+          pulseAnchor();
           renderSidebar();
           renderMain();
         } catch (err) { toast(err?.message || "创建分类失败"); }
@@ -1545,7 +1545,7 @@ async function drawAssets(stage, ctx) {
               try {
                 await api("DELETE", `/api/mine/assets/${encodeURIComponent(asset.id)}`);
                 closeModal();
-                toast("已删除参考图");
+                pulseAnchor(null, "muted");
                 reload();
               } catch (e) { toast(e?.message || "删除失败"); }
             },
@@ -1702,7 +1702,7 @@ async function drawAssets(stage, ctx) {
                 if (!await confirmGalleryDelete({ asset: a })) return;
                 try {
                   await api("DELETE", `/api/mine/assets/${encodeURIComponent(a.id)}`);
-                  toast("已删除参考图");
+                  pulseAnchor(null, "muted");
                   reload();
                 } catch (e) { toast(e?.message || "删除失败"); }
               },
@@ -1881,7 +1881,7 @@ function openAssetDialog({ initial = null, categories = [], defaultKind = "chara
           }
           if (res?.category?.key) chosenKind = res.category.key;
           showInlineNewCat = false;
-          toast(`已创建分类「${label}」`);
+          pulseAnchor();
           renderCats();
         } catch (e) { toast(e?.message || "创建分类失败"); }
       };
@@ -1953,7 +1953,7 @@ function openAssetDialog({ initial = null, categories = [], defaultKind = "chara
           }
           await api("POST", "/api/mine/assets", payload);
           closeModal();
-          toast("已更新参考图资产");
+          inkFeedback("已更新资产", { tone: "seal" });
           onSaved?.();
         } catch (e) {
           isSaving = false;
@@ -1979,7 +1979,7 @@ function openAssetDialog({ initial = null, categories = [], defaultKind = "chara
           await api("POST", "/api/mine/assets", { kind: chosenKind, name, dataUrl });
         }
         closeModal();
-        toast(queuedFiles.length > 1 ? `已添加 ${queuedFiles.length} 张参考图到自建图库` : "已添加到自建图库");
+        inkFeedback(queuedFiles.length > 1 ? `已添加 ${queuedFiles.length} 张` : "已添加到图库", { tone: "seal" });
         onSaved?.();
       } catch (e) {
         isSaving = false;
@@ -2047,7 +2047,7 @@ async function deleteMine(kindPath, item, name, reload) {
   if (!ok) return;
   try {
     await api("DELETE", `/api/mine/${kindPath}/${encodeURIComponent(item.docId)}`);
-    toast("已删除");
+    pulseAnchor(null, "muted");
     reload();
   } catch (e) { toast(e.message); }
 }
@@ -2153,7 +2153,8 @@ function publishButton(kindPath, item, name, reload) {
         "aria-label": "复制社区链接",
         onClick: async () => {
           const url = await resolveCommunityForumUrl(p.code);
-          toast(await copyText(url) ? `论坛详情页链接已复制：${url}` : url);
+          if (await copyText(url)) inkFeedback("已复制链接", { icon: "copy" });
+          else toast(url);
         },
       }, "📋")
     );
@@ -2419,7 +2420,7 @@ export async function renderGalleryMarket(container, onChanged, onOpenPack) {
                 try {
                   const res = await api("DELETE", `/api/galleries/market/sources/${encodeURIComponent(s.id)}`);
                   applyCatalog(res);
-                  toast(`已移除图库源「${s.name || s.id}」`);
+                  pulseAnchor(null, "muted");
                 } catch (e) {
                   toast(e?.message || "移除失败");
                 } finally {
@@ -2466,7 +2467,7 @@ export async function renderGalleryMarket(container, onChanged, onOpenPack) {
               renderMarketBody();
               try {
                 await loadMarket(true);
-                toast("已刷新图库市场索引");
+                inkFeedback("已刷新索引");
               } catch (e) {
                 toast(e?.message || "刷新失败");
               } finally {
@@ -2510,7 +2511,7 @@ export async function renderGalleryMarket(container, onChanged, onOpenPack) {
                 const res = await api("POST", "/api/galleries/market/sources", { url: u, name: nameIn.value.trim() });
                 applyCatalog(res);
                 panelMode = "";
-                toast("已订阅新的图库市场源");
+                inkFeedback("已订阅图库源", { tone: "seal" });
               } catch (e) {
                 toast(e?.message || "添加失败");
               } finally {
@@ -2667,7 +2668,7 @@ export async function renderGalleryMarket(container, onChanged, onOpenPack) {
                   try {
                     const res = await api("POST", "/api/galleries/market/install", { id: p.id, mirror });
                     applyCatalog(res);
-                    toast(`已更新「${p.name}」图库索引`);
+                    inkFeedback("已更新索引");
                     onChanged?.();
                   } catch (e) {
                     toast(e?.message || "更新失败");
@@ -2695,7 +2696,7 @@ export async function renderGalleryMarket(container, onChanged, onOpenPack) {
               try {
                 const res = await api("POST", `/api/galleries/market/${encodeURIComponent(p.id)}/uninstall`, { purgeCache: true });
                 applyCatalog(res);
-                toast(`已卸载「${p.name}」并清理缓存`);
+                pulseAnchor(null, "muted");
                 onChanged?.();
               } catch (e) {
                 toast(e?.message || "卸载失败");

@@ -1,4 +1,4 @@
-import { api, clear, closeModal, confirmModal, el, localImg, onEvent, promptModal, showModal, toast } from "../api.js";
+import { api, clear, closeModal, confirmModal, el, inkFeedback, localImg, onEvent, promptModal, pulseAnchor, showModal, toast } from "../api.js";
 import { revealWorkPath } from "../lightbox.js";
 
 function appendSafe(parent, ...items) {
@@ -338,7 +338,7 @@ export async function playVoiceAudition(voiceId, sampleText = "", btnEl = null, 
       sharedAuditionAudio = new Audio(localImg(res.audioPath) + `&_t=${Date.now()}`);
       await sharedAuditionAudio.play();
       const engTag = res.engine === "seed_audio_1_5" ? "Seed-Audio-1.5 专属声线" : "Seed-TTS-2.0";
-      toast(`🔊 正在试听（${engTag}）`);
+      pulseAnchor();
     }
   } catch (err) {
     toast(err?.message || "试听失败，请检查火山方舟或豆包语音 API Key");
@@ -444,7 +444,7 @@ export function openVolcApiKeyModal({ onSaved = null } = {}) {
       });
       await ensureVideoEnvConfig(true);
       closeModal();
-      toast("✓ 已保存火山引擎音频合成密钥");
+      inkFeedback("已保存密钥", { tone: "seal" });
       if (typeof onSaved === "function") onSaved();
     } catch (e) {
       toast(e?.message || "保存密钥失败");
@@ -472,7 +472,7 @@ export function openVolcApiKeyModal({ onSaved = null } = {}) {
     try {
       await api("POST", "/api/canvas/novel/video/secret", { clear: true });
       await ensureVideoEnvConfig(true);
-      toast("已清除系统凭据库中的火山密钥");
+      inkFeedback("已清除密钥", { tone: "muted", icon: "none" });
       if (typeof onSaved === "function") onSaved();
       closeModal();
     } catch (e) {
@@ -1874,7 +1874,7 @@ export function createNovelVideoController({
         if (res?.timeline) {
           timeline = res.timeline;
           audioEdited = true;
-          toast("配乐与音效已更新，合成后生效");
+          inkFeedback("配乐音效已更新");
         }
       } catch (e) {
         toast(e?.message || "AI 导演音效与配乐失败");

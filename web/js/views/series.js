@@ -1,4 +1,4 @@
-import { SAVE_SHORTCUT_HINT, api, clear, closeModal, el, localImg, money, onEvent, registerSaveShortcut, showModal, toast } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, clear, closeModal, el, inkFeedback, localImg, money, onEvent, pulseAnchor, registerSaveShortcut, showModal, toast } from "../api.js";
 import { maybeHandleInsufficientCashError, preflightGeneratePermissions } from "../economy.js";
 import { buildGroupedModelSelect } from "./create.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -401,7 +401,7 @@ export async function renderSeries(host, ctx, params = {}) {
       visual.append(
         el("span", { class: "badge badge-err" }, "生成失败"),
         el("p", { class: "muted", style: { textAlign: "center" } }, im.error || "未知错误"),
-        el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: async () => { await api("POST", `/api/images/${encodeURIComponent(im.id)}/retry`); toast("已重新入队"); } }, "重试这张")
+        el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: async () => { await api("POST", `/api/images/${encodeURIComponent(im.id)}/retry`); pulseAnchor(); } }, "重试这张")
       );
     } else {
       visual.append(
@@ -414,7 +414,7 @@ export async function renderSeries(host, ctx, params = {}) {
 
     if (im && im.status === "done" && im.path) {
       focusedBox.appendChild(el("div", { class: "row", style: { justifyContent: "flex-end" } },
-        el("button", { type: "button", class: "btn btn-sm", onClick: () => api("POST", `/api/images/${encodeURIComponent(im.id)}/copy`).then(() => toast("已复制图片")) }, "📋 复制")
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => api("POST", `/api/images/${encodeURIComponent(im.id)}/copy`).then(() => inkFeedback("已复制图片", { icon: "copy" })) }, "📋 复制")
       ));
     }
 
@@ -496,7 +496,7 @@ export async function renderSeries(host, ctx, params = {}) {
       if (!res.cards?.length) throw new Error("CSV 中没有有效主题");
       state.cards = res.cards; state.selected = 0; state.composerMode = "image";
       renderStage(); refreshQuote(); session.persist();
-      toast(`已导入 ${res.cards.length} 张`);
+      inkFeedback(`已导入 ${res.cards.length} 张`);
     } catch (e) { toast(e.message); }
   }
 
@@ -596,7 +596,7 @@ export async function renderSeries(host, ctx, params = {}) {
       });
       state.docId = res.doc.id;
       drafts = (await api("GET", "/api/docs/series")).items || [];
-      refreshDraftSel(); session.persist(); toast("系列草稿已保存");
+      refreshDraftSel(); session.persist(); inkFeedback("已保存草稿", { tone: "seal" });
     } catch (e) { toast(e.message); }
   }
 

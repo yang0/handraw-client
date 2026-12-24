@@ -1,4 +1,4 @@
-import { api, bindNativeMediaDrag, clear, copyMediaToWeChat, copyText, el, imgCacheKey, localImg, localRawImg, showStackedModal, toast } from "./api.js";
+import { api, bindNativeMediaDrag, clear, copyMediaToWeChat, copyText, el, imgCacheKey, inkFeedback, localImg, localRawImg, showStackedModal, toast } from "./api.js";
 
 // Ink paths have a slightly uneven second stroke, like the paper UI.
 export function previewInkIcon(name) {
@@ -348,7 +348,7 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
           if (cur.imageId) {
             try {
               await api("POST", `/api/images/${encodeURIComponent(cur.imageId)}/copy`);
-              toast("图片已复制到剪贴板，切到微信按 Ctrl+V / Cmd+V 即可发送");
+              inkFeedback("已复制图片", { icon: "copy" });
             } catch (err) {
               toast(err?.message || "复制图片失败");
             }
