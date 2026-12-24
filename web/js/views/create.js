@@ -1241,16 +1241,6 @@ export async function renderCreate(root, ctx, params = {}) {
         }, "×")
       ));
     });
-    if ((localRefs.length > 0 || gRefs.length > 0) && !isSiteImageModelRef(state.modelRef)) {
-      const bm = findSelectedByokModel(state.modelRef);
-      if (bm && !bm.canRefImage && !bm.canEdit) {
-        refsStrip.appendChild(el("span", {
-          class: "badge badge-warn",
-          style: { alignSelf: "center", fontSize: "11.5px" },
-          title: "可在「设置 → 第三方接口」中为该模型勾选垫图/编辑，或直接切换为网站模型",
-        }, "⚠ 所选第三方模型未标记支持参考图垫图"));
-      }
-    }
     syncClearBtn();
     syncRedrawToggle();
     controls?.syncActiveParamsBar?.();

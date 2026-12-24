@@ -1723,18 +1723,6 @@ export async function renderCanvas(host, ctx, params = {}) {
     return Boolean(simpleFlow());
   }
 
-  function customModelLacksRefFlag(modelRef) {
-    const ref = String(modelRef || "").trim();
-    if (!ref || ref.startsWith("site:")) return false;
-    const colon = ref.indexOf(":");
-    if (colon <= 0) return false;
-    const pid = ref.slice(0, colon);
-    const mid = ref.slice(colon + 1);
-    const prov = (modRes.providers || []).find((p) => p.id === pid);
-    const mod = (prov?.models || []).find((m) => m.id === mid);
-    return Boolean(mod && mod.canRefImage === false);
-  }
-
   function formatValueSummary(fieldName, val) {
     if (fieldName === "refs") {
       const list = normalizeRefList(val);
@@ -7542,13 +7530,6 @@ export async function renderCanvas(host, ctx, params = {}) {
         }, rv.toUpperCase()))
       );
       const exp = expandOutputNode(node);
-      const hasRefs = exp.items.some((it) => Array.isArray(it.refs) && it.refs.length > 0);
-      const refWarn = hasRefs && customModelLacksRefFlag(effModel)
-        ? el("div", {
-            class: "badge badge-warn",
-            style: { whiteSpace: "normal", lineHeight: "1.45", fontSize: "11px" },
-          }, "⚠ 当前底部生图模型未标记支持参考图，若该接口不支持 /images/edits 多图上传，参考图可能不生效（可在底部切换官网模型或在设置确认）")
-        : null;
 
       const pendingStage1 = pendingStage1RefNodesFor(node.id);
       const curStage1Mode = readStage1GateMode();
@@ -7621,7 +7602,6 @@ export async function renderCanvas(host, ctx, params = {}) {
               exp.items.length > 4 ? el("span", { class: "muted", style: { fontSize: "10.5px" } }, `…其余 ${exp.items.length - 4} 张见「预览清单」`) : null
             )
           : null,
-        refWarn,
         el("div", { class: "row", style: { flexWrap: "wrap", gap: "6px" } },
           el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => runOutputNode(node, false) }, "▶ 运行生成"),
           el("button", {
