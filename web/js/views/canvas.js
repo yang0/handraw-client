@@ -7530,6 +7530,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         }, rv.toUpperCase()))
       );
       const exp = expandOutputNode(node);
+      const hasRefs = exp.items.some((it) => Array.isArray(it.refs) && it.refs.length > 0);
 
       const pendingStage1 = pendingStage1RefNodesFor(node.id);
       const curStage1Mode = readStage1GateMode();
