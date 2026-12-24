@@ -252,7 +252,8 @@ export async function renderPlugins(root, ctx, params = {}) {
         subtitle: "查插件用法 · 排障诊断 · 套件管理",
         defaultToolMode: "workspace-write",
         allowSkills: true,
-        placeholder: "问我任何插件用法、安装报错、Skill 整理或 MCP 配置问题…",
+        allowAttachments: true,
+        placeholder: "问我任何插件用法、粘贴报错截图或日志文件，或挂载 Skill 协同排障…",
         quickPrompts: [
           "帮我检查当前插件运行环境和近期日志，看看有没有报错或缺失依赖",
           "列出我现在装了哪些插件、Skill 和 MCP，分别适合在什么场景用",

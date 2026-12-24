@@ -376,3 +376,66 @@ func TestAgentProfileCanvasArchitectProposalArtifact(t *testing.T) {
 		t.Fatalf("expected canvas_proposal artifact from canvas_architect profile, got: %+v", resp.Artifacts)
 	}
 }
+
+func TestAgentCoreAttachmentsImageAndText(t *testing.T) {
+	var seenMultipart bool
+	var seenTextBlock bool
+	var seenImageURL bool
+
+	srv, h, modelRef := setupMockAgentServer(t, func(_ int, body map[string]any) map[string]any {
+		rawMsgs, _ := body["messages"].([]any)
+		for _, rm := range rawMsgs {
+			mm, _ := rm.(map[string]any)
+			if mm["role"] != "user" {
+				continue
+			}
+			if parts, ok := mm["content"].([]any); ok {
+				seenMultipart = true
+				for _, pt := range parts {
+					pm, _ := pt.(map[string]any)
+					if pm["type"] == "text" {
+						if strings.Contains(asString(pm["text"]), "<attachment name=\"error.log\"") &&
+							strings.Contains(asString(pm["text"]), "ECONNREFUSED") {
+							seenTextBlock = true
+						}
+					}
+					if pm["type"] == "image_url" {
+						if iu, ok := pm["image_url"].(map[string]any); ok && strings.HasPrefix(asString(iu["url"]), "data:image/png;base64,") {
+							seenImageURL = true
+						}
+					}
+				}
+			}
+		}
+		return map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": "已收到你的截图和错误日志，定位到端口被占用。"}}},
+		}
+	})
+
+	rr := doReq(t, h, srv.Token, http.MethodPost, "/api/agent/run", map[string]any{
+		"scope":    "plugins",
+		"profile":  "plugins_helper",
+		"modelRef": modelRef,
+		"messages": []map[string]any{},
+		"attachments": []map[string]any{
+			{
+				"name":     "error.log",
+				"kind":     "text",
+				"mimeType": "text/plain",
+				"text":     "2026-12-24 ERROR ECONNREFUSED 127.0.0.1:9222",
+			},
+			{
+				"name":     "screenshot.png",
+				"kind":     "image",
+				"mimeType": "image/png",
+				"dataUrl":  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+			},
+		},
+	})
+	if rr.Code != 200 {
+		t.Fatalf("agent/run with attachments failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if !seenMultipart || !seenTextBlock || !seenImageURL {
+		t.Fatalf("expected multimodal attachment injection (multipart=%v text=%v image=%v)", seenMultipart, seenTextBlock, seenImageURL)
+	}
+}

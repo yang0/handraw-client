@@ -49,6 +49,9 @@ func (s *Server) agentRun(w http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		cleanMsgs = append(cleanMsgs, providers.ChatMessage{Role: role, Content: txt})
 	}
+	if len(cleanMsgs) == 0 && len(req.Attachments) > 0 {
+		cleanMsgs = append(cleanMsgs, providers.ChatMessage{Role: "user", Content: "请查看我附加的内容并给出解答或建议。"})
+	}
 	if len(cleanMsgs) == 0 {
 		return nil, bad("请先输入你的问题或指令")
 	}

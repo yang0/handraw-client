@@ -39,6 +39,17 @@ type AgentToolResult struct {
 	RefreshTools bool
 }
 
+// AgentAttachment represents a user-attached image or text/code/log file
+// submitted alongside a prompt to POST /api/agent/run (#851).
+type AgentAttachment struct {
+	Name     string `json:"name"`
+	MimeType string `json:"mimeType,omitempty"`
+	Kind     string `json:"kind,omitempty"`    // "image" | "text"
+	DataURL  string `json:"dataUrl,omitempty"` // data:image/...;base64,...
+	Text     string `json:"text,omitempty"`
+	Size     int    `json:"size,omitempty"`
+}
+
 // AgentRunRequest is the unified input accepted by POST /api/agent/run.
 type AgentRunRequest struct {
 	Scope           string                  `json:"scope"`
@@ -51,6 +62,7 @@ type AgentRunRequest struct {
 	ModelRef        string                  `json:"modelRef,omitempty"`
 	SkillIDs        []string                `json:"skillIds,omitempty"`
 	Messages        []providers.ChatMessage `json:"messages"`
+	Attachments     []AgentAttachment       `json:"attachments,omitempty"`
 	Context         map[string]any          `json:"context,omitempty"`
 }
 
@@ -535,6 +547,111 @@ func accumulateAgentHopUsage(tracker *AgentTracker, chatRes map[string]any, sys 
 	tracker.Usage = tmp.Usage
 }
 
+// applyAgentAttachments injects text file excerpts and multimodal image_url parts
+// onto the latest user message, returning whether any image attachment is present (#851).
+func applyAgentAttachments(in []providers.ChatMessage, attachments []AgentAttachment) ([]providers.ChatMessage, bool) {
+	msgs := append([]providers.ChatMessage(nil), in...)
+	if len(attachments) == 0 || len(msgs) == 0 {
+		return msgs, false
+	}
+	const (
+		maxAttachments   = 6
+		maxTextPerFile   = 16000
+		maxTextTotal     = 40000
+		maxDataURLBytes  = 8 * 1024 * 1024
+	)
+	if len(attachments) > maxAttachments {
+		attachments = attachments[:maxAttachments]
+	}
+
+	var textBlocks []string
+	var imageURLs []string
+	var imageNames []string
+	usedRunes := 0
+
+	for _, att := range attachments {
+		name := strings.TrimSpace(att.Name)
+		if name == "" {
+			name = "attachment"
+		}
+		kind := strings.ToLower(strings.TrimSpace(att.Kind))
+		du := strings.TrimSpace(att.DataURL)
+		if (kind == "image" || strings.HasPrefix(strings.ToLower(du), "data:image/")) &&
+			strings.HasPrefix(strings.ToLower(du), "data:image/") && len(du) <= maxDataURLBytes {
+			imageURLs = append(imageURLs, du)
+			imageNames = append(imageNames, name)
+			continue
+		}
+		txt := strings.TrimSpace(att.Text)
+		if txt == "" {
+			continue
+		}
+		runes := []rune(txt)
+		remain := maxTextTotal - usedRunes
+		if remain <= 0 {
+			continue
+		}
+		limit := maxTextPerFile
+		if limit > remain {
+			limit = remain
+		}
+		truncatedNote := ""
+		if len(runes) > limit {
+			txt = string(runes[:limit])
+			truncatedNote = fmt.Sprintf(" (已截断，原 %d 字符)", len(runes))
+		}
+		usedRunes += len([]rune(txt))
+		mimeAttr := ""
+		if m := strings.TrimSpace(att.MimeType); m != "" {
+			mimeAttr = fmt.Sprintf(` mime=%q`, m)
+		}
+		textBlocks = append(textBlocks, fmt.Sprintf("<attachment name=%q%s%s>\n%s\n</attachment>", name, mimeAttr, truncatedNote, txt))
+	}
+
+	if len(textBlocks) == 0 && len(imageURLs) == 0 {
+		return msgs, false
+	}
+
+	lastIdx := -1
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == "user" {
+			lastIdx = i
+			break
+		}
+	}
+	if lastIdx < 0 {
+		msgs = append(msgs, providers.ChatMessage{Role: "user", Content: "请查看我附加的内容并给出解答或建议。"})
+		lastIdx = len(msgs) - 1
+	}
+
+	userText := strings.TrimSpace(asString(msgs[lastIdx].Content))
+	if userText == "" {
+		userText = "请查看我附加的内容并给出解答或建议。"
+	}
+	if len(textBlocks) > 0 {
+		userText = userText + "\n\n【用户附加的文件内容】\n" + strings.Join(textBlocks, "\n\n")
+	}
+	if len(imageURLs) > 0 {
+		parts := make([]map[string]any, 0, len(imageURLs)+1)
+		hint := userText
+		if len(imageNames) > 0 {
+			hint = userText + fmt.Sprintf("\n\n（共附带 %d 张图片：%s）", len(imageURLs), strings.Join(imageNames, "、"))
+		}
+		parts = append(parts, map[string]any{"type": "text", "text": hint})
+		for _, u := range imageURLs {
+			parts = append(parts, map[string]any{
+				"type":      "image_url",
+				"image_url": map[string]any{"url": u},
+			})
+		}
+		msgs[lastIdx].Content = parts
+		return msgs, true
+	}
+
+	msgs[lastIdx].Content = userText
+	return msgs, false
+}
+
 // runAgentLoop executes the universal Codex/DSH-style multi-hop Agent loop
 // for any registered AgentProfile (#849).
 func (s *Server) runAgentLoop(
@@ -571,10 +688,16 @@ func (s *Server) runAgentLoop(
 		skillIDs = req.SkillIDs
 	}
 
+	msgs, hasImageAtt := applyAgentAttachments(req.Messages, req.Attachments)
+	capability := "text"
+	if hasImageAtt && (strings.TrimSpace(req.ModelRef) == "" || strings.HasPrefix(strings.TrimSpace(req.ModelRef), "site:")) {
+		capability = "vision"
+	}
+
 	baseReq := hostChatRequest{
 		ModelRef:   strings.TrimSpace(req.ModelRef),
 		Scene:      profile.Scene,
-		Capability: "text",
+		Capability: capability,
 		System:     sysPrompt,
 		SkillIDs:   skillIDs,
 		SessionKey: strings.TrimSpace(req.SessionKey),
@@ -583,7 +706,6 @@ func (s *Server) runAgentLoop(
 	}
 
 	toolDefs, registry, mcpAliases := s.buildAgentRuntimeTools(ctx, profile, req, toolMode)
-	msgs := append([]providers.ChatMessage(nil), req.Messages...)
 	streamedAny := false
 
 	for hop := 0; hop <= maxHops; hop++ {

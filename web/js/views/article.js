@@ -3921,8 +3921,7 @@ export async function renderArticle(root, ctx, params = {}) {
         aiModeWriteBtn,
         aiModeEditBtn,
         aiModeAdviseBtn
-      ),
-      textModelPicker.el
+      )
     ),
     aiAdvPanel,
     aiWriteBar
@@ -3939,8 +3938,10 @@ export async function renderArticle(root, ctx, params = {}) {
     el("div", { class: "ic-cop-composer" },
       aiInput,
       el("div", { class: "ic-cop-composer-foot" },
-        el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap", minWidth: "0" } },
+        el("div", { class: "ic-cop-toolbar-left" },
           aiAtBtn,
+          aiPickSkillBtn,
+          el("div", { class: "agp-model-slot ic-cop-model-slot" }, textModelPicker.el),
           el("button", {
             type: "button",
             class: "btn btn-sm ic-art-ai-skill-btn",
@@ -3953,7 +3954,6 @@ export async function renderArticle(root, ctx, params = {}) {
               },
             }),
           }, "📝 提示词"),
-          aiPickSkillBtn,
           aiPlanFootBtn
         ),
         el("div", { class: "row", style: { gap: "6px", flexShrink: "0", alignItems: "center" } },
