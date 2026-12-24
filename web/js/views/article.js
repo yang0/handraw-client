@@ -8,8 +8,10 @@ import { inspectHmarkProjectQuick, looksLikeLocalProjectPath, openHmarkImportMod
 import { createArticleTypesetController } from "./article-typeset.js";
 import { openPublishModal } from "./publish-modal.js";
 import { importTempReferenceFile, openReferencePickerModal } from "./ref-picker.js";
+import { createVaultRecallController } from "../vault-recall.js";
 import { openInsertPromptSnippetModal } from "./asset-kits.js";
 import { openNovelImportModal } from "./article-novel-import.js";
+import { openWriterDistillerModal } from "./writer-distiller.js";
 import { isNovelBookMarkdown, launchChapterToComic, parseFrontmatterQuick, renderNovelBookDashboard } from "./article-novel-book.js";
 import {
   getFileExt,
@@ -665,12 +667,192 @@ export async function renderArticle(root, ctx, params = {}) {
       canvasId: meta.canvasId || "",
     });
   };
+  const openArticleToCanvasModal = async (targetRelPath = "") => {
+    if (!targetRelPath && state.dirty) {
+      if (!(await flushAutoSave())) return;
+    }
+    const relPath = targetRelPath || state.activeFile || "";
+    let content = (!targetRelPath || targetRelPath === state.activeFile) ? (state.content || "") : "";
+    if (!content && relPath) {
+      const fr = await api("GET", `/api/article/vault/file?path=${encodeURIComponent(relPath)}`).catch(() => null);
+      content = fr?.content || "";
+    }
+    if (!content.trim() && !relPath) {
+      toast("请先保存或打开一篇文稿", { type: "warn" });
+      return;
+    }
+    const { meta, body: cleanBody } = parseFrontmatterQuick(content);
+    const articleTitle = String(
+      meta.title || (relPath === state.activeFile ? state.title : "") || (relPath ? relPath.split("/").pop().replace(/\.md$/i, "") : "未命名文章")
+    ).trim();
+    const isNovel = Boolean(meta.bookDir || meta.canvasId);
+    const isCurrentStyle = (!targetRelPath || targetRelPath === state.activeFile) && state.style ? [state.style] : [];
+
+    const options = [
+      {
+        id: "single_post",
+        icon: "📕",
+        title: "小红书图文套图",
+        desc: "3:4 竖版干货套图 + 信息图 + 同步笔记文案与组装",
+        rec: !isNovel,
+        defaults: { pageCount: 6, ratio: "3:4", platform: "xiaohongshu", characterCount: 0, includeCopy: true },
+      },
+      {
+        id: "role_series",
+        icon: "📖",
+        title: "漫画型图文笔记",
+        desc: "固定 IP 角色 + 手绘漫画故事格 + 图文配文（无封面直入第 1 幕）",
+        rec: false,
+        defaults: { pageCount: 6, ratio: "3:4", platform: "xiaohongshu", characterCount: 1, includeCopy: true },
+      },
+      {
+        id: "novel_promo",
+        icon: "🎬",
+        title: "漫剧 / 漫画分镜",
+        desc: meta.canvasId ? "续接本章已关联的 3 节点漫剧画布" : "3 节点小说剧本 → 资产定妆 → 漫画导演台",
+        rec: isNovel,
+        defaults: null,
+      },
+      {
+        id: "single_poster",
+        icon: "🖼️",
+        title: "单张封面 / 海报",
+        desc: "快速提炼核心主题，生成 1 张公众号封面或分享海报",
+        rec: false,
+        defaults: { pageCount: 1, ratio: "16:9", platform: "wechat", characterCount: 0, includeCopy: false },
+      },
+    ];
+
+    let selectedId = isNovel ? "novel_promo" : "single_post";
+    let cfg = { ...options.find((o) => o.id === selectedId)?.defaults };
+
+    const gridEl = el("div", { class: "art-to-canvas-grid" });
+    const optsEl = el("div", { class: "art-to-canvas-opts" });
+    const footBtns = [];
+
+    const pageSel = el("select", { class: "select select-sm", "aria-label": "页数" },
+      ...[4, 6, 8, 10].map((n) => el("option", { value: String(n) }, `${n} 页`))
+    );
+    const ratioSel = el("select", { class: "select select-sm", "aria-label": "比例" },
+      ...["3:4", "1:1", "9:16", "16:9"].map((r) => el("option", { value: r }, r))
+    );
+    const platSel = el("select", { class: "select select-sm", "aria-label": "平台" },
+      el("option", { value: "xiaohongshu" }, "小红书"),
+      el("option", { value: "wechat" }, "公众号"),
+      el("option", { value: "douyin" }, "抖音"),
+      el("option", { value: "moments" }, "朋友圈")
+    );
+    const charSel = el("select", { class: "select select-sm", "aria-label": "固定角色数" },
+      el("option", { value: "0" }, "无固定角色"),
+      el("option", { value: "1" }, "1 个主角"),
+      el("option", { value: "2" }, "2 个角色"),
+      el("option", { value: "3" }, "3 个角色")
+    );
+
+    pageSel.addEventListener("change", () => { cfg.pageCount = Number(pageSel.value) || 6; });
+    ratioSel.addEventListener("change", () => { cfg.ratio = ratioSel.value || "3:4"; });
+    platSel.addEventListener("change", () => { cfg.platform = platSel.value || "xiaohongshu"; });
+    charSel.addEventListener("change", () => { cfg.characterCount = Number(charSel.value) || 0; });
+
+    const cancelBtn = el("button", { type: "button", class: "btn", onClick: closeModal }, "取消");
+    const tuneBtn = el("button", {
+      type: "button",
+      class: "btn",
+      onClick: () => goPreset(false),
+    }, "先在画布调参数");
+    const goBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      onClick: () => {
+        if (selectedId === "novel_promo") {
+          closeModal();
+          void triggerTurnArticleToComic(relPath);
+        } else {
+          goPreset(true);
+        }
+      },
+    }, "✨ 送入画布并 AI 拆页");
+
+    const goPreset = (autoFill) => {
+      closeModal();
+      ctx.go("canvas", {
+        fromArticlePreset: {
+          presetId: selectedId,
+          topic: articleTitle,
+          sourceContent: String(cleanBody || content || "").trim(),
+          sourceArticleTitle: articleTitle,
+          sourceArticlePath: relPath,
+          pageCount: selectedId === "single_poster" ? 1 : Number(cfg.pageCount || 6),
+          ratio: String(cfg.ratio || "3:4"),
+          platform: String(cfg.platform || "xiaohongshu"),
+          characterCount: Number(cfg.characterCount || 0),
+          includeCopy: selectedId !== "single_poster",
+          styleIds: isCurrentStyle,
+          autoFill: Boolean(autoFill),
+        },
+      });
+    };
+
+    const syncUI = () => {
+      clear(gridEl);
+      options.forEach((opt) => {
+        const active = selectedId === opt.id;
+        gridEl.appendChild(el("button", {
+          type: "button",
+          class: "art-to-canvas-card" + (active ? " is-selected" : ""),
+          onClick: () => {
+            selectedId = opt.id;
+            if (opt.defaults) cfg = { ...opt.defaults };
+            syncUI();
+          },
+        },
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px", width: "100%" } },
+            el("strong", { style: { fontSize: "13.5px" } }, `${opt.icon} ${opt.title}`),
+            opt.rec ? el("span", { class: "art-to-canvas-badge" }, "推荐") : null
+          ),
+          el("span", { class: "muted", style: { fontSize: "12px", textAlign: "left", lineHeight: "1.45" } }, opt.desc)
+        ));
+      });
+
+      const isNovelOpt = selectedId === "novel_promo";
+      const isPosterOpt = selectedId === "single_poster";
+      optsEl.hidden = isNovelOpt;
+      if (!isNovelOpt) {
+        clear(optsEl);
+        pageSel.value = String(cfg.pageCount || 6);
+        ratioSel.value = cfg.ratio || (isPosterOpt ? "16:9" : "3:4");
+        platSel.value = cfg.platform || "xiaohongshu";
+        charSel.value = String(cfg.characterCount ?? (selectedId === "role_series" ? 1 : 0));
+        if (!isPosterOpt) optsEl.appendChild(el("label", { class: "wk-facet-field" }, el("span", null, "页数"), pageSel));
+        optsEl.appendChild(el("label", { class: "wk-facet-field" }, el("span", null, "画幅"), ratioSel));
+        if (!isPosterOpt) optsEl.appendChild(el("label", { class: "wk-facet-field" }, el("span", null, "平台"), platSel));
+        optsEl.appendChild(el("label", { class: "wk-facet-field" }, el("span", null, "角色"), charSel));
+      }
+
+      tuneBtn.hidden = isNovelOpt;
+      goBtn.textContent = isNovelOpt
+        ? (meta.canvasId ? "🎬 续接漫剧画布" : "🎬 进入漫剧画布")
+        : "✨ 送入画布并 AI 拆页";
+    };
+
+    const body = el("div", { class: "col", style: { gap: "12px" } },
+      el("div", { class: "muted", style: { fontSize: "12.5px" } },
+        `已选中文章《${articleTitle}》（${String(cleanBody || content || "").trim().length} 字），请选择要转化的画布形态：`
+      ),
+      gridEl,
+      optsEl
+    );
+
+    syncUI();
+    footBtns.push(cancelBtn, tuneBtn, goBtn);
+    showModal("🎨 将文章转为画布", body, footBtns, { className: "modal-article-to-canvas" });
+  };
   const turnComicTopBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
-    title: "将当前文稿 / 章节一键送到画布转漫画",
-    onClick: () => void triggerTurnArticleToComic(),
-  }, "🎨 转漫画");
+    title: "将当前文章转为小红书套图、漫画型图文笔记、漫剧分镜或封面海报",
+    onClick: () => void openArticleToCanvasModal(),
+  }, "🎨 转画布");
   const saveBtn = el("button", { type: "button", class: "btn btn-sm", title: `保存当前文稿（${SAVE_SHORTCUT_HINT}）`, onClick: saveDraft }, "💾 保存");
 
   const topbar = el("header", { class: "ic-wechat-topbar" },
@@ -1249,7 +1431,7 @@ export async function renderArticle(root, ctx, params = {}) {
     el("div", { class: "ns-mode-switch-wrap" },
       el("div", { class: "ns-mode-switch", role: "tablist" },
         el("button", { type: "button", class: "ns-mode-btn is-active" }, "📰 笔记"),
-        el("button", { type: "button", class: "ns-mode-btn", onClick: () => void enterNovelStudioMode() }, "📖 小说")
+        el("button", { type: "button", class: "ns-mode-btn", dataset: { helpId: "article.novel_mode", helpLabel: "小说工作台（有声漫/漫剧）" }, onClick: () => void enterNovelStudioMode() }, "📖 小说")
       )
     ),
     el("div", { class: "ic-vault-head" },
@@ -1365,12 +1547,26 @@ export async function renderArticle(root, ctx, params = {}) {
     titleCount.textContent = `${(state.title || "").length}/64`;
   }
 
+  const articleVaultRecall = createVaultRecallController({
+    label: "你的收藏夹有相关旧藏可引用",
+    onPick: (h) => {
+      const snippet = [h.title ? `《${h.title}》` : "", h.transcriptSnippet || h.hookFormula || h.reuseSummary || ""].filter(Boolean).join("：");
+      if (!snippet) return;
+      const add = `\n> 参考旧藏 ${snippet}\n`;
+      state.content = (state.content || "") + add;
+      markDirty();
+      session.persist();
+      toast("✓ 已将旧藏引用追加到文末");
+    },
+  });
+
   titleInput.addEventListener("input", () => {
     state.title = titleInput.value;
     markDirty();
     titleCount.textContent = `${state.title.length}/64`;
     syncTopbarBreadcrumb();
     session.persist();
+    articleVaultRecall.update(titleInput.value);
   });
 
   const recStylesBar = el("div", { class: "row hidden", style: { flexWrap: "wrap" } });
@@ -1385,6 +1581,7 @@ export async function renderArticle(root, ctx, params = {}) {
     hmarkPasteBanner,
     titleBox,
     titleDivider,
+    articleVaultRecall.el,
     recStylesBar,
     planNotice,
     batchSummaryBox,
@@ -2768,6 +2965,7 @@ export async function renderArticle(root, ctx, params = {}) {
     const q = String(query || "").toLowerCase();
     const builtins = [
       { id: "init", icon: "📜", label: "/init", desc: "扫描代表作，自动生成文章库 AGENTS.md 规则", run: () => { aiInput.value = ""; resizeAiInput(); runInitAgents(""); } },
+      { id: "writer", icon: "🎭", label: "/writer", desc: "打开写作分身工坊：蒸馏特定风格写手、300 字试写与一句话调教", run: () => { aiInput.value = ""; resizeAiInput(); openWriterWorkshop(); } },
       { id: "compact", icon: "🗜️", label: "/compact", desc: "将较早对话精简为摘要，让后续回复更聚焦", run: () => { aiInput.value = ""; resizeAiInput(); runAiCompactContext(); } },
       { id: "write", icon: "✍️", label: "/write", desc: "从 0 写一篇新文章（不覆盖当前文档）", run: () => { state.aiMode = "write"; state.aiWriteOutlineOnly = false; aiInput.value = ""; resizeAiInput(); renderCopilotPanel(); aiInput.focus(); } },
       { id: "outline", icon: "🧭", label: "/outline", desc: "先拟选题角度与文章结构大纲 (Plan)", run: () => { state.aiMode = "write"; state.aiWriteOutlineOnly = true; aiInput.value = ""; resizeAiInput(); renderCopilotPanel(); aiInput.focus(); } },
@@ -3157,6 +3355,57 @@ export async function renderArticle(root, ctx, params = {}) {
       session.persist();
     },
   }, "🧭 先规划");
+
+  const activeWriterSkillId = () => (Array.isArray(state.aiSkillIds) ? state.aiSkillIds.find((id) => String(id || "").startsWith("writer-")) || "" : "");
+
+  const aiWriterBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm ic-art-ai-skill-btn",
+    title: "打开「写作分身工坊」：多源喂料蒸馏专属写手文风、300 字试写验货与一键切换主笔",
+    onClick: () => void openWriterWorkshop(),
+  }, "🎭 写作分身");
+
+  const syncWriterBtnLabel = () => {
+    const wid = activeWriterSkillId();
+    if (!wid) {
+      aiWriterBtn.textContent = "🎭 写作分身";
+      aiWriterBtn.classList.remove("is-has-skills");
+      return;
+    }
+    const sk = (installedSkills || []).find((x) => x.id === wid);
+    const shortName = String(sk?.name || wid.replace(/^writer-/, "")).slice(0, 10);
+    aiWriterBtn.textContent = `🎭 ${shortName}`;
+    aiWriterBtn.classList.add("is-has-skills");
+  };
+
+  async function refreshInstalledSkillsFromServer() {
+    try {
+      const skRes = await api("GET", "/api/skills");
+      if (Array.isArray(skRes?.skills)) {
+        installedSkills = skRes.skills.filter((sk) => sk.enabled !== false);
+      }
+    } catch {}
+    renderAiSkillsBar();
+    syncWriterBtnLabel();
+  }
+
+  function openWriterWorkshop() {
+    void openWriterDistillerModal({
+      activeSkillId: activeWriterSkillId(),
+      modelsInfo: modRes,
+      modelRef: state.textModelRef || "",
+      onSelectWriter: async (writerObj) => {
+        const cur = Array.isArray(state.aiSkillIds) ? state.aiSkillIds.filter((id) => !String(id || "").startsWith("writer-")) : [];
+        if (writerObj?.skillId) cur.unshift(writerObj.skillId);
+        state.aiSkillIds = cur;
+        await refreshInstalledSkillsFromServer();
+        session.persist();
+      },
+      onWritersChanged: () => {
+        void refreshInstalledSkillsFromServer();
+      },
+    });
+  }
 
   const aiPickSkillBtn = el("button", {
     type: "button",
@@ -3940,6 +4189,7 @@ export async function renderArticle(root, ctx, params = {}) {
       el("div", { class: "ic-cop-composer-foot" },
         el("div", { class: "ic-cop-toolbar-left" },
           aiAtBtn,
+          aiWriterBtn,
           aiPickSkillBtn,
           el("div", { class: "agp-model-slot ic-cop-model-slot" }, textModelPicker.el),
           el("button", {
@@ -4096,6 +4346,7 @@ export async function renderArticle(root, ctx, params = {}) {
     aiSkillsStrip.classList.toggle("hidden", valid.length === 0);
     aiPickSkillBtn.textContent = valid.length > 0 ? `⚡ Skill (${valid.length})` : "⚡ Skill";
     aiPickSkillBtn.classList.toggle("is-has-skills", valid.length > 0);
+    syncWriterBtnLabel();
     valid.forEach((id) => {
       const sk = byId.get(id);
       aiSkillsStrip.appendChild(el("span", { class: "ic-art-skill-chip", title: sk.description || sk.id },
@@ -6470,7 +6721,7 @@ export async function renderArticle(root, ctx, params = {}) {
       items.push(
         { label: "打开编辑", icon: ICONS.open, run: () => openVaultFile(relPath) },
         { label: "在新标签页打开", icon: ICONS.duplicate, run: () => openVaultFile(relPath, { newTab: true }) },
-        { label: "🎨 转漫画（发送到画布）", icon: ICONS.open, run: () => void triggerTurnArticleToComic(relPath) },
+        { label: "🎨 转画布（图文 / 漫画）", icon: ICONS.open, run: () => void openArticleToCanvasModal(relPath) },
         ...(!/(?:^|\/)00-目录\.md$/i.test(relPath) ? [
           {
             label: "↑ 合并到上一章",
@@ -9196,6 +9447,9 @@ export async function renderArticle(root, ctx, params = {}) {
       const res = await api("POST", "/api/generate", {
         mode: "article",
         title: state.title || "文章配图",
+        groupId: state.docId || "",
+        groupTitle: state.title || "",
+        sourceDocFile: state.activeFile || "",
         modelRef: state.modelRef,
         resolution: state.resolution,
         confirmed,
