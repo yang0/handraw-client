@@ -100,6 +100,32 @@ func (h *desktopHost) PickDirectory() (string, error) {
 	}
 	return PickDirectoryOS()
 }
+func (h *desktopHost) SaveFile(defaultName, dir string) (string, error) {
+	if h.app != nil {
+		dlg := h.app.Dialog.SaveFile().
+			CanCreateDirectories(true).
+			SetButtonText("保存")
+		if strings.TrimSpace(defaultName) != "" {
+			dlg.SetFilename(strings.TrimSpace(defaultName))
+		}
+		if strings.TrimSpace(dir) != "" {
+			if st, err := os.Stat(strings.TrimSpace(dir)); err == nil && st.IsDir() {
+				dlg.SetDirectory(strings.TrimSpace(dir))
+			}
+		}
+		if h.main != nil {
+			dlg.AttachToWindow(h.main)
+		}
+		res, err := dlg.PromptForSingleSelection()
+		if err == nil {
+			return strings.TrimSpace(res), nil
+		}
+		if strings.Contains(strings.ToLower(err.Error()), "cancel") {
+			return "", nil
+		}
+	}
+	return SaveFileOS(defaultName, dir)
+}
 func (h *desktopHost) CopyText(text string) error {
 	if application.InvokeSyncWithResult(func() bool { return h.app.Clipboard.SetText(text) }) {
 		return nil

@@ -234,6 +234,49 @@ func PickDirectoryOS() (string, error) {
 	}
 }
 
+// SaveFileOS opens a native OS Save File dialog for web-mode fallback and
+// returns the chosen destination path (or empty string if canceled) (#873).
+func SaveFileOS(defaultName, dir string) (string, error) {
+	name := strings.TrimSpace(defaultName)
+	initDir := strings.TrimSpace(dir)
+	switch runtime.GOOS {
+	case "windows":
+		escPS := func(v string) string { return strings.ReplaceAll(v, "'", "''") }
+		script := fmt.Sprintf(
+			`[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.SaveFileDialog; $d.Title = '保存图片'; $d.Filter = '图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.gif)|*.png;*.jpg;*.jpeg;*.webp;*.gif|所有文件 (*.*)|*.*'; $d.FileName = '%s'; if ('%s' -ne '' -and (Test-Path -LiteralPath '%s')) { $d.InitialDirectory = '%s' }; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.FileName }`,
+			escPS(name), escPS(initDir), escPS(initDir), escPS(initDir),
+		)
+		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command", script)
+		hideDesktopSubprocessWindow(cmd)
+		out, err := cmd.Output()
+		if err != nil {
+			return "", fmt.Errorf("打开保存对话框失败：%w", err)
+		}
+		return strings.TrimSpace(string(out)), nil
+	case "darwin":
+		escAS := func(v string) string {
+			v = strings.ReplaceAll(v, `\`, `\\`)
+			return strings.ReplaceAll(v, `"`, `\"`)
+		}
+		script := `POSIX path of (choose file name with prompt "保存图片"`
+		if name != "" {
+			script += fmt.Sprintf(` default name "%s"`, escAS(name))
+		}
+		if initDir != "" {
+			script += fmt.Sprintf(` default location (POSIX file "%s")`, escAS(initDir))
+		}
+		script += `)`
+		cmd := exec.Command("osascript", "-e", script)
+		out, err := cmd.Output()
+		if err != nil {
+			return "", nil
+		}
+		return strings.TrimSpace(string(out)), nil
+	default:
+		return "", fmt.Errorf("当前系统不支持原生保存对话框")
+	}
+}
+
 type webHost struct{}
 
 // WebHost returns a server.Host backed by OS tools for `handraw web` debug mode.
@@ -246,6 +289,9 @@ func (webHost) CopyFile(path string) error              { return CopyFileOS(path
 func (webHost) CopyText(text string) error              { return CopyTextOS(text) }
 func (webHost) StartFileDrag(path string) (bool, error) { return StartFileDragOS(path) }
 func (webHost) PickDirectory() (string, error) { return PickDirectoryOS() }
+func (webHost) SaveFile(defaultName, dir string) (string, error) {
+	return SaveFileOS(defaultName, dir)
+}
 func (webHost) ShowMain()                    {}
 func (webHost) HideQuick()                   {}
 func (webHost) Restart()                     {}

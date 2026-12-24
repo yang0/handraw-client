@@ -1330,14 +1330,16 @@ dialog::backdrop {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-shrink: 0;
   padding: 14px 18px;
   border-bottom: 1px solid var(--line);
 }
 .modal-title { margin: 0; font-size: 16px; font-weight: 700; }
-.modal-body { padding: 16px 18px; overflow-y: auto; }
+.modal-body { flex: 1 1 auto; min-height: 0; padding: 16px 18px; overflow-y: auto; }
 .modal-foot {
   display: flex;
   justify-content: flex-end;
+  flex-shrink: 0;
   gap: 8px;
   padding: 12px 18px;
   border-top: 1px solid var(--line);
@@ -4215,6 +4217,78 @@ dialog::backdrop {
   outline-offset: 4px;
   border-radius: 12px;
 }
+
+/* Unified Chinese Image Context Menu (#873) */
+.hd-img-ctx-menu {
+  position: fixed;
+  z-index: 9999;
+  min-width: 204px;
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--surface, #fffdf9);
+  border: 1px solid color-mix(in srgb, var(--ink, #1f1c18) 14%, transparent);
+  box-shadow:
+    0 4px 12px rgba(31, 28, 24, 0.1),
+    0 14px 32px rgba(31, 28, 24, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  color: var(--ink, #1f1c18);
+  user-select: none;
+}
+.hd-ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.hd-ctx-item:hover,
+.hd-ctx-item:focus-visible {
+  background: color-mix(in srgb, var(--ink, #1f1c18) 7%, transparent);
+  outline: none;
+}
+.hd-ctx-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--ink-muted, #6a6157);
+  flex-shrink: 0;
+}
+.hd-ctx-item:hover .hd-ctx-ico {
+  color: var(--ink, #1f1c18);
+}
+.hd-ctx-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+}
+.hd-ctx-hint {
+  font-size: 11px;
+  color: var(--ink-muted, #877d72);
+  flex-shrink: 0;
+}
+.hd-ctx-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: color-mix(in srgb, var(--ink, #1f1c18) 9%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .hd-ctx-item {
+    transition: none;
+  }
+}
 .insp-q-drop-ico {
   font-size: 20px;
   line-height: 1.1;
@@ -4626,9 +4700,14 @@ dialog::backdrop {
   word-break: break-word;
   font-size: 12.5px;
   line-height: 1.55;
-  max-height: 180px;
+  max-height: 120px;
   overflow-y: auto;
+  scrollbar-width: thin;
   color: var(--ink);
+}
+.work-prompt-viewer.is-expanded {
+  max-height: none;
+  overflow-y: visible;
 }
 .work-publish-choices {
   display: grid;

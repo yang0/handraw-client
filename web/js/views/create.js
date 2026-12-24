@@ -1,7 +1,8 @@
 import { SAVE_SHORTCUT_HINT, api, bindLocalImgFallback, clear, closeModal, copyText, el, ensureLoggedIn, galleryImg, inkFeedback, isLoggedIn, isSiteImageModelRef, localImg, money, onEvent, openURL, packImg, prefetchApi, pulseAnchor, registerSaveShortcut, showModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
-import { openInsertPromptSnippetModal, openSaveToAssetKitModal } from "./asset-kits.js";
+import { bindImageContextMenu, saveImageFile, saveImagesBatch } from "../image-context-menu.js";
 import { createAutoShareMicroPill, createAutoShareTargetRibbon } from "../autoshare.js";
+import { createVaultRecallController } from "../vault-recall.js";
 import {
   BALANCE_UPDATED_EVENT,
   computeResolutionHint,
@@ -645,6 +646,78 @@ export async function renderCreate(root, ctx, params = {}) {
         layout:"",tone:"",color:"",redraw:false,groupId:"",parentId:"",forkOf:"",recipeId:""});
       session.persist();
     }
+    if (params.preparedTopic) {
+      const plan = params.preparedTopic;
+      const rawPages = Array.isArray(plan.pages) && plan.pages.length
+        ? plan.pages
+        : [{ title: plan.title || "精选选题", subject: plan.summary || plan.title || "", displayCopy: plan.isComic ? "" : [plan.title, plan.subtitle].filter(Boolean).join("\n"), layout: plan.layout || "", ratio: plan.ratio || "3:4" }];
+      const items = rawPages.map((page, i) => {
+        const hasPKCover = i === 0 && Boolean(plan.pkCoverPath);
+        return {
+          id: uid("it"),
+          index: i + 1,
+          role: normalizeSlideRole("", i, rawPages.length),
+          title: page.title || (i === 0 ? (plan.title || "第 1 张") : `第 ${i + 1} 张`),
+          subject: page.subject || plan.title || "",
+          displayCopy: page.displayCopy || "",
+          layout: page.layout || plan.layout || "",
+          ratio: page.ratio || plan.ratio || "3:4",
+          status: hasPKCover ? "done" : "idle",
+          runId: hasPKCover ? (plan.pkRunId || "") : "",
+          imageId: "",
+          path: hasPKCover ? plan.pkCoverPath : "",
+          thumb: hasPKCover ? (plan.pkThumbPath || plan.pkCoverPath) : "",
+        };
+      });
+      const turn = {
+        id: uid("turn"),
+        userMessage: plan.title || "选题主编方案",
+        reply: plan.pkCoverPath
+          ? "已载入选定的试水封面作为 P1 首图锚点，直接点击生成即可展开其余分镜"
+          : "已从「选题主编」载入精选方案与推荐画风图型",
+        source: "topic_editor",
+        kind: items.length > 1 ? "multi" : "single",
+        topicMeta: plan.topicMeta || null,
+        runIds: plan.pkRunId ? [plan.pkRunId] : [],
+        items,
+        common: {
+          style1: plan.style || "",
+          layout: plan.layout || "",
+          ratio: plan.ratio || "3:4",
+          mode: "graphic-text",
+        },
+        xhsCopy: {
+          titles: [plan.title || "精选选题"],
+          activeTitle: plan.title || "精选选题",
+          content: plan.summary || "",
+          tags: [],
+        },
+      };
+      state.turns = [...(state.turns || []), turn];
+      Object.assign(state, {
+        activeTurnIndex: state.turns.length - 1,
+        selectedItemIndex: plan.pkCoverPath && items.length > 1 ? 1 : 0,
+        mode: "graphic-text",
+        directPrompt: false,
+        xhsSuite: items.length > 1,
+        xhsPageCount: items.length,
+        viewMode: items.length > 1 ? "grid" : "focused",
+        composerMode: "image",
+        draftInput: "",
+        ratio: plan.ratio || "3:4",
+        style: plan.style || "",
+        style2: "",
+        layout: plan.layout || "",
+        tone: "",
+        color: "",
+        redraw: false,
+        groupId: "",
+        parentId: "",
+        forkOf: "",
+        recipeId: "",
+      });
+      session.persist();
+    }
     state.fusion = Boolean(state.style2);
   }
 
@@ -1004,7 +1077,10 @@ export async function renderCreate(root, ctx, params = {}) {
       if (!state.ratio || state.ratio === "1:1") state.ratio = "3:4";
       if (state.mode === "pure-image") state.mode = "graphic-text";
       if (!state.xhsPageCount || state.xhsPageCount < 2) state.xhsPageCount = 4;
+    } else if (typeof clearPickedRecallRefs === "function") {
+      clearPickedRecallRefs();
     }
+    if (typeof syncVaultRecallMode === "function") syncVaultRecallMode();
     syncLeftControls();
     syncComposerState();
     if (!currentTurn()) renderOutput();
@@ -1466,6 +1542,8 @@ export async function renderCreate(root, ctx, params = {}) {
       state.composerExpanded = false;
       lastStageRenderKey = "";
       subjectInput.value = "";
+      if (typeof clearPickedRecallRefs === "function") clearPickedRecallRefs();
+      vaultRecallCtrl?.clear?.();
       controls.resetMoreCollapse?.();
       syncLeftControls();
       renderForkBanner();
@@ -1612,6 +1690,76 @@ export async function renderCreate(root, ctx, params = {}) {
     syncRemix();
   });
 
+  let pickedRecallRefs = [];
+  const pickedRefsBar = el("div", { class: "vr-picked-refs-bar", hidden: true });
+  function renderPickedRecallRefs() {
+    clear(pickedRefsBar);
+    if (!state.xhsSuite || !pickedRecallRefs.length) {
+      pickedRefsBar.hidden = true;
+      return;
+    }
+    pickedRefsBar.hidden = false;
+    pickedRecallRefs.forEach((ref, idx) => {
+      const labelTxt = ref.structureTag
+        ? `${ref.structureTag} · ${ref.title}`
+        : ref.title;
+      pickedRefsBar.appendChild(el("span", {
+        class: "vr-picked-chip",
+        title: ref.snippet || ref.title,
+      },
+        el("span", null, `💡 借鉴结构：${labelTxt.slice(0, 26)}`),
+        el("button", {
+          type: "button",
+          class: "wk-chip-rm",
+          "aria-label": "移除借鉴结构",
+          onClick: () => {
+            pickedRecallRefs.splice(idx, 1);
+            renderPickedRecallRefs();
+          },
+        }, "×")
+      ));
+    });
+  }
+  function clearPickedRecallRefs() {
+    pickedRecallRefs = [];
+    renderPickedRecallRefs();
+  }
+
+  const vaultRecallCtrl = createVaultRecallController({
+    label: "爆款库有可借用的套图结构",
+    actionLabel: "＋ 借用结构",
+    limit: 3,
+    requireSubstance: true,
+    enabled: () => Boolean(state.xhsSuite),
+    onPick: (h) => {
+      if (!h?.id) return;
+      const snippet = String(h.hookFormula || h.reuseSummary || h.transcriptSnippet || "").trim();
+      if (!pickedRecallRefs.some((x) => x.id === h.id)) {
+        if (pickedRecallRefs.length >= 2) pickedRecallRefs.shift();
+        pickedRecallRefs.push({
+          id: h.id,
+          title: String(h.title || "爆款结构").trim(),
+          structureTag: String(h.structureTag || "").trim(),
+          snippet,
+        });
+      }
+      renderPickedRecallRefs();
+      subjectInput.focus();
+    },
+  });
+  function syncVaultRecallMode() {
+    if (state.xhsSuite) {
+      vaultRecallCtrl.refreshVisibility();
+      if (subjectInput.value.trim()) vaultRecallCtrl.update(subjectInput.value);
+    } else {
+      vaultRecallCtrl.clear();
+    }
+    renderPickedRecallRefs();
+  }
+  subjectInput.addEventListener("input", () => {
+    if (state.xhsSuite) vaultRecallCtrl.update(subjectInput.value);
+  });
+
   const composer = el("form", { class: "make-image-composer", action: "/api/studio/chat-plan", method: "post" },
     expandComposerBtn,
     fileInput,
@@ -1619,32 +1767,12 @@ export async function renderCreate(root, ctx, params = {}) {
     siteGuardBanner,
     refsStrip,
     remixBar,
+    vaultRecallCtrl.el,
+    pickedRefsBar,
     subjectInput,
     el("div", { class: "make-image-composer-bottom" },
       el("div", { class: "make-image-composer-tools" },
         addRefBtn,
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          title: "从资产库插入提示词片段（支持 {{变量}} 替换）",
-          onClick: () => void openInsertPromptSnippetModal({
-            onInsert: (txt) => {
-              subjectInput.value = subjectInput.value ? `${subjectInput.value.trimEnd()}\n${txt}` : txt;
-              subjectInput.dispatchEvent(new Event("input", { bubbles: true }));
-              subjectInput.focus();
-            },
-          }),
-        }, "📝 提示词"),
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          title: "将当前输入框文字存为资产库提示词片段",
-          onClick: () => {
-            const txt = String(subjectInput.value || "").trim();
-            if (!txt) { toast("请先在输入框输入提示词文字"); return; }
-            void openSaveToAssetKitModal({ kind: "prompt", name: txt.slice(0, 20), description: txt, category: "style_note" });
-          },
-        }, "⭐ 存片段"),
         planModelField,
         imageModelField
       ),
@@ -2500,13 +2628,42 @@ export async function renderCreate(root, ctx, params = {}) {
     }
 
     const body = el("div", { class: "sc-stage-body" });
+    const doneTurnItems = (turn.items || []).filter((x) => x && x.status === "done" && x.path);
+    const setItemAsRef = () => {
+      if (!state.refs.includes(item.path)) {
+        state.refs = [...state.refs, item.path];
+      }
+      renderRefs();
+      session.persist();
+      inkFeedback("已设为参考图", { icon: "check" });
+    };
     if (item.status === "done" && item.path) {
-      body.appendChild(bindLocalImgFallback(el("img", {
+      const stageImg = bindLocalImgFallback(el("img", {
         class: "sc-stage-img",
         src: localImg(item.path),
         alt: item.title || item.subject || "生成图像",
         onClick: () => openLightbox(item),
-      })));
+      }));
+      bindImageContextMenu(stageImg, () => ({
+        imageId: item.imageId || "",
+        path: item.path || "",
+        runId: item.runId || "",
+        title: item.title || item.subject || "",
+        onPreview: () => openLightbox(item),
+        onSetAsRef: setItemAsRef,
+        extraItems: doneTurnItems.length > 1
+          ? [{
+              icon: "folderDl",
+              label: `保存本组全部图片 (${doneTurnItems.length} 张)…`,
+              onSelect: () => saveImagesBatch(doneTurnItems.map((it) => ({
+                imageId: it.imageId || "",
+                path: it.path || "",
+                title: it.title || it.subject || "",
+              }))),
+            }]
+          : [],
+      }));
+      body.appendChild(stageImg);
     } else if (item.status === "queued" || item.status === "running") {
       body.appendChild(el("div", { class: "sc-stage-status" },
         el("span", { class: "dot-pulse" }),
@@ -2580,6 +2737,29 @@ export async function renderCreate(root, ctx, params = {}) {
     if (item.status === "done" && item.path) {
       stageBox.appendChild(el("div", { class: "sc-stage-actions" },
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            title: "将这张图片另存到指定文件夹（右键图片也可一键存到「下载」目录）",
+            onClick: () => void saveImageFile({
+              imageId: item.imageId || "",
+              path: item.path || "",
+              title: item.title || item.subject || "",
+              mode: "save_as",
+            }),
+          }, "💾 保存"),
+          doneTurnItems.length > 1
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: "选择文件夹一次保存本轮全部成品图",
+                onClick: () => void saveImagesBatch(doneTurnItems.map((it) => ({
+                  imageId: it.imageId || "",
+                  path: it.path || "",
+                  title: it.title || it.subject || "",
+                }))),
+              }, `📦 保存全部 (${doneTurnItems.length})`)
+            : null,
           el("button", { type: "button", class: "btn btn-sm", onClick: () => openLightbox(item) }, "🔍 放大预览"),
           (item.runId || item.path)
             ? el("button", {
@@ -2603,14 +2783,7 @@ export async function renderCreate(root, ctx, params = {}) {
           el("button", {
             type: "button",
             class: "btn btn-sm",
-            onClick: () => {
-              if (!state.refs.includes(item.path)) {
-                state.refs = [...state.refs, item.path];
-              }
-              renderRefs();
-              session.persist();
-              inkFeedback("已设为参考图", { icon: "check" });
-            },
+            onClick: setItemAsRef,
           }, "🔁 设为参考图"),
           el("button", {
             type: "button",
@@ -4385,8 +4558,17 @@ export async function renderCreate(root, ctx, params = {}) {
     try {
       const colorOn = isColorEnabled();
       const wantTargetCount = state.xhsSuite ? clampXhsPageCount(state.xhsPageCount) : 0;
+      const activeStructureRefs = state.xhsSuite && pickedRecallRefs.length ? [...pickedRecallRefs] : [];
+      if (activeStructureRefs.length) {
+        clearPickedRecallRefs();
+        vaultRecallCtrl.clear();
+      }
+      const planMessage = activeStructureRefs.length
+        ? `${message}\n\n【可借鉴的套图节奏与钩子结构（仅参考叙事节奏，画面主体仍严格按用户主题）】：\n`
+          + activeStructureRefs.map((r, i) => `${i + 1}. ${r.structureTag ? `[${r.structureTag}] ` : ""}${r.title}${r.snippet ? `：${r.snippet}` : ""}`).join("\n")
+        : message;
       const plan = await api("POST", "/api/studio/chat-plan", {
-        message,
+        message: planMessage,
         history,
         modelRef: state.textModelRef || "",
         refPaths: Array.isArray(state.refs) ? state.refs : [],
@@ -4649,6 +4831,7 @@ export async function renderCreate(root, ctx, params = {}) {
         galleryRefs: payloadGalleryRefs,
         items: payloadItems,
         recipe: payloadRecipe,
+        ...(turn.topicMeta ? { topicMeta: turn.topicMeta } : {}),
         autoShareSkip: Boolean(turn.privateRemix || autoSharePill.getValue().skip),
       });
 

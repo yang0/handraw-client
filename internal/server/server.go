@@ -552,7 +552,10 @@ func isClipBridgePath(p string) bool {
 		p == "/api/viral/radar/worker/next" ||
 		p == "/api/viral/radar/worker/report" ||
 		p == "/api/viral/deepfetch/worker/next" ||
-		p == "/api/viral/deepfetch/worker/report"
+		p == "/api/viral/deepfetch/worker/report" ||
+		p == "/api/viral/bookmarks/worker/next" ||
+		p == "/api/viral/bookmarks/worker/progress" ||
+		p == "/api/viral/bookmarks/worker/report"
 }
 
 func (s *Server) authorizedClip(r *http.Request) bool {
@@ -832,12 +835,12 @@ var okv = ok{OK: true}
 
 // ---------- file serving ----------
 
-// serveFile serves a local file only if it is inside one of the allowed roots.
-func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request, path string) {
-	clean, err := filepath.Abs(path)
-	if err != nil {
-		http.NotFound(w, r)
-		return
+// validateAllowedLocalFile verifies that path resolves inside one of the
+// server's allowed local media roots or is a registered safe media path (#873).
+func (s *Server) validateAllowedLocalFile(path string) (string, os.FileInfo, int) {
+	clean, err := filepath.Abs(strings.TrimSpace(path))
+	if err != nil || strings.TrimSpace(path) == "" {
+		return "", nil, http.StatusNotFound
 	}
 	curSettings := settings.Get()
 	allowed := []string{curSettings.WorksDir, s.PackDir, filepath.Dir(s.DBPathHint()), appdir.Galleries(), officialGalleryDir()}
@@ -863,12 +866,27 @@ func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request, path string)
 			break
 		}
 	}
+	if !okRoot && isSafeRegisteredMediaExt(clean) && s.DB != nil && s.DB.HasImagePath(clean) {
+		okRoot = true
+	}
 	if !okRoot {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
+		return "", nil, http.StatusForbidden
 	}
 	st, err := os.Stat(clean)
 	if err != nil || st.IsDir() {
+		return "", nil, http.StatusNotFound
+	}
+	return clean, st, http.StatusOK
+}
+
+// serveFile serves a local file only if it is inside one of the allowed roots.
+func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request, path string) {
+	clean, st, status := s.validateAllowedLocalFile(path)
+	if status == http.StatusForbidden {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if status != http.StatusOK {
 		http.NotFound(w, r)
 		return
 	}
@@ -886,6 +904,16 @@ func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request, path string)
 		return
 	}
 	http.ServeFile(w, r, clean)
+}
+
+// isSafeRegisteredMediaExt limits the DB-registered historical work fallback
+// in serveLocal to static media extensions so non-media files are never exposed (#860).
+func isSafeRegisteredMediaExt(p string) bool {
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".mp4", ".mov", ".webm", ".mp3", ".wav", ".m4a":
+		return true
+	}
+	return false
 }
 
 // isActiveDocumentExt reports file types a browser would execute script in

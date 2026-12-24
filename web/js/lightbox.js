@@ -1,4 +1,5 @@
 import { api, bindNativeMediaDrag, clear, copyMediaToWeChat, copyText, el, imgCacheKey, inkFeedback, localImg, localRawImg, showStackedModal, toast } from "./api.js";
+import { bindImageContextMenu, saveImageFile } from "./image-context-menu.js";
 
 // Ink paths have a slightly uneven second stroke, like the paper UI.
 export function previewInkIcon(name) {
@@ -25,6 +26,142 @@ export function previewInkIcon(name) {
     svg.appendChild(path);
   });
   return svg;
+}
+
+export function extractFileNameParts(filePath = "") {
+  const s = String(filePath || "").trim();
+  const base = s.split(/[\\/]/).pop() || "";
+  const dot = base.lastIndexOf(".");
+  if (dot > 0 && dot < base.length - 1) {
+    return { fileName: base, baseName: base.slice(0, dot), ext: base.slice(dot) };
+  }
+  return { fileName: base, baseName: base, ext: ".png" };
+}
+
+const CLIENT_RESERVED_WIN_NAMES = new Set([
+  "CON", "PRN", "AUX", "NUL",
+  "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+  "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+]);
+
+export function sanitizeClientFileName(raw = "") {
+  let s = String(raw ?? "").trim();
+  if (!s) return "";
+  while (/\.(png|jpe?g|webp|gif)$/i.test(s)) {
+    s = s.replace(/\.(png|jpe?g|webp|gif)$/i, "").trim();
+  }
+  s = s
+    .replace(/[\x00-\x1f\x7f<>:"/\\|?*]+/g, "_")
+    .replace(/\s+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^[.\s_-]+|[.\s_-]+$/g, "");
+  if (!s) return "";
+  const chars = Array.from(s);
+  if (chars.length > 80) {
+    s = chars.slice(0, 80).join("").replace(/[.\s_-]+$/g, "");
+  }
+  if (!s) return "";
+  if (CLIENT_RESERVED_WIN_NAMES.has(s.toUpperCase())) {
+    s += "_img";
+  }
+  return s;
+}
+
+/**
+ * Stacked modal to rename a generated local image file in place via POST /api/files/rename (#850).
+ */
+export function openRenameImageFileModal({ path = "", currentName = "", onRenamed = null } = {}) {
+  const targetPath = String(path || "").trim();
+  if (!targetPath) {
+    toast("当前图片尚未落盘，暂时无法重命名", { type: "warn" });
+    return null;
+  }
+  const parts = extractFileNameParts(targetPath);
+  const initBase = sanitizeClientFileName(currentName || parts.baseName) || parts.baseName;
+  const inputEl = el("input", {
+    class: "input mono",
+    value: initBase,
+    placeholder: "输入新的文件名（无需填扩展名）",
+    style: { width: "100%" },
+  });
+  const previewEl = el("div", { class: "muted mono", style: { fontSize: "12px" } });
+  const errEl = el("div", { style: { fontSize: "12px", color: "var(--danger, #c53030)", display: "none" } });
+  let saving = false;
+  let dlg = null;
+
+  const updatePreview = () => {
+    const clean = sanitizeClientFileName(inputEl.value);
+    if (!clean) {
+      previewEl.textContent = "请输入有效文件名（不含路径分隔符）";
+    } else {
+      previewEl.textContent = `最终文件名：${clean}${parts.ext || ".png"}`;
+    }
+    errEl.style.display = "none";
+  };
+  inputEl.addEventListener("input", updatePreview);
+  updatePreview();
+
+  const submit = async () => {
+    if (saving) return;
+    const raw = inputEl.value.trim();
+    if (!raw || /[\\/]/.test(raw) || raw.includes("..")) {
+      errEl.textContent = "文件名不能包含路径分隔符或 ..";
+      errEl.style.display = "block";
+      return;
+    }
+    const clean = sanitizeClientFileName(raw);
+    if (!clean) {
+      errEl.textContent = "请输入有效的文件名";
+      errEl.style.display = "block";
+      return;
+    }
+    saving = true;
+    okBtn.disabled = true;
+    okBtn.textContent = "重命名中…";
+    try {
+      const res = await api("POST", "/api/files/rename", { path: targetPath, newName: clean });
+      dlg?._closeSelf?.();
+      inkFeedback(`已重命名为 ${res?.fileName || clean + parts.ext}`, { tone: "seal" });
+      onRenamed?.(res);
+    } catch (e) {
+      errEl.textContent = e?.message || "重命名失败";
+      errEl.style.display = "block";
+      okBtn.disabled = false;
+      okBtn.textContent = "确认重命名";
+    } finally {
+      saving = false;
+    }
+  };
+
+  inputEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void submit();
+    }
+  });
+
+  const okBtn = el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => void submit() }, "确认重命名");
+
+  dlg = showStackedModal(
+    "✏️ 重命名图片文件",
+    el("div", { class: "col", style: { gap: "10px", minWidth: "min(400px, 84vw)" } },
+      el("div", { class: "muted", style: { fontSize: "12px", wordBreak: "break-all" } }, `当前文件：${parts.fileName}`),
+      el("label", { class: "col", style: { gap: "4px" } },
+        el("span", { style: { fontSize: "12px", fontWeight: "600" } }, "新文件名"),
+        inputEl
+      ),
+      previewEl,
+      errEl
+    ),
+    [
+      el("button", { type: "button", class: "btn btn-sm", onClick: () => dlg?._closeSelf?.() }, "取消"),
+      okBtn,
+    ]
+  );
+  requestAnimationFrame(() => {
+    try { inputEl.focus(); inputEl.select(); } catch {}
+  });
+  return dlg;
 }
 
 /**
@@ -64,7 +201,7 @@ export async function revealWorkPath({ runId = "", path = "", relDir = "", scope
  * @param {Array<Node>|((item:any, close:Function)=>Array<Node>)} [opts.extraActions]
  * @param {(index:number, item:any)=>void} [opts.onIndexChange]
  */
-export function openMediaLightbox({ items = [], index = 0, title = "大图预览", extraActions = null, onIndexChange = null } = {}) {
+export function openMediaLightbox({ items = [], index = 0, title = "大图预览", extraActions = null, onIndexChange = null, onRenamed = null } = {}) {
   const list = (Array.isArray(items) ? items : []).filter((it) => it && (it.path || it.thumb));
   if (!list.length) {
     toast("暂无可预览的图片");
@@ -269,6 +406,17 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
     toggleOneToOne(e.clientX, e.clientY);
   });
 
+  bindImageContextMenu(imgEl, () => {
+    const cur = list[curIdx];
+    if (!cur || (!cur.imageId && !cur.path)) return null;
+    return {
+      imageId: cur.imageId || "",
+      path: cur.path || "",
+      runId: cur.runId || "",
+      title: cur.title || title || "",
+    };
+  });
+
   // Clicking empty paper backdrop closes the lightbox cleanly (#512).
   stageEl.addEventListener("click", (e) => {
     if (e.target === stageEl) closeSelf();
@@ -340,6 +488,17 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
 
     clear(actionsWrap);
     if (cur.imageId || cur.path) {
+      actionsWrap.appendChild(el("button", {
+        type: "button",
+        class: "lb-dock-btn",
+        title: "将原图另存到指定位置（右键图片可一键存到「下载」文件夹）",
+        onClick: () => void saveImageFile({
+          imageId: cur.imageId || "",
+          path: cur.path || "",
+          title: cur.title || title || "",
+          mode: "save_as",
+        }),
+      }, "另存为"));
       const cpBtn = el("button", {
         type: "button",
         class: "lb-dock-btn",
@@ -384,6 +543,30 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
         title: "在系统文件管理器中打开并高亮选中该原图",
         onClick: () => revealWorkPath({ runId: cur.runId || "", path: cur.path || "" }),
       }, "打开目录"));
+    }
+    if (cur.path) {
+      actionsWrap.appendChild(el("button", {
+        type: "button",
+        class: "lb-dock-btn",
+        title: "修改该图片在磁盘上的真实文件名",
+        onClick: () => openRenameImageFileModal({
+          path: cur.path,
+          onRenamed: (res) => {
+            if (!res?.newPath) return;
+            const prevPath = cur.path;
+            cur.path = res.newPath;
+            if (res.newThumbPath) cur.thumb = res.newThumbPath;
+            else if (cur.thumb === prevPath) cur.thumb = res.newPath;
+            cur.version = String(Date.now());
+            if (!cur.title || cur.title === extractFileNameParts(prevPath).fileName) {
+              cur.title = res.fileName;
+            }
+            renderCurrent();
+            renderFilmstrip();
+            onRenamed?.({ ...res, item: cur, index: curIdx });
+          },
+        }),
+      }, "重命名"));
     }
     if (cur.path) {
       actionsWrap.appendChild(el("button", {
