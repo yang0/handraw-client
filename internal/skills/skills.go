@@ -28,6 +28,13 @@ const (
 	maxSkillFileBytes = 2 << 20  // 2 MiB per file
 	maxZipBytes       = 16 << 20 // 16 MiB zip download/upload limit
 	maxFilesPerSkill  = 64
+
+	SkillRoleStandalone = "standalone" // 普通独立 Skill
+	SkillRoleEntry      = "entry"      // 套件总入口 / 调度台 Skill
+	SkillRoleSub        = "sub"        // 隶属某套件的子 Skill（默认折叠）
+
+	SuiteKindRouter     = "router"     // 有单一总入口调度子技能（如 dbs）
+	SuiteKindCollection = "collection" // 无单一总入口的平行工具集（如 baoyu-*）
 )
 
 type Skill struct {
@@ -47,6 +54,15 @@ type Skill struct {
 	InstalledAt     int64  `json:"installedAt"`
 	UpdatedAt       int64  `json:"updatedAt,omitempty"`
 	ContentSHA      string `json:"contentSha,omitempty"`
+	SuiteID         string `json:"suiteId,omitempty"`
+	SuiteName       string `json:"suiteName,omitempty"`
+	SuiteKind       string `json:"suiteKind,omitempty"` // router | collection
+	Role            string `json:"role,omitempty"`      // standalone | entry | sub
+	ParentID        string `json:"parentId,omitempty"`
+	PinnedTop       bool   `json:"pinnedTop,omitempty"`
+	RepoURL         string `json:"repoUrl,omitempty"`
+	RepoSubpath     string `json:"repoSubpath,omitempty"`
+	OriginKind      string `json:"originKind,omitempty"` // standard | ai-converted | harness | market
 }
 
 type metaFile struct {
@@ -61,6 +77,41 @@ type metaFile struct {
 	UpdatedAt       int64  `json:"updatedAt,omitempty"`
 	ContentSHA      string `json:"contentSha,omitempty"`
 	Customized      bool   `json:"customized,omitempty"`
+	SuiteID         string `json:"suiteId,omitempty"`
+	SuiteName       string `json:"suiteName,omitempty"`
+	SuiteKind       string `json:"suiteKind,omitempty"`
+	Role            string `json:"role,omitempty"`
+	ParentID        string `json:"parentId,omitempty"`
+	PinnedTop       bool   `json:"pinnedTop,omitempty"`
+	RepoURL         string `json:"repoUrl,omitempty"`
+	RepoSubpath     string `json:"repoSubpath,omitempty"`
+	OriginKind      string `json:"originKind,omitempty"`
+}
+
+// InstallMetaOptions carries optional suite/hierarchy and provenance metadata when installing a skill.
+type InstallMetaOptions struct {
+	PreferredID string
+	Source      string
+	SuiteID     string
+	SuiteName   string
+	SuiteKind   string
+	Role        string
+	ParentID    string
+	PinnedTop   bool
+	RepoURL     string
+	RepoSubpath string
+	OriginKind  string
+}
+
+// HierarchyPatch updates only the non-destructive organization fields in meta.json.
+type HierarchyPatch struct {
+	ID        string  `json:"id"`
+	SuiteID   *string `json:"suiteId,omitempty"`
+	SuiteName *string `json:"suiteName,omitempty"`
+	SuiteKind *string `json:"suiteKind,omitempty"`
+	Role      *string `json:"role,omitempty"`
+	ParentID  *string `json:"parentId,omitempty"`
+	PinnedTop *bool   `json:"pinnedTop,omitempty"`
 }
 
 type Manager struct {
@@ -195,6 +246,357 @@ func (m *Manager) Remove(id string) error {
 		return fmt.Errorf("未找到 Skill：%s", id)
 	}
 	return os.RemoveAll(target)
+}
+
+func normalizeSkillRole(role string) string {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case SkillRoleEntry:
+		return SkillRoleEntry
+	case SkillRoleSub:
+		return SkillRoleSub
+	default:
+		return SkillRoleStandalone
+	}
+}
+
+func normalizeSuiteKind(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case SuiteKindRouter:
+		return SuiteKindRouter
+	case SuiteKindCollection:
+		return SuiteKindCollection
+	default:
+		return ""
+	}
+}
+
+// UpdateHierarchy applies non-destructive suite/role/pin metadata updates to installed skills.
+func (m *Manager) UpdateHierarchy(patches []HierarchyPatch) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UnixMilli()
+	for _, p := range patches {
+		id := SanitizeID(p.ID)
+		if id == "" {
+			continue
+		}
+		dir := filepath.Join(m.dir, id)
+		if findSkillMD(dir) == "" {
+			continue
+		}
+		meta := readMetaLocked(dir, id)
+		if p.SuiteID != nil {
+			meta.SuiteID = SanitizeID(*p.SuiteID)
+		}
+		if p.SuiteName != nil {
+			meta.SuiteName = strings.TrimSpace(*p.SuiteName)
+		}
+		if p.SuiteKind != nil {
+			meta.SuiteKind = normalizeSuiteKind(*p.SuiteKind)
+		}
+		if p.Role != nil {
+			meta.Role = normalizeSkillRole(*p.Role)
+		}
+		if p.ParentID != nil {
+			meta.ParentID = SanitizeID(*p.ParentID)
+		}
+		if p.PinnedTop != nil {
+			meta.PinnedTop = *p.PinnedTop
+		}
+		if meta.SuiteID == "" {
+			meta.SuiteName = ""
+			meta.SuiteKind = ""
+			meta.ParentID = ""
+			if meta.Role == SkillRoleSub || meta.Role == SkillRoleEntry {
+				meta.Role = SkillRoleStandalone
+			}
+			meta.PinnedTop = false
+		}
+		meta.UpdatedAt = now
+		if err := writeMeta(dir, meta); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ResetAllHierarchy flattens every installed skill back to standalone (preserving SKILL.md content).
+func (m *Manager) ResetAllHierarchy() error {
+	list, err := m.List()
+	if err != nil {
+		return err
+	}
+	empty := ""
+	standalone := SkillRoleStandalone
+	f := false
+	patches := make([]HierarchyPatch, 0, len(list))
+	for _, sk := range list {
+		if sk.SuiteID == "" && sk.Role == SkillRoleStandalone && !sk.PinnedTop {
+			continue
+		}
+		patches = append(patches, HierarchyPatch{
+			ID:        sk.ID,
+			SuiteID:   &empty,
+			SuiteName: &empty,
+			SuiteKind: &empty,
+			Role:      &standalone,
+			ParentID:  &empty,
+			PinnedTop: &f,
+		})
+	}
+	return m.UpdateHierarchy(patches)
+}
+
+// SetSuiteEnabled toggles every non-builtin skill belonging to suiteID.
+func (m *Manager) SetSuiteEnabled(suiteID string, enabled bool) ([]Skill, error) {
+	suiteID = SanitizeID(suiteID)
+	if suiteID == "" {
+		return nil, errors.New("套件 ID 无效")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entries, err := os.ReadDir(m.dir)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UnixMilli()
+	var updated []Skill
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		id := e.Name()
+		dir := filepath.Join(m.dir, id)
+		if findSkillMD(dir) == "" {
+			continue
+		}
+		meta := readMetaLocked(dir, id)
+		if meta.SuiteID != suiteID {
+			continue
+		}
+		meta.Enabled = enabled
+		meta.UpdatedAt = now
+		if err := writeMeta(dir, meta); err != nil {
+			return nil, err
+		}
+		if sk, err := m.readLocked(id); err == nil {
+			updated = append(updated, sk)
+		}
+	}
+	if len(updated) == 0 {
+		return nil, fmt.Errorf("未找到套件：%s", suiteID)
+	}
+	return updated, nil
+}
+
+// RenameSuite updates the human-friendly suiteName for every skill in suiteID.
+func (m *Manager) RenameSuite(suiteID, suiteName string) ([]Skill, error) {
+	suiteID = SanitizeID(suiteID)
+	suiteName = strings.TrimSpace(suiteName)
+	if suiteID == "" || suiteName == "" {
+		return nil, errors.New("套件 ID 与名称不能为空")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entries, err := os.ReadDir(m.dir)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UnixMilli()
+	var updated []Skill
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		id := e.Name()
+		dir := filepath.Join(m.dir, id)
+		if findSkillMD(dir) == "" {
+			continue
+		}
+		meta := readMetaLocked(dir, id)
+		if meta.SuiteID != suiteID {
+			continue
+		}
+		meta.SuiteName = suiteName
+		meta.UpdatedAt = now
+		if err := writeMeta(dir, meta); err != nil {
+			return nil, err
+		}
+		if sk, err := m.readLocked(id); err == nil {
+			updated = append(updated, sk)
+		}
+	}
+	if len(updated) == 0 {
+		return nil, fmt.Errorf("未找到套件：%s", suiteID)
+	}
+	return updated, nil
+}
+
+// RemoveSuite deletes every non-builtin skill belonging to suiteID.
+func (m *Manager) RemoveSuite(suiteID string) (int, error) {
+	suiteID = SanitizeID(suiteID)
+	if suiteID == "" {
+		return 0, errors.New("套件 ID 无效")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entries, err := os.ReadDir(m.dir)
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		id := e.Name()
+		if id == BuiltinHandrawSkillID {
+			continue
+		}
+		dir := filepath.Join(m.dir, id)
+		meta := readMetaLocked(dir, id)
+		if meta.Builtin || meta.SuiteID != suiteID {
+			continue
+		}
+		if err := os.RemoveAll(dir); err == nil {
+			removed++
+		}
+	}
+	if removed == 0 {
+		return 0, fmt.Errorf("未找到可删除的套件：%s", suiteID)
+	}
+	return removed, nil
+}
+
+// InstallInlineWithMeta installs or updates a skill from Markdown content while preserving suite metadata.
+func (m *Manager) InstallInlineWithMeta(id, name, description, content string, opts InstallMetaOptions) (Skill, error) {
+	sk, err := m.InstallInline(firstNonEmpty(opts.PreferredID, id), name, description, content, firstNonEmpty(opts.Source, "inline"))
+	if err != nil {
+		return Skill{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	dir := filepath.Join(m.dir, sk.ID)
+	meta := readMetaLocked(dir, sk.ID)
+	applyInstallMeta(&meta, opts)
+	if err := writeMeta(dir, meta); err != nil {
+		return Skill{}, err
+	}
+	return m.readLocked(sk.ID)
+}
+
+// InstallFromDirWithMeta installs a skill directory (preserving sibling references/templates) with suite metadata.
+func (m *Manager) InstallFromDirWithMeta(skillDir string, opts InstallMetaOptions) (Skill, error) {
+	skillFile := findSkillMD(skillDir)
+	if skillFile == "" {
+		return Skill{}, errors.New("目录中未找到 SKILL.md 文件")
+	}
+	raw, err := os.ReadFile(skillFile)
+	if err != nil {
+		return Skill{}, err
+	}
+	name, _, _, pVer := ParseFrontmatterFull(string(raw))
+	id := SanitizeID(firstNonEmpty(opts.PreferredID, name, filepath.Base(skillDir)))
+	if id == "" {
+		id = fmt.Sprintf("skill-%d", time.Now().Unix())
+	}
+	if id == BuiltinHandrawSkillID {
+		id = id + "-imported"
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	dest := filepath.Join(m.dir, id)
+	_ = os.RemoveAll(dest)
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		return Skill{}, err
+	}
+	copied := 0
+	err = filepath.WalkDir(skillDir, func(p string, d os.DirEntry, wErr error) error {
+		if wErr != nil {
+			return nil
+		}
+		rel, err := filepath.Rel(skillDir, p)
+		if err != nil || rel == "." {
+			return nil
+		}
+		base := d.Name()
+		if d.IsDir() {
+			if base == ".git" || base == "node_modules" || base == "__pycache__" {
+				return filepath.SkipDir
+			}
+			return os.MkdirAll(filepath.Join(dest, rel), 0o755)
+		}
+		if copied >= maxFilesPerSkill {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || info.Size() > maxSkillFileBytes {
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return nil
+		}
+		outPath := filepath.Join(dest, rel)
+		if strings.EqualFold(rel, "skill.md") {
+			outPath = filepath.Join(dest, "SKILL.md")
+		}
+		_ = os.MkdirAll(filepath.Dir(outPath), 0o755)
+		if err := os.WriteFile(outPath, b, 0o644); err == nil {
+			copied++
+		}
+		return nil
+	})
+	if err != nil {
+		return Skill{}, err
+	}
+	now := time.Now().UnixMilli()
+	meta := metaFile{
+		ID:          id,
+		Enabled:     true,
+		Version:     pVer,
+		Source:      firstNonEmpty(opts.Source, opts.RepoURL, skillDir),
+		InstalledAt: now,
+		UpdatedAt:   now,
+		ContentSHA:  sha256Hex(raw),
+	}
+	applyInstallMeta(&meta, opts)
+	if err := writeMeta(dest, meta); err != nil {
+		return Skill{}, err
+	}
+	return m.readLocked(id)
+}
+
+func applyInstallMeta(meta *metaFile, opts InstallMetaOptions) {
+	if opts.Source != "" {
+		meta.Source = opts.Source
+	}
+	if opts.SuiteID != "" {
+		meta.SuiteID = SanitizeID(opts.SuiteID)
+	}
+	if opts.SuiteName != "" {
+		meta.SuiteName = strings.TrimSpace(opts.SuiteName)
+	}
+	if opts.SuiteKind != "" {
+		meta.SuiteKind = normalizeSuiteKind(opts.SuiteKind)
+	}
+	if opts.Role != "" {
+		meta.Role = normalizeSkillRole(opts.Role)
+	}
+	if opts.ParentID != "" {
+		meta.ParentID = SanitizeID(opts.ParentID)
+	}
+	meta.PinnedTop = opts.PinnedTop
+	if opts.RepoURL != "" {
+		meta.RepoURL = strings.TrimSpace(opts.RepoURL)
+	}
+	if opts.RepoSubpath != "" {
+		meta.RepoSubpath = strings.TrimSpace(opts.RepoSubpath)
+	}
+	if opts.OriginKind != "" {
+		meta.OriginKind = strings.TrimSpace(opts.OriginKind)
+	}
 }
 
 // InstallInline creates or updates a skill directly from Markdown content.
@@ -605,6 +1007,10 @@ func (m *Manager) readLocked(id string) (Skill, error) {
 	if sha == "" {
 		sha = sha256Hex([]byte(strings.TrimSpace(content) + "\n"))
 	}
+	role := normalizeSkillRole(meta.Role)
+	if meta.SuiteID == "" && role != SkillRoleStandalone {
+		role = SkillRoleStandalone
+	}
 	sk := Skill{
 		ID:              id,
 		Name:            name,
@@ -621,6 +1027,15 @@ func (m *Manager) readLocked(id string) (Skill, error) {
 		InstalledAt:     meta.InstalledAt,
 		UpdatedAt:       meta.UpdatedAt,
 		ContentSHA:      sha,
+		SuiteID:         meta.SuiteID,
+		SuiteName:       meta.SuiteName,
+		SuiteKind:       normalizeSuiteKind(meta.SuiteKind),
+		Role:            role,
+		ParentID:        meta.ParentID,
+		PinnedTop:       meta.PinnedTop,
+		RepoURL:         meta.RepoURL,
+		RepoSubpath:     meta.RepoSubpath,
+		OriginKind:      meta.OriginKind,
 	}
 	sk.Updatable = isRemoteUpdatable(sk)
 	return sk, nil

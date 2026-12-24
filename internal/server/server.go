@@ -86,8 +86,9 @@ type Server struct {
 	Jobs      *jobs.Manager
 	Updater   *updater.Updater
 	Telemetry *telemetry.Client
-	Plugins   *plugins.Runtime
+	Plugins     *plugins.Runtime
 	Skills      *skills.Manager
+	skillStages *skills.StageStore
 	Galleries    *galleries.Registry
 	PromptPacks  *promptpacks.Registry
 	viralRadarMu      sync.Mutex

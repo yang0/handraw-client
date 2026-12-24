@@ -50,15 +50,60 @@ func resolveActiveSkills(all []skills.Skill, explicitIDs []string, userText stri
 			add(id)
 		}
 	} else {
+		// Global auto-load skips collapsed sub-skills so large suites don't crowd out top-level skills (#847).
 		for _, sk := range all {
-			if sk.Enabled {
-				add(sk.ID)
+			if !sk.Enabled {
+				continue
 			}
+			if sk.Role == skills.SkillRoleSub && !sk.PinnedTop {
+				continue
+			}
+			add(sk.ID)
 		}
 	}
 	if len(active) > 6 {
 		active = active[:6]
 	}
+
+	// Runtime progressive disclosure (#847): when an entry/router skill is active,
+	// attach a compact index of its enabled child sub-skills without bloating context.
+	for i := range active {
+		if active[i].Role != skills.SkillRoleEntry || active[i].SuiteID == "" {
+			continue
+		}
+		var children []skills.Skill
+		for _, cand := range all {
+			if !cand.Enabled || cand.ID == active[i].ID {
+				continue
+			}
+			if cand.Role == skills.SkillRoleSub && (cand.SuiteID == active[i].SuiteID || cand.ParentID == active[i].ID) {
+				children = append(children, cand)
+			}
+		}
+		if len(children) == 0 {
+			continue
+		}
+		sort.Slice(children, func(a, b int) bool { return children[a].ID < children[b].ID })
+		if len(children) > 40 {
+			children = children[:40]
+		}
+		var sb strings.Builder
+		sb.WriteString(strings.TrimRight(active[i].Body, "\n"))
+		sb.WriteString("\n\n---\n### 本套件已安装的可用子技能索引（按需调度，用户如需深入执行某子项可直接按其职责引导或由用户点选）\n")
+		for _, ch := range children {
+			desc := strings.TrimSpace(strings.ReplaceAll(ch.Description, "\n", " "))
+			if r := []rune(desc); len(r) > 48 {
+				desc = string(r[:48]) + "…"
+			}
+			if desc != "" {
+				sb.WriteString("- `" + ch.ID + "`（" + ch.Name + "）：" + desc + "\n")
+			} else {
+				sb.WriteString("- `" + ch.ID + "`（" + ch.Name + "）\n")
+			}
+		}
+		active[i].Body = sb.String()
+	}
+
 	return active, invokedID, cleaned
 }
 

@@ -93,8 +93,14 @@ func (s *Server) skillInstall(w http.ResponseWriter, r *http.Request) (any, erro
 func (s *Server) skillPatch(w http.ResponseWriter, r *http.Request) (any, error) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	var body struct {
-		Enabled *bool   `json:"enabled"`
-		Content *string `json:"content"`
+		Enabled   *bool   `json:"enabled"`
+		Content   *string `json:"content"`
+		SuiteID   *string `json:"suiteId"`
+		SuiteName *string `json:"suiteName"`
+		SuiteKind *string `json:"suiteKind"`
+		Role      *string `json:"role"`
+		ParentID  *string `json:"parentId"`
+		PinnedTop *bool   `json:"pinnedTop"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -116,7 +122,25 @@ func (s *Server) skillPatch(w http.ResponseWriter, r *http.Request) (any, error)
 			return nil, bad(err.Error())
 		}
 	}
-	if body.Content == nil && body.Enabled == nil {
+	hasHierarchy := body.SuiteID != nil || body.SuiteName != nil || body.SuiteKind != nil || body.Role != nil || body.ParentID != nil || body.PinnedTop != nil
+	if hasHierarchy {
+		if err := mgr.UpdateHierarchy([]skills.HierarchyPatch{{
+			ID:        id,
+			SuiteID:   body.SuiteID,
+			SuiteName: body.SuiteName,
+			SuiteKind: body.SuiteKind,
+			Role:      body.Role,
+			ParentID:  body.ParentID,
+			PinnedTop: body.PinnedTop,
+		}}); err != nil {
+			return nil, bad(err.Error())
+		}
+		sk, err = mgr.Get(id)
+		if err != nil {
+			return nil, notFound(err.Error())
+		}
+	}
+	if body.Content == nil && body.Enabled == nil && !hasHierarchy {
 		sk, err = mgr.Get(id)
 		if err != nil {
 			return nil, notFound(err.Error())
@@ -216,6 +240,16 @@ func (s *Server) skillImportLocal(w http.ResponseWriter, r *http.Request) (any, 
 		}
 		imported = append(imported, sk)
 	}
+	var groupedSuites []skills.HeuristicSuiteGroup
+	if len(imported) >= 2 {
+		groups := skills.AnalyzeInstalledHeuristic(imported)
+		if len(groups) > 0 {
+			patches := buildHierarchyPatchesFromGroups(groups)
+			if len(patches) > 0 && mgr.UpdateHierarchy(patches) == nil {
+				groupedSuites = groups
+			}
+		}
+	}
 	if len(imported) > 0 {
 		s.invalidateSWRCachePrefix("swr_skill_market_v1:")
 		s.Emit("skills", map[string]any{"updated": true, "importedCount": len(imported)})
@@ -225,10 +259,11 @@ func (s *Server) skillImportLocal(w http.ResponseWriter, r *http.Request) (any, 
 		all = []skills.Skill{}
 	}
 	return map[string]any{
-		"ok":       len(imported) > 0 || len(failed) == 0,
-		"imported": imported,
-		"failed":   failed,
-		"items":    all,
+		"ok":            len(imported) > 0 || len(failed) == 0,
+		"imported":      imported,
+		"failed":        failed,
+		"groupedSuites": groupedSuites,
+		"items":         all,
 	}, nil
 }
 

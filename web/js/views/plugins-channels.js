@@ -1,5 +1,5 @@
-import { api, canSoftRefreshView, clear, closeModal, confirmModal, el, getCachedApi, inkFeedback, onEvent, openURL, pulseAnchor, showModal, toast } from "../api.js";
-import { formatSkillSourceLabel, openHarnessSkillImportModal } from "../skills-ui.js";
+import { api, canSoftRefreshView, clear, closeModal, confirmModal, el, getCachedApi, inkFeedback, onEvent, openURL, pulseAnchor, showModal, showStackedModal, toast } from "../api.js";
+import { createTextModelPicker, formatSkillSourceLabel, groupSkillsForDisplay, openHarnessSkillImportModal } from "../skills-ui.js";
 
 export function mirrorTag(m) {
   if (m === "gitee") return "Gitee";
@@ -1133,6 +1133,15 @@ export function renderSkillsHubTab(stage, root, ctx, initialInstalledSkills, hel
   let activeCat = "";
   let query = "";
   let busyId = "";
+  const expandedSuites = new Set(); // suiteId -> expanded inline drawer in Installed view
+  const suiteSubQueries = new Map(); // suiteId -> mini search query inside suite drawer
+  let cachedModels = null;
+
+  const ensureModels = async () => {
+    if (cachedModels) return cachedModels;
+    try { cachedModels = await api("GET", "/api/models"); } catch { cachedModels = {}; }
+    return cachedModels;
+  };
 
   const topHost = el("div", { class: "col", style: { gap: "10px" } });
   const bodyHost = el("div", { class: "col", style: { gap: "10px" } });
@@ -1195,33 +1204,416 @@ export function renderSkillsHubTab(stage, root, ctx, initialInstalledSkills, hel
     ]);
   };
 
-  const openManualInstallSkillModal = () => {
-    const srcIn = el("input", { class: "input", placeholder: "本地文件夹、SKILL.md 文件路径或 GitHub/HTTP 链接…" });
-    showModal("手动安装 Skill", el("div", { class: "col", style: { gap: "8px" } },
-      el("div", { class: "row", style: { gap: "6px" } },
-        srcIn,
+  const openSmartInstallSkillModal = async () => {
+    const modRes = await ensureModels();
+    let stageMode = "input"; // input | preview
+    let selectedFile = null;
+    let sourceText = "";
+    let useAI = true;
+    let textModelRef = "";
+    let analyzing = false;
+    let committing = false;
+    let plan = null;
+    let flattenMode = false;
+
+    const modalBody = el("div", { class: "col", style: { gap: "12px" } });
+    const modalFoot = el("div", { class: "row", style: { justifyContent: "flex-end", gap: "8px", width: "100%" } });
+
+    const openPreviewEditItemModal = (it) => {
+      const ed = el("textarea", { class: "textarea mono", rows: "14", style: { fontSize: "12px", lineHeight: "1.55" } });
+      ed.value = it.content || "";
+      let stDlg = null;
+      stDlg = showStackedModal(`预览与微调 · ${it.name || it.id}`, el("div", { class: "col", style: { gap: "8px" } },
+        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+          el("span", { class: "badge badge-accent mono" }, `/${it.id}`),
+          it.originKind === "ai-converted" ? el("span", { class: "badge" }, "✨ AI 从仓库文档提炼") : null,
+          it.relDir ? el("span", { class: "muted mono", style: { fontSize: "11.5px" } }, it.relDir) : null
+        ),
+        ed
+      ), [
+        el("button", { type: "button", class: "btn", onClick: () => stDlg?._closeSelf?.() }, "取消"),
         el("button", {
-          type: "button", class: "btn btn-sm",
-          onClick: async () => {
-            try { const r = await api("POST", "/api/host/pick-directory", {}); if (r?.path) srcIn.value = r.path; }
-            catch (e) { toast(e.message); }
+          type: "button",
+          class: "btn btn-primary",
+          onClick: () => {
+            it.content = ed.value;
+            stDlg?._closeSelf?.();
+            toast("已更新安装前预览内容");
           },
-        }, "选择目录")
-      )
-    ), [
-      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
-      el("button", {
-        type: "button", class: "btn btn-primary",
-        onClick: async () => {
-          if (!srcIn.value.trim()) return toast("请输入 Skill 路径或链接");
-          try {
-            const res = await api("POST", "/api/skills/install", { source: srcIn.value.trim() });
-            closeModal(); inkFeedback("已安装 Skill", { tone: "seal" });
-            await loadMarket(false); refreshHub?.();
-          } catch (e) { toast(e.message); }
-        },
-      }, "安装"),
-    ]);
+        }, "保存修改"),
+      ]);
+    };
+
+    const runAnalyze = async () => {
+      if (analyzing) return;
+      if (!selectedFile && !sourceText.trim()) {
+        return toast("请粘贴仓库链接/命令，或选择本地目录 / .zip 文件");
+      }
+      analyzing = true;
+      renderModal();
+      try {
+        let res;
+        if (selectedFile) {
+          const fd = new FormData();
+          fd.append("file", selectedFile);
+          fd.append("modelRef", textModelRef);
+          fd.append("useAi", useAI ? "1" : "0");
+          res = await api("POST", "/api/skills/smart-analyze", fd);
+        } else {
+          res = await api("POST", "/api/skills/smart-analyze", {
+            source: sourceText.trim(),
+            modelRef: textModelRef,
+            useAi: useAI,
+          });
+        }
+        if (res?.mode === "installed_single") {
+          closeModal();
+          if (Array.isArray(res.items)) installedSkills = res.items;
+          inkFeedback(`已安装 Skill「${res.skill?.name || res.skill?.id}」`, { tone: "seal" });
+          subMode = "installed";
+          await loadMarket(false);
+          refreshHub?.();
+          return;
+        }
+        plan = res;
+        flattenMode = false;
+        stageMode = "preview";
+      } catch (e) {
+        toast(e?.message || "扫描识别失败");
+      } finally {
+        analyzing = false;
+        if (modalBody.isConnected) renderModal();
+      }
+    };
+
+    const runCommit = async () => {
+      if (committing || !plan) return;
+      const items = Array.isArray(plan.items) ? plan.items : [];
+      const chosenCnt = items.filter((x) => x.selected).length;
+      if (!chosenCnt) return toast("请至少勾选 1 个 Skill");
+      committing = true;
+      renderModal();
+      try {
+        const res = await api("POST", "/api/skills/smart-commit", {
+          planId: plan.planId || "",
+          flatten: flattenMode,
+          items,
+        });
+        const okN = (res?.installed || []).length;
+        const failN = (res?.failed || []).length;
+        if (Array.isArray(res?.items)) installedSkills = res.items;
+        closeModal();
+        if (failN > 0) {
+          toast(`已安装 ${okN} 个 Skill（${failN} 个失败）`);
+        } else {
+          inkFeedback(flattenMode ? `已安装 ${okN} 个 Skill` : `已智能安装并归组 ${okN} 个 Skill`, { tone: "seal" });
+        }
+        subMode = "installed";
+        await loadMarket(false);
+        refreshHub?.();
+      } catch (e) {
+        toast(e?.message || "安装失败");
+      } finally {
+        committing = false;
+        if (modalBody.isConnected) renderModal();
+      }
+    };
+
+    const renderModal = () => {
+      clear(modalBody);
+      clear(modalFoot);
+
+      if (stageMode === "input") {
+        const srcIn = el("input", {
+          class: "input",
+          style: { flex: "1" },
+          value: sourceText,
+          placeholder: "粘贴 GitHub/Gitee 仓库链接、owner/repo、npx skills add … 或本地路径",
+          disabled: analyzing,
+          onInput: () => { sourceText = srcIn.value; selectedFile = null; },
+          onKeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); void runAnalyze(); } },
+        });
+        const fileIn = el("input", {
+          type: "file",
+          accept: ".zip,.md",
+          hidden: true,
+          onChange: () => {
+            const f = fileIn.files?.[0];
+            if (f) {
+              selectedFile = f;
+              sourceText = f.name;
+              renderModal();
+            }
+          },
+        });
+        const aiChk = el("input", {
+          type: "checkbox",
+          checked: useAI,
+          disabled: analyzing,
+          onChange: () => { useAI = aiChk.checked; },
+        });
+        const modelPicker = createTextModelPicker(modRes, textModelRef, "text", (v) => { textModelRef = v || ""; }, { allowEmpty: true, emptyLabel: "跟随默认文字模型" });
+
+        modalBody.append(
+          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+            srcIn,
+            fileIn,
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: analyzing,
+              onClick: async () => {
+                try {
+                  const r = await api("POST", "/api/host/pick-directory", {});
+                  if (r?.path) { sourceText = r.path; selectedFile = null; renderModal(); }
+                } catch (e) { toast(e.message); }
+              },
+            }, "📁 选目录"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: analyzing,
+              onClick: () => fileIn.click(),
+            }, "📦 选压缩包/.md")
+          ),
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+            el("label", { class: "row", style: { gap: "6px", fontSize: "12.5px", cursor: "pointer" } },
+              aiChk,
+              "AI 辅助整理多 Skill 套件与提炼非规范仓库"
+            ),
+            modelPicker.el
+          ),
+          el("div", { class: "sk-smart-hint muted" },
+            "• 单个规范 SKILL.md 链接/目录会直接 1 秒安装完成；",
+            el("br"),
+            "• 多 Skill 单仓（如 skills/*、.agents/skills/*）会自动扫描全树并折叠归组；",
+            el("br"),
+            "• 没有 SKILL.md 的普通提示词/文档仓库会自动由 AI 提炼为规范 Skill 并供你预览确认。"
+          )
+        );
+
+        modalFoot.append(
+          el("button", { type: "button", class: "btn", disabled: analyzing, onClick: closeModal }, "取消"),
+          el("button", {
+            type: "button",
+            class: "btn btn-primary",
+            disabled: analyzing,
+            onClick: runAnalyze,
+          }, analyzing ? "正在全树扫描与识别…" : "✨ 识别并安装")
+        );
+        return;
+      }
+
+      const items = Array.isArray(plan?.items) ? plan.items : [];
+      const selectedCnt = items.filter((x) => x.selected).length;
+      const suites = Array.isArray(plan?.suites) ? plan.suites : [];
+
+      const banner = el("div", { class: "sk-smart-banner" + (plan?.aiConverted ? " is-ai" : "") },
+        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+          el("strong", null, plan?.aiConverted ? `✨ 非规范仓库 · AI 已提炼出 ${items.length} 个 Skill` : `📦 共扫描到 ${items.length} 个 Skill`),
+          suites.length ? el("span", { class: "badge badge-accent" }, `${suites.length} 个套件`) : null,
+          plan?.aiUsed ? el("span", { class: "badge badge-ok" }, "AI 已归类") : el("span", { class: "badge" }, "规则识别")
+        ),
+        plan?.aiNote ? el("div", { class: "muted", style: { fontSize: "12px" } }, plan.aiNote) : null
+      );
+
+      const modeRow = items.length > 1
+        ? el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+            el("div", { class: "pm-seg-group" },
+              el("button", {
+                type: "button",
+                class: "pm-seg-btn" + (!flattenMode ? " is-active" : ""),
+                onClick: () => { flattenMode = false; renderModal(); },
+              }, "📦 套件折叠收纳（推荐）"),
+              el("button", {
+                type: "button",
+                class: "pm-seg-btn" + (flattenMode ? " is-active" : ""),
+                onClick: () => { flattenMode = true; renderModal(); },
+              }, "全部独立平铺")
+            ),
+            el("div", { class: "row", style: { gap: "6px" } },
+              el("button", { type: "button", class: "btn btn-sm", onClick: () => { items.forEach((x) => { x.selected = true; }); renderModal(); } }, "全选"),
+              el("button", { type: "button", class: "btn btn-sm", onClick: () => { items.forEach((x) => { x.selected = false; }); renderModal(); } }, "全不选")
+            )
+          )
+        : null;
+
+      const listBox = el("div", { class: "sk-smart-preview-list" });
+      items.forEach((it) => {
+        const isSub = !flattenMode && it.role === "sub";
+        const isEntry = !flattenMode && it.role === "entry";
+        const chk = el("input", {
+          type: "checkbox",
+          checked: Boolean(it.selected),
+          disabled: committing,
+          onChange: () => { it.selected = chk.checked; renderModal(); },
+        });
+        listBox.appendChild(el("div", { class: "sk-smart-preview-row" + (isSub ? " is-sub" : "") + (isEntry ? " is-entry" : "") },
+          chk,
+          el("div", { class: "col", style: { gap: "2px", flex: "1", minWidth: "0" } },
+            el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+              isEntry ? el("span", { class: "badge badge-accent" }, "🎯 总入口") : null,
+              isSub ? el("span", { class: "badge" }, `子技能 · ${it.suiteName || it.suiteId || "套件"}`) : null,
+              el("strong", { style: { fontSize: "13px" } }, it.name || it.id),
+              el("span", { class: "muted mono", style: { fontSize: "11px" } }, `/${it.id}`)
+            ),
+            el("span", { class: "muted", style: { fontSize: "12px", lineHeight: "1.4" } }, it.description || it.relDir || "暂无简介")
+          ),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => openPreviewEditItemModal(it),
+          }, plan?.aiConverted ? "预览/微调" : "预览")
+        ));
+      });
+
+      modalBody.append(banner, modeRow, listBox);
+      modalFoot.append(
+        el("button", {
+          type: "button",
+          class: "btn",
+          style: { marginRight: "auto" },
+          disabled: committing,
+          onClick: () => { stageMode = "input"; renderModal(); },
+        }, "← 换个来源"),
+        el("button", { type: "button", class: "btn", disabled: committing, onClick: closeModal }, "取消"),
+        el("button", {
+          type: "button",
+          class: "btn btn-primary",
+          disabled: committing || selectedCnt === 0,
+          onClick: runCommit,
+        }, committing ? "正在落盘安装…" : `一键安装 (${selectedCnt} 个)`)
+      );
+    };
+
+    renderModal();
+    showModal("✨ 智能安装 Skill", modalBody, [modalFoot], { wide: true });
+  };
+
+  const openOrganizeSkillsModal = async () => {
+    const modRes = await ensureModels();
+    let loading = true;
+    let applying = false;
+    let textModelRef = "";
+    let preview = null;
+    const enabledGroupIds = new Set();
+
+    const bodyEl = el("div", { class: "col", style: { gap: "10px" } });
+    const footEl = el("div", { class: "row", style: { justifyContent: "space-between", gap: "8px", width: "100%", flexWrap: "wrap" } });
+
+    const fetchPreview = async () => {
+      loading = true;
+      renderOrg();
+      try {
+        preview = await api("POST", "/api/skills/organize/preview", { modelRef: textModelRef, useAi: true });
+        enabledGroupIds.clear();
+        (preview?.groups || []).forEach((g) => enabledGroupIds.add(g.suiteId));
+      } catch (e) {
+        preview = { groups: [], aiNote: e?.message || "分析失败" };
+      } finally {
+        loading = false;
+        if (bodyEl.isConnected) renderOrg();
+      }
+    };
+
+    const applyGroups = async (resetAll = false) => {
+      if (applying) return;
+      applying = true;
+      renderOrg();
+      try {
+        const chosenGroups = resetAll
+          ? []
+          : (preview?.groups || []).filter((g) => enabledGroupIds.has(g.suiteId));
+        const res = await api("POST", "/api/skills/organize/apply", { resetAll, groups: chosenGroups });
+        if (Array.isArray(res?.items)) installedSkills = res.items;
+        closeModal();
+        toast(resetAll ? "已还原为全部平铺展示" : `✓ 已整理归组 ${chosenGroups.length} 个 Skill 套件（原 SKILL.md 正文未改动）`);
+        subMode = "installed";
+        paint();
+        refreshHub?.();
+      } catch (e) {
+        toast(e?.message || "应用整理失败");
+      } finally {
+        applying = false;
+        if (bodyEl.isConnected) renderOrg();
+      }
+    };
+
+    const renderOrg = () => {
+      clear(bodyEl);
+      clear(footEl);
+      const mp = createTextModelPicker(modRes, textModelRef, "text", (v) => { textModelRef = v || ""; }, { allowEmpty: true, emptyLabel: "跟随默认文字模型" });
+
+      bodyEl.appendChild(el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+        el("span", { class: "muted", style: { fontSize: "12.5px" } }, "只更新分组折叠标签，不修改任何 SKILL.md 原文，随时可还原平铺。"),
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+          mp.el,
+          el("button", { type: "button", class: "btn btn-sm", disabled: loading || applying, onClick: fetchPreview }, "↻ 重新分析")
+        )
+      ));
+
+      if (loading) {
+        bodyEl.appendChild(el("div", { class: "sk-discover-empty muted" }, "正在分析已安装 Skill 之间的入口与子技能关系…"));
+      } else {
+        const groups = preview?.groups || [];
+        if (preview?.aiNote) {
+          bodyEl.appendChild(el("div", { class: "sk-smart-banner" }, preview.aiNote));
+        }
+        if (!groups.length) {
+          bodyEl.appendChild(el("div", { class: "sk-discover-empty muted" }, "当前已安装的 Skill 彼此独立，暂无需要折叠合并的套件。"));
+        } else {
+          const list = el("div", { class: "sk-smart-preview-list" });
+          groups.forEach((g) => {
+            const checked = enabledGroupIds.has(g.suiteId);
+            const chk = el("input", {
+              type: "checkbox",
+              checked,
+              disabled: applying,
+              onChange: () => {
+                if (chk.checked) enabledGroupIds.add(g.suiteId);
+                else enabledGroupIds.delete(g.suiteId);
+                renderOrg();
+              },
+            });
+            const cnt = (g.subIds || []).length + (g.entryId ? 1 : 0);
+            list.appendChild(el("label", { class: "sk-smart-preview-row is-entry", style: { cursor: "pointer" } },
+              chk,
+              el("div", { class: "col", style: { gap: "3px", flex: "1", minWidth: "0" } },
+                el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+                  el("strong", null, g.suiteKind === "router" ? `🎯 ${g.suiteName}` : `📦 ${g.suiteName}`),
+                  el("span", { class: "badge badge-accent" }, g.suiteKind === "router" ? `1 主入口 + ${(g.subIds || []).length} 子技能` : `${cnt} 个平行技能`)
+                ),
+                g.reason ? el("span", { class: "muted", style: { fontSize: "12px" } }, g.reason) : null,
+                el("span", { class: "muted mono", style: { fontSize: "11px" } },
+                  [g.entryId ? `入口: /${g.entryId}` : "", (g.subIds || []).length ? `子项: ${(g.subIds || []).slice(0, 6).join(", ")}${(g.subIds || []).length > 6 ? "…" : ""}` : ""].filter(Boolean).join(" · ")
+                )
+              )
+            ));
+          });
+          bodyEl.appendChild(list);
+        }
+      }
+
+      const hasAnyGrouped = installedSkills.some((sk) => sk.suiteId);
+      footEl.append(
+        hasAnyGrouped
+          ? el("button", { type: "button", class: "btn", disabled: loading || applying, onClick: () => applyGroups(true) }, "还原全部平铺")
+          : el("span"),
+        el("div", { class: "row", style: { gap: "8px" } },
+          el("button", { type: "button", class: "btn", disabled: applying, onClick: closeModal }, "取消"),
+          el("button", {
+            type: "button",
+            class: "btn btn-primary",
+            disabled: loading || applying || enabledGroupIds.size === 0,
+            onClick: () => applyGroups(false),
+          }, applying ? "正在应用…" : `应用整理 (${enabledGroupIds.size} 个套件)`)
+        )
+      );
+    };
+
+    renderOrg();
+    showModal("✨ AI 一键整理已安装 Skill", bodyEl, [footEl], { wide: true });
+    void fetchPreview();
   };
 
   const openSkillDetailModal = (sk) => {
@@ -1284,10 +1676,13 @@ export function renderSkillsHubTab(stage, root, ctx, initialInstalledSkills, hel
       el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "8px", alignItems: "center" } },
         srcChips,
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-          el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => openExtensionSubmitModal(ctx, { channel: "skill" }) }, "＋ 申请收录"),
+          el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: openSmartInstallSkillModal }, "✨ 智能安装"),
+          installedSkills.filter((sk) => !sk.builtin).length >= 2
+            ? el("button", { type: "button", class: "btn btn-sm", onClick: openOrganizeSkillsModal }, "🗂 AI 整理")
+            : null,
           el("button", { type: "button", class: "btn btn-sm", onClick: () => openHarnessSkillImportModal({ onImported: () => { loadMarket(false); refreshHub?.(); } }) }, "📥 本机导入"),
           el("button", { type: "button", class: "btn btn-sm", onClick: openAddSkillSourceModal }, "+ 添加源"),
-          el("button", { type: "button", class: "btn btn-sm", onClick: openManualInstallSkillModal }, "＋ 手动安装"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => openExtensionSubmitModal(ctx, { channel: "skill" }) }, "＋ 申请收录"),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => loadMarket(true) }, "↻ 刷新")
         )
       ),
@@ -1362,75 +1757,284 @@ export function renderSkillsHubTab(stage, root, ctx, initialInstalledSkills, hel
     }
 
     // Installed Skills view
-    const list = installedSkills.filter((sk) =>
-      !q || `${sk.name} ${sk.id} ${sk.description || ""} ${sk.source || ""}`.toLowerCase().includes(q)
-    );
-    if (!list.length) {
+    // Installed Skills view (collapsible suite hierarchy + on-demand sub-skills drawer #847)
+    const matchesInstalled = (sk) =>
+      !q || `${sk.name || ""} ${sk.id || ""} ${sk.description || ""} ${sk.source || ""} ${sk.suiteName || ""}`.toLowerCase().includes(q);
+
+    const grouped = groupSkillsForDisplay(installedSkills);
+    const visibleUnits = grouped.filter((unit) => {
+      if (!q) return true;
+      if (unit.kind === "standalone") return matchesInstalled(unit.skill);
+      if (unit.kind === "suite_router") {
+        return matchesInstalled(unit.entry) || unit.suiteName.toLowerCase().includes(q) || unit.children.some(matchesInstalled);
+      }
+      if (unit.kind === "suite_collection") {
+        return unit.suiteName.toLowerCase().includes(q) || unit.children.some(matchesInstalled);
+      }
+      return false;
+    });
+
+    if (!visibleUnits.length) {
       bodyHost.appendChild(el("div", { class: "card col", style: { alignItems: "center", gap: "10px", padding: "28px 16px" } },
-        el("span", { class: "muted" }, "暂无已安装的 Skill"),
-        el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => { subMode = "market"; paint(); } }, "浏览 Skill 市场")
+        el("span", { class: "muted" }, q ? "没有匹配的已安装 Skill" : "暂无已安装的 Skill"),
+        !q
+          ? el("div", { class: "row", style: { gap: "8px" } },
+              el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: openSmartInstallSkillModal }, "✨ 智能安装 Skill"),
+              el("button", { type: "button", class: "btn btn-sm", onClick: () => { subMode = "market"; paint(); } }, "浏览 Skill 市场")
+            )
+          : null
       ));
       return;
     }
-    const grid = el("div", { class: "pm-grid" });
-    list.forEach((sk) => {
-      const srcLabel = formatSkillSourceLabel(sk);
-      const chkId = `hub-skill-en-${sk.id}`;
-      const chk = el("input", { id: chkId, type: "checkbox", checked: sk.enabled !== false });
-      chk.addEventListener("change", async () => {
-        try {
-          await api("PATCH", `/api/skills/${encodeURIComponent(sk.id)}`, { enabled: chk.checked });
-          sk.enabled = chk.checked;
-          pulseAnchor();
-        } catch (e) { chk.checked = !chk.checked; toast(e.message); }
-      });
 
-      grid.appendChild(el("article", { class: "pm-card" },
-        el("div", { class: "pm-card-top" },
-          el("div", { class: "pm-logo", style: { fontSize: "18px" } }, "⚡"),
-          el("div", { class: "pm-card-who" },
-            el("div", { class: "pm-card-name" }, el("strong", null, sk.name || sk.id)),
-            el("div", { class: "pm-card-by" }, el("span", { class: "mono" }, `/${sk.id}`), srcLabel ? el("span", { class: "pm-chip soft" }, srcLabel) : null)
+    const renderSubDrawer = (suiteId, suiteName, children) => {
+      const subQ = (suiteSubQueries.get(suiteId) || "").trim().toLowerCase();
+      const filteredSubs = children.filter((ch) => {
+        if (q && !matchesInstalled(ch) && !suiteName.toLowerCase().includes(q)) return false;
+        if (subQ && !`${ch.name || ""} ${ch.id || ""} ${ch.description || ""}`.toLowerCase().includes(subQ)) return false;
+        return true;
+      });
+      const miniSearch = children.length > 6
+        ? el("input", {
+            type: "search",
+            class: "input",
+            style: { maxWidth: "220px", padding: "4px 8px", fontSize: "12px" },
+            placeholder: `在 ${children.length} 个子技能中筛选…`,
+            value: suiteSubQueries.get(suiteId) || "",
+            onInput: (e) => { suiteSubQueries.set(suiteId, e.currentTarget.value); paint(); },
+          })
+        : null;
+
+      return el("div", { class: "sk-suite-drawer" },
+        el("div", { class: "sk-suite-drawer-head" },
+          el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+            el("strong", { style: { fontSize: "13px" } }, `${suiteName} · 子技能 (${filteredSubs.length}/${children.length})`),
+            miniSearch
           ),
-          el("label", { for: chkId, class: "pm-toggle-inline" }, chk, "启用")
+          el("div", { class: "row", style: { gap: "6px" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-danger",
+              onClick: async () => {
+                const ok = await confirmModal({
+                  title: "删除整个 Skill 套件",
+                  message: `确定卸载「${suiteName}」及其全部子技能吗？`,
+                  tone: "danger",
+                  confirmText: "整套删除",
+                });
+                if (!ok) return;
+                try {
+                  const res = await api("DELETE", `/api/skills/suites/${encodeURIComponent(suiteId)}`);
+                  if (Array.isArray(res?.items)) installedSkills = res.items;
+                  expandedSuites.delete(suiteId);
+                  pulseAnchor(null, "muted");
+                  toast(`已删除套件「${suiteName}」`);
+                  paint();
+                  refreshHub?.();
+                } catch (e) { toast(e.message || "删除失败"); }
+              },
+            }, "整套删除"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => { expandedSuites.delete(suiteId); paint(); },
+            }, "收起 ▴")
+          )
         ),
-        el("p", { class: "pm-card-desc" }, sk.description || "暂无简介"),
-        el("div", { class: "pm-card-meta", style: { justifyContent: "space-between" } },
-          el("div", { class: "row", style: { gap: "6px" } },
-            sk.version ? el("span", { class: "pm-ver mono" }, `v${sk.version}`) : null
-          ),
-          el("div", { class: "row", style: { gap: "6px" } },
-            el("button", { type: "button", class: "btn btn-sm", onClick: () => openSkillDetailModal(sk) }, "查看"),
-            !sk.builtin
-              ? el("button", {
-                  type: "button", class: "btn btn-sm",
-                  onClick: () => openExtensionSubmitModal(ctx, {
-                    channel: "skill",
-                    prefill: {
-                      name: sk.name || sk.id,
-                      slug: sk.id,
-                      repoUrl: /^https?:\/\//i.test(sk.source || "") ? sk.source : "",
-                      description: sk.description || "",
-                      version: sk.version || "",
-                    },
-                  }),
-                }, "申请收录")
-              : null,
-            !sk.builtin
-              ? el("button", {
-                  type: "button", class: "btn btn-sm btn-danger",
+        el("div", { class: "sk-suite-sublist" },
+          ...filteredSubs.map((ch) => {
+            const subChk = el("input", {
+              type: "checkbox",
+              checked: ch.enabled !== false,
+              title: "单独启用或停用此子技能",
+              onChange: async () => {
+                try {
+                  await api("PATCH", `/api/skills/${encodeURIComponent(ch.id)}`, { enabled: subChk.checked });
+                  ch.enabled = subChk.checked;
+                  pulseAnchor();
+                } catch (e) { subChk.checked = !subChk.checked; toast(e.message); }
+              },
+            });
+            return el("div", { class: "sk-suite-subrow" },
+              subChk,
+              el("div", { class: "col", style: { gap: "2px", flex: "1", minWidth: "0" } },
+                el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+                  el("strong", { style: { fontSize: "12.5px" } }, ch.name || ch.id),
+                  el("span", { class: "muted mono", style: { fontSize: "11px" } }, `/${ch.id}`),
+                  ch.pinnedTop ? el("span", { class: "pm-chip soft" }, "📌 外层显示") : null
+                ),
+                el("span", { class: "muted", style: { fontSize: "11.5px", lineHeight: "1.4" } }, ch.description || "暂无简介")
+              ),
+              el("div", { class: "row", style: { gap: "5px", flexShrink: 0 } },
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  title: ch.pinnedTop ? "取消外层显示，仅在套件内展示" : "置顶到外层列表方便直接查看与选用",
+                  onClick: async () => {
+                    const nextPin = !ch.pinnedTop;
+                    try {
+                      await api("PATCH", `/api/skills/${encodeURIComponent(ch.id)}`, { pinnedTop: nextPin });
+                      ch.pinnedTop = nextPin;
+                      toast(nextPin ? `已将「${ch.name}」置顶到外层` : "已收回套件内折叠");
+                      paint();
+                    } catch (e) { toast(e.message); }
+                  },
+                }, ch.pinnedTop ? "收回" : "📌 置顶"),
+                el("button", { type: "button", class: "btn btn-sm", onClick: () => openSkillDetailModal(ch) }, "查看"),
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm btn-danger",
                   onClick: async () => {
                     try {
-                      await api("DELETE", `/api/skills/${encodeURIComponent(sk.id)}`);
+                      await api("DELETE", `/api/skills/${encodeURIComponent(ch.id)}`);
                       pulseAnchor(null, "muted");
-                      await loadMarket(false); refreshHub?.();
+                      await loadMarket(false);
+                      refreshHub?.();
                     } catch (e) { toast(e.message); }
                   },
                 }, "删除")
-              : null
-          )
+              )
+            );
+          })
         )
-      ));
+      );
+    };
+
+    const grid = el("div", { class: "pm-grid" });
+    visibleUnits.forEach((unit) => {
+      if (unit.kind === "standalone") {
+        const sk = unit.skill;
+        const srcLabel = formatSkillSourceLabel(sk);
+        const chkId = `hub-skill-en-${sk.id}`;
+        const chk = el("input", { id: chkId, type: "checkbox", checked: sk.enabled !== false });
+        chk.addEventListener("change", async () => {
+          try {
+            await api("PATCH", `/api/skills/${encodeURIComponent(sk.id)}`, { enabled: chk.checked });
+            sk.enabled = chk.checked;
+            pulseAnchor();
+          } catch (e) { chk.checked = !chk.checked; toast(e.message); }
+        });
+
+        grid.appendChild(el("article", { class: "pm-card" },
+          el("div", { class: "pm-card-top" },
+            el("div", { class: "pm-logo", style: { fontSize: "18px" } }, "⚡"),
+            el("div", { class: "pm-card-who" },
+              el("div", { class: "pm-card-name" }, el("strong", null, sk.name || sk.id)),
+              el("div", { class: "pm-card-by" },
+                el("span", { class: "mono" }, `/${sk.id}`),
+                unit.pinnedFromSuite ? el("span", { class: "pm-chip soft" }, `📌 ${unit.pinnedFromSuite}`) : null,
+                srcLabel ? el("span", { class: "pm-chip soft" }, srcLabel) : null
+              )
+            ),
+            el("label", { for: chkId, class: "pm-toggle-inline" }, chk, "启用")
+          ),
+          el("p", { class: "pm-card-desc" }, sk.description || "暂无简介"),
+          el("div", { class: "pm-card-meta", style: { justifyContent: "space-between" } },
+            el("div", { class: "row", style: { gap: "6px" } },
+              sk.version ? el("span", { class: "pm-ver mono" }, `v${sk.version}`) : null
+            ),
+            el("div", { class: "row", style: { gap: "6px" } },
+              unit.pinnedFromSuite
+                ? el("button", {
+                    type: "button", class: "btn btn-sm",
+                    onClick: async () => {
+                      await api("PATCH", `/api/skills/${encodeURIComponent(sk.id)}`, { pinnedTop: false });
+                      sk.pinnedTop = false;
+                      toast("已收回套件内折叠");
+                      paint();
+                    },
+                  }, "收回套件")
+                : null,
+              el("button", { type: "button", class: "btn btn-sm", onClick: () => openSkillDetailModal(sk) }, "查看"),
+              !sk.builtin && !unit.pinnedFromSuite
+                ? el("button", {
+                    type: "button", class: "btn btn-sm",
+                    onClick: () => openExtensionSubmitModal(ctx, {
+                      channel: "skill",
+                      prefill: {
+                        name: sk.name || sk.id,
+                        slug: sk.id,
+                        repoUrl: /^https?:\/\//i.test(sk.source || "") ? sk.source : "",
+                        description: sk.description || "",
+                        version: sk.version || "",
+                      },
+                    }),
+                  }, "申请收录")
+                : null,
+              !sk.builtin
+                ? el("button", {
+                    type: "button", class: "btn btn-sm btn-danger",
+                    onClick: async () => {
+                      try {
+                        await api("DELETE", `/api/skills/${encodeURIComponent(sk.id)}`);
+                        pulseAnchor(null, "muted");
+                        await loadMarket(false); refreshHub?.();
+                      } catch (e) { toast(e.message); }
+                    },
+                  }, "删除")
+                : null
+            )
+          )
+        ));
+        return;
+      }
+
+      if (unit.kind === "suite_router" || unit.kind === "suite_collection") {
+        const isRouter = unit.kind === "suite_router";
+        const entry = isRouter ? unit.entry : null;
+        const allMembers = isRouter ? [entry, ...unit.children] : unit.children;
+        const allEnabled = allMembers.some((m) => m.enabled !== false);
+        const childMatchedSearch = Boolean(q && unit.children.some(matchesInstalled));
+        const isExpanded = expandedSuites.has(unit.suiteId) || childMatchedSearch;
+
+        const chkId = `hub-suite-en-${unit.suiteId}`;
+        const chk = el("input", { id: chkId, type: "checkbox", checked: allEnabled });
+        chk.addEventListener("change", async () => {
+          try {
+            const res = await api("PATCH", `/api/skills/suites/${encodeURIComponent(unit.suiteId)}`, { enabled: chk.checked });
+            if (Array.isArray(res?.items)) installedSkills = res.items;
+            pulseAnchor();
+            paint();
+          } catch (e) { chk.checked = !chk.checked; toast(e.message); }
+        });
+
+        grid.appendChild(el("article", { class: "pm-card sk-suite-card" + (isExpanded ? " is-expanded" : "") },
+          el("div", { class: "pm-card-top" },
+            el("div", { class: "pm-logo", style: { fontSize: "18px" } }, isRouter ? "🎯" : "📦"),
+            el("div", { class: "pm-card-who" },
+              el("div", { class: "pm-card-name" }, el("strong", null, isRouter ? (entry.name || unit.suiteName) : unit.suiteName)),
+              el("div", { class: "pm-card-by" },
+                isRouter ? el("span", { class: "mono" }, `/${entry.id}`) : null,
+                el("span", { class: "pm-chip soft" }, isRouter ? "总入口套件" : "技能工具集")
+              )
+            ),
+            el("label", { for: chkId, class: "pm-toggle-inline", title: "联动整套启停（展开后仍可单独调整子技能）" }, chk, "整套启用")
+          ),
+          el("p", { class: "pm-card-desc" },
+            isRouter
+              ? (entry.description || `总入口技能，下含 ${unit.children.length} 个可按需展开的子技能`)
+              : `包含 ${unit.children.length} 个平行技能：${unit.children.slice(0, 4).map((c) => c.name || c.id).join("、")}${unit.children.length > 4 ? "…" : ""}`
+          ),
+          el("div", { class: "pm-card-meta", style: { justifyContent: "space-between" } },
+            el("button", {
+              type: "button",
+              class: "sk-suite-badge" + (isExpanded ? " is-open" : ""),
+              onClick: () => {
+                if (expandedSuites.has(unit.suiteId)) expandedSuites.delete(unit.suiteId);
+                else expandedSuites.add(unit.suiteId);
+                paint();
+              },
+            }, isExpanded ? `收起 ${unit.children.length} 个子技能 ▴` : `包含 ${unit.children.length} 个子技能 ▾`),
+            el("div", { class: "row", style: { gap: "6px" } },
+              isRouter ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openSkillDetailModal(entry) }, "查看入口") : null
+            )
+          )
+        ));
+
+        if (isExpanded) {
+          grid.appendChild(renderSubDrawer(unit.suiteId, unit.suiteName, unit.children));
+        }
+      }
     });
     bodyHost.appendChild(grid);
   };

@@ -771,9 +771,12 @@ export function openHarnessSkillImportModal({ onImported, onClose } = {}) {
       const res = await api("POST", "/api/skills/import-local", { items });
       const okN = (res.imported || []).length;
       const failN = (res.failed || []).length;
+      const grpN = (res.groupedSuites || []).length;
       selectedDirs.clear();
       if (failN > 0) {
         toast(`已导入 ${okN} 个 Skill，${failN} 个失败：${res.failed[0]?.error || ""}`);
+      } else if (grpN > 0) {
+        toast(`已导入 ${okN} 个 Skill，并自动折叠归组为 ${grpN} 个套件（可随时按需展开）`);
       } else {
         toast(`已导入 ${okN} 个 Skill，可在聊天、文章和插件中直接调用`);
       }
@@ -808,7 +811,87 @@ export function openHarnessSkillImportModal({ onImported, onClose } = {}) {
 }
 
 /**
- * Shared searchable Skill picker modal (used by Article AI Edit Bar & reusable anywhere).
+ * Groups flat skills into top-level display units:
+ * - standalone skills (including pinned sub-skills promoted to top level)
+ * - suite_router: one entry skill + collapsible child sub-skills
+ * - suite_collection: peer skills grouped in a collapsible folder
+ */
+export function groupSkillsForDisplay(skillsList) {
+  const list = Array.isArray(skillsList) ? skillsList : [];
+  const suiteMap = new Map(); // suiteId -> { suiteId, suiteName, suiteKind, entry, children }
+  const standalones = [];
+
+  for (const sk of list) {
+    if (!sk) continue;
+    const sid = String(sk.suiteId || "").trim();
+    const role = String(sk.role || "standalone").trim();
+    if (!sid || role === "standalone") {
+      standalones.push({ kind: "standalone", skill: sk });
+      continue;
+    }
+    let grp = suiteMap.get(sid);
+    if (!grp) {
+      grp = {
+        suiteId: sid,
+        suiteName: sk.suiteName || sid,
+        suiteKind: sk.suiteKind || "collection",
+        entry: null,
+        children: [],
+      };
+      suiteMap.set(sid, grp);
+    }
+    if (sk.suiteName && (!grp.suiteName || grp.suiteName === sid)) {
+      grp.suiteName = sk.suiteName;
+    }
+    if (role === "entry" && !grp.entry) {
+      grp.entry = sk;
+      grp.suiteKind = "router";
+    } else {
+      grp.children.push(sk);
+      if (sk.pinnedTop) {
+        standalones.push({ kind: "standalone", skill: sk, pinnedFromSuite: grp.suiteName || sid });
+      }
+    }
+  }
+
+  const out = [];
+  // Keep builtin standalone skills first
+  for (const item of standalones) {
+    if (item.skill?.builtin) out.push(item);
+  }
+  for (const grp of suiteMap.values()) {
+    grp.children.sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
+    if (grp.entry && grp.children.length > 0) {
+      out.push({
+        kind: "suite_router",
+        suiteId: grp.suiteId,
+        suiteName: grp.suiteName || grp.entry.name || grp.suiteId,
+        entry: grp.entry,
+        children: grp.children,
+      });
+    } else if (grp.entry && grp.children.length === 0) {
+      out.push({ kind: "standalone", skill: grp.entry });
+    } else if (grp.children.length === 1) {
+      out.push({ kind: "standalone", skill: grp.children[0] });
+    } else if (grp.children.length > 1) {
+      out.push({
+        kind: "suite_collection",
+        suiteId: grp.suiteId,
+        suiteName: grp.suiteName || grp.suiteId,
+        children: grp.children,
+      });
+    }
+  }
+  for (const item of standalones) {
+    if (!item.skill?.builtin) out.push(item);
+  }
+  return out;
+}
+
+/**
+ * Shared searchable Skill picker modal (used by Article, Canvas, Viral, Novel Rewrite).
+ * Shows top-level standalone & suite entries by default; expands sub-skills on demand
+ * or automatically when searching (#847).
  */
 export async function openSharedSkillPickerModal({
   title = "选择 Skill",
@@ -819,6 +902,7 @@ export async function openSharedSkillPickerModal({
 } = {}) {
   let skillsList = [];
   const chosen = new Set(selectedIds);
+  const expandedSuites = new Set();
 
   const reload = async () => {
     const res = await api("GET", "/api/skills").catch(() => ({ items: [] }));
@@ -839,24 +923,165 @@ export async function openSharedSkillPickerModal({
   };
   await reload();
 
+  // Auto-expand any suite that already has a pre-selected child sub-skill
+  for (const sk of skillsList) {
+    if (sk.suiteId && sk.role === "sub" && chosen.has(sk.id)) {
+      expandedSuites.add(sk.suiteId);
+    }
+  }
+
   const searchIn = el("input", {
     type: "search",
     class: "input",
-    placeholder: "筛选已安装 Skill 名称、ID 或简介…",
+    placeholder: "搜索 Skill（支持直接搜到折叠的子技能）…",
     "aria-label": "筛选 Skill",
   });
   const countLabel = el("div", { class: "muted", style: { fontSize: "12px" } });
   const listWrap = el("div", { class: "sk-discover-list" });
 
+  const matchesQuery = (sk, q) =>
+    !q || `${sk.name || ""} ${sk.id || ""} ${sk.description || ""} ${sk.suiteName || ""}`.toLowerCase().includes(q);
+
+  const renderPickRow = (sk, { isSub = false, suiteLabel = "", extraRight = null } = {}) => {
+    const isSel = chosen.has(sk.id);
+    const srcLabel = !isSub ? formatSkillSourceLabel(sk) : "";
+    return el("div", {
+      class: "sk-pick-item" + (isSel ? " is-selected" : "") + (isSub ? " is-sub" : ""),
+      "data-skill-id": sk.id,
+      role: "button",
+      tabIndex: 0,
+      onClick: () => {
+        if (chosen.has(sk.id)) chosen.delete(sk.id);
+        else chosen.add(sk.id);
+        onChange?.(Array.from(chosen), skillsList);
+        renderList();
+      },
+      onKeydown: (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          if (chosen.has(sk.id)) chosen.delete(sk.id);
+          else chosen.add(sk.id);
+          onChange?.(Array.from(chosen), skillsList);
+          renderList();
+        }
+      },
+    },
+      el("div", { class: "sk-pick-main" },
+        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+          suiteLabel ? el("span", { class: "sk-pick-crumb" }, `${suiteLabel} ›`) : null,
+          el("strong", { style: { fontSize: isSub ? "12.5px" : "13px" } }, sk.name || sk.id),
+          el("span", { class: "muted mono", style: { fontSize: "11px" } }, `/${sk.id}`),
+          srcLabel ? el("span", { class: "badge" + (sk.builtin ? " badge-accent" : "") }, srcLabel) : null
+        ),
+        el("span", { class: "sk-discover-desc muted" }, sk.description || "无简介")
+      ),
+      el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexShrink: 0 } },
+        extraRight,
+        el("span", { class: "sk-pick-check" }, isSel ? "✓ 已选" : "选择")
+      )
+    );
+  };
+
   const renderList = () => {
     clear(listWrap);
     const q = searchIn.value.trim().toLowerCase();
-    const filtered = skillsList.filter((sk) =>
-      !q || `${sk.name} ${sk.id} ${sk.description || ""}`.toLowerCase().includes(q)
-    );
-    countLabel.textContent = `已选 ${chosen.size} 项 · 共 ${filtered.length} 个可用 Skill`;
+    const grouped = groupSkillsForDisplay(skillsList);
 
-    if (!filtered.length) {
+    let visibleCount = 0;
+    const nodes = [];
+
+    for (const unit of grouped) {
+      if (unit.kind === "standalone") {
+        if (!matchesQuery(unit.skill, q)) continue;
+        visibleCount++;
+        nodes.push(renderPickRow(unit.skill, {
+          suiteLabel: unit.pinnedFromSuite ? `📌 ${unit.pinnedFromSuite}` : "",
+        }));
+        continue;
+      }
+
+      if (unit.kind === "suite_router") {
+        const entryMatches = matchesQuery(unit.entry, q) || (q && unit.suiteName.toLowerCase().includes(q));
+        const matchedChildren = q ? unit.children.filter((c) => matchesQuery(c, q)) : unit.children;
+        if (q && !entryMatches && !matchedChildren.length) continue;
+
+        const isOpen = Boolean((q && matchedChildren.length > 0) || expandedSuites.has(unit.suiteId));
+        const selectedSubCnt = unit.children.filter((c) => chosen.has(c.id)).length;
+        const toggleBtn = el("button", {
+          type: "button",
+          class: "sk-pick-subtoggle" + (isOpen ? " is-open" : "") + (selectedSubCnt > 0 ? " has-sel" : ""),
+          title: isOpen ? "收起子技能列表" : "展开按需选择具体子技能",
+          onClick: (e) => {
+            e.stopPropagation();
+            if (expandedSuites.has(unit.suiteId)) expandedSuites.delete(unit.suiteId);
+            else expandedSuites.add(unit.suiteId);
+            renderList();
+          },
+        },
+          selectedSubCnt > 0
+            ? `${unit.children.length} 子技能(已选${selectedSubCnt}) ${isOpen ? "▾" : "▸"}`
+            : `${unit.children.length} 个子技能 ${isOpen ? "▾" : "▸"}`
+        );
+
+        visibleCount++;
+        const suiteWrap = el("div", { class: "sk-pick-suite-wrap" },
+          renderPickRow(unit.entry, { extraRight: toggleBtn })
+        );
+        if (isOpen) {
+          const listToShow = q && !entryMatches ? matchedChildren : unit.children;
+          const subBox = el("div", { class: "sk-pick-sublist" },
+            ...listToShow.map((ch) => renderPickRow(ch, { isSub: true, suiteLabel: q ? unit.suiteName : "" }))
+          );
+          suiteWrap.appendChild(subBox);
+        }
+        nodes.push(suiteWrap);
+        continue;
+      }
+
+      if (unit.kind === "suite_collection") {
+        const suiteMatches = q && unit.suiteName.toLowerCase().includes(q);
+        const matchedChildren = q ? unit.children.filter((c) => matchesQuery(c, q)) : unit.children;
+        if (q && !suiteMatches && !matchedChildren.length) continue;
+
+        const isOpen = Boolean((q && matchedChildren.length > 0) || expandedSuites.has(unit.suiteId));
+        const selectedSubCnt = unit.children.filter((c) => chosen.has(c.id)).length;
+        visibleCount++;
+        const headBtn = el("button", {
+          type: "button",
+          class: "sk-pick-item sk-pick-collection-head" + (isOpen ? " is-open" : ""),
+          onClick: () => {
+            if (expandedSuites.has(unit.suiteId)) expandedSuites.delete(unit.suiteId);
+            else expandedSuites.add(unit.suiteId);
+            renderList();
+          },
+        },
+          el("div", { class: "sk-pick-main" },
+            el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+              el("strong", { style: { fontSize: "13px" } }, `📦 ${unit.suiteName}`),
+              el("span", { class: "badge" }, `${unit.children.length} 个技能`),
+              selectedSubCnt > 0 ? el("span", { class: "badge badge-accent" }, `已选 ${selectedSubCnt}`) : null
+            ),
+            el("span", { class: "sk-discover-desc muted" }, "点击展开按需选择工具集内的具体 Skill")
+          ),
+          el("span", { class: "sk-pick-check" }, isOpen ? "收起 ▾" : "展开 ▸")
+        );
+        const suiteWrap = el("div", { class: "sk-pick-suite-wrap" }, headBtn);
+        if (isOpen) {
+          const listToShow = q && !suiteMatches ? matchedChildren : unit.children;
+          suiteWrap.appendChild(el("div", { class: "sk-pick-sublist" },
+            ...listToShow.map((ch) => renderPickRow(ch, { isSub: true, suiteLabel: q ? unit.suiteName : "" }))
+          ));
+        }
+        nodes.push(suiteWrap);
+      }
+    }
+
+    const totalRaw = skillsList.length;
+    countLabel.textContent = q
+      ? `已选 ${chosen.size} 项 · 命中 ${visibleCount} 组（共 ${totalRaw} 个 Skill）`
+      : `已选 ${chosen.size} 项 · ${visibleCount} 个顶层入口（共 ${totalRaw} 个 Skill，套件子项已折叠）`;
+
+    if (!nodes.length) {
       listWrap.appendChild(el("div", { class: "sk-discover-empty muted" },
         skillsList.length === 0
           ? "暂无已安装 Skill，点击下方「从本机 AI 客户端导入」即可一键引入。"
@@ -864,33 +1089,7 @@ export async function openSharedSkillPickerModal({
       ));
       return;
     }
-
-    filtered.forEach((sk) => {
-      const isSel = chosen.has(sk.id);
-      const srcLabel = formatSkillSourceLabel(sk);
-      const row = el("button", {
-        type: "button",
-        class: "sk-pick-item" + (isSel ? " is-selected" : ""),
-        "data-skill-id": sk.id,
-        onClick: () => {
-          if (chosen.has(sk.id)) chosen.delete(sk.id);
-          else chosen.add(sk.id);
-          onChange?.(Array.from(chosen), skillsList);
-          renderList();
-        },
-      },
-        el("div", { class: "sk-pick-main" },
-          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-            el("strong", { style: { fontSize: "13px" } }, sk.name || sk.id),
-            el("span", { class: "muted mono", style: { fontSize: "11px" } }, `/${sk.id}`),
-            srcLabel ? el("span", { class: "badge" + (sk.builtin ? " badge-accent" : "") }, srcLabel) : null
-          ),
-          el("span", { class: "sk-discover-desc muted" }, sk.description || "无简介")
-        ),
-        el("span", { class: "sk-pick-check" }, isSel ? "✓ 已选" : "选择")
-      );
-      listWrap.appendChild(row);
-    });
+    listWrap.append(...nodes);
   };
 
   searchIn.addEventListener("input", renderList);
@@ -911,7 +1110,6 @@ export async function openSharedSkillPickerModal({
           onImported: async () => {
             await reload();
             onSkillsUpdated?.(skillsList);
-            // Re-open picker so user can immediately select the newly imported skills!
             openSharedSkillPickerModal({
               title,
               selectedIds: Array.from(chosen),
