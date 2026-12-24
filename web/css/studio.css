@@ -816,9 +816,15 @@ dialog.modal-picker .modal-body {
   gap: 8px;
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
+.make-image-composer:hover {
+  border-color: color-mix(in srgb, var(--ink) 20%, transparent);
+}
 .make-image-composer:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
-  box-shadow: 0 6px 22px rgba(209, 75, 40, 0.08);
+  border-color: color-mix(in srgb, var(--ink) 28%, transparent);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--ink) 5%, transparent),
+    0 4px 12px rgba(31, 28, 24, 0.06),
+    0 12px 28px rgba(31, 28, 24, 0.07);
 }
 .make-image-composer.is-dragover {
   border-color: var(--accent);
@@ -2758,19 +2764,23 @@ dialog.modal-picker .modal-body {
   flex-direction: column;
   gap: 6px;
   padding: 10px 10px 8px 12px;
-  border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ink) 13%, transparent);
   border-radius: 15px;
   background: var(--surface, #fffdf9);
   box-shadow:
-    0 1px 2px rgba(24, 20, 16, 0.04),
-    0 6px 18px rgba(24, 20, 16, 0.05);
-  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+    0 1px 2px rgba(24, 20, 16, 0.03),
+    0 4px 14px rgba(24, 20, 16, 0.04);
+  transition: border-color 0.16s ease, box-shadow 0.18s ease;
+}
+.ic-cop-composer:hover {
+  border-color: color-mix(in srgb, var(--ink) 20%, transparent);
 }
 .ic-cop-composer:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 52%, color-mix(in srgb, var(--ink) 18%, transparent));
+  border-color: color-mix(in srgb, var(--ink) 28%, transparent);
   box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent),
-    0 6px 20px rgba(24, 20, 16, 0.06);
+    0 0 0 3px color-mix(in srgb, var(--ink) 5%, transparent),
+    0 4px 12px rgba(24, 20, 16, 0.06),
+    0 12px 26px rgba(24, 20, 16, 0.07);
 }
 .ic-cop-input {
   width: 100%;
@@ -14644,17 +14654,21 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   padding: 11px 12px 10px 14px;
   border-radius: 16px;
   background: var(--surface, #fffdf9);
-  border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ink) 13%, transparent);
   box-shadow:
-    0 1px 2px rgba(24, 20, 16, 0.04),
-    0 6px 20px rgba(24, 20, 16, 0.05);
-  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+    0 1px 2px rgba(24, 20, 16, 0.03),
+    0 4px 14px rgba(24, 20, 16, 0.04);
+  transition: border-color 0.16s ease, box-shadow 0.18s ease;
+}
+.pc-architect-composer:hover {
+  border-color: color-mix(in srgb, var(--ink) 20%, transparent);
 }
 .pc-architect-composer:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 52%, color-mix(in srgb, var(--ink) 18%, transparent));
+  border-color: color-mix(in srgb, var(--ink) 28%, transparent);
   box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent),
-    0 6px 22px rgba(24, 20, 16, 0.06);
+    0 0 0 3px color-mix(in srgb, var(--ink) 5%, transparent),
+    0 4px 12px rgba(24, 20, 16, 0.06),
+    0 12px 28px rgba(24, 20, 16, 0.07);
 }
 .pc-architect-attach-bar {
   display: flex;
@@ -22241,18 +22255,27 @@ dialog.modal.nsrw-batch-modal { width: min(760px, 92vw); max-width: 92vw; }
   padding-left: 2px;
 }
 .nsrw-composer-card {
-  border-radius: 12px;
-  border: 1px solid var(--line, #d8cbb8);
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--ink, #231f1b) 13%, transparent);
   background: var(--card, #fffdf9);
-  padding: 8px 10px 7px;
-  box-shadow: 0 2px 10px rgba(35, 31, 27, 0.05);
+  padding: 9px 11px 8px;
+  box-shadow:
+    0 1px 2px rgba(35, 31, 27, 0.03),
+    0 4px 14px rgba(35, 31, 27, 0.04);
   display: flex;
   flex-direction: column;
   gap: 6px;
-  transition: border-color 140ms ease;
+  transition: border-color 0.16s ease, box-shadow 0.18s ease;
+}
+.nsrw-composer-card:hover {
+  border-color: color-mix(in srgb, var(--ink, #231f1b) 20%, transparent);
 }
 .nsrw-composer-card:focus-within {
-  border-color: var(--accent, #ba3e27);
+  border-color: color-mix(in srgb, var(--ink, #231f1b) 28%, transparent);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--ink, #231f1b) 5%, transparent),
+    0 4px 12px rgba(35, 31, 27, 0.06),
+    0 10px 24px rgba(35, 31, 27, 0.06);
 }
 .nsrw-prompt-box {
   width: 100%;

@@ -10610,11 +10610,12 @@ dialog.modal.modal-viral-lightbox .modal-inner {
 }
 
 .home-composer:focus-within {
-  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--ink) 28%, transparent);
   background: var(--surface);
   box-shadow:
-    0 0 0 3px var(--accent-soft),
-    var(--home-composer-focus-shadow);
+    0 0 0 3px color-mix(in srgb, var(--ink) 5%, transparent),
+    0 4px 14px rgba(31, 28, 24, 0.06),
+    0 12px 30px rgba(31, 28, 24, 0.08);
 }
 
 .home-composer-field {

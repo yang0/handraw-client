@@ -739,18 +739,24 @@
   padding: 10px 10px 8px 12px;
   border-radius: 16px;
   background: var(--surface, #fffdf9);
-  border: 1px solid color-mix(in srgb, var(--ink, #1f1c18) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ink, #1f1c18) 13%, transparent);
   box-shadow:
-    0 1px 2px rgba(31, 28, 24, 0.04),
-    0 6px 20px rgba(31, 28, 24, 0.05);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    0 1px 2px rgba(31, 28, 24, 0.03),
+    0 4px 14px rgba(31, 28, 24, 0.04);
+  transition: border-color 0.16s ease, box-shadow 0.18s ease, background-color 0.16s ease;
+}
+
+.agp-composer-card:hover {
+  border-color: color-mix(in srgb, var(--ink, #1f1c18) 20%, transparent);
 }
 
 .agp-composer-card:focus-within {
-  border-color: color-mix(in srgb, var(--accent, #b74227) 52%, color-mix(in srgb, var(--ink, #1f1c18) 18%, transparent));
+  border-color: color-mix(in srgb, var(--ink, #1f1c18) 28%, transparent);
+  background: var(--surface, #fffdf9);
   box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--accent, #b74227) 10%, transparent),
-    0 6px 22px rgba(31, 28, 24, 0.06);
+    0 0 0 3px color-mix(in srgb, var(--ink, #1f1c18) 5%, transparent),
+    0 4px 12px rgba(31, 28, 24, 0.06),
+    0 12px 28px rgba(31, 28, 24, 0.07);
 }
 
 .agp-composer-card.is-dragover {
@@ -921,6 +927,13 @@
   line-height: 1.55;
   outline: none;
   box-shadow: none;
+}
+
+.agp-textarea:focus,
+.agp-textarea:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border: 0;
 }
 
 .agp-textarea::placeholder {
