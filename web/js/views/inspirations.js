@@ -26,6 +26,43 @@ const PAGE_SIZE_OPTIONS = [24, 48, 96];
 const PAGE_SIZE_STORAGE_KEY = "handraw_insp_page_size";
 const INSP_BATCH_SIZE = 24;
 
+function isInspirationImageFile(f) {
+  if (!f) return false;
+  const type = String(f.type || "").toLowerCase();
+  if (type.startsWith("image/")) return true;
+  return /\.(png|jpe?g|webp|gif|bmp)$/i.test(String(f.name || ""));
+}
+
+function extractClipboardImageFiles(clipboardData) {
+  const out = [];
+  const items = Array.from(clipboardData?.items || []);
+  for (const it of items) {
+    if (it && it.kind === "file") {
+      const f = it.getAsFile?.();
+      if (isInspirationImageFile(f)) out.push(f);
+    }
+  }
+  if (out.length) return out;
+  const files = Array.from(clipboardData?.files || []);
+  for (const f of files) {
+    if (isInspirationImageFile(f)) out.push(f);
+  }
+  return out;
+}
+
+function extractDraggedImageUrl(dataTransfer) {
+  if (!dataTransfer) return "";
+  const uriList = String(dataTransfer.getData("text/uri-list") || "").trim();
+  if (uriList) {
+    const first = uriList.split(/\r?\n/).map((s) => s.trim()).find((s) => s && !s.startsWith("#"));
+    if (first && /^https?:\/\/\S+/i.test(first)) return first;
+  }
+  const html = String(dataTransfer.getData("text/html") || "");
+  const m = html.match(/<img[^>]+src=["'](https?:\/\/[^"']+)["']/i);
+  if (m && m[1]) return m[1];
+  return "";
+}
+
 function buildInfiniteFeedFooter({
   loadedCount,
   total,
@@ -647,10 +684,8 @@ export async function renderInspirations(root, ctx, params = {}) {
     onClick: () => openClipperSetupModal(latestVaultMeta),
   }, "🧩 Chrome 灵感捕手");
 
-  const collectNewBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm btn-primary",
-    onClick: () => openCreateInspirationModal(ctx, () => {
+  const openCollectModal = (extraMeta = {}) => {
+    openCreateInspirationModal(ctx, () => {
       viewState.userPickedTab = true;
       if (viewState.tab !== "vault") {
         viewState.tab = "vault";
@@ -661,7 +696,15 @@ export async function renderInspirations(root, ctx, params = {}) {
     }, {
       ...latestVaultMeta,
       defaultFolder: (viewState.folder && viewState.folder !== UNGROUPED_FOLDER) ? viewState.folder : "",
-    }),
+      ...extraMeta,
+    });
+  };
+
+  const collectNewBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-primary",
+    title: "点击收集，或直接拖拽图片 / 按 Ctrl+V 粘贴截图快速入库",
+    onClick: () => openCollectModal(),
   }, "＋ 收集新灵感");
 
   const promptPackMarketHeadBtn = el("button", {
@@ -711,7 +754,7 @@ export async function renderInspirations(root, ctx, params = {}) {
     headerActions
   ));
   root.appendChild(el("div", { class: "asset-role-hint" },
-    el("span", null, "💡 跨平台采集参考图、安装开源提示词库与社区配方拆解 · 查找本机每次生图原片历史？"),
+    el("span", null, "💡 支持直接拖拽本地图片或按 Ctrl+V 粘贴截图快速收录 · 查找本机每次生图原片历史？"),
     el("button", {
       type: "button",
       class: "btn-link asset-role-jump",
@@ -719,8 +762,94 @@ export async function renderInspirations(root, ctx, params = {}) {
     }, "前往作品中心 →")
   ));
 
+  const pageDropTitleEl = el("strong", { class: "insp-page-drop-title" }, "松开即可收进「我的灵感库」");
+  const pageDropSubEl = el("span", { class: "insp-page-drop-sub" }, "支持一次拖入多张图片，松手后自动开启 AI 整理与分组");
+  const pageDropOverlay = el("div", { class: "insp-page-drop-overlay hidden", "aria-hidden": "true" },
+    el("div", { class: "insp-page-drop-card" },
+      el("div", { class: "insp-page-drop-ico" }, "🖼"),
+      pageDropTitleEl,
+      pageDropSubEl
+    )
+  );
+  root.appendChild(pageDropOverlay);
+
   const stage = el("div", { class: "col", style: { gap: "14px" } });
   root.appendChild(stage);
+
+  // Page-level Drag & Drop + Ctrl/Cmd+V Paste image collection (#853)
+  let internalDragActive = false;
+  let pageDragDepth = 0;
+  const isAnyModalOpen = () => Boolean(document.querySelector("dialog[open], .modal-backdrop"));
+  const hasExternalDropPayload = (ev) => {
+    if (internalDragActive || isAnyModalOpen()) return false;
+    const types = Array.from(ev.dataTransfer?.types || []);
+    return types.includes("Files") || types.includes("text/uri-list");
+  };
+  const showPageDropOverlay = () => {
+    const curFolder = (viewState.folder && viewState.folder !== UNGROUPED_FOLDER) ? viewState.folder : "";
+    pageDropTitleEl.textContent = curFolder
+      ? `松开即可收进「${curFolder}」分组`
+      : "松开即可收进「我的灵感库」";
+    pageDropOverlay.classList.remove("hidden");
+  };
+  const hidePageDropOverlay = () => {
+    pageDragDepth = 0;
+    pageDropOverlay.classList.add("hidden");
+  };
+
+  root.addEventListener("dragstart", () => { internalDragActive = true; });
+  root.addEventListener("dragend", () => { internalDragActive = false; hidePageDropOverlay(); });
+  root.addEventListener("dragenter", (ev) => {
+    if (!hasExternalDropPayload(ev)) return;
+    ev.preventDefault();
+    pageDragDepth++;
+    showPageDropOverlay();
+  });
+  root.addEventListener("dragover", (ev) => {
+    if (!hasExternalDropPayload(ev)) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
+    if (pageDropOverlay.classList.contains("hidden")) showPageDropOverlay();
+  });
+  root.addEventListener("dragleave", (ev) => {
+    if (pageDropOverlay.classList.contains("hidden")) return;
+    pageDragDepth = Math.max(0, pageDragDepth - 1);
+    if (pageDragDepth === 0 || ev.relatedTarget === null) {
+      hidePageDropOverlay();
+    }
+  });
+  root.addEventListener("drop", (ev) => {
+    if (internalDragActive || isAnyModalOpen()) {
+      hidePageDropOverlay();
+      return;
+    }
+    const hadOverlay = !pageDropOverlay.classList.contains("hidden");
+    const files = Array.from(ev.dataTransfer?.files || []).filter(isInspirationImageFile);
+    const imgUrl = files.length ? "" : extractDraggedImageUrl(ev.dataTransfer);
+    hidePageDropOverlay();
+    if (!files.length && !imgUrl) {
+      if (hadOverlay && (ev.dataTransfer?.files?.length || 0) > 0) {
+        ev.preventDefault();
+        toast("请拖入图片文件（支持 PNG / JPG / WebP / GIF）");
+      }
+      return;
+    }
+    ev.preventDefault();
+    openCollectModal({ initialFiles: files, initialImageUrl: imgUrl });
+  });
+
+  const onPagePaste = (ev) => {
+    if (!root.isConnected) {
+      document.removeEventListener("paste", onPagePaste);
+      return;
+    }
+    if (isAnyModalOpen()) return;
+    const imgFiles = extractClipboardImageFiles(ev.clipboardData);
+    if (!imgFiles.length) return;
+    ev.preventDefault();
+    openCollectModal({ initialFiles: imgFiles });
+  };
+  document.addEventListener("paste", onPagePaste);
 
   let vaultHandle = null;
   let packsHandle = null;
@@ -1006,7 +1135,7 @@ function openCreateInspirationModal(ctx, onCreated, clipMeta = {}) {
     };
 
     const setPickedImage = async (file) => {
-      if (!file || !file.type?.startsWith("image/")) return;
+      if (!isInspirationImageFile(file)) return;
       try {
         entry.imageDataUrl = await readFileAsDataURL(file);
         entry.remoteImageUrl = "";
@@ -1224,7 +1353,7 @@ function openCreateInspirationModal(ctx, onCreated, clipMeta = {}) {
     }, dropEmptyEl, previewWrap, fileIn);
 
     const handleFilesForCard = async (fileList) => {
-      const imgs = Array.from(fileList || []).filter((f) => f && f.type?.startsWith("image/"));
+      const imgs = Array.from(fileList || []).filter(isInspirationImageFile);
       if (!imgs.length) return;
       await setPickedImage(imgs[0]);
       if (imgs.length > 1) {
@@ -1245,6 +1374,7 @@ function openCreateInspirationModal(ctx, onCreated, clipMeta = {}) {
     mediaBox.addEventListener("dragleave", () => mediaBox.classList.remove("is-drag"));
     mediaBox.addEventListener("drop", async (e) => {
       e.preventDefault();
+      e.stopPropagation();
       mediaBox.classList.remove("is-drag");
       if (isSubmitting) return;
       setActiveEntry(entry.id);
@@ -1341,7 +1471,7 @@ function openCreateInspirationModal(ctx, onCreated, clipMeta = {}) {
       )
     );
 
-    entry.els = { card, rawTextIn, idxBadge, removeCardBtn, renderStatus, setPickedImage };
+    entry.els = { card, rawTextIn, idxBadge, removeCardBtn, renderStatus, setPickedImage, runFetchUrl };
     return entry;
   };
 
@@ -1359,7 +1489,7 @@ function openCreateInspirationModal(ctx, onCreated, clipMeta = {}) {
   };
 
   const appendImageFiles = async (files) => {
-    const imgs = Array.from(files || []).filter((f) => f && f.type?.startsWith("image/"));
+    const imgs = Array.from(files || []).filter(isInspirationImageFile);
     if (!imgs.length) return;
     let lastEntry = null;
     for (const f of imgs) {
@@ -1379,8 +1509,13 @@ function openCreateInspirationModal(ctx, onCreated, clipMeta = {}) {
     syncSubmitState();
   };
 
-  // Seed initial card
-  appendEntry({ focus: true });
+  // Seed initial card and pre-load any page-level dropped/pasted images (#853)
+  const firstSeed = appendEntry({ focus: !(clipMeta.initialFiles?.length || clipMeta.initialImageUrl) });
+  if (Array.isArray(clipMeta.initialFiles) && clipMeta.initialFiles.length > 0) {
+    void appendImageFiles(clipMeta.initialFiles);
+  } else if (clipMeta.initialImageUrl) {
+    void firstSeed?.els?.runFetchUrl?.(clipMeta.initialImageUrl, { clearRawIfBare: true });
+  }
 
   batchFileIn.addEventListener("change", async () => {
     if (batchFileIn.files?.length) {
@@ -1392,14 +1527,7 @@ function openCreateInspirationModal(ctx, onCreated, clipMeta = {}) {
   // Smart Ctrl+V paste: fills active card if it has no image yet, or auto-appends a new card when active card already has an image!
   const onPaste = async (e) => {
     if (isSubmitting) return;
-    const items = Array.from(e.clipboardData?.items || []);
-    const imgFiles = [];
-    for (const it of items) {
-      if (it.type?.startsWith("image/")) {
-        const f = it.getAsFile();
-        if (f) imgFiles.push(f);
-      }
-    }
+    const imgFiles = extractClipboardImageFiles(e.clipboardData);
     if (!imgFiles.length) return;
     e.preventDefault();
 
@@ -1467,6 +1595,34 @@ function openCreateInspirationModal(ctx, onCreated, clipMeta = {}) {
     toolbarRow,
     optionsRow
   );
+
+  let modalDragDepth = 0;
+  body.addEventListener("dragenter", (e) => {
+    if (isSubmitting) return;
+    if (!Array.from(e.dataTransfer?.types || []).includes("Files")) return;
+    e.preventDefault();
+    modalDragDepth++;
+    body.classList.add("is-dragover");
+  });
+  body.addEventListener("dragover", (e) => {
+    if (isSubmitting) return;
+    if (!Array.from(e.dataTransfer?.types || []).includes("Files")) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  });
+  body.addEventListener("dragleave", () => {
+    modalDragDepth = Math.max(0, modalDragDepth - 1);
+    if (modalDragDepth === 0) body.classList.remove("is-dragover");
+  });
+  body.addEventListener("drop", async (e) => {
+    modalDragDepth = 0;
+    body.classList.remove("is-dragover");
+    if (isSubmitting) return;
+    const imgs = Array.from(e.dataTransfer?.files || []).filter(isInspirationImageFile);
+    if (!imgs.length) return;
+    e.preventDefault();
+    await appendImageFiles(imgs);
+  });
 
   const setFormLocked = (locked) => {
     isSubmitting = locked;

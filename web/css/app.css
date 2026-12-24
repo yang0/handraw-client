@@ -4166,8 +4166,54 @@ dialog::backdrop {
   color: var(--ink-muted);
 }
 .insp-q-drop-empty.hidden,
-.insp-q-thumb-wrap.hidden {
+.insp-q-thumb-wrap.hidden,
+.insp-page-drop-overlay.hidden {
   display: none !important;
+}
+.insp-page-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: color-mix(in srgb, var(--paper, #faf6ee) 78%, transparent);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  pointer-events: none;
+}
+.insp-page-drop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 40px;
+  border-radius: 20px;
+  border: 2px dashed color-mix(in srgb, var(--ink, #1f1c18) 32%, transparent);
+  background: var(--surface, #fffdf9);
+  box-shadow: 0 12px 36px rgba(31, 28, 24, 0.12);
+  text-align: center;
+  max-width: 420px;
+}
+.insp-page-drop-ico {
+  font-size: 32px;
+  line-height: 1;
+}
+.insp-page-drop-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink, #1f1c18);
+}
+.insp-page-drop-sub {
+  font-size: 12.5px;
+  color: var(--ink-muted, #6f665c);
+  line-height: 1.5;
+}
+.insp-create-form.is-dragover {
+  outline: 2px dashed color-mix(in srgb, var(--ink, #1f1c18) 30%, transparent);
+  outline-offset: 4px;
+  border-radius: 12px;
 }
 .insp-q-drop-ico {
   font-size: 20px;
