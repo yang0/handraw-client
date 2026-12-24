@@ -14,6 +14,7 @@ import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.
 import { XHS_BATCH_NODE_ENTRIES, createXhsBatchController, normalizeXhsBatchNode } from "./canvas-xhs-batch.js";
 import { computeNovelTextSig, NOVEL_PROMO_NODE_ENTRIES, createNovelPromoController, normalizeNovelPromoNode } from "./canvas-novel-promo.js";
 import { createCanvasArchitectController } from "./canvas-architect.js";
+import { createAgentPanel } from "../agent-panel.js";
 import { ADVANCED_TEMPLATE_IDS, savePresetHabits } from "./canvas-presets.js";
 import { openCanvasTableImportModal } from "./canvas-table-import.js";
 import { openCanvasDirectTableImportModal } from "./canvas-table-direct-import.js";
@@ -2457,14 +2458,19 @@ export async function renderCanvas(host, ctx, params = {}) {
   const assistantBtn = el("button", {
     type: "button",
     class: "pc-ghost-btn pc-ai-btn",
-    title: "唤起 AI 工作流共创与无损整改向导（支持为当前画布补接节点、修改连线与参数）",
+    title: "打开或收起右侧「画布 AI 架构师」对话面板（支持流式共创、无损整改、历史会话与 Skill/MCP）",
     onClick: () => {
       if (state.onboardingActive && state.graph?.nodes?.length > 0) {
         state.onboardingActive = false;
         renderWorkspace();
         return;
       }
-      canvasArchitect.openOnboardingDialog({ fresh: false });
+      if (!(state.graph?.nodes?.length > 0)) {
+        canvasArchitect.openOnboardingDialog({ fresh: true });
+        return;
+      }
+      state.activePanel = state.activePanel === "assistant" ? "" : "assistant";
+      renderDrawer();
     },
   }, pcIcon("sparkles", 14), el("span", null, "AI 改流程"));
 
@@ -3675,6 +3681,83 @@ export async function renderCanvas(host, ctx, params = {}) {
     recordEdit: (...args) => recordEdit(...args),
     renderWorkspace: () => renderWorkspace(),
     updateStatusAndSummaries: () => updateStatusAndSummaries(),
+  });
+
+  const canvasAgentPanel = createAgentPanel({
+    scope: "canvas",
+    profile: "canvas_architect",
+    title: "✨ 画布 AI 架构师",
+    subtitle: "流式共创与无损整改 · 共享通用 Agent 内核",
+    scene: "canvas",
+    defaultToolMode: "workspace-write",
+    allowSkills: true,
+    placeholder: "描述你想怎么修改当前流程、补接角色定妆/文案节点，或新建一套工作流…",
+    quickPrompts: [
+      "帮我检查当前画布有没有缺节点、漏连线或角色定妆问题",
+      "在当前流程里无损补接一个「文案生成」节点并连好线",
+      "推荐 3 个适合治愈手绘小红书的真实画风和图型编号",
+      "帮我新建一套 4 页职场干货小红书图文工作流",
+    ],
+    getRefId: () => state.docId || "",
+    getContext: () => ({
+      existingGraph: {
+        docId: state.docId || "",
+        name: state.name || "",
+        nodes: state.graph?.nodes || [],
+        edges: state.graph?.edges || [],
+      },
+    }),
+    onClose: () => {
+      state.activePanel = "";
+      renderDrawer();
+    },
+    renderArtifactCard: (art) => {
+      if (art?.type !== "canvas_proposal") return null;
+      const out = art.data || {};
+      const prop = out.proposal || out;
+      if (!prop || !Array.isArray(prop.nodes) || !prop.nodes.length) return null;
+      const preview = Array.isArray(prop.nodePreview) ? prop.nodePreview : [];
+      const applyBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm btn-primary",
+        onClick: async () => {
+          applyBtn.disabled = true;
+          applyBtn.textContent = "应用中…";
+          try {
+            await canvasArchitect.materializeProposal(prop);
+            state.activePanel = "";
+            renderDrawer();
+          } catch (e) {
+            toast(e?.message || "应用画布方案失败");
+            applyBtn.disabled = false;
+            applyBtn.textContent = prop.isRefactor ? "✨ 一键无损应用到画布" : "✨ 一键创建工作流";
+          }
+        },
+      }, prop.isRefactor ? "✨ 一键无损应用到画布" : `✨ 一键创建工作流（${prop.nodes.length} 个节点）`);
+
+      return el("div", { class: "agp-artifact-card" },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+          el("strong", null, `📐 ${prop.title || art.title || "画布工作流提案"}`),
+          el("span", { class: "badge badge-accent" }, prop.isRefactor ? "无损整改" : `${prop.nodes.length} 节点`)
+        ),
+        prop.summary ? el("span", { class: "muted", style: { fontSize: "12px", lineHeight: "1.45" } }, prop.summary) : null,
+        preview.length
+          ? el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } },
+              ...preview.slice(0, 8).map((np) => el("span", { class: "badge" },
+                (np.diffStatus === "added" ? "+ " : np.diffStatus === "updated" ? "↻ " : "") + (np.label || np.type)
+              ))
+            )
+          : null,
+        el("div", { class: "row", style: { justifyContent: "flex-end", gap: "6px", marginTop: "2px" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => canvasArchitect.openOnboardingDialog({ fresh: false }),
+          }, "🧩 打开向导"),
+          applyBtn
+        )
+      );
+    },
   });
 
   root.appendChild(el("div", { class: "pc-stage" }, headerBar, recoverableBanner, workspaceArea));
@@ -8459,6 +8542,9 @@ export async function renderCanvas(host, ctx, params = {}) {
     assistantBtn.classList.toggle("is-active", Boolean(state.onboardingActive && state.graph?.nodes?.length > 0) || state.activePanel === "assistant");
     resultsBtn.classList.toggle("is-active", isBatchOpen);
     resultsBtn.setAttribute("aria-expanded", String(isBatchOpen));
+    if (state.activePanel !== "assistant") {
+      canvasAgentPanel.unmount();
+    }
     syncDrawerTabs();
     clear(drawerBody);
 
@@ -8468,10 +8554,10 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
 
     if (state.activePanel === "assistant") {
-      // Unified into non-destructive canvas-architect (#645); never wipe existing graph via legacy /api/canvas/assistant.
-      state.activePanel = "";
-      renderDrawer();
-      canvasArchitect.openOnboardingDialog({ fresh: !(state.graph?.nodes?.length > 0) });
+      drawerTitle.textContent = "✨ 画布 AI 架构师";
+      const host = el("div", { style: { height: "100%", minHeight: "420px", display: "flex", flexDirection: "column" } });
+      drawerBody.appendChild(host);
+      void canvasAgentPanel.mount(host);
       return;
     }
 

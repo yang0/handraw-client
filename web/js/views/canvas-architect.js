@@ -2666,5 +2666,6 @@ export function createCanvasArchitectController({
       renderWorkspace();
       paint({ focusInput: true });
     },
+    materializeProposal: (proposal) => materializeProposal(proposal),
   };
 }

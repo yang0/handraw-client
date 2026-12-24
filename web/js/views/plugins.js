@@ -1,4 +1,5 @@
 import { api, bindIntentPrefetch, canSoftRefreshView, clear, closeModal, el, getCachedApi, inkFeedback, onEvent, openURL, prefetchApi, pulseAnchor, showModal, toast } from "../api.js";
+import { createAgentPanel } from "../agent-panel.js";
 import { fallbackPluginIcon } from "../plugin-icons.js";
 import {
   mirrorTag,
@@ -24,7 +25,11 @@ const state = {
   busyIds: new Set(),
   installProgress: new Map(), // pluginName -> { stage, message, percent, mirror, startedAt, canceling }
   lastCheck: null, // { at, outdatedCount, plugins: [] }
+  agentOpen: false,
 };
+
+let pluginsAgentPanel = null;
+let pluginsAgentHostCtx = { root: null, ctx: null, communityCount: 0, skillsCount: 0 };
 
 function formatElapsedShort(startedAt) {
   if (!startedAt) return "";
@@ -218,14 +223,85 @@ export async function renderPlugins(root, ctx, params = {}) {
     },
   }, "🧩 推荐 / 提交插件");
 
-  // Minimal single-row header: 4 category tabs on left, submit + mirror switch on far right.
+  const agentToggleBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm" + (state.agentOpen ? " btn-primary" : ""),
+    title: "打开插件与 Skill 智能帮手（查用法、排查报错、管理配置）",
+    onClick: () => {
+      state.agentOpen = !state.agentOpen;
+      renderPlugins(root, ctx);
+    },
+  }, state.agentOpen ? "🤖 收起帮手" : "🤖 插件帮手");
+
+  // Minimal single-row header: 4 category tabs on left, helper + submit + mirror switch on far right.
   root.appendChild(el("div", { class: "pm-hub-bar" },
     tabBar,
-    el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } }, submitExtBtn, mirrorSwitch)
+    el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } }, agentToggleBtn, submitExtBtn, mirrorSwitch)
   ));
 
-  const stage = el("div", { class: "col", style: { gap: "12px" } });
-  root.appendChild(stage);
+  const stage = el("div", { class: "col", style: { gap: "12px", minWidth: "0" } });
+  pluginsAgentHostCtx = { root, ctx, communityCount: community.length, skillsCount: skillsList.length };
+  if (state.agentOpen) {
+    const drawerHost = el("aside", { class: "pm-agent-drawer", "aria-label": "插件与 Skill 智能帮手" });
+    root.appendChild(el("div", { class: "pm-with-agent" }, stage, drawerHost));
+    if (!pluginsAgentPanel) {
+      pluginsAgentPanel = createAgentPanel({
+        scope: "plugins",
+        profile: "plugins_helper",
+        title: "🤖 插件与 Skill 帮手",
+        subtitle: "查插件用法 · 排障诊断 · 套件管理",
+        defaultToolMode: "workspace-write",
+        allowSkills: true,
+        placeholder: "问我任何插件用法、安装报错、Skill 整理或 MCP 配置问题…",
+        quickPrompts: [
+          "帮我检查当前插件运行环境和近期日志，看看有没有报错或缺失依赖",
+          "列出我现在装了哪些插件、Skill 和 MCP，分别适合在什么场景用",
+          "怎么用「智能安装」安装一个非规范的 GitHub Skill 仓库？",
+          "Chrome 灵感捕手连不上或小红书抓不到数据怎么排查？",
+        ],
+        getContext: () => ({
+          activeTab: state.tab,
+          installedPluginCount: pluginsAgentHostCtx.communityCount,
+          installedSkillCount: pluginsAgentHostCtx.skillsCount,
+        }),
+        onClose: () => {
+          state.agentOpen = false;
+          if (pluginsAgentHostCtx.root) renderPlugins(pluginsAgentHostCtx.root, pluginsAgentHostCtx.ctx);
+        },
+        renderArtifactCard: (art) => {
+          if (art?.type !== "plugin_action_card") return null;
+          const d = art.data || {};
+          return el("div", { class: "agp-artifact-card" },
+            el("strong", null, art.title || d.label || "快捷操作"),
+            art.summary ? el("span", { class: "muted", style: { fontSize: "12px" } }, art.summary) : null,
+            el("div", { class: "row", style: { justifyContent: "flex-end" } },
+              el("button", {
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                onClick: () => {
+                  if (d.action === "switch_tab" && VALID_TABS.has(d.tab)) {
+                    state.tab = d.tab;
+                    if (pluginsAgentHostCtx.root) renderPlugins(pluginsAgentHostCtx.root, pluginsAgentHostCtx.ctx);
+                  } else if (d.action === "refresh_plugins") {
+                    if (pluginsAgentHostCtx.root) renderPlugins(pluginsAgentHostCtx.root, pluginsAgentHostCtx.ctx);
+                  } else if (d.action === "open_settings_mcp") {
+                    pluginsAgentHostCtx.ctx?.go?.("settings", { tab: "mcp" });
+                  } else if (d.action === "open_smart_skill_install" || d.action === "open_skill_organize") {
+                    state.tab = "skills";
+                    if (pluginsAgentHostCtx.root) renderPlugins(pluginsAgentHostCtx.root, pluginsAgentHostCtx.ctx);
+                    toast("已切换到 Skills 栏目，点击顶部「✨ 智能安装」或「🗂 AI 整理」即可操作");
+                  }
+                },
+              }, d.label || "立即前往")
+            )
+          );
+        },
+      });
+    }
+    void pluginsAgentPanel.mount(drawerHost);
+  } else {
+    root.appendChild(stage);
+  }
 
   // Warm update status in background once if installed plugins exist and no check snapshot yet.
   if (community.length > 0 && !state.lastCheck) {

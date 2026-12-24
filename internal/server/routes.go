@@ -112,6 +112,15 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/asset-kits/{id}/batch-design/stop", s.h(s.assetKitBatchDesignStop))
 	m.HandleFunc("POST /api/asset-kits/{id}/characters/{charId}/rescan", s.h(s.assetKitRescanCharacter))
 
+	// universal agent core (#849)
+	m.HandleFunc("GET /api/agent/profiles", s.h(s.agentProfilesList))
+	m.HandleFunc("POST /api/agent/run", s.h(s.agentRun))
+	m.HandleFunc("POST /api/agent/approval", s.h(s.agentApproval))
+	m.HandleFunc("GET /api/agent/sessions", s.h(s.agentSessionsList))
+	m.HandleFunc("GET /api/agent/sessions/{id}", s.h(s.agentSessionGet))
+	m.HandleFunc("PUT /api/agent/sessions/{id}", s.h(s.agentSessionPut))
+	m.HandleFunc("DELETE /api/agent/sessions/{id}", s.h(s.agentSessionDelete))
+
 	// chat + skills (#58, #60, #69)
 	m.HandleFunc("GET /api/skills", s.h(s.skillList))
 	m.HandleFunc("GET /api/skills/market", s.h(s.skillMarketList))
