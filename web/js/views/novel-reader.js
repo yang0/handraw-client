@@ -252,7 +252,7 @@ export function renderNovelReader(host, {
       ),
       el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
         el("span", { class: "muted", style: { fontSize: "12px" } }, "纸色"),
-        ...[["paper", "暖纸"], ["green", "护眼"], ["dark", "夜读"]].map(([th, lbl]) => el("button", {
+        ...[["paper", "米白"], ["green", "护眼"], ["dark", "夜读"]].map(([th, lbl]) => el("button", {
           type: "button",
           class: "btn btn-sm" + (curPrefs.theme === th ? " btn-primary" : ""),
           onClick: () => updatePrefs({ theme: th }),

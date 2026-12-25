@@ -217,47 +217,10 @@ func sanitizeAssetArchitectDraft(in *assetArchitectDraft, existingKit *AssetKit)
 	}
 	out.Scenes = scenes
 
-	prompts := make([]assetArchitectPrompt, 0, len(out.Prompts))
-	for _, pm := range out.Prompts {
-		pm.Title = strings.TrimSpace(pm.Title)
-		pm.Content = strings.TrimSpace(pm.Content)
-		if pm.Content == "" {
-			continue
-		}
-		pm.Category = NormalizeAssetPromptCategory(pm.Category)
-		if pm.Title == "" {
-			pm.Title = firstNRunes(pm.Content, 20)
-		}
-		if pm.TempID == "" {
-			pm.TempID = fmt.Sprintf("dm_%d", len(prompts)+1)
-		}
-		if pm.Selected == nil {
-			pm.Selected = boolPtr(true)
-		}
-		prompts = append(prompts, pm)
-		if len(prompts) >= 8 {
-			break
-		}
-	}
-	out.Prompts = prompts
-
-	if out.Persona != nil {
-		p := *out.Persona
-		p.Name = strings.TrimSpace(p.Name)
-		p.Niche = strings.TrimSpace(p.Niche)
-		p.Tone = strings.TrimSpace(p.Tone)
-		p.Audience = strings.TrimSpace(p.Audience)
-		p.Taboos = strings.TrimSpace(p.Taboos)
-		p.Builtin = false
-		if p.Name == "" && p.Niche == "" && p.Tone == "" {
-			out.Persona = nil
-		} else {
-			if p.Name == "" {
-				p.Name = out.KitName
-			}
-			out.Persona = &p
-		}
-	}
+	// AI Asset Architect focuses strictly on visual assets (characters/props/scenes);
+	// always drop text-only prompt snippets & persona blocks (#859).
+	out.Prompts = nil
+	out.Persona = nil
 	return &out
 }
 
@@ -341,13 +304,13 @@ func (s *Server) describeImagesForAsset(ctx context.Context, images []string, vi
 
 func buildAssetArchitectSystemPrompt(existingKit *AssetKit, currentDraft *assetArchitectDraft) string {
 	var b strings.Builder
-	b.WriteString(`你是「手绘风」的 AI 资产制作人兼美术总监，帮助创作者用一句话对话和鼠标点选快速构建完整的 IP 资产库（角色、道具、场景、博主口吻与纯文本提示词片段）。
+	b.WriteString(`你是「手绘风」的 AI 资产制作人兼美术总监，帮助创作者用一句话对话和鼠标点选快速构建完整的 IP 视觉资产库（仅包含可出图的角色、道具与场景）。
 
 【输出要求】
 请严格只输出一个合法 JSON 对象（不要输出 Markdown 代码块或任何额外说明），格式如下：
 {
   "status": "ready" 或 "clarify",
-  "reply": "温暖精炼的一段回复（30~80字），告诉用户你拟好了什么，并引导点击右侧画风封面或下方快捷按钮微调",
+  "reply": "温暖精炼的一段回复（30~80字），告诉用户你拟好了什么视觉资产，并引导点击右侧画风封面或下方快捷按钮微调",
   "quickOptions": ["可直接点击的微调/追问选项1（4~12字）", "选项2", "选项3", "选项4"],
   "draft": {
     "mode": "new_kit" 或 "append",
@@ -356,7 +319,6 @@ func buildAssetArchitectSystemPrompt(existingKit *AssetKit, currentDraft *assetA
     "eraSpec": "时代/服制/视觉基调（如：现代都市温暖日常、架空明制古风）",
     "genre": "题材（如：情侣日常、咖啡干货、古风漫剧）",
     "suggestedStyles": ["画风风格关键词1", "关键词2"],
-    "persona": { "name": "博主名", "niche": "领域定位", "tone": "口吻", "audience": "受众", "taboos": "避雷" },
     "characters": [
       {
         "tempId": "dc_1",
@@ -375,17 +337,14 @@ func buildAssetArchitectSystemPrompt(existingKit *AssetKit, currentDraft *assetA
     ],
     "scenes": [
       { "tempId": "ds_1", "name": "场景名", "description": "40~70字空间结构、陈设、光影色调（纯无人空镜，严禁出现人物）", "ratio": "16:9" }
-    ],
-    "prompts": [
-      { "tempId": "dm_1", "category": "world|style_note|negative|storyboard|copy", "title": "标题", "content": "纯文本模板，支持 {{角色名}}、{{主题}} 变量" }
     ]
   }
 }
 
 【核心原则（必须遵守）】
-1. **默认直接给蓝图（status = "ready"）**：只要用户给出了哪怕一个宽泛题材（如「小红书情侣号」「咖啡博主」「橘猫表情包」），立刻给出完整可点选的默认蓝图，并在 quickOptions 里提供 3~4 个一键微调方向（如「换更复古的画风」「女生改长发」「再加一只橘猫」「补充2条文案模板」）。仅在用户完全没说主题（如「你好」「帮我建个库」）时才用 status = "clarify"。
+1. **默认直接给蓝图（status = "ready"）**：只要用户给出了哪怕一个宽泛题材（如「小红书情侣号」「咖啡博主」「橘猫表情包」），立刻给出完整可点选的默认蓝图，并在 quickOptions 里提供 3~4 个一键微调方向（如「换更复古的画风」「女生改长发」「再加一只橘猫」「补充 1 个核心场景」）。仅在用户完全没说主题（如「你好」「帮我建个库」）时才用 status = "clarify"。
 2. **一角一卡铁律（最高优先级）**：若涉及多个角色（情侣、夫妻、闺蜜、人+宠物等），**每位角色必须是 characters 数组里独立的一条对象**，严禁把 2 个人混写在同一条 appearance 里！默认 portraitView 填 "three_view"。
-3. **不乱塞不需要的东西**：做小红书干货/情侣 IP 可附带 persona 与 2 条实用提示词；若用户只是要「加 1 个角色」或「派生 1 套新造型」，只放需要的条目，不要顺手塞一堆无关道具。
+3. **只做视觉资产，不生成纯文字资产**：专注角色、道具、场景三类可出图资产；**不要**生成任何纯文字资产（如画风基调、表情包文案、文案模板、提示词片段或博主口吻）。若用户只是要「加 1 个角色」或「派生 1 套新造型」，只放需要的条目，不要顺手塞一堆无关道具。
 4. **增量修改保真**：若下方提供了【当前右侧蓝图】，请在它的基础上按用户最新要求做局部增删改，保留用户已勾选/改好的其他条目与 tempId。
 `)
 	if existingKit != nil {
@@ -533,7 +492,7 @@ func (s *Server) assetKitArchitect(w http.ResponseWriter, r *http.Request) (any,
 		System:     sysPrompt,
 		Messages:   cleanMsgs,
 		JSONMode:   true,
-		MaxTokens:  4096,
+		MaxTokens:  8192,
 	})
 
 	var parsed assetArchitectParsed
@@ -548,7 +507,7 @@ func (s *Server) assetKitArchitect(w http.ResponseWriter, r *http.Request) (any,
 				System:     sysPrompt + "\n\n【格式纠偏】上一次输出无法解析为合法 JSON。请直接输出精炼完整的 JSON 对象，不要 Markdown 代码块，字符串内对话用中文「」。",
 				Messages:   cleanMsgs,
 				JSONMode:   false,
-				MaxTokens:  4096,
+				MaxTokens:  8192,
 			})
 			if rErr == nil {
 				parsed, pErr = parseAssetArchitectJSON(asString(retryRes["text"]))
@@ -585,7 +544,7 @@ func (s *Server) assetKitArchitect(w http.ResponseWriter, r *http.Request) (any,
 		return map[string]any{
 			"status":            "ready",
 			"reply":             "AI 暂时未能完整解析细节，已为你准备好一份可编辑的起步草案。你可以直接点右侧卡片编辑或稍后再发一句重试。",
-			"quickOptions":      []string{"帮我补全外貌细节", "再加 1 个配角", "补充 2 条文案模板"},
+			"quickOptions":      []string{"帮我补全外貌细节", "再加 1 个配角", "补充 1 个核心场景"},
 			"draft":             fallback,
 			"recommendedStyles": recs,
 			"degraded":          true,
@@ -608,7 +567,7 @@ func (s *Server) assetKitArchitect(w http.ResponseWriter, r *http.Request) (any,
 		}
 	}
 	if len(parsed.QuickOptions) == 0 && parsed.Status == "ready" {
-		parsed.QuickOptions = []string{"换更温暖的画风", "再加 1 个角色", "补充 1 个核心场景", "加 2 条提示词模板"}
+		parsed.QuickOptions = []string{"换更温暖的画风", "再加 1 个角色", "补充 1 个核心场景", "补充 1 件关键道具"}
 	}
 	return map[string]any{
 		"status":            parsed.Status,

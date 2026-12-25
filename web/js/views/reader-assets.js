@@ -235,7 +235,14 @@ export function stabilizeSceneLookOccurrences(occurrences, views) {
 
     // Pick scene baseline: explicit whole-scene user binding > scene cast line > weighted majority.
     let baseIdx = 0;
-    const wholeSceneBind = list.findLast((o) => o.binding?.lookId && !o.binding.anchor);
+    let wholeSceneBind = null;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const o = list[i];
+      if (o.binding?.lookId && !o.binding.anchor) {
+        wholeSceneBind = o;
+        break;
+      }
+    }
     if (wholeSceneBind) {
       const bi = views.indexOf(wholeSceneBind.look);
       if (bi >= 0) baseIdx = bi;
@@ -386,9 +393,18 @@ export function collectReaderMentions(scroll, kit, chapter, mode) {
 }
 
 export function readerBinding(edits, loc) {
-  return edits?.findLast(e => e.chapter === loc.chapter && e.kitId === loc.kitId && e.characterId === loc.characterId &&
-    (e.adaptation || "") === loc.adaptation && (e.path || "") === loc.path && e.scene === loc.scene &&
-    (!e.anchor || (e.text === loc.text && e.anchor === loc.anchor)));
+  if (!Array.isArray(edits)) return undefined;
+  for (let i = edits.length - 1; i >= 0; i--) {
+    const e = edits[i];
+    if (
+      e.chapter === loc.chapter && e.kitId === loc.kitId && e.characterId === loc.characterId &&
+      (e.adaptation || "") === loc.adaptation && (e.path || "") === loc.path && e.scene === loc.scene &&
+      (!e.anchor || (e.text === loc.text && e.anchor === loc.anchor))
+    ) {
+      return e;
+    }
+  }
+  return undefined;
 }
 
 export function markReaderAssets(scroll, kit, chapter, projectDir, mode = "original") {

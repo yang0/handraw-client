@@ -124,11 +124,13 @@ func decodeRemixDraft(raw string) (visualRemixPlan, error) {
 	}
 	get := func(keys ...string) string { return remixText(remixValue(m, keys...)) }
 	plan.Summary = get("summary", "analysis", "概述")
+	plan.StyleName = get("styleName", "style_name", "画风名", "画风名称")
 	plan.Style = get("style", "visualStyle", "visual_style", "画风")
 	plan.Title = get("title", "noteTitle", "标题")
 	plan.Content = get("content", "body", "description", "正文")
 	split := func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("#＃,，、", r) }
 	plan.Tags = strings.FieldsFunc(get("tags", "hashtags", "话题"), split)
+	plan.Observations = decodeRemixObservations(remixValue(m, "observations", "imageObservations", "visionObservations", "识图观察"))
 	names := map[string]int{}
 	chars, _ := remixValue(m, "characters", "roles", "角色").([]any)
 	for _, ch := range chars {
@@ -183,4 +185,85 @@ func decodeRemixDraft(raw string) (visualRemixPlan, error) {
 		}
 	}
 	return plan, bad("没有读到有效画面描述，请确认所选模型支持看图")
+}
+
+func remixStringList(v any) []string {
+	switch x := v.(type) {
+	case []string:
+		var out []string
+		for _, s := range x {
+			if t := strings.TrimSpace(s); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out
+	case []any:
+		var out []string
+		for _, item := range x {
+			if t := remixText(item); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out
+	case string:
+		var out []string
+		for _, part := range strings.FieldsFunc(x, func(r rune) bool {
+			return r == ',' || r == '，' || r == '、' || r == ';' || r == '；' || r == '\n'
+		}) {
+			if t := strings.TrimSpace(part); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func decodeRemixObservations(raw any) []remixObservation {
+	list, ok := raw.([]any)
+	if !ok || len(list) == 0 {
+		return nil
+	}
+	out := make([]remixObservation, 0, len(list))
+	for i, item := range list {
+		row, ok := item.(map[string]any)
+		if !ok {
+			if txt := remixText(item); txt != "" {
+				out = append(out, remixObservation{Index: i + 1, MainSubject: txt})
+			}
+			continue
+		}
+		idx := i + 1
+		if rawIdx := remixValue(row, "index", "imageIndex", "image_index", "序号"); rawIdx != nil {
+			switch n := rawIdx.(type) {
+			case float64:
+				if int(n) > 0 {
+					idx = int(n)
+				}
+			case int:
+				if n > 0 {
+					idx = n
+				}
+			case string:
+				if parsed, err := strconv.Atoi(strings.TrimSpace(n)); err == nil && parsed > 0 {
+					idx = parsed
+				}
+			}
+		}
+		obs := remixObservation{
+			Index:              idx,
+			SourceImage:        remixText(remixValue(row, "sourceImage", "source_image")),
+			MainSubject:        remixText(remixValue(row, "mainSubject", "main_subject", "subject", "content", "description", "画面主体", "主体")),
+			VisibleText:        remixText(remixValue(row, "visibleText", "visible_text", "text", "ocr", "可见文字", "图中文字")),
+			Palette:            remixStringList(remixValue(row, "palette", "colors", "配色")),
+			DetectedCharacters: remixStringList(remixValue(row, "detectedCharacters", "detected_characters", "characters", "人物", "角色")),
+			StyleCues:          remixStringList(remixValue(row, "styleCues", "style_cues", "style", "画风特征")),
+		}
+		if obs.MainSubject == "" && obs.VisibleText == "" && len(obs.Palette) == 0 && len(obs.DetectedCharacters) == 0 && len(obs.StyleCues) == 0 {
+			continue
+		}
+		out = append(out, obs)
+	}
+	return out
 }

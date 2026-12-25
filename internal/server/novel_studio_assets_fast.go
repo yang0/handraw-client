@@ -280,7 +280,7 @@ func (s *Server) scanNovelAssetExtractWindow(ctx context.Context, modelRef, book
 		System:     sys,
 		Messages:   []providers.ChatMessage{{Role: "user", Content: userBuf.String()}},
 		JSONMode:   true,
-		MaxTokens:  2800,
+		MaxTokens:  6144,
 	})
 	if err != nil {
 		return nil, err
@@ -425,7 +425,7 @@ func (s *Server) synthesizeAssetCharBatch(ctx context.Context, modelRef, bookTit
 		System:     sys,
 		Messages:   []providers.ChatMessage{{Role: "user", Content: userBuf.String()}},
 		JSONMode:   true,
-		MaxTokens:  4096,
+		MaxTokens:  8192,
 	})
 	if err != nil {
 		return nil, err

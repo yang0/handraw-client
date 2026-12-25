@@ -75,8 +75,8 @@ func TestAssetArchitectAutoSplitsMultiCharacterCard(t *testing.T) {
 	if len(out.Draft.Characters) != 2 {
 		t.Fatalf("expected multi-character card auto-split into 2 independent cards, got %d: %+v", len(out.Draft.Characters), out.Draft.Characters)
 	}
-	if len(out.Draft.Prompts) != 1 || out.Draft.Prompts[0].Category != "copy" {
-		t.Fatalf("expected normalized copy prompt, got %+v", out.Draft.Prompts)
+	if len(out.Draft.Prompts) != 0 || out.Draft.Persona != nil {
+		t.Fatalf("expected text-only prompts and persona to be stripped from architect draft (#859), got prompts=%+v persona=%+v", out.Draft.Prompts, out.Draft.Persona)
 	}
 }
 

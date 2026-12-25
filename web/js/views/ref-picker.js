@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, galleryImg, getCachedApi, localImg, onEvent, pulseAnchor, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
+import { api, bindLocalImgFallback, clear, closeModal, el, galleryImg, getCachedApi, localImg, onEvent, pulseAnchor, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
 import {
   ASSET_KIT_IMAGE_KINDS,
   ASSET_KIT_KIND_LABELS,
@@ -31,7 +31,7 @@ export function confirmGalleryDelete({ asset, category, batch, count = 0, select
     const cancel = el("button", { type: "button", class: "btn", onClick: () => dialog._closeSelf() }, "取消");
     const dialog = showStackedModal(title,
       el("div", { class: "gallery-delete-summary" },
-        asset?.image ? el("img", { src: localImg(asset.thumb || asset.image), alt: "" }) : null,
+        asset?.image ? bindLocalImgFallback(el("img", { src: localImg(asset.thumb || asset.image), alt: "" }), { compact: true }) : null,
         el("div", null, el("strong", null, name), el("p", { class: "muted" }, description))
       ),
       [cancel, el("button", { type: "button", class: "btn btn-danger", onClick: () => {
@@ -105,7 +105,7 @@ export function createGalleryBatch(grid, redraw, removeDeleted) {
           else picked.add(a.id);
           update();
         },
-      }, el("img", { src: localImg(a.thumb || a.image), loading: "lazy", alt: "" }),
+      }, bindLocalImgFallback(el("img", { src: localImg(a.thumb || a.image), loading: "lazy", alt: "" }), { compact: true }),
       el("span", null, a.name || a.id));
       cards.set(a.id, card);
       grid.append(card);
@@ -339,6 +339,8 @@ export function openReferencePickerModal({
   let officialItems = [];
   let extGalleries = [];
   let workItems = [];
+  let workOrgFacets = { smart: {}, collections: [], tags: [] };
+  let workFetchSeq = 0;
   let inspItems = [];
   let inspFolders = []; // dynamically synced from /api/inspirations folderItems/folders
 
@@ -357,11 +359,14 @@ export function openReferencePickerModal({
   let assetsExpanded = true;
   let mineExpanded = activeTab === "asset:mine";
   let extExpanded = activeTab === "asset:extensions";
+  let worksExpanded = activeTab === "works";
   let inspExpanded = activeTab === "inspirations";
 
   let activeKitId = "ALL"; // "ALL" or specific kit.id
   let activeAssetKind = "ALL"; // "ALL" | "character" | "prop" | "scene" | "ref"
   let activeOfficialFilter = ""; // "" | "brand" | "character" | "prop" | "scene"
+  let activeWorkCollection = ""; // "" | "__starred__" | "__unorganized__" | col_xxx
+  let activeWorkTag = "";
   let activeInspFolder = ""; // "" = all | "__ungrouped__" | folder name
 
   let activeExtId = init.extId || "";
@@ -1019,8 +1024,106 @@ export function openReferencePickerModal({
       leftRail.appendChild(subList);
     }
 
-    // 3. 我的作品 (1st-level)
-    leftRail.appendChild(makePrimaryBtn("works", "🎨", "我的作品", workItems.length));
+    // 3. 我的作品 (1st-level, expandable tree synced with /api/works/org)
+    const workCols = Array.isArray(workOrgFacets?.collections) ? workOrgFacets.collections : [];
+    const workSubEntries = [
+      ...(Number(workOrgFacets?.smart?.starred || 0) > 0
+        ? [{ key: "__starred__", icon: "★", label: "星标精选", count: workOrgFacets.smart.starred }]
+        : []),
+      ...(Number(workOrgFacets?.smart?.unorganized || 0) > 0 && workCols.length > 0
+        ? [{ key: "__unorganized__", icon: "📥", label: "未归类", count: workOrgFacets.smart.unorganized }]
+        : []),
+      ...workCols.map((c) => ({
+        key: c.id,
+        icon: c.icon || "📁",
+        label: c.name,
+        color: c.color || "#B74227",
+        count: c.runCount || 0,
+      })),
+    ];
+    const hasWorkSubs = workSubEntries.length > 0;
+    const isWorksExactActive = activeTab === "works" && !activeWorkCollection;
+    const isWorksAncestor = activeTab === "works" && Boolean(activeWorkCollection);
+    const worksCaret = hasWorkSubs
+      ? el("span", {
+          class: "rp-rail-caret",
+          role: "button",
+          tabindex: "-1",
+          title: worksExpanded ? "收起作品集" : "展开作品集",
+          "aria-label": worksExpanded ? "收起作品集" : "展开作品集",
+          onClick: (e) => {
+            e.stopPropagation();
+            worksExpanded = !worksExpanded;
+            renderRail();
+          },
+        }, "▸")
+      : null;
+
+    leftRail.appendChild(el("button", {
+      type: "button",
+      role: "tab",
+      class: "rp-rail-item"
+        + (isWorksExactActive ? " is-active" : "")
+        + (isWorksAncestor ? " is-ancestor" : "")
+        + (hasWorkSubs && worksExpanded ? " is-expanded" : ""),
+      "aria-selected": String(activeTab === "works"),
+      "aria-expanded": hasWorkSubs ? String(worksExpanded) : undefined,
+      "data-ref-tab": "works",
+      onClick: () => {
+        if (activeTab === "works" && !activeWorkCollection) {
+          if (hasWorkSubs) {
+            worksExpanded = !worksExpanded;
+            renderRail();
+          }
+        } else {
+          if (activeTab === "upload") saveToAssetKit = false;
+          activeTab = "works";
+          activeWorkCollection = "";
+          activeWorkTag = "";
+          if (hasWorkSubs) worksExpanded = true;
+          inspected = null;
+          renderAll();
+          void fetchFilteredWorks();
+        }
+      },
+    },
+      el("span", { class: "rp-rail-ico", "aria-hidden": "true" }, "🎨"),
+      el("span", { class: "rp-rail-label" }, "我的作品"),
+      el("span", { class: "rp-rail-count" }, String(workOrgFacets?.smart?.all || workItems.length)),
+      worksCaret
+    ));
+
+    if (hasWorkSubs && worksExpanded) {
+      const workTree = el("div", { class: "rp-rail-sublist", role: "group", "aria-label": "我的作品集" });
+      for (const f of workSubEntries) {
+        const fActive = activeTab === "works" && activeWorkCollection === f.key;
+        workTree.appendChild(el("button", {
+          type: "button",
+          class: "rp-rail-sub" + (fActive ? " is-active" : ""),
+          "data-ref-work-col": f.key,
+          "aria-current": fActive ? "page" : "false",
+          title: f.label,
+          onClick: () => {
+            if (activeTab === "upload") saveToAssetKit = false;
+            activeTab = "works";
+            activeWorkCollection = f.key;
+            worksExpanded = true;
+            inspected = null;
+            renderAll();
+            void fetchFilteredWorks();
+          },
+        },
+          el("span", { class: "rp-rail-sub-left" },
+            f.color
+              ? el("span", { class: "wk-col-dot", style: { background: f.color, width: "8px", height: "8px", borderRadius: "50%", display: "inline-block", flexShrink: "0" } })
+              : el("span", { class: "rp-rail-sub-ico", "aria-hidden": "true" }, f.icon),
+            el("span", null, f.label)
+          ),
+          el("span", { class: "rp-rail-count" }, String(f.count))
+        ));
+      }
+      leftRail.appendChild(workTree);
+    }
 
     // 4. 灵感库 (1st-level, expandable tree dynamically synced with /api/inspirations folders)
     const hasInspFolders = inspFolders.length > 0;
@@ -1166,6 +1269,25 @@ export function openReferencePickerModal({
         );
         toolbarExtras.appendChild(offSel);
       }
+    } else if (activeTab === "works") {
+      const topTags = (Array.isArray(workOrgFacets?.tags) ? workOrgFacets.tags : []).slice(0, 10);
+      if (topTags.length > 0) {
+        const tagSel = el("select", {
+          class: "select rp-subcat-select",
+          "aria-label": "按作品标签筛选",
+          onChange: () => {
+            activeWorkTag = tagSel.value;
+            renderGrid();
+            void fetchFilteredWorks();
+          },
+        },
+          el("option", { value: "", selected: !activeWorkTag }, "全部标签"),
+          ...topTags.map((t) =>
+            el("option", { value: t.tag, selected: activeWorkTag === t.tag }, `#${t.tag} (${t.count || 0})`)
+          )
+        );
+        toolbarExtras.appendChild(tagSel);
+      }
     }
 
     const gal = activeExtGallery();
@@ -1293,6 +1415,15 @@ export function openReferencePickerModal({
         if (activeAssetKind !== "ALL" && it.kind !== activeAssetKind) return false;
       } else if (activeTab === "asset:official") {
         if (!matchesOfficialChoice(it, activeOfficialFilter)) return false;
+      } else if (activeTab === "works") {
+        if (activeWorkCollection === "__starred__" && !it.starred) return false;
+        else if (activeWorkCollection === "__unorganized__" && Array.isArray(it.collectionIds) && it.collectionIds.length > 0) return false;
+        else if (activeWorkCollection && activeWorkCollection !== "__starred__" && activeWorkCollection !== "__unorganized__") {
+          if (!Array.isArray(it.collectionIds) || !it.collectionIds.includes(activeWorkCollection)) return false;
+        }
+        if (activeWorkTag && !(Array.isArray(it.tags) && it.tags.some((t) => String(t).toLowerCase() === activeWorkTag.toLowerCase()))) {
+          return false;
+        }
       } else if (activeTab === "inspirations" && activeInspFolder) {
         if (activeInspFolder === "__ungrouped__") {
           if (it.rawFolder) return false;
@@ -1362,6 +1493,7 @@ export function openReferencePickerModal({
         alt: it.name || it.id || "参考图",
         decoding: "async",
         loading: idx < 18 ? "eager" : "lazy",
+        ...(thumbSrc.startsWith("/files/local") ? { "data-local-fallback": "1" } : {}),
       });
       img.addEventListener("load", () => { img.classList.add("is-loaded"); wrap.classList.remove("is-error"); });
       img.addEventListener("error", () => { img.classList.add("is-error"); wrap.classList.add("is-error"); });
@@ -1796,7 +1928,9 @@ export function openReferencePickerModal({
         }, "✕")
       ),
       el("div", { class: "rp-inspect-stage" },
-        el("img", { src: stageSrc, alt: item.name || "参考图" })
+        stageSrc.startsWith("/files/local")
+          ? bindLocalImgFallback(el("img", { src: stageSrc, alt: item.name || "参考图" }))
+          : el("img", { src: stageSrc, alt: item.name || "参考图" })
       ),
       el("button", {
         type: "button",
@@ -1839,7 +1973,7 @@ export function openReferencePickerModal({
       const label = meta?.name || `参考图 ${idx + 1}`;
       const sub = meta?.sourceLabel || meta?.kindLabel || "本次临时参考图";
       list.appendChild(el("div", { class: "rp-selected-row" },
-        el("img", { class: "rp-selected-thumb", src: localImg(rp), alt: label }),
+        bindLocalImgFallback(el("img", { class: "rp-selected-thumb", src: localImg(rp), alt: label }), { compact: true }),
         el("div", { class: "rp-selected-meta" },
           el("strong", { title: label }, label),
           el("span", { class: "muted" }, sub)
@@ -2339,10 +2473,14 @@ export function openReferencePickerModal({
         const titleStr = run.title || im.subject || "本地作品";
         workItems.push({
           id: im.id || `${run.id}_${idx}`,
+          runId: run.id || "",
           name: doneImgs.length > 1 ? `${titleStr} #${idx + 1}` : titleStr,
           image: im.path,
           thumb: im.thumb || im.path,
           kind: "work",
+          collectionIds: Array.isArray(run.collectionIds) ? run.collectionIds : [],
+          tags: Array.isArray(run.tags) ? run.tags : [],
+          starred: Boolean(run.starred),
           subLabel: run.modelLabel || run.mode || "作品",
           sourceLabel: "我的作品",
           prompt: String(im.prompt || run.originalRequest || im.subject || "").trim(),
@@ -2473,15 +2611,39 @@ export function openReferencePickerModal({
     }
   });
 
-  withTimeout(api("GET", "/api/works?hasImages=1&limit=80").catch(() => ({ items: [] })), 8000, { items: [] })
-    .then((worksRes) => {
-      applyWorksHydration(worksRes);
-      indexItems();
-      if (dlg.open) {
-        renderRail();
-        if (activeTab === "works") renderCenter();
+  function fetchFilteredWorks() {
+    const seq = ++workFetchSeq;
+    const qs = new URLSearchParams({ hasImages: "1", limit: "120" });
+    if (activeWorkCollection === "__starred__") qs.set("starred", "1");
+    else if (activeWorkCollection) qs.set("collectionId", activeWorkCollection);
+    if (activeWorkTag) qs.set("tag", activeWorkTag);
+    return withTimeout(api("GET", `/api/works?${qs.toString()}`).catch(() => ({ items: [] })), 8000, { items: [] })
+      .then((worksRes) => {
+        if (seq !== workFetchSeq) return;
+        applyWorksHydration(worksRes);
+        indexItems();
+        if (dlg.open) {
+          renderRail();
+          if (activeTab === "works") {
+            renderToolbar();
+            renderGrid();
+          }
+        }
+      });
+  }
+
+  withTimeout(api("GET", "/api/works/org").catch(() => null), 8000, null)
+    .then((orgRes) => {
+      if (orgRes?.facets) {
+        workOrgFacets = orgRes.facets;
+        if (dlg.open) {
+          renderRail();
+          if (activeTab === "works") renderToolbar();
+        }
       }
     });
+
+  void fetchFilteredWorks();
 
   withTimeout(api("GET", "/api/inspirations?limit=150").catch(() => ({ items: [] })), 8000, { items: [] })
     .then((inspRes) => {

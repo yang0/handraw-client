@@ -1582,6 +1582,7 @@ export function openCharacterStudio({
     inputEl.value = draftInput;
     inputEl.addEventListener("input", () => { draftInput = inputEl.value; });
     inputEl.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         void sendAIMessage();

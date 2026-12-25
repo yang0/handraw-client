@@ -1,5 +1,147 @@
-// 灵感复刻 · 模块化定向拆解结果面板（画风卡 / 构图图型卡 / 独立角色与资产卡 / 自定义组合）(#887)
+// 灵感复刻 · 识图核验条 & 模块化定向拆解结果面板（画风卡 / 构图图型卡 / 复用资产蓝图工作台 / 自定义组合）(#887, #899, #901)
 import { api, el, inkFeedback, localImg, toast } from "../api.js";
+import { openMediaLightbox } from "../lightbox.js";
+import { mountAssetBlueprintWorkbench } from "./asset-architect.js";
+
+/**
+ * Renders the top #1 "🔍 识图核验（AI 看到了什么）" grounding strip across all remix intents.
+ * Gives users instant visual verification of what the vision model actually saw in each image,
+ * with amber warning framing when groundingStatus === "warning" and a 1-click model-switch retry CTA.
+ */
+export function renderVisionGroundingStrip({
+  plan,
+  selPaths = [],
+  d = null,
+  onSwitchVisionModel = null,
+  onRetry = null,
+  onToggleCollapse = null,
+}) {
+  const obsList = Array.isArray(plan?.observations) ? plan.observations.filter(Boolean) : [];
+  const meta = plan?.visionMeta || null;
+  if (!obsList.length && !meta) return null;
+
+  const isWarning = meta?.groundingStatus === "warning" || obsList.length === 0;
+  const sentCount = Number(meta?.imageCountSent || obsList.length || selPaths.length || 0);
+  const collapsed = d ? Boolean(d.groundingCollapsed && !isWarning) : false;
+
+  const lightboxItems = obsList.map((obs, i) => {
+    const idx = Number(obs.index || i + 1);
+    const src = obs.sourceImage || selPaths[idx - 1] || selPaths[i] || "";
+    return {
+      path: src,
+      thumb: src,
+      title: `原图 ${idx}${obs.mainSubject ? " · " + obs.mainSubject : ""}`,
+    };
+  }).filter((x) => x.path);
+
+  const badgeText = isWarning
+    ? "⚠ 请核对识图是否准确"
+    : `✓ 已核验 ${Math.max(obsList.length, sentCount)} 张原图`;
+
+  const providerHint = [meta?.provider, meta?.model].filter(Boolean).join(" · ");
+
+  const toggleBtn = !isWarning && obsList.length > 0 && onToggleCollapse
+    ? el("button", {
+        type: "button",
+        class: "rm-grounding-link",
+        onClick: () => onToggleCollapse(),
+      }, collapsed ? "展开逐图所见 ▾" : "收起 ▴")
+    : null;
+
+  const switchBtn = onSwitchVisionModel
+    ? el("button", {
+        type: "button",
+        class: "btn btn-sm rm-grounding-retry-btn",
+        title: "若 AI 识别出的画面内容与你的原图不符，点击切换识图模型重新读取",
+        onClick: () => onSwitchVisionModel(),
+      }, "识图不准？换模型重读")
+    : null;
+
+  const retryBtn = isWarning && onRetry
+    ? el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => onRetry(),
+      }, "↻ 重新读图")
+    : null;
+
+  const head = el("div", { class: "rm-grounding-head" },
+    el("div", { class: "rm-grounding-title-wrap" },
+      el("strong", { class: "rm-grounding-title" }, "🔍 识图核验 · AI 看到了什么"),
+      el("span", {
+        class: "rm-grounding-badge" + (isWarning ? " is-warn" : " is-ok"),
+        title: providerHint || undefined,
+      }, badgeText)
+    ),
+    el("div", { class: "rm-grounding-acts" }, retryBtn, switchBtn, toggleBtn)
+  );
+
+  let body = null;
+  if (!collapsed) {
+    if (obsList.length > 0) {
+      const cards = obsList.map((obs, i) => {
+        const idx = Number(obs.index || i + 1);
+        const src = obs.sourceImage || selPaths[idx - 1] || selPaths[i] || "";
+        const lbIdx = lightboxItems.findIndex((x) => x.path === src);
+        const chars = Array.isArray(obs.detectedCharacters) ? obs.detectedCharacters.filter(Boolean) : [];
+        const palette = Array.isArray(obs.palette) ? obs.palette.filter(Boolean) : [];
+        const styleCues = String(obs.styleCues || "").trim();
+        const visibleText = String(obs.visibleText || "").trim();
+        const subject = String(obs.mainSubject || "").trim() || "（未返回明确画面主体，请核对）";
+
+        const thumbNode = src
+          ? el("button", {
+              type: "button",
+              class: "rm-obs-thumb-btn",
+              title: `放大查看原图 ${idx}`,
+              onClick: () => {
+                if (lightboxItems.length) {
+                  openMediaLightbox({ items: lightboxItems, index: Math.max(0, lbIdx), title: "识图核验 · 原图对照" });
+                }
+              },
+            }, el("img", { src: localImg(src, 120), alt: `原图 ${idx}` }))
+          : null;
+
+        const pills = [];
+        chars.slice(0, 3).forEach((ch) => pills.push(el("span", { class: "rm-obs-pill is-char" }, `👤 ${ch}`)));
+        palette.slice(0, 4).forEach((c) => pills.push(el("span", { class: "rm-obs-pill is-palette" }, `🎨 ${c}`)));
+        if (styleCues) pills.push(el("span", { class: "rm-obs-pill" }, styleCues));
+
+        return el("div", { class: "rm-obs-card" },
+          thumbNode,
+          el("div", { class: "rm-obs-meta" },
+            el("div", { class: "rm-obs-subject-row" },
+              el("span", { class: "rm-obs-idx" }, `图 ${idx}`),
+              el("span", { class: "rm-obs-subject" }, subject)
+            ),
+            visibleText
+              ? el("div", { class: "rm-obs-quote", title: visibleText }, `“${visibleText}”`)
+              : null,
+            pills.length ? el("div", { class: "rm-obs-tags" }, ...pills) : null
+          )
+        );
+      });
+      body = el("div", { class: "rm-obs-list" }, ...cards);
+    } else {
+      body = el("p", { class: "rm-grounding-warn-note" },
+        "当前识图模型未返回逐图观察摘要。请先对照左侧原图核验下方内容是否准确；若发现跑题，请点右上角「识图不准？换模型重读」更换多模态模型。"
+      );
+    }
+  } else if (obsList.length > 0) {
+    const previewText = obsList
+      .slice(0, 2)
+      .map((o, i) => `图${o.index || i + 1}：${o.mainSubject || "已识别"}`)
+      .join(" ｜ ");
+    body = el("div", { class: "rm-grounding-collapsed-line muted" },
+      previewText + (obsList.length > 2 ? ` … 共 ${obsList.length} 张` : "")
+    );
+  }
+
+  return el("section", {
+    class: "rm-grounding" + (isWarning ? " is-warning" : ""),
+    "aria-label": "识图核验",
+  }, head, body);
+}
 
 function editField(obj, key, label, rows = 1, placeholder = "") {
   const input = el(rows === 1 ? "input" : "textarea", {
@@ -38,8 +180,9 @@ async function persistExtractedStyle(st, selPaths) {
   const name = String(st.name || "").trim() || "复刻画风";
   const traits = String(st.traits || st.traitsEn || "").trim();
   if (!traits) throw new Error("请先填写画风特征描述");
-  const cover = st.coverImage || selPaths[0] || "";
-  const images = cover ? [cover, ...selPaths.filter((p) => p !== cover)].slice(0, 5) : selPaths.slice(0, 5);
+  const cover = String(st.coverImage || selPaths[0] || "").trim();
+  if (!cover) throw new Error("请先选择至少 1 张原图作为画风封面，再存入「我的画风」");
+  const images = [cover, ...selPaths.filter((p) => p && p !== cover)].slice(0, 5);
   const res = await api("POST", "/api/mine/styles", {
     docId: st._savedDocId || "",
     number: st._savedNumber || "",
@@ -50,6 +193,7 @@ async function persistExtractedStyle(st, selPaths) {
     tags: Array.isArray(st.tags) ? st.tags : [],
     image: cover,
     images,
+    requireCover: true,
   });
   const saved = res?.style || {};
   st._savedDocId = res?.docId || st._savedDocId || "";
@@ -262,261 +406,92 @@ function renderExtractedLayoutCard(ly, { selPaths, ctx, renderPlan, primary = tr
   );
 }
 
-function ensureAssetSelectionFlags(ea) {
-  (ea.characters || []).forEach((c) => {
-    if (c._checked === undefined) c._checked = true;
-    if (c._withRef === undefined) c._withRef = Boolean(c.sourceImage);
+function buildInitialAssetDraft(ea, { d, plan }) {
+  const chars = Array.isArray(ea?.characters) ? ea.characters : [];
+  const props = Array.isArray(ea?.props) ? ea.props : [];
+  const scenes = Array.isArray(ea?.scenes) ? ea.scenes : [];
+
+  const cleanTitle = String(d?.title || "").trim()
+    .replace(/#[^\s#]+/g, "")
+    .replace(/^[\s【\[「『（(《]+|[\s】\]」』）)》!！?？。.,，:：-]+$/g, "")
+    .slice(0, 18);
+  const leadName = chars[0]?.name || scenes[0]?.name || props[0]?.name || "";
+  const kitName = cleanTitle || (leadName ? `${leadName} · 复刻资产库` : "灵感复刻资产库");
+
+  const draftChars = chars.map((c, idx) => {
+    const baseFeatures = [
+      c.ageGender ? `年龄/性别：${c.ageGender}` : "",
+      c.appearance || "",
+      Array.isArray(c.signatureItems) && c.signatureItems.length ? `标志物：${c.signatureItems.join("、")}` : "",
+    ].filter(Boolean).join("；");
+    const fullAppearance = String(c.turnaroundPrompt || "").trim() || [
+      baseFeatures,
+      c.outfit ? `服饰：${c.outfit}` : "",
+    ].filter(Boolean).join("；");
+    return {
+      tempId: `rm_ch_${idx + 1}`,
+      name: String(c.name || "").trim() || `角色 ${idx + 1}`,
+      roleTag: String(c.role || c.ageGender || "主角").trim(),
+      baseFeatures,
+      appearance: fullAppearance,
+      portraitView: "three_view",
+      refImage: String(c.sourceImage || "").trim(),
+      selected: true,
+      scope: "core",
+    };
   });
-  (ea.props || []).forEach((p) => {
-    if (p._checked === undefined) p._checked = true;
-    if (p._withRef === undefined) p._withRef = Boolean(p.sourceImage);
-  });
-  (ea.scenes || []).forEach((s) => {
-    if (s._checked === undefined) s._checked = true;
-    if (s._withRef === undefined) s._withRef = Boolean(s.sourceImage);
-  });
+
+  const draftProps = props.map((pr, idx) => ({
+    tempId: `rm_pr_${idx + 1}`,
+    name: String(pr.name || "").trim() || `道具 ${idx + 1}`,
+    description: [
+      pr.category ? `分类：${pr.category}` : "",
+      String(pr.appearance || "").trim(),
+    ].filter(Boolean).join("；"),
+    ratio: "1:1",
+    refImage: String(pr.sourceImage || "").trim(),
+    selected: true,
+  }));
+
+  const draftScenes = scenes.map((sc, idx) => ({
+    tempId: `rm_sc_${idx + 1}`,
+    name: String(sc.name || "").trim() || `场景 ${idx + 1}`,
+    description: [
+      sc.timeOfDay ? `光线：${sc.timeOfDay}` : "",
+      sc.mood ? `氛围：${sc.mood}` : "",
+      String(sc.appearance || "").trim(),
+    ].filter(Boolean).join("；"),
+    ratio: "16:9",
+    refImage: String(sc.sourceImage || "").trim(),
+    selected: true,
+  }));
+
+  return {
+    kitName,
+    summary: String(plan?.summary || "").trim(),
+    defaultStyleId: String(plan?.extractedStyle?._savedNumber || "").trim(),
+    characters: draftChars,
+    props: draftProps,
+    scenes: draftScenes,
+  };
 }
 
-function renderExtractedAssetsCard(ea, { selPaths, ctx, d, plan, renderPlan, primary = true }) {
-  ensureAssetSelectionFlags(ea);
-  const chars = Array.isArray(ea.characters) ? ea.characters : [];
-  const props = Array.isArray(ea.props) ? ea.props : [];
-  const scenes = Array.isArray(ea.scenes) ? ea.scenes : [];
-
-  const countChecked = () =>
-    chars.filter((c) => c._checked).length +
-    props.filter((p) => p._checked).length +
-    scenes.filter((s) => s._checked).length;
-
-  function buildArchitectSeed() {
-    const pickedChars = chars.filter((c) => c._checked);
-    const pickedProps = props.filter((p) => p._checked);
-    const pickedScenes = scenes.filter((s) => s._checked);
-    const total = pickedChars.length + pickedProps.length + pickedScenes.length;
-    if (total === 0) throw new Error("请至少勾选 1 项要创建的角色、道具或场景");
-
-    const cleanTitle = String(d.title || "").trim()
-      .replace(/#[^\s#]+/g, "")
-      .replace(/^[\s【\[「『（(《]+|[\s】\]」』）)》!！?？。.,，:：-]+$/g, "")
-      .slice(0, 18);
-    const leadName = pickedChars[0]?.name || pickedScenes[0]?.name || pickedProps[0]?.name || "";
-    const kitName = cleanTitle || (leadName ? `${leadName} · 复刻资产库` : "灵感复刻资产库");
-
-    const draftChars = pickedChars.map((c, idx) => {
-      const baseFeatures = [
-        c.ageGender ? `年龄/性别：${c.ageGender}` : "",
-        c.appearance || "",
-        Array.isArray(c.signatureItems) && c.signatureItems.length ? `标志物：${c.signatureItems.join("、")}` : "",
-      ].filter(Boolean).join("；");
-      const fullAppearance = String(c.turnaroundPrompt || "").trim() || [
-        baseFeatures,
-        c.outfit ? `服饰：${c.outfit}` : "",
-      ].filter(Boolean).join("；");
-      return {
-        tempId: `rm_ch_${idx + 1}`,
-        name: String(c.name || "").trim() || `角色 ${idx + 1}`,
-        roleTag: String(c.role || c.ageGender || "主角").trim(),
-        baseFeatures,
-        appearance: fullAppearance,
-        viewPreset: "three_view",
-        refImage: c._withRef ? (c.sourceImage || "") : "",
-        selected: true,
-        scope: "core",
-      };
-    });
-
-    const draftProps = pickedProps.map((pr, idx) => ({
-      tempId: `rm_pr_${idx + 1}`,
-      name: String(pr.name || "").trim() || `道具 ${idx + 1}`,
-      description: [
-        pr.category ? `分类：${pr.category}` : "",
-        String(pr.appearance || "").trim(),
-      ].filter(Boolean).join("；"),
-      ratio: "1:1",
-      refImage: pr._withRef ? (pr.sourceImage || "") : "",
-      selected: true,
-    }));
-
-    const draftScenes = pickedScenes.map((sc, idx) => ({
-      tempId: `rm_sc_${idx + 1}`,
-      name: String(sc.name || "").trim() || `场景 ${idx + 1}`,
-      description: [
-        sc.timeOfDay ? `光线：${sc.timeOfDay}` : "",
-        sc.mood ? `氛围：${sc.mood}` : "",
-        String(sc.appearance || "").trim(),
-      ].filter(Boolean).join("；"),
-      ratio: "16:9",
-      refImage: sc._withRef ? (sc.sourceImage || "") : "",
-      selected: true,
-    }));
-
-    const refImages = [];
-    const seenImg = new Set();
-    [...draftChars, ...draftProps, ...draftScenes].forEach((it) => {
-      if (it.refImage && !seenImg.has(it.refImage)) {
-        seenImg.add(it.refImage);
-        refImages.push(it.refImage);
-      }
-    });
-
-    const parts = [];
-    if (draftChars.length) parts.push(`${draftChars.length} 位独立角色`);
-    if (draftProps.length) parts.push(`${draftProps.length} 件道具`);
-    if (draftScenes.length) parts.push(`${draftScenes.length} 个场景`);
-    const notice = `已从「灵感复刻」带入 ${parts.join("、")} 的拆解蓝图${refImages.length ? `（已绑定 ${refImages.length} 张参考图）` : ""}。\n\n你可以在右侧直接切换画风或微调任意卡片，也可以在下方继续对话调整设定；确认后点击右下角「✨ 一键入库并批量生成」，通过生图生成正式 16:9 定妆图与资产图。`;
-
-    return {
-      draft: {
-        kitName,
-        summary: String(plan?.summary || "").trim(),
-        defaultStyleId: String(plan?.extractedStyle?._savedNumber || "").trim(),
-        characters: draftChars,
-        props: draftProps,
-        scenes: draftScenes,
-      },
-      images: refImages.slice(0, 4),
-      notice,
-    };
-  }
-
-  const totalChecked = countChecked();
-  const toArchitectBtn = el("button", {
-    type: "button",
-    class: "btn" + (primary ? " btn-primary" : ""),
-    disabled: totalChecked === 0,
-    title: "携带已勾选的角色/道具/场景拆解与参考图，进入全屏「AI 资产构建工坊」重新生成定妆图并入库",
-    onClick: () => {
-      try {
-        const architectSeed = buildArchitectSeed();
-        ctx.go("asset-kits", { openArchitect: true, architectSeed });
-      } catch (err) {
-        toast(err?.message || "请先勾选至少 1 项资产");
-      }
-    },
-  }, `✨ 去 AI 资产工坊生成定妆图 (共 ${totalChecked} 项) →`);
-
-  const toCreateBtn = el("button", {
-    type: "button",
-    class: "btn",
-    onClick: () => {
-      const firstChar = chars.find((c) => c._checked) || chars[0];
-      const firstScene = scenes.find((s) => s._checked) || scenes[0];
-      const firstProp = props.find((p) => p._checked) || props[0];
-      const theme = firstChar
-        ? (firstChar.turnaroundPrompt || `${firstChar.name}：${firstChar.appearance}`)
-        : (firstScene
-            ? `${firstScene.name}：${firstScene.appearance}`
-            : (firstProp ? `${firstProp.name}：${firstProp.appearance}` : ""));
-      const ref = firstChar?.sourceImage || firstScene?.sourceImage || firstProp?.sourceImage || selPaths[0] || "";
-      ctx.go("create", { ...(ref ? { refs: [ref] } : {}), ...(theme ? { theme } : {}) });
-    },
-  }, "🚀 带图去生图工作台");
-
-  const listWrap = el("div", { class: "col", style: { gap: "10px" } });
-
-  chars.forEach((c, idx) => {
-    const chk = el("input", {
-      type: "checkbox",
-      checked: Boolean(c._checked),
-      onChange: (e) => { c._checked = e.target.checked; renderPlan(); },
-    });
-    const refChk = c.sourceImage
-      ? el("label", { class: "row muted", style: { gap: "4px", fontSize: "11.5px", cursor: "pointer" } },
-          el("input", {
-            type: "checkbox",
-            checked: Boolean(c._withRef),
-            onChange: (e) => { c._withRef = e.target.checked; },
-          }),
-          "附带原图作视觉参考"
-        )
-      : null;
-    listWrap.append(
-      el("div", { class: "rm-asset-item" + (c._checked ? "" : " is-unchecked") },
-        el("div", { class: "rm-asset-item-head" },
-          el("label", { class: "row", style: { gap: "6px", alignItems: "center", cursor: "pointer", fontWeight: 700 } },
-            chk,
-            el("span", { class: "rm-ext-badge is-char" }, `👤 独立角色 ${idx + 1}`),
-            c._savedId ? el("span", { class: "rm-style-saved-tag" }, "✓ 已入库") : null
-          ),
-          refChk
-        ),
-        el("div", { class: "rm-ext-top-row" },
-          c.sourceImage ? el("img", { class: "rm-ext-lead-thumb is-sm", src: localImg(c.sourceImage, 120), alt: c.name || "角色参考" }) : null,
-          el("div", { class: "rm-options", style: { flex: 1 } },
-            editField(c, "name", "角色名称", 1),
-            editField(c, "ageGender", "年龄与定位", 1)
-          )
-        ),
-        editField(c, "appearance", "外貌特征（五官/发型/体态）", 2),
-        editField(c, "outfit", "服饰与配色", 2),
-        editField(c, "turnaroundPrompt", "独立 16:9 三视图定妆提示词（仅此单一角色）", 3)
-      )
-    );
-  });
-
-  props.forEach((pr, idx) => {
-    const chk = el("input", {
-      type: "checkbox",
-      checked: Boolean(pr._checked),
-      onChange: (e) => { pr._checked = e.target.checked; renderPlan(); },
-    });
-    listWrap.append(
-      el("div", { class: "rm-asset-item" + (pr._checked ? "" : " is-unchecked") },
-        el("div", { class: "rm-asset-item-head" },
-          el("label", { class: "row", style: { gap: "6px", alignItems: "center", cursor: "pointer", fontWeight: 700 } },
-            chk,
-            el("span", { class: "rm-ext-badge is-prop" }, `🔧 道具 ${idx + 1}`),
-            pr._savedId ? el("span", { class: "rm-style-saved-tag" }, "✓ 已入库") : null
-          )
-        ),
-        el("div", { class: "rm-options" },
-          editField(pr, "name", "道具名称", 1),
-          editField(pr, "category", "分类", 1)
-        ),
-        editField(pr, "appearance", "外观结构与材质描述", 2)
-      )
-    );
-  });
-
-  scenes.forEach((sc, idx) => {
-    const chk = el("input", {
-      type: "checkbox",
-      checked: Boolean(sc._checked),
-      onChange: (e) => { sc._checked = e.target.checked; renderPlan(); },
-    });
-    listWrap.append(
-      el("div", { class: "rm-asset-item" + (sc._checked ? "" : " is-unchecked") },
-        el("div", { class: "rm-asset-item-head" },
-          el("label", { class: "row", style: { gap: "6px", alignItems: "center", cursor: "pointer", fontWeight: 700 } },
-            chk,
-            el("span", { class: "rm-ext-badge is-scene" }, `🏞 场景 ${idx + 1}`),
-            sc._savedId ? el("span", { class: "rm-style-saved-tag" }, "✓ 已入库") : null
-          )
-        ),
-        el("div", { class: "rm-options" },
-          editField(sc, "name", "场景名称", 1),
-          editField(sc, "timeOfDay", "光线与氛围", 1)
-        ),
-        editField(sc, "appearance", "空间布局与光影细节", 2)
-      )
-    );
-  });
-
-  return el("section", { class: "rm-ext-card" },
-    el("div", { class: "rm-ext-card-head" },
-      el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-        el("span", { class: "rm-ext-badge is-asset" }, "👤 角色与资产蓝图"),
-        el("span", { class: "muted", style: { fontSize: "12px" } }, `角色 ${chars.length} · 道具 ${props.length} · 场景 ${scenes.length}`)
-      )
-    ),
-    el("p", { class: "muted", style: { fontSize: "12px", margin: 0, lineHeight: "1.55" } },
-      chars.length > 1
-        ? "✓ 已按多角色独立定妆原则拆分为独立卡片。点击下方按钮将直接进入全屏「AI 资产构建工坊」，通过生图生成专属 16:9 定妆图并沉淀到资产库。"
-        : "💡 资产复刻通过重新生图完成：点击下方按钮将携带已选设定与参考图，直接进入全屏「AI 资产构建工坊」生成定妆图并入库。"
-    ),
-    listWrap,
-    el("div", { class: "rm-ext-actions" }, toArchitectBtn, toCreateBtn)
-  );
+function resolveModularPrimaryTarget(plan) {
+  const intent = plan?.intent || "custom";
+  if (intent === "asset" && plan?.extractedAssets) return "asset";
+  if (intent === "style" && plan?.extractedStyle) return "style";
+  if (intent === "layout" && plan?.extractedLayout) return "layout";
+  const hasPages = Array.isArray(plan?.pages) && plan.pages.length > 0;
+  const rec = plan?.recommendedTarget || "";
+  if (rec === "create" && hasPages) return "create";
+  if (rec === "asset" && plan?.extractedAssets) return "asset";
+  if (rec === "style" && plan?.extractedStyle) return "style";
+  if (rec === "layout" && plan?.extractedLayout) return "layout";
+  if (hasPages) return "create";
+  if (plan?.extractedAssets) return "asset";
+  if (plan?.extractedStyle) return "style";
+  if (plan?.extractedLayout) return "layout";
+  return "";
 }
 
 /**
@@ -531,6 +506,9 @@ export function renderModularExtractionPanel({
   undoBtn,
   renderPlan,
   probeLocalImageRatio,
+  onSwitchVisionModel,
+  onRetry,
+  registerCleanup,
 }) {
   const intentTitles = {
     style: "🎨 提炼结果 · 自建画风配方",
@@ -538,32 +516,74 @@ export function renderModularExtractionPanel({
     asset: "👤 提炼结果 · 角色与场景资产",
     custom: "✨ 自定义定向拆解结果",
   };
+  const groundingStrip = renderVisionGroundingStrip({
+    plan,
+    selPaths,
+    d,
+    onSwitchVisionModel,
+    onRetry,
+    onToggleCollapse: () => {
+      d.groundingCollapsed = !d.groundingCollapsed;
+      renderPlan();
+    },
+  });
   const nodes = [
     el("div", { class: "rm-head-bar" },
       el("h2", null, intentTitles[plan.intent] || "✨ 拆解结果"),
       undoBtn
     ),
-    refineBox,
-    ...(plan.warnings || []).map((text) => el("p", { class: "rm-summary", role: "alert", style: { color: "var(--accent)" } }, text)),
+    groundingStrip,
+    ...(plan.warnings || []).map((text) => el("p", { class: "rm-summary rm-warning-note", role: "alert" }, text)),
     plan.summary ? el("p", { class: "rm-summary" }, plan.summary) : null,
   ].filter(Boolean);
 
-  const rec = plan.recommendedTarget || plan.intent;
+  const primaryTarget = resolveModularPrimaryTarget(plan);
 
   if (plan.extractedStyle) {
     nodes.push(renderExtractedStyleCard(plan.extractedStyle, {
-      selPaths, ctx, renderPlan, primary: rec === "style" || plan.intent === "style",
+      selPaths, ctx, renderPlan, primary: primaryTarget === "style",
     }));
   }
   if (plan.extractedLayout) {
     nodes.push(renderExtractedLayoutCard(plan.extractedLayout, {
-      selPaths, ctx, renderPlan, primary: rec === "layout" || plan.intent === "layout",
+      selPaths, ctx, renderPlan, primary: primaryTarget === "layout",
     }));
   }
   if (plan.extractedAssets) {
-    nodes.push(renderExtractedAssetsCard(plan.extractedAssets, {
-      selPaths, ctx, d, plan, renderPlan, primary: rec === "asset" || plan.intent === "asset",
-    }));
+    const initialDraft = plan._assetWorkbenchDraft || buildInitialAssetDraft(plan.extractedAssets, { d, plan });
+    if (plan.extractedStyle?._savedNumber && !initialDraft.defaultStyleId) {
+      initialDraft.defaultStyleId = plan.extractedStyle._savedNumber;
+    }
+    const wbHost = el("div", { class: "rm-abw-host" });
+    const wbHandle = mountAssetBlueprintWorkbench(wbHost, {
+      initialDraft,
+      ctx,
+      styles: null,
+      primary: primaryTarget === "asset",
+      onDraftChange: (nextDraft) => {
+        if (nextDraft) plan._assetWorkbenchDraft = nextDraft;
+      },
+      onFallbackCreate: () => {
+        const curDraft = wbHandle?.getDraft?.() || plan._assetWorkbenchDraft || initialDraft;
+        const chars = Array.isArray(curDraft?.characters) ? curDraft.characters : [];
+        const scenes = Array.isArray(curDraft?.scenes) ? curDraft.scenes : [];
+        const props = Array.isArray(curDraft?.props) ? curDraft.props : [];
+        const firstChar = chars.find((c) => c.selected !== false) || chars[0];
+        const firstScene = scenes.find((s) => s.selected !== false) || scenes[0];
+        const firstProp = props.find((p) => p.selected !== false) || props[0];
+        const theme = firstChar
+          ? (firstChar.appearance || `${firstChar.name}：${firstChar.baseFeatures || ""}`)
+          : (firstScene
+              ? `${firstScene.name}：${firstScene.description || ""}`
+              : (firstProp ? `${firstProp.name}：${firstProp.description || ""}` : ""));
+        const ref = firstChar?.refImage || firstScene?.refImage || firstProp?.refImage || selPaths[0] || "";
+        ctx.go("create", { ...(ref ? { refs: [ref] } : {}), ...(theme ? { theme } : {}) });
+      },
+    });
+    if (typeof registerCleanup === "function") {
+      registerCleanup(() => wbHandle?.dispose?.());
+    }
+    nodes.push(wbHost);
   }
 
   // If custom mode also generated pages/copy, render them cleanly with 1-click Create handoff
@@ -595,28 +615,53 @@ export function renderModularExtractionPanel({
       el("div", { class: "rm-ext-actions" },
         el("button", {
           type: "button",
-          class: "btn btn-primary",
+          class: "btn" + (primaryTarget === "create" ? " btn-primary" : ""),
           onClick: async (e) => {
             const btn = e.currentTarget;
             btn.disabled = true;
             try {
               const ratio = plan.extractedLayout?.ratio || (selPaths[0] ? await probeLocalImageRatio(selPaths[0]) : "3:4");
-              const pages = plan.pages.map((p) => ({
-                title: p.title || "",
-                subject: p.subject || "",
-                copy: p.copy || "",
-                sourceImage: "",
-                ratio: p.ratio || ratio,
-                characterGuide: "",
-              }));
+              const pages = plan.pages.map((p) => {
+                const srcs = Array.isArray(p.sourceImages) && p.sourceImages.length
+                  ? p.sourceImages
+                  : (p.sourceImage ? [p.sourceImage] : (selPaths.length ? [...selPaths] : []));
+                const refMode = p.refMode || (srcs.length ? "style_ref" : "text_only");
+                const srcIndices = Array.isArray(p.sourceImageIndices) && p.sourceImageIndices.length
+                  ? p.sourceImageIndices
+                  : srcs.map((sp) => selPaths.indexOf(sp) + 1).filter((n) => n > 0);
+                return {
+                  title: p.title || "",
+                  subject: p.subject || "",
+                  copy: p.copy || "",
+                  sourceImage: srcs[0] || "",
+                  sourceImages: srcs,
+                  sourceImageIndices: srcIndices,
+                  refMode,
+                  ratio: p.ratio || ratio,
+                  characterGuide: "",
+                };
+              });
+              const hasRefs = pages.some((p) => p.refMode !== "text_only" && p.sourceImages.length > 0);
+              const fidelityMode = hasRefs ? "style_ref" : "inspire";
+              const refMode = hasRefs ? "style_ref" : "text_only";
               ctx.go("create", {
                 preparedRemix: {
+                  fidelityMode,
+                  refMode,
                   exact: false,
+                  sourceImages: [...selPaths],
                   pages,
                   style: plan.extractedStyle?.traits || plan.style || "",
+                  styleName: plan.extractedStyle?.name || plan.styleName || "",
                   title: plan.title || "自定义复刻",
                   content: plan.content || "",
                   tags: Array.isArray(plan.tags) ? plan.tags : [],
+                  characters: Array.isArray(plan.characters) ? plan.characters : [],
+                  observations: Array.isArray(plan.observations) ? plan.observations : [],
+                  visionMeta: plan.visionMeta || null,
+                  savedStyle: plan.extractedStyle?._savedNumber
+                    ? { docId: plan.extractedStyle._savedDocId || "", number: plan.extractedStyle._savedNumber, name: plan.extractedStyle.name || "" }
+                    : null,
                 },
               });
             } finally {
@@ -627,6 +672,25 @@ export function renderModularExtractionPanel({
       )
     );
     nodes.push(pagesBox);
+  }
+
+  // Collapsible AI Refine footer dock (skipped in standalone asset mode where workbench embeds its own AI tweak drawer)
+  if (refineBox && plan.intent !== "asset") {
+    const refineOpen = Boolean(d.refineOpen || d.refineStatus || d.refineError);
+    nodes.push(
+      el("div", { class: "rm-mod-refine-dock" },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm rm-refine-toggle-btn" + (refineOpen ? " is-open" : ""),
+          "aria-expanded": String(refineOpen),
+          onClick: () => {
+            d.refineOpen = !refineOpen;
+            renderPlan();
+          },
+        }, refineOpen ? "✨ 收起 AI 精修 ▴" : "✨ AI 辅助精修 ▾"),
+        refineOpen ? refineBox : null
+      )
+    );
   }
 
   return nodes;

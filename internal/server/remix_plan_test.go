@@ -9,7 +9,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/yang0/handraw-client/internal/secrets"
 )
 
 const demoRemix = `{"style":"ink","characters":["Jia, blue hair"],"pages":[{"title":"Cover","subject":"Jia","cast":[1]},{"subject":"lake","cast":[]}],"title":"trip","content":"story"}`
@@ -631,5 +634,422 @@ func TestModularRemixIntentsStyleLayoutAssetCustomAndRefine(t *testing.T) {
 	_ = json.Unmarshal(rrRef.Body.Bytes(), &refPlan)
 	if refPlan.ExtractedStyle == nil || refPlan.ExtractedStyle.Name != "清透水彩手账风" || refPlan.ExtractedStyle.CoverImage != tallImg {
 		t.Fatalf("expected refined style preserving coverImage, got: %+v", refPlan)
+	}
+}
+
+func TestRemixTwoImagesOnePagePreservesSourcesGroundingAndStyleName(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+
+	tmp := t.TempDir()
+	writeJPEG := func(name string, wPx, hPx int) string {
+		p := filepath.Join(tmp, name)
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, wPx, hPx)), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, buf.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	img1 := writeJPEG("girl1.jpg", 90, 120)
+	img2 := writeJPEG("girl2.jpg", 90, 120)
+
+	var seenPrompts []string
+	var nextReply string
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := ioReadAll(r.Body)
+		seenPrompts = append(seenPrompts, string(raw))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": nextReply}}},
+		})
+	}))
+	defer mock.Close()
+
+	if rr := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id": "g-vision", "name": "Vision Relay", "kind": "openai", "purpose": "text",
+		"baseUrl": mock.URL + "/v1", "apiKey": "mock", "enabled": true,
+		"models": []any{map[string]any{"id": "gpt-4o", "kind": "text", "canVision": true}},
+	}); rr.Code != 200 {
+		t.Fatal(rr.Body.String())
+	}
+
+	nextReply = `{"observations":[{"index":1,"mainSubject":"穿黄色波点连衣裙的圆脸短发小女孩走过红毯","visibleText":"安全感是勇敢带来的","palette":["暖黄","朱红","天青"],"detectedCharacters":["黄裙圆脸小女孩"],"styleCues":["彩铅肌理","暖纸绘本"]},{"index":2,"mainSubject":"同一位黄裙小女孩跨过木栏杆","visibleText":"你的勇气始终比困难多一点","palette":["暖橙","明黄"],"detectedCharacters":["黄裙圆脸小女孩"],"styleCues":["蜡笔质感","手写语录"]}],"summary":"两张暖黄手绘小女孩语录卡定调同款单图","styleName":"暖黄彩铅绘本风","style":"细腻彩铅勾线配合暖黄肌理纸底与手写治愈字体","characters":["圆圆，齐耳棕色短发圆脸小女孩，穿明黄色白波点宽松连衣裙与橘黄条纹裤袜"],"pages":[{"title":"勇敢迈步","subject":"圆圆站在温暖午后阳光下的木质门槛前微笑迈出一步，背景为柔和暖黄彩铅肌理","copy":"勇敢，是你已经开始的样子","cast":[1]}],"title":"每一次迈步，都是在托举更好的自己","content":"生活里很多安全感都是先迈出一步后慢慢长出来的。","tags":["治愈插画","勇敢"]}`
+	rr := doReq(t, h, srv.Token, "POST", "/api/remix/plan", map[string]any{
+		"paths":          []string{img1, img2},
+		"count":          1,
+		"fidelityMode":   "style_ref",
+		"multiImageMode": "shared_ref",
+		"characters":     "auto",
+		"modelRef":       "g-vision:gpt-4o",
+	})
+	if rr.Code != 200 {
+		t.Fatalf("2-img->1-page plan failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if len(seenPrompts) == 0 || !bytes.Contains([]byte(seenPrompts[0]), []byte("题材保真铁律")) || !bytes.Contains([]byte(seenPrompts[0]), []byte("__VISION_UNREADABLE__")) {
+		t.Fatalf("expected grounding + topic-fidelity prompt rules, got: %v", seenPrompts)
+	}
+	var got visualRemixPlan
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.FidelityMode != "style_ref" || got.MultiImageMode != "shared_ref" || got.StyleName != "暖黄彩铅绘本风" {
+		t.Fatalf("unexpected mode/styleName: %+v", got)
+	}
+	if got.VisionMeta == nil || !got.VisionMeta.CapabilityVerified || got.VisionMeta.ImageCountSent != 2 || got.VisionMeta.GroundingStatus != "verified" {
+		t.Fatalf("unexpected visionMeta: %+v", got.VisionMeta)
+	}
+	if len(got.Observations) != 2 || got.Observations[0].SourceImage != img1 || got.Observations[1].SourceImage != img2 {
+		t.Fatalf("expected 2 observations bound to img1 & img2, got: %+v", got.Observations)
+	}
+	if len(got.Pages) != 1 || got.Pages[0].RefMode != "style_ref" || got.Pages[0].SourceImage != img1 || len(got.Pages[0].SourceImages) != 2 || got.Pages[0].SourceImages[1] != img2 || len(got.Pages[0].SourceImageIndices) != 2 {
+		t.Fatalf("expected 2-img->1-page to preserve both sourceImages & style_ref refMode, got: %+v", got.Pages)
+	}
+
+	// Refine must preserve observations, visionMeta, styleName, fidelityMode, and sourceImages.
+	nextReply = `{"summary":"已把文案改得更精炼","style":"细腻彩铅勾线配合暖黄肌理纸底与手写治愈字体","characters":["圆圆，齐耳棕色短发圆脸小女孩，穿明黄色白波点宽松连衣裙与橘黄条纹裤袜"],"pages":[{"title":"勇敢迈步","subject":"圆圆站在温暖午后阳光下的木质门槛前微笑迈出一步","copy":"大胆试一试吧","cast":[1]}],"title":"大胆试一试吧","content":"迈出第一步就已经很勇敢。","tags":["治愈插画"]}`
+	rrRef := doReq(t, h, srv.Token, "POST", "/api/remix/refine", map[string]any{
+		"plan": got, "instruction": "把文案改得更短更直接", "characters": "auto", "modelRef": "g-vision:gpt-4o",
+	})
+	if rrRef.Code != 200 {
+		t.Fatalf("refine failed: %d %s", rrRef.Code, rrRef.Body.String())
+	}
+	var refined visualRemixPlan
+	_ = json.Unmarshal(rrRef.Body.Bytes(), &refined)
+	if len(refined.Observations) != 2 || refined.VisionMeta == nil || refined.StyleName != "暖黄彩铅绘本风" || len(refined.Pages[0].SourceImages) != 2 || refined.Pages[0].RefMode != "style_ref" {
+		t.Fatalf("refine lost grounding/source metadata: %+v", refined)
+	}
+
+	// Missing observations sets groundingStatus="warning" without failing.
+	nextReply = `{"summary":"无观察段回复","style":"暖黄彩铅","characters":[],"pages":[{"title":"页1","subject":"小女孩微笑","copy":"","cast":[]}],"title":"标题","content":"正文","tags":["手绘"]}`
+	rrWarn := doReq(t, h, srv.Token, "POST", "/api/remix/plan", map[string]any{
+		"paths": []string{img1}, "count": 1, "fidelityMode": "style_ref", "modelRef": "g-vision:gpt-4o",
+	})
+	if rrWarn.Code != 200 {
+		t.Fatalf("expected 200 with grounding warning, got %d %s", rrWarn.Code, rrWarn.Body.String())
+	}
+	var warned visualRemixPlan
+	_ = json.Unmarshal(rrWarn.Body.Bytes(), &warned)
+	if warned.VisionMeta == nil || warned.VisionMeta.GroundingStatus != "warning" {
+		t.Fatalf("expected groundingStatus=warning when observations omitted, got: %+v", warned.VisionMeta)
+	}
+}
+
+func TestRemixVisionFailFastUnsupportedAndUngrounded(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+
+	tmp := t.TempDir()
+	imgPath := filepath.Join(tmp, "sample.jpg")
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 40, 40)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(imgPath, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var upstreamHits int
+	var nextReply string
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": nextReply}}},
+		})
+	}))
+	defer mock.Close()
+
+	// Register a provider with one text-only model (deepseek-chat) and one vision model (gpt-4o).
+	if rr := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id": "mix-prov", "name": "MixRelay", "kind": "openai", "purpose": "text",
+		"baseUrl": mock.URL + "/v1", "apiKey": "mock", "enabled": true,
+		"models": []any{
+			map[string]any{"id": "deepseek-chat", "kind": "text", "canVision": false},
+			map[string]any{"id": "gpt-4o", "kind": "text", "canVision": true},
+		},
+	}); rr.Code != 200 {
+		t.Fatal(rr.Body.String())
+	}
+
+	// Register a fake non-vision local harness executable ("agy") to verify harness allowlist fail-fast.
+	fakeBin := filepath.Join(tmp, "fake-agy.cmd")
+	if err := os.WriteFile(fakeBin, []byte("@echo off\r\necho ok\r\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if rr := doReq(t, h, srv.Token, "PUT", "/api/harnesses/agy", map[string]any{
+		"name": "Antigravity (agy)", "driver": "agy", "command": fakeBin, "enabled": true,
+	}); rr.Code != 200 {
+		t.Fatalf("save harness failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 1. GET /api/models exposes siteVisionAvailable + supportsVision on provider models & harnesses.
+	rrModels := doReq(t, h, srv.Token, "GET", "/api/models", nil)
+	if rrModels.Code != 200 {
+		t.Fatalf("GET /api/models failed: %d %s", rrModels.Code, rrModels.Body.String())
+	}
+	var modResp struct {
+		SiteVisionAvailable bool `json:"siteVisionAvailable"`
+		TextProviders       []struct {
+			ID     string `json:"id"`
+			Models []struct {
+				ID             string `json:"id"`
+				SupportsVision bool   `json:"supportsVision"`
+			} `json:"models"`
+		} `json:"textProviders"`
+		Harnesses []struct {
+			ID             string `json:"id"`
+			Driver         string `json:"driver"`
+			SupportsVision bool   `json:"supportsVision"`
+		} `json:"harnesses"`
+	}
+	if err := json.Unmarshal(rrModels.Body.Bytes(), &modResp); err != nil {
+		t.Fatal(err)
+	}
+	if modResp.SiteVisionAvailable {
+		t.Fatalf("expected siteVisionAvailable=false when logged out")
+	}
+	var sawTextOnly, sawVision bool
+	for _, p := range modResp.TextProviders {
+		if p.ID != "mix-prov" {
+			continue
+		}
+		for _, m := range p.Models {
+			if m.ID == "deepseek-chat" && !m.SupportsVision {
+				sawTextOnly = true
+			}
+			if m.ID == "gpt-4o" && m.SupportsVision {
+				sawVision = true
+			}
+		}
+	}
+	if !sawTextOnly || !sawVision {
+		t.Fatalf("expected accurate supportsVision flags on textProviders, got: %+v", modResp.TextProviders)
+	}
+	var sawCodexVis, sawAgyNoVis bool
+	for _, hs := range modResp.Harnesses {
+		if hs.ID == "codex" && hs.SupportsVision {
+			sawCodexVis = true
+		}
+		if hs.ID == "agy" && !hs.SupportsVision {
+			sawAgyNoVis = true
+		}
+	}
+	if !sawCodexVis || !sawAgyNoVis {
+		t.Fatalf("expected codex supportsVision=true and agy supportsVision=false, got: %+v", modResp.Harnesses)
+	}
+
+	// 2. Explicit non-vision provider model fails fast with VISION_UNSUPPORTED without calling upstream.
+	rrTextOnly := doReq(t, h, srv.Token, "POST", "/api/remix/plan", map[string]any{
+		"paths": []string{imgPath}, "count": 1, "fidelityMode": "style_ref", "modelRef": "mix-prov:deepseek-chat",
+	})
+	if rrTextOnly.Code != 400 || !bytes.Contains(rrTextOnly.Body.Bytes(), []byte("VISION_UNSUPPORTED")) || upstreamHits != 0 {
+		t.Fatalf("expected 400 VISION_UNSUPPORTED with 0 upstream hits, got code=%d hits=%d body=%s", rrTextOnly.Code, upstreamHits, rrTextOnly.Body.String())
+	}
+
+	// 3. Explicit non-vision local harness fails fast with VISION_UNSUPPORTED.
+	rrHarness := doReq(t, h, srv.Token, "POST", "/api/remix/plan", map[string]any{
+		"paths": []string{imgPath}, "count": 1, "fidelityMode": "style_ref", "modelRef": "harness:agy",
+	})
+	if rrHarness.Code != 400 || !bytes.Contains(rrHarness.Body.Bytes(), []byte("VISION_UNSUPPORTED")) {
+		t.Fatalf("expected 400 VISION_UNSUPPORTED for agy harness, got %d %s", rrHarness.Code, rrHarness.Body.String())
+	}
+
+	// 4. Unreadable/missing image fails fast with VISION_IMAGE_ENCODE_FAILED.
+	rrMissing := doReq(t, h, srv.Token, "POST", "/api/remix/plan", map[string]any{
+		"paths": []string{filepath.Join(tmp, "does-not-exist.jpg")}, "count": 1, "fidelityMode": "style_ref", "modelRef": "mix-prov:gpt-4o",
+	})
+	if rrMissing.Code != 400 || !bytes.Contains(rrMissing.Body.Bytes(), []byte("VISION_IMAGE_ENCODE_FAILED")) {
+		t.Fatalf("expected 400 VISION_IMAGE_ENCODE_FAILED, got %d %s", rrMissing.Code, rrMissing.Body.String())
+	}
+
+	// 5. Blind-refusal sentinel & natural-language refusal both return VISION_UNGROUNDED.
+	for _, reply := range []string{
+		`{"error":"__VISION_UNREADABLE__"}`,
+		`{"summary":"抱歉，我无法查看图片内容","style":"手绘风","characters":[],"pages":[{"title":"页1","subject":"由于看不到图，以下为示例画面","copy":"","cast":[]}],"title":"示例","content":"示例","tags":[]}`,
+		`{"summary":"I cannot see the image provided","style":"sketch","characters":[],"pages":[{"title":"P1","subject":"placeholder","copy":"","cast":[]}],"title":"t","content":"c","tags":[]}`,
+	} {
+		nextReply = reply
+		rrUngrounded := doReq(t, h, srv.Token, "POST", "/api/remix/plan", map[string]any{
+			"paths": []string{imgPath}, "count": 1, "fidelityMode": "style_ref", "modelRef": "mix-prov:gpt-4o",
+		})
+		if rrUngrounded.Code != 400 || !bytes.Contains(rrUngrounded.Body.Bytes(), []byte("VISION_UNGROUNDED")) {
+			t.Fatalf("expected 400 VISION_UNGROUNDED for reply %q, got %d %s", reply, rrUngrounded.Code, rrUngrounded.Body.String())
+		}
+	}
+
+	// Modular intent (style) also rejects blind refusal with VISION_UNGROUNDED.
+	nextReply = `{"error":"__VISION_UNREADABLE__"}`
+	rrModUngrounded := doReq(t, h, srv.Token, "POST", "/api/remix/plan", map[string]any{
+		"paths": []string{imgPath}, "intent": "style", "modelRef": "mix-prov:gpt-4o",
+	})
+	if rrModUngrounded.Code != 400 || !bytes.Contains(rrModUngrounded.Body.Bytes(), []byte("VISION_UNGROUNDED")) {
+		t.Fatalf("expected 400 VISION_UNGROUNDED on modular intent, got %d %s", rrModUngrounded.Code, rrModUngrounded.Body.String())
+	}
+}
+
+func TestRemixFidelityLegacyFallbackAllIntentsObservationsAndStyleRefGenerate(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+
+	tmp := t.TempDir()
+	writeJPEG := func(name string) string {
+		p := filepath.Join(tmp, name)
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 60, 80)), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, buf.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	img1 := writeJPEG("r1.jpg")
+	img2 := writeJPEG("r2.jpg")
+
+	var nextReply string
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": nextReply}}},
+		})
+	}))
+	defer mock.Close()
+
+	if rr := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id": "obs-vision", "name": "ObsVision", "kind": "openai", "purpose": "text",
+		"baseUrl": mock.URL + "/v1", "apiKey": "mock", "enabled": true,
+		"models": []any{map[string]any{"id": "gpt-4o", "kind": "text", "canVision": true}},
+	}); rr.Code != 200 {
+		t.Fatal(rr.Body.String())
+	}
+
+	// 1. Legacy fidelity fallbacks: exact=true -> exact/pixel_lock; strength=95 -> style_ref; strength=30 -> inspire/text_only.
+	noteResp := `{"observations":[{"index":1,"mainSubject":"暖黄手绘小女孩"}],"summary":"概要","styleName":"暖黄彩铅风","style":"彩铅肌理","characters":[],"pages":[{"title":"页1","subject":"小女孩微笑","copy":"","cast":[]}],"title":"标题","content":"正文","tags":["手绘"]}`
+	nextReply = noteResp
+	for _, tc := range []struct {
+		name     string
+		body     map[string]any
+		wantFM   string
+		wantRefM string
+	}{
+		{"legacy-exact", map[string]any{"paths": []string{img1}, "count": 1, "exact": true, "strength": 100, "modelRef": "obs-vision:gpt-4o"}, "exact", "pixel_lock"},
+		{"legacy-95", map[string]any{"paths": []string{img1, img2}, "count": 1, "exact": false, "strength": 95, "modelRef": "obs-vision:gpt-4o"}, "style_ref", "style_ref"},
+		{"legacy-30", map[string]any{"paths": []string{img1}, "count": 1, "exact": false, "strength": 30, "modelRef": "obs-vision:gpt-4o"}, "inspire", "text_only"},
+	} {
+		rr := doReq(t, h, srv.Token, "POST", "/api/remix/plan", tc.body)
+		if rr.Code != 200 {
+			t.Fatalf("%s failed: %d %s", tc.name, rr.Code, rr.Body.String())
+		}
+		var p visualRemixPlan
+		_ = json.Unmarshal(rr.Body.Bytes(), &p)
+		if p.FidelityMode != tc.wantFM || p.Pages[0].RefMode != tc.wantRefM || len(p.Observations) != 1 || p.VisionMeta == nil || p.VisionMeta.GroundingStatus != "verified" {
+			t.Fatalf("%s mismatch: fm=%q refM=%q obs=%d meta=%+v", tc.name, p.FidelityMode, p.Pages[0].RefMode, len(p.Observations), p.VisionMeta)
+		}
+	}
+
+	// 2. All modular intents (style, layout, asset, custom) preserve observations[] & visionMeta.
+	modCases := []struct {
+		intent string
+		extra  map[string]any
+		reply  string
+	}{
+		{"style", nil, `{"observations":[{"index":1,"mainSubject":"暖黄小女孩插画"}],"summary":"画风","extractedStyle":{"name":"暖黄彩铅风","traits":"暖黄彩铅质感"}}`},
+		{"layout", nil, `{"observations":[{"index":1,"mainSubject":"上图下文语录卡"}],"summary":"构图","extractedLayout":{"name":"语录插画卡","category":"SC","description":"上字下图","promptZh":"顶部手写标题下方插画"}}`},
+		{"asset", nil, `{"observations":[{"index":1,"mainSubject":"黄裙小女孩"}],"summary":"角色","extractedAssets":{"characters":[{"name":"圆圆","appearance":"圆脸短发","outfit":"黄波点连衣裙","sourceImageIndex":1}]}}`},
+		{"custom", map[string]any{"dimensions": []string{"style", "layout"}}, `{"observations":[{"index":1,"mainSubject":"暖黄小女孩语录卡"}],"summary":"自定义","recommendedTarget":"style","extractedStyle":{"name":"暖黄彩铅风","traits":"暖黄彩铅质感"},"extractedLayout":{"name":"语录卡","category":"SC","description":"上字下图","promptZh":"上字下图"}}`},
+	}
+	for _, mc := range modCases {
+		nextReply = mc.reply
+		reqBody := map[string]any{"paths": []string{img1}, "intent": mc.intent, "modelRef": "obs-vision:gpt-4o"}
+		for k, v := range mc.extra {
+			reqBody[k] = v
+		}
+		rr := doReq(t, h, srv.Token, "POST", "/api/remix/plan", reqBody)
+		if rr.Code != 200 {
+			t.Fatalf("intent %s failed: %d %s", mc.intent, rr.Code, rr.Body.String())
+		}
+		var p visualRemixPlan
+		_ = json.Unmarshal(rr.Body.Bytes(), &p)
+		if len(p.Observations) != 1 || p.Observations[0].SourceImage != img1 || p.VisionMeta == nil || p.VisionMeta.GroundingStatus != "verified" {
+			t.Fatalf("intent %s expected observations & verified visionMeta, got: obs=%+v meta=%+v", mc.intent, p.Observations, p.VisionMeta)
+		}
+	}
+
+	// 3. Verify style_ref_remix directive does NOT emit 1:1 pixel-lock wording and resolves both source images.
+	refs, dir, metas := resolveItemRefsAndDirective(nil, nil, generateItem{
+		Refs: []string{img1, img2},
+		RefSpecs: []generateItemRef{
+			{Path: img1, LocalPath: img1, Source: "style_ref_remix", Role: "借风复刻参考图", Label: "参考原图 1"},
+			{Path: img2, LocalPath: img2, Source: "style_ref_remix", Role: "借风复刻参考图", Label: "参考原图 2"},
+		},
+	}, "")
+	if len(refs) != 2 || len(metas) != 2 || !bytes.Contains([]byte(dir), []byte("借风复刻视觉参考图")) || bytes.Contains([]byte(dir), []byte("1:1 像素级精确复刻基准图")) {
+		t.Fatalf("unexpected style_ref directive: refs=%v dir=%q", refs, dir)
+	}
+
+	// 4. Verify remixRefMode="text_only" rejects attached refs cleanly with 400.
+	rrTextRef := doReq(t, h, srv.Token, "POST", "/api/generate", map[string]any{
+		"mode":         "single",
+		"remixRefMode": "text_only",
+		"refs":         []string{img1},
+		"items":        []any{map[string]any{"theme": "test", "ratio": "3:4"}},
+	})
+	if rrTextRef.Code != 400 || !bytes.Contains(rrTextRef.Body.Bytes(), []byte("复刻")) {
+		t.Fatalf("expected 400 for remixRefMode=text_only with refs, got %d %s", rrTextRef.Code, rrTextRef.Body.String())
+	}
+}
+
+func TestRemixLLMSignedOutReturnsLoginRequired(t *testing.T) {
+	origToken, origErr := secrets.Get(secrets.SiteToken)
+	t.Cleanup(func() {
+		if origErr == nil && origToken != "" {
+			_ = secrets.Set(secrets.SiteToken, origToken)
+		} else {
+			_ = secrets.Delete(secrets.SiteToken)
+		}
+	})
+	_ = secrets.Delete(secrets.SiteToken)
+
+	srv, cancel := setupTestServer(t, "http://127.0.0.1:1")
+	defer cancel()
+	h := srv.Handler()
+
+	// Signed out + no configured text provider -> HTTP 401 with code="login_required"
+	rr := doReq(t, h, srv.Token, http.MethodPost, "/api/remix/refine", map[string]any{
+		"instruction": "把第二页标题改得更有冲突感",
+		"plan": map[string]any{
+			"intent":  "note",
+			"summary": "原始方案",
+			"pages": []map[string]any{
+				{"index": 1, "title": "封面", "theme": "极简效率法"},
+				{"index": 2, "title": "正文", "theme": "三个关键步骤"},
+			},
+		},
+	})
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected HTTP 401 when signed out with no text provider, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("invalid json: %v (%s)", err, rr.Body.String())
+	}
+	if payload["code"] != "login_required" {
+		t.Fatalf("expected code=login_required, got %+v", payload)
+	}
+	if !strings.Contains(asString(payload["error"]), "请先登录") {
+		t.Fatalf("expected friendly login prompt, got %+v", payload)
+	}
+
+	// Explicit missing/invalid provider modelRef still returns HTTP 400 (not 401 login_required)
+	rrBadModel := doReq(t, h, srv.Token, http.MethodPost, "/api/remix/refine", map[string]any{
+		"instruction": "改短一点",
+		"modelRef":    "nonexistent-provider:gpt-4o",
+		"plan": map[string]any{
+			"intent": "note",
+			"pages":  []map[string]any{{"index": 1, "title": "封面", "theme": "测试"}},
+		},
+	})
+	if rrBadModel.Code != http.StatusBadRequest {
+		t.Fatalf("expected HTTP 400 for explicit unknown modelRef, got %d: %s", rrBadModel.Code, rrBadModel.Body.String())
 	}
 }

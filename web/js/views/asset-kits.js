@@ -2,7 +2,7 @@ import { dialogueIndex, voiceFilters } from "./dialogue-status.js";
 import { assetAutosave } from "./asset-autosave.js";
 import { assetGalleries } from "./asset-galleries.js";
 import { chapterLook, generationTargets, isBaseModelLook } from "./asset-looks.js";
-import { api, clear, cloneData, closeModal, confirmModal, copyText, el, getToken, inkFeedback, localImg, pulseAnchor, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
+import { api, bindLocalImgFallback, clear, cloneData, closeModal, confirmModal, copyText, el, getToken, inkFeedback, localImg, pulseAnchor, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
 import { openMediaLightbox, previewInkIcon } from "../lightbox.js";
 import { openReferencePickerModal } from "./ref-picker.js";
 import { resourceName, resourceThumbUrl } from "./studio-controls.js";
@@ -286,7 +286,7 @@ export async function openSaveToAssetKitModal({
   });
 
   const body = el("div", { class: "col", style: { gap: "10px" } },
-    imagePath ? el("div", { class: "ak-modal-preview" }, el("img", {
+    imagePath ? el("div", { class: "ak-modal-preview" }, bindLocalImgFallback(el("img", {
       src: localImg(imagePath),
       alt: "资产预览",
       title: "点击放大预览",
@@ -295,7 +295,7 @@ export async function openSaveToAssetKitModal({
         items: [{ path: imagePath, title: nameInput.value.trim() || "资产预览" }],
         title: nameInput.value.trim() || "资产预览",
       }),
-    })) : null,
+    }), { placeholderText: "图片加载失败" })) : null,
     el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "目标资产库"), kitSel, newKitInput),
     (chosenKind !== "prompt" && !isUpdate) ? el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "资产类型"), kindSel) : null,
     (isUpdate && chosenKind === "character") ? el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "回写方式"), lookModeSel, lookLabelInput) : null,
@@ -1835,7 +1835,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       });
     };
 
-    const previewImg = el("img", {
+    const previewImg = bindLocalImgFallback(el("img", {
       class: "hidden",
       alt: "图片预览",
       title: "点击放大预览",
@@ -1844,7 +1844,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         const src = pickedImagePath || uploadedDataUrl;
         if (src) openMediaLightbox({ items: [{ path: src, title: nameIn.value.trim() || "图片预览" }], title: nameIn.value.trim() || "图片预览" });
       },
-    });
+    }), { compact: true });
     const fileIn = el("input", { type: "file", accept: "image/*", class: "hidden" });
     fileIn.addEventListener("change", async () => {
       const f = fileIn.files?.[0];
@@ -2531,7 +2531,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       const isActiveLookMaster = isActiveLookBase && (activeLook.baseRole === "master" || String(activeLook.label || "").trim() === "基准素模");
       const imgBox = mainImg
         ? el("div", { class: "ak-drawer-hero", "data-ak-look-key": heroLookKey, "data-ak-look-label": activeLook.label || "", title: "点击放大预览", onClick: openCharLightbox },
-            el("img", { src: localImg(mainImg), alt: item.name }),
+            bindLocalImgFallback(el("img", { src: localImg(mainImg), alt: item.name }), { placeholderText: "图片加载失败" }),
             el("button", { type: "button", class: "ak-card-zoom is-always", title: "放大预览原图", onClick: (e) => { e.stopPropagation(); openCharLightbox(); } }, previewInkIcon("zoom"))
           )
         : el("div", { class: "ak-drawer-hero is-empty", "data-ak-look-key": heroLookKey, "data-ak-look-label": activeLook.label || "" }, isActiveLookMaster ? "全龄素模待生成（正视图合排锁头）" : (isActiveLookBase ? "年龄素模待生成（四视图锁头）" : "暂无定妆图（点击下方重绘或进入角色工作台）"));
@@ -2693,7 +2693,7 @@ export function renderAssetKits(root, ctx, params = {}) {
           onClick: () => { ui.drawerItem.lookId = lk.id; chosenLooks.set(item.id, lk.id); paint(); },
         },
           node.depth > 0 ? el("span", { class: "ak-tree-branch", "aria-hidden": "true" }) : null,
-          t ? el("img", { class: "ak-tree-thumb", src: localImg(t, 120), alt: lk.label || "" }) : el("span", { class: "ak-tree-dot" }),
+          t ? bindLocalImgFallback(el("img", { class: "ak-tree-thumb", src: localImg(t, 120), alt: lk.label || "" }), { compact: true }) : el("span", { class: "ak-tree-dot" }),
           el("span", { class: "ak-tree-main" },
             el("span", { class: "ak-tree-name" }, isLkGen ? `${lk.label} · 绘制中` : (lk.label || "默认常态")),
             el("span", { class: "ak-tree-badges" },
@@ -2876,7 +2876,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       };
       body.append(
         img ? el("div", { class: "ak-drawer-hero", title: "点击放大预览", onClick: openOtherLightbox },
-          el("img", { src: localImg(img), alt: item.name }),
+          bindLocalImgFallback(el("img", { src: localImg(img), alt: item.name }), { placeholderText: "图片加载失败" }),
           el("button", { type: "button", class: "ak-card-zoom is-always", title: "放大预览原图", onClick: (e) => { e.stopPropagation(); openOtherLightbox(); } }, previewInkIcon("zoom"))
         ) : el("div", { class: "ak-drawer-hero is-empty" }, "暂无图片"),
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
@@ -3180,14 +3180,14 @@ export function renderAssetKits(root, ctx, params = {}) {
     } else {
       const hero = el("div", { class: "ak-hero" },
         el("div", { class: "row ak-library-title", style: { gap: "14px", alignItems: "center", minWidth: 0 } },
-          kit.coverImage ? el("img", {
+          kit.coverImage ? bindLocalImgFallback(el("img", {
             class: "ak-hero-cover",
             src: localImg(kit.coverImage),
             alt: kit.name,
             title: "点击放大预览",
             style: { cursor: "zoom-in" },
             onClick: () => openMediaLightbox({ items: [{ path: kit.coverImage, title: kit.name }], title: kit.name }),
-          }) : el("div", { class: "ak-hero-cover is-empty" }, kit.isDefaultInbox ? "收" : Array.from(kit.name || "库")[0]),
+          }), { compact: true }) : el("div", { class: "ak-hero-cover is-empty" }, kit.isDefaultInbox ? "收" : Array.from(kit.name || "库")[0]),
           el("div", { class: "col", style: { gap: "4px", minWidth: 0 } },
             el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
               el("h2", { style: { margin: 0, fontSize: "18px" } }, kit.name),
@@ -3461,7 +3461,7 @@ export function renderAssetKits(root, ctx, params = {}) {
             },
           },
             el("div", { class: "ak-card-media" },
-              img ? el("img", { src: localImg(img), alt: title, onError: e => {
+              img ? el("img", { src: localImg(img), alt: title, "data-local-fallback": "1", onError: e => {
                 e.currentTarget.replaceWith(el("div", { class: "ak-card-empty" }, "图片加载失败"));
               } }) : el("div", { class: "ak-card-empty" }, kind === "prompt" ? "提示词" : "暂无图片"),
               failErr ? el("span", { class: "ak-card-fail-badge", title: failErr }, "⚠ 生图失败") : null,
