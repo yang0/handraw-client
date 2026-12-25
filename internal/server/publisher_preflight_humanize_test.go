@@ -81,3 +81,123 @@ func TestPublisherPreflightRules(t *testing.T) {
 		t.Fatalf("expected XHS long title warning: %+v", m2)
 	}
 }
+
+func TestPublisherPreflightWeixinNewspicRules(t *testing.T) {
+	tmp := t.TempDir()
+	imgPath := filepath.Join(tmp, "card.png")
+	if err := os.WriteFile(imgPath, []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{}
+
+	runPreflight := func(payload map[string]any) (bool, int, int, map[string]publishPreflightCheck) {
+		t.Helper()
+		b, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/publisher/preflight", bytes.NewReader(b))
+		res, err := s.publisherPreflight(httptest.NewRecorder(), req)
+		if err != nil {
+			t.Fatalf("preflight error: %v", err)
+		}
+		m := res.(map[string]any)
+		checks := m["checks"].([]publishPreflightCheck)
+		byCode := make(map[string]publishPreflightCheck, len(checks))
+		for _, c := range checks {
+			byCode[c.Code] = c
+		}
+		return m["canSubmit"].(bool), m["errorCount"].(int), m["warnCount"].(int), byCode
+	}
+
+	// 1. 0 images -> blocking error (wx_newspic_no_img).
+	canSubmit, errCount, _, byCode := runPreflight(map[string]any{
+		"title":     "贴图无图拦截",
+		"plainText": "正文内容",
+		"targets":   []string{"weixin"},
+		"overrides": map[string]any{"weixin": map[string]any{"articleType": "newspic"}},
+	})
+	if canSubmit || errCount == 0 || byCode["wx_newspic_no_img"].Level != "error" {
+		t.Fatalf("expected wx_newspic_no_img error, got canSubmit=%v errCount=%d checks=%+v", canSubmit, errCount, byCode)
+	}
+
+	// 2. >20-char title -> warn (wx_title_long), and >120-char summary must NOT trigger wx_digest_long in newspic mode.
+	canSubmit, errCount, _, byCode = runPreflight(map[string]any{
+		"title":     strings.Repeat("标", 25),
+		"summary":   strings.Repeat("摘", 150),
+		"plainText": "简短贴图文案",
+		"targets":   []string{"weixin"},
+		"media":     []map[string]any{{"path": imgPath, "role": "slide", "filename": "card.png"}},
+		"overrides": map[string]any{"weixin": map[string]any{"articleType": "newspic"}},
+	})
+	if !canSubmit || errCount != 0 {
+		t.Fatalf("expected canSubmit=true, got canSubmit=%v errCount=%d checks=%+v", canSubmit, errCount, byCode)
+	}
+	if byCode["wx_title_long"].Level != "warn" {
+		t.Fatalf("expected wx_title_long warn for >20 rune newspic title, got %+v", byCode)
+	}
+	if _, hasDigest := byCode["wx_digest_long"]; hasDigest {
+		t.Fatalf("newspic mode must skip 120-char digest check, got %+v", byCode)
+	}
+
+	// 3. >20 images -> warn (wx_newspic_img_limit).
+	media21 := make([]map[string]any, 21)
+	for i := range media21 {
+		media21[i] = map[string]any{"path": imgPath, "role": "slide", "filename": "card.png"}
+	}
+	canSubmit, errCount, _, byCode = runPreflight(map[string]any{
+		"title":     "二十一张贴图测试",
+		"plainText": "正文",
+		"targets":   []string{"weixin"},
+		"media":     media21,
+		"overrides": map[string]any{"weixin": map[string]any{"articleType": "newspic"}},
+	})
+	if !canSubmit || errCount != 0 || byCode["wx_newspic_img_limit"].Level != "warn" {
+		t.Fatalf("expected wx_newspic_img_limit warn, got canSubmit=%v checks=%+v", canSubmit, byCode)
+	}
+
+	// 4. >1000-char cleaned body -> warn (wx_newspic_text_long); markdown syntax stripped before counting.
+	canSubmit, errCount, _, byCode = runPreflight(map[string]any{
+		"title":     "超长正文贴图测试",
+		"plainText": strings.Repeat("文", 1005),
+		"targets":   []string{"weixin"},
+		"media":     []map[string]any{{"path": imgPath, "role": "slide", "filename": "card.png"}},
+		"overrides": map[string]any{"weixin": map[string]any{"articleType": "newspic"}},
+	})
+	if !canSubmit || errCount != 0 || byCode["wx_newspic_text_long"].Level != "warn" {
+		t.Fatalf("expected wx_newspic_text_long warn, got canSubmit=%v checks=%+v", canSubmit, byCode)
+	}
+
+	// Markdown-heavy body > 1000 raw runes but <= 1000 cleaned runes should NOT warn.
+	mdBody := "## 标题\n\n```js\n" + strings.Repeat("console.log('ignored');\n", 20) + "```\n\n" +
+		"**" + strings.Repeat("字", 200) + "** [链接文字](https://example.com/" + strings.Repeat("a", 400) + ") `code`"
+	canSubmit, errCount, warnCount, byCode := runPreflight(map[string]any{
+		"title":     "正常贴图标题",
+		"markdown":  mdBody,
+		"targets":   []string{"weixin"},
+		"media":     []map[string]any{{"path": imgPath, "role": "slide", "filename": "card.png"}},
+		"overrides": map[string]any{"weixin": map[string]any{"articleType": "newspic"}},
+	})
+	if !canSubmit || errCount != 0 || warnCount != 0 {
+		t.Fatalf("expected valid markdown-stripped newspic with 0 errors and 0 warnings, got canSubmit=%v err=%d warn=%d checks=%+v", canSubmit, errCount, warnCount, byCode)
+	}
+
+	// 5. Normal news mode still uses 64-rune title & 120-rune digest limits.
+	canSubmit, errCount, _, byCode = runPreflight(map[string]any{
+		"title":     strings.Repeat("长", 30),
+		"summary":   strings.Repeat("摘", 130),
+		"plainText": "长图文正文",
+		"targets":   []string{"weixin"},
+		"media":     []map[string]any{{"path": imgPath, "role": "cover", "filename": "card.png"}},
+		"overrides": map[string]any{"weixin": map[string]any{"articleType": "news"}},
+	})
+	if !canSubmit || errCount != 0 {
+		t.Fatalf("expected news mode canSubmit=true, got %+v", byCode)
+	}
+	if _, hasTitleWarn := byCode["wx_title_long"]; hasTitleWarn {
+		t.Fatalf("30-rune news title must not trigger wx_title_long: %+v", byCode)
+	}
+	if byCode["wx_digest_long"].Level != "warn" {
+		t.Fatalf("expected news mode >120-rune summary to trigger wx_digest_long: %+v", byCode)
+	}
+}

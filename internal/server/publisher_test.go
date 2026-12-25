@@ -48,6 +48,7 @@ func TestPublisherPrepareAndTokenRotate(t *testing.T) {
 		"background/adapters/x-post.js",
 		"content/xhs-composer.js",
 		"content/x-composer.js",
+		"content/wx-newspic-composer.js",
 	} {
 		if _, err := os.Stat(filepath.Join(res.PublisherExtensionDir, filepath.FromSlash(rel))); err != nil {
 			t.Fatalf("missing materialized extension file %s: %v", rel, err)
@@ -819,4 +820,113 @@ func TestPublisherXPostDraftPublishReplyAndUncertain(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatalf("expected post-click disconnect to mark job uncertain, got %+v", dropResp.Job)
+}
+
+func TestPublisherWeixinNewspicWithXiaohongshuJob(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	pubToken := settings.EnsurePublishToken()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/publisher/ws?token=" + pubToken
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"chrome-extension://testwxnewspic"}},
+	})
+	if err != nil {
+		t.Fatalf("dial ws failed: %v", err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "done")
+	_ = wsjson.Write(ctx, conn, map[string]any{"type": "hello", "version": "1.0.26"})
+	var welcome map[string]any
+	if err := wsjson.Read(ctx, conn, &welcome); err != nil {
+		t.Fatalf("read welcome failed: %v", err)
+	}
+
+	imgPath := filepath.Join(settings.Get().WorksDir, "newspic_01.png")
+	_ = os.MkdirAll(filepath.Dir(imgPath), 0o755)
+	if err := os.WriteFile(imgPath, []byte("\x89PNG\r\n\x1a\nnewspic-slide"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/publisher/jobs", map[string]any{
+		"source":    "canvas_xhs",
+		"title":     "双端贴图草稿测试",
+		"plainText": "一套图同步小红书和公众号贴图草稿箱",
+		"tags":      []string{"手绘风", "小绿书"},
+		"targets":   []string{"xiaohongshu", "weixin"},
+		"media": []map[string]any{
+			{"path": imgPath, "role": "slide", "filename": "newspic_01.png"},
+		},
+		"overrides": map[string]any{
+			"weixin": map[string]any{"articleType": "newspic"},
+		},
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("create newspic+xhs job failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	var wsMsg map[string]any
+	if err := wsjson.Read(ctx, conn, &wsMsg); err != nil {
+		t.Fatalf("read ws publish_job failed: %v", err)
+	}
+	if wsMsg["type"] != "publish_job" || wsMsg["mode"] != "draft" {
+		t.Fatalf("unexpected ws publish_job: %#v", wsMsg)
+	}
+	ov, _ := wsMsg["overrides"].(map[string]any)
+	wxOv, _ := ov["weixin"].(map[string]any)
+	if wxOv["articleType"] != "newspic" {
+		t.Fatalf("expected overrides.weixin.articleType=newspic, got %#v", ov)
+	}
+	jobID, _ := wsMsg["jobId"].(string)
+
+	wxDraftURL := "https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit_v2&action=edit&type=77&createType=8&appmsgid=2247483649&token=123456&lang=zh_CN"
+	_ = wsjson.Write(ctx, conn, map[string]any{
+		"type":      "job_progress",
+		"jobId":     jobID,
+		"platform":  "xiaohongshu",
+		"status":    "done",
+		"state":     "draft_saved",
+		"draftOnly": true,
+		"draftUrl":  "https://creator.xiaohongshu.com/new/note-manager?tab=draft",
+		"progress":  100,
+	})
+	_ = wsjson.Write(ctx, conn, map[string]any{
+		"type":      "job_progress",
+		"jobId":     jobID,
+		"platform":  "weixin",
+		"status":    "done",
+		"state":     "draft_saved",
+		"draftOnly": true,
+		"draftId":   "2247483649",
+		"draftUrl":  wxDraftURL,
+		"progress":  100,
+		"message":   "已上传 1 张图并保存到微信公众号贴图（小绿书）草稿箱",
+	})
+
+	deadline := time.Now().Add(3 * time.Second)
+	var jobResp struct {
+		Job PublishJobState `json:"job"`
+	}
+	for time.Now().Before(deadline) {
+		rrGet := doReq(t, srv.Handler(), srv.Token, http.MethodGet, "/api/publisher/jobs/"+jobID, nil)
+		_ = json.Unmarshal(rrGet.Body.Bytes(), &jobResp)
+		if jobResp.Job.Status == "done" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if jobResp.Job.Status != "done" {
+		t.Fatalf("expected job done, got %+v", jobResp.Job)
+	}
+	wxRes := jobResp.Job.Results["weixin"]
+	xhsRes := jobResp.Job.Results["xiaohongshu"]
+	if wxRes == nil || wxRes.DraftID != "2247483649" || wxRes.DraftURL != wxDraftURL || !wxRes.DraftOnly {
+		t.Fatalf("unexpected weixin newspic result: %+v", wxRes)
+	}
+	if xhsRes == nil || xhsRes.Status != "done" || !xhsRes.DraftOnly {
+		t.Fatalf("unexpected xiaohongshu result: %+v", xhsRes)
+	}
 }

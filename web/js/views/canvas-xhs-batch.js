@@ -6045,6 +6045,7 @@ export function createXhsBatchController({
           doneImgs.length > 0 ? el("button", {
             type: "button",
             class: "btn btn-sm",
+            title: "推送本篇套图与文案到小红书、微信公众号贴图（小绿书）、X 推文或手绘风社区",
             onClick: () => {
               const media = doneImgs.map((im, i) => ({
                 path: im.path,
@@ -6052,13 +6053,15 @@ export function createXhsBatchController({
                 filename: String(im.path || "").split(/[\\/]/).pop() || `slide_${i + 1}.png`,
                 placeholder: `local://${i}`,
               }));
-              const pTags = Array.isArray(postObj?.tags) ? postObj.tags : (Array.isArray(cur.copyResult?.tags) ? cur.copyResult.tags : []);
+              const pTitle = String(copyTitle || cur.topic || "").trim();
+              const pBody = String(copyBody || "").trim();
+              const pTags = (Array.isArray(postObj?.tags) ? postObj.tags : (Array.isArray(cur.copyResult?.tags) ? cur.copyResult.tags : [])).filter(Boolean);
               openPublishModal({
                 source: "canvas_xhs",
                 draftKey: `canvas_xhs:${batchId}:${cur.id}`,
-                title: copyTitle || cur.topic,
-                plainText: copyBody,
-                markdown: copyBody,
+                title: pTitle,
+                plainText: pBody,
+                markdown: pBody,
                 tags: pTags,
                 media,
                 defaultTargets: ["xiaohongshu"],
@@ -6597,7 +6600,7 @@ export function createXhsBatchController({
             }));
             const pTitle = String(postObj?.title || selectedItem.copyTitle || selectedItem.topic || "").trim();
             const pBody = String(postObj?.body || selectedItem.copyBody || "").trim();
-            const pTags = Array.isArray(postObj?.tags) ? postObj.tags : (Array.isArray(selectedItem.copyTags) ? selectedItem.copyTags : []);
+            const pTags = (Array.isArray(postObj?.tags) ? postObj.tags : (Array.isArray(selectedItem.copyTags) ? selectedItem.copyTags : [])).filter(Boolean);
             openPublishModal({
               source: "canvas_xhs",
               draftKey: `canvas_xhs:${batchId}:${selectedItem.id}`,

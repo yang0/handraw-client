@@ -34,6 +34,7 @@ import {
 } from "./canvas-batch-sheet.js";
 import { buildGroupedModelSelect } from "./create.js";
 import { openSaveToAssetKitModal } from "./asset-kits.js";
+import { openPublishModal } from "./publish-modal.js";
 import {
   MAX_REF_IMAGES,
   bindPageImagePaste,
@@ -8134,6 +8135,45 @@ export async function renderCanvas(host, ctx, params = {}) {
     ctx.go("works", { tab: "posts", openPost: post.postId });
   }
 
+  async function publishPostFromNode(node) {
+    if (!node.postId) {
+      await syncPostNodes({ force: true, onlyId: node.id });
+      if (!node.postId) return;
+    }
+    try {
+      const res = await api("GET", `/api/posts/${encodeURIComponent(node.postId)}`);
+      const post = res?.post;
+      if (!post) {
+        toast("未找到笔记草稿，请先点击「更新笔记」");
+        return;
+      }
+      const imgById = new Map((post.resolvedImages || []).map((im) => [im.imageId, im]));
+      const ordered = (post.images || []).map((r) => imgById.get(r.imageId)).filter((im) => im && im.path);
+      const imgs = ordered.length ? ordered : (post.resolvedImages || []).filter((im) => im && im.path);
+      if (!imgs.length) {
+        toast("请先完成上游出图，再发布到平台草稿箱");
+        return;
+      }
+      await openPublishModal({
+        source: "post",
+        draftKey: `post:${post.id}`,
+        title: post.title || "未命名笔记",
+        plainText: post.body || "",
+        markdown: post.body || "",
+        tags: Array.isArray(post.tags) ? post.tags : [],
+        media: imgs.map((im, i) => ({
+          path: im.path,
+          role: i === 0 ? "cover" : "slide",
+          filename: String(im.path || "").split(/[\\/]/).pop() || `slide_${i + 1}.png`,
+          placeholder: `local://${i}`,
+        })),
+        defaultTargets: post.platform === "wechat" ? ["weixin"] : ["xiaohongshu"],
+      });
+    } catch (e) {
+      toast(e?.message || "加载笔记草稿失败");
+    }
+  }
+
   function renderPostNodeBody(node) {
     const { outputs, copyNode } = postUpstream(node);
     const parts = [];
@@ -8176,6 +8216,12 @@ export async function renderCanvas(host, ctx, params = {}) {
         class: "btn btn-sm btn-primary",
         onClick: () => openPostFromNode(node),
       }, "📱 打开预览"),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "一键同步到小红书、微信公众号贴图（小绿书）、X 推文或手绘风社区",
+        onClick: () => publishPostFromNode(node),
+      }, "🚀 发布到平台"),
       el("button", {
         type: "button",
         class: "btn btn-sm",

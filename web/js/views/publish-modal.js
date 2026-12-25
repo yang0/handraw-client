@@ -105,14 +105,25 @@ function loadSavedWeixinAdv() {
 function saveWeixinAdv(val) {
   try { window.localStorage?.setItem(PUBLISH_WX_ADV_STORAGE_KEY, JSON.stringify(val || {})); } catch {}
 }
-function loadSavedWeixinDraft(scopeKey, accountKey) {
+function loadSavedWeixinDraft(scopeKey, accountKey, articleType = "news") {
   if (!scopeKey) return null;
+  const type = String(articleType || "news");
   try {
     const map = JSON.parse(window.localStorage?.getItem(PUBLISH_WX_DRAFT_MAP_KEY) || "null");
     if (!map || typeof map !== "object") return null;
-    const key = `${scopeKey}::${accountKey || "default"}`;
-    const hit = map[key] || (accountKey ? null : map[`${scopeKey}::default`]);
-    return hit && hit.draftId ? hit : null;
+    const typedKey = `${scopeKey}::${accountKey || "default"}::${type}`;
+    const typedHit = map[typedKey] || (accountKey ? null : map[`${scopeKey}::default::${type}`]);
+    if (typedHit && typedHit.draftId && (!typedHit.articleType || typedHit.articleType === type)) {
+      return typedHit;
+    }
+    if (type === "news") {
+      const legacyKey = `${scopeKey}::${accountKey || "default"}`;
+      const legacyHit = map[legacyKey] || (accountKey ? null : map[`${scopeKey}::default`]);
+      if (legacyHit && legacyHit.draftId && (!legacyHit.articleType || legacyHit.articleType === "news")) {
+        return legacyHit;
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -121,10 +132,11 @@ function saveWeixinDraftRecord(scopeKey, accountKey, rec) {
   if (!scopeKey || !rec?.draftId) return;
   try {
     const map = JSON.parse(window.localStorage?.getItem(PUBLISH_WX_DRAFT_MAP_KEY) || "null") || {};
-    const key = `${scopeKey}::${accountKey || "default"}`;
+    const type = String(rec.articleType || "news");
+    const key = `${scopeKey}::${accountKey || "default"}::${type}`;
     map[key] = {
       draftId: String(rec.draftId),
-      articleType: String(rec.articleType || "news"),
+      articleType: type,
       updatedAt: new Date().toISOString(),
     };
     const entries = Object.entries(map)
@@ -403,7 +415,7 @@ export function openPublisherSetupModal(info = {}, { stacked = false } = {}) {
 
   const body = el("div", { class: "col", style: { gap: "10px", maxWidth: "580px" } },
     el("p", { class: "muted", style: { margin: 0, lineHeight: "1.6", fontSize: "12.5px" } },
-      "内置的「手绘风多平台发布助手」用于将文章与配图一键写入微信公众号、X（长文/推文）和小红书草稿箱；手绘风社区直接走官方 API，无需插件。"
+      "内置的「手绘风多平台发布助手」用于将文章与配图一键写入微信公众号（图文/贴图小绿书）、X（长文/推文）和小红书草稿箱；手绘风社区直接走官方 API，无需插件。"
     ),
     statusRow,
     guide.el
@@ -452,6 +464,24 @@ function defaultPlainBody(markdown, plainText) {
     .trim();
 }
 
+function stripInlineMarkdownForNewspic(raw) {
+  return String(raw || "")
+    .replace(/\r\n/g, "\n")
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/`/g, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/\*\*/g, "")
+    .replace(/\*([^*\n]+)\*/g, "$1")
+    .replace(/(^|[\s(（【「])_([^_\n]+)_(?=$|[\s.,!?;:，。！？；：)）】」])/gm, "$1$2")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 export async function openPublishModal(opts = {}) {
   const media = Array.isArray(opts.media) ? opts.media.filter((m) => m && m.path) : [];
   const initTitle = String(opts.title || "").trim() || "未命名作品";
@@ -483,6 +513,8 @@ export async function openPublishModal(opts = {}) {
         : ["handraw_web", "weixin", "x_article"]);
   const selected = new Set(loadSavedPublishTargets(opts.source, visibleIds, fallbackTargets));
 
+  let weixinArticleType = (opts.source === "post" || opts.source === "canvas_xhs") ? "newspic" : "news";
+
   // Multi-platform cover auto-matching (#598):
   // 1. Exact platform binding -> 2. Closest preferred aspect ratio -> 3. Primary cover fallback.
   const PLATFORM_PREF_RATIO = {
@@ -495,6 +527,12 @@ export async function openPublishModal(opts = {}) {
     xiaohongshu: 0.75,
     x_post: 16 / 9,
   };
+  const getPlatformPrefRatio = (platformId) => {
+    if (platformId === "weixin") {
+      return weixinArticleType === "newspic" ? 0.75 : 2.35;
+    }
+    return PLATFORM_PREF_RATIO[platformId];
+  };
   const parseRatioVal = (r) => {
     const parts = String(r || "").split(":").map(Number);
     return (parts.length === 2 && parts[0] > 0 && parts[1] > 0) ? (parts[0] / parts[1]) : 0;
@@ -506,7 +544,7 @@ export async function openPublishModal(opts = {}) {
     if (!coverItems.length) return -1;
     const exact = coverItems.find((c) => Array.isArray(c.platforms) && c.platforms.includes(platformId));
     if (exact) return exact.idx;
-    const pref = PLATFORM_PREF_RATIO[platformId];
+    const pref = getPlatformPrefRatio(platformId);
     if (pref) {
       let best = coverItems[0];
       let bestDiff = Infinity;
@@ -524,6 +562,7 @@ export async function openPublishModal(opts = {}) {
     return coverItems[0].idx;
   };
   const platformCoverChoice = {};
+  const manualCoverPicked = new Set();
   for (const d of PLATFORM_DEFS) {
     const matched = autoMatchCoverIdx(d.id);
     if (matched >= 0) platformCoverChoice[d.id] = matched;
@@ -539,6 +578,7 @@ export async function openPublishModal(opts = {}) {
           class: "pub-cover-pick-card" + (isCur ? " is-active" : ""),
           onClick: () => {
             platformCoverChoice[def.id] = c.idx;
+            manualCoverPicked.add(def.id);
             closeModal();
             renderPlatforms();
           },
@@ -581,7 +621,6 @@ export async function openPublishModal(opts = {}) {
   const wxAiMeta = wxTypeset?.aiHtmlMeta || null;
   let weixinAuthor = loadSavedWeixinAuthor();
   let weixinAdv = loadSavedWeixinAdv();
-  let weixinArticleType = (opts.source === "post" || opts.source === "canvas_xhs") ? "newspic" : "news";
   let weixinUpdateExisting = true;
   let weixinPreviewOpen = false;
   let preflightChecks = [];
@@ -627,7 +666,7 @@ export async function openPublishModal(opts = {}) {
   const submitBtn = el("button", { type: "button", class: "btn btn-primary" }, "🚀 开始发布 / 存草稿");
 
   const currentWeixinAccountKey = () => String(statusData?.platforms?.weixin?.username || "").trim();
-  const getSavedWeixinDraft = () => loadSavedWeixinDraft(draftScopeKey, currentWeixinAccountKey());
+  const getSavedWeixinDraft = () => loadSavedWeixinDraft(draftScopeKey, currentWeixinAccountKey(), weixinArticleType);
 
   const computeLocalPreflight = () => {
     const list = [];
@@ -638,17 +677,20 @@ export async function openPublishModal(opts = {}) {
     if (targets.includes("weixin")) {
       const tLen = Array.from(initTitle).length;
       const sLen = Array.from(initSummary).length;
-      if (tLen > 64) list.push({ level: "warn", platform: "weixin", code: "wx_title_long", message: `公众号标题 ${tLen} 字，超 64 字将被截断` });
-      if (sLen > 120) list.push({ level: "warn", platform: "weixin", code: "wx_digest_long", message: `公众号摘要 ${sLen} 字，超 120 字将被截断` });
       if (weixinArticleType === "newspic") {
+        if (tLen > 20) {
+          list.push({ level: "warn", platform: "weixin", code: "wx_newspic_title_long", message: `公众号贴图标题 ${tLen} 字，超 20 字将自动截断` });
+        }
         if (media.length === 0) {
           list.push({ level: "error", platform: "weixin", code: "wx_newspic_no_img", message: "公众号小绿书（贴图模式）至少需要 1 张图片" });
         } else if (media.length > 20) {
           list.push({ level: "warn", platform: "weixin", code: "wx_newspic_limit", message: `小绿书最多 20 张图，当前 ${media.length} 张（将取前 20 张）` });
         }
-        const pLen = Array.from(curPlain).length;
+        const pLen = Array.from(stripInlineMarkdownForNewspic(curPlain)).length;
         if (pLen > 1000) list.push({ level: "warn", platform: "weixin", code: "wx_newspic_text_long", message: `小绿书正文 ${pLen} 字，超 1000 字将自动截断` });
       } else {
+        if (tLen > 64) list.push({ level: "warn", platform: "weixin", code: "wx_title_long", message: `公众号标题 ${tLen} 字，超 64 字将被截断` });
+        if (sLen > 120) list.push({ level: "warn", platform: "weixin", code: "wx_digest_long", message: `公众号摘要 ${sLen} 字，超 120 字将被截断` });
         if (media.length === 0) {
           list.push({ level: "warn", platform: "weixin", code: "wx_no_cover", message: "公众号图文暂无封面/配图，建议先配封面" });
         }
@@ -907,26 +949,29 @@ export async function openPublishModal(opts = {}) {
       });
       const showNewsLayout = !selected.has("weixin") || weixinArticleType === "news";
 
+      const switchWeixinArticleType = (nextType) => {
+        weixinArticleType = nextType;
+        if (nextType === "newspic") weixinPreviewOpen = false;
+        if (!manualCoverPicked.has("weixin")) {
+          const matched = autoMatchCoverIdx("weixin");
+          if (matched >= 0) platformCoverChoice.weixin = matched;
+        }
+        renderPlatforms();
+        renderTuning();
+        schedulePreflight();
+      };
+
       const wxModeSeg = selected.has("weixin") ? el("div", { class: "ic-ts-seg", style: { marginTop: "4px" } },
         el("button", {
           type: "button",
           class: "ic-ts-seg-btn" + (weixinArticleType === "news" ? " is-active" : ""),
-          onClick: () => {
-            weixinArticleType = "news";
-            renderTuning();
-            schedulePreflight();
-          },
+          onClick: () => switchWeixinArticleType("news"),
         }, "📄 图文文章"),
         el("button", {
           type: "button",
           class: "ic-ts-seg-btn" + (weixinArticleType === "newspic" ? " is-active" : ""),
           title: "多图卡片流（类似小红书，最多 20 张图 + 1000 字内短文案）",
-          onClick: () => {
-            weixinArticleType = "newspic";
-            weixinPreviewOpen = false;
-            renderTuning();
-            schedulePreflight();
-          },
+          onClick: () => switchWeixinArticleType("newspic"),
         }, `🖼 小绿书贴图 (${Math.min(20, media.length)}/20图)`)
       ) : null;
 
@@ -982,7 +1027,9 @@ export async function openPublishModal(opts = {}) {
         }, selected.has("weixin") ? "原生简洁模式（无额外装饰）" : "简洁原生排版（不使用额外样式皮肤）"));
       }
 
-      const authorIn = selected.has("weixin") ? el("input", {
+      const isWxNewsSelected = selected.has("weixin") && weixinArticleType === "news";
+
+      const authorIn = isWxNewsSelected ? el("input", {
         class: "input",
         type: "text",
         placeholder: "作者（选填）",
@@ -994,7 +1041,7 @@ export async function openPublishModal(opts = {}) {
         },
       }) : null;
 
-      const savedDraft = selected.has("weixin") ? getSavedWeixinDraft() : null;
+      const savedDraft = isWxNewsSelected ? getSavedWeixinDraft() : null;
       const sameDraftRow = savedDraft ? el("label", { class: "row pub-wx-draft-reuse", style: { gap: "6px", fontSize: "12px", marginTop: "4px" } },
         el("input", {
           type: "checkbox",
@@ -1004,7 +1051,7 @@ export async function openPublishModal(opts = {}) {
         el("span", null, `更新上次公众号草稿（#${String(savedDraft.draftId).slice(-6)}），取消勾选则新建草稿`)
       ) : null;
 
-      const wxAdvDetails = selected.has("weixin") ? el("details", { class: "pub-wx-adv" },
+      const wxAdvDetails = isWxNewsSelected ? el("details", { class: "pub-wx-adv" },
         el("summary", null, "更多公众号草稿设置（留言 / 原文链接 / 封面显示）"),
         el("div", { class: "pub-wx-adv-body" },
           el("div", { class: "row", style: { gap: "14px", flexWrap: "wrap", alignItems: "center" } },
@@ -1096,7 +1143,7 @@ export async function openPublishModal(opts = {}) {
         wxModeSeg,
         weixinArticleType === "newspic" && selected.has("weixin")
           ? el("div", { class: "muted", style: { fontSize: "12px", lineHeight: "1.5" } },
-              `将上传前 ${Math.min(20, media.length)} 张图 + ${Math.min(1000, Array.from(curPlain).length)} 字短文案到公众号小绿书草稿箱（与小红书套图天然通用）。`
+              `将上传前 ${Math.min(20, media.length)} 张图 + ${Math.min(1000, Array.from(curPlain).length)} 字正文（自动保留 #话题，标题 ≤20 字）到公众号「草稿箱 → 贴图」，绝不自动群发。`
             )
           : null,
         aiModeRow,
@@ -1182,9 +1229,9 @@ export async function openPublishModal(opts = {}) {
         }, "未登录 · 去登录 ↗");
       }
 
-      const isNotePublish = opts.source === "post" || opts.source === "canvas_xhs";
-      const displayName = (isNotePublish && def.id === "weixin") ? "微信公众号（贴图/小绿书）" : def.name;
-      const displayBadge = (isNotePublish && def.id === "weixin") ? "小绿书贴图草稿" : def.badge;
+      const isWxNewspic = def.id === "weixin" && weixinArticleType === "newspic";
+      const displayName = isWxNewspic ? "公众号贴图（小绿书）" : def.name;
+      const displayBadge = isWxNewspic ? "贴图草稿 · ≤20图" : def.badge;
 
       const matchedCover = (coverItems.length > 1 && isChecked)
         ? (coverItems.find((c) => c.idx === platformCoverChoice[def.id]) || coverItems[0])
@@ -1246,11 +1293,15 @@ export async function openPublishModal(opts = {}) {
       const def = PLATFORM_DEFS.find((d) => d.id === pid) || { icon: "📤", name: pid };
       const r = (activeJob.results || {})[pid] || { status: "pending", message: "等待中…" };
       const url = r.draftUrl || r.postUrl || "";
-      const stIcon = r.status === "done" ? "✅" : (r.status === "error" ? "❌" : "⏳");
+      const stIcon = r.status === "done" ? "✅" : (r.status === "error" ? "❌" : (r.status === "uncertain" ? "⚠️" : "⏳"));
+
+      const progName = (pid === "weixin" && weixinArticleType === "newspic")
+        ? "微信公众号（贴图）"
+        : def.name;
 
       const row = el("div", { class: "pub-prog-row is-" + (r.status || "pending") },
         el("div", { class: "pub-prog-main" },
-          el("span", { class: "pub-prog-name" }, `${stIcon} ${def.icon} ${def.name}`),
+          el("span", { class: "pub-prog-name" }, `${stIcon} ${def.icon} ${progName}`),
           el("span", { class: "pub-prog-msg" }, r.error || r.message || (r.status === "done" ? "已完成" : "处理中…"))
         ),
         el("div", { class: "row", style: { gap: "6px", flexShrink: "0" } },
@@ -1259,7 +1310,7 @@ export async function openPublishModal(opts = {}) {
             class: "btn btn-sm btn-primary",
             onClick: () => openExternalURL(url),
           }, r.draftOnly ? "打开草稿箱 ↗" : "查看帖子 ↗") : null,
-          r.status === "error" ? el("button", {
+          (r.status === "error" || r.status === "uncertain") ? el("button", {
             type: "button",
             class: "btn btn-sm",
             onClick: () => runPublish([pid]),
@@ -1338,21 +1389,15 @@ export async function openPublishModal(opts = {}) {
       const cleanTags = initTags.map((t) => String(t).replace(/^[#＃]+/, "").trim()).filter(Boolean);
       const xhsTitle = defaultXhsTitle(initTitle);
       const xhsBody = Array.from(curPlain).slice(0, 960).join("");
-      // For WeChat newspic (小绿书贴图), append missing #tags cleanly at the end within the 1000-char cap (#508).
-      const missingWxTags = cleanTags
-        .map((t) => `#${t}`)
-        .filter((tag) => !curPlain.includes(tag));
-      const wxNewspicBody = Array.from(
-        [curPlain.trim(), missingWxTags.join(" ")].filter(Boolean).join("\n\n")
-      ).slice(0, 1000).join("");
       const xPostText = [initTitle, Array.from(curPlain).slice(0, 200).join("")].filter(Boolean).join("\n\n");
-      const savedWxDraft = getSavedWeixinDraft();
-      const useExistingDraftId = (weixinUpdateExisting && savedWxDraft?.draftId) ? savedWxDraft.draftId : "";
-      const finalWechatHtml = weixinArticleType === "newspic"
-        ? ""
-        : (typeof opts.buildWechatHtml === "function"
+      const savedWxDraft = weixinArticleType === "news" ? getSavedWeixinDraft() : null;
+      const useExistingDraftId = (weixinArticleType === "news" && weixinUpdateExisting && savedWxDraft?.draftId) ? savedWxDraft.draftId : "";
+      const needWechatHtml = targets.includes("handraw_web") || (targets.includes("weixin") && weixinArticleType !== "newspic");
+      const finalWechatHtml = needWechatHtml
+        ? (typeof opts.buildWechatHtml === "function"
             ? String(opts.buildWechatHtml({ ...resolveWeixinLayoutSpec(), markdownOverride: humanizedMeta ? curMarkdown : "" }) || "")
-            : initWechatHtml);
+            : initWechatHtml)
+        : "";
       const res = await api("POST", "/api/publisher/jobs", {
         source: opts.source || "article",
         title: initTitle,
@@ -1375,15 +1420,24 @@ export async function openPublishModal(opts = {}) {
             ...(typeof platformCoverChoice.handraw_web === "number" ? { coverMediaIdx: platformCoverChoice.handraw_web } : {}),
           },
           weixin: {
-            author: weixinAuthor.trim(),
+            author: weixinArticleType === "newspic" ? "" : weixinAuthor.trim(),
             layout: weixinLayoutChoice,
             articleType: weixinArticleType,
-            content: weixinArticleType === "newspic" ? wxNewspicBody : "",
-            appMsgId: useExistingDraftId,
-            needOpenComment: weixinAdv.needOpenComment,
-            onlyFansCanComment: weixinAdv.onlyFansCanComment,
-            showCoverPic: weixinAdv.showCoverPic,
-            sourceUrl: String(weixinAdv.sourceUrl || "").trim(),
+            ...(weixinArticleType === "newspic"
+              ? {
+                  title: xhsTitle,
+                  tags: cleanTags,
+                  content: "",
+                  appMsgId: "",
+                }
+              : {
+                  content: "",
+                  appMsgId: useExistingDraftId,
+                  needOpenComment: weixinAdv.needOpenComment,
+                  onlyFansCanComment: weixinAdv.onlyFansCanComment,
+                  showCoverPic: weixinAdv.showCoverPic,
+                  sourceUrl: String(weixinAdv.sourceUrl || "").trim(),
+                }),
             ...(typeof platformCoverChoice.weixin === "number" ? { coverMediaIdx: platformCoverChoice.weixin } : {}),
           },
           xiaohongshu: {
@@ -1641,12 +1695,20 @@ export async function openPublishModal(opts = {}) {
   };
   renderSummaryLine();
 
+  const noteDualHint = (opts.source === "post" || opts.source === "canvas_xhs")
+    ? el("div", {
+        class: "muted",
+        style: { fontSize: "11.5px", lineHeight: "1.45", padding: "0 2px" },
+      }, "💡 图文笔记支持同时勾选「小红书图文」与「微信公众号（贴图/小绿书）」，一键双存草稿箱。")
+    : null;
+
   const body = el("div", { class: "col pub-modal-body", style: { gap: "10px" } },
     summaryLineBox,
     statusBar,
     dupWarnLine,
     guideHost,
     platformGrid,
+    noteDualHint,
     tuningBox,
     preflightBox,
     progressBox

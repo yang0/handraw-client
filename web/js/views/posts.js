@@ -9,11 +9,11 @@ import { masonry } from "../masonry.js";
 const PLATFORMS = [
   { id: "", label: "全部平台" },
   { id: "xiaohongshu", label: "小红书" },
-  { id: "wechat", label: "公众号" },
+  { id: "wechat", label: "公众号贴图" },
   { id: "douyin", label: "抖音" },
   { id: "moments", label: "朋友圈" },
 ];
-const PLATFORM_LABEL = { xiaohongshu: "小红书", wechat: "公众号", douyin: "抖音", moments: "朋友圈" };
+const PLATFORM_LABEL = { xiaohongshu: "小红书", wechat: "公众号贴图", douyin: "抖音", moments: "朋友圈" };
 const TITLE_LIMIT = 20;
 const BODY_LIMIT = 1000;
 
@@ -89,7 +89,7 @@ export async function drawPosts(stage, ctx, openEditor) {
     if (!items.length) {
       grid.appendChild(el("div", { class: "card post-empty", style: { gridColumn: "1 / -1" } },
         el("strong", null, "还没有笔记"),
-        el("p", { class: "muted" }, "在画布里用「小红书图文」模板或 AI 助手搭建流程，出图和文案完成后会自动在这里生成笔记草稿。也可以点「+ 新建笔记」从作品库挑图。"),
+        el("p", { class: "muted" }, "在画布里用「小红书图文」模板或 AI 助手搭建流程，出图和文案完成后会自动在这里生成笔记草稿，支持一键同步到小红书与微信公众号贴图（小绿书）。也可以点「+ 新建笔记」从作品库挑图。"),
         el("div", { class: "row", style: { gap: "8px" } },
           el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("canvas") }, "去画布"),
         )
@@ -271,7 +271,7 @@ export async function openPostEditor(root, ctx, postId, onBack) {
     try {
       const res = await api("PUT", `/api/posts/${encodeURIComponent(post.id)}`, body);
       // Keep local edits typed while the request was in flight.
-      post = { ...res.post, title: post.title, body: post.body, tags: post.tags, images: post.images };
+      post = { ...res.post, platform: post.platform, title: post.title, body: post.body, tags: post.tags, images: post.images };
       (res.post.resolvedImages || []).forEach((im) => imgById.set(im.imageId, im));
       saveState.textContent = "已保存";
     } catch (e) {
@@ -282,11 +282,28 @@ export async function openPostEditor(root, ctx, postId, onBack) {
 
   const back = async () => { await flush(); onBack(); };
 
+  let exportBtnRef = null;
+  const platformSel = el("select", {
+    class: "select select-sm",
+    "aria-label": "目标平台",
+    title: "切换笔记默认发布平台（小红书 / 公众号贴图 / 抖音 / 朋友圈）",
+    onChange: () => {
+      post.platform = platformSel.value;
+      queueSave({ platform: post.platform }, true);
+      if (exportBtnRef) {
+        exportBtnRef.textContent = post.platform === "xiaohongshu" ? "导出 3:4 图片 + 文案" : "导出图片 + 文案";
+      }
+    },
+  }, ...PLATFORMS.filter((p) => p.id).map((p) => el("option", {
+    value: p.id,
+    selected: (post.platform || "xiaohongshu") === p.id,
+  }, p.label)));
+
   const head = el("div", { class: "page-head post-editor-head" },
     el("div", { class: "row", style: { gap: "10px", alignItems: "center" } },
       el("button", { type: "button", class: "btn btn-sm", onClick: back }, "← 返回笔记"),
       el("h1", { class: "page-title" }, "笔记预览"),
-      el("span", { class: "badge" }, PLATFORM_LABEL[post.platform] || "小红书"),
+      platformSel,
       saveState
     ),
     el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
@@ -557,6 +574,19 @@ export async function openPostEditor(root, ctx, postId, onBack) {
     paintStrip();
 
     // Export, publish & copy
+    exportBtnRef = el("button", {
+      type: "button",
+      class: "btn",
+      onClick: async () => {
+        await flush();
+        try {
+          const res = await api("POST", `/api/posts/${encodeURIComponent(post.id)}/export`, { reveal: true });
+          post.status = "exported";
+          toast(`已导出 ${res.count} 张图和文案到：${res.dir}`);
+        } catch (e) { toast(e.message); }
+      },
+    }, post.platform === "xiaohongshu" ? "导出 3:4 图片 + 文案" : "导出图片 + 文案");
+
     const actions = el("div", { class: "post-actions" },
       el("button", {
         type: "button",
@@ -589,18 +619,7 @@ export async function openPostEditor(root, ctx, postId, onBack) {
           });
         },
       }, "🚀 发布到平台"),
-      el("button", {
-        type: "button",
-        class: "btn",
-        onClick: async () => {
-          await flush();
-          try {
-            const res = await api("POST", `/api/posts/${encodeURIComponent(post.id)}/export`, { reveal: true });
-            post.status = "exported";
-            toast(`已导出 ${res.count} 张图和文案到：${res.dir}`);
-          } catch (e) { toast(e.message); }
-        },
-      }, post.platform === "xiaohongshu" ? "导出 3:4 图片 + 文案" : "导出图片 + 文案"),
+      exportBtnRef,
       el("button", { type: "button", class: "btn", onClick: () => copyText(post.title || "").then(() => inkFeedback("已复制标题", { icon: "copy" })) }, "复制标题"),
       el("button", {
         type: "button",

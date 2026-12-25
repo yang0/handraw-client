@@ -1814,7 +1814,7 @@ export async function renderSettings(root, ctx, params = {}) {
           el("strong", null, "🚀 Chrome / Edge 多平台发布助手扩展（免手动配对）"),
           pubStatusPill
         ),
-        el("span", { class: "muted" }, "将文章与套图一键存入微信公众号、小红书、X（推文与长文）草稿箱；手绘风社区直接走客户端官方 API，无需插件")
+        el("span", { class: "muted" }, "将文章与套图一键存入微信公众号（图文 / 贴图小绿书）、小红书、X（推文与长文）草稿箱；手绘风社区直接走客户端官方 API，无需插件")
       ),
       el("div", { class: "row", style: { gap: "6px" } },
         el("button", {

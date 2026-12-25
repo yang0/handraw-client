@@ -6,6 +6,7 @@ import { categoryDefaultPrice, createAutoShareTargetRibbon, getAutoShareSnapshot
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import { drawPosts, openPostEditor } from "./posts.js";
+import { openPublishModal } from "./publish-modal.js";
 import { openSaveToAssetKitModal } from "./asset-kits.js";
 import { openWorksCompareModal } from "./works-compare.js";
 import { cleanWorkTitleForStack, groupRunsIntoStacks, openStackViewerModal } from "./works-stack.js";
@@ -1209,6 +1210,47 @@ async function drawLocal(stage, ctx, root) {
           } catch (e) { toast(e?.message || "生成笔记失败", { type: "error" }); }
         },
       }, "📝 生成笔记"),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm btn-primary",
+        title: "将选中作品的成图直接同步到小红书、微信公众号贴图（小绿书）等平台草稿箱",
+        onClick: () => {
+          const pickedRuns = ids.map((id) => currentItems.find((r) => r.id === id)).filter(Boolean);
+          const media = [];
+          for (const run of pickedRuns) {
+            for (const im of (run.images || [])) {
+              if (im.status === "done" && im.path && media.length < 20) {
+                const idx = media.length;
+                media.push({
+                  path: im.path,
+                  role: idx === 0 ? "cover" : "slide",
+                  filename: String(im.path || "").split(/[\\/]/).pop() || `slide_${idx + 1}.png`,
+                  placeholder: `local://${idx}`,
+                });
+              }
+            }
+          }
+          if (!media.length) {
+            toast("选中作品暂无可用成图，请先加载或重新选择");
+            return;
+          }
+          const firstRun = pickedRuns[0] || {};
+          const firstTitle = String(firstRun.title || "图文笔记").trim();
+          const firstImg = (firstRun.images || []).find((im) => im.status === "done" && im.path);
+          const firstPrompt = String(firstRun.originalRequest || firstRun.theme || firstRun.prompt || firstImg?.theme || firstImg?.prompt || "").trim();
+          const firstTags = Array.isArray(firstRun.tags) ? firstRun.tags.filter(Boolean) : [];
+          openPublishModal({
+            source: "post",
+            draftKey: `works_batch:${ids.slice(0, 4).join("_")}`,
+            title: Array.from(firstTitle).slice(0, 20).join(""),
+            plainText: firstPrompt,
+            markdown: firstPrompt,
+            tags: firstTags,
+            media,
+            defaultTargets: ["xiaohongshu"],
+          });
+        },
+      }, "🚀 发图文笔记"),
       bulkExportBtn,
       el("button", {
         type: "button",
@@ -3559,6 +3601,36 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
     },
   }, "📝 做成笔记");
 
+  const publishNoteBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    title: "将本组作品直接同步到小红书、微信公众号贴图（小绿书）等平台草稿箱",
+    onClick: () => {
+      if (!doneImages.length) { toast("暂无可用成图"); return; }
+      const media = doneImages.slice(0, 20).map((im, idx) => ({
+        path: im.path,
+        role: idx === 0 ? "cover" : "slide",
+        filename: String(im.path || "").split(/[\\/]/).pop() || `slide_${idx + 1}.png`,
+        placeholder: `local://${idx}`,
+      }));
+      const workTitle = Array.from(String(run.title || "图文笔记").trim()).slice(0, 20).join("");
+      const curImg = doneImages[activeIdx] || doneImages[0];
+      const workBody = String(originalReqText || curImg?.theme || curImg?.prompt || expandedInfo?.defaultPrompt || "").trim();
+      const workTags = Array.isArray(run.tags) ? run.tags.filter(Boolean) : [];
+      closeModal();
+      openPublishModal({
+        source: "post",
+        draftKey: `work:${run.id}`,
+        title: workTitle,
+        plainText: workBody,
+        markdown: workBody,
+        tags: workTags,
+        media,
+        defaultTargets: ["xiaohongshu"],
+      });
+    },
+  }, "🚀 发图文笔记");
+
   const setCoverBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
@@ -3642,6 +3714,7 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
 
   const moreMenuList = el("div", { class: "wd-more-popover" },
     makePostBtn,
+    publishNoteBtn,
     setCoverBtn,
     deleteSingleImgBtn,
     extractStyleBtn,
@@ -3680,6 +3753,7 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
       ? `批量导出本组 ${doneImages.length} 张图片（导出原图到文件夹、存到下载目录或打包 ZIP）`
       : "导出当前作品图片（另存到文件夹、存到下载目录或打包 ZIP）";
     makePostBtn.hidden = !hasImgs;
+    publishNoteBtn.hidden = !hasImgs;
     extractStyleBtn.hidden = !hasImgs;
     extractLayoutBtn.hidden = !hasImgs;
     remixRecipeBtn.textContent = isDirectPrompt ? "⚡ 同提示词再画" : "✨ 同配方再画";

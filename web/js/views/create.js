@@ -3170,6 +3170,12 @@ export async function renderCreate(root, ctx, params = {}) {
         actions.append(
           el("button", {
             type: "button",
+            class: "btn btn-sm btn-primary",
+            title: "一键同步到小红书、微信公众号贴图（小绿书）、X 推文或手绘风社区",
+            onClick: () => publishTurnToXhsDraft(turn),
+          }, "🚀 发布到平台"),
+          el("button", {
+            type: "button",
             class: "btn btn-sm",
             title: "带入复刻成图与文案进入文章工作台",
             onClick: () => sendRemixTurnToArticle(turn),
@@ -4576,7 +4582,7 @@ export async function renderCreate(root, ctx, params = {}) {
       source: "canvas_xhs",
       draftKey: turn?.xhsPostId ? `post:${turn.xhsPostId}` : (turn?.id ? `create_xhs:${turn.id}` : ""),
       defaultTargets: ["xiaohongshu"],
-      title: copy.activeTitle || copy.titles?.[0] || turn.userMessage || "小红书图文笔记",
+      title: copy.activeTitle || copy.titles?.[0] || turn.userMessage || "图文笔记",
       plainText: copy.content || "",
       markdown: copy.content || "",
       tags: copy.tags || [],

@@ -79,6 +79,7 @@ func TestEnsurePublisherExtractsAndPrePairsDefaults(t *testing.T) {
 		"background/adapters/x-post.js",
 		"content/xhs-composer.js",
 		"content/x-composer.js",
+		"content/wx-newspic-composer.js",
 		"popup/popup.html",
 		"popup/popup.js",
 		"icons/icon-128.png",

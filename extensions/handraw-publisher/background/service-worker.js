@@ -171,11 +171,16 @@ async function handlePublishJob(msg) {
     }
   };
 
-  // Pure-HTTP targets (WeChat / Zhihu / Baijiahao) run in parallel with tab-based targets
-  // (X / Xiaohongshu / Toutiao fallback), while tab-based targets remain sequential (#300, #595).
-  const PURE_HTTP_TARGETS = new Set(["weixin", "zhihu", "baijiahao"]);
-  const bgTargets = targets.filter((t) => PURE_HTTP_TARGETS.has(t));
-  const tabTargets = targets.filter((t) => !PURE_HTTP_TARGETS.has(t));
+  // Pure-HTTP targets (WeChat long-form news / Zhihu / Baijiahao) run in parallel with tab-based targets
+  // (X / Xiaohongshu / Toutiao / WeChat newspic), while tab-based targets remain sequential (#300, #595, #927).
+  const isWeixinNewspic =
+    String(overrides.weixin?.articleType || "news").trim().toLowerCase() === "newspic";
+  const isPureHttpTarget = (t) => {
+    if (t === "weixin") return !isWeixinNewspic;
+    return t === "zhihu" || t === "baijiahao";
+  };
+  const bgTargets = targets.filter((t) => isPureHttpTarget(t));
+  const tabTargets = targets.filter((t) => !isPureHttpTarget(t));
   await Promise.all([
     ...bgTargets.map((p) => runTarget(p)),
     (async () => {

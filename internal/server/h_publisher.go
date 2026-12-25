@@ -1760,7 +1760,36 @@ type publishPreflightCheck struct {
 	Message  string `json:"message"`
 }
 
-var preflightExtLinkRe = regexp.MustCompile(`https?://[^\s)"'<>]+`)
+var (
+	preflightExtLinkRe          = regexp.MustCompile(`https?://[^\s)"'<>]+`)
+	newspicFenceRe              = regexp.MustCompile("(?s)```.*?```")
+	newspicImgRe                = regexp.MustCompile(`!\[[^\]]*\]\([^)]+\)`)
+	newspicLinkRe               = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
+	newspicHeadingRe            = regexp.MustCompile(`(?m)^#{1,6}\s+`)
+	newspicInlineCodeRe         = regexp.MustCompile("`([^`]+)`")
+	newspicBoldAsteriskRe       = regexp.MustCompile(`\*\*([^*]+)\*\*`)
+	newspicBoldUnderscoreRe     = regexp.MustCompile(`__([^_]+)__`)
+	newspicItalicAsteriskRe     = regexp.MustCompile(`\*([^*\n]+)\*`)
+	newspicItalicUnderscoreRe   = regexp.MustCompile(`(^|[^A-Za-z0-9_])_([^_\n]+)_($|[^A-Za-z0-9_])`)
+	newspicMultiNewlineRe       = regexp.MustCompile(`\n{3,}`)
+)
+
+func stripWeixinNewspicMarkdown(raw string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(raw), "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = newspicFenceRe.ReplaceAllString(s, "")
+	s = newspicImgRe.ReplaceAllString(s, "")
+	s = newspicLinkRe.ReplaceAllString(s, "$1")
+	s = newspicHeadingRe.ReplaceAllString(s, "")
+	s = newspicInlineCodeRe.ReplaceAllString(s, "$1")
+	s = newspicBoldAsteriskRe.ReplaceAllString(s, "$1")
+	s = newspicBoldUnderscoreRe.ReplaceAllString(s, "$1")
+	s = newspicItalicAsteriskRe.ReplaceAllString(s, "$1")
+	s = newspicItalicUnderscoreRe.ReplaceAllString(s, "$1$2$3")
+	s = newspicItalicUnderscoreRe.ReplaceAllString(s, "$1$2$3")
+	s = newspicMultiNewlineRe.ReplaceAllString(s, "\n\n")
+	return strings.TrimSpace(s)
+}
 
 func (s *Server) publisherPreflight(w http.ResponseWriter, r *http.Request) (any, error) {
 	var req publishJobRequest
@@ -1830,26 +1859,30 @@ func (s *Server) publisherPreflight(w http.ResponseWriter, r *http.Request) (any
 		}
 		wxTitle := strings.TrimSpace(firstStr(asString(wxOv["title"]), title))
 		wxDigest := strings.TrimSpace(firstStr(asString(wxOv["summary"]), summary))
-		if len([]rune(wxTitle)) > 64 {
-			addCheck("warn", "weixin", "wx_title_long", fmt.Sprintf("公众号标题当前 %d 字，超过 64 字上限，写入草稿时将被截断", len([]rune(wxTitle))))
-		}
-		if len([]rune(wxDigest)) > 120 {
-			addCheck("warn", "weixin", "wx_digest_long", fmt.Sprintf("公众号摘要当前 %d 字，超过 120 字上限，写入草稿时将被截断", len([]rune(wxDigest))))
-		}
 		if oversizedWeixin > 0 {
 			addCheck("warn", "weixin", "wx_img_large", fmt.Sprintf("有 %d 张图片超过 10MB，微信公众号素材库可能会拒绝上传，建议先压缩", oversizedWeixin))
 		}
 		if wxMode == "newspic" {
+			if len([]rune(wxTitle)) > 20 {
+				addCheck("warn", "weixin", "wx_title_long", fmt.Sprintf("公众号贴图（小绿书）标题当前 %d 字，超过 20 字上限将自动截断", len([]rune(wxTitle))))
+			}
 			if validMediaCount == 0 {
 				addCheck("error", "weixin", "wx_newspic_no_img", "公众号小绿书（贴图模式）至少需要 1 张图片")
 			} else if validMediaCount > 20 {
 				addCheck("warn", "weixin", "wx_newspic_img_limit", fmt.Sprintf("公众号小绿书最多支持 20 张图片，当前 %d 张，将自动取前 20 张", validMediaCount))
 			}
-			plainClean := strings.TrimSpace(regexp.MustCompile(`!\[[^\]]*\]\([^)]+\)`).ReplaceAllString(bodyPlain, ""))
+			wxNewspicRaw := strings.TrimSpace(firstStr(asString(wxOv["content"]), bodyPlain))
+			plainClean := stripWeixinNewspicMarkdown(wxNewspicRaw)
 			if len([]rune(plainClean)) > 1000 {
 				addCheck("warn", "weixin", "wx_newspic_text_long", fmt.Sprintf("小绿书文案当前 %d 字，超过 1000 字上限，提交时将自动截断", len([]rune(plainClean))))
 			}
 		} else {
+			if len([]rune(wxTitle)) > 64 {
+				addCheck("warn", "weixin", "wx_title_long", fmt.Sprintf("公众号标题当前 %d 字，超过 64 字上限，写入草稿时将被截断", len([]rune(wxTitle))))
+			}
+			if len([]rune(wxDigest)) > 120 {
+				addCheck("warn", "weixin", "wx_digest_long", fmt.Sprintf("公众号摘要当前 %d 字，超过 120 字上限，写入草稿时将被截断", len([]rune(wxDigest))))
+			}
 			if validMediaCount == 0 && !hasCover {
 				addCheck("warn", "weixin", "wx_no_cover", "未检测到封面或正文配图，微信公众号草稿建议配置封面图以提升点击率")
 			}
