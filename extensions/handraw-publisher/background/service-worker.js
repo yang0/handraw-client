@@ -49,12 +49,25 @@ async function handlePublishJob(msg) {
   const article = msg.article || {};
   const overrides = msg.overrides || {};
 
+  const resolveTargetDefaults = (platform) => {
+    if (platform === "x_post") {
+      const xov = overrides.x_post || {};
+      const mode = String(xov.publishMode || "draft").trim().toLowerCase() === "publish" ? "publish" : "draft";
+      const replyToTweetId = String(xov.replyToTweetId || "").trim();
+      return { mode, draftOnly: mode !== "publish", replyToTweetId };
+    }
+    return { mode: "draft", draftOnly: true, replyToTweetId: "" };
+  };
+
   const sendProgress = (platform, patch) => {
+    const defaults = resolveTargetDefaults(platform);
     bridge.send({
       type: "job_progress",
       jobId,
       platform,
-      draftOnly: true,
+      mode: defaults.mode,
+      draftOnly: defaults.draftOnly,
+      ...(defaults.replyToTweetId ? { replyToTweetId: defaults.replyToTweetId } : {}),
       ...patch,
     });
   };
@@ -62,11 +75,13 @@ async function handlePublishJob(msg) {
   // Acknowledge job immediately so desktop watchdog knows the Service Worker is alive (#300).
   bridge.send({ type: "job_ack", jobId });
   for (const platform of targets) {
-    sendProgress(platform, { status: "running", progress: 2, message: "已收到任务，正在启动…" });
+    sendProgress(platform, { status: "running", state: "running", progress: 2, message: "已收到任务，正在启动…" });
   }
 
   const runTarget = async (platform) => {
-    const report = (status, message, progress) => sendProgress(platform, { status, message, progress });
+    const defaults = resolveTargetDefaults(platform);
+    const report = (status, message, progress, extra = {}) =>
+      sendProgress(platform, { status, state: extra.state || status, message, progress, ...extra });
     try {
       let res;
       if (platform === "weixin") {
@@ -86,32 +101,61 @@ async function handlePublishJob(msg) {
       } else {
         throw new Error(`未知的发布目标平台：${platform}`);
       }
+      const finalStatus = res.status || (res.state === "uncertain" ? "uncertain" : "done");
+      const finalMode = res.mode || defaults.mode;
+      const finalDraftOnly = typeof res.draftOnly === "boolean" ? res.draftOnly : finalMode !== "publish";
+      const finalState =
+        res.state ||
+        (finalStatus === "uncertain" ? "uncertain" : (finalDraftOnly ? "draft_saved" : "published"));
+      const finalUrl = res.url || res.postUrl || res.draftUrl || "";
+      const finalPostUrl = res.postUrl || (finalMode === "publish" && finalStatus === "done" ? finalUrl : "");
+      const finalDraftUrl = res.draftUrl || (finalDraftOnly ? finalUrl : "");
+
       sendProgress(platform, {
-        status: "done",
-        progress: 100,
-        message: res.message || "已保存到草稿箱",
-        draftUrl: res.draftUrl || "",
+        status: finalStatus,
+        state: finalState,
+        mode: finalMode,
+        tweetId: res.tweetId || "",
+        url: finalUrl,
+        postUrl: finalPostUrl,
+        draftUrl: finalDraftUrl,
         draftId: res.draftId || "",
+        replyToTweetId: res.replyToTweetId || defaults.replyToTweetId || "",
         accountKey: res.accountKey || "",
         updatedExisting: Boolean(res.updatedExisting),
-        draftOnly: true,
+        draftOnly: finalDraftOnly,
+        progress: finalStatus === "done" ? 100 : (typeof res.progress === "number" ? res.progress : 90),
+        message: res.message || (finalDraftOnly ? "已保存到草稿箱" : "已发布"),
+        error: res.error || "",
       });
       await recordHistory({
         at: new Date().toISOString(),
         jobId,
         platform,
         title: article.title || "未命名",
-        ok: true,
-        draftUrl: res.draftUrl || "",
-        message: res.message || "已保存到草稿箱",
+        ok: finalStatus === "done",
+        status: finalStatus,
+        state: finalState,
+        mode: finalMode,
+        tweetId: res.tweetId || "",
+        url: finalUrl,
+        postUrl: finalPostUrl,
+        draftUrl: finalDraftUrl,
+        message: res.message || (finalDraftOnly ? "已保存到草稿箱" : "已发布"),
+        error: res.error || "",
       });
     } catch (err) {
       const errMsg = err?.message || String(err);
+      const isUncertain = Boolean(err?.uncertain);
+      const finalStatus = isUncertain ? "uncertain" : "error";
       sendProgress(platform, {
-        status: "error",
-        progress: 0,
+        status: finalStatus,
+        state: finalStatus,
+        mode: defaults.mode,
+        replyToTweetId: defaults.replyToTweetId || "",
+        progress: isUncertain ? 90 : 0,
         error: errMsg,
-        draftOnly: true,
+        draftOnly: defaults.draftOnly,
       });
       await recordHistory({
         at: new Date().toISOString(),
@@ -119,6 +163,9 @@ async function handlePublishJob(msg) {
         platform,
         title: article.title || "未命名",
         ok: false,
+        status: finalStatus,
+        state: finalStatus,
+        mode: defaults.mode,
         error: errMsg,
       });
     }

@@ -1,6 +1,7 @@
 import { openBackgroundTab } from "./bg-tab.js";
 import { initRadarWorker, pollRadarOnce } from "./radar-worker.js";
 import { initDeepFetchWorker, pollDeepFetchOnce, extractYouTubePostDeepInPage } from "./deepfetch-worker.js";
+import { initBookmarkWorker, pollBookmarkSyncOnce } from "./bookmark-worker.js";
 
 const MENU_ID = "handraw-clip-inspiration";
 const DEFAULT_CONFIG = {
@@ -1098,3 +1099,4 @@ chrome.runtime.onConnect.addListener((port) => {
 
 initRadarWorker(loadConfig);
 initDeepFetchWorker(loadConfig);
+initBookmarkWorker(loadConfig);
