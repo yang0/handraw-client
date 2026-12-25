@@ -4395,20 +4395,7 @@ export async function renderViral(root, ctx) {
                 alt: "",
                 loading: "lazy",
                 "data-local-fallback": "1",
-                onLoad: (ev) => {
-              ev.currentTarget.style.display = "";
-              ev.currentTarget.closest(".vr-xhs-thumb")?.classList.remove("is-broken");
-            },
-            onError: (ev) => {
-              const imgNode = ev.currentTarget;
-              if (s.remoteFallbackSrc && imgNode.dataset.triedFallback !== "1" && imgNode.src !== s.remoteFallbackSrc) {
-                imgNode.dataset.triedFallback = "1";
-                imgNode.src = s.remoteFallbackSrc;
-                return;
-              }
-              imgNode.style.display = "none";
-              imgNode.closest(".vr-xhs-thumb")?.classList.add("is-broken");
-            },
+                onError: (ev) => { ev.currentTarget.style.display = "none"; },
               })
             : null,
           el("span", { class: "vr-author" }, post.authorName || "公众号")
@@ -4733,20 +4720,7 @@ export async function renderViral(root, ctx) {
                   alt: "",
                   loading: "lazy",
                   "data-local-fallback": "1",
-                  onLoad: (ev) => {
-              ev.currentTarget.style.display = "";
-              ev.currentTarget.closest(".vr-xhs-thumb")?.classList.remove("is-broken");
-            },
-            onError: (ev) => {
-              const imgNode = ev.currentTarget;
-              if (s.remoteFallbackSrc && imgNode.dataset.triedFallback !== "1" && imgNode.src !== s.remoteFallbackSrc) {
-                imgNode.dataset.triedFallback = "1";
-                imgNode.src = s.remoteFallbackSrc;
-                return;
-              }
-              imgNode.style.display = "none";
-              imgNode.closest(".vr-xhs-thumb")?.classList.add("is-broken");
-            },
+                  onError: (ev) => { ev.currentTarget.style.display = "none"; },
                 })
               : null,
             el("span", { class: "vr-author" }, post.authorName || "对标博主")
@@ -5247,20 +5221,7 @@ export async function renderViral(root, ctx) {
                 src: viralCoverImg(post.authorAvatar),
                 alt: "",
                 "data-local-fallback": "1",
-                onLoad: (ev) => {
-              ev.currentTarget.style.display = "";
-              ev.currentTarget.closest(".vr-xhs-thumb")?.classList.remove("is-broken");
-            },
-            onError: (ev) => {
-              const imgNode = ev.currentTarget;
-              if (s.remoteFallbackSrc && imgNode.dataset.triedFallback !== "1" && imgNode.src !== s.remoteFallbackSrc) {
-                imgNode.dataset.triedFallback = "1";
-                imgNode.src = s.remoteFallbackSrc;
-                return;
-              }
-              imgNode.style.display = "none";
-              imgNode.closest(".vr-xhs-thumb")?.classList.add("is-broken");
-            },
+                onError: (ev) => { ev.currentTarget.style.display = "none"; },
               })
             : null,
           el("div", { class: "vr-radar-author-meta" },
@@ -6119,20 +6080,7 @@ export async function renderViral(root, ctx) {
                   src: viralCoverImg(acc.avatarUrl),
                   alt: "",
                   "data-local-fallback": "1",
-                  onLoad: (ev) => {
-              ev.currentTarget.style.display = "";
-              ev.currentTarget.closest(".vr-xhs-thumb")?.classList.remove("is-broken");
-            },
-            onError: (ev) => {
-              const imgNode = ev.currentTarget;
-              if (s.remoteFallbackSrc && imgNode.dataset.triedFallback !== "1" && imgNode.src !== s.remoteFallbackSrc) {
-                imgNode.dataset.triedFallback = "1";
-                imgNode.src = s.remoteFallbackSrc;
-                return;
-              }
-              imgNode.style.display = "none";
-              imgNode.closest(".vr-xhs-thumb")?.classList.add("is-broken");
-            },
+                  onError: (ev) => { ev.currentTarget.style.display = "none"; },
                 })
               : makeRadarWaveEl(info.isLive ? "live" : (info.isError ? "warn" : "done")),
             el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
@@ -6478,20 +6426,7 @@ export async function renderViral(root, ctx) {
                     alt: "",
                     loading: "lazy",
                     "data-local-fallback": "1",
-                    onLoad: (ev) => {
-              ev.currentTarget.style.display = "";
-              ev.currentTarget.closest(".vr-xhs-thumb")?.classList.remove("is-broken");
-            },
-            onError: (ev) => {
-              const imgNode = ev.currentTarget;
-              if (s.remoteFallbackSrc && imgNode.dataset.triedFallback !== "1" && imgNode.src !== s.remoteFallbackSrc) {
-                imgNode.dataset.triedFallback = "1";
-                imgNode.src = s.remoteFallbackSrc;
-                return;
-              }
-              imgNode.style.display = "none";
-              imgNode.closest(".vr-xhs-thumb")?.classList.add("is-broken");
-            },
+                    onError: (ev) => { ev.currentTarget.style.display = "none"; },
                   })
                 : el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
               el("div", { class: "col", style: { gap: "3px", minWidth: 0, flex: "1" } },
@@ -10022,20 +9957,7 @@ export async function renderViral(root, ctx) {
                   src: coverSrc,
                   alt: "",
                   "data-local-fallback": "1",
-                  onLoad: (ev) => {
-              ev.currentTarget.style.display = "";
-              ev.currentTarget.closest(".vr-xhs-thumb")?.classList.remove("is-broken");
-            },
-            onError: (ev) => {
-              const imgNode = ev.currentTarget;
-              if (s.remoteFallbackSrc && imgNode.dataset.triedFallback !== "1" && imgNode.src !== s.remoteFallbackSrc) {
-                imgNode.dataset.triedFallback = "1";
-                imgNode.src = s.remoteFallbackSrc;
-                return;
-              }
-              imgNode.style.display = "none";
-              imgNode.closest(".vr-xhs-thumb")?.classList.add("is-broken");
-            },
+                  onError: (ev) => { ev.currentTarget.style.display = "none"; },
                 })
               : null,
             el("div", { class: "col", style: { gap: "5px", minWidth: 0, flex: "1" } },
