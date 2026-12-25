@@ -1771,13 +1771,293 @@ function observeCloudImageRecycling(container) {
   return io;
 }
 
-function filterAndSortCloudItems(rawItems, { keyword = "", lowFanFilter = "all", clientSort = "default" } = {}) {
+const CLOUD_SEEN_STORAGE_KEY = "handraw_viral_cloud_seen_v1";
+const CLOUD_SEEN_MAX_KEYS = 2000;
+let cloudSeenCache = null;
+
+function loadCloudSeenMap() {
+  if (cloudSeenCache) return cloudSeenCache;
+  cloudSeenCache = new Map();
+  try {
+    const raw = window.localStorage.getItem(CLOUD_SEEN_STORAGE_KEY);
+    if (!raw) return cloudSeenCache;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      const entries = Object.entries(parsed)
+        .map(([k, v]) => {
+          const ts = typeof v === "number" ? v : Number(v?.ts || 0);
+          return [k, Number.isFinite(ts) && ts > 0 ? ts : 1];
+        })
+        .sort((a, b) => a[1] - b[1]);
+      const start = Math.max(0, entries.length - CLOUD_SEEN_MAX_KEYS);
+      for (let i = start; i < entries.length; i++) {
+        cloudSeenCache.set(entries[i][0], { ts: entries[i][1] });
+      }
+    }
+  } catch {
+    // Private mode or corrupt payload — keep in-memory fallback
+  }
+  return cloudSeenCache;
+}
+
+function persistCloudSeenMap() {
+  if (!cloudSeenCache) return;
+  if (cloudSeenCache.size > CLOUD_SEEN_MAX_KEYS) {
+    const excess = cloudSeenCache.size - CLOUD_SEEN_MAX_KEYS;
+    let removed = 0;
+    for (const k of cloudSeenCache.keys()) {
+      cloudSeenCache.delete(k);
+      removed += 1;
+      if (removed >= excess) break;
+    }
+  }
+  const serialize = (limit) => {
+    const out = {};
+    const skip = Math.max(0, cloudSeenCache.size - limit);
+    let idx = 0;
+    for (const [k, v] of cloudSeenCache.entries()) {
+      if (idx++ < skip) continue;
+      out[k] = { ts: Number(v?.ts || Date.now()) };
+    }
+    return JSON.stringify(out);
+  };
+  try {
+    window.localStorage.setItem(CLOUD_SEEN_STORAGE_KEY, serialize(CLOUD_SEEN_MAX_KEYS));
+  } catch {
+    try {
+      window.localStorage.setItem(CLOUD_SEEN_STORAGE_KEY, serialize(Math.floor(CLOUD_SEEN_MAX_KEYS / 2)));
+    } catch {
+      // Ignore quota / private storage errors gracefully
+    }
+  }
+}
+
+export function cloudSeenKey(item) {
+  if (!item || typeof item !== "object") return "";
+  const pick = (keys) => {
+    for (const k of keys) {
+      const v = item[k];
+      if (v !== undefined && v !== null) {
+        const s = String(v).trim();
+        if (s) return s;
+      }
+    }
+    return "";
+  };
+  const u = pick(["sourceUrl", "url", "articleUrl", "link"]);
+  if (u) return "u:" + u.toLowerCase();
+  const id = pick(["id", "workUuid", "noteId", "videoId", "awemeId"]);
+  if (id) return "id:" + id.toLowerCase();
+  const plat = String(item.platform || "").trim().toLowerCase();
+  const t = pick(["title", "authorName", "name"]);
+  if (t) return `pt:${plat}:${t.toLowerCase()}`;
+  return "";
+}
+
+export function isCloudItemSeen(item) {
+  const k = cloudSeenKey(item);
+  if (!k) return false;
+  return loadCloudSeenMap().has(k);
+}
+
+export function markCloudItemSeen(item) {
+  const k = cloudSeenKey(item);
+  if (!k) return false;
+  const map = loadCloudSeenMap();
+  const wasNew = !map.has(k);
+  map.delete(k);
+  map.set(k, { ts: Date.now() });
+  persistCloudSeenMap();
+  return wasNew;
+}
+
+export function markCloudItemsSeen(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return 0;
+  const map = loadCloudSeenMap();
+  const now = Date.now();
+  let newlyMarked = 0;
+  for (const it of list) {
+    const k = cloudSeenKey(it);
+    if (!k) continue;
+    if (!map.has(k)) newlyMarked += 1;
+    map.delete(k);
+    map.set(k, { ts: now });
+  }
+  if (list.length > 0) persistCloudSeenMap();
+  return newlyMarked;
+}
+
+function getCloudItemPublishRaw(item) {
+  if (!item || typeof item !== "object") return "";
+  const raw = item.publishedAt ?? item.publishTime ?? item.publishDate ?? item.createTime ?? "";
+  if (raw === null || raw === undefined) return "";
+  return raw;
+}
+
+function parseCloudPublishMs(item) {
+  const raw = getCloudItemPublishRaw(item);
+  if (raw === "" || raw === null || raw === undefined) return 0;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    if (raw > 1e12) return raw;
+    if (raw > 1e9) return raw * 1000;
+    return 0;
+  }
+  const s = String(raw).trim();
+  if (!s) return 0;
+  if (/^\d{10,13}$/.test(s)) {
+    const n = Number(s);
+    if (Number.isFinite(n)) return n > 1e12 ? n : n * 1000;
+  }
+  // WebKit 15 safe ISO normalization for "YYYY-MM-DD HH:mm(:ss)?" and "YYYY/MM/DD"
+  const norm = s.replace(/\//g, "-").replace(/^(\d{4}-\d{1,2}-\d{1,2})\s+(\d{1,2}:\d{2})/, "$1T$2");
+  const ms = Date.parse(norm);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+function isCloudItemPublishedWithin24h(item, nowMs = Date.now()) {
+  const ms = parseCloudPublishMs(item);
+  if (!ms) return false;
+  const diff = nowMs - ms;
+  return diff >= -3600 * 1000 && diff <= 24 * 3600 * 1000;
+}
+
+function toPrevKeySet(prevItemKeys) {
+  if (prevItemKeys instanceof Set) return prevItemKeys.size ? prevItemKeys : null;
+  if (Array.isArray(prevItemKeys) && prevItemKeys.length) return new Set(prevItemKeys);
+  return null;
+}
+
+function classifyCloudNewSignal(item, prevKeySet, nowMs = Date.now()) {
+  const fp = viralItemFingerprintJS(item);
+  const fromPrev = Boolean(item?._isNewOnRank) || Boolean(prevKeySet && prevKeySet.size > 0 && fp && !prevKeySet.has(fp));
+  const fromToday = isCloudItemPublishedWithin24h(item, nowMs);
+  return {
+    isNew: fromPrev || fromToday,
+    isRankNew: fromPrev,
+    isToday: fromToday,
+  };
+}
+
+const CLOUD_TIME_BUCKET_LABELS = {
+  today: "今天",
+  yesterday: "昨天",
+  week: "近 7 天",
+  earlier: "更早",
+  none: "未标发布时间",
+};
+
+function fmtCloudTimeBadge(item, nowMs = Date.now()) {
+  const raw = getCloudItemPublishRaw(item);
+  if (raw === "" || raw === null || raw === undefined) {
+    return { text: "", title: "", isFresh: false, bucket: "none", ms: 0 };
+  }
+  const ms = parseCloudPublishMs(item);
+  if (!ms) {
+    const fallback = String(raw).trim();
+    return {
+      text: fallback.length > 16 ? fallback.slice(5, 16) : fallback,
+      title: fallback,
+      isFresh: false,
+      bucket: "earlier",
+      ms: 0,
+    };
+  }
+  const d = new Date(ms);
+  const nowD = new Date(nowMs);
+  const todayStart = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate()).getTime();
+  const yesterdayStart = todayStart - 86400000;
+  const weekStart = todayStart - 6 * 86400000;
+  const bucket = ms >= todayStart
+    ? "today"
+    : (ms >= yesterdayStart ? "yesterday" : (ms >= weekStart ? "week" : "earlier"));
+  const diffSec = Math.floor((nowMs - ms) / 1000);
+  const isFresh = bucket === "today" || (diffSec >= -3600 && diffSec <= 24 * 3600);
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const hhmm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  let text = "";
+  if (diffSec >= -300 && diffSec < 60) {
+    text = "刚刚";
+  } else if (diffSec >= 60 && diffSec < 3600) {
+    text = `${Math.floor(diffSec / 60)}分钟前`;
+  } else if (bucket === "today" && diffSec >= 3600) {
+    text = diffSec < 12 * 3600 ? `${Math.floor(diffSec / 3600)}小时前` : `今天 ${hhmm}`;
+  } else if (bucket === "yesterday") {
+    text = `昨天 ${hhmm}`;
+  } else if (bucket === "week") {
+    text = `${Math.max(2, Math.floor(diffSec / 86400))}天前`;
+  } else if (d.getFullYear() === nowD.getFullYear()) {
+    text = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  } else {
+    text = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  }
+  const title = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${hhmm}`;
+  return { text, title, isFresh, bucket, ms };
+}
+
+function computeCloudToolbarStats(rawItems, prevItemKeys = null) {
   const list = Array.isArray(rawItems) ? rawItems : [];
+  const prevSet = toPrevKeySet(prevItemKeys);
+  const nowMs = Date.now();
+  let hasFollowers = false;
+  let hasPublishTime = false;
+  let lowFanCount = 0;
+  let amateurCount = 0;
+  let unseenCount = 0;
+  let newCount = 0;
+  for (const it of list) {
+    if (Number(it?.metrics?.followers || 0) > 0) hasFollowers = true;
+    if (!hasPublishTime && parseCloudPublishMs(it) > 0) hasPublishTime = true;
+    const lf = computeLowFanSignal(it);
+    if (lf.hasFollowers) {
+      if (lf.followers <= 10000 && (lf.likes >= 100 || lf.collects >= 80 || lf.ratio >= 0.2)) lowFanCount += 1;
+      if (lf.followers <= 3000 && (lf.likes >= 80 || lf.collects >= 60)) amateurCount += 1;
+    }
+    if (!isCloudItemSeen(it)) unseenCount += 1;
+    if (classifyCloudNewSignal(it, prevSet, nowMs).isNew) newCount += 1;
+  }
+  return {
+    totalCount: list.length,
+    hasFollowers,
+    hasPublishTime,
+    lowFanCount,
+    amateurCount,
+    unseenCount,
+    newCount,
+  };
+}
+
+function withPreservedScroll(fn) {
+  const scroller = document.getElementById("main");
+  const prevTop = scroller ? scroller.scrollTop : 0;
+  const out = fn();
+  if (scroller && Math.abs(scroller.scrollTop - prevTop) > 1) {
+    scroller.scrollTop = prevTop;
+  }
+  return out;
+}
+
+function filterAndSortCloudItems(rawItems, {
+  keyword = "",
+  lowFanFilter = "all",
+  clientSort = "default",
+  onlyUnseen = false,
+  onlyNew = false,
+  prevItemKeys = null,
+} = {}) {
+  const list = Array.isArray(rawItems) ? rawItems : [];
+  const prevSet = toPrevKeySet(prevItemKeys);
+  const nowMs = Date.now();
   const hasAnyFollowers = list.some((it) => Number(it?.metrics?.followers || 0) > 0);
+  const hasAnyPublishTime = list.some((it) => parseCloudPublishMs(it) > 0);
   const effLowFan = hasAnyFollowers ? lowFanFilter : "all";
-  const effSort = (!hasAnyFollowers && clientSort === "ratio") ? "default" : clientSort;
+  let effSort = clientSort;
+  if (!hasAnyFollowers && effSort === "ratio") effSort = "default";
+  if (!hasAnyPublishTime && effSort === "latest") effSort = "default";
   const qLow = String(keyword || "").trim().toLowerCase();
   const filtered = list.filter((it) => {
+    if (onlyUnseen && isCloudItemSeen(it)) return false;
+    if (onlyNew && !classifyCloudNewSignal(it, prevSet, nowMs).isNew) return false;
     if (effLowFan !== "all") {
       const lf = computeLowFanSignal(it);
       if (!lf.hasFollowers) return false;
@@ -1795,6 +2075,9 @@ function filterAndSortCloudItems(rawItems, { keyword = "", lowFanFilter = "all",
     return true;
   });
 
+  if (effSort === "latest") {
+    return [...filtered].sort((a, b) => parseCloudPublishMs(b) - parseCloudPublishMs(a));
+  }
   if (effSort === "ratio") {
     return [...filtered].sort((a, b) => computeLowFanSignal(b).ratio - computeLowFanSignal(a).ratio);
   }
@@ -1808,7 +2091,7 @@ function filterAndSortCloudItems(rawItems, { keyword = "", lowFanFilter = "all",
 }
 
 /**
- * Shared persistent local filter / sort / view-mode / export toolbar (#917)
+ * Shared persistent local filter / 1-click segmented sort / freshness / export toolbar (#917, #920)
  * mounted across Hot Ranks, Topic Search, and Archive.
  * Keeps its search <input> permanently mounted with Chinese IME protection.
  */
@@ -1816,10 +2099,13 @@ export function createCloudResultsToolbar({
   initialKeyword = "",
   initialLowFan = "all",
   initialSort = "default",
+  initialOnlyUnseen = false,
+  initialOnlyNew = false,
   initialViewMode = "grid",
   showViewModeSwitcher = false,
   placeholder = "筛当前结果标题/作者…",
   onChange = null,
+  onMarkAllSeen = null,
   onExport = null,
   onSendToEditor = null,
   onViewModeChange = null,
@@ -1828,6 +2114,8 @@ export function createCloudResultsToolbar({
     keyword: String(initialKeyword || ""),
     lowFanFilter: String(initialLowFan || "all"),
     clientSort: String(initialSort || "default"),
+    onlyUnseen: Boolean(initialOnlyUnseen),
+    onlyNew: Boolean(initialOnlyNew),
     viewMode: normalizeViewMode(initialViewMode),
   };
 
@@ -1837,7 +2125,10 @@ export function createCloudResultsToolbar({
     visibleCount: 0,
     lowFanCount: 0,
     amateurCount: 0,
+    unseenCount: 0,
+    newCount: 0,
     hasFollowers: false,
+    hasPublishTime: false,
     exportTitle: "爆款列表",
     visibleItems: [],
   };
@@ -1875,91 +2166,184 @@ export function createCloudResultsToolbar({
     }
   });
 
-  const filterChipsSlot = el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap", alignItems: "center" } });
-  const sortChipsSlot = el("div", { class: "vr-cloud-sort-group" });
+  const sortGroupSlot = el("div", { class: "vr-cloud-sort-group" });
+  const filterGroupSlot = el("div", { class: "vr-cloud-filter-groups" });
+  const activeSummarySlot = el("div", { class: "vr-cloud-active-summary" });
   const viewSegSlot = showViewModeSwitcher
     ? el("div", { class: "vr-cloud-view-seg", role: "group", "aria-label": "浏览视图切换" })
     : null;
-  const exportSlot = el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap", alignItems: "center" } });
+  const exportSlot = el("div", { class: "vr-cloud-export-slot" });
 
-  const root = el("div", { class: "vr-cloud-results-bar" },
-    el("div", { class: "vr-cloud-results-left" },
-      kwInput,
-      filterChipsSlot,
+  let unseenBtnRef = null;
+  let markAllSeenBtnRef = null;
+
+  const row1 = el("div", { class: "vr-cloud-bar-row1" },
+    el("div", { class: "vr-cloud-bar-primary" },
+      sortGroupSlot,
       el("span", { class: "vr-cloud-sep", "aria-hidden": "true" }),
-      sortChipsSlot
+      filterGroupSlot
     ),
+    activeSummarySlot
+  );
+
+  const row2 = el("div", { class: "vr-cloud-bar-row2" },
+    el("div", { class: "vr-cloud-search-slot" }, kwInput),
     el("div", { class: "vr-cloud-results-right" },
       viewSegSlot,
       exportSlot
     )
   );
 
-  function paintControls() {
-    clear(filterChipsSlot);
-    const filterButtons = [
-      el("button", {
-        type: "button",
-        class: "vr-sample-chip" + (state.lowFanFilter === "all" ? " is-active" : ""),
-        onClick: () => {
-          if (state.lowFanFilter === "all") return;
-          state.lowFanFilter = "all";
-          paintControls();
-          emitChange();
-        },
-      }, `全部 (${latestMeta.totalCount})`),
-    ];
-    if (latestMeta.hasFollowers) {
-      filterButtons.push(
-        el("button", {
-          type: "button",
-          class: "vr-sample-chip" + (state.lowFanFilter === "lowfan" ? " is-active" : ""),
-          title: "粉丝 ≤ 1万 且高互动",
-          onClick: () => {
-            if (state.lowFanFilter === "lowfan") return;
-            state.lowFanFilter = "lowfan";
-            paintControls();
-            emitChange();
-          },
-        }, `🔥 低粉爆款 (${latestMeta.lowFanCount})`),
-        el("button", {
-          type: "button",
-          class: "vr-sample-chip" + (state.lowFanFilter === "amateur" ? " is-active" : ""),
-          title: "粉丝 ≤ 3000 且高互动",
-          onClick: () => {
-            if (state.lowFanFilter === "amateur") return;
-            state.lowFanFilter = "amateur";
-            paintControls();
-            emitChange();
-          },
-        }, `🌱 素人黑马 (${latestMeta.amateurCount})`)
-      );
-    }
-    filterChipsSlot.append(...filterButtons);
+  const root = el("div", { class: "vr-cloud-results-bar" }, row1, row2);
 
-    clear(sortChipsSlot);
+  function hasActiveFilter() {
+    return Boolean(
+      String(state.keyword || "").trim()
+      || state.onlyUnseen
+      || state.onlyNew
+      || state.lowFanFilter !== "all"
+    );
+  }
+
+  function resetFilters() {
+    state.keyword = "";
+    state.onlyUnseen = false;
+    state.onlyNew = false;
+    state.lowFanFilter = "all";
+    if (!isComposing) kwInput.value = "";
+    paintControls();
+    emitChange();
+  }
+
+  function paintControls() {
+    // 1. 1-Click Segmented Sort Control
+    clear(sortGroupSlot);
     const sortDefs = [
       ["default", "默认"],
-      ["likes", "按点赞"],
-      ["views", "按阅读"],
+      ["likes", "点赞"],
+      ["views", "阅读"],
     ];
-    if (latestMeta.hasFollowers) sortDefs.push(["ratio", "按赞粉比"]);
+    if (latestMeta.hasFollowers) sortDefs.push(["ratio", "赞粉比"]);
+    if (latestMeta.hasPublishTime) sortDefs.push(["latest", "最新"]);
     if (!sortDefs.some(([k]) => k === state.clientSort)) {
       state.clientSort = "default";
     }
-    sortChipsSlot.append(
-      ...sortDefs.map(([k, lbl]) => el("button", {
-        type: "button",
-        class: "vr-sample-chip" + (state.clientSort === k ? " is-active" : ""),
-        onClick: () => {
-          if (state.clientSort === k) return;
-          state.clientSort = k;
-          paintControls();
-          emitChange();
-        },
-      }, lbl))
+    sortGroupSlot.append(
+      el("span", { class: "vr-cloud-group-lbl" }, "排序"),
+      el("div", { class: "vr-cloud-seg", role: "group", "aria-label": "结果排序" },
+        ...sortDefs.map(([k, lbl]) => el("button", {
+          type: "button",
+          class: "vr-cloud-seg-btn" + (state.clientSort === k ? " is-active" : ""),
+          "aria-pressed": String(state.clientSort === k),
+          onClick: () => {
+            if (state.clientSort === k) return;
+            state.clientSort = k;
+            paintControls();
+            emitChange();
+          },
+        }, lbl))
+      )
     );
 
+    // 2. Grouped High-Frequency Filters (Freshness + Signal)
+    clear(filterGroupSlot);
+    const unseenCnt = Math.max(0, Number(latestMeta.unseenCount || 0));
+    const newCnt = Math.max(0, Number(latestMeta.newCount || 0));
+
+    const unseenBtn = el("button", {
+      type: "button",
+      class: "vr-cloud-filter-pill is-fresh-toggle" + (state.onlyUnseen ? " is-active" : ""),
+      "aria-pressed": String(state.onlyUnseen),
+      title: "只显示尚未点开浏览过的条目",
+      onClick: () => {
+        state.onlyUnseen = !state.onlyUnseen;
+        paintControls();
+        emitChange();
+      },
+    }, `✨ 只看未看 (${unseenCnt})`);
+    unseenBtnRef = unseenBtn;
+
+    const newBtn = (newCnt > 0 || state.onlyNew)
+      ? el("button", {
+          type: "button",
+          class: "vr-cloud-filter-pill is-new-toggle" + (state.onlyNew ? " is-active" : ""),
+          "aria-pressed": String(state.onlyNew),
+          title: "较上期新上榜或 24 小时内新发布",
+          onClick: () => {
+            state.onlyNew = !state.onlyNew;
+            paintControls();
+            emitChange();
+          },
+        }, `🆕 新上榜 (${newCnt})`)
+      : null;
+
+    const markSeenBtn = el("button", {
+      type: "button",
+      class: "vr-cloud-mark-seen-btn",
+      disabled: unseenCnt === 0,
+      title: unseenCnt > 0 ? "将当前列表全部标为已看" : "当前列表已全部标为已看",
+      onClick: () => {
+        if (typeof onMarkAllSeen === "function") onMarkAllSeen();
+      },
+    }, "✓ 全标已看");
+    markAllSeenBtnRef = markSeenBtn;
+
+    const freshGroup = el("div", { class: "vr-cloud-pill-group", role: "group", "aria-label": "新旧筛选" },
+      unseenBtn,
+      newBtn,
+      markSeenBtn
+    );
+
+    const groupNodes = [freshGroup];
+    if (latestMeta.hasFollowers) {
+      groupNodes.push(
+        el("span", { class: "vr-cloud-sep", "aria-hidden": "true" }),
+        el("div", { class: "vr-cloud-pill-group", role: "group", "aria-label": "黑马信号筛选" },
+          el("button", {
+            type: "button",
+            class: "vr-cloud-filter-pill" + (state.lowFanFilter === "lowfan" ? " is-active" : ""),
+            "aria-pressed": String(state.lowFanFilter === "lowfan"),
+            title: "粉丝 ≤ 1万 且高互动（再次点击取消）",
+            onClick: () => {
+              state.lowFanFilter = state.lowFanFilter === "lowfan" ? "all" : "lowfan";
+              paintControls();
+              emitChange();
+            },
+          }, `🔥 低粉爆款 (${latestMeta.lowFanCount})`),
+          el("button", {
+            type: "button",
+            class: "vr-cloud-filter-pill" + (state.lowFanFilter === "amateur" ? " is-active" : ""),
+            "aria-pressed": String(state.lowFanFilter === "amateur"),
+            title: "粉丝 ≤ 3000 且高互动（再次点击取消）",
+            onClick: () => {
+              state.lowFanFilter = state.lowFanFilter === "amateur" ? "all" : "amateur";
+              paintControls();
+              emitChange();
+            },
+          }, `🌱 素人黑马 (${latestMeta.amateurCount})`)
+        )
+      );
+    }
+    filterGroupSlot.append(...groupNodes);
+
+    // 3. Active filter count + 1-click Reset chip
+    clear(activeSummarySlot);
+    if (hasActiveFilter()) {
+      activeSummarySlot.hidden = false;
+      activeSummarySlot.append(
+        el("span", { class: "vr-cloud-hit-pill" }, `命中 ${latestMeta.visibleCount} / ${latestMeta.totalCount} 条`),
+        el("button", {
+          type: "button",
+          class: "vr-cloud-reset-btn",
+          title: "清空全部筛选条件",
+          onClick: () => resetFilters(),
+        }, "× 重置")
+      );
+    } else {
+      activeSummarySlot.hidden = true;
+    }
+
+    // 4. Optional View Switcher (off by default — pageHead is single source)
     if (viewSegSlot) {
       clear(viewSegSlot);
       const viewDefs = [
@@ -1982,6 +2366,7 @@ export function createCloudResultsToolbar({
       );
     }
 
+    // 5. Export & Send-to-Editor Actions
     clear(exportSlot);
     const visItems = Array.isArray(latestMeta.visibleItems) ? latestMeta.visibleItems : [];
     const doExport = (fmt) => {
@@ -2053,15 +2438,29 @@ export function createCloudResultsToolbar({
         paintControls();
       }
     },
-    setFilterAndSort({ lowFanFilter, clientSort } = {}) {
+    setFilterAndSort({ lowFanFilter, clientSort, onlyUnseen, onlyNew } = {}) {
       if (typeof lowFanFilter === "string") state.lowFanFilter = lowFanFilter;
       if (typeof clientSort === "string") state.clientSort = clientSort;
+      if (typeof onlyUnseen === "boolean") state.onlyUnseen = onlyUnseen;
+      if (typeof onlyNew === "boolean") state.onlyNew = onlyNew;
       paintControls();
     },
+    patchUnseenCount(nextUnseen) {
+      const n = Math.max(0, Number(nextUnseen || 0));
+      latestMeta.unseenCount = n;
+      if (unseenBtnRef) unseenBtnRef.textContent = `✨ 只看未看 (${n})`;
+      if (markAllSeenBtnRef) {
+        markAllSeenBtnRef.disabled = n === 0;
+        markAllSeenBtnRef.title = n > 0 ? "将当前列表全部标为已看" : "当前列表已全部标为已看";
+      }
+    },
+    resetFilters,
     update(meta = {}) {
       latestMeta = { ...latestMeta, ...meta };
       if (typeof meta.lowFanFilter === "string") state.lowFanFilter = meta.lowFanFilter;
       if (typeof meta.clientSort === "string") state.clientSort = meta.clientSort;
+      if (typeof meta.onlyUnseen === "boolean") state.onlyUnseen = meta.onlyUnseen;
+      if (typeof meta.onlyNew === "boolean") state.onlyNew = meta.onlyNew;
       if (typeof meta.viewMode === "string") state.viewMode = normalizeViewMode(meta.viewMode);
       paintControls();
     },
@@ -2074,6 +2473,7 @@ function renderCloudCardsGrid(wrap, items, {
   source = "ranks",
   cardSize = "2x",
   viewMode = "grid",
+  clientSort = "default",
   selectedIndex = 0,
   onSelectIndex = null,
   emptyText = "暂无匹配内容",
@@ -2086,15 +2486,17 @@ function renderCloudCardsGrid(wrap, items, {
   onSearchTopic,
   onSendToTopicEditor,
   onFeedTopicSample,
+  onSeenChanged = null,
   hideTopSendBtn = false,
 } = {}) {
   if (!Array.isArray(items) || !items.length) {
     wrap.append(el("div", { class: "vr-rank-empty muted" }, emptyText));
-    return { gridEl: null, setCardSize: () => {} };
+    return { gridEl: null, setCardSize: () => {}, markAllVisibleSeen: () => {} };
   }
 
   const effCardSize = normalizeCardSize(cardSize);
   const effViewMode = normalizeViewMode(viewMode);
+  const renderNowMs = Date.now();
 
   if (!hideTopSendBtn && typeof onSendToTopicEditor === "function" && items.length > 0) {
     wrap.append(
@@ -2120,14 +2522,111 @@ function renderCloudCardsGrid(wrap, items, {
     );
   }
 
-  const prevKeySet = prevItemKeys instanceof Set
-    ? prevItemKeys
-    : (Array.isArray(prevItemKeys) && prevItemKeys.length ? new Set(prevItemKeys) : null);
-  const isNewComparedToPrev = (it) => {
-    if (!prevKeySet || prevKeySet.size === 0) return false;
-    const fp = viralItemFingerprintJS(it);
-    return Boolean(fp && !prevKeySet.has(fp));
+  const prevKeySet = toPrevKeySet(prevItemKeys);
+  const getItemFreshness = (it) => {
+    const seen = isCloudItemSeen(it);
+    const sig = classifyCloudNewSignal(it, prevKeySet, renderNowMs);
+    const time = fmtCloudTimeBadge(it, renderNowMs);
+    return {
+      seen,
+      isFresh: !seen,
+      isNew: sig.isNew,
+      isRankNew: sig.isRankNew,
+      isToday: sig.isToday || time.isFresh,
+      time,
+    };
   };
+
+  function buildFreshnessPill(info) {
+    if (info.seen) {
+      return el("span", { class: "vr-cloud-seen-pill", dataset: { cloudStatePill: "1" } }, "已看");
+    }
+    if (info.isRankNew) {
+      return el("span", { class: "vr-fresh-pill is-rank-new", dataset: { cloudStatePill: "1" }, title: "较上期缓存新上榜" }, "新上榜");
+    }
+    if (info.isToday) {
+      return el("span", { class: "vr-fresh-pill is-today", dataset: { cloudStatePill: "1" }, title: "24 小时内发布" }, "今日");
+    }
+    return el("span", { class: "vr-fresh-pill is-unseen", dataset: { cloudStatePill: "1" }, title: "尚未浏览" }, "新");
+  }
+
+  function buildTimeBadge(info) {
+    if (!info.time?.text) return null;
+    const emphasized = !info.seen && info.time.isFresh;
+    return el("span", {
+      class: "vr-cloud-time-badge" + (emphasized ? " is-fresh" : ""),
+      title: info.time.title || info.time.text,
+    }, info.time.text);
+  }
+
+  function stateClassesFor(info) {
+    if (info.seen) return " is-cloud-seen";
+    return " is-cloud-fresh" + (info.isNew ? " is-cloud-new-rank" : "");
+  }
+
+  const seenNodeRegistry = new Map();
+  function registerSeenNode(it, node) {
+    const k = cloudSeenKey(it);
+    if (!k || !node) return;
+    let set = seenNodeRegistry.get(k);
+    if (!set) {
+      set = new Set();
+      seenNodeRegistry.set(k, set);
+    }
+    set.add(node);
+  }
+
+  function transitionNodeToSeen(node) {
+    if (!node) return;
+    node.classList.remove("is-cloud-fresh", "is-cloud-new-rank");
+    node.classList.add("is-cloud-seen");
+    node.querySelectorAll('[data-cloud-state-pill="1"]').forEach((pill) => {
+      if (!pill.classList.contains("vr-cloud-seen-pill")) {
+        pill.replaceWith(el("span", { class: "vr-cloud-seen-pill", dataset: { cloudStatePill: "1" } }, "已看"));
+      }
+    });
+    node.querySelectorAll(".vr-rank-tag.is-new").forEach((tag) => tag.remove());
+    node.querySelectorAll(".vr-cloud-time-badge.is-fresh").forEach((tb) => tb.classList.remove("is-fresh"));
+  }
+
+  function markItemSeenInUI(it) {
+    if (!it) return;
+    const k = cloudSeenKey(it);
+    const newlyMarked = markCloudItemSeen(it);
+    const nodes = k ? seenNodeRegistry.get(k) : null;
+    if (nodes) {
+      for (const n of nodes) transitionNodeToSeen(n);
+    }
+    if (newlyMarked && typeof onSeenChanged === "function") {
+      onSeenChanged(it);
+    }
+  }
+
+  function markAllVisibleSeen() {
+    for (const nodes of seenNodeRegistry.values()) {
+      for (const n of nodes) transitionNodeToSeen(n);
+    }
+  }
+
+  function computeTimeBucketCounts(list) {
+    const counts = new Map();
+    for (const it of list) {
+      const b = fmtCloudTimeBadge(it, renderNowMs).bucket || "none";
+      counts.set(b, (counts.get(b) || 0) + 1);
+    }
+    return counts;
+  }
+
+  function buildTimeDivider(bucket, count) {
+    const lbl = CLOUD_TIME_BUCKET_LABELS[bucket] || "更早";
+    return el("div", {
+      class: "vr-cloud-time-divider" + (bucket === "today" ? " is-today" : ""),
+      role: "separator",
+    },
+      el("span", { class: "vr-cloud-time-divider-label" }, `${lbl} · ${count} 条`),
+      el("span", { class: "vr-cloud-time-divider-line", "aria-hidden": "true" })
+    );
+  }
 
   const saveBtnRegistry = new Map();
   const markSavedInUI = (saveKey) => {
@@ -2158,6 +2657,7 @@ function renderCloudCardsGrid(wrap, items, {
       disabled: isSaved,
       onClick: async (ev) => {
         ev.stopPropagation();
+        markItemSeenInUI(it);
         if (savedKeys?.has(saveKey)) return;
         saveBtn.disabled = true;
         saveBtn.textContent = "收藏中…";
@@ -2180,6 +2680,7 @@ function renderCloudCardsGrid(wrap, items, {
   function openItemAt(idx) {
     const it = items[idx];
     if (!it) return;
+    markItemSeenInUI(it);
     const saveKey = it.id || `${keyPrefix}:${idx}`;
     if (typeof onOpenRankItem === "function") {
       void onOpenRankItem(it, {
@@ -2329,6 +2830,10 @@ function renderCloudCardsGrid(wrap, items, {
 
   // ── VIEW MODE: COMPACT LIST (`list`) ──
   if (effViewMode === "list") {
+    const showTimeDividers = clientSort === "latest";
+    const bucketCounts = showTimeDividers ? computeTimeBucketCounts(items) : null;
+    let lastBucket = "";
+
     const listWrap = el("div", { class: "vr-cloud-list" },
       el("div", { class: "vr-cloud-list-head" },
         el("span", null, "#"),
@@ -2348,9 +2853,19 @@ function renderCloudCardsGrid(wrap, items, {
       const rankNo = it.rank || (idx + 1);
       const m = it.metrics || {};
       const lf = computeLowFanSignal(it);
+      const fresh = getItemFreshness(it);
       const saveKey = it.id || `${keyPrefix}:${idx}`;
       const extLink = resolveExternalPostLink(it);
       const rankTier = rankNo === 1 ? " is-gold" : (rankNo === 2 ? " is-silver" : (rankNo === 3 ? " is-bronze" : ""));
+
+      if (showTimeDividers) {
+        const b = fresh.time.bucket || "none";
+        if (b !== lastBucket) {
+          lastBucket = b;
+          listWrap.append(buildTimeDivider(b, bucketCounts.get(b) || 0));
+        }
+      }
+
       const thumbSrc = it.coverUrl || it.authorAvatar || "";
       const thumbEl = thumbSrc
         ? el("img", {
@@ -2366,7 +2881,8 @@ function renderCloudCardsGrid(wrap, items, {
         : el("span", { class: "vr-cloud-list-thumb-fb" }, CLOUD_PLATFORM_LABELS[it.platform] || `#${rankNo}`);
 
       const badges = [
-        isNewComparedToPrev(it) ? el("span", { class: "vr-new-badge" }, "🆕 新") : null,
+        buildFreshnessPill(fresh),
+        buildTimeBadge(fresh),
         lf.badge ? el("span", { class: "vr-rank-metric is-outlier" }, lf.badge) : null,
         m.growthPct ? el("span", { class: "vr-rank-metric is-outlier" }, `🔥 ${m.growthPct}`) : null,
         it.platform ? el("span", { class: "vr-hotspot-plat" }, CLOUD_PLATFORM_LABELS[it.platform] || it.platform) : null,
@@ -2376,92 +2892,98 @@ function renderCloudCardsGrid(wrap, items, {
       const numCell = (val) => el("span", { class: "vr-cloud-list-num" + (val ? "" : " is-muted") }, val ? fmtShortNum(val) : "—");
       const trackInfo = resolveTrackableCloudAuthor(it);
 
-      listWrap.append(
-        el("article", {
-          class: "vr-cloud-list-row" + (showRankSeal && rankNo <= 3 ? " is-top3" : ""),
-          onClick: (ev) => {
-            if (ev.target.closest("button, a, input, select, textarea, .vr-more-wrap")) return;
-            openItemAt(idx);
-          },
+      const rowNode = el("article", {
+        class: "vr-cloud-list-row" + (showRankSeal && rankNo <= 3 ? " is-top3" : "") + stateClassesFor(fresh),
+        onClick: (ev) => {
+          if (ev.target.closest("button, a, input, select, textarea, .vr-more-wrap")) return;
+          openItemAt(idx);
         },
-          showRankSeal
-            ? el("span", { class: `vr-rank-seal is-inline${rankTier}` }, `#${rankNo}`)
-            : el("span", { class: "muted", style: { fontSize: "12px", fontVariantNumeric: "tabular-nums" } }, String(idx + 1)),
-          thumbEl,
-          el("div", { class: "vr-cloud-list-titlebox" },
-            el("span", { class: "vr-cloud-list-title", title: it.title || "" }, it.title || it.authorName || `#${rankNo}`),
-            badges.length ? el("div", { class: "vr-cloud-list-badges" }, ...badges) : null
-          ),
-          el("div", { class: "vr-cloud-list-author" },
-            el("strong", { title: it.authorName || "" }, it.authorName ? `@${it.authorName}` : (it.category ? `#${it.category}` : "—")),
-            el("span", null, lf.hasFollowers ? `粉 ${fmtShortNum(lf.followers)}` : (it.publishedAt ? String(it.publishedAt).slice(5, 16) : "—"))
-          ),
-          numCell(m.views),
-          numCell(m.likes),
-          numCell(m.collects),
-          numCell(m.comments),
-          numCell(m.shares),
-          el("div", { class: "vr-cloud-list-acts" },
-            buildCloudSaveBtn(it, saveKey),
-            onSearchTopic
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-sm btn-ghost",
-                  title: "携带标题关键词去「关键词选题」搜同款",
-                  onClick: (ev) => { ev.stopPropagation(); onSearchTopic(it); },
-                }, "🔍 搜同款")
-              : null,
-            el("button", {
-              type: "button",
-              class: "btn btn-sm btn-ghost",
-              title: "打开完整详情",
-              onClick: (ev) => { ev.stopPropagation(); openItemAt(idx); },
-            }, "详情"),
-            createViralMoreMenu({
-              label: "⋯",
-              title: "更多操作",
-              btnClass: "btn btn-sm btn-ghost vr-card-more-btn",
-              items: [
-                trackInfo ? { label: `＋ 追踪作者「${trackInfo.accName.slice(0, 12)}」`, onClick: () => void trackInfo.track().catch((e) => toast(e?.message || "追踪失败")) } : null,
-                onFeedTopicSample
-                  ? {
-                      label: "🧪 喂给选题主编当训练样例",
-                      onClick: () => onFeedTopicSample({
-                        sourceType: "cloud",
-                        sourceId: it.id || "",
-                        platform: it.platform || "",
-                        title: it.title || "",
-                        content: it.summary || "",
-                        sourceUrl: it.sourceUrl || it.url || "",
-                        coverUrl: it.coverUrl || "",
-                      }),
-                    }
-                  : null,
-                extLink ? { label: extLink.label || "↗ 打开原帖", title: extLink.title, onClick: () => openURL(extLink.url) } : null,
-              ],
-            })
-          )
+      },
+        showRankSeal
+          ? el("span", { class: `vr-rank-seal is-inline${rankTier}` }, `#${rankNo}`)
+          : el("span", { class: "muted", style: { fontSize: "12px", fontVariantNumeric: "tabular-nums" } }, String(idx + 1)),
+        thumbEl,
+        el("div", { class: "vr-cloud-list-titlebox" },
+          el("span", { class: "vr-cloud-list-title", title: it.title || "" }, it.title || it.authorName || `#${rankNo}`),
+          badges.length ? el("div", { class: "vr-cloud-list-badges" }, ...badges) : null
+        ),
+        el("div", { class: "vr-cloud-list-author" },
+          el("strong", { title: it.authorName || "" }, it.authorName ? `@${it.authorName}` : (it.category ? `#${it.category}` : "—")),
+          el("span", null, lf.hasFollowers ? `粉 ${fmtShortNum(lf.followers)}` : (fresh.time.text || "—"))
+        ),
+        numCell(m.views),
+        numCell(m.likes),
+        numCell(m.collects),
+        numCell(m.comments),
+        numCell(m.shares),
+        el("div", { class: "vr-cloud-list-acts" },
+          buildCloudSaveBtn(it, saveKey),
+          onSearchTopic
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm btn-ghost",
+                title: "携带标题关键词去「关键词选题」搜同款",
+                onClick: (ev) => { ev.stopPropagation(); onSearchTopic(it); },
+              }, "🔍 搜同款")
+            : null,
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-ghost",
+            title: "打开完整详情",
+            onClick: (ev) => { ev.stopPropagation(); openItemAt(idx); },
+          }, "详情"),
+          createViralMoreMenu({
+            label: "⋯",
+            title: "更多操作",
+            btnClass: "btn btn-sm btn-ghost vr-card-more-btn",
+            items: [
+              trackInfo ? { label: `＋ 追踪作者「${trackInfo.accName.slice(0, 12)}」`, onClick: () => void trackInfo.track().catch((e) => toast(e?.message || "追踪失败")) } : null,
+              onFeedTopicSample
+                ? {
+                    label: "🧪 喂给选题主编当训练样例",
+                    onClick: () => onFeedTopicSample({
+                      sourceType: "cloud",
+                      sourceId: it.id || "",
+                      platform: it.platform || "",
+                      title: it.title || "",
+                      content: it.summary || "",
+                      sourceUrl: it.sourceUrl || it.url || "",
+                      coverUrl: it.coverUrl || "",
+                    }),
+                  }
+                : null,
+              extLink ? { label: extLink.label || "↗ 打开原帖", title: extLink.title, onClick: () => openURL(extLink.url) } : null,
+            ],
+          })
         )
       );
+      registerSeenNode(it, rowNode);
+      listWrap.append(rowNode);
     });
 
     wrap.append(listWrap);
     observeCloudImageRecycling(listWrap);
-    return { gridEl: listWrap, setCardSize: () => {} };
+    return { gridEl: listWrap, setCardSize: () => {}, markAllVisibleSeen };
   }
 
   // ── VIEW MODE: SPLIT-PANE QUICK READER (`split`) ──
   if (effViewMode === "split") {
     let activeIdx = Math.max(0, Math.min(items.length - 1, Number(selectedIndex || 0)));
+    const showTimeDividers = clientSort === "latest";
+    const bucketCounts = showTimeDividers ? computeTimeBucketCounts(items) : null;
+    let lastBucket = "";
     const leftListEl = el("div", { class: "vr-cloud-split-list", role: "listbox", "aria-label": "爆款条目速读列表" });
     const rightReaderEl = el("aside", { class: "vr-cloud-split-reader", "aria-live": "polite" });
     const splitWrap = el("div", { class: "vr-cloud-split" }, leftListEl, rightReaderEl);
     const leftRowEls = [];
 
-    const selectIndex = (nextIdx, { scrollIntoView = false } = {}) => {
+    const selectIndex = (nextIdx, { scrollIntoView = false, markSeen = true, transferFocus = false } = {}) => {
       const clamped = Math.max(0, Math.min(items.length - 1, nextIdx));
       activeIdx = clamped;
       if (typeof onSelectIndex === "function") onSelectIndex(clamped);
+      if (markSeen && items[clamped]) {
+        markItemSeenInUI(items[clamped]);
+      }
       leftRowEls.forEach((rowEl, i) => {
         const isAct = i === activeIdx;
         rowEl.classList.toggle("is-active", isAct);
@@ -2470,6 +2992,12 @@ function renderCloudCardsGrid(wrap, items, {
           rowEl.scrollIntoView({ block: "nearest" });
         }
       });
+      const ae = document.activeElement;
+      const targetRow = leftRowEls[activeIdx];
+      if (ae && leftListEl.contains(ae) && ae !== targetRow) {
+        if (transferFocus && targetRow) targetRow.focus({ preventScroll: true });
+        else ae.blur();
+      }
       renderSplitReader();
     };
 
@@ -2482,6 +3010,7 @@ function renderCloudCardsGrid(wrap, items, {
       const rankNo = it.rank || (activeIdx + 1);
       const m = it.metrics || {};
       const lf = computeLowFanSignal(it);
+      const fresh = getItemFreshness(it);
       const saveKey = it.id || `${keyPrefix}:${activeIdx}`;
       const extLink = resolveExternalPostLink(it);
       const trackBtn = buildCloudTrackBtn(it);
@@ -2516,13 +3045,13 @@ function renderCloudCardsGrid(wrap, items, {
 
       const metaBadges = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
         showRankSeal ? el("span", { class: `vr-rank-seal is-inline${rankTier}` }, `#${rankNo}`) : null,
-        isNewComparedToPrev(it) ? el("span", { class: "vr-new-badge" }, "🆕 新上榜") : null,
+        buildFreshnessPill(fresh),
         it.platform ? el("span", { class: "vr-hotspot-plat" }, CLOUD_PLATFORM_LABELS[it.platform] || it.platform) : null,
         it.category ? el("span", { class: "vr-hotspot-cat" }, `#${it.category}`) : null,
         lf.badge ? el("span", { class: "vr-rank-metric is-outlier" }, lf.badge) : null,
         m.growthPct ? el("span", { class: "vr-rank-metric is-outlier" }, `🔥 爆发 ${m.growthPct}`) : null,
         it.authorName ? el("span", { class: "muted", style: { fontSize: "12px" } }, `@${it.authorName}`) : null,
-        it.publishedAt ? el("span", { class: "muted", style: { fontSize: "12px" } }, String(it.publishedAt).slice(0, 16).replace("T", " ")) : null
+        buildTimeBadge(fresh)
       );
 
       const summaryText = dedupSummaryText(it.title, it.summary);
@@ -2599,6 +3128,16 @@ function renderCloudCardsGrid(wrap, items, {
       const rankNo = it.rank || (idx + 1);
       const m = it.metrics || {};
       const lf = computeLowFanSignal(it);
+      const fresh = getItemFreshness(it);
+
+      if (showTimeDividers) {
+        const b = fresh.time.bucket || "none";
+        if (b !== lastBucket) {
+          lastBucket = b;
+          leftListEl.append(buildTimeDivider(b, bucketCounts.get(b) || 0));
+        }
+      }
+
       const thumbSrc = it.coverUrl || it.authorAvatar || "";
       const thumbEl = thumbSrc
         ? el("img", {
@@ -2623,7 +3162,7 @@ function renderCloudCardsGrid(wrap, items, {
       const rowEl = el("button", {
         type: "button",
         role: "option",
-        class: "vr-cloud-split-item" + (idx === activeIdx ? " is-active" : ""),
+        class: "vr-cloud-split-item" + (idx === activeIdx ? " is-active" : "") + stateClassesFor(fresh),
         "aria-selected": String(idx === activeIdx),
         onClick: () => selectIndex(idx),
       },
@@ -2631,12 +3170,15 @@ function renderCloudCardsGrid(wrap, items, {
         el("div", { class: "vr-cloud-split-item-body" },
           el("span", { class: "vr-cloud-split-item-title" }, `#${rankNo} ${it.title || it.authorName || ""}`),
           el("div", { class: "vr-cloud-split-item-meta" },
+            buildFreshnessPill(fresh),
+            buildTimeBadge(fresh),
             it.authorName ? el("span", null, `@${it.authorName}`) : null,
             quickMetrics ? el("span", null, quickMetrics) : null,
             lf.badge ? el("span", { class: "vr-rank-metric is-outlier" }, lf.badge) : null
           )
         )
       );
+      registerSeenNode(it, rowEl);
       leftRowEls.push(rowEl);
       leftListEl.append(rowEl);
     });
@@ -2654,10 +3196,10 @@ function renderCloudCardsGrid(wrap, items, {
       }
       if (e.key === "j" || e.key === "J" || e.key === "ArrowDown") {
         e.preventDefault();
-        selectIndex(activeIdx + 1, { scrollIntoView: true });
+        selectIndex(activeIdx + 1, { scrollIntoView: true, transferFocus: true });
       } else if (e.key === "k" || e.key === "K" || e.key === "ArrowUp") {
         e.preventDefault();
-        selectIndex(activeIdx - 1, { scrollIntoView: true });
+        selectIndex(activeIdx - 1, { scrollIntoView: true, transferFocus: true });
       } else if (e.key === "s" || e.key === "S") {
         e.preventDefault();
         if (activeSaveBtn && !activeSaveBtn.disabled) activeSaveBtn.click();
@@ -2671,7 +3213,7 @@ function renderCloudCardsGrid(wrap, items, {
     renderSplitReader();
     wrap.append(splitWrap);
     observeCloudImageRecycling(leftListEl);
-    return { gridEl: splitWrap, setCardSize: () => {} };
+    return { gridEl: splitWrap, setCardSize: () => {}, markAllVisibleSeen };
   }
 
   // ── VIEW MODE: GRID (`grid`) ──
@@ -2688,6 +3230,7 @@ function renderCloudCardsGrid(wrap, items, {
       const it = items[i];
       const rankNo = it.rank || (i + 1);
       const m = it.metrics || {};
+      const fresh = getItemFreshness(it);
       const views = Number(m.views || 0);
       const heatPct = views > 0 ? Math.max(8, Math.min(100, Math.round((views / maxHeat) * 100))) : 0;
       const rankTier = rankNo === 1 ? " is-gold" : (rankNo === 2 ? " is-silver" : (rankNo === 3 ? " is-bronze" : ""));
@@ -2695,83 +3238,83 @@ function renderCloudCardsGrid(wrap, items, {
       const extLink = resolveExternalPostLink(it);
       const summaryText = dedupSummaryText(it.title, it.summary);
 
-      boardEl.append(
-        el("article", {
-          class: "vr-hotspot-row" + (showRankSeal && rankNo <= 3 ? " is-top3" : ""),
-          style: { cursor: "pointer" },
-          onClick: (ev) => {
-            if (ev.target.closest("button, a, .vr-more-wrap")) return;
-            openItemAt(i);
-          },
+      const rowNode = el("article", {
+        class: "vr-hotspot-row" + (showRankSeal && rankNo <= 3 ? " is-top3" : "") + stateClassesFor(fresh),
+        style: { cursor: "pointer" },
+        onClick: (ev) => {
+          if (ev.target.closest("button, a, .vr-more-wrap")) return;
+          openItemAt(i);
         },
-          el("div", { class: "vr-hotspot-head" },
-            el("div", { class: "vr-hotspot-head-l" },
-              showRankSeal ? el("span", { class: `vr-rank-seal is-inline${rankTier}` }, `#${rankNo}`) : null,
-              isNewComparedToPrev(it) ? el("span", { class: "vr-new-badge" }, "🆕 新上榜") : null,
-              it.platform ? el("span", { class: "vr-hotspot-plat" }, CLOUD_PLATFORM_LABELS[it.platform] || it.platform) : null,
-              it.category ? el("span", { class: "vr-hotspot-cat" }, `#${it.category}`) : null,
-              showRankSeal && rankNo <= 3 ? el("span", { class: "vr-hotspot-hotbadge" }, rankNo === 1 ? "榜首爆点" : "高热") : null
-            ),
-            it.publishedAt ? el("span", { class: "vr-hotspot-time" }, String(it.publishedAt).slice(5, 16)) : null
+      },
+        el("div", { class: "vr-hotspot-head" },
+          el("div", { class: "vr-hotspot-head-l" },
+            showRankSeal ? el("span", { class: `vr-rank-seal is-inline${rankTier}` }, `#${rankNo}`) : null,
+            buildFreshnessPill(fresh),
+            it.platform ? el("span", { class: "vr-hotspot-plat" }, CLOUD_PLATFORM_LABELS[it.platform] || it.platform) : null,
+            it.category ? el("span", { class: "vr-hotspot-cat" }, `#${it.category}`) : null,
+            showRankSeal && rankNo <= 3 ? el("span", { class: "vr-hotspot-hotbadge" }, rankNo === 1 ? "榜首爆点" : "高热") : null
           ),
-          el("button", {
-            type: "button",
-            class: "vr-hotspot-title",
-            title: it.title || "",
-            onClick: (ev) => { ev.stopPropagation(); openItemAt(i); },
-          }, it.title || `#${rankNo}`),
-          heatPct > 0
-            ? el("div", { class: "vr-hotspot-heat", title: `平台热度指数 ${fmtShortNum(views)}` },
-                el("div", { class: "vr-hotspot-heat-track" },
-                  el("div", { class: "vr-hotspot-heat-fill", style: { width: `${heatPct}%` } })
-                ),
-                el("span", { class: "vr-hotspot-heat-val" }, `阅读 ${fmtShortNum(views)}`)
-              )
+          buildTimeBadge(fresh)
+        ),
+        el("button", {
+          type: "button",
+          class: "vr-hotspot-title",
+          title: it.title || "",
+          onClick: (ev) => { ev.stopPropagation(); openItemAt(i); },
+        }, it.title || `#${rankNo}`),
+        heatPct > 0
+          ? el("div", { class: "vr-hotspot-heat", title: `平台热度指数 ${fmtShortNum(views)}` },
+              el("div", { class: "vr-hotspot-heat-track" },
+                el("div", { class: "vr-hotspot-heat-fill", style: { width: `${heatPct}%` } })
+              ),
+              el("span", { class: "vr-hotspot-heat-val" }, `阅读 ${fmtShortNum(views)}`)
+            )
+          : null,
+        summaryText ? el("p", { class: "vr-hotspot-summary" }, summaryText) : null,
+        el("div", { class: "vr-hotspot-acts" },
+          onSearchTopic
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm vr-hotspot-btn-search",
+                title: "携带该热点词跳转到「关键词选题」，直接检索小红书/抖音低粉爆款",
+                onClick: (ev) => { ev.stopPropagation(); onSearchTopic(it); },
+              }, "🔍 搜同款")
             : null,
-          summaryText ? el("p", { class: "vr-hotspot-summary" }, summaryText) : null,
-          el("div", { class: "vr-hotspot-acts" },
-            onSearchTopic
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-sm vr-hotspot-btn-search",
-                  title: "携带该热点词跳转到「关键词选题」，直接检索小红书/抖音低粉爆款",
-                  onClick: (ev) => { ev.stopPropagation(); onSearchTopic(it); },
-                }, "🔍 搜同款")
-              : null,
-            buildCloudSaveBtn(it, saveKey),
-            createViralMoreMenu({
-              label: "⋯",
-              title: "更多操作",
-              btnClass: "btn btn-sm btn-ghost vr-card-more-btn",
-              items: [
-                onFeedTopicSample
-                  ? {
-                      label: "🧪 喂给选题主编当训练样例",
-                      onClick: () => onFeedTopicSample({
-                        sourceType: "cloud",
-                        sourceId: it.id || "",
-                        platform: it.platform || "",
-                        title: it.title || "",
-                        content: it.summary || "",
-                        sourceUrl: it.sourceUrl || it.url || "",
-                      }),
-                    }
-                  : null,
-                extLink
-                  ? {
-                      label: extLink.label || "↗ 打开原帖",
-                      title: extLink.title,
-                      onClick: () => openURL(extLink.url),
-                    }
-                  : null,
-              ],
-            })
-          )
+          buildCloudSaveBtn(it, saveKey),
+          createViralMoreMenu({
+            label: "⋯",
+            title: "更多操作",
+            btnClass: "btn btn-sm btn-ghost vr-card-more-btn",
+            items: [
+              onFeedTopicSample
+                ? {
+                    label: "🧪 喂给选题主编当训练样例",
+                    onClick: () => onFeedTopicSample({
+                      sourceType: "cloud",
+                      sourceId: it.id || "",
+                      platform: it.platform || "",
+                      title: it.title || "",
+                      content: it.summary || "",
+                      sourceUrl: it.sourceUrl || it.url || "",
+                    }),
+                  }
+                : null,
+              extLink
+                ? {
+                    label: extLink.label || "↗ 打开原帖",
+                    title: extLink.title,
+                    onClick: () => openURL(extLink.url),
+                  }
+                : null,
+            ],
+          })
         )
       );
+      registerSeenNode(it, rowNode);
+      boardEl.append(rowNode);
     }
     wrap.append(boardEl);
-    return { gridEl: boardEl, setCardSize: () => {} };
+    return { gridEl: boardEl, setCardSize: () => {}, markAllVisibleSeen };
   }
 
   if (isAccountBoard) {
@@ -2780,6 +3323,7 @@ function renderCloudCardsGrid(wrap, items, {
       const it = items[i];
       const rankNo = it.rank || (i + 1);
       const m = it.metrics || {};
+      const fresh = getItemFreshness(it);
       const rankTier = rankNo === 1 ? " is-gold" : (rankNo === 2 ? " is-silver" : (rankNo === 3 ? " is-bronze" : ""));
       const saveKey = it.id || `${keyPrefix}:${i}`;
       const accName = it.authorName || it.name || it.nickName || it.wxName || it.title || it.alias || it.account || `#${rankNo}`;
@@ -2811,48 +3355,48 @@ function renderCloudCardsGrid(wrap, items, {
         m.growthPct ? el("span", { class: "vr-rank-metric is-outlier" }, `🔥 ${m.growthPct}`) : null,
       ].filter(Boolean);
 
-      accGrid.append(
-        el("article", {
-          class: "vr-account-card" + (showRankSeal && rankNo <= 3 ? " is-top3" : ""),
-          style: { cursor: "pointer" },
-          onClick: (ev) => {
-            if (ev.target.closest("button, a, .vr-more-wrap")) return;
-            openItemAt(i);
-          },
+      const accNode = el("article", {
+        class: "vr-account-card" + (showRankSeal && rankNo <= 3 ? " is-top3" : "") + stateClassesFor(fresh),
+        style: { cursor: "pointer" },
+        onClick: (ev) => {
+          if (ev.target.closest("button, a, .vr-more-wrap")) return;
+          openItemAt(i);
         },
-          el("div", { class: "vr-account-head" },
-            avatarNode,
-            el("div", { class: "vr-account-ident" },
-              el("div", { class: "vr-account-name-row" },
-                showRankSeal ? el("span", { class: `vr-rank-seal is-inline${rankTier}` }, `#${rankNo}`) : null,
-                isNewComparedToPrev(it) ? el("span", { class: "vr-new-badge" }, "🆕 新上榜") : null,
-                el("strong", { class: "vr-account-name" }, accName)
-              ),
-              el("div", { class: "vr-account-sub" },
-                it.platform ? el("span", { class: "vr-hotspot-plat" }, CLOUD_PLATFORM_LABELS[it.platform] || it.platform) : null,
-                it.category ? el("span", { class: "vr-hotspot-cat" }, `#${it.category}`) : null,
-                accHandle && accHandle !== accName ? el("span", { class: "muted", style: { fontSize: "11px" } }, `@${accHandle}`) : null
-              )
+      },
+        el("div", { class: "vr-account-head" },
+          avatarNode,
+          el("div", { class: "vr-account-ident" },
+            el("div", { class: "vr-account-name-row" },
+              showRankSeal ? el("span", { class: `vr-rank-seal is-inline${rankTier}` }, `#${rankNo}`) : null,
+              buildFreshnessPill(fresh),
+              el("strong", { class: "vr-account-name" }, accName)
+            ),
+            el("div", { class: "vr-account-sub" },
+              it.platform ? el("span", { class: "vr-hotspot-plat" }, CLOUD_PLATFORM_LABELS[it.platform] || it.platform) : null,
+              it.category ? el("span", { class: "vr-hotspot-cat" }, `#${it.category}`) : null,
+              accHandle && accHandle !== accName ? el("span", { class: "muted", style: { fontSize: "11px" } }, `@${accHandle}`) : null
             )
-          ),
-          accSummary ? el("p", { class: "vr-hotspot-summary" }, accSummary) : null,
-          metricChips.length ? el("div", { class: "vr-rank-card-metrics" }, ...metricChips) : null,
-          el("div", { class: "vr-hotspot-acts" },
-            buildCloudTrackBtn({ ...it, authorName: accName }),
-            buildCloudSaveBtn({ ...it, title: it.title || accName, authorName: accName }, saveKey),
-            onSearchTopic
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-sm btn-ghost",
-                  onClick: (ev) => { ev.stopPropagation(); onSearchTopic({ ...it, title: accName }); },
-                }, "🔍 搜同款")
-              : null
           )
+        ),
+        accSummary ? el("p", { class: "vr-hotspot-summary" }, accSummary) : null,
+        metricChips.length ? el("div", { class: "vr-rank-card-metrics" }, ...metricChips) : null,
+        el("div", { class: "vr-hotspot-acts" },
+          buildCloudTrackBtn({ ...it, authorName: accName }),
+          buildCloudSaveBtn({ ...it, title: it.title || accName, authorName: accName }, saveKey),
+          onSearchTopic
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm btn-ghost",
+                onClick: (ev) => { ev.stopPropagation(); onSearchTopic({ ...it, title: accName }); },
+              }, "🔍 搜同款")
+            : null
         )
       );
+      registerSeenNode(it, accNode);
+      accGrid.append(accNode);
     }
     wrap.append(accGrid);
-    return { gridEl: accGrid, setCardSize: () => {} };
+    return { gridEl: accGrid, setCardSize: () => {}, markAllVisibleSeen };
   }
 
   // Visual content cards using unified shortest-column masonry()
@@ -2867,6 +3411,7 @@ function renderCloudCardsGrid(wrap, items, {
     const rankNo = it.rank || (i + 1);
     const m = it.metrics || {};
     const lf = computeLowFanSignal(it);
+    const fresh = getItemFreshness(it);
     const saveKey = it.id || `${keyPrefix}:${i}`;
     const extLink = resolveExternalPostLink(it);
     const rankTier = rankNo === 1 ? " is-gold" : (rankNo === 2 ? " is-silver" : (rankNo === 3 ? " is-bronze" : ""));
@@ -2880,7 +3425,7 @@ function renderCloudCardsGrid(wrap, items, {
     },
       showRankSeal ? el("span", { class: `vr-rank-seal${rankTier}` }, `#${rankNo}`) : null,
       el("div", { class: "vr-rank-card-tags" },
-        isNewComparedToPrev(it) ? el("span", { class: "vr-rank-tag is-new" }, "🆕 新上榜") : null,
+        !fresh.seen && fresh.isRankNew ? el("span", { class: "vr-rank-tag is-new" }, "🆕 新上榜") : null,
         lf.badge ? el("span", { class: "vr-rank-tag is-lowfan", title: `作者 ${fmtShortNum(lf.followers)} 粉，点赞 ${fmtShortNum(lf.likes)}` }, lf.badge) : null,
         m.growthPct ? el("span", { class: "vr-rank-tag is-surge" }, `🔥 爆发 ${m.growthPct}`) : null,
         it.contentType === "video" ? el("span", { class: "vr-rank-tag" }, "▶ 视频") : null,
@@ -2896,86 +3441,90 @@ function renderCloudCardsGrid(wrap, items, {
     const metricChips = buildUnifiedMetricChips(it, lf);
     const summaryText = dedupSummaryText(it.title, it.summary);
     const sourceBar = typeof sourceBadgeRenderer === "function" ? sourceBadgeRenderer(it, i) : null;
+    const timeBadge = buildTimeBadge(fresh);
 
-    cardEls.push(
-      el("article", {
-        class: "vr-rank-card" + (showRankSeal && rankNo <= 3 ? " is-top3" : "") + (lf.isLowFan ? " is-lowfan-hit" : ""),
-        tabIndex: 0,
-        onClick: (ev) => {
-          if (ev.target.closest("button, a, input, select, textarea, .vr-more-wrap")) return;
-          openItemAt(i);
-        },
-        onKeydown: (ev) => {
-          if (ev.isComposing || ev.keyCode === 229) return;
-          if ((ev.key === "Enter" || ev.key === " ") && ev.target === ev.currentTarget) {
-            ev.preventDefault();
-            openItemAt(i);
-          }
-        },
+    const cardNode = el("article", {
+      class: "vr-rank-card" + (showRankSeal && rankNo <= 3 ? " is-top3" : "") + (lf.isLowFan ? " is-lowfan-hit" : "") + stateClassesFor(fresh),
+      tabIndex: 0,
+      onClick: (ev) => {
+        if (ev.target.closest("button, a, input, select, textarea, .vr-more-wrap")) return;
+        openItemAt(i);
       },
-        mediaBox,
-        el("div", { class: "vr-rank-card-body col" },
-          sourceBar,
-          el("strong", {
-            class: "vr-rank-card-title",
-            title: it.title || "",
-          }, it.title || `#${rankNo}`),
-          summaryText ? el("p", { class: "vr-rank-card-summary" }, summaryText) : null,
-          metricChips.length ? el("div", { class: "vr-rank-card-metrics" }, ...metricChips) : null,
-          el("div", { class: "vr-rank-card-foot" },
-            el("div", { class: "vr-rank-card-author" },
-              it.authorName ? el("span", { title: it.authorName }, `@${it.authorName}`) : el("span", null, it.category ? `#${it.category}` : "爆款内容"),
-              it.publishedAt ? el("span", { class: "vr-rank-card-time" }, String(it.publishedAt).slice(5, 16)) : null
-            ),
-            el("div", { class: "vr-rank-card-acts" },
-              saveBtn,
-              createViralMoreMenu({
-                label: "⋯",
-                title: "更多操作",
-                btnClass: "btn btn-sm btn-ghost vr-card-more-btn",
-                items: [
-                  trackInfo
-                    ? {
-                        label: `＋ 追踪作者「${trackInfo.accName.slice(0, 12)}」`,
-                        onClick: async () => {
-                          try { await trackInfo.track(); } catch (err) { toast(err?.message || "追踪失败"); }
-                        },
-                      }
-                    : null,
-                  onSearchTopic
-                    ? {
-                        label: "🔍 搜同款选题",
-                        onClick: () => onSearchTopic(it),
-                      }
-                    : null,
-                  onFeedTopicSample
-                    ? {
-                        label: "🧪 喂给选题主编当训练样例",
-                        onClick: () => onFeedTopicSample({
-                          sourceType: "cloud",
-                          sourceId: it.id || "",
-                          platform: it.platform || "",
-                          title: it.title || "",
-                          content: it.summary || "",
-                          sourceUrl: it.sourceUrl || it.url || "",
-                          coverUrl: it.coverUrl || "",
-                        }),
-                      }
-                    : null,
-                  extLink
-                    ? {
-                        label: extLink.label || "↗ 打开原帖",
-                        title: extLink.title,
-                        onClick: () => openURL(extLink.url),
-                      }
-                    : null,
-                ],
-              })
-            )
+      onKeydown: (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
+        if ((ev.key === "Enter" || ev.key === " ") && ev.target === ev.currentTarget) {
+          ev.preventDefault();
+          openItemAt(i);
+        }
+      },
+    },
+      mediaBox,
+      el("div", { class: "vr-rank-card-body col" },
+        sourceBar,
+        el("div", { class: "vr-cloud-card-statebar" },
+          buildFreshnessPill(fresh),
+          timeBadge
+        ),
+        el("strong", {
+          class: "vr-rank-card-title",
+          title: it.title || "",
+        }, it.title || `#${rankNo}`),
+        summaryText ? el("p", { class: "vr-rank-card-summary" }, summaryText) : null,
+        metricChips.length ? el("div", { class: "vr-rank-card-metrics" }, ...metricChips) : null,
+        el("div", { class: "vr-rank-card-foot" },
+          el("div", { class: "vr-rank-card-author" },
+            it.authorName ? el("span", { title: it.authorName }, `@${it.authorName}`) : el("span", null, it.category ? `#${it.category}` : "爆款内容")
+          ),
+          el("div", { class: "vr-rank-card-acts" },
+            saveBtn,
+            createViralMoreMenu({
+              label: "⋯",
+              title: "更多操作",
+              btnClass: "btn btn-sm btn-ghost vr-card-more-btn",
+              items: [
+                trackInfo
+                  ? {
+                      label: `＋ 追踪作者「${trackInfo.accName.slice(0, 12)}」`,
+                      onClick: async () => {
+                        try { await trackInfo.track(); } catch (err) { toast(err?.message || "追踪失败"); }
+                      },
+                    }
+                  : null,
+                onSearchTopic
+                  ? {
+                      label: "🔍 搜同款选题",
+                      onClick: () => onSearchTopic(it),
+                    }
+                  : null,
+                onFeedTopicSample
+                  ? {
+                      label: "🧪 喂给选题主编当训练样例",
+                      onClick: () => onFeedTopicSample({
+                        sourceType: "cloud",
+                        sourceId: it.id || "",
+                        platform: it.platform || "",
+                        title: it.title || "",
+                        content: it.summary || "",
+                        sourceUrl: it.sourceUrl || it.url || "",
+                        coverUrl: it.coverUrl || "",
+                      }),
+                    }
+                  : null,
+                extLink
+                  ? {
+                      label: extLink.label || "↗ 打开原帖",
+                      title: extLink.title,
+                      onClick: () => openURL(extLink.url),
+                    }
+                  : null,
+              ],
+            })
           )
         )
       )
     );
+    registerSeenNode(it, cardNode);
+    cardEls.push(cardNode);
   }
 
   gridEl.append(...cardEls);
@@ -2990,6 +3539,7 @@ function renderCloudCardsGrid(wrap, items, {
       gridEl.dataset.cardSize = normalized;
       gridEl.relayout?.();
     },
+    markAllVisibleSeen,
   };
 }
 
@@ -3713,6 +4263,8 @@ export function createHotRanksController({
     localKeyword: "",
     lowFanFilter: "all",
     clientSort: "default",
+    onlyUnseen: false,
+    onlyNew: false,
     splitIndex: 0,
     quote: null,
     balanceCents: null,
@@ -3759,6 +4311,8 @@ export function createHotRanksController({
       initialKeyword: rankState.localKeyword,
       initialLowFan: rankState.lowFanFilter,
       initialSort: rankState.clientSort,
+      initialOnlyUnseen: rankState.onlyUnseen,
+      initialOnlyNew: rankState.onlyNew,
       initialViewMode: rankState.viewMode,
       showViewModeSwitcher,
       placeholder: "筛当前榜单标题 / 作者…",
@@ -3766,8 +4320,21 @@ export function createHotRanksController({
         rankState.localKeyword = next.keyword;
         rankState.lowFanFilter = next.lowFanFilter;
         rankState.clientSort = next.clientSort;
+        rankState.onlyUnseen = Boolean(next.onlyUnseen);
+        rankState.onlyNew = Boolean(next.onlyNew);
         rankState.splitIndex = 0;
         renderResultsOnly();
+      },
+      onMarkAllSeen: () => {
+        const rawItems = Array.isArray(rankState.result?.items) ? rankState.result.items : [];
+        const marked = markCloudItemsSeen(rawItems);
+        if (rankState.onlyUnseen) {
+          renderResultsOnly();
+        } else {
+          liveGridHandle?.markAllVisibleSeen?.();
+          resultsToolbar?.patchUnseenCount(0);
+        }
+        if (marked > 0) inkFeedback(`已标记 ${marked} 条为已看`, { tone: "muted", icon: "none" });
       },
       onViewModeChange: (mode) => {
         const next = normalizeViewMode(mode);
@@ -4109,6 +4676,7 @@ export function createHotRanksController({
     rankState.error = "";
     rankState.notice = "";
     rankState.autoLoadedKey = "";
+    rankState.onlyNew = false;
     rankState.splitIndex = 0;
     saveHotRankState(rankState);
   }
@@ -4339,61 +4907,71 @@ export function createHotRanksController({
 
   function renderResultsOnly() {
     if (!gridSlotEl || !gridSlotEl.isConnected || !rankState.result) return;
-    const meta = currentRankMeta();
-    const rawItems = Array.isArray(rankState.result?.items) ? rankState.result.items : [];
-    const hasAnyFollowers = rawItems.some((it) => Number(it?.metrics?.followers || 0) > 0);
-    const lowFanCount = rawItems.filter((it) => {
-      const lf = computeLowFanSignal(it);
-      return lf.hasFollowers && lf.followers <= 10000 && (lf.likes >= 100 || lf.collects >= 80 || lf.ratio >= 0.2);
-    }).length;
-    const amateurCount = rawItems.filter((it) => {
-      const lf = computeLowFanSignal(it);
-      return lf.hasFollowers && lf.followers <= 3000 && (lf.likes >= 80 || lf.collects >= 60);
-    }).length;
+    withPreservedScroll(() => {
+      const meta = currentRankMeta();
+      const rawItems = Array.isArray(rankState.result?.items) ? rankState.result.items : [];
+      const prevSet = toPrevKeySet(rankState.prevItemKeys);
+      const stats = computeCloudToolbarStats(rawItems, prevSet);
+      if (stats.newCount === 0 && rankState.onlyNew) {
+        rankState.onlyNew = false;
+      }
 
-    const visibleItems = filterAndSortCloudItems(rawItems, {
-      keyword: rankState.localKeyword,
-      lowFanFilter: rankState.lowFanFilter,
-      clientSort: rankState.clientSort,
-    });
-    const exportTitle = [meta?.label || "热门榜单", rankState.category, rankState.date].filter(Boolean).join("_");
-    if (resultsToolbar) {
-      resultsToolbar.update({
-        totalCount: rawItems.length,
-        visibleCount: visibleItems.length,
-        lowFanCount,
-        amateurCount,
-        hasFollowers: hasAnyFollowers,
+      const visibleItems = filterAndSortCloudItems(rawItems, {
+        keyword: rankState.localKeyword,
         lowFanFilter: rankState.lowFanFilter,
         clientSort: rankState.clientSort,
-        viewMode: rankState.viewMode,
-        exportTitle,
-        visibleItems,
+        onlyUnseen: rankState.onlyUnseen,
+        onlyNew: rankState.onlyNew,
+        prevItemKeys: prevSet,
       });
-    }
+      const exportTitle = [meta?.label || "热门榜单", rankState.category, rankState.date].filter(Boolean).join("_");
+      if (resultsToolbar) {
+        resultsToolbar.update({
+          totalCount: stats.totalCount,
+          visibleCount: visibleItems.length,
+          lowFanCount: stats.lowFanCount,
+          amateurCount: stats.amateurCount,
+          unseenCount: stats.unseenCount,
+          newCount: stats.newCount,
+          hasFollowers: stats.hasFollowers,
+          hasPublishTime: stats.hasPublishTime,
+          lowFanFilter: rankState.lowFanFilter,
+          clientSort: rankState.clientSort,
+          onlyUnseen: rankState.onlyUnseen,
+          onlyNew: rankState.onlyNew,
+          viewMode: rankState.viewMode,
+          exportTitle,
+          visibleItems,
+        });
+      }
 
-    clear(gridSlotEl);
-    const prevSet = Array.isArray(rankState.prevItemKeys) && rankState.prevItemKeys.length ? new Set(rankState.prevItemKeys) : null;
-    liveGridHandle = renderCloudCardsGrid(gridSlotEl, visibleItems, {
-      savedKeys: rankState.savedKeys,
-      keyPrefix: rankState.action,
-      source: "ranks",
-      cardSize: rankState.cardSize,
-      viewMode: rankState.viewMode,
-      selectedIndex: rankState.splitIndex,
-      onSelectIndex: (idx) => { rankState.splitIndex = idx; },
-      emptyText: rawItems.length > 0
-        ? "当前本地筛排条件下暂无匹配条目，可清空关键词或切回「全部」。"
-        : "该日期 / 分类下暂无上榜数据，可尝试切换日期或分类。",
-      showRankSeal: rankState.clientSort === "default",
-      prevItemKeys: prevSet,
-      hideTopSendBtn: true,
-      onSavedToVault,
-      onTrackedAccount,
-      onOpenRankItem,
-      onSearchTopic,
-      onSendToTopicEditor,
-      onFeedTopicSample,
+      clear(gridSlotEl);
+      liveGridHandle = renderCloudCardsGrid(gridSlotEl, visibleItems, {
+        savedKeys: rankState.savedKeys,
+        keyPrefix: rankState.action,
+        source: "ranks",
+        cardSize: rankState.cardSize,
+        viewMode: rankState.viewMode,
+        clientSort: rankState.clientSort,
+        selectedIndex: rankState.splitIndex,
+        onSelectIndex: (idx) => { rankState.splitIndex = idx; },
+        emptyText: rawItems.length > 0
+          ? "当前本地筛排条件下暂无匹配条目，可点击右上「× 重置」恢复全部。"
+          : "该日期 / 分类下暂无上榜数据，可尝试切换日期或分类。",
+        showRankSeal: rankState.clientSort === "default",
+        prevItemKeys: prevSet,
+        hideTopSendBtn: true,
+        onSeenChanged: () => {
+          const nextUnseen = rawItems.filter((it) => !isCloudItemSeen(it)).length;
+          resultsToolbar?.patchUnseenCount(nextUnseen);
+        },
+        onSavedToVault,
+        onTrackedAccount,
+        onOpenRankItem,
+        onSearchTopic,
+        onSendToTopicEditor,
+        onFeedTopicSample,
+      });
     });
   }
 
@@ -5017,7 +5595,9 @@ export function createTopicSearchController({
     page: Math.max(1, Math.min(5, Number(saved.page || 1))),
     localKeyword: "",
     lowFanFilter: saved.lowFanFilter || "all", // all | lowfan | amateur
-    clientSort: saved.clientSort || "default", // default | ratio | likes | views
+    clientSort: saved.clientSort || "default", // default | ratio | likes | views | latest
+    onlyUnseen: false,
+    onlyNew: false,
     cardSize: normalizeCardSize(initialCardSize),
     viewMode: normalizeViewMode(initialViewMode),
     splitIndex: 0,
@@ -5484,6 +6064,8 @@ export function createTopicSearchController({
       initialKeyword: st.localKeyword,
       initialLowFan: st.lowFanFilter,
       initialSort: st.clientSort,
+      initialOnlyUnseen: st.onlyUnseen,
+      initialOnlyNew: st.onlyNew,
       initialViewMode: st.viewMode,
       showViewModeSwitcher,
       placeholder: "筛当前结果标题 / 作者…",
@@ -5491,9 +6073,22 @@ export function createTopicSearchController({
         st.localKeyword = next.keyword;
         st.lowFanFilter = next.lowFanFilter;
         st.clientSort = next.clientSort;
+        st.onlyUnseen = Boolean(next.onlyUnseen);
+        st.onlyNew = Boolean(next.onlyNew);
         st.splitIndex = 0;
         saveTopicState(st);
         renderTopicResultsOnly();
+      },
+      onMarkAllSeen: () => {
+        const allItems = Array.isArray(st.result?.items) ? st.result.items : [];
+        const marked = markCloudItemsSeen(allItems);
+        if (st.onlyUnseen) {
+          renderTopicResultsOnly();
+        } else {
+          liveGridHandle?.markAllVisibleSeen?.();
+          resultsToolbar?.patchUnseenCount(0);
+        }
+        if (marked > 0) inkFeedback(`已标记 ${marked} 条为已看`, { tone: "muted", icon: "none" });
       },
       onViewModeChange: (mode) => {
         const next = normalizeViewMode(mode);
@@ -5532,92 +6127,103 @@ export function createTopicSearchController({
 
   function renderTopicResultsOnly() {
     if (!bodySlotEl || !bodySlotEl.isConnected || !st.result) return;
-    const prof = currentProfile();
-    const allItems = Array.isArray(st.result.items) ? st.result.items : [];
-    const hasAnyFollowers = prof.supportsFollowers || allItems.some((it) => Number(it?.metrics?.followers || 0) > 0);
-    const lowFanCount = allItems.filter((it) => {
-      const lf = computeLowFanSignal(it);
-      return lf.hasFollowers && lf.followers <= 10000 && (lf.likes >= 100 || lf.collects >= 80 || lf.ratio >= 0.2);
-    }).length;
-    const amateurCount = allItems.filter((it) => {
-      const lf = computeLowFanSignal(it);
-      return lf.hasFollowers && lf.followers <= 3000 && (lf.likes >= 80 || lf.collects >= 60);
-    }).length;
+    withPreservedScroll(() => {
+      const prof = currentProfile();
+      const allItems = Array.isArray(st.result.items) ? st.result.items : [];
+      const topicPrevSet = toPrevKeySet(st.prevItemKeys);
+      const stats = computeCloudToolbarStats(allItems, topicPrevSet);
+      const hasAnyFollowers = prof.supportsFollowers || stats.hasFollowers;
+      if (stats.newCount === 0 && st.onlyNew) {
+        st.onlyNew = false;
+      }
 
-    const visibleItems = filterAndSortCloudItems(allItems, {
-      keyword: st.localKeyword,
-      lowFanFilter: st.lowFanFilter,
-      clientSort: st.clientSort,
-    });
-    const exportTitle = `${prof.shortLabel}_${String(st.keyword || "选题").trim()}`;
-    if (resultsToolbar) {
-      resultsToolbar.update({
-        totalCount: allItems.length,
-        visibleCount: visibleItems.length,
-        lowFanCount,
-        amateurCount,
-        hasFollowers: hasAnyFollowers,
+      const visibleItems = filterAndSortCloudItems(allItems, {
+        keyword: st.localKeyword,
         lowFanFilter: st.lowFanFilter,
         clientSort: st.clientSort,
-        viewMode: st.viewMode,
-        exportTitle,
-        visibleItems,
+        onlyUnseen: st.onlyUnseen,
+        onlyNew: st.onlyNew,
+        prevItemKeys: topicPrevSet,
       });
-    }
+      const exportTitle = `${prof.shortLabel}_${String(st.keyword || "选题").trim()}`;
+      if (resultsToolbar) {
+        resultsToolbar.update({
+          totalCount: stats.totalCount,
+          visibleCount: visibleItems.length,
+          lowFanCount: stats.lowFanCount,
+          amateurCount: stats.amateurCount,
+          unseenCount: stats.unseenCount,
+          newCount: stats.newCount,
+          hasFollowers: hasAnyFollowers,
+          hasPublishTime: stats.hasPublishTime,
+          lowFanFilter: st.lowFanFilter,
+          clientSort: st.clientSort,
+          onlyUnseen: st.onlyUnseen,
+          onlyNew: st.onlyNew,
+          viewMode: st.viewMode,
+          exportTitle,
+          visibleItems,
+        });
+      }
 
-    clear(bodySlotEl);
-    const topicPrevSet = Array.isArray(st.prevItemKeys) && st.prevItemKeys.length ? new Set(st.prevItemKeys) : null;
-    liveGridHandle = renderCloudCardsGrid(bodySlotEl, visibleItems, {
-      savedKeys: st.savedKeys,
-      keyPrefix: `${prof.action}:${st.keyword}`,
-      source: "topic",
-      cardSize: st.cardSize,
-      viewMode: st.viewMode,
-      selectedIndex: st.splitIndex,
-      onSelectIndex: (idx) => { st.splitIndex = idx; },
-      emptyText: (st.lowFanFilter === "all" && !st.localKeyword.trim())
-        ? "未找到匹配的爆款选题，可以换个关键词或关闭精准匹配重试。"
-        : "当前本地筛选下暂无匹配作品，可清空过滤词或点「全部」继续查看。",
-      showRankSeal: st.clientSort === "default",
-      prevItemKeys: topicPrevSet,
-      hideTopSendBtn: true,
-      onSavedToVault,
-      onTrackedAccount,
-      onOpenRankItem,
-      onSearchTopic,
-      onSendToTopicEditor,
-      onFeedTopicSample,
+      clear(bodySlotEl);
+      liveGridHandle = renderCloudCardsGrid(bodySlotEl, visibleItems, {
+        savedKeys: st.savedKeys,
+        keyPrefix: `${prof.action}:${st.keyword}`,
+        source: "topic",
+        cardSize: st.cardSize,
+        viewMode: st.viewMode,
+        clientSort: st.clientSort,
+        selectedIndex: st.splitIndex,
+        onSelectIndex: (idx) => { st.splitIndex = idx; },
+        emptyText: (st.lowFanFilter === "all" && !st.localKeyword.trim() && !st.onlyUnseen && !st.onlyNew)
+          ? "未找到匹配的爆款选题，可以换个关键词或关闭精准匹配重试。"
+          : "当前本地筛选下暂无匹配作品，可点击右上「× 重置」继续查看。",
+        showRankSeal: st.clientSort === "default",
+        prevItemKeys: topicPrevSet,
+        hideTopSendBtn: true,
+        onSeenChanged: () => {
+          const nextUnseen = allItems.filter((it) => !isCloudItemSeen(it)).length;
+          resultsToolbar?.patchUnseenCount(nextUnseen);
+        },
+        onSavedToVault,
+        onTrackedAccount,
+        onOpenRankItem,
+        onSearchTopic,
+        onSendToTopicEditor,
+        onFeedTopicSample,
+      });
+
+      if (prof.supportsPages && activeHost) {
+        bodySlotEl.append(
+          el("div", { class: "vr-topic-pager" },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: st.page <= 1 || st.querying,
+              onClick: () => {
+                st.page = Math.max(1, st.page - 1);
+                const sh = activeHost.closest("main") || document.getElementById("main");
+                if (sh) sh.scrollTop = 0;
+                void activateTopicSelection(activeHost);
+              },
+            }, "← 上一页"),
+            el("span", { class: "muted", style: { fontSize: "12.5px" } }, `第 ${st.page} 页`),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: st.page >= 5 || st.querying,
+              onClick: () => {
+                st.page = Math.min(5, st.page + 1);
+                const sh = activeHost.closest("main") || document.getElementById("main");
+                if (sh) sh.scrollTop = 0;
+                void activateTopicSelection(activeHost);
+              },
+            }, "下一页 →")
+          )
+        );
+      }
     });
-
-    if (prof.supportsPages && activeHost) {
-      bodySlotEl.append(
-        el("div", { class: "vr-topic-pager" },
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            disabled: st.page <= 1 || st.querying,
-            onClick: () => {
-              st.page = Math.max(1, st.page - 1);
-              const sh = activeHost.closest("main") || document.getElementById("main");
-              if (sh) sh.scrollTop = 0;
-              void activateTopicSelection(activeHost);
-            },
-          }, "← 上一页"),
-          el("span", { class: "muted", style: { fontSize: "12.5px" } }, `第 ${st.page} 页`),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            disabled: st.page >= 5 || st.querying,
-            onClick: () => {
-              st.page = Math.min(5, st.page + 1);
-              const sh = activeHost.closest("main") || document.getElementById("main");
-              if (sh) sh.scrollTop = 0;
-              void activateTopicSelection(activeHost);
-            },
-          }, "下一页 →")
-        )
-      );
-    }
   }
 
   function render(hostEl, { quoteOnly = false } = {}) {
@@ -5654,15 +6260,20 @@ export function createTopicSearchController({
       }, p.label))
     );
 
-    const sortSelect = prof.sorts.length
-      ? el("select", {
-          class: "input vr-topic-sort",
-          onChange: (e) => {
-            st.sort = e.currentTarget.value;
-            st.page = 1;
-            void activateTopicSelection(hostEl);
-          },
-        }, ...prof.sorts.map((s) => el("option", { value: s.value, selected: s.value === st.sort }, s.label)))
+    const sortControl = prof.sorts.length
+      ? el("div", { class: "vr-cloud-seg vr-topic-sort-seg", role: "group", "aria-label": "搜索排序方式" },
+          ...prof.sorts.map((s) => el("button", {
+            type: "button",
+            class: "vr-cloud-seg-btn" + (s.value === st.sort ? " is-active" : ""),
+            "aria-pressed": String(s.value === st.sort),
+            onClick: () => {
+              if (st.sort === s.value) return;
+              st.sort = s.value;
+              st.page = 1;
+              void activateTopicSelection(hostEl);
+            },
+          }, s.label))
+        )
       : null;
 
     const exactToggle = prof.supportsExact
@@ -5757,7 +6368,7 @@ export function createTopicSearchController({
     }, isPinnedCurrent() ? "★ 已收藏词" : "☆ 收藏词");
 
     clear(controlsSlotEl);
-    controlsSlotEl.append(...[sortSelect, exactToggle, pinBtn, buildActionBtn()].filter(Boolean));
+    controlsSlotEl.append(...[sortControl, exactToggle, pinBtn, buildActionBtn()].filter(Boolean));
 
     function buildStatusPill() {
       if (isTopicArchiveReplay) {
@@ -6062,6 +6673,8 @@ export function createCloudArchiveController({
     localKeyword: "",
     lowFanFilter: "all",
     clientSort: "default",
+    onlyUnseen: false,
+    onlyNew: false,
     cardSize: normalizeCardSize(initialCardSize),
     viewMode: normalizeViewMode(initialViewMode),
     detailSplitIndex: 0,
@@ -6072,6 +6685,8 @@ export function createCloudArchiveController({
     searchLocalKeyword: "",
     searchLowFanFilter: "all",
     searchClientSort: "default",
+    searchOnlyUnseen: false,
+    searchOnlyNew: false,
     searchLoading: false,
     searchHits: [],
     searchError: "",
@@ -6169,6 +6784,8 @@ export function createCloudArchiveController({
       initialKeyword: st.searchLocalKeyword,
       initialLowFan: st.searchLowFanFilter,
       initialSort: st.searchClientSort,
+      initialOnlyUnseen: st.searchOnlyUnseen,
+      initialOnlyNew: st.searchOnlyNew,
       initialViewMode: st.viewMode,
       showViewModeSwitcher,
       placeholder: "二次过滤命中结果…",
@@ -6176,8 +6793,21 @@ export function createCloudArchiveController({
         st.searchLocalKeyword = next.keyword;
         st.searchLowFanFilter = next.lowFanFilter;
         st.searchClientSort = next.clientSort;
+        st.searchOnlyUnseen = Boolean(next.onlyUnseen);
+        st.searchOnlyNew = Boolean(next.onlyNew);
         st.searchSplitIndex = 0;
         renderSearchPaneBody();
+      },
+      onMarkAllSeen: () => {
+        const rawHitItems = st.searchHits.map((h) => h.item);
+        const marked = markCloudItemsSeen(rawHitItems);
+        if (st.searchOnlyUnseen) {
+          renderSearchPaneBody();
+        } else {
+          liveSearchGridHandle?.markAllVisibleSeen?.();
+          searchToolbar?.patchUnseenCount(0);
+        }
+        if (marked > 0) inkFeedback(`已标记 ${marked} 条为已看`, { tone: "muted", icon: "none" });
       },
       onViewModeChange: (mode) => {
         const next = normalizeViewMode(mode);
@@ -6212,6 +6842,8 @@ export function createCloudArchiveController({
       initialKeyword: st.localKeyword,
       initialLowFan: st.lowFanFilter,
       initialSort: st.clientSort,
+      initialOnlyUnseen: st.onlyUnseen,
+      initialOnlyNew: st.onlyNew,
       initialViewMode: st.viewMode,
       showViewModeSwitcher,
       placeholder: "筛当前档案标题 / 作者…",
@@ -6219,8 +6851,21 @@ export function createCloudArchiveController({
         st.localKeyword = next.keyword;
         st.lowFanFilter = next.lowFanFilter;
         st.clientSort = next.clientSort;
+        st.onlyUnseen = Boolean(next.onlyUnseen);
+        st.onlyNew = Boolean(next.onlyNew);
         st.detailSplitIndex = 0;
         renderDetailItemsOnly();
+      },
+      onMarkAllSeen: () => {
+        const allItems = Array.isArray(st.detailData?.result?.items) ? st.detailData.result.items : [];
+        const marked = markCloudItemsSeen(allItems);
+        if (st.onlyUnseen) {
+          renderDetailItemsOnly();
+        } else {
+          liveDetailGridHandle?.markAllVisibleSeen?.();
+          detailToolbar?.patchUnseenCount(0);
+        }
+        if (marked > 0) inkFeedback(`已标记 ${marked} 条为已看`, { tone: "muted", icon: "none" });
       },
       onViewModeChange: (mode) => {
         const next = normalizeViewMode(mode);
@@ -6431,10 +7076,12 @@ export function createCloudArchiveController({
     st.detailQuote = null;
     st.lowFanFilter = "all";
     st.clientSort = "default";
+    st.onlyUnseen = false;
+    st.onlyNew = false;
     st.localKeyword = "";
     st.detailSplitIndex = 0;
     detailToolbar?.setKeyword("");
-    detailToolbar?.setFilterAndSort({ lowFanFilter: "all", clientSort: "default" });
+    detailToolbar?.setFilterAndSort({ lowFanFilter: "all", clientSort: "default", onlyUnseen: false, onlyNew: false });
     render(hostEl);
     try {
       const qs = new URLSearchParams({ cacheKey: ent.cacheKey });
@@ -6807,70 +7454,80 @@ export function createCloudArchiveController({
 
   function renderDetailItemsOnly() {
     if (!detailGridSlotEl || !detailGridSlotEl.isConnected || !st.detailData?.result) return;
-    const dd = st.detailData;
-    const selectedEnt = st.items.find((x) => x.cacheKey === st.selectedKey) || null;
-    const ent = selectedEnt || {
-      cacheKey: dd.cacheKey,
-      action: dd.action,
-      label: dd.label,
-      scope: dd.scope,
-      rankDate: dd.rankDate,
-      canonicalParams: dd.canonicalParams,
-      fetchedAt: dd.fetchedAt,
-      fresh: dd.fresh,
-      pinned: false,
-    };
-    const allItems = Array.isArray(dd.result.items) ? dd.result.items : [];
-    const prevSet = Array.isArray(dd.prevItemKeys) && dd.prevItemKeys.length ? new Set(dd.prevItemKeys) : null;
-    const hasAnyFollowers = allItems.some((it) => Number(it?.metrics?.followers || 0) > 0);
-    const lowFanCount = allItems.filter((it) => {
-      const lf = computeLowFanSignal(it);
-      return lf.hasFollowers && lf.followers <= 10000 && (lf.likes >= 100 || lf.collects >= 80 || lf.ratio >= 0.2);
-    }).length;
-    const amateurCount = allItems.filter((it) => {
-      const lf = computeLowFanSignal(it);
-      return lf.hasFollowers && lf.followers <= 3000 && (lf.likes >= 80 || lf.collects >= 60);
-    }).length;
+    withPreservedScroll(() => {
+      const dd = st.detailData;
+      const selectedEnt = st.items.find((x) => x.cacheKey === st.selectedKey) || null;
+      const ent = selectedEnt || {
+        cacheKey: dd.cacheKey,
+        action: dd.action,
+        label: dd.label,
+        scope: dd.scope,
+        rankDate: dd.rankDate,
+        canonicalParams: dd.canonicalParams,
+        fetchedAt: dd.fetchedAt,
+        fresh: dd.fresh,
+        pinned: false,
+      };
+      const allItems = Array.isArray(dd.result.items) ? dd.result.items : [];
+      const prevSet = toPrevKeySet(dd.prevItemKeys);
+      const stats = computeCloudToolbarStats(allItems, prevSet);
+      if (stats.newCount === 0 && st.onlyNew) {
+        st.onlyNew = false;
+      }
 
-    const visibleDetailItems = filterAndSortCloudItems(allItems, {
-      keyword: st.localKeyword,
-      lowFanFilter: st.lowFanFilter,
-      clientSort: st.clientSort,
-    });
-    const titleBase = archiveDisplayTitle(ent);
+      const visibleDetailItems = filterAndSortCloudItems(allItems, {
+        keyword: st.localKeyword,
+        lowFanFilter: st.lowFanFilter,
+        clientSort: st.clientSort,
+        onlyUnseen: st.onlyUnseen,
+        onlyNew: st.onlyNew,
+        prevItemKeys: prevSet,
+      });
+      const titleBase = archiveDisplayTitle(ent);
 
-    detailToolbar?.update({
-      totalCount: allItems.length,
-      visibleCount: visibleDetailItems.length,
-      lowFanCount,
-      amateurCount,
-      hasFollowers: hasAnyFollowers,
-      lowFanFilter: st.lowFanFilter,
-      clientSort: st.clientSort,
-      viewMode: st.viewMode,
-      exportTitle: titleBase,
-      visibleItems: visibleDetailItems,
-    });
+      detailToolbar?.update({
+        totalCount: stats.totalCount,
+        visibleCount: visibleDetailItems.length,
+        lowFanCount: stats.lowFanCount,
+        amateurCount: stats.amateurCount,
+        unseenCount: stats.unseenCount,
+        newCount: stats.newCount,
+        hasFollowers: stats.hasFollowers,
+        hasPublishTime: stats.hasPublishTime,
+        lowFanFilter: st.lowFanFilter,
+        clientSort: st.clientSort,
+        onlyUnseen: st.onlyUnseen,
+        onlyNew: st.onlyNew,
+        viewMode: st.viewMode,
+        exportTitle: titleBase,
+        visibleItems: visibleDetailItems,
+      });
 
-    clear(detailGridSlotEl);
-    liveDetailGridHandle = renderCloudCardsGrid(detailGridSlotEl, visibleDetailItems, {
-      savedKeys: st.savedKeys,
-      keyPrefix: `arch:${ent.cacheKey}`,
-      source: "archive",
-      cardSize: st.cardSize,
-      viewMode: st.viewMode,
-      selectedIndex: st.detailSplitIndex,
-      onSelectIndex: (idx) => { st.detailSplitIndex = idx; },
-      emptyText: "当前筛选条件下暂无条目。",
-      showRankSeal: st.clientSort === "default",
-      prevItemKeys: prevSet,
-      hideTopSendBtn: true,
-      onSavedToVault,
-      onTrackedAccount,
-      onOpenRankItem,
-      onSearchTopic,
-      onSendToTopicEditor,
-      onFeedTopicSample,
+      clear(detailGridSlotEl);
+      liveDetailGridHandle = renderCloudCardsGrid(detailGridSlotEl, visibleDetailItems, {
+        savedKeys: st.savedKeys,
+        keyPrefix: `arch:${ent.cacheKey}`,
+        source: "archive",
+        cardSize: st.cardSize,
+        viewMode: st.viewMode,
+        clientSort: st.clientSort,
+        selectedIndex: st.detailSplitIndex,
+        onSelectIndex: (idx) => { st.detailSplitIndex = idx; },
+        emptyText: "当前筛选条件下暂无条目，可点击右上「× 重置」恢复全部。",
+        showRankSeal: st.clientSort === "default",
+        prevItemKeys: prevSet,
+        hideTopSendBtn: true,
+        onSeenChanged: () => {
+          const nextUnseen = allItems.filter((it) => !isCloudItemSeen(it)).length;
+          detailToolbar?.patchUnseenCount(nextUnseen);
+        },
+        onSavedToVault,
+        onTrackedAccount,
+        onOpenRankItem,
+        onSearchTopic,
+        onSendToTopicEditor,
+        onFeedTopicSample,
+      });
     });
   }
 
@@ -6908,79 +7565,89 @@ export function createCloudArchiveController({
       return;
     }
 
-    const rawHitItems = st.searchHits.map((h) => h.item);
-    const hitByItem = new Map();
-    st.searchHits.forEach((h) => { if (h?.item) hitByItem.set(h.item, h); });
-    const hasAnyFollowers = rawHitItems.some((it) => Number(it?.metrics?.followers || 0) > 0);
-    const lowFanCount = rawHitItems.filter((it) => {
-      const lf = computeLowFanSignal(it);
-      return lf.hasFollowers && lf.followers <= 10000 && (lf.likes >= 100 || lf.collects >= 80 || lf.ratio >= 0.2);
-    }).length;
-    const amateurCount = rawHitItems.filter((it) => {
-      const lf = computeLowFanSignal(it);
-      return lf.hasFollowers && lf.followers <= 3000 && (lf.likes >= 80 || lf.collects >= 60);
-    }).length;
+    withPreservedScroll(() => {
+      const rawHitItems = st.searchHits.map((h) => h.item);
+      const hitByItem = new Map();
+      st.searchHits.forEach((h) => { if (h?.item) hitByItem.set(h.item, h); });
+      const stats = computeCloudToolbarStats(rawHitItems, null);
+      if (stats.newCount === 0 && st.searchOnlyNew) {
+        st.searchOnlyNew = false;
+      }
 
-    const visibleHits = filterAndSortCloudItems(rawHitItems, {
-      keyword: st.searchLocalKeyword,
-      lowFanFilter: st.searchLowFanFilter,
-      clientSort: st.searchClientSort,
-    });
+      const visibleHits = filterAndSortCloudItems(rawHitItems, {
+        keyword: st.searchLocalKeyword,
+        lowFanFilter: st.searchLowFanFilter,
+        clientSort: st.searchClientSort,
+        onlyUnseen: st.searchOnlyUnseen,
+        onlyNew: st.searchOnlyNew,
+      });
 
-    searchToolbarHostEl.hidden = false;
-    searchToolbar?.update({
-      totalCount: rawHitItems.length,
-      visibleCount: visibleHits.length,
-      lowFanCount,
-      amateurCount,
-      hasFollowers: hasAnyFollowers,
-      lowFanFilter: st.searchLowFanFilter,
-      clientSort: st.searchClientSort,
-      viewMode: st.viewMode,
-      exportTitle: `跨档案搜索_${st.searchQuery.trim()}`,
-      visibleItems: visibleHits,
-    });
+      searchToolbarHostEl.hidden = false;
+      searchToolbar?.update({
+        totalCount: stats.totalCount,
+        visibleCount: visibleHits.length,
+        lowFanCount: stats.lowFanCount,
+        amateurCount: stats.amateurCount,
+        unseenCount: stats.unseenCount,
+        newCount: stats.newCount,
+        hasFollowers: stats.hasFollowers,
+        hasPublishTime: stats.hasPublishTime,
+        lowFanFilter: st.searchLowFanFilter,
+        clientSort: st.searchClientSort,
+        onlyUnseen: st.searchOnlyUnseen,
+        onlyNew: st.searchOnlyNew,
+        viewMode: st.viewMode,
+        exportTitle: `跨档案搜索_${st.searchQuery.trim()}`,
+        visibleItems: visibleHits,
+      });
 
-    liveSearchGridHandle = renderCloudCardsGrid(searchBodySlotEl, visibleHits, {
-      savedKeys: st.savedKeys,
-      keyPrefix: `archsearch:${st.searchQuery}`,
-      source: "archive",
-      cardSize: st.cardSize,
-      viewMode: st.viewMode,
-      selectedIndex: st.searchSplitIndex,
-      onSelectIndex: (idx) => { st.searchSplitIndex = idx; },
-      showRankSeal: false,
-      hideTopSendBtn: true,
-      sourceBadgeRenderer: (it) => {
-        const hit = hitByItem.get(it);
-        if (!hit) return null;
-        const ago = fmtRelativeAgo(hit.fetchedAt);
-        const srcTitle = [hit.archiveLabel || hit.action, hit.scope].filter(Boolean).join(" · ");
-        return el("div", { class: "vr-archive-hit-source row" },
-          el("span", { class: "vr-archive-hit-src-label", title: srcTitle }, `📦 ${srcTitle}${ago ? ` · ${ago}` : ""}`),
-          el("button", {
-            type: "button",
-            class: "btn-link",
-            style: { fontSize: "11px", flexShrink: 0 },
-            onClick: (ev) => {
-              ev.stopPropagation();
-              st.mode = "browse";
-              const ent = st.items.find((x) => x.cacheKey === hit.cacheKey);
-              if (ent && hostEl) {
-                void loadArchiveDetail(hostEl, ent);
-              } else if (hostEl) {
-                render(hostEl);
-              }
-            },
-          }, "原档案 ↗")
-        );
-      },
-      onSavedToVault,
-      onTrackedAccount,
-      onOpenRankItem,
-      onSearchTopic,
-      onSendToTopicEditor,
-      onFeedTopicSample,
+      liveSearchGridHandle = renderCloudCardsGrid(searchBodySlotEl, visibleHits, {
+        savedKeys: st.savedKeys,
+        keyPrefix: `archsearch:${st.searchQuery}`,
+        source: "archive",
+        cardSize: st.cardSize,
+        viewMode: st.viewMode,
+        clientSort: st.searchClientSort,
+        selectedIndex: st.searchSplitIndex,
+        onSelectIndex: (idx) => { st.searchSplitIndex = idx; },
+        emptyText: "当前筛选条件下暂无命中条目，可点击右上「× 重置」恢复全部。",
+        showRankSeal: false,
+        hideTopSendBtn: true,
+        onSeenChanged: () => {
+          const nextUnseen = rawHitItems.filter((it) => !isCloudItemSeen(it)).length;
+          searchToolbar?.patchUnseenCount(nextUnseen);
+        },
+        sourceBadgeRenderer: (it) => {
+          const hit = hitByItem.get(it);
+          if (!hit) return null;
+          const ago = fmtRelativeAgo(hit.fetchedAt);
+          const srcTitle = [hit.archiveLabel || hit.action, hit.scope].filter(Boolean).join(" · ");
+          return el("div", { class: "vr-archive-hit-source row" },
+            el("span", { class: "vr-archive-hit-src-label", title: srcTitle }, `📦 ${srcTitle}${ago ? ` · ${ago}` : ""}`),
+            el("button", {
+              type: "button",
+              class: "btn-link",
+              style: { fontSize: "11px", flexShrink: 0 },
+              onClick: (ev) => {
+                ev.stopPropagation();
+                st.mode = "browse";
+                const ent = st.items.find((x) => x.cacheKey === hit.cacheKey);
+                if (ent && hostEl) {
+                  void loadArchiveDetail(hostEl, ent);
+                } else if (hostEl) {
+                  render(hostEl);
+                }
+              },
+            }, "原档案 ↗")
+          );
+        },
+        onSavedToVault,
+        onTrackedAccount,
+        onOpenRankItem,
+        onSearchTopic,
+        onSendToTopicEditor,
+        onFeedTopicSample,
+      });
     });
   }
 

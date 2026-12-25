@@ -13,9 +13,11 @@ import {
   bindDetailKeyboardController,
   buildDetailNavBar,
   buildMetricSparklineSVG,
+  classifyItemFreshness,
   isTypingOrImeEvent,
   normalizeCloudItemToModalPost,
   renderMagazineArticleBody,
+  renderTimeBucketDivider,
   renderTranslateBar,
   renderUnifiedMetricChips,
 } from "./viral-detail-modal.js";
@@ -567,6 +569,7 @@ function persistViralViewState(st, scrollTop = null) {
     radarAccountId: st.radarAccountId || "",
     radarGroup: st.radarGroup || "",
     radarTimeRange: st.radarTimeRange || "",
+    radarOnlyToday: Boolean(st.radarOnlyToday),
     radarOnlyUnread: Boolean(st.radarOnlyUnread),
     radarOnlyOutliers: Boolean(st.radarOnlyOutliers),
     radarOnlyRising: Boolean(st.radarOnlyRising),
@@ -577,6 +580,7 @@ function persistViralViewState(st, scrollTop = null) {
     radarQ: st.radarQ || "",
     vaultPlatform: st.vaultPlatform || "all",
     vaultSort: st.vaultSort || "latest",
+    vaultOnlyRecent: Boolean(st.vaultOnlyRecent),
     vaultFavoriteOnly: Boolean(st.vaultFavoriteOnly),
     vaultFolder: st.vaultFolder || "",
     vaultDigestStatus: st.vaultDigestStatus || "",
@@ -628,7 +632,8 @@ export async function renderViral(root, ctx) {
     radarPlatform: prevState.radarPlatform || "all",
     radarAccountId: prevState.radarAccountId || "",
     radarGroup: prevState.radarGroup || "",
-    radarTimeRange: prevState.radarTimeRange || "", // "" | "24h" | "7d" | "30d"
+    radarOnlyToday: Boolean(prevState.radarOnlyToday || prevState.radarTimeRange === "24h"),
+    radarTimeRange: (prevState.radarOnlyToday || prevState.radarTimeRange === "24h") ? "24h" : (prevState.radarTimeRange || ""), // "" | "24h" | "7d" | "30d"
     radarOnlyUnread: Boolean(prevState.radarOnlyUnread),
     radarOnlyOutliers: Boolean(prevState.radarOnlyOutliers),
     radarOnlyRising: Boolean(prevState.radarOnlyRising),
@@ -636,7 +641,7 @@ export async function renderViral(root, ctx) {
     radarContentType: prevState.radarContentType || "", // "" | "image" | "video" | "article"
     radarHasFullText: Boolean(prevState.radarHasFullText),
     radarUnsaved: Boolean(prevState.radarUnsaved),
-    radarSort: prevState.radarSort || "", // "" | "growth" | "outlier" | "likes" | "views" | "comments"
+    radarSort: prevState.radarSort || "", // "" | "outlier" | "likes" | "views" | "comments"
     radarQ: prevState.radarQ || "",
     radarPosts: [],
     radarTotal: 0,
@@ -676,6 +681,8 @@ export async function renderViral(root, ctx) {
     vaultPlatformCounts: {},
     vaultPlatform: prevState.vaultPlatform || "all",
     vaultSort: prevState.vaultSort || "latest", // latest | likes | heat | views | published
+    vaultOnlyRecent: Boolean(prevState.vaultOnlyRecent),
+    vaultRecentCount: 0,
     vaultFavoriteOnly: Boolean(prevState.vaultFavoriteOnly),
     vaultQ: prevState.vaultQ || "",
     vaultBatchMode: false,
@@ -783,11 +790,10 @@ export async function renderViral(root, ctx) {
     },
   });
   const vaultFiltersHost = el("div", { class: "vr-vault-filters", role: "tablist", "aria-label": "按平台筛选我的爆款库" });
-  const vaultSortHost = el("div", { style: { display: "contents" } });
   const vaultBatchBtnHost = el("div", { style: { display: "contents" } });
   const vaultToolbar = el("div", { class: "vr-vault-toolbar" },
     vaultFiltersHost,
-    el("div", { class: "vr-vault-tools" }, vaultSortHost, vaultSearch, vaultBatchBtnHost)
+    el("div", { class: "vr-vault-tools" }, vaultSearch, vaultBatchBtnHost)
   );
   const vaultSmartBarHost = el("div", { class: "vr-vault-smart-bar" });
   const vaultFolderBarHost = el("div", { class: "vr-folder-bar" });
@@ -2471,8 +2477,7 @@ export async function renderViral(root, ctx) {
       }
       const cardNode = sb.closest(".vr-wf-card");
       if (cardNode && post.isRead) {
-        cardNode.classList.remove("is-unread");
-        cardNode.querySelector(".vr-new-pill")?.remove();
+        applyRadarPostReadDom(post);
       }
     }
   }
@@ -2640,6 +2645,136 @@ export async function renderViral(root, ctx) {
   let currentVaultListEl = null;
   let currentRadarListEl = null;
 
+  function isRadarTimeSorted() {
+    return !state.radarSort || state.radarSort === "latest" || state.radarSort === "time";
+  }
+
+  function isVaultTimeSorted() {
+    return !state.vaultSort || state.vaultSort === "latest" || state.vaultSort === "published";
+  }
+
+  function getVaultPrimaryDateIso(it) {
+    if (!it) return "";
+    if (state.vaultSort === "published") {
+      return String(it.publishedAt || it.capturedAt || it.updatedAt || "").trim();
+    }
+    return String(it.capturedAt || it.createdAt || it.updatedAt || it.publishedAt || "").trim();
+  }
+
+  function isVaultItemRecent(it, nowMs = Date.now()) {
+    if (!it) return false;
+    const iso = String(it.capturedAt || it.createdAt || it.updatedAt || it.publishedAt || "").trim();
+    if (!iso) return false;
+    return classifyItemFreshness(iso, { nowMs }).isWithin3d;
+  }
+
+  function getVisibleVaultItems() {
+    if (!state.vaultOnlyRecent) return state.vaultItems;
+    const nowMs = Date.now();
+    return state.vaultItems.filter((it) => isVaultItemRecent(it, nowMs));
+  }
+
+  function applyRadarPostReadDom(post) {
+    if (!post?.id || !bodyEl) return;
+    let nodes = [];
+    try {
+      nodes = Array.from(bodyEl.querySelectorAll(`[data-radar-post-id="${CSS.escape(post.id)}"]`));
+    } catch {
+      nodes = [];
+    }
+    for (const node of nodes) {
+      node.classList.remove("is-unread", "is-fresh-new");
+      node.classList.add("is-read-dim", "is-seen-old");
+      node.querySelectorAll(`[data-fresh-badge-overlay="${CSS.escape(post.id)}"]`).forEach((b) => b.remove());
+      node.querySelectorAll(".vr-new-pill, .vr-wx-unread-dot").forEach((b) => b.remove());
+      node.querySelectorAll(`[data-fresh-badge-post="${CSS.escape(post.id)}"]`).forEach((b) => {
+        b.className = "vr-seen-pill";
+        b.textContent = "已读";
+        b.title = "已读";
+      });
+      node.querySelectorAll(`[data-read-pill-post="${CSS.escape(post.id)}"]`).forEach((b) => {
+        b.hidden = false;
+      });
+      node.querySelectorAll(`[data-fresh-time-post="${CSS.escape(post.id)}"]`).forEach((t) => {
+        t.classList.remove("is-fresh");
+        t.classList.add("is-old");
+      });
+    }
+  }
+
+  function syncRadarUnreadBadgesLive() {
+    const cnt = Math.max(0, Number(state.radarUnreadTotal || 0));
+    const cntEl = radarFilters.querySelector("[data-radar-unread-cnt]");
+    if (cntEl) {
+      cntEl.textContent = cnt > 0 ? `(${cnt})` : "";
+      cntEl.hidden = cnt <= 0;
+    }
+    const markAllBtn = radarFilters.querySelector("[data-radar-mark-all-read]");
+    if (markAllBtn) {
+      markAllBtn.hidden = cnt <= 0;
+    }
+    updateHeader();
+  }
+
+  function markRadarPostReadLive(post, { skipApi = false } = {}) {
+    if (!post || post.isRead || post._isNormalizedCloudPost || post.accountId === "rank_feed") return;
+    post.isRead = true;
+    applyRadarPostReadDom(post);
+    state.radarUnreadTotal = Math.max(0, (state.radarUnreadTotal || 0) - 1);
+    if (state.stats && typeof state.stats.unreadPosts === "number") {
+      state.stats.unreadPosts = Math.max(0, state.stats.unreadPosts - 1);
+    }
+    syncRadarUnreadBadgesLive();
+    if (!skipApi && post.id) {
+      void api("POST", "/api/viral/radar/posts/read", { postId: post.id }).catch(() => {});
+    }
+  }
+
+  function appendBucketedListNodes(container, newItems, allItems, startIdx, getDateIso, renderItemFn, useBuckets) {
+    if (!container || !Array.isArray(newItems) || !newItems.length) return;
+    const nowMs = Date.now();
+    const frag = document.createDocumentFragment();
+    if (!useBuckets) {
+      for (let i = 0; i < newItems.length; i++) {
+        frag.appendChild(renderItemFn(newItems[i], startIdx + i));
+      }
+      container.appendChild(frag);
+      return;
+    }
+
+    const counts = { today: 0, yesterday: 0, week: 0, earlier: 0 };
+    for (const item of allItems) {
+      const b = classifyItemFreshness(getDateIso(item), { nowMs }).bucket;
+      counts[b] = (counts[b] || 0) + 1;
+    }
+
+    let lastBucket = "";
+    if (startIdx > 0) {
+      const existingDividers = container.querySelectorAll("[data-time-bucket]");
+      if (existingDividers.length > 0) {
+        lastBucket = existingDividers[existingDividers.length - 1].getAttribute("data-time-bucket") || "";
+      }
+      existingDividers.forEach((div) => {
+        const bk = div.getAttribute("data-time-bucket") || "";
+        const cntSpan = div.querySelector("[data-bucket-count]");
+        if (cntSpan && bk && typeof counts[bk] === "number") {
+          cntSpan.textContent = `${counts[bk]} 条`;
+        }
+      });
+    }
+
+    for (let i = 0; i < newItems.length; i++) {
+      const item = newItems[i];
+      const bk = classifyItemFreshness(getDateIso(item), { nowMs }).bucket;
+      if (bk !== lastBucket) {
+        frag.appendChild(renderTimeBucketDivider(bk, counts[bk] || 1));
+        lastBucket = bk;
+      }
+      frag.appendChild(renderItemFn(item, startIdx + i));
+    }
+    container.appendChild(frag);
+  }
+
   async function loadVault(append = false) {
     if (state.vaultLoading && append) return;
     const seq = ++state.vaultLoadSeq;
@@ -2659,8 +2794,9 @@ export async function renderViral(root, ctx) {
       if (state.vaultAnalyzed) qs.set("analyzed", "1");
       if (state.vaultSort && state.vaultSort !== "latest") qs.set("sort", state.vaultSort);
       if (state.vaultQ.trim()) qs.set("q", state.vaultQ.trim());
+      const reqLimit = (!append && state.vaultOnlyRecent) ? 200 : VAULT_BATCH_SIZE;
       qs.set("offset", String(offset));
-      qs.set("limit", String(VAULT_BATCH_SIZE));
+      qs.set("limit", String(reqLimit));
       const res = await api("GET", `/api/viral?${qs.toString()}`).catch(() => ({ items: [], total: 0, platformCounts: {}, folders: [], folderCounts: {}, digestStats: {} }));
       if (seq !== state.vaultLoadSeq || !viewWrap.isConnected) return;
       const incoming = Array.isArray(res.items) ? res.items : [];
@@ -2674,9 +2810,11 @@ export async function renderViral(root, ctx) {
       state.vaultFilteredTotal = Number(res.filteredTotal ?? res.total ?? incoming.length) || 0;
       state.vaultPlatformCounts = res.platformCounts || {};
       const nextCount = append ? (state.vaultItems.length + incoming.length) : incoming.length;
-      state.vaultHasMore = typeof res.hasMore === "boolean"
-        ? res.hasMore
-        : (incoming.length >= VAULT_BATCH_SIZE && nextCount < state.vaultFilteredTotal);
+      state.vaultHasMore = state.vaultOnlyRecent
+        ? false
+        : (typeof res.hasMore === "boolean"
+            ? res.hasMore
+            : (incoming.length >= reqLimit && nextCount < state.vaultFilteredTotal));
       for (const it of incoming) {
         if (it.platform === "youtube" && it.videoPath) {
           const vid = extractYouTubeVid(it.sourceUrl);
@@ -2692,6 +2830,11 @@ export async function renderViral(root, ctx) {
       if (append && incoming.length > 0 && state.tab === "vault") {
         const startIdx = state.vaultItems.length;
         state.vaultItems = state.vaultItems.concat(incoming);
+        const nowMs = Date.now();
+        const isBaseLatest = !state.vaultQ.trim() && state.vaultPlatform === "all" && !state.vaultFolder && !state.vaultFavoriteOnly && !state.vaultDigestStatus && !state.vaultContentType && !state.vaultHasTranscript && !state.vaultAnalyzed;
+        if (isBaseLatest || state.vaultOnlyRecent) {
+          state.vaultRecentCount = state.vaultItems.filter((it) => isVaultItemRecent(it, nowMs)).length;
+        }
         if (state.viewMode === "grid" && currentMasonryGrid && currentMasonryGrid.isConnected) {
           const frag = document.createDocumentFragment();
           for (let i = 0; i < incoming.length; i++) {
@@ -2700,17 +2843,26 @@ export async function renderViral(root, ctx) {
           currentMasonryGrid.appendChild(frag);
           currentMasonryGrid.relayout?.();
         } else if (state.viewMode === "list" && currentVaultListEl && currentVaultListEl.isConnected) {
-          const frag = document.createDocumentFragment();
-          for (let i = 0; i < incoming.length; i++) {
-            frag.appendChild(renderVaultListRow(incoming[i], startIdx + i));
-          }
-          currentVaultListEl.appendChild(frag);
+          appendBucketedListNodes(
+            currentVaultListEl,
+            incoming,
+            state.vaultItems,
+            startIdx,
+            getVaultPrimaryDateIso,
+            renderVaultListRow,
+            isVaultTimeSorted()
+          );
         } else {
           renderBody();
         }
         updateVaultSentinelText();
       } else {
         state.vaultItems = incoming;
+        const nowMs = Date.now();
+        const isBaseLatest = !state.vaultQ.trim() && state.vaultPlatform === "all" && !state.vaultFolder && !state.vaultFavoriteOnly && !state.vaultDigestStatus && !state.vaultContentType && !state.vaultHasTranscript && !state.vaultAnalyzed;
+        if (isBaseLatest || state.vaultOnlyRecent || state.vaultRecentCount === 0) {
+          state.vaultRecentCount = state.vaultItems.filter((it) => isVaultItemRecent(it, nowMs)).length;
+        }
       }
       updateHeader();
     } finally {
@@ -2720,11 +2872,14 @@ export async function renderViral(root, ctx) {
 
   function updateVaultSentinelText() {
     if (!currentSentinelEl || state.tab !== "vault") return;
-    const displayTotal = state.vaultFilteredTotal || state.vaultTotal;
-    if (state.vaultHasMore) {
-      currentSentinelEl.textContent = `已加载 ${state.vaultItems.length} / ${displayTotal} 条收藏，向下滚动继续加载…`;
-    } else if (state.vaultItems.length > 0) {
-      currentSentinelEl.textContent = `已展示全部 ${state.vaultItems.length} 条收藏`;
+    const vis = getVisibleVaultItems();
+    const displayTotal = state.vaultOnlyRecent ? vis.length : (state.vaultFilteredTotal || state.vaultTotal);
+    if (state.vaultHasMore && !state.vaultOnlyRecent) {
+      currentSentinelEl.textContent = `已加载 ${vis.length} / ${displayTotal} 条收藏，向下滚动继续加载…`;
+    } else if (vis.length > 0) {
+      currentSentinelEl.textContent = state.vaultOnlyRecent
+        ? `已展示近 3 天新收全部 ${vis.length} 条收藏`
+        : `已展示全部 ${vis.length} 条收藏`;
     } else {
       currentSentinelEl.textContent = "";
     }
@@ -3506,7 +3661,8 @@ export async function renderViral(root, ctx) {
     if (state.radarPlatform && state.radarPlatform !== "all") qs.set("platform", state.radarPlatform);
     if (state.radarAccountId) qs.set("accountId", state.radarAccountId);
     if (state.radarGroup) qs.set("group", state.radarGroup);
-    if (state.radarTimeRange) qs.set("timeRange", state.radarTimeRange);
+    if (state.radarOnlyToday) qs.set("timeRange", "24h");
+    else if (state.radarTimeRange) qs.set("timeRange", state.radarTimeRange);
     if (state.radarOnlyUnread) qs.set("onlyUnread", "1");
     if (state.radarOnlyOutliers) qs.set("onlyOutliers", "1");
     if (state.radarOnlyRising) qs.set("onlyRising", "1");
@@ -3552,11 +3708,15 @@ export async function renderViral(root, ctx) {
           currentMasonryGrid.appendChild(frag);
           currentMasonryGrid.relayout?.();
         } else if (state.viewMode === "list" && currentRadarListEl && currentRadarListEl.isConnected) {
-          const frag = document.createDocumentFragment();
-          for (let i = 0; i < incoming.length; i++) {
-            frag.appendChild(renderRadarListRow(incoming[i], startIdx + i));
-          }
-          currentRadarListEl.appendChild(frag);
+          appendBucketedListNodes(
+            currentRadarListEl,
+            incoming,
+            state.radarPosts,
+            startIdx,
+            (p) => resolveRadarTimeMeta(p).iso,
+            renderRadarListRow,
+            isRadarTimeSorted()
+          );
         } else {
           renderBody();
         }
@@ -3962,6 +4122,12 @@ export async function renderViral(root, ctx) {
 
   function renderBody() {
     saveCurrentViewState(false);
+    const sh = getScrollHost();
+    const keepSameTabScroll = (
+      (state.tab === "radar" && radarNav.parentNode === bodyEl) ||
+      (state.tab === "vault" && vaultNav.parentNode === bodyEl)
+    );
+    const savedScrollTop = (keepSameTabScroll && sh) ? sh.scrollTop : null;
     disconnectObservers();
     currentMasonryGrid = null;
     currentRadarListEl = null;
@@ -3996,6 +4162,9 @@ export async function renderViral(root, ctx) {
       renderVaultTab();
     }
     sizeSwitcher.applyToHost();
+    if (savedScrollTop !== null && sh && sh.scrollTop !== savedScrollTop) {
+      sh.scrollTop = savedScrollTop;
+    }
   }
 
   // ==================== TAB 1: 对标雷达 (Masonry Waterfall) ====================
@@ -4003,7 +4172,7 @@ export async function renderViral(root, ctx) {
   function renderRadarTab() {
     const platTotal = Object.values(state.radarPlatformCounts).reduce((a, b) => a + b, 0);
 
-    // Toolbar shell (Row 1: platforms + search + worker status; Row 2: filters + history readout)
+    // Toolbar shell (Row 1: platforms + search + status; Row 2: 2 ultra-compact high-frequency filter & sort rows)
     radarPlatforms.replaceChildren(
       ...RADAR_PLATFORMS.map((p) => {
         const cnt = p.id === "all" ? platTotal : (state.radarPlatformCounts[p.id] || 0);
@@ -4017,8 +4186,6 @@ export async function renderViral(root, ctx) {
             if (state.radarPlatform === p.id) return;
             state.radarPlatform = p.id;
             state.radarAccountId = "";
-            const mainEl = document.getElementById("main");
-            if (mainEl) mainEl.scrollTop = 0;
             void resetAndLoadRadarPosts();
           },
         }, p.label, cnt > 0 ? el("span", { class: "pp-pill-cnt" }, String(cnt)) : null);
@@ -4065,55 +4232,188 @@ export async function renderViral(root, ctx) {
         )
       : null;
 
-    const filterRow = el("div", { class: "pp-filter-pills" });
-    const addChip = (label, active, onClick, extraCls = "") => {
-      filterRow.appendChild(el("button", {
+    // ── Row 2A: Freshness group (front-and-center) + 1-Click Segmented Sort Pill Bar ──
+    const unreadCnt = Math.max(0, Number(state.radarUnreadTotal || 0));
+    const unreadToggleBtn = el("button", {
+      type: "button",
+      class: "vr-fresh-toggle" + (state.radarOnlyUnread ? " is-active" : ""),
+      dataset: { radarUnreadToggle: "1" },
+      "aria-pressed": String(Boolean(state.radarOnlyUnread)),
+      onClick: () => {
+        state.radarOnlyUnread = !state.radarOnlyUnread;
+        state.radarOnlyIgnored = false;
+        void resetAndLoadRadarPosts();
+      },
+    },
+      "✨ 只看未读",
+      el("span", {
+        class: "vr-unread-pill-cnt",
+        dataset: { radarUnreadCnt: "1" },
+        hidden: unreadCnt <= 0,
+      }, unreadCnt > 0 ? `(${unreadCnt})` : "")
+    );
+
+    const todayToggleBtn = el("button", {
+      type: "button",
+      class: "vr-fresh-toggle is-today" + (state.radarOnlyToday ? " is-active" : ""),
+      "aria-pressed": String(Boolean(state.radarOnlyToday)),
+      title: "只看近 24 小时内发布或新抓取的动态",
+      onClick: () => {
+        state.radarOnlyToday = !state.radarOnlyToday;
+        state.radarTimeRange = state.radarOnlyToday ? "24h" : "";
+        state.radarOnlyIgnored = false;
+        void resetAndLoadRadarPosts();
+      },
+    }, "今日新增");
+
+    const markAllReadBtn = el("button", {
+      type: "button",
+      class: "vr-mark-read-btn",
+      dataset: { radarMarkAllRead: "1" },
+      hidden: unreadCnt <= 0,
+      title: "将当前范围下的未读动态全部标为已读",
+      onClick: async (e) => {
+        const btn = e.currentTarget;
+        if (btn.disabled) return;
+        btn.disabled = true;
+        const prevText = btn.textContent;
+        btn.textContent = "标记中…";
+        try {
+          const res = await api("POST", "/api/viral/radar/posts/read", {
+            platform: state.radarPlatform === "all" ? "" : state.radarPlatform,
+            accountId: state.radarAccountId || "",
+          });
+          const changed = Number(res?.changed || 0);
+          for (const p of state.radarPosts) {
+            if (!p.isRead) {
+              p.isRead = true;
+              applyRadarPostReadDom(p);
+            }
+          }
+          if (state.radarPlatform === "all" && !state.radarAccountId) {
+            state.radarUnreadTotal = 0;
+            if (state.stats) state.stats.unreadPosts = 0;
+          } else {
+            state.radarUnreadTotal = Math.max(0, (state.radarUnreadTotal || 0) - changed);
+          }
+          syncRadarUnreadBadgesLive();
+          inkFeedback(changed > 0 ? `已将 ${changed} 条标为已读` : "当前已全部为已读");
+          void loadRadarOverview();
+          if (state.radarOnlyUnread) {
+            await resetAndLoadRadarPosts();
+          }
+        } catch (err) {
+          toast(err?.message || "标记已读失败");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = prevText;
+        }
+      },
+    }, "✓ 全部已读");
+
+    const freshnessGroup = el("div", { class: "vr-ctrl-group is-freshness", role: "group", "aria-label": "新旧与未读筛选" },
+      unreadToggleBtn,
+      todayToggleBtn,
+      markAllReadBtn
+    );
+
+    const activeRadarSort = state.radarSort === "growth" ? "outlier" : (state.radarSort || "");
+    const radarSortOptions = [
+      { id: "", label: "最新", title: "按发布/抓取时间从新到旧排序" },
+      { id: "outlier", label: "爆发", title: "按相对博主常态的爆发倍数从高到低排序" },
+      { id: "likes", label: "点赞", title: "按点赞数从高到低排序" },
+      { id: "views", label: "阅读", title: "按阅读/播放量从高到低排序" },
+      { id: "comments", label: "评论", title: "按评论数从高到低排序" },
+    ];
+    const sortGroup = el("div", { class: "vr-ctrl-group is-sort" },
+      el("span", { class: "vr-ctrl-label" }, "排序"),
+      el("div", { class: "vr-seg-group", role: "radiogroup", "aria-label": "对标动态排序" },
+        ...radarSortOptions.map((opt) => {
+          const isAct = activeRadarSort === opt.id;
+          return el("button", {
+            type: "button",
+            role: "radio",
+            class: "vr-seg-btn" + (isAct ? " is-active" : ""),
+            "aria-checked": String(isAct),
+            title: opt.title,
+            onClick: () => {
+              if (state.radarSort === opt.id) return;
+              state.radarSort = opt.id;
+              void resetAndLoadRadarPosts();
+            },
+          }, opt.label);
+        })
+      )
+    );
+
+    // ── Row 2B: Type segmented pills + Signal pills + Group + Active summary/Reset ──
+    const radarTypeOptions = [
+      { id: "", label: "全部" },
+      { id: "image", label: "图文" },
+      { id: "video", label: "视频" },
+      { id: "article", label: "长文" },
+    ];
+    const typeSegGroup = el("div", { class: "vr-seg-group", role: "radiogroup", "aria-label": "按内容类型筛选" },
+      ...radarTypeOptions.map((opt) => {
+        const isAct = (state.radarContentType || "") === opt.id;
+        return el("button", {
+          type: "button",
+          role: "radio",
+          class: "vr-seg-btn" + (isAct ? " is-active" : ""),
+          "aria-checked": String(isAct),
+          onClick: () => {
+            if ((state.radarContentType || "") === opt.id) return;
+            state.radarContentType = opt.id;
+            state.radarOnlyIgnored = false;
+            void resetAndLoadRadarPosts();
+          },
+        }, opt.label);
+      })
+    );
+
+    const signalPills = el("div", { class: "vr-ctrl-group is-signals" });
+    const addSignalChip = (label, active, onClick, extraCls = "") => {
+      signalPills.appendChild(el("button", {
         type: "button",
         class: "pp-filter-chip" + (active ? " is-active" : "") + (extraCls ? " " + extraCls : ""),
+        "aria-pressed": String(Boolean(active)),
         onClick,
       }, label));
     };
-
-    const isDefaultFilter = !state.radarOnlyUnread && !state.radarOnlyOutliers && !state.radarOnlyRising && !state.radarOnlyIgnored && !state.radarTimeRange && !state.radarGroup && !state.radarContentType && !state.radarHasFullText && !state.radarUnsaved;
-    addChip("全部", isDefaultFilter, () => {
-      state.radarOnlyUnread = false;
-      state.radarOnlyOutliers = false;
-      state.radarOnlyRising = false;
-      state.radarOnlyIgnored = false;
-      state.radarTimeRange = "";
-      state.radarGroup = "";
-      state.radarContentType = "";
-      state.radarHasFullText = false;
-      state.radarUnsaved = false;
-      void resetAndLoadRadarPosts();
-    });
-    addChip(state.radarUnreadTotal > 0 ? `未读 ${state.radarUnreadTotal}` : "未读", state.radarOnlyUnread, () => {
-      state.radarOnlyUnread = !state.radarOnlyUnread;
-      state.radarOnlyIgnored = false;
-      void resetAndLoadRadarPosts();
-    });
-    addChip(state.radarOutlierTotal > 0 ? `🔥 超常爆款 ${state.radarOutlierTotal}` : "🔥 超常爆款 ≥2×", state.radarOnlyOutliers, () => {
-      state.radarOnlyOutliers = !state.radarOnlyOutliers;
-      state.radarOnlyIgnored = false;
-      void resetAndLoadRadarPosts();
-    }, "is-fav");
-    addChip(state.radarRisingTotal > 0 ? `📈 正在起量 ${state.radarRisingTotal}` : "📈 正在起量", state.radarOnlyRising, () => {
-      state.radarOnlyRising = !state.radarOnlyRising;
-      state.radarOnlyIgnored = false;
-      void resetAndLoadRadarPosts();
-    }, "is-rise");
-    addChip("已深抓", state.radarHasFullText, () => {
+    addSignalChip(
+      state.radarOutlierTotal > 0 ? `🔥 高爆发 ${state.radarOutlierTotal}` : "🔥 高爆发",
+      state.radarOnlyOutliers,
+      () => {
+        state.radarOnlyOutliers = !state.radarOnlyOutliers;
+        state.radarOnlyIgnored = false;
+        void resetAndLoadRadarPosts();
+      },
+      "is-fav"
+    );
+    if (state.radarRisingTotal > 0 || state.radarOnlyRising) {
+      addSignalChip(
+        state.radarRisingTotal > 0 ? `📈 起量 ${state.radarRisingTotal}` : "📈 起量",
+        state.radarOnlyRising,
+        () => {
+          state.radarOnlyRising = !state.radarOnlyRising;
+          state.radarOnlyIgnored = false;
+          void resetAndLoadRadarPosts();
+        },
+        "is-rise"
+      );
+    }
+    addSignalChip("✓ 已深抓", state.radarHasFullText, () => {
       state.radarHasFullText = !state.radarHasFullText;
       state.radarOnlyIgnored = false;
       void resetAndLoadRadarPosts();
     });
-    addChip("未收藏", state.radarUnsaved, () => {
+    addSignalChip("☆ 未收藏", state.radarUnsaved, () => {
       state.radarUnsaved = !state.radarUnsaved;
       state.radarOnlyIgnored = false;
       void resetAndLoadRadarPosts();
     });
     if (state.radarIgnoredTotal > 0 || state.radarOnlyIgnored) {
-      addChip(`🙈 已忽略 ${state.radarIgnoredTotal || ""}`.trim(), state.radarOnlyIgnored, () => {
+      addSignalChip(`🙈 已忽略 ${state.radarIgnoredTotal || ""}`.trim(), state.radarOnlyIgnored, () => {
         const next = !state.radarOnlyIgnored;
         state.radarOnlyIgnored = next;
         if (next) {
@@ -4124,39 +4424,6 @@ export async function renderViral(root, ctx) {
         void resetAndLoadRadarPosts();
       }, "is-muted");
     }
-
-    // Content type fixed enum select (<=4 options, HP-001 safe)
-    const radarTypeSel = el("select", {
-      class: "vr-radar-sort-select",
-      "aria-label": "按内容类型筛选",
-      value: state.radarContentType || "",
-      onChange: (e) => {
-        state.radarContentType = e.target.value;
-        void resetAndLoadRadarPosts();
-      },
-    },
-      el("option", { value: "" }, "全部类型"),
-      el("option", { value: "image" }, "🖼 图文"),
-      el("option", { value: "video" }, "▶ 视频"),
-      el("option", { value: "article" }, "📄 长文")
-    );
-    radarTypeSel.value = state.radarContentType || "";
-
-    const radarTimeSel = el("select", {
-      class: "vr-radar-sort-select",
-      "aria-label": "按时间范围筛选",
-      value: state.radarTimeRange || "",
-      onChange: (e) => {
-        state.radarTimeRange = e.target.value;
-        void resetAndLoadRadarPosts();
-      },
-    },
-      el("option", { value: "" }, "全部时间"),
-      el("option", { value: "24h" }, "近 24 小时"),
-      el("option", { value: "7d" }, "近 7 天"),
-      el("option", { value: "30d" }, "近 30 天")
-    );
-    radarTimeSel.value = state.radarTimeRange || "";
 
     // Replace anti-human group <select> (HP-001) with compact chip bar or searchable popover
     const groups = Object.entries(state.radarGroupCounts).sort((a, b) => b[1] - a[1]);
@@ -4237,54 +4504,73 @@ export async function renderViral(root, ctx) {
             document.addEventListener("pointerdown", onOutside, true);
           }
         },
-      }, state.radarGroup ? `赛道：${state.radarGroup.slice(0, 10)} ▾` : `赛道分组 (${groups.length}) ▾`);
+      }, state.radarGroup ? `赛道：${state.radarGroup.slice(0, 10)} ▾` : `赛道 (${groups.length}) ▾`);
       popWrap.append(triggerBtn, popMenu);
       radarGroupControl = popWrap;
     }
 
-    const radarSortSel = el("select", {
-      class: "vr-radar-sort-select",
-      "aria-label": "对标动态排序方式",
-      value: state.radarSort || "",
-      onChange: (e) => {
-        state.radarSort = e.target.value;
-        void resetAndLoadRadarPosts();
-      },
-    },
-      el("option", { value: "" }, "最新动态"),
-      el("option", { value: "growth" }, "24h 增速最快"),
-      el("option", { value: "outlier" }, "爆发倍数最高"),
-      el("option", { value: "likes" }, "最多点赞"),
-      el("option", { value: "views" }, "最多阅读"),
-      el("option", { value: "comments" }, "最多评论")
+    const hasRadarActiveFilter = Boolean(
+      state.radarOnlyUnread ||
+      state.radarOnlyToday ||
+      state.radarTimeRange ||
+      state.radarOnlyOutliers ||
+      state.radarOnlyRising ||
+      state.radarOnlyIgnored ||
+      state.radarContentType ||
+      state.radarHasFullText ||
+      state.radarUnsaved ||
+      state.radarGroup ||
+      state.radarAccountId ||
+      (state.radarPlatform && state.radarPlatform !== "all") ||
+      state.radarQ.trim()
     );
-    radarSortSel.value = state.radarSort || "";
 
-    const row2Right = el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-      radarTypeSel,
-      radarTimeSel,
-      radarGroupControl,
-      radarSortSel,
-      state.radarUnreadTotal > 0
-        ? el("button", {
-            type: "button",
-            class: "btn-link",
-            style: { fontSize: "12px" },
-            onClick: async () => {
-              await api("POST", "/api/viral/radar/posts/read", {
-                platform: state.radarPlatform,
-                accountId: state.radarAccountId,
-              });
-              inkFeedback("已全部标为已读");
-              await loadRadarOverview();
-              await resetAndLoadRadarPosts();
-            },
-          }, "全部已读")
-        : null
+    const radarResetChip = hasRadarActiveFilter
+      ? el("button", {
+          type: "button",
+          class: "vr-active-reset-chip",
+          title: "清空所有筛选与搜索条件",
+          onClick: () => {
+            state.radarPlatform = "all";
+            state.radarAccountId = "";
+            state.radarGroup = "";
+            state.radarOnlyToday = false;
+            state.radarTimeRange = "";
+            state.radarOnlyUnread = false;
+            state.radarOnlyOutliers = false;
+            state.radarOnlyRising = false;
+            state.radarOnlyIgnored = false;
+            state.radarContentType = "";
+            state.radarHasFullText = false;
+            state.radarUnsaved = false;
+            state.radarQ = "";
+            if (!radarComposing) radarSearch.value = "";
+            void resetAndLoadRadarPosts();
+          },
+        },
+          el("span", { class: "vr-active-hit-cnt" }, `命中 ${state.radarTotal} 条`),
+          el("span", { class: "vr-active-reset-x" }, "· × 重置")
+        )
+      : null;
+
+    const filterDock = el("div", { class: "vr-filter-dock" },
+      el("div", { class: "vr-filter-subrow" },
+        freshnessGroup,
+        sortGroup
+      ),
+      el("div", { class: "vr-filter-subrow" },
+        el("div", { class: "vr-ctrl-group" },
+          typeSegGroup,
+          el("span", { class: "vr-bar-sep", "aria-hidden": "true" }),
+          signalPills,
+          radarGroupControl
+        ),
+        radarResetChip
+      )
     );
 
     radarActions.replaceChildren(...[problemPill, activeCreatorPill, workerPill].filter(Boolean));
-    radarFilters.replaceChildren(filterRow, row2Right);
+    radarFilters.replaceChildren(filterDock);
     if (radarNav.parentNode !== bodyEl) bodyEl.appendChild(radarNav);
 
     // Live Account Sync Dock + Independent Single-Post Deep-Fetch Strip
@@ -4493,8 +4779,15 @@ export async function renderViral(root, ctx) {
 
     // Render according to active View Mode: grid | list | split
     if (state.viewMode === "list") {
-      const listWrap = el("div", { class: "vr-list-wrap" },
-        ...state.radarPosts.map((p, idx) => renderRadarListRow(p, idx))
+      const listWrap = el("div", { class: "vr-list-wrap" });
+      appendBucketedListNodes(
+        listWrap,
+        state.radarPosts,
+        state.radarPosts,
+        0,
+        (p) => resolveRadarTimeMeta(p).iso,
+        renderRadarListRow,
+        isRadarTimeSorted()
       );
       currentRadarListEl = listWrap;
       bodyEl.appendChild(listWrap);
@@ -4538,6 +4831,9 @@ export async function renderViral(root, ctx) {
     const spark = buildMetricSparklineSVG(post.metricSnapshots);
     const metrics = renderMetricChips(post.metrics, { maxChips: 5, compact: true });
     const tm = resolveRadarTimeMeta(post);
+    const fresh = classifyItemFreshness(tm.iso, { isRead: Boolean(post.isRead) });
+    const isUnread = !post.isRead;
+    const timeDisplay = fresh.relativeTime || tm.cardText;
 
     const thumbBox = el("div", { class: "vr-list-thumb" },
       coverSrc
@@ -4567,8 +4863,7 @@ export async function renderViral(root, ctx) {
             rawText: fullText,
           });
           post.savedViralId = res?.item?.id || "saved";
-          post.isRead = true;
-          row.classList.remove("is-unread");
+          markRadarPostReadLive(post, { skipApi: true });
           saveBtn.className = "btn btn-sm is-saved-btn";
           saveBtn.textContent = "✓ 已收藏";
           inkFeedback("已收入爆款库", { icon: "heart", tone: "seal" });
@@ -4581,14 +4876,16 @@ export async function renderViral(root, ctx) {
     }, post.savedViralId ? "✓ 已收藏" : "★ 收藏");
 
     const row = el("article", {
-      class: "vr-list-row" + (!post.isRead ? " is-unread" : ""),
+      class: "vr-list-row" + (isUnread ? " is-unread is-fresh-new" : " is-read-dim is-seen-old"),
       dataset: { radarPostId: post.id },
       onClick: () => openRadarPostModal(post, row, { items: state.radarPosts, index: state.radarPosts.indexOf(post), source: "radar" }),
     },
       thumbBox,
       el("div", { class: "vr-list-main" },
         el("div", { class: "vr-list-title-line" },
-          !post.isRead ? el("span", { class: "vr-wx-unread-dot", title: "未读" }) : null,
+          isUnread
+            ? el("span", { class: "vr-fresh-badge is-new", "data-fresh-badge-post": post.id, title: fresh.isToday ? "今日新增未读" : "未读新动态" }, fresh.isToday ? "今日新" : "新")
+            : el("span", { class: "vr-seen-pill", "data-fresh-badge-post": post.id, title: "已读" }, "已读"),
           el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static", flexShrink: 0 } }, pInfo.short),
           el("h3", { class: "vr-list-title" }, headline || post.title || "未命名作品"),
           isOutlier ? el("span", { class: "vr-outlier-pill", style: { position: "static" } }, `🔥 ${post.outlierRatio}×`) : null,
@@ -4598,7 +4895,13 @@ export async function renderViral(root, ctx) {
         el("div", { class: "vr-list-sub-line" },
           el("span", { class: "vr-list-author" }, post.authorName || "对标博主"),
           Number(post.metrics?.followers || 0) > 0 ? el("span", { class: "muted" }, `粉 ${fmtCount(post.metrics.followers)}`) : null,
-          tm.cardText ? el("span", { class: "muted" }, tm.cardText) : null,
+          timeDisplay
+            ? el("span", {
+                class: "vr-time-badge" + (isUnread && fresh.isRecentTime ? " is-fresh" : (!isUnread ? " is-old" : "")),
+                "data-fresh-time-post": post.id,
+                title: tm.cardTitle || undefined,
+              }, timeDisplay)
+            : null,
           ...(Array.isArray(post.accountLearnTags) ? post.accountLearnTags.slice(0, 2).map((t) => el("span", { class: "vr-learn-tag" }, `🎯 ${t}`)) : []),
           bodyText && bodyText !== headline ? el("span", { class: "vr-list-excerpt muted" }, bodyText.slice(0, 90)) : null
         )
@@ -4661,7 +4964,7 @@ export async function renderViral(root, ctx) {
               rawText: fullText,
             });
             post.savedViralId = res?.item?.id || "saved";
-            post.isRead = true;
+            markRadarPostReadLive(post, { skipApi: true });
             saveBtn.className = "btn btn-sm is-saved-btn";
             saveBtn.textContent = "✓ 已收藏";
             inkFeedback("已收入爆款库", { icon: "heart", tone: "seal" });
@@ -4766,19 +5069,40 @@ export async function renderViral(root, ctx) {
     const selectIndex = (nextIdx, scrollIntoView = true) => {
       if (nextIdx < 0 || nextIdx >= posts.length) return;
       activeIdx = nextIdx;
+      const targetPost = posts[activeIdx];
+      if (targetPost) markRadarPostReadLive(targetPost);
       paintReader();
       if (scrollIntoView) {
         listItems[activeIdx]?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
       }
     };
 
+    const useSplitBuckets = isRadarTimeSorted();
+    const splitNowMs = Date.now();
+    const splitBucketCounts = { today: 0, yesterday: 0, week: 0, earlier: 0 };
+    if (useSplitBuckets) {
+      for (const p of posts) {
+        const bk = classifyItemFreshness(resolveRadarTimeMeta(p).iso, { nowMs: splitNowMs }).bucket;
+        splitBucketCounts[bk] = (splitBucketCounts[bk] || 0) + 1;
+      }
+    }
+    let lastSplitBucket = "";
     posts.forEach((p, idx) => {
       const pInfo = platformInfo(p.platform);
       const coverSrc = p.coverUrl ? viralCoverImg(p.coverUrl, 520) : "";
       const isOutlier = Number(p.outlierRatio || 0) >= 2.0;
+      const tm = resolveRadarTimeMeta(p);
+      const fresh = classifyItemFreshness(tm.iso, { isRead: Boolean(p.isRead), nowMs: splitNowMs });
+      const isUnread = !p.isRead;
+      if (useSplitBuckets && fresh.bucket !== lastSplitBucket) {
+        listPane.appendChild(renderTimeBucketDivider(fresh.bucket, splitBucketCounts[fresh.bucket] || 1));
+        lastSplitBucket = fresh.bucket;
+      }
+      const timeDisplay = fresh.relativeTime || tm.cardText;
       const itemBtn = el("button", {
         type: "button",
-        class: "vr-split-item" + (idx === activeIdx ? " is-active" : "") + (!p.isRead ? " is-unread" : ""),
+        class: "vr-split-item" + (idx === activeIdx ? " is-active" : "") + (isUnread ? " is-unread is-fresh-new" : " is-read-dim is-seen-old"),
+        dataset: { radarPostId: p.id },
         onClick: () => selectIndex(idx, false),
       },
         coverSrc
@@ -4787,8 +5111,14 @@ export async function renderViral(root, ctx) {
         el("div", { class: "vr-split-item-body" },
           el("div", { class: "vr-split-item-title" }, p.title || p.summary || "未命名作品"),
           el("div", { class: "vr-split-item-meta" },
+            isUnread
+              ? el("span", { class: "vr-fresh-badge is-new", "data-fresh-badge-post": p.id }, fresh.isToday ? "今日新" : "新")
+              : el("span", { class: "vr-seen-pill", "data-fresh-badge-post": p.id }, "已读"),
             el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
             el("span", { class: "vr-split-item-author" }, p.authorName || "博主"),
+            timeDisplay
+              ? el("span", { class: "vr-time-badge" + (isUnread && fresh.isRecentTime ? " is-fresh" : (!isUnread ? " is-old" : "")), "data-fresh-time-post": p.id }, timeDisplay)
+              : null,
             isOutlier ? el("span", { class: "vr-outlier-pill", style: { position: "static" } }, `🔥 ${p.outlierRatio}×`) : null,
             p.savedViralId ? el("span", { class: "vr-saved-pill" }, "✓") : null
           )
@@ -4880,8 +5210,10 @@ export async function renderViral(root, ctx) {
     const handleText = post.authorHandle
       ? `@${post.authorHandle.replace(/^@/, "")}`
       : "";
-    const timeText = resolveRadarTimeMeta(post).cardText;
-    const subLine = [handleText, timeText].filter(Boolean).join(" · ");
+    const tm = resolveRadarTimeMeta(post);
+    const fresh = classifyItemFreshness(tm.iso, { isRead: Boolean(post.isRead) });
+    const isUnread = !post.isRead;
+    const timeText = fresh.relativeTime || tm.cardText;
 
     const authorInitial = (post.authorName || "X").trim().slice(0, 1).toUpperCase();
     const avaEl = post.authorAvatar
@@ -4912,14 +5244,25 @@ export async function renderViral(root, ctx) {
         avaEl,
         el("div", { class: "vr-x-author-meta" },
           el("span", { class: "vr-x-name" }, post.authorName || "X 博主"),
-          subLine ? el("span", { class: "vr-x-sub" }, subLine) : null
+          el("span", { class: "vr-x-sub" },
+            handleText ? el("span", null, handleText) : null,
+            timeText
+              ? el("span", {
+                  class: "vr-time-badge" + (isUnread && fresh.isRecentTime ? " is-fresh" : (!isUnread ? " is-old" : "")),
+                  "data-fresh-time-post": post.id,
+                  title: tm.cardTitle || undefined,
+                }, timeText)
+              : null
+          )
         )
       ),
       el("span", { class: "vr-x-logo", "aria-label": "X" }, "𝕏")
     );
 
     const xSignalBadges = [
-      !post.isRead ? el("span", { class: "vr-new-pill" }, "NEW") : null,
+      isUnread
+        ? el("span", { class: "vr-fresh-badge is-new", "data-fresh-badge-post": post.id }, fresh.isToday ? "今日新" : "新")
+        : el("span", { class: "vr-seen-pill", "data-fresh-badge-post": post.id }, "已读"),
       isOutlier
         ? el("span", { class: "vr-outlier-pill", style: { position: "static" }, title: `互动达到博主常态中位数 ${post.outlierRatio} 倍` }, `🔥 ${post.outlierRatio}×`)
         : null,
@@ -5007,9 +5350,7 @@ export async function renderViral(root, ctx) {
             rawText: fullText,
           });
           post.savedViralId = res?.item?.id || "saved";
-          post.isRead = true;
-          card.classList.remove("is-unread");
-          card.querySelector(".vr-new-pill")?.remove();
+          markRadarPostReadLive(post, { skipApi: true });
           quickSaveBtn.classList.add("is-saved");
           quickSaveBtn.textContent = "★ 已收藏";
           inkFeedback("已收入爆款库", { icon: "heart", tone: "seal" });
@@ -5081,7 +5422,7 @@ export async function renderViral(root, ctx) {
 
     const learnRow = renderAccountLearnTagsRow(post.accountLearnTags);
     const card = el("article", {
-      class: "vr-card vr-wf-card vr-x-card" + (!post.isRead ? " is-unread" : ""),
+      class: "vr-card vr-wf-card vr-x-card" + (isUnread ? " is-unread is-fresh-new" : " is-read-dim is-seen-old"),
       dataset: { radarPostId: post.id },
       onClick: () => openRadarPostModal(post, card, { items: state.radarPosts, index: state.radarPosts.indexOf(post), source: "radar" }),
     }, head, xBadgeStrip, learnRow, bodyElCard, mediaGrid, foot);
@@ -5090,6 +5431,9 @@ export async function renderViral(root, ctx) {
 
   function renderWechatRadarCard(post) {
     const isOutlier = Number(post.outlierRatio || 0) >= 2.0;
+    const tm = resolveRadarTimeMeta(post);
+    const fresh = classifyItemFreshness(tm.iso, { isRead: Boolean(post.isRead) });
+    const isUnread = !post.isRead;
     const rawTitle = String(post.title || "").trim() || "未命名公众号文章";
     const summaryText = stripGalleryMarkdownMediaFromBody(String(post.summary || "").trim());
     const matchedVault = findMatchingVaultItemForRadarPost(post);
@@ -5154,17 +5498,23 @@ export async function renderViral(root, ctx) {
       );
     }
 
+    const wxTimeDisplay = fresh.relativeTime || tm.cardText;
     const headRight = el("div", { class: "vr-wx-head-right" },
-      (() => {
-        const tm = resolveRadarTimeMeta(post);
-        return el("span", { class: "muted", style: { fontSize: "11px" }, title: tm.cardTitle || undefined }, tm.cardText);
-      })()
+      wxTimeDisplay
+        ? el("span", {
+            class: "vr-time-badge" + (isUnread && fresh.isRecentTime ? " is-fresh" : (!isUnread ? " is-old" : "")),
+            "data-fresh-time-post": post.id,
+            title: tm.cardTitle || undefined,
+          }, wxTimeDisplay)
+        : null
     );
 
     // Keep author row clean so author names NEVER crush to 1 character at 2x width
     const headRow = el("div", { class: "vr-wx-head" },
       el("div", { class: "vr-wx-head-left" },
-        !post.isRead ? el("span", { class: "vr-wx-unread-dot", title: "未读", "data-unread-dot": post.id }) : null,
+        isUnread
+          ? el("span", { class: "vr-fresh-badge is-new", "data-fresh-badge-post": post.id, title: fresh.isToday ? "今日新增未读" : "未读新文章" }, fresh.isToday ? "今日新" : "新")
+          : el("span", { class: "vr-seen-pill", "data-fresh-badge-post": post.id, title: "已读" }, "已读"),
         el("button", {
           type: "button",
           class: "vr-author-btn",
@@ -5216,9 +5566,7 @@ export async function renderViral(root, ctx) {
         try {
           const res = await api("POST", `/api/viral/radar/posts/${encodeURIComponent(post.id)}/save`, {});
           post.savedViralId = res?.item?.id || "saved";
-          post.isRead = true;
-          card.classList.remove("is-unread");
-          card.querySelector(".vr-wx-unread-dot")?.remove();
+          markRadarPostReadLive(post, { skipApi: true });
           quickSaveBtn.classList.add("is-saved");
           quickSaveBtn.textContent = "★";
           inkFeedback("已收入爆款库", { icon: "heart", tone: "seal" });
@@ -5281,7 +5629,7 @@ export async function renderViral(root, ctx) {
     );
 
     const card = el("article", {
-      class: "vr-card vr-wf-card vr-wx-card" + (!post.isRead ? " is-unread" : ""),
+      class: "vr-card vr-wf-card vr-wx-card" + (isUnread ? " is-unread is-fresh-new" : " is-read-dim is-seen-old"),
       dataset: { radarPostId: post.id },
       onClick: () => openRadarPostModal(post, card, { items: state.radarPosts, index: state.radarPosts.indexOf(post), source: "radar" }),
     }, coverEl, bodyBox, hoverBar);
@@ -5296,6 +5644,10 @@ export async function renderViral(root, ctx) {
       return renderWechatRadarCard(post);
     }
     const pInfo = platformInfo(post.platform);
+    const tm = resolveRadarTimeMeta(post);
+    const fresh = classifyItemFreshness(tm.iso, { isRead: Boolean(post.isRead) });
+    const isUnread = !post.isRead;
+    const timeDisplay = fresh.relativeTime || tm.cardText;
     const hasRatio = Boolean(post.coverWidth > 0 && post.coverHeight > 0);
     // Clamp portrait cover aspect ratio so title + key metrics stay visible above the fold
     const clampedInitialRatio = hasRatio
@@ -5357,8 +5709,7 @@ export async function renderViral(root, ctx) {
         try {
           const res = await api("POST", `/api/viral/radar/posts/${encodeURIComponent(post.id)}/save`, {});
           post.savedViralId = res?.item?.id || "saved";
-          post.isRead = true;
-          card.classList.remove("is-unread");
+          markRadarPostReadLive(post, { skipApi: true });
           saveBtn.textContent = "✓ 已进爆款库";
           inkFeedback("已收入爆款库", { icon: "heart", tone: "seal" });
           await loadVault(false);
@@ -5389,7 +5740,13 @@ export async function renderViral(root, ctx) {
               title: `已完成单条全量深抓并落盘（${fmtDateShort(post.fullFetchedAt)}）`,
             }, "✓ 已抓全文")
           : null,
-        !post.isRead ? el("span", { class: "vr-new-pill" }, "NEW") : null
+        isUnread
+          ? el("span", {
+              class: "vr-fresh-badge is-new",
+              "data-fresh-badge-overlay": post.id,
+              title: fresh.isToday ? "今日新增未读" : "未读新动态",
+            }, fresh.isToday ? "今日新" : "新")
+          : null
       ),
       hasRightBadges
         ? el("div", { class: "vr-wf-badges-tr" },
@@ -5465,7 +5822,7 @@ export async function renderViral(root, ctx) {
     const metrics = renderMetricChips(post.metrics, { maxChips: 5, compact: true });
     const spark = buildMetricSparklineSVG(post.metricSnapshots);
     const card = el("article", {
-      class: "vr-card vr-wf-card" + (!post.isRead ? " is-unread" : ""),
+      class: "vr-card vr-wf-card" + (isUnread ? " is-unread is-fresh-new" : " is-read-dim is-seen-old"),
       dataset: { radarPostId: post.id },
       onClick: () => openRadarPostModal(post, card, { items: state.radarPosts, index: state.radarPosts.indexOf(post), source: "radar" }),
     },
@@ -5496,10 +5853,16 @@ export async function renderViral(root, ctx) {
               : null,
             el("span", { class: "vr-author" }, post.authorName || "对标博主")
           ),
-          (() => {
-            const tm = resolveRadarTimeMeta(post);
-            return el("span", { class: "muted", style: { fontSize: "11px", flexShrink: 0 }, title: tm.cardTitle || undefined }, tm.cardText);
-          })()
+          el("div", { class: "vr-card-meta-right" },
+            el("span", { class: "vr-seen-pill", "data-read-pill-post": post.id, hidden: isUnread }, "已读"),
+            timeDisplay
+              ? el("span", {
+                  class: "vr-time-badge" + (isUnread && fresh.isRecentTime ? " is-fresh" : (!isUnread ? " is-old" : "")),
+                  "data-fresh-time-post": post.id,
+                  title: tm.cardTitle || undefined,
+                }, timeDisplay)
+              : null
+          )
         ),
         renderAccountLearnTagsRow(post.accountLearnTags),
         (metrics.length || spark) ? el("div", { class: "vr-metrics-row" }, ...metrics, spark) : null
@@ -5592,15 +5955,7 @@ export async function renderViral(root, ctx) {
         }
       }
       if (!post.isRead && !post._isNormalizedCloudPost && post.accountId !== "rank_feed") {
-        post.isRead = true;
-        const domCard = cardEl || bodyEl?.querySelector?.(`[data-radar-post-id="${CSS.escape(post.id)}"]`);
-        domCard?.classList.remove("is-unread");
-        domCard?.querySelector(".vr-new-pill")?.remove();
-        domCard?.querySelector(".vr-wx-unread-dot")?.remove();
-        void api("POST", "/api/viral/radar/posts/read", { postId: post.id }).then(() => {
-          state.radarUnreadTotal = Math.max(0, state.radarUnreadTotal - 1);
-          updateHeader();
-        }).catch(() => {});
+        markRadarPostReadLive(post);
       }
     };
     hydratePostState();
@@ -7893,22 +8248,11 @@ export async function renderViral(root, ctx) {
       return (state.vaultPlatformCounts[pf.id] || 0) > 0;
     });
 
-    const sortSel = el("select", {
-      class: "input vr-vault-sort",
-      "aria-label": "爆款库排序",
-      onChange: async (e) => {
-        state.vaultSort = e.target.value;
-        await loadVault(false);
-        renderBody();
-      },
-    },
-      el("option", { value: "latest", selected: state.vaultSort === "latest" }, "最新收录"),
-      el("option", { value: "likes", selected: state.vaultSort === "likes" }, "最多点赞"),
-      el("option", { value: "views", selected: state.vaultSort === "views" }, "最多阅读"),
-      el("option", { value: "heat", selected: state.vaultSort === "heat" }, "综合热度"),
-      el("option", { value: "published", selected: state.vaultSort === "published" }, "按发布时间")
-    );
-    sortSel.value = state.vaultSort || "latest";
+    const visibleVaultItems = getVisibleVaultItems();
+    const reloadVaultFromStart = async () => {
+      await loadVault(false);
+      if (state.tab === "vault") renderBody();
+    };
 
     vaultFiltersHost.replaceChildren(
       ...visiblePlats.map((pf) => {
@@ -7920,21 +8264,18 @@ export async function renderViral(root, ctx) {
           class: "pp-pack-pill" + (isAct ? " is-active" : ""),
           "aria-selected": String(isAct),
           onClick: async () => {
+            if (state.vaultPlatform === pf.id) return;
             state.vaultPlatform = pf.id;
-            const sh = getScrollHost();
-            if (sh) sh.scrollTop = 0;
-            await loadVault(false);
-            renderBody();
+            await reloadVaultFromStart();
           },
         }, pf.label, cnt > 0 ? el("span", { class: "pp-pill-cnt" }, String(cnt)) : null);
       })
     );
-    vaultSortHost.replaceChildren(sortSel);
     if (vaultSearch.value !== state.vaultQ && !vaultComposing) {
       vaultSearch.value = state.vaultQ;
     }
     vaultBatchBtnHost.replaceChildren(
-      ...((state.vaultItems.length > 0 || state.vaultBatchMode)
+      ...((visibleVaultItems.length > 0 || state.vaultBatchMode)
         ? [el("button", {
             type: "button",
             class: "btn btn-sm vr-vault-batch-btn" + (state.vaultBatchMode ? " is-active" : ""),
@@ -7947,73 +8288,177 @@ export async function renderViral(root, ctx) {
         : [])
     );
 
-    // Smart Digest Filter Bar + Content Type Filter (activates backend digestStats, contentType, hasTranscript, analyzed)
+    // 2 ultra-compact rows: Row 2A (Freshness & Triage + 1-Click Segmented Sort); Row 2B (Type + Secondary Status + Active Reset)
     const ds = state.vaultDigestStats || {};
-    const reloadVaultFromStart = async () => {
-      const sh = getScrollHost();
-      if (sh) sh.scrollTop = 0;
-      await loadVault(false);
-      renderBody();
-    };
-    const isAllSmart = !state.vaultFavoriteOnly && !state.vaultDigestStatus && !state.vaultAnalyzed && !state.vaultHasTranscript;
-    const mkSmartChip = (label, active, onClick, extraCls = "") =>
+    const recentCnt = Math.max(0, Number(state.vaultRecentCount || 0));
+    const mkTriageChip = (label, active, onClick, extraCls = "") =>
       el("button", {
         type: "button",
         class: "pp-filter-chip" + (active ? " is-active" : "") + (extraCls ? " " + extraCls : ""),
+        "aria-pressed": String(Boolean(active)),
         onClick,
       }, label);
 
-    const smartLeft = el("div", { class: "vr-vault-smart-chips" },
-      mkSmartChip("全部", isAllSmart, () => {
-        state.vaultFavoriteOnly = false;
-        state.vaultDigestStatus = "";
-        state.vaultAnalyzed = false;
-        state.vaultHasTranscript = false;
+    const recentBtn = el("button", {
+      type: "button",
+      class: "vr-fresh-toggle" + (state.vaultOnlyRecent ? " is-active" : ""),
+      "aria-pressed": String(Boolean(state.vaultOnlyRecent)),
+      title: "只看近 3 天新收录到爆款库的内容",
+      onClick: () => {
+        state.vaultOnlyRecent = !state.vaultOnlyRecent;
         void reloadVaultFromStart();
-      }),
-      mkSmartChip("★ 仅标星", state.vaultFavoriteOnly, () => {
-        state.vaultFavoriteOnly = !state.vaultFavoriteOnly;
-        void reloadVaultFromStart();
-      }, "is-fav"),
-      mkSmartChip(ds.unorganized > 0 ? `待消化 ${ds.unorganized}` : "待消化", state.vaultDigestStatus === "undigested", () => {
+      },
+    },
+      "✨ 近3天新收",
+      recentCnt > 0 ? el("span", { class: "vr-unread-pill-cnt" }, `(${recentCnt})`) : null
+    );
+
+    const vaultFreshTriageGroup = el("div", { class: "vr-ctrl-group is-freshness", role: "group", "aria-label": "新旧与消化筛选" },
+      recentBtn,
+      mkTriageChip(ds.unorganized > 0 ? `待消化 ${ds.unorganized}` : "待消化", state.vaultDigestStatus === "undigested", () => {
         state.vaultDigestStatus = state.vaultDigestStatus === "undigested" ? "" : "undigested";
         void reloadVaultFromStart();
       }),
-      mkSmartChip(ds.analyzed > 0 ? `已拆解 ${ds.analyzed}` : "已拆解", state.vaultAnalyzed, () => {
-        state.vaultAnalyzed = !state.vaultAnalyzed;
+      mkTriageChip("★ 仅标星", state.vaultFavoriteOnly, () => {
+        state.vaultFavoriteOnly = !state.vaultFavoriteOnly;
         void reloadVaultFromStart();
-      }),
-      mkSmartChip("🎙 有口播稿", state.vaultHasTranscript, () => {
+      }, "is-fav"),
+      mkTriageChip(ds.hasTranscript > 0 ? `🎙 有口播 ${ds.hasTranscript}` : "🎙 有口播", state.vaultHasTranscript, () => {
         state.vaultHasTranscript = !state.vaultHasTranscript;
         void reloadVaultFromStart();
       }),
-      mkSmartChip(ds.reused > 0 ? `✓ 已复用 ${ds.reused}` : "✓ 已复用", state.vaultDigestStatus === "reused", () => {
-        state.vaultDigestStatus = state.vaultDigestStatus === "reused" ? "" : "reused";
-        void reloadVaultFromStart();
-      }),
-      mkSmartChip(ds.evergreen > 0 ? `📌 常青 ${ds.evergreen}` : "📌 常青", state.vaultDigestStatus === "evergreen", () => {
-        state.vaultDigestStatus = state.vaultDigestStatus === "evergreen" ? "" : "evergreen";
+      mkTriageChip(ds.analyzed > 0 ? `已拆解 ${ds.analyzed}` : "已拆解", state.vaultAnalyzed, () => {
+        state.vaultAnalyzed = !state.vaultAnalyzed;
         void reloadVaultFromStart();
       })
     );
 
-    const typeChips = el("div", { class: "vr-vault-type-chips", role: "group", "aria-label": "按内容类型筛选" },
-      ...[
-        ["", "全部类型"],
-        ["image", "🖼 图文"],
-        ["video", "▶ 视频"],
-        ["article", "📄 长文"],
-      ].map(([val, lbl]) => el("button", {
-        type: "button",
-        class: "pp-filter-chip" + (state.vaultContentType === val ? " is-active" : ""),
-        onClick: () => {
-          if (state.vaultContentType === val) return;
-          state.vaultContentType = val;
-          void reloadVaultFromStart();
-        },
-      }, lbl))
+    const vaultSortOptions = [
+      { id: "latest", label: "最新收录", title: "按收录/更新时间从新到旧排序" },
+      { id: "published", label: "发布时间", title: "按原帖发布时间从新到旧排序" },
+      { id: "likes", label: "点赞", title: "按点赞数从高到低排序" },
+      { id: "views", label: "阅读", title: "按阅读/播放量从高到低排序" },
+      { id: "heat", label: "热度", title: "按综合热度从高到低排序" },
+    ];
+    const activeVaultSort = state.vaultSort || "latest";
+    const vaultSortGroup = el("div", { class: "vr-ctrl-group is-sort" },
+      el("span", { class: "vr-ctrl-label" }, "排序"),
+      el("div", { class: "vr-seg-group", role: "radiogroup", "aria-label": "爆款库排序" },
+        ...vaultSortOptions.map((opt) => {
+          const isAct = activeVaultSort === opt.id;
+          return el("button", {
+            type: "button",
+            role: "radio",
+            class: "vr-seg-btn" + (isAct ? " is-active" : ""),
+            "aria-checked": String(isAct),
+            title: opt.title,
+            onClick: () => {
+              if (activeVaultSort === opt.id) return;
+              state.vaultSort = opt.id;
+              void reloadVaultFromStart();
+            },
+          }, opt.label);
+        })
+      )
     );
-    vaultSmartBarHost.replaceChildren(smartLeft, typeChips);
+
+    const vaultTypeGroup = el("div", { class: "vr-seg-group", role: "radiogroup", "aria-label": "按内容类型筛选" },
+      ...[
+        ["", "全部"],
+        ["image", "图文"],
+        ["video", "视频"],
+        ["article", "长文"],
+      ].map(([val, lbl]) => {
+        const isAct = (state.vaultContentType || "") === val;
+        return el("button", {
+          type: "button",
+          role: "radio",
+          class: "vr-seg-btn" + (isAct ? " is-active" : ""),
+          "aria-checked": String(isAct),
+          onClick: () => {
+            if ((state.vaultContentType || "") === val) return;
+            state.vaultContentType = val;
+            void reloadVaultFromStart();
+          },
+        }, lbl);
+      })
+    );
+
+    const vaultSecondaryStatus = [];
+    if (ds.reused > 0 || state.vaultDigestStatus === "reused") {
+      vaultSecondaryStatus.push(mkTriageChip(
+        ds.reused > 0 ? `✓ 已复用 ${ds.reused}` : "✓ 已复用",
+        state.vaultDigestStatus === "reused",
+        () => {
+          state.vaultDigestStatus = state.vaultDigestStatus === "reused" ? "" : "reused";
+          void reloadVaultFromStart();
+        }
+      ));
+    }
+    if (ds.evergreen > 0 || state.vaultDigestStatus === "evergreen") {
+      vaultSecondaryStatus.push(mkTriageChip(
+        ds.evergreen > 0 ? `📌 常青 ${ds.evergreen}` : "📌 常青",
+        state.vaultDigestStatus === "evergreen",
+        () => {
+          state.vaultDigestStatus = state.vaultDigestStatus === "evergreen" ? "" : "evergreen";
+          void reloadVaultFromStart();
+        }
+      ));
+    }
+
+    const hasVaultActiveFilter = Boolean(
+      state.vaultOnlyRecent ||
+      state.vaultFavoriteOnly ||
+      state.vaultDigestStatus ||
+      state.vaultContentType ||
+      state.vaultHasTranscript ||
+      state.vaultAnalyzed ||
+      state.vaultFolder ||
+      (state.vaultPlatform && state.vaultPlatform !== "all") ||
+      state.vaultQ.trim()
+    );
+    const vaultHitCount = state.vaultOnlyRecent
+      ? visibleVaultItems.length
+      : (state.vaultFilteredTotal || visibleVaultItems.length);
+    const vaultResetChip = hasVaultActiveFilter
+      ? el("button", {
+          type: "button",
+          class: "vr-active-reset-chip",
+          title: "清空爆款库所有筛选与搜索条件",
+          onClick: () => {
+            state.vaultPlatform = "all";
+            state.vaultOnlyRecent = false;
+            state.vaultFavoriteOnly = false;
+            state.vaultDigestStatus = "";
+            state.vaultContentType = "";
+            state.vaultHasTranscript = false;
+            state.vaultAnalyzed = false;
+            state.vaultFolder = "";
+            state.vaultQ = "";
+            if (!vaultComposing) vaultSearch.value = "";
+            void reloadVaultFromStart();
+          },
+        },
+          el("span", { class: "vr-active-hit-cnt" }, `命中 ${vaultHitCount} 条`),
+          el("span", { class: "vr-active-reset-x" }, "· × 重置")
+        )
+      : null;
+
+    const vaultDock = el("div", { class: "vr-filter-dock" },
+      el("div", { class: "vr-filter-subrow" },
+        vaultFreshTriageGroup,
+        vaultSortGroup
+      ),
+      el("div", { class: "vr-filter-subrow" },
+        el("div", { class: "vr-ctrl-group" },
+          vaultTypeGroup,
+          vaultSecondaryStatus.length ? el("span", { class: "vr-bar-sep", "aria-hidden": "true" }) : null,
+          ...vaultSecondaryStatus
+        ),
+        vaultResetChip
+      )
+    );
+    vaultSmartBarHost.replaceChildren(vaultDock);
 
     if (state.vaultFolders && state.vaultFolders.length > 0) {
       vaultFolderBarHost.hidden = false;
@@ -8023,8 +8468,7 @@ export async function renderViral(root, ctx) {
           class: "pp-filter-chip" + (!state.vaultFolder ? " is-active" : ""),
           onClick: async () => {
             state.vaultFolder = "";
-            await loadVault(false);
-            renderBody();
+            await reloadVaultFromStart();
           },
         }, "全部专题"),
         ...state.vaultFolders.map((f) => el("button", {
@@ -8032,17 +8476,16 @@ export async function renderViral(root, ctx) {
           class: "pp-filter-chip" + (state.vaultFolder === f ? " is-active" : ""),
           onClick: async () => {
             state.vaultFolder = state.vaultFolder === f ? "" : f;
-            await loadVault(false);
-            renderBody();
+            await reloadVaultFromStart();
           },
         }, `📁 ${f} ${state.vaultFolderCounts?.[f] || ""}`)),
-        ...(state.vaultFolder && state.vaultItems.length >= 2
+        ...(state.vaultFolder && visibleVaultItems.length >= 2
           ? [el("button", {
               type: "button",
               class: "btn btn-sm btn-primary",
               style: { marginLeft: "auto" },
               onClick: () => openVaultSynthesizeModal({
-                items: state.vaultItems.slice(0, 12),
+                items: visibleVaultItems.slice(0, 12),
                 onSendToEditor: (seed) => {
                   state.pendingEditorSeedPrompt = seed;
                   switchTab("editor");
@@ -8054,7 +8497,7 @@ export async function renderViral(root, ctx) {
                   renderBody();
                 },
               }),
-            }, `🧪 融合本专题 (${Math.min(12, state.vaultItems.length)} 条)`)]
+            }, `🧪 融合本专题 (${Math.min(12, visibleVaultItems.length)} 条)`)]
           : [])
       );
     } else {
@@ -8075,7 +8518,7 @@ export async function renderViral(root, ctx) {
         try { localStorage.setItem("handraw:viral:resurfaceCollapsed", state.resurfaceCollapsed ? "1" : "0"); } catch {}
         renderBody();
       },
-      onOpenItem: (it) => void openVaultDetailModal(it, { items: state.vaultItems, index: Math.max(0, state.vaultItems.findIndex((x) => x.id === it.id)) }),
+      onOpenItem: (it) => void openVaultDetailModal(it, { items: visibleVaultItems, index: Math.max(0, visibleVaultItems.findIndex((x) => x.id === it.id)) }),
       onSendToEditor: (it) => {
         state.pendingEditorSeedPrompt = `旧藏唤醒二创：《${it.title || ""}》\n${it.reuseSummary || it.summary || ""}`.trim();
         switchTab("editor");
@@ -8093,15 +8536,36 @@ export async function renderViral(root, ctx) {
     });
     if (resurfaceStrip) bodyEl.appendChild(resurfaceStrip);
 
-    if (!state.vaultItems.length) {
+    if (!visibleVaultItems.length) {
       bodyEl.append(
         el("div", { class: "vr-empty card" },
           el("div", { style: { fontSize: "28px", lineHeight: 1 } }, "🔥"),
           el("strong", { style: { fontSize: "15.5px" } }, state.vaultTotal === 0 ? "还没有收藏的爆款素材" : "当前筛选条件下没有匹配记录"),
           el("p", { class: "muted", style: { maxWidth: "480px", textAlign: "center", lineHeight: "1.65", margin: "4px 0 10px" } },
-            "可以从「对标雷达」一键收藏高倍率黑马作品，或在浏览小红书/抖音/B站/X/YouTube 时点击「手绘风灵感捕手」永久沉淀到本地爆款库。"
+            state.vaultOnlyRecent && state.vaultTotal > 0
+              ? "近 3 天暂无新收录的爆款素材，可以点击「× 重置」查看全部收藏，或去对标雷达挑选新素材。"
+              : "可以从「对标雷达」一键收藏高倍率黑马作品，或在浏览小红书/抖音/B站/X/YouTube 时点击「手绘风灵感捕手」永久沉淀到本地爆款库。"
           ),
           el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", justifyContent: "center" } },
+            hasVaultActiveFilter
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  onClick: () => {
+                    state.vaultPlatform = "all";
+                    state.vaultOnlyRecent = false;
+                    state.vaultFavoriteOnly = false;
+                    state.vaultDigestStatus = "";
+                    state.vaultContentType = "";
+                    state.vaultHasTranscript = false;
+                    state.vaultAnalyzed = false;
+                    state.vaultFolder = "";
+                    state.vaultQ = "";
+                    if (!vaultComposing) vaultSearch.value = "";
+                    void reloadVaultFromStart();
+                  },
+                }, "× 重置筛选")
+              : null,
             el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => switchTab("radar") }, "去对标雷达逛逛"),
             el("button", { type: "button", class: "btn btn-sm", onClick: () => openManualAddModal("link") }, "＋ 爆款收录")
           )
@@ -8111,8 +8575,15 @@ export async function renderViral(root, ctx) {
     }
 
     if (state.viewMode === "list") {
-      const listWrap = el("div", { class: "vr-list-wrap" },
-        ...state.vaultItems.map((it, idx) => renderVaultListRow(it, idx))
+      const listWrap = el("div", { class: "vr-list-wrap" });
+      appendBucketedListNodes(
+        listWrap,
+        visibleVaultItems,
+        visibleVaultItems,
+        0,
+        getVaultPrimaryDateIso,
+        renderVaultListRow,
+        isVaultTimeSorted()
       );
       currentVaultListEl = listWrap;
       bodyEl.appendChild(listWrap);
@@ -8128,7 +8599,7 @@ export async function renderViral(root, ctx) {
       return;
     }
 
-    const grid = masonry({ class: "vr-masonry-grid" }, ...state.vaultItems.map((it, idx) => renderVaultCard(it, idx)));
+    const grid = masonry({ class: "vr-masonry-grid" }, ...visibleVaultItems.map((it, idx) => renderVaultCard(it, idx)));
     currentMasonryGrid = grid;
     bodyEl.appendChild(grid);
     const sentinel = el("div", { class: "vr-waterfall-sentinel muted" });
@@ -8160,6 +8631,15 @@ export async function renderViral(root, ctx) {
     const topCommentCount = Array.isArray(it.topComments) ? it.topComments.length : 0;
     const hookTeaser = String(it.analysis?.hookFormula || it.reuseSummary || "").trim();
     const metrics = renderMetricChips(it.metrics, { maxChips: 5, compact: true });
+    const vaultDateIso = getVaultPrimaryDateIso(it);
+    const isDone = it.digestStatus === "reused" || it.digestStatus === "archived" || (Array.isArray(it.usedInRefs) && it.usedInRefs.length > 0);
+    const fresh = classifyItemFreshness(vaultDateIso, { isDone });
+    const freshCls = fresh.tier === "fresh"
+      ? " is-fresh-new"
+      : (fresh.tier === "old" ? (isDone ? " is-read-dim is-seen-old" : " is-seen-old") : "");
+    const timeTitle = state.vaultSort === "published"
+      ? (vaultDateIso ? `发布时间：${fmtDateShort(vaultDateIso)}` : "")
+      : (vaultDateIso ? `收录时间：${fmtDateShort(vaultDateIso)}` : "");
 
     const favStar = el("button", {
       type: "button",
@@ -8178,14 +8658,15 @@ export async function renderViral(root, ctx) {
     }, it.favorite ? "★" : "☆");
 
     const row = el("article", {
-      class: "vr-list-row" + (inBatch ? " is-batch-mode" : "") + (isBatchSelected ? " is-batch-selected is-selected" : ""),
+      class: "vr-list-row" + freshCls + (inBatch ? " is-batch-mode" : "") + (isBatchSelected ? " is-batch-selected is-selected" : ""),
       dataset: { vaultItemId: it.id },
       onClick: () => {
         if (state.vaultBatchMode) {
           toggleVaultBatchSelectionInPlace(it, row);
           return;
         }
-        void openVaultDetailModal(it, { items: state.vaultItems, index: state.vaultItems.indexOf(it) });
+        const vis = getVisibleVaultItems();
+        void openVaultDetailModal(it, { items: vis, index: Math.max(0, vis.indexOf(it)) });
       },
     },
       inBatch
@@ -8198,6 +8679,9 @@ export async function renderViral(root, ctx) {
       ),
       el("div", { class: "vr-list-main" },
         el("div", { class: "vr-list-title-line" },
+          fresh.tier === "fresh"
+            ? el("span", { class: "vr-fresh-badge is-today", title: fresh.isToday ? "今日新收" : "24小时内新收" }, fresh.isToday ? "今日" : "新收")
+            : (isDone ? el("span", { class: "vr-seen-pill" }, it.digestStatus === "archived" ? "已归档" : "已复用") : null),
           el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static", flexShrink: 0 } }, pInfo.short),
           el("h3", { class: "vr-list-title" }, it.title || "未命名爆款"),
           (it.analysis?.hookFormula || it.analysis?.whyItWorked) ? el("span", { class: "vr-analyzed-pill" }, "已拆解") : null,
@@ -8208,6 +8692,12 @@ export async function renderViral(root, ctx) {
         el("div", { class: "vr-list-sub-line" },
           it.authorName ? el("span", { class: "vr-list-author" }, `@${it.authorName}`) : null,
           Number(it.metrics?.followers || 0) > 0 ? el("span", { class: "muted" }, `粉 ${fmtCount(it.metrics.followers)}`) : null,
+          fresh.relativeTime
+            ? el("span", {
+                class: "vr-time-badge" + (fresh.tier === "fresh" ? " is-fresh" : (fresh.tier === "old" ? " is-old" : "")),
+                title: timeTitle || undefined,
+              }, fresh.relativeTime)
+            : null,
           hookTeaser ? el("span", { class: "vr-hook-inline", title: hookTeaser }, `🪝 ${hookTeaser.slice(0, 72)}`) : null,
           ...(Array.isArray(it.tags) ? it.tags.slice(0, 3).map((t) => el("span", { class: "vr-mini-hash" }, `#${t}`)) : [])
         )
@@ -8224,7 +8714,7 @@ export async function renderViral(root, ctx) {
   }
 
   function renderVaultSplitView(host) {
-    const items = state.vaultItems;
+    const items = getVisibleVaultItems();
     if (!items.length) return;
     let activeIdx = Math.max(0, items.findIndex((x) => x.id === state.vaultSplitActiveId));
     state.vaultSplitActiveId = items[activeIdx]?.id || "";
@@ -8366,21 +8856,47 @@ export async function renderViral(root, ctx) {
       if (scrollIntoView) listNodes[activeIdx]?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
     };
 
+    const useVaultSplitBuckets = isVaultTimeSorted();
+    const splitNowMs = Date.now();
+    const splitBucketCounts = { today: 0, yesterday: 0, week: 0, earlier: 0 };
+    if (useVaultSplitBuckets) {
+      for (const it of items) {
+        const bk = classifyItemFreshness(getVaultPrimaryDateIso(it), { nowMs: splitNowMs }).bucket;
+        splitBucketCounts[bk] = (splitBucketCounts[bk] || 0) + 1;
+      }
+    }
+    let lastSplitBucket = "";
     items.forEach((it, idx) => {
       const pInfo = platformInfo(it.platform);
       const imgSrc = it.coverPath ? localImg(it.coverPath, 520) : (it.coverUrl ? viralCoverImg(it.coverUrl, 520) : "");
       const hasTr = Boolean((it.transcript?.rawText || "").trim());
+      const isDone = it.digestStatus === "reused" || it.digestStatus === "archived" || (Array.isArray(it.usedInRefs) && it.usedInRefs.length > 0);
+      const fresh = classifyItemFreshness(getVaultPrimaryDateIso(it), { isDone, nowMs: splitNowMs });
+      if (useVaultSplitBuckets && fresh.bucket !== lastSplitBucket) {
+        listPane.appendChild(renderTimeBucketDivider(fresh.bucket, splitBucketCounts[fresh.bucket] || 1));
+        lastSplitBucket = fresh.bucket;
+      }
+      const freshCls = fresh.tier === "fresh"
+        ? " is-fresh-new"
+        : (fresh.tier === "old" ? (isDone ? " is-read-dim is-seen-old" : " is-seen-old") : "");
       const btn = el("button", {
         type: "button",
-        class: "vr-split-item" + (idx === activeIdx ? " is-active" : ""),
+        class: "vr-split-item" + (idx === activeIdx ? " is-active" : "") + freshCls,
+        dataset: { vaultItemId: it.id },
         onClick: () => selectIndex(idx, false),
       },
         imgSrc ? el("img", { class: "vr-split-item-thumb", src: imgSrc, alt: "", loading: "lazy", "data-local-fallback": "1", onError: (ev) => { ev.currentTarget.style.display = "none"; } }) : null,
         el("div", { class: "vr-split-item-body" },
           el("div", { class: "vr-split-item-title" }, it.title || "未命名爆款"),
           el("div", { class: "vr-split-item-meta" },
+            fresh.tier === "fresh"
+              ? el("span", { class: "vr-fresh-badge is-today" }, fresh.isToday ? "今日" : "新收")
+              : (isDone ? el("span", { class: "vr-seen-pill" }, it.digestStatus === "archived" ? "已归档" : "已复用") : null),
             el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
             it.authorName ? el("span", { class: "vr-split-item-author" }, `@${it.authorName}`) : null,
+            fresh.relativeTime
+              ? el("span", { class: "vr-time-badge" + (fresh.tier === "fresh" ? " is-fresh" : (fresh.tier === "old" ? " is-old" : "")) }, fresh.relativeTime)
+              : null,
             it.favorite ? el("span", { class: "vr-star-inline" }, "★") : null,
             hasTr ? el("span", { class: "vr-signal-pill" }, "🎙") : null,
             (it.analysis?.hookFormula || it.analysis?.whyItWorked) ? el("span", { class: "vr-analyzed-pill" }, "拆") : null
@@ -8487,6 +9003,12 @@ export async function renderViral(root, ctx) {
     const hasTranscript = Boolean((it.transcript?.rawText || "").trim() || (Array.isArray(it.transcript?.segments) && it.transcript.segments.length > 0));
     const topCommentCount = Array.isArray(it.topComments) ? it.topComments.length : 0;
     const hookTeaser = String(it.analysis?.hookFormula || "").trim();
+    const vaultDateIso = getVaultPrimaryDateIso(it);
+    const isDone = it.digestStatus === "reused" || it.digestStatus === "archived" || (Array.isArray(it.usedInRefs) && it.usedInRefs.length > 0);
+    const fresh = classifyItemFreshness(vaultDateIso, { isDone });
+    const freshCls = fresh.tier === "fresh"
+      ? " is-fresh-new"
+      : (fresh.tier === "old" ? (isDone ? " is-read-dim is-seen-old" : " is-seen-old") : "");
 
     const mediaEl = el("div", {
       class: "vr-wf-media",
@@ -8495,6 +9017,9 @@ export async function renderViral(root, ctx) {
       imgEl || el("div", { class: "vr-text-cover" }, it.title || "未命名爆款"),
       el("div", { class: "vr-wf-badges-tl" },
         el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+        fresh.tier === "fresh"
+          ? el("span", { class: "vr-fresh-badge is-today", title: fresh.isToday ? "今日新收" : "24小时内新收" }, fresh.isToday ? "今日" : "新收")
+          : null,
         hasLocalPersisted
           ? el("span", { class: "vr-full-pill", title: "图文/正文资源已持久化保存到本机爆款库" }, "✓ 已落盘")
           : null,
@@ -8559,15 +9084,16 @@ export async function renderViral(root, ctx) {
     ].filter(Boolean);
 
     const card = el("article", {
-      class: "vr-card vr-wf-card" + (inBatch ? " is-batch-mode" : "") + (isBatchSelected ? " is-batch-selected is-selected" : ""),
+      class: "vr-card vr-wf-card" + freshCls + (inBatch ? " is-batch-mode" : "") + (isBatchSelected ? " is-batch-selected is-selected" : ""),
       dataset: { vaultItemId: it.id },
       onClick: () => {
         if (state.vaultBatchMode) {
           toggleVaultBatchSelectionInPlace(it, card);
           return;
         }
-        const liveIdx = idx >= 0 ? idx : state.vaultItems.indexOf(it);
-        void openVaultDetailModal(it, { items: state.vaultItems, index: Math.max(0, liveIdx) });
+        const vis = getVisibleVaultItems();
+        const liveIdx = vis.indexOf(it);
+        void openVaultDetailModal(it, { items: vis, index: Math.max(0, liveIdx >= 0 ? liveIdx : idx) });
       },
     },
       mediaEl,
@@ -8579,24 +9105,29 @@ export async function renderViral(root, ctx) {
         el("div", { class: "vr-card-meta" },
           it.authorName ? el("span", { class: "vr-author" }, `@${it.authorName}`) : el("span", null, ""),
           (() => {
-            const pub = String(it.publishedAt || "").trim();
-            const cap = String(it.capturedAt || "").trim();
-            if (pub && pub !== cap) {
-              const s = fmtDateShort(pub);
-              return el("span", { class: "muted", style: { fontSize: "11px" }, title: `发布时间：${s}` }, s);
-            }
-            const s = fmtDateShort(cap);
-            return el("span", { class: "muted", style: { fontSize: "11px" }, title: s ? `收录时间：${s}` : undefined }, s ? `收录 ${s}` : "");
+            const fullDate = fmtDateShort(vaultDateIso);
+            const titleStr = state.vaultSort === "published"
+              ? (fullDate ? `发布时间：${fullDate}` : "")
+              : (fullDate ? `收录时间：${fullDate}` : "");
+            const label = fresh.relativeTime || fullDate;
+            return el("div", { class: "vr-card-meta-right" },
+              isDone ? el("span", { class: "vr-seen-pill" }, it.digestStatus === "archived" ? "已归档" : "已复用") : null,
+              label
+                ? el("span", {
+                    class: "vr-time-badge" + (fresh.tier === "fresh" ? " is-fresh" : (fresh.tier === "old" ? " is-old" : "")),
+                    title: titleStr || undefined,
+                  }, label)
+                : null
+            );
           })()
         ),
         metrics.length ? el("div", { class: "vr-metrics-row" }, ...metrics) : null,
         signalPills.length ? el("div", { class: "vr-signal-row" }, ...signalPills) : null,
         hookTeaser ? el("div", { class: "vr-hook-teaser", title: hookTeaser }, `🪝 ${hookTeaser}`) : null,
-        (it.folder || it.structureTag || it.digestStatus === "reused" || it.digestStatus === "evergreen")
+        (it.folder || it.structureTag || it.digestStatus === "evergreen")
           ? el("div", { class: "vr-vault-alchemy-row" },
               it.folder ? el("span", { class: "va-mini-tag" }, `📁 ${it.folder}`) : null,
               it.structureTag ? el("span", { class: "va-mini-tag is-dim" }, it.structureTag) : null,
-              it.digestStatus === "reused" ? el("span", { class: "va-mini-tag is-ok" }, "✓ 已复用") : null,
               it.digestStatus === "evergreen" ? el("span", { class: "va-mini-tag is-warn" }, "📌 常青") : null
             )
           : null,
@@ -8619,7 +9150,8 @@ export async function renderViral(root, ctx) {
             title: `点击打开「口播稿」并跳转到 ${mm}:${ss}`,
             onClick: (e) => {
               e.stopPropagation();
-              void openVaultDetailModal(it, { items: state.vaultItems, index: Math.max(0, state.vaultItems.indexOf(it)), initialTab: "transcript", seekMs: ms });
+              const vis = getVisibleVaultItems();
+              void openVaultDetailModal(it, { items: vis, index: Math.max(0, vis.indexOf(it)), initialTab: "transcript", seekMs: ms });
             },
           }, `🎙 ${mm}:${ss} “${hit.snippet}”`);
         })()

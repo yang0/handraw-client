@@ -181,26 +181,50 @@
   flex-wrap: wrap;
 }
 
-/* ── 2. Shared Cloud Results Toolbar (Ranks / Topic / Archive) ── */
+/* ── 2. Shared Cloud Results Toolbar (Ranks / Topic / Archive, #917 & #920) ── */
 .vr-cloud-results-bar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
   padding: 7px 10px;
   border-radius: 10px;
   background: var(--surface);
   border: 1px solid var(--line);
 }
 
-.vr-cloud-results-left {
+.vr-cloud-bar-row1 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.vr-cloud-bar-primary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.vr-cloud-bar-row2 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+}
+
+.vr-cloud-search-slot {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
   min-width: 0;
-  flex: 1 1 320px;
+  flex: 1 1 200px;
 }
 
 .vr-cloud-results-right {
@@ -211,11 +235,18 @@
   flex-shrink: 0;
 }
 
+.vr-cloud-export-slot {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
 .vr-cloud-filter-input {
-  width: 180px;
-  min-width: 140px;
-  max-width: 240px;
-  height: 29px;
+  width: 220px;
+  min-width: 150px;
+  max-width: 300px;
+  height: 28px;
   padding: 0 9px;
   font-size: 12px;
   border-radius: 8px;
@@ -224,8 +255,196 @@
 .vr-cloud-sort-group {
   display: inline-flex;
   align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.vr-cloud-group-lbl {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  user-select: none;
+}
+
+/* 1-click segmented control (Sort bar & Topic Search upstream sort) */
+.vr-cloud-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+.vr-cloud-seg-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  padding: 3px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.vr-cloud-seg-btn:hover {
+  color: var(--ink);
+}
+
+.vr-cloud-seg-btn.is-active {
+  background: var(--surface);
+  color: var(--accent-text-strong, var(--accent));
+  font-weight: 700;
+  box-shadow: 0 1px 2px rgba(30, 27, 24, 0.1);
+}
+
+.vr-topic-sort-seg {
+  height: 30px;
+}
+
+.vr-cloud-filter-groups {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.vr-cloud-pill-group {
+  display: inline-flex;
+  align-items: center;
   gap: 4px;
   flex-wrap: wrap;
+}
+
+.vr-cloud-filter-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.vr-cloud-filter-pill:hover {
+  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  color: var(--ink);
+}
+
+.vr-cloud-filter-pill.is-fresh-toggle {
+  border-color: #e6b8a8;
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: #fff7f4;
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  color: var(--ink);
+}
+
+.vr-cloud-filter-pill.is-new-toggle {
+  border-color: #e6b8a8;
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+  color: var(--accent-text-strong, var(--accent));
+}
+
+.vr-cloud-filter-pill.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 700;
+}
+
+.vr-cloud-filter-pill.is-active:hover {
+  color: #fff;
+  border-color: var(--accent);
+}
+
+.vr-cloud-mark-seen-btn {
+  appearance: none;
+  border: 1px dashed var(--line);
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  padding: 3px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+
+.vr-cloud-mark-seen-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--ink);
+  background: var(--surface-2);
+}
+
+.vr-cloud-mark-seen-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.vr-cloud-active-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.vr-cloud-active-summary[hidden] {
+  display: none;
+}
+
+.vr-cloud-hit-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: var(--accent-soft);
+  color: var(--accent-text-strong, var(--accent));
+  white-space: nowrap;
+}
+
+.vr-cloud-reset-btn {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+
+.vr-cloud-reset-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .vr-cloud-sep {
@@ -268,6 +487,122 @@
   background: var(--surface);
   color: var(--accent-text-strong, var(--accent));
   box-shadow: 0 1px 2px rgba(30, 27, 24, 0.08);
+}
+
+/* ── 2b. Cloud Freshness & Seen Pills + Scoped Time Dividers (#920) ── */
+.vr-cloud-card-statebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 18px;
+}
+
+.vr-fresh-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: var(--accent);
+  color: #fff;
+  letter-spacing: 0.01em;
+}
+
+.vr-fresh-pill.is-rank-new {
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 1px 3px rgba(196, 68, 43, 0.25);
+}
+
+.vr-fresh-pill.is-today {
+  background: #d95c2b;
+  background: color-mix(in srgb, var(--accent) 88%, #d9822b);
+  color: #fff;
+}
+
+.vr-fresh-pill.is-unseen {
+  background: #fdeae3;
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  color: var(--accent-text-strong, var(--accent));
+  border: 1px solid #efb8a8;
+  border-color: #efb8a8;
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+
+.vr-cloud-seen-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--ink-muted);
+}
+
+.vr-cloud-time-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.vr-cloud-time-badge.is-fresh {
+  color: var(--accent-text-strong, var(--accent));
+  font-weight: 700;
+}
+
+/* Scoped Cloud time-bucket section dividers in list & split views */
+.vr-cloud-time-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 2px 2px;
+  user-select: none;
+}
+
+.vr-cloud-time-divider:first-child {
+  padding-top: 2px;
+}
+
+.vr-cloud-time-divider-label {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.vr-cloud-time-divider.is-today .vr-cloud-time-divider-label {
+  background: var(--accent-soft);
+  border-color: #efb8a8;
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  color: var(--accent-text-strong, var(--accent));
+}
+
+.vr-cloud-time-divider-line {
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--line);
 }
 
 /* ── 3. Unified Masonry Cloud Cards + Cover Clamping + Retry ── */
@@ -587,6 +922,15 @@
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
 }
 
+.vr-cloud-split-item:focus {
+  outline: none;
+}
+
+.vr-cloud-split-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .vr-cloud-split-item.is-active {
   background: var(--accent-soft);
   border-color: var(--accent);
@@ -766,6 +1110,90 @@
   }
 }
 
+/* ── 5b. Unmistakable New vs Seen Contrast Across Grid, List & Split (#920) ── */
+/* Placed after Sections 3-5 so cascade cleanly applies over base card/row/split rules. */
+.vr-cloud-masonry.masonry-grid .vr-rank-card.is-cloud-fresh,
+.vr-cloud-list-row.is-cloud-fresh,
+.vr-cloud-split-item.is-cloud-fresh,
+.vr-hotspot-row.is-cloud-fresh,
+.vr-account-card.is-cloud-fresh {
+  border-left: 3px solid var(--accent);
+}
+
+.vr-cloud-masonry.masonry-grid .vr-rank-card.is-cloud-new-rank,
+.vr-cloud-list-row.is-cloud-new-rank,
+.vr-cloud-split-item.is-cloud-new-rank,
+.vr-hotspot-row.is-cloud-new-rank,
+.vr-account-card.is-cloud-new-rank {
+  border-color: #e6b4a2;
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+  border-left: 3px solid var(--accent);
+}
+
+/* Seen / Old cards & rows: calm receded state so eyes lock onto NEW content instantly */
+.vr-cloud-masonry.masonry-grid .vr-rank-card.is-cloud-seen,
+.vr-cloud-list-row.is-cloud-seen,
+.vr-cloud-split-item.is-cloud-seen,
+.vr-hotspot-row.is-cloud-seen,
+.vr-account-card.is-cloud-seen {
+  background: var(--surface-2);
+  background: color-mix(in srgb, var(--surface-2) 72%, var(--paper));
+  border-left: 1px solid var(--line);
+  opacity: 0.72;
+  transition: opacity 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.vr-cloud-masonry.masonry-grid .vr-rank-card.is-cloud-seen .vr-rank-card-title,
+.vr-cloud-list-row.is-cloud-seen .vr-cloud-list-title,
+.vr-cloud-split-item.is-cloud-seen .vr-cloud-split-item-title,
+.vr-hotspot-row.is-cloud-seen .vr-hotspot-title,
+.vr-account-card.is-cloud-seen .vr-account-name {
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.vr-cloud-masonry.masonry-grid .vr-rank-card.is-cloud-seen .vr-rank-card-img,
+.vr-cloud-list-row.is-cloud-seen .vr-cloud-list-thumb,
+.vr-cloud-split-item.is-cloud-seen .vr-cloud-split-thumb {
+  filter: saturate(0.7);
+  transition: filter 0.16s ease;
+}
+
+/* Hover / active smoothly restores 100% clarity */
+.vr-cloud-masonry.masonry-grid .vr-rank-card.is-cloud-seen:hover,
+.vr-cloud-masonry.masonry-grid .vr-rank-card.is-cloud-seen:focus-within,
+.vr-cloud-list-row.is-cloud-seen:hover,
+.vr-cloud-list-row.is-cloud-seen:focus-within,
+.vr-cloud-split-item.is-cloud-seen:hover,
+.vr-cloud-split-item.is-cloud-seen.is-active,
+.vr-hotspot-row.is-cloud-seen:hover,
+.vr-account-card.is-cloud-seen:hover {
+  opacity: 1;
+  background: var(--surface);
+}
+
+.vr-cloud-split-item.is-cloud-seen.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.vr-cloud-masonry.masonry-grid .vr-rank-card.is-cloud-seen:hover .vr-rank-card-title,
+.vr-cloud-masonry.masonry-grid .vr-rank-card.is-cloud-seen:focus-within .vr-rank-card-title,
+.vr-cloud-list-row.is-cloud-seen:hover .vr-cloud-list-title,
+.vr-cloud-split-item.is-cloud-seen:hover .vr-cloud-split-item-title,
+.vr-cloud-split-item.is-cloud-seen.is-active .vr-cloud-split-item-title,
+.vr-hotspot-row.is-cloud-seen:hover .vr-hotspot-title,
+.vr-account-card.is-cloud-seen:hover .vr-account-name {
+  color: var(--ink);
+}
+
+.vr-cloud-masonry.masonry-grid .vr-rank-card.is-cloud-seen:hover .vr-rank-card-img,
+.vr-cloud-list-row.is-cloud-seen:hover .vr-cloud-list-thumb,
+.vr-cloud-split-item.is-cloud-seen:hover .vr-cloud-split-thumb,
+.vr-cloud-split-item.is-cloud-seen.is-active .vr-cloud-split-thumb {
+  filter: none;
+}
+
 /* ── 6. Billing Snapshot Replay Upgraded Rows ── */
 .vr-snap-row {
   display: flex;
@@ -892,6 +1320,18 @@
   :root:not([data-color-scheme="light"]) .va-metrics-grid {
     background: var(--surface-2);
   }
+  :root:not([data-color-scheme="light"]) .vr-cloud-filter-pill.is-fresh-toggle {
+    background: #2c2320;
+    background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+    border-color: #5c3a30;
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  }
+  :root:not([data-color-scheme="light"]) .vr-fresh-pill.is-unseen {
+    background: #33231f;
+    background: color-mix(in srgb, var(--accent) 24%, var(--surface));
+    border-color: #6b3d30;
+    border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+  }
 }
 
 :root[data-color-scheme="dark"] .va-card,
@@ -904,11 +1344,37 @@
   background: var(--surface-2);
 }
 
+:root[data-color-scheme="dark"] .vr-cloud-filter-pill.is-fresh-toggle {
+  background: #2c2320;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  border-color: #5c3a30;
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+
+:root[data-color-scheme="dark"] .vr-fresh-pill.is-unseen {
+  background: #33231f;
+  background: color-mix(in srgb, var(--accent) 24%, var(--surface));
+  border-color: #6b3d30;
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+}
+
 @media (prefers-reduced-motion: reduce) {
   .vr-rank-plat-btn,
   .vr-rank-board-pill,
+  .vr-cloud-seg-btn,
+  .vr-cloud-filter-pill,
+  .vr-cloud-mark-seen-btn,
+  .vr-cloud-reset-btn,
   .vr-cloud-list-row,
   .vr-cloud-split-item,
+  .vr-cloud-masonry.masonry-grid .vr-rank-card.is-cloud-seen,
+  .vr-cloud-masonry.masonry-grid .vr-rank-card.is-cloud-seen .vr-rank-card-img,
+  .vr-cloud-list-row.is-cloud-seen,
+  .vr-cloud-list-row.is-cloud-seen .vr-cloud-list-thumb,
+  .vr-cloud-split-item.is-cloud-seen,
+  .vr-cloud-split-item.is-cloud-seen .vr-cloud-split-thumb,
+  .vr-hotspot-row.is-cloud-seen,
+  .vr-account-card.is-cloud-seen,
   .vr-snap-row,
   .va-learn-add-btn {
     transition: none;

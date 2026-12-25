@@ -26626,16 +26626,6 @@ body.is-row-resizing * {
 }
 
 /* ==================== Issue #861: Radar Growth / Briefing / Comment 4-Quadrant / Transcript Search ==================== */
-.vr-radar-sort-select {
-  height: 28px;
-  padding: 0 8px;
-  border-radius: 8px;
-  border: 1px solid var(--line, #dfd0bb);
-  background: var(--surface, #fffaf2);
-  color: var(--ink, #2d241c);
-  font-size: 12px;
-  cursor: pointer;
-}
 .pp-filter-chip.is-rise.is-active {
   background: #e9f6ef;
   border-color: #5ca97d;

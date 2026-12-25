@@ -20,6 +20,139 @@ export function isTypingOrImeEvent(e) {
   return false;
 }
 
+export const FRESHNESS_BUCKET_LABELS = {
+  today: "今天",
+  yesterday: "昨天",
+  week: "近 7 天",
+  earlier: "更早",
+};
+
+/**
+ * Unified New vs Old Freshness & Time-Bucket Classifier (#920).
+ * Computes:
+ * - tier: "fresh" (unread OR <=24h / today when not read/done), "recent" (<=3 days), "old" (>3 days or read/reused/archived)
+ * - bucket: "today" | "yesterday" | "week" | "earlier"
+ * - bucketLabel: "今天" | "昨天" | "近 7 天" | "更早"
+ * - relativeTime: crisp Chinese timestamp ("刚刚", "12分钟前", "2小时前", "今天 18:20", "昨天 14:05", "3天前", "12-18")
+ */
+export function classifyItemFreshness(dateIso, { isRead, isDone = false, nowMs = Date.now() } = {}) {
+  const hasReadFlag = typeof isRead === "boolean";
+  const unread = hasReadFlag && !isRead;
+  const read = hasReadFlag && isRead;
+  const done = Boolean(isDone);
+
+  const parsed = dateIso ? new Date(dateIso) : null;
+  const valid = Boolean(parsed && !Number.isNaN(parsed.getTime()));
+  if (!valid) {
+    const tier = unread ? "fresh" : ((read || done) ? "old" : "recent");
+    return {
+      tier,
+      bucket: "earlier",
+      bucketLabel: FRESHNESS_BUCKET_LABELS.earlier,
+      relativeTime: "",
+      isToday: false,
+      isWithin24h: false,
+      isRecentTime: false,
+      isWithin3d: false,
+      isUnread: unread,
+      isRead: read,
+      isDone: done,
+      ageMs: Infinity,
+    };
+  }
+
+  const now = new Date(nowMs);
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - 86400000;
+  const startOfWeek = startOfToday - 6 * 86400000;
+  const ts = parsed.getTime();
+  const diffMs = nowMs - ts;
+  const clampedDiffSec = Math.max(0, Math.floor(diffMs / 1000));
+
+  const isToday = ts >= startOfToday;
+  const isYesterday = !isToday && ts >= startOfYesterday;
+  const isWithin24h = diffMs <= 24 * 3600 * 1000;
+  const isRecentTime = isToday || isYesterday || diffMs <= 48 * 3600 * 1000;
+  const isWithin3d = diffMs <= 3 * 24 * 3600 * 1000;
+
+  let bucket = "earlier";
+  if (isToday) bucket = "today";
+  else if (isYesterday) bucket = "yesterday";
+  else if (ts >= startOfWeek) bucket = "week";
+
+  const hh = String(parsed.getHours()).padStart(2, "0");
+  const mm = String(parsed.getMinutes()).padStart(2, "0");
+  const mo = String(parsed.getMonth() + 1).padStart(2, "0");
+  const dd = String(parsed.getDate()).padStart(2, "0");
+
+  let relativeTime = "";
+  if (clampedDiffSec < 60) {
+    relativeTime = "刚刚";
+  } else if (clampedDiffSec < 3600) {
+    relativeTime = `${Math.floor(clampedDiffSec / 60)}分钟前`;
+  } else if (clampedDiffSec < 6 * 3600) {
+    relativeTime = `${Math.floor(clampedDiffSec / 3600)}小时前`;
+  } else if (isToday) {
+    relativeTime = `今天 ${hh}:${mm}`;
+  } else if (isYesterday) {
+    relativeTime = `昨天 ${hh}:${mm}`;
+  } else if (clampedDiffSec < 7 * 86400) {
+    relativeTime = `${Math.max(2, Math.floor(clampedDiffSec / 86400))}天前`;
+  } else if (parsed.getFullYear() === now.getFullYear()) {
+    relativeTime = `${mo}-${dd}`;
+  } else {
+    relativeTime = `${parsed.getFullYear()}-${mo}-${dd}`;
+  }
+
+  let tier = "old";
+  if (unread) {
+    tier = "fresh";
+  } else if (read || done) {
+    tier = "old";
+  } else if (isToday || isWithin24h) {
+    tier = "fresh";
+  } else if (isWithin3d) {
+    tier = "recent";
+  } else {
+    tier = "old";
+  }
+
+  return {
+    tier,
+    bucket,
+    bucketLabel: FRESHNESS_BUCKET_LABELS[bucket],
+    relativeTime,
+    isToday,
+    isWithin24h,
+    isRecentTime,
+    isWithin3d,
+    isUnread: unread,
+    isRead: read,
+    isDone: done,
+    ageMs: diffMs,
+  };
+}
+
+/**
+ * Lightweight time-bucket section divider for List & Split views (#920).
+ */
+export function renderTimeBucketDivider(bucketKey, count = 0) {
+  const key = FRESHNESS_BUCKET_LABELS[bucketKey] ? bucketKey : "earlier";
+  const label = FRESHNESS_BUCKET_LABELS[key];
+  return el("div", {
+    class: `vr-time-divider is-${key}`,
+    role: "separator",
+    dataset: { timeBucket: key },
+  },
+    el("span", { class: "vr-time-divider-pill" },
+      key === "today" ? el("span", { class: "vr-time-divider-dot", "aria-hidden": "true" }) : null,
+      el("span", { class: "vr-time-divider-label" }, label),
+      el("span", { class: "vr-time-divider-cnt", dataset: { bucketCount: key } }, `${count} 条`)
+    ),
+    el("span", { class: "vr-time-divider-line", "aria-hidden": "true" })
+  );
+}
+
 export function fmtCompactNum(n) {
   const v = Number(n || 0);
   if (!Number.isFinite(v) || v <= 0) return "";
