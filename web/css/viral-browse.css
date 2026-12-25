@@ -1,0 +1,914 @@
+/* ==================== VIRAL CLOUD & ACCOUNTS BROWSE WORKBENCH (#917) ==================== */
+/* Loaded right after /css/app.css. WebKit 15 safe: every color-mix() has an immediate preceding solid fallback. */
+
+/* ── 1. Compact 2-Step Hot Ranks Selector (reclaims above-the-fold to y <= 260px) ── */
+.vr-rank-compact-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.vr-rank-row1 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vr-rank-row1-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.vr-rank-plat-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+.vr-rank-plat-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.vr-rank-plat-btn:hover {
+  color: var(--ink);
+}
+
+.vr-rank-plat-btn.is-active {
+  background: var(--surface);
+  color: var(--accent-text-strong, var(--accent));
+  box-shadow: 0 1px 3px rgba(30, 27, 24, 0.08);
+}
+
+.vr-rank-board-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.vr-rank-board-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.vr-rank-board-pill:hover {
+  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  color: var(--ink);
+}
+
+.vr-rank-board-pill.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-text-strong, var(--accent));
+  font-weight: 700;
+}
+
+.vr-rank-row1-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+/* Row 2: Single-line horizontally scrollable / collapsible category strip */
+.vr-rank-cat-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-top: 2px;
+  border-top: 1px solid var(--line);
+}
+
+.vr-rank-cat-rail {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  flex-wrap: nowrap;
+  scrollbar-width: thin;
+  padding: 2px 0;
+}
+
+.vr-rank-cat-rail.is-expanded {
+  flex-wrap: wrap;
+  overflow-x: visible;
+}
+
+.vr-rank-cat-rail .vr-sample-chip {
+  flex-shrink: 0;
+}
+
+.vr-rank-cat-toggle {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  padding: 3px 8px;
+  white-space: nowrap;
+}
+
+/* Compact inline status strip for Hot Ranks */
+.vr-rank-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 11px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.vr-rank-status-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.vr-rank-status-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+/* ── 2. Shared Cloud Results Toolbar (Ranks / Topic / Archive) ── */
+.vr-cloud-results-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.vr-cloud-results-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.vr-cloud-results-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.vr-cloud-filter-input {
+  width: 180px;
+  min-width: 140px;
+  max-width: 240px;
+  height: 29px;
+  padding: 0 9px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+.vr-cloud-sort-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.vr-cloud-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--line);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.vr-cloud-view-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+
+.vr-cloud-view-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.vr-cloud-view-btn:hover {
+  color: var(--ink);
+}
+
+.vr-cloud-view-btn.is-active {
+  background: var(--surface);
+  color: var(--accent-text-strong, var(--accent));
+  box-shadow: 0 1px 2px rgba(30, 27, 24, 0.08);
+}
+
+/* ── 3. Unified Masonry Cloud Cards + Cover Clamping + Retry ── */
+.vr-cloud-masonry {
+  width: 100%;
+  min-height: 80px;
+}
+
+.vr-cloud-masonry.masonry-grid .vr-rank-card {
+  width: 100%;
+  cursor: pointer;
+}
+
+.vr-cloud-masonry.masonry-grid .vr-rank-card:hover {
+  transform: none;
+  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+  box-shadow: 0 6px 18px rgba(30, 27, 24, 0.09);
+}
+
+.vr-cloud-masonry.masonry-grid .vr-rank-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Platform default aspect-ratios & clamped portrait height to eliminate CLS and keep title+metrics above the fold */
+.vr-rank-card-media.is-ratio-wide {
+  aspect-ratio: 16 / 9;
+  max-height: 220px;
+}
+
+.vr-rank-card-media.is-ratio-portrait {
+  aspect-ratio: 4 / 5;
+  max-height: 280px;
+}
+
+.vr-rank-card-media.is-ratio-std {
+  aspect-ratio: 4 / 3;
+  max-height: 240px;
+}
+
+.vr-rank-card-media.is-textcover {
+  aspect-ratio: 16 / 10;
+  max-height: 220px;
+}
+
+.vr-cloud-masonry .vr-rank-card-tags {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: calc(100% - 54px);
+}
+
+.vr-cloud-masonry .vr-rank-card-author {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.vr-cloud-masonry .vr-rank-card-author > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-card-size="1x"] .vr-rank-card-media.is-ratio-portrait {
+  max-height: 190px;
+}
+[data-card-size="1x"] .vr-rank-card-media.is-ratio-wide,
+[data-card-size="1x"] .vr-rank-card-media.is-ratio-std {
+  max-height: 145px;
+}
+[data-card-size="1x"] .vr-rank-card-body {
+  padding: 8px 9px;
+  gap: 5px;
+}
+[data-card-size="1x"] .vr-rank-card-title {
+  font-size: 12px;
+  min-height: 0;
+}
+[data-card-size="1x"] .vr-rank-metric {
+  font-size: 10.5px;
+  padding: 1px 5px;
+}
+
+[data-card-size="3x"] .vr-rank-card-media.is-ratio-portrait {
+  max-height: 330px;
+}
+[data-card-size="4x"] .vr-rank-card-media.is-ratio-portrait {
+  max-height: 380px;
+}
+
+.vr-cloud-masonry .vr-rank-card-img {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  object-fit: cover;
+  display: block;
+}
+
+.vr-rank-card-title {
+  min-height: 0;
+}
+
+.vr-rank-card-textcover {
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vr-cover-retry-btn {
+  appearance: none;
+  margin-top: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  z-index: 3;
+}
+
+.vr-cover-retry-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.vr-rank-metric.is-outlier {
+  background: var(--accent-soft);
+  color: var(--accent-text-strong, var(--accent));
+  font-weight: 700;
+}
+
+/* ── 4. Compact List View (list) ── */
+.vr-cloud-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vr-cloud-list-head {
+  display: grid;
+  grid-template-columns: 38px 56px minmax(200px, 1.8fr) minmax(110px, 0.75fr) repeat(5, 64px) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.vr-cloud-list-head .is-num {
+  text-align: right;
+}
+
+.vr-cloud-list-row {
+  display: grid;
+  grid-template-columns: 38px 56px minmax(200px, 1.8fr) minmax(110px, 0.75fr) repeat(5, 64px) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.vr-cloud-list-row:hover {
+  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: var(--paper);
+}
+
+.vr-cloud-list-row.is-top3 {
+  border-color: #d6b685;
+  border-color: color-mix(in srgb, #c68b24 38%, var(--line));
+}
+
+.vr-cloud-list-thumb {
+  width: 56px;
+  height: 42px;
+  border-radius: 7px;
+  object-fit: cover;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  display: block;
+}
+
+.vr-cloud-list-thumb-fb {
+  width: 56px;
+  height: 42px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.vr-cloud-list-titlebox {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.vr-cloud-list-title {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.38;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.vr-cloud-list-badges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.vr-cloud-list-author {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.vr-cloud-list-author strong {
+  color: var(--ink);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vr-cloud-list-num {
+  text-align: right;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.vr-cloud-list-num.is-muted {
+  color: var(--ink-muted);
+  opacity: 0.6;
+}
+
+.vr-cloud-list-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  justify-content: flex-end;
+}
+
+@media (max-width: 1120px) {
+  .vr-cloud-list-head {
+    display: none;
+  }
+  .vr-cloud-list-row {
+    grid-template-columns: 36px 52px minmax(0, 1fr) auto;
+    row-gap: 6px;
+  }
+  .vr-cloud-list-author,
+  .vr-cloud-list-num {
+    display: none;
+  }
+}
+
+/* ── 5. Split-Pane Quick Reader (split) ── */
+.vr-cloud-split {
+  display: grid;
+  grid-template-columns: minmax(300px, 370px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.vr-cloud-split-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: calc(100vh - 260px);
+  min-height: 420px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.vr-cloud-split-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.vr-cloud-split-item:hover {
+  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+
+.vr-cloud-split-item.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.vr-cloud-split-thumb {
+  width: 58px;
+  height: 58px;
+  border-radius: 8px;
+  object-fit: cover;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+.vr-cloud-split-thumb-fb {
+  width: 58px;
+  height: 58px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.vr-cloud-split-item-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vr-cloud-split-item-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.vr-cloud-split-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.vr-cloud-split-reader {
+  position: sticky;
+  top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  max-height: calc(100vh - 260px);
+  min-height: 420px;
+  overflow-y: auto;
+}
+
+.vr-cloud-split-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.vr-cloud-split-cover-wrap {
+  position: relative;
+  border-radius: 11px;
+  overflow: hidden;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-height: 360px;
+}
+
+.vr-cloud-split-cover {
+  max-width: 100%;
+  max-height: 360px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  display: block;
+}
+
+.vr-cloud-split-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 750;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.vr-cloud-split-summary {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--ink-muted);
+  white-space: pre-wrap;
+}
+
+.vr-cloud-split-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(105px, 1fr));
+  gap: 8px;
+}
+
+.vr-cloud-split-metric-box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+
+.vr-cloud-split-metric-box span {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.vr-cloud-split-metric-box strong {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.vr-cloud-split-metric-box.is-highlight {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+}
+
+.vr-cloud-split-metric-box.is-highlight strong {
+  color: var(--accent-text-strong, var(--accent));
+}
+
+.vr-cloud-split-acts {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+@media (max-width: 960px) {
+  .vr-cloud-split {
+    grid-template-columns: 1fr;
+  }
+  .vr-cloud-split-list,
+  .vr-cloud-split-reader {
+    position: static;
+    max-height: none;
+    min-height: 0;
+  }
+}
+
+/* ── 6. Billing Snapshot Replay Upgraded Rows ── */
+.vr-snap-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  transition: border-color 0.14s ease;
+}
+
+.vr-snap-row:hover {
+  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
+.vr-snap-thumb {
+  width: 54px;
+  height: 42px;
+  border-radius: 7px;
+  object-fit: cover;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+.vr-snap-thumb-fb {
+  width: 54px;
+  height: 42px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+/* ── 7. Accounts Polish: Collapsed Learn-Tags Popover (#917) ── */
+.va-learn-add-btn {
+  appearance: none;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px dashed var(--line);
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+
+.va-learn-add-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.va-learn-popover {
+  position: fixed;
+  z-index: 1220;
+  min-width: 168px;
+  padding: 8px;
+  border-radius: 11px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 28px rgba(24, 20, 16, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.va-learn-popover[hidden] {
+  display: none;
+}
+
+.va-learn-popover-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  padding: 2px 6px 4px;
+}
+
+.va-learn-opt {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.va-learn-opt:hover {
+  background: var(--surface-2);
+}
+
+.va-learn-opt.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-text-strong, var(--accent));
+  font-weight: 700;
+}
+
+/* Dark theme adjustments */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-scheme="light"]) .va-card,
+  :root:not([data-color-scheme="light"]) .va-plat-card {
+    background: var(--surface);
+    border-color: var(--line);
+  }
+  :root:not([data-color-scheme="light"]) .va-metrics-grid {
+    background: var(--surface-2);
+  }
+}
+
+:root[data-color-scheme="dark"] .va-card,
+:root[data-color-scheme="dark"] .va-plat-card {
+  background: var(--surface);
+  border-color: var(--line);
+}
+
+:root[data-color-scheme="dark"] .va-metrics-grid {
+  background: var(--surface-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vr-rank-plat-btn,
+  .vr-rank-board-pill,
+  .vr-cloud-list-row,
+  .vr-cloud-split-item,
+  .vr-snap-row,
+  .va-learn-add-btn {
+    transition: none;
+  }
+}
