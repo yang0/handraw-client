@@ -31,6 +31,9 @@ func (s *Server) viralRadar() *viral.RadarService {
 		s.ViralRadar.SetOnDeepFetchDone(func(post *viral.RadarPost) string {
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
+			urls := collectRadarPostMediaURLs(post)
+			clearViralCoverNegStatus(urls...)
+			s.precacheViralCoversAsync(urls)
 			item, _, err := s.saveRadarPostToVault(ctx, post, "", "", "")
 			if err != nil {
 				return ""
@@ -499,6 +502,30 @@ func (s *Server) viralDeepFetchListJobs(_ http.ResponseWriter, _ *http.Request) 
 	}, nil
 }
 
+func collectRadarPostMediaURLs(post *viral.RadarPost) []string {
+	if post == nil {
+		return nil
+	}
+	out := make([]string, 0, 1+len(post.MediaURLs))
+	seen := map[string]bool{}
+	add := func(raw string) {
+		u := strings.TrimSpace(raw)
+		if (!strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://")) || seen[u] {
+			return
+		}
+		if viral.IsNonImageWechatMediaURL(u) {
+			return
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+	add(post.CoverURL)
+	for _, u := range post.MediaURLs {
+		add(u)
+	}
+	return out
+}
+
 func (s *Server) viralDeepFetchStart(_ http.ResponseWriter, req *http.Request) (any, error) {
 	r := s.viralRadar()
 	if r == nil {
@@ -509,9 +536,17 @@ func (s *Server) viralDeepFetchStart(_ http.ResponseWriter, req *http.Request) (
 		Force bool `json:"force"`
 	}
 	_ = decode(req, &body)
+	if body.Force {
+		if existingPost, gErr := r.GetPost(postID); gErr == nil && existingPost != nil {
+			clearViralCoverNegStatus(collectRadarPostMediaURLs(existingPost)...)
+		}
+	}
 	job, post, err := r.StartDeepFetch(postID, body.Force)
 	if err != nil {
 		return nil, bad(err.Error())
+	}
+	if body.Force && post != nil {
+		clearViralCoverNegStatus(collectRadarPostMediaURLs(post)...)
 	}
 	s.trackViralFeature("viral_deepfetch_start", map[string]any{"platform": job.Platform, "engine": job.Engine})
 	return map[string]any{
@@ -608,6 +643,11 @@ func (s *Server) viralDeepFetchWorkerReport(_ http.ResponseWriter, req *http.Req
 	post, err := r.ReportDeepFetchWorkerResult(rep)
 	if err != nil {
 		return nil, bad(err.Error())
+	}
+	if post != nil {
+		urls := collectRadarPostMediaURLs(post)
+		clearViralCoverNegStatus(urls...)
+		s.precacheViralCoversAsync(urls)
 	}
 	return map[string]any{"ok": true, "post": post}, nil
 }

@@ -103,6 +103,24 @@ function presetForPlatform(plat, mode) {
   };
 }
 
+function isLikelyNonImageViralMediaUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return true;
+  if (/wxapp\.tc\.qq\.com\/.*\/stodownload\b/i.test(s) || /\/stodownload\?/i.test(s)) return true;
+  if (/(?:^|\/\/|[.])(?:mpvideo\.qpic\.cn|finder\.video\.qq\.com)\b/i.test(s)) return true;
+  if (/\.(?:mp4|mov|m3u8|flv|webm|avi|mkv)(?:[?#]|$)/i.test(s)) return true;
+  return false;
+}
+
+function stripGalleryMarkdownMediaFromBody(rawText) {
+  const s = String(rawText || "");
+  if (!s) return "";
+  return s
+    .replace(/^[ \t]*!\[[^\]]*\]\(\s*(?:https?:\/\/|\/files\/)[^)]+\)[ \t]*$/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 // Extracts deduplicated headline, body, fullText, and all media URLs for clean card & local reader rendering.
 function mediaAssetDedupKey(raw) {
   const s = String(raw || "").trim();
@@ -125,7 +143,12 @@ function mediaAssetDedupKey(raw) {
     if (host.includes("mmbiz.qpic.cn")) {
       return `wxpic:${path}`;
     }
-    return `${host}${path}`;
+    const keyParams = [];
+    for (const k of ["filekey", "m", "id", "vid", "media_id", "pic_id"]) {
+      const v = u.searchParams.get(k);
+      if (v) keyParams.push(`${k}=${v}`);
+    }
+    return keyParams.length ? `${host}${path}?${keyParams.join("&")}` : `${host}${path}`;
   } catch {
     return s;
   }
@@ -169,7 +192,7 @@ function extractPostReadingContent(post) {
   const seen = new Set();
   const addU = (u) => {
     const s = String(u || "").trim();
-    if (!s) return;
+    if (!s || isLikelyNonImageViralMediaUrl(s)) return;
     const key = mediaAssetDedupKey(s);
     if (seen.has(key)) return;
     seen.add(key);
@@ -178,7 +201,14 @@ function extractPostReadingContent(post) {
   if (Array.isArray(post?.mediaUrls)) {
     for (const u of post.mediaUrls) addU(u);
   }
-  if (post?.coverUrl) addU(post.coverUrl);
+  if (!mediaUrls.length && rawFull) {
+    for (const m of rawFull.matchAll(/!\[[^\]]*\]\(\s*(https?:\/\/[^)\s]+)\s*\)/g)) {
+      addU(m[1]);
+    }
+  }
+  if (post?.coverUrl && !(post?.platform === "wechat_article" && mediaUrls.length > 0)) {
+    addU(post.coverUrl);
+  }
 
   return { headline, bodyText, fullText, mediaUrls };
 }
@@ -204,7 +234,11 @@ function saveTransModel(ref) {
   try { localStorage.setItem(VIRAL_TRANS_MODEL_KEY, ref || ""); } catch {}
 }
 function needsChineseTranslate(text) {
-  const s = String(text || "");
+  const s = String(text || "")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]*)\]\((?:https?:\/\/|\/)[^)]*\)/g, " $1 ")
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/\b[0-9a-f]{20,}\b/gi, " ");
   let han = 0;
   let latin = 0;
   for (const ch of s) {
@@ -1098,7 +1132,22 @@ export async function renderViral(root, ctx) {
       }
       renderDeepFetchStrip();
       syncDeepFetchButtons();
-      activeModalDeepFetchHook?.(ev);
+      const refreshLiveRadarCardAndModal = async () => {
+        if (ev?.action === "done") {
+          await loadVault().catch(() => {});
+          if (updatedPost?.id && bodyEl?.isConnected && state.tab === "radar") {
+            const pIdx = state.radarPosts.findIndex((p) => p.id === updatedPost.id);
+            const oldCard = bodyEl.querySelector(`[data-radar-post-id="${CSS.escape(updatedPost.id)}"]`);
+            if (pIdx >= 0 && oldCard) {
+              const freshCard = renderRadarCard(state.radarPosts[pIdx]);
+              oldCard.replaceWith(freshCard);
+              currentMasonryGrid?.relayout?.();
+            }
+          }
+        }
+        activeModalDeepFetchHook?.(ev);
+      };
+      void refreshLiveRadarCardAndModal();
       for (const fn of [...deepFetchWaiters]) {
         try { fn(ev); } catch {}
       }
@@ -1792,14 +1841,37 @@ export async function renderViral(root, ctx) {
           let importBody = rawBody;
           let importCover = srcItem?.coverUrl || "";
           let importVideo = srcItem?.videoUrl || "";
+          let galleryMediaUrls = [];
           if (radarPost && radarPost.fullFetchedAt) {
             const latestReading = extractPostReadingContent(radarPost);
             if (!(opts.preferProvidedText && hadFullAtOpen)) {
               importTitle = String(latestReading.headline || radarPost.title || importTitle).trim();
               importBody = String(latestReading.bodyText || latestReading.fullText || radarPost.fullText || radarPost.summary || importBody).trim();
             }
-            importCover = radarPost.coverUrl || importCover;
+            galleryMediaUrls = latestReading.mediaUrls || [];
+            importCover = radarPost.coverUrl || galleryMediaUrls[0] || importCover;
             importVideo = radarPost.videoUrl || importVideo;
+          } else {
+            const fallbackUrls = Array.isArray(radarPost?.mediaUrls) && radarPost.mediaUrls.length
+              ? radarPost.mediaUrls
+              : (Array.isArray(srcItem?.remoteImageUrls) ? srcItem.remoteImageUrls : []);
+            galleryMediaUrls = fallbackUrls.filter((u) => u && !isLikelyNonImageViralMediaUrl(u));
+            if (!importCover && galleryMediaUrls[0]) importCover = galleryMediaUrls[0];
+          }
+          // Strip any non-image Live Photo stodownload markdown embeds from legacy cached text
+          importBody = String(importBody || "")
+            .replace(/^[ \t]*!\[[^\]]*\]\(\s*(https?:\/\/[^)\s]+)\s*\)[ \t]*$/gm, (line, url) => (isLikelyNonImageViralMediaUrl(url) ? "" : line))
+            .replace(/\n{3,}/g, "\n\n")
+            .trim();
+          // Ensure gallery posts whose prose was kept clean still carry all gallery images into Article Workbench
+          if (galleryMediaUrls.length > 0 && !/!\[[^\]]*\]\(\s*(?:https?:\/\/|\/files\/)/.test(importBody)) {
+            const mdImgs = galleryMediaUrls
+              .filter((u) => !isLikelyNonImageViralMediaUrl(u))
+              .map((u, idx) => `![图${idx + 1}](${u})`)
+              .join("\n\n");
+            if (mdImgs) {
+              importBody = importBody ? `${importBody}\n\n${mdImgs}` : mdImgs;
+            }
           }
           const res = await api("POST", "/api/article/vault/import-viral", {
             vaultDir: curVaultDir,
@@ -2391,6 +2463,15 @@ export async function renderViral(root, ctx) {
     return null;
   }
 
+  function findMatchingVaultItemForRadarPost(post) {
+    if (!post || !Array.isArray(state.vaultItems) || !state.vaultItems.length) return null;
+    return state.vaultItems.find((x) =>
+      (post.savedViralId && post.savedViralId !== "saved" && x.id === post.savedViralId) ||
+      (post.canonicalKey && x.canonicalKey && x.canonicalKey === post.canonicalKey) ||
+      (post.sourceUrl && x.sourceUrl && x.sourceUrl === post.sourceUrl)
+    ) || null;
+  }
+
   function createMediaStage({
     slides = [],
     posterSrc = "",
@@ -2402,6 +2483,7 @@ export async function renderViral(root, ctx) {
     platform = "",
     contentType = "",
     durationSec = 0,
+    hasLocalContent = false,
     videoUnavailableHint = "",
     onRequestVideoFetch = null,
     onRegisterCleanup = null,
@@ -2748,13 +2830,16 @@ export async function renderViral(root, ctx) {
     function openGalleryLightbox(startIdx) {
       if (!slides.length) return;
       let lbIdx = Math.max(0, Math.min(slides.length - 1, startIdx));
+      const lbBrokenText = hasLocalContent
+        ? "当前配图原链接已失效 · 可点下方「↻ 重抓」或右上「原帖 ↗」"
+        : "该配图原链接已失效 · 可点右侧「深度抓取」或「原帖 ↗」";
       const lbBrokenHint = el("div", {
         class: "hd-img-fallback is-social",
         hidden: true,
         style: { maxWidth: "360px", maxHeight: "170px", margin: "auto" },
       },
         el("span", { class: "hd-img-fallback-ico", "aria-hidden": "true" }, "🖼"),
-        el("span", { class: "hd-img-fallback-txt" }, "该配图原链接已失效 · 可点原帖查看或重新深度抓取")
+        el("span", { class: "hd-img-fallback-txt" }, lbBrokenText)
       );
       const lbImg = el("img", {
         class: "vr-lb-img",
@@ -2765,6 +2850,12 @@ export async function renderViral(root, ctx) {
           lbBrokenHint.hidden = true;
         },
         onError: () => {
+          const cur = slides[lbIdx];
+          if (cur?.remoteFallbackSrc && lbImg.dataset.triedFallback !== "1" && lbImg.src !== cur.remoteFallbackSrc) {
+            lbImg.dataset.triedFallback = "1";
+            lbImg.src = cur.remoteFallbackSrc;
+            return;
+          }
           lbImg.hidden = true;
           lbBrokenHint.hidden = false;
         },
@@ -2829,6 +2920,7 @@ export async function renderViral(root, ctx) {
         const s = slides[lbIdx];
         lbBrokenHint.hidden = true;
         lbImg.hidden = false;
+        lbImg.dataset.triedFallback = "";
         lbImg.src = s.fullSrc || s.src;
         lbImg.alt = `原图 ${lbIdx + 1}`;
         if (lbCounter) lbCounter.textContent = `${lbIdx + 1} / ${slides.length}`;
@@ -2859,13 +2951,16 @@ export async function renderViral(root, ctx) {
       }
 
       const frame = el("div", { class: "vr-xhs-stage" });
+      const stageBrokenText = hasLocalContent
+        ? "当前配图原链接已失效 · 可点下方「↻ 重抓」或右上「原帖 ↗」"
+        : "原帖封面已失效 · 可点右侧「深度抓取」或「原帖 ↗」";
       const stageBrokenHint = el("div", {
         class: "hd-img-fallback is-social",
         hidden: true,
         style: { position: "absolute", inset: "16px", width: "auto", height: "auto" },
       },
         el("span", { class: "hd-img-fallback-ico", "aria-hidden": "true" }, "🖼"),
-        el("span", { class: "hd-img-fallback-txt" }, "原帖封面已失效 · 可点右侧「深度抓取」或「原帖 ↗」")
+        el("span", { class: "hd-img-fallback-txt" }, stageBrokenText)
       );
       const mainImg = el("img", {
         class: "vr-xhs-img",
@@ -2877,6 +2972,12 @@ export async function renderViral(root, ctx) {
           stageBrokenHint.hidden = true;
         },
         onError: (e) => {
+          const cur = slides[curIdx];
+          if (cur?.remoteFallbackSrc && mainImg.dataset.triedFallback !== "1" && mainImg.src !== cur.remoteFallbackSrc) {
+            mainImg.dataset.triedFallback = "1";
+            mainImg.src = cur.remoteFallbackSrc;
+            return;
+          }
           e.currentTarget.style.visibility = "hidden";
           stageBrokenHint.hidden = false;
         },
@@ -2939,7 +3040,20 @@ export async function renderViral(root, ctx) {
             alt: "",
             loading: "lazy",
             "data-local-fallback": "1",
-            onError: (ev) => { ev.currentTarget.style.display = "none"; },
+            onLoad: (ev) => {
+              ev.currentTarget.style.display = "";
+              ev.currentTarget.closest(".vr-xhs-thumb")?.classList.remove("is-broken");
+            },
+            onError: (ev) => {
+              const imgNode = ev.currentTarget;
+              if (s.remoteFallbackSrc && imgNode.dataset.triedFallback !== "1" && imgNode.src !== s.remoteFallbackSrc) {
+                imgNode.dataset.triedFallback = "1";
+                imgNode.src = s.remoteFallbackSrc;
+                return;
+              }
+              imgNode.style.display = "none";
+              imgNode.closest(".vr-xhs-thumb")?.classList.add("is-broken");
+            },
           })))
         );
       }
@@ -2968,6 +3082,7 @@ export async function renderViral(root, ctx) {
         const cur = slides[curIdx];
         stageBrokenHint.hidden = true;
         mainImg.style.visibility = "";
+        mainImg.dataset.triedFallback = "";
         mainImg.src = cur.src;
         mainImg.alt = `配图 ${curIdx + 1}`;
         if (counterPill) counterPill.textContent = `${curIdx + 1} / ${slides.length}`;
@@ -4182,8 +4297,17 @@ export async function renderViral(root, ctx) {
   function renderWechatRadarCard(post) {
     const isOutlier = Number(post.outlierRatio || 0) >= 2.0;
     const rawTitle = String(post.title || "").trim() || "未命名公众号文章";
-    const summaryText = String(post.summary || "").trim();
-    const coverURL = post.coverUrl ? viralCoverImg(post.coverUrl) : "";
+    const summaryText = stripGalleryMarkdownMediaFromBody(String(post.summary || "").trim());
+    const matchedVault = findMatchingVaultItemForRadarPost(post);
+    const localCoverPath = matchedVault?.coverPath || matchedVault?.imagePaths?.[0] || "";
+    const firstValidMediaUrl = (Array.isArray(post.mediaUrls) ? post.mediaUrls : []).find((u) => u && !isLikelyNonImageViralMediaUrl(u)) || "";
+    const primaryCoverURL = localCoverPath
+      ? localImg(localCoverPath, 520)
+      : (post.coverUrl ? viralCoverImg(post.coverUrl) : (firstValidMediaUrl ? viralCoverImg(firstValidMediaUrl) : ""));
+    const fallbackCoverURL = firstValidMediaUrl
+      ? viralCoverImg(firstValidMediaUrl)
+      : (post.coverUrl ? viralCoverImg(post.coverUrl) : "");
+    const coverURL = primaryCoverURL;
     const liveDeep = activeDeepFetchForPost(post.id);
 
     let coverEl = null;
@@ -4199,7 +4323,14 @@ export async function renderViral(root, ctx) {
           ev.currentTarget.dataset.sized = "1";
         },
         onError: (ev) => {
-          imgRecycleObserver?.unobserve(ev.currentTarget);
+          const imgNode = ev.currentTarget;
+          if (fallbackCoverURL && imgNode.dataset.triedFallback !== "1" && imgNode.dataset.src !== fallbackCoverURL) {
+            imgNode.dataset.triedFallback = "1";
+            imgNode.dataset.src = fallbackCoverURL;
+            imgNode.src = fallbackCoverURL;
+            return;
+          }
+          imgRecycleObserver?.unobserve(imgNode);
           coverEl?.remove();
           if (isOutlier && !headRight.querySelector(".vr-outlier-pill")) {
             headRight.insertBefore(
@@ -4264,7 +4395,20 @@ export async function renderViral(root, ctx) {
                 alt: "",
                 loading: "lazy",
                 "data-local-fallback": "1",
-                onError: (ev) => { ev.currentTarget.style.display = "none"; },
+                onLoad: (ev) => {
+              ev.currentTarget.style.display = "";
+              ev.currentTarget.closest(".vr-xhs-thumb")?.classList.remove("is-broken");
+            },
+            onError: (ev) => {
+              const imgNode = ev.currentTarget;
+              if (s.remoteFallbackSrc && imgNode.dataset.triedFallback !== "1" && imgNode.src !== s.remoteFallbackSrc) {
+                imgNode.dataset.triedFallback = "1";
+                imgNode.src = s.remoteFallbackSrc;
+                return;
+              }
+              imgNode.style.display = "none";
+              imgNode.closest(".vr-xhs-thumb")?.classList.add("is-broken");
+            },
               })
             : null,
           el("span", { class: "vr-author" }, post.authorName || "公众号")
@@ -4396,7 +4540,13 @@ export async function renderViral(root, ctx) {
       ? { aspectRatio: `${post.coverWidth} / ${post.coverHeight}` }
       : { aspectRatio: defaultAspectRatio(post.platform, post.contentType) };
 
-    const coverURL = post.coverUrl ? viralCoverImg(post.coverUrl) : "";
+    const matchedVaultForCard = findMatchingVaultItemForRadarPost(post);
+    const localCardCover = matchedVaultForCard?.coverPath || matchedVaultForCard?.imagePaths?.[0] || "";
+    const firstValidCardMedia = (Array.isArray(post.mediaUrls) ? post.mediaUrls : []).find((u) => u && !isLikelyNonImageViralMediaUrl(u)) || "";
+    const coverURL = localCardCover
+      ? localImg(localCardCover, 520)
+      : (post.coverUrl ? viralCoverImg(post.coverUrl) : (firstValidCardMedia ? viralCoverImg(firstValidCardMedia) : ""));
+    const cardFallbackCoverURL = firstValidCardMedia ? viralCoverImg(firstValidCardMedia) : "";
     let imgEl = null;
     if (coverURL) {
       imgEl = el("img", {
@@ -4422,9 +4572,16 @@ export async function renderViral(root, ctx) {
           if (ratioChanged) currentMasonryGrid?.relayout?.();
         },
         onError: (ev) => {
-          imgRecycleObserver?.unobserve(ev.currentTarget);
-          ev.currentTarget.replaceWith(
-            el("div", { class: "vr-text-cover" }, post.summary ? `${post.title}\n${post.summary}` : (post.title || "未命名作品"))
+          const imgNode = ev.currentTarget;
+          if (cardFallbackCoverURL && imgNode.dataset.triedFallback !== "1" && imgNode.dataset.src !== cardFallbackCoverURL) {
+            imgNode.dataset.triedFallback = "1";
+            imgNode.dataset.src = cardFallbackCoverURL;
+            imgNode.src = cardFallbackCoverURL;
+            return;
+          }
+          imgRecycleObserver?.unobserve(imgNode);
+          imgNode.replaceWith(
+            el("div", { class: "vr-text-cover" }, post.summary ? `${post.title}\n${stripGalleryMarkdownMediaFromBody(post.summary)}` : (post.title || "未命名作品"))
           );
         },
       });
@@ -4576,7 +4733,20 @@ export async function renderViral(root, ctx) {
                   alt: "",
                   loading: "lazy",
                   "data-local-fallback": "1",
-                  onError: (ev) => { ev.currentTarget.style.display = "none"; },
+                  onLoad: (ev) => {
+              ev.currentTarget.style.display = "";
+              ev.currentTarget.closest(".vr-xhs-thumb")?.classList.remove("is-broken");
+            },
+            onError: (ev) => {
+              const imgNode = ev.currentTarget;
+              if (s.remoteFallbackSrc && imgNode.dataset.triedFallback !== "1" && imgNode.src !== s.remoteFallbackSrc) {
+                imgNode.dataset.triedFallback = "1";
+                imgNode.src = s.remoteFallbackSrc;
+                return;
+              }
+              imgNode.style.display = "none";
+              imgNode.closest(".vr-xhs-thumb")?.classList.add("is-broken");
+            },
                 })
               : null,
             el("span", { class: "vr-author" }, post.authorName || "对标博主")
@@ -4692,27 +4862,66 @@ export async function renderViral(root, ctx) {
       runModalCleanups();
       clear(shell);
       const { headline, bodyText, fullText, mediaUrls } = extractPostReadingContent(post);
+      const matchedVault = findMatchingVaultItemForRadarPost(post);
+      const vaultLocalImgs = Array.isArray(matchedVault?.imagePaths)
+        ? matchedVault.imagePaths.filter((p) => p && !isLikelyNonImageViralMediaUrl(p))
+        : (matchedVault?.coverPath && !mediaUrls.length ? [matchedVault.coverPath] : []);
+      const isWechatGallery = post.platform === "wechat_article" && post.contentType === "gallery";
+      const isEditorialArticle = !isWechatGallery && (post.platform === "wechat_article" || post.platform === "rss" || post.platform === "web");
+      const slideCountEst = Math.max(mediaUrls.length, vaultLocalImgs.length);
+      const rawDispBody = (showZh && translatedBody) ? translatedBody : (bodyText || fullText || post.summary || "");
+      const rawCopyBody = (showZh && translatedBody) ? translatedBody : (fullText || bodyText || post.summary || post.title || "");
       const dispTitle = (showZh && translatedTitle) ? translatedTitle : (headline || post.title || "未命名作品");
-      const dispBody = (showZh && translatedBody) ? translatedBody : (bodyText || fullText || post.summary || "");
-      const copyBody = (showZh && translatedBody) ? translatedBody : (fullText || bodyText || post.summary || post.title || "");
+      const dispBody = (!isEditorialArticle && slideCountEst > 0)
+        ? stripGalleryMarkdownMediaFromBody(rawDispBody)
+        : rawDispBody;
+      const copyBody = (!isEditorialArticle && slideCountEst > 0)
+        ? (stripGalleryMarkdownMediaFromBody(rawCopyBody) || dispTitle)
+        : rawCopyBody;
       const isForeign = needsChineseTranslate(`${post.title || ""} ${fullText || post.summary || ""}`);
       const liveDeep = activeDeepFetchForPost(post.id);
       const latestPostJob = state.deepFetchJobs.find((j) => j.postId === post.id);
       const errDeep = !liveDeep && latestPostJob && latestPostJob.status === "error" ? latestPostJob : null;
 
-      const radarSlides = mediaUrls.map((u) => {
-        const raw = String(u || "").trim();
-        const isHttp = /^https?:\/\//i.test(raw);
-        return {
-          src: isHttp ? viralCoverImg(raw) : localImg(raw, 1080),
-          thumbSrc: isHttp ? viralCoverImg(raw) : localImg(raw, 200),
-          fullSrc: isHttp ? viralCoverImg(raw) : localImg(raw, 2400),
-          localPath: (!isHttp && !raw.startsWith("/")) ? raw : "",
-          remoteUrl: isHttp ? raw : "",
-        };
-      });
-      const isWechatGallery = post.platform === "wechat_article" && post.contentType === "gallery";
-      const isEditorialArticle = !isWechatGallery && (post.platform === "wechat_article" || post.platform === "rss" || post.platform === "web");
+      let radarSlides;
+      if (vaultLocalImgs.length > 0 && (vaultLocalImgs.length >= mediaUrls.length || !mediaUrls.length)) {
+        radarSlides = vaultLocalImgs.map((lp, idx) => {
+          const remoteRaw = String(mediaUrls[idx] || "").trim();
+          const isLocalHttp = /^https?:\/\//i.test(String(lp || ""));
+          return {
+            src: isLocalHttp ? viralCoverImg(lp) : localImg(lp, 1080),
+            thumbSrc: isLocalHttp ? viralCoverImg(lp) : localImg(lp, 200),
+            fullSrc: isLocalHttp ? viralCoverImg(lp) : localImg(lp, 2400),
+            localPath: (!isLocalHttp && !String(lp || "").startsWith("/")) ? lp : "",
+            remoteUrl: remoteRaw || (isLocalHttp ? lp : ""),
+            remoteFallbackSrc: /^https?:\/\//i.test(remoteRaw) ? viralCoverImg(remoteRaw) : "",
+          };
+        });
+      } else {
+        radarSlides = mediaUrls.map((u, idx) => {
+          const raw = String(u || "").trim();
+          const isHttp = /^https?:\/\//i.test(raw);
+          const pairedLocal = (vaultLocalImgs.length === mediaUrls.length) ? vaultLocalImgs[idx] : "";
+          if (pairedLocal && !/^https?:\/\//i.test(pairedLocal)) {
+            return {
+              src: localImg(pairedLocal, 1080),
+              thumbSrc: localImg(pairedLocal, 200),
+              fullSrc: localImg(pairedLocal, 2400),
+              localPath: pairedLocal,
+              remoteUrl: isHttp ? raw : "",
+              remoteFallbackSrc: isHttp ? viralCoverImg(raw) : "",
+            };
+          }
+          return {
+            src: isHttp ? viralCoverImg(raw) : localImg(raw, 1080),
+            thumbSrc: isHttp ? viralCoverImg(raw) : localImg(raw, 200),
+            fullSrc: isHttp ? viralCoverImg(raw) : localImg(raw, 2400),
+            localPath: (!isHttp && !raw.startsWith("/")) ? raw : "",
+            remoteUrl: isHttp ? raw : "",
+            remoteFallbackSrc: "",
+          };
+        });
+      }
       const radarHasVideo = post.contentType === "video" || Boolean(post.videoUrl) || Boolean(resolveEmbedVideo(post.platform, post.sourceUrl));
       const hasMedia = !isEditorialArticle && (radarSlides.length > 0 || radarHasVideo);
 
@@ -4926,7 +5135,7 @@ export async function renderViral(root, ctx) {
         ? (() => {
             radarMediaStage = createMediaStage({
               slides: radarSlides,
-              posterSrc: post.coverUrl ? viralCoverImg(post.coverUrl) : (radarSlides[0]?.src || ""),
+              posterSrc: radarSlides[0]?.src || (post.coverUrl ? viralCoverImg(post.coverUrl) : ""),
               videoSrc: post.videoUrl ? viralVideoSrc(post.videoUrl) : "",
               videoPath: (post.videoUrl && !/^https?:\/\//i.test(post.videoUrl) && !post.videoUrl.startsWith("/")) ? post.videoUrl : "",
               videoUrl: post.videoUrl || "",
@@ -4935,6 +5144,7 @@ export async function renderViral(root, ctx) {
               platform: post.platform,
               contentType: post.contentType,
               durationSec: post.metrics?.durationSec || 0,
+              hasLocalContent: hasLocalPost,
               videoUnavailableHint: isUnfetchableChannels
                 ? `受微信视频号限制，对标雷达暂不提供视频流 · 按右侧 3 步复制分享链接即可解析高清原视频`
                 : "",
@@ -5037,7 +5247,20 @@ export async function renderViral(root, ctx) {
                 src: viralCoverImg(post.authorAvatar),
                 alt: "",
                 "data-local-fallback": "1",
-                onError: (ev) => { ev.currentTarget.style.display = "none"; },
+                onLoad: (ev) => {
+              ev.currentTarget.style.display = "";
+              ev.currentTarget.closest(".vr-xhs-thumb")?.classList.remove("is-broken");
+            },
+            onError: (ev) => {
+              const imgNode = ev.currentTarget;
+              if (s.remoteFallbackSrc && imgNode.dataset.triedFallback !== "1" && imgNode.src !== s.remoteFallbackSrc) {
+                imgNode.dataset.triedFallback = "1";
+                imgNode.src = s.remoteFallbackSrc;
+                return;
+              }
+              imgNode.style.display = "none";
+              imgNode.closest(".vr-xhs-thumb")?.classList.add("is-broken");
+            },
               })
             : null,
           el("div", { class: "vr-radar-author-meta" },
@@ -5896,7 +6119,20 @@ export async function renderViral(root, ctx) {
                   src: viralCoverImg(acc.avatarUrl),
                   alt: "",
                   "data-local-fallback": "1",
-                  onError: (ev) => { ev.currentTarget.style.display = "none"; },
+                  onLoad: (ev) => {
+              ev.currentTarget.style.display = "";
+              ev.currentTarget.closest(".vr-xhs-thumb")?.classList.remove("is-broken");
+            },
+            onError: (ev) => {
+              const imgNode = ev.currentTarget;
+              if (s.remoteFallbackSrc && imgNode.dataset.triedFallback !== "1" && imgNode.src !== s.remoteFallbackSrc) {
+                imgNode.dataset.triedFallback = "1";
+                imgNode.src = s.remoteFallbackSrc;
+                return;
+              }
+              imgNode.style.display = "none";
+              imgNode.closest(".vr-xhs-thumb")?.classList.add("is-broken");
+            },
                 })
               : makeRadarWaveEl(info.isLive ? "live" : (info.isError ? "warn" : "done")),
             el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
@@ -6242,7 +6478,20 @@ export async function renderViral(root, ctx) {
                     alt: "",
                     loading: "lazy",
                     "data-local-fallback": "1",
-                    onError: (ev) => { ev.currentTarget.style.display = "none"; },
+                    onLoad: (ev) => {
+              ev.currentTarget.style.display = "";
+              ev.currentTarget.closest(".vr-xhs-thumb")?.classList.remove("is-broken");
+            },
+            onError: (ev) => {
+              const imgNode = ev.currentTarget;
+              if (s.remoteFallbackSrc && imgNode.dataset.triedFallback !== "1" && imgNode.src !== s.remoteFallbackSrc) {
+                imgNode.dataset.triedFallback = "1";
+                imgNode.src = s.remoteFallbackSrc;
+                return;
+              }
+              imgNode.style.display = "none";
+              imgNode.closest(".vr-xhs-thumb")?.classList.add("is-broken");
+            },
                   })
                 : el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
               el("div", { class: "col", style: { gap: "3px", minWidth: 0, flex: "1" } },
@@ -7368,21 +7617,38 @@ export async function renderViral(root, ctx) {
 
       const slides = [];
       const seenSlide = new Set();
-      for (const p of galleryPaths) {
+      const remoteFallbacks = Array.isArray(it.remoteImageUrls)
+        ? it.remoteImageUrls.filter((u) => u && !isLikelyNonImageViralMediaUrl(u))
+        : [];
+      for (let gi = 0; gi < galleryPaths.length; gi++) {
+        const p = galleryPaths[gi];
+        if (!p || isLikelyNonImageViralMediaUrl(p)) continue;
         const key = mediaAssetDedupKey(p);
         if (seenSlide.has(key)) continue;
         seenSlide.add(key);
+        const isHttp = /^https?:\/\//i.test(String(p || ""));
+        const pairedRemote = remoteFallbacks[gi] || "";
         slides.push({
-          src: localImg(p, 1080),
-          thumbSrc: localImg(p, 200),
-          fullSrc: localImg(p, 2400),
-          localPath: (!/^https?:\/\//i.test(String(p || "")) && !String(p || "").startsWith("/")) ? p : "",
-          remoteUrl: /^https?:\/\//i.test(String(p || "")) ? p : "",
+          src: isHttp ? viralCoverImg(p) : localImg(p, 1080),
+          thumbSrc: isHttp ? viralCoverImg(p) : localImg(p, 200),
+          fullSrc: isHttp ? viralCoverImg(p) : localImg(p, 2400),
+          localPath: (!isHttp && !String(p || "").startsWith("/")) ? p : "",
+          remoteUrl: isHttp ? p : pairedRemote,
+          remoteFallbackSrc: (!isHttp && /^https?:\/\//i.test(pairedRemote)) ? viralCoverImg(pairedRemote) : "",
         });
       }
-      if (!slides.length && it.coverUrl) {
+      if (!slides.length && remoteFallbacks.length) {
+        for (const ru of remoteFallbacks) {
+          const key = mediaAssetDedupKey(ru);
+          if (seenSlide.has(key)) continue;
+          seenSlide.add(key);
+          const proxied = viralCoverImg(ru);
+          slides.push({ src: proxied, thumbSrc: proxied, fullSrc: proxied, localPath: "", remoteUrl: ru, remoteFallbackSrc: "" });
+        }
+      }
+      if (!slides.length && it.coverUrl && !isLikelyNonImageViralMediaUrl(it.coverUrl)) {
         const u = viralCoverImg(it.coverUrl);
-        slides.push({ src: u, thumbSrc: u, fullSrc: u, localPath: "", remoteUrl: it.coverUrl });
+        slides.push({ src: u, thumbSrc: u, fullSrc: u, localPath: "", remoteUrl: it.coverUrl, remoteFallbackSrc: "" });
       }
 
       const rawVideo = it.videoPath || it.videoUrl || "";
@@ -7654,6 +7920,7 @@ export async function renderViral(root, ctx) {
               platform: it.platform,
               contentType: it.contentType,
               durationSec: it.metrics?.durationSec || 0,
+              hasLocalContent: true,
               videoUnavailableHint: isVaultUnfetchableChannels
                 ? `该条记录缺少视频号分享链接（weixin.qq.com/sph/...）· 请在微信复制该视频的分享链接 → 点「爆款库 → 链接收录」即可自动下载原视频`
                 : "",
@@ -7778,7 +8045,8 @@ export async function renderViral(root, ctx) {
         )
       );
 
-      const descText = (it.rawText || it.summary || "").trim();
+      const rawDescText = (it.rawText || it.summary || "").trim();
+      const descText = slides.length > 0 ? stripGalleryMarkdownMediaFromBody(rawDescText) : rawDescText;
       const subtitleText = extractSubtitleText(descText);
       const bodySection = descText
         ? el("div", { class: "vr-studio-body-box" },
@@ -8968,7 +9236,7 @@ export async function renderViral(root, ctx) {
             sourceId: it.id,
             platform: it.platform,
             title: it.title || "",
-            content: (it.summary || it.rawText || "").slice(0, 600),
+            content: stripGalleryMarkdownMediaFromBody(it.summary || it.rawText || "").slice(0, 600),
             sourceUrl: it.sourceUrl || "",
             coverPath: it.coverPath || "",
             coverUrl: it.coverUrl || "",
@@ -9754,7 +10022,20 @@ export async function renderViral(root, ctx) {
                   src: coverSrc,
                   alt: "",
                   "data-local-fallback": "1",
-                  onError: (ev) => { ev.currentTarget.style.display = "none"; },
+                  onLoad: (ev) => {
+              ev.currentTarget.style.display = "";
+              ev.currentTarget.closest(".vr-xhs-thumb")?.classList.remove("is-broken");
+            },
+            onError: (ev) => {
+              const imgNode = ev.currentTarget;
+              if (s.remoteFallbackSrc && imgNode.dataset.triedFallback !== "1" && imgNode.src !== s.remoteFallbackSrc) {
+                imgNode.dataset.triedFallback = "1";
+                imgNode.src = s.remoteFallbackSrc;
+                return;
+              }
+              imgNode.style.display = "none";
+              imgNode.closest(".vr-xhs-thumb")?.classList.add("is-broken");
+            },
                 })
               : null,
             el("div", { class: "col", style: { gap: "5px", minWidth: 0, flex: "1" } },

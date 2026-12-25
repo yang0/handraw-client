@@ -206,8 +206,171 @@ func TestFetchWechatPostDeepDirectPicturePostItemShowType8(t *testing.T) {
 	if out.MediaURLs[0] != "https://mmbiz.qpic.cn/sz_mmbiz_jpg/pic1/0?wx_fmt=jpeg&from=appmsg" {
 		t.Fatalf("unexpected decoded pic1 URL: %q", out.MediaURLs[0])
 	}
-	if !strings.Contains(out.FullText, "![图1](https://mmbiz.qpic.cn/sz_mmbiz_jpg/pic1/0?wx_fmt=jpeg&from=appmsg)") {
-		t.Fatalf("expected markdown image 1 in FullText:\n%s", out.FullText)
+	if out.CoverURL != out.MediaURLs[0] {
+		t.Fatalf("expected CoverURL to match pic1 URL %q, got %q", out.MediaURLs[0], out.CoverURL)
+	}
+	if strings.Contains(out.FullText, "![图1](") || strings.Contains(out.FullText, "mmbiz.qpic.cn") {
+		t.Fatalf("must keep gallery FullText free of raw image markdown URLs (#918):\n%s", out.FullText)
+	}
+}
+
+func TestWechatPicturePostLivePhotoFilterAndCoverPriority_918(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/article" {
+			_, _ = w.Write([]byte(`<!doctype html><html><head>
+				<meta property="og:title" content="公众号图文测试" />
+				<meta property="og:image" content="http://mmbiz.qpic.cn/mmbiz_jpg/articleCover/0?wx_fmt=jpeg&amp;from=appmsg" />
+			</head><body><div id="js_content"><p>这是一篇普通公众号文章正文。</p></div><script>var x=1;</script></body></html>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<!doctype html><html><head>
+			<meta property="og:title" content="本来想低调，结果围巾抢镜了🧣" />
+			<meta property="og:image" content="http://mmbiz.qpic.cn/sz_mmbiz_jpg/mismatchedOldOgCover/0?wx_fmt=jpeg&amp;from=appmsg" />
+			<meta name="description" content="本来想低调，结果围巾抢镜了🧣\x0a#秋冬穿搭 #围巾搭配" />
+		</head><body>
+			<script>
+				window.cgiDataNew = {
+					item_show_type: '8',
+					picture_page_info_list: [
+						{
+							cdn_url: 'http://mmbiz.qpic.cn/sz_mmbiz_jpg/realPic1/0?wx_fmt=jpeg\x26amp;from=appmsg',
+							live_photo: {
+								cdn_url: 'https://318.wxapp.tc.qq.com/318/20304/stodownload?m=abc123&filekey=fk1&dis_t=1700000000',
+								cover_cdn_url: 'https://mmbiz.qpic.cn/sz_mmbiz_jpg/nestedLivePhotoOnly/0?wx_fmt=jpeg'
+							}
+						},
+						{
+							cdn_url: 'https://mmbiz.qpic.cn/sz_mmbiz_jpg/realPic2/0?wx_fmt=jpeg',
+							"live_photo_info": {
+								"cdn_url": "https://wxapp.tc.qq.com/318/20304/stodownload?m=def456&filekey=fk2"
+							},
+							video_info: {
+								cdn_url: 'https://mpvideo.qpic.cn/0bc3demo.f10002.mp4?dis_k=1'
+							}
+						},
+						{
+							cdn_url: 'https://finder.video.qq.com/251/20302/stodownload?encfilekey=xyz'
+						},
+						{
+							cdn_url: 'https://mmbiz.qpic.cn/sz_mmbiz_jpg/realPic3/0?wx_fmt=jpeg'
+						}
+					]
+				};
+			</script>
+		</body></html>`))
+	}))
+	defer ts.Close()
+
+	// 1. Gallery post: filters Live Photo / video streams, prefers picImgs[0] over og:image, clean FullText.
+	var out DeepFetchWorkerReport
+	if err := fetchWechatPostDeepDirect(context.Background(), ts.Client(), ts.URL+"/gallery", &out, nil); err != nil {
+		t.Fatalf("fetchWechatPostDeepDirect gallery error: %v", err)
+	}
+	if out.ContentType != ContentGallery {
+		t.Fatalf("expected ContentGallery, got %q", out.ContentType)
+	}
+	wantImgs := []string{
+		"https://mmbiz.qpic.cn/sz_mmbiz_jpg/realPic1/0?wx_fmt=jpeg&from=appmsg",
+		"https://mmbiz.qpic.cn/sz_mmbiz_jpg/realPic2/0?wx_fmt=jpeg",
+		"https://mmbiz.qpic.cn/sz_mmbiz_jpg/realPic3/0?wx_fmt=jpeg",
+	}
+	if len(out.MediaURLs) != len(wantImgs) {
+		t.Fatalf("expected %d clean still images, got %d: %v", len(wantImgs), len(out.MediaURLs), out.MediaURLs)
+	}
+	for i, want := range wantImgs {
+		if out.MediaURLs[i] != want {
+			t.Fatalf("MediaURLs[%d] = %q, want %q", i, out.MediaURLs[i], want)
+		}
+	}
+	if out.CoverURL != wantImgs[0] {
+		t.Fatalf("expected gallery CoverURL to prefer picImgs[0] %q over mismatched og:image, got %q", wantImgs[0], out.CoverURL)
+	}
+	if !strings.Contains(out.FullText, "本来想低调，结果围巾抢镜了") || !strings.Contains(out.FullText, "#秋冬穿搭") {
+		t.Fatalf("expected clean prose/hashtags in FullText, got: %q", out.FullText)
+	}
+	if strings.Contains(out.FullText, "![图") || strings.Contains(out.FullText, "http://") || strings.Contains(out.FullText, "https://") {
+		t.Fatalf("expected zero raw markdown image URLs in gallery FullText, got: %q", out.FullText)
+	}
+
+	// 2. Editorial article: unescapes &amp; and upgrades http://mmbiz.qpic.cn -> https:// on og:image.
+	var artOut DeepFetchWorkerReport
+	if err := fetchWechatPostDeepDirect(context.Background(), ts.Client(), ts.URL+"/article", &artOut, nil); err != nil {
+		t.Fatalf("fetchWechatPostDeepDirect article error: %v", err)
+	}
+	wantArtCover := "https://mmbiz.qpic.cn/mmbiz_jpg/articleCover/0?wx_fmt=jpeg&from=appmsg"
+	if artOut.CoverURL != wantArtCover {
+		t.Fatalf("expected unescaped https og:image %q, got %q", wantArtCover, artOut.CoverURL)
+	}
+}
+
+func TestWechatDeepFetchMergePurgesStaleLivePhotoAndAlignsCover_918(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	svc := NewRadarService(db, nil, nil, nil, nil)
+
+	post := &RadarPost{
+		ID:           "rp_wx_merge_918",
+		CanonicalKey: "wechat_article:merge:918",
+		Platform:     PlatformWechatArticle,
+		ContentType:  ContentGallery,
+		Title:        "本来想低调，结果围巾抢镜了🧣",
+		SourceURL:    "https://mp.weixin.qq.com/s/merge918",
+		CoverURL:     "https://mmbiz.qpic.cn/sz_mmbiz_jpg/brokenOldOgCover/0?wx_fmt=jpeg",
+		FullText:     "旧正文\n\n![图1](https://mmbiz.qpic.cn/sz_mmbiz_jpg/old1/0?wx_fmt=jpeg)",
+		MediaURLs: []string{
+			"https://318.wxapp.tc.qq.com/318/20304/stodownload?m=stale&filekey=stale1",
+			"https://mpvideo.qpic.cn/stale.mp4",
+		},
+		FetchedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := svc.savePost(post); err != nil {
+		t.Fatalf("savePost: %v", err)
+	}
+	job := &DeepFetchJob{
+		ID:        "df_wx_merge_918",
+		PostID:    post.ID,
+		Platform:  post.Platform,
+		Engine:    RadarEngineDirect,
+		Status:    DeepFetchStatusRunning,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := svc.saveDeepFetchJob(job); err != nil {
+		t.Fatalf("saveDeepFetchJob: %v", err)
+	}
+
+	freshLead := "https://mmbiz.qpic.cn/sz_mmbiz_jpg/freshLead1/0?wx_fmt=jpeg"
+	updated, err := svc.ReportDeepFetchWorkerResult(DeepFetchWorkerReport{
+		JobID:       job.ID,
+		PostID:      post.ID,
+		Status:      RadarStatusOK,
+		ContentType: ContentGallery,
+		FullText:    "本来想低调，结果围巾抢镜了🧣",
+		MediaURLs: []string{
+			freshLead,
+			"https://318.wxapp.tc.qq.com/318/20304/stodownload?m=bad&filekey=bad2",
+			"https://mmbiz.qpic.cn/sz_mmbiz_jpg/freshLead2/0?wx_fmt=jpeg",
+		},
+	})
+	if err != nil {
+		t.Fatalf("ReportDeepFetchWorkerResult: %v", err)
+	}
+	if updated.CoverURL != freshLead {
+		t.Fatalf("expected merged CoverURL aligned to %q, got %q", freshLead, updated.CoverURL)
+	}
+	if len(updated.MediaURLs) != 2 {
+		t.Fatalf("expected stale/new Live Photo & mpvideo URLs purged, leaving 2 images, got %d: %v", len(updated.MediaURLs), updated.MediaURLs)
+	}
+	for _, u := range updated.MediaURLs {
+		if IsNonImageWechatMediaURL(u) {
+			t.Fatalf("non-image URL leaked into merged MediaURLs: %q", u)
+		}
+	}
+	if strings.Contains(updated.FullText, "![图") {
+		t.Fatalf("expected clean FullText after re-fetch, got %q", updated.FullText)
 	}
 }
 
