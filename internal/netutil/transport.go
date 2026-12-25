@@ -6,6 +6,7 @@ package netutil
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
@@ -43,6 +44,27 @@ func NewTransport() *http.Transport {
 		MaxIdleConnsPerHost:   16,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   12 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}
+
+// NewMediaTransport constructs an HTTP/1.1 parallel-socket transport dedicated
+// to remote thumbnail/media fetches (#906). Disabling HTTP/2 multiplexing prevents
+// a single stalled mainland-China -> Cloudflare TCP connection from head-of-line
+// blocking all concurrent thumbnails, and ResponseHeaderTimeout ensures silent
+// zombie sockets fail fast instead of hanging until the 30s upstream deadline.
+func NewMediaTransport() *http.Transport {
+	return &http.Transport{
+		Proxy:                 SystemProxyFunc,
+		DialContext:           PreferIPv4DialContext,
+		ForceAttemptHTTP2:     false,
+		TLSNextProto:          make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   8,
+		MaxConnsPerHost:       8,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   12 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 }
@@ -230,6 +252,11 @@ func IsTransientReset(err error) bool {
 		"broken pipe",
 		"use of closed network connection",
 		"tls: handshake failure",
+		"stream error:",
+		"http2: response body closed",
+		"http2: client connection lost",
+		"http2: server sent goaway",
+		"http2: transport received goaway",
 	} {
 		if strings.Contains(low, needle) {
 			return true

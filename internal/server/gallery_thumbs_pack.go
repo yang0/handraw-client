@@ -23,10 +23,12 @@ import (
 )
 
 const (
-	galleryThumbsFilename    = "gallery-thumbs.zip"
-	galleryThumbsMetaPath    = "/static/client/gallery-thumbs.json"
-	galleryThumbsSyncKVKey   = "gallery_thumbs_sync_v1"
-	maxGalleryThumbsZipBytes = 48 << 20 // 48 MiB safety cap
+	galleryThumbsFilename       = "gallery-thumbs.pak"
+	legacyGalleryThumbsFilename = "gallery-thumbs.zip"
+	galleryThumbsResourcesDir   = "resources"
+	galleryThumbsMetaPath       = "/static/client/gallery-thumbs.json"
+	galleryThumbsSyncKVKey      = "gallery_thumbs_sync_v1"
+	maxGalleryThumbsZipBytes    = 48 << 20 // 48 MiB safety cap
 )
 
 type galleryThumbsManifest struct {
@@ -344,19 +346,50 @@ func (p *galleryThumbsPack) Read(relPath string) ([]byte, bool) {
 	return data, true
 }
 
-func findBundledGalleryThumbs() string {
+// galleryThumbsCandidatePaths returns the ordered discovery paths for a
+// pre-bundled gallery thumbnail archive, preferring resources/gallery-thumbs.pak
+// so Windows users never see a confusing .zip next to handraw.exe (#904), while
+// keeping backward-compatible fallback to legacy gallery-thumbs.zip.
+func galleryThumbsCandidatePaths(exeDir, cwd string) []string {
 	var cands []string
-	if exe, err := os.Executable(); err == nil {
-		exeDir := filepath.Dir(exe)
+	if exeDir != "" {
 		cands = append(cands,
+			filepath.Join(exeDir, galleryThumbsResourcesDir, galleryThumbsFilename),
 			filepath.Join(exeDir, galleryThumbsFilename),
 			filepath.Join(exeDir, "..", "Resources", galleryThumbsFilename),
 		)
 	}
-	if cwd, err := os.Getwd(); err == nil {
-		cands = append(cands, filepath.Join(cwd, galleryThumbsFilename))
+	if cwd != "" {
+		cands = append(cands,
+			filepath.Join(cwd, galleryThumbsResourcesDir, galleryThumbsFilename),
+			filepath.Join(cwd, galleryThumbsFilename),
+		)
 	}
-	for _, c := range cands {
+	if exeDir != "" {
+		cands = append(cands,
+			filepath.Join(exeDir, galleryThumbsResourcesDir, legacyGalleryThumbsFilename),
+			filepath.Join(exeDir, legacyGalleryThumbsFilename),
+			filepath.Join(exeDir, "..", "Resources", legacyGalleryThumbsFilename),
+		)
+	}
+	if cwd != "" {
+		cands = append(cands,
+			filepath.Join(cwd, galleryThumbsResourcesDir, legacyGalleryThumbsFilename),
+			filepath.Join(cwd, legacyGalleryThumbsFilename),
+		)
+	}
+	return cands
+}
+
+func findBundledGalleryThumbs() string {
+	var exeDir, cwd string
+	if exe, err := os.Executable(); err == nil {
+		exeDir = filepath.Dir(exe)
+	}
+	if d, err := os.Getwd(); err == nil {
+		cwd = d
+	}
+	for _, c := range galleryThumbsCandidatePaths(exeDir, cwd) {
 		if st, err := os.Stat(c); err == nil && !st.IsDir() && st.Size() > 0 {
 			return c
 		}
@@ -365,14 +398,16 @@ func findBundledGalleryThumbs() string {
 }
 
 // baselinePackRelPath extracts the relative "images/..." path when targetURL
-// qualifies to be served from the pre-bundled 480px baseline pack (#322).
+// qualifies to be served from the pre-bundled 480px baseline pack (#322, #910).
+// Allows ?v= cache-buster tokens attached by /api/discover/feed so official
+// catalog thumbnails hit Layer 2 directly with zero network I/O.
 func baselinePackRelPath(targetURL string) (string, bool) {
 	u, err := url.Parse(strings.TrimSpace(targetURL))
 	if err != nil || !strings.HasPrefix(u.Path, "/images/") {
 		return "", false
 	}
 	q := u.Query()
-	if q.Get("original") != "" || q.Get("download") != "" || q.Get("v") != "" {
+	if q.Get("original") != "" || q.Get("download") != "" {
 		return "", false
 	}
 	if rawW := strings.TrimSpace(q.Get("w")); rawW != "" {
@@ -387,17 +422,69 @@ func baselinePackRelPath(targetURL string) (string, bool) {
 	return rel, true
 }
 
-// initGalleryThumbsPack seeds appdir.Data()/gallery-thumbs.zip from any
-// bundled installer copy and opens the persisted archive in memory (#322).
+// packFallbackRelPath resolves any /images/* catalog path (regardless of ?v= or ?w=)
+// so serveCachedRemoteURL can degrade gracefully to local gallery-thumbs.pak when
+// upstream returns 429/502/503/timeout or the host circuit breaker is open (#910).
+func packFallbackRelPath(targetURL string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(targetURL))
+	if err != nil || !strings.HasPrefix(u.Path, "/images/") {
+		return "", false
+	}
+	if u.Query().Get("download") != "" {
+		return "", false
+	}
+	rel := normalizeThumbRelPath(u.Path)
+	if !strings.HasPrefix(rel, "images/") || !allowedPackImageExt(rel) {
+		return "", false
+	}
+	return rel, true
+}
+
+func (s *Server) serveGalleryPackFallback(w http.ResponseWriter, targetURL, cacheHeader, cacheControl string) bool {
+	if s == nil || s.galleryThumbs == nil {
+		return false
+	}
+	rel, ok := packFallbackRelPath(targetURL)
+	if !ok {
+		return false
+	}
+	data, found := s.galleryThumbs.Read(rel)
+	if !found || len(data) == 0 {
+		return false
+	}
+	w.Header().Set("Content-Type", detectRemoteImageMIME(data))
+	w.Header().Set("Cache-Control", cacheControl)
+	w.Header().Set("X-Handraw-Cache", cacheHeader)
+	_, _ = w.Write(data)
+	return true
+}
+
+// initGalleryThumbsPack seeds appdir.Root()/gallery-thumbs.pak from any
+// bundled installer copy (or migrates a legacy gallery-thumbs.zip in place)
+// and opens the persisted archive in memory (#322, #904).
 func (s *Server) initGalleryThumbsPack() {
 	if s == nil {
 		return
 	}
+	root := appdir.Root()
 	if s.galleryThumbs == nil {
-		s.galleryThumbs = newGalleryThumbsPack(filepath.Join(appdir.Root(), galleryThumbsFilename))
+		s.galleryThumbs = newGalleryThumbsPack(filepath.Join(root, galleryThumbsFilename))
 	}
 	if bundled := findBundledGalleryThumbs(); bundled != "" {
 		_, _ = s.galleryThumbs.SeedFrom(bundled)
+	}
+	// Migrate legacy appdir.Root()/gallery-thumbs.zip seamlessly so upgraded
+	// users never re-download the baseline archive (#904).
+	legacyPath := filepath.Join(root, legacyGalleryThumbsFilename)
+	if !strings.EqualFold(filepath.Clean(s.galleryThumbs.path), filepath.Clean(legacyPath)) {
+		if st, err := os.Stat(legacyPath); err == nil && !st.IsDir() && st.Size() > 0 {
+			migrated, mErr := s.galleryThumbs.SeedFrom(legacyPath)
+			if mErr == nil && s.galleryThumbs.Loaded() {
+				if migrated || s.galleryThumbs.path != legacyPath {
+					_ = os.Remove(legacyPath)
+				}
+			}
+		}
 	}
 	if !s.galleryThumbs.Loaded() {
 		_ = s.galleryThumbs.Load()
@@ -428,7 +515,7 @@ func (s *Server) syncGalleryThumbsPack(ctx context.Context) (bootstrapped bool, 
 	}
 
 	// Case 1: Existing user upgraded via bare binary and has no baseline archive yet.
-	// Download the single verified gallery-thumbs.zip ONCE, then never again on app updates.
+	// Download the single verified baseline archive ONCE, then never again on app updates.
 	if !s.galleryThumbs.Loaded() && strings.TrimSpace(meta.URL) != "" && strings.TrimSpace(meta.SHA256) != "" {
 		dlURL := strings.TrimSpace(meta.URL)
 		if strings.HasPrefix(dlURL, "/") {

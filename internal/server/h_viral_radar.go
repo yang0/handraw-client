@@ -474,6 +474,15 @@ func (s *Server) viralRadarWorkerReport(_ http.ResponseWriter, req *http.Request
 	if err != nil {
 		return nil, bad(err.Error())
 	}
+	if len(rep.Posts) > 0 {
+		covers := make([]string, 0, len(rep.Posts))
+		for _, p := range rep.Posts {
+			if cu := strings.TrimSpace(p.CoverURL); cu != "" {
+				covers = append(covers, cu)
+			}
+		}
+		s.precacheViralCoversAsync(covers)
+	}
 	return map[string]any{"ok": true, "added": added}, nil
 }
 

@@ -668,6 +668,50 @@ func isLoopbackHostname(host string) bool {
 	return false
 }
 
+func isGoTestTempSegment(seg string) bool {
+	if len(seg) < 10 || !strings.HasPrefix(seg, "Test") {
+		return false
+	}
+	// Go testing.T.TempDir names directories Test<UpperName><digits>
+	b := seg[4]
+	if b < 'A' || b > 'Z' {
+		return false
+	}
+	last := seg[len(seg)-1]
+	return last >= '0' && last <= '9'
+}
+
+func isTempDirPath(raw string) bool {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return false
+	}
+	norm := strings.ToLower(strings.ReplaceAll(filepath.Clean(p), `\`, "/"))
+	if strings.Contains(norm, "/temp/") || strings.Contains(norm, "/tmp/") || strings.Contains(norm, "/var/folders/") {
+		return true
+	}
+	if tmpRoot := strings.TrimSpace(os.TempDir()); tmpRoot != "" {
+		tmpNorm := strings.ToLower(strings.ReplaceAll(filepath.Clean(tmpRoot), `\`, "/"))
+		if norm == tmpNorm || strings.HasPrefix(norm, tmpNorm+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func isTempTestDirPath(raw string) bool {
+	p := strings.TrimSpace(raw)
+	if p == "" || !isTempDirPath(p) {
+		return false
+	}
+	for _, seg := range strings.Split(strings.ReplaceAll(filepath.Clean(p), `\`, "/"), "/") {
+		if isKnownTestOutputSegment(seg) {
+			return true
+		}
+	}
+	return false
+}
+
 func isDeletedTempTestPath(raw string) bool {
 	p := strings.TrimSpace(raw)
 	if p == "" {
@@ -676,29 +720,12 @@ func isDeletedTempTestPath(raw string) bool {
 	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
 		return false
 	}
-	norm := strings.ToLower(strings.ReplaceAll(filepath.Clean(p), `\`, "/"))
-	origSegs := strings.Split(strings.ReplaceAll(filepath.Clean(p), `\`, "/"), "/")
-	inTemp := strings.Contains(norm, "/temp/") || strings.Contains(norm, "/tmp/") || strings.Contains(norm, "/var/folders/")
-	if tmpRoot := strings.TrimSpace(os.TempDir()); tmpRoot != "" {
-		tmpNorm := strings.ToLower(strings.ReplaceAll(filepath.Clean(tmpRoot), `\`, "/"))
-		if strings.HasPrefix(norm, tmpNorm+"/") {
-			inTemp = true
-		}
-	}
-	if !inTemp {
-		return false
-	}
-	for _, seg := range origSegs {
-		if isKnownTestOutputSegment(seg) {
-			return true
-		}
-	}
-	return false
+	return isTempTestDirPath(p)
 }
 
 func isKnownTestOutputSegment(seg string) bool {
 	low := strings.ToLower(strings.TrimSpace(seg))
-	return (len(seg) > 4 && (strings.HasPrefix(seg, "TestRun") || strings.HasPrefix(seg, "TestSite"))) ||
+	return (len(seg) > 4 && (strings.HasPrefix(seg, "TestRun") || strings.HasPrefix(seg, "TestSite") || isGoTestTempSegment(seg))) ||
 		strings.HasPrefix(low, "handraw-test-") || strings.HasPrefix(low, "hw") ||
 		low == "demo-vault" || low == "sync-test-vault" || low == "harness-vault"
 }
@@ -749,7 +776,7 @@ func healPollutedSettings(s *Settings, probeLoopback func(addr string) bool) boo
 	}
 
 	defWorks := appdir.DefaultWorks()
-	if !strings.EqualFold(filepath.Clean(s.WorksDir), filepath.Clean(defWorks)) && isKnownTestOutputPath(s.WorksDir) {
+	if !strings.EqualFold(filepath.Clean(s.WorksDir), filepath.Clean(defWorks)) && (isKnownTestOutputPath(s.WorksDir) || isTempTestDirPath(s.WorksDir)) {
 		// Like a manual directory switch, keep existing works readable after
 		// repairing the output location. Never grant access to a temp parent.
 		prev := filepath.Clean(strings.TrimSpace(s.WorksDir))
@@ -760,6 +787,18 @@ func healPollutedSettings(s *Settings, probeLoopback func(addr string) bool) boo
 		}
 		s.WorksDir = defWorks
 		dirty = true
+	}
+
+	if len(s.LegacyWorksDirs) > 0 {
+		kept := make([]string, 0, len(s.LegacyWorksDirs))
+		for _, ld := range s.LegacyWorksDirs {
+			if isDeletedTempTestPath(ld) {
+				dirty = true
+				continue
+			}
+			kept = append(kept, ld)
+		}
+		s.LegacyWorksDirs = kept
 	}
 
 	if len(s.CanvasProjectDirs) > 0 {
@@ -879,7 +918,27 @@ func EnsureOutputDir(rel string) (string, error) {
 	return updated.WorksDir, err
 }
 
+func sanitizeProductionTempDirs(s *Settings) {
+	if s == nil || testing.Testing() {
+		return
+	}
+	if isTempTestDirPath(s.WorksDir) {
+		s.WorksDir = appdir.DefaultWorks()
+	}
+	if len(s.LegacyWorksDirs) > 0 {
+		kept := make([]string, 0, len(s.LegacyWorksDirs))
+		for _, ld := range s.LegacyWorksDirs {
+			if isDeletedTempTestPath(ld) {
+				continue
+			}
+			kept = append(kept, ld)
+		}
+		s.LegacyWorksDirs = kept
+	}
+}
+
 func save(s Settings) error {
+	sanitizeProductionTempDirs(&s)
 	path := appdir.Settings()
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {

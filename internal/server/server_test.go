@@ -172,12 +172,18 @@ func TestAuthAndSecurity(t *testing.T) {
 }
 
 func TestCustomStyleSyncAndPurity(t *testing.T) {
+	tmpCover := filepath.Join(t.TempDir(), "purity-cover.png")
+	if err := os.WriteFile(tmpCover, tinyPNG(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	var putCount atomic.Int32
 	var gotVis string
 	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/api/auth/me":
 			_, _ = w.Write([]byte(`{"ok":true,"username":"tester","displayName":"Tester"}`))
+		case r.URL.Path == "/api/v1/me/resources/cover" && r.Method == "POST":
+			_, _ = w.Write([]byte(`{"ok":true,"uid":"cov-purity","imageUrl":"/api/library/assets/cov-purity/image"}`))
 		case strings.HasPrefix(r.URL.Path, "/api/v1/me/resources/") && r.Method == "PUT":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -200,6 +206,7 @@ func TestCustomStyleSyncAndPurity(t *testing.T) {
 	rr := doReq(t, h, srv.Token, "POST", "/api/mine/styles", map[string]any{
 		"name":   "测试手绘风",
 		"traits": "水彩晕染笔触，女孩穿着长裙站在花田里",
+		"image":  tmpCover,
 	})
 	if rr.Code != 200 {
 		t.Fatalf("minePut failed: %d %s", rr.Code, rr.Body.String())

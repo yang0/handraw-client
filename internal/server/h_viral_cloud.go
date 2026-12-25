@@ -513,6 +513,7 @@ func (s *Server) viralCloudArchiveList(_ http.ResponseWriter, req *http.Request)
 	savedCents := 0
 	freeReplayCalls := 0
 	cloudOnlyCount := 0
+	cloudScopeDenied := false
 	if q.Get("sync") != "0" && s.Site != nil && s.Site.LoggedIn() {
 		ctx, cancel := context.WithTimeout(req.Context(), 5*time.Second)
 		defer cancel()
@@ -525,7 +526,12 @@ func (s *Server) viralCloudArchiveList(_ http.ResponseWriter, req *http.Request)
 		}
 		vals.Set("limit", strconv.Itoa(limit))
 		cloudPath := "/api/v1/viral-data/archive?" + vals.Encode()
-		if raw, cerr := s.Site.Get(ctx, cloudPath); cerr == nil && len(raw) > 0 {
+		raw, cerr := s.Site.Get(ctx, cloudPath)
+		if cerr != nil {
+			if isTokenScopeDeniedErr(cerr) {
+				cloudScopeDenied = true
+			}
+		} else if len(raw) > 0 {
 			var cloudResp struct {
 				OK      bool `json:"ok"`
 				Summary struct {
@@ -672,9 +678,10 @@ func (s *Server) viralCloudArchiveList(_ http.ResponseWriter, req *http.Request)
 		}
 	}
 	return map[string]any{
-		"ok":            true,
-		"maxReplayDays": 180,
-		"cloudSynced":   cloudSynced,
+		"ok":               true,
+		"maxReplayDays":    180,
+		"cloudSynced":      cloudSynced,
+		"cloudScopeDenied": cloudScopeDenied,
 		"summary": map[string]any{
 			"totalArchives":   len(merged),
 			"localCount":      localCount,
@@ -963,17 +970,36 @@ func (s *Server) viralCloudTopicCacheClear(_ http.ResponseWriter, req *http.Requ
 	return map[string]any{"ok": true, "deleted": total}, nil
 }
 
+func isTokenScopeDeniedErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var he *site.APIError
+	if !errors.As(err, &he) || he.Status != http.StatusForbidden {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(he.Code), "token_scope_denied") ||
+		strings.Contains(strings.ToLower(he.Message), "token_scope_denied")
+}
+
 func wrapSiteErr(err error) error {
 	if err == nil {
 		return nil
 	}
 	var he *site.APIError
 	if errors.As(err, &he) {
+		if isTokenScopeDeniedErr(err) {
+			return &apiError{
+				Status: http.StatusForbidden,
+				Code:   "token_scope_denied",
+				Msg:    "当前登录凭证尚未开通云端爆款数据权限，请在「设置 → 账号」重新登录后再试",
+			}
+		}
 		msg := strings.TrimSpace(he.Message)
 		if msg == "" {
 			msg = he.Error()
 		}
-		return &apiError{Status: he.Status, Msg: msg}
+		return &apiError{Status: he.Status, Code: strings.TrimSpace(he.Code), Msg: msg}
 	}
 	var ne *site.NetworkError
 	if errors.As(err, &ne) {
@@ -1620,6 +1646,15 @@ func (s *Server) viralCloudSync(_ http.ResponseWriter, req *http.Request) (any, 
 				"error":     ingestErr.Error(),
 			})
 			continue
+		}
+		if len(posts) > 0 {
+			covers := make([]string, 0, len(posts))
+			for _, p := range posts {
+				if cu := strings.TrimSpace(p.CoverURL); cu != "" {
+					covers = append(covers, cu)
+				}
+			}
+			s.precacheViralCoversAsync(covers)
 		}
 		synced++
 		results = append(results, map[string]any{

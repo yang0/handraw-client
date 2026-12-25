@@ -1,4 +1,4 @@
-import { api, clear, closeModal, confirmModal, copyText, el, inkFeedback, invalidateApiCache, openURL, pulseAnchor, showModal, toast } from "../api.js";
+import { api, bindRemoteImgRetry, clear, closeModal, confirmModal, copyText, el, inkFeedback, invalidateApiCache, openURL, pulseAnchor, showModal, toast } from "../api.js";
 import { masonry } from "../masonry.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 
@@ -105,7 +105,7 @@ function renderHighlightedPrompt(container, basePrompt, slots, values) {
 function openImageLightbox(src, title) {
   if (!src) return;
   const body = el("div", { class: "pp-lightbox-wrap" },
-    el("img", { src, alt: title || "", class: "pp-lightbox-img" })
+    bindRemoteImgRetry(el("img", { src, alt: title || "", class: "pp-lightbox-img" }))
   );
   showModal(title || "原图预览", body, [
     el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
@@ -155,17 +155,18 @@ export async function openPromptPackDetailModal(packId, itemId, ctx, { onFavorit
 
   // Left media column
   const imgEl = imgUrl
-    ? el("img", {
+    ? bindRemoteImgRetry(el("img", {
         src: imgUrl,
         alt: item.title || "",
         class: "pp-detail-img",
         onClick: () => openImageLightbox(imgUrl, item.title),
         onError: (ev) => {
-          if (thumbUrl && ev.currentTarget.src !== thumbUrl) {
+          if (thumbUrl && thumbUrl !== imgUrl && !ev.currentTarget.dataset.triedThumbFallback) {
+            ev.currentTarget.dataset.triedThumbFallback = "1";
             ev.currentTarget.src = thumbUrl;
           }
         },
-      })
+      }))
     : null;
 
   const mediaCol = el("div", { class: "pp-detail-media col" },
@@ -1295,7 +1296,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
 
     let imgEl = null;
     if (item.thumbUrl) {
-      imgEl = el("img", {
+      imgEl = bindRemoteImgRetry(el("img", {
         src: item.thumbUrl,
         alt: item.title || "",
         class: "pp-card-img",
@@ -1309,7 +1310,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
           }
           img.dataset.sized = "1";
         },
-      });
+      }));
       const recObs = ensureImgRecycleObserver();
       if (recObs) recObs.observe(imgEl);
     }
@@ -1372,7 +1373,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
     },
       item.thumbUrl
         ? el("div", { class: "pp-tpl-cover" },
-            el("img", { src: item.thumbUrl, alt: item.title || "", loading: "lazy", decoding: "async" }),
+            bindRemoteImgRetry(el("img", { src: item.thumbUrl, alt: item.title || "", loading: "lazy", decoding: "async" })),
             el("span", { class: "pp-tpl-corner" }, "✦ 工业级模板")
           )
         : null,

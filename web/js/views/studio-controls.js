@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, inkFeedback, localImg, packImg, pulseAnchor, showModal, toast } from "../api.js";
+import { api, clear, closeModal, el, galleryImg, inkFeedback, localImg, packImg, pulseAnchor, showModal, toast } from "../api.js";
 import { masonry } from "../masonry.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 
@@ -330,14 +330,115 @@ export function randomFreeStyleCodes(styles, count = 1, exclude = [], fallback =
   }
   return out;
 }
-export function resourceName(item) { return item?.nameZh || item?.name_zh || item?.name || item?.generation_name || item?.name_en || resourceId(item); }
+const RAW_RESOURCE_UUID_RE = /^(?:mine:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isRawResourceUuid(val) {
+  return RAW_RESOURCE_UUID_RE.test(String(val || "").trim());
+}
+
+export function isPrivateOrMineResource(item) {
+  return Boolean(item && (item.source === "mine" || item._mine || item.isMine || item.isPrivate || item.category === "mine"));
+}
+
+function inferResourceKind(item, explicitKind = "") {
+  if (explicitKind === "layout" || explicitKind === "style" || explicitKind === "color" || explicitKind === "tone") {
+    return explicitKind;
+  }
+  if (!item || typeof item !== "object") return "style";
+  const id = String(item.id || item.layoutId || "").trim();
+  if (item.prompt_zh !== undefined || item.layoutId || /^MY-L-/i.test(id) || /^(?:SC|IG|SB|IP|EC|LG)-/i.test(id)) {
+    return "layout";
+  }
+  return "style";
+}
+
+function cleanNonUuidLabel(val) {
+  const s = String(val || "").trim();
+  return s && !isRawResourceUuid(s) ? s : "";
+}
+
+export function resourceSafeAlt(item, kind = "") {
+  const k = inferResourceKind(item, kind);
+  if (isPrivateOrMineResource(item)) {
+    return (
+      cleanNonUuidLabel(item?.nameZh) ||
+      cleanNonUuidLabel(item?.generation_name) ||
+      cleanNonUuidLabel(item?.name) ||
+      cleanNonUuidLabel(item?.name_zh) ||
+      (k === "layout" ? "自建图型" : "自建画风")
+    );
+  }
+  return (
+    cleanNonUuidLabel(item?.nameZh) ||
+    cleanNonUuidLabel(item?.name_zh) ||
+    cleanNonUuidLabel(item?.generation_name) ||
+    cleanNonUuidLabel(item?.name) ||
+    cleanNonUuidLabel(item?.name_en) ||
+    cleanNonUuidLabel(resourceId(item)) ||
+    (k === "layout" ? "图型预览" : "画风预览")
+  );
+}
+
+export function makeResourceEmptyCover(item, {
+  kind = "",
+  label = "待补封面",
+  className = "",
+  style = undefined,
+  onClick = null,
+  title = "",
+} = {}) {
+  const k = inferResourceKind(item, kind);
+  const icon = k === "layout" ? "📐" : "🎨";
+  const classes = [className, "hd-img-fallback", "is-empty-cover"].filter(Boolean).join(" ");
+  const interactive = typeof onClick === "function";
+  return el("div", {
+    class: classes,
+    style,
+    title: title || (interactive ? `${label} · 点击补充` : label),
+    ...(interactive ? {
+      role: "button",
+      tabindex: "0",
+      onClick,
+      onKeydown: (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClick(e);
+        }
+      },
+    } : {}),
+  },
+    el("span", { class: "hd-img-fallback-ico", "aria-hidden": "true" }, icon),
+    el("span", { class: "hd-img-fallback-txt" }, label)
+  );
+}
+
+export function resourceName(item) {
+  const named =
+    cleanNonUuidLabel(item?.nameZh) ||
+    cleanNonUuidLabel(item?.name_zh) ||
+    cleanNonUuidLabel(item?.name) ||
+    cleanNonUuidLabel(item?.generation_name) ||
+    cleanNonUuidLabel(item?.name_en);
+  if (named) return named;
+  const id = String(resourceId(item) || "").trim();
+  if (!id || isRawResourceUuid(id)) {
+    return inferResourceKind(item) === "layout" ? "自建图型" : "自建画风";
+  }
+  return id;
+}
 export function resourceThumbUrl(item) {
   const raw = String(item?.image || "").trim();
-  if (!raw) return "";
+  if (!raw || (isPrivateOrMineResource(item) && raw === "/img/logo.svg")) {
+    const remote = String(item?.remoteImageUrl || "").trim();
+    return remote && remote !== "/img/logo.svg" ? galleryImg(remote, 480) : "";
+  }
   if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("/files/") || raw.startsWith("data:")) {
     return raw;
   }
-  if (item?.source === "mine" || /^[a-zA-Z]:[\\/]/.test(raw) || raw.startsWith("/") || raw.includes("\\")) {
+  if (raw.startsWith("/api/") || raw.startsWith("/uploads/") || raw.startsWith("/images/")) {
+    return galleryImg(raw, 480);
+  }
+  if (isPrivateOrMineResource(item) || /^[a-zA-Z]:[\\/]/.test(raw) || raw.startsWith("/") || raw.includes("\\")) {
     return localImg(raw);
   }
   return packImg(raw);
@@ -357,7 +458,11 @@ function itemCategories(item) {
 }
 
 export function resourceDisplayCode(item) {
-  return String(item?.communityCode || item?.published?.code || resourceId(item) || "").trim();
+  const raw = String(item?.communityCode || item?.published?.code || resourceId(item) || "").trim();
+  if (isRawResourceUuid(raw)) {
+    return inferResourceKind(item) === "layout" ? "自建图型" : "自建画风";
+  }
+  return raw;
 }
 
 function resourceCardLabel(item) {
@@ -608,14 +713,16 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
   const buildOptionCard = (item, idx) => {
     const id = resourceId(item);
     const isCur = isSelectedItem(item);
+    const safeAlt = resourceSafeAlt(item, rankKind);
     let mediaNode;
-    if (item.image) {
-      const wrap = el("div", { class: "studio-resource-thumb-wrap", dataset: { fallback: id || "+" } });
+    const thumbUrl = resourceThumbUrl(item);
+    if (thumbUrl) {
+      const wrap = el("div", { class: "studio-resource-thumb-wrap", dataset: { fallback: "待补封面" } });
       if (waterfall) wrap.style.aspectRatio = "3 / 4";
-      const thumbUrl = resourceThumbUrl(item);
+      const remoteFallback = item?.remoteImageUrl ? galleryImg(item.remoteImageUrl, 480) : "";
       const img = el("img", {
         src: thumbUrl,
-        alt: "",
+        alt: safeAlt,
         decoding: "async",
         loading: (idx < 18 || isCur) ? "eager" : "lazy",
         ...(thumbUrl.startsWith("/files/local") ? { "data-local-fallback": "1" } : {}),
@@ -633,7 +740,20 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
         wrap.classList.remove("is-error");
         adoptRatio();
       });
+      let triedRemote = false;
       img.addEventListener("error", () => {
+        if (!triedRemote && remoteFallback && remoteFallback !== img.getAttribute("src")) {
+          triedRemote = true;
+          img.src = remoteFallback;
+          return;
+        }
+        if (isPrivateOrMineResource(item) && wrap.isConnected) {
+          wrap.replaceWith(makeResourceEmptyCover(item, {
+            kind: rankKind,
+            className: "studio-resource-option-empty",
+          }));
+          return;
+        }
         img.classList.remove("is-loaded", "is-instant");
         img.classList.add("is-error");
         wrap.classList.add("is-error");
@@ -645,7 +765,10 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
       wrap.appendChild(img);
       mediaNode = wrap;
     } else {
-      mediaNode = el("div", { class: "studio-resource-option-empty" }, id || "+");
+      mediaNode = makeResourceEmptyCover(item, {
+        kind: rankKind,
+        className: "studio-resource-option-empty",
+      });
     }
     const displayId = resourceCardLabel(item);
     const isProtected = Boolean(item.promptHidden || item.siteModelOnly || item.source === "community" || item.source === "exclusive");
@@ -806,6 +929,21 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
       }, createKind === "layout" ? "＋ 新建图型" : "＋ 新建画风")
     : null;
 
+  const locateThumbUrl = selectedItemObj ? resourceThumbUrl(selectedItemObj) : "";
+  const locateThumbNode = locateThumbUrl
+    ? (() => {
+        const lImg = el("img", {
+          class: "studio-picker-locate-thumb",
+          src: locateThumbUrl,
+          alt: resourceSafeAlt(selectedItemObj, rankKind),
+        });
+        lImg.addEventListener("error", () => {
+          lImg.replaceWith(el("span", { "aria-hidden": "true" }, rankKind === "layout" ? "📐" : "🎨"));
+        });
+        return lImg;
+      })()
+    : el("span", { "aria-hidden": "true" }, selectedItemObj && isPrivateOrMineResource(selectedItemObj) ? (rankKind === "layout" ? "📐" : "🎨") : "📍");
+
   const locateCurrentBtn = selectedItemObj
     ? el("button", {
         type: "button",
@@ -824,9 +962,7 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
           }
         },
       },
-        selectedItemObj.image
-          ? el("img", { class: "studio-picker-locate-thumb", src: resourceThumbUrl(selectedItemObj), alt: "" })
-          : el("span", { "aria-hidden": "true" }, "📍"),
+        locateThumbNode,
         el("span", { class: "studio-picker-locate-text" }, `当前：${resourceDisplayCode(selectedItemObj)} ${resourceName(selectedItemObj)}`),
         el("span", { class: "studio-picker-locate-action" }, "定位")
       )
@@ -977,7 +1113,7 @@ export function resourcePicker(label, items, value, onChange, empty = "不指定
     button.setAttribute(
       "aria-label",
       enabled
-        ? `选择${caption}${item ? `，当前 ${resourceId(item)} ${resourceName(item)}` : (isAiRec ? `，AI 推荐 ${resourceId(recItem)} ${resourceName(recItem)}` : "")}`
+        ? `选择${caption}${item ? `，当前 ${resourceDisplayCode(item)} ${resourceName(item)}` : (isAiRec ? `，AI 推荐 ${resourceDisplayCode(recItem)} ${resourceName(recItem)}` : "")}`
         : `${caption}已关闭，Skill 推荐将跳过${caption}`
     );
     clear(button);
@@ -991,27 +1127,32 @@ export function resourcePicker(label, items, value, onChange, empty = "不指定
           el("span", { class: "make-image-picker-hint" }, toggle.disabledHint || `Skill 推荐将跳过${caption}`))
       );
     } else {
+      const pickerKind = kind || createKind;
+      const thumbUrl = displayItem ? resourceThumbUrl(displayItem) : "";
       let thumbChild;
-      if (displayItem?.image) {
-        const thumbUrl = resourceThumbUrl(displayItem);
+      if (thumbUrl) {
         const tImg = el("img", {
           src: thumbUrl,
-          alt: "",
+          alt: resourceSafeAlt(displayItem, pickerKind),
           ...(thumbUrl.startsWith("/files/local") ? { "data-local-fallback": "1" } : {}),
         });
         tImg.addEventListener("error", () => {
-          tImg.replaceWith(el("span", { class: "make-image-picker-placeholder", "aria-hidden": "true" }, "🖼"));
+          const fallbackIcon = inferResourceKind(displayItem, pickerKind) === "layout" ? "📐" : "🎨";
+          tImg.replaceWith(el("span", { class: "make-image-picker-placeholder", title: "待补封面", "aria-hidden": "true" }, fallbackIcon));
         });
         thumbChild = tImg;
+      } else if (displayItem && isPrivateOrMineResource(displayItem)) {
+        const fallbackIcon = inferResourceKind(displayItem, pickerKind) === "layout" ? "📐" : "🎨";
+        thumbChild = el("span", { class: "make-image-picker-placeholder", title: "待补封面", "aria-hidden": "true" }, fallbackIcon);
       } else {
         thumbChild = el("span", { class: "make-image-picker-placeholder", "aria-hidden": "true" }, isAiRec ? "✨" : "＋");
       }
       const badgeText = item
         ? `${caption} · ${resourceCardLabel(item)}`
-        : (isAiRec ? `✨ AI 推荐 · ${resourceId(recItem)}` : caption);
+        : (isAiRec ? `✨ AI 推荐 · ${resourceDisplayCode(recItem)}` : caption);
       const nameText = displayItem ? resourceName(displayItem) : empty;
       const hintText = item
-        ? "点击更换"
+        ? (!thumbUrl && isPrivateOrMineResource(item) ? "待补封面 · 点击更换" : "点击更换")
         : (isAiRec ? (recommendedHint || "本次自动搭配 · 点击更换") : "点击选择");
       button.append(
         el("div", { class: "make-image-picker-thumb" }, thumbChild),
@@ -1627,8 +1768,10 @@ export function createInlineResourceBrowser(opts = {}) {
 
   function buildCard(item, idx, sel) {
     const id = resourceId(item);
+    const codeForTitle = resourceDisplayCode(item);
     const displayId = resourceCardLabel(item);
     const name = resourceName(item);
+    const safeAlt = resourceSafeAlt(item, rankKind);
     const isProtected = Boolean(item.promptHidden || item.siteModelOnly || item.source === "community" || item.source === "exclusive");
     const subTag = isProtected
       ? (item.unlocked || item.isMine ? `${displayId} · ☁` : `${displayId} · 🔒${Math.max(1, Number(item.unlockCost || 1))}`)
@@ -1636,16 +1779,18 @@ export function createInlineResourceBrowser(opts = {}) {
 
     let mediaNode;
     const isNaturalRatio = thumbRatio === "auto";
-    if (item.image) {
-      const thumbUrl = resourceThumbUrl(item);
+    const ratioStyle = (!isNaturalRatio && thumbRatio) ? { aspectRatio: thumbRatio } : undefined;
+    const thumbUrl = resourceThumbUrl(item);
+    if (thumbUrl) {
+      const remoteFallback = item?.remoteImageUrl ? galleryImg(item.remoteImageUrl, 480) : "";
       const wrap = el("div", {
         class: "sc-inline-thumb-wrap" + (isNaturalRatio ? " is-natural" : ""),
-        style: (!isNaturalRatio && thumbRatio) ? { aspectRatio: thumbRatio } : undefined,
-        dataset: { fallback: id || "+" },
+        style: ratioStyle,
+        dataset: { fallback: "待补封面" },
       });
       const img = el("img", {
         src: thumbUrl,
-        alt: name,
+        alt: safeAlt,
         decoding: "async",
         loading: idx < 16 ? "eager" : "lazy",
         ...(thumbUrl.startsWith("/files/local") ? { "data-local-fallback": "1" } : {}),
@@ -1657,7 +1802,21 @@ export function createInlineResourceBrowser(opts = {}) {
         wrap.classList.remove("is-error");
         wrap.classList.add("is-loaded");
       });
+      let triedRemote = false;
       img.addEventListener("error", () => {
+        if (!triedRemote && remoteFallback && remoteFallback !== img.getAttribute("src")) {
+          triedRemote = true;
+          img.src = remoteFallback;
+          return;
+        }
+        if (isPrivateOrMineResource(item) && wrap.isConnected) {
+          wrap.replaceWith(makeResourceEmptyCover(item, {
+            kind: rankKind,
+            className: "sc-inline-thumb-empty",
+            style: ratioStyle,
+          }));
+          return;
+        }
         img.classList.remove("is-loaded", "is-instant");
         img.classList.add("is-error");
         wrap.classList.add("is-error");
@@ -1669,10 +1828,11 @@ export function createInlineResourceBrowser(opts = {}) {
       wrap.appendChild(img);
       mediaNode = wrap;
     } else {
-      mediaNode = el("div", {
-        class: "sc-inline-thumb-empty",
-        style: (!isNaturalRatio && thumbRatio) ? { aspectRatio: thumbRatio } : undefined,
-      }, id || "+");
+      mediaNode = makeResourceEmptyCover(item, {
+        kind: rankKind,
+        className: "sc-inline-thumb-empty",
+        style: ratioStyle,
+      });
     }
 
     const checkBadge = el("span", { class: "sc-inline-card-check", "aria-hidden": "true" }, "");
@@ -1681,7 +1841,7 @@ export function createInlineResourceBrowser(opts = {}) {
       type: "button",
       class: "sc-inline-card",
       dataset: { resourceId: id },
-      title: `${name} (${id})${item.traits ? ` · ${item.traits}` : ""}`,
+      title: `${name}${codeForTitle && codeForTitle !== name ? ` (${codeForTitle})` : ""}${item.traits ? ` · ${item.traits}` : ""}`,
       onClick: () => {
         const curSel = getSelection() || {};
         if (curSel.disabled) return;

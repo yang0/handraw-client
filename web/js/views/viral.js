@@ -626,6 +626,7 @@ export async function renderViral(root, ctx) {
   const pageHead = el("div", { class: "page-head" });
   const tabBar = el("div", { class: "tabs", role: "tablist", "aria-label": "爆款栏目切换" });
   const headActions = el("div", { class: "page-head-actions row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center" } });
+  const subSwitchHost = el("div", { class: "vr-sub-switch-bar" });
   const bodyEl = el("div", { class: "vr-body" });
 
   // Keep the input and its ancestors mounted across search and live sync
@@ -681,7 +682,7 @@ export async function renderViral(root, ctx) {
     headActions
   );
   // .page-head MUST be a direct child of .view-pane for app.js sticky header tracking.
-  root.append(pageHead, bodyEl);
+  root.append(pageHead, subSwitchHost, bodyEl);
 
   // Offscreen image eviction & infinite-scroll sentinel observers (mirrors prompt-packs.js).
   let imgRecycleObserver = null;
@@ -803,6 +804,9 @@ export async function renderViral(root, ctx) {
     ctx,
     ensureModels,
     onQueueChanged: () => updateHeader(),
+    onOpenDistill: (editorId, step) => {
+      if (ctx?.go) ctx.go("distill", { role: "editor", id: editorId || "", step: step || "debug" });
+    },
   });
   const accountsCtrl = createViralAccountsController({
     onOpenAddModal: () => openAddAccountsModal({ initialMode: "links", initialPlatform: "wechat_article" }),
@@ -2668,7 +2672,13 @@ export async function renderViral(root, ctx) {
       const posterUrl = posterSrc || slides[0]?.src || "";
       const box = el("div", { class: "vr-video-poster-box" + (videoUnavailableHint ? " is-unavail" : "") });
       if (posterUrl) {
-        box.append(el("img", { class: "vr-video-poster-img", src: posterUrl, alt: "视频封面" }));
+        box.append(el("img", {
+          class: "vr-video-poster-img",
+          src: posterUrl,
+          alt: "视频封面",
+          "data-local-fallback": "1",
+          onError: (ev) => { ev.currentTarget.style.display = "none"; },
+        }));
       }
       if (videoUnavailableHint) {
         box.append(
@@ -2813,7 +2823,27 @@ export async function renderViral(root, ctx) {
     function openGalleryLightbox(startIdx) {
       if (!slides.length) return;
       let lbIdx = Math.max(0, Math.min(slides.length - 1, startIdx));
-      const lbImg = el("img", { class: "vr-lb-img", alt: "" });
+      const lbBrokenHint = el("div", {
+        class: "hd-img-fallback is-social",
+        hidden: true,
+        style: { maxWidth: "360px", maxHeight: "170px", margin: "auto" },
+      },
+        el("span", { class: "hd-img-fallback-ico", "aria-hidden": "true" }, "🖼"),
+        el("span", { class: "hd-img-fallback-txt" }, "该配图原链接已失效 · 可点原帖查看或重新深度抓取")
+      );
+      const lbImg = el("img", {
+        class: "vr-lb-img",
+        alt: "",
+        "data-local-fallback": "1",
+        onLoad: () => {
+          lbImg.hidden = false;
+          lbBrokenHint.hidden = true;
+        },
+        onError: () => {
+          lbImg.hidden = true;
+          lbBrokenHint.hidden = false;
+        },
+      });
       const lbCounter = slides.length > 1 ? el("span", { class: "vr-xhs-counter" }) : null;
       const lbPrev = slides.length > 1
         ? el("button", {
@@ -2866,12 +2896,14 @@ export async function renderViral(root, ctx) {
       bindNativeMediaDrag(lbImg, getLbTarget, { onRegisterCleanup });
 
       const lbShareBar = el("div", { class: "vr-lb-share-bar" }, lbCpBtn, lbDragBtn);
-      const stage = el("div", { class: "vr-lb-stage" }, lbImg, lbCounter, lbPrev, lbNext, lbShareBar);
+      const stage = el("div", { class: "vr-lb-stage" }, lbImg, lbBrokenHint, lbCounter, lbPrev, lbNext, lbShareBar);
 
       function setLbSlide(nextIdx) {
         if (nextIdx < 0 || nextIdx >= slides.length) return;
         lbIdx = nextIdx;
         const s = slides[lbIdx];
+        lbBrokenHint.hidden = true;
+        lbImg.hidden = false;
         lbImg.src = s.fullSrc || s.src;
         lbImg.alt = `原图 ${lbIdx + 1}`;
         if (lbCounter) lbCounter.textContent = `${lbIdx + 1} / ${slides.length}`;
@@ -2902,10 +2934,27 @@ export async function renderViral(root, ctx) {
       }
 
       const frame = el("div", { class: "vr-xhs-stage" });
+      const stageBrokenHint = el("div", {
+        class: "hd-img-fallback is-social",
+        hidden: true,
+        style: { position: "absolute", inset: "16px", width: "auto", height: "auto" },
+      },
+        el("span", { class: "hd-img-fallback-ico", "aria-hidden": "true" }, "🖼"),
+        el("span", { class: "hd-img-fallback-txt" }, "原帖封面已失效 · 可点右侧「深度抓取」或「原帖 ↗」")
+      );
       const mainImg = el("img", {
         class: "vr-xhs-img",
         alt: `配图 ${curIdx + 1}`,
         title: "点击查看大图 · 按住可直接拖入微信",
+        "data-local-fallback": "1",
+        onLoad: (e) => {
+          e.currentTarget.style.visibility = "";
+          stageBrokenHint.hidden = true;
+        },
+        onError: (e) => {
+          e.currentTarget.style.visibility = "hidden";
+          stageBrokenHint.hidden = false;
+        },
         onClick: (e) => {
           e.stopPropagation();
           if (Date.now() - (mainImg._lastMediaDragAt || 0) < 400) return;
@@ -2922,7 +2971,7 @@ export async function renderViral(root, ctx) {
           title: title || "爆款图片",
         };
       }, { onRegisterCleanup });
-      frame.append(mainImg);
+      frame.append(mainImg, stageBrokenHint);
 
       let counterPill = null;
       let prevBtn = null;
@@ -2960,7 +3009,13 @@ export async function renderViral(root, ctx) {
             class: "vr-xhs-thumb",
             title: `第 ${i + 1} 张`,
             onClick: () => setSlide(i),
-          }, el("img", { src: s.thumbSrc || s.src, alt: "", loading: "lazy" })))
+          }, el("img", {
+            src: s.thumbSrc || s.src,
+            alt: "",
+            loading: "lazy",
+            "data-local-fallback": "1",
+            onError: (ev) => { ev.currentTarget.style.display = "none"; },
+          })))
         );
       }
 
@@ -2986,6 +3041,8 @@ export async function renderViral(root, ctx) {
         if (nextIdx < 0 || nextIdx >= slides.length) return;
         curIdx = nextIdx;
         const cur = slides[curIdx];
+        stageBrokenHint.hidden = true;
+        mainImg.style.visibility = "";
         mainImg.src = cur.src;
         mainImg.alt = `配图 ${curIdx + 1}`;
         if (counterPill) counterPill.textContent = `${curIdx + 1} / ${slides.length}`;
@@ -3143,15 +3200,25 @@ export async function renderViral(root, ctx) {
 
   function updateHeader() {
     clear(tabBar);
-    const mkTab = (id, label, count, isUnreadBadge = false) =>
+    const isDiscoverGroup = state.tab === "radar" || state.tab === "topic" || state.tab === "ranks" || state.tab === "accounts";
+    const isVaultGroup = state.tab === "vault" || state.tab === "archive";
+    const isEditorGroup = state.tab === "editor";
+    if (state.tab === "radar" || state.tab === "topic" || state.tab === "ranks") {
+      state._lastDiscoverTab = state.tab;
+    }
+    if (state.tab === "vault" || state.tab === "archive") {
+      state._lastVaultTab = state.tab;
+    }
+
+    const mkTopTab = (groupId, targetTab, label, count = 0, isUnreadBadge = false, active = false) =>
       el("button", {
         type: "button",
         role: "tab",
-        class: "tab" + (state.tab === id ? " active" : ""),
-        "aria-selected": String(state.tab === id),
+        class: "tab" + (active ? " active" : ""),
+        "aria-selected": String(active),
         onClick: () => {
-          if (state.tab === id) return;
-          state.tab = id;
+          if (active) return;
+          state.tab = targetTab;
           updateHeader();
           renderBody();
         },
@@ -3160,13 +3227,80 @@ export async function renderViral(root, ctx) {
     const unreadCount = state.radarUnreadTotal || state.stats.unreadPosts || 0;
     const accIssueCount = state.accountsIssueCount || state.accounts.filter((a) => a.status === "needs_login" || a.status === "error").length;
     tabBar.append(
-      mkTab("radar", "对标雷达", unreadCount, unreadCount > 0),
-      mkTab("accounts", "账号管理", accIssueCount, accIssueCount > 0),
-      mkTab("topic", "关键词选题", 0),
-      mkTab("ranks", "热门榜单", 0),
-      mkTab("vault", "我的爆款库", state.vaultTotal),
-      mkTab("editor", "选题主编", topicEditorCtrl.getQueueCount())
+      mkTopTab("discover", state._lastDiscoverTab || "radar", "发现爆款", unreadCount, unreadCount > 0, isDiscoverGroup),
+      mkTopTab("vault", state._lastVaultTab || "vault", "我的爆款库", state.vaultTotal, false, isVaultGroup),
+      mkTopTab("editor", "editor", "选题决策", topicEditorCtrl.getQueueCount(), false, isEditorGroup)
     );
+
+    clear(subSwitchHost);
+    if (isDiscoverGroup) {
+      subSwitchHost.hidden = false;
+      const segs = el("div", { class: "vr-sub-segs", role: "tablist", "aria-label": "发现爆款通道" },
+        ...[
+          ["radar", "📡 对标雷达", unreadCount],
+          ["topic", "🔎 关键词选题", 0],
+          ["ranks", "🏆 热门榜单", 0],
+        ].map(([id, lbl, cnt]) => {
+          const isAct = state.tab === id || (id === "radar" && state.tab === "accounts");
+          return el("button", {
+            type: "button",
+            role: "tab",
+            class: "vr-sub-seg" + (isAct ? " is-active" : ""),
+            "aria-selected": String(isAct),
+            onClick: () => {
+              if (state.tab === id) return;
+              state.tab = id;
+              updateHeader();
+              renderBody();
+            },
+          }, lbl, cnt > 0 ? el("span", { class: "pp-pill-cnt" }, String(cnt)) : null);
+        })
+      );
+      const rightSlot = state.tab === "accounts"
+        ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => { state.tab = "radar"; updateHeader(); renderBody(); },
+          }, "← 返回对标雷达")
+        : (state.tab === "radar"
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: accIssueCount > 0 ? `${accIssueCount} 个对标号需要关注登录或状态` : "管理对标号分组、平台登录态与我的创作账号",
+                onClick: () => { state.tab = "accounts"; updateHeader(); renderBody(); },
+              },
+                "⚙ 管理对标号",
+                accIssueCount > 0 ? el("span", { class: "pp-tab-cnt vr-unread-cnt", style: { marginLeft: "4px" } }, String(accIssueCount)) : null
+              )
+            : null);
+      subSwitchHost.append(segs, rightSlot || "");
+    } else if (isVaultGroup) {
+      subSwitchHost.hidden = false;
+      subSwitchHost.append(
+        el("div", { class: "vr-sub-segs", role: "tablist", "aria-label": "我的爆款资产来源" },
+          ...[
+            ["vault", "🔥 本地收藏", state.vaultTotal],
+            ["archive", "🗂 已购数据档案", state.archiveCount || 0],
+          ].map(([id, lbl, cnt]) => {
+            const isAct = state.tab === id;
+            return el("button", {
+              type: "button",
+              role: "tab",
+              class: "vr-sub-seg" + (isAct ? " is-active" : ""),
+              "aria-selected": String(isAct),
+              onClick: () => {
+                if (state.tab === id) return;
+                state.tab = id;
+                updateHeader();
+                renderBody();
+              },
+            }, lbl, cnt > 0 ? el("span", { class: "pp-pill-cnt" }, String(cnt)) : null);
+          })
+        )
+      );
+    } else {
+      subSwitchHost.hidden = true;
+    }
 
     clear(headActions);
     if (state.tab === "radar") {
@@ -3244,34 +3378,24 @@ export async function renderViral(root, ctx) {
       );
     } else if (state.tab === "topic") {
       headActions.append(
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          title: "查看 180 天内已买过的所有红狐榜单与选题档案",
-          onClick: () => { state.tab = "archive"; updateHeader(); renderBody(); },
-        }, "🗂 已购档案"),
         createViralMoreMenu({
-          label: "⋯",
-          title: "计费明细与报价刷新",
+          label: "⋯ 更多",
+          title: "计费明细、已购档案与报价刷新",
           items: [
             { label: "↻ 刷新当前报价与缓存", onClick: () => topicSearchCtrl.refresh(bodyEl) },
+            { label: "🗂 查看全部已购数据档案", onClick: () => { state.tab = "archive"; updateHeader(); renderBody(); } },
             { label: "🧾 云端计费明细", onClick: () => openBillingWithArchive() },
           ],
         })
       );
     } else if (state.tab === "ranks") {
       headActions.append(
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          title: "查看 180 天内已买过的所有红狐榜单与选题档案",
-          onClick: () => { state.tab = "archive"; updateHeader(); renderBody(); },
-        }, "🗂 已购档案"),
         createViralMoreMenu({
-          label: "⋯",
-          title: "计费明细与榜单目录刷新",
+          label: "⋯ 更多",
+          title: "计费明细、已购档案与榜单目录刷新",
           items: [
             { label: "↻ 刷新榜单目录", onClick: () => hotRanksCtrl.refresh(bodyEl) },
+            { label: "🗂 查看全部已购数据档案", onClick: () => { state.tab = "archive"; updateHeader(); renderBody(); } },
             { label: "🧾 云端计费明细", onClick: () => openBillingWithArchive() },
           ],
         })
@@ -3294,11 +3418,6 @@ export async function renderViral(root, ctx) {
         el("button", {
           type: "button",
           class: "btn btn-sm",
-          onClick: () => { state.tab = "ranks"; updateHeader(); renderBody(); },
-        }, "← 返回榜单"),
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
           title: "同步当前账号近 180 天云端归档记录",
           onClick: () => archiveCtrl.refresh(bodyEl, { syncCloud: true }),
         }, "☁ 同步云端"),
@@ -3312,6 +3431,12 @@ export async function renderViral(root, ctx) {
       );
     } else if (state.tab === "editor") {
       headActions.append(
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-accent-soft",
+          title: "前往独立「蒸馏工坊」调教或训练你的选题主编与专栏写手",
+          onClick: () => ctx.go("distill", { role: "editor" }),
+        }, "⚗️ 去蒸馏工坊调教"),
         el("button", {
           type: "button",
           class: "btn btn-sm",
@@ -3477,9 +3602,12 @@ export async function renderViral(root, ctx) {
     } else if (state.tab === "editor") {
       const seedPrompt = state.pendingEditorSeedPrompt || ctx.params?.seedPrompt || "";
       const autoDecide = Boolean(state.pendingEditorAutoDecide);
+      const editorId = state.pendingEditorId || ctx.params?.editorId || "";
       state.pendingEditorSeedPrompt = "";
       state.pendingEditorAutoDecide = false;
-      void topicEditorCtrl.mount(bodyEl, { seedPrompt, autoDecide });
+      state.pendingEditorId = "";
+      if (ctx.params && ctx.params.editorId) ctx.params.editorId = "";
+      void topicEditorCtrl.mount(bodyEl, { seedPrompt, autoDecide, editorId });
     } else {
       renderVaultTab();
     }
@@ -3747,7 +3875,16 @@ export async function renderViral(root, ctx) {
           el("div", { class: "vr-active-creator-bar" + (hasWarn ? " is-warn" : "") },
             el("div", { class: "row", style: { gap: "10px", alignItems: "center", minWidth: 0, flexWrap: "wrap" } },
               selAcc.avatarUrl
-                ? el("img", { class: "vr-creator-ava", style: { width: "28px", height: "28px" }, src: viralCoverImg(selAcc.avatarUrl), alt: "" })
+                ? el("img", {
+                    class: "vr-creator-ava",
+                    style: { width: "28px", height: "28px" },
+                    src: viralCoverImg(selAcc.avatarUrl),
+                    alt: "",
+                    "data-local-fallback": "1",
+                    onError: (ev) => {
+                      ev.currentTarget.replaceWith(el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short));
+                    },
+                  })
                 : el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
               el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
                 el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
@@ -3928,6 +4065,7 @@ export async function renderViral(root, ctx) {
           src: viralCoverImg(post.authorAvatar),
           alt: "",
           loading: "lazy",
+          "data-local-fallback": "1",
           onError: (ev) => {
             ev.currentTarget.replaceWith(el("span", { class: "vr-x-ava-fallback" }, authorInitial));
           },
@@ -3988,6 +4126,7 @@ export async function renderViral(root, ctx) {
             alt: "",
             loading: "lazy",
             decoding: "async",
+            "data-local-fallback": "1",
             dataset: { src: proxied, sized: "0" },
             onLoad: (ev) => {
               const elImg = ev.currentTarget;
@@ -4002,6 +4141,7 @@ export async function renderViral(root, ctx) {
               currentMasonryGrid?.relayout?.();
             },
             onError: (ev) => {
+              imgRecycleObserver?.unobserve(ev.currentTarget);
               ev.currentTarget.closest(".vr-x-media-tile")?.remove();
               currentMasonryGrid?.relayout?.();
             },
@@ -4148,11 +4288,13 @@ export async function renderViral(root, ctx) {
         alt: rawTitle,
         loading: "lazy",
         decoding: "async",
+        "data-local-fallback": "1",
         dataset: { src: coverURL, sized: "1" },
         onLoad: (ev) => {
           ev.currentTarget.dataset.sized = "1";
         },
-        onError: () => {
+        onError: (ev) => {
+          imgRecycleObserver?.unobserve(ev.currentTarget);
           coverEl?.remove();
           if (isOutlier && !headRight.querySelector(".vr-outlier-pill")) {
             headRight.insertBefore(
@@ -4216,6 +4358,7 @@ export async function renderViral(root, ctx) {
                 src: viralCoverImg(post.authorAvatar),
                 alt: "",
                 loading: "lazy",
+                "data-local-fallback": "1",
                 onError: (ev) => { ev.currentTarget.style.display = "none"; },
               })
             : null,
@@ -4357,6 +4500,7 @@ export async function renderViral(root, ctx) {
         class: "vr-wf-img",
         loading: "lazy",
         decoding: "async",
+        "data-local-fallback": "1",
         dataset: { src: coverURL, sized: hasRatio ? "1" : "0" },
         onLoad: (ev) => {
           const img = ev.currentTarget;
@@ -4373,7 +4517,10 @@ export async function renderViral(root, ctx) {
           if (ratioChanged) currentMasonryGrid?.relayout?.();
         },
         onError: (ev) => {
-          ev.currentTarget.style.display = "none";
+          imgRecycleObserver?.unobserve(ev.currentTarget);
+          ev.currentTarget.replaceWith(
+            el("div", { class: "vr-text-cover" }, post.summary ? `${post.title}\n${post.summary}` : (post.title || "未命名作品"))
+          );
         },
       });
       ensureImgRecycleObserver()?.observe(imgEl);
@@ -4523,6 +4670,7 @@ export async function renderViral(root, ctx) {
                   src: viralCoverImg(post.authorAvatar),
                   alt: "",
                   loading: "lazy",
+                  "data-local-fallback": "1",
                   onError: (ev) => { ev.currentTarget.style.display = "none"; },
                 })
               : null,
@@ -4985,6 +5133,7 @@ export async function renderViral(root, ctx) {
                 class: "vr-radar-head-ava",
                 src: viralCoverImg(post.authorAvatar),
                 alt: "",
+                "data-local-fallback": "1",
                 onError: (ev) => { ev.currentTarget.style.display = "none"; },
               })
             : null,
@@ -5094,6 +5243,7 @@ export async function renderViral(root, ctx) {
           el("img", {
             src: viralCoverImg(post.coverUrl),
             alt: dispTitle,
+            "data-local-fallback": "1",
             onError: () => edCover.remove(),
           })
         );
@@ -5315,6 +5465,7 @@ export async function renderViral(root, ctx) {
                 src: viralCoverImg(imgM[2]),
                 alt: imgM[1] || "",
                 loading: "lazy",
+                "data-local-fallback": "1",
                 onError: () => fig.remove(),
               }),
               imgM[1] ? el("figcaption", null, imgM[1]) : null
@@ -5358,7 +5509,7 @@ export async function renderViral(root, ctx) {
           for (const u of post.mediaUrls) {
             if (!u || u === post.coverUrl) continue;
             const fig = el("figure", { class: "vr-ed-figure" },
-              el("img", { src: viralCoverImg(u), alt: "", loading: "lazy", onError: () => fig.remove() })
+              el("img", { src: viralCoverImg(u), alt: "", loading: "lazy", "data-local-fallback": "1", onError: () => fig.remove() })
             );
             bodyNodes.push(fig);
           }
@@ -5838,7 +5989,14 @@ export async function renderViral(root, ctx) {
         el("div", { class: "vr-track-head" },
           el("div", { class: "vr-track-ident" },
             acc.avatarUrl
-              ? el("img", { class: "vr-creator-ava", style: { width: "30px", height: "30px" }, src: viralCoverImg(acc.avatarUrl), alt: "" })
+              ? el("img", {
+                  class: "vr-creator-ava",
+                  style: { width: "30px", height: "30px" },
+                  src: viralCoverImg(acc.avatarUrl),
+                  alt: "",
+                  "data-local-fallback": "1",
+                  onError: (ev) => { ev.currentTarget.style.display = "none"; },
+                })
               : makeRadarWaveEl(info.isLive ? "live" : (info.isError ? "warn" : "done")),
             el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
             el("div", { class: "col", style: { gap: "1px", minWidth: 0 } },
@@ -6182,6 +6340,7 @@ export async function renderViral(root, ctx) {
                     src: viralCoverImg(acc.avatarUrl),
                     alt: "",
                     loading: "lazy",
+                    "data-local-fallback": "1",
                     onError: (ev) => { ev.currentTarget.style.display = "none"; },
                   })
                 : el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
@@ -7012,6 +7171,7 @@ export async function renderViral(root, ctx) {
         class: "vr-wf-img",
         loading: "lazy",
         decoding: "async",
+        "data-local-fallback": "1",
         dataset: { src: imgSrc, sized: "0" },
         onLoad: (ev) => {
           const img = ev.currentTarget;
@@ -7022,7 +7182,10 @@ export async function renderViral(root, ctx) {
           img.dataset.sized = "1";
           currentMasonryGrid?.relayout?.();
         },
-        onError: (ev) => { ev.currentTarget.style.display = "none"; },
+        onError: (ev) => {
+          imgRecycleObserver?.unobserve(ev.currentTarget);
+          ev.currentTarget.replaceWith(el("div", { class: "vr-text-cover" }, it.title || "未命名爆款"));
+        },
       });
       ensureImgRecycleObserver()?.observe(imgEl);
     }
@@ -9714,6 +9877,7 @@ export async function renderViral(root, ctx) {
                   class: "vr-ingest-thumb",
                   src: coverSrc,
                   alt: "",
+                  "data-local-fallback": "1",
                   onError: (ev) => { ev.currentTarget.style.display = "none"; },
                 })
               : null,

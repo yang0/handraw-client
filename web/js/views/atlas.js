@@ -1,4 +1,4 @@
-import { api, bindIntentPrefetch, bindRemoteImgRetry, clear, closeModal, confirmModal, copyText, el, galleryImg, inkFeedback, localImg, onEvent, openURL, packImg, prefetchApi, pulseAnchor, showModal, toast, toWebp } from "../api.js";
+import { api, bindIntentPrefetch, bindLocalImgFallback, bindRemoteImgRetry, clear, closeModal, confirmModal, copyText, el, galleryImg, inkFeedback, localImg, onEvent, openURL, packImg, prefetchApi, pulseAnchor, showModal, toast, toWebp } from "../api.js";
 import { categoryDefaultPrice, createSectionAutoShareToggle, getAutoShareSnapshot } from "../autoshare.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -17,7 +17,7 @@ import {
   saveAssetCategory,
 } from "./ref-picker.js";
 import { masonry } from "../masonry.js";
-import { loadResourceRanking, rankResourceItems, resourceThumbUrl } from "./studio-controls.js";
+import { isPrivateOrMineResource, loadResourceRanking, makeResourceEmptyCover, rankResourceItems, resourceDisplayCode, resourceSafeAlt, resourceThumbUrl } from "./studio-controls.js";
 
 const BUILTIN_GALLERY_IDS = new Set(["styles", "layouts", "colors", "tones", "assets", "characters", "props", "scenes"]);
 
@@ -358,19 +358,26 @@ async function drawStyles(stage, groups, ctx, totalStylesCount = 0) {
     compareTrayHost.appendChild(el("div", { class: "atlas-compare-tray" },
       el("div", { class: "atlas-compare-chips" },
         el("strong", { class: "atlas-compare-count" }, `⚖ 已选 ${picked.length}/4 个画风`),
-        ...picked.map((st) => el("span", { class: "atlas-compare-chip" },
-          st.image ? el("img", { src: packImg(st.image, 120), alt: "" }) : null,
-          el("span", null, `${st.number} ${st.nameZh || st.generation_name || ""}`.trim()),
-          el("button", {
-            type: "button",
-            class: "atlas-compare-chip-del",
-            title: "移出对比",
-            onClick: () => {
-              state.compareStyles.delete(st.number);
-              drawStylesWrap();
-            },
-          }, "×")
-        ))
+        ...picked.map((st) => {
+          const chipSrc = isPrivateOrMineResource(st)
+            ? resourceThumbUrl(st)
+            : (String(st.image || "").trim() ? packImg(st.image, 120) : resourceThumbUrl(st));
+          return el("span", { class: "atlas-compare-chip" },
+            chipSrc
+              ? bindRemoteImgRetry(el("img", { src: chipSrc, alt: resourceSafeAlt(st, "style") }), { compact: true })
+              : el("span", { "aria-hidden": "true", title: "待补封面" }, "🎨"),
+            el("span", null, `${resourceDisplayCode(st)} ${resourceSafeAlt(st, "style")}`.trim()),
+            el("button", {
+              type: "button",
+              class: "atlas-compare-chip-del",
+              title: "移出对比",
+              onClick: () => {
+                state.compareStyles.delete(st.number);
+                drawStylesWrap();
+              },
+            }, "×")
+          );
+        })
       ),
       el("div", { class: "row", style: { gap: "8px", flexShrink: 0 } },
         el("button", {
@@ -430,21 +437,21 @@ async function drawStyles(stage, groups, ctx, totalStylesCount = 0) {
         },
       }, inCompare ? "✓ 对比中" : "⚖ 对比");
 
+      const styleTitle = resourceSafeAlt(s, "style");
+      const openDetail = () => openStyleDetail(s.number, ctx, drawStylesWrap);
       const card = el("div", { class: "style-card" },
-        bindRemoteImgRetry(el("img", {
-          class: "style-thumb",
-          src: packImg(s.image),
-          alt: s.generation_name,
-          loading: "lazy",
-          decoding: "async",
-          onClick: () => openStyleDetail(s.number, ctx, drawStylesWrap),
-        })),
-        el("div", { class: "style-body", onClick: () => openStyleDetail(s.number, ctx, drawStylesWrap) },
+        renderAtlasResourceCover(s, {
+          kind: "style",
+          className: "style-thumb",
+          width: 480,
+          onClick: openDetail,
+        }),
+        el("div", { class: "style-body", onClick: openDetail },
           el("div", { class: "row", style: { justifyContent: "space-between", gap: "6px" } },
-            el("span", { class: "style-code" }, s.number),
+            el("span", { class: "style-code" }, resourceDisplayCode(s)),
             badgeEl
           ),
-          el("div", { class: "style-name" }, s.nameZh || s.generation_name),
+          el("div", { class: "style-name" }, styleTitle),
           isProtected
             ? el("div", { class: "style-traits muted" }, s.source === "exclusive"
                 ? "官网限定 · 🔒 提示词已隐藏 · 仅限网站模型生图"
@@ -632,20 +639,20 @@ function openStyleCompareModal(ctx, onChanged) {
             },
           }, "移出")
         ),
-        el("strong", { style: { fontSize: "14px" } }, st.nameZh || st.generation_name || st.number),
-        el("img", {
-          class: "atlas-compare-sample",
-          src: packImg(st.image, 640),
-          alt: st.nameZh || st.number,
+        el("strong", { style: { fontSize: "14px" } }, resourceSafeAlt(st, "style")),
+        renderAtlasResourceCover(st, {
+          kind: "style",
+          className: "atlas-compare-sample",
+          width: 640,
         }),
         live ? el("div", { class: "atlas-compare-live" },
           live.status === "done" && live.thumb
-            ? el("img", {
+            ? bindLocalImgFallback(el("img", {
                 src: live.thumb,
                 alt: "同题实测结果",
                 class: "atlas-compare-live-img",
                 onClick: () => { if (live.runId) { clearPolls(); closeModal(); ctx.go("works", { openRun: live.runId }); } },
-              })
+              }))
             : live.status === "failed"
               ? el("span", { class: "muted", style: { color: "var(--danger, #c62828)", fontSize: "12px" } }, `✕ ${live.error}`)
               : el("span", { class: "muted", style: { fontSize: "12px" } }, "⏳ 正在实测绘制…")
@@ -949,22 +956,29 @@ function openFindStyleByImageModal(ctx, onRefresh) {
         resultsHost.appendChild(el("strong", { style: { fontSize: "13px" } }, `画廊最相近画风（${matches.length} 个）：`));
         const matchGrid = el("div", { class: "atlas-find-matches" });
         matches.forEach((m) => {
-          const thumbSrc = resourceThumbUrl(m) || (m.image ? packImg(m.image, 360) : "");
+          const matchAlt = resourceSafeAlt(m, "style");
+          const thumbSrc = isPrivateOrMineResource(m)
+            ? resourceThumbUrl(m)
+            : (resourceThumbUrl(m) || (String(m.image || "").trim() ? packImg(m.image, 360) : ""));
           const isProtected = Boolean(m.promptHidden || m.siteModelOnly || m.source === "community" || m.source === "exclusive");
           const isLocked = isProtected && !m.unlocked && !m.isMine;
           matchGrid.appendChild(el("div", { class: "atlas-find-match-card" },
             thumbSrc
-              ? el("img", {
+              ? bindRemoteImgRetry(el("img", {
                   src: thumbSrc,
-                  alt: m.nameZh || m.number,
+                  alt: matchAlt,
                   style: { cursor: "pointer" },
                   title: "点击查看画风详情",
                   onClick: () => { closeModal(); openStyleDetail(m.number, ctx, onRefresh); },
-                })
-              : null,
+                }))
+              : makeResourceEmptyCover(m, {
+                  kind: "style",
+                  className: "atlas-find-match-empty",
+                  onClick: () => { closeModal(); openStyleDetail(m.number, ctx, onRefresh); },
+                }),
             el("div", { class: "col", style: { gap: "4px", flex: "1", minWidth: 0 } },
               el("div", { class: "row", style: { gap: "5px", alignItems: "center", flexWrap: "wrap" } },
-                el("strong", { style: { fontSize: "13px" } }, `${m.number} · ${m.nameZh || m.generation_name || ""}`),
+                el("strong", { style: { fontSize: "13px" } }, `${resourceDisplayCode(m)} · ${matchAlt}`),
                 isLocked ? el("span", { class: "badge badge-warn", style: { fontSize: "10px" } }, "🔒 需解锁") : null
               ),
               el("span", { class: "muted", style: { fontSize: "12px", lineHeight: "1.45" } },
@@ -1072,7 +1086,20 @@ async function openStyleDetail(id, ctx, onRefresh) {
     const st = res.style;
     const simRes = await api("GET", `/api/resources/styles/${encodeURIComponent(id)}/similar?n=12`).catch(() => ({ items: [] }));
     let showGrid = false;
-    const imgEl = el("img", { src: packImg(st.image), style: { width: "100%", maxHeight: "340px", objectFit: "contain", borderRadius: "10px", background: "var(--surface-2)" } });
+    const detailAlt = resourceSafeAlt(st, "style");
+    const detailSrc = isPrivateOrMineResource(st)
+      ? resourceThumbUrl(st)
+      : (String(st.image || "").trim() ? packImg(st.image) : resourceThumbUrl(st));
+    const imgEl = detailSrc
+      ? bindRemoteImgRetry(el("img", {
+          src: detailSrc,
+          alt: detailAlt,
+          style: { width: "100%", maxHeight: "340px", objectFit: "contain", borderRadius: "10px", background: "var(--surface-2)" },
+        }))
+      : makeResourceEmptyCover(st, {
+          kind: "style",
+          className: "atlas-detail-empty-cover",
+        });
 
     const simGrid = el("div", { class: "row", style: { marginTop: "8px" } });
     (simRes.items || []).forEach((sim) => {
@@ -1080,7 +1107,7 @@ async function openStyleDetail(id, ctx, onRefresh) {
         type: "button",
         class: "btn btn-sm",
         onClick: () => { closeModal(); openStyleDetail(sim.number, ctx, onRefresh); },
-      }, `${sim.number} ${sim.nameZh || sim.generation_name}`));
+      }, `${resourceDisplayCode(sim)} ${resourceSafeAlt(sim, "style")}`));
     });
 
     const isProtected = Boolean(st.promptHidden || st.siteModelOnly || st.source === "community" || st.source === "exclusive");
@@ -1089,7 +1116,7 @@ async function openStyleDetail(id, ctx, onRefresh) {
 
     const body = el("div", { class: "col" },
       imgEl,
-      !isProtected && st.grid ? el("button", {
+      !isProtected && st.grid && detailSrc ? el("button", {
         type: "button",
         class: "btn btn-sm",
         onClick: () => { showGrid = !showGrid; imgEl.src = packImg(showGrid ? st.grid : st.image, showGrid ? 960 : 480); },
@@ -1184,19 +1211,24 @@ async function drawLayouts(stage, ctx) {
     ) : "",
     card: (l) => {
       if (l._mine) return mineLayoutCard(l, ctx, reload);
+      const layoutTitle = resourceSafeAlt(l, "layout");
       const isProtected = Boolean(l.promptHidden || l.siteModelOnly || l.source === "community" || l.source === "exclusive");
       const isLocked = isProtected && !l.unlocked && !l.isMine;
       const cost = Math.max(1, Number(l.unlockCost || 1));
       return el("div", { class: "style-card" },
-        bindRemoteImgRetry(el("img", { class: "style-thumb", src: packImg(l.image), alt: l.name, loading: "lazy", decoding: "async" })),
+        renderAtlasResourceCover(l, {
+          kind: "layout",
+          className: "style-thumb",
+          width: 480,
+        }),
         el("div", { class: "style-body" },
           el("div", { class: "row", style: { justifyContent: "space-between", gap: "6px" } },
-            el("div", { class: "style-code" }, `${l.id} · ${layoutNames[l.category] || l.category}`),
+            el("div", { class: "style-code" }, `${resourceDisplayCode(l)} · ${layoutNames[l.category] || l.category}`),
             isProtected
               ? el("span", { class: "badge " + (isLocked ? "badge-warn" : "badge-ok") }, isLocked ? `🔒 ${cost} 积分` : "✓ 网站模型")
               : null
           ),
-          el("div", { class: "style-name" }, l.name),
+          el("div", { class: "style-name" }, layoutTitle),
           isProtected
             ? el("div", { class: "style-traits muted" }, `${l.authorName ? `by ${l.authorName} · ` : ""}🔒 提示词已隐藏 · 仅限网站模型生图`)
             : el("div", { class: "style-traits" }, l.prompt_zh || (l.keywords || []).join(" · "))
@@ -1508,7 +1540,7 @@ async function drawAssets(stage, ctx) {
     const sourceLabel = asset.source === "skill" ? "Skill 图库 (~/.handraw-style)" : (asset.source === "official" ? "内置图库" : "本地自建");
     const body = el("div", { class: "asset-lightbox" },
       el("div", { class: "asset-lightbox-stage" },
-        el("img", { src: asset.image ? localImg(asset.image) : "/img/logo.svg", alt: asset.name })
+        bindLocalImgFallback(el("img", { src: asset.image ? localImg(asset.image) : "/img/logo.svg", alt: asset.name }))
       ),
       el("div", { class: "asset-lightbox-meta" },
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
@@ -1663,11 +1695,11 @@ async function drawAssets(stage, ctx) {
         "aria-label": `预览参考图 ${a.name || a.id}`,
         onClick: () => openDetail(a),
       },
-        el("img", {
+        bindLocalImgFallback(el("img", {
           src: a.image ? localImg(a.image) : "/img/logo.svg",
           alt: a.name || a.id || "参考图",
           loading: "lazy",
-        }),
+        })),
         el("span", { class: "asset-card-cat-badge" }, catLabel),
         srcBadge
       );
@@ -1819,7 +1851,7 @@ function openAssetDialog({ initial = null, categories = [], defaultKind = "chara
     } else if (isEdit && initial?.image) {
       previewHost.appendChild(el("div", { class: "asset-modal-preview-grid" },
         el("div", { class: "asset-modal-preview-item" },
-          el("img", { src: localImg(initial.image), alt: initial.name || "当前参考图" })
+          bindLocalImgFallback(el("img", { src: localImg(initial.image), alt: initial.name || "当前参考图" }))
         )
       ));
       previewHost.appendChild(el("span", { class: "muted", style: { fontSize: "12px" } }, "保留当前参考图，也可点击上方按钮或粘贴新图替换"));
@@ -2052,14 +2084,89 @@ async function deleteMine(kindPath, item, name, reload) {
   } catch (e) { toast(e.message); }
 }
 
+function makeMineCoverPlaceholder(kind, label = "待补封面", onClick = null, className = "style-thumb style-thumb-empty") {
+  return makeResourceEmptyCover(null, {
+    kind,
+    label,
+    className,
+    onClick,
+  });
+}
+
+function renderAtlasResourceCover(item, { kind = "style", className = "style-thumb", width = 480, onClick = null } = {}) {
+  const safeAlt = resourceSafeAlt(item, kind);
+  const isPrivate = isPrivateOrMineResource(item);
+  const rawImg = String(item?.image || "").trim();
+  const primary = isPrivate
+    ? resourceThumbUrl(item)
+    : (rawImg && rawImg !== "/img/logo.svg" ? packImg(rawImg, width) : resourceThumbUrl(item));
+  if (!primary) {
+    return makeMineCoverPlaceholder(kind, "待补封面", onClick, `${className} style-thumb-empty`);
+  }
+  if (isPrivate) {
+    return mineCoverThumb(item, {
+      kind,
+      alt: safeAlt,
+      className,
+      emptyLabel: "待补封面",
+      brokenLabel: "待补封面",
+      onClick,
+    });
+  }
+  return bindRemoteImgRetry(el("img", {
+    class: className,
+    src: primary,
+    alt: safeAlt,
+    loading: "lazy",
+    decoding: "async",
+    ...(onClick ? { onClick } : {}),
+  }));
+}
+
+function mineCoverThumb(item, { kind = "style", alt = "", className = "style-thumb", emptyLabel = "待补封面", brokenLabel = "待补封面", onClick = null }) {
+  const safeAlt = alt || resourceSafeAlt(item, kind);
+  const primary = resourceThumbUrl(item);
+  if (!primary) {
+    return makeMineCoverPlaceholder(kind, emptyLabel, onClick, `${className} style-thumb-empty`);
+  }
+  const remoteFallback = item?.remoteImageUrl ? galleryImg(item.remoteImageUrl, 480) : "";
+  const img = el("img", {
+    class: className,
+    src: primary,
+    alt: safeAlt,
+    loading: "lazy",
+    decoding: "async",
+    ...(onClick ? { onClick } : {}),
+  });
+  img.dataset.localFallback = "1";
+  let triedRemote = false;
+  img.addEventListener("error", () => {
+    if (!img.isConnected) return;
+    if (!triedRemote && remoteFallback && remoteFallback !== img.getAttribute("src")) {
+      triedRemote = true;
+      img.src = remoteFallback;
+      return;
+    }
+    img.replaceWith(makeMineCoverPlaceholder(kind, brokenLabel, onClick, `${className} style-thumb-empty`));
+  });
+  return img;
+}
+
 function mineStyleCard(s, ctx, reload) {
-  const name = s.nameZh || s.generation_name;
+  const name = resourceSafeAlt(s, "style");
+  const code = resourceDisplayCode(s);
   const edit = () => openEditStyleDialog(s, reload);
   return el("div", { class: "style-card style-card-mine" },
-    el("img", { class: "style-thumb", src: s.image ? localImg(s.image) : "/img/logo.svg", alt: name, loading: "lazy", onClick: edit }),
+    mineCoverThumb(s, {
+      kind: "style",
+      alt: name,
+      emptyLabel: "待补封面",
+      brokenLabel: "待补封面",
+      onClick: edit,
+    }),
     el("div", { class: "style-body", onClick: edit },
       el("div", { class: "row", style: { justifyContent: "space-between" } },
-        el("span", { class: "style-code", title: s.published?.code ? `社区编号 ${s.published.code}（本地 ${s.number}）` : s.number }, s.published?.code || s.number),
+        el("span", { class: "style-code", title: s.published?.code ? `社区编号 ${s.published.code}（本地 ${code}）` : code }, code),
         el("span", { class: "row", style: { gap: "4px" } }, el("span", { class: "badge badge-accent" }, "我的"), publishBadge(s))
       ),
       el("div", { class: "style-name" }, name),
@@ -2075,24 +2182,30 @@ function mineStyleCard(s, ctx, reload) {
 }
 
 function mineLayoutCard(l, ctx, reload) {
+  const name = resourceSafeAlt(l, "layout");
+  const code = resourceDisplayCode(l);
   const edit = () => openEditLayoutDialog(l, reload);
   return el("div", { class: "style-card style-card-mine" },
-    l.image
-      ? el("img", { class: "style-thumb", src: localImg(l.image), alt: l.name, loading: "lazy", onClick: edit })
-      : el("div", { class: "style-thumb style-thumb-empty", onClick: edit, title: "点击添加图型封面与排版约束" }, "📐"),
+    mineCoverThumb(l, {
+      kind: "layout",
+      alt: name,
+      emptyLabel: "待补封面",
+      brokenLabel: "待补封面",
+      onClick: edit,
+    }),
     el("div", { class: "style-body", onClick: edit },
       el("div", { class: "row", style: { justifyContent: "space-between" } },
-        el("span", { class: "style-code", title: l.published?.code ? `社区编号 ${l.published.code}（本地 ${l.id}）` : l.id }, l.published?.code || l.id),
+        el("span", { class: "style-code", title: l.published?.code ? `社区编号 ${l.published.code}（本地 ${code}）` : code }, code),
         el("span", { class: "row", style: { gap: "4px" } }, el("span", { class: "badge badge-accent" }, "我的"), publishBadge(l))
       ),
-      el("div", { class: "style-name" }, l.name),
+      el("div", { class: "style-name" }, name),
       el("div", { class: "style-traits" }, l.prompt_zh)
     ),
     el("div", { class: "style-actions" },
       ctx.pickResource?.("layout", l) ?? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("create", { layout: l.id }) }, "用于创作"),
       el("button", { type: "button", class: "btn btn-sm", onClick: edit }, "编辑"),
-      publishButton("layouts", l, l.name, reload),
-      el("button", { type: "button", class: "btn btn-sm btn-ghost-danger", title: "删除", "aria-label": `删除${l.name}`, onClick: () => deleteMine("layouts", l, l.name, reload) }, "删除")
+      publishButton("layouts", l, name, reload),
+      el("button", { type: "button", class: "btn btn-sm btn-ghost-danger", title: "删除", "aria-label": `删除${name}`, onClick: () => deleteMine("layouts", l, name, reload) }, "删除")
     )
   );
 }
@@ -2240,7 +2353,7 @@ async function openPublishResourceDialog(kindPath, item, name, reload) {
             chosenCoverPath = im.path;
             grid.querySelectorAll(".pick").forEach((n) => n.classList.toggle("on", n.dataset.path === chosenCoverPath));
           },
-        }, el("img", { src: localImg(im.thumb || im.path), alt: "", loading: "lazy" }));
+        }, bindLocalImgFallback(el("img", { src: localImg(im.thumb || im.path), alt: "", loading: "lazy" }), { compact: true }));
         grid.appendChild(node);
       });
     }
@@ -3050,13 +3163,13 @@ function openExtensionItemDetail(meta, item, ctx, initialVariantKey = "") {
   let activeVar = pickItemVariant(item, initialVariantKey);
   const pickedKeys = new Set(activeVar ? [activeVar.key] : []);
 
-  const stageImg = el("img", {
+  const stageImg = bindRemoteImgRetry(el("img", {
     src: activeVar
       ? galleryImg(activeVar.thumbUrl || activeVar.imageUrl || "")
       : (item.thumbUrl || item.imageUrl ? galleryImg(item.thumbUrl || item.imageUrl) : ""),
     alt: displayName,
     style: { width: "100%", height: "320px", maxHeight: "360px", objectFit: "contain", borderRadius: "10px", background: "#fff", border: "1px solid var(--line)" },
-  });
+  }));
   let stageLoadSeq = 0;
   const loadStageVar = (v) => {
     if (!v) return;
@@ -3126,7 +3239,7 @@ function openExtensionItemDetail(meta, item, ctx, initialVariantKey = "") {
           syncModalState();
         },
       },
-        el("img", { src: galleryImg(v.thumbUrl || v.imageUrl || ""), alt: v.label, loading: "lazy" }),
+        bindRemoteImgRetry(el("img", { src: galleryImg(v.thumbUrl || v.imageUrl || ""), alt: v.label, loading: "lazy" })),
         el("div", { class: "pose-film-foot" },
           el("span", null, v.label),
           chk

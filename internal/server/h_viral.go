@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -23,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/google/uuid"
@@ -270,11 +272,11 @@ func refererForViralCover(host string) (referer string, preferDirect bool) {
 		return "https://www.zhihu.com/", true
 	case h == "qpic.cn" || strings.HasSuffix(h, ".qpic.cn") || strings.HasSuffix(h, ".weixin.qq.com"):
 		return "https://mp.weixin.qq.com/", true
-	case h == "finder.video.qq.com" || strings.HasSuffix(h, ".finder.video.qq.com") || h == "qlogo.cn" || strings.HasSuffix(h, ".qlogo.cn"):
+	case h == "finder.video.qq.com" || strings.HasSuffix(h, ".finder.video.qq.com") || h == "qlogo.cn" || strings.HasSuffix(h, ".qlogo.cn") || h == "tc.qq.com" || strings.HasSuffix(h, ".tc.qq.com"):
 		return "https://channels.weixin.qq.com/", true
 	case strings.HasSuffix(h, ".douyinpic.com") || strings.HasSuffix(h, ".douyinvod.com") || strings.HasSuffix(h, ".bytevcloud.com") || strings.HasSuffix(h, ".zjcdn.com") || strings.HasSuffix(h, ".byteimg.com") || strings.HasSuffix(h, ".snssdk.com") || strings.HasSuffix(h, ".bytedance.com"):
 		return "https://www.douyin.com/", true
-	case h == "xhscdn.com" || strings.HasSuffix(h, ".xhscdn.com") || strings.HasSuffix(h, ".xiaohongshu.com"):
+	case h == "xhscdn.com" || strings.HasSuffix(h, ".xhscdn.com") || h == "xhscdn.net" || strings.HasSuffix(h, ".xhscdn.net") || h == "rednotecdn.com" || strings.HasSuffix(h, ".rednotecdn.com") || strings.HasSuffix(h, ".xiaohongshu.com"):
 		return "https://www.xiaohongshu.com/", true
 	case strings.HasSuffix(h, ".bilivideo.com") || strings.HasSuffix(h, ".bilivideo.cn") || strings.HasSuffix(h, ".acgvideo.com"):
 		return "https://www.bilibili.com/", true
@@ -327,25 +329,165 @@ func isSafePublicCoverURL(raw string) (*url.URL, bool) {
 	return u, true
 }
 
-func fetchViralCoverBytes(ctx context.Context, rawURL string) ([]byte, string, error) {
-	u, ok := isSafePublicCoverURL(rawURL)
-	if !ok {
-		return nil, "", bad("不允许代理该封面地址")
+const (
+	viralCoverNegCacheTTL     = 8 * time.Minute
+	viralCoverNegCacheMaxSize = 512
+)
+
+// viralUpstreamError distinguishes upstream 4xx (e.g. expired signed social CDN
+// cover/video URLs returning 403/404/410) from genuine network/5xx errors (#906).
+type viralUpstreamError struct {
+	Status int
+	Reason string
+	Err    error
+}
+
+func (e *viralUpstreamError) Error() string {
+	if e == nil {
+		return ""
 	}
-	// Upgrade known HTTP-only return URLs (such as Bilibili http://i1.hdslb.com) to HTTPS.
+	if e.Status > 0 {
+		return fmt.Sprintf("HTTP %d", e.Status)
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return e.Reason
+}
+
+func (e *viralUpstreamError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+func isExpiredViralUpstreamStatus(status int) bool {
+	return status == http.StatusForbidden || status == http.StatusNotFound || status == http.StatusGone
+}
+
+func clientStatusForExpiredViral(upstreamStatus int) int {
+	if upstreamStatus == http.StatusGone {
+		return http.StatusGone
+	}
+	return http.StatusNotFound
+}
+
+func classifyViralProxyErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	if isRemoteTimeoutErr(err) {
+		return "timeout"
+	}
+	return classifyRemoteProxyErr(err)
+}
+
+type viralCoverNegEntry struct {
+	upstreamStatus int
+	expiresAt      time.Time
+}
+
+var (
+	viralCoverNegMu    sync.Mutex
+	viralCoverNegCache = map[string]viralCoverNegEntry{}
+
+	// viralCoverURLGuard enforces SSRF protection in production and may be
+	// overridden in package-internal unit tests targeting httptest servers.
+	viralCoverURLGuard = isSafePublicCoverURL
+
+	viralDirectOnce sync.Once
+	viralDirectTr   *http.Transport
+)
+
+func getViralDirectTransport() *http.Transport {
+	viralDirectOnce.Do(func() {
+		tr := netutil.NewTransport()
+		tr.Proxy = nil
+		viralDirectTr = tr
+	})
+	return viralDirectTr
+}
+
+func getViralCoverNegStatus(rawURL string) (int, bool) {
+	now := time.Now()
+	viralCoverNegMu.Lock()
+	defer viralCoverNegMu.Unlock()
+	ent, ok := viralCoverNegCache[rawURL]
+	if !ok {
+		return 0, false
+	}
+	if !now.Before(ent.expiresAt) {
+		delete(viralCoverNegCache, rawURL)
+		return 0, false
+	}
+	return ent.upstreamStatus, true
+}
+
+func recordViralCoverNegStatus(rawURL string, upstreamStatus int) {
+	if !isExpiredViralUpstreamStatus(upstreamStatus) {
+		return
+	}
+	now := time.Now()
+	viralCoverNegMu.Lock()
+	defer viralCoverNegMu.Unlock()
+	if len(viralCoverNegCache) >= viralCoverNegCacheMaxSize {
+		for k, ent := range viralCoverNegCache {
+			if !now.Before(ent.expiresAt) {
+				delete(viralCoverNegCache, k)
+			}
+		}
+		if len(viralCoverNegCache) >= viralCoverNegCacheMaxSize {
+			var oldestKey string
+			var oldestExp time.Time
+			for k, ent := range viralCoverNegCache {
+				if oldestKey == "" || ent.expiresAt.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = ent.expiresAt
+				}
+			}
+			if oldestKey != "" {
+				delete(viralCoverNegCache, oldestKey)
+			}
+		}
+	}
+	viralCoverNegCache[rawURL] = viralCoverNegEntry{
+		upstreamStatus: upstreamStatus,
+		expiresAt:      now.Add(viralCoverNegCacheTTL),
+	}
+}
+
+func upgradeViralCoverScheme(u *url.URL) {
+	if u == nil || u.Scheme != "http" {
+		return
+	}
 	host := strings.ToLower(u.Hostname())
-	if u.Scheme == "http" && (strings.HasSuffix(host, ".hdslb.com") || strings.HasSuffix(host, ".zhimg.com") || strings.HasSuffix(host, ".qpic.cn")) {
+	if strings.HasSuffix(host, ".hdslb.com") ||
+		strings.HasSuffix(host, ".zhimg.com") ||
+		strings.HasSuffix(host, ".qpic.cn") ||
+		host == "xhscdn.net" || strings.HasSuffix(host, ".xhscdn.net") ||
+		host == "xhscdn.com" || strings.HasSuffix(host, ".xhscdn.com") ||
+		host == "rednotecdn.com" || strings.HasSuffix(host, ".rednotecdn.com") {
 		u.Scheme = "https"
 	}
+}
+
+func fetchViralCoverBytes(ctx context.Context, rawURL string) ([]byte, string, error) {
+	u, ok := viralCoverURLGuard(rawURL)
+	if !ok {
+		return nil, "", &apiError{Status: http.StatusForbidden, Msg: "不允许代理该封面地址"}
+	}
+	// Upgrade known HTTP-only return URLs (such as Bilibili http://i1.hdslb.com or
+	// Xiaohongshu http://sns-img-hw.xhscdn.net) to HTTPS (#910).
+	upgradeViralCoverScheme(u)
+	host := strings.ToLower(u.Hostname())
 	referer, preferDirect := refererForViralCover(host)
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	var hc *http.Client
 	if preferDirect {
-		tr := netutil.NewTransport()
-		tr.Proxy = nil
-		hc = &http.Client{Timeout: 10 * time.Second, Transport: tr}
+		hc = &http.Client{Timeout: 10 * time.Second, Transport: getViralDirectTransport()}
 	} else {
 		hc = netutil.NewClient(10 * time.Second)
 	}
@@ -360,21 +502,24 @@ func fetchViralCoverBytes(ctx context.Context, rawURL string) ([]byte, string, e
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, "", err
+		return nil, "", &viralUpstreamError{Reason: classifyViralProxyErr(err), Err: err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, "", &viralUpstreamError{Status: resp.StatusCode}
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxViralImageBytes))
-	if err != nil || len(raw) == 0 {
-		return nil, "", fmt.Errorf("读取封面失败")
+	if err != nil {
+		return nil, "", &viralUpstreamError{Reason: classifyViralProxyErr(err), Err: err}
+	}
+	if len(raw) == 0 {
+		return nil, "", &viralUpstreamError{Reason: "empty", Err: fmt.Errorf("读取封面失败")}
 	}
 	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
 	if !strings.HasPrefix(ct, "image/") {
-		detected := http.DetectContentType(raw)
+		detected := detectRemoteImageMIME(raw)
 		if !strings.HasPrefix(detected, "image/") {
-			return nil, "", bad("远程地址返回的不是有效图片")
+			return nil, "", &viralUpstreamError{Reason: "non-image", Err: bad("远程地址返回的不是有效图片")}
 		}
 		ct = detected
 	}
@@ -393,6 +538,111 @@ func downloadCoverToViral(ctx context.Context, rawURL string) string {
 	return p
 }
 
+func viralCoverCachePaths(rawURL string) (cacheDir, cacheFile, metaFile string) {
+	sum := sha256.Sum256([]byte(rawURL))
+	key := hex.EncodeToString(sum[:16])
+	cacheDir = filepath.Join(appdir.Cache(), "viral-covers")
+	cacheFile = filepath.Join(cacheDir, key+".img")
+	metaFile = filepath.Join(cacheDir, key+".ct")
+	return cacheDir, cacheFile, metaFile
+}
+
+var viralCoverPrecacheSem = make(chan struct{}, 3)
+
+// cacheViralCoverToDisk fetches a single remote social cover and persists it into
+// cache/viral-covers if not already cached locally (#910).
+func cacheViralCoverToDisk(ctx context.Context, rawURL string) bool {
+	u := strings.TrimSpace(rawURL)
+	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		return false
+	}
+	cacheDir, cacheFile, metaFile := viralCoverCachePaths(u)
+	if st, err := os.Stat(cacheFile); err == nil && st.Size() > 0 {
+		return true
+	}
+	if _, neg := getViralCoverNegStatus(u); neg {
+		return false
+	}
+	raw, ct, err := fetchViralCoverBytes(ctx, u)
+	if err != nil || len(raw) == 0 {
+		var uErr *viralUpstreamError
+		if errors.As(err, &uErr) && isExpiredViralUpstreamStatus(uErr.Status) {
+			recordViralCoverNegStatus(u, uErr.Status)
+		}
+		return false
+	}
+	if os.MkdirAll(cacheDir, 0o755) != nil {
+		return false
+	}
+	_ = os.WriteFile(cacheFile, raw, 0o600)
+	_ = os.WriteFile(metaFile, []byte(ct), 0o600)
+	return true
+}
+
+// precacheViralCovers freezes freshly ingested signed CDN covers (XHS/Douyin/WeChat)
+// into local cache/viral-covers with bounded concurrency (max 3) before URLs expire (#910).
+func precacheViralCovers(ctx context.Context, urls []string) int {
+	const maxPerBatch = 32
+	seen := make(map[string]bool, len(urls))
+	queue := make([]string, 0, min(len(urls), maxPerBatch))
+	for _, raw := range urls {
+		u := strings.TrimSpace(raw)
+		if (!strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://")) || seen[u] {
+			continue
+		}
+		seen[u] = true
+		_, cacheFile, _ := viralCoverCachePaths(u)
+		if st, err := os.Stat(cacheFile); err == nil && st.Size() > 0 {
+			continue
+		}
+		queue = append(queue, u)
+		if len(queue) >= maxPerBatch {
+			break
+		}
+	}
+	if len(queue) == 0 {
+		return 0
+	}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	cached := 0
+	for _, u := range queue {
+		select {
+		case <-ctx.Done():
+			wg.Wait()
+			return cached
+		case viralCoverPrecacheSem <- struct{}{}:
+		}
+		wg.Add(1)
+		go func(target string) {
+			defer wg.Done()
+			defer func() { <-viralCoverPrecacheSem }()
+			fctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			ok := cacheViralCoverToDisk(fctx, target)
+			cancel()
+			if ok {
+				mu.Lock()
+				cached++
+				mu.Unlock()
+			}
+		}(u)
+	}
+	wg.Wait()
+	return cached
+}
+
+func (s *Server) precacheViralCoversAsync(urls []string) {
+	if testing.Testing() || len(urls) == 0 {
+		return
+	}
+	copied := append([]string(nil), urls...)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		precacheViralCovers(ctx, copied)
+	}()
+}
+
 // viralCoverProxy serves remote social-platform cover thumbnails with proper
 // anti-hotlink Referer headers and local disk caching under cache/viral-covers.
 func (s *Server) viralCoverProxy(w http.ResponseWriter, r *http.Request) {
@@ -401,11 +651,7 @@ func (s *Server) viralCoverProxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing u", http.StatusBadRequest)
 		return
 	}
-	sum := sha256.Sum256([]byte(rawURL))
-	key := hex.EncodeToString(sum[:16])
-	cacheDir := filepath.Join(appdir.Cache(), "viral-covers")
-	cacheFile := filepath.Join(cacheDir, key+".img")
-	metaFile := filepath.Join(cacheDir, key+".ct")
+	cacheDir, cacheFile, metaFile := viralCoverCachePaths(rawURL)
 
 	if data, err := os.ReadFile(cacheFile); err == nil && len(data) > 0 {
 		ct := "image/jpeg"
@@ -418,8 +664,39 @@ func (s *Server) viralCoverProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if negUpStatus, ok := getViralCoverNegStatus(rawURL); ok {
+		w.Header().Set("X-Handraw-Cache", "neg-hit")
+		w.Header().Set("X-Handraw-Upstream-Status", strconv.Itoa(negUpStatus))
+		w.Header().Set("Cache-Control", "private, max-age=300")
+		http.Error(w, "cover expired or unavailable", clientStatusForExpiredViral(negUpStatus))
+		return
+	}
+
 	raw, ct, err := fetchViralCoverBytes(r.Context(), rawURL)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		var ae *apiError
+		if errors.As(err, &ae) && ae.Status > 0 {
+			http.Error(w, ae.Msg, ae.Status)
+			return
+		}
+		var uErr *viralUpstreamError
+		if errors.As(err, &uErr) {
+			if isExpiredViralUpstreamStatus(uErr.Status) {
+				recordViralCoverNegStatus(rawURL, uErr.Status)
+				w.Header().Set("X-Handraw-Upstream-Status", strconv.Itoa(uErr.Status))
+				w.Header().Set("Cache-Control", "private, max-age=300")
+				http.Error(w, "cover expired or unavailable", clientStatusForExpiredViral(uErr.Status))
+				return
+			}
+			if uErr.Status > 0 {
+				w.Header().Set("X-Handraw-Upstream-Status", strconv.Itoa(uErr.Status))
+			} else if uErr.Reason != "" {
+				w.Header().Set("X-Handraw-Upstream-Status", uErr.Reason)
+			}
+		}
 		http.Error(w, "cover unavailable", http.StatusBadGateway)
 		return
 	}
@@ -440,7 +717,7 @@ func (s *Server) viralVideoProxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing u", http.StatusBadRequest)
 		return
 	}
-	u, ok := isSafePublicCoverURL(rawURL)
+	u, ok := viralCoverURLGuard(rawURL)
 	if !ok {
 		http.Error(w, "forbidden video url", http.StatusForbidden)
 		return
@@ -449,9 +726,7 @@ func (s *Server) viralVideoProxy(w http.ResponseWriter, r *http.Request) {
 	referer, preferDirect := refererForViralCover(host)
 	var hc *http.Client
 	if preferDirect {
-		tr := netutil.NewTransport()
-		tr.Proxy = nil
-		hc = &http.Client{Timeout: 0, Transport: tr}
+		hc = &http.Client{Timeout: 0, Transport: getViralDirectTransport()}
 	} else {
 		hc = netutil.NewClient(0)
 	}
@@ -470,11 +745,22 @@ func (s *Server) viralVideoProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		if reason := classifyViralProxyErr(err); reason != "" {
+			w.Header().Set("X-Handraw-Upstream-Status", reason)
+		}
 		http.Error(w, "video unavailable", http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		w.Header().Set("X-Handraw-Upstream-Status", strconv.Itoa(resp.StatusCode))
+		if isExpiredViralUpstreamStatus(resp.StatusCode) {
+			http.Error(w, fmt.Sprintf("video expired or unavailable (HTTP %d)", resp.StatusCode), clientStatusForExpiredViral(resp.StatusCode))
+			return
+		}
 		http.Error(w, fmt.Sprintf("video upstream HTTP %d", resp.StatusCode), http.StatusBadGateway)
 		return
 	}
@@ -483,6 +769,7 @@ func (s *Server) viralVideoProxy(w http.ResponseWriter, r *http.Request) {
 	if ct == "" || (!strings.HasPrefix(lowCT, "video/") && !strings.HasPrefix(lowCT, "application/octet-stream") && !strings.HasPrefix(lowCT, "binary/")) {
 		// Reject HTML error/login pages masquerading as 200 OK.
 		if strings.Contains(lowCT, "text/html") || strings.Contains(lowCT, "application/json") {
+			w.Header().Set("X-Handraw-Upstream-Status", "non-video")
 			http.Error(w, "invalid video content-type", http.StatusBadGateway)
 			return
 		}

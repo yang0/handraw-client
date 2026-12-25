@@ -274,18 +274,185 @@ function installGlobalErrorHandlers() {
       stack: ev.error?.stack || "",
     });
   });
+  // Universal Broken-Image Safety Net (#910): rescues any <img> without an explicit
+  // handler across all 240+ UI sites so users never see raw browser broken-image icons.
+  const stripImgRetryQuery = (rawUrl) => {
+    try {
+      const u = new URL(rawUrl, location.origin);
+      u.searchParams.delete("_ir");
+      u.searchParams.delete("_r");
+      return u.origin === location.origin ? (u.pathname + u.search) : u.href;
+    } catch {
+      return String(rawUrl || "")
+        .replace(/([?&])_i?r=[^&]*(&?)/g, (_, p1, p2) => (p2 ? p1 : ""))
+        .replace(/[?&]$/, "");
+    }
+  };
+
+  const withImgRetryQuery = (baseUrl, tagVal) => {
+    const sep = baseUrl.includes("?") ? "&" : "?";
+    return `${baseUrl}${sep}_ir=${encodeURIComponent(`${tagVal}_${Date.now()}`)}`;
+  };
+
+  const isCompactOrAvatarImg = (img) => {
+    const cls = String(img.className || "").toLowerCase();
+    if (/\b(?:ava|avatar|mini|chip|icon|badge)\b|-(?:ava|avatar|mini|chip|icon)\b/.test(cls)) {
+      return true;
+    }
+    const attrW = parseInt(img.style.width || img.getAttribute("width") || "0", 10);
+    const attrH = parseInt(img.style.height || img.getAttribute("height") || "0", 10);
+    if ((attrW > 0 && attrW <= 56) || (attrH > 0 && attrH <= 56)) return true;
+    try {
+      const r = img.getBoundingClientRect();
+      if ((r.width > 0 && r.width <= 56) || (r.height > 0 && r.height <= 56)) return true;
+    } catch {}
+    return false;
+  };
+
+  const copySizingStyleForFallback = (img) => ({
+    aspectRatio: img.style.aspectRatio || "",
+    width: img.style.width || "",
+    height: img.style.height || "",
+    maxHeight: img.style.maxHeight || "",
+    borderRadius: img.style.borderRadius || "",
+  });
+
+  const rescueUnhandledBrokenImage = (img, rawSrc, parsedUrl) => {
+    if (!img || !img.isConnected) return { handled: true, shouldReport: false };
+    // Skip images already governed by bindRemoteImgRetry, bindLocalImgFallback, or custom onError
+    if (
+      img._remoteRetryBound ||
+      img._localFallbackBound ||
+      img.dataset.imgResilient === "1" ||
+      img.dataset.localFallback === "1" ||
+      typeof img.onerror === "function"
+    ) {
+      return { handled: true, shouldReport: false };
+    }
+    if (img.dataset.hdFallbackState === "terminal") {
+      return { handled: true, shouldReport: false };
+    }
+
+    const pathname = parsedUrl ? parsedUrl.pathname : "";
+    const host = parsedUrl ? (parsedUrl.hostname || "").toLowerCase() : "";
+    const sameOrigin = Boolean(parsedUrl && parsedUrl.origin === location.origin);
+
+    const isSocialCover =
+      (sameOrigin && pathname === "/api/viral/cover") ||
+      (!sameOrigin && /(?:xhscdn\.|rednotecdn\.|douyinpic\.|qpic\.cn|hdslb\.com|twimg\.com|weiboimg\.|sinaimg\.)/.test(host));
+
+    const isRetryableRemote =
+      (sameOrigin && (
+        pathname === "/files/remote" ||
+        pathname.startsWith("/files/pack/") ||
+        pathname.startsWith("/api/galleries/") ||
+        pathname.startsWith("/api/prompt-packs/") ||
+        pathname.startsWith("/api/site/")
+      )) ||
+      (!sameOrigin && (host === "handraw-style.com" || host.endsWith(".handraw-style.com")));
+
+    // 1) Retryable official/remote media: up to 2 jittered retries (1.4s, 4.2s) before fallback
+    if (isRetryableRemote && navigator.onLine !== false) {
+      const baseSrc = stripImgRetryQuery(img.dataset.hdBaseSrc || rawSrc);
+      img.dataset.hdBaseSrc = baseSrc;
+      if (!img._hdLoadResetBound) {
+        img._hdLoadResetBound = true;
+        img.addEventListener("load", () => {
+          img.dataset.hdRetryCount = "0";
+          img.dataset.hdFallbackState = "";
+          img.classList.remove("is-img-broken-hidden");
+        });
+      }
+      const tries = Number(img.dataset.hdRetryCount || "0") || 0;
+      if (tries < 2) {
+        const nextTry = tries + 1;
+        img.dataset.hdRetryCount = String(nextTry);
+        img.dataset.hdFallbackState = "retrying";
+        const baseDelay = nextTry === 1 ? 1400 : 4200;
+        const delay = Math.max(500, baseDelay + Math.round((Math.random() * 2 - 1) * 260));
+        clearTimeout(img._hdRetryTimer);
+        img._hdRetryTimer = setTimeout(() => {
+          img._hdRetryTimer = null;
+          if (!img.isConnected) return;
+          img.src = withImgRetryQuery(baseSrc, nextTry);
+        }, delay);
+        return { handled: true, shouldReport: false };
+      }
+
+      // Retries exhausted -> terminal placeholder with 1-click manual retry
+      img.dataset.hdFallbackState = "terminal";
+      if (isCompactOrAvatarImg(img)) {
+        img.classList.add("is-img-broken-hidden");
+        return { handled: true, shouldReport: true };
+      }
+      const ph = el("button", {
+        type: "button",
+        class: `${img.className || ""} hd-img-fallback is-remote`.trim(),
+        style: copySizingStyleForFallback(img),
+        title: "点击重新加载图片",
+        onClick: (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          img.dataset.hdRetryCount = "0";
+          img.dataset.hdFallbackState = "";
+          img.src = withImgRetryQuery(baseSrc, "manual");
+          ph.replaceWith(img);
+        },
+      },
+        el("span", { class: "hd-img-fallback-ico", "aria-hidden": "true" }, "🖼"),
+        el("span", { class: "hd-img-fallback-txt" }, "图片暂未加载"),
+        el("span", { class: "hd-img-fallback-retry" }, "点此重试")
+      );
+      img.replaceWith(ph);
+      return { handled: true, shouldReport: true };
+    }
+
+    // 2) Social CDN covers: never retry-spam expired 403/404 links; degrade immediately
+    if (isSocialCover) {
+      img.dataset.hdFallbackState = "terminal";
+      if (isCompactOrAvatarImg(img)) {
+        img.classList.add("is-img-broken-hidden");
+        return { handled: true, shouldReport: false };
+      }
+      const altTitle = String(img.getAttribute("alt") || "").trim();
+      const ph = el("div", {
+        class: `${img.className || ""} hd-img-fallback is-social`.trim(),
+        style: copySizingStyleForFallback(img),
+      },
+        el("span", { class: "hd-img-fallback-ico", "aria-hidden": "true" }, "📰"),
+        el("span", { class: "hd-img-fallback-txt" }, altTitle ? altTitle.slice(0, 36) : "原帖封面已失效")
+      );
+      img.replaceWith(ph);
+      return { handled: true, shouldReport: false };
+    }
+
+    // 3) Local files (/files/local, /api/file) or other broken images: calm missing-file placeholder
+    img.dataset.hdFallbackState = "terminal";
+    if (isCompactOrAvatarImg(img)) {
+      img.classList.add("is-img-broken-hidden");
+      return { handled: true, shouldReport: false };
+    }
+    const isLocalPath = sameOrigin && (pathname === "/files/local" || pathname.startsWith("/api/file") || pathname.startsWith("/api/works/"));
+    const ph = el("div", {
+      class: `${img.className || ""} hd-img-fallback is-local`.trim(),
+      style: copySizingStyleForFallback(img),
+    },
+      el("span", { class: "hd-img-fallback-ico", "aria-hidden": "true" }, "🗂"),
+      el("span", { class: "hd-img-fallback-txt" }, isLocalPath ? "图片文件已移动或删除" : "图片暂不可用")
+    );
+    img.replaceWith(ph);
+    return { handled: true, shouldReport: !isLocalPath };
+  };
+
   // Capture-phase resource error listener for broken <img>/<video>/<script>/<link>.
   // Resource error events do not bubble, so capture=true is required; only safe
-  // route prefixes and host-only domains are ever reported (zero local paths/queries) (#194).
+  // route prefixes and host-only domains are ever reported (zero local paths/queries) (#194, #910).
   window.addEventListener("error", (ev) => {
     const tgt = ev?.target;
     if (!tgt || tgt === window || !(tgt instanceof Element)) return;
     const tag = (tgt.tagName || "").toUpperCase();
     if (tag !== "IMG" && tag !== "VIDEO" && tag !== "SCRIPT" && tag !== "LINK") return;
-    if (navigator.onLine === false) return;
-    // Ignore media elements already detached by rapid view switching (#202)
-    // or local user files that handle missing-file fallback gracefully (#262).
-    if (tag === "IMG" && (!tgt.isConnected || tgt.dataset.localFallback === "1")) return;
+    if (tag === "IMG" && !tgt.isConnected) return;
     const rawSrc = String(tgt.currentSrc || tgt.getAttribute("src") || tgt.getAttribute("href") || "").trim();
     if (
       !rawSrc ||
@@ -297,10 +464,12 @@ function installGlobalErrorHandlers() {
       return;
     }
 
+    let parsedUrl = null;
     let route = "external_media";
     let domain = "";
     try {
       const u = new URL(rawSrc, location.origin);
+      parsedUrl = u;
       if (u.origin === location.origin) {
         if (u.pathname === "/files/remote") {
           route = "/files/remote";
@@ -330,6 +499,14 @@ function installGlobalErrorHandlers() {
         domain = (u.hostname || "").toLowerCase();
       }
     } catch {
+      return;
+    }
+
+    if (tag === "IMG") {
+      if (tgt.dataset.localFallback === "1" || tgt.dataset.imgResilient === "1") return;
+      const res = rescueUnhandledBrokenImage(tgt, rawSrc, parsedUrl);
+      if (!res.shouldReport || navigator.onLine === false) return;
+    } else if (navigator.onLine === false) {
       return;
     }
 

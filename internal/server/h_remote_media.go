@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,8 +24,8 @@ const (
 	remoteImgTTL           = 30 * 24 * time.Hour // static /images/, /uploads/, /generated/ previews (#257)
 	remoteAvatarImgTTL     = 24 * time.Hour
 	maxRemoteImgBytes      = 15 << 20
-	remoteBreakerThreshold = 5
-	remoteBreakerCooldown  = 10 * time.Second
+	remoteBreakerThreshold = 15
+	remoteBreakerCooldown  = 4 * time.Second
 	remoteNegCacheTTL      = 60 * time.Second
 	remoteNegCacheMaxSize  = 512
 )
@@ -161,16 +162,79 @@ func (s *Server) recordRemoteFailure(host string) {
 	}
 }
 
-// shouldTripRemoteBreaker returns false for caller cancellations and slow-link
-// timeouts so sluggish networks do not cascade into a host-wide 503 blackout (#321).
+// isRemoteTimeoutErr recognizes both context deadline errors and net.Error
+// timeouts (e.g. TLSHandshakeTimeout, Dialer.Timeout, http.Client.Timeout) (#952).
+func isRemoteTimeoutErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// shouldTripRemoteBreaker returns false for caller cancellations, slow-link
+// timeouts, and 4xx client/rate-limit errors so transient gallery bursts or
+// missing individual objects never cascade into a host-wide 503 blackout (#321, #910, #952).
 func shouldTripRemoteBreaker(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) || isRemoteTimeoutErr(err) {
+		return false
+	}
+	var upstream *site.APIError
+	if errors.As(err, &upstream) && upstream.Status >= 400 && upstream.Status < 500 {
 		return false
 	}
 	return true
+}
+
+func stripWidthQueryParam(rawURL string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return "", false
+	}
+	q := u.Query()
+	if q.Get("w") == "" {
+		return "", false
+	}
+	q.Del("w")
+	u.RawQuery = q.Encode()
+	return u.String(), true
+}
+
+func classifyRemoteProxyErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	low := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(low, "no such host") || strings.Contains(low, "dns"):
+		return "dns"
+	case strings.Contains(low, "tls") || strings.Contains(low, "x509") || strings.Contains(low, "certificate"):
+		return "tls"
+	case strings.Contains(low, "reset") || strings.Contains(low, "eof") || strings.Contains(low, "broken pipe") || strings.Contains(low, "stream error") || strings.Contains(low, "goaway"):
+		return "reset"
+	default:
+		return "conn"
+	}
+}
+
+func isValidRemoteImagePayload(data []byte, ct string) (string, bool) {
+	if len(data) == 0 || len(data) > maxRemoteImgBytes {
+		return "", false
+	}
+	detected := detectRemoteImageMIME(data)
+	if ct == "" || !strings.HasPrefix(strings.ToLower(ct), "image/") {
+		ct = detected
+	}
+	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
+		return ct, false
+	}
+	return ct, true
 }
 
 func remoteImgCachePath(targetURL string) string {
@@ -179,19 +243,64 @@ func remoteImgCachePath(targetURL string) string {
 	return filepath.Join(appdir.Cache(), "remote-img", key[:2], key+".img")
 }
 
+func jitteredBackoff(base time.Duration, maxJitterMs int64) time.Duration {
+	if maxJitterMs <= 0 {
+		return base
+	}
+	j := time.Now().UnixNano() % maxJitterMs
+	if j < 0 {
+		j = -j
+	}
+	return base + time.Duration(j)*time.Millisecond
+}
+
 func (s *Server) fetchRemoteWithRetry(ctx context.Context, targetURL string) ([]byte, string, error) {
 	data, ct, err := s.Site.Fetch(ctx, targetURL)
 	if err == nil {
 		return data, ct, nil
 	}
-	// Do not amplify retries on 4xx, context cancellation/timeout, or 502/503/504
-	// (site.Client.Fetch already performs two bounded retries for 502/503/504 and
-	// transient resets) (#520).
-	var upstream *site.APIError
-	if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	if ctx.Err() != nil || isRemoteTimeoutErr(err) || errors.Is(err, context.Canceled) {
 		return nil, "", err
 	}
+	var upstream *site.APIError
 	if errors.As(err, &upstream) {
+		// Bounded jittered retry on 429 Too Many Requests, honoring Retry-After up to 3s (#910).
+		if upstream.Status == http.StatusTooManyRequests {
+			baseDelays := []time.Duration{400 * time.Millisecond, 1000 * time.Millisecond}
+			for _, base := range baseDelays {
+				wait := jitteredBackoff(base, 250)
+				if upstream.RetryAfter > 0 {
+					ra := time.Duration(upstream.RetryAfter) * time.Second
+					if ra > 3*time.Second {
+						ra = 3 * time.Second
+					}
+					if ra < 350*time.Millisecond {
+						ra = 350 * time.Millisecond
+					}
+					wait = ra
+				}
+				select {
+				case <-ctx.Done():
+					return nil, "", ctx.Err()
+				case <-time.After(wait):
+				}
+				data, ct, err = s.Site.Fetch(ctx, targetURL)
+				if err == nil {
+					return data, ct, nil
+				}
+				if ctx.Err() != nil || isRemoteTimeoutErr(err) || errors.Is(err, context.Canceled) {
+					return nil, "", err
+				}
+				var nextUp *site.APIError
+				if !errors.As(err, &nextUp) || nextUp.Status != http.StatusTooManyRequests {
+					return nil, "", err
+				}
+				upstream = nextUp
+			}
+			return nil, "", err
+		}
+		// Do not amplify retries on other 4xx or 502/503/504 (site.Client.Fetch already
+		// performs bounded retries for 502/503/504, transient resets, and single timeout recovery).
 		if upstream.Status >= 400 && upstream.Status < 500 {
 			return nil, "", err
 		}
@@ -202,7 +311,7 @@ func (s *Server) fetchRemoteWithRetry(ctx context.Context, targetURL string) ([]
 	select {
 	case <-ctx.Done():
 		return nil, "", ctx.Err()
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(jitteredBackoff(200*time.Millisecond, 150)):
 	}
 	return s.Site.Fetch(ctx, targetURL)
 }
@@ -258,11 +367,12 @@ func canonicalSiteImageBase(s *Server, u *url.URL) {
 		return
 	}
 	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
-	if (host == "img.handraw-style.com" || host == "static.handraw-style.com") && strings.HasPrefix(u.Path, "/images/") {
+	if (host == "img.handraw-style.com" || host == "static.handraw-style.com") &&
+		(strings.HasPrefix(u.Path, "/images/") || strings.HasPrefix(u.Path, "/uploads/") || strings.HasPrefix(u.Path, "/generated/")) {
 		if bu, err := url.Parse(strings.TrimSpace(s.Site.Base())); err == nil && bu.Scheme != "" && bu.Host != "" {
-			// img.handraw-style.com serves unresized static alias via Nginx and ignores ?w=;
-			// normalize /images/ thumbnail fetches onto the primary SiteBase so Python ?w=480
-			// resizing and Cloudflare's edge cache key are reused (#242).
+			// Normalize img/static subdomain media fetches onto the primary SiteBase so
+			// ?w= resizing, Cloudflare edge cache keys, and the primary HTTP connection
+			// pool are shared cleanly across /images/, /uploads/, and /generated/ (#242, #906).
 			u.Scheme = bu.Scheme
 			u.Host = bu.Host
 		}
@@ -290,8 +400,8 @@ func resolveRemoteMediaURL(s *Server, rawURL string, width int) (string, error) 
 	if !isSiteMediaPath(u.Path) {
 		return "", bad("仅支持代理站点媒体图片路径")
 	}
+	canonicalSiteImageBase(s, u)
 	if width > 0 && isResizableImageExt(u.Path) {
-		canonicalSiteImageBase(s, u)
 		q := u.Query()
 		q.Del("original")
 		q.Del("download")
@@ -361,7 +471,7 @@ func (s *Server) serveCachedRemoteURL(w http.ResponseWriter, r *http.Request, ta
 	}
 
 	// Layer 2: serve immutable official catalog thumbnails directly from the
-	// pre-bundled local gallery-thumbs.zip baseline archive with zero network I/O (#322).
+	// pre-bundled local gallery-thumbs.pak baseline archive with zero network I/O (#322, #904).
 	if s.galleryThumbs != nil {
 		if rel, ok := baselinePackRelPath(targetURL); ok {
 			if data, found := s.galleryThumbs.Read(rel); found && len(data) > 0 {
@@ -390,8 +500,11 @@ func (s *Server) serveCachedRemoteURL(w http.ResponseWriter, r *http.Request, ta
 		if serveCachedRemoteImage(w, cachePath, "stale", "private, max-age=60") {
 			return
 		}
+		if s.serveGalleryPackFallback(w, targetURL, "pack-fallback", "private, max-age=120") {
+			return
+		}
 		w.Header().Set("X-Handraw-Circuit", "open")
-		w.Header().Set("Retry-After", "20")
+		w.Header().Set("Retry-After", "5")
 		http.Error(w, "远端图片暂不可用，请稍后重试", http.StatusServiceUnavailable)
 		return
 	}
@@ -402,13 +515,35 @@ func (s *Server) serveCachedRemoteURL(w http.ResponseWriter, r *http.Request, ta
 	data, ct, err := fetcher.fetch(r.Context(), "remote:"+targetURL, func(fctx context.Context) ([]byte, string, error) {
 		return s.fetchRemoteWithRetry(fctx, targetURL)
 	})
+	// If a resized ?w=... request fails with upstream 5xx or returns an empty/non-image
+	// payload (e.g. origin thumbnail resizer hiccup), fall back once to the unresized URL (#952).
+	if fallbackURL, hasW := stripWidthQueryParam(targetURL); hasW && r.Context().Err() == nil {
+		needFallback := false
+		if err != nil {
+			var upstream *site.APIError
+			if errors.As(err, &upstream) && upstream.Status >= 500 {
+				needFallback = true
+			}
+		} else if _, ok := isValidRemoteImagePayload(data, ct); !ok {
+			needFallback = true
+		}
+		if needFallback {
+			if fbData, fbCT, fbErr := fetcher.fetch(r.Context(), "remote:"+fallbackURL, func(fctx context.Context) ([]byte, string, error) {
+				return s.fetchRemoteWithRetry(fctx, fallbackURL)
+			}); fbErr == nil {
+				if _, ok := isValidRemoteImagePayload(fbData, fbCT); ok {
+					data, ct, err = fbData, fbCT, nil
+				}
+			}
+		}
+	}
 	if err != nil {
 		if r.Context().Err() != nil {
 			// Caller navigated away or aborted the image request; do not emit 502/telemetry (#414).
 			return
 		}
 		var upstream *site.APIError
-		if errors.As(err, &upstream) && upstream.Status >= 400 && upstream.Status < 500 {
+		if errors.As(err, &upstream) && upstream.Status >= 400 && upstream.Status < 500 && upstream.Status != http.StatusTooManyRequests {
 			if upstream.Status == http.StatusNotFound || upstream.Status == http.StatusGone {
 				s.recordRemoteNegStatus(targetURL, upstream.Status)
 			}
@@ -422,30 +557,45 @@ func (s *Server) serveCachedRemoteURL(w http.ResponseWriter, r *http.Request, ta
 		if serveCachedRemoteImage(w, cachePath, "stale", "private, max-age=60") {
 			return
 		}
-		if errors.Is(err, context.DeadlineExceeded) {
+		if s.serveGalleryPackFallback(w, targetURL, "pack-fallback", "private, max-age=120") {
+			return
+		}
+		if errors.As(err, &upstream) && upstream.Status == http.StatusTooManyRequests {
+			w.Header().Set("X-Handraw-Upstream-Status", "429")
+			ra := upstream.RetryAfter
+			if ra <= 0 || ra > 10 {
+				ra = 3
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(ra))
+			http.Error(w, "远端图片请求限流，请稍后重试", http.StatusTooManyRequests)
+			return
+		}
+		if isRemoteTimeoutErr(err) {
 			w.Header().Set("X-Handraw-Upstream-Status", "timeout")
 			http.Error(w, "拉取远端缩略图超时", http.StatusGatewayTimeout)
 			return
 		}
 		if errors.As(err, &upstream) && upstream.Status > 0 {
 			w.Header().Set("X-Handraw-Upstream-Status", strconv.Itoa(upstream.Status))
+		} else if reason := classifyRemoteProxyErr(err); reason != "" {
+			w.Header().Set("X-Handraw-Upstream-Status", reason)
 		}
 		http.Error(w, "拉取远端缩略图失败", http.StatusBadGateway)
 		return
 	}
 	s.recordRemoteSuccess(hostKey)
 	if len(data) == 0 || len(data) > maxRemoteImgBytes {
+		w.Header().Set("X-Handraw-Upstream-Status", "empty")
 		http.Error(w, "远端图片尺寸异常", http.StatusBadGateway)
 		return
 	}
-	detected := detectRemoteImageMIME(data)
-	if ct == "" || !strings.HasPrefix(strings.ToLower(ct), "image/") {
-		ct = detected
-	}
-	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
+	resolvedCT, validImg := isValidRemoteImagePayload(data, ct)
+	if !validImg {
+		w.Header().Set("X-Handraw-Upstream-Status", "non-image")
 		http.Error(w, "远端响应不是图片", http.StatusBadGateway)
 		return
 	}
+	ct = resolvedCT
 
 	writeCachedRemoteImage(cachePath, data)
 
@@ -514,6 +664,18 @@ func detectRemoteImageMIME(b []byte) string {
 	}
 	if len(b) >= 12 && string(b[:4]) == "RIFF" && string(b[8:12]) == "WEBP" {
 		return "image/webp"
+	}
+	// ISO BMFF AVIF container (ftypavif / ftypavis / ftypmif1) (#952).
+	if len(b) >= 12 && string(b[4:8]) == "ftyp" {
+		brand := string(b[8:12])
+		if brand == "avif" || brand == "avis" || brand == "mif1" {
+			return "image/avif"
+		}
+	}
+	// Inline SVG image without image/svg+xml Content-Type header (#952).
+	head := strings.ToLower(strings.TrimSpace(string(b[:min(len(b), 512)])))
+	if strings.HasPrefix(head, "<svg") || (strings.HasPrefix(head, "<?xml") && strings.Contains(head, "<svg")) {
+		return "image/svg+xml"
 	}
 	return ct
 }
@@ -719,7 +881,7 @@ func (s *Server) prewarmGalleryThumbnailsJobs(ctx context.Context, jobs []thumbW
 }
 
 // StartGalleryPrewarm schedules an idle, low-priority background pass that:
-//  1. Bootstraps gallery-thumbs.zip once for upgraded users without a baseline pack,
+//  1. Bootstraps gallery-thumbs.pak once for upgraded users without a baseline pack,
 //     or incrementally fetches only changed/added thumbnails when a newer manifest exists.
 //  2. Gently prewarms any remaining catalog /images/* not yet in Layer 1 or Layer 2 (#321, #322).
 func (s *Server) StartGalleryPrewarm(ctx context.Context) {

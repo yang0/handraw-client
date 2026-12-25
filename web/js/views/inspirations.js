@@ -1,4 +1,4 @@
-import { api, bindIntentPrefetch, canSoftRefreshView, clear, closeModal, copyText, el, getCachedApi, inkFeedback, isLoggedIn, localImg, onEvent, openURL, prefetchApi, pulseAnchor, remoteThumb, showModal, toast } from "../api.js";
+import { api, bindIntentPrefetch, bindRemoteImgRetry, canSoftRefreshView, clear, closeModal, copyText, el, getCachedApi, inkFeedback, isLoggedIn, localImg, onEvent, openURL, prefetchApi, pulseAnchor, remoteThumb, showModal, toast } from "../api.js";
 import { createAutoShareMicroPill, createSectionAutoShareToggle } from "../autoshare.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openBatchShareInspirationsModal, openInspirationRemixModal, openShareInspirationModal } from "./work-remix-modal.js";
@@ -754,12 +754,19 @@ export async function renderInspirations(root, ctx, params = {}) {
     headerActions
   ));
   root.appendChild(el("div", { class: "asset-role-hint" },
-    el("span", null, "💡 支持直接拖拽本地图片或按 Ctrl+V 粘贴截图快速收录 · 查找本机每次生图原片历史？"),
-    el("button", {
-      type: "button",
-      class: "btn-link asset-role-jump",
-      onClick: () => ctx.go("works"),
-    }, "前往作品中心 →")
+    el("span", null, "💡 支持直接拖拽本地图片或按 Ctrl+V 粘贴截图快速收录 · 查找本机每次生图原片历史或网站收藏？"),
+    el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexShrink: "0" } },
+      el("button", {
+        type: "button",
+        class: "btn-link asset-role-jump",
+        onClick: () => ctx.go("works", { tab: "collections", bucket: "inspirations" }),
+      }, "⭐ 网站收藏"),
+      el("button", {
+        type: "button",
+        class: "btn-link asset-role-jump",
+        onClick: () => ctx.go("works"),
+      }, "前往作品中心 →")
+    )
   ));
 
   const pageDropTitleEl = el("strong", { class: "insp-page-drop-title" }, "松开即可收进「我的灵感库」");
@@ -2124,32 +2131,14 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
       },
     }, cur.aiOrganized ? "✨ 重新整理提示词" : "✨ 整理提示词");
 
-    const reverseResultCard = el("div", { class: "re-ai-result-card hidden", role: "region", "aria-label": "图片反推提示词结果" });
-    const renderReverseResult = (result) => {
-      clear(reverseResultCard);
-      if (!result) { reverseResultCard.classList.add("hidden"); return; }
-      reverseResultCard.classList.remove("hidden");
-      const prompt = String(result.prompt || result.promptZh || "").trim();
-      const zh = String(result.promptZh || "").trim();
-      reverseResultCard.append(
-        el("div", { class: "re-ai-result-head" }, el("strong", { class: "re-ai-result-title" }, "🧠 图片反推提示词")),
-        el("div", { class: "re-ai-result-preview" }, prompt),
-        zh && zh !== prompt ? el("div", { class: "re-ai-result-preview", style: { marginTop: "6px" } }, `中文理解：${zh}`) : null,
-        el("div", { class: "muted", style: { fontSize: "12px", marginTop: "6px" } },
-          [result.ratio && `比例 ${result.ratio}`, result.style && `风格 ${result.style}`, result.subject && `主体 ${result.subject}`, result.composition && `构图 ${result.composition}`, result.lighting && `光线 ${result.lighting}`].filter(Boolean).join(" · ")
-        ),
-        el("div", { class: "re-ai-result-actions" },
-          el("span", { class: "muted", style: { fontSize: "11.5px", marginRight: "auto" } }, "确认后可替换或追加当前提示词"),
-          el("button", { type: "button", class: "btn btn-sm", onClick: async () => toast(await copyText(prompt) ? "提示词已复制" : "复制失败") }, "复制"),
-          el("button", { type: "button", class: "btn btn-sm", onClick: async () => {
-            const next = [String(cur.prompt || "").trim(), prompt].filter(Boolean).join("\n");
-            try { const saved = await api("PATCH", `/api/inspirations/${encodeURIComponent(cur.id)}`, { prompt: next, rawText: next }); cur = saved.item || { ...cur, prompt: next, rawText: next }; renderReverseResult(null); onChanged?.(); renderModal(); toast("已追加到提示词"); } catch (e) { toast(e?.message || "追加失败"); }
-          } }, "＋ 追加"),
-          el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: async () => {
-            try { const payload = { prompt, rawText: prompt }; if (zh) payload.promptZh = zh; const saved = await api("PATCH", `/api/inspirations/${encodeURIComponent(cur.id)}`, payload); cur = saved.item || { ...cur, ...payload }; renderReverseResult(null); onChanged?.(); renderModal(); toast("已替换当前提示词"); } catch (e) { toast(e?.message || "替换失败"); }
-          } }, "✓ 替换")
-        )
-      );
+    let activeEditRefs = null;
+    const isPlaceholderInspTitle = (t) => {
+      const s = String(t || "").trim();
+      if (!s) return true;
+      const low = s.toLowerCase();
+      if (["未命名", "未命名灵感", "无提示词", "暂无提示词", "无效提示词", "纯图", "纯图收藏", "图片灵感", "小红书灵感", "灵感收藏", "untitled", "image"].includes(low)) return true;
+      if (/无提示词|暂无提示词|未命名灵感/.test(s)) return true;
+      return /^(?:img|dsc|screenshot|snipaste|media|image|photo|wechatimg|wx_camera|微信图片|截屏|屏幕截图)[\s_\-\d().]*$|\.(?:png|jpe?g|webp|gif|bmp|avif)$/i.test(s);
     };
     const reverseBtn = el("button", {
       type: "button", class: "btn btn-sm",
@@ -2157,18 +2146,37 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
         reverseBtn.disabled = true;
         reverseBtn.textContent = "🧠 反推中…";
         try {
-          const r = await api("POST", `/api/inspirations/${encodeURIComponent(cur.id)}/reverse-prompt`, {});
+          const r = await api("POST", `/api/inspirations/${encodeURIComponent(cur.id)}/reverse-prompt`, { apply: true });
           const result = r.result || {};
           const prompt = String(result.prompt || result.promptZh || "").trim();
           const promptZh = String(result.promptZh || "").trim();
+          const inferredTitle = String(result.title || "").trim();
           if (!prompt) throw new Error("模型未返回可用的提示词");
-          const payload = { prompt, rawText: prompt };
-          if (promptZh) payload.promptZh = promptZh;
-          const saved = await api("PATCH", `/api/inspirations/${encodeURIComponent(cur.id)}`, payload);
-          cur = saved.item || { ...cur, ...payload };
+          let nextItem = r.item || null;
+          let titleUpdated = Boolean(r.titleUpdated);
+          if (!nextItem) {
+            const payload = { prompt, rawText: prompt };
+            if (promptZh) payload.promptZh = promptZh;
+            if (inferredTitle && isPlaceholderInspTitle(cur.title)) {
+              payload.title = inferredTitle.slice(0, 24);
+              titleUpdated = true;
+            }
+            const saved = await api("PATCH", `/api/inspirations/${encodeURIComponent(cur.id)}`, payload);
+            nextItem = saved.item || { ...cur, ...payload };
+          }
+          cur = nextItem;
+          if (cur.folder && !foldersList.includes(cur.folder)) foldersList.push(cur.folder);
           onChanged?.();
-          renderModal();
-          toast("已从图片反推并更新提示词");
+          if (isEditing && activeEditRefs) {
+            activeEditRefs.promptIn.value = cur.prompt || prompt;
+            activeEditRefs.promptZhIn.value = cur.promptZh || promptZh;
+            if (titleUpdated || isPlaceholderInspTitle(activeEditRefs.titleIn.value)) {
+              activeEditRefs.titleIn.value = cur.title || inferredTitle;
+            }
+          } else {
+            renderModal();
+          }
+          toast(titleUpdated ? "已从图片反推提示词并自动更新标题" : "已从图片反推并更新提示词");
         } catch (e) { toast(e?.message || "图片反推提示词失败"); }
         reverseBtn.disabled = false;
         reverseBtn.textContent = "🧠 从图片反推提示词";
@@ -2415,6 +2423,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
         dataset: { role: "detail-edit-source-author" },
       });
       editFocusEl = focusField === "title" ? titleIn : promptIn;
+      activeEditRefs = { titleIn, promptIn, promptZhIn };
 
       const editSlots = slots.map((s) => ({
         key: String(s?.key || ""),
@@ -2704,8 +2713,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
               }, "📋 复制")
             )
           ),
-          promptDisplay,
-          null
+          promptDisplay
         ),
         slotsEl,
         el("div", { class: "insp-remix-actions col" },
@@ -4024,7 +4032,10 @@ async function renderPlazaTab(stage, ctx) {
         let rowEl = null;
         rowEl = el("div", { class: "insp-hidden-row" },
           thumbUrl
-            ? el("img", { class: "insp-hidden-row-thumb", src: remoteThumb(thumbUrl, 160), alt: entry.title || "已屏蔽灵感", loading: "lazy" })
+            ? bindRemoteImgRetry(
+                el("img", { class: "insp-hidden-row-thumb", src: remoteThumb(thumbUrl, 160), alt: entry.title || "已屏蔽灵感", loading: "lazy" }),
+                { compact: true }
+              )
             : el("div", { class: "insp-hidden-row-thumb insp-hidden-row-thumb-empty" }, "图"),
           el("div", { class: "insp-hidden-row-meta" },
             el("div", { class: "insp-hidden-row-title" }, entry.title || `灵感 #${eid.slice(0, 12)}`),
@@ -4314,7 +4325,9 @@ async function renderPlazaTab(stage, ctx) {
           }),
         },
           hideBtn,
-          imgUrl ? el("img", { class: "style-thumb", src: remoteThumb(imgUrl, 480), alt: it.title || "", loading: "lazy" }) : null,
+          imgUrl
+            ? bindRemoteImgRetry(el("img", { class: "style-thumb", src: remoteThumb(imgUrl, 480), alt: it.title || "", loading: "lazy", decoding: "async" }))
+            : null,
           el("div", { class: "style-body" },
             el("div", { class: "row", style: { justifyContent: "space-between", gap: "4px", flexWrap: "wrap" } },
               el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } },

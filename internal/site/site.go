@@ -77,7 +77,7 @@ type Client struct {
 func New(version string) *Client {
 	return &Client{
 		HTTP:      netutil.NewClient(60 * time.Second),
-		MediaHTTP: &http.Client{Timeout: 5 * time.Minute, Transport: netutil.NewTransport()},
+		MediaHTTP: &http.Client{Timeout: 5 * time.Minute, Transport: netutil.NewMediaTransport()},
 		Version:   version,
 		base:      func() string { return strings.TrimRight(settings.Get().SiteBase, "/") },
 		optCache:  &optionalEndpointCache{status: map[string]int{}},
@@ -563,25 +563,45 @@ func (c *Client) Fetch(ctx context.Context, ref string) ([]byte, string, error) 
 			return nil
 		},
 	}
+	closeIdleMediaConns := func() {
+		if ic, ok := mt.(interface{ CloseIdleConnections() }); ok && ic != nil {
+			ic.CloseIdleConnections()
+		}
+	}
 	var resp *http.Response
 	retryDelays := []time.Duration{350 * time.Millisecond, 1000 * time.Millisecond}
+	timeoutRetried := false
 	for attempt := 0; attempt <= len(retryDelays); attempt++ {
 		req, rErr := http.NewRequestWithContext(ctx, "GET", u, nil)
 		if rErr != nil {
 			return nil, "", rErr
 		}
 		req.Header.Set("User-Agent", "handraw-client/"+c.Version)
+		req.Header.Set("Accept", "image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8,*/*;q=0.5")
 		if sameOrigin(pu) && needsToken(pu.Path) {
 			if tok := c.token(); tok != "" {
 				req.Header.Set("Authorization", "Bearer "+tok)
 			}
 		}
 		resp, err = hc.Do(req)
-		if err == nil {
-			// Retry transient gateway/reload errors (502/503/504) during deploys or CDN hiccups (#262).
-			if (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout) && attempt < len(retryDelays) && ctx.Err() == nil {
-				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-				_ = resp.Body.Close()
+		if err != nil {
+			if ctx.Err() == nil && isTimeoutError(err) {
+				// Evict stalled/zombie TCP sockets on timeout and retry ONCE on a fresh
+				// connection so transient Cloudflare/ISP stalls recover cleanly (#906).
+				closeIdleMediaConns()
+				if !timeoutRetried && attempt < len(retryDelays) {
+					timeoutRetried = true
+					select {
+					case <-ctx.Done():
+						return nil, "", ctx.Err()
+					case <-time.After(200 * time.Millisecond):
+					}
+					continue
+				}
+				return nil, "", err
+			}
+			if attempt < len(retryDelays) && ctx.Err() == nil && netutil.IsTransientReset(err) {
+				closeIdleMediaConns()
 				select {
 				case <-ctx.Done():
 					return nil, "", ctx.Err()
@@ -589,12 +609,12 @@ func (c *Client) Fetch(ctx context.Context, ref string) ([]byte, string, error) 
 				}
 				continue
 			}
-			break
+			return nil, "", err
 		}
-		if attempt < len(retryDelays) && ctx.Err() == nil && netutil.IsTransientReset(err) {
-			if tr, ok := mt.(*http.Transport); ok {
-				tr.CloseIdleConnections()
-			}
+		// Retry transient gateway/reload errors (502/503/504) during deploys or CDN hiccups (#262).
+		if (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout) && attempt < len(retryDelays) && ctx.Err() == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
 			select {
 			case <-ctx.Done():
 				return nil, "", ctx.Err()
@@ -602,14 +622,48 @@ func (c *Client) Fetch(ctx context.Context, ref string) ([]byte, string, error) 
 			}
 			continue
 		}
-		return nil, "", err
+		if resp.StatusCode >= 400 {
+			retryAfter := parseRetryAfterSeconds(resp.Header.Get("Retry-After"))
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			return nil, "", &APIError{
+				Status:     resp.StatusCode,
+				RetryAfter: retryAfter,
+				Message:    fmt.Sprintf("下载图片失败：%d", resp.StatusCode),
+			}
+		}
+		b, readErr := io.ReadAll(io.LimitReader(resp.Body, 80<<20))
+		ct := resp.Header.Get("Content-Type")
+		_ = resp.Body.Close()
+		if readErr != nil {
+			if ctx.Err() == nil && isTimeoutError(readErr) {
+				closeIdleMediaConns()
+				if !timeoutRetried && attempt < len(retryDelays) {
+					timeoutRetried = true
+					select {
+					case <-ctx.Done():
+						return nil, "", ctx.Err()
+					case <-time.After(200 * time.Millisecond):
+					}
+					continue
+				}
+				return nil, "", readErr
+			}
+			// Retry mid-body TCP/TLS/HTTP2 stream resets on a fresh connection (#952).
+			if attempt < len(retryDelays) && ctx.Err() == nil && netutil.IsTransientReset(readErr) {
+				closeIdleMediaConns()
+				select {
+				case <-ctx.Done():
+					return nil, "", ctx.Err()
+				case <-time.After(retryDelays[attempt]):
+				}
+				continue
+			}
+			return nil, "", readErr
+		}
+		return b, ct, nil
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return nil, "", &APIError{Status: resp.StatusCode, Message: fmt.Sprintf("下载图片失败：%d", resp.StatusCode)}
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 80<<20))
-	return b, resp.Header.Get("Content-Type"), err
+	return nil, "", err
 }
 
 // ---------- device authorization ----------

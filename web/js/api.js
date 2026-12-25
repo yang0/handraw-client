@@ -835,9 +835,16 @@ function clampDisplayImageWidth(width, fallback = 480) {
   return Math.max(48, Math.min(MAX_DISPLAY_IMAGE_WIDTH, Math.round(n)));
 }
 
+const LOCAL_POSIX_PATH_RE = /^\/(?:Users|Volumes|private|var|tmp|home|mnt|opt|Library)\//;
+
+export function isLocalPosixPath(s) {
+  return typeof s === "string" && LOCAL_POSIX_PATH_RE.test(s);
+}
+
 export function packImg(rel, width = 480) {
   const w = clampDisplayImageWidth(width, 480);
   if (!rel) return "/img/logo.svg";
+  if (isLocalPosixPath(rel)) return localImg(rel, w);
   if (rel.startsWith("http") || rel.startsWith("/") || rel.startsWith("data:")) return galleryImg(rel, w);
   if (!rel.startsWith("images/")) return localImg(rel, w);
   const clean = "/" + rel.replace(/^\/+/, "");
@@ -872,6 +879,7 @@ export function localImg(p, width = MAX_DISPLAY_IMAGE_WIDTH, version = "") {
 export function viralCoverImg(url) {
   const s = String(url || "").trim();
   if (!s) return "";
+  if (isLocalPosixPath(s)) return localImg(s);
   if (s.startsWith("data:") || s.startsWith("/")) return s;
   if (s.startsWith("http://") || s.startsWith("https://")) {
     return "/api/viral/cover?u=" + encodeURIComponent(s) + mediaTokenQuery();
@@ -893,6 +901,7 @@ export function galleryImg(url, width = 480) {
   if (!url) return "/img/logo.svg";
   const w = clampDisplayImageWidth(width, 480);
   if (url.startsWith("data:")) return url;
+  if (isLocalPosixPath(url)) return localImg(url, w);
   if (url.startsWith("http://") || url.startsWith("https://")) return remoteThumb(url, w);
   if (url.startsWith("/files/remote")) {
     let out = url.replace(/([?&]w=)\d+/i, (_, pfx) => pfx + w);
@@ -962,9 +971,12 @@ function stripRetryParam(rawUrl) {
   try {
     const u = new URL(rawUrl, location.origin);
     u.searchParams.delete("_r");
+    u.searchParams.delete("_ir");
     return u.origin === location.origin ? (u.pathname + u.search) : u.href;
   } catch {
-    return String(rawUrl || "").replace(/([?&])_r=[^&]*(&?)/g, (_, p1, p2) => (p2 ? p1 : "")).replace(/[?&]$/, "");
+    return String(rawUrl || "")
+      .replace(/([?&])_i?r=[^&]*(&?)/g, (_, p1, p2) => (p2 ? p1 : ""))
+      .replace(/[?&]$/, "");
   }
 }
 
@@ -973,15 +985,26 @@ function appendRetryParam(baseUrl, attempt) {
   return `${baseUrl}${sep}_r=${encodeURIComponent(`${attempt}_${Date.now()}`)}`;
 }
 
-// bindRemoteImgRetry adds automatic backoff retries and a click-to-retry
-// placeholder for proxied remote images so transient 502/503 or slow-link
-// glitches recover smoothly instead of leaving broken icons or deleting <img> (#321).
+const REMOTE_RETRY_DELAYS = [1200, 3500, 7000];
+
+function jitteredRetryDelay(baseMs, spreadMs = 300) {
+  const delta = Math.round((Math.random() * 2 - 1) * spreadMs);
+  return Math.max(400, baseMs + delta);
+}
+
+// bindRemoteImgRetry adds automatic backoff retries ([1200, 3500, 7000]ms ±300ms)
+// and a click-to-retry placeholder for proxied remote images so transient 429/502/503
+// recoveries succeed instead of leaving raw broken icons or collapsing layout (#321, #910).
 export function bindRemoteImgRetry(img, {
-  retries = 2,
-  placeholderText = "图片加载失败 · 点击重试",
+  retries = 3,
+  delays = REMOTE_RETRY_DELAYS,
+  placeholderText = "图片暂未加载",
+  retryLabel = "点此重试",
+  compact = false,
 } = {}) {
   if (!img || img._remoteRetryBound) return img;
   img._remoteRetryBound = true;
+  img.dataset.imgResilient = "1";
   img.dataset.localFallback = "1";
 
   let attempts = 0;
@@ -999,6 +1022,7 @@ export function bindRemoteImgRetry(img, {
   img.addEventListener("load", () => {
     clearTimer();
     attempts = 0;
+    img.classList.remove("is-img-broken-hidden");
     trackedBase = stripRetryParam(img.getAttribute("src") || "");
   });
 
@@ -1014,8 +1038,11 @@ export function bindRemoteImgRetry(img, {
       attempts = 0;
     }
     if (attempts < retries) {
+      const baseDelay = Array.isArray(delays) && delays.length
+        ? (delays[Math.min(attempts, delays.length - 1)] || 3500)
+        : 2200;
       attempts += 1;
-      const delay = attempts === 1 ? 900 : 2200;
+      const delay = jitteredRetryDelay(baseDelay, 300);
       clearTimer();
       retryTimer = setTimeout(() => {
         retryTimer = null;
@@ -1040,21 +1067,20 @@ export function bindRemoteImgRetry(img, {
         message: `img load failed after ${retries} retries (${route})`,
       });
     }
+    if (compact) {
+      img.classList.add("is-img-broken-hidden");
+      return;
+    }
     if (!placeholder) {
       placeholder = el("button", {
         type: "button",
-        class: img.className || "style-thumb",
+        class: `${img.className || ""} hd-img-fallback is-remote`.trim(),
         style: {
-          display: "grid",
-          placeItems: "center",
-          border: "none",
-          cursor: "pointer",
-          padding: "12px",
-          fontSize: "12px",
-          color: "var(--ink-muted, var(--muted))",
-          background: "var(--surface-2)",
           aspectRatio: img.style.aspectRatio || "4 / 3",
-          width: "100%",
+          width: img.style.width || "100%",
+          height: img.style.height || "",
+          maxHeight: img.style.maxHeight || "",
+          borderRadius: img.style.borderRadius || "",
         },
         title: "点击重新加载图片",
         onClick: (ev) => {
@@ -1065,7 +1091,11 @@ export function bindRemoteImgRetry(img, {
           img.src = appendRetryParam(baseSrc, "manual");
           placeholder.replaceWith(img);
         },
-      }, placeholderText);
+      },
+        el("span", { class: "hd-img-fallback-ico", "aria-hidden": "true" }, "🖼"),
+        el("span", { class: "hd-img-fallback-txt" }, placeholderText),
+        retryLabel ? el("span", { class: "hd-img-fallback-retry" }, retryLabel) : null
+      );
     }
     img.replaceWith(placeholder);
   });
@@ -1073,6 +1103,7 @@ export function bindRemoteImgRetry(img, {
   img.restoreRemoteImg = () => {
     clearTimer();
     attempts = 0;
+    img.classList.remove("is-img-broken-hidden");
     if (placeholder && placeholder.isConnected) {
       placeholder.replaceWith(img);
     }
@@ -1083,14 +1114,15 @@ export function bindRemoteImgRetry(img, {
 
 // bindLocalImgFallback handles missing/moved local user files gracefully
 // (optional fallbackSrc retry -> clean placeholder or compact logo) and marks
-// data-local-fallback="1" so expected local deletions don't trigger media_broken (#372).
+// data-local-fallback="1" so expected local deletions don't trigger media_broken (#372, #910).
 export function bindLocalImgFallback(img, {
   fallbackSrc = "",
-  placeholderText = "本地原图已移动或删除",
+  placeholderText = "图片文件已移动或删除",
   compact = false,
 } = {}) {
   if (!img || img._localFallbackBound) return img;
   img._localFallbackBound = true;
+  img.dataset.imgResilient = "1";
   img.dataset.localFallback = "1";
 
   let triedFallback = false;
@@ -1108,16 +1140,18 @@ export function bindLocalImgFallback(img, {
       return;
     }
     const ph = el("div", {
-      class: `${img.className || "style-thumb"} muted`.trim(),
+      class: `${img.className || ""} hd-img-fallback is-local`.trim(),
       style: {
-        display: "grid",
-        placeItems: "center",
-        fontSize: "12px",
-        padding: "10px",
-        textAlign: "center",
-        background: "var(--surface-2)",
+        aspectRatio: img.style.aspectRatio || "",
+        width: img.style.width || "",
+        height: img.style.height || "",
+        maxHeight: img.style.maxHeight || "",
+        borderRadius: img.style.borderRadius || "",
       },
-    }, placeholderText);
+    },
+      el("span", { class: "hd-img-fallback-ico", "aria-hidden": "true" }, "🗂"),
+      el("span", { class: "hd-img-fallback-txt" }, placeholderText)
+    );
     img.replaceWith(ph);
   });
 
@@ -1346,7 +1380,13 @@ export function money(cents) {
 }
 
 export function openURL(url) {
-  return api("POST", "/api/open", { url });
+  const clean = String(url || "").trim();
+  if (!clean) return Promise.resolve(null);
+  if (!/^https?:\/\//i.test(clean)) {
+    toast("仅支持打开 http/https 链接", true);
+    return Promise.resolve(null);
+  }
+  return api("POST", "/api/open", { url: clean });
 }
 
 export function cloneData(val) {
@@ -2144,9 +2184,11 @@ export function showLogsModal() {
     const m = state.meta || {};
     clear(metaBar);
     metaBar.append(
-      el("span", null, "版本：", el("strong", { class: "mono" }, m.version || "—")),
-      el("span", null, "系统：", el("strong", { class: "mono" }, m.os ? `${m.os}/${m.arch || ""}` : "—")),
-      m.logFile ? el("span", { style: { wordBreak: "break-all" } }, "日志：", el("span", { class: "mono" }, m.logFile)) : null
+      ...[
+        el("span", null, "版本：", el("strong", { class: "mono" }, m.version || "—")),
+        el("span", null, "系统：", el("strong", { class: "mono" }, m.os ? `${m.os}/${m.arch || ""}` : "—")),
+        m.logFile ? el("span", { style: { wordBreak: "break-all" } }, "日志：", el("span", { class: "mono" }, m.logFile)) : null,
+      ].filter(Boolean)
     );
     openDirBtn.disabled = !m.logDir;
 

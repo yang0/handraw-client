@@ -34,3 +34,22 @@ func TestRepairedOutputRetainsExistingWorksOnly(t *testing.T) {
 		t.Fatal("missing directory added to the allowlist")
 	}
 }
+
+func TestHealPollutedSettingsPrunesDeletedTempLegacyWorksDirs(t *testing.T) {
+	root := t.TempDir()
+	appdir.SetRoot(root)
+	t.Cleanup(func() { appdir.SetRoot("") })
+
+	realLegacy := t.TempDir()
+	deadTempTest := filepath.Join(os.TempDir(), "TestRunSitePersistsRemoteURLBeforeDownload999999", "001")
+	_ = os.RemoveAll(deadTempTest)
+
+	s := Defaults()
+	s.LegacyWorksDirs = []string{realLegacy, deadTempTest}
+	if !healPollutedSettings(&s, nil) {
+		t.Fatal("expected healPollutedSettings to report dirty when pruning deleted temp test legacy dir")
+	}
+	if len(s.LegacyWorksDirs) != 1 || s.LegacyWorksDirs[0] != realLegacy {
+		t.Fatalf("expected only realLegacy kept, got %v", s.LegacyWorksDirs)
+	}
+}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -8,15 +9,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	"image/png"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	_ "golang.org/x/image/webp"
 	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/harnesses"
 	"github.com/yang0/handraw-client/internal/profile"
@@ -58,6 +66,7 @@ func (s *Server) mineList(w http.ResponseWriter, r *http.Request) (any, error) {
 		for _, d := range docs {
 			var m map[string]any
 			if json.Unmarshal(d.Data, &m) == nil {
+				s.sanitizeAndHealMineCover(kind, d.ID, m)
 				m["docId"] = d.ID
 				m["remoteId"] = d.RemoteID
 				m["remoteRev"] = d.RemoteRev
@@ -303,12 +312,112 @@ func promoteCachedResourceImage(raw string) string {
 	return saved.Path
 }
 
+// isValidLocalCoverFile verifies a local cover path exists, is non-empty, and has
+// a decodable image header (PNG/JPEG/GIF/WebP) so dead or corrupted paths are never
+// persisted or served as broken thumbnails (#893).
+func isValidLocalCoverFile(path string) bool {
+	p := strings.TrimSpace(path)
+	if p == "" || isRemoteResourceImageURL(p) || strings.HasPrefix(p, "data:") || strings.HasPrefix(p, "/files/") {
+		return false
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.IsDir() || st.Size() <= 0 || st.Size() > 40<<20 {
+		return false
+	}
+	_, _, err = image.DecodeConfig(f)
+	return err == nil
+}
+
+var coverHealInFlight sync.Map
+
+// sanitizeAndHealMineCover strips dead local cover paths from API responses (preventing
+// broken 404 thumbnails in the style/layout list) and asynchronously re-downloads missing
+// covers from remoteImageUrl when available (#893).
+func (s *Server) sanitizeAndHealMineCover(kind, docID string, m map[string]any) {
+	if m == nil {
+		return
+	}
+	rawImg := strings.TrimSpace(asString(m["image"]))
+	remoteURL := strings.TrimSpace(asString(m["remoteImageUrl"]))
+
+	validImgs := []string{}
+	if arr, ok := m["images"].([]any); ok && len(arr) > 0 {
+		for _, v := range arr {
+			p := strings.TrimSpace(asString(v))
+			if p == "" {
+				continue
+			}
+			if isRemoteResourceImageURL(p) || strings.HasPrefix(p, "data:") || isValidLocalCoverFile(p) {
+				validImgs = append(validImgs, p)
+			}
+		}
+		m["images"] = validImgs
+	}
+
+	imgOK := rawImg != "" && (isRemoteResourceImageURL(rawImg) || strings.HasPrefix(rawImg, "data:") || isValidLocalCoverFile(rawImg))
+	if !imgOK {
+		if len(validImgs) > 0 {
+			m["image"] = validImgs[0]
+			imgOK = true
+		} else {
+			m["image"] = ""
+		}
+	}
+
+	if !imgOK && isRemoteResourceImageURL(remoteURL) && s.Site != nil && s.Site.LoggedIn() && s.DB != nil {
+		s.schedulePrivateCoverHeal(kind, docID, remoteURL)
+	}
+}
+
+func (s *Server) schedulePrivateCoverHeal(kind, docID, remoteURL string) {
+	key := kind + ":" + docID + ":" + remoteURL
+	if _, loaded := coverHealInFlight.LoadOrStore(key, struct{}{}); loaded {
+		return
+	}
+	go func() {
+		defer coverHealInFlight.Delete(key)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		localPath := s.downloadPrivateResourceCover(ctx, remoteURL)
+		if localPath == "" {
+			return
+		}
+		s.syncResMu.Lock()
+		defer s.syncResMu.Unlock()
+		d, err := s.DB.GetDoc(kind, docID)
+		if err != nil {
+			return
+		}
+		var raw map[string]any
+		if json.Unmarshal(d.Data, &raw) != nil {
+			return
+		}
+		if cur := strings.TrimSpace(asString(raw["image"])); cur != "" && isValidLocalCoverFile(cur) {
+			return
+		}
+		raw["image"] = localPath
+		raw["images"] = []string{localPath}
+		if b, err := json.Marshal(raw); err == nil {
+			d.Data = b
+			_ = s.DB.PutDoc(&d)
+		}
+	}()
+}
+
 func cleanLocalImageList(cover string, list []string) (string, []string) {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(list)+1)
 	add := func(raw string) {
 		p := promoteCachedResourceImage(strings.TrimSpace(raw))
 		if p == "" || seen[p] {
+			return
+		}
+		if !isRemoteResourceImageURL(p) && !strings.HasPrefix(p, "data:") && !isValidLocalCoverFile(p) {
 			return
 		}
 		seen[p] = true
@@ -342,6 +451,7 @@ func (s *Server) putCustomStyle(r *http.Request) (any, error) {
 		License        string   `json:"license"`
 		Tags           []string `json:"tags"`
 		Strict         bool     `json:"strict"`
+		RequireCover   bool     `json:"requireCover"`
 		AutoShareSkip  bool     `json:"autoShareSkip"`
 		AutoSharePrice int      `json:"autoSharePrice"`
 	}
@@ -366,6 +476,12 @@ func (s *Server) putCustomStyle(r *http.Request) (any, error) {
 		docID = "mine:" + uuid.NewString()
 	}
 	cover, imgList := cleanLocalImageList(body.Image, body.Images)
+	if strings.TrimSpace(body.Image) != "" && cover == "" {
+		return nil, bad("所选画风封面图不存在或已损坏，请重新上传或选择图片")
+	}
+	if body.RequireCover && cover == "" {
+		return nil, bad("请先为画风添加一张有效的参考封面图")
+	}
 	s.syncResMu.Lock()
 	var oldStyle resources.Style
 	var oldDoc store.Doc
@@ -448,6 +564,7 @@ func (s *Server) putCustomLayout(r *http.Request) (any, error) {
 		Images         []string `json:"images"`
 		Keywords       []string `json:"keywords"`
 		License        string   `json:"license"`
+		RequireCover   bool     `json:"requireCover"`
 		AutoShareSkip  bool     `json:"autoShareSkip"`
 		AutoSharePrice int      `json:"autoSharePrice"`
 	}
@@ -465,6 +582,12 @@ func (s *Server) putCustomLayout(r *http.Request) (any, error) {
 		docID = "mine:" + uuid.NewString()
 	}
 	cover, imgList := cleanLocalImageList(body.Image, body.Images)
+	if strings.TrimSpace(body.Image) != "" && cover == "" {
+		return nil, bad("所选图型封面图不存在或已损坏，请重新上传或选择图片")
+	}
+	if body.RequireCover && cover == "" {
+		return nil, bad("请先为图型添加一张有效的参考封面图")
+	}
 	s.syncResMu.Lock()
 	var oldLay resources.Layout
 	var oldDoc store.Doc
@@ -989,6 +1112,36 @@ func firstRemoteCoverURL(examples []string) string {
 	return ""
 }
 
+// preparePrivateCoverUpload validates local cover bytes before uploading to
+// /api/v1/me/resources/cover (#890):
+//   - rejects truncated/corrupted streams cleanly instead of triggering 400 broken data stream
+//   - preserves validated PNG/JPEG/WebP bytes verbatim
+//   - transcodes GIF (first frame) and other decodable formats to PNG so the server never
+//     rejects them with 400 invalid_image ("不支持的图片格式: GIF")
+func preparePrivateCoverUpload(raw []byte) (mime string, out []byte, ok bool) {
+	if len(raw) == 0 || len(raw) > 10<<20 {
+		return "", nil, false
+	}
+	img, format, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return "", nil, false
+	}
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "png":
+		return "image/png", raw, true
+	case "jpeg", "jpg":
+		return "image/jpeg", raw, true
+	case "webp":
+		return "image/webp", raw, true
+	default:
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil || buf.Len() == 0 || buf.Len() > 10<<20 {
+			return "", nil, false
+		}
+		return "image/png", buf.Bytes(), true
+	}
+}
+
 func (s *Server) uploadPrivateResourceCover(ctx context.Context, localPath, label string) string {
 	path := normalizeLocalRef(localPath)
 	if path == "" {
@@ -1001,12 +1154,9 @@ func (s *Server) uploadPrivateResourceCover(ctx context.Context, localPath, labe
 	if err != nil || len(raw) == 0 || len(raw) > 10<<20 {
 		return ""
 	}
-	mime := "image/png"
-	switch strings.ToLower(sniffImageExt(raw)) {
-	case ".jpg", ".jpeg":
-		mime = "image/jpeg"
-	case ".webp":
-		mime = "image/webp"
+	mime, uploadBytes, ok := preparePrivateCoverUpload(raw)
+	if !ok {
+		return ""
 	}
 	cleanName := strings.TrimSpace(label)
 	if cleanName == "" {
@@ -1019,7 +1169,7 @@ func (s *Server) uploadPrivateResourceCover(ctx context.Context, localPath, labe
 	// never pollute Web's personal image library ("我的图库") (#159, handraw-web#535).
 	respRaw, err := s.Site.Send(ctx, "POST", "/api/v1/me/resources/cover", map[string]any{
 		"name":    cleanName,
-		"dataUrl": "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(raw),
+		"dataUrl": "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(uploadBytes),
 		"origin":  "skill",
 	})
 	if err != nil {
@@ -1048,6 +1198,9 @@ func (s *Server) downloadPrivateResourceCover(ctx context.Context, remoteURL str
 	}
 	raw, err := s.Site.Get(ctx, remoteURL)
 	if err != nil || len(raw) == 0 || len(raw) > 15<<20 {
+		return ""
+	}
+	if _, _, err := image.DecodeConfig(bytes.NewReader(raw)); err != nil {
 		return ""
 	}
 	up, err := saveUploadedBytes(raw, filepath.Base(remoteURL))
@@ -1162,11 +1315,19 @@ func (s *Server) syncResourcesInternal(ctx context.Context) (map[string]any, err
 							d.Data = nb
 						}
 					}
+				} else {
+					// Never push a coverless style/layout when private cover upload fails:
+					// keep d.Dirty=true so the next sync retries cleanly (#910).
+					slog.Warn("mine_sync_skip_cover_upload_failed", "kind", kind, "id", d.ID, "name", d.Name)
+					continue
 				}
 			}
-			if remoteCover != "" {
-				examples = append(examples, remoteCover)
+			if remoteCover == "" {
+				// Never push a completely coverless style/layout (examples: []) to cloud (#910).
+				slog.Warn("mine_sync_skip_empty_cover", "kind", kind, "id", d.ID, "name", d.Name)
+				continue
 			}
+			examples = append(examples, remoteCover)
 			payload := map[string]any{
 				"id":            uid,
 				"kind":          kind,
@@ -1192,20 +1353,28 @@ func (s *Server) syncResourcesInternal(ctx context.Context) (map[string]any, err
 			if err != nil {
 				var ae *site.APIError
 				if isBaseRevisionRequired(err) {
-					if remoteRes, fErr := s.fetchRemoteResourceByID(ctx, uid); fErr == nil && remoteRes != nil {
-						if remoteRes.DeletedAt == "" && resourceMatchesRemote(kind, d.Name, zh, en, lic, remoteCover, *remoteRes) {
-							d.RemoteID = firstStr(remoteRes.ID, uid)
-							d.RemoteRev = remoteRes.Revision
-							d.Dirty = false
-							_ = s.DB.PutDoc(&d)
-							syncState.Resources[d.ID] = profile.SyncResource{
-								UID:      uid,
-								Code:     resourcePrefix(kind) + strings.ToUpper(strings.ReplaceAll(uid, "-", "")),
-								Revision: d.RemoteRev,
+					if remoteRes, fErr := s.fetchRemoteResourceByID(ctx, uid); fErr == nil {
+						if remoteRes != nil {
+							if remoteRes.DeletedAt == "" && resourceMatchesRemote(kind, d.Name, zh, en, lic, remoteCover, *remoteRes) {
+								d.RemoteID = firstStr(remoteRes.ID, uid)
+								d.RemoteRev = remoteRes.Revision
+								d.Dirty = false
+								_ = s.DB.PutDoc(&d)
+								syncState.Resources[d.ID] = profile.SyncResource{
+									UID:      uid,
+									Code:     resourcePrefix(kind) + strings.ToUpper(strings.ReplaceAll(uid, "-", "")),
+									Revision: d.RemoteRev,
+								}
+								pushed++
+							} else if s.resolveResourceConflictFork(ctx, d, kind, zh, en, lic, localCover, remoteCover, remoteRes, &syncState) {
+								conflicts = append(conflicts, map[string]any{"id": d.ID, "kind": kind, "name": d.Name, "error": err.Error()})
+								pushed++
 							}
-							pushed++
-						} else if s.resolveResourceConflictFork(ctx, d, kind, zh, en, lic, localCover, remoteCover, remoteRes, &syncState) {
-							conflicts = append(conflicts, map[string]any{"id": d.ID, "kind": kind, "name": d.Name, "error": err.Error()})
+						} else if s.rekeyStuckPersonalResource(ctx, d, kind, zh, en, lic, localCover, remoteCover, &syncState) {
+							// Remote rejected PUT with base_revision_required, yet this UUID is
+							// absent from GET /api/v1/me/resources (e.g. tombstoned/deleted or
+							// UUID collision across accounts). Re-key to a fresh UUID to break
+							// the infinite 10-minute auto-sync retry storm (#890).
 							pushed++
 						}
 					}
@@ -1384,11 +1553,112 @@ func (s *Server) fetchRemoteResourceByID(ctx context.Context, rid string) (*remo
 			}
 		}
 		if !page.HasMore || page.NextCursor == "" || page.NextCursor == since || len(page.Items) == 0 {
-			break
+			return nil, nil
 		}
 		since = page.NextCursor
 	}
-	return nil, nil
+	return nil, errors.New("remote resource list truncated before exhaustion")
+}
+
+// rekeyStuckPersonalResource breaks an unrecoverable base_revision_required loop when
+// PUT /api/v1/me/resources/{uid} fails without a baseRevision and the remote resource
+// listing does not contain {uid} (e.g. tombstoned or owned by another account) (#890).
+// It pushes the exact local resource under a fresh UUID first, and only replaces the
+// stuck local record after the cloud PUT succeeds so local work is never lost.
+func (s *Server) rekeyStuckPersonalResource(
+	ctx context.Context,
+	d store.Doc,
+	kind, zh, en, lic, localCover, remoteCover string,
+	syncState *profile.SyncState,
+) bool {
+	if strings.TrimSpace(remoteCover) == "" {
+		slog.Warn("mine_rekey_skip_empty_cover", "kind", kind, "id", d.ID, "name", d.Name)
+		return false
+	}
+	newUID := uuid.NewString()
+	newDocID := "mine:" + newUID
+	examples := []string{remoteCover}
+	raw, err := s.Site.Send(ctx, "PUT", "/api/v1/me/resources/"+newUID, map[string]any{
+		"id":            newUID,
+		"kind":          kind,
+		"name":          d.Name,
+		"definition":    map[string]string{"zh": zh, "en": en},
+		"license":       firstStr(lic, "个人使用"),
+		"examples":      examples,
+		"version":       "1.0.0",
+		"visibility":    "private",
+		"schemaVersion": 1,
+	})
+	if err != nil {
+		return false
+	}
+	var res struct {
+		Resource struct {
+			ID       string `json:"id"`
+			Revision int    `json:"revision"`
+		} `json:"resource"`
+	}
+	if json.Unmarshal(raw, &res) != nil {
+		return false
+	}
+
+	var newData []byte
+	var localCode string
+	_, imgList := cleanLocalImageList(localCover, nil)
+	if kind == "style" {
+		var prev resources.Style
+		_ = json.Unmarshal(d.Data, &prev)
+		localCode = strings.TrimSpace(prev.Number)
+		if localCode == "" {
+			localCode = s.nextCustomCode("style", "MY-S-")
+			prev.Number = localCode
+		}
+		prev.RemoteImageURL = remoteCover
+		newData, _ = json.Marshal(prev)
+	} else {
+		var prev resources.Layout
+		_ = json.Unmarshal(d.Data, &prev)
+		localCode = strings.TrimSpace(prev.ID)
+		if localCode == "" {
+			localCode = s.nextCustomCode("layout", "MY-L-")
+			prev.ID = localCode
+		}
+		prev.RemoteImageURL = remoteCover
+		newData, _ = json.Marshal(prev)
+	}
+	newDoc := store.Doc{
+		Kind:      kind,
+		ID:        newDocID,
+		Name:      d.Name,
+		Data:      newData,
+		RemoteID:  firstStr(res.Resource.ID, newUID),
+		RemoteRev: res.Resource.Revision,
+		Dirty:     false,
+	}
+	_ = s.DB.PutDoc(&newDoc)
+	numRaw, _ := json.Marshal(localCode)
+	_ = profile.UpsertLibrary(profile.PersonalResource{
+		ID:       newDocID,
+		Kind:     kind,
+		Name:     d.Name,
+		PromptZh: zh,
+		PromptEn: en,
+		License:  firstStr(lic, "个人使用"),
+		Section:  "owned",
+		Examples: imgList,
+		Extra:    map[string]json.RawMessage{"local_number": numRaw},
+	})
+	_ = s.DB.DeleteDocHard(kind, d.ID)
+	_ = profile.DeleteLibrary(d.ID)
+	if syncState != nil && syncState.Resources != nil {
+		delete(syncState.Resources, d.ID)
+		syncState.Resources[newDocID] = profile.SyncResource{
+			UID:      newUID,
+			Code:     resourcePrefix(kind) + strings.ToUpper(strings.ReplaceAll(newUID, "-", "")),
+			Revision: newDoc.RemoteRev,
+		}
+	}
+	return true
 }
 
 func resourceMatchesRemote(kind, name, zh, en, lic, remoteCover string, remote remoteResourceWire) bool {
@@ -1478,10 +1748,11 @@ func (s *Server) resolveResourceConflictFork(
 		Extra:    map[string]json.RawMessage{"local_number": numRaw},
 	})
 
-	examples := []string{}
-	if remoteCover != "" {
-		examples = append(examples, remoteCover)
+	if strings.TrimSpace(remoteCover) == "" {
+		slog.Warn("mine_fork_skip_empty_cover", "kind", kind, "id", forkDocID, "name", forkName)
+		return true
 	}
+	examples := []string{remoteCover}
 	raw, err := s.Site.Send(ctx, "PUT", "/api/v1/me/resources/"+forkUID, map[string]any{
 		"id":            forkUID,
 		"kind":          kind,

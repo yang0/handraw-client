@@ -94,8 +94,11 @@ func TestGalleryThumbsPackSeedAndThreeLayerLookup(t *testing.T) {
 	srv, _ := setupTestServer(t, upstream.URL)
 	h := srv.Handler()
 
-	// Create a bundled gallery-thumbs.zip in a temp installer dir and seed into appdir.Data().
-	bundledPath := filepath.Join(t.TempDir(), "gallery-thumbs.zip")
+	// Create a bundled gallery-thumbs.pak in a temp installer resources/ dir and seed into appdir.Root().
+	bundledPath := filepath.Join(t.TempDir(), galleryThumbsResourcesDir, galleryThumbsFilename)
+	if err := os.MkdirAll(filepath.Dir(bundledPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	zipBytes, _, _ := makeTestThumbsZip(t, "2026.12.05.1", map[string][]byte{
 		"images/individual/FA/FA-001.webp": imgA,
 	})
@@ -271,5 +274,66 @@ func TestGalleryThumbsBootstrapOnceThenDeltaOnlyIncrementalSync(t *testing.T) {
 	u2, _ := resolveRemoteMediaURL(srv, "/images/individual/FA/FA-002.webp", 480)
 	if warmed := srv.prewarmGalleryThumbnails(context.Background(), []string{u1, u2}, 2); warmed != 0 || imgDownloads.Load() != 2 {
 		t.Fatalf("prewarm must skip pack+cache covered images, got warmed=%d imgDL=%d", warmed, imgDownloads.Load())
+	}
+}
+
+func TestGalleryThumbsCandidatePriorityAndLegacyMigration(t *testing.T) {
+	exeDir := filepath.Join(t.TempDir(), "bin")
+	cwd := filepath.Join(t.TempDir(), "work")
+	cands := galleryThumbsCandidatePaths(exeDir, cwd)
+	if len(cands) < 6 {
+		t.Fatalf("expected >= 6 candidate paths, got %d: %v", len(cands), cands)
+	}
+	wantFirst := filepath.Join(exeDir, "resources", "gallery-thumbs.pak")
+	if cands[0] != wantFirst {
+		t.Fatalf("expected first candidate %q, got %q", wantFirst, cands[0])
+	}
+	wantMac := filepath.Join(exeDir, "..", "Resources", "gallery-thumbs.pak")
+	if cands[2] != wantMac {
+		t.Fatalf("expected macOS Resources .pak at index 2 (%q), got %q", wantMac, cands[2])
+	}
+	// Legacy .zip paths must stay behind all .pak paths for seamless backward compatibility.
+	lastPak, firstZip := -1, -1
+	for i, c := range cands {
+		if strings.HasSuffix(c, ".pak") {
+			lastPak = i
+		}
+		if strings.HasSuffix(c, ".zip") && firstZip == -1 {
+			firstZip = i
+		}
+	}
+	if lastPak == -1 || firstZip == -1 || firstZip <= lastPak {
+		t.Fatalf("all .pak paths must precede legacy .zip paths: %v", cands)
+	}
+
+	// Verify initGalleryThumbsPack migrates legacy appdir.Root()/gallery-thumbs.zip -> gallery-thumbs.pak.
+	srv, _ := setupTestServer(t, "https://example.invalid")
+	t.Cleanup(func() {
+		if srv.galleryThumbs != nil {
+			_ = srv.galleryThumbs.Close()
+		}
+	})
+	img := makeTaggedPNG(t, 'M')
+	zipBytes, _, _ := makeTestThumbsZip(t, "2026.12.20.1", map[string][]byte{
+		"images/individual/FA/FA-001.webp": img,
+	})
+	legacyPath := filepath.Join(appdir.Root(), legacyGalleryThumbsFilename)
+	if err := os.WriteFile(legacyPath, zipBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.initGalleryThumbsPack()
+	newPath := filepath.Join(appdir.Root(), galleryThumbsFilename)
+	if !srv.galleryThumbs.Loaded() {
+		t.Fatalf("expected migrated gallery-thumbs.pak to be loaded")
+	}
+	if data, ok := srv.galleryThumbs.Read("images/individual/FA/FA-001.webp"); !ok || !bytes.Equal(data, img) {
+		t.Fatalf("expected migrated pack to serve FA-001.webp, ok=%v", ok)
+	}
+	if _, err := os.Stat(newPath); err != nil {
+		t.Fatalf("expected migrated %s to exist: %v", newPath, err)
+	}
+	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy %s to be removed after verified migration, err=%v", legacyPath, err)
 	}
 }

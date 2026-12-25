@@ -185,6 +185,7 @@ func TestSyncCustomResourcesRecoversFromBaseRevisionRequired(t *testing.T) {
 	// Case 1: local RemoteRev is 0, content differs from remote -> forks local edits and adopts remote revision 2.
 	data, _ := json.Marshal(resources.Style{
 		Number: "MY-S-001", NameZh: "本地画风", Traits: "本地特征", TraitsEn: "local traits", License: "个人使用", Source: "mine",
+		RemoteImageURL: "/api/library/assets/test-local-cover/image",
 	})
 	if err := srv.DB.PutDoc(&store.Doc{
 		ID: docID, Kind: "style", Name: "本地画风", Data: data, RemoteID: uid, RemoteRev: 0, Dirty: true,
