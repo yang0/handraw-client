@@ -1,6 +1,6 @@
 import { SAVE_SHORTCUT_HINT, api, bindLocalImgFallback, clear, closeModal, copyText, el, ensureLoggedIn, galleryImg, inkFeedback, isLoggedIn, isSiteImageModelRef, localImg, localRawImg, money, onEvent, openURL, packImg, prefetchApi, pulseAnchor, registerSaveShortcut, showModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
-import { bindImageContextMenu, saveImageFile, saveImagesBatch } from "../image-context-menu.js";
+import { bindImageContextMenu, openBatchExportPopover, saveImageFile, saveImagesBatch } from "../image-context-menu.js";
 import { createAutoShareMicroPill, createAutoShareTargetRibbon } from "../autoshare.js";
 import { createVaultRecallController } from "../vault-recall.js";
 import {
@@ -2664,6 +2664,9 @@ export async function renderCreate(root, ctx, params = {}) {
         "aria-selected": String(idx === state.activeTurnIndex),
         title: t.userMessage || label,
         onClick: () => {
+          const prevTurn = currentTurn();
+          if (prevTurn && prevTurn !== t) clearTurnPickedExportKeys(prevTurn);
+          clearTurnPickedExportKeys(t);
           state.activeTurnIndex = idx;
           state.selectedItemIndex = 0;
           lastStageRenderKey = "";
@@ -2741,18 +2744,205 @@ export async function renderCreate(root, ctx, params = {}) {
     });
   }
 
+  let batchExportBtnEl = null;
+  let batchPickClearBtnEl = null;
+
+  function itemExportKey(item, idx) {
+    return String(item?.id || item?.imageId || item?.path || idx);
+  }
+
+  function getTurnPickedExportKeys(turn) {
+    if (!turn) return new Set();
+    if (!(turn._pickedExportKeys instanceof Set)) {
+      turn._pickedExportKeys = new Set();
+    }
+    return turn._pickedExportKeys;
+  }
+
+  function clearTurnPickedExportKeys(turn) {
+    if (!turn) return;
+    if (turn._pickedExportKeys instanceof Set) {
+      turn._pickedExportKeys.clear();
+    } else {
+      turn._pickedExportKeys = new Set();
+    }
+  }
+
+  function getTurnDoneItems(turn) {
+    if (!turn || !Array.isArray(turn.items)) return [];
+    return turn.items.filter((it) => it && it.status === "done" && Boolean(it.path));
+  }
+
+  function getSessionDoneItems() {
+    const list = [];
+    const seen = new Set();
+    const turns = Array.isArray(state.turns) ? state.turns : [];
+    turns.forEach((t, tIdx) => {
+      const turnLabel = String(t?.title || t?.xhsCopy?.activeTitle || t?.userMessage || `第${tIdx + 1}轮`).trim().slice(0, 28);
+      (t?.items || []).forEach((it, idx) => {
+        if (!it || it.status !== "done" || !it.path) return;
+        const dedupKey = String(it.path || it.imageId || "").toLowerCase();
+        if (dedupKey && seen.has(dedupKey)) return;
+        if (dedupKey) seen.add(dedupKey);
+        list.push({
+          imageId: String(it.imageId || ""),
+          path: String(it.path || ""),
+          title: String(it.title || it.subject || turnLabel || `图${idx + 1}`).trim(),
+          group: `第${tIdx + 1}轮_${turnLabel}`,
+        });
+      });
+    });
+    return list;
+  }
+
+  function toExportPayloadItems(items, turn) {
+    const fallbackTitle = String(turn?.title || turn?.xhsCopy?.activeTitle || turn?.userMessage || "生图导出").trim().slice(0, 32);
+    return (Array.isArray(items) ? items : [])
+      .filter((it) => it && it.status === "done" && it.path)
+      .map((it) => ({
+        imageId: String(it.imageId || ""),
+        path: String(it.path || ""),
+        title: String(it.title || it.subject || fallbackTitle || "").trim(),
+      }));
+  }
+
+  function getTurnPickedDoneItems(turn) {
+    const picked = getTurnPickedExportKeys(turn);
+    const validKeys = new Set();
+    const pickedDone = [];
+    (turn?.items || []).forEach((it, idx) => {
+      if (!it || it.status !== "done" || !it.path) return;
+      const k = itemExportKey(it, idx);
+      validKeys.add(k);
+      if (picked.has(k)) pickedDone.push(it);
+    });
+    for (const k of Array.from(picked)) {
+      if (!validKeys.has(k)) picked.delete(k);
+    }
+    return { picked, pickedDone };
+  }
+
+  function syncBatchExportDockLabels(turn) {
+    if (!batchExportBtnEl || !turn) return;
+    const doneItems = getTurnDoneItems(turn);
+    const sessionDoneItems = getSessionDoneItems();
+    const { pickedDone } = getTurnPickedDoneItems(turn);
+    const hasPicked = pickedDone.length > 0;
+    const exportCount = hasPicked
+      ? pickedDone.length
+      : (doneItems.length >= 2 ? doneItems.length : sessionDoneItems.length);
+    batchExportBtnEl.textContent = hasPicked
+      ? `📤 导出已选 (${pickedDone.length}张)`
+      : `📤 批量导出 (${exportCount}张)`;
+    batchExportBtnEl.classList.toggle("is-picked-active", hasPicked);
+    if (batchPickClearBtnEl) {
+      batchPickClearBtnEl.hidden = !hasPicked;
+    }
+  }
+
+  function openCreateBatchExportPopover(anchorEl, turn, { forceAllSession = false } = {}) {
+    if (!anchorEl || !turn) return;
+    const doneItems = getTurnDoneItems(turn);
+    const sessionDoneItems = getSessionDoneItems();
+    const { pickedDone } = getTurnPickedDoneItems(turn);
+    const turnCountWithDone = (Array.isArray(state.turns) ? state.turns : [])
+      .filter((t) => getTurnDoneItems(t).length > 0).length;
+
+    const useSession = forceAllSession || (pickedDone.length === 0 && doneItems.length < 2 && sessionDoneItems.length >= 2);
+    const selectedTurnItems = pickedDone.length > 0 ? pickedDone : doneItems;
+    const payloadItems = useSession
+      ? sessionDoneItems
+      : toExportPayloadItems(selectedTurnItems, turn);
+    if (!payloadItems.length) {
+      toast("暂无可导出的成品图片");
+      return;
+    }
+
+    const exportRunId = selectedTurnItems.find((it) => it.runId)?.runId
+      || doneItems.find((it) => it.runId)?.runId
+      || turn.runIds?.[turn.runIds.length - 1]
+      || "";
+    const extraActions = [];
+    if (!useSession && exportRunId) {
+      extraActions.push({
+        icon: "📕",
+        label: "小红书 3:4 套图",
+        hint: "适配比例",
+        onSelect: () => exportTurnRun(exportRunId, "xiaohongshu"),
+      });
+    }
+    if (!useSession && sessionDoneItems.length > payloadItems.length) {
+      extraActions.push({
+        icon: "📤",
+        label: `导出本会话全部 (${sessionDoneItems.length}张)`,
+        hint: "跨轮次",
+        onSelect: () => saveImagesBatch(sessionDoneItems, {
+          mode: "pick_dir",
+          subfolder: "生图会话导出",
+          groupByWork: turnCountWithDone > 1,
+          reveal: true,
+        }),
+      });
+    }
+
+    const prevText = anchorEl.textContent;
+    const turnTitle = String(turn.title || turn.xhsCopy?.activeTitle || turn.userMessage || "生图导出").trim().slice(0, 32);
+    openBatchExportPopover(anchorEl, {
+      items: payloadItems,
+      count: payloadItems.length,
+      title: useSession ? "生图会话导出" : turnTitle,
+      allowGroupByWork: useSession && turnCountWithDone > 1,
+      defaultGroupByWork: useSession && turnCountWithDone > 1,
+      extraActions,
+      onBusyChange: (busy) => {
+        if (!anchorEl.isConnected) return;
+        anchorEl.disabled = Boolean(busy);
+        if (busy) {
+          anchorEl.textContent = "导出中…";
+        } else if (anchorEl === batchExportBtnEl) {
+          syncBatchExportDockLabels(turn);
+        } else {
+          anchorEl.textContent = prevText;
+        }
+      },
+    });
+  }
+
   function renderBatchActionBar() {
     clear(batchActionBar);
+    batchExportBtnEl = null;
+    batchPickClearBtnEl = null;
     const turn = currentTurn();
     const items = turn?.items || [];
     const total = items.length;
-    if (!turn || isPlanning || total <= 1) {
+    const sessionDoneItems = getSessionDoneItems();
+    if (!turn || isPlanning || (total <= 1 && sessionDoneItems.length < 2)) {
       batchActionBar.classList.add("hidden");
       return;
     }
     batchActionBar.classList.remove("hidden");
 
-    const doneItems = items.filter((it) => it.status === "done" && it.path);
+    if (total <= 1) {
+      const leftGroup = el("div", { class: "sc-batch-dock-left" },
+        el("div", { class: "sc-batch-progress is-done" },
+          el("span", { class: "sc-batch-status-dot", "aria-hidden": "true" }, "✓"),
+          el("span", { class: "sc-batch-progress-text" }, `本会话已成片 ${sessionDoneItems.length} 张`)
+        )
+      );
+      const exportBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm sc-batch-export-btn",
+        "data-batch-export-btn": "1",
+        title: "批量导出本会话全部轮次的成品图",
+        onClick: (e) => openCreateBatchExportPopover(e.currentTarget, turn, { forceAllSession: true }),
+      }, `📤 批量导出 (${sessionDoneItems.length}张)`);
+      batchExportBtnEl = exportBtn;
+      const rightGroup = el("div", { class: "sc-batch-dock-right" }, exportBtn);
+      batchActionBar.append(leftGroup, rightGroup);
+      return;
+    }
+
+    const doneItems = getTurnDoneItems(turn);
     const running = turnHasRunning(turn);
     const pendingItems = items.filter((it) => it.status === "idle" || it.status === "failed" || it.status === "canceled");
     const failedCount = items.filter((it) => it.status === "failed").length;
@@ -2818,24 +3008,43 @@ export async function renderCreate(root, ctx, params = {}) {
       })));
     }
 
-    if (doneItems.length >= 2) {
-      const exportRunId = doneItems.find((it) => it.runId)?.runId || turn.runIds?.[turn.runIds.length - 1];
-      if (exportRunId) {
-        leftGroup.appendChild(el("div", { class: "sc-batch-export-group" },
-          el("button", {
-            type: "button",
-            class: "btn btn-sm sc-batch-util-btn",
-            title: "打包下载全部已生成图片",
-            onClick: () => exportTurnRun(exportRunId, "zip"),
-          }, "📦 导出 ZIP"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm sc-batch-util-btn",
-            title: "导出适配小红书 3:4 规格的成套图片包",
-            onClick: () => exportTurnRun(exportRunId, "xiaohongshu"),
-          }, "📕 小红书 3:4")
-        ));
-      }
+    if (doneItems.length >= 2 || sessionDoneItems.length >= 2) {
+      const { pickedDone } = getTurnPickedDoneItems(turn);
+      const hasPicked = pickedDone.length > 0;
+      const exportCount = hasPicked
+        ? pickedDone.length
+        : (doneItems.length >= 2 ? doneItems.length : sessionDoneItems.length);
+      const exportBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm sc-batch-export-btn" + (hasPicked ? " is-picked-active" : ""),
+        "data-batch-export-btn": "1",
+        title: "支持导出原图到文件夹、一键存到「下载」或打包 ZIP",
+        onClick: (e) => openCreateBatchExportPopover(e.currentTarget, turn),
+      }, hasPicked ? `📤 导出已选 (${pickedDone.length}张)` : `📤 批量导出 (${exportCount}张)`);
+      const clearPickBtn = el("button", {
+        type: "button",
+        class: "sc-batch-pick-clear",
+        "data-batch-pick-clear": "1",
+        hidden: !hasPicked,
+        onClick: () => {
+          clearTurnPickedExportKeys(turn);
+          gridBox.classList.remove("has-export-picks");
+          gridBox.querySelectorAll(".sc-grid-card.is-picked").forEach((c) => {
+            c.classList.remove("is-picked");
+            const cb = c.querySelector(".sc-grid-pick-cb");
+            if (cb) {
+              cb.classList.remove("is-checked");
+              cb.setAttribute("aria-checked", "false");
+              cb.textContent = "";
+              cb.title = "勾选用于批量导出";
+            }
+          });
+          syncBatchExportDockLabels(turn);
+        },
+      }, "取消选择");
+      batchExportBtnEl = exportBtn;
+      batchPickClearBtnEl = clearPickBtn;
+      leftGroup.appendChild(el("div", { class: "sc-batch-export-group" }, exportBtn, clearPickBtn));
     }
 
     const rightGroup = el("div", { class: "sc-batch-dock-right" });
@@ -3292,11 +3501,15 @@ export async function renderCreate(root, ctx, params = {}) {
     const idx = state.selectedItemIndex;
     const stageEffLayout = effectiveItemLayoutId(item);
     const stageEffRatio = effectiveItemRatio(item);
+    const doneTurnItems = getTurnDoneItems(turn);
+    const sessionDoneItems = getSessionDoneItems();
     const renderKey = [
       turn.id,
       item.id,
       idx,
       turn.items.length,
+      doneTurnItems.length,
+      sessionDoneItems.length,
       item.status,
       item.path,
       item.error,
@@ -3340,7 +3553,6 @@ export async function renderCreate(root, ctx, params = {}) {
     }
 
     const body = el("div", { class: "sc-stage-body" });
-    const doneTurnItems = (turn.items || []).filter((x) => x && x.status === "done" && x.path);
     const setItemAsRef = () => {
       if (!state.refs.includes(item.path)) {
         state.refs = [...state.refs, item.path];
@@ -3463,15 +3675,18 @@ export async function renderCreate(root, ctx, params = {}) {
           doneTurnItems.length > 1
             ? el("button", {
                 type: "button",
-                class: "btn btn-sm",
-                title: "选择文件夹一次保存本轮全部成品图",
-                onClick: () => void saveImagesBatch(doneTurnItems.map((it) => ({
-                  imageId: it.imageId || "",
-                  path: it.path || "",
-                  title: it.title || it.subject || "",
-                }))),
-              }, `📦 保存全部 (${doneTurnItems.length})`)
-            : null,
+                class: "btn btn-sm sc-batch-export-btn",
+                title: "选择文件夹、存到「下载」或打包 ZIP 批量导出本轮全部成品图",
+                onClick: (e) => openCreateBatchExportPopover(e.currentTarget, turn),
+              }, `📤 批量导出 (${doneTurnItems.length}张)`)
+            : (doneTurnItems.length === 1 && sessionDoneItems.length >= 2
+                ? el("button", {
+                    type: "button",
+                    class: "btn btn-sm sc-batch-export-btn",
+                    title: "批量导出本会话全部轮次的成品图",
+                    onClick: (e) => openCreateBatchExportPopover(e.currentTarget, turn, { forceAllSession: true }),
+                  }, `📤 批量导出本会话 (${sessionDoneItems.length}张)`)
+                : null),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => openLightbox(item) }, "🔍 放大预览"),
           (item.runId || item.path)
             ? el("button", {
@@ -3881,6 +4096,8 @@ export async function renderCreate(root, ctx, params = {}) {
     const total = turn.items.length;
     const isDirectTurn = Boolean(turn.directPrompt || state.directPrompt);
     const showDisplayCopy = !isDirectTurn && ((turn.common?.modeOverride && turn.common?.mode === "pure-image") ? "pure-image" : (turn.common?.mode || state.mode)) !== "pure-image";
+    const { picked } = getTurnPickedDoneItems(turn);
+    gridBox.classList.toggle("has-export-picks", picked.size > 0);
 
     turn.items.forEach((item, idx) => {
       item.role = normalizeSlideRole(item.role, idx, total);
@@ -3888,6 +4105,8 @@ export async function renderCreate(root, ctx, params = {}) {
       const waitingCoverAnchor = Boolean(turn._autoChainRest && idx > 0 && item.status === "idle");
 
       const isDoneImg = item.status === "done" && Boolean(item.path);
+      const pickKey = itemExportKey(item, idx);
+      const isPicked = isDoneImg && picked.has(pickKey);
       const isBusy = item.status === "queued" || item.status === "running" || waitingCoverAnchor;
       const isFailed = item.status === "failed";
       const mediaStateClass = isDoneImg ? "is-done" : (isBusy ? "is-busy" : (isFailed ? "is-failed" : "is-idle"));
@@ -4024,8 +4243,33 @@ export async function renderCreate(root, ctx, params = {}) {
         layoutRow = createSlideLayoutCard(turn, item, idx);
       }
 
+      const pickCb = isDoneImg
+        ? el("button", {
+            type: "button",
+            class: "sc-grid-pick-cb" + (isPicked ? " is-checked" : ""),
+            role: "checkbox",
+            "aria-checked": String(isPicked),
+            "aria-label": `勾选 P${idx + 1} 用于批量导出`,
+            title: isPicked ? "取消勾选此图" : "勾选用于批量导出",
+            onClick: (e) => {
+              e.stopPropagation();
+              const pickedSet = getTurnPickedExportKeys(turn);
+              const nowPicked = !pickedSet.has(pickKey);
+              if (nowPicked) pickedSet.add(pickKey);
+              else pickedSet.delete(pickKey);
+              card.classList.toggle("is-picked", nowPicked);
+              pickCb.classList.toggle("is-checked", nowPicked);
+              pickCb.setAttribute("aria-checked", String(nowPicked));
+              pickCb.textContent = nowPicked ? "✓" : "";
+              pickCb.title = nowPicked ? "取消勾选此图" : "勾选用于批量导出";
+              gridBox.classList.toggle("has-export-picks", pickedSet.size > 0);
+              syncBatchExportDockLabels(turn);
+            },
+          }, isPicked ? "✓" : "")
+        : null;
+
       const card = el("article", {
-        class: "sc-grid-card" + (isSelected ? " is-selected" : ""),
+        class: "sc-grid-card" + (isSelected ? " is-selected" : "") + (isPicked ? " is-picked" : ""),
         "data-grid-slide-idx": String(idx),
       },
         el("div", { class: "sc-grid-card-top" },
@@ -4051,6 +4295,7 @@ export async function renderCreate(root, ctx, params = {}) {
             : null
         ),
         el("div", { class: "sc-grid-media " + mediaStateClass },
+          pickCb,
           thumbNode
         ),
         el("div", { class: "sc-grid-body" },
@@ -4894,6 +5139,10 @@ export async function renderCreate(root, ctx, params = {}) {
   function deleteItemAt(idx) {
     const turn = currentTurn();
     if (!turn || turn.items.length <= 1) return;
+    const removed = turn.items[idx];
+    if (removed) {
+      getTurnPickedExportKeys(turn).delete(itemExportKey(removed, idx));
+    }
     turn.items.splice(idx, 1);
     turn.items.forEach((it, i) => { it.index = i + 1; });
     turn.kind = turn.items.length > 1 ? "multi" : "single";

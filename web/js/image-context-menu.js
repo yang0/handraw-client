@@ -58,32 +58,103 @@ export async function saveImageFile({ imageId = "", path = "", title = "", mode 
   }
 }
 
-export async function saveImagesBatch(items = [], { mode = "pick_dir" } = {}) {
-  const clean = (Array.isArray(items) ? items : [])
+function triggerHiddenDownload(downloadUrl, fileName = "") {
+  if (!downloadUrl || typeof document === "undefined") return;
+  const a = document.createElement("a");
+  a.href = String(downloadUrl);
+  if (fileName) a.download = String(fileName);
+  a.rel = "noopener";
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    try { a.remove(); } catch {}
+  }, 0);
+}
+
+export async function saveImagesBatch(items = [], opts = {}) {
+  const {
+    mode = "pick_dir",
+    runIds = [],
+    subfolder = "",
+    groupByWork = false,
+    reveal = true,
+    onExported = null,
+  } = opts || {};
+
+  const cleanItems = (Array.isArray(items) ? items : [])
     .filter((it) => it && (it.imageId || it.path))
     .map((it) => ({
       imageId: String(it.imageId || ""),
       path: String(it.path || ""),
       title: String(it.title || ""),
+      ...(it.group ? { group: String(it.group) } : {}),
     }));
-  if (!clean.length) {
+  const cleanRunIds = (Array.isArray(runIds) ? runIds : [])
+    .map((id) => String(id || "").trim())
+    .filter(Boolean);
+
+  if (!cleanItems.length && !cleanRunIds.length) {
     toast("暂无可导出的成品图片");
     return null;
   }
+
+  let effectiveMode = (mode === "downloads" || mode === "zip") ? mode : "pick_dir";
+  const postBatch = (targetMode) => api("POST", "/api/images/save-batch", {
+    items: cleanItems,
+    runIds: cleanRunIds,
+    mode: targetMode,
+    subfolder: String(subfolder || "").trim(),
+    groupByWork: Boolean(groupByWork),
+    reveal: Boolean(reveal),
+  });
+
+  let res = null;
   try {
-    const res = await api("POST", "/api/images/save-batch", {
-      items: clean,
-      mode: mode === "downloads" ? "downloads" : "pick_dir",
-    });
-    if (res?.canceled) return res;
-    if (res?.saved > 0) {
-      toast(`✓ 已保存 ${res.saved} 张图片到 ${res.dir || "指定目录"}`);
-    }
-    return res;
+    res = await postBatch(effectiveMode);
   } catch (err) {
-    toast(err?.message || "批量保存图片失败");
-    return null;
+    const errCode = err?.data?.code || err?.code || "";
+    if (effectiveMode === "pick_dir" && errCode === "pick_dir_unsupported") {
+      effectiveMode = "zip";
+      toast("浏览器模式已自动切换为打包 ZIP 下载");
+      try {
+        res = await postBatch("zip");
+      } catch (zipErr) {
+        toast(zipErr?.message || "打包导出 ZIP 失败");
+        return null;
+      }
+    } else {
+      toast(err?.message || "批量导出图片失败");
+      return null;
+    }
   }
+
+  if (res?.canceled) return res;
+
+  if (effectiveMode === "zip" && res?.downloadUrl && !res?.revealed) {
+    triggerHiddenDownload(res.downloadUrl, res.fileName || "handraw_export.zip");
+  }
+
+  const exportedCount = Number(res?.saved || res?.count || 0);
+  const skippedCount = Number(res?.skipped || 0);
+  if (exportedCount > 0) {
+    const skippedSuffix = skippedCount > 0 ? `（跳过 ${skippedCount} 张缺失）` : "";
+    const msg = effectiveMode === "zip"
+      ? `✓ 已打包导出 ${exportedCount} 张图片 ZIP${res?.fileName ? `：${res.fileName}` : ""}${skippedSuffix}`
+      : `✓ 已导出 ${exportedCount} 张原图到 ${res?.dir || "指定目录"}${skippedSuffix}`;
+    if (res?.dir && !res?.revealed) {
+      toast(msg, {
+        actionLabel: "打开目录",
+        onAction: () => revealImageLocation({ path: res.path || res.dir }),
+      });
+    } else {
+      toast(msg);
+    }
+    try {
+      onExported?.(res, effectiveMode);
+    } catch {}
+  }
+  return res;
 }
 
 export async function copyImageTarget({ imageId = "", path = "", title = "" } = {}) {
@@ -106,6 +177,21 @@ export async function copyImageTarget({ imageId = "", path = "", title = "" } = 
 
 let activeMenuEl = null;
 let activeCleanup = null;
+let activePopoverEl = null;
+let activePopoverAnchor = null;
+let activePopoverCleanup = null;
+
+export function closeBatchExportPopover() {
+  if (activePopoverCleanup) {
+    activePopoverCleanup();
+    activePopoverCleanup = null;
+  }
+  if (activePopoverEl && activePopoverEl.parentNode) {
+    activePopoverEl.parentNode.removeChild(activePopoverEl);
+  }
+  activePopoverEl = null;
+  activePopoverAnchor = null;
+}
 
 export function closeImageContextMenu() {
   if (activeCleanup) {
@@ -118,7 +204,227 @@ export function closeImageContextMenu() {
   activeMenuEl = null;
 }
 
+export function openBatchExportPopover(anchorEl, opts = {}) {
+  if (anchorEl && activePopoverEl && activePopoverAnchor === anchorEl) {
+    closeBatchExportPopover();
+    return null;
+  }
+  closeImageContextMenu();
+  closeBatchExportPopover();
+
+  const {
+    items = [],
+    runIds = [],
+    count = 0,
+    title = "",
+    allowGroupByWork = false,
+    defaultGroupByWork = false,
+    extraActions = [],
+    onBusyChange = null,
+    onExported = null,
+  } = opts || {};
+
+  const cleanItems = (Array.isArray(items) ? items : [])
+    .filter((it) => it && (it.imageId || it.path))
+    .map((it) => ({
+      imageId: String(it.imageId || ""),
+      path: String(it.path || ""),
+      title: String(it.title || ""),
+      ...(it.group ? { group: String(it.group) } : {}),
+    }));
+  const cleanRunIds = (Array.isArray(runIds) ? runIds : [])
+    .map((id) => String(id || "").trim())
+    .filter(Boolean);
+  const validExtras = (Array.isArray(extraActions) ? extraActions : [])
+    .filter((act) => act && act.label && typeof act.onSelect === "function");
+
+  const hasTargets = cleanItems.length > 0 || cleanRunIds.length > 0;
+  if (!hasTargets && !validExtras.length) {
+    toast("暂无可导出的成品图片");
+    return null;
+  }
+
+  const displayCount = Math.max(0, Number(count) || cleanItems.length || cleanRunIds.length);
+  let groupByWork = Boolean(allowGroupByWork && defaultGroupByWork);
+
+  const pop = el("div", {
+    class: "hd-batch-export-pop",
+    role: "menu",
+    "aria-label": "批量导出选项",
+  });
+
+  pop.appendChild(el("div", { class: "hd-bexp-head" },
+    el("span", null, displayCount > 0 ? `批量导出 · 共 ${displayCount} 张` : "批量导出")
+  ));
+
+  if (allowGroupByWork && hasTargets) {
+    const chk = el("input", {
+      type: "checkbox",
+      checked: groupByWork ? true : undefined,
+      onChange: (ev) => {
+        groupByWork = Boolean(ev.target.checked);
+      },
+    });
+    chk.checked = groupByWork;
+    pop.appendChild(el("label", {
+      class: "hd-bexp-opt",
+      onClick: (ev) => ev.stopPropagation(),
+    }, chk, el("span", null, "按作品分文件夹存放")));
+  }
+
+  const runModeExport = async (targetMode) => {
+    closeBatchExportPopover();
+    try {
+      onBusyChange?.(true);
+      return await saveImagesBatch(cleanItems, {
+        mode: targetMode,
+        runIds: cleanRunIds,
+        subfolder: String(title || "").trim(),
+        groupByWork,
+        reveal: true,
+        onExported,
+      });
+    } finally {
+      onBusyChange?.(false);
+    }
+  };
+
+  const renderPopIcon = (icon) => {
+    if (!icon) return null;
+    if (Object.prototype.hasOwnProperty.call(MENU_ICONS, icon)) {
+      return menuIco(icon);
+    }
+    return el("span", { class: "hd-ctx-ico hd-bexp-ico", "aria-hidden": "true" }, icon);
+  };
+
+  const addPopItem = ({ icon, label, hint, onSelect }) => {
+    pop.appendChild(el("button", {
+      type: "button",
+      class: "hd-ctx-item",
+      role: "menuitem",
+      onClick: (ev) => {
+        ev.stopPropagation();
+        void onSelect();
+      },
+    },
+      renderPopIcon(icon),
+      el("span", { class: "hd-ctx-label" }, label),
+      hint ? el("span", { class: "hd-ctx-hint" }, hint) : null
+    ));
+  };
+
+  if (hasTargets) {
+    addPopItem({
+      icon: "📂",
+      label: "导出原图到文件夹",
+      hint: "选目录",
+      onSelect: () => runModeExport("pick_dir"),
+    });
+    addPopItem({
+      icon: "⬇",
+      label: "一键存到「下载」",
+      hint: "自动建目录",
+      onSelect: () => runModeExport("downloads"),
+    });
+    addPopItem({
+      icon: "📦",
+      label: "打包导出 ZIP",
+      hint: "单文件",
+      onSelect: () => runModeExport("zip"),
+    });
+  }
+
+  if (validExtras.length) {
+    if (hasTargets) {
+      pop.appendChild(el("div", { class: "hd-ctx-sep", role: "separator" }));
+    }
+    validExtras.forEach((act) => {
+      addPopItem({
+        icon: act.icon || "",
+        label: act.label,
+        hint: act.hint || "",
+        onSelect: async () => {
+          closeBatchExportPopover();
+          try {
+            onBusyChange?.(true);
+            await act.onSelect();
+          } finally {
+            onBusyChange?.(false);
+          }
+        },
+      });
+    });
+  }
+
+  // Mount inside topmost open <dialog> if opened inside a modal so top-layer z-index works
+  const openDialogs = document.querySelectorAll("dialog[open]");
+  const host = openDialogs.length ? openDialogs[openDialogs.length - 1] : document.body;
+  pop.style.visibility = "hidden";
+  host.appendChild(pop);
+
+  const pad = 10;
+  const pw = Math.min(pop.offsetWidth || 248, Math.max(160, window.innerWidth - pad * 2));
+  const ph = pop.offsetHeight || 190;
+  let left = pad;
+  let top = pad;
+  if (anchorEl && typeof anchorEl.getBoundingClientRect === "function") {
+    const rect = anchorEl.getBoundingClientRect();
+    left = Math.round(rect.left);
+    if (left + pw > window.innerWidth - pad) {
+      left = Math.round(rect.right - pw);
+    }
+    left = Math.max(pad, Math.min(left, window.innerWidth - pw - pad));
+    const belowTop = Math.round(rect.bottom + 6);
+    const aboveTop = Math.round(rect.top - ph - 6);
+    if (belowTop + ph <= window.innerHeight - pad) {
+      top = belowTop;
+    } else if (aboveTop >= pad) {
+      top = aboveTop;
+    } else {
+      top = Math.max(pad, window.innerHeight - ph - pad);
+    }
+  } else {
+    left = Math.max(pad, Math.round((window.innerWidth - pw) / 2));
+    top = Math.max(pad, Math.round((window.innerHeight - ph) / 2));
+  }
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+  pop.style.visibility = "visible";
+
+  activePopoverEl = pop;
+  activePopoverAnchor = anchorEl || null;
+
+  const onDown = (ev) => {
+    if (!activePopoverEl) return;
+    if (activePopoverEl.contains(ev.target)) return;
+    if (anchorEl && anchorEl.contains && anchorEl.contains(ev.target)) return;
+    closeBatchExportPopover();
+  };
+  const onKey = (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeBatchExportPopover();
+    }
+  };
+  const onResizeOrBlur = () => closeBatchExportPopover();
+
+  document.addEventListener("pointerdown", onDown, true);
+  document.addEventListener("keydown", onKey, true);
+  window.addEventListener("resize", onResizeOrBlur);
+  window.addEventListener("blur", onResizeOrBlur);
+  activePopoverCleanup = () => {
+    document.removeEventListener("pointerdown", onDown, true);
+    document.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("resize", onResizeOrBlur);
+    window.removeEventListener("blur", onResizeOrBlur);
+  };
+
+  return pop;
+}
+
 export function openImageContextMenu(x, y, meta = {}) {
+  closeBatchExportPopover();
   closeImageContextMenu();
   const imageId = String(meta.imageId || "");
   const path = String(meta.path || "");

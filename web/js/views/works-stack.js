@@ -1,7 +1,8 @@
 // Smart Stack grouping & Storyboard Viewer for Works (#872):
 // Collapses scattered single-image runs from the same Canvas / Article / Series project
 // into one layered stack card so 59-frame storyboards don't flood the Works grid.
-import { api, clear, closeModal, el, inkFeedback, localImg, showModal, toast } from "../api.js";
+import { api, clear, closeModal, el, localImg, showModal, toast } from "../api.js";
+import { openBatchExportPopover } from "../image-context-menu.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { openPickCollectionModal } from "./works-org.js";
 
@@ -141,6 +142,34 @@ export function openStackViewerModal({
     grid.appendChild(tile);
   });
 
+  const exportBtnLabel = `📤 整套批量导出 (${allEntries.length}张)`;
+  const exportBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-primary",
+    title: "批量导出整套图片（导出原图到文件夹、存到下载目录或打包 ZIP）",
+    disabled: !allEntries.length,
+    onClick: () => {
+      if (!allEntries.length) return toast("暂无可导出的成品图片");
+      openBatchExportPopover(exportBtn, {
+        items: allEntries.map((entry, i) => ({
+          imageId: entry.im.id,
+          path: entry.im.path,
+          title: cleanWorkTitleForStack(entry.im.theme || entry.im.title || entry.run.title || `${stack.title}_${i + 1}`),
+          group: cleanWorkTitleForStack(entry.run.title) || stack.title || "未命名作品",
+        })),
+        runIds,
+        count: allEntries.length,
+        title: stack.title || "系列作品导出",
+        allowGroupByWork: stack.runs.length > 1,
+        defaultGroupByWork: stack.runs.length > 1,
+        onBusyChange: (busy) => {
+          exportBtn.disabled = busy;
+          exportBtn.textContent = busy ? "导出中…" : exportBtnLabel;
+        },
+      });
+    },
+  }, exportBtnLabel);
+
   const actions = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
     srcDoc ? el("button", {
       type: "button",
@@ -193,16 +222,7 @@ export function openStackViewerModal({
         } catch (err) { toast(err?.message || "创建笔记失败"); }
       },
     }, "📝 整套做笔记"),
-    el("button", {
-      type: "button",
-      class: "btn btn-sm btn-primary",
-      onClick: async () => {
-        try {
-          const res = await api("POST", "/api/works/batch-export", { runIds, reveal: true });
-          inkFeedback(`已打包导出 ${res?.count || 0} 张图片`, { tone: "seal" });
-        } catch (err) { toast(err?.message || "导出失败"); }
-      },
-    }, `📦 整套导 ZIP (${allEntries.length})`)
+    exportBtn
   );
 
   const body = el("div", { class: "col", style: { gap: "12px" } },

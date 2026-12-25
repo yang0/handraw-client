@@ -157,6 +157,8 @@ type Server struct {
 	Publisher          *PublishBroker
 	approvalMu         sync.Mutex
 	approvals          *articleApprovalBroker
+	exportDownloadsMu  sync.Mutex
+	exportDownloads    map[string]exportDownloadEntry
 	volcTTSEndpoint      string // test override for Volcengine Seed-TTS 2.0 endpoint (#340)
 	volcArkAudioEndpoint string // test override for Volcengine Ark Seed-Audio-1.5 endpoint (#342)
 	addr               string
@@ -523,6 +525,22 @@ func (s *Server) Handler() http.Handler {
 				return
 			}
 			s.DSH.ServeHTTP(w, r)
+			return
+		}
+		// Short-lived capability-token ZIP export download (#923): allows direct
+		// browser <a href="/api/images/export-download?token=..."> downloads
+		// without X-Handraw-Token while still enforcing local Host & Origin.
+		if r.Method == http.MethodGet && r.URL.Path == "/api/images/export-download" {
+			if o := r.Header.Get("Origin"); o != "" && o != "null" && !isLocalOrigin(o) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			if !s.authorized(r) && strings.TrimSpace(r.URL.Query().Get("token")) == "" {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			s.touchActivity(r.URL.Path)
+			s.mux.ServeHTTP(w, r)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/files/") {

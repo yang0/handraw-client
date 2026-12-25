@@ -1,4 +1,5 @@
 import { api, bindIntentPrefetch, bindLocalImgFallback, bindNativeMediaDrag, bindRemoteImgRetry, canSoftRefreshView, clear, closeModal, confirmModal, copyText, el, getCachedApi, inkFeedback, localImg, localRawImg, onEvent, openURL, prefetchApi, pulseAnchor, remoteThumb, showModal, toast, toWebp } from "../api.js";
+import { openBatchExportPopover } from "../image-context-menu.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { isLoggedIn } from "../auth-gate.js";
 import { categoryDefaultPrice, createAutoShareTargetRibbon, getAutoShareSnapshot } from "../autoshare.js";
@@ -380,6 +381,109 @@ async function drawLocal(stage, ctx, root) {
 
   const viewSeg = el("div", { class: "wk-seg", role: "group", "aria-label": "浏览方式" }, viewStacksBtn, viewRunsBtn, viewFlatBtn);
 
+  function countDoneImagesForRun(run) {
+    return (run?.images || []).filter((i) => i.status === "done" && i.path).length;
+  }
+
+  function countDoneImagesForRunIds(ids) {
+    if (!Array.isArray(ids) || !ids.length) return 0;
+    const byId = new Map(currentItems.map((r) => [r.id, r]));
+    let total = 0;
+    for (const id of ids) {
+      const r = byId.get(id);
+      if (!r) {
+        total += 1;
+      } else {
+        const c = countDoneImagesForRun(r);
+        total += c > 0 ? c : 1;
+      }
+    }
+    return total > 0 ? total : ids.length;
+  }
+
+  function countVisibleDoneImages() {
+    return currentItems.reduce((sum, r) => sum + countDoneImagesForRun(r), 0);
+  }
+
+  const batchExportBtn = el("button", {
+    type: "button",
+    class: "pill-btn",
+    title: "批量导出作品图片（导出原图到文件夹、存到下载目录或打包 ZIP）",
+    onClick: () => {
+      if (selectedIds.size > 0) {
+        const ids = Array.from(selectedIds);
+        const cnt = countDoneImagesForRunIds(ids);
+        const pickedFirst = currentItems.find((r) => r.id === ids[0]);
+        const title = ids.length === 1
+          ? (cleanWorkTitleForStack(pickedFirst?.title) || "作品导出")
+          : `作品批量导出_${ids.length}组`;
+        openBatchExportPopover(batchExportBtn, {
+          runIds: ids,
+          count: cnt,
+          title,
+          allowGroupByWork: ids.length > 1,
+          defaultGroupByWork: ids.length > 1,
+          onBusyChange: (busy) => {
+            batchExportBtn.disabled = busy;
+            if (busy) batchExportBtn.textContent = "导出中…";
+            else syncToolbarState();
+          },
+        });
+        return;
+      }
+      if (!currentItems.length) {
+        toast("当前筛选下暂无可导出的作品");
+        return;
+      }
+      const visibleRunIds = currentItems.map((r) => r.id);
+      const visibleDoneCount = countVisibleDoneImages();
+      const activeCol = state.collectionId && state.collectionId !== "__unorganized__"
+        ? (facets.collections || []).find((c) => c.id === state.collectionId)
+        : null;
+      const suggestedTitle = activeCol?.name
+        || String(state.q || "").trim()
+        || (currentItems.length === 1
+          ? (cleanWorkTitleForStack(currentItems[0]?.title) || "作品导出")
+          : `作品批量导出_${currentItems.length}组`);
+      const extraActions = [
+        {
+          icon: "☑",
+          label: "进入多选勾选作品",
+          hint: "按需挑选",
+          onSelect: () => {
+            selectMode = true;
+            syncToolbarState();
+            renderResultBar();
+            syncSelectionVisuals();
+            syncBulkBar();
+            toast("请点击作品卡片勾选需要导出的图片");
+          },
+        },
+      ];
+      if (totalWorks > currentItems.length) {
+        extraActions.push({
+          icon: "🗂",
+          label: `全选全部 ${totalWorks} 组匹配作品`,
+          hint: "含未加载页",
+          onSelect: () => selectAllMatching(batchExportBtn),
+        });
+      }
+      openBatchExportPopover(batchExportBtn, {
+        runIds: visibleRunIds,
+        count: visibleDoneCount,
+        title: suggestedTitle,
+        allowGroupByWork: currentItems.length > 1,
+        defaultGroupByWork: currentItems.length > 1,
+        extraActions,
+        onBusyChange: (busy) => {
+          batchExportBtn.disabled = busy;
+          if (busy) batchExportBtn.textContent = "导出中…";
+          else syncToolbarState();
+        },
+      });
+    },
+  }, "📤 批量导出");
+
   const selectModeBtn = el("button", {
     type: "button",
     class: "pill-btn",
@@ -504,7 +608,7 @@ async function drawLocal(stage, ctx, root) {
 
   const filterBar = el("div", { class: "wk-toolbar" },
     el("div", { class: "wk-toolbar-left" }, sidebarToggleBtn, searchIn, filtersToggleBtn, dateGroupBtn, viewSeg),
-    el("div", { class: "wk-toolbar-right" }, selectModeBtn, aiOrgBtn)
+    el("div", { class: "wk-toolbar-right" }, batchExportBtn, selectModeBtn, aiOrgBtn)
   );
   const facetsStrip = el("div", { class: "wk-facets-strip", hidden: !state.filtersExpanded },
     el("label", { class: "wk-facet-field" }, el("span", null, "画风"), styleSel),
@@ -574,6 +678,16 @@ async function drawLocal(stage, ctx, root) {
     const inSel = selectMode || selectedIds.size > 0;
     selectModeBtn.textContent = inSel ? "☑ 退出多选" : "☑ 批量选择";
     selectModeBtn.className = "pill-btn" + (inSel ? " pill-accent" : "");
+    if (!batchExportBtn.disabled) {
+      if (selectedIds.size > 0) {
+        const selImgCount = countDoneImagesForRunIds(Array.from(selectedIds));
+        batchExportBtn.textContent = `📤 批量导出 (${selImgCount}张)`;
+        batchExportBtn.className = "pill-btn pill-accent";
+      } else {
+        batchExportBtn.textContent = "📤 批量导出";
+        batchExportBtn.className = "pill-btn";
+      }
+    }
     modeSel.value = state.mode || "";
     pubSel.value = state.published || "";
     outcomeSel.value = state.outcome || "";
@@ -594,7 +708,7 @@ async function drawLocal(stage, ctx, root) {
       toast(`✓ 已选中全部 ${ids.length} 组匹配作品`);
       syncToolbarState();
       renderResultBar();
-      renderCards();
+      syncSelectionVisuals();
       syncBulkBar();
     } catch (e) {
       toast(e?.message || "获取匹配作品列表失败", { type: "error" });
@@ -648,7 +762,7 @@ async function drawLocal(stage, ctx, root) {
         }
         syncToolbarState();
         renderResultBar();
-        renderCards();
+        syncSelectionVisuals();
         syncBulkBar();
       },
     }, allLoadedSelected ? "取消全选" : `☑ 全选当前 (${currentItems.length})`);
@@ -978,6 +1092,27 @@ async function drawLocal(stage, ctx, root) {
         }, `⚖ 并排对比 (${pickedForCompare.length})`)
       : null;
 
+    const pickedFirst = ids.length ? currentItems.find((r) => r.id === ids[0]) : null;
+    const selectedDoneImgCount = countDoneImagesForRunIds(ids);
+    const bulkExportBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm btn-primary",
+      title: "批量导出选中作品的图片（导出原图到文件夹、存到下载目录或打包 ZIP）",
+      onClick: () => {
+        openBatchExportPopover(bulkExportBtn, {
+          runIds: ids,
+          count: selectedDoneImgCount,
+          title: ids.length === 1 ? (cleanWorkTitleForStack(pickedFirst?.title) || "作品导出") : `作品批量导出_${ids.length}组`,
+          allowGroupByWork: ids.length > 1,
+          defaultGroupByWork: ids.length > 1,
+          onBusyChange: (busy) => {
+            bulkExportBtn.disabled = busy;
+            bulkExportBtn.textContent = busy ? "导出中…" : `📤 批量导出 (${selectedDoneImgCount}张)`;
+          },
+        });
+      },
+    }, `📤 批量导出 (${selectedDoneImgCount}张)`);
+
     const bulkItems = [
       el("span", { class: "wk-bulk-count" }, `已选 ${ids.length} 组`),
       selAllMatchInBulk,
@@ -1074,16 +1209,7 @@ async function drawLocal(stage, ctx, root) {
           } catch (e) { toast(e?.message || "生成笔记失败", { type: "error" }); }
         },
       }, "📝 生成笔记"),
-      el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        onClick: async () => {
-          try {
-            const res = await api("POST", "/api/works/batch-export", { runIds: ids, reveal: true });
-            toast(`✓ 已打包导出 ${res?.count || 0} 张图片 ZIP`);
-          } catch (e) { toast(e?.message || "导出失败", { type: "error" }); }
-        },
-      }, "📦 导出 ZIP"),
+      bulkExportBtn,
       el("button", {
         type: "button",
         class: "btn btn-sm btn-danger",
@@ -1250,8 +1376,36 @@ async function drawLocal(stage, ctx, root) {
       },
     }, "🗑");
 
+    const quickExportBtn = doneImgs.length >= 2 ? el("button", {
+      type: "button",
+      class: "wk-hover-btn wk-card-export-btn",
+      title: `批量导出这组 ${doneImgs.length} 张图片`,
+      "aria-label": `批量导出这组 ${doneImgs.length} 张图片`,
+      onClick: (e) => {
+        e.stopPropagation();
+        openBatchExportPopover(quickExportBtn, {
+          runIds: [run.id],
+          items: doneImgs.map((x, i) => ({
+            imageId: x.id,
+            path: x.path,
+            title: cleanWorkTitleForStack(x.title || x.theme || `${cleanTitle}_${i + 1}`),
+            group: cleanTitle,
+          })),
+          count: doneImgs.length,
+          title: cleanTitle,
+          allowGroupByWork: false,
+          defaultGroupByWork: false,
+          onBusyChange: (busy) => {
+            quickExportBtn.disabled = busy;
+            quickExportBtn.textContent = busy ? "…" : "📤";
+          },
+        });
+      },
+    }, "📤") : null;
+
     const hoverDock = el("div", { class: "wk-card-hover-dock", onClick: (e) => e.stopPropagation() },
       quickStarBtn,
+      quickExportBtn,
       quickCopyBtn,
       quickWechatBtn,
       quickDelBtn
@@ -1405,6 +1559,41 @@ async function drawLocal(stage, ctx, root) {
       }),
     });
 
+    const stackExportCount = stack.images.length || stack.totalImages || 0;
+    const stackQuickExportBtn = stackExportCount > 0 ? el("button", {
+      type: "button",
+      class: "wk-hover-btn wk-card-export-btn",
+      title: `批量导出这组 ${stackExportCount} 张图片`,
+      "aria-label": `批量导出这组 ${stackExportCount} 张图片`,
+      onClick: (e) => {
+        e.stopPropagation();
+        openBatchExportPopover(stackQuickExportBtn, {
+          runIds: stackRunIds,
+          items: (stack.images || []).map((entry, i) => ({
+            imageId: entry.im.id,
+            path: entry.im.path,
+            title: cleanWorkTitleForStack(entry.im.title || entry.im.theme || entry.run.title || `${stack.title}_${i + 1}`),
+            group: cleanWorkTitleForStack(entry.run.title) || stack.title || "未命名作品",
+          })),
+          count: stackExportCount,
+          title: stack.title || "系列作品导出",
+          allowGroupByWork: stack.runs.length > 1,
+          defaultGroupByWork: stack.runs.length > 1,
+          onBusyChange: (busy) => {
+            stackQuickExportBtn.disabled = busy;
+            stackQuickExportBtn.textContent = busy ? "…" : "📤";
+          },
+        });
+      },
+    }, "📤") : null;
+
+    const stackHoverDock = stackQuickExportBtn
+      ? el("div", { class: "wk-card-hover-dock", style: { top: "34px" }, onClick: (e) => e.stopPropagation() }, stackQuickExportBtn)
+      : null;
+    if (stackHoverDock) {
+      stackHoverDock.hidden = selectMode || selectedIds.size > 0;
+    }
+
     const stackThumbImg = applyThumbAspectRatio(
       bindLocalImgFallback(
         el("img", { class: "style-thumb", src, alt: stack.title, loading: "lazy", draggable: "false" }),
@@ -1429,6 +1618,7 @@ async function drawLocal(stage, ctx, root) {
       el("span", { class: "wk-stack-badge", title: `同一项目聚合：共 ${stack.totalImages} 张图 / ${stack.runs.length} 组任务` },
         `📚 ${stack.totalImages} 张 · ${stack.runs.length} 组`
       ),
+      stackHoverDock,
       stackThumbImg,
       peekEntries.length ? (() => {
         const peeksWrap = el("div", { class: "wk-stack-peeks" });
@@ -1464,6 +1654,7 @@ async function drawLocal(stage, ctx, root) {
     card.addEventListener("pointerenter", () => { hoveredRunId = stack.coverRun?.id || ""; });
     card.addEventListener("pointerleave", () => { if (hoveredRunId === stack.coverRun?.id) hoveredRunId = ""; });
     card.addEventListener("dragstart", (e) => {
+      if (e.target && e.target.closest?.(".wk-card-hover-dock")) return;
       e.dataTransfer?.setData(ORG_DRAG_MIME, JSON.stringify(stackRunIds));
       if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
       card.classList.add("is-dragging");
@@ -3162,38 +3353,84 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
     },
   }, isDirectPrompt ? "⚡ 同提示词再画" : "✨ 同配方再画");
   const exportBanner = el("div", { class: "wd-export-banner", hidden: true });
-  const showExportBanner = (info) => {
+  const showExportBanner = (info, mode = "") => {
     clear(exportBanner);
-    const fullPath = String(info?.path || "");
-    const fileName = String(info?.fileName || fullPath.split(/[\\/]/).pop() || "作品导出.zip");
-    exportBanner.appendChild(el("div", { class: "wd-export-info" },
-      el("strong", { style: { color: "#1e5638" } }, `✓ 已导出 ZIP：${fileName}`),
-      el("span", { class: "wd-export-path mono", title: fullPath }, fullPath)
-    ));
-    exportBanner.appendChild(el("div", { class: "wd-export-actions" },
-      el("button", {
-        type: "button",
-        class: "btn btn-sm btn-primary",
-        onClick: async () => {
-          try {
-            await api("POST", `/api/works/${encodeURIComponent(run.id)}/reveal`, { path: fullPath });
-          } catch (e) {
-            toast(e.message || "打开目录失败");
-          }
-        },
-      }, "📂 打开 ZIP 所在目录"),
-      el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        onClick: async () => toast((await copyText(fullPath)) ? "已复制 ZIP 完整路径" : "复制失败"),
-      }, "📋 复制路径"),
-      el("button", {
-        type: "button",
-        class: "wd-ico-btn",
-        "aria-label": "关闭导出提示",
-        onClick: () => { exportBanner.hidden = true; },
-      }, "✕")
-    ));
+    if (!info || info.canceled) {
+      exportBanner.hidden = true;
+      return;
+    }
+    const isZip = mode === "zip" || (Boolean(info?.path) && !mode) || Boolean(info?.fileName && info?.path);
+    const exportedCount = Number(info?.saved ?? info?.count ?? doneImages.length) || 0;
+    const skippedCount = Number(info?.skipped || 0);
+    const skipNote = skippedCount > 0 ? `（跳过 ${skippedCount} 张缺失）` : "";
+
+    if (isZip) {
+      const fullPath = String(info?.path || "");
+      const fileName = String(info?.fileName || fullPath.split(/[\\/]/).pop() || "作品导出.zip");
+      const targetDir = String(info?.dir || "");
+      exportBanner.appendChild(el("div", { class: "wd-export-info" },
+        el("strong", { style: { color: "#1e5638" } }, `✓ 已导出 ZIP：${fileName}${skipNote}`),
+        fullPath ? el("span", { class: "wd-export-path mono", title: fullPath }, fullPath) : null
+      ));
+      exportBanner.appendChild(el("div", { class: "wd-export-actions" },
+        (fullPath || targetDir) ? el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          onClick: async () => {
+            try {
+              if (fullPath) {
+                await api("POST", `/api/works/${encodeURIComponent(run.id)}/reveal`, { path: fullPath });
+              } else {
+                await api("POST", "/api/works/reveal-dir", { path: targetDir });
+              }
+            } catch (e) {
+              toast(e.message || "打开目录失败");
+            }
+          },
+        }, "📂 打开所在目录") : null,
+        fullPath ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: async () => toast((await copyText(fullPath)) ? "已复制 ZIP 完整路径" : "复制失败"),
+        }, "📋 复制路径") : null,
+        el("button", {
+          type: "button",
+          class: "wd-ico-btn",
+          "aria-label": "关闭导出提示",
+          onClick: () => { exportBanner.hidden = true; },
+        }, "✕")
+      ));
+    } else {
+      const dirPath = String(info?.dir || "");
+      exportBanner.appendChild(el("div", { class: "wd-export-info" },
+        el("strong", { style: { color: "#1e5638" } }, `✓ 已导出 ${exportedCount} 张图片到目录${skipNote}`),
+        dirPath ? el("span", { class: "wd-export-path mono", title: dirPath }, dirPath) : null
+      ));
+      exportBanner.appendChild(el("div", { class: "wd-export-actions" },
+        dirPath ? el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          onClick: async () => {
+            try {
+              await api("POST", "/api/works/reveal-dir", { path: dirPath });
+            } catch (e) {
+              toast(e.message || "打开目录失败");
+            }
+          },
+        }, "📂 打开目录") : null,
+        dirPath ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: async () => toast((await copyText(dirPath)) ? "已复制导出目录路径" : "复制失败"),
+        }, "📋 复制路径") : null,
+        el("button", {
+          type: "button",
+          class: "wd-ico-btn",
+          "aria-label": "关闭导出提示",
+          onClick: () => { exportBanner.hidden = true; },
+        }, "✕")
+      ));
+    }
     exportBanner.hidden = false;
   };
 
@@ -3210,26 +3447,33 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
     title: "打开作品原图所在目录",
     onClick: () => api("POST", `/api/works/${encodeURIComponent(run.id)}/reveal`, {}),
   }, "📂 原图目录");
+  const exportBtnLabel = () => (doneImages.length >= 2 ? `📤 批量导出 (${doneImages.length}张)` : "💾 导出");
   const exportBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
-    title: isDirectPrompt
-      ? "打包本作品所有图片与提示词记录为 ZIP，并在文件管理器中定位"
-      : "打包本作品所有图片与配方记录为 ZIP，并在文件管理器中定位",
-    onClick: async () => {
-      exportBtn.disabled = true;
-      exportBtn.textContent = "打包中…";
-      try {
-        const r = await api("POST", `/api/works/${encodeURIComponent(run.id)}/export`, { format: "zip", reveal: true });
-        showExportBanner(r);
-      } catch (e) {
-        toast(e.message || "导出失败");
-      } finally {
-        exportBtn.disabled = false;
-        exportBtn.textContent = "📦 导出 ZIP";
-      }
+    onClick: () => {
+      if (!doneImages.length) return toast("暂无可导出的成品图片");
+      const workTitle = cleanWorkTitleForStack(run.title) || "作品导出";
+      openBatchExportPopover(exportBtn, {
+        items: doneImages.map((im) => ({
+          imageId: im.id,
+          path: im.path,
+          title: cleanWorkTitleForStack(im.title || im.theme || run.title || "") || workTitle,
+          group: workTitle,
+        })),
+        runIds: [run.id],
+        count: doneImages.length,
+        title: workTitle,
+        allowGroupByWork: false,
+        defaultGroupByWork: false,
+        onBusyChange: (busy) => {
+          exportBtn.disabled = busy;
+          exportBtn.textContent = busy ? "导出中…" : exportBtnLabel();
+        },
+        onExported: (res, mode) => showExportBanner(res, mode),
+      });
     },
-  }, "📦 导出 ZIP");
+  }, exportBtnLabel());
 
   copyImgBtn.addEventListener("click", async () => {
     const im = doneImages[activeIdx];
@@ -3403,8 +3647,7 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
     extractStyleBtn,
     extractLayoutBtn,
     refetchBtn,
-    revealBtn,
-    exportBtn
+    revealBtn
   );
   const moreMenu = el("details", { class: "wd-more-menu" },
     el("summary", { class: "btn btn-sm" }, "更多 ▾"),
@@ -3420,7 +3663,7 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
       sendToRemixBtn,
       editImgBtn
     ),
-    el("div", { class: "wd-dock-group" }, moreMenu)
+    el("div", { class: "wd-dock-group" }, exportBtn, moreMenu)
   );
   const syncImageActionVisibility = () => {
     const hasImgs = doneImages.length > 0;
@@ -3429,6 +3672,13 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
     wechatDragBtn.hidden = !hasImgs;
     sendToRemixBtn.hidden = !hasImgs;
     editImgBtn.hidden = !hasImgs;
+    exportBtn.hidden = !hasImgs;
+    if (!exportBtn.disabled) {
+      exportBtn.textContent = exportBtnLabel();
+    }
+    exportBtn.title = multi
+      ? `批量导出本组 ${doneImages.length} 张图片（导出原图到文件夹、存到下载目录或打包 ZIP）`
+      : "导出当前作品图片（另存到文件夹、存到下载目录或打包 ZIP）";
     makePostBtn.hidden = !hasImgs;
     extractStyleBtn.hidden = !hasImgs;
     extractLayoutBtn.hidden = !hasImgs;

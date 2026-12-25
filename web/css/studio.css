@@ -17842,9 +17842,6 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   align-items: center;
   gap: 6px;
 }
-.sc-batch-util-btn {
-  background: var(--paper);
-}
 .sc-batch-secondary-btn {
   padding: 6px 12px;
   border-radius: 9px;

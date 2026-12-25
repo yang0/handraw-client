@@ -404,6 +404,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/images/{id}/copy", s.h(s.imageCopy))
 	m.HandleFunc("POST /api/images/save", s.h(s.imageSave))
 	m.HandleFunc("POST /api/images/save-batch", s.h(s.imageSaveBatch))
+	m.HandleFunc("GET /api/images/export-download", s.imageExportDownload)
 	m.HandleFunc("GET /api/queue", s.h(s.queue))
 
 	// inspirations vault, AI organize, custom folders, prompt unlock & Chrome clipper (#73, #88, #99)

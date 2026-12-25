@@ -1,14 +1,34 @@
 package server
 
 import (
+	"archive/zip"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/yang0/handraw-client/internal/settings"
 )
+
+const (
+	maxBatchExportItems      = 500
+	exportDownloadTokenTTL   = 15 * time.Minute
+	exportDownloadMaxEntries = 64
+)
+
+type exportDownloadEntry struct {
+	path      string
+	fileName  string
+	expiresAt time.Time
+}
 
 type fileSaverHost interface {
 	SaveFile(defaultName, dir string) (string, error)
@@ -134,6 +154,98 @@ func uniqueDestPath(dir, fileName string) string {
 		}
 	}
 	return candidate
+}
+
+func uniqueDestDir(parentDir, folderName string) string {
+	candidate := filepath.Join(parentDir, folderName)
+	if _, err := os.Stat(candidate); os.IsNotExist(err) {
+		return candidate
+	}
+	for i := 2; i < 10000; i++ {
+		next := filepath.Join(parentDir, fmt.Sprintf("%s (%d)", folderName, i))
+		if _, err := os.Stat(next); os.IsNotExist(err) {
+			return next
+		}
+	}
+	return candidate
+}
+
+func dedupePathKey(absPath string) string {
+	clean := filepath.Clean(absPath)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+func (s *Server) exportNow() time.Time {
+	if s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
+}
+
+func (s *Server) registerExportDownload(outPath, fileName string) string {
+	var raw [32]byte
+	_, _ = rand.Read(raw[:])
+	tok := hex.EncodeToString(raw[:])
+	now := s.exportNow()
+
+	s.exportDownloadsMu.Lock()
+	defer s.exportDownloadsMu.Unlock()
+	if s.exportDownloads == nil {
+		s.exportDownloads = make(map[string]exportDownloadEntry)
+	}
+	for k, v := range s.exportDownloads {
+		if now.After(v.expiresAt) {
+			delete(s.exportDownloads, k)
+		}
+	}
+	for len(s.exportDownloads) >= exportDownloadMaxEntries {
+		var oldestKey string
+		var oldestAt time.Time
+		first := true
+		for k, v := range s.exportDownloads {
+			if first || v.expiresAt.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = v.expiresAt
+				first = false
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(s.exportDownloads, oldestKey)
+	}
+	s.exportDownloads[tok] = exportDownloadEntry{
+		path:      outPath,
+		fileName:  fileName,
+		expiresAt: now.Add(exportDownloadTokenTTL),
+	}
+	return tok
+}
+
+func (s *Server) lookupExportDownload(tok string) (exportDownloadEntry, bool) {
+	tok = strings.TrimSpace(tok)
+	if tok == "" {
+		return exportDownloadEntry{}, false
+	}
+	now := s.exportNow()
+
+	s.exportDownloadsMu.Lock()
+	defer s.exportDownloadsMu.Unlock()
+	if s.exportDownloads == nil {
+		return exportDownloadEntry{}, false
+	}
+	entry, ok := s.exportDownloads[tok]
+	if !ok {
+		return exportDownloadEntry{}, false
+	}
+	if now.After(entry.expiresAt) {
+		delete(s.exportDownloads, tok)
+		return exportDownloadEntry{}, false
+	}
+	return entry, true
 }
 
 func copySavedImageFile(srcPath, dstPath string) error {
@@ -288,58 +400,337 @@ func (s *Server) imageSave(w http.ResponseWriter, r *http.Request) (any, error) 
 	}, nil
 }
 
-// POST /api/images/save-batch (#873)
-// Exports multiple generated images at once to a chosen directory (or Downloads).
+// POST /api/images/save-batch (#873, #923)
+// Unified batch export endpoint supporting explicit items and runIds across
+// three modes: pick_dir (native folder picker), downloads (dated subfolder in
+// Downloads), and zip (local archive + short-lived downloadUrl).
 func (s *Server) imageSaveBatch(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
 		Items []struct {
 			ImageID string `json:"imageId"`
 			Path    string `json:"path"`
 			Title   string `json:"title"`
+			Group   string `json:"group"`
 		} `json:"items"`
-		Mode string `json:"mode"` // pick_dir | downloads
+		RunIDs      []string `json:"runIds"`
+		Mode        string   `json:"mode"`        // "pick_dir" | "downloads" | "zip"
+		Subfolder   string   `json:"subfolder"`   // optional folder/zip stem
+		GroupByWork bool     `json:"groupByWork"` // put multi-group items in subfolders
+		Reveal      bool     `json:"reveal"`      // reveal dir/file via s.Host.OpenPath when true
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	if len(body.Items) == 0 {
-		return nil, bad("没有可保存的图片")
-	}
-	if len(body.Items) > 200 {
-		body.Items = body.Items[:200]
+	if len(body.Items) == 0 && len(body.RunIDs) == 0 {
+		return nil, bad("没有可导出的图片")
 	}
 
 	type resolvedItem struct {
 		srcPath string
 		title   string
+		group   string
 	}
 	resolved := make([]resolvedItem, 0, len(body.Items))
+	seen := make(map[string]struct{}, len(body.Items))
+	seenMissing := make(map[string]struct{})
+	skipped := 0
+	recordSkipped := func(imageID, rawPath string) {
+		var keys []string
+		if id := strings.TrimSpace(imageID); id != "" {
+			keys = append(keys, "id:"+id)
+			if strings.TrimSpace(rawPath) == "" && s.DB != nil {
+				if im, err := s.DB.GetImage(id); err == nil && strings.TrimSpace(im.Path) != "" {
+					rawPath = im.Path
+				}
+			}
+		}
+		if p := strings.TrimSpace(rawPath); p != "" {
+			if abs, err := filepath.Abs(p); err == nil {
+				keys = append(keys, "path:"+dedupePathKey(abs))
+			} else {
+				keys = append(keys, "path:"+strings.ToLower(p))
+			}
+		}
+		if len(keys) == 0 {
+			skipped++
+			return
+		}
+		for _, k := range keys {
+			if _, already := seenMissing[k]; already {
+				for _, k2 := range keys {
+					seenMissing[k2] = struct{}{}
+				}
+				return
+			}
+		}
+		for _, k := range keys {
+			seenMissing[k] = struct{}{}
+		}
+		skipped++
+	}
+
+	// 1. Resolve explicit items first.
 	for _, it := range body.Items {
+		if len(resolved) >= maxBatchExportItems {
+			break
+		}
 		src, title, err := s.resolveSaveSourceImage(it.ImageID, it.Path, it.Title)
 		if err != nil {
+			recordSkipped(it.ImageID, it.Path)
 			continue
 		}
-		resolved = append(resolved, resolvedItem{srcPath: src, title: title})
+		f, oErr := os.Open(src)
+		if oErr != nil {
+			recordSkipped(it.ImageID, src)
+			continue
+		}
+		_ = f.Close()
+		key := dedupePathKey(src)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		resolved = append(resolved, resolvedItem{
+			srcPath: src,
+			title:   title,
+			group:   strings.TrimSpace(it.Group),
+		})
 	}
+
+	// 2. Expand runIds via DB.
+	for _, rawRID := range body.RunIDs {
+		if len(resolved) >= maxBatchExportItems {
+			break
+		}
+		rid := strings.TrimSpace(rawRID)
+		if rid == "" {
+			continue
+		}
+		if s.DB == nil {
+			recordSkipped("run:"+rid, "")
+			continue
+		}
+		run, err := s.DB.GetRun(rid)
+		if err != nil {
+			recordSkipped("run:"+rid, "")
+			continue
+		}
+		normalizeRunDisplayTitle(&run)
+		group := strings.TrimSpace(run.Title)
+		for _, im := range run.Images {
+			if len(resolved) >= maxBatchExportItems {
+				break
+			}
+			if im.Status != "done" || strings.TrimSpace(im.Path) == "" {
+				continue
+			}
+			clean, errAbs := filepath.Abs(im.Path)
+			if errAbs != nil {
+				recordSkipped(im.ID, im.Path)
+				continue
+			}
+			st, sErr := os.Stat(clean)
+			if sErr != nil || st.IsDir() {
+				recordSkipped(im.ID, clean)
+				continue
+			}
+			f, oErr := os.Open(clean)
+			if oErr != nil {
+				recordSkipped(im.ID, clean)
+				continue
+			}
+			_ = f.Close()
+			key := dedupePathKey(clean)
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			title := strings.TrimSpace(im.Theme)
+			if title == "" {
+				title = group
+			}
+			resolved = append(resolved, resolvedItem{
+				srcPath: clean,
+				title:   title,
+				group:   group,
+			})
+		}
+	}
+
 	if len(resolved) == 0 {
-		return nil, bad("没有找到可保存的本地图片文件")
+		return nil, bad("没有找到可导出的本地图片文件")
+	}
+
+	// Determine whether items span multiple distinct work groups.
+	groupSet := make(map[string]struct{})
+	for _, it := range resolved {
+		if g := sanitizeSaveFileStem(it.group); g != "" {
+			groupSet[strings.ToLower(g)] = struct{}{}
+		}
+	}
+	if len(groupSet) > 0 {
+		for _, it := range resolved {
+			if sanitizeSaveFileStem(it.group) == "" {
+				groupSet["未分组"] = struct{}{}
+				break
+			}
+		}
+	}
+	useGroupSubdirs := body.GroupByWork && len(groupSet) > 1
+
+	safeGroupName := func(raw string) string {
+		if g := sanitizeSaveFileStem(raw); g != "" {
+			return g
+		}
+		return "未分组"
 	}
 
 	mode := strings.ToLower(strings.TrimSpace(body.Mode))
 	if mode == "" {
 		mode = "pick_dir"
 	}
+	switch mode {
+	case "pick_dir", "downloads", "zip":
+	default:
+		return nil, bad("不支持的导出模式：" + mode)
+	}
+
+	if mode == "zip" {
+		exportDir := filepath.Join(settings.Get().WorksDir, "exports")
+		if err := os.MkdirAll(exportDir, 0o755); err != nil {
+			return nil, fmt.Errorf("创建导出目录失败：%w", err)
+		}
+		stem := sanitizeSaveFileStem(body.Subfolder)
+		if stem == "" {
+			stem = "手绘风导出"
+		}
+		rawName := fmt.Sprintf("%s_%s.zip", stem, s.exportNow().Format("20060102_150405"))
+		outPath := uniqueDestPath(exportDir, rawName)
+		fileName := filepath.Base(outPath)
+
+		tmpFile, err := os.CreateTemp(exportDir, ".handraw-export-*.zip.tmp")
+		if err != nil {
+			return nil, fmt.Errorf("创建导出压缩包失败：%w", err)
+		}
+		tmpPath := tmpFile.Name()
+		cleanupTmp := func() {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpPath)
+		}
+
+		zw := zip.NewWriter(tmpFile)
+		usedEntries := make(map[string]bool, len(resolved))
+		groupSeq := make(map[string]int)
+		written := 0
+
+		for _, it := range resolved {
+			srcFile, err := os.Open(it.srcPath)
+			if err != nil {
+				skipped++
+				continue
+			}
+			baseName := buildSaveImageFilename(it.title, it.srcPath)
+			var entry string
+			if useGroupSubdirs {
+				sg := safeGroupName(it.group)
+				gk := strings.ToLower(sg)
+				groupSeq[gk]++
+				entry = fmt.Sprintf("%s/%02d_%s", sg, groupSeq[gk], baseName)
+			} else {
+				entry = fmt.Sprintf("%03d_%s", written+1, baseName)
+			}
+			if usedEntries[strings.ToLower(entry)] {
+				ext := filepath.Ext(entry)
+				noExt := strings.TrimSuffix(entry, ext)
+				for i := 2; i < 10000; i++ {
+					cand := fmt.Sprintf("%s (%d)%s", noExt, i, ext)
+					if !usedEntries[strings.ToLower(cand)] {
+						entry = cand
+						break
+					}
+				}
+			}
+			usedEntries[strings.ToLower(entry)] = true
+
+			fw, err := zw.Create(entry)
+			if err != nil {
+				_ = srcFile.Close()
+				cleanupTmp()
+				return nil, fmt.Errorf("写入压缩包条目失败：%w", err)
+			}
+			if _, err := io.Copy(fw, srcFile); err != nil {
+				_ = srcFile.Close()
+				cleanupTmp()
+				return nil, fmt.Errorf("写入压缩包失败：%w", err)
+			}
+			_ = srcFile.Close()
+			written++
+		}
+
+		if err := zw.Close(); err != nil {
+			cleanupTmp()
+			return nil, fmt.Errorf("完成压缩包写入失败：%w", err)
+		}
+		if err := tmpFile.Close(); err != nil {
+			_ = os.Remove(tmpPath)
+			return nil, fmt.Errorf("关闭压缩包文件失败：%w", err)
+		}
+		if written == 0 {
+			_ = os.Remove(tmpPath)
+			return nil, bad("没有找到可导出的本地图片文件")
+		}
+		if err := os.Rename(tmpPath, outPath); err != nil {
+			_ = os.Remove(outPath)
+			if err2 := os.Rename(tmpPath, outPath); err2 != nil {
+				_ = os.Remove(tmpPath)
+				return nil, fmt.Errorf("保存压缩包失败：%w", err2)
+			}
+		}
+
+		tok := s.registerExportDownload(outPath, fileName)
+		revealed := false
+		if body.Reveal && s.Host != nil {
+			revealed = s.Host.OpenPath(outPath) == nil
+		}
+		return map[string]any{
+			"ok":          true,
+			"saved":       written,
+			"count":       written,
+			"skipped":     skipped,
+			"path":        outPath,
+			"dir":         exportDir,
+			"fileName":    fileName,
+			"downloadUrl": "/api/images/export-download?token=" + tok,
+			"revealed":    revealed,
+		}, nil
+	}
 
 	var dstDir string
 	if mode == "downloads" {
-		dstDir = resolveUserDownloadsDir()
-		if dstDir == "" {
+		dlDir := resolveUserDownloadsDir()
+		if dlDir == "" {
 			return nil, bad("无法定位系统「下载」文件夹")
+		}
+		if len(resolved) > 1 || strings.TrimSpace(body.Subfolder) != "" {
+			safeSub := sanitizeSaveFileStem(body.Subfolder)
+			if safeSub == "" {
+				safeSub = fmt.Sprintf("手绘风导出_%s", s.exportNow().Format("20060102_150405"))
+			}
+			dstDir = uniqueDestDir(dlDir, safeSub)
+			if err := os.MkdirAll(dstDir, 0o755); err != nil {
+				return nil, fmt.Errorf("创建导出目录失败：%w", err)
+			}
+		} else {
+			dstDir = dlDir
 		}
 	} else {
 		picker, ok := s.Host.(interface{ PickDirectory() (string, error) })
 		if !ok || picker == nil {
-			return nil, bad("当前运行环境不支持文件夹选择器")
+			return nil, &apiError{
+				Status: http.StatusBadRequest,
+				Code:   "pick_dir_unsupported",
+				Msg:    "当前浏览器模式不支持选择本地目录，请使用打包 ZIP 下载",
+			}
 		}
 		picked, err := picker.PickDirectory()
 		if err != nil {
@@ -352,22 +743,95 @@ func (s *Server) imageSaveBatch(w http.ResponseWriter, r *http.Request) (any, er
 	}
 
 	savedPaths := make([]string, 0, len(resolved))
+	groupSeq := make(map[string]int)
 	for idx, it := range resolved {
 		name := buildSaveImageFilename(it.title, it.srcPath)
-		if len(resolved) > 1 {
+		targetDir := dstDir
+		if useGroupSubdirs {
+			sg := safeGroupName(it.group)
+			gk := strings.ToLower(sg)
+			groupSeq[gk]++
+			targetDir = filepath.Join(dstDir, sg)
+			name = fmt.Sprintf("%02d_%s", groupSeq[gk], name)
+		} else if len(resolved) > 1 {
 			name = fmt.Sprintf("%02d_%s", idx+1, name)
 		}
-		dst := uniqueDestPath(dstDir, name)
+		dst := uniqueDestPath(targetDir, name)
 		if err := copySavedImageFile(it.srcPath, dst); err != nil {
 			return nil, fmt.Errorf("导出第 %d 张图片失败：%w", idx+1, err)
 		}
 		savedPaths = append(savedPaths, dst)
 	}
 	setLastSavedImageDir(dstDir)
+	revealed := false
+	if body.Reveal && s.Host != nil {
+		revealed = s.Host.OpenPath(dstDir) == nil
+	}
 	return map[string]any{
-		"ok":    true,
-		"saved": len(savedPaths),
-		"dir":   dstDir,
-		"paths": savedPaths,
+		"ok":       true,
+		"saved":    len(savedPaths),
+		"count":    len(savedPaths),
+		"skipped":  skipped,
+		"dir":      dstDir,
+		"paths":    savedPaths,
+		"revealed": revealed,
 	}, nil
+}
+
+func isAllowedExportZipPath(rawPath string) (string, bool) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", false
+	}
+	clean, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", false
+	}
+	if !strings.EqualFold(filepath.Ext(clean), ".zip") {
+		return "", false
+	}
+	exportsRoot, err := filepath.Abs(filepath.Join(settings.Get().WorksDir, "exports"))
+	if err != nil || exportsRoot == "" {
+		return "", false
+	}
+	prefix := exportsRoot + string(os.PathSeparator)
+	if runtime.GOOS == "windows" {
+		if !strings.HasPrefix(strings.ToLower(clean), strings.ToLower(prefix)) {
+			return "", false
+		}
+	} else if !strings.HasPrefix(clean, prefix) {
+		return "", false
+	}
+	return clean, true
+}
+
+// GET /api/images/export-download?token=<exportToken> (#923)
+// Streams a previously registered batch-export ZIP archive via a short-lived
+// capability token.
+func (s *Server) imageExportDownload(w http.ResponseWriter, r *http.Request) {
+	tok := strings.TrimSpace(r.URL.Query().Get("token"))
+	entry, ok := s.lookupExportDownload(tok)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	cleanPath, allowed := isAllowedExportZipPath(entry.path)
+	if !allowed {
+		http.NotFound(w, r)
+		return
+	}
+	st, err := os.Stat(cleanPath)
+	if err != nil || st.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+	fileName := strings.TrimSpace(entry.fileName)
+	if fileName == "" {
+		fileName = filepath.Base(cleanPath)
+	}
+	encodedName := url.PathEscape(fileName)
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="export.zip"; filename*=UTF-8''%s`, encodedName))
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeFile(w, r, cleanPath)
 }

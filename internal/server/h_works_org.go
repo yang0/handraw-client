@@ -234,8 +234,9 @@ func (s *Server) worksBatchExport(w http.ResponseWriter, r *http.Request) (any, 
 	}
 	exportDir := filepath.Join(settings.Get().WorksDir, "exports")
 	_ = os.MkdirAll(exportDir, 0o755)
-	outName := fmt.Sprintf("作品批量导出_%s.zip", time.Now().Format("20060102_150405"))
-	outPath := filepath.Join(exportDir, outName)
+	outName := fmt.Sprintf("作品批量导出_%s.zip", s.exportNow().Format("20060102_150405"))
+	outPath := uniqueDestPath(exportDir, outName)
+	outName = filepath.Base(outPath)
 
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -280,10 +281,20 @@ func (s *Server) worksBatchExport(w http.ResponseWriter, r *http.Request) (any, 
 	if err := os.WriteFile(outPath, buf.Bytes(), 0o644); err != nil {
 		return nil, err
 	}
+	tok := s.registerExportDownload(outPath, outName)
+	revealed := false
 	if body.Reveal && s.Host != nil {
-		_ = s.Host.OpenPath(outPath)
+		revealed = s.Host.OpenPath(outPath) == nil
 	}
-	return map[string]any{"ok": true, "path": outPath, "count": written}, nil
+	return map[string]any{
+		"ok":          true,
+		"path":        outPath,
+		"dir":         exportDir,
+		"fileName":    outName,
+		"downloadUrl": "/api/images/export-download?token=" + tok,
+		"count":       written,
+		"revealed":    revealed,
+	}, nil
 }
 
 // ---------- AI Smart Auto-Organize ----------
