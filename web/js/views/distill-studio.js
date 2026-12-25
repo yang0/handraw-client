@@ -318,18 +318,13 @@ export async function renderDistillStudio(root, ctx, params = {}) {
     }
     try {
       if (st.role === "editor") {
-        const [dRes, sRes] = await Promise.all([
-          api("GET", `/api/topic-editors/${encodeURIComponent(p.id)}`),
-          api("GET", `/api/topic-editors/${encodeURIComponent(p.id)}/samples`),
-        ]);
+        const dRes = await api("GET", `/api/topic-editors/${encodeURIComponent(p.id)}`);
         if (disposed) return;
         if (dRes?.editor) {
           const i = st.editors.findIndex((x) => x.id === dRes.editor.id);
           if (i >= 0) st.editors[i] = dRes.editor;
         }
-        st.samples = Array.isArray(sRes?.samples)
-          ? sRes.samples
-          : (Array.isArray(sRes?.items) ? sRes.items : (Array.isArray(dRes?.samples) ? dRes.samples : []));
+        st.samples = Array.isArray(dRes?.samples) ? dRes.samples : [];
       } else {
         const res = await api("GET", `/api/writers/${encodeURIComponent(p.id)}`);
         if (disposed) return;
@@ -2248,7 +2243,7 @@ export async function renderDistillStudio(root, ctx, params = {}) {
               el("div", { class: "ds-launch-icon" }, "🔥"),
               el("strong", { class: "ds-launch-title" }, "去「爆款选题决策」坐镇拍板"),
               el("p", { class: "ds-launch-desc muted" },
-                "把对标雷达、关键词选题、热门榜单和爆款库的内容直接交给这位主编筛选，一键出封面试水方案。"
+                "把对标雷达、关键词找爆款、热门榜单和爆款库的内容直接交给这位主编筛选，一键出封面试水方案。"
               ),
               el("button", {
                 type: "button",

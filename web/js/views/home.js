@@ -278,7 +278,7 @@ function windvaneRow(item, idx) {
   );
 }
 
-function mountWindvane(root, initialBase) {
+function mountWindvane(root, initialBase, ctx) {
   let siteBase = initialBase || "https://handraw-style.com";
   let boardHref = `${siteBase.replace(/\/+$/, "")}/forum/?category=windvane`;
   let expanded = false;
@@ -289,6 +289,14 @@ function mountWindvane(root, initialBase) {
   const offlineBadge = el("span", { class: "home-briefing-offline", hidden: true }, "离线缓存");
   const stage = el("div", { class: "home-briefing-stage", "aria-live": "polite" });
 
+  const topicEditorBtn = ctx?.go
+    ? el("button", {
+        type: "button",
+        class: "btn btn-sm btn-accent-soft home-briefing-btn",
+        title: "进入爆款「选题决策」台，让专属主编拍板今日主推",
+        onClick: () => ctx.go("viral", { tab: "editor" }),
+      }, "🎯 今日选题拍板")
+    : null;
   const refreshBtn = el("button", {
     type: "button",
     class: "btn btn-sm home-briefing-btn",
@@ -310,8 +318,7 @@ function mountWindvane(root, initialBase) {
         offlineBadge
       ),
       el("div", { class: "home-briefing-actions" },
-        refreshBtn,
-        moreBtn
+        ...[topicEditorBtn, refreshBtn, moreBtn].filter(Boolean)
       )
     ),
     stage
@@ -709,7 +716,7 @@ export async function renderHome(container, ctx) {
     root.appendChild(guide);
   }
 
-  mountWindvane(root, settRes.settings?.siteBase);
+  mountWindvane(root, settRes.settings?.siteBase, ctx);
   const secRecent = el("section", { style: { marginBottom: "22px" } },
     el("div", { class: "page-head" },
       el("h2", { style: { margin: 0, fontSize: "16px" } }, "最近创作"),

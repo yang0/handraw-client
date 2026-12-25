@@ -2922,7 +2922,7 @@ function renderCloudCardsGrid(wrap, items, {
             ? el("button", {
                 type: "button",
                 class: "btn btn-sm btn-ghost",
-                title: "携带标题关键词去「关键词选题」搜同款",
+                title: "携带标题关键词去「关键词找爆款」搜同款",
                 onClick: (ev) => { ev.stopPropagation(); onSearchTopic(it); },
               }, "🔍 搜同款")
             : null,
@@ -3276,7 +3276,7 @@ function renderCloudCardsGrid(wrap, items, {
             ? el("button", {
                 type: "button",
                 class: "btn btn-sm vr-hotspot-btn-search",
-                title: "携带该热点词跳转到「关键词选题」，直接检索小红书/抖音低粉爆款",
+                title: "携带该热点词跳转到「关键词找爆款」，直接检索小红书/抖音低粉爆款",
                 onClick: (ev) => { ev.stopPropagation(); onSearchTopic(it); },
               }, "🔍 搜同款")
             : null,
@@ -5419,7 +5419,7 @@ export function createHotRanksController({
 }
 
 /**
- * Renders TAB: 🔍 关键词选题 inside the desktop client Viral view (#594).
+ * Renders TAB: 🔍 关键词找爆款 inside the desktop client Viral view (#594).
  * Combines multi-platform keyword search, local SQLite + server 24h dual cache,
  * pinned topic chips, and zero-cost client-side low-follower viral filtering.
  */
@@ -5847,7 +5847,7 @@ export function createTopicSearchController({
     }
     const reqSelSeq = selectionSeq;
     if (!isLoggedIn()) {
-      const ok = await openAuthPromptModal({ mode: "feature", featureName: "关键词爆款选题", allowByok: false });
+      const ok = await openAuthPromptModal({ mode: "feature", featureName: "关键词找爆款", allowByok: false });
       if (!ok || reqSelSeq !== selectionSeq) return;
       void refreshViralCloudStatus({ force: true });
     }
@@ -5864,7 +5864,7 @@ export function createTopicSearchController({
       const overBudget = !isWithinDailyCloudBudget(q.priceCents);
       if (q.priceCents >= 20 || overBudget) {
         const ok = await confirmModal({
-          title: overBudget ? "已达今日云端预算上限" : "确认抓取关键词选题",
+          title: overBudget ? "已达今日云端预算上限" : "确认抓取关键词爆款",
           message: overBudget
             ? "本次查询将超出今日预算上限，是否仍要继续？"
             : `抓取「${kw}」预计 ${fmtYuanCents(q.priceCents)}，24 小时内重复查看不扣费。`,
@@ -5964,7 +5964,7 @@ export function createTopicSearchController({
           requiredCents: st.quote?.priceCents ?? null,
         });
       } else {
-        st.error = err?.message || "关键词选题抓取失败";
+        st.error = err?.message || "关键词找爆款抓取失败";
       }
       render(hostEl);
     } finally {
@@ -6013,7 +6013,7 @@ export function createTopicSearchController({
     activeHost = hostEl;
     if (shellWrap && shellWrap.parentElement === hostEl) return;
     clear(hostEl);
-    platBarEl = el("div", { class: "pp-pack-pills", role: "tablist", "aria-label": "选择关键词选题平台" });
+    platBarEl = el("div", { class: "pp-pack-pills", role: "tablist", "aria-label": "选择关键词找爆款平台" });
     kwInputEl = el("input", {
       type: "search",
       class: "input vr-topic-kw-input",
@@ -6300,7 +6300,7 @@ export function createTopicSearchController({
           class: "btn btn-primary btn-sm",
           disabled: !hasKw,
           onClick: () => void runTopicSearch(hostEl, false),
-        }, "搜索选题");
+        }, "搜索爆款");
       }
       if (insufficient && !st.result) {
         return el("button", {
@@ -6312,14 +6312,14 @@ export function createTopicSearchController({
             balanceCents: st.balanceCents,
             requiredCents: q?.priceCents ?? null,
           }),
-        }, "搜索选题");
+        }, "搜索爆款");
       }
       if (isTopicArchiveReplay) {
         return el("button", {
           type: "button",
           class: "btn btn-primary btn-sm",
           disabled: st.querying,
-          title: "获取今日最新选题，旧期快照完整保留在历史版本中",
+          title: "获取今日最新爆款，旧期快照完整保留在历史版本中",
           onClick: () => void runTopicSearch(hostEl, false),
         }, st.querying ? "更新中…" : "↻ 更新至今日最新");
       }
@@ -6339,7 +6339,7 @@ export function createTopicSearchController({
           onClick: async () => {
             if (!q.canRefresh) return toast(`冷却中，约 ${fmtCooldown(q.refreshCooldownLeftSec)} 后可刷新`);
             const ok = await confirmModal({
-              title: "强制刷新关键词选题",
+              title: "强制刷新关键词找爆款",
               message: `强制刷新「${st.keyword.trim()}」将跳过缓存实时拉取最新作品，旧快照仍会保留在历史期数中。`,
               tone: "billing",
               rows: [
@@ -6357,7 +6357,7 @@ export function createTopicSearchController({
         class: "btn btn-primary btn-sm",
         disabled: !hasKw || st.querying,
         onClick: () => void runTopicSearch(hostEl, false),
-      }, st.querying ? "搜索中…" : "搜索选题");
+      }, st.querying ? "搜索中…" : "搜索爆款");
     }
 
     const pinBtn = el("button", {
@@ -7402,7 +7402,7 @@ export function createCloudArchiveController({
     } else if (!visibleItems.length) {
       listScrollEl.append(el("div", { class: "muted", style: { padding: "24px 12px", textAlign: "center", fontSize: "12.5px", lineHeight: "1.6" } },
         st.items.length === 0
-          ? "暂无历史数据档案。\n在「热门榜单」或「关键词选题」查看过的数据会自动归档到这里，180 天内随时回看。"
+          ? "暂无历史数据档案。\n在「热门榜单」或「关键词找爆款」查看过的数据会自动归档到这里，180 天内随时回看。"
           : "当前筛选条件下暂无匹配档案。"
       ));
     } else {

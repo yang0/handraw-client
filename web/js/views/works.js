@@ -2469,6 +2469,246 @@ function buildWorkOrgCard(run, onChanged, initialFacets = null) {
   return card;
 }
 
+function buildWorkOutcomeCard(run, onUpdated) {
+  const card = el("div", {
+    class: "work-info-card",
+    "data-work-section": "outcome",
+    style: {
+      gap: "8px",
+      padding: "10px 12px",
+      background: "var(--paper, #fbf8f2)",
+      borderColor: "var(--line)",
+    },
+  });
+
+  const RATINGS = [
+    { id: "hot", label: "🔥 小爆", activeBg: "rgba(183, 66, 39, 0.12)", activeBorder: "var(--accent, #b74227)", activeColor: "var(--accent-text-strong, #8f2e1a)" },
+    { id: "normal", label: "👍 正常", activeBg: "rgba(45, 106, 79, 0.10)", activeBorder: "#2d6a4f", activeColor: "#1e5638" },
+    { id: "cold", label: "❄️ 偏凉", activeBg: "rgba(92, 107, 122, 0.12)", activeBorder: "#5c6b7a", activeColor: "#3e4c59" },
+  ];
+
+  const meta0 = parseRunMeta(run);
+  const initOc = (meta0 && typeof meta0.outcome === "object" && meta0.outcome) ? meta0.outcome : {};
+  let rating = String(initOc.rating || "").trim().toLowerCase();
+  if (rating !== "hot" && rating !== "normal" && rating !== "cold") rating = "";
+  let likesDraft = Number(initOc.likes || 0) > 0 ? String(Number(initOc.likes)) : "";
+  let collectsDraft = Number(initOc.collects || 0) > 0 ? String(Number(initOc.collects)) : "";
+  let noteDraft = String(initOc.note || "");
+  let detailsOpen = Boolean(rating || likesDraft || collectsDraft || noteDraft);
+  let saving = false;
+
+  const parseNonNegInt = (val) => {
+    const n = parseInt(String(val || "").trim(), 10);
+    return (Number.isFinite(n) && n > 0) ? n : 0;
+  };
+
+  const commitOutcome = async (nextRating, anchorEl) => {
+    if (saving) return;
+    saving = true;
+    render();
+    const curMeta = parseRunMeta(run);
+    const tm = (curMeta && typeof curMeta.topicMeta === "object" && curMeta.topicMeta) ? curMeta.topicMeta : {};
+    const payload = nextRating
+      ? {
+          rating: nextRating,
+          likes: parseNonNegInt(likesDraft),
+          collects: parseNonNegInt(collectsDraft),
+          note: String(noteDraft || "").trim(),
+          topicEditorId: String(tm.editorId || initOc.topicEditorId || "").trim(),
+          patternName: String(tm.patternName || initOc.patternName || "").trim(),
+        }
+      : { rating: "" };
+    try {
+      const res = await api("PATCH", `/api/works/${encodeURIComponent(run.id)}`, { outcome: payload });
+      if (res && res.run && res.run.meta !== undefined) {
+        run.meta = res.run.meta;
+      } else {
+        const nextMeta = { ...curMeta };
+        if (nextRating) {
+          nextMeta.outcome = { ...payload, updatedAt: new Date().toISOString() };
+        } else {
+          delete nextMeta.outcome;
+        }
+        run.meta = nextMeta;
+      }
+      rating = nextRating;
+      if (!nextRating) {
+        likesDraft = "";
+        collectsDraft = "";
+        noteDraft = "";
+        detailsOpen = false;
+      } else {
+        detailsOpen = true;
+      }
+      inkFeedback(nextRating ? "已保存发布实战复盘" : "已清除复盘标记", {
+        anchor: anchorEl || card,
+        tone: nextRating ? "seal" : "muted",
+      });
+      onUpdated?.();
+    } catch (err) {
+      toast(err?.message || "保存实战复盘失败");
+    } finally {
+      saving = false;
+      render();
+    }
+  };
+
+  const render = () => {
+    clear(card);
+    const curMeta = parseRunMeta(run);
+    const tm = (curMeta && typeof curMeta.topicMeta === "object" && curMeta.topicMeta) ? curMeta.topicMeta : {};
+    const editorName = String(tm.editorName || "").trim();
+
+    const headRight = el("div", { class: "row", style: { gap: "6px", alignItems: "center" } });
+    if (rating) {
+      headRight.appendChild(el("button", {
+        type: "button",
+        class: "btn-link",
+        style: { fontSize: "11.5px", color: "var(--ink-muted, #766d62)" },
+        disabled: saving,
+        onClick: (e) => void commitOutcome("", e.currentTarget),
+      }, "清除标记"));
+    }
+    headRight.appendChild(el("button", {
+      type: "button",
+      class: "btn-link",
+      style: { fontSize: "11.5px" },
+      onClick: () => {
+        detailsOpen = !detailsOpen;
+        render();
+      },
+    }, detailsOpen ? "收起 ▴" : "数据与笔记 ▾"));
+
+    card.appendChild(el("div", { class: "work-info-head", style: { marginBottom: "0" } },
+      el("div", { class: "work-info-title", style: { gap: "6px" } },
+        el("strong", { style: { fontSize: "12.5px" } }, "📊 发布实战复盘")
+      ),
+      headRight
+    ));
+
+    const segRow = el("div", {
+      class: "row",
+      role: "group",
+      "aria-label": "发布实战表现评级",
+      style: { gap: "6px", flexWrap: "nowrap" },
+    });
+    RATINGS.forEach((opt) => {
+      const isAct = rating === opt.id;
+      const btn = el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        "aria-pressed": String(isAct),
+        disabled: saving,
+        style: {
+          flex: "1",
+          justifyContent: "center",
+          fontWeight: isAct ? "600" : "500",
+          background: isAct ? opt.activeBg : "var(--surface, #fff)",
+          borderColor: isAct ? opt.activeBorder : "var(--line)",
+          color: isAct ? opt.activeColor : "var(--ink)",
+        },
+        onClick: (e) => {
+          void commitOutcome(opt.id, e.currentTarget);
+        },
+      }, opt.label);
+      segRow.appendChild(btn);
+    });
+    card.appendChild(segRow);
+
+    if (detailsOpen) {
+      const likesIn = el("input", {
+        type: "number",
+        min: "0",
+        class: "input input-sm",
+        value: likesDraft,
+        placeholder: "点赞数",
+        "aria-label": "点赞数",
+        style: { flex: "1", minWidth: "0" },
+      });
+      likesIn.addEventListener("input", () => { likesDraft = likesIn.value; });
+
+      const collectsIn = el("input", {
+        type: "number",
+        min: "0",
+        class: "input input-sm",
+        value: collectsDraft,
+        placeholder: "收藏数",
+        "aria-label": "收藏数",
+        style: { flex: "1", minWidth: "0" },
+      });
+      collectsIn.addEventListener("input", () => { collectsDraft = collectsIn.value; });
+
+      const noteIn = el("input", {
+        type: "text",
+        class: "input input-sm",
+        value: noteDraft,
+        maxlength: 200,
+        placeholder: "一句话复盘笔记（如：封面标题很吸睛 / 第3页太密）",
+        "aria-label": "一句话复盘笔记",
+        style: { flex: "1", minWidth: "0" },
+      });
+      noteIn.addEventListener("input", () => { noteDraft = noteIn.value; });
+
+      const saveBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm btn-primary",
+        disabled: saving || !rating,
+        title: rating ? "保存点赞、收藏与复盘笔记" : "请先点选上方「小爆 / 正常 / 偏凉」评级",
+        onClick: (e) => {
+          if (!rating) return toast("请先选择实战表现（小爆 / 正常 / 偏凉）");
+          void commitOutcome(rating, e.currentTarget);
+        },
+      }, saving ? "保存中…" : "保存复盘");
+
+      const handleEnterSave = (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!rating) {
+            toast("请先选择实战表现（小爆 / 正常 / 偏凉）");
+            return;
+          }
+          void commitOutcome(rating, saveBtn);
+        }
+      };
+      likesIn.addEventListener("keydown", handleEnterSave);
+      collectsIn.addEventListener("keydown", handleEnterSave);
+      noteIn.addEventListener("keydown", handleEnterSave);
+
+      card.appendChild(el("div", { class: "col", style: { gap: "6px", paddingTop: "2px" } },
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+          el("span", { class: "muted", style: { fontSize: "11.5px", flexShrink: "0" } }, "点赞"),
+          likesIn,
+          el("span", { class: "muted", style: { fontSize: "11.5px", flexShrink: "0" } }, "收藏"),
+          collectsIn
+        ),
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+          noteIn,
+          saveBtn
+        )
+      ));
+    }
+
+    if (editorName) {
+      card.appendChild(el("div", {
+        style: {
+          fontSize: "11.5px",
+          lineHeight: "1.45",
+          color: rating ? "#1e5638" : "var(--ink-muted, #766d62)",
+          paddingTop: "1px",
+        },
+      }, rating
+        ? `✓ 已同步至「${editorName}」实战记忆，下次拍板/蒸馏自动吸收`
+        : `关联选题主编「${editorName}」· 标记实战结果后自动回流至主编记忆`
+      ));
+    }
+  };
+
+  render();
+  return card;
+}
+
 function parseRunMeta(run) {
   if (!run || !run.meta) return {};
   if (typeof run.meta === "object") return run.meta;
@@ -2730,6 +2970,7 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
         tags: run.tags,
         collectionIds: run.collectionIds,
         images: run.images,
+        meta: run.meta,
         publishedWorkId: run.publishedWorkId,
         publishedUrl: run.publishedUrl,
       });
@@ -3382,6 +3623,7 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
   let preSkillCard = null;
   let postSkillCard = null;
   let workOrgCard = null;
+  let workOutcomeCard = null;
   let syncPostSkillCard = () => {};
 
   const rebuildDetailCards = () => {
@@ -3560,6 +3802,11 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
       syncRunToNavList();
       onChanged?.();
     }, navCtx?.facets || cachedOrgFacets);
+    workOutcomeCard = buildWorkOutcomeCard(run, () => {
+      invalidateRunDetailCache(run.id);
+      syncRunToNavList();
+      onChanged?.();
+    });
   };
   rebuildDetailCards();
 
@@ -3868,6 +4115,7 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
     if (activeTab === "details") {
       inspectorFoot.hidden = false;
       pane.appendChild(workOrgCard);
+      if (workOutcomeCard) pane.appendChild(workOutcomeCard);
       if (curData.partial) {
         pane.appendChild(el("div", { class: "work-info-card muted", style: { fontSize: "12px", textAlign: "center", padding: "14px" } }, "正在加载完整配方与提示词…"));
       } else if (isDirectPrompt) {

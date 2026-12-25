@@ -1168,6 +1168,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       projectDir: projectState.active && !projectState.active.isDefault ? String(projectState.active.dir || "").trim() : "",
       outputRelDir: "",
       outputDir: "",
+      topicMeta: null,
       name: "未命名画布",
       nameManual: false,
       autoTitlePromptSig: "",
@@ -1283,6 +1284,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.projectDir = typeof d.projectDir === "string" ? d.projectDir.trim() : "";
     state.outputRelDir = typeof d.outputRelDir === "string" ? d.outputRelDir.trim() : "";
     state.outputDir = "";
+    state.topicMeta = (d.topicMeta && typeof d.topicMeta === "object") ? d.topicMeta : null;
     state.graph = normalizeGraphData(d, catalog, recipes);
     state.assistantRecommendedStyles = normalizeRecommendedStyles(d.recommendedStyles, catalog);
     state.assistantRecBarDismissed = false;
@@ -9373,6 +9375,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       aiNamed: Boolean(state.docId && state.aiNamedDocIds instanceof Set && state.aiNamedDocIds.has(state.docId)),
       ...(state.projectDir ? { projectDir: state.projectDir } : {}),
       ...(state.outputRelDir ? { outputRelDir: state.outputRelDir } : {}),
+      ...(state.topicMeta ? { topicMeta: state.topicMeta } : {}),
       ...(state.assistantRecommendedStyles?.length ? { recommendedStyles: state.assistantRecommendedStyles } : {}),
     };
   }
@@ -10283,6 +10286,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         resolution: effRes,
         confirmed,
         items,
+        ...(state.topicMeta ? { topicMeta: state.topicMeta } : {}),
       });
       if (res.needConfirm) {
         showModal("画布组合费用确认", el("p", null, `本次将${isTrialRun ? "试跑" : "批量生成"} ${res.count} 张图片（${effRes.toUpperCase()}），预计 ${money(res.totalCents)}。确认执行？`), [
@@ -10307,6 +10311,7 @@ export async function renderCanvas(host, ctx, params = {}) {
             panY: state.panY,
             scale: state.scale,
             outputRelDir: state.outputRelDir,
+            ...(state.topicMeta ? { topicMeta: state.topicMeta } : {}),
             ...(state.assistantRecommendedStyles?.length ? { recommendedStyles: state.assistantRecommendedStyles } : {}),
           },
         }).catch(() => {});
@@ -10776,6 +10781,130 @@ export async function renderCanvas(host, ctx, params = {}) {
       }).catch(() => {});
     }
     toast(`✓ 已从文章载入「${chLabel}」到 3 节点漫画画布`);
+  } else if (params?.fromTopicEditor && params.fromTopicEditor.title) {
+    const req = params.fromTopicEditor;
+    const isComic = Boolean(req.isComic);
+    const titleStr = String(req.title || "精选选题").trim();
+    const subtitleStr = String(req.subtitle || "").trim();
+    const summaryStr = String(req.summary || "").trim();
+    const styleCode = String(req.style || "").trim() || randomFreeStyleCode(catalog?.styles);
+    const ratioStr = String(req.ratio || "").trim() || "3:4";
+    const sanitizeLayout = (raw) => {
+      const l = String(raw || "").trim();
+      // Invariant: comics/story series start directly on Scene 1 with story layouts (not SC-001 or IG-*).
+      if (isComic && (!l || /^SC-001$/i.test(l) || /^IG-/i.test(l))) return "SB-002";
+      return l;
+    };
+    const defaultLayout = sanitizeLayout(req.layout);
+
+    const rawPages = Array.isArray(req.pages) && req.pages.length
+      ? req.pages
+      : [{
+          title: titleStr,
+          subject: summaryStr || titleStr,
+          displayCopy: isComic ? "" : [titleStr, subtitleStr].filter(Boolean).join("\n"),
+          layout: defaultLayout,
+          ratio: ratioStr,
+        }];
+
+    const prompts = [];
+    const texts = [];
+    const layouts = [];
+    rawPages.slice(0, 12).forEach((p, idx) => {
+      const pTitle = String(p?.title || "").trim();
+      const pSubj = String(p?.subject || "").trim();
+      let combined = pSubj || pTitle || summaryStr || titleStr;
+      if (pTitle && pSubj && !pSubj.includes(pTitle) && idx > 0) {
+        combined = `${pTitle}：${pSubj}`;
+      }
+      prompts.push(combined);
+      const copy = (idx === 0 && isComic) ? "" : String(p?.displayCopy || "").trim();
+      texts.push(copy);
+      layouts.push(sanitizeLayout(p?.layout || defaultLayout));
+    });
+
+    const hasAnyText = texts.some((t) => Boolean(t));
+    const distinctLayouts = Array.from(new Set(layouts));
+    const usePerPageLayout = distinctLayouts.length > 1;
+    const useZip = prompts.length > 1 && (hasAnyText || usePerPageLayout);
+
+    const fields = {
+      prompt: prompts,
+      style1: [styleCode],
+      layout: usePerPageLayout ? layouts : [distinctLayouts[0] || defaultLayout || ""],
+      ratio: [ratioStr],
+    };
+    const fieldOrder = ["prompt", "style1", "layout", "ratio"];
+    if (hasAnyText) {
+      fields.text = texts;
+      fieldOrder.splice(1, 0, "text");
+    }
+
+    const pkCoverPath = String(req.pkCoverPath || "").trim();
+    const nodes = [];
+    const edges = [];
+
+    if (pkCoverPath) {
+      nodes.push({
+        id: "ref_topic_cover",
+        type: "reference",
+        title: "封面试水参考图",
+        refMode: "bundle",
+        sourceMode: "upload",
+        defaultRole: "画风质感",
+        defaultNote: "保持封面试水图的画风、色调与视觉氛围一致",
+        refs: [{
+          path: pkCoverPath,
+          label: `${titleStr.slice(0, 18)} · 封面试水`,
+          role: "画风质感",
+          note: "保持封面试水图的画风、色调与视觉氛围一致",
+          source: "work",
+        }],
+        x: 36,
+        y: 36,
+      });
+    }
+
+    const paramsX = pkCoverPath ? 420 : 36;
+    const outputX = pkCoverPath ? 880 : 500;
+    nodes.push({
+      id: "params_topic",
+      type: "parameters",
+      title: `选题分镜参数 · ${prompts.length} 页`,
+      mode: useZip ? "zip" : "cartesian",
+      x: paramsX,
+      y: 36,
+      fieldOrder,
+      fields,
+    });
+    nodes.push({
+      id: "out_topic",
+      type: "output",
+      mode: "cartesian",
+      repeat: 1,
+      resolution: "1k",
+      x: outputX,
+      y: 120,
+    });
+
+    if (pkCoverPath) {
+      edges.push({ id: "e_topic_ref", from: "ref_topic_cover", to: "out_topic" });
+    }
+    edges.push({ id: "e_topic_out", from: "params_topic", to: "out_topic" });
+
+    state.docId = "";
+    state.workspaceKey = uid("wf");
+    state.name = titleStr.slice(0, 32);
+    state.nameManual = true;
+    state.onboardingActive = false;
+    state.activePanel = "";
+    state.topicMeta = (req.topicMeta && typeof req.topicMeta === "object") ? { ...req.topicMeta } : null;
+    state.graph = normalizeGraphData({ format: 2, nodes, edges }, catalog, recipes);
+    state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
+    renderWorkspace();
+    setTimeout(fitView, 60);
+    await saveCanvas({ silent: true, auto: true });
+    toast(`✓ 已将「${titleStr.slice(0, 18)}」载入画布（共 ${prompts.length} 页${pkCoverPath ? " · 已挂载封面试水参考图" : ""}），点击「🚀 批量出图」即可开画`);
   } else if (params?.fromArticlePreset) {
     canvasArchitect.openOnboardingDialog({ fresh: true, fromArticlePreset: params.fromArticlePreset });
   } else if (params?.openAssetKitId) {

@@ -85,6 +85,7 @@ const PLATFORM_LABELS = {
   youtube: "YouTube",
   video_script: "短视频口播",
   general: "通用写作",
+  other: "其他",
 };
 
 const SOURCE_LABELS = {
@@ -803,7 +804,6 @@ export function openSampleCurationWorkbench({
     pastePolarity: true,
     pasteTags: new Set(),
     pasteNote: "",
-    pasteAiAdvice: null,
   };
 
   if (Array.isArray(initialStaged)) {
@@ -1323,7 +1323,7 @@ export function openSampleCurationWorkbench({
     }
     st.aiScreening = true;
     const loader = createHandrawLoaderOverlay(contentArea, {
-      title: isWriter ? "正在速读候选文稿节奏与套话密度…" : "AI 主编正在研墨挑样…",
+      title: isWriter ? "正在速读候选文稿节奏与套话密度…" : "AI 主编正在快速挑样…",
       subtitle: `正在扫描 ${poolToSend.length} 篇候选原文，帮你圈出最值得学的代表作与避雷反例`,
       sealText: "挑",
       steps: [
@@ -2261,7 +2261,7 @@ export function openSampleCurationWorkbench({
                 onClick: () => {
                   if (staged.reasonTags.has(tg)) staged.reasonTags.delete(tg);
                   else staged.reasonTags.add(tg);
-                  renderMain();
+                  refreshReaderOnly({ preserveScroll: true });
                 },
               }, tg);
             })
@@ -2446,7 +2446,6 @@ export function openSampleCurationWorkbench({
       st.pasteUrl = "";
       st.pasteNote = "";
       st.pasteTags = new Set();
-      st.pasteAiAdvice = null;
       inkFeedback("已加入下方待投篮，可继续添加或点右下角确认投喂", { anchor: btn, icon: "check", tone: "seal" });
       renderAll();
     };

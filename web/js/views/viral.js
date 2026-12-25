@@ -597,9 +597,10 @@ function persistViralViewState(st, scrollTop = null) {
   } catch {}
 }
 
-export async function renderViral(root, ctx) {
+export async function renderViral(root, ctx, params = {}) {
+  const navParams = (params && typeof params === "object") ? { ...(ctx.params || {}), ...params } : { ...(ctx.params || {}) };
   const prevState = loadSavedViralViewState();
-  const explicitTab = ctx.params?.tab;
+  const explicitTab = navParams.tab;
   const isKnownViralTab = (t) => t === "vault" || t === "ranks" || t === "topic" || t === "radar" || t === "accounts" || t === "archive" || t === "editor";
   const initialTab = isKnownViralTab(explicitTab)
     ? explicitTab
@@ -647,6 +648,7 @@ export async function renderViral(root, ctx) {
     radarTotal: 0,
     radarHasMore: false,
     radarLoading: false,
+    radarLoaded: false,
     radarPlatformCounts: {},
     radarGroupCounts: {},
     radarUnreadTotal: 0,
@@ -707,6 +709,9 @@ export async function renderViral(root, ctx) {
     saveCurrentViewState(false);
     updateHeader();
     renderBody();
+    if (nextTab === "radar" && !state.radarLoaded && !state.radarLoading) {
+      void resetAndLoadRadarPosts();
+    }
     const targetScroll = Number(state.scrollByTab[nextTab] || 0);
     requestAnimationFrame(() => {
       if (!root.isConnected) return;
@@ -990,7 +995,7 @@ export async function renderViral(root, ctx) {
     onSendToTopicEditor: (items) => {
       const added = topicEditorCtrl.enqueueFilterCandidates(items);
       switchTab("editor");
-      toast(added > 0 ? `已送入 ${added} 条候选素材给「选题主编」，点击「让毒舌主编拍板」即可筛出今日主推` : "已切换到「选题主编」");
+      toast(added > 0 ? `已送入 ${added} 条候选素材给「选题决策」，点击「✨ 让主编拍板」即可筛出今日主推` : "已切换到「选题决策」");
     },
     onFeedTopicSample: (prefill) => {
       void topicEditorCtrl.openFeedSampleModal(prefill);
@@ -3740,6 +3745,7 @@ export async function renderViral(root, ctx) {
   async function resetAndLoadRadarPosts() {
     // A filter change or sync refresh already includes the committed query.
     clearTimeout(radarSearchTimer);
+    state.radarLoaded = true;
     state.radarPosts = [];
     state.radarHasMore = false;
     await loadRadarPosts(false);
@@ -3794,7 +3800,7 @@ export async function renderViral(root, ctx) {
       const segs = el("div", { class: "vr-sub-segs", role: "tablist", "aria-label": "发现爆款通道" },
         ...[
           ["radar", "📡 对标雷达", unreadCount],
-          ["topic", "🔎 关键词选题", 0],
+          ["topic", "🔎 关键词找爆款", 0],
           ["ranks", "🏆 热门榜单", 0],
         ].map(([id, lbl, cnt]) => {
           const isAct = state.tab === id || (id === "radar" && state.tab === "accounts");
@@ -3855,6 +3861,39 @@ export async function renderViral(root, ctx) {
     }
 
     clear(headActions);
+    const sendRadarToTopicEditor = (posts) => {
+      const list = Array.isArray(posts) ? posts.slice(0, 50) : [];
+      if (!list.length) return toast("当前雷达列表暂无可筛选动态");
+      cloudCardCallbacks.onSendToTopicEditor(list.map((p) => ({
+        id: p.id,
+        title: p.title,
+        summary: p.summary || "",
+        platform: p.platform,
+        sourceUrl: p.sourceUrl || "",
+        authorName: p.authorName || "",
+        likes: Number(p.metrics?.likes || 0) || 0,
+        collects: Number(p.metrics?.collects || 0) || 0,
+        views: Number(p.metrics?.views || 0) || 0,
+        comments: Number(p.metrics?.comments || 0) || 0,
+        outlier: Number(p.outlierRatio || 0) || 0,
+      })));
+    };
+    const sendVaultToTopicEditor = (items) => {
+      const list = Array.isArray(items) ? items.slice(0, 50) : [];
+      if (!list.length) return toast("我的爆款库还没有可筛选内容");
+      cloudCardCallbacks.onSendToTopicEditor(list.map((it) => ({
+        id: it.id,
+        title: it.title,
+        summary: it.summary || "",
+        platform: it.platform,
+        sourceUrl: it.sourceUrl || "",
+        authorName: it.authorName || "",
+        likes: Number(it.metrics?.likes || 0) || 0,
+        collects: Number(it.metrics?.collects || 0) || 0,
+        views: Number(it.metrics?.views || 0) || 0,
+        comments: Number(it.metrics?.comments || 0) || 0,
+      })));
+    };
     if (state.tab === "radar") {
       const hasExtAcc = state.accounts.some((a) => a.engine === "extension");
       const needWarn = !state.stats.workerOnline && hasExtAcc;
@@ -3864,24 +3903,9 @@ export async function renderViral(root, ctx) {
         warnDot: needWarn,
         items: [
           {
-            label: "🎯 送入选题主编筛料",
+            label: "🎯 送入选题决策",
             sub: "把当前列表前 50 条送进主编漏斗挑主推",
-            onClick: () => {
-              if (!state.radarPosts.length) return toast("当前雷达列表暂无可筛选动态");
-              cloudCardCallbacks.onSendToTopicEditor(state.radarPosts.slice(0, 50).map((p) => ({
-                id: p.id,
-                title: p.title,
-                summary: p.summary || "",
-                platform: p.platform,
-                sourceUrl: p.sourceUrl || "",
-                authorName: p.authorName || "",
-                likes: Number(p.metrics?.likes || 0) || 0,
-                collects: Number(p.metrics?.collects || 0) || 0,
-                views: Number(p.metrics?.views || 0) || 0,
-                comments: Number(p.metrics?.comments || 0) || 0,
-                outlier: Number(p.outlierRatio || 0) || 0,
-              })));
-            },
+            onClick: () => sendRadarToTopicEditor(state.radarPosts),
           },
           {
             label: "⚙ 雷达巡检与缓存设置",
@@ -3970,12 +3994,6 @@ export async function renderViral(root, ctx) {
       headActions.append(
         el("button", {
           type: "button",
-          class: "btn btn-sm btn-accent-soft",
-          title: "前往独立「蒸馏工坊」调教或训练你的选题主编与专栏写手",
-          onClick: () => ctx.go("distill", { role: "editor" }),
-        }, "⚗️ 去蒸馏工坊调教"),
-        el("button", {
-          type: "button",
           class: "btn btn-sm",
           title: "重新加载主编与历史决策记录",
           onClick: () => void topicEditorCtrl.refresh(),
@@ -4015,23 +4033,9 @@ export async function renderViral(root, ctx) {
             onClick: () => openScreenshotImportModal(),
           },
           {
-            label: "🎯 送入选题主编筛料",
+            label: "🎯 送入选题决策",
             sub: "把当前爆款库前 50 条送入主编漏斗",
-            onClick: () => {
-              if (!state.vaultItems.length) return toast("我的爆款库还没有内容");
-              cloudCardCallbacks.onSendToTopicEditor(state.vaultItems.slice(0, 50).map((it) => ({
-                id: it.id,
-                title: it.title,
-                summary: it.summary || "",
-                platform: it.platform,
-                sourceUrl: it.sourceUrl || "",
-                authorName: it.authorName || "",
-                likes: Number(it.metrics?.likes || 0) || 0,
-                collects: Number(it.metrics?.collects || 0) || 0,
-                views: Number(it.metrics?.views || 0) || 0,
-                comments: Number(it.metrics?.comments || 0) || 0,
-              })));
-            },
+            onClick: () => sendVaultToTopicEditor(state.vaultItems),
           },
           { divider: true },
           {
@@ -4150,13 +4154,16 @@ export async function renderViral(root, ctx) {
     } else if (state.tab === "archive") {
       archiveCtrl.mount(bodyEl);
     } else if (state.tab === "editor") {
-      const seedPrompt = state.pendingEditorSeedPrompt || ctx.params?.seedPrompt || "";
+      const seedPrompt = state.pendingEditorSeedPrompt || navParams.seedPrompt || ctx.params?.seedPrompt || "";
       const autoDecide = Boolean(state.pendingEditorAutoDecide);
-      const editorId = state.pendingEditorId || ctx.params?.editorId || "";
+      const editorId = state.pendingEditorId || navParams.editorId || ctx.params?.editorId || "";
       state.pendingEditorSeedPrompt = "";
       state.pendingEditorAutoDecide = false;
       state.pendingEditorId = "";
+      navParams.editorId = "";
+      navParams.seedPrompt = "";
       if (ctx.params && ctx.params.editorId) ctx.params.editorId = "";
+      if (ctx.params && ctx.params.seedPrompt) ctx.params.seedPrompt = "";
       void topicEditorCtrl.mount(bodyEl, { seedPrompt, autoDecide, editorId });
     } else {
       renderVaultTab();
@@ -4524,6 +4531,22 @@ export async function renderViral(root, ctx) {
       (state.radarPlatform && state.radarPlatform !== "all") ||
       state.radarQ.trim()
     );
+    const sendRadarFilteredToEditor = () => {
+      if (!state.radarPosts.length) return toast("当前雷达列表暂无可筛选动态");
+      cloudCardCallbacks.onSendToTopicEditor(state.radarPosts.slice(0, 50).map((p) => ({
+        id: p.id,
+        title: p.title,
+        summary: p.summary || "",
+        platform: p.platform,
+        sourceUrl: p.sourceUrl || "",
+        authorName: p.authorName || "",
+        likes: Number(p.metrics?.likes || 0) || 0,
+        collects: Number(p.metrics?.collects || 0) || 0,
+        views: Number(p.metrics?.views || 0) || 0,
+        comments: Number(p.metrics?.comments || 0) || 0,
+        outlier: Number(p.outlierRatio || 0) || 0,
+      })));
+    };
 
     const radarResetChip = hasRadarActiveFilter
       ? el("button", {
@@ -4565,7 +4588,17 @@ export async function renderViral(root, ctx) {
           signalPills,
           radarGroupControl
         ),
-        radarResetChip
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+          state.radarPosts.length > 0
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm btn-accent-soft",
+                title: `将当前列表前 ${Math.min(50, state.radarPosts.length)} 条动态送入「选题决策」漏斗筛出今日主推`,
+                onClick: sendRadarFilteredToEditor,
+              }, "🎯 送入选题决策")
+            : null,
+          radarResetChip
+        )
       )
     );
 
@@ -4740,16 +4773,24 @@ export async function renderViral(root, ctx) {
               el("span", { class: "muted", style: { fontSize: "11.5px" } }, `Top ${scoredSignals.length} 异动信号`),
               el("span", { class: "vr-briefing-caret" }, state.briefingCollapsed ? "展开 ▾" : "收起 ▴")
             ),
-            el("button", {
-              type: "button",
-              class: "btn btn-sm btn-primary",
-              onClick: () => {
-                state.pendingEditorAutoDecide = true;
-                state.tab = "editor";
-                updateHeader();
-                renderBody();
-              },
-            }, "✨ 让主编拍板今日主推")
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+              el("button", {
+                type: "button",
+                class: "btn btn-sm btn-accent-soft",
+                title: `把当前列表前 ${Math.min(50, state.radarPosts.length)} 条送入「选题决策」漏斗`,
+                onClick: sendRadarFilteredToEditor,
+              }, "🎯 送入选题决策"),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                onClick: () => {
+                  state.pendingEditorAutoDecide = true;
+                  state.tab = "editor";
+                  updateHeader();
+                  renderBody();
+                },
+              }, "✨ 让主编拍板今日主推")
+            )
           ),
           state.briefingCollapsed
             ? null
@@ -8200,7 +8241,30 @@ export async function renderViral(root, ctx) {
             }, "清空选择")
           : null
       ),
-      el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+        selectedCount >= 1
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm btn-accent-soft",
+              title: "把所选爆款送进「选题决策」漏斗，由专属主编筛选今日主推",
+              onClick: () => {
+                const picked = state.vaultItems.filter((it) => state.vaultSelectedIds.has(it.id));
+                if (!picked.length) return;
+                cloudCardCallbacks.onSendToTopicEditor(picked.slice(0, 50).map((it) => ({
+                  id: it.id,
+                  title: it.title,
+                  summary: it.summary || "",
+                  platform: it.platform,
+                  sourceUrl: it.sourceUrl || "",
+                  authorName: it.authorName || "",
+                  likes: Number(it.metrics?.likes || 0) || 0,
+                  collects: Number(it.metrics?.collects || 0) || 0,
+                  views: Number(it.metrics?.views || 0) || 0,
+                  comments: Number(it.metrics?.comments || 0) || 0,
+                })));
+              },
+            }, `🎯 送入选题决策 (${selectedCount})`)
+          : null,
         selectedCount >= 2
           ? el("button", {
               type: "button",
@@ -8274,7 +8338,32 @@ export async function renderViral(root, ctx) {
     if (vaultSearch.value !== state.vaultQ && !vaultComposing) {
       vaultSearch.value = state.vaultQ;
     }
+    const sendVaultListToEditor = (items) => {
+      const list = Array.isArray(items) ? items.slice(0, 50) : [];
+      if (!list.length) return toast("我的爆款库还没有可筛选内容");
+      cloudCardCallbacks.onSendToTopicEditor(list.map((it) => ({
+        id: it.id,
+        title: it.title,
+        summary: it.summary || "",
+        platform: it.platform,
+        sourceUrl: it.sourceUrl || "",
+        authorName: it.authorName || "",
+        likes: Number(it.metrics?.likes || 0) || 0,
+        collects: Number(it.metrics?.collects || 0) || 0,
+        views: Number(it.metrics?.views || 0) || 0,
+        comments: Number(it.metrics?.comments || 0) || 0,
+      })));
+    };
+    const hasFolders = Boolean(state.vaultFolders && state.vaultFolders.length > 0);
     vaultBatchBtnHost.replaceChildren(
+      ...((!hasFolders && visibleVaultItems.length > 0)
+        ? [el("button", {
+            type: "button",
+            class: "btn btn-sm btn-accent-soft",
+            title: `将当前列表前 ${Math.min(50, visibleVaultItems.length)} 条送入「选题决策」漏斗`,
+            onClick: () => sendVaultListToEditor(visibleVaultItems),
+          }, "🎯 送入选题决策")]
+        : []),
       ...((visibleVaultItems.length > 0 || state.vaultBatchMode)
         ? [el("button", {
             type: "button",
@@ -8460,8 +8549,38 @@ export async function renderViral(root, ctx) {
     );
     vaultSmartBarHost.replaceChildren(vaultDock);
 
-    if (state.vaultFolders && state.vaultFolders.length > 0) {
+    if (hasFolders) {
       vaultFolderBarHost.hidden = false;
+      const folderRightActs = [];
+      if (visibleVaultItems.length > 0) {
+        folderRightActs.push(el("button", {
+          type: "button",
+          class: "btn btn-sm btn-accent-soft",
+          title: state.vaultFolder
+            ? `将专题「${state.vaultFolder}」前 ${Math.min(50, visibleVaultItems.length)} 条送入「选题决策」漏斗`
+            : `将当前列表前 ${Math.min(50, visibleVaultItems.length)} 条送入「选题决策」漏斗`,
+          onClick: () => sendVaultListToEditor(visibleVaultItems),
+        }, state.vaultFolder ? `🎯 送入选题决策 (${Math.min(50, visibleVaultItems.length)})` : "🎯 送入选题决策"));
+      }
+      if (state.vaultFolder && visibleVaultItems.length >= 2) {
+        folderRightActs.push(el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          onClick: () => openVaultSynthesizeModal({
+            items: visibleVaultItems.slice(0, 12),
+            onSendToEditor: (seed) => {
+              state.pendingEditorSeedPrompt = seed;
+              switchTab("editor");
+            },
+            onGoArticle: () => ctx.go("article"),
+            onGoCreate: (theme) => ctx.go("create", { theme }),
+            onReused: async () => {
+              await Promise.all([loadVault(false), loadResurface()]);
+              renderBody();
+            },
+          }),
+        }, `🧪 融合本专题 (${Math.min(12, visibleVaultItems.length)} 条)`));
+      }
       vaultFolderBarHost.replaceChildren(
         el("button", {
           type: "button",
@@ -8479,25 +8598,8 @@ export async function renderViral(root, ctx) {
             await reloadVaultFromStart();
           },
         }, `📁 ${f} ${state.vaultFolderCounts?.[f] || ""}`)),
-        ...(state.vaultFolder && visibleVaultItems.length >= 2
-          ? [el("button", {
-              type: "button",
-              class: "btn btn-sm btn-primary",
-              style: { marginLeft: "auto" },
-              onClick: () => openVaultSynthesizeModal({
-                items: visibleVaultItems.slice(0, 12),
-                onSendToEditor: (seed) => {
-                  state.pendingEditorSeedPrompt = seed;
-                  switchTab("editor");
-                },
-                onGoArticle: () => ctx.go("article"),
-                onGoCreate: (theme) => ctx.go("create", { theme }),
-                onReused: async () => {
-                  await Promise.all([loadVault(false), loadResurface()]);
-                  renderBody();
-                },
-              }),
-            }, `🧪 融合本专题 (${Math.min(12, visibleVaultItems.length)} 条)`)]
+        ...(folderRightActs.length
+          ? [el("div", { class: "row", style: { marginLeft: "auto", gap: "6px", alignItems: "center", flexWrap: "wrap" } }, ...folderRightActs)]
           : [])
       );
     } else {
@@ -10310,7 +10412,7 @@ export async function renderViral(root, ctx) {
             if (angles.length > 0) {
               wsPanel.append(
                 el("div", { class: "vr-ci-angles-box" },
-                  el("div", { class: "vr-ci-head" }, "💡 评论区衍生二创切角（点击送入选题主编）"),
+                  el("div", { class: "vr-ci-head" }, "💡 评论区衍生二创切角（点击送入选题决策）"),
                   el("div", { class: "vr-ci-chips" },
                     ...angles.map((ang) =>
                       el("button", {

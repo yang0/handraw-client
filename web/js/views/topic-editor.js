@@ -1,12 +1,14 @@
-// 选题主编（个人爆款选题 Skill 训练工坊 + 毒舌主编决策台 + 模拟封面 + 4D红绿灯 + 封面试水 PK）(#822)
-import { api, clear, closeModal, confirmModal, copyText, el, localImg, showModal, showStackedModal, toast } from "../api.js";
+// 选题主编（选题拍板决策台 + 模拟封面 + 四维选题体检 + 封面试水 PK）(#822, #922)
+import { api, clear, confirmModal, el, localImg, showStackedModal, toast } from "../api.js";
+import { preflightGeneratePermissions } from "../economy.js";
 import { createHandrawLoaderOverlay } from "../handraw-loader.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { createVaultRecallController } from "../vault-recall.js";
-import { openSampleCurationWorkbench } from "./topic-editor-samples.js";
+import { NEG_REASON_TAGS, POS_REASON_TAGS } from "./topic-editor-samples.js";
 
 const TE_TEXT_MODEL_KEY = "handraw.topicEditor.textModelRef.v1";
 const TE_ACTIVE_EDITOR_KEY = "handraw.topicEditor.activeEditorId.v1";
+const TE_FILTER_QUEUE_KEY = "handraw.topicEditor.filterQueue.v1";
 
 const PLATFORM_OPTIONS = [
   { id: "xiaohongshu", label: "小红书", ratio: "3:4" },
@@ -15,35 +17,35 @@ const PLATFORM_OPTIONS = [
   { id: "douyin", label: "抖音 / 短视频", ratio: "3:4" },
 ];
 
+const TARGET_PLATFORM_SWITCH = [
+  { platform: "xiaohongshu", ratio: "3:4", label: "3:4 小红书" },
+  { platform: "wechat_article", ratio: "2.35:1", label: "2.35:1 公众号" },
+  { platform: "x", ratio: "16:9", label: "16:9 X" },
+  { platform: "douyin", ratio: "3:4", label: "3:4 抖音" },
+];
+
 const RATIO_PREVIEW_OPTIONS = [
   { id: "3:4", label: "3:4 小红书", cls: "ratio-3x4", platform: "xiaohongshu" },
   { id: "2.35:1", label: "2.35:1 公众号", cls: "ratio-235", platform: "wechat_article" },
   { id: "16:9", label: "16:9 X", cls: "ratio-16x9", platform: "x" },
 ];
 
+const EXTRA_PLATFORM_LABELS = {
+  wechat_gallery: "小绿书",
+  wechat_channels: "视频号",
+  bilibili: "B站",
+  x_article: "X 长文",
+  youtube: "YouTube",
+  video_script: "短视频口播",
+  general: "通用写作",
+  other: "其他",
+};
+
 const LIGHT_DEFS = [
-  { key: "visualizable", label: "能不能画出来" },
-  { key: "hook3s", label: "3 秒看不懂" },
-  { key: "saveWorthy", label: "划走后不后悔" },
-  { key: "infoGap", label: "是不是正确废话" },
-];
-
-const POS_REASON_TAGS = [
-  "反常识戳痛点",
-  "一眼能画出画面",
-  "收藏型强干货",
-  "评论区天然有争议",
-  "标题3秒钩子强",
-  "极度贴合我人设",
-];
-
-const NEG_REASON_TAGS = [
-  "太大太空假大空",
-  "太像营销号套路",
-  "全是抽象概念画不出",
-  "正确废话没新意",
-  "和我人设风格不符",
-  "审美疲劳老掉牙",
+  { key: "visualizable", label: "一眼可画" },
+  { key: "hook3s", label: "3 秒钩子" },
+  { key: "saveWorthy", label: "干货收藏欲" },
+  { key: "infoGap", label: "反常识信息差" },
 ];
 
 const REJECT_FEEDBACK_REASONS = [
@@ -52,6 +54,12 @@ const REJECT_FEEDBACK_REASONS = [
   "画出来太乱",
   "和我人设不符",
 ];
+
+const MODE_LABELS = {
+  filter: "筛题",
+  generate: "出题",
+  rewrite: "整容",
+};
 
 function loadSaved(key, fallback = "") {
   try {
@@ -68,14 +76,39 @@ function saveLocal(key, val) {
   } catch {}
 }
 
+function loadSessionQueue() {
+  try {
+    const raw = window.sessionStorage.getItem(TE_FILTER_QUEUE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => x && String(x.title || "").trim()) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSessionQueue(queue) {
+  try {
+    if (Array.isArray(queue) && queue.length) {
+      window.sessionStorage.setItem(TE_FILTER_QUEUE_KEY, JSON.stringify(queue.slice(0, 60)));
+    } else {
+      window.sessionStorage.removeItem(TE_FILTER_QUEUE_KEY);
+    }
+  } catch {}
+}
+
 function platformLabel(id) {
-  const hit = PLATFORM_OPTIONS.find((p) => p.id === id);
-  return hit ? hit.label : (id || "小红书");
+  const key = String(id || "").toLowerCase().trim();
+  const hit = PLATFORM_OPTIONS.find((p) => p.id === key);
+  if (hit) return hit.label;
+  if (EXTRA_PLATFORM_LABELS[key]) return EXTRA_PLATFORM_LABELS[key];
+  return id ? String(id) : "小红书";
 }
 
 function defaultRatioForPlatform(platform) {
-  if (platform === "wechat_article") return "2.35:1";
-  if (platform === "x" || platform === "x_article") return "16:9";
+  const p = String(platform || "").toLowerCase().trim();
+  if (p === "wechat_article") return "2.35:1";
+  if (p === "x" || p === "x_article") return "16:9";
   return "3:4";
 }
 
@@ -83,6 +116,36 @@ function ratioClassFor(ratio) {
   if (ratio === "2.35:1") return "ratio-235";
   if (ratio === "16:9") return "ratio-16x9";
   return "ratio-3x4";
+}
+
+function formatBadgeWithIcon(icon, raw, fallback) {
+  const clean = String(raw || "")
+    .trim()
+    .replace(/^(?:(?:[\uD83C-\uD83E][\uDC00-\uDFFF]|[\u2600-\u27BF])\uFE0F?(?:\u200D(?:[\uD83C-\uD83E][\uDC00-\uDFFF]|[\u2600-\u27BF])\uFE0F?)*)+\s*/g, "")
+    .trim();
+  return `${icon} ${clean || fallback}`;
+}
+
+function normalizeOutcome(raw) {
+  const oc = raw?.outcome || raw?.Outcome || {};
+  const rating = String(oc.rating || oc.Rating || raw?.rating || "").toLowerCase().trim();
+  return {
+    runId: String(raw?.runId || raw?.RunID || ""),
+    title: String(raw?.title || raw?.Title || "未命名作品"),
+    rating,
+    patternName: String(oc.patternName || oc.PatternName || ""),
+    likes: Number(oc.likes || oc.Likes || 0) || 0,
+    collects: Number(oc.collects || oc.Collects || 0) || 0,
+    createdAt: String(raw?.createdAt || raw?.CreatedAt || ""),
+  };
+}
+
+function resolveImageModelInfo(models) {
+  const defaultRef = String(models?.defaultModel || "").trim() || "site:gpt-image-2.6";
+  const label = defaultRef.startsWith("site:")
+    ? `网站模型 (${defaultRef.slice(5)})`
+    : defaultRef;
+  return { ref: defaultRef, label };
 }
 
 function createWireframeSVG(layoutKind) {
@@ -104,7 +167,6 @@ function createWireframeSVG(layoutKind) {
 
   const kind = String(layoutKind || "SC").toUpperCase();
   if (kind === "SB") {
-    // 4-panel storyboard sketch
     add("rect", { x: 4, y: 4, width: 25, height: 20, rx: 3 });
     add("rect", { x: 35, y: 4, width: 25, height: 20, rx: 3 });
     add("rect", { x: 4, y: 28, width: 25, height: 20, rx: 3 });
@@ -114,20 +176,85 @@ function createWireframeSVG(layoutKind) {
     add("path", { d: "M10 38 L22 38 M12 34 L20 34" });
     add("path", { d: "M44 35 L50 41 L55 34" });
   } else if (kind === "IG") {
-    // Structured infographic / comparison cards
     add("rect", { x: 4, y: 4, width: 56, height: 10, rx: 2.5 });
     add("rect", { x: 4, y: 18, width: 26, height: 30, rx: 3 });
     add("rect", { x: 34, y: 18, width: 26, height: 30, rx: 3 });
     add("path", { d: "M9 26 L24 26 M9 33 L21 33 M9 40 L25 40" });
     add("path", { d: "M39 26 L54 26 M39 33 L51 33 M39 40 L55 40" });
   } else {
-    // SC visual hero + hand-drawn callout
     add("rect", { x: 4, y: 4, width: 56, height: 44, rx: 4 });
     add("circle", { cx: 22, cy: 23, r: 9 });
     add("path", { d: "M12 40 C15 33 29 33 32 40" });
     add("path", { d: "M37 16 L54 16 M37 23 L51 23 M37 30 L48 30" });
   }
   return svg;
+}
+
+function buildFallbackOutline(pick, targetPages, isComic) {
+  const title = String(pick.coverTitle || "精选选题").trim();
+  const angle = String(pick.angleSummary || pick.hardReason || title).trim();
+  const scene = String(pick.visualScene || "").trim();
+  const comments = Array.isArray(pick.commentSignals) ? pick.commentSignals.filter(Boolean) : [];
+  const firstSignal = comments[0] ? `回应读者高频疑问「${comments[0]}」` : `点破与「${title}」相关的常见误区`;
+
+  const templates = isComic
+    ? [
+        scene ? `${scene}，用具体冲突镜头直接抛出现实痛点` : `主角在真实日常场景中遭遇「${title}」的核心困扰，表情紧绷、道具细节明确`,
+        `展示大家最常踩的错误做法，用夸张对比画面呈现「${firstSignal}」的翻车瞬间`,
+        `转折切入关键解法：围绕「${angle}」呈现可立刻照做的具体动作与前后反差`,
+        `收尾定格主角轻松落地的状态，画面留出清晰记忆点，呼应标题结论`,
+      ]
+    : [
+        scene ? `${scene}；主视觉突出「${title}」的核心反差与情绪钩子` : `封面/开篇直接亮出「${title}」与核心反差结果，3 秒建立阅读动机`,
+        `拆解误区：${firstSignal}，用具体对比说明为什么常规做法行不通`,
+        `给出实操：围绕「${angle}」拆成 2–3 个可直接照搬的具体步骤与场景案例`,
+        `行动清单：提炼成一页可收藏的避坑自检表，并抛出评论区互动问题`,
+      ];
+
+  const out = [];
+  for (let i = 0; i < targetPages; i++) {
+    if (i < templates.length) {
+      out.push(templates[i]);
+    } else {
+      const extraComment = comments[i - templates.length + 1];
+      out.push(
+        extraComment
+          ? `补充案例：围绕读者关心的「${extraComment}」展开对比说明与可复用细节`
+          : `延伸拆解第 ${i + 1} 步：结合「${angle}」补充具体场景、数据或操作前后对比`
+      );
+    }
+  }
+  return out;
+}
+
+function buildArticleDraft(pick) {
+  const spec = pick.recommendedSpec || {};
+  const title = String(pick.coverTitle || "精选选题").trim();
+  const subtitle = String(pick.coverSubtitle || "").trim();
+  const outline = Array.isArray(spec.outline) ? spec.outline.map((s) => String(s || "").trim()).filter(Boolean) : [];
+  const lines = [`# ${title}`];
+  if (subtitle) {
+    lines.push("", `> ${subtitle}`);
+  }
+  lines.push("");
+  if (pick.angleSummary) {
+    lines.push(`**核心切入角度**：${pick.angleSummary}`, "");
+  }
+  if (pick.hardReason) {
+    lines.push(`**选题判断依据**：${pick.hardReason}`, "");
+  }
+  if (Array.isArray(pick.commentSignals) && pick.commentSignals.length) {
+    lines.push(`**读者高频痛点**：${pick.commentSignals.join("；")}`, "");
+  }
+  if (pick.visualScene) {
+    lines.push(`**建议封面与配图画面**：${pick.visualScene}`, "");
+  }
+  const sections = outline.length ? outline : buildFallbackOutline(pick, 4, false);
+  lines.push("## 建议文章结构", "");
+  sections.forEach((sec, idx) => {
+    lines.push(`### ${idx + 1}. ${sec}`, "", "（在此展开具体案例、数据或个人经历……）", "");
+  });
+  return lines.join("\n").trim() + "\n";
 }
 
 function buildPreparedTopic(pick, editor, session, pkEntry, fallbackRatio) {
@@ -137,37 +264,21 @@ function buildPreparedTopic(pick, editor, session, pkEntry, fallbackRatio) {
   const ratio = String(spec.ratio || fallbackRatio || defaultRatioForPlatform(editor?.platform) || "3:4").trim();
   const rawOutline = Array.isArray(spec.outline) ? spec.outline.map((s) => String(s || "").trim()).filter(Boolean) : [];
   const targetPages = Math.max(1, Math.min(9, Number(spec.pageCount || rawOutline.length || (isComic ? 4 : 1))));
+  const effectiveOutline = rawOutline.length > 0 ? rawOutline.slice(0, 9) : buildFallbackOutline(pick, targetPages, isComic);
 
-  const pages = [];
-  if (rawOutline.length > 0) {
-    rawOutline.slice(0, 9).forEach((line, idx) => {
-      const isP1 = idx === 0;
-      pages.push({
-        title: isP1 ? (isComic ? `第 1 格 · ${pick.coverTitle}` : pick.coverTitle) : `第 ${idx + 1} 页`,
-        subject: isP1 && pick.visualScene ? `${pick.visualScene}。${line}` : line,
-        displayCopy: isP1 && !isComic ? [pick.coverTitle, pick.coverSubtitle].filter(Boolean).join("\n") : "",
-        layout: layoutId,
-        ratio,
-      });
-    });
-  } else {
-    pages.push({
-      title: pick.coverTitle || "精选选题",
-      subject: pick.visualScene || pick.angleSummary || pick.coverTitle || "",
-      displayCopy: isComic ? "" : [pick.coverTitle, pick.coverSubtitle].filter(Boolean).join("\n"),
+  const pages = effectiveOutline.map((line, idx) => {
+    const isP1 = idx === 0;
+    const p1Subject = isP1 && pick.visualScene && !line.includes(pick.visualScene)
+      ? `${pick.visualScene}。${line}`
+      : line;
+    return {
+      title: isP1 ? (isComic ? `第 1 格 · ${pick.coverTitle}` : pick.coverTitle) : `第 ${idx + 1} 页`,
+      subject: isP1 ? p1Subject : line,
+      displayCopy: isP1 && !isComic ? [pick.coverTitle, pick.coverSubtitle].filter(Boolean).join("\n") : "",
       layout: layoutId,
       ratio,
-    });
-    for (let i = 1; i < targetPages; i++) {
-      pages.push({
-        title: `第 ${i + 1} 页`,
-        subject: `${pick.coverTitle} — 第 ${i + 1} 幕：延续主视觉与人物设定，围绕「${pick.angleSummary || pick.hardReason || pick.coverTitle}」展开具体场景与细节`,
-        displayCopy: "",
-        layout: layoutId,
-        ratio,
-      });
-    }
-  }
+    };
+  });
 
   return {
     title: pick.coverTitle || "精选选题",
@@ -219,6 +330,7 @@ function formatEditorVersionText(ed) {
 }
 
 export function createTopicEditorController({ ctx, ensureModels, onQueueChanged, onOpenDistill } = {}) {
+  const initialQueue = loadSessionQueue();
   const state = {
     loaded: false,
     loading: false,
@@ -227,30 +339,33 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     activeEditorId: loadSaved(TE_ACTIVE_EDITOR_KEY, ""),
     activeSamples: [],
     sessions: [],
+    outcomes: [],
     currentSession: null,
-    subview: "decide", // decide | workshop
-    wsSampleFilter: "all", // all | pos | neg
-    wsRightTab: "rules", // rules | skill | versions
-    wsCompiling: false,
-    wsBanner: "",
-    mode: "filter", // filter | generate | rewrite
-    modeInitialized: false,
+    mode: initialQueue.length ? "filter" : "filter", // filter | generate | rewrite
+    modeInitialized: initialQueue.length > 0,
+    targetPlatform: "xiaohongshu",
+    targetRatio: "3:4",
     previewRatio: "3:4",
     promptText: "",
-    filterQueue: [], // TopicCandidateInput[]
+    filterQueue: initialQueue,
     filterPasteText: "",
+    filterFoldOpen: null, // null = auto until user toggles
     autoSources: new Set(["radar", "vault", "archive"]),
     useLocalContext: true,
     preferComments: false,
-    localPool: { items: [], counts: { radar: 0, vault: 0, archive: 0, works: 0, withComments: 0 } },
+    localPool: { items: [], counts: { radar: 0, vault: 0, archive: 0, works: 0, articles: 0, withComments: 0 } },
     localPoolLoaded: false,
     bootstrapping: false,
+    activatingTpl: "",
     bootstrapHint: "",
-    bootstrapSources: new Set(["radar", "vault", "works", "archive"]),
+    bootstrapSources: new Set(["radar", "vault", "works", "archive", "article"]),
     deciding: false,
-    fixingKey: "", // `${pickId}:${lightKey}`
+    fixingKey: "",
     pkSelectedIds: new Set(),
     pkRunning: false,
+    openOutlineIds: new Set(),
+    editingPickIds: new Set(),
+    historyOpen: false,
     models: null,
     textModelRef: loadSaved(TE_TEXT_MODEL_KEY, ""),
   };
@@ -261,6 +376,11 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     if (!state.editors.length) return null;
     const hit = state.editors.find((e) => e.id === state.activeEditorId);
     return hit || state.editors[0];
+  }
+
+  function getScrollHost() {
+    if (!mountHost) return null;
+    return mountHost.closest("main") || document.querySelector("main") || document.scrollingElement;
   }
 
   async function loadLocalPool(opts = {}) {
@@ -276,11 +396,10 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
           counts: res.counts,
         };
         state.localPoolLoaded = true;
-        // Auto-select smart filter mode when user has real local data
         if (!state.modeInitialized) {
           state.modeInitialized = true;
           const totalCands = (res.counts.radar || 0) + (res.counts.vault || 0) + (res.counts.archive || 0);
-          state.mode = totalCands > 0 ? "filter" : "generate";
+          state.mode = (totalCands > 0 || state.filterQueue.length > 0) ? "filter" : "generate";
         }
       }
       return res;
@@ -317,26 +436,48 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
 
   function buildLocalDataBadges(counts) {
     const c = counts || state.localPool.counts || {};
-    const list = [
+    return [
       ["radar", "📡 雷达", c.radar || 0],
       ["vault", "🔥 爆款库", c.vault || 0],
       ["archive", "🗂 已购档案", c.archive || 0],
       ["works", "🖼️ 作品", c.works || 0],
+      ["article", "📰 本地文章", c.articles || 0],
     ];
-    return list;
   }
 
   function buildAutoBootstrapCard({ compact = false, onDone = null } = {}) {
     const c = state.localPool.counts || {};
-    const totalData = (c.radar || 0) + (c.vault || 0) + (c.archive || 0) + (c.works || 0);
+    const totalData = (c.radar || 0) + (c.vault || 0) + (c.archive || 0) + (c.works || 0) + (c.articles || 0);
+
+    const syncGoBtn = () => {
+      const hasHint = Boolean(hintIn.value.trim());
+      goBtn.disabled = state.bootstrapping || (totalData === 0 && !hasHint);
+      if (state.bootstrapping) {
+        goBtn.textContent = "⏳ AI 正在通读本地数据…";
+      } else if (totalData > 0) {
+        goBtn.textContent = "✨ AI 读取现有数据一键生成专属主编";
+      } else if (hasHint) {
+        goBtn.textContent = "✨ 按上方方向一键生成专属主编";
+      } else {
+        goBtn.textContent = "✨ 输入一句话方向即可一键生成";
+      }
+    };
+
     const hintIn = el("input", {
       class: "input",
       value: state.bootstrapHint || "",
-      placeholder: "可选：补一句方向（留空也行，AI 会自动从你的数据里归纳赛道与口味）",
-      onInput: () => { state.bootstrapHint = hintIn.value; },
+      placeholder: totalData > 0
+        ? "可选：补一句方向（留空也行，AI 会自动从你的数据里归纳赛道与口味）"
+        : "输入一句话内容方向（如：小红书职场干货手绘图文），即可直接一键建档",
+      onInput: () => {
+        state.bootstrapHint = hintIn.value;
+        syncGoBtn();
+      },
     });
+
+    const badges = buildLocalDataBadges(c);
     const srcChips = el("div", { class: "te-src-chips" },
-      ...buildLocalDataBadges(c).map(([k, lbl, cnt]) => {
+      ...badges.map(([k, lbl, cnt]) => {
         const active = state.bootstrapSources.has(k);
         return el("button", {
           type: "button",
@@ -351,7 +492,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
             if (mountHost && mountHost.isConnected && !compact) render();
             else {
               srcChips.querySelectorAll("button").forEach((b, idx) => {
-                const key = buildLocalDataBadges(c)[idx][0];
+                const key = badges[idx][0];
                 b.classList.toggle("is-active", state.bootstrapSources.has(key));
               });
             }
@@ -359,22 +500,48 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         }, `${lbl} ${cnt}`);
       })
     );
+
     const goBtn = el("button", {
       type: "button",
       class: "btn btn-primary" + (compact ? " btn-sm" : ""),
-      disabled: state.bootstrapping || totalData === 0,
-      onClick: () => void runAutoBootstrap({ hint: hintIn.value, onDone }),
-    }, state.bootstrapping ? "⏳ AI 正在通读本地数据…" : (totalData > 0 ? "✨ AI 读取现有数据一键生成专属主编" : "本地暂无数据（请先用下方模板）"));
+      onClick: async () => {
+        if (state.bootstrapping) return;
+        let modalLoader = null;
+        if (compact) {
+          goBtn.disabled = true;
+          goBtn.textContent = "⏳ AI 正在通读本地数据…";
+          modalLoader = createHandrawLoaderOverlay(bootCard, {
+            title: "AI 正在通读你的本地素材库",
+            subtitle: "自动归纳垂直赛道、挑出首批正反例，并为你生成专属主编规则",
+            sealText: "生",
+            inline: true,
+            compact: true,
+            steps: [
+              { label: "扫描雷达、爆款收藏、文章与近期作品原文", durationMs: 2200 },
+              { label: "提炼高频爆款母题与绝对避雷红线", durationMs: 3600 },
+              { label: "装入首批正反例并生成专属主编规则卡", durationMs: 4200 },
+            ],
+          });
+        }
+        try {
+          await runAutoBootstrap({ hint: hintIn.value, onDone });
+        } finally {
+          modalLoader?.destroy?.();
+          syncGoBtn();
+        }
+      },
+    }, "");
+    syncGoBtn();
 
     const bootCard = el("div", { class: "te-auto-boot-card" + (compact ? " is-compact" : "") },
       el("div", { class: "te-auto-boot-head" },
-        el("strong", null, "✨ 零手填冷启动：让 AI 从你的现有数据里“长出”专属主编"),
+        el("strong", null, "✨ 一键读取本地数据建档：让 AI 从现有素材中归纳你的专属主编"),
         el("span", { class: "te-tpl-tag" }, "推荐")
       ),
       el("p", { class: "te-auto-boot-desc" },
         totalData > 0
-          ? `检测到你本地已有 ${totalData} 条真实数据（自动读取高爆发动态、爆款收藏与近期作品），无需手写人设和母题，一键生成主编人设 + 首批正反例样本 + 本地 SKILL.md。`
-          : "当前本地还没有雷达/爆款/作品数据，可以先启用下方官方开箱模板，或先去爆款库收藏几条后再一键生成。"
+          ? `检测到你本地已有 ${totalData} 条真实数据（自动读取高爆发动态、爆款收藏、本地文章与近期作品），无需手写表单，一键生成主编定位、首批正反例与专属规则卡。`
+          : "当前本地还没有雷达/爆款/文章/作品数据。你可以直接输入一句话内容方向让 AI 一键建档，或先启用下方官方模板。"
       ),
       srcChips,
       el("div", { class: "te-auto-boot-row" }, hintIn, goBtn)
@@ -382,41 +549,41 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     if (state.bootstrapping) {
       createHandrawLoaderOverlay(bootCard, {
         title: "AI 正在通读你的本地素材库",
-        subtitle: "自动归纳垂直赛道、挑出首批正反例，并为你生成专属主编与 SKILL.md",
+        subtitle: "自动归纳垂直赛道、挑出首批正反例，并为你生成专属主编规则",
         sealText: "生",
         inline: true,
         compact: compact,
         steps: [
-          { label: "扫描雷达、爆款收藏与近期作品原文", durationMs: 2200 },
+          { label: "扫描雷达、爆款收藏、文章与近期作品原文", durationMs: 2200 },
           { label: "提炼高频爆款母题与绝对避雷红线", durationMs: 3600 },
-          { label: "装入首批正反例并写入本地 SKILL.md", durationMs: 4200 },
+          { label: "装入首批正反例并生成专属主编规则卡", durationMs: 4200 },
         ],
       });
     }
     return bootCard;
   }
 
-  function openLocalPickerModal({ title = "从现有本地库选择一条素材", single = true, onPickSingle = null, onImportBatch = null } = {}) {
+  function openLocalPickerModal({ title = "从现有本地库选择一条素材", onPickSingle = null } = {}) {
     let curSrc = "all";
     let kw = "";
     let items = [];
+    let latestCounts = state.localPool.counts || {};
     let loading = true;
-    const picked = new Map(); // key -> { item, isPositive }
+    let isComposing = false;
     const listHost = el("div", { class: "te-picker-list" });
     const countLabel = el("span", { class: "muted", style: { fontSize: "12px" } }, "");
-    const importBtn = !single
-      ? el("button", { type: "button", class: "btn btn-primary btn-sm", disabled: true }, "导入所选样本")
-      : null;
 
     let dlg = null;
 
-    const srcLabels = { radar: "📡 雷达", vault: "🔥 爆款库", archive: "🗂 档案", works: "🖼️ 作品" };
-    const itemKey = (it) => `${it.sourceType}:${it.id || it.title}`;
+    const srcLabels = { radar: "📡 雷达", vault: "🔥 爆款库", archive: "🗂 档案", works: "🖼️ 作品", article: "📰 文章" };
 
-    const syncImportBtn = () => {
-      if (!importBtn) return;
-      importBtn.disabled = picked.size === 0;
-      importBtn.textContent = picked.size ? `✓ 批量导入所选 (${picked.size} 条)` : "导入所选样本";
+    const totalInSelectedPool = () => {
+      const c = latestCounts || {};
+      if (curSrc === "all") {
+        return (c.radar || 0) + (c.vault || 0) + (c.archive || 0) + (c.works || 0) + (c.articles || 0);
+      }
+      if (curSrc === "article") return c.articles || 0;
+      return c[curSrc] || 0;
     };
 
     const renderList = () => {
@@ -427,13 +594,13 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       }
       if (!items.length) {
         listHost.append(el("div", { class: "muted", style: { padding: "20px", textAlign: "center" } }, "没有匹配的本地条目"));
+        countLabel.textContent = "共 0 条匹配素材";
         return;
       }
       items.forEach((it) => {
-        const k = itemKey(it);
-        const sel = picked.get(k);
         const badges = [
           el("span", { class: "te-spec-pill" }, srcLabels[it.sourceType] || it.sourceType),
+          it.platform ? el("span", { class: "te-spec-pill" }, platformLabel(it.platform)) : null,
           it.likes > 0 ? el("span", { class: "te-spec-pill" }, `👍 ${it.likes}`) : null,
           it.collects > 0 ? el("span", { class: "te-spec-pill" }, `⭐ ${it.collects}`) : null,
           it.outlier >= 1.8 ? el("span", { class: "te-spec-pill is-hot" }, `🔥 ${it.outlier}×`) : null,
@@ -443,48 +610,30 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
           it.rating === "cold" ? el("span", { class: "te-spec-pill" }, "偏凉") : null,
         ].filter(Boolean);
 
-        const rightCtrls = single
-          ? el("button", {
-              type: "button",
-              class: "btn btn-sm btn-primary",
-              onClick: () => {
-                dlg?._closeSelf?.();
-                onPickSingle?.(it);
-              },
-            }, "选用")
-          : el("div", { class: "row", style: { gap: "4px", flexShrink: 0 } },
-              el("button", {
-                type: "button",
-                class: "btn btn-sm" + (sel?.isPositive === true ? " btn-primary" : ""),
-                onClick: () => {
-                  if (sel?.isPositive === true) picked.delete(k);
-                  else picked.set(k, { item: it, isPositive: true });
-                  syncImportBtn();
-                  renderList();
-                },
-              }, "👍 正例"),
-              el("button", {
-                type: "button",
-                class: "btn btn-sm" + (sel?.isPositive === false ? " btn-danger" : ""),
-                onClick: () => {
-                  if (sel?.isPositive === false) picked.delete(k);
-                  else picked.set(k, { item: it, isPositive: false });
-                  syncImportBtn();
-                  renderList();
-                },
-              }, "👎 反例")
-            );
+        const pickBtn = el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => {
+            dlg?._closeSelf?.();
+            onPickSingle?.(it);
+          },
+        }, "选用");
 
-        listHost.append(el("div", { class: "te-picker-row" + (sel ? " is-picked" : "") },
+        listHost.append(el("div", { class: "te-picker-row" },
           el("div", { class: "col", style: { gap: "3px", minWidth: 0, flex: 1 } },
             el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap", alignItems: "center" } }, ...badges),
             el("strong", { style: { fontSize: "12.5px", lineHeight: "1.35" } }, it.title),
             it.summary ? el("span", { class: "muted", style: { fontSize: "11.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, it.summary) : null
           ),
-          rightCtrls
+          pickBtn
         ));
       });
-      countLabel.textContent = `共 ${items.length} 条可用素材`;
+      const poolTotal = totalInSelectedPool();
+      if (!kw && poolTotal > items.length) {
+        countLabel.textContent = `精选前 ${items.length} 条 · 可搜索全部 ${poolTotal} 条`;
+      } else {
+        countLabel.textContent = `共找到 ${items.length} 条可用素材`;
+      }
     };
 
     const reload = async () => {
@@ -492,20 +641,30 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       renderList();
       const res = await loadLocalPool({ source: curSrc, q: kw, limit: 30 });
       items = Array.isArray(res?.items) ? res.items : [];
+      if (res?.counts) latestCounts = res.counts;
       loading = false;
       renderList();
     };
 
     const searchIn = el("input", { class: "input", placeholder: "搜索标题、作者或关键词…" });
     let tmr = null;
-    searchIn.addEventListener("input", () => {
+    const scheduleSearch = () => {
       kw = searchIn.value.trim();
       clearTimeout(tmr);
-      tmr = setTimeout(() => void reload(), 180);
+      tmr = setTimeout(() => void reload(), 200);
+    };
+    searchIn.addEventListener("compositionstart", () => { isComposing = true; });
+    searchIn.addEventListener("compositionend", () => {
+      isComposing = false;
+      scheduleSearch();
+    });
+    searchIn.addEventListener("input", (e) => {
+      if (isComposing || e.isComposing) return;
+      scheduleSearch();
     });
 
     const tabBar = el("div", { class: "te-mode-tabs" },
-      ...[["all", "全部"], ["radar", "📡 雷达"], ["vault", "🔥 爆款库"], ["archive", "🗂 已购档案"], ["works", "🖼️ 作品"]].map(([k, lbl]) => {
+      ...[["all", "全部"], ["radar", "📡 雷达"], ["vault", "🔥 爆款库"], ["archive", "🗂 已购档案"], ["works", "🖼️ 作品"], ["article", "📰 文章"]].map(([k, lbl]) => {
         const b = el("button", {
           type: "button",
           class: "te-mode-tab" + (curSrc === k ? " is-active" : ""),
@@ -520,32 +679,6 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       })
     );
 
-    if (importBtn) {
-      importBtn.addEventListener("click", async () => {
-        if (!picked.size) return;
-        importBtn.disabled = true;
-        importBtn.textContent = "正在批量导入并提炼基因…";
-        try {
-          const list = Array.from(picked.values()).map(({ item, isPositive }) => ({
-            isPositive,
-            sourceType: item.sourceType || "vault",
-            sourceId: item.id || "",
-            platform: item.platform || "",
-            title: item.title || "",
-            content: item.summary || "",
-            sourceUrl: item.sourceUrl || "",
-            coverPath: item.coverPath || "",
-            coverUrl: item.coverUrl || "",
-            reasonTags: isPositive ? ["本地高潜素材"] : ["反面参考"],
-          }));
-          await onImportBatch?.(list);
-          dlg?._closeSelf?.();
-        } finally {
-          syncImportBtn();
-        }
-      });
-    }
-
     const body = el("div", { class: "col", style: { gap: "10px", minWidth: "min(680px, 90vw)" } },
       el("div", { class: "row", style: { justifyContent: "space-between", gap: "8px", flexWrap: "wrap", alignItems: "center" } },
         tabBar,
@@ -557,8 +690,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
 
     dlg = showStackedModal(title, body, [
       el("button", { type: "button", class: "btn btn-sm", onClick: () => dlg?._closeSelf?.() }, "关闭"),
-      importBtn,
-    ].filter(Boolean));
+    ]);
     void reload();
   }
 
@@ -594,6 +726,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       } else {
         state.activeSamples = [];
         state.sessions = [];
+        state.outcomes = [];
         state.currentSession = null;
       }
     } catch (err) {
@@ -611,12 +744,18 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         const idx = state.editors.findIndex((e) => e.id === res.editor.id);
         if (idx >= 0) state.editors[idx] = res.editor;
         else state.editors.unshift(res.editor);
-        state.previewRatio = defaultRatioForPlatform(res.editor.platform);
+        const defRatio = defaultRatioForPlatform(res.editor.platform);
+        state.targetPlatform = res.editor.platform || "xiaohongshu";
+        state.targetRatio = defRatio;
+        state.previewRatio = defRatio;
       }
       state.activeSamples = Array.isArray(res?.samples) ? res.samples : [];
       state.sessions = Array.isArray(res?.sessions) ? res.sessions : [];
+      state.outcomes = Array.isArray(res?.outcomes) ? res.outcomes : [];
       state.currentSession = state.sessions[0] || null;
       state.pkSelectedIds = new Set();
+      state.editingPickIds = new Set();
+      state.historyOpen = false;
     } catch (err) {
       toast(err?.message || "加载主编详情失败");
     }
@@ -654,6 +793,8 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       added++;
     }
     state.mode = "filter";
+    state.modeInitialized = true;
+    saveSessionQueue(state.filterQueue);
     if (typeof onQueueChanged === "function") onQueueChanged(state.filterQueue.length);
     if (mountHost && mountHost.isConnected) render();
     return added;
@@ -665,6 +806,8 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
 
   // ==================== Modal: 新建 / 模板启用 ====================
   function openCreateEditorModal() {
+    let createDlg = null;
+
     const nameIn = el("input", { class: "input", placeholder: "例如：我的小红书手绘干货主编", maxlength: 40 });
     const nicheIn = el("input", { class: "input", placeholder: "例如：职场效率 / 心理成长 / AI 工具 / 情感生活", maxlength: 60 });
     const audienceIn = el("input", { class: "input", placeholder: "例如：25-35岁想副业提效的打工人", maxlength: 60 });
@@ -695,8 +838,20 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
           el(
             "div",
             { class: "te-tpl-grid" },
-            ...state.templates.map((tpl) =>
-              el(
+            ...state.templates.map((tpl) => {
+              const tplBtn = el(
+                "button",
+                {
+                  type: "button",
+                  class: "btn btn-sm",
+                  onClick: async () => {
+                    const ok = await activateTemplate(tpl.id, tplBtn);
+                    if (ok) createDlg?._closeSelf?.();
+                  },
+                },
+                "选用此模板"
+              );
+              return el(
                 "div",
                 { class: "te-tpl-card", style: { padding: "12px" } },
                 el(
@@ -706,28 +861,53 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
                   el("span", { class: "te-tpl-tag" }, tpl.badge || platformLabel(tpl.platform))
                 ),
                 el("p", { class: "te-tpl-tagline" }, tpl.description),
-                el(
-                  "button",
-                  {
-                    type: "button",
-                    class: "btn btn-sm btn-primary",
-                    onClick: async () => {
-                      await activateTemplate(tpl.id);
-                      closeModal();
-                    },
-                  },
-                  "🚀 启用此模板"
-                )
-              )
-            )
+                tplBtn
+              );
+            })
           )
         )
       : null;
 
+    const createBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: async () => {
+          const name = nameIn.value.trim();
+          if (!name) return toast("请先给这位主编起个名字");
+          createBtn.disabled = true;
+          createBtn.textContent = "创建中…";
+          try {
+            const res = await api("POST", "/api/topic-editors", {
+              name,
+              platform: platSel.value,
+              niche: nicheIn.value.trim(),
+              audience: audienceIn.value.trim(),
+              goal: goalSel.value,
+              tasteProfile: tasteIn.value.trim(),
+            });
+            if (res?.editor) {
+              createDlg?._closeSelf?.();
+              toast(`已创建主编「${res.editor.name}」并同步为专属规则卡`);
+              await refreshEditorsList(res.editor.id);
+              render();
+            }
+          } catch (err) {
+            toast(err?.message || "创建主编失败");
+          } finally {
+            createBtn.disabled = false;
+            createBtn.textContent = "✓ 创建并启用";
+          }
+        },
+      },
+      "✓ 创建并启用"
+    );
+
     const body = el(
       "div",
       { class: "col", style: { gap: "12px", maxHeight: "72vh", overflowY: "auto" } },
-      buildAutoBootstrapCard({ compact: true, onDone: () => closeModal() }),
+      buildAutoBootstrapCard({ compact: true, onDone: () => createDlg?._closeSelf?.() }),
       tplGrid,
       el("details", { class: "te-manual-fold" },
         el("summary", null, "＋ 或展开手动填写定位（仅高级自定义时使用）"),
@@ -745,61 +925,43 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
             el("label", { class: "col", style: { flex: "1 1 200px", gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "垂直赛道"), nicheIn),
             el("label", { class: "col", style: { flex: "1 1 200px", gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "目标受众"), audienceIn)
           ),
-          el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "我的网感与口味偏好"), tasteIn)
+          el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "我的网感与口味偏好"), tasteIn),
+          el("div", { class: "te-manual-foot" }, createBtn)
         )
       )
     );
 
-    const createBtn = el(
-      "button",
-      {
-        type: "button",
-        class: "btn btn-primary",
-        onClick: async () => {
-          const name = nameIn.value.trim();
-          if (!name) return toast("请先给这位主编起个名字");
-          createBtn.disabled = true;
-          try {
-            const res = await api("POST", "/api/topic-editors", {
-              name,
-              platform: platSel.value,
-              niche: nicheIn.value.trim(),
-              audience: audienceIn.value.trim(),
-              goal: goalSel.value,
-              tasteProfile: tasteIn.value.trim(),
-            });
-            if (res?.editor) {
-              closeModal();
-              toast(`已创建主编「${res.editor.name}」并同步为本地 Skill`);
-              await refreshEditorsList(res.editor.id);
-              render();
-            }
-          } catch (err) {
-            toast(err?.message || "创建主编失败");
-          } finally {
-            createBtn.disabled = false;
-          }
-        },
-      },
-      "✓ 创建并启用"
-    );
-
-    showModal("新建 / 选用选题主编", body, [
-      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
-      createBtn,
-    ], { wide: true });
+    createDlg = showStackedModal("新建 / 选用选题主编", body, [
+      el("button", { type: "button", class: "btn", onClick: () => createDlg?._closeSelf?.() }, "关闭"),
+    ], { className: "modal-wide" });
   }
 
-  async function activateTemplate(templateId) {
+  async function activateTemplate(templateId, triggerBtn = null) {
+    if (state.activatingTpl) return false;
+    state.activatingTpl = String(templateId || "");
+    const origText = triggerBtn ? triggerBtn.textContent : "";
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = "启用中…";
+    }
     try {
       const res = await api("POST", "/api/topic-editors", { templateId });
       if (res?.editor) {
-        toast(`已启用「${res.editor.name}」并同步为可复用的本地 SKILL.md`);
+        toast(`已启用「${res.editor.name}」并同步为可复用的专属规则卡`);
         await refreshEditorsList(res.editor.id);
         render();
+        return true;
       }
+      return false;
     } catch (err) {
       toast(err?.message || "启用模板失败");
+      return false;
+    } finally {
+      state.activatingTpl = "";
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = origText;
+      }
     }
   }
 
@@ -809,13 +971,13 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     await loadModels();
 
     if (!state.editors.length) {
-      const ok = await confirmModal(
-        "还没有选题主编",
-        "需要先启用一位官方模板主编（1 秒完成），才能把这条内容喂进样本库。现在启用「小红书手绘干货主编」吗？",
-        { confirmText: "立即启用并喂样本" }
-      );
+      const ok = await confirmModal({
+        title: "还没有选题主编",
+        message: "需要先启用一位官方模板主编（1 秒完成），才能把这条内容喂进样本库。现在启用「小红书避坑测评主编」吗？",
+        confirmText: "立即启用并喂样本",
+      });
       if (!ok) return;
-      await activateTemplate("tpl_xhs_handdraw_guide");
+      await activateTemplate("tpl_xhs_pitfall");
       if (!state.editors.length) return;
     }
 
@@ -960,7 +1122,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
           saveBtn.disabled = true;
           saveBtn.textContent = "正在提炼基因…";
           const loader = createHandrawLoaderOverlay(body, {
-            title: "正在研墨提炼爆款基因",
+            title: "正在提炼爆款基因",
             subtitle: "拆解标题钩子、人性触发点与视觉画面潜力",
             sealText: "炼",
             compact: true,
@@ -1017,600 +1179,6 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     ]);
   }
 
-  function openSampleWorkbench(initialTab = "library", onDoneExtra = null) {
-    const ed = activeEditor();
-    if (!ed) return openCreateEditorModal();
-    openSampleCurationWorkbench({
-      editor: ed,
-      modelRef: state.textModelRef || "",
-      initialTab,
-      onCompleted: async (res) => {
-        if (res?.editor) updateEditorInState(res.editor);
-        await loadActiveEditorDetail(ed.id);
-        state.subview = "workshop";
-        state.wsBanner = `✓ 新录入的样例已存入左侧「品味训练样例库」（当前共 ${state.activeSamples.length} 条）` + (res?.compiled ? "，并已自动升级主编规则！" : "；确认无误后可点右上角「⚡ 蒸馏升级」融进主编规则。");
-        render();
-        if (typeof onDoneExtra === "function") onDoneExtra(res);
-      },
-    });
-  }
-
-  // ==================== Modal: 编辑已录入样例 (#885) ====================
-  function openEditSampleModal(ed, sm) {
-    if (!ed || !sm) return;
-    let isPositive = Boolean(sm.isPositive);
-    const selectedTags = new Set(Array.isArray(sm.reasonTags) ? sm.reasonTags : []);
-    const titleIn = el("input", { class: "input", value: sm.title || "", placeholder: "样例标题", maxlength: 140 });
-    const contentIn = el("textarea", { class: "input", rows: 4, placeholder: "正文摘要、核心钩子或原文片段（可选）" }, sm.content || "");
-    const noteIn = el("input", { class: "input", value: sm.userNote || "", placeholder: "你的直觉备注：为什么喜欢 / 为什么讨厌？（可选）", maxlength: 180 });
-    const reGeneChk = el("input", { type: "checkbox" });
-
-    const tagsHost = el("div", { class: "te-chip-list" });
-    const posBtn = el("button", { type: "button", class: "btn btn-sm" }, "👍 正例（想多做这种）");
-    const negBtn = el("button", { type: "button", class: "btn btn-sm" }, "👎 反例（永久避开）");
-
-    function paintPolar() {
-      posBtn.className = "btn btn-sm" + (isPositive ? " btn-primary" : "");
-      negBtn.className = "btn btn-sm" + (!isPositive ? " btn-danger" : "");
-      clear(tagsHost);
-      const pool = isPositive ? POS_REASON_TAGS : NEG_REASON_TAGS;
-      pool.forEach((tag) => {
-        const active = selectedTags.has(tag);
-        tagsHost.append(el("button", {
-          type: "button",
-          class: "te-quick-chip",
-          style: active ? { background: "#b74227", color: "#fff", borderColor: "#b74227" } : {},
-          onClick: () => {
-            if (selectedTags.has(tag)) selectedTags.delete(tag);
-            else selectedTags.add(tag);
-            paintPolar();
-          },
-        }, tag));
-      });
-    }
-    posBtn.addEventListener("click", () => { isPositive = true; paintPolar(); });
-    negBtn.addEventListener("click", () => { isPositive = false; paintPolar(); });
-    paintPolar();
-
-    let editDlg = null;
-    const saveBtn = el("button", {
-      type: "button",
-      class: "btn btn-primary",
-      onClick: async () => {
-        const nextTitle = titleIn.value.trim();
-        const nextContent = contentIn.value.trim();
-        if (!nextTitle && !nextContent) return toast("标题和正文不能同时为空");
-        saveBtn.disabled = true;
-        saveBtn.textContent = reGeneChk.checked ? "保存并重提基因中…" : "保存中…";
-        try {
-          const res = await api("PATCH", `/api/topic-editors/${encodeURIComponent(ed.id)}/samples/${encodeURIComponent(sm.id)}`, {
-            isPositive,
-            title: nextTitle,
-            content: nextContent,
-            reasonTags: Array.from(selectedTags),
-            userNote: noteIn.value.trim(),
-            reExtractGene: Boolean(reGeneChk.checked),
-            modelRef: state.textModelRef || "",
-          });
-          if (res?.editor) updateEditorInState(res.editor);
-          if (res?.sample) {
-            state.activeSamples = state.activeSamples.map((x) => (x.id === sm.id ? res.sample : x));
-          }
-          editDlg?._closeSelf?.();
-          toast("✓ 已更新样例（点右上角「蒸馏升级」可同步进主编规则）");
-          render();
-        } catch (err) {
-          toast(err?.message || "保存样例修改失败");
-          saveBtn.disabled = false;
-          saveBtn.textContent = "保存修改";
-        }
-      },
-    }, "保存修改");
-
-    const body = el("div", { class: "col", style: { gap: "11px", minWidth: "min(560px, 88vw)" } },
-      el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } }, posBtn, negBtn),
-      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "样例标题"), titleIn),
-      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "正文 / 摘要"), contentIn),
-      el("div", { class: "col", style: { gap: "5px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "直觉标签"), tagsHost),
-      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "直觉备注"), noteIn),
-      el("label", { class: "row", style: { gap: "6px", fontSize: "12.5px", cursor: "pointer" } }, reGeneChk, "✨ 保存时让 AI 重新提炼这张爆款基因卡")
-    );
-
-    editDlg = showStackedModal("✎ 编辑训练样例", body, [
-      el("button", { type: "button", class: "btn", onClick: () => editDlg?._closeSelf?.() }, "取消"),
-      saveBtn,
-    ]);
-  }
-
-  // ==================== Full-Screen Subview: 主编训练与规则工坊 (#885) ====================
-  function openWorkshopModal() {
-    const ed = activeEditor();
-    if (!ed) return openCreateEditorModal();
-    state.subview = "workshop";
-    render();
-  }
-
-  function renderWorkshopSubview(ed) {
-    const draft = {
-      name: ed.name || "",
-      platform: ed.platform || "xiaohongshu",
-      niche: ed.niche || "",
-      audience: ed.audience || "",
-      tasteProfile: ed.tasteProfile || "",
-      antiPatterns: Array.isArray(ed.antiPatterns) ? ed.antiPatterns.slice() : [],
-      customRules: Array.isArray(ed.customRules) ? ed.customRules.slice() : [],
-    };
-
-    const editorSel = el(
-      "select",
-      {
-        class: "input te-editor-select",
-        onChange: async () => {
-          state.activeEditorId = editorSel.value;
-          saveLocal(TE_ACTIVE_EDITOR_KEY, state.activeEditorId);
-          state.wsBanner = "";
-          await loadActiveEditorDetail(state.activeEditorId);
-          render();
-        },
-      },
-      ...state.editors.map((item) =>
-        el("option", { value: item.id, selected: item.id === ed.id }, `${item.name} · ${platformLabel(item.platform)}`)
-      )
-    );
-
-    const compileBtn = el(
-      "button",
-      {
-        type: "button",
-        class: "btn te-upgrade-btn",
-        disabled: state.wsCompiling,
-        onClick: async () => {
-          state.wsCompiling = true;
-          render();
-          const loaderHost = mountHost || document.body;
-          const loader = createHandrawLoaderOverlay(loaderHost, {
-            title: `正在蒸馏升级至 v${(ed.version || 1) + 1}`,
-            subtitle: "融合左侧全部正反例样本、否决记录与实战战绩，重铸专属 SKILL.md",
-            sealText: "炼",
-            steps: [
-              { label: "汇总正反例基因卡与历史实战表现", durationMs: 1800 },
-              { label: "对比提炼爆款母题公式与避雷红线", durationMs: 3600 },
-              { label: "写入新版本快照并同步本地 SKILL.md", durationMs: 3200 },
-            ],
-          });
-          try {
-            const res = await api("POST", `/api/topic-editors/${encodeURIComponent(ed.id)}/compile`, {
-              modelRef: state.textModelRef || "",
-            });
-            if (res?.editor) {
-              updateEditorInState(res.editor);
-              state.wsRightTab = "rules";
-              state.wsBanner = `✨ 已蒸馏升级至 v${res.editor.version}：${res.changelog || res.editor.lastChangelog || "已同步更新本地 SKILL.md"}`;
-              toast(`⚡ 已蒸馏升级至 v${res.editor.version}`);
-            }
-          } catch (err) {
-            toast(err?.message || "蒸馏编译失败");
-          } finally {
-            loader.destroy();
-            state.wsCompiling = false;
-            render();
-          }
-        },
-      },
-      state.wsCompiling ? "正在蒸馏升级…" : `⚡ 蒸馏升级至 v${(ed.version || 1) + 1}`
-    );
-
-    const wsHeader = el("div", { class: "te-ws-full-head" },
-      el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          onClick: () => {
-            state.subview = "decide";
-            state.wsBanner = "";
-            render();
-          },
-        }, "← 返回选题拍板台"),
-        editorSel,
-        el("span", { class: "te-ver-pill", title: `已同步本地 Skill：${ed.skillId || ""}` }, formatEditorVersionText(ed))
-      ),
-      el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-        ed.feedbackSinceCompile > 0
-          ? el("span", { class: "te-sample-pill" }, `有 ${ed.feedbackSinceCompile} 项新变动待蒸馏`)
-          : null,
-        compileBtn
-      )
-    );
-
-    const leftCol = el("div", { class: "te-ws-col" });
-    const rightCol = el("div", { class: "te-ws-col" });
-    const grid = el("div", { class: "te-workshop-grid is-fullscreen" }, leftCol, rightCol);
-
-    // ---- Left Column: Training Samples ----
-    const posCnt = state.activeSamples.filter((s) => s.isPositive).length;
-    const negCnt = state.activeSamples.filter((s) => !s.isPositive).length;
-
-    leftCol.append(
-      el("div", { class: "te-ws-purpose-box" },
-        el("strong", null, `📚 品味训练样例库（共 ${state.activeSamples.length} 条）`),
-        el("p", null, "录入的样例都保存在这里：👍 正例教主编多挑你喜欢的爆款路子，👎 反例教主编永久拉黑讨厌的套路。随时可改可删，改完点右上角「⚡ 蒸馏升级」即可生效。")
-      ),
-      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-        el("div", { class: "row", style: { gap: "6px" } },
-          ...[
-            ["all", `全部 (${state.activeSamples.length})`],
-            ["pos", `👍 正例 (${posCnt})`],
-            ["neg", `👎 反例 (${negCnt})`],
-          ].map(([k, lbl]) => el("button", {
-            type: "button",
-            class: "te-ratio-btn" + (state.wsSampleFilter === k ? " is-active" : ""),
-            onClick: () => { state.wsSampleFilter = k; render(); },
-          }, lbl))
-        ),
-        el("div", { class: "row", style: { gap: "6px" } },
-          el("button", {
-            type: "button",
-            class: "btn btn-sm btn-primary",
-            onClick: () => openSampleWorkbench("library"),
-          }, "＋ 从本地库挑样例"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            onClick: () => openSampleWorkbench("paste"),
-          }, "✍️ 手动粘贴录入")
-        )
-      )
-    );
-
-    const filteredSamples = state.activeSamples.filter((s) => {
-      if (state.wsSampleFilter === "pos") return s.isPositive;
-      if (state.wsSampleFilter === "neg") return !s.isPositive;
-      return true;
-    });
-
-    const sampleListHost = el("div", { class: "te-ws-scroll-list" });
-    if (!filteredSamples.length) {
-      sampleListHost.append(el("div", { class: "te-ws-card", style: { alignItems: "center", textAlign: "center", padding: "28px 16px" } },
-        el("p", { class: "muted", style: { margin: 0, fontSize: "13px", lineHeight: "1.65" } },
-          state.wsSampleFilter === "neg"
-            ? "还没有反例样本。把让你反感的营销号/假大空标题录进来，主编会自动拉黑同类套路。"
-            : "还没有训练样例。点击上方「＋ 从本地库挑样例」，挑 3–5 条喜欢的正例就能蒸馏出专属网感。"
-        )
-      ));
-    } else {
-      filteredSamples.forEach((sm) => {
-        const gene = sm.gene || {};
-        const flipBtn = el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          style: { padding: "2px 7px", fontSize: "11px" },
-          title: sm.isPositive ? "切换为反例样本" : "切换为正例样本",
-          onClick: async () => {
-            flipBtn.disabled = true;
-            try {
-              const res = await api("PATCH", `/api/topic-editors/${encodeURIComponent(ed.id)}/samples/${encodeURIComponent(sm.id)}`, {
-                isPositive: !sm.isPositive,
-              });
-              if (res?.editor) updateEditorInState(res.editor);
-              if (res?.sample) {
-                state.activeSamples = state.activeSamples.map((x) => (x.id === sm.id ? res.sample : x));
-              }
-              toast(res?.sample?.isPositive ? "已改为 👍 正例" : "已改为 👎 反例");
-              render();
-            } catch (err) {
-              toast(err?.message || "切换失败");
-              flipBtn.disabled = false;
-            }
-          },
-        }, sm.isPositive ? "⇄ 改反例" : "⇄ 改正例");
-
-        const editBtn = el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          style: { padding: "2px 7px", fontSize: "11px" },
-          onClick: () => openEditSampleModal(ed, sm),
-        }, "✎ 编辑");
-
-        const delBtn = el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          style: { padding: "2px 7px", fontSize: "11px" },
-          onClick: async () => {
-            try {
-              const res = await api("DELETE", `/api/topic-editors/${encodeURIComponent(ed.id)}/samples/${encodeURIComponent(sm.id)}`);
-              if (res?.editor) updateEditorInState(res.editor);
-              state.activeSamples = state.activeSamples.filter((x) => x.id !== sm.id);
-              render();
-            } catch (err) {
-              toast(err?.message || "删除样本失败");
-            }
-          },
-        }, "删除");
-
-        sampleListHost.append(el("div", { class: "te-sample-item " + (sm.isPositive ? "is-pos" : "is-neg") },
-          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "flex-start", gap: "8px" } },
-            el("strong", { style: { fontSize: "13px", lineHeight: "1.45", flex: 1 } }, (sm.isPositive ? "👍 " : "👎 ") + sm.title),
-            el("div", { class: "row", style: { gap: "4px", flexShrink: 0 } }, flipBtn, editBtn, delBtn)
-          ),
-          sm.content ? el("div", { class: "muted", style: { fontSize: "12px", lineHeight: "1.5" } }, sm.content.slice(0, 140) + (sm.content.length > 140 ? "…" : "")) : null,
-          sm.reasonTags && sm.reasonTags.length
-            ? el("div", { class: "te-chip-list" }, ...sm.reasonTags.map((t) => el("span", { class: "te-spec-pill" }, t)))
-            : null,
-          sm.userNote ? el("div", { class: "muted", style: { fontSize: "12px" } }, `备注：${sm.userNote}`) : null,
-          gene.hookPattern || gene.whyVerdict
-            ? el("div", { style: { fontSize: "11.5px", color: "#4f463e", background: "#f7f2e7", padding: "6px 8px", borderRadius: "8px", lineHeight: "1.45" } },
-                gene.hookPattern ? el("div", null, `🪝 钩子：${gene.hookPattern}`) : null,
-                gene.humanTrigger ? el("div", null, `🧠 心理：${gene.humanTrigger}`) : null,
-                gene.visualFit ? el("div", null, `🎨 画面：${gene.visualFit}`) : null,
-                gene.whyVerdict ? el("div", null, `💡 拆解：${gene.whyVerdict}`) : null
-              )
-            : null,
-          sm.driftWarning ? el("div", { class: "te-drift-banner" }, `⚠️ 赛道漂移提醒：${sm.driftWarning}`) : null
-        ));
-      });
-    }
-    leftCol.append(sampleListHost);
-
-    // ---- Right Column: Rules / SKILL.md / Versions ----
-    function renderRight() {
-      clear(rightCol);
-      const curEd = activeEditor() || ed;
-
-      rightCol.append(el("div", { class: "te-mode-tabs", style: { alignSelf: "flex-start" } },
-        ...[
-          { id: "rules", label: "🎛 白盒规则与母题" },
-          { id: "skill", label: "📄 SKILL.md 全文" },
-          { id: "versions", label: `🕘 历史版本 (${(curEd.versions || []).length + 1})` },
-        ].map((t) => el("button", {
-          type: "button",
-          class: "te-mode-tab" + (state.wsRightTab === t.id ? " is-active" : ""),
-          onClick: () => { state.wsRightTab = t.id; renderRight(); },
-        }, t.label))
-      ));
-
-      const bannerMsg = state.wsBanner || (curEd.lastChangelog ? `最近变更：${curEd.lastChangelog}` : "");
-      if (bannerMsg) {
-        rightCol.append(el("div", {
-          class: "te-drift-banner",
-          style: { background: "#eef7f1", borderColor: "rgba(22,163,74,0.3)", color: "#14532d" },
-        }, bannerMsg));
-      }
-
-      const rightScroll = el("div", { class: "te-ws-scroll-list" });
-      rightCol.append(rightScroll);
-
-      if (state.wsRightTab === "rules") {
-        const tuneIn = el("input", {
-          class: "input",
-          style: { flex: 1 },
-          placeholder: "一句话让 AI 调整主编规则，如：多做实操对比清单、标题更口语、别推纯行业新闻…",
-        });
-        const tuneBtn = el("button", {
-          type: "button",
-          class: "btn btn-sm btn-primary",
-          onClick: async () => {
-            const instruction = tuneIn.value.trim();
-            if (!instruction) return toast("先输入一句你想怎么调整这位主编");
-            tuneBtn.disabled = true;
-            tuneBtn.textContent = "调教中…";
-            try {
-              const res = await api("POST", `/api/topic-editors/${encodeURIComponent(curEd.id)}/ai-tune`, {
-                instruction,
-                modelRef: state.textModelRef || "",
-              });
-              if (res?.editor) {
-                updateEditorInState(res.editor);
-                state.wsBanner = `✨ 已按指令调教升级至 v${res.editor.version}：${res.changelog || res.editor.lastChangelog || ""}`;
-                toast(`✨ 已升级至 v${res.editor.version}`);
-                render();
-              }
-            } catch (err) {
-              toast(err?.message || "AI 调教失败", { type: "error" });
-              tuneBtn.disabled = false;
-              tuneBtn.textContent = "✨ AI 微调规则";
-            }
-          },
-        }, "✨ AI 微调规则");
-        tuneIn.addEventListener("keydown", (e) => {
-          if (e.isComposing || e.keyCode === 229) return;
-          if (e.key === "Enter") { e.preventDefault(); tuneBtn.click(); }
-        });
-
-        const nameIn = el("input", { class: "input", value: draft.name, onInput: () => { draft.name = nameIn.value; } });
-        const nicheIn = el("input", { class: "input", value: draft.niche, onInput: () => { draft.niche = nicheIn.value; } });
-        const tasteIn = el("textarea", { class: "input", rows: 3, onInput: () => { draft.tasteProfile = tasteIn.value; } }, draft.tasteProfile);
-
-        const antiInput = el("input", { class: "input", style: { flex: 1 }, placeholder: "新增一条绝对避雷规则，回车添加…" });
-        const addAnti = () => {
-          const v = antiInput.value.trim();
-          if (!v || draft.antiPatterns.includes(v)) return;
-          draft.antiPatterns.push(v);
-          antiInput.value = "";
-          renderRight();
-        };
-        antiInput.addEventListener("keydown", (e) => {
-          if (e.isComposing || e.keyCode === 229) return;
-          if (e.key === "Enter") { e.preventDefault(); addAnti(); }
-        });
-
-        const ruleInput = el("input", { class: "input", style: { flex: 1 }, placeholder: "新增一条个人硬规则（如：封面主标题不超过 12 字）…" });
-        const addRule = () => {
-          const v = ruleInput.value.trim();
-          if (!v || draft.customRules.includes(v)) return;
-          draft.customRules.push(v);
-          ruleInput.value = "";
-          renderRight();
-        };
-        ruleInput.addEventListener("keydown", (e) => {
-          if (e.isComposing || e.keyCode === 229) return;
-          if (e.key === "Enter") { e.preventDefault(); addRule(); }
-        });
-
-        const saveBtn = el("button", {
-          type: "button",
-          class: "btn btn-primary btn-sm",
-          onClick: async () => {
-            saveBtn.disabled = true;
-            try {
-              const res = await api("PATCH", `/api/topic-editors/${encodeURIComponent(curEd.id)}`, {
-                name: draft.name.trim() || curEd.name,
-                niche: draft.niche.trim(),
-                tasteProfile: draft.tasteProfile.trim(),
-                antiPatterns: draft.antiPatterns,
-                customRules: draft.customRules,
-              });
-              if (res?.editor) {
-                updateEditorInState(res.editor);
-                toast("✓ 已保存白盒规则并同步 SKILL.md");
-                render();
-              }
-            } catch (err) {
-              toast(err?.message || "保存规则失败");
-            } finally {
-              saveBtn.disabled = false;
-            }
-          },
-        }, "💾 保存白盒修改");
-
-        const delEditorBtn = el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          style: { color: "#b91c1c" },
-          onClick: async () => {
-            const ok = await confirmModal("删除这位选题主编？", `将删除「${curEd.name}」及其全部样本、会话记录与对应本地 SKILL.md，此操作不可恢复。`, { danger: true, confirmText: "确认删除" });
-            if (!ok) return;
-            try {
-              await api("DELETE", `/api/topic-editors/${encodeURIComponent(curEd.id)}`);
-              state.subview = "decide";
-              toast("已删除主编");
-              await refreshEditorsList();
-              render();
-            } catch (err) {
-              toast(err?.message || "删除失败");
-            }
-          },
-        }, "🗑 删除此主编");
-
-        rightScroll.append(
-          el("div", { class: "te-ws-card te-ai-tune-card" },
-            el("strong", { style: { fontSize: "12.5px" } }, "💬 一句话让 AI 调教这位主编（无需手改下方表单）"),
-            el("div", { class: "row", style: { gap: "6px" } }, tuneIn, tuneBtn)
-          ),
-          el("div", { class: "te-ws-card" },
-            el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
-              el("label", { class: "col", style: { flex: "1 1 200px", gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "主编名称"), nameIn),
-              el("label", { class: "col", style: { flex: "1 1 200px", gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "垂直赛道"), nicheIn)
-            ),
-            el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "muted", style: { fontSize: "11.5px" } }, "品味与网感定位（可直接改写）"), tasteIn)
-          ),
-          el("div", { class: "te-ws-card" },
-            el("strong", { style: { fontSize: "12.5px" } }, `🎯 蒸馏出的爆款母题公式 (${(curEd.patterns || []).length})`),
-            ...(curEd.patterns || []).map((p) => el("div", {
-              style: { padding: "8px 10px", background: "#fff", borderRadius: "8px", border: "1px solid rgba(31,28,24,0.08)", fontSize: "12px", lineHeight: "1.45" },
-            },
-              el("div", { class: "row", style: { justifyContent: "space-between", gap: "6px" } },
-                el("strong", null, p.name),
-                el("span", { class: "te-spec-pill" }, [p.preferredLayout, p.pageRange].filter(Boolean).join(" · ") || "通用版式")
-              ),
-              el("div", { style: { color: "#4f463e", marginTop: "3px" } }, `公式：${p.formula}`),
-              p.bestFor ? el("div", { class: "muted", style: { fontSize: "11.5px" } }, `适用：${p.bestFor}`) : null
-            ))
-          ),
-          el("div", { class: "te-ws-card" },
-            el("strong", { style: { fontSize: "12.5px", color: "#9e321a" } }, `🚫 绝对避雷反模式 (${draft.antiPatterns.length})`),
-            el("div", { class: "te-chip-list" },
-              ...draft.antiPatterns.map((ap, i) => el("span", { class: "te-rule-chip is-anti" },
-                ap,
-                el("button", { type: "button", title: "移除", onClick: () => { draft.antiPatterns.splice(i, 1); renderRight(); } }, "×")
-              ))
-            ),
-            el("div", { class: "row", style: { gap: "6px" } }, antiInput, el("button", { type: "button", class: "btn btn-sm", onClick: addAnti }, "＋ 添加"))
-          ),
-          el("div", { class: "te-ws-card" },
-            el("strong", { style: { fontSize: "12.5px" } }, `📌 个人硬规则 (${draft.customRules.length})`),
-            el("div", { class: "te-chip-list" },
-              ...draft.customRules.map((cr, i) => el("span", { class: "te-rule-chip" },
-                cr,
-                el("button", { type: "button", title: "移除", onClick: () => { draft.customRules.splice(i, 1); renderRight(); } }, "×")
-              ))
-            ),
-            el("div", { class: "row", style: { gap: "6px" } }, ruleInput, el("button", { type: "button", class: "btn btn-sm", onClick: addRule }, "＋ 添加"))
-          ),
-          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", paddingTop: "4px" } }, delEditorBtn, saveBtn)
-        );
-      } else if (state.wsRightTab === "skill") {
-        rightScroll.append(el("div", { class: "te-ws-card" },
-          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
-            el("div", { class: "col", style: { gap: "2px" } },
-              el("strong", { style: { fontSize: "13px" } }, `Skill ID: ${curEd.skillId || "(尚未同步)"}`),
-              el("span", { class: "muted", style: { fontSize: "11.5px" } }, "已同步到本机 Skills 目录，画布分镜、文章写作与通用对话助手均可直接挂载。")
-            ),
-            el("button", {
-              type: "button",
-              class: "btn btn-sm",
-              onClick: async () => toast((await copyText(curEd.compiledMd || "")) ? "已复制完整 SKILL.md" : "复制失败"),
-            }, "📋 复制 SKILL.md")
-          ),
-          el("pre", { class: "te-skill-pre is-tall mono" }, curEd.compiledMd || "（暂无内容，请点击右上角「蒸馏升级」生成）")
-        ));
-      } else {
-        // Show CURRENT active version first so the user always sees what is currently live!
-        rightScroll.append(el("div", { class: "te-ws-card", style: { borderColor: "rgba(22,163,74,0.45)", background: "#f4fbf6" } },
-          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
-            el("strong", { style: { color: "#14532d" } }, `🟢 ${formatEditorVersionText(curEd)}（当前正在生效）`),
-            el("span", { class: "muted", style: { fontSize: "11.5px" } },
-              `母题 ${(curEd.patterns || []).length} 条 · 避雷 ${(curEd.antiPatterns || []).length} 条`
-            )
-          ),
-          curEd.tasteProfile ? el("div", { style: { fontSize: "12px", color: "#374151" } }, `当前口味：${curEd.tasteProfile}`) : null,
-          curEd.lastChangelog ? el("div", { class: "muted", style: { fontSize: "11.5px" } }, `说明：${curEd.lastChangelog}`) : null
-        ));
-
-        const versions = Array.isArray(curEd.versions) ? curEd.versions : [];
-        if (!versions.length) {
-          rightScroll.append(el("p", { class: "muted", style: { fontSize: "12.5px" } },
-            "暂无更早的历史快照。每次「蒸馏升级」或「AI 调教」前都会自动备份旧版本，随时可在此一键恢复。"
-          ));
-        } else {
-          versions.forEach((v) => {
-            rightScroll.append(el("div", { class: "te-ws-card" },
-              el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
-                el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
-                  el("strong", null, `历史快照 v${v.version}`),
-                  el("span", { class: "te-spec-pill" }, `母题 ${(v.patterns || []).length} · 避雷 ${(v.antiPatterns || []).length}`),
-                  el("span", { class: "muted", style: { fontSize: "11.5px" } }, fmtShortTime(v.compiledAt))
-                ),
-                el("button", {
-                  type: "button",
-                  class: "btn btn-sm btn-primary",
-                  onClick: async () => {
-                    try {
-                      const res = await api("POST", `/api/topic-editors/${encodeURIComponent(curEd.id)}/rollback`, { version: v.version });
-                      if (res?.editor) {
-                        updateEditorInState(res.editor);
-                        state.wsRightTab = "rules";
-                        state.wsBanner = `✓ 已切换使用 v${res.editor.version}（共 ${Math.max(1, (res.editor.versions || []).length)} 个版本，未新增版本，随时可切回其他版本）`;
-                        toast(`✓ 已切换使用 v${res.editor.version}`);
-                        render();
-                      }
-                    } catch (err) {
-                      toast(err?.message || "切换历史版本失败");
-                    }
-                  },
-                }, `启用 v${v.version}`)
-              ),
-              v.tasteProfile ? el("div", { style: { fontSize: "12px", color: "#4f463e" } }, `当时口味：${v.tasteProfile}`) : null,
-              v.changelog ? el("div", { class: "muted", style: { fontSize: "11.5px" } }, `快照备注：${v.changelog}`) : null
-            ));
-          });
-        }
-      }
-    }
-
-    renderRight();
-    return el("div", { class: "te-ws-fullscreen-page" }, wsHeader, grid);
-  }
-
   // ==================== Actions: Decide / FixLight / Feedback / Cover PK ====================
   async function runDecide() {
     const ed = activeEditor();
@@ -1624,7 +1192,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         .filter(Boolean);
       extraLines.forEach((line) => {
         if (!candidates.some((c) => c.title === line)) {
-          candidates.push({ title: line, platform: ed.platform });
+          candidates.push({ title: line, platform: state.targetPlatform || ed.platform });
         }
       });
       const c = state.localPool.counts || {};
@@ -1639,7 +1207,6 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     state.deciding = true;
     render();
     try {
-      const ratioOpt = RATIO_PREVIEW_OPTIONS.find((r) => r.id === state.previewRatio);
       const res = await api("POST", `/api/topic-editors/${encodeURIComponent(ed.id)}/decide`, {
         mode: state.mode,
         prompt: state.promptText.trim(),
@@ -1647,15 +1214,18 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         autoSources: state.mode === "filter" ? Array.from(state.autoSources) : undefined,
         useLocalContext: state.mode === "generate" ? state.useLocalContext : undefined,
         preferComments: state.preferComments,
-        platform: ratioOpt?.platform || ed.platform,
+        platform: state.targetPlatform || ed.platform,
         modelRef: state.textModelRef || "",
       });
       if (res?.editor) updateEditorInState(res.editor);
       if (res?.session) {
         state.currentSession = res.session;
         state.sessions = [res.session, ...state.sessions.filter((s) => s.id !== res.session.id)].slice(0, 20);
+        state.previewRatio = state.targetRatio || defaultRatioForPlatform(state.targetPlatform || ed.platform);
         state.pkSelectedIds = new Set();
-        toast("毒舌主编已完成筛选与 4D 红绿灯体检");
+        state.editingPickIds = new Set();
+        state.historyOpen = false;
+        toast("主编已完成筛选与四维选题体检");
       }
     } catch (err) {
       toast(err?.message || "主编决策失败");
@@ -1685,9 +1255,9 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         const idx = state.sessions.findIndex((s) => s.id === res.session.id);
         if (idx >= 0) state.sessions[idx] = res.session;
       }
-      toast(res?.changeSummary ? `✨ 已改绿：${res.changeSummary}` : "✨ 已针对该风险灯完成一键改绿");
+      toast(res?.changeSummary ? `✨ 已优化达标：${res.changeSummary}` : "✨ 已针对该风险项完成一键优化");
     } catch (err) {
-      toast(err?.message || "一键改绿失败");
+      toast(err?.message || "一键优化失败");
     } finally {
       state.fixingKey = "";
       render();
@@ -1730,38 +1300,54 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       el("div", { style: { fontSize: "13px", fontWeight: 600 } }, `告诉主编为什么对「${pick.coverTitle}」没感觉：`),
       chipHost,
       customIn,
-      el("p", { class: "muted", style: { margin: 0, fontSize: "12px" } }, "这条否决会立刻写入本地 2-gram 降权记忆，下次同类选题自动靠边站。")
+      el("p", { class: "muted", style: { margin: 0, fontSize: "12px" } }, "这条否决会立刻写入你的避雷偏好记忆，下次同类选题自动靠边站。")
     );
 
-    showModal("👎 否决并教会主编", body, [
-      el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
-      el(
-        "button",
-        {
-          type: "button",
-          class: "btn btn-primary",
-          onClick: async () => {
-            const reason = [chosenReason, customIn.value.trim()].filter(Boolean).join(" · ");
-            try {
-              const res = await api("POST", `/api/topic-editors/${encodeURIComponent(ed.id)}/feedback`, {
-                sessionId: sess.id,
-                pickId: pick.id,
-                action: "reject",
-                title: pick.coverTitle,
-                reason,
-              });
-              closeModal();
-              if (res?.editor) updateEditorInState(res.editor);
-              if (res?.session) state.currentSession = res.session;
-              toast("已记入避雷降权库，主编越来越懂你");
-              render();
-            } catch (err) {
-              toast(err?.message || "提交反馈失败");
+    let rejectDlg = null;
+    const submitBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "btn btn-primary",
+        onClick: async () => {
+          const reason = [chosenReason, customIn.value.trim()].filter(Boolean).join(" · ");
+          submitBtn.disabled = true;
+          submitBtn.textContent = "提交中…";
+          try {
+            const res = await api("POST", `/api/topic-editors/${encodeURIComponent(ed.id)}/feedback`, {
+              sessionId: sess.id,
+              pickId: pick.id,
+              action: "reject",
+              title: pick.coverTitle,
+              reason,
+            });
+            rejectDlg?._closeSelf?.();
+            if (res?.editor) updateEditorInState(res.editor);
+            if (res?.session) {
+              state.currentSession = res.session;
+              const idx = state.sessions.findIndex((s) => s.id === res.session.id);
+              if (idx >= 0) state.sessions[idx] = res.session;
             }
-          },
+            // Optimistically ensure the rejected pick is marked even if backend response omitted session merge
+            const activePicks = allSessionPicks(state.currentSession);
+            const matched = activePicks.find((x) => x.pick.id === pick.id)?.pick;
+            if (matched) matched.feedback = "rejected";
+            pick.feedback = "rejected";
+            toast("已记入避雷偏好库，主编越来越懂你");
+            render();
+          } catch (err) {
+            toast(err?.message || "提交反馈失败");
+            submitBtn.disabled = false;
+            submitBtn.textContent = "确认否决";
+          }
         },
-        "确认否决"
-      ),
+      },
+      "确认否决"
+    );
+
+    rejectDlg = showStackedModal("👎 否决并教会主编", body, [
+      el("button", { type: "button", class: "btn", onClick: () => rejectDlg?._closeSelf?.() }, "取消"),
+      submitBtn,
     ]);
   }
 
@@ -1778,7 +1364,9 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
   async function pollRunFirstDoneImage(runId, timeoutMs = 120000) {
     const started = Date.now();
     while (Date.now() - started < timeoutMs) {
+      if (!mountHost || !mountHost.isConnected) return null;
       await new Promise((r) => setTimeout(r, 2000));
+      if (!mountHost || !mountHost.isConnected) return null;
       try {
         const res = await api("GET", `/api/works/${encodeURIComponent(runId)}`);
         const run = res?.run || res;
@@ -1807,93 +1395,122 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       .slice(0, 2);
     if (!picks.length) return toast("请先在卡片右上角勾选 1–2 个选题参与封面试水");
 
+    await loadModels();
+    const imgModel = resolveImageModelInfo(state.models);
+    const previewItems = picks.map((pick) => {
+      const spec = pick.recommendedSpec || {};
+      return {
+        style: spec.style || "FA-002",
+        layout: spec.layout || "",
+      };
+    });
+
+    if (preflightGeneratePermissions({
+      modelRef: imgModel.ref,
+      items: previewItems,
+      styles: [],
+      layouts: [],
+      actionLabel: `生成 ${picks.length} 张 1K 试水封面`,
+      onUnlocked: () => void runCoverPK(),
+    })) {
+      return;
+    }
+
     state.pkRunning = true;
     render();
     let okCount = 0;
+    const errors = [];
+
     try {
-      for (const pick of picks) {
-        const spec = pick.recommendedSpec || {};
-        const ratio = spec.ratio || state.previewRatio || defaultRatioForPlatform(ed.platform);
-        const layoutId = spec.layout || "";
-        const isComic = /^SB-/i.test(layoutId) || String(spec.layoutKind || "").toUpperCase() === "SB";
-        const themeText = pick.visualScene
-          ? `${pick.coverTitle}。画面：${pick.visualScene}`
-          : pick.coverTitle;
-        const res = await api("POST", "/api/generate", {
-          mode: "single",
-          title: `封面试水 · ${pick.coverTitle}`.slice(0, 28),
-          originalRequest: themeText,
-          resolution: "1k",
-          confirmed: true,
-          items: [
-            {
-              theme: themeText,
-              style: spec.style || "FA-002",
-              layout: layoutId,
-              ratio,
-              text: isComic ? "" : [pick.coverTitle, pick.coverSubtitle].filter(Boolean).join("\n"),
-              mode: "graphic-text",
-            },
-          ],
-          recipe: {
-            styleIds: [spec.style || "FA-002"],
-            layoutId,
-            ratio,
-            mode: "graphic-text",
+      toast(`🎨 已并行提交 ${picks.length} 张 1K 封面试水（${imgModel.label}），等待显影…`);
+      await Promise.all(picks.map(async (pick) => {
+        try {
+          const spec = pick.recommendedSpec || {};
+          const ratio = spec.ratio || state.previewRatio || defaultRatioForPlatform(ed.platform);
+          const layoutId = spec.layout || "";
+          const isComic = /^SB-/i.test(layoutId) || String(spec.layoutKind || "").toUpperCase() === "SB";
+          const themeText = pick.visualScene
+            ? `${pick.coverTitle}。画面：${pick.visualScene}`
+            : pick.coverTitle;
+          const res = await api("POST", "/api/generate", {
+            mode: "single",
+            title: `封面试水 · ${pick.coverTitle}`.slice(0, 28),
+            originalRequest: themeText,
             resolution: "1k",
-          },
-          topicMeta: {
-            editorId: ed.id,
-            editorName: ed.name,
-            editorVersion: ed.version || 1,
-            sessionId: sess.id,
-            pickId: pick.id,
-            patternName: pick.matchedPattern || "",
-            isCoverPK: true,
-          },
-        });
-        const runId = res?.run?.id || "";
-        if (!runId) continue;
-        toast(`🎨 已提交「${pick.coverTitle}」1K 封面试水，等待显影…`);
-        const imgRes = await pollRunFirstDoneImage(runId);
-        const patchRes = await api(
-          "PATCH",
-          `/api/topic-editors/${encodeURIComponent(ed.id)}/sessions/${encodeURIComponent(sess.id)}`,
-          {
-            pkEntry: {
-              pickId: pick.id,
-              runId,
-              imagePath: imgRes.path,
-              thumbPath: imgRes.thumb,
-              style: spec.style || "FA-002",
-              layout: layoutId,
+            confirmed: true,
+            items: [
+              {
+                theme: themeText,
+                style: spec.style || "FA-002",
+                layout: layoutId,
+                ratio,
+                text: isComic ? "" : [pick.coverTitle, pick.coverSubtitle].filter(Boolean).join("\n"),
+                mode: "graphic-text",
+              },
+            ],
+            recipe: {
+              styleIds: [spec.style || "FA-002"],
+              layoutId,
               ratio,
+              mode: "graphic-text",
+              resolution: "1k",
             },
+            topicMeta: {
+              editorId: ed.id,
+              editorName: ed.name,
+              editorVersion: ed.version || 1,
+              sessionId: sess.id,
+              pickId: pick.id,
+              patternName: pick.matchedPattern || "",
+              isCoverPK: true,
+            },
+          });
+          const runId = res?.run?.id || "";
+          if (!runId) return;
+          const imgRes = await pollRunFirstDoneImage(runId);
+          if (!imgRes) return; // unmounted while polling
+          const patchRes = await api(
+            "PATCH",
+            `/api/topic-editors/${encodeURIComponent(ed.id)}/sessions/${encodeURIComponent(sess.id)}`,
+            {
+              pkEntry: {
+                pickId: pick.id,
+                runId,
+                imagePath: imgRes.path,
+                thumbPath: imgRes.thumb,
+                style: spec.style || "FA-002",
+                layout: layoutId,
+                ratio,
+              },
+            }
+          );
+          if (patchRes?.session) {
+            state.currentSession = patchRes.session;
+            const idx = state.sessions.findIndex((s) => s.id === patchRes.session.id);
+            if (idx >= 0) state.sessions[idx] = patchRes.session;
           }
-        );
-        if (patchRes?.session) {
-          state.currentSession = patchRes.session;
-          const idx = state.sessions.findIndex((s) => s.id === patchRes.session.id);
-          if (idx >= 0) state.sessions[idx] = patchRes.session;
+          okCount++;
+          if (mountHost && mountHost.isConnected) render();
+        } catch (err) {
+          errors.push(err?.message || `「${pick.coverTitle}」生成失败`);
         }
-        okCount++;
-        render();
+      }));
+
+      if (okCount > 0 && mountHost && mountHost.isConnected) {
+        toast(`✨ 已完成 ${okCount} 张手绘封面试水，选最顺眼的一张展开整套图文吧`);
+      } else if (errors.length && mountHost && mountHost.isConnected) {
+        toast(errors[0], { type: "error" });
       }
-      if (okCount > 0) toast(`✨ 已完成 ${okCount} 张手绘封面试水，选最顺眼的一张展开整套图文吧`);
-    } catch (err) {
-      toast(err?.message || "封面试水执行中断");
     } finally {
       state.pkRunning = false;
-      render();
+      if (mountHost && mountHost.isConnected) render();
     }
   }
 
-  function handoffToCreate(pick, pkEntry = null) {
+  function fireAcceptFeedback(pick) {
     const ed = activeEditor();
     const sess = state.currentSession;
-    if (!pick) return;
-    if (ed && sess) {
-      // Fire-and-forget accept feedback
+    if (ed && sess && pick) {
       api("POST", `/api/topic-editors/${encodeURIComponent(ed.id)}/feedback`, {
         sessionId: sess.id,
         pickId: pick.id,
@@ -1901,18 +1518,87 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         title: pick.coverTitle,
       }).catch(() => {});
     }
+  }
+
+  function handoffToCreate(pick, pkEntry = null) {
+    const ed = activeEditor();
+    const sess = state.currentSession;
+    if (!pick) return;
+    fireAcceptFeedback(pick);
     const preparedTopic = buildPreparedTopic(pick, ed, sess, pkEntry, state.previewRatio);
     ctx?.go?.("create", { preparedTopic });
   }
 
+  function handoffToArticle(pick) {
+    const ed = activeEditor();
+    if (!pick) return;
+    fireAcceptFeedback(pick);
+    ctx?.go?.("article", {
+      mode: "notes",
+      draftTitle: pick.coverTitle || "精选选题草稿",
+      draftContent: buildArticleDraft(pick),
+      activateDistillSkill: ed?.skillId ? { skillId: ed.skillId, role: "topic-editor", name: ed.name } : undefined,
+      openAiAssistant: true,
+    });
+  }
+
+  function handoffToCanvas(pick, pkEntry = null) {
+    const ed = activeEditor();
+    const sess = state.currentSession;
+    if (!pick) return;
+    fireAcceptFeedback(pick);
+    const preparedTopic = buildPreparedTopic(pick, ed, sess, pkEntry, state.previewRatio);
+    ctx?.go?.("canvas", { fromTopicEditor: preparedTopic });
+  }
+
   // ==================== Renderers ====================
-  function renderSimulatedCover(pick) {
+  function renderOutcomesStrip() {
+    const list = (Array.isArray(state.outcomes) ? state.outcomes : []).map(normalizeOutcome).filter((o) => o.rating);
+    if (!list.length) return null;
+    const hot = list.filter((o) => o.rating === "hot").length;
+    const normal = list.filter((o) => o.rating === "normal").length;
+    const cold = list.filter((o) => o.rating === "cold").length;
+    const winRate = Math.round(((hot + normal) / list.length) * 100);
+    const ratingIcon = { hot: "🔥", normal: "👍", cold: "❄️" };
+
+    return el(
+      "div",
+      { class: "te-outcomes-strip" },
+      el("span", { class: "te-outcome-stat" }, `📊 实战战绩（${list.length} 篇）· 达标率 ${winRate}%`),
+      el("span", null, `🔥 ${hot} 小爆 · 👍 ${normal} 正常 · ❄️ ${cold} 偏凉`),
+      el(
+        "div",
+        { class: "te-outcome-pills" },
+        ...list.slice(0, 3).map((oc) =>
+          el("span", { class: "te-outcome-pill", title: `${oc.title}${oc.patternName ? ` · 母题：${oc.patternName}` : ""}` },
+            `${ratingIcon[oc.rating] || "•"} ${oc.title}`
+          )
+        )
+      )
+    );
+  }
+
+  function renderSimulatedCover(pick, { isEditing = false, onToggleEdit = null } = {}) {
     const spec = pick.recommendedSpec || {};
     const ratioCls = ratioClassFor(state.previewRatio);
     const kind = String(spec.layoutKind || (/^IG-/i.test(spec.layout || "") ? "IG" : /^SB-/i.test(spec.layout || "") ? "SB" : "SC")).toUpperCase();
     const pageCnt = Number(spec.pageCount || (Array.isArray(spec.outline) ? spec.outline.length : 1) || 1);
 
-    return el(
+    const titleEl = el("h4", { class: "te-sim-cover-title" }, pick.coverTitle || "未命名选题");
+    const subEl = el("p", {
+      class: "te-sim-cover-sub",
+      style: pick.coverSubtitle ? {} : { display: "none" },
+    }, pick.coverSubtitle || "");
+    const sceneEl = el("div", { class: "te-sim-scene-text" }, pick.visualScene || pick.angleSummary || "手绘主视觉场景构图占位");
+
+    const editToggleBtn = el("button", {
+      type: "button",
+      class: "te-inline-edit-btn" + (isEditing ? " is-active" : ""),
+      title: "直接微调封面标题、副标题和主视觉画面描述",
+      onClick: () => onToggleEdit?.(),
+    }, isEditing ? "✓ 完成微调" : "✎ 微调文案");
+
+    const wrapEl = el(
       "div",
       { class: "te-sim-cover-wrap" },
       el(
@@ -1927,31 +1613,211 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
             el("span", null, kind === "SB" ? "🎬 故事首格草图" : kind === "IG" ? "📊 信息图结构草图" : "🖍️ 手绘封面预演"),
             el("span", null, state.previewRatio)
           ),
-          el("h4", { class: "te-sim-cover-title" }, pick.coverTitle || "未命名选题"),
-          pick.coverSubtitle ? el("p", { class: "te-sim-cover-sub" }, pick.coverSubtitle) : null
+          titleEl,
+          subEl
         ),
         el(
           "div",
           { class: "te-sim-sketch" },
           createWireframeSVG(kind),
-          el("div", { class: "te-sim-scene-text" }, pick.visualScene || pick.angleSummary || "手绘主视觉场景构图占位")
-        ),
+          sceneEl
+        )
+      ),
+      el(
+        "div",
+        { class: "te-sim-cover-foot" },
         el(
           "div",
-          { class: "te-sim-cover-foot" },
+          { class: "te-sim-spec-pills" },
           spec.layout ? el("span", { class: "te-spec-pill" }, `图型 ${spec.layout}`) : null,
           spec.style ? el("span", { class: "te-spec-pill" }, `画风 ${spec.style}`) : null,
           el("span", { class: "te-spec-pill" }, `${pageCnt} 页`)
-        )
+        ),
+        editToggleBtn
       )
     );
+
+    return { wrapEl, titleEl, subEl, sceneEl, editToggleBtn };
   }
 
   function renderPickCard(pick, isPrimary) {
+    const ed = activeEditor();
     const sess = state.currentSession;
     const pkSelected = state.pkSelectedIds.has(pick.id);
     const pkHit = (sess?.pkEntries || []).find((p) => p.pickId === pick.id && p.imagePath);
     const lights = pick.lights || {};
+    const spec = pick.recommendedSpec || {};
+    const outline = Array.isArray(spec.outline) ? spec.outline.map((s) => String(s || "").trim()).filter(Boolean) : [];
+    const isEditing = state.editingPickIds.has(pick.id);
+
+    const inlineEditHost = el("div", {
+      class: "te-inline-edit-box",
+      style: isEditing ? {} : { display: "none" },
+    });
+
+    const sim = renderSimulatedCover(pick, {
+      isEditing,
+      onToggleEdit: () => {
+        const nowOpen = !state.editingPickIds.has(pick.id);
+        if (nowOpen) state.editingPickIds.add(pick.id);
+        else state.editingPickIds.delete(pick.id);
+        inlineEditHost.style.display = nowOpen ? "" : "none";
+        sim.editToggleBtn.classList.toggle("is-active", nowOpen);
+        sim.editToggleBtn.textContent = nowOpen ? "✓ 完成微调" : "✎ 微调文案";
+      },
+    });
+
+    const editTitleIn = el("input", {
+      class: "input",
+      value: pick.coverTitle || "",
+      maxlength: 80,
+      placeholder: "封面主标题",
+      onInput: () => {
+        pick.coverTitle = editTitleIn.value;
+        sim.titleEl.textContent = pick.coverTitle.trim() || "未命名选题";
+      },
+    });
+    const editSubIn = el("input", {
+      class: "input",
+      value: pick.coverSubtitle || "",
+      maxlength: 120,
+      placeholder: "封面副标题（可选）",
+      onInput: () => {
+        pick.coverSubtitle = editSubIn.value;
+        sim.subEl.textContent = pick.coverSubtitle;
+        sim.subEl.style.display = pick.coverSubtitle.trim() ? "" : "none";
+      },
+    });
+    const editSceneIn = el("textarea", {
+      class: "input",
+      rows: 2,
+      placeholder: "主视觉画面描述（越具体越容易画准）",
+      onInput: () => {
+        pick.visualScene = editSceneIn.value;
+        sim.sceneEl.textContent = pick.visualScene.trim() || pick.angleSummary || "手绘主视觉场景构图占位";
+      },
+    }, pick.visualScene || "");
+
+    inlineEditHost.append(
+      el("label", null, "封面主标题", editTitleIn),
+      el("label", null, "封面副标题", editSubIn),
+      el("label", null, "主视觉画面", editSceneIn)
+    );
+
+    let outlineEl = null;
+    if (outline.length) {
+      outlineEl = el(
+        "details",
+        { class: "te-pick-outline", open: state.openOutlineIds.has(pick.id) },
+        el("summary", null, `📑 P1–P${outline.length} 分镜大纲（展开预览）`),
+        el(
+          "div",
+          { class: "te-pick-outline-list" },
+          ...outline.map((line, i) =>
+            el("div", { class: "te-pick-outline-item" },
+              el("span", { class: "te-pick-outline-idx" }, `P${i + 1}`),
+              el("span", null, line)
+            )
+          )
+        )
+      );
+      outlineEl.addEventListener("toggle", () => {
+        if (outlineEl.open) state.openOutlineIds.add(pick.id);
+        else state.openOutlineIds.delete(pick.id);
+      });
+    }
+
+    const effPlatform = String(sess?.platform || state.targetPlatform || ed?.platform || "xiaohongshu").toLowerCase();
+    const isLongform = effPlatform === "wechat_article" || effPlatform === "x" || effPlatform === "x_article";
+
+    const rejectBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "btn btn-sm",
+        title: "否决这条选题并告诉主编你的雷区",
+        onClick: () => openRejectFeedbackModal(pick),
+      },
+      pick.feedback === "rejected" ? "已否决" : "👎 没感觉"
+    );
+
+    const actionsEl = isLongform
+      ? el(
+          "div",
+          { class: "te-pick-actions" },
+          el(
+            "div",
+            { class: "te-pick-actions-primary" },
+            el(
+              "button",
+              {
+                type: "button",
+                class: "btn btn-sm " + (isPrimary ? "btn-primary" : ""),
+                style: { flex: 1 },
+                onClick: () => handoffToArticle(pick),
+              },
+              "📝 送入文章工作台"
+            ),
+            rejectBtn
+          ),
+          el(
+            "div",
+            { class: "te-pick-actions-secondary" },
+            el(
+              "button",
+              {
+                type: "button",
+                class: "btn btn-sm",
+                style: { flex: 1 },
+                onClick: () => handoffToCreate(pick, pkHit || null),
+              },
+              "🚀 先生封面图"
+            )
+          )
+        )
+      : el(
+          "div",
+          { class: "te-pick-actions" },
+          el(
+            "div",
+            { class: "te-pick-actions-primary" },
+            el(
+              "button",
+              {
+                type: "button",
+                class: "btn btn-sm " + (isPrimary ? "btn-primary" : ""),
+                style: { flex: 1 },
+                onClick: () => handoffToCreate(pick, pkHit || null),
+              },
+              pkHit ? "🚀 用试水封面展开整套" : "🚀 送入生图工作台"
+            ),
+            rejectBtn
+          ),
+          el(
+            "div",
+            { class: "te-pick-actions-secondary" },
+            el(
+              "button",
+              {
+                type: "button",
+                class: "btn btn-sm",
+                style: { flex: 1 },
+                onClick: () => handoffToCanvas(pick, pkHit || null),
+              },
+              "🧩 送画布"
+            ),
+            el(
+              "button",
+              {
+                type: "button",
+                class: "btn btn-sm",
+                style: { flex: 1 },
+                onClick: () => handoffToArticle(pick),
+              },
+              "📝 转文章"
+            )
+          )
+        );
 
     const card = el(
       "div",
@@ -1965,7 +1831,9 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         el(
           "span",
           { class: "te-role-badge " + (isPrimary ? "is-primary" : "is-alt") },
-          isPrimary ? `🏆 ${pick.goalBadge || "今日唯一主推"}` : `🎯 ${pick.goalBadge || "差异化备选"}`
+          isPrimary
+            ? formatBadgeWithIcon("🏆", pick.goalBadge, "今日唯一主推")
+            : formatBadgeWithIcon("🎯", pick.goalBadge, "差异化备选")
         ),
         el(
           "button",
@@ -1989,7 +1857,8 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
           pkSelected ? "✓ 已选封面试水" : "🎨 选入试水 PK"
         )
       ),
-      renderSimulatedCover(pick),
+      sim.wrapEl,
+      inlineEditHost,
       el(
         "div",
         { class: "te-verdict-box" },
@@ -2005,6 +1874,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
             )
           : null
       ),
+      outlineEl,
       el(
         "div",
         { class: "te-lights-box" },
@@ -2034,38 +1904,126 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
                     disabled: Boolean(state.fixingKey),
                     onClick: () => runFixLight(pick, ld.key),
                   },
-                  isFixing ? "改绿中…" : "✨ 一键改绿"
+                  isFixing ? "优化中…" : "✨ 一键改绿"
                 )
               : null
           );
         })
       ),
-      el(
-        "div",
-        { class: "te-pick-actions" },
-        el(
-          "button",
-          {
-            type: "button",
-            class: "btn btn-sm " + (isPrimary ? "btn-primary" : ""),
-            style: { flex: 1 },
-            onClick: () => handoffToCreate(pick, pkHit || null),
-          },
-          pkHit ? "🚀 用试水封面展开整套" : "🚀 送入生图工作台"
-        ),
-        el(
-          "button",
-          {
-            type: "button",
-            class: "btn btn-sm",
-            title: "否决这条选题并告诉主编你的雷区",
-            onClick: () => openRejectFeedbackModal(pick),
-          },
-          pick.feedback === "rejected" ? "已否决" : "👎 没感觉"
-        )
-      )
+      actionsEl
     );
     return card;
+  }
+
+  function renderEmptyBrief(ed) {
+    const patterns = Array.isArray(ed.patterns) ? ed.patterns.slice(0, 3) : [];
+    const antiPatterns = Array.isArray(ed.antiPatterns) ? ed.antiPatterns : [];
+    const hotCands = (Array.isArray(state.localPool.items) ? state.localPool.items : [])
+      .slice()
+      .sort((a, b) => ((Number(b.outlier || 0) * 1000 + Number(b.likes || 0)) - (Number(a.outlier || 0) * 1000 + Number(a.likes || 0))))
+      .slice(0, 3);
+
+    const openDistill = () => {
+      if (typeof onOpenDistill === "function") onOpenDistill(ed.id, "debug");
+      else ctx?.go?.("distill", { role: "editor", id: ed.id, step: "debug" });
+    };
+
+    const outcomesStrip = renderOutcomesStrip();
+
+    return el(
+      "div",
+      { class: "te-brief-card" },
+      el(
+        "div",
+        { class: "te-brief-head" },
+        el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+          el("strong", null, "📋 主编出题底牌摘要"),
+          el("span", { class: "te-ver-pill" }, formatEditorVersionText(ed))
+        ),
+        el("button", { type: "button", class: "btn btn-sm", onClick: openDistill }, "去蒸馏工坊调整底牌 →")
+      ),
+      ed.tasteProfile
+        ? el("p", { class: "te-brief-taste" }, ed.tasteProfile)
+        : el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "尚未填写主编品味描述，可在「蒸馏工坊」喂入 3–5 篇代表作自动提炼。"),
+      outcomesStrip,
+      el(
+        "div",
+        { class: "te-brief-grid" },
+        el(
+          "div",
+          { class: "te-brief-section" },
+          el("span", { class: "te-brief-section-title" }, `🎯 常胜母题公式 (${patterns.length})`),
+          patterns.length
+            ? el("div", { class: "col", style: { gap: "7px" } },
+                ...patterns.map((p) =>
+                  el("div", { class: "te-brief-pattern" },
+                    el("div", { class: "row", style: { justifyContent: "space-between", gap: "6px", marginBottom: "3px" } },
+                      el("strong", null, p.name || "未命名母题"),
+                      p.preferredLayout || p.pageRange
+                        ? el("span", { class: "te-spec-pill" }, [p.preferredLayout, p.pageRange].filter(Boolean).join(" · "))
+                        : null
+                    ),
+                    p.formula ? el("div", null, p.formula) : null
+                  )
+                )
+              )
+            : el("span", { class: "muted", style: { fontSize: "12px" } }, "暂无沉淀母题，点击上方「让主编拍板」或喂入样本后自动生成。")
+        ),
+        el(
+          "div",
+          { class: "te-brief-section" },
+          el("span", { class: "te-brief-section-title" }, `🚫 避雷红线 (${antiPatterns.length})`),
+          antiPatterns.length
+            ? el("div", { class: "te-chip-list" },
+                ...antiPatterns.map((ap) => el("span", { class: "te-brief-anti-chip" }, `✕ ${ap}`))
+              )
+            : el("span", { class: "muted", style: { fontSize: "12px" } }, "暂无避雷红线；拍板后点「👎 没感觉」会自动沉淀你的专属雷区。")
+        )
+      ),
+      hotCands.length
+        ? el(
+            "div",
+            { class: "te-brief-section" },
+            el("span", { class: "te-brief-section-title" }, "🔥 本地素材库热度前 3（一键送入筛题或整容）"),
+            el(
+              "div",
+              { class: "te-hot-list" },
+              ...hotCands.map((it) =>
+                el("div", { class: "te-hot-row" },
+                  el("div", { class: "te-hot-row-info" },
+                    el("span", { class: "te-hot-row-title", title: it.title }, it.title),
+                    el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } },
+                      it.platform ? el("span", { class: "te-spec-pill" }, platformLabel(it.platform)) : null,
+                      it.outlier >= 1.8 ? el("span", { class: "te-spec-pill is-hot" }, `🔥 ${it.outlier}×`) : null,
+                      it.likes > 0 ? el("span", { class: "te-spec-pill" }, `👍 ${it.likes}`) : null
+                    )
+                  ),
+                  el("div", { class: "row", style: { gap: "5px", flexShrink: 0 } },
+                    el("button", {
+                      type: "button",
+                      class: "btn btn-sm",
+                      onClick: () => {
+                        enqueueFilterCandidates([it]);
+                        toast("已加入待筛队列，点击「让主编拍板」即可筛选");
+                      },
+                    }, "加入筛题"),
+                    el("button", {
+                      type: "button",
+                      class: "btn btn-sm",
+                      onClick: () => {
+                        state.mode = "rewrite";
+                        state.modeInitialized = true;
+                        state.promptText = it.summary ? `${it.title}\n（背景：${it.summary}）` : it.title;
+                        render();
+                      },
+                    }, "旧题整容")
+                  )
+                )
+              )
+            )
+          )
+        : null
+    );
   }
 
   function renderResultsStage() {
@@ -2075,29 +2033,59 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     const picks = allSessionPicks(sess);
     const pkEntries = Array.isArray(sess.pkEntries) ? sess.pkEntries : [];
     const rejected = Array.isArray(sess.rejected) ? sess.rejected : [];
+    const imgModel = resolveImageModelInfo(state.models);
 
-    const historySel = state.sessions.length > 1
+    const historyToggleBtn = state.sessions.length > 1
       ? el(
-          "select",
+          "button",
           {
-            class: "input",
-            style: { maxWidth: "240px", fontSize: "12px", padding: "4px 8px" },
-            onChange: (e) => {
-              const hit = state.sessions.find((s) => s.id === e.target.value);
-              if (hit) {
-                state.currentSession = hit;
-                state.pkSelectedIds = new Set();
-                render();
-              }
+            type: "button",
+            class: "btn btn-sm" + (state.historyOpen ? " is-active" : ""),
+            onClick: () => {
+              state.historyOpen = !state.historyOpen;
+              render();
             },
           },
-          ...state.sessions.map((s) =>
-            el(
-              "option",
-              { value: s.id, selected: s.id === sess.id },
-              `${fmtShortTime(s.createdAt)} · ${s.primaryPick?.coverTitle || s.inputSummary || s.mode}`
-            )
-          )
+          state.historyOpen ? `收起历史拍板 (${state.sessions.length})` : `🕘 历史拍板 (${state.sessions.length})`
+        )
+      : null;
+
+    const historyDrawer = state.historyOpen && state.sessions.length > 1
+      ? el(
+          "div",
+          { class: "te-history-drawer" },
+          ...state.sessions.map((s) => {
+            const hasPk = Array.isArray(s.pkEntries) && s.pkEntries.some((p) => p.imagePath);
+            const active = s.id === sess.id;
+            return el(
+              "button",
+              {
+                type: "button",
+                class: "te-history-item" + (active ? " is-active" : ""),
+                onClick: () => {
+                  state.currentSession = s;
+                  const sessRatio = s.primaryPick?.recommendedSpec?.ratio || defaultRatioForPlatform(s.platform || activeEditor()?.platform);
+                  if (sessRatio) state.previewRatio = sessRatio;
+                  state.pkSelectedIds = new Set();
+                  state.editingPickIds = new Set();
+                  state.historyOpen = false;
+                  render();
+                },
+              },
+              el(
+                "div",
+                { class: "te-history-item-main" },
+                el("span", { class: "te-spec-pill" }, MODE_LABELS[s.mode] || s.mode || "拍板"),
+                el("span", { class: "te-history-title" }, s.primaryPick?.coverTitle || s.inputSummary || "未命名拍板")
+              ),
+              el(
+                "div",
+                { class: "te-history-meta" },
+                hasPk ? el("span", { class: "te-spec-pill is-hot" }, "🎨 含试水图") : null,
+                el("span", null, fmtShortTime(s.createdAt))
+              )
+            );
+          })
         )
       : null;
 
@@ -2108,9 +2096,10 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
             { class: "te-pk-bar" },
             el(
               "div",
-              { class: "col", style: { gap: "2px" } },
+              { class: "col", style: { gap: "3px" } },
               el("strong", { style: { fontSize: "13.5px", color: "#92400e" } }, `🎨 封面试水 PK：已勾选 ${state.pkSelectedIds.size} 张候选封面`),
-              el("span", { class: "muted", style: { fontSize: "12px" } }, "只生成 1K 单图封面（不展开全套），先看哪张手绘封面最想点开，再一键以它为 P1 锚点展开全套！")
+              el("span", { class: "muted", style: { fontSize: "12px" } }, "并行生成 1K 单图封面（不展开全套），先看哪张手绘封面最想点开，再一键展开全套。"),
+              el("span", { class: "te-pk-cost-note" }, `当前出图模型：${imgModel.label} · 预计消耗 ${state.pkSelectedIds.size} 张 1K 单图额度`)
             ),
             el(
               "button",
@@ -2120,10 +2109,26 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
                 disabled: state.pkRunning,
                 onClick: runCoverPK,
               },
-              state.pkRunning ? "正在渲染 1K 试水封面…" : `🎨 先画封面试水 (${state.pkSelectedIds.size} 张)`
+              state.pkRunning ? "正在并行渲染 1K 试水封面…" : `🎨 并行画封面试水 (${state.pkSelectedIds.size} 张 1K)`
             )
           )
         : null;
+
+    let pkLoaderHost = null;
+    if (state.pkRunning) {
+      pkLoaderHost = el("div", { class: "te-pk-loader-host" });
+      createHandrawLoaderOverlay(pkLoaderHost, {
+        title: `正在并行绘制 ${Math.max(1, state.pkSelectedIds.size)} 张 1K 试水封面`,
+        subtitle: `使用 ${imgModel.label} 低成本试水封面视觉，完成后自动并排对比`,
+        sealText: "画",
+        inline: true,
+        compact: true,
+        steps: [
+          { label: "并行提交 1K 单图封面生图任务", durationMs: 1600 },
+          { label: "等待封面渲染显影并保存对比记录", durationMs: 6000 },
+        ],
+      });
+    }
 
     const pkStage = pkEntries.length
       ? el(
@@ -2187,26 +2192,29 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     const ratioMiniSel = el("select", {
       class: "input",
       style: { width: "auto", fontSize: "12px", padding: "3px 8px" },
-      title: "切换模拟封面预览比例",
+      title: "仅切换下方模拟封面的预览比例",
       onChange: () => {
         state.previewRatio = ratioMiniSel.value;
         render();
       },
-    }, ...RATIO_PREVIEW_OPTIONS.map((r) => el("option", { value: r.id, selected: r.id === state.previewRatio }, `画幅 ${r.label}`)));
+    }, ...RATIO_PREVIEW_OPTIONS.map((r) => el("option", { value: r.id, selected: r.id === state.previewRatio }, `预览画幅 ${r.label}`)));
 
     return el(
       "div",
       { class: "te-results-stage" },
+      renderOutcomesStrip(),
       el(
         "div",
         { class: "te-results-head" },
         el("div", { class: "te-gut-prompt" }, "👀「如果你现在刷手机，你会点开哪张？」"),
         el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
           ratioMiniSel,
-          historySel
+          historyToggleBtn
         )
       ),
+      historyDrawer,
       pkBar,
+      pkLoaderHost,
       el("div", { class: "te-picks-grid" }, ...picks.map((x) => renderPickCard(x.pick, x.isPrimary))),
       pkStage,
       rejectedDrawer
@@ -2223,8 +2231,8 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         el(
           "div",
           null,
-          el("h2", null, "🎯 你的私人毒舌选题主编"),
-          el("p", null, "不再手写一堆表单。直接让 AI 读取你现有的雷达、爆款库、已购档案和作品，一键生成专属主编与可编辑 SKILL.md —— 每次只给你 1 个主推 + 2 个差异化备选，自带模拟手绘封面和 4D 红绿灯体检。")
+          el("h2", null, "🎯 你的私人选题主编"),
+          el("p", null, "不再手写一堆表单。直接让 AI 读取你现有的雷达、爆款库、本地文章、已购档案和作品，一键生成专属主编与可编辑规则卡 —— 每次只给你 1 个主推 + 2 个差异化备选，自带模拟手绘封面和四维选题体检。")
         ),
         el(
           "button",
@@ -2237,8 +2245,18 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       el(
         "div",
         { class: "te-tpl-grid" },
-        ...state.templates.map((tpl) =>
-          el(
+        ...state.templates.map((tpl) => {
+          const btn = el(
+            "button",
+            {
+              type: "button",
+              class: "btn btn-sm",
+              style: { marginTop: "auto" },
+              onClick: () => void activateTemplate(tpl.id, btn),
+            },
+            "选用这位主编"
+          );
+          return el(
             "div",
             { class: "te-tpl-card" },
             el(
@@ -2256,24 +2274,18 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
                 ? el("div", { class: "te-tpl-anti" }, `✕ 避雷：${tpl.antiPatterns[0]}`)
                 : null
             ),
-            el(
-              "button",
-              {
-                type: "button",
-                class: "btn btn-primary btn-sm",
-                style: { marginTop: "auto" },
-                onClick: () => activateTemplate(tpl.id),
-              },
-              "🚀 立即启用这位主编"
-            )
-          )
-        )
+            btn
+          );
+        })
       )
     );
   }
 
   function render() {
     if (!mountHost || !mountHost.isConnected) return;
+    const scrollHost = getScrollHost();
+    const prevScrollTop = scrollHost ? scrollHost.scrollTop : 0;
+
     clear(mountHost);
 
     const wrap = el("div", { class: "te-root" });
@@ -2286,15 +2298,11 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     if (!state.editors.length) {
       wrap.append(renderOnboarding());
       mountHost.append(wrap);
+      if (scrollHost && prevScrollTop > 0) scrollHost.scrollTop = prevScrollTop;
       return;
     }
 
     const ed = activeEditor();
-    if (state.subview === "workshop" && ed) {
-      wrap.append(renderWorkshopSubview(ed));
-      mountHost.append(wrap);
-      return;
-    }
 
     const editorSel = el(
       "select",
@@ -2328,7 +2336,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         "div",
         { class: "te-topbar-left" },
         editorSel,
-        el("span", { class: "te-ver-pill", title: `已同步本地 Skill：${ed.skillId || ""}` }, formatEditorVersionText(ed)),
+        el("span", { class: "te-ver-pill", title: ed.skillId ? `已同步专属规则：${ed.skillId}` : "" }, formatEditorVersionText(ed)),
         el("button", { type: "button", class: "btn btn-sm", onClick: openCreateEditorModal }, "＋ 新建主编")
       ),
       el(
@@ -2338,14 +2346,12 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         el("button", {
           type: "button",
           class: "btn btn-sm" + (needUpgrade ? " te-upgrade-btn" : ""),
-          title: "前往独立「⚗️ 蒸馏工坊」调教该主编：喂正反例、对比历史版本 A/B、查看规则 Diff",
+          title: "前往独立「⚗️ 蒸馏工坊」调教该主编：喂正反例、对比历史版本、查看规则变化",
           onClick: () => {
             if (typeof onOpenDistill === "function") {
               onOpenDistill(ed.id, "debug");
             } else if (ctx?.go) {
               ctx.go("distill", { role: "editor", id: ed.id, step: "debug" });
-            } else {
-              openWorkshopModal();
             }
           },
         }, needUpgrade
@@ -2354,7 +2360,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       )
     );
 
-    // Decision Panel (Simplified & Calm)
+    // Decision Panel
     const modeTabs = el(
       "div",
       { class: "te-mode-tabs", role: "tablist" },
@@ -2372,10 +2378,33 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
             "aria-selected": String(state.mode === m.id),
             onClick: () => {
               state.mode = m.id;
+              state.modeInitialized = true;
               render();
             },
           },
           m.label
+        )
+      )
+    );
+
+    const targetRatioSwitch = el(
+      "div",
+      { class: "te-ratio-switch", role: "group", "aria-label": "目标平台与画幅" },
+      el("span", null, "目标平台："),
+      ...TARGET_PLATFORM_SWITCH.map((opt) =>
+        el(
+          "button",
+          {
+            type: "button",
+            class: "te-ratio-btn" + (state.targetPlatform === opt.platform ? " is-active" : ""),
+            onClick: () => {
+              state.targetPlatform = opt.platform;
+              state.targetRatio = opt.ratio;
+              if (!state.currentSession) state.previewRatio = opt.ratio;
+              render();
+            },
+          },
+          opt.label
         )
       )
     );
@@ -2398,6 +2427,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
               class: "btn btn-sm",
               onClick: () => {
                 state.filterQueue = [];
+                saveSessionQueue(state.filterQueue);
                 if (typeof onQueueChanged === "function") onQueueChanged(0);
                 render();
               },
@@ -2412,6 +2442,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
                   title: "移出",
                   onClick: () => {
                     state.filterQueue.splice(idx, 1);
+                    saveSessionQueue(state.filterQueue);
                     if (typeof onQueueChanged === "function") onQueueChanged(state.filterQueue.length);
                     render();
                   },
@@ -2434,30 +2465,43 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         onInput: () => { state.filterPasteText = pasteArea.value; },
       }, state.filterPasteText);
 
-      inputArea.append(
-        el("details", { class: "te-manual-fold", open: Boolean(state.filterPasteText.trim()) || totalLocal === 0 },
-          el("summary", null, "⚙ 筛选范围与手动贴题（可选）"),
-          el("div", { class: "col", style: { gap: "8px", paddingTop: "8px" } },
-            el("div", { class: "te-src-chips" },
-              ...sourceDefs.map(([k, lbl]) => el("button", {
-                type: "button",
-                class: "te-src-chip" + (state.autoSources.has(k) ? " is-active" : ""),
-                onClick: () => {
-                  if (state.autoSources.has(k)) state.autoSources.delete(k);
-                  else state.autoSources.add(k);
-                  render();
-                },
-              }, lbl)),
-              el("button", {
-                type: "button",
-                class: "te-src-chip" + (state.preferComments ? " is-active" : ""),
-                onClick: () => { state.preferComments = !state.preferComments; render(); },
-              }, `优先含热评${c.withComments ? ` (${c.withComments})` : ""}`)
-            ),
-            pasteArea
-          )
+      const isFoldOpen = state.filterFoldOpen !== null
+        ? state.filterFoldOpen
+        : (Boolean(state.filterPasteText.trim()) || totalLocal === 0);
+
+      const filterFold = el("details", { class: "te-manual-fold", open: isFoldOpen },
+        el("summary", null, "⚙ 筛选范围与手动贴题（可选）"),
+        el("div", { class: "col", style: { gap: "8px", paddingTop: "8px" } },
+          el("div", { class: "te-src-chips" },
+            ...sourceDefs.map(([k, lbl]) => el("button", {
+              type: "button",
+              class: "te-src-chip" + (state.autoSources.has(k) ? " is-active" : ""),
+              onClick: () => {
+                if (state.autoSources.has(k)) {
+                  if (state.autoSources.size <= 1) {
+                    toast("至少保留 1 个素材来源");
+                    return;
+                  }
+                  state.autoSources.delete(k);
+                } else {
+                  state.autoSources.add(k);
+                }
+                render();
+              },
+            }, lbl)),
+            el("button", {
+              type: "button",
+              class: "te-src-chip" + (state.preferComments ? " is-active" : ""),
+              onClick: () => { state.preferComments = !state.preferComments; render(); },
+            }, `优先含热评${c.withComments ? ` (${c.withComments})` : ""}`)
+          ),
+          pasteArea
         )
       );
+      filterFold.addEventListener("toggle", () => {
+        state.filterFoldOpen = filterFold.open;
+      });
+      inputArea.append(filterFold);
     } else if (state.mode === "generate") {
       const quickPrompts = [
         "帮我挑今天最值得发的一篇",
@@ -2509,7 +2553,6 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
             class: "btn btn-sm",
             onClick: () => openLocalPickerModal({
               title: "选择一条本地素材进行选题整容",
-              single: true,
               onPickSingle: (it) => {
                 state.promptText = it.summary ? `${it.title}\n（背景：${it.summary}）` : it.title;
                 rwArea.value = state.promptText;
@@ -2535,35 +2578,42 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     const decisionPanel = el(
       "div",
       { class: "te-decision-panel" },
-      el("div", { class: "te-mode-row" },
-        modeTabs,
-        el("span", { class: "muted", style: { fontSize: "12px" } },
-          ed.tasteProfile ? `当前口味：${ed.tasteProfile.slice(0, 46)}${ed.tasteProfile.length > 46 ? "…" : ""}` : ""
-        )
-      ),
+      el("div", { class: "te-mode-row" }, modeTabs, targetRatioSwitch),
       inputArea,
-      el("div", { class: "te-decision-foot", style: { justifyContent: "flex-end" } }, decideBtn)
+      el("div", { class: "te-decision-foot" },
+        el("span", { class: "muted", style: { fontSize: "12px" } },
+          ed.tasteProfile ? `当前口味：${ed.tasteProfile.slice(0, 52)}${ed.tasteProfile.length > 52 ? "…" : ""}` : ""
+        ),
+        decideBtn
+      )
     );
 
     wrap.append(topBar, decisionPanel);
     if (state.deciding) {
       const stageLoaderHost = el("div", { class: "te-decide-loader-host" });
       createHandrawLoaderOverlay(stageLoaderHost, {
-        title: "毒舌主编正在研墨审稿",
-        subtitle: "对照你的白盒规则、社媒数据与 4D 红绿灯，帮你拍板今日最值得画的一篇",
+        title: "主编正在审稿拍板",
+        subtitle: "对照你的主编规则、社媒数据与四维选题体检，帮你挑出今日最值得做的一篇",
         sealText: "审",
         inline: true,
         steps: [
           { label: "读取候选素材原文、热评与社媒表现", durationMs: 2200 },
           { label: "剔除踩雷与正确废话，筛选 1 主推 + 2 备选", durationMs: 3800 },
-          { label: "绘制模拟封面构图并完成 4D 红绿灯体检", durationMs: 4200 },
+          { label: "绘制模拟封面构图并完成四维选题体检", durationMs: 4200 },
         ],
       });
       wrap.append(stageLoaderHost);
     }
     const stage = renderResultsStage();
-    if (stage) wrap.append(stage);
+    if (stage) {
+      wrap.append(stage);
+    } else if (!state.deciding && ed) {
+      wrap.append(renderEmptyBrief(ed));
+    }
     mountHost.append(wrap);
+    if (scrollHost && prevScrollTop > 0) {
+      scrollHost.scrollTop = prevScrollTop;
+    }
   }
 
   async function mount(container, opts = {}) {
@@ -2589,6 +2639,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     render();
     if (opts.autoDecide && activeEditor()) {
       state.mode = "filter";
+      state.modeInitialized = true;
       state.autoSources = new Set(["radar", "vault", "archive"]);
       void runDecide();
     }
@@ -2599,19 +2650,6 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     enqueueFilterCandidates,
     getQueueCount,
     openFeedSampleModal,
-    openSampleWorkbench,
-    openWorkshopModal,
-    autoDecideFromRadar: async () => {
-      if (!state.loaded) await Promise.all([refreshEditorsList(), loadModels(), loadLocalPool()]);
-      if (!activeEditor()) {
-        render();
-        return false;
-      }
-      state.mode = "filter";
-      state.autoSources = new Set(["radar", "vault"]);
-      void runDecide();
-      return true;
-    },
     refresh: async () => {
       await Promise.all([refreshEditorsList(state.activeEditorId), loadLocalPool()]);
       render();
