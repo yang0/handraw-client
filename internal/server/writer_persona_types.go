@@ -60,6 +60,7 @@ type WriterPersonaDoc struct {
 	AntiPatterns      []string              `json:"antiPatterns,omitempty"`
 	BannedWords       []string              `json:"bannedWords,omitempty"`
 	CustomRules       []string              `json:"customRules,omitempty"`
+	BenchmarkTopics   []string              `json:"benchmarkTopics,omitempty"`
 	Metrics           WriterStyleMetrics    `json:"metrics"`
 	CompiledMD        string                `json:"compiledMd"`
 	LastChangelog     string                `json:"lastChangelog,omitempty"`
@@ -117,6 +118,7 @@ type WriterFourLights struct {
 
 // WriterAuditionResult is returned by POST /api/writers/{id}/audition.
 type WriterAuditionResult struct {
+	Version    int                `json:"version,omitempty"`
 	Topic      string             `json:"topic"`
 	SampleText string             `json:"sampleText"`
 	Metrics    WriterStyleMetrics `json:"metrics"`

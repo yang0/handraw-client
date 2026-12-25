@@ -1415,17 +1415,45 @@
   50% { opacity: 1; }
 }
 
-/* ==================== Sample Curation Workbench ("宣纸样例挑拣台") (#878) ==================== */
+/* ==================== Sample Curation Workbench ("宣纸样例挑拣台") (#878, #903) ==================== */
 dialog.modal.te-curation-modal {
-  width: min(1260px, 95vw);
-  max-width: min(1260px, 95vw);
-  height: min(850px, 91vh);
-  max-height: 91vh;
+  width: 100vw;
+  max-width: 100vw;
+  height: 100vh;
+  max-height: 100vh;
+  inset: 0;
+  margin: 0;
   padding: 0;
-  border-radius: 18px;
+  border-radius: 0;
   overflow: hidden;
   background: #faf5eb;
-  border: 1.5px solid rgba(44, 36, 29, 0.16);
+  border: none;
+  box-shadow: none;
+}
+
+.te-cur-facet-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.te-cur-facet-label {
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #6c5f52;
+  white-space: nowrap;
+}
+
+.te-cur-facet-search {
+  width: 150px;
+  min-width: 120px;
+  padding: 3px 9px !important;
+  font-size: 12px !important;
+  height: 27px;
+  border-radius: 999px !important;
 }
 
 dialog.modal.te-curation-modal > .modal-inner {
@@ -1676,6 +1704,22 @@ dialog.modal.te-curation-modal .modal-body-flush {
   overflow-y: auto;
   border-right: 1px solid rgba(44, 36, 29, 0.1);
   background: #f7f1e5;
+}
+
+.te-cur-list.is-tree-mode {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  background: #f7f1e5;
+}
+
+.te-cur-list.is-tree-mode .atp-head {
+  background: #f3ecdf;
+  padding: 8px 12px 8px 16px;
+}
+
+.te-cur-list.is-tree-mode .atp-scroll {
+  padding: 6px 8px 14px 10px;
 }
 
 .te-cur-list-meta {
@@ -2099,6 +2143,59 @@ dialog.modal.te-curation-modal .modal-body-flush {
   color: #b74227;
 }
 
+.te-cur-asr-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.te-cur-asr-banner {
+  padding: 10px 13px;
+  border-radius: 11px;
+  background: #faf4e8;
+  border: 1px dashed rgba(183, 66, 39, 0.34);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #3d3228;
+}
+
+.te-cur-asr-banner.is-ok {
+  border-style: solid;
+  background: #f2faf4;
+  border-color: rgba(21, 128, 61, 0.28);
+  color: #16532e;
+}
+
+.te-cur-asr-banner.is-warn {
+  border-style: solid;
+  background: #fef9ec;
+  border-color: rgba(180, 83, 9, 0.3);
+  color: #7c3a0a;
+}
+
+.te-cur-asr-banner.is-error {
+  border-style: solid;
+  background: #fff3f0;
+  border-color: rgba(183, 66, 39, 0.38);
+  color: #962d17;
+}
+
+.te-cur-asr-copy {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.te-cur-asr-loading {
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid rgba(44, 36, 29, 0.1);
+  background: #fcf8ef;
+}
+
 .te-cur-fulltext {
   padding: 14px 16px;
   border-radius: 12px;
@@ -2398,7 +2495,8 @@ dialog.modal.te-curation-modal .modal-body-flush {
     opacity: 0.85 !important;
   }
   .te-cur-card,
-  .te-cur-stamp-btn {
+  .te-cur-stamp-btn,
+  .te-cur-asr-btn {
     transition: none !important;
   }
 }

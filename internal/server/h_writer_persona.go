@@ -102,6 +102,16 @@ func (s *Server) refreshWriterSampleStats(w *WriterPersonaDoc) []WriterSampleDoc
 	return samples
 }
 
+func maxWriterVersion(w *WriterPersonaDoc) int {
+	mx := maxInt(1, w.Version)
+	for _, v := range w.Versions {
+		if v.Version > mx {
+			mx = v.Version
+		}
+	}
+	return mx
+}
+
 func pushWriterVersionSnapshot(w *WriterPersonaDoc, changelog string) {
 	snap := WriterVersion{
 		Version:      w.Version,
@@ -116,10 +126,19 @@ func pushWriterVersionSnapshot(w *WriterPersonaDoc, changelog string) {
 		Anchors:      append([]WriterAnchorExcerpt(nil), w.Anchors...),
 		CompiledMD:   w.CompiledMD,
 	}
-	w.Versions = append([]WriterVersion{snap}, w.Versions...)
-	if len(w.Versions) > 15 {
-		w.Versions = w.Versions[:15]
+	out := make([]WriterVersion, 0, len(w.Versions)+1)
+	out = append(out, snap)
+	for _, v := range w.Versions {
+		if v.Version == snap.Version {
+			continue
+		}
+		out = append(out, v)
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Version > out[j].Version })
+	if len(out) > 15 {
+		out = out[:15]
+	}
+	w.Versions = out
 	w.LastChangelog = changelog
 }
 
@@ -264,9 +283,10 @@ func (s *Server) writersPatch(w http.ResponseWriter, r *http.Request) (any, erro
 		RhythmRules  *[]string              `json:"rhythmRules"`
 		Skeletons    *[]WriterSkeleton      `json:"skeletons"`
 		Anchors      *[]WriterAnchorExcerpt `json:"anchors"`
-		AntiPatterns *[]string              `json:"antiPatterns"`
-		BannedWords  *[]string              `json:"bannedWords"`
-		CustomRules  *[]string              `json:"customRules"`
+		AntiPatterns    *[]string              `json:"antiPatterns"`
+		BannedWords     *[]string              `json:"bannedWords"`
+		CustomRules     *[]string              `json:"customRules"`
+		BenchmarkTopics *[]string              `json:"benchmarkTopics"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -306,6 +326,12 @@ func (s *Server) writersPatch(w http.ResponseWriter, r *http.Request) (any, erro
 	}
 	if body.CustomRules != nil {
 		wp.CustomRules = dedupeNonEmptyStrings(*body.CustomRules)
+	}
+	if body.BenchmarkTopics != nil {
+		wp.BenchmarkTopics = dedupeNonEmptyStrings(*body.BenchmarkTopics)
+		if len(wp.BenchmarkTopics) > 8 {
+			wp.BenchmarkTopics = wp.BenchmarkTopics[:8]
+		}
 	}
 
 	if err := s.saveWriterPersonaDoc(wp); err != nil {
@@ -674,7 +700,9 @@ func (s *Server) writersCompile(w http.ResponseWriter, r *http.Request) (any, er
 		compiled.Changelog = fmt.Sprintf("基于 %d 篇正例与 %d 篇反例完成量化文风编译", len(posSamples), len(negSamples))
 	}
 
-	wp.Version = maxInt(1, wp.Version) + 1
+	// Preserve current active version snapshot before allocating next version (maxVersion + 1) (#905)
+	pushWriterVersionSnapshot(wp, firstStr(wp.LastChangelog, fmt.Sprintf("v%d 快照", maxInt(1, wp.Version))))
+	wp.Version = maxWriterVersion(wp) + 1
 	wp.VoiceSummary = strings.TrimSpace(compiled.VoiceSummary)
 	if strings.TrimSpace(compiled.ReaderStance) != "" {
 		wp.ReaderStance = strings.TrimSpace(compiled.ReaderStance)
@@ -709,6 +737,8 @@ func (s *Server) writersCompile(w http.ResponseWriter, r *http.Request) (any, er
 }
 
 // POST /api/writers/{id}/rollback (#879)
+// POST /api/writers/{id}/rollback (#879, #905)
+// Switches active version in-place without bumping version number or creating duplicate versions.
 func (s *Server) writersRollback(w http.ResponseWriter, r *http.Request) (any, error) {
 	wp, err := s.loadWriterPersonaDoc(r.PathValue("id"))
 	if err != nil {
@@ -720,17 +750,24 @@ func (s *Server) writersRollback(w http.ResponseWriter, r *http.Request) (any, e
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
+	if body.Version == wp.Version {
+		return map[string]any{"ok": true, "writer": wp}, nil
+	}
 	var target *WriterVersion
 	for i := range wp.Versions {
 		if wp.Versions[i].Version == body.Version {
-			target = &wp.Versions[i]
+			cp := wp.Versions[i]
+			target = &cp
 			break
 		}
 	}
 	if target == nil {
 		return nil, notFound("未找到指定的历史版本")
 	}
-	wp.Version = maxInt(1, wp.Version) + 1
+	// Preserve current active version's latest snapshot in-place before switching
+	pushWriterVersionSnapshot(wp, firstStr(wp.LastChangelog, fmt.Sprintf("v%d 快照", maxInt(1, wp.Version))))
+
+	wp.Version = target.Version
 	wp.VoiceSummary = target.VoiceSummary
 	wp.ReaderStance = target.ReaderStance
 	wp.Skeletons = append([]WriterSkeleton(nil), target.Skeletons...)
@@ -738,8 +775,8 @@ func (s *Server) writersRollback(w http.ResponseWriter, r *http.Request) (any, e
 	wp.BannedWords = append([]string(nil), target.BannedWords...)
 	wp.CustomRules = append([]string(nil), target.CustomRules...)
 	wp.Anchors = append([]WriterAnchorExcerpt(nil), target.Anchors...)
+	wp.LastChangelog = firstStr(strings.TrimSpace(target.Changelog), fmt.Sprintf("v%d 风格快照", target.Version))
 	wp.CompiledMD = renderWriterSkillMD(wp)
-	pushWriterVersionSnapshot(wp, fmt.Sprintf("回滚恢复自 v%d", target.Version))
 
 	if err := s.saveWriterPersonaDoc(wp); err != nil {
 		return nil, err
@@ -748,8 +785,9 @@ func (s *Server) writersRollback(w http.ResponseWriter, r *http.Request) (any, e
 	return map[string]any{"ok": true, "writer": wp}, nil
 }
 
-// POST /api/writers/{id}/audition (#879)
-// Generates a ~300-word blind audition sample using the compiled SKILL.md and runs 4D traffic-light audit.
+// POST /api/writers/{id}/audition (#879, #892)
+// Generates a ~300-word blind audition sample using the compiled SKILL.md (or a specified historical
+// version for side-by-side A/B comparison) and runs 4D traffic-light audit.
 func (s *Server) writersAudition(w http.ResponseWriter, r *http.Request) (any, error) {
 	wp, err := s.loadWriterPersonaDoc(r.PathValue("id"))
 	if err != nil {
@@ -757,6 +795,7 @@ func (s *Server) writersAudition(w http.ResponseWriter, r *http.Request) (any, e
 	}
 	var body struct {
 		Topic    string `json:"topic"`
+		Version  int    `json:"version"`
 		ModelRef string `json:"modelRef"`
 	}
 	if err := decode(r, &body); err != nil {
@@ -764,10 +803,42 @@ func (s *Server) writersAudition(w http.ResponseWriter, r *http.Request) (any, e
 	}
 	topic := strings.TrimSpace(body.Topic)
 	if topic == "" {
-		topic = "为什么越功能齐全的 AI 工具，普通人反而越容易用不起来"
+		if len(wp.BenchmarkTopics) > 0 && strings.TrimSpace(wp.BenchmarkTopics[0]) != "" {
+			topic = strings.TrimSpace(wp.BenchmarkTopics[0])
+		} else {
+			topic = "为什么越功能齐全的 AI 工具，普通人反而越容易用不起来"
+		}
 	}
 
-	sys := fmt.Sprintf("请你完全进入以下写作分身进行约 280-360 字的开篇试写。直接输出正文，不要加任何前言、解释或标题前缀，严格遵守其中的量化节奏、原生语感锚点与禁词红线。\n\n%s", wp.CompiledMD)
+	evalPersona := *wp
+	usedVersion := maxInt(1, wp.Version)
+	compiledMD := wp.CompiledMD
+	if body.Version > 0 && body.Version != wp.Version {
+		found := false
+		for _, v := range wp.Versions {
+			if v.Version == body.Version {
+				found = true
+				usedVersion = v.Version
+				compiledMD = v.CompiledMD
+				evalPersona.Version = v.Version
+				if strings.TrimSpace(v.VoiceSummary) != "" {
+					evalPersona.VoiceSummary = v.VoiceSummary
+				}
+				if len(v.BannedWords) > 0 {
+					evalPersona.BannedWords = append([]string(nil), v.BannedWords...)
+				}
+				break
+			}
+		}
+		if !found {
+			return nil, notFound(fmt.Sprintf("未找到 v%d 历史版本快照", body.Version))
+		}
+	}
+	if strings.TrimSpace(compiledMD) == "" {
+		compiledMD = renderWriterSkillMD(&evalPersona)
+	}
+
+	sys := fmt.Sprintf("请你完全进入以下写作分身进行约 280-360 字的开篇试写。直接输出正文，不要加任何前言、解释或标题前缀，严格遵守其中的量化节奏、原生语感锚点与禁词红线。\n\n%s", compiledMD)
 	res, aiErr := s.executeHostChat(r.Context(), hostChatRequest{
 		ModelRef:   strings.TrimSpace(body.ModelRef),
 		Scene:      "articleEdit",
@@ -783,10 +854,11 @@ func (s *Server) writersAudition(w http.ResponseWriter, r *http.Request) (any, e
 	if sampleText == "" {
 		return nil, bad("试写结果为空，请重试")
 	}
-	lights, metrics := AuditWriterAuditionLocal(sampleText, wp)
+	lights, metrics := AuditWriterAuditionLocal(sampleText, &evalPersona)
 	return map[string]any{
 		"ok": true,
 		"audition": WriterAuditionResult{
+			Version:    usedVersion,
 			Topic:      topic,
 			SampleText: sampleText,
 			Metrics:    metrics,
@@ -842,6 +914,13 @@ func (s *Server) writersCalibrate(w http.ResponseWriter, r *http.Request) (any, 
 		patch.Changelog = "新增调教规则：" + fb
 	}
 
+	prevVersion := maxInt(1, wp.Version)
+	prevVoice := wp.VoiceSummary
+	prevRules := sliceToLowerSet(wp.CustomRules)
+	prevAntis := sliceToLowerSet(wp.AntiPatterns)
+	prevBanned := sliceToLowerSet(wp.BannedWords)
+	pushWriterVersionSnapshot(wp, firstStr(wp.LastChangelog, fmt.Sprintf("v%d 快照", prevVersion)))
+
 	if rRule := strings.TrimSpace(patch.AddCustomRule); rRule != "" {
 		wp.CustomRules = dedupeNonEmptyStrings(append(wp.CustomRules, rRule))
 	} else {
@@ -857,13 +936,345 @@ func (s *Server) writersCalibrate(w http.ResponseWriter, r *http.Request) (any, 
 		wp.VoiceSummary = va
 	}
 
-	wp.Version = maxInt(1, wp.Version) + 1
+	addedRules := diffAddedStrings(prevRules, wp.CustomRules)
+	addedAntis := diffAddedStrings(prevAntis, wp.AntiPatterns)
+	addedBanned := diffAddedStrings(prevBanned, wp.BannedWords)
+
+	wp.Version = maxWriterVersion(wp) + 1
 	wp.CompiledMD = renderWriterSkillMD(wp)
-	pushWriterVersionSnapshot(wp, firstStr(strings.TrimSpace(patch.Changelog), "一句话调教："+fb))
+	changelog := firstStr(strings.TrimSpace(patch.Changelog), "一句话调教："+fb)
+	pushWriterVersionSnapshot(wp, changelog)
 
 	if err := s.saveWriterPersonaDoc(wp); err != nil {
 		return nil, err
 	}
 	s.syncWriterPersonaSkillFile(wp)
-	return map[string]any{"ok": true, "writer": wp}, nil
+	return map[string]any{
+		"ok":     true,
+		"writer": wp,
+		"ruleDiff": map[string]any{
+			"prevVersion":       prevVersion,
+			"nextVersion":       wp.Version,
+			"changelog":         changelog,
+			"voiceChanged":      wp.VoiceSummary != prevVoice,
+			"prevVoiceSummary":  prevVoice,
+			"nextVoiceSummary":  wp.VoiceSummary,
+			"addedCustomRules":  addedRules,
+			"addedAntiPatterns": addedAntis,
+			"addedBannedWords":  addedBanned,
+		},
+	}, nil
+}
+
+func sliceToLowerSet(items []string) map[string]bool {
+	m := make(map[string]bool, len(items))
+	for _, s := range items {
+		k := strings.ToLower(strings.TrimSpace(s))
+		if k != "" {
+			m[k] = true
+		}
+	}
+	return m
+}
+
+func diffAddedStrings(prevSet map[string]bool, next []string) []string {
+	var out []string
+	for _, s := range next {
+		tr := strings.TrimSpace(s)
+		if tr == "" {
+			continue
+		}
+		if !prevSet[strings.ToLower(tr)] {
+			out = append(out, tr)
+		}
+	}
+	return out
+}
+
+// POST /api/writers/ai-bootstrap (#895)
+// AI-first zero-form writer creation from 1-sentence description, pasted representative text, or local article vault.
+func (s *Server) writersAIBootstrap(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		Hint       string `json:"hint"`
+		SampleText string `json:"sampleText"`
+		FromVault  bool   `json:"fromVault"`
+		Platform   string `json:"platform"`
+		ModelRef   string `json:"modelRef"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	hint := strings.TrimSpace(body.Hint)
+	sampleText := strings.TrimSpace(body.SampleText)
+
+	type vaultExcerpt struct {
+		Rel     string
+		Title   string
+		Content string
+	}
+	var vaultDocs []vaultExcerpt
+	if body.FromVault || (hint == "" && sampleText == "") {
+		if vaultDir, vErr := s.activeArticleVaultDir(); vErr == nil && strings.TrimSpace(vaultDir) != "" {
+			tree, _, _ := scanVaultTreeWithLimits(vaultDir, 5, 60, 0)
+			var mdPaths []string
+			var walk func(nodes []vaultNode)
+			walk = func(nodes []vaultNode) {
+				for _, nd := range nodes {
+					if nd.Kind == "file" && nd.Path != "" {
+						ext := strings.ToLower(filepath.Ext(nd.Path))
+						if ext == ".md" || ext == ".markdown" {
+							mdPaths = append(mdPaths, nd.Path)
+						}
+					} else if nd.Kind == "dir" && len(nd.Children) > 0 {
+						walk(nd.Children)
+					}
+					if len(mdPaths) >= 12 {
+						return
+					}
+				}
+			}
+			walk(tree)
+			for _, rel := range mdPaths {
+				absPath, normRel, pErr := resolveVaultMarkdownPath(vaultDir, rel, false)
+				if pErr != nil {
+					continue
+				}
+				raw, rErr := os.ReadFile(absPath)
+				if rErr != nil {
+					continue
+				}
+				txt := strings.TrimSpace(string(raw))
+				if len([]rune(txt)) < 120 {
+					continue
+				}
+				title := strings.TrimSuffix(filepath.Base(normRel), filepath.Ext(normRel))
+				vaultDocs = append(vaultDocs, vaultExcerpt{
+					Rel:     normRel,
+					Title:   title,
+					Content: firstNRunes(txt, 1400),
+				})
+				if len(vaultDocs) >= 3 {
+					break
+				}
+			}
+		}
+	}
+
+	if hint == "" && sampleText == "" && len(vaultDocs) == 0 {
+		return nil, bad("请用一句话描述想要的写手文风、粘贴一段代表作，或先在本地文章库写入文章后再一键建档")
+	}
+
+	var user strings.Builder
+	if hint != "" {
+		user.WriteString("【用户一句话描述】\n" + hint + "\n\n")
+	}
+	if p := strings.TrimSpace(body.Platform); p != "" {
+		user.WriteString("【指定主平台】" + p + "\n\n")
+	}
+	if sampleText != "" {
+		user.WriteString("【用户粘贴的代表作参考】\n" + firstNRunes(sampleText, 2400) + "\n\n")
+	}
+	if len(vaultDocs) > 0 {
+		user.WriteString(fmt.Sprintf("【用户本地文章库代表作节选（共 %d 篇）】\n", len(vaultDocs)))
+		for i, vd := range vaultDocs {
+			user.WriteString(fmt.Sprintf("--- 文章 %d：《%s》---\n%s\n\n", i+1, vd.Title, vd.Content))
+		}
+	}
+
+	sys := `你是「手绘风」首席写作分身架构师。请根据用户的一句话需求、代表作节选或本地文章库，**零填表一次性生成**这位创作者专属的「专栏写手」分身档案与首批测试题。
+严格只输出一个 JSON 对象，不要输出 Markdown 代码块：
+{
+  "name": "≤12字鲜明写手名",
+  "platform": "wechat_article | xiaohongshu | x | video_script | general",
+  "bio": "25-60字写手定位简介",
+  "audience": "目标读者画像",
+  "voiceSummary": "60-120字核心语感与行文气质定位（具体、反八股）",
+  "readerStance": "写手与读者的站位关系（如平视同行/朋友夜聊）",
+  "rhythmRules": ["3-4条可执行的节奏与句式规则"],
+  "skeletons": [{"id": "sk_1", "name": "核心叙事骨架名", "steps": "步骤1 → 步骤2 → 步骤3", "bestFor": "适用题材"}],
+  "antiPatterns": ["3-4条绝对禁止的写坏套路"],
+  "bannedWords": ["4-8个必须禁用的AI套话词"],
+  "customRules": ["1-3条具体硬约束"],
+  "benchmarkTopics": ["3道贴合该写手定位的300字试写测试题"]
+}`
+
+	res, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+		ModelRef:   strings.TrimSpace(body.ModelRef),
+		Scene:      "articleEdit",
+		Capability: "text",
+		JSONMode:   true,
+		MaxTokens:  1600,
+		System:     sys,
+		Messages:   []providers.ChatMessage{{Role: "user", Content: user.String()}},
+	})
+	if err != nil {
+		return nil, bad("AI 智能创建写手失败：" + err.Error())
+	}
+
+	var parsed struct {
+		Name            string           `json:"name"`
+		Platform        string           `json:"platform"`
+		Bio             string           `json:"bio"`
+		Audience        string           `json:"audience"`
+		VoiceSummary    string           `json:"voiceSummary"`
+		ReaderStance    string           `json:"readerStance"`
+		RhythmRules     []string         `json:"rhythmRules"`
+		Skeletons       []WriterSkeleton `json:"skeletons"`
+		AntiPatterns    []string         `json:"antiPatterns"`
+		BannedWords     []string         `json:"bannedWords"`
+		CustomRules     []string         `json:"customRules"`
+		BenchmarkTopics []string         `json:"benchmarkTopics"`
+	}
+	if err := unmarshalLooseJSON(strings.TrimSpace(asString(res["text"])), &parsed); err != nil {
+		return nil, bad("AI 返回的写手配置解析失败，请重试")
+	}
+
+	id := "wr_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	now := time.Now().UTC().Format(time.RFC3339)
+	name := firstStr(strings.TrimSpace(parsed.Name), "我的专属写手")
+	slug := slugifyWriterName(name, id)
+	wp := &WriterPersonaDoc{
+		ID:              id,
+		Slug:            slug,
+		SkillID:         "writer-" + slug,
+		Name:            name,
+		Platform:        firstStr(strings.TrimSpace(body.Platform), strings.TrimSpace(parsed.Platform), "wechat_article"),
+		Bio:             strings.TrimSpace(parsed.Bio),
+		Audience:        strings.TrimSpace(parsed.Audience),
+		VoiceSummary:    strings.TrimSpace(parsed.VoiceSummary),
+		ReaderStance:    strings.TrimSpace(parsed.ReaderStance),
+		RhythmRules:     dedupeNonEmptyStrings(parsed.RhythmRules),
+		Skeletons:       parsed.Skeletons,
+		AntiPatterns:    dedupeNonEmptyStrings(parsed.AntiPatterns),
+		BannedWords:     dedupeNonEmptyStrings(parsed.BannedWords),
+		CustomRules:     dedupeNonEmptyStrings(parsed.CustomRules),
+		BenchmarkTopics: dedupeNonEmptyStrings(parsed.BenchmarkTopics),
+		Version:         1,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+
+	saveBootSample := func(sm WriterSampleDoc) bool {
+		raw, err := json.Marshal(sm)
+		if err != nil {
+			return false
+		}
+		return s.DB.PutDoc(&store.Doc{
+			Kind:      writerSampleDocKind,
+			ID:        sm.ID,
+			Name:      sm.Title,
+			Data:      raw,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}) == nil
+	}
+
+	// Auto-attach pasted sample or scanned vault articles as initial positive samples
+	importedCount := 0
+	if len([]rune(sampleText)) >= 40 {
+		sm := WriterSampleDoc{
+			ID:         "ws_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12],
+			WriterID:   wp.ID,
+			IsPositive: true,
+			SourceType: "text",
+			Title:      firstNRunes(strings.Split(sampleText, "\n")[0], 32),
+			Content:    firstNRunes(sampleText, 12000),
+			ReasonTags: []string{"AI 建档代表作"},
+			Metrics:    ComputeWriterStylometry(sampleText),
+			CreatedAt:  now,
+		}
+		if saveBootSample(sm) {
+			importedCount++
+		}
+	}
+	for _, vd := range vaultDocs {
+		sm := WriterSampleDoc{
+			ID:         "ws_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12],
+			WriterID:   wp.ID,
+			IsPositive: true,
+			SourceType: "vault",
+			SourceID:   vd.Rel,
+			Title:      vd.Title,
+			Content:    vd.Content,
+			ReasonTags: []string{"本地文章库自动导入"},
+			Metrics:    ComputeWriterStylometry(vd.Content),
+			CreatedAt:  now,
+		}
+		if saveBootSample(sm) {
+			importedCount++
+		}
+	}
+
+	s.refreshWriterSampleStats(wp)
+	wp.CompiledMD = renderWriterSkillMD(wp)
+	pushWriterVersionSnapshot(wp, func() string {
+		if importedCount > 0 {
+			return fmt.Sprintf("AI 智能建档生成（自动导入 %d 篇代表作）", importedCount)
+		}
+		return "AI 一句话智能建档生成"
+	}())
+	if err := s.saveWriterPersonaDoc(wp); err != nil {
+		return nil, err
+	}
+	s.syncWriterPersonaSkillFile(wp)
+	return map[string]any{
+		"ok":            true,
+		"writer":        wp,
+		"importedCount": importedCount,
+	}, nil
+}
+
+// POST /api/writers/{id}/ai-benchmarks (#895)
+// Generates 3 tailored 300-word audition benchmark topics for sandbox A/B debugging.
+func (s *Server) writersAIBenchmarks(w http.ResponseWriter, r *http.Request) (any, error) {
+	wp, err := s.loadWriterPersonaDoc(r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		ModelRef string `json:"modelRef"`
+	}
+	_ = decode(r, &body)
+
+	sys := `你是写作分身出题官。请根据这位专栏写手的定位、平台、目标读者与核心语感，生成 3 道最能检验其文风、短句节奏与去 AI 味能力的「300 字盲测试写题」（每题 14~34 字，具体有冲突感，避免泛泛而谈）。
+严格只输出一个 JSON 对象，不要输出 Markdown 代码块：
+{"benchmarks": ["试写题1", "试写题2", "试写题3"]}`
+
+	user := fmt.Sprintf("写手名：%s\n平台：%s\n定位简介：%s\n目标读者：%s\n核心语感：%s\n",
+		wp.Name, wp.Platform, wp.Bio, wp.Audience, firstNRunes(wp.VoiceSummary, 200))
+
+	res, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+		ModelRef:   strings.TrimSpace(body.ModelRef),
+		Scene:      "articleEdit",
+		Capability: "text",
+		JSONMode:   true,
+		MaxTokens:  600,
+		System:     sys,
+		Messages:   []providers.ChatMessage{{Role: "user", Content: user}},
+	})
+	if err != nil {
+		return nil, bad("AI 生成测试题失败：" + err.Error())
+	}
+	var parsed struct {
+		Benchmarks []string `json:"benchmarks"`
+	}
+	if err := unmarshalLooseJSON(strings.TrimSpace(asString(res["text"])), &parsed); err != nil {
+		return nil, bad("AI 返回的测试题解析失败，请重试")
+	}
+	bms := dedupeNonEmptyStrings(parsed.Benchmarks)
+	if len(bms) == 0 {
+		return nil, bad("AI 未生成有效测试题，请重试")
+	}
+	if len(bms) > 6 {
+		bms = bms[:6]
+	}
+	wp.BenchmarkTopics = bms
+	if err := s.saveWriterPersonaDoc(wp); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"ok":         true,
+		"writer":     wp,
+		"benchmarks": bms,
+	}, nil
 }

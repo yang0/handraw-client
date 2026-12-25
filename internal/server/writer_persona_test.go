@@ -81,7 +81,7 @@ func TestWriterDistillerFullLifecycleAndSkillSync(t *testing.T) {
 				"choices": []map[string]any{{
 					"message": map[string]any{
 						"role":    "assistant",
-						"content": `{"addCustomRule":"每篇至少保留 1 个具体数字或时间锚点","addAntiPattern":"禁止使用抽象管理学名词","addBannedWords":["抓手"],"changelog":"强化数字细节并禁用『抓手』"}`,
+						"content": `{"addCustomRule":"每篇至少保留 1 个具体数字或时间锚点","addAntiPattern":"禁止使用抽象管理学名词","addBannedWords":["抓手","闭环思维"],"changelog":"强化数字细节并禁用『抓手』『闭环思维』"}`,
 					},
 				}},
 			}
@@ -182,7 +182,22 @@ func TestWriterDistillerFullLifecycleAndSkillSync(t *testing.T) {
 		t.Fatalf("unexpected compiled writer: v=%d md=%s", compResp.Writer.Version, compResp.Writer.CompiledMD)
 	}
 
-	// 6. 300-word blind audition + 4D traffic light
+	// 5b. PATCH benchmarkTopics persists fixed test bench
+	rrBench := doReq(t, h, srv.Token, http.MethodPatch, "/api/writers/"+wid, map[string]any{
+		"benchmarkTopics": []string{"为什么功能最全的工具最容易被弃用", "AI 工具同质化下小团队怎么突围"},
+	})
+	if rrBench.Code != 200 {
+		t.Fatalf("patch benchmarkTopics failed: %d %s", rrBench.Code, rrBench.Body.String())
+	}
+	var benchResp struct {
+		Writer WriterPersonaDoc `json:"writer"`
+	}
+	_ = json.Unmarshal(rrBench.Body.Bytes(), &benchResp)
+	if len(benchResp.Writer.BenchmarkTopics) != 2 {
+		t.Fatalf("expected 2 benchmarkTopics, got %v", benchResp.Writer.BenchmarkTopics)
+	}
+
+	// 6. 300-word blind audition + 4D traffic light (current version = 2)
 	rrAud := doReq(t, h, srv.Token, http.MethodPost, "/api/writers/"+wid+"/audition", map[string]any{
 		"topic":    "为什么功能最全的工具最容易被弃用",
 		"modelRef": modelRef,
@@ -197,8 +212,28 @@ func TestWriterDistillerFullLifecycleAndSkillSync(t *testing.T) {
 	if audResp.Audition.Lights.NoAISlop.Status != "green" || audResp.Audition.Lights.OpeningHook.Status != "green" {
 		t.Fatalf("expected green audition lights, got %+v", audResp.Audition.Lights)
 	}
+	if audResp.Audition.Version != 2 {
+		t.Fatalf("expected audition version=2, got %d", audResp.Audition.Version)
+	}
 
-	// 7. 1-sentence calibration -> v3 & updates SKILL.md
+	// 6b. Historical version A/B audition (version = 1)
+	rrAudV1 := doReq(t, h, srv.Token, http.MethodPost, "/api/writers/"+wid+"/audition", map[string]any{
+		"topic":    "为什么功能最全的工具最容易被弃用",
+		"version":  1,
+		"modelRef": modelRef,
+	})
+	if rrAudV1.Code != 200 {
+		t.Fatalf("historical audition v1 failed: %d %s", rrAudV1.Code, rrAudV1.Body.String())
+	}
+	var audV1Resp struct {
+		Audition WriterAuditionResult `json:"audition"`
+	}
+	_ = json.Unmarshal(rrAudV1.Body.Bytes(), &audV1Resp)
+	if audV1Resp.Audition.Version != 1 {
+		t.Fatalf("expected historical audition version=1, got %d", audV1Resp.Audition.Version)
+	}
+
+	// 7. 1-sentence calibration -> v3 & returns structured ruleDiff + updates SKILL.md
 	rrCal := doReq(t, h, srv.Token, http.MethodPost, "/api/writers/"+wid+"/calibrate", map[string]any{
 		"feedback":   "多用具体数字，禁用抓手",
 		"sampleText": audResp.Audition.SampleText,
@@ -208,17 +243,64 @@ func TestWriterDistillerFullLifecycleAndSkillSync(t *testing.T) {
 		t.Fatalf("calibrate failed: %d %s", rrCal.Code, rrCal.Body.String())
 	}
 	var calResp struct {
-		Writer WriterPersonaDoc `json:"writer"`
+		Writer   WriterPersonaDoc `json:"writer"`
+		RuleDiff struct {
+			PrevVersion       int      `json:"prevVersion"`
+			NextVersion       int      `json:"nextVersion"`
+			AddedCustomRules  []string `json:"addedCustomRules"`
+			AddedAntiPatterns []string `json:"addedAntiPatterns"`
+			AddedBannedWords  []string `json:"addedBannedWords"`
+		} `json:"ruleDiff"`
 	}
 	_ = json.Unmarshal(rrCal.Body.Bytes(), &calResp)
 	if calResp.Writer.Version != 3 || !strings.Contains(calResp.Writer.CompiledMD, "抓手") {
 		t.Fatalf("expected v3 calibrated SKILL.md with 抓手, got v=%d", calResp.Writer.Version)
 	}
+	if calResp.RuleDiff.PrevVersion != 2 || calResp.RuleDiff.NextVersion != 3 || len(calResp.RuleDiff.AddedBannedWords) == 0 || len(calResp.RuleDiff.AddedCustomRules) == 0 {
+		t.Fatalf("expected structured ruleDiff in calibrate response, got %+v", calResp.RuleDiff)
+	}
 
-	// 8. Rollback to v1 -> v4
+	// 8. Switch in-place to v1 (NO version bump: stays v1, total versions remains 3: v3, v2, v1!)
 	rrRb := doReq(t, h, srv.Token, http.MethodPost, "/api/writers/"+wid+"/rollback", map[string]any{"version": 1})
 	if rrRb.Code != 200 {
-		t.Fatalf("rollback failed: %d %s", rrRb.Code, rrRb.Body.String())
+		t.Fatalf("switch to v1 failed: %d %s", rrRb.Code, rrRb.Body.String())
+	}
+	var rbResp struct {
+		Writer WriterPersonaDoc `json:"writer"`
+	}
+	_ = json.Unmarshal(rrRb.Body.Bytes(), &rbResp)
+	if rbResp.Writer.Version != 1 || len(rbResp.Writer.Versions) != 3 {
+		t.Fatalf("expected in-place switch to v1 with 3 total versions, got v=%d len=%d", rbResp.Writer.Version, len(rbResp.Writer.Versions))
+	}
+
+	// 8b. Switch back to v3 -> stays v3, total versions STILL 3!
+	rrRb3 := doReq(t, h, srv.Token, http.MethodPost, "/api/writers/"+wid+"/rollback", map[string]any{"version": 3})
+	if rrRb3.Code != 200 {
+		t.Fatalf("switch back to v3 failed: %d %s", rrRb3.Code, rrRb3.Body.String())
+	}
+	var rb3Resp struct {
+		Writer WriterPersonaDoc `json:"writer"`
+	}
+	_ = json.Unmarshal(rrRb3.Body.Bytes(), &rb3Resp)
+	if rb3Resp.Writer.Version != 3 || len(rb3Resp.Writer.Versions) != 3 {
+		t.Fatalf("expected in-place switch back to v3 with 3 total versions, got v=%d len=%d", rb3Resp.Writer.Version, len(rb3Resp.Writer.Versions))
+	}
+
+	// 8c. Switch to v1 and calibrate -> allocates v4 (maxVersion+1) instead of clobbering v2!
+	_ = doReq(t, h, srv.Token, http.MethodPost, "/api/writers/"+wid+"/rollback", map[string]any{"version": 1})
+	rrCalFromV1 := doReq(t, h, srv.Token, http.MethodPost, "/api/writers/"+wid+"/calibrate", map[string]any{
+		"feedback": "基于v1再微调一次",
+		"modelRef": modelRef,
+	})
+	if rrCalFromV1.Code != 200 {
+		t.Fatalf("calibrate from older v1 failed: %d %s", rrCalFromV1.Code, rrCalFromV1.Body.String())
+	}
+	var calV4Resp struct {
+		Writer WriterPersonaDoc `json:"writer"`
+	}
+	_ = json.Unmarshal(rrCalFromV1.Body.Bytes(), &calV4Resp)
+	if calV4Resp.Writer.Version != 4 || len(calV4Resp.Writer.Versions) != 4 {
+		t.Fatalf("expected v4 with 4 total versions after calibrating from v1, got v=%d len=%d", calV4Resp.Writer.Version, len(calV4Resp.Writer.Versions))
 	}
 
 	// 9. Delete removes both doc and synced Skill
@@ -228,5 +310,72 @@ func TestWriterDistillerFullLifecycleAndSkillSync(t *testing.T) {
 	}
 	if _, err := srv.skillsManager().Get(skillID); err == nil {
 		t.Fatalf("expected synced skill %s to be removed on writer delete", skillID)
+	}
+}
+
+func TestWriterAIBootstrapAndAIBenchmarks(t *testing.T) {
+	srv, h, modelRef := setupMockAgentServer(t, func(turn int, body map[string]any) map[string]any {
+		rawMsgs, _ := body["messages"].([]any)
+		var joined string
+		for _, m := range rawMsgs {
+			mm, _ := m.(map[string]any)
+			joined += asString(mm["content"]) + "\n"
+		}
+		if strings.Contains(joined, "写作分身出题官") {
+			return map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"role":    "assistant",
+						"content": `{"benchmarks":["为什么 90% 的 AI 笔记工具用不过两周","独立开发者怎么避开功能堆砌陷阱","当所有工具都接入同一个模型，护城河在哪"]}`,
+					},
+				}},
+			}
+		}
+		return map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{
+					"role":    "assistant",
+					"content": `{"name":"极简产品观察笔","platform":"wechat_article","bio":"克制拆解产品细节与效率真相","audience":"独立开发者与产品经理","voiceSummary":"短句直给、重真实案例与数据","readerStance":"平视资深同行","rhythmRules":["前100字抛反常识事实"],"skeletons":[{"id":"sk_1","name":"现象→机制→代价","steps":"抛现象 → 拆机制 → 给代价","bestFor":"深度评论"}],"antiPatterns":["禁止开头宏观铺垫"],"bannedWords":["赋能","抓手","闭环"],"customRules":["每篇至少带1个具体数字"],"benchmarkTopics":["初始测试题A","初始测试题B"]}`,
+				},
+			}},
+		}
+	})
+
+	vaultDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(vaultDir, "产品笔记.md"), []byte("# 产品笔记\n\n"+strings.Repeat("好软件不是把所有开关都摊给用户，而是帮用户少做一次决定。", 12)), 0o644)
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.ArticleVaultDir = vaultDir
+		return nil
+	})
+
+	rrBoot := doReq(t, h, srv.Token, http.MethodPost, "/api/writers/ai-bootstrap", map[string]any{
+		"hint":      "克制锋利的科技产品评论",
+		"fromVault": true,
+		"modelRef":  modelRef,
+	})
+	if rrBoot.Code != 200 {
+		t.Fatalf("ai-bootstrap failed: %d %s", rrBoot.Code, rrBoot.Body.String())
+	}
+	var bootResp struct {
+		Writer        WriterPersonaDoc `json:"writer"`
+		ImportedCount int              `json:"importedCount"`
+	}
+	_ = json.Unmarshal(rrBoot.Body.Bytes(), &bootResp)
+	if bootResp.Writer.Name != "极简产品观察笔" || bootResp.ImportedCount < 1 || len(bootResp.Writer.BenchmarkTopics) != 2 {
+		t.Fatalf("unexpected writer ai-bootstrap result: %+v imported=%d", bootResp.Writer, bootResp.ImportedCount)
+	}
+
+	rrBm := doReq(t, h, srv.Token, http.MethodPost, "/api/writers/"+bootResp.Writer.ID+"/ai-benchmarks", map[string]any{
+		"modelRef": modelRef,
+	})
+	if rrBm.Code != 200 {
+		t.Fatalf("ai-benchmarks failed: %d %s", rrBm.Code, rrBm.Body.String())
+	}
+	var bmResp struct {
+		Benchmarks []string `json:"benchmarks"`
+	}
+	_ = json.Unmarshal(rrBm.Body.Bytes(), &bmResp)
+	if len(bmResp.Benchmarks) != 3 {
+		t.Fatalf("expected 3 generated writer benchmarks, got %v", bmResp.Benchmarks)
 	}
 }

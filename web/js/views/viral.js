@@ -10075,6 +10075,7 @@ export async function renderViral(root, ctx) {
 
     urlIn.addEventListener("input", paintPlatformPills);
     urlIn.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         void runIngest();

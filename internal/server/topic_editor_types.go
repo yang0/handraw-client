@@ -76,6 +76,7 @@ type TopicEditorDoc struct {
 	Patterns             []TopicPattern       `json:"patterns"`
 	AntiPatterns         []string             `json:"antiPatterns"`
 	CustomRules          []string             `json:"customRules,omitempty"`
+	BenchmarkInputs      []string             `json:"benchmarkInputs,omitempty"`
 	AnchorSamples        []TopicAnchorRef     `json:"anchorSamples,omitempty"`
 	CompiledMD           string               `json:"compiledMd"`
 	LastChangelog        string               `json:"lastChangelog,omitempty"`
@@ -229,12 +230,18 @@ type TopicCandidateInput struct {
 	Transcript       string   `json:"transcript,omitempty"`
 	Platform         string   `json:"platform,omitempty"`
 	SourceURL        string   `json:"sourceUrl,omitempty"`
+	AccountID        string   `json:"accountId,omitempty"`
 	AuthorName       string   `json:"authorName,omitempty"`
+	Folder           string   `json:"folder,omitempty"`
 	Group            string   `json:"group,omitempty"`
 	AccountLearnTags []string `json:"accountLearnTags,omitempty"`
 	Tags             []string `json:"tags,omitempty"`
 	CoverURL         string   `json:"coverUrl,omitempty"`
 	CoverPath        string   `json:"coverPath,omitempty"`
+	HasVideo         bool     `json:"hasVideo,omitempty"`
+	VideoURL         string   `json:"videoUrl,omitempty"`
+	VideoPath        string   `json:"videoPath,omitempty"`
+	MediaType        string   `json:"mediaType,omitempty"` // video | image | text
 	Likes            int64    `json:"likes,omitempty"`
 	Collects         int64    `json:"collects,omitempty"`
 	Views            int64    `json:"views,omitempty"`
@@ -518,6 +525,30 @@ func normalizeTopicPlatform(p string) string {
 	default:
 		return "xiaohongshu"
 	}
+}
+
+func isVideoNativePlatform(platform string) bool {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "douyin", "wechat_channels", "bilibili", "youtube", "video_script":
+		return true
+	default:
+		return false
+	}
+}
+
+func detectCandidateMedia(platform, contentType, videoURL, videoPath, coverURL, coverPath string) (bool, string) {
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	hasVideo := strings.TrimSpace(videoPath) != "" ||
+		strings.TrimSpace(videoURL) != "" ||
+		ct == "video" ||
+		isVideoNativePlatform(platform)
+	if hasVideo {
+		return true, "video"
+	}
+	if ct == "image" || ct == "gallery" || strings.TrimSpace(coverURL) != "" || strings.TrimSpace(coverPath) != "" {
+		return false, "image"
+	}
+	return false, "text"
 }
 
 func normalizeLightStatus(s string) string {

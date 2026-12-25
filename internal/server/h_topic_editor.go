@@ -420,10 +420,11 @@ func (s *Server) topicEditorsPatch(_ http.ResponseWriter, r *http.Request) (any,
 		Audience     *string         `json:"audience"`
 		Goal         *string         `json:"goal"`
 		TasteProfile *string         `json:"tasteProfile"`
-		Patterns     *[]TopicPattern `json:"patterns"`
-		AntiPatterns *[]string       `json:"antiPatterns"`
-		CustomRules  *[]string       `json:"customRules"`
-		CompiledMD   *string         `json:"compiledMd"`
+		Patterns        *[]TopicPattern `json:"patterns"`
+		AntiPatterns    *[]string       `json:"antiPatterns"`
+		CustomRules     *[]string       `json:"customRules"`
+		BenchmarkInputs *[]string       `json:"benchmarkInputs"`
+		CompiledMD      *string         `json:"compiledMd"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -454,6 +455,12 @@ func (s *Server) topicEditorsPatch(_ http.ResponseWriter, r *http.Request) (any,
 	}
 	if body.CustomRules != nil {
 		ed.CustomRules = *body.CustomRules
+	}
+	if body.BenchmarkInputs != nil {
+		ed.BenchmarkInputs = dedupeNonEmptyStrings(*body.BenchmarkInputs)
+		if len(ed.BenchmarkInputs) > 8 {
+			ed.BenchmarkInputs = ed.BenchmarkInputs[:8]
+		}
 	}
 	if body.CompiledMD != nil && strings.TrimSpace(*body.CompiledMD) != "" {
 		ed.CompiledMD = strings.TrimSpace(*body.CompiledMD)
@@ -991,7 +998,7 @@ func (s *Server) compileTopicEditor(ctx context.Context, ed *TopicEditorDoc, mod
 		return "", bad("编译结果 JSON 解析失败，请重试")
 	}
 
-	// Archive previous version before bumping
+	// Archive previous version before bumping, then allocate maxVersion + 1 so branching off an older version never collides (#905)
 	prevSnap := TopicEditorVersion{
 		Version:       ed.Version,
 		CompiledAt:    firstStr(ed.UpdatedAt, time.Now().UTC().Format(time.RFC3339)),
@@ -1003,9 +1010,9 @@ func (s *Server) compileTopicEditor(ctx context.Context, ed *TopicEditorDoc, mod
 		AnchorSamples: append([]TopicAnchorRef{}, ed.AnchorSamples...),
 		CompiledMD:    ed.CompiledMD,
 	}
-	ed.Versions = prependTopicVersionDedup(ed.Versions, prevSnap, 12)
+	ed.Versions = prependTopicVersionDedup(ed.Versions, prevSnap, 15)
 
-	ed.Version++
+	ed.Version = maxTopicEditorVersion(ed) + 1
 	ed.RestoredFrom = 0
 	if strings.TrimSpace(parsed.TasteProfile) != "" {
 		ed.TasteProfile = strings.TrimSpace(parsed.TasteProfile)
@@ -1032,12 +1039,33 @@ func (s *Server) compileTopicEditor(ctx context.Context, ed *TopicEditorDoc, mod
 	ed.PositiveCount = len(posSamples)
 	ed.NegativeCount = len(negSamples)
 	ed.CompiledMD = renderTopicEditorSkillMD(ed)
+	ed.Versions = prependTopicVersionDedup(ed.Versions, TopicEditorVersion{
+		Version:       ed.Version,
+		CompiledAt:    time.Now().UTC().Format(time.RFC3339),
+		Changelog:     ed.LastChangelog,
+		TasteProfile:  ed.TasteProfile,
+		Patterns:      append([]TopicPattern{}, ed.Patterns...),
+		AntiPatterns:  append([]string{}, ed.AntiPatterns...),
+		CustomRules:   append([]string{}, ed.CustomRules...),
+		AnchorSamples: append([]TopicAnchorRef{}, ed.AnchorSamples...),
+		CompiledMD:    ed.CompiledMD,
+	}, 15)
 
 	if err := s.saveTopicEditor(ed); err != nil {
 		return "", err
 	}
 	s.syncTopicEditorSkillFile(ed)
 	return ed.LastChangelog, nil
+}
+
+func maxTopicEditorVersion(ed *TopicEditorDoc) int {
+	mx := maxInt(1, ed.Version)
+	for _, v := range ed.Versions {
+		if v.Version > mx {
+			mx = v.Version
+		}
+	}
+	return mx
 }
 
 func prependTopicVersionDedup(existing []TopicEditorVersion, snap TopicEditorVersion, maxKeep int) []TopicEditorVersion {
@@ -1048,13 +1076,16 @@ func prependTopicVersionDedup(existing []TopicEditorVersion, snap TopicEditorVer
 			continue
 		}
 		out = append(out, v)
-		if maxKeep > 0 && len(out) >= maxKeep {
-			break
-		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Version > out[j].Version })
+	if maxKeep > 0 && len(out) > maxKeep {
+		out = out[:maxKeep]
 	}
 	return out
 }
 
+// POST /api/topic-editors/{id}/rollback (#885, #905)
+// Switches active version in-place without bumping version number or creating duplicate versions.
 func (s *Server) topicEditorRollback(_ http.ResponseWriter, r *http.Request) (any, error) {
 	ed, err := s.loadTopicEditor(r.PathValue("id"))
 	if err != nil {
@@ -1065,6 +1096,9 @@ func (s *Server) topicEditorRollback(_ http.ResponseWriter, r *http.Request) (an
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
+	}
+	if body.Version == ed.Version {
+		return map[string]any{"ok": true, "editor": ed}, nil
 	}
 	var target *TopicEditorVersion
 	for i := range ed.Versions {
@@ -1078,7 +1112,7 @@ func (s *Server) topicEditorRollback(_ http.ResponseWriter, r *http.Request) (an
 		return nil, notFound("未找到目标历史版本")
 	}
 
-	// Preserve current active version snapshot before restoring target so it is never lost (#885).
+	// Preserve current active version snapshot in-place before switching so it is never lost (#885, #905).
 	curSnap := TopicEditorVersion{
 		Version:       ed.Version,
 		CompiledAt:    firstStr(ed.UpdatedAt, time.Now().UTC().Format(time.RFC3339)),
@@ -1090,10 +1124,10 @@ func (s *Server) topicEditorRollback(_ http.ResponseWriter, r *http.Request) (an
 		AnchorSamples: append([]TopicAnchorRef{}, ed.AnchorSamples...),
 		CompiledMD:    ed.CompiledMD,
 	}
-	ed.Versions = prependTopicVersionDedup(ed.Versions, curSnap, 12)
+	ed.Versions = prependTopicVersionDedup(ed.Versions, curSnap, 15)
 
-	ed.Version++
-	ed.RestoredFrom = target.Version
+	ed.Version = target.Version
+	ed.RestoredFrom = 0
 	ed.TasteProfile = target.TasteProfile
 	ed.Patterns = append([]TopicPattern{}, target.Patterns...)
 	ed.AntiPatterns = append([]string{}, target.AntiPatterns...)
@@ -1101,7 +1135,7 @@ func (s *Server) topicEditorRollback(_ http.ResponseWriter, r *http.Request) (an
 	if len(target.AnchorSamples) > 0 {
 		ed.AnchorSamples = append([]TopicAnchorRef{}, target.AnchorSamples...)
 	}
-	ed.LastChangelog = fmt.Sprintf("已回滚恢复至 v%d 规则快照（%d 条母题 · %d 条避雷）", target.Version, len(ed.Patterns), len(ed.AntiPatterns))
+	ed.LastChangelog = firstStr(strings.TrimSpace(target.Changelog), fmt.Sprintf("v%d 规则快照", target.Version))
 	ed.CompiledMD = renderTopicEditorSkillMD(ed)
 	if err := s.saveTopicEditor(ed); err != nil {
 		return nil, err
@@ -1154,6 +1188,161 @@ func normalizePickCard(c *TopicPickCard, fallbackSlot, fallbackBadge, platform s
 	if c.Lights.InfoGap.Reason == "" {
 		c.Lights.InfoGap.Reason = "切口具体，避免泛泛常识"
 	}
+}
+
+// POST /api/topic-editors/{id}/audition (#892)
+// Sandbox dry-run for Distillation Studio: evaluates a benchmark topic or candidate list
+// against the current or a historical editor version WITHOUT writing into formal TopicSessionDoc history.
+func (s *Server) topicEditorAudition(_ http.ResponseWriter, r *http.Request) (any, error) {
+	ed, err := s.loadTopicEditor(r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		Mode       string                `json:"mode"` // generate | rewrite | filter
+		Input      string                `json:"input"`
+		Candidates []TopicCandidateInput `json:"candidates"`
+		Version    int                   `json:"version"`
+		Platform   string                `json:"platform"`
+		ModelRef   string                `json:"modelRef"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	mode := strings.ToLower(strings.TrimSpace(body.Mode))
+	if mode != "filter" && mode != "rewrite" && mode != "generate" {
+		if len(body.Candidates) > 0 {
+			mode = "filter"
+		} else {
+			mode = "rewrite"
+		}
+	}
+	inputText := strings.TrimSpace(body.Input)
+	if mode != "filter" && inputText == "" {
+		if len(ed.BenchmarkInputs) > 0 && strings.TrimSpace(ed.BenchmarkInputs[0]) != "" {
+			inputText = strings.TrimSpace(ed.BenchmarkInputs[0])
+		} else {
+			inputText = "普通人做副业到底怎么从 0 起步？"
+		}
+	}
+
+	evalEd := *ed
+	usedVersion := maxInt(1, ed.Version)
+	compiledMD := ed.CompiledMD
+	if body.Version > 0 && body.Version != ed.Version {
+		found := false
+		for _, v := range ed.Versions {
+			if v.Version == body.Version {
+				found = true
+				usedVersion = v.Version
+				compiledMD = v.CompiledMD
+				evalEd.Version = v.Version
+				evalEd.TasteProfile = v.TasteProfile
+				evalEd.Patterns = append([]TopicPattern(nil), v.Patterns...)
+				evalEd.AntiPatterns = append([]string(nil), v.AntiPatterns...)
+				evalEd.CustomRules = append([]string(nil), v.CustomRules...)
+				break
+			}
+		}
+		if !found {
+			return nil, notFound(fmt.Sprintf("未找到 v%d 历史版本快照", body.Version))
+		}
+	}
+	if strings.TrimSpace(compiledMD) == "" {
+		compiledMD = renderTopicEditorSkillMD(&evalEd)
+	}
+
+	targetPlatform := normalizeTopicPlatform(firstStr(body.Platform, ed.Platform))
+	targetRatio := defaultRatioForTopicPlatform(targetPlatform)
+	sys := fmt.Sprintf(`你是「手绘风」毒舌选题主编（沙盒试跑模式）。请严格依据下方主编 SKILL.md 的品味、母版与红线进行决策，输出 1 个 🏆 primaryPick、最多 1 个 alternative 以及 1~3 个 rejected（毫不留情指出踩雷点）。
+严格只输出一个 JSON 对象，不要 Markdown 代码块：
+{
+  "primaryPick": {
+    "slot": "primary",
+    "goalBadge": "🏆 主推试跑",
+    "coverTitle": "≤15字封面主标题",
+    "coverSubtitle": "副标题",
+    "visualScene": "第一眼可画出来的具体画面意象",
+    "angleSummary": "一句话切入角度",
+    "hardReason": "最硬推荐理由",
+    "matchedPattern": "命中的母版名",
+    "recommendedSpec": {"platform": "%s", "ratio": "%s", "layout": "IG-003", "layoutKind": "IG", "style": "FA-002", "pageCount": 6, "outline": ["P1：...", "P2：..."]},
+    "lights": {
+      "visualizable": {"status": "green", "reason": "简短理由", "fixTip": ""},
+      "hook3s": {"status": "green", "reason": "简短理由", "fixTip": ""},
+      "saveWorthy": {"status": "green", "reason": "简短理由", "fixTip": ""},
+      "infoGap": {"status": "green", "reason": "简短理由", "fixTip": ""}
+    }
+  },
+  "alternatives": [],
+  "rejected": [{"title": "被淘汰写法", "reason": "具体毒舌原因", "hitRule": "命中红线", "fatalLight": "hook3s"}]
+}
+
+【本次试跑使用的主编 SKILL.md（v%d）】
+%s`, targetPlatform, targetRatio, usedVersion, compiledMD)
+
+	var user strings.Builder
+	switch mode {
+	case "filter":
+		user.WriteString("【沙盒试跑：候选筛料】\n")
+		for i, c := range body.Candidates {
+			if i >= 12 {
+				break
+			}
+			user.WriteString(fmt.Sprintf("%d. 《%s》%s\n", i+1, firstNRunes(c.Title, 60), func() string {
+				if c.Summary != "" {
+					return " | " + firstNRunes(c.Summary, 80)
+				}
+				return ""
+			}()))
+		}
+		if len(body.Candidates) == 0 && inputText != "" {
+			user.WriteString(inputText)
+		}
+	case "generate":
+		user.WriteString("【沙盒试跑：按主编母版出题】\n主题方向：" + inputText)
+	default:
+		user.WriteString("【沙盒试跑：平庸选题整容】\n原始粗糙想法：" + inputText + "\n请先在 rejected 中指出原始写法的雷点，再输出整容后的主推版。")
+	}
+
+	chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+		ModelRef:   strings.TrimSpace(body.ModelRef),
+		Scene:      "canvas",
+		Capability: "text",
+		System:     sys,
+		Messages:   []providers.ChatMessage{{Role: "user", Content: user.String()}},
+		JSONMode:   true,
+	})
+	if err != nil {
+		return nil, bad("主编沙盒试跑失败：" + err.Error())
+	}
+	var parsed struct {
+		PrimaryPick  *TopicPickCard      `json:"primaryPick"`
+		Alternatives []TopicPickCard     `json:"alternatives"`
+		Rejected     []TopicRejectedItem `json:"rejected"`
+	}
+	if err := unmarshalLooseJSON(strings.TrimSpace(asString(chatRes["text"])), &parsed); err != nil {
+		return nil, bad("沙盒试跑返回格式解析失败，请重试")
+	}
+	if parsed.PrimaryPick == nil {
+		return nil, bad("沙盒试跑未生成有效主推选题，请重试")
+	}
+	normalizePickCard(parsed.PrimaryPick, "primary", "🏆 主推试跑", targetPlatform)
+	for i := range parsed.Alternatives {
+		normalizePickCard(&parsed.Alternatives[i], "alt_traffic", "备选切角", targetPlatform)
+	}
+	return map[string]any{
+		"ok": true,
+		"audition": map[string]any{
+			"version":      usedVersion,
+			"mode":         mode,
+			"input":        inputText,
+			"primaryPick":  parsed.PrimaryPick,
+			"alternatives": parsed.Alternatives,
+			"rejected":     parsed.Rejected,
+			"model":        asString(chatRes["model"]),
+		},
+	}, nil
 }
 
 func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any, error) {

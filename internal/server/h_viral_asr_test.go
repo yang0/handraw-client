@@ -489,6 +489,14 @@ func TestViralTranscriptAsyncJobAndStatus(t *testing.T) {
 
 	s, cancel := setupTestServer(t, mockSite.URL)
 	defer cancel()
+	origToken, origErr := secrets.Get(secrets.SiteToken)
+	t.Cleanup(func() {
+		if origErr == nil && origToken != "" {
+			_ = secrets.Set(secrets.SiteToken, origToken)
+		} else {
+			_ = secrets.Delete(secrets.SiteToken)
+		}
+	})
 	_ = secrets.Set(secrets.SiteToken, "hwt_test_async_token")
 	h := s.Handler()
 
@@ -550,5 +558,60 @@ func TestViralTranscriptAsyncJobAndStatus(t *testing.T) {
 	_ = json.Unmarshal(stDoneRR.Body.Bytes(), &stDone)
 	if stDone["active"] != false || stDone["hasTranscript"] != true || stDone["stage"] != "completed" {
 		t.Fatalf("unexpected final status: %+v", stDone)
+	}
+}
+
+func TestViralASRSignedOutReturnsLoginRequired(t *testing.T) {
+	origToken, origErr := secrets.Get(secrets.SiteToken)
+	t.Cleanup(func() {
+		if origErr == nil && origToken != "" {
+			_ = secrets.Set(secrets.SiteToken, origToken)
+		} else {
+			_ = secrets.Delete(secrets.SiteToken)
+		}
+	})
+	_ = secrets.Delete(secrets.SiteToken)
+
+	s, cancel := setupTestServer(t, "http://127.0.0.1:1")
+	defer cancel()
+	h := s.Handler()
+
+	wavPath := filepath.Join(t.TempDir(), "signedout.wav")
+	wavHeader := []byte("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00")
+	if err := os.WriteFile(wavPath, wavHeader, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	it, err := s.saveViralItem(viral.Item{
+		Platform:    viral.PlatformWechatChannels,
+		ContentType: viral.ContentVideo,
+		Title:       "未登录音频转写",
+		VideoPath:   wavPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		body   any
+	}{
+		{"audio_history", http.MethodGet, "/api/viral/audio/history", nil},
+		{"transcript_quote", http.MethodPost, "/api/viral/" + it.ID + "/transcript/quote", map[string]any{}},
+		{"transcript_extract", http.MethodPost, "/api/viral/" + it.ID + "/transcript/extract", map[string]any{}},
+	}
+	for _, tc := range cases {
+		rr := doReq(t, h, s.Token, tc.method, tc.path, tc.body)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("%s expected HTTP 401, got %d: %s", tc.name, rr.Code, rr.Body.String())
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("%s invalid json: %v (%s)", tc.name, err, rr.Body.String())
+		}
+		if payload["code"] != "login_required" {
+			t.Fatalf("%s expected code=login_required, got %+v", tc.name, payload)
+		}
 	}
 }

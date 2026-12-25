@@ -2,8 +2,11 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -332,19 +335,19 @@ func TestTopicEditorSamplesCompileRollbackAndDecideLoop(t *testing.T) {
 		t.Fatalf("session patch failed: %d %s", rrPK.Code, rrPK.Body.String())
 	}
 
-	// 9. Rollback from v2 back to v1
+	// 9. Switch from v2 back to v1 in-place (NO version bump, keeps 2 total versions #905)
 	rrRb := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/rollback", map[string]any{
 		"version": 1,
 	})
 	if rrRb.Code != 200 {
-		t.Fatalf("rollback failed: %d %s", rrRb.Code, rrRb.Body.String())
+		t.Fatalf("switch to v1 failed: %d %s", rrRb.Code, rrRb.Body.String())
 	}
 	var rbResp struct {
 		Editor TopicEditorDoc `json:"editor"`
 	}
 	_ = json.Unmarshal(rrRb.Body.Bytes(), &rbResp)
-	if rbResp.Editor.Version != 3 || !strings.Contains(rbResp.Editor.LastChangelog, "v1") {
-		t.Fatalf("expected rollback to advance to v3 restoring v1 rules, got v%d changelog=%q", rbResp.Editor.Version, rbResp.Editor.LastChangelog)
+	if rbResp.Editor.Version != 1 || len(rbResp.Editor.Versions) != 2 {
+		t.Fatalf("expected in-place switch to v1 keeping 2 total versions, got v%d len=%d changelog=%q", rbResp.Editor.Version, len(rbResp.Editor.Versions), rbResp.Editor.LastChangelog)
 	}
 }
 
@@ -783,29 +786,841 @@ func TestTopicEditorSamplePatchAndRollbackPreservesPreviousVersion(t *testing.T)
 		t.Fatalf("compile failed: %d %s", rrComp.Code, rrComp.Body.String())
 	}
 
-	// Rollback from v2 to v1 -> becomes v3 (RestoredFrom=1), AND preserves v2 in Versions!
+	// Switch from v2 to v1 -> stays on v1 (NO version bump!), total versions stays 2 (v2 + v1 preserved)!
 	rrRb1 := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/rollback", map[string]any{"version": 1})
 	if rrRb1.Code != 200 {
-		t.Fatalf("rollback to v1 failed: %d %s", rrRb1.Code, rrRb1.Body.String())
+		t.Fatalf("switch to v1 failed: %d %s", rrRb1.Code, rrRb1.Body.String())
 	}
 	var rb1Resp struct {
 		Editor TopicEditorDoc `json:"editor"`
 	}
 	_ = json.Unmarshal(rrRb1.Body.Bytes(), &rb1Resp)
-	if rb1Resp.Editor.Version != 3 || rb1Resp.Editor.RestoredFrom != 1 || rb1Resp.Editor.TasteProfile != "初始v1口味：只做极简工具对比" {
-		t.Fatalf("expected v1 taste restored with RestoredFrom=1, got %+v", rb1Resp.Editor)
+	if rb1Resp.Editor.Version != 1 || rb1Resp.Editor.RestoredFrom != 0 || len(rb1Resp.Editor.Versions) != 2 || rb1Resp.Editor.TasteProfile != "初始v1口味：只做极简工具对比" {
+		t.Fatalf("expected in-place switch to v1 with 2 total versions, got v=%d rf=%d len=%d taste=%q", rb1Resp.Editor.Version, rb1Resp.Editor.RestoredFrom, len(rb1Resp.Editor.Versions), rb1Resp.Editor.TasteProfile)
 	}
 
-	// Now rollback back to v2 -> succeeds because v2 was archived before rollback!
+	// Switch back to v2 -> stays on v2 (NO version bump!), total versions STILL 2!
 	rrRb2 := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/rollback", map[string]any{"version": 2})
 	if rrRb2.Code != 200 {
-		t.Fatalf("rollback back to v2 failed (v2 snapshot was lost!): %d %s", rrRb2.Code, rrRb2.Body.String())
+		t.Fatalf("switch back to v2 failed (v2 snapshot was lost!): %d %s", rrRb2.Code, rrRb2.Body.String())
 	}
 	var rb2Resp struct {
 		Editor TopicEditorDoc `json:"editor"`
 	}
 	_ = json.Unmarshal(rrRb2.Body.Bytes(), &rb2Resp)
-	if rb2Resp.Editor.Version != 4 || rb2Resp.Editor.RestoredFrom != 2 || rb2Resp.Editor.TasteProfile != "升级后的v2口味：重实操清单" {
-		t.Fatalf("expected v2 taste restored with RestoredFrom=2, got %+v", rb2Resp.Editor)
+	if rb2Resp.Editor.Version != 2 || rb2Resp.Editor.RestoredFrom != 0 || len(rb2Resp.Editor.Versions) != 2 || rb2Resp.Editor.TasteProfile != "升级后的v2口味：重实操清单" {
+		t.Fatalf("expected in-place switch back to v2 with 2 total versions, got v=%d rf=%d len=%d taste=%q", rb2Resp.Editor.Version, rb2Resp.Editor.RestoredFrom, len(rb2Resp.Editor.Versions), rb2Resp.Editor.TasteProfile)
+	}
+
+	// Switch to v1 and THEN ai-tune -> must allocate v3 (maxVersion+1) instead of clobbering v2!
+	_ = doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/rollback", map[string]any{"version": 1})
+	setReply(`{"tasteProfile":"v3新分支口味：从v1演进","antiPatterns":["拒绝标题党"],"customRules":["保留清晰对比"],"changelog":"基于v1演进v3"}`)
+	rrBranch := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/ai-tune", map[string]any{"instruction": "从v1继续强化", "modelRef": modelRef})
+	if rrBranch.Code != 200 {
+		t.Fatalf("ai-tune from older v1 failed: %d %s", rrBranch.Code, rrBranch.Body.String())
+	}
+	var brResp struct {
+		Editor TopicEditorDoc `json:"editor"`
+	}
+	_ = json.Unmarshal(rrBranch.Body.Bytes(), &brResp)
+	if brResp.Editor.Version != 3 || len(brResp.Editor.Versions) != 3 {
+		t.Fatalf("expected v3 with 3 total versions after evolving from v1, got v=%d len=%d", brResp.Editor.Version, len(brResp.Editor.Versions))
+	}
+}
+
+func TestTopicEditorAuditionSandboxRuleDiffAndLocalArticlePool(t *testing.T) {
+	var nextReply string
+	setReply := func(s string) { nextReply = s }
+
+	srv, h, modelRef := setupMockAgentServer(t, func(turn int, body map[string]any) map[string]any {
+		return map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{
+					"role":    "assistant",
+					"content": nextReply,
+				},
+			}},
+		}
+	})
+
+	// Seed a local Markdown article in ArticleVaultDir
+	vaultDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(vaultDir, "极简产品观察.md"), []byte("# 极简产品观察\n\n为什么越克制的效率工具越容易被老用户推荐？今天我们拆解三个真实产品的减法设计。"), 0o644)
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.ArticleVaultDir = vaultDir
+		return nil
+	})
+
+	// 1. Local pool includes local Markdown articles when source=article
+	rrPool := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=article", nil)
+	if rrPool.Code != 200 {
+		t.Fatalf("GET local-pool?source=article failed: %d %s", rrPool.Code, rrPool.Body.String())
+	}
+	var poolResp struct {
+		Items  []TopicCandidateInput `json:"items"`
+		Counts struct {
+			Articles int `json:"articles"`
+		} `json:"counts"`
+	}
+	_ = json.Unmarshal(rrPool.Body.Bytes(), &poolResp)
+	if poolResp.Counts.Articles < 1 || len(poolResp.Items) < 1 || poolResp.Items[0].SourceType != "article" {
+		t.Fatalf("expected local article in pool, got counts=%+v items=%+v", poolResp.Counts, poolResp.Items)
+	}
+
+	// 2. Create editor & save benchmarkInputs
+	rrCreate := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors", map[string]any{
+		"name":         "蒸馏工坊测试主编",
+		"niche":        "效率与独立开发",
+		"tasteProfile": "v1口味：克制拆解产品细节",
+		"antiPatterns": []string{"禁止空喊口号"},
+	})
+	if rrCreate.Code != 200 {
+		t.Fatalf("create editor failed: %d %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	var cResp struct {
+		Editor TopicEditorDoc `json:"editor"`
+	}
+	_ = json.Unmarshal(rrCreate.Body.Bytes(), &cResp)
+	edID := cResp.Editor.ID
+
+	rrBench := doReq(t, h, srv.Token, http.MethodPatch, "/api/topic-editors/"+edID, map[string]any{
+		"benchmarkInputs": []string{"为什么越克制的效率工具越容易留存", "小团队做 AI 产品的 3 个陷阱"},
+	})
+	if rrBench.Code != 200 {
+		t.Fatalf("patch benchmarkInputs failed: %d %s", rrBench.Code, rrBench.Body.String())
+	}
+	var bResp struct {
+		Editor TopicEditorDoc `json:"editor"`
+	}
+	_ = json.Unmarshal(rrBench.Body.Bytes(), &bResp)
+	if len(bResp.Editor.BenchmarkInputs) != 2 {
+		t.Fatalf("expected 2 benchmarkInputs, got %v", bResp.Editor.BenchmarkInputs)
+	}
+
+	// 3. AI-Tune -> v2 & verify structured ruleDiff
+	setReply(`{"tasteProfile":"v2口味：重数字对比与实操拆解","antiPatterns":["禁止空喊口号","禁止纯情绪发泄"],"customRules":["每条选题必须带明确画面场景"],"changelog":"增加画面感与数字约束"}`)
+	rrTune := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/ai-tune", map[string]any{
+		"instruction": "多带画面感，不要纯情绪发泄",
+		"modelRef":    modelRef,
+	})
+	if rrTune.Code != 200 {
+		t.Fatalf("ai-tune failed: %d %s", rrTune.Code, rrTune.Body.String())
+	}
+	var tuneResp struct {
+		Editor   TopicEditorDoc `json:"editor"`
+		RuleDiff struct {
+			PrevVersion       int      `json:"prevVersion"`
+			NextVersion       int      `json:"nextVersion"`
+			TasteChanged      bool     `json:"tasteChanged"`
+			AddedAntiPatterns []string `json:"addedAntiPatterns"`
+			AddedCustomRules  []string `json:"addedCustomRules"`
+		} `json:"ruleDiff"`
+	}
+	_ = json.Unmarshal(rrTune.Body.Bytes(), &tuneResp)
+	if tuneResp.Editor.Version != 2 || tuneResp.RuleDiff.PrevVersion != 1 || tuneResp.RuleDiff.NextVersion != 2 || !tuneResp.RuleDiff.TasteChanged || len(tuneResp.RuleDiff.AddedAntiPatterns) == 0 || len(tuneResp.RuleDiff.AddedCustomRules) == 0 {
+		t.Fatalf("unexpected ai-tune ruleDiff: %+v", tuneResp.RuleDiff)
+	}
+
+	// 4. Sandbox audition (current v2 + historical v1) must NOT pollute sessions list
+	setReply(`{"primaryPick":{"slot":"primary","goalBadge":"🏆 主推试跑","coverTitle":"把 30 个按钮砍到 3 个之后，留存翻倍了","coverSubtitle":"减法对比实录","visualScene":"左右对比界面草图","angleSummary":"减法对比","hardReason":"具体数据+鲜明画面","matchedPattern":"反常识对比","lights":{"visualizable":{"status":"green","reason":"画面直观"},"hook3s":{"status":"green","reason":"数字冲击"},"saveWorthy":{"status":"green","reason":"干货清单"},"infoGap":{"status":"green","reason":"反常识"}}},"alternatives":[],"rejected":[{"title":"效率工具怎么做留存","reason":"太空泛","hitRule":"禁止空喊口号","fatalLight":"hook3s"}]}`)
+	rrAudV2 := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/audition", map[string]any{
+		"mode":     "generate",
+		"input":    "为什么越克制的效率工具越容易留存",
+		"modelRef": modelRef,
+	})
+	if rrAudV2.Code != 200 {
+		t.Fatalf("audition v2 failed: %d %s", rrAudV2.Code, rrAudV2.Body.String())
+	}
+	var audV2 struct {
+		Audition struct {
+			Version     int                 `json:"version"`
+			PrimaryPick *TopicPickCard      `json:"primaryPick"`
+			Rejected    []TopicRejectedItem `json:"rejected"`
+		} `json:"audition"`
+	}
+	_ = json.Unmarshal(rrAudV2.Body.Bytes(), &audV2)
+	if audV2.Audition.Version != 2 || audV2.Audition.PrimaryPick == nil || audV2.Audition.PrimaryPick.CoverTitle == "" || len(audV2.Audition.Rejected) != 1 {
+		t.Fatalf("unexpected audition v2 response: %+v", audV2)
+	}
+
+	rrAudV1 := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/audition", map[string]any{
+		"mode":     "generate",
+		"input":    "为什么越克制的效率工具越容易留存",
+		"version":  1,
+		"modelRef": modelRef,
+	})
+	if rrAudV1.Code != 200 {
+		t.Fatalf("audition historical v1 failed: %d %s", rrAudV1.Code, rrAudV1.Body.String())
+	}
+	var audV1 struct {
+		Audition struct {
+			Version     int            `json:"version"`
+			PrimaryPick *TopicPickCard `json:"primaryPick"`
+		} `json:"audition"`
+	}
+	_ = json.Unmarshal(rrAudV1.Body.Bytes(), &audV1)
+	if audV1.Audition.Version != 1 || audV1.Audition.PrimaryPick == nil {
+		t.Fatalf("unexpected audition v1 response: %+v", audV1)
+	}
+
+	// Verify 0 sessions saved during sandbox auditions
+	rrSess := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/"+edID+"/sessions", nil)
+	if rrSess.Code != 200 {
+		t.Fatalf("get sessions failed: %d %s", rrSess.Code, rrSess.Body.String())
+	}
+	var sessResp struct {
+		Items []TopicSessionDoc `json:"items"`
+	}
+	_ = json.Unmarshal(rrSess.Body.Bytes(), &sessResp)
+	if len(sessResp.Items) != 0 {
+		t.Fatalf("expected 0 sessions saved from sandbox audition, got %d", len(sessResp.Items))
+	}
+
+	// 5. AI-generated benchmarks for editor
+	setReply(`{"benchmarks":["为什么功能最多的效率 App 留存最差","独立开发做 AI 插件的 3 个定价误区","如何用 3 张对比图讲清复杂产品价值"]}`)
+	rrBm := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/ai-benchmarks", map[string]any{
+		"modelRef": modelRef,
+	})
+	if rrBm.Code != 200 {
+		t.Fatalf("editor ai-benchmarks failed: %d %s", rrBm.Code, rrBm.Body.String())
+	}
+	var bmResp struct {
+		Benchmarks []string `json:"benchmarks"`
+	}
+	_ = json.Unmarshal(rrBm.Body.Bytes(), &bmResp)
+	if len(bmResp.Benchmarks) != 3 {
+		t.Fatalf("expected 3 generated editor benchmarks, got %v", bmResp.Benchmarks)
+	}
+
+	// 6. Hint-only auto-bootstrap works even with empty sources
+	setReply(`{"name":"AI 独立开发主编","platform":"xiaohongshu","niche":"独立开发与 AI 提效","audience":"独立开发者","goal":"followers","tasteProfile":"毒舌重实测","patterns":[{"id":"p1","name":"减法对比","formula":"前后对比图"}],"antiPatterns":["拒绝标题党"],"customRules":["必带具体数字"],"benchmarkInputs":["独立开发如何冷启动第一批付费用户"],"positivePicks":[],"negativePicks":[],"changelog":"一句话建档"}`)
+	rrHintBoot := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/auto-bootstrap", map[string]any{
+		"sources":  []string{"radar"},
+		"hint":     "给独立开发者看的小红书 AI 效率主编",
+		"modelRef": modelRef,
+	})
+	if rrHintBoot.Code != 200 {
+		t.Fatalf("hint-only auto-bootstrap failed: %d %s", rrHintBoot.Code, rrHintBoot.Body.String())
+	}
+	var hbResp struct {
+		Editor TopicEditorDoc `json:"editor"`
+	}
+	_ = json.Unmarshal(rrHintBoot.Body.Bytes(), &hbResp)
+	if hbResp.Editor.Name != "AI 独立开发主编" || len(hbResp.Editor.BenchmarkInputs) != 1 {
+		t.Fatalf("unexpected hint-only auto-bootstrap editor: %+v", hbResp.Editor)
+	}
+}
+
+func TestLocalPoolArticleFoldersRadarAccountsAndArchivePlatformInference(t *testing.T) {
+	srv, h, _ := setupMockAgentServer(t, func(turn int, body map[string]any) map[string]any {
+		return map[string]any{"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": "{}"}}}}
+	})
+
+	// 1. Seed multi-folder article vault
+	vaultDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(vaultDir, "公众号专栏"), 0o755)
+	_ = os.MkdirAll(filepath.Join(vaultDir, "小说项目"), 0o755)
+	_ = os.WriteFile(filepath.Join(vaultDir, "根目录笔记.md"), []byte("# 根目录笔记\n\n根目录随笔内容测试"), 0o644)
+	_ = os.WriteFile(filepath.Join(vaultDir, "公众号专栏", "深度拆解.md"), []byte("# 深度拆解\n\n公众号深度拆解正文"), 0o644)
+	_ = os.WriteFile(filepath.Join(vaultDir, "小说项目", "第一章.md"), []byte("# 第一章\n\n小说开篇正文"), 0o644)
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.ArticleVaultDir = vaultDir
+		return nil
+	})
+
+	rrAllArt := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=article", nil)
+	if rrAllArt.Code != 200 {
+		t.Fatalf("local-pool article failed: %d %s", rrAllArt.Code, rrAllArt.Body.String())
+	}
+	var artResp struct {
+		Items          []TopicCandidateInput `json:"items"`
+		ArticleFolders []localPoolFolderItem `json:"articleFolders"`
+		ActiveVaultDir string                `json:"activeVaultDir"`
+	}
+	_ = json.Unmarshal(rrAllArt.Body.Bytes(), &artResp)
+	if len(artResp.ArticleFolders) != 3 || artResp.ActiveVaultDir == "" {
+		t.Fatalf("expected 3 articleFolders and activeVaultDir, got folders=%+v dir=%q", artResp.ArticleFolders, artResp.ActiveVaultDir)
+	}
+
+	rrSubArt := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=article&folder=%E5%85%AC%E4%BC%97%E5%8F%B7%E4%B8%93%E6%A0%8F", nil)
+	if rrSubArt.Code != 200 {
+		t.Fatalf("local-pool folder filter failed: %d %s", rrSubArt.Code, rrSubArt.Body.String())
+	}
+	var subResp struct {
+		Items []TopicCandidateInput `json:"items"`
+	}
+	_ = json.Unmarshal(rrSubArt.Body.Bytes(), &subResp)
+	if len(subResp.Items) != 1 || subResp.Items[0].Folder != "公众号专栏" {
+		t.Fatalf("expected 1 item in 公众号专栏, got %+v", subResp.Items)
+	}
+
+	// 2. Verify inferArchivePlatform extracts platform cleanly when payload omits it
+	if got := inferArchivePlatform("", "xhs_insight", "topic", "小红书洞察 · 亚马逊广告"); got != "xiaohongshu" {
+		t.Fatalf("expected xiaohongshu, got %q", got)
+	}
+	if got := inferArchivePlatform("", "douyin_hot", "rank", "抖音热榜"); got != "douyin" {
+		t.Fatalf("expected douyin, got %q", got)
+	}
+	if got := inferArchivePlatform("", "wx_hot", "topic", "公众号爆文"); got != "wechat_article" {
+		t.Fatalf("expected wechat_article, got %q", got)
+	}
+	if got := inferArchivePlatform("", "sph_works", "topic", "视频号作品"); got != "wechat_channels" {
+		t.Fatalf("expected wechat_channels, got %q", got)
+	}
+}
+
+func TestTopicEditorLocalPoolNestedFolderSampledIdsAndDeepLargeVault(t *testing.T) {
+	srv, h, modelRef, setReply, _ := setupMockTopicEditorLLM(t)
+
+	vaultDir := t.TempDir()
+	// 1. Seed >600 Markdown files (620 bulk notes + 5 nested/root notes + 1 depth-8 note = 626 notes)
+	// plus non-md PNG assets to prove old 600-file / depth-6 / maxAssets=0 truncation is lifted.
+	bulkDir := filepath.Join(vaultDir, "bulk")
+	if err := os.MkdirAll(bulkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 620; i++ {
+		p := filepath.Join(bulkDir, fmt.Sprintf("note_%04d.md", i))
+		if err := os.WriteFile(p, []byte(fmt.Sprintf("# 批量文章 %d\n\n正文内容 %d", i, i)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	imgDir := filepath.Join(vaultDir, "assets-only")
+	if err := os.MkdirAll(imgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20; i++ {
+		if err := os.WriteFile(filepath.Join(imgDir, fmt.Sprintf("img_%02d.png", i)), []byte("png"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	nestedFixtures := map[string]string{
+		"root-note.md":                      "# 根目录测试文章\n\n根目录正文",
+		"2026/12/a.md":                      "# 十二月第一篇\n\n十二月正文 A",
+		"2026/12/sub/b.md":                  "# 十二月子目录篇\n\n十二月子目录正文 B",
+		"2026/120/other.md":                 "# 非匹配前缀目录\n\n不应被 2026/12 命中",
+		"2026/11/prev.md":                   "# 十一月文章\n\n十一月正文",
+		"l1/l2/l3/l4/l5/l6/l7/l8/deep-8.md": "# 八层嵌套深度文章\n\n验证突破 6 层深度限制",
+	}
+	for rel, body := range nestedFixtures {
+		abs := filepath.Join(vaultDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(abs, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := settings.Update(func(st *settings.Settings) error {
+		st.ArticleVaultDir = vaultDir
+		return nil
+	}); err != nil {
+		t.Fatalf("settings.Update: %v", err)
+	}
+
+	const wantTotalArticles = 620 + 6
+
+	// A. Accurate counts.articles > 600 while keeping returned slice bounded by limit
+	rrAll := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=article&limit=15", nil)
+	if rrAll.Code != 200 {
+		t.Fatalf("local-pool failed: %d %s", rrAll.Code, rrAll.Body.String())
+	}
+	var allResp struct {
+		Items      []TopicCandidateInput `json:"items"`
+		SampledIDs map[string]string     `json:"sampledIds"`
+		Counts     struct {
+			Articles int `json:"articles"`
+		} `json:"counts"`
+	}
+	if err := json.Unmarshal(rrAll.Body.Bytes(), &allResp); err != nil {
+		t.Fatalf("decode local-pool: %v", err)
+	}
+	if allResp.Counts.Articles != wantTotalArticles {
+		t.Fatalf("expected counts.articles=%d (>600), got %d", wantTotalArticles, allResp.Counts.Articles)
+	}
+	if len(allResp.Items) != 15 {
+		t.Fatalf("expected bounded limit=15 items, got %d", len(allResp.Items))
+	}
+	if allResp.SampledIDs != nil {
+		t.Fatalf("expected sampledIds omitted when editorId is empty, got %+v", allResp.SampledIDs)
+	}
+
+	// B. Nested folder prefix filter: folder=2026/12 matches 2026/12/a.md and 2026/12/sub/b.md ONLY
+	rrNested := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=article&folder=2026/12&limit=50", nil)
+	if rrNested.Code != 200 {
+		t.Fatalf("nested folder filter failed: %d %s", rrNested.Code, rrNested.Body.String())
+	}
+	var nestedResp struct {
+		Items []TopicCandidateInput `json:"items"`
+	}
+	_ = json.Unmarshal(rrNested.Body.Bytes(), &nestedResp)
+	if len(nestedResp.Items) != 2 {
+		t.Fatalf("expected exactly 2 items under 2026/12, got %d: %+v", len(nestedResp.Items), nestedResp.Items)
+	}
+	gotNested := map[string]bool{}
+	for _, it := range nestedResp.Items {
+		gotNested[it.ID] = true
+	}
+	if !gotNested["2026/12/a.md"] || !gotNested["2026/12/sub/b.md"] {
+		t.Fatalf("unexpected nested folder matches: %v", gotNested)
+	}
+
+	// C. Deep nesting (> 6 levels) filter works
+	rrDeep := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=article&folder=l1/l2/l3/l4/l5/l6/l7/l8", nil)
+	if rrDeep.Code != 200 {
+		t.Fatalf("deep folder filter failed: %d %s", rrDeep.Code, rrDeep.Body.String())
+	}
+	var deepResp struct {
+		Items []TopicCandidateInput `json:"items"`
+	}
+	_ = json.Unmarshal(rrDeep.Body.Bytes(), &deepResp)
+	if len(deepResp.Items) != 1 || deepResp.Items[0].ID != "l1/l2/l3/l4/l5/l6/l7/l8/deep-8.md" {
+		t.Fatalf("expected depth-8 note matched, got %+v", deepResp.Items)
+	}
+
+	// D. Root folder ("根目录") backward compatibility
+	rrRoot := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=article&folder=%E6%A0%B9%E7%9B%AE%E5%BD%95", nil)
+	if rrRoot.Code != 200 {
+		t.Fatalf("root folder filter failed: %d %s", rrRoot.Code, rrRoot.Body.String())
+	}
+	var rootResp struct {
+		Items []TopicCandidateInput `json:"items"`
+	}
+	_ = json.Unmarshal(rrRoot.Body.Bytes(), &rootResp)
+	if len(rootResp.Items) != 1 || rootResp.Items[0].ID != "root-note.md" {
+		t.Fatalf("expected only root-note.md for 根目录, got %+v", rootResp.Items)
+	}
+
+	// E. sampledIds map returned when editorId is passed
+	rrCreate := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors", map[string]any{
+		"name":     "目录树样例标记测试主编",
+		"platform": "wechat_article",
+		"niche":    "效率分析",
+	})
+	if rrCreate.Code != 200 {
+		t.Fatalf("create editor failed: %d %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	var cResp struct {
+		Editor TopicEditorDoc `json:"editor"`
+	}
+	_ = json.Unmarshal(rrCreate.Body.Bytes(), &cResp)
+	edID := cResp.Editor.ID
+
+	setReply(`{"genes":[{"idx":1,"hookPattern":"干货","whyVerdict":"ok"},{"idx":2,"hookPattern":"避雷","whyVerdict":"bad"}]}`)
+	rrBatch := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/samples/batch-import", map[string]any{
+		"modelRef": modelRef,
+		"items": []map[string]any{
+			{
+				"isPositive": true,
+				"sourceType": "article",
+				"sourceId":   "2026/12/a.md",
+				"title":      "十二月第一篇",
+				"content":    "十二月正文 A",
+			},
+			{
+				"isPositive": false,
+				"sourceType": "article",
+				"sourceId":   "2026/12/sub/b.md",
+				"title":      "十二月子目录篇",
+				"content":    "十二月子目录正文 B",
+			},
+		},
+	})
+	if rrBatch.Code != 200 {
+		t.Fatalf("batch-import failed: %d %s", rrBatch.Code, rrBatch.Body.String())
+	}
+
+	rrSampled := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=article&folder=2026/12&editorId="+edID, nil)
+	if rrSampled.Code != 200 {
+		t.Fatalf("local-pool with editorId failed: %d %s", rrSampled.Code, rrSampled.Body.String())
+	}
+	var sampledResp struct {
+		Items      []TopicCandidateInput `json:"items"`
+		SampledIDs map[string]string     `json:"sampledIds"`
+	}
+	if err := json.Unmarshal(rrSampled.Body.Bytes(), &sampledResp); err != nil {
+		t.Fatalf("decode sampledResp: %v", err)
+	}
+	if sampledResp.SampledIDs["2026/12/a.md"] != "positive" || sampledResp.SampledIDs["2026/12/sub/b.md"] != "negative" {
+		t.Fatalf("expected sampledIds positive/negative map, got %+v", sampledResp.SampledIDs)
+	}
+	for _, it := range sampledResp.Items {
+		if !it.AlreadySampled || it.SampledPolarity != sampledResp.SampledIDs[it.ID] {
+			t.Fatalf("expected alreadySampled synced with sampledIds on item %+v", it)
+		}
+	}
+
+	// Even when querying a different source, sampledIds still carries all editor sample IDs for tree badges
+	rrOtherSrc := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=vault&editorId="+edID, nil)
+	if rrOtherSrc.Code != 200 {
+		t.Fatalf("local-pool vault with editorId failed: %d %s", rrOtherSrc.Code, rrOtherSrc.Body.String())
+	}
+	var otherResp struct {
+		SampledIDs map[string]string `json:"sampledIds"`
+	}
+	_ = json.Unmarshal(rrOtherSrc.Body.Bytes(), &otherResp)
+	if otherResp.SampledIDs["2026/12/a.md"] != "positive" || otherResp.SampledIDs["2026/12/sub/b.md"] != "negative" {
+		t.Fatalf("expected sampledIds populated regardless of source filter, got %+v", otherResp.SampledIDs)
+	}
+}
+
+func TestLocalPoolVideoMetadataDetection(t *testing.T) {
+	srv, h, _ := setupMockAgentServer(t, func(turn int, body map[string]any) map[string]any {
+		return map[string]any{"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": "{}"}}}}
+	})
+
+	// 1. Vault: Douyin video with local VideoPath + Xiaohongshu image note
+	localVideo := filepath.Join(t.TempDir(), "dy_sample.mp4")
+	_ = os.WriteFile(localVideo, []byte("fake"), 0o644)
+	dyVault, err := srv.saveViralItem(viral.Item{
+		Platform:    viral.PlatformDouyin,
+		ContentType: viral.ContentVideo,
+		Title:       "抖音口播视频测试",
+		VideoPath:   localVideo,
+		VideoURL:    "https://example.com/dy.mp4",
+	})
+	if err != nil {
+		t.Fatalf("save dyVault: %v", err)
+	}
+	xhsVault, err := srv.saveViralItem(viral.Item{
+		Platform:    viral.PlatformXiaohongshu,
+		ContentType: "note",
+		Title:       "小红书图文笔记测试",
+		CoverURL:    "https://example.com/cover.jpg",
+	})
+	if err != nil {
+		t.Fatalf("save xhsVault: %v", err)
+	}
+
+	// 2. Radar: Bilibili video post (no local video yet, still detected as video via platform/contentType)
+	radar := srv.viralRadar()
+	rrAcc := doReq(t, h, srv.Token, http.MethodPost, "/api/viral/radar/accounts", map[string]any{
+		"url": "https://space.bilibili.com/12345678",
+	})
+	if rrAcc.Code != 200 {
+		t.Fatalf("add bilibili account failed: %d %s", rrAcc.Code, rrAcc.Body.String())
+	}
+	accs := radar.ListAccounts()
+	if len(accs) == 0 {
+		t.Fatalf("expected bilibili radar account")
+	}
+	if _, err := radar.IngestWorkerReport(viral.RadarWorkerReport{
+		AccountID: accs[0].ID,
+		Status:    viral.RadarStatusOK,
+		Posts: []viral.RadarWorkerPost{
+			{
+				ItemID:      "BV1xx411c7mD",
+				Title:       "B站干货视频拆解",
+				Summary:     "拆解三步法",
+				SourceURL:   "https://www.bilibili.com/video/BV1xx411c7mD",
+				ContentType: "video",
+				PublishedAt: time.Now().UTC().Format(time.RFC3339),
+			},
+		},
+	}); err != nil {
+		t.Fatalf("IngestWorkerReport bilibili: %v", err)
+	}
+
+	// 3. Archive: WeChat Channels video item
+	archivePayload, _ := json.Marshal(map[string]any{
+		"items": []map[string]any{
+			{
+				"id":        "sph_arch_1",
+				"title":     "视频号热榜口播案例",
+				"summary":   "3秒钩子拆解",
+				"sourceUrl": "https://weixin.qq.com/sph/test123",
+			},
+		},
+	})
+	if err := srv.DB.PutViralArchiveVersion(store.ViralArchiveVersion{
+		ID:        "ver_sph_1",
+		CacheKey:  "sph:topic:test",
+		Action:    "sph_works",
+		Scope:     "topic",
+		Label:     "视频号爆款榜",
+		ItemCount: 1,
+		Payload:   archivePayload,
+		FetchedAt: time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("PutViralArchiveVersion: %v", err)
+	}
+
+	// 4. Local Article Vault: Markdown note (text)
+	vaultDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(vaultDir, "随笔.md"), []byte("# 随笔\n\n纯文字文章测试。"), 0o644)
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.ArticleVaultDir = vaultDir
+		return nil
+	})
+
+	rrPool := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=all", nil)
+	if rrPool.Code != 200 {
+		t.Fatalf("local-pool failed: %d %s", rrPool.Code, rrPool.Body.String())
+	}
+	var resp struct {
+		Items []TopicCandidateInput `json:"items"`
+	}
+	if err := json.Unmarshal(rrPool.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode local-pool: %v", err)
+	}
+
+	byTitle := map[string]TopicCandidateInput{}
+	for _, it := range resp.Items {
+		byTitle[it.Title] = it
+	}
+
+	dy := byTitle[dyVault.Title]
+	if !dy.HasVideo || dy.MediaType != "video" || dy.VideoPath != localVideo || dy.VideoURL != "https://example.com/dy.mp4" {
+		t.Fatalf("unexpected douyin vault metadata: %+v", dy)
+	}
+	xhs := byTitle[xhsVault.Title]
+	if xhs.HasVideo || xhs.MediaType != "image" {
+		t.Fatalf("expected xiaohongshu note to be non-video image, got: %+v", xhs)
+	}
+	bili := byTitle["B站干货视频拆解"]
+	if !bili.HasVideo || bili.MediaType != "video" {
+		t.Fatalf("expected bilibili radar post to be video, got: %+v", bili)
+	}
+	sph := byTitle["视频号热榜口播案例"]
+	if !sph.HasVideo || sph.MediaType != "video" || sph.Platform != "wechat_channels" {
+		t.Fatalf("expected wechat_channels archive item to be video, got: %+v", sph)
+	}
+	art := byTitle["随笔"]
+	if art.HasVideo || art.MediaType != "text" {
+		t.Fatalf("expected markdown article to be text, got: %+v", art)
+	}
+}
+
+func TestTopicEditorSampleExtractTranscript(t *testing.T) {
+	srv, h, _ := setupMockAgentServer(t, func(turn int, body map[string]any) map[string]any {
+		return map[string]any{"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": "{}"}}}}
+	})
+
+	// 1. Validation errors: empty request -> 400; missing vault ID -> 404
+	rrEmpty := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/samples/extract-transcript", map[string]any{})
+	if rrEmpty.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty payload, got %d %s", rrEmpty.Code, rrEmpty.Body.String())
+	}
+	rrMissing := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/samples/extract-transcript", map[string]any{
+		"sourceType": "vault",
+		"id":         "non_existent_viral_id",
+	})
+	if rrMissing.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown vault item, got %d %s", rrMissing.Code, rrMissing.Body.String())
+	}
+
+	// 2. Actionable Chinese error when Douyin video has no cached local video
+	rrNoVid := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/samples/extract-transcript", map[string]any{
+		"sourceType": "archive",
+		"id":         "dy_no_vid",
+		"platform":   "douyin",
+		"sourceUrl":  "https://www.douyin.com/video/7400000000000000001",
+		"title":      "未缓存的抖音视频",
+	})
+	if rrNoVid.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for uncached douyin video, got %d %s", rrNoVid.Code, rrNoVid.Body.String())
+	}
+	if !strings.Contains(rrNoVid.Body.String(), "采集插件") {
+		t.Fatalf("expected actionable Chinese guidance mentioning 采集插件, got %s", rrNoVid.Body.String())
+	}
+
+	// 3. Vault item with native subtitle -> free fast path + persists + second call hits cache
+	itNative, err := srv.saveViralItem(viral.Item{
+		Platform:    viral.PlatformYouTube,
+		ContentType: viral.ContentVideo,
+		Title:       "YouTube 原生字幕样本",
+		RawText:     "简介\n\n【视频字幕】\n今天分享三个让短视频前三秒留存率暴涨的开场结构。",
+		Metrics:     viral.Metrics{DurationSec: 95},
+	})
+	if err != nil {
+		t.Fatalf("save itNative: %v", err)
+	}
+	rrNat1 := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/samples/extract-transcript", map[string]any{
+		"sourceType": "vault",
+		"id":         itNative.ID,
+	})
+	if rrNat1.Code != 200 {
+		t.Fatalf("native extract failed: %d %s", rrNat1.Code, rrNat1.Body.String())
+	}
+	var natResp1 struct {
+		OK          bool   `json:"ok"`
+		Transcript  string `json:"transcript"`
+		Source      string `json:"source"`
+		Cached      bool   `json:"cached"`
+		CharCount   int    `json:"charCount"`
+		DurationSec int    `json:"durationSec"`
+	}
+	_ = json.Unmarshal(rrNat1.Body.Bytes(), &natResp1)
+	if !natResp1.OK || natResp1.Source != "native_subtitle" || natResp1.Cached || !strings.Contains(natResp1.Transcript, "前三秒留存率") || natResp1.CharCount == 0 || natResp1.DurationSec != 95 {
+		t.Fatalf("unexpected native extract resp: %+v", natResp1)
+	}
+	// Second call hits persisted cache
+	rrNat2 := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/samples/extract-transcript", map[string]any{
+		"sourceType": "vault",
+		"id":         itNative.ID,
+	})
+	if rrNat2.Code != 200 {
+		t.Fatalf("cached extract failed: %d %s", rrNat2.Code, rrNat2.Body.String())
+	}
+	var natResp2 struct {
+		Cached     bool   `json:"cached"`
+		Transcript string `json:"transcript"`
+	}
+	_ = json.Unmarshal(rrNat2.Body.Bytes(), &natResp2)
+	if !natResp2.Cached || !strings.Contains(natResp2.Transcript, "前三秒留存率") {
+		t.Fatalf("expected cached transcript hit on second call, got %+v", natResp2)
+	}
+
+	// 4. Configure mock BYOK ASR server & create a tiny valid WAV file
+	fakeASR := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/audio/transcriptions" {
+			http.Error(w, "wrong path", 404)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"text": "别再写流水账了！三条口播节奏公式直接套用。",
+			"duration": 22.0,
+			"segments": [
+				{"start": 0.0, "end": 8.0, "text": "别再写流水账了！"},
+				{"start": 8.0, "end": 22.0, "text": "三条口播节奏公式直接套用。"}
+			]
+		}`))
+	}))
+	defer fakeASR.Close()
+
+	rrCfg := doReq(t, h, srv.Token, http.MethodPut, "/api/settings/asr", map[string]any{
+		"mode":    "custom",
+		"baseUrl": fakeASR.URL + "/v1",
+		"model":   "whisper-1",
+		"apiKey":  "sk-sample-test",
+		"autoPay": true,
+	})
+	if rrCfg.Code != 200 {
+		t.Fatalf("save ASR config failed: %d %s", rrCfg.Code, rrCfg.Body.String())
+	}
+
+	wavPath := filepath.Join(t.TempDir(), "sample_voice.wav")
+	wavHeader := []byte("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00")
+	if err := os.WriteFile(wavPath, wavHeader, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. Vault BYOK ASR extraction persists onto viral item
+	itByok, err := srv.saveViralItem(viral.Item{
+		Platform:    viral.PlatformDouyin,
+		ContentType: viral.ContentVideo,
+		Title:       "抖音口播实测样本",
+		VideoPath:   wavPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rrByok := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/samples/extract-transcript", map[string]any{
+		"sourceType": "vault",
+		"id":         itByok.ID,
+	})
+	if rrByok.Code != 200 {
+		t.Fatalf("vault BYOK extract failed: %d %s", rrByok.Code, rrByok.Body.String())
+	}
+	var byokResp struct {
+		OK          bool   `json:"ok"`
+		Transcript  string `json:"transcript"`
+		Source      string `json:"source"`
+		CharCount   int    `json:"charCount"`
+		DurationSec int    `json:"durationSec"`
+	}
+	_ = json.Unmarshal(rrByok.Body.Bytes(), &byokResp)
+	if !byokResp.OK || byokResp.Source != "byok_asr" || !strings.Contains(byokResp.Transcript, "三条口播节奏公式") || byokResp.DurationSec != 22 || byokResp.CharCount == 0 {
+		t.Fatalf("unexpected vault BYOK response: %+v", byokResp)
+	}
+
+	// 6. Radar post with cached local video path -> extracts via BYOK ASR, links & persists to vault, and hydrates local-pool!
+	radar := srv.viralRadar()
+	rrAcc := doReq(t, h, srv.Token, http.MethodPost, "/api/viral/radar/accounts", map[string]any{
+		"url": "https://www.douyin.com/user/MS4wLjABAAAA_test_asr_radar",
+	})
+	if rrAcc.Code != 200 {
+		t.Fatalf("add douyin radar account failed: %d %s", rrAcc.Code, rrAcc.Body.String())
+	}
+	accs := radar.ListAccounts()
+	var dyAccID string
+	for _, a := range accs {
+		if a.Platform == viral.PlatformDouyin {
+			dyAccID = a.ID
+			break
+		}
+	}
+	if dyAccID == "" {
+		t.Fatalf("expected douyin radar account")
+	}
+	if _, err := radar.IngestWorkerReport(viral.RadarWorkerReport{
+		AccountID: dyAccID,
+		Status:    viral.RadarStatusOK,
+		Posts: []viral.RadarWorkerPost{
+			{
+				ItemID:      "dy_radar_asr_1",
+				Title:       "对标雷达抖音视频样本",
+				Summary:     "简介很少",
+				SourceURL:   "https://www.douyin.com/video/7400000000000000099",
+				ContentType: "video",
+				PublishedAt: time.Now().UTC().Format(time.RFC3339),
+			},
+		},
+	}); err != nil {
+		t.Fatalf("IngestWorkerReport douyin: %v", err)
+	}
+	posts := radar.ListPosts(viral.RadarListQuery{TimeRange: "30d", Limit: 20}).Posts
+	var radarPostID string
+	for _, p := range posts {
+		if p.Title == "对标雷达抖音视频样本" {
+			radarPostID = p.ID
+			break
+		}
+	}
+	if radarPostID == "" {
+		t.Fatalf("expected seeded radar post")
+	}
+	if _, err := radar.SetPostLocalVideoPath(radarPostID, wavPath); err != nil {
+		t.Fatalf("SetPostLocalVideoPath: %v", err)
+	}
+
+	rrRadarEx := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/samples/extract-transcript", map[string]any{
+		"sourceType": "radar",
+		"id":         radarPostID,
+	})
+	if rrRadarEx.Code != 200 {
+		t.Fatalf("radar BYOK extract failed: %d %s", rrRadarEx.Code, rrRadarEx.Body.String())
+	}
+	var rExResp struct {
+		OK           bool   `json:"ok"`
+		Transcript   string `json:"transcript"`
+		Source       string `json:"source"`
+		SavedViralID string `json:"savedViralId"`
+	}
+	_ = json.Unmarshal(rrRadarEx.Body.Bytes(), &rExResp)
+	if !rExResp.OK || rExResp.Source != "byok_asr" || rExResp.SavedViralID == "" || !strings.Contains(rExResp.Transcript, "三条口播节奏公式") {
+		t.Fatalf("unexpected radar extract response: %+v", rExResp)
+	}
+
+	// Verify local-pool?source=radar now hydrates the persisted transcript automatically!
+	rrPoolRadar := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=radar", nil)
+	if rrPoolRadar.Code != 200 {
+		t.Fatalf("local-pool radar failed: %d %s", rrPoolRadar.Code, rrPoolRadar.Body.String())
+	}
+	var poolRadar struct {
+		Items []TopicCandidateInput `json:"items"`
+	}
+	_ = json.Unmarshal(rrPoolRadar.Body.Bytes(), &poolRadar)
+	var hydrated bool
+	for _, it := range poolRadar.Items {
+		if it.ID == radarPostID && strings.Contains(it.Transcript, "三条口播节奏公式") && it.HasVideo && it.VideoPath == wavPath {
+			hydrated = true
+		}
+	}
+	if !hydrated {
+		t.Fatalf("expected local-pool radar item to hydrate transcript & videoPath, got %+v", poolRadar.Items)
 	}
 }

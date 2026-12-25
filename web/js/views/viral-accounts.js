@@ -398,6 +398,7 @@ export function createViralAccountsController({
               src: viralCoverImg(a.avatarUrl),
               alt: a.name || "",
               loading: "lazy",
+              "data-local-fallback": "1",
               onError: (e) => e.currentTarget.replaceWith(el("span", { class: "va-ava-fb" }, String(a.name || "号").slice(0, 1))),
             })
           : el("span", { class: "va-ava-fb" }, String(a.name || "号").slice(0, 1));

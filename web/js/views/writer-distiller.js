@@ -2,8 +2,20 @@
 // Multi-source style distillation, quantitative stylometry, white-box SKILL.md,
 // 300-word blind audition + 4D traffic-light audit, and 1-sentence calibration.
 // Strictly macOS 12 WebKit 15 compatible.
-import { api, clear, closeModal, copyText, el, inkFeedback, showModal, toast } from "../api.js";
+import { api, clear, closeModal, confirmModal, copyText, el, inkFeedback, showModal, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
+import { playDistillAlchemyOverlay, renderVisualSamplePicker } from "./distill-visuals.js";
+import {
+  openSampleCurationWorkbench,
+  WRITER_POS_REASON_TAGS,
+  WRITER_NEG_REASON_TAGS,
+  fetchSamplePoolForPersona,
+  loadFullSampleItemContent,
+  fetchUrlArticlePreview,
+  extractSampleVideoTranscript,
+  screenSampleCandidatesForPersona,
+  commitStagedSamplesForPersona,
+} from "./topic-editor-samples.js";
 
 const PLATFORM_LABELS = {
   wechat_article: "公众号长文",
@@ -13,8 +25,6 @@ const PLATFORM_LABELS = {
   general: "通用写作",
 };
 
-const POS_TAGS = ["开篇抓人", "短句呼吸感", "观点犀利不端着", "案例具体有画面", "口语像朋友聊天", "克制留白"];
-const NEG_TAGS = ["AI 味太重", "结尾强行升华", "空话套话多", "爹味说教", "结构太八股"];
 const AUDITION_PRESETS = [
   "为什么功能越全的 AI 工具，普通人反而越容易放弃",
   "一个人做内容半年没起色，最该先砍掉什么",
@@ -25,18 +35,6 @@ function lightIcon(status) {
   if (status === "green") return "🟢";
   if (status === "red") return "🔴";
   return "🟡";
-}
-
-function flattenVaultFiles(nodes, out = []) {
-  for (const n of (Array.isArray(nodes) ? nodes : [])) {
-    if (!n) continue;
-    if (n.kind === "file" && n.path) {
-      out.push({ path: n.path, name: n.name || n.path });
-    } else if (n.kind === "dir" && Array.isArray(n.children)) {
-      flattenVaultFiles(n.children, out);
-    }
-  }
-  return out;
 }
 
 export async function openWriterDistillerModal(opts = {}) {
@@ -50,17 +48,21 @@ export async function openWriterDistillerModal(opts = {}) {
     activeSkillId: String(opts.activeSkillId || ""),
     modelRef: String(opts.modelRef || ""),
     modelsInfo: opts.modelsInfo || null,
-    vaultFiles: Array.isArray(opts.vaultFiles) ? opts.vaultFiles : [],
-    viralItems: null,
+    pickerSource: "article",
     busy: false,
-    // Feeder form state
-    feedPolarity: true,
-    feedSource: "text", // text | vault | url | viral
-    feedTags: [],
     // Audition state
     auditionTopic: AUDITION_PRESETS[0],
     auditionRes: null,
     calibrating: false,
+  };
+
+  let activePicker = null;
+  const sampleContentCache = new Map();
+  const destroyActivePicker = () => {
+    if (activePicker) {
+      try { activePicker.destroy?.(); } catch {}
+      activePicker = null;
+    }
   };
 
   if (!st.modelsInfo) {
@@ -121,28 +123,6 @@ export async function openWriterDistillerModal(opts = {}) {
     }
   };
 
-  const ensureVaultFiles = async () => {
-    if (st.vaultFiles.length) return st.vaultFiles;
-    try {
-      const res = await api("GET", "/api/article/vault/tree");
-      st.vaultFiles = flattenVaultFiles(res?.tree || []);
-    } catch {
-      st.vaultFiles = [];
-    }
-    return st.vaultFiles;
-  };
-
-  const ensureViralItems = async () => {
-    if (Array.isArray(st.viralItems)) return st.viralItems;
-    try {
-      const res = await api("GET", "/api/viral");
-      st.viralItems = Array.isArray(res?.items) ? res.items : [];
-    } catch {
-      st.viralItems = [];
-    }
-    return st.viralItems;
-  };
-
   const renderSidebar = () => {
     clear(sidebarEl);
     sidebarEl.appendChild(el("div", { class: "wd-side-head" },
@@ -192,7 +172,20 @@ export async function openWriterDistillerModal(opts = {}) {
         class: "btn btn-sm" + (st.mode === "create" ? " btn-primary" : ""),
         style: { width: "100%", justifyContent: "center" },
         onClick: () => { st.mode = "create"; renderAll(); },
-      }, "＋ 新建空白分身")
+      }, "＋ 新建空白分身"),
+      typeof opts.onOpenDistill === "function"
+        ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            style: { width: "100%", justifyContent: "center" },
+            title: "前往独立「⚗️ 蒸馏工坊」进行固定测试题、历史版本 A/B 对比与规则 Diff 调教",
+            onClick: () => {
+              const curId = st.selectedId || "";
+              closeModal();
+              opts.onOpenDistill(curId);
+            },
+          }, "⚗️ 去蒸馏工坊 A/B 调教 ↗")
+        : null
     ));
   };
 
@@ -336,171 +329,114 @@ export async function openWriterDistillerModal(opts = {}) {
       )
     ));
 
-    // Multi-source feeder
-    const feederCard = el("div", { class: "wd-feeder-card" });
-    const polSeg = el("div", { class: "wd-seg" },
-      el("button", {
-        type: "button",
-        class: "wd-seg-btn" + (st.feedPolarity ? " is-active" : ""),
-        onClick: () => { st.feedPolarity = true; st.feedTags = []; renderMain(); },
-      }, "👍 正例代表作（像这样写）"),
-      el("button", {
-        type: "button",
-        class: "wd-seg-btn" + (!st.feedPolarity ? " is-active is-neg" : ""),
-        onClick: () => { st.feedPolarity = false; st.feedTags = []; renderMain(); },
-      }, "👎 反例避坑（别这样写）")
-    );
+    // Split-Pane Visual Sample Reader & Lightroom Culling Picker
+    const feederHost = el("div", { class: "wd-feeder-card", style: { padding: "0", overflow: "hidden" } });
 
-    const srcTabs = el("div", { class: "wd-src-tabs" },
-      ...[
-        ["text", "📄 粘贴/上传正文"],
-        ["vault", "📚 从文章库选"],
-        ["url", "🔗 抓外部链接"],
-        ["viral", "🔥 从爆款库选"],
-      ].map(([k, lbl]) => el("button", {
-        type: "button",
-        class: "wd-src-btn" + (st.feedSource === k ? " is-active" : ""),
-        onClick: async () => {
-          st.feedSource = k;
-          if (k === "vault") await ensureVaultFiles();
-          if (k === "viral") await ensureViralItems();
-          renderMain();
-        },
-      }, lbl))
-    );
-
-    let titleIn = null;
-    let contentIn = null;
-    let urlIn = null;
-    let vaultSel = null;
-    let viralSel = null;
-    const srcBody = el("div", { class: "col", style: { gap: "8px" } });
-
-    if (st.feedSource === "text") {
-      const fileUploadIn = el("input", {
-        type: "file",
-        accept: ".md,.markdown,.txt",
-        hidden: true,
-        onChange: () => {
-          const f = fileUploadIn.files?.[0];
-          if (!f) return;
-          const reader = new FileReader();
-          reader.onload = () => {
-            if (titleIn && !titleIn.value.trim()) titleIn.value = f.name.replace(/\.(md|markdown|txt)$/i, "");
-            if (contentIn) contentIn.value = String(reader.result || "");
-          };
-          reader.readAsText(f);
-          fileUploadIn.value = "";
-        },
-      });
-      titleIn = el("input", { class: "input", placeholder: "样本标题（选填，留空自动提取首行）" });
-      contentIn = el("textarea", {
-        class: "textarea",
-        rows: "4",
-        placeholder: st.feedPolarity
-          ? "粘贴你喜欢的文章正文、口播稿或精彩片段（建议 300–4000 字）…"
-          : "粘贴你觉得 AI 味太重、假大空或说教感太强的反例段落…",
-      });
-      srcBody.append(
-        el("div", { class: "row", style: { gap: "8px" } },
-          el("div", { style: { flex: "1" } }, titleIn),
-          fileUploadIn,
-          el("button", { type: "button", class: "btn btn-sm", onClick: () => fileUploadIn.click() }, "📂 导入 .md/.txt")
-        ),
-        contentIn
-      );
-    } else if (st.feedSource === "vault") {
-      vaultSel = el("select", { class: "select" },
-        el("option", { value: "" }, st.vaultFiles.length ? `选择文章库笔记（共 ${st.vaultFiles.length} 篇）…` : "当前文章库暂无笔记"),
-        ...st.vaultFiles.slice(0, 120).map((f) => el("option", { value: f.path }, f.path))
-      );
-      srcBody.append(vaultSel);
-    } else if (st.feedSource === "url") {
-      urlIn = el("input", { class: "input", placeholder: "粘贴公众号、X / 推特、小红书或任意博客文章链接…" });
-      srcBody.append(urlIn);
-    } else if (st.feedSource === "viral") {
-      const list = Array.isArray(st.viralItems) ? st.viralItems : [];
-      viralSel = el("select", { class: "select" },
-        el("option", { value: "" }, list.length ? `选择爆款库条目/口播稿（共 ${list.length} 条）…` : "爆款库暂无条目"),
-        ...list.slice(0, 120).map((v) => el("option", { value: v.id }, `${v.title || v.id}${v.platform ? ` (${v.platform})` : ""}`))
-      );
-      srcBody.append(viralSel);
-    }
-
-    const tagCandidates = st.feedPolarity ? POS_TAGS : NEG_TAGS;
-    const tagRow = el("div", { class: "wd-tag-row" },
-      el("span", { class: "muted", style: { fontSize: "11.5px" } }, "直觉标签："),
-      ...tagCandidates.map((t) => {
-        const active = st.feedTags.includes(t);
-        return el("button", {
-          type: "button",
-          class: "wd-tag-pill" + (active ? " is-active" : ""),
-          onClick: () => {
-            if (st.feedTags.includes(t)) st.feedTags = st.feedTags.filter((x) => x !== t);
-            else st.feedTags = [...st.feedTags, t];
-            renderMain();
-          },
-        }, t);
-      })
-    );
-
-    const addBtn = el("button", {
-      type: "button",
-      class: "btn btn-sm btn-primary",
-      disabled: st.busy,
-      onClick: async () => {
-        const payload = {
-          isPositive: st.feedPolarity,
-          sourceType: st.feedSource,
-          reasonTags: st.feedTags,
-          modelRef: st.modelRef || "",
-        };
-        if (st.feedSource === "text") {
-          payload.title = titleIn?.value.trim() || "";
-          payload.content = contentIn?.value.trim() || "";
-          if (!payload.content) return toast("请先粘贴或导入正文内容");
-        } else if (st.feedSource === "vault") {
-          payload.sourceId = vaultSel?.value || "";
-          if (!payload.sourceId) return toast("请选择一篇文章库笔记");
-        } else if (st.feedSource === "url") {
-          payload.sourceUrl = urlIn?.value.trim() || "";
-          if (!payload.sourceUrl) return toast("请粘贴文章链接");
-        } else if (st.feedSource === "viral") {
-          payload.sourceId = viralSel?.value || "";
-          if (!payload.sourceId) return toast("请选择一条爆款库条目");
-        }
-        st.busy = true;
-        addBtn.disabled = true;
-        addBtn.textContent = "拆解文风基因中…";
-        try {
-          const res = await api("POST", `/api/writers/${encodeURIComponent(w.id)}/samples`, payload);
+    const openFullscreenForWriter = ({ stagedEntries = [], currentSource = "" } = {}) => {
+      openSampleCurationWorkbench({
+        role: "writer",
+        writer: w,
+        persona: w,
+        existingSamples: st.samples,
+        initialStaged: stagedEntries,
+        initialSource: currentSource || st.pickerSource || "article",
+        modelRef: st.modelRef || "",
+        onCompleted: async (res) => {
           if (res?.writer) {
             const idx = st.writers.findIndex((x) => x.id === res.writer.id);
             if (idx >= 0) st.writers[idx] = res.writer;
           }
-          if (Array.isArray(res?.samples)) st.samples = res.samples;
-          st.feedTags = [];
-          if (res?.sample?.driftWarning) {
-            toast(`⚠️ ${res.sample.driftWarning}`);
-          } else {
-            inkFeedback("已收录并拆解样本基因", { icon: "check" });
-          }
+          await loadDetail(w.id);
           notifyChanged();
-        } catch (e) {
-          toast(e?.message || "添加样本失败");
-        } finally {
-          st.busy = false;
+          if (res?.compiled) st.tab = "audition";
           renderAll();
+        },
+      });
+    };
+
+    const pickerEl = renderVisualSamplePicker({
+      role: "writer",
+      persona: w,
+      existingSamples: st.samples,
+      positiveTags: WRITER_POS_REASON_TAGS,
+      negativeTags: WRITER_NEG_REASON_TAGS,
+      initialSource: st.pickerSource || "article",
+      onFetchPool: async ({ source, query, platform, folder, accountId, onlyHot, excludeSampled } = {}) => {
+        if (source) st.pickerSource = source;
+        return fetchSamplePoolForPersona({
+          role: "writer",
+          personaId: w.id,
+          existingSamples: st.samples,
+          source: source || "all",
+          query: query || "",
+          platform: platform || "all",
+          folder: folder || "all",
+          accountId: accountId || "all",
+          onlyHot: Boolean(onlyHot),
+          excludeSampled: Boolean(excludeSampled),
+          sort: "newest",
+          limit: source && source !== "all" ? 120 : 60,
+        });
+      },
+      onLoadFullContent: (item) => loadFullSampleItemContent(item, sampleContentCache),
+      onFetchUrlPreview: (url) => fetchUrlArticlePreview(url),
+      onExtractTranscript: (item, opts) => extractSampleVideoTranscript(item, { ...(opts || {}), contentCache: sampleContentCache }),
+      onAIScreen: (candidates) => screenSampleCandidatesForPersona({
+        role: "writer",
+        persona: w,
+        candidates,
+        modelRef: st.modelRef || "",
+      }),
+      onCommitBatch: async (entries, { autoCompile = true } = {}) => {
+        st.busy = true;
+        let ov = null;
+        try {
+          ov = playDistillAlchemyOverlay(feederHost, {
+            mode: "distill",
+            role: "writer",
+            title: autoCompile
+              ? `正在批量投喂 ${entries.length} 篇样稿并提炼写手基因…`
+              : `正在批量收录 ${entries.length} 篇样稿并统计语感…`,
+            subtitle: "分析句长节奏、短句呼吸感与避雷套话",
+          });
+          const res = await commitStagedSamplesForPersona({
+            role: "writer",
+            persona: w,
+            entries,
+            autoCompile,
+            modelRef: st.modelRef || "",
+            contentCache: sampleContentCache,
+            onStep: (msg) => ov?.setMessage?.(msg),
+          });
+          if (res?.writer) {
+            const idx = st.writers.findIndex((x) => x.id === res.writer.id);
+            if (idx >= 0) st.writers[idx] = res.writer;
+          }
+          await loadDetail(w.id);
+          notifyChanged();
+          ov?.finish?.(res?.compiled ? `✨ 已升级至 v${res?.writer?.version || (w.version + 1)}` : `✨ 已投喂 ${res.added} 篇样稿`);
+          const skipHint = res?.skippedShort > 0 ? `（${res.skippedShort} 篇不足 40 字已跳过）` : "";
+          inkFeedback(
+            res?.compiled
+              ? `✨ 已投喂 ${res.added} 篇样稿并升级至 v${res?.writer?.version || (w.version + 1)}`
+              : `👍 已收录 ${res.added} 篇样稿${skipHint}`,
+            { icon: "check", tone: "seal" }
+          );
+          if (res?.compiled) st.tab = "audition";
+          renderAll();
+        } catch (e) {
+          toast(e?.message || "投喂样稿失败");
+          throw e;
+        } finally {
+          try { ov?.destroy?.(); } catch {}
+          st.busy = false;
         }
       },
-    }, "＋ 喂入并拆解文风基因");
-
-    feederCard.append(
-      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } }, polSeg, srcTabs),
-      srcBody,
-      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } }, tagRow, addBtn)
-    );
-    mainEl.appendChild(feederCard);
+      onOpenFullscreen: (ctxState) => openFullscreenForWriter(ctxState || {}),
+    });
+    activePicker = pickerEl;
+    feederHost.appendChild(pickerEl);
+    mainEl.appendChild(feederHost);
 
     // Compile action bar
     const modelPicker = createTextModelPicker(st.modelsInfo || {}, st.modelRef, "articleEdit", (v) => {
@@ -510,11 +446,11 @@ export async function openWriterDistillerModal(opts = {}) {
     const compileBtn = el("button", {
       type: "button",
       class: "btn btn-primary",
-      disabled: st.busy,
+      disabled: st.busy || st.samples.length === 0,
       onClick: async () => {
         st.busy = true;
         compileBtn.disabled = true;
-        compileBtn.textContent = "✨ 正在蒸馏编译 SKILL.md…";
+        compileBtn.textContent = "✨ 正在提炼风格基因…";
         try {
           const res = await api("POST", `/api/writers/${encodeURIComponent(w.id)}/compile`, {
             modelRef: st.modelRef || "",
@@ -524,21 +460,29 @@ export async function openWriterDistillerModal(opts = {}) {
             if (idx >= 0) st.writers[idx] = res.writer;
           }
           notifyChanged();
-          inkFeedback(`已蒸馏升级至 v${res?.writer?.version || (w.version + 1)}`, { icon: "check" });
-          st.tab = "rules";
+          inkFeedback(`已升级至 v${res?.writer?.version || (w.version + 1)}`, { icon: "check" });
+          st.tab = "audition";
         } catch (e) {
-          toast(e?.message || "蒸馏编译失败");
+          toast(e?.message || "提炼风格基因失败");
         } finally {
           st.busy = false;
           renderAll();
         }
       },
-    }, `✨ 蒸馏编译 SKILL.md（正 ${w.positiveCount || 0} / 反 ${w.negativeCount || 0}）`);
+    }, `⚗️ 提炼风格基因（👍 ${w.positiveCount || 0} / 🚫 ${w.negativeCount || 0}）`);
 
     mainEl.appendChild(el("div", { class: "wd-compile-bar" },
       el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-        el("span", { class: "muted", style: { fontSize: "12px" } }, "蒸馏模型："),
-        modelPicker.el
+        el("span", { class: "muted", style: { fontSize: "12px" } }, "驱动模型："),
+        modelPicker.el,
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => openFullscreenForWriter({
+            stagedEntries: typeof pickerEl?.getStagedEntries === "function" ? pickerEl.getStagedEntries() : [],
+            currentSource: st.pickerSource,
+          }),
+        }, "⤢ 全屏样稿挑拣台")
       ),
       compileBtn
     ));
@@ -856,6 +800,7 @@ export async function openWriterDistillerModal(opts = {}) {
   };
 
   const renderMain = () => {
+    destroyActivePicker();
     clear(mainEl);
     if (st.mode === "templates") {
       renderTemplatesView();
@@ -890,7 +835,13 @@ export async function openWriterDistillerModal(opts = {}) {
       class: "btn btn-sm",
       title: "删除此写作分身及同步的 Skill",
       onClick: async () => {
-        if (!window.confirm(`确认删除写作分身「${w.name}」？已同步的 Skill 也会一并移除。`)) return;
+        const ok = await confirmModal({
+          title: "删除写作分身",
+          message: `确认删除写作分身「${w.name}」？已同步的 Skill 也会一并移除。`,
+          tone: "danger",
+          confirmText: "确认删除",
+        });
+        if (!ok) return;
         try {
           await api("DELETE", `/api/writers/${encodeURIComponent(w.id)}`);
           if (st.activeSkillId === w.skillId) {
@@ -942,9 +893,14 @@ export async function openWriterDistillerModal(opts = {}) {
     renderMain();
   };
 
-  showModal("🎭 写作分身工坊（文风蒸馏 · 白盒 SKILL.md）", root, [
+  showModal("🎭 写作分身工坊（文风养成 · 样稿挑拣 · 试写调教）", root, [
     el("button", { type: "button", class: "btn", onClick: closeModal }, "关闭"),
-  ], { className: "modal-writer-distiller" });
+  ], {
+    className: "modal-writer-distiller",
+    onClose: () => {
+      destroyActivePicker();
+    },
+  });
 
   await loadList();
   renderAll();

@@ -116,7 +116,7 @@ func (s *Server) settingsSaveASR(_ http.ResponseWriter, r *http.Request) (any, e
 
 func (s *Server) viralAudioHistory(_ http.ResponseWriter, req *http.Request) (any, error) {
 	if s.Site == nil || !s.Site.LoggedIn() {
-		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后查看语音转写计费明细"}
+		return nil, &apiError{Status: http.StatusUnauthorized, Code: "login_required", Msg: "请先登录手绘风账号后查看语音转写计费明细"}
 	}
 	path := "/api/v1/audio/history"
 	if qs := req.URL.RawQuery; qs != "" {
@@ -247,7 +247,7 @@ func (s *Server) viralTranscriptQuote(_ http.ResponseWriter, r *http.Request) (a
 
 	// Official site Volcengine ASR relay
 	if s.Site == nil || !s.Site.LoggedIn() {
-		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后使用官方原价语音转写（或在「设置 → 语音转写」配置自定义 ASR 接口）"}
+		return nil, &apiError{Status: http.StatusUnauthorized, Code: "login_required", Msg: "请先登录手绘风账号后使用官方原价语音转写（或在「设置 → 语音转写」配置自定义 ASR 接口）"}
 	}
 	model := firstStr(strings.TrimSpace(req.Model), strings.TrimSpace(asrCfg.Model), "doubao-asr-2.0")
 	var quoteResp map[string]any
@@ -455,28 +455,92 @@ func (s *Server) viralTranscriptExtract(_ http.ResponseWriter, r *http.Request) 
 		return nil, bad("纯 Go 音轨提取失败：" + err.Error())
 	}
 
+	tr, billing, err := s.runASRForPreparedAudio(r.Context(), audio, viralTranscriptRunOpts{
+		Model:          req.Model,
+		Language:       req.Language,
+		IdempotencyKey: req.IdempotencyKey,
+		TrackStateID:   id,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	it.Transcript = tr
+	if it.Metrics.DurationSec <= 0 && tr.DurationSec > 0 {
+		it.Metrics.DurationSec = tr.DurationSec
+	}
+	s.setViralTranscriptState(id, func(st *viralTranscriptJobState) {
+		st.StepIndex = 2
+		st.Stage = "saving"
+		st.Percent = 95
+		st.Label = "正在保存到本机爆款库…"
+		st.Detail = "语音转写已完成，正在写入逐字稿与时间轴到本机爆款库…"
+	})
+	saved, err := s.saveViralItem(it)
+	if err != nil {
+		return nil, err
+	}
+	s.setViralTranscriptState(id, func(st *viralTranscriptJobState) {
+		st.Active = false
+		st.StepIndex = 3
+		st.Stage = "completed"
+		st.Percent = 100
+		st.Label = "口播稿提取完成"
+	})
+	extractSucceeded = true
+	trackProps := map[string]any{"platform": saved.Platform, "source": tr.Source}
+	if tr.Model != "" {
+		trackProps["model"] = tr.Model
+	}
+	s.trackViralFeature("viral_transcript_extract", trackProps)
+	return map[string]any{
+		"ok":         true,
+		"item":       saved,
+		"transcript": saved.Transcript,
+		"audioMeta":  audio,
+		"billing":    billing,
+	}, nil
+}
+
+type viralTranscriptRunOpts struct {
+	Model          string
+	Language       string
+	IdempotencyKey string
+	TrackStateID   string
+}
+
+// runASRForPreparedAudio runs the configured ASR engine (BYOK custom OpenAI-compatible ASR
+// or official handraw-web Volcengine Doubao ASR relay) on a prepared local audio file (#606, #909).
+func (s *Server) runASRForPreparedAudio(
+	ctx context.Context,
+	audio viral.ExtractedAudio,
+	opts viralTranscriptRunOpts,
+) (*viral.Transcript, map[string]any, error) {
 	asrCfg := settings.Get().ASR
 	mode := strings.ToLower(strings.TrimSpace(asrCfg.Mode))
 	nowISO := time.Now().UTC().Format(time.RFC3339)
+	trackID := strings.TrimSpace(opts.TrackStateID)
 
-	// 3A) BYOK Custom OpenAI-compatible ASR
+	// BYOK Custom OpenAI-compatible ASR
 	if mode == "custom" {
 		baseURL := strings.TrimRight(strings.TrimSpace(asrCfg.BaseURL), "/")
 		if baseURL == "" {
-			return nil, bad("已启用自定义语音转写，请先在「设置 → 语音转写」填写 Base URL")
+			return nil, nil, bad("已启用自定义语音转写，请先在「设置 → 语音转写」填写 Base URL")
 		}
 		apiKey, _ := secrets.Get(secrets.CustomASRKey)
-		model := firstStr(strings.TrimSpace(req.Model), strings.TrimSpace(asrCfg.Model), "whisper-1")
-		s.setViralTranscriptState(id, func(st *viralTranscriptJobState) {
-			st.StepIndex = 1
-			st.Stage = "transcribing"
-			st.Percent = 52
-			st.Label = "正在智能语音转文字…"
-			st.Detail = "正在调用自定义语音识别接口转写中…"
-		})
-		text, segs, durSec, err := callCustomOpenAIASR(r.Context(), baseURL, apiKey, model, req.Language, audio.Path)
+		model := firstStr(strings.TrimSpace(opts.Model), strings.TrimSpace(asrCfg.Model), "whisper-1")
+		if trackID != "" {
+			s.setViralTranscriptState(trackID, func(st *viralTranscriptJobState) {
+				st.StepIndex = 1
+				st.Stage = "transcribing"
+				st.Percent = 52
+				st.Label = "正在智能语音转文字…"
+				st.Detail = "正在调用自定义语音识别接口转写中…"
+			})
+		}
+		text, segs, durSec, err := callCustomOpenAIASR(ctx, baseURL, apiKey, model, opts.Language, audio.Path)
 		if err != nil {
-			return nil, bad("自定义语音转写失败：" + err.Error())
+			return nil, nil, bad("自定义语音转写失败：" + err.Error())
 		}
 		if durSec <= 0 {
 			durSec = int(math.Round(audio.DurationSec))
@@ -490,50 +554,21 @@ func (s *Server) viralTranscriptExtract(_ http.ResponseWriter, r *http.Request) 
 			Segments:    segs,
 			UpdatedAt:   nowISO,
 		}
-		it.Transcript = tr
-		if it.Metrics.DurationSec <= 0 && durSec > 0 {
-			it.Metrics.DurationSec = durSec
+		billing := map[string]any{
+			"mode":          "byok",
+			"modeLabel":     "自定义接口（不扣站内余额）",
+			"chargedMicros": 0,
+			"chargedYuan":   0,
 		}
-		s.setViralTranscriptState(id, func(st *viralTranscriptJobState) {
-			st.StepIndex = 2
-			st.Stage = "saving"
-			st.Percent = 95
-			st.Label = "正在保存到爆款库…"
-			st.Detail = "语音转写已完成，正在写入本机爆款库…"
-		})
-		saved, err := s.saveViralItem(it)
-		if err != nil {
-			return nil, err
-		}
-		s.setViralTranscriptState(id, func(st *viralTranscriptJobState) {
-			st.Active = false
-			st.StepIndex = 3
-			st.Stage = "completed"
-			st.Percent = 100
-			st.Label = "口播稿提取完成"
-		})
-		extractSucceeded = true
-		s.trackViralFeature("viral_transcript_extract", map[string]any{"platform": saved.Platform, "source": "byok_asr"})
-		return map[string]any{
-			"ok":         true,
-			"item":       saved,
-			"transcript": saved.Transcript,
-			"audioMeta":  audio,
-			"billing": map[string]any{
-				"mode":          "byok",
-				"modeLabel":     "自定义接口（不扣站内余额）",
-				"chargedMicros": 0,
-				"chargedYuan":   0,
-			},
-		}, nil
+		return tr, billing, nil
 	}
 
-	// 3B) Official handraw-web Volcengine Doubao ASR relay (async job polling prevents Cloudflare 524)
+	// Official handraw-web Volcengine Doubao ASR relay (async job polling prevents Cloudflare 524)
 	if s.Site == nil || !s.Site.LoggedIn() {
-		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后提取口播稿"}
+		return nil, nil, &apiError{Status: http.StatusUnauthorized, Code: "login_required", Msg: "请先登录手绘风账号后提取口播稿（或在「设置 → 语音转写」配置自定义 ASR 接口）"}
 	}
-	model := firstStr(strings.TrimSpace(req.Model), strings.TrimSpace(asrCfg.Model), "doubao-asr-2.0")
-	idem := strings.TrimSpace(req.IdempotencyKey)
+	model := firstStr(strings.TrimSpace(opts.Model), strings.TrimSpace(asrCfg.Model), "doubao-asr-2.0")
+	idem := strings.TrimSpace(opts.IdempotencyKey)
 	if idem == "" {
 		idem = "asr_" + uuid.NewString()
 	}
@@ -553,16 +588,16 @@ func (s *Server) viralTranscriptExtract(_ http.ResponseWriter, r *http.Request) 
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
 			select {
-			case <-r.Context().Done():
-				return nil, wrapSiteErr(r.Context().Err())
+			case <-ctx.Done():
+				return nil, nil, wrapSiteErr(ctx.Err())
 			case <-time.After(500 * time.Millisecond):
 			}
 		}
 		siteErr = s.Site.TranscribeAudioAsync(
-			r.Context(),
+			ctx,
 			map[string]string{
 				"model":          model,
-				"language":       strings.TrimSpace(req.Language),
+				"language":       strings.TrimSpace(opts.Language),
 				"idempotencyKey": idem,
 				"requireWords":   "1",
 			},
@@ -571,7 +606,10 @@ func (s *Server) viralTranscriptExtract(_ http.ResponseWriter, r *http.Request) 
 			map[string]string{"Idempotency-Key": idem},
 			&resp,
 			func(p site.ASRProgress) {
-				s.setViralTranscriptState(id, func(st *viralTranscriptJobState) {
+				if trackID == "" {
+					return
+				}
+				s.setViralTranscriptState(trackID, func(st *viralTranscriptJobState) {
 					switch p.Stage {
 					case "submitting":
 						st.StepIndex = 1
@@ -599,15 +637,17 @@ func (s *Server) viralTranscriptExtract(_ http.ResponseWriter, r *http.Request) 
 				})
 			},
 		)
-		if siteErr == nil || !shouldRetryCloudASRTimeout(r.Context(), siteErr) {
+		if siteErr == nil || !shouldRetryCloudASRTimeout(ctx, siteErr) {
 			break
 		}
 	}
 	if siteErr != nil {
-		s.setViralTranscriptState(id, func(st *viralTranscriptJobState) {
-			st.Error = siteErr.Error()
-		})
-		return nil, wrapSiteErr(siteErr)
+		if trackID != "" {
+			s.setViralTranscriptState(trackID, func(st *viralTranscriptJobState) {
+				st.Error = siteErr.Error()
+			})
+		}
+		return nil, nil, wrapSiteErr(siteErr)
 	}
 
 	durSec := int(math.Round(resp.DurationSec))
@@ -623,37 +663,7 @@ func (s *Server) viralTranscriptExtract(_ http.ResponseWriter, r *http.Request) 
 		Segments:    resp.Segments,
 		UpdatedAt:   nowISO,
 	}
-	it.Transcript = tr
-	if it.Metrics.DurationSec <= 0 && durSec > 0 {
-		it.Metrics.DurationSec = durSec
-	}
-	s.setViralTranscriptState(id, func(st *viralTranscriptJobState) {
-		st.StepIndex = 2
-		st.Stage = "saving"
-		st.Percent = 95
-		st.Label = "正在保存到本机爆款库…"
-		st.Detail = "云端语音转文字已完成，正在写入逐字稿与时间轴到本机爆款库…"
-	})
-	saved, err := s.saveViralItem(it)
-	if err != nil {
-		return nil, err
-	}
-	s.setViralTranscriptState(id, func(st *viralTranscriptJobState) {
-		st.Active = false
-		st.StepIndex = 3
-		st.Stage = "completed"
-		st.Percent = 100
-		st.Label = "口播稿提取完成"
-	})
-	extractSucceeded = true
-	s.trackViralFeature("viral_transcript_extract", map[string]any{"platform": saved.Platform, "source": "cloud_asr", "model": tr.Model})
-	return map[string]any{
-		"ok":         true,
-		"item":       saved,
-		"transcript": saved.Transcript,
-		"audioMeta":  audio,
-		"billing":    resp.Billing,
-	}, nil
+	return tr, resp.Billing, nil
 }
 
 func shouldRetryCloudASRTimeout(ctx context.Context, err error) bool {

@@ -4,14 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/jobs"
+	"github.com/yang0/handraw-client/internal/netutil"
 	"github.com/yang0/handraw-client/internal/providers"
+	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/store"
 	"github.com/yang0/handraw-client/internal/viral"
 )
@@ -21,13 +28,31 @@ type localTopicPoolCounts struct {
 	Vault        int `json:"vault"`
 	Archive      int `json:"archive"`
 	Works        int `json:"works"`
+	Articles     int `json:"articles"`
 	WithComments int `json:"withComments"`
 }
 
+type localPoolFolderItem struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
+type localPoolAccountItem struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Platform string `json:"platform,omitempty"`
+	Count    int    `json:"count"`
+}
+
 type localTopicPoolResult struct {
-	Items     []TopicCandidateInput `json:"items"`
-	Counts    localTopicPoolCounts  `json:"counts"`
-	Platforms map[string]int        `json:"platforms,omitempty"`
+	Items          []TopicCandidateInput  `json:"items"`
+	Counts         localTopicPoolCounts   `json:"counts"`
+	Platforms      map[string]int         `json:"platforms,omitempty"`
+	ArticleFolders []localPoolFolderItem  `json:"articleFolders,omitempty"`
+	ArticleVaults  []vaultSummary         `json:"articleVaults,omitempty"`
+	ActiveVaultDir string                 `json:"activeVaultDir,omitempty"`
+	RadarAccounts  []localPoolAccountItem `json:"radarAccounts,omitempty"`
+	SampledIDs     map[string]string      `json:"sampledIds,omitempty"`
 }
 
 type localTopicPoolOptions struct {
@@ -37,10 +62,107 @@ type localTopicPoolOptions struct {
 	PreferComments bool
 	EditorID       string
 	Platform       string
+	Folder         string
+	AccountID      string
 	SortBy         string // recommended | likes | collects | outlier | growth | comments | newest
 	MinLikes       int64
 	OnlyHot        bool
 	ExcludeSampled bool
+}
+
+func inferArchivePlatform(rawPlat, action, scope, label string) string {
+	p := strings.ToLower(strings.TrimSpace(rawPlat))
+	if p != "" {
+		switch p {
+		case "xhs", "redbook", "xiaohongshu":
+			return "xiaohongshu"
+		case "dy", "douyin":
+			return "douyin"
+		case "wx", "wechat", "mp", "wechat_article", "gongzhonghao":
+			return "wechat_article"
+		case "sph", "channels", "wechat_channels", "finder":
+			return "wechat_channels"
+		case "bili", "bilibili":
+			return "bilibili"
+		case "twitter", "x", "x_article":
+			return "x"
+		case "yt", "youtube":
+			return "youtube"
+		default:
+			return p
+		}
+	}
+	hay := strings.ToLower(action + " " + scope + " " + label)
+	switch {
+	case strings.Contains(hay, "xhs") || strings.Contains(hay, "小红书"):
+		return "xiaohongshu"
+	case strings.Contains(hay, "douyin") || strings.Contains(hay, "dy_") || strings.Contains(hay, "抖音"):
+		return "douyin"
+	case strings.Contains(hay, "sph") || strings.Contains(hay, "channel") || strings.Contains(hay, "视频号"):
+		return "wechat_channels"
+	case strings.Contains(hay, "wx") || strings.Contains(hay, "wechat") || strings.Contains(hay, "公众号"):
+		return "wechat_article"
+	case strings.Contains(hay, "bili") || strings.Contains(hay, "b站"):
+		return "bilibili"
+	case strings.Contains(hay, "youtube"):
+		return "youtube"
+	case strings.Contains(hay, "twitter") || strings.Contains(hay, "x_"):
+		return "x"
+	default:
+		return ""
+	}
+}
+
+func normalizeVaultRel(rel string) string {
+	norm := strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/")
+	norm = strings.TrimPrefix(norm, "./")
+	norm = strings.Trim(norm, "/")
+	return norm
+}
+
+func articleRelFolder(rel string) string {
+	norm := normalizeVaultRel(rel)
+	idx := strings.Index(norm, "/")
+	if idx <= 0 {
+		return "根目录"
+	}
+	return norm[:idx]
+}
+
+// articleRelMatchesFolder supports root ("根目录"), top-level folder ("公众号专栏"),
+// and arbitrary nested folder prefix ("2026/12") matching (#908).
+func articleRelMatchesFolder(rel, wantFolder string) bool {
+	wf := strings.TrimSpace(wantFolder)
+	if wf == "" || strings.EqualFold(wf, "all") {
+		return true
+	}
+	normRel := normalizeVaultRel(rel)
+	if wf == "根目录" {
+		return normRel != "" && !strings.Contains(normRel, "/")
+	}
+	normFolder := normalizeVaultRel(wf)
+	if normFolder == "" {
+		return true
+	}
+	return strings.HasPrefix(normRel, normFolder+"/")
+}
+
+func readVaultMarkdownPrefix(absPath string, maxBytes int64) (string, error) {
+	f, err := os.Open(absPath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	buf, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil {
+		return "", err
+	}
+	if int64(len(buf)) == maxBytes {
+		for cut := 0; cut < 3 && len(buf) > 0 && !utf8.Valid(buf[len(buf)-minInt(len(buf), 4):]); cut++ {
+			buf = buf[:len(buf)-1]
+		}
+	}
+	return strings.TrimSpace(string(buf)), nil
 }
 
 func extractCommentSnippets(comments []viral.RadarComment, maxN int) []string {
@@ -99,9 +221,11 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 	}
 
 	// Build already-sampled lookup map for this editor (if provided)
+	var sampledIDs map[string]string
 	sampledByID := map[string]string{}
 	sampledByTitle := map[string]string{}
 	if edID := strings.TrimSpace(opts.EditorID); edID != "" {
+		sampledIDs = map[string]string{}
 		for _, sm := range s.listTopicSamplesForEditor(edID) {
 			pol := "negative"
 			if sm.IsPositive {
@@ -109,6 +233,7 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 			}
 			if sid := strings.TrimSpace(sm.SourceID); sid != "" {
 				sampledByID[sid] = pol
+				sampledIDs[sid] = pol
 			}
 			if tk := strings.ToLower(strings.TrimSpace(sm.Title)); tk != "" {
 				sampledByTitle[tk] = pol
@@ -118,6 +243,36 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 
 	counts := localTopicPoolCounts{}
 	var radarItems, vaultItems, archiveItems, workItems []TopicCandidateInput
+	var radarAccounts []localPoolAccountItem
+	var articleFolders []localPoolFolderItem
+	var articleVaults []vaultSummary
+	activeVaultDir := ""
+
+	wantAccountID := strings.TrimSpace(opts.AccountID)
+	if strings.EqualFold(wantAccountID, "all") {
+		wantAccountID = ""
+	}
+	wantFolder := strings.TrimSpace(opts.Folder)
+	if strings.EqualFold(wantFolder, "all") {
+		wantFolder = ""
+	}
+
+	// Preload local Viral Vault items once so radar/archive items can hydrate cached transcripts & local video paths (#909).
+	allVault := s.loadAllViralItems()
+	vaultByID := make(map[string]viral.Item, len(allVault))
+	vaultByCanonical := make(map[string]viral.Item, len(allVault))
+	vaultByURL := make(map[string]viral.Item, len(allVault))
+	for _, vit := range allVault {
+		if vit.ID != "" {
+			vaultByID[vit.ID] = vit
+		}
+		if ck := strings.TrimSpace(vit.CanonicalKey); ck != "" {
+			vaultByCanonical[ck] = vit
+		}
+		if su := strings.TrimSpace(vit.SourceURL); su != "" {
+			vaultByURL[su] = vit
+		}
+	}
 
 	// 1. Radar (last 30d non-ignored, ranked by outlier + 24h growth + comments)
 	if r := s.viralRadar(); r != nil {
@@ -127,14 +282,66 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 		}
 		res := r.ListPosts(viral.RadarListQuery{
 			TimeRange: "30d",
-			Limit:     200,
+			Limit:     300,
 		})
 		counts.Radar = res.Total
+
+		// Build radarAccounts facet from all non-ignored posts so users can filter by tracked account (#903)
+		accCountMap := map[string]int{}
+		accNameMap := map[string]string{}
+		accPlatMap := map[string]string{}
+		for _, p := range res.Posts {
+			if p.IsIgnored {
+				continue
+			}
+			aid := strings.TrimSpace(p.AccountID)
+			if aid == "" {
+				aid = "author:" + strings.TrimSpace(p.AuthorName)
+			}
+			if aid == "author:" {
+				continue
+			}
+			accCountMap[aid]++
+			if accNameMap[aid] == "" {
+				if am, ok := accMeta[p.AccountID]; ok && strings.TrimSpace(am.Name) != "" {
+					accNameMap[aid] = strings.TrimSpace(am.Name)
+				} else {
+					accNameMap[aid] = firstStr(strings.TrimSpace(p.AuthorName), aid)
+				}
+			}
+			if accPlatMap[aid] == "" {
+				accPlatMap[aid] = p.Platform
+			}
+		}
+		for aid, cnt := range accCountMap {
+			radarAccounts = append(radarAccounts, localPoolAccountItem{
+				ID:       aid,
+				Name:     accNameMap[aid],
+				Platform: accPlatMap[aid],
+				Count:    cnt,
+			})
+		}
+		sort.Slice(radarAccounts, func(i, j int) bool {
+			if radarAccounts[i].Count != radarAccounts[j].Count {
+				return radarAccounts[i].Count > radarAccounts[j].Count
+			}
+			return radarAccounts[i].Name < radarAccounts[j].Name
+		})
+
 		if hasSource("radar") {
 			posts := make([]viral.RadarPost, 0, len(res.Posts))
 			for _, p := range res.Posts {
 				if p.IsIgnored || !matchesKW(p.Title, p.Summary, p.FullText, p.AuthorName, p.Group, strings.Join(p.Tags, " ")) {
 					continue
+				}
+				if wantAccountID != "" {
+					aid := strings.TrimSpace(p.AccountID)
+					if aid == "" {
+						aid = "author:" + strings.TrimSpace(p.AuthorName)
+					}
+					if aid != wantAccountID {
+						continue
+					}
 				}
 				posts = append(posts, p)
 			}
@@ -164,7 +371,11 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 				sum := firstNRunes(firstStr(p.Summary, p.FullText), 200)
 				fullBody := firstNRunes(firstStr(p.FullText, p.Summary), 4000)
 				var learnTags []string
+				authorLabel := strings.TrimSpace(p.AuthorName)
 				if am, ok := accMeta[p.AccountID]; ok {
+					if authorLabel == "" {
+						authorLabel = strings.TrimSpace(am.Name)
+					}
 					if am.IsSelf {
 						srcType = "self"
 						sum = strings.TrimSpace("[我的主号实战] " + sum)
@@ -173,19 +384,65 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 						sum = strings.TrimSpace("[对标学习: " + strings.Join(am.LearnTags, "/") + "] " + sum)
 					}
 				}
+				aid := strings.TrimSpace(p.AccountID)
+				if aid == "" && authorLabel != "" {
+					aid = "author:" + authorLabel
+				}
+				rawVid := strings.TrimSpace(p.VideoURL)
+				var rVideoURL, rVideoPath string
+				if rawVid != "" {
+					if filepath.IsAbs(rawVid) {
+						rVideoPath = rawVid
+					} else {
+						rVideoURL = rawVid
+					}
+				}
+				rTranscript := extractNativeSubtitleFromRawText(p.FullText)
+				if linked, ok := vaultByID[strings.TrimSpace(p.SavedViralID)]; ok {
+					if rVideoPath == "" && strings.TrimSpace(linked.VideoPath) != "" {
+						rVideoPath = strings.TrimSpace(linked.VideoPath)
+					}
+					if rVideoURL == "" && strings.TrimSpace(linked.VideoURL) != "" {
+						rVideoURL = strings.TrimSpace(linked.VideoURL)
+					}
+					if linked.Transcript != nil {
+						if t := strings.TrimSpace(firstStr(linked.Transcript.CleanScript, linked.Transcript.RawText)); t != "" {
+							rTranscript = firstNRunes(t, 4000)
+						}
+					}
+				} else if linked, ok := vaultByCanonical[strings.TrimSpace(p.CanonicalKey)]; ok && strings.TrimSpace(p.CanonicalKey) != "" {
+					if rVideoPath == "" && strings.TrimSpace(linked.VideoPath) != "" {
+						rVideoPath = strings.TrimSpace(linked.VideoPath)
+					}
+					if rVideoURL == "" && strings.TrimSpace(linked.VideoURL) != "" {
+						rVideoURL = strings.TrimSpace(linked.VideoURL)
+					}
+					if linked.Transcript != nil {
+						if t := strings.TrimSpace(firstStr(linked.Transcript.CleanScript, linked.Transcript.RawText)); t != "" {
+							rTranscript = firstNRunes(t, 4000)
+						}
+					}
+				}
+				rHasVideo, rMediaType := detectCandidateMedia(p.Platform, p.ContentType, rVideoURL, rVideoPath, p.CoverURL, "")
 				radarItems = append(radarItems, TopicCandidateInput{
 					ID:               p.ID,
 					SourceType:       srcType,
 					Title:            p.Title,
 					Summary:          sum,
 					FullText:         fullBody,
+					Transcript:       rTranscript,
 					Platform:         p.Platform,
 					SourceURL:        p.SourceURL,
-					AuthorName:       p.AuthorName,
+					AccountID:        aid,
+					AuthorName:       authorLabel,
 					Group:            p.Group,
 					AccountLearnTags: learnTags,
 					Tags:             p.Tags,
 					CoverURL:         p.CoverURL,
+					HasVideo:         rHasVideo,
+					VideoURL:         rVideoURL,
+					VideoPath:        rVideoPath,
+					MediaType:        rMediaType,
 					Likes:            p.Metrics.Likes,
 					Collects:         p.Metrics.Collects,
 					Views:            p.Metrics.Views,
@@ -201,7 +458,7 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 	}
 
 	// 2. Viral Vault
-	if allVault := s.loadAllViralItems(); len(allVault) > 0 {
+	if len(allVault) > 0 {
 		counts.Vault = len(allVault)
 		if hasSource("vault") {
 			cands := make([]viral.Item, 0, len(allVault))
@@ -253,6 +510,7 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 				if existingInsight == "" && it.Analysis != nil {
 					existingInsight = firstNRunes(firstStr(it.Analysis.WhyItWorked, it.Analysis.HookFormula, it.Analysis.CuratorNote), 240)
 				}
+				vHasVideo, vMediaType := detectCandidateMedia(it.Platform, it.ContentType, it.VideoURL, it.VideoPath, it.CoverURL, it.CoverPath)
 				vaultItems = append(vaultItems, TopicCandidateInput{
 					ID:              it.ID,
 					SourceType:      "vault",
@@ -267,6 +525,10 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 					Tags:            it.Tags,
 					CoverURL:        it.CoverURL,
 					CoverPath:       it.CoverPath,
+					HasVideo:        vHasVideo,
+					VideoURL:        it.VideoURL,
+					VideoPath:       it.VideoPath,
+					MediaType:       vMediaType,
 					Likes:           it.Metrics.Likes,
 					Collects:        it.Metrics.Collects,
 					Views:           it.Metrics.Views,
@@ -282,8 +544,16 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 
 	// 3. 180-day Cloud Archive (read purely from local SQLite, zero cost!)
 	if s.DB != nil {
-		if entries, _, err := s.DB.ListViralArchiveEntries("", "", 40); err == nil {
-			counts.Archive = len(entries)
+		if entries, _, err := s.DB.ListViralArchiveEntries("", "", 60); err == nil {
+			totalArchiveItems := 0
+			for _, ent := range entries {
+				if ent.ItemCount > 0 {
+					totalArchiveItems += ent.ItemCount
+				} else {
+					totalArchiveItems++
+				}
+			}
+			counts.Archive = totalArchiveItems
 			if hasSource("archive") && len(entries) > 0 {
 				seenTitle := map[string]bool{}
 				for _, ent := range entries {
@@ -296,19 +566,24 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 					}
 					var payload struct {
 						Items []struct {
-							ID         string   `json:"id"`
-							Title      string   `json:"title"`
-							Name       string   `json:"name"`
-							Summary    string   `json:"summary"`
-							RawText    string   `json:"rawText"`
-							Content    string   `json:"content"`
-							Platform   string   `json:"platform"`
-							AuthorName string   `json:"authorName"`
-							URL        string   `json:"url"`
-							SourceURL  string   `json:"sourceUrl"`
-							CoverURL   string   `json:"coverUrl"`
-							Tags       []string `json:"tags"`
-							Metrics    struct {
+							ID          string   `json:"id"`
+							Title       string   `json:"title"`
+							Name        string   `json:"name"`
+							Summary     string   `json:"summary"`
+							RawText     string   `json:"rawText"`
+							Content     string   `json:"content"`
+							Transcript  string   `json:"transcript"`
+							Platform    string   `json:"platform"`
+							ContentType string   `json:"contentType"`
+							MediaType   string   `json:"mediaType"`
+							AuthorName  string   `json:"authorName"`
+							URL         string   `json:"url"`
+							SourceURL   string   `json:"sourceUrl"`
+							CoverURL    string   `json:"coverUrl"`
+							VideoURL    string   `json:"videoUrl"`
+							VideoPath   string   `json:"videoPath"`
+							Tags        []string `json:"tags"`
+							Metrics     struct {
 								Views    int64 `json:"views"`
 								Likes    int64 `json:"likes"`
 								Collects int64 `json:"collects"`
@@ -333,18 +608,42 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 							continue
 						}
 						seenTitle[title] = true
+						normPlat := inferArchivePlatform(it.Platform, ent.Action, ent.Scope, ent.Label)
+						srcURL := firstStr(it.SourceURL, it.URL)
+						aVideoURL := strings.TrimSpace(it.VideoURL)
+						aVideoPath := strings.TrimSpace(it.VideoPath)
+						aTranscript := strings.TrimSpace(it.Transcript)
+						if srcURL != "" {
+							if linked, ok := vaultByURL[srcURL]; ok {
+								if aVideoPath == "" && strings.TrimSpace(linked.VideoPath) != "" {
+									aVideoPath = strings.TrimSpace(linked.VideoPath)
+								}
+								if aVideoURL == "" && strings.TrimSpace(linked.VideoURL) != "" {
+									aVideoURL = strings.TrimSpace(linked.VideoURL)
+								}
+								if aTranscript == "" && linked.Transcript != nil {
+									aTranscript = firstNRunes(firstStr(linked.Transcript.CleanScript, linked.Transcript.RawText), 4000)
+								}
+							}
+						}
+						aHasVideo, aMediaType := detectCandidateMedia(normPlat, firstStr(it.MediaType, it.ContentType), aVideoURL, aVideoPath, it.CoverURL, "")
 						archiveItems = append(archiveItems, TopicCandidateInput{
 							ID:          firstStr(it.ID, ent.CacheKey+":"+firstNRunes(title, 20)),
 							SourceType:  "archive",
 							Title:       firstNRunes(title, 96),
 							Summary:     firstNRunes(rawBody, 200),
 							FullText:    firstNRunes(rawBody, 4000),
-							Platform:    it.Platform,
-							SourceURL:   firstStr(it.SourceURL, it.URL),
+							Transcript:  aTranscript,
+							Platform:    normPlat,
+							SourceURL:   srcURL,
 							AuthorName:  it.AuthorName,
 							Group:       ent.Label,
 							Tags:        it.Tags,
 							CoverURL:    it.CoverURL,
+							HasVideo:    aHasVideo,
+							VideoURL:    aVideoURL,
+							VideoPath:   aVideoPath,
+							MediaType:   aMediaType,
 							Likes:       it.Metrics.Likes,
 							Collects:    it.Metrics.Collects,
 							Views:       it.Metrics.Views,
@@ -405,6 +704,10 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 				if workNote != "" {
 					fullBody = strings.TrimSpace(fullBody + "\n\n【发后实战复盘】" + workNote)
 				}
+				wMediaType := "text"
+				if coverPath != "" {
+					wMediaType = "image"
+				}
 				workItems = append(workItems, TopicCandidateInput{
 					ID:              run.ID,
 					SourceType:      "works",
@@ -413,6 +716,7 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 					FullText:        firstNRunes(fullBody, 4000),
 					Platform:        workPlat,
 					CoverPath:       coverPath,
+					MediaType:       wMediaType,
 					Likes:           likes,
 					Collects:        collects,
 					Rating:          rating,
@@ -424,11 +728,125 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 		}
 	}
 
-	rawItems := make([]TopicCandidateInput, 0, len(radarItems)+len(vaultItems)+len(archiveItems)+len(workItems))
+	// 5. Local Article Vault Markdown notes (#892, #903, #908)
+	var articleItems []TopicCandidateInput
+	if vaultDir, vErr := s.activeArticleVaultDir(); vErr == nil && strings.TrimSpace(vaultDir) != "" {
+		activeVaultDir = vaultDir
+		articleVaults = buildVaultSummaries(settings.Get(), vaultDir)
+		tree, _, _ := scanVaultNotesTreeOpts(vaultDir, vaultMaxDepth, vaultMaxNotes, false)
+		type vaultNoteEntry struct {
+			path    string
+			modTime int64
+		}
+		var mdEntries []vaultNoteEntry
+		folderCounts := map[string]int{}
+		var walk func(nodes []vaultNode)
+		walk = func(nodes []vaultNode) {
+			for _, nd := range nodes {
+				if nd.Kind == "file" && nd.Path != "" {
+					if isMarkdownExt(nd.Path) {
+						mdEntries = append(mdEntries, vaultNoteEntry{path: nd.Path, modTime: nd.ModTime})
+						folderCounts[articleRelFolder(nd.Path)]++
+					}
+				} else if len(nd.Children) > 0 {
+					walk(nd.Children)
+				}
+			}
+		}
+		walk(tree)
+		counts.Articles = len(mdEntries)
+		for fname, cnt := range folderCounts {
+			articleFolders = append(articleFolders, localPoolFolderItem{Name: fname, Count: cnt})
+		}
+		sort.Slice(articleFolders, func(i, j int) bool {
+			if articleFolders[i].Count != articleFolders[j].Count {
+				return articleFolders[i].Count > articleFolders[j].Count
+			}
+			return articleFolders[i].Name < articleFolders[j].Name
+		})
+
+		if hasSource("article") || hasSource("articles") {
+			appendArticle := func(ent vaultNoteEntry, folder, title, text string) {
+				pubAt := ""
+				if ent.modTime > 0 {
+					pubAt = time.UnixMilli(ent.modTime).UTC().Format(time.RFC3339)
+				}
+				articleItems = append(articleItems, TopicCandidateInput{
+					ID:          ent.path,
+					SourceType:  "article",
+					Title:       title,
+					Summary:     firstNRunes(text, 200),
+					FullText:    firstNRunes(text, 4000),
+					Platform:    "wechat_article",
+					MediaType:   "text",
+					Folder:      folder,
+					Group:       folder,
+					PublishedAt: pubAt,
+				})
+			}
+
+			var bodyCandidates []vaultNoteEntry
+			for _, ent := range mdEntries {
+				if len(articleItems) >= limitPerSource {
+					break
+				}
+				if wantFolder != "" && !articleRelMatchesFolder(ent.path, wantFolder) {
+					continue
+				}
+				folder := articleRelFolder(ent.path)
+				title := strings.TrimSuffix(filepath.Base(ent.path), filepath.Ext(ent.path))
+				if kw != "" && !matchesKW(title, ent.path, folder) {
+					bodyCandidates = append(bodyCandidates, ent)
+					continue
+				}
+				absPath, _, pErr := resolveVaultMarkdownPath(vaultDir, ent.path, false)
+				if pErr != nil {
+					continue
+				}
+				text, rErr := readVaultMarkdownPrefix(absPath, 32<<10)
+				if rErr != nil || text == "" {
+					continue
+				}
+				appendArticle(ent, folder, title, text)
+			}
+
+			if kw != "" && len(articleItems) < limitPerSource && len(bodyCandidates) > 0 {
+				const maxBodyProbeFiles = 1500
+				probed := 0
+				for _, ent := range bodyCandidates {
+					if len(articleItems) >= limitPerSource || probed >= maxBodyProbeFiles {
+						break
+					}
+					probed++
+					absPath, _, pErr := resolveVaultMarkdownPath(vaultDir, ent.path, false)
+					if pErr != nil {
+						continue
+					}
+					probe, rErr := readVaultMarkdownPrefix(absPath, 4096)
+					if rErr != nil || probe == "" {
+						continue
+					}
+					if !matchesKW(firstNRunes(probe, 600)) {
+						continue
+					}
+					text, rErr := readVaultMarkdownPrefix(absPath, 32<<10)
+					if rErr != nil || text == "" {
+						continue
+					}
+					folder := articleRelFolder(ent.path)
+					title := strings.TrimSuffix(filepath.Base(ent.path), filepath.Ext(ent.path))
+					appendArticle(ent, folder, title, text)
+				}
+			}
+		}
+	}
+
+	rawItems := make([]TopicCandidateInput, 0, len(radarItems)+len(vaultItems)+len(archiveItems)+len(workItems)+len(articleItems))
 	rawItems = append(rawItems, radarItems...)
 	rawItems = append(rawItems, vaultItems...)
 	rawItems = append(rawItems, archiveItems...)
 	rawItems = append(rawItems, workItems...)
+	rawItems = append(rawItems, articleItems...)
 
 	// Compute platform counts & annotate AlreadySampled before applying secondary filters
 	platforms := map[string]int{}
@@ -518,10 +936,19 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 		}
 	}
 
-	return localTopicPoolResult{Items: items, Counts: counts, Platforms: platforms}
+	return localTopicPoolResult{
+		Items:          items,
+		Counts:         counts,
+		Platforms:      platforms,
+		ArticleFolders: articleFolders,
+		ArticleVaults:  articleVaults,
+		ActiveVaultDir: activeVaultDir,
+		RadarAccounts:  radarAccounts,
+		SampledIDs:     sampledIDs,
+	}
 }
 
-// GET /api/topic-editors/local-pool (#861, #878)
+// GET /api/topic-editors/local-pool (#861, #878, #903, #908)
 func (s *Server) topicEditorLocalPool(_ http.ResponseWriter, r *http.Request) (any, error) {
 	q := r.URL.Query()
 	srcRaw := strings.TrimSpace(q.Get("source"))
@@ -531,27 +958,46 @@ func (s *Server) topicEditorLocalPool(_ http.ResponseWriter, r *http.Request) (a
 	}
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	if limit <= 0 {
-		limit = 25
+		if len(sources) == 1 {
+			limit = 120
+		} else {
+			limit = 30
+		}
 	}
 	minLikes, _ := strconv.ParseInt(strings.TrimSpace(q.Get("minLikes")), 10, 64)
+	editorID := strings.TrimSpace(q.Get("editorId"))
 	res := s.collectLocalTopicPoolWithOpts(localTopicPoolOptions{
 		Sources:        sources,
 		Query:          q.Get("q"),
 		LimitPerSource: limit,
 		PreferComments: q.Get("preferComments") == "1" || q.Get("preferComments") == "true",
-		EditorID:       strings.TrimSpace(q.Get("editorId")),
+		EditorID:       editorID,
 		Platform:       strings.TrimSpace(q.Get("platform")),
+		Folder:         strings.TrimSpace(q.Get("folder")),
+		AccountID:      strings.TrimSpace(q.Get("accountId")),
 		SortBy:         strings.TrimSpace(q.Get("sort")),
 		MinLikes:       minLikes,
 		OnlyHot:        q.Get("onlyHot") == "1" || q.Get("onlyHot") == "true",
 		ExcludeSampled: q.Get("excludeSampled") == "1" || q.Get("excludeSampled") == "true",
 	})
-	return map[string]any{
-		"ok":        true,
-		"items":     res.Items,
-		"counts":    res.Counts,
-		"platforms": res.Platforms,
-	}, nil
+	out := map[string]any{
+		"ok":             true,
+		"items":          res.Items,
+		"counts":         res.Counts,
+		"platforms":      res.Platforms,
+		"articleFolders": res.ArticleFolders,
+		"articleVaults":  res.ArticleVaults,
+		"activeVaultDir": res.ActiveVaultDir,
+		"radarAccounts":  res.RadarAccounts,
+	}
+	if editorID != "" {
+		if res.SampledIDs == nil {
+			out["sampledIds"] = map[string]string{}
+		} else {
+			out["sampledIds"] = res.SampledIDs
+		}
+	}
+	return out, nil
 }
 
 // POST /api/topic-editors/auto-bootstrap (#861)
@@ -568,11 +1014,12 @@ func (s *Server) topicEditorAutoBootstrap(_ http.ResponseWriter, r *http.Request
 
 	srcs := body.Sources
 	if len(srcs) == 0 {
-		srcs = []string{"radar", "vault", "works", "archive"}
+		srcs = []string{"radar", "vault", "works", "archive", "article"}
 	}
 	pool := s.collectLocalTopicPool(srcs, "", 16, false)
-	if len(pool.Items) == 0 {
-		return nil, bad("当前本地雷达、爆款库、已购档案和作品里还没有可用数据，请先收藏几条爆款或直接选用下方官方模板")
+	hint := strings.TrimSpace(body.Hint)
+	if len(pool.Items) == 0 && hint == "" {
+		return nil, bad("请用一句话描述你的内容赛道方向，或先收藏几条爆款 / 写入本地文章后再一键建档")
 	}
 
 	sampleSet := pool.Items
@@ -581,33 +1028,37 @@ func (s *Server) topicEditorAutoBootstrap(_ http.ResponseWriter, r *http.Request
 	}
 	byIdx := make(map[int]TopicCandidateInput, len(sampleSet))
 	var user strings.Builder
-	if h := strings.TrimSpace(body.Hint); h != "" {
-		user.WriteString("【用户补充的一句话方向】" + h + "\n\n")
+	if hint != "" {
+		user.WriteString("【用户补充的一句话方向】" + hint + "\n\n")
 	}
 	if p := strings.TrimSpace(body.Platform); p != "" {
 		user.WriteString("【首选平台】" + p + "\n\n")
 	}
-	user.WriteString(fmt.Sprintf("【用户本地真实内容数据（共 %d 条）】\n", len(sampleSet)))
-	for i, it := range sampleSet {
-		byIdx[i+1] = it
-		line := fmt.Sprintf("#%d [%s", i+1, it.SourceType)
-		if it.Platform != "" {
-			line += "/" + it.Platform
+	if len(sampleSet) > 0 {
+		user.WriteString(fmt.Sprintf("【用户本地真实内容数据（共 %d 条）】\n", len(sampleSet)))
+		for i, it := range sampleSet {
+			byIdx[i+1] = it
+			line := fmt.Sprintf("#%d [%s", i+1, it.SourceType)
+			if it.Platform != "" {
+				line += "/" + it.Platform
+			}
+			line += "] 《" + firstNRunes(it.Title, 56) + "》"
+			if it.Outlier >= 1.8 {
+				line += fmt.Sprintf(" %.1fx", it.Outlier)
+			}
+			if it.Likes > 0 {
+				line += fmt.Sprintf(" 赞:%d", it.Likes)
+			}
+			if it.Rating != "" {
+				line += " 实战:" + it.Rating
+			}
+			if it.Summary != "" {
+				line += " | " + firstNRunes(it.Summary, 90)
+			}
+			user.WriteString(line + "\n")
 		}
-		line += "] 《" + firstNRunes(it.Title, 56) + "》"
-		if it.Outlier >= 1.8 {
-			line += fmt.Sprintf(" %.1fx", it.Outlier)
-		}
-		if it.Likes > 0 {
-			line += fmt.Sprintf(" 赞:%d", it.Likes)
-		}
-		if it.Rating != "" {
-			line += " 实战:" + it.Rating
-		}
-		if it.Summary != "" {
-			line += " | " + firstNRunes(it.Summary, 90)
-		}
-		user.WriteString(line + "\n")
+	} else {
+		user.WriteString("【说明】用户尚未沉淀本地素材，请直接根据上方一句话方向构建专业、鲜明、可直接投入试跑的专属主编，positivePicks/negativePicks 返回空数组即可。\n")
 	}
 
 	sys := `你是「手绘风」首席内容策略总监。请根据用户本地已沉淀的对标雷达、爆款库、历史作品和已购档案，**零猜测、全量归纳**出这位创作者专属的「毒舌选题主编」人设、爆款母题与首批正反例样本。
@@ -632,6 +1083,7 @@ func (s *Server) topicEditorAutoBootstrap(_ http.ResponseWriter, r *http.Request
   ],
   "antiPatterns": ["3-5条从数据中反推出的绝对避雷红线"],
   "customRules": ["2-4条适合这位创作者的硬偏好"],
+  "benchmarkInputs": ["3条贴合该赛道的粗糙旧标题或主题方向，供沙盒A/B调试直接测试"],
   "positivePicks": [{"idx": 1, "reasonTags": ["反常识戳痛点"], "whyVerdict": "一句话为什么是最值得学的正例"}],
   "negativePicks": [{"idx": 2, "reasonTags": ["太像营销号套路"], "whyVerdict": "一句话为什么偏弱/不适合模仿（最多2条）"}],
   "changelog": "一句话总结基于多少条本地数据冷启动生成"
@@ -657,9 +1109,10 @@ func (s *Server) topicEditorAutoBootstrap(_ http.ResponseWriter, r *http.Request
 		Goal          string         `json:"goal"`
 		TasteProfile  string         `json:"tasteProfile"`
 		Patterns      []TopicPattern `json:"patterns"`
-		AntiPatterns  []string       `json:"antiPatterns"`
-		CustomRules   []string       `json:"customRules"`
-		PositivePicks []struct {
+		AntiPatterns    []string       `json:"antiPatterns"`
+		CustomRules     []string       `json:"customRules"`
+		BenchmarkInputs []string       `json:"benchmarkInputs"`
+		PositivePicks   []struct {
 			Idx        int      `json:"idx"`
 			ReasonTags []string `json:"reasonTags"`
 			WhyVerdict string   `json:"whyVerdict"`
@@ -696,11 +1149,17 @@ func (s *Server) topicEditorAutoBootstrap(_ http.ResponseWriter, r *http.Request
 		Version:      1,
 		TasteProfile: strings.TrimSpace(parsed.TasteProfile),
 		Patterns:     parsed.Patterns,
-		AntiPatterns: parsed.AntiPatterns,
-		CustomRules:  parsed.CustomRules,
+		AntiPatterns:    parsed.AntiPatterns,
+		CustomRules:     parsed.CustomRules,
+		BenchmarkInputs: dedupeNonEmptyStrings(parsed.BenchmarkInputs),
 		LastChangelog: firstStr(
 			strings.TrimSpace(parsed.Changelog),
-			fmt.Sprintf("AI 基于本地 %d 条真实素材一键生成", len(sampleSet)),
+			func() string {
+				if len(sampleSet) > 0 {
+					return fmt.Sprintf("AI 基于本地 %d 条真实素材一键生成", len(sampleSet))
+				}
+				return "AI 一句话智能建档生成"
+			}(),
 		),
 	}
 
@@ -1321,6 +1780,17 @@ func (s *Server) topicEditorAITune(_ http.ResponseWriter, r *http.Request) (any,
 		return nil, bad("AI 返回的修订规则解析失败，请重试")
 	}
 
+	prevVersion := maxInt(1, ed.Version)
+	prevTaste := ed.TasteProfile
+	prevPatNames := make(map[string]bool, len(ed.Patterns))
+	for _, p := range ed.Patterns {
+		if k := strings.ToLower(strings.TrimSpace(p.Name)); k != "" {
+			prevPatNames[k] = true
+		}
+	}
+	prevAntis := sliceToLowerSet(ed.AntiPatterns)
+	prevCustom := sliceToLowerSet(ed.CustomRules)
+
 	// Snapshot previous version for instant rollback
 	prevSnap := TopicEditorVersion{
 		Version:      ed.Version,
@@ -1332,9 +1802,9 @@ func (s *Server) topicEditorAITune(_ http.ResponseWriter, r *http.Request) (any,
 		CustomRules:  append([]string{}, ed.CustomRules...),
 		CompiledMD:   ed.CompiledMD,
 	}
-	ed.Versions = prependTopicVersionDedup(ed.Versions, prevSnap, 12)
+	ed.Versions = prependTopicVersionDedup(ed.Versions, prevSnap, 15)
 
-	ed.Version++
+	ed.Version = maxTopicEditorVersion(ed) + 1
 	ed.RestoredFrom = 0
 	if strings.TrimSpace(parsed.Name) != "" {
 		ed.Name = strings.TrimSpace(parsed.Name)
@@ -1367,15 +1837,554 @@ func (s *Server) topicEditorAITune(_ http.ResponseWriter, r *http.Request) (any,
 	}
 	ed.LastChangelog = firstStr(strings.TrimSpace(parsed.Changelog), "AI 调教："+firstNRunes(instr, 48))
 	ed.CompiledMD = renderTopicEditorSkillMD(ed)
+	ed.Versions = prependTopicVersionDedup(ed.Versions, TopicEditorVersion{
+		Version:      ed.Version,
+		CompiledAt:   time.Now().UTC().Format(time.RFC3339),
+		Changelog:    ed.LastChangelog,
+		TasteProfile: ed.TasteProfile,
+		Patterns:     append([]TopicPattern{}, ed.Patterns...),
+		AntiPatterns: append([]string{}, ed.AntiPatterns...),
+		CustomRules:  append([]string{}, ed.CustomRules...),
+		CompiledMD:   ed.CompiledMD,
+	}, 15)
 	if err := s.saveTopicEditor(ed); err != nil {
 		return nil, err
 	}
 	s.syncTopicEditorSkillFile(ed)
+
+	var addedPats []string
+	nextPatSet := make(map[string]bool, len(ed.Patterns))
+	for _, p := range ed.Patterns {
+		nm := strings.TrimSpace(p.Name)
+		if nm == "" {
+			continue
+		}
+		k := strings.ToLower(nm)
+		nextPatSet[k] = true
+		if !prevPatNames[k] {
+			addedPats = append(addedPats, nm)
+		}
+	}
+	var removedPats []string
+	for _, p := range prevSnap.Patterns {
+		nm := strings.TrimSpace(p.Name)
+		if nm != "" && !nextPatSet[strings.ToLower(nm)] {
+			removedPats = append(removedPats, nm)
+		}
+	}
 	return map[string]any{
 		"ok":        true,
 		"editor":    ed,
 		"changelog": ed.LastChangelog,
+		"ruleDiff": map[string]any{
+			"prevVersion":       prevVersion,
+			"nextVersion":       ed.Version,
+			"changelog":         ed.LastChangelog,
+			"tasteChanged":      ed.TasteProfile != prevTaste,
+			"addedPatterns":     addedPats,
+			"removedPatterns":   removedPats,
+			"addedAntiPatterns": diffAddedStrings(prevAntis, ed.AntiPatterns),
+			"addedCustomRules":  diffAddedStrings(prevCustom, ed.CustomRules),
+		},
 	}, nil
+}
+
+// POST /api/topic-editors/{id}/ai-benchmarks (#895)
+// Generates 3 tailored benchmark test inputs for sandbox A/B debugging so users never invent test prompts manually.
+func (s *Server) topicEditorAIBenchmarks(_ http.ResponseWriter, r *http.Request) (any, error) {
+	ed, err := s.loadTopicEditor(r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		ModelRef string `json:"modelRef"`
+	}
+	_ = decode(r, &body)
+
+	sys := `你是选题测试出题专家。请根据这位选题主编的赛道、目标平台、受众与品味定位，生成 3 道最能检验该主编水准的「沙盒测试题」（每条 12~34 字，模拟创作者日常随手扔给主编的粗糙想法或半成品标题，彼此切角不同）。
+严格只输出一个 JSON 对象，不要输出 Markdown 代码块：
+{"benchmarks": ["测试题1", "测试题2", "测试题3"]}`
+
+	user := fmt.Sprintf("主编名：%s\n平台：%s\n赛道：%s\n目标受众：%s\n品味定位：%s\n",
+		ed.Name, ed.Platform, ed.Niche, ed.Audience, firstNRunes(ed.TasteProfile, 200))
+
+	chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+		ModelRef:   strings.TrimSpace(body.ModelRef),
+		Scene:      "canvas",
+		Capability: "text",
+		System:     sys,
+		Messages:   []providers.ChatMessage{{Role: "user", Content: user}},
+		JSONMode:   true,
+	})
+	if err != nil {
+		return nil, bad("AI 生成测试题失败：" + err.Error())
+	}
+	var parsed struct {
+		Benchmarks []string `json:"benchmarks"`
+	}
+	if err := unmarshalLooseJSON(strings.TrimSpace(asString(chatRes["text"])), &parsed); err != nil {
+		return nil, bad("AI 返回的测试题解析失败，请重试")
+	}
+	bms := dedupeNonEmptyStrings(parsed.Benchmarks)
+	if len(bms) == 0 {
+		return nil, bad("AI 未生成有效测试题，请重试")
+	}
+	if len(bms) > 6 {
+		bms = bms[:6]
+	}
+	ed.BenchmarkInputs = bms
+	if err := s.saveTopicEditor(ed); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"ok":         true,
+		"editor":     ed,
+		"benchmarks": bms,
+	}, nil
+}
+
+// POST /api/topic-editors/samples/extract-transcript (#909)
+// Unified 1-click video subtitle / spoken-script extraction for the Full-Screen Curation Workbench
+// and Inline Visual Sample Picker. Reuses Viral Vault ASR settings, native subtitle fast-paths,
+// pure-Go platform video caching, and persists transcripts onto Vault / linked Radar items.
+func (s *Server) topicEditorSampleExtractTranscript(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var req struct {
+		SourceType string `json:"sourceType"` // vault | radar | self | archive | manual
+		ID         string `json:"id"`
+		Platform   string `json:"platform"`
+		SourceURL  string `json:"sourceUrl"`
+		VideoURL   string `json:"videoUrl"`
+		VideoPath  string `json:"videoPath"`
+		Title      string `json:"title"`
+		Force      bool   `json:"force"`
+		Model      string `json:"model"`
+		Language   string `json:"language"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+
+	sourceType := strings.ToLower(strings.TrimSpace(req.SourceType))
+	id := strings.TrimSpace(req.ID)
+	platform := strings.ToLower(strings.TrimSpace(req.Platform))
+	sourceURL := strings.TrimSpace(req.SourceURL)
+	videoURL := strings.TrimSpace(req.VideoURL)
+	videoPath := strings.TrimSpace(req.VideoPath)
+	rawText := ""
+	durationSec := 0
+
+	if id == "" && sourceURL == "" && videoURL == "" && videoPath == "" {
+		return nil, bad("请提供视频条目 ID、视频链接或本地视频路径")
+	}
+
+	var vaultItem *viral.Item
+	var radarPost *viral.RadarPost
+
+	// 1. Resolve backing Viral Vault / Radar entities
+	switch sourceType {
+	case "vault":
+		if id == "" || s.DB == nil {
+			return nil, bad("缺少爆款库条目 ID")
+		}
+		doc, err := s.DB.GetDoc(viralDocKind, id)
+		if err != nil {
+			return nil, notFound("爆款库条目不存在")
+		}
+		it, ok := decodeViralItem(doc)
+		if !ok {
+			return nil, bad("爆款数据损坏")
+		}
+		vaultItem = &it
+	case "radar", "self":
+		if id != "" {
+			if radar := s.viralRadar(); radar != nil {
+				if p, err := radar.GetPost(id); err == nil && p != nil {
+					radarPost = p
+					if sid := strings.TrimSpace(p.SavedViralID); sid != "" && sid != "saved" && s.DB != nil {
+						if doc, gErr := s.DB.GetDoc(viralDocKind, sid); gErr == nil {
+							if it, ok := decodeViralItem(doc); ok {
+								vaultItem = &it
+							}
+						}
+					}
+					if vaultItem == nil && strings.TrimSpace(p.CanonicalKey) != "" {
+						for _, vit := range s.loadAllViralItems() {
+							if strings.TrimSpace(vit.CanonicalKey) == strings.TrimSpace(p.CanonicalKey) {
+								cp := vit
+								vaultItem = &cp
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+	default:
+		// archive or ad-hoc: check if an existing Viral Vault item already matches sourceURL
+		if sourceURL != "" {
+			for _, vit := range s.loadAllViralItems() {
+				if strings.TrimSpace(vit.SourceURL) == sourceURL {
+					cp := vit
+					vaultItem = &cp
+					break
+				}
+			}
+		}
+	}
+
+	// Merge metadata from resolved records
+	if radarPost != nil {
+		if platform == "" {
+			platform = strings.ToLower(strings.TrimSpace(radarPost.Platform))
+		}
+		if sourceURL == "" {
+			sourceURL = strings.TrimSpace(radarPost.SourceURL)
+		}
+		if rv := strings.TrimSpace(radarPost.VideoURL); rv != "" {
+			if filepath.IsAbs(rv) {
+				if videoPath == "" {
+					videoPath = rv
+				}
+			} else if videoURL == "" {
+				videoURL = rv
+			}
+		}
+		if rawText == "" {
+			rawText = radarPost.FullText
+		}
+		if durationSec <= 0 {
+			durationSec = radarPost.Metrics.DurationSec
+		}
+	}
+	if vaultItem != nil {
+		if platform == "" {
+			platform = strings.ToLower(strings.TrimSpace(vaultItem.Platform))
+		}
+		if sourceURL == "" {
+			sourceURL = strings.TrimSpace(vaultItem.SourceURL)
+		}
+		if videoPath == "" {
+			videoPath = strings.TrimSpace(vaultItem.VideoPath)
+		}
+		if videoURL == "" {
+			videoURL = strings.TrimSpace(vaultItem.VideoURL)
+		}
+		if rawText == "" {
+			rawText = vaultItem.RawText
+		}
+		if durationSec <= 0 {
+			durationSec = vaultItem.Metrics.DurationSec
+		}
+	}
+	if platform != "" {
+		platform = viral.NormalizePlatform(platform)
+	} else if sourceURL != "" {
+		platform = viral.InferPlatformFromURL(sourceURL)
+	}
+
+	buildResp := func(tr *viral.Transcript, sourceOverride string, cached bool, billing map[string]any, savedViralID, cachedVideoPath string) map[string]any {
+		rawStr := ""
+		cleanStr := ""
+		hookStr := ""
+		dur := durationSec
+		src := sourceOverride
+		if tr != nil {
+			rawStr = strings.TrimSpace(tr.RawText)
+			cleanStr = strings.TrimSpace(tr.CleanScript)
+			hookStr = strings.TrimSpace(tr.Hook)
+			if tr.DurationSec > 0 {
+				dur = tr.DurationSec
+			}
+			if src == "" {
+				src = strings.TrimSpace(tr.Source)
+			}
+		}
+		bestText := firstStr(cleanStr, rawStr)
+		if src == "" {
+			src = "cached"
+		}
+		out := map[string]any{
+			"ok":          true,
+			"transcript":  bestText,
+			"rawText":     rawStr,
+			"cleanScript": cleanStr,
+			"hook":        hookStr,
+			"source":      src,
+			"cached":      cached,
+			"charCount":   len([]rune(bestText)),
+			"durationSec": dur,
+		}
+		if billing != nil {
+			out["billing"] = billing
+		}
+		if savedViralID != "" {
+			out["savedViralId"] = savedViralID
+		}
+		if cachedVideoPath != "" {
+			out["videoPath"] = cachedVideoPath
+		}
+		return out
+	}
+
+	persistTranscript := func(tr *viral.Transcript, localVideoPath string) string {
+		if vaultItem != nil {
+			vaultItem.Transcript = tr
+			if localVideoPath != "" && strings.TrimSpace(vaultItem.VideoPath) == "" {
+				vaultItem.VideoPath = localVideoPath
+				vaultItem.ContentType = viral.ContentVideo
+			}
+			if vaultItem.Metrics.DurationSec <= 0 && tr.DurationSec > 0 {
+				vaultItem.Metrics.DurationSec = tr.DurationSec
+			}
+			if saved, sErr := s.saveViralItem(*vaultItem); sErr == nil {
+				*vaultItem = saved
+				if radarPost != nil && radarPost.SavedViralID == "" {
+					if radar := s.viralRadar(); radar != nil {
+						radar.MarkSavedViral(radarPost.ID, saved.ID)
+					}
+				}
+				return saved.ID
+			}
+			return vaultItem.ID
+		}
+		if radarPost != nil {
+			if localVideoPath != "" {
+				if radar := s.viralRadar(); radar != nil {
+					_, _ = radar.SetPostLocalVideoPath(radarPost.ID, localVideoPath)
+					radarPost.VideoURL = localVideoPath
+				}
+			}
+			if item, _, sErr := s.saveRadarPostToVault(r.Context(), radarPost, "", "", ""); sErr == nil {
+				item.Transcript = tr
+				if localVideoPath != "" {
+					item.VideoPath = localVideoPath
+					item.ContentType = viral.ContentVideo
+				}
+				if item.Metrics.DurationSec <= 0 && tr.DurationSec > 0 {
+					item.Metrics.DurationSec = tr.DurationSec
+				}
+				if saved, uErr := s.saveViralItem(item); uErr == nil {
+					if radar := s.viralRadar(); radar != nil {
+						radar.MarkSavedViral(radarPost.ID, saved.ID)
+					}
+					return saved.ID
+				}
+			}
+		}
+		return ""
+	}
+
+	// 2. Fast path: already has persisted transcript (unless force=true)
+	if !req.Force && vaultItem != nil && vaultItem.Transcript != nil {
+		if best := strings.TrimSpace(firstStr(vaultItem.Transcript.CleanScript, vaultItem.Transcript.RawText)); best != "" {
+			return buildResp(vaultItem.Transcript, firstStr(vaultItem.Transcript.Source, "cached"), true, nil, vaultItem.ID, vaultItem.VideoPath), nil
+		}
+	}
+
+	// 3. Fast path: native subtitle already embedded in RawText / RadarPost.FullText (free!)
+	if !req.Force {
+		if sub := extractNativeSubtitleFromRawText(rawText); sub != "" {
+			tr := &viral.Transcript{
+				Source:      "native_subtitle",
+				Model:       "native_subtitle",
+				DurationSec: durationSec,
+				RawText:     sub,
+				UpdatedAt:   time.Now().UTC().Format(time.RFC3339),
+			}
+			savedID := persistTranscript(tr, videoPath)
+			return buildResp(tr, "native_subtitle", false, map[string]any{
+				"mode":          "native_subtitle",
+				"modeLabel":     "原生字幕（免费）",
+				"chargedMicros": 0,
+				"chargedYuan":   0,
+			}, savedID, videoPath), nil
+		}
+	}
+
+	// 4. Fast path: YouTube direct native subtitle fetch (free, zero MP4 download needed)
+	if !req.Force && platform == viral.PlatformYouTube && sourceURL != "" && videoPath == "" {
+		ytCtx, ytCancel := context.WithTimeout(r.Context(), 35*time.Second)
+		rep, ytErr := viral.FetchYouTubePostDirect(ytCtx, netutil.NewClient(30*time.Second), sourceURL)
+		ytCancel()
+		if ytErr == nil && rep != nil {
+			if sub := extractNativeSubtitleFromRawText(rep.FullText); sub != "" {
+				dur := durationSec
+				if dur <= 0 && rep.Metrics.DurationSec > 0 {
+					dur = rep.Metrics.DurationSec
+				}
+				tr := &viral.Transcript{
+					Source:      "native_subtitle",
+					Model:       "youtube_subtitle",
+					DurationSec: dur,
+					RawText:     sub,
+					UpdatedAt:   time.Now().UTC().Format(time.RFC3339),
+				}
+				savedID := persistTranscript(tr, "")
+				return buildResp(tr, "native_subtitle", false, map[string]any{
+					"mode":          "native_subtitle",
+					"modeLabel":     "YouTube 原生字幕（免费）",
+					"chargedMicros": 0,
+					"chargedYuan":   0,
+				}, savedID, ""), nil
+			}
+		}
+	}
+
+	// 5. Ensure local video file (existing local path -> direct URL -> platform pure-Go cache)
+	localVideoPath, cachedDur, dlErr := s.ensureLocalVideoForSampleTranscript(r.Context(), platform, sourceURL, videoURL, videoPath, vaultItem, radarPost)
+	if cachedDur > 0 && durationSec <= 0 {
+		durationSec = cachedDur
+	}
+	if localVideoPath == "" {
+		return nil, bad(sampleMissingVideoErrorMessage(platform, dlErr))
+	}
+
+	// 6. Pure-Go audio extraction + unified ASR engine (BYOK custom / official Doubao cloud ASR)
+	audio, err := viral.PrepareAudioForASR(localVideoPath, asrAudioCacheDir(), durationSec)
+	if err != nil {
+		return nil, bad("音轨提取失败：" + err.Error())
+	}
+
+	trackID := ""
+	if vaultItem != nil {
+		trackID = vaultItem.ID
+	}
+	tr, billing, err := s.runASRForPreparedAudio(r.Context(), audio, viralTranscriptRunOpts{
+		Model:        req.Model,
+		Language:     req.Language,
+		TrackStateID: trackID,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	savedID := persistTranscript(tr, localVideoPath)
+	s.trackViralFeature("sample_transcript_extract", map[string]any{
+		"sourceType": firstStr(sourceType, "unknown"),
+		"platform":   platform,
+		"source":     tr.Source,
+	})
+	return buildResp(tr, tr.Source, false, billing, savedID, localVideoPath), nil
+}
+
+func (s *Server) ensureLocalVideoForSampleTranscript(
+	ctx context.Context,
+	platform, sourceURL, videoURL, videoPath string,
+	vaultItem *viral.Item,
+	radarPost *viral.RadarPost,
+) (string, int, string) {
+	// 1. Existing local file
+	if vp := strings.TrimSpace(videoPath); vp != "" {
+		if _, err := os.Stat(vp); err == nil {
+			return vp, 0, ""
+		}
+	}
+
+	persistLocalVideo := func(dst string) {
+		if radarPost != nil {
+			if radar := s.viralRadar(); radar != nil {
+				_, _ = radar.SetPostLocalVideoPath(radarPost.ID, dst)
+				radarPost.VideoURL = dst
+			}
+		}
+		if vaultItem != nil {
+			vaultItem.VideoPath = dst
+			vaultItem.ContentType = viral.ContentVideo
+			if saved, sErr := s.saveViralItem(*vaultItem); sErr == nil {
+				*vaultItem = saved
+			}
+		}
+	}
+
+	var dlErr string
+	// 2. Direct remote public MP4/WebM URL
+	if vu := strings.TrimSpace(videoURL); vu != "" {
+		if _, ok := isSafePublicCoverURL(vu); ok {
+			dlCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			dst, _, err := downloadRemoteVideoToViral(dlCtx, vu)
+			cancel()
+			if err == nil && dst != "" {
+				persistLocalVideo(dst)
+				return dst, 0, ""
+			}
+			if err != nil {
+				dlErr = err.Error()
+			}
+		}
+	}
+
+	// 3. Platform-specific pure-Go MP4 auto-cache (Bilibili / WeChat Channels / X)
+	su := strings.TrimSpace(sourceURL)
+	if su == "" {
+		return "", 0, dlErr
+	}
+	dir := appdir.ViralMedia()
+	switch platform {
+	case viral.PlatformBilibili:
+		dlCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		defer cancel()
+		tr := netutil.NewTransport()
+		tr.Proxy = nil
+		hc := &http.Client{Timeout: 2 * time.Minute, Transport: tr}
+		if bvid := viral.ExtractBilibiliBVID(dlCtx, hc, su); bvid != "" {
+			dst, _, err := viral.DownloadBilibiliMP4ToLocal(dlCtx, hc, bvid, 0, dir, nil)
+			if err == nil && dst != "" {
+				persistLocalVideo(dst)
+				return dst, 0, ""
+			}
+			if err != nil {
+				dlErr = err.Error()
+			}
+		}
+	case viral.PlatformWechatChannels:
+		if shareURL, shortID := viral.NormalizeWechatChannelsSphURL(su); shareURL != "" && shortID != "" {
+			dlCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			defer cancel()
+			tr := netutil.NewTransport()
+			tr.Proxy = nil
+			hc := &http.Client{Timeout: 90 * time.Second, Transport: tr}
+			dst, _, meta, err := viral.DownloadWechatChannelsMP4ToLocal(dlCtx, hc, shareURL, dir, effectiveWechatChannelsDownloadOpts(false, 2))
+			if err == nil && dst != "" {
+				persistLocalVideo(dst)
+				return dst, meta.DurationSec, ""
+			}
+			if err != nil {
+				dlErr = err.Error()
+			}
+		}
+	case viral.PlatformXArticle, "x":
+		dlCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		defer cancel()
+		hc := netutil.NewClient(2 * time.Minute)
+		dst, _, meta, err := viral.DownloadXVideoMP4ToLocal(dlCtx, hc, su, videoURL, dir, effectiveXVideoDownloadOpts(false))
+		if err == nil && dst != "" {
+			persistLocalVideo(dst)
+			return dst, meta.DurationSec, ""
+		}
+		if err != nil {
+			dlErr = err.Error()
+		}
+	}
+	return "", 0, dlErr
+}
+
+func sampleMissingVideoErrorMessage(platform, dlErr string) string {
+	suffix := ""
+	if s := strings.TrimSpace(dlErr); s != "" {
+		suffix = "（原因：" + firstNRunes(s, 80) + "）"
+	}
+	switch platform {
+	case viral.PlatformDouyin:
+		return "该抖音视频尚未缓存本地视频文件（抖音直链带防盗链时效）。请先用浏览器「手绘风采集插件」采集该视频，或在「爆款库」中将视频下载到本地后再点击「提取字幕」" + suffix
+	case viral.PlatformWechatChannels:
+		return "当前未能自动缓存该视频号视频（需公开分享链接 https://weixin.qq.com/sph/...）。请先用浏览器插件或手动下载视频到「爆款库」后再点击「提取字幕」" + suffix
+	case viral.PlatformYouTube:
+		return "当前未获取到该 YouTube 视频的原生字幕或本地视频文件。请确认网络代理已连通，或先在「爆款库」中缓存本地 MP4 后再提取字幕" + suffix
+	case viral.PlatformBilibili:
+		return "自动缓存该 B 站视频失败，请确认链接有效或先在「爆款库」中缓存本地 MP4 后再提取字幕" + suffix
+	default:
+		return "当前视频素材尚未缓存本地视频文件，无法直接转写字幕。请先通过浏览器采集插件或「爆款库」缓存本地视频后再重试" + suffix
+	}
 }
 
 // Keep unused context import check clean in case callers pass ctx helper later

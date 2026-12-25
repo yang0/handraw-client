@@ -342,7 +342,7 @@ export function renderVaultResurfaceStrip({ data, collapsed, onToggle, onOpenIte
             const thumb = it.coverUrl ? viralCoverImg(it.coverUrl) : "";
             return el("div", { class: "vr-resurface-card", onClick: () => onOpenItem?.(it) },
               thumb
-                ? el("img", { class: "vr-resurface-thumb", src: thumb, alt: "", onError: (e) => { e.currentTarget.style.display = "none"; } })
+                ? el("img", { class: "vr-resurface-thumb", src: thumb, alt: "", "data-local-fallback": "1", onError: (e) => { e.currentTarget.style.display = "none"; } })
                 : null,
               el("div", { class: "col", style: { gap: "4px", minWidth: 0, flex: "1" } },
                 el("div", { class: "vr-resurface-title" }, it.title || "未命名收藏"),

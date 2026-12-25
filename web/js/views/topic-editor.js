@@ -210,11 +210,15 @@ function fmtShortTime(iso) {
 
 function formatEditorVersionText(ed) {
   const v = Number(ed?.version || 1) || 1;
-  const rf = Number(ed?.restoredFrom || 0) || 0;
-  return rf > 0 ? `v${v} · 已恢复 v${rf}` : `v${v}`;
+  const verSet = new Set([v]);
+  for (const it of (Array.isArray(ed?.versions) ? ed.versions : [])) {
+    const vn = Number(it?.version || 0);
+    if (vn > 0) verSet.add(vn);
+  }
+  return verSet.size > 1 ? `正在使用 v${v} · 共 ${verSet.size} 版` : `v${v}`;
 }
 
-export function createTopicEditorController({ ctx, ensureModels, onQueueChanged } = {}) {
+export function createTopicEditorController({ ctx, ensureModels, onQueueChanged, onOpenDistill } = {}) {
   const state = {
     loaded: false,
     loading: false,
@@ -1407,7 +1411,10 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged 
             }
           },
         }, "✨ AI 微调规则");
-        tuneIn.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); tuneBtn.click(); } });
+        tuneIn.addEventListener("keydown", (e) => {
+          if (e.isComposing || e.keyCode === 229) return;
+          if (e.key === "Enter") { e.preventDefault(); tuneBtn.click(); }
+        });
 
         const nameIn = el("input", { class: "input", value: draft.name, onInput: () => { draft.name = nameIn.value; } });
         const nicheIn = el("input", { class: "input", value: draft.niche, onInput: () => { draft.niche = nicheIn.value; } });
@@ -1421,7 +1428,10 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged 
           antiInput.value = "";
           renderRight();
         };
-        antiInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addAnti(); } });
+        antiInput.addEventListener("keydown", (e) => {
+          if (e.isComposing || e.keyCode === 229) return;
+          if (e.key === "Enter") { e.preventDefault(); addAnti(); }
+        });
 
         const ruleInput = el("input", { class: "input", style: { flex: 1 }, placeholder: "新增一条个人硬规则（如：封面主标题不超过 12 字）…" });
         const addRule = () => {
@@ -1431,7 +1441,10 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged 
           ruleInput.value = "";
           renderRight();
         };
-        ruleInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addRule(); } });
+        ruleInput.addEventListener("keydown", (e) => {
+          if (e.isComposing || e.keyCode === 229) return;
+          if (e.key === "Enter") { e.preventDefault(); addRule(); }
+        });
 
         const saveBtn = el("button", {
           type: "button",
@@ -1576,15 +1589,15 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged 
                       if (res?.editor) {
                         updateEditorInState(res.editor);
                         state.wsRightTab = "rules";
-                        state.wsBanner = `✓ 已将规则恢复为 v${v.version} 快照（新修订号 v${res.editor.version}，原版本也已自动备份在历史记录中可随时切回）`;
-                        toast(`✓ 已恢复 v${v.version} 的规则与母题`);
+                        state.wsBanner = `✓ 已切换使用 v${res.editor.version}（共 ${Math.max(1, (res.editor.versions || []).length)} 个版本，未新增版本，随时可切回其他版本）`;
+                        toast(`✓ 已切换使用 v${res.editor.version}`);
                         render();
                       }
                     } catch (err) {
-                      toast(err?.message || "恢复历史版本失败");
+                      toast(err?.message || "切换历史版本失败");
                     }
                   },
-                }, `↩ 恢复 v${v.version} 规则`)
+                }, `启用 v${v.version}`)
               ),
               v.tasteProfile ? el("div", { style: { fontSize: "12px", color: "#4f463e" } }, `当时口味：${v.tasteProfile}`) : null,
               v.changelog ? el("div", { class: "muted", style: { fontSize: "11.5px" } }, `快照备注：${v.changelog}`) : null
@@ -2325,11 +2338,19 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged 
         el("button", {
           type: "button",
           class: "btn btn-sm" + (needUpgrade ? " te-upgrade-btn" : ""),
-          title: "进入全屏训练与规则工坊：查看/修改已录入的训练样例、调教主编规则、查看版本历史",
-          onClick: openWorkshopModal,
+          title: "前往独立「⚗️ 蒸馏工坊」调教该主编：喂正反例、对比历史版本 A/B、查看规则 Diff",
+          onClick: () => {
+            if (typeof onOpenDistill === "function") {
+              onOpenDistill(ed.id, "debug");
+            } else if (ctx?.go) {
+              ctx.go("distill", { role: "editor", id: ed.id, step: "debug" });
+            } else {
+              openWorkshopModal();
+            }
+          },
         }, needUpgrade
-          ? `🎛 训练与规则工坊（已学 ${totalSamples} 条 · 可升级）`
-          : `🎛 训练与规则工坊（已学 ${totalSamples} 条样例）`)
+          ? `⚗️ 去蒸馏工坊调教（已学 ${totalSamples} 条 · 可升级）`
+          : `⚗️ 去蒸馏工坊调教（已学 ${totalSamples} 条）`)
       )
     );
 
@@ -2552,12 +2573,16 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged 
       state.mode = "generate";
       state.modeInitialized = true;
     }
+    const wantEditorId = String(opts.editorId || "").trim();
     if (!state.loaded) {
       render();
-      await Promise.all([refreshEditorsList(), loadModels(), loadLocalPool()]);
+      await Promise.all([refreshEditorsList(wantEditorId), loadModels(), loadLocalPool()]);
     } else {
       const tasks = [];
       if (!state.models) tasks.push(loadModels());
+      if (wantEditorId && wantEditorId !== state.activeEditorId) {
+        tasks.push(refreshEditorsList(wantEditorId));
+      }
       tasks.push(loadLocalPool());
       await Promise.all(tasks);
     }
