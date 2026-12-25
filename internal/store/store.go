@@ -144,6 +144,10 @@ func Open(path string) (*DB, error) {
 		d.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
+	if _, err := d.Exec(worksOrgSchema); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("init works org schema: %w", err)
+	}
 	// Idempotent column migrations for existing databases (#118).
 	for _, ddl := range []string{
 		`ALTER TABLE runs ADD COLUMN published_inspiration_id TEXT NOT NULL DEFAULT ''`,
@@ -198,7 +202,9 @@ type Run struct {
 	PublishedInspirationID  string          `json:"publishedInspirationId"`
 	PublishedInspirationURL string          `json:"publishedInspirationUrl"`
 	Meta                    json.RawMessage `json:"meta"`
-	Images          []Image         `json:"images,omitempty"`
+	Images                  []Image         `json:"images,omitempty"`
+	CollectionIDs           []string        `json:"collectionIds,omitempty"`
+	Tags                    []string        `json:"tags,omitempty"`
 }
 
 type Image struct {
@@ -279,6 +285,69 @@ func (d *DB) UpdateImage(id string, fields map[string]any) error {
 	return d.update("images", imageFields, id, fields)
 }
 
+// RenameImagePath updates any images rows referencing oldPath (and optionally
+// oldThumb) after an in-place local file rename, returning affected run IDs (#850).
+func (d *DB) RenameImagePath(oldPath, newPath, oldThumb, newThumb string) ([]string, error) {
+	oldClean := filepath.Clean(strings.TrimSpace(oldPath))
+	newClean := filepath.Clean(strings.TrimSpace(newPath))
+	if oldClean == "" || newClean == "" {
+		return nil, nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	rows, err := d.sql.Query(`SELECT id, run_id, path, thumb FROM images WHERE lower(path) = lower(?) OR path = ?`, oldClean, oldPath)
+	if err != nil {
+		return nil, err
+	}
+	type hit struct {
+		id    string
+		runID string
+		thumb string
+	}
+	var hits []hit
+	for rows.Next() {
+		var h hit
+		var p string
+		if sErr := rows.Scan(&h.id, &h.runID, &p, &h.thumb); sErr != nil {
+			continue
+		}
+		if strings.EqualFold(filepath.Clean(p), oldClean) {
+			hits = append(hits, h)
+		}
+	}
+	_ = rows.Close()
+	if len(hits) == 0 {
+		return nil, nil
+	}
+	now := Now()
+	seenRuns := map[string]bool{}
+	var runIDs []string
+	oldThumbClean := ""
+	if strings.TrimSpace(oldThumb) != "" {
+		oldThumbClean = filepath.Clean(strings.TrimSpace(oldThumb))
+	}
+	newThumbClean := ""
+	if strings.TrimSpace(newThumb) != "" {
+		newThumbClean = filepath.Clean(strings.TrimSpace(newThumb))
+	}
+	for _, h := range hits {
+		nextThumb := h.thumb
+		if oldThumbClean != "" && newThumbClean != "" && strings.EqualFold(filepath.Clean(h.thumb), oldThumbClean) {
+			nextThumb = newThumbClean
+		} else if strings.EqualFold(filepath.Clean(h.thumb), oldClean) {
+			nextThumb = newClean
+		}
+		if _, err := d.sql.Exec(`UPDATE images SET path = ?, thumb = ?, updated_at = ? WHERE id = ?`, newClean, nextThumb, now, h.id); err != nil {
+			return runIDs, err
+		}
+		if h.runID != "" && !seenRuns[h.runID] {
+			seenRuns[h.runID] = true
+			runIDs = append(runIDs, h.runID)
+		}
+	}
+	return runIDs, nil
+}
+
 var runFields = map[string]bool{"title": true, "status": true, "error": true, "cost_cents": true, "free_count": true, "starred": true,
 	"remote_run_id": true, "published_work_id": true, "published_url": true, "published_inspiration_id": true, "published_inspiration_url": true,
 	"deleted_at": true, "meta": true, "prompt_zh": true, "prompt_en": true, "dir": true}
@@ -341,6 +410,9 @@ func (d *DB) GetRun(id string) (Run, error) {
 		return r, err
 	}
 	r.Images, err = d.Images(id)
+	if err == nil {
+		d.hydrateRunOrg(&r)
+	}
 	return r, err
 }
 
@@ -390,15 +462,23 @@ func (d *DB) GetImage(id string) (Image, error) {
 }
 
 type RunQuery struct {
-	Search    string
-	Mode      string
-	Starred   bool
-	Published string // "", "yes", "no", "1", "0"
-	GroupID   string
-	Status    string
-	HasImages bool
-	Limit     int
-	Offset    int
+	Search       string
+	Mode         string
+	Starred      bool
+	Published    string // "", "yes", "no", "1", "0"
+	GroupID      string
+	Status       string
+	HasImages    bool
+	CollectionID string // specific collection id, or "__unorganized__" (#862)
+	Tag          string // comma-separated tags (AND intersection) (#862)
+	Style        string // style code inside recipe JSON (#862)
+	Model        string // model or model_label (#862)
+	Outcome      string // "hot" | "normal" | "cold" (#862)
+	Days         int    // e.g. 1, 7, 30 (#862)
+	Month        string // YYYY-MM prefix (#862)
+	Sort         string // "newest" | "oldest" | "most_images" (#862)
+	Limit        int
+	Offset       int
 }
 
 func escapeLike(s string) string {
@@ -450,18 +530,18 @@ func (d *DB) ImagesByRunIDs(runIDs []string) (map[string][]Image, error) {
 	return res, nil
 }
 
-func (d *DB) ListRuns(q RunQuery) ([]Run, int, error) {
+func buildRunsWhere(q RunQuery) (string, []any, string) {
 	where := []string{"r.deleted_at = ''"}
 	args := []any{}
-	if q.Search != "" {
-		s := strings.TrimSpace(q.Search)
-		if len([]rune(s)) >= 3 {
-			where = append(where, "r.id IN (SELECT run_id FROM runs_fts WHERE runs_fts MATCH ?)")
-			args = append(args, `"`+strings.ReplaceAll(s, `"`, `""`)+`"`)
-		} else {
-			where = append(where, `(r.title LIKE ? ESCAPE '\' OR r.original_request LIKE ? ESCAPE '\' OR r.recipe LIKE ? ESCAPE '\')`)
-			like := "%" + escapeLike(s) + "%"
-			args = append(args, like, like, like)
+	if s := strings.TrimSpace(q.Search); s != "" {
+		tokens := strings.Fields(s)
+		if len(tokens) > 6 {
+			tokens = tokens[:6]
+		}
+		for _, tok := range tokens {
+			like := "%" + escapeLike(tok) + "%"
+			where = append(where, `(r.title LIKE ? ESCAPE '\' OR r.original_request LIKE ? ESCAPE '\' OR r.prompt_zh LIKE ? ESCAPE '\' OR r.recipe LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM images i WHERE i.run_id = r.id AND (i.theme LIKE ? ESCAPE '\' OR i.prompt LIKE ? ESCAPE '\')) OR EXISTS (SELECT 1 FROM work_tags wt WHERE wt.run_id = r.id AND wt.tag LIKE ? ESCAPE '\'))`)
+			args = append(args, like, like, like, like, like, like, like)
 		}
 	}
 	if q.Mode != "" {
@@ -487,7 +567,86 @@ func (d *DB) ListRuns(q RunQuery) ([]Run, int, error) {
 	if q.HasImages {
 		where = append(where, "EXISTS (SELECT 1 FROM images i WHERE i.run_id = r.id AND i.status = 'done' AND i.path != '')")
 	}
-	w := strings.Join(where, " AND ")
+	if cid := strings.TrimSpace(q.CollectionID); cid != "" {
+		if cid == "__unorganized__" {
+			where = append(where, "NOT EXISTS (SELECT 1 FROM work_collection_items wci WHERE wci.run_id = r.id)")
+		} else {
+			where = append(where, "EXISTS (SELECT 1 FROM work_collection_items wci WHERE wci.run_id = r.id AND wci.collection_id = ?)")
+			args = append(args, cid)
+		}
+	}
+	if rawTags := strings.TrimSpace(q.Tag); rawTags != "" {
+		for _, part := range strings.Split(rawTags, ",") {
+			nt := normalizeWorkTag(part)
+			if nt == "" {
+				continue
+			}
+			where = append(where, "EXISTS (SELECT 1 FROM work_tags wt WHERE wt.run_id = r.id AND LOWER(wt.tag) = LOWER(?))")
+			args = append(args, nt)
+		}
+	}
+	if st := strings.TrimSpace(q.Style); st != "" {
+		where = append(where, `LOWER(r.recipe) LIKE LOWER(?) ESCAPE '\'`)
+		args = append(args, `%"`+escapeLike(st)+`"%`)
+	}
+	if md := strings.TrimSpace(q.Model); md != "" {
+		where = append(where, "(r.model = ? OR r.model_label = ?)")
+		args = append(args, md, md)
+	}
+	if oc := strings.TrimSpace(q.Outcome); oc != "" {
+		where = append(where, `(r.meta LIKE ? ESCAPE '\' OR r.meta LIKE ? ESCAPE '\')`)
+		args = append(args, `%"rating":"`+escapeLike(oc)+`"%`, `%"rating": "`+escapeLike(oc)+`"%`)
+	}
+	if q.Days > 0 {
+		cutoff := time.Now().UTC().AddDate(0, 0, -q.Days).Format(time.RFC3339Nano)
+		where = append(where, "r.created_at >= ?")
+		args = append(args, cutoff)
+	}
+	if m := strings.TrimSpace(q.Month); len(m) == 7 && m[4] == '-' {
+		where = append(where, "substr(r.created_at, 1, 7) = ?")
+		args = append(args, m)
+	}
+	orderBy := "r.created_at DESC"
+	switch strings.ToLower(strings.TrimSpace(q.Sort)) {
+	case "oldest":
+		orderBy = "r.created_at ASC"
+	case "most_images":
+		orderBy = "(SELECT COUNT(*) FROM images i WHERE i.run_id = r.id AND i.status = 'done' AND i.path != '') DESC, r.created_at DESC"
+	}
+	return strings.Join(where, " AND "), args, orderBy
+}
+
+func (d *DB) ListRunIDs(q RunQuery) ([]string, int, error) {
+	w, args, orderBy := buildRunsWhere(q)
+	var total int
+	if err := d.sql.QueryRow("SELECT COUNT(*) FROM runs r WHERE "+w, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	limit := 5000
+	if q.Limit > 0 && q.Limit <= 5000 {
+		limit = q.Limit
+	}
+	rows, err := d.sql.Query("SELECT r.id FROM runs r WHERE "+w+" ORDER BY "+orderBy+" LIMIT ?", append(args, limit)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return ids, total, nil
+}
+
+func (d *DB) ListRuns(q RunQuery) ([]Run, int, error) {
+	w, args, orderBy := buildRunsWhere(q)
 	var total int
 	if err := d.sql.QueryRow("SELECT COUNT(*) FROM runs r WHERE "+w, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -496,7 +655,83 @@ func (d *DB) ListRuns(q RunQuery) ([]Run, int, error) {
 		q.Limit = 60
 	}
 	cols := "r." + strings.ReplaceAll(runCols, ", ", ", r.")
-	rows, err := d.sql.Query("SELECT "+cols+" FROM runs r WHERE "+w+" ORDER BY r.created_at DESC LIMIT ? OFFSET ?", append(args, q.Limit, q.Offset)...)
+	rows, err := d.sql.Query("SELECT "+cols+" FROM runs r WHERE "+w+" ORDER BY "+orderBy+" LIMIT ? OFFSET ?", append(args, q.Limit, q.Offset)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	var out []Run
+	var runIDs []string
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		out = append(out, r)
+		runIDs = append(runIDs, r.ID)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, 0, err
+	}
+	rows.Close()
+	if len(runIDs) > 0 {
+		byRun, err := d.ImagesByRunIDs(runIDs)
+		if err != nil {
+			return nil, 0, err
+		}
+		for i := range out {
+			if imgs := byRun[out[i].ID]; imgs != nil {
+				out[i].Images = imgs
+			} else {
+				out[i].Images = []Image{}
+			}
+		}
+		d.hydrateRunsOrg(out)
+	}
+	if out == nil {
+		out = []Run{}
+	}
+	return out, total, nil
+}
+
+// ActiveImages returns images still queued or running (to resume after restart).
+func (d *DB) ActiveImages() ([]Image, error) {
+	rows, err := d.sql.Query(`SELECT id, run_id, idx, status, path, thumb, width, height, sha256, theme, prompt, error, remote_task_id, cost_cents, created_at, updated_at, meta FROM images WHERE status IN ('queued','running') ORDER BY created_at, idx`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Image{}
+	for rows.Next() {
+		var im Image
+		var meta string
+		if err := rows.Scan(&im.ID, &im.RunID, &im.Idx, &im.Status, &im.Path, &im.Thumb, &im.Width, &im.Height, &im.SHA256, &im.Theme, &im.Prompt, &im.Error, &im.RemoteTaskID, &im.CostCents, &im.CreatedAt, &im.UpdatedAt, &meta); err != nil {
+			return nil, err
+		}
+		im.Meta = json.RawMessage(meta)
+		out = append(out, im)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) SoftDeleteRun(id string) error {
+	return d.UpdateRun(id, map[string]any{"deleted_at": Now()})
+}
+
+func (d *DB) RestoreRun(id string) error {
+	return d.UpdateRun(id, map[string]any{"deleted_at": ""})
+}
+
+func (d *DB) ListDeletedRuns(limit int) ([]Run, int, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	var total int
+	if err := d.sql.QueryRow(`SELECT COUNT(*) FROM runs WHERE deleted_at != ''`).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := d.sql.Query(`SELECT `+runCols+` FROM runs WHERE deleted_at != '' ORDER BY deleted_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -535,32 +770,273 @@ func (d *DB) ListRuns(q RunQuery) ([]Run, int, error) {
 	return out, total, nil
 }
 
-// ActiveImages returns images still queued or running (to resume after restart).
-func (d *DB) ActiveImages() ([]Image, error) {
-	rows, err := d.sql.Query(`SELECT id, run_id, idx, status, path, thumb, width, height, sha256, theme, prompt, error, remote_task_id, cost_cents, created_at, updated_at, meta FROM images WHERE status IN ('queued','running') ORDER BY created_at, idx`)
+func (d *DB) PurgeDeletedRuns(ids []string) ([]Run, error) {
+	seen := map[string]bool{}
+	var clean []string
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			clean = append(clean, id)
+		}
+	}
+	if len(clean) == 0 {
+		return []Run{}, nil
+	}
+	ph := strings.TrimRight(strings.Repeat("?,", len(clean)), ",")
+	qArgs := make([]any, len(clean))
+	for i, id := range clean {
+		qArgs[i] = id
+	}
+	rows, err := d.sql.Query(`SELECT `+runCols+` FROM runs WHERE deleted_at != '' AND id IN (`+ph+`)`, qArgs...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []Image{}
+	var doomed []Run
 	for rows.Next() {
-		var im Image
-		var meta string
-		if err := rows.Scan(&im.ID, &im.RunID, &im.Idx, &im.Status, &im.Path, &im.Thumb, &im.Width, &im.Height, &im.SHA256, &im.Theme, &im.Prompt, &im.Error, &im.RemoteTaskID, &im.CostCents, &im.CreatedAt, &im.UpdatedAt, &meta); err != nil {
+		r, err := scanRun(rows)
+		if err != nil {
+			rows.Close()
 			return nil, err
 		}
-		im.Meta = json.RawMessage(meta)
-		out = append(out, im)
+		doomed = append(doomed, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if len(doomed) == 0 {
+		return []Run{}, nil
+	}
+	return d.deleteDoomedRunsTx(doomed)
+}
+
+func (d *DB) PurgeAllDeletedRuns() ([]Run, error) {
+	rows, err := d.sql.Query(`SELECT ` + runCols + ` FROM runs WHERE deleted_at != ''`)
+	if err != nil {
+		return nil, err
+	}
+	var doomed []Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		doomed = append(doomed, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if len(doomed) == 0 {
+		return []Run{}, nil
+	}
+	return d.deleteDoomedRunsTx(doomed)
+}
+
+func (d *DB) deleteDoomedRunsTx(doomed []Run) ([]Run, error) {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	for _, r := range doomed {
+		_, _ = tx.Exec(`DELETE FROM work_collection_items WHERE run_id = ?`, r.ID)
+		_, _ = tx.Exec(`DELETE FROM work_tags WHERE run_id = ?`, r.ID)
+		_, _ = tx.Exec(`DELETE FROM runs_fts WHERE run_id = ?`, r.ID)
+		if _, err := tx.Exec(`DELETE FROM images WHERE run_id = ?`, r.ID); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`DELETE FROM runs WHERE id = ? AND deleted_at != ''`, r.ID); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return doomed, nil
+}
+
+func (d *DB) SetRunCoverImage(runID, imageID string) error {
+	runID = strings.TrimSpace(runID)
+	imageID = strings.TrimSpace(imageID)
+	if runID == "" || imageID == "" {
+		return errors.New("缺少作品或图片 ID")
+	}
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT id, status FROM images WHERE run_id = ? ORDER BY idx ASC, created_at ASC`, runID)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	found := false
+	for rows.Next() {
+		var id, status string
+		if err := rows.Scan(&id, &status); err != nil {
+			rows.Close()
+			return err
+		}
+		if id == imageID {
+			if status != "done" {
+				rows.Close()
+				return errors.New("只能将已完成的图片设为封面")
+			}
+			found = true
+		} else {
+			ids = append(ids, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if !found {
+		return ErrNotFound
+	}
+	ordered := append([]string{imageID}, ids...)
+	for i, id := range ordered {
+		if _, err := tx.Exec(`UPDATE images SET idx = ? WHERE id = ? AND run_id = ?`, i, id, runID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE runs SET updated_at = ? WHERE id = ?`, Now(), runID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (d *DB) DeleteRunImage(runID, imageID string) (Image, error) {
+	runID = strings.TrimSpace(runID)
+	imageID = strings.TrimSpace(imageID)
+	if runID == "" || imageID == "" {
+		return Image{}, errors.New("缺少作品或图片 ID")
+	}
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return Image{}, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT id, run_id, idx, status, path, thumb FROM images WHERE run_id = ? ORDER BY idx ASC, created_at ASC`, runID)
+	if err != nil {
+		return Image{}, err
+	}
+	var all []Image
+	doneCount := 0
+	targetIdx := -1
+	for rows.Next() {
+		var im Image
+		if err := rows.Scan(&im.ID, &im.RunID, &im.Idx, &im.Status, &im.Path, &im.Thumb); err != nil {
+			rows.Close()
+			return Image{}, err
+		}
+		if im.Status == "done" && strings.TrimSpace(im.Path) != "" {
+			doneCount++
+		}
+		if im.ID == imageID {
+			targetIdx = len(all)
+		}
+		all = append(all, im)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return Image{}, err
+	}
+	rows.Close()
+	if targetIdx < 0 {
+		return Image{}, ErrNotFound
+	}
+	target := all[targetIdx]
+	if target.Status == "done" && strings.TrimSpace(target.Path) != "" && doneCount <= 1 {
+		return Image{}, errors.New("这是本组最后一张图片，如需删除请直接删除整组作品")
+	}
+	if _, err := tx.Exec(`DELETE FROM images WHERE id = ? AND run_id = ?`, imageID, runID); err != nil {
+		return Image{}, err
+	}
+	idx := 0
+	for i, im := range all {
+		if i == targetIdx {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE images SET idx = ? WHERE id = ? AND run_id = ?`, idx, im.ID, runID); err != nil {
+			return Image{}, err
+		}
+		idx++
+	}
+	if _, err := tx.Exec(`UPDATE runs SET updated_at = ? WHERE id = ?`, Now(), runID); err != nil {
+		return Image{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Image{}, err
+	}
+	return target, nil
+}
+
+func (d *DB) FindLocalRunsByRemoteKeys(remoteIDs, workIDs []string) (map[string]string, error) {
+	out := map[string]string{}
+	uniq := func(in []string) []string {
+		seen := map[string]bool{}
+		var res []string
+		for _, s := range in {
+			c := strings.TrimSpace(s)
+			if c != "" && !seen[c] {
+				seen[c] = true
+				res = append(res, c)
+			}
+		}
+		return res
+	}
+	rIDs := uniq(remoteIDs)
+	wIDs := uniq(workIDs)
+	if len(rIDs) == 0 && len(wIDs) == 0 {
+		return out, nil
+	}
+	clauses := []string{}
+	args := []any{}
+	if len(rIDs) > 0 {
+		ph := strings.TrimRight(strings.Repeat("?,", len(rIDs)), ",")
+		clauses = append(clauses, "remote_run_id IN ("+ph+")")
+		for _, id := range rIDs {
+			args = append(args, id)
+		}
+	}
+	if len(wIDs) > 0 {
+		ph := strings.TrimRight(strings.Repeat("?,", len(wIDs)), ",")
+		clauses = append(clauses, "published_work_id IN ("+ph+")")
+		for _, id := range wIDs {
+			args = append(args, id)
+		}
+	}
+	q := `SELECT id, remote_run_id, published_work_id FROM runs WHERE deleted_at = '' AND (` + strings.Join(clauses, " OR ") + `) ORDER BY created_at DESC`
+	rows, err := d.sql.Query(q, args...)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, remoteID, workID string
+		if err := rows.Scan(&id, &remoteID, &workID); err != nil {
+			return out, err
+		}
+		if remoteID = strings.TrimSpace(remoteID); remoteID != "" {
+			if _, exists := out[remoteID]; !exists {
+				out[remoteID] = id
+			}
+		}
+		if workID = strings.TrimSpace(workID); workID != "" {
+			if _, exists := out[workID]; !exists {
+				out[workID] = id
+			}
+		}
 	}
 	return out, rows.Err()
-}
-
-func (d *DB) SoftDeleteRun(id string) error {
-	return d.UpdateRun(id, map[string]any{"deleted_at": Now()})
-}
-
-func (d *DB) RestoreRun(id string) error {
-	return d.UpdateRun(id, map[string]any{"deleted_at": ""})
 }
 
 // CountActiveRunsInDir returns how many non-deleted runs share the exact same
@@ -836,6 +1312,39 @@ func (d *DB) RewritePathPrefix(oldRoot, newRoot string) (PathRewriteStats, error
 		return stats, err
 	}
 	return stats, nil
+}
+
+// HasImagePath reports whether cleanPath is explicitly recorded as an existing
+// image path or thumbnail in the local images table (#860). Used as an exact
+// single-file fallback by serveLocal so historical works stay viewable even if
+// settings.json loses LegacyWorksDirs after a reset or migration.
+func (s *DB) HasImagePath(p string) bool {
+	if s == nil || s.sql == nil {
+		return false
+	}
+	clean := filepath.Clean(strings.TrimSpace(p))
+	if clean == "" || clean == "." {
+		return false
+	}
+	slash := filepath.ToSlash(clean)
+	var one int
+	if runtime.GOOS == "windows" {
+		err := s.sql.QueryRow(
+			`SELECT 1 FROM images
+			 WHERE LOWER(path) = LOWER(?) OR LOWER(path) = LOWER(?)
+			    OR LOWER(thumb) = LOWER(?) OR LOWER(thumb) = LOWER(?)
+			 LIMIT 1`,
+			clean, slash, clean, slash,
+		).Scan(&one)
+		return err == nil && one == 1
+	}
+	err := s.sql.QueryRow(
+		`SELECT 1 FROM images
+		 WHERE path = ? OR path = ? OR thumb = ? OR thumb = ?
+		 LIMIT 1`,
+		clean, slash, clean, slash,
+	).Scan(&one)
+	return err == nil && one == 1
 }
 
 // RewritePath replaces oldRoot prefix with newRoot if p equals oldRoot or is a

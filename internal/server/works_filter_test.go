@@ -2,6 +2,8 @@ package server
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/yang0/handraw-client/internal/store"
@@ -11,10 +13,21 @@ func TestWorksHasImagesFilterExcludesFailedRuns(t *testing.T) {
 	srv, _ := setupTestServer(t, "")
 	h := srv.Handler()
 
+	dir1 := t.TempDir()
+	img1 := filepath.Join(dir1, "a.webp")
+	if err := os.WriteFile(img1, []byte("fake-webp-1"), 0o644); err != nil {
+		t.Fatalf("write img1: %v", err)
+	}
+	dir4 := t.TempDir()
+	img4 := filepath.Join(dir4, "p1.webp")
+	if err := os.WriteFile(img4, []byte("fake-webp-4"), 0o644); err != nil {
+		t.Fatalf("write img4: %v", err)
+	}
+
 	// 1. Completed run with an image -> MUST be included.
 	if err := srv.DB.InsertRun(
-		&store.Run{ID: "run_done_1", Mode: "single", Title: "成功作品", Model: "site:gpt-image-2.5", Source: "site", Status: "done", Dir: t.TempDir()},
-		[]store.Image{{ID: "img_done_1", Idx: 0, Status: "done", Path: "/tmp/a.webp"}},
+		&store.Run{ID: "run_done_1", Mode: "single", Title: "成功作品", Model: "site:gpt-image-2.5", Source: "site", Status: "done", Dir: dir1},
+		[]store.Image{{ID: "img_done_1", Idx: 0, Status: "done", Path: img1}},
 	); err != nil {
 		t.Fatalf("insert done run: %v", err)
 	}
@@ -37,9 +50,9 @@ func TestWorksHasImagesFilterExcludesFailedRuns(t *testing.T) {
 
 	// 4. Partially succeeded batch (1 done + 1 failed) -> MUST be included because it has a real image.
 	if err := srv.DB.InsertRun(
-		&store.Run{ID: "run_partial_1", Mode: "series", Title: "部分成功系列", Model: "site:gpt-image-2.5", Source: "site", Status: "partial", Dir: t.TempDir()},
+		&store.Run{ID: "run_partial_1", Mode: "series", Title: "部分成功系列", Model: "site:gpt-image-2.5", Source: "site", Status: "partial", Dir: dir4},
 		[]store.Image{
-			{ID: "img_p_1", Idx: 0, Status: "done", Path: "/tmp/p1.webp"},
+			{ID: "img_p_1", Idx: 0, Status: "done", Path: img4},
 			{ID: "img_p_2", Idx: 1, Status: "failed", Error: "timeout"},
 		},
 	); err != nil {

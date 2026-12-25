@@ -34,26 +34,115 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
-func (s *Server) works(w http.ResponseWriter, r *http.Request) (any, error) {
+func parseWorksRunQuery(r *http.Request, defaultLimit int) store.RunQuery {
 	q := r.URL.Query()
-	list, total, err := s.DB.ListRuns(store.RunQuery{
-		Search:    q.Get("q"),
-		Mode:      q.Get("mode"),
-		Starred:   q.Get("starred") == "1",
-		Published: q.Get("published"),
-		GroupID:   q.Get("groupId"),
-		Status:    q.Get("status"),
-		HasImages: q.Get("hasImages") == "1",
-		Limit:     qint(r, "limit", 48),
-		Offset:    qint(r, "offset", 0),
-	})
+	return store.RunQuery{
+		Search:       q.Get("q"),
+		Mode:         q.Get("mode"),
+		Starred:      q.Get("starred") == "1",
+		Published:    q.Get("published"),
+		GroupID:      q.Get("groupId"),
+		Status:       q.Get("status"),
+		HasImages:    q.Get("hasImages") == "1",
+		CollectionID: q.Get("collectionId"),
+		Tag:          q.Get("tag"),
+		Style:        q.Get("style"),
+		Model:        q.Get("model"),
+		Outcome:      q.Get("outcome"),
+		Days:         qint(r, "days", 0),
+		Month:        q.Get("month"),
+		Sort:         q.Get("sort"),
+		Limit:        qint(r, "limit", defaultLimit),
+		Offset:       qint(r, "offset", 0),
+	}
+}
+
+func (s *Server) works(w http.ResponseWriter, r *http.Request) (any, error) {
+	q := parseWorksRunQuery(r, 48)
+	missingMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("missing")))
+	if q.HasImages && missingMode != "include" {
+		snap := s.getWorksFileHealth()
+		if missingMode == "only" || len(snap.MissingIDs) > 0 {
+			all, err := listAllMatchingRuns(s.DB, q)
+			if err != nil {
+				return nil, err
+			}
+			filtered := make([]store.Run, 0, len(all))
+			for i := range all {
+				isMiss := snap.MissingIDs[all[i].ID]
+				if missingMode == "only" {
+					if !isMiss {
+						continue
+					}
+				} else if isMiss {
+					continue
+				}
+				normalizeRunDisplayTitle(&all[i])
+				if missingMode != "only" {
+					prioritizeExistingRunImages(&all[i])
+				}
+				filtered = append(filtered, all[i])
+			}
+			total := len(filtered)
+			start := q.Offset
+			if start < 0 {
+				start = 0
+			}
+			if start > total {
+				start = total
+			}
+			end := total
+			if q.Limit > 0 && start+q.Limit < end {
+				end = start + q.Limit
+			}
+			page := filtered[start:end]
+			if page == nil {
+				page = []store.Run{}
+			}
+			return map[string]any{"items": page, "total": total}, nil
+		}
+	}
+	list, total, err := s.DB.ListRuns(q)
 	if err != nil {
 		return nil, err
 	}
 	for i := range list {
 		normalizeRunDisplayTitle(&list[i])
+		if q.HasImages && missingMode != "include" {
+			prioritizeExistingRunImages(&list[i])
+		}
 	}
 	return map[string]any{"items": list, "total": total}, nil
+}
+
+func (s *Server) worksIDs(w http.ResponseWriter, r *http.Request) (any, error) {
+	q := parseWorksRunQuery(r, 5000)
+	missingMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("missing")))
+	ids, total, err := s.DB.ListRunIDs(q)
+	if err != nil {
+		return nil, err
+	}
+	if q.HasImages && missingMode != "include" {
+		snap := s.getWorksFileHealth()
+		if missingMode == "only" || len(snap.MissingIDs) > 0 {
+			out := make([]string, 0, len(ids))
+			for _, id := range ids {
+				isMiss := snap.MissingIDs[id]
+				if missingMode == "only" {
+					if isMiss {
+						out = append(out, id)
+					}
+				} else if !isMiss {
+					out = append(out, id)
+				}
+			}
+			return map[string]any{"ids": out, "total": len(out)}, nil
+		}
+	}
+	if ids == nil {
+		ids = []string{}
+	}
+	return map[string]any{"ids": ids, "total": total}, nil
 }
 
 func (s *Server) work(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -87,7 +176,26 @@ func (s *Server) work(w http.ResponseWriter, r *http.Request) (any, error) {
 	for i := range versions {
 		normalizeRunDisplayTitle(&versions[i])
 	}
-	s.reconcileSitePublishedWork(r.Context(), &run)
+	// Run remote site-publish reconciliation asynchronously when ?fast=1 (#875) so
+	// flipping works in the UI returns in milliseconds without blocking on network RTT.
+	// Bare GET /api/works/{id} and POST /publish keep synchronous reconciliation for
+	// strict publish-dedup compatibility.
+	if r.URL.Query().Get("fast") == "1" {
+		if run.PublishedWorkID == "" && run.Source == "site" && s.Site != nil && s.Site.LoggedIn() {
+			inflightKey := "reconcile_inflight:" + run.ID
+			if _, busy := s.getMarketCache(inflightKey, 15*time.Second); !busy {
+				s.setMarketCache(inflightKey, json.RawMessage("true"))
+				runCopy := run
+				go func() {
+					bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					s.reconcileSitePublishedWork(bgCtx, &runCopy)
+				}()
+			}
+		}
+	} else {
+		s.reconcileSitePublishedWork(r.Context(), &run)
+	}
 	resolved := s.resolveRunRecipe(run, versions)
 	isDirect := isDirectPromptRun(run, resolved)
 	return map[string]any{"run": run, "versions": versions, "resolvedRecipe": resolved, "isDirectPrompt": isDirect}, nil
@@ -200,6 +308,7 @@ func (s *Server) workPatch(w http.ResponseWriter, r *http.Request) (any, error) 
 		Title   *string         `json:"title"`
 		Starred *bool           `json:"starred"`
 		Meta    json.RawMessage `json:"meta"`
+		Outcome *WorkOutcome    `json:"outcome"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -211,7 +320,52 @@ func (s *Server) workPatch(w http.ResponseWriter, r *http.Request) (any, error) 
 	if body.Starred != nil {
 		fields["starred"] = *body.Starred
 	}
-	if len(body.Meta) > 0 {
+	if body.Outcome != nil {
+		rating := strings.ToLower(strings.TrimSpace(body.Outcome.Rating))
+		if rating != "" && rating != "hot" && rating != "normal" && rating != "cold" {
+			return nil, bad("实战表现标记仅支持 hot / normal / cold")
+		}
+		run, err := s.DB.GetRun(id)
+		if err != nil {
+			return nil, err
+		}
+		metaMap := map[string]any{}
+		if len(run.Meta) > 0 {
+			_ = json.Unmarshal(run.Meta, &metaMap)
+		}
+		if len(body.Meta) > 0 {
+			var extra map[string]any
+			if json.Unmarshal(body.Meta, &extra) == nil {
+				for k, v := range extra {
+					metaMap[k] = v
+				}
+			}
+		}
+		if rating == "" {
+			delete(metaMap, "outcome")
+		} else {
+			oc := *body.Outcome
+			oc.Rating = rating
+			oc.Platform = strings.TrimSpace(oc.Platform)
+			oc.Note = strings.TrimSpace(oc.Note)
+			oc.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			if oc.TopicEditorID == "" {
+				if tm, ok := metaMap["topicMeta"].(map[string]any); ok {
+					oc.TopicEditorID = strings.TrimSpace(asString(tm["editorId"]))
+					if oc.PatternName == "" {
+						oc.PatternName = strings.TrimSpace(asString(tm["patternName"]))
+					}
+				}
+			}
+			metaMap["outcome"] = oc
+			if oc.TopicEditorID != "" {
+				s.bumpTopicEditorFeedback(oc.TopicEditorID)
+			}
+		}
+		if merged, mErr := json.Marshal(metaMap); mErr == nil {
+			fields["meta"] = json.RawMessage(merged)
+		}
+	} else if len(body.Meta) > 0 {
 		fields["meta"] = body.Meta
 	}
 	if err := s.DB.UpdateRun(id, fields); err != nil {
@@ -413,6 +567,136 @@ func (s *Server) workOpenTrash(w http.ResponseWriter, r *http.Request) (any, err
 		return nil, err
 	}
 	return map[string]any{"ok": true, "path": trashRoot, "opened": true}, nil
+}
+
+func resolveTrashPreviewPath(trashDir, origPath string, prefixes ...string) string {
+	orig := strings.TrimSpace(origPath)
+	if orig == "" {
+		return ""
+	}
+	if _, err := os.Stat(orig); err == nil {
+		return orig
+	}
+	base := filepath.Base(orig)
+	for _, pfx := range prefixes {
+		cand := filepath.Join(trashDir, pfx+base)
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
+	}
+	return orig
+}
+
+func (s *Server) worksTrashList(w http.ResponseWriter, r *http.Request) (any, error) {
+	runs, total, err := s.DB.ListDeletedRuns(qint(r, "limit", 200))
+	if err != nil {
+		return nil, err
+	}
+	trashRoot := filepath.Join(filepath.Clean(settings.Get().WorksDir), ".trash")
+	for i := range runs {
+		normalizeRunDisplayTitle(&runs[i])
+		runTrashDir := filepath.Join(trashRoot, runs[i].ID)
+		// Rewrite preview paths ONLY on the response DTO so DB keeps original paths for restore.
+		for j := range runs[i].Images {
+			im := &runs[i].Images[j]
+			if im.Path != "" {
+				im.Path = resolveTrashPreviewPath(runTrashDir, im.Path, "")
+			}
+			if im.Thumb != "" {
+				im.Thumb = resolveTrashPreviewPath(runTrashDir, im.Thumb, "t_", "")
+			}
+		}
+	}
+	return map[string]any{"items": runs, "total": total}, nil
+}
+
+func (s *Server) worksTrashPurge(w http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		IDs []string `json:"ids"`
+		All bool     `json:"all"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	var doomed []store.Run
+	var err error
+	if body.All {
+		doomed, err = s.DB.PurgeAllDeletedRuns()
+	} else {
+		if len(body.IDs) == 0 {
+			return nil, bad("请先选择要永久删除的作品")
+		}
+		doomed, err = s.DB.PurgeDeletedRuns(body.IDs)
+	}
+	if err != nil {
+		return nil, err
+	}
+	trashRoot := filepath.Join(filepath.Clean(settings.Get().WorksDir), ".trash")
+	for _, run := range doomed {
+		if run.ID == "" || strings.Contains(run.ID, "..") || strings.ContainsAny(run.ID, `/\`) {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(trashRoot, run.ID))
+	}
+	s.Emit("work_updated", map[string]any{"trashPurged": len(doomed)})
+	return map[string]any{"ok": true, "purged": len(doomed)}, nil
+}
+
+func (s *Server) workImageSetCover(w http.ResponseWriter, r *http.Request) (any, error) {
+	runID := strings.TrimSpace(r.PathValue("id"))
+	imageID := strings.TrimSpace(r.PathValue("imageId"))
+	if err := s.DB.SetRunCoverImage(runID, imageID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+		return nil, bad(err.Error())
+	}
+	_ = jobs.WriteRunJSON(s.DB, runID)
+	run, err := s.DB.GetRun(runID)
+	if err != nil {
+		return nil, err
+	}
+	normalizeRunDisplayTitle(&run)
+	s.Emit("work_updated", map[string]any{"runId": runID, "coverImageId": imageID})
+	return map[string]any{"ok": true, "run": run}, nil
+}
+
+func (s *Server) workImageDelete(w http.ResponseWriter, r *http.Request) (any, error) {
+	runID := strings.TrimSpace(r.PathValue("id"))
+	imageID := strings.TrimSpace(r.PathValue("imageId"))
+	deleted, err := s.DB.DeleteRunImage(runID, imageID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+		return nil, bad(err.Error())
+	}
+	trashDir := filepath.Join(filepath.Clean(settings.Get().WorksDir), ".trash", runID)
+	moveOne := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if _, stErr := os.Stat(p); stErr != nil {
+			return
+		}
+		_ = os.MkdirAll(trashDir, 0o755)
+		dst := filepath.Join(trashDir, filepath.Base(p))
+		if _, stErr := os.Stat(dst); stErr == nil {
+			dst = filepath.Join(trashDir, imageID+"_"+filepath.Base(p))
+		}
+		_ = os.Rename(p, dst)
+	}
+	moveOne(deleted.Path)
+	moveOne(deleted.Thumb)
+	_ = jobs.WriteRunJSON(s.DB, runID)
+	run, err := s.DB.GetRun(runID)
+	if err != nil {
+		return nil, err
+	}
+	normalizeRunDisplayTitle(&run)
+	s.Emit("work_updated", map[string]any{"runId": runID, "deletedImageId": imageID})
+	return map[string]any{"ok": true, "run": run}, nil
 }
 
 type workPublishOptions struct {

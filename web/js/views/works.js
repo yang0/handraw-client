@@ -1,11 +1,57 @@
-import { api, bindIntentPrefetch, bindLocalImgFallback, bindRemoteImgRetry, canSoftRefreshView, clear, closeModal, copyText, el, getCachedApi, inkFeedback, localImg, localRawImg, onEvent, openURL, prefetchApi, pulseAnchor, remoteThumb, showModal, toast, toWebp } from "../api.js";
+import { api, bindIntentPrefetch, bindLocalImgFallback, bindNativeMediaDrag, bindRemoteImgRetry, canSoftRefreshView, clear, closeModal, confirmModal, copyText, el, getCachedApi, inkFeedback, localImg, localRawImg, onEvent, openURL, prefetchApi, pulseAnchor, remoteThumb, showModal, toast, toWebp } from "../api.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { isLoggedIn } from "../auth-gate.js";
-import { categoryDefaultPrice, createAutoShareTargetRibbon, createSectionAutoShareToggle, getAutoShareSnapshot } from "../autoshare.js";
+import { categoryDefaultPrice, createAutoShareTargetRibbon, getAutoShareSnapshot } from "../autoshare.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import { drawPosts, openPostEditor } from "./posts.js";
 import { openSaveToAssetKitModal } from "./asset-kits.js";
+import { openWorksCompareModal } from "./works-compare.js";
+import { cleanWorkTitleForStack, groupRunsIntoStacks, openStackViewerModal } from "./works-stack.js";
+import { applyThumbAspectRatio, createVirtualWorksController } from "./works-virtual.js";
+import { renderMissingWorksWorkbench } from "./works-missing.js";
+import {
+  ORG_COLORS,
+  ORG_DRAG_MIME,
+  dateGroupBucketKey,
+  formatDateGroupHeading,
+  openAIOrganizeModal,
+  openBatchTagModal,
+  openCollectionEditorModal,
+  openPickCollectionModal,
+  openTrashModal,
+  parseTagInput,
+  renderOrgSidebar,
+} from "./works-org.js";
+
+function readOrgCollapsed() {
+  try { return localStorage.getItem("handraw_works_org_collapsed") === "1"; } catch { return false; }
+}
+
+function readWorksViewMode() {
+  try {
+    const v = localStorage.getItem("handraw_works_view_mode");
+    if (v === "stacks" || v === "runs" || v === "flat") return v;
+  } catch {}
+  return "stacks";
+}
+
+function shortModelLabel(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const afterColon = s.includes(":") ? s.split(":").slice(1).join(":") : s;
+  const parts = afterColon.split("/");
+  return parts[parts.length - 1] || afterColon;
+}
+
+function formatSiteHistoryTime(iso) {
+  const s = String(iso || "").trim();
+  if (!s) return "";
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return s.slice(0, 16).replace("T", " ");
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 const state = {
   tab: "local", // local | posts | history | collections
@@ -13,9 +59,84 @@ const state = {
   mode: "",
   starred: false,
   published: "",
+  collectionId: "", // "" | "__unorganized__" | col_xxx (#862)
+  tags: [],
+  style: "",
+  model: "",
+  outcome: "",
+  days: 0,
+  month: "",
+  sort: "newest", // newest | oldest | most_images
+  viewMode: readWorksViewMode(), // stacks | runs | flat (#872)
+  groupByDate: true,
+  filtersExpanded: false,
+  sidebarCollapsed: readOrgCollapsed(),
   collectionBucket: "all",
+  missingOnly: false,
   imgRev: 0,
+  savedScrollTop: 0,
+  savedFilterKey: "",
+  savedLoadedTarget: 0,
 };
+
+const runDetailCache = new Map(); // runId -> detail payload (LRU max 50, #875)
+const runDetailInFlight = new Map(); // runId -> Promise
+const preloadedHeroUrls = new Set(); // decoded 1440px URLs
+let cachedOrgFacets = null;
+
+function cacheRunDetail(runId, detail) {
+  if (!runId || !detail) return;
+  if (runDetailCache.has(runId)) runDetailCache.delete(runId);
+  runDetailCache.set(runId, detail);
+  if (runDetailCache.size > 50) {
+    const oldest = runDetailCache.keys().next().value;
+    runDetailCache.delete(oldest);
+  }
+}
+
+function invalidateRunDetailCache(runId = "") {
+  if (runId) runDetailCache.delete(runId);
+  else runDetailCache.clear();
+}
+
+function fetchRunDetailCached(runId) {
+  if (runDetailCache.has(runId)) return Promise.resolve(runDetailCache.get(runId));
+  if (runDetailInFlight.has(runId)) return runDetailInFlight.get(runId);
+  const p = api("GET", `/api/works/${encodeURIComponent(runId)}?fast=1`)
+    .then((d) => { cacheRunDetail(runId, d); return d; })
+    .finally(() => { runDetailInFlight.delete(runId); });
+  runDetailInFlight.set(runId, p);
+  return p;
+}
+
+function preloadHeroImage(path, rev = state.imgRev) {
+  if (!path) return;
+  const url = versionedLocalImg(path, rev, 1440);
+  if (!url || preloadedHeroUrls.has(url)) return;
+  const img = new Image();
+  img.decoding = "async";
+  img.onload = () => { preloadedHeroUrls.add(url); };
+  img.src = url;
+}
+
+function prefetchNeighborRuns(navCtx, centerIdx) {
+  if (!navCtx || !Array.isArray(navCtx.runIds) || navCtx.runIds.length <= 1) return;
+  const n = navCtx.runIds.length;
+  [1, -1, 2].forEach((off) => {
+    const idx = ((centerIdx + off) % n + n) % n;
+    if (idx === centerIdx) return;
+    const id = navCtx.runIds[idx];
+    const rObj = Array.isArray(navCtx.runs) ? navCtx.runs[idx] : null;
+    const im0 = (rObj?.images || []).find((i) => i.status === "done" && i.path);
+    if (im0?.path) preloadHeroImage(im0.path, state.imgRev);
+    if (id && !runDetailCache.has(id) && !runDetailInFlight.has(id)) {
+      void fetchRunDetailCached(id).then((d) => {
+        const firstIm = (d?.run?.images || []).find((i) => i.status === "done" && i.path);
+        if (firstIm?.path) preloadHeroImage(firstIm.path, state.imgRev);
+      }).catch(() => {});
+    }
+  });
+}
 
 function versionedLocalImg(path, rev = state.imgRev, width = 960) {
   const base = localImg(path, width);
@@ -24,7 +145,12 @@ function versionedLocalImg(path, rev = state.imgRev, width = 960) {
 }
 
 export async function renderWorks(root, ctx, params = {}) {
+  if (typeof root._onUnmount === "function") {
+    try { root._onUnmount(); } catch {}
+    root._onUnmount = null;
+  }
   if (params.tab) state.tab = params.tab;
+  if (params.bucket) state.collectionBucket = params.bucket;
   clear(root);
   if (params.openPost) {
     state.tab = "posts";
@@ -45,7 +171,7 @@ export async function renderWorks(root, ctx, params = {}) {
     }, label);
     bindIntentPrefetch(btn, () => {
       if (k === "local") {
-        void prefetchApi("/api/works?q=&mode=&starred=&published=&hasImages=1&limit=60");
+        void prefetchApi("/api/works?q=&mode=&starred=&published=&hasImages=1&limit=48");
       } else if (k === "history" && isLoggedIn()) {
         void prefetchApi("/api/site/history");
       } else if (k === "collections" && isLoggedIn()) {
@@ -58,14 +184,10 @@ export async function renderWorks(root, ctx, params = {}) {
   const sizeSwitcher = createCardSizeSwitcher({
     storageKey: "handraw_works_size",
     host: root,
+    onChange: () => {
+      root._onCardSizeChange?.();
+    },
   });
-
-  const autoShareToggle = state.tab === "local"
-    ? createSectionAutoShareToggle({
-        kind: "work",
-        label: "自动发布",
-      })
-    : null;
 
   root.appendChild(el("div", { class: "page-head" },
     el("div", { class: "row" },
@@ -73,18 +195,9 @@ export async function renderWorks(root, ctx, params = {}) {
       tabBar
     ),
     el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", alignItems: "center" } },
-      autoShareToggle ? autoShareToggle.el : null,
       el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("create") }, "+ 新建创作"),
       sizeSwitcher.el
     )
-  ));
-  root.appendChild(el("div", { class: "asset-role-hint" },
-    el("span", null, "📁 自动归档本机每次生成的原片与配方历史 · 想跨平台采集外部参考图或拆解社区配方？"),
-    el("button", {
-      type: "button",
-      class: "btn-link asset-role-jump",
-      onClick: () => ctx.go("inspirations"),
-    }, "前往灵感库 →")
   ));
 
   const stage = el("div");
@@ -103,281 +216,2268 @@ export async function renderWorks(root, ctx, params = {}) {
 }
 
 async function drawLocal(stage, ctx, root) {
-  const searchIn = el("input", { class: "input", type: "search", value: state.q, placeholder: "搜标题、主题、提示词…", style: { maxWidth: "240px" } });
-  const modeSel = el("select", { class: "select select-sm" },
-    el("option", { value: "" }, "全部类型"),
-    ...[["quick", "快门"], ["single", "单图"], ["series", "系列"], ["article", "文章配图"], ["canvas", "画布"]].map(([v, l]) => el("option", { value: v, selected: state.mode === v }, l))
-  );
-  const pubSel = el("select", { class: "select select-sm" },
-    el("option", { value: "" }, "发布状态"),
-    el("option", { value: "1", selected: state.published === "1" }, "已发布到网站"),
-    el("option", { value: "0", selected: state.published === "0" }, "仅保存在本地")
-  );
-  const starBtn = el("button", {
-    type: "button",
-    class: "pill-btn" + (state.starred ? " pill-accent" : ""),
-    onClick: () => { state.starred = !state.starred; loadGrid(); starBtn.className = "pill-btn" + (state.starred ? " pill-accent" : ""); },
-  }, "★ 只看星标");
-
-  let selectMode = false;
+  let facets = { smart: {}, collections: [], tags: [], styles: [], models: [], months: [], modes: [] };
   const selectedIds = new Set();
+  let selectMode = false;
+  let allMatchingSelected = false;
+  let lastSelectedId = "";
+  let hoveredRunId = "";
   let currentItems = [];
+  let liveNavRunIds = [];
+  let totalWorks = 0;
+  let loadedOffset = 0;
+  let loadingMore = false;
+  let loadFailed = false;
+  let loadSeq = 0;
+  const PAGE_SIZE = 48;
+  const CHUNK_SIZE_NO_DATE = 36;
+  const MAX_SECTION_ITEMS = 60;
+  const scrollEl = root.closest(".main") || document.querySelector(".main") || null;
 
-  const selectAllBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm",
-    hidden: true,
-    onClick: () => {
-      if (selectedIds.size === currentItems.length && currentItems.length > 0) {
-        selectedIds.clear();
-      } else {
-        currentItems.forEach((r) => selectedIds.add(r.id));
-      }
-      renderCards();
-      syncBulkBar();
-    },
-  }, "全选当前页");
-
-  const bulkDelBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm btn-danger",
-    hidden: true,
-    onClick: () => {
-      const ids = Array.from(selectedIds);
-      if (!ids.length) return;
-      showModal("批量删除本地作品", el("p", null, `确定将选中的 ${ids.length} 条生图历史移至 .trash 回收站？`), [
-        el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
-        el("button", {
-          type: "button",
-          class: "btn btn-primary",
-          onClick: async () => {
-            closeModal();
-            try {
-              const deletedIds = [...ids];
-              const r = await api("POST", "/api/works/batch-delete", { ids: deletedIds });
-              selectedIds.clear();
-              selectMode = false;
-              syncBulkBar();
-              toast(`已将 ${r.deleted ?? deletedIds.length} 条记录移至 .trash 回收站`, {
-                duration: 5500,
-                actionLabel: "撤销恢复",
-                onAction: async () => {
-                  try {
-                    await api("POST", "/api/works/restore", { ids: deletedIds });
-                    toast(`✓ 已恢复 ${deletedIds.length} 条作品记录`);
-                    await loadGrid();
-                  } catch (re) {
-                    toast(re?.message || "恢复失败");
-                  }
-                },
-              });
-              await loadGrid();
-            } catch (e) { toast(e.message || "删除失败"); }
-          },
-        }, `确认删除 (${ids.length})`),
-      ]);
-    },
-  }, "🗑 批量删除");
-
-  const batchToggleBtn = el("button", {
-    type: "button",
-    class: "pill-btn",
-    onClick: () => {
-      selectMode = !selectMode;
-      if (!selectMode) selectedIds.clear();
-      syncBulkBar();
-      renderCards();
-    },
-  }, "☑ 批量删除");
-
-  function syncBulkBar() {
-    batchToggleBtn.className = "pill-btn" + (selectMode ? " pill-accent" : "");
-    batchToggleBtn.textContent = selectMode ? "完成管理" : "☑ 批量删除";
-    selectAllBtn.hidden = !selectMode || !currentItems.length;
-    selectAllBtn.textContent = selectedIds.size === currentItems.length && currentItems.length > 0 ? "取消全选" : "全选当前页";
-    bulkDelBtn.hidden = !selectMode;
-    bulkDelBtn.disabled = selectedIds.size === 0;
-    bulkDelBtn.textContent = selectedIds.size ? `🗑 删除选中 (${selectedIds.size})` : "🗑 删除选中";
+  function currentFilterKey() {
+    return JSON.stringify([
+      state.q, state.mode, state.starred, state.published,
+      state.collectionId, state.tags, state.style, state.model,
+      state.outcome, state.days, state.month, state.sort,
+      state.viewMode, state.groupByDate,
+    ]);
   }
 
-  let timer = null;
-  searchIn.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { state.q = searchIn.value; loadGrid(); }, 180); });
-  modeSel.addEventListener("change", () => { state.mode = modeSel.value; loadGrid(); });
-  pubSel.addEventListener("change", () => { state.published = pubSel.value; loadGrid(); });
-
-  const openTrashBtn = el("button", {
-    type: "button",
-    class: "pill-btn",
-    title: "在系统文件管理器中打开本地 .trash 回收站文件夹",
-    onClick: async () => {
-      try {
-        const res = await api("POST", "/api/works/open-trash", {});
-        if (res?.opened === false && res?.path) {
-          toast(`回收站目录：${res.path}`);
-        } else {
-          pulseAnchor();
-        }
-      } catch (e) {
-        toast(e?.message || "打开回收站目录失败");
-      }
-    },
-  }, "🗂 回收站");
-
-  const filterBar = el("div", { class: "row", style: { marginBottom: "14px", flexWrap: "wrap", gap: "8px" } },
-    searchIn, modeSel, pubSel, starBtn, batchToggleBtn, openTrashBtn, selectAllBtn, bulkDelBtn
-  );
-  const autoPubBannerHost = el("div");
-  const grid = masonry();
-  stage.appendChild(filterBar);
-  stage.appendChild(autoPubBannerHost);
-  stage.appendChild(grid);
-
-  function renderCards() {
-    clear(grid);
-    if (!currentItems.length) {
-      grid.appendChild(el("div", { class: "card muted", style: { gridColumn: "1 / -1" } }, "当前筛选下暂无本地作品。所有生成的图片默认均保存于本地目录。"));
-      return;
-    }
-    currentItems.forEach((run) => {
-      const doneImgs = (run.images || []).filter((i) => i.status === "done" && i.path);
-      const im = doneImgs[0];
-      const src = versionedLocalImg(im.thumb || im.path, state.imgRev, 480);
-      const fallbackSrc = im.thumb && im.path && im.thumb !== im.path ? versionedLocalImg(im.path, state.imgRev, 480) : "";
-      let runMeta = {};
-      try { runMeta = typeof run.meta === "string" ? JSON.parse(run.meta) : (run.meta || {}); } catch {}
-      const isDirectCard = Boolean(runMeta.directPrompt);
-      const isSelected = selectedIds.has(run.id);
-
-      let armed = false;
-      let armTimer = null;
-      const quickDelBtn = el("button", {
-        type: "button",
-        class: "work-card-del",
-        title: "删除此生图记录（移入回收站）",
-        "aria-label": `删除 ${run.title || "未命名作品"}`,
-        onClick: async (e) => {
-          e.stopPropagation();
-          if (!armed) {
-            armed = true;
-            quickDelBtn.textContent = "确认删除?";
-            quickDelBtn.classList.add("is-armed");
-            clearTimeout(armTimer);
-            armTimer = setTimeout(() => {
-              armed = false;
-              quickDelBtn.textContent = "🗑";
-              quickDelBtn.classList.remove("is-armed");
-            }, 3200);
-            return;
-          }
-          clearTimeout(armTimer);
-          try {
-            const deletedId = run.id;
-            await api("DELETE", `/api/works/${encodeURIComponent(deletedId)}`);
-            selectedIds.delete(deletedId);
-            toast("已移至 .trash 回收站", {
-              duration: 5500,
-              actionLabel: "撤销恢复",
-              onAction: async () => {
-                try {
-                  await api("POST", "/api/works/restore", { ids: [deletedId] });
-                  toast("✓ 已从回收站恢复作品");
-                  await loadGrid();
-                } catch (re) {
-                  toast(re?.message || "恢复失败");
-                }
-              },
-            });
-            await loadGrid();
-          } catch (err) { toast(err.message || "删除失败"); }
-        },
-      }, "🗑");
-
-      const selectCheck = selectMode
-        ? el("span", { class: "work-card-check" + (isSelected ? " is-checked" : "") }, isSelected ? "✓" : "")
-        : null;
-
-      grid.appendChild(el("div", {
-        class: "style-card work-local-card" + (selectMode ? " is-select-mode" : "") + (isSelected ? " is-selected" : ""),
-        onClick: () => {
-          if (selectMode) {
-            if (selectedIds.has(run.id)) selectedIds.delete(run.id);
-            else selectedIds.add(run.id);
-            renderCards();
-            syncBulkBar();
-            return;
-          }
-          openRunDetail(run.id, ctx, loadGrid);
-        },
-      },
-        selectCheck,
-        !selectMode ? quickDelBtn : null,
-        bindLocalImgFallback(
-          el("img", { class: "style-thumb", src, alt: run.title || "", loading: "lazy" }),
-          { fallbackSrc }
-        ),
-        el("div", { class: "style-body" },
-          el("div", { class: "row", style: { justifyContent: "space-between" } },
-            isDirectCard
-              ? el("span", { class: "badge badge-direct" }, "⚡ 直出")
-              : el("span", { class: "badge" }, run.mode || "single"),
-            run.publishedWorkId ? el("span", { class: "badge badge-ok" }, "已发布") : el("span", { class: "muted" }, "仅本地")
-          ),
-          el("div", { class: "style-name" }, (run.starred ? "★ " : "") + (run.title || "未命名作品")),
-          el("div", { class: "muted" }, `${run.modelLabel || run.model} · ${doneImgs.length} 张`)
-        )
-      ));
-    });
+  function resetScrollToTop() {
+    state.savedScrollTop = 0;
+    state.savedLoadedTarget = 0;
+    if (scrollEl) scrollEl.scrollTop = 0;
   }
 
-  async function loadGrid() {
-    const qs = new URLSearchParams({
+  function hasActiveSearchOrFilter() {
+    return Boolean(
+      String(state.q || "").trim() ||
+      state.mode ||
+      state.starred ||
+      state.published ||
+      state.collectionId ||
+      (state.tags && state.tags.length > 0) ||
+      state.style ||
+      state.model ||
+      state.outcome ||
+      state.days > 0 ||
+      state.month
+    );
+  }
+
+  function buildFilterQueryParams(extra = {}) {
+    return new URLSearchParams({
       q: state.q,
       mode: state.mode,
       starred: state.starred ? "1" : "",
       published: state.published,
+      collectionId: state.collectionId,
+      tag: (state.tags || []).join(","),
+      style: state.style,
+      model: state.model,
+      outcome: state.outcome,
+      days: state.days > 0 ? String(state.days) : "",
+      month: state.month,
+      sort: state.sort || "newest",
       hasImages: "1",
-      limit: "60",
+      ...extra,
     });
-    const res = await api("GET", `/api/works?${qs.toString()}`).catch(() => ({ items: [] }));
-    currentItems = (res.items || []).filter((run) => (run.images || []).some((i) => i.status === "done" && i.path));
-    const visibleIds = new Set(currentItems.map((r) => r.id));
-    Array.from(selectedIds).forEach((id) => { if (!visibleIds.has(id)) selectedIds.delete(id); });
-    syncBulkBar();
-    clear(autoPubBannerHost);
+  }
+
+  function resetSelection({ exitMode = false } = {}) {
+    selectedIds.clear();
+    allMatchingSelected = false;
+    lastSelectedId = "";
+    if (exitMode) selectMode = false;
+  }
+
+  async function fetchAllMatchingIDs() {
+    const qs = buildFilterQueryParams({ limit: "5000" });
+    const res = await api("GET", `/api/works/ids?${qs.toString()}`);
+    return Array.isArray(res?.ids) ? res.ids : [];
+  }
+
+  const shellEl = el("div", { class: "wk-shell" + (state.sidebarCollapsed ? " is-collapsed" : "") });
+  const sidebarHost = el("div", { class: "wk-org-sidebar-host" });
+  const mainCol = el("div", { class: "wk-main" });
+  shellEl.append(sidebarHost, mainCol);
+  stage.appendChild(shellEl);
+
+  const sidebarToggleBtn = el("button", {
+    type: "button",
+    class: "pill-btn" + (!state.sidebarCollapsed ? " pill-accent" : ""),
+    title: "展开或收起作品组织边栏",
+    onClick: () => {
+      state.sidebarCollapsed = !state.sidebarCollapsed;
+      try { localStorage.setItem("handraw_works_org_collapsed", state.sidebarCollapsed ? "1" : "0"); } catch {}
+      shellEl.classList.toggle("is-collapsed", state.sidebarCollapsed);
+      sidebarToggleBtn.className = "pill-btn" + (!state.sidebarCollapsed ? " pill-accent" : "");
+      setTimeout(() => virtualCtrl.invalidateHibernatedHeights(), 60);
+    },
+  }, "☰ 组织");
+
+  const searchIn = el("input", {
+    class: "input input-sm wk-search-in",
+    type: "search",
+    autocomplete: "off",
+    value: state.q,
+    placeholder: "搜标题、提示词、标签…",
+  });
+
+  const filtersToggleBtn = el("button", {
+    type: "button",
+    class: "pill-btn",
+    onClick: () => {
+      state.filtersExpanded = !state.filtersExpanded;
+      facetsStrip.hidden = !state.filtersExpanded;
+      syncToolbarState();
+    },
+  }, "筛选");
+
+  const dateGroupBtn = el("button", {
+    type: "button",
+    class: "pill-btn" + (state.groupByDate ? " pill-accent" : ""),
+    title: "按 今天 / 昨天 / 按月 自动分组展示时间轴",
+    onClick: () => {
+      state.groupByDate = !state.groupByDate;
+      dateGroupBtn.className = "pill-btn" + (state.groupByDate ? " pill-accent" : "");
+      resetScrollToTop();
+      renderCards();
+    },
+  }, "📅 时间轴");
+
+  const setViewMode = (mode) => {
+    if (state.viewMode === mode) return;
+    state.viewMode = mode;
+    try { localStorage.setItem("handraw_works_view_mode", mode); } catch {}
+    viewStacksBtn.classList.toggle("is-active", mode === "stacks");
+    viewRunsBtn.classList.toggle("is-active", mode === "runs");
+    viewFlatBtn.classList.toggle("is-active", mode === "flat");
+    resetScrollToTop();
+    renderCards();
+  };
+
+  const viewStacksBtn = el("button", {
+    type: "button",
+    class: "wk-seg-btn" + (state.viewMode === "stacks" ? " is-active" : ""),
+    title: "按来源画布/文章/系列自动折叠成项目叠，减少零散分镜刷屏",
+    onClick: () => setViewMode("stacks"),
+  }, "项目叠");
+
+  const viewRunsBtn = el("button", {
+    type: "button",
+    class: "wk-seg-btn" + (state.viewMode === "runs" ? " is-active" : ""),
+    title: "按生图任务组逐条展示",
+    onClick: () => setViewMode("runs"),
+  }, "任务组");
+
+  const viewFlatBtn = el("button", {
+    type: "button",
+    class: "wk-seg-btn" + (state.viewMode === "flat" ? " is-active" : ""),
+    title: "展开所有批量成图，平铺单图浏览",
+    onClick: () => setViewMode("flat"),
+  }, "单图");
+
+  const viewSeg = el("div", { class: "wk-seg", role: "group", "aria-label": "浏览方式" }, viewStacksBtn, viewRunsBtn, viewFlatBtn);
+
+  const selectModeBtn = el("button", {
+    type: "button",
+    class: "pill-btn",
+    title: "进入批量选择模式（点击卡片即勾选，支持 Ctrl+A 全选、Shift 连选、Esc 退出）",
+    onClick: () => {
+      if (selectMode || selectedIds.size > 0) {
+        resetSelection({ exitMode: true });
+      } else {
+        selectMode = true;
+      }
+      syncToolbarState();
+      renderResultBar();
+      syncSelectionVisuals();
+      syncBulkBar();
+    },
+  }, "☑ 批量选择");
+
+  const aiOrgBtn = el("button", {
+    type: "button",
+    class: "pill-btn wk-ai-org-btn",
+    title: "AI 自动分析作品主题、画风与来源并拟定归类方案（预览确认后应用）",
+    onClick: () => openAIOrganizeModal({
+      scope: state.collectionId === "__unorganized__" || (facets.smart?.unorganized || 0) > 0 ? "unorganized" : "all",
+      onApplied: async () => {
+        loadedOffset = 0;
+        await Promise.all([loadOrg(), loadGrid()]);
+      },
+    }),
+  }, "✨ AI 归类");
+
+  const openTrash = () => openTrashModal({
+    onRestored: async () => {
+      loadedOffset = 0;
+      await Promise.all([loadOrg(), loadGrid()]);
+    },
+  });
+
+  // Multi-dimensional facet selectors inside expandable strip
+  const styleSel = el("select", { class: "select select-sm", "aria-label": "按画风筛选" });
+  const modelSel = el("select", { class: "select select-sm", "aria-label": "按模型筛选" });
+  const modeSel = el("select", { class: "select select-sm", "aria-label": "按类型筛选" },
+    el("option", { value: "" }, "全部类型"),
+    ...[["quick", "快门"], ["single", "单图"], ["series", "系列"], ["article", "文章配图"], ["canvas", "画布"], ["edit", "修订"]].map(([v, l]) =>
+      el("option", { value: v, selected: state.mode === v }, l)
+    )
+  );
+  const timeSel = el("select", { class: "select select-sm", "aria-label": "按时间筛选" });
+  const pubSel = el("select", { class: "select select-sm", "aria-label": "按发布状态筛选" },
+    el("option", { value: "" }, "全部状态"),
+    el("option", { value: "1", selected: state.published === "1" }, "已发布"),
+    el("option", { value: "0", selected: state.published === "0" }, "仅本地")
+  );
+  const outcomeSel = el("select", { class: "select select-sm", "aria-label": "按实战反馈筛选" },
+    el("option", { value: "" }, "全部反馈"),
+    el("option", { value: "hot", selected: state.outcome === "hot" }, "🔥 小爆"),
+    el("option", { value: "normal", selected: state.outcome === "normal" }, "👍 正常"),
+    el("option", { value: "cold", selected: state.outcome === "cold" }, "❄️ 偏凉")
+  );
+  const sortSel = el("select", { class: "select select-sm", "aria-label": "排序方式" },
+    el("option", { value: "newest", selected: state.sort === "newest" }, "最新优先"),
+    el("option", { value: "oldest", selected: state.sort === "oldest" }, "最早优先"),
+    el("option", { value: "most_images", selected: state.sort === "most_images" }, "图片最多")
+  );
+
+  styleSel.addEventListener("change", () => { state.style = styleSel.value; loadedOffset = 0; resetSelection(); void loadGrid(); });
+  modelSel.addEventListener("change", () => { state.model = modelSel.value; loadedOffset = 0; resetSelection(); void loadGrid(); });
+  modeSel.addEventListener("change", () => { state.mode = modeSel.value; loadedOffset = 0; resetSelection(); void loadGrid(); });
+  pubSel.addEventListener("change", () => { state.published = pubSel.value; loadedOffset = 0; resetSelection(); void loadGrid(); });
+  outcomeSel.addEventListener("change", () => { state.outcome = outcomeSel.value; loadedOffset = 0; resetSelection(); void loadGrid(); });
+  sortSel.addEventListener("change", () => { state.sort = sortSel.value; loadedOffset = 0; resetSelection(); void loadGrid(); });
+  timeSel.addEventListener("change", () => {
+    const val = timeSel.value;
+    if (val.startsWith("days:")) {
+      state.days = Number(val.slice(5)) || 0;
+      state.month = "";
+    } else if (val.startsWith("month:")) {
+      state.days = 0;
+      state.month = val.slice(6);
+    } else {
+      state.days = 0;
+      state.month = "";
+    }
+    loadedOffset = 0;
+    resetSelection();
+    void loadGrid();
+  });
+
+  let timer = null;
+  const triggerSearchNow = () => {
+    clearTimeout(timer);
+    if (state.q === searchIn.value && loadedOffset === 0) return;
+    state.q = searchIn.value;
+    loadedOffset = 0;
+    resetSelection();
+    void loadGrid();
+  };
+  searchIn.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      state.q = searchIn.value;
+      loadedOffset = 0;
+      resetSelection();
+      void loadGrid();
+    }, 180);
+  });
+  searchIn.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      triggerSearchNow();
+    } else if (e.key === "Escape" && searchIn.value) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearTimeout(timer);
+      searchIn.value = "";
+      state.q = "";
+      loadedOffset = 0;
+      resetSelection();
+      void loadGrid();
+    }
+  });
+
+  const filterBar = el("div", { class: "wk-toolbar" },
+    el("div", { class: "wk-toolbar-left" }, sidebarToggleBtn, searchIn, filtersToggleBtn, dateGroupBtn, viewSeg),
+    el("div", { class: "wk-toolbar-right" }, selectModeBtn, aiOrgBtn)
+  );
+  const facetsStrip = el("div", { class: "wk-facets-strip", hidden: !state.filtersExpanded },
+    el("label", { class: "wk-facet-field" }, el("span", null, "画风"), styleSel),
+    el("label", { class: "wk-facet-field" }, el("span", null, "模型"), modelSel),
+    el("label", { class: "wk-facet-field" }, el("span", null, "类型"), modeSel),
+    el("label", { class: "wk-facet-field" }, el("span", null, "时间"), timeSel),
+    el("label", { class: "wk-facet-field" }, el("span", null, "发布"), pubSel),
+    el("label", { class: "wk-facet-field" }, el("span", null, "反馈"), outcomeSel),
+    el("label", { class: "wk-facet-field" }, el("span", null, "排序"), sortSel)
+  );
+  const activeChipsHost = el("div", { class: "wk-active-chips", hidden: true });
+  const resultBarHost = el("div", { class: "wk-result-bar", hidden: true });
+  const gridHost = el("div", { class: "wk-grid-host" });
+  const loadMoreHost = el("div", { class: "wk-load-more-host" });
+  const bulkBarHost = el("div", { class: "wk-bulk-bar", hidden: true });
+
+  mainCol.append(filterBar, facetsStrip, activeChipsHost, resultBarHost, gridHost, loadMoreHost, bulkBarHost);
+
+  const virtualCtrl = createVirtualWorksController({
+    scrollEl,
+    mainCol,
+    loadMoreHost,
+    onLoadMore: () => void loadGrid({ append: true }),
+    onRetryLoadMore: () => {
+      loadFailed = false;
+      void loadGrid({ append: true });
+    },
+    onSelectMonth: (mo) => {
+      state.month = mo;
+      state.days = 0;
+      resetScrollToTop();
+      loadedOffset = 0;
+      resetSelection();
+      renderSidebar();
+      syncToolbarState();
+      void loadGrid();
+    },
+    getStateSnapshot: () => ({
+      loaded: currentItems.length,
+      total: totalWorks,
+      hasMore: loadedOffset < totalWorks,
+      loading: loadingMore,
+      loadFailed,
+      months: facets.months || [],
+      activeMonth: state.month || "",
+      hasBulkSelection: selectedIds.size > 0,
+    }),
+  });
+  root._onCardSizeChange = () => virtualCtrl.invalidateHibernatedHeights();
+
+  function countActiveFacetFilters() {
+    let n = 0;
+    if (state.style) n++;
+    if (state.model) n++;
+    if (state.mode) n++;
+    if (state.days > 0 || state.month) n++;
+    if (state.published) n++;
+    if (state.outcome) n++;
+    if (state.sort && state.sort !== "newest") n++;
+    return n;
+  }
+
+  function syncToolbarState() {
+    const fc = countActiveFacetFilters();
+    filtersToggleBtn.textContent = fc > 0 ? `筛选 (${fc})` : "筛选";
+    filtersToggleBtn.className = "pill-btn" + (state.filtersExpanded || fc > 0 ? " pill-accent" : "");
+    const inSel = selectMode || selectedIds.size > 0;
+    selectModeBtn.textContent = inSel ? "☑ 退出多选" : "☑ 批量选择";
+    selectModeBtn.className = "pill-btn" + (inSel ? " pill-accent" : "");
+    modeSel.value = state.mode || "";
+    pubSel.value = state.published || "";
+    outcomeSel.value = state.outcome || "";
+    sortSel.value = state.sort || "newest";
+    styleSel.value = state.style || "";
+    modelSel.value = state.model || "";
+    timeSel.value = state.days > 0 ? `days:${state.days}` : (state.month ? `month:${state.month}` : "");
+  }
+
+  const selectAllMatching = async (btnEl = null) => {
+    if (btnEl) btnEl.disabled = true;
     try {
-      const snap = getAutoShareSnapshot?.() || {};
-      const tipDismissed = localStorage.getItem("handraw_autopub_tip_dismissed") === "1";
-      if (!tipDismissed && isLoggedIn() && currentItems.length >= 2 && !snap.enabled) {
-        autoPubBannerHost.appendChild(el("div", { class: "works-autopub-tip" },
-          el("span", null, "💡 你已在本机积累多幅作品：开启右上角「自动发布」，每次生图可自动分享到社区赚取创作积分（可随时关闭）。"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            onClick: () => {
-              try { localStorage.setItem("handraw_autopub_tip_dismissed", "1"); } catch {}
-              clear(autoPubBannerHost);
+      const ids = await fetchAllMatchingIDs();
+      selectedIds.clear();
+      ids.forEach((id) => selectedIds.add(id));
+      allMatchingSelected = true;
+      selectMode = true;
+      toast(`✓ 已选中全部 ${ids.length} 组匹配作品`);
+      syncToolbarState();
+      renderResultBar();
+      renderCards();
+      syncBulkBar();
+    } catch (e) {
+      toast(e?.message || "获取匹配作品列表失败", { type: "error" });
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  };
+
+  const resolveActionTargetIDs = async (btnEl = null) => {
+    if (selectedIds.size > 0) return Array.from(selectedIds);
+    if (btnEl) btnEl.disabled = true;
+    try {
+      const ids = await fetchAllMatchingIDs();
+      if (!ids.length) toast("当前没有匹配的作品");
+      return ids;
+    } catch (e) {
+      toast(e?.message || "获取匹配作品失败", { type: "error" });
+      return [];
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  };
+
+  function renderResultBar() {
+    clear(resultBarHost);
+    const activeQuery = hasActiveSearchOrFilter();
+    const inSel = selectMode || selectedIds.size > 0;
+    if ((!activeQuery && !inSel) || totalWorks <= 0) {
+      resultBarHost.hidden = true;
+      return;
+    }
+    resultBarHost.hidden = false;
+
+    const qTrim = String(state.q || "").trim();
+    const metaParts = [];
+    if (qTrim) metaParts.push(`搜索「${qTrim}」找到 ${totalWorks} 组`);
+    else metaParts.push(`当前匹配 ${totalWorks} 组`);
+    if (selectedIds.size > 0) metaParts.push(`已选 ${selectedIds.size} 组${allMatchingSelected ? "（含未加载页）" : ""}`);
+
+    const allLoadedSelected = currentItems.length > 0 && currentItems.every((r) => selectedIds.has(r.id));
+    const selLoadedBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: () => {
+        if (allLoadedSelected && !allMatchingSelected) {
+          resetSelection({ exitMode: !selectMode });
+        } else {
+          allMatchingSelected = false;
+          selectMode = true;
+          currentItems.forEach((r) => selectedIds.add(r.id));
+        }
+        syncToolbarState();
+        renderResultBar();
+        renderCards();
+        syncBulkBar();
+      },
+    }, allLoadedSelected ? "取消全选" : `☑ 全选当前 (${currentItems.length})`);
+
+    const selAllMatchBtn = (totalWorks > currentItems.length && !allMatchingSelected)
+      ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => void selectAllMatching(selAllMatchBtn),
+        }, `全选全部 ${totalWorks} 组`)
+      : null;
+
+    const quickColBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: async () => {
+        const ids = await resolveActionTargetIDs(quickColBtn);
+        if (!ids.length) return;
+        openPickCollectionModal({
+          collections: facets.collections || [],
+          runIds: ids,
+          suggestedName: qTrim,
+          onDone: async () => { await Promise.all([loadOrg(), loadGrid({ silent: true })]); },
+        });
+      },
+    }, selectedIds.size > 0 ? `📁 归入作品集 (${selectedIds.size})` : "📁 全部归入作品集");
+
+    const quickTagBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: async () => {
+        const ids = await resolveActionTargetIDs(quickTagBtn);
+        if (!ids.length) return;
+        openBatchTagModal({
+          existingTags: facets.tags || [],
+          runIds: ids,
+          suggestedTags: parseTagInput(qTrim),
+          onDone: async () => { await Promise.all([loadOrg(), loadGrid({ silent: true })]); },
+        });
+      },
+    }, selectedIds.size > 0 ? `🏷 打标签 (${selectedIds.size})` : "🏷 全部打标签");
+
+    resultBarHost.append(
+      el("span", { class: "wk-result-meta" }, metaParts.join(" · ")),
+      el("div", { class: "wk-result-acts" }, selLoadedBtn, selAllMatchBtn, quickColBtn, quickTagBtn)
+    );
+  }
+
+  function populateFacetSelects() {
+    clear(styleSel);
+    styleSel.appendChild(el("option", { value: "" }, "全部画风"));
+    (facets.styles || []).forEach((s) => {
+      styleSel.appendChild(el("option", { value: s.key, selected: state.style === s.key }, `${s.label} (${s.count})`));
+    });
+    if (state.style && !(facets.styles || []).some((s) => s.key === state.style)) {
+      styleSel.appendChild(el("option", { value: state.style, selected: true }, state.style));
+    }
+
+    clear(modelSel);
+    modelSel.appendChild(el("option", { value: "" }, "全部模型"));
+    (facets.models || []).forEach((m) => {
+      modelSel.appendChild(el("option", { value: m.key, selected: state.model === m.key }, `${m.label} (${m.count})`));
+    });
+
+    clear(timeSel);
+    timeSel.appendChild(el("option", { value: "" }, "全部时间"));
+    timeSel.appendChild(el("option", { value: "days:1", selected: state.days === 1 }, "近 24 小时"));
+    timeSel.appendChild(el("option", { value: "days:7", selected: state.days === 7 }, "近 7 天"));
+    timeSel.appendChild(el("option", { value: "days:30", selected: state.days === 30 }, "近 30 天"));
+    (facets.months || []).forEach((mo) => {
+      timeSel.appendChild(el("option", { value: `month:${mo.key}`, selected: state.month === mo.key }, `${mo.key} (${mo.count})`));
+    });
+  }
+
+  function clearAllFilters() {
+    state.q = "";
+    state.mode = "";
+    state.starred = false;
+    state.published = "";
+    state.collectionId = "";
+    state.tags = [];
+    state.style = "";
+    state.model = "";
+    state.outcome = "";
+    state.days = 0;
+    state.month = "";
+    state.sort = "newest";
+    searchIn.value = "";
+    loadedOffset = 0;
+    resetSelection();
+    renderSidebar();
+    syncToolbarState();
+    void loadGrid();
+  }
+
+  function renderActiveChips() {
+    clear(activeChipsHost);
+    const chips = [];
+    const addChip = (label, onRemove) => chips.push(el("button", {
+      type: "button",
+      class: "wk-active-chip",
+      onClick: () => { onRemove(); loadedOffset = 0; resetSelection(); renderSidebar(); syncToolbarState(); void loadGrid(); },
+    }, label, el("span", { class: "wk-chip-x" }, "×")));
+
+    if (state.collectionId === "__unorganized__") addChip("未归类", () => { state.collectionId = ""; });
+    else if (state.collectionId) {
+      const col = (facets.collections || []).find((c) => c.id === state.collectionId);
+      addChip(`作品集：${col?.name || state.collectionId}`, () => { state.collectionId = ""; });
+    }
+    if (state.starred) addChip("★ 星标精选", () => { state.starred = false; });
+    (state.tags || []).forEach((tg) => addChip(`#${tg}`, () => { state.tags = state.tags.filter((x) => x !== tg); }));
+    if (state.style) addChip(`画风：${state.style}`, () => { state.style = ""; });
+    if (state.model) {
+      const m = (facets.models || []).find((x) => x.key === state.model);
+      addChip(`模型：${m?.label || state.model}`, () => { state.model = ""; });
+    }
+    if (state.mode) addChip(`类型：${modeLabel(state.mode)}`, () => { state.mode = ""; });
+    if (state.days > 0) addChip(`近 ${state.days} 天`, () => { state.days = 0; });
+    if (state.month) addChip(`月份：${state.month}`, () => { state.month = ""; });
+    if (state.published) addChip(state.published === "1" ? "已发布" : "仅本地", () => { state.published = ""; });
+    if (state.outcome) addChip(`反馈：${state.outcome}`, () => { state.outcome = ""; });
+
+    if (!chips.length) {
+      activeChipsHost.hidden = true;
+      return;
+    }
+    activeChipsHost.hidden = false;
+    activeChipsHost.append(...chips, el("button", {
+      type: "button",
+      class: "btn-link wk-clear-all",
+      onClick: clearAllFilters,
+    }, "清除全部"));
+  }
+
+  function renderSidebar() {
+    clear(sidebarHost);
+    sidebarHost.appendChild(renderOrgSidebar({
+      facets,
+      state,
+      onSelectSmart: (key) => {
+        if (key === "missing") {
+          state.missingOnly = true;
+          state.collectionId = "";
+          state.starred = false;
+          state.outcome = "";
+          state.days = 0;
+          resetScrollToTop();
+          resetSelection({ exitMode: true });
+          renderSidebar();
+          syncToolbarState();
+          void enterMissingWorkbench();
+          return;
+        }
+        state.missingOnly = false;
+        state.collectionId = key === "unorganized" ? "__unorganized__" : "";
+        state.starred = key === "starred";
+        state.outcome = key === "hot" ? "hot" : "";
+        state.days = key === "recent7d" ? 7 : 0;
+        if (key === "recent7d") state.month = "";
+        resetScrollToTop();
+        loadedOffset = 0;
+        resetSelection();
+        renderSidebar();
+        syncToolbarState();
+        void loadGrid();
+      },
+      onSelectCollection: (cid) => {
+        state.missingOnly = false;
+        state.collectionId = state.collectionId === cid ? "" : cid;
+        state.starred = false;
+        state.outcome = "";
+        state.days = 0;
+        resetScrollToTop();
+        loadedOffset = 0;
+        resetSelection();
+        renderSidebar();
+        syncToolbarState();
+        void loadGrid();
+      },
+      onToggleTag: (tag) => {
+        state.missingOnly = false;
+        if (state.tags.includes(tag)) state.tags = state.tags.filter((x) => x !== tag);
+        else state.tags = [...state.tags, tag];
+        resetScrollToTop();
+        loadedOffset = 0;
+        resetSelection();
+        renderSidebar();
+        void loadGrid();
+      },
+      onCreateCollection: () => openCollectionEditorModal({
+        onSaved: async () => { await loadOrg(); },
+      }),
+      onEditCollection: (col) => openCollectionEditorModal({
+        collection: col,
+        onSaved: async () => { await loadOrg(); },
+      }),
+      onDeleteCollection: async (col) => {
+        const ok = await confirmModal("删除作品集", `确定删除虚拟作品集「${col.name}」吗？\n\n仅移除分组关系，绝不会删除任何作品记录或本地硬盘原图。`, "删除分组");
+        if (!ok) return;
+        try {
+          await api("DELETE", `/api/works/collections/${encodeURIComponent(col.id)}`);
+          if (state.collectionId === col.id) state.collectionId = "";
+          toast(`✓ 已删除作品集「${col.name}」（原图均已保留）`);
+          await Promise.all([loadOrg(), loadGrid()]);
+        } catch (e) {
+          toast(e?.message || "删除作品集失败", { type: "error" });
+        }
+      },
+      onDropRunsOnCollection: async (col, runIds) => {
+        try {
+          await api("POST", `/api/works/collections/${encodeURIComponent(col.id)}/items`, { runIds, action: "add" });
+          inkFeedback(`已归入「${col.name}」`, { icon: "check" });
+          await Promise.all([loadOrg(), loadGrid({ silent: true })]);
+        } catch (e) {
+          toast(e?.message || "归入作品集失败", { type: "error" });
+        }
+      },
+      onOpenTrash: openTrash,
+      onQuickOrganize: () => openAIOrganizeModal({
+        scope: "unorganized",
+        onApplied: async () => {
+          loadedOffset = 0;
+          await Promise.all([loadOrg(), loadGrid()]);
+        },
+      }),
+    }));
+  }
+
+  function syncSelectionVisuals() {
+    const inSel = selectMode || selectedIds.size > 0;
+    gridHost.querySelectorAll(".work-local-card").forEach((card) => {
+      card.classList.toggle("is-select-mode", inSel);
+      const stackIdsStr = card.dataset.stackRunIds || "";
+      const btn = card.querySelector(".wk-card-check");
+      if (stackIdsStr) {
+        const sIds = stackIdsStr.split(",").filter(Boolean);
+        const allS = sIds.length > 0 && sIds.every((id) => selectedIds.has(id));
+        const someS = !allS && sIds.some((id) => selectedIds.has(id));
+        card.classList.toggle("is-selected", allS || someS);
+        if (btn) {
+          btn.classList.toggle("is-checked", allS);
+          btn.classList.toggle("is-partial", someS);
+          btn.textContent = allS ? "✓" : (someS ? "−" : "");
+        }
+      } else {
+        const rid = card.dataset.runId || "";
+        const sel = Boolean(rid && selectedIds.has(rid));
+        card.classList.toggle("is-selected", sel);
+        if (btn) {
+          btn.classList.toggle("is-checked", sel);
+          btn.textContent = sel ? "✓" : "";
+        }
+      }
+      const dock = card.querySelector(".wk-card-hover-dock");
+      if (dock) dock.hidden = inSel;
+    });
+    virtualCtrl.getSections().forEach((sec) => {
+      sec.syncHeaderSel?.();
+    });
+    virtualCtrl.syncHud();
+  }
+
+  function toggleRunSelection(runId, shiftKey = false) {
+    if (shiftKey && lastSelectedId && lastSelectedId !== runId) {
+      const idxA = currentItems.findIndex((r) => r.id === lastSelectedId);
+      const idxB = currentItems.findIndex((r) => r.id === runId);
+      if (idxA >= 0 && idxB >= 0) {
+        const [lo, hi] = idxA < idxB ? [idxA, idxB] : [idxB, idxA];
+        for (let i = lo; i <= hi; i++) selectedIds.add(currentItems[i].id);
+        lastSelectedId = runId;
+        selectMode = true;
+        syncToolbarState();
+        renderResultBar();
+        syncSelectionVisuals();
+        syncBulkBar();
+        return;
+      }
+    }
+    if (selectedIds.has(runId)) {
+      selectedIds.delete(runId);
+      allMatchingSelected = false;
+    } else {
+      selectedIds.add(runId);
+      selectMode = true;
+    }
+    lastSelectedId = runId;
+    syncToolbarState();
+    renderResultBar();
+    syncSelectionVisuals();
+    syncBulkBar();
+  }
+
+  function syncBulkBar() {
+    clear(bulkBarHost);
+    const ids = Array.from(selectedIds);
+    if (!ids.length) {
+      bulkBarHost.hidden = true;
+      virtualCtrl.syncHud();
+      return;
+    }
+    bulkBarHost.hidden = false;
+    virtualCtrl.syncHud();
+    const isInsideRealCollection = Boolean(state.collectionId && state.collectionId !== "__unorganized__");
+    const allLoadedSelected = currentItems.length > 0 && currentItems.every((r) => selectedIds.has(r.id));
+    const qTrim = String(state.q || "").trim();
+
+    const selAllMatchInBulk = (totalWorks > currentItems.length && allLoadedSelected && !allMatchingSelected)
+      ? el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          onClick: () => void selectAllMatching(selAllMatchInBulk),
+        }, `选中全部 ${totalWorks} 组匹配`)
+      : null;
+
+    const pickedForCompare = ids.map((id) => currentItems.find((r) => r.id === id)).filter(Boolean);
+    const compareBtn = (pickedForCompare.length >= 2 && pickedForCompare.length <= 4)
+      ? el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          title: "并排同步缩放对比选中的 2–4 组候选图，一键标星胜出或淘汰废片",
+          onClick: () => openWorksCompareModal({
+            runs: pickedForCompare,
+            imgRev: state.imgRev,
+            onMutated: async () => { await Promise.all([loadOrg(), loadGrid({ silent: true })]); },
+            onOpenDetail: (rid) => openRunDetail(rid, ctx, async () => { await Promise.all([loadOrg(), loadGrid({ silent: true })]); }),
+          }),
+        }, `⚖ 并排对比 (${pickedForCompare.length})`)
+      : null;
+
+    const bulkItems = [
+      el("span", { class: "wk-bulk-count" }, `已选 ${ids.length} 组`),
+      selAllMatchInBulk,
+      compareBtn,
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => {
+          if (allLoadedSelected && !allMatchingSelected) {
+            selectedIds.clear();
+          } else {
+            allMatchingSelected = false;
+            currentItems.forEach((r) => selectedIds.add(r.id));
+          }
+          syncToolbarState();
+          renderResultBar();
+          syncSelectionVisuals();
+          syncBulkBar();
+        },
+      }, allLoadedSelected ? "取消全选" : "全选已加载"),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => openPickCollectionModal({
+          collections: facets.collections || [],
+          runIds: ids,
+          suggestedName: qTrim,
+          onDone: async () => { await Promise.all([loadOrg(), loadGrid({ silent: true })]); },
+        }),
+      }, "📁 加入作品集"),
+      isInsideRealCollection ? el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: async () => {
+          try {
+            await api("POST", `/api/works/collections/${encodeURIComponent(state.collectionId)}/items`, { runIds: ids, action: "remove" });
+            resetSelection();
+            toast("已从当前作品集移出（原图仍保留在作品库）");
+            await Promise.all([loadOrg(), loadGrid()]);
+          } catch (e) { toast(e?.message || "移出失败", { type: "error" }); }
+        },
+      }, "移出本作品集") : null,
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => openBatchTagModal({
+          existingTags: facets.tags || [],
+          runIds: ids,
+          suggestedTags: parseTagInput(qTrim),
+          onDone: async () => { await Promise.all([loadOrg(), loadGrid({ silent: true })]); },
+        }),
+      }, "🏷 打标签"),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: async () => {
+          try {
+            await api("POST", "/api/works/batch-star", { runIds: ids, starred: true });
+            toast(`★ 已星标 ${ids.length} 组作品`);
+            await Promise.all([loadOrg(), loadGrid({ silent: true })]);
+          } catch (e) { toast(e?.message || "星标失败", { type: "error" }); }
+        },
+      }, "★ 星标"),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "将选中作品的成图打包为一条笔记草稿，进入编辑器排顺序与配文案",
+        onClick: async () => {
+          const pickedRuns = ids.map((id) => currentItems.find((r) => r.id === id)).filter(Boolean);
+          const refs = [];
+          for (const run of pickedRuns) {
+            for (const im of (run.images || [])) {
+              if (im.status === "done" && im.path && refs.length < 18) {
+                refs.push({ runId: run.id, imageId: im.id });
+              }
+            }
+          }
+          if (!refs.length) {
+            toast("选中作品暂无可用成图，请先加载或重新选择");
+            return;
+          }
+          try {
+            const firstTitle = pickedRuns[0]?.title || "新笔记";
+            const res = await api("POST", "/api/posts", {
+              platform: "xiaohongshu",
+              title: firstTitle.slice(0, 20),
+              images: refs,
+            });
+            if (res?.post?.id) {
+              resetSelection({ exitMode: true });
+              toast(`✓ 已用 ${refs.length} 张图创建笔记草稿`);
+              renderWorks(root, ctx, { openPost: res.post.id });
+            }
+          } catch (e) { toast(e?.message || "生成笔记失败", { type: "error" }); }
+        },
+      }, "📝 生成笔记"),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: async () => {
+          try {
+            const res = await api("POST", "/api/works/batch-export", { runIds: ids, reveal: true });
+            toast(`✓ 已打包导出 ${res?.count || 0} 张图片 ZIP`);
+          } catch (e) { toast(e?.message || "导出失败", { type: "error" }); }
+        },
+      }, "📦 导出 ZIP"),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm btn-danger",
+        onClick: () => {
+          showModal("批量删除本地作品", el("p", null, `确定将选中的 ${ids.length} 组生图历史移至 .trash 回收站？`), [
+            el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+            el("button", {
+              type: "button",
+              class: "btn btn-primary",
+              onClick: async () => {
+                closeModal();
+                try {
+                  const deletedIds = [...ids];
+                  const r = await api("POST", "/api/works/batch-delete", { ids: deletedIds });
+                  selectedIds.clear();
+                  syncBulkBar();
+                  toast(`已将 ${r.deleted ?? deletedIds.length} 组记录移至 .trash 回收站`, {
+                    duration: 5500,
+                    actionLabel: "撤销恢复",
+                    onAction: async () => {
+                      try {
+                        await api("POST", "/api/works/restore", { ids: deletedIds });
+                        toast(`✓ 已恢复 ${deletedIds.length} 组作品`);
+                        await Promise.all([loadOrg(), loadGrid()]);
+                      } catch (re) { toast(re?.message || "恢复失败"); }
+                    },
+                  });
+                  await Promise.all([loadOrg(), loadGrid()]);
+                } catch (e) { toast(e.message || "删除失败"); }
+              },
+            }, `确认删除 (${ids.length})`),
+          ]);
+        },
+      }, "🗑 删除"),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => {
+          resetSelection({ exitMode: true });
+          syncToolbarState();
+          renderResultBar();
+          syncSelectionVisuals();
+          syncBulkBar();
+        },
+      }, "完成"),
+    ];
+    bulkBarHost.append(...bulkItems.filter(Boolean));
+  }
+
+  function renderLoadMoreBar() {
+    virtualCtrl.renderFooter({
+      loaded: currentItems.length,
+      total: totalWorks,
+      hasMore: loadedOffset < totalWorks,
+      loading: loadingMore,
+      loadFailed,
+    });
+    virtualCtrl.syncHud();
+  }
+
+  function buildRunCard(run, navCtx = null) {
+    const doneImgs = (run.images || []).filter((i) => i.status === "done" && i.path);
+    const im = doneImgs[0];
+    const src = versionedLocalImg(im.thumb || im.path, state.imgRev, 480);
+    const fallbackSrc = im.thumb && im.path && im.thumb !== im.path ? versionedLocalImg(im.path, state.imgRev, 480) : "";
+    const runMeta = parseRunMeta(run);
+    const isDirectCard = Boolean(runMeta.directPrompt);
+    const isSelected = selectedIds.has(run.id);
+    const cleanTitle = cleanWorkTitleForStack(run.title) || "未命名作品";
+    const modelShort = shortModelLabel(run.modelLabel || run.model);
+
+    let armed = false;
+    let armTimer = null;
+    const quickStarBtn = el("button", {
+      type: "button",
+      class: "wk-hover-btn" + (run.starred ? " is-active" : ""),
+      title: run.starred ? "取消星标" : "标星精选 (S)",
+      "aria-label": run.starred ? "取消星标" : "标星精选",
+      onClick: async (e) => {
+        e.stopPropagation();
+        const next = !run.starred;
+        try {
+          await api("PATCH", `/api/works/${encodeURIComponent(run.id)}`, { starred: next });
+          run.starred = next;
+          quickStarBtn.textContent = next ? "★" : "☆";
+          quickStarBtn.classList.toggle("is-active", next);
+          quickStarBtn.title = next ? "取消星标" : "标星精选 (S)";
+          titleNameEl.textContent = (next ? "★ " : "") + cleanTitle;
+          if (next) inkFeedback("已标星", { icon: "star", tone: "seal" });
+          void loadOrg();
+        } catch (err) { toast(err?.message || "标星失败"); }
+      },
+    }, run.starred ? "★" : "☆");
+
+    const quickCopyBtn = el("button", {
+      type: "button",
+      class: "wk-hover-btn",
+      title: "复制封面图片到剪贴板",
+      "aria-label": "复制图片",
+      onClick: async (e) => {
+        e.stopPropagation();
+        if (!im?.id) return;
+        try {
+          await api("POST", `/api/images/${encodeURIComponent(im.id)}/copy`);
+          inkFeedback("已复制图片", { icon: "copy" });
+        } catch (err) { toast(err?.message || "复制失败"); }
+      },
+    }, "📋");
+
+    const quickWechatBtn = el("button", {
+      type: "button",
+      class: "wk-hover-btn",
+      title: "按住拖进微信 / 桌面，或单击复制图片",
+      "aria-label": "拖到微信",
+      onClick: async (e) => {
+        e.stopPropagation();
+        if (Date.now() - (quickWechatBtn._lastMediaDragAt || 0) < 400) return;
+        if (!im?.id) return;
+        try {
+          await api("POST", `/api/images/${encodeURIComponent(im.id)}/copy`);
+          inkFeedback("已复制，也可直接按住拖进微信", { icon: "copy" });
+        } catch (err) { toast(err?.message || "复制失败"); }
+      },
+    }, "💬");
+    bindNativeMediaDrag(quickWechatBtn, () => ({ kind: "image", path: im?.path || "", title: cleanTitle }));
+
+    const quickDelBtn = el("button", {
+      type: "button",
+      class: "wk-hover-btn is-del",
+      title: "删除此作品（移入回收站）",
+      "aria-label": `删除 ${cleanTitle}`,
+      onClick: async (e) => {
+        e.stopPropagation();
+        if (!armed) {
+          armed = true;
+          quickDelBtn.textContent = "确认?";
+          quickDelBtn.classList.add("is-armed");
+          clearTimeout(armTimer);
+          armTimer = setTimeout(() => {
+            armed = false;
+            quickDelBtn.textContent = "🗑";
+            quickDelBtn.classList.remove("is-armed");
+          }, 3200);
+          return;
+        }
+        clearTimeout(armTimer);
+        try {
+          const deletedId = run.id;
+          await api("DELETE", `/api/works/${encodeURIComponent(deletedId)}`);
+          selectedIds.delete(deletedId);
+          toast("已移至 .trash 回收站", {
+            duration: 5500,
+            actionLabel: "撤销恢复",
+            onAction: async () => {
+              try {
+                await api("POST", "/api/works/restore", { ids: [deletedId] });
+                toast("✓ 已从回收站恢复作品");
+                await Promise.all([loadOrg(), loadGrid()]);
+              } catch (re) { toast(re?.message || "恢复失败"); }
             },
-          }, "知道了")
-        ));
+          });
+          await Promise.all([loadOrg(), loadGrid()]);
+        } catch (err) { toast(err.message || "删除失败"); }
+      },
+    }, "🗑");
+
+    const hoverDock = el("div", { class: "wk-card-hover-dock", onClick: (e) => e.stopPropagation() },
+      quickStarBtn,
+      quickCopyBtn,
+      quickWechatBtn,
+      quickDelBtn
+    );
+
+    const checkBtn = el("button", {
+      type: "button",
+      class: "wk-card-check" + (isSelected ? " is-checked" : ""),
+      title: "勾选多选（按住 Shift 可连选，选中 2–4 张可并排对比）",
+      "aria-label": isSelected ? "取消选择" : "选择此作品",
+      onClick: (e) => {
+        e.stopPropagation();
+        toggleRunSelection(run.id, e.shiftKey);
+      },
+    }, isSelected ? "✓" : "");
+
+    const colDots = (run.collectionIds || [])
+      .map((cid) => (facets.collections || []).find((c) => c.id === cid))
+      .filter(Boolean)
+      .slice(0, 4);
+    const tagChips = (run.tags || []).slice(0, 2);
+    const hasOrgRow = colDots.length > 0 || tagChips.length > 0;
+    const titleNameEl = el("div", { class: "style-name" }, (run.starred ? "★ " : "") + cleanTitle);
+
+    hoverDock.hidden = selectMode || selectedIds.size > 0;
+    const thumbImg = applyThumbAspectRatio(
+      bindLocalImgFallback(
+        el("img", { class: "style-thumb", src, alt: cleanTitle, loading: "lazy", draggable: "false" }),
+        { fallbackSrc }
+      ),
+      im.width,
+      im.height
+    );
+    const card = el("div", {
+      class: "style-card work-local-card" + ((selectMode || selectedIds.size > 0) ? " is-select-mode" : "") + (isSelected ? " is-selected" : ""),
+      dataset: { runId: run.id },
+      draggable: "true",
+      onClick: (e) => {
+        if (selectMode || selectedIds.size > 0 || e.shiftKey) {
+          toggleRunSelection(run.id, e.shiftKey);
+          return;
+        }
+        openRunDetail(run.id, ctx, async () => { await Promise.all([loadOrg(), loadGrid({ silent: true })]); }, navCtx);
+      },
+    },
+      checkBtn,
+      doneImgs.length > 1 ? el("span", { class: "wk-multi-badge", title: `本组包含 ${doneImgs.length} 张成图` }, `🖼 ${doneImgs.length} 张`) : null,
+      hoverDock,
+      thumbImg,
+      el("div", { class: "style-body" },
+        el("div", { class: "row", style: { justifyContent: "space-between", gap: "6px", flexWrap: "wrap" } },
+          el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
+            isDirectCard
+              ? el("span", { class: "badge badge-direct" }, "⚡ 直出")
+              : el("span", { class: "badge" }, modeLabel(run.mode || "single")),
+            (() => {
+              const oc = runMeta?.outcome;
+              if (!oc || !oc.rating) return null;
+              if (oc.rating === "hot") return el("span", { class: "work-outcome-badge is-hot", title: "已标记为实战小爆" }, "🔥 小爆");
+              if (oc.rating === "normal") return el("span", { class: "work-outcome-badge is-normal", title: "已标记为实战正常" }, "👍 正常");
+              if (oc.rating === "cold") return el("span", { class: "work-outcome-badge is-cold", title: "已标记为实战偏凉" }, "❄️ 偏凉");
+              return null;
+            })()
+          ),
+          run.publishedWorkId ? el("span", { class: "badge badge-ok" }, "已发布") : null
+        ),
+        titleNameEl,
+        el("div", { class: "muted", style: { fontSize: "11.5px" } },
+          [modelShort, doneImgs.length > 1 ? `${doneImgs.length} 张` : ""].filter(Boolean).join(" · ")
+        ),
+        hasOrgRow ? el("div", { class: "wk-card-org-row" },
+          ...colDots.map((c) => el("span", { class: "wk-col-dot", style: { background: c.color || "#B74227" }, title: `作品集：${c.name}` })),
+          ...tagChips.map((t) => el("span", { class: "wk-card-tag" }, `#${t}`))
+        ) : null
+      )
+    );
+
+    card.addEventListener("pointerenter", () => { hoveredRunId = run.id; });
+    card.addEventListener("pointerleave", () => { if (hoveredRunId === run.id) hoveredRunId = ""; });
+    card.addEventListener("dragstart", (e) => {
+      if (e.target && e.target.closest?.(".wk-card-hover-dock")) return;
+      const dragIds = isSelected ? Array.from(selectedIds) : [run.id];
+      e.dataTransfer?.setData(ORG_DRAG_MIME, JSON.stringify(dragIds));
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
+      card.classList.add("is-dragging");
+    });
+    card.addEventListener("dragend", () => {
+      card.classList.remove("is-dragging");
+    });
+    return card;
+  }
+
+  function buildStackCard(stack) {
+    const stackRunIds = stack.runs.map((r) => r.id);
+    const allSelected = stackRunIds.length > 0 && stackRunIds.every((id) => selectedIds.has(id));
+    const someSelected = !allSelected && stackRunIds.some((id) => selectedIds.has(id));
+    const coverEntry = stack.images[0];
+    const coverImg = coverEntry?.im;
+    const src = coverImg ? versionedLocalImg(coverImg.thumb || coverImg.path, state.imgRev, 480) : "";
+    const fallbackSrc = coverImg?.thumb && coverImg?.path && coverImg.thumb !== coverImg.path ? versionedLocalImg(coverImg.path, state.imgRev, 480) : "";
+    const peekEntries = stack.images.slice(1, 4);
+    const kindBadge = stack.sourceDoc?.kind === "article"
+      ? "📝 文章配图叠"
+      : (stack.sourceDoc?.kind === "canvas" || stack.mode === "canvas" ? "🎨 画布项目叠" : `📚 ${modeLabel(stack.mode)}叠`);
+
+    const toggleStackSel = () => {
+      const curAllSelected = stackRunIds.length > 0 && stackRunIds.every((id) => selectedIds.has(id));
+      if (curAllSelected) {
+        stackRunIds.forEach((id) => selectedIds.delete(id));
+        allMatchingSelected = false;
+      } else {
+        stackRunIds.forEach((id) => selectedIds.add(id));
+        selectMode = true;
+      }
+      syncToolbarState();
+      renderResultBar();
+      syncSelectionVisuals();
+      syncBulkBar();
+    };
+
+    const checkBtn = el("button", {
+      type: "button",
+      class: "wk-card-check" + (allSelected ? " is-checked" : (someSelected ? " is-partial" : "")),
+      title: allSelected ? "取消勾选整叠作品" : `勾选本叠全部 ${stackRunIds.length} 组作品`,
+      onClick: (e) => {
+        e.stopPropagation();
+        toggleStackSel();
+      },
+    }, allSelected ? "✓" : (someSelected ? "−" : ""));
+
+    const openStack = () => openStackViewerModal({
+      stack,
+      ctx,
+      facets,
+      imgRev: state.imgRev,
+      onChanged: async () => { await Promise.all([loadOrg(), loadGrid({ silent: true })]); },
+      onOpenRun: (rid) => {
+        const idx = stackRunIds.indexOf(rid);
+        openRunDetail(
+          rid,
+          ctx,
+          async () => { await Promise.all([loadOrg(), loadGrid({ silent: true })]); },
+          { runIds: stackRunIds, runs: stack.runs, index: Math.max(0, idx), facets }
+        );
+      },
+      onCompare: (cmpRuns) => openWorksCompareModal({
+        runs: cmpRuns,
+        imgRev: state.imgRev,
+        onMutated: async () => { await Promise.all([loadOrg(), loadGrid({ silent: true })]); },
+        onOpenDetail: (rid) => openRunDetail(rid, ctx, async () => { await Promise.all([loadOrg(), loadGrid({ silent: true })]); }),
+      }),
+    });
+
+    const stackThumbImg = applyThumbAspectRatio(
+      bindLocalImgFallback(
+        el("img", { class: "style-thumb", src, alt: stack.title, loading: "lazy", draggable: "false" }),
+        { fallbackSrc }
+      ),
+      coverImg?.width,
+      coverImg?.height
+    );
+    const card = el("div", {
+      class: "style-card work-local-card wk-stack-card" + ((selectMode || selectedIds.size > 0) ? " is-select-mode" : "") + ((allSelected || someSelected) ? " is-selected" : ""),
+      dataset: { stackKey: stack.key, stackRunIds: stackRunIds.join(",") },
+      draggable: "true",
+      onClick: (e) => {
+        if (selectMode || selectedIds.size > 0 || e.shiftKey) {
+          toggleStackSel();
+          return;
+        }
+        openStack();
+      },
+    },
+      checkBtn,
+      el("span", { class: "wk-stack-badge", title: `同一项目聚合：共 ${stack.totalImages} 张图 / ${stack.runs.length} 组任务` },
+        `📚 ${stack.totalImages} 张 · ${stack.runs.length} 组`
+      ),
+      stackThumbImg,
+      peekEntries.length ? (() => {
+        const peeksWrap = el("div", { class: "wk-stack-peeks" });
+        let alivePeeks = peekEntries.length;
+        peekEntries.forEach((pe) => {
+          const pImg = el("img", {
+            src: versionedLocalImg(pe.im.thumb || pe.im.path, state.imgRev, 180),
+            alt: "",
+            loading: "lazy",
+            draggable: "false",
+            onError: () => {
+              pImg.style.display = "none";
+              alivePeeks--;
+              if (alivePeeks <= 0) peeksWrap.hidden = true;
+            },
+          });
+          peeksWrap.appendChild(pImg);
+        });
+        return peeksWrap;
+      })() : null,
+      el("div", { class: "style-body" },
+        el("div", { class: "row", style: { justifyContent: "space-between", gap: "6px", flexWrap: "wrap" } },
+          el("span", { class: "badge wk-stack-kind-badge" }, kindBadge),
+          stack.starredCount > 0 ? el("span", { class: "muted", style: { fontSize: "11px" } }, `★ ${stack.starredCount}`) : null
+        ),
+        el("div", { class: "style-name" }, stack.title || "未命名项目叠"),
+        el("div", { class: "muted", style: { fontSize: "11.5px" } },
+          `点击展开故事板 · ${shortModelLabel(stack.coverRun?.modelLabel || stack.coverRun?.model) || modeLabel(stack.mode)}`
+        )
+      )
+    );
+
+    card.addEventListener("pointerenter", () => { hoveredRunId = stack.coverRun?.id || ""; });
+    card.addEventListener("pointerleave", () => { if (hoveredRunId === stack.coverRun?.id) hoveredRunId = ""; });
+    card.addEventListener("dragstart", (e) => {
+      e.dataTransfer?.setData(ORG_DRAG_MIME, JSON.stringify(stackRunIds));
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
+      card.classList.add("is-dragging");
+    });
+    card.addEventListener("dragend", () => { card.classList.remove("is-dragging"); });
+    return card;
+  }
+
+  function buildFlatImageCard(entry, flatList, flatIdx) {
+    const { run, im, idx, total } = entry;
+    const src = versionedLocalImg(im.thumb || im.path, state.imgRev, 480);
+    const fallbackSrc = im.thumb && im.path && im.thumb !== im.path ? versionedLocalImg(im.path, state.imgRev, 480) : "";
+    const isSelected = selectedIds.has(run.id);
+    const cleanImgTitle = cleanWorkTitleForStack(im.theme || run.title) || "未命名图片";
+    const cleanRunTitle = cleanWorkTitleForStack(run.title) || modeLabel(run.mode || "single");
+
+    const checkBtn = el("button", {
+      type: "button",
+      class: "wk-card-check" + (isSelected ? " is-checked" : ""),
+      title: "选中所属作品组",
+      onClick: (e) => {
+        e.stopPropagation();
+        toggleRunSelection(run.id, e.shiftKey);
+      },
+    }, isSelected ? "✓" : "");
+
+    const detailBtn = el("button", {
+      type: "button",
+      class: "wk-flat-detail-btn",
+      title: "查看配方与作品详情",
+      onClick: (e) => {
+        e.stopPropagation();
+        const runIds = currentItems.map((r) => r.id);
+        openRunDetail(run.id, ctx, async () => { await Promise.all([loadOrg(), loadGrid({ silent: true })]); }, { runIds, runs: currentItems, index: Math.max(0, runIds.indexOf(run.id)), facets });
+      },
+    }, "配方");
+
+    const flatThumbImg = applyThumbAspectRatio(
+      bindLocalImgFallback(
+        el("img", { class: "style-thumb", src, alt: cleanImgTitle, loading: "lazy", draggable: "false" }),
+        { fallbackSrc }
+      ),
+      im.width,
+      im.height
+    );
+    const card = el("div", {
+      class: "style-card work-local-card wk-flat-card" + ((selectMode || selectedIds.size > 0) ? " is-select-mode" : "") + (isSelected ? " is-selected" : ""),
+      dataset: { runId: run.id },
+      draggable: "true",
+      onClick: (e) => {
+        if (selectMode || selectedIds.size > 0 || e.shiftKey) {
+          toggleRunSelection(run.id, e.shiftKey);
+          return;
+        }
+        openMediaLightbox({
+          items: flatList.map((it) => ({
+            path: it.im.path,
+            title: cleanWorkTitleForStack(it.im.theme || it.run.title) || "未命名作品",
+            subtitle: `${cleanWorkTitleForStack(it.run.title) || ""} (${it.idx + 1}/${it.total})`,
+          })),
+          index: flatIdx,
+          title: "单图平铺预览",
+        });
+      },
+    },
+      checkBtn,
+      detailBtn,
+      total > 1 ? el("span", { class: "wk-flat-idx" }, `${idx + 1}/${total}`) : null,
+      flatThumbImg,
+      el("div", { class: "style-body" },
+        el("div", { class: "style-name" }, (run.starred ? "★ " : "") + cleanImgTitle),
+        el("div", { class: "muted", style: { fontSize: "11px" } }, `${modeLabel(run.mode || "single")} · ${cleanRunTitle}`)
+      )
+    );
+
+    card.addEventListener("pointerenter", () => { hoveredRunId = run.id; });
+    card.addEventListener("pointerleave", () => { if (hoveredRunId === run.id) hoveredRunId = ""; });
+    card.addEventListener("dragstart", (e) => {
+      const dragIds = isSelected ? Array.from(selectedIds) : [run.id];
+      e.dataTransfer?.setData(ORG_DRAG_MIME, JSON.stringify(dragIds));
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
+    });
+    return card;
+  }
+
+  const sectionMap = new Map();
+  const stackIndexMap = new Map(); // stack.key -> { sec, itemIdx, runsLen }
+  let liveFlatEntries = [];
+
+  const ensureMoreWorks = async () => {
+    if (loadingMore || loadedOffset >= totalWorks) return false;
+    const beforeLen = currentItems.length;
+    await loadGrid({ append: true, silent: true });
+    return currentItems.length > beforeLen;
+  };
+
+  const navCtxFor = (runId) => ({
+    runIds: liveNavRunIds,
+    runs: currentItems,
+    index: Math.max(0, liveNavRunIds.indexOf(runId)),
+    facets,
+    ensureMore: ensureMoreWorks,
+  });
+
+  function formatSectionCount(sec) {
+    if (sec.mode === "stacks") {
+      const collapsedStacks = sec.items.filter((st) => st.isStack).length;
+      const runCount = sec.items.reduce((sum, st) => sum + st.runs.length, 0);
+      return collapsedStacks > 0
+        ? `${sec.items.length} 项（含 ${collapsedStacks} 个项目叠 · 共 ${runCount} 组）`
+        : `${sec.items.length} 组`;
+    }
+    if (sec.mode === "flat") return `${sec.items.length} 张`;
+    return `${sec.items.length} 组`;
+  }
+
+  function getSectionRunIds(sec) {
+    if (sec.mode === "stacks") return sec.items.flatMap((st) => st.runs.map((r) => r.id));
+    if (sec.mode === "flat") return Array.from(new Set(sec.items.map((it) => it.entry.run.id)));
+    return sec.items.map((r) => r.id);
+  }
+
+  function buildCardForSectionItem(sec, item) {
+    if (sec.mode === "stacks") {
+      return item.isStack ? buildStackCard(item) : buildRunCard(item.coverRun, navCtxFor(item.coverRun.id));
+    }
+    if (sec.mode === "flat") {
+      return buildFlatImageCard(item.entry, liveFlatEntries, item.flatIdx);
+    }
+    return buildRunCard(item, navCtxFor(item.id));
+  }
+
+  function createAndRegisterSection({ key, heading, shortHeading, items, mode, showHeader = true }) {
+    const countEl = el("span", { class: "muted" }, "");
+    const selBtn = el("button", {
+      type: "button",
+      class: "wk-date-sel-btn",
+      hidden: true,
+    }, "本组全选");
+    const headEl = showHeader
+      ? el("div", { class: "wk-date-head" }, el("strong", null, heading), countEl, selBtn)
+      : null;
+    const bodyEl = el("div", { class: "wk-section-body" });
+    const sectionEl = el("section", { class: "wk-date-group", dataset: { secKey: key } }, headEl, bodyEl);
+
+    const sec = {
+      key,
+      heading,
+      shortHeading: shortHeading || heading,
+      items: [...items],
+      mode,
+      sectionEl,
+      bodyEl,
+      gridEl: null,
+      countEl,
+      selBtn,
+      syncHeaderSel: null,
+      mountGrid: null,
+    };
+
+    sec.syncHeaderSel = () => {
+      countEl.textContent = formatSectionCount(sec);
+      const inSelMode = selectMode || selectedIds.size > 0;
+      selBtn.hidden = !inSelMode;
+      if (!inSelMode) return;
+      const runIds = getSectionRunIds(sec);
+      const allSel = runIds.length > 0 && runIds.every((id) => selectedIds.has(id));
+      selBtn.textContent = allSel ? "取消本组" : "本组全选";
+    };
+
+    selBtn.addEventListener("click", () => {
+      const runIds = getSectionRunIds(sec);
+      const allSel = runIds.length > 0 && runIds.every((id) => selectedIds.has(id));
+      if (allSel) {
+        runIds.forEach((id) => selectedIds.delete(id));
+        allMatchingSelected = false;
+      } else {
+        runIds.forEach((id) => selectedIds.add(id));
+        selectMode = true;
+      }
+      syncToolbarState();
+      renderResultBar();
+      syncSelectionVisuals();
+      syncBulkBar();
+    });
+
+    sec.mountGrid = (targetBody, sRec) => {
+      clear(targetBody);
+      const g = masonry();
+      sRec.items.forEach((item) => {
+        const card = buildCardForSectionItem(sRec, item);
+        g.appendChild(card);
+        virtualCtrl.observeCard(card, sRec);
+      });
+      targetBody.appendChild(g);
+      return g;
+    };
+
+    virtualCtrl.registerSection(sec);
+    sec.gridEl = sec.mountGrid(bodyEl, sec);
+    sec.syncHeaderSel();
+    sectionMap.set(key, sec);
+    gridHost.appendChild(sectionEl);
+    return sec;
+  }
+
+  const bucketTailIndex = new Map(); // baseBucketKey -> current sub-chunk index
+
+  function resolveSubSectionForAppend(baseKey, heading, mode, showBaseHeader) {
+    let subIdx = bucketTailIndex.get(baseKey);
+    if (subIdx === undefined) {
+      subIdx = 0;
+      bucketTailIndex.set(baseKey, 0);
+    }
+    let key = subIdx === 0 ? baseKey : `${baseKey}#${subIdx}`;
+    let sec = sectionMap.get(key);
+    if (sec && sec.items.length >= MAX_SECTION_ITEMS) {
+      subIdx++;
+      bucketTailIndex.set(baseKey, subIdx);
+      key = `${baseKey}#${subIdx}`;
+      sec = sectionMap.get(key);
+    }
+    return {
+      key,
+      sec,
+      showHeader: showBaseHeader && subIdx === 0,
+      shortHeading: heading,
+    };
+  }
+
+  function createChunkedSectionsForBuckets(buckets, mode, showBaseHeader) {
+    buckets.forEach((b, baseKey) => {
+      let subIdx = 0;
+      for (let i = 0; i < b.items.length; i += MAX_SECTION_ITEMS) {
+        const slice = b.items.slice(i, i + MAX_SECTION_ITEMS);
+        const key = subIdx === 0 ? baseKey : `${baseKey}#${subIdx}`;
+        const sec = createAndRegisterSection({
+          key,
+          heading: b.heading,
+          shortHeading: b.heading,
+          items: slice,
+          mode,
+          showHeader: showBaseHeader && subIdx === 0,
+        });
+        if (mode === "stacks") {
+          slice.forEach((st, idxInSec) => stackIndexMap.set(st.key, { sec, itemIdx: idxInSec, runsLen: st.runs.length }));
+        }
+        bucketTailIndex.set(baseKey, subIdx);
+        subIdx++;
+      }
+    });
+  }
+
+  function renderCards({ appendRuns = null } = {}) {
+    if (!currentItems.length) {
+      virtualCtrl.resetSections();
+      sectionMap.clear();
+      stackIndexMap.clear();
+      bucketTailIndex.clear();
+      liveFlatEntries = [];
+      clear(gridHost);
+      gridHost.appendChild(el("div", { class: "card muted", style: { padding: "28px", textAlign: "center" } },
+        "当前筛选下暂无本地作品。所有生成的图片默认均保存于本地目录。"
+      ));
+      virtualCtrl.syncHud();
+      return;
+    }
+
+    const canIncremental = Boolean(appendRuns && appendRuns.length > 0 && sectionMap.size > 0);
+
+    // ---------- STACKS VIEW MODE ----------
+    if (state.viewMode === "stacks") {
+      const allStacks = groupRunsIntoStacks(currentItems);
+      if (canIncremental) {
+        allStacks.forEach((st, idx) => {
+          const existing = stackIndexMap.get(st.key);
+          if (existing) {
+            const { sec, itemIdx, runsLen } = existing;
+            sec.items[itemIdx] = st;
+            if (st.runs.length !== runsLen) {
+              existing.runsLen = st.runs.length;
+              sec.syncHeaderSel();
+              if (!sec.hibernated && sec.gridEl) {
+                const oldNode = sec.gridEl.querySelector(`[data-stack-key="${CSS.escape(st.key)}"]`)
+                  || (st.runs[0] ? sec.gridEl.querySelector(`[data-run-id="${CSS.escape(st.runs[0].id)}"]`) : null);
+                const newCard = buildCardForSectionItem(sec, st);
+                if (oldNode && oldNode.parentElement === sec.gridEl) {
+                  oldNode.replaceWith(newCard);
+                } else {
+                  sec.gridEl.appendChild(newCard);
+                }
+                virtualCtrl.observeCard(newCard, sec);
+                sec.gridEl.relayout?.();
+              }
+            }
+            return;
+          }
+          const baseKey = state.groupByDate
+            ? dateGroupBucketKey(st.latestAt || st.coverRun?.createdAt)
+            : `chunk:${Math.floor(idx / CHUNK_SIZE_NO_DATE)}`;
+          const heading = state.groupByDate
+            ? formatDateGroupHeading(st.latestAt || st.coverRun?.createdAt)
+            : `第 ${Math.floor(idx / CHUNK_SIZE_NO_DATE) + 1} 批`;
+          const target = resolveSubSectionForAppend(baseKey, heading, "stacks", state.groupByDate);
+          if (!target.sec) {
+            const sec = createAndRegisterSection({ key: target.key, heading, shortHeading: target.shortHeading, items: [st], mode: "stacks", showHeader: target.showHeader });
+            stackIndexMap.set(st.key, { sec, itemIdx: 0, runsLen: st.runs.length });
+          } else {
+            const sec = target.sec;
+            const itemIdx = sec.items.length;
+            sec.items.push(st);
+            stackIndexMap.set(st.key, { sec, itemIdx, runsLen: st.runs.length });
+            sec.syncHeaderSel();
+            if (!sec.hibernated && sec.gridEl) {
+              const card = buildCardForSectionItem(sec, st);
+              sec.gridEl.appendChild(card);
+              virtualCtrl.observeCard(card, sec);
+            }
+          }
+        });
+        virtualCtrl.syncHud();
+        return;
+      }
+
+      virtualCtrl.resetSections();
+      sectionMap.clear();
+      stackIndexMap.clear();
+      bucketTailIndex.clear();
+      clear(gridHost);
+      const buckets = new Map();
+      allStacks.forEach((st, idx) => {
+        const key = state.groupByDate
+          ? dateGroupBucketKey(st.latestAt || st.coverRun?.createdAt)
+          : `chunk:${Math.floor(idx / CHUNK_SIZE_NO_DATE)}`;
+        if (!buckets.has(key)) {
+          buckets.set(key, {
+            heading: state.groupByDate
+              ? formatDateGroupHeading(st.latestAt || st.coverRun?.createdAt)
+              : `第 ${Math.floor(idx / CHUNK_SIZE_NO_DATE) + 1} 批`,
+            items: [],
+          });
+        }
+        buckets.get(key).items.push(st);
+      });
+      createChunkedSectionsForBuckets(buckets, "stacks", state.groupByDate);
+      virtualCtrl.syncHud();
+      return;
+    }
+
+    // ---------- FLAT IMAGE VIEW MODE ----------
+    if (state.viewMode === "flat") {
+      if (canIncremental) {
+        const newWrapped = [];
+        appendRuns.forEach((run) => {
+          const doneImgs = (run.images || []).filter((i) => i.status === "done" && i.path);
+          doneImgs.forEach((im, idx) => {
+            const entry = { run, im, idx, total: doneImgs.length };
+            const flatIdx = liveFlatEntries.length;
+            liveFlatEntries.push(entry);
+            newWrapped.push({ entry, flatIdx });
+          });
+        });
+        newWrapped.forEach((wrapped) => {
+          const baseKey = state.groupByDate
+            ? dateGroupBucketKey(wrapped.entry.im.createdAt || wrapped.entry.run.createdAt)
+            : `chunk:${Math.floor(wrapped.flatIdx / 48)}`;
+          const heading = state.groupByDate
+            ? formatDateGroupHeading(wrapped.entry.im.createdAt || wrapped.entry.run.createdAt)
+            : `第 ${Math.floor(wrapped.flatIdx / 48) + 1} 批`;
+          const target = resolveSubSectionForAppend(baseKey, heading, "flat", state.groupByDate);
+          if (!target.sec) {
+            createAndRegisterSection({ key: target.key, heading, shortHeading: target.shortHeading, items: [wrapped], mode: "flat", showHeader: target.showHeader });
+          } else {
+            const sec = target.sec;
+            sec.items.push(wrapped);
+            sec.syncHeaderSel();
+            if (!sec.hibernated && sec.gridEl) {
+              const card = buildCardForSectionItem(sec, wrapped);
+              sec.gridEl.appendChild(card);
+              virtualCtrl.observeCard(card, sec);
+            }
+          }
+        });
+        virtualCtrl.syncHud();
+        return;
+      }
+
+      virtualCtrl.resetSections();
+      sectionMap.clear();
+      stackIndexMap.clear();
+      bucketTailIndex.clear();
+      clear(gridHost);
+      liveFlatEntries = [];
+      currentItems.forEach((run) => {
+        const doneImgs = (run.images || []).filter((i) => i.status === "done" && i.path);
+        doneImgs.forEach((im, idx) => liveFlatEntries.push({ run, im, idx, total: doneImgs.length }));
+      });
+      const buckets = new Map();
+      liveFlatEntries.forEach((entry, flatIdx) => {
+        const key = state.groupByDate
+          ? dateGroupBucketKey(entry.im.createdAt || entry.run.createdAt)
+          : `chunk:${Math.floor(flatIdx / 48)}`;
+        if (!buckets.has(key)) {
+          buckets.set(key, {
+            heading: state.groupByDate
+              ? formatDateGroupHeading(entry.im.createdAt || entry.run.createdAt)
+              : `第 ${Math.floor(flatIdx / 48) + 1} 批`,
+            items: [],
+          });
+        }
+        buckets.get(key).items.push({ entry, flatIdx });
+      });
+      createChunkedSectionsForBuckets(buckets, "flat", state.groupByDate);
+      virtualCtrl.syncHud();
+      return;
+    }
+
+    // ---------- RUNS VIEW MODE ----------
+    if (canIncremental) {
+      const startIndex = currentItems.length - appendRuns.length;
+      appendRuns.forEach((run, off) => {
+        const absIdx = startIndex + off;
+        const baseKey = state.groupByDate
+          ? dateGroupBucketKey(run.createdAt)
+          : `chunk:${Math.floor(absIdx / CHUNK_SIZE_NO_DATE)}`;
+        const heading = state.groupByDate
+          ? formatDateGroupHeading(run.createdAt)
+          : `第 ${Math.floor(absIdx / CHUNK_SIZE_NO_DATE) + 1} 批`;
+        const target = resolveSubSectionForAppend(baseKey, heading, "runs", state.groupByDate);
+        if (!target.sec) {
+          createAndRegisterSection({ key: target.key, heading, shortHeading: target.shortHeading, items: [run], mode: "runs", showHeader: target.showHeader });
+        } else {
+          const sec = target.sec;
+          sec.items.push(run);
+          sec.syncHeaderSel();
+          if (!sec.hibernated && sec.gridEl) {
+            const card = buildCardForSectionItem(sec, run);
+            sec.gridEl.appendChild(card);
+            virtualCtrl.observeCard(card, sec);
+          }
+        }
+      });
+      virtualCtrl.syncHud();
+      return;
+    }
+
+    virtualCtrl.resetSections();
+    sectionMap.clear();
+    stackIndexMap.clear();
+    bucketTailIndex.clear();
+    clear(gridHost);
+    const buckets = new Map();
+    currentItems.forEach((run, idx) => {
+      const key = state.groupByDate
+        ? dateGroupBucketKey(run.createdAt)
+        : `chunk:${Math.floor(idx / CHUNK_SIZE_NO_DATE)}`;
+      if (!buckets.has(key)) {
+        buckets.set(key, {
+          heading: state.groupByDate
+            ? formatDateGroupHeading(run.createdAt)
+            : `第 ${Math.floor(idx / CHUNK_SIZE_NO_DATE) + 1} 批`,
+          items: [],
+        });
+      }
+      buckets.get(key).items.push(run);
+    });
+    createChunkedSectionsForBuckets(buckets, "runs", state.groupByDate);
+    virtualCtrl.syncHud();
+  }
+
+  async function loadOrg() {
+    try {
+      const res = await api("GET", "/api/works/org");
+      if (res?.facets) {
+        facets = res.facets;
+        cachedOrgFacets = res.facets;
+        populateFacetSelects();
+        renderSidebar();
+        renderActiveChips();
+        virtualCtrl.syncHud();
       }
     } catch {}
-    renderCards();
   }
+
+  async function enterMissingWorkbench() {
+    virtualCtrl.resetSections();
+    sectionMap.clear();
+    stackIndexMap.clear();
+    bucketTailIndex.clear();
+    filterBar.hidden = true;
+    facetsStrip.hidden = true;
+    activeChipsHost.hidden = true;
+    resultBarHost.hidden = true;
+    loadMoreHost.hidden = true;
+    bulkBarHost.hidden = true;
+    virtualCtrl.syncHud();
+    await renderMissingWorksWorkbench({
+      host: gridHost,
+      onMutated: async () => { await loadOrg(); },
+      onOpenRun: (rid) => openRunDetail(rid, ctx, async () => {
+        await loadOrg();
+        if (state.missingOnly) void enterMissingWorkbench();
+      }),
+      onBackToAll: () => {
+        state.missingOnly = false;
+        renderSidebar();
+        syncToolbarState();
+        void loadGrid();
+      },
+    });
+  }
+
+  async function loadGrid({ append = false, silent = false, restoreScroll = false } = {}) {
+    if (state.missingOnly) {
+      await enterMissingWorkbench();
+      return;
+    }
+    filterBar.hidden = false;
+    loadMoreHost.hidden = false;
+    if (append && loadingMore) return;
+    const seq = ++loadSeq;
+    const prevScrollTop = (silent && scrollEl) ? scrollEl.scrollTop : 0;
+    const wantRestoreTarget = (!append && restoreScroll && state.savedScrollTop > 40 && state.savedFilterKey === currentFilterKey())
+      ? Math.max(PAGE_SIZE, Math.min(360, state.savedLoadedTarget || PAGE_SIZE))
+      : 0;
+    const reqOffset = append ? loadedOffset : 0;
+    const reqLimit = append ? PAGE_SIZE : Math.max(PAGE_SIZE, wantRestoreTarget || loadedOffset || PAGE_SIZE);
+    if (append) {
+      loadingMore = true;
+      loadFailed = false;
+      renderLoadMoreBar();
+    }
+    const qs = buildFilterQueryParams({
+      limit: String(reqLimit),
+      offset: String(reqOffset),
+    });
+    let res;
+    try {
+      res = await api("GET", `/api/works?${qs.toString()}`);
+    } catch (err) {
+      if (append) {
+        loadingMore = false;
+        loadFailed = true;
+        renderLoadMoreBar();
+      }
+      // Never wipe already-loaded works on a transient background refresh error (#860).
+      if (!silent) {
+        toast(err?.message || "加载作品列表失败，已保留当前画面", { type: "warn" });
+      }
+      return;
+    }
+    if (seq !== loadSeq || !root.isConnected || state.tab !== "local") return;
+
+    const batch = (res?.items || []).filter((run) => (run.images || []).some((i) => i.status === "done" && i.path));
+    totalWorks = Number.isFinite(Number(res?.total)) ? Number(res.total) : (append ? currentItems.length + batch.length : batch.length);
+    let newlyAdded = null;
+    if (append) {
+      const seen = new Set(currentItems.map((r) => r.id));
+      newlyAdded = [];
+      for (const r of batch) {
+        if (!seen.has(r.id)) {
+          seen.add(r.id);
+          currentItems.push(r);
+          liveNavRunIds.push(r.id);
+          newlyAdded.push(r);
+        }
+      }
+      loadedOffset = reqOffset + (res?.items?.length || 0);
+      loadingMore = false;
+      loadFailed = false;
+    } else {
+      currentItems = batch;
+      liveNavRunIds.length = 0;
+      batch.forEach((r) => liveNavRunIds.push(r.id));
+      loadedOffset = res?.items?.length || 0;
+      loadingMore = false;
+      loadFailed = false;
+    }
+
+    if (!(allMatchingSelected && silent)) {
+      const visibleIds = new Set(currentItems.map((r) => r.id));
+      Array.from(selectedIds).forEach((id) => { if (!visibleIds.has(id)) selectedIds.delete(id); });
+    }
+    syncToolbarState();
+    renderActiveChips();
+    renderResultBar();
+    syncBulkBar();
+    renderCards({ appendRuns: append ? newlyAdded : null });
+    renderLoadMoreBar();
+
+    if (silent && scrollEl && prevScrollTop > 0) {
+      requestAnimationFrame(() => {
+        if (scrollEl.isConnected) scrollEl.scrollTop = prevScrollTop;
+      });
+    } else if (restoreScroll && scrollEl && state.savedScrollTop > 40 && state.savedFilterKey === currentFilterKey()) {
+      const targetTop = state.savedScrollTop;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (scrollEl.isConnected) {
+          scrollEl.scrollTop = targetTop;
+          virtualCtrl.syncHud();
+        }
+      }));
+    }
+  }
+
+  let eventRefreshTimer = null;
+  const scheduleSilentRefresh = () => {
+    clearTimeout(eventRefreshTimer);
+    eventRefreshTimer = setTimeout(() => {
+      if (!root.isConnected || state.tab !== "local") return;
+      void Promise.all([loadOrg(), loadGrid({ append: false, silent: true })]);
+    }, 260);
+  };
+
+  const onWorksKeyDown = (e) => {
+    if (!root.isConnected || state.tab !== "local") {
+      document.removeEventListener("keydown", onWorksKeyDown);
+      return;
+    }
+    if (document.querySelector("dialog[open]")) return;
+    const t = e.target;
+    const isTyping = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+    if (isTyping) return;
+    if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === "a") {
+      if (!currentItems.length) return;
+      e.preventDefault();
+      selectMode = true;
+      allMatchingSelected = false;
+      currentItems.forEach((r) => selectedIds.add(r.id));
+      syncToolbarState();
+      renderResultBar();
+      syncSelectionVisuals();
+      syncBulkBar();
+    } else if (e.key === "Escape" && (selectMode || selectedIds.size > 0)) {
+      e.preventDefault();
+      resetSelection({ exitMode: true });
+      syncToolbarState();
+      renderResultBar();
+      syncSelectionVisuals();
+      syncBulkBar();
+    } else if (e.code === "Space" && !e.ctrlKey && !e.metaKey && !e.altKey && currentItems.length) {
+      e.preventDefault();
+      const lbItems = [];
+      let startIdx = 0;
+      currentItems.forEach((r) => {
+        const im = (r.images || []).find((i) => i.status === "done" && i.path);
+        if (!im) return;
+        if (hoveredRunId && r.id === hoveredRunId) startIdx = lbItems.length;
+        lbItems.push({
+          path: im.path,
+          thumb: im.thumb || im.path,
+          title: cleanWorkTitleForStack(r.title) || "未命名作品",
+          runId: r.id,
+          imageId: im.id,
+          version: state.imgRev || "",
+        });
+      });
+      if (lbItems.length) {
+        openMediaLightbox({ items: lbItems, index: startIdx, title: "快速看图 (Space)" });
+      }
+    }
+  };
+  document.addEventListener("keydown", onWorksKeyDown);
 
   const unsub = onEvent((msg) => {
     if (!root.isConnected || state.tab !== "local") {
+      clearTimeout(eventRefreshTimer);
+      document.removeEventListener("keydown", onWorksKeyDown);
       unsub();
       return;
     }
     if (msg.type === "work_updated") {
       state.imgRev = Date.now();
-      loadGrid();
+      scheduleSilentRefresh();
       return;
     }
-    if (msg.type === "job" || msg.type === "run" || msg.type === "work_published") loadGrid();
+    if (msg.type === "job" || msg.type === "run" || msg.type === "work_published") {
+      scheduleSilentRefresh();
+    }
   });
 
-  await loadGrid();
+  const cleanupLocal = () => {
+    if (scrollEl && root.isConnected) {
+      state.savedScrollTop = scrollEl.scrollTop || 0;
+      state.savedFilterKey = currentFilterKey();
+      state.savedLoadedTarget = currentItems.length;
+    }
+    clearTimeout(eventRefreshTimer);
+    document.removeEventListener("keydown", onWorksKeyDown);
+    unsub();
+    virtualCtrl.destroy();
+  };
+  root._onUnmount = cleanupLocal;
+
+  renderSidebar();
+  syncToolbarState();
+  await Promise.all([loadOrg(), loadGrid({ restoreScroll: true })]);
+}
+
+function buildWorkOrgCard(run, onChanged, initialFacets = null) {
+  const card = el("div", { class: "work-info-card wk-detail-org-card" });
+  let facets = initialFacets || cachedOrgFacets || { collections: [], tags: [] };
+  let colPanelOpen = false;
+  let tagSuggestOpen = false;
+  let newColDraft = "";
+  let tagDraft = "";
+  let busyCol = false;
+  let busyTag = false;
+
+  const hasLower = (arr, val) => (arr || []).some((x) => String(x).toLowerCase() === String(val).toLowerCase());
+
+  const addTags = async (rawTags) => {
+    const clean = (Array.isArray(rawTags) ? rawTags : parseTagInput(rawTags))
+      .filter((t) => t && !hasLower(run.tags, t));
+    if (!clean.length || busyTag) return;
+    busyTag = true;
+    const prev = [...(run.tags || [])];
+    run.tags = [...prev, ...clean];
+    tagDraft = "";
+    render({ focusTag: true });
+    try {
+      await api("POST", "/api/works/batch-tags", { runIds: [run.id], add: clean, remove: [] });
+      await refreshFacetsOnly();
+      if (typeof onChanged === "function") void onChanged();
+    } catch (e) {
+      run.tags = prev;
+      toast(e?.message || "添加标签失败", { type: "error" });
+      render({ focusTag: true });
+    } finally {
+      busyTag = false;
+    }
+  };
+
+  const removeTag = async (tag) => {
+    if (busyTag) return;
+    busyTag = true;
+    const prev = [...(run.tags || [])];
+    run.tags = prev.filter((t) => t !== tag);
+    render();
+    try {
+      await api("POST", "/api/works/batch-tags", { runIds: [run.id], add: [], remove: [tag] });
+      await refreshFacetsOnly();
+      if (typeof onChanged === "function") void onChanged();
+    } catch (e) {
+      run.tags = prev;
+      toast(e?.message || "移除标签失败", { type: "error" });
+      render();
+    } finally {
+      busyTag = false;
+    }
+  };
+
+  const toggleCollection = async (col, nextChecked) => {
+    if (busyCol || !col?.id) return;
+    busyCol = true;
+    const prev = [...(run.collectionIds || [])];
+    run.collectionIds = nextChecked
+      ? Array.from(new Set([...prev, col.id]))
+      : prev.filter((cid) => cid !== col.id);
+    render();
+    try {
+      await api("POST", `/api/works/collections/${encodeURIComponent(col.id)}/items`, {
+        runIds: [run.id],
+        action: nextChecked ? "add" : "remove",
+      });
+      await refreshFacetsOnly();
+      if (typeof onChanged === "function") void onChanged();
+    } catch (e) {
+      run.collectionIds = prev;
+      toast(e?.message || "更新作品集失败", { type: "error" });
+      render();
+    } finally {
+      busyCol = false;
+    }
+  };
+
+  const createAndAssignCollection = async (name) => {
+    const clean = String(name || "").trim();
+    if (!clean || busyCol) return;
+    busyCol = true;
+    try {
+      const color = ORG_COLORS[(facets.collections || []).length % ORG_COLORS.length] || "#B74227";
+      const res = await api("POST", "/api/works/collections", { name: clean, color, icon: "📁" });
+      const created = res?.collection;
+      if (created?.id) {
+        await api("POST", `/api/works/collections/${encodeURIComponent(created.id)}/items`, {
+          runIds: [run.id],
+          action: "add",
+        });
+        run.collectionIds = Array.from(new Set([...(run.collectionIds || []), created.id]));
+        newColDraft = "";
+        toast(`✓ 已新建并归入「${clean}」`);
+        await refreshFacetsOnly();
+        if (typeof onChanged === "function") void onChanged();
+      }
+    } catch (e) {
+      toast(e?.message || "新建作品集失败", { type: "error" });
+    } finally {
+      busyCol = false;
+      render({ focusNewCol: colPanelOpen });
+    }
+  };
+
+  const refreshFacetsOnly = async () => {
+    try {
+      const orgRes = await api("GET", "/api/works/org");
+      if (orgRes?.facets) facets = orgRes.facets;
+    } catch {}
+    render();
+  };
+
+  const render = ({ focusTag = false, focusNewCol = false } = {}) => {
+    clear(card);
+    const allCols = Array.isArray(facets.collections) ? facets.collections : [];
+    const assignedIds = new Set(run.collectionIds || []);
+    const assignedCols = (run.collectionIds || [])
+      .map((cid) => allCols.find((c) => c.id === cid))
+      .filter(Boolean);
+    const tags = Array.isArray(run.tags) ? run.tags : [];
+
+    // Row 1: Inline virtual collections
+    const colChips = assignedCols.map((c) => el("span", { class: "wk-tag-chip is-static" },
+      el("span", { class: "wk-col-dot", style: { background: c.color || "#B74227" } }),
+      ` ${c.name}`,
+      el("button", {
+        type: "button",
+        class: "wk-chip-rm",
+        title: `从「${c.name}」移出（不删原图）`,
+        "aria-label": `从${c.name}移出`,
+        onClick: () => void toggleCollection(c, false),
+      }, "×")
+    ));
+
+    const toggleColBtn = el("button", {
+      type: "button",
+      class: "wk-inline-add-btn" + (colPanelOpen ? " is-open" : ""),
+      onClick: () => {
+        colPanelOpen = !colPanelOpen;
+        render({ focusNewCol: colPanelOpen && !allCols.length });
+      },
+    }, colPanelOpen ? "完成" : "+ 作品集");
+
+    card.appendChild(el("div", { class: "wk-detail-org-row" },
+      el("span", { class: "wk-detail-org-label" }, "作品集"),
+      el("div", { class: "wk-detail-org-content" }, ...colChips, toggleColBtn)
+    ));
+
+    let newColIn = null;
+    if (colPanelOpen) {
+      newColIn = el("input", {
+        class: "input input-sm",
+        value: newColDraft,
+        placeholder: "新建作品集并加入，回车确认…",
+        style: { flex: "1" },
+      });
+      newColIn.addEventListener("input", () => { newColDraft = newColIn.value; });
+      newColIn.addEventListener("keydown", (e) => {
+        if (e.isComposing) return;
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.stopPropagation();
+          void createAndAssignCollection(newColIn.value);
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          colPanelOpen = false;
+          render();
+        }
+      });
+
+      const listEl = el("div", { class: "wk-inline-col-list" });
+      if (!allCols.length) {
+        listEl.appendChild(el("span", { class: "muted", style: { fontSize: "11.5px", padding: "2px 4px" } }, "还没有作品集，在下方直接新建"));
+      } else {
+        allCols.forEach((c) => {
+          const cb = el("input", { type: "checkbox" });
+          cb.checked = assignedIds.has(c.id);
+          cb.addEventListener("change", () => void toggleCollection(c, cb.checked));
+          listEl.appendChild(el("label", { class: "wk-pick-row", style: { padding: "4px 6px", fontSize: "12.5px" } },
+            cb,
+            el("span", { class: "wk-col-dot", style: { background: c.color || "#B74227" } }),
+            el("span", { class: "wk-pick-name" }, `${c.icon || "📁"} ${c.name}`),
+            el("span", { class: "muted", style: { fontSize: "11px" } }, String(c.runCount || 0))
+          ));
+        });
+      }
+
+      card.appendChild(el("div", { class: "wk-inline-col-panel" },
+        listEl,
+        el("div", { class: "row", style: { gap: "6px" } },
+          newColIn,
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => void createAndAssignCollection(newColIn.value),
+          }, "＋ 新建")
+        )
+      ));
+    }
+
+    // Row 2: Inline tag editor
+    const tagChips = tags.map((t) => el("span", { class: "wk-tag-chip is-active is-static" },
+      `#${t}`,
+      el("button", {
+        type: "button",
+        class: "wk-chip-rm",
+        title: `移除标签 #${t}`,
+        "aria-label": `移除标签 ${t}`,
+        onClick: () => void removeTag(t),
+      }, "×")
+    ));
+
+    const tagIn = el("input", {
+      class: "wk-inline-tag-input",
+      value: tagDraft,
+      placeholder: "+ 添加标签，回车确认",
+      "aria-label": "添加标签",
+    });
+    tagIn.addEventListener("focus", () => {
+      if (!tagSuggestOpen) {
+        tagSuggestOpen = true;
+        renderSuggest();
+      }
+    });
+    tagIn.addEventListener("blur", () => {
+      setTimeout(() => {
+        if (!card.contains(document.activeElement) && tagSuggestOpen) {
+          tagSuggestOpen = false;
+          renderSuggest();
+        }
+      }, 150);
+    });
+    tagIn.addEventListener("input", () => {
+      tagDraft = tagIn.value;
+      if (/[,，;；]/.test(tagIn.value)) {
+        const val = tagIn.value;
+        tagIn.value = "";
+        tagDraft = "";
+        void addTags(val);
+      }
+    });
+    tagIn.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (tagIn.value.trim()) void addTags(tagIn.value);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        tagSuggestOpen = false;
+        tagIn.blur();
+        renderSuggest();
+      } else if (e.key === "Backspace" && !tagIn.value && tags.length) {
+        void removeTag(tags[tags.length - 1]);
+      }
+    });
+
+    card.appendChild(el("div", { class: "wk-detail-org-row" },
+      el("span", { class: "wk-detail-org-label" }, "标签"),
+      el("div", { class: "wk-detail-org-content" }, ...tagChips, tagIn)
+    ));
+
+    const suggestHost = el("div", { class: "wk-inline-tag-suggest", hidden: true });
+    const renderSuggest = () => {
+      clear(suggestHost);
+      const candidates = (facets.tags || [])
+        .map((x) => (typeof x === "string" ? x : x.tag))
+        .filter((t) => t && !hasLower(run.tags, t))
+        .slice(0, 10);
+      if (!tagSuggestOpen || !candidates.length) {
+        suggestHost.hidden = true;
+        return;
+      }
+      suggestHost.hidden = false;
+      suggestHost.appendChild(el("span", { class: "muted", style: { fontSize: "11px" } }, "常用："));
+      candidates.forEach((t) => {
+        suggestHost.appendChild(el("button", {
+          type: "button",
+          class: "wk-tag-chip",
+          onMousedown: (e) => e.preventDefault(),
+          onClick: () => void addTags([t]),
+        }, `+ ${t}`));
+      });
+    };
+    renderSuggest();
+    card.appendChild(suggestHost);
+
+    if (focusTag) setTimeout(() => tagIn.focus(), 10);
+    if (focusNewCol && newColIn) setTimeout(() => newColIn.focus(), 10);
+  };
+
+  render();
+  if (!initialFacets && !cachedOrgFacets) {
+    void api("GET", "/api/works/org").then((orgRes) => {
+      if (orgRes?.facets) {
+        facets = orgRes.facets;
+        cachedOrgFacets = orgRes.facets;
+        render();
+      }
+    }).catch(() => {});
+  }
+  return card;
+}
+
+function parseRunMeta(run) {
+  if (!run || !run.meta) return {};
+  if (typeof run.meta === "object") return run.meta;
+  try {
+    const parsed = JSON.parse(run.meta);
+    return (parsed && typeof parsed === "object") ? parsed : {};
+  } catch {
+    return {};
+  }
 }
 
 function parseRunRecipe(run) {
@@ -439,6 +2539,7 @@ function modeLabel(mode) {
     edit: "局部改图",
     "graphic-text": "图文模式",
     "pure-image": "纯图模式",
+    "pure-visual": "纯图模式",
   };
   return m[mode] || mode;
 }
@@ -452,17 +2553,10 @@ function formatRecipeItemLabel(item) {
   return id || name;
 }
 
-async function openRunDetail(runId, ctx, onChanged) {
-  let detail;
-  try {
-    detail = await api("GET", `/api/works/${encodeURIComponent(runId)}`);
-  } catch (e) {
-    toast(e.message);
-    return;
-  }
+function buildParsedDetailData(detail) {
   const run = detail.run;
   const versions = detail.versions || [];
-  let doneImages = (run.images || []).filter((i) => i.status === "done" && i.path);
+  const doneImages = (run.images || []).filter((i) => i.status === "done" && i.path);
   const doneVersions = versions.filter((v) => v.id === run.id || v.status === "done");
   const fallbackRec = parseRunRecipe(run);
   const rr = detail.resolvedRecipe || {};
@@ -512,13 +2606,61 @@ async function openRunDetail(runId, ctx, onChanged) {
   };
   const expandedInfo = extractExpandedPrompts(run, doneImages);
   const originalReqText = String(run.originalRequest || "").trim();
-  const isDirectPrompt = Boolean(detail.isDirectPrompt);
-  const runMetaObj = (() => {
-    try {
-      return typeof run.meta === "string" ? JSON.parse(run.meta || "{}") : (run.meta || {});
-    } catch { return {}; }
-  })();
+  const runMetaObj = parseRunMeta(run);
+  const isDirectPrompt = detail._partial ? Boolean(runMetaObj.directPrompt) : Boolean(detail.isDirectPrompt);
   const runRefs = Array.isArray(runMetaObj?.refs) ? runMetaObj.refs : [];
+  const sourceDoc = (() => {
+    const raw = runMetaObj?.sourceDoc;
+    if (raw && typeof raw === "object" && (raw.kind === "canvas" || raw.kind === "article")) {
+      if (raw.docId || raw.file) return raw;
+    }
+    if (run.mode === "canvas" && String(run.groupId || "").trim()) {
+      return { kind: "canvas", docId: String(run.groupId).trim(), title: "" };
+    }
+    return null;
+  })();
+  return {
+    run,
+    versions,
+    doneImages,
+    doneVersions,
+    parsedRec,
+    expandedInfo,
+    originalReqText,
+    isDirectPrompt,
+    runRefs,
+    sourceDoc,
+    partial: Boolean(detail._partial),
+  };
+}
+
+async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx = 0) {
+  const hasCrossNav = Boolean(navCtx && Array.isArray(navCtx.runIds) && navCtx.runIds.length > 1);
+  let curNavIdx = hasCrossNav ? Math.max(0, Number(navCtx.index) || 0) : 0;
+  const seedRun0 = hasCrossNav && Array.isArray(navCtx.runs) ? navCtx.runs[curNavIdx] : null;
+  let initialDetail = runDetailCache.get(runId) || null;
+  if (!initialDetail && seedRun0 && seedRun0.id === runId) {
+    initialDetail = { run: seedRun0, versions: [], resolvedRecipe: {}, _partial: true };
+  }
+  if (!initialDetail) {
+    try {
+      initialDetail = await fetchRunDetailCached(runId);
+    } catch (e) {
+      toast(e.message);
+      return;
+    }
+  }
+
+  let curData = buildParsedDetailData(initialDetail);
+  let run = curData.run;
+  let doneImages = curData.doneImages;
+  let doneVersions = curData.doneVersions;
+  let parsedRec = curData.parsedRec;
+  let expandedInfo = curData.expandedInfo;
+  let originalReqText = curData.originalReqText;
+  let isDirectPrompt = curData.isDirectPrompt;
+  let runRefs = curData.runRefs;
+  let sourceDoc = curData.sourceDoc;
 
   const galleryLabelOf = (gid) => ({
     "ruic-poses": "姿态图鉴",
@@ -562,10 +2704,10 @@ async function openRunDetail(runId, ctx, onChanged) {
     return refEncoded;
   };
 
-  // Shared modal state
-  let activeIdx = 0;
+  // Shared persistent modal state (#875: in-place zero-jank flipping)
+  let activeIdx = Math.max(0, Math.min(Math.max(0, doneImages.length - 1), Number(initialImgIdx) || 0));
   let activeTab = "details"; // "details" | "publish"
-  const publishMode = isDirectPrompt ? "inspiration" : "work"; // Strictly mutually exclusive (#118)
+  let publishMode = isDirectPrompt ? "inspiration" : "work";
   const autoShareCfg = getAutoShareSnapshot().config;
   let workPrice = categoryDefaultPrice(autoShareCfg, "work");
   let inspPrice = categoryDefaultPrice(autoShareCfg, "inspiration");
@@ -575,31 +2717,72 @@ async function openRunDetail(runId, ctx, onChanged) {
   let conflictNotice = null;
   let trashArmed = false;
   let trashTimer = null;
-  const selectedIds = new Set(doneImages.slice(0, 12).map((i) => i.id));
+  let selectedIds = new Set(doneImages.slice(0, 12).map((i) => i.id));
+  let mountSeq = 0;
+  let heroLoadSeq = 0;
+  let prefetchTimer = null;
 
-  // ---------- LEFT STAGE: Museum-paper hero viewer + filmstrip + action dock ----------
+  const syncRunToNavList = () => {
+    if (hasCrossNav && Array.isArray(navCtx.runs) && navCtx.runs[curNavIdx]?.id === run.id) {
+      Object.assign(navCtx.runs[curNavIdx], {
+        title: run.title,
+        starred: run.starred,
+        tags: run.tags,
+        collectionIds: run.collectionIds,
+        images: run.images,
+        publishedWorkId: run.publishedWorkId,
+        publishedUrl: run.publishedUrl,
+      });
+    }
+  };
+
+  // ---------- LEFT STAGE: Persistent hero viewer + filmstrip + action dock ----------
   const stageMetaEl = el("span", { class: "wd-meta-pill" }, "");
   const zoomBtn = el("button", {
     type: "button",
     class: "wd-meta-pill",
     style: { cursor: "pointer" },
-    title: "独立全屏查看高清无损原图（支持滚轮缩放、拖拽和键盘切换）",
+    title: "独立全屏查看高清无损原图（支持滚轮缩放、拖拽、点击与键盘翻看）",
   }, "⛶ 全屏原图");
   const versionStrip = el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } });
-  if (doneVersions.length > 1) {
-    doneVersions.forEach((v, idx) => {
-      versionStrip.appendChild(el("button", {
+  const sourceDocHost = el("div", { class: "row", style: { gap: "6px", alignItems: "center" } });
+
+  const renderStageTopBadges = () => {
+    clear(versionStrip);
+    if (doneVersions.length > 1) {
+      doneVersions.forEach((v, idx) => {
+        versionStrip.appendChild(el("button", {
+          type: "button",
+          class: "pill-btn" + (v.id === run.id ? " pill-accent" : ""),
+          style: { padding: "2px 8px", fontSize: "11.5px" },
+          onClick: () => void mountRun(v.id, curNavIdx, 0, { isVersionJump: true }),
+        }, `v${idx + 1}`));
+      });
+    }
+    clear(sourceDocHost);
+    if (sourceDoc) {
+      sourceDocHost.appendChild(el("button", {
         type: "button",
-        class: "pill-btn" + (v.id === run.id ? " pill-accent" : ""),
-        style: { padding: "2px 8px", fontSize: "11.5px" },
-        onClick: () => { closeModal(); openRunDetail(v.id, ctx, onChanged); },
-      }, `v${idx + 1}`));
-    });
-  }
+        class: "wd-meta-pill",
+        style: { cursor: "pointer", color: "var(--accent-text-strong, #8f2e1a)", fontWeight: "600" },
+        title: sourceDoc.title ? `返回来源${sourceDoc.kind === "article" ? "文章" : "画布"}：${sourceDoc.title}` : "返回来源项目继续编辑",
+        onClick: () => {
+          closeModal();
+          if (sourceDoc.kind === "article") {
+            if (sourceDoc.file) ctx.go("article", { openVaultFile: sourceDoc.file });
+            else ctx.go("article", { docId: sourceDoc.docId || "" });
+          } else {
+            ctx.go("canvas", { docId: sourceDoc.docId || "" });
+          }
+        },
+      }, sourceDoc.kind === "article" ? "↗ 打开原文章" : "↗ 打开原画布"));
+    }
+    sourceDocHost.appendChild(zoomBtn);
+  };
 
   const stageTop = el("div", { class: "wd-stage-top" },
     el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } }, stageMetaEl, versionStrip),
-    zoomBtn
+    sourceDocHost
   );
 
   const heroImg = el("img", {
@@ -619,52 +2802,92 @@ async function openRunDetail(runId, ctx, onChanged) {
     ),
     brokenRefetchBtn
   );
-  const prevBtn = el("button", { type: "button", class: "wd-nav-btn is-prev", "aria-label": "上一张", hidden: doneImages.length <= 1 }, "‹");
-  const nextBtn = el("button", { type: "button", class: "wd-nav-btn is-next", "aria-label": "下一张", hidden: doneImages.length <= 1 }, "›");
+  const prevBtn = el("button", { type: "button", class: "wd-nav-btn is-prev", "aria-label": "上一张", hidden: true }, "‹");
+  const nextBtn = el("button", { type: "button", class: "wd-nav-btn is-next", "aria-label": "下一张", hidden: true }, "›");
   const canvasWrap = el("div", { class: "wd-canvas-wrap" },
     heroImg,
     emptyHero,
     brokenCard
   );
-  // Keep prev/next arrows in a non-scrolling positioned wrapper so zooming and
-  // scrolling inside .wd-canvas-wrap never drags the arrows across the image (#510).
   const canvasFrame = el("div", { class: "wd-canvas-frame" },
     canvasWrap,
     prevBtn,
     nextBtn
   );
 
-  heroImg.addEventListener("load", () => {
-    heroImg.hidden = false;
+  const loadHeroProgressive = (im) => {
+    const seq = ++heroLoadSeq;
+    const hiUrl = versionedLocalImg(im.path, state.imgRev, 1440);
     brokenCard.hidden = true;
     emptyHero.hidden = true;
+    heroImg.hidden = false;
     zoomBtn.hidden = false;
-  });
-  heroImg.addEventListener("error", () => {
-    if (!doneImages.length) return;
-    heroImg.hidden = true;
-    brokenCard.hidden = false;
-    zoomBtn.hidden = true;
-  });
+    heroImg.alt = `${run.title || "作品"} #${activeIdx + 1}`;
+    if (preloadedHeroUrls.has(hiUrl)) {
+      heroImg.src = hiUrl;
+      return;
+    }
+    const thumbUrl = im.thumb ? versionedLocalImg(im.thumb, state.imgRev, 480) : "";
+    if (thumbUrl && thumbUrl !== hiUrl) {
+      heroImg.src = thumbUrl;
+    }
+    const loader = new Image();
+    loader.decoding = "async";
+    loader.onload = () => {
+      preloadedHeroUrls.add(hiUrl);
+      if (seq !== heroLoadSeq) return;
+      heroImg.src = hiUrl;
+    };
+    loader.onerror = () => {
+      if (seq !== heroLoadSeq) return;
+      if (!thumbUrl) {
+        heroImg.hidden = true;
+        brokenCard.hidden = false;
+        zoomBtn.hidden = true;
+      }
+    };
+    loader.src = hiUrl;
+  };
 
   const openFullLightbox = () => {
     if (!doneImages.length) return;
+    // Build full playlist across all runs in navCtx so fullscreen prev/next buttons
+    // work even when viewing single-image works (#875).
+    const flatItems = [];
+    let startFlatIdx = 0;
+    const sourceRuns = (hasCrossNav && Array.isArray(navCtx.runs) && navCtx.runs.length > 1)
+      ? navCtx.runs
+      : [run];
+    sourceRuns.forEach((rObj, rIdx) => {
+      const rImgs = ((rObj.id === run.id ? doneImages : rObj.images) || []).filter((i) => i.status === "done" && i.path);
+      const rTitle = cleanWorkTitleForStack(rObj.title) || "作品原图";
+      rImgs.forEach((im, iIdx) => {
+        if (rObj.id === run.id && iIdx === activeIdx) startFlatIdx = flatItems.length;
+        flatItems.push({
+          path: im.path,
+          thumb: im.thumb || im.path,
+          title: rImgs.length > 1 ? `${rTitle} · 第 ${iIdx + 1} 张` : rTitle,
+          width: im.width || 0,
+          height: im.height || 0,
+          imageId: im.id || "",
+          runId: rObj.id || "",
+          runIdx: rIdx,
+          imgIdx: iIdx,
+          version: state.imgRev || "",
+        });
+      });
+    });
+    if (!flatItems.length) return;
     openMediaLightbox({
-      items: doneImages.map((im, i) => ({
-        path: im.path,
-        thumb: im.thumb || im.path,
-        title: doneImages.length > 1 ? `${run.title || "作品原图"} · 第 ${i + 1} 张` : (run.title || "作品原图"),
-        width: im.width || 0,
-        height: im.height || 0,
-        imageId: im.id || "",
-        runId: run.id || "",
-        version: state.imgRev || "",
-      })),
-      index: activeIdx,
-      title: run.title || "作品原图",
-      onIndexChange: (nextIdx) => {
-        if (typeof nextIdx === "number" && nextIdx !== activeIdx) {
-          selectImage(nextIdx);
+      items: flatItems,
+      index: startFlatIdx,
+      title: cleanWorkTitleForStack(run.title) || "作品原图",
+      onIndexChange: (_nextFlatIdx, item) => {
+        if (!item) return;
+        if (item.runId === run.id) {
+          if (typeof item.imgIdx === "number" && item.imgIdx !== activeIdx) selectImage(item.imgIdx);
+        } else if (hasCrossNav && item.runId) {
+          void mountRun(item.runId, item.runIdx, item.imgIdx || 0);
         }
       },
     });
@@ -808,25 +3031,150 @@ async function openRunDetail(runId, ctx, onChanged) {
     },
   }, "📐 提取图型");
 
+  const makePostBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    title: "用本组作品创建一篇笔记草稿",
+    onClick: async () => {
+      const refs = doneImages.slice(0, 18).map((im) => ({ runId: run.id, imageId: im.id }));
+      if (!refs.length) { toast("暂无可用成图"); return; }
+      try {
+        const res = await api("POST", "/api/posts", {
+          platform: "xiaohongshu",
+          title: (run.title || "新笔记").slice(0, 20),
+          images: refs,
+        });
+        if (res?.post?.id) {
+          closeModal();
+          ctx.go("works", { openPost: res.post.id });
+        }
+      } catch (e) { toast(e?.message || "创建笔记失败", { type: "error" }); }
+    },
+  }, "📝 做成笔记");
+
+  const setCoverBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    title: "将当前预览图片设为本组作品封面",
+    onClick: async () => {
+      const im = doneImages[activeIdx];
+      if (!im || activeIdx === 0) return;
+      setCoverBtn.disabled = true;
+      try {
+        const res = await api("POST", `/api/works/${encodeURIComponent(run.id)}/images/${encodeURIComponent(im.id)}/cover`, {});
+        if (res?.run?.images) {
+          run.images = res.run.images;
+          doneImages = run.images.filter((x) => x.status === "done" && x.path);
+        }
+        state.imgRev = Date.now();
+        selectImage(0);
+        toast("✓ 已设为本组封面");
+        onChanged?.();
+      } catch (e) {
+        toast(e?.message || "设置封面失败", { type: "error" });
+      } finally {
+        syncImageActionVisibility();
+      }
+    },
+  }, "★ 设为封面");
+
+  const deleteSingleImgBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    title: "仅将当前预览图片剔除并移至 .trash 回收站",
+    onClick: async () => {
+      const im = doneImages[activeIdx];
+      if (!im || doneImages.length <= 1) return;
+      const ok = await confirmModal({
+        title: "剔除此张图片",
+        message: `确定将当前第 ${activeIdx + 1} 张图片移至 .trash 回收站吗？\n\n本组其余 ${doneImages.length - 1} 张图片会保留。`,
+        tone: "danger",
+        confirmText: "剔除此图",
+      });
+      if (!ok) return;
+      deleteSingleImgBtn.disabled = true;
+      try {
+        const res = await api("DELETE", `/api/works/${encodeURIComponent(run.id)}/images/${encodeURIComponent(im.id)}`);
+        if (res?.run?.images) {
+          run.images = res.run.images;
+          doneImages = run.images.filter((x) => x.status === "done" && x.path);
+        } else {
+          doneImages.splice(activeIdx, 1);
+        }
+        selectedIds.delete(im.id);
+        state.imgRev = Date.now();
+        if (doneImages.length) selectImage(Math.min(activeIdx, doneImages.length - 1));
+        syncImageActionVisibility();
+        renderPane();
+        toast("✓ 已剔除该图片（移入 .trash）");
+        onChanged?.();
+      } catch (e) {
+        toast(e?.message || "剔除图片失败", { type: "error" });
+      } finally {
+        deleteSingleImgBtn.disabled = false;
+      }
+    },
+  }, "🗑 剔除此图");
+
+  const wechatDragBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    title: "按住拖进微信 / 桌面，或单击复制图片",
+    onClick: async () => {
+      if (Date.now() - (wechatDragBtn._lastMediaDragAt || 0) < 400) return;
+      const im = doneImages[activeIdx];
+      if (!im) return;
+      await api("POST", `/api/images/${encodeURIComponent(im.id)}/copy`);
+      inkFeedback("已复制，也可按住拖进微信", { icon: "copy" });
+    },
+  }, "💬 拖到微信");
+  bindNativeMediaDrag(wechatDragBtn, () => {
+    const im = doneImages[activeIdx] || doneImages[0];
+    return { kind: "image", path: im?.path || "", title: cleanWorkTitleForStack(run.title) || "handraw" };
+  });
+
+  const moreMenuList = el("div", { class: "wd-more-popover" },
+    makePostBtn,
+    setCoverBtn,
+    deleteSingleImgBtn,
+    extractStyleBtn,
+    extractLayoutBtn,
+    refetchBtn,
+    revealBtn,
+    exportBtn
+  );
+  const moreMenu = el("details", { class: "wd-more-menu" },
+    el("summary", { class: "btn btn-sm" }, "更多 ▾"),
+    moreMenuList
+  );
+  moreMenuList.addEventListener("click", () => { moreMenu.open = false; });
+
   const stageDock = el("div", { class: "wd-dock" },
     el("div", { class: "wd-dock-group" },
       copyImgBtn,
-      editImgBtn,
+      wechatDragBtn,
       remixRecipeBtn,
-      extractStyleBtn,
-      extractLayoutBtn
+      editImgBtn
     ),
-    el("div", { class: "wd-dock-group" }, refetchBtn, revealBtn, exportBtn)
+    el("div", { class: "wd-dock-group" }, moreMenu)
   );
   const syncImageActionVisibility = () => {
     const hasImgs = doneImages.length > 0;
+    const multi = doneImages.length > 1;
     copyImgBtn.hidden = !hasImgs;
+    wechatDragBtn.hidden = !hasImgs;
     editImgBtn.hidden = !hasImgs;
+    makePostBtn.hidden = !hasImgs;
     extractStyleBtn.hidden = !hasImgs;
     extractLayoutBtn.hidden = !hasImgs;
-    prevBtn.hidden = doneImages.length <= 1;
-    nextBtn.hidden = doneImages.length <= 1;
-    filmstripEl.hidden = doneImages.length <= 1;
+    remixRecipeBtn.textContent = isDirectPrompt ? "⚡ 同提示词再画" : "✨ 同配方再画";
+    setCoverBtn.hidden = !multi;
+    setCoverBtn.disabled = activeIdx === 0;
+    setCoverBtn.textContent = activeIdx === 0 ? "★ 当前封面" : "★ 设为封面";
+    deleteSingleImgBtn.hidden = !multi;
+    prevBtn.hidden = !(multi || hasCrossNav);
+    nextBtn.hidden = !(multi || hasCrossNav);
+    filmstripEl.hidden = !multi;
   };
   syncImageActionVisibility();
 
@@ -858,6 +3206,8 @@ async function openRunDetail(runId, ctx, onChanged) {
       await api("PATCH", `/api/works/${encodeURIComponent(run.id)}`, { title: next });
       lastSavedTitle = next;
       run.title = next;
+      invalidateRunDetailCache(run.id);
+      syncRunToNavList();
       saveHint.hidden = false;
       setTimeout(() => { saveHint.hidden = true; }, 1600);
       onChanged?.();
@@ -867,6 +3217,7 @@ async function openRunDetail(runId, ctx, onChanged) {
   };
   titleIn.addEventListener("blur", commitTitle);
   titleIn.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter") { e.preventDefault(); titleIn.blur(); }
   });
 
@@ -878,6 +3229,8 @@ async function openRunDetail(runId, ctx, onChanged) {
       const next = !run.starred;
       await api("PATCH", `/api/works/${encodeURIComponent(run.id)}`, { starred: next });
       run.starred = next;
+      invalidateRunDetailCache(run.id);
+      syncRunToNavList();
       starBtn.textContent = next ? "★" : "☆";
       starBtn.classList.toggle("is-starred", next);
       starBtn.title = next ? "取消标星收藏" : "标星收藏";
@@ -929,7 +3282,9 @@ async function openRunDetail(runId, ctx, onChanged) {
         return;
       }
       clearTimeout(trashTimer);
-      await api("DELETE", `/api/works/${encodeURIComponent(run.id)}`);
+      const delId = run.id;
+      await api("DELETE", `/api/works/${encodeURIComponent(delId)}`);
+      invalidateRunDetailCache(delId);
       closeModal();
       inkFeedback("已移入回收站", { tone: "muted", icon: "none" });
       onChanged?.();
@@ -944,11 +3299,12 @@ async function openRunDetail(runId, ctx, onChanged) {
     onClick: closeModal,
   }, "✕");
 
+  saveInspBtn.hidden = !isDirectPrompt;
   const headBar = el("div", { class: "wd-head" },
     el("div", { class: "wd-title-wrap" }, titleIn, saveHint),
     el("div", { class: "wd-head-actions" },
       starBtn,
-      isDirectPrompt ? saveInspBtn : null,
+      saveInspBtn,
       el("button", {
         type: "button",
         class: "wd-ico-btn",
@@ -966,17 +3322,6 @@ async function openRunDetail(runId, ctx, onChanged) {
           });
         },
       }, "📦"),
-      el("button", {
-        type: "button",
-        class: "wd-ico-btn",
-        title: "存为资产库提示词片段",
-        onClick: () => {
-          const activeImg = doneImages[activeIdx] || doneImages[0];
-          const activePrompt = String(activeImg?.prompt || expandedInfo.defaultPrompt || originalReqText || run.title || "").trim();
-          if (!activePrompt) { toast("该作品暂无可保存的提示词"); return; }
-          void openSaveToAssetKitModal({ kind: "prompt", name: (run.title || activePrompt).slice(0, 20), description: activePrompt, category: "style_note" });
-        },
-      }, "📝"),
       trashBtn,
       closeBtn
     )
@@ -991,145 +3336,208 @@ async function openRunDetail(runId, ctx, onChanged) {
   const pane = el("div", { class: "wd-pane" });
   const inspectorFoot = el("div", { class: "wd-inspector-foot", hidden: true });
 
-  // ---------- Details Tab Components ----------
-  const directSpecsChips = [];
-  const pushDirectChip = (k, v) => {
-    if (!v) return;
-    directSpecsChips.push(el("span", { class: "work-recipe-chip" }, el("span", { class: "k" }, k), el("strong", null, v)));
+  // ---------- Details Tab Components (rebuilt in-place when flipping works, #875) ----------
+  const isLongPromptText = (txt) => {
+    const s = String(txt || "");
+    return s.length > 220 || s.split("\n").length > 5;
   };
-  if (parsedRec.ratio) pushDirectChip("比例", parsedRec.ratio);
-  if (parsedRec.resolution) pushDirectChip("分辨率", parsedRec.resolution);
-  if (parsedRec.quality) pushDirectChip("规格", parsedRec.quality);
-  if (run.modelLabel || run.model) pushDirectChip("生图模型", run.modelLabel || run.model);
-
-  let activeDirectText = expandedInfo.defaultPrompt || originalReqText || "";
-  const directPromptPre = el("pre", { class: "work-prompt-viewer mono", style: { fontSize: "12.5px" } }, activeDirectText || "（未记录生图提示词）");
-  const copyDirectBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm",
-    onClick: async () => toast((await copyText(activeDirectText)) ? "已复制提示词" : "复制失败"),
-  }, "📋 复制提示词");
-
-  const directPromptCard = el("div", { class: "work-info-card", "data-work-section": "direct-prompt" },
-    el("div", { class: "work-info-head" },
-      el("div", { class: "work-info-title" },
-        el("span", { class: "work-info-step is-direct" }, "⚡ 提示词直出"),
-        "未调用手绘 Skill"
-      ),
-      copyDirectBtn
-    ),
-    directSpecsChips.length ? el("div", { class: "work-recipe-grid" }, ...directSpecsChips) : null,
-    el("div", { class: "col", style: { gap: "4px" } },
-      el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600" } }, "生图提示词（原样直出）"),
-      directPromptPre
-    )
-  );
-
-  const recipeChips = [];
-  const pushChip = (k, v) => {
-    if (!v) return;
-    recipeChips.push(el("span", { class: "work-recipe-chip" }, el("span", { class: "k" }, k), el("strong", null, v)));
+  const makePromptToggleBtn = (preEl) => {
+    const btn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      hidden: true,
+      onClick: () => {
+        const exp = preEl.classList.toggle("is-expanded");
+        btn.textContent = exp ? "收起" : "展开";
+      },
+    }, "展开");
+    return btn;
   };
-  if (parsedRec.styleLabels.length) pushChip("画风", parsedRec.styleLabels.join(" + "));
-  if (parsedRec.layoutLabel) pushChip("图型", parsedRec.layoutLabel);
-  if (parsedRec.colorLabels.length) pushChip("主题色", parsedRec.colorLabels.join(" / "));
-  if (parsedRec.toneLabels.length) pushChip("影调", parsedRec.toneLabels.join(" / "));
-  if (parsedRec.mood) pushChip("情绪", parsedRec.mood);
-  if (parsedRec.ratio) pushChip("比例", parsedRec.ratio);
-  if (parsedRec.mode) pushChip("模式", modeLabel(parsedRec.mode));
-  if (parsedRec.resolution) pushChip("分辨率", parsedRec.resolution);
-  if (parsedRec.quality) pushChip("规格", parsedRec.quality);
-  if (parsedRec.shootType) pushChip("景别", parsedRec.shootType);
-  if (parsedRec.sc021Type) pushChip("版式", parsedRec.sc021Type);
-  if (parsedRec.comicNarration) pushChip("旁白", "开启");
-  if (parsedRec.comicBubble) pushChip("气泡文字", "开启");
-  if (parsedRec.redraw) pushChip("重绘", "开启");
-  if (parsedRec.text) pushChip("画面文案", parsedRec.text);
-  if (parsedRec.extra) pushChip("补充要求", parsedRec.extra);
-  if (run.modelLabel || run.model) pushChip("生图模型", run.modelLabel || run.model);
 
-  const preSkillCard = el("div", { class: "work-info-card", "data-work-section": "pre-skill" },
-    el("div", { class: "work-info-head" },
-      el("div", { class: "work-info-title" },
-        el("span", { class: "work-info-step" }, "① Skill 解析前"),
-        "配方参数与原始输入"
-      ),
-      originalReqText ? el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        onClick: async () => toast((await copyText(originalReqText)) ? "已复制原始输入" : "复制失败"),
-      }, "📋 复制") : null
-    ),
-    recipeChips.length
-      ? el("div", { class: "work-recipe-grid" }, ...recipeChips)
-      : el("span", { class: "muted", style: { fontSize: "12px" } }, "本次创作未选择画风/图型配方参数（纯提示词生图）。"),
-    el("div", { class: "col", style: { gap: "4px" } },
-      el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600" } }, "用户原始输入提示词"),
-      el("pre", { class: "work-prompt-viewer" }, originalReqText || "（本次创作未单独记录用户原始输入）")
-    )
-  );
+  let directPromptCard = null;
+  let preSkillCard = null;
+  let postSkillCard = null;
+  let workOrgCard = null;
+  let syncPostSkillCard = () => {};
 
-  let activeExpandedText = expandedInfo.defaultPrompt;
-  const expandedPre = el("pre", { class: "work-prompt-viewer mono", style: { fontSize: "12px" } }, "");
-  const expandedSwitchRow = el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } });
-  const copyExpandedBtn = el("button", {
-    type: "button",
-    class: "btn btn-sm",
-    onClick: async () => toast((await copyText(activeExpandedText)) ? "已复制解析后提示词" : "复制失败"),
-  }, "📋 复制");
-
-  const syncPostSkillCard = () => {
-    const curImg = doneImages[activeIdx];
-    if (isDirectPrompt) {
-      activeDirectText = String(curImg?.prompt || expandedInfo.defaultPrompt || originalReqText || "").trim();
-      directPromptPre.textContent = activeDirectText || "（未记录生图提示词）";
-      copyDirectBtn.hidden = !activeDirectText;
-      return;
-    }
-    const variants = [];
-    const pushVariant = (label, txt) => {
-      const clean = String(txt || "").trim();
-      if (!clean || variants.some((v) => v.txt === clean)) return;
-      variants.push({ label, txt: clean });
+  const rebuildDetailCards = () => {
+    const directSpecsChips = [];
+    const pushDirectChip = (k, v) => {
+      if (!v) return;
+      directSpecsChips.push(el("span", { class: "work-recipe-chip" }, el("span", { class: "k" }, k), el("strong", null, v)));
     };
-    if (curImg?.prompt) {
-      pushVariant(doneImages.length > 1 ? `图 #${activeIdx + 1} 模型稿` : "生图模型实际稿", curImg.prompt);
-    }
-    pushVariant("中文解析稿", expandedInfo.zh);
-    pushVariant("英文生图稿", expandedInfo.en);
+    if (parsedRec.ratio) pushDirectChip("比例", parsedRec.ratio);
+    if (parsedRec.resolution) pushDirectChip("分辨率", parsedRec.resolution);
+    if (parsedRec.quality) pushDirectChip("规格", parsedRec.quality);
+    if (run.modelLabel || run.model) pushDirectChip("生图模型", shortModelLabel(run.modelLabel || run.model));
 
-    clear(expandedSwitchRow);
-    const applyVariant = (txt, btn) => {
-      activeExpandedText = txt;
-      expandedPre.textContent = txt || "（未记录发给生图模型的解析后提示词）";
-      copyExpandedBtn.hidden = !txt;
-      expandedSwitchRow.querySelectorAll("button").forEach((b) => b.classList.toggle("pill-accent", b === btn));
-    };
-    if (variants.length > 1) {
-      variants.forEach((v, idx) => {
-        const b = el("button", {
-          type: "button",
-          class: "pill-btn" + (idx === 0 ? " pill-accent" : ""),
-          style: { padding: "2px 8px", fontSize: "11.5px" },
-          onClick: () => applyVariant(v.txt, b),
-        }, v.label);
-        expandedSwitchRow.appendChild(b);
-      });
-    }
-    applyVariant(variants[0]?.txt || "", expandedSwitchRow.firstChild);
-  };
+    let activeDirectText = expandedInfo.defaultPrompt || originalReqText || "";
+    const directPromptPre = el("pre", { class: "work-prompt-viewer mono", style: { fontSize: "12.5px" } }, activeDirectText || "（未记录生图提示词）");
+    const directToggleBtn = makePromptToggleBtn(directPromptPre);
+    directToggleBtn.hidden = !isLongPromptText(activeDirectText);
+    const copyDirectBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: async () => toast((await copyText(activeDirectText)) ? "已复制提示词" : "复制失败"),
+    }, "📋 复制提示词");
 
-  const postSkillCard = el("div", { class: "work-info-card", "data-work-section": "post-skill" },
-    el("div", { class: "work-info-head" },
-      el("div", { class: "work-info-title" },
-        el("span", { class: "work-info-step" }, "② Skill 解析后"),
-        "生图模型实际提示词"
+    directPromptCard = el("div", { class: "work-info-card", "data-work-section": "direct-prompt" },
+      el("div", { class: "work-info-head" },
+        el("div", { class: "work-info-title" },
+          el("span", { class: "work-info-step is-direct" }, "⚡ 提示词直出"),
+          "未调用手绘 Skill"
+        ),
+        el("div", { class: "row", style: { gap: "4px" } }, directToggleBtn, copyDirectBtn)
       ),
-      copyExpandedBtn
-    ),
-    expandedSwitchRow,
-    expandedPre
-  );
+      directSpecsChips.length ? el("div", { class: "work-recipe-grid" }, ...directSpecsChips) : null,
+      el("div", { class: "col", style: { gap: "4px" } },
+        el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600" } }, "生图提示词（原样直出）"),
+        directPromptPre
+      )
+    );
+
+    const recipeChips = [];
+    const pushChip = (k, v) => {
+      if (!v) return;
+      recipeChips.push(el("span", { class: "work-recipe-chip" }, el("span", { class: "k" }, k), el("strong", null, v)));
+    };
+    if (parsedRec.styleLabels.length) pushChip("画风", parsedRec.styleLabels.join(" + "));
+    if (parsedRec.layoutLabel) pushChip("图型", parsedRec.layoutLabel);
+    if (parsedRec.colorLabels.length) pushChip("主题色", parsedRec.colorLabels.join(" / "));
+    if (parsedRec.toneLabels.length) pushChip("影调", parsedRec.toneLabels.join(" / "));
+    if (parsedRec.mood) pushChip("情绪", parsedRec.mood);
+    if (parsedRec.ratio) pushChip("比例", parsedRec.ratio);
+    if (parsedRec.mode) pushChip("模式", modeLabel(parsedRec.mode));
+    if (parsedRec.resolution) pushChip("分辨率", parsedRec.resolution);
+    if (parsedRec.quality) pushChip("规格", parsedRec.quality);
+    if (parsedRec.shootType) pushChip("景别", parsedRec.shootType);
+    if (parsedRec.sc021Type) pushChip("版式", parsedRec.sc021Type);
+    if (parsedRec.comicNarration) pushChip("旁白", "开启");
+    if (parsedRec.comicBubble) pushChip("气泡文字", "开启");
+    if (parsedRec.redraw) pushChip("重绘", "开启");
+    const foldedExtras = [];
+    if (parsedRec.text) {
+      if (String(parsedRec.text).length > 40) foldedExtras.push(["画面文案", parsedRec.text]);
+      else pushChip("画面文案", parsedRec.text);
+    }
+    if (parsedRec.extra) {
+      if (String(parsedRec.extra).length > 40) foldedExtras.push(["补充要求", parsedRec.extra]);
+      else pushChip("补充要求", parsedRec.extra);
+    }
+    if (run.modelLabel || run.model) pushChip("生图模型", shortModelLabel(run.modelLabel || run.model));
+
+    const foldedExtrasEl = foldedExtras.length
+      ? el("details", { class: "wd-extra-fold" },
+          el("summary", null, `展开补充约束（${foldedExtras.map(([k]) => k).join(" / ")}）`),
+          ...foldedExtras.map(([k, v]) => el("div", { class: "wd-extra-fold-item" },
+            el("span", { class: "muted", style: { fontSize: "11px", fontWeight: "600" } }, k),
+            el("pre", { class: "work-prompt-viewer" }, v)
+          ))
+        )
+      : null;
+
+    const prePromptPre = el("pre", { class: "work-prompt-viewer" }, originalReqText || "（本次创作未单独记录用户原始输入）");
+    const preToggleBtn = makePromptToggleBtn(prePromptPre);
+    preToggleBtn.hidden = !isLongPromptText(originalReqText);
+
+    preSkillCard = el("div", { class: "work-info-card", "data-work-section": "pre-skill" },
+      el("div", { class: "work-info-head" },
+        el("div", { class: "work-info-title" },
+          el("span", { class: "work-info-step" }, "① Skill 解析前"),
+          "配方参数与原始输入"
+        ),
+        el("div", { class: "row", style: { gap: "4px" } },
+          preToggleBtn,
+          originalReqText ? el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: async () => toast((await copyText(originalReqText)) ? "已复制原始输入" : "复制失败"),
+          }, "📋 复制") : null
+        )
+      ),
+      recipeChips.length
+        ? el("div", { class: "work-recipe-grid" }, ...recipeChips)
+        : el("span", { class: "muted", style: { fontSize: "12px" } }, "本次创作未选择画风/图型配方参数（纯提示词生图）。"),
+      foldedExtrasEl,
+      el("div", { class: "col", style: { gap: "4px" } },
+        el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600" } }, "用户原始输入提示词"),
+        prePromptPre
+      )
+    );
+
+    let activeExpandedText = expandedInfo.defaultPrompt;
+    const expandedPre = el("pre", { class: "work-prompt-viewer mono", style: { fontSize: "12px" } }, "");
+    const expandedToggleBtn = makePromptToggleBtn(expandedPre);
+    const expandedSwitchRow = el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } });
+    const copyExpandedBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: async () => toast((await copyText(activeExpandedText)) ? "已复制解析后提示词" : "复制失败"),
+    }, "📋 复制");
+
+    syncPostSkillCard = () => {
+      const curImg = doneImages[activeIdx];
+      if (isDirectPrompt) {
+        activeDirectText = String(curImg?.prompt || expandedInfo.defaultPrompt || originalReqText || "").trim();
+        directPromptPre.textContent = activeDirectText || "（未记录生图提示词）";
+        copyDirectBtn.hidden = !activeDirectText;
+        directToggleBtn.hidden = !isLongPromptText(activeDirectText);
+        directToggleBtn.textContent = directPromptPre.classList.contains("is-expanded") ? "收起" : "展开";
+        return;
+      }
+      const variants = [];
+      const pushVariant = (label, txt) => {
+        const clean = String(txt || "").trim();
+        if (!clean || variants.some((v) => v.txt === clean)) return;
+        variants.push({ label, txt: clean });
+      };
+      if (curImg?.prompt) {
+        pushVariant(doneImages.length > 1 ? `图 #${activeIdx + 1} 模型稿` : "生图模型实际稿", curImg.prompt);
+      }
+      pushVariant("中文解析稿", expandedInfo.zh);
+      pushVariant("英文生图稿", expandedInfo.en);
+
+      clear(expandedSwitchRow);
+      const applyVariant = (txt, btn) => {
+        activeExpandedText = txt;
+        expandedPre.textContent = txt || "（未记录发给生图模型的解析后提示词）";
+        copyExpandedBtn.hidden = !txt;
+        expandedToggleBtn.hidden = !isLongPromptText(txt);
+        expandedToggleBtn.textContent = expandedPre.classList.contains("is-expanded") ? "收起" : "展开";
+        expandedSwitchRow.querySelectorAll("button").forEach((b) => b.classList.toggle("pill-accent", b === btn));
+      };
+      if (variants.length > 1) {
+        variants.forEach((v, idx) => {
+          const b = el("button", {
+            type: "button",
+            class: "pill-btn" + (idx === 0 ? " pill-accent" : ""),
+            style: { padding: "2px 8px", fontSize: "11.5px" },
+            onClick: () => applyVariant(v.txt, b),
+          }, v.label);
+          expandedSwitchRow.appendChild(b);
+        });
+      }
+      applyVariant(variants[0]?.txt || "", expandedSwitchRow.firstChild);
+    };
+
+    postSkillCard = el("div", { class: "work-info-card", "data-work-section": "post-skill" },
+      el("div", { class: "work-info-head" },
+        el("div", { class: "work-info-title" },
+          el("span", { class: "work-info-step" }, "② Skill 解析后"),
+          "生图模型实际提示词"
+        ),
+        el("div", { class: "row", style: { gap: "4px" } }, expandedToggleBtn, copyExpandedBtn)
+      ),
+      expandedSwitchRow,
+      expandedPre
+    );
+    workOrgCard = buildWorkOrgCard(run, () => {
+      invalidateRunDetailCache(run.id);
+      syncRunToNavList();
+      onChanged?.();
+    }, navCtx?.facets || cachedOrgFacets);
+  };
+  rebuildDetailCards();
 
   // ---------- Publish Tab Components (Two-Choice + Mandatory Paid Pricing) ----------
   const notesIn = el("textarea", {
@@ -1221,17 +3629,160 @@ async function openRunDetail(runId, ctx, onChanged) {
     if (!doneImages.length) return;
     activeIdx = ((idx % doneImages.length) + doneImages.length) % doneImages.length;
     const im = doneImages[activeIdx];
-    brokenCard.hidden = true;
-    emptyHero.hidden = true;
-    heroImg.hidden = false;
-    heroImg.src = versionedLocalImg(im.path, state.imgRev, 1440);
-    heroImg.alt = `${run.title || "作品"} #${activeIdx + 1}`;
-    stageMetaEl.textContent = doneImages.length > 1 ? `第 ${activeIdx + 1} / ${doneImages.length} 张 · 点击全屏原图` : "点击全屏原图";
+    loadHeroProgressive(im);
+    const metaParts = [];
+    if (hasCrossNav) metaParts.push(`作品 ${curNavIdx + 1} / ${navCtx.runIds.length}`);
+    if (doneImages.length > 1) metaParts.push(`第 ${activeIdx + 1} / ${doneImages.length} 张`);
+    else if (im.width && im.height) metaParts.push(`${im.width}×${im.height}`);
+    else if (run.modelLabel || run.model) metaParts.push(shortModelLabel(run.modelLabel || run.model));
+    stageMetaEl.textContent = metaParts.join(" · ") || modeLabel(run.mode || "single");
+    stageMetaEl.hidden = !stageMetaEl.textContent;
+    syncImageActionVisibility();
     renderFilmstrip();
     syncPostSkillCard();
     if (!inspPromptDirty && im.prompt) {
       inspPromptIn.value = String(im.prompt).trim();
     }
+    if (doneImages.length > 1) {
+      const nextIm = doneImages[(activeIdx + 1) % doneImages.length];
+      if (nextIm?.path) preloadHeroImage(nextIm.path, state.imgRev);
+    }
+  };
+
+  const applyDetailPayload = (detailObj, { keepImage = false, imgIdx = 0 } = {}) => {
+    curData = buildParsedDetailData(detailObj);
+    run = curData.run;
+    doneImages = curData.doneImages;
+    doneVersions = curData.doneVersions;
+    parsedRec = curData.parsedRec;
+    expandedInfo = curData.expandedInfo;
+    originalReqText = curData.originalReqText;
+    isDirectPrompt = curData.isDirectPrompt;
+    runRefs = curData.runRefs;
+    sourceDoc = curData.sourceDoc;
+    publishMode = isDirectPrompt ? "inspiration" : "work";
+    publishedInspReceipt = run.publishedInspirationId
+      ? { id: run.publishedInspirationId, url: run.publishedInspirationUrl || "", price: 0 }
+      : null;
+    conflictNotice = null;
+    selectedIds = new Set(doneImages.slice(0, 12).map((i) => i.id));
+    lastSavedTitle = run.title || "";
+    if (document.activeElement !== titleIn) titleIn.value = lastSavedTitle;
+    starBtn.textContent = run.starred ? "★" : "☆";
+    starBtn.classList.toggle("is-starred", Boolean(run.starred));
+    starBtn.title = run.starred ? "取消标星收藏" : "标星收藏";
+    saveInspBtn.hidden = !isDirectPrompt;
+    inspPromptDirty = false;
+    inspPromptIn.value = expandedInfo.defaultPrompt || originalReqText || "";
+    renderStageTopBadges();
+    rebuildDetailCards();
+    if (!keepImage) {
+      if (doneImages.length) {
+        selectImage(Math.max(0, Math.min(doneImages.length - 1, imgIdx)));
+      } else {
+        heroImg.hidden = true;
+        emptyHero.hidden = false;
+        brokenCard.hidden = true;
+        zoomBtn.hidden = true;
+        stageMetaEl.textContent = hasCrossNav ? `作品 ${curNavIdx + 1} / ${navCtx.runIds.length} · 暂无图片` : "暂无图片";
+        syncImageActionVisibility();
+        syncPostSkillCard();
+      }
+    } else {
+      syncImageActionVisibility();
+      syncPostSkillCard();
+    }
+    renderPane();
+  };
+
+  let autoPagingBusy = false;
+  const maybeAutoLoadMore = () => {
+    if (!hasCrossNav || typeof navCtx.ensureMore !== "function" || autoPagingBusy) return;
+    if (curNavIdx < navCtx.runIds.length - 6) return;
+    autoPagingBusy = true;
+    void navCtx.ensureMore().then((added) => {
+      if (added && shell.isConnected) {
+        const im = doneImages[activeIdx];
+        const metaParts = [`作品 ${curNavIdx + 1} / ${navCtx.runIds.length}`];
+        if (doneImages.length > 1) metaParts.push(`第 ${activeIdx + 1} / ${doneImages.length} 张`);
+        else if (im?.width && im?.height) metaParts.push(`${im.width}×${im.height}`);
+        else if (run.modelLabel || run.model) metaParts.push(shortModelLabel(run.modelLabel || run.model));
+        stageMetaEl.textContent = metaParts.join(" · ");
+        schedulePrefetch();
+      }
+    }).finally(() => { autoPagingBusy = false; });
+  };
+
+  const schedulePrefetch = () => {
+    clearTimeout(prefetchTimer);
+    if (!hasCrossNav) return;
+    prefetchTimer = setTimeout(() => prefetchNeighborRuns(navCtx, curNavIdx), 120);
+  };
+
+  const mountRun = async (targetId, nextNavIdx, targetImgIdx = 0, { isVersionJump = false } = {}) => {
+    const seq = ++mountSeq;
+    if (!isVersionJump && hasCrossNav) curNavIdx = nextNavIdx;
+    maybeAutoLoadMore();
+    trashArmed = false;
+    clearTimeout(trashTimer);
+    trashBtn.textContent = "🗑";
+    trashBtn.classList.remove("is-danger-arm");
+    exportBanner.hidden = true;
+    moreMenu.open = false;
+
+    const cached = runDetailCache.get(targetId) || null;
+    if (cached) {
+      applyDetailPayload(cached, { keepImage: false, imgIdx: targetImgIdx });
+      schedulePrefetch();
+      return;
+    }
+
+    const seed = !isVersionJump && hasCrossNav && Array.isArray(navCtx.runs) ? navCtx.runs[nextNavIdx] : null;
+    if (seed && seed.id === targetId) {
+      applyDetailPayload({ run: seed, versions: [], resolvedRecipe: {}, _partial: true }, { keepImage: false, imgIdx: targetImgIdx });
+    }
+
+    try {
+      const full = await fetchRunDetailCached(targetId);
+      if (seq !== mountSeq || !shell.isConnected) return;
+      applyDetailPayload(full, { keepImage: Boolean(seed && seed.id === targetId), imgIdx: targetImgIdx });
+      schedulePrefetch();
+    } catch (e) {
+      if (seq !== mountSeq || !shell.isConnected) return;
+      toast(e?.message || "加载作品详情失败");
+    }
+  };
+
+  const stepPrev = () => {
+    if (doneImages.length > 1 && activeIdx > 0) {
+      selectImage(activeIdx - 1);
+      return;
+    }
+    if (hasCrossNav) {
+      const nextIndex = (curNavIdx - 1 + navCtx.runIds.length) % navCtx.runIds.length;
+      const targetId = navCtx.runIds[nextIndex];
+      if (targetId && targetId !== run.id) {
+        void mountRun(targetId, nextIndex, 0);
+      }
+      return;
+    }
+    if (doneImages.length > 1) selectImage(activeIdx - 1);
+  };
+
+  const stepNext = () => {
+    if (doneImages.length > 1 && activeIdx < doneImages.length - 1) {
+      selectImage(activeIdx + 1);
+      return;
+    }
+    if (hasCrossNav) {
+      const nextIndex = (curNavIdx + 1) % navCtx.runIds.length;
+      const targetId = navCtx.runIds[nextIndex];
+      if (targetId && targetId !== run.id) {
+        void mountRun(targetId, nextIndex, 0);
+      }
+      return;
+    }
+    if (doneImages.length > 1) selectImage(activeIdx + 1);
   };
 
   let refetchBusy = false;
@@ -1278,8 +3829,8 @@ async function openRunDetail(runId, ctx, onChanged) {
     doRefetch(cur?.id || "");
   });
 
-  prevBtn.addEventListener("click", () => selectImage(activeIdx - 1));
-  nextBtn.addEventListener("click", () => selectImage(activeIdx + 1));
+  prevBtn.addEventListener("click", stepPrev);
+  nextBtn.addEventListener("click", stepNext);
 
   // ---------- Render Right Inspector Pane ----------
   const renderPane = () => {
@@ -1292,7 +3843,10 @@ async function openRunDetail(runId, ctx, onChanged) {
 
     if (activeTab === "details") {
       inspectorFoot.hidden = false;
-      if (isDirectPrompt) {
+      pane.appendChild(workOrgCard);
+      if (curData.partial) {
+        pane.appendChild(el("div", { class: "work-info-card muted", style: { fontSize: "12px", textAlign: "center", padding: "14px" } }, "正在加载完整配方与提示词…"));
+      } else if (isDirectPrompt) {
         pane.appendChild(directPromptCard);
       } else {
         pane.appendChild(preSkillCard);
@@ -1576,17 +4130,33 @@ async function openRunDetail(runId, ctx, onChanged) {
   const inspectorCol = el("div", { class: "wd-inspector" }, headBar, tabsBar, pane, inspectorFoot);
   const shell = el("div", { class: "wd-shell" }, stageCol, inspectorCol);
 
-  // Keyboard navigation (←/→ switch images when not editing text)
+  // Keyboard review hotkeys (←/→ switch image or cross-work, S star, F fullscreen, Delete trash)
   const onKeyDown = (e) => {
     const tag = (e.target && e.target.tagName) || "";
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-    if (doneImages.length > 1 && e.key === "ArrowLeft") { e.preventDefault(); selectImage(activeIdx - 1); }
-    else if (doneImages.length > 1 && e.key === "ArrowRight") { e.preventDefault(); selectImage(activeIdx + 1); }
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "ArrowLeft" && (doneImages.length > 1 || hasCrossNav)) {
+      e.preventDefault();
+      stepPrev();
+    } else if (e.key === "ArrowRight" && (doneImages.length > 1 || hasCrossNav)) {
+      e.preventDefault();
+      stepNext();
+    } else if (e.key === "s" || e.key === "S") {
+      e.preventDefault();
+      starBtn.click();
+    } else if (e.key === "f" || e.key === "F") {
+      e.preventDefault();
+      openFullLightbox();
+    } else if (e.key === "Delete") {
+      e.preventDefault();
+      trashBtn.click();
+    }
   };
   document.addEventListener("keydown", onKeyDown);
 
+  renderStageTopBadges();
   if (doneImages.length) {
-    selectImage(0);
+    selectImage(activeIdx);
   } else {
     stageMetaEl.textContent = "暂无图片";
     zoomBtn.hidden = true;
@@ -1602,8 +4172,30 @@ async function openRunDetail(runId, ctx, onChanged) {
     onClose: () => {
       document.removeEventListener("keydown", onKeyDown);
       clearTimeout(trashTimer);
+      clearTimeout(prefetchTimer);
+      mountSeq++;
+      heroLoadSeq++;
     },
   });
+
+  if (curData.partial) {
+    const seq = ++mountSeq;
+    void fetchRunDetailCached(run.id).then((full) => {
+      if (seq !== mountSeq || !shell.isConnected) return;
+      applyDetailPayload(full, { keepImage: true, imgIdx: activeIdx });
+      schedulePrefetch();
+      maybeAutoLoadMore();
+    }).catch((err) => {
+      console.error("[works] detail hydrate failed:", err);
+      if (seq === mountSeq && shell.isConnected) {
+        curData.partial = false;
+        renderPane();
+      }
+    });
+  } else {
+    schedulePrefetch();
+    maybeAutoLoadMore();
+  }
 }
 
 async function drawSiteHistory(stage, ctx, { listenSWR = true } = {}) {
@@ -1634,73 +4226,160 @@ async function drawSiteHistory(stage, ctx, { listenSWR = true } = {}) {
       return urls.length > 0;
     });
     const base = res.siteBase || "https://handraw-style.com";
+    const localRunsMap = (res.localRuns && typeof res.localRuns === "object") ? res.localRuns : {};
+    const localThumbsMap = (res.localThumbs && typeof res.localThumbs === "object") ? res.localThumbs : {};
     if (!list.length) {
       stage.appendChild(el("div", { class: "card muted" }, "暂无已完成的网站生图历史。"));
       return;
     }
-    const bar = el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", marginBottom: "12px", gap: "8px" } },
-      el("span", { class: "muted", style: { fontSize: "12.5px" } }, `共 ${list.length} 条网站生图记录`),
-      el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        onClick: () => {
-          showModal("清空网站生图历史", el("p", null, "确定清空网站账号下的私有生图历史？已公开发布到社区的作品不受影响，本地已下载文件不受影响。"), [
-            el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
-            el("button", {
-              type: "button",
-              class: "btn btn-primary",
-              onClick: async () => {
-                closeModal();
-                try {
-                  await api("DELETE", "/api/site/history");
-                  pulseAnchor(null, "muted");
-                  clear(stage);
-                  await drawSiteHistory(stage, ctx);
-                } catch (e) { toast(e.message || "清空失败"); }
-              },
-            }, "确认清空"),
-          ]);
-        },
-      }, "🗑 清空网站历史")
+    const enriched = list.map((it) => {
+      const imgs = it.images || (it.imageUrl ? [it.imageUrl] : (it.coverUrl ? [it.coverUrl] : []));
+      const urls = imgs.map((x) => (typeof x === "string" ? x : (x.url || x.imageUrl || ""))).filter(Boolean);
+      const histId = String(it.id || it.genId || it.runId || "").trim();
+      const workId = String(it.workId || it.publishedWorkId || "").trim();
+      const localRunId = localRunsMap[histId] || localRunsMap[workId] || "";
+      const pageURL = it.url || (workId ? `${base}/t/work-${workId}` : `${base}/studio`);
+      return { it, urls, histId, workId, localRunId, pageURL };
+    });
+    const pendingSync = enriched.filter((x) => !x.localRunId && x.urls.length > 0);
+    const syncedCount = enriched.filter((x) => Boolean(x.localRunId)).length;
+
+    const batchSyncBtn = pendingSync.length > 0
+      ? el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          onClick: async () => {
+            batchSyncBtn.disabled = true;
+            let doneN = 0;
+            let failN = 0;
+            for (let i = 0; i < pendingSync.length; i++) {
+              const row = pendingSync[i];
+              batchSyncBtn.textContent = `同步中 (${i + 1}/${pendingSync.length})…`;
+              try {
+                await api("POST", `/api/site/history/${encodeURIComponent(row.histId || row.workId || "site")}/download`, {
+                  title: row.it.title || row.it.originalRequest || "网站作品",
+                  prompt: row.it.prompt || row.it.originalRequest || "",
+                  model: row.it.model || "site",
+                  images: row.urls.map((u) => (u.startsWith("http") ? u : base + u)),
+                  siteRunId: row.histId,
+                  workId: row.workId,
+                  workUrl: row.workId ? row.pageURL : "",
+                });
+                doneN++;
+              } catch {
+                failN++;
+              }
+            }
+            toast(failN ? `同步完成：成功 ${doneN} 条，失败 ${failN} 条` : `✓ 已全部同步 ${doneN} 条到本地作品库`);
+            clear(stage);
+            await drawSiteHistory(stage, ctx, { listenSWR: false });
+          },
+        }, `⬇ 一键同步未下载到本地 (${pendingSync.length})`)
+      : null;
+
+    const bar = el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", marginBottom: "12px", gap: "8px", flexWrap: "wrap" } },
+      el("span", { class: "muted", style: { fontSize: "12.5px" } },
+        `共 ${enriched.length} 条网站生图记录 · 已同步本地 ${syncedCount} 条 · 待同步 ${pendingSync.length} 条`
+      ),
+      el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+        batchSyncBtn,
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => {
+            showModal("清空网站生图历史", el("p", null, "确定清空网站账号下的私有生图历史？已公开发布到社区的作品不受影响，本地已下载文件不受影响。"), [
+              el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
+              el("button", {
+                type: "button",
+                class: "btn btn-primary",
+                onClick: async () => {
+                  closeModal();
+                  try {
+                    await api("DELETE", "/api/site/history");
+                    pulseAnchor(null, "muted");
+                    clear(stage);
+                    await drawSiteHistory(stage, ctx);
+                  } catch (e) { toast(e.message || "清空失败"); }
+                },
+              }, "确认清空"),
+            ]);
+          },
+        }, "🗑 清空网站历史")
+      )
     );
     stage.appendChild(bar);
     const grid = masonry();
-    list.forEach((it) => {
-      const imgs = it.images || (it.imageUrl ? [it.imageUrl] : (it.coverUrl ? [it.coverUrl] : []));
-      const urls = imgs.map((x) => (typeof x === "string" ? x : (x.url || x.imageUrl || ""))).filter(Boolean);
-      const fullURL = urls[0] ? remoteThumb(urls[0], 480, base) : "/img/logo.svg";
-      const pageURL = it.url || (it.workId ? `${base}/t/work-${it.workId}` : `${base}/studio`);
-      const histId = String(it.id || it.genId || it.runId || "").trim();
+    enriched.forEach(({ it, urls, histId, workId, localRunId, pageURL }) => {
+      const localThumbPath = localRunId ? (localThumbsMap[localRunId] || "") : "";
+      const remoteURL = urls[0] ? remoteThumb(urls[0], 480, base) : "/img/logo.svg";
+      const fullURL = localThumbPath ? versionedLocalImg(localThumbPath, state.imgRev, 480) : remoteURL;
+      const directURL = urls[0] ? (urls[0].startsWith("http") ? urls[0] : base + urls[0]) : "";
+      const cleanSiteTitle = cleanWorkTitleForStack(it.title || it.originalRequest || "网站记录") || "网站记录";
+      const formattedTime = formatSiteHistoryTime(it.createdAt || it.updatedAt || "");
+      const modelShort = shortModelLabel(it.model || "");
+      const subMeta = [modelShort, formattedTime].filter(Boolean).join(" · ") || "网站生图";
       let cardEl = null;
-      const thumbImg = el("img", { class: "style-thumb", src: fullURL, alt: it.title || it.originalRequest || "", loading: "lazy", decoding: "async" });
-      if (fullURL !== "/img/logo.svg") bindRemoteImgRetry(thumbImg);
+      let triedRemote = !localThumbPath;
+      let triedDirect = false;
+      const thumbImg = el("img", { class: "style-thumb", src: fullURL, alt: cleanSiteTitle, loading: "lazy", decoding: "async" });
+      if (fullURL !== "/img/logo.svg") {
+        if (!localThumbPath) bindRemoteImgRetry(thumbImg);
+        thumbImg.addEventListener("error", () => {
+          if (!triedRemote && remoteURL && remoteURL !== "/img/logo.svg") {
+            triedRemote = true;
+            thumbImg.src = remoteURL;
+            return;
+          }
+          if (!triedDirect && directURL && thumbImg.src !== directURL) {
+            triedDirect = true;
+            thumbImg.src = directURL;
+            return;
+          }
+          if (thumbImg.dataset.siteFallbackApplied === "1") return;
+          thumbImg.dataset.siteFallbackApplied = "1";
+          const ph = el("div", { class: "wk-site-thumb-fallback" },
+            el("span", { style: { fontSize: "20px", opacity: "0.7" } }, "🖼"),
+            el("span", null, "云端预览暂不可用")
+          );
+          thumbImg.replaceWith(ph);
+        });
+      }
       cardEl = el("div", { class: "style-card" },
         thumbImg,
         el("div", { class: "style-body" },
-          el("div", { class: "style-name" }, it.title || it.originalRequest || "网站记录"),
-          el("div", { class: "muted" }, it.model || it.createdAt || "")
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } },
+            el("div", { class: "style-name" }, cleanSiteTitle),
+            localRunId ? el("span", { class: "badge badge-ok", style: { flexShrink: "0" } }, "✓ 已同步本地") : null
+          ),
+          el("div", { class: "muted", style: { fontSize: "11.5px" } }, subMeta)
         ),
         el("div", { class: "style-actions" },
-          urls.length ? el("button", {
-            type: "button",
-            class: "btn btn-sm btn-primary",
-            onClick: async () => {
-              try {
-                const dl = await api("POST", `/api/site/history/${encodeURIComponent(histId || it.workId || "site")}/download`, {
-                  title: it.title || it.originalRequest || "网站作品",
-                  prompt: it.prompt || it.originalRequest || "",
-                  model: it.model || "site",
-                  images: urls.map((u) => (u.startsWith("http") ? u : base + u)),
-                  siteRunId: histId,
-                  workId: it.workId || it.publishedWorkId || "",
-                  workUrl: (it.workId || it.publishedWorkId) ? pageURL : "",
-                });
-                inkFeedback("已存到本地作品库", { tone: "seal" });
-                state.tab = "local";
-                renderWorks(stage.parentElement, ctx, { openRun: dl.run?.id });
-              } catch (e) { toast(e.message); }
-            },
-          }, "⬇ 下载到本地") : null,
+          localRunId
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                onClick: () => openRunDetail(localRunId, ctx, null),
+              }, "👁 本地查看")
+            : (urls.length ? el("button", {
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                onClick: async () => {
+                  try {
+                    const dl = await api("POST", `/api/site/history/${encodeURIComponent(histId || workId || "site")}/download`, {
+                      title: it.title || it.originalRequest || "网站作品",
+                      prompt: it.prompt || it.originalRequest || "",
+                      model: it.model || "site",
+                      images: urls.map((u) => (u.startsWith("http") ? u : base + u)),
+                      siteRunId: histId,
+                      workId,
+                      workUrl: workId ? pageURL : "",
+                    });
+                    inkFeedback(dl.alreadySynced ? "已存在本地作品库" : "已存到本地作品库", { tone: "seal" });
+                    state.tab = "local";
+                    renderWorks(stage.parentElement, ctx, { openRun: dl.run?.id });
+                  } catch (e) { toast(e.message); }
+                },
+              }, "⬇ 下载到本地") : null),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(pageURL) }, "↗ 在网站查看"),
           histId ? el("button", {
             type: "button",
@@ -1869,7 +4548,12 @@ async function drawSiteCollections(stage, ctx) {
         drawSiteCollections(stage, ctx);
       },
     }, "🔄 刷新");
-    filterBar.append(pills, refreshBtn);
+    const inspLinkBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: () => ctx.go("inspirations"),
+    }, "💡 打开我的灵感库 →");
+    filterBar.append(pills, el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } }, inspLinkBtn, refreshBtn));
   };
 
   const buildCollectionCard = (rawItem) => {
@@ -1929,6 +4613,32 @@ async function drawSiteCollections(stage, ctx) {
         class: "btn btn-sm btn-primary",
         onClick: () => ctx.go("create", { layout: item.id }),
       }, "✨ 去创作"));
+    }
+    if ((item.bucket === "inspirations" || item.bucket === "works") && item.thumbSrc) {
+      const saveLocalInspBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        title: "将此网站收藏存为本地灵感库条目，供后续创作参考",
+        onClick: async () => {
+          saveLocalInspBtn.disabled = true;
+          try {
+            await api("POST", "/api/inspirations", {
+              title: item.title || "网站收藏灵感",
+              imageUrl: item.thumbSrc,
+              source: "community",
+              sourceUrl: item.pageURL,
+              tags: item.bucketLabel ? [item.bucketLabel] : [],
+              autoShareSkip: true,
+            });
+            inkFeedback("已存入我的灵感库", { icon: "heart", tone: "seal" });
+            saveLocalInspBtn.textContent = "✓ 已存灵感";
+          } catch (e) {
+            saveLocalInspBtn.disabled = false;
+            toast(e?.message || "存入灵感库失败", { type: "error" });
+          }
+        },
+      }, "💡 存为本地灵感");
+      actionBtns.push(saveLocalInspBtn);
     }
     actionBtns.push(el("button", {
       type: "button",

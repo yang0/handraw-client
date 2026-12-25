@@ -249,8 +249,10 @@ func (s *Server) workRefetch(w http.ResponseWriter, r *http.Request) (any, error
 		ImageID string `json:"imageId"`
 	}
 	_ = decode(r, &body)
-	targetImgID := strings.TrimSpace(body.ImageID)
+	return s.workRefetchCore(r.Context(), id, strings.TrimSpace(body.ImageID))
+}
 
+func (s *Server) workRefetchCore(ctx context.Context, id, targetImgID string) (any, error) {
 	run, err := s.DB.GetRun(id)
 	if err != nil {
 		return nil, err
@@ -275,7 +277,7 @@ func (s *Server) workRefetch(w http.ResponseWriter, r *http.Request) (any, error
 	}
 
 	dir := strings.TrimSpace(run.Dir)
-	if dir == "" {
+	if dir == "" || isTempOrUnhealthyRunDir(dir) {
 		dir = jobs.RunDir(run.ID)
 		_ = s.DB.UpdateRun(run.ID, map[string]any{"dir": dir})
 		run.Dir = dir
@@ -286,7 +288,7 @@ func (s *Server) workRefetch(w http.ResponseWriter, r *http.Request) (any, error
 	getFallbackURLs := func() []string {
 		if !fallbackLoaded {
 			fallbackLoaded = true
-			fallbackURLs = s.resolveRunFallbackRemoteURLs(r.Context(), run)
+			fallbackURLs = s.resolveRunFallbackRemoteURLs(ctx, run)
 		}
 		return fallbackURLs
 	}
@@ -311,7 +313,7 @@ func (s *Server) workRefetch(w http.ResponseWriter, r *http.Request) (any, error
 		// Probe live site task if this image has task/request references.
 		if s.Site != nil && (im.RemoteTaskID != "" || reqID != "") {
 			if s.Site.LoggedIn() {
-				if res, tErr := s.Site.Task(r.Context(), im.RemoteTaskID, reqID); tErr == nil {
+				if res, tErr := s.Site.Task(ctx, im.RemoteTaskID, reqID); tErr == nil {
 					if len(res.Images) > 0 {
 						if im.Idx >= 0 && im.Idx < len(res.Images) {
 							addCand(res.Images[im.Idx])
@@ -349,7 +351,7 @@ func (s *Server) workRefetch(w http.ResponseWriter, r *http.Request) (any, error
 		var usedURL string
 		var lastErr error
 		for _, cand := range candidates {
-			b, dErr := s.fetchWorkRefetchBytes(r.Context(), cand)
+			b, dErr := s.fetchWorkRefetchBytes(ctx, cand)
 			if dErr == nil && len(b) > 0 {
 				data = b
 				usedURL = cand
@@ -375,7 +377,7 @@ func (s *Server) workRefetch(w http.ResponseWriter, r *http.Request) (any, error
 					continue
 				}
 				seen[cand] = true
-				b, dErr := s.fetchWorkRefetchBytes(r.Context(), cand)
+				b, dErr := s.fetchWorkRefetchBytes(ctx, cand)
 				if dErr == nil && len(b) > 0 {
 					data = b
 					usedURL = cand
@@ -474,6 +476,7 @@ func (s *Server) workRefetch(w http.ResponseWriter, r *http.Request) (any, error
 	}
 	_ = jobs.WriteRunJSON(s.DB, updated.ID)
 	normalizeRunDisplayTitle(&updated)
+	s.invalidateWorksHealthCache()
 	s.Emit("work_updated", map[string]any{"runId": updated.ID, "refetched": refetched})
 
 	return map[string]any{
