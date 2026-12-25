@@ -1,5 +1,5 @@
-import { api, clear, closeModal, confirmModal, el, inkFeedback, openURL, pulseAnchor, randomId, showModal, showStackedModal, toast, viralCoverImg } from "../api.js";
-import { markExternalWalletOpened } from "../economy.js";
+import { api, clear, closeModal, confirmModal, el, inkFeedback, isLoggedIn, openAuthPromptModal, openURL, pulseAnchor, randomId, showModal, showStackedModal, toast, viralCoverImg } from "../api.js";
+import { markExternalWalletOpened, parseEconomy } from "../economy.js";
 
 function openWalletRecharge(openWalletFn) {
   if (typeof openWalletFn === "function") {
@@ -8,6 +8,592 @@ function openWalletRecharge(openWalletFn) {
   }
   markExternalWalletOpened();
   openURL("https://www.handraw-style.com/?view=wallet");
+}
+
+function numOrNull(v) {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Dual-key normalizer for additive viral billing fields from handraw-web / Go proxy (#915).
+ * Handles snake_case and camelCase seamlessly so backend evolutions never break UI.
+ */
+export function normalizeCloudQuoteItem(q, rootRes = null) {
+  if (!q || typeof q !== "object") return null;
+  const priceCents = Number(q.priceCents ?? q.price_cents ?? 0) || 0;
+  const basePriceCents = Number(q.basePriceCents ?? q.base_price_cents ?? priceCents) || priceCents;
+  const billingMode = String(q.billingMode ?? q.billing_mode ?? rootRes?.billingMode ?? rootRes?.billing_mode ?? "");
+  const freeReason = String(q.freeReason ?? q.free_reason ?? rootRes?.freeReason ?? rootRes?.free_reason ?? "");
+  const trialRemaining = numOrNull(q.trialRemaining ?? q.trial_remaining ?? rootRes?.trialRemaining ?? rootRes?.trial_remaining);
+  const trialTotal = numOrNull(q.trialTotal ?? q.trial_total ?? rootRes?.trialTotal ?? rootRes?.trial_total);
+  const effectiveDate = String(q.effectiveDate ?? q.effective_date ?? rootRes?.effectiveDate ?? rootRes?.effective_date ?? "").trim();
+  const dateFallbackNote = String(q.dateFallbackNote ?? q.date_fallback_note ?? rootRes?.dateFallbackNote ?? rootRes?.date_fallback_note ?? "").trim();
+  const balanceCents = numOrNull(rootRes?.balanceCents ?? rootRes?.balance_cents ?? q.balanceCents ?? q.balance_cents);
+  const isFree = Boolean(
+    priceCents === 0
+    || q.entitled
+    || billingMode === "free_public_cache"
+    || billingMode === "free_entitled"
+    || billingMode === "free_trial"
+  );
+  const cacheHit = Boolean(q.cacheHit ?? q.cache_hit ?? (billingMode === "paid_cache" || billingMode === "free_public_cache"));
+  const affordable = Boolean(
+    q.affordable !== undefined
+      ? q.affordable
+      : (isFree || (balanceCents !== null && balanceCents >= priceCents))
+  );
+  return {
+    ...q,
+    priceCents,
+    basePriceCents,
+    billingMode,
+    freeReason,
+    trialRemaining,
+    trialTotal,
+    effectiveDate,
+    dateFallbackNote,
+    balanceCents,
+    entitled: isFree,
+    isFree,
+    cacheHit,
+    affordable,
+  };
+}
+
+export function normalizeCloudQueryMeta(res) {
+  const b = (res && typeof res.billing === "object" && res.billing) ? res.billing : {};
+  const chargedCents = Number(b.chargedCents ?? b.charged_cents ?? res?.chargedCents ?? res?.charged_cents ?? 0) || 0;
+  const balanceCents = numOrNull(b.balanceCents ?? b.balance_cents ?? res?.balanceCents ?? res?.balance_cents);
+  const billingMode = String(b.billingMode ?? b.billing_mode ?? b.mode ?? res?.billingMode ?? res?.billing_mode ?? "");
+  const freeReason = String(b.freeReason ?? b.free_reason ?? res?.freeReason ?? res?.free_reason ?? "");
+  const trialRemaining = numOrNull(b.trialRemaining ?? b.trial_remaining ?? res?.trialRemaining ?? res?.trial_remaining);
+  const trialTotal = numOrNull(b.trialTotal ?? b.trial_total ?? res?.trialTotal ?? res?.trial_total);
+  const effectiveDate = String(res?.effectiveDate ?? res?.effective_date ?? "").trim();
+  const dateFallbackNote = String(res?.dateFallbackNote ?? res?.date_fallback_note ?? "").trim();
+  const cacheHit = Boolean(b.cacheHit ?? b.cache_hit ?? (billingMode === "paid_cache" || billingMode === "free_public_cache"));
+  return {
+    chargedCents,
+    balanceCents,
+    billingMode,
+    freeReason,
+    trialRemaining,
+    trialTotal,
+    effectiveDate,
+    dateFallbackNote,
+    cacheHit,
+  };
+}
+
+export function isInsufficientCashError(err) {
+  if (!err) return false;
+  const code = String(err.code || err.data?.code || "").toLowerCase();
+  if (code === "insufficient_cash") return true;
+  const st = Number(err.status || 0);
+  const msg = String(err.message || err.data?.error || "");
+  if ((st === 400 || st === 402) && /insufficient_cash|余额不足/i.test(msg)) return true;
+  return /insufficient_cash/i.test(msg);
+}
+
+/**
+ * Low-pressure universal-wallet top-up modal/card (#915).
+ * Uses showStackedModal whenever a parent modal is open so scroll and parent modal are preserved.
+ */
+export function openInsufficientCashModal({ openWallet, err = null, balanceCents = null, requiredCents = null, contextText = "" } = {}) {
+  const errData = err?.data || null;
+  const errBal = numOrNull(errData?.balanceCents ?? errData?.balance_cents);
+  const errReq = numOrNull(errData?.requiredCents ?? errData?.required_cents ?? errData?.priceCents ?? errData?.price_cents);
+  if (errData) {
+    syncViralCloudStatusPatch({
+      balanceCents: errBal,
+      trialRemaining: numOrNull(errData.trialRemaining ?? errData.trial_remaining),
+      trialTotal: numOrNull(errData.trialTotal ?? errData.trial_total),
+    });
+  }
+  const effBal = errBal !== null ? errBal : (balanceCents !== null ? balanceCents : viralCloudStatusState.balanceCents);
+  const effReq = errReq !== null ? errReq : requiredCents;
+  let stackedDlg = null;
+  const closeSelf = () => {
+    if (stackedDlg) stackedDlg._closeSelf?.();
+    else closeModal();
+  };
+
+  const detailParts = [];
+  if (effBal !== null && Number.isFinite(Number(effBal))) {
+    detailParts.push(`当前通用余额 ${fmtYuanCents(effBal)}`);
+  }
+  if (effReq !== null && Number(effReq) > 0) {
+    detailParts.push(`本次定制查询约 ${fmtYuanCents(effReq)}`);
+  }
+
+  const body = el("div", { class: "vr-topup-card col", style: { gap: "12px" } },
+    contextText ? el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", lineHeight: "1.6" } }, contextText) : null,
+    el("div", { class: "vr-topup-highlight" },
+      el("div", { class: "vr-topup-headline" }, "充 ¥5 通用余额：可查约 100 次爆款，也能用来画图，永不过期"),
+      el("div", { class: "vr-topup-sub muted" },
+        detailParts.length
+          ? `${detailParts.join(" · ")} · 公共日榜与历史数据档案依然免费查看`
+          : "单次定制查新仅需几分钱，24 小时内重复查看不扣费；公共日榜与历史档案永久免费。"
+      )
+    )
+  );
+
+  const cancelBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    onClick: () => closeSelf(),
+  }, "暂不充值");
+
+  const rechargeBtn = el("button", {
+    type: "button",
+    class: "btn btn-primary btn-sm",
+    onClick: () => {
+      closeSelf();
+      openWalletRecharge(openWallet);
+    },
+  }, "去充 ¥5 通用余额 ↗");
+
+  const hasOpenModal = Boolean(document.querySelector("#app-dialog[open], dialog.modal[open]"));
+  if (hasOpenModal) {
+    stackedDlg = showStackedModal("通用余额不足", body, [cancelBtn, rechargeBtn], {
+      className: "modal-works-dir-migrate",
+    });
+  } else {
+    showModal("通用余额不足", body, [cancelBtn, rechargeBtn], {
+      className: "modal-works-dir-migrate",
+    });
+  }
+}
+
+const FIRST_USE_NOTICE_KEY = "hw_viral_first_use_notice_seen_v1";
+
+function hasSeenFirstUseNotice() {
+  try {
+    return window.localStorage.getItem(FIRST_USE_NOTICE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function dismissFirstUseNotice() {
+  try {
+    window.localStorage.setItem(FIRST_USE_NOTICE_KEY, "1");
+  } catch {}
+}
+
+function buildFirstUseNoticeEl(onDismiss) {
+  if (hasSeenFirstUseNotice()) return null;
+  const bar = el("div", { class: "vr-first-use-notice" },
+    el("span", { class: "vr-first-use-text" },
+      "定制云端查询会从通用余额自动扣除几分钱，24 小时内复用缓存不重复扣费，可在右上角余额胶囊随时设置每日上限。"
+    ),
+    el("button", {
+      type: "button",
+      class: "btn btn-sm btn-ghost",
+      onClick: () => {
+        dismissFirstUseNotice();
+        bar.remove();
+        if (typeof onDismiss === "function") onDismiss();
+      },
+    }, "知道了")
+  );
+  return bar;
+}
+
+// Shared reactive state for the single calm top-right status capsule (#915)
+const viralCloudStatusState = {
+  loggedIn: false,
+  loaded: false,
+  balanceCents: null,
+  trialRemaining: null,
+  trialTotal: 5,
+  todaySpendCents: 0,
+  dailyBudgetCents: 500,
+};
+const viralCloudStatusListeners = new Set();
+
+function emitViralCloudStatus() {
+  for (const fn of viralCloudStatusListeners) {
+    try { fn({ ...viralCloudStatusState }); } catch {}
+  }
+}
+
+export function getViralCloudStatus() {
+  return { ...viralCloudStatusState };
+}
+
+export function subscribeViralCloudStatus(fn) {
+  if (typeof fn !== "function") return () => {};
+  viralCloudStatusListeners.add(fn);
+  try { fn({ ...viralCloudStatusState }); } catch {}
+  return () => viralCloudStatusListeners.delete(fn);
+}
+
+export function syncViralCloudStatusPatch(patch = {}) {
+  let changed = false;
+  if (typeof patch.loggedIn === "boolean" && patch.loggedIn !== viralCloudStatusState.loggedIn) {
+    viralCloudStatusState.loggedIn = patch.loggedIn;
+    changed = true;
+  }
+  const bal = numOrNull(patch.balanceCents ?? patch.balance_cents);
+  if (bal !== null && bal !== viralCloudStatusState.balanceCents) {
+    viralCloudStatusState.balanceCents = bal;
+    viralCloudStatusState.loggedIn = true;
+    changed = true;
+  }
+  const tr = numOrNull(patch.trialRemaining ?? patch.trial_remaining);
+  if (tr !== null && tr !== viralCloudStatusState.trialRemaining) {
+    viralCloudStatusState.trialRemaining = tr;
+    changed = true;
+  }
+  const tt = numOrNull(patch.trialTotal ?? patch.trial_total);
+  if (tt !== null && tt > 0 && tt !== viralCloudStatusState.trialTotal) {
+    viralCloudStatusState.trialTotal = tt;
+    changed = true;
+  }
+  const spent = numOrNull(patch.todaySpendCents);
+  if (spent !== null && spent !== viralCloudStatusState.todaySpendCents) {
+    viralCloudStatusState.todaySpendCents = Math.max(0, spent);
+    changed = true;
+  }
+  const cap = numOrNull(patch.dailyBudgetCents);
+  if (cap !== null && cap !== viralCloudStatusState.dailyBudgetCents) {
+    viralCloudStatusState.dailyBudgetCents = Math.max(0, cap);
+    changed = true;
+  }
+  const deltaSpent = Number(patch.addSpendCents || 0);
+  if (deltaSpent > 0) {
+    viralCloudStatusState.todaySpendCents = Math.max(0, Number(viralCloudStatusState.todaySpendCents || 0) + deltaSpent);
+    changed = true;
+  }
+  if (changed) emitViralCloudStatus();
+}
+
+export function isWithinDailyCloudBudget(estCents = 0) {
+  const cap = Number(viralCloudStatusState.dailyBudgetCents || 0);
+  if (cap <= 0 || estCents <= 0) return true;
+  const spent = Number(viralCloudStatusState.todaySpendCents || 0);
+  return (spent + estCents) <= cap;
+}
+
+export async function refreshViralCloudStatus({ force = false } = {}) {
+  const loggedInNow = isLoggedIn();
+  viralCloudStatusState.loggedIn = loggedInNow;
+  const tasks = [
+    api("GET", "/api/viral/cloud/budget").catch(() => null),
+    api("GET", force ? "/api/account/balance?refresh=1" : "/api/account/balance", null, { silentAuth: true }).catch(() => null),
+    loggedInNow ? api("GET", "/api/viral/cloud/balance", null, { silentAuth: true, isPrefetch: true }).catch(() => null) : Promise.resolve(null),
+  ];
+  const [budgetRes, accBalRes, viralBalRes] = await Promise.all(tasks);
+  if (budgetRes) {
+    viralCloudStatusState.todaySpendCents = Number(budgetRes.todaySpendCents || 0);
+    viralCloudStatusState.dailyBudgetCents = Number(budgetRes.dailyBudgetCents ?? 500);
+  }
+  if (accBalRes) {
+    const eco = parseEconomy(accBalRes);
+    viralCloudStatusState.loggedIn = Boolean(eco.loggedIn);
+    if (eco.cashBalanceCents !== null) {
+      viralCloudStatusState.balanceCents = eco.cashBalanceCents;
+    } else if (eco.balanceCents !== null) {
+      viralCloudStatusState.balanceCents = eco.balanceCents;
+    }
+    const vt = accBalRes?.economy?.viralTrial;
+    if (vt && typeof vt === "object") {
+      const tr = numOrNull(vt.trialRemaining ?? vt.trial_remaining ?? vt.remaining);
+      const tt = numOrNull(vt.trialTotal ?? vt.trial_total ?? vt.total);
+      if (tr !== null) viralCloudStatusState.trialRemaining = tr;
+      if (tt !== null && tt > 0) viralCloudStatusState.trialTotal = tt;
+    }
+  }
+  if (viralBalRes && typeof viralBalRes === "object") {
+    const vb = numOrNull(viralBalRes.balanceCents ?? viralBalRes.balance_cents);
+    if (vb !== null) viralCloudStatusState.balanceCents = vb;
+    const tr = numOrNull(viralBalRes.trialRemaining ?? viralBalRes.trial_remaining);
+    if (tr !== null) viralCloudStatusState.trialRemaining = tr;
+    const tt = numOrNull(viralBalRes.trialTotal ?? viralBalRes.trial_total);
+    if (tt !== null && tt > 0) viralCloudStatusState.trialTotal = tt;
+  }
+  viralCloudStatusState.loaded = true;
+  emitViralCloudStatus();
+  return getViralCloudStatus();
+}
+
+let activeQuotaPopoverCloser = null;
+
+/**
+ * Single calm top-right status capsule + expandable popover in #viral header (#915).
+ * Consolidates balance, starter trial count, daily budget cap, auto-unlock toggle,
+ * recent billing history, and recharge link into ONE quiet control.
+ */
+export function createViralStatusCapsule({ openWallet, openBillingHistory, onAutoUnlockChange } = {}) {
+  const wrap = el("div", { class: "vr-quota-wrap" });
+  const btn = el("button", {
+    type: "button",
+    class: "vr-quota-capsule",
+    title: "查看云端额度、体验次数、日预算护栏与使用明细",
+    "aria-haspopup": "dialog",
+    "aria-expanded": "false",
+  });
+  const pop = el("div", {
+    class: "vr-quota-popover",
+    role: "dialog",
+    "aria-label": "云端额度与预算设置",
+    hidden: true,
+  });
+
+  let open = false;
+  let savingBudget = false;
+
+  const onDocPointer = (ev) => {
+    if (!wrap.isConnected) {
+      closePop();
+      return;
+    }
+    if (!wrap.contains(ev.target) && !pop.contains(ev.target)) {
+      closePop();
+    }
+  };
+  const onDocKey = (ev) => {
+    if (ev.key === "Escape") closePop();
+  };
+  const onWinResize = () => {
+    if (open) positionPop();
+  };
+
+  function positionPop() {
+    const rect = btn.getBoundingClientRect();
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1080;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 760;
+    const pw = Math.min(312, vw - 16);
+    pop.style.width = `${pw}px`;
+    const ph = pop.offsetHeight || 290;
+    let left = rect.right - pw;
+    left = Math.max(8, Math.min(vw - pw - 8, left));
+    let top = rect.bottom + 8;
+    if (top + ph > vh - 10 && rect.top - ph - 8 > 8) {
+      top = rect.top - ph - 8;
+    }
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+  }
+
+  function closePop() {
+    if (!open) return;
+    open = false;
+    pop.hidden = true;
+    if (pop.parentNode) pop.parentNode.removeChild(pop);
+    wrap.classList.remove("is-open");
+    btn.setAttribute("aria-expanded", "false");
+    document.removeEventListener("pointerdown", onDocPointer, true);
+    document.removeEventListener("keydown", onDocKey, true);
+    window.removeEventListener("resize", onWinResize);
+    if (activeQuotaPopoverCloser === closePop) activeQuotaPopoverCloser = null;
+  }
+
+  function openPop() {
+    if (open) return;
+    if (activeQuotaPopoverCloser && activeQuotaPopoverCloser !== closePop) {
+      activeQuotaPopoverCloser();
+    }
+    open = true;
+    activeQuotaPopoverCloser = closePop;
+    renderPopover();
+    pop.hidden = false;
+    document.body.appendChild(pop);
+    positionPop();
+    wrap.classList.add("is-open");
+    btn.setAttribute("aria-expanded", "true");
+    document.addEventListener("pointerdown", onDocPointer, true);
+    document.addEventListener("keydown", onDocKey, true);
+    window.addEventListener("resize", onWinResize);
+    void refreshViralCloudStatus();
+  }
+
+  function renderCapsuleBtn(st) {
+    clear(btn);
+    if (!st.loggedIn) {
+      btn.classList.remove("is-warn");
+      btn.append(el("span", { class: "vr-quota-capsule-lbl" }, "登录云端额度"));
+      return;
+    }
+    const cap = Number(st.dailyBudgetCents || 0);
+    const spent = Number(st.todaySpendCents || 0);
+    const warn = cap > 0 && spent >= cap * 0.8;
+    btn.classList.toggle("is-warn", warn);
+
+    const parts = [];
+    if (st.trialRemaining !== null && st.trialRemaining > 0) {
+      parts.push(`体验剩余 ${st.trialRemaining} 次`);
+    }
+    if (st.balanceCents !== null) {
+      parts.push(`余额 ${fmtYuanCents(st.balanceCents)}`);
+    } else if (!parts.length) {
+      parts.push("云端额度");
+    }
+    btn.append(
+      el("span", { class: "vr-quota-dot" + (warn ? " is-warn" : ""), "aria-hidden": "true" }),
+      el("span", { class: "vr-quota-capsule-lbl" }, parts.join(" · "))
+    );
+  }
+
+  function renderPopover() {
+    const st = getViralCloudStatus();
+    clear(pop);
+
+    if (!st.loggedIn) {
+      pop.append(
+        el("div", { class: "vr-quota-sec col", style: { gap: "8px" } },
+          el("strong", { style: { fontSize: "13.5px" } }, "登录解锁云端爆款数据"),
+          el("p", { class: "muted", style: { margin: 0, fontSize: "12px", lineHeight: "1.6" } },
+            "登录后可免费看公共日榜、享新手 5 次免费定制查新，历史记录 180 天随身同步。"
+          ),
+          el("button", {
+            type: "button",
+            class: "btn btn-primary btn-sm",
+            onClick: async () => {
+              closePop();
+              const ok = await openAuthPromptModal({ mode: "feature", featureName: "云端爆款数据", allowByok: false });
+              if (ok) void refreshViralCloudStatus({ force: true });
+            },
+          }, "去登录")
+        )
+      );
+      return;
+    }
+
+    const balCents = st.balanceCents ?? 0;
+    const approxQueries = Math.floor(balCents / 4);
+    const cap = Number(st.dailyBudgetCents || 0);
+    const spent = Number(st.todaySpendCents || 0);
+    const autoOn = readViralAutoUnlock();
+
+    const saveBudgetCents = async (nextCents) => {
+      if (savingBudget) return;
+      savingBudget = true;
+      try {
+        const res = await api("PUT", "/api/viral/cloud/budget", { dailyBudgetCents: nextCents });
+        syncViralCloudStatusPatch({
+          todaySpendCents: res?.todaySpendCents ?? spent,
+          dailyBudgetCents: res?.dailyBudgetCents ?? nextCents,
+        });
+        inkFeedback(nextCents > 0 ? `日上限已设为 ${fmtYuanCents(nextCents)}` : "日上限已设为不限", { tone: "seal" });
+      } catch (err) {
+        toast(err?.message || "保存预算失败");
+      } finally {
+        savingBudget = false;
+        if (open) renderPopover();
+      }
+    };
+
+    const budgetPresets = [
+      { label: "¥2", cents: 200 },
+      { label: "¥5", cents: 500 },
+      { label: "¥10", cents: 1000 },
+      { label: "不限", cents: 0 },
+    ];
+
+    pop.append(
+      el("div", { class: "vr-quota-sec col", style: { gap: "6px" } },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "baseline", gap: "8px" } },
+          el("span", { class: "muted", style: { fontSize: "12px" } }, "通用余额"),
+          el("strong", { style: { fontSize: "18px", fontVariantNumeric: "tabular-nums" } },
+            st.balanceCents !== null ? fmtYuanCents(st.balanceCents) : "—"
+          )
+        ),
+        el("div", { class: "muted", style: { fontSize: "11.5px", lineHeight: "1.5" } },
+          approxQueries > 0
+            ? `约可查 ${approxQueries}+ 次定制爆款 · 与画图共用，永不过期`
+            : "公共日榜与 180 天档案免费查看；定制查新约 ¥0.02–¥0.04/次"
+        ),
+        (st.trialRemaining !== null && st.trialRemaining > 0)
+          ? el("div", { class: "vr-quota-trial-row" },
+              el("span", null, `新手体验剩余 ${st.trialRemaining} / ${st.trialTotal || 5} 次`),
+              el("span", { class: "muted", style: { fontSize: "11px" } }, "定制查新自动抵扣")
+            )
+          : null
+      ),
+      el("div", { class: "vr-quota-sep" }),
+      el("div", { class: "vr-quota-sec col", style: { gap: "6px" } },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+          el("span", { style: { fontSize: "12px", fontWeight: "600" } }, "每日预算护栏"),
+          el("span", { class: "muted", style: { fontSize: "11.5px", fontVariantNumeric: "tabular-nums" } },
+            `今日已用 ${fmtYuanCents(spent)}` + (cap > 0 ? ` / ${fmtYuanCents(cap)}` : " · 不限")
+          )
+        ),
+        el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } },
+          ...budgetPresets.map((p) => el("button", {
+            type: "button",
+            class: "vr-sample-chip" + (cap === p.cents ? " is-active" : ""),
+            disabled: savingBudget,
+            onClick: () => void saveBudgetCents(p.cents),
+          }, p.label))
+        )
+      ),
+      el("div", { class: "vr-quota-sep" }),
+      el("div", { class: "vr-quota-sec" },
+        el("label", { class: "vr-quota-toggle" },
+          el("input", {
+            type: "checkbox",
+            checked: autoOn,
+            onChange: (e) => {
+              const next = Boolean(e.currentTarget.checked);
+              writeViralAutoUnlock(next);
+              pulseAnchor(null, next ? "ink" : "muted");
+              if (typeof onAutoUnlockChange === "function") onAutoUnlockChange(next);
+            },
+          }),
+          el("span", null, "小额查询（< ¥0.10）直接打开，免反复弹窗")
+        )
+      ),
+      el("div", { class: "vr-quota-sep" }),
+      el("div", { class: "vr-quota-foot row", style: { justifyContent: "space-between", gap: "8px" } },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-ghost",
+          onClick: () => {
+            closePop();
+            if (typeof openBillingHistory === "function") openBillingHistory();
+            else openCloudBillingHistoryModal();
+          },
+        }, "使用明细"),
+        el("button", {
+          type: "button",
+          class: "btn btn-primary btn-sm",
+          onClick: () => {
+            closePop();
+            openWalletRecharge(openWallet);
+          },
+        }, "去充值 ↗")
+      )
+    );
+  }
+
+  btn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (open) closePop();
+    else openPop();
+  });
+
+  const unsubscribe = subscribeViralCloudStatus((st) => {
+    if (!wrap.isConnected) {
+      closePop();
+      return;
+    }
+    renderCapsuleBtn(st);
+    if (open) renderPopover();
+  });
+
+  renderCapsuleBtn(getViralCloudStatus());
+  wrap.append(btn);
+  return {
+    el: wrap,
+    close: closePop,
+    destroy: () => {
+      closePop();
+      unsubscribe();
+    },
+  };
 }
 
 const CLOUD_PLATFORM_LABELS = {
@@ -226,7 +812,7 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
 
   const openSnapshotReplayModal = (rowMeta) => {
     const wrap = el("div", { class: "col", style: { gap: "10px", maxHeight: "68vh", overflowY: "auto" } },
-      el("div", { class: "muted", style: { fontSize: "12.5px", padding: "18px 0", textAlign: "center" } }, "正在免费读取服务端归档的历史快照…")
+      el("div", { class: "muted", style: { fontSize: "12.5px", padding: "18px 0", textAlign: "center" } }, "正在读取归档的历史快照…")
     );
     let snapDlg = null;
     let snapData = null;
@@ -248,7 +834,7 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
       ? el("button", {
           type: "button",
           class: "btn btn-sm btn-primary",
-          title: "切到「🗂 已购档案」使用完整图文卡片流、低粉筛选与收藏功能",
+          title: "切到「🗂 历史数据档案」使用完整图文卡片流、低粉筛选与收藏功能",
           onClick: () => {
             snapDlg?._closeSelf?.();
             closeBillingModal();
@@ -258,7 +844,7 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
               label: rowMeta.label || rowMeta.action || "",
             });
           },
-        }, "🗂 在「已购档案」完整打开")
+        }, "🗂 在「历史档案」完整打开")
       : null;
     const footBar = el("div", { class: "row", style: { justifyContent: "space-between", width: "100%", gap: "8px", flexWrap: "wrap" } },
       el("div", { class: "row", style: { gap: "6px" } }, copyBtn, openInArchiveBtn),
@@ -278,7 +864,7 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
         wrap.append(
           el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" } },
             el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
-              el("span", { class: "vr-cloud-pill is-free" }, "✓ 历史免费回放 · ¥0.00（未调用红狐）"),
+              el("span", { class: "vr-cloud-pill is-free" }, "✓ 历史快照回放"),
               el("span", { class: "vr-cloud-pill" }, `共 ${res?.itemCount ?? list.length} 条`),
               res?.fetchedAt ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, `抓取于 ${fmtTimeShort(res.fetchedAt)}`) : null
             ),
@@ -286,7 +872,7 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
               ? el("button", {
                   type: "button",
                   class: "btn btn-sm btn-primary",
-                  title: "把这批历史免费快照直接送进「选题主编」漏斗筛料",
+                  title: "把这批历史快照直接送进「选题主编」漏斗筛料",
                   onClick: () => {
                     const mapped = list.slice(0, 60).map((entry, idx) => ({
                       title: String(entry?.title || entry?.name || entry?.nickname || entry?.keyword || entry?.content || `条目 ${idx + 1}`).slice(0, 120),
@@ -547,9 +1133,9 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
                   type: "button",
                   class: "btn btn-sm",
                   style: { fontSize: "11px", padding: "2px 8px" },
-                  title: "免费回放本次历史快照（¥0，不调红狐）",
+                  title: "回放本次历史快照",
                   onClick: () => openSnapshotReplayModal(it),
-                }, it.itemCount > 0 ? `免费回看 (${it.itemCount})` : "免费回看")
+                }, it.itemCount > 0 ? `查看快照 (${it.itemCount})` : "查看快照")
               : null
           )
         )
@@ -575,63 +1161,84 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
     className: "modal-cloud-billing",
   };
   if (hasOpenModal) {
-    stackedDlg = showStackedModal("🧾 爆款数据计费明细", billingWrap, [], billingOpts);
+    stackedDlg = showStackedModal("云端使用明细", billingWrap, [], billingOpts);
   } else {
-    showModal("🧾 爆款数据计费明细", billingWrap, [], billingOpts);
+    showModal("云端使用明细", billingWrap, [], billingOpts);
   }
   void load();
 }
 
 /**
- * On-demand cloud detail fetch (wechat.work_detail / channels.work_detail) with transparent pre-flight quote.
+ * On-demand cloud detail fetch (wechat.work_detail / channels.work_detail) with tiered friction (#915).
+ * Free or < ¥0.10 single actions within daily budget execute directly; >= ¥0.20 or over-budget confirms.
  */
-export async function triggerCloudPostDetailWithConfirm(target, { onUpdated, onStageChange, isVideoDownload = false, isVaultItem = false } = {}) {
+export async function triggerCloudPostDetailWithConfirm(target, { onUpdated, onStageChange, openWallet, isVideoDownload = false, isVaultItem = false } = {}) {
   if (!target?.id) return;
   const reqKey = isVaultItem ? { itemId: target.id } : { postId: target.id };
   const emitStage = (s) => {
     try { onStageChange?.(s); } catch {}
   };
   if (isVideoDownload) {
-    emitStage({ stage: "quoting", step: 0, pct: 18, label: "正在核对费用与已有记录…" });
+    emitStage({ stage: "quoting", step: 0, pct: 18, label: "正在准备云端解析…" });
   }
   let qRes;
   try {
     qRes = await api("POST", "/api/viral/cloud/post-detail", { ...reqKey, quoteOnly: true });
   } catch (err) {
     emitStage({ stage: "idle" });
-    toast(err?.message || "获取云端详情报价失败");
+    if (isInsufficientCashError(err)) {
+      openInsufficientCashModal({ openWallet, err });
+      return;
+    }
+    toast(err?.message || "获取云端详情失败");
     return;
   }
-  const q = qRes?.items?.[0];
-  const bal = Number(qRes?.balanceCents || 0);
+  const q = normalizeCloudQuoteItem(qRes?.items?.[0], qRes);
+  if (q) {
+    syncViralCloudStatusPatch({
+      balanceCents: q.balanceCents,
+      trialRemaining: q.trialRemaining,
+      trialTotal: q.trialTotal,
+    });
+  }
   if (!qRes?.enabled || !q?.enabled) {
     emitStage({ stage: "idle" });
     toast("云端详情服务暂未开启");
     return;
   }
-  if (!q.entitled) {
-    if (bal < Number(q.priceCents || 0)) {
+  if (!q.isFree) {
+    if (!q.affordable) {
       emitStage({ stage: "idle" });
-      toast(`现金余额不足（需 ${fmtYuanCents(q.priceCents)}，当前 ${fmtYuanCents(bal)}），请先充值`);
+      openInsufficientCashModal({
+        openWallet,
+        balanceCents: q.balanceCents,
+        requiredCents: q.priceCents,
+      });
       return;
     }
-    emitStage({ stage: "idle" });
-    const modeLabel = q.cacheHit ? "24h 共享缓存半价" : "实时拉取原价";
-    const ok = await confirmModal({
-      title: isVideoDownload ? "云端解析无水印视频" : "云端获取作品详情",
-      message: isVideoDownload
-        ? "提取该视频号的高清无水印原视频，保存后可在电脑离线播放并手动截帧做同款。"
-        : "获取该作品的完整详情与最新互动数据。",
-      tone: "billing",
-      rows: [
-        { label: "本次费用", value: `${fmtYuanCents(q.priceCents)}（${modeLabel}）`, accent: true },
-        { label: "当前余额", value: fmtYuanCents(bal) },
-        { label: "费用保障", value: "24 小时内重复查看免费 · 失败自动全额退回" },
-      ],
-      confirmText: `确认支付 ${fmtYuanCents(q.priceCents)}`,
-    });
-    if (!ok) {
-      return;
+    const overBudget = !isWithinDailyCloudBudget(q.priceCents);
+    const needConfirm = q.priceCents >= 20 || overBudget;
+    if (needConfirm) {
+      emitStage({ stage: "idle" });
+      const modeLabel = q.cacheHit ? "24h 缓存半价" : "实时拉取";
+      const ok = await confirmModal({
+        title: isVideoDownload ? "云端解析无水印视频" : "云端获取作品详情",
+        message: overBudget
+          ? "本次操作将超出今日云端预算上限，确认继续吗？"
+          : (isVideoDownload
+              ? "提取该视频号的高清无水印原视频，保存后可在电脑离线播放并手动截帧做同款。"
+              : "获取该作品的完整详情与最新互动数据。"),
+        tone: "billing",
+        rows: [
+          { label: "本次预计", value: `${fmtYuanCents(q.priceCents)}（${modeLabel}）`, accent: true },
+          q.balanceCents !== null ? { label: "当前余额", value: fmtYuanCents(q.balanceCents) } : null,
+          { label: "费用保障", value: "24 小时内重复查看不扣费 · 失败自动退回" },
+        ].filter(Boolean),
+        confirmText: `确认继续 (${fmtYuanCents(q.priceCents)})`,
+      });
+      if (!ok) {
+        return;
+      }
     }
   }
   let stageTimer1 = null;
@@ -649,6 +1256,13 @@ export async function triggerCloudPostDetailWithConfirm(target, { onUpdated, onS
     const res = await api("POST", "/api/viral/cloud/post-detail", reqKey);
     clearTimeout(stageTimer1);
     clearTimeout(stageTimer2);
+    const meta = normalizeCloudQueryMeta(res);
+    syncViralCloudStatusPatch({
+      balanceCents: meta.balanceCents,
+      trialRemaining: meta.trialRemaining,
+      trialTotal: meta.trialTotal,
+      addSpendCents: meta.chargedCents,
+    });
     const updatedObj = res?.item || res?.post;
     if (isVideoDownload && (updatedObj?.videoUrl || updatedObj?.videoPath)) {
       emitStage({
@@ -664,17 +1278,21 @@ export async function triggerCloudPostDetailWithConfirm(target, { onUpdated, onS
       Object.assign(target, updatedObj);
       if (onUpdated) onUpdated(updatedObj, res);
     }
-    const charged = Number(res?.billing?.chargedCents || 0);
+    const charged = meta.chargedCents;
     if (isVideoDownload && (updatedObj?.videoUrl || updatedObj?.videoPath)) {
-      const cacheNote = res?.videoCaching ? "，正在后台保存到本机（永久离线可看）" : (updatedObj?.videoPath ? "（本机已缓存）" : "");
-      toast(charged > 0 ? `✓ 已提取无水印视频（扣费 ${fmtYuanCents(charged)}）${cacheNote}` : `✓ 已免费打开无水印视频${cacheNote}`);
+      const cacheNote = res?.videoCaching ? "，正在后台保存到本机" : (updatedObj?.videoPath ? "（本机已缓存）" : "");
+      toast(charged >= 10 ? `✓ 已提取无水印视频（${fmtYuanCents(charged)}）${cacheNote}` : `✓ 已提取无水印视频${cacheNote}`);
     } else {
-      toast(charged > 0 ? `✓ 已获取云端详情（扣费 ${fmtYuanCents(charged)}）` : "✓ 已免费打开视频详情");
+      toast(charged >= 10 ? `✓ 已获取云端详情（${fmtYuanCents(charged)}）` : "✓ 已获取云端详情");
     }
   } catch (err) {
     clearTimeout(stageTimer1);
     clearTimeout(stageTimer2);
     emitStage({ stage: "idle" });
+    if (isInsufficientCashError(err)) {
+      openInsufficientCashModal({ openWallet, err });
+      return;
+    }
     toast(err?.message || "获取云端详情失败");
   }
 }
@@ -802,7 +1420,7 @@ function fmtArchiveRemainDays(fetchedAt) {
   if (!Number.isFinite(ms)) return "";
   const elapsed = Math.max(0, Math.floor((Date.now() - ms) / 86400000));
   const left = Math.max(0, 180 - elapsed);
-  return `剩余 ${left} 天可免费复看`;
+  return `保留期剩余 ${left} 天`;
 }
 
 function fmtStorageBytes(bytes) {
@@ -816,7 +1434,7 @@ function buildArchiveVersionSelect(versions, activeVersionId, onSelect) {
   if (!Array.isArray(versions) || versions.length < 2) return null;
   const sel = el("select", {
     class: "input vr-archive-ver-select",
-    title: "切换同一条件在不同日期抓取的历史快照（¥0 免费复看，不覆盖）",
+    title: "切换同一条件在不同日期抓取的历史快照",
     onChange: (e) => {
       const val = String(e.currentTarget.value || "");
       const chosen = versions.find((v) => v.id === val) || versions[0];
@@ -850,10 +1468,10 @@ function downloadTextFile(filename, content, mime = "text/plain;charset=utf-8") 
   }, 500);
 }
 
-function exportArchiveItems(items, format, titleBase = "红狐爆款档案") {
+function exportArchiveItems(items, format, titleBase = "爆款数据档案") {
   const list = Array.isArray(items) ? items : [];
   if (!list.length) return toast("当前档案暂无可导出的条目");
-  const safeName = String(titleBase || "红狐爆款档案").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 48);
+  const safeName = String(titleBase || "爆款数据档案").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 48);
   const day = new Date().toISOString().slice(0, 10);
   if (format === "titles") {
     const text = list.map((it, i) => `${i + 1}. ${String(it?.title || it?.authorName || "").trim()}`).filter(Boolean).join("\n");
@@ -1241,7 +1859,7 @@ function renderCloudCardsGrid(wrap, items, {
     const cardHoverHint = isXhsNoToken
       ? "点击查看封面大图与做同款图文（或站内搜原贴后用灵感捕手剪藏）"
       : (it.platform === "wechat_article"
-          ? "点击查看详情、免费抓全文与导入文章改写"
+          ? "点击查看详情、抓取全文与导入文章改写"
           : (it.contentType === "video" ? "点击查看视频详情与截帧做同款" : "点击查看详情与做同款"));
     const mediaBox = el("div", {
       class: "vr-rank-card-media" + (it.coverUrl ? "" : " is-textcover"),
@@ -1386,20 +2004,21 @@ function cloudPlatformLabel(plat) {
   }
 }
 
-const VIRAL_AUTO_UNLOCK_KEY = "hw_viral_auto_unlock";
+const VIRAL_AUTO_UNLOCK_KEY = "hw_viral_auto_unlock_v2";
 
 function readViralAutoUnlock() {
   try {
-    return window.localStorage.getItem(VIRAL_AUTO_UNLOCK_KEY) === "1";
+    const v = window.localStorage.getItem(VIRAL_AUTO_UNLOCK_KEY);
+    if (v === "0") return false;
+    return true;
   } catch {
-    return false;
+    return true;
   }
 }
 
 function writeViralAutoUnlock(on) {
   try {
-    if (on) window.localStorage.setItem(VIRAL_AUTO_UNLOCK_KEY, "1");
-    else window.localStorage.removeItem(VIRAL_AUTO_UNLOCK_KEY);
+    window.localStorage.setItem(VIRAL_AUTO_UNLOCK_KEY, on ? "1" : "0");
   } catch {
     // ignore
   }
@@ -1470,23 +2089,31 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
     }
 
     const activeAccounts = cloudAccounts.filter((a) => selectedIds.has(a.id));
-    const items = Array.isArray(quoteResp?.items) ? quoteResp.items : [];
+    const rawItems = Array.isArray(quoteResp?.items) ? quoteResp.items : [];
+    const items = rawItems.map((it) => normalizeCloudQuoteItem(it, quoteResp));
     const quoteByAccId = new Map();
     activeAccounts.forEach((acc, idx) => {
       if (items[idx]) quoteByAccId.set(acc.id, items[idx]);
     });
 
-    const totalCents = Number(quoteResp?.totalCents || 0);
-    const balanceCents = Number(quoteResp?.balanceCents || 0);
-    const sufficient = Boolean(quoteResp?.sufficient ?? (balanceCents >= totalCents));
+    const totalCents = Number(quoteResp?.totalCents ?? quoteResp?.total_cents ?? 0);
+    const balanceCents = Number(quoteResp?.balanceCents ?? quoteResp?.balance_cents ?? 0);
+    if (quoteResp) {
+      syncViralCloudStatusPatch({
+        balanceCents: numOrNull(quoteResp.balanceCents ?? quoteResp.balance_cents),
+        trialRemaining: numOrNull(quoteResp.trialRemaining ?? quoteResp.trial_remaining),
+        trialTotal: numOrNull(quoteResp.trialTotal ?? quoteResp.trial_total),
+      });
+    }
+    const sufficient = Boolean(quoteResp?.sufficient ?? (totalCents === 0 || balanceCents >= totalCents));
     const enabled = quoteResp ? Boolean(quoteResp.enabled) : true;
 
     let freeCnt = 0;
     let cacheCnt = 0;
     let missCnt = 0;
     for (const it of items) {
-      if (it.entitled) freeCnt++;
-      else if (it.cacheHit) cacheCnt++;
+      if (it?.isFree) freeCnt++;
+      else if (it?.cacheHit) cacheCnt++;
       else missCnt++;
     }
 
@@ -1501,14 +2128,14 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
         el("div", { class: "vr-cloud-quote-row" },
           el("span", null, `已选云端对标号（${activeAccounts.length} / ${cloudAccounts.length} 个）`),
           el("strong", { style: { fontSize: "16px", color: loadingQuote ? "var(--ink-muted)" : (totalCents === 0 ? "#176037" : "var(--accent)") } },
-            loadingQuote ? "核价中…" : (totalCents === 0 ? "¥0.00（免费复看）" : fmtYuanCents(totalCents))
+            loadingQuote ? "核对中…" : (totalCents === 0 ? "¥0.00" : fmtYuanCents(totalCents))
           )
         ),
         !loadingQuote && activeAccounts.length > 0
           ? el("div", { class: "vr-cloud-quote-pills" },
-              freeCnt > 0 ? el("span", { class: "vr-cloud-pill is-free" }, `✓ 24h已解锁免费 ×${freeCnt}`) : null,
-              cacheCnt > 0 ? el("span", { class: "vr-cloud-pill is-cache" }, `⚡ 24h缓存5折 ×${cacheCnt}`) : null,
-              missCnt > 0 ? el("span", { class: "vr-cloud-pill is-miss" }, `☁ 红狐官网同价拉取 ×${missCnt}`) : null
+              freeCnt > 0 ? el("span", { class: "vr-cloud-pill is-free" }, `✓ 24h已解锁/体验 ×${freeCnt}`) : null,
+              cacheCnt > 0 ? el("span", { class: "vr-cloud-pill is-cache" }, `⚡ 缓存半价 ×${cacheCnt}`) : null,
+              missCnt > 0 ? el("span", { class: "vr-cloud-pill is-miss" }, `☁ 实时更新 ×${missCnt}`) : null
             )
           : null,
         el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12px", cursor: "pointer", marginTop: "2px" } },
@@ -1521,13 +2148,13 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
               writeViralAutoUnlock(autoUnlock);
             },
           }),
-          el("span", null, "下次自动解锁扣费，不再每次提示（可在热门榜单顶部随时关闭）")
+          el("span", null, "小额查询自动打开，免反复弹窗（可在右上角「云端额度」随时关闭）")
         ),
         el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginTop: "2px" } },
           el("span", { class: "muted", style: { fontSize: "12px" } },
             quoteResp
-              ? `现金余额 ${fmtYuanCents(balanceCents)} · 网页端与桌面端记录互通，24 小时内重复查看免费，失败全额退回`
-              : "正在核对 24 小时内记录与费用…"
+              ? `通用余额 ${fmtYuanCents(balanceCents)} · 24 小时内重复查看不扣费，失败自动退回`
+              : "正在核对 24 小时内缓存状态…"
           ),
           el("label", { class: "row", style: { gap: "5px", alignItems: "center", fontSize: "12px", cursor: "pointer" } },
             el("input", {
@@ -1539,7 +2166,7 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
                 void refreshQuote();
               },
             }),
-            el("span", null, "强制刷新最新（按原价）")
+            el("span", null, "强制拉取最新")
           )
         )
       ),
@@ -1550,13 +2177,11 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
           const tagText = !checked
             ? "未选中"
             : (loadingQuote || !q
-                ? "核价中…"
-                : (q.passCovered
-                    ? "包内免费"
-                    : (q.entitled
-                        ? "24h免费复看"
-                        : (q.cacheHit ? `超额半价 ${fmtYuanCents(q.priceCents)}` : `超额原价 ${fmtYuanCents(q.priceCents)}`))));
-          const tagCls = !checked ? "" : ((q?.passCovered || q?.entitled) ? "is-free" : (q?.cacheHit ? "is-cache" : "is-miss"));
+                ? "核对中…"
+                : (q.isFree
+                    ? (q.billingMode === "free_trial" ? "体验免费" : "24h复用")
+                    : (q.cacheHit ? `缓存半价 ${fmtYuanCents(q.priceCents)}` : `实时更新 ${fmtYuanCents(q.priceCents)}`)));
+          const tagCls = !checked ? "" : (q?.isFree ? "is-free" : (q?.cacheHit ? "is-cache" : "is-miss"));
           return el("label", { class: "vr-cloud-acc-row", style: { cursor: cloudAccounts.length > 1 ? "pointer" : "default", opacity: checked ? 1 : 0.55 } },
             el("div", { class: "row", style: { gap: "8px", alignItems: "center", minWidth: 0, flex: 1 } },
               cloudAccounts.length > 1
@@ -1582,10 +2207,15 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
 
     if (!loadingQuote && quoteResp && activeAccounts.length > 0 && !sufficient) {
       shell.append(
-        el("div", { class: "vr-cloud-err" }, `现金余额不足（本次需 ${fmtYuanCents(totalCents)}，当前可用 ${fmtYuanCents(balanceCents)}），请先充值或减少勾选账号。`)
+        el("div", { class: "vr-topup-highlight" },
+          el("div", { class: "vr-topup-headline" }, "充 ¥5 通用余额：可查约 100 次爆款，也能用来画图，永不过期"),
+          el("div", { class: "vr-topup-sub muted" },
+            `本次需 ${fmtYuanCents(totalCents)}，当前通用余额 ${fmtYuanCents(balanceCents)}，充值后即可同步或减少勾选账号。`
+          )
+        )
       );
       foot.append(
-        el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"),
+        el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "暂不充值"),
         el("button", {
           type: "button",
           class: "btn btn-primary",
@@ -1593,7 +2223,7 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
             closeModal();
             openWalletRecharge(openWallet);
           },
-        }, "去充值 ↗")
+        }, "去充 ¥5 通用余额 ↗")
       );
       return;
     }
@@ -1616,27 +2246,34 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
           const failed = Number(res?.failed || 0);
           const charged = Number(res?.totalChargedCents || 0);
           const added = (res?.results || []).reduce((sum, r) => sum + Number(r.added || 0), 0);
+          syncViralCloudStatusPatch({
+            balanceCents: numOrNull(res?.balanceCents ?? res?.balance_cents),
+            addSpendCents: charged,
+          });
           closeModal();
           const parts = [`已同步 ${synced} 个云端账号`];
           if (added > 0) parts.push(`新增 ${added} 条动态`);
-          if (charged > 0) parts.push(`扣费 ${fmtYuanCents(charged)}`);
-          else parts.push("本次免费复看");
-          if (failed > 0) parts.push(`${failed} 个失败（未扣费）`);
+          if (charged >= 10) parts.push(`实扣 ${fmtYuanCents(charged)}`);
+          if (failed > 0) parts.push(`${failed} 个未成功`);
           const failures = (res?.results || []).filter((r) => !r?.ok && r?.error).slice(0, 3);
           if (failures.length) parts.push(`原因：${failures.map((r) => `${r.name || "账号"}：${r.error}`).join("；")}`);
           toast(parts.join(" · "));
           if (onSynced) await onSynced(res);
         } catch (err) {
           syncing = false;
-          toast(err?.message || "云端同步失败");
+          if (isInsufficientCashError(err)) {
+            openInsufficientCashModal({ openWallet, err, balanceCents, requiredCents: totalCents });
+          } else {
+            toast(err?.message || "云端同步失败");
+          }
           paint();
         }
       },
     }, loadingQuote
-      ? "核对报价中…"
+      ? "核对中…"
       : (!activeAccounts.length
           ? "请至少勾选 1 个账号"
-          : (totalCents === 0 ? "免费同步最新内容" : `确认云端同步 (${fmtYuanCents(totalCents)})`)));
+          : (totalCents === 0 ? "立即同步" : `确认同步 (${fmtYuanCents(totalCents)})`)));
 
     foot.append(
       el("button", { type: "button", class: "btn", disabled: syncing, onClick: () => closeModal() }, "取消"),
@@ -1653,9 +2290,10 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
 }
 
 /**
- * Renders the "☁ 搜索公众号 / 视频号" pane inside the "添加对标号" modal.
+ * Renders the "全网搜索账号" pane inside the "添加对标号" modal (#915).
+ * Quiet, frictionless search with zero fee banners or price stacks.
  */
-export function renderCloudAccountSearchPane(container, footContainer, { groupInput, initialPlatform, onAccountAdded, openBillingHistory } = {}) {
+export function renderCloudAccountSearchPane(container, footContainer, { groupInput, initialPlatform, onAccountAdded, openWallet } = {}) {
   clear(container);
   clear(footContainer);
 
@@ -1668,26 +2306,8 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
     { id: "channels_broad", platform: "wechat_channels", libraryTier: "broad", action: "channels.search_users", label: "视频号 · 全量库", badge: "全量库·次日更新", ph: "输入视频号博主名称关键词" },
   ];
   let profile = SEARCH_PROFILES.find((p) => p.platform === initialPlatform) || SEARCH_PROFILES[0];
-  let lastQuote = null;
   let lastResults = [];
   let searching = false;
-  const passBannerEl = el("div", { class: "vr-cloud-radar-strip", style: { margin: 0, padding: "10px 12px" } },
-    el("div", { class: "col", style: { gap: "4px", minWidth: 0, flex: 1 } },
-      el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-        el("span", { class: "vr-cloud-pill is-cache" }, "24h 共享缓存 5 折 ¥0.02 起 · 红狐官网同价 ¥0.04 起"),
-        el("span", { class: "vr-cloud-pill is-free" }, "24 小时内免费复看 · 失败全额退费")
-      ),
-      el("span", { class: "muted", style: { fontSize: "12px" } },
-        "纯按次透明计费、绝不加价；加入追踪后仅在手动点击「立即巡检」时触发同步，绝不后台偷扣。"
-      )
-    ),
-    el("button", {
-      type: "button",
-      class: "btn btn-sm",
-      style: { flexShrink: 0 },
-      onClick: () => (openBillingHistory || openCloudBillingHistoryModal)(),
-    }, "🧾 计费明细")
-  );
 
   const kwInput = el("input", {
     type: "search",
@@ -1695,7 +2315,7 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
     placeholder: profile.ph,
     style: { flex: "1" },
   });
-  const quoteLine = el("div", { class: "vr-cloud-search-quote muted" }, "输入关键词后自动核对 24h 缓存与报价（缓存 5 折 ¥0.02，红狐官网同价 ¥0.04）");
+  const noticeSlot = el("div", { class: "col", style: { gap: "6px" } });
   const resultWrap = el("div", { class: "vr-cloud-search-results" });
   const errLine = el("div", { class: "vr-add-error" });
 
@@ -1709,57 +2329,8 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
     return profile.action;
   }
 
-  let quoteTimer = null;
-  async function refreshQuote() {
-    const kw = kwInput.value.trim();
-    if (!kw) {
-      lastQuote = null;
-      quoteLine.textContent = "输入关键词后自动核对 24h 缓存与报价（缓存 5 折 ¥0.02，红狐官网同价 ¥0.04）";
-      searchBtn.textContent = "搜索";
-      return;
-    }
-    quoteLine.textContent = "正在核对 24h 缓存报价…";
-    try {
-      const res = await api("POST", "/api/viral/cloud/quote", {
-        action: currentAction(),
-        params: { keyword: kw, page: 1 },
-      });
-      const q = res?.items?.[0] || null;
-      lastQuote = q;
-      if (!res?.enabled || !q?.enabled) {
-        quoteLine.textContent = "云端搜索服务暂未开启";
-        searchBtn.textContent = "搜索";
-        return;
-      }
-      const bal = fmtYuanCents(res?.balanceCents || 0);
-      if (q.status === "empty_cache_free") {
-        quoteLine.textContent = `⚡ 近期查无该账号（7 天免费缓存，本次 ¥0.00，建议换简称或贴视频号分享链接） · 余额 ${bal}`;
-        searchBtn.textContent = "免费复查";
-      } else if (q.passCovered) {
-        quoteLine.textContent = `✓ 使用 30 天畅看包搜号额度，本次 ¥0.00（${profile.badge}）`;
-        searchBtn.textContent = "包内免费搜索";
-      } else if (q.entitled) {
-        quoteLine.textContent = `✓ 当前关键词 24h 内已解锁，本次免费搜索 · 余额 ${bal}`;
-        searchBtn.textContent = "免费搜索";
-      } else if (q.cacheHit) {
-        quoteLine.textContent = `⚡ 命中 24h 共享缓存 · 半价 ${fmtYuanCents(q.priceCents)} · 余额 ${bal}`;
-        searchBtn.textContent = `${fmtYuanCents(q.priceCents)} 搜索`;
-      } else {
-        quoteLine.textContent = `☁ 实时搜索 · 原价 ${fmtYuanCents(q.priceCents)} · 余额 ${bal}`;
-        searchBtn.textContent = `${fmtYuanCents(q.priceCents)} 搜索`;
-      }
-    } catch (err) {
-      lastQuote = null;
-      quoteLine.textContent = err?.message || "需登录手绘风账号后才可使用云端搜索";
-      searchBtn.textContent = "搜索";
-    }
-  }
-
-  kwInput.addEventListener("input", () => {
-    clearTimeout(quoteTimer);
-    quoteTimer = setTimeout(() => void refreshQuote(), 380);
-  });
   kwInput.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter") {
       e.preventDefault();
       void runSearch();
@@ -1794,7 +2365,7 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
               bindPassSlot: false,
             });
             addBtn.textContent = res?.created ? "✓ 已加入" : "✓ 已更新";
-            toast(`已加入云端对标：${acc.name || acc.title || ""}（${profile.badge} · 点击「↻ 立即巡检」按次同步）`);
+            toast(`已加入对标：${acc.name || acc.title || ""}`);
             if (onAccountAdded) await onAccountAdded(res?.account);
           } catch (err) {
             addBtn.disabled = false;
@@ -1868,38 +2439,51 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
         params: { keyword: kw, page: 1 },
         idempotencyKey: lastSearchRetryKey,
       });
-      // Rotate key after a successful response so future fresh searches get a new key.
       lastSearchRetryKey = "";
       lastSearchRetrySig = "";
+      const meta = normalizeCloudQueryMeta(res);
+      syncViralCloudStatusPatch({
+        balanceCents: meta.balanceCents,
+        trialRemaining: meta.trialRemaining,
+        trialTotal: meta.trialTotal,
+        addSpendCents: meta.chargedCents,
+      });
+      if (meta.chargedCents > 0 && meta.chargedCents < 10 && !hasSeenFirstUseNotice()) {
+        clear(noticeSlot);
+        const nEl = buildFirstUseNoticeEl();
+        if (nEl) noticeSlot.append(nEl);
+      }
       lastResults = Array.isArray(res?.items) ? res.items : [];
       if (!lastResults.length) {
         errLine.textContent = res?.emptyMessage || "未找到匹配账号，可以换个简称再试。";
       } else {
-        const charged = Number(res?.billing?.chargedCents || 0);
-        toast(charged > 0 ? `找到 ${lastResults.length} 个账号（已扣费 ${fmtYuanCents(charged)}）` : `找到 ${lastResults.length} 个账号（已解锁免费）`);
+        toast(`找到 ${lastResults.length} 个账号`);
       }
       paintResults();
-      void refreshQuote();
     } catch (err) {
       clear(errLine);
-      const rawMsg = String(err?.message || "云端搜索失败");
-      const friendlyMsg = /origin web server|cloudflare|bad gateway|gateway time-?out/i.test(rawMsg)
-        ? "云端数据服务暂时波动，本次未扣费，请点击右侧重试"
-        : rawMsg;
-      errLine.append(
-        el("span", null, friendlyMsg),
-        " ",
-        el("button", {
-          type: "button",
-          class: "btn-link",
-          style: { fontSize: "12px", marginLeft: "6px" },
-          onClick: () => void runSearch(),
-        }, "↻ 立即重试（不重复扣费）")
-      );
+      if (isInsufficientCashError(err)) {
+        openInsufficientCashModal({ openWallet, err });
+      } else {
+        const rawMsg = String(err?.message || "搜索失败");
+        const friendlyMsg = /origin web server|cloudflare|bad gateway|gateway time-?out/i.test(rawMsg)
+          ? "云端服务暂时波动，请稍后重试"
+          : rawMsg;
+        errLine.append(
+          el("span", null, friendlyMsg),
+          " ",
+          el("button", {
+            type: "button",
+            class: "btn-link",
+            style: { fontSize: "12px", marginLeft: "6px" },
+            onClick: () => void runSearch(),
+          }, "↻ 重试")
+        );
+      }
     } finally {
       searching = false;
       searchBtn.disabled = false;
-      if (!lastQuote) searchBtn.textContent = "搜索";
+      searchBtn.textContent = "搜索";
     }
   }
 
@@ -1918,7 +2502,6 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
           errLine.textContent = "";
           paintPlatBar();
           paintResults();
-          void refreshQuote();
         },
       }, p.label));
     }
@@ -1927,10 +2510,9 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
 
   container.append(
     ...[
-      passBannerEl,
       platBar,
       el("div", { class: "row", style: { gap: "8px", alignItems: "center" } }, kwInput, searchBtn),
-      quoteLine,
+      noticeSlot,
       groupInput ? el("div", { class: "col", style: { gap: "4px" } }, groupInput) : null,
       errLine,
       resultWrap,
@@ -1940,7 +2522,7 @@ export function renderCloudAccountSearchPane(container, footContainer, { groupIn
   footContainer.append(
     el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "完成关闭")
   );
-  setTimeout(() => kwInput.focus(), 40);
+  setTimeout(() => kwInput.focus({ preventScroll: true }), 40);
 }
 
 /**
@@ -2003,6 +2585,33 @@ function saveHotRankState(rs) {
   } catch {}
 }
 
+function computeSmartDefaultRankDate(action, cat) {
+  const act = String(action || "");
+  if (act === "rank.wechat_dark_horse") {
+    return cat?.defaultMondayDate || cat?.defaultRankDate || "";
+  }
+  const nowUtcMs = Date.now();
+  const cstMs = nowUtcMs + 8 * 3600 * 1000;
+  const cstDate = new Date(cstMs);
+  const pad = (n) => String(n).padStart(2, "0");
+  const fmtCstDay = (d) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+  const todayCST = fmtCstDay(cstDate);
+  if (act === "rank.hotspot") {
+    return cat?.todayDate || todayCST;
+  }
+  const yestCST = fmtCstDay(new Date(cstMs - 86400 * 1000));
+  const twoDaysAgoCST = fmtCstDay(new Date(cstMs - 2 * 86400 * 1000));
+  const cstHour = cstDate.getUTCHours();
+  const cstMin = cstDate.getUTCMinutes();
+  const beforePublish = cstHour < 18 || (cstHour === 18 && cstMin < 30);
+  const srvDef = String(cat?.defaultRankDate || "").trim();
+  if (beforePublish) {
+    if (srvDef && srvDef < yestCST) return srvDef;
+    return twoDaysAgoCST;
+  }
+  return srvDef || yestCST;
+}
+
 export function createHotRanksController({ onSavedToVault, onTrackedAccount, onOpenRankItem, openWallet, onSearchTopic, onSendToTopicEditor, onFeedTopicSample, onOpenArchive } = {}) {
   let recentRankArchives = [];
   let recentArchivesLoaded = false;
@@ -2036,6 +2645,13 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
     balanceCents: null,
     quoteLoading: false,
     quoteError: "",
+    previewItems: [],
+    previewTotalCount: 0,
+    previewLoading: false,
+    previewLoadedKey: "",
+    effectiveDate: "",
+    dateFallbackNote: "",
+    showFirstUseNotice: false,
     result: null,
     localCache: null, // { hit, fresh, fetchedAt, expiresAt, fromCloudReplay }
     versions: [],
@@ -2094,12 +2710,54 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
     } catch {}
   }
 
+  async function fetchRankPreview(hostEl, seq) {
+    if (!rankState.action) return;
+    const pKey = buildRankCacheKey(rankState.action, currentScope(), rankState.date);
+    if (rankState.previewLoadedKey === pKey && !rankState.previewLoading) return;
+    rankState.previewLoading = true;
+    rankState.previewLoadedKey = pKey;
+    render(hostEl);
+    try {
+      const res = await api("POST", "/api/viral/cloud/rank-preview", {
+        action: rankState.action,
+        params: currentParams(),
+      }, { silentAuth: true, isPrefetch: true });
+      if (seq !== selectionSeq) return;
+      const items = Array.isArray(res?.items) ? res.items : [];
+      rankState.previewItems = items.slice(0, 5);
+      rankState.previewTotalCount = Number(res?.totalCount ?? res?.total_count ?? res?.itemCount ?? items.length) || items.length;
+      const effDate = String(res?.effectiveDate ?? res?.effective_date ?? "").trim();
+      const fbNote = String(res?.dateFallbackNote ?? res?.date_fallback_note ?? "").trim();
+      if (effDate) rankState.effectiveDate = effDate;
+      if (fbNote) rankState.dateFallbackNote = fbNote;
+      syncViralCloudStatusPatch({
+        trialRemaining: numOrNull(res?.trialRemaining ?? res?.trial_remaining),
+        trialTotal: numOrNull(res?.trialTotal ?? res?.trial_total),
+      });
+    } catch {
+      if (seq !== selectionSeq) return;
+      rankState.previewItems = [];
+      rankState.previewTotalCount = 0;
+    } finally {
+      if (seq === selectionSeq) {
+        rankState.previewLoading = false;
+        render(hostEl);
+      }
+    }
+  }
+
   async function activateCurrentSelection(hostEl, { versionId = "" } = {}) {
     if (!rankState.action) return;
     saveHotRankState(rankState);
     const seq = ++selectionSeq;
     const scope = currentScope();
     const key = buildRankCacheKey(rankState.action, scope, rankState.date);
+    rankState.previewItems = [];
+    rankState.previewTotalCount = 0;
+    rankState.previewLoading = false;
+    rankState.previewLoadedKey = "";
+    rankState.effectiveDate = "";
+    rankState.dateFallbackNote = "";
 
     // L1: instant in-memory cache hit (0ms) when opening default latest version
     if (!versionId) {
@@ -2166,7 +2824,6 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
         rankState.error = "";
         rankState.notice = "";
         render(hostEl);
-        // When showing >24h archived snapshot, silently fetch today's quote so user gets smart upgrade CTA
         if (!freshNow) {
           void fetchQuote(hostEl, { allowAutoLoad: false, silent: true });
         }
@@ -2211,11 +2868,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
         }
       }
       if (!rankState.date) {
-        rankState.date = savedRank.action === "rank.wechat_dark_horse"
-          ? (res?.defaultMondayDate || res?.defaultRankDate || "")
-          : (savedRank.action === "rank.hotspot"
-              ? (res?.todayDate || res?.defaultRankDate || "")
-              : (res?.defaultRankDate || ""));
+        rankState.date = computeSmartDefaultRankDate(savedRank.action, res);
       }
     } else {
       const first = ranks.find((r) => r.enabled) || ranks[0];
@@ -2249,7 +2902,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
 
   function isCurrentlyInsufficient() {
     const q = rankState.quote;
-    return Boolean(q && !q.entitled && rankState.balanceCents !== null && rankState.balanceCents < q.priceCents);
+    return Boolean(q && !q.isFree && !q.affordable);
   }
 
   async function loadCatalog(hostEl, force = false) {
@@ -2302,14 +2955,16 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
     rankState.action = rank.action;
     rankState.category = rank.defaultCategory || rank.categories?.[0] || "";
     rankState.platformId = rank.defaultPlatform || rank.platforms?.[0]?.id || 2;
-    rankState.date = rank.action === "rank.wechat_dark_horse"
-      ? (cat?.defaultMondayDate || cat?.defaultRankDate || "")
-      : (rank.action === "rank.hotspot"
-          ? (cat?.todayDate || cat?.defaultRankDate || "")
-          : (cat?.defaultRankDate || ""));
+    rankState.date = computeSmartDefaultRankDate(rank.action, cat);
     rankState.result = null;
     rankState.localCache = null;
     rankState.quote = null;
+    rankState.previewItems = [];
+    rankState.previewTotalCount = 0;
+    rankState.previewLoading = false;
+    rankState.previewLoadedKey = "";
+    rankState.effectiveDate = "";
+    rankState.dateFallbackNote = "";
     rankState.error = "";
     rankState.notice = "";
     rankState.autoLoadedKey = "";
@@ -2345,8 +3000,6 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
       rankState.versions = entry.versions;
       rankState.activeVersionId = entry.versionId;
       rankState.prevItemKeys = entry.prevItemKeys;
-      const ago = fmtRelativeAgo(entry.fetchedAt);
-      rankState.notice = `📦 已从云端 180 天个人档案免费恢复${ago ? `（${ago}）` : ""}，并已缓存至本机。`;
       render(hostEl);
     } catch {}
   }
@@ -2363,42 +3016,80 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
       const res = await api("POST", "/api/viral/cloud/quote", {
         action: rankState.action,
         params: currentParams(),
-      });
+      }, { silentAuth: true });
       if (seq !== selectionSeq) return;
-      const q = res?.items?.[0] || null;
+      const q = normalizeCloudQuoteItem(res?.items?.[0], res);
       rankState.quote = q;
-      rankState.balanceCents = typeof res?.balanceCents === "number" ? res.balanceCents : null;
+      rankState.balanceCents = q?.balanceCents ?? numOrNull(res?.balanceCents ?? res?.balance_cents);
+      if (q) {
+        syncViralCloudStatusPatch({
+          balanceCents: rankState.balanceCents,
+          trialRemaining: q.trialRemaining,
+          trialTotal: q.trialTotal,
+        });
+        if (q.effectiveDate) rankState.effectiveDate = q.effectiveDate;
+        if (q.dateFallbackNote) rankState.dateFallbackNote = q.dateFallbackNote;
+      }
       rankState.quoteLoading = false;
       render(hostEl);
-      // Local miss + cloud <=180d userArchive exists -> auto-hydrate at ¥0 without paywall (#834)
-      if (!rankState.result && q && !q.entitled && q.userArchive?.available && q.userArchive?.latestRequestId) {
+      if (!rankState.result && q && !q.isFree && q.userArchive?.available && q.userArchive?.latestRequestId) {
         void hydrateFromCloudArchive(hostEl, q.userArchive.latestRequestId, seq);
         return;
       }
-      // Auto-load when already entitled (¥0) OR user explicitly enabled auto-unlock and balance is sufficient (#877)
       if (!allowAutoLoad) return;
       const autoOn = readViralAutoUnlock();
-      const canAutoCharge = Boolean(autoOn && q && q.enabled && rankState.balanceCents !== null && rankState.balanceCents >= q.priceCents);
-      if (q && q.enabled && (q.entitled || canAutoCharge)) {
-        const loadKey = `${q.cacheKey}:${q.snapshotId || "live"}:${q.entitled ? "ent" : "auto"}`;
+      const canAutoLoadFree = Boolean(q && q.enabled && q.isFree);
+      const canAutoLoadMicro = Boolean(
+        autoOn && q && q.enabled && !q.isFree && q.affordable && q.priceCents < 10 && isWithinDailyCloudBudget(q.priceCents)
+      );
+      if (canAutoLoadFree || canAutoLoadMicro) {
+        const loadKey = `${q.cacheKey || rankState.action}:${q.snapshotId || "live"}:${q.isFree ? "free" : "auto"}`;
         if (rankState.autoLoadedKey !== loadKey) {
           rankState.autoLoadedKey = loadKey;
-          void runQuery(hostEl, false, Boolean(q.entitled));
+          void runQuery(hostEl, false, true);
         }
+      } else if (!rankState.result) {
+        void fetchRankPreview(hostEl, seq);
       }
     } catch (err) {
       if (seq !== selectionSeq) return;
       rankState.quoteLoading = false;
       if (!silent) {
         rankState.quote = null;
-        rankState.quoteError = err?.message || "获取报价失败";
+        rankState.quoteError = err?.message || "获取榜单状态失败";
       }
       render(hostEl);
+      if (!rankState.result) {
+        void fetchRankPreview(hostEl, seq);
+      }
     }
   }
 
   async function runQuery(hostEl, forceRefresh = false, silentNotice = false) {
     if (!rankState.action || rankState.querying) return;
+    const q = rankState.quote;
+    if (!forceRefresh && q && !q.isFree) {
+      if (!q.affordable) {
+        openInsufficientCashModal({
+          openWallet,
+          balanceCents: rankState.balanceCents,
+          requiredCents: q.priceCents,
+        });
+        return;
+      }
+      const overBudget = !isWithinDailyCloudBudget(q.priceCents);
+      if (q.priceCents >= 20 || overBudget) {
+        const ok = await confirmModal({
+          title: overBudget ? "已达今日云端预算上限" : "确认解锁榜单",
+          message: overBudget
+            ? "本次查询将超出今日预算上限，是否仍要继续？"
+            : `解锁当前榜单预计 ${fmtYuanCents(q.priceCents)}，24 小时内重复查看不扣费。`,
+          tone: "billing",
+          confirmText: `确认解锁 (${fmtYuanCents(q.priceCents)})`,
+        });
+        if (!ok) return;
+      }
+    }
     rankState.querying = true;
     rankState.error = "";
     if (!silentNotice) rankState.notice = "";
@@ -2410,51 +3101,69 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
         forceRefresh,
         idempotencyKey: makeIdemKey("rank"),
       });
+      const meta = normalizeCloudQueryMeta(res);
       rankState.result = res;
+      if (meta.effectiveDate) rankState.effectiveDate = meta.effectiveDate;
+      if (meta.dateFallbackNote) rankState.dateFallbackNote = meta.dateFallbackNote;
       const nowIso = new Date().toISOString();
-      const expIso = new Date(Date.now() + estimateLocalTTLMs(rankState.action, rankState.date)).toISOString();
+      const effRankDate = meta.effectiveDate || rankState.date;
+      const expIso = new Date(Date.now() + estimateLocalTTLMs(rankState.action, effRankDate)).toISOString();
       const cacheKey = buildRankCacheKey(rankState.action, currentScope(), rankState.date);
-      // Reload versions & prevItemKeys from local SQLite so multi-version switcher and "🆕 新上榜" appear immediately
+      const effCacheKey = buildRankCacheKey(rankState.action, currentScope(), effRankDate);
       let refreshedVersions = rankState.versions;
       let refreshedVid = "";
       let refreshedPrevKeys = [];
       try {
-        const latestMeta = await api("GET", `/api/viral/cloud/rank-cache?key=${encodeURIComponent(cacheKey)}`);
+        const latestMeta = await api("GET", `/api/viral/cloud/rank-cache?key=${encodeURIComponent(effCacheKey)}`);
         if (latestMeta?.hit) {
           refreshedVersions = Array.isArray(latestMeta.versions) ? latestMeta.versions : [];
           refreshedVid = latestMeta.versionId || "";
           refreshedPrevKeys = Array.isArray(latestMeta.prevItemKeys) ? latestMeta.prevItemKeys : [];
         }
       } catch {}
-      localMemCache.set(cacheKey, {
+      const memEntry = {
         result: res,
         fetchedAt: nowIso,
         expiresAt: expIso,
         versionId: refreshedVid,
         versions: refreshedVersions,
         prevItemKeys: refreshedPrevKeys,
-      });
+      };
+      localMemCache.set(cacheKey, memEntry);
+      if (effCacheKey !== cacheKey) localMemCache.set(effCacheKey, memEntry);
       cachedKeySet.add(cacheKey);
+      cachedKeySet.add(effCacheKey);
       rankState.localCache = { hit: true, fresh: true, fetchedAt: nowIso, expiresAt: expIso };
       rankState.versions = refreshedVersions;
       rankState.activeVersionId = refreshedVid;
       rankState.prevItemKeys = refreshedPrevKeys;
-      if (typeof res?.billing?.balanceCents === "number") {
-        rankState.balanceCents = res.billing.balanceCents;
+      if (meta.balanceCents !== null) {
+        rankState.balanceCents = meta.balanceCents;
       }
-      const charged = Number(res?.billing?.chargedCents || 0);
-      if (!silentNotice) {
-        if (charged === 0) rankState.notice = "当前快照已解锁，本次免费复看（已存入 180 天本地档案）。";
-        else if (res?.billing?.cacheHit) rankState.notice = `命中 24h 共享缓存，已半价扣费 ${fmtYuanCents(charged)}（已归档，半年内 ¥0 随时看）。`;
-        else rankState.notice = `已实时拉取最新榜单并扣费 ${fmtYuanCents(charged)}（已保留历史版本，半年内 ¥0 随时看）。`;
+      syncViralCloudStatusPatch({
+        balanceCents: meta.balanceCents,
+        trialRemaining: meta.trialRemaining,
+        trialTotal: meta.trialTotal,
+        addSpendCents: meta.chargedCents,
+      });
+      if (meta.chargedCents > 0 && meta.chargedCents < 10 && !hasSeenFirstUseNotice()) {
+        rankState.showFirstUseNotice = true;
       }
       rankState.querying = false;
       render(hostEl);
-      // Update quote silently without triggering a redundant auto-load
       void fetchQuote(hostEl, { allowAutoLoad: false, silent: true });
     } catch (err) {
       rankState.querying = false;
-      rankState.error = err?.message || "榜单拉取失败";
+      if (isInsufficientCashError(err)) {
+        openInsufficientCashModal({
+          openWallet,
+          err,
+          balanceCents: rankState.balanceCents,
+          requiredCents: rankState.quote?.priceCents ?? null,
+        });
+      } else {
+        rankState.error = err?.message || "榜单拉取失败";
+      }
       render(hostEl);
     }
   }
@@ -2484,8 +3193,8 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
     const meta = currentRankMeta();
     const q = rankState.quote;
     const serviceReady = Boolean(rankState.catalog?.enabled && meta?.enabled);
-    const needLogin = /登录|401/.test(rankState.quoteError);
-    const insufficient = Boolean(q && !q.entitled && rankState.balanceCents !== null && rankState.balanceCents < q.priceCents);
+    const needLogin = !isLoggedIn() || /登录|401/.test(rankState.quoteError);
+    const insufficient = Boolean(q && !q.isFree && !q.affordable);
 
     // 1. Top Rank Switcher + Date Picker
     const dateInput = el("input", {
@@ -2531,7 +3240,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
           return el("button", {
             type: "button",
             class: "vr-sample-chip" + (cat === rankState.category ? " is-active" : "") + (isCached ? " is-cached" : ""),
-            title: isCached ? "本地已缓存，点击免费秒开" : "",
+            title: isCached ? "本地已沉淀，点击秒开" : "",
             onClick: () => {
               if (cat === rankState.category) return;
               rankState.category = cat;
@@ -2549,7 +3258,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
           return el("button", {
             type: "button",
             class: "vr-sample-chip" + (pl.id === rankState.platformId ? " is-active" : "") + (isCached ? " is-cached" : ""),
-            title: isCached ? "本地已缓存，点击免费秒开" : "",
+            title: isCached ? "本地已沉淀，点击秒开" : "",
             onClick: () => {
               if (pl.id === rankState.platformId) return;
               rankState.platformId = pl.id;
@@ -2565,33 +3274,27 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
       );
     }
 
-    // 3. Status pill & primary action button builder (180d Archive-first UX, #834)
+    // 3. Calm status pill & primary action button builder
     const lc = rankState.localCache;
     const isArchiveReplay = Boolean(lc?.hit && !lc.fresh && rankState.result);
     let statusPill = null;
     if (!serviceReady) {
       statusPill = el("span", { class: "vr-cloud-pill" }, "服务暂未开启");
-    } else if (needLogin && !rankState.result) {
-      statusPill = el("span", { class: "vr-cloud-pill is-cache" },
-        `24h 共享缓存半价 ${fmtYuanCents(meta?.cachePriceCents ?? 2)} · 买过数据半年内 ¥0 随时看`
-      );
     } else if (isArchiveReplay) {
       const ago = fmtRelativeAgo(lc.fetchedAt);
       statusPill = el("span", {
         class: "vr-cloud-pill is-archive",
         title: fmtArchiveRemainDays(lc.fetchedAt),
-      }, `📦 我的档案${ago ? ` · ${ago}` : ""}（半年内 ¥0 随时看）`);
-    } else if (rankState.quoteLoading) {
-      statusPill = el("span", { class: "vr-cloud-pill" }, "核对云端报价中…");
+      }, `历史档案${ago ? ` · ${ago}` : ""}`);
     } else if (lc?.hit && lc.fresh) {
       const ago = fmtRelativeAgo(lc.fetchedAt);
-      statusPill = el("span", { class: "vr-cloud-pill is-free" }, `✓ 24h 内已解锁${ago ? ` · ${ago}` : ""}`);
-    } else if (q?.entitled) {
-      statusPill = el("span", { class: "vr-cloud-pill is-free" }, "✓ 已解锁 · 24h 内免费查看");
-    } else if (q?.cacheHit) {
-      statusPill = el("span", { class: "vr-cloud-pill is-cache" }, `⚡ 24h 共享缓存半价 ${fmtYuanCents(q.priceCents)}`);
-    } else if (q) {
-      statusPill = el("span", { class: "vr-cloud-pill is-miss" }, `☁ 实时原价 ${fmtYuanCents(q.priceCents)}`);
+      statusPill = el("span", { class: "vr-cloud-pill is-free" }, `已同步${ago ? ` · ${ago}` : ""}`);
+    } else if (q?.billingMode === "free_public_cache") {
+      statusPill = el("span", { class: "vr-cloud-pill is-free" }, "公共日榜");
+    } else if (q?.billingMode === "free_trial") {
+      statusPill = el("span", { class: "vr-cloud-pill is-free" },
+        q.trialRemaining !== null ? `新手体验 · 剩 ${q.trialRemaining} 次` : "新手体验"
+      );
     }
 
     function buildPrimaryBtn(large = false) {
@@ -2600,62 +3303,55 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
         return el("span", { class: "muted", style: { fontSize: "12.5px" } }, "等待服务端开启");
       }
       if (needLogin && !rankState.result) {
-        return el("span", { class: "muted", style: { fontSize: "12.5px" } }, "请先在左下角登录手绘风账号");
-      }
-      if (insufficient) {
         return el("button", {
           type: "button",
           class: `btn btn-primary${sz}`,
-          onClick: () => openWalletRecharge(openWallet),
-        }, "余额不足 · 去充值 ↗");
+          onClick: async () => {
+            const ok = await openAuthPromptModal({ mode: "feature", featureName: "查看完整热门榜单", allowByok: false });
+            if (ok) {
+              void refreshViralCloudStatus({ force: true });
+              void fetchQuote(hostEl, { allowAutoLoad: true });
+            }
+          },
+        }, "登录查看完整榜单");
       }
-      // Archive replay (>24h, <=180d): single smart freshness upgrade CTA
+      if (insufficient && !rankState.result) {
+        return el("button", {
+          type: "button",
+          class: `btn btn-primary${sz}`,
+          onClick: () => openInsufficientCashModal({
+            openWallet,
+            balanceCents: rankState.balanceCents,
+            requiredCents: q?.priceCents ?? null,
+          }),
+        }, "解锁完整榜单");
+      }
       if (isArchiveReplay) {
         if (!q) {
           return el("button", {
             type: "button",
             class: "btn btn-sm",
             disabled: rankState.quoteLoading || rankState.querying,
-            title: "免费核对今日是否有共享半价缓存，不会直接扣费",
             onClick: () => void fetchQuote(hostEl, { allowAutoLoad: false }),
-          }, rankState.quoteLoading ? "核对今日价…" : "↻ 获取今日最新");
-        }
-        if (q.passCovered || q.entitled) {
-          return el("button", {
-            type: "button",
-            class: "btn btn-primary btn-sm",
-            disabled: rankState.querying,
-            title: "保留历史档案，不覆盖旧期快照",
-            onClick: () => void runQuery(hostEl, false, false),
-          }, rankState.querying ? "更新中…" : (q.passCovered ? "↻ 畅看包免费更新至今日" : "↻ 免费更新至今日"));
-        }
-        if (q.cacheHit) {
-          return el("button", {
-            type: "button",
-            class: "btn btn-primary btn-sm",
-            disabled: rankState.querying,
-            title: "今日命中 24h 共享缓存享 5 折，且保留旧期档案可随时切换对比",
-            onClick: () => void runQuery(hostEl, false, false),
-          }, rankState.querying ? "更新中…" : `⚡ ${fmtYuanCents(q.priceCents)} 半价更新至今日`);
+          }, rankState.quoteLoading ? "检查中…" : "↻ 获取今日最新");
         }
         return el("button", {
           type: "button",
-          class: "btn btn-sm",
+          class: "btn btn-primary btn-sm",
           disabled: rankState.querying,
-          title: "实时拉取今日最新，保留历史档案不覆盖",
+          title: "获取今日最新榜单，旧期快照完整保留在历史版本中",
           onClick: () => void runQuery(hostEl, false, false),
-        }, rankState.querying ? "更新中…" : `↻ ${fmtYuanCents(q.priceCents)} 获取今日最新`);
+        }, rankState.querying ? "更新中…" : "↻ 更新至今日最新");
       }
       if (lc?.hit && rankState.result && !q) {
         return el("button", {
           type: "button",
           class: "btn btn-sm",
           disabled: rankState.quoteLoading || rankState.querying,
-          title: "先免费查看云端是否有更新与价格，不会直接扣费",
           onClick: () => void fetchQuote(hostEl, { allowAutoLoad: false }),
-        }, rankState.quoteLoading ? "核对中…" : "↻ 检查更新");
+        }, rankState.quoteLoading ? "检查中…" : "↻ 检查更新");
       }
-      if (q?.entitled && rankState.result) {
+      if (q?.isFree && rankState.result) {
         return el("button", {
           type: "button",
           class: "btn btn-sm",
@@ -2664,20 +3360,20 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
             if (!q.canRefresh) return toast(`冷却中，约 ${fmtCooldown(q.refreshCooldownLeftSec)} 后可刷新`);
             const ok = await confirmModal({
               title: "强制刷新最新榜单",
-              message: "强制刷新将跳过已有记录重新获取最新榜单，旧快照仍会保留在历史期数中。",
+              message: "强制刷新将跳过缓存重新拉取最新榜单，旧快照仍会保留在历史期数中。",
               tone: "billing",
               rows: [
-                { label: "本次费用", value: `${fmtYuanCents(q.basePriceCents)}（实时拉取原价）`, accent: true },
-                { label: "费用保障", value: "失败 100% 自动退回" },
+                { label: "本次费用", value: `${fmtYuanCents(q.basePriceCents)}（强制实时拉取）`, accent: true },
+                { label: "费用保障", value: "失败自动退回" },
               ],
-              confirmText: `确认支付 ${fmtYuanCents(q.basePriceCents)}`,
+              confirmText: `确认刷新 (${fmtYuanCents(q.basePriceCents)})`,
             });
             if (!ok) return;
             void runQuery(hostEl, true, false);
           },
         }, rankState.querying
           ? "刷新中…"
-          : (q.canRefresh ? `↻ 刷新最新 (${fmtYuanCents(q.basePriceCents)})` : `↻ ${fmtCooldown(q.refreshCooldownLeftSec)} 后可刷新`));
+          : (q.canRefresh ? "↻ 强制刷新" : `↻ ${fmtCooldown(q.refreshCooldownLeftSec)} 后可刷新`));
       }
       return el("button", {
         type: "button",
@@ -2685,8 +3381,8 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
         disabled: rankState.querying || rankState.quoteLoading || !q,
         onClick: () => void runQuery(hostEl, false, false),
       }, rankState.querying
-        ? "拉取中…"
-        : (q?.entitled ? "免费查看榜单" : (q ? `${fmtYuanCents(q.priceCents)} 解锁榜单` : "解锁榜单")));
+        ? "加载中…"
+        : (q?.isFree ? "查看完整榜单" : "解锁完整榜单"));
     }
 
     const resultItems = Array.isArray(rankState.result?.items) ? rankState.result.items : [];
@@ -2695,16 +3391,7 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
     const versionSel = buildArchiveVersionSelect(rankState.versions, rankState.activeVersionId, (chosen) => {
       void activateCurrentSelection(hostEl, { versionId: chosen.id });
     });
-    const passHintEl = (isArchiveReplay && q && !q.passCovered && !q.entitled)
-      ? el("button", {
-          type: "button",
-          class: "btn-link vr-pass-subtle-cue",
-          title: "高频追新可开通 30 天畅看包，榜单与高频词更省心",
-          onClick: () => openWalletRecharge(openWallet),
-        }, "常追最新？畅看包更省 ↗")
-      : null;
 
-    // Only show top info bar when unlocked; when locked, everything lives cleanly in the centered gate card!
     const unlockedBar = rankState.result
       ? el("div", { class: "vr-rank-quotebar" },
           el("div", { class: "col", style: { gap: "3px", minWidth: 0 } },
@@ -2718,14 +3405,12 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
             el("span", { class: "muted", style: { fontSize: "12px" } },
               [
                 meta?.updateHint || "",
-                isArchiveReplay ? fmtArchiveRemainDays(lc?.fetchedAt) : "已买数据自动沉淀至 180 天个人档案 · 随时 ¥0 复看",
-                rankState.balanceCents !== null ? `现金余额 ${fmtYuanCents(rankState.balanceCents)}` : "",
-                (lc?.fetchedAt || rankState.result?.fetchedAt) ? `抓取于 ${fmtTimeShort(lc?.fetchedAt || rankState.result.fetchedAt)}` : "",
+                isArchiveReplay ? fmtArchiveRemainDays(lc?.fetchedAt) : "已自动存入 180 天历史档案",
+                (lc?.fetchedAt || rankState.result?.fetchedAt) ? `更新于 ${fmtTimeShort(lc?.fetchedAt || rankState.result.fetchedAt)}` : "",
               ].filter(Boolean).join(" · ")
             )
           ),
           el("div", { class: "row", style: { gap: "8px", flexShrink: 0, alignItems: "center" } },
-            passHintEl,
             buildPrimaryBtn(false)
           )
         )
@@ -2736,14 +3421,21 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
       subBar
     );
 
+    const dateNoteText = rankState.dateFallbackNote
+      || (rankState.effectiveDate && rankState.date && rankState.effectiveDate !== rankState.date
+        ? `所选日期数据尚未出炉，已自动展示最新可用榜单（${rankState.effectiveDate}）`
+        : "");
+    const firstUseEl = rankState.showFirstUseNotice ? buildFirstUseNoticeEl(() => { rankState.showFirstUseNotice = false; }) : null;
+
     const wrap = el("div", { class: "vr-rank-view col", style: { gap: "12px" } },
       stickyNav,
+      dateNoteText ? el("div", { class: "vr-rank-date-note" }, dateNoteText) : null,
+      firstUseEl,
       unlockedBar,
-      rankState.notice ? el("div", { class: "vr-cloud-ok" }, rankState.notice) : null,
       rankState.error ? el("div", { class: "vr-cloud-err" }, rankState.error) : null
     );
 
-    // 4. Result Cards Grid OR Centered Unlock Gate
+    // 4. Result Cards Grid OR Preview-First Stage OR Calm Fallback Card
     if (rankState.result) {
       renderCloudCardsGrid(wrap, resultItems, {
         savedKeys: rankState.savedKeys,
@@ -2758,41 +3450,64 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
         onSendToTopicEditor,
         onFeedTopicSample,
       });
+    } else if (rankState.querying || (rankState.quoteLoading && !rankState.previewItems.length)) {
+      wrap.append(el("div", { class: "vr-rank-empty muted" }, rankState.querying ? "正在加载完整榜单…" : "正在加载榜单预览…"));
+    } else if (rankState.previewItems.length > 0) {
+      const catSuffix = (meta?.categories?.length && rankState.category) ? ` · ${rankState.category}` : "";
+      const previewGridHost = el("div", { class: "vr-rank-preview-cards" });
+      renderCloudCardsGrid(previewGridHost, rankState.previewItems, {
+        savedKeys: rankState.savedKeys,
+        keyPrefix: `preview:${rankState.action}`,
+        showRankSeal: true,
+        hideTopSendBtn: true,
+        onSavedToVault,
+        onTrackedAccount,
+        onOpenRankItem,
+        onSearchTopic,
+        onSendToTopicEditor,
+        onFeedTopicSample,
+      });
+      const totalHint = rankState.previewTotalCount > rankState.previewItems.length
+        ? `当前预览 Top ${rankState.previewItems.length}，完整榜单共 ${rankState.previewTotalCount} 条`
+        : `${meta?.label || "热门榜单"}${catSuffix}`;
+      const subCaption = needLogin
+        ? "登录后可查看完整榜单与 180 天历史档案"
+        : (insufficient
+            ? "公共日榜与历史档案免费查看；定制榜单充 ¥5 通用余额约可查 100 次"
+            : (q && !q.isFree ? `本次约 ${fmtYuanCents(q.priceCents)} · 24 小时内不重复扣费` : "点击即可查看完整榜单"));
+      wrap.append(
+        el("div", { class: "vr-rank-preview-stage" },
+          previewGridHost,
+          el("div", { class: "vr-rank-preview-fade", "aria-hidden": "true" }),
+          el("div", { class: "vr-rank-preview-cta" },
+            el("div", { class: "col", style: { gap: "3px", alignItems: "center" } },
+              el("strong", { style: { fontSize: "14px" } }, totalHint),
+              el("span", { class: "muted", style: { fontSize: "12px" } }, subCaption)
+            ),
+            buildPrimaryBtn(true)
+          )
+        )
+      );
     } else {
       const catSuffix = (meta?.categories?.length && rankState.category) ? ` · ${rankState.category}` : "";
+      const fallbackSub = needLogin
+        ? "登录后可查看公共日榜，并享新手 5 次免费定制查询。"
+        : (insufficient
+            ? "充 ¥5 通用余额：可查约 100 次爆款，也能用来画图，永不过期。"
+            : [
+                meta?.updateHint || "每日自动更新热门榜单",
+                q && !q.isFree ? `本次约 ${fmtYuanCents(q.priceCents)} · 24 小时内不重复扣费` : "24 小时内重复查看不扣费",
+              ].filter(Boolean).join(" · "));
       wrap.append(
         el("div", { class: "vr-rank-gate" },
-          statusPill,
           el("strong", { class: "vr-rank-gate-title" },
             needLogin
-              ? "登录手绘风账号后即可解锁全网热门榜单"
+              ? `登录查看「${meta?.label || "热门榜单"}${catSuffix}」`
               : `${meta?.label || "热门榜单"}${catSuffix}`
           ),
-          el("p", { class: "vr-rank-gate-desc muted" },
-            [
-              meta?.updateHint || "每日 19:05 自动更新热门榜单",
-              "网页端与桌面端记录互通，24 小时内重复查看免费",
-              rankState.balanceCents !== null ? `当前现金余额 ${fmtYuanCents(rankState.balanceCents)}` : "",
-            ].filter(Boolean).join(" · ")
-          ),
+          el("p", { class: "vr-rank-gate-desc muted" }, fallbackSub),
           el("div", { class: "vr-rank-gate-actions" },
-            buildPrimaryBtn(true),
-            !needLogin && serviceReady
-              ? el("label", { class: "vr-rank-auto-check" },
-                  el("input", {
-                    type: "checkbox",
-                    checked: autoOn,
-                    onChange: (e) => {
-                      const next = Boolean(e.currentTarget.checked);
-                      writeViralAutoUnlock(next);
-                      pulseAnchor(null, next ? "ink" : "muted");
-                      render(hostEl);
-                      if (next && q && !q.entitled) void fetchQuote(hostEl);
-                    },
-                  }),
-                  el("span", null, "下次直接自动解锁扣费，不再每次提示")
-                )
-              : null
+            buildPrimaryBtn(true)
           )
         )
       );
@@ -2800,14 +3515,14 @@ export function createHotRanksController({ onSavedToVault, onTrackedAccount, onO
       if (recentRankArchives.length > 0) {
         wrap.append(
           el("div", { class: "vr-rank-recent-archives" },
-            el("span", { class: "vr-rank-recent-label" }, "📦 已购近期榜单（¥0 秒开）："),
+            el("span", { class: "vr-rank-recent-label" }, "近期历史榜单："),
             ...recentRankArchives.map((ent) => {
               const title = ARCHIVE_ACTION_LABELS[ent.action] || ent.label || ent.action;
               const sub = [ent.scope, ent.rankDate].filter(Boolean).join(" · ");
               return el("button", {
                 type: "button",
                 class: "vr-sample-chip is-archived",
-                title: `${title}${sub ? " · " + sub : ""} · 点击免费秒开`,
+                title: `${title}${sub ? " · " + sub : ""}`,
                 onClick: () => {
                   if (typeof onOpenArchive === "function") onOpenArchive(ent);
                 },
@@ -3165,8 +3880,6 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
       st.versions = entry.versions;
       st.activeVersionId = entry.versionId;
       st.prevItemKeys = entry.prevItemKeys;
-      const ago = fmtRelativeAgo(entry.fetchedAt);
-      st.notice = `📦 已从云端 180 天个人档案免费恢复「${String(st.keyword || "").trim()}」${ago ? `（${ago}）` : ""}，并缓存至本机。`;
       render(hostEl);
       void refreshHistoryIndex(hostEl);
     } catch {}
@@ -3185,14 +3898,21 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
       const res = await api("POST", "/api/viral/cloud/quote", {
         action: prof.action,
         params: buildTopicParams(),
-      });
+      }, { silentAuth: true });
       if (seq !== selectionSeq) return;
-      const q = res?.items?.[0] || null;
+      const q = normalizeCloudQuoteItem(res?.items?.[0], res);
       st.quote = q;
-      st.balanceCents = typeof res?.balanceCents === "number" ? res.balanceCents : null;
+      st.balanceCents = q?.balanceCents ?? numOrNull(res?.balanceCents ?? res?.balance_cents);
+      if (q) {
+        syncViralCloudStatusPatch({
+          balanceCents: st.balanceCents,
+          trialRemaining: q.trialRemaining,
+          trialTotal: q.trialTotal,
+        });
+      }
       st.quoteLoading = false;
       render(hostEl, { quoteOnly: true });
-      if (!st.result && q && !q.entitled && q.userArchive?.available && q.userArchive?.latestRequestId) {
+      if (!st.result && q && !q.isFree && q.userArchive?.available && q.userArchive?.latestRequestId) {
         void hydrateTopicFromCloudArchive(hostEl, q.userArchive.latestRequestId, seq);
       }
     } catch (err) {
@@ -3200,7 +3920,7 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
       st.quoteLoading = false;
       if (!silent) {
         st.quote = null;
-        st.quoteError = err?.message || "获取报价失败";
+        st.quoteError = err?.message || "获取状态失败";
       }
       render(hostEl, { quoteOnly: true });
     }
@@ -3208,6 +3928,7 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
 
   let lastRetryKey = "";
   let lastRetrySig = "";
+  let showFirstUseNotice = false;
   async function runTopicSearch(hostEl, forceRefresh = false) {
     const kw = String(st.keyword || "").trim();
     if (!kw) {
@@ -3215,6 +3936,34 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
       return;
     }
     if (st.querying) return;
+    if (!isLoggedIn()) {
+      const ok = await openAuthPromptModal({ mode: "feature", featureName: "关键词爆款选题", allowByok: false });
+      if (!ok) return;
+      void refreshViralCloudStatus({ force: true });
+    }
+    const q = st.quote;
+    if (!forceRefresh && q && !q.isFree) {
+      if (!q.affordable) {
+        openInsufficientCashModal({
+          openWallet,
+          balanceCents: st.balanceCents,
+          requiredCents: q.priceCents,
+        });
+        return;
+      }
+      const overBudget = !isWithinDailyCloudBudget(q.priceCents);
+      if (q.priceCents >= 20 || overBudget) {
+        const ok = await confirmModal({
+          title: overBudget ? "已达今日云端预算上限" : "确认抓取关键词选题",
+          message: overBudget
+            ? "本次查询将超出今日预算上限，是否仍要继续？"
+            : `抓取「${kw}」预计 ${fmtYuanCents(q.priceCents)}，24 小时内重复查看不扣费。`,
+          tone: "billing",
+          confirmText: `确认继续 (${fmtYuanCents(q.priceCents)})`,
+        });
+        if (!ok) return;
+      }
+    }
     const prof = currentProfile();
     const params = buildTopicParams();
     const sig = `${memKeyFor(prof, params)}::${forceRefresh ? "refresh" : "normal"}`;
@@ -3235,6 +3984,7 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
       });
       lastRetryKey = "";
       lastRetrySig = "";
+      const meta = normalizeCloudQueryMeta(res);
       st.result = res;
       const nowIso = new Date().toISOString();
       const expIso = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
@@ -3267,15 +4017,15 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
       st.versions = refVersions;
       st.activeVersionId = refVid;
       st.prevItemKeys = refPrev;
-      if (typeof res?.billing?.balanceCents === "number") st.balanceCents = res.billing.balanceCents;
-      const charged = Number(res?.billing?.chargedCents || 0);
-      const cnt = Array.isArray(res?.items) ? res.items.length : 0;
-      if (charged === 0) {
-        st.notice = `已加载「${kw}」（24h 已解锁免费 · 共 ${cnt} 条，半年内 ¥0 随时看）`;
-      } else if (res?.billing?.cacheHit) {
-        st.notice = `命中 24h 共享缓存半价 ${fmtYuanCents(charged)} · 共 ${cnt} 条（已归档，半年内 ¥0 随时看）`;
-      } else {
-        st.notice = `已实时抓取「${kw}」并扣费 ${fmtYuanCents(charged)} · 共 ${cnt} 条（保留历史版本，半年内 ¥0 随时看）`;
+      if (meta.balanceCents !== null) st.balanceCents = meta.balanceCents;
+      syncViralCloudStatusPatch({
+        balanceCents: meta.balanceCents,
+        trialRemaining: meta.trialRemaining,
+        trialTotal: meta.trialTotal,
+        addSpendCents: meta.chargedCents,
+      });
+      if (meta.chargedCents > 0 && meta.chargedCents < 10 && !hasSeenFirstUseNotice()) {
+        showFirstUseNotice = true;
       }
       st.querying = false;
       render(hostEl);
@@ -3283,7 +4033,16 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
       void fetchQuote(hostEl, { silent: true });
     } catch (err) {
       st.querying = false;
-      st.error = err?.message || "关键词选题抓取失败";
+      if (isInsufficientCashError(err)) {
+        openInsufficientCashModal({
+          openWallet,
+          err,
+          balanceCents: st.balanceCents,
+          requiredCents: st.quote?.priceCents ?? null,
+        });
+      } else {
+        st.error = err?.message || "关键词选题抓取失败";
+      }
       render(hostEl);
     }
   }
@@ -3418,8 +4177,8 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
     const prof = currentProfile();
     const q = st.quote;
     const lc = st.localCache;
-    const needLogin = /登录|401/.test(st.quoteError);
-    const insufficient = Boolean(q && !q.entitled && st.balanceCents !== null && st.balanceCents < q.priceCents);
+    const needLogin = !isLoggedIn() || /登录|401/.test(st.quoteError);
+    const insufficient = Boolean(q && !q.isFree && !q.affordable);
     const hasKw = Boolean(String(st.keyword || "").trim());
 
     if (kwInputEl.placeholder !== prof.ph) kwInputEl.placeholder = prof.ph;
@@ -3475,48 +4234,33 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
 
     function buildActionBtn() {
       if (needLogin && !st.result) {
-        return el("span", { class: "muted", style: { fontSize: "12px" } }, "请先登录手绘风账号");
-      }
-      if (insufficient) {
         return el("button", {
           type: "button",
           class: "btn btn-primary btn-sm",
-          onClick: () => openWalletRecharge(openWallet),
-        }, "余额不足 · 充值 ↗");
+          disabled: !hasKw,
+          onClick: () => void runTopicSearch(hostEl, false),
+        }, "搜索选题");
       }
-      if (isTopicArchiveReplay) {
-        if (!q) {
-          return el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            disabled: st.quoteLoading || st.querying,
-            onClick: () => void fetchQuote(hostEl),
-          }, st.quoteLoading ? "核对今日价…" : "↻ 获取今日最新");
-        }
-        if (q.passCovered || q.entitled) {
-          return el("button", {
-            type: "button",
-            class: "btn btn-primary btn-sm",
-            disabled: st.querying,
-            onClick: () => void runTopicSearch(hostEl, false),
-          }, st.querying ? "更新中…" : (q.passCovered ? "↻ 畅看包免费更新至今日" : "↻ 免费更新至今日"));
-        }
-        if (q.cacheHit) {
-          return el("button", {
-            type: "button",
-            class: "btn btn-primary btn-sm",
-            disabled: st.querying,
-            title: "命中今日 24h 共享缓存享 5 折，且保留旧期档案不覆盖",
-            onClick: () => void runTopicSearch(hostEl, false),
-          }, st.querying ? "更新中…" : `⚡ ${fmtYuanCents(q.priceCents)} 半价更新至今日`);
-        }
+      if (insufficient && !st.result) {
         return el("button", {
           type: "button",
-          class: "btn btn-sm",
+          class: "btn btn-primary btn-sm",
+          disabled: !hasKw,
+          onClick: () => openInsufficientCashModal({
+            openWallet,
+            balanceCents: st.balanceCents,
+            requiredCents: q?.priceCents ?? null,
+          }),
+        }, "搜索选题");
+      }
+      if (isTopicArchiveReplay) {
+        return el("button", {
+          type: "button",
+          class: "btn btn-primary btn-sm",
           disabled: st.querying,
-          title: "实时拉取今日最新，保留历史档案不覆盖",
+          title: "获取今日最新选题，旧期快照完整保留在历史版本中",
           onClick: () => void runTopicSearch(hostEl, false),
-        }, st.querying ? "更新中…" : `↻ ${fmtYuanCents(q.priceCents)} 获取今日最新`);
+        }, st.querying ? "更新中…" : "↻ 更新至今日最新");
       }
       if (lc?.hit && st.result && !q) {
         return el("button", {
@@ -3524,9 +4268,9 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
           class: "btn btn-sm",
           disabled: st.quoteLoading || st.querying,
           onClick: () => void fetchQuote(hostEl),
-        }, st.quoteLoading ? "核对中…" : "↻ 检查更新");
+        }, st.quoteLoading ? "检查中…" : "↻ 检查更新");
       }
-      if (q?.entitled && st.result) {
+      if (q?.isFree && st.result) {
         return el("button", {
           type: "button",
           class: "btn btn-sm",
@@ -3538,25 +4282,21 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
               message: `强制刷新「${st.keyword.trim()}」将跳过缓存实时拉取最新作品，旧快照仍会保留在历史期数中。`,
               tone: "billing",
               rows: [
-                { label: "本次费用", value: `${fmtYuanCents(q.basePriceCents)}（实时原价）`, accent: true },
-                { label: "费用保障", value: "失败 100% 自动退回" },
+                { label: "本次费用", value: `${fmtYuanCents(q.basePriceCents)}（强制实时拉取）`, accent: true },
+                { label: "费用保障", value: "失败自动退回" },
               ],
-              confirmText: `确认支付 ${fmtYuanCents(q.basePriceCents)}`,
+              confirmText: `确认刷新 (${fmtYuanCents(q.basePriceCents)})`,
             });
             if (ok) void runTopicSearch(hostEl, true);
           },
-        }, st.querying ? "刷新中…" : (q.canRefresh ? `↻ 刷新最新 (${fmtYuanCents(q.basePriceCents)})` : `↻ ${fmtCooldown(q.refreshCooldownLeftSec)}后可刷`));
+        }, st.querying ? "刷新中…" : (q.canRefresh ? "↻ 强制刷新" : `↻ ${fmtCooldown(q.refreshCooldownLeftSec)}后可刷`));
       }
-      let btnText = "抓取爆款选题";
-      if (st.querying) btnText = "抓取中…";
-      else if (q?.entitled) btnText = "免费查看结果";
-      else if (q) btnText = `${fmtYuanCents(q.priceCents)} 抓取选题`;
       return el("button", {
         type: "button",
         class: "btn btn-primary btn-sm",
-        disabled: !hasKw || st.querying || st.quoteLoading,
+        disabled: !hasKw || st.querying,
         onClick: () => void runTopicSearch(hostEl, false),
-      }, btnText);
+      }, st.querying ? "搜索中…" : "搜索选题");
     }
 
     const pinBtn = el("button", {
@@ -3575,25 +4315,18 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
         return el("span", {
           class: "vr-cloud-pill is-archive",
           title: fmtArchiveRemainDays(lc.fetchedAt),
-        }, `📦 我的档案${ago ? ` · ${ago}` : ""}（半年内 ¥0 随时看）`);
-      }
-      if (st.quoteLoading) {
-        return el("span", { class: "vr-cloud-pill" }, "核对 24h 缓存与报价中…");
+        }, `历史档案${ago ? ` · ${ago}` : ""}`);
       }
       if (lc?.hit && lc.fresh) {
         const ago = fmtRelativeAgo(lc.fetchedAt);
-        return el("span", { class: "vr-cloud-pill is-free" }, `✓ 24h 内已解锁${ago ? ` · ${ago}` : ""}`);
+        return el("span", { class: "vr-cloud-pill is-free" }, `已存档 180 天${ago ? ` · ${ago}` : ""}`);
       }
-      if (q?.entitled) {
-        return el("span", { class: "vr-cloud-pill is-free" }, "✓ 24h 内已解锁 · 本次免费");
+      if (q?.billingMode === "free_trial") {
+        return el("span", { class: "vr-cloud-pill is-free" },
+          q.trialRemaining !== null ? `新手体验 · 剩 ${q.trialRemaining} 次` : "新手体验"
+        );
       }
-      if (q?.cacheHit) {
-        return el("span", { class: "vr-cloud-pill is-cache" }, `⚡ 命中 24h 共享缓存 · 半价 ${fmtYuanCents(q.priceCents)}`);
-      }
-      if (q) {
-        return el("span", { class: "vr-cloud-pill is-miss" }, `☁ 实时搜索 · 原价 ${fmtYuanCents(q.priceCents)}`);
-      }
-      return el("span", { class: "vr-cloud-pill is-cache" }, prof.badge);
+      return el("span", { class: "vr-cloud-pill" }, prof.badge);
     }
 
     const topicVerSel = buildArchiveVersionSelect(st.versions, st.activeVersionId, (chosen) => {
@@ -3665,8 +4398,8 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
           const ago = fmtRelativeAgo(chip.fetchedAt);
           const prefixIcon = chip.pinned ? "★ " : (chip.cached ? "✓ " : (chip.archived ? "📦 " : ""));
           const tip = chip.cached
-            ? "24h 内已解锁 · 点击 ¥0 秒开"
-            : (chip.archived ? `${ago || "180 天内"}已存档 · 点击 ¥0 秒开` : `切换到 ${chip.profile.shortLabel}「${chip.keyword}」`);
+            ? "本地已沉淀，点击秒开"
+            : (chip.archived ? `${ago || "近期"}已存档，点击秒开` : `切换到 ${chip.profile.shortLabel}「${chip.keyword}」`);
           return el("button", {
             type: "button",
             class: "vr-sample-chip" + (active ? " is-active" : "") + (chip.cached ? " is-cached" : (chip.archived ? " is-archived" : "")),
@@ -3699,7 +4432,10 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
     }
 
     clear(bodySlotEl);
-    if (st.notice) bodySlotEl.append(el("div", { class: "vr-cloud-ok" }, st.notice));
+    if (showFirstUseNotice) {
+      const nEl = buildFirstUseNoticeEl(() => { showFirstUseNotice = false; });
+      if (nEl) bodySlotEl.append(nEl);
+    }
     if (st.error) bodySlotEl.append(el("div", { class: "vr-cloud-err" }, st.error));
 
     if (st.result) {
@@ -3828,7 +4564,7 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
             hasKw ? `${prof.label} ·「${st.keyword.trim()}」` : "按平台 + 关键词直击全网爆款选题"
           ),
           el("p", { class: "vr-rank-gate-desc muted" },
-            "输入如「亚马逊广告」，一键找到全网高赞笔记/视频/文章；24 小时内重复查看免费秒开（¥0），「小红书 · 爆款洞察」与「抖音」支持自动标出低粉黑马并免费筛选。"
+            "输入如「亚马逊广告」，一键检索全网高赞笔记、视频与文章；已查结果自动沉淀至 180 天历史档案，「小红书 · 爆款洞察」与「抖音」支持自动标出低粉黑马并按赞粉比筛选。"
           ),
           hasKw
             ? el("div", { class: "vr-rank-gate-actions" }, buildActionBtn())
@@ -3864,7 +4600,7 @@ export function createTopicSearchController({ onSavedToVault, onTrackedAccount, 
 
   function isCurrentlyInsufficient() {
     const q = st.quote;
-    return Boolean(q && !q.entitled && st.balanceCents !== null && st.balanceCents < q.priceCents);
+    return Boolean(q && !q.isFree && !q.affordable);
   }
 
   return {
@@ -4137,7 +4873,7 @@ export function createCloudArchiveController({
       st.selectedKey = rep?.cacheKey || st.selectedKey;
       st.detailLoading = false;
       if (rep?.fromCloudReplay) {
-        toast("✓ 已从云端 180 天归档免费恢复并缓存至本机");
+        toast("✓ 已从云端 180 天归档恢复并缓存至本机");
         void loadArchiveList(hostEl, { syncCloud: false });
       }
       render(hostEl);
@@ -4174,7 +4910,7 @@ export function createCloudArchiveController({
       st.detailLoading = false;
       if (rep?.fromCloudReplay) {
         ent.source = "synced";
-        toast("✓ 已从云端免费恢复至本机，后续 0ms 秒开");
+        toast("✓ 已从云端恢复至本机，后续 0ms 秒开");
       }
       render(hostEl);
       if (!rep?.fresh) {
@@ -4197,8 +4933,16 @@ export function createCloudArchiveController({
         params: buildRefreshParamsForEntry(ent),
       });
       if (seq !== detailSeq) return;
-      st.detailQuote = res?.items?.[0] || null;
-      st.detailBalanceCents = typeof res?.balanceCents === "number" ? res.balanceCents : null;
+      const q = normalizeCloudQuoteItem(res?.items?.[0], res);
+      st.detailQuote = q;
+      st.detailBalanceCents = q?.balanceCents ?? numOrNull(res?.balanceCents ?? res?.balance_cents);
+      if (q) {
+        syncViralCloudStatusPatch({
+          balanceCents: st.detailBalanceCents,
+          trialRemaining: q.trialRemaining,
+          trialTotal: q.trialTotal,
+        });
+      }
       st.detailQuoteLoading = false;
       render(hostEl);
     } catch {
@@ -4211,6 +4955,29 @@ export function createCloudArchiveController({
 
   async function updateSelectedArchiveToLatest(hostEl, ent) {
     if (!ent || st.updatingDetail) return;
+    const dq = st.detailQuote;
+    if (dq && !dq.isFree) {
+      if (!dq.affordable) {
+        openInsufficientCashModal({
+          openWallet,
+          balanceCents: st.detailBalanceCents,
+          requiredCents: dq.priceCents,
+        });
+        return;
+      }
+      const overBudget = !isWithinDailyCloudBudget(dq.priceCents);
+      if (dq.priceCents >= 20 || overBudget) {
+        const ok = await confirmModal({
+          title: overBudget ? "已达今日云端预算上限" : "确认更新档案至今日最新",
+          message: overBudget
+            ? "本次更新将超出今日预算上限，是否仍要继续？"
+            : `更新「${archiveDisplayTitle(ent)}」预计 ${fmtYuanCents(dq.priceCents)}，旧期快照完整保留。`,
+          tone: "billing",
+          confirmText: `确认更新 (${fmtYuanCents(dq.priceCents)})`,
+        });
+        if (!ok) return;
+      }
+    }
     st.updatingDetail = true;
     render(hostEl);
     try {
@@ -4221,15 +4988,30 @@ export function createCloudArchiveController({
         forceRefresh: false,
         idempotencyKey: makeIdemKey("arch"),
       });
-      const charged = Number(res?.billing?.chargedCents || 0);
-      toast(charged === 0
-        ? "✓ 已免费更新至今日最新（旧期档案完整保留）"
-        : `✓ 已更新至今日最新（扣费 ${fmtYuanCents(charged)}，旧期档案完整保留并自动标出新上榜）`);
+      const meta = normalizeCloudQueryMeta(res);
+      syncViralCloudStatusPatch({
+        balanceCents: meta.balanceCents,
+        trialRemaining: meta.trialRemaining,
+        trialTotal: meta.trialTotal,
+        addSpendCents: meta.chargedCents,
+      });
+      toast(meta.chargedCents >= 10
+        ? `✓ 已更新至今日最新（${fmtYuanCents(meta.chargedCents)}，旧期档案完整保留）`
+        : "✓ 已更新至今日最新，旧期档案完整保留并自动标出新上榜");
       st.updatingDetail = false;
       await loadArchiveList(hostEl, { syncCloud: false, selectAfter: { cacheKey: ent.cacheKey } });
     } catch (err) {
       st.updatingDetail = false;
-      toast(err?.message || "更新至今日最新失败");
+      if (isInsufficientCashError(err)) {
+        openInsufficientCashModal({
+          openWallet,
+          err,
+          balanceCents: st.detailBalanceCents,
+          requiredCents: dq?.priceCents ?? null,
+        });
+      } else {
+        toast(err?.message || "更新至今日最新失败");
+      }
       render(hostEl);
     }
   }
@@ -4253,7 +5035,7 @@ export function createCloudArchiveController({
     if (!ent) return;
     const ok = await confirmModal({
       title: versionId ? "清理本机该期缓存" : "清理本机缓存",
-      message: `仅清理「${archiveDisplayTitle(ent)}」在当前电脑的本地缓存以释放磁盘空间。\n\n云端 180 天个人档案依然完整保留，随时可点击「☁ 同步云端档案」免费恢复（¥0）。`,
+      message: `仅清理「${archiveDisplayTitle(ent)}」在当前电脑的本地缓存以释放磁盘空间。\n\n云端 180 天个人档案依然完整保留，随时可点击「☁ 同步云端档案」恢复。`,
       confirmText: "确认仅清理本机",
     });
     if (!ok) return;
@@ -4279,57 +5061,73 @@ export function createCloudArchiveController({
       return;
     }
     const batch = pinnedEntries.slice(0, 20);
-    toast("正在为置顶档案免费核价…");
+    toast("正在核对置顶档案更新状态…");
     let quoteRes = null;
     try {
       quoteRes = await api("POST", "/api/viral/cloud/quote", {
         items: batch.map((e) => ({ action: e.action, params: buildRefreshParamsForEntry(e), forceRefresh: false })),
       });
     } catch (err) {
-      toast(err?.message || "批量核价失败，请先登录手绘风账号");
+      toast(err?.message || "批量核对失败，请先登录手绘风账号");
       return;
     }
-    const qItems = Array.isArray(quoteRes?.items) ? quoteRes.items : [];
-    const totalCents = Number(quoteRes?.totalCents || 0);
-    const balCents = Number(quoteRes?.balanceCents || 0);
-    const cacheHits = qItems.filter((q) => !q.entitled && q.cacheHit).length;
-    const freeCnt = qItems.filter((q) => q.entitled || q.passCovered).length;
+    const qItems = (Array.isArray(quoteRes?.items) ? quoteRes.items : []).map((q) => normalizeCloudQuoteItem(q, quoteRes));
+    const totalCents = Number(quoteRes?.totalCents ?? quoteRes?.total_cents ?? 0);
+    const balCents = Number(quoteRes?.balanceCents ?? quoteRes?.balance_cents ?? 0);
+    const cacheHits = qItems.filter((q) => q && !q.isFree && q.cacheHit).length;
+    const freeCnt = qItems.filter((q) => q?.isFree).length;
+    if (totalCents > 0 && balCents < totalCents) {
+      openInsufficientCashModal({ openWallet, balanceCents: balCents, requiredCents: totalCents });
+      return;
+    }
     const ok = await confirmModal({
       title: `⚡ 批量更新 ${batch.length} 份置顶档案`,
-      message: `将按以下核价逐一更新至今日最新，所有旧期快照均会保留在历史版本中，并自动标出「🆕 新上榜」。`,
+      message: `将逐一更新至今日最新，所有旧期快照均会保留在历史版本中，并自动标出「🆕 新上榜」。`,
       tone: "billing",
       rows: [
-        { label: "预计合计费用", value: totalCents === 0 ? "¥0.00（全部免费/畅看包覆盖）" : fmtYuanCents(totalCents), accent: true },
-        { label: "价格构成", value: `免费/包内 ${freeCnt} 份 · 24h半价 ${cacheHits} 份 · 实时 ${Math.max(0, batch.length - freeCnt - cacheHits)} 份` },
-        { label: "当前现金余额", value: fmtYuanCents(balCents) },
+        { label: "预计合计", value: totalCents === 0 ? "¥0.00（无需扣费）" : fmtYuanCents(totalCents), accent: true },
+        { label: "构成", value: `免扣 ${freeCnt} 份 · 缓存半价 ${cacheHits} 份 · 实时 ${Math.max(0, batch.length - freeCnt - cacheHits)} 份` },
+        { label: "当前通用余额", value: fmtYuanCents(balCents) },
       ],
-      confirmText: totalCents === 0 ? "立即免费更新" : `确认支付 ${fmtYuanCents(totalCents)} 并更新`,
+      confirmText: totalCents === 0 ? "立即更新" : `确认更新 (${fmtYuanCents(totalCents)})`,
     });
     if (!ok) return;
-    if (balCents < totalCents) {
-      toast("现金余额不足，请先充值");
-      openWalletRecharge(openWallet);
-      return;
-    }
     st.batchUpdating = true;
     render(hostEl);
     let updated = 0;
     let failed = 0;
+    let insufficientErr = null;
     for (const ent of batch) {
       try {
-        await api("POST", "/api/viral/cloud/query", {
+        const res = await api("POST", "/api/viral/cloud/query", {
           action: ent.action,
           params: buildRefreshParamsForEntry(ent),
           forceRefresh: false,
           idempotencyKey: makeIdemKey("batcharch"),
         });
+        const meta = normalizeCloudQueryMeta(res);
+        syncViralCloudStatusPatch({
+          balanceCents: meta.balanceCents,
+          trialRemaining: meta.trialRemaining,
+          trialTotal: meta.trialTotal,
+          addSpendCents: meta.chargedCents,
+        });
         updated++;
-      } catch {
+      } catch (err) {
         failed++;
+        if (isInsufficientCashError(err)) {
+          insufficientErr = err;
+          break;
+        }
       }
     }
     st.batchUpdating = false;
-    toast(`✓ 已更新 ${updated} 份置顶档案${failed > 0 ? `（${failed} 份失败未扣费）` : ""}`);
+    void refreshViralCloudStatus({ force: true });
+    if (insufficientErr) {
+      openInsufficientCashModal({ openWallet, err: insufficientErr });
+    } else {
+      toast(`✓ 已更新 ${updated} 份置顶档案${failed > 0 ? `（${failed} 份失败未扣费）` : ""}`);
+    }
     await loadArchiveList(hostEl, { syncCloud: false });
   }
 
@@ -4344,7 +5142,7 @@ export function createCloudArchiveController({
           el("strong", { style: { fontSize: "15px" } }, `${fmtStorageBytes(st.summary.storageBytes)} · ${localItems.length} 份`)
         ),
         el("span", { class: "muted", style: { fontSize: "12px" } },
-          "安全承诺：清理仅删除当前电脑的本地 SQLite 缓存，云端 180 天已购归档永久不受影响，随时可点「☁ 同步云端档案」免费恢复。"
+          "清理仅删除当前电脑的本地缓存，云端 180 天归档仍保留，随时可点击「☁ 同步云端档案」恢复。"
         )
       ),
       el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
@@ -4437,9 +5235,7 @@ export function createCloudArchiveController({
       el("div", { class: "vr-archive-stats row" },
         el("span", { class: "vr-cloud-pill is-archive" }, `🗂 已沉淀 ${sum.totalArchives || st.items.length} 份档案`),
         el("span", { class: "vr-cloud-pill" }, `共 ${sum.totalItems || 0} 条爆款`),
-        Number(sum.savedCents || 0) > 0
-          ? el("span", { class: "vr-cloud-pill is-free" }, `💰 半年免费复看已省 ${fmtYuanCents(sum.savedCents)}`)
-          : el("span", { class: "vr-cloud-pill is-free" }, "✓ 180 天内随时 ¥0 秒开"),
+        el("span", { class: "vr-cloud-pill is-free" }, "已沉淀 · 180 天内秒开"),
         el("span", { class: "muted", style: { fontSize: "12px" } }, `本机 ${fmtStorageBytes(sum.storageBytes)}`)
       ),
       el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
@@ -4447,7 +5243,7 @@ export function createCloudArchiveController({
           type: "button",
           class: "btn btn-sm",
           disabled: st.syncingCloud,
-          title: "拉取当前账号在网页端或其他电脑近 180 天买过的红狐档案索引",
+          title: "拉取当前账号在网页端或其他电脑近 180 天的历史数据档案索引",
           onClick: () => void loadArchiveList(hostEl, { syncCloud: true }),
         }, st.syncingCloud ? "☁ 同步中…" : "☁ 同步云端 180 天档案"),
         el("button", {
@@ -4463,8 +5259,8 @@ export function createCloudArchiveController({
       class: "input vr-archive-search-input",
       value: st.mode === "search" ? st.searchQuery : st.query,
       placeholder: st.mode === "search"
-        ? "输入帖子标题或作者关键词，¥0 搜遍全部 180 天已购爆款（按回车搜索）…"
-        : "筛选已购榜单 / 选题关键词（切右侧「🔎 跨档案搜爆款」可搜帖子内容）…",
+        ? "输入帖子标题或作者关键词，搜索全部 180 天历史爆款（按回车搜索）…"
+        : "筛选历史榜单 / 选题关键词（切右侧「🔎 跨档案搜爆款」可搜帖子内容）…",
       onInput: (e) => {
         const val = String(e.currentTarget.value || "");
         if (st.mode === "search") {
@@ -4520,9 +5316,9 @@ export function createCloudArchiveController({
       if (!st.searchQuery.trim()) {
         searchPane.append(
           el("div", { class: "vr-rank-gate" },
-            el("strong", { class: "vr-rank-gate-title" }, "🔎 跨档案零成本搜爆款"),
+            el("strong", { class: "vr-rank-gate-title" }, "🔎 跨档案搜爆款"),
             el("p", { class: "vr-rank-gate-desc muted" },
-              "在本地已沉淀的 180 天全部红狐榜单与选题快照中，毫秒级检索帖子标题、摘要或作者（完全 ¥0，不调用红狐接口）。"
+              "在本地已沉淀的 180 天全部榜单与选题快照中，毫秒级检索帖子标题、摘要或作者。"
             )
           )
         );
@@ -4535,7 +5331,7 @@ export function createCloudArchiveController({
       } else {
         searchPane.append(
           el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
-            el("span", { class: "muted", style: { fontSize: "12.5px" } }, `跨档案共命中 ${st.searchHits.length} 条爆款（去重 · ¥0 本地检索）`),
+            el("span", { class: "muted", style: { fontSize: "12.5px" } }, `跨档案共命中 ${st.searchHits.length} 条爆款（本地去重检索）`),
             el("button", {
               type: "button",
               class: "btn btn-sm btn-ghost",
@@ -4607,7 +5403,7 @@ export function createCloudArchiveController({
     } else if (!visibleItems.length) {
       listScroll.append(el("div", { class: "muted", style: { padding: "24px 12px", textAlign: "center", fontSize: "12.5px", lineHeight: "1.6" } },
         st.items.length === 0
-          ? "暂无已购红狐档案。\n在「热门榜单」或「关键词选题」拉取过的数据会自动归档到这里，半年内随时 ¥0 复看。"
+          ? "暂无历史数据档案。\n在「热门榜单」或「关键词选题」查看过的数据会自动归档到这里，180 天内随时回看。"
           : "当前筛选条件下暂无匹配档案。"
       ));
     } else {
@@ -4646,7 +5442,7 @@ export function createCloudArchiveController({
             el("div", { class: "vr-archive-item-meta row" },
               el("span", null, `${ent.itemCount || 0} 条`),
               ent.versionCount > 1 ? el("span", { class: "vr-archive-ver-tag" }, `${ent.versionCount} 期`) : null,
-              ent.source === "cloud" ? el("span", { class: "vr-archive-cloud-tag", title: "仅在云端，点击 ¥0 拉取至本机" }, "☁ 云端") : null,
+              ent.source === "cloud" ? el("span", { class: "vr-archive-cloud-tag", title: "保存在云端，点击即可同步至本机" }, "☁ 云端") : null,
               el("span", { class: "vr-archive-item-ago" }, ent.fresh ? `✓ ${ago || "24h内"}` : (ago || ""))
             )
           );
@@ -4666,7 +5462,7 @@ export function createCloudArchiveController({
               style: { width: "100%" },
               disabled: st.batchUpdating,
               onClick: () => void openPinnedBatchUpdateModal(hostEl),
-            }, st.batchUpdating ? "批量更新中…" : `⚡ 批量核价更新置顶 (${pinnedUpdateableCount})`)
+            }, st.batchUpdating ? "批量更新中…" : `⚡ 批量更新置顶 (${pinnedUpdateableCount})`)
           )
         : null
     );
@@ -4677,9 +5473,9 @@ export function createCloudArchiveController({
     if (!selectedEnt && !st.detailData) {
       rightPane.append(
         el("div", { class: "vr-rank-gate", style: { marginTop: "24px" } },
-          el("strong", { class: "vr-rank-gate-title" }, "🗂 你的 180 天红狐数据资产库"),
+          el("strong", { class: "vr-rank-gate-title" }, "🗂 你的 180 天历史数据档案库"),
           el("p", { class: "vr-rank-gate-desc muted" },
-            "点击左侧任意档案即可 0ms 浏览完整图文卡片、切换多期历史版本并对比「🆕 新上榜」增量，或点右上角随时半价追新。"
+            "点击左侧任意档案即可 0ms 浏览完整图文卡片、切换多期历史版本并对比「🆕 新上榜」增量，或点右上角随时更新至今日最新。"
           )
         )
       );
@@ -4711,40 +5507,15 @@ export function createCloudArchiveController({
           return el("span", { class: "vr-cloud-pill is-free" }, "✓ 今日已是最新");
         }
         if (st.detailQuoteLoading) {
-          return el("button", { type: "button", class: "btn btn-sm", disabled: true }, "核对今日价…");
-        }
-        if (!dq) {
-          return el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            disabled: st.updatingDetail,
-            onClick: () => void updateSelectedArchiveToLatest(hostEl, ent),
-          }, st.updatingDetail ? "更新中…" : "↻ 获取今日最新");
-        }
-        if (dq.passCovered || dq.entitled) {
-          return el("button", {
-            type: "button",
-            class: "btn btn-primary btn-sm",
-            disabled: st.updatingDetail,
-            onClick: () => void updateSelectedArchiveToLatest(hostEl, ent),
-          }, st.updatingDetail ? "更新中…" : (dq.passCovered ? "↻ 畅看包免费更新至今日" : "↻ 免费更新至今日"));
-        }
-        if (dq.cacheHit) {
-          return el("button", {
-            type: "button",
-            class: "btn btn-primary btn-sm",
-            disabled: st.updatingDetail,
-            title: "命中今日 24h 共享缓存享 5 折，且保留旧期档案不覆盖",
-            onClick: () => void updateSelectedArchiveToLatest(hostEl, ent),
-          }, st.updatingDetail ? "更新中…" : `⚡ ${fmtYuanCents(dq.priceCents)} 半价更新至今日`);
+          return el("button", { type: "button", class: "btn btn-sm", disabled: true }, "检查中…");
         }
         return el("button", {
           type: "button",
-          class: "btn btn-sm",
+          class: "btn btn-primary btn-sm",
           disabled: st.updatingDetail,
-          title: "实时拉取今日最新，保留历史档案不覆盖",
+          title: "更新至今日最新，旧期快照完整保留在历史版本中",
           onClick: () => void updateSelectedArchiveToLatest(hostEl, ent),
-        }, st.updatingDetail ? "更新中…" : `↻ ${fmtYuanCents(dq.priceCents)} 获取今日最新`);
+        }, st.updatingDetail ? "更新中…" : "↻ 更新至今日最新");
       };
 
       const verSel = buildArchiveVersionSelect(dd.versions || ent.versions || [], dd.versionId || "", (chosen) => {
@@ -4760,8 +5531,8 @@ export function createCloudArchiveController({
           el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
             el("strong", { style: { fontSize: "15px" } }, archiveDisplayTitle(ent)),
             dd.fresh
-              ? el("span", { class: "vr-cloud-pill is-free" }, `✓ 24h 内已解锁${ago ? ` · ${ago}` : ""}`)
-              : el("span", { class: "vr-cloud-pill is-archive" }, `📦 我的档案${ago ? ` · ${ago}` : ""}（¥0 随时看）`),
+              ? el("span", { class: "vr-cloud-pill is-free" }, `已同步${ago ? ` · ${ago}` : ""}`)
+              : el("span", { class: "vr-cloud-pill is-archive" }, `历史档案${ago ? ` · ${ago}` : ""}`),
             verSel,
             newCount > 0 ? el("span", { class: "vr-new-badge" }, `🆕 较上期新上榜 +${newCount}`) : null
           ),

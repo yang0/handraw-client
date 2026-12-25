@@ -26625,46 +26625,7 @@ body.is-row-resizing * {
   }
 }
 
-/* ==================== Issue #861: Radar Growth / Budget / Briefing / Comment 4-Quadrant / Transcript Search ==================== */
-.vr-budget-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid #dfd0bb;
-  background: #fffaf2;
-  color: #5c4632;
-  font-size: 12px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-}
-.vr-budget-pill:hover {
-  background: #f6ebd9;
-  border-color: #c8ad8c;
-}
-.vr-budget-pill.is-warn {
-  border-color: #e3b25a;
-  background: #fff4dd;
-  color: #8f5600;
-}
-.vr-budget-pill.is-over {
-  border-color: #d95d47;
-  background: #fdece8;
-  color: #a9321f;
-}
-.vr-budget-modal-stat {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 12px 14px;
-  border-radius: 10px;
-  border: 1px solid #e4d6c4;
-  background: #fffaf2;
-}
+/* ==================== Issue #861: Radar Growth / Briefing / Comment 4-Quadrant / Transcript Search ==================== */
 .vr-radar-sort-select {
   height: 28px;
   padding: 0 8px;

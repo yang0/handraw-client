@@ -144,7 +144,7 @@ type CloudAccountInput struct {
 	Extra        map[string]string `json:"extra"`
 }
 
-// CloudAccountLibraryTier returns the canonical RedFoxHub library tier ("premium" or "broad") for a cloud account.
+// CloudAccountLibraryTier returns the canonical cloud library tier ("premium" or "broad") for a cloud account.
 func CloudAccountLibraryTier(acc RadarAccount) string {
 	if acc.CloudParams != nil {
 		if t := strings.ToLower(strings.TrimSpace(acc.CloudParams["libraryTier"])); t == "premium" || t == "broad" {
@@ -412,7 +412,7 @@ func CloudQueryParamsForAccount(acc RadarAccount) (action string, params map[str
 	}
 }
 
-// CloudDetailQueryForPost returns the RedFoxHub detail action & params for a cloud post.
+// CloudDetailQueryForPost returns the cloud detail action & params for a cloud post.
 func CloudDetailQueryForPost(post *RadarPost) (action string, params map[string]any, ok bool) {
 	if post == nil {
 		return "", nil, false

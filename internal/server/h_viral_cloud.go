@@ -282,17 +282,45 @@ func deriveLocalArchiveKey(action string, params map[string]any, fallbackCloudKe
 	return "", "", "", 0, false
 }
 
+// applyEffectiveRankDate ensures local SQLite rank caching keys by upstream's
+// resolved effective_date when a date fallback occurs (e.g. before 18:30 CST),
+// preventing unpublished requested dates from being polluted with prior-day data (#915).
+func applyEffectiveRankDate(action string, params map[string]any, effDate string) map[string]any {
+	act := strings.TrimSpace(action)
+	eff := strings.TrimSpace(effDate)
+	if !strings.HasPrefix(act, "rank.") || eff == "" {
+		return params
+	}
+	cloned := make(map[string]any, len(params)+1)
+	for k, v := range params {
+		cloned[k] = v
+	}
+	updated := false
+	for _, dk := range []string{"date", "rankDate", "startDate"} {
+		if _, exists := cloned[dk]; exists {
+			cloned[dk] = eff
+			updated = true
+		}
+	}
+	if !updated {
+		cloned["date"] = eff
+	}
+	return cloned
+}
+
 func (s *Server) saveLocalRankCacheIfApplicable(action string, params map[string]any, raw json.RawMessage) {
 	if s.DB == nil || len(raw) == 0 {
 		return
 	}
 	var parsed struct {
-		Items           []any          `json:"items"`
-		SnapshotID      string         `json:"snapshotId"`
-		RequestID       string         `json:"requestId"`
-		Label           string         `json:"label"`
-		FetchedAt       string         `json:"fetchedAt"`
-		CanonicalParams map[string]any `json:"canonicalParams"`
+		Items              []any          `json:"items"`
+		SnapshotID         string         `json:"snapshotId"`
+		RequestID          string         `json:"requestId"`
+		Label              string         `json:"label"`
+		FetchedAt          string         `json:"fetchedAt"`
+		CanonicalParams    map[string]any `json:"canonicalParams"`
+		EffectiveDate      string         `json:"effective_date"`
+		EffectiveDateCamel string         `json:"effectiveDate"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return
@@ -301,6 +329,11 @@ func (s *Server) saveLocalRankCacheIfApplicable(action string, params map[string
 	if len(parsed.CanonicalParams) > 0 {
 		effParams = parsed.CanonicalParams
 	}
+	effDate := strings.TrimSpace(parsed.EffectiveDate)
+	if effDate == "" {
+		effDate = strings.TrimSpace(parsed.EffectiveDateCamel)
+	}
+	effParams = applyEffectiveRankDate(action, effParams, effDate)
 	key, scope, rankDate, ttl, ok := deriveLocalArchiveKey(action, effParams, "")
 	if !ok {
 		return
@@ -761,24 +794,33 @@ func (s *Server) viralCloudArchiveReplay(_ http.ResponseWriter, req *http.Reques
 		return nil, wrapSiteErr(err)
 	}
 	var snap struct {
-		OK              bool           `json:"ok"`
-		RequestID       string         `json:"requestId"`
-		CacheKey        string         `json:"cacheKey"`
-		Action          string         `json:"action"`
-		Label           string         `json:"label"`
-		Category        string         `json:"category"`
-		CanonicalParams map[string]any `json:"canonicalParams"`
-		ParamsSummary   string         `json:"paramsSummary"`
-		SnapshotID      string         `json:"snapshotId"`
-		FetchedAt       string         `json:"fetchedAt"`
-		CreatedAt       string         `json:"createdAt"`
-		ItemCount       int            `json:"itemCount"`
-		Items           []any          `json:"items"`
+		OK                    bool           `json:"ok"`
+		RequestID             string         `json:"requestId"`
+		CacheKey              string         `json:"cacheKey"`
+		Action                string         `json:"action"`
+		Label                 string         `json:"label"`
+		Category              string         `json:"category"`
+		CanonicalParams       map[string]any `json:"canonicalParams"`
+		ParamsSummary         string         `json:"paramsSummary"`
+		SnapshotID            string         `json:"snapshotId"`
+		FetchedAt             string         `json:"fetchedAt"`
+		CreatedAt             string         `json:"createdAt"`
+		EffectiveDate         string         `json:"effective_date"`
+		EffectiveDateCamel    string         `json:"effectiveDate"`
+		DateFallbackNote      string         `json:"date_fallback_note"`
+		DateFallbackNoteCamel string         `json:"dateFallbackNote"`
+		ItemCount             int            `json:"itemCount"`
+		Items                 []any          `json:"items"`
 	}
 	if err := json.Unmarshal(raw, &snap); err != nil {
 		return nil, err
 	}
-	effKey, scope, rankDate, ttl, ok := deriveLocalArchiveKey(snap.Action, snap.CanonicalParams, snap.CacheKey)
+	snapEffDate := strings.TrimSpace(snap.EffectiveDate)
+	if snapEffDate == "" {
+		snapEffDate = strings.TrimSpace(snap.EffectiveDateCamel)
+	}
+	snapParams := applyEffectiveRankDate(snap.Action, snap.CanonicalParams, snapEffDate)
+	effKey, scope, rankDate, ttl, ok := deriveLocalArchiveKey(snap.Action, snapParams, snap.CacheKey)
 	if !ok {
 		effKey = cacheKey
 	}
@@ -800,7 +842,7 @@ func (s *Server) viralCloudArchiveReplay(_ http.ResponseWriter, req *http.Reques
 	if label == "" {
 		label = defaultViralActionLabel(snap.Action)
 	}
-	paramsBytes, _ := json.Marshal(snap.CanonicalParams)
+	paramsBytes, _ := json.Marshal(snapParams)
 
 	// Normalize hydrated payload shape so renderCloudCardsGrid consumes it identically to live queries.
 	normalizedPayloadObj := map[string]any{
@@ -810,7 +852,7 @@ func (s *Server) viralCloudArchiveReplay(_ http.ResponseWriter, req *http.Reques
 		"snapshotId":      snap.SnapshotID,
 		"requestId":       snap.RequestID,
 		"fetchedAt":       fetchedT.Format(time.RFC3339),
-		"canonicalParams": snap.CanonicalParams,
+		"canonicalParams": snapParams,
 		"itemCount":       len(snap.Items),
 		"items":           snap.Items,
 		"replay":          true,
@@ -818,6 +860,16 @@ func (s *Server) viralCloudArchiveReplay(_ http.ResponseWriter, req *http.Reques
 			"status":       "free_archive_replay",
 			"chargedCents": 0,
 		},
+	}
+	if snapEffDate != "" {
+		normalizedPayloadObj["effective_date"] = snapEffDate
+	}
+	snapFallbackNote := strings.TrimSpace(snap.DateFallbackNote)
+	if snapFallbackNote == "" {
+		snapFallbackNote = strings.TrimSpace(snap.DateFallbackNoteCamel)
+	}
+	if snapFallbackNote != "" {
+		normalizedPayloadObj["date_fallback_note"] = snapFallbackNote
 	}
 	payloadBytes, _ := json.Marshal(normalizedPayloadObj)
 
@@ -982,6 +1034,227 @@ func isTokenScopeDeniedErr(err error) bool {
 		strings.Contains(strings.ToLower(he.Message), "token_scope_denied")
 }
 
+var viralForbiddenUserCopyTerms = []string{
+	"红狐官网同价",
+	"红狐数据",
+	"红狐",
+	"畅看包",
+	"畅查卡",
+	"绝不偷扣",
+	"绝不加价",
+	"宣纸",
+	"暖纸",
+	"墨色",
+	"朱红",
+	"朱砂",
+	"印鉴",
+}
+
+func containsViralForbiddenCopy(s string) bool {
+	for _, term := range viralForbiddenUserCopyTerms {
+		if strings.Contains(s, term) {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitizeViralUserErrorText strips supplier names, retired pass labels, and
+// forbidden copy terms before returning an upstream error message to the UI (#915).
+func sanitizeViralUserErrorText(msg string) string {
+	out := strings.TrimSpace(msg)
+	if out == "" {
+		return ""
+	}
+	replacer := strings.NewReplacer(
+		"红狐官网同价", "按次计费",
+		"红狐数据", "云端数据服务",
+		"红狐", "云端数据服务",
+		"畅看包", "通用余额",
+		"畅查卡", "通用余额",
+		"超额半价", "缓存优惠",
+		"超额原价", "按次计费",
+		"绝不偷扣", "",
+		"绝不加价", "",
+		"宣纸", "",
+		"暖纸", "",
+		"墨色", "",
+		"朱红", "",
+		"朱砂", "",
+		"印鉴", "",
+	)
+	out = strings.TrimSpace(replacer.Replace(out))
+	return out
+}
+
+func hasAnyCJKRune(s string) bool {
+	for _, r := range s {
+		if isCJKRune(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractMapInt64(m map[string]any, keys ...string) (int64, bool) {
+	if len(m) == 0 {
+		return 0, false
+	}
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		switch n := v.(type) {
+		case float64:
+			return int64(n), true
+		case int64:
+			return n, true
+		case int:
+			return int64(n), true
+		case json.Number:
+			if iv, err := n.Int64(); err == nil {
+				return iv, true
+			}
+		case string:
+			if iv, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64); err == nil {
+				return iv, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func flattenErrorPayloadMaps(raw []byte) []map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil || len(root) == 0 {
+		return nil
+	}
+	maps := []map[string]any{root}
+	for _, nestedKey := range []string{"detail", "error", "data"} {
+		if sub, ok := root[nestedKey].(map[string]any); ok && len(sub) > 0 {
+			maps = append(maps, sub)
+		}
+	}
+	return maps
+}
+
+func isInsufficientCashAPIError(he *site.APIError, maps []map[string]any) bool {
+	if he == nil {
+		return false
+	}
+	lowCode := strings.ToLower(strings.TrimSpace(he.Code))
+	if lowCode == "insufficient_cash" || lowCode == "insufficient_balance" {
+		return true
+	}
+	lowMsg := strings.ToLower(strings.TrimSpace(he.Message))
+	if lowMsg == "insufficient_cash" {
+		return true
+	}
+	for _, m := range maps {
+		for _, k := range []string{"code", "errorCode", "error"} {
+			if s, ok := m[k].(string); ok {
+				ls := strings.ToLower(strings.TrimSpace(s))
+				if ls == "insufficient_cash" || ls == "insufficient_balance" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func normalizeInsufficientCashErr(he *site.APIError) *apiError {
+	maps := flattenErrorPayloadMaps(he.Raw)
+	if !isInsufficientCashAPIError(he, maps) {
+		return nil
+	}
+	var (
+		balCents       int64
+		hasBal         bool
+		reqCents       int64
+		hasReq         bool
+		priceCents     int64
+		hasPrice       bool
+		trialRemaining int64
+		hasTrialRem    bool
+		trialTotal     int64
+		hasTrialTot    bool
+	)
+	for _, m := range maps {
+		if !hasBal {
+			balCents, hasBal = extractMapInt64(m, "balance_cents", "balanceCents")
+		}
+		if !hasReq {
+			reqCents, hasReq = extractMapInt64(m, "required_cents", "requiredCents")
+		}
+		if !hasPrice {
+			priceCents, hasPrice = extractMapInt64(m, "price_cents", "priceCents")
+		}
+		if !hasTrialRem {
+			trialRemaining, hasTrialRem = extractMapInt64(m, "trial_remaining", "trialRemaining")
+		}
+		if !hasTrialTot {
+			trialTotal, hasTrialTot = extractMapInt64(m, "trial_total", "trialTotal")
+		}
+	}
+	extra := map[string]any{}
+	if hasBal {
+		extra["balance_cents"] = balCents
+		extra["balanceCents"] = balCents
+	}
+	if hasReq {
+		extra["required_cents"] = reqCents
+		extra["requiredCents"] = reqCents
+	}
+	if hasPrice {
+		extra["price_cents"] = priceCents
+		extra["priceCents"] = priceCents
+	}
+	if hasTrialRem {
+		extra["trial_remaining"] = trialRemaining
+	}
+	if hasTrialTot {
+		extra["trial_total"] = trialTotal
+	}
+
+	rawMsg := strings.TrimSpace(he.Message)
+	msg := sanitizeViralUserErrorText(rawMsg)
+	if msg == "" ||
+		strings.EqualFold(msg, "insufficient_cash") ||
+		strings.EqualFold(msg, "insufficient_balance") ||
+		containsViralForbiddenCopy(rawMsg) ||
+		!hasAnyCJKRune(msg) {
+		needCents := reqCents
+		hasNeed := hasReq
+		if !hasNeed {
+			needCents = priceCents
+			hasNeed = hasPrice
+		}
+		switch {
+		case hasBal && hasNeed:
+			msg = fmt.Sprintf("通用余额不足（当前 ¥%.2f，本次需 ¥%.2f），充值后即可继续查询", float64(balCents)/100, float64(needCents)/100)
+		case hasNeed:
+			msg = fmt.Sprintf("通用余额不足（本次需 ¥%.2f），充值后即可继续查询", float64(needCents)/100)
+		default:
+			msg = "通用余额不足，充值后即可继续查询"
+		}
+	}
+	status := he.Status
+	if status != http.StatusBadRequest && status != http.StatusPaymentRequired {
+		status = http.StatusPaymentRequired
+	}
+	return &apiError{
+		Status: status,
+		Code:   "insufficient_cash",
+		Msg:    msg,
+		Extra:  extra,
+	}
+}
+
 func wrapSiteErr(err error) error {
 	if err == nil {
 		return nil
@@ -995,9 +1268,12 @@ func wrapSiteErr(err error) error {
 				Msg:    "当前登录凭证尚未开通云端爆款数据权限，请在「设置 → 账号」重新登录后再试",
 			}
 		}
-		msg := strings.TrimSpace(he.Message)
+		if cashErr := normalizeInsufficientCashErr(he); cashErr != nil {
+			return cashErr
+		}
+		msg := sanitizeViralUserErrorText(he.Message)
 		if msg == "" {
-			msg = he.Error()
+			msg = sanitizeViralUserErrorText(he.Error())
 		}
 		return &apiError{Status: he.Status, Code: strings.TrimSpace(he.Code), Msg: msg}
 	}
@@ -1009,7 +1285,7 @@ func wrapSiteErr(err error) error {
 		}
 		return &apiError{Status: st, Msg: ne.Error()}
 	}
-	return &apiError{Status: http.StatusBadGateway, Msg: err.Error()}
+	return &apiError{Status: http.StatusBadGateway, Msg: sanitizeViralUserErrorText(err.Error())}
 }
 
 // doViralCloudWithRetry retries transient Cloudflare/gateway errors (502/503/504/52x)
@@ -1054,6 +1330,63 @@ func (s *Server) viralCloudCatalog(_ http.ResponseWriter, req *http.Request) (an
 	return out, nil
 }
 
+// GET /api/viral/cloud/balance (#915)
+// Proxies handraw-web's viral balance & starter trial status with full raw JSON passthrough.
+// Falls back cleanly to /api/economy if upstream has not deployed /api/v1/viral-data/balance yet
+// (returning HTTP 404 or HTTP 403 token_scope_denied on rolling deploys).
+func (s *Server) viralCloudBalance(_ http.ResponseWriter, req *http.Request) (any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, &apiError{Status: http.StatusUnauthorized, Code: "login_required", Msg: "请先登录手绘风账号后查看云端爆款额度"}
+	}
+	raw, err := s.Site.Get(req.Context(), "/api/v1/viral-data/balance")
+	if err != nil {
+		var he *site.APIError
+		if (errors.As(err, &he) && he.Status == http.StatusNotFound) || isTokenScopeDeniedErr(err) {
+			ecoRaw, ecoErr := s.Site.Economy(req.Context())
+			if ecoErr != nil {
+				return nil, wrapSiteErr(ecoErr)
+			}
+			var balCents int64
+			var trialRem int64
+			var trialTot int64
+			var ecoObj map[string]any
+			if json.Unmarshal(ecoRaw, &ecoObj) == nil {
+				if v, ok := extractMapInt64(ecoObj, "cash_balance_cents", "cashBalanceCents", "balance_cents", "balanceCents"); ok {
+					balCents = v
+				} else if cashObj, ok := ecoObj["cash"].(map[string]any); ok {
+					if v, ok := extractMapInt64(cashObj, "balance_cents", "balanceCents"); ok {
+						balCents = v
+					}
+				}
+				if vt, ok := ecoObj["viralTrial"].(map[string]any); ok {
+					if v, ok := extractMapInt64(vt, "trial_remaining", "trialRemaining"); ok {
+						trialRem = v
+					}
+					if v, ok := extractMapInt64(vt, "trial_total", "trialTotal"); ok {
+						trialTot = v
+					}
+				}
+			}
+			return map[string]any{
+				"ok":              true,
+				"balance_cents":   balCents,
+				"balanceCents":    balCents,
+				"trial_remaining": trialRem,
+				"trialRemaining":  trialRem,
+				"trial_total":     trialTot,
+				"trialTotal":      trialTot,
+			}, nil
+		}
+		return nil, wrapSiteErr(err)
+	}
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Deprecated: Viral Data Pass purchase is retired (#915); retained as a backward-safe passthrough.
 func (s *Server) viralCloudPass(_ http.ResponseWriter, req *http.Request) (any, error) {
 	if s.Site == nil {
 		return nil, bad("站点客户端未初始化")
@@ -1075,9 +1408,10 @@ func (s *Server) viralCloudPass(_ http.ResponseWriter, req *http.Request) (any, 
 	return out, nil
 }
 
+// Deprecated: Viral Data Pass slot binding is retired (#915); retained as a backward-safe passthrough.
 func (s *Server) viralCloudPassBindSlot(_ http.ResponseWriter, req *http.Request) (any, error) {
 	if s.Site == nil || !s.Site.LoggedIn() {
-		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后再管理产品包槽位"}
+		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后再管理账号槽位"}
 	}
 	var body map[string]any
 	if err := decode(req, &body); err != nil {
@@ -1094,9 +1428,10 @@ func (s *Server) viralCloudPassBindSlot(_ http.ResponseWriter, req *http.Request
 	return out, nil
 }
 
+// Deprecated: Viral Data Pass slot unbinding is retired (#915); retained as a backward-safe passthrough.
 func (s *Server) viralCloudPassUnbindSlot(_ http.ResponseWriter, req *http.Request) (any, error) {
 	if s.Site == nil || !s.Site.LoggedIn() {
-		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后再管理产品包槽位"}
+		return nil, &apiError{Status: http.StatusUnauthorized, Msg: "请先登录手绘风账号后再管理账号槽位"}
 	}
 	slotID := strings.TrimSpace(req.PathValue("slotId"))
 	if slotID == "" {
@@ -1121,7 +1456,13 @@ func (s *Server) viralCloudRankPreview(_ http.ResponseWriter, req *http.Request)
 	if err := decode(req, &body); err != nil {
 		return nil, err
 	}
-	raw, err := s.Site.Send(req.Context(), "POST", "/api/v1/viral-data/rank-preview", body)
+	var raw json.RawMessage
+	var err error
+	if s.Site.LoggedIn() {
+		raw, err = s.Site.Send(req.Context(), "POST", "/api/v1/viral-data/rank-preview", body)
+	} else {
+		err = s.Site.Public(req.Context(), "POST", "/api/v1/viral-data/rank-preview", body, &raw)
+	}
 	if err != nil {
 		return nil, wrapSiteErr(err)
 	}
@@ -1315,7 +1656,8 @@ func (s *Server) checkDailyCloudBudget(estCents int64) error {
 	if spent+estCents > budget {
 		return &apiError{
 			Status: http.StatusPaymentRequired,
-			Msg:    fmt.Sprintf("已触及今日云端预算上限（已花 ¥%.2f / 上限 ¥%.2f），已自动拦截避免误扣费。点击顶栏预算胶囊可调整上限；免费通道与 180 天已购档案不受影响。", float64(spent)/100, float64(budget)/100),
+			Code:   "daily_budget_exceeded",
+			Msg:    fmt.Sprintf("已触及今日云端预算上限（已用 ¥%.2f / 上限 ¥%.2f），本次查询已暂停。可在爆款页右上角「云端额度」面板调整每日上限；公共榜单缓存、免费通道与 180 天已购档案不受影响。", float64(spent)/100, float64(budget)/100),
 		}
 	}
 	return nil
@@ -1399,12 +1741,23 @@ func (s *Server) viralCloudQuery(_ http.ResponseWriter, req *http.Request) (any,
 		return nil, wrapSiteErr(err)
 	}
 	var billingProbe struct {
-		Billing struct {
-			ChargedCents int64 `json:"chargedCents"`
+		ChargedCentsSnake int64 `json:"charged_cents"`
+		Billing           struct {
+			ChargedCents      int64 `json:"chargedCents"`
+			ChargedCentsSnake int64 `json:"charged_cents"`
 		} `json:"billing"`
 	}
-	if json.Unmarshal(raw, &billingProbe) == nil && billingProbe.Billing.ChargedCents > 0 {
-		s.addTodayCloudSpendCents(billingProbe.Billing.ChargedCents)
+	if json.Unmarshal(raw, &billingProbe) == nil {
+		charged := billingProbe.Billing.ChargedCents
+		if charged <= 0 {
+			charged = billingProbe.Billing.ChargedCentsSnake
+		}
+		if charged <= 0 {
+			charged = billingProbe.ChargedCentsSnake
+		}
+		if charged > 0 {
+			s.addTodayCloudSpendCents(charged)
+		}
 	}
 	var out any
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -1465,11 +1818,48 @@ func (s *Server) viralCloudAddAccount(_ http.ResponseWriter, req *http.Request) 
 	}, nil
 }
 
+type cloudQueryBilling struct {
+	Status            string `json:"status,omitempty"`
+	Mode              string `json:"mode,omitempty"`
+	BillingMode       string `json:"billing_mode,omitempty"`
+	FreeReason        string `json:"free_reason,omitempty"`
+	CacheHit          bool   `json:"cacheHit"`
+	ChargedCents      int64  `json:"chargedCents"`
+	ChargedCentsSnake *int64 `json:"charged_cents,omitempty"`
+	BalanceCents      int64  `json:"balanceCents"`
+	BalanceCentsSnake *int64 `json:"balance_cents,omitempty"`
+	TrialRemaining    *int   `json:"trial_remaining,omitempty"`
+	TrialTotal        *int   `json:"trial_total,omitempty"`
+}
+
+func (b cloudQueryBilling) charged() int64 {
+	if b.ChargedCents > 0 {
+		return b.ChargedCents
+	}
+	if b.ChargedCentsSnake != nil && *b.ChargedCentsSnake > 0 {
+		return *b.ChargedCentsSnake
+	}
+	return 0
+}
+
+func (b cloudQueryBilling) balance() int64 {
+	if b.BalanceCents > 0 || b.BalanceCentsSnake == nil {
+		return b.BalanceCents
+	}
+	return *b.BalanceCentsSnake
+}
+
 type cloudQueryResp struct {
-	OK         bool   `json:"ok"`
-	SnapshotID string `json:"snapshotId"`
-	FetchedAt  string `json:"fetchedAt"`
-	Items      []struct {
+	OK               bool   `json:"ok"`
+	SnapshotID       string `json:"snapshotId"`
+	FetchedAt        string `json:"fetchedAt"`
+	TrialRemaining   *int   `json:"trial_remaining,omitempty"`
+	TrialTotal       *int   `json:"trial_total,omitempty"`
+	BillingMode      string `json:"billing_mode,omitempty"`
+	FreeReason       string `json:"free_reason,omitempty"`
+	EffectiveDate    string `json:"effective_date,omitempty"`
+	DateFallbackNote string `json:"date_fallback_note,omitempty"`
+	Items            []struct {
 		ID          string `json:"id"`
 		Title       string `json:"title"`
 		Summary     string `json:"summary"`
@@ -1488,13 +1878,7 @@ type cloudQueryResp struct {
 			DurationSec int   `json:"durationSec"`
 		} `json:"metrics"`
 	} `json:"items"`
-	Billing struct {
-		Status       string `json:"status"`
-		Mode         string `json:"mode"`
-		CacheHit     bool   `json:"cacheHit"`
-		ChargedCents int64  `json:"chargedCents"`
-		BalanceCents int64  `json:"balanceCents"`
-	} `json:"billing"`
+	Billing cloudQueryBilling `json:"billing"`
 }
 
 func (s *Server) viralCloudSync(_ http.ResponseWriter, req *http.Request) (any, error) {
@@ -1556,6 +1940,8 @@ func (s *Server) viralCloudSync(_ http.ResponseWriter, req *http.Request) (any, 
 	var totalCharged int64
 	var lastBalance int64
 	hasBalance := false
+	var lastTrialRemaining *int
+	var lastTrialTotal *int
 	results := make([]map[string]any, 0, len(targets))
 
 	for _, acc := range targets {
@@ -1605,12 +1991,27 @@ func (s *Server) viralCloudSync(_ http.ResponseWriter, req *http.Request) (any, 
 			continue
 		}
 
-		totalCharged += resp.Billing.ChargedCents
-		if resp.Billing.ChargedCents > 0 {
-			s.addTodayCloudSpendCents(resp.Billing.ChargedCents)
+		charged := resp.Billing.charged()
+		totalCharged += charged
+		if charged > 0 {
+			s.addTodayCloudSpendCents(charged)
 		}
-		lastBalance = resp.Billing.BalanceCents
+		lastBalance = resp.Billing.balance()
 		hasBalance = true
+		if resp.TrialRemaining != nil {
+			v := *resp.TrialRemaining
+			lastTrialRemaining = &v
+		} else if resp.Billing.TrialRemaining != nil {
+			v := *resp.Billing.TrialRemaining
+			lastTrialRemaining = &v
+		}
+		if resp.TrialTotal != nil {
+			v := *resp.TrialTotal
+			lastTrialTotal = &v
+		} else if resp.Billing.TrialTotal != nil {
+			v := *resp.Billing.TrialTotal
+			lastTrialTotal = &v
+		}
 
 		posts := make([]viral.RadarWorkerPost, 0, len(resp.Items))
 		for _, it := range resp.Items {
@@ -1657,18 +2058,33 @@ func (s *Server) viralCloudSync(_ http.ResponseWriter, req *http.Request) (any, 
 			s.precacheViralCoversAsync(covers)
 		}
 		synced++
-		results = append(results, map[string]any{
+		itemRes := map[string]any{
 			"accountId":    acc.ID,
 			"name":         acc.Name,
 			"libraryTier":  viral.CloudAccountLibraryTier(acc),
 			"ok":           true,
 			"added":        added,
 			"itemCount":    len(posts),
-			"chargedCents": resp.Billing.ChargedCents,
+			"chargedCents": charged,
 			"billingMode":  resp.Billing.Mode,
 			"cacheHit":     resp.Billing.CacheHit,
 			"snapshotId":   resp.SnapshotID,
-		})
+		}
+		bMode := strings.TrimSpace(resp.BillingMode)
+		if bMode == "" {
+			bMode = strings.TrimSpace(resp.Billing.BillingMode)
+		}
+		if bMode != "" {
+			itemRes["billing_mode"] = bMode
+		}
+		fReason := strings.TrimSpace(resp.FreeReason)
+		if fReason == "" {
+			fReason = strings.TrimSpace(resp.Billing.FreeReason)
+		}
+		if fReason != "" {
+			itemRes["free_reason"] = fReason
+		}
+		results = append(results, itemRes)
 	}
 
 	out := map[string]any{
@@ -1680,6 +2096,13 @@ func (s *Server) viralCloudSync(_ http.ResponseWriter, req *http.Request) (any, 
 	}
 	if hasBalance {
 		out["balanceCents"] = lastBalance
+		out["balance_cents"] = lastBalance
+	}
+	if lastTrialRemaining != nil {
+		out["trial_remaining"] = *lastTrialRemaining
+	}
+	if lastTrialTotal != nil {
+		out["trial_total"] = *lastTrialTotal
 	}
 	return out, nil
 }
@@ -1895,8 +2318,8 @@ func (s *Server) viralCloudPostDetail(_ http.ResponseWriter, req *http.Request) 
 	if err := s.doViralCloudWithRetry(req.Context(), "POST", "/api/v1/viral-data/query", payload, &resp, 2); err != nil {
 		return nil, wrapSiteErr(err)
 	}
-	if resp.Billing.ChargedCents > 0 {
-		s.addTodayCloudSpendCents(resp.Billing.ChargedCents)
+	if charged := resp.Billing.charged(); charged > 0 {
+		s.addTodayCloudSpendCents(charged)
 	}
 	videoCaching := false
 	if len(resp.Items) > 0 {
@@ -1991,6 +2414,32 @@ func (s *Server) viralCloudPostDetail(_ http.ResponseWriter, req *http.Request) 
 		"ok":           true,
 		"billing":      resp.Billing,
 		"videoCaching": videoCaching,
+	}
+	if resp.TrialRemaining != nil {
+		out["trial_remaining"] = *resp.TrialRemaining
+	} else if resp.Billing.TrialRemaining != nil {
+		out["trial_remaining"] = *resp.Billing.TrialRemaining
+	}
+	if resp.TrialTotal != nil {
+		out["trial_total"] = *resp.TrialTotal
+	} else if resp.Billing.TrialTotal != nil {
+		out["trial_total"] = *resp.Billing.TrialTotal
+	}
+	if bm := strings.TrimSpace(resp.BillingMode); bm != "" {
+		out["billing_mode"] = bm
+	} else if bm := strings.TrimSpace(resp.Billing.BillingMode); bm != "" {
+		out["billing_mode"] = bm
+	}
+	if fr := strings.TrimSpace(resp.FreeReason); fr != "" {
+		out["free_reason"] = fr
+	} else if fr := strings.TrimSpace(resp.Billing.FreeReason); fr != "" {
+		out["free_reason"] = fr
+	}
+	if ed := strings.TrimSpace(resp.EffectiveDate); ed != "" {
+		out["effective_date"] = ed
+	}
+	if note := strings.TrimSpace(resp.DateFallbackNote); note != "" {
+		out["date_fallback_note"] = note
 	}
 	if post != nil {
 		out["post"] = post

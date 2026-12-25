@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/yang0/handraw-client/internal/secrets"
+	"github.com/yang0/handraw-client/internal/site"
 	"github.com/yang0/handraw-client/internal/viral"
 )
 
@@ -576,5 +577,454 @@ func TestLocalTopicSearchCacheAllowlistLifecycle(t *testing.T) {
 	delRR := doReq(t, h, s.Token, "DELETE", "/api/viral/cloud/topic-cache?action=xhs.viral_insight", nil)
 	if delRR.Code != 200 || !strings.Contains(delRR.Body.String(), `"deleted":1`) {
 		t.Fatalf("clear topic cache failed: %d %s", delRR.Code, delRR.Body.String())
+	}
+}
+
+func TestViralCloudAdditiveFieldsPassthroughAndBalanceFallback(t *testing.T) {
+	balanceMode := "native"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/api/v1/viral-data/balance":
+			if balanceMode == "fallback_404" {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "not_found"})
+				return
+			}
+			if balanceMode == "fallback_403_scope" {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "code": "token_scope_denied", "message": "token_scope_denied"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":              true,
+				"balanceCents":    120,
+				"balance_cents":   120,
+				"trialRemaining":  4,
+				"trial_remaining": 4,
+				"trialTotal":      5,
+				"trial_total":     5,
+				"trialUsed":       1,
+				"trial_used":      1,
+			})
+		case r.Method == "GET" && r.URL.Path == "/api/economy":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"cash_balance_cents": 350,
+				"viralTrial": map[string]any{
+					"trial_remaining": 3,
+					"trial_total":     5,
+				},
+			})
+		case r.Method == "POST" && r.URL.Path == "/api/v1/viral-data/quote":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"enabled":            true,
+				"balanceCents":       0,
+				"balance_cents":      0,
+				"totalCents":         0,
+				"price_cents":        0,
+				"affordable":         true,
+				"sufficient":         true,
+				"trial_remaining":    5,
+				"trial_total":        5,
+				"billing_mode":       "free_public_cache",
+				"free_reason":        "public_rank_cache",
+				"effective_date":     "2026-12-24",
+				"date_fallback_note": "今日榜单尚未发布，已切换至 2026-12-24 最新榜单",
+				"items": []map[string]any{{
+					"action":             "rank.wechat_10w",
+					"priceCents":         0,
+					"price_cents":        0,
+					"billing_mode":       "free_public_cache",
+					"free_reason":        "public_rank_cache",
+					"effective_date":     "2026-12-24",
+					"date_fallback_note": "今日榜单尚未发布，已切换至 2026-12-24 最新榜单",
+				}},
+			})
+		case r.Method == "POST" && r.URL.Path == "/api/v1/viral-data/query":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":                 true,
+				"snapshotId":         "snap-trial-1",
+				"fetchedAt":          "2026-12-25T10:00:00+08:00",
+				"trial_remaining":    4,
+				"trial_total":        5,
+				"billing_mode":       "free_trial",
+				"free_reason":        "starter_trial",
+				"effective_date":     "2026-12-24",
+				"date_fallback_note": "已自动回退到 2026-12-24 最新数据",
+				"items": []map[string]any{{
+					"id":      "w1",
+					"title":   "新手体验爆款",
+					"summary": "正文摘要",
+					"metrics": map[string]any{"likes": 120},
+				}},
+				"billing": map[string]any{
+					"status":          "free_trial",
+					"mode":            "free_trial",
+					"billing_mode":    "free_trial",
+					"free_reason":     "starter_trial",
+					"chargedCents":    0,
+					"charged_cents":   0,
+					"balanceCents":    0,
+					"balance_cents":   0,
+					"trial_remaining": 4,
+					"trial_total":     5,
+				},
+			})
+		case r.Method == "POST" && r.URL.Path == "/api/v1/viral-data/rank-preview":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":                 true,
+				"cached":             true,
+				"previewCount":       3,
+				"totalCount":         50,
+				"billing_mode":       "free_public_cache",
+				"free_reason":        "public_rank_cache",
+				"effective_date":     "2026-12-24",
+				"date_fallback_note": "已展示 2026-12-24 缓存预览",
+				"trial_remaining":    4,
+				"trial_total":        5,
+				"items":              []map[string]any{{"title": "预览卡片 1"}},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+
+	s, cancel := setupTestServer(t, upstream.URL)
+	defer cancel()
+	h := s.Handler()
+
+	origToken, origErr := secrets.Get(secrets.SiteToken)
+	_ = secrets.Delete(secrets.SiteToken)
+	t.Cleanup(func() {
+		if origErr == nil && origToken != "" {
+			_ = secrets.Set(secrets.SiteToken, origToken)
+		} else {
+			_ = secrets.Delete(secrets.SiteToken)
+		}
+	})
+
+	// 1. Guest (unauthenticated) rank-preview must succeed and pass through additive fields.
+	guestPrevRR := doReq(t, h, s.Token, "POST", "/api/viral/cloud/rank-preview", map[string]any{"action": "rank.wechat_10w"})
+	if guestPrevRR.Code != http.StatusOK {
+		t.Fatalf("guest rank-preview failed: %d %s", guestPrevRR.Code, guestPrevRR.Body.String())
+	}
+	for _, want := range []string{
+		`"billing_mode":"free_public_cache"`,
+		`"free_reason":"public_rank_cache"`,
+		`"effective_date":"2026-12-24"`,
+		`"date_fallback_note":"已展示 2026-12-24 缓存预览"`,
+	} {
+		if !strings.Contains(guestPrevRR.Body.String(), want) {
+			t.Fatalf("guest rank-preview missing %s in %s", want, guestPrevRR.Body.String())
+		}
+	}
+
+	// 2. Balance requires login when logged out.
+	unauthBalRR := doReq(t, h, s.Token, "GET", "/api/viral/cloud/balance", nil)
+	if unauthBalRR.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated balance, got %d %s", unauthBalRR.Code, unauthBalRR.Body.String())
+	}
+
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_915_passthrough")
+
+	// 3. Balance passes through trial_remaining & trial_total faithfully.
+	balRR := doReq(t, h, s.Token, "GET", "/api/viral/cloud/balance", nil)
+	if balRR.Code != http.StatusOK {
+		t.Fatalf("balance failed: %d %s", balRR.Code, balRR.Body.String())
+	}
+	for _, want := range []string{`"balance_cents":120`, `"trial_remaining":4`, `"trial_total":5`} {
+		if !strings.Contains(balRR.Body.String(), want) {
+			t.Fatalf("balance missing %s in %s", want, balRR.Body.String())
+		}
+	}
+
+	// 4. Balance 404 and pre-deploy 403 token_scope_denied gracefully fall back to /api/economy.
+	for _, mode := range []string{"fallback_404", "fallback_403_scope"} {
+		balanceMode = mode
+		balFallbackRR := doReq(t, h, s.Token, "GET", "/api/viral/cloud/balance", nil)
+		if balFallbackRR.Code != http.StatusOK {
+			t.Fatalf("balance %s fallback failed: %d %s", mode, balFallbackRR.Code, balFallbackRR.Body.String())
+		}
+		for _, want := range []string{`"balance_cents":350`, `"trial_remaining":3`, `"trial_total":5`} {
+			if !strings.Contains(balFallbackRR.Body.String(), want) {
+				t.Fatalf("balance %s fallback missing %s in %s", mode, want, balFallbackRR.Body.String())
+			}
+		}
+	}
+
+	// 5. Quote passes through all 6 additive fields.
+	qRR := doReq(t, h, s.Token, "POST", "/api/viral/cloud/quote", map[string]any{
+		"action": "rank.wechat_10w",
+		"params": map[string]any{"category": "总排名", "date": "2026-12-25"},
+	})
+	if qRR.Code != http.StatusOK {
+		t.Fatalf("quote failed: %d %s", qRR.Code, qRR.Body.String())
+	}
+	for _, want := range []string{
+		`"trial_remaining":5`,
+		`"trial_total":5`,
+		`"billing_mode":"free_public_cache"`,
+		`"free_reason":"public_rank_cache"`,
+		`"effective_date":"2026-12-24"`,
+		`"date_fallback_note":"今日榜单尚未发布，已切换至 2026-12-24 最新榜单"`,
+	} {
+		if !strings.Contains(qRR.Body.String(), want) {
+			t.Fatalf("quote missing %s in %s", want, qRR.Body.String())
+		}
+	}
+
+	// 6. Query passes through all 6 additive fields.
+	qryRR := doReq(t, h, s.Token, "POST", "/api/viral/cloud/query", map[string]any{
+		"action": "rank.wechat_10w",
+		"params": map[string]any{"category": "总排名", "date": "2026-12-25"},
+	})
+	if qryRR.Code != http.StatusOK {
+		t.Fatalf("query failed: %d %s", qryRR.Code, qryRR.Body.String())
+	}
+	for _, want := range []string{
+		`"trial_remaining":4`,
+		`"trial_total":5`,
+		`"billing_mode":"free_trial"`,
+		`"free_reason":"starter_trial"`,
+		`"effective_date":"2026-12-24"`,
+		`"date_fallback_note":"已自动回退到 2026-12-24 最新数据"`,
+	} {
+		if !strings.Contains(qryRR.Body.String(), want) {
+			t.Fatalf("query missing %s in %s", want, qryRR.Body.String())
+		}
+	}
+
+	// 7. Typed cloudQueryResp in post-detail preserves additive fields too.
+	saved, err := s.saveViralItem(viral.Item{
+		ID:        "v_post_detail_915",
+		Platform:  viral.PlatformWechatChannels,
+		Title:     "视频号详情透传测试",
+		SourceURL: "https://weixin.qq.com/sph/Test915Pass",
+	})
+	if err != nil {
+		t.Fatalf("saveViralItem: %v", err)
+	}
+	pdRR := doReq(t, h, s.Token, "POST", "/api/viral/cloud/post-detail", map[string]any{"itemId": saved.ID})
+	if pdRR.Code != http.StatusOK {
+		t.Fatalf("post-detail failed: %d %s", pdRR.Code, pdRR.Body.String())
+	}
+	for _, want := range []string{
+		`"trial_remaining":4`,
+		`"trial_total":5`,
+		`"billing_mode":"free_trial"`,
+		`"free_reason":"starter_trial"`,
+		`"effective_date":"2026-12-24"`,
+		`"date_fallback_note":"已自动回退到 2026-12-24 最新数据"`,
+	} {
+		if !strings.Contains(pdRR.Body.String(), want) {
+			t.Fatalf("post-detail missing %s in %s", want, pdRR.Body.String())
+		}
+	}
+}
+
+func TestViralCloudInsufficientCashNormalizationHTTP400And402(t *testing.T) {
+	nextStatus := http.StatusPaymentRequired
+	nextBody := `{}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/v1/viral-data/query" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(nextStatus)
+		_, _ = w.Write([]byte(nextBody))
+	}))
+	defer upstream.Close()
+
+	s, cancel := setupTestServer(t, upstream.URL)
+	defer cancel()
+	h := s.Handler()
+
+	origToken, origErr := secrets.Get(secrets.SiteToken)
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_915_cash")
+	t.Cleanup(func() {
+		if origErr == nil && origToken != "" {
+			_ = secrets.Set(secrets.SiteToken, origToken)
+		} else {
+			_ = secrets.Delete(secrets.SiteToken)
+		}
+	})
+
+	cases := []struct {
+		name           string
+		status         int
+		body           string
+		wantBal        int64
+		wantReq        int64
+		wantPrice      int64
+		checkReq       bool
+		checkPrice     bool
+		checkTrialZero bool
+	}{
+		{
+			name:     "http_400_fastapi_detail_with_dirty_copy",
+			status:   http.StatusBadRequest,
+			body:     `{"detail":{"code":"insufficient_cash","message":"红狐数据余额不足，请开通畅看包后再查","balance_cents":0,"required_cents":4}}`,
+			wantBal:  0,
+			wantReq:  4,
+			checkReq: true,
+		},
+		{
+			name:           "http_402_with_price_and_trial_fields",
+			status:         http.StatusPaymentRequired,
+			body:           `{"ok":false,"code":"insufficient_cash","error":"insufficient_cash","balance_cents":2,"required_cents":6,"price_cents":6,"trial_remaining":0,"trial_total":5}`,
+			wantBal:        2,
+			wantReq:        6,
+			wantPrice:      6,
+			checkReq:       true,
+			checkPrice:     true,
+			checkTrialZero: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			nextStatus = tc.status
+			nextBody = tc.body
+			rr := doReq(t, h, s.Token, "POST", "/api/viral/cloud/query", map[string]any{
+				"action": "rank.wechat_10w",
+				"params": map[string]any{"category": "总排名"},
+			})
+			if rr.Code != tc.status {
+				t.Fatalf("status=%d, want %d; body=%s", rr.Code, tc.status, rr.Body.String())
+			}
+			var resp map[string]any
+			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("unmarshal: %v body=%s", err, rr.Body.String())
+			}
+			if resp["code"] != "insufficient_cash" {
+				t.Fatalf("code=%v, want insufficient_cash; body=%s", resp["code"], rr.Body.String())
+			}
+			if int64(resp["balance_cents"].(float64)) != tc.wantBal {
+				t.Fatalf("balance_cents=%v, want %d", resp["balance_cents"], tc.wantBal)
+			}
+			if tc.checkReq && int64(resp["required_cents"].(float64)) != tc.wantReq {
+				t.Fatalf("required_cents=%v, want %d", resp["required_cents"], tc.wantReq)
+			}
+			if tc.checkPrice && int64(resp["price_cents"].(float64)) != tc.wantPrice {
+				t.Fatalf("price_cents=%v, want %d", resp["price_cents"], tc.wantPrice)
+			}
+			if tc.checkTrialZero {
+				if int64(resp["trial_remaining"].(float64)) != 0 || int64(resp["trial_total"].(float64)) != 5 {
+					t.Fatalf("unexpected trial fields: %v", resp)
+				}
+			}
+			errMsg, _ := resp["error"].(string)
+			if strings.TrimSpace(errMsg) == "" || strings.Contains(errMsg, "红狐") || strings.Contains(errMsg, "畅看包") || strings.Contains(errMsg, "畅查卡") {
+				t.Fatalf("error message not friendly/clean: %q", errMsg)
+			}
+		})
+	}
+}
+
+func TestViralCloudRankCacheUsesEffectiveDateWithoutPollutingRequestedDate(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/viral-data/query" {
+			// Simulate upstream returning fallback effective_date=2026-12-24 when 2026-12-25 was requested
+			// (even if canonicalParams still carries the requested date or omits date).
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":                 true,
+				"snapshotId":         "snap-fallback-24",
+				"effective_date":     "2026-12-24",
+				"date_fallback_note": "2026-12-25 榜单尚未发布，已回退至 2026-12-24",
+				"canonicalParams":    map[string]any{"category": "总排名", "date": "2026-12-25"},
+				"items":              []map[string]any{{"rank": 1, "title": "12月24日真实榜单爆文"}},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer upstream.Close()
+
+	s, cancel := setupTestServer(t, upstream.URL)
+	defer cancel()
+	h := s.Handler()
+
+	origToken, origErr := secrets.Get(secrets.SiteToken)
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_915_effdate")
+	t.Cleanup(func() {
+		if origErr == nil && origToken != "" {
+			_ = secrets.Set(secrets.SiteToken, origToken)
+		} else {
+			_ = secrets.Delete(secrets.SiteToken)
+		}
+	})
+
+	qRR := doReq(t, h, s.Token, "POST", "/api/viral/cloud/query", map[string]any{
+		"action": "rank.wechat_10w",
+		"params": map[string]any{"category": "总排名", "date": "2026-12-25"},
+	})
+	if qRR.Code != http.StatusOK {
+		t.Fatalf("query failed: %d %s", qRR.Code, qRR.Body.String())
+	}
+
+	// Requested unpublished date (2026-12-25) MUST remain a cache miss!
+	miss25 := doReq(t, h, s.Token, "GET", "/api/viral/cloud/rank-cache?action=rank.wechat_10w&scope=%E6%80%BB%E6%8E%92%E5%90%8D&date=2026-12-25", nil)
+	if miss25.Code != http.StatusOK || !strings.Contains(miss25.Body.String(), `"hit":false`) {
+		t.Fatalf("requested unpublished date 2026-12-25 must NOT be polluted in cache: %d %s", miss25.Code, miss25.Body.String())
+	}
+
+	// Resolved effective_date (2026-12-24) MUST hit local cache with the real data!
+	hit24 := doReq(t, h, s.Token, "GET", "/api/viral/cloud/rank-cache?action=rank.wechat_10w&scope=%E6%80%BB%E6%8E%92%E5%90%8D&date=2026-12-24", nil)
+	if hit24.Code != http.StatusOK || !strings.Contains(hit24.Body.String(), `"hit":true`) || !strings.Contains(hit24.Body.String(), "12月24日真实榜单爆文") {
+		t.Fatalf("expected effective_date 2026-12-24 cache hit, got %d %s", hit24.Code, hit24.Body.String())
+	}
+}
+
+func TestViralCloudErrorCopyHygiene(t *testing.T) {
+	s, cancel := setupTestServer(t, "http://127.0.0.1:1")
+	defer cancel()
+
+	// 1. Daily budget exceeded message must not reference removed topbar budget pill or forbidden terms.
+	r := s.viralRadar()
+	cfg := r.GetSettings()
+	cfg.DailyCloudBudgetCents = 100
+	_, _ = r.SaveSettings(cfg)
+	s.addTodayCloudSpendCents(95)
+
+	budgetErr := s.checkDailyCloudBudget(10)
+	if budgetErr == nil {
+		t.Fatalf("expected daily budget error")
+	}
+	msg := budgetErr.Error()
+	for _, forbidden := range []string{"顶栏预算胶囊", "红狐", "畅看包", "畅查卡", "超额", "绝不偷扣", "绝不加价", "宣纸", "暖纸", "墨色", "朱红", "朱砂", "印鉴"} {
+		if strings.Contains(msg, forbidden) {
+			t.Fatalf("daily budget error contains stale/forbidden term %q: %q", forbidden, msg)
+		}
+	}
+
+	// 2. wrapSiteErr sanitizes supplier/retired/aesthetic terms from upstream errors.
+	dirty := wrapSiteErr(&site.APIError{
+		Status:  http.StatusBadGateway,
+		Code:    "upstream_error",
+		Message: "红狐数据返回超额原价，畅看包与畅查卡不可用，绝不偷扣，绝不加价，暖纸朱红",
+	})
+	cleanMsg := dirty.Error()
+	for _, forbidden := range []string{"红狐", "畅看包", "畅查卡", "超额", "绝不偷扣", "绝不加价", "暖纸", "朱红"} {
+		if strings.Contains(cleanMsg, forbidden) {
+			t.Fatalf("wrapSiteErr leaked forbidden term %q: %q", forbidden, cleanMsg)
+		}
+	}
+
+	// 3. Idle cloud account stage label should stay calm without defensive fee copy.
+	acc, _, err := r.AddCloudAccount(viral.CloudAccountInput{
+		Platform: "wechat_article",
+		Name:     "文案检查测试号",
+		Account:  "copy_check_acc",
+	})
+	if err != nil {
+		t.Fatalf("AddCloudAccount: %v", err)
+	}
+	for _, listed := range r.ListAccounts() {
+		if listed.ID == acc.ID && strings.Contains(listed.StageLabel, "不自动扣费") {
+			t.Fatalf("cloud account StageLabel contains defensive fee copy: %q", listed.StageLabel)
+		}
 	}
 }

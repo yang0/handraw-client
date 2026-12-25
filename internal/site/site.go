@@ -287,13 +287,17 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any, aut
 			Code      string `json:"code"`
 			ErrorCode string `json:"errorCode"`
 			Message   string `json:"message"`
-			Detail    string `json:"detail"`
+			Detail    any    `json:"detail"`
 		}
 		if json.Unmarshal(data, &e) == nil {
 			ae.Code = firstNonEmpty(e.Code, e.ErrorCode)
 			switch v := e.Error.(type) {
 			case string:
-				ae.Message = v
+				if ae.Code == "" && isDeterministicRejectionCode(v) {
+					ae.Code = strings.TrimSpace(v)
+				} else {
+					ae.Message = v
+				}
 			case map[string]any:
 				if m, ok := v["message"].(string); ok {
 					ae.Message = m
@@ -302,8 +306,30 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any, aut
 					ae.Code = cd
 				}
 			}
+			var detailStr string
+			switch dv := e.Detail.(type) {
+			case string:
+				detailStr = dv
+			case map[string]any:
+				if cd, ok := dv["code"].(string); ok && ae.Code == "" {
+					ae.Code = cd
+				}
+				if cd, ok := dv["errorCode"].(string); ok && ae.Code == "" {
+					ae.Code = cd
+				}
+				if errStr, ok := dv["error"].(string); ok {
+					if ae.Code == "" && isDeterministicRejectionCode(errStr) {
+						ae.Code = strings.TrimSpace(errStr)
+					} else if detailStr == "" {
+						detailStr = errStr
+					}
+				}
+				if m, ok := dv["message"].(string); ok && m != "" {
+					detailStr = m
+				}
+			}
 			if ae.Message == "" {
-				ae.Message = firstNonEmpty(e.Message, e.Detail)
+				ae.Message = firstNonEmpty(e.Message, detailStr)
 			}
 		}
 		ae.Raw = append([]byte(nil), data...)

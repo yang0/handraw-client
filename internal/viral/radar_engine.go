@@ -180,7 +180,7 @@ func (s *RadarService) enrichAccountSyncState(a *RadarAccount, workerOnline bool
 		if a.Engine == RadarEngineCloud {
 			a.Stage = "idle"
 			a.Progress = 0
-			a.StageLabel = "☁ 云端按需同步（手动触发，不自动扣费）"
+			a.StageLabel = "☁ 云端按需同步"
 		}
 	case RadarStatusQueued:
 		a.Stage = "queued"

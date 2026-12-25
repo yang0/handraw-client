@@ -141,4 +141,47 @@ func TestCloudflare524ErrorTranslation(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("Structured FastAPI detail object and error code string parse cleanly (#915)", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			status int
+			body   string
+		}{
+			{
+				name:   "fastapi_detail_object_400",
+				status: http.StatusBadRequest,
+				body:   `{"detail":{"code":"insufficient_cash","message":"余额不足","balance_cents":0,"required_cents":4}}`,
+			},
+			{
+				name:   "error_code_string_402",
+				status: http.StatusPaymentRequired,
+				body:   `{"ok":false,"error":"insufficient_cash","message":"余额不足","balance_cents":1,"price_cents":6}`,
+			},
+		}
+		for _, tc := range cases {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			c := NewWithBase(srv.URL, "0.6.60")
+			err := c.do(context.Background(), "POST", "/api/v1/viral-data/query", map[string]any{"action": "rank.wechat_10w"}, nil, false)
+			srv.Close()
+
+			var ae *APIError
+			if !errors.As(err, &ae) {
+				t.Fatalf("%s: expected *APIError, got %v", tc.name, err)
+			}
+			if ae.Status != tc.status || ae.Code != "insufficient_cash" {
+				t.Fatalf("%s: got status=%d code=%q, want %d insufficient_cash", tc.name, ae.Status, ae.Code, tc.status)
+			}
+			if ae.Message != "余额不足" {
+				t.Fatalf("%s: Message=%q, want 余额不足", tc.name, ae.Message)
+			}
+			if len(ae.Raw) == 0 {
+				t.Fatalf("%s: expected Raw payload preserved", tc.name)
+			}
+		}
+	})
 }

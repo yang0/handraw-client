@@ -4,7 +4,7 @@ import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { openClipperSetupModal } from "./inspirations.js";
 import { BALANCE_UPDATED_EVENT, openWallet } from "../economy.js";
-import { createCloudArchiveController, createHotRanksController, createTopicSearchController, createViralMoreMenu, openCloudBillingHistoryModal, openCloudSyncConfirmModal, renderCloudAccountSearchPane, resolveExternalPostLink, triggerCloudPostDetailWithConfirm } from "./viral_cloud.js";
+import { createCloudArchiveController, createHotRanksController, createTopicSearchController, createViralMoreMenu, createViralStatusCapsule, isInsufficientCashError, isWithinDailyCloudBudget, openCloudBillingHistoryModal, openCloudSyncConfirmModal, openInsufficientCashModal, refreshViralCloudStatus, renderCloudAccountSearchPane, resolveExternalPostLink, triggerCloudPostDetailWithConfirm } from "./viral_cloud.js";
 import { createTopicEditorController } from "./topic-editor.js";
 import { createViralAccountsController } from "./viral-accounts.js";
 import { openBookmarkSyncModal, openVaultAIOrganizeModal, openVaultSynthesizeModal, renderVaultResurfaceStrip } from "./viral-vault-alchemy.js";
@@ -50,10 +50,10 @@ const VAULT_PLATFORM_FILTERS = [
 const CLOUD_RADAR_PLATFORM_IDS = new Set(["wechat_article", "wechat_channels"]);
 
 const GUARD_PLATFORM_META = [
-  { id: "xiaohongshu", label: "小红书", risk: "high", openUrl: "https://www.xiaohongshu.com/explore", hint: "免费本地/扩展账号可按需开启静默巡检，建议保持低频与随机长冷却；云端付费账号始终仅手动触发、绝不自动扣费" },
+  { id: "xiaohongshu", label: "小红书", risk: "high", openUrl: "https://www.xiaohongshu.com/explore", hint: "本地/扩展账号可按需开启静默巡检，建议保持低频与随机长冷却；云端账号仅手动触发同步" },
   { id: "douyin", label: "抖音", risk: "medium", openUrl: "https://www.douyin.com/", hint: "通过 Chrome 扩展静默巡检，建议保留夜间静默模拟真人作息" },
-  { id: "wechat_article", label: "公众号", risk: "medium", openUrl: "https://mp.weixin.qq.com/", hint: "本地直连/扩展账号可独立开关静默定时巡检；云端付费账号仅按需手动同步、绝不后台自动扣费" },
-  { id: "wechat_channels", label: "视频号", risk: "low", openUrl: "https://channels.weixin.qq.com/", hint: "本地直连账号可独立开关静默定时巡检；云端付费账号仅按需手动同步、绝不后台自动扣费" },
+  { id: "wechat_article", label: "公众号", risk: "medium", openUrl: "https://mp.weixin.qq.com/", hint: "本地直连/扩展账号可独立开关静默定时巡检；云端账号仅按需手动同步" },
+  { id: "wechat_channels", label: "视频号", risk: "low", openUrl: "https://channels.weixin.qq.com/", hint: "本地直连账号可独立开关静默定时巡检；云端账号仅按需手动同步" },
   { id: "x_article", label: "X", risk: "medium", openUrl: "https://x.com/home", hint: "自动获取全文与配图，访问过频时会自动暂停休息" },
   { id: "bilibili", label: "B站", risk: "low", openUrl: "https://www.bilibili.com/", hint: "直接获取公开内容，稳定不易受限，可保持较高更新频率" },
   { id: "youtube", label: "YouTube", risk: "low", openUrl: "https://www.youtube.com/", hint: "官方订阅通道，极低风险" },
@@ -590,7 +590,6 @@ export async function renderViral(root, ctx) {
     radarIgnoredTotal: 0,
     radarLoadSeq: 0,
     briefingCollapsed: (() => { try { return localStorage.getItem("handraw:viral:briefingCollapsed") !== "0"; } catch { return true; } })(),
-    cloudBudget: { todaySpendCents: 0, dailyBudgetCents: 500, loaded: false },
     pendingEditorSeedPrompt: "",
     pendingEditorAutoDecide: false,
     // Vault state
@@ -875,6 +874,13 @@ export async function renderViral(root, ctx) {
       archiveCtrl.openSnapshot(bodyEl, { cacheKey, requestId });
     },
   });
+  const statusCapsule = createViralStatusCapsule({
+    openWallet: cloudCardCallbacks.openWallet,
+    openBillingHistory: openBillingWithArchive,
+    onAutoUnlockChange: () => {
+      if (state.tab === "ranks") hotRanksCtrl.onBalanceRefresh({ force: false });
+    },
+  });
   void archiveCtrl.preloadCount();
 
   // #607: Refresh hot-rank & topic-search quotes when balance updates or when
@@ -884,8 +890,10 @@ export async function renderViral(root, ctx) {
     if (!root.isConnected) {
       window.removeEventListener(BALANCE_UPDATED_EVENT, onViralBalanceUpdated);
       window.removeEventListener("focus", onViralWindowFocus);
+      statusCapsule.destroy();
       return;
     }
+    void refreshViralCloudStatus({ force: true });
     hotRanksCtrl.onBalanceRefresh({ force: true });
     topicSearchCtrl.onBalanceRefresh({ force: true });
     archiveCtrl.onBalanceRefresh();
@@ -894,11 +902,13 @@ export async function renderViral(root, ctx) {
     if (!root.isConnected) {
       window.removeEventListener(BALANCE_UPDATED_EVENT, onViralBalanceUpdated);
       window.removeEventListener("focus", onViralWindowFocus);
+      statusCapsule.destroy();
       return;
     }
     const now = Date.now();
     if (now - lastViralFocusQuoteAt < 1500) return;
     lastViralFocusQuoteAt = now;
+    void refreshViralCloudStatus({ force: false });
     hotRanksCtrl.onBalanceRefresh({ force: false });
     topicSearchCtrl.onBalanceRefresh({ force: false });
     archiveCtrl.onBalanceRefresh();
@@ -2291,91 +2301,6 @@ export async function renderViral(root, ctx) {
     }
   }
 
-  async function loadCloudBudget() {
-    const res = await api("GET", "/api/viral/cloud/budget").catch(() => null);
-    if (!res) return;
-    state.cloudBudget = {
-      todaySpendCents: Number(res.todaySpendCents || 0),
-      dailyBudgetCents: Number(res.dailyBudgetCents ?? 500),
-      loaded: true,
-    };
-    updateHeader();
-  }
-
-  function formatYuan(cents) {
-    return `¥${(Math.max(0, Number(cents || 0)) / 100).toFixed(2)}`;
-  }
-
-  function openCloudBudgetModal() {
-    const curYuan = state.cloudBudget.dailyBudgetCents > 0
-      ? (state.cloudBudget.dailyBudgetCents / 100).toFixed(2).replace(/\.00$/, "")
-      : "0";
-    const inp = el("input", {
-      type: "number",
-      class: "input",
-      min: "0",
-      step: "0.5",
-      value: curYuan,
-      style: { width: "160px" },
-      "aria-label": "每日云端巡检预算上限（元）",
-    });
-    const quickRow = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-      ...[
-        { label: "¥2 / 天", val: "2" },
-        { label: "¥5 / 天（推荐）", val: "5" },
-        { label: "¥10 / 天", val: "10" },
-        { label: "不限额", val: "0" },
-      ].map((preset) =>
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          onClick: () => { inp.value = preset.val; },
-        }, preset.label)
-      )
-    );
-    const body = el("div", { class: "col", style: { gap: "12px" } },
-      el("div", { class: "vr-budget-modal-stat" },
-        el("span", { class: "muted", style: { fontSize: "12px" } }, "今日已支出"),
-        el("strong", { style: { fontSize: "20px", fontVariantNumeric: "tabular-nums" } }, formatYuan(state.cloudBudget.todaySpendCents)),
-        el("span", { class: "muted", style: { fontSize: "12px" } },
-          state.cloudBudget.dailyBudgetCents > 0
-            ? `当前上限 ${formatYuan(state.cloudBudget.dailyBudgetCents)} / 天`
-            : "当前不限额"
-        )
-      ),
-      el("div", { class: "col", style: { gap: "6px" } },
-        el("label", { style: { fontSize: "13px", fontWeight: "600" } }, "每日云端巡检预算上限（元，0 表示不限额）"),
-        el("div", { class: "row", style: { gap: "8px", alignItems: "center" } }, inp, el("span", { class: "muted", style: { fontSize: "12px" } }, "仅约束付费云端查询，不影响免费通道与本地 180 天缓存。"))
-      ),
-      quickRow
-    );
-    const saveBtn = el("button", {
-      type: "button",
-      class: "btn btn-primary",
-      onClick: async () => {
-        const yuan = Number(inp.value);
-        if (!Number.isFinite(yuan) || yuan < 0) return toast("请输入大于等于 0 的金额");
-        const cents = Math.round(yuan * 100);
-        saveBtn.disabled = true;
-        try {
-          const res = await api("PUT", "/api/viral/cloud/budget", { dailyBudgetCents: cents });
-          state.cloudBudget = {
-            todaySpendCents: Number(res.todaySpendCents ?? state.cloudBudget.todaySpendCents),
-            dailyBudgetCents: Number(res.dailyBudgetCents ?? cents),
-            loaded: true,
-          };
-          updateHeader();
-          closeModal();
-          inkFeedback(cents > 0 ? `预算已设为 ${formatYuan(cents)}/天` : "已设为不限额", { tone: "seal" });
-        } catch (err) {
-          toast(err?.message || "保存预算失败");
-          saveBtn.disabled = false;
-        }
-      },
-    }, "保存上限");
-    showModal("💰 每日云端预算护栏", body, [el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"), saveBtn]);
-  }
-
   async function toggleRadarPostIgnore(post, ignored, cardEl) {
     try {
       await api("POST", "/api/viral/radar/posts/ignore", { postId: post.id, ignored: Boolean(ignored) });
@@ -2610,7 +2535,7 @@ export async function renderViral(root, ctx) {
             <path class="vr-sketch-play" d="M86 55 C86 54 88 53 89 54 L103 61.5 C104.5 62.4 104.5 63.8 103 64.6 L89 72 C87.8 72.7 86 72 86 70.5 Z" fill="color-mix(in srgb, var(--accent) 16%, transparent)" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         `;
-        const titleEl = el("div", { class: "vr-sketch-title" }, isPaidCloud ? "手绘胶片解析中…" : "正在缓存本地视频（免费）…");
+        const titleEl = el("div", { class: "vr-sketch-title" }, isPaidCloud ? "正在解析无水印视频…" : "正在缓存本地视频…");
         const labelEl = el("div", { class: "vr-sketch-label" }, pState.label || "");
         const barFill = el("div", { class: "vr-sketch-bar-fill", style: { width: "18%" } },
           el("span", { class: "vr-sketch-nib", "aria-hidden": "true" })
@@ -2618,7 +2543,7 @@ export async function renderViral(root, ctx) {
         const barTrack = el("div", { class: "vr-sketch-bar-track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "18" }, barFill);
         const stepDefs = Array.isArray(pState.steps) && pState.steps.length
           ? pState.steps
-          : (isPaidCloud ? ["核对报价", "无水印解析", "落盘本机"] : ["解析视频流", "计算播放签名", "下载落盘本机"]);
+          : (isPaidCloud ? ["准备通道", "无水印解析", "落盘本机"] : ["解析视频流", "计算播放签名", "下载落盘本机"]);
         const stepsEl = el("div", { class: "vr-sketch-steps" },
           ...stepDefs.map((lbl, idx) =>
             el("span", { class: "vr-sketch-step", "data-step-idx": String(idx) }, `${idx + 1}. ${lbl}`)
@@ -2648,7 +2573,7 @@ export async function renderViral(root, ctx) {
       } else {
         titleEl.textContent = pState.stage === "done"
           ? "✨ 本地视频已就绪"
-          : "正在缓存本地视频（免费）…";
+          : "正在缓存本地视频…";
       }
       labelEl.textContent = pState.label || "";
       barFill.style.width = `${pct}%`;
@@ -2710,7 +2635,7 @@ export async function renderViral(root, ctx) {
               ? `点击播放${embedInfo.label}${durationSec > 0 ? ` · ${fmtDuration(durationSec)}` : ""}${(embedInfo.provider === "youtube" || embedInfo.provider === "bilibili") && videoSrc ? " · 已缓存本地视频（可截帧复刻）" : ""}`
               : (onRequestVideoFetch
                 ? (platform === "wechat_channels"
-                    ? "已收录基础信息 · 点击下方按钮免费下载本地 MP4（支持离线播放与截帧，限流时可切云端兜底）"
+                    ? "已收录基础信息 · 点击下方按钮下载本地 MP4（支持离线播放与截帧）"
                     : (platform === "x_article"
                         ? "暂未缓存本地视频 · 点击下方按钮直接解析并下载 X 原视频 MP4（离线播放/截帧）"
                         : "暂未缓存视频流 · 点击尝试深抓直链"))
@@ -2722,7 +2647,7 @@ export async function renderViral(root, ctx) {
                 (embedInfo?.provider === "youtube" || embedInfo?.provider === "bilibili")
                   ? "⬇ 缓存本地视频（离线播放/截帧）"
                   : (platform === "wechat_channels"
-                      ? "⬇ 免费下载本地视频（离线播放/截帧）"
+                      ? "⬇ 下载本地视频（离线播放/截帧）"
                       : (platform === "x_article" ? "⬇ 下载 X 原视频（离线播放/截帧）" : "获取视频直链")))
             : null,
           sourceUrl
@@ -3280,7 +3205,7 @@ export async function renderViral(root, ctx) {
         el("div", { class: "vr-sub-segs", role: "tablist", "aria-label": "我的爆款资产来源" },
           ...[
             ["vault", "🔥 本地收藏", state.vaultTotal],
-            ["archive", "🗂 已购数据档案", state.archiveCount || 0],
+            ["archive", "🗂 历史数据档案", state.archiveCount || 0],
           ].map(([id, lbl, cnt]) => {
             const isAct = state.tab === id;
             return el("button", {
@@ -3304,14 +3229,11 @@ export async function renderViral(root, ctx) {
 
     clear(headActions);
     if (state.tab === "radar") {
-      const spent = Number(state.cloudBudget.todaySpendCents || 0);
-      const cap = Number(state.cloudBudget.dailyBudgetCents || 0);
-      const pct = cap > 0 ? spent / cap : 0;
       const hasExtAcc = state.accounts.some((a) => a.engine === "extension");
-      const needWarn = (cap > 0 && pct >= 0.8) || (!state.stats.workerOnline && hasExtAcc);
+      const needWarn = !state.stats.workerOnline && hasExtAcc;
       const radarMore = createViralMoreMenu({
         label: "⋯ 更多",
-        title: "雷达工具、预算与设置",
+        title: "雷达工具与设置",
         warnDot: needWarn,
         items: [
           {
@@ -3339,16 +3261,6 @@ export async function renderViral(root, ctx) {
             sub: `近 ${state.settings.retentionDays} 天自动保留 · 缓存 ${fmtBytes(state.stats.cacheBytes)}`,
             onClick: () => openRadarSettingsModal(),
           },
-          {
-            label: "💰 云端日预算护栏",
-            badge: cap > 0 ? `${formatYuan(spent)} / ${formatYuan(cap)}` : `${formatYuan(spent)} · 不限额`,
-            badgeWarn: cap > 0 && pct >= 0.8,
-            onClick: () => openCloudBudgetModal(),
-          },
-          {
-            label: "🧾 云端计费明细",
-            onClick: () => openBillingWithArchive(),
-          },
           { divider: true },
           {
             label: "🧩 Chrome 灵感捕手配置",
@@ -3362,7 +3274,7 @@ export async function renderViral(root, ctx) {
         el("button", {
           type: "button",
           class: "btn btn-sm",
-          title: "按当前平台立即触发一次巡检（云端账号会先展示费用确认）",
+          title: "按当前平台立即触发一次巡检",
           onClick: () => triggerRadarSync("", state.radarPlatform),
         }, "↻ 立即巡检"),
         el("button", {
@@ -3380,11 +3292,10 @@ export async function renderViral(root, ctx) {
       headActions.append(
         createViralMoreMenu({
           label: "⋯ 更多",
-          title: "计费明细、已购档案与报价刷新",
+          title: "历史档案与刷新",
           items: [
-            { label: "↻ 刷新当前报价与缓存", onClick: () => topicSearchCtrl.refresh(bodyEl) },
-            { label: "🗂 查看全部已购数据档案", onClick: () => { state.tab = "archive"; updateHeader(); renderBody(); } },
-            { label: "🧾 云端计费明细", onClick: () => openBillingWithArchive() },
+            { label: "↻ 刷新当前缓存状态", onClick: () => topicSearchCtrl.refresh(bodyEl) },
+            { label: "🗂 查看全部历史数据档案", onClick: () => { state.tab = "archive"; updateHeader(); renderBody(); } },
           ],
         })
       );
@@ -3392,11 +3303,10 @@ export async function renderViral(root, ctx) {
       headActions.append(
         createViralMoreMenu({
           label: "⋯ 更多",
-          title: "计费明细、已购档案与榜单目录刷新",
+          title: "历史档案与榜单目录刷新",
           items: [
             { label: "↻ 刷新榜单目录", onClick: () => hotRanksCtrl.refresh(bodyEl) },
-            { label: "🗂 查看全部已购数据档案", onClick: () => { state.tab = "archive"; updateHeader(); renderBody(); } },
-            { label: "🧾 云端计费明细", onClick: () => openBillingWithArchive() },
+            { label: "🗂 查看全部历史数据档案", onClick: () => { state.tab = "archive"; updateHeader(); renderBody(); } },
           ],
         })
       );
@@ -3420,14 +3330,7 @@ export async function renderViral(root, ctx) {
           class: "btn btn-sm",
           title: "同步当前账号近 180 天云端归档记录",
           onClick: () => archiveCtrl.refresh(bodyEl, { syncCloud: true }),
-        }, "☁ 同步云端"),
-        createViralMoreMenu({
-          label: "⋯",
-          title: "更多归档工具",
-          items: [
-            { label: "🧾 查看计费明细", onClick: () => openBillingWithArchive() },
-          ],
-        })
+        }, "☁ 同步云端")
       );
     } else if (state.tab === "editor") {
       headActions.append(
@@ -3510,6 +3413,8 @@ export async function renderViral(root, ctx) {
         sizeSwitcher.el
       );
     }
+    // Single calm top-right status capsule across all #viral sub-views (#915)
+    headActions.append(statusCapsule.el);
   }
 
   async function triggerRadarSync(accountId = "", platform = "all") {
@@ -3565,7 +3470,7 @@ export async function renderViral(root, ctx) {
         await openCloudSyncConfirmModal(cloudMatches, {
           openWallet: cloudCardCallbacks.openWallet,
           onSynced: async () => {
-            await Promise.all([loadRadarOverview(), loadCloudBudget()]);
+            await Promise.all([loadRadarOverview(), refreshViralCloudStatus({ force: true })]);
             if (state.tab === "radar") {
               await resetAndLoadRadarPosts();
             }
@@ -3904,10 +3809,10 @@ export async function renderViral(root, ctx) {
                 type: "button",
                 class: "btn btn-sm",
                 title: selAcc.engine === "cloud"
-                  ? "先核对 24h 缓存报价再按需云端同步（绝不自动扣费）"
+                  ? "按需同步该云端账号的最新内容"
                   : "日常雷达增量更新（仅抓取最新未收录作品）",
                 onClick: () => triggerRadarSync(selAcc.id, selAcc.platform),
-              }, selAcc.engine === "cloud" ? "☁ 云端同步（先看报价）" : "增量巡检"),
+              }, selAcc.engine === "cloud" ? "☁ 云端同步" : "增量巡检"),
               el("button", {
                 type: "button",
                 class: "btn btn-sm",
@@ -4380,7 +4285,7 @@ export async function renderViral(root, ctx) {
           ? el("span", {
               class: "vr-full-pill",
               "data-full-badge-post": post.id,
-              title: `已通过内置免费抓取落盘正文（${fmtDateShort(post.fullFetchedAt)}）`,
+              title: `已抓取并保存正文（${fmtDateShort(post.fullFetchedAt)}）`,
             }, "✓")
           : null
       ),
@@ -4437,8 +4342,8 @@ export async function renderViral(root, ctx) {
         "data-deep-btn-post": post.id,
         disabled: Boolean(liveDeep),
         title: hasLocalWx
-          ? "本地已有抓取内容 · 点击免费重新抓取正文、封面、插图与视频"
-          : "本地暂无全文 · 点击免费深度抓取正文、封面、插图与视频",
+          ? "本地已有抓取内容 · 点击重新抓取正文、封面、插图与视频"
+          : "本地暂无全文 · 点击深度抓取正文、封面、插图与视频",
         onClick: async (e) => {
           e.stopPropagation();
           const b = e.currentTarget;
@@ -4914,8 +4819,8 @@ export async function renderViral(root, ctx) {
       const runRadarSphVideoParse = async () => {
         if (radarSphCaching) return;
         radarSphCaching = true;
-        const steps = ["免费解析视频", "下载原视频", "保存到电脑"];
-        radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 0, pct: 18, steps, label: "正在通过内置免费通道获取视频号原视频…" });
+        const steps = ["解析视频", "下载原视频", "保存到电脑"];
+        radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 0, pct: 18, steps, label: "正在获取视频号原视频…" });
         const timer = window.setTimeout(() => {
           if (radarSphCaching) {
             radarMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 1, pct: 56, steps, label: "正在下载视频号原视频到本机，完成后支持离线播放与手动截帧…" });
@@ -4938,7 +4843,7 @@ export async function renderViral(root, ctx) {
               if (post.savedViralId && x.id === post.savedViralId) x.videoPath = res.videoPath;
             }
             const mb = res.size > 0 ? `（${(res.size / (1024 * 1024)).toFixed(1)} MB）` : "";
-            toast(`✓ 已免费下载视频号原视频${mb}：支持离线播放与手动截帧`);
+            toast(`✓ 已下载视频号原视频${mb}：支持离线播放与手动截帧`);
             renderModalContent();
             return;
           }
@@ -4948,16 +4853,16 @@ export async function renderViral(root, ctx) {
           radarSphCaching = false;
           radarMediaStage?.setParsingState?.({ active: false });
           const useCloud = await confirmModal({
-            title: "免费解析通道暂不可用",
+            title: "直连通道暂不可用",
             tone: "warn",
-            message: `${err?.message || "免费通道当前繁忙或维护中"}。\n是否切换为「云端付费解析」下载原视频？`,
-            detail: "云端解析前会先向你展示 24h 缓存报价，确认后才会扣费。",
-            confirmText: "改用云端解析（先看报价）",
+            message: `${err?.message || "直连通道当前繁忙或维护中"}。\n是否改用云端解析下载原视频？`,
+            confirmText: "改用云端解析",
             cancelText: "稍后再试",
           });
           if (useCloud) {
             await triggerCloudPostDetailWithConfirm(post, {
               isVideoDownload: true,
+              openWallet: cloudCardCallbacks.openWallet,
               onStageChange: (st) => radarMediaStage?.setParsingState?.(st),
               onUpdated: () => renderModalContent(),
             });
@@ -5079,13 +4984,13 @@ export async function renderViral(root, ctx) {
         ? el("button", {
             type: "button",
             class: "btn btn-sm btn-primary",
-            title: "免费下载视频号无水印原视频到电脑（支持离线播放与手动截帧）；若免费通道繁忙可一键切换云端付费获取",
+            title: "下载视频号无水印原视频到电脑（支持离线播放与手动截帧）",
             onClick: async () => {
               cloudVideoBtn.disabled = true;
               await runRadarSphVideoParse();
               cloudVideoBtn.disabled = false;
             },
-          }, "⬇ 免费下载本地视频")
+          }, "⬇ 下载本地视频")
         : null;
       const radarXVideoBtn = (isRadarXVideoDownloadable && (post.contentType === "video" || /^https?:\/\//i.test(String(post.videoUrl || ""))))
         ? el("button", {
@@ -5106,9 +5011,9 @@ export async function renderViral(root, ctx) {
             class: "btn btn-sm" + (!hasLocalPost && !liveDeep ? " btn-primary" : ""),
             disabled: Boolean(liveDeep),
             title: isFreeWechatArticle
-              ? "免费直连抓取公众号原文、封面图与全部配图（复用客户端内置能力，不走收费接口），抓完自动收入「我的爆款库」"
+              ? "直连抓取公众号原文、封面图与全部配图，抓完自动收入「我的爆款库」"
               : (isFreeDirectChannels
-                  ? "免费直连视频号公开分享接口刷新完整文案与互动数据（不走收费接口）"
+                  ? "直连刷新视频号完整文案与互动数据"
                   : "独立轨道深抓完整正文、全套配图、视频、标签与热门评论，完成后自动收入「我的爆款库」"),
             onClick: async () => {
               deepBtn.disabled = true;
@@ -5119,9 +5024,7 @@ export async function renderViral(root, ctx) {
             },
           }, liveDeep
             ? `深抓 ${deepFetchPercent(liveDeep)}%`
-            : (hasLocalPost
-                ? ((isFreeWechatArticle || isFreeDirectChannels) ? "↻ 重抓 · 免费" : "↻ 重抓")
-                : (errDeep ? "重试深抓" : ((isFreeWechatArticle || isFreeDirectChannels) ? "深度抓取 · 免费" : "深度抓取"))));
+            : (hasLocalPost ? "↻ 重抓" : (errDeep ? "重试深抓" : "深度抓取")));
 
       // ---------- Right Top Sticky Author Bar (XHS-style) ----------
       const authorLabel = post.authorName || "对标博主";
@@ -5206,7 +5109,7 @@ export async function renderViral(root, ctx) {
                   await triggerPostDeepFetch(post, true);
                   renderModalContent();
                 },
-              }, "↻ 免费重抓")
+              }, "↻ 重抓")
             );
           }
           return el("div", { class: "vr-ed-video" },
@@ -5267,12 +5170,12 @@ export async function renderViral(root, ctx) {
                 " 分享链）。"
               ),
               el("li", null,
-                el("strong", null, "爆款库链接收录（免费）："),
-                "前往「爆款 → 我的爆款库 → 链接收录」，粘贴链接即可免费自动抓取封面、文案与互动数据并入库。"
+                el("strong", null, "爆款库链接收录："),
+                "前往「爆款 → 我的爆款库 → 链接收录」，粘贴链接即可自动抓取封面、文案与互动数据并入库。"
               ),
               el("li", null,
-                el("strong", null, "详情页解析原视频（按次付费）："),
-                "在我的爆款库打开该视频详情页，点击「☁ 视频解析（付费）」（先核对报价再确认），即可获取可播放、可截帧复刻的高清原视频。"
+                el("strong", null, "详情页下载原视频："),
+                "在我的爆款库打开该视频详情页，点击「⬇ 下载本地视频」，即可获取可播放、可截帧复刻的高清原视频。"
               )
             ),
             el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", justifyContent: "flex-end", marginTop: "6px" } },
@@ -5370,9 +5273,9 @@ export async function renderViral(root, ctx) {
                     : (errDeep
                         ? `上次深抓未完成：${errDeep.error || errDeep.message || "请重试"}`
                         : (isFreeWechatArticle
-                            ? "当前为雷达轻量摘要 · 点击右侧「深度抓取 · 免费」直接复用本地抓取，不走收费接口"
+                            ? "当前为雷达轻量摘要 · 点击右侧「深度抓取」获取完整正文与配图"
                             : (isFreeDirectChannels
-                                ? "当前为视频号分享链预览 · 点击右侧「深度抓取 · 免费」获取完整文案与互动数据"
+                                ? "当前为视频号分享链预览 · 点击右侧「深度抓取」获取完整文案与互动数据"
                                 : "当前为雷达轻量摘要 · 点击右侧「深度抓取」后将自动收入「我的爆款库」")))
                 )
               ),
@@ -5632,11 +5535,9 @@ export async function renderViral(root, ctx) {
               || (post.platform === "youtube" && post.sourceUrl)
               || (canDeepFetch && !isUnfetchableChannels && post.sourceUrl)
             );
-            const dlLabel = isSphVideoDownloadable
-              ? "立即免费下载视频到本地"
-              : (isRadarXVideoDownloadable || post.platform === "bilibili" || post.platform === "youtube"
-                  ? "立即下载视频到本地（免费）"
-                  : "立即深抓并下载视频");
+            const dlLabel = (isSphVideoDownloadable || isRadarXVideoDownloadable || post.platform === "bilibili" || post.platform === "youtube")
+              ? "立即下载视频到本地"
+              : "立即深抓并下载视频";
             await promptDownloadVideoFirst({
               platform: post.platform,
               canDownload: canDl,
@@ -5911,7 +5812,7 @@ export async function renderViral(root, ctx) {
             composeMode = "links";
             renderComposeStep();
           },
-        }, "免费雷达（粘贴链接）"),
+        }, "粘贴主页链接"),
         el("button", {
           type: "button",
           class: "vr-seg-tab" + (composeMode === "cloud_search" ? " is-active" : ""),
@@ -5920,7 +5821,7 @@ export async function renderViral(root, ctx) {
             composeMode = "cloud_search";
             renderComposeStep();
           },
-        }, "☁ 云端雷达（按次计费）")
+        }, "全网搜索账号")
       );
 
       modalBody.classList.toggle("is-cloud", composeMode === "cloud_search");
@@ -5930,7 +5831,7 @@ export async function renderViral(root, ctx) {
         renderCloudAccountSearchPane(cloudHost, modalFoot, {
           groupInput: groupIn,
           initialPlatform,
-          openBillingHistory: openBillingWithArchive,
+          openWallet: cloudCardCallbacks.openWallet,
           onAccountAdded: async () => {
             await loadRadarOverview();
             if (state.tab === "radar") renderBody();
@@ -6381,7 +6282,7 @@ export async function renderViral(root, ctx) {
                 type: "button",
                 class: "vr-drawer-act",
                 title: acc.engine === "cloud"
-                  ? "先核对 24h 缓存报价再按需云端同步（绝不自动扣费）"
+                  ? "按需同步该云端账号的最新内容"
                   : "立即增量巡检该账号（仅拉取新增内容）",
                 onClick: async () => {
                   await triggerRadarSync(acc.id, acc.platform);
@@ -7642,8 +7543,8 @@ export async function renderViral(root, ctx) {
       const runVaultSphVideoParse = async () => {
         if (isCachingVideo) return;
         isCachingVideo = true;
-        const steps = ["免费解析直链", "下载 MP4", "落盘本机"];
-        vaultMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 0, pct: 18, steps, label: "正在通过内置免费通道解析视频号 MP4…" });
+        const steps = ["解析直链", "下载 MP4", "落盘本机"];
+        vaultMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 0, pct: 18, steps, label: "正在解析视频号 MP4…" });
         const timer = window.setTimeout(() => {
           if (isCachingVideo) {
             vaultMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 1, pct: 56, steps, label: "正在下载视频号原视频到本机，完成后支持离线播放与手动截帧…" });
@@ -7665,23 +7566,23 @@ export async function renderViral(root, ctx) {
           renderBody();
           renderDetail();
           const mb = cached?.size > 0 ? `（${(cached.size / (1024 * 1024)).toFixed(1)} MB）` : "";
-          toast(`✓ 视频号原视频已免费缓存到本机${mb}，可离线播放或点「🎬 视频截帧做同款」`);
+          toast(`✓ 视频号原视频已缓存到本机${mb}，可离线播放或点「🎬 视频截帧做同款」`);
         } catch (err) {
           window.clearTimeout(timer);
           isCachingVideo = false;
           vaultMediaStage?.setParsingState?.({ active: false });
           const useCloud = await confirmModal({
-            title: "免费解析通道暂不可用",
+            title: "直连通道暂不可用",
             tone: "warn",
-            message: `${err?.message || "免费通道当前繁忙或维护中"}。\n是否切换为「云端付费解析」下载原视频？`,
-            detail: "云端解析前会先向你展示 24h 缓存报价，确认后才会扣费。",
-            confirmText: "改用云端解析（先看报价）",
+            message: `${err?.message || "直连通道当前繁忙或维护中"}。\n是否改用云端解析下载原视频？`,
+            confirmText: "改用云端解析",
             cancelText: "稍后再试",
           });
           if (useCloud) {
             await triggerCloudPostDetailWithConfirm(it, {
               isVideoDownload: true,
               isVaultItem: true,
+              openWallet: cloudCardCallbacks.openWallet,
               onStageChange: (st) => vaultMediaStage?.setParsingState?.(st),
               onUpdated: (_updated, res) => {
                 if (res?.videoCaching) isCachingVideo = true;
@@ -7754,7 +7655,7 @@ export async function renderViral(root, ctx) {
               contentType: it.contentType,
               durationSec: it.metrics?.durationSec || 0,
               videoUnavailableHint: isVaultUnfetchableChannels
-                ? `该条记录缺少视频号分享链接（weixin.qq.com/sph/...）· 请在微信复制该视频的分享链接 → 点「爆款库 → 链接收录」即可自动免费下载原视频（若免费接口限流也可切云端兜底）`
+                ? `该条记录缺少视频号分享链接（weixin.qq.com/sph/...）· 请在微信复制该视频的分享链接 → 点「爆款库 → 链接收录」即可自动下载原视频`
                 : "",
               onRequestVideoFetch: isVaultSphDownloadable
                 ? () => void runVaultSphVideoParse()
@@ -8051,67 +7952,36 @@ export async function renderViral(root, ctx) {
           return;
         }
         let enableAutoPay = false;
-        const needConfirm = !skipConfirm && q?.mode === "site" && !q?.free && !q?.freeReplay && Number(q?.estimatedMicros || 0) > 0 && !q?.autoPay;
-        if (needConfirm) {
-          const confirmed = await new Promise((resolve) => {
-            let autoChk = false;
-            const chkEl = el("input", {
-              type: "checkbox",
-              onChange: (e) => { autoChk = Boolean(e.target.checked); },
-            });
-            const durText = fmtTsShort((q.durationSec || 0) * 1000);
-            const mbText = q.audioBytes > 0 ? `${(q.audioBytes / (1024 * 1024)).toFixed(2)} MB` : "";
-            const modeDesc = q.billingMode === "cache_hit"
-              ? "命中同音频全站共享缓存 · 5 折（¥0.40/小时）"
-              : "火山豆包语音转文字 · 官网原价（¥0.80/小时，按实际秒数计费）";
-            const body = el("div", { class: "col", style: { gap: "10px" } },
-              el("p", { style: { margin: 0, lineHeight: "1.65", fontSize: "13px" } },
-                `已从本地视频提取声音${mbText ? `（${mbText}）` : ""}，时长约 ${durText}。`
-              ),
-              el("div", { class: "vr-tr-quote-box" },
-                el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
-                  el("span", { class: "muted", style: { fontSize: "12px" } }, "预计实扣（仅扣现金余额）"),
-                  el("strong", { style: { fontSize: "18px", color: "var(--accent)" } }, fmtMicrosYuan(q.estimatedMicros))
-                ),
-                el("div", { class: "muted", style: { fontSize: "11.5px", marginTop: "4px" } }, modeDesc),
-                el("div", { class: "muted", style: { fontSize: "11.5px", marginTop: "2px" } },
-                  `当前可用现金余额：${fmtMicrosYuan(q.availableCashMicros)} · 识别失败自动 100% 退费`
-                )
-              ),
-              el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12px", cursor: "pointer" } },
-                chkEl,
-                el("span", null, "后续直接提取，不再每次提示（可在设置中随时关闭）")
-              )
-            );
-            let done = false;
-            let stackedDlg = null;
-            const finish = (ok) => {
-              if (done) return;
-              done = true;
-              stackedDlg?._closeSelf?.();
-              resolve({ ok, auto: autoChk });
-            };
-            const cancelBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => finish(false) }, "取消");
-            const actionBtn = q.sufficientBalance === false
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-sm btn-primary",
-                  onClick: () => {
-                    finish(false);
-                    openWallet("https://handraw-style.com/?view=wallet");
-                  },
-                }, "现金余额不足 · 去充值 ↗")
-              : el("button", {
-                  type: "button",
-                  class: "btn btn-sm btn-primary",
-                  onClick: () => finish(true),
-                }, "确认提取口播稿");
-            stackedDlg = showStackedModal("🎙 语音转写费用确认", body, [cancelBtn, actionBtn], {
-              onClose: () => finish(false),
-            });
+        const estMicros = Number(q?.estimatedMicros || 0);
+        const estCents = Math.ceil(estMicros / 10000);
+        const isPaidSiteAsr = q?.mode === "site" && !q?.free && !q?.freeReplay && estMicros > 0;
+        if (isPaidSiteAsr && q?.sufficientBalance === false) {
+          openInsufficientCashModal({
+            openWallet: cloudCardCallbacks.openWallet,
+            balanceCents: q?.availableCashMicros != null ? Math.round(Number(q.availableCashMicros) / 10000) : null,
+            requiredCents: estCents,
           });
-          if (!confirmed.ok) return;
-          enableAutoPay = confirmed.auto;
+          return;
+        }
+        // Tiered friction (#915): single ASR < ¥0.10 within daily budget executes directly on click.
+        // Only confirm when >= ¥0.20 or exceeding daily budget.
+        const overBudget = isPaidSiteAsr && !isWithinDailyCloudBudget(estCents);
+        const needConfirm = !skipConfirm && isPaidSiteAsr && (estMicros >= 200000 || overBudget);
+        if (isPaidSiteAsr && !needConfirm) {
+          enableAutoPay = true;
+        }
+        if (needConfirm) {
+          const durText = fmtTsShort((q.durationSec || 0) * 1000);
+          const ok = await confirmModal({
+            title: overBudget ? "已达今日云端预算上限" : "确认提取较长口播稿",
+            message: overBudget
+              ? `视频时长约 ${durText}，本次语音转写预计 ${fmtMicrosYuan(estMicros)}，将超出今日预算上限，是否继续？`
+              : `视频时长约 ${durText}，本次语音转写预计 ${fmtMicrosYuan(estMicros)}，识别失败自动退回。`,
+            tone: "billing",
+            confirmText: `确认提取 (${fmtMicrosYuan(estMicros)})`,
+          });
+          if (!ok) return;
+          enableAutoPay = true;
         }
 
         trExtracting = true;
@@ -8144,9 +8014,13 @@ export async function renderViral(root, ctx) {
           trQuote = null;
           trSubTab = "raw";
           const bill = res?.billing;
-          const costHint = bill && Number(bill.chargedMicros || 0) > 0
-            ? `（${bill.modeLabel || "已结算"} ${fmtMicrosYuan(bill.chargedMicros)}）`
-            : (bill?.modeLabel ? `（${bill.modeLabel}）` : "");
+          const chargedMicros = Number(bill?.chargedMicros || 0);
+          if (chargedMicros > 0) {
+            void refreshViralCloudStatus({ force: true });
+          }
+          const costHint = chargedMicros >= 100000
+            ? `（${fmtMicrosYuan(chargedMicros)}）`
+            : "";
           const gotRaw = String(it?.transcript?.rawText || "").trim();
           if (gotRaw) {
             toast(`✓ 口播稿提取完成（共 ${gotRaw.length} 字）${costHint}`);
@@ -8160,9 +8034,13 @@ export async function renderViral(root, ctx) {
           stopTrStatusPolling();
           trExtracting = false;
           trProgressEls = null;
-          const msg = err?.message || "口播稿提取失败";
-          trExtractErr = msg;
-          toast(msg);
+          if (isInsufficientCashError(err)) {
+            openInsufficientCashModal({ openWallet: cloudCardCallbacks.openWallet, err });
+          } else {
+            const msg = err?.message || "口播稿提取失败";
+            trExtractErr = msg;
+            toast(msg);
+          }
           renderDetail();
         }
       };
@@ -8442,72 +8320,57 @@ export async function renderViral(root, ctx) {
                 onClick: () => { activeRightTab = "notes"; renderDetail(); },
               }, "📝 切到个人笔记手记")
             ),
-            el("div", { class: "row", style: { gap: "12px", alignItems: "center", flexWrap: "wrap" } },
-              hasReadyVideo
-                ? el("button", {
+            hasReadyVideo
+              ? el("div", { class: "row", style: { gap: "12px", alignItems: "center", flexWrap: "wrap" } },
+                  el("button", {
                     type: "button",
                     class: "btn-link",
                     style: { fontSize: "12px" },
-                    title: "重新调用语音识别（若命中本人已解锁缓存不重复收费）",
+                    title: "重新调用语音识别",
                     onClick: () => void runTranscriptExtract({ forceAsr: true }),
                   }, "↻ 重新识别声音")
-                : null,
-              el("button", {
-                type: "button",
-                class: "btn-link",
-                style: { fontSize: "12px" },
-                onClick: () => openCloudBillingHistoryModal({ initialCategory: "audio" }),
-              }, "🧾 语音计费明细")
-            )
+                )
+              : null
           );
         } else if (!effectiveRaw) {
           const canAutoDl = Boolean(isVaultSphDownloadable || isVaultXVideoDownloadable || isVaultBilibiliFetchable || isVaultYouTubeFetchable);
           const needsVideoCache = Boolean(trQuote?.needsVideo);
-          let quoteInfoEl = null;
+          let infoEl = null;
           if (trDownloadingVideo) {
-            quoteInfoEl = el("div", { class: "vr-tr-quote-box" },
-              el("div", { class: "row", style: { alignItems: "center", gap: "8px" } },
-                el("span", { class: "vr-caching-dot" }),
-                el("strong", { style: { fontSize: "12.5px" } }, "正在将原视频下载到本地，完成后将自动提取口播稿…")
-              )
+            infoEl = el("div", { class: "row", style: { alignItems: "center", gap: "8px" } },
+              el("span", { class: "vr-caching-dot" }),
+              el("strong", { style: { fontSize: "12.5px" } }, "正在将原视频下载到本地，完成后将自动提取口播稿…")
             );
           } else if (!hasReadyVideo || needsVideoCache) {
-            quoteInfoEl = el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", lineHeight: "1.6" } },
+            infoEl = el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", lineHeight: "1.6" } },
               trQuote?.downloadError
                 ? `自动缓存远端视频失败（${trQuote.downloadError}）。${canAutoDl ? "点击下方按钮重试下载，或先在爆款库重新收录该视频链接。" : "请先将视频缓存到本地后再提取口播稿。"}`
                 : (canAutoDl
-                    ? "电脑里还没有保存原视频。点击下方按钮，将先免费下载视频，再自动提取带时间戳的口播稿。"
+                    ? "电脑里还没有保存原视频。点击下方按钮，将先下载视频并自动提取带时间戳的口播稿。"
                     : "请先缓存本地视频（或在爆款库粘贴视频分享链收录），即可一键提取带时间戳口播稿。")
             );
-          } else if (trQuoteLoading) {
-            quoteInfoEl = el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "正在计算视频时长与语音转文字费用…");
           } else if (trQuoteErr) {
-            quoteInfoEl = el("p", { style: { margin: 0, fontSize: "12.5px", color: "#a32d1c" } }, trQuoteErr);
-          } else if (trQuote) {
-            const durStr = fmtTsShort((trQuote.durationSec || it.metrics?.durationSec || 0) * 1000);
-            const sizeStr = trQuote.audioBytes > 0 ? `${(trQuote.audioBytes / (1024 * 1024)).toFixed(2)} MB` : "";
-            const priceLine = trQuote.mode === "custom"
-              ? `自定义接口 ${trQuote.model || ""}（不扣站内余额）`
-              : (trQuote.free || trQuote.freeReplay)
-                ? "本人已解锁或原生字幕 · 免费（¥0.00）"
-                : trQuote.billingMode === "cache_hit"
-                  ? `命中共享缓存 5 折 · 预计 ${fmtMicrosYuan(trQuote.estimatedMicros)}`
-                  : `火山豆包语音转文字 · 官网原价预计 ${fmtMicrosYuan(trQuote.estimatedMicros)}（¥0.80/小时按秒计费）`;
-            quoteInfoEl = el("div", { class: "vr-tr-quote-box" },
-              el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" } },
-                el("span", { style: { fontSize: "12.5px", fontWeight: "600" } }, `时长 ${durStr}${sizeStr ? ` · 音频 ${sizeStr}` : ""}`),
-                el("span", { class: "vr-saved-pill" }, trQuote.extracted ? "本地提取声音" : "音频已就绪")
-              ),
-              el("div", { class: "muted", style: { fontSize: "12px", marginTop: "4px" } }, priceLine)
-            );
+            infoEl = el("p", { style: { margin: 0, fontSize: "12.5px", color: "#a32d1c" } }, trQuoteErr);
           } else {
-            void loadTranscriptQuote(false);
-            quoteInfoEl = el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "准备计算视频时长与费用…");
+            const durSec = Number(trQuote?.durationSec || it.metrics?.durationSec || 0);
+            const durStr = durSec > 0 ? fmtTsShort(durSec * 1000) : "";
+            const estMicros = Number(trQuote?.estimatedMicros || 0);
+            const subtlePrice = (trQuote && trQuote.mode === "site" && !trQuote.free && !trQuote.freeReplay && estMicros > 0)
+              ? ` · 预计 ${fmtMicrosYuan(estMicros)}`
+              : "";
+            infoEl = el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px", lineHeight: "1.6" } },
+              durStr
+                ? `视频时长 ${durStr}${subtlePrice}，点击下方按钮一键提取带时间戳的口播稿。`
+                : "点击下方按钮一键提取带时间戳的口播稿，便于拆解节奏与改写文案。"
+            );
+            if (!trQuote && !trQuoteLoading && hasReadyVideo) {
+              void loadTranscriptQuote(false);
+            }
           }
 
           const showDownloadBtn = (!hasReadyVideo || needsVideoCache) && canAutoDl;
           wsPanel = el("div", { class: "vr-studio-panel vr-tr-empty col", style: { gap: "10px" } },
-            quoteInfoEl,
+            infoEl,
             (trExtractErr && trExtractErr !== trQuoteErr)
               ? el("div", { style: { fontSize: "12px", color: "#a32d1c", lineHeight: "1.55" } }, trExtractErr)
               : null,
@@ -8522,15 +8385,9 @@ export async function renderViral(root, ctx) {
                 : el("button", {
                     type: "button",
                     class: "btn btn-primary btn-sm",
-                    disabled: (!hasReadyVideo && !trQuoteErr) || trQuoteLoading || trDownloadingVideo,
+                    disabled: (!hasReadyVideo && !trQuoteErr) || trDownloadingVideo,
                     onClick: () => void runTranscriptExtract({ forceAsr: false }),
-                  }, trQuoteLoading ? "计算中…" : "🎙 提取口播稿"),
-              el("button", {
-                type: "button",
-                class: "btn-link",
-                style: { fontSize: "12px" },
-                onClick: () => openCloudBillingHistoryModal({ initialCategory: "audio" }),
-              }, "🧾 语音计费明细")
+                  }, "🎙 提取口播稿")
             )
           );
         } else {
@@ -8538,7 +8395,7 @@ export async function renderViral(root, ctx) {
             ? `✓ ${tr.model || "豆包语音转文字"}`
             : tr?.source === "byok_asr"
               ? `✓ 自定义语音识别`
-              : "✓ 原生字幕（免费）";
+              : "✓ 原生字幕";
           const POLISH_SKILL_KEY = "handraw:viral:polishSkillIds";
           const readPolishSkills = () => {
             try {
@@ -9043,13 +8900,13 @@ export async function renderViral(root, ctx) {
         ? el("button", {
             type: "button",
             class: "btn btn-sm btn-primary",
-            title: "免费下载视频号无水印原视频到电脑（支持离线播放与手动截帧）；若免费通道繁忙可一键切换云端付费获取",
+            title: "下载视频号无水印原视频到电脑（支持离线播放与手动截帧）",
             onClick: async () => {
               vaultSphBtn.disabled = true;
               await runVaultSphVideoParse();
               vaultSphBtn.disabled = false;
             },
-          }, "⬇ 免费下载本地视频")
+          }, "⬇ 下载本地视频")
         : null;
 
       const vaultYtBtn = isVaultYouTubeFetchable
@@ -9163,9 +9020,7 @@ export async function renderViral(root, ctx) {
                     return;
                   }
                   const canDl = Boolean(isVaultSphDownloadable || isVaultXVideoDownloadable || isVaultYouTubeFetchable || isVaultBilibiliFetchable);
-                  const dlLabel = isVaultSphDownloadable
-                    ? "立即免费下载视频到本地"
-                    : "立即下载视频到本地（免费）";
+                  const dlLabel = "立即下载视频到本地";
                   await promptDownloadVideoFirst({
                     platform: it.platform,
                     canDownload: canDl,
@@ -10245,7 +10100,7 @@ export async function renderViral(root, ctx) {
   }
 
   // Initial load
-  await Promise.all([loadRadarOverview(), loadVault(), loadCloudBudget()]);
+  await Promise.all([loadRadarOverview(), loadVault(), refreshViralCloudStatus()]);
   updateHeader();
   if (state.tab === "radar") {
     await resetAndLoadRadarPosts();

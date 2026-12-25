@@ -9837,12 +9837,6 @@ dialog.modal.modal-viral-studio .modal-body {
   border: 1px solid var(--line);
 }
 /* Video Transcript Studio (#606) */
-.vr-tr-quote-box {
-  padding: 10px 12px;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--surface) 75%, var(--paper));
-  border: 1px solid var(--line);
-}
 .vr-tr-pct-num {
   font-size: 12px;
   font-weight: 800;
@@ -18936,14 +18930,6 @@ dialog.modal.modal-hmark-import .modal-body {
   color: #b8332a;
   font-size: 12.5px;
 }
-.vr-cloud-ok {
-  padding: 9px 12px;
-  border-radius: 10px;
-  background: #edf8f1;
-  border: 1px solid #b8e1c8;
-  color: #176037;
-  font-size: 12.5px;
-}
 .vr-cloud-quote-summary {
   padding: 12px 14px;
   border-radius: 12px;
@@ -18987,10 +18973,6 @@ dialog.modal.modal-hmark-import .modal-body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.vr-cloud-search-quote {
-  font-size: 12px;
-  line-height: 1.45;
 }
 .vr-cloud-search-results {
   display: flex;
@@ -19733,48 +19715,193 @@ dialog.modal.modal-vr-ingest {
   flex-direction: column;
   align-items: center;
 }
-.vr-cloud-radar-strip {
-  display: flex;
+/* ── Calm Topbar Cloud Quota Capsule & Popover (#915) ── */
+.vr-quota-wrap {
+  position: relative;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px 14px;
-  padding: 11px 15px;
-  margin-bottom: 12px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, var(--surface) 0%, color-mix(in srgb, var(--accent) 5%, var(--surface)) 100%);
-  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
 }
-/* ── Hot Rankings Card Grid, Centered Unlock Gate & Auto-Charge Pill (#540) ── */
-.vr-auto-pill {
+.vr-quota-capsule {
   appearance: none;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 11px;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
   border-radius: 999px;
   font-size: 12px;
-  font-weight: 650;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
   border: 1px solid var(--line);
-  background: var(--paper);
+  background: var(--surface);
   color: var(--ink-muted);
   white-space: nowrap;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
 }
-.vr-auto-pill:hover {
-  border-color: color-mix(in srgb, var(--ink) 30%, var(--line));
+.vr-quota-capsule:hover,
+.vr-quota-wrap.is-open .vr-quota-capsule {
+  border-color: var(--ink-muted);
+  border-color: color-mix(in srgb, var(--ink) 28%, var(--line));
   color: var(--ink);
+  background: var(--paper);
 }
-.vr-auto-pill.is-on {
+.vr-quota-capsule.is-warn {
+  border-color: #e6b89c;
+  color: var(--accent);
+}
+.vr-quota-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #2f855a;
+  flex-shrink: 0;
+}
+.vr-quota-dot.is-warn {
+  background: var(--accent);
+}
+.vr-quota-popover {
+  position: fixed;
+  z-index: 1200;
+  border-radius: 14px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  box-shadow: 0 12px 32px rgba(24, 20, 16, 0.14);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.vr-quota-popover[hidden] {
+  display: none;
+}
+.vr-quota-sec {
+  display: flex;
+  flex-direction: column;
+}
+.vr-quota-sep {
+  height: 1px;
+  background: var(--line);
+  opacity: 0.7;
+}
+.vr-quota-trial-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
   background: #edf8f1;
-  border-color: #8fc99e;
-  color: #15532e;
+  border: 1px solid #c3e6cf;
+  color: #176037;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.vr-quota-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+}
+.vr-quota-foot {
+  align-items: center;
+}
+/* ── Calm Date Fallback Info, One-Time Notice & Low-Pressure Top-Up (#915) ── */
+.vr-rank-date-note {
+  padding: 7px 12px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.vr-first-use-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--ink-muted);
+  line-height: 1.5;
+}
+.vr-first-use-text {
+  flex: 1;
+  min-width: 0;
+}
+.vr-topup-highlight {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #fdf6ef;
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  border: 1px solid #ead1c4;
+  border-color: #ead1c4;
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.vr-topup-headline {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.5;
+}
+.vr-topup-sub {
+  font-size: 12px;
+  line-height: 1.55;
+}
+/* ── Preview-First Hot Ranks Stage & Calm Fallback Gate (#915) ── */
+.vr-rank-preview-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  border-radius: 14px;
+  overflow: hidden;
+  padding-bottom: 16px;
+}
+.vr-rank-preview-cards {
+  max-height: 520px;
+  overflow: hidden;
+}
+.vr-rank-preview-fade {
+  position: relative;
+  height: 92px;
+  margin-top: -92px;
+  background: linear-gradient(180deg, rgba(247, 243, 235, 0) 0%, var(--paper) 92%);
+  pointer-events: none;
+  z-index: 2;
+}
+.vr-rank-preview-cta {
+  position: relative;
+  z-index: 3;
+  margin: -10px auto 0;
+  padding: 16px 22px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 24px rgba(24, 20, 16, 0.08);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  max-width: 480px;
+  width: calc(100% - 24px);
 }
 .vr-rank-gate {
-  padding: 40px 24px;
+  padding: 36px 24px;
   border-radius: 16px;
-  background: linear-gradient(180deg, var(--surface) 0%, color-mix(in srgb, var(--surface) 92%, var(--accent) 8%) 100%);
+  background: var(--surface);
+  background: linear-gradient(180deg, var(--surface) 0%, color-mix(in srgb, var(--surface) 94%, var(--accent) 6%) 100%);
   border: 1px solid var(--line);
   text-align: center;
   display: flex;
@@ -19799,18 +19926,6 @@ dialog.modal.modal-vr-ingest {
   flex-direction: column;
   align-items: center;
   gap: 10px;
-}
-.vr-rank-auto-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--ink-muted);
-  cursor: pointer;
-  user-select: none;
-}
-.vr-rank-auto-check:hover {
-  color: var(--ink);
 }
 .vr-rank-grid {
   display: flex;
@@ -20342,7 +20457,7 @@ dialog.modal.modal-vr-ingest {
 @media (prefers-reduced-motion: reduce) {
   .vr-rank-card,
   .vr-rank-card-img,
-  .vr-auto-pill {
+  .vr-quota-capsule {
     transition: none;
   }
   .vr-rank-card:hover,
@@ -21344,14 +21459,6 @@ dialog.modal.modal-wallet-recharge .modal-foot {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
-}
-.vr-pass-subtle-cue {
-  font-size: 11.5px;
-  color: var(--ink-muted);
-  white-space: nowrap;
-}
-.vr-pass-subtle-cue:hover {
-  color: var(--accent);
 }
 
 .vr-archive-view {
