@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/yang0/handraw-client/internal/jobs"
 	"github.com/yang0/handraw-client/internal/providers"
+	"github.com/yang0/handraw-client/internal/resources"
 	"github.com/yang0/handraw-client/internal/skills"
 	"github.com/yang0/handraw-client/internal/store"
 )
@@ -244,17 +246,348 @@ func (s *Server) collectRecentWorkOutcomes(editorID string, limit int) []workOut
 	return combined
 }
 
+const (
+	topicCompiledMDMaxRunes  = 6000
+	topicLongLLMTimeout      = 120 * time.Second
+	topicStandardLLMTimeout  = 90 * time.Second
+)
+
+var reSBCoverPrefix = regexp.MustCompile(`(?i)^\s*(?:P\s*1\s*)?封面(?:海报|大字|页)?\s*[：:·\-—]?\s*`)
+
+func (s *Server) unmarshalTopicJSON(op, raw, finishReason string, dst any) error {
+	if repaired, ok := extractAndRepairJSON(raw); ok {
+		if err := json.Unmarshal([]byte(repaired), dst); err == nil {
+			return nil
+		}
+	}
+	if s.Log != nil {
+		s.Log.Warn("topic_editor_json_parse_failed", "op", op, "diag", formatJSONDiagnosticSnippet(raw, finishReason))
+	}
+	return fmt.Errorf("invalid topic editor json (%s)", op)
+}
+
+func (s *Server) buildTopicCatalogPromptSnippet(hintText string) string {
+	p := s.Pack()
+	if p == nil {
+		return "【真实可用的 Handraw 画风与图型目录（严禁杜撰不存在的编号！）】\n- 可选画风：FA-002、FA-018、FA-036、FA-037、FA-038、FB-008、FD-002、FD-007\n- 可选图型：IG-003、IG-007、IG-008、IG-032、SC-005、SC-008、SC-014、SC-020、SB-002、SB-003、SB-006、SB-007"
+	}
+
+	usablePool := filterUsableChatStyles(p.Styles, hintText)
+	if len(usablePool) == 0 {
+		usablePool = p.Styles
+	}
+	byCode := make(map[string]resources.Style, len(usablePool))
+	for _, st := range usablePool {
+		if k := strings.ToUpper(strings.TrimSpace(st.Number)); k != "" {
+			byCode[k] = st
+		}
+	}
+	var styleEntries []string
+	addedStyle := map[string]bool{}
+	addStyle := func(st resources.Style) {
+		k := strings.ToUpper(strings.TrimSpace(st.Number))
+		if k == "" || addedStyle[k] || len(styleEntries) >= 24 {
+			return
+		}
+		addedStyle[k] = true
+		name := firstStr(st.NameZh, st.GenerationName, st.Number)
+		styleEntries = append(styleEntries, fmt.Sprintf("%s(%s)", st.Number, firstNRunes(name, 18)))
+	}
+	for _, rc := range recommendCanvasStylesLocally(hintText, usablePool, 10) {
+		if st, ok := byCode[strings.ToUpper(strings.TrimSpace(rc.ID))]; ok {
+			addStyle(st)
+		}
+	}
+	byGroup := map[string][]resources.Style{}
+	var groupKeys []string
+	for _, st := range usablePool {
+		grp := canvasStyleGroupCode(st)
+		if _, exists := byGroup[grp]; !exists {
+			groupKeys = append(groupKeys, grp)
+		}
+		byGroup[grp] = append(byGroup[grp], st)
+	}
+	sort.Strings(groupKeys)
+	for round := 0; len(styleEntries) < 24; round++ {
+		progressed := false
+		for _, grp := range groupKeys {
+			if len(styleEntries) >= 24 {
+				break
+			}
+			list := byGroup[grp]
+			if round < len(list) {
+				addStyle(list[round])
+				progressed = true
+			}
+		}
+		if !progressed {
+			break
+		}
+	}
+
+	layoutEntries := curateChatPlanLayouts(p, true, "")
+	seenLayout := make(map[string]bool, len(layoutEntries))
+	for _, le := range layoutEntries {
+		if idx := strings.IndexByte(le, '('); idx > 0 {
+			seenLayout[strings.ToUpper(strings.TrimSpace(le[:idx]))] = true
+		}
+	}
+	for _, extraID := range []string{"SB-006", "SB-003", "SB-007", "SB-002", "SC-005"} {
+		if seenLayout[extraID] {
+			continue
+		}
+		if l, ok := p.Layout(extraID); ok {
+			seenLayout[strings.ToUpper(l.ID)] = true
+			layoutEntries = append(layoutEntries, fmt.Sprintf("%s(%s)", l.ID, l.Name))
+		}
+	}
+	if len(layoutEntries) > 36 {
+		layoutEntries = layoutEntries[:36]
+	}
+
+	var sb strings.Builder
+	sb.WriteString("【真实可用的 Handraw 画风与图型目录（必须从以下真实编号中挑选，严禁杜撰 FA-001/FA-005/FA-008/FA-012/FA-014 等不存在的编号！）】")
+	if len(styleEntries) > 0 {
+		sb.WriteString("\n- 可选画风：" + strings.Join(styleEntries, "、"))
+	}
+	if len(layoutEntries) > 0 {
+		sb.WriteString("\n- 可选图型：" + strings.Join(layoutEntries, "、"))
+	}
+	return sb.String()
+}
+
+func (s *Server) validateTopicVisualRecipe(rec *TopicVisualRecipe) {
+	if rec == nil {
+		return
+	}
+	p := s.Pack()
+
+	rawStyle := strings.TrimSpace(rec.Style)
+	if p != nil {
+		if st, ok := p.Style(rawStyle); ok {
+			rec.Style = st.Number
+		} else {
+			rec.Style = "FA-002"
+		}
+	} else if rawStyle == "" {
+		rec.Style = "FA-002"
+	}
+
+	rawLayout := strings.ToUpper(strings.TrimSpace(rec.Layout))
+	wantSB := strings.EqualFold(strings.TrimSpace(rec.LayoutKind), "SB") || strings.HasPrefix(rawLayout, "SB-")
+	fallbackLayout := "SC-005"
+	if wantSB {
+		fallbackLayout = "SB-006"
+	}
+	if p != nil {
+		if l, ok := p.Layout(rawLayout); ok {
+			rec.Layout = l.ID
+		} else {
+			rec.Layout = fallbackLayout
+		}
+	} else if rawLayout == "" {
+		rec.Layout = fallbackLayout
+	}
+	rec.LayoutKind = inferLayoutKind(rec.Layout)
+}
+
+func (s *Server) validateTopicPatterns(patterns []TopicPattern) {
+	if len(patterns) == 0 {
+		return
+	}
+	p := s.Pack()
+	for i := range patterns {
+		if strings.TrimSpace(patterns[i].ID) == "" {
+			patterns[i].ID = fmt.Sprintf("pat_%d", i+1)
+		}
+		if patterns[i].Weight <= 0 {
+			patterns[i].Weight = 1.0
+		}
+		if p != nil {
+			rawLayout := strings.ToUpper(strings.TrimSpace(patterns[i].PreferredLayout))
+			if rawLayout != "" {
+				if l, ok := p.Layout(rawLayout); ok {
+					patterns[i].PreferredLayout = l.ID
+				} else if strings.HasPrefix(rawLayout, "SB-") {
+					patterns[i].PreferredLayout = "SB-006"
+				} else {
+					patterns[i].PreferredLayout = "SC-005"
+				}
+			}
+			if len(patterns[i].PreferredStyles) > 0 {
+				var validStyles []string
+				seen := map[string]bool{}
+				for _, sid := range patterns[i].PreferredStyles {
+					if st, ok := p.Style(strings.TrimSpace(sid)); ok {
+						if !seen[st.Number] {
+							seen[st.Number] = true
+							validStyles = append(validStyles, st.Number)
+						}
+					}
+				}
+				if len(validStyles) == 0 {
+					validStyles = []string{"FA-002"}
+				}
+				patterns[i].PreferredStyles = validStyles
+			}
+		}
+	}
+}
+
+func stripSBCoverPrefixFromOutline(outline []string) []string {
+	if len(outline) == 0 {
+		return outline
+	}
+	first := strings.TrimSpace(outline[0])
+	if !reSBCoverPrefix.MatchString(first) {
+		return outline
+	}
+	cleaned := strings.TrimSpace(reSBCoverPrefix.ReplaceAllString(first, ""))
+	if cleaned == "" {
+		outline[0] = "P1：直接进入第 1 幕具体场景与人物可见动作"
+	} else {
+		outline[0] = "P1：" + cleaned
+	}
+	return outline
+}
+
+// maybeWritebackCoverPK automatically persists the first finished image of a Cover PK run
+// back onto TopicSessionDoc.PKEntries so switching tabs during Cover PK never loses the cover (#921).
+func (s *Server) maybeWritebackCoverPK(runID string) {
+	if s == nil || s.DB == nil {
+		return
+	}
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return
+	}
+	run, err := s.DB.GetRun(runID)
+	if err != nil || len(run.Meta) == 0 {
+		return
+	}
+	if !strings.Contains(string(run.Meta), "isCoverPK") {
+		return
+	}
+	var metaMap map[string]any
+	if json.Unmarshal(run.Meta, &metaMap) != nil {
+		return
+	}
+	tm, ok := metaMap["topicMeta"].(map[string]any)
+	if !ok || tm == nil {
+		return
+	}
+	isPK, _ := tm["isCoverPK"].(bool)
+	if !isPK {
+		return
+	}
+	editorID := strings.TrimSpace(asString(tm["editorId"]))
+	sessionID := strings.TrimSpace(asString(tm["sessionId"]))
+	pickID := strings.TrimSpace(asString(tm["pickId"]))
+	if sessionID == "" || pickID == "" {
+		return
+	}
+
+	var doneImg *store.Image
+	for i := range run.Images {
+		if run.Images[i].Status == "done" && strings.TrimSpace(run.Images[i].Path) != "" {
+			cp := run.Images[i]
+			doneImg = &cp
+			break
+		}
+	}
+	if doneImg == nil {
+		return
+	}
+
+	var rec struct {
+		StyleIds []string `json:"styleIds"`
+		LayoutID string   `json:"layoutId"`
+		Ratio    string   `json:"ratio"`
+	}
+	_ = json.Unmarshal(run.Recipe, &rec)
+	styleCode := ""
+	if len(rec.StyleIds) > 0 {
+		styleCode = strings.TrimSpace(rec.StyleIds[0])
+	}
+
+	s.topicEditorMu.Lock()
+	sess, lErr := s.loadTopicSession(sessionID)
+	if lErr != nil || (editorID != "" && sess.EditorID != editorID) {
+		s.topicEditorMu.Unlock()
+		return
+	}
+
+	entry := TopicPKEntry{
+		PickID:    pickID,
+		RunID:     run.ID,
+		ImagePath: strings.TrimSpace(doneImg.Path),
+		ThumbPath: firstStr(strings.TrimSpace(doneImg.Thumb), strings.TrimSpace(doneImg.Path)),
+		Style:     styleCode,
+		Layout:    strings.TrimSpace(rec.LayoutID),
+		Ratio:     strings.TrimSpace(rec.Ratio),
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+
+	matchedIdx := -1
+	for i := range sess.PKEntries {
+		if (sess.PKEntries[i].RunID != "" && sess.PKEntries[i].RunID == entry.RunID) || sess.PKEntries[i].PickID == entry.PickID {
+			matchedIdx = i
+			break
+		}
+	}
+	if matchedIdx >= 0 {
+		existing := sess.PKEntries[matchedIdx]
+		if existing.RunID == entry.RunID && existing.ImagePath == entry.ImagePath && existing.ThumbPath == entry.ThumbPath {
+			s.topicEditorMu.Unlock()
+			return
+		}
+		if entry.Style == "" {
+			entry.Style = existing.Style
+		}
+		if entry.Layout == "" {
+			entry.Layout = existing.Layout
+		}
+		if entry.Ratio == "" {
+			entry.Ratio = existing.Ratio
+		}
+		if existing.CreatedAt != "" {
+			entry.CreatedAt = existing.CreatedAt
+		}
+		sess.PKEntries[matchedIdx] = entry
+	} else {
+		sess.PKEntries = append(sess.PKEntries, entry)
+	}
+	saveErr := s.saveTopicSession(sess)
+	sessEditorID := sess.EditorID
+	sessID := sess.ID
+	s.topicEditorMu.Unlock()
+
+	if saveErr == nil {
+		s.Emit("topic_session", map[string]any{
+			"action":    "pk_updated",
+			"editorId":  sessEditorID,
+			"sessionId": sessID,
+			"pickId":    pickID,
+			"runId":     run.ID,
+		})
+	}
+}
+
 func (s *Server) bumpTopicEditorFeedback(editorID string) {
 	editorID = strings.TrimSpace(editorID)
 	if editorID == "" {
 		return
 	}
+	s.topicEditorMu.Lock()
+	defer s.topicEditorMu.Unlock()
 	ed, err := s.loadTopicEditor(editorID)
 	if err != nil {
 		return
 	}
 	ed.FeedbackSinceCompile++
-	_ = s.saveTopicEditor(ed)
+	if err := s.saveTopicEditor(ed); err != nil && s.Log != nil {
+		s.Log.Warn("bump_topic_editor_feedback_save_failed", "editorId", editorID, "err", err)
+	}
 }
 
 // ==================== HTTP Handlers ====================
@@ -324,8 +657,13 @@ func (s *Server) topicEditorsCreate(_ http.ResponseWriter, r *http.Request) (any
 		Version:  1,
 	}
 	if tplID := strings.TrimSpace(body.TemplateID); tplID != "" {
+		if tplID == "tpl_xhs_handdraw_guide" {
+			tplID = "tpl_xhs_pitfall"
+		}
+		foundTpl := false
 		for _, tpl := range builtinTopicEditorTemplates() {
 			if tpl.ID == tplID {
+				foundTpl = true
 				ed.BuiltinTemplateID = tpl.ID
 				if ed.Name == "" {
 					ed.Name = tpl.Name
@@ -347,6 +685,9 @@ func (s *Server) topicEditorsCreate(_ http.ResponseWriter, r *http.Request) (any
 				ed.AntiPatterns = append([]string{}, tpl.AntiPatterns...)
 				break
 			}
+		}
+		if !foundTpl {
+			return nil, bad("未知的主编模板 ID")
 		}
 	}
 	if ed.Name == "" {
@@ -409,17 +750,13 @@ func (s *Server) topicEditorsGet(_ http.ResponseWriter, r *http.Request) (any, e
 }
 
 func (s *Server) topicEditorsPatch(_ http.ResponseWriter, r *http.Request) (any, error) {
-	ed, err := s.loadTopicEditor(r.PathValue("id"))
-	if err != nil {
-		return nil, err
-	}
 	var body struct {
-		Name         *string         `json:"name"`
-		Platform     *string         `json:"platform"`
-		Niche        *string         `json:"niche"`
-		Audience     *string         `json:"audience"`
-		Goal         *string         `json:"goal"`
-		TasteProfile *string         `json:"tasteProfile"`
+		Name            *string         `json:"name"`
+		Platform        *string         `json:"platform"`
+		Niche           *string         `json:"niche"`
+		Audience        *string         `json:"audience"`
+		Goal            *string         `json:"goal"`
+		TasteProfile    *string         `json:"tasteProfile"`
 		Patterns        *[]TopicPattern `json:"patterns"`
 		AntiPatterns    *[]string       `json:"antiPatterns"`
 		CustomRules     *[]string       `json:"customRules"`
@@ -427,6 +764,12 @@ func (s *Server) topicEditorsPatch(_ http.ResponseWriter, r *http.Request) (any,
 		CompiledMD      *string         `json:"compiledMd"`
 	}
 	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	s.topicEditorMu.Lock()
+	ed, err := s.loadTopicEditor(r.PathValue("id"))
+	if err != nil {
+		s.topicEditorMu.Unlock()
 		return nil, err
 	}
 	if body.Name != nil && strings.TrimSpace(*body.Name) != "" {
@@ -468,26 +811,32 @@ func (s *Server) topicEditorsPatch(_ http.ResponseWriter, r *http.Request) (any,
 		ed.CompiledMD = renderTopicEditorSkillMD(ed)
 	}
 	if err := s.saveTopicEditor(ed); err != nil {
+		s.topicEditorMu.Unlock()
 		return nil, err
 	}
+	s.topicEditorMu.Unlock()
 	s.syncTopicEditorSkillFile(ed)
 	return map[string]any{"ok": true, "editor": ed}, nil
 }
 
 func (s *Server) topicEditorsDelete(_ http.ResponseWriter, r *http.Request) (any, error) {
+	s.topicEditorMu.Lock()
 	ed, err := s.loadTopicEditor(r.PathValue("id"))
 	if err != nil {
+		s.topicEditorMu.Unlock()
 		return nil, err
 	}
 	for _, sm := range s.listTopicSamplesForEditor(ed.ID) {
 		_ = s.DB.DeleteDocHard(topicSampleDocKind, sm.ID)
 	}
-	for _, ss := range s.listTopicSessionsForEditor(ed.ID, 200) {
+	for _, ss := range s.listTopicSessionsForEditor(ed.ID, 0) {
 		_ = s.DB.DeleteDocHard(topicSessionDocKind, ss.ID)
 	}
 	if err := s.DB.DeleteDocHard(topicEditorDocKind, ed.ID); err != nil {
+		s.topicEditorMu.Unlock()
 		return nil, err
 	}
+	s.topicEditorMu.Unlock()
 	if r.URL.Query().Get("removeSkill") == "1" && ed.SkillID != "" {
 		_ = s.skillsManager().Remove(ed.SkillID)
 		s.Emit("skills", map[string]any{"action": "topic_editor_removed", "id": ed.SkillID})
@@ -667,17 +1016,28 @@ func (s *Server) topicEditorSamplesAdd(_ http.ResponseWriter, r *http.Request) (
 		}
 	}
 
+	s.topicEditorMu.Lock()
+	latestEd, lErr := s.loadTopicEditor(ed.ID)
+	if lErr != nil {
+		s.topicEditorMu.Unlock()
+		return nil, lErr
+	}
 	if err := s.saveTopicSample(sm); err != nil {
+		s.topicEditorMu.Unlock()
 		return nil, err
 	}
-	s.recountTopicEditorSamples(ed)
-	ed.FeedbackSinceCompile++
-	_ = s.saveTopicEditor(ed)
+	s.recountTopicEditorSamples(latestEd)
+	latestEd.FeedbackSinceCompile++
+	if err := s.saveTopicEditor(latestEd); err != nil {
+		s.topicEditorMu.Unlock()
+		return nil, err
+	}
+	s.topicEditorMu.Unlock()
 
 	return map[string]any{
 		"ok":           true,
 		"sample":       sm,
-		"editor":       ed,
+		"editor":       latestEd,
 		"driftWarning": sm.DriftWarning,
 	}, nil
 }
@@ -736,15 +1096,17 @@ func (s *Server) extractTopicSampleGene(ctx context.Context, ed *TopicEditorDoc,
 		}
 	}
 
-	rawOut, _, err := s.runRemixLLMWithSkills(ctx, capability, modelRef, "", promptBuf.String(), imageURLs, imagePaths, 900, "topic_gene_extract", nil)
+	llmCtx, cancel := context.WithTimeout(ctx, topicStandardLLMTimeout)
+	defer cancel()
+	rawOut, _, err := s.runRemixLLMWithSkills(llmCtx, capability, modelRef, "", promptBuf.String(), imageURLs, imagePaths, 900, "topic_gene_extract", nil)
 	if err != nil && capability == "vision" {
-		rawOut, _, err = s.runRemixLLMWithSkills(ctx, "text", modelRef, "", promptBuf.String(), nil, nil, 900, "topic_gene_extract", nil)
+		rawOut, _, err = s.runRemixLLMWithSkills(llmCtx, "text", modelRef, "", promptBuf.String(), nil, nil, 900, "topic_gene_extract", nil)
 	}
 	if err != nil {
 		return TopicGeneCard{}, err
 	}
 	var gene TopicGeneCard
-	if err := unmarshalLooseJSON(rawOut, &gene); err != nil {
+	if err := s.unmarshalTopicJSON("gene_extract", rawOut, "", &gene); err != nil {
 		return TopicGeneCard{}, err
 	}
 	return gene, nil
@@ -818,31 +1180,49 @@ func (s *Server) topicEditorSamplesPatch(_ http.ResponseWriter, r *http.Request)
 		sm.DriftWarning = ""
 	}
 
+	s.topicEditorMu.Lock()
+	latestEd, lErr := s.loadTopicEditor(ed.ID)
+	if lErr != nil {
+		s.topicEditorMu.Unlock()
+		return nil, lErr
+	}
 	if err := s.saveTopicSample(&sm); err != nil {
+		s.topicEditorMu.Unlock()
 		return nil, err
 	}
-	s.recountTopicEditorSamples(ed)
-	ed.FeedbackSinceCompile++
-	_ = s.saveTopicEditor(ed)
+	s.recountTopicEditorSamples(latestEd)
+	latestEd.FeedbackSinceCompile++
+	if err := s.saveTopicEditor(latestEd); err != nil {
+		s.topicEditorMu.Unlock()
+		return nil, err
+	}
+	s.topicEditorMu.Unlock()
 	return map[string]any{
 		"ok":     true,
 		"sample": sm,
-		"editor": ed,
+		"editor": latestEd,
 	}, nil
 }
 
 func (s *Server) topicEditorSamplesDelete(_ http.ResponseWriter, r *http.Request) (any, error) {
 	edID := strings.TrimSpace(r.PathValue("id"))
 	sid := strings.TrimSpace(r.PathValue("sid"))
+	s.topicEditorMu.Lock()
 	ed, err := s.loadTopicEditor(edID)
 	if err != nil {
+		s.topicEditorMu.Unlock()
 		return nil, err
 	}
 	if err := s.DB.DeleteDocHard(topicSampleDocKind, sid); err != nil {
+		s.topicEditorMu.Unlock()
 		return nil, err
 	}
 	s.recountTopicEditorSamples(ed)
-	_ = s.saveTopicEditor(ed)
+	if err := s.saveTopicEditor(ed); err != nil {
+		s.topicEditorMu.Unlock()
+		return nil, err
+	}
+	s.topicEditorMu.Unlock()
 	return map[string]any{"ok": true, "editor": ed}, nil
 }
 
@@ -880,17 +1260,31 @@ func (s *Server) compileTopicEditor(ctx context.Context, ed *TopicEditorDoc, mod
 	outcomes := s.collectRecentWorkOutcomes(ed.ID, 15)
 	if len(posSamples) == 0 && len(negSamples) == 0 && len(outcomes) == 0 && len(ed.RejectedTopics) == 0 {
 		// Re-render current rules cleanly if user just wants to refresh SKILL.md without samples.
-		ed.CompiledMD = renderTopicEditorSkillMD(ed)
-		if err := s.saveTopicEditor(ed); err != nil {
-			return "", err
+		s.topicEditorMu.Lock()
+		latestEd, lErr := s.loadTopicEditor(ed.ID)
+		if lErr == nil {
+			latestEd.CompiledMD = renderTopicEditorSkillMD(latestEd)
+			if err := s.saveTopicEditor(latestEd); err != nil {
+				s.topicEditorMu.Unlock()
+				return "", err
+			}
+			*ed = *latestEd
+		} else {
+			ed.CompiledMD = renderTopicEditorSkillMD(ed)
+			if err := s.saveTopicEditor(ed); err != nil {
+				s.topicEditorMu.Unlock()
+				return "", err
+			}
 		}
+		s.topicEditorMu.Unlock()
 		s.syncTopicEditorSkillFile(ed)
 		return "已按当前规则重新同步 SKILL.md", nil
 	}
 
+	catalogSnippet := s.buildTopicCatalogPromptSnippet(ed.Niche + " " + ed.TasteProfile)
 	sys := `你是「手绘风」首席爆款方法论蒸馏架构师。请把用户投喂的正例爆款基因、反例避雷基因、拒绝记录与实战作品战绩，对比蒸馏为一份锋利、具体、绝不说正确废话的专属「选题主编规则配方」。
 硬性要求：
-1. 严禁输出“标题吸引人、内容有干货、排版好看”这类正确废话，每一条母版必须包含可套用的句式/结构公式，并映射到 Handraw 图型（SC-* 社媒卡 / IG-* 信息图 / SB-* 漫画分镜）。
+1. 严禁输出“标题吸引人、内容有干货、排版好看”这类正确废话，每一条母版必须包含可套用的句式/结构公式，并映射到下方目录中真实存在的 Handraw 图型与画风编号（SC-* 社媒卡 / IG-* 信息图 / SB-* 漫画分镜）。
 2. 正反例对比提炼出的「一票否决红线」必须锋利具体，能直接用于毙掉低质选题。
 3. 必须尊重用户自定义死命令（CustomRules），绝不能覆盖或删除。
 4. 严格只输出一个 JSON 对象，不要 Markdown 代码块：
@@ -915,7 +1309,9 @@ func (s *Server) compileTopicEditor(ctx context.Context, ed *TopicEditorDoc, mod
     {"isPositive": false, "title": "代表反例标题", "takeaway": "为何必须一票否决（30字内）"}
   ],
   "changelog": "本次相对上一版新增/调整了哪几条核心规律（2~3 句简洁说明）"
-}`
+}
+
+` + catalogSnippet
 
 	var user strings.Builder
 	user.WriteString(fmt.Sprintf("【主编名称】%s（当前版本 v%d · 目标平台 %s）\n", ed.Name, ed.Version, ed.Platform))
@@ -975,7 +1371,9 @@ func (s *Server) compileTopicEditor(ctx context.Context, ed *TopicEditorDoc, mod
 		}
 	}
 
-	chatRes, err := s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
+	llmCtx, cancel := context.WithTimeout(ctx, topicLongLLMTimeout)
+	defer cancel()
+	chatRes, err := s.executeHostChatWithJSONFallback(llmCtx, hostChatRequest{
 		ModelRef:   strings.TrimSpace(modelRef),
 		Scene:      "canvas",
 		Capability: "text",
@@ -984,7 +1382,7 @@ func (s *Server) compileTopicEditor(ctx context.Context, ed *TopicEditorDoc, mod
 		JSONMode:   true,
 	})
 	if err != nil {
-		return "", bad("蒸馏编译失败：" + err.Error())
+		return "", fmt.Errorf("蒸馏编译失败：%w", err)
 	}
 	raw := strings.TrimSpace(asString(chatRes["text"]))
 	var parsed struct {
@@ -994,66 +1392,71 @@ func (s *Server) compileTopicEditor(ctx context.Context, ed *TopicEditorDoc, mod
 		AnchorSamples []TopicAnchorRef `json:"anchorSamples"`
 		Changelog     string           `json:"changelog"`
 	}
-	if err := unmarshalLooseJSON(raw, &parsed); err != nil {
+	if err := s.unmarshalTopicJSON("compile", raw, asString(chatRes["finishReason"]), &parsed); err != nil {
 		return "", bad("编译结果 JSON 解析失败，请重试")
+	}
+
+	s.validateTopicPatterns(parsed.Patterns)
+
+	// Reload latest editor under lock before merging so concurrent edits/rejections are never clobbered (#921).
+	s.topicEditorMu.Lock()
+	latestEd, lErr := s.loadTopicEditor(ed.ID)
+	if lErr != nil {
+		s.topicEditorMu.Unlock()
+		return "", lErr
 	}
 
 	// Archive previous version before bumping, then allocate maxVersion + 1 so branching off an older version never collides (#905)
 	prevSnap := TopicEditorVersion{
-		Version:       ed.Version,
-		CompiledAt:    firstStr(ed.UpdatedAt, time.Now().UTC().Format(time.RFC3339)),
-		Changelog:     ed.LastChangelog,
-		TasteProfile:  ed.TasteProfile,
-		Patterns:      append([]TopicPattern{}, ed.Patterns...),
-		AntiPatterns:  append([]string{}, ed.AntiPatterns...),
-		CustomRules:   append([]string{}, ed.CustomRules...),
-		AnchorSamples: append([]TopicAnchorRef{}, ed.AnchorSamples...),
-		CompiledMD:    ed.CompiledMD,
+		Version:       latestEd.Version,
+		CompiledAt:    firstStr(latestEd.UpdatedAt, time.Now().UTC().Format(time.RFC3339)),
+		Changelog:     latestEd.LastChangelog,
+		TasteProfile:  latestEd.TasteProfile,
+		Patterns:      append([]TopicPattern{}, latestEd.Patterns...),
+		AntiPatterns:  append([]string{}, latestEd.AntiPatterns...),
+		CustomRules:   append([]string{}, latestEd.CustomRules...),
+		AnchorSamples: append([]TopicAnchorRef{}, latestEd.AnchorSamples...),
+		CompiledMD:    latestEd.CompiledMD,
 	}
-	ed.Versions = prependTopicVersionDedup(ed.Versions, prevSnap, 15)
+	latestEd.Versions = prependTopicVersionDedup(latestEd.Versions, prevSnap, 15)
 
-	ed.Version = maxTopicEditorVersion(ed) + 1
-	ed.RestoredFrom = 0
+	latestEd.Version = maxTopicEditorVersion(latestEd) + 1
+	latestEd.RestoredFrom = 0
 	if strings.TrimSpace(parsed.TasteProfile) != "" {
-		ed.TasteProfile = strings.TrimSpace(parsed.TasteProfile)
+		latestEd.TasteProfile = strings.TrimSpace(parsed.TasteProfile)
 	}
 	if len(parsed.Patterns) > 0 {
-		for i := range parsed.Patterns {
-			if strings.TrimSpace(parsed.Patterns[i].ID) == "" {
-				parsed.Patterns[i].ID = fmt.Sprintf("pat_%d", i+1)
-			}
-			if parsed.Patterns[i].Weight <= 0 {
-				parsed.Patterns[i].Weight = 1.0
-			}
-		}
-		ed.Patterns = parsed.Patterns
+		latestEd.Patterns = parsed.Patterns
 	}
 	if len(parsed.AntiPatterns) > 0 {
-		ed.AntiPatterns = parsed.AntiPatterns
+		latestEd.AntiPatterns = parsed.AntiPatterns
 	}
 	if len(parsed.AnchorSamples) > 0 {
-		ed.AnchorSamples = parsed.AnchorSamples
+		latestEd.AnchorSamples = parsed.AnchorSamples
 	}
-	ed.LastChangelog = firstStr(strings.TrimSpace(parsed.Changelog), fmt.Sprintf("基于 %d 篇正例、%d 篇反例与 %d 条实战反馈升级至 v%d", len(posSamples), len(negSamples), len(outcomes), ed.Version))
-	ed.FeedbackSinceCompile = 0
-	ed.PositiveCount = len(posSamples)
-	ed.NegativeCount = len(negSamples)
-	ed.CompiledMD = renderTopicEditorSkillMD(ed)
-	ed.Versions = prependTopicVersionDedup(ed.Versions, TopicEditorVersion{
-		Version:       ed.Version,
+	latestEd.LastChangelog = firstStr(strings.TrimSpace(parsed.Changelog), fmt.Sprintf("基于 %d 篇正例、%d 篇反例与 %d 条实战反馈升级至 v%d", len(posSamples), len(negSamples), len(outcomes), latestEd.Version))
+	latestEd.FeedbackSinceCompile = 0
+	s.recountTopicEditorSamples(latestEd)
+	latestEd.CompiledMD = renderTopicEditorSkillMD(latestEd)
+	latestEd.Versions = prependTopicVersionDedup(latestEd.Versions, TopicEditorVersion{
+		Version:       latestEd.Version,
 		CompiledAt:    time.Now().UTC().Format(time.RFC3339),
-		Changelog:     ed.LastChangelog,
-		TasteProfile:  ed.TasteProfile,
-		Patterns:      append([]TopicPattern{}, ed.Patterns...),
-		AntiPatterns:  append([]string{}, ed.AntiPatterns...),
-		CustomRules:   append([]string{}, ed.CustomRules...),
-		AnchorSamples: append([]TopicAnchorRef{}, ed.AnchorSamples...),
-		CompiledMD:    ed.CompiledMD,
+		Changelog:     latestEd.LastChangelog,
+		TasteProfile:  latestEd.TasteProfile,
+		Patterns:      append([]TopicPattern{}, latestEd.Patterns...),
+		AntiPatterns:  append([]string{}, latestEd.AntiPatterns...),
+		CustomRules:   append([]string{}, latestEd.CustomRules...),
+		AnchorSamples: append([]TopicAnchorRef{}, latestEd.AnchorSamples...),
+		CompiledMD:    latestEd.CompiledMD,
 	}, 15)
 
-	if err := s.saveTopicEditor(ed); err != nil {
+	if err := s.saveTopicEditor(latestEd); err != nil {
+		s.topicEditorMu.Unlock()
 		return "", err
 	}
+	*ed = *latestEd
+	s.topicEditorMu.Unlock()
+
 	s.syncTopicEditorSkillFile(ed)
 	return ed.LastChangelog, nil
 }
@@ -1087,17 +1490,20 @@ func prependTopicVersionDedup(existing []TopicEditorVersion, snap TopicEditorVer
 // POST /api/topic-editors/{id}/rollback (#885, #905)
 // Switches active version in-place without bumping version number or creating duplicate versions.
 func (s *Server) topicEditorRollback(_ http.ResponseWriter, r *http.Request) (any, error) {
-	ed, err := s.loadTopicEditor(r.PathValue("id"))
-	if err != nil {
-		return nil, err
-	}
 	var body struct {
 		Version int `json:"version"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
+	s.topicEditorMu.Lock()
+	ed, err := s.loadTopicEditor(r.PathValue("id"))
+	if err != nil {
+		s.topicEditorMu.Unlock()
+		return nil, err
+	}
 	if body.Version == ed.Version {
+		s.topicEditorMu.Unlock()
 		return map[string]any{"ok": true, "editor": ed}, nil
 	}
 	var target *TopicEditorVersion
@@ -1109,6 +1515,7 @@ func (s *Server) topicEditorRollback(_ http.ResponseWriter, r *http.Request) (an
 		}
 	}
 	if target == nil {
+		s.topicEditorMu.Unlock()
 		return nil, notFound("未找到目标历史版本")
 	}
 
@@ -1138,13 +1545,15 @@ func (s *Server) topicEditorRollback(_ http.ResponseWriter, r *http.Request) (an
 	ed.LastChangelog = firstStr(strings.TrimSpace(target.Changelog), fmt.Sprintf("v%d 规则快照", target.Version))
 	ed.CompiledMD = renderTopicEditorSkillMD(ed)
 	if err := s.saveTopicEditor(ed); err != nil {
+		s.topicEditorMu.Unlock()
 		return nil, err
 	}
+	s.topicEditorMu.Unlock()
 	s.syncTopicEditorSkillFile(ed)
 	return map[string]any{"ok": true, "editor": ed}, nil
 }
 
-func normalizePickCard(c *TopicPickCard, fallbackSlot, fallbackBadge, platform string) {
+func (s *Server) normalizePickCard(c *TopicPickCard, fallbackSlot, fallbackBadge, platform string) {
 	if c == nil {
 		return
 	}
@@ -1163,31 +1572,29 @@ func normalizePickCard(c *TopicPickCard, fallbackSlot, fallbackBadge, platform s
 	if c.RecommendedSpec.Ratio == "" {
 		c.RecommendedSpec.Ratio = defaultRatioForTopicPlatform(c.RecommendedSpec.Platform)
 	}
-	if c.RecommendedSpec.Layout == "" {
-		c.RecommendedSpec.Layout = "SC-014"
-	}
-	if c.RecommendedSpec.LayoutKind == "" {
-		c.RecommendedSpec.LayoutKind = inferLayoutKind(c.RecommendedSpec.Layout)
-	}
+	s.validateTopicVisualRecipe(&c.RecommendedSpec)
 	if c.RecommendedSpec.PageCount <= 0 {
 		c.RecommendedSpec.PageCount = 6
 	}
-	c.Lights.Visualizable.Status = normalizeLightStatus(c.Lights.Visualizable.Status)
-	c.Lights.Hook3s.Status = normalizeLightStatus(c.Lights.Hook3s.Status)
-	c.Lights.SaveWorthy.Status = normalizeLightStatus(c.Lights.SaveWorthy.Status)
-	c.Lights.InfoGap.Status = normalizeLightStatus(c.Lights.InfoGap.Status)
-	if c.Lights.Visualizable.Reason == "" {
-		c.Lights.Visualizable.Reason = "具备明确可绘制的画面主体与动作"
+	if c.RecommendedSpec.LayoutKind == "SB" && len(c.RecommendedSpec.Outline) > 0 {
+		c.RecommendedSpec.Outline = stripSBCoverPrefixFromOutline(c.RecommendedSpec.Outline)
 	}
-	if c.Lights.Hook3s.Reason == "" {
-		c.Lights.Hook3s.Reason = "主标题精炼且直击痛点"
+	normalizeOneLight := func(item *TopicLightItem) {
+		rawStatus := strings.TrimSpace(item.Status)
+		item.Status = normalizeLightStatus(rawStatus)
+		item.Reason = strings.TrimSpace(item.Reason)
+		item.FixTip = strings.TrimSpace(item.FixTip)
+		if item.Reason == "" {
+			if rawStatus == "" {
+				item.Status = "yellow"
+			}
+			item.Reason = "待人工复核"
+		}
 	}
-	if c.Lights.SaveWorthy.Reason == "" {
-		c.Lights.SaveWorthy.Reason = "包含可带走的清单或对比框架"
-	}
-	if c.Lights.InfoGap.Reason == "" {
-		c.Lights.InfoGap.Reason = "切口具体，避免泛泛常识"
-	}
+	normalizeOneLight(&c.Lights.Visualizable)
+	normalizeOneLight(&c.Lights.Hook3s)
+	normalizeOneLight(&c.Lights.SaveWorthy)
+	normalizeOneLight(&c.Lights.InfoGap)
 }
 
 // POST /api/topic-editors/{id}/audition (#892)
@@ -1254,8 +1661,14 @@ func (s *Server) topicEditorAudition(_ http.ResponseWriter, r *http.Request) (an
 
 	targetPlatform := normalizeTopicPlatform(firstStr(body.Platform, ed.Platform))
 	targetRatio := defaultRatioForTopicPlatform(targetPlatform)
+	catalogSnippet := s.buildTopicCatalogPromptSnippet(evalEd.Niche + " " + inputText)
+	cappedCompiledMD := firstNRunes(compiledMD, topicCompiledMDMaxRunes)
 	sys := fmt.Sprintf(`你是「手绘风」毒舌选题主编（沙盒试跑模式）。请严格依据下方主编 SKILL.md 的品味、母版与红线进行决策，输出 1 个 🏆 primaryPick、最多 1 个 alternative 以及 1~3 个 rejected（毫不留情指出踩雷点）。
-严格只输出一个 JSON 对象，不要 Markdown 代码块：
+硬性内容规范：
+1. 每页 outline 必须独立自洽（40~90 汉字）：写明具体角色/主体与外貌特征（严禁使用“她/他/两人/主角/对方/同上”等裸代词）、具体时间地点、肉眼可见的动作神态与关键道具，严禁写抽象剧情概括。
+2. 若推荐图型为漫画/故事分镜（SB-* 或 layoutKind="SB"），第 1 页必须直接进入故事第 1 幕具体动作画面，严禁做封面海报页，严禁在 P1 写“P1 封面”，严禁使用 SC-001 或 IG-*。
+3. recommendedSpec.style 与 recommendedSpec.layout 必须从下方真实可用目录中选择。
+4. 严格只输出一个 JSON 对象，不要 Markdown 代码块：
 {
   "primaryPick": {
     "slot": "primary",
@@ -1278,8 +1691,10 @@ func (s *Server) topicEditorAudition(_ http.ResponseWriter, r *http.Request) (an
   "rejected": [{"title": "被淘汰写法", "reason": "具体毒舌原因", "hitRule": "命中红线", "fatalLight": "hook3s"}]
 }
 
+%s
+
 【本次试跑使用的主编 SKILL.md（v%d）】
-%s`, targetPlatform, targetRatio, usedVersion, compiledMD)
+%s`, targetPlatform, targetRatio, catalogSnippet, usedVersion, cappedCompiledMD)
 
 	var user strings.Builder
 	switch mode {
@@ -1305,7 +1720,9 @@ func (s *Server) topicEditorAudition(_ http.ResponseWriter, r *http.Request) (an
 		user.WriteString("【沙盒试跑：平庸选题整容】\n原始粗糙想法：" + inputText + "\n请先在 rejected 中指出原始写法的雷点，再输出整容后的主推版。")
 	}
 
-	chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+	llmCtx, cancel := context.WithTimeout(r.Context(), topicStandardLLMTimeout)
+	defer cancel()
+	chatRes, err := s.executeHostChatWithJSONFallback(llmCtx, hostChatRequest{
 		ModelRef:   strings.TrimSpace(body.ModelRef),
 		Scene:      "canvas",
 		Capability: "text",
@@ -1314,22 +1731,22 @@ func (s *Server) topicEditorAudition(_ http.ResponseWriter, r *http.Request) (an
 		JSONMode:   true,
 	})
 	if err != nil {
-		return nil, bad("主编沙盒试跑失败：" + err.Error())
+		return nil, fmt.Errorf("主编沙盒试跑失败：%w", err)
 	}
 	var parsed struct {
 		PrimaryPick  *TopicPickCard      `json:"primaryPick"`
 		Alternatives []TopicPickCard     `json:"alternatives"`
 		Rejected     []TopicRejectedItem `json:"rejected"`
 	}
-	if err := unmarshalLooseJSON(strings.TrimSpace(asString(chatRes["text"])), &parsed); err != nil {
+	if err := s.unmarshalTopicJSON("audition", strings.TrimSpace(asString(chatRes["text"])), asString(chatRes["finishReason"]), &parsed); err != nil {
 		return nil, bad("沙盒试跑返回格式解析失败，请重试")
 	}
 	if parsed.PrimaryPick == nil {
 		return nil, bad("沙盒试跑未生成有效主推选题，请重试")
 	}
-	normalizePickCard(parsed.PrimaryPick, "primary", "🏆 主推试跑", targetPlatform)
+	s.normalizePickCard(parsed.PrimaryPick, "primary", "🏆 主推试跑", targetPlatform)
 	for i := range parsed.Alternatives {
-		normalizePickCard(&parsed.Alternatives[i], "alt_traffic", "备选切角", targetPlatform)
+		s.normalizePickCard(&parsed.Alternatives[i], "alt_traffic", "备选切角", targetPlatform)
 	}
 	return map[string]any{
 		"ok": true,
@@ -1374,13 +1791,44 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 	samples := s.listTopicSamplesForEditor(ed.ID)
 	recentSessions := s.listTopicSessionsForEditor(ed.ID, 12)
 	var recentTitles []string
+	seenRecent := map[string]bool{}
+	addRecentTitle := func(t string) {
+		t = strings.TrimSpace(t)
+		if t == "" || t == "未命名作品" || t == "直出创作" {
+			return
+		}
+		k := strings.ToLower(t)
+		if seenRecent[k] {
+			return
+		}
+		seenRecent[k] = true
+		recentTitles = append(recentTitles, t)
+	}
 	for _, rs := range recentSessions {
 		if rs.PrimaryPick != nil && rs.PrimaryPick.CoverTitle != "" {
-			recentTitles = append(recentTitles, rs.PrimaryPick.CoverTitle)
+			addRecentTitle(rs.PrimaryPick.CoverTitle)
+		}
+		for _, alt := range rs.Alternatives {
+			if alt.Feedback == "accepted" && alt.CoverTitle != "" {
+				addRecentTitle(alt.CoverTitle)
+			}
+		}
+	}
+	if s.DB != nil {
+		if runs, _, rErr := s.DB.ListRuns(store.RunQuery{Limit: 30}); rErr == nil {
+			for _, run := range runs {
+				if run.Status != "done" && run.Status != "partial" {
+					continue
+				}
+				addRecentTitle(run.Title)
+				if len(recentTitles) >= 30 {
+					break
+				}
+			}
 		}
 	}
 
-	// For filter mode, parse multi-line text prompt into candidates, or auto-pull from local pool (#861).
+	// For filter mode, parse multi-line text prompt into candidates, or auto-pull from local pool (#861, #921).
 	candidates := body.Candidates
 	autoPulled := false
 	if mode == "filter" && len(candidates) == 0 && strings.TrimSpace(body.Prompt) != "" {
@@ -1396,12 +1844,14 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 		if len(srcs) == 0 {
 			srcs = []string{"radar", "vault", "archive"}
 		}
-		pool := s.collectLocalTopicPool(srcs, "", 30, body.PreferComments)
+		pool := s.collectLocalTopicPoolWithOpts(localTopicPoolOptions{
+			Sources:        srcs,
+			LimitPerSource: 30,
+			PreferComments: body.PreferComments,
+			IncludeCounts:  false,
+		})
 		if len(pool.Items) > 0 {
-			candidates = pool.Items
-			if len(candidates) > 35 {
-				candidates = candidates[:35]
-			}
+			candidates = balanceTopicCandidatesBySource(pool.Items, 35)
 			autoPulled = true
 		}
 	}
@@ -1415,7 +1865,7 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 	var shortlisted []scoredTopicCandidate
 	var autoDropped []TopicRejectedItem
 	if mode == "filter" {
-		shortlisted, autoDropped = rankTopicFilterCandidates(ed, samples, candidates, recentTitles)
+		shortlisted, autoDropped = rankTopicFilterCandidatesWithOpts(ed, samples, candidates, recentTitles, body.PreferComments)
 		if len(shortlisted) == 0 && len(candidates) > 0 {
 			// Ensure at least top 3 survive if everything hit soft threshold so user gets constructive rewrite
 			for i := 0; i < len(candidates) && i < 3; i++ {
@@ -1425,6 +1875,7 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 	}
 
 	outcomes := s.collectRecentWorkOutcomes(ed.ID, 15)
+	catalogSnippet := s.buildTopicCatalogPromptSnippet(ed.Niche + " " + body.Prompt)
 
 	sys := fmt.Sprintf(`你是「手绘风」毒舌选题主编兼决策降维引擎。你的核心使命不是发散出 10 个“看起来都不错”的选题让用户陷入决策瘫痪，而是**替用户做减法和拍板**！
 
@@ -1442,10 +1893,11 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
    - hook3s（3秒看不懂）：≤15字带数字/反差/痛点 = green；平淡汇报 = red
    - saveWorthy（划走后不后悔）：清单/公式/避坑表/强共鸣 = green；看完“哦有道理” = red
    - infoGap（是不是正确废话）：反直觉细节/案例 = green；烂大街常识 = red
-4. 视觉配方绑定 Handraw 目录：
+4. 视觉配方绑定 Handraw 目录与单页自洽规范：
    - 默认目标平台：%s（比例 %s）；
-   - 推荐图型 layout 从真实编码挑（如干货清单 IG-003/IG-007/IG-008/IG-032；社媒卡 SC-014/SC-020/SC-008；漫画分镜 SB-006/SB-003/SB-007）；
-   - 若为漫画/故事（SB-*），outline 第 1 页直接进入故事第 1 幕真实动作画面，严禁做大标题封面海报页；每页 outline 需简洁具象、自带主体与场景。
+   - recommendedSpec.style 与 recommendedSpec.layout 必须严格从下方真实目录中挑选，严禁杜撰不存在的编号；
+   - **每页大纲自洽铁律（40~90 汉字/页）**：每页生图调用都是完全无状态的，outline 每页必须独立自洽——点明具体角色/主体与简短外貌穿搭（严禁使用“她/他/两人/主角/对方/同上”等裸代词）、写清具体时间与地点、描写肉眼可见的动作与表情（避免抽象剧情概括）并列出关键物件；
+   - **漫画/故事禁止封面页铁律**：若推荐图型为 SB-*（或 layoutKind="SB"），第 1 页必须直接进入故事第 1 幕具体动作画面，严禁生成封面海报页，严禁在 P1 写“P1 封面”，严禁使用 SC-001 或 IG-*。
 5. 严格只输出一个 JSON 对象，不要 Markdown 代码块：
 {
   "primaryPick": {
@@ -1468,7 +1920,7 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
       "layoutKind": "IG",
       "style": "FA-002",
       "pageCount": 6,
-      "outline": ["P1 封面：...", "P2：...", "P3：...", "P4：...", "P5：...", "P6 总结：..."]
+      "outline": ["P1：...", "P2：...", "P3：...", "P4：...", "P5：...", "P6：..."]
     },
     "lights": {
       "visualizable": {"status": "green", "reason": "简短理由", "fixTip": ""},
@@ -1481,11 +1933,13 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
   "rejected": [
     {"title": "被淘汰的想法或素材", "reason": "毒舌具体淘汰理由", "hitRule": "命中的红线名", "fatalLight": "visualizable|hook3s|saveWorthy|infoGap"}
   ]
-}`, targetPlatform, targetRatio, targetPlatform, targetRatio)
+}
 
-	// Embed this editor's compiled SKILL.md directly into system prompt!
+%s`, targetPlatform, targetRatio, targetPlatform, targetRatio, catalogSnippet)
+
+	// Embed this editor's compiled SKILL.md directly into system prompt (capped to 6000 runes #921).
 	if strings.TrimSpace(ed.CompiledMD) != "" {
-		sys += "\n\n【当前启用的个人爆款主编 SKILL.md（最高品味与排雷依据）】\n<skill id=\"" + ed.SkillID + "\" name=\"" + ed.Name + "\">\n" + ed.CompiledMD + "\n</skill>"
+		sys += "\n\n【当前启用的个人爆款主编 SKILL.md（最高品味与排雷依据）】\n<skill id=\"" + ed.SkillID + "\" name=\"" + ed.Name + "\">\n" + firstNRunes(ed.CompiledMD, topicCompiledMDMaxRunes) + "\n</skill>"
 	}
 
 	var user strings.Builder
@@ -1537,18 +1991,25 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 			user.WriteString("用户没有给具体词，请直接根据主编赛道、母版与下方本地实时热点，拍板“今天最值得发”的选题！\n")
 		}
 		if useLocalCtx {
-			ctxPool := s.collectLocalTopicPool([]string{"radar", "vault"}, strings.TrimSpace(body.Prompt), 10, false)
+			ctxPool := s.collectLocalTopicPoolWithOpts(localTopicPoolOptions{
+				Sources:        []string{"radar", "vault"},
+				Query:          strings.TrimSpace(body.Prompt),
+				LimitPerSource: 10,
+				PreferComments: body.PreferComments,
+				IncludeCounts:  false,
+			})
 			if len(ctxPool.Items) == 0 && strings.TrimSpace(body.Prompt) != "" {
-				ctxPool = s.collectLocalTopicPool([]string{"radar", "vault"}, "", 10, false)
+				ctxPool = s.collectLocalTopicPoolWithOpts(localTopicPoolOptions{
+					Sources:        []string{"radar", "vault"},
+					LimitPerSource: 10,
+					PreferComments: body.PreferComments,
+					IncludeCounts:  false,
+				})
 			}
-			if len(ctxPool.Items) > 0 {
+			balancedCtx := balanceTopicCandidatesBySource(ctxPool.Items, 14)
+			if len(balancedCtx) > 0 {
 				user.WriteString("\n【本地实时热点与热评参考（请优先结合这些真实信号出题，并在 evidenceSource / commentSignals 中注明来源）】\n")
-				limit := len(ctxPool.Items)
-				if limit > 14 {
-					limit = 14
-				}
-				for i := 0; i < limit; i++ {
-					it := ctxPool.Items[i]
+				for _, it := range balancedCtx {
 					line := fmt.Sprintf("- [%s] 《%s》", it.SourceType, firstNRunes(it.Title, 52))
 					if it.Outlier >= 1.8 {
 						line += fmt.Sprintf(" %.1fx", it.Outlier)
@@ -1592,7 +2053,9 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 		}
 	}
 
-	chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+	llmCtx, cancel := context.WithTimeout(r.Context(), topicLongLLMTimeout)
+	defer cancel()
+	chatRes, err := s.executeHostChatWithJSONFallback(llmCtx, hostChatRequest{
 		ModelRef:   strings.TrimSpace(body.ModelRef),
 		Scene:      "canvas",
 		Capability: "text",
@@ -1601,7 +2064,7 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 		JSONMode:   true,
 	})
 	if err != nil {
-		return nil, bad("选题主编分析失败：" + err.Error())
+		return nil, fmt.Errorf("选题主编分析失败：%w", err)
 	}
 	raw := strings.TrimSpace(asString(chatRes["text"]))
 	var parsed struct {
@@ -1609,14 +2072,14 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 		Alternatives []TopicPickCard     `json:"alternatives"`
 		Rejected     []TopicRejectedItem `json:"rejected"`
 	}
-	if err := unmarshalLooseJSON(raw, &parsed); err != nil {
+	if err := s.unmarshalTopicJSON("decide", raw, asString(chatRes["finishReason"]), &parsed); err != nil {
 		return nil, bad("选题主编返回结构解析失败，请重试")
 	}
 	if parsed.PrimaryPick == nil || strings.TrimSpace(parsed.PrimaryPick.CoverTitle) == "" {
 		return nil, bad("选题主编未生成有效主推选题，请重试")
 	}
 
-	normalizePickCard(parsed.PrimaryPick, "primary", "🏆 今日唯一主推", targetPlatform)
+	s.normalizePickCard(parsed.PrimaryPick, "primary", "🏆 今日唯一主推", targetPlatform)
 	if len(parsed.Alternatives) > 2 {
 		parsed.Alternatives = parsed.Alternatives[:2]
 	}
@@ -1627,7 +2090,7 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 			defSlot = "alt_explore"
 			defBadge = "✨ 20% 跨界探索"
 		}
-		normalizePickCard(&parsed.Alternatives[i], defSlot, defBadge, targetPlatform)
+		s.normalizePickCard(&parsed.Alternatives[i], defSlot, defBadge, targetPlatform)
 	}
 	allRejected := append(parsed.Rejected, autoDropped...)
 	if len(allRejected) > 10 {
@@ -1718,8 +2181,11 @@ func (s *Server) topicEditorFixLight(_ http.ResponseWriter, r *http.Request) (an
 
 	cardJSON, _ := json.Marshal(target)
 	sys := `你是手绘风毒舌选题主编，正在执行「一键消红灯」手术级改写。
-只针对指定短板维度定向优化该选题的封面标题、副标题、第一眼画面意象、切入角度与大纲要点，使其真正达到绿灯标准，同时保留原选题的核心赛道与推荐图型定位。
-严格只输出一个 JSON 对象，不要 Markdown 代码块：
+只针对指定短板维度定向优化该选题的封面标题、副标题、第一眼画面意象、切入角度与大纲要点，使其真正达到绿灯标准，同时保留原选题的核心赛道与推荐图型定位，严禁违背主编的避雷红线（AntiPatterns）和用户死命令（CustomRules）。
+硬性内容规范：
+1. 每页 outline 必须独立自洽（40~90 汉字）：写明具体角色/主体与简短外貌特征（严禁“她/他/两人/主角/对方/同上”等裸代词）、具体时间地点、可见动作表情与关键道具，严禁抽象剧情概括。
+2. 若当前推荐图型为 SB-*（layoutKind="SB"），第 1 页必须直接进入故事第 1 幕具体动作画面，严禁做封面海报页或写“P1 封面”。
+3. 严格只输出一个 JSON 对象，不要 Markdown 代码块：
 {
   "coverTitle": "优化后的 ≤15 字封面主标题",
   "coverSubtitle": "优化后的副标题/角标",
@@ -1729,18 +2195,29 @@ func (s *Server) topicEditorFixLight(_ http.ResponseWriter, r *http.Request) (an
   "lightReason": "优化后该维度达到绿灯的具体依据（25字内）",
   "changeSummary": "一句话告诉用户改了哪里（如：把抽象词改成了左右对比场景，标题压缩到13字）"
 }`
-	user := fmt.Sprintf("【主编品味】%s\n【需要一键改绿的维度】%s\n【当前选题卡 JSON】\n%s", ed.TasteProfile, lightDesc, string(cardJSON))
+	var userBuf strings.Builder
+	userBuf.WriteString("【主编品味】" + ed.TasteProfile + "\n")
+	if len(ed.AntiPatterns) > 0 {
+		userBuf.WriteString("【主编避雷红线（严禁触犯）】\n- " + strings.Join(ed.AntiPatterns, "\n- ") + "\n")
+	}
+	if len(ed.CustomRules) > 0 {
+		userBuf.WriteString("【用户不可违背死命令】\n- " + strings.Join(ed.CustomRules, "\n- ") + "\n")
+	}
+	userBuf.WriteString("【需要一键改绿的维度】" + lightDesc + "\n")
+	userBuf.WriteString("【当前选题卡 JSON】\n" + string(cardJSON))
 
-	chatRes, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
+	llmCtx, cancel := context.WithTimeout(r.Context(), topicStandardLLMTimeout)
+	defer cancel()
+	chatRes, err := s.executeHostChatWithJSONFallback(llmCtx, hostChatRequest{
 		ModelRef:   strings.TrimSpace(body.ModelRef),
 		Scene:      "canvas",
 		Capability: "text",
 		System:     sys,
-		Messages:   []providers.ChatMessage{{Role: "user", Content: user}},
+		Messages:   []providers.ChatMessage{{Role: "user", Content: userBuf.String()}},
 		JSONMode:   true,
 	})
 	if err != nil {
-		return nil, bad("一键改绿失败：" + err.Error())
+		return nil, fmt.Errorf("一键改绿失败：%w", err)
 	}
 	var parsed struct {
 		CoverTitle    string   `json:"coverTitle"`
@@ -1751,41 +2228,75 @@ func (s *Server) topicEditorFixLight(_ http.ResponseWriter, r *http.Request) (an
 		LightReason   string   `json:"lightReason"`
 		ChangeSummary string   `json:"changeSummary"`
 	}
-	if err := unmarshalLooseJSON(strings.TrimSpace(asString(chatRes["text"])), &parsed); err != nil {
+	if err := s.unmarshalTopicJSON("fix_light", strings.TrimSpace(asString(chatRes["text"])), asString(chatRes["finishReason"]), &parsed); err != nil {
 		return nil, bad("改绿结果解析失败，请重试")
 	}
-	if strings.TrimSpace(parsed.CoverTitle) != "" {
-		target.CoverTitle = strings.TrimSpace(parsed.CoverTitle)
+
+	applyFix := func(dst *TopicPickCard) {
+		if strings.TrimSpace(parsed.CoverTitle) != "" {
+			dst.CoverTitle = strings.TrimSpace(parsed.CoverTitle)
+		}
+		if strings.TrimSpace(parsed.CoverSubtitle) != "" {
+			dst.CoverSubtitle = strings.TrimSpace(parsed.CoverSubtitle)
+		}
+		if strings.TrimSpace(parsed.VisualScene) != "" {
+			dst.VisualScene = strings.TrimSpace(parsed.VisualScene)
+		}
+		if strings.TrimSpace(parsed.AngleSummary) != "" {
+			dst.AngleSummary = strings.TrimSpace(parsed.AngleSummary)
+		}
+		if len(parsed.Outline) > 0 {
+			dst.RecommendedSpec.Outline = parsed.Outline
+			if inferLayoutKind(dst.RecommendedSpec.Layout) == "SB" || strings.EqualFold(dst.RecommendedSpec.LayoutKind, "SB") {
+				dst.RecommendedSpec.Outline = stripSBCoverPrefixFromOutline(dst.RecommendedSpec.Outline)
+			}
+		}
+		greenItem := TopicLightItem{
+			Status: "green",
+			Reason: firstStr(strings.TrimSpace(parsed.LightReason), "已定向优化达标"),
+			FixTip: "",
+		}
+		switch body.LightKey {
+		case "visualizable":
+			dst.Lights.Visualizable = greenItem
+		case "hook3s":
+			dst.Lights.Hook3s = greenItem
+		case "saveWorthy":
+			dst.Lights.SaveWorthy = greenItem
+		case "infoGap":
+			dst.Lights.InfoGap = greenItem
+		}
 	}
-	if strings.TrimSpace(parsed.CoverSubtitle) != "" {
-		target.CoverSubtitle = strings.TrimSpace(parsed.CoverSubtitle)
-	}
-	if strings.TrimSpace(parsed.VisualScene) != "" {
-		target.VisualScene = strings.TrimSpace(parsed.VisualScene)
-	}
-	if strings.TrimSpace(parsed.AngleSummary) != "" {
-		target.AngleSummary = strings.TrimSpace(parsed.AngleSummary)
-	}
-	if len(parsed.Outline) > 0 {
-		target.RecommendedSpec.Outline = parsed.Outline
-	}
-	greenItem := TopicLightItem{
-		Status: "green",
-		Reason: firstStr(strings.TrimSpace(parsed.LightReason), "已定向优化达标"),
-		FixTip: "",
-	}
-	switch body.LightKey {
-	case "visualizable":
-		target.Lights.Visualizable = greenItem
-	case "hook3s":
-		target.Lights.Hook3s = greenItem
-	case "saveWorthy":
-		target.Lights.SaveWorthy = greenItem
-	case "infoGap":
-		target.Lights.InfoGap = greenItem
-	}
-	if sess != nil {
-		_ = s.saveTopicSession(sess)
+
+	if strings.TrimSpace(body.SessionID) != "" {
+		s.topicEditorMu.Lock()
+		if latestSess, lErr := s.loadTopicSession(body.SessionID); lErr == nil && latestSess.EditorID == ed.ID {
+			sess = latestSess
+			var freshTarget *TopicPickCard
+			if sess.PrimaryPick != nil && sess.PrimaryPick.ID == body.PickID {
+				freshTarget = sess.PrimaryPick
+			} else {
+				for i := range sess.Alternatives {
+					if sess.Alternatives[i].ID == body.PickID {
+						freshTarget = &sess.Alternatives[i]
+						break
+					}
+				}
+			}
+			if freshTarget != nil {
+				target = freshTarget
+			}
+			applyFix(target)
+			if err := s.saveTopicSession(sess); err != nil {
+				s.topicEditorMu.Unlock()
+				return nil, err
+			}
+		} else {
+			applyFix(target)
+		}
+		s.topicEditorMu.Unlock()
+	} else {
+		applyFix(target)
 	}
 	return map[string]any{
 		"ok":            true,
@@ -1796,10 +2307,6 @@ func (s *Server) topicEditorFixLight(_ http.ResponseWriter, r *http.Request) (an
 }
 
 func (s *Server) topicEditorFeedback(_ http.ResponseWriter, r *http.Request) (any, error) {
-	ed, err := s.loadTopicEditor(r.PathValue("id"))
-	if err != nil {
-		return nil, err
-	}
 	var body struct {
 		SessionID string `json:"sessionId"`
 		PickID    string `json:"pickId"`
@@ -1815,9 +2322,19 @@ func (s *Server) topicEditorFeedback(_ http.ResponseWriter, r *http.Request) (an
 		return nil, bad("反馈动作必须为 accept 或 reject")
 	}
 
+	s.topicEditorMu.Lock()
+	defer s.topicEditorMu.Unlock()
+
+	ed, err := s.loadTopicEditor(r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+
+	var sess *TopicSessionDoc
 	title := strings.TrimSpace(body.Title)
 	if strings.TrimSpace(body.SessionID) != "" {
-		if sess, sErr := s.loadTopicSession(body.SessionID); sErr == nil && sess.EditorID == ed.ID {
+		if loadedSess, sErr := s.loadTopicSession(body.SessionID); sErr == nil && loadedSess.EditorID == ed.ID {
+			sess = loadedSess
 			if sess.PrimaryPick != nil && sess.PrimaryPick.ID == body.PickID {
 				sess.PrimaryPick.Feedback = act + "ed"
 				title = firstStr(title, sess.PrimaryPick.CoverTitle)
@@ -1830,7 +2347,9 @@ func (s *Server) topicEditorFeedback(_ http.ResponseWriter, r *http.Request) (an
 					}
 				}
 			}
-			_ = s.saveTopicSession(sess)
+			if err := s.saveTopicSession(sess); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -1845,10 +2364,14 @@ func (s *Server) topicEditorFeedback(_ http.ResponseWriter, r *http.Request) (an
 			ed.RejectedTopics = ed.RejectedTopics[:60]
 		}
 		ed.FeedbackSinceCompile++
-		_ = s.saveTopicEditor(ed)
+		if err := s.saveTopicEditor(ed); err != nil {
+			return nil, err
+		}
 	}
 	return map[string]any{
 		"ok":                   true,
+		"editor":               ed,
+		"session":              sess,
 		"feedbackSinceCompile": ed.FeedbackSinceCompile,
 		"rejectedCount":        len(ed.RejectedTopics),
 	}, nil
@@ -1863,6 +2386,16 @@ func (s *Server) topicEditorSessionsList(_ http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) topicEditorSessionPatch(_ http.ResponseWriter, r *http.Request) (any, error) {
+	var body struct {
+		PKEntry       *TopicPKEntry `json:"pkEntry"`
+		WinningPickID *string       `json:"winningPickId"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	s.topicEditorMu.Lock()
+	defer s.topicEditorMu.Unlock()
+
 	ed, err := s.loadTopicEditor(r.PathValue("id"))
 	if err != nil {
 		return nil, err
@@ -1871,13 +2404,6 @@ func (s *Server) topicEditorSessionPatch(_ http.ResponseWriter, r *http.Request)
 	if err != nil || sess.EditorID != ed.ID {
 		return nil, notFound("决策会话不存在")
 	}
-	var body struct {
-		PKEntry       *TopicPKEntry `json:"pkEntry"`
-		WinningPickID *string       `json:"winningPickId"`
-	}
-	if err := decode(r, &body); err != nil {
-		return nil, err
-	}
 	if body.PKEntry != nil && strings.TrimSpace(body.PKEntry.PickID) != "" {
 		entry := *body.PKEntry
 		if entry.CreatedAt == "" {
@@ -1885,7 +2411,7 @@ func (s *Server) topicEditorSessionPatch(_ http.ResponseWriter, r *http.Request)
 		}
 		replaced := false
 		for i := range sess.PKEntries {
-			if sess.PKEntries[i].PickID == entry.PickID {
+			if sess.PKEntries[i].PickID == entry.PickID || (entry.RunID != "" && sess.PKEntries[i].RunID == entry.RunID) {
 				sess.PKEntries[i] = entry
 				replaced = true
 				break

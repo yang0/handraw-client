@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yang0/handraw-client/internal/jobs"
+	"github.com/yang0/handraw-client/internal/resources"
 	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/store"
 	"github.com/yang0/handraw-client/internal/viral"
@@ -500,7 +502,7 @@ func TestTopicEditorLocalPoolBootstrapBatchImportAndAITune(t *testing.T) {
 	}
 
 	// 5. Decide in filter mode with empty candidates & empty prompt -> auto-pulls local pool + TopComments
-	setReply(`{"editorNote":"已从本地库挑出最值得做的1条","primaryPick":{"candidateIdx":1,"coverTitle":"别再死磕透视书！这3张翻车对照图救了我的草稿","coverSubtitle":"评论区都在求的光影模板","visualScene":"手绘对照卡","angleSummary":"直击评论区没看懂比例的痛点","outline":["翻车图","对照修复","模板"],"commentSignals":["评论区高频求对照图模板","观众反馈光影比例没看懂"],"lights":{"traffic":{"status":"green","reason":"ok"},"infoGap":{"status":"green","reason":"ok"},"visual":{"status":"green","reason":"ok"},"conversion":{"status":"green","reason":"ok"}}},"backupPicks":[],"killedPicks":[]}`)
+	setReply(`{"primaryPick":{"slot":"primary","goalBadge":"🏆 今日唯一主推","coverTitle":"别再死磕透视书！这3张翻车对照图救了我的草稿","coverSubtitle":"评论区都在求的光影模板","visualScene":"手绘对照卡","angleSummary":"直击评论区没看懂比例的痛点","hardReason":"评论区催更明确","recommendedSpec":{"platform":"xiaohongshu","ratio":"3:4","layout":"SC-005","layoutKind":"SC","style":"FA-002","pageCount":3,"outline":["翻车图","对照修复","模板"]},"commentSignals":["评论区高频求对照图模板","观众反馈光影比例没看懂"],"lights":{"visualizable":{"status":"green","reason":"左右翻车对照画面直观"},"hook3s":{"status":"green","reason":"数字反差3秒抓住痛点"},"saveWorthy":{"status":"green","reason":"附带光影修复模板"},"infoGap":{"status":"green","reason":"切入具体透视翻车点"}}},"alternatives":[],"rejected":[]}`)
 	rrDec := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/decide", map[string]any{
 		"mode":           "filter",
 		"autoSources":    []string{"radar", "vault"},
@@ -522,7 +524,7 @@ func TestTopicEditorLocalPoolBootstrapBatchImportAndAITune(t *testing.T) {
 	}
 
 	// 6. Decide in generate mode with useLocalContext: true -> injects local hot items
-	setReply(`{"editorNote":"结合本地热点出题","primaryPick":{"coverTitle":"光影比例总画歪？3个手绘坐标点一次对齐","coverSubtitle":"附自检清单","visualScene":"坐标卡","angleSummary":"回应评论区痛点","outline":["问题","坐标点","演示"],"lights":{"traffic":{"status":"green","reason":"ok"},"infoGap":{"status":"green","reason":"ok"},"visual":{"status":"green","reason":"ok"},"conversion":{"status":"green","reason":"ok"}}},"backupPicks":[],"killedPicks":[]}`)
+	setReply(`{"primaryPick":{"slot":"primary","goalBadge":"🏆 今日唯一主推","coverTitle":"光影比例总画歪？3个手绘坐标点一次对齐","coverSubtitle":"附自检清单","visualScene":"坐标卡","angleSummary":"回应评论区痛点","hardReason":"直击评论区高频提问","recommendedSpec":{"platform":"xiaohongshu","ratio":"3:4","layout":"SC-005","layoutKind":"SC","style":"FA-002","pageCount":3,"outline":["问题","坐标点","演示"]},"lights":{"visualizable":{"status":"green","reason":"坐标点示意图直观"},"hook3s":{"status":"green","reason":"直击画歪痛点"},"saveWorthy":{"status":"green","reason":"附自检清单"},"infoGap":{"status":"green","reason":"拆解3个实操坐标"}}},"alternatives":[],"rejected":[]}`)
 	rrGen := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/decide", map[string]any{
 		"mode":            "generate",
 		"useLocalContext": true,
@@ -969,11 +971,11 @@ func TestTopicEditorAuditionSandboxRuleDiffAndLocalArticlePool(t *testing.T) {
 		t.Fatalf("get sessions failed: %d %s", rrSess.Code, rrSess.Body.String())
 	}
 	var sessResp struct {
-		Items []TopicSessionDoc `json:"items"`
+		Sessions []TopicSessionDoc `json:"sessions"`
 	}
 	_ = json.Unmarshal(rrSess.Body.Bytes(), &sessResp)
-	if len(sessResp.Items) != 0 {
-		t.Fatalf("expected 0 sessions saved from sandbox audition, got %d", len(sessResp.Items))
+	if len(sessResp.Sessions) != 0 {
+		t.Fatalf("expected 0 sessions saved from sandbox audition, got %d", len(sessResp.Sessions))
 	}
 
 	// 5. AI-generated benchmarks for editor
@@ -1622,5 +1624,492 @@ func TestTopicEditorSampleExtractTranscript(t *testing.T) {
 	}
 	if !hydrated {
 		t.Fatalf("expected local-pool radar item to hydrate transcript & videoPath, got %+v", poolRadar.Items)
+	}
+}
+
+func TestTopicEditorBuiltinTemplateStylesAndAliases(t *testing.T) {
+	// 1. Verify EVERY style & layout referenced in builtinTopicEditorTemplates exists in real builtin catalog!
+	builtinDir := filepath.Join("..", "resources", "builtin")
+	pack, err := resources.Load(builtinDir)
+	if err != nil {
+		t.Fatalf("resources.Load(%s): %v", builtinDir, err)
+	}
+	for _, tpl := range builtinTopicEditorTemplates() {
+		for _, pat := range tpl.Patterns {
+			if pat.PreferredLayout != "" {
+				if _, ok := pack.Layout(pat.PreferredLayout); !ok {
+					t.Errorf("template %s pattern %s references unknown layout %q", tpl.ID, pat.ID, pat.PreferredLayout)
+				}
+			}
+			for _, sid := range pat.PreferredStyles {
+				if _, ok := pack.Style(sid); !ok {
+					t.Errorf("template %s pattern %s references unknown style %q", tpl.ID, pat.ID, sid)
+				}
+			}
+		}
+	}
+
+	// 2. Verify legacy alias tpl_xhs_handdraw_guide -> tpl_xhs_pitfall and unknown templateId -> 400
+	srv, h, _, _, _ := setupMockTopicEditorLLM(t)
+	rrAlias := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors", map[string]any{
+		"templateId": "tpl_xhs_handdraw_guide",
+	})
+	if rrAlias.Code != 200 {
+		t.Fatalf("legacy alias create failed: %d %s", rrAlias.Code, rrAlias.Body.String())
+	}
+	var aliasResp struct {
+		Editor TopicEditorDoc `json:"editor"`
+	}
+	_ = json.Unmarshal(rrAlias.Body.Bytes(), &aliasResp)
+	if aliasResp.Editor.BuiltinTemplateID != "tpl_xhs_pitfall" {
+		t.Fatalf("expected tpl_xhs_handdraw_guide mapped to tpl_xhs_pitfall, got %q", aliasResp.Editor.BuiltinTemplateID)
+	}
+
+	rrBad := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors", map[string]any{
+		"templateId": "tpl_does_not_exist_999",
+	})
+	if rrBad.Code != http.StatusBadRequest || !strings.Contains(rrBad.Body.String(), "未知的主编模板 ID") {
+		t.Fatalf("expected 400 未知的主编模板 ID for invalid templateId, got %d %s", rrBad.Code, rrBad.Body.String())
+	}
+}
+
+func TestTopicEditorAsymmetricRejectMemoryAndAntiPatterns(t *testing.T) {
+	longSummary := strings.Repeat("这是一段超过一百六十字的详细背景介绍用于验证不会因为摘要太长稀释掉标题的二元语法重合度从而导致拉黑记忆失效", 2)
+	ed := &TopicEditorDoc{
+		Patterns: []TopicPattern{
+			{Name: "手绘对照避坑卡", Formula: "手绘对比图拆解高频踩坑", Weight: 1.2},
+		},
+		AntiPatterns: []string{"自律的女人有多可怕", "纯鸡汤说教"},
+		RejectedTopics: []RejectedTopicEntry{
+			{Title: "租房签合同必看10条", Bigrams: extractTopicBigrams("租房签合同必看10条"), Reason: "已经写过"},
+		},
+	}
+	cands := []TopicCandidateInput{
+		{Title: "租房签合同必看10条完整版", Summary: longSummary, Likes: 50000},
+		{Title: "自律的女人有多可怕？早起5点改变人生", Likes: 40000},
+		{Title: "手绘对比图拆解咖啡新手3个拉花误区", Summary: "具体场景与动作对照", Likes: 2000, Collects: 1500, Growth24h: 600, PublishedAt: time.Now().UTC().Format(time.RFC3339)},
+		{Title: "上周刚做过的手绘收纳清单指南", Likes: 3000},
+	}
+	recent := []string{"上周刚做过的手绘收纳清单"}
+
+	ranked, dropped := rankTopicFilterCandidatesWithOpts(ed, nil, cands, recent, true)
+
+	var droppedRejected, droppedAnti bool
+	for _, d := range dropped {
+		if strings.Contains(d.Title, "租房签合同") {
+			droppedRejected = true
+		}
+		if strings.Contains(d.Title, "自律的女人") {
+			droppedAnti = true
+		}
+	}
+	if !droppedRejected {
+		t.Fatalf("expected rejected title with long summary to be auto-dropped via asymmetric containment, ranked=%+v dropped=%+v", ranked, dropped)
+	}
+	if !droppedAnti {
+		t.Fatalf("expected AntiPattern-matching candidate to be auto-dropped, ranked=%+v dropped=%+v", ranked, dropped)
+	}
+	if len(ranked) < 2 {
+		t.Fatalf("expected 2 surviving candidates, got %d", len(ranked))
+	}
+	if !strings.Contains(ranked[0].Item.Title, "拉花误区") {
+		t.Fatalf("expected clean fresh pattern-matched candidate to rank #1, got %+v", ranked[0])
+	}
+	// Verify recent title triggers DupPenalty via asymmetric containment
+	var foundDupPen bool
+	for _, r := range ranked {
+		if strings.Contains(r.Item.Title, "手绘收纳清单") && r.DupPenalty > 1.5 {
+			foundDupPen = true
+		}
+	}
+	if !foundDupPen {
+		t.Fatalf("expected recent title to incur high DupPenalty, got %+v", ranked)
+	}
+}
+
+func TestTopicEditorJSONRepairThinkBlocksTypedErrorsAndSBPrefix(t *testing.T) {
+	srv, h, modelRef, setReply, _ := setupMockTopicEditorLLM(t)
+
+	rrCreate := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors", map[string]any{
+		"templateId": "tpl_comic_story",
+	})
+	if rrCreate.Code != 200 {
+		t.Fatalf("create failed: %d %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	var cResp struct {
+		Editor TopicEditorDoc `json:"editor"`
+	}
+	_ = json.Unmarshal(rrCreate.Body.Bytes(), &cResp)
+	edID := cResp.Editor.ID
+
+	// 1. Reply wrapped in <think>...</think> + markdown fences + trailing comma + nonexistent style + "P1 封面" on SB layout + missing light key
+	setReply(`<think>让我思考一下这期漫画怎么选……</think>
+` + "```json" + `
+{
+  "primaryPick": {
+    "slot": "primary",
+    "goalBadge": "🏆 今日唯一主推",
+    "coverTitle": "深夜外卖备注突然破防",
+    "visualScene": "凌晨写字楼格子间里穿米白毛衣的年轻女生盯着手机外卖备注发呆",
+    "hardReason": "具体生活切片引发强烈情绪共鸣",
+    "recommendedSpec": {
+      "platform": "xiaohongshu",
+      "ratio": "3:4",
+      "layout": "SB-999",
+      "layoutKind": "SB",
+      "style": "FA-999",
+      "pageCount": 4,
+      "outline": [
+        "P1 封面：凌晨十一点空荡办公室里穿米白毛衣的林小满对着冷掉的电脑屏幕下单热馄饨",
+        "P2：穿蓝色雨衣的外卖骑手在玻璃门外抖落雨水把多送的一颗卤蛋塞进保温袋"
+      ]
+    },
+    "lights": {
+      "visualizable": {"status": "green", "reason": "动作和道具具象"},
+      "hook3s": {"status": "green", "reason": "深夜破防直击共鸣"}
+    }
+  },
+  "alternatives": [],
+  "rejected": [],
+}
+` + "```")
+
+	rrDec := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/decide", map[string]any{
+		"mode":     "generate",
+		"prompt":   "深夜加班治愈漫画",
+		"modelRef": modelRef,
+	})
+	if rrDec.Code != 200 {
+		t.Fatalf("decide with <think> + trailing comma failed: %d %s", rrDec.Code, rrDec.Body.String())
+	}
+	var decResp struct {
+		Session TopicSessionDoc `json:"session"`
+	}
+	_ = json.Unmarshal(rrDec.Body.Bytes(), &decResp)
+	pk := decResp.Session.PrimaryPick
+	if pk == nil {
+		t.Fatalf("expected primaryPick")
+	}
+	if pk.RecommendedSpec.Style != "FA-002" {
+		t.Fatalf("expected invalid style FA-999 validated to FA-002, got %q", pk.RecommendedSpec.Style)
+	}
+	if pk.RecommendedSpec.Layout != "SB-006" {
+		t.Fatalf("expected invalid SB layout SB-999 validated to SB-006, got %q", pk.RecommendedSpec.Layout)
+	}
+	if strings.Contains(pk.RecommendedSpec.Outline[0], "封面") {
+		t.Fatalf("expected P1 封面 prefix stripped on SB layout, got %q", pk.RecommendedSpec.Outline[0])
+	}
+	if pk.Lights.SaveWorthy.Status != "yellow" || pk.Lights.SaveWorthy.Reason != "待人工复核" {
+		t.Fatalf("expected omitted saveWorthy light defaulted to neutral yellow/待人工复核, got %+v", pk.Lights.SaveWorthy)
+	}
+	if pk.Lights.InfoGap.Status != "yellow" || pk.Lights.InfoGap.Reason != "待人工复核" {
+		t.Fatalf("expected omitted infoGap light defaulted to neutral yellow/待人工复核, got %+v", pk.Lights.InfoGap)
+	}
+
+	// 2. Typed upstream 429 error must preserve 429 status & provider_rate_limited code (NOT flattened to 400!)
+	rateLimitedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"message":"rate limit exceeded"}}`))
+	}))
+	defer rateLimitedSrv.Close()
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.Providers = append(st.Providers, settings.Provider{
+			ID:      "mock429",
+			Name:    "Mock 429",
+			Kind:    "openai",
+			Purpose: "text",
+			BaseURL: rateLimitedSrv.URL + "/v1",
+			Enabled: true,
+			Models:  []settings.Model{{ID: "gpt-429", Label: "Mock 429"}},
+		})
+		return nil
+	})
+	rr429 := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/decide", map[string]any{
+		"mode":     "generate",
+		"prompt":   "测试 429 透传",
+		"modelRef": "mock429:gpt-429",
+	})
+	if rr429.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 propagated cleanly, got %d %s", rr429.Code, rr429.Body.String())
+	}
+}
+
+func TestTopicEditorFeedbackReturnsEditorSessionAndDeleteClearsAllSessions(t *testing.T) {
+	srv, h, _, _, _ := setupMockTopicEditorLLM(t)
+
+	rrCreate := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors", map[string]any{
+		"templateId": "tpl_xhs_pitfall",
+	})
+	var cResp struct {
+		Editor TopicEditorDoc `json:"editor"`
+	}
+	_ = json.Unmarshal(rrCreate.Body.Bytes(), &cResp)
+	edID := cResp.Editor.ID
+
+	sess := &TopicSessionDoc{
+		ID:       "tsess_fb_1",
+		EditorID: edID,
+		Mode:     "generate",
+		PrimaryPick: &TopicPickCard{
+			ID:         "pk_fb_1",
+			CoverTitle: "租房避坑清单",
+		},
+	}
+	if err := srv.saveTopicSession(sess); err != nil {
+		t.Fatal(err)
+	}
+
+	rrFb := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/feedback", map[string]any{
+		"sessionId": sess.ID,
+		"pickId":    "pk_fb_1",
+		"action":    "reject",
+		"reason":    "太常见",
+	})
+	if rrFb.Code != 200 {
+		t.Fatalf("feedback failed: %d %s", rrFb.Code, rrFb.Body.String())
+	}
+	var fbResp struct {
+		OK                   bool             `json:"ok"`
+		Editor               *TopicEditorDoc  `json:"editor"`
+		Session              *TopicSessionDoc `json:"session"`
+		FeedbackSinceCompile int              `json:"feedbackSinceCompile"`
+		RejectedCount        int              `json:"rejectedCount"`
+	}
+	if err := json.Unmarshal(rrFb.Body.Bytes(), &fbResp); err != nil {
+		t.Fatalf("decode feedback: %v", err)
+	}
+	if !fbResp.OK || fbResp.Editor == nil || fbResp.Session == nil || fbResp.RejectedCount != 1 || fbResp.FeedbackSinceCompile != 1 || fbResp.Session.PrimaryPick.Feedback != "rejected" {
+		t.Fatalf("expected updated editor & session in feedback response, got %+v", fbResp)
+	}
+
+	// Seed 205 sessions and verify DELETE removes ALL of them (no 200 cap)
+	for i := 0; i < 205; i++ {
+		_ = srv.saveTopicSession(&TopicSessionDoc{
+			ID:       fmt.Sprintf("tsess_bulk_%03d", i),
+			EditorID: edID,
+			Mode:     "generate",
+		})
+	}
+	rrDel := doReq(t, h, srv.Token, http.MethodDelete, "/api/topic-editors/"+edID, nil)
+	if rrDel.Code != 200 {
+		t.Fatalf("delete editor failed: %d %s", rrDel.Code, rrDel.Body.String())
+	}
+	if rem := srv.listTopicSessionsForEditor(edID, 0); len(rem) != 0 {
+		t.Fatalf("expected 0 remaining sessions after editor delete, got %d", len(rem))
+	}
+}
+
+func TestTopicEditorIncludeCountsSkipDiskScanDedupAndHeuristicArticles(t *testing.T) {
+	srv, h, _, _, _ := setupMockTopicEditorLLM(t)
+
+	// Configure article vault with markdown files
+	vaultDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(vaultDir, "零互动本地深度文章.md"), []byte("# 零互动本地深度文章\n\n深度长文内容"), 0o644)
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.ArticleVaultDir = vaultDir
+		return nil
+	})
+
+	// Seed matching vault item + radar post linked by SavedViralID to test cross-source dedup
+	now := time.Now().UTC().Format(time.RFC3339)
+	vItem, err := srv.saveViralItem(viral.Item{
+		ID:          "vi_dedup_1",
+		Platform:    viral.PlatformXiaohongshu,
+		ContentType: viral.ContentNote,
+		Title:       "手绘分栏记笔记的3个对比技巧",
+		Summary:     "高信息密度手绘笔记模板",
+		SourceURL:   "https://www.xiaohongshu.com/explore/dedup1?utm_source=test",
+		Metrics:     viral.Metrics{Likes: 5600, Collects: 4100},
+		CapturedAt:  now,
+		UpdatedAt:   now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	radar := srv.viralRadar()
+	_ = doReq(t, h, srv.Token, http.MethodPost, "/api/viral/radar/accounts", map[string]any{
+		"url": "https://www.xiaohongshu.com/user/profile/5f1234560000000001009999",
+	})
+	accs := radar.ListAccounts()
+	_, _ = radar.IngestWorkerReport(viral.RadarWorkerReport{
+		AccountID: accs[0].ID,
+		Status:    viral.RadarStatusOK,
+		Posts: []viral.RadarWorkerPost{
+			{
+				ItemID:      "dedup1",
+				Title:       "手绘分栏记笔记的3个对比技巧",
+				Summary:     "雷达副本",
+				SourceURL:   "https://www.xiaohongshu.com/explore/dedup1?xsec_token=abc",
+				PublishedAt: now,
+				Metrics:     viral.Metrics{Likes: 5600, Collects: 4100},
+			},
+		},
+	})
+	posts := radar.ListPosts(viral.RadarListQuery{TimeRange: "30d", Limit: 10}).Posts
+	if len(posts) > 0 {
+		radar.MarkSavedViral(posts[0].ID, vItem.ID)
+	}
+
+	// 1. IncludeCounts=false with Sources=["vault"] must skip article disk scan!
+	fastRes := srv.collectLocalTopicPoolWithOpts(localTopicPoolOptions{
+		Sources:        []string{"vault"},
+		LimitPerSource: 20,
+		IncludeCounts:  false,
+	})
+	if fastRes.Counts.Articles != 0 || fastRes.ActiveVaultDir != "" || len(fastRes.ArticleFolders) != 0 {
+		t.Fatalf("expected IncludeCounts=false to skip Obsidian disk walk, got counts=%+v dir=%q folders=%+v", fastRes.Counts, fastRes.ActiveVaultDir, fastRes.ArticleFolders)
+	}
+
+	// 2. Cross-source dedup merges radar + vault into 1 richer vault record!
+	dedupRes := srv.collectLocalTopicPoolWithOpts(localTopicPoolOptions{
+		Sources:        []string{"radar", "vault"},
+		LimitPerSource: 20,
+		IncludeCounts:  false,
+	})
+	if len(dedupRes.Items) != 1 || dedupRes.Items[0].SourceType != "vault" || dedupRes.Items[0].ID != vItem.ID {
+		t.Fatalf("expected radar+vault duplicate merged into richer vault item, got %+v", dedupRes.Items)
+	}
+
+	// 3. heuristicSampleRecommend must NEVER mark zero-metric article notes as negative solely for lacking social metrics
+	ed := &TopicEditorDoc{Name: "测试", AntiPatterns: []string{"纯鸡汤说教"}}
+	recs, _ := heuristicSampleRecommend(ed, []TopicCandidateInput{
+		{ID: "v1", SourceType: "vault", Title: "高赞干货", Likes: 9000, Collects: 6000},
+		{ID: "a1", SourceType: "article", Title: "深度商业复盘长文"},
+		{ID: "a2", SourceType: "article", Title: "产品方法论手记"},
+		{ID: "a3", SourceType: "article", Title: "系统架构设计笔记"},
+	}, 1, 2)
+	for _, r := range recs {
+		if r.SourceType == "article" && r.Polarity == "negative" {
+			t.Fatalf("expected zero-metric article NOT to be auto-marked negative, got %+v", r)
+		}
+	}
+}
+
+func TestTopicEditorAITunePreservesAnchorSamples(t *testing.T) {
+	srv, h, modelRef, setReply, _ := setupMockTopicEditorLLM(t)
+
+	rrCreate := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors", map[string]any{
+		"name":         "锚点保留测试主编",
+		"platform":     "xiaohongshu",
+		"niche":        "效率干货",
+		"tasteProfile": "v1品味",
+	})
+	var cResp struct {
+		Editor TopicEditorDoc `json:"editor"`
+	}
+	_ = json.Unmarshal(rrCreate.Body.Bytes(), &cResp)
+	ed, err := srv.loadTopicEditor(cResp.Editor.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed.AnchorSamples = []TopicAnchorRef{
+		{SampleID: "ts_anchor_1", IsPositive: true, Title: "标杆正例标题", Takeaway: "强对比高收藏"},
+	}
+	if err := srv.saveTopicEditor(ed); err != nil {
+		t.Fatal(err)
+	}
+
+	setReply(`{"tasteProfile":"v2调教品味","patterns":[{"id":"p1","name":"新母题","formula":"对比公式","preferredLayout":"IG-003"}],"antiPatterns":["拒绝水文"],"changelog":"调教升级v2"}`)
+	rrTune := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+ed.ID+"/ai-tune", map[string]any{
+		"instruction": "语气更直接",
+		"modelRef":    modelRef,
+	})
+	if rrTune.Code != 200 {
+		t.Fatalf("ai-tune failed: %d %s", rrTune.Code, rrTune.Body.String())
+	}
+	var tuneResp struct {
+		Editor TopicEditorDoc `json:"editor"`
+	}
+	_ = json.Unmarshal(rrTune.Body.Bytes(), &tuneResp)
+	if len(tuneResp.Editor.Versions) < 2 {
+		t.Fatalf("expected >=2 version snapshots, got %d", len(tuneResp.Editor.Versions))
+	}
+	for _, ver := range tuneResp.Editor.Versions {
+		if len(ver.AnchorSamples) != 1 || ver.AnchorSamples[0].Title != "标杆正例标题" {
+			t.Fatalf("expected AnchorSamples preserved in v%d snapshot, got %+v", ver.Version, ver.AnchorSamples)
+		}
+	}
+}
+
+func TestTopicEditorExtractTranscriptVideoPathGuard(t *testing.T) {
+	srv, h, _, _, _ := setupMockTopicEditorLLM(t)
+
+	outsideFile := filepath.Join(t.TempDir(), "outside.mp4")
+	_ = os.WriteFile(outsideFile, []byte("fake"), 0o644)
+
+	rr := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/samples/extract-transcript", map[string]any{
+		"sourceType": "manual",
+		"videoPath":  outsideFile,
+	})
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting disallowed client videoPath, got %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestTopicEditorCoverPKAutoWriteback(t *testing.T) {
+	srv, h, _, _, _ := setupMockTopicEditorLLM(t)
+
+	rrCreate := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors", map[string]any{
+		"templateId": "tpl_xhs_pitfall",
+	})
+	var cResp struct {
+		Editor TopicEditorDoc `json:"editor"`
+	}
+	_ = json.Unmarshal(rrCreate.Body.Bytes(), &cResp)
+	edID := cResp.Editor.ID
+
+	sess := &TopicSessionDoc{
+		ID:       "tsess_pk_auto_1",
+		EditorID: edID,
+		Mode:     "generate",
+		PrimaryPick: &TopicPickCard{
+			ID:         "pk_auto_1",
+			CoverTitle: "封面试水自动回写",
+		},
+	}
+	if err := srv.saveTopicSession(sess); err != nil {
+		t.Fatal(err)
+	}
+
+	metaBytes, _ := json.Marshal(map[string]any{
+		"topicMeta": map[string]any{
+			"editorId":  edID,
+			"sessionId": sess.ID,
+			"pickId":    "pk_auto_1",
+			"isCoverPK": true,
+		},
+	})
+	recipeBytes, _ := json.Marshal(map[string]any{
+		"styleIds": []string{"FA-002"},
+		"layoutId": "SC-014",
+		"ratio":    "3:4",
+	})
+	if err := srv.DB.InsertRun(&store.Run{
+		ID:     "run_pk_auto_1",
+		Title:  "PK 封面",
+		Mode:   "single",
+		Status: "done",
+		Meta:   metaBytes,
+		Recipe: recipeBytes,
+	}, []store.Image{
+		{ID: "img_pk_auto_1", RunID: "run_pk_auto_1", Idx: 0, Status: "done", Path: "/works/pk_cover.png", Thumb: "/works/pk_cover_thumb.jpg"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate jobs.Manager emitting image done event twice -> must write back idempotently
+	srv.Emit("job", jobs.Event{Type: "image", RunID: "run_pk_auto_1", ImageID: "img_pk_auto_1", Status: "done"})
+	srv.Emit("job", jobs.Event{Type: "image", RunID: "run_pk_auto_1", ImageID: "img_pk_auto_1", Status: "done"})
+
+	reloaded, err := srv.loadTopicSession(sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.PKEntries) != 1 {
+		t.Fatalf("expected exactly 1 idempotent PKEntry, got %+v", reloaded.PKEntries)
+	}
+	ent := reloaded.PKEntries[0]
+	if ent.PickID != "pk_auto_1" || ent.RunID != "run_pk_auto_1" || ent.ImagePath != "/works/pk_cover.png" || ent.ThumbPath != "/works/pk_cover_thumb.jpg" || ent.Style != "FA-002" || ent.Layout != "SC-014" {
+		t.Fatalf("unexpected auto-written PKEntry: %+v", ent)
 	}
 }

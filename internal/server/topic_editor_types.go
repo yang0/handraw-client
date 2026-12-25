@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/yang0/handraw-client/internal/skills"
@@ -322,7 +323,7 @@ func builtinTopicEditorTemplates() []TopicEditorTemplate {
 					Formula:         "直接否定一个大众习以为常的错误认知 + 给出低成本替代方案",
 					BestFor:         "高点击、引发评论讨论",
 					PreferredLayout: "SC-014",
-					PreferredStyles: []string{"FA-008"},
+					PreferredStyles: []string{"FA-018", "FA-036"},
 					PageRange:       "5~6 页",
 					Weight:          1.0,
 					ExampleTitle:    "劝退！这 4 种看似努力的习惯正在拖垮你",
@@ -352,7 +353,7 @@ func builtinTopicEditorTemplates() []TopicEditorTemplate {
 					Formula:         "具体高频苦差事 + 从 X 小时缩到 Y 分钟的 3 步手绘流程图",
 					BestFor:         "涨精准粉、高收藏",
 					PreferredLayout: "IG-008",
-					PreferredStyles: []string{"FA-002", "FA-012"},
+					PreferredStyles: []string{"FA-002", "FA-036"},
 					PageRange:       "5~7 页",
 					Weight:          1.25,
 					ExampleTitle:    "周报 2 小时缩到 5 分钟：我的 3 步 AI 流程",
@@ -403,7 +404,7 @@ func builtinTopicEditorTemplates() []TopicEditorTemplate {
 					Formula:         "一个具体反直觉现象/数据 + 拆解背后的 3 层商业/人性机制",
 					BestFor:         "高转发、立专业口碑",
 					PreferredLayout: "SC-014",
-					PreferredStyles: []string{"FA-001", "FA-002"},
+					PreferredStyles: []string{"FA-002", "FD-002"},
 					PageRange:       "4~6 页",
 					Weight:          1.2,
 					ExampleTitle:    "为什么越克制的产品，复购率反而越高？",
@@ -414,7 +415,7 @@ func builtinTopicEditorTemplates() []TopicEditorTemplate {
 					Formula:         "把一个让人纠结的复杂选择，抽象成 2×2 矩阵或 4 步决策树",
 					BestFor:         "高收藏、长期背书",
 					PreferredLayout: "IG-032",
-					PreferredStyles: []string{"FA-001"},
+					PreferredStyles: []string{"FA-002", "FA-036"},
 					PageRange:       "4~6 页",
 					Weight:          1.15,
 					ExampleTitle:    "别盲目跟风：一张图看懂今年该不该做矩阵号",
@@ -425,7 +426,7 @@ func builtinTopicEditorTemplates() []TopicEditorTemplate {
 					Formula:         "借当下热议事件切入，指出大家忽略的隐性成本或二阶效应",
 					BestFor:         "借势拉流量、引发深度留言",
 					PreferredLayout: "SC-008",
-					PreferredStyles: []string{"FA-008"},
+					PreferredStyles: []string{"FD-002", "FA-037"},
 					PageRange:       "3~5 页",
 					Weight:          1.0,
 					ExampleTitle:    "全网都在追的免费玩法，真正赚钱的是卖水人",
@@ -454,7 +455,7 @@ func builtinTopicEditorTemplates() []TopicEditorTemplate {
 					Formula:         "极熟悉的小尴尬/小委屈开场 → 3 格层层递进 → 尾格温暖或扎心反转",
 					BestFor:         "高点赞转发、强评论共鸣",
 					PreferredLayout: "SB-006",
-					PreferredStyles: []string{"FA-005", "FA-014"},
+					PreferredStyles: []string{"FD-007", "FA-038"},
 					PageRange:       "4~6 页",
 					Weight:          1.25,
 					ExampleTitle:    "深夜加班点外卖，备注写完我突然破防了",
@@ -465,7 +466,7 @@ func builtinTopicEditorTemplates() []TopicEditorTemplate {
 					Formula:         "同一瞬间对照「嘴上说的话」与「脑海里的真实弹幕」",
 					BestFor:         "天然视觉化、极易共鸣转发",
 					PreferredLayout: "SB-003",
-					PreferredStyles: []string{"FA-005"},
+					PreferredStyles: []string{"FA-018", "FD-007"},
 					PageRange:       "4~6 页",
 					Weight:          1.15,
 					ExampleTitle:    "成年人说「没事」时，脑子里到底在想什么",
@@ -476,7 +477,7 @@ func builtinTopicEditorTemplates() []TopicEditorTemplate {
 					Formula:         "具体季节/时间地点 + 角色微小善意或自我和解动作 + 1 句轻落点",
 					BestFor:         "高收藏、强 IP 粉丝粘性",
 					PreferredLayout: "SB-007",
-					PreferredStyles: []string{"FA-014"},
+					PreferredStyles: []string{"FA-038", "FB-008"},
 					PageRange:       "4~5 页",
 					Weight:          1.0,
 					ExampleTitle:    "雨天在便利店多买的一杯热豆浆",
@@ -672,24 +673,44 @@ func topicEditorSkillID(slug, fallbackID string) string {
 
 var reTopicWord = regexp.MustCompile(`[a-zA-Z0-9]{2,}`)
 
+// topicStopBigrams filters high-frequency Chinese function/filler 2-grams so
+// asymmetric containment reflects topical overlap instead of boilerplate phrasing (#921).
+var topicStopBigrams = map[string]bool{
+	"一个": true, "一种": true, "一些": true, "一下": true, "一样": true, "一直": true,
+	"的是": true, "的人": true, "的事": true, "时候": true, "怎么": true, "什么": true,
+	"为什": true, "如何": true, "这样": true, "那样": true, "这个": true, "那个": true,
+	"这些": true, "那些": true, "就是": true, "可以": true, "没有": true, "不是": true,
+	"还是": true, "已经": true, "非常": true, "很多": true, "其实": true, "真的": true,
+	"因为": true, "所以": true, "但是": true, "如果": true, "以及": true, "或者": true,
+	"而且": true, "然后": true, "关于": true, "通过": true, "进行": true, "应该": true,
+	"需要": true, "大家": true, "自己": true, "我们": true, "你们": true, "他们": true,
+	"她们": true, "所有": true, "任何": true, "这里": true, "那里": true, "这么": true,
+	"那么": true, "到底": true, "究竟": true, "千万": true, "一定": true,
+}
+
 // extractTopicBigrams extracts deterministic Chinese 2-grams and lowercase alphanumeric tokens
-// for zero-dependency transparent negative-sample penalty and topic deduplication (#822).
+// with common stopword filtering for transparent negative-sample penalty and deduplication (#822, #921).
 func extractTopicBigrams(text string) []string {
 	text = strings.TrimSpace(strings.ToLower(text))
 	if text == "" {
 		return nil
 	}
-	seen := map[string]bool{}
-	var out []string
+	const maxTokens = 512
+	seenAll := map[string]bool{}
+	var rawOut []string
+	var filteredOut []string
 	add := func(tok string) {
-		if tok == "" || seen[tok] {
+		if tok == "" || seenAll[tok] || len(rawOut) >= maxTokens {
 			return
 		}
-		seen[tok] = true
-		out = append(out, tok)
+		seenAll[tok] = true
+		rawOut = append(rawOut, tok)
+		if !topicStopBigrams[tok] {
+			filteredOut = append(filteredOut, tok)
+		}
 	}
 	// Alphanumeric tokens
-	for _, w := range reTopicWord.FindAllString(text, 32) {
+	for _, w := range reTopicWord.FindAllString(text, 64) {
 		add(w)
 	}
 	// Contiguous Han character runs -> 2-grams
@@ -700,7 +721,7 @@ func extractTopicBigrams(text string) []string {
 		} else if len(hanBuf) >= 2 {
 			for i := 0; i < len(hanBuf)-1; i++ {
 				add(string(hanBuf[i : i+2]))
-				if len(out) >= 64 {
+				if len(rawOut) >= maxTokens {
 					break
 				}
 			}
@@ -713,12 +734,16 @@ func extractTopicBigrams(text string) []string {
 		} else if len(hanBuf) > 0 {
 			flushHan()
 		}
-		if len(out) >= 64 {
+		if len(rawOut) >= maxTokens {
 			break
 		}
 	}
-	if len(hanBuf) > 0 && len(out) < 64 {
+	if len(hanBuf) > 0 && len(rawOut) < maxTokens {
 		flushHan()
+	}
+	out := filteredOut
+	if len(out) == 0 {
+		out = rawOut
 	}
 	sort.Strings(out)
 	return out
@@ -752,6 +777,85 @@ func bigramJaccard(a, b []string) float64 {
 	return float64(inter) / float64(union)
 }
 
+// bigramContainment computes asymmetric overlap |A ∩ B| / min(|A|, |B|),
+// so short rejected titles, anti-patterns, or recent titles match reliably
+// against longer candidate titles or summaries (#921).
+func bigramContainment(a, b []string) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	setA := make(map[string]bool, len(a))
+	for _, x := range a {
+		setA[x] = true
+	}
+	inter := 0
+	seenB := make(map[string]bool, len(b))
+	for _, y := range b {
+		if seenB[y] {
+			continue
+		}
+		seenB[y] = true
+		if setA[y] {
+			inter++
+		}
+	}
+	minLen := len(setA)
+	if len(seenB) < minLen {
+		minLen = len(seenB)
+	}
+	if minLen == 0 {
+		return 0
+	}
+	return float64(inter) / float64(minLen)
+}
+
+func splitAntiPatternClauses(ap string) []string {
+	ap = strings.TrimSpace(ap)
+	if ap == "" {
+		return nil
+	}
+	parts := strings.FieldsFunc(ap, func(r rune) bool {
+		switch r {
+		case '、', '，', ',', '。', '；', ';', '（', '）', '(', ')', '/', '|', '\n', '\r', '：', ':', '“', '”', '「', '」':
+			return true
+		default:
+			return false
+		}
+	})
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if len([]rune(p)) < 2 || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	if len(out) == 0 {
+		out = []string{ap}
+	}
+	return out
+}
+
+func parseTopicPublishedTime(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{
+		time.RFC3339,
+		time.RFC3339Nano,
+		"2006-01-02 15:04:05",
+		"2006-01-02",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
 // rankTopicFilterCandidates performs transparent local pre-filtering (inspired by x-filter):
 // FinalScore = PatternBonus + EngagementSignal - NegPenalty - DiversityPenalty.
 func rankTopicFilterCandidates(
@@ -760,21 +864,37 @@ func rankTopicFilterCandidates(
 	candidates []TopicCandidateInput,
 	recentTitles []string,
 ) (shortlisted []scoredTopicCandidate, autoDropped []TopicRejectedItem) {
+	return rankTopicFilterCandidatesWithOpts(ed, samples, candidates, recentTitles, false)
+}
+
+func rankTopicFilterCandidatesWithOpts(
+	ed *TopicEditorDoc,
+	samples []TopicSampleDoc,
+	candidates []TopicCandidateInput,
+	recentTitles []string,
+	preferComments bool,
+) (shortlisted []scoredTopicCandidate, autoDropped []TopicRejectedItem) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
+	now := time.Now().UTC()
 
-	// Build negative bigram pools (explicit negative samples + user-rejected topics).
+	// Build negative bigram pools (explicit negative samples + user-rejected topics + editor AntiPatterns).
 	type negRef struct {
-		label   string
-		bigrams []string
+		label         string
+		bigrams       []string
+		exactPhrase   string
+		isAntiPattern bool
 	}
 	var negPool []negRef
 	for _, sm := range samples {
 		if sm.IsPositive {
 			continue
 		}
-		bg := sm.Gene.TopicBigrams
+		bg := extractTopicBigrams(sm.Title)
+		if len(bg) == 0 {
+			bg = sm.Gene.TopicBigrams
+		}
 		if len(bg) == 0 {
 			bg = extractTopicBigrams(sm.Title + " " + sm.UserNote)
 		}
@@ -782,13 +902,39 @@ func rankTopicFilterCandidates(
 			negPool = append(negPool, negRef{label: firstNRunes(sm.Title, 24), bigrams: bg})
 		}
 	}
-	for _, rj := range ed.RejectedTopics {
-		bg := rj.Bigrams
-		if len(bg) == 0 {
-			bg = extractTopicBigrams(rj.Title)
+	if ed != nil {
+		for _, rj := range ed.RejectedTopics {
+			bg := extractTopicBigrams(rj.Title)
+			if len(bg) == 0 {
+				bg = rj.Bigrams
+			}
+			if len(bg) > 0 {
+				negPool = append(negPool, negRef{label: firstStr(rj.Reason, firstNRunes(rj.Title, 20)), bigrams: bg})
+			}
 		}
-		if len(bg) > 0 {
-			negPool = append(negPool, negRef{label: firstStr(rj.Reason, firstNRunes(rj.Title, 20)), bigrams: bg})
+		for _, ap := range ed.AntiPatterns {
+			ap = strings.TrimSpace(ap)
+			if ap == "" {
+				continue
+			}
+			for _, clause := range splitAntiPatternClauses(ap) {
+				clRunes := []rune(clause)
+				clLower := strings.ToLower(clause)
+				bg := extractTopicBigrams(clause)
+				if len(bg) == 0 && len(clRunes) < 2 {
+					continue
+				}
+				exact := ""
+				if len(clRunes) >= 2 && len(clRunes) <= 10 {
+					exact = clLower
+				}
+				negPool = append(negPool, negRef{
+					label:         firstNRunes(clause, 24),
+					bigrams:       bg,
+					exactPhrase:   exact,
+					isAntiPattern: true,
+				})
+			}
 		}
 	}
 
@@ -799,16 +945,18 @@ func rankTopicFilterCandidates(
 		bigrams []string
 	}
 	var patPool []patRef
-	for _, p := range ed.Patterns {
-		w := p.Weight
-		if w <= 0 {
-			w = 1.0
+	if ed != nil {
+		for _, p := range ed.Patterns {
+			w := p.Weight
+			if w <= 0 {
+				w = 1.0
+			}
+			patPool = append(patPool, patRef{
+				name:    p.Name,
+				weight:  w,
+				bigrams: extractTopicBigrams(p.Name + " " + p.Formula + " " + p.BestFor + " " + p.ExampleTitle),
+			})
 		}
-		patPool = append(patPool, patRef{
-			name:    p.Name,
-			weight:  w,
-			bigrams: extractTopicBigrams(p.Name + " " + p.Formula + " " + p.BestFor + " " + p.ExampleTitle),
-		})
 	}
 	var recentPool [][]string
 	for _, rt := range recentTitles {
@@ -823,20 +971,23 @@ func rankTopicFilterCandidates(
 		if title == "" {
 			continue
 		}
-		bg := extractTopicBigrams(title + " " + firstNRunes(c.Summary, 160))
+		titleLower := strings.ToLower(title)
+		hayLower := strings.ToLower(title + " " + firstNRunes(c.Summary, 160))
+		titleBg := extractTopicBigrams(title)
+		fullBg := extractTopicBigrams(title + " " + firstNRunes(c.Summary, 160))
 
-		// 1. Pattern affinity bonus
+		// 1. Pattern affinity bonus (asymmetric containment against title+summary)
 		bestPat := ""
 		bestPatScore := 0.0
 		for _, p := range patPool {
-			sim := bigramJaccard(bg, p.bigrams) * p.weight * 4.0
+			sim := bigramContainment(fullBg, p.bigrams) * p.weight * 2.5
 			if sim > bestPatScore {
 				bestPatScore = sim
 				bestPat = p.name
 			}
 		}
 
-		// 2. Engagement signal (log-scaled, capped so metrics don't overwhelm editorial fit)
+		// 2. Engagement & freshness signal (log-scaled, capped so metrics don't overwhelm editorial fit)
 		eng := 0.0
 		if c.Outlier >= 1.8 {
 			eng += math.Min(1.5, (c.Outlier-1.0)*0.4)
@@ -847,34 +998,97 @@ func rankTopicFilterCandidates(
 		if c.Likes > 0 {
 			eng += math.Min(0.8, math.Log10(float64(c.Likes+1))*0.18)
 		}
+		if c.Growth24h > 0 {
+			eng += math.Min(0.9, math.Log10(float64(c.Growth24h+1))*0.25)
+		}
+		commentMult := 1.0
+		if preferComments {
+			commentMult = 2.0
+		}
+		if c.Comments > 0 {
+			eng += math.Min(0.6*commentMult, math.Log10(float64(c.Comments+1))*0.18*commentMult)
+		}
+		if len(c.TopComments) > 0 {
+			if preferComments {
+				eng += 0.65
+			} else {
+				eng += 0.25
+			}
+		}
+		switch strings.ToLower(strings.TrimSpace(c.Rating)) {
+		case "hot":
+			eng += 0.8
+		case "cold":
+			eng -= 1.2
+		}
+		if pubAt, ok := parseTopicPublishedTime(c.PublishedAt); ok {
+			ageDays := now.Sub(pubAt).Hours() / 24.0
+			switch {
+			case ageDays <= 3:
+				eng += 0.35
+			case ageDays <= 7:
+				eng += 0.25
+			case ageDays <= 30:
+				eng += 0.10
+			case ageDays > 90:
+				eng -= 0.15
+			}
+		}
 
-		// 3. Negative-sample penalty
+		// 3. Negative-sample, rejected-topic & AntiPattern penalty (title-only asymmetric containment)
 		maxNegSim := 0.0
+		maxRejectSim := 0.0
 		negLabel := ""
+		negIsAnti := false
 		for _, nr := range negPool {
-			sim := bigramJaccard(bg, nr.bigrams)
+			sim := 0.0
+			if nr.isAntiPattern {
+				if nr.exactPhrase != "" && strings.Contains(titleLower, nr.exactPhrase) {
+					sim = 1.0
+				} else if nr.exactPhrase != "" && strings.Contains(hayLower, nr.exactPhrase) {
+					sim = 0.75
+				} else if len(nr.bigrams) >= 2 {
+					s := bigramContainment(titleBg, nr.bigrams)
+					// Require meaningful overlap on longer anti-pattern clauses to prevent false positives.
+					if s >= 0.45 {
+						sim = s * 0.85
+					}
+				}
+			} else {
+				sim = bigramContainment(titleBg, nr.bigrams)
+				if sim > maxRejectSim {
+					maxRejectSim = sim
+				}
+			}
 			if sim > maxNegSim {
 				maxNegSim = sim
 				negLabel = nr.label
+				negIsAnti = nr.isAntiPattern
 			}
 		}
 		negPenalty := maxNegSim * 5.0
 
-		// 4. Recent topic similarity decay (diversity guard)
+		// 4. Recent topic similarity decay (title-only asymmetric containment)
 		maxRecSim := 0.0
 		for _, rbg := range recentPool {
-			if sim := bigramJaccard(bg, rbg); sim > maxRecSim {
+			if sim := bigramContainment(titleBg, rbg); sim > maxRecSim {
 				maxRecSim = sim
 			}
 		}
 		dupPenalty := maxRecSim * 3.0
 
 		finalScore := 1.0 + bestPatScore + eng - negPenalty - dupPenalty
-		if maxNegSim >= 0.42 {
+		if maxRejectSim >= 0.42 || (negIsAnti && maxNegSim >= 0.65) {
+			hitPrefix := "负样本惩罚："
+			reasonFmt := "与你此前拒绝/标记反例的主题高度相似（相似度 %.0f%%），初筛直接淘汰"
+			if negIsAnti {
+				hitPrefix = "红线一票否决："
+				reasonFmt = "直接命中主编避雷红线（匹配度 %.0f%%），初筛直接淘汰"
+			}
 			autoDropped = append(autoDropped, TopicRejectedItem{
 				Title:      firstNRunes(title, 48),
-				Reason:     fmt.Sprintf("与你此前拒绝/标记反例的主题高度相似（相似度 %.0f%%），初筛直接淘汰", maxNegSim*100),
-				HitRule:    "负样本惩罚：" + negLabel,
+				Reason:     fmt.Sprintf(reasonFmt, maxNegSim*100),
+				HitRule:    hitPrefix + negLabel,
 				FatalLight: "infoGap",
 			})
 			continue
@@ -898,7 +1112,7 @@ func rankTopicFilterCandidates(
 		bg := extractTopicBigrams(sc.Item.Title)
 		isDup := false
 		for _, kbg := range keptBigrams {
-			if bigramJaccard(bg, kbg) >= 0.55 {
+			if bigramContainment(bg, kbg) >= 0.60 || bigramJaccard(bg, kbg) >= 0.55 {
 				isDup = true
 				break
 			}

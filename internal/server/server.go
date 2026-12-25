@@ -150,6 +150,7 @@ type Server struct {
 	plazaCache         map[string]plazaFeedCacheEntry
 	plazaRefreshing    map[string]bool
 	novelProjMu        sync.Mutex
+	topicEditorMu      sync.Mutex
 	assetKitMu         sync.Mutex
 	assetKitMigrated   atomic.Bool
 	XHSBatch           *XHSBatchRunner
@@ -272,6 +273,11 @@ func (s *Server) Emit(kind string, data any) {
 	}
 	if kind == "work_updated" || kind == "run" || kind == "job" {
 		s.invalidateWorksHealthCache()
+	}
+	if kind == "job" {
+		if ev, ok := data.(jobs.Event); ok && ev.Type == "image" && ev.Status == "done" && ev.RunID != "" {
+			s.maybeWritebackCoverPK(ev.RunID)
+		}
 	}
 	s.events.send(kind, data)
 }
