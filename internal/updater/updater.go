@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -193,6 +194,9 @@ func (u *Updater) Check(ctx context.Context) (Status, error) {
 		checkedAt := u.now()
 		u.updateState(func(s *persistedState) {
 			s.LastCheckAt = checkedAt.UTC().Format(time.RFC3339)
+			prevCached := s.CachedRelease
+			prevETag := s.ETag
+			prevETagFeed := s.ETagFeed
 			s.CachedRelease = rel
 			if notModified {
 				return
@@ -203,6 +207,18 @@ func (u *Updater) Check(ctx context.Context) (Status, error) {
 			} else if s.ETagFeed == feed {
 				s.ETag = ""
 				s.ETagFeed = ""
+			}
+			// If the upstream manifest changed (new ETag or changed integrity/asset
+			// mirror metadata) for the currently failed version, immediately clear
+			// auto-download failure lockout/backoff so a mirror hotfix recovers
+			// devices without waiting 24h (#906).
+			latestVer := strings.TrimPrefix(strings.TrimSpace(rel.Tag), "v")
+			if s.AutoFailVersion != "" && s.AutoFailVersion == latestVer &&
+				releaseMetadataChanged(prevETagFeed, prevETag, feed, etag, prevCached, rel) {
+				s.AutoFailVersion = ""
+				s.AutoFailCount = 0
+				s.AutoFailAt = ""
+				s.NextRetryAt = ""
 			}
 		})
 		return u.applyReleaseStatus(rel, checkedAt), nil
@@ -563,15 +579,13 @@ func (u *Updater) Download(ctx context.Context) error {
 	if !ok1 || !ok2 {
 		return fail(errors.New("新版本缺少签名文件，已拒绝更新"))
 	}
-	sums, err := u.getLimitAny(ctx, assetURLs(sumsA), maxMetadataBytes, nil)
-	if err != nil {
-		return fail(err)
+	u.mu.Lock()
+	feedURL := ""
+	if u.release != nil {
+		feedURL = u.release.Feed
 	}
-	sig, err := u.getLimitAny(ctx, assetURLs(sigA), maxSigBytes, nil)
-	if err != nil {
-		return fail(err)
-	}
-	table, err := VerifySums(st.Latest, sums, sig, PublicKey)
+	u.mu.Unlock()
+	table, err := u.fetchVerifiedSums(ctx, st.Latest, sumsA, sigA, feedURL)
 	if err != nil {
 		return fail(err)
 	}
@@ -600,7 +614,7 @@ func (u *Updater) Download(ctx context.Context) error {
 	defer os.Remove(tmpPath)
 	lastPct := -1
 	var lastNotify time.Time
-	gotHash, err := u.downloadToFileAny(ctx, assetURLs(a), tmpPath, maxBinaryBytes, func(n int64) {
+	err = u.downloadVerifiedToFileAny(ctx, assetURLs(a), tmpPath, maxBinaryBytes, want, func(n int64) {
 		pct := 0
 		if a.Size > 0 {
 			pct = int(n * 100 / a.Size)
@@ -633,9 +647,6 @@ func (u *Updater) Download(ctx context.Context) error {
 	if err != nil {
 		return fail(err)
 	}
-	if gotHash != want {
-		return fail(errors.New("安装包校验失败，已丢弃"))
-	}
 	_ = os.Chmod(tmpPath, 0o755)
 	_ = os.Remove(staged)
 	if err := os.Rename(tmpPath, staged); err != nil {
@@ -665,6 +676,7 @@ func (u *Updater) finishStaged(ver, name, staged, sha string) {
 		if s.AutoFailVersion == ver {
 			s.AutoFailVersion = ""
 			s.AutoFailCount = 0
+			s.AutoFailAt = ""
 			s.NextRetryAt = ""
 		}
 	})
@@ -683,6 +695,195 @@ func (u *Updater) finishStaged(ver, name, staged, sha string) {
 		s.AutoApplyOnQuit = mode == AutoModeAuto && !applyFailed
 		s.AutoDeferredUntil = ""
 	})
+}
+
+func releaseMetadataChanged(prevFeed, prevETag, curFeed, curETag string, prevRel, curRel *Release) bool {
+	if curRel == nil {
+		return false
+	}
+	if prevFeed == curFeed && prevETag != "" && curETag != "" && prevETag != curETag {
+		return true
+	}
+	if prevRel == nil {
+		return false
+	}
+	if strings.TrimPrefix(strings.TrimSpace(prevRel.Tag), "v") != strings.TrimPrefix(strings.TrimSpace(curRel.Tag), "v") {
+		return true
+	}
+	return releaseIntegritySignature(prevRel) != releaseIntegritySignature(curRel)
+}
+
+func releaseIntegritySignature(rel *Release) string {
+	if rel == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(strings.TrimSpace(rel.Published))
+	for _, name := range []string{"SHA256SUMS", "SHA256SUMS.sig", selectReleaseAsset(rel, runtime.GOOS, runtime.GOARCH)} {
+		if name == "" {
+			continue
+		}
+		b.WriteByte('|')
+		b.WriteString(name)
+		for _, a := range rel.Assets {
+			if a.Name == name {
+				b.WriteByte('=')
+				b.WriteString(strconv.FormatInt(a.Size, 10))
+				b.WriteByte(',')
+				b.WriteString(strings.TrimSpace(a.URL))
+				for _, m := range a.Mirrors {
+					b.WriteByte(',')
+					b.WriteString(strings.TrimSpace(m))
+				}
+				break
+			}
+		}
+	}
+	return b.String()
+}
+
+func urlOriginKey(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+}
+
+func isOfficialOrigin(origin, feedOrigin string) bool {
+	if origin == "" {
+		return false
+	}
+	if feedOrigin != "" && origin == feedOrigin {
+		return true
+	}
+	return strings.HasSuffix(origin, "://handraw-style.com") || strings.HasSuffix(origin, ".handraw-style.com")
+}
+
+// metadataMirrorPairs pairs SHA256SUMS and SHA256SUMS.sig URLs by mirror origin
+// so the updater NEVER mixes SHA256SUMS from mirror A with SHA256SUMS.sig from
+// mirror B, and prefers the atomically-synced official origin (handraw-style.com
+// / feed origin) before third-party CDN mirrors like Gitee whose edge cache can
+// serve a stale SHA256SUMS.sig after a multi-platform release republish (#952).
+func metadataMirrorPairs(sumsA, sigA Asset, feedURL string) [][2]string {
+	sumsURLs := assetURLs(sumsA)
+	sigURLs := assetURLs(sigA)
+	if len(sumsURLs) == 0 || len(sigURLs) == 0 {
+		return nil
+	}
+	sigByOrigin := map[string]string{}
+	for _, u := range sigURLs {
+		if orig := urlOriginKey(u); orig != "" {
+			if _, exists := sigByOrigin[orig]; !exists {
+				sigByOrigin[orig] = u
+			}
+		}
+	}
+	feedOrigin := urlOriginKey(feedURL)
+	var official, other, githubPairs [][2]string
+	seen := map[[2]string]bool{}
+	for _, su := range sumsURLs {
+		orig := urlOriginKey(su)
+		gu, ok := sigByOrigin[orig]
+		if !ok {
+			continue
+		}
+		pair := [2]string{su, gu}
+		if seen[pair] {
+			continue
+		}
+		seen[pair] = true
+		switch {
+		case isOfficialOrigin(orig, feedOrigin):
+			official = append(official, pair)
+		case isGitHubDownloadURL(su):
+			githubPairs = append(githubPairs, pair)
+		default:
+			other = append(other, pair)
+		}
+	}
+	out := make([][2]string, 0, len(official)+len(other)+len(githubPairs)+1)
+	out = append(out, official...)
+	out = append(out, other...)
+	out = append(out, githubPairs...)
+	if len(out) == 0 {
+		out = append(out, [2]string{sumsURLs[0], sigURLs[0]})
+	}
+	return out
+}
+
+// fetchVerifiedSums downloads SHA256SUMS and SHA256SUMS.sig as a coupled pair
+// from each mirror in order and strictly verifies the ed25519 signature via
+// VerifySums. If one mirror serves a stale/corrupted pair or HTTP 200 HTML
+// error page, it fails over to the next mirror while remaining 100% fail-closed
+// (never weakening or bypassing ed25519 signature verification) (#952).
+func (u *Updater) fetchVerifiedSums(ctx context.Context, version string, sumsA, sigA Asset, feedURL string) (map[string]string, error) {
+	pairs := metadataMirrorPairs(sumsA, sigA, feedURL)
+	if len(pairs) == 0 {
+		return nil, errors.New("缺少签名清单下载地址")
+	}
+	var lastFetchErr error
+	var lastVerifyErr error
+	for _, pair := range pairs {
+		if ctx.Err() != nil {
+			break
+		}
+		sums, err := u.getLimit(ctx, pair[0], maxMetadataBytes, nil)
+		if err != nil {
+			lastFetchErr = err
+			continue
+		}
+		sig, err := u.getLimit(ctx, pair[1], maxSigBytes, nil)
+		if err != nil {
+			lastFetchErr = err
+			continue
+		}
+		table, err := VerifySums(version, sums, sig, PublicKey)
+		if err == nil {
+			return table, nil
+		}
+		// Never retry missing/invalid local public key across mirrors.
+		if PublicKey == "" {
+			return nil, err
+		}
+		lastVerifyErr = err
+	}
+	if lastVerifyErr != nil {
+		return nil, lastVerifyErr
+	}
+	if lastFetchErr != nil {
+		return nil, lastFetchErr
+	}
+	return nil, errors.New("签名校验失败，已拒绝此更新")
+}
+
+func (u *Updater) downloadVerifiedToFileAny(ctx context.Context, urls []string, dstPath string, maxBytes int64, wantSHA256 string, progress func(int64)) error {
+	var lastErr error
+	var hashMismatch bool
+	for _, target := range urls {
+		_ = os.Remove(dstPath)
+		gotHash, err := u.downloadToFile(ctx, target, dstPath, maxBytes, progress)
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil {
+				break
+			}
+			continue
+		}
+		if strings.EqualFold(gotHash, wantSHA256) {
+			return nil
+		}
+		_ = os.Remove(dstPath)
+		hashMismatch = true
+		lastErr = errors.New("安装包校验失败，已丢弃")
+	}
+	if hashMismatch {
+		return errors.New("安装包校验失败，已丢弃")
+	}
+	if lastErr == nil {
+		lastErr = errors.New("缺少安装包下载地址")
+	}
+	return lastErr
 }
 
 func (u *Updater) getLimitAny(ctx context.Context, urls []string, maxBytes int64, progress func(int64)) ([]byte, error) {

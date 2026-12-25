@@ -1,0 +1,230 @@
+package updater
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func TestMetadataMirrorPairsPrefersOfficialAndKeepsOriginsCoupled(t *testing.T) {
+	sumsA := Asset{
+		Name: "SHA256SUMS",
+		URL:  "https://handraw-style.com/static/client/v0.6.67/SHA256SUMS",
+		Mirrors: []string{
+			"https://gitee.com/yang02010/handraw-client/releases/download/v0.6.67/SHA256SUMS",
+			"https://handraw-style.com/static/client/v0.6.67/SHA256SUMS",
+			"https://github.com/yang0/handraw-client/releases/download/v0.6.67/SHA256SUMS",
+		},
+	}
+	sigA := Asset{
+		Name: "SHA256SUMS.sig",
+		URL:  "https://handraw-style.com/static/client/v0.6.67/SHA256SUMS.sig",
+		Mirrors: []string{
+			"https://gitee.com/yang02010/handraw-client/releases/download/v0.6.67/SHA256SUMS.sig",
+			"https://handraw-style.com/static/client/v0.6.67/SHA256SUMS.sig",
+			"https://github.com/yang0/handraw-client/releases/download/v0.6.67/SHA256SUMS.sig",
+		},
+	}
+
+	pairs := metadataMirrorPairs(sumsA, sigA, "https://handraw-style.com/static/client/latest.json")
+	if len(pairs) != 3 {
+		t.Fatalf("expected 3 origin-coupled pairs, got %d: %+v", len(pairs), pairs)
+	}
+	if !strings.Contains(pairs[0][0], "handraw-style.com") || !strings.Contains(pairs[0][1], "handraw-style.com") {
+		t.Fatalf("expected official handraw-style.com pair first, got %+v", pairs[0])
+	}
+	if !strings.Contains(pairs[1][0], "gitee.com") || !strings.Contains(pairs[1][1], "gitee.com") {
+		t.Fatalf("expected gitee pair second, got %+v", pairs[1])
+	}
+	if !strings.Contains(pairs[2][0], "github.com") || !strings.Contains(pairs[2][1], "github.com") {
+		t.Fatalf("expected github pair third, got %+v", pairs[2])
+	}
+}
+
+// TestDownloadFailsOverWhenFirstMirrorHasStaleSignatureAndCorruptBinary verifies #952:
+// when the first mirror (e.g. Gitee CDN after a multi-platform release republish)
+// serves a stale SHA256SUMS.sig or stale installer binary with HTTP 200, Download
+// fails over to the next mirror while strictly enforcing ed25519 + SHA-256 verification.
+func TestDownloadFailsOverWhenFirstMirrorHasStaleSignatureAndCorruptBinary(t *testing.T) {
+	curAsset := assetName()
+	if curAsset == "" {
+		t.Skip("self-update binary assets are only published for windows/darwin")
+	}
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origPub := PublicKey
+	origFeeds := Feeds
+	PublicKey = base64.StdEncoding.EncodeToString(pub)
+	t.Cleanup(func() {
+		PublicKey = origPub
+		Feeds = origFeeds
+	})
+
+	goodPayload := []byte("valid-signed-handraw-v0.6.67-binary")
+	stalePayload := []byte("stale-windows-only-handraw-binary")
+	sum := sha256.Sum256(goodPayload)
+	goodSums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), curAsset)
+	goodSig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, append([]byte("handraw release 0.6.67\n"), []byte(goodSums)...)))
+
+	// Stale signature signed over an older Windows-only SHA256SUMS (exact live Gitee bug!).
+	staleSums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sha256.New().Sum(nil)), curAsset)
+	staleSig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, append([]byte("handraw release 0.6.67\n"), []byte(staleSums)...)))
+
+	var staleMirrorSigHits, staleMirrorBinHits, goodMirrorSigHits, goodMirrorBinHits atomic.Int32
+	staleMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/SHA256SUMS":
+			_, _ = w.Write([]byte(goodSums))
+		case "/SHA256SUMS.sig":
+			staleMirrorSigHits.Add(1)
+			_, _ = w.Write([]byte(staleSig))
+		case "/" + curAsset:
+			staleMirrorBinHits.Add(1)
+			_, _ = w.Write(stalePayload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer staleMirror.Close()
+
+	goodMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/SHA256SUMS":
+			_, _ = w.Write([]byte(goodSums))
+		case "/SHA256SUMS.sig":
+			goodMirrorSigHits.Add(1)
+			_, _ = w.Write([]byte(goodSig))
+		case "/" + curAsset:
+			goodMirrorBinHits.Add(1)
+			_, _ = w.Write(goodPayload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer goodMirror.Close()
+
+	feedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(Release{
+			Tag: "v0.6.67",
+			Assets: []Asset{
+				{
+					Name:    curAsset,
+					URL:     goodMirror.URL + "/" + curAsset,
+					Mirrors: []string{staleMirror.URL + "/" + curAsset, goodMirror.URL + "/" + curAsset},
+					Size:    int64(len(goodPayload)),
+				},
+				{
+					Name:    "SHA256SUMS",
+					URL:     goodMirror.URL + "/SHA256SUMS",
+					Mirrors: []string{staleMirror.URL + "/SHA256SUMS", goodMirror.URL + "/SHA256SUMS"},
+					Size:    int64(len(goodSums)),
+				},
+				{
+					Name:    "SHA256SUMS.sig",
+					URL:     goodMirror.URL + "/SHA256SUMS.sig",
+					Mirrors: []string{staleMirror.URL + "/SHA256SUMS.sig", goodMirror.URL + "/SHA256SUMS.sig"},
+					Size:    int64(len(goodSig)),
+				},
+			},
+		})
+	}))
+	defer feedSrv.Close()
+
+	Feeds = []string{feedSrv.URL + "/latest.json"}
+	u := New("v0.6.62", t.TempDir())
+	st, err := u.Check(context.Background())
+	if err != nil || !st.Available {
+		t.Fatalf("Check failed: st=%+v err=%v", st, err)
+	}
+	if err := u.Download(context.Background()); err != nil {
+		t.Fatalf("expected Download to fail over cleanly to valid mirror, got err=%v", err)
+	}
+	if staleMirrorSigHits.Load() != 1 || goodMirrorSigHits.Load() != 1 {
+		t.Fatalf("expected stale mirror sig tried once then good mirror tried once, got stale=%d good=%d", staleMirrorSigHits.Load(), goodMirrorSigHits.Load())
+	}
+	if staleMirrorBinHits.Load() != 1 || goodMirrorBinHits.Load() != 1 {
+		t.Fatalf("expected stale binary discarded then good mirror downloaded, got stale=%d good=%d", staleMirrorBinHits.Load(), goodMirrorBinHits.Load())
+	}
+	if !u.Status().Ready {
+		t.Fatalf("expected status.Ready=true after failover download")
+	}
+}
+
+// TestDownloadRemainsStrictlyFailClosedWhenAllMirrorsHaveBadSignature guarantees
+// that #952 mirror failover NEVER weakens or bypasses ed25519 signature checks.
+func TestDownloadRemainsStrictlyFailClosedWhenAllMirrorsHaveBadSignature(t *testing.T) {
+	curAsset := assetName()
+	if curAsset == "" {
+		t.Skip("self-update binary assets are only published for windows/darwin")
+	}
+
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, wrongPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origPub := PublicKey
+	origFeeds := Feeds
+	PublicKey = base64.StdEncoding.EncodeToString(pub)
+	t.Cleanup(func() {
+		PublicKey = origPub
+		Feeds = origFeeds
+	})
+
+	payload := []byte("attacker-binary")
+	sum := sha256.Sum256(payload)
+	sumsText := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), curAsset)
+	wrongSig := base64.StdEncoding.EncodeToString(ed25519.Sign(wrongPriv, append([]byte("handraw release 0.6.67\n"), []byte(sumsText)...)))
+
+	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest.json":
+			_ = json.NewEncoder(w).Encode(Release{
+				Tag: "v0.6.67",
+				Assets: []Asset{
+					{Name: curAsset, URL: "http://" + r.Host + "/" + curAsset, Size: int64(len(payload))},
+					{Name: "SHA256SUMS", URL: "http://" + r.Host + "/SHA256SUMS", Size: int64(len(sumsText))},
+					{Name: "SHA256SUMS.sig", URL: "http://" + r.Host + "/SHA256SUMS.sig", Size: int64(len(wrongSig))},
+				},
+			})
+		case "/SHA256SUMS":
+			_, _ = w.Write([]byte(sumsText))
+		case "/SHA256SUMS.sig":
+			_, _ = w.Write([]byte(wrongSig))
+		case "/" + curAsset:
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer badSrv.Close()
+
+	Feeds = []string{badSrv.URL + "/latest.json"}
+	u := New("v0.6.62", t.TempDir())
+	if _, err := u.Check(context.Background()); err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	err = u.Download(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "签名校验失败") {
+		t.Fatalf("expected strict signature rejection error, got %v", err)
+	}
+	if u.Status().Ready {
+		t.Fatalf("unverified update must never become Ready")
+	}
+}

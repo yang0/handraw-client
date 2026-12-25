@@ -40,6 +40,9 @@ const (
 	DefaultSpreadHours = 2.0
 	// MaxAutoDownloadRetries caps automatic retries per release version.
 	MaxAutoDownloadRetries = 3
+	// AutoFailResetAfter expires a per-version failure lockout after 24 hours so
+	// a transient mirror or signature outage can never permanently strand a device (#906).
+	AutoFailResetAfter = 24 * time.Hour
 )
 
 var autoRetryBackoffs = []time.Duration{
@@ -59,6 +62,7 @@ type persistedState struct {
 	StagedSHA256       string   `json:"stagedSha256,omitempty"`
 	AutoFailVersion    string   `json:"autoFailVersion,omitempty"`
 	AutoFailCount      int      `json:"autoFailCount,omitempty"`
+	AutoFailAt         string   `json:"autoFailAt,omitempty"`
 	NextRetryAt        string   `json:"nextRetryAt,omitempty"`
 	ApplyFailedVersion string   `json:"applyFailedVersion,omitempty"`
 }
@@ -329,12 +333,17 @@ func (u *Updater) AutoStep(ctx context.Context) (nextWake time.Duration) {
 	ps := u.loadState()
 	u.stateMu.Unlock()
 
-	// Respect per-version failure cap & exponential backoff.
+	// Respect per-version failure cap & exponential backoff, expiring the
+	// failure cap after AutoFailResetAfter (24h) so healed mirrors never leave
+	// devices permanently stranded (#906).
 	if ps.AutoFailVersion == st.Latest {
 		if ps.AutoFailCount >= MaxAutoDownloadRetries {
-			return 0
-		}
-		if ps.NextRetryAt != "" {
+			if u.isAutoFailExpired(ps) {
+				u.resetAutoDownloadFailures(st.Latest)
+			} else {
+				return 0
+			}
+		} else if ps.NextRetryAt != "" {
 			if retryAt, rerr := time.Parse(time.RFC3339, ps.NextRetryAt); rerr == nil && u.now().Before(retryAt) {
 				return retryAt.Sub(u.now())
 			}
@@ -375,11 +384,46 @@ func (u *Updater) AutoStep(ctx context.Context) (nextWake time.Duration) {
 	return 0
 }
 
+func (u *Updater) isAutoFailExpired(ps persistedState) bool {
+	now := u.now()
+	if strings.TrimSpace(ps.AutoFailAt) != "" {
+		failAt, err := time.Parse(time.RFC3339, strings.TrimSpace(ps.AutoFailAt))
+		if err != nil {
+			return true
+		}
+		return !now.Before(failAt.Add(AutoFailResetAfter))
+	}
+	// Backwards compatibility with state.json written before AutoFailAt existed:
+	// the final failure set NextRetryAt = failAt + lastBackoff.
+	if strings.TrimSpace(ps.NextRetryAt) != "" {
+		nextAt, err := time.Parse(time.RFC3339, strings.TrimSpace(ps.NextRetryAt))
+		if err != nil {
+			return true
+		}
+		failAt := nextAt.Add(-autoRetryBackoffs[len(autoRetryBackoffs)-1])
+		return !now.Before(failAt.Add(AutoFailResetAfter))
+	}
+	return true
+}
+
+func (u *Updater) resetAutoDownloadFailures(ver string) {
+	ver = strings.TrimPrefix(strings.TrimSpace(ver), "v")
+	u.updateState(func(s *persistedState) {
+		if ver == "" || s.AutoFailVersion == ver {
+			s.AutoFailVersion = ""
+			s.AutoFailCount = 0
+			s.AutoFailAt = ""
+			s.NextRetryAt = ""
+		}
+	})
+}
+
 func (u *Updater) recordAutoDownloadFailure(ver string) {
 	ver = strings.TrimPrefix(strings.TrimSpace(ver), "v")
 	if ver == "" {
 		return
 	}
+	now := u.now().UTC()
 	u.updateState(func(s *persistedState) {
 		if s.AutoFailVersion != ver {
 			s.AutoFailVersion = ver
@@ -387,11 +431,12 @@ func (u *Updater) recordAutoDownloadFailure(ver string) {
 		} else {
 			s.AutoFailCount++
 		}
+		s.AutoFailAt = now.Format(time.RFC3339)
 		idx := s.AutoFailCount - 1
 		if idx >= len(autoRetryBackoffs) {
 			idx = len(autoRetryBackoffs) - 1
 		}
-		s.NextRetryAt = u.now().Add(autoRetryBackoffs[idx]).UTC().Format(time.RFC3339)
+		s.NextRetryAt = now.Add(autoRetryBackoffs[idx]).Format(time.RFC3339)
 	})
 }
 

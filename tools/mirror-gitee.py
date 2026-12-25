@@ -114,9 +114,10 @@ def main() -> int:
     owner = os.environ.get("GITEE_OWNER", "yang02010").strip() or "yang02010"
     repo = os.environ.get("GITEE_REPO", "handraw-client").strip() or "handraw-client"
 
+    # Upload binaries first and integrity manifests (SHA256SUMS / SHA256SUMS.sig) last (#906).
     files = sorted(
         (p for p in art_dir.iterdir() if p.is_file()),
-        key=lambda p: (p.stat().st_size, p.name),
+        key=lambda p: (1 if p.name in ("SHA256SUMS", "SHA256SUMS.sig") else 0, p.stat().st_size, p.name),
     )
     if not files:
         raise RuntimeError(f"no artifacts found in {art_dir}")
@@ -124,6 +125,7 @@ def main() -> int:
     # Check if release already exists for this tag.
     status, existing = _api("GET", f"/repos/{owner}/{repo}/releases/tags/{urllib.parse.quote(tag, safe='')}", token)
     release_id: int | None = None
+    existing_by_name: dict[str, list[int]] = {}
     if status == 200 and isinstance(existing, dict) and existing.get("id"):
         release_id = int(existing["id"])
         print(f"Updating existing Gitee release id={release_id} for {tag}", flush=True)
@@ -134,13 +136,15 @@ def main() -> int:
             token,
             {"tag_name": tag, "name": f"手绘风 {tag}", "body": notes, "prerelease": False},
         )
-        # Remove existing attachments that we are about to re-upload so names stay unique.
-        a_status, cur_att = _api("GET", f"/repos/{owner}/{repo}/releases/{release_id}/attach_files", token)
-        wanted_names = {f.name for f in files}
+        # Collect ALL existing attachment IDs per filename so every duplicate is deleted (#906).
+        a_status, cur_att = _api("GET", f"/repos/{owner}/{repo}/releases/{release_id}/attach_files?per_page=100", token)
         if a_status == 200 and isinstance(cur_att, list):
             for item in cur_att:
-                if isinstance(item, dict) and item.get("name") in wanted_names and item.get("id"):
-                    _api("DELETE", f"/repos/{owner}/{repo}/releases/{release_id}/attach_files/{int(item['id'])}", token)
+                if isinstance(item, dict) and item.get("name") and item.get("id"):
+                    existing_by_name.setdefault(str(item["name"]), []).append(int(item["id"]))
+        for fp in files:
+            for att_id in existing_by_name.get(fp.name, []):
+                _api("DELETE", f"/repos/{owner}/{repo}/releases/{release_id}/attach_files/{att_id}", token)
     else:
         c_status, created = _api(
             "POST",

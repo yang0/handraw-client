@@ -536,3 +536,300 @@ func TestApplyWindowsOrDirectHandlesMissingSourceExe(t *testing.T) {
 		t.Fatalf("expected friendly Chinese error for missing parent folder, got %v", err)
 	}
 }
+
+// #906: After MaxAutoDownloadRetries failures, the per-version lockout must
+// expire after 24 hours (AutoFailResetAfter) so healed mirrors never strand
+// devices permanently.
+func TestAutoDownloadFailureExpiresAfter24Hours(t *testing.T) {
+	curAsset := assetName()
+	if curAsset == "" {
+		t.Skip("self-update binary assets are only published for windows/darwin")
+	}
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, wrongPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origPub := PublicKey
+	origFeeds := Feeds
+	PublicKey = base64.StdEncoding.EncodeToString(pub)
+	t.Cleanup(func() {
+		PublicKey = origPub
+		Feeds = origFeeds
+	})
+
+	payload := []byte("signed-handraw-v0.6.68-recovery-binary")
+	sum := sha256.Sum256(payload)
+	sumsText := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), curAsset)
+	goodSig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, append([]byte("handraw release 0.6.68\n"), []byte(sumsText)...)))
+	badSig := base64.StdEncoding.EncodeToString(ed25519.Sign(wrongPriv, append([]byte("handraw release 0.6.68\n"), []byte(sumsText)...)))
+
+	var mirrorHealed atomic.Bool
+	var sigHits atomic.Int32
+	zeroSpread := 0.0
+	pubTime := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest.json":
+			const etag = `"v0.6.68-fixed-etag"`
+			if r.Header.Get("If-None-Match") == etag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", etag)
+			_ = json.NewEncoder(w).Encode(Release{
+				Tag:            "v0.6.68",
+				Published:      pubTime.Format(time.RFC3339),
+				RolloutPercent: 100,
+				SpreadHours:    &zeroSpread,
+				Assets: []Asset{
+					{Name: curAsset, URL: "http://" + r.Host + "/" + curAsset, Size: int64(len(payload))},
+					{Name: "SHA256SUMS", URL: "http://" + r.Host + "/SHA256SUMS", Size: int64(len(sumsText))},
+					{Name: "SHA256SUMS.sig", URL: "http://" + r.Host + "/SHA256SUMS.sig", Size: int64(len(goodSig))},
+				},
+			})
+		case "/SHA256SUMS":
+			_, _ = w.Write([]byte(sumsText))
+		case "/SHA256SUMS.sig":
+			sigHits.Add(1)
+			if mirrorHealed.Load() {
+				_, _ = w.Write([]byte(goodSig))
+			} else {
+				_, _ = w.Write([]byte(badSig))
+			}
+		case "/" + curAsset:
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	Feeds = []string{srv.URL + "/latest.json"}
+	now := pubTime.Add(1 * time.Hour)
+	u := New("v0.6.59", t.TempDir())
+	u.Now = func() time.Time { return now }
+	u.Mode = func() string { return AutoModeAuto }
+	u.BucketKey = func() string { return "dc_lockout_test" }
+
+	// Fail 3 times across backoff windows to hit MaxAutoDownloadRetries.
+	_ = u.AutoStep(context.Background())
+	now = now.Add(31 * time.Minute)
+	_ = u.AutoStep(context.Background())
+	now = now.Add(2*time.Hour + 1*time.Minute)
+	_ = u.AutoStep(context.Background())
+
+	ps := u.loadState()
+	if ps.AutoFailCount != MaxAutoDownloadRetries || ps.AutoFailAt == "" {
+		t.Fatalf("expected AutoFailCount=%d and AutoFailAt set, got %+v", MaxAutoDownloadRetries, ps)
+	}
+	if sigHits.Load() != 3 {
+		t.Fatalf("expected 3 failed signature attempts, got %d", sigHits.Load())
+	}
+
+	// Mirror heals, but ETag stays unchanged (304). Before 24h elapses, AutoStep stays locked out.
+	mirrorHealed.Store(true)
+	now = now.Add(23*time.Hour + 50*time.Minute)
+	_ = u.AutoStep(context.Background())
+	if sigHits.Load() != 3 || u.Status().Ready {
+		t.Fatalf("expected lockout still active before 24h, sigHits=%d ready=%v", sigHits.Load(), u.Status().Ready)
+	}
+
+	// Once 24h has elapsed since AutoFailAt, AutoStep automatically resets and recovers!
+	now = now.Add(15 * time.Minute)
+	_ = u.AutoStep(context.Background())
+	if !u.Status().Ready || u.Status().StagedVersion != "0.6.68" {
+		t.Fatalf("expected automatic recovery after 24h expiry, got status=%+v", u.Status())
+	}
+	psAfter := u.loadState()
+	if psAfter.AutoFailCount != 0 || psAfter.AutoFailAt != "" || psAfter.AutoFailVersion != "" {
+		t.Fatalf("expected failure state cleared after recovery, got %+v", psAfter)
+	}
+}
+
+// #906: When upstream latest.json changes its ETag (e.g. after a server-side
+// mirror hotfix), a locked-out or backed-off device must immediately reset
+// AutoFailCount and retry without waiting 24 hours.
+func TestAutoDownloadFailureUnlocksImmediatelyOnETagChange(t *testing.T) {
+	curAsset := assetName()
+	if curAsset == "" {
+		t.Skip("self-update binary assets are only published for windows/darwin")
+	}
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, wrongPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origPub := PublicKey
+	origFeeds := Feeds
+	PublicKey = base64.StdEncoding.EncodeToString(pub)
+	t.Cleanup(func() {
+		PublicKey = origPub
+		Feeds = origFeeds
+	})
+
+	payload := []byte("signed-handraw-v0.6.68-etag-unlock")
+	sum := sha256.Sum256(payload)
+	sumsText := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), curAsset)
+	goodSig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, append([]byte("handraw release 0.6.68\n"), []byte(sumsText)...)))
+	badSig := base64.StdEncoding.EncodeToString(ed25519.Sign(wrongPriv, append([]byte("handraw release 0.6.68\n"), []byte(sumsText)...)))
+
+	var etagRev atomic.Int32
+	etagRev.Store(1)
+	var sigHits atomic.Int32
+	zeroSpread := 0.0
+	pubTime := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest.json":
+			curETag := fmt.Sprintf(`"v0.6.68-rev-%d"`, etagRev.Load())
+			if r.Header.Get("If-None-Match") == curETag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", curETag)
+			_ = json.NewEncoder(w).Encode(Release{
+				Tag:            "v0.6.68",
+				Published:      pubTime.Format(time.RFC3339),
+				RolloutPercent: 100,
+				SpreadHours:    &zeroSpread,
+				Assets: []Asset{
+					{Name: curAsset, URL: "http://" + r.Host + "/" + curAsset, Size: int64(len(payload))},
+					{Name: "SHA256SUMS", URL: "http://" + r.Host + "/SHA256SUMS", Size: int64(len(sumsText))},
+					{Name: "SHA256SUMS.sig", URL: "http://" + r.Host + "/SHA256SUMS.sig", Size: int64(len(goodSig))},
+				},
+			})
+		case "/SHA256SUMS":
+			_, _ = w.Write([]byte(sumsText))
+		case "/SHA256SUMS.sig":
+			sigHits.Add(1)
+			if etagRev.Load() >= 2 {
+				_, _ = w.Write([]byte(goodSig))
+			} else {
+				_, _ = w.Write([]byte(badSig))
+			}
+		case "/" + curAsset:
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	Feeds = []string{srv.URL + "/latest.json"}
+	now := pubTime.Add(1 * time.Hour)
+	u := New("v0.6.59", t.TempDir())
+	u.Now = func() time.Time { return now }
+	u.Mode = func() string { return AutoModeAuto }
+	u.BucketKey = func() string { return "dc_etag_unlock" }
+
+	// Exhaust all 3 retries while rev-1 serves badSig.
+	_ = u.AutoStep(context.Background())
+	now = now.Add(31 * time.Minute)
+	_ = u.AutoStep(context.Background())
+	now = now.Add(2*time.Hour + 1*time.Minute)
+	_ = u.AutoStep(context.Background())
+	if ps := u.loadState(); ps.AutoFailCount != MaxAutoDownloadRetries {
+		t.Fatalf("expected lockout after 3 failures, got %+v", ps)
+	}
+
+	// Same ETag after 10 minutes (cooldown expired -> 304) must remain locked out.
+	now = now.Add(10 * time.Minute)
+	_ = u.AutoStep(context.Background())
+	if sigHits.Load() != 3 || u.Status().Ready {
+		t.Fatalf("expected 304 to preserve lockout, sigHits=%d ready=%v", sigHits.Load(), u.Status().Ready)
+	}
+
+	// Server publishes hotfix (new ETag rev-2 + goodSig): next AutoStep after 5m cooldown
+	// unlocks immediately and stages v0.6.68 without waiting 24h!
+	etagRev.Store(2)
+	now = now.Add(6 * time.Minute)
+	_ = u.AutoStep(context.Background())
+	if !u.Status().Ready || u.Status().StagedVersion != "0.6.68" {
+		t.Fatalf("expected immediate unlock and staging on ETag change, got %+v", u.Status())
+	}
+	if sigHits.Load() != 4 {
+		t.Fatalf("expected exactly 1 retry attempt after ETag change, got total sigHits=%d", sigHits.Load())
+	}
+}
+
+// #906: Feeds without ETag headers serving an unchanged manifest must NOT
+// reset AutoFailCount or spin-loop retries.
+func TestAutoDownloadFailureDoesNotResetWithoutETagOrManifestChange(t *testing.T) {
+	curAsset := assetName()
+	if curAsset == "" {
+		t.Skip("self-update binary assets are only published for windows/darwin")
+	}
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, wrongPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origPub := PublicKey
+	origFeeds := Feeds
+	PublicKey = base64.StdEncoding.EncodeToString(pub)
+	t.Cleanup(func() {
+		PublicKey = origPub
+		Feeds = origFeeds
+	})
+
+	sumsText := fmt.Sprintf("%s  %s\n", strings.Repeat("a", 64), curAsset)
+	badSig := base64.StdEncoding.EncodeToString(ed25519.Sign(wrongPriv, append([]byte("handraw release 0.6.68\n"), []byte(sumsText)...)))
+
+	var sigHits atomic.Int32
+	zeroSpread := 0.0
+	pubTime := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest.json":
+			// Intentionally NO ETag header!
+			_ = json.NewEncoder(w).Encode(Release{
+				Tag:            "v0.6.68",
+				Published:      pubTime.Format(time.RFC3339),
+				RolloutPercent: 100,
+				SpreadHours:    &zeroSpread,
+				Assets: []Asset{
+					{Name: curAsset, URL: "http://" + r.Host + "/" + curAsset, Size: 100},
+					{Name: "SHA256SUMS", URL: "http://" + r.Host + "/SHA256SUMS", Size: int64(len(sumsText))},
+					{Name: "SHA256SUMS.sig", URL: "http://" + r.Host + "/SHA256SUMS.sig", Size: int64(len(badSig))},
+				},
+			})
+		case "/SHA256SUMS":
+			_, _ = w.Write([]byte(sumsText))
+		case "/SHA256SUMS.sig":
+			sigHits.Add(1)
+			_, _ = w.Write([]byte(badSig))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	Feeds = []string{srv.URL + "/latest.json"}
+	now := pubTime.Add(1 * time.Hour)
+	u := New("v0.6.59", t.TempDir())
+	u.Now = func() time.Time { return now }
+	u.Mode = func() string { return AutoModeAuto }
+	u.BucketKey = func() string { return "dc_no_etag" }
+
+	_ = u.AutoStep(context.Background())
+	now = now.Add(10 * time.Minute) // cooldown expired, inside 30m backoff
+	_ = u.AutoStep(context.Background())
+	if sigHits.Load() != 1 {
+		t.Fatalf("unchanged manifest without ETag must respect 30m backoff, got sigHits=%d", sigHits.Load())
+	}
+}

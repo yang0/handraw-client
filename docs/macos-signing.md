@@ -4,7 +4,7 @@ On Apple Silicon Macs (M1–M6+) running macOS 15 Sequoia / macOS 26 Tahoe, Gate
 
 ## 1. Default Behavior (No Apple Developer Cert Yet)
 
-`.github/workflows/release.yml` always seals the entire `手绘风.app` bundle (including `Info.plist`, icon, and bundled `gallery-thumbs.zip`) with verified ad-hoc signing (`codesign --force --deep --sign -` + `codesign --verify --deep --strict`).
+`.github/workflows/release.yml` always seals the entire `手绘风.app` bundle (including `Info.plist`, icon, and bundled `gallery-thumbs.pak`) with verified ad-hoc signing (`codesign --force --deep --sign -` + `codesign --verify --deep --strict`).
 
 However, because an ad-hoc bundle is **not notarized by Apple**, macOS 15+ / 26 Gatekeeper will still block the first launch of a browser-downloaded copy. Users can open it cleanly via **either**:
 

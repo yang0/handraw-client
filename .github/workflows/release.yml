@@ -140,13 +140,15 @@ jobs:
           $exe = "handraw-windows-${{ matrix.arch }}.exe"
           $zip = "handraw-windows-${{ matrix.arch }}.zip"
           # Ship a .zip archive alongside the bare .exe: browser downloads prefer .zip
-          # (which bundles gallery-thumbs.zip for instant offline Gallery startup),
+          # (which bundles resources/gallery-thumbs.pak for instant offline Gallery startup
+          # without showing a confusing .zip next to handraw.exe, #261, #322, #904),
           # while the in-app auto-updater continues verifying & replacing the bare .exe
-          # without re-downloading gallery thumbnails (#261, #322).
+          # without re-downloading gallery thumbnails.
           $stage = "dist-win-${{ matrix.arch }}"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $resDir = Join-Path $stage "resources"
+          New-Item -ItemType Directory -Force -Path $resDir | Out-Null
           Copy-Item $exe (Join-Path $stage "handraw.exe")
-          $thumbsPath = Join-Path $stage "gallery-thumbs.zip"
+          $thumbsPath = Join-Path $resDir "gallery-thumbs.pak"
           try {
             $meta = Invoke-RestMethod -Uri "https://handraw-style.com/static/client/gallery-thumbs.json" -TimeoutSec 20
             if ($meta -and $meta.url -and $meta.sha256) {
@@ -154,12 +156,12 @@ jobs:
               $gotHash = (Get-FileHash -Path $thumbsPath -Algorithm SHA256).Hash.ToLowerInvariant()
               if ($gotHash -ne $meta.sha256.ToLowerInvariant()) {
                 Remove-Item -Force $thumbsPath -ErrorAction SilentlyContinue
-                throw "gallery-thumbs.zip sha256 mismatch: got $gotHash want $($meta.sha256)"
+                throw "gallery-thumbs.pak sha256 mismatch: got $gotHash want $($meta.sha256)"
               }
-              Write-Host "Bundled gallery-thumbs.zip ($($meta.version), $($meta.count) images)"
+              Write-Host "Bundled resources/gallery-thumbs.pak ($($meta.version), $($meta.count) images)"
             }
           } catch {
-            Write-Warning "Failed to bundle gallery-thumbs.zip (continuing without pre-bundled thumbs): $_"
+            Write-Warning "Failed to bundle resources/gallery-thumbs.pak (continuing without pre-bundled thumbs): $_"
             Remove-Item -Force $thumbsPath -ErrorAction SilentlyContinue
           }
           Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -Force
@@ -262,12 +264,12 @@ jobs:
             fi
           }
 
-          # 1. Slim auto-updater bundle (no gallery-thumbs.zip so app updates never re-download images, #322).
+          # 1. Slim auto-updater bundle (no gallery-thumbs.pak so app updates never re-download images, #322, #904).
           sign_bundle "$app" "true"
           (cd dist && ditto -c -k --keepParent "手绘风.app" "../handraw-darwin-${{ matrix.arch }}-update.zip")
 
-          # 2. Bundle pre-built gallery-thumbs.zip into the full new-user archive and re-seal the signature (#472).
-          python3 - "$app/Contents/Resources/gallery-thumbs.zip" <<'PY' || rm -f "$app/Contents/Resources/gallery-thumbs.zip"
+          # 2. Bundle pre-built gallery-thumbs.pak into the full new-user archive and re-seal the signature (#472, #904).
+          python3 - "$app/Contents/Resources/gallery-thumbs.pak" <<'PY' || rm -f "$app/Contents/Resources/gallery-thumbs.pak"
           import hashlib, json, sys, urllib.request
           dst = sys.argv[1]
           meta = json.loads(urllib.request.urlopen("https://handraw-style.com/static/client/gallery-thumbs.json", timeout=20).read())
@@ -279,9 +281,9 @@ jobs:
                   raise RuntimeError(f"sha256 mismatch: got {got} != {want}")
               with open(dst, "wb") as f:
                   f.write(data)
-              print(f"Bundled gallery-thumbs.zip ({meta.get('version')}, {meta.get('count')} images)")
+              print(f"Bundled gallery-thumbs.pak ({meta.get('version')}, {meta.get('count')} images)")
           PY
-          if [ -f "$app/Contents/Resources/gallery-thumbs.zip" ]; then
+          if [ -f "$app/Contents/Resources/gallery-thumbs.pak" ]; then
             sign_bundle "$app" "true"
           fi
           (cd dist && ditto -c -k --keepParent "手绘风.app" "../handraw-darwin-${{ matrix.arch }}.zip")
@@ -322,7 +324,10 @@ jobs:
         run: |
           git log -1 --format=%B "$TAG" > release-notes.txt
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "手绘风 $TAG" --notes-file release-notes.txt --verify-tag
-          gh release upload "$TAG" artifacts/* --clobber
+          # Upload binaries first, then SHA256SUMS + SHA256SUMS.sig last so clients
+          # never observe updated checksums/signatures before binary uploads finish (#906).
+          gh release upload "$TAG" artifacts/handraw-* --clobber
+          gh release upload "$TAG" artifacts/SHA256SUMS artifacts/SHA256SUMS.sig --clobber
       - name: Mirror tag to Gitee
         continue-on-error: true
         env:
