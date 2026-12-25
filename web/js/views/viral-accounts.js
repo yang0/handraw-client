@@ -120,6 +120,136 @@ function openLearnTagPopover(anchorBtn, acc, onToggleTag) {
   window.addEventListener("resize", onScrollOrResize);
 }
 
+let radarAIGroupingInFlight = false;
+
+/**
+ * Shared Radar AI Auto-Group preview & apply modal (#864, #926).
+ * Reusable from both the Radar filter bar and the Benchmark Accounts workbench.
+ */
+export async function openRadarAIGroupModal({ summary = null, accounts = null, onApplied = null } = {}) {
+  if (radarAIGroupingInFlight) return;
+  radarAIGroupingInFlight = true;
+  try {
+    let resolvedSummary = summary;
+    let resolvedAccounts = Array.isArray(accounts) ? accounts : null;
+    if (!resolvedSummary || !resolvedAccounts) {
+      try {
+        const dash = await api("GET", "/api/viral/accounts/dashboard");
+        if (!resolvedAccounts) {
+          resolvedAccounts = Array.isArray(dash?.accounts) ? dash.accounts : [];
+        }
+        if (!resolvedSummary) {
+          resolvedSummary = dash?.summary || {
+            total: resolvedAccounts.length,
+            ungrouped: resolvedAccounts.filter((a) => String(a.group || "").trim() === "").length,
+          };
+        }
+      } catch (err) {
+        toast(err?.message || "加载对标号列表失败");
+        return;
+      }
+    }
+    const total = Number(resolvedSummary?.total || 0);
+    const ungrouped = Number(resolvedSummary?.ungrouped || 0);
+    if (total === 0) {
+      toast("还没有添加对标号，先添加一个对标号再分组");
+      return;
+    }
+
+    const onlyUngrouped = ungrouped > 0;
+    const body = el("div", { class: "col", style: { gap: "10px" } },
+      el("div", { class: "muted", style: { fontSize: "13px" } },
+        onlyUngrouped
+          ? `正在分析 ${ungrouped} 个未分组对标号的近期作品标题，生成赛道分组建议…`
+          : `正在分析全部 ${total} 个对标号的近期作品标题，重新梳理赛道分组…`
+      )
+    );
+    const applyBtn = el("button", { type: "button", class: "btn btn-primary", disabled: true }, "确认应用分组");
+    showModal("✨ AI 一键自动分组预览", body, [
+      el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"),
+      applyBtn,
+    ]);
+
+    try {
+      const res = await api("POST", "/api/viral/radar/accounts/ai-group", {
+        onlyUngrouped,
+        apply: false,
+      });
+      const groups = Array.isArray(res?.groups) ? res.groups : [];
+      clear(body);
+      if (!groups.length) {
+        body.append(el("div", { class: "muted" }, "AI 未生成有效分组建议，请先确认对标号已抓到内容或手动分组。"));
+        return;
+      }
+      const accById = new Map((resolvedAccounts || []).map((a) => [a.id, a]));
+      const draftAssignments = groups.map((g) => ({
+        group: g.group,
+        accountIds: [...(g.accountIds || [])],
+        reason: g.reason || "",
+        enabled: true,
+      }));
+      body.append(
+        el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } },
+          `已生成 ${draftAssignments.length} 个赛道分组建议，确认无误后点击「确认应用分组」一键落盘（可先改组名或取消勾选）：`
+        ),
+        ...draftAssignments.map((grp) => {
+          const nameInp = el("input", {
+            type: "text",
+            class: "input",
+            value: grp.group,
+            style: { width: "160px", height: "30px", fontSize: "12.5px", fontWeight: "700" },
+            onInput: (e) => { grp.group = e.target.value; },
+          });
+          const chk = el("input", {
+            type: "checkbox",
+            checked: true,
+            onChange: (e) => { grp.enabled = Boolean(e.target.checked); },
+          });
+          return el("div", { class: "va-ai-grp-card" },
+            el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+              chk,
+              nameInp,
+              el("span", { class: "muted", style: { fontSize: "11.5px" } }, `${grp.accountIds.length} 个账号`),
+              grp.reason ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, `· ${grp.reason}`) : null
+            ),
+            el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap", marginTop: "6px" } },
+              ...grp.accountIds.map((id) => {
+                const a = accById.get(id);
+                return el("span", { class: "va-mini-tag" }, a ? `${platMeta(a.platform).label} · ${a.name || a.platformUserId}` : id);
+              })
+            )
+          );
+        })
+      );
+      applyBtn.disabled = false;
+      applyBtn.onclick = async () => {
+        const active = draftAssignments.filter((g) => g.enabled && String(g.group || "").trim());
+        if (!active.length) return toast("请至少保留一个分组");
+        applyBtn.disabled = true;
+        applyBtn.textContent = "应用中…";
+        try {
+          const ap = await api("POST", "/api/viral/radar/accounts/ai-group", {
+            apply: true,
+            assignments: active.map((g) => ({ group: g.group.trim(), accountIds: g.accountIds })),
+          });
+          closeModal();
+          inkFeedback(`已完成 ${ap?.applied || 0} 个对标号自动分组`, { tone: "seal" });
+          if (typeof onApplied === "function") await onApplied(ap);
+        } catch (err) {
+          toast(err?.message || "应用分组失败");
+          applyBtn.disabled = false;
+          applyBtn.textContent = "确认应用分组";
+        }
+      };
+    } catch (err) {
+      clear(body);
+      body.append(el("div", { class: "vr-cloud-err" }, err?.message || "AI 自动分组失败"));
+    }
+  } finally {
+    radarAIGroupingInFlight = false;
+  }
+}
+
 /**
  * Independent Account Management Workbench (#864, #917):
  * - Sub-tab 1: 📡 对标号工作台 (persistent IME-safe search, group tree, AI auto-group dry-run, platform-level login repair, batch actions, collapsed learnTags, notes)
@@ -145,7 +275,6 @@ export function createViralAccountsController({
     search: "",
     selectedIds: new Set(),
     checkingAuth: false,
-    aiGrouping: false,
   };
 
   let mountHost = null;
@@ -237,104 +366,6 @@ export function createViralAccountsController({
       if (typeof onDataChanged === "function") void onDataChanged();
     } catch (err) {
       toast(err?.message || "批量操作失败");
-    }
-  }
-
-  async function openAIGroupModal() {
-    if (st.aiGrouping) return;
-    st.aiGrouping = true;
-    const onlyUngrouped = st.summary.ungrouped > 0;
-    const body = el("div", { class: "col", style: { gap: "10px" } },
-      el("div", { class: "muted", style: { fontSize: "13px" } },
-        onlyUngrouped
-          ? `正在分析 ${st.summary.ungrouped} 个未分组对标号的近期作品标题，生成赛道分组建议…`
-          : `正在分析全部 ${st.summary.total} 个对标号的近期作品标题，重新梳理赛道分组…`
-      )
-    );
-    const applyBtn = el("button", { type: "button", class: "btn btn-primary", disabled: true }, "确认应用分组");
-    showModal("✨ AI 一键自动分组预览", body, [
-      el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"),
-      applyBtn,
-    ]);
-
-    try {
-      const res = await api("POST", "/api/viral/radar/accounts/ai-group", {
-        onlyUngrouped,
-        apply: false,
-      });
-      const groups = Array.isArray(res?.groups) ? res.groups : [];
-      clear(body);
-      if (!groups.length) {
-        body.append(el("div", { class: "muted" }, "AI 未生成有效分组建议，请先确认对标号已抓到内容或手动分组。"));
-        st.aiGrouping = false;
-        return;
-      }
-      const accById = new Map(st.accounts.map((a) => [a.id, a]));
-      const draftAssignments = groups.map((g) => ({
-        group: g.group,
-        accountIds: [...(g.accountIds || [])],
-        reason: g.reason || "",
-        enabled: true,
-      }));
-      body.append(
-        el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } },
-          `已生成 ${draftAssignments.length} 个赛道分组建议，确认无误后点击「确认应用分组」一键落盘（可先改组名或取消勾选）：`
-        ),
-        ...draftAssignments.map((grp) => {
-          const nameInp = el("input", {
-            type: "text",
-            class: "input",
-            value: grp.group,
-            style: { width: "160px", height: "30px", fontSize: "12.5px", fontWeight: "700" },
-            onInput: (e) => { grp.group = e.target.value; },
-          });
-          const chk = el("input", {
-            type: "checkbox",
-            checked: true,
-            onChange: (e) => { grp.enabled = Boolean(e.target.checked); },
-          });
-          return el("div", { class: "va-ai-grp-card" },
-            el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-              chk,
-              nameInp,
-              el("span", { class: "muted", style: { fontSize: "11.5px" } }, `${grp.accountIds.length} 个账号`),
-              grp.reason ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, `· ${grp.reason}`) : null
-            ),
-            el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap", marginTop: "6px" } },
-              ...grp.accountIds.map((id) => {
-                const a = accById.get(id);
-                return el("span", { class: "va-mini-tag" }, a ? `${platMeta(a.platform).label} · ${a.name || a.platformUserId}` : id);
-              })
-            )
-          );
-        })
-      );
-      applyBtn.disabled = false;
-      applyBtn.onclick = async () => {
-        const active = draftAssignments.filter((g) => g.enabled && String(g.group || "").trim());
-        if (!active.length) return toast("请至少保留一个分组");
-        applyBtn.disabled = true;
-        applyBtn.textContent = "应用中…";
-        try {
-          const ap = await api("POST", "/api/viral/radar/accounts/ai-group", {
-            apply: true,
-            assignments: active.map((g) => ({ group: g.group.trim(), accountIds: g.accountIds })),
-          });
-          closeModal();
-          inkFeedback(`已完成 ${ap?.applied || 0} 个对标号自动分组`, { tone: "seal" });
-          await loadDashboard();
-          if (typeof onDataChanged === "function") void onDataChanged();
-        } catch (err) {
-          toast(err?.message || "应用分组失败");
-          applyBtn.disabled = false;
-          applyBtn.textContent = "确认应用分组";
-        }
-      };
-    } catch (err) {
-      clear(body);
-      body.append(el("div", { class: "vr-cloud-err" }, err?.message || "AI 自动分组失败"));
-    } finally {
-      st.aiGrouping = false;
     }
   }
 
@@ -688,7 +719,14 @@ export function createViralAccountsController({
           type: "button",
           class: "btn btn-sm btn-primary",
           style: { width: "100%" },
-          onClick: () => void openAIGroupModal(),
+          onClick: () => void openRadarAIGroupModal({
+            summary: st.summary,
+            accounts: st.accounts,
+            onApplied: async () => {
+              await loadDashboard();
+              if (typeof onDataChanged === "function") void onDataChanged();
+            },
+          }),
         }, "✨ AI 一键自动分组")
       )
     );

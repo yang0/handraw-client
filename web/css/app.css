@@ -22572,12 +22572,57 @@ button.hd-img-fallback:hover {
   line-height: 1.3;
 }
 
-/* Radar Group Chip Bar & Searchable Popover (HP-001) */
+/* Radar Group Chip Bar & Searchable Popover (HP-001, #926) */
 .vr-group-chips {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   flex-wrap: wrap;
+}
+.vr-group-label {
+  margin-right: 1px;
+}
+.vr-group-ai-btn {
+  border-color: #dfb4a8;
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+  background: #fdf4f1;
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+.vr-group-ai-btn:hover {
+  border-color: var(--accent);
+  background: #fae8e2;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  color: var(--accent);
+}
+.vr-group-manage-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+.vr-group-manage-btn:hover {
+  border-color: #d69c8e;
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: #fdf4f1;
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  color: var(--accent);
 }
 .vr-group-pop-wrap {
   position: relative;
@@ -22592,9 +22637,9 @@ button.hd-img-fallback:hover {
 .vr-group-popover {
   position: absolute;
   top: calc(100% + 6px);
-  right: 0;
+  left: 0;
   z-index: 60;
-  width: 240px;
+  width: 252px;
   padding: 8px;
   border-radius: 12px;
   border: 1px solid var(--line);
@@ -22644,6 +22689,87 @@ button.hd-img-fallback:hover {
   background: color-mix(in srgb, var(--accent) 10%, var(--surface));
   color: var(--accent);
   font-weight: 700;
+}
+.vr-group-pop-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 6px;
+  margin-top: 2px;
+  border-top: 1px solid var(--line);
+}
+.vr-group-pop-foot-btn {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+.vr-group-pop-foot-btn:hover {
+  border-color: #d69c8e;
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
+  color: var(--accent);
+}
+.vr-group-pop-foot-btn.is-ai {
+  border-color: #dfb4a8;
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+  background: #fdf4f1;
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  color: var(--accent);
+}
+.vr-group-pop-foot-btn.is-ai:hover {
+  border-color: var(--accent);
+  background: #fae8e2;
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+}
+
+/* Vault Topbar AI Organize Button (#926) */
+.vr-vault-ai-org-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-color: #dfb4a8;
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+  background: #fdf4f1;
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+.vr-vault-ai-org-btn:hover {
+  border-color: var(--accent);
+  background: #fae8e2;
+  background: color-mix(in srgb, var(--accent) 15%, var(--surface));
+  color: var(--accent);
+}
+.vr-vault-ai-org-cnt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #f5ddd5;
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 
 /* Radar Card Anti-Crushing & Hover Secondary Actions */
@@ -24207,6 +24333,37 @@ button.hd-img-fallback:hover {
   box-shadow: 0 0 0 2px rgba(217, 99, 68, 0.34), 0 4px 16px rgba(0, 0, 0, 0.34);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #d96344) 34%, transparent), 0 4px 16px rgba(0, 0, 0, 0.34);
 }
+:root[data-color-scheme="dark"] .vr-group-ai-btn,
+:root[data-color-scheme="dark"] .vr-group-pop-foot-btn.is-ai,
+:root[data-color-scheme="dark"] .vr-vault-ai-org-btn {
+  border-color: #6b3c32;
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+  background: #2e211e;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+}
+:root[data-color-scheme="dark"] .vr-group-ai-btn:hover,
+:root[data-color-scheme="dark"] .vr-group-pop-foot-btn.is-ai:hover,
+:root[data-color-scheme="dark"] .vr-vault-ai-org-btn:hover {
+  border-color: var(--accent);
+  background: #3b2723;
+  background: color-mix(in srgb, var(--accent) 22%, var(--surface));
+}
+:root[data-color-scheme="dark"] .vr-group-manage-btn:hover,
+:root[data-color-scheme="dark"] .vr-group-pop-foot-btn:hover {
+  border-color: #7d4538;
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
+  background: #2c211f;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+:root[data-color-scheme="dark"] .vr-group-pop-btn.is-active,
+:root[data-color-scheme="dark"] .vr-group-pop-item.is-active {
+  background: #2e211e;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+}
+:root[data-color-scheme="dark"] .vr-vault-ai-org-cnt {
+  background: #422924;
+  background: color-mix(in srgb, var(--accent) 24%, var(--surface));
+}
 @media (prefers-color-scheme: dark) {
   :root:not([data-color-scheme="light"]) .wd-export-banner {
     border-top-color: #2f5440;
@@ -24259,13 +24416,48 @@ button.hd-img-fallback:hover {
     box-shadow: 0 0 0 2px rgba(217, 99, 68, 0.34), 0 4px 16px rgba(0, 0, 0, 0.34);
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #d96344) 34%, transparent), 0 4px 16px rgba(0, 0, 0, 0.34);
   }
+  :root:not([data-color-scheme="light"]) .vr-group-ai-btn,
+  :root:not([data-color-scheme="light"]) .vr-group-pop-foot-btn.is-ai,
+  :root:not([data-color-scheme="light"]) .vr-vault-ai-org-btn {
+    border-color: #6b3c32;
+    border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+    background: #2e211e;
+    background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  }
+  :root:not([data-color-scheme="light"]) .vr-group-ai-btn:hover,
+  :root:not([data-color-scheme="light"]) .vr-group-pop-foot-btn.is-ai:hover,
+  :root:not([data-color-scheme="light"]) .vr-vault-ai-org-btn:hover {
+    border-color: var(--accent);
+    background: #3b2723;
+    background: color-mix(in srgb, var(--accent) 22%, var(--surface));
+  }
+  :root:not([data-color-scheme="light"]) .vr-group-manage-btn:hover,
+  :root:not([data-color-scheme="light"]) .vr-group-pop-foot-btn:hover {
+    border-color: #7d4538;
+    border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
+    background: #2c211f;
+    background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  }
+  :root:not([data-color-scheme="light"]) .vr-group-pop-btn.is-active,
+  :root:not([data-color-scheme="light"]) .vr-group-pop-item.is-active {
+    background: #2e211e;
+    background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  }
+  :root:not([data-color-scheme="light"]) .vr-vault-ai-org-cnt {
+    background: #422924;
+    background: color-mix(in srgb, var(--accent) 24%, var(--surface));
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .hd-bexp-opt,
   .sc-batch-export-btn,
   .sc-batch-pick-clear,
   .sc-grid-pick-cb,
-  .wk-card-export-btn {
+  .wk-card-export-btn,
+  .vr-group-ai-btn,
+  .vr-group-manage-btn,
+  .vr-group-pop-foot-btn,
+  .vr-vault-ai-org-btn {
     transition: none;
   }
 }

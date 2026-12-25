@@ -6,7 +6,7 @@ import { openClipperSetupModal } from "./inspirations.js";
 import { BALANCE_UPDATED_EVENT, openWallet } from "../economy.js";
 import { createCloudArchiveController, createHotRanksController, createTopicSearchController, createViralMoreMenu, createViralStatusCapsule, isInsufficientCashError, isWithinDailyCloudBudget, openCloudBillingHistoryModal, openCloudSyncConfirmModal, openInsufficientCashModal, refreshViralCloudStatus, renderCloudAccountSearchPane, resolveExternalPostLink, triggerCloudPostDetailWithConfirm } from "./viral_cloud.js";
 import { createTopicEditorController } from "./topic-editor.js";
-import { createViralAccountsController } from "./viral-accounts.js";
+import { createViralAccountsController, openRadarAIGroupModal } from "./viral-accounts.js";
 import { openBookmarkSyncModal, openVaultAIOrganizeModal, openVaultSynthesizeModal, renderVaultResurfaceStrip } from "./viral-vault-alchemy.js";
 import {
   attachRetryableCoverError,
@@ -3829,7 +3829,7 @@ export async function renderViral(root, ctx, params = {}) {
                 title: accIssueCount > 0 ? `${accIssueCount} 个对标号需要关注登录或状态` : "管理对标号分组、平台登录态与我的创作账号",
                 onClick: () => switchTab("accounts"),
               },
-                "⚙ 管理对标号",
+                "⚙ 对标号与分组",
                 accIssueCount > 0 ? el("span", { class: "pp-tab-cnt vr-unread-cnt", style: { marginLeft: "4px" } }, String(accIssueCount)) : null
               )
             : null);
@@ -4000,21 +4000,11 @@ export async function renderViral(root, ctx, params = {}) {
         }, "↻ 刷新")
       );
     } else {
+      const unorgVaultCnt = Number(state.vaultDigestStats?.unorganized || 0);
       const vaultMore = createViralMoreMenu({
-        label: "⋯ 整理与工具",
-        title: "AI 整理、批量同步与扩展工具",
+        label: "⋯ 更多",
+        title: "批量同步、导入与扩展工具",
         items: [
-          {
-            label: "✨ AI 整理吃灰收藏",
-            sub: "批量归入专题文件夹并提炼可复用价值",
-            onClick: () => void openVaultAIOrganizeModal({
-              scope: "unorganized",
-              onApplied: async () => {
-                await Promise.all([loadVault(), loadResurface()]);
-                if (state.tab === "vault") renderBody();
-              },
-            }),
-          },
           {
             label: "📥 同步网页收藏夹",
             sub: "导入小红书 / X / B站 / 抖音收藏夹",
@@ -4047,6 +4037,21 @@ export async function renderViral(root, ctx, params = {}) {
       });
       headActions.append(
         el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => openManualAddModal("link") }, "＋ 爆款收录"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm vr-vault-ai-org-btn",
+          title: "AI 批量分析收藏内容，自动归入专题文件夹并提炼可复用价值",
+          onClick: () => void openVaultAIOrganizeModal({
+            scope: "unorganized",
+            onApplied: async () => {
+              await Promise.all([loadVault(), loadResurface()]);
+              if (state.tab === "vault") renderBody();
+            },
+          }),
+        },
+          "✨ AI 整理分类",
+          unorgVaultCnt > 0 ? el("span", { class: "vr-vault-ai-org-cnt" }, String(unorgVaultCnt)) : null
+        ),
         vaultMore,
         viewModeSwitcher,
         sizeSwitcher.el
@@ -4432,26 +4437,73 @@ export async function renderViral(root, ctx, params = {}) {
       }, "is-muted");
     }
 
-    // Replace anti-human group <select> (HP-001) with compact chip bar or searchable popover
+    // Always-visible Radar track grouping + AI auto-group entry (#926, HP-001)
     const groups = Object.entries(state.radarGroupCounts).sort((a, b) => b[1] - a[1]);
+    const triggerRadarAIGroup = () => void openRadarAIGroupModal({
+      onApplied: async () => {
+        await Promise.all([loadRadarOverview(), resetAndLoadRadarPosts()]);
+        if (state.radarGroup && !state.radarGroupCounts[state.radarGroup]) {
+          state.radarGroup = "";
+          await resetAndLoadRadarPosts();
+        }
+      },
+    });
     let radarGroupControl = null;
-    if (groups.length > 0 && groups.length <= 5) {
+    if (groups.length === 0) {
+      radarGroupControl = el("div", { class: "vr-group-chips", role: "group", "aria-label": "赛道分组" },
+        el("button", {
+          type: "button",
+          class: "pp-filter-chip vr-group-ai-btn",
+          title: "让 AI 根据对标号近期内容自动归类赛道分组",
+          onClick: triggerRadarAIGroup,
+        }, "🏷 赛道分组 · ✨ AI 自动分组")
+      );
+    } else if (groups.length <= 5) {
       radarGroupControl = el("div", { class: "vr-group-chips", role: "group", "aria-label": "按赛道分组筛选" },
+        el("span", { class: "vr-ctrl-label vr-group-label" }, "🏷 赛道"),
         ...groups.map(([g, cnt]) => el("button", {
           type: "button",
           class: "pp-filter-chip vr-group-chip" + (state.radarGroup === g ? " is-active" : ""),
+          "aria-pressed": String(state.radarGroup === g),
           onClick: () => {
             state.radarGroup = state.radarGroup === g ? "" : g;
             void resetAndLoadRadarPosts();
           },
-        }, `${g} ${cnt}`))
+        }, `${g} ${cnt}`)),
+        el("button", {
+          type: "button",
+          class: "pp-filter-chip vr-group-ai-btn",
+          title: "用 AI 自动整理对标号赛道分组",
+          onClick: triggerRadarAIGroup,
+        }, "✨ AI 分组"),
+        el("button", {
+          type: "button",
+          class: "vr-group-manage-btn",
+          title: "管理对标号分组",
+          "aria-label": "管理对标号分组",
+          onClick: () => switchTab("accounts"),
+        }, "⚙")
       );
-    } else if (groups.length > 5) {
+    } else {
       const popWrap = el("div", { class: "vr-group-pop-wrap" });
       const popMenu = el("div", { class: "vr-group-popover", hidden: true });
       let gQuery = "";
       let gComposing = false;
       const popList = el("div", { class: "vr-group-pop-list" });
+      let triggerBtn = null;
+      const onOutside = (ev) => {
+        if (!popWrap.contains(ev.target)) closePopover();
+      };
+      const onPopKey = (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
+        if (ev.key === "Escape") closePopover();
+      };
+      const closePopover = () => {
+        popMenu.hidden = true;
+        if (triggerBtn) triggerBtn.setAttribute("aria-expanded", "false");
+        document.removeEventListener("pointerdown", onOutside, true);
+        document.removeEventListener("keydown", onPopKey, true);
+      };
       const paintGroupItems = () => {
         clear(popList);
         const qLow = gQuery.trim().toLowerCase();
@@ -4462,7 +4514,7 @@ export async function renderViral(root, ctx, params = {}) {
             class: "vr-group-pop-item" + (!state.radarGroup ? " is-active" : ""),
             onClick: () => {
               state.radarGroup = "";
-              popMenu.hidden = true;
+              closePopover();
               void resetAndLoadRadarPosts();
             },
           }, el("span", null, "全部赛道分组"), el("span", { class: "muted" }, String(groups.length))),
@@ -4471,7 +4523,7 @@ export async function renderViral(root, ctx, params = {}) {
             class: "vr-group-pop-item" + (state.radarGroup === g ? " is-active" : ""),
             onClick: () => {
               state.radarGroup = state.radarGroup === g ? "" : g;
-              popMenu.hidden = true;
+              closePopover();
               void resetAndLoadRadarPosts();
             },
           }, el("span", null, g), el("span", { class: "muted" }, String(cnt))))
@@ -4488,30 +4540,47 @@ export async function renderViral(root, ctx, params = {}) {
         onCompositionEnd: (ev) => { gComposing = false; gQuery = ev.target.value; paintGroupItems(); },
         onInput: (ev) => { if (!gComposing && !ev.isComposing && ev.keyCode !== 229) { gQuery = ev.target.value; paintGroupItems(); } },
       });
-      popMenu.append(popSearch, popList);
-      const triggerBtn = el("button", {
+      const popFoot = el("div", { class: "vr-group-pop-foot" },
+        el("button", {
+          type: "button",
+          class: "vr-group-pop-foot-btn is-ai",
+          onClick: () => {
+            closePopover();
+            triggerRadarAIGroup();
+          },
+        }, "✨ AI 一键自动分组"),
+        el("button", {
+          type: "button",
+          class: "vr-group-pop-foot-btn",
+          onClick: () => {
+            closePopover();
+            switchTab("accounts");
+          },
+        }, "⚙ 管理对标号分组")
+      );
+      popMenu.append(popSearch, popList, popFoot);
+      const groupLabel = state.radarGroup
+        ? `🏷 赛道：${state.radarGroup.length > 10 ? state.radarGroup.slice(0, 10) + "…" : state.radarGroup} ▾`
+        : `🏷 赛道分组 (${groups.length}) ▾`;
+      triggerBtn = el("button", {
         type: "button",
         class: "btn btn-sm vr-group-pop-btn" + (state.radarGroup ? " is-active" : ""),
         "aria-expanded": "false",
         onClick: (e) => {
           e.stopPropagation();
           const opening = popMenu.hidden;
-          popMenu.hidden = !opening;
-          triggerBtn.setAttribute("aria-expanded", String(opening));
-          if (opening) {
-            paintGroupItems();
-            requestAnimationFrame(() => popSearch.focus({ preventScroll: true }));
-            const onOutside = (ev) => {
-              if (!popWrap.contains(ev.target)) {
-                popMenu.hidden = true;
-                triggerBtn.setAttribute("aria-expanded", "false");
-                document.removeEventListener("pointerdown", onOutside, true);
-              }
-            };
-            document.addEventListener("pointerdown", onOutside, true);
+          if (!opening) {
+            closePopover();
+            return;
           }
+          popMenu.hidden = false;
+          triggerBtn.setAttribute("aria-expanded", "true");
+          paintGroupItems();
+          requestAnimationFrame(() => popSearch.focus({ preventScroll: true }));
+          document.addEventListener("pointerdown", onOutside, true);
+          document.addEventListener("keydown", onPopKey, true);
         },
-      }, state.radarGroup ? `赛道：${state.radarGroup.slice(0, 10)} ▾` : `赛道 (${groups.length}) ▾`);
+      }, groupLabel);
       popWrap.append(triggerBtn, popMenu);
       radarGroupControl = popWrap;
     }
@@ -4586,6 +4655,7 @@ export async function renderViral(root, ctx, params = {}) {
           typeSegGroup,
           el("span", { class: "vr-bar-sep", "aria-hidden": "true" }),
           signalPills,
+          el("span", { class: "vr-bar-sep", "aria-hidden": "true" }),
           radarGroupControl
         ),
         el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
