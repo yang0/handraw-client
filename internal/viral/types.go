@@ -44,16 +44,18 @@ const (
 
 // Metrics captures public social engagement snapshot numbers.
 type Metrics struct {
-	Views        int64  `json:"views,omitempty"`
-	Likes        int64  `json:"likes,omitempty"`
-	Collects     int64  `json:"collects,omitempty"`
-	Comments     int64  `json:"comments,omitempty"`
-	Shares       int64  `json:"shares,omitempty"`
-	Heat         int64  `json:"heat,omitempty"`
-	Rank         int    `json:"rank,omitempty"`
-	DurationSec  int    `json:"durationSec,omitempty"`
-	ImageCount   int    `json:"imageCount,omitempty"`
-	MetricSource string `json:"metricSource,omitempty"` // clipper | screenshot_ocr | api | feed | pack | command | manual
+	Views        int64   `json:"views,omitempty"`
+	Likes        int64   `json:"likes,omitempty"`
+	Collects     int64   `json:"collects,omitempty"`
+	Comments     int64   `json:"comments,omitempty"`
+	Shares       int64   `json:"shares,omitempty"`
+	Followers    int64   `json:"followers,omitempty"`
+	Heat         int64   `json:"heat,omitempty"`
+	Rank         int     `json:"rank,omitempty"`
+	GrowthPct    float64 `json:"growthPct,omitempty"`
+	DurationSec  int     `json:"durationSec,omitempty"`
+	ImageCount   int     `json:"imageCount,omitempty"`
+	MetricSource string  `json:"metricSource,omitempty"` // clipper | screenshot_ocr | api | feed | pack | command | manual
 }
 
 // CommentInsights distills top comments into four actionable demand quadrants

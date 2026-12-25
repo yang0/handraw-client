@@ -10,10 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	_ "image/gif"
-	_ "image/jpeg"
+	"image/jpeg"
 	_ "image/png"
 	"io"
+	"math"
 	"mime"
 	"net"
 	"net/http"
@@ -33,6 +35,7 @@ import (
 	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/store"
 	"github.com/yang0/handraw-client/internal/viral"
+	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 )
 
@@ -73,6 +76,45 @@ func parseAnyMetricCount(v any) int64 {
 	}
 }
 
+func parseAnyFloat(v any) float64 {
+	switch x := v.(type) {
+	case nil:
+		return 0
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return 0
+		}
+		return x
+	case float32:
+		f := float64(x)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0
+		}
+		return f
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	case json.Number:
+		if f, err := x.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return f
+		}
+		return 0
+	case string:
+		s := strings.TrimSpace(x)
+		s = strings.TrimSuffix(s, "%")
+		s = strings.TrimPrefix(s, "+")
+		s = strings.ReplaceAll(s, ",", "")
+		s = strings.TrimSpace(s)
+		if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return f
+		}
+		return 0
+	default:
+		return 0
+	}
+}
+
 func (s *Server) trackViralFeature(feature string, props map[string]any) {
 	if s.Telemetry == nil {
 		return
@@ -106,10 +148,40 @@ func decodeViralItem(doc store.Doc) (viral.Item, bool) {
 	return it, true
 }
 
+func (s *Server) invalidateViralCache() {
+	s.viralCacheMu.Lock()
+	s.viralCacheValid = false
+	s.viralCacheItems = nil
+	s.viralCacheMu.Unlock()
+}
+
 func (s *Server) loadAllViralItems() []viral.Item {
 	if s.DB == nil {
 		return nil
 	}
+	gen := s.DB.DocsVersion()
+	mtime := s.DB.FileModTimeUnixNano()
+
+	s.viralCacheMu.RLock()
+	if s.viralCacheValid && s.viralCacheDB == s.DB && s.viralCacheGen == gen && s.viralCacheMtime == mtime {
+		cp := make([]viral.Item, len(s.viralCacheItems))
+		copy(cp, s.viralCacheItems)
+		s.viralCacheMu.RUnlock()
+		return cp
+	}
+	s.viralCacheMu.RUnlock()
+
+	s.viralCacheMu.Lock()
+	defer s.viralCacheMu.Unlock()
+	// Re-check under write lock in case another goroutine populated it.
+	gen = s.DB.DocsVersion()
+	mtime = s.DB.FileModTimeUnixNano()
+	if s.viralCacheValid && s.viralCacheDB == s.DB && s.viralCacheGen == gen && s.viralCacheMtime == mtime {
+		cp := make([]viral.Item, len(s.viralCacheItems))
+		copy(cp, s.viralCacheItems)
+		return cp
+	}
+
 	docs, err := s.DB.ListDocs(viralDocKind, false)
 	if err != nil {
 		return nil
@@ -120,6 +192,12 @@ func (s *Server) loadAllViralItems() []viral.Item {
 			out = append(out, it)
 		}
 	}
+	s.viralCacheItems = make([]viral.Item, len(out))
+	copy(s.viralCacheItems, out)
+	s.viralCacheValid = true
+	s.viralCacheDB = s.DB
+	s.viralCacheGen = gen
+	s.viralCacheMtime = mtime
 	return out
 }
 
@@ -170,6 +248,7 @@ func (s *Server) saveViralItem(it viral.Item) (viral.Item, error) {
 	}); err != nil {
 		return viral.Item{}, err
 	}
+	s.invalidateViralCache()
 	return it, nil
 }
 
@@ -538,13 +617,125 @@ func downloadCoverToViral(ctx context.Context, rawURL string) string {
 	return p
 }
 
-func viralCoverCachePaths(rawURL string) (cacheDir, cacheFile, metaFile string) {
+func viralCoverCacheKey(rawURL string) string {
 	sum := sha256.Sum256([]byte(rawURL))
-	key := hex.EncodeToString(sum[:16])
+	return hex.EncodeToString(sum[:16])
+}
+
+func viralCoverCachePaths(rawURL string) (cacheDir, cacheFile, metaFile string) {
+	key := viralCoverCacheKey(rawURL)
 	cacheDir = filepath.Join(appdir.Cache(), "viral-covers")
 	cacheFile = filepath.Join(cacheDir, key+".img")
 	metaFile = filepath.Join(cacheDir, key+".ct")
 	return cacheDir, cacheFile, metaFile
+}
+
+func viralCoverThumbPath(cacheDir, rawURL string, width int) string {
+	key := viralCoverCacheKey(rawURL)
+	return filepath.Join(cacheDir, fmt.Sprintf("%s_w%d.jpg", key, width))
+}
+
+func parseCoverTargetWidth(raw string) int {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0
+	}
+	w, err := strconv.Atoi(s)
+	if err != nil || w <= 0 {
+		return 0
+	}
+	if w < 120 {
+		return 120
+	}
+	if w > 1200 {
+		return 1200
+	}
+	return w
+}
+
+func resizeViralCoverJPEG(raw []byte, targetW int) ([]byte, bool) {
+	if len(raw) == 0 || targetW <= 0 {
+		return nil, false
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, false
+	}
+	bounds := img.Bounds()
+	srcW := bounds.Dx()
+	srcH := bounds.Dy()
+	if srcW <= 0 || srcH <= 0 || srcW <= targetW {
+		// Never upscale small covers; caller serves original bytes.
+		return nil, false
+	}
+	dstH := max(1, int(math.Round(float64(srcH)*float64(targetW)/float64(srcW))))
+	dst := image.NewRGBA(image.Rect(0, 0, targetW, dstH))
+	xdraw.Draw(dst, dst.Bounds(), image.NewUniform(color.White), image.Point{}, xdraw.Src)
+	xdraw.BiLinear.Scale(dst, dst.Bounds(), img, bounds, xdraw.Over, nil)
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 82}); err != nil {
+		return nil, false
+	}
+	return buf.Bytes(), true
+}
+
+func etagMatches(ifNoneMatch, etag string) bool {
+	inm := strings.TrimSpace(ifNoneMatch)
+	if inm == "" || etag == "" {
+		return false
+	}
+	if inm == "*" {
+		return true
+	}
+	normTarget := strings.TrimPrefix(etag, "W/")
+	for _, part := range strings.Split(inm, ",") {
+		cand := strings.TrimSpace(part)
+		if cand == "*" || cand == etag || strings.TrimPrefix(cand, "W/") == normTarget {
+			return true
+		}
+	}
+	return false
+}
+
+func writeViralCoverResponse(w http.ResponseWriter, r *http.Request, data []byte, ct string) {
+	sum := sha256.Sum256(data)
+	etag := `"` + hex.EncodeToString(sum[:12]) + `"`
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	_, _ = w.Write(data)
+}
+
+func writeCoverCacheFileAtomic(dst string, data []byte, perm os.FileMode) {
+	dir := filepath.Dir(dst)
+	if os.MkdirAll(dir, 0o755) != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ".cover_*.tmp")
+	if err != nil {
+		_ = os.WriteFile(dst, data, perm)
+		return
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	_ = os.Chmod(tmpPath, perm)
+	if err := os.Rename(tmpPath, dst); err != nil {
+		_ = os.Remove(tmpPath)
+		_ = os.WriteFile(dst, data, perm)
+	}
 }
 
 var viralCoverPrecacheSem = make(chan struct{}, 3)
@@ -644,69 +835,87 @@ func (s *Server) precacheViralCoversAsync(urls []string) {
 }
 
 // viralCoverProxy serves remote social-platform cover thumbnails with proper
-// anti-hotlink Referer headers and local disk caching under cache/viral-covers.
+// anti-hotlink Referer headers, optional ?w=<120..1200> thumbnail resize caching,
+// ETag/304 validation, and local disk caching under cache/viral-covers.
 func (s *Server) viralCoverProxy(w http.ResponseWriter, r *http.Request) {
 	rawURL := strings.TrimSpace(r.URL.Query().Get("u"))
 	if rawURL == "" {
 		http.Error(w, "missing u", http.StatusBadRequest)
 		return
 	}
+	targetW := parseCoverTargetWidth(r.URL.Query().Get("w"))
 	cacheDir, cacheFile, metaFile := viralCoverCachePaths(rawURL)
 
+	if targetW > 0 {
+		thumbFile := viralCoverThumbPath(cacheDir, rawURL, targetW)
+		if thumbData, err := os.ReadFile(thumbFile); err == nil && len(thumbData) > 0 {
+			writeViralCoverResponse(w, r, thumbData, "image/jpeg")
+			return
+		}
+	}
+
+	var (
+		raw []byte
+		ct  string
+	)
 	if data, err := os.ReadFile(cacheFile); err == nil && len(data) > 0 {
-		ct := "image/jpeg"
+		raw = data
+		ct = "image/jpeg"
 		if b, e := os.ReadFile(metaFile); e == nil && strings.HasPrefix(strings.TrimSpace(string(b)), "image/") {
 			ct = strings.TrimSpace(string(b))
 		}
-		w.Header().Set("Content-Type", ct)
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		_, _ = w.Write(data)
-		return
-	}
-
-	if negUpStatus, ok := getViralCoverNegStatus(rawURL); ok {
-		w.Header().Set("X-Handraw-Cache", "neg-hit")
-		w.Header().Set("X-Handraw-Upstream-Status", strconv.Itoa(negUpStatus))
-		w.Header().Set("Cache-Control", "private, max-age=300")
-		http.Error(w, "cover expired or unavailable", clientStatusForExpiredViral(negUpStatus))
-		return
-	}
-
-	raw, ct, err := fetchViralCoverBytes(r.Context(), rawURL)
-	if err != nil {
-		if r.Context().Err() != nil {
+	} else {
+		if negUpStatus, ok := getViralCoverNegStatus(rawURL); ok {
+			w.Header().Set("X-Handraw-Cache", "neg-hit")
+			w.Header().Set("X-Handraw-Upstream-Status", strconv.Itoa(negUpStatus))
+			w.Header().Set("Cache-Control", "private, max-age=300")
+			http.Error(w, "cover expired or unavailable", clientStatusForExpiredViral(negUpStatus))
 			return
 		}
-		var ae *apiError
-		if errors.As(err, &ae) && ae.Status > 0 {
-			http.Error(w, ae.Msg, ae.Status)
-			return
-		}
-		var uErr *viralUpstreamError
-		if errors.As(err, &uErr) {
-			if isExpiredViralUpstreamStatus(uErr.Status) {
-				recordViralCoverNegStatus(rawURL, uErr.Status)
-				w.Header().Set("X-Handraw-Upstream-Status", strconv.Itoa(uErr.Status))
-				w.Header().Set("Cache-Control", "private, max-age=300")
-				http.Error(w, "cover expired or unavailable", clientStatusForExpiredViral(uErr.Status))
+
+		var err error
+		raw, ct, err = fetchViralCoverBytes(r.Context(), rawURL)
+		if err != nil {
+			if r.Context().Err() != nil {
 				return
 			}
-			if uErr.Status > 0 {
-				w.Header().Set("X-Handraw-Upstream-Status", strconv.Itoa(uErr.Status))
-			} else if uErr.Reason != "" {
-				w.Header().Set("X-Handraw-Upstream-Status", uErr.Reason)
+			var ae *apiError
+			if errors.As(err, &ae) && ae.Status > 0 {
+				http.Error(w, ae.Msg, ae.Status)
+				return
 			}
+			var uErr *viralUpstreamError
+			if errors.As(err, &uErr) {
+				if isExpiredViralUpstreamStatus(uErr.Status) {
+					recordViralCoverNegStatus(rawURL, uErr.Status)
+					w.Header().Set("X-Handraw-Upstream-Status", strconv.Itoa(uErr.Status))
+					w.Header().Set("Cache-Control", "private, max-age=300")
+					http.Error(w, "cover expired or unavailable", clientStatusForExpiredViral(uErr.Status))
+					return
+				}
+				if uErr.Status > 0 {
+					w.Header().Set("X-Handraw-Upstream-Status", strconv.Itoa(uErr.Status))
+				} else if uErr.Reason != "" {
+					w.Header().Set("X-Handraw-Upstream-Status", uErr.Reason)
+				}
+			}
+			http.Error(w, "cover unavailable", http.StatusBadGateway)
+			return
 		}
-		http.Error(w, "cover unavailable", http.StatusBadGateway)
-		return
+		if os.MkdirAll(cacheDir, 0o755) == nil {
+			_ = os.WriteFile(cacheFile, raw, 0o600)
+			_ = os.WriteFile(metaFile, []byte(ct), 0o600)
+		}
 	}
-	if os.MkdirAll(cacheDir, 0o755) == nil {
-		_ = os.WriteFile(cacheFile, raw, 0o600)
-		_ = os.WriteFile(metaFile, []byte(ct), 0o600)
+
+	if targetW > 0 {
+		if resized, ok := resizeViralCoverJPEG(raw, targetW); ok && len(resized) > 0 {
+			writeCoverCacheFileAtomic(viralCoverThumbPath(cacheDir, rawURL, targetW), resized, 0o600)
+			writeViralCoverResponse(w, r, resized, "image/jpeg")
+			return
+		}
 	}
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	_, _ = w.Write(raw)
+	writeViralCoverResponse(w, r, raw, ct)
 }
 
 // viralVideoProxy streams remote social-platform MP4/video URLs with anti-hotlink Referer
@@ -843,6 +1052,52 @@ func findTranscriptMatch(tr *viral.Transcript, queryLower string) *transcriptSea
 	return nil
 }
 
+func viralItemHasTranscript(it viral.Item) bool {
+	if it.Transcript == nil {
+		return false
+	}
+	return strings.TrimSpace(it.Transcript.RawText) != "" ||
+		strings.TrimSpace(it.Transcript.CleanScript) != "" ||
+		len(it.Transcript.Segments) > 0
+}
+
+func viralItemIsAnalyzed(it viral.Item) bool {
+	if it.Analysis == nil {
+		return false
+	}
+	return strings.TrimSpace(it.Analysis.HookFormula) != "" ||
+		strings.TrimSpace(it.Analysis.WhyItWorked) != "" ||
+		len(it.Analysis.Structure) > 0 ||
+		strings.TrimSpace(it.Analysis.VisualStyleNotes) != "" ||
+		strings.TrimSpace(it.Analysis.CuratorNote) != "" ||
+		strings.TrimSpace(it.Analysis.AnalyzedAt) != ""
+}
+
+func parseViralSortTime(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+		"2006-01-02",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func viralItemPublishedSortKey(it viral.Item) (time.Time, bool, string) {
+	raw := firstStr(strings.TrimSpace(it.PublishedAt), strings.TrimSpace(it.CapturedAt), strings.TrimSpace(it.UpdatedAt))
+	ts, ok := parseViralSortTime(raw)
+	return ts, ok, raw
+}
+
 func (s *Server) viralList(_ http.ResponseWriter, r *http.Request) (any, error) {
 	q := r.URL.Query()
 	platform := strings.ToLower(strings.TrimSpace(q.Get("platform")))
@@ -851,19 +1106,30 @@ func (s *Server) viralList(_ http.ResponseWriter, r *http.Request) (any, error) 
 	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
 	sortBy := strings.ToLower(strings.TrimSpace(q.Get("sort")))
 	favOnly := q.Get("favorite") == "1" || q.Get("favorite") == "true"
+	hasTranscriptOnly := q.Get("hasTranscript") == "1" || strings.EqualFold(q.Get("hasTranscript"), "true")
+	analyzedOnly := q.Get("analyzed") == "1" || strings.EqualFold(q.Get("analyzed"), "true")
 	digestFilter := strings.ToLower(strings.TrimSpace(q.Get("digestStatus")))
+	offset, _ := strconv.Atoi(strings.TrimSpace(q.Get("offset")))
+	if offset < 0 {
+		offset = 0
+	}
+	limit, _ := strconv.Atoi(strings.TrimSpace(q.Get("limit")))
+	if limit < 0 {
+		limit = 0
+	}
 
 	all := s.loadAllViralItems()
 	platformCounts := map[string]int{}
 	foldersMap := map[string]int{}
 	digestStats := map[string]int{
-		"total":       len(all),
-		"digested":    0,
-		"reused":      0,
-		"evergreen":   0,
-		"archived":    0,
-		"analyzed":    0,
-		"unorganized": 0,
+		"total":         len(all),
+		"digested":      0,
+		"reused":        0,
+		"evergreen":     0,
+		"archived":      0,
+		"analyzed":      0,
+		"hasTranscript": 0,
+		"unorganized":   0,
 	}
 	for _, it := range all {
 		platformCounts[it.Platform]++
@@ -872,9 +1138,12 @@ func (s *Server) viralList(_ http.ResponseWriter, r *http.Request) (any, error) 
 		} else {
 			digestStats["unorganized"]++
 		}
-		hasAna := it.Analysis != nil && (it.Analysis.HookFormula != "" || it.Analysis.WhyItWorked != "")
+		hasAna := viralItemIsAnalyzed(it)
 		if hasAna {
 			digestStats["analyzed"]++
+		}
+		if viralItemHasTranscript(it) {
+			digestStats["hasTranscript"]++
 		}
 		ds := strings.ToLower(strings.TrimSpace(it.DigestStatus))
 		if ds == "reused" || len(it.UsedInRefs) > 0 {
@@ -897,13 +1166,28 @@ func (s *Server) viralList(_ http.ResponseWriter, r *http.Request) (any, error) 
 		if platform != "" && platform != "all" && it.Platform != platform {
 			continue
 		}
-		if contentType != "" && contentType != "all" && it.ContentType != contentType {
-			continue
+		if contentType != "" && contentType != "all" {
+			switch contentType {
+			case "image":
+				if it.ContentType != "image" && it.ContentType != viral.ContentNote && it.ContentType != viral.ContentGallery {
+					continue
+				}
+			default:
+				if it.ContentType != contentType {
+					continue
+				}
+			}
 		}
 		if folder != "" && it.Folder != folder {
 			continue
 		}
 		if favOnly && !it.Favorite {
+			continue
+		}
+		if hasTranscriptOnly && !viralItemHasTranscript(it) {
+			continue
+		}
+		if analyzedOnly && !viralItemIsAnalyzed(it) {
 			continue
 		}
 		if digestFilter != "" && digestFilter != "all" {
@@ -954,6 +1238,15 @@ func (s *Server) viralList(_ http.ResponseWriter, r *http.Request) (any, error) 
 
 	sort.Slice(filtered, func(i, j int) bool {
 		switch sortBy {
+		case "published":
+			ti, oki, si := viralItemPublishedSortKey(filtered[i])
+			tj, okj, sj := viralItemPublishedSortKey(filtered[j])
+			if oki && okj && !ti.Equal(tj) {
+				return ti.After(tj)
+			}
+			if si != sj {
+				return si > sj
+			}
 		case "likes":
 			if filtered[i].Metrics.Likes != filtered[j].Metrics.Likes {
 				return filtered[i].Metrics.Likes > filtered[j].Metrics.Likes
@@ -969,8 +1262,33 @@ func (s *Server) viralList(_ http.ResponseWriter, r *http.Request) (any, error) 
 				return hi > hj
 			}
 		}
-		return filtered[i].UpdatedAt > filtered[j].UpdatedAt
+		if filtered[i].UpdatedAt != filtered[j].UpdatedAt {
+			return filtered[i].UpdatedAt > filtered[j].UpdatedAt
+		}
+		return filtered[i].ID > filtered[j].ID
 	})
+
+	filteredTotal := len(filtered)
+	page := filtered
+	hasMore := false
+	if limit > 0 {
+		if offset >= filteredTotal {
+			page = []viral.Item{}
+		} else {
+			end := offset + limit
+			if end > filteredTotal {
+				end = filteredTotal
+			}
+			page = filtered[offset:end]
+			hasMore = end < filteredTotal
+		}
+	} else if offset > 0 {
+		if offset >= filteredTotal {
+			page = []viral.Item{}
+		} else {
+			page = filtered[offset:]
+		}
+	}
 
 	folders := make([]string, 0, len(foldersMap))
 	for f := range foldersMap {
@@ -979,9 +1297,12 @@ func (s *Server) viralList(_ http.ResponseWriter, r *http.Request) (any, error) 
 	sort.Strings(folders)
 
 	out := map[string]any{
-		"items":          filtered,
+		"items":          page,
 		"total":          len(all),
-		"filteredTotal":  len(filtered),
+		"filteredTotal":  filteredTotal,
+		"offset":         offset,
+		"limit":          limit,
+		"hasMore":        hasMore,
 		"platformCounts": platformCounts,
 		"folders":        folders,
 		"folderCounts":   foldersMap,
@@ -1025,6 +1346,7 @@ type viralUpsertReq struct {
 	Comments        any             `json:"comments"`
 	Shares          any             `json:"shares"`
 	Views           any             `json:"views"`
+	Followers       any             `json:"followers"`
 	Heat            any             `json:"heat"`
 	DurationSec     int             `json:"durationSec"`
 	ImageCount      int             `json:"imageCount"`
@@ -1175,6 +1497,9 @@ func (s *Server) upsertViralFromRequest(ctx context.Context, req viralUpsertReq,
 	if v := parseAnyMetricCount(req.Views); v > 0 {
 		m.Views = v
 	}
+	if v := parseAnyMetricCount(req.Followers); v > 0 {
+		m.Followers = v
+	}
 	if v := parseAnyMetricCount(req.Heat); v > 0 {
 		m.Heat = v
 	}
@@ -1269,6 +1594,15 @@ func (s *Server) upsertViralFromRequest(ctx context.Context, req viralUpsertReq,
 		if m.Shares > 0 {
 			item.Metrics.Shares = m.Shares
 		}
+		if m.Followers > 0 {
+			item.Metrics.Followers = m.Followers
+		}
+		if m.Rank > 0 {
+			item.Metrics.Rank = m.Rank
+		}
+		if m.GrowthPct != 0 {
+			item.Metrics.GrowthPct = m.GrowthPct
+		}
 		if m.Heat > 0 {
 			item.Metrics.Heat = m.Heat
 		}
@@ -1280,6 +1614,14 @@ func (s *Server) upsertViralFromRequest(ctx context.Context, req viralUpsertReq,
 		}
 		if req.Analysis != nil {
 			item.Analysis = req.Analysis
+		}
+		if len(req.Extra) > 0 {
+			if item.Extra == nil {
+				item.Extra = map[string]any{}
+			}
+			for k, v := range req.Extra {
+				item.Extra[k] = v
+			}
 		}
 	} else {
 		item = viral.Item{
@@ -1801,6 +2143,7 @@ func (s *Server) viralDelete(_ http.ResponseWriter, r *http.Request) (any, error
 	if err := s.DB.DeleteDocHard(viralDocKind, id); err != nil {
 		return nil, err
 	}
+	s.invalidateViralCache()
 	if oldVideoPath != "" && isSubPathOf(appdir.ViralMedia(), oldVideoPath) {
 		_ = os.Remove(oldVideoPath)
 	}

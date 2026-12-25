@@ -101,6 +101,12 @@ type Server struct {
 	ViralRadar        *viral.RadarService
 	viralTranscriptMu sync.Mutex
 	viralTranscripts  map[string]*viralTranscriptJobState
+	viralCacheMu      sync.RWMutex
+	viralCacheItems   []viral.Item
+	viralCacheValid   bool
+	viralCacheDB      *store.DB
+	viralCacheGen     uint64
+	viralCacheMtime   int64
 	DSH          *dshbridge.Manager
 	Host      Host
 	Web      fs.FS // embedded UI

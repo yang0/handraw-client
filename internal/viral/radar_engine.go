@@ -42,6 +42,7 @@ type RadarListQuery struct {
 	Platform       string
 	AccountID      string
 	Group          string
+	ContentType    string // "" | "all" | "video" | "image" | "article" | "note" | "gallery"
 	Query          string
 	TimeRange      string // "" | "24h" | "7d" | "30d"
 	OnlyUnread     bool
@@ -49,7 +50,9 @@ type RadarListQuery struct {
 	OnlyRising     bool
 	OnlyIgnored    bool
 	IncludeIgnored bool
-	SortBy         string // "" | "time" | "growth" | "outlier"
+	HasFullText    bool
+	Unsaved        bool
+	SortBy         string // "" | "latest" | "time" | "growth" | "outlier" | "likes" | "views" | "comments"
 	Offset         int
 	Limit          int
 }
@@ -2145,6 +2148,12 @@ func (s *RadarService) MarkSavedViral(postID, viralID string) {
 
 // ListPosts filters and paginates radar posts for the infinite-scroll masonry waterfall.
 func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
+	accList := s.ListAccounts()
+	accByID := make(map[string]RadarAccount, len(accList))
+	for _, a := range accList {
+		accByID[a.ID] = a
+	}
+
 	rawAll := s.loadAllPosts()
 	all := make([]RadarPost, 0, len(rawAll))
 	for _, p := range rawAll {
@@ -2152,6 +2161,14 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 			continue
 		}
 		p.SourceURL = SanitizeHTTPURL(p.SourceURL)
+		if acc, ok := accByID[p.AccountID]; ok {
+			if len(acc.LearnTags) > 0 {
+				p.AccountLearnTags = append([]string(nil), acc.LearnTags...)
+			}
+			if p.Metrics.Followers == 0 && acc.Followers > 0 {
+				p.Metrics.Followers = acc.Followers
+			}
+		}
 		all = append(all, p)
 	}
 	sort.Slice(all, func(i, j int) bool {
@@ -2203,6 +2220,10 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 	if strings.TrimSpace(q.Platform) != "" && q.Platform != "all" {
 		pFilter = NormalizePlatform(q.Platform)
 	}
+	ctFilter := strings.ToLower(strings.TrimSpace(q.ContentType))
+	if ctFilter == "all" {
+		ctFilter = ""
+	}
 	kw := strings.ToLower(strings.TrimSpace(q.Query))
 
 	filtered := make([]RadarPost, 0, len(all))
@@ -2223,6 +2244,30 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 		if q.Group != "" && p.Group != q.Group {
 			continue
 		}
+		if ctFilter != "" {
+			pct := strings.ToLower(strings.TrimSpace(p.ContentType))
+			if pct == "" {
+				pct = InferContentType(p.Platform, "")
+			}
+			switch ctFilter {
+			case "video":
+				if pct != ContentVideo {
+					continue
+				}
+			case "image":
+				if pct != "image" && pct != ContentNote && pct != ContentGallery {
+					continue
+				}
+			case "article":
+				if pct != ContentArticle {
+					continue
+				}
+			default:
+				if pct != ctFilter {
+					continue
+				}
+			}
+		}
 		if q.OnlyUnread && p.IsRead {
 			continue
 		}
@@ -2232,6 +2277,12 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 		if q.OnlyRising && !p.IsRising {
 			continue
 		}
+		if q.HasFullText && strings.TrimSpace(p.FullText) == "" {
+			continue
+		}
+		if q.Unsaved && strings.TrimSpace(p.SavedViralID) != "" {
+			continue
+		}
 		if !cutoff.IsZero() {
 			ts := parseAnyRFC3339(firstNonEmptyStr(p.PublishedAt, p.FetchedAt))
 			if !ts.IsZero() && ts.Before(cutoff) {
@@ -2239,8 +2290,25 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 			}
 		}
 		if kw != "" {
-			hay := strings.ToLower(p.Title + " " + p.Summary + " " + p.AuthorName + " " + p.Group)
-			if !strings.Contains(hay, kw) {
+			var hay strings.Builder
+			hay.WriteString(p.Title)
+			hay.WriteByte(' ')
+			hay.WriteString(p.Summary)
+			hay.WriteByte(' ')
+			hay.WriteString(p.FullText)
+			hay.WriteByte(' ')
+			hay.WriteString(p.AuthorName)
+			hay.WriteByte(' ')
+			hay.WriteString(p.Group)
+			for _, tg := range p.Tags {
+				hay.WriteByte(' ')
+				hay.WriteString(tg)
+			}
+			for _, cm := range p.TopComments {
+				hay.WriteByte(' ')
+				hay.WriteString(cm.Content)
+			}
+			if !strings.Contains(strings.ToLower(hay.String()), kw) {
 				continue
 			}
 		}
@@ -2261,6 +2329,18 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 				return filtered[i].OutlierRatio > filtered[j].OutlierRatio
 			}
 			return filtered[i].Growth24h > filtered[j].Growth24h
+		})
+	case "likes":
+		sort.SliceStable(filtered, func(i, j int) bool {
+			return filtered[i].Metrics.Likes > filtered[j].Metrics.Likes
+		})
+	case "views":
+		sort.SliceStable(filtered, func(i, j int) bool {
+			return filtered[i].Metrics.Views > filtered[j].Metrics.Views
+		})
+	case "comments":
+		sort.SliceStable(filtered, func(i, j int) bool {
+			return filtered[i].Metrics.Comments > filtered[j].Metrics.Comments
 		})
 	}
 

@@ -525,7 +525,10 @@ func (s *Server) viralCloudArchiveList(_ http.ResponseWriter, req *http.Request)
 		err          error
 	)
 	if s.DB != nil {
-		localEntries, storageBytes, err = s.DB.ListViralArchiveEntries(cat, queryStr, limit)
+		// Load all matching local archive entries first so summary totals (totalArchives,
+		// localCount, totalItems) stay accurate even when caller passes a small ?limit=1
+		// for badge preloading (#917).
+		localEntries, storageBytes, err = s.DB.ListViralArchiveEntries(cat, queryStr, 2000)
 		if err != nil {
 			return nil, err
 		}
@@ -557,7 +560,7 @@ func (s *Server) viralCloudArchiveList(_ http.ResponseWriter, req *http.Request)
 		if queryStr != "" {
 			vals.Set("q", queryStr)
 		}
-		vals.Set("limit", strconv.Itoa(limit))
+		vals.Set("limit", strconv.Itoa(max(limit, 300)))
 		cloudPath := "/api/v1/viral-data/archive?" + vals.Encode()
 		raw, cerr := s.Site.Get(ctx, cloudPath)
 		if cerr != nil {
@@ -710,6 +713,10 @@ func (s *Server) viralCloudArchiveList(_ http.ResponseWriter, req *http.Request)
 			localCount++
 		}
 	}
+	itemsOut := merged
+	if len(itemsOut) > limit {
+		itemsOut = merged[:limit]
+	}
 	return map[string]any{
 		"ok":               true,
 		"maxReplayDays":    180,
@@ -724,7 +731,7 @@ func (s *Server) viralCloudArchiveList(_ http.ResponseWriter, req *http.Request)
 			"savedCents":      savedCents,
 			"freeReplayCalls": freeReplayCalls,
 		},
-		"items": merged,
+		"items": itemsOut,
 	}, nil
 }
 
@@ -1875,6 +1882,7 @@ type cloudQueryResp struct {
 			Collects    int64 `json:"collects"`
 			Comments    int64 `json:"comments"`
 			Shares      int64 `json:"shares"`
+			Followers   int64 `json:"followers"`
 			DurationSec int   `json:"durationSec"`
 		} `json:"metrics"`
 	} `json:"items"`
@@ -2024,11 +2032,12 @@ func (s *Server) viralCloudSync(_ http.ResponseWriter, req *http.Request) (any, 
 				ContentType: it.ContentType,
 				PublishedAt: it.PublishedAt,
 				Metrics: viral.Metrics{
-					Views:    it.Metrics.Views,
-					Likes:    it.Metrics.Likes,
-					Collects: it.Metrics.Collects,
-					Comments: it.Metrics.Comments,
-					Shares:   it.Metrics.Shares,
+					Views:     it.Metrics.Views,
+					Likes:     it.Metrics.Likes,
+					Collects:  it.Metrics.Collects,
+					Comments:  it.Metrics.Comments,
+					Shares:    it.Metrics.Shares,
+					Followers: it.Metrics.Followers,
 				},
 			})
 		}
@@ -2107,28 +2116,78 @@ func (s *Server) viralCloudSync(_ http.ResponseWriter, req *http.Request) (any, 
 	return out, nil
 }
 
-func (s *Server) viralCloudSaveItem(_ http.ResponseWriter, req *http.Request) (any, error) {
-	var body struct {
-		ID          string `json:"id"`
-		Platform    string `json:"platform"`
-		ContentType string `json:"contentType"`
-		Title       string `json:"title"`
-		Summary     string `json:"summary"`
-		AuthorName  string `json:"authorName"`
-		AuthorAvatar string `json:"authorAvatar"`
-		CoverURL    string `json:"coverUrl"`
-		SourceURL   string `json:"sourceUrl"`
-		PublishedAt string `json:"publishedAt"`
-		Category    string `json:"category"`
-		Metrics     struct {
-			Views     int64 `json:"views"`
-			Likes     int64 `json:"likes"`
-			Collects  int64 `json:"collects"`
-			Comments  int64 `json:"comments"`
-			Shares    int64 `json:"shares"`
-			Followers int64 `json:"followers"`
-		} `json:"metrics"`
+type viralCloudItemReq struct {
+	ID           string   `json:"id"`
+	Platform     string   `json:"platform"`
+	ContentType  string   `json:"contentType"`
+	Title        string   `json:"title"`
+	Summary      string   `json:"summary"`
+	AuthorName   string   `json:"authorName"`
+	AuthorAvatar string   `json:"authorAvatar"`
+	CoverURL     string   `json:"coverUrl"`
+	MediaURLs    []string `json:"mediaUrls"`
+	SourceURL    string   `json:"sourceUrl"`
+	PublishedAt  string   `json:"publishedAt"`
+	Category     string   `json:"category"`
+	Rank         any      `json:"rank"`
+	GrowthPct    any      `json:"growthPct"`
+	Followers    any      `json:"followers"`
+	Metrics      struct {
+		Views       any `json:"views"`
+		Likes       any `json:"likes"`
+		Collects    any `json:"collects"`
+		Comments    any `json:"comments"`
+		Shares      any `json:"shares"`
+		Followers   any `json:"followers"`
+		Heat        any `json:"heat"`
+		Rank        any `json:"rank"`
+		GrowthPct   any `json:"growthPct"`
+		DurationSec int `json:"durationSec"`
+		ImageCount  int `json:"imageCount"`
+	} `json:"metrics"`
+}
+
+func (b *viralCloudItemReq) toMetricsAndMeta() (viral.Metrics, int, float64, []string) {
+	followers := parseAnyMetricCount(b.Metrics.Followers)
+	if followers == 0 {
+		followers = parseAnyMetricCount(b.Followers)
 	}
+	rank := int(parseAnyMetricCount(b.Rank))
+	if rank == 0 {
+		rank = int(parseAnyMetricCount(b.Metrics.Rank))
+	}
+	growthPct := parseAnyFloat(b.GrowthPct)
+	if growthPct == 0 {
+		growthPct = parseAnyFloat(b.Metrics.GrowthPct)
+	}
+	m := viral.Metrics{
+		Views:       parseAnyMetricCount(b.Metrics.Views),
+		Likes:       parseAnyMetricCount(b.Metrics.Likes),
+		Collects:    parseAnyMetricCount(b.Metrics.Collects),
+		Comments:    parseAnyMetricCount(b.Metrics.Comments),
+		Shares:      parseAnyMetricCount(b.Metrics.Shares),
+		Followers:   followers,
+		Heat:        parseAnyMetricCount(b.Metrics.Heat),
+		Rank:        rank,
+		GrowthPct:   growthPct,
+		DurationSec: b.Metrics.DurationSec,
+		ImageCount:  b.Metrics.ImageCount,
+	}
+	var media []string
+	seen := map[string]bool{}
+	for _, raw := range b.MediaURLs {
+		u := viral.SanitizeHTTPURL(raw)
+		if u == "" || seen[u] {
+			continue
+		}
+		seen[u] = true
+		media = append(media, u)
+	}
+	return m, rank, growthPct, media
+}
+
+func (s *Server) viralCloudSaveItem(_ http.ResponseWriter, req *http.Request) (any, error) {
+	var body viralCloudItemReq
 	if err := decode(req, &body); err != nil {
 		return nil, err
 	}
@@ -2141,6 +2200,7 @@ func (s *Server) viralCloudSaveItem(_ http.ResponseWriter, req *http.Request) (a
 	}
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	cleanSrcURL := viral.SanitizeHTTPURL(body.SourceURL)
+	metrics, rank, growthPct, mediaURLs := body.toMetricsAndMeta()
 	post := &viral.RadarPost{
 		ID:           "cloud_" + strings.TrimSpace(body.ID),
 		CanonicalKey: viral.CanonicalKeyFor(plat, cleanSrcURL, body.ID),
@@ -2153,15 +2213,12 @@ func (s *Server) viralCloudSaveItem(_ http.ResponseWriter, req *http.Request) (a
 		Summary:      strings.TrimSpace(body.Summary),
 		SourceURL:    cleanSrcURL,
 		CoverURL:     strings.TrimSpace(body.CoverURL),
+		MediaURLs:    mediaURLs,
 		PublishedAt:  strings.TrimSpace(body.PublishedAt),
 		FetchedAt:    nowStr,
-		Metrics: viral.Metrics{
-			Views:    body.Metrics.Views,
-			Likes:    body.Metrics.Likes,
-			Collects: body.Metrics.Collects,
-			Comments: body.Metrics.Comments,
-			Shares:   body.Metrics.Shares,
-		},
+		Metrics:      metrics,
+		Rank:         rank,
+		GrowthPct:    growthPct,
 	}
 	if post.CanonicalKey == "" {
 		post.CanonicalKey = fmt.Sprintf("%s:cloud:%s", plat, uuid.New().String()[:12])
@@ -2178,33 +2235,14 @@ func (s *Server) viralCloudOpenItem(_ http.ResponseWriter, req *http.Request) (a
 	if r == nil {
 		return nil, bad("对标雷达服务尚未初始化")
 	}
-	var body struct {
-		ID           string `json:"id"`
-		Platform     string `json:"platform"`
-		ContentType  string `json:"contentType"`
-		Title        string `json:"title"`
-		Summary      string `json:"summary"`
-		AuthorName   string `json:"authorName"`
-		AuthorAvatar string `json:"authorAvatar"`
-		CoverURL     string `json:"coverUrl"`
-		SourceURL    string `json:"sourceUrl"`
-		PublishedAt  string `json:"publishedAt"`
-		Category     string `json:"category"`
-		Metrics      struct {
-			Views     int64 `json:"views"`
-			Likes     int64 `json:"likes"`
-			Collects  int64 `json:"collects"`
-			Comments  int64 `json:"comments"`
-			Shares    int64 `json:"shares"`
-			Followers int64 `json:"followers"`
-		} `json:"metrics"`
-	}
+	var body viralCloudItemReq
 	if err := decode(req, &body); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(body.Title) == "" && strings.TrimSpace(body.SourceURL) == "" {
 		return nil, bad("缺少标题或链接")
 	}
+	metrics, rank, growthPct, mediaURLs := body.toMetricsAndMeta()
 	post, err := r.UpsertRankPost(viral.RadarPost{
 		ID:           strings.TrimSpace(body.ID),
 		Platform:     strings.TrimSpace(body.Platform),
@@ -2215,15 +2253,12 @@ func (s *Server) viralCloudOpenItem(_ http.ResponseWriter, req *http.Request) (a
 		AuthorAvatar: strings.TrimSpace(body.AuthorAvatar),
 		Group:        strings.TrimSpace(body.Category),
 		CoverURL:     strings.TrimSpace(body.CoverURL),
+		MediaURLs:    mediaURLs,
 		SourceURL:    viral.SanitizeHTTPURL(body.SourceURL),
 		PublishedAt:  strings.TrimSpace(body.PublishedAt),
-		Metrics: viral.Metrics{
-			Views:    body.Metrics.Views,
-			Likes:    body.Metrics.Likes,
-			Collects: body.Metrics.Collects,
-			Comments: body.Metrics.Comments,
-			Shares:   body.Metrics.Shares,
-		},
+		Metrics:      metrics,
+		Rank:         rank,
+		GrowthPct:    growthPct,
 	})
 	if err != nil {
 		return nil, bad(err.Error())

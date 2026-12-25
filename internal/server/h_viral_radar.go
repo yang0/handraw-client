@@ -198,6 +198,7 @@ func (s *Server) viralRadarListPosts(_ http.ResponseWriter, req *http.Request) (
 		Platform:       strings.TrimSpace(q.Get("platform")),
 		AccountID:      strings.TrimSpace(q.Get("accountId")),
 		Group:          strings.TrimSpace(q.Get("group")),
+		ContentType:    strings.TrimSpace(q.Get("contentType")),
 		Query:          strings.TrimSpace(q.Get("q")),
 		TimeRange:      strings.TrimSpace(q.Get("timeRange")),
 		OnlyUnread:     q.Get("onlyUnread") == "1" || q.Get("onlyUnread") == "true",
@@ -205,6 +206,8 @@ func (s *Server) viralRadarListPosts(_ http.ResponseWriter, req *http.Request) (
 		OnlyRising:     q.Get("onlyRising") == "1" || q.Get("onlyRising") == "true",
 		OnlyIgnored:    q.Get("onlyIgnored") == "1" || q.Get("onlyIgnored") == "true",
 		IncludeIgnored: q.Get("includeIgnored") == "1" || q.Get("includeIgnored") == "true",
+		HasFullText:    q.Get("hasFullText") == "1" || strings.EqualFold(q.Get("hasFullText"), "true"),
+		Unsaved:        q.Get("unsaved") == "1" || strings.EqualFold(q.Get("unsaved"), "true"),
 		SortBy:         strings.TrimSpace(q.Get("sort")),
 		Offset:         offset,
 		Limit:          limit,
@@ -327,6 +330,26 @@ func (s *Server) saveRadarPostToVault(ctx context.Context, post *viral.RadarPost
 			remoteImgs = append(remoteImgs, sImg)
 		}
 	}
+	metricsCopy := post.Metrics
+	if metricsCopy.Rank == 0 && post.Rank > 0 {
+		metricsCopy.Rank = post.Rank
+	}
+	if metricsCopy.GrowthPct == 0 && post.GrowthPct != 0 {
+		metricsCopy.GrowthPct = post.GrowthPct
+	}
+	var extra map[string]any
+	if len(remoteImgs) > 0 || post.Rank > 0 || post.GrowthPct != 0 {
+		extra = map[string]any{}
+		if len(remoteImgs) > 0 {
+			extra["mediaUrls"] = remoteImgs
+		}
+		if post.Rank > 0 {
+			extra["rank"] = post.Rank
+		}
+		if post.GrowthPct != 0 {
+			extra["growthPct"] = post.GrowthPct
+		}
+	}
 	return s.upsertViralFromRequest(ctx, viralUpsertReq{
 		Platform:        post.Platform,
 		ContentType:     post.ContentType,
@@ -347,7 +370,8 @@ func (s *Server) saveRadarPostToVault(ctx context.Context, post *viral.RadarPost
 		Tags:            tags,
 		TopComments:     post.TopComments,
 		IngestMode:      "radar",
-		Metrics:         &post.Metrics,
+		Metrics:         &metricsCopy,
+		Extra:           extra,
 	}, "radar")
 }
 
