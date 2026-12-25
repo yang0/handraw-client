@@ -45,6 +45,10 @@ export async function checkXAuth() {
       return { platform: "x", isAuthenticated: false, loginUrl: "https://x.com/i/flow/login" };
     }
     let username = "X 账号（已登录）";
+    let userId = "";
+    let handle = "";
+    let avatar = "";
+    let profileUrl = "";
     try {
       const resp = await fetchWithTimeout(
         "https://api.x.com/1.1/account/verify_credentials.json",
@@ -62,7 +66,13 @@ export async function checkXAuth() {
       );
       if (resp.ok) {
         const j = await resp.json();
-        if (j?.screen_name) username = `@${j.screen_name}`;
+        const screenName = String(j?.screen_name || "").trim();
+        const displayName = String(j?.name || "").trim();
+        userId = String(j?.id_str || screenName || "").trim();
+        handle = screenName ? `@${screenName}` : "";
+        username = displayName || (screenName ? `@${screenName}` : "X 账号（已登录）");
+        avatar = String(j?.profile_image_url_https || "").trim().replace("_normal.", "_200x200.");
+        profileUrl = screenName ? `https://x.com/${screenName}` : "";
       }
     } catch {
       // Cookie auth is still valid even if verify_credentials is blocked/rate-limited.
@@ -71,6 +81,10 @@ export async function checkXAuth() {
       platform: "x",
       isAuthenticated: true,
       username,
+      userId,
+      handle,
+      avatar,
+      profileUrl,
       loginUrl: X_ARTICLES_URL,
     };
   } catch (err) {

@@ -1,11 +1,37 @@
 // 小红书创作中心（creator.xiaohongshu.com）图文草稿箱适配器
 // 通过真实标签页 + Content Script DataTransfer 注入，保留原生反爬签名，并自动点击「暂存离开」存入草稿箱 (#279).
 
-import { hasCookies } from "../dnr.js";
+import { hasCookies, fetchWithTimeout } from "../dnr.js";
 import { fetchJobMedia, blobToDataUrl } from "../bridge.js";
 
 const XHS_PUBLISH_URL = "https://creator.xiaohongshu.com/publish/publish?target=image";
 const XHS_DRAFT_URL = "https://creator.xiaohongshu.com/new/note-manager?tab=draft";
+const XHS_PLACEHOLDER_USERNAME = "小红书创作者（已登录）";
+
+function pickHttpUrl(...vals) {
+  for (const v of vals) {
+    if (typeof v !== "string") continue;
+    const s = v.trim();
+    if (/^https?:\/\//i.test(s)) {
+      return s.startsWith("http://") ? s.replace(/^http:\/\//i, "https://") : s;
+    }
+  }
+  return "";
+}
+
+export function extractXhsIdentity(json) {
+  if (!json || typeof json !== "object") return null;
+  if (json.success === false || (typeof json.code === "number" && json.code !== 0)) return null;
+  const d = json.data?.user_info || json.data?.userInfo || json.data || json;
+  if (!d || typeof d !== "object" || d.guest === true) return null;
+  const str = (v) => (typeof v === "string" || typeof v === "number" ? String(v).trim() : "");
+  const userId = str(d.userId) || str(d.user_id) || str(d.userid);
+  const username = str(d.nickname) || str(d.nickName) || str(d.userName) || str(d.user_name) || str(d.name);
+  const handle = str(d.redId) || str(d.red_id) || str(d.redid);
+  const avatar = pickHttpUrl(d.userAvatar, d.avatar, d.imageb, d.images);
+  if (!userId && !username && !handle) return null;
+  return { userId, username, handle, avatar };
+}
 
 export async function checkXiaohongshuAuth() {
   try {
@@ -16,10 +42,51 @@ export async function checkXiaohongshuAuth() {
       "access-token-creator.xiaohongshu.com",
       "galaxy_creator_session_id",
     ]);
+    if (!ok) {
+      return {
+        platform: "xiaohongshu",
+        isAuthenticated: false,
+        username: "",
+        loginUrl: "https://creator.xiaohongshu.com/login",
+      };
+    }
+
+    let username = XHS_PLACEHOLDER_USERNAME;
+    let userId = "";
+    let handle = "";
+    let avatar = "";
+    let profileUrl = "";
+
+    for (const infoUrl of [
+      "https://creator.xiaohongshu.com/api/galaxy/user/info",
+      "https://edith.xiaohongshu.com/api/sns/web/v2/user/me",
+    ]) {
+      try {
+        const resp = await fetchWithTimeout(infoUrl, { method: "GET", credentials: "include" }, 6000);
+        if (!resp.ok) continue;
+        const json = await resp.json().catch(() => null);
+        const info = extractXhsIdentity(json);
+        if (info) {
+          if (username === XHS_PLACEHOLDER_USERNAME && info.username) username = info.username;
+          if (!userId && info.userId) userId = info.userId;
+          if (!handle && info.handle) handle = info.handle;
+          if (!avatar && info.avatar) avatar = info.avatar;
+          if (userId) profileUrl = `https://www.xiaohongshu.com/user/profile/${userId}`;
+          if (username !== XHS_PLACEHOLDER_USERNAME && userId) break;
+        }
+      } catch {
+        // Cookie auth remains valid even if user info endpoints fail or time out.
+      }
+    }
+
     return {
       platform: "xiaohongshu",
-      isAuthenticated: ok,
-      username: ok ? "小红书创作者（已登录）" : "",
+      isAuthenticated: true,
+      username,
+      userId,
+      handle,
+      avatar,
+      profileUrl,
       loginUrl: "https://creator.xiaohongshu.com/login",
     };
   } catch (err) {

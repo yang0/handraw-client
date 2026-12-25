@@ -30,6 +30,43 @@ function fmtFollowersOrDash(n) {
   return fmtShortNum(v);
 }
 
+function formatDistinctHandle(handle, displayName) {
+  const raw = String(handle || "").trim().replace(/^@+/, "").trim();
+  if (!raw) return "";
+  const normName = String(displayName || "").trim().replace(/^@+/, "").trim().toLowerCase();
+  if (normName && raw.toLowerCase() === normName) return "";
+  return `@${raw}`;
+}
+
+function formatAutoBindFeedback({ created = 0, updated = 0, boundCount = 0, platformLabel = "" } = {}) {
+  if (platformLabel) {
+    return `已绑定 ${platformLabel} 主号`;
+  }
+  const total = boundCount > 0 ? boundCount : (created + updated);
+  if (created > 0 && total > 0) {
+    return `已绑定 ${total} 个主号（新增 ${created}）`;
+  }
+  if (updated > 0) {
+    return `已更新 ${updated} 个主号信息`;
+  }
+  return "已全部绑定为主号";
+}
+
+function makeOptionalAvatar(url, altText, className, width = 120) {
+  const src = viralCoverImg(url, width);
+  if (!src) return null;
+  return el("img", {
+    class: className,
+    src,
+    alt: altText || "",
+    loading: "lazy",
+    "data-local-fallback": "1",
+    onError: (e) => {
+      e.currentTarget.remove();
+    },
+  });
+}
+
 function fmtAgo(iso) {
   const ms = Date.parse(iso || "");
   if (!Number.isFinite(ms)) return "尚未抓取";
@@ -270,11 +307,14 @@ export function createViralAccountsController({
     accounts: [],
     groups: [],
     platforms: [],
+    detectedSelfAccounts: [],
     summary: { total: 0, ungrouped: 0, issueCount: 0, selfCount: 0, clipperOnline: false, publisherOnline: false },
     groupFilter: "all", // all | ungrouped | <groupName>
     search: "",
     selectedIds: new Set(),
     checkingAuth: false,
+    autoDetecting: false,
+    bindingPlatform: "",
   };
 
   let mountHost = null;
@@ -312,6 +352,7 @@ export function createViralAccountsController({
       st.accounts = Array.isArray(res?.accounts) ? res.accounts : [];
       st.groups = Array.isArray(res?.groups) ? res.groups : [];
       st.platforms = Array.isArray(res?.platforms) ? res.platforms : [];
+      st.detectedSelfAccounts = Array.isArray(res?.detectedSelfAccounts) ? res.detectedSelfAccounts : [];
       st.summary = res?.summary || st.summary;
       st.loaded = true;
       st.loading = false;
@@ -735,21 +776,92 @@ export function createViralAccountsController({
     updateBenchmarkListOnly();
   }
 
+  async function runAutoDetectAll() {
+    if (st.autoDetecting || st.bindingPlatform) return;
+    st.autoDetecting = true;
+    render();
+    try {
+      const res = await api("POST", "/api/viral/accounts/auto-detect", {
+        refresh: true,
+        autoBind: true,
+      });
+      await loadDashboard();
+      if (typeof onDataChanged === "function") void onDataChanged();
+      const detected = Array.isArray(res?.detected) ? res.detected : [];
+      const created = Number(res?.createdCount || 0);
+      const updated = Number(res?.updatedCount || 0);
+      const alreadyBound = Number(res?.alreadyBoundCount || 0);
+      const boundCount = Number(res?.boundCount || (created + updated + alreadyBound));
+      if ((created + updated) > 0) {
+        inkFeedback(formatAutoBindFeedback({ created, updated, boundCount }), { tone: "seal" });
+      } else if (alreadyBound > 0) {
+        inkFeedback("已登录账号均已绑定", { tone: "seal" });
+      } else if (!res?.publisherOnline) {
+        toast("多平台发布器未连接，请先在 Chrome 启用发布器插件，或点击「手动添加」");
+      } else if (detected.length === 0) {
+        toast("暂未检测到已登录的创作账号，请先在浏览器登录公众号 / 小红书 / X 后重试");
+      } else {
+        toast(res.message || "暂未检测到可自动绑定的账号，可点击「手动添加」");
+      }
+    } catch (err) {
+      toast(err?.message || "自动识别账号失败");
+    } finally {
+      st.autoDetecting = false;
+      render();
+    }
+  }
+
+  async function bindDetectedPlatform(platformId, platformLabel = "") {
+    const busyKey = platformId || "__all__";
+    if (st.autoDetecting || st.bindingPlatform) return;
+    st.bindingPlatform = busyKey;
+    render();
+    try {
+      const payload = platformId
+        ? { refresh: false, autoBind: true, platform: platformId }
+        : { refresh: false, autoBind: true };
+      const res = await api("POST", "/api/viral/accounts/auto-detect", payload);
+      await loadDashboard();
+      if (typeof onDataChanged === "function") void onDataChanged();
+      const created = Number(res?.createdCount || 0);
+      const updated = Number(res?.updatedCount || 0);
+      const alreadyBound = Number(res?.alreadyBoundCount || 0);
+      const boundCount = Number(res?.boundCount || (created + updated + alreadyBound));
+      if ((created + updated) > 0) {
+        inkFeedback(formatAutoBindFeedback({ created, updated, boundCount, platformLabel }), { tone: "seal" });
+      } else if (alreadyBound > 0) {
+        inkFeedback(platformLabel ? `${platformLabel}已绑定为主号` : "已登录账号均已绑定", { tone: "seal" });
+      } else if (!res?.publisherOnline) {
+        toast("多平台发布器未连接，请先在 Chrome 启用发布器插件，或点击「手动添加」");
+      } else {
+        toast(res.message || "暂未检测到可绑定的登录账号，请刷新登录态后重试");
+      }
+    } catch (err) {
+      toast(err?.message || "绑定主号失败");
+    } finally {
+      st.bindingPlatform = "";
+      render();
+    }
+  }
+
   function renderSelfPane() {
+    const scrollSnap = captureScroll();
     benchRootEl = null;
     clear(contentSlotEl);
 
+    const isBusy = st.autoDetecting || st.bindingPlatform !== "";
+
     const checkBtn = el("button", {
       type: "button",
-      class: "btn btn-sm btn-primary",
+      class: "btn btn-sm",
       disabled: st.checkingAuth,
       onClick: async () => {
         st.checkingAuth = true;
         render();
         try {
           await api("POST", "/api/publisher/check-auth", {});
-          inkFeedback("已刷新平台登录态", { tone: "seal" });
           await loadDashboard();
+          inkFeedback("已刷新平台登录态", { tone: "seal" });
         } catch (err) {
           toast(err?.message || "检测登录态失败");
         } finally {
@@ -773,9 +885,15 @@ export function createViralAccountsController({
       ...st.platforms.map((p) => {
         const pm = platMeta(p.id);
         const pubStatus = p.publisherKey
-          ? (p.publisherLogged ? `发布已登录${p.publisherUser ? ` (${p.publisherUser})` : ""}` : (p.publisherLinked ? "发布未登录" : "发布器离线"))
+          ? (p.publisherLinked ? "发布未登录" : "发布器离线")
           : "仅采集";
         const issueCnt = (p.needsLoginCount || 0) + (p.errorCount || 0);
+        const displayUser = String(p.publisherUser || "").trim() || "已登录";
+        const handleText = formatDistinctHandle(p.publisherHandle, displayUser);
+        const isThisBinding = st.bindingPlatform === p.id;
+        const openTargetUrl = p.publisherProfileUrl || p.loginUrl || "";
+        const openLoggedLabel = p.publisherProfileUrl ? "进入主页 ↗" : "打开后台 ↗";
+
         return el("div", { class: "va-plat-card" + (issueCnt > 0 ? " is-warn" : "") },
           el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
             el("span", { class: `vr-plat-badge is-${pm.tone}`, style: { position: "static" } }, p.label),
@@ -785,47 +903,135 @@ export function createViralAccountsController({
           ),
           el("div", { class: "va-plat-stats" },
             el("span", null, `对标号 ${p.accountCount || 0}`),
-            issueCnt > 0 ? el("span", { style: { color: "#a9321f", fontWeight: "700" } }, `${issueCnt} 需处理`) : el("span", { style: { color: "#1f653e" } }, "正常")
+            issueCnt > 0
+              ? el("span", { class: "va-plat-state-err" }, `⚠ ${issueCnt} 需处理`)
+              : el("span", { class: "va-plat-state-ok" }, "✓ 正常")
           ),
-          el("div", { class: "muted", style: { fontSize: "11.5px" } }, pubStatus),
-          p.loginUrl
-            ? el("button", { type: "button", class: "btn btn-sm", style: { marginTop: "6px" }, onClick: () => openURL(p.loginUrl) }, "打开网页版登录 ↗")
-            : null
+          p.publisherLogged
+            ? el("div", { class: "va-plat-identity" },
+                makeOptionalAvatar(p.publisherAvatar, displayUser, "va-plat-ava", 120),
+                el("div", { class: "va-plat-user-meta" },
+                  el("strong", { class: "va-plat-user", title: displayUser }, displayUser),
+                  handleText ? el("span", { class: "va-plat-handle", title: handleText }, handleText) : null
+                )
+              )
+            : el("div", { class: "muted", style: { fontSize: "11.5px" } }, pubStatus),
+          p.publisherLogged
+            ? el("div", { class: "va-plat-actions" },
+                p.detectedBound
+                  ? el("span", { class: "va-bound-pill" }, "✓ 已绑定为主号")
+                  : el("button", {
+                      type: "button",
+                      class: "btn btn-sm va-bind-btn",
+                      disabled: isBusy,
+                      onClick: () => void bindDetectedPlatform(p.id, p.label),
+                    }, isThisBinding ? "绑定中…" : "＋ 绑定为主号"),
+                openTargetUrl
+                  ? el("button", {
+                      type: "button",
+                      class: "va-plat-open-link",
+                      onClick: () => openURL(openTargetUrl),
+                    }, openLoggedLabel)
+                  : null
+              )
+            : (p.loginUrl
+                ? el("button", { type: "button", class: "btn btn-sm", style: { marginTop: "6px" }, onClick: () => openURL(p.loginUrl) }, "打开网页版登录 ↗")
+                : null)
         );
       })
     );
+
+    const unboundDetected = (Array.isArray(st.detectedSelfAccounts) ? st.detectedSelfAccounts : [])
+      .filter((d) => d && d.bindable && !d.bound);
+
+    const detectedBanner = unboundDetected.length > 0
+      ? el("div", { class: "va-detected-banner" },
+          el("div", { class: "va-detected-banner-main" },
+            el("div", { class: "va-detected-banner-title" },
+              `✨ 已从多平台发布器识别到 ${unboundDetected.length} 个已登录账号：`
+            ),
+            el("div", { class: "va-detected-chips" },
+              ...unboundDetected.map((d) => {
+                const pm = platMeta(d.platform);
+                const chipName = String(d.username || "").trim() || formatDistinctHandle(d.handle, "") || "已登录账号";
+                const chipHandle = formatDistinctHandle(d.handle, chipName);
+                return el("span", { class: "va-detected-chip" },
+                  makeOptionalAvatar(d.avatar, chipName, "va-detected-ava", 120),
+                  el("span", { class: "va-detected-plat" }, d.label || pm.label),
+                  el("strong", { class: "va-detected-name", title: chipName }, chipName),
+                  chipHandle ? el("span", { class: "va-detected-handle", title: chipHandle }, chipHandle) : null
+                );
+              })
+            )
+          ),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            disabled: isBusy,
+            onClick: () => void bindDetectedPlatform("", ""),
+          }, st.bindingPlatform === "__all__" ? "绑定中…" : "一键全部绑定为主号")
+        )
+      : null;
 
     const selfAccounts = st.accounts.filter((a) => a.isSelf);
     const selfSection = el("div", { class: "va-self-section" },
       el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
         el("div", { class: "col", style: { gap: "2px" } },
           el("strong", { style: { fontSize: "14px" } }, "我的创作主号（自动回流选题主编）"),
-          el("span", { class: "muted", style: { fontSize: "12px" } }, "把你自己的账号标记为「我的主号」，已发作品的真实赞藏与爆款率会自动作为选题主编的实战正反例参考。")
+          el("span", { class: "muted", style: { fontSize: "12px" } }, "可自动识别多平台发布器中已登录的创作账号并一键绑定，已发作品的真实赞藏与爆款率会自动作为选题主编的实战正反例参考。")
         ),
-        el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => onOpenAddModal?.() }, "＋ 添加 / 绑定我的主号")
+        el("div", { class: "va-self-actions" },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            disabled: isBusy,
+            onClick: () => void runAutoDetectAll(),
+          }, st.autoDetecting ? "识别中…" : "✨ 自动识别我的账号"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            title: "手动添加抖音、视频号、B站、YouTube 等其他平台主页链接",
+            onClick: () => onOpenAddModal?.(),
+          }, "＋ 手动添加")
+        )
       ),
+      detectedBanner,
       selfAccounts.length
         ? el("div", { class: "va-cards", style: { marginTop: "10px" } },
             ...selfAccounts.map((a) => {
+              const pm = platMeta(a.platform);
               const fanText = Number(a.followers || 0) > 0 ? `${fmtShortNum(a.followers)} 粉` : "粉丝 —";
+              const displayName = a.name || a.platformUserId || "未命名账号";
+              const handleText = formatDistinctHandle(a.handle, displayName);
               return el("div", { class: "va-card" },
-                el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
-                  el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
-                    el("span", { class: `vr-plat-badge is-${platMeta(a.platform).tone}`, style: { position: "static" } }, platMeta(a.platform).label),
-                    el("strong", null, a.name || a.platformUserId),
-                    el("span", { class: "muted", style: { fontSize: "12px" } }, `${fanText} · ${a.postCount || 0} 条`)
+                el("div", { class: "va-self-card-row" },
+                  el("div", { class: "va-self-card-meta" },
+                    makeOptionalAvatar(a.avatarUrl, displayName, "va-self-ava", 120),
+                    el("div", { class: "va-self-card-body" },
+                      el("div", { class: "va-self-card-top" },
+                        el("span", { class: `vr-plat-badge is-${pm.tone}`, style: { position: "static", flexShrink: "0" } }, pm.label),
+                        el("strong", { class: "va-self-name", title: displayName }, displayName)
+                      ),
+                      el("div", { class: "va-self-card-sub" },
+                        handleText ? el("span", { class: "va-self-handle", title: handleText }, handleText) : null,
+                        el("span", { class: "va-self-stats" }, `${fanText} · ${a.postCount || 0} 条`)
+                      )
+                    )
                   ),
-                  el("button", { type: "button", class: "btn btn-sm", onClick: () => void patchAccount(a, { isSelf: false }, "已取消主号标记") }, "解除绑定")
+                  el("button", { type: "button", class: "btn btn-sm va-self-unbind-btn", onClick: () => void patchAccount(a, { isSelf: false }, "已取消主号标记") }, "解除绑定")
                 )
               );
             })
           )
         : el("div", { class: "vr-rank-empty muted", style: { marginTop: "10px" } },
-            "尚未绑定主号。可在「对标号工作台」点击任意账号右侧「☆ 主号」，或点击上方添加你的主页链接。"
+            unboundDetected.length > 0
+              ? "点击上方「一键全部绑定为主号」，即可立即同步已登录的创作账号；也可点击「＋ 手动添加」绑定其他平台。"
+              : "尚未绑定主号。点击右上角「✨ 自动识别我的账号」一键识别已登录的公众号 / 小红书 / X，或点击「＋ 手动添加」绑定抖音 / 视频号 / B站 / YouTube。"
           )
     );
 
     contentSlotEl.append(head, grid, selfSection);
+    restoreScroll(scrollSnap);
   }
 
   function render() {

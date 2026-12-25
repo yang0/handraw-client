@@ -467,6 +467,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/viral/track-convert", s.h(s.viralTrackConvert))
 	m.HandleFunc("GET /api/viral/radar/overview", s.h(s.viralRadarOverview))
 	m.HandleFunc("GET /api/viral/accounts/dashboard", s.h(s.viralAccountsDashboard))
+	m.HandleFunc("POST /api/viral/accounts/auto-detect", s.h(s.viralAccountsAutoDetect))
 	m.HandleFunc("POST /api/viral/radar/accounts", s.h(s.viralRadarAddAccounts))
 	m.HandleFunc("POST /api/viral/radar/accounts/batch", s.h(s.viralRadarBatchAccounts))
 	m.HandleFunc("POST /api/viral/radar/accounts/ai-group", s.h(s.viralRadarAIGroupAccounts))

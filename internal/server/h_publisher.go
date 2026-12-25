@@ -59,7 +59,10 @@ type PublishPlatformAuth struct {
 	Platform        string `json:"platform"`
 	IsAuthenticated bool   `json:"isAuthenticated"`
 	Username        string `json:"username,omitempty"`
+	UserID          string `json:"userId,omitempty"`
+	Handle          string `json:"handle,omitempty"`
 	Avatar          string `json:"avatar,omitempty"`
+	ProfileURL      string `json:"profileUrl,omitempty"`
 	LoginURL        string `json:"loginUrl,omitempty"`
 	Error           string `json:"error,omitempty"`
 	CheckedAt       string `json:"checkedAt,omitempty"`
@@ -625,13 +628,12 @@ func (s *Server) publisherStatus(w http.ResponseWriter, r *http.Request) (any, e
 	return s.Publisher.statusPayload(), nil
 }
 
-func (s *Server) publisherCheckAuth(w http.ResponseWriter, r *http.Request) (any, error) {
-	b := s.Publisher
+func (b *PublishBroker) checkAuthSync(ctx context.Context) map[string]any {
 	b.mu.Lock()
 	connected := b.conn != nil
 	b.mu.Unlock()
 	if !connected {
-		return b.statusPayload(), nil
+		return b.statusPayload()
 	}
 	reqID := "auth_" + uuid.NewString()[:8]
 	ch := make(chan map[string]PublishPlatformAuth, 1)
@@ -644,12 +646,12 @@ func (s *Server) publisherCheckAuth(w http.ResponseWriter, r *http.Request) (any
 		b.mu.Unlock()
 	}()
 
-	if err := b.sendWS(r.Context(), map[string]any{
+	if err := b.sendWS(ctx, map[string]any{
 		"type":      "check_auth",
 		"requestId": reqID,
 		"platforms": []string{"weixin", "xiaohongshu", "x", "toutiao", "zhihu", "baijiahao"},
 	}); err != nil {
-		return b.statusPayload(), nil
+		return b.statusPayload()
 	}
 
 	select {
@@ -660,9 +662,13 @@ func (s *Server) publisherCheckAuth(w http.ResponseWriter, r *http.Request) (any
 		}
 		b.mu.Unlock()
 	case <-time.After(12 * time.Second):
-	case <-r.Context().Done():
+	case <-ctx.Done():
 	}
-	return b.statusPayload(), nil
+	return b.statusPayload()
+}
+
+func (s *Server) publisherCheckAuth(w http.ResponseWriter, r *http.Request) (any, error) {
+	return s.Publisher.checkAuthSync(r.Context()), nil
 }
 
 const wsCloseSuperseded = websocket.StatusCode(4009)

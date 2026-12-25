@@ -80,6 +80,8 @@ export async function checkWeixinAuth() {
       platform: "weixin",
       isAuthenticated: true,
       username: cachedMeta.nickName,
+      userId: cachedMeta.userName || "",
+      handle: cachedMeta.userName || "",
       avatar: cachedMeta.avatar,
       loginUrl: "https://mp.weixin.qq.com/",
     };

@@ -24457,7 +24457,399 @@ button.hd-img-fallback:hover {
   .vr-group-ai-btn,
   .vr-group-manage-btn,
   .vr-group-pop-foot-btn,
-  .vr-vault-ai-org-btn {
+  .vr-vault-ai-org-btn,
+  .va-bind-btn,
+  .va-plat-open-link,
+  .va-detected-chip {
     transition: none;
+  }
+}
+
+/* Viral Accounts Auto-Detect & Self-Account Binding (#928) */
+.va-plat-state-err {
+  color: #a9321f;
+  font-weight: 700;
+}
+.va-plat-state-ok {
+  color: #1f653e;
+}
+.va-plat-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid #e7dbcb;
+  border-color: #e7dbcb;
+  border-color: color-mix(in srgb, var(--line) 85%, transparent);
+  background: #f8f2e8;
+  background: color-mix(in srgb, var(--surface-2) 72%, var(--surface));
+}
+.va-plat-ava {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid rgba(30, 27, 24, 0.12);
+  background: var(--surface-2);
+}
+.va-plat-user-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.va-plat-user {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.va-plat-handle {
+  font-size: 11px;
+  color: var(--ink-muted);
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.va-plat-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.va-bound-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #a8d5ba;
+  border-color: #a8d5ba;
+  border-color: color-mix(in srgb, var(--ok) 36%, var(--line));
+  background: #e8f5ed;
+  background: color-mix(in srgb, var(--ok) 12%, var(--surface));
+  color: #1c5c39;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.va-bind-btn {
+  border-color: #dfa998;
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
+  background: #fdf1ec;
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  color: var(--accent-text-strong, #8f2e1a);
+  font-weight: 600;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.va-bind-btn:hover:not(:disabled) {
+  border-color: #c84b31;
+  border-color: color-mix(in srgb, var(--accent) 62%, var(--line));
+  background: #fae4db;
+  background: color-mix(in srgb, var(--accent) 17%, var(--surface));
+}
+.va-plat-open-link {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: none;
+  padding: 2px 4px;
+  margin: 0;
+  border-radius: 5px;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--ink-muted);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 0.15s ease;
+}
+.va-plat-open-link:hover {
+  color: var(--accent-text, #a43822);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.va-plat-open-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.va-self-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.va-detected-banner {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #e4c1b3;
+  border-color: #e4c1b3;
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: #fdf4ee;
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.va-detected-banner-main {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 300px;
+}
+.va-detected-banner-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--accent-text-strong, #8f2e1a);
+}
+.va-detected-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.va-detected-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 9px 3px 6px;
+  border-radius: 999px;
+  border: 1px solid #e4d6c4;
+  border-color: #e4d6c4;
+  border-color: color-mix(in srgb, var(--line) 95%, transparent);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.3;
+  transition: border-color 0.15s ease;
+}
+.va-detected-ava {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid rgba(30, 27, 24, 0.1);
+  background: var(--surface-2);
+}
+.va-detected-plat {
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.va-detected-name {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+.va-detected-handle {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.va-self-card-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.va-self-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.va-self-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.va-self-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.va-self-card-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+.va-self-ava {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid rgba(30, 27, 24, 0.12);
+  background: var(--surface-2);
+}
+.va-self-name {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.va-self-handle {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.va-self-stats {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.va-self-unbind-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+:root[data-color-scheme="dark"] .va-plat-state-err {
+  color: #f39580;
+}
+:root[data-color-scheme="dark"] .va-plat-state-ok {
+  color: #7bd6a1;
+}
+:root[data-color-scheme="dark"] .va-self-section {
+  background: var(--surface);
+  border-color: var(--line);
+}
+:root[data-color-scheme="dark"] .va-plat-identity {
+  border-color: rgba(242, 237, 228, 0.12);
+  border-color: color-mix(in srgb, var(--line) 95%, transparent);
+  background: #27231f;
+  background: color-mix(in srgb, var(--surface-2) 82%, var(--surface));
+}
+:root[data-color-scheme="dark"] .va-plat-ava,
+:root[data-color-scheme="dark"] .va-detected-ava,
+:root[data-color-scheme="dark"] .va-self-ava {
+  border-color: rgba(242, 237, 228, 0.16);
+}
+:root[data-color-scheme="dark"] .va-bound-pill {
+  border-color: #2f5b43;
+  border-color: color-mix(in srgb, #44a872 38%, var(--line));
+  background: #1a2d22;
+  background: color-mix(in srgb, #286e49 20%, var(--surface));
+  color: #8be0ae;
+}
+:root[data-color-scheme="dark"] .va-bind-btn {
+  border-color: #6b3c32;
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: #2f211e;
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  color: #f6a48e;
+}
+:root[data-color-scheme="dark"] .va-bind-btn:hover:not(:disabled) {
+  border-color: #8d4d3e;
+  border-color: color-mix(in srgb, var(--accent) 58%, var(--line));
+  background: #3d2823;
+  background: color-mix(in srgb, var(--accent) 24%, var(--surface));
+}
+:root[data-color-scheme="dark"] .va-detected-banner {
+  border-color: #653b31;
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+  background: #2a201d;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+:root[data-color-scheme="dark"] .va-detected-chip {
+  border-color: rgba(242, 237, 228, 0.14);
+  border-color: color-mix(in srgb, var(--line) 95%, transparent);
+  background: var(--surface);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-scheme="light"]) .va-plat-state-err {
+    color: #f39580;
+  }
+  :root:not([data-color-scheme="light"]) .va-plat-state-ok {
+    color: #7bd6a1;
+  }
+  :root:not([data-color-scheme="light"]) .va-self-section {
+    background: var(--surface);
+    border-color: var(--line);
+  }
+  :root:not([data-color-scheme="light"]) .va-plat-identity {
+    border-color: rgba(242, 237, 228, 0.12);
+    border-color: color-mix(in srgb, var(--line) 95%, transparent);
+    background: #27231f;
+    background: color-mix(in srgb, var(--surface-2) 82%, var(--surface));
+  }
+  :root:not([data-color-scheme="light"]) .va-plat-ava,
+  :root:not([data-color-scheme="light"]) .va-detected-ava,
+  :root:not([data-color-scheme="light"]) .va-self-ava {
+    border-color: rgba(242, 237, 228, 0.16);
+  }
+  :root:not([data-color-scheme="light"]) .va-bound-pill {
+    border-color: #2f5b43;
+    border-color: color-mix(in srgb, #44a872 38%, var(--line));
+    background: #1a2d22;
+    background: color-mix(in srgb, #286e49 20%, var(--surface));
+    color: #8be0ae;
+  }
+  :root:not([data-color-scheme="light"]) .va-bind-btn {
+    border-color: #6b3c32;
+    border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+    background: #2f211e;
+    background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+    color: #f6a48e;
+  }
+  :root:not([data-color-scheme="light"]) .va-bind-btn:hover:not(:disabled) {
+    border-color: #8d4d3e;
+    border-color: color-mix(in srgb, var(--accent) 58%, var(--line));
+    background: #3d2823;
+    background: color-mix(in srgb, var(--accent) 24%, var(--surface));
+  }
+  :root:not([data-color-scheme="light"]) .va-detected-banner {
+    border-color: #653b31;
+    border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+    background: #2a201d;
+    background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  }
+  :root:not([data-color-scheme="light"]) .va-detected-chip {
+    border-color: rgba(242, 237, 228, 0.14);
+    border-color: color-mix(in srgb, var(--line) 95%, transparent);
+    background: var(--surface);
   }
 }
