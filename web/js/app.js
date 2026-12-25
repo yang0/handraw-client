@@ -236,10 +236,10 @@ const CORE_NAV = [
   { id: "canvas", ico: "🧩", label: "画布", plugin: "canvas", group: "create" },
   { id: "article", ico: "📰", label: "文章", plugin: "article", group: "create" },
   { id: "asset-kits", ico: "📦", label: "资产库", group: "assets" },
-  { id: "distill", ico: "⚗️", label: "蒸馏", group: "assets" },
   { id: "works", ico: "/img/works-icon.png", label: "作品", group: "assets" },
   { id: "inspirations", ico: "💡", label: "灵感库", group: "assets" },
   { id: "viral", ico: "🔥", label: "爆款", group: "assets" },
+  { id: "distill", ico: "⚗️", label: "蒸馏", group: "assets" },
   { id: "plugins", ico: "🔌", label: "插件", group: "ext" },
 ];
 
