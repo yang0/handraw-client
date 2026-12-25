@@ -103,7 +103,7 @@ func SanitizeRadarComments(in []RadarComment) []RadarComment {
 // runs directly in Go or on the Chrome extension's isolated deep-fetch worker (#518, #577).
 func DeepFetchEngineForPlatform(platform string) string {
 	switch NormalizePlatform(platform) {
-	case PlatformWechatArticle, PlatformWechatChannels, PlatformBilibili, PlatformRSS, PlatformWeb:
+	case PlatformWechatArticle, PlatformWechatGallery, PlatformWechatChannels, PlatformBilibili, PlatformRSS, PlatformWeb:
 		return RadarEngineDirect
 	default:
 		// Xiaohongshu, Douyin, X, and YouTube watch-pages run in Chrome extension
@@ -692,6 +692,8 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 		if post.Summary == "" {
 			post.Summary = trimRuneLen(ft, 360)
 		}
+	} else if rep.ContentType == ContentGallery && len(rep.MediaURLs) > 0 && strings.Contains(post.FullText, "![图") {
+		post.FullText = stripRawWechatGalleryImageMarkdown(post.FullText)
 	}
 	if sum := strings.TrimSpace(rep.Summary); sum != "" && (post.Summary == "" || job.Progress >= 50) {
 		post.Summary = trimRuneLen(sum, 360)
@@ -699,7 +701,7 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 	if pub := strings.TrimSpace(rep.PublishedAt); pub != "" && (post.PublishedAt == "" || post.PublishedAt == post.FetchedAt) {
 		post.PublishedAt = pub
 	}
-	if cov := normalizeHTTPURL(rep.CoverURL); cov != "" {
+	if cov := normalizeHTTPURL(rep.CoverURL); cov != "" && !IsNonImageWechatMediaURL(cov) {
 		post.CoverURL = cov
 	}
 	if vu := normalizeHTTPURL(rep.VideoURL); vu != "" {
@@ -714,6 +716,7 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 	}
 
 	// Merge all gallery media URLs (up to 24 high-res images), deduplicating CDN signed/resize variants.
+	isWechatPlat := post.Platform == PlatformWechatArticle || post.Platform == PlatformWechatGallery
 	if len(rep.MediaURLs) > 0 {
 		seenImg := map[string]bool{}
 		mergedMedia := make([]string, 0, len(rep.MediaURLs)+len(post.MediaURLs))
@@ -731,6 +734,9 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 				}
 			}
 			if u == "" {
+				return
+			}
+			if isWechatPlat && (strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://")) && IsNonImageWechatMediaURL(u) {
 				return
 			}
 			key := u
@@ -751,8 +757,11 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 		}
 		if len(mergedMedia) > 0 {
 			post.MediaURLs = mergedMedia
-			// Keep CoverURL aligned with fresh deep-fetched lead image if empty or same CDN asset.
-			if post.CoverURL == "" || mediaAssetDedupKey(post.CoverURL) == mediaAssetDedupKey(mergedMedia[0]) {
+			// Keep CoverURL aligned with fresh deep-fetched lead image if empty, same CDN asset,
+			// or a WeChat post whose og:image / legacy cover mismatched or expired (#918).
+			if post.CoverURL == "" ||
+				mediaAssetDedupKey(post.CoverURL) == mediaAssetDedupKey(mergedMedia[0]) ||
+				(isWechatPlat && (post.ContentType == ContentGallery || strings.TrimSpace(rep.CoverURL) == "" || IsNonImageWechatMediaURL(post.CoverURL))) {
 				post.CoverURL = mergedMedia[0]
 			}
 			if post.Metrics.ImageCount < len(mergedMedia) {
@@ -925,7 +934,7 @@ func (s *RadarService) runDirectDeepFetchJob(jobID string) {
 	}
 	var fetchErr error
 	switch post.Platform {
-	case PlatformWechatArticle:
+	case PlatformWechatArticle, PlatformWechatGallery:
 		fetchErr = fetchWechatPostDeepDirect(ctx, s.directHTTP, post.SourceURL, &rep, onProgress)
 	case PlatformWechatChannels:
 		fetchErr = fetchWechatChannelsPostDeepDirect(ctx, s.directHTTP, post.SourceURL, &rep, onProgress)
@@ -1513,7 +1522,210 @@ func htmlFragmentToArticleMarkdown(frag string, mpVidMap map[string]string, page
 var (
 	dfWxPicCDNRe        = regexp.MustCompile(`(?is)cdn_url\s*:\s*(?:JsDecode\(\s*)?['"](https?://[^'"]+)['"]`)
 	dfWxContentNoEncRe  = regexp.MustCompile(`(?is)\bcontent_noencode\s*:\s*(?:JsDecode\(\s*)?['"]([^'"]{4,})['"]`)
+	dfWxGalleryImgMDRe  = regexp.MustCompile(`(?m)^\s*!\[图\d+\]\(https?://[^)\s]+\)\s*$`)
 )
+
+func stripRawWechatGalleryImageMarkdown(s string) string {
+	cleaned := dfWxGalleryImgMDRe.ReplaceAllString(s, "")
+	return strings.TrimSpace(dfMultiNLRe.ReplaceAllString(cleaned, "\n\n"))
+}
+
+// IsNonImageWechatMediaURL returns true when raw points to a WeChat Live Photo
+// or video stream (e.g. wxapp.tc.qq.com/.../stodownload, mpvideo.qpic.cn,
+// finder.video.qq.com, or video file extensions) rather than a still image (#918).
+func IsNonImageWechatMediaURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	pathLow := strings.ToLower(u.Path)
+	if host == "mpvideo.qpic.cn" ||
+		host == "wxapp.tc.qq.com" || strings.HasSuffix(host, ".wxapp.tc.qq.com") ||
+		host == "finder.video.qq.com" || strings.HasSuffix(host, ".finder.video.qq.com") ||
+		strings.Contains(pathLow, "stodownload") {
+		return true
+	}
+	for _, ext := range []string{".mp4", ".mov", ".m3u8", ".webm", ".flv", ".mkv", ".avi"} {
+		if strings.HasSuffix(pathLow, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+func isWechatGalleryImageURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+	if IsNonImageWechatMediaURL(raw) {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	pathLow := strings.ToLower(u.Path)
+	queryLow := strings.ToLower(u.RawQuery)
+	if host == "mmbiz.qpic.cn" || strings.HasSuffix(host, ".qpic.cn") ||
+		host == "res.wx.qq.com" || strings.HasSuffix(host, ".wx.qq.com") ||
+		host == "mmbiz.qlogo.cn" || strings.HasSuffix(host, ".qlogo.cn") {
+		return true
+	}
+	if strings.Contains(queryLow, "wx_fmt=") {
+		return true
+	}
+	for _, ext := range []string{".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".heic"} {
+		if strings.HasSuffix(pathLow, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+func isWechatVideoBlockKey(k string) bool {
+	low := strings.ToLower(strings.TrimSpace(k))
+	switch low {
+	case "live_photo", "live_photo_info", "livephoto", "livephotoinfo",
+		"video", "video_info", "videoinfo", "mp_video", "video_snap":
+		return true
+	}
+	return strings.HasPrefix(low, "live_photo") || strings.HasPrefix(low, "video_")
+}
+
+func isJSIdentStart(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$'
+}
+
+func isJSIdentPart(b byte) bool {
+	return isJSIdentStart(b) || (b >= '0' && b <= '9')
+}
+
+// skipBalancedJSContainer advances past a balanced {...} or [...] starting at idx.
+func skipBalancedJSContainer(s string, idx int) int {
+	if idx >= len(s) || (s[idx] != '{' && s[idx] != '[') {
+		return idx
+	}
+	openCh := s[idx]
+	closeCh := byte('}')
+	if openCh == '[' {
+		closeCh = ']'
+	}
+	depth := 0
+	var quote byte
+	escaped := false
+	for i := idx; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			continue
+		}
+		if c == openCh {
+			depth++
+		} else if c == closeCh {
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return len(s)
+}
+
+// stripNestedWechatVideoBlocks strips nested live_photo / video JS object or array
+// sub-blocks from picture_page_info_list so their cdn_url streams are never swept
+// into still-image galleries (#918).
+func stripNestedWechatVideoBlocks(js string) string {
+	var b strings.Builder
+	b.Grow(len(js))
+	n := len(js)
+	for i := 0; i < n; {
+		c := js[i]
+		// Check for quoted or bare key followed by : { or : [
+		var key string
+		keyEnd := -1
+		if c == '\'' || c == '"' {
+			q := c
+			j := i + 1
+			escaped := false
+			for j < n {
+				ch := js[j]
+				if escaped {
+					escaped = false
+					j++
+					continue
+				}
+				if ch == '\\' {
+					escaped = true
+					j++
+					continue
+				}
+				if ch == q {
+					break
+				}
+				j++
+			}
+			if j < n {
+				key = js[i+1 : j]
+				keyEnd = j + 1
+			} else {
+				b.WriteString(js[i:])
+				break
+			}
+		} else if isJSIdentStart(c) && (i == 0 || !isJSIdentPart(js[i-1])) {
+			j := i + 1
+			for j < n && isJSIdentPart(js[j]) {
+				j++
+			}
+			key = js[i:j]
+			keyEnd = j
+		}
+
+		if keyEnd > 0 && isWechatVideoBlockKey(key) {
+			k := keyEnd
+			for k < n && (js[k] == ' ' || js[k] == '\t' || js[k] == '\r' || js[k] == '\n') {
+				k++
+			}
+			if k < n && js[k] == ':' {
+				k++
+				for k < n && (js[k] == ' ' || js[k] == '\t' || js[k] == '\r' || js[k] == '\n') {
+					k++
+				}
+				if k < n && (js[k] == '{' || js[k] == '[') {
+					i = skipBalancedJSContainer(js, k)
+					b.WriteByte(' ')
+					continue
+				}
+			}
+		}
+
+		if keyEnd > 0 && (c == '\'' || c == '"') {
+			b.WriteString(js[i:keyEnd])
+			i = keyEnd
+			continue
+		}
+		if keyEnd > 0 {
+			b.WriteString(js[i:keyEnd])
+			i = keyEnd
+			continue
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String()
+}
 
 func isWechatShellChromeNoise(text string) bool {
 	return strings.Contains(text, "微信扫一扫可打开此内容") &&
@@ -1599,12 +1811,13 @@ func extractWechatPicturePost(page string) (string, []string) {
 	var images []string
 	seen := map[string]struct{}{}
 	if arr := extractBalancedJSArray(page, "picture_page_info_list"); arr != "" {
-		for _, m := range dfWxPicCDNRe.FindAllStringSubmatch(arr, 40) {
+		cleanArr := stripNestedWechatVideoBlocks(arr)
+		for _, m := range dfWxPicCDNRe.FindAllStringSubmatch(cleanArr, 40) {
 			if len(m) < 2 {
 				continue
 			}
 			u := normalizeHTTPURL(decodeWechatJSString(m[1]))
-			if u == "" {
+			if !isWechatGalleryImageURL(u) {
 				continue
 			}
 			if _, ok := seen[u]; ok {
@@ -1648,14 +1861,9 @@ func extractWechatPicturePost(page string) (string, []string) {
 		caption = dfMultiNLRe.ReplaceAllString(strings.Join(clean, "\n\n"), "\n\n")
 	}
 
-	var parts []string
-	if caption != "" {
-		parts = append(parts, caption)
-	}
-	for i, imgURL := range images {
-		parts = append(parts, fmt.Sprintf("![图%d](%s)", i+1, imgURL))
-	}
-	return strings.Join(parts, "\n\n"), images
+	// Keep FullText as clean prose/hashtags without dumping raw expiring ![图N](https://...) URLs;
+	// gallery images live cleanly in MediaURLs (#918).
+	return caption, images
 }
 
 func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL string, out *DeepFetchWorkerReport, onProgress func(int, string, string)) error {
@@ -1678,10 +1886,12 @@ func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL s
 	if a := extractWechatAuthorName(page); a != "" {
 		out.AuthorName = a
 	}
-	if cov := normalizeHTTPURL(extractHTMLMetaContent(page, "og:image")); cov != "" {
+	if cov := normalizeHTTPURL(decodeWechatJSString(extractHTMLMetaContent(page, "og:image"))); cov != "" && !IsNonImageWechatMediaURL(cov) {
 		out.CoverURL = cov
 	} else if m := dfOGImageRe.FindStringSubmatch(page); len(m) == 2 {
-		out.CoverURL = normalizeHTTPURL(html.UnescapeString(m[1]))
+		if cov := normalizeHTTPURL(decodeWechatJSString(m[1])); cov != "" && !IsNonImageWechatMediaURL(cov) {
+			out.CoverURL = cov
+		}
 	}
 	if desc := decodeWechatJSString(extractHTMLMetaContent(page, "og:description")); desc != "" {
 		out.Summary = desc
@@ -1721,7 +1931,8 @@ func fetchWechatPostDeepDirect(ctx context.Context, hc *http.Client, targetURL s
 		out.ContentType = ContentGallery
 		out.FullText = picMD
 		out.MediaURLs = picImgs
-		if out.CoverURL == "" && len(picImgs) > 0 {
+		// Prefer picture_page_info_list[0] over mismatched/stale og:image on gallery posts (#918).
+		if len(picImgs) > 0 {
 			out.CoverURL = picImgs[0]
 		}
 	}

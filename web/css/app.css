@@ -10285,6 +10285,19 @@ dialog.modal.modal-viral-studio .modal-body {
   object-fit: cover;
   display: block;
 }
+.vr-xhs-thumb.is-broken {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--line);
+  background: var(--paper);
+}
+.vr-xhs-thumb.is-broken::after {
+  content: "🖼";
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.46;
+}
 
 /* Inline Video Player Stage */
 .vr-stage-frame.is-video {
@@ -22260,7 +22273,12 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
   }
 }
 
-/* Universal Broken-Image Safety Net Placeholders (#910) */
+/* Universal Broken-Image Safety Net Placeholders (#910, #918) */
+[hidden],
+.hd-img-fallback[hidden] {
+  display: none !important;
+}
+
 .is-img-broken-hidden {
   display: none !important;
 }

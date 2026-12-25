@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -349,7 +350,7 @@ func refererForViralCover(host string) (referer string, preferDirect bool) {
 		return "https://www.bilibili.com/", true
 	case h == "zhimg.com" || strings.HasSuffix(h, ".zhimg.com") || h == "zhihu.com" || strings.HasSuffix(h, ".zhihu.com"):
 		return "https://www.zhihu.com/", true
-	case h == "qpic.cn" || strings.HasSuffix(h, ".qpic.cn") || strings.HasSuffix(h, ".weixin.qq.com"):
+	case h == "qpic.cn" || strings.HasSuffix(h, ".qpic.cn") || h == "res.wx.qq.com" || strings.HasSuffix(h, ".wx.qq.com") || strings.HasSuffix(h, ".weixin.qq.com"):
 		return "https://mp.weixin.qq.com/", true
 	case h == "finder.video.qq.com" || strings.HasSuffix(h, ".finder.video.qq.com") || h == "qlogo.cn" || strings.HasSuffix(h, ".qlogo.cn") || h == "tc.qq.com" || strings.HasSuffix(h, ".tc.qq.com"):
 		return "https://channels.weixin.qq.com/", true
@@ -536,6 +537,28 @@ func recordViralCoverNegStatus(rawURL string, upstreamStatus int) {
 	}
 }
 
+// clearViralCoverNegStatus evicts negative-cached upstream 403/404 entries so
+// force re-fetch and deep-fetch completion can immediately re-attempt fresh URLs (#918).
+func clearViralCoverNegStatus(urls ...string) {
+	if len(urls) == 0 {
+		return
+	}
+	viralCoverNegMu.Lock()
+	defer viralCoverNegMu.Unlock()
+	for _, raw := range urls {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		delete(viralCoverNegCache, u)
+		if strings.HasPrefix(u, "https://") {
+			delete(viralCoverNegCache, "http://"+strings.TrimPrefix(u, "https://"))
+		} else if strings.HasPrefix(u, "http://") {
+			delete(viralCoverNegCache, "https://"+strings.TrimPrefix(u, "http://"))
+		}
+	}
+}
+
 func upgradeViralCoverScheme(u *url.URL) {
 	if u == nil || u.Scheme != "http" {
 		return
@@ -544,6 +567,7 @@ func upgradeViralCoverScheme(u *url.URL) {
 	if strings.HasSuffix(host, ".hdslb.com") ||
 		strings.HasSuffix(host, ".zhimg.com") ||
 		strings.HasSuffix(host, ".qpic.cn") ||
+		host == "res.wx.qq.com" || strings.HasSuffix(host, ".wx.qq.com") ||
 		host == "xhscdn.net" || strings.HasSuffix(host, ".xhscdn.net") ||
 		host == "xhscdn.com" || strings.HasSuffix(host, ".xhscdn.com") ||
 		host == "rednotecdn.com" || strings.HasSuffix(host, ".rednotecdn.com") {
@@ -1453,11 +1477,15 @@ func (s *Server) upsertViralFromRequest(ctx context.Context, req viralUpsertReq,
 		if len(imgPaths) >= 12 || len(imgPaths) >= maxViralImages {
 			break
 		}
+		if viral.IsNonImageWechatMediaURL(remoteU) {
+			continue
+		}
 		if saved := downloadCoverToViral(ctx, remoteU); saved != "" {
 			imgPaths = append(imgPaths, saved)
 		}
 	}
 
+	existingCoverAlive := existing != nil && viralMediaFileAlive(existing.CoverPath)
 	coverPath := ""
 	if strings.TrimSpace(req.CoverDataURL) != "" {
 		if saved, err := persistViralDataURL(req.CoverDataURL, "cover"); err == nil {
@@ -1467,7 +1495,7 @@ func (s *Server) upsertViralFromRequest(ctx context.Context, req viralUpsertReq,
 	if coverPath == "" && len(imgPaths) > 0 {
 		coverPath = imgPaths[0]
 	}
-	if coverPath == "" && strings.TrimSpace(req.CoverURL) != "" && (existing == nil || existing.CoverPath == "") {
+	if coverPath == "" && strings.TrimSpace(req.CoverURL) != "" && !existingCoverAlive {
 		coverPath = downloadCoverToViral(ctx, req.CoverURL)
 	}
 
@@ -1540,6 +1568,14 @@ func (s *Server) upsertViralFromRequest(ctx context.Context, req viralUpsertReq,
 		}
 		if coverPath != "" {
 			item.CoverPath = coverPath
+		} else if !existingCoverAlive {
+			item.CoverPath = ""
+			for _, p := range item.ImagePaths {
+				if viralMediaFileAlive(p) {
+					item.CoverPath = p
+					break
+				}
+			}
 		}
 		if strings.TrimSpace(req.CoverURL) != "" {
 			item.CoverURL = strings.TrimSpace(req.CoverURL)
@@ -2304,9 +2340,27 @@ func viralTransCacheKey(title, summary string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+var (
+	reMarkdownImageStrip = regexp.MustCompile(`!\[[^\]]*\]\([^)]+\)`)
+	reMarkdownLinkStrip  = regexp.MustCompile(`\[([^\]]*)\]\([^)]+\)`)
+	reBareURLStrip       = regexp.MustCompile(`(?i)https?://\S+`)
+)
+
+func viralMediaFileAlive(p string) bool {
+	clean := strings.TrimSpace(p)
+	if clean == "" {
+		return false
+	}
+	st, err := os.Stat(clean)
+	return err == nil && !st.IsDir() && st.Size() > 0
+}
+
 func mostlyChinese(s string) bool {
+	cleaned := reMarkdownImageStrip.ReplaceAllString(s, " ")
+	cleaned = reMarkdownLinkStrip.ReplaceAllString(cleaned, "$1")
+	cleaned = reBareURLStrip.ReplaceAllString(cleaned, " ")
 	var han, latin int
-	for _, r := range s {
+	for _, r := range cleaned {
 		switch {
 		case r >= 0x4E00 && r <= 0x9FFF:
 			han++
