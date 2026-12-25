@@ -9117,15 +9117,36 @@ export async function renderViral(root, ctx) {
             coverUrl: it.coverUrl || "",
           }),
         }, "🧪 喂主编"),
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          onClick: () => {
-            void api("POST", "/api/viral/track-convert", { target: "studio", platform: it.platform }).catch(() => {});
-            closeModal();
-            ctx.go("create", { theme: it.title || it.summary || "" });
-          },
-        }, "同款封面"),
+        (() => {
+          const coverRef = String(it.coverPath || galleryPaths[0] || "").trim();
+          return el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            title: coverRef
+              ? "将封面图带入「灵感复刻」做 1 页同款封面（支持原样精仿 / 借风重做）"
+              : "当前条目无本地封面图，带入标题前往生图工作台创作封面",
+            onClick: () => {
+              void api("POST", "/api/viral/track-convert", { target: coverRef ? "remix_cover" : "studio", platform: it.platform }).catch(() => {});
+              closeModal();
+              if (coverRef) {
+                ctx.go("remix", {
+                  note: {
+                    refs: [coverRef],
+                    title: it.title || "",
+                    text: it.summary || "",
+                    count: 1,
+                    fidelityMode: "style_ref",
+                    viralId: it.id,
+                    platform: it.platform,
+                    sourceUrl: it.sourceUrl || "",
+                  },
+                });
+              } else {
+                ctx.go("create", { theme: it.title || it.summary || "" });
+              }
+            },
+          }, coverRef ? "同款封面" : "借标题创作");
+        })(),
         (!isLongFormVaultItem && (galleryPaths.length || isVideoRemixTarget))
           ? el("button", {
               type: "button",

@@ -452,11 +452,84 @@ func (s *Server) putCustomStyle(r *http.Request) (any, error) {
 		Tags           []string `json:"tags"`
 		Strict         bool     `json:"strict"`
 		RequireCover   bool     `json:"requireCover"`
+		CoverOnly      bool     `json:"coverOnly"`
 		AutoShareSkip  bool     `json:"autoShareSkip"`
 		AutoSharePrice int      `json:"autoSharePrice"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
+	}
+	if body.CoverOnly {
+		cover, imgList := cleanLocalImageList(body.Image, body.Images)
+		if cover == "" {
+			return nil, bad("所选画风封面图不存在或已损坏，请重新上传或选择图片")
+		}
+		s.syncResMu.Lock()
+		docID := strings.TrimSpace(body.DocID)
+		var oldDoc store.Doc
+		var oldStyle resources.Style
+		found := false
+		if docID != "" {
+			if existing, err := s.DB.GetDoc("style", docID); err == nil {
+				oldDoc = existing
+				_ = json.Unmarshal(existing.Data, &oldStyle)
+				found = true
+			}
+		}
+		if !found && strings.TrimSpace(body.Number) != "" {
+			wantNum := strings.ToUpper(strings.TrimSpace(body.Number))
+			if docs, err := s.DB.ListDocs("style", false); err == nil {
+				for _, d := range docs {
+					var st resources.Style
+					if json.Unmarshal(d.Data, &st) == nil && strings.ToUpper(strings.TrimSpace(st.Number)) == wantNum {
+						docID = d.ID
+						oldDoc = d
+						oldStyle = st
+						found = true
+						break
+					}
+				}
+			}
+		}
+		if !found {
+			s.syncResMu.Unlock()
+			return nil, notFound("找不到要更新封面的自建画风")
+		}
+		oldStyle.Image = cover
+		oldStyle.Images = imgList
+		oldStyle.RemoteImageURL = ""
+		b, _ := json.Marshal(oldStyle)
+		doc := store.Doc{
+			Kind:      "style",
+			ID:        docID,
+			Name:      firstStr(oldDoc.Name, oldStyle.NameZh, oldStyle.GenerationName),
+			Data:      b,
+			Dirty:     true,
+			CreatedAt: oldDoc.CreatedAt,
+			RemoteID:  oldDoc.RemoteID,
+			RemoteRev: oldDoc.RemoteRev,
+		}
+		if err := s.DB.PutDoc(&doc); err != nil {
+			s.syncResMu.Unlock()
+			return nil, err
+		}
+		numRaw, _ := json.Marshal(oldStyle.Number)
+		_ = profile.UpsertLibrary(profile.PersonalResource{
+			ID:       docID,
+			Kind:     "style",
+			Name:     firstStr(oldStyle.NameZh, oldStyle.GenerationName, oldDoc.Name),
+			PromptZh: oldStyle.Traits,
+			PromptEn: oldStyle.TraitsEn,
+			License:  oldStyle.License,
+			Section:  "owned",
+			Examples: imgList,
+			Extra:    map[string]json.RawMessage{"local_number": numRaw},
+		})
+		s.syncResMu.Unlock()
+		if settings.Get().AutoSyncResources && s.Site != nil && s.Site.LoggedIn() {
+			go func() { _, _ = s.syncResourcesInternal(context.Background()) }()
+		}
+		return map[string]any{"style": oldStyle, "docId": docID, "coverOnly": true}, nil
 	}
 	name := strings.TrimSpace(firstStr(body.Name, body.GenerationName))
 	if name == "" {

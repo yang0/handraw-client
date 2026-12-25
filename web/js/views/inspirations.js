@@ -2724,13 +2724,22 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
               type: "button",
               class: "btn btn-accent-soft",
               style: { flex: "1 1 140px" },
-              title: "将此灵感拆解为小红书多图套图二创",
+              title: (cur.remixImages?.length || cur.imagePath)
+                ? "送入「灵感复刻」进行 1:1 原样精仿、借风重做、提炼画风/构图或提取角色资产"
+                : "基于当前文字灵感直接进入生图台规划小红书多图套图",
               onClick: () => {
                 const refs = cur.remixImages?.length ? cur.remixImages : (cur.imagePath ? [cur.imagePath] : []);
                 closeModal();
-                ctx.go("remix", { note: { refs, title: cur.title || "", text: cur.rawText || cur.prompt || "" } });
+                if (refs.length) {
+                  ctx.go("remix", { note: { refs, title: cur.title || "", text: cur.rawText || cur.prompt || "" } });
+                } else {
+                  ctx.go("create", {
+                    xhsSuite: true,
+                    theme: String(cur.rawText || cur.prompt || cur.title || "").trim(),
+                  });
+                }
               },
-            }, cur.imagePath ? "📕 拆解为小红书套图" : "📕 转为小红书套图")
+            }, (cur.remixImages?.length || cur.imagePath) ? "✦ 送入灵感复刻" : "📕 转为小红书套图")
           ),
           el("button", {
             type: "button",

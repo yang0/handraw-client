@@ -563,9 +563,13 @@ func (s *Server) planRemix(w http.ResponseWriter, r *http.Request) (any, error) 
 	if b.Exact {
 		thumbEdge, thumbQual = 1440, 90
 	}
-	urls, paths := encodeRefThumbnails(b.Paths, maxRemixImages, thumbEdge, thumbQual)
-	if len(urls) != len(b.Paths) || len(paths) != len(b.Paths) {
-		return nil, badCode("VISION_IMAGE_ENCODE_FAILED", "部分图片已失效或无法解码，请重新选择")
+	urls, paths, encodeErrs := encodeRefThumbnailsDetailed(b.Paths, maxRemixImages, thumbEdge, thumbQual)
+	if len(encodeErrs) > 0 || len(urls) == 0 || len(paths) == 0 {
+		msg := "部分图片已失效或无法解码，请重新选择"
+		if len(encodeErrs) > 0 {
+			msg = "参考图读取失败：" + strings.Join(encodeErrs, "；")
+		}
+		return nil, badCode("VISION_IMAGE_ENCODE_FAILED", msg)
 	}
 	multiImageMode := resolveRemixMultiImageMode(b.MultiImageMode, fidelityMode, len(urls), b.Count)
 	keepOriginalTopic := resolveKeepOriginalTopic(b, fidelityMode)
@@ -653,7 +657,11 @@ style 字段必须是可直接复用到任意题材的通用全局视觉风格�
 				if strings.EqualFold(strings.TrimSpace(textModelRef), "site:vision") {
 					textModelRef = "site:text"
 				}
-				raw, finish, _, err = s.runRemixLLMWithMeta(r.Context(), "text", textModelRef, "", synthPrompt, nil, nil, maxTokens, "", nil)
+				var synthMeta remixRouteMeta
+				raw, finish, synthMeta, err = s.runRemixLLMWithMeta(r.Context(), "text", textModelRef, "", synthPrompt, nil, nil, maxTokens, "", nil)
+				if err == nil && (synthMeta.Provider != "" || synthMeta.Model != "") {
+					routeMeta = synthMeta
+				}
 			}
 		}
 		if err != nil {
@@ -802,15 +810,19 @@ func (s *Server) runRemixLLMWithMeta(ctx context.Context, capability, modelRef, 
 	}
 	if route.Mode == "auto" && (s.Site == nil || !s.Site.LoggedIn()) {
 		p, m, ok := findTextProviderFor(capability)
-		if !ok || (capability == "vision" && !providerModelSupportsVision(p, m)) {
+		if !ok {
+			msg := "请先登录，或在设置里配置可用的文本模型"
 			if capability == "vision" {
-				return "", "", remixRouteMeta{}, badCode("VISION_UNSUPPORTED", "请登录或选择支持看图（Vision）的模型")
+				msg = "请先登录，或在设置里配置支持看图（Vision）的模型"
 			}
 			return "", "", remixRouteMeta{}, &apiError{
 				Status: http.StatusUnauthorized,
 				Code:   "login_required",
-				Msg:    "请先登录，或在设置里配置可用的文本模型",
+				Msg:    msg,
 			}
+		}
+		if capability == "vision" && !providerModelSupportsVision(p, m) {
+			return "", "", remixRouteMeta{}, badCode("VISION_UNSUPPORTED", "请登录或选择支持看图（Vision）的模型")
 		}
 		route.Mode = "provider"
 		route.Provider = p
@@ -967,9 +979,32 @@ func (s *Server) refineRemix(w http.ResponseWriter, r *http.Request) (any, error
 			plan.Pages[i].SourceImage = b.Plan.Pages[i].SourceImage
 			plan.Pages[i].SourceImages = b.Plan.Pages[i].SourceImages
 			plan.Pages[i].SourceImageIndices = b.Plan.Pages[i].SourceImageIndices
-			plan.Pages[i].RefMode = b.Plan.Pages[i].RefMode
+			plan.Pages[i].RefMode = b.Plan.RefModeForPage(i)
 			plan.Pages[i].Ratio = b.Plan.Pages[i].Ratio
 		}
+	} else {
+		origPaths := collectRemixPlanSourcePaths(b.Plan)
+		effFidelity := plan.FidelityMode
+		if effFidelity == "" {
+			if isExact {
+				effFidelity = "exact"
+			} else if len(origPaths) > 0 {
+				effFidelity = "style_ref"
+			} else {
+				effFidelity = "inspire"
+			}
+		}
+		allTextOnly := len(b.Plan.Pages) > 0
+		for _, p := range b.Plan.Pages {
+			if strings.TrimSpace(p.RefMode) != "text_only" {
+				allTextOnly = false
+				break
+			}
+		}
+		if allTextOnly && !isExact {
+			effFidelity = "inspire"
+		}
+		attachRemixSourcePages(plan, origPaths, effFidelity, firstStr(b.Plan.MultiImageMode, "shared_ref"))
 	}
 	if strings.TrimSpace(plan.Summary) == "" {
 		plan.Summary = "已按您的建议完成 AI 精修"
@@ -978,4 +1013,61 @@ func (s *Server) refineRemix(w http.ResponseWriter, r *http.Request) (any, error
 		plan.Warnings = append(plan.Warnings, "回复达到长度上限，请检查最后一页和文案是否完整。")
 	}
 	return plan, nil
+}
+
+func (p visualRemixPlan) RefModeForPage(idx int) string {
+	if idx >= 0 && idx < len(p.Pages) && strings.TrimSpace(p.Pages[idx].RefMode) != "" {
+		return strings.TrimSpace(p.Pages[idx].RefMode)
+	}
+	if p.Exact {
+		return "pixel_lock"
+	}
+	if fm := strings.TrimSpace(p.FidelityMode); fm != "" {
+		return refModeForFidelity(fm)
+	}
+	return ""
+}
+
+func collectRemixPlanSourcePaths(p visualRemixPlan) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(raw string) {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			return
+		}
+		k := strings.ToLower(s)
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, s)
+	}
+	for _, obs := range p.Observations {
+		add(obs.SourceImage)
+	}
+	for _, pg := range p.Pages {
+		for _, src := range pg.SourceImages {
+			add(src)
+		}
+		add(pg.SourceImage)
+	}
+	if p.ExtractedStyle != nil {
+		add(p.ExtractedStyle.CoverImage)
+	}
+	if p.ExtractedLayout != nil {
+		add(p.ExtractedLayout.CoverImage)
+	}
+	if p.ExtractedAssets != nil {
+		for _, c := range p.ExtractedAssets.Characters {
+			add(c.SourceImage)
+		}
+		for _, pr := range p.ExtractedAssets.Props {
+			add(pr.SourceImage)
+		}
+		for _, sc := range p.ExtractedAssets.Scenes {
+			add(sc.SourceImage)
+		}
+	}
+	return out
 }

@@ -713,8 +713,13 @@ func encodePlanRefThumbnails(refPaths []string) (dataURLs []string, localPaths [
 }
 
 func encodeRefThumbnails(refPaths []string, maxCount, maxEdge, quality int) (dataURLs []string, localPaths []string) {
+	urls, paths, _ := encodeRefThumbnailsDetailed(refPaths, maxCount, maxEdge, quality)
+	return urls, paths
+}
+
+func encodeRefThumbnailsDetailed(refPaths []string, maxCount, maxEdge, quality int) (dataURLs []string, localPaths []string, errs []string) {
 	if len(refPaths) == 0 || maxCount <= 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if maxEdge <= 0 {
 		maxEdge = 768
@@ -723,12 +728,13 @@ func encodeRefThumbnails(refPaths []string, maxCount, maxEdge, quality int) (dat
 		quality = 80
 	}
 	seen := map[string]bool{}
-	for _, raw := range refPaths {
+	for idx, raw := range refPaths {
 		if len(dataURLs) >= maxCount {
 			break
 		}
 		p := normalizeLocalRef(raw)
 		if p == "" {
+			errs = append(errs, fmt.Sprintf("第 %d 张图片路径为空", idx+1))
 			continue
 		}
 		clean := filepath.Clean(p)
@@ -737,8 +743,14 @@ func encodeRefThumbnails(refPaths []string, maxCount, maxEdge, quality int) (dat
 			continue
 		}
 		seen[key] = true
+		label := firstStr(filepath.Base(clean), fmt.Sprintf("第 %d 张图片", idx+1))
 		b, err := os.ReadFile(clean)
-		if err != nil || len(b) == 0 {
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("「%s」不存在或无法读取", label))
+			continue
+		}
+		if len(b) == 0 {
+			errs = append(errs, fmt.Sprintf("「%s」文件内容为空", label))
 			continue
 		}
 		absPath := clean
@@ -767,18 +779,28 @@ func encodeRefThumbnails(refPaths []string, maxCount, maxEdge, quality int) (dat
 			}
 		}
 		mime := "image/png"
-		switch strings.ToLower(filepath.Ext(clean)) {
+		ext := strings.ToLower(filepath.Ext(clean))
+		switch ext {
 		case ".jpg", ".jpeg":
 			mime = "image/jpeg"
 		case ".webp":
 			mime = "image/webp"
+		case ".png", ".gif":
+			if ext == ".gif" {
+				mime = "image/gif"
+			}
+		default:
+			errs = append(errs, fmt.Sprintf("「%s」格式暂不支持直接识图（请转为 JPG/PNG/WebP）", label))
+			continue
 		}
 		if len(b) <= 2<<20 {
 			dataURLs = append(dataURLs, "data:"+mime+";base64,"+base64.StdEncoding.EncodeToString(b))
 			localPaths = append(localPaths, absPath)
+		} else {
+			errs = append(errs, fmt.Sprintf("「%s」图片数据异常或超过 2MB 且无法重编码", label))
 		}
 	}
-	return dataURLs, localPaths
+	return dataURLs, localPaths, errs
 }
 
 func parseAndNormalizeChatPlan(raw json.RawMessage, p *resources.Pack, sel chatPlanSelected, source string) (*chatPlanResponse, error) {

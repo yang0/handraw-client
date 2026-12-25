@@ -3007,6 +3007,28 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
     });
   });
 
+  const sendToRemixBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    title: "将本作品图片送入「灵感复刻」（支持 1:1 原样精仿局部改字、提炼画风/构图或提取角色进资产工坊）",
+    onClick: () => {
+      const cur = doneImages[activeIdx] || doneImages[0];
+      if (!cur?.path) return;
+      const orderedPaths = [
+        cur.path,
+        ...doneImages.map((im) => im?.path).filter((p) => p && p !== cur.path),
+      ];
+      closeModal();
+      ctx.go("remix", {
+        note: {
+          refs: orderedPaths,
+          title: run.title || "",
+          text: String(originalReqText || cur.prompt || "").trim(),
+        },
+      });
+    },
+  }, "✦ 灵感复刻");
+
   const extractStyleBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
@@ -3154,6 +3176,7 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
       copyImgBtn,
       wechatDragBtn,
       remixRecipeBtn,
+      sendToRemixBtn,
       editImgBtn
     ),
     el("div", { class: "wd-dock-group" }, moreMenu)
@@ -3163,6 +3186,7 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
     const multi = doneImages.length > 1;
     copyImgBtn.hidden = !hasImgs;
     wechatDragBtn.hidden = !hasImgs;
+    sendToRemixBtn.hidden = !hasImgs;
     editImgBtn.hidden = !hasImgs;
     makePostBtn.hidden = !hasImgs;
     extractStyleBtn.hidden = !hasImgs;

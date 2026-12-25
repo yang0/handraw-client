@@ -1828,27 +1828,95 @@ func (s *Server) viralOpenRemix(_ http.ResponseWriter, r *http.Request) (any, er
 			refs = append(refs, it.CoverPath)
 		}
 	}
+	if len(refs) == 0 {
+		// Best-effort cache remote cover/image URLs for cloud/radar viral items (#914).
+		var remoteURLs []string
+		seenURL := map[string]bool{}
+		addRemote := func(raw string) {
+			u := strings.TrimSpace(raw)
+			if u == "" || seenURL[u] || (!strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://")) {
+				return
+			}
+			seenURL[u] = true
+			remoteURLs = append(remoteURLs, u)
+		}
+		addRemote(it.CoverURL)
+		if it.Extra != nil {
+			for _, key := range []string{"imageUrls", "images"} {
+				if arr, ok := it.Extra[key].([]any); ok {
+					for _, elem := range arr {
+						addRemote(asString(elem))
+					}
+				}
+			}
+		}
+		if len(remoteURLs) > 4 {
+			remoteURLs = remoteURLs[:4]
+		}
+		if len(remoteURLs) > 0 {
+			dlCtx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+			for _, u := range remoteURLs {
+				if p := downloadCoverToViral(dlCtx, u); p != "" {
+					refs = append(refs, p)
+				}
+			}
+			cancel()
+		}
+	}
 	var videoPath string
 	if vp := strings.TrimSpace(it.VideoPath); vp != "" {
 		if _, err := os.Stat(vp); err == nil {
 			videoPath = vp
 		}
 	}
+	noteText := strings.TrimSpace(firstStr(it.RawText, it.Summary))
+	hasTranscript := false
+	if it.Transcript != nil {
+		var trParts []string
+		if hook := strings.TrimSpace(it.Transcript.Hook); hook != "" {
+			trParts = append(trParts, "开场钩子："+hook)
+		}
+		if script := strings.TrimSpace(firstStr(it.Transcript.CleanScript, it.Transcript.RawText)); script != "" {
+			trParts = append(trParts, script)
+		}
+		if len(it.Transcript.KeyPoints) > 0 {
+			var pts []string
+			for _, kp := range it.Transcript.KeyPoints {
+				if s := strings.TrimSpace(kp); s != "" {
+					pts = append(pts, "- "+s)
+				}
+			}
+			if len(pts) > 0 {
+				trParts = append(trParts, "核心要点：\n"+strings.Join(pts, "\n"))
+			}
+		}
+		if len(trParts) > 0 {
+			hasTranscript = true
+			trBlock := strings.Join(trParts, "\n")
+			if noteText == "" {
+				noteText = "【视频口播稿】\n" + trBlock
+			} else if !strings.Contains(noteText, trBlock) {
+				noteText = noteText + "\n\n【视频口播稿】\n" + trBlock
+			}
+		}
+	}
 	note := map[string]any{
-		"refs":         refs,
-		"strength":     65,
-		"title":        it.Title,
-		"text":         firstStr(it.RawText, it.Summary),
-		"sourceUrl":    it.SourceURL,
-		"authorName":   it.AuthorName,
-		"authorHandle": it.AuthorHandle,
-		"metrics":      it.Metrics,
-		"viralId":      it.ID,
-		"platform":     it.Platform,
-		"contentType":  it.ContentType,
-		"videoPath":    videoPath,
-		"videoUrl":     strings.TrimSpace(it.VideoURL),
-		"total":        len(refs),
+		"refs":          refs,
+		"strength":      65,
+		"title":         it.Title,
+		"text":          noteText,
+		"hasTranscript": hasTranscript,
+		"tags":          it.Tags,
+		"sourceUrl":     it.SourceURL,
+		"authorName":    it.AuthorName,
+		"authorHandle":  it.AuthorHandle,
+		"metrics":       it.Metrics,
+		"viralId":       it.ID,
+		"platform":      it.Platform,
+		"contentType":   it.ContentType,
+		"videoPath":     videoPath,
+		"videoUrl":      strings.TrimSpace(it.VideoURL),
+		"total":         len(refs),
 	}
 	s.remix.Lock()
 	s.remix.note = note

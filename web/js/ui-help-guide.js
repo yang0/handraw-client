@@ -11,6 +11,7 @@ import { el, toast } from "./api.js";
 const VIEW_LABELS = {
   home: "首页",
   create: "生图工作台",
+  remix: "灵感复刻",
   canvas: "画布工作流",
   article: "文章创作",
   distill: "蒸馏工坊",

@@ -52,6 +52,7 @@ const VIEWS = {
   "asset-kits": lazyView(() => import("./views/asset-kits.js"), "renderAssetKits"),
   atlas: lazyView(() => import("./views/atlas.js"), "renderAtlas"),
   create: lazyView(() => import("./views/studio.js"), "renderStudio"),
+  remix: lazyView(() => import("./views/remix.js"), "renderRemix"),
   article: lazyView(() => import("./views/article.js"), "renderArticle"),
   canvas: lazyView(() => import("./views/canvas.js"), "renderCanvas"),
   works: lazyView(() => import("./views/works.js"), "renderWorks"),
@@ -67,6 +68,7 @@ const NAV_TRANSITIONS_KEY = "handraw_nav_transitions_v1";
 const DEFAULT_NEXT_VIEWS = {
   home: ["create", "atlas"],
   create: ["works", "atlas"],
+  remix: ["create", "atlas"],
   atlas: ["create", "works"],
   works: ["create", "inspirations"],
   inspirations: ["create", "viral"],
@@ -855,9 +857,14 @@ async function start() {
   async function go(view, params = {}) {
     const myNavSeq = ++navSeq;
     main._navSeq = myNavSeq;
-    if (view === "remix") {
-      view = "create";
-      params = { ...params, prepareRemix: true };
+    if (view === "create" && params?.prepareRemix) {
+      const nextParams = { ...params };
+      delete nextParams.prepareRemix;
+      view = "remix";
+      params = nextParams;
+    }
+    if (view === "gallery") {
+      view = "atlas";
     }
     if (view === "series") {
       view = "create";

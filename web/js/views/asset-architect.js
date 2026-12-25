@@ -2174,7 +2174,8 @@ export function mountAssetBlueprintWorkbench(hostEl, {
     placeholder: "一句话微调蓝图，如：把主角发型改成马尾 / 再加一个古风茶壶道具（Enter 发送）",
   });
   refineTa.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       const val = refineTa.value.trim();
       if (!val) return;

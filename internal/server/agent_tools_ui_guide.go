@@ -23,6 +23,7 @@ type uiGuideCrossViewEntry struct {
 var validUIGuideViews = map[string]bool{
 	"home":         true,
 	"create":       true,
+	"remix":        true,
 	"canvas":       true,
 	"article":      true,
 	"works":        true,
@@ -124,6 +125,27 @@ var staticCrossViewHelpEntries = []uiGuideCrossViewEntry{
 		Description:    "快速单图、套图、社媒配图生成与参考图垫图",
 	},
 	{
+		View: "create", ViewLabel: "生图工作台", TargetID: "create.remix", TargetText: "✦ 灵感复刻|灵感复刻|以图复刻",
+		Surface: "toolbar", Region: "生图工作台顶栏 · 灵感复刻入口",
+		NearbyControls: []string{"✦ 灵感复刻", "单图/套图", "参考图垫图", "✨ 开始生成"},
+		Label:          "进入灵感复刻",
+		Description:    "点击顶栏「✦ 灵感复刻」打开灵感复刻工作台，支持复刻图文、提取画风、提取构图与提取角色资产",
+	},
+	{
+		View: "remix", ViewLabel: "灵感复刻", TargetID: "remix.intents", TargetText: "复刻图文|提取画风|提取构图|提取角色资产|原样精仿|借风重做|自由发挥",
+		Surface: "workspace", Region: "灵感复刻 · 左侧复刻目标与保真度面板",
+		NearbyControls: []string{"复刻图文", "提取画风", "提取构图", "提取角色资产", "原样精仿", "借风重做", "自由发挥"},
+		Label:          "灵感复刻·四大目标与三档保真度",
+		Description:    "选择复刻图文、提取画风、提取构图或提取角色资产，并在原样精仿（1:1 锁定）/借风重做/自由发挥间切换",
+	},
+	{
+		View: "remix", ViewLabel: "灵感复刻", TargetID: "remix.extract_asset", TargetText: "提取角色资产|AI 资产架构师|复刻图文|提取画风|提取构图",
+		Surface: "workspace", Region: "灵感复刻 · 提取角色资产与全屏 AI 资产架构师",
+		NearbyControls: []string{"提取角色资产", "复刻图文", "提取画风", "提取构图", "原样精仿", "借风重做", "自由发挥"},
+		Label:          "灵感复刻·提取角色资产进架构师",
+		Description:    "在灵感复刻选择「提取角色资产」从参考图拆解角色/道具/场景，并无缝衔接全屏 AI 资产架构师定妆入库",
+	},
+	{
 		View: "asset-kits", ViewLabel: "资产库", TargetID: "assets.new_kit", TargetText: "新建资产集|新建角色|角色工坊|新建",
 		Surface: "workspace", Region: "资产库 · 角色工坊与资产集",
 		NearbyControls: []string{"+ 新建资产集", "素模基准", "年龄素模", "定妆三视图", "造型对比"},
@@ -171,13 +193,6 @@ var staticCrossViewHelpEntries = []uiGuideCrossViewEntry{
 		NearbyControls: []string{"🎙 提取字幕", "时间轴逐字稿", "AI 精修口播稿", "导出 SRT / MD / TXT"},
 		Label:          "视频提取字幕与导出",
 		Description:    "纯 Go 免 ffmpeg 抽取音轨，支持官方云端或自带 ASR 语音转写，一键导出时间轴、SRT 与 Markdown",
-	},
-	{
-		View: "viral", ViewLabel: "爆款雷达", TargetID: "remix.extract_asset", TargetText: "精确复刻|提取角色|提取场景|提取道具|AI 资产架构师",
-		Surface: "modal", Region: "精确复刻 · 资产提取与架构师入口",
-		NearbyControls: []string{"精确复刻", "提取角色", "提取场景", "提取道具", "进入全屏 AI 资产架构师"},
-		Label:          "精确复刻·提取资产进架构师",
-		Description:    "从参考图提取角色、场景或道具后无缝进入全屏 AI 资产架构师生成标准设定并入库",
 	},
 	{
 		View: "works", ViewLabel: "作品与历史", TargetID: "works.open_dir", TargetText: "打开目录|全部作品|重命名|筛选",
@@ -383,7 +398,7 @@ func (s *Server) buildUIGuideAgentTools() []AgentToolSpec {
 							},
 							"targetView": map[string]any{
 								"type":        "string",
-								"description": "目标所在栏目 view（如 article / canvas / create / asset-kits / atlas / works / viral / distill / plugins / settings）",
+								"description": "目标所在栏目 view（如 article / canvas / create / remix / asset-kits / atlas / works / viral / distill / plugins / settings）",
 							},
 							"targetText": map[string]any{
 								"type":        "string",

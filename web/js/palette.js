@@ -67,6 +67,7 @@ export function initPalette(ctx) {
     { label: "管理我的图型", hint: "画廊 · 我的", run: () => ctx.go("atlas", { tab: "layouts", group: "mine" }) },
     { label: "去首页", hint: "视图", run: () => ctx.go("home") },
     { label: "打开生图工作台", hint: "生图", run: () => ctx.go("create") },
+    { label: "✦ 打开灵感复刻", hint: "复刻 · 原样精仿/提画风/提角色", run: () => ctx.go("remix", { fresh: true }) },
     { label: "管理生图配方", hint: "生图", run: () => ctx.go("create", { openRecipes: true }) },
     { label: "⚗️ 打开蒸馏工坊", hint: "蒸馏 · 主编/写手", run: () => ctx.go("distill") },
     { label: "📦 打开资产库", hint: "资产 · 角色/道具/场景", run: () => ctx.go("asset-kits") },

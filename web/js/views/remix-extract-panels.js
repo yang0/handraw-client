@@ -1,5 +1,5 @@
 // 灵感复刻 · 识图核验条 & 模块化定向拆解结果面板（画风卡 / 构图图型卡 / 复用资产蓝图工作台 / 自定义组合）(#887, #899, #901)
-import { api, el, inkFeedback, localImg, toast } from "../api.js";
+import { api, bindLocalImgFallback, el, inkFeedback, localImg, toast } from "../api.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { mountAssetBlueprintWorkbench } from "./asset-architect.js";
 
@@ -85,7 +85,9 @@ export function renderVisionGroundingStrip({
         const lbIdx = lightboxItems.findIndex((x) => x.path === src);
         const chars = Array.isArray(obs.detectedCharacters) ? obs.detectedCharacters.filter(Boolean) : [];
         const palette = Array.isArray(obs.palette) ? obs.palette.filter(Boolean) : [];
-        const styleCues = String(obs.styleCues || "").trim();
+        const styleCueList = Array.isArray(obs.styleCues)
+          ? obs.styleCues.map((s) => String(s || "").trim()).filter(Boolean)
+          : String(obs.styleCues || "").split(/[,，、；;]+/).map((s) => s.trim()).filter(Boolean);
         const visibleText = String(obs.visibleText || "").trim();
         const subject = String(obs.mainSubject || "").trim() || "（未返回明确画面主体，请核对）";
 
@@ -99,13 +101,13 @@ export function renderVisionGroundingStrip({
                   openMediaLightbox({ items: lightboxItems, index: Math.max(0, lbIdx), title: "识图核验 · 原图对照" });
                 }
               },
-            }, el("img", { src: localImg(src, 120), alt: `原图 ${idx}` }))
+            }, bindLocalImgFallback(el("img", { src: localImg(src, 120), alt: `原图 ${idx}` }), { compact: true }))
           : null;
 
         const pills = [];
         chars.slice(0, 3).forEach((ch) => pills.push(el("span", { class: "rm-obs-pill is-char" }, `👤 ${ch}`)));
         palette.slice(0, 4).forEach((c) => pills.push(el("span", { class: "rm-obs-pill is-palette" }, `🎨 ${c}`)));
-        if (styleCues) pills.push(el("span", { class: "rm-obs-pill" }, styleCues));
+        styleCueList.slice(0, 4).forEach((cue) => pills.push(el("span", { class: "rm-obs-pill" }, cue)));
 
         return el("div", { class: "rm-obs-card" },
           thumbNode,
@@ -170,7 +172,7 @@ function renderCoverPickerStrip(obj, selPaths, onChange) {
             obj.coverImage = p;
             onChange?.();
           },
-        }, el("img", { src: localImg(p, 96), alt: `封面候选 ${idx + 1}` }))
+        }, bindLocalImgFallback(el("img", { src: localImg(p, 96), alt: `封面候选 ${idx + 1}` }), { compact: true }))
       )
     )
   );
@@ -273,7 +275,7 @@ function renderExtractedStyleCard(st, { selPaths, ctx, renderPlan, primary = tru
     ? el("button", {
         type: "button",
         class: "btn btn-sm",
-        onClick: () => ctx.go("gallery", { tab: "styles" }),
+        onClick: () => ctx.go("atlas", { tab: "styles", group: "__mine" }),
       }, "画风库查看 ↗")
     : null;
 
@@ -286,7 +288,7 @@ function renderExtractedStyleCard(st, { selPaths, ctx, renderPlan, primary = tru
       gotoBtn
     ),
     el("div", { class: "rm-ext-top-row" },
-      cover ? el("img", { class: "rm-ext-lead-thumb", src: localImg(cover, 160), alt: "画风封面" }) : null,
+      cover ? bindLocalImgFallback(el("img", { class: "rm-ext-lead-thumb", src: localImg(cover, 160), alt: "画风封面" }), { compact: true }) : null,
       el("div", { class: "col", style: { flex: 1, gap: "8px", minWidth: 0 } },
         editField(st, "name", "画风名称", 1, "例如：暖宣钢笔水彩手账风"),
         (tags.length || palette.length)
@@ -370,7 +372,7 @@ function renderExtractedLayoutCard(ly, { selPaths, ctx, renderPlan, primary = tr
     ? el("button", {
         type: "button",
         class: "btn btn-sm",
-        onClick: () => ctx.go("gallery", { tab: "layouts" }),
+        onClick: () => ctx.go("atlas", { tab: "layouts", group: "mine" }),
       }, "图型库查看 ↗")
     : null;
 
@@ -383,7 +385,7 @@ function renderExtractedLayoutCard(ly, { selPaths, ctx, renderPlan, primary = tr
       gotoBtn
     ),
     el("div", { class: "rm-ext-top-row" },
-      cover ? el("img", { class: "rm-ext-lead-thumb", src: localImg(cover, 160), alt: "构图参考" }) : null,
+      cover ? bindLocalImgFallback(el("img", { class: "rm-ext-lead-thumb", src: localImg(cover, 160), alt: "构图参考" }), { compact: true }) : null,
       el("div", { class: "col", style: { flex: 1, gap: "8px", minWidth: 0 } },
         editField(ly, "name", "图型名称", 1, "例如：左右反差对比干货卡"),
         el("div", { class: "rm-options" },
@@ -660,7 +662,14 @@ export function renderModularExtractionPanel({
                   observations: Array.isArray(plan.observations) ? plan.observations : [],
                   visionMeta: plan.visionMeta || null,
                   savedStyle: plan.extractedStyle?._savedNumber
-                    ? { docId: plan.extractedStyle._savedDocId || "", number: plan.extractedStyle._savedNumber, name: plan.extractedStyle.name || "" }
+                    ? {
+                        docId: plan.extractedStyle._savedDocId || "",
+                        number: plan.extractedStyle._savedNumber,
+                        name: plan.extractedStyle.name || "",
+                        traits: plan.extractedStyle.traits || "",
+                        traitsEn: plan.extractedStyle.traitsEn || plan.extractedStyle.traits || "",
+                        tags: Array.isArray(plan.extractedStyle.tags) ? [...plan.extractedStyle.tags] : [],
+                      }
                     : null,
                 },
               });
@@ -676,19 +685,25 @@ export function renderModularExtractionPanel({
 
   // Collapsible AI Refine footer dock (skipped in standalone asset mode where workbench embeds its own AI tweak drawer)
   if (refineBox && plan.intent !== "asset") {
-    const refineOpen = Boolean(d.refineOpen || d.refineStatus || d.refineError);
+    let refineOpen = Boolean(d.refineOpen || d.refineStatus || d.refineError);
+    const refineWrap = el("div", { class: "rm-mod-refine-body", hidden: !refineOpen }, refineBox);
+    const toggleBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm rm-refine-toggle-btn" + (refineOpen ? " is-open" : ""),
+      "aria-expanded": String(refineOpen),
+      onClick: () => {
+        refineOpen = !refineOpen;
+        d.refineOpen = refineOpen;
+        refineWrap.hidden = !refineOpen;
+        toggleBtn.classList.toggle("is-open", refineOpen);
+        toggleBtn.setAttribute("aria-expanded", String(refineOpen));
+        toggleBtn.textContent = refineOpen ? "✨ 收起 AI 精修 ▴" : "✨ AI 辅助精修 ▾";
+      },
+    }, refineOpen ? "✨ 收起 AI 精修 ▴" : "✨ AI 辅助精修 ▾");
     nodes.push(
       el("div", { class: "rm-mod-refine-dock" },
-        el("button", {
-          type: "button",
-          class: "btn btn-sm rm-refine-toggle-btn" + (refineOpen ? " is-open" : ""),
-          "aria-expanded": String(refineOpen),
-          onClick: () => {
-            d.refineOpen = !refineOpen;
-            renderPlan();
-          },
-        }, refineOpen ? "✨ 收起 AI 精修 ▴" : "✨ AI 辅助精修 ▾"),
-        refineOpen ? refineBox : null
+        toggleBtn,
+        refineWrap
       )
     );
   }

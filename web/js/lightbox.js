@@ -1,4 +1,4 @@
-import { api, bindNativeMediaDrag, clear, copyMediaToWeChat, copyText, el, imgCacheKey, inkFeedback, localImg, localRawImg, showStackedModal, toast } from "./api.js";
+import { api, bindNativeMediaDrag, clear, closeModal, copyMediaToWeChat, copyText, el, imgCacheKey, inkFeedback, localImg, localRawImg, showStackedModal, toast } from "./api.js";
 import { bindImageContextMenu, saveImageFile } from "./image-context-menu.js";
 
 // Ink paths have a slightly uneven second stroke, like the paper UI.
@@ -587,6 +587,23 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
           },
         }),
       }, "重命名"));
+    }
+    if (cur.path && typeof window !== "undefined" && typeof window.__handrawGo === "function") {
+      actionsWrap.appendChild(el("button", {
+        type: "button",
+        class: "lb-dock-btn",
+        title: "送入「灵感复刻」进行 1:1 原样精仿、借风重做、提炼画风/构图或提取角色资产",
+        onClick: () => {
+          closeSelf();
+          try { closeModal(); } catch {}
+          window.__handrawGo("remix", {
+            note: {
+              refs: [cur.path],
+              title: cur.title || title || "",
+            },
+          });
+        },
+      }, "✦ 灵感复刻"));
     }
     if (cur.path) {
       actionsWrap.appendChild(el("button", {

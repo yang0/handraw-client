@@ -2026,7 +2026,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			refs = append(refs, guidePath)
 		}
 		finalItemPrompt := itemPrompts[i]
-		if !body.TextOnlyRemix && !body.DirectPrompt && !isSite && canRef && built[i].UseReference && built[i].ReferenceImage != "" && len(refs) < 6 {
+		if !body.TextOnlyRemix && !body.DirectPrompt && !body.ExactRemix && !isSite && canRef && built[i].UseReference && built[i].ReferenceImage != "" && len(refs) < 6 {
 			if resolved := jobs.ResolveRef(built[i].ReferenceImage); resolved != "" {
 				hadSubjectRefs := len(refs) > 0
 				refs = append(refs, resolved)

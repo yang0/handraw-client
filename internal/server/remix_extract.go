@@ -189,9 +189,13 @@ func normalizeExtractedAssets(assets *remixExtractedAssets, paths []string) {
 }
 
 func (s *Server) planModularRemix(ctx context.Context, b remixRequest, intent string) (*visualRemixPlan, error) {
-	urls, paths := encodeRefThumbnails(b.Paths, maxRemixImages, 1024, 84)
-	if len(urls) != len(b.Paths) || len(paths) != len(b.Paths) {
-		return nil, badCode("VISION_IMAGE_ENCODE_FAILED", "部分图片已失效或无法解码，请重新选择")
+	urls, paths, encodeErrs := encodeRefThumbnailsDetailed(b.Paths, maxRemixImages, 1024, 84)
+	if len(encodeErrs) > 0 || len(urls) == 0 || len(paths) == 0 {
+		msg := "部分图片已失效或无法解码，请重新选择"
+		if len(encodeErrs) > 0 {
+			msg = "参考图读取失败：" + strings.Join(encodeErrs, "；")
+		}
+		return nil, badCode("VISION_IMAGE_ENCODE_FAILED", msg)
 	}
 	leadPath := ""
 	if len(paths) > 0 {
@@ -388,7 +392,11 @@ func (s *Server) planModularRemix(ctx context.Context, b remixRequest, intent st
 					textModelRef = "site:text"
 				}
 				synthPrompt := prompt + "\n\n各张参考图分批识图摘要：\n" + strings.Join(digests, "\n\n")
-				raw, _, _, err = s.runRemixLLMWithMeta(ctx, "text", textModelRef, "", synthPrompt, nil, nil, maxTokens, "", nil)
+				var synthMeta remixRouteMeta
+				raw, _, synthMeta, err = s.runRemixLLMWithMeta(ctx, "text", textModelRef, "", synthPrompt, nil, nil, maxTokens, "", nil)
+				if err == nil && (synthMeta.Provider != "" || synthMeta.Model != "") {
+					routeMeta = synthMeta
+				}
 			}
 		}
 		if err != nil {
@@ -601,21 +609,9 @@ func (s *Server) refineModularRemix(ctx context.Context, b remixRefineRequest) (
 	if err != nil {
 		return nil, err
 	}
-	// Preserve existing cover / sourceImage references when model omits them.
-	var fallbackPaths []string
-	if b.Plan.ExtractedStyle != nil && b.Plan.ExtractedStyle.CoverImage != "" {
-		fallbackPaths = append(fallbackPaths, b.Plan.ExtractedStyle.CoverImage)
-	}
-	if b.Plan.ExtractedLayout != nil && b.Plan.ExtractedLayout.CoverImage != "" {
-		fallbackPaths = append(fallbackPaths, b.Plan.ExtractedLayout.CoverImage)
-	}
-	if b.Plan.ExtractedAssets != nil {
-		for _, c := range b.Plan.ExtractedAssets.Characters {
-			if c.SourceImage != "" {
-				fallbackPaths = append(fallbackPaths, c.SourceImage)
-			}
-		}
-	}
+	// Preserve existing cover / sourceImage references across observations, style, layout,
+	// characters, props, scenes, and pages when model omits them (#914).
+	fallbackPaths := collectRemixPlanSourcePaths(b.Plan)
 	leadRatio := "3:4"
 	if b.Plan.ExtractedLayout != nil && b.Plan.ExtractedLayout.Ratio != "" {
 		leadRatio = b.Plan.ExtractedLayout.Ratio
@@ -624,6 +620,7 @@ func (s *Server) refineModularRemix(ctx context.Context, b remixRefineRequest) (
 	if err != nil {
 		return nil, err
 	}
+	backfillModularSourceImages(refined, b.Plan, fallbackPaths)
 	if len(refined.Observations) == 0 && len(b.Plan.Observations) > 0 {
 		refined.Observations = b.Plan.Observations
 	}
@@ -633,5 +630,70 @@ func (s *Server) refineModularRemix(ctx context.Context, b remixRefineRequest) (
 	if strings.TrimSpace(refined.StyleName) == "" {
 		refined.StyleName = b.Plan.StyleName
 	}
+	if len(refined.Pages) > 0 {
+		fm := firstStr(b.Plan.FidelityMode, "style_ref")
+		mm := resolveRemixMultiImageMode(b.Plan.MultiImageMode, fm, len(fallbackPaths), len(refined.Pages))
+		attachRemixSourcePages(refined, fallbackPaths, fm, mm)
+	}
 	return refined, nil
+}
+
+func backfillModularSourceImages(refined *visualRemixPlan, prev visualRemixPlan, fallbackPaths []string) {
+	if refined == nil {
+		return
+	}
+	lead := ""
+	if len(fallbackPaths) > 0 {
+		lead = fallbackPaths[0]
+	}
+	if refined.ExtractedAssets != nil && prev.ExtractedAssets != nil {
+		prevCharImg := map[string]string{}
+		for _, c := range prev.ExtractedAssets.Characters {
+			if src := strings.TrimSpace(c.SourceImage); src != "" {
+				prevCharImg[strings.ToLower(strings.TrimSpace(c.Name))] = src
+			}
+		}
+		for i := range refined.ExtractedAssets.Characters {
+			c := &refined.ExtractedAssets.Characters[i]
+			if strings.TrimSpace(c.SourceImage) == "" || (lead != "" && c.SourceImage == lead) {
+				if m := prevCharImg[strings.ToLower(strings.TrimSpace(c.Name))]; m != "" {
+					c.SourceImage = m
+				} else if i < len(prev.ExtractedAssets.Characters) && strings.TrimSpace(prev.ExtractedAssets.Characters[i].SourceImage) != "" {
+					c.SourceImage = strings.TrimSpace(prev.ExtractedAssets.Characters[i].SourceImage)
+				}
+			}
+		}
+		prevPropImg := map[string]string{}
+		for _, p := range prev.ExtractedAssets.Props {
+			if src := strings.TrimSpace(p.SourceImage); src != "" {
+				prevPropImg[strings.ToLower(strings.TrimSpace(p.Name))] = src
+			}
+		}
+		for i := range refined.ExtractedAssets.Props {
+			p := &refined.ExtractedAssets.Props[i]
+			if strings.TrimSpace(p.SourceImage) == "" || (lead != "" && p.SourceImage == lead) {
+				if m := prevPropImg[strings.ToLower(strings.TrimSpace(p.Name))]; m != "" {
+					p.SourceImage = m
+				} else if i < len(prev.ExtractedAssets.Props) && strings.TrimSpace(prev.ExtractedAssets.Props[i].SourceImage) != "" {
+					p.SourceImage = strings.TrimSpace(prev.ExtractedAssets.Props[i].SourceImage)
+				}
+			}
+		}
+		prevSceneImg := map[string]string{}
+		for _, sc := range prev.ExtractedAssets.Scenes {
+			if src := strings.TrimSpace(sc.SourceImage); src != "" {
+				prevSceneImg[strings.ToLower(strings.TrimSpace(sc.Name))] = src
+			}
+		}
+		for i := range refined.ExtractedAssets.Scenes {
+			sc := &refined.ExtractedAssets.Scenes[i]
+			if strings.TrimSpace(sc.SourceImage) == "" || (lead != "" && sc.SourceImage == lead) {
+				if m := prevSceneImg[strings.ToLower(strings.TrimSpace(sc.Name))]; m != "" {
+					sc.SourceImage = m
+				} else if i < len(prev.ExtractedAssets.Scenes) && strings.TrimSpace(prev.ExtractedAssets.Scenes[i].SourceImage) != "" {
+					sc.SourceImage = strings.TrimSpace(prev.ExtractedAssets.Scenes[i].SourceImage)
+				}
+			}
+		}
+	}
 }

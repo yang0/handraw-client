@@ -24,6 +24,7 @@ type assetArchitectCharacter struct {
 	TargetCharID string `json:"targetCharId,omitempty"` // non-empty when deriving a new look for an existing character
 	LookLabel    string `json:"lookLabel,omitempty"`
 	StyleID      string `json:"styleId,omitempty"`
+	RefImage     string `json:"refImage,omitempty"`
 	Selected     *bool  `json:"selected,omitempty"`
 }
 
@@ -33,6 +34,7 @@ type assetArchitectProp struct {
 	Description string `json:"description"`
 	Inscription string `json:"inscription,omitempty"`
 	Ratio       string `json:"ratio,omitempty"` // 1:1 | 16:9
+	RefImage    string `json:"refImage,omitempty"`
 	Selected    *bool  `json:"selected,omitempty"`
 }
 
@@ -41,6 +43,7 @@ type assetArchitectScene struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Ratio       string `json:"ratio,omitempty"` // 16:9 | 3:4
+	RefImage    string `json:"refImage,omitempty"`
 	Selected    *bool  `json:"selected,omitempty"`
 }
 
@@ -122,6 +125,7 @@ func sanitizeAssetArchitectDraft(in *assetArchitectDraft, existingKit *AssetKit)
 		ch.TargetCharID = strings.TrimSpace(ch.TargetCharID)
 		ch.LookLabel = strings.TrimSpace(ch.LookLabel)
 		ch.StyleID = strings.TrimSpace(ch.StyleID)
+		ch.RefImage = strings.TrimSpace(ch.RefImage)
 		if ch.Name == "" && ch.Appearance == "" {
 			continue
 		}
@@ -145,6 +149,7 @@ func sanitizeAssetArchitectDraft(in *assetArchitectDraft, existingKit *AssetKit)
 						PortraitView: "three_view",
 						Scope:        "core",
 						StyleID:      ch.StyleID,
+						RefImage:     ch.RefImage,
 						Selected:     boolPtr(*ch.Selected),
 					})
 				}
@@ -169,6 +174,7 @@ func sanitizeAssetArchitectDraft(in *assetArchitectDraft, existingKit *AssetKit)
 		pr.Name = strings.TrimSpace(pr.Name)
 		pr.Description = strings.TrimSpace(pr.Description)
 		pr.Inscription = strings.TrimSpace(pr.Inscription)
+		pr.RefImage = strings.TrimSpace(pr.RefImage)
 		if pr.Name == "" && pr.Description == "" {
 			continue
 		}
@@ -195,6 +201,7 @@ func sanitizeAssetArchitectDraft(in *assetArchitectDraft, existingKit *AssetKit)
 	for _, sc := range out.Scenes {
 		sc.Name = strings.TrimSpace(sc.Name)
 		sc.Description = strings.TrimSpace(sc.Description)
+		sc.RefImage = strings.TrimSpace(sc.RefImage)
 		if sc.Name == "" && sc.Description == "" {
 			continue
 		}
@@ -222,6 +229,79 @@ func sanitizeAssetArchitectDraft(in *assetArchitectDraft, existingKit *AssetKit)
 	out.Prompts = nil
 	out.Persona = nil
 	return &out
+}
+
+func preserveAssetDraftRefImages(next, prev *assetArchitectDraft) {
+	if next == nil || prev == nil {
+		return
+	}
+	normKey := func(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+
+	charByID, charByName := map[string]string{}, map[string]string{}
+	for _, c := range prev.Characters {
+		if ref := strings.TrimSpace(c.RefImage); ref != "" {
+			if id := strings.TrimSpace(c.TempID); id != "" {
+				charByID[id] = ref
+			}
+			if nm := normKey(c.Name); nm != "" {
+				charByName[nm] = ref
+			}
+		}
+	}
+	for i := range next.Characters {
+		if strings.TrimSpace(next.Characters[i].RefImage) != "" {
+			continue
+		}
+		if ref := charByID[strings.TrimSpace(next.Characters[i].TempID)]; ref != "" {
+			next.Characters[i].RefImage = ref
+		} else if ref := charByName[normKey(next.Characters[i].Name)]; ref != "" {
+			next.Characters[i].RefImage = ref
+		}
+	}
+
+	propByID, propByName := map[string]string{}, map[string]string{}
+	for _, p := range prev.Props {
+		if ref := strings.TrimSpace(p.RefImage); ref != "" {
+			if id := strings.TrimSpace(p.TempID); id != "" {
+				propByID[id] = ref
+			}
+			if nm := normKey(p.Name); nm != "" {
+				propByName[nm] = ref
+			}
+		}
+	}
+	for i := range next.Props {
+		if strings.TrimSpace(next.Props[i].RefImage) != "" {
+			continue
+		}
+		if ref := propByID[strings.TrimSpace(next.Props[i].TempID)]; ref != "" {
+			next.Props[i].RefImage = ref
+		} else if ref := propByName[normKey(next.Props[i].Name)]; ref != "" {
+			next.Props[i].RefImage = ref
+		}
+	}
+
+	sceneByID, sceneByName := map[string]string{}, map[string]string{}
+	for _, sc := range prev.Scenes {
+		if ref := strings.TrimSpace(sc.RefImage); ref != "" {
+			if id := strings.TrimSpace(sc.TempID); id != "" {
+				sceneByID[id] = ref
+			}
+			if nm := normKey(sc.Name); nm != "" {
+				sceneByName[nm] = ref
+			}
+		}
+	}
+	for i := range next.Scenes {
+		if strings.TrimSpace(next.Scenes[i].RefImage) != "" {
+			continue
+		}
+		if ref := sceneByID[strings.TrimSpace(next.Scenes[i].TempID)]; ref != "" {
+			next.Scenes[i].RefImage = ref
+		} else if ref := sceneByName[normKey(next.Scenes[i].Name)]; ref != "" {
+			next.Scenes[i].RefImage = ref
+		}
+	}
 }
 
 func resolveImagesToDataURLs(images []string, limit int) []string {
@@ -537,6 +617,7 @@ func (s *Server) assetKitArchitect(w http.ResponseWriter, r *http.Request) (any,
 			}
 		}
 		fallback = sanitizeAssetArchitectDraft(fallback, existingKit)
+		preserveAssetDraftRefImages(fallback, req.CurrentDraft)
 		recs := s.buildAssetStyleRecommendations(r.Context(), fallback, existingKit, combinedUser)
 		if fallback.DefaultStyleID == "" && len(recs) > 0 {
 			fallback.DefaultStyleID = recs[0].ID
@@ -554,6 +635,7 @@ func (s *Server) assetKitArchitect(w http.ResponseWriter, r *http.Request) (any,
 	var recs []canvasStyleRecommendation
 	if parsed.Draft != nil {
 		parsed.Draft = sanitizeAssetArchitectDraft(parsed.Draft, existingKit)
+		preserveAssetDraftRefImages(parsed.Draft, req.CurrentDraft)
 		recs = s.buildAssetStyleRecommendations(r.Context(), parsed.Draft, existingKit, combinedUser)
 		if parsed.Draft.DefaultStyleID == "" && len(recs) > 0 {
 			parsed.Draft.DefaultStyleID = recs[0].ID

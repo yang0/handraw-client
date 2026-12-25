@@ -1,18 +1,26 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	_ "golang.org/x/image/webp"
 
 	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/galleries"
@@ -470,38 +478,76 @@ func (s *Server) inspirationsMaterializeRefs(w http.ResponseWriter, r *http.Requ
 			if rawURL == "" {
 				continue
 			}
+			isSiteRelative := strings.HasPrefix(rawURL, "/")
 			fullURL := rawURL
-			if strings.HasPrefix(rawURL, "/") && s.Site != nil {
+			if isSiteRelative {
+				if s.Site == nil {
+					warnings = append(warnings, fmt.Sprintf("参考图 %d 需要连接网站服务", idx))
+					continue
+				}
 				fullURL = strings.TrimRight(s.Site.Base(), "/") + rawURL
 			}
-			if !strings.HasPrefix(fullURL, "http://") && !strings.HasPrefix(fullURL, "https://") {
+			parsedURL, parseErr := url.Parse(fullURL)
+			if parseErr != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
+				warnings = append(warnings, fmt.Sprintf("参考图 %d 地址无效", idx))
 				continue
 			}
+			if !isSiteRelative {
+				if vErr := validatePublicHTTPURL(parsedURL); vErr != nil {
+					warnings = append(warnings, fmt.Sprintf("参考图 %d 地址受安全策略拦截（仅支持公网图片链接）", idx))
+					continue
+				}
+				upgradeViralCoverScheme(parsedURL)
+				fullURL = parsedURL.String()
+			}
 			sum := sha256.Sum256([]byte(fullURL))
-			ext := filepath.Ext(strings.SplitN(rawURL, "?", 2)[0])
+			ext := strings.ToLower(filepath.Ext(strings.SplitN(rawURL, "?", 2)[0]))
 			if ext == "" || len(ext) > 6 {
 				ext = ".webp"
 			}
 			dst := filepath.Join(cacheDir, hex.EncodeToString(sum[:])[:20]+ext)
 			if st, err := os.Stat(dst); err != nil || st.Size() == 0 {
-				req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, fullURL, nil)
-				if err != nil {
-					warnings = append(warnings, fmt.Sprintf("无法拉取参考图 %d", idx))
-					continue
-				}
-				client := &http.Client{Timeout: 25 * time.Second}
-				resp, err := client.Do(req)
-				if err != nil || resp.StatusCode >= 400 {
-					if resp != nil {
-						resp.Body.Close()
+				var data []byte
+				if isSiteRelative {
+					fCtx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+					fetched, _, fErr := s.Site.Fetch(fCtx, rawURL)
+					cancel()
+					if fErr != nil || len(fetched) == 0 {
+						warnings = append(warnings, fmt.Sprintf("下载站内参考图 %d 失败", idx))
+						continue
 					}
-					warnings = append(warnings, fmt.Sprintf("下载参考图 %d 失败", idx))
-					continue
+					data = fetched
+				} else {
+					req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, fullURL, nil)
+					if err != nil {
+						warnings = append(warnings, fmt.Sprintf("无法拉取参考图 %d", idx))
+						continue
+					}
+					req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36")
+					req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+					if referer, _ := refererForViralCover(strings.ToLower(parsedURL.Hostname())); referer != "" {
+						req.Header.Set("Referer", referer)
+					}
+					client := newSafeExtractHTTPClient(25 * time.Second)
+					resp, err := client.Do(req)
+					if err != nil || resp.StatusCode >= 400 {
+						if resp != nil {
+							resp.Body.Close()
+						}
+						warnings = append(warnings, fmt.Sprintf("下载参考图 %d 失败", idx))
+						continue
+					}
+					fetched, rErr := io.ReadAll(io.LimitReader(resp.Body, 15<<20))
+					resp.Body.Close()
+					if rErr != nil || len(fetched) == 0 {
+						warnings = append(warnings, fmt.Sprintf("读取参考图 %d 失败", idx))
+						continue
+					}
+					data = fetched
 				}
-				data, rErr := io.ReadAll(io.LimitReader(resp.Body, 15<<20))
-				resp.Body.Close()
-				if rErr != nil || len(data) == 0 {
-					warnings = append(warnings, fmt.Sprintf("读取参考图 %d 失败", idx))
+				// Verify downloaded bytes are a genuine decodable image (reject HTML/CAPTCHA pages, #914).
+				if _, fmtName, decErr := image.DecodeConfig(bytes.NewReader(data)); decErr != nil || fmtName == "" {
+					warnings = append(warnings, fmt.Sprintf("参考图 %d 不是有效图片文件（可能触发了防盗链或登录拦截）", idx))
 					continue
 				}
 				if wErr := os.WriteFile(dst, data, 0o644); wErr != nil {

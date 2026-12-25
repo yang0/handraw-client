@@ -359,8 +359,8 @@ export function evaluateRequestAuth(method, cleanPath, body, opts = {}) {
     "/api/viral/synthesize": { scene: "", label: "AI 爆款综合提炼", hasLocalFallback: false },
     "/api/viral/translate": { scene: "", label: "AI 翻译爆款内容", hasLocalFallback: false },
     "/api/viral/radar/accounts/ai-group": { scene: "", label: "AI 智能分组对标账号", hasLocalFallback: false },
-    "/api/remix/plan": { scene: "studioPlan", label: "AI 精确复刻规划", hasLocalFallback: false },
-    "/api/remix/refine": { scene: "studioPlan", label: "AI 微调复刻方案", hasLocalFallback: false },
+    "/api/remix/plan": { scene: "studioPlan", label: "AI 灵感复刻识图规划", hasLocalFallback: false },
+    "/api/remix/refine": { scene: "studioPlan", label: "AI 精修灵感复刻方案", hasLocalFallback: false },
     "/api/works/ai-organize/plan": { scene: "", label: "AI 智能整理作品集", hasLocalFallback: false },
     "/api/agent/run": { scene: "", label: "AI 智能助手对话", hasLocalFallback: false },
   };
