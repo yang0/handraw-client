@@ -92,12 +92,12 @@ function writeCoverAnchorPref(enabled) {
 
 const REMIX_REF_MODES = [
   {
-    id: "exact",
-    refMode: "pixel_lock",
-    label: "🎯 原样精仿",
-    hint: "生图时直传对应原图做 1:1 视觉锁定，高度还原构图、画幅、人物与色彩细节",
-    tooltip: "直传对应原图做 1:1 像素级视觉基准，锁定构图、比例、人物、色彩与笔触细节",
-    feedback: "已切换至原样精仿 · 每页直传原图 1:1 锁定",
+    id: "style_swap",
+    refMode: "style_swap",
+    label: "🎨 仅换画风",
+    hint: "保留原图内容、构图布局与图上文字，按左侧所选目标画风全面重绘（随时可点左侧其他画风重绘）",
+    tooltip: "保留原图主体、人物、构图与文字，按左侧目标画风全面重绘",
+    feedback: "已切换至仅换画风 · 保留原图构图内容，按目标画风重绘",
   },
   {
     id: "prompt_recreate",
@@ -110,7 +110,7 @@ const REMIX_REF_MODES = [
   {
     id: "style_ref",
     refMode: "style_ref",
-    label: "🎨 借风重做",
+    label: "🖌 借风重做",
     hint: "生图时附带原图作画风与角色视觉参考，按当前分镜自由构图重绘",
     tooltip: "携带原图作为画风、笔触、配色与角色外观参考，按本页描述重绘（可勾选锁宫格构图）",
     feedback: "已切换至借风重做 · 生图将附带原图作画风与角色参考",
@@ -125,22 +125,24 @@ const REMIX_REF_MODES = [
   },
 ];
 
-function normalizeRemixRefMode(rawRefMode, fidelityMode, exactFallback = false) {
+function normalizeRemixRefMode(rawRefMode, fidelityMode, hasTargetStyle = false) {
   const rm = String(rawRefMode || "").trim();
-  if (rm === "pixel_lock" || rm === "style_ref" || rm === "text_only") return rm;
+  if (rm === "style_swap" || rm === "style_ref" || rm === "text_only") return rm;
   const fm = String(fidelityMode || "").trim();
-  if (fm === "exact") return "pixel_lock";
+  if (fm === "style_swap") return "style_swap";
   if (fm === "style_ref") return "style_ref";
   if (fm === "prompt_recreate" || fm === "inspire") return "text_only";
-  return exactFallback ? "pixel_lock" : "text_only";
+  if (rm === "pixel_lock" || fm === "exact") return hasTargetStyle ? "style_swap" : "style_ref";
+  return "text_only";
 }
 
 function remixRefModeToFidelity(refMode, rawFidelity = "", hasCompiled = false) {
   const fm = String(rawFidelity || "").trim();
-  if (fm === "exact" || refMode === "pixel_lock") return "exact";
+  if (fm === "style_swap" || refMode === "style_swap") return "style_swap";
   if (fm === "style_ref" || refMode === "style_ref") return "style_ref";
   if (fm === "prompt_recreate") return "prompt_recreate";
   if (fm === "inspire") return "inspire";
+  if (fm === "exact") return "style_ref";
   return hasCompiled ? "prompt_recreate" : "inspire";
 }
 
@@ -148,10 +150,12 @@ function getTurnRemixFidelity(turn) {
   if (!turn?.privateRemix) return "inspire";
   const hasSrc = collectTurnSourceImages(turn).length > 0;
   const hasCompiled = Array.isArray(turn.items) && turn.items.some((it) => Boolean(it?.compiledPrompt));
+  const hasTarget = Boolean(turn.targetStyle || (Array.isArray(turn.items) && turn.items.some((it) => Boolean(it?.style))));
   const rawFm = String(turn.fidelityMode || "").trim();
   if (rawFm === "prompt_recreate") return "prompt_recreate";
   if (rawFm === "inspire") return "inspire";
-  if (rawFm === "exact") return hasSrc ? "exact" : (hasCompiled ? "prompt_recreate" : "inspire");
+  if (rawFm === "style_swap") return hasSrc ? "style_swap" : (hasCompiled ? "prompt_recreate" : "inspire");
+  if (rawFm === "exact") return hasSrc ? (hasTarget ? "style_swap" : "style_ref") : (hasCompiled ? "prompt_recreate" : "inspire");
   if (rawFm === "style_ref") return hasSrc ? "style_ref" : (hasCompiled ? "prompt_recreate" : "inspire");
   const rm = getTurnRemixRefMode(turn);
   return remixRefModeToFidelity(rm, rawFm, hasCompiled);
@@ -262,15 +266,17 @@ function getItemSourceImages(turn, item) {
 function getTurnRemixRefMode(turn) {
   if (!turn?.privateRemix) return "text_only";
   if (!collectTurnSourceImages(turn).length) return "text_only";
-  return normalizeRemixRefMode(turn.remixRefMode, turn.fidelityMode, Boolean(turn.exactRemix));
+  const hasTarget = Boolean(turn.targetStyle || (Array.isArray(turn.items) && turn.items.some((it) => Boolean(it?.style))));
+  return normalizeRemixRefMode(turn.remixRefMode, turn.fidelityMode, hasTarget);
 }
 
 function resolvePageRemixRefMode(turn, item) {
   if (!turn?.privateRemix) return "text_only";
   const itemSources = getItemSourceImages(turn, item);
   if (!itemSources.length) return "text_only";
+  const hasTarget = Boolean(item?.style || turn.targetStyle);
   if (item?.refMode) {
-    return normalizeRemixRefMode(item.refMode, turn.fidelityMode, Boolean(turn.exactRemix));
+    return normalizeRemixRefMode(item.refMode, turn.fidelityMode, hasTarget);
   }
   return getTurnRemixRefMode(turn);
 }
@@ -750,6 +756,24 @@ export async function renderCreate(root, ctx, params = {}) {
     state.refMeta = [];
     delete state.remix;
   }
+  // Gracefully migrate legacy persisted turns that used retired 1:1 direct-ref mode.
+  if (Array.isArray(state.turns)) {
+    for (const t of state.turns) {
+      if (!t || !t.privateRemix) continue;
+      const hasTarget = Boolean(t.targetStyle || (Array.isArray(t.items) && t.items.some((it) => Boolean(it?.style))));
+      if (t.remixRefMode === "pixel_lock" || t.fidelityMode === "exact" || t.exactRemix) {
+        const nextMode = hasTarget ? "style_swap" : "style_ref";
+        t.remixRefMode = nextMode;
+        t.fidelityMode = nextMode;
+      }
+      if ("exactRemix" in t) delete t.exactRemix;
+      for (const it of t.items || []) {
+        if (it && it.refMode === "pixel_lock") {
+          it.refMode = (it.style || t.targetStyle) ? "style_swap" : "style_ref";
+        }
+      }
+    }
+  }
   if (Object.keys(params).length) {
     if (params.xhsSuite !== undefined) {
       state.xhsSuite = Boolean(params.xhsSuite);
@@ -817,13 +841,19 @@ export async function renderCreate(root, ctx, params = {}) {
       const planSourceImages = dedupeImagePaths(plan.sourceImages || []);
       const rawPages = Array.isArray(plan.pages) ? plan.pages : [];
       const anyPageCompiled = rawPages.some((pg) => Boolean(pg?.compiledPrompt));
-      const rawFidelity = ["exact", "prompt_recreate", "style_ref", "inspire"].includes(String(plan.fidelityMode || "").trim())
-        ? String(plan.fidelityMode).trim()
-        : (plan.exact ? "exact" : (anyPageCompiled ? "prompt_recreate" : "inspire"));
-      const initialRefMode = normalizeRemixRefMode(plan.refMode, rawFidelity, Boolean(plan.exact));
-      const turnPreserveLayout = Boolean(plan.preserveLayout || rawFidelity === "prompt_recreate");
+      const planTargetStyles = Array.isArray(plan.targetStyles) ? plan.targetStyles.map((s) => String(s || "").trim()).filter(Boolean) : [];
+      const planTargetStyle = String(plan.targetStyle || planTargetStyles[0] || "").trim();
+      const rawPlanFm = String(plan.fidelityMode || "").trim();
+      const rawFidelity = ["style_swap", "prompt_recreate", "style_ref", "inspire"].includes(rawPlanFm)
+        ? rawPlanFm
+        : (rawPlanFm === "exact" || plan.exact
+            ? (planTargetStyle ? "style_swap" : "style_ref")
+            : (anyPageCompiled ? "prompt_recreate" : "inspire"));
+      const initialRefMode = normalizeRemixRefMode(plan.refMode, rawFidelity, Boolean(planTargetStyle));
+      const turnPreserveLayout = Boolean(rawFidelity !== "style_swap" && (plan.preserveLayout || rawFidelity === "prompt_recreate"));
       const savedLayoutId = String(plan.savedLayout || "").trim();
       const extractedLayoutPrompt = String(plan.extractedLayoutPrompt || "").trim();
+      const isMultiStyleCompare = Boolean(rawFidelity === "style_swap" && planTargetStyles.length > 1 && rawPages.length > 1);
       const items = rawPages.map((page, i) => {
         const pageRatio = page.ratio || page.topology?.aspectRatio || "3:4";
         const ownSources = dedupeImagePaths([
@@ -832,20 +862,22 @@ export async function renderCreate(root, ctx, params = {}) {
         ]);
         const boundSources = ownSources.length ? ownSources : [...planSourceImages];
         const primarySource = String(page.sourceImage || boundSources[0] || "").trim();
+        const pageStyle = String(page.style || (rawFidelity === "style_swap" ? planTargetStyle : "") || "").trim();
         const pageRefMode = rawFidelity === "prompt_recreate" || rawFidelity === "inspire"
           ? "text_only"
           : (boundSources.length
-              ? normalizeRemixRefMode(page.refMode || initialRefMode, rawFidelity, initialRefMode === "pixel_lock")
+              ? normalizeRemixRefMode(page.refMode || initialRefMode, rawFidelity, Boolean(pageStyle || planTargetStyle))
               : "text_only");
+        const isSwapPage = pageRefMode === "style_swap";
         const pageCompiled = String(page.compiledPrompt || "").trim();
         const hasMultiPanels = (Array.isArray(page.panels) && page.panels.length >= 2) || Number(page.topology?.panelCount || 0) >= 2;
         const useCompiledAsPrimary = Boolean(
           pageCompiled &&
-          pageRefMode !== "pixel_lock" &&
+          !isSwapPage &&
           (rawFidelity === "prompt_recreate" || turnPreserveLayout || hasMultiPanels)
         );
         const rawSubj = String(page.subject || "").trim();
-        const fallbackSubjWithLayout = (!useCompiledAsPrimary && !savedLayoutId && extractedLayoutPrompt && pageRefMode !== "pixel_lock")
+        const fallbackSubjWithLayout = (!useCompiledAsPrimary && !savedLayoutId && extractedLayoutPrompt && !isSwapPage)
           ? `【构图与版式骨架】${extractedLayoutPrompt}\n${rawSubj}`.trim()
           : rawSubj;
         return {
@@ -855,6 +887,9 @@ export async function renderCreate(root, ctx, params = {}) {
           rawSubject: rawSubj,
           rawCopy: page.copy || "",
           displayCopy: page.copy || "",
+          style: pageStyle,
+          styleName: String(page.styleName || "").trim(),
+          styleLocked: Boolean(isMultiStyleCompare && pageStyle),
           cast: Array.isArray(page.cast) ? [...page.cast] : [],
           topology: page.topology ? JSON.parse(JSON.stringify(page.topology)) : null,
           panels: Array.isArray(page.panels) ? JSON.parse(JSON.stringify(page.panels)) : [],
@@ -877,7 +912,7 @@ export async function renderCreate(root, ctx, params = {}) {
         ? "text_only"
         : (allSourceImages.length ? initialRefMode : "text_only");
       const effTurnFidelity = remixRefModeToFidelity(turnRefMode, rawFidelity, anyPageCompiled);
-      const isExact = turnRefMode === "pixel_lock";
+      const isStyleSwap = turnRefMode === "style_swap";
       const savedStyleObj = plan.savedStyle && (plan.savedStyle.docId || plan.savedStyle.number)
         ? { ...plan.savedStyle, coverReplaced: false }
         : null;
@@ -893,8 +928,10 @@ export async function renderCreate(root, ctx, params = {}) {
       const leadRatio = items[0]?.ratio || "3:4";
       const hasCopyText = plan.hasCopy !== undefined ? Boolean(plan.hasCopy) : Boolean(plan.title || plan.content);
       const copyTitle = plan.title || "灵感复刻";
-      const replyText = turnRefMode === "pixel_lock"
-        ? "已载入原样精仿方案（每页已绑定原图做 1:1 视觉基准）"
+      const replyText = isStyleSwap
+        ? (isMultiStyleCompare
+            ? `已载入仅换画风对比方案（1 张原图 × ${planTargetStyles.length} 个目标画风，直接点击批量生成即可对比）`
+            : "已载入仅换画风方案（保留原图构图内容，按左侧所选目标画风重绘；可随时点击左侧画风库切换其他画风）")
         : (effTurnFidelity === "prompt_recreate"
             ? "已载入纯词复刻方案（0 参考图，按拓扑优先结构化反推提示词直出）"
             : (turnRefMode === "style_ref"
@@ -905,13 +942,16 @@ export async function renderCreate(root, ctx, params = {}) {
         fidelityMode: effTurnFidelity,
         remixRefMode: turnRefMode,
         preserveLayout: turnPreserveLayout,
-        exactRemix: isExact,
+        targetStyle: isStyleSwap ? planTargetStyle : "",
+        targetStyleName: isStyleSwap ? String(plan.targetStyleName || "").trim() : "",
+        targetStyles: isStyleSwap ? planTargetStyles : [],
+        multiStyleCompare: isMultiStyleCompare,
         sourceImages: allSourceImages,
         characters: Array.isArray(plan.characters) ? [...plan.characters] : [],
         styleName: String(plan.styleName || "").trim(),
         observations: Array.isArray(plan.observations) ? plan.observations : [],
         visionMeta: plan.visionMeta || null,
-        visualGuide: plan.style ? "全局视觉风格：" + plan.style : "",
+        visualGuide: (!isStyleSwap && plan.style) ? "全局视觉风格：" + plan.style : "",
         savedStyle: savedStyleObj,
         savedLayout: savedLayoutId,
         extractedLayoutPrompt,
@@ -921,11 +961,11 @@ export async function renderCreate(root, ctx, params = {}) {
       };
       state.turns = [...state.turns, turn];
       Object.assign(state, {
-        activeTurnIndex: state.turns.length - 1, selectedItemIndex: 0, mode: "graphic-text",
+        activeTurnIndex: state.turns.length - 1, selectedItemIndex: 0, mode: isStyleSwap ? "pure-image" : "graphic-text",
         directPrompt: false, xhsSuite: items.length > 1, xhsPageCount: items.length, viewMode: items.length > 1 ? "grid" : "focused",
         composerMode: "image", draftInput: "", refs: [], refMeta: [], galleryRefs: [], ratio: leadRatio,
-        style: isExact ? "" : savedStyleNum, style2: "", fusion: false,
-        layout: isExact ? "" : savedLayoutId, tone: "", color: "", redraw: false, groupId: "", parentId: "", forkOf: "", recipeId: ""
+        style: isStyleSwap ? (planTargetStyle || savedStyleNum) : savedStyleNum, style2: "", fusion: false,
+        layout: isStyleSwap ? "" : savedLayoutId, tone: "", color: "", redraw: false, groupId: "", parentId: "", forkOf: "", recipeId: ""
       });
       session.persist();
     }
@@ -1484,12 +1524,35 @@ export async function renderCreate(root, ctx, params = {}) {
     },
     onChange: () => {
       writeColorEnabledPref(isColorEnabled());
+      const curTurn = currentTurn();
+      if (curTurn?.privateRemix && getTurnRemixRefMode(curTurn) === "style_swap") {
+        const nextStyle = String(state.style || "").trim();
+        if (nextStyle && nextStyle !== lastSidebarStyle) {
+          if (curTurn.multiStyleCompare) {
+            const focusedIt = state.viewMode === "focused" ? currentItem() : null;
+            if (focusedIt) {
+              focusedIt.style = nextStyle;
+              const stObj = styles.find((s) => resourceId(s) === nextStyle);
+              if (stObj) focusedIt.styleName = resourceName(stObj);
+            }
+          } else {
+            curTurn.targetStyle = nextStyle;
+            const stObj = styles.find((s) => resourceId(s) === nextStyle);
+            curTurn.targetStyleName = stObj ? resourceName(stObj) : "";
+            (curTurn.items || []).forEach((it) => {
+              it.style = nextStyle;
+              it.styleName = curTurn.targetStyleName;
+            });
+          }
+        }
+      }
+      lastSidebarStyle = String(state.style || "").trim();
       syncSiteModelGuard();
       syncRedrawToggle();
-      if (!currentTurn()) {
+      if (!curTurn) {
         renderOutput();
       } else {
-        if (currentTurn()?.privateRemix) syncRemix();
+        if (curTurn.privateRemix) syncRemix();
         renderPlanStrip();
         renderGridView();
         renderStage(true);
@@ -1498,6 +1561,7 @@ export async function renderCreate(root, ctx, params = {}) {
       session.persist();
     },
   });
+  let lastSidebarStyle = String(state.style || "").trim();
 
   const leftPane = controls.node;
 
@@ -1987,16 +2051,15 @@ export async function renderCreate(root, ctx, params = {}) {
     if (curFidelity === nextFidelity && itemsUniform) return;
 
     turn.remixRefMode = resolvedMode;
-    turn.exactRemix = resolvedMode === "pixel_lock";
     turn.fidelityMode = nextFidelity;
     if (nextFidelity === "prompt_recreate") {
       turn.preserveLayout = true;
-    } else if (nextFidelity === "inspire") {
+    } else if (nextFidelity === "inspire" || nextFidelity === "style_swap") {
       turn.preserveLayout = false;
     }
     (turn.items || []).forEach((it) => {
       it.refMode = resolvedMode;
-      if (resolvedMode === "pixel_lock" && it.sourceRatio) {
+      if (resolvedMode === "style_swap" && it.sourceRatio) {
         it.ratio = it.sourceRatio;
         it.ratioLocked = true;
       }
@@ -2014,16 +2077,18 @@ export async function renderCreate(root, ctx, params = {}) {
         }
       }
     });
-    if (resolvedMode === "pixel_lock") {
-      state.style = "";
-      state.style2 = "";
-      state.fusion = false;
+    if (resolvedMode === "style_swap") {
       state.layout = "";
+      state.mode = "pure-image";
+      if (!state.style && turn.targetStyle) {
+        state.style = turn.targetStyle;
+      }
       const activeIt = currentItem();
       if (activeIt?.ratio) state.ratio = activeIt.ratio;
     } else if (!state.style && turn.savedStyle?.number) {
       state.style = turn.savedStyle.number;
     }
+    lastSidebarStyle = String(state.style || "").trim();
     syncLeftControls();
     syncRemix();
     renderPlanStrip();
@@ -2062,13 +2127,13 @@ export async function renderCreate(root, ctx, params = {}) {
     const modeMeta = REMIX_REF_MODES.find((m) => m.id === activeFidelity) || REMIX_REF_MODES[3];
     addRefBtn.disabled = prepared;
     addRefBtn.title = prepared
-      ? (refMode === "pixel_lock"
-          ? "原样精仿已自动为每页锁定对应原图"
+      ? (refMode === "style_swap"
+          ? "仅换画风已自动绑定原图作为内容与构图基准"
           : (refMode === "style_ref"
               ? "借风重做已自动挂载原图作为画风与角色参考"
               : (activeFidelity === "prompt_recreate"
                   ? "纯词复刻采用 0 图参结构化反推提示词直出，可在上方切换其他复刻模式"
-                  : "自由发挥不附带原图，可在上方切换「纯词复刻」「借风重做」或「原样精仿」")))
+                  : "自由发挥不附带原图，可在上方切换「仅换画风」「纯词复刻」或「借风重做」")))
       : "添加参考图";
     autoSharePill.el.classList.toggle("hidden", prepared);
     remixBar.style.display = pendingLink || prepared || state.refs.length ? "flex" : "none";
@@ -2149,8 +2214,17 @@ export async function renderCreate(root, ctx, params = {}) {
         )
       );
 
+      const activeSwapStyleId = refMode === "style_swap"
+        ? String((currentItem()?.styleLocked && currentItem()?.style) ? currentItem().style : (state.style || turn.targetStyle || "")).trim()
+        : "";
+      const activeSwapStyleObj = activeSwapStyleId ? styles.find((s) => resourceId(s) === activeSwapStyleId) : null;
+      const swapStyleBadgeText = refMode === "style_swap"
+        ? (turn.multiStyleCompare && state.viewMode === "grid"
+            ? `🎨 ${turn.items.length} 种对比画风`
+            : (activeSwapStyleObj ? `🎨 ${resourceName(activeSwapStyleObj)}` : (activeSwapStyleId ? `🎨 ${activeSwapStyleId}` : "⚠ 请在左侧选择目标画风")))
+        : "";
       const showSavedStyleBadge = Boolean(
-        turn.savedStyle?.number && (refMode === "pixel_lock" || state.style === turn.savedStyle.number)
+        refMode !== "style_swap" && turn.savedStyle?.number && state.style === turn.savedStyle.number
       );
       const thumbsRow = hasSourceImages
         ? el("div", { class: "sc-remix-thumbs" + (refMode === "text_only" ? " is-muted" : "") },
@@ -2163,17 +2237,21 @@ export async function renderCreate(root, ctx, params = {}) {
                 type: "button",
                 class: "sc-remix-thumb-chip",
                 title: refMode === "text_only"
-                  ? `原图 ${idx + 1}（自由发挥模式下暂不发送给生图模型，点击预览）`
-                  : `原图 ${idx + 1}（当前将作为${refMode === "pixel_lock" ? " 1:1 精仿基准" : "画风与角色参考"}发送，点击预览）`,
+                  ? `原图 ${idx + 1}（当前模式暂不发送给生图模型，点击预览）`
+                  : `原图 ${idx + 1}（当前将作为${refMode === "style_swap" ? "换画风内容与构图基准" : "画风与角色参考"}发送，点击预览）`,
                 onClick: () => openTurnSourcePreview(turn, srcPath),
               }, thumbImg, el("span", null, `原图 ${idx + 1}`));
             }),
+            swapStyleBadgeText
+              ? el("span", {
+                  class: "sc-remix-style-chip" + (!activeSwapStyleId && !turn.multiStyleCompare ? " is-warn" : ""),
+                  title: "当前换画风目标（可在左侧画风库随时切换）",
+                }, swapStyleBadgeText)
+              : null,
             showSavedStyleBadge
               ? el("span", {
                   class: "sc-remix-style-chip",
-                  title: refMode === "pixel_lock"
-                    ? `已另存自建画风 ${turn.savedStyle.number}（首图生成后将自动替换封面，不干扰 1:1 精仿）`
-                    : `已自动绑定自建画风 ${turn.savedStyle.number}`,
+                  title: `已自动绑定自建画风 ${turn.savedStyle.number}`,
                 }, `🎨 ${turn.savedStyle.name || turn.savedStyle.number}`)
               : null
           )
@@ -2450,24 +2528,22 @@ export async function renderCreate(root, ctx, params = {}) {
     autoSharePill.refresh();
     headerRecipeGroup.classList.toggle("hidden", isDirect);
     rollDiceBtn.classList.toggle("hidden", isDirect);
-    const curTurnForLock = currentTurn();
-    const isPixelLockTurn = Boolean(curTurnForLock?.privateRemix && getTurnRemixRefMode(curTurnForLock) === "pixel_lock");
-    headerSubtitle.textContent = curTurnForLock?.privateRemix
+    const curTurnForSub = currentTurn();
+    headerSubtitle.textContent = curTurnForSub?.privateRemix
       ? (() => {
-          const fm = getTurnRemixFidelity(curTurnForLock);
-          if (fm === "exact") return "🎯 原样精仿 · 每页直传对应原图作为 1:1 像素级视觉基准并锁定原图画幅，极高还原构图、色彩与细节";
+          const fm = getTurnRemixFidelity(curTurnForSub);
+          if (fm === "style_swap") return "🎨 仅换画风 · 保留原图构图、主体与文字，按左侧所选目标画风重绘（随时可点左侧任意画风重绘）";
           if (fm === "prompt_recreate") return "🧬 纯词复刻（0 参考图）· 已按版面拓扑优先与逐格独立拆解生成结构化反推提示词直出";
-          if (fm === "style_ref") return curTurnForLock.preserveLayout
-            ? "🎨 借风重做（锁宫格构图）· 已挂载原图参考并保持原图分格构图骨架"
-            : "🎨 借风重做 · 已挂载原图作为画风与角色视觉参考，按分镜文字描述自由构图重绘";
-          return "✨ 自由发挥 · 当前仅按确认的文字方案与视觉设定出图（可随时在下方切换「纯词复刻」「借风重做」或「原样精仿」）";
+          if (fm === "style_ref") return curTurnForSub.preserveLayout
+            ? "🖌 借风重做（锁宫格构图）· 已挂载原图参考并保持原图分格构图骨架"
+            : "🖌 借风重做 · 已挂载原图作为画风与角色视觉参考，按分镜文字描述自由构图重绘";
+          return "✨ 自由发挥 · 当前仅按确认的文字方案与视觉设定出图（可随时在下方切换「仅换画风」「纯词复刻」或「借风重做」）";
         })()
       : isDirect
       ? "提示词直出模式：跳过手绘 Skill，将你的完整提示词原样发给生图模型"
       : (isXhs
           ? "小红书成套图文工作台：一句话拆解分页大纲 → 首图成片视觉锚定出图 → 一键配齐文案直发"
           : "左侧直选画风与图型、底部稳住规格，右侧写想法即刻出图");
-    controls.setPixelLockMode?.(isPixelLockTurn);
     controls.setDirectMode(isDirect);
     controls.sync();
     syncRedrawToggle();
@@ -2722,19 +2798,20 @@ export async function renderCreate(root, ctx, params = {}) {
         anchorOn ? "首图锚定 · 开" : "首图锚定 · 关"
       ));
     } else if (turn.privateRemix && collectTurnSourceImages(turn).length > 0) {
-      const activeRefMode = getTurnRemixRefMode(turn);
+      const activeFidelity = getTurnRemixFidelity(turn);
       leftGroup.appendChild(el("div", {
         class: "sc-batch-remix-seg",
         role: "radiogroup",
         "aria-label": "复刻参考模式",
       }, ...REMIX_REF_MODES.map((m) => {
-        const active = m.id === activeRefMode;
+        const active = m.id === activeFidelity;
         return el("button", {
           type: "button",
           role: "radio",
           class: "sc-batch-remix-btn" + (active ? ` is-active is-${m.id}` : ""),
           "aria-checked": String(active),
-          "data-remix-ref-mode": m.id,
+          "data-remix-fidelity": m.id,
+          "data-remix-ref-mode": m.refMode,
           title: m.tooltip,
           onClick: () => setTurnRemixRefMode(turn, m.id),
         }, m.label);
@@ -5313,23 +5390,40 @@ export async function renderCreate(root, ctx, params = {}) {
   async function generateTurnItems(turn, rawTargetItems, confirmed) {
     if (!turn || !rawTargetItems?.length || isSubmitting) return;
 
-    const isPixelLockRemix = Boolean(
-      turn.privateRemix && rawTargetItems.every((it) => resolvePageRemixRefMode(turn, it) === "pixel_lock" && getItemSourceImages(turn, it).length > 0)
+    const resolveSwapItemStyle = (it) => String(
+      (it?.styleLocked && it?.style) ? it.style : (state.style || it?.style || turn.targetStyle || "")
+    ).trim();
+    const hasAnyStyleSwapTarget = Boolean(
+      turn.privateRemix && rawTargetItems.some((it) => resolvePageRemixRefMode(turn, it) === "style_swap" && getItemSourceImages(turn, it).length > 0)
     );
+    if (hasAnyStyleSwapTarget) {
+      const missingStyle = rawTargetItems.some((it) => (
+        resolvePageRemixRefMode(turn, it) === "style_swap" &&
+        getItemSourceImages(turn, it).length > 0 &&
+        !resolveSwapItemStyle(it)
+      ));
+      if (missingStyle) {
+        controls?.switchTab?.("style");
+        toast("请先在左侧画风库选择一个目标画风，再开始「仅换画风」生成");
+        return;
+      }
+    }
     const hasNoManualStyleOrOnlySavedRemixStyle = !state.style || (turn.savedStyle?.number && state.style === turn.savedStyle.number);
     const hasNoManualLayout = !state.layout && !rawTargetItems.some((it) => it.layout);
     const isCompiledPromptRemix = Boolean(
       turn.privateRemix &&
+      !hasAnyStyleSwapTarget &&
       hasNoManualLayout &&
       hasNoManualStyleOrOnlySavedRemixStyle &&
       (turn.fidelityMode === "prompt_recreate" || rawTargetItems.some((it) => Boolean(it.compiledPrompt) || itemHasMultiPanelTopology(it)))
     );
     const isDirect = Boolean(
-      turn.directPrompt ||
-      state.directPrompt ||
-      isPixelLockRemix ||
-      isCompiledPromptRemix ||
-      (turn.privateRemix && !state.style && hasNoManualLayout)
+      !hasAnyStyleSwapTarget && (
+        turn.directPrompt ||
+        state.directPrompt ||
+        isCompiledPromptRemix ||
+        (turn.privateRemix && !state.style && hasNoManualLayout)
+      )
     );
     const allTurnItems = Array.isArray(turn.items) ? turn.items : [];
     const isMultiTurn = allTurnItems.length > 1;
@@ -5374,17 +5468,17 @@ export async function renderCreate(root, ctx, params = {}) {
       if (pageRefMode === "text_only" || !itemSources.length) {
         return { pageRefMode: "text_only", refPaths: [], refSpecs: [] };
       }
-      if (pageRefMode === "pixel_lock") {
+      if (pageRefMode === "style_swap") {
         const primary = String(it.sourceImage || itemSources[0] || "").trim();
         const refPaths = primary ? [primary] : [];
         const refSpecs = refPaths.map((p) => ({
           path: p,
           localPath: p,
-          source: "exact_remix",
-          role: "精确复刻原图",
+          source: "style_swap_source",
+          role: "换画风原图",
           label: `原图 ${slideIdx + 1}`,
         }));
-        return { pageRefMode: "pixel_lock", refPaths, refSpecs };
+        return { pageRefMode: "style_swap", refPaths, refSpecs };
       }
       const refPaths = itemSources.slice(0, 6);
       const refSpecs = refPaths.map((p, idx) => ({
@@ -5399,18 +5493,17 @@ export async function renderCreate(root, ctx, params = {}) {
     const targetRemixStates = turn.privateRemix
       ? targetItems.map((it) => buildRemixItemRefs(it, Math.max(0, allTurnItems.indexOf(it))))
       : [];
-    const hasAnyExactSrc = targetRemixStates.some((r) => r.pageRefMode === "pixel_lock" && r.refPaths.length > 0);
+    const hasAnyStyleSwapSrc = targetRemixStates.some((r) => r.pageRefMode === "style_swap" && r.refPaths.length > 0);
     const hasAnyStyleRefSrc = targetRemixStates.some((r) => r.pageRefMode === "style_ref" && r.refPaths.length > 0);
-    const hasAnyRemixRef = hasAnyExactSrc || hasAnyStyleRefSrc;
-    const effectiveRemixRefMode = hasAnyExactSrc ? "pixel_lock" : (hasAnyStyleRefSrc ? "style_ref" : "text_only");
+    const hasAnyRemixRef = hasAnyStyleSwapSrc || hasAnyStyleRefSrc;
+    const effectiveRemixRefMode = hasAnyStyleSwapSrc ? "style_swap" : (hasAnyStyleRefSrc ? "style_ref" : "text_only");
     const turnFidelity = turn.privateRemix ? getTurnRemixFidelity(turn) : "";
-    const turnPreserveLayout = Boolean(turn.privateRemix && (turn.preserveLayout || turnFidelity === "prompt_recreate"));
+    const turnPreserveLayout = Boolean(turn.privateRemix && turnFidelity !== "style_swap" && (turn.preserveLayout || turnFidelity === "prompt_recreate"));
     const remixRecipeMeta = turn.privateRemix
       ? {
           remixRefMode: effectiveRemixRefMode,
           fidelityMode: turnFidelity,
           preserveLayout: turnPreserveLayout,
-          exactRemix: Boolean(hasAnyExactSrc),
           textOnlyRemix: Boolean(!hasAnyRemixRef),
         }
       : {};
@@ -5424,31 +5517,6 @@ export async function renderCreate(root, ctx, params = {}) {
           activeCompiled &&
           (turnFidelity === "prompt_recreate" || turnPreserveLayout || hasMultiPanels || it.compiledPromptSeeded)
         );
-        if (turn.privateRemix && rState.pageRefMode === "pixel_lock" && rState.refPaths.length) {
-          const copyLine = it.displayCopy
-            ? `图中文字（严格按参考图原有排版位置、字重层级与字体风格精准呈现）：${it.displayCopy}`
-            : "";
-          const detailBody = it.compiledPromptSeeded ? (it.rawSubject || it.subject || "") : (it.subject || "");
-          const rawP = [
-            "【1:1 像素级精确复刻】请以所附参考图为直接视觉基准，复刻生成一张与参考图几乎完全一致的图片：严格锁定参考图的画幅构图、镜头机位、主体位置与面积比例、人物/物体造型姿态与神情服饰、背景环境与道具陈设、精确色彩搭配与明暗光影、线条粗细与笔触肌理、版式留白与文字排版；除下方明确描述的画面或文字调整外，严禁自由发挥、严禁增删画面元素或改变布局。",
-            detailBody ? `画面细节：${detailBody}` : "",
-            turn.visualGuide,
-            it.characterGuide,
-            copyLine,
-          ].filter(Boolean).join("\n").trim();
-          return {
-            theme: rawP,
-            prompt: rawP,
-            ratio: effectiveItemRatio(it),
-            mode: "pure-image",
-            refMode: "pixel_lock",
-            suppressGraphicTextSuffix: true,
-            sourceImage: rState.refPaths[0],
-            sourceImages: rState.refPaths,
-            refs: rState.refPaths,
-            refSpecs: rState.refSpecs,
-          };
-        }
         if (turn.privateRemix && rState.pageRefMode === "style_ref" && rState.refPaths.length) {
           const rawP = useCompiledPrompt
             ? activeCompiled
@@ -5508,28 +5576,24 @@ export async function renderCreate(root, ctx, params = {}) {
         const itemIsComic = isComicStoryboardLayout(finalLayout, layouts);
         const slideIdx = Math.max(0, allTurnItems.indexOf(it));
         const rState = turn.privateRemix ? targetRemixStates[idx] : { pageRefMode: "text_only", refPaths: [], refSpecs: [] };
-        const isItemPixelLock = Boolean(turn.privateRemix && rState.pageRefMode === "pixel_lock" && rState.refPaths.length);
+        const isItemStyleSwap = Boolean(turn.privateRemix && rState.pageRefMode === "style_swap" && rState.refPaths.length);
         const isItemStyleRef = Boolean(turn.privateRemix && rState.pageRefMode === "style_ref" && rState.refPaths.length);
         const hasMultiPanels = itemHasMultiPanelTopology(it);
         const activeCompiled = String(it.subjectEdited ? (it.subject || it.compiledPrompt || "") : (it.compiledPrompt || "")).trim();
         const useCompiledPrompt = Boolean(
           turn.privateRemix &&
-          !isItemPixelLock &&
+          !isItemStyleSwap &&
           activeCompiled &&
           (turnFidelity === "prompt_recreate" || turnPreserveLayout || hasMultiPanels || it.compiledPromptSeeded)
         );
-        const exactExtraLock = isItemPixelLock
-          ? "【1:1 精确构图与细节锁定】严格对齐所附原图的整体构图布局、主体准确位置比例、动作姿态、色彩氛围与文字版式位置，不擅自增删主体元素"
-          : "";
         const seriesCtx = isMultiTurn && !turn.privateRemix ? buildTurnSeriesContext(turn, slideIdx, allTurnItems.length, itemMode) : "";
         const itemExtra = [
           baseExtra,
-          exactExtraLock,
           seriesCtx,
-          (!useCompiledPrompt ? turn.visualGuide : ""),
+          (!useCompiledPrompt && !isItemStyleSwap ? turn.visualGuide : ""),
           (!useCompiledPrompt ? it.characterGuide : ""),
         ].filter(Boolean).join("\n\n");
-        const itemRefSpecs = (isItemPixelLock || isItemStyleRef)
+        const itemRefSpecs = (isItemStyleSwap || isItemStyleRef)
           ? rState.refSpecs
           : (coverAnchorPath && slideIdx > 0
               ? [{
@@ -5540,45 +5604,55 @@ export async function renderCreate(root, ctx, params = {}) {
                   label: "P1 封面成片",
                 }]
               : undefined);
-        const itemRefPaths = (isItemPixelLock || isItemStyleRef)
+        const itemRefPaths = (isItemStyleSwap || isItemStyleRef)
           ? rState.refPaths
           : (itemRefSpecs ? [coverAnchorPath] : undefined);
         const suppressSuffix = Boolean(
-          isItemPixelLock ||
+          isItemStyleSwap ||
           useCompiledPrompt ||
           hasMultiPanels ||
           (itemMode === "pure-image" && finalLayout && !itemIsLogo)
         );
+        const swapStyleId = isItemStyleSwap ? resolveSwapItemStyle(it) : "";
+        const swapTheme = isItemStyleSwap
+          ? [
+              it.subject || "保留原图的画面主体、人物姿态、构图布局与图内原有文字，全面改用目标画风重新绘制。",
+              it.displayCopy && !(it.subject || "").includes(it.displayCopy) ? `图内文字要求：${it.displayCopy}` : "",
+            ].filter(Boolean).join("\n")
+          : "";
         return {
-          theme: useCompiledPrompt ? activeCompiled : (it.subject || turn.userMessage || "手绘插画"),
-          style: isItemPixelLock ? "" : effectiveStyle,
-          style2: isItemPixelLock ? "" : effectiveStyle2,
-          layout: (isItemPixelLock || (useCompiledPrompt && hasMultiPanels && !state.layout)) ? "" : finalLayout,
-          comicNarration: !isItemPixelLock && itemIsComic
+          theme: isItemStyleSwap ? swapTheme : (useCompiledPrompt ? activeCompiled : (it.subject || turn.userMessage || "手绘插画")),
+          style: isItemStyleSwap ? swapStyleId : effectiveStyle,
+          style2: isItemStyleSwap ? (!it.styleLocked ? effectiveStyle2 : "") : effectiveStyle2,
+          layout: (isItemStyleSwap || (useCompiledPrompt && hasMultiPanels && !state.layout)) ? "" : finalLayout,
+          comicNarration: !isItemStyleSwap && itemIsComic
             ? (it.comicNarration !== undefined ? Boolean(it.comicNarration) : (state.comicNarration !== false))
             : false,
-          comicBubble: !isItemPixelLock && itemIsComic
+          comicBubble: !isItemStyleSwap && itemIsComic
             ? (it.comicBubble !== undefined ? Boolean(it.comicBubble) : (state.comicBubble !== false))
             : false,
-          color: isItemPixelLock ? "" : effectiveColor,
-          tone: isItemPixelLock ? "" : effectiveTone,
-          mood: isItemPixelLock ? "" : mergedMood,
+          color: effectiveColor,
+          tone: effectiveTone,
+          mood: mergedMood,
           ratio: effectiveItemRatio(it),
-          text: (isItemPixelLock || useCompiledPrompt || itemMode === "pure-image") ? "" : (it.displayCopy || ""),
-          mode: isItemPixelLock ? "pure-image" : itemMode,
+          text: (isItemStyleSwap || useCompiledPrompt || itemMode === "pure-image") ? "" : (it.displayCopy || ""),
+          mode: isItemStyleSwap ? "pure-image" : itemMode,
           redraw: Boolean(state.redraw && canShowRedraw()),
           ...(suppressSuffix ? { suppressGraphicTextSuffix: true } : {}),
           extra: itemExtra,
           ...(turn.privateRemix ? { refMode: rState.pageRefMode } : {}),
-          ...(isItemPixelLock || isItemStyleRef ? { sourceImage: rState.refPaths[0], sourceImages: rState.refPaths } : {}),
+          ...(isItemStyleSwap || isItemStyleRef ? { sourceImage: rState.refPaths[0], sourceImages: rState.refPaths } : {}),
           ...(itemRefSpecs && itemRefPaths ? { refs: itemRefPaths, refSpecs: itemRefSpecs } : {}),
         };
       });
-      const activeRecLayout = state.layout || payloadItems[0]?.layout || "";
+      const activeRecLayout = hasAnyStyleSwapSrc ? "" : (state.layout || payloadItems[0]?.layout || "");
       const activeRecIsComic = isComicStoryboardLayout(activeRecLayout, layouts);
+      const recipeStyleIds = hasAnyStyleSwapSrc
+        ? [...new Set(payloadItems.flatMap((x) => [x.style, x.style2]).filter(Boolean))]
+        : [effectiveStyle, effectiveStyle2].filter(Boolean);
       payloadRecipe = {
         id: state.recipeId,
-        styleIds: [effectiveStyle, effectiveStyle2].filter(Boolean),
+        styleIds: recipeStyleIds,
         layoutId: activeRecLayout,
         ...(activeRecIsComic
           ? {
@@ -5590,7 +5664,7 @@ export async function renderCreate(root, ctx, params = {}) {
         tone: effectiveTone || payloadItems[0]?.tone || "",
         mood: state.mood || payloadItems[0]?.mood || "",
         ratio: state.ratio || payloadItems[0]?.ratio || "",
-        mode: effectiveMode || payloadItems[0]?.mode || "",
+        mode: hasAnyStyleSwapSrc ? "pure-image" : (effectiveMode || payloadItems[0]?.mode || ""),
         resolution: state.resolution || "",
         quality: state.quality || "",
         ...remixRecipeMeta,
@@ -5632,7 +5706,6 @@ export async function renderCreate(root, ctx, params = {}) {
         ...(turnPreserveLayout ? { preserveLayout: true } : {}),
         ...(payloadItems.some((x) => Boolean(x?.suppressGraphicTextSuffix)) ? { suppressGraphicTextSuffix: true } : {}),
         textOnlyRemix: Boolean(turn.privateRemix && !hasAnyRemixRef),
-        exactRemix: Boolean(hasAnyExactSrc),
         groupId: state.groupId,
         parentId: turn.privateRemix ? "" : state.parentId,
         forkOf: isDirect ? "" : (state.forkOf || ""),

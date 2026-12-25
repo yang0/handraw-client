@@ -100,7 +100,6 @@ export function createStudioSidebar(state, catalog, opts = {}) {
   let activeTab = "style"; // style | layout | color | other
   let fusionSlot = "primary"; // primary | secondary
   let directMode = false;
-  let pixelLockMode = false;
   let xhsMode = Boolean(state.xhsSuite && !state.directPrompt);
   let customRatioOpen = false;
   let recPreview = { style1: "", style2: "", layout: "", layoutHint: "", color: "" };
@@ -240,11 +239,8 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       fusion: Boolean(state.fusion),
       recommended: recPreview.style1,
       recommended2: state.fusion ? recPreview.style2 : "",
-      disabled: pixelLockMode,
-      disabledMessage: "🎯 原样精仿已 1:1 锁定原图画风与笔触（如需换画风请在右侧横幅切为「借风重做」或「自由发挥」）",
     }),
     onSelect: (id) => {
-      if (pixelLockMode) return;
       if (state.fusion && fusionSlot === "secondary") {
         state.style2 = state.style2 === id ? "" : id;
       } else {
@@ -342,11 +338,8 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     getSelection: () => ({
       primary: state.layout || "",
       recommended: recPreview.layout,
-      disabled: pixelLockMode,
-      disabledMessage: "🎯 原样精仿已 1:1 锁定原图构图与版式（如需换图型请在右侧横幅切为「借风重做」或「自由发挥」）",
     }),
     onSelect: (id) => {
-      if (pixelLockMode) return;
       const next = state.layout === id ? "" : id;
       state.layout = next;
       if (isLogoLayout(next, layouts) && state.mode !== "pure-image") {
@@ -1679,13 +1672,6 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     sync();
   }
 
-  function setPixelLockMode(on) {
-    const next = Boolean(on);
-    if (pixelLockMode === next) return;
-    pixelLockMode = next;
-    sync();
-  }
-
   function validate() {
     if (!validateRatio()) return false;
     if (!directMode && state.fusion && !(state.style && state.style2)) {
@@ -1714,7 +1700,6 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     sync,
     setRecommended,
     setDirectMode,
-    setPixelLockMode,
     switchTab,
     syncActiveParamsBar,
     resetMoreCollapse: () => {},

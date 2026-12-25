@@ -2778,7 +2778,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
               class: "btn btn-accent-soft",
               style: { flex: "1 1 140px" },
               title: (cur.remixImages?.length || cur.imagePath)
-                ? "送入「灵感复刻」进行 1:1 原样精仿、借风重做、提炼画风/构图或提取角色资产"
+                ? "送入「灵感复刻」进行仅换画风、纯词复刻、借风重做、提炼画风/构图或提取角色资产"
                 : "基于当前文字灵感直接进入生图台规划小红书多图套图",
               onClick: () => {
                 const refs = cur.remixImages?.length ? cur.remixImages : (cur.imagePath ? [cur.imagePath] : []);

@@ -19,7 +19,7 @@ import (
 	"github.com/yang0/handraw-client/internal/viral"
 )
 
-func TestExactRemixDoesNotAppendStyleCoverRef_914(t *testing.T) {
+func TestStyleSwapAppendsStyleCoverRefAndLegacyExactDegrades_914(t *testing.T) {
 	srv, cancel := setupTestServer(t, "http://127.0.0.1:1")
 	defer cancel()
 	h := srv.Handler()
@@ -30,11 +30,11 @@ func TestExactRemixDoesNotAppendStyleCoverRef_914(t *testing.T) {
 	}))
 	defer fakeImgProv.Close()
 	if rr := doReq(t, h, srv.Token, http.MethodPost, "/api/providers", map[string]any{
-		"id":      "byok-exact-914",
+		"id":      "byok-swap-919",
 		"name":    "BYOK Ref",
 		"kind":    "openai",
 		"baseUrl": fakeImgProv.URL,
-		"apiKey":  "sk-exact-914",
+		"apiKey":  "sk-swap-919",
 		"models":  []map[string]any{{"id": "gpt-image-1", "name": "GPT Image", "type": "image", "canRefImage": true}},
 	}); rr.Code != 200 {
 		t.Fatalf("save provider failed: %d %s", rr.Code, rr.Body.String())
@@ -48,7 +48,7 @@ func TestExactRemixDoesNotAppendStyleCoverRef_914(t *testing.T) {
 
 	// Create a custom style with a distinct cover image.
 	rrStyle := doReq(t, h, srv.Token, http.MethodPost, "/api/mine/styles", map[string]any{
-		"name":         "测试复刻画风",
+		"name":         "测试换画风风格",
 		"traits":       "水彩笔触与清晰手绘线条",
 		"traitsEn":     "watercolor brushwork with clean hand-drawn lineart",
 		"tags":         []string{"水彩", "手绘"},
@@ -63,23 +63,22 @@ func TestExactRemixDoesNotAppendStyleCoverRef_914(t *testing.T) {
 	}
 	_ = json.Unmarshal(rrStyle.Body.Bytes(), &styleResp)
 
-	// Submit exactRemix with that custom style bound (non-directPrompt path) — style cover MUST NOT be appended.
+	// 1. style_swap with custom style bound: Ref 1 = source image (换画风原图) AND Ref 2 = target style cover (画风参考).
 	rrGen := doReq(t, h, srv.Token, http.MethodPost, "/api/generate", map[string]any{
 		"mode":         "single",
-		"modelRef":     "byok-exact-914:gpt-image-1",
-		"remixRefMode": "pixel_lock",
-		"exactRemix":   true,
+		"modelRef":     "byok-swap-919:gpt-image-1",
+		"remixRefMode": "style_swap",
 		"directPrompt": false,
 		"items": []map[string]any{{
-			"theme":       "精确复刻主体",
+			"theme":       "保留原图内容构图与文字，切换至目标画风",
 			"style":       styleResp.Style.Number,
 			"ratio":       "1:1",
-			"refMode":     "pixel_lock",
+			"refMode":     "style_swap",
 			"sourceImage": origImg,
 		}},
 	})
 	if rrGen.Code != 200 {
-		t.Fatalf("POST /api/generate failed: %d %s", rrGen.Code, rrGen.Body.String())
+		t.Fatalf("POST /api/generate style_swap failed: %d %s", rrGen.Code, rrGen.Body.String())
 	}
 	var genResp struct {
 		Images []struct {
@@ -93,8 +92,144 @@ func TestExactRemixDoesNotAppendStyleCoverRef_914(t *testing.T) {
 	if err := json.Unmarshal(genResp.Images[0].Meta, &spec); err != nil {
 		t.Fatalf("decode spec failed: %v", err)
 	}
-	if len(spec.Refs) != 1 || filepath.Clean(spec.Refs[0]) != filepath.Clean(origImg) {
-		t.Fatalf("expected ExactRemix spec.Refs to contain ONLY [%s], got %v", origImg, spec.Refs)
+	if len(spec.Refs) != 2 || filepath.Clean(spec.Refs[0]) != filepath.Clean(origImg) {
+		t.Fatalf("expected style_swap spec.Refs to contain [origImg, styleCover], got %v", spec.Refs)
+	}
+	for _, want := range []string{"换画风原图（内容与构图锁定基准）", "彻底剥离并丢弃该参考图原本的绘画媒介", "参考图 2（画风参考）"} {
+		if !strings.Contains(spec.Prompt, want) {
+			t.Fatalf("expected style_swap spec.Prompt to contain %q, got:\n%s", want, spec.Prompt)
+		}
+	}
+
+	// 2. Legacy pixel_lock / exactRemix gracefully degrades to style_ref (+ preserveLayout) without 400 and never emits removed exact_replica wording.
+	rrLegacy := doReq(t, h, srv.Token, http.MethodPost, "/api/generate", map[string]any{
+		"mode":         "single",
+		"modelRef":     "byok-swap-919:gpt-image-1",
+		"remixRefMode": "pixel_lock",
+		"exactRemix":   true,
+		"directPrompt": false,
+		"items": []map[string]any{{
+			"theme":       "旧版兼容测试主体",
+			"style":       styleResp.Style.Number,
+			"ratio":       "1:1",
+			"refMode":     "pixel_lock",
+			"sourceImage": origImg,
+		}},
+	})
+	if rrLegacy.Code != 200 {
+		t.Fatalf("legacy pixel_lock / exactRemix should gracefully degrade with 200, got %d %s", rrLegacy.Code, rrLegacy.Body.String())
+	}
+	var legacyResp struct {
+		Images []struct {
+			Meta json.RawMessage `json:"meta"`
+		} `json:"images"`
+	}
+	if err := json.Unmarshal(rrLegacy.Body.Bytes(), &legacyResp); err != nil || len(legacyResp.Images) != 1 {
+		t.Fatalf("unexpected legacy generate response: %s", rrLegacy.Body.String())
+	}
+	var legacySpec jobs.Spec
+	if err := json.Unmarshal(legacyResp.Images[0].Meta, &legacySpec); err != nil {
+		t.Fatalf("decode legacy spec failed: %v", err)
+	}
+	if !strings.Contains(legacySpec.Prompt, "借风保构图视觉参考图") || strings.Contains(legacySpec.Prompt, "1:1 像素级精确复刻基准图") {
+		t.Fatalf("expected legacy pixel_lock to degrade to style_ref preserve_layout directive, got:\n%s", legacySpec.Prompt)
+	}
+}
+
+func TestStyleSwapEmptyThemeMirrorsFallbackToProtectedSiteTheme_919(t *testing.T) {
+	origToken, origErr := secrets.Get(secrets.SiteToken)
+	t.Cleanup(func() {
+		if origErr == nil && origToken != "" {
+			_ = secrets.Set(secrets.SiteToken, origToken)
+		} else {
+			_ = secrets.Delete(secrets.SiteToken)
+		}
+	})
+
+	fakeSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/community/resources" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"items": []map[string]any{
+					{
+						"id":            "FA-001",
+						"code":          "FA-001",
+						"kind":          "style",
+						"sourceType":    "exclusive",
+						"group":         "FA 国际社论幽默 / Editorial & Humor Doodle",
+						"name":          "松散黑线冷幽默涂鸦",
+						"image":         "/uploads/EXCL-FA-001.webp",
+						"unlockCost":    2,
+						"unlocked":      true,
+						"promptHidden":  true,
+						"siteModelOnly": true,
+					},
+				},
+			})
+		case r.URL.Path == "/api/economy/public-models" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"specifications": []map[string]any{
+					{"id": "spec-swap-1", "model": "seedream-4.5", "resolution": "1k", "quality": "standard", "enabled": true, "verified": true},
+				},
+			})
+		case r.URL.Path == "/api/studio/quote" && r.Method == http.MethodPost:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"quoteId": "q_swap_excl", "totalCents": 0, "freeCount": 1, "affordable": true,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fakeSite.Close()
+
+	srv, cancel := setupTestServer(t, fakeSite.URL)
+	defer cancel()
+	h := srv.Handler()
+	_ = secrets.Set(secrets.SiteToken, "tok_test_swap_excl")
+
+	origImg := filepath.Join(t.TempDir(), "orig.png")
+	writeTestPNGFile(t, origImg, 128, 128, color.RGBA{220, 80, 60, 255})
+
+	rr := doReq(t, h, srv.Token, http.MethodPost, "/api/generate", map[string]any{
+		"mode":         "single",
+		"modelRef":     "site:seedream-4.5",
+		"remixRefMode": "style_swap",
+		"items": []map[string]any{{
+			"theme":       "",
+			"style":       "FA-001",
+			"ratio":       "1:1",
+			"refMode":     "style_swap",
+			"sourceImage": origImg,
+		}},
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("POST /api/generate protected style_swap failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var genResp struct {
+		Images []struct {
+			Meta json.RawMessage `json:"meta"`
+		} `json:"images"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &genResp); err != nil || len(genResp.Images) != 1 {
+		t.Fatalf("unexpected generate response: %s", rr.Body.String())
+	}
+	var spec jobs.Spec
+	if err := json.Unmarshal(genResp.Images[0].Meta, &spec); err != nil {
+		t.Fatalf("decode spec failed: %v", err)
+	}
+	if v, ok := spec.SiteBody["promptFromSkill"].(bool); ok && v {
+		t.Fatalf("expected promptFromSkill omitted for protected exclusive style_swap, got %+v", spec.SiteBody)
+	}
+	siteTheme, _ := spec.SiteBody["theme"].(string)
+	for _, want := range []string{"严格保留所附换画风原图的主体", "换画风原图（内容与构图锁定基准）"} {
+		if !strings.Contains(siteTheme, want) {
+			t.Fatalf("expected protected style_swap SiteBody.theme to contain %q, got:\n%s", want, siteTheme)
+		}
+	}
+	if spec.SiteBody["style1"] != "FA-001" || len(spec.Refs) != 1 || filepath.Clean(spec.Refs[0]) != filepath.Clean(origImg) {
+		t.Fatalf("unexpected protected style_swap SiteBody/Refs: style1=%v refs=%v", spec.SiteBody["style1"], spec.Refs)
 	}
 }
 
@@ -537,10 +672,15 @@ func TestHelpKBAndUIGuideRemix_914(t *testing.T) {
 		}
 	}
 
-	resSearch := reg["search_app_help_docs"].Handler(context.Background(), map[string]any{"query": "灵感复刻原样精仿和提取角色"}, &AgentRunRequest{}, nil)
-	for _, want := range []string{"灵感复刻", "原样精仿", "借风重做", "自由发挥", "AI 资产架构师"} {
+	resSearch := reg["search_app_help_docs"].Handler(context.Background(), map[string]any{"query": "灵感复刻仅换画风和提取角色"}, &AgentRunRequest{}, nil)
+	for _, want := range []string{"灵感复刻", "仅换画风", "纯词复刻", "借风重做", "自由发挥", "AI 资产架构师"} {
 		if !resSearch.OK || !strings.Contains(resSearch.Output, want) {
 			t.Fatalf("expected remix help doc to contain %q, got %+v", want, resSearch.Output)
+		}
+	}
+	for _, removed := range []string{"原样精仿", "1:1 原图直参"} {
+		if strings.Contains(resSearch.Output, removed) {
+			t.Fatalf("expected remix help doc NOT to contain removed phrase %q, got %+v", removed, resSearch.Output)
 		}
 	}
 }

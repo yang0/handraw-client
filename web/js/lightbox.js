@@ -592,7 +592,7 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
       actionsWrap.appendChild(el("button", {
         type: "button",
         class: "lb-dock-btn",
-        title: "送入「灵感复刻」进行 1:1 原样精仿、借风重做、提炼画风/构图或提取角色资产",
+        title: "送入「灵感复刻」进行仅换画风、纯词复刻、借风重做、提炼画风/构图或提取角色资产",
         onClick: () => {
           closeSelf();
           try { closeModal(); } catch {}

@@ -9183,7 +9183,7 @@ export async function renderViral(root, ctx) {
             type: "button",
             class: "btn btn-sm",
             title: coverRef
-              ? "将封面图带入「灵感复刻」做 1 页同款封面（支持原样精仿 / 借风重做）"
+              ? "将封面图带入「灵感复刻」做 1 页同款封面（支持仅换画风 / 纯词复刻 / 借风重做）"
               : "当前条目无本地封面图，带入标题前往生图工作台创作封面",
             onClick: () => {
               void api("POST", "/api/viral/track-convert", { target: coverRef ? "remix_cover" : "studio", platform: it.platform }).catch(() => {});

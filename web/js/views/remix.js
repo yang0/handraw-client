@@ -28,6 +28,14 @@ import {
   renderVisionGroundingStrip,
 } from "./remix-extract-panels.js";
 import { ensureYouTubeLocalVideo } from "../yt-ejs-solver.js";
+import {
+  openResourceDialog,
+  randomFreeStyleCode,
+  resourceDisplayCode,
+  resourceId,
+  resourceName,
+  resourceThumbUrl,
+} from "./studio-controls.js";
 
 const PRIMARY_REMIX_INTENTS = [
   { id: "note", icon: "📝", label: "复刻图文", short: "套图 / 单图 + 文案", seal: "复", btn: "✨ 读图并生成图文方案", placeholder: "" },
@@ -43,14 +51,14 @@ const ALL_REMIX_INTENTS = [...PRIMARY_REMIX_INTENTS, CUSTOM_REMIX_INTENT];
 
 const FIDELITY_MODES = [
   {
-    id: "exact",
-    icon: "🎯",
-    label: "原样精仿",
-    sub: "1:1 原图直参",
-    refMode: "pixel_lock",
-    desc: "每页直传对应原图做 1:1 像素级视觉锁定并保持原画幅；留空即高清复刻，填修改项则只改指定处。",
-    reqLabel: "仅改这些地方（可选）",
-    reqPlaceholder: "留空 = 原样高清复刻；可填如「把图上文字换成『慢慢来，比较快』」「衣服改成浅蓝色」…",
+    id: "style_swap",
+    icon: "🎨",
+    label: "仅换画风",
+    sub: "内容构图不变 · 只改画风",
+    refMode: "style_swap",
+    desc: "保留原图的人物、物体、构图布局与图上文字，只把整张图重新画成你指定的目标画风。",
+    reqLabel: "可选微调（留空 = 只换画风）",
+    reqPlaceholder: "可选：如「把图上文字改成『慢慢来』」「衣服换成浅蓝色」，留空则只换画风…",
   },
   {
     id: "prompt_recreate",
@@ -194,8 +202,15 @@ function createRemixPageCountControl({ label = "生成页数", value = 1, onChan
   };
 }
 
+function normalizeFidelityMode(raw, legacyExact = false) {
+  const fm = String(raw || "").trim();
+  if (fm === "style_swap" || fm === "prompt_recreate" || fm === "style_ref" || fm === "inspire") return fm;
+  if (fm === "exact" || fm === "pixel_lock" || legacyExact) return "style_swap";
+  return "style_ref";
+}
+
 function fidelityToRefMode(fidelityMode) {
-  if (fidelityMode === "exact") return "pixel_lock";
+  if (fidelityMode === "style_swap") return "style_swap";
   if (fidelityMode === "prompt_recreate" || fidelityMode === "inspire") return "text_only";
   return "style_ref";
 }
@@ -205,10 +220,42 @@ function getFidelityMeta(fidelityMode) {
 }
 
 function getRefModeBadge(refMode, fidelityMode = "", preserveLayout = false) {
-  if (refMode === "pixel_lock" || fidelityMode === "exact") return { cls: "is-exact", text: "🎯 原样精仿" };
+  if (refMode === "style_swap" || fidelityMode === "style_swap") return { cls: "is-style_swap", text: "🎨 仅换画风" };
   if (fidelityMode === "prompt_recreate") return { cls: "is-recreate", text: "🧬 纯词复刻 · 无图参" };
   if (refMode === "text_only") return { cls: "is-text", text: "✨ 自由发挥" };
   return { cls: "is-style", text: preserveLayout ? "🎨 借风重做 · 锁构图" : "🎨 借风重做" };
+}
+
+function findStyleById(stylesList, id) {
+  const key = String(id || "").trim().toUpperCase();
+  if (!key || !Array.isArray(stylesList)) return null;
+  return stylesList.find((st) => {
+    const rid = String(resourceId(st) || "").trim().toUpperCase();
+    const cc = String(st?.communityCode || "").trim().toUpperCase();
+    return rid === key || (cc && cc === key);
+  }) || null;
+}
+
+function normalizeSwapCompareStyles(primaryId, rawList) {
+  const primaryKey = String(primaryId || "").trim().toUpperCase();
+  const out = [];
+  const seen = new Set(primaryKey ? [primaryKey] : []);
+  for (const raw of Array.isArray(rawList) ? rawList : []) {
+    const id = String(raw || "").trim();
+    const key = id.toUpperCase();
+    if (!id || seen.has(key)) continue;
+    seen.add(key);
+    out.push(id);
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+function getActiveSwapStyleIds(d, selCount = 1) {
+  const primary = String(d?.targetStyle || "").trim();
+  if (!primary) return [];
+  if (selCount > 1) return [primary];
+  return [primary, ...normalizeSwapCompareStyles(primary, d?.compareStyles)];
 }
 
 const REMIX_AUTO_SAVE_VIRAL_KEY = "handraw_remix_auto_save_viral";
@@ -303,7 +350,13 @@ function newDraft(rawNote) {
   const note = rawNote && typeof rawNote === "object" ? rawNote : {};
   const images = [...new Set((note.refs || []).filter(Boolean))];
   const rawVideo = String(note.videoPath || note.videoUrl || "").trim();
-  const initFidelity = note.fidelityMode || (note.exact ? "exact" : "style_ref");
+  const initFidelity = normalizeFidelityMode(note.fidelityMode, Boolean(note.exact));
+  const rawTargetStyles = Array.isArray(note.targetStyles) ? note.targetStyles.filter(Boolean) : [];
+  const initTargetStyle = String(note.targetStyle || rawTargetStyles[0] || "").trim();
+  const initCompareStyles = normalizeSwapCompareStyles(
+    initTargetStyle,
+    Array.isArray(note.compareStyles) ? note.compareStyles : rawTargetStyles.slice(1)
+  );
   const initCount = clampRemixPageCount(note.count || images.length || 1, 1);
   return {
     ...note,
@@ -311,8 +364,10 @@ function newDraft(rawNote) {
     images,
     selected: new Set(images.slice(0, 20)),
     fidelityMode: initFidelity,
+    targetStyle: initTargetStyle,
+    compareStyles: initCompareStyles,
     preserveLayout: Boolean(note.preserveLayout),
-    exactScope: "all", // "all" (1:1 per selected image) | "first" (only 1st image -> 1 page)
+    swapScope: note.swapScope === "first" ? "first" : "all", // "all" (1 per selected image) | "first" (only 1st image -> 1 page)
     multiImageMode: note.multiImageMode || "shared_ref",
     intent: note.intent || "note",
     dimensions: Array.isArray(note.dimensions) && note.dimensions.length ? [...note.dimensions] : ["style", "layout"],
@@ -363,8 +418,10 @@ function computeDraftInputSig(d) {
     sel,
     intent: d.intent || "note",
     fidelityMode: d.fidelityMode || "style_ref",
+    targetStyle: String(d.targetStyle || "").trim(),
+    compareStyles: normalizeSwapCompareStyles(d.targetStyle, d.compareStyles),
     preserveLayout: Boolean(d.preserveLayout),
-    exactScope: d.exactScope || "all",
+    swapScope: d.swapScope || "all",
     multiImageMode: d.multiImageMode || "shared_ref",
     count: Number(d.count || 1),
     characters: d.characters || "auto",
@@ -402,12 +459,54 @@ function loadDraftFromSession() {
     const base = newDraft({});
     const images = Array.isArray(parsed.images) ? parsed.images.filter(Boolean) : [];
     const selList = Array.isArray(parsed.selected) ? parsed.selected.filter((p) => images.includes(p)) : images.slice(0, 20);
+    const migratedFidelity = normalizeFidelityMode(parsed.fidelityMode, Boolean(parsed.exact));
+    const migratedSwapScope = parsed.swapScope === "first" || (!parsed.swapScope && parsed.exactScope === "first") ? "first" : "all";
+    const migratedTargetStyle = String(parsed.targetStyle || "").trim();
+    const migratedCompareStyles = normalizeSwapCompareStyles(migratedTargetStyle, parsed.compareStyles);
+    const migrateStoredPlan = (p) => {
+      if (!p || typeof p !== "object") return p;
+      const nextP = { ...p };
+      if (nextP.fidelityMode === "exact" || nextP.fidelityMode === "pixel_lock" || nextP.exact) {
+        nextP.fidelityMode = nextP.targetStyle ? "style_swap" : "style_ref";
+      }
+      delete nextP.exact;
+      if (Array.isArray(nextP.pages)) {
+        nextP.pages = nextP.pages.map((pg) => {
+          if (!pg || typeof pg !== "object") return pg;
+          if (pg.refMode === "pixel_lock") {
+            return { ...pg, refMode: nextP.fidelityMode === "style_swap" ? "style_swap" : "style_ref" };
+          }
+          return pg;
+        });
+      }
+      return nextP;
+    };
+    const migratedPlansByIntent = {};
+    if (parsed.plansByIntent && typeof parsed.plansByIntent === "object") {
+      for (const [k, entry] of Object.entries(parsed.plansByIntent)) {
+        if (!entry || typeof entry !== "object") continue;
+        migratedPlansByIntent[k] = {
+          ...entry,
+          plan: migrateStoredPlan(entry.plan),
+          prevPlan: migrateStoredPlan(entry.prevPlan),
+        };
+      }
+    }
+    const cleanParsed = { ...parsed };
+    delete cleanParsed.exactScope;
+    delete cleanParsed.exact;
     return {
       ...base,
-      ...parsed,
+      ...cleanParsed,
+      fidelityMode: migratedFidelity,
+      swapScope: migratedSwapScope,
+      targetStyle: migratedTargetStyle,
+      compareStyles: migratedCompareStyles,
+      plan: migrateStoredPlan(parsed.plan),
+      prevPlan: migrateStoredPlan(parsed.prevPlan),
       images,
       selected: new Set(selList),
-      plansByIntent: (parsed.plansByIntent && typeof parsed.plansByIntent === "object") ? parsed.plansByIntent : {},
+      plansByIntent: migratedPlansByIntent,
     };
   } catch {
     return null;
@@ -417,19 +516,31 @@ function loadDraftFromSession() {
 function hydrateDraftFromTurn(turn) {
   const srcImgs = Array.isArray(turn?.sourceImages) ? turn.sourceImages.filter(Boolean) : [];
   const items = Array.isArray(turn?.items) ? turn.items : [];
-  const refMode = String(turn?.remixRefMode || (turn?.exactRemix ? "pixel_lock" : "style_ref"));
+  const rawTurnRef = String(turn?.remixRefMode || "").trim();
   const rawTurnFidelity = String(turn?.fidelityMode || "").trim();
-  const fidelityMode = ["exact", "prompt_recreate", "style_ref", "inspire"].includes(rawTurnFidelity)
-    ? rawTurnFidelity
-    : (refMode === "pixel_lock"
-        ? "exact"
-        : (refMode === "text_only"
-            ? (items.some((it) => it?.compiledPrompt) ? "prompt_recreate" : "inspire")
-            : "style_ref"));
+  const inferredTargetStyles = [
+    ...(Array.isArray(turn?.targetStyles) ? turn.targetStyles : []),
+    turn?.targetStyle || "",
+    ...items.map((it) => it?.style || ""),
+  ].map((s) => String(s || "").trim()).filter(Boolean);
+  const uniqTargetStyles = [...new Set(inferredTargetStyles)];
+  let fidelityMode = "style_ref";
+  if (["style_swap", "prompt_recreate", "style_ref", "inspire"].includes(rawTurnFidelity)) {
+    fidelityMode = rawTurnFidelity;
+  } else if (rawTurnRef === "style_swap") {
+    fidelityMode = "style_swap";
+  } else if (rawTurnRef === "text_only") {
+    fidelityMode = items.some((it) => it?.compiledPrompt) ? "prompt_recreate" : "inspire";
+  } else if (rawTurnFidelity === "exact" || rawTurnRef === "pixel_lock" || turn?.exactRemix) {
+    fidelityMode = uniqTargetStyles.length ? "style_swap" : "style_ref";
+  }
+  const refMode = fidelityToRefMode(fidelityMode);
   const preserveLayout = Boolean(turn?.preserveLayout && fidelityMode === "style_ref");
   const d = newDraft({
     refs: srcImgs,
     fidelityMode,
+    targetStyle: fidelityMode === "style_swap" ? (uniqTargetStyles[0] || "") : "",
+    targetStyles: fidelityMode === "style_swap" ? uniqTargetStyles.slice(0, 4) : [],
     preserveLayout,
     count: Math.max(1, items.length || srcImgs.length || 1),
     title: turn?.xhsCopy?.activeTitle || turn?.userMessage || "",
@@ -447,9 +558,10 @@ function hydrateDraftFromTurn(turn) {
     d.plan = {
       intent: "note",
       fidelityMode,
+      targetStyle: d.targetStyle || "",
+      targetStyleName: String(turn?.targetStyleName || "").trim(),
       preserveLayout: Boolean(turn?.preserveLayout || fidelityMode === "prompt_recreate"),
-      exact: refMode === "pixel_lock",
-      style: cleanStyle || "保持参考原图的视觉风格与色彩质感",
+      style: fidelityMode === "style_swap" ? "" : (cleanStyle || "保持参考原图的视觉风格与色彩质感"),
       styleName: d.styleName || "",
       characters: Array.isArray(turn?.characters) ? [...turn.characters] : [],
       observations: Array.isArray(turn.observations) ? clonePlan(turn.observations) : [],
@@ -458,11 +570,12 @@ function hydrateDraftFromTurn(turn) {
         title: it.title || `第 ${idx + 1} 页`,
         subject: it.subjectEdited ? (it.subject || "") : (it.rawSubject || it.subject || ""),
         copy: it.rawCopy !== undefined ? (it.rawCopy || "") : (it.displayCopy || ""),
+        style: String(it.style || "").trim(),
         cast: Array.isArray(it.cast) ? [...it.cast] : [],
         sourceImage: it.sourceImage || srcImgs[Math.min(idx, Math.max(0, srcImgs.length - 1))] || "",
         sourceImages: Array.isArray(it.sourceImages) && it.sourceImages.length ? [...it.sourceImages] : (it.sourceImage ? [it.sourceImage] : []),
         sourceImageIndices: Array.isArray(it.sourceImageIndices) ? [...it.sourceImageIndices] : [],
-        refMode: it.refMode || refMode,
+        refMode: (it.refMode && it.refMode !== "pixel_lock") ? it.refMode : refMode,
         ratio: it.ratio || "3:4",
         topology: it.topology ? clonePlan(it.topology) : null,
         panels: Array.isArray(it.panels) ? clonePlan(it.panels) : [],
@@ -598,8 +711,12 @@ export async function renderRemix(root, ctx, params = {}) {
     if (mainEl) mainEl.scrollTop = mainTop;
   };
 
-  const models = await api("GET", "/api/models").catch(() => ({}));
+  const [models, stylesRes] = await Promise.all([
+    api("GET", "/api/models").catch(() => ({})),
+    api("GET", "/api/resources/styles").catch(() => ({ items: [] })),
+  ]);
   if (!root.isConnected || unmounted) return;
+  const stylesList = Array.isArray(stylesRes?.items) ? stylesRes.items : [];
 
   const leftFields = el("fieldset", { class: "rm-left-fields" });
   const leftStickyFoot = el("div", { class: "rm-left-sticky-foot" });
@@ -654,10 +771,39 @@ export async function renderRemix(root, ctx, params = {}) {
     staleBanner.hidden = !show;
   }
 
+  let styleSwapBtn = null;
+  let bottomNote = null;
+
   function syncAnalyzeButton() {
     const selCount = d.images.filter((p) => d.selected.has(p)).length;
     const cur = d.intent || "note";
+    const isStyleSwap = cur === "note" && d.fidelityMode === "style_swap";
     const meta = ALL_REMIX_INTENTS.find((x) => x.id === cur) || PRIMARY_REMIX_INTENTS[0];
+    if (isStyleSwap) {
+      const swapStyles = getActiveSwapStyleIds(d, selCount);
+      if (styleSwapBtn) {
+        styleSwapBtn.hidden = false;
+        styleSwapBtn.disabled = leftFields.disabled || selCount === 0;
+        if (selCount === 0) {
+          styleSwapBtn.textContent = d.images.length > 0 ? "请勾选至少 1 张原图" : "＋ 请先添加或粘贴原图";
+        } else if (selCount === 1 && swapStyles.length > 1) {
+          styleSwapBtn.textContent = `🎨 立即换画风出图（${swapStyles.length} 个画风对比）→`;
+        } else if (selCount > 1 && d.swapScope !== "first") {
+          styleSwapBtn.textContent = `🎨 立即换画风出图（${selCount} 页）→`;
+        } else {
+          styleSwapBtn.textContent = "🎨 立即换画风出图 →";
+        }
+      }
+      analyze.disabled = leftFields.disabled || selCount === 0;
+      analyze.className = "btn btn-sm rm-secondary-analyze-btn";
+      analyze.textContent = d.plan
+        ? (d.planStale ? "↻ 按新设置重新读图" : "↻ 重新读图拆解")
+        : "✨ 需要配文案/改字？先读图拆解";
+      if (bottomNote) bottomNote.textContent = "主按钮免读图直达生图台 · 仅换画风不耗识图额度";
+      return;
+    }
+    if (styleSwapBtn) styleSwapBtn.hidden = true;
+    if (bottomNote) bottomNote.textContent = "此步骤仅读图核验，不扣生图额度";
     if (selCount === 0) {
       analyze.disabled = true;
       analyze.className = "btn rm-primary-analyze-btn";
@@ -719,14 +865,15 @@ export async function renderRemix(root, ctx, params = {}) {
   }
 
   function resolvePageBindings(p, idx, selPaths, fallbackRefMode) {
-    const refMode = p.refMode || fallbackRefMode || "style_ref";
+    const rawRef = p.refMode === "pixel_lock" ? "style_ref" : p.refMode;
+    const refMode = rawRef || fallbackRefMode || "style_ref";
     if (refMode === "text_only") {
       return { refMode, sourceImages: [], sourceImageIndices: [] };
     }
     let srcs = Array.isArray(p.sourceImages) ? p.sourceImages.filter(Boolean) : [];
     if (!srcs.length && p.sourceImage) srcs = [p.sourceImage];
     if (!srcs.length && selPaths.length) {
-      if (refMode === "pixel_lock") {
+      if (refMode === "style_swap") {
         srcs = [selPaths[Math.min(idx, selPaths.length - 1)]];
       } else if (selPaths.length === (d.plan?.pages?.length || 1)) {
         srcs = [selPaths[idx]];
@@ -823,21 +970,23 @@ export async function renderRemix(root, ctx, params = {}) {
         const fMeta = getFidelityMeta(d.fidelityMode);
         const emptyTips = {
           note: [
-            d.fidelityMode === "exact"
-              ? "🎯 原样精仿：1:1 锁定原图构图与细节"
+            d.fidelityMode === "style_swap"
+              ? "🎨 仅换画风：内容构图不变，只换目标画风"
               : d.fidelityMode === "prompt_recreate"
                 ? "🧬 纯词复刻：0 参考图，结构化反推还原宫格与细节"
                 : d.fidelityMode === "inspire"
                   ? "✨ 自由发挥：借原图氛围与节奏重新创作"
                   : "🎨 借风重做：先核验 AI 看到了什么，再确认方案",
-            d.fidelityMode === "exact"
-              ? "点击左下角「读图并生成图文方案」可先核验识图并逐字提取图中文字；若无需改字也可直接点「⚡ 跳过拆解直接 1:1 复刻」。"
+            d.fidelityMode === "style_swap"
+              ? "在左侧选好原图与目标画风后，点击「🎨 立即换画风出图 →」即可免等待直达生图工作台（单张原图最多可添加 4 个画风一次对比出图）。"
               : d.fidelityMode === "prompt_recreate"
                 ? "AI 会先识别原图是单幅还是两宫格/四宫格/漫画分格，逐格拆解主体、景别、光色与格内文字并编译为结构化反推提示词；新主题留空=纯词复现原图，填新主题=锁死宫格构图换内容。"
                 : d.fidelityMode === "inspire"
                   ? "填好左侧你想画的新主题后点击读图。AI 会先向你核验它从原图中看到的视觉信息，再生成纯文字重绘方案。"
                   : "在左侧选图并点击读图（新主题留空将严格沿用原图题材与主角做同款变体）。读图后可先核验 AI 看到的画面，再调整画风、角色与分镜。",
-            `当前复刻方式：${fMeta.icon} ${fMeta.label}（${fMeta.sub}）· 读图完成后右侧顶部将第一时间展示「🔍 识图核验」与版式拓扑检测。`,
+            d.fidelityMode === "style_swap"
+              ? "如需同时修改图上文字或生成配套图文文案，点击「✨ 需要配文案/改字？先读图拆解」，AI 会先读图提取文字再生成可编辑方案。"
+              : `当前复刻方式：${fMeta.icon} ${fMeta.label}（${fMeta.sub}）· 读图完成后右侧顶部将第一时间展示「🔍 识图核验」与版式拓扑检测。`,
           ],
           style: [
             "🎨 提取画风：提炼可跨题材复用的画风配方",
@@ -876,9 +1025,9 @@ export async function renderRemix(root, ctx, params = {}) {
       const isModularPlan = Boolean(plan.intent && plan.intent !== "note");
       const cast = (plan.characters ||= []);
       plan.tagLine ??= (plan.tags || []).join(" ");
-      const planFidelity = plan.fidelityMode || (plan.exact ? "exact" : d.fidelityMode || "style_ref");
+      const planFidelity = normalizeFidelityMode(plan.fidelityMode || d.fidelityMode || "style_ref", false);
       const planRefMode = fidelityToRefMode(planFidelity);
-      const isExactPlan = planRefMode === "pixel_lock";
+      const isStyleSwapPlan = planFidelity === "style_swap";
 
       const undoBtn = d.prevPlan
         ? el("button", {
@@ -952,6 +1101,7 @@ export async function renderRemix(root, ctx, params = {}) {
           sourceImage: p.sourceImage || "",
           sourceImages: Array.isArray(p.sourceImages) ? [...p.sourceImages] : [],
           sourceImageIndices: Array.isArray(p.sourceImageIndices) ? [...p.sourceImageIndices] : [],
+          style: p.style || "",
           refMode: p.refMode || "",
           ratio: p.ratio || "",
           topology: p.topology ? clonePlan(p.topology) : null,
@@ -963,14 +1113,18 @@ export async function renderRemix(root, ctx, params = {}) {
         const effPlanPreserveLayout = planFidelity === "prompt_recreate"
           ? true
           : Boolean(d.plan.preserveLayout ?? d.preserveLayout);
+        const effTargetStyle = String(d.targetStyle || d.plan.targetStyle || "").trim();
+        const effTargetStyleObj = findStyleById(stylesList, effTargetStyle);
+        const effTargetStyleName = effTargetStyleObj ? resourceName(effTargetStyleObj) : String(d.plan.targetStyleName || "").trim();
         const snapshot = isModularPlan
           ? clonePlan(d.plan)
           : {
               summary: d.plan.summary || "",
               style: d.plan.style || "",
               styleName: prevStyleName,
+              targetStyle: effTargetStyle,
+              targetStyleName: effTargetStyleName,
               characters: [...(d.plan.characters || [])],
-              exact: isExactPlan,
               fidelityMode: planFidelity,
               preserveLayout: effPlanPreserveLayout,
               multiImageMode: d.plan.multiImageMode || d.multiImageMode || "shared_ref",
@@ -980,6 +1134,7 @@ export async function renderRemix(root, ctx, params = {}) {
                 title: p.title || "",
                 subject: p.subject || "",
                 copy: p.copy || "",
+                style: p.style || "",
                 cast: [...(p.cast || [])],
                 sourceImage: p.sourceImage || "",
                 sourceImages: Array.isArray(p.sourceImages) ? [...p.sourceImages] : [],
@@ -1016,7 +1171,6 @@ export async function renderRemix(root, ctx, params = {}) {
             plan: snapshot,
             instruction,
             characters: d.characters || "auto",
-            exact: isExactPlan,
             fidelityMode: planFidelity,
             preserveLayout: effPlanPreserveLayout,
             modelRef: (!d.refineModelRef || d.refineModelRef === "site:auto") ? "site:text" : d.refineModelRef,
@@ -1033,6 +1187,8 @@ export async function renderRemix(root, ctx, params = {}) {
           }
           if (!next.visionMeta && prevMeta) next.visionMeta = prevMeta;
           if (!next.fidelityMode) next.fidelityMode = planFidelity;
+          if (!next.targetStyle && effTargetStyle) next.targetStyle = effTargetStyle;
+          if (!next.targetStyleName && effTargetStyleName) next.targetStyleName = effTargetStyleName;
           if (next.preserveLayout === undefined) next.preserveLayout = effPlanPreserveLayout;
           if (!next.styleName && prevStyleName) next.styleName = prevStyleName;
           if (!isModularPlan && Array.isArray(next.pages)) {
@@ -1042,6 +1198,7 @@ export async function renderRemix(root, ctx, params = {}) {
               if (!pg.sourceImage && pm.sourceImage) pg.sourceImage = pm.sourceImage;
               if ((!Array.isArray(pg.sourceImages) || !pg.sourceImages.length) && pm.sourceImages.length) pg.sourceImages = pm.sourceImages;
               if ((!Array.isArray(pg.sourceImageIndices) || !pg.sourceImageIndices.length) && pm.sourceImageIndices.length) pg.sourceImageIndices = pm.sourceImageIndices;
+              if (!pg.style && pm.style) pg.style = pm.style;
               if (!pg.refMode && pm.refMode) pg.refMode = pm.refMode;
               if (!pg.ratio && pm.ratio) pg.ratio = pm.ratio;
               if (!pg.topology && pm.topology) pg.topology = pm.topology;
@@ -1205,7 +1362,29 @@ export async function renderRemix(root, ctx, params = {}) {
 
       const contentWrap = el("div", { class: "rm-result-body" });
       const headBadge = getRefModeBadge(planRefMode, planFidelity, planPreserveLayout);
-      contentWrap.append(
+      const planTargetStyleId = String(d.targetStyle || plan.targetStyle || "").trim();
+      const planTargetStyleObj = findStyleById(stylesList, planTargetStyleId);
+      const planTargetStyleBar = isStyleSwapPlan
+        ? el("div", { class: "rm-style-swap-plan-bar" },
+            el("div", { class: "rm-style-swap-plan-info" },
+              planTargetStyleObj?.image
+                ? el("img", { class: "rm-style-swap-thumb", src: resourceThumbUrl(planTargetStyleObj), alt: resourceName(planTargetStyleObj) })
+                : el("span", { class: "rm-style-swap-thumb is-empty", "aria-hidden": "true" }, "🎨"),
+              el("div", { class: "rm-style-swap-info" },
+                el("span", { class: "rm-style-swap-kicker" }, "目标画风（仅换画风模式 · 进生图台后仍可随时切换）"),
+                el("strong", { class: "rm-style-swap-name" },
+                  planTargetStyleObj ? `${resourceName(planTargetStyleObj)} · ${resourceDisplayCode(planTargetStyleObj)}` : (planTargetStyleId || "尚未选择目标画风")
+                )
+              )
+            ),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => openTargetStylePicker(),
+            }, planTargetStyleId ? "更换画风" : "选择画风")
+          )
+        : null;
+      const headNodes = [
         staleBanner,
         el("div", { class: "rm-head-bar" },
           el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
@@ -1217,12 +1396,19 @@ export async function renderRemix(root, ctx, params = {}) {
         groundingHost,
         ...(plan.warnings || []).map((text) => el("p", { class: "rm-summary rm-warning-note", role: "alert" }, text)),
         ...(plan.summary ? [el("p", { class: "rm-summary" }, plan.summary)] : []),
-        edit(plan, "style", "全套视觉设定", 3, () => {
-          syncAllPageCompiledPrompts();
-          persistDraftToSession(d);
-        }),
-        styleSaveBar
-      );
+      ];
+      if (isStyleSwapPlan) {
+        if (planTargetStyleBar) headNodes.push(planTargetStyleBar);
+      } else {
+        headNodes.push(
+          edit(plan, "style", "全套视觉设定", 3, () => {
+            syncAllPageCompiledPrompts();
+            persistDraftToSession(d);
+          }),
+          styleSaveBar
+        );
+      }
+      contentWrap.append(...headNodes);
 
       function renderCast() {
         if (!cast.length) {
@@ -1475,8 +1661,8 @@ export async function renderRemix(root, ctx, params = {}) {
               refChipsHost.appendChild(el("button", {
                 type: "button",
                 class: "rm-slide-src-chip " + modeBadge.cls,
-                title: p.refMode === "pixel_lock"
-                  ? `点击预览原图 ${labelNum}（1:1 像素级直参基准）`
+                title: p.refMode === "style_swap"
+                  ? `点击预览原图 ${labelNum}（作为本页换画风的内容与构图基准）`
                   : `点击预览原图 ${labelNum}（作为本页画风/角色视觉参考）`,
                 onClick: () => {
                   const lbIdx = refLightboxItems.findIndex((x) => x.path === sp);
@@ -1496,7 +1682,7 @@ export async function renderRemix(root, ctx, params = {}) {
           if (p.refMode !== "text_only" && selPaths.length > 1) {
             refPickerHost.append(
               el("span", { class: "muted", style: { fontSize: "11.5px" } },
-                p.refMode === "pixel_lock" ? "点选本页 1:1 锁定原图：" : "勾选挂载到本页的参考原图（可多选）："
+                p.refMode === "style_swap" ? "点选本页换画风原图：" : "勾选挂载到本页的参考原图（可多选）："
               ),
               el("div", { class: "rm-slide-ref-opts" },
                 ...selPaths.map((sp, sIdx) => {
@@ -1506,7 +1692,7 @@ export async function renderRemix(root, ctx, params = {}) {
                     class: "rm-slide-ref-opt" + (on ? " is-on" : ""),
                     "aria-pressed": String(on),
                     onClick: () => {
-                      if (p.refMode === "pixel_lock") {
+                      if (p.refMode === "style_swap") {
                         p.sourceImages = [sp];
                       } else if (on) {
                         if (p.sourceImages.length > 1) {
@@ -1728,7 +1914,7 @@ export async function renderRemix(root, ctx, params = {}) {
           : (planRefMode === "text_only"
               ? "仅按文字重绘"
               : (boundCount > 0
-                  ? `挂 ${boundCount} 张原图${planRefMode === "pixel_lock" ? " 1:1 锁定" : (planPreserveLayout ? "参考+锁构图" : "参考")}`
+                  ? `挂 ${boundCount} 张原图${planRefMode === "style_swap" ? "换画风基准" : (planPreserveLayout ? "参考+锁构图" : "参考")}`
                   : "无参考图"));
         stickySummary.textContent = `${plan.pages.length} 页 · ${ratioStr} · ${fMeta.label} · ${refDesc}`;
       };
@@ -1761,8 +1947,8 @@ export async function renderRemix(root, ctx, params = {}) {
         },
       }, refineToggleLabel, refineDot);
 
-      const defaultConfirmLabel = isExactPlan
-        ? "确认方案，1:1 原样精仿出图 →"
+      const defaultConfirmLabel = isStyleSwapPlan
+        ? "确认方案，仅换画风出图 →"
         : (planFidelity === "prompt_recreate" ? "确认方案，纯词无图参复刻出图 →" : "确认方案，进入生图工作台 →");
       const confirmBtn = button(
         defaultConfirmLabel,
@@ -1773,7 +1959,17 @@ export async function renderRemix(root, ctx, params = {}) {
             const hasPanels = Array.isArray(p.panels) && p.panels.some((pn) => String(pn?.subject || "").trim());
             return !hasSubj && !hasPanels;
           });
-          if (!plan.style.trim() || hasEmptyVisual || !plan.title.trim() || !plan.content.trim()) {
+          if (isStyleSwapPlan) {
+            const effTarget = String(d.targetStyle || plan.targetStyle || "").trim();
+            if (!effTarget) {
+              toast("请先选择目标画风");
+              openTargetStylePicker();
+              return;
+            }
+            if (hasEmptyVisual) {
+              return toast("请补全每页画面描述");
+            }
+          } else if (!plan.style.trim() || hasEmptyVisual || !plan.title.trim() || !plan.content.trim()) {
             return toast("请补全画面、视觉设定和笔记文案");
           }
           if (d.characters === "fixed" && !cast.length) return toast("请添加固定角色，或切换为不固定");
@@ -1784,13 +1980,19 @@ export async function renderRemix(root, ctx, params = {}) {
           confirmBtn.textContent = "正在准备生图工作台…";
           try {
             let savedStyleMeta = null;
-            if (d.saveAsStyle) {
+            if (!isStyleSwapPlan && d.saveAsStyle) {
               savedStyleMeta = await saveRemixStyleToMine(plan, leadImg);
             }
             if (getAutoSaveViralPref() && !unmounted) {
               await saveCurrentToViral({ silent: true });
             }
-            const pages = await Promise.all(plan.pages.map(async (p, idx) => {
+            const effTargetStyle = isStyleSwapPlan ? String(d.targetStyle || plan.targetStyle || "").trim() : "";
+            const effTargetStyleObj = effTargetStyle ? findStyleById(stylesList, effTargetStyle) : null;
+            const effTargetStyleName = effTargetStyleObj ? resourceName(effTargetStyleObj) : String(plan.targetStyleName || "").trim();
+            const activeSwapIds = isStyleSwapPlan
+              ? (selPaths.length <= 1 ? getActiveSwapStyleIds(d, 1) : (effTargetStyle ? [effTargetStyle] : []))
+              : [];
+            const builtPages = await Promise.all(plan.pages.map(async (p, idx) => {
               const bound = resolvePageBindings(p, idx, selPaths, planRefMode);
               const leadSrc = bound.sourceImages[0] || "";
               const ratio = p.ratio || p.topology?.aspectRatio || (leadSrc ? await probeLocalImageRatio(leadSrc, d.defaultRatio || "3:4") : (d.defaultRatio || "3:4"));
@@ -1798,6 +2000,8 @@ export async function renderRemix(root, ctx, params = {}) {
                 title: p.title,
                 subject: p.subject,
                 copy: p.copy,
+                style: isStyleSwapPlan ? (p.style || effTargetStyle) : "",
+                styleName: isStyleSwapPlan ? effTargetStyleName : "",
                 cast: [...(p.cast || [])],
                 sourceImage: leadSrc,
                 sourceImages: bound.sourceImages,
@@ -1812,17 +2016,43 @@ export async function renderRemix(root, ctx, params = {}) {
                 compiledPromptEn: p.compiledPromptEn || "",
               };
             }));
+            const fanOutMultiStyle = Boolean(
+              isStyleSwapPlan && selPaths.length === 1 && builtPages.length === 1 && activeSwapIds.length > 1
+            );
+            const pages = fanOutMultiStyle
+              ? activeSwapIds.map((stId) => {
+                  const stObj = findStyleById(stylesList, stId);
+                  const stName = stObj ? resourceName(stObj) : stId;
+                  const base = builtPages[0];
+                  return {
+                    ...base,
+                    title: stName,
+                    style: stId,
+                    styleName: stName,
+                    cast: [...(base.cast || [])],
+                    sourceImages: [...(base.sourceImages || [])],
+                    sourceImageIndices: [...(base.sourceImageIndices || [])],
+                    topology: base.topology ? clonePlan(base.topology) : null,
+                    panels: Array.isArray(base.panels) ? clonePlan(base.panels) : [],
+                  };
+                })
+              : builtPages;
+            const preparedTargetStyles = isStyleSwapPlan
+              ? (fanOutMultiStyle ? activeSwapIds : (effTargetStyle ? [effTargetStyle] : []))
+              : [];
             persistDraftToSession(d);
             ctx.go("create", {
               preparedRemix: {
                 fidelityMode: planFidelity,
                 refMode: planRefMode,
-                exact: isExactPlan,
+                targetStyle: effTargetStyle,
+                targetStyleName: effTargetStyleName,
+                targetStyles: preparedTargetStyles,
                 preserveLayout: planPreserveLayout,
                 sourceImages: [...selPaths],
                 pages,
-                style: plan.style,
-                styleName: String(d.styleName || plan.styleName || "").trim(),
+                style: isStyleSwapPlan ? "" : plan.style,
+                styleName: isStyleSwapPlan ? effTargetStyleName : String(d.styleName || plan.styleName || "").trim(),
                 title: plan.title,
                 content: plan.content,
                 tags: plan.tagLine.split(/[\s,，#＃]+/).filter(Boolean),
@@ -2019,18 +2249,20 @@ export async function renderRemix(root, ctx, params = {}) {
     const reqSig = computeDraftInputSig(d);
     const intent = d.intent || "note";
     const intentMeta = ALL_REMIX_INTENTS.find((x) => x.id === intent) || PRIMARY_REMIX_INTENTS[0];
-    const isExact = intent === "note" && d.fidelityMode === "exact";
-    const effPaths = isExact && d.exactScope === "first" && paths.length > 1 ? [paths[0]] : paths;
-    const effCount = isExact ? effPaths.length : d.count;
+    const isStyleSwap = intent === "note" && d.fidelityMode === "style_swap";
+    const effPaths = isStyleSwap && d.swapScope === "first" && paths.length > 1 ? [paths[0]] : paths;
+    const effCount = isStyleSwap ? effPaths.length : d.count;
     const fidelityMode = intent === "note" ? (d.fidelityMode || "style_ref") : "style_ref";
-    const effStrength = fidelityMode === "exact"
-      ? 100
+    const effStrength = fidelityMode === "style_swap"
+      ? 95
       : (fidelityMode === "prompt_recreate" ? 92 : (fidelityMode === "style_ref" ? 75 : 35));
     const effPreserveLayout = intent === "note"
-      ? (fidelityMode === "exact" || fidelityMode === "prompt_recreate"
+      ? (fidelityMode === "style_swap" || fidelityMode === "prompt_recreate"
           ? true
           : (fidelityMode === "style_ref" ? Boolean(d.preserveLayout) : false))
       : false;
+    const targetStyleObj = isStyleSwap && d.targetStyle ? findStyleById(stylesList, d.targetStyle) : null;
+    const targetStyleName = targetStyleObj ? resourceName(targetStyleObj) : "";
     const keepOriginalTopic = intent === "note" && !String(d.request || "").trim() && fidelityMode !== "inspire";
     const multiImageMode = (effPaths.length > 1 && effCount < effPaths.length)
       ? (d.multiImageMode || "shared_ref")
@@ -2078,6 +2310,8 @@ export async function renderRemix(root, ctx, params = {}) {
         intent,
         fidelityMode: intent === "note" ? fidelityMode : undefined,
         refMode: intent === "note" ? fidelityToRefMode(fidelityMode) : undefined,
+        targetStyle: isStyleSwap && d.targetStyle ? d.targetStyle : undefined,
+        targetStyleName: isStyleSwap && targetStyleName ? targetStyleName : undefined,
         preserveLayout: intent === "note" ? effPreserveLayout : undefined,
         multiImageMode: intent === "note" ? multiImageMode : undefined,
         keepOriginalTopic: intent === "note" ? keepOriginalTopic : undefined,
@@ -2090,7 +2324,6 @@ export async function renderRemix(root, ctx, params = {}) {
         request: d.request,
         strength: effStrength,
         count: effCount,
-        exact: isExact,
         characters: d.characters,
         modelRef: (!d.modelRef || d.modelRef === "site:auto") ? "site:vision" : d.modelRef,
       });
@@ -2102,6 +2335,10 @@ export async function renderRemix(root, ctx, params = {}) {
       await new Promise((r) => setTimeout(r, 200));
       destroyActiveLoader();
       d.plan = plan;
+      if (isStyleSwap && plan?.targetStyle && !d.targetStyle) {
+        d.targetStyle = String(plan.targetStyle).trim();
+        syncFidelityControls();
+      }
       d.prevPlan = null;
       d.planInputSig = reqSig;
       d.planStale = false;
@@ -2654,7 +2891,7 @@ export async function renderRemix(root, ctx, params = {}) {
   emptyDropzone.append(
     el("span", { class: "rm-dropzone-icon", "aria-hidden": "true" }, "🖼"),
     el("span", { class: "rm-dropzone-title" }, "拖入参考图、按 Ctrl+V 粘贴截图，或点此选择图片"),
-    el("span", { class: "rm-dropzone-sub" }, "支持 1–20 张 PNG / JPG / WebP（可做 1:1 原样精仿、借风重做、提炼画风/构图或提取角色）"),
+    el("span", { class: "rm-dropzone-sub" }, "支持 1–20 张 PNG / JPG / WebP（可做仅换画风、纯词复刻、借风重做、提炼画风/构图或提取角色）"),
     el("div", { class: "rm-dropzone-acts" },
       el("button", {
         type: "button",
@@ -2723,7 +2960,7 @@ export async function renderRemix(root, ctx, params = {}) {
     value: d.count || 1,
     onChange: (nextCount) => {
       d.count = nextCount;
-      if (d.fidelityMode !== "exact") d.userCount = nextCount;
+      if (d.fidelityMode !== "style_swap") d.userCount = nextCount;
       customPageCountCtrl?.sync(nextCount);
       invalidate();
       syncFidelityControls();
@@ -2741,15 +2978,102 @@ export async function renderRemix(root, ctx, params = {}) {
     },
   });
 
-  // Unified 3-tier Fidelity Mode selector
+  // Unified 4-tier Fidelity Mode selector
   const fidelitySeg = el("div", { class: "rm-fidelity-seg", role: "radiogroup", "aria-label": "选择复刻方式" });
   const fidelityDesc = el("p", { class: "rm-fidelity-desc muted" }, "");
-  const exactScopeRow = el("div", { class: "rm-multi-img-bar" });
+  const styleSwapPanel = el("div", { class: "rm-style-swap-panel", hidden: true });
+  const swapScopeRow = el("div", { class: "rm-multi-img-bar", hidden: true });
 
-  const makeFastExactAction = async (btnEl, defaultText) => {
+  const openTargetStylePicker = () => {
+    openResourceDialog({
+      title: "目标画风",
+      items: stylesList,
+      selected: d.targetStyle || "",
+      kind: "style",
+      createKind: "style",
+      allowRandom: true,
+      empty: "",
+      onSelect: (pickedId) => {
+        const clean = String(pickedId || "").trim();
+        if (!clean) return;
+        d.targetStyle = clean;
+        d.compareStyles = normalizeSwapCompareStyles(clean, d.compareStyles);
+        invalidate();
+        syncFidelityControls();
+        if (d.plan && d.plan.fidelityMode === "style_swap") {
+          d.plan.targetStyle = clean;
+          const obj = findStyleById(stylesList, clean);
+          d.plan.targetStyleName = obj ? resourceName(obj) : "";
+          renderPlan();
+        }
+        pulseAnchor(null, "seal");
+      },
+    });
+  };
+
+  const openCompareStylePicker = () => {
+    const existing = new Set(getActiveSwapStyleIds(d, 1).map((id) => id.toUpperCase()));
+    if (existing.size >= 4) {
+      return toast("单张原图最多添加 4 个画风同时对比");
+    }
+    openResourceDialog({
+      title: "对比画风（最多 4 个）",
+      items: stylesList,
+      selected: "",
+      kind: "style",
+      createKind: "style",
+      allowRandom: true,
+      empty: "",
+      onSelect: (pickedId) => {
+        const clean = String(pickedId || "").trim();
+        if (!clean) return;
+        if (existing.has(clean.toUpperCase())) {
+          return toast("该画风已在当前对比列表中");
+        }
+        if (!d.targetStyle) {
+          d.targetStyle = clean;
+        } else {
+          d.compareStyles = normalizeSwapCompareStyles(d.targetStyle, [...(d.compareStyles || []), clean]);
+        }
+        invalidate();
+        syncFidelityControls();
+        pulseAnchor(null, "ink");
+      },
+    });
+  };
+
+  const pickRandomSwapStyle = () => {
+    if (!stylesList.length) return toast("画风库尚未加载完成，请稍候重试");
+    const exclude = [d.targetStyle, ...(d.compareStyles || [])].filter(Boolean);
+    let nextId = randomFreeStyleCode(stylesList, exclude, "");
+    if (!nextId) {
+      const pool = stylesList.filter((s) => !exclude.includes(resourceId(s)));
+      const picked = (pool.length ? pool : stylesList)[Math.floor(Math.random() * (pool.length ? pool.length : stylesList.length))];
+      nextId = resourceId(picked);
+    }
+    if (!nextId) return;
+    d.targetStyle = nextId;
+    d.compareStyles = normalizeSwapCompareStyles(nextId, d.compareStyles);
+    const obj = findStyleById(stylesList, nextId);
+    invalidate();
+    syncFidelityControls();
+    if (d.plan && d.plan.fidelityMode === "style_swap") {
+      d.plan.targetStyle = nextId;
+      d.plan.targetStyleName = obj ? resourceName(obj) : "";
+      renderPlan();
+    }
+    inkFeedback(`🎲 已随机切换画风：${obj ? resourceName(obj) : nextId}`, { tone: "seal" });
+  };
+
+  const makeStyleSwapAction = async (btnEl) => {
     const sel = d.images.filter((p) => d.selected.has(p));
-    if (!sel.length) return toast("请先选择要复刻的原图");
-    const paths = d.exactScope === "first" && sel.length > 1 ? [sel[0]] : sel;
+    if (!sel.length) return toast("请先添加并勾选要换画风的原图");
+    if (!String(d.targetStyle || "").trim()) {
+      toast("请先选择目标画风");
+      openTargetStylePicker();
+      return;
+    }
+    const prevLabel = btnEl.textContent;
     btnEl.disabled = true;
     btnEl.textContent = "正在读取原图规格…";
     try {
@@ -2757,34 +3081,70 @@ export async function renderRemix(root, ctx, params = {}) {
         await saveCurrentToViral({ silent: true });
       }
       const customReq = String(d.request || "").trim();
-      const ratios = await Promise.all(paths.map((p) => probeLocalImageRatio(p, d.defaultRatio || "3:4")));
-      const pages = paths.map((p, idx) => ({
-        title: paths.length > 1 ? `第 ${idx + 1} 页` : (String(d.title || "").trim() || "原样精仿"),
-        subject: customReq
-          ? `严格以所附原图为 1:1 像素级基准完整还原整体构图比例、主体造型姿态、色彩光影、线条笔触与文字排版布局；在此基础上仅应用以下定向调整：${customReq}`
-          : "严格以所附原图为 1:1 像素级基准，完整还原原图的画幅构图比例、镜头视角、主体造型姿态与神情服饰、背景环境与道具、精确色彩搭配与明暗光影、线条笔触肌理以及画面原有文字与排版布局，保持与原图几乎完全一致。",
-        copy: "",
-        sourceImage: p,
-        sourceImages: [p],
-        sourceImageIndices: [idx + 1],
-        refMode: "pixel_lock",
-        ratio: ratios[idx] || d.defaultRatio || "3:4",
-        characterGuide: "",
-      }));
+      const swapStyles = getActiveSwapStyleIds(d, sel.length);
+      const primaryId = swapStyles[0];
+      const primaryObj = findStyleById(stylesList, primaryId);
+      const primaryName = primaryObj ? resourceName(primaryObj) : primaryId;
+      const baseSubject = customReq
+        ? `保留原图的画面主体、人物姿态、构图布局与图内原有文字，全面改用目标画风重新绘制；额外微调：${customReq}`
+        : "保留原图的画面主体、人物姿态、构图布局与图内原有文字，全面改用目标画风重新绘制。";
+
+      let paths;
+      let pages;
+      if (sel.length === 1 && swapStyles.length > 1) {
+        paths = [sel[0]];
+        const ratio = await probeLocalImageRatio(sel[0], d.defaultRatio || "3:4");
+        pages = swapStyles.map((stId, idx) => {
+          const stObj = findStyleById(stylesList, stId);
+          const stName = stObj ? resourceName(stObj) : stId;
+          return {
+            title: `${stName}`,
+            subject: baseSubject,
+            copy: "",
+            style: stId,
+            styleName: stName,
+            sourceImage: sel[0],
+            sourceImages: [sel[0]],
+            sourceImageIndices: [1],
+            refMode: "style_swap",
+            ratio,
+            characterGuide: "",
+          };
+        });
+      } else {
+        paths = d.swapScope === "first" && sel.length > 1 ? [sel[0]] : sel;
+        const ratios = await Promise.all(paths.map((p) => probeLocalImageRatio(p, d.defaultRatio || "3:4")));
+        pages = paths.map((p, idx) => ({
+          title: paths.length > 1 ? `第 ${idx + 1} 页 · ${primaryName}` : (String(d.title || "").trim() || `仅换画风 · ${primaryName}`),
+          subject: baseSubject,
+          copy: "",
+          style: primaryId,
+          styleName: primaryName,
+          sourceImage: p,
+          sourceImages: [p],
+          sourceImageIndices: [idx + 1],
+          refMode: "style_swap",
+          ratio: ratios[idx] || d.defaultRatio || "3:4",
+          characterGuide: "",
+        }));
+      }
+
       const rawTitle = String(d.title || "").trim();
       const rawText = String(d.text || "").trim();
       persistDraftToSession(d);
       ctx.go("create", {
         preparedRemix: {
-          fidelityMode: "exact",
-          refMode: "pixel_lock",
-          exact: true,
+          fidelityMode: "style_swap",
+          refMode: "style_swap",
+          targetStyle: primaryId,
+          targetStyleName: primaryName,
+          targetStyles: swapStyles,
           sourceImages: [...paths],
           hasCopy: Boolean(rawTitle && rawText),
           pages,
-          style: "严格继承参考原图的绘画媒介、线条粗细、上色笔触、色彩光影与整体版式质感",
-          styleName: "",
-          title: rawTitle || "1:1 原样精仿",
+          style: "",
+          styleName: primaryName,
+          title: rawTitle || (swapStyles.length > 1 ? `仅换画风对比（${swapStyles.length} 种画风）` : `仅换画风 · ${primaryName}`),
           content: rawText,
           tags: Array.isArray(d.tags) ? [...d.tags] : [],
           characters: [],
@@ -2795,27 +3155,18 @@ export async function renderRemix(root, ctx, params = {}) {
       });
     } finally {
       btnEl.disabled = false;
-      btnEl.textContent = defaultText;
+      btnEl.textContent = prevLabel;
+      syncAnalyzeButton();
     }
   };
 
-  const fastExactBtnLabel = "⚡ 跳过拆解直接 1:1 复刻 →";
-  const fastExactBtn = el("button", {
+  styleSwapBtn = el("button", {
     type: "button",
-    class: "btn btn-sm btn-accent-soft rm-fast-exact-btn",
+    class: "btn btn-primary rm-style-swap-cta-btn",
     hidden: true,
-    title: "跳过 AI 识图拆解与文案改写，直接将已选原图按真实比例带入生图工作台进行 1:1 像素级复刻",
-    onClick: () => void makeFastExactAction(fastExactBtn, fastExactBtnLabel),
-  }, fastExactBtnLabel);
-
-  const stickyFastExactLabel = "⚡ 直接 1:1 复刻";
-  const stickyFastExactBtn = el("button", {
-    type: "button",
-    class: "btn btn-accent-soft rm-fast-exact-btn",
-    hidden: true,
-    title: "无需等待读图拆解，直接按原图比例进入生图台 1:1 原样精仿",
-    onClick: () => void makeFastExactAction(stickyFastExactBtn, stickyFastExactLabel),
-  }, stickyFastExactLabel);
+    title: "免去读图等待，直接按原图比例和选定目标画风进入生图工作台",
+    onClick: () => void makeStyleSwapAction(styleSwapBtn),
+  }, "🎨 立即换画风出图 →");
 
   const preserveLayoutChk = el("input", {
     type: "checkbox",
@@ -2836,13 +3187,13 @@ export async function renderRemix(root, ctx, params = {}) {
 
   const fidelityCard = el("div", { class: "rm-fidelity-box" },
     el("div", { class: "rm-fidelity-top" },
-      el("span", { class: "rm-section-kicker" }, "复刻方式"),
-      fastExactBtn
+      el("span", { class: "rm-section-kicker" }, "复刻方式")
     ),
     fidelitySeg,
     fidelityDesc,
+    styleSwapPanel,
     preserveLayoutRow,
-    exactScopeRow
+    swapScopeRow
   );
 
   const multiImageRow = el("div", { class: "rm-multi-img-bar", hidden: true });
@@ -3001,7 +3352,7 @@ export async function renderRemix(root, ctx, params = {}) {
 
   const customCountWrap = el("div", { class: "rm-custom-count-wrap" }, customPageCountCtrl.el);
   const visionBadge = el("span", { class: "rm-vision-pill" });
-  const bottomNote = el("small", { class: "muted" }, "此步骤仅读图核验，不扣生图额度");
+  bottomNote = el("small", { class: "muted" }, "此步骤仅读图核验，不扣生图额度");
 
   syncVisionBadge = () => {
     const st = picker.getVisionStatus ? picker.getVisionStatus() : { supported: true, label: "✓ 支持看图", kind: "ok" };
@@ -3032,7 +3383,7 @@ export async function renderRemix(root, ctx, params = {}) {
             invalidate();
             syncFidelityControls();
             if (!d.plan) renderPlan();
-            pulseAnchor(null, m.id === "exact" ? "seal" : "ink");
+            pulseAnchor(null, m.id === "style_swap" ? "seal" : "ink");
           },
         },
           el("span", { class: "rm-fidelity-btn-title" }, `${m.icon} ${m.label}`),
@@ -3044,34 +3395,126 @@ export async function renderRemix(root, ctx, params = {}) {
     fidelityDesc.textContent = fMeta.desc;
     preserveLayoutChk.checked = Boolean(d.preserveLayout);
     preserveLayoutRow.hidden = !(isNote && fm === "style_ref");
-    const showFastExact = Boolean(isNote && fm === "exact" && selCount > 0);
-    fastExactBtn.hidden = !showFastExact;
-    stickyFastExactBtn.hidden = !showFastExact;
 
-    clear(exactScopeRow);
-    if (isNote && fm === "exact" && selCount > 1) {
-      exactScopeRow.hidden = false;
-      exactScopeRow.append(
-        el("span", { class: "rm-multi-img-label" }, `已选 ${selCount} 张图：`),
+    const isStyleSwap = Boolean(isNote && fm === "style_swap");
+    clear(styleSwapPanel);
+    if (isStyleSwap) {
+      styleSwapPanel.hidden = false;
+      const targetObj = findStyleById(stylesList, d.targetStyle);
+      const targetThumb = targetObj?.image ? resourceThumbUrl(targetObj) : "";
+      const targetLabel = targetObj ? resourceName(targetObj) : (d.targetStyle ? `已选画风 (${d.targetStyle})` : "尚未选择目标画风");
+      const targetCode = targetObj ? resourceDisplayCode(targetObj) : (d.targetStyle || "");
+      const primaryCard = el("div", { class: "rm-style-swap-card" + (d.targetStyle ? " has-style" : "") },
+        el("button", {
+          type: "button",
+          class: "rm-style-swap-pick-area",
+          title: "点击打开画风库选择或更换目标画风",
+          onClick: () => openTargetStylePicker(),
+        },
+          targetThumb
+            ? el("img", { class: "rm-style-swap-thumb", src: targetThumb, alt: targetLabel })
+            : el("span", { class: "rm-style-swap-thumb is-empty", "aria-hidden": "true" }, "🎨"),
+          el("div", { class: "rm-style-swap-info" },
+            el("span", { class: "rm-style-swap-kicker" }, "目标画风"),
+            el("div", { class: "rm-style-swap-title-row" },
+              el("strong", { class: "rm-style-swap-name" }, targetLabel),
+              targetCode ? el("span", { class: "rm-style-swap-code" }, targetCode) : null
+            )
+          )
+        ),
+        el("div", { class: "rm-style-swap-acts" },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm" + (d.targetStyle ? "" : " btn-primary"),
+            onClick: () => openTargetStylePicker(),
+          }, d.targetStyle ? "更换画风" : "选择画风"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            title: "随机挑一个画风试试效果",
+            onClick: () => pickRandomSwapStyle(),
+          }, "🎲 随机画风")
+        )
+      );
+      styleSwapPanel.appendChild(primaryCard);
+
+      if (selCount <= 1) {
+        d.compareStyles = normalizeSwapCompareStyles(d.targetStyle, d.compareStyles);
+        const totalStyles = (d.targetStyle ? 1 : 0) + d.compareStyles.length;
+        const compareChips = d.compareStyles.map((stId) => {
+          const stObj = findStyleById(stylesList, stId);
+          const stThumb = stObj?.image ? resourceThumbUrl(stObj) : "";
+          const stName = stObj ? resourceName(stObj) : stId;
+          const stCode = stObj ? resourceDisplayCode(stObj) : stId;
+          return el("span", { class: "rm-style-swap-chip", title: `${stName} (${stCode})` },
+            stThumb
+              ? el("img", { class: "rm-style-swap-chip-thumb", src: stThumb, alt: stName })
+              : el("span", { class: "rm-style-swap-chip-thumb is-empty", "aria-hidden": "true" }, "🎨"),
+            el("span", { class: "rm-style-swap-chip-name" }, stName),
+            el("button", {
+              type: "button",
+              class: "rm-style-swap-chip-rm",
+              "aria-label": `移除对比画风 ${stName}`,
+              title: "移除此对比画风",
+              onClick: () => {
+                d.compareStyles = (d.compareStyles || []).filter((x) => x !== stId);
+                invalidate();
+                syncFidelityControls();
+              },
+            }, "×")
+          );
+        });
+        const compareRow = el("div", { class: "rm-style-swap-compare" },
+          el("div", { class: "rm-style-swap-compare-list" },
+            ...compareChips,
+            d.targetStyle && totalStyles < 4
+              ? el("button", {
+                  type: "button",
+                  class: "rm-style-swap-add-btn",
+                  title: "单张原图可同时添加最多 4 个画风一次出图对比",
+                  onClick: () => openCompareStylePicker(),
+                }, `＋ 加对比画风 (${totalStyles}/4)`)
+              : null
+          ),
+          el("span", { class: "muted rm-style-swap-compare-hint" },
+            d.compareStyles.length > 0
+              ? `本次将用同一张原图一次生成 ${totalStyles} 个不同画风版本方便对比`
+              : (d.targetStyle ? "单张原图可加选最多 4 个画风，一次出图对比效果" : "先选一个目标画风，支持单图多画风对比")
+          )
+        );
+        styleSwapPanel.appendChild(compareRow);
+      }
+    } else {
+      styleSwapPanel.hidden = true;
+    }
+
+    clear(swapScopeRow);
+    if (isStyleSwap && selCount > 1) {
+      swapScopeRow.hidden = false;
+      swapScopeRow.append(
+        el("span", { class: "rm-multi-img-label" }, `已选 ${selCount} 张原图：`),
         el("div", { class: "rm-seg-pills" },
           el("button", {
             type: "button",
-            class: "rm-seg-pill" + (d.exactScope !== "first" ? " is-active" : ""),
-            onClick: () => { d.exactScope = "all"; d.count = selCount; invalidate(); syncFidelityControls(); },
-          }, `逐张 1:1（${selCount} 页）`),
+            class: "rm-seg-pill" + (d.swapScope !== "first" ? " is-active" : ""),
+            onClick: () => { d.swapScope = "all"; d.count = selCount; invalidate(); syncFidelityControls(); },
+          }, `逐张换画风（${selCount} 页）`),
           el("button", {
             type: "button",
-            class: "rm-seg-pill" + (d.exactScope === "first" ? " is-active" : ""),
-            onClick: () => { d.exactScope = "first"; d.count = 1; invalidate(); syncFidelityControls(); },
-          }, "仅复刻第 1 张（1 页）")
+            class: "rm-seg-pill" + (d.swapScope === "first" ? " is-active" : ""),
+            onClick: () => { d.swapScope = "first"; d.count = 1; invalidate(); syncFidelityControls(); },
+          }, "仅换第 1 张（1 页）")
         )
       );
     } else {
-      exactScopeRow.hidden = true;
+      swapScopeRow.hidden = true;
     }
 
-    if (isNote && fm === "exact") {
-      d.count = d.exactScope === "first" && selCount > 1 ? 1 : Math.max(1, Math.min(20, selCount || 1));
+    if (isStyleSwap) {
+      const swapStyles = getActiveSwapStyleIds(d, selCount);
+      d.count = selCount === 1
+        ? Math.max(1, swapStyles.length || 1)
+        : (d.swapScope === "first" && selCount > 1 ? 1 : Math.max(1, Math.min(20, selCount || 1)));
       pageCountWrap.hidden = true;
     } else {
       const restored = clampRemixPageCount(d.userCount || d.count || 1, 1);
@@ -3080,7 +3523,7 @@ export async function renderRemix(root, ctx, params = {}) {
       pageCountWrap.hidden = !isNote;
     }
 
-    const showMulti = isNote && fm !== "exact" && selCount > 1 && d.count < selCount;
+    const showMulti = isNote && fm !== "style_swap" && selCount > 1 && d.count < selCount;
     clear(multiImageRow);
     multiImageRow.hidden = !showMulti;
     if (showMulti) {
@@ -3106,8 +3549,12 @@ export async function renderRemix(root, ctx, params = {}) {
 
     if (isNote) {
       if (requestLabelEl) requestLabelEl.textContent = fMeta.reqLabel;
-      if (requestInput) requestInput.placeholder = fMeta.reqPlaceholder;
+      if (requestInput) {
+        requestInput.placeholder = fMeta.reqPlaceholder;
+        requestInput.rows = 2;
+      }
     }
+    syncAnalyzeButton();
     syncTopicHint();
   };
 
@@ -3242,7 +3689,7 @@ export async function renderRemix(root, ctx, params = {}) {
 
   leftStickyFoot.append(
     visionBar,
-    el("div", { class: "rm-left-cta-row" }, analyze, stickyFastExactBtn),
+    el("div", { class: "rm-left-cta-row" }, styleSwapBtn, analyze),
     el("div", { class: "rm-left-foot-meta" }, bottomNote, status)
   );
 

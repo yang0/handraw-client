@@ -132,16 +132,16 @@ var staticCrossViewHelpEntries = []uiGuideCrossViewEntry{
 		Description:    "点击顶栏「✦ 灵感复刻」打开灵感复刻工作台，支持复刻图文、提取画风、提取构图与提取角色资产",
 	},
 	{
-		View: "remix", ViewLabel: "灵感复刻", TargetID: "remix.intents", TargetText: "复刻图文|提取画风|提取构图|提取角色资产|原样精仿|纯词复刻|借风重做|自由发挥",
+		View: "remix", ViewLabel: "灵感复刻", TargetID: "remix.intents", TargetText: "复刻图文|提取画风|提取构图|提取角色资产|仅换画风|纯词复刻|借风重做|自由发挥",
 		Surface: "workspace", Region: "灵感复刻 · 左侧复刻目标与保真度面板",
-		NearbyControls: []string{"复刻图文", "提取画风", "提取构图", "提取角色资产", "原样精仿", "纯词复刻", "借风重做", "自由发挥"},
+		NearbyControls: []string{"复刻图文", "提取画风", "提取构图", "提取角色资产", "仅换画风", "纯词复刻", "借风重做", "自由发挥"},
 		Label:          "灵感复刻·四大目标与四档模式",
-		Description:    "选择复刻图文、提取画风、提取构图或提取角色资产，并在原样精仿 / 纯词复刻（无图参还原宫格）/ 借风重做 / 自由发挥间切换",
+		Description:    "选择复刻图文、提取画风、提取构图或提取角色资产，并在仅换画风（保留内容构图与文字，一键切换画风）/ 纯词复刻（无图参还原宫格）/ 借风重做 / 自由发挥间切换",
 	},
 	{
 		View: "remix", ViewLabel: "灵感复刻", TargetID: "remix.extract_asset", TargetText: "提取角色资产|AI 资产架构师|复刻图文|提取画风|提取构图",
 		Surface: "workspace", Region: "灵感复刻 · 提取角色资产与全屏 AI 资产架构师",
-		NearbyControls: []string{"提取角色资产", "复刻图文", "提取画风", "提取构图", "原样精仿", "借风重做", "自由发挥"},
+		NearbyControls: []string{"提取角色资产", "复刻图文", "提取画风", "提取构图", "仅换画风", "纯词复刻", "借风重做", "自由发挥"},
 		Label:          "灵感复刻·提取角色资产进架构师",
 		Description:    "在灵感复刻选择「提取角色资产」从参考图拆解角色/道具/场景，并无缝衔接全屏 AI 资产架构师定妆入库",
 	},
@@ -164,7 +164,7 @@ var staticCrossViewHelpEntries = []uiGuideCrossViewEntry{
 		Surface: "workspace", Region: "资产库 · 全屏 AI 资产架构师",
 		NearbyControls: []string{"AI 资产架构师", "+ 新建资产集", "素模基准", "定妆三视图"},
 		Label:          "全屏 AI 资产架构师",
-		Description:    "对话式规划并生成角色、场景、道具标准设定图；支持从「精确复刻」提取资产后无缝衔接进入",
+		Description:    "对话式规划并生成角色、场景、道具标准设定图；支持从「灵感复刻」提取资产后无缝衔接进入",
 	},
 	{
 		View: "distill", ViewLabel: "蒸馏工坊", TargetID: "distill.stage", TargetText: "喂养塑魂|试炼 PK 场|一键上岗|选题主编|专栏写手",
@@ -183,7 +183,7 @@ var staticCrossViewHelpEntries = []uiGuideCrossViewEntry{
 	{
 		View: "viral", ViewLabel: "爆款雷达", TargetID: "viral.track", TargetText: "添加博主|灵感捕手|抓取|分析",
 		Surface: "toolbar", Region: "爆款雷达顶栏",
-		NearbyControls: []string{"连接 Chrome 灵感捕手", "+ 添加对标博主", "拆解爆款", "精确复刻"},
+		NearbyControls: []string{"连接 Chrome 灵感捕手", "+ 添加对标博主", "拆解爆款", "灵感复刻"},
 		Label:          "爆款雷达",
 		Description:    "追踪对标账号爆款笔记、拆解结构并一键复用成画布或文章",
 	},

@@ -3010,7 +3010,7 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
   const sendToRemixBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
-    title: "将本作品图片送入「灵感复刻」（支持 1:1 原样精仿局部改字、提炼画风/构图或提取角色进资产工坊）",
+    title: "将本作品图片送入「灵感复刻」（支持仅换画风、纯词复刻、借风重做、提炼画风/构图或提取角色进资产工坊）",
     onClick: () => {
       const cur = doneImages[activeIdx] || doneImages[0];
       if (!cur?.path) return;

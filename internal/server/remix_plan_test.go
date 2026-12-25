@@ -262,20 +262,20 @@ func TestRemixPlanUpTo20AndAutoBatchesOnImageLimit(t *testing.T) {
 	}
 }
 
-func TestExactRemixPlanAttachesSourceImagesAndNativeAspectRatios(t *testing.T) {
+func TestStyleSwapRemixPlanAttachesSourceImagesRatiosAndTargetStyle(t *testing.T) {
 	srv, _ := setupTestServer(t, "")
 	h := srv.Handler()
 	var seenPrompts []string
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := ioReadAll(r.Body)
 		seenPrompts = append(seenPrompts, string(raw))
-		resp := `{"summary":"1:1 逐图精确还原","style":"细黑钢笔线稿配低饱和暖黄水彩肌理","characters":[],"pages":[{"title":"方形封面","subject":"画面正中央一只圆脸白猫端坐在木桌咖啡杯旁，左上角留白排版黑体主标题","copy":"早安猫咪","cast":[]},{"title":"宽屏内页","subject":"横版全景书桌俯拍，左侧摊开方格手账本，右侧摆放黄铜钢笔","copy":"今日清单","cast":[]}],"title":"猫咪陪读的一天","content":"安静记录桌面日常。","tags":["手账","猫咪"]}`
+		resp := `{"observations":[{"index":1,"mainSubject":"木桌咖啡杯旁端坐的圆脸白猫","visibleText":"早安猫咪"},{"index":2,"mainSubject":"摊开方格手账本与黄铜钢笔的书桌俯拍","visibleText":"今日清单"}],"summary":"保留原图主体构图与文字，准备切换为目标画风","styleName":"暖黄彩铅绘本风","style":"按选定目标画风重绘，不沿用原图画风媒介","characters":[],"pages":[{"title":"方形封面","subject":"画面正中央一只圆脸白猫端坐在木桌咖啡杯旁，左上角留白排版主标题","copy":"早安猫咪","cast":[]},{"title":"宽屏内页","subject":"横版全景书桌俯拍，左侧摊开方格手账本，右侧摆放黄铜钢笔","copy":"今日清单","cast":[]}],"title":"猫咪陪读的一天","content":"安静记录桌面日常。","tags":["手账","猫咪"]}`
 		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": resp}}}})
 	}))
 	defer mock.Close()
 
 	rrProv := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
-		"id": "exact-vision", "name": "vision", "kind": "openai", "purpose": "text",
+		"id": "swap-vision", "name": "vision", "kind": "openai", "purpose": "text",
 		"baseUrl": mock.URL + "/v1", "apiKey": "mock", "enabled": true,
 		"models": []any{map[string]any{"id": "gpt-4o", "kind": "text", "canVision": true}},
 	})
@@ -298,56 +298,59 @@ func TestExactRemixPlanAttachesSourceImagesAndNativeAspectRatios(t *testing.T) {
 	squarePath := writeJPEG("sq.jpg", 120, 120)
 	widePath := writeJPEG("wide.jpg", 160, 90)
 
-	// Even if caller passes stale count/strength, exact=true forces 1:1 count=2 and strength=100.
 	rr := doReq(t, h, srv.Token, "POST", "/api/remix/plan", map[string]any{
-		"paths":      []string{squarePath, widePath},
-		"count":      5,
-		"strength":   100,
-		"exact":      true,
-		"characters": "auto",
-		"modelRef":   "exact-vision:gpt-4o",
+		"paths":           []string{squarePath, widePath},
+		"fidelityMode":    "style_swap",
+		"targetStyle":     "042",
+		"targetStyleName": "暖黄彩铅绘本风",
+		"characters":      "auto",
+		"modelRef":        "swap-vision:gpt-4o",
 	})
 	if rr.Code != 200 {
-		t.Fatalf("exact plan failed: %d %s", rr.Code, rr.Body.String())
+		t.Fatalf("style_swap plan failed: %d %s", rr.Code, rr.Body.String())
 	}
-	if len(seenPrompts) == 0 || !bytes.Contains([]byte(seenPrompts[0]), []byte("1:1 像素级精确复刻模式")) {
-		t.Fatalf("expected 1:1 exact remix directive in vision prompt, got: %v", seenPrompts)
+	if len(seenPrompts) == 0 || !bytes.Contains([]byte(seenPrompts[0]), []byte("仅换画风")) || !bytes.Contains([]byte(seenPrompts[0]), []byte("严禁锁死原图画风")) || bytes.Contains([]byte(seenPrompts[0]), []byte("1:1 像素级精确复刻模式")) {
+		t.Fatalf("expected style_swap non-locking vision prompt, got: %v", seenPrompts)
 	}
 	var got visualRemixPlan
 	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if !got.Exact || len(got.Pages) != 2 {
-		t.Fatalf("expected exact=true with 2 pages, got: %+v", got)
+	if got.Exact || got.FidelityMode != "style_swap" || !got.PreserveLayout || got.TargetStyle != "042" || got.TargetStyleName != "暖黄彩铅绘本风" || len(got.Pages) != 2 {
+		t.Fatalf("unexpected style_swap plan metadata: %+v", got)
 	}
-	if got.Pages[0].SourceImage != squarePath || got.Pages[0].Ratio != "1:1" {
-		t.Fatalf("page 0 expected square sourceImage & 1:1 ratio, got: %+v", got.Pages[0])
+	if got.Pages[0].RefMode != "style_swap" || got.Pages[0].SourceImage != squarePath || len(got.Pages[0].SourceImages) != 1 || got.Pages[0].SourceImages[0] != squarePath || got.Pages[0].Ratio != "1:1" {
+		t.Fatalf("page 0 expected style_swap + square sourceImage + 1:1 ratio, got: %+v", got.Pages[0])
 	}
-	if got.Pages[1].SourceImage != widePath || got.Pages[1].Ratio != "16:9" {
-		t.Fatalf("page 1 expected wide sourceImage & 16:9 ratio, got: %+v", got.Pages[1])
+	if got.Pages[1].RefMode != "style_swap" || got.Pages[1].SourceImage != widePath || len(got.Pages[1].SourceImages) != 1 || got.Pages[1].SourceImages[0] != widePath || got.Pages[1].Ratio != "16:9" {
+		t.Fatalf("page 1 expected style_swap + wide sourceImage + 16:9 ratio, got: %+v", got.Pages[1])
 	}
 
-	// Refine must preserve exact=true, sourceImage, and ratio on each page.
+	// Refine must preserve fidelityMode=style_swap, targetStyle, targetStyleName, refMode, sourceImage, and ratio on each page.
 	rrRef := doReq(t, h, srv.Token, "POST", "/api/remix/refine", map[string]any{
 		"plan":        got,
-		"exact":       true,
 		"instruction": "把第一页图中文字改为「午安猫咪」",
 		"characters":  "auto",
-		"modelRef":    "exact-vision:gpt-4o",
+		"modelRef":    "swap-vision:gpt-4o",
 	})
 	if rrRef.Code != 200 {
-		t.Fatalf("exact refine failed: %d %s", rrRef.Code, rrRef.Body.String())
+		t.Fatalf("style_swap refine failed: %d %s", rrRef.Code, rrRef.Body.String())
+	}
+	if len(seenPrompts) < 2 || !bytes.Contains([]byte(seenPrompts[1]), []byte("换画风风格隔离")) {
+		t.Fatalf("expected style_swap isolation guidance in refine prompt, got: %v", seenPrompts)
 	}
 	var refined visualRemixPlan
 	if err := json.Unmarshal(rrRef.Body.Bytes(), &refined); err != nil {
 		t.Fatal(err)
 	}
-	if !refined.Exact || refined.Pages[0].SourceImage != squarePath || refined.Pages[0].Ratio != "1:1" || refined.Pages[1].Ratio != "16:9" {
-		t.Fatalf("expected refine to preserve exact sourceImage & ratio metadata, got: %+v", refined)
+	if refined.Exact || refined.FidelityMode != "style_swap" || refined.TargetStyle != "042" || refined.TargetStyleName != "暖黄彩铅绘本风" ||
+		refined.Pages[0].RefMode != "style_swap" || refined.Pages[0].SourceImage != squarePath || refined.Pages[0].Ratio != "1:1" ||
+		refined.Pages[1].RefMode != "style_swap" || refined.Pages[1].SourceImage != widePath || refined.Pages[1].Ratio != "16:9" {
+		t.Fatalf("expected refine to preserve style_swap metadata, got: %+v", refined)
 	}
 }
 
-func TestExactRemixGenerateValidatesRefSupportAndDirective(t *testing.T) {
+func TestStyleSwapRemixGenerateValidatesRefSupportAndDirective(t *testing.T) {
 	srv, _ := setupTestServer(t, "")
 	h := srv.Handler()
 
@@ -374,47 +377,51 @@ func TestExactRemixGenerateValidatesRefSupportAndDirective(t *testing.T) {
 		t.Fatal(rrProv.Body.String())
 	}
 
-	// 1. exactRemix without any reference image must fail with 400.
+	// 1. style_swap without any source image must fail cleanly with 400.
 	rrNoImg := doReq(t, h, srv.Token, "POST", "/api/generate", map[string]any{
 		"mode":         "single",
 		"modelRef":     "img-prov:ref-img",
-		"directPrompt": true,
-		"exactRemix":   true,
-		"items":        []any{map[string]any{"theme": "test", "prompt": "test", "ratio": "3:4"}},
+		"remixRefMode": "style_swap",
+		"items":        []any{map[string]any{"theme": "test", "style": "001", "ratio": "3:4"}},
 	})
-	if rrNoImg.Code != 400 || !bytes.Contains(rrNoImg.Body.Bytes(), []byte("精确复刻")) {
-		t.Fatalf("expected 400 when exactRemix has no source image, got %d %s", rrNoImg.Code, rrNoImg.Body.String())
+	if rrNoImg.Code != 400 || !bytes.Contains(rrNoImg.Body.Bytes(), []byte("仅换画风")) || !bytes.Contains(rrNoImg.Body.Bytes(), []byte("挂载原图")) {
+		t.Fatalf("expected 400 when style_swap has no source image, got %d %s", rrNoImg.Code, rrNoImg.Body.String())
 	}
 
-	// 2. exactRemix on a model without reference image capability must fail cleanly with 400.
+	// 2. style_swap on a model without reference image capability must fail cleanly with 400.
 	rrNoCap := doReq(t, h, srv.Token, "POST", "/api/generate", map[string]any{
 		"mode":         "single",
 		"modelRef":     "img-prov:no-ref-img",
-		"directPrompt": true,
-		"exactRemix":   true,
+		"remixRefMode": "style_swap",
 		"items": []any{map[string]any{
-			"theme":  "精确复刻测试",
-			"prompt": "精确复刻测试",
-			"ratio":  "3:4",
-			"refs":   []string{origPath},
-			"refSpecs": []any{map[string]any{
-				"path": origPath, "localPath": origPath, "source": "exact_remix", "role": "精确复刻原图", "label": "原图 1",
-			}},
+			"theme":       "换画风测试",
+			"style":       "001",
+			"ratio":       "3:4",
+			"refMode":     "style_swap",
+			"sourceImage": origPath,
 		}},
 	})
-	if rrNoCap.Code != 400 || !bytes.Contains(rrNoCap.Body.Bytes(), []byte("不支持参考图")) {
-		t.Fatalf("expected 400 when model lacks ref capability, got %d %s", rrNoCap.Code, rrNoCap.Body.String())
+	if rrNoCap.Code != 400 || !bytes.Contains(rrNoCap.Body.Bytes(), []byte("仅换画风")) || !bytes.Contains(rrNoCap.Body.Bytes(), []byte("不支持参考图")) {
+		t.Fatalf("expected 400 when model lacks ref capability in style_swap, got %d %s", rrNoCap.Code, rrNoCap.Body.String())
 	}
 
-	// 3. Verify resolveItemRefsAndDirective emits 1:1 exact replica directive and resolves origPath.
+	// 3. Verify resolveItemRefsAndDirective emits style_swap content-lock + style-strip directive, and legacy exact directives are removed.
 	refs, dir, metas := resolveItemRefsAndDirective(nil, nil, generateItem{
 		Refs: []string{origPath},
 		RefSpecs: []generateItemRef{{
-			Path: origPath, LocalPath: origPath, Source: "exact_remix", Role: "精确复刻原图", Label: "原图 1",
+			Path: origPath, LocalPath: origPath, Source: "style_swap_source", Role: "换画风原图", Label: "原图 1",
 		}},
 	}, "")
-	if len(refs) != 1 || refs[0] != origPath || len(metas) != 1 || !bytes.Contains([]byte(dir), []byte("1:1 像素级精确复刻基准图")) {
-		t.Fatalf("unexpected resolved exact replica directive: refs=%v dir=%q metas=%+v", refs, dir, metas)
+	if len(refs) != 1 || refs[0] != origPath || len(metas) != 1 ||
+		!bytes.Contains([]byte(dir), []byte("换画风原图（内容与构图锁定基准）")) ||
+		!bytes.Contains([]byte(dir), []byte("彻底剥离并丢弃该参考图原本的绘画媒介")) {
+		t.Fatalf("unexpected resolved style_swap directive: refs=%v dir=%q metas=%+v", refs, dir, metas)
+	}
+	if got := defaultRefRoleDirective("精确复刻原图"); got != "" {
+		t.Fatalf("expected legacy 精确复刻原图 directive removed, got %q", got)
+	}
+	if got := defaultRefRoleDirective("exact_replica"); got != "" {
+		t.Fatalf("expected legacy exact_replica directive removed, got %q", got)
 	}
 }
 
@@ -923,18 +930,23 @@ func TestRemixFidelityLegacyFallbackAllIntentsObservationsAndStyleRefGenerate(t 
 		t.Fatal(rr.Body.String())
 	}
 
-	// 1. Legacy fidelity fallbacks: exact=true -> exact/pixel_lock; strength=95 -> style_ref; strength=30 -> inspire/text_only.
+	// 1. Legacy fidelity fallbacks: exact=true / fidelityMode="exact" / "pixel_lock" gracefully degrade to style_ref + preserveLayout;
+	// strength=95 -> style_ref; strength=30 -> inspire/text_only; style_swap -> style_swap.
 	noteResp := `{"observations":[{"index":1,"mainSubject":"暖黄手绘小女孩"}],"summary":"概要","styleName":"暖黄彩铅风","style":"彩铅肌理","characters":[],"pages":[{"title":"页1","subject":"小女孩微笑","copy":"","cast":[]}],"title":"标题","content":"正文","tags":["手绘"]}`
 	nextReply = noteResp
 	for _, tc := range []struct {
-		name     string
-		body     map[string]any
-		wantFM   string
-		wantRefM string
+		name               string
+		body               map[string]any
+		wantFM             string
+		wantRefM           string
+		wantPreserveLayout bool
 	}{
-		{"legacy-exact", map[string]any{"paths": []string{img1}, "count": 1, "exact": true, "strength": 100, "modelRef": "obs-vision:gpt-4o"}, "exact", "pixel_lock"},
-		{"legacy-95", map[string]any{"paths": []string{img1, img2}, "count": 1, "exact": false, "strength": 95, "modelRef": "obs-vision:gpt-4o"}, "style_ref", "style_ref"},
-		{"legacy-30", map[string]any{"paths": []string{img1}, "count": 1, "exact": false, "strength": 30, "modelRef": "obs-vision:gpt-4o"}, "inspire", "text_only"},
+		{"legacy-exact-bool", map[string]any{"paths": []string{img1}, "count": 1, "exact": true, "strength": 100, "modelRef": "obs-vision:gpt-4o"}, "style_ref", "style_ref", true},
+		{"legacy-exact-mode", map[string]any{"paths": []string{img1}, "count": 1, "fidelityMode": "exact", "strength": 100, "modelRef": "obs-vision:gpt-4o"}, "style_ref", "style_ref", true},
+		{"legacy-pixel-lock-mode", map[string]any{"paths": []string{img1}, "count": 1, "fidelityMode": "pixel_lock", "modelRef": "obs-vision:gpt-4o"}, "style_ref", "style_ref", true},
+		{"style-swap", map[string]any{"paths": []string{img1}, "count": 1, "fidelityMode": "style_swap", "targetStyle": "042", "modelRef": "obs-vision:gpt-4o"}, "style_swap", "style_swap", true},
+		{"legacy-95", map[string]any{"paths": []string{img1, img2}, "count": 1, "exact": false, "strength": 95, "modelRef": "obs-vision:gpt-4o"}, "style_ref", "style_ref", false},
+		{"legacy-30", map[string]any{"paths": []string{img1}, "count": 1, "exact": false, "strength": 30, "modelRef": "obs-vision:gpt-4o"}, "inspire", "text_only", false},
 	} {
 		rr := doReq(t, h, srv.Token, "POST", "/api/remix/plan", tc.body)
 		if rr.Code != 200 {
@@ -942,8 +954,8 @@ func TestRemixFidelityLegacyFallbackAllIntentsObservationsAndStyleRefGenerate(t 
 		}
 		var p visualRemixPlan
 		_ = json.Unmarshal(rr.Body.Bytes(), &p)
-		if p.FidelityMode != tc.wantFM || p.Pages[0].RefMode != tc.wantRefM || len(p.Observations) != 1 || p.VisionMeta == nil || p.VisionMeta.GroundingStatus != "verified" {
-			t.Fatalf("%s mismatch: fm=%q refM=%q obs=%d meta=%+v", tc.name, p.FidelityMode, p.Pages[0].RefMode, len(p.Observations), p.VisionMeta)
+		if p.Exact || p.FidelityMode != tc.wantFM || p.PreserveLayout != tc.wantPreserveLayout || p.Pages[0].RefMode != tc.wantRefM || len(p.Observations) != 1 || p.VisionMeta == nil || p.VisionMeta.GroundingStatus != "verified" {
+			t.Fatalf("%s mismatch: exact=%v fm=%q preserve=%v refM=%q obs=%d meta=%+v", tc.name, p.Exact, p.FidelityMode, p.PreserveLayout, p.Pages[0].RefMode, len(p.Observations), p.VisionMeta)
 		}
 	}
 

@@ -986,7 +986,7 @@ type generateItem struct {
 	Prompt       string            `json:"prompt"`
 	FileName     string            `json:"fileName,omitempty"`
 	SlotIndex    *int              `json:"slotIndex,omitempty"`
-	RefMode      string            `json:"refMode,omitempty"` // "pixel_lock" | "style_ref" | "text_only"
+	RefMode      string            `json:"refMode,omitempty"` // "style_swap" | "style_ref" | "text_only"
 	SourceImage  string            `json:"sourceImage,omitempty"`
 	SourceImages []string          `json:"sourceImages,omitempty"`
 	Refs         []string          `json:"refs,omitempty"`
@@ -1009,8 +1009,8 @@ func defaultRefRoleDirective(role string) string {
 		return "必须严格参考该图的背景环境、空间光影与整体氛围基调"
 	case "垫图重绘":
 		return "必须基于该图的整体构图与核心主体进行二次创作与风格化重绘"
-	case "精确复刻原图", "exact_replica":
-		return "【1:1 像素级精确复刻基准图】必须与该参考图保持极高视觉一致性：严格1:1还原该图的整体构图与镜头机位、主体位置与大小比例、人物五官发型姿态与服饰细节、背景环境与道具陈设、精确色彩搭配与明暗光影、线条粗细与笔触肌理、文字排版位置与字形层级；除提示词明确指定的画面或文字微调外，严禁自由发挥、严禁增删画面元素或改变版式布局"
+	case "换画风原图", "style_swap_source", "style_swap":
+		return "【换画风原图（内容与构图锁定基准）】必须严格保留该参考图的画面主体、人物五官姿态与服饰结构、物体位置与比例、镜头机位、背景陈设、宫格分栏骨架及图内原有文字与排版位置；但必须彻底剥离并丢弃该参考图原本的绘画媒介、笔触线条、上色技法、配色肌理与渲染风格，全部按指定的目标画风重新绘制"
 	case "借风复刻参考图", "style_ref_remix", "remix_style_ref":
 		return "【借风复刻视觉参考图】请重点继承该参考图的绘画媒介、线条笔触、材质肌理、色彩搭配、光影氛围以及核心角色的画风/外貌气质；但必须按本页画面描述独立重构新构图、动作与文字排版，严禁机械 1:1 像素照搬原图或照抄无关文字"
 	case "借风保构图参考图", "style_ref_preserve_layout":
@@ -1179,9 +1179,9 @@ type generateRequest struct {
 	ForkOf                string           `json:"forkOf"`
 	Recipe                json.RawMessage  `json:"recipe"`
 	DirectPrompt          bool             `json:"directPrompt"`
-	RemixRefMode              string           `json:"remixRefMode,omitempty"` // "pixel_lock" | "style_ref" | "text_only"
+	RemixRefMode              string           `json:"remixRefMode,omitempty"` // "style_swap" | "style_ref" | "text_only"
 	TextOnlyRemix             bool             `json:"textOnlyRemix,omitempty"`
-	ExactRemix                bool             `json:"exactRemix,omitempty"`
+	ExactRemix                bool             `json:"exactRemix,omitempty"` // deprecated: legacy exactRemix degrades to style_ref + preserveLayout
 	PreserveLayout            bool             `json:"preserveLayout,omitempty"`
 	SuppressGraphicTextSuffix bool             `json:"suppressGraphicTextSuffix,omitempty"`
 	PromptCustomized      bool             `json:"promptCustomized"`
@@ -1210,9 +1210,10 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 
 func normalizeRemixRefMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "pixel_lock", "exact":
-		return "pixel_lock"
-	case "style_ref", "style":
+	case "style_swap", "swap_style", "change_style":
+		return "style_swap"
+	case "style_ref", "style", "pixel_lock", "exact":
+		// Legacy pixel_lock/exact gracefully maps to style_ref (#919).
 		return "style_ref"
 	case "text_only", "inspire":
 		return "text_only"
@@ -1221,40 +1222,75 @@ func normalizeRemixRefMode(raw string) string {
 	}
 }
 
+func isStyleSwapRole(role, source string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "换画风原图", "style_swap_source", "style_swap":
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(source), "style_swap_source")
+}
+
 func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map[string]any, error) {
-	remixRefMode := normalizeRemixRefMode(body.RemixRefMode)
+	rawRemixMode := strings.TrimSpace(body.RemixRefMode)
+	remixRefMode := normalizeRemixRefMode(rawRemixMode)
+	legacyExact := body.ExactRemix || isLegacyExactRemixValue(rawRemixMode)
 	if remixRefMode == "" && len(body.Recipe) > 0 {
 		var recipeMode struct {
 			RemixRefMode string `json:"remixRefMode"`
 		}
 		if json.Unmarshal(body.Recipe, &recipeMode) == nil {
+			if isLegacyExactRemixValue(recipeMode.RemixRefMode) {
+				legacyExact = true
+			}
 			remixRefMode = normalizeRemixRefMode(recipeMode.RemixRefMode)
 		}
 	}
 	if remixRefMode == "" {
 		if body.ExactRemix {
-			remixRefMode = "pixel_lock"
+			remixRefMode = "style_ref"
 		} else if body.TextOnlyRemix {
 			remixRefMode = "text_only"
 		}
 	}
+	if legacyExact {
+		body.PreserveLayout = true
+	}
+	body.ExactRemix = false
 	switch remixRefMode {
-	case "pixel_lock":
-		body.ExactRemix = true
-		body.TextOnlyRemix = false
 	case "text_only":
 		body.TextOnlyRemix = true
-		body.ExactRemix = false
-	case "style_ref":
-		body.ExactRemix = false
+	case "style_swap", "style_ref":
 		body.TextOnlyRemix = false
 	}
 
-	// Auto-populate per-item refSpecs from sourceImages/sourceImage when using pixel_lock or style_ref (#899).
+	hasStyleSwap := remixRefMode == "style_swap"
+	// Auto-populate per-item refSpecs from sourceImages/sourceImage when using style_swap or style_ref (#899, #919).
 	for i := range body.Items {
 		it := &body.Items[i]
-		effItemMode := normalizeRemixRefMode(firstStr(it.RefMode, remixRefMode))
-		if effItemMode != "pixel_lock" && effItemMode != "style_ref" {
+		rawItemMode := firstStr(it.RefMode, remixRefMode)
+		itemLegacyExact := isLegacyExactRemixValue(it.RefMode)
+		effItemMode := normalizeRemixRefMode(rawItemMode)
+		if effItemMode == "style_swap" {
+			hasStyleSwap = true
+		}
+		// Gracefully migrate any legacy exact/pixel_lock refSpecs to style_ref preserve_layout.
+		for si := range it.RefSpecs {
+			r := strings.TrimSpace(it.RefSpecs[si].Role)
+			src := strings.TrimSpace(it.RefSpecs[si].Source)
+			if isStyleSwapRole(r, src) {
+				hasStyleSwap = true
+			}
+			if r == "精确复刻原图" || strings.EqualFold(r, "exact_replica") || strings.EqualFold(src, "exact_remix") {
+				if effItemMode == "style_swap" {
+					it.RefSpecs[si].Role = "换画风原图"
+					it.RefSpecs[si].Source = "style_swap_source"
+				} else {
+					it.RefSpecs[si].Role = "借风保构图参考图"
+					it.RefSpecs[si].Source = "style_ref_remix"
+				}
+			}
+		}
+		if effItemMode != "style_swap" && effItemMode != "style_ref" {
 			continue
 		}
 		var srcs []string
@@ -1271,7 +1307,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			seenSrc[k] = true
 			srcs = append(srcs, p)
 		}
-		if body.PreserveLayout && effItemMode == "style_ref" {
+		if (body.PreserveLayout || itemLegacyExact) && effItemMode == "style_ref" {
 			for si := range it.RefSpecs {
 				r := strings.TrimSpace(it.RefSpecs[si].Role)
 				if r == "借风复刻参考图" || r == "style_ref_remix" || r == "remix_style_ref" {
@@ -1301,11 +1337,11 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		srcTag := "style_ref_remix"
 		roleTag := "借风复刻参考图"
 		lblPrefix := "参考原图"
-		if effItemMode == "pixel_lock" {
-			srcTag = "exact_remix"
-			roleTag = "精确复刻原图"
+		if effItemMode == "style_swap" {
+			srcTag = "style_swap_source"
+			roleTag = "换画风原图"
 			lblPrefix = "原图"
-		} else if body.PreserveLayout {
+		} else if body.PreserveLayout || itemLegacyExact {
 			roleTag = "借风保构图参考图"
 		}
 		for idx, p := range srcs {
@@ -1337,7 +1373,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			}
 		}
 	}
-	if body.ExactRemix {
+	if hasStyleSwap {
 		hasRef := len(body.Refs) > 0
 		if !hasRef {
 			for _, it := range body.Items {
@@ -1348,7 +1384,21 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			}
 		}
 		if !hasRef {
-			return nil, bad("「精确复刻」需要挂载对应的原图作为 1:1 视觉基准，请返回复刻准备页确认原图")
+			return nil, bad("「仅换画风」需要挂载原图作为内容与构图基准，请返回复刻页确认原图")
+		}
+		// Ensure style_swap always goes through Skill/style composition (DirectPrompt=false)
+		// whenever a target style is specified so Ref 1 (source) + Ref 2 / style1 work together (#919).
+		if body.DirectPrompt {
+			hasTargetStyle := strings.TrimSpace(body.Input.Style) != ""
+			for _, it := range body.Items {
+				if strings.TrimSpace(it.Style) != "" {
+					hasTargetStyle = true
+					break
+				}
+			}
+			if hasTargetStyle {
+				body.DirectPrompt = false
+			}
 		}
 	}
 	if body.Mode == "" {
@@ -1425,25 +1475,8 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	_, rawModel, _ := strings.Cut(body.ModelRef, ":")
 	canRef := providerSupportsRef(body.ModelRef)
 	supportsAnyRef := isSite || canRef
-	if !supportsAnyRef {
-		needsExactRef := body.ExactRemix
-		if !needsExactRef {
-			for _, it := range body.Items {
-				for _, sp := range it.RefSpecs {
-					r := strings.TrimSpace(sp.Role)
-					if r == "精确复刻原图" || r == "exact_replica" {
-						needsExactRef = true
-						break
-					}
-				}
-				if needsExactRef {
-					break
-				}
-			}
-		}
-		if needsExactRef {
-			return nil, bad("「精确复刻」需要将原图直接发送给生图模型进行 1:1 视觉锁定，但当前所选生图模型不支持参考图（垫图）。请切换至网站官方模型或支持参考图的生图接口。")
-		}
+	if !supportsAnyRef && hasStyleSwap {
+		return nil, bad("「仅换画风」需要将原图发送给生图模型以保持构图与内容不变，但当前所选模型不支持参考图（垫图），请切换至官网模型或支持参考图的生图接口")
 	}
 	seriesOutlineCtx := ""
 	if trimmedOutline := strings.TrimSpace(body.SeriesOutline); trimmedOutline != "" {
@@ -1530,14 +1563,25 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			}
 		}
 		effTheme := synthesizeThemeFromGalleryRefs(it.Theme, galCtx)
+		itemIsStyleSwap := normalizeRemixRefMode(firstStr(it.RefMode, remixRefMode)) == "style_swap"
+		if itemIsStyleSwap && strings.TrimSpace(effTheme) == "" {
+			effTheme = "严格保留所附换画风原图的主体、人物五官姿态与服饰结构、画面构图、背景陈设及图内文字，仅将整张画面按选定的目标画风重新绘制"
+			it.Theme = effTheme
+			body.Items[itemIdx].Theme = effTheme
+		}
+		effStyle := firstStr(it.Style, body.Input.Style, galCtx.Style)
+		if itemIsStyleSwap && strings.TrimSpace(it.Style) == "" && strings.TrimSpace(effStyle) != "" {
+			it.Style = effStyle
+			body.Items[itemIdx].Style = effStyle
+		}
 		in := prompt.Input{
-			Style: firstStr(it.Style, galCtx.Style), Style2: it.Style2,
+			Style: effStyle, Style2: it.Style2,
 			Layout: firstStr(it.Layout, galCtx.Layout), Color: firstStr(it.Color, galCtx.Color),
 			Tone: firstStr(it.Tone, galCtx.Tone), Mood: it.Mood, Theme: effTheme, Ratio: it.Ratio,
 			Text: it.Text, Model: rawModel, Mode: it.Mode, Redraw: it.Redraw,
 			ComicNarration: it.ComicNarration, ComicBubble: it.ComicBubble, Extra: effExtra,
 			SuppressStyleRefIsolation: isSite || len(iRefs) > 0 || !canRef,
-			SuppressGraphicTextSuffix: body.SuppressGraphicTextSuffix || it.SuppressGraphicTextSuffix,
+			SuppressGraphicTextSuffix: body.SuppressGraphicTextSuffix || it.SuppressGraphicTextSuffix || (itemIsStyleSwap && strings.TrimSpace(it.Layout) == ""),
 			OrderedComicText: it.orderedComicText,
 		}
 		// The user's own published resources resolve to their local copy (#170).
@@ -1927,9 +1971,6 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		if body.AutoShareSkip {
 			metaObj["autoShareSkip"] = true
 		}
-		if body.ExactRemix {
-			metaObj["exactRemix"] = true
-		}
 		if remixRefMode != "" {
 			metaObj["remixRefMode"] = remixRefMode
 		}
@@ -1990,9 +2031,6 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		if body.AutoShareSkip {
 			metaMap["autoShareSkip"] = true
 		}
-		if body.ExactRemix {
-			metaMap["exactRemix"] = true
-		}
 		if remixRefMode != "" {
 			metaMap["remixRefMode"] = remixRefMode
 		}
@@ -2040,7 +2078,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			refs = append(refs, guidePath)
 		}
 		finalItemPrompt := itemPrompts[i]
-		if !body.TextOnlyRemix && !body.DirectPrompt && !body.ExactRemix && !isSite && canRef && built[i].UseReference && built[i].ReferenceImage != "" && len(refs) < 6 {
+		if !body.TextOnlyRemix && !body.DirectPrompt && !isSite && canRef && built[i].UseReference && built[i].ReferenceImage != "" && len(refs) < 6 {
 			if resolved := jobs.ResolveRef(built[i].ReferenceImage); resolved != "" {
 				hadSubjectRefs := len(refs) > 0
 				refs = append(refs, resolved)

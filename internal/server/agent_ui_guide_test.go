@@ -199,6 +199,7 @@ func TestAppHelpProfileAndKnowledgeSearch(t *testing.T) {
 		{"视频号和抖音视频怎么免ffmpeg提取字幕导出SRT", "纯 Go 免 ffmpeg"},
 		{"作品库怎么建作品集连拍叠放AB对比和找回缺失原图", "缺失原图找回"},
 		{"精确复刻怎么提取角色进入全屏AI资产架构师", "AI 资产架构师"},
+		{"怎么保留原图构图和文字只换画风", "仅换画风"},
 	}
 	for _, tc := range paraphraseCases {
 		r := reg["search_app_help_docs"].Handler(context.Background(), map[string]any{"query": tc.query}, &AgentRunRequest{}, nil)
@@ -253,6 +254,23 @@ func TestAppHelpProfileAndKnowledgeSearch(t *testing.T) {
 	}
 	for _, e := range staticCrossViewHelpEntries {
 		checkNoHP011("staticCrossViewHelpEntries:"+e.TargetID, e.ViewLabel+" "+e.Region+" "+e.Label+" "+e.Description+" "+strings.Join(e.NearbyControls, " "))
+	}
+
+	// Issue #919 guardrail: zero deprecated 「原样精仿 / 1:1 原图直参」 wording in help KB / UI guide.
+	removedExactCopy := []string{"原样精仿", "1:1 原图直参"}
+	checkNoRemovedExact := func(label, text string) {
+		for _, badWord := range removedExactCopy {
+			if strings.Contains(text, badWord) {
+				t.Fatalf("deprecated exact remix copy violation: %s still contains %q", label, badWord)
+			}
+		}
+	}
+	checkNoRemovedExact("appProductCapabilityMap", appProductCapabilityMap)
+	for _, d := range builtInAppHelpDocs {
+		checkNoRemovedExact("builtInAppHelpDocs:"+d.ID, d.Category+" "+d.Title+" "+d.Summary+" "+d.Content+" "+strings.Join(d.Keywords, " "))
+	}
+	for _, e := range staticCrossViewHelpEntries {
+		checkNoRemovedExact("staticCrossViewHelpEntries:"+e.TargetID, e.ViewLabel+" "+e.Region+" "+e.Label+" "+e.Description+" "+e.TargetText+" "+strings.Join(e.NearbyControls, " "))
 	}
 
 	allRes := reg["search_app_help_docs"].Handler(context.Background(), map[string]any{}, &AgentRunRequest{}, nil)

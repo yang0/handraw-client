@@ -656,6 +656,7 @@ func compileRemixPagePrompts(plan *visualRemixPlan, fidelityMode string) {
 		return
 	}
 	isPromptRecreate := strings.EqualFold(strings.TrimSpace(fidelityMode), "prompt_recreate")
+	isStyleSwap := strings.EqualFold(strings.TrimSpace(fidelityMode), "style_swap")
 	for i := range plan.Pages {
 		pg := &plan.Pages[i]
 		// Inherit observation topology/panels when 1:1 aligned and page omitted them.
@@ -665,7 +666,7 @@ func compileRemixPagePrompts(plan *visualRemixPlan, fidelityMode string) {
 				cp := *obs.Topology
 				pg.Topology = &cp
 			}
-			if len(pg.Panels) == 0 && len(obs.Panels) > 0 && (isPromptRecreate || plan.Exact || len(plan.Pages) == len(plan.Observations)) {
+			if len(pg.Panels) == 0 && len(obs.Panels) > 0 && (isPromptRecreate || isStyleSwap || len(plan.Pages) == len(plan.Observations)) {
 				pg.Panels = append([]VisualPanelSpec(nil), obs.Panels...)
 			}
 		}
