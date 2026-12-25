@@ -338,6 +338,8 @@ func isTransientSheetGenErr(msg string) bool {
 		return false
 	}
 	if strings.Contains(low, "content_policy") ||
+		strings.Contains(low, "content policy") ||
+		strings.Contains(low, "content safety") ||
 		strings.Contains(low, "内容安全") ||
 		strings.Contains(low, "安全过滤") ||
 		strings.Contains(low, "修改提示词") ||
