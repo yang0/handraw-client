@@ -619,7 +619,7 @@ export async function renderRemix(root, ctx, params = {}) {
 
   const picker = createTextModelPicker(
     models,
-    d.modelRef || models.defaultVisionModel || "site:auto",
+    d.modelRef || models.defaultVisionModel || "",
     "vision",
     (ref) => {
       d.modelRef = ref;
@@ -632,7 +632,7 @@ export async function renderRemix(root, ctx, params = {}) {
   d.modelRef = picker.value;
   const refinePicker = createTextModelPicker(
     models,
-    d.refineModelRef || models.defaultTextModel || "site:auto",
+    d.refineModelRef || models.defaultTextModel || "",
     "text",
     (ref) => { d.refineModelRef = ref; },
     { ariaLabel: "精修文本模型", className: "hm-trigger-sm" }
@@ -1019,7 +1019,7 @@ export async function renderRemix(root, ctx, params = {}) {
             exact: isExactPlan,
             fidelityMode: planFidelity,
             preserveLayout: effPlanPreserveLayout,
-            modelRef: d.refineModelRef === "site:auto" ? "site:text" : d.refineModelRef,
+            modelRef: (!d.refineModelRef || d.refineModelRef === "site:auto") ? "site:text" : d.refineModelRef,
           });
           if (unmounted || rev !== d.revision || draft !== d) {
             destroyActiveLoader();

@@ -165,6 +165,8 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
         }
       } else if (readyHarnesses.length) {
         return readyHarnesses[0].defaultRef || `harness:${readyHarnesses[0].id}`;
+      } else if (textProviders.length && textProviders[0].models?.[0]?.id) {
+        return `${textProviders[0].id}:${textProviders[0].models[0].id}`;
       }
     }
     return "site:auto";
@@ -686,7 +688,7 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
     configurable: true,
   });
 
-  return {
+  const ctrl = {
     el: wrap,
     triggerBtn,
     getValue,
@@ -696,6 +698,13 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
     open: openPopover,
     close: closePopover,
   };
+  Object.defineProperty(ctrl, "value", {
+    get: getValue,
+    set: setValue,
+    enumerable: true,
+    configurable: true,
+  });
+  return ctrl;
 }
 
 /**
