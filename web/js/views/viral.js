@@ -226,17 +226,6 @@ function loadSavedTransModel() {
 function saveTransModel(ref) {
   try { localStorage.setItem(VIRAL_TRANS_MODEL_KEY, ref || ""); } catch {}
 }
-function needsChineseTranslate(text) {
-  const s = String(text || "");
-  let han = 0;
-  let latin = 0;
-  for (const ch of s) {
-    const code = ch.codePointAt(0);
-    if (code >= 0x4E00 && code <= 0x9FFF) han++;
-    else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) latin++;
-  }
-  return latin >= 6 && han * 2 < latin;
-}
 
 function platformInfo(id) {
   return PLATFORM_META[id] || PLATFORM_META.other;
@@ -636,6 +625,7 @@ export async function renderViral(root, ctx) {
     // Vault state
     vaultItems: [],
     vaultTotal: 0,
+    vaultFilteredTotal: 0,
     vaultHasMore: false,
     vaultLoading: false,
     vaultLoadSeq: 0,
@@ -999,6 +989,8 @@ export async function renderViral(root, ctx) {
     ...cloudCardCallbacks,
     initialCardSize: sizeSwitcher.getSize(),
     initialViewMode: state.viewMode,
+    showViewModeSwitcher: false,
+    onViewModeChange: (m) => applyViewMode(m),
     onOpenArchive: (ent) => {
       switchTab("archive");
       if (ent?.cacheKey) {
@@ -1010,6 +1002,8 @@ export async function renderViral(root, ctx) {
     ...cloudCardCallbacks,
     initialCardSize: sizeSwitcher.getSize(),
     initialViewMode: state.viewMode,
+    showViewModeSwitcher: false,
+    onViewModeChange: (m) => applyViewMode(m),
     getSuggestedKeywords: () => {
       const kws = [];
       const seen = new Set();
@@ -1031,6 +1025,8 @@ export async function renderViral(root, ctx) {
     ...cloudCardCallbacks,
     initialCardSize: sizeSwitcher.getSize(),
     initialViewMode: state.viewMode,
+    showViewModeSwitcher: false,
+    onViewModeChange: (m) => applyViewMode(m),
     onCountChange: (n) => {
       const nextN = Math.max(0, Number(n || 0));
       if (state.archiveCount !== nextN) {
@@ -1041,6 +1037,8 @@ export async function renderViral(root, ctx) {
   });
   const openBillingWithArchive = (opts = {}) => openCloudBillingHistoryModal({
     ...opts,
+    onOpenRankItem: cloudCardCallbacks.onOpenRankItem,
+    onSavedToVault: cloudCardCallbacks.onSavedToVault,
     onSendToTopicEditor: cloudCardCallbacks.onSendToTopicEditor,
     onOpenInArchive: ({ cacheKey, requestId }) => {
       switchTab("archive");
@@ -2604,11 +2602,12 @@ export async function renderViral(root, ctx) {
       state.vaultFolderCounts = (res.folderCounts && typeof res.folderCounts === "object") ? res.folderCounts : {};
       state.vaultDigestStats = (res.digestStats && typeof res.digestStats === "object") ? res.digestStats : {};
       state.vaultTotal = Number(res.total ?? incoming.length) || 0;
+      state.vaultFilteredTotal = Number(res.filteredTotal ?? res.total ?? incoming.length) || 0;
       state.vaultPlatformCounts = res.platformCounts || {};
       const nextCount = append ? (state.vaultItems.length + incoming.length) : incoming.length;
       state.vaultHasMore = typeof res.hasMore === "boolean"
         ? res.hasMore
-        : (incoming.length >= VAULT_BATCH_SIZE && nextCount < state.vaultTotal);
+        : (incoming.length >= VAULT_BATCH_SIZE && nextCount < state.vaultFilteredTotal);
       for (const it of incoming) {
         if (it.platform === "youtube" && it.videoPath) {
           const vid = extractYouTubeVid(it.sourceUrl);
@@ -2652,8 +2651,9 @@ export async function renderViral(root, ctx) {
 
   function updateVaultSentinelText() {
     if (!currentSentinelEl || state.tab !== "vault") return;
+    const displayTotal = state.vaultFilteredTotal || state.vaultTotal;
     if (state.vaultHasMore) {
-      currentSentinelEl.textContent = `已加载 ${state.vaultItems.length} / ${state.vaultTotal} 条收藏，向下滚动继续加载…`;
+      currentSentinelEl.textContent = `已加载 ${state.vaultItems.length} / ${displayTotal} 条收藏，向下滚动继续加载…`;
     } else if (state.vaultItems.length > 0) {
       currentSentinelEl.textContent = `已展示全部 ${state.vaultItems.length} 条收藏`;
     } else {
@@ -8227,13 +8227,14 @@ export async function renderViral(root, ctx) {
       listPane.appendChild(btn);
     });
     if (state.vaultHasMore) {
+      const displayTotal = state.vaultFilteredTotal || state.vaultTotal;
       listPane.appendChild(
         el("button", {
           type: "button",
           class: "btn btn-sm",
           style: { margin: "8px auto" },
           onClick: () => void loadVault(true),
-        }, `加载更多 (${items.length}/${state.vaultTotal})`)
+        }, `加载更多 (${items.length}/${displayTotal})`)
       );
     }
 

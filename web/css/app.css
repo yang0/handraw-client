@@ -7742,17 +7742,6 @@ dialog.modal.modal-viral-detail .modal-body {
   background: var(--accent);
   flex-shrink: 0;
 }
-.vr-wx-source-tag {
-  font-size: 10.5px;
-  font-weight: 600;
-  color: #15733e;
-  background: color-mix(in srgb, #16914c 10%, var(--paper));
-  border-radius: 4px;
-  padding: 1px 5px;
-  line-height: 1.35;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
 .vr-wx-kind-tag {
   display: inline-flex;
   align-items: center;
@@ -8433,11 +8422,6 @@ dialog.modal.modal-import-article .modal-body {
   gap: 6px;
   padding-top: 6px;
   border-top: 1px dashed color-mix(in srgb, var(--line) 65%, transparent);
-}
-.vr-x-acts-group {
-  display: flex;
-  align-items: center;
-  gap: 4px;
 }
 .vr-x-act-btn {
   appearance: none;
@@ -19565,51 +19549,10 @@ dialog.modal.modal-vr-ingest {
 .vr-rank-view {
   padding-bottom: 24px;
 }
-.vr-rank-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: 12px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-}
-.vr-rank-date-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  flex-shrink: 0;
-}
 .vr-rank-date {
   padding: 4px 8px;
   font-size: 12.5px;
   width: auto;
-}
-.vr-rank-subchips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.vr-rank-subchips .vr-sample-chip.is-active {
-  background: var(--ink);
-  color: var(--paper);
-  border-color: var(--ink);
-}
-.vr-rank-subchips .vr-sample-chip.is-cached::before {
-  content: "";
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #2f855a;
-  margin-right: 5px;
-  vertical-align: 1px;
-}
-.vr-rank-subchips .vr-sample-chip.is-active.is-cached::before {
-  background: #68d391;
 }
 .vr-rank-quotebar {
   display: flex;
@@ -19928,18 +19871,6 @@ dialog.modal.modal-vr-ingest {
   flex-direction: column;
   align-items: center;
   gap: 10px;
-}
-.vr-rank-grid {
-  display: flex;
-  align-items: flex-start;
-  gap: 14px;
-}
-.vr-rank-col {
-  flex: 1 1 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
 }
 .vr-rank-card {
   display: flex;
@@ -20368,17 +20299,6 @@ dialog.modal.modal-vr-ingest {
   background: #23834a;
   margin-right: 5px;
   vertical-align: middle;
-}
-.vr-topic-filterbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px 12px;
-  border-radius: 10px;
-  background: var(--surface);
-  border: 1px solid var(--line);
 }
 .vr-rank-card-body {
   padding: 12px 13px 11px;

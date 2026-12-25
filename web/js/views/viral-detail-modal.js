@@ -461,30 +461,6 @@ export function renderMagazineArticleBody({
 
   const wrap = el("div", { class: "vr-ed-reader-wrap" + (compact ? " is-compact" : "") });
 
-  const effectiveCopy = String(copyTextValue || bodyText || summaryText || "").trim();
-  if (effectiveCopy) {
-    wrap.append(
-      el("div", { class: "vr-ed-reader-toolbar" },
-        el("span", { class: "muted", style: { fontSize: "12px" } }, `正文 · ${effectiveCopy.length} 字`),
-        el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
-          subtitleText
-            ? el("button", {
-                type: "button",
-                class: "btn-link",
-                style: { fontSize: "12px" },
-                onClick: async () => toast(await copyText(subtitleText) ? "✓ 已复制视频字幕" : "复制失败"),
-              }, "复制字幕")
-            : null,
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            onClick: async () => toast(await copyText(effectiveCopy) ? "✓ 已复制全文" : "复制失败"),
-          }, "📋 复制全文")
-        )
-      )
-    );
-  }
-
   const bodyNodes = [];
   let inlineImgCount = 0;
   let inlineVidCount = 0;
@@ -550,6 +526,32 @@ export function renderMagazineArticleBody({
       );
       bodyNodes.push(fig);
     }
+  }
+
+  // Only show the `正文 · N 字 | 📋 复制全文` toolbar when real article body content exists (not placeholder-only un-fetched posts)
+  const effectiveCopy = String(copyTextValue || bodyText || summaryText || "").trim();
+  const hasRealBodyText = bodyNodes.length > 0 && Boolean(effectiveBody && effectiveBody !== String(title || "").trim());
+  if (hasRealBodyText && effectiveCopy) {
+    wrap.append(
+      el("div", { class: "vr-ed-reader-toolbar" },
+        el("span", { class: "muted", style: { fontSize: "12px" } }, `正文 · ${effectiveCopy.length} 字`),
+        el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+          subtitleText
+            ? el("button", {
+                type: "button",
+                class: "btn-link",
+                style: { fontSize: "12px" },
+                onClick: async () => toast(await copyText(subtitleText) ? "✓ 已复制视频字幕" : "复制失败"),
+              }, "复制字幕")
+            : null,
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: async () => toast(await copyText(effectiveCopy) ? "✓ 已复制全文" : "复制失败"),
+          }, "📋 复制全文")
+        )
+      )
+    );
   }
 
   if (bodyNodes.length) {
