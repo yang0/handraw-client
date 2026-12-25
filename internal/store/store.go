@@ -8,18 +8,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
 type DB struct {
-	sql *sql.DB
-	mu  sync.Mutex // serialize writes; SQLite allows one writer
+	sql     *sql.DB
+	path    string
+	mu      sync.Mutex // serialize writes; SQLite allows one writer
+	docsGen atomic.Uint64
 }
 
 const schema = `
@@ -160,7 +164,7 @@ func Open(path string) (*DB, error) {
 	} {
 		_, _ = d.Exec(ddl)
 	}
-	db := &DB{sql: d}
+	db := &DB{sql: d, path: path}
 	// Fail fast at startup if the SQLite file or journal directory is read-only (#499).
 	if err := db.ProbeWrite(); err != nil {
 		_ = d.Close()
@@ -170,6 +174,31 @@ func Open(path string) (*DB, error) {
 }
 
 func (d *DB) Close() error { return d.sql.Close() }
+
+// DocsVersion returns a monotonic counter bumped whenever docs are mutated via this DB handle.
+func (d *DB) DocsVersion() uint64 {
+	if d == nil {
+		return 0
+	}
+	return d.docsGen.Load()
+}
+
+// FileModTimeUnixNano returns the latest on-disk modification timestamp (main DB or WAL)
+// so read caches can detect external SQLite modifications as well.
+func (d *DB) FileModTimeUnixNano() int64 {
+	if d == nil || d.path == "" || d.path == ":memory:" {
+		return 0
+	}
+	var latest int64
+	for _, p := range []string{d.path, d.path + "-wal"} {
+		if st, err := os.Stat(p); err == nil {
+			if mt := st.ModTime().UnixNano(); mt > latest {
+				latest = mt
+			}
+		}
+	}
+	return latest
+}
 
 func Now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
@@ -1082,6 +1111,9 @@ VALUES (?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(kind, id) DO UPDATE SET name=excluded.name, data=excluded.data, updated_at=excluded.updated_at,
  remote_id=excluded.remote_id, remote_rev=excluded.remote_rev, dirty=excluded.dirty, deleted=excluded.deleted`,
 		doc.Kind, doc.ID, doc.Name, rawOr(doc.Data, "{}"), doc.CreatedAt, doc.UpdatedAt, doc.RemoteID, doc.RemoteRev, boolInt(doc.Dirty), boolInt(doc.Deleted))
+	if err == nil {
+		d.docsGen.Add(1)
+	}
 	return err
 }
 
@@ -1130,6 +1162,9 @@ func (d *DB) DeleteDocHard(kind, id string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	_, err := d.sql.Exec(`DELETE FROM docs WHERE kind = ? AND id = ?`, kind, id)
+	if err == nil {
+		d.docsGen.Add(1)
+	}
 	return err
 }
 
@@ -1310,6 +1345,9 @@ func (d *DB) RewritePathPrefix(oldRoot, newRoot string) (PathRewriteStats, error
 
 	if err := tx.Commit(); err != nil {
 		return stats, err
+	}
+	if stats.Docs > 0 {
+		d.docsGen.Add(1)
 	}
 	return stats, nil
 }

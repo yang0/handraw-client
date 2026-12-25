@@ -876,13 +876,15 @@ export function localImg(p, width = MAX_DISPLAY_IMAGE_WIDTH, version = "") {
   return "/files/local?p=" + encodeURIComponent(p) + "&w=" + encodeURIComponent(w) + vq + mediaTokenQuery();
 }
 
-export function viralCoverImg(url) {
+export function viralCoverImg(url, width = 0) {
   const s = String(url || "").trim();
   if (!s) return "";
-  if (isLocalPosixPath(s)) return localImg(s);
+  const w = Number(width) > 0 ? Math.max(120, Math.min(1200, Math.round(Number(width)))) : 0;
+  if (isLocalPosixPath(s)) return w > 0 ? localImg(s, w) : localImg(s);
   if (s.startsWith("data:") || s.startsWith("/")) return s;
   if (s.startsWith("http://") || s.startsWith("https://")) {
-    return "/api/viral/cover?u=" + encodeURIComponent(s) + mediaTokenQuery();
+    const wq = w > 0 ? "&w=" + encodeURIComponent(w) : "";
+    return "/api/viral/cover?u=" + encodeURIComponent(s) + wq + mediaTokenQuery();
   }
   return s;
 }

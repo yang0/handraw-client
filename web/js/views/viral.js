@@ -8,6 +8,17 @@ import { createCloudArchiveController, createHotRanksController, createTopicSear
 import { createTopicEditorController } from "./topic-editor.js";
 import { createViralAccountsController } from "./viral-accounts.js";
 import { openBookmarkSyncModal, openVaultAIOrganizeModal, openVaultSynthesizeModal, renderVaultResurfaceStrip } from "./viral-vault-alchemy.js";
+import {
+  attachRetryableCoverError,
+  bindDetailKeyboardController,
+  buildDetailNavBar,
+  buildMetricSparklineSVG,
+  isTypingOrImeEvent,
+  normalizeCloudItemToModalPost,
+  renderMagazineArticleBody,
+  renderTranslateBar,
+  renderUnifiedMetricChips,
+} from "./viral-detail-modal.js";
 
 const PLATFORM_META = {
   douyin: { label: "抖音", short: "抖音", tone: "dy" },
@@ -225,7 +236,19 @@ function fmtTimeClock(iso) {
 }
 
 const RADAR_BATCH_SIZE = 36;
+const VAULT_BATCH_SIZE = 48;
 const VIRAL_TRANS_MODEL_KEY = "handraw_viral_translate_model";
+const VIRAL_VIEW_MODE_KEY = "handraw_viral_view_mode";
+
+function normalizeViewMode(v) {
+  return (v === "list" || v === "split" || v === "grid") ? v : "grid";
+}
+function loadSavedViewMode() {
+  try { return normalizeViewMode(localStorage.getItem(VIRAL_VIEW_MODE_KEY)); } catch { return "grid"; }
+}
+function saveViewMode(mode) {
+  try { localStorage.setItem(VIRAL_VIEW_MODE_KEY, normalizeViewMode(mode)); } catch {}
+}
 
 function loadSavedTransModel() {
   try { return localStorage.getItem(VIRAL_TRANS_MODEL_KEY) || ""; } catch { return ""; }
@@ -233,21 +256,7 @@ function loadSavedTransModel() {
 function saveTransModel(ref) {
   try { localStorage.setItem(VIRAL_TRANS_MODEL_KEY, ref || ""); } catch {}
 }
-function needsChineseTranslate(text) {
-  const s = String(text || "")
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
-    .replace(/\[([^\]]*)\]\((?:https?:\/\/|\/)[^)]*\)/g, " $1 ")
-    .replace(/https?:\/\/\S+/gi, " ")
-    .replace(/\b[0-9a-f]{20,}\b/gi, " ");
-  let han = 0;
-  let latin = 0;
-  for (const ch of s) {
-    const code = ch.codePointAt(0);
-    if (code >= 0x4E00 && code <= 0x9FFF) han++;
-    else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) latin++;
-  }
-  return latin >= 6 && han * 2 < latin;
-}
+
 
 function platformInfo(id) {
   return PLATFORM_META[id] || PLATFORM_META.other;
@@ -351,15 +360,8 @@ function readFileAsDataURL(file) {
   });
 }
 
-function renderMetricChips(m = {}) {
-  const chips = [];
-  if (m.views > 0) chips.push(el("span", { class: "vr-metric-chip" }, `▶ ${fmtCount(m.views)}`));
-  if (m.likes > 0) chips.push(el("span", { class: "vr-metric-chip" }, `♥ ${fmtCount(m.likes)}`));
-  if (m.collects > 0) chips.push(el("span", { class: "vr-metric-chip" }, `★ ${fmtCount(m.collects)}`));
-  if (m.comments > 0) chips.push(el("span", { class: "vr-metric-chip" }, `💬 ${fmtCount(m.comments)}`));
-  if (m.shares > 0) chips.push(el("span", { class: "vr-metric-chip" }, `↗ ${fmtCount(m.shares)}`));
-  if (m.heat > 0) chips.push(el("span", { class: "vr-metric-chip" }, `🔥 ${fmtCount(m.heat)}`));
-  return chips;
+function renderMetricChips(m = {}, opts = {}) {
+  return renderUnifiedMetricChips(m, opts);
 }
 
 function accountStatusText(acc) {
@@ -553,20 +555,37 @@ function loadSavedViralViewState() {
 
 function persistViralViewState(st, scrollTop = null) {
   const prev = savedViralViewState || {};
+  const tabKey = st.tab || "radar";
+  const nextScrollByTab = { ...(prev.scrollByTab || {}), ...(st.scrollByTab || {}) };
+  if (typeof scrollTop === "number" && Number.isFinite(scrollTop)) {
+    nextScrollByTab[tabKey] = Math.max(0, Math.round(scrollTop));
+  }
   const snap = {
-    tab: st.tab || "radar",
+    tab: tabKey,
+    viewMode: normalizeViewMode(st.viewMode),
     radarPlatform: st.radarPlatform || "all",
     radarAccountId: st.radarAccountId || "",
     radarGroup: st.radarGroup || "",
     radarTimeRange: st.radarTimeRange || "",
     radarOnlyUnread: Boolean(st.radarOnlyUnread),
     radarOnlyOutliers: Boolean(st.radarOnlyOutliers),
+    radarOnlyRising: Boolean(st.radarOnlyRising),
+    radarContentType: st.radarContentType || "",
+    radarHasFullText: Boolean(st.radarHasFullText),
+    radarUnsaved: Boolean(st.radarUnsaved),
+    radarSort: st.radarSort || "",
     radarQ: st.radarQ || "",
     vaultPlatform: st.vaultPlatform || "all",
     vaultSort: st.vaultSort || "latest",
     vaultFavoriteOnly: Boolean(st.vaultFavoriteOnly),
+    vaultFolder: st.vaultFolder || "",
+    vaultDigestStatus: st.vaultDigestStatus || "",
+    vaultContentType: st.vaultContentType || "",
+    vaultHasTranscript: Boolean(st.vaultHasTranscript),
+    vaultAnalyzed: Boolean(st.vaultAnalyzed),
     vaultQ: st.vaultQ || "",
     scrollTop: typeof scrollTop === "number" && Number.isFinite(scrollTop) ? Math.max(0, Math.round(scrollTop)) : (prev.scrollTop || 0),
+    scrollByTab: nextScrollByTab,
   };
   savedViralViewState = snap;
   try {
@@ -581,13 +600,17 @@ export async function renderViral(root, ctx) {
   const initialTab = isKnownViralTab(explicitTab)
     ? explicitTab
     : (isKnownViralTab(prevState.tab) ? prevState.tab : "radar");
-  const initialScrollTop = explicitTab ? 0 : Number(prevState.scrollTop || 0);
+  const initialScrollByTab = (prevState.scrollByTab && typeof prevState.scrollByTab === "object") ? { ...prevState.scrollByTab } : {};
+  const initialScrollTop = explicitTab ? 0 : Number(initialScrollByTab[initialTab] ?? prevState.scrollTop ?? 0);
 
   const state = {
     tab: initialTab, // radar | topic | ranks | vault
+    viewMode: normalizeViewMode(prevState.viewMode || loadSavedViewMode()),
+    scrollByTab: initialScrollByTab,
     // Radar state
     accounts: [],
     syncActivity: new Map(), // accountId -> { stage, stageLabel, progress, added, finishedAt, dismissed }
+    syncStripExpanded: false,
     deepFetchJobs: [],
     dismissedDeepFetchIds: new Set(),
     settings: {
@@ -610,7 +633,10 @@ export async function renderViral(root, ctx) {
     radarOnlyOutliers: Boolean(prevState.radarOnlyOutliers),
     radarOnlyRising: Boolean(prevState.radarOnlyRising),
     radarOnlyIgnored: false,
-    radarSort: prevState.radarSort || "", // "" | "growth" | "outlier"
+    radarContentType: prevState.radarContentType || "", // "" | "image" | "video" | "article"
+    radarHasFullText: Boolean(prevState.radarHasFullText),
+    radarUnsaved: Boolean(prevState.radarUnsaved),
+    radarSort: prevState.radarSort || "", // "" | "growth" | "outlier" | "likes" | "views" | "comments"
     radarQ: prevState.radarQ || "",
     radarPosts: [],
     radarTotal: 0,
@@ -623,27 +649,38 @@ export async function renderViral(root, ctx) {
     radarRisingTotal: 0,
     radarIgnoredTotal: 0,
     radarLoadSeq: 0,
+    radarSplitActiveId: "",
     briefingCollapsed: (() => { try { return localStorage.getItem("handraw:viral:briefingCollapsed") !== "0"; } catch { return true; } })(),
     pendingEditorSeedPrompt: "",
     pendingEditorAutoDecide: false,
     // Vault state
     vaultItems: [],
     vaultTotal: 0,
+    vaultFilteredTotal: 0,
+    vaultHasMore: false,
+    vaultLoading: false,
+    vaultLoadSeq: 0,
+    vaultDigestStats: {},
     vaultTranscriptMatches: {},
     vaultFolders: [],
     vaultFolderCounts: {},
-    vaultFolder: "",
+    vaultFolder: prevState.vaultFolder || "",
+    vaultDigestStatus: prevState.vaultDigestStatus || "", // "" | "undigested" | "reused" | "evergreen" | "archived"
+    vaultContentType: prevState.vaultContentType || "", // "" | "image" | "video" | "article"
+    vaultHasTranscript: Boolean(prevState.vaultHasTranscript),
+    vaultAnalyzed: Boolean(prevState.vaultAnalyzed),
     vaultResurface: null,
     resurfaceCollapsed: (() => { try { return localStorage.getItem("handraw:viral:resurfaceCollapsed") !== "0"; } catch { return true; } })(),
     accountsIssueCount: 0,
     archiveCount: 0,
     vaultPlatformCounts: {},
     vaultPlatform: prevState.vaultPlatform || "all",
-    vaultSort: prevState.vaultSort || "latest", // latest | likes | heat
+    vaultSort: prevState.vaultSort || "latest", // latest | likes | heat | views | published
     vaultFavoriteOnly: Boolean(prevState.vaultFavoriteOnly),
     vaultQ: prevState.vaultQ || "",
     vaultBatchMode: false,
     vaultSelectedIds: new Set(),
+    vaultSplitActiveId: "",
     // Shared
     models: null,
     translateModelRef: loadSavedTransModel(),
@@ -652,7 +689,23 @@ export async function renderViral(root, ctx) {
   const getScrollHost = () => root.closest("main") || document.querySelector("main") || document.scrollingElement;
   const saveCurrentViewState = (withScroll = false) => {
     const sh = withScroll ? getScrollHost() : null;
+    if (sh) state.scrollByTab[state.tab] = Math.max(0, Math.round(sh.scrollTop));
     persistViralViewState(state, sh ? sh.scrollTop : null);
+  };
+  const switchTab = (nextTab) => {
+    if (!nextTab || state.tab === nextTab) return;
+    const sh = getScrollHost();
+    if (sh) state.scrollByTab[state.tab] = Math.max(0, Math.round(sh.scrollTop));
+    state.tab = nextTab;
+    saveCurrentViewState(false);
+    updateHeader();
+    renderBody();
+    const targetScroll = Number(state.scrollByTab[nextTab] || 0);
+    requestAnimationFrame(() => {
+      if (!root.isConnected) return;
+      const sh2 = getScrollHost();
+      if (sh2) sh2.scrollTop = targetScroll;
+    });
   };
 
   const viewWrap = root;
@@ -685,7 +738,7 @@ export async function renderViral(root, ctx) {
       queueRadarSearch();
     },
     onInput: (e) => {
-      if (!radarComposing && !e.isComposing) queueRadarSearch();
+      if (!radarComposing && !e.isComposing && e.keyCode !== 229) queueRadarSearch();
     },
   });
   const radarPlatforms = el("div", { class: "pp-pack-pills", role: "tablist", "aria-label": "按平台筛选对标雷达" });
@@ -701,11 +754,102 @@ export async function renderViral(root, ctx) {
     )
   );
 
+  // Persistent Vault toolbar shell + IME-safe search box (HP-004: never rebuild <input> on keystroke)
+  let vaultSearchTimer = null;
+  let vaultComposing = false;
+  function queueVaultSearch() {
+    clearTimeout(vaultSearchTimer);
+    state.vaultQ = vaultSearch.value;
+    vaultSearchTimer = setTimeout(async () => {
+      await loadVault(false);
+      if (state.tab === "vault") renderBody();
+    }, 200);
+  }
+  const vaultSearch = el("input", {
+    type: "search",
+    class: "input vr-vault-search",
+    placeholder: "搜标题、正文、口播逐字稿金句、热评或作者…",
+    value: state.vaultQ,
+    onCompositionStart: () => {
+      vaultComposing = true;
+      clearTimeout(vaultSearchTimer);
+    },
+    onCompositionEnd: () => {
+      vaultComposing = false;
+      queueVaultSearch();
+    },
+    onInput: (e) => {
+      if (!vaultComposing && !e.isComposing && e.keyCode !== 229) queueVaultSearch();
+    },
+  });
+  const vaultFiltersHost = el("div", { class: "vr-vault-filters", role: "tablist", "aria-label": "按平台筛选我的爆款库" });
+  const vaultSortHost = el("div", { style: { display: "contents" } });
+  const vaultBatchBtnHost = el("div", { style: { display: "contents" } });
+  const vaultToolbar = el("div", { class: "vr-vault-toolbar" },
+    vaultFiltersHost,
+    el("div", { class: "vr-vault-tools" }, vaultSortHost, vaultSearch, vaultBatchBtnHost)
+  );
+  const vaultSmartBarHost = el("div", { class: "vr-vault-smart-bar" });
+  const vaultFolderBarHost = el("div", { class: "vr-folder-bar" });
+  const vaultBatchBarHost = el("div", { class: "vr-vault-batch-bar", hidden: true });
+  const vaultNav = el("div", { class: "vr-sticky-subnav vr-sticky-subnav-vault" },
+    vaultToolbar,
+    vaultSmartBarHost,
+    vaultFolderBarHost,
+    vaultBatchBarHost
+  );
+
+  let hotRanksCtrl = null;
+  let topicSearchCtrl = null;
+  let archiveCtrl = null;
+
   const sizeSwitcher = createCardSizeSwitcher({
     storageKey: "handraw_viral_card_size",
     defaultSize: "2x",
     host: bodyEl,
+    onChange: (nextSize) => {
+      hotRanksCtrl?.setCardSize?.(nextSize);
+      topicSearchCtrl?.setCardSize?.(nextSize);
+      archiveCtrl?.setCardSize?.(nextSize);
+    },
   });
+
+  // Shared View Mode Switcher: 瀑布流 (grid) / 列表 (list) / 分栏 (split)
+  const VIEW_MODE_DEFS = [
+    { id: "grid", label: "瀑布流", title: "瀑布流卡片视图" },
+    { id: "list", label: "列表", title: "高密度紧凑列表，一屏快速横评 15-20 条" },
+    { id: "split", label: "分栏", title: "左右分栏速读，支持 J/K 键盘快筛" },
+  ];
+  const viewModeBtns = [];
+  function applyViewMode(nextMode) {
+    const target = normalizeViewMode(nextMode);
+    if (state.viewMode === target) return;
+    state.viewMode = target;
+    saveViewMode(target);
+    saveCurrentViewState(false);
+    viewModeBtns.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === target)));
+    hotRanksCtrl?.setViewMode?.(target);
+    topicSearchCtrl?.setViewMode?.(target);
+    archiveCtrl?.setViewMode?.(target);
+    if (state.tab === "radar" || state.tab === "vault") {
+      renderBody();
+    }
+  }
+  for (const def of VIEW_MODE_DEFS) {
+    viewModeBtns.push(el("button", {
+      type: "button",
+      class: "vr-view-mode-btn",
+      dataset: { mode: def.id },
+      "aria-pressed": String(state.viewMode === def.id),
+      title: def.title,
+      onClick: () => applyViewMode(def.id),
+    }, def.label));
+  }
+  const viewModeSwitcher = el("div", {
+    class: "vr-view-switcher",
+    role: "toolbar",
+    "aria-label": "浏览视图模式切换",
+  }, ...viewModeBtns);
 
   pageHead.append(
     el("div", { class: "row", style: { gap: "14px", alignItems: "center", flexWrap: "wrap" } },
@@ -723,7 +867,13 @@ export async function renderViral(root, ctx) {
   let currentMasonryGrid = null;
   let currentSentinelEl = null;
 
+  let currentSplitCleanup = null;
+
   function disconnectObservers() {
+    if (typeof currentSplitCleanup === "function") {
+      try { currentSplitCleanup(); } catch {}
+      currentSplitCleanup = null;
+    }
     if (imgRecycleObserver) {
       imgRecycleObserver.disconnect();
       imgRecycleObserver = null;
@@ -773,8 +923,12 @@ export async function renderViral(root, ctx) {
         disconnectObservers();
         return;
       }
-      if (entries.some((e) => e.isIntersecting) && state.tab === "radar" && state.radarHasMore && !state.radarLoading) {
-        void loadRadarPosts(true);
+      if (entries.some((e) => e.isIntersecting)) {
+        if (state.tab === "radar" && state.radarHasMore && !state.radarLoading) {
+          void loadRadarPosts(true);
+        } else if (state.tab === "vault" && state.vaultHasMore && !state.vaultLoading) {
+          void loadVault(true);
+        }
       }
     }, { root: scrollRoot, rootMargin: "900px 0px 900px 0px" });
     sentinelObserver.observe(sentinelEl);
@@ -801,32 +955,35 @@ export async function renderViral(root, ctx) {
       updateHeader();
     },
     openWallet: (url) => openWallet(url || "https://handraw-style.com/?view=wallet"),
-    onOpenRankItem: async (item) => {
-      try {
-        const res = await api("POST", "/api/viral/cloud/open-item", item);
-        if (res?.post) {
-          void openRadarPostModal(res.post, null);
-        } else {
-          const ext = resolveExternalPostLink(item);
-          if (ext?.url) openURL(ext.url);
-        }
-      } catch (err) {
-        toast(err?.message || "打开详情失败");
+    onOpenRankItem: async (item, context = null) => {
+      if (!item) return;
+      const source = context?.source || (state.tab === "topic" ? "topic" : (state.tab === "archive" ? "archive" : "ranks"));
+      const rawItems = Array.isArray(context?.items) && context.items.length ? context.items : [item];
+      const normalizedItems = rawItems.map((x) => normalizeCloudItemToModalPost(x, source)).filter(Boolean);
+      let idx = typeof context?.index === "number" ? context.index : rawItems.indexOf(item);
+      if (idx < 0 || idx >= normalizedItems.length) idx = 0;
+      const targetPost = normalizedItems[idx] || normalizeCloudItemToModalPost(item, source);
+      if (targetPost) {
+        void openRadarPostModal(targetPost, null, {
+          items: normalizedItems,
+          index: idx,
+          source,
+          onItemSaved: context?.onItemSaved,
+        });
+      } else {
+        const ext = resolveExternalPostLink(item);
+        if (ext?.url) openURL(ext.url);
       }
     },
     onSearchTopic: (item) => {
       const kw = String(item?.title || item?.authorName || "").trim();
       if (!kw) return toast("当前条目暂无可用于检索的标题或关键词");
       topicSearchCtrl.openWithKeyword(null, kw, { preferredPlatform: item?.platform });
-      state.tab = "topic";
-      updateHeader();
-      renderBody();
+      switchTab("topic");
     },
     onSendToTopicEditor: (items) => {
       const added = topicEditorCtrl.enqueueFilterCandidates(items);
-      state.tab = "editor";
-      updateHeader();
-      renderBody();
+      switchTab("editor");
       toast(added > 0 ? `已送入 ${added} 条候选素材给「选题主编」，点击「让毒舌主编拍板」即可筛出今日主推` : "已切换到「选题主编」");
     },
     onFeedTopicSample: (prefill) => {
@@ -859,19 +1016,25 @@ export async function renderViral(root, ctx) {
       if (root.isConnected) updateHeader();
     },
   });
-  const hotRanksCtrl = createHotRanksController({
+  hotRanksCtrl = createHotRanksController({
     ...cloudCardCallbacks,
+    initialCardSize: sizeSwitcher.getSize(),
+    initialViewMode: state.viewMode,
+    showViewModeSwitcher: false,
+    onViewModeChange: (m) => applyViewMode(m),
     onOpenArchive: (ent) => {
-      state.tab = "archive";
-      updateHeader();
-      renderBody();
+      switchTab("archive");
       if (ent?.cacheKey) {
         setTimeout(() => void archiveCtrl.openSnapshot(bodyEl, { cacheKey: ent.cacheKey, requestId: ent.latestRequestId || "" }), 80);
       }
     },
   });
-  const topicSearchCtrl = createTopicSearchController({
+  topicSearchCtrl = createTopicSearchController({
     ...cloudCardCallbacks,
+    initialCardSize: sizeSwitcher.getSize(),
+    initialViewMode: state.viewMode,
+    showViewModeSwitcher: false,
+    onViewModeChange: (m) => applyViewMode(m),
     getSuggestedKeywords: () => {
       const kws = [];
       const seen = new Set();
@@ -889,22 +1052,27 @@ export async function renderViral(root, ctx) {
       return kws.slice(0, 6);
     },
   });
-  const archiveCtrl = createCloudArchiveController({
+  archiveCtrl = createCloudArchiveController({
     ...cloudCardCallbacks,
+    initialCardSize: sizeSwitcher.getSize(),
+    initialViewMode: state.viewMode,
+    showViewModeSwitcher: false,
+    onViewModeChange: (m) => applyViewMode(m),
     onCountChange: (n) => {
-      if (state.archiveCount !== n) {
-        state.archiveCount = n;
+      const nextN = Math.max(0, Number(n || 0));
+      if (state.archiveCount !== nextN) {
+        state.archiveCount = nextN;
         if (root.isConnected) updateHeader();
       }
     },
   });
   const openBillingWithArchive = (opts = {}) => openCloudBillingHistoryModal({
     ...opts,
+    onOpenRankItem: cloudCardCallbacks.onOpenRankItem,
+    onSavedToVault: cloudCardCallbacks.onSavedToVault,
     onSendToTopicEditor: cloudCardCallbacks.onSendToTopicEditor,
     onOpenInArchive: ({ cacheKey, requestId }) => {
-      state.tab = "archive";
-      updateHeader();
-      renderBody();
+      switchTab("archive");
       archiveCtrl.openSnapshot(bodyEl, { cacheKey, requestId });
     },
   });
@@ -915,7 +1083,23 @@ export async function renderViral(root, ctx) {
       if (state.tab === "ranks") hotRanksCtrl.onBalanceRefresh({ force: false });
     },
   });
-  void archiveCtrl.preloadCount();
+  // Fetch accurate archive count on initial mount (prevents stale `历史数据档案 1` badge)
+  async function loadInitialArchiveCount() {
+    try {
+      const res = await api("GET", "/api/viral/cloud/archive?sync=0&limit=400");
+      const cnt = Math.max(
+        Number(res?.summary?.totalArchives || 0),
+        Array.isArray(res?.items) ? res.items.length : 0
+      );
+      if (cnt > 0 && state.archiveCount !== cnt) {
+        state.archiveCount = cnt;
+        if (root.isConnected) updateHeader();
+      }
+    } catch {
+      void archiveCtrl.preloadCount?.();
+    }
+  }
+  void loadInitialArchiveCount();
 
   // #607: Refresh hot-rank & topic-search quotes when balance updates or when
   // returning to the desktop window after recharging on the website.
@@ -1243,6 +1427,7 @@ export async function renderViral(root, ctx) {
     scrollHostEl?.removeEventListener("scroll", onMainScroll);
     clearTimeout(liveRefreshTimer);
     clearTimeout(radarSearchTimer);
+    clearTimeout(vaultSearchTimer);
     clearTimeout(syncStripRetireTimer);
     activeModalDeepFetchHook = null;
     activeVaultVideoCachedHook = null;
@@ -1363,71 +1548,123 @@ export async function renderViral(root, ctx) {
     };
     setClipperAttention(Boolean(extQueuedWithoutWorker));
 
-    radarSyncStripHost.append(
-      el("div", { class: "vr-sync-card" + (allFinished ? (errItems.length ? " is-warn" : " is-done") : "") },
-        el("div", { class: "vr-sync-top" },
-          el("div", { class: "vr-sync-head-left" },
+    const onDismissAll = async () => {
+      const cancelIds = liveItems.map(({ acc }) => acc.id).filter(Boolean);
+      for (const { acc } of visible) {
+        const prev = state.syncActivity.get(acc.id) || {};
+        state.syncActivity.set(acc.id, { ...prev, stage: "idle", progress: 0, dismissed: true });
+        if (acc.status === "queued" || acc.status === "syncing") {
+          acc.status = acc.lastCheckedAt ? "ok" : "idle";
+          acc.stage = "";
+          acc.stageLabel = "";
+          acc.progress = 0;
+        }
+      }
+      renderRadarSyncStrip();
+      activeDrawerRefresh?.();
+      if (cancelIds.length) {
+        try {
+          await api("POST", "/api/viral/radar/sync/cancel", { accountIds: cancelIds });
+          pulseAnchor(null, "muted");
+        } catch (err) {
+          toast(err?.message || "取消排队失败", "error");
+        }
+      }
+    };
+
+    const slimSummary = !allFinished
+      ? `抓取中 ${doneItems.length}/${visible.length}${extQueuedWithoutWorker ? " · 等待 Chrome 捕手接单" : ` · ${liveItems[0]?.acc?.name || ""}`}`
+      : (errItems.length && !doneItems.length
+          ? `${errItems.length} 个对标号巡检需处理`
+          : (totalAdded > 0 ? `巡检完成 · 新增 ${totalAdded} 条` : "巡检完成 · 已是最新"));
+
+    if (!state.syncStripExpanded) {
+      radarSyncStripHost.append(
+        el("div", { class: "vr-sync-slim" + (allFinished ? (errItems.length ? " is-warn" : " is-done") : "") },
+          el("div", { class: "vr-sync-slim-left" },
             makeRadarWaveEl(allFinished ? (errItems.length ? "warn" : "done") : "live"),
-            el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
-              el("div", { class: "vr-sync-headline" }, headline),
-              extQueuedWithoutWorker
-                ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, "小红书 / 抖音 / X 需通过 Chrome 浏览器插件采集，当前未检测到插件上线")
-                : null
-            )
+            el("span", { class: "vr-sync-slim-text", title: headline }, slimSummary),
+            !allFinished ? el("span", { class: "vr-deep-pct" }, `${avgPct}%`) : null
           ),
-          el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexShrink: 0 } },
-            !allFinished ? el("span", { class: "vr-deep-pct" }, `${avgPct}%`) : null,
+          el("div", { class: "vr-sync-slim-acts" },
+            extQueuedWithoutWorker
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-xs btn-primary",
+                  onClick: () => openClipperSetupModal({}),
+                }, "安装插件")
+              : null,
+            el("button", {
+              type: "button",
+              class: "btn-link vr-sync-slim-toggle",
+              onClick: () => {
+                state.syncStripExpanded = true;
+                renderRadarSyncStrip();
+              },
+            }, "展开 ▾"),
             el("button", {
               type: "button",
               class: "vr-deep-dismiss",
               title: allFinished ? "收起" : "取消排队并收起",
               "aria-label": allFinished ? "收起" : "取消排队并收起",
-              onClick: async () => {
-                const cancelIds = liveItems.map(({ acc }) => acc.id).filter(Boolean);
-                for (const { acc } of visible) {
-                  const prev = state.syncActivity.get(acc.id) || {};
-                  state.syncActivity.set(acc.id, { ...prev, stage: "idle", progress: 0, dismissed: true });
-                  if (acc.status === "queued" || acc.status === "syncing") {
-                    acc.status = acc.lastCheckedAt ? "ok" : "idle";
-                    acc.stage = "";
-                    acc.stageLabel = "";
-                    acc.progress = 0;
-                  }
-                }
-                renderRadarSyncStrip();
-                activeDrawerRefresh?.();
-                if (cancelIds.length) {
-                  try {
-                    await api("POST", "/api/viral/radar/sync/cancel", { accountIds: cancelIds });
-                    pulseAnchor(null, "muted");
-                  } catch (err) {
-                    toast(err?.message || "取消排队失败", "error");
-                  }
-                }
-              },
+              onClick: onDismissAll,
             }, "×")
           )
-        ),
-        extQueuedWithoutWorker
-          ? el("div", { class: "vr-clipper-guide-bar" },
-              el("span", { class: "vr-clipper-guide-text" },
-                "☝ 还没装插件或未连接？点击右侧按钮（或右上角高亮的「🧩 Chrome 灵感捕手」）按 2 步引导安装/刷新，并在 Chrome 登录对应平台后自动接单。"
-              ),
+        )
+      );
+    } else {
+      radarSyncStripHost.append(
+        el("div", { class: "vr-sync-card" + (allFinished ? (errItems.length ? " is-warn" : " is-done") : "") },
+          el("div", { class: "vr-sync-top" },
+            el("div", { class: "vr-sync-head-left" },
+              makeRadarWaveEl(allFinished ? (errItems.length ? "warn" : "done") : "live"),
+              el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
+                el("div", { class: "vr-sync-headline" }, headline),
+                extQueuedWithoutWorker
+                  ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, "小红书 / 抖音 / X 需通过 Chrome 浏览器插件采集，当前未检测到插件上线")
+                  : null
+              )
+            ),
+            el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexShrink: 0 } },
+              !allFinished ? el("span", { class: "vr-deep-pct" }, `${avgPct}%`) : null,
               el("button", {
                 type: "button",
-                class: "btn btn-sm btn-primary vr-clipper-guide-cta",
-                onClick: () => openClipperSetupModal({}),
-              }, "🧩 安装 / 配置 Chrome 灵感捕手 →")
+                class: "btn-link vr-sync-slim-toggle",
+                onClick: () => {
+                  state.syncStripExpanded = false;
+                  renderRadarSyncStrip();
+                },
+              }, "收起 ▴"),
+              el("button", {
+                type: "button",
+                class: "vr-deep-dismiss",
+                title: allFinished ? "收起" : "取消排队并收起",
+                "aria-label": allFinished ? "收起" : "取消排队并收起",
+                onClick: onDismissAll,
+              }, "×")
             )
-          : null,
-        pills,
-        !allFinished
-          ? el("div", { class: "vr-sync-progress-track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(avgPct) },
-              el("div", { class: "vr-sync-progress-fill is-flowing", style: { width: `${avgPct}%` } })
-            )
-          : null
-      )
-    );
+          ),
+          extQueuedWithoutWorker
+            ? el("div", { class: "vr-clipper-guide-bar" },
+                el("span", { class: "vr-clipper-guide-text" },
+                  "☝ 还没装插件或未连接？点击右侧按钮按 2 步引导安装/刷新，并在 Chrome 登录对应平台后自动接单。"
+                ),
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm btn-primary vr-clipper-guide-cta",
+                  onClick: () => openClipperSetupModal({}),
+                }, "🧩 安装 / 配置 Chrome 灵感捕手 →")
+              )
+            : null,
+          pills,
+          !allFinished
+            ? el("div", { class: "vr-sync-progress-track", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(avgPct) },
+                el("div", { class: "vr-sync-progress-fill is-flowing", style: { width: `${avgPct}%` } })
+              )
+            : null
+        )
+      );
+    }
     if (allFinished) {
       syncStripRetireTimer = setTimeout(() => {
         if (root.isConnected) renderRadarSyncStrip();
@@ -2400,33 +2637,97 @@ export async function renderViral(root, ctx) {
     state.vaultResurface = res;
   }
 
-  async function loadVault() {
-    const qs = new URLSearchParams();
-    if (state.vaultPlatform && state.vaultPlatform !== "all") qs.set("platform", state.vaultPlatform);
-    if (state.vaultFavoriteOnly) qs.set("favorite", "1");
-    if (state.vaultFolder) qs.set("folder", state.vaultFolder);
-    if (state.vaultSort && state.vaultSort !== "latest") qs.set("sort", state.vaultSort);
-    if (state.vaultQ.trim()) qs.set("q", state.vaultQ.trim());
-    const res = await api("GET", `/api/viral?${qs.toString()}`).catch(() => ({ items: [], total: 0, platformCounts: {}, folders: [], folderCounts: {} }));
-    state.vaultItems = res.items || [];
-    state.vaultTranscriptMatches = (res && typeof res.transcriptMatches === "object" && res.transcriptMatches) ? res.transcriptMatches : {};
-    state.vaultFolders = Array.isArray(res.folders) ? res.folders : [];
-    state.vaultFolderCounts = (res.folderCounts && typeof res.folderCounts === "object") ? res.folderCounts : {};
-    for (const it of state.vaultItems) {
-      if (it.platform === "youtube" && it.videoPath) {
-        const vid = extractYouTubeVid(it.sourceUrl);
-        if (vid) cachedYouTubeVideoPaths.set(vid, it.videoPath);
-      } else if (it.platform === "bilibili" && it.videoPath) {
-        const bvid = extractBilibiliBvid(it.sourceUrl || it.canonicalKey);
-        if (bvid) cachedBilibiliVideoPaths.set(bvid, it.videoPath);
-      } else if (it.platform === "x_article" && it.videoPath) {
-        const xid = extractXStatusId(it.sourceUrl || it.canonicalKey);
-        if (xid) cachedXVideoPaths.set(xid, it.videoPath);
-      }
+  let currentVaultListEl = null;
+  let currentRadarListEl = null;
+
+  async function loadVault(append = false) {
+    if (state.vaultLoading && append) return;
+    const seq = ++state.vaultLoadSeq;
+    const offset = append ? state.vaultItems.length : 0;
+    state.vaultLoading = true;
+    if (append && currentSentinelEl) {
+      currentSentinelEl.textContent = "正在加载更多收藏…";
     }
-    state.vaultTotal = res.total || 0;
-    state.vaultPlatformCounts = res.platformCounts || {};
-    updateHeader();
+    try {
+      const qs = new URLSearchParams();
+      if (state.vaultPlatform && state.vaultPlatform !== "all") qs.set("platform", state.vaultPlatform);
+      if (state.vaultFavoriteOnly) qs.set("favorite", "1");
+      if (state.vaultFolder) qs.set("folder", state.vaultFolder);
+      if (state.vaultDigestStatus) qs.set("digestStatus", state.vaultDigestStatus);
+      if (state.vaultContentType) qs.set("contentType", state.vaultContentType);
+      if (state.vaultHasTranscript) qs.set("hasTranscript", "1");
+      if (state.vaultAnalyzed) qs.set("analyzed", "1");
+      if (state.vaultSort && state.vaultSort !== "latest") qs.set("sort", state.vaultSort);
+      if (state.vaultQ.trim()) qs.set("q", state.vaultQ.trim());
+      qs.set("offset", String(offset));
+      qs.set("limit", String(VAULT_BATCH_SIZE));
+      const res = await api("GET", `/api/viral?${qs.toString()}`).catch(() => ({ items: [], total: 0, platformCounts: {}, folders: [], folderCounts: {}, digestStats: {} }));
+      if (seq !== state.vaultLoadSeq || !viewWrap.isConnected) return;
+      const incoming = Array.isArray(res.items) ? res.items : [];
+      state.vaultTranscriptMatches = (res && typeof res.transcriptMatches === "object" && res.transcriptMatches)
+        ? (append ? { ...state.vaultTranscriptMatches, ...res.transcriptMatches } : res.transcriptMatches)
+        : (append ? state.vaultTranscriptMatches : {});
+      state.vaultFolders = Array.isArray(res.folders) ? res.folders : [];
+      state.vaultFolderCounts = (res.folderCounts && typeof res.folderCounts === "object") ? res.folderCounts : {};
+      state.vaultDigestStats = (res.digestStats && typeof res.digestStats === "object") ? res.digestStats : {};
+      state.vaultTotal = Number(res.total ?? incoming.length) || 0;
+      state.vaultFilteredTotal = Number(res.filteredTotal ?? res.total ?? incoming.length) || 0;
+      state.vaultPlatformCounts = res.platformCounts || {};
+      const nextCount = append ? (state.vaultItems.length + incoming.length) : incoming.length;
+      state.vaultHasMore = typeof res.hasMore === "boolean"
+        ? res.hasMore
+        : (incoming.length >= VAULT_BATCH_SIZE && nextCount < state.vaultFilteredTotal);
+      for (const it of incoming) {
+        if (it.platform === "youtube" && it.videoPath) {
+          const vid = extractYouTubeVid(it.sourceUrl);
+          if (vid) cachedYouTubeVideoPaths.set(vid, it.videoPath);
+        } else if (it.platform === "bilibili" && it.videoPath) {
+          const bvid = extractBilibiliBvid(it.sourceUrl || it.canonicalKey);
+          if (bvid) cachedBilibiliVideoPaths.set(bvid, it.videoPath);
+        } else if (it.platform === "x_article" && it.videoPath) {
+          const xid = extractXStatusId(it.sourceUrl || it.canonicalKey);
+          if (xid) cachedXVideoPaths.set(xid, it.videoPath);
+        }
+      }
+      if (append && incoming.length > 0 && state.tab === "vault") {
+        const startIdx = state.vaultItems.length;
+        state.vaultItems = state.vaultItems.concat(incoming);
+        if (state.viewMode === "grid" && currentMasonryGrid && currentMasonryGrid.isConnected) {
+          const frag = document.createDocumentFragment();
+          for (let i = 0; i < incoming.length; i++) {
+            frag.appendChild(renderVaultCard(incoming[i], startIdx + i));
+          }
+          currentMasonryGrid.appendChild(frag);
+          currentMasonryGrid.relayout?.();
+        } else if (state.viewMode === "list" && currentVaultListEl && currentVaultListEl.isConnected) {
+          const frag = document.createDocumentFragment();
+          for (let i = 0; i < incoming.length; i++) {
+            frag.appendChild(renderVaultListRow(incoming[i], startIdx + i));
+          }
+          currentVaultListEl.appendChild(frag);
+        } else {
+          renderBody();
+        }
+        updateVaultSentinelText();
+      } else {
+        state.vaultItems = incoming;
+      }
+      updateHeader();
+    } finally {
+      if (seq === state.vaultLoadSeq) state.vaultLoading = false;
+    }
+  }
+
+  function updateVaultSentinelText() {
+    if (!currentSentinelEl || state.tab !== "vault") return;
+    const displayTotal = state.vaultFilteredTotal || state.vaultTotal;
+    if (state.vaultHasMore) {
+      currentSentinelEl.textContent = `已加载 ${state.vaultItems.length} / ${displayTotal} 条收藏，向下滚动继续加载…`;
+    } else if (state.vaultItems.length > 0) {
+      currentSentinelEl.textContent = `已展示全部 ${state.vaultItems.length} 条收藏`;
+    } else {
+      currentSentinelEl.textContent = "";
+    }
   }
 
   // ==================== REUSABLE XHS-STYLE CAROUSEL & VIDEO STAGE (#521) ====================
@@ -2485,6 +2786,7 @@ export async function renderViral(root, ctx) {
     durationSec = 0,
     hasLocalContent = false,
     videoUnavailableHint = "",
+    isVault = false,
     onRequestVideoFetch = null,
     onRegisterCleanup = null,
   }) {
@@ -2724,13 +3026,15 @@ export async function renderViral(root, ctx) {
                 : "点击前往原帖播放完整视频"))
         ),
         el("div", { class: "row", style: { gap: "8px", justifyContent: "center", flexWrap: "wrap" } },
-          onRequestVideoFetch && (!embedInfo || ((embedInfo.provider === "youtube" || embedInfo.provider === "bilibili") && !videoSrc))
+          onRequestVideoFetch && (!embedInfo || ((embedInfo.provider === "youtube" || embedInfo.provider === "bilibili") && !videoSrc) || Boolean(reasonText))
             ? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => onRequestVideoFetch() },
-                (embedInfo?.provider === "youtube" || embedInfo?.provider === "bilibili")
-                  ? "⬇ 缓存本地视频（离线播放/截帧）"
-                  : (platform === "wechat_channels"
-                      ? "⬇ 下载本地视频（离线播放/截帧）"
-                      : (platform === "x_article" ? "⬇ 下载 X 原视频（离线播放/截帧）" : "获取视频直链")))
+                reasonText
+                  ? "↻ 重新拉取本地视频"
+                  : ((embedInfo?.provider === "youtube" || embedInfo?.provider === "bilibili")
+                    ? "⬇ 缓存本地视频（离线播放/截帧）"
+                    : (platform === "wechat_channels"
+                        ? "⬇ 下载本地视频（离线播放/截帧）"
+                        : (platform === "x_article" ? "⬇ 下载 X 原视频（离线播放/截帧）" : (isVault ? "↻ 重新拉取本地视频" : "获取视频直链")))))
             : null,
           sourceUrl
             ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(sourceUrl) }, "原帖播放 ↗")
@@ -2836,10 +3140,29 @@ export async function renderViral(root, ctx) {
       const lbBrokenHint = el("div", {
         class: "hd-img-fallback is-social",
         hidden: true,
-        style: { maxWidth: "360px", maxHeight: "170px", margin: "auto" },
+        style: { maxWidth: "380px", maxHeight: "190px", margin: "auto" },
       },
         el("span", { class: "hd-img-fallback-ico", "aria-hidden": "true" }, "🖼"),
-        el("span", { class: "hd-img-fallback-txt" }, lbBrokenText)
+        el("span", { class: "hd-img-fallback-txt" }, "图片加载失败"),
+        el("div", { class: "row", style: { gap: "8px", marginTop: "6px", justifyContent: "center" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            onClick: (ev) => {
+              ev.stopPropagation();
+              const s = slides[lbIdx];
+              if (!s) return;
+              const raw = s.fullSrc || s.src || "";
+              const sep = raw.includes("?") ? "&" : "?";
+              lbBrokenHint.hidden = true;
+              lbImg.hidden = false;
+              lbImg.src = `${raw}${sep}_r=${Date.now()}`;
+            },
+          }, "↻ 重试封面"),
+          sourceUrl
+            ? el("button", { type: "button", class: "btn btn-sm", onClick: (ev) => { ev.stopPropagation(); openURL(sourceUrl); } }, "打开原帖 ↗")
+            : null
+        )
       );
       const lbImg = el("img", {
         class: "vr-lb-img",
@@ -2951,16 +3274,37 @@ export async function renderViral(root, ctx) {
       }
 
       const frame = el("div", { class: "vr-xhs-stage" });
-      const stageBrokenText = hasLocalContent
-        ? "当前配图原链接已失效 · 可点下方「↻ 重抓」或右上「原帖 ↗」"
-        : "原帖封面已失效 · 可点右侧「深度抓取」或「原帖 ↗」";
+      let stageRetryCount = 0;
       const stageBrokenHint = el("div", {
         class: "hd-img-fallback is-social",
         hidden: true,
         style: { position: "absolute", inset: "16px", width: "auto", height: "auto" },
       },
         el("span", { class: "hd-img-fallback-ico", "aria-hidden": "true" }, "🖼"),
-        el("span", { class: "hd-img-fallback-txt" }, stageBrokenText)
+        el("span", { class: "hd-img-fallback-txt" }, isVault ? "图片加载失败" : "图片加载失败 · 可点击重试或打开原帖"),
+        el("div", { class: "row", style: { gap: "8px", marginTop: "6px", justifyContent: "center" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            onClick: (ev) => {
+              ev.stopPropagation();
+              const cur = slides[curIdx];
+              if (!cur || !cur.src) return;
+              stageRetryCount++;
+              const sep = cur.src.includes("?") ? "&" : "?";
+              stageBrokenHint.hidden = true;
+              mainImg.style.visibility = "";
+              mainImg.src = `${cur.src}${sep}_r=${Date.now()}_${stageRetryCount}`;
+            },
+          }, "↻ 重试封面"),
+          sourceUrl
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: (ev) => { ev.stopPropagation(); openURL(sourceUrl); },
+              }, "打开原帖 ↗")
+            : null
+        )
       );
       const mainImg = el("img", {
         class: "vr-xhs-img",
@@ -3167,6 +3511,9 @@ export async function renderViral(root, ctx) {
     if (state.radarOnlyOutliers) qs.set("onlyOutliers", "1");
     if (state.radarOnlyRising) qs.set("onlyRising", "1");
     if (state.radarOnlyIgnored) qs.set("onlyIgnored", "1");
+    if (state.radarContentType) qs.set("contentType", state.radarContentType);
+    if (state.radarHasFullText) qs.set("hasFullText", "1");
+    if (state.radarUnsaved) qs.set("unsaved", "1");
     if (state.radarSort) qs.set("sort", state.radarSort);
     if (state.radarQ.trim()) qs.set("q", state.radarQ.trim());
     qs.set("offset", String(offset));
@@ -3194,14 +3541,25 @@ export async function renderViral(root, ctx) {
       state.radarOutlierTotal = res.outlierTotal || 0;
       state.radarRisingTotal = res.risingTotal || 0;
       state.radarIgnoredTotal = res.ignoredTotal || 0;
-      if (append && currentMasonryGrid && currentMasonryGrid.isConnected) {
+      if (append && state.tab === "radar") {
+        const startIdx = state.radarPosts.length;
         state.radarPosts = state.radarPosts.concat(incoming);
-        const frag = document.createDocumentFragment();
-        for (const p of incoming) {
-          frag.appendChild(renderRadarCard(p));
+        if (state.viewMode === "grid" && currentMasonryGrid && currentMasonryGrid.isConnected) {
+          const frag = document.createDocumentFragment();
+          for (const p of incoming) {
+            frag.appendChild(renderRadarCard(p));
+          }
+          currentMasonryGrid.appendChild(frag);
+          currentMasonryGrid.relayout?.();
+        } else if (state.viewMode === "list" && currentRadarListEl && currentRadarListEl.isConnected) {
+          const frag = document.createDocumentFragment();
+          for (let i = 0; i < incoming.length; i++) {
+            frag.appendChild(renderRadarListRow(incoming[i], startIdx + i));
+          }
+          currentRadarListEl.appendChild(frag);
+        } else {
+          renderBody();
         }
-        currentMasonryGrid.appendChild(frag);
-        currentMasonryGrid.relayout?.();
         updateSentinelText();
       } else {
         state.radarPosts = incoming;
@@ -3258,9 +3616,7 @@ export async function renderViral(root, ctx) {
         "aria-selected": String(active),
         onClick: () => {
           if (active) return;
-          state.tab = targetTab;
-          updateHeader();
-          renderBody();
+          switchTab(targetTab);
         },
       }, label, count > 0 ? el("span", { class: "pp-tab-cnt" + (isUnreadBadge ? " vr-unread-cnt" : "") }, String(count)) : null);
 
@@ -3289,9 +3645,7 @@ export async function renderViral(root, ctx) {
             "aria-selected": String(isAct),
             onClick: () => {
               if (state.tab === id) return;
-              state.tab = id;
-              updateHeader();
-              renderBody();
+              switchTab(id);
             },
           }, lbl, cnt > 0 ? el("span", { class: "pp-pill-cnt" }, String(cnt)) : null);
         })
@@ -3300,20 +3654,20 @@ export async function renderViral(root, ctx) {
         ? el("button", {
             type: "button",
             class: "btn btn-sm",
-            onClick: () => { state.tab = "radar"; updateHeader(); renderBody(); },
+            onClick: () => switchTab("radar"),
           }, "← 返回对标雷达")
         : (state.tab === "radar"
             ? el("button", {
                 type: "button",
                 class: "btn btn-sm",
                 title: accIssueCount > 0 ? `${accIssueCount} 个对标号需要关注登录或状态` : "管理对标号分组、平台登录态与我的创作账号",
-                onClick: () => { state.tab = "accounts"; updateHeader(); renderBody(); },
+                onClick: () => switchTab("accounts"),
               },
                 "⚙ 管理对标号",
                 accIssueCount > 0 ? el("span", { class: "pp-tab-cnt vr-unread-cnt", style: { marginLeft: "4px" } }, String(accIssueCount)) : null
               )
             : null);
-      subSwitchHost.append(segs, rightSlot || "");
+      subSwitchHost.append(...[segs, rightSlot].filter(Boolean));
     } else if (isVaultGroup) {
       subSwitchHost.hidden = false;
       subSwitchHost.append(
@@ -3330,9 +3684,7 @@ export async function renderViral(root, ctx) {
               "aria-selected": String(isAct),
               onClick: () => {
                 if (state.tab === id) return;
-                state.tab = id;
-                updateHeader();
-                renderBody();
+                switchTab(id);
               },
             }, lbl, cnt > 0 ? el("span", { class: "pp-pill-cnt" }, String(cnt)) : null);
           })
@@ -3401,6 +3753,7 @@ export async function renderViral(root, ctx) {
           }),
         }, "＋ 添加对标号"),
         radarMore,
+        viewModeSwitcher,
         sizeSwitcher.el
       );
     } else if (state.tab === "topic") {
@@ -3410,9 +3763,11 @@ export async function renderViral(root, ctx) {
           title: "历史档案与刷新",
           items: [
             { label: "↻ 刷新当前缓存状态", onClick: () => topicSearchCtrl.refresh(bodyEl) },
-            { label: "🗂 查看全部历史数据档案", onClick: () => { state.tab = "archive"; updateHeader(); renderBody(); } },
+            { label: "🗂 查看全部历史数据档案", onClick: () => switchTab("archive") },
           ],
-        })
+        }),
+        viewModeSwitcher,
+        sizeSwitcher.el
       );
     } else if (state.tab === "ranks") {
       headActions.append(
@@ -3421,9 +3776,11 @@ export async function renderViral(root, ctx) {
           title: "历史档案与榜单目录刷新",
           items: [
             { label: "↻ 刷新榜单目录", onClick: () => hotRanksCtrl.refresh(bodyEl) },
-            { label: "🗂 查看全部历史数据档案", onClick: () => { state.tab = "archive"; updateHeader(); renderBody(); } },
+            { label: "🗂 查看全部历史数据档案", onClick: () => switchTab("archive") },
           ],
-        })
+        }),
+        viewModeSwitcher,
+        sizeSwitcher.el
       );
     } else if (state.tab === "accounts") {
       headActions.append(
@@ -3445,7 +3802,9 @@ export async function renderViral(root, ctx) {
           class: "btn btn-sm",
           title: "同步当前账号近 180 天云端归档记录",
           onClick: () => archiveCtrl.refresh(bodyEl, { syncCloud: true }),
-        }, "☁ 同步云端")
+        }, "☁ 同步云端"),
+        viewModeSwitcher,
+        sizeSwitcher.el
       );
     } else if (state.tab === "editor") {
       headActions.append(
@@ -3525,6 +3884,7 @@ export async function renderViral(root, ctx) {
       headActions.append(
         el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => openManualAddModal("link") }, "＋ 爆款收录"),
         vaultMore,
+        viewModeSwitcher,
         sizeSwitcher.el
       );
     }
@@ -3604,8 +3964,12 @@ export async function renderViral(root, ctx) {
     saveCurrentViewState(false);
     disconnectObservers();
     currentMasonryGrid = null;
+    currentRadarListEl = null;
+    currentVaultListEl = null;
     if (state.tab === "radar" && radarNav.parentNode === bodyEl) {
       while (radarNav.nextSibling) radarNav.nextSibling.remove();
+    } else if (state.tab === "vault" && vaultNav.parentNode === bodyEl) {
+      while (vaultNav.nextSibling) vaultNav.nextSibling.remove();
     } else {
       clear(bodyEl);
     }
@@ -3710,7 +4074,7 @@ export async function renderViral(root, ctx) {
       }, label));
     };
 
-    const isDefaultFilter = !state.radarOnlyUnread && !state.radarOnlyOutliers && !state.radarOnlyRising && !state.radarOnlyIgnored && !state.radarTimeRange && !state.radarGroup;
+    const isDefaultFilter = !state.radarOnlyUnread && !state.radarOnlyOutliers && !state.radarOnlyRising && !state.radarOnlyIgnored && !state.radarTimeRange && !state.radarGroup && !state.radarContentType && !state.radarHasFullText && !state.radarUnsaved;
     addChip("全部", isDefaultFilter, () => {
       state.radarOnlyUnread = false;
       state.radarOnlyOutliers = false;
@@ -3718,6 +4082,9 @@ export async function renderViral(root, ctx) {
       state.radarOnlyIgnored = false;
       state.radarTimeRange = "";
       state.radarGroup = "";
+      state.radarContentType = "";
+      state.radarHasFullText = false;
+      state.radarUnsaved = false;
       void resetAndLoadRadarPosts();
     });
     addChip(state.radarUnreadTotal > 0 ? `未读 ${state.radarUnreadTotal}` : "未读", state.radarOnlyUnread, () => {
@@ -3735,6 +4102,16 @@ export async function renderViral(root, ctx) {
       state.radarOnlyIgnored = false;
       void resetAndLoadRadarPosts();
     }, "is-rise");
+    addChip("已深抓", state.radarHasFullText, () => {
+      state.radarHasFullText = !state.radarHasFullText;
+      state.radarOnlyIgnored = false;
+      void resetAndLoadRadarPosts();
+    });
+    addChip("未收藏", state.radarUnsaved, () => {
+      state.radarUnsaved = !state.radarUnsaved;
+      state.radarOnlyIgnored = false;
+      void resetAndLoadRadarPosts();
+    });
     if (state.radarIgnoredTotal > 0 || state.radarOnlyIgnored) {
       addChip(`🙈 已忽略 ${state.radarIgnoredTotal || ""}`.trim(), state.radarOnlyIgnored, () => {
         const next = !state.radarOnlyIgnored;
@@ -3747,6 +4124,23 @@ export async function renderViral(root, ctx) {
         void resetAndLoadRadarPosts();
       }, "is-muted");
     }
+
+    // Content type fixed enum select (<=4 options, HP-001 safe)
+    const radarTypeSel = el("select", {
+      class: "vr-radar-sort-select",
+      "aria-label": "按内容类型筛选",
+      value: state.radarContentType || "",
+      onChange: (e) => {
+        state.radarContentType = e.target.value;
+        void resetAndLoadRadarPosts();
+      },
+    },
+      el("option", { value: "" }, "全部类型"),
+      el("option", { value: "image" }, "🖼 图文"),
+      el("option", { value: "video" }, "▶ 视频"),
+      el("option", { value: "article" }, "📄 长文")
+    );
+    radarTypeSel.value = state.radarContentType || "";
 
     const radarTimeSel = el("select", {
       class: "vr-radar-sort-select",
@@ -3764,22 +4158,88 @@ export async function renderViral(root, ctx) {
     );
     radarTimeSel.value = state.radarTimeRange || "";
 
+    // Replace anti-human group <select> (HP-001) with compact chip bar or searchable popover
     const groups = Object.entries(state.radarGroupCounts).sort((a, b) => b[1] - a[1]);
-    let radarGroupSel = null;
-    if (groups.length > 0) {
-      radarGroupSel = el("select", {
-        class: "vr-radar-sort-select",
-        "aria-label": "按赛道分组筛选",
-        value: state.radarGroup || "",
-        onChange: (e) => {
-          state.radarGroup = e.target.value;
-          void resetAndLoadRadarPosts();
-        },
-      },
-        el("option", { value: "" }, "全部分组"),
-        ...groups.map(([g, cnt]) => el("option", { value: g }, `${g} (${cnt})`))
+    let radarGroupControl = null;
+    if (groups.length > 0 && groups.length <= 5) {
+      radarGroupControl = el("div", { class: "vr-group-chips", role: "group", "aria-label": "按赛道分组筛选" },
+        ...groups.map(([g, cnt]) => el("button", {
+          type: "button",
+          class: "pp-filter-chip vr-group-chip" + (state.radarGroup === g ? " is-active" : ""),
+          onClick: () => {
+            state.radarGroup = state.radarGroup === g ? "" : g;
+            void resetAndLoadRadarPosts();
+          },
+        }, `${g} ${cnt}`))
       );
-      radarGroupSel.value = state.radarGroup || "";
+    } else if (groups.length > 5) {
+      const popWrap = el("div", { class: "vr-group-pop-wrap" });
+      const popMenu = el("div", { class: "vr-group-popover", hidden: true });
+      let gQuery = "";
+      let gComposing = false;
+      const popList = el("div", { class: "vr-group-pop-list" });
+      const paintGroupItems = () => {
+        clear(popList);
+        const qLow = gQuery.trim().toLowerCase();
+        const filtered = qLow ? groups.filter(([g]) => g.toLowerCase().includes(qLow)) : groups;
+        popList.append(
+          el("button", {
+            type: "button",
+            class: "vr-group-pop-item" + (!state.radarGroup ? " is-active" : ""),
+            onClick: () => {
+              state.radarGroup = "";
+              popMenu.hidden = true;
+              void resetAndLoadRadarPosts();
+            },
+          }, el("span", null, "全部赛道分组"), el("span", { class: "muted" }, String(groups.length))),
+          ...filtered.map(([g, cnt]) => el("button", {
+            type: "button",
+            class: "vr-group-pop-item" + (state.radarGroup === g ? " is-active" : ""),
+            onClick: () => {
+              state.radarGroup = state.radarGroup === g ? "" : g;
+              popMenu.hidden = true;
+              void resetAndLoadRadarPosts();
+            },
+          }, el("span", null, g), el("span", { class: "muted" }, String(cnt))))
+        );
+        if (!filtered.length) {
+          popList.append(el("div", { class: "muted", style: { padding: "8px 10px", fontSize: "12px" } }, "无匹配分组"));
+        }
+      };
+      const popSearch = el("input", {
+        type: "search",
+        class: "input vr-group-pop-search",
+        placeholder: "搜索赛道分组…",
+        onCompositionStart: () => { gComposing = true; },
+        onCompositionEnd: (ev) => { gComposing = false; gQuery = ev.target.value; paintGroupItems(); },
+        onInput: (ev) => { if (!gComposing && !ev.isComposing && ev.keyCode !== 229) { gQuery = ev.target.value; paintGroupItems(); } },
+      });
+      popMenu.append(popSearch, popList);
+      const triggerBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm vr-group-pop-btn" + (state.radarGroup ? " is-active" : ""),
+        "aria-expanded": "false",
+        onClick: (e) => {
+          e.stopPropagation();
+          const opening = popMenu.hidden;
+          popMenu.hidden = !opening;
+          triggerBtn.setAttribute("aria-expanded", String(opening));
+          if (opening) {
+            paintGroupItems();
+            requestAnimationFrame(() => popSearch.focus({ preventScroll: true }));
+            const onOutside = (ev) => {
+              if (!popWrap.contains(ev.target)) {
+                popMenu.hidden = true;
+                triggerBtn.setAttribute("aria-expanded", "false");
+                document.removeEventListener("pointerdown", onOutside, true);
+              }
+            };
+            document.addEventListener("pointerdown", onOutside, true);
+          }
+        },
+      }, state.radarGroup ? `赛道：${state.radarGroup.slice(0, 10)} ▾` : `赛道分组 (${groups.length}) ▾`);
+      popWrap.append(triggerBtn, popMenu);
+      radarGroupControl = popWrap;
     }
 
     const radarSortSel = el("select", {
@@ -3793,13 +4253,17 @@ export async function renderViral(root, ctx) {
     },
       el("option", { value: "" }, "最新动态"),
       el("option", { value: "growth" }, "24h 增速最快"),
-      el("option", { value: "outlier" }, "爆发倍数最高")
+      el("option", { value: "outlier" }, "爆发倍数最高"),
+      el("option", { value: "likes" }, "最多点赞"),
+      el("option", { value: "views" }, "最多阅读"),
+      el("option", { value: "comments" }, "最多评论")
     );
     radarSortSel.value = state.radarSort || "";
 
-    const row2Right = el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+    const row2Right = el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+      radarTypeSel,
       radarTimeSel,
-      radarGroupSel,
+      radarGroupControl,
       radarSortSel,
       state.radarUnreadTotal > 0
         ? el("button", {
@@ -4027,6 +4491,25 @@ export async function renderViral(root, ctx) {
       }
     }
 
+    // Render according to active View Mode: grid | list | split
+    if (state.viewMode === "list") {
+      const listWrap = el("div", { class: "vr-list-wrap" },
+        ...state.radarPosts.map((p, idx) => renderRadarListRow(p, idx))
+      );
+      currentRadarListEl = listWrap;
+      bodyEl.appendChild(listWrap);
+      const sentinel = el("div", { class: "vr-waterfall-sentinel muted" });
+      bodyEl.appendChild(sentinel);
+      observeWaterfallSentinel(sentinel);
+      updateSentinelText();
+      return;
+    }
+
+    if (state.viewMode === "split") {
+      renderRadarSplitView(bodyEl);
+      return;
+    }
+
     // True Masonry Waterfall Grid
     const grid = masonry({ class: "vr-masonry-grid" }, ...state.radarPosts.map((p) => renderRadarCard(p)));
     currentMasonryGrid = grid;
@@ -4037,6 +4520,328 @@ export async function renderViral(root, ctx) {
     bodyEl.appendChild(sentinel);
     observeWaterfallSentinel(sentinel);
     updateSentinelText();
+  }
+
+  function renderAccountLearnTagsRow(tags) {
+    if (!Array.isArray(tags) || !tags.length) return null;
+    return el("div", { class: "vr-learn-tags-row" },
+      ...tags.slice(0, 3).map((t) => el("span", { class: "vr-learn-tag", title: `对标号学习维度：${t}` }, `🎯 ${t}`))
+    );
+  }
+
+  function renderRadarListRow(post, idx) {
+    const pInfo = platformInfo(post.platform);
+    const { headline, bodyText, fullText } = extractPostReadingContent(post);
+    const coverSrc = post.coverUrl ? viralCoverImg(post.coverUrl, 520) : "";
+    const isOutlier = Number(post.outlierRatio || 0) >= 2.0;
+    const growthVal = Number(post.growth24h || 0);
+    const spark = buildMetricSparklineSVG(post.metricSnapshots);
+    const metrics = renderMetricChips(post.metrics, { maxChips: 5, compact: true });
+    const tm = resolveRadarTimeMeta(post);
+
+    const thumbBox = el("div", { class: "vr-list-thumb" },
+      coverSrc
+        ? el("img", {
+            src: coverSrc,
+            alt: "",
+            loading: "lazy",
+            decoding: "async",
+            "data-local-fallback": "1",
+            onError: (ev) => { ev.currentTarget.style.display = "none"; },
+          })
+        : el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short)
+    );
+
+    const saveBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm" + (post.savedViralId ? " is-saved-btn" : " btn-primary"),
+      "data-save-btn-post": post.id,
+      onClick: async (e) => {
+        e.stopPropagation();
+        if (saveBtn.disabled) return;
+        saveBtn.disabled = true;
+        try {
+          const res = await api("POST", `/api/viral/radar/posts/${encodeURIComponent(post.id)}/save`, {
+            title: headline || post.title,
+            summary: bodyText || post.summary,
+            rawText: fullText,
+          });
+          post.savedViralId = res?.item?.id || "saved";
+          post.isRead = true;
+          row.classList.remove("is-unread");
+          saveBtn.className = "btn btn-sm is-saved-btn";
+          saveBtn.textContent = "✓ 已收藏";
+          inkFeedback("已收入爆款库", { icon: "heart", tone: "seal" });
+          await loadVault(false);
+        } catch (err) {
+          toast(err?.message || "收藏失败");
+          saveBtn.disabled = false;
+        }
+      },
+    }, post.savedViralId ? "✓ 已收藏" : "★ 收藏");
+
+    const row = el("article", {
+      class: "vr-list-row" + (!post.isRead ? " is-unread" : ""),
+      dataset: { radarPostId: post.id },
+      onClick: () => openRadarPostModal(post, row, { items: state.radarPosts, index: state.radarPosts.indexOf(post), source: "radar" }),
+    },
+      thumbBox,
+      el("div", { class: "vr-list-main" },
+        el("div", { class: "vr-list-title-line" },
+          !post.isRead ? el("span", { class: "vr-wx-unread-dot", title: "未读" }) : null,
+          el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static", flexShrink: 0 } }, pInfo.short),
+          el("h3", { class: "vr-list-title" }, headline || post.title || "未命名作品"),
+          isOutlier ? el("span", { class: "vr-outlier-pill", style: { position: "static" } }, `🔥 ${post.outlierRatio}×`) : null,
+          growthVal > 0 ? el("span", { class: "vr-growth-pill" }, `📈 +${fmtCount(growthVal)}/24h`) : null,
+          hasRadarPostLocalContent(post) ? el("span", { class: "vr-full-pill" }, "✓ 已深抓") : null
+        ),
+        el("div", { class: "vr-list-sub-line" },
+          el("span", { class: "vr-list-author" }, post.authorName || "对标博主"),
+          Number(post.metrics?.followers || 0) > 0 ? el("span", { class: "muted" }, `粉 ${fmtCount(post.metrics.followers)}`) : null,
+          tm.cardText ? el("span", { class: "muted" }, tm.cardText) : null,
+          ...(Array.isArray(post.accountLearnTags) ? post.accountLearnTags.slice(0, 2).map((t) => el("span", { class: "vr-learn-tag" }, `🎯 ${t}`)) : []),
+          bodyText && bodyText !== headline ? el("span", { class: "vr-list-excerpt muted" }, bodyText.slice(0, 90)) : null
+        )
+      ),
+      el("div", { class: "vr-list-metrics" },
+        ...metrics,
+        spark
+      ),
+      el("div", { class: "vr-list-actions" },
+        saveBtn,
+        post.sourceUrl
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              title: "打开原帖",
+              onClick: (e) => { e.stopPropagation(); openURL(post.sourceUrl); },
+            }, "↗")
+          : null
+      )
+    );
+    return row;
+  }
+
+  function renderRadarSplitView(host) {
+    const posts = state.radarPosts;
+    if (!posts.length) return;
+    let activeIdx = Math.max(0, posts.findIndex((p) => p.id === state.radarSplitActiveId));
+    state.radarSplitActiveId = posts[activeIdx]?.id || "";
+
+    const listPane = el("div", { class: "vr-split-list" });
+    const readerPane = el("div", { class: "vr-split-reader" });
+    const splitWrap = el("div", { class: "vr-split-wrap" }, listPane, readerPane);
+    host.appendChild(splitWrap);
+
+    const listItems = [];
+    const paintReader = () => {
+      clear(readerPane);
+      const post = posts[activeIdx];
+      if (!post) return;
+      state.radarSplitActiveId = post.id;
+      listItems.forEach((node, i) => node.classList.toggle("is-active", i === activeIdx));
+
+      const pInfo = platformInfo(post.platform);
+      const { headline, bodyText, fullText, mediaUrls } = extractPostReadingContent(post);
+      const tm = resolveRadarTimeMeta(post);
+      const metrics = renderMetricChips(post.metrics, { maxChips: 8 });
+      const spark = buildMetricSparklineSVG(post.metricSnapshots);
+      const isLongForm = post.platform === "wechat_article" || post.platform === "rss" || post.platform === "web";
+
+      const saveBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm " + (post.savedViralId ? "is-saved-btn" : "btn-primary"),
+        onClick: async () => {
+          if (saveBtn.disabled) return;
+          saveBtn.disabled = true;
+          try {
+            const res = await api("POST", `/api/viral/radar/posts/${encodeURIComponent(post.id)}/save`, {
+              title: headline || post.title,
+              summary: bodyText || post.summary,
+              rawText: fullText,
+            });
+            post.savedViralId = res?.item?.id || "saved";
+            post.isRead = true;
+            saveBtn.className = "btn btn-sm is-saved-btn";
+            saveBtn.textContent = "✓ 已收藏";
+            inkFeedback("已收入爆款库", { icon: "heart", tone: "seal" });
+            await loadVault(false);
+          } catch (err) {
+            toast(err?.message || "收藏失败");
+            saveBtn.disabled = false;
+          }
+        },
+      }, post.savedViralId ? "✓ 已收藏 (S)" : "★ 收藏 (S)");
+
+      const navBar = buildDetailNavBar({
+        index: activeIdx,
+        total: posts.length,
+        sourceLabel: `${pInfo.short} · ${post.authorName || "对标博主"}`,
+        hintText: "J/K 切换 · S 收藏 · I 忽略 · Enter 展开",
+        onPrev: () => selectIndex(activeIdx - 1),
+        onNext: () => selectIndex(activeIdx + 1),
+        extraActions: [
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            onClick: () => openRadarPostModal(post, null, { items: posts, index: activeIdx, source: "radar" }),
+          }, "⤢ 完整详情"),
+        ],
+      });
+
+      const scrollBody = el("div", { class: "vr-split-reader-body" },
+        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+          el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+          el("strong", { style: { fontSize: "13px" } }, post.authorName || "对标博主"),
+          tm.detailText ? el("span", { class: "muted", style: { fontSize: "12px" } }, tm.detailText) : null,
+          Number(post.outlierRatio || 0) >= 2.0 ? el("span", { class: "vr-outlier-pill", style: { position: "static" } }, `🔥 ${post.outlierRatio}×`) : null,
+          spark
+        ),
+        renderAccountLearnTagsRow(post.accountLearnTags),
+        el("h3", { class: "vr-split-reader-title" }, headline || post.title || "未命名作品"),
+        metrics.length ? el("div", { class: "vr-metrics-row" }, ...metrics) : null,
+        mediaUrls.length
+          ? el("div", { class: "vr-split-media-strip" },
+              ...mediaUrls.slice(0, 4).map((u) => {
+                const src = viralCoverImg(u, 520);
+                return el("img", {
+                  class: "vr-split-media-img",
+                  src,
+                  alt: "",
+                  loading: "lazy",
+                  "data-local-fallback": "1",
+                  onClick: () => openRadarPostModal(post, null, { items: posts, index: activeIdx, source: "radar" }),
+                  onError: (ev) => { ev.currentTarget.style.display = "none"; },
+                });
+              })
+            )
+          : null,
+        isLongForm
+          ? renderMagazineArticleBody({
+              title: headline || post.title,
+              bodyText: bodyText || fullText,
+              summaryText: post.summary,
+              coverUrl: post.coverUrl,
+              mediaUrls,
+              videoUrl: post.videoUrl,
+              sourceUrl: post.sourceUrl,
+              copyTextValue: fullText || bodyText || post.summary,
+              compact: true,
+            })
+          : (bodyText || fullText
+              ? el("div", { class: "vr-radar-body-text" }, bodyText || fullText)
+              : null),
+        renderTopCommentsSection(post.topComments)
+      );
+
+      const foot = el("div", { class: "vr-split-reader-foot" },
+        saveBtn,
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => void toggleRadarPostIgnore(post, !post.isIgnored, null),
+        }, post.isIgnored ? "↩ 恢复" : "🙈 忽略 (I)"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => void topicEditorCtrl.openFeedSampleModal({
+            radarPostId: post.id,
+            sourceType: "radar",
+            sourceId: post.id,
+            platform: post.platform,
+            title: headline || post.title,
+            content: (bodyText || post.summary || "").slice(0, 600),
+            sourceUrl: post.sourceUrl || "",
+            coverUrl: post.coverUrl || "",
+          }),
+        }, "🧪 喂主编"),
+        post.sourceUrl
+          ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(post.sourceUrl) }, "原帖 ↗")
+          : null
+      );
+
+      readerPane.append(navBar, scrollBody, foot);
+    };
+
+    const selectIndex = (nextIdx, scrollIntoView = true) => {
+      if (nextIdx < 0 || nextIdx >= posts.length) return;
+      activeIdx = nextIdx;
+      paintReader();
+      if (scrollIntoView) {
+        listItems[activeIdx]?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+      }
+    };
+
+    posts.forEach((p, idx) => {
+      const pInfo = platformInfo(p.platform);
+      const coverSrc = p.coverUrl ? viralCoverImg(p.coverUrl, 520) : "";
+      const isOutlier = Number(p.outlierRatio || 0) >= 2.0;
+      const itemBtn = el("button", {
+        type: "button",
+        class: "vr-split-item" + (idx === activeIdx ? " is-active" : "") + (!p.isRead ? " is-unread" : ""),
+        onClick: () => selectIndex(idx, false),
+      },
+        coverSrc
+          ? el("img", { class: "vr-split-item-thumb", src: coverSrc, alt: "", loading: "lazy", "data-local-fallback": "1", onError: (ev) => { ev.currentTarget.style.display = "none"; } })
+          : null,
+        el("div", { class: "vr-split-item-body" },
+          el("div", { class: "vr-split-item-title" }, p.title || p.summary || "未命名作品"),
+          el("div", { class: "vr-split-item-meta" },
+            el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+            el("span", { class: "vr-split-item-author" }, p.authorName || "博主"),
+            isOutlier ? el("span", { class: "vr-outlier-pill", style: { position: "static" } }, `🔥 ${p.outlierRatio}×`) : null,
+            p.savedViralId ? el("span", { class: "vr-saved-pill" }, "✓") : null
+          )
+        )
+      );
+      listItems.push(itemBtn);
+      listPane.appendChild(itemBtn);
+    });
+    if (state.radarHasMore) {
+      listPane.appendChild(
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          style: { margin: "8px auto" },
+          onClick: () => void loadRadarPosts(true),
+        }, `加载更多 (${posts.length}/${state.radarTotal})`)
+      );
+    }
+
+    const onSplitKey = (e) => {
+      if (!splitWrap.isConnected || state.tab !== "radar" || state.viewMode !== "split") return;
+      if (document.querySelector("dialog.modal[open], html.no-dialog dialog.modal[open]")) return;
+      if (isTypingOrImeEvent(e) || e.ctrlKey || e.metaKey || e.altKey) return;
+      const k = e.key;
+      if (k === "j" || k === "J" || k === "ArrowDown") {
+        e.preventDefault();
+        selectIndex(Math.min(posts.length - 1, activeIdx + 1));
+      } else if (k === "k" || k === "K" || k === "ArrowUp") {
+        e.preventDefault();
+        selectIndex(Math.max(0, activeIdx - 1));
+      } else if (k === "Enter") {
+        const cur = posts[activeIdx];
+        if (cur) {
+          e.preventDefault();
+          void openRadarPostModal(cur, null, { items: posts, index: activeIdx, source: "radar" });
+        }
+      } else if (k === "s" || k === "S") {
+        const cur = posts[activeIdx];
+        if (cur && !cur.savedViralId) {
+          e.preventDefault();
+          readerPane.querySelector(".vr-split-reader-foot .btn-primary")?.click();
+        }
+      } else if (k === "i" || k === "I") {
+        const cur = posts[activeIdx];
+        if (cur) {
+          e.preventDefault();
+          void toggleRadarPostIgnore(cur, !cur.isIgnored, null);
+        }
+      }
+    };
+    window.addEventListener("keydown", onSplitKey);
+    currentSplitCleanup = () => window.removeEventListener("keydown", onSplitKey);
+    paintReader();
   }
 
   function resolveMediaTypeBadge(item) {
@@ -4110,21 +4915,27 @@ export async function renderViral(root, ctx) {
           subLine ? el("span", { class: "vr-x-sub" }, subLine) : null
         )
       ),
-      el("div", { class: "vr-x-head-right" },
-        hasRadarPostLocalContent(post)
-          ? el("span", {
-              class: "vr-full-pill",
-              "data-full-badge-post": post.id,
-              title: `已完成单条全量深抓并落盘（${fmtDateShort(post.fullFetchedAt)}）`,
-            }, "✓ 已抓全文")
-          : null,
-        !post.isRead ? el("span", { class: "vr-new-pill" }, "NEW") : null,
-        isOutlier
-          ? el("span", { class: "vr-outlier-pill", style: { position: "static" }, title: `互动达到博主常态中位数 ${post.outlierRatio} 倍` }, `🔥 ${post.outlierRatio}×`)
-          : null,
-        el("span", { class: "vr-x-logo", "aria-label": "X" }, "𝕏")
-      )
+      el("span", { class: "vr-x-logo", "aria-label": "X" }, "𝕏")
     );
+
+    const xSignalBadges = [
+      !post.isRead ? el("span", { class: "vr-new-pill" }, "NEW") : null,
+      isOutlier
+        ? el("span", { class: "vr-outlier-pill", style: { position: "static" }, title: `互动达到博主常态中位数 ${post.outlierRatio} 倍` }, `🔥 ${post.outlierRatio}×`)
+        : null,
+      Number(post.growth24h || 0) > 0
+        ? el("span", { class: "vr-growth-pill" }, `📈 +${fmtCount(post.growth24h)}/24h`)
+        : null,
+      hasRadarPostLocalContent(post)
+        ? el("span", {
+            class: "vr-full-pill",
+            "data-full-badge-post": post.id,
+            title: `已完成单条全量深抓并落盘（${fmtDateShort(post.fullFetchedAt)}）`,
+          }, "✓ 已抓全文")
+        : null,
+      buildMetricSparklineSVG(post.metricSnapshots),
+    ].filter(Boolean);
+    const xBadgeStrip = xSignalBadges.length ? el("div", { class: "vr-x-badge-strip" }, ...xSignalBadges) : null;
 
     const hasMedia = mediaUrls.length > 0;
     const isLong = fullText.length > 210 || fullText.split("\n").length > 6;
@@ -4140,7 +4951,7 @@ export async function renderViral(root, ctx) {
       const gridCls = `vr-x-media-grid is-${shown.length}`;
       mediaGrid = el("div", { class: gridCls },
         ...shown.map((u, idx) => {
-          const proxied = viralCoverImg(u);
+          const proxied = viralCoverImg(u, 520);
           const im = el("img", {
             src: proxied,
             alt: "",
@@ -4154,17 +4965,18 @@ export async function renderViral(root, ctx) {
               if (elImg.naturalWidth > 0 && elImg.naturalHeight > 0) {
                 const tile = elImg.closest(".vr-x-media-tile");
                 if (tile) {
-                  // Lock natural aspect ratio so offscreen bitmap recycling never collapses card height (#522).
-                  tile.style.aspectRatio = `${elImg.naturalWidth} / ${elImg.naturalHeight}`;
+                  const clampedH = Math.min(elImg.naturalHeight, Math.round(elImg.naturalWidth * 1.25));
+                  tile.style.aspectRatio = `${elImg.naturalWidth} / ${clampedH}`;
                 }
               }
               currentMasonryGrid?.relayout?.();
             },
-            onError: (ev) => {
-              imgRecycleObserver?.unobserve(ev.currentTarget);
-              ev.currentTarget.closest(".vr-x-media-tile")?.remove();
-              currentMasonryGrid?.relayout?.();
-            },
+          });
+          attachRetryableCoverError(im, {
+            originalSrc: proxied,
+            sourceUrl: post.sourceUrl,
+            onUnobserve: (elNode) => imgRecycleObserver?.unobserve(elNode),
+            onReloadSuccess: () => currentMasonryGrid?.relayout?.(),
           });
           ensureImgRecycleObserver()?.observe(im);
           return el("div", { class: "vr-x-media-tile" },
@@ -4177,17 +4989,11 @@ export async function renderViral(root, ctx) {
       );
     }
 
-    const m = post.metrics || {};
-    const statItems = [];
-    if (m.comments > 0) statItems.push(el("span", { title: "回复" }, `💬 ${fmtCount(m.comments)}`));
-    if (m.shares > 0) statItems.push(el("span", { title: "转发" }, `↗ ${fmtCount(m.shares)}`));
-    if (m.likes > 0) statItems.push(el("span", { title: "点赞" }, `♥ ${fmtCount(m.likes)}`));
-    if (m.collects > 0) statItems.push(el("span", { title: "书签" }, `★ ${fmtCount(m.collects)}`));
-    if (m.views > 0) statItems.push(el("span", { title: "浏览" }, `▶ ${fmtCount(m.views)}`));
+    const statItems = renderMetricChips(post.metrics, { maxChips: 5, compact: true });
 
     const quickSaveBtn = el("button", {
       type: "button",
-      class: "vr-x-act-btn" + (post.savedViralId ? " is-saved" : ""),
+      class: "vr-x-act-btn is-primary-save" + (post.savedViralId ? " is-saved" : ""),
       "data-save-btn-post": post.id,
       title: post.savedViralId ? "已收入爆款库" : "收入我的爆款库",
       onClick: async (e) => {
@@ -4205,31 +5011,60 @@ export async function renderViral(root, ctx) {
           card.classList.remove("is-unread");
           card.querySelector(".vr-new-pill")?.remove();
           quickSaveBtn.classList.add("is-saved");
-          quickSaveBtn.textContent = "★ 已收";
+          quickSaveBtn.textContent = "★ 已收藏";
           inkFeedback("已收入爆款库", { icon: "heart", tone: "seal" });
-          await loadVault();
+          await loadVault(false);
         } catch (err) {
           toast(err?.message || "收藏失败");
           quickSaveBtn.disabled = false;
         }
       },
-    }, post.savedViralId ? "★ 已收" : "☆ 收藏");
+    }, post.savedViralId ? "★ 已收藏" : "☆ 收藏");
 
     const liveDeepX = activeDeepFetchForPost(post.id);
+    const xMoreMenu = createViralMoreMenu({
+      label: "⋯",
+      title: "更多操作",
+      items: [
+        {
+          label: liveDeepX ? `深抓 ${deepFetchPercent(liveDeepX)}%` : (hasRadarPostLocalContent(post) ? "↻ 重新深抓全文" : "⚡ 深度抓取全文/配图"),
+          onClick: async () => {
+            await triggerPostDeepFetch(post, hasRadarPostLocalContent(post));
+            syncDeepFetchButtons();
+          },
+        },
+        {
+          label: "📋 复制全文",
+          onClick: async () => toast(await copyText(fullText || post.title) ? "✓ 已复制完整文案" : "复制失败"),
+        },
+        {
+          label: post.isIgnored ? "↩ 恢复显示" : "🙈 忽略此动态",
+          onClick: () => void toggleRadarPostIgnore(post, !post.isIgnored, card),
+        },
+        { divider: true },
+        {
+          label: "🗑 删除此卡片",
+          onClick: () => void deleteRadarPost(post, card),
+        },
+      ],
+    });
+    xMoreMenu.addEventListener("click", (e) => e.stopPropagation());
+
     const foot = el("div", { class: "vr-x-foot" },
       statItems.length ? el("div", { class: "vr-x-stats" }, ...statItems) : null,
       el("div", { class: "vr-x-acts" },
-        el("div", { class: "vr-x-acts-group" },
+        quickSaveBtn,
+        el("div", { class: "vr-x-secondary-acts" },
           el("button", {
             type: "button",
             class: "vr-x-act-btn" + (hasRadarPostLocalContent(post) ? " is-saved" : ""),
             "data-deep-btn-post": post.id,
             disabled: Boolean(liveDeepX),
-            title: hasRadarPostLocalContent(post) ? "本地已有完整正文、全图与热评，点击阅读" : "本地暂无完整内容 · 点击深度抓取完整长文、Thread 续帖、全图与热评",
+            title: hasRadarPostLocalContent(post) ? "查看本地全文" : "深度抓取全文与配图",
             onClick: async (e) => {
               e.stopPropagation();
               if (hasRadarPostLocalContent(post)) {
-                openRadarPostModal(post, card);
+                openRadarPostModal(post, card, { items: state.radarPosts, index: state.radarPosts.indexOf(post), source: "radar" });
                 return;
               }
               const b = e.currentTarget;
@@ -4239,58 +5074,17 @@ export async function renderViral(root, ctx) {
               syncDeepFetchButtons();
             },
           }, deepFetchBtnText(post, liveDeepX)),
-          el("button", {
-            type: "button",
-            class: "vr-x-act-btn",
-            title: "复制全文",
-            onClick: async (e) => {
-              e.stopPropagation();
-              toast(await copyText(fullText || post.title) ? "✓ 已复制完整文案" : "复制失败");
-            },
-          }, "复制")
-        ),
-        el("div", { class: "vr-x-acts-group" },
-          quickSaveBtn,
-          el("button", {
-            type: "button",
-            class: "vr-x-act-btn",
-            "data-deep-refetch-post": post.id,
-            hidden: !hasRadarPostLocalContent(post) && !liveDeepX,
-            title: "重新抓取此推文",
-            disabled: Boolean(liveDeepX),
-            onClick: async (e) => {
-              e.stopPropagation();
-              await triggerPostDeepFetch(post, true);
-              syncDeepFetchButtons();
-            },
-          }, liveDeepX ? `${deepFetchPercent(liveDeepX)}%` : "↻ 重抓"),
-          el("button", {
-            type: "button",
-            class: "vr-x-act-btn",
-            title: post.isIgnored ? "恢复显示此动态" : "忽略此动态（不删除去重记录，不破坏博主中位数基线）",
-            onClick: (e) => {
-              e.stopPropagation();
-              void toggleRadarPostIgnore(post, !post.isIgnored, card);
-            },
-          }, post.isIgnored ? "↩ 恢复" : "🙈 忽略"),
-          el("button", {
-            type: "button",
-            class: "vr-x-act-btn is-danger",
-            title: "删除此卡片",
-            onClick: (e) => {
-              e.stopPropagation();
-              void deleteRadarPost(post, card);
-            },
-          }, "🗑")
+          xMoreMenu
         )
       )
     );
 
+    const learnRow = renderAccountLearnTagsRow(post.accountLearnTags);
     const card = el("article", {
       class: "vr-card vr-wf-card vr-x-card" + (!post.isRead ? " is-unread" : ""),
       dataset: { radarPostId: post.id },
-      onClick: () => openRadarPostModal(post, card),
-    }, head, bodyElCard, Number(post.growth24h || 0) > 0 ? el("div", { style: { padding: "0 12px 6px" } }, el("span", { class: "vr-growth-pill" }, `📈 +${fmtCount(post.growth24h)}/24h`)) : null, mediaGrid, foot);
+      onClick: () => openRadarPostModal(post, card, { items: state.radarPosts, index: state.radarPosts.indexOf(post), source: "radar" }),
+    }, head, xBadgeStrip, learnRow, bodyElCard, mediaGrid, foot);
     return card;
   }
 
@@ -4303,10 +5097,10 @@ export async function renderViral(root, ctx) {
     const firstValidMediaUrl = (Array.isArray(post.mediaUrls) ? post.mediaUrls : []).find((u) => u && !isLikelyNonImageViralMediaUrl(u)) || "";
     const primaryCoverURL = localCoverPath
       ? localImg(localCoverPath, 520)
-      : (post.coverUrl ? viralCoverImg(post.coverUrl) : (firstValidMediaUrl ? viralCoverImg(firstValidMediaUrl) : ""));
+      : (post.coverUrl ? viralCoverImg(post.coverUrl, 520) : (firstValidMediaUrl ? viralCoverImg(firstValidMediaUrl, 520) : ""));
     const fallbackCoverURL = firstValidMediaUrl
-      ? viralCoverImg(firstValidMediaUrl)
-      : (post.coverUrl ? viralCoverImg(post.coverUrl) : "");
+      ? viralCoverImg(firstValidMediaUrl, 520)
+      : (post.coverUrl ? viralCoverImg(post.coverUrl, 520) : "");
     const coverURL = primaryCoverURL;
     const liveDeep = activeDeepFetchForPost(post.id);
 
@@ -4322,58 +5116,52 @@ export async function renderViral(root, ctx) {
         onLoad: (ev) => {
           ev.currentTarget.dataset.sized = "1";
         },
-        onError: (ev) => {
-          const imgNode = ev.currentTarget;
-          if (fallbackCoverURL && imgNode.dataset.triedFallback !== "1" && imgNode.dataset.src !== fallbackCoverURL) {
-            imgNode.dataset.triedFallback = "1";
-            imgNode.dataset.src = fallbackCoverURL;
-            imgNode.src = fallbackCoverURL;
-            return;
-          }
-          imgRecycleObserver?.unobserve(imgNode);
-          coverEl?.remove();
-          if (isOutlier && !headRight.querySelector(".vr-outlier-pill")) {
-            headRight.insertBefore(
-              el("span", {
-                class: "vr-outlier-pill",
-                style: { position: "static" },
-                title: `互动达到该公众号近期中位数的 ${post.outlierRatio} 倍`,
-              }, `🔥 ${post.outlierRatio}×`),
-              headRight.firstChild
-            );
-          }
-          currentMasonryGrid?.relayout?.();
-        },
+      });
+      attachRetryableCoverError(coverImg, {
+        originalSrc: fallbackCoverURL || coverURL,
+        fallbackTitle: rawTitle,
+        sourceUrl: post.sourceUrl,
+        onUnobserve: (elNode) => imgRecycleObserver?.unobserve(elNode),
+        onReloadSuccess: () => currentMasonryGrid?.relayout?.(),
       });
       ensureImgRecycleObserver()?.observe(coverImg);
       coverEl = el("div", { class: "vr-wx-cover" },
         coverImg,
-        isOutlier
+        el("div", { class: "vr-wx-cover-badges-tl" },
+          el("span", { class: "vr-plat-badge is-wx", style: { position: "static" } }, "公众号"),
+          hasRadarPostLocalContent(post)
+            ? el("span", {
+                class: "vr-full-pill",
+                "data-full-badge-post": post.id,
+                title: `已抓取并保存正文（${fmtDateShort(post.fullFetchedAt)}）`,
+              }, "✓ 全文")
+            : null
+        ),
+        (isOutlier || post.contentType === "gallery")
           ? el("div", { class: "vr-wx-cover-badges" },
-              el("span", {
-                class: "vr-outlier-pill",
-                style: { position: "static" },
-                title: `互动达到该公众号近期中位数的 ${post.outlierRatio} 倍`,
-              }, `🔥 ${post.outlierRatio}×`)
+              isOutlier
+                ? el("span", {
+                    class: "vr-outlier-pill",
+                    style: { position: "static" },
+                    title: `互动达到该公众号近期中位数的 ${post.outlierRatio} 倍`,
+                  }, `🔥 ${post.outlierRatio}×`)
+                : null,
+              post.contentType === "gallery"
+                ? el("span", { class: "vr-type-pill is-note" }, "🖼 图文")
+                : null
             )
           : null
       );
     }
 
     const headRight = el("div", { class: "vr-wx-head-right" },
-      (!coverURL && isOutlier)
-        ? el("span", {
-            class: "vr-outlier-pill",
-            style: { position: "static" },
-            title: `互动达到该公众号近期中位数的 ${post.outlierRatio} 倍`,
-          }, `🔥 ${post.outlierRatio}×`)
-        : null,
       (() => {
         const tm = resolveRadarTimeMeta(post);
         return el("span", { class: "muted", style: { fontSize: "11px" }, title: tm.cardTitle || undefined }, tm.cardText);
       })()
     );
 
+    // Keep author row clean so author names NEVER crush to 1 character at 2x width
     const headRow = el("div", { class: "vr-wx-head" },
       el("div", { class: "vr-wx-head-left" },
         !post.isRead ? el("span", { class: "vr-wx-unread-dot", title: "未读", "data-unread-dot": post.id }) : null,
@@ -4391,7 +5179,7 @@ export async function renderViral(root, ctx) {
           post.authorAvatar
             ? el("img", {
                 class: "vr-mini-ava",
-                src: viralCoverImg(post.authorAvatar),
+                src: viralCoverImg(post.authorAvatar, 120),
                 alt: "",
                 loading: "lazy",
                 "data-local-fallback": "1",
@@ -4399,37 +5187,22 @@ export async function renderViral(root, ctx) {
               })
             : null,
           el("span", { class: "vr-author" }, post.authorName || "公众号")
-        ),
-        el("span", { class: "vr-wx-source-tag" }, "公众号"),
-        post.contentType === "gallery"
-          ? el("span", {
-              class: "vr-wx-kind-tag is-gallery",
-              title: "公众号小绿书图文，适合点击「✦ 做同款图文」到生图工作台复刻",
-            }, "🖼 图文")
-          : (post.fullFetchedAt
-              ? el("span", {
-                  class: "vr-wx-kind-tag is-article",
-                  title: "公众号普通长文，适合导入文章工作台改写",
-                }, "📄 长文")
-              : null),
-        hasRadarPostLocalContent(post)
-          ? el("span", {
-              class: "vr-full-pill",
-              "data-full-badge-post": post.id,
-              title: `已抓取并保存正文（${fmtDateShort(post.fullFetchedAt)}）`,
-            }, "✓")
-          : null
+        )
       ),
       headRight
     );
 
-    const m = post.metrics || {};
-    const statItems = [];
-    if (m.views > 0) statItems.push(el("span", { title: "阅读量" }, `👁 ${fmtCount(m.views)}`));
-    if (m.likes > 0) statItems.push(el("span", { title: "点赞" }, `👍 ${fmtCount(m.likes)}`));
-    if (m.collects > 0) statItems.push(el("span", { title: "在看 / 收藏" }, `★ ${fmtCount(m.collects)}`));
-    if (m.comments > 0) statItems.push(el("span", { title: "评论" }, `💬 ${fmtCount(m.comments)}`));
-    if (m.shares > 0) statItems.push(el("span", { title: "转发" }, `↗ ${fmtCount(m.shares)}`));
+    const wxExtraSignals = [
+      (!coverURL && isOutlier)
+        ? el("span", { class: "vr-outlier-pill", style: { position: "static" } }, `🔥 ${post.outlierRatio}×`)
+        : null,
+      Number(post.growth24h || 0) > 0
+        ? el("span", { class: "vr-growth-pill" }, `📈 +${fmtCount(post.growth24h)}/24h`)
+        : null,
+      buildMetricSparklineSVG(post.metricSnapshots),
+    ].filter(Boolean);
+
+    const statItems = renderMetricChips(post.metrics, { maxChips: 5, compact: true });
 
     const quickSaveBtn = el("button", {
       type: "button",
@@ -4449,7 +5222,7 @@ export async function renderViral(root, ctx) {
           quickSaveBtn.classList.add("is-saved");
           quickSaveBtn.textContent = "★";
           inkFeedback("已收入爆款库", { icon: "heart", tone: "seal" });
-          await loadVault();
+          await loadVault(false);
         } catch (err) {
           toast(err?.message || "收藏失败");
           quickSaveBtn.disabled = false;
@@ -4460,9 +5233,10 @@ export async function renderViral(root, ctx) {
     const hasLocalWx = hasRadarPostLocalContent(post);
     const bodyBox = el("div", { class: "vr-wx-body" },
       headRow,
+      renderAccountLearnTagsRow(post.accountLearnTags),
       el("h3", { class: "vr-wx-title" }, rawTitle),
       summaryText && summaryText !== rawTitle ? el("p", { class: "vr-wx-excerpt" }, summaryText) : null,
-      Number(post.growth24h || 0) > 0 ? el("div", { style: { marginBottom: "4px" } }, el("span", { class: "vr-growth-pill" }, `📈 +${fmtCount(post.growth24h)}/24h`)) : null,
+      wxExtraSignals.length ? el("div", { class: "vr-x-badge-strip", style: { padding: "0" } }, ...wxExtraSignals) : null,
       statItems.length ? el("div", { class: "vr-wx-stats" }, ...statItems) : null
     );
 
@@ -4509,7 +5283,7 @@ export async function renderViral(root, ctx) {
     const card = el("article", {
       class: "vr-card vr-wf-card vr-wx-card" + (!post.isRead ? " is-unread" : ""),
       dataset: { radarPostId: post.id },
-      onClick: () => openRadarPostModal(post, card),
+      onClick: () => openRadarPostModal(post, card, { items: state.radarPosts, index: state.radarPosts.indexOf(post), source: "radar" }),
     }, coverEl, bodyBox, hoverBar);
     return card;
   }
@@ -4523,17 +5297,19 @@ export async function renderViral(root, ctx) {
     }
     const pInfo = platformInfo(post.platform);
     const hasRatio = Boolean(post.coverWidth > 0 && post.coverHeight > 0);
-    const aspectStyle = hasRatio
-      ? { aspectRatio: `${post.coverWidth} / ${post.coverHeight}` }
-      : { aspectRatio: defaultAspectRatio(post.platform, post.contentType) };
+    // Clamp portrait cover aspect ratio so title + key metrics stay visible above the fold
+    const clampedInitialRatio = hasRatio
+      ? `${post.coverWidth} / ${Math.min(post.coverHeight, Math.round(post.coverWidth * 1.25))}`
+      : defaultAspectRatio(post.platform, post.contentType);
+    const aspectStyle = { aspectRatio: clampedInitialRatio };
 
     const matchedVaultForCard = findMatchingVaultItemForRadarPost(post);
     const localCardCover = matchedVaultForCard?.coverPath || matchedVaultForCard?.imagePaths?.[0] || "";
     const firstValidCardMedia = (Array.isArray(post.mediaUrls) ? post.mediaUrls : []).find((u) => u && !isLikelyNonImageViralMediaUrl(u)) || "";
     const coverURL = localCardCover
       ? localImg(localCardCover, 520)
-      : (post.coverUrl ? viralCoverImg(post.coverUrl) : (firstValidCardMedia ? viralCoverImg(firstValidCardMedia) : ""));
-    const cardFallbackCoverURL = firstValidCardMedia ? viralCoverImg(firstValidCardMedia) : "";
+      : (post.coverUrl ? viralCoverImg(post.coverUrl, 520) : (firstValidCardMedia ? viralCoverImg(firstValidCardMedia, 520) : ""));
+    const cardFallbackCoverURL = firstValidCardMedia ? viralCoverImg(firstValidCardMedia, 520) : "";
     let imgEl = null;
     if (coverURL) {
       imgEl = el("img", {
@@ -4548,7 +5324,7 @@ export async function renderViral(root, ctx) {
           const img = ev.currentTarget;
           let ratioChanged = false;
           if (!hasRatio && img.naturalWidth > 0 && img.naturalHeight > 0) {
-            const clampedH = Math.min(img.naturalHeight, Math.round(img.naturalWidth * 1.9));
+            const clampedH = Math.min(img.naturalHeight, Math.round(img.naturalWidth * 1.25));
             const nextRatio = `${img.naturalWidth} / ${clampedH}`;
             if (media.style.aspectRatio !== nextRatio) {
               media.style.aspectRatio = nextRatio;
@@ -4558,19 +5334,13 @@ export async function renderViral(root, ctx) {
           img.dataset.sized = "1";
           if (ratioChanged) currentMasonryGrid?.relayout?.();
         },
-        onError: (ev) => {
-          const imgNode = ev.currentTarget;
-          if (cardFallbackCoverURL && imgNode.dataset.triedFallback !== "1" && imgNode.dataset.src !== cardFallbackCoverURL) {
-            imgNode.dataset.triedFallback = "1";
-            imgNode.dataset.src = cardFallbackCoverURL;
-            imgNode.src = cardFallbackCoverURL;
-            return;
-          }
-          imgRecycleObserver?.unobserve(imgNode);
-          imgNode.replaceWith(
-            el("div", { class: "vr-text-cover" }, post.summary ? `${post.title}\n${stripGalleryMarkdownMediaFromBody(post.summary)}` : (post.title || "未命名作品"))
-          );
-        },
+      });
+      attachRetryableCoverError(imgEl, {
+        originalSrc: cardFallbackCoverURL || coverURL,
+        fallbackTitle: post.title || "未命名作品",
+        sourceUrl: post.sourceUrl,
+        onUnobserve: (elNode) => imgRecycleObserver?.unobserve(elNode),
+        onReloadSuccess: () => currentMasonryGrid?.relayout?.(),
       });
       ensureImgRecycleObserver()?.observe(imgEl);
     }
@@ -4591,7 +5361,7 @@ export async function renderViral(root, ctx) {
           card.classList.remove("is-unread");
           saveBtn.textContent = "✓ 已进爆款库";
           inkFeedback("已收入爆款库", { icon: "heart", tone: "seal" });
-          await loadVault();
+          await loadVault(false);
         } catch (err) {
           toast(err?.message || "收藏失败");
           saveBtn.disabled = false;
@@ -4692,11 +5462,12 @@ export async function renderViral(root, ctx) {
       )
     );
 
-    const metrics = renderMetricChips(post.metrics);
+    const metrics = renderMetricChips(post.metrics, { maxChips: 5, compact: true });
+    const spark = buildMetricSparklineSVG(post.metricSnapshots);
     const card = el("article", {
       class: "vr-card vr-wf-card" + (!post.isRead ? " is-unread" : ""),
       dataset: { radarPostId: post.id },
-      onClick: () => openRadarPostModal(post, card),
+      onClick: () => openRadarPostModal(post, card, { items: state.radarPosts, index: state.radarPosts.indexOf(post), source: "radar" }),
     },
       media,
       el("div", { class: "vr-card-body" },
@@ -4716,7 +5487,7 @@ export async function renderViral(root, ctx) {
             post.authorAvatar
               ? el("img", {
                   class: "vr-mini-ava",
-                  src: viralCoverImg(post.authorAvatar),
+                  src: viralCoverImg(post.authorAvatar, 120),
                   alt: "",
                   loading: "lazy",
                   "data-local-fallback": "1",
@@ -4730,7 +5501,8 @@ export async function renderViral(root, ctx) {
             return el("span", { class: "muted", style: { fontSize: "11px", flexShrink: 0 }, title: tm.cardTitle || undefined }, tm.cardText);
           })()
         ),
-        metrics.length ? el("div", { class: "vr-metrics-row" }, ...metrics) : null
+        renderAccountLearnTagsRow(post.accountLearnTags),
+        (metrics.length || spark) ? el("div", { class: "vr-metrics-row" }, ...metrics, spark) : null
       )
     );
     return card;
@@ -4774,57 +5546,74 @@ export async function renderViral(root, ctx) {
     );
   }
 
-  async function openRadarPostModal(post, cardEl) {
-    // Always merge latest live state (e.g. background-cached local videoPath) before opening (#583).
-    const freshRadar = state.radarPosts.find((p) => p.id === post.id);
-    if (freshRadar && freshRadar !== post) {
-      Object.assign(post, freshRadar);
-    }
-    const postYtVid = post.platform === "youtube" ? extractYouTubeVid(post.sourceUrl) : "";
-    const postBiliBvid = post.platform === "bilibili" ? extractBilibiliBvid(post.sourceUrl || post.canonicalKey) : "";
-    const postXStatusId = post.platform === "x_article" ? extractXStatusId(post.sourceUrl || post.canonicalKey) : "";
-    const postHasLocalFile = Boolean(post.videoUrl && !/^https?:\/\//i.test(String(post.videoUrl)) && !String(post.videoUrl).startsWith("/"));
-    if (!postHasLocalFile) {
-      if (postYtVid && cachedYouTubeVideoPaths.get(postYtVid)) {
-        post.videoUrl = cachedYouTubeVideoPaths.get(postYtVid);
-      } else if (postBiliBvid && cachedBilibiliVideoPaths.get(postBiliBvid)) {
-        post.videoUrl = cachedBilibiliVideoPaths.get(postBiliBvid);
-      } else if (postXStatusId && cachedXVideoPaths.get(postXStatusId)) {
-        post.videoUrl = cachedXVideoPaths.get(postXStatusId);
-      } else {
-        const vMatch = (state.vaultItems || []).find((x) =>
-          (post.savedViralId && x.id === post.savedViralId) ||
-          (post.canonicalKey && x.canonicalKey === post.canonicalKey) ||
-          (postYtVid && x.platform === "youtube" && extractYouTubeVid(x.sourceUrl) === postYtVid) ||
-          (postBiliBvid && x.platform === "bilibili" && extractBilibiliBvid(x.sourceUrl || x.canonicalKey) === postBiliBvid) ||
-          (postXStatusId && x.platform === "x_article" && extractXStatusId(x.sourceUrl || x.canonicalKey) === postXStatusId)
-        );
-        if (vMatch?.videoPath) {
-          post.videoUrl = vMatch.videoPath;
-          if (postYtVid) cachedYouTubeVideoPaths.set(postYtVid, vMatch.videoPath);
-          if (postBiliBvid) cachedBilibiliVideoPaths.set(postBiliBvid, vMatch.videoPath);
-          if (postXStatusId) cachedXVideoPaths.set(postXStatusId, vMatch.videoPath);
+  async function openRadarPostModal(initialPost, initialCardEl, navCtx = null) {
+    const navSource = navCtx?.source || (initialPost?._cloudSource) || (initialPost?.accountId === "rank_feed" ? "ranks" : "radar");
+    const isCloudSeries = navSource === "ranks" || navSource === "topic" || navSource === "archive";
+    const navItems = (Array.isArray(navCtx?.items) && navCtx.items.length > 0)
+      ? navCtx.items
+      : (isCloudSeries ? [initialPost] : (state.radarPosts.some((p) => p.id === initialPost?.id) ? state.radarPosts : [initialPost]));
+    let curIndex = typeof navCtx?.index === "number" && navCtx.index >= 0 && navCtx.index < navItems.length
+      ? navCtx.index
+      : Math.max(0, navItems.findIndex((p) => p && initialPost && p.id === initialPost.id));
+    let post = navItems[curIndex] || initialPost;
+    let cardEl = initialCardEl;
+
+    const hydratePostState = () => {
+      if (!post) return;
+      const freshRadar = state.radarPosts.find((p) => p.id === post.id);
+      if (freshRadar && freshRadar !== post) {
+        Object.assign(post, freshRadar);
+      }
+      const postYtVid = post.platform === "youtube" ? extractYouTubeVid(post.sourceUrl) : "";
+      const postBiliBvid = post.platform === "bilibili" ? extractBilibiliBvid(post.sourceUrl || post.canonicalKey) : "";
+      const postXStatusId = post.platform === "x_article" ? extractXStatusId(post.sourceUrl || post.canonicalKey) : "";
+      const postHasLocalFile = Boolean(post.videoUrl && !/^https?:\/\//i.test(String(post.videoUrl)) && !String(post.videoUrl).startsWith("/"));
+      if (!postHasLocalFile) {
+        if (postYtVid && cachedYouTubeVideoPaths.get(postYtVid)) {
+          post.videoUrl = cachedYouTubeVideoPaths.get(postYtVid);
+        } else if (postBiliBvid && cachedBilibiliVideoPaths.get(postBiliBvid)) {
+          post.videoUrl = cachedBilibiliVideoPaths.get(postBiliBvid);
+        } else if (postXStatusId && cachedXVideoPaths.get(postXStatusId)) {
+          post.videoUrl = cachedXVideoPaths.get(postXStatusId);
+        } else {
+          const vMatch = (state.vaultItems || []).find((x) =>
+            (post.savedViralId && x.id === post.savedViralId) ||
+            (post.canonicalKey && x.canonicalKey === post.canonicalKey) ||
+            (postYtVid && x.platform === "youtube" && extractYouTubeVid(x.sourceUrl) === postYtVid) ||
+            (postBiliBvid && x.platform === "bilibili" && extractBilibiliBvid(x.sourceUrl || x.canonicalKey) === postBiliBvid) ||
+            (postXStatusId && x.platform === "x_article" && extractXStatusId(x.sourceUrl || x.canonicalKey) === postXStatusId)
+          );
+          if (vMatch?.videoPath) {
+            post.videoUrl = vMatch.videoPath;
+            if (postYtVid) cachedYouTubeVideoPaths.set(postYtVid, vMatch.videoPath);
+            if (postBiliBvid) cachedBilibiliVideoPaths.set(postBiliBvid, vMatch.videoPath);
+            if (postXStatusId) cachedXVideoPaths.set(postXStatusId, vMatch.videoPath);
+          }
         }
       }
-    }
-    if (!post.isRead) {
-      post.isRead = true;
-      cardEl?.classList.remove("is-unread");
-      cardEl?.querySelector(".vr-new-pill")?.remove();
-      void api("POST", "/api/viral/radar/posts/read", { postId: post.id }).then(() => {
-        state.radarUnreadTotal = Math.max(0, state.radarUnreadTotal - 1);
-        updateHeader();
-      }).catch(() => {});
-    }
+      if (!post.isRead && !post._isNormalizedCloudPost && post.accountId !== "rank_feed") {
+        post.isRead = true;
+        const domCard = cardEl || bodyEl?.querySelector?.(`[data-radar-post-id="${CSS.escape(post.id)}"]`);
+        domCard?.classList.remove("is-unread");
+        domCard?.querySelector(".vr-new-pill")?.remove();
+        domCard?.querySelector(".vr-wx-unread-dot")?.remove();
+        void api("POST", "/api/viral/radar/posts/read", { postId: post.id }).then(() => {
+          state.radarUnreadTotal = Math.max(0, state.radarUnreadTotal - 1);
+          updateHeader();
+        }).catch(() => {});
+      }
+    };
+    hydratePostState();
 
     const models = await ensureModels();
-    const pInfo = platformInfo(post.platform);
     let translatedTitle = "";
     let translatedBody = "";
     let showZh = false;
 
     const shell = el("div", { class: "vr-studio-shell" });
     let modalStageCleanups = [];
+    let unbindDetailKeys = null;
+    let triggerModalSave = null;
     const runModalCleanups = () => {
       for (const fn of modalStageCleanups) {
         try { fn(); } catch {}
@@ -4832,9 +5621,51 @@ export async function renderViral(root, ctx) {
       modalStageCleanups = [];
     };
 
+    const stepPost = (delta) => {
+      const nextIdx = curIndex + delta;
+      if (nextIdx < 0 || nextIdx >= navItems.length) return;
+      curIndex = nextIdx;
+      post = navItems[curIndex];
+      cardEl = bodyEl?.querySelector?.(`[data-radar-post-id="${CSS.escape(post.id)}"]`) || null;
+      translatedTitle = "";
+      translatedBody = "";
+      showZh = false;
+      hydratePostState();
+      renderModalContent();
+    };
+
+    const ensureMaterializedRadarPost = async () => {
+      if (!post._isNormalizedCloudPost || post._materializedRadarId) return post;
+      try {
+        const payload = {
+          ...(post._rawCloudItem || post),
+          metrics: post.metrics,
+          mediaUrls: post.mediaUrls,
+        };
+        const res = await api("POST", "/api/viral/cloud/open-item", payload);
+        if (res?.post) {
+          const keepMetrics = { ...(res.post.metrics || {}), ...(post.metrics || {}) };
+          const keepMedia = (Array.isArray(post.mediaUrls) && post.mediaUrls.length) ? post.mediaUrls : (res.post.mediaUrls || []);
+          Object.assign(post, res.post, {
+            metrics: keepMetrics,
+            mediaUrls: keepMedia,
+            _materializedRadarId: res.post.id,
+          });
+        }
+      } catch (err) {
+        toast(err?.message || "初始化条目失败");
+      }
+      return post;
+    };
+
     function renderModalContent() {
       runModalCleanups();
       clear(shell);
+      const pInfo = platformInfo(post.platform);
+      const postYtVid = post.platform === "youtube" ? extractYouTubeVid(post.sourceUrl) : "";
+      const postBiliBvid = post.platform === "bilibili" ? extractBilibiliBvid(post.sourceUrl || post.canonicalKey) : "";
+      const postXStatusId = post.platform === "x_article" ? extractXStatusId(post.sourceUrl || post.canonicalKey) : "";
+      const isCloudOrigin = isCloudSeries || Boolean(post._isNormalizedCloudPost) || post.accountId === "rank_feed";
       const { headline, bodyText, fullText, mediaUrls } = extractPostReadingContent(post);
       const matchedVault = findMatchingVaultItemForRadarPost(post);
       const vaultLocalImgs = Array.isArray(matchedVault?.imagePaths)
@@ -4852,7 +5683,6 @@ export async function renderViral(root, ctx) {
       const copyBody = (!isEditorialArticle && slideCountEst > 0)
         ? (stripGalleryMarkdownMediaFromBody(rawCopyBody) || dispTitle)
         : rawCopyBody;
-      const isForeign = needsChineseTranslate(`${post.title || ""} ${fullText || post.summary || ""}`);
       const liveDeep = activeDeepFetchForPost(post.id);
       const latestPostJob = state.deepFetchJobs.find((j) => j.postId === post.id);
       const errDeep = !liveDeep && latestPostJob && latestPostJob.status === "error" ? latestPostJob : null;
@@ -5202,6 +6032,7 @@ export async function renderViral(root, ctx) {
             onClick: async () => {
               deepBtn.disabled = true;
               deepBtn.textContent = "深抓 8%";
+              await ensureMaterializedRadarPost();
               await triggerPostDeepFetch(post, hasRadarPostLocalContent(post));
               syncDeepFetchButtons();
               renderModalContent();
@@ -5210,15 +6041,32 @@ export async function renderViral(root, ctx) {
             ? `深抓 ${deepFetchPercent(liveDeep)}%`
             : (hasLocalPost ? "↻ 重抓" : (errDeep ? "重试深抓" : "深度抓取")));
 
+      // ---------- Continuous-Browsing Navigation Header ----------
+      const navHeaderBar = buildDetailNavBar({
+        index: curIndex,
+        total: navItems.length,
+        sourceLabel: isCloudOrigin ? (post._cloudSourceLabel || "云端榜单") : "对标雷达",
+        hintText: navItems.length > 1 ? "J/K 切条 · S 收藏 · Esc 关闭" : "S 收藏 · Esc 关闭",
+        onPrev: navItems.length > 1 ? () => stepPost(-1) : null,
+        onNext: navItems.length > 1 ? () => stepPost(1) : null,
+        onClose: () => {
+          activeModalDeepFetchHook = null;
+          closeModal();
+        },
+      });
+
       // ---------- Right Top Sticky Author Bar (XHS-style) ----------
-      const authorLabel = post.authorName || "对标博主";
+      const authorLabel = post.authorName || (isCloudOrigin ? "榜单作者" : "对标博主");
       const handleLabel = post.authorHandle ? `@${post.authorHandle.replace(/^@/, "")}` : "";
+      const followersNum = Number(post.metrics?.followers || 0);
+      const likesNum = Number(post.metrics?.likes || 0);
+      const lfRatio = followersNum > 0 && likesNum > 0 ? likesNum / followersNum : 0;
       const topBar = el("div", { class: "vr-studio-head vr-radar-head" },
         el("div", { class: "vr-radar-author-row" },
           post.authorAvatar
             ? el("img", {
                 class: "vr-radar-head-ava",
-                src: viralCoverImg(post.authorAvatar),
+                src: viralCoverImg(post.authorAvatar, 120),
                 alt: "",
                 "data-local-fallback": "1",
                 onError: (ev) => { ev.currentTarget.style.display = "none"; },
@@ -5226,8 +6074,13 @@ export async function renderViral(root, ctx) {
             : null,
           el("div", { class: "vr-radar-author-meta" },
             el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+              post.rank > 0 ? el("span", { class: "vr-rank-pill-inline" }, `#${post.rank}`) : null,
               el("strong", { class: "vr-radar-author-name" }, authorLabel),
               el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+              followersNum > 0 ? el("span", { class: "vr-metric-chip" }, `粉 ${fmtCount(followersNum)}`) : null,
+              lfRatio >= 0.3
+                ? el("span", { class: "vr-metric-chip vr-ratio-pill" + (lfRatio >= 1.5 ? " is-hot" : "") }, `赞粉比 ${lfRatio >= 10 ? Math.round(lfRatio) : lfRatio.toFixed(1).replace(/\.0$/, "")}×`)
+                : null,
               post.platform === "wechat_article"
                 ? (isWechatGallery
                     ? el("span", {
@@ -5264,80 +6117,31 @@ export async function renderViral(root, ctx) {
                   onClick: () => openURL(ext.url),
                 }, ext.isSearchFallback ? ext.label : "原帖 ↗")
               : null;
-          })(),
-          el("button", {
-            type: "button",
-            class: "vr-studio-icon-btn",
-            "aria-label": "关闭",
-            title: "关闭 (Esc)",
-            onClick: () => {
-              activeModalDeepFetchHook = null;
-              closeModal();
-            },
-          }, "✕")
+          })()
         )
       );
-
-      const renderEditorialVideoBlock = (metaOrPoster, rawUrl) => {
-        const u = String(rawUrl || "").trim();
-        if (!u) return null;
-        if (u.includes("v.qq.com/txp/iframe/player.html") || u.includes("player.bilibili.com") || u.includes("youtube.com/embed")) {
-          // Guard against legacy cached wxv_ links that v.qq.com rejects as "vid参数非法".
-          if (u.includes("vid=wxv_")) {
-            return el("div", { class: "vr-ed-videosnap" },
-              el("span", null, "🎬 公众号视频需重新抓取以获取高清直链与封面"),
-              el("button", {
-                type: "button",
-                class: "btn btn-sm btn-primary",
-                onClick: async () => {
-                  await triggerPostDeepFetch(post, true);
-                  renderModalContent();
-                },
-              }, "↻ 重抓")
-            );
-          }
-          return el("div", { class: "vr-ed-video" },
-            el("iframe", {
-              src: u,
-              title: metaOrPoster || "嵌入视频",
-              allow: "fullscreen; autoplay",
-              allowfullscreen: "true",
-              referrerpolicy: "no-referrer",
-            })
-          );
-        }
-        const posterRaw = /^https?:\/\//i.test(String(metaOrPoster || "").trim())
-          ? String(metaOrPoster).trim()
-          : (post.coverUrl || "");
-        const srcUrl = viralVideoSrc(u);
-        return el("div", { class: "vr-ed-video" },
-          el("video", {
-            src: posterRaw ? srcUrl : `${srcUrl}#t=0.1`,
-            controls: true,
-            playsinline: true,
-            preload: "metadata",
-            poster: posterRaw ? viralCoverImg(posterRaw) : "",
-          })
-        );
-      };
 
       // ---------- Right Independently Scrollable Reader Column ----------
       const rightScroll = el("div", { class: "vr-studio-scroll vr-radar-scroll" + (isEditorialArticle ? " vr-ed-scroll" : "") });
       const contentHost = isEditorialArticle ? el("article", { class: "vr-ed-article" }) : rightScroll;
 
       if (isEditorialArticle && post.coverUrl) {
-        const edCover = el("div", { class: "vr-ed-cover" },
-          el("img", {
-            src: viralCoverImg(post.coverUrl),
-            alt: dispTitle,
-            "data-local-fallback": "1",
-            onError: () => edCover.remove(),
-          })
-        );
-        contentHost.append(edCover);
+        const edCoverImg = el("img", {
+          src: viralCoverImg(post.coverUrl),
+          alt: dispTitle,
+          "data-local-fallback": "1",
+        });
+        attachRetryableCoverError(edCoverImg, {
+          originalSrc: viralCoverImg(post.coverUrl),
+          fallbackTitle: dispTitle,
+          sourceUrl: post.sourceUrl,
+        });
+        contentHost.append(el("div", { class: "vr-ed-cover" }, edCoverImg));
       }
 
       contentHost.append(el(isEditorialArticle ? "h2" : "h3", { class: isEditorialArticle ? "vr-ed-title" : "vr-studio-title" }, dispTitle));
+      const detailLearnRow = renderAccountLearnTagsRow(post.accountLearnTags);
+      if (detailLearnRow) contentHost.append(detailLearnRow);
 
       if (isUnfetchableChannels && !liveDeep && !errDeep) {
         contentHost.append(
@@ -5456,11 +6260,13 @@ export async function renderViral(root, ctx) {
                     ? (liveDeep.message || "独立深抓线正在提取完整正文、全套配图与视频，完成后自动收入爆款库…")
                     : (errDeep
                         ? `上次深抓未完成：${errDeep.error || errDeep.message || "请重试"}`
-                        : (isFreeWechatArticle
-                            ? "当前为雷达轻量摘要 · 点击右侧「深度抓取」获取完整正文与配图"
-                            : (isFreeDirectChannels
-                                ? "当前为视频号分享链预览 · 点击右侧「深度抓取」获取完整文案与互动数据"
-                                : "当前为雷达轻量摘要 · 点击右侧「深度抓取」后将自动收入「我的爆款库」")))
+                        : (isCloudOrigin
+                            ? `来自${post._cloudSourceLabel || "云端数据"} · 点击右侧「深度抓取」可拉取完整正文与配图`
+                            : (isFreeWechatArticle
+                                ? "当前为预览摘要 · 点击右侧「深度抓取」获取完整正文与配图"
+                                : (isFreeDirectChannels
+                                    ? "当前为视频号分享链预览 · 点击右侧「深度抓取」获取完整文案与互动数据"
+                                    : "当前为预览摘要 · 点击右侧「深度抓取」获取完整正文与热评并自动入库"))))
                 )
               ),
               liveDeep
@@ -5484,126 +6290,47 @@ export async function renderViral(root, ctx) {
         );
       }
 
-      if (isForeign) {
-        const transPicker = createTextModelPicker(
-          models || {},
-          state.translateModelRef || models?.defaultTextModel || "site:auto",
-          "text",
-          (ref) => { state.translateModelRef = ref; saveTransModel(ref); },
-          { ariaLabel: "翻译模型", className: "hm-trigger-sm" }
-        );
-        const trBtn = el("button", {
-          type: "button",
-          class: "btn btn-sm" + (showZh ? " btn-primary" : ""),
-          onClick: async () => {
-            if (showZh) {
-              showZh = false;
-              renderModalContent();
-              return;
-            }
-            if (translatedTitle || translatedBody) {
-              showZh = true;
-              renderModalContent();
-              return;
-            }
-            trBtn.disabled = true;
-            trBtn.textContent = "翻译中…";
-            try {
-              const ref = state.translateModelRef || models?.defaultTextModel || "site:auto";
-              const res = await api("POST", "/api/viral/translate", {
-                modelRef: ref === "site:auto" ? "site:text" : ref,
-                items: [{ key: "one", title: headline || post.title || "", summary: (bodyText || fullText || post.summary || "").slice(0, 1200) }],
-              });
-              const got = res?.translations?.one;
-              if (got) {
-                translatedTitle = got.titleZh || headline || post.title;
-                translatedBody = got.summaryZh || (fullText || post.summary);
-                showZh = true;
-                renderModalContent();
-              }
-            } catch (err) {
-              toast(err?.message || "翻译失败");
-              trBtn.disabled = false;
-              trBtn.textContent = "一键译中文";
-            }
-          },
-        }, showZh ? "查看原文" : "一键译中文");
-        contentHost.append(
-          el("div", { class: "row vr-translate-bar vr-radar-trans-bar", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-            el("span", { class: "muted", style: { fontSize: "12px" } }, "外文动态可一键译中文"),
-            el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, transPicker.el, trBtn)
-          )
-        );
-      }
+      const transBar = renderTranslateBar({
+        textToCheck: `${post.title || ""} ${fullText || post.summary || ""}`,
+        title: headline || post.title || "",
+        body: bodyText || fullText || post.summary || "",
+        models,
+        translateModelRef: state.translateModelRef,
+        onModelChange: (ref) => { state.translateModelRef = ref; saveTransModel(ref); },
+        showZh,
+        translatedTitle,
+        translatedBody,
+        onTranslated: ({ titleZh, bodyZh }) => {
+          translatedTitle = titleZh;
+          translatedBody = bodyZh;
+          showZh = true;
+          renderModalContent();
+        },
+        onToggleZh: (nextZh) => {
+          showZh = Boolean(nextZh);
+          renderModalContent();
+        },
+      });
+      if (transBar) contentHost.append(transBar);
 
       if (isEditorialArticle) {
-        const bodyNodes = [];
-        let inlineImgCount = 0;
-        let inlineVidCount = 0;
-        const blocks = String(dispBody || "").replace(/^\s*id=["']js_content["'][^>]*>\s*/gim, "").split(/\n{2,}/);
-        for (const rawBlk of blocks) {
-          const blk = rawBlk.trim();
-          if (!blk || blk === dispTitle) continue;
-          const imgM = blk.match(/^!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)$/);
-          if (imgM) {
-            inlineImgCount++;
-            const fig = el("figure", { class: "vr-ed-figure" },
-              el("img", {
-                src: viralCoverImg(imgM[2]),
-                alt: imgM[1] || "",
-                loading: "lazy",
-                "data-local-fallback": "1",
-                onError: () => fig.remove(),
-              }),
-              imgM[1] ? el("figcaption", null, imgM[1]) : null
-            );
-            bodyNodes.push(fig);
-            continue;
-          }
-          const vidM = blk.match(/^\[VIDEO:([^\]]*)\]\((https?:\/\/[^)\s]+)\)$/);
-          if (vidM) {
-            inlineVidCount++;
-            const vb = renderEditorialVideoBlock(vidM[1], vidM[2]);
-            if (vb) bodyNodes.push(vb);
-            continue;
-          }
-          const snapM = blk.match(/^\[VIDEOSNAP:([^\]]*)\]$/);
-          if (snapM) {
-            inlineVidCount++;
-            bodyNodes.push(
-              el("div", { class: "vr-ed-videosnap" },
-                el("span", null, `🎬 文内嵌入视频号：${snapM[1] || "点击查看原文播放"}`),
-                post.sourceUrl
-                  ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(post.sourceUrl) }, "原文观看 ↗")
-                  : null
-              )
-            );
-            continue;
-          }
-          if (blk.startsWith("### ")) {
-            bodyNodes.push(el("h4", null, blk.slice(4)));
-          } else if (blk.startsWith("## ")) {
-            bodyNodes.push(el("h3", null, blk.slice(3)));
-          } else {
-            bodyNodes.push(el("p", null, blk));
-          }
-        }
-        if (inlineVidCount === 0 && post.videoUrl) {
-          const vb = renderEditorialVideoBlock("文章内嵌视频", post.videoUrl);
-          if (vb) bodyNodes.push(vb);
-        }
-        if (inlineImgCount === 0 && Array.isArray(post.mediaUrls) && post.mediaUrls.length > 0) {
-          for (const u of post.mediaUrls) {
-            if (!u || u === post.coverUrl) continue;
-            const fig = el("figure", { class: "vr-ed-figure" },
-              el("img", { src: viralCoverImg(u), alt: "", loading: "lazy", "data-local-fallback": "1", onError: () => fig.remove() })
-            );
-            bodyNodes.push(fig);
-          }
-        }
-        if (bodyNodes.length) {
-          contentHost.append(el("div", { class: "vr-ed-body" }, ...bodyNodes));
-        }
+        contentHost.append(
+          renderMagazineArticleBody({
+            title: dispTitle,
+            bodyText: dispBody,
+            summaryText: post.summary || "",
+            coverUrl: post.coverUrl || "",
+            mediaUrls: post.mediaUrls || [],
+            videoUrl: post.videoUrl || "",
+            sourceUrl: post.sourceUrl || "",
+            copyTextValue: copyBody,
+            onRefetchVideo: async () => {
+              await ensureMaterializedRadarPost();
+              await triggerPostDeepFetch(post, true);
+              renderModalContent();
+            },
+          })
+        );
       } else if (dispBody && dispBody !== dispTitle) {
         contentHost.append(el("div", { class: "vr-radar-body-text" }, dispBody));
       }
@@ -5632,10 +6359,83 @@ export async function renderViral(root, ctx) {
       // ---------- Sticky Bottom Metrics & Action Dock ----------
       const hasTranslatedToSave = Boolean(showZh && translatedBody);
       const isLongFormRadar = isLongFormArticleForWorkbench(post);
-      const primaryActionBtn = isLongFormRadar
+
+      const performSaveToVault = async () => {
+        if (post.savedViralId && !hasTranslatedToSave) {
+          let found = state.vaultItems.find((v) => v.id === post.savedViralId);
+          if (!found) {
+            await loadVault(false);
+            found = state.vaultItems.find((v) => v.id === post.savedViralId);
+          }
+          activeModalDeepFetchHook = null;
+          closeModal();
+          if (found) {
+            void openVaultDetailModal(found);
+          } else {
+            switchTab("vault");
+          }
+          return;
+        }
+        directSaveBtn.disabled = true;
+        directSaveBtn.textContent = "收藏中…";
+        try {
+          let res;
+          if (post._isNormalizedCloudPost && !post._materializedRadarId) {
+            const payload = {
+              ...(post._rawCloudItem || {}),
+              title: dispTitle,
+              summary: hasTranslatedToSave ? translatedBody.slice(0, 360) : (bodyText || post.summary || ""),
+              rawText: hasTranslatedToSave
+                ? `${translatedTitle}\n\n${translatedBody}\n\n---\n原文：\n${fullText || post.title}`.trim()
+                : (fullText || ""),
+              platform: post.platform,
+              sourceUrl: post.sourceUrl,
+              coverUrl: post.coverUrl,
+              mediaUrls: post.mediaUrls,
+              authorName: post.authorName,
+              authorAvatar: post.authorAvatar,
+              metrics: post.metrics,
+              rank: post.rank,
+              growthPct: post.growthPct,
+            };
+            res = await api("POST", "/api/viral/cloud/save-item", payload);
+            if (post._rawCloudItem) post._rawCloudItem.savedViralId = res?.item?.id || "saved";
+            navCtx?.onItemSaved?.(post._rawCloudItem || post, res);
+          } else {
+            res = await api("POST", `/api/viral/radar/posts/${encodeURIComponent(post.id)}/save`, {
+              title: dispTitle,
+              summary: hasTranslatedToSave ? translatedBody.slice(0, 360) : (bodyText || post.summary || ""),
+              rawText: hasTranslatedToSave
+                ? `${translatedTitle}\n\n${translatedBody}\n\n---\n原文：\n${fullText || post.title}`.trim()
+                : "",
+            });
+          }
+          post.savedViralId = res?.item?.id || "saved";
+          inkFeedback(hasTranslatedToSave ? "已同步译文入库" : "已收入爆款库", { icon: "heart", tone: "seal" });
+          syncDeepFetchButtons();
+          await loadVault(false);
+          renderModalContent();
+        } catch (err) {
+          toast(err?.message || "收藏失败");
+          directSaveBtn.disabled = false;
+          directSaveBtn.textContent = hasTranslatedToSave ? "★ 保存译文" : "★ 收藏";
+        }
+      };
+
+      const directSaveBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm " + ((post.savedViralId && !hasTranslatedToSave) ? "is-saved-btn" : "btn-primary"),
+        title: (post.savedViralId && !hasTranslatedToSave)
+          ? "已收入我的爆款库 · 点击前往拆解"
+          : "直接收藏到我的爆款库 (快捷键 S)",
+        onClick: () => void performSaveToVault(),
+      }, (post.savedViralId && !hasTranslatedToSave) ? "✓ 已收藏 · 去拆解" : (hasTranslatedToSave ? "★ 保存译文" : "★ 收藏"));
+      triggerModalSave = performSaveToVault;
+
+      const importArticleBtn = isLongFormRadar
         ? el("button", {
             type: "button",
-            class: isWechatGallery ? "btn btn-sm" : "btn btn-primary btn-sm",
+            class: "btn btn-sm",
             title: "选择文章项目与目录，将正文、配图与视频导入文章工作台并打开 AI 改稿",
             onClick: () => openImportToArticleModal({
               ...post,
@@ -5647,60 +6447,13 @@ export async function renderViral(root, ctx) {
               preferProvidedText: hasTranslatedToSave && Boolean(post.fullFetchedAt),
             }),
           }, "📝 导入文章改写")
-        : ((post.savedViralId && !hasTranslatedToSave)
-            ? el("button", {
-                type: "button",
-                class: "btn btn-primary btn-sm",
-                title: "打开「我的爆款库」进行 AI 拆解或做同款图文",
-                onClick: async () => {
-                  let found = state.vaultItems.find((v) => v.id === post.savedViralId);
-                  if (!found) {
-                    await loadVault();
-                    found = state.vaultItems.find((v) => v.id === post.savedViralId);
-                  }
-                  activeModalDeepFetchHook = null;
-                  closeModal();
-                  if (found) {
-                    void openVaultDetailModal(found);
-                  } else {
-                    state.tab = "vault";
-                    updateHeader();
-                    renderBody();
-                  }
-                },
-              }, "去爆款库拆解 →")
-            : el("button", {
-                type: "button",
-                class: "btn btn-primary btn-sm",
-                onClick: async () => {
-                  primaryActionBtn.disabled = true;
-                  primaryActionBtn.textContent = "保存中…";
-                  try {
-                    const res = await api("POST", `/api/viral/radar/posts/${encodeURIComponent(post.id)}/save`, {
-                      title: dispTitle,
-                      summary: hasTranslatedToSave ? translatedBody.slice(0, 360) : (bodyText || post.summary || ""),
-                      rawText: hasTranslatedToSave
-                        ? `${translatedTitle}\n\n${translatedBody}\n\n---\n原文：\n${fullText || post.title}`.trim()
-                        : "",
-                    });
-                    post.savedViralId = res?.item?.id || "saved";
-                    inkFeedback(hasTranslatedToSave ? "已同步译文入库" : "已收入爆款库", { icon: "heart", tone: "seal" });
-                    syncDeepFetchButtons();
-                    await loadVault();
-                    renderModalContent();
-                  } catch (err) {
-                    toast(err?.message || "收藏失败");
-                    primaryActionBtn.disabled = false;
-                    primaryActionBtn.textContent = hasTranslatedToSave ? "★ 保存译文到爆款库" : "★ 收入爆款库";
-                  }
-                },
-              }, hasTranslatedToSave ? "★ 保存译文到爆款库" : "★ 收入爆款库"));
+        : null;
 
       const isVideoRemixPost = isVideoContentItem(post);
       const hasReadyVideoForRemix = hasDownloadedVideoForRemix(post);
       const remixBtn = el("button", {
         type: "button",
-        class: (isWechatGallery || isVideoRemixPost) ? "btn btn-primary btn-sm" : "btn btn-sm",
+        class: (isWechatGallery || isVideoRemixPost) ? "btn btn-sm" : "btn btn-sm",
         title: isVideoRemixPost
           ? (hasReadyVideoForRemix
             ? "收入爆款库并前往复刻工作台载入视频，支持自由拖动进度条手动截帧"
@@ -5726,7 +6479,7 @@ export async function renderViral(root, ctx) {
               platform: post.platform,
               canDownload: canDl,
               downloadLabel: dlLabel,
-              onDownload: () => {
+              onDownload: async () => {
                 if (isSphVideoDownloadable) {
                   void runRadarSphVideoParse();
                 } else if (isRadarXVideoDownloadable) {
@@ -5736,6 +6489,7 @@ export async function renderViral(root, ctx) {
                 } else if (post.platform === "youtube") {
                   startRadarYouTubeCache();
                 } else {
+                  await ensureMaterializedRadarPost();
                   void triggerPostDeepFetch(post, true);
                   renderModalContent();
                 }
@@ -5748,16 +6502,27 @@ export async function renderViral(root, ctx) {
           try {
             let viralId = post.savedViralId && post.savedViralId !== "saved" ? post.savedViralId : "";
             if (!viralId) {
-              const saved = await api("POST", `/api/viral/radar/posts/${encodeURIComponent(post.id)}/save`, {
-                title: dispTitle,
-                summary: hasTranslatedToSave ? translatedBody.slice(0, 360) : (bodyText || post.summary || ""),
-                rawText: hasTranslatedToSave
-                  ? `${translatedTitle}\n\n${translatedBody}\n\n---\n原文：\n${fullText || post.title}`.trim()
-                  : "",
-              });
-              viralId = saved?.item?.id || "";
+              if (post._isNormalizedCloudPost && !post._materializedRadarId) {
+                const saved = await api("POST", "/api/viral/cloud/save-item", {
+                  ...(post._rawCloudItem || {}),
+                  title: dispTitle,
+                  summary: hasTranslatedToSave ? translatedBody.slice(0, 360) : (bodyText || post.summary || ""),
+                  metrics: post.metrics,
+                  mediaUrls: post.mediaUrls,
+                });
+                viralId = saved?.item?.id || "";
+              } else {
+                const saved = await api("POST", `/api/viral/radar/posts/${encodeURIComponent(post.id)}/save`, {
+                  title: dispTitle,
+                  summary: hasTranslatedToSave ? translatedBody.slice(0, 360) : (bodyText || post.summary || ""),
+                  rawText: hasTranslatedToSave
+                    ? `${translatedTitle}\n\n${translatedBody}\n\n---\n原文：\n${fullText || post.title}`.trim()
+                    : "",
+                });
+                viralId = saved?.item?.id || "";
+              }
               if (viralId) post.savedViralId = viralId;
-              void loadVault();
+              void loadVault(false);
             }
             if (viralId) {
               try {
@@ -5767,7 +6532,6 @@ export async function renderViral(root, ctx) {
                 ctx.go("remix", { fromViral: viralId, note: rm?.note || undefined });
                 return;
               } catch {
-                // Fallback for text-only items without local images/video -> open Studio with title
                 activeModalDeepFetchHook = null;
                 closeModal();
                 ctx.go("create", { theme: dispTitle || post.summary || "" });
@@ -5786,37 +6550,55 @@ export async function renderViral(root, ctx) {
         },
       }, isVideoRemixPost ? "🎬 视频截帧做同款" : "✦ 做同款图文");
 
-      const metricsChips = renderMetricChips(post.metrics);
+      const footerMoreItems = [];
+      if (copyBody) {
+        footerMoreItems.push({
+          label: "📋 复制正文",
+          onClick: async () => toast(await copyText(copyBody) ? "✓ 已复制正文" : "复制失败"),
+        });
+      }
+      if (hasLocalPost && !liveDeep && canDeepFetch) {
+        footerMoreItems.push({
+          label: "↻ 重新深度抓取",
+          onClick: async () => {
+            await ensureMaterializedRadarPost();
+            await triggerPostDeepFetch(post, true);
+            syncDeepFetchButtons();
+            renderModalContent();
+          },
+        });
+      }
+      if (!isCloudOrigin) {
+        footerMoreItems.push({
+          label: post.isIgnored ? "↩ 恢复显示" : "🙈 忽略此动态 (I)",
+          onClick: () => void toggleRadarPostIgnore(post, !post.isIgnored, cardEl),
+        });
+        footerMoreItems.push({ divider: true });
+        footerMoreItems.push({
+          label: "🗑 删除此卡片",
+          onClick: () => void deleteRadarPost(post, cardEl, { fromModal: true }),
+        });
+      }
+      const footerMoreMenu = footerMoreItems.length
+        ? createViralMoreMenu({ label: "⋯", title: "更多操作", items: footerMoreItems })
+        : null;
+
+      const metricsChips = renderMetricChips(post.metrics, { maxChips: 7 });
+      const detailSpark = buildMetricSparklineSVG(post.metricSnapshots);
       const footBar = el("div", { class: "vr-studio-foot vr-radar-foot" },
-        metricsChips.length
-          ? el("div", { class: "vr-metrics-row vr-radar-foot-metrics" }, ...metricsChips)
-          : el("span", { class: "muted", style: { fontSize: "12px" } }, dt || ""),
+        (metricsChips.length || detailSpark)
+          ? el("div", { class: "vr-metrics-row vr-radar-foot-metrics" }, ...metricsChips, detailSpark)
+          : el("span", { class: "muted", style: { fontSize: "12px" } }, tm.detailText || ""),
         el("div", { class: "vr-radar-foot-actions" },
-          copyBody
-            ? el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                onClick: async () => toast(await copyText(copyBody) ? "✓ 已复制正文" : "复制失败"),
-              }, "复制正文")
-            : null,
           cloudVideoBtn,
           radarXVideoBtn,
-          (hasLocalPost && !liveDeep && deepBtn) ? deepBtn : null,
-          post.accountId === "rank_feed"
-            ? null
-            : el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                title: "删除此卡片",
-                onClick: () => void deleteRadarPost(post, cardEl, { fromModal: true }),
-              }, "🗑 删除"),
           el("button", {
             type: "button",
             class: "btn btn-sm",
             title: "把这条动态喂给「选题主编」当正例或反例样本",
             onClick: () => void topicEditorCtrl.openFeedSampleModal({
               radarPostId: post.id,
-              sourceType: "radar",
+              sourceType: isCloudOrigin ? navSource : "radar",
               sourceId: post.id,
               platform: post.platform,
               title: dispTitle,
@@ -5825,8 +6607,10 @@ export async function renderViral(root, ctx) {
               coverUrl: post.coverUrl || "",
             }),
           }, "🧪 喂主编"),
+          importArticleBtn,
           isUnfetchableChannels ? null : remixBtn,
-          isUnfetchableChannels ? null : primaryActionBtn
+          directSaveBtn,
+          footerMoreMenu
         )
       );
 
@@ -5841,7 +6625,7 @@ export async function renderViral(root, ctx) {
         leftPane,
         rightPane
       );
-      shell.append(grid);
+      shell.append(navHeaderBar, grid);
     }
 
     const attachRadarModalHooks = () => {
@@ -5860,11 +6644,25 @@ export async function renderViral(root, ctx) {
           activeRadarVideoCachedHook = null;
           return;
         }
-        if (ev?.videoPath && (ev?.postId === post.id || (post.savedViralId && ev?.id === post.savedViralId) || (postYtVid && ev?.ytVid === postYtVid) || (postBiliBvid && ev?.bvid === postBiliBvid))) {
+        const curYtVid = post.platform === "youtube" ? extractYouTubeVid(post.sourceUrl) : "";
+        const curBiliBvid = post.platform === "bilibili" ? extractBilibiliBvid(post.sourceUrl || post.canonicalKey) : "";
+        if (ev?.videoPath && (ev?.postId === post.id || (post.savedViralId && ev?.id === post.savedViralId) || (curYtVid && ev?.ytVid === curYtVid) || (curBiliBvid && ev?.bvid === curBiliBvid))) {
           post.videoUrl = ev.videoPath;
           renderModalContent();
         }
       };
+      if (unbindDetailKeys) unbindDetailKeys();
+      unbindDetailKeys = bindDetailKeyboardController({
+        isActive: () => shell.isConnected,
+        onPrev: navItems.length > 1 ? () => stepPost(-1) : null,
+        onNext: navItems.length > 1 ? () => stepPost(1) : null,
+        onSave: () => void triggerModalSave?.(),
+        onIgnore: !isCloudSeries ? () => void toggleRadarPostIgnore(post, !post.isIgnored, cardEl) : null,
+        onClose: () => {
+          activeModalDeepFetchHook = null;
+          closeModal();
+        },
+      });
     };
     attachRadarModalHooks();
 
@@ -5882,7 +6680,7 @@ export async function renderViral(root, ctx) {
       : (initialHasMedia ? "" : " is-text-only-modal");
 
     renderModalContent();
-    showModal(post.accountId === "rank_feed" ? "热门榜单详情" : (post.platform === "x_article" ? "X 图文阅读" : "对标动态详情"), shell, [], {
+    showModal(isCloudSeries ? (post._cloudSourceLabel || "云端爆款详情") : (post.platform === "x_article" ? "X 图文阅读" : "对标动态详情"), shell, [], {
       className: "modal-viral-studio" + initialModalSizeCls,
       hideHeader: true,
       hideFooter: true,
@@ -5890,6 +6688,7 @@ export async function renderViral(root, ctx) {
       onSuspend: () => {
         activeModalDeepFetchHook = null;
         activeRadarVideoCachedHook = null;
+        if (unbindDetailKeys) { unbindDetailKeys(); unbindDetailKeys = null; }
       },
       onResume: () => {
         attachRadarModalHooks();
@@ -5897,9 +6696,12 @@ export async function renderViral(root, ctx) {
         const prevFull = post.fullFetchedAt;
         const latestLive = activeViralViewOps?.getState?.().radarPosts?.find((p) => p.id === post.id);
         if (latestLive) Object.assign(post, latestLive);
-        if (!post.videoUrl && postYtVid && cachedYouTubeVideoPaths.get(postYtVid)) post.videoUrl = cachedYouTubeVideoPaths.get(postYtVid);
-        if (!post.videoUrl && postBiliBvid && cachedBilibiliVideoPaths.get(postBiliBvid)) post.videoUrl = cachedBilibiliVideoPaths.get(postBiliBvid);
-        if (postXStatusId && cachedXVideoPaths.get(postXStatusId) && (!post.videoUrl || /^https?:\/\//i.test(post.videoUrl))) post.videoUrl = cachedXVideoPaths.get(postXStatusId);
+        const curYtVid = post.platform === "youtube" ? extractYouTubeVid(post.sourceUrl) : "";
+        const curBiliBvid = post.platform === "bilibili" ? extractBilibiliBvid(post.sourceUrl || post.canonicalKey) : "";
+        const curXid = post.platform === "x_article" ? extractXStatusId(post.sourceUrl || post.canonicalKey) : "";
+        if (!post.videoUrl && curYtVid && cachedYouTubeVideoPaths.get(curYtVid)) post.videoUrl = cachedYouTubeVideoPaths.get(curYtVid);
+        if (!post.videoUrl && curBiliBvid && cachedBilibiliVideoPaths.get(curBiliBvid)) post.videoUrl = cachedBilibiliVideoPaths.get(curBiliBvid);
+        if (curXid && cachedXVideoPaths.get(curXid) && (!post.videoUrl || /^https?:\/\//i.test(post.videoUrl))) post.videoUrl = cachedXVideoPaths.get(curXid);
         if (post.videoUrl !== prevVid || post.fullFetchedAt !== prevFull) {
           renderModalContent();
         }
@@ -5907,6 +6709,7 @@ export async function renderViral(root, ctx) {
       onClose: () => {
         activeModalDeepFetchHook = null;
         activeRadarVideoCachedHook = null;
+        if (unbindDetailKeys) { unbindDetailKeys(); unbindDetailKeys = null; }
         runModalCleanups();
       },
     });
@@ -6989,6 +7792,101 @@ export async function renderViral(root, ctx) {
     return deleted > 0;
   }
 
+  function syncVaultBatchBarUI() {
+    if (!state.vaultBatchMode) {
+      vaultBatchBarHost.hidden = true;
+      clear(vaultBatchBarHost);
+      return;
+    }
+    vaultBatchBarHost.hidden = false;
+    const visibleIds = state.vaultItems.map((x) => x.id);
+    const selectedCount = visibleIds.filter((id) => state.vaultSelectedIds.has(id)).length;
+    const allSelected = visibleIds.length > 0 && selectedCount === visibleIds.length;
+    const syncDomCardChecks = () => {
+      bodyEl.querySelectorAll("[data-vault-item-id]").forEach((node) => {
+        const id = node.dataset.vaultItemId || "";
+        const sel = state.vaultSelectedIds.has(id);
+        node.classList.toggle("is-batch-selected", sel);
+        node.classList.toggle("is-selected", sel);
+        const chk = node.querySelector(".vr-batch-check");
+        if (chk) {
+          chk.classList.toggle("is-checked", sel);
+          chk.textContent = sel ? "✓" : "";
+        }
+      });
+    };
+    clear(vaultBatchBarHost);
+    vaultBatchBarHost.append(
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+        el("span", { class: "vr-vault-batch-count" }, `已选 ${selectedCount} / ${visibleIds.length} 条`),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          disabled: visibleIds.length === 0,
+          onClick: () => {
+            if (allSelected) {
+              for (const id of visibleIds) state.vaultSelectedIds.delete(id);
+            } else {
+              for (const id of visibleIds) state.vaultSelectedIds.add(id);
+            }
+            syncDomCardChecks();
+            syncVaultBatchBarUI();
+          },
+        }, allSelected ? "取消全选" : "全选当前"),
+        selectedCount > 0 && !allSelected
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => {
+                state.vaultSelectedIds.clear();
+                syncDomCardChecks();
+                syncVaultBatchBarUI();
+              },
+            }, "清空选择")
+          : null
+      ),
+      el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+        selectedCount >= 2
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              onClick: () => {
+                const picked = state.vaultItems.filter((it) => state.vaultSelectedIds.has(it.id));
+                openVaultSynthesizeModal({
+                  items: picked,
+                  onSendToEditor: (seed) => {
+                    state.pendingEditorSeedPrompt = seed;
+                    switchTab("editor");
+                  },
+                  onGoArticle: () => ctx.go("article"),
+                  onGoCreate: (theme) => ctx.go("create", { theme }),
+                  onReused: async () => {
+                    await Promise.all([loadVault(false), loadResurface()]);
+                    renderBody();
+                  },
+                });
+              },
+            }, `🧪 融合所选 (${selectedCount})`)
+          : null,
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-danger",
+          disabled: selectedCount === 0,
+          onClick: () => void batchDeleteVaultItems(visibleIds.filter((id) => state.vaultSelectedIds.has(id))),
+        }, selectedCount > 0 ? `🗑 删除选中 (${selectedCount})` : "🗑 删除选中"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => {
+            state.vaultBatchMode = false;
+            state.vaultSelectedIds.clear();
+            renderBody();
+          },
+        }, "完成")
+      )
+    );
+  }
+
   function renderVaultTab() {
     const visiblePlats = VAULT_PLATFORM_FILTERS.filter((pf) => {
       if (pf.id === "all" || state.vaultPlatform === pf.id) return true;
@@ -7000,196 +7898,173 @@ export async function renderViral(root, ctx) {
       "aria-label": "爆款库排序",
       onChange: async (e) => {
         state.vaultSort = e.target.value;
-        await loadVault();
+        await loadVault(false);
         renderBody();
       },
     },
       el("option", { value: "latest", selected: state.vaultSort === "latest" }, "最新收录"),
       el("option", { value: "likes", selected: state.vaultSort === "likes" }, "最多点赞"),
-      el("option", { value: "heat", selected: state.vaultSort === "heat" }, "综合热度")
+      el("option", { value: "views", selected: state.vaultSort === "views" }, "最多阅读"),
+      el("option", { value: "heat", selected: state.vaultSort === "heat" }, "综合热度"),
+      el("option", { value: "published", selected: state.vaultSort === "published" }, "按发布时间")
     );
+    sortSel.value = state.vaultSort || "latest";
 
-    const toolbar = el("div", { class: "vr-vault-toolbar" },
-      el("div", { class: "vr-vault-filters", role: "tablist", "aria-label": "按平台筛选我的爆款库" },
-        ...visiblePlats.map((pf) => {
-          const cnt = pf.id === "all" ? state.vaultTotal : (state.vaultPlatformCounts[pf.id] || 0);
-          const isAct = state.vaultPlatform === pf.id;
-          return el("button", {
-            type: "button",
-            role: "tab",
-            class: "pp-pack-pill" + (isAct ? " is-active" : ""),
-            "aria-selected": String(isAct),
-            onClick: async () => {
-              state.vaultPlatform = pf.id;
-              const sh = getScrollHost();
-              if (sh) sh.scrollTop = 0;
-              await loadVault();
-              renderBody();
-            },
-          }, pf.label, cnt > 0 ? el("span", { class: "pp-pill-cnt" }, String(cnt)) : null);
-        }),
-        el("span", { class: "pp-filter-sep", "aria-hidden": "true" }),
-        el("button", {
+    vaultFiltersHost.replaceChildren(
+      ...visiblePlats.map((pf) => {
+        const cnt = pf.id === "all" ? state.vaultTotal : (state.vaultPlatformCounts[pf.id] || 0);
+        const isAct = state.vaultPlatform === pf.id;
+        return el("button", {
           type: "button",
-          class: "pp-filter-pill is-fav" + (state.vaultFavoriteOnly ? " is-active" : ""),
-          "aria-pressed": String(Boolean(state.vaultFavoriteOnly)),
+          role: "tab",
+          class: "pp-pack-pill" + (isAct ? " is-active" : ""),
+          "aria-selected": String(isAct),
           onClick: async () => {
-            state.vaultFavoriteOnly = !state.vaultFavoriteOnly;
+            state.vaultPlatform = pf.id;
             const sh = getScrollHost();
             if (sh) sh.scrollTop = 0;
-            await loadVault();
+            await loadVault(false);
             renderBody();
           },
-        }, "★ 仅标星")
-      ),
-      el("div", { class: "vr-vault-tools" },
-        sortSel,
-        el("input", {
-          type: "search",
-          class: "input vr-vault-search",
-          placeholder: "搜标题、正文、口播逐字稿金句、热评或作者…",
-          value: state.vaultQ,
-          onInput: (e) => {
-            state.vaultQ = e.target.value;
-            clearTimeout(state._vTimer);
-            state._vTimer = setTimeout(async () => {
-              await loadVault();
-              renderBody();
-            }, 220);
-          },
-        }),
-        (state.vaultItems.length > 0 || state.vaultBatchMode)
-          ? el("button", {
-              type: "button",
-              class: "btn btn-sm vr-vault-batch-btn" + (state.vaultBatchMode ? " is-active" : ""),
-              onClick: () => {
-                state.vaultBatchMode = !state.vaultBatchMode;
-                if (!state.vaultBatchMode) state.vaultSelectedIds.clear();
-                renderBody();
-              },
-            }, state.vaultBatchMode ? "退出批量" : "批量管理")
-          : null
-      )
+        }, pf.label, cnt > 0 ? el("span", { class: "pp-pill-cnt" }, String(cnt)) : null);
+      })
     );
-    let batchBar = null;
-    if (state.vaultBatchMode) {
-      const visibleIds = state.vaultItems.map((x) => x.id);
-      const selectedCount = visibleIds.filter((id) => state.vaultSelectedIds.has(id)).length;
-      const allSelected = visibleIds.length > 0 && selectedCount === visibleIds.length;
-      batchBar = el("div", { class: "vr-vault-batch-bar" },
-          el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-            el("span", { class: "vr-vault-batch-count" }, `已选 ${selectedCount} / ${visibleIds.length} 条`),
-            el("button", {
-              type: "button",
-              class: "btn btn-sm",
-              disabled: visibleIds.length === 0,
-              onClick: () => {
-                if (allSelected) {
-                  for (const id of visibleIds) state.vaultSelectedIds.delete(id);
-                } else {
-                  for (const id of visibleIds) state.vaultSelectedIds.add(id);
-                }
-                renderBody();
-              },
-            }, allSelected ? "取消全选" : "全选当前"),
-            selectedCount > 0 && !allSelected
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-sm",
-                  onClick: () => {
-                    state.vaultSelectedIds.clear();
-                    renderBody();
-                  },
-                }, "清空选择")
-              : null
-          ),
-          el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
-            selectedCount >= 2
-              ? el("button", {
-                  type: "button",
-                  class: "btn btn-sm btn-primary",
-                  onClick: () => {
-                    const picked = state.vaultItems.filter((it) => state.vaultSelectedIds.has(it.id));
-                    openVaultSynthesizeModal({
-                      items: picked,
-                      onSendToEditor: (seed) => {
-                        state.pendingEditorSeedPrompt = seed;
-                        state.tab = "editor";
-                        updateHeader();
-                        renderBody();
-                      },
-                      onGoArticle: () => ctx.go("article"),
-                      onGoCreate: (theme) => ctx.go("create", { theme }),
-                      onReused: async () => {
-                        await Promise.all([loadVault(), loadResurface()]);
-                        renderBody();
-                      },
-                    });
-                  },
-                }, `🧪 融合所选 (${selectedCount})`)
-              : null,
-            el("button", {
-              type: "button",
-              class: "btn btn-sm btn-danger",
-              disabled: selectedCount === 0,
-              onClick: () => void batchDeleteVaultItems(visibleIds.filter((id) => state.vaultSelectedIds.has(id))),
-            }, selectedCount > 0 ? `🗑 删除选中 (${selectedCount})` : "🗑 删除选中"),
-            el("button", {
-              type: "button",
-              class: "btn btn-sm",
-              onClick: () => {
-                state.vaultBatchMode = false;
-                state.vaultSelectedIds.clear();
-                renderBody();
-              },
-            }, "完成")
-          )
-        );
+    vaultSortHost.replaceChildren(sortSel);
+    if (vaultSearch.value !== state.vaultQ && !vaultComposing) {
+      vaultSearch.value = state.vaultQ;
     }
-    const folderBar = (state.vaultFolders && state.vaultFolders.length > 0)
-      ? el("div", { class: "vr-folder-bar" },
-          el("button", {
+    vaultBatchBtnHost.replaceChildren(
+      ...((state.vaultItems.length > 0 || state.vaultBatchMode)
+        ? [el("button", {
             type: "button",
-            class: "pp-filter-chip" + (!state.vaultFolder ? " is-active" : ""),
-            onClick: async () => {
-              state.vaultFolder = "";
-              await loadVault();
+            class: "btn btn-sm vr-vault-batch-btn" + (state.vaultBatchMode ? " is-active" : ""),
+            onClick: () => {
+              state.vaultBatchMode = !state.vaultBatchMode;
+              if (!state.vaultBatchMode) state.vaultSelectedIds.clear();
               renderBody();
             },
-          }, "全部专题"),
-          ...state.vaultFolders.map((f) => el("button", {
-            type: "button",
-            class: "pp-filter-chip" + (state.vaultFolder === f ? " is-active" : ""),
-            onClick: async () => {
-              state.vaultFolder = state.vaultFolder === f ? "" : f;
-              await loadVault();
-              renderBody();
-            },
-          }, `📁 ${f} ${state.vaultFolderCounts?.[f] || ""}`)),
-          state.vaultFolder && state.vaultItems.length >= 2
-            ? el("button", {
-                type: "button",
-                class: "btn btn-sm btn-primary",
-                style: { marginLeft: "auto" },
-                onClick: () => openVaultSynthesizeModal({
-                  items: state.vaultItems.slice(0, 12),
-                  onSendToEditor: (seed) => {
-                    state.pendingEditorSeedPrompt = seed;
-                    state.tab = "editor";
-                    updateHeader();
-                    renderBody();
-                  },
-                  onGoArticle: () => ctx.go("article"),
-                  onGoCreate: (theme) => ctx.go("create", { theme }),
-                  onReused: async () => {
-                    await Promise.all([loadVault(), loadResurface()]);
-                    renderBody();
-                  },
-                }),
-              }, `🧪 融合本专题 (${Math.min(12, state.vaultItems.length)} 条)`)
-            : null
-        )
-      : null;
+          }, state.vaultBatchMode ? "退出批量" : "批量管理")]
+        : [])
+    );
+
+    // Smart Digest Filter Bar + Content Type Filter (activates backend digestStats, contentType, hasTranscript, analyzed)
+    const ds = state.vaultDigestStats || {};
+    const reloadVaultFromStart = async () => {
+      const sh = getScrollHost();
+      if (sh) sh.scrollTop = 0;
+      await loadVault(false);
+      renderBody();
+    };
+    const isAllSmart = !state.vaultFavoriteOnly && !state.vaultDigestStatus && !state.vaultAnalyzed && !state.vaultHasTranscript;
+    const mkSmartChip = (label, active, onClick, extraCls = "") =>
+      el("button", {
+        type: "button",
+        class: "pp-filter-chip" + (active ? " is-active" : "") + (extraCls ? " " + extraCls : ""),
+        onClick,
+      }, label);
+
+    const smartLeft = el("div", { class: "vr-vault-smart-chips" },
+      mkSmartChip("全部", isAllSmart, () => {
+        state.vaultFavoriteOnly = false;
+        state.vaultDigestStatus = "";
+        state.vaultAnalyzed = false;
+        state.vaultHasTranscript = false;
+        void reloadVaultFromStart();
+      }),
+      mkSmartChip("★ 仅标星", state.vaultFavoriteOnly, () => {
+        state.vaultFavoriteOnly = !state.vaultFavoriteOnly;
+        void reloadVaultFromStart();
+      }, "is-fav"),
+      mkSmartChip(ds.unorganized > 0 ? `待消化 ${ds.unorganized}` : "待消化", state.vaultDigestStatus === "undigested", () => {
+        state.vaultDigestStatus = state.vaultDigestStatus === "undigested" ? "" : "undigested";
+        void reloadVaultFromStart();
+      }),
+      mkSmartChip(ds.analyzed > 0 ? `已拆解 ${ds.analyzed}` : "已拆解", state.vaultAnalyzed, () => {
+        state.vaultAnalyzed = !state.vaultAnalyzed;
+        void reloadVaultFromStart();
+      }),
+      mkSmartChip("🎙 有口播稿", state.vaultHasTranscript, () => {
+        state.vaultHasTranscript = !state.vaultHasTranscript;
+        void reloadVaultFromStart();
+      }),
+      mkSmartChip(ds.reused > 0 ? `✓ 已复用 ${ds.reused}` : "✓ 已复用", state.vaultDigestStatus === "reused", () => {
+        state.vaultDigestStatus = state.vaultDigestStatus === "reused" ? "" : "reused";
+        void reloadVaultFromStart();
+      }),
+      mkSmartChip(ds.evergreen > 0 ? `📌 常青 ${ds.evergreen}` : "📌 常青", state.vaultDigestStatus === "evergreen", () => {
+        state.vaultDigestStatus = state.vaultDigestStatus === "evergreen" ? "" : "evergreen";
+        void reloadVaultFromStart();
+      })
+    );
+
+    const typeChips = el("div", { class: "vr-vault-type-chips", role: "group", "aria-label": "按内容类型筛选" },
+      ...[
+        ["", "全部类型"],
+        ["image", "🖼 图文"],
+        ["video", "▶ 视频"],
+        ["article", "📄 长文"],
+      ].map(([val, lbl]) => el("button", {
+        type: "button",
+        class: "pp-filter-chip" + (state.vaultContentType === val ? " is-active" : ""),
+        onClick: () => {
+          if (state.vaultContentType === val) return;
+          state.vaultContentType = val;
+          void reloadVaultFromStart();
+        },
+      }, lbl))
+    );
+    vaultSmartBarHost.replaceChildren(smartLeft, typeChips);
+
+    if (state.vaultFolders && state.vaultFolders.length > 0) {
+      vaultFolderBarHost.hidden = false;
+      vaultFolderBarHost.replaceChildren(
+        el("button", {
+          type: "button",
+          class: "pp-filter-chip" + (!state.vaultFolder ? " is-active" : ""),
+          onClick: async () => {
+            state.vaultFolder = "";
+            await loadVault(false);
+            renderBody();
+          },
+        }, "全部专题"),
+        ...state.vaultFolders.map((f) => el("button", {
+          type: "button",
+          class: "pp-filter-chip" + (state.vaultFolder === f ? " is-active" : ""),
+          onClick: async () => {
+            state.vaultFolder = state.vaultFolder === f ? "" : f;
+            await loadVault(false);
+            renderBody();
+          },
+        }, `📁 ${f} ${state.vaultFolderCounts?.[f] || ""}`)),
+        ...(state.vaultFolder && state.vaultItems.length >= 2
+          ? [el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              style: { marginLeft: "auto" },
+              onClick: () => openVaultSynthesizeModal({
+                items: state.vaultItems.slice(0, 12),
+                onSendToEditor: (seed) => {
+                  state.pendingEditorSeedPrompt = seed;
+                  switchTab("editor");
+                },
+                onGoArticle: () => ctx.go("article"),
+                onGoCreate: (theme) => ctx.go("create", { theme }),
+                onReused: async () => {
+                  await Promise.all([loadVault(false), loadResurface()]);
+                  renderBody();
+                },
+              }),
+            }, `🧪 融合本专题 (${Math.min(12, state.vaultItems.length)} 条)`)]
+          : [])
+      );
+    } else {
+      vaultFolderBarHost.hidden = true;
+      clear(vaultFolderBarHost);
+    }
+
+    syncVaultBatchBarUI();
+
+    if (vaultNav.parentNode !== bodyEl) bodyEl.appendChild(vaultNav);
 
     if (!state.vaultResurface) void loadResurface().then(() => { if (state.tab === "vault") renderBody(); });
     const resurfaceStrip = renderVaultResurfaceStrip({
@@ -7200,25 +8075,23 @@ export async function renderViral(root, ctx) {
         try { localStorage.setItem("handraw:viral:resurfaceCollapsed", state.resurfaceCollapsed ? "1" : "0"); } catch {}
         renderBody();
       },
-      onOpenItem: (it) => void openVaultDetailModal(it),
+      onOpenItem: (it) => void openVaultDetailModal(it, { items: state.vaultItems, index: Math.max(0, state.vaultItems.findIndex((x) => x.id === it.id)) }),
       onSendToEditor: (it) => {
         state.pendingEditorSeedPrompt = `旧藏唤醒二创：《${it.title || ""}》\n${it.reuseSummary || it.summary || ""}`.trim();
-        state.tab = "editor";
-        updateHeader();
-        renderBody();
+        switchTab("editor");
       },
       onMarkStatus: async (it, status) => {
         try {
           await api("PATCH", `/api/viral/${encodeURIComponent(it.id)}`, { digestStatus: status });
           inkFeedback(status === "evergreen" ? "已标为常青参考" : "已归档不再推送", { tone: "seal" });
-          await Promise.all([loadVault(), loadResurface()]);
+          await Promise.all([loadVault(false), loadResurface()]);
           renderBody();
         } catch (err) {
           toast(err?.message || "操作失败");
         }
       },
     });
-    bodyEl.append(el("div", { class: "vr-sticky-subnav vr-sticky-subnav-vault" }, toolbar, folderBar, batchBar), resurfaceStrip || "");
+    if (resurfaceStrip) bodyEl.appendChild(resurfaceStrip);
 
     if (!state.vaultItems.length) {
       bodyEl.append(
@@ -7229,7 +8102,7 @@ export async function renderViral(root, ctx) {
             "可以从「对标雷达」一键收藏高倍率黑马作品，或在浏览小红书/抖音/B站/X/YouTube 时点击「手绘风灵感捕手」永久沉淀到本地爆款库。"
           ),
           el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", justifyContent: "center" } },
-            el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => { state.tab = "radar"; updateHeader(); renderBody(); } }, "去对标雷达逛逛"),
+            el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => switchTab("radar") }, "去对标雷达逛逛"),
             el("button", { type: "button", class: "btn btn-sm", onClick: () => openManualAddModal("link") }, "＋ 爆款收录")
           )
         )
@@ -7237,16 +8110,328 @@ export async function renderViral(root, ctx) {
       return;
     }
 
-    const grid = masonry({ class: "vr-masonry-grid" }, ...state.vaultItems.map((it) => renderVaultCard(it)));
+    if (state.viewMode === "list") {
+      const listWrap = el("div", { class: "vr-list-wrap" },
+        ...state.vaultItems.map((it, idx) => renderVaultListRow(it, idx))
+      );
+      currentVaultListEl = listWrap;
+      bodyEl.appendChild(listWrap);
+      const sentinel = el("div", { class: "vr-waterfall-sentinel muted" });
+      bodyEl.appendChild(sentinel);
+      observeWaterfallSentinel(sentinel);
+      updateVaultSentinelText();
+      return;
+    }
+
+    if (state.viewMode === "split") {
+      renderVaultSplitView(bodyEl);
+      return;
+    }
+
+    const grid = masonry({ class: "vr-masonry-grid" }, ...state.vaultItems.map((it, idx) => renderVaultCard(it, idx)));
     currentMasonryGrid = grid;
-    bodyEl.append(grid);
+    bodyEl.appendChild(grid);
+    const sentinel = el("div", { class: "vr-waterfall-sentinel muted" });
+    bodyEl.appendChild(sentinel);
+    observeWaterfallSentinel(sentinel);
+    updateVaultSentinelText();
   }
 
-  function renderVaultCard(it) {
+  function toggleVaultBatchSelectionInPlace(it, cardNode) {
+    const nextSel = !state.vaultSelectedIds.has(it.id);
+    if (nextSel) state.vaultSelectedIds.add(it.id);
+    else state.vaultSelectedIds.delete(it.id);
+    cardNode.classList.toggle("is-batch-selected", nextSel);
+    cardNode.classList.toggle("is-selected", nextSel);
+    const chk = cardNode.querySelector(".vr-batch-check");
+    if (chk) {
+      chk.classList.toggle("is-checked", nextSel);
+      chk.textContent = nextSel ? "✓" : "";
+    }
+    syncVaultBatchBarUI();
+  }
+
+  function renderVaultListRow(it, idx) {
     const pInfo = platformInfo(it.platform);
-    const imgSrc = it.coverPath ? localImg(it.coverPath, 520) : (it.coverUrl ? viralCoverImg(it.coverUrl) : "");
-    const isVideo = it.contentType === "video" || Boolean(it.videoPath) || Boolean(it.videoUrl);
-    const imgCount = Array.isArray(it.imagePaths) ? it.imagePaths.length : 0;
+    const imgSrc = it.coverPath ? localImg(it.coverPath, 520) : (it.coverUrl ? viralCoverImg(it.coverUrl, 520) : "");
+    const inBatch = Boolean(state.vaultBatchMode);
+    const isBatchSelected = inBatch && state.vaultSelectedIds.has(it.id);
+    const hasTranscript = Boolean((it.transcript?.rawText || "").trim() || (Array.isArray(it.transcript?.segments) && it.transcript.segments.length > 0));
+    const topCommentCount = Array.isArray(it.topComments) ? it.topComments.length : 0;
+    const hookTeaser = String(it.analysis?.hookFormula || it.reuseSummary || "").trim();
+    const metrics = renderMetricChips(it.metrics, { maxChips: 5, compact: true });
+
+    const favStar = el("button", {
+      type: "button",
+      class: "vr-star-btn" + (it.favorite ? " is-fav" : ""),
+      title: it.favorite ? "取消标星" : "标星收藏",
+      onClick: async (e) => {
+        e.stopPropagation();
+        const next = !it.favorite;
+        try {
+          await api("PATCH", `/api/viral/${encodeURIComponent(it.id)}`, { favorite: next });
+          it.favorite = next;
+          favStar.classList.toggle("is-fav", next);
+          favStar.textContent = next ? "★" : "☆";
+        } catch (err) { toast(err.message); }
+      },
+    }, it.favorite ? "★" : "☆");
+
+    const row = el("article", {
+      class: "vr-list-row" + (inBatch ? " is-batch-mode" : "") + (isBatchSelected ? " is-batch-selected is-selected" : ""),
+      dataset: { vaultItemId: it.id },
+      onClick: () => {
+        if (state.vaultBatchMode) {
+          toggleVaultBatchSelectionInPlace(it, row);
+          return;
+        }
+        void openVaultDetailModal(it, { items: state.vaultItems, index: state.vaultItems.indexOf(it) });
+      },
+    },
+      inBatch
+        ? el("span", { class: "vr-batch-check is-inline" + (isBatchSelected ? " is-checked" : ""), "aria-hidden": "true" }, isBatchSelected ? "✓" : "")
+        : null,
+      el("div", { class: "vr-list-thumb" },
+        imgSrc
+          ? el("img", { src: imgSrc, alt: "", loading: "lazy", decoding: "async", "data-local-fallback": "1", onError: (ev) => { ev.currentTarget.style.display = "none"; } })
+          : el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short)
+      ),
+      el("div", { class: "vr-list-main" },
+        el("div", { class: "vr-list-title-line" },
+          el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static", flexShrink: 0 } }, pInfo.short),
+          el("h3", { class: "vr-list-title" }, it.title || "未命名爆款"),
+          (it.analysis?.hookFormula || it.analysis?.whyItWorked) ? el("span", { class: "vr-analyzed-pill" }, "已拆解") : null,
+          hasTranscript ? el("span", { class: "vr-signal-pill" }, "🎙 有口播") : null,
+          topCommentCount > 0 ? el("span", { class: "vr-signal-pill" }, `💬 热评 ${topCommentCount}`) : null,
+          it.folder ? el("span", { class: "va-mini-tag" }, `📁 ${it.folder}`) : null
+        ),
+        el("div", { class: "vr-list-sub-line" },
+          it.authorName ? el("span", { class: "vr-list-author" }, `@${it.authorName}`) : null,
+          Number(it.metrics?.followers || 0) > 0 ? el("span", { class: "muted" }, `粉 ${fmtCount(it.metrics.followers)}`) : null,
+          hookTeaser ? el("span", { class: "vr-hook-inline", title: hookTeaser }, `🪝 ${hookTeaser.slice(0, 72)}`) : null,
+          ...(Array.isArray(it.tags) ? it.tags.slice(0, 3).map((t) => el("span", { class: "vr-mini-hash" }, `#${t}`)) : [])
+        )
+      ),
+      el("div", { class: "vr-list-metrics" }, ...metrics),
+      el("div", { class: "vr-list-actions" },
+        favStar,
+        it.sourceUrl
+          ? el("button", { type: "button", class: "btn btn-sm", title: "打开原帖", onClick: (e) => { e.stopPropagation(); openURL(it.sourceUrl); } }, "↗")
+          : null
+      )
+    );
+    return row;
+  }
+
+  function renderVaultSplitView(host) {
+    const items = state.vaultItems;
+    if (!items.length) return;
+    let activeIdx = Math.max(0, items.findIndex((x) => x.id === state.vaultSplitActiveId));
+    state.vaultSplitActiveId = items[activeIdx]?.id || "";
+
+    const listPane = el("div", { class: "vr-split-list" });
+    const readerPane = el("div", { class: "vr-split-reader" });
+    const splitWrap = el("div", { class: "vr-split-wrap" }, listPane, readerPane);
+    host.appendChild(splitWrap);
+
+    const listNodes = [];
+    const paintReader = () => {
+      clear(readerPane);
+      const it = items[activeIdx];
+      if (!it) return;
+      state.vaultSplitActiveId = it.id;
+      listNodes.forEach((node, i) => node.classList.toggle("is-active", i === activeIdx));
+
+      const pInfo = platformInfo(it.platform);
+      const metrics = renderMetricChips(it.metrics, { maxChips: 8 });
+      const descText = String(it.rawText || it.summary || "").trim();
+      const isLongForm = (it.platform === "wechat_article" || it.platform === "rss" || it.platform === "web") && it.contentType !== "gallery";
+      const galleryImgs = (Array.isArray(it.imagePaths) && it.imagePaths.length)
+        ? it.imagePaths.map((p) => localImg(p, 520))
+        : (it.coverPath ? [localImg(it.coverPath, 520)] : (it.coverUrl ? [viralCoverImg(it.coverUrl, 520)] : []));
+
+      const starBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm" + (it.favorite ? " btn-primary" : ""),
+        onClick: async () => {
+          const next = !it.favorite;
+          try {
+            await api("PATCH", `/api/viral/${encodeURIComponent(it.id)}`, { favorite: next });
+            it.favorite = next;
+            paintReader();
+            if (next) inkFeedback("已标星", { icon: "star", tone: "seal" });
+          } catch (err) { toast(err?.message || "操作失败"); }
+        },
+      }, it.favorite ? "★ 已标星 (F)" : "☆ 标星 (F)");
+
+      const navBar = buildDetailNavBar({
+        index: activeIdx,
+        total: items.length,
+        sourceLabel: `爆款库 · ${pInfo.short}`,
+        hintText: "J/K 切换 · F 标星 · Enter 打开拆解工作台",
+        onPrev: () => selectIndex(activeIdx - 1),
+        onNext: () => selectIndex(activeIdx + 1),
+        extraActions: [
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            onClick: () => void openVaultDetailModal(it, { items, index: activeIdx }),
+          }, "⤢ 完整详情 / AI 拆解"),
+        ],
+      });
+
+      const analysisBox = (it.analysis?.hookFormula || it.analysis?.whyItWorked)
+        ? el("div", { class: "vr-split-analysis-card" },
+            el("strong", { style: { fontSize: "12.5px" } }, "✨ AI 爆款拆解摘要"),
+            it.analysis.hookFormula ? el("div", { class: "vr-split-analysis-line" }, el("strong", null, "钩子公式："), it.analysis.hookFormula) : null,
+            it.analysis.whyItWorked ? el("div", { class: "vr-split-analysis-line" }, el("strong", null, "爆款归因："), it.analysis.whyItWorked) : null
+          )
+        : null;
+
+      const transcriptBox = (it.transcript?.rawText || "").trim()
+        ? el("div", { class: "vr-split-analysis-card" },
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+              el("strong", { style: { fontSize: "12.5px" } }, "🎙 口播逐字稿摘录"),
+              el("button", {
+                type: "button",
+                class: "btn-link",
+                style: { fontSize: "12px" },
+                onClick: () => void openVaultDetailModal(it, { items, index: activeIdx, initialTab: "transcript" }),
+              }, "查看完整时间戳 →")
+            ),
+            el("div", { class: "muted", style: { fontSize: "12.5px", lineHeight: "1.6", whiteSpace: "pre-wrap" } },
+              (it.transcript.cleanScript || it.transcript.rawText).slice(0, 320) + ((it.transcript.rawText.length > 320) ? "…" : "")
+            )
+          )
+        : null;
+
+      const scrollBody = el("div", { class: "vr-split-reader-body" },
+        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+          el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+          it.authorName ? el("strong", { style: { fontSize: "13px" } }, `@${it.authorName}`) : null,
+          it.folder ? el("span", { class: "va-mini-tag" }, `📁 ${it.folder}`) : null,
+          ...(Array.isArray(it.tags) ? it.tags.slice(0, 5).map((t) => el("span", { class: "vr-mini-hash" }, `#${t}`)) : [])
+        ),
+        el("h3", { class: "vr-split-reader-title" }, it.title || "未命名爆款"),
+        metrics.length ? el("div", { class: "vr-metrics-row" }, ...metrics) : null,
+        analysisBox,
+        transcriptBox,
+        galleryImgs.length
+          ? el("div", { class: "vr-split-media-strip" },
+              ...galleryImgs.slice(0, 4).map((src) => el("img", {
+                class: "vr-split-media-img",
+                src,
+                alt: "",
+                loading: "lazy",
+                "data-local-fallback": "1",
+                onClick: () => void openVaultDetailModal(it, { items, index: activeIdx }),
+                onError: (ev) => { ev.currentTarget.style.display = "none"; },
+              }))
+            )
+          : null,
+        descText
+          ? (isLongForm
+              ? renderMagazineArticleBody({
+                  title: it.title || "",
+                  bodyText: descText,
+                  summaryText: it.summary || "",
+                  coverUrl: it.coverUrl || "",
+                  sourceUrl: it.sourceUrl || "",
+                  copyTextValue: descText,
+                  compact: true,
+                })
+              : el("div", { class: "vr-radar-body-text" }, descText))
+          : null,
+        renderTopCommentsSection(it.topComments)
+      );
+
+      const foot = el("div", { class: "vr-split-reader-foot" },
+        starBtn,
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => void openVaultDetailModal(it, { items, index: activeIdx, initialTab: "analysis" }),
+        }, "✨ AI 拆解"),
+        it.sourceUrl
+          ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(it.sourceUrl) }, "原帖 ↗")
+          : null
+      );
+      readerPane.append(navBar, scrollBody, foot);
+    };
+
+    const selectIndex = (nextIdx, scrollIntoView = true) => {
+      if (nextIdx < 0 || nextIdx >= items.length) return;
+      activeIdx = nextIdx;
+      paintReader();
+      if (scrollIntoView) listNodes[activeIdx]?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    };
+
+    items.forEach((it, idx) => {
+      const pInfo = platformInfo(it.platform);
+      const imgSrc = it.coverPath ? localImg(it.coverPath, 520) : (it.coverUrl ? viralCoverImg(it.coverUrl, 520) : "");
+      const hasTr = Boolean((it.transcript?.rawText || "").trim());
+      const btn = el("button", {
+        type: "button",
+        class: "vr-split-item" + (idx === activeIdx ? " is-active" : ""),
+        onClick: () => selectIndex(idx, false),
+      },
+        imgSrc ? el("img", { class: "vr-split-item-thumb", src: imgSrc, alt: "", loading: "lazy", "data-local-fallback": "1", onError: (ev) => { ev.currentTarget.style.display = "none"; } }) : null,
+        el("div", { class: "vr-split-item-body" },
+          el("div", { class: "vr-split-item-title" }, it.title || "未命名爆款"),
+          el("div", { class: "vr-split-item-meta" },
+            el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static" } }, pInfo.short),
+            it.authorName ? el("span", { class: "vr-split-item-author" }, `@${it.authorName}`) : null,
+            it.favorite ? el("span", { class: "vr-star-inline" }, "★") : null,
+            hasTr ? el("span", { class: "vr-signal-pill" }, "🎙") : null,
+            (it.analysis?.hookFormula || it.analysis?.whyItWorked) ? el("span", { class: "vr-analyzed-pill" }, "拆") : null
+          )
+        )
+      );
+      listNodes.push(btn);
+      listPane.appendChild(btn);
+    });
+    if (state.vaultHasMore) {
+      const displayTotal = state.vaultFilteredTotal || state.vaultTotal;
+      listPane.appendChild(
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          style: { margin: "8px auto" },
+          onClick: () => void loadVault(true),
+        }, `加载更多 (${items.length}/${displayTotal})`)
+      );
+    }
+
+    const onSplitKey = (e) => {
+      if (!splitWrap.isConnected || state.tab !== "vault" || state.viewMode !== "split") return;
+      if (document.querySelector("dialog.modal[open], html.no-dialog dialog.modal[open]")) return;
+      if (isTypingOrImeEvent(e) || e.ctrlKey || e.metaKey || e.altKey) return;
+      const k = e.key;
+      if (k === "j" || k === "J" || k === "ArrowDown") {
+        e.preventDefault();
+        selectIndex(Math.min(items.length - 1, activeIdx + 1));
+      } else if (k === "k" || k === "K" || k === "ArrowUp") {
+        e.preventDefault();
+        selectIndex(Math.max(0, activeIdx - 1));
+      } else if (k === "Enter") {
+        const cur = items[activeIdx];
+        if (cur) {
+          e.preventDefault();
+          void openVaultDetailModal(cur, { items, index: activeIdx });
+        }
+      } else if (k === "f" || k === "F") {
+        e.preventDefault();
+        readerPane.querySelector(".vr-split-reader-foot button")?.click();
+      }
+    };
+    window.addEventListener("keydown", onSplitKey);
+    currentSplitCleanup = () => window.removeEventListener("keydown", onSplitKey);
+    paintReader();
+  }
+
+  function renderVaultCard(it, idx = -1) {
+    const pInfo = platformInfo(it.platform);
+    const imgSrc = it.coverPath ? localImg(it.coverPath, 520) : (it.coverUrl ? viralCoverImg(it.coverUrl, 520) : "");
 
     let imgEl = null;
     if (imgSrc) {
@@ -7261,16 +8446,19 @@ export async function renderViral(root, ctx) {
         onLoad: (ev) => {
           const img = ev.currentTarget;
           if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-            const clampedH = Math.min(img.naturalHeight, img.naturalWidth * 1.9);
+            const clampedH = Math.min(img.naturalHeight, Math.round(img.naturalWidth * 1.25));
             mediaEl.style.aspectRatio = `${img.naturalWidth} / ${clampedH}`;
           }
           img.dataset.sized = "1";
           currentMasonryGrid?.relayout?.();
         },
-        onError: (ev) => {
-          imgRecycleObserver?.unobserve(ev.currentTarget);
-          ev.currentTarget.replaceWith(el("div", { class: "vr-text-cover" }, it.title || "未命名爆款"));
-        },
+      });
+      attachRetryableCoverError(imgEl, {
+        originalSrc: imgSrc,
+        fallbackTitle: it.title || "未命名爆款",
+        sourceUrl: it.sourceUrl,
+        onUnobserve: (elNode) => imgRecycleObserver?.unobserve(elNode),
+        onReloadSuccess: () => currentMasonryGrid?.relayout?.(),
       });
       ensureImgRecycleObserver()?.observe(imgEl);
     }
@@ -7296,6 +8484,10 @@ export async function renderViral(root, ctx) {
 
     const vaultTypeBadge = resolveMediaTypeBadge(it);
     const hasLocalPersisted = Boolean(it.coverPath || it.videoPath || (Array.isArray(it.imagePaths) && it.imagePaths.length > 0) || String(it.fullText || "").trim().length > 40);
+    const hasTranscript = Boolean((it.transcript?.rawText || "").trim() || (Array.isArray(it.transcript?.segments) && it.transcript.segments.length > 0));
+    const topCommentCount = Array.isArray(it.topComments) ? it.topComments.length : 0;
+    const hookTeaser = String(it.analysis?.hookFormula || "").trim();
+
     const mediaEl = el("div", {
       class: "vr-wf-media",
       style: { aspectRatio: defaultAspectRatio(it.platform, it.contentType) },
@@ -7360,18 +8552,22 @@ export async function renderViral(root, ctx) {
           )
     );
 
-    const metrics = renderMetricChips(it.metrics);
+    const metrics = renderMetricChips(it.metrics, { maxChips: 5, compact: true });
+    const signalPills = [
+      hasTranscript ? el("span", { class: "vr-signal-pill", title: "已提取视频口播逐字稿" }, "🎙 有口播") : null,
+      topCommentCount > 0 ? el("span", { class: "vr-signal-pill", title: `已收录 ${topCommentCount} 条热评` }, `💬 热评 ${topCommentCount}`) : null,
+    ].filter(Boolean);
+
     const card = el("article", {
-      class: "vr-card vr-wf-card" + (inBatch ? " is-batch-mode" : "") + (isBatchSelected ? " is-batch-selected" : ""),
+      class: "vr-card vr-wf-card" + (inBatch ? " is-batch-mode" : "") + (isBatchSelected ? " is-batch-selected is-selected" : ""),
       dataset: { vaultItemId: it.id },
       onClick: () => {
         if (state.vaultBatchMode) {
-          if (state.vaultSelectedIds.has(it.id)) state.vaultSelectedIds.delete(it.id);
-          else state.vaultSelectedIds.add(it.id);
-          renderBody();
+          toggleVaultBatchSelectionInPlace(it, card);
           return;
         }
-        void openVaultDetailModal(it);
+        const liveIdx = idx >= 0 ? idx : state.vaultItems.indexOf(it);
+        void openVaultDetailModal(it, { items: state.vaultItems, index: Math.max(0, liveIdx) });
       },
     },
       mediaEl,
@@ -7394,12 +8590,19 @@ export async function renderViral(root, ctx) {
           })()
         ),
         metrics.length ? el("div", { class: "vr-metrics-row" }, ...metrics) : null,
+        signalPills.length ? el("div", { class: "vr-signal-row" }, ...signalPills) : null,
+        hookTeaser ? el("div", { class: "vr-hook-teaser", title: hookTeaser }, `🪝 ${hookTeaser}`) : null,
         (it.folder || it.structureTag || it.digestStatus === "reused" || it.digestStatus === "evergreen")
           ? el("div", { class: "vr-vault-alchemy-row" },
               it.folder ? el("span", { class: "va-mini-tag" }, `📁 ${it.folder}`) : null,
               it.structureTag ? el("span", { class: "va-mini-tag is-dim" }, it.structureTag) : null,
               it.digestStatus === "reused" ? el("span", { class: "va-mini-tag is-ok" }, "✓ 已复用") : null,
               it.digestStatus === "evergreen" ? el("span", { class: "va-mini-tag is-warn" }, "📌 常青") : null
+            )
+          : null,
+        (Array.isArray(it.tags) && it.tags.length > 0)
+          ? el("div", { class: "vr-card-tags-row" },
+              ...it.tags.slice(0, 3).map((t) => el("span", { class: "vr-mini-hash" }, `#${t}`))
             )
           : null,
         it.reuseSummary ? el("div", { class: "vr-vault-reuse-line", title: it.reuseSummary }, `→ ${it.reuseSummary}`) : null,
@@ -7416,7 +8619,7 @@ export async function renderViral(root, ctx) {
             title: `点击打开「口播稿」并跳转到 ${mm}:${ss}`,
             onClick: (e) => {
               e.stopPropagation();
-              void openVaultDetailModal(it, { initialTab: "transcript", seekMs: ms });
+              void openVaultDetailModal(it, { items: state.vaultItems, index: Math.max(0, state.vaultItems.indexOf(it)), initialTab: "transcript", seekMs: ms });
             },
           }, `🎙 ${mm}:${ss} “${hit.snippet}”`);
         })()
@@ -7426,19 +8629,33 @@ export async function renderViral(root, ctx) {
   }
 
   async function openVaultDetailModal(initialItem, opts = {}) {
-    // Always pick the latest object from state.vaultItems & cachedYouTubeVideoPaths so updates take effect without restart (#583, #584).
-    const latestVault = (state.vaultItems || []).find((x) => x.id === initialItem?.id);
-    let it = latestVault || initialItem;
-    const vaultYtVid = it?.platform === "youtube" ? extractYouTubeVid(it.sourceUrl) : "";
-    const vaultBiliBvid = it?.platform === "bilibili" ? extractBilibiliBvid(it.sourceUrl || it.canonicalKey) : "";
-    const vaultXStatusId = it?.platform === "x_article" ? extractXStatusId(it.sourceUrl || it.canonicalKey) : "";
-    if (vaultYtVid && !it.videoPath && cachedYouTubeVideoPaths.get(vaultYtVid)) {
-      it = { ...it, videoPath: cachedYouTubeVideoPaths.get(vaultYtVid) };
-    } else if (vaultBiliBvid && !it.videoPath && cachedBilibiliVideoPaths.get(vaultBiliBvid)) {
-      it = { ...it, videoPath: cachedBilibiliVideoPaths.get(vaultBiliBvid) };
-    } else if (vaultXStatusId && !it.videoPath && cachedXVideoPaths.get(vaultXStatusId)) {
-      it = { ...it, videoPath: cachedXVideoPaths.get(vaultXStatusId) };
-    }
+    const navItems = (Array.isArray(opts?.items) && opts.items.length > 0)
+      ? opts.items
+      : (state.vaultItems.some((x) => x.id === initialItem?.id) ? state.vaultItems : [initialItem]);
+    let curIndex = typeof opts?.index === "number" && opts.index >= 0 && opts.index < navItems.length
+      ? opts.index
+      : Math.max(0, navItems.findIndex((x) => x && initialItem && x.id === initialItem.id));
+
+    let it = navItems[curIndex] || initialItem;
+    let vaultYtVid = "";
+    let vaultBiliBvid = "";
+    let vaultXStatusId = "";
+    const hydrateVaultItem = () => {
+      const latestVault = (state.vaultItems || []).find((x) => x.id === it?.id);
+      if (latestVault) it = latestVault;
+      vaultYtVid = it?.platform === "youtube" ? extractYouTubeVid(it.sourceUrl) : "";
+      vaultBiliBvid = it?.platform === "bilibili" ? extractBilibiliBvid(it.sourceUrl || it.canonicalKey) : "";
+      vaultXStatusId = it?.platform === "x_article" ? extractXStatusId(it.sourceUrl || it.canonicalKey) : "";
+      if (vaultYtVid && !it.videoPath && cachedYouTubeVideoPaths.get(vaultYtVid)) {
+        it = { ...it, videoPath: cachedYouTubeVideoPaths.get(vaultYtVid) };
+      } else if (vaultBiliBvid && !it.videoPath && cachedBilibiliVideoPaths.get(vaultBiliBvid)) {
+        it = { ...it, videoPath: cachedBilibiliVideoPaths.get(vaultBiliBvid) };
+      } else if (vaultXStatusId && !it.videoPath && cachedXVideoPaths.get(vaultXStatusId)) {
+        it = { ...it, videoPath: cachedXVideoPaths.get(vaultXStatusId) };
+      }
+    };
+    hydrateVaultItem();
+
     const models = await ensureModels();
     const isVideoVaultInitial = isVideoContentItem(it);
     const hasTranscriptInitial = Boolean((it.transcript?.rawText || "").trim() || extractSubtitleText(it.rawText || it.summary || ""));
@@ -7453,6 +8670,11 @@ export async function renderViral(root, ctx) {
     let showMetricsEdit = false;
     let isCachingVideo = false;
     let vaultYouTubeFetching = false;
+    let vaultTranslatedTitle = "";
+    let vaultTranslatedBody = "";
+    let vaultShowZh = false;
+    let unbindVaultKeys = null;
+    let triggerVaultStar = null;
     let trSubTab = it.transcript?.cleanScript ? "clean" : "raw";
     let trQuote = null;
     let trQuoteLoading = false;
@@ -7539,6 +8761,31 @@ export async function renderViral(root, ctx) {
     };
 
     const shell = el("div", { class: "vr-studio-shell" });
+
+    const stepVaultItem = (delta) => {
+      const nextIdx = curIndex + delta;
+      if (nextIdx < 0 || nextIdx >= navItems.length) return;
+      stopTrStatusPolling();
+      stopTrPlaybackSync();
+      curIndex = nextIdx;
+      it = navItems[curIndex];
+      hydrateVaultItem();
+      showMetricsEdit = false;
+      isCachingVideo = false;
+      vaultYouTubeFetching = false;
+      vaultTranslatedTitle = "";
+      vaultTranslatedBody = "";
+      vaultShowZh = false;
+      trQuote = null;
+      trQuoteLoading = false;
+      trQuoteErr = "";
+      trQuoteVideoKey = "";
+      trExtracting = false;
+      trExtractErr = "";
+      trSubTab = it.transcript?.cleanScript ? "clean" : "raw";
+      activeRightTab = (it.notes && !(it.analysis?.hookFormula || it.analysis?.whyItWorked)) ? "notes" : "analysis";
+      renderDetail();
+    };
 
     let attachVaultHook = () => {};
     function renderDetail() {
@@ -7842,7 +9089,52 @@ export async function renderViral(root, ctx) {
         }
       };
 
-      const leftPane = hasMedia
+      const runVaultReingestVideo = async () => {
+        if (isCachingVideo || !it.sourceUrl) return;
+        isCachingVideo = true;
+        vaultMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 0, pct: 22, label: "正在重新拉取本地视频…" });
+        try {
+          const res = await api("POST", "/api/viral/ingest-url", { url: it.sourceUrl });
+          isCachingVideo = false;
+          if (res?.mode === "saved" && res.item) {
+            it = res.item;
+            await loadVault(false);
+            renderBody();
+            renderDetail();
+            toast("✓ 已重新拉取本地视频");
+            return;
+          }
+          if (res?.mode === "async_deepfetch" && res.job?.id) {
+            toast("⚡ 已派发至 Chrome 灵感捕手重新拉取视频…");
+            vaultMediaStage?.setParsingState?.({ active: true, stage: "parsing", step: 1, pct: 55, label: "Chrome 灵感捕手正在重新拉取视频流…" });
+            const targetJobId = res.job.id;
+            activeModalDeepFetchHook = async (ev) => {
+              if (ev?.job?.id !== targetJobId) return;
+              if (ev.action === "done") {
+                activeModalDeepFetchHook = null;
+                await loadVault(false);
+                const fresh = (state.vaultItems || []).find((x) => x.id === it.id);
+                if (fresh) it = fresh;
+                renderDetail();
+                toast("✓ 本地视频已重新拉取完成");
+              } else if (ev.action === "error" || ev.action === "canceled") {
+                activeModalDeepFetchHook = null;
+                vaultMediaStage?.setParsingState?.({ active: false });
+                if (ev.action === "error") toast(ev?.job?.error || "重新拉取失败");
+              }
+            };
+            return;
+          }
+          vaultMediaStage?.setParsingState?.({ active: false });
+        } catch (err) {
+          isCachingVideo = false;
+          vaultMediaStage?.setParsingState?.({ active: false });
+          toast(err?.message || "重新拉取视频失败，可尝试在浏览器打开原帖");
+        }
+      };
+
+      const isLongFormVaultArticle = (it.platform === "wechat_article" || it.platform === "rss" || it.platform === "web") && it.contentType !== "gallery";
+      const leftPane = (hasMedia && !isLongFormVaultArticle)
         ? (() => {
             vaultMediaStage = createMediaStage({
               slides,
@@ -7855,6 +9147,7 @@ export async function renderViral(root, ctx) {
               platform: it.platform,
               contentType: it.contentType,
               durationSec: it.metrics?.durationSec || 0,
+              isVault: true,
               hasLocalContent: true,
               videoUnavailableHint: isVaultUnfetchableChannels
                 ? `该条记录缺少视频号分享链接（weixin.qq.com/sph/...）· 请在微信复制该视频的分享链接 → 点「爆款库 → 链接收录」即可自动下载原视频`
@@ -7863,9 +9156,11 @@ export async function renderViral(root, ctx) {
                 ? () => void runVaultSphVideoParse()
                 : (isVaultXVideoDownloadable
                   ? () => void runVaultXCacheMP4()
-                  : (isVaultYouTubeFetchable && !rawVideo
+                  : (isVaultYouTubeFetchable
                     ? () => void runVaultYouTubeCacheMP4()
-                    : (isVaultBilibiliFetchable && !rawVideo ? () => void runVaultBilibiliCacheMP4() : null))),
+                    : (isVaultBilibiliFetchable
+                      ? () => void runVaultBilibiliCacheMP4()
+                      : (it.sourceUrl ? () => void runVaultReingestVideo() : null)))),
               onRegisterCleanup: (fn) => stageCleanups.push(fn),
             });
             const activeVaultYt = (!rawVideo && vaultYtVid) ? activeYouTubeCaches.get(vaultYtVid) : null;
@@ -7886,22 +9181,25 @@ export async function renderViral(root, ctx) {
         : null;
 
       // ---------- Right Editorial & Breakdown Workspace ----------
+      const toggleVaultStarAction = async () => {
+        const next = !it.favorite;
+        try {
+          const res = await api("PATCH", `/api/viral/${encodeURIComponent(it.id)}`, { favorite: next });
+          it = res.item;
+          if (curIndex >= 0 && curIndex < navItems.length) navItems[curIndex] = it;
+          if (next) inkFeedback("已标星", { icon: "star", tone: "seal" });
+          else pulseAnchor(null, "muted");
+          await loadVault(false);
+          renderBody();
+          renderDetail();
+        } catch (err) { toast(err.message); }
+      };
+      triggerVaultStar = toggleVaultStarAction;
       const starBtn = el("button", {
         type: "button",
         class: "vr-studio-icon-btn" + (it.favorite ? " is-fav" : ""),
-        title: it.favorite ? "取消标星" : "标星收藏",
-        onClick: async () => {
-          const next = !it.favorite;
-          try {
-            const res = await api("PATCH", `/api/viral/${encodeURIComponent(it.id)}`, { favorite: next });
-            it = res.item;
-            if (next) inkFeedback("已标星", { icon: "star", tone: "seal" });
-            else pulseAnchor(null, "muted");
-            await loadVault();
-            renderBody();
-            renderDetail();
-          } catch (err) { toast(err.message); }
-        },
+        title: it.favorite ? "取消标星 (F)" : "标星收藏 (F)",
+        onClick: () => void toggleVaultStarAction(),
       }, it.favorite ? "★" : "☆");
 
       const cacheBadgeHost = el("span", { class: "vr-cache-badge-slot" });
@@ -7980,41 +9278,98 @@ export async function renderViral(root, ctx) {
         )
       );
 
+      const vaultNavBar = buildDetailNavBar({
+        index: curIndex,
+        total: navItems.length,
+        sourceLabel: "我的爆款库",
+        hintText: navItems.length > 1 ? "J/K 切条 · F 标星 · Esc 关闭" : "F 标星 · Esc 关闭",
+        onPrev: navItems.length > 1 ? () => stepVaultItem(-1) : null,
+        onNext: navItems.length > 1 ? () => stepVaultItem(1) : null,
+        onClose: () => closeModal(),
+      });
+
+      const vaultDispTitle = (vaultShowZh && vaultTranslatedTitle) ? vaultTranslatedTitle : (it.title || "未命名爆款");
       const rawDescText = (it.rawText || it.summary || "").trim();
-      const descText = slides.length > 0 ? stripGalleryMarkdownMediaFromBody(rawDescText) : rawDescText;
-      const subtitleText = extractSubtitleText(descText);
-      const bodySection = descText
-        ? el("div", { class: "vr-studio-body-box" },
-            subtitleText
-              ? el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", marginBottom: "6px" } },
-                  el("span", { class: "vr-saved-pill" }, "📝 含视频字幕"),
-                  el("button", {
-                    type: "button",
-                    class: "btn-link",
-                    style: { fontSize: "11.5px" },
-                    onClick: async () => toast(await copyText(subtitleText) ? "✓ 已复制视频字幕" : "复制失败"),
-                  }, "复制字幕")
-                )
-              : null,
-            el("div", { class: "vr-studio-body-text" }, descText),
-            el("div", { class: "row", style: { justifyContent: "flex-end", gap: "10px", marginTop: "6px" } },
-              subtitleText
-                ? el("button", {
-                    type: "button",
-                    class: "btn-link",
-                    style: { fontSize: "11.5px" },
-                    onClick: async () => toast(await copyText(subtitleText) ? "✓ 已复制视频字幕" : "复制失败"),
-                  }, "复制字幕")
-                : null,
-              el("button", {
-                type: "button",
-                class: "btn-link",
-                style: { fontSize: "11.5px" },
-                onClick: async () => toast(await copyText(descText) ? "✓ 已复制全文" : "复制失败"),
-              }, "复制全文")
-            )
+      const cleanedDescText = (!isLongFormVaultArticle && slides.length > 0)
+        ? stripGalleryMarkdownMediaFromBody(rawDescText)
+        : rawDescText;
+      const descText = (vaultShowZh && vaultTranslatedBody) ? vaultTranslatedBody : cleanedDescText;
+      const subtitleText = extractSubtitleText(cleanedDescText);
+      const vaultTransBar = renderTranslateBar({
+        textToCheck: `${it.title || ""} ${cleanedDescText}`,
+        title: it.title || "",
+        body: cleanedDescText,
+        models,
+        translateModelRef: state.translateModelRef,
+        onModelChange: (ref) => { state.translateModelRef = ref; saveTransModel(ref); },
+        showZh: vaultShowZh,
+        translatedTitle: vaultTranslatedTitle,
+        translatedBody: vaultTranslatedBody,
+        onTranslated: ({ titleZh, bodyZh }) => {
+          vaultTranslatedTitle = titleZh;
+          vaultTranslatedBody = bodyZh;
+          vaultShowZh = true;
+          renderDetail();
+        },
+        onToggleZh: (nextZh) => {
+          vaultShowZh = Boolean(nextZh);
+          renderDetail();
+        },
+      });
+
+      const vaultArticleCover = isLongFormVaultArticle && (it.coverPath || it.coverUrl)
+        ? el("div", { class: "vr-ed-cover" },
+            el("img", {
+              src: it.coverPath ? localImg(it.coverPath, 1080) : viralCoverImg(it.coverUrl),
+              alt: vaultDispTitle,
+              "data-local-fallback": "1",
+              onError: (ev) => { ev.currentTarget.parentElement?.remove(); },
+            })
           )
         : null;
+
+      const bodySection = isLongFormVaultArticle
+        ? el("div", { class: "vr-ed-vault-reader" },
+            vaultArticleCover,
+            renderMagazineArticleBody({
+              title: vaultDispTitle,
+              bodyText: descText,
+              summaryText: it.summary || "",
+              coverUrl: it.coverUrl || "",
+              mediaUrls: Array.isArray(it.imagePaths) ? it.imagePaths.map((p) => localImg(p, 1080)) : [],
+              videoUrl: it.videoPath || it.videoUrl || "",
+              sourceUrl: it.sourceUrl || "",
+              copyTextValue: descText,
+              subtitleText,
+            })
+          )
+        : (descText
+            ? el("div", { class: "vr-studio-body-box" },
+                el("div", { class: "vr-studio-body-head" },
+                  el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+                    el("span", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600" } }, `正文内容 · ${descText.length} 字`),
+                    subtitleText ? el("span", { class: "vr-saved-pill" }, "📝 含视频字幕") : null
+                  ),
+                  el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+                    subtitleText
+                      ? el("button", {
+                          type: "button",
+                          class: "btn-link",
+                          style: { fontSize: "11.5px" },
+                          onClick: async () => toast(await copyText(subtitleText) ? "✓ 已复制视频字幕" : "复制失败"),
+                        }, "复制字幕")
+                      : null,
+                    el("button", {
+                      type: "button",
+                      class: "btn-link",
+                      style: { fontSize: "11.5px" },
+                      onClick: async () => toast(await copyText(descText) ? "✓ 已复制全文" : "复制失败"),
+                    }, "📋 复制全文")
+                  )
+                ),
+                el("div", { class: "vr-studio-body-text" }, descText)
+              )
+            : null);
 
       const tagsRow = Array.isArray(it.tags) && it.tags.length > 0
         ? el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } },
@@ -9247,10 +10602,11 @@ export async function renderViral(root, ctx) {
           : null
       );
 
-      const rightScroll = el("div", { class: "vr-studio-scroll" },
-        el("h3", { class: "vr-studio-title" }, it.title || "未命名爆款"),
+      const rightScroll = el("div", { class: "vr-studio-scroll" + (isLongFormVaultArticle ? " vr-ed-scroll" : "") },
+        el(isLongFormVaultArticle ? "h2" : "h3", { class: isLongFormVaultArticle ? "vr-ed-title" : "vr-studio-title" }, vaultDispTitle),
         metricsStrip,
         metricsEditor,
+        vaultTransBar,
         bodySection,
         tagsRow,
         wsTabs,
@@ -9264,14 +10620,31 @@ export async function renderViral(root, ctx) {
         convertBar
       );
 
-      const grid = el("div", { class: "vr-studio-grid" + (leftPane ? "" : " is-text-only") },
+      const grid = el("div", { class: "vr-studio-grid" + (isLongFormVaultArticle ? " is-editorial" : (leftPane ? "" : " is-text-only")) },
         leftPane,
         rightPane
       );
-      shell.append(grid);
+      const dlgEl = document.getElementById("app-dialog");
+      if (dlgEl && dlgEl.classList.contains("modal-viral-studio")) {
+        dlgEl.classList.toggle("is-editorial-modal", isLongFormVaultArticle);
+        dlgEl.classList.toggle("is-text-only-modal", !leftPane && !isLongFormVaultArticle);
+      }
+      shell.append(vaultNavBar, grid);
     }
 
+    const bindVaultKeyboard = () => {
+      if (unbindVaultKeys) unbindVaultKeys();
+      unbindVaultKeys = bindDetailKeyboardController({
+        isActive: () => shell.isConnected,
+        onPrev: navItems.length > 1 ? () => stepVaultItem(-1) : null,
+        onNext: navItems.length > 1 ? () => stepVaultItem(1) : null,
+        onStar: () => void triggerVaultStar?.(),
+        onClose: () => closeModal(),
+      });
+    };
+
     renderDetail();
+    bindVaultKeyboard();
     if (pendingSeekMs > 0) {
       const targetSec = pendingSeekMs / 1000;
       pendingSeekMs = 0;
@@ -9289,13 +10662,16 @@ export async function renderViral(root, ctx) {
     }
     showModal(it.title || "爆款详情", shell, [], {
       className: "modal-viral-studio",
+      hideHeader: true,
       hideFooter: true,
       flush: true,
       onSuspend: () => {
         activeVaultVideoCachedHook = null;
+        if (unbindVaultKeys) { unbindVaultKeys(); unbindVaultKeys = null; }
       },
       onResume: () => {
         attachVaultHook();
+        bindVaultKeyboard();
         const prevVp = it.videoPath;
         const latestItem = activeViralViewOps?.getState?.().vaultItems?.find((x) => x.id === it.id);
         if (latestItem) it = latestItem;
@@ -9312,6 +10688,7 @@ export async function renderViral(root, ctx) {
         stopTrPlaybackSync();
         trProgressEls = null;
         activeVaultVideoCachedHook = null;
+        if (unbindVaultKeys) { unbindVaultKeys(); unbindVaultKeys = null; }
         runStageCleanups();
       },
     });

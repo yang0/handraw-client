@@ -24,6 +24,12 @@ function fmtShortNum(n) {
   return String(Math.round(v));
 }
 
+function fmtFollowersOrDash(n) {
+  const v = Number(n || 0);
+  if (!Number.isFinite(v) || v <= 0) return "—";
+  return fmtShortNum(v);
+}
+
 function fmtAgo(iso) {
   const ms = Date.parse(iso || "");
   if (!Number.isFinite(ms)) return "尚未抓取";
@@ -37,9 +43,86 @@ function fmtAgo(iso) {
   return String(iso).slice(0, 10);
 }
 
+let activeLearnPopoverCloser = null;
+
+function openLearnTagPopover(anchorBtn, acc, onToggleTag) {
+  if (activeLearnPopoverCloser) {
+    const prev = activeLearnPopoverCloser;
+    activeLearnPopoverCloser = null;
+    prev();
+  }
+  const curTags = new Set(Array.isArray(acc.learnTags) ? acc.learnTags : []);
+  const pop = el("div", {
+    class: "va-learn-popover",
+    role: "dialog",
+    "aria-label": "标记学习维度",
+  });
+
+  const paintOptions = () => {
+    clear(pop);
+    pop.append(
+      el("div", { class: "va-learn-popover-title" }, "选择要借鉴的维度"),
+      ...LEARN_TAG_OPTIONS.map((tag) => {
+        const active = curTags.has(tag);
+        return el("button", {
+          type: "button",
+          class: "va-learn-opt" + (active ? " is-active" : ""),
+          onClick: (ev) => {
+            ev.stopPropagation();
+            if (curTags.has(tag)) curTags.delete(tag);
+            else curTags.add(tag);
+            paintOptions();
+            onToggleTag(Array.from(curTags));
+          },
+        },
+          el("span", null, tag),
+          el("span", { "aria-hidden": "true" }, active ? "✓" : "")
+        );
+      })
+    );
+  };
+
+  const closePop = () => {
+    if (pop.parentNode) pop.parentNode.removeChild(pop);
+    document.removeEventListener("pointerdown", onDocPointer, true);
+    document.removeEventListener("keydown", onDocKey, true);
+    window.removeEventListener("scroll", onScrollOrResize, true);
+    window.removeEventListener("resize", onScrollOrResize);
+    if (activeLearnPopoverCloser === closePop) activeLearnPopoverCloser = null;
+  };
+  const onDocPointer = (ev) => {
+    if (!anchorBtn.isConnected) { closePop(); return; }
+    if (!pop.contains(ev.target) && !anchorBtn.contains(ev.target)) closePop();
+  };
+  const onDocKey = (ev) => {
+    if (ev.key === "Escape") closePop();
+  };
+  const onScrollOrResize = () => closePop();
+
+  paintOptions();
+  document.body.appendChild(pop);
+  const rect = anchorBtn.getBoundingClientRect();
+  const vw = window.innerWidth || document.documentElement.clientWidth || 1080;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 760;
+  const pw = pop.offsetWidth || 172;
+  const ph = pop.offsetHeight || 196;
+  const left = Math.max(8, Math.min(vw - pw - 8, rect.left));
+  const top = (rect.bottom + ph + 8 > vh && rect.top - ph - 6 > 8)
+    ? rect.top - ph - 6
+    : rect.bottom + 6;
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+
+  activeLearnPopoverCloser = closePop;
+  document.addEventListener("pointerdown", onDocPointer, true);
+  document.addEventListener("keydown", onDocKey, true);
+  window.addEventListener("scroll", onScrollOrResize, true);
+  window.addEventListener("resize", onScrollOrResize);
+}
+
 /**
- * Independent Account Management Workbench (#864):
- * - Sub-tab 1: 📡 对标号工作台 (group tree, AI auto-group dry-run, platform-level login repair, batch actions, learnTags, notes)
+ * Independent Account Management Workbench (#864, #917):
+ * - Sub-tab 1: 📡 对标号工作台 (persistent IME-safe search, group tree, AI auto-group dry-run, platform-level login repair, batch actions, collapsed learnTags, notes)
  * - Sub-tab 2: 👤 我的创作账号 & 平台连接 (7-platform connection matrix + self-accounts binding)
  */
 export function createViralAccountsController({
@@ -66,6 +149,29 @@ export function createViralAccountsController({
   };
 
   let mountHost = null;
+
+  // Persistent DOM shell refs to keep search input mounted & IME-safe without losing focus (#917)
+  let shellWrap = null;
+  let subTabsEl = null;
+  let contentSlotEl = null;
+  let benchRootEl = null;
+  let repairSlotEl = null;
+  let sideSlotEl = null;
+  let searchInpEl = null;
+  let selectAllBtnEl = null;
+  let batchSlotEl = null;
+  let cardsSlotEl = null;
+  let isComposing = false;
+
+  function captureScroll() {
+    const mainEl = mountHost?.closest("main") || document.getElementById("main");
+    return mainEl ? { el: mainEl, top: mainEl.scrollTop } : null;
+  }
+
+  function restoreScroll(snap) {
+    if (!snap || !snap.el || !snap.el.isConnected) return;
+    snap.el.scrollTop = snap.top;
+  }
 
   async function loadDashboard(hostEl) {
     mountHost = hostEl || mountHost;
@@ -245,72 +351,337 @@ export function createViralAccountsController({
     });
   }
 
-  function renderBenchmarkPane(container) {
-    // 1. Platform-grouped login repair banners
-    const issuePlatforms = st.platforms.filter((p) => (p.needsLoginCount + p.errorCount) > 0);
-    if (issuePlatforms.length > 0) {
-      const repairWrap = el("div", { class: "va-repair-stack" },
-        ...issuePlatforms.map((p) => {
-          const totalErr = p.needsLoginCount + p.errorCount;
-          return el("div", { class: "va-repair-banner" },
-            el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
-              el("strong", { style: { fontSize: "13px", color: "#9e3820" } },
-                `⚠ ${p.label} · ${totalErr} 个账号需要登录或巡检异常`
-              ),
-              el("span", { class: "muted", style: { fontSize: "12px" } },
-                p.pausedUntil
-                  ? `已自动风控熔断保护，点击右侧去 Chrome 登录完成后一键解除并复检全部 ${totalErr} 个账号`
-                  : `在 Chrome 完成一次登录后，一键复检该平台全部 ${totalErr} 个异常账号（无需逐个重跑）`
-              )
-            ),
-            el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", flexShrink: 0 } },
-              p.loginUrl
-                ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(p.loginUrl) }, `打开 ${p.label} ↗`)
-                : null,
-              el("button", {
-                type: "button",
-                class: "btn btn-sm btn-primary",
-                onClick: async () => {
-                  try {
-                    await api("POST", "/api/viral/radar/accounts/batch", {
-                      ids: p.needsLoginIds || [],
-                      action: "sync",
-                      resumeGuard: true,
-                    });
-                    inkFeedback(`已复检 ${p.label} ${totalErr} 个账号`, { tone: "seal" });
-                    await loadDashboard();
-                    if (typeof onDataChanged === "function") void onDataChanged();
-                  } catch (err) {
-                    toast(err?.message || "复检失败");
-                  }
-                },
-              }, `✓ 我已登录，一键复检全部 ${totalErr} 个号`)
-            )
-          );
-        })
-      );
-      container.append(repairWrap);
-    }
+  function ensureShell() {
+    if (!mountHost || !mountHost.isConnected) return false;
+    if (shellWrap && shellWrap.parentElement === mountHost) return true;
+    clear(mountHost);
+    subTabsEl = el("div", { class: "va-subtabs" });
+    contentSlotEl = el("div", { class: "col", style: { gap: "10px" } });
+    shellWrap = el("div", { class: "va-wrap" }, subTabsEl, contentSlotEl);
+    mountHost.append(shellWrap);
+    benchRootEl = null;
+    return true;
+  }
 
+  function ensureBenchmarkShell() {
+    if (benchRootEl && benchRootEl.parentElement === contentSlotEl) return;
+    clear(contentSlotEl);
+    repairSlotEl = el("div", { class: "col", style: { gap: "8px" } });
+    sideSlotEl = el("aside", { class: "va-side" });
+
+    searchInpEl = el("input", {
+      type: "search",
+      class: "input",
+      placeholder: "搜博主名、分组、备注或学习维度…",
+      value: st.search,
+      style: { flex: "1 1 220px", maxWidth: "340px", height: "32px", fontSize: "12.5px" },
+    });
+    searchInpEl.addEventListener("compositionstart", () => { isComposing = true; });
+    searchInpEl.addEventListener("compositionend", () => {
+      isComposing = false;
+      st.search = searchInpEl.value;
+      updateBenchmarkListOnly();
+    });
+    searchInpEl.addEventListener("input", (e) => {
+      if (e.isComposing || isComposing) return;
+      st.search = searchInpEl.value;
+      updateBenchmarkListOnly();
+    });
+    searchInpEl.addEventListener("keydown", (e) => {
+      if (e.isComposing || isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape" && searchInpEl.value) {
+        e.preventDefault();
+        searchInpEl.value = "";
+        st.search = "";
+        updateBenchmarkListOnly();
+      }
+    });
+
+    selectAllBtnEl = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: () => {
+        const visible = filteredAccounts();
+        if (visible.length && visible.every((a) => st.selectedIds.has(a.id))) {
+          for (const a of visible) st.selectedIds.delete(a.id);
+        } else {
+          for (const a of visible) st.selectedIds.add(a.id);
+        }
+        updateBenchmarkListOnly();
+      },
+    }, "全选当前");
+
+    const toolbar = el("div", { class: "va-toolbar" },
+      searchInpEl,
+      el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+        selectAllBtnEl,
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          onClick: () => onOpenAddModal?.(),
+        }, "＋ 添加对标号")
+      )
+    );
+
+    batchSlotEl = el("div", { class: "col" });
+    cardsSlotEl = el("div", { class: "va-cards" });
+    const main = el("div", { class: "va-main" }, toolbar, batchSlotEl, cardsSlotEl);
+    benchRootEl = el("div", { class: "col", style: { gap: "10px" } },
+      repairSlotEl,
+      el("div", { class: "va-layout" }, sideSlotEl, main)
+    );
+    contentSlotEl.append(benchRootEl);
+  }
+
+  function updateBenchmarkListOnly() {
+    if (!benchRootEl || !benchRootEl.isConnected) return;
+    const scrollSnap = captureScroll();
     const visible = filteredAccounts();
 
-    // 2. Left group tree + right account cards
-    const side = el("aside", { class: "va-side" },
+    if (selectAllBtnEl) {
+      selectAllBtnEl.textContent = (visible.length && visible.every((a) => st.selectedIds.has(a.id)))
+        ? "取消全选"
+        : "全选当前";
+    }
+
+    clear(batchSlotEl);
+    if (st.selectedIds.size > 0) {
+      const grpInp = el("input", {
+        type: "text",
+        class: "input",
+        placeholder: "输入目标分组名…",
+        style: { width: "140px", height: "28px", fontSize: "12px" },
+      });
+      batchSlotEl.append(
+        el("div", { class: "va-batch-bar" },
+          el("strong", { style: { fontSize: "12.5px" } }, `已选 ${st.selectedIds.size} 个`),
+          grpInp,
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => void runBatch("set_group", { group: grpInp.value.trim() }),
+          }, "批量归组"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => void runBatch("set_enabled", { enabled: false }) }, "批量暂停"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => void runBatch("set_enabled", { enabled: true }) }, "批量恢复"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => void runBatch("sync") }, "↻ 批量巡检"),
+          el("button", { type: "button", class: "btn btn-sm", style: { color: "#a9321f" }, onClick: () => void runBatch("delete") }, "批量删除")
+        )
+      );
+    }
+
+    clear(cardsSlotEl);
+    if (!visible.length) {
+      cardsSlotEl.append(el("div", { class: "vr-rank-empty muted" }, "当前筛选下暂无对标账号"));
+      restoreScroll(scrollSnap);
+      return;
+    }
+
+    for (const a of visible) {
+      const pm = platMeta(a.platform);
+      const isErr = a.status === "needs_login" || a.status === "error";
+      const checked = st.selectedIds.has(a.id);
+      const statusText = a.status === "needs_login"
+        ? "需登录"
+        : (a.status === "error"
+          ? "异常"
+          : (a.enabled ? "运行中" : "已暂停"));
+      const statusCls = isErr ? "is-err" : (a.enabled ? "is-ok" : "is-paused");
+
+      const ava = a.avatarUrl
+        ? el("img", {
+            class: "va-ava",
+            src: viralCoverImg(a.avatarUrl, 520),
+            alt: a.name || "",
+            loading: "lazy",
+            "data-local-fallback": "1",
+            onError: (e) => e.currentTarget.replaceWith(el("span", { class: "va-ava-fb" }, String(a.name || "号").slice(0, 1))),
+          })
+        : el("span", { class: "va-ava-fb" }, String(a.name || "号").slice(0, 1));
+
+      const activeTags = (Array.isArray(a.learnTags) ? a.learnTags : []).filter((t) => LEARN_TAG_OPTIONS.includes(t));
+      const addTagBtn = el("button", {
+        type: "button",
+        class: "va-learn-add-btn",
+        title: "标记或调整要向该对标号学习的维度",
+        onClick: (ev) => {
+          ev.stopPropagation();
+          openLearnTagPopover(ev.currentTarget, a, (nextTags) => {
+            a.learnTags = nextTags;
+            void patchAccount(a, { learnTags: nextTags }, "已更新学习维度");
+          });
+        },
+      }, activeTags.length > 0 ? "＋ 调整维度" : "＋ 标记学习维度");
+
+      const noteBtn = el("button", {
+        type: "button",
+        class: "btn-link",
+        style: { fontSize: "11.5px" },
+        onClick: () => {
+          const ni = el("textarea", {
+            class: "input",
+            rows: 3,
+            value: a.notes || "",
+            placeholder: "记下这个号值得借鉴的套路、标题公式或变现方式…",
+            style: { width: "100%" },
+          });
+          showModal(`编辑备注 · ${a.name || a.platformUserId}`, el("div", { class: "col", style: { gap: "8px" } }, ni), [
+            el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"),
+            el("button", {
+              type: "button",
+              class: "btn btn-primary",
+              onClick: async () => {
+                closeModal();
+                await patchAccount(a, { notes: ni.value }, "备注已保存");
+              },
+            }, "保存备注"),
+          ]);
+        },
+      }, a.notes ? `📝 ${a.notes.slice(0, 26)}${a.notes.length > 26 ? "…" : ""}` : "＋ 添加对标备注");
+
+      cardsSlotEl.append(
+        el("article", { class: "va-card" + (isErr ? " is-err" : "") + (checked ? " is-selected" : "") },
+          el("div", { class: "va-card-head" },
+            el("div", { class: "row", style: { gap: "8px", alignItems: "center", minWidth: 0 } },
+              el("input", {
+                type: "checkbox",
+                checked,
+                "aria-label": `选择 ${a.name || a.id}`,
+                onChange: (e) => {
+                  if (e.target.checked) st.selectedIds.add(a.id);
+                  else st.selectedIds.delete(a.id);
+                  updateBenchmarkListOnly();
+                },
+              }),
+              ava,
+              el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
+                el("div", { class: "row", style: { gap: "5px", alignItems: "center", flexWrap: "wrap" } },
+                  el("strong", { class: "va-name" }, a.name || a.platformUserId || "未命名账号"),
+                  el("span", { class: `vr-plat-badge is-${pm.tone}`, style: { position: "static" } }, pm.label),
+                  a.isSelf ? el("span", { class: "va-self-pill" }, "我的主号") : null,
+                  el("span", { class: `va-status-pill ${statusCls}` }, statusText),
+                  a.group ? el("span", { class: "va-mini-tag" }, a.group) : el("span", { class: "va-mini-tag is-dim" }, "未分组")
+                ),
+                el("span", { class: "muted", style: { fontSize: "11.5px" } },
+                  `${a.engine === "cloud" ? "☁ 云端按需" : (a.engine === "direct" ? "⚡ 本地直连" : "🧩 捕手巡检")} · 最近更新 ${fmtAgo(a.latestPostAt || a.lastCheckedAt)}`
+                )
+              )
+            ),
+            el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap", flexShrink: 0 } },
+              el("button", { type: "button", class: "btn btn-sm", onClick: () => onInspectAccountPosts?.(a.id) }, "看作品"),
+              el("button", { type: "button", class: "btn btn-sm", onClick: () => onTriggerSync?.(a.id, a.platform) }, "↻ 巡检"),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm" + (a.isSelf ? " is-active" : ""),
+                title: "设为「我的主号」后，已发作品表现会自动回流给选题主编当真实反馈",
+                onClick: () => void patchAccount(a, { isSelf: !a.isSelf }, a.isSelf ? "已取消主号标记" : "已设为我的主号"),
+              }, a.isSelf ? "★ 主号" : "☆ 主号")
+            )
+          ),
+          el("div", { class: "va-metrics-grid" },
+            el("div", { class: "va-metric" }, el("span", { class: "muted" }, "粉丝"), el("strong", null, fmtFollowersOrDash(a.followers))),
+            el("div", { class: "va-metric" }, el("span", { class: "muted" }, "作品"), el("strong", null, String(a.postCount || 0))),
+            el("div", { class: "va-metric" }, el("span", { class: "muted" }, "互动中位数"), el("strong", null, fmtShortNum(a.baselineEngagement))),
+            el("div", { class: "va-metric" },
+              el("span", { class: "muted" }, "爆款率 (≥2×)"),
+              el("strong", { style: { color: a.outlierRate >= 15 ? "#c84b31" : "inherit" } }, `${Number(a.outlierRate || 0).toFixed(1)}% (${a.outlierCount || 0})`)
+            )
+          ),
+          el("div", { class: "va-learn-row" },
+            activeTags.length > 0
+              ? el("span", { class: "muted", style: { fontSize: "11.5px", flexShrink: 0 } }, "学什么：")
+              : null,
+            ...activeTags.map((tag) => el("button", {
+              type: "button",
+              class: "va-learn-chip is-active",
+              title: `点击移除「${tag}」`,
+              onClick: () => {
+                const next = activeTags.filter((t) => t !== tag);
+                void patchAccount(a, { learnTags: next }, "已更新学习维度");
+              },
+            }, `${tag} ×`)),
+            addTagBtn
+          ),
+          el("div", { class: "va-note-row" }, noteBtn)
+        )
+      );
+    }
+    restoreScroll(scrollSnap);
+  }
+
+  function renderBenchmarkPane() {
+    ensureBenchmarkShell();
+
+    // Sync search input only when user isn't actively typing/composing
+    if (searchInpEl && !isComposing && document.activeElement !== searchInpEl && searchInpEl.value !== st.search) {
+      searchInpEl.value = st.search;
+    }
+
+    // 1. Platform-grouped login repair banners
+    clear(repairSlotEl);
+    const issuePlatforms = st.platforms.filter((p) => (p.needsLoginCount + p.errorCount) > 0);
+    if (issuePlatforms.length > 0) {
+      repairSlotEl.append(
+        el("div", { class: "va-repair-stack" },
+          ...issuePlatforms.map((p) => {
+            const totalErr = p.needsLoginCount + p.errorCount;
+            return el("div", { class: "va-repair-banner" },
+              el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
+                el("strong", { style: { fontSize: "13px", color: "#9e3820" } },
+                  `⚠ ${p.label} · ${totalErr} 个账号需要登录或巡检异常`
+                ),
+                el("span", { class: "muted", style: { fontSize: "12px" } },
+                  p.pausedUntil
+                    ? `已自动风控熔断保护，点击右侧去 Chrome 登录完成后一键解除并复检全部 ${totalErr} 个账号`
+                    : `在 Chrome 完成一次登录后，一键复检该平台全部 ${totalErr} 个异常账号（无需逐个重跑）`
+                )
+              ),
+              el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", flexShrink: 0 } },
+                p.loginUrl
+                  ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(p.loginUrl) }, `打开 ${p.label} ↗`)
+                  : null,
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm btn-primary",
+                  onClick: async () => {
+                    try {
+                      await api("POST", "/api/viral/radar/accounts/batch", {
+                        ids: p.needsLoginIds || [],
+                        action: "sync",
+                        resumeGuard: true,
+                      });
+                      inkFeedback(`已复检 ${p.label} ${totalErr} 个账号`, { tone: "seal" });
+                      await loadDashboard();
+                      if (typeof onDataChanged === "function") void onDataChanged();
+                    } catch (err) {
+                      toast(err?.message || "复检失败");
+                    }
+                  },
+                }, `✓ 我已登录，一键复检全部 ${totalErr} 个号`)
+              )
+            );
+          })
+        )
+      );
+    }
+
+    // 2. Left group tree
+    clear(sideSlotEl);
+    sideSlotEl.append(
       el("div", { class: "va-side-title" }, "赛道分组"),
       el("button", {
         type: "button",
         class: "va-grp-btn" + (st.groupFilter === "all" ? " is-active" : ""),
-        onClick: () => { st.groupFilter = "all"; render(); },
+        onClick: () => { st.groupFilter = "all"; renderBenchmarkPane(); },
       }, el("span", null, "全部对标号"), el("span", { class: "va-grp-cnt" }, String(st.summary.total))),
       el("button", {
         type: "button",
         class: "va-grp-btn" + (st.groupFilter === "ungrouped" ? " is-active" : ""),
-        onClick: () => { st.groupFilter = "ungrouped"; render(); },
+        onClick: () => { st.groupFilter = "ungrouped"; renderBenchmarkPane(); },
       }, el("span", null, "未分组"), el("span", { class: "va-grp-cnt" + (st.summary.ungrouped > 0 ? " is-warn" : "") }, String(st.summary.ungrouped))),
       ...st.groups.map((g) => el("button", {
         type: "button",
         class: "va-grp-btn" + (st.groupFilter === g.name ? " is-active" : ""),
-        onClick: () => { st.groupFilter = g.name; render(); },
+        onClick: () => { st.groupFilter = g.name; renderBenchmarkPane(); },
       }, el("span", null, g.name), el("span", { class: "va-grp-cnt" }, String(g.count)))),
       el("div", { class: "va-side-foot" },
         el("button", {
@@ -322,186 +693,14 @@ export function createViralAccountsController({
       )
     );
 
-    const searchInp = el("input", {
-      type: "search",
-      class: "input",
-      placeholder: "搜博主名、分组、备注或学习维度…",
-      value: st.search,
-      style: { flex: "1 1 220px", maxWidth: "340px", height: "32px", fontSize: "12.5px" },
-      onInput: (e) => { st.search = e.target.value; render(); },
-    });
-
-    const toolbar = el("div", { class: "va-toolbar" },
-      searchInp,
-      el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          onClick: () => {
-            if (visible.length && visible.every((a) => st.selectedIds.has(a.id))) {
-              for (const a of visible) st.selectedIds.delete(a.id);
-            } else {
-              for (const a of visible) st.selectedIds.add(a.id);
-            }
-            render();
-          },
-        }, visible.length && visible.every((a) => st.selectedIds.has(a.id)) ? "取消全选" : "全选当前"),
-        el("button", {
-          type: "button",
-          class: "btn btn-sm btn-primary",
-          onClick: () => onOpenAddModal?.(),
-        }, "＋ 添加对标号")
-      )
-    );
-
-    let batchBar = null;
-    if (st.selectedIds.size > 0) {
-      const grpInp = el("input", {
-        type: "text",
-        class: "input",
-        placeholder: "输入目标分组名…",
-        style: { width: "140px", height: "28px", fontSize: "12px" },
-      });
-      batchBar = el("div", { class: "va-batch-bar" },
-        el("strong", { style: { fontSize: "12.5px" } }, `已选 ${st.selectedIds.size} 个`),
-        grpInp,
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          onClick: () => void runBatch("set_group", { group: grpInp.value.trim() }),
-        }, "批量归组"),
-        el("button", { type: "button", class: "btn btn-sm", onClick: () => void runBatch("set_enabled", { enabled: false }) }, "批量暂停"),
-        el("button", { type: "button", class: "btn btn-sm", onClick: () => void runBatch("set_enabled", { enabled: true }) }, "批量恢复"),
-        el("button", { type: "button", class: "btn btn-sm", onClick: () => void runBatch("sync") }, "↻ 批量巡检"),
-        el("button", { type: "button", class: "btn btn-sm", style: { color: "#a9321f" }, onClick: () => void runBatch("delete") }, "批量删除")
-      );
-    }
-
-    const cardsWrap = el("div", { class: "va-cards" });
-    if (!visible.length) {
-      cardsWrap.append(el("div", { class: "vr-rank-empty muted" }, "当前筛选下暂无对标账号"));
-    } else {
-      for (const a of visible) {
-        const pm = platMeta(a.platform);
-        const isErr = a.status === "needs_login" || a.status === "error";
-        const checked = st.selectedIds.has(a.id);
-        const statusText = a.status === "needs_login"
-          ? "需登录"
-          : (a.status === "error"
-            ? "异常"
-            : (a.enabled ? "运行中" : "已暂停"));
-        const statusCls = isErr ? "is-err" : (a.enabled ? "is-ok" : "is-paused");
-
-        const ava = a.avatarUrl
-          ? el("img", {
-              class: "va-ava",
-              src: viralCoverImg(a.avatarUrl),
-              alt: a.name || "",
-              loading: "lazy",
-              "data-local-fallback": "1",
-              onError: (e) => e.currentTarget.replaceWith(el("span", { class: "va-ava-fb" }, String(a.name || "号").slice(0, 1))),
-            })
-          : el("span", { class: "va-ava-fb" }, String(a.name || "号").slice(0, 1));
-
-        const curTags = new Set(Array.isArray(a.learnTags) ? a.learnTags : []);
-        const noteBtn = el("button", {
-          type: "button",
-          class: "btn-link",
-          style: { fontSize: "11.5px" },
-          onClick: () => {
-            const ni = el("textarea", {
-              class: "input",
-              rows: 3,
-              value: a.notes || "",
-              placeholder: "记下这个号值得借鉴的套路、标题公式或变现方式…",
-              style: { width: "100%" },
-            });
-            showModal(`编辑备注 · ${a.name || a.platformUserId}`, el("div", { class: "col", style: { gap: "8px" } }, ni), [
-              el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"),
-              el("button", {
-                type: "button",
-                class: "btn btn-primary",
-                onClick: async () => {
-                  closeModal();
-                  await patchAccount(a, { notes: ni.value }, "备注已保存");
-                },
-              }, "保存备注"),
-            ]);
-          },
-        }, a.notes ? `📝 ${a.notes.slice(0, 26)}${a.notes.length > 26 ? "…" : ""}` : "＋ 添加对标备注");
-
-        cardsWrap.append(
-          el("article", { class: "va-card" + (isErr ? " is-err" : "") + (checked ? " is-selected" : "") },
-            el("div", { class: "va-card-head" },
-              el("div", { class: "row", style: { gap: "8px", alignItems: "center", minWidth: 0 } },
-                el("input", {
-                  type: "checkbox",
-                  checked,
-                  "aria-label": `选择 ${a.name || a.id}`,
-                  onChange: (e) => {
-                    if (e.target.checked) st.selectedIds.add(a.id);
-                    else st.selectedIds.delete(a.id);
-                    render();
-                  },
-                }),
-                ava,
-                el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
-                  el("div", { class: "row", style: { gap: "5px", alignItems: "center", flexWrap: "wrap" } },
-                    el("strong", { class: "va-name" }, a.name || a.platformUserId || "未命名账号"),
-                    el("span", { class: `vr-plat-badge is-${pm.tone}`, style: { position: "static" } }, pm.label),
-                    a.isSelf ? el("span", { class: "va-self-pill" }, "我的主号") : null,
-                    el("span", { class: `va-status-pill ${statusCls}` }, statusText),
-                    a.group ? el("span", { class: "va-mini-tag" }, a.group) : el("span", { class: "va-mini-tag is-dim" }, "未分组")
-                  ),
-                  el("span", { class: "muted", style: { fontSize: "11.5px" } },
-                    `${a.engine === "cloud" ? "☁ 云端按需" : (a.engine === "direct" ? "⚡ 本地直连" : "🧩 捕手巡检")} · 最近更新 ${fmtAgo(a.latestPostAt || a.lastCheckedAt)}`
-                  )
-                )
-              ),
-              el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap", flexShrink: 0 } },
-                el("button", { type: "button", class: "btn btn-sm", onClick: () => onInspectAccountPosts?.(a.id) }, "看作品"),
-                el("button", { type: "button", class: "btn btn-sm", onClick: () => onTriggerSync?.(a.id, a.platform) }, "↻ 巡检"),
-                el("button", {
-                  type: "button",
-                  class: "btn btn-sm" + (a.isSelf ? " is-active" : ""),
-                  title: "设为「我的主号」后，已发作品表现会自动回流给选题主编当真实反馈",
-                  onClick: () => void patchAccount(a, { isSelf: !a.isSelf }, a.isSelf ? "已取消主号标记" : "已设为我的主号"),
-                }, a.isSelf ? "★ 主号" : "☆ 主号")
-              )
-            ),
-            el("div", { class: "va-metrics-grid" },
-              el("div", { class: "va-metric" }, el("span", { class: "muted" }, "粉丝"), el("strong", null, fmtShortNum(a.followers))),
-              el("div", { class: "va-metric" }, el("span", { class: "muted" }, "作品"), el("strong", null, String(a.postCount || 0))),
-              el("div", { class: "va-metric" }, el("span", { class: "muted" }, "互动中位数"), el("strong", null, fmtShortNum(a.baselineEngagement))),
-              el("div", { class: "va-metric" },
-                el("span", { class: "muted" }, "爆款率 (≥2×)"),
-                el("strong", { style: { color: a.outlierRate >= 15 ? "#c84b31" : "inherit" } }, `${Number(a.outlierRate || 0).toFixed(1)}% (${a.outlierCount || 0})`)
-              )
-            ),
-            el("div", { class: "va-learn-row" },
-              el("span", { class: "muted", style: { fontSize: "11.5px", flexShrink: 0 } }, "学什么："),
-              ...LEARN_TAG_OPTIONS.map((tag) => el("button", {
-                type: "button",
-                class: "va-learn-chip" + (curTags.has(tag) ? " is-active" : ""),
-                onClick: () => {
-                  const next = new Set(curTags);
-                  if (next.has(tag)) next.delete(tag);
-                  else next.add(tag);
-                  void patchAccount(a, { learnTags: Array.from(next) }, "已更新学习维度");
-                },
-              }, tag))
-            ),
-            el("div", { class: "va-note-row" }, noteBtn)
-          )
-        );
-      }
-    }
-
-    const main = el("div", { class: "va-main" }, toolbar, batchBar, cardsWrap);
-    container.append(el("div", { class: "va-layout" }, side, main));
+    // 3. Right cards & batch bar
+    updateBenchmarkListOnly();
   }
 
-  function renderSelfPane(container) {
+  function renderSelfPane() {
+    benchRootEl = null;
+    clear(contentSlotEl);
+
     const checkBtn = el("button", {
       type: "button",
       class: "btn btn-sm btn-primary",
@@ -569,53 +768,66 @@ export function createViralAccountsController({
       ),
       selfAccounts.length
         ? el("div", { class: "va-cards", style: { marginTop: "10px" } },
-            ...selfAccounts.map((a) => el("div", { class: "va-card" },
-              el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
-                el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
-                  el("span", { class: `vr-plat-badge is-${platMeta(a.platform).tone}`, style: { position: "static" } }, platMeta(a.platform).label),
-                  el("strong", null, a.name || a.platformUserId),
-                  el("span", { class: "muted", style: { fontSize: "12px" } }, `${fmtShortNum(a.followers)} 粉 · ${a.postCount || 0} 条`)
-                ),
-                el("button", { type: "button", class: "btn btn-sm", onClick: () => void patchAccount(a, { isSelf: false }, "已取消主号标记") }, "解除绑定")
-              )
-            ))
+            ...selfAccounts.map((a) => {
+              const fanText = Number(a.followers || 0) > 0 ? `${fmtShortNum(a.followers)} 粉` : "粉丝 —";
+              return el("div", { class: "va-card" },
+                el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+                  el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+                    el("span", { class: `vr-plat-badge is-${platMeta(a.platform).tone}`, style: { position: "static" } }, platMeta(a.platform).label),
+                    el("strong", null, a.name || a.platformUserId),
+                    el("span", { class: "muted", style: { fontSize: "12px" } }, `${fanText} · ${a.postCount || 0} 条`)
+                  ),
+                  el("button", { type: "button", class: "btn btn-sm", onClick: () => void patchAccount(a, { isSelf: false }, "已取消主号标记") }, "解除绑定")
+                )
+              );
+            })
           )
         : el("div", { class: "vr-rank-empty muted", style: { marginTop: "10px" } },
             "尚未绑定主号。可在「对标号工作台」点击任意账号右侧「☆ 主号」，或点击上方添加你的主页链接。"
           )
     );
 
-    container.append(head, grid, selfSection);
+    contentSlotEl.append(head, grid, selfSection);
   }
 
   function render() {
-    if (!mountHost || !mountHost.isConnected) return;
-    clear(mountHost);
+    if (!ensureShell()) return;
 
-    const subTabs = el("div", { class: "va-subtabs" },
+    clear(subTabsEl);
+    subTabsEl.append(
       el("button", {
         type: "button",
         class: "va-subtab" + (st.subTab === "benchmark" ? " is-active" : ""),
-        onClick: () => { st.subTab = "benchmark"; render(); },
+        onClick: () => {
+          if (st.subTab === "benchmark") return;
+          st.subTab = "benchmark";
+          render();
+        },
       }, `📡 对标号工作台 (${st.summary.total})`),
       el("button", {
         type: "button",
         class: "va-subtab" + (st.subTab === "self" ? " is-active" : ""),
-        onClick: () => { st.subTab = "self"; render(); },
+        onClick: () => {
+          if (st.subTab === "self") return;
+          st.subTab = "self";
+          render();
+        },
       }, `👤 我的创作账号 & 平台连接${st.summary.selfCount > 0 ? ` (${st.summary.selfCount})` : ""}`)
     );
 
-    const wrap = el("div", { class: "va-wrap" }, subTabs);
     if (st.loading && !st.loaded) {
-      wrap.append(el("div", { class: "vr-rank-empty muted" }, "正在加载账号管理面板…"));
+      benchRootEl = null;
+      clear(contentSlotEl);
+      contentSlotEl.append(el("div", { class: "vr-rank-empty muted" }, "正在加载账号管理面板…"));
     } else if (st.error) {
-      wrap.append(el("div", { class: "vr-cloud-err" }, st.error));
+      benchRootEl = null;
+      clear(contentSlotEl);
+      contentSlotEl.append(el("div", { class: "vr-cloud-err" }, st.error));
     } else if (st.subTab === "benchmark") {
-      renderBenchmarkPane(wrap);
+      renderBenchmarkPane();
     } else {
-      renderSelfPane(wrap);
+      renderSelfPane();
     }
-    mountHost.append(wrap);
   }
 
   return {

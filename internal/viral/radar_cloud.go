@@ -47,6 +47,43 @@ func (s *RadarService) upsertEphemeralPost(in RadarPost, accountID string) (*Rad
 	postID := "rp_" + strings.ReplaceAll(ck, ":", "_")
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
+	normalizeMediaList := func(cover string, rawList []string) []string {
+		var out []string
+		seen := map[string]bool{}
+		add := func(raw string) {
+			u := normalizeHTTPURL(raw)
+			if u == "" || seen[u] {
+				return
+			}
+			seen[u] = true
+			out = append(out, u)
+		}
+		for _, u := range rawList {
+			add(u)
+		}
+		if cover != "" {
+			if !seen[cover] {
+				out = append([]string{cover}, out...)
+			}
+		}
+		return out
+	}
+
+	inRank := in.Rank
+	if inRank == 0 && in.Metrics.Rank > 0 {
+		inRank = in.Metrics.Rank
+	}
+	inGrowthPct := in.GrowthPct
+	if inGrowthPct == 0 && in.Metrics.GrowthPct != 0 {
+		inGrowthPct = in.Metrics.GrowthPct
+	}
+	if inRank > 0 && in.Metrics.Rank == 0 {
+		in.Metrics.Rank = inRank
+	}
+	if inGrowthPct != 0 && in.Metrics.GrowthPct == 0 {
+		in.Metrics.GrowthPct = inGrowthPct
+	}
+
 	if prev, err := s.GetPost(postID); err == nil && prev != nil {
 		changed := false
 		if strings.TrimSpace(in.Title) != "" && prev.Title == "" {
@@ -64,6 +101,13 @@ func (s *RadarService) upsertEphemeralPost(in RadarPost, accountID string) (*Rad
 		if cu := normalizeHTTPURL(in.CoverURL); cu != "" && prev.CoverURL == "" {
 			prev.CoverURL = cu
 			changed = true
+		}
+		if len(in.MediaURLs) > 0 {
+			mergedMedia := normalizeMediaList(prev.CoverURL, append(append([]string(nil), prev.MediaURLs...), in.MediaURLs...))
+			if len(mergedMedia) > len(prev.MediaURLs) {
+				prev.MediaURLs = mergedMedia
+				changed = true
+			}
 		}
 		if pub := strings.TrimSpace(in.PublishedAt); pub != "" && (prev.PublishedAt == "" || prev.PublishedAt == prev.FetchedAt) {
 			prev.PublishedAt = pub
@@ -89,6 +133,40 @@ func (s *RadarService) upsertEphemeralPost(in RadarPost, accountID string) (*Rad
 			prev.Metrics.Shares = in.Metrics.Shares
 			changed = true
 		}
+		if in.Metrics.Followers > 0 && (prev.Metrics.Followers == 0 || in.Metrics.Followers > prev.Metrics.Followers) {
+			prev.Metrics.Followers = in.Metrics.Followers
+			changed = true
+		}
+		if in.Metrics.Heat > prev.Metrics.Heat {
+			prev.Metrics.Heat = in.Metrics.Heat
+			changed = true
+		}
+		if in.Metrics.DurationSec > 0 && prev.Metrics.DurationSec == 0 {
+			prev.Metrics.DurationSec = in.Metrics.DurationSec
+			changed = true
+		}
+		if in.Metrics.ImageCount > prev.Metrics.ImageCount {
+			prev.Metrics.ImageCount = in.Metrics.ImageCount
+			changed = true
+		}
+		if inRank > 0 && (prev.Rank == 0 || prev.Metrics.Rank == 0) {
+			if prev.Rank == 0 {
+				prev.Rank = inRank
+			}
+			if prev.Metrics.Rank == 0 {
+				prev.Metrics.Rank = inRank
+			}
+			changed = true
+		}
+		if inGrowthPct != 0 && (prev.GrowthPct == 0 || prev.Metrics.GrowthPct == 0) {
+			if prev.GrowthPct == 0 {
+				prev.GrowthPct = inGrowthPct
+			}
+			if prev.Metrics.GrowthPct == 0 {
+				prev.Metrics.GrowthPct = inGrowthPct
+			}
+			changed = true
+		}
 		if changed {
 			_ = s.savePost(prev)
 		}
@@ -96,10 +174,7 @@ func (s *RadarService) upsertEphemeralPost(in RadarPost, accountID string) (*Rad
 	}
 
 	coverURL := normalizeHTTPURL(in.CoverURL)
-	var mediaURLs []string
-	if coverURL != "" {
-		mediaURLs = []string{coverURL}
-	}
+	mediaURLs := normalizeMediaList(coverURL, in.MediaURLs)
 	post := &RadarPost{
 		ID:           postID,
 		CanonicalKey: ck,
@@ -117,6 +192,8 @@ func (s *RadarService) upsertEphemeralPost(in RadarPost, accountID string) (*Rad
 		PublishedAt:  strings.TrimSpace(in.PublishedAt),
 		FetchedAt:    nowStr,
 		Metrics:      in.Metrics,
+		Rank:         inRank,
+		GrowthPct:    inGrowthPct,
 		IsRead:       true,
 	}
 	if err := s.savePost(post); err != nil {

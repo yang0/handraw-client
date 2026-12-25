@@ -339,7 +339,7 @@ export function renderVaultResurfaceStrip({ data, collapsed, onToggle, onOpenIte
       ? null
       : el("div", { class: "vr-resurface-grid" },
           ...items.map((it) => {
-            const thumb = it.coverUrl ? viralCoverImg(it.coverUrl) : "";
+            const thumb = it.coverUrl ? viralCoverImg(it.coverUrl, 520) : "";
             return el("div", { class: "vr-resurface-card", onClick: () => onOpenItem?.(it) },
               thumb
                 ? el("img", { class: "vr-resurface-thumb", src: thumb, alt: "", "data-local-fallback": "1", onError: (e) => { e.currentTarget.style.display = "none"; } })

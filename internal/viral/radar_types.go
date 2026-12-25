@@ -164,13 +164,16 @@ type RadarPost struct {
 	FullFetchedAt   string           `json:"fullFetchedAt,omitempty"` // set when single-post deep fetch completed
 	Metrics         Metrics          `json:"metrics"`
 	MetricSnapshots []MetricSnapshot `json:"metricSnapshots,omitempty"`
-	EngagementScore int64            `json:"engagementScore,omitempty"`
-	Growth24h       int64            `json:"growth24h,omitempty"`
-	IsRising        bool             `json:"isRising,omitempty"`
-	IsIgnored       bool             `json:"isIgnored,omitempty"`
-	OutlierRatio    float64          `json:"outlierRatio,omitempty"` // >= 2.0 highlights breakout hits vs creator's median
-	IsRead          bool             `json:"isRead"`
-	SavedViralID    string           `json:"savedViralId,omitempty"`
+	EngagementScore  int64            `json:"engagementScore,omitempty"`
+	Growth24h        int64            `json:"growth24h,omitempty"`
+	Rank             int              `json:"rank,omitempty"`
+	GrowthPct        float64          `json:"growthPct,omitempty"`
+	IsRising         bool             `json:"isRising,omitempty"`
+	IsIgnored        bool             `json:"isIgnored,omitempty"`
+	OutlierRatio     float64          `json:"outlierRatio,omitempty"` // >= 2.0 highlights breakout hits vs creator's median
+	IsRead           bool             `json:"isRead"`
+	SavedViralID     string           `json:"savedViralId,omitempty"`
+	AccountLearnTags []string         `json:"accountLearnTags,omitempty"`
 }
 
 // RadarPlatformPolicy defines per-platform polling cadence and anti-risk guardrails.
