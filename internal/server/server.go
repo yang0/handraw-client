@@ -62,6 +62,12 @@ type Host interface {
 	SetAutoStart(enabled bool) error
 }
 
+// NotifierHost is an optional Host capability for delivering non-intrusive OS
+// tray/desktop notifications (#950).
+type NotifierHost interface {
+	Notify(title, message string) error
+}
+
 type nopHost struct{}
 
 func (nopHost) OpenURL(string) error                { return errors.New("no desktop host") }
@@ -118,6 +124,8 @@ type Server struct {
 	pluginInstallMu sync.Mutex
 	pluginInstalls  map[string]*pluginInstallTask
 	sizeProbeMu     sync.Mutex
+	quotaNotifyMu   sync.Mutex
+	nowFn           func() time.Time
 	sizeProbing     map[string]bool
 	syncResMu       sync.Mutex
 	lastActiveUnix atomic.Int64
@@ -255,6 +263,9 @@ func (s *Server) hasDirtySyncDocs() bool {
 func (s *Server) Emit(kind string, data any) {
 	if kind == "novel_video_progress" && !s.videoTasks.progress(data) {
 		return
+	}
+	if kind == "work_updated" || kind == "run" || kind == "job" {
+		s.invalidateWorksHealthCache()
 	}
 	s.events.send(kind, data)
 }

@@ -68,6 +68,9 @@ export function initPalette(ctx) {
     { label: "去首页", hint: "视图", run: () => ctx.go("home") },
     { label: "打开生图工作台", hint: "生图", run: () => ctx.go("create") },
     { label: "管理生图配方", hint: "生图", run: () => ctx.go("create", { openRecipes: true }) },
+    { label: "⚗️ 打开蒸馏工坊", hint: "蒸馏 · 主编/写手", run: () => ctx.go("distill") },
+    { label: "📦 打开资产库", hint: "资产 · 角色/道具/场景", run: () => ctx.go("asset-kits") },
+    { label: "🔥 打开爆款雷达", hint: "爆款 · 选题/对标", run: () => ctx.go("viral") },
     { label: "打开灵感库", hint: "灵感", run: () => ctx.go("inspirations") },
     { label: "打开文章到图文", hint: "创作", run: () => ctx.go("article") },
     { label: "打开自由画布", hint: "创作", run: () => ctx.go("canvas") },
@@ -79,6 +82,8 @@ export function initPalette(ctx) {
       run: () => openExtensionSubmitModal(ctx, { channel: "plugin", role: "recommend" }),
     },
     { label: "插件与官方市场", hint: "插件", run: () => ctx.go("plugins") },
+    { label: "📖 打开使用帮助 (F1)", hint: "帮助 · AI 界面向导", run: () => window.__handrawOpenHelp?.() },
+    { label: "⚙ 打开软件设置", hint: "设置 · 模型/存储", run: () => ctx.go("settings") },
     { label: "检查版本更新", hint: "操作", run: () => api("POST", "/api/update/check").then(() => inkFeedback("已检查更新")) },
     {
       label: "复制最后一张图",
@@ -174,6 +179,7 @@ export function initPalette(ctx) {
 
   input.addEventListener("input", () => render(input.value));
   input.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       selected = Math.min(rows.length - 1, selected + 1);

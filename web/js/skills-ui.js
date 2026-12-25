@@ -112,7 +112,39 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
   const readyHarnesses = harnesses.filter((h) => h && h.available);
   const textProviders = Array.isArray(modRes?.textProviders) ? modRes.textProviders.filter((p) => (p?.models || []).length > 0) : [];
   const siteAI = modRes?.siteAI || {};
-  const siteAvailable = Array.isArray(siteAI) ? Boolean(modRes?.loggedIn) : Boolean(siteAI.textAvailable || modRes?.loggedIn);
+  const isVisionScene = scene === "vision" || opts?.purpose === "vision";
+  const VISION_HARNESS_IDS = new Set(["codex", "opencode", "claude", "dsh"]);
+
+  const computeSiteVisionAvailable = () => {
+    if (typeof modRes?.siteVisionAvailable === "boolean") return modRes.siteVisionAvailable;
+    if (!modRes?.loggedIn) return false;
+    if (Array.isArray(siteAI)) {
+      if (siteAI.length === 0) return false;
+      return siteAI.some((m) => {
+        const cap = String(m?.capability || "").toLowerCase();
+        return cap === "vision" || cap === "both" || Boolean(m?.isDefaultVision);
+      });
+    }
+    if (typeof siteAI?.visionAvailable === "boolean") return siteAI.visionAvailable;
+    return Boolean(siteAI?.textAvailable);
+  };
+  const siteVisionAvailable = computeSiteVisionAvailable();
+  const siteTextAvailable = Array.isArray(siteAI) ? Boolean(modRes?.loggedIn) : Boolean(siteAI.textAvailable || modRes?.loggedIn);
+  const siteAvailable = isVisionScene ? siteVisionAvailable : siteTextAvailable;
+
+  const isHarnessVisionSupported = (h) => {
+    if (!h) return false;
+    if (typeof h.supportsVision === "boolean") return h.supportsVision;
+    return VISION_HARNESS_IDS.has(String(h.id || "").toLowerCase());
+  };
+  const isProviderModelVisionSupported = (m) => {
+    if (!m) return false;
+    if (typeof m.supportsVision === "boolean") return m.supportsVision;
+    if (typeof m.vision === "boolean") return m.vision;
+    return true;
+  };
+  const providerHasVisionModel = (p) => (p?.models || []).some(isProviderModelVisionSupported);
+
   const allowEmpty = Boolean(opts?.allowEmpty);
   const emptyLabel = String(opts?.emptyLabel || "跟随通用默认文字引擎");
 
@@ -120,9 +152,21 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
   const resolveInitVal = () => {
     const raw = String(currentVal ?? "").trim();
     if (allowEmpty) return raw;
-    const pref = raw || sceneRef || modRes?.defaultTextModel || "";
+    const pref = raw || sceneRef || (isVisionScene ? modRes?.defaultVisionModel : modRes?.defaultTextModel) || modRes?.defaultTextModel || "";
     if (pref) return pref;
-    if (!siteAvailable && readyHarnesses.length) return readyHarnesses[0].defaultRef || `harness:${readyHarnesses[0].id}`;
+    if (!siteAvailable) {
+      if (isVisionScene) {
+        const vh = readyHarnesses.find(isHarnessVisionSupported);
+        if (vh) return vh.defaultRef || `harness:${vh.id}`;
+        const vp = textProviders.find(providerHasVisionModel);
+        if (vp) {
+          const vm = (vp.models || []).find(isProviderModelVisionSupported);
+          if (vm) return `${vp.id}:${vm.id}`;
+        }
+      } else if (readyHarnesses.length) {
+        return readyHarnesses[0].defaultRef || `harness:${readyHarnesses[0].id}`;
+      }
+    }
     return "site:auto";
   };
 
@@ -143,6 +187,31 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
     return { kind: "custom", id: s, sub: "" };
   };
 
+  const getVisionStatus = (ref = value) => {
+    if (!isVisionScene) return { supported: true, label: "", kind: "ok" };
+    const p = parseRef(ref);
+    if (p.kind === "site") {
+      if (siteVisionAvailable) return { supported: true, label: "✓ 支持看图", kind: "ok" };
+      if (!modRes?.loggedIn) return { supported: false, label: "需登录官网", kind: "warn", reason: "login" };
+      return { supported: false, label: "官网识图暂不可用", kind: "error", reason: "site_unavailable" };
+    }
+    if (p.kind === "harness") {
+      const h = harnesses.find((x) => x.id === p.id);
+      if (h && !h.available) return { supported: false, label: "Harness 暂不可用", kind: "error", reason: "unavailable" };
+      if (isHarnessVisionSupported(h || { id: p.id })) return { supported: true, label: "✓ 支持看图", kind: "ok" };
+      return { supported: false, label: "不支持看图", kind: "error", reason: "no_vision" };
+    }
+    if (p.kind === "provider") {
+      const prov = textProviders.find((x) => x.id === p.id);
+      const mod = prov?.models?.find((m) => m.id === p.sub);
+      if (mod && !isProviderModelVisionSupported(mod)) {
+        return { supported: false, label: "不支持看图", kind: "error", reason: "no_vision" };
+      }
+      return { supported: true, label: "✓ 支持看图", kind: "ok" };
+    }
+    return { supported: true, label: "", kind: "ok" };
+  };
+
   const getHarnessModelLabel = (hid, subId) => {
     if (!subId) return "";
     const list = harnessModelsClientCache.get(hid) || harnesses.find((h) => h.id === hid)?.models || [];
@@ -154,8 +223,15 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
     const p = parseRef(ref);
     if (p.kind === "empty") return { ico: "↻", text: emptyLabel, title: emptyLabel };
     if (p.kind === "site") {
-      const serviceName = scene === "vision" ? "官网识图服务" : "官网智能文字服务";
-      const lbl = siteAvailable ? serviceName : serviceName + "（需登录）";
+      const serviceName = isVisionScene ? "官网识图服务" : "官网智能文字服务";
+      let suffix = "";
+      if (isVisionScene) {
+        if (!modRes?.loggedIn) suffix = "（需登录）";
+        else if (!siteVisionAvailable) suffix = "（暂不可用）";
+      } else if (!siteTextAvailable) {
+        suffix = "（需登录）";
+      }
+      const lbl = serviceName + suffix;
       return { ico: "✨", text: lbl, title: lbl };
     }
     if (p.kind === "harness") {
@@ -165,7 +241,9 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
       const subId = p.sub || h?.model || "";
       const subLbl = subId ? getHarnessModelLabel(p.id, subId) : "";
       const text = subLbl ? `${hName} · ${subLbl}` : fullHName;
-      const suffix = h && !h.available ? "（暂不可用）" : "";
+      let suffix = "";
+      if (h && !h.available) suffix = "（暂不可用）";
+      else if (isVisionScene && !isHarnessVisionSupported(h || { id: p.id })) suffix = "（不支持看图）";
       return { ico: "⚡", text: text + suffix, title: `${fullHName}${subId ? " · " + subId : ""}${suffix}` };
     }
     if (p.kind === "provider") {
@@ -173,7 +251,8 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
       const mod = prov?.models?.find((m) => m.id === p.sub);
       const mLbl = mod?.label || mod?.name || p.sub;
       const pName = prov?.name || p.id;
-      return { ico: "🔌", text: `${pName} · ${mLbl}`, title: `${pName} · ${mLbl}` };
+      const suffix = isVisionScene && mod && !isProviderModelVisionSupported(mod) ? "（不支持看图）" : "";
+      return { ico: "🔌", text: `${pName} · ${mLbl}${suffix}`, title: `${pName} · ${mLbl}${suffix}` };
     }
     return { ico: "🤖", text: p.id, title: p.id };
   };
@@ -252,6 +331,14 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
       activeGroup = { kind: "harness", id: cur.id };
     } else if (cur.kind === "provider" && textProviders.some((p) => p.id === cur.id)) {
       activeGroup = { kind: "provider", id: cur.id };
+    } else if (isVisionScene) {
+      const vh = readyHarnesses.find(isHarnessVisionSupported);
+      const vp = textProviders.find(providerHasVisionModel);
+      if (vh) activeGroup = { kind: "harness", id: vh.id };
+      else if (vp) activeGroup = { kind: "provider", id: vp.id };
+      else if (readyHarnesses.length) activeGroup = { kind: "harness", id: readyHarnesses[0].id };
+      else if (textProviders.length) activeGroup = { kind: "provider", id: textProviders[0].id };
+      else activeGroup = null;
     } else if (readyHarnesses.length) {
       activeGroup = { kind: "harness", id: readyHarnesses[0].id };
     } else if (textProviders.length) {
@@ -277,6 +364,7 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
       if (activeGroup.kind === "harness") {
         const h = readyHarnesses.find((x) => x.id === activeGroup.id);
         if (!h) return;
+        const harnessVisionOk = !isVisionScene || isHarnessVisionSupported(h);
         const models = harnessModelsClientCache.get(h.id) || h.models || [];
         const refreshBtn = el("button", {
           type: "button",
@@ -292,11 +380,20 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
         }, "↻");
         rightCol.appendChild(el("div", { class: "hm-pop-rhead" },
           el("span", { class: "hm-pop-rtitle" }, `${h.name || h.id} · 模型`),
+          isVisionScene
+            ? el("span", { class: "hm-vision-tag" + (harnessVisionOk ? " is-ok" : " is-no") }, harnessVisionOk ? "✓ 支持看图" : "不支持看图")
+            : null,
           loading ? el("span", { class: "muted", style: { fontSize: "11px" } }, "加载中…") : refreshBtn
         ));
 
+        if (isVisionScene && !harnessVisionOk) {
+          rightCol.appendChild(el("div", { class: "hm-vision-warn" },
+            "该本地 CLI 暂不支持传入图片，无法用于识图复刻。请改选左侧标注「✓ 看图」的官网识图服务、第三方看图模型，或 Claude / Codex / OpenCode / DSH。"
+          ));
+        }
+
         let searchIn = null;
-        if (models.length > 5) {
+        if (models.length > 5 && harnessVisionOk) {
           searchIn = el("input", {
             type: "search",
             class: "hm-pop-search",
@@ -319,8 +416,10 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
             const defTitle = h.model ? `默认模型 (${h.model})` : "默认模型（由 CLI 自动决定）";
             listBox.appendChild(el("button", {
               type: "button",
-              class: "hm-model-row" + (isDefaultSelected ? " is-selected" : ""),
-              onClick: () => commitValue(`harness:${h.id}`),
+              class: "hm-model-row" + (isDefaultSelected ? " is-selected" : "") + (!harnessVisionOk ? " is-vision-disabled" : ""),
+              disabled: !harnessVisionOk,
+              title: !harnessVisionOk ? "该 Harness 不支持识图" : defTitle,
+              onClick: () => { if (harnessVisionOk) commitValue(`harness:${h.id}`); },
             },
               el("span", { class: "hm-model-name" }, defTitle),
               isDefaultSelected ? el("span", { class: "hm-check" }, "✓") : null
@@ -331,9 +430,10 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
             const selected = curParsed.kind === "harness" && curParsed.id === h.id && curParsed.sub === m.id;
             listBox.appendChild(el("button", {
               type: "button",
-              class: "hm-model-row" + (selected ? " is-selected" : ""),
-              title: m.id,
-              onClick: () => commitValue(`harness:${h.id}:${m.id}`),
+              class: "hm-model-row" + (selected ? " is-selected" : "") + (!harnessVisionOk ? " is-vision-disabled" : ""),
+              disabled: !harnessVisionOk,
+              title: !harnessVisionOk ? "该 Harness 不支持识图" : m.id,
+              onClick: () => { if (harnessVisionOk) commitValue(`harness:${h.id}:${m.id}`); },
             },
               el("span", { class: "hm-model-main" },
                 el("span", { class: "hm-model-name" }, m.label || m.id),
@@ -349,44 +449,64 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
         paintModelRows();
         rightCol.appendChild(listBox);
 
-        const customIn = el("input", {
-          type: "text",
-          class: "hm-pop-custom-in",
-          placeholder: "自定义模型 ID…",
-          value: curParsed.kind === "harness" && curParsed.id === h.id && curParsed.sub && !models.some((m) => m.id === curParsed.sub) ? curParsed.sub : "",
-        });
-        const applyCustom = () => {
-          const cid = customIn.value.trim();
-          if (cid) commitValue(`harness:${h.id}:${cid}`);
-        };
-        customIn.addEventListener("keydown", (e) => {
-          if (e.key === "Enter") { e.preventDefault(); applyCustom(); }
-        });
-        rightCol.appendChild(el("div", { class: "hm-pop-custom-foot" },
-          customIn,
-          el("button", { type: "button", class: "btn btn-sm", onClick: applyCustom }, "使用")
-        ));
+        if (harnessVisionOk) {
+          const customIn = el("input", {
+            type: "text",
+            class: "hm-pop-custom-in",
+            placeholder: "自定义模型 ID…",
+            value: curParsed.kind === "harness" && curParsed.id === h.id && curParsed.sub && !models.some((m) => m.id === curParsed.sub) ? curParsed.sub : "",
+          });
+          const applyCustom = () => {
+            const cid = customIn.value.trim();
+            if (cid) commitValue(`harness:${h.id}:${cid}`);
+          };
+          customIn.addEventListener("keydown", (e) => {
+            if (e.isComposing || e.keyCode === 229) return;
+            if (e.key === "Enter") { e.preventDefault(); applyCustom(); }
+          });
+          rightCol.appendChild(el("div", { class: "hm-pop-custom-foot" },
+            customIn,
+            el("button", { type: "button", class: "btn btn-sm", onClick: applyCustom }, "使用")
+          ));
+        }
       } else if (activeGroup.kind === "provider") {
         const prov = textProviders.find((x) => x.id === activeGroup.id);
         if (!prov) return;
-        const models = prov.models || [];
+        const rawModels = prov.models || [];
+        const models = isVisionScene
+          ? [...rawModels].sort((a, b) => Number(isProviderModelVisionSupported(b)) - Number(isProviderModelVisionSupported(a)))
+          : rawModels;
+        const anyVision = !isVisionScene || models.some(isProviderModelVisionSupported);
         rightCol.appendChild(el("div", { class: "hm-pop-rhead" },
-          el("span", { class: "hm-pop-rtitle" }, `${prov.name || prov.id} · 模型`)
+          el("span", { class: "hm-pop-rtitle" }, `${prov.name || prov.id} · 模型`),
+          isVisionScene
+            ? el("span", { class: "hm-vision-tag" + (anyVision ? " is-ok" : " is-no") }, anyVision ? "✓ 含看图模型" : "无看图模型")
+            : null
         ));
+        if (isVisionScene && !anyVision) {
+          rightCol.appendChild(el("div", { class: "hm-vision-warn" },
+            "该接口下当前没有支持看图的模型，已禁用选择以避免纯文本瞎编。请在「设置」添加多模态模型，或改用官网识图服务。"
+          ));
+        }
         const listBox = el("div", { class: "hm-model-list" });
         models.forEach((m) => {
           const ref = `${prov.id}:${m.id}`;
           const selected = value === ref;
+          const canSee = !isVisionScene || isProviderModelVisionSupported(m);
           listBox.appendChild(el("button", {
             type: "button",
-            class: "hm-model-row" + (selected ? " is-selected" : ""),
-            title: m.id,
-            onClick: () => commitValue(ref),
+            class: "hm-model-row" + (selected ? " is-selected" : "") + (!canSee ? " is-vision-disabled" : ""),
+            disabled: !canSee,
+            title: canSee ? m.id : `${m.id}（该模型不支持识图）`,
+            onClick: () => { if (canSee) commitValue(ref); },
           },
             el("span", { class: "hm-model-main" },
               el("span", { class: "hm-model-name" }, m.label || m.name || m.id),
               (m.label || m.name) && (m.label || m.name) !== m.id ? el("span", { class: "hm-model-id mono" }, m.id) : null
             ),
+            isVisionScene
+              ? el("span", { class: "hm-vision-tag" + (canSee ? " is-ok" : " is-no") }, canSee ? "✓ 看图" : "纯文本")
+              : null,
             selected ? el("span", { class: "hm-check" }, "✓") : null
           ));
         });
@@ -434,22 +554,32 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
       },
         el("span", { class: "hm-eng-ico" }, "✨"),
         el("span", { class: "hm-eng-name" }, formatTriggerInfo("site:auto").text),
+        isVisionScene
+          ? el("span", { class: "hm-vision-tag" + (siteVisionAvailable ? " is-ok" : " is-warn") }, siteVisionAvailable ? "✓ 看图" : (modRes?.loggedIn ? "不可用" : "需登录"))
+          : null,
         isSiteSel ? el("span", { class: "hm-check" }, "✓") : null
       ));
 
       if (readyHarnesses.length) {
         leftCol.appendChild(el("div", { class: "hm-eng-sec" }, "本地 AI Harness"));
-        readyHarnesses.forEach((h) => {
+        const orderedHarnesses = isVisionScene
+          ? [...readyHarnesses].sort((a, b) => Number(isHarnessVisionSupported(b)) - Number(isHarnessVisionSupported(a)))
+          : readyHarnesses;
+        orderedHarnesses.forEach((h) => {
           const isCur = curParsed.kind === "harness" && curParsed.id === h.id;
           const isActive = activeGroup?.kind === "harness" && activeGroup?.id === h.id;
+          const hVision = !isVisionScene || isHarnessVisionSupported(h);
           leftCol.appendChild(el("button", {
             type: "button",
-            class: "hm-eng-row" + (isActive ? " is-active" : "") + (isCur ? " is-selected" : ""),
+            class: "hm-eng-row" + (isActive ? " is-active" : "") + (isCur ? " is-selected" : "") + (!hVision ? " is-vision-muted" : ""),
             onMouseEnter: () => selectActiveGroup({ kind: "harness", id: h.id }),
             onClick: () => selectActiveGroup({ kind: "harness", id: h.id }),
           },
             el("span", { class: "hm-eng-ico" }, "⚡"),
             el("span", { class: "hm-eng-name" }, h.name || h.id),
+            isVisionScene
+              ? el("span", { class: "hm-vision-tag" + (hVision ? " is-ok" : " is-no") }, hVision ? "✓ 看图" : "无看图")
+              : null,
             isCur ? el("span", { class: "hm-dot", title: "当前使用" }) : null,
             el("span", { class: "hm-chev" }, "›")
           ));
@@ -458,17 +588,24 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
 
       if (textProviders.length) {
         leftCol.appendChild(el("div", { class: "hm-eng-sec" }, "第三方接口"));
-        textProviders.forEach((p) => {
+        const orderedProviders = isVisionScene
+          ? [...textProviders].sort((a, b) => Number(providerHasVisionModel(b)) - Number(providerHasVisionModel(a)))
+          : textProviders;
+        orderedProviders.forEach((p) => {
           const isCur = curParsed.kind === "provider" && curParsed.id === p.id;
           const isActive = activeGroup?.kind === "provider" && activeGroup?.id === p.id;
+          const pVision = !isVisionScene || providerHasVisionModel(p);
           leftCol.appendChild(el("button", {
             type: "button",
-            class: "hm-eng-row" + (isActive ? " is-active" : "") + (isCur ? " is-selected" : ""),
+            class: "hm-eng-row" + (isActive ? " is-active" : "") + (isCur ? " is-selected" : "") + (!pVision ? " is-vision-muted" : ""),
             onMouseEnter: () => selectActiveGroup({ kind: "provider", id: p.id }),
             onClick: () => selectActiveGroup({ kind: "provider", id: p.id }),
           },
             el("span", { class: "hm-eng-ico" }, "🔌"),
             el("span", { class: "hm-eng-name" }, p.name || p.id),
+            isVisionScene
+              ? el("span", { class: "hm-vision-tag" + (pVision ? " is-ok" : " is-no") }, pVision ? "✓ 看图" : "纯文本")
+              : null,
             isCur ? el("span", { class: "hm-dot", title: "当前使用" }) : null,
             el("span", { class: "hm-chev" }, "›")
           ));
@@ -555,6 +692,8 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
     getValue,
     setValue,
     getDisplayLabel,
+    getVisionStatus,
+    open: openPopover,
     close: closePopover,
   };
 }

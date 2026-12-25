@@ -4,6 +4,7 @@ import {
   clearPendingExternalWalletReturn,
   economySyncHint,
   formatEconomyPillText,
+  formatExpiringQuotaText,
   formatYuanMicros,
   hasPendingExternalWalletReturn,
   notifyBalanceUpdated,
@@ -56,6 +57,7 @@ const VIEWS = {
   works: lazyView(() => import("./views/works.js"), "renderWorks"),
   inspirations: lazyView(() => import("./views/inspirations.js"), "renderInspirations"),
   viral: lazyView(() => import("./views/viral.js"), "renderViral"),
+  distill: lazyView(() => import("./views/distill-studio.js"), "renderDistillStudio"),
   plugins: lazyView(() => import("./views/plugins.js"), "renderPlugins"),
   settings: lazyView(() => import("./views/settings.js"), "renderSettings"),
 };
@@ -68,7 +70,8 @@ const DEFAULT_NEXT_VIEWS = {
   atlas: ["create", "works"],
   works: ["create", "inspirations"],
   inspirations: ["create", "viral"],
-  viral: ["article", "create"],
+  viral: ["article", "distill"],
+  distill: ["article", "viral"],
   canvas: ["works", "create"],
   article: ["works", "create"],
   plugins: ["atlas", "settings"],
@@ -231,6 +234,7 @@ const CORE_NAV = [
   { id: "canvas", ico: "🧩", label: "画布", plugin: "canvas", group: "create" },
   { id: "article", ico: "📰", label: "文章", plugin: "article", group: "create" },
   { id: "asset-kits", ico: "📦", label: "资产库", group: "assets" },
+  { id: "distill", ico: "⚗️", label: "蒸馏", group: "assets" },
   { id: "works", ico: "/img/works-icon.png", label: "作品", group: "assets" },
   { id: "inspirations", ico: "💡", label: "灵感库", group: "assets" },
   { id: "viral", ico: "🔥", label: "爆款", group: "assets" },
@@ -637,34 +641,19 @@ async function start() {
     try { localStorage.setItem("nav-expanded", expanded ? "1" : "0"); } catch {}
   });
 
-  const qcPop = document.getElementById("quick-create-popover");
-  if (qcPop) {
-    qcPop.addEventListener("click", (ev) => {
-      const btn = ev.target.closest("[data-quick-create]");
-      if (!btn) return;
-      const action = btn.dataset.quickCreate;
-      if (typeof qcPop.hidePopover === "function") {
-        try { qcPop.hidePopover(); } catch {}
-      }
-      if (action === "style") {
-        void import("./views/resource-editor.js").then(({ openStyleEditorModal }) => {
-          openStyleEditorModal({}, () => {
-            if (currentView === "atlas") go("atlas", { tab: "styles", group: "__mine" });
-            else if (currentView === "home") go("home");
-          });
-        }).catch((e) => toast(e?.message || "打开画风编辑器失败"));
-      } else if (action === "layout") {
-        void import("./views/resource-editor.js").then(({ openLayoutEditorModal }) => {
-          openLayoutEditorModal({}, () => {
-            if (currentView === "atlas") go("atlas", { tab: "layouts", group: "mine" });
-            else if (currentView === "home") go("home");
-          });
-        }).catch((e) => toast(e?.message || "打开图型编辑器失败"));
-      } else if (action === "create") {
-        go("create");
-      }
-    });
-  }
+  const openHelpCenter = (opts = {}) => {
+    void import("./help-center.js")
+      .then(({ openHelpCenterModal }) => openHelpCenterModal(opts))
+      .catch((e) => toast(e?.message || "打开使用帮助失败"));
+  };
+  document.getElementById("btn-app-help")?.addEventListener("click", () => openHelpCenter());
+  window.__handrawOpenHelp = openHelpCenter;
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "F1" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault();
+      void import("./help-center.js").then(({ toggleHelpCenterModal }) => toggleHelpCenterModal());
+    }
+  });
 
   if (sidebarResizer) {
     sidebarResizer.addEventListener("dblclick", () => {
@@ -1155,9 +1144,30 @@ async function start() {
         } else if (bal !== undefined && bal !== null && !(bal.localCache && !bal.economy)) {
           const eco = parseEconomy({ ...bal, loggedIn: true });
           const pillText = formatEconomyPillText(eco);
-          const ecoSig = JSON.stringify([pillText, Boolean(eco.hasData), Boolean(eco.offline), eco.cashCents, eco.points, eco.freeRemaining, eco.checkin?.checkedInToday, eco.checkin?.monthCount, siteBase]);
+          const expiringText = formatExpiringQuotaText(eco.soonestExpiringGrant);
+          const ecoSig = JSON.stringify([
+            pillText,
+            Boolean(eco.hasData),
+            Boolean(eco.offline),
+            eco.balanceMicros,
+            eco.points,
+            eco.totalFreeRemaining,
+            eco.soonestExpiringGrant?.remaining ?? 0,
+            eco.soonestExpiringGrant?.daysLeft ?? null,
+            eco.soonestExpiringGrant?.hoursLeft ?? null,
+            eco.dailyCheckinRemaining ?? 0,
+            eco.dailyCheckinExpiresAt ?? null,
+            eco.checkin?.checkedInToday,
+            eco.checkin?.monthCount,
+            eco.checkin?.monthlyCapReached,
+            eco.checkin?.checkinRewardFree1k ?? null,
+            eco.checkin?.checkinStreak ?? 0,
+            siteBase,
+          ]);
           ecoBtn.classList.remove("hidden");
           ecoBtn.classList.toggle("is-muted", !eco.hasData);
+          ecoBtn.classList.toggle("is-expiring", Boolean(expiringText));
+          ecoBtn.title = expiringText || "点击查看账户资产明细";
           if (ecoBtn.textContent !== pillText) ecoBtn.textContent = pillText;
           if (ecoBtn.dataset.sig !== ecoSig) {
             ecoBtn.dataset.sig = ecoSig;
@@ -1351,39 +1361,169 @@ async function start() {
     }
   }
 
-  // Daily check-in (#250). The website decides the reward and enforces all
-  // limits; the client only avoids sending the same request twice.
+  // Daily check-in (#250, #848, #951). The website decides the reward and enforces
+  // all limits; the client surfaces +2 daily 1K free quota (24h TTL) + 1 point,
+  // streak badge, monthly progress, and a direct "去生图" CTA after claiming.
   let checkinInFlight = false;
-  function buildCheckinRow(state) {
-    const monthText = state.monthLimit > 0 ? `本月 ${state.monthCount}/${state.monthLimit}` : "";
-    const capped = state.monthLimit > 0 && state.monthCount >= state.monthLimit;
-    const btn = el("button", {
+  function buildCheckinRow(state, { onGoCreate = null, dailyCheckinRemaining = 0 } = {}) {
+    const units = Math.max(1, Number(state.units) || 1);
+    const rewardFree1k = Math.max(0, Math.trunc(Number(state.checkinRewardFree1k ?? 2) || 0));
+    const streak = Math.max(0, Math.trunc(Number(state.checkinStreak) || 0));
+    const monthLimit = Math.max(0, Number(state.monthLimit) || 0);
+    const monthCount = Math.max(0, Number(state.monthCount) || 0);
+    const capped = Boolean(state.monthlyCapReached ?? (monthLimit > 0 && monthCount >= monthLimit));
+    const checkedIn = Boolean(state.checkedInToday);
+    const pct = monthLimit > 0 ? Math.min(100, Math.round((monthCount / monthLimit) * 100)) : 0;
+
+    const countEl = el(
+      "span",
+      { class: "economy-checkin-count" + (capped ? " is-cap" : "") },
+      monthLimit > 0 ? `本月 ${monthCount}/${monthLimit}` : ""
+    );
+    const streakEl = streak > 1
+      ? el("span", { class: "economy-checkin-streak" }, `连签 ${streak} 天`)
+      : null;
+    const fillEl = el("div", {
+      class: "economy-checkin-fill" + (capped ? " is-full" : ""),
+      style: { width: `${pct}%` },
+    });
+    const rewardSummary = rewardFree1k > 0
+      ? `+${rewardFree1k} 张今日免费 1K（24h 有效）+ ${units} 积分`
+      : `每日签到 +${units} 积分`;
+    const formatDoneNote = (rem1k, nowCapped) => {
+      if (rem1k > 0) {
+        return `今日签到免费 1K 剩 ${rem1k} 张（24h 有效）${nowCapped ? " · 本月积分已满" : ""}`;
+      }
+      if (nowCapped) return "本月积分奖励已领满 · 明日仍可签到领今日免费 1K";
+      return rewardFree1k > 0
+        ? `明日可继续领取 +${rewardFree1k} 张今日免费 1K + ${units} 积分`
+        : `明日可继续领取 +${units} 社区积分`;
+    };
+    const noteEl = el(
+      "div",
+      { class: "economy-checkin-note" + (capped && rewardFree1k <= 0 ? " is-cap" : "") },
+      checkedIn
+        ? formatDoneNote(dailyCheckinRemaining, capped)
+        : capped && rewardFree1k > 0
+          ? `+${rewardFree1k} 张今日免费 1K（24h 有效）· 本月积分已领满`
+          : capped
+            ? "本月签到奖励已领满 · 次月 1 日重置"
+            : rewardSummary
+    );
+
+    const makeGoCreateBtn = () => el("button", {
       type: "button",
-      class: "btn btn-sm" + (state.checkedInToday || capped ? "" : " btn-primary"),
-      disabled: state.checkedInToday || capped || checkinInFlight,
-      onClick: async () => {
-        if (checkinInFlight) return;
-        checkinInFlight = true;
-        btn.disabled = true;
-        btn.textContent = "签到中…";
-        try {
-          const res = await api("POST", "/api/account/checkin", {});
-          const bonus = Number(res?.bonus || 0);
-          toast(bonus > 0 ? `签到成功，社区积分 +${bonus}` : "已签到（本月签到奖励已达上限）");
-          btn.textContent = "今日已签到";
-        } catch (e) {
-          toast(e?.message || "签到失败，请稍后再试");
-          btn.disabled = false;
-          btn.textContent = `今日签到 +${state.units}`;
-        } finally {
-          checkinInFlight = false;
-          refreshTopbar();
-        }
+      class: "economy-checkin-go-btn",
+      onClick: () => {
+        if (typeof onGoCreate === "function") onGoCreate();
       },
-    }, state.checkedInToday ? "今日已签到" : (capped ? "本月已达上限" : `今日签到 +${state.units}`));
-    return el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
-      el("span", { class: "muted" }, ["每日签到", monthText].filter(Boolean).join(" · ")),
-      btn
+    }, "去生图 →");
+
+    let actionNode;
+    if (capped && rewardFree1k <= 0) {
+      actionNode = el(
+        "span",
+        { class: "economy-checkin-pill is-cap", title: "本月签到奖励已领满，次月 1 日重置" },
+        monthLimit > 0 ? `本月已满 ${monthCount}/${monthLimit}` : "本月已满"
+      );
+    } else if (checkedIn) {
+      actionNode = el("div", { class: "economy-checkin-actions" },
+        el("span", { class: "economy-checkin-pill is-done" }, "✓ 今日已签到"),
+        makeGoCreateBtn()
+      );
+    } else {
+      const btnLabel = rewardFree1k > 0 ? `签到 +${rewardFree1k}张1K` : `今日签到 +${units}`;
+      const btn = el("button", {
+        type: "button",
+        class: "economy-checkin-btn",
+        disabled: checkinInFlight,
+        title: rewardSummary,
+        onClick: async () => {
+          if (checkinInFlight) return;
+          checkinInFlight = true;
+          btn.disabled = true;
+          btn.textContent = "签到中…";
+          try {
+            const res = await api("POST", "/api/account/checkin", {});
+            const bonus = Number(res?.bonus || 0);
+            const free1kGranted = Math.max(0, Math.trunc(Number(res?.free1kGranted ?? 0) || 0));
+            const nextDailyRem = Math.max(
+              free1kGranted,
+              Math.trunc(Number(res?.dailyCheckinRemaining ?? dailyCheckinRemaining) || 0)
+            );
+            const nextLimit = Math.max(0, Number(res?.checkin?.monthLimit ?? monthLimit));
+            const nextCount = Math.max(
+              0,
+              Number(res?.checkin?.monthCount ?? (bonus > 0 ? monthCount + 1 : monthCount))
+            );
+            const nowCapped = Boolean(
+              res?.monthlyCapReached ??
+                res?.checkin?.monthlyCapReached ??
+                (bonus <= 0 && nextLimit > 0 && nextCount >= nextLimit)
+            );
+            const prog = nextLimit > 0 ? `（本月 ${nextCount}/${nextLimit}）` : "";
+            if (free1kGranted > 0 && bonus > 0) {
+              toast(`签到成功！+${free1kGranted} 张今日免费 1K（24h 有效）+ ${bonus} 积分${prog}`);
+            } else if (free1kGranted > 0) {
+              toast(`签到成功！+${free1kGranted} 张今日免费 1K（24h 有效）`);
+            } else if (bonus > 0) {
+              toast(
+                nowCapped
+                  ? `签到成功，社区积分 +${bonus}${prog}，本月已领满`
+                  : `签到成功，社区积分 +${bonus}${prog}`
+              );
+            } else {
+              toast(`本月签到奖励已领满${prog}，次月 1 日重置`);
+            }
+            const nextDoneActions = el("div", { class: "economy-checkin-actions" },
+              nowCapped && bonus <= 0 && free1kGranted <= 0
+                ? el(
+                    "span",
+                    { class: "economy-checkin-pill is-cap", title: "本月签到奖励已领满，次月 1 日重置" },
+                    nextLimit > 0 ? `本月已满 ${nextCount}/${nextLimit}` : "本月已满"
+                  )
+                : el("span", { class: "economy-checkin-pill is-done" }, "✓ 今日已签到"),
+              makeGoCreateBtn()
+            );
+            btn.replaceWith(nextDoneActions);
+            if (nextLimit > 0) {
+              countEl.textContent = `本月 ${nextCount}/${nextLimit}`;
+              countEl.classList.toggle("is-cap", nowCapped);
+              fillEl.style.width = `${Math.min(100, Math.round((nextCount / nextLimit) * 100))}%`;
+              fillEl.classList.toggle("is-full", nowCapped);
+            }
+            noteEl.classList.toggle("is-cap", nowCapped && free1kGranted <= 0 && nextDailyRem <= 0);
+            noteEl.textContent = formatDoneNote(nextDailyRem, nowCapped);
+          } catch (e) {
+            toast(e?.message || "签到失败，请稍后再试");
+            btn.disabled = false;
+            btn.textContent = btnLabel;
+          } finally {
+            checkinInFlight = false;
+            refreshTopbar();
+          }
+        },
+      }, btnLabel);
+      actionNode = btn;
+    }
+
+    return el(
+      "div",
+      { class: "economy-checkin-card" + (capped && rewardFree1k <= 0 ? " is-cap" : "") },
+      el(
+        "div",
+        { class: "economy-checkin-top" },
+        el(
+          "div",
+          { class: "economy-checkin-title" },
+          el("span", null, "每日签到"),
+          streakEl,
+          monthLimit > 0 ? countEl : null
+        ),
+        actionNode
+      ),
+      monthLimit > 0 ? el("div", { class: "economy-checkin-track", "aria-hidden": "true" }, fillEl) : null,
+      noteEl
     );
   }
 
@@ -1403,15 +1543,45 @@ async function start() {
         )
       );
       wrap.appendChild(grid);
-      if (eco.checkin && !eco.offline) wrap.appendChild(buildCheckinRow(eco.checkin));
+      if (eco.checkin && !eco.offline) {
+        wrap.appendChild(buildCheckinRow(eco.checkin, {
+          dailyCheckinRemaining: eco.dailyCheckinRemaining || 0,
+          onGoCreate: () => {
+            onClose?.();
+            go("create");
+          },
+        }));
+      }
 
       if (eco.quotaTiers.length) {
-        const qList = el("div", { class: "row", style: { gap: "6px" } },
+        const qList = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
           ...eco.quotaTiers.map((q) => el("span", { class: "badge" + (q.remaining > 0 ? " badge-ok" : "") }, `${q.resolution} 剩 ${q.remaining}`))
         );
-        wrap.appendChild(el("div", { class: "col", style: { gap: "4px" } },
+        const expiringText = formatExpiringQuotaText(eco.soonestExpiringGrant);
+        const isUrgent = Boolean(
+          eco.soonestExpiringGrant &&
+          ((eco.soonestExpiringGrant.hoursLeft > 0 && eco.soonestExpiringGrant.hoursLeft <= 24) ||
+            eco.soonestExpiringGrant.daysLeft <= 1)
+        );
+        wrap.appendChild(el("div", { class: "col", style: { gap: "5px" } },
           el("span", { class: "muted" }, "免费生图额度"),
-          qList
+          qList,
+          eco.dailyCheckinRemaining > 0
+            ? el("div", { class: "economy-daily-free-note" }, `含今日签到免费 1K 剩 ${eco.dailyCheckinRemaining} 张（24h 有效，优先消耗）`)
+            : null,
+          expiringText
+            ? el("div", { class: "economy-expiring-badge" + (isUrgent ? " is-urgent" : "") },
+                el("span", null, `⏳ ${expiringText}`),
+                el("button", {
+                  type: "button",
+                  class: "economy-expiring-go-btn",
+                  onClick: () => {
+                    onClose?.();
+                    go("create");
+                  },
+                }, "去生图")
+              )
+            : null
         ));
       }
     }
@@ -1746,24 +1916,28 @@ async function start() {
     }
   });
 
+  const isHelpCapture = new URLSearchParams(location.search).get("helpCapture") === "1";
+
   configureAuthGateHooks({
     onNavigate: (view, params) => go(view, params),
     onAuthChanged: async () => {
       await refreshTopbar({ account: true, balance: true, queue: false, update: false, cached: false });
     },
   });
-  connectEvents();
-  initPalette(ctx);
-  startAutoShareTopbarSync();
+  if (!isHelpCapture) {
+    connectEvents();
+    initPalette(ctx);
+    startAutoShareTopbarSync();
+  }
   // #391: Paint local navigation + persisted SQLite topbar snapshot + initial view
   // immediately without blocking on remote website login/balance timeouts.
   const [, , pendingDL] = await Promise.all([
     refreshNav(),
     refreshTopbar({ local: true }),
-    api("GET", "/api/deeplink/pending").catch(() => null),
+    isHelpCapture ? Promise.resolve(null) : api("GET", "/api/deeplink/pending").catch(() => null),
   ]);
 
-  scheduleGalleryWarmup();
+  if (!isHelpCapture) scheduleGalleryWarmup();
   const qView = new URLSearchParams(location.search).get("view");
   const rawInitial = (location.hash && location.hash.slice(1)) || qView || "home";
   if (pendingDL?.pending && await applyDeepLinkIntent(pendingDL.pending)) {
@@ -1776,6 +1950,7 @@ async function start() {
     await go(rawInitial);
   }
   window.__handrawBooted = true;
+  if (isHelpCapture) return;
   await takeRemix();
 
   // Reconcile live account & economy in the background without blocking UI interaction.
@@ -1797,5 +1972,24 @@ async function start() {
     });
   }
 }
+
+// Prevent WebView2/Chromium from navigating to a fullscreen file:/// preview
+// if an external file is dropped onto a modal or area without a custom drop handler (#881).
+const hasDraggedFiles = (ev) => {
+  const types = ev?.dataTransfer?.types;
+  if (!types) return false;
+  for (let i = 0; i < types.length; i++) {
+    if (types[i] === "Files") return true;
+  }
+  return false;
+};
+window.addEventListener("dragover", (ev) => {
+  if (!hasDraggedFiles(ev)) return;
+  ev.preventDefault();
+});
+window.addEventListener("drop", (ev) => {
+  if (!hasDraggedFiles(ev)) return;
+  ev.preventDefault();
+});
 
 start();

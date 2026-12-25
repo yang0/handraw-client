@@ -283,6 +283,28 @@ export function evaluateRequestAuth(method, cleanPath, body, opts = {}) {
   if (p === "/api/site/history" || p.startsWith("/api/site/history/")) {
     return { kind: "prompt", featureName: "同步或管理网站生图历史" };
   }
+  if (m === "POST" && p === "/api/viral/cloud/query") {
+    return { kind: "prompt", featureName: "查询云端爆款数据", allowByok: false };
+  }
+  if (m === "POST" && p === "/api/viral/cloud/sync") {
+    return { kind: "prompt", featureName: "云端同步对标账号动态", allowByok: false };
+  }
+  if (m === "POST" && p === "/api/viral/cloud/accounts") {
+    return { kind: "prompt", featureName: "绑定云端对标账号", allowByok: false };
+  }
+  if (m === "POST" && p === "/api/viral/cloud/post-detail" && !b.quoteOnly) {
+    return { kind: "prompt", featureName: "获取云端作品详情", allowByok: false };
+  }
+  if (m === "POST" && p === "/api/viral/cloud/quote" && Boolean(opts?.interactive)) {
+    return { kind: "prompt", featureName: "查询云端爆款报价", allowByok: false };
+  }
+  if (
+    m === "POST" &&
+    (/^\/api\/viral\/[^/]+\/transcript\/extract$/.test(p) || p === "/api/topic-editors/samples/extract-transcript") &&
+    (Boolean(b.forceAsr) || String(b.provider || "").trim().toLowerCase() === "site")
+  ) {
+    return { kind: "prompt", featureName: "云端语音转写提取字幕", allowByok: true };
+  }
 
   // 3. Model-conditional image generation routes
   if (
@@ -304,6 +326,17 @@ export function evaluateRequestAuth(method, cleanPath, body, opts = {}) {
   }
 
   // 4. Model-conditional AI text / vision routes
+  const checkTextAiRoute = (label, scene = "", hasLocalFallback = false) => {
+    const effRef = resolveEffectiveTextRef(b.modelRef || b.textModelRef, scene);
+    if (effRef.startsWith("site:")) {
+      return { kind: "prompt", featureName: label, allowByok: true };
+    }
+    if (!effRef && !hasLocalFallback && !authState.hasTextProviderOrHarness) {
+      return { kind: "prompt", featureName: label, allowByok: true };
+    }
+    return null;
+  };
+
   const aiSceneByPath = {
     "/api/studio/chat-plan": { scene: "studioPlan", label: "AI 画面规划", hasLocalFallback: true },
     "/api/article/plan": { scene: "articlePlan", label: "AI 文章配图规划", hasLocalFallback: true },
@@ -318,16 +351,53 @@ export function evaluateRequestAuth(method, cleanPath, body, opts = {}) {
     "/api/canvas/copy": { scene: "canvas", label: "AI 社媒文案生成", hasLocalFallback: true },
     "/api/canvas/topics/generate": { scene: "canvas", label: "AI 批量选题生成", hasLocalFallback: true },
     "/api/canvas/novel/analyze": { scene: "canvas", label: "AI 小说分镜拆解", hasLocalFallback: false },
+    "/api/canvas/sheet/ai-filenames": { scene: "canvas", label: "AI 智能生成表格文件名", hasLocalFallback: false },
     "/api/host/models/chat": { scene: "", label: "官方智能 AI 服务", hasLocalFallback: false },
+    "/api/topic-editors/auto-bootstrap": { scene: "", label: "AI 一键创建选题主编", hasLocalFallback: false },
+    "/api/writers/ai-bootstrap": { scene: "", label: "AI 一键创建专栏写手", hasLocalFallback: false },
+    "/api/viral/ai-organize": { scene: "", label: "AI 智能整理爆款库", hasLocalFallback: false },
+    "/api/viral/synthesize": { scene: "", label: "AI 爆款综合提炼", hasLocalFallback: false },
+    "/api/viral/translate": { scene: "", label: "AI 翻译爆款内容", hasLocalFallback: false },
+    "/api/viral/radar/accounts/ai-group": { scene: "", label: "AI 智能分组对标账号", hasLocalFallback: false },
+    "/api/remix/plan": { scene: "studioPlan", label: "AI 精确复刻规划", hasLocalFallback: false },
+    "/api/remix/refine": { scene: "studioPlan", label: "AI 微调复刻方案", hasLocalFallback: false },
+    "/api/works/ai-organize/plan": { scene: "", label: "AI 智能整理作品集", hasLocalFallback: false },
+    "/api/agent/run": { scene: "", label: "AI 智能助手对话", hasLocalFallback: false },
   };
   if (m === "POST" && Object.prototype.hasOwnProperty.call(aiSceneByPath, p)) {
     const meta = aiSceneByPath[p];
-    const effRef = resolveEffectiveTextRef(b.modelRef || b.textModelRef, meta.scene);
-    if (effRef.startsWith("site:")) {
-      return { kind: "prompt", featureName: meta.label, allowByok: true };
+    return checkTextAiRoute(meta.label, meta.scene, meta.hasLocalFallback);
+  }
+  if (m === "POST") {
+    if (/^\/api\/topic-editors\/[^/]+\/(?:compile|audition|ai-tune|ai-benchmarks|decide|fix-light)$/.test(p)) {
+      return checkTextAiRoute("AI 选题主编蒸馏与试炼");
     }
-    if (!effRef && !meta.hasLocalFallback && !authState.hasTextProviderOrHarness) {
-      return { kind: "prompt", featureName: meta.label, allowByok: true };
+    if (/^\/api\/topic-editors\/[^/]+\/samples\/ai-recommend$/.test(p)) {
+      return checkTextAiRoute("AI 推荐代表样稿");
+    }
+    if (/^\/api\/topic-editors\/[^/]+\/samples\/batch-import$/.test(p) && !b.skipAi) {
+      return checkTextAiRoute("AI 批量拆解样稿基因");
+    }
+    if (/^\/api\/topic-editors\/[^/]+\/samples$/.test(p) && !b.skipAi) {
+      return checkTextAiRoute("AI 拆解样稿爆款基因");
+    }
+    if (/^\/api\/writers\/[^/]+\/(?:compile|audition|calibrate|ai-benchmarks)$/.test(p)) {
+      return checkTextAiRoute("AI 专栏写手蒸馏与试炼");
+    }
+    if (/^\/api\/writers\/[^/]+\/samples/.test(p) && Boolean(b.autoCompile)) {
+      return checkTextAiRoute("AI 蒸馏专栏写手样稿");
+    }
+    if (/^\/api\/viral\/[^/]+\/analyze$/.test(p)) {
+      return checkTextAiRoute("AI 深度拆解爆款");
+    }
+    if (/^\/api\/viral\/[^/]+\/transcript\/polish$/.test(p)) {
+      return checkTextAiRoute("AI 润色整理口播稿");
+    }
+    if (/^\/api\/asset-kits\/architect(?:\/|$)/.test(p)) {
+      return checkTextAiRoute("AI 资产架构师");
+    }
+    if (/^\/api\/asset-kits\/ai-assist(?:\/|$)/.test(p)) {
+      return checkTextAiRoute("AI 资产设计助手");
     }
   }
 
@@ -769,6 +839,13 @@ export function openAuthPromptModal({
     dlg.addEventListener("cancel", (ev) => {
       ev.preventDefault();
       skipBtn.click();
+    });
+
+    dlg.addEventListener("close", () => {
+      if (!settled && (currentSt?.active || currentSt?.status === "pending")) {
+        api("POST", "/api/account/login/cancel", {}, { skipAuthGate: true }).catch(() => {});
+      }
+      cleanupAndResolve(false);
     });
 
     const visualPane = el("aside", { class: "auth-gate-visual", "aria-hidden": "true" },

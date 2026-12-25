@@ -2216,7 +2216,15 @@ dialog::backdrop {
   z-index: 9999;
   pointer-events: none;
 }
-.toast-region[popover],
+.toast-region[popover] {
+  display: flex;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
+}
 .toast-region[popover]:not(:popover-open) {
   display: flex;
   margin: 0;
@@ -15524,7 +15532,11 @@ dialog.modal.modal-consent {
   box-shadow: var(--shadow);
   overflow: hidden;
 }
-.autoshare-popover:popover-open,
+.autoshare-popover:popover-open {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
 html.no-popover .autoshare-popover.is-popover-open {
   display: flex;
   flex-direction: column;

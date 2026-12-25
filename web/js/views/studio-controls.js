@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, galleryImg, inkFeedback, localImg, packImg, pulseAnchor, showModal, toast } from "../api.js";
+import { api, clear, closeDialogModal, closeModal, el, galleryImg, inkFeedback, localImg, openDialogModal, packImg, pulseAnchor, showModal, toast } from "../api.js";
 import { masonry } from "../masonry.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 
@@ -1007,10 +1007,10 @@ export function openResourceDialog(title, items, selected, onSelect, opts = {}) 
         el("div", { class: "modal-foot" }, ...footer)
       )
     );
-    closeCurrent = () => { if (nested.open) nested.close(""); };
+    closeCurrent = () => closeDialogModal(nested, "");
     nested.addEventListener("close", () => { cleanupGrid(); clearTimeout(searchTimer); nested.remove(); });
     document.body.appendChild(nested);
-    nested.showModal();
+    openDialogModal(nested);
     activeDialog = nested;
   } else {
     activeDialog = showModal(`选择${title}`, body, footer);

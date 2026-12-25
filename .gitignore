@@ -6,9 +6,15 @@ extensions/handraw-clipper/defaults.json
 # Build output
 build/bin/
 dist/
+.tmp/
 *.exe
+*.exe~
 *.dmg
 *.zip
+
+# Python
+__pycache__/
+*.pyc
 
 # Go
 /vendor/

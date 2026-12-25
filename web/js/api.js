@@ -1652,24 +1652,33 @@ export function installDialogLightDismiss() {
   if (typeof HTMLDialogElement !== "undefined" && "closedBy" in HTMLDialogElement.prototype) return;
   const outside = (e, dialog) => {
     const r = dialog.getBoundingClientRect();
+    if (r.width <= 0 && r.height <= 0) return false;
     return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
   };
-  for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
-    let pressedOutside = false;
-    dialog.addEventListener("pointerdown", (e) => { pressedOutside = outside(e, dialog); });
-    dialog.addEventListener("pointerup", (e) => {
-      if (pressedOutside && outside(e, dialog)) closeDialogModal(dialog, "");
-    });
-    // Fallback for <form method="dialog"> submit buttons when HTMLDialogElement is unavailable
-    if (typeof dialog.close !== "function") {
-      dialog.addEventListener("submit", (e) => {
-        if (e.target && e.target.getAttribute("method") === "dialog") {
-          e.preventDefault();
-          closeDialogModal(dialog, "");
-        }
-      });
+  let pressedDialog = null;
+  document.addEventListener("pointerdown", (e) => {
+    const dialog = e.target instanceof Element ? e.target.closest('dialog[closedby="any"]') : null;
+    pressedDialog = (dialog && e.target === dialog && outside(e, dialog)) ? dialog : null;
+  });
+  document.addEventListener("pointerup", (e) => {
+    const dialog = pressedDialog;
+    pressedDialog = null;
+    if (!dialog || !dialog.isConnected) return;
+    if (!(dialog.open || dialog.hasAttribute("open"))) return;
+    if (e.target === dialog && outside(e, dialog)) {
+      closeDialogModal(dialog, "");
     }
-  }
+  });
+  // Delegated fallback for <form method="dialog"> submit buttons when HTMLDialogElement is unavailable
+  document.addEventListener("submit", (e) => {
+    const form = e.target;
+    if (!(form instanceof HTMLFormElement) || form.getAttribute("method") !== "dialog") return;
+    const dialog = form.closest("dialog");
+    if (dialog && typeof dialog.close !== "function") {
+      e.preventDefault();
+      closeDialogModal(dialog, "");
+    }
+  });
 }
 
 export function showModal(title, bodyNode, footerNodes = [], opts = {}) {

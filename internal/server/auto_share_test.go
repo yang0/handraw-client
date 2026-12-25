@@ -119,6 +119,12 @@ func TestAutoShareQueueLifecycleHistoryScanAndGuardrails(t *testing.T) {
 				"id":  "INSP-AUTO-1",
 				"url": "/inspirations/INSP-AUTO-1",
 			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/me/resources/cover":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":       true,
+				"uid":      "cov-auto-1",
+				"imageUrl": "/api/library/assets/cov-auto-1/image",
+			})
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/me/resources/"):
 			id := strings.TrimPrefix(r.URL.Path, "/api/v1/me/resources/")
 			_ = json.NewEncoder(w).Encode(map[string]any{

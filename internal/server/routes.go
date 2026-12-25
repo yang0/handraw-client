@@ -123,6 +123,7 @@ func (s *Server) routes() {
 
 	// Writer Distiller personas & style SKILL.md workbench (#879)
 	m.HandleFunc("GET /api/writers", s.h(s.writersList))
+	m.HandleFunc("POST /api/writers/ai-bootstrap", s.h(s.writersAIBootstrap))
 	m.HandleFunc("POST /api/writers", s.h(s.writersCreate))
 	m.HandleFunc("GET /api/writers/{id}", s.h(s.writersGet))
 	m.HandleFunc("PATCH /api/writers/{id}", s.h(s.writersPatch))
@@ -133,6 +134,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/writers/{id}/rollback", s.h(s.writersRollback))
 	m.HandleFunc("POST /api/writers/{id}/audition", s.h(s.writersAudition))
 	m.HandleFunc("POST /api/writers/{id}/calibrate", s.h(s.writersCalibrate))
+	m.HandleFunc("POST /api/writers/{id}/ai-benchmarks", s.h(s.writersAIBenchmarks))
 
 	// chat + skills (#58, #60, #69)
 	m.HandleFunc("GET /api/skills", s.h(s.skillList))
@@ -529,6 +531,7 @@ func (s *Server) routes() {
 	// Topic Editor: personal viral skill distillation, toxic-editor decision cards & cover PK (#822, #861)
 	m.HandleFunc("GET /api/topic-editors", s.h(s.topicEditorsList))
 	m.HandleFunc("GET /api/topic-editors/local-pool", s.h(s.topicEditorLocalPool))
+	m.HandleFunc("POST /api/topic-editors/samples/extract-transcript", s.h(s.topicEditorSampleExtractTranscript))
 	m.HandleFunc("POST /api/topic-editors/auto-bootstrap", s.h(s.topicEditorAutoBootstrap))
 	m.HandleFunc("POST /api/topic-editors", s.h(s.topicEditorsCreate))
 	m.HandleFunc("GET /api/topic-editors/{id}", s.h(s.topicEditorsGet))
@@ -543,6 +546,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/topic-editors/{id}/compile", s.h(s.topicEditorCompile))
 	m.HandleFunc("POST /api/topic-editors/{id}/ai-tune", s.h(s.topicEditorAITune))
 	m.HandleFunc("POST /api/topic-editors/{id}/rollback", s.h(s.topicEditorRollback))
+	m.HandleFunc("POST /api/topic-editors/{id}/audition", s.h(s.topicEditorAudition))
+	m.HandleFunc("POST /api/topic-editors/{id}/ai-benchmarks", s.h(s.topicEditorAIBenchmarks))
 	m.HandleFunc("POST /api/topic-editors/{id}/decide", s.h(s.topicEditorDecide))
 	m.HandleFunc("POST /api/topic-editors/{id}/fix-light", s.h(s.topicEditorFixLight))
 	m.HandleFunc("POST /api/topic-editors/{id}/feedback", s.h(s.topicEditorFeedback))

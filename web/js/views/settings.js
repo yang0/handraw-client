@@ -1208,8 +1208,8 @@ export async function renderSettings(root, ctx, params = {}) {
 
   // 3. Preferences & Storage
   const themeSel = el("select", { id: "pref-theme", name: "theme", class: "select select-sm" },
-    el("option", { value: "light", selected: settings.theme === "light" }, "暖纸浅色"),
-    el("option", { value: "dark", selected: settings.theme === "dark" }, "夜墨深色"),
+    el("option", { value: "light", selected: settings.theme === "light" }, "浅色模式"),
+    el("option", { value: "dark", selected: settings.theme === "dark" }, "深色模式"),
     el("option", { value: "system", selected: settings.theme === "system" }, "跟随系统")
   );
   themeSel.addEventListener("change", async () => {
@@ -1618,7 +1618,7 @@ export async function renderSettings(root, ctx, params = {}) {
       el("div", { class: "settings-row" },
         el("div", { class: "settings-row-meta" },
           el("label", { for: "pref-theme", class: "settings-row-label" }, "界面外观主题"),
-          el("span", { class: "muted" }, "暖纸浅色、夜墨深色或跟随系统切换")
+          el("span", { class: "muted" }, "浅色、深色或跟随系统自动切换")
         ),
         themeSel
       ),
