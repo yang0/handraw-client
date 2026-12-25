@@ -622,63 +622,85 @@ export async function renderHome(container, ctx) {
     host: root,
   });
 
-  mountWindvane(root, settRes.settings?.siteBase);
-
   // Recent works (only completed works with real images, #80)
   const recentWorks = (worksRes.items || []).filter((run) => (run.images || []).some((i) => i.status === "done" && i.path));
 
-  // Interactive 3-step activation guide for first-time / zero-work creators (#376)
+  // Interactive 3-step activation guide for first-time / zero-work creators (#376, #949).
+  // Placed ABOVE 每日风向标 so new desktop users immediately see the visual creation CTA,
+  // with Step 1 pre-locking a proven top free style (FE-061) in create view for 1-click generation.
   if (!settRes.settings?.onboarded && recentWorks.length === 0) {
     const signedIn = isLoggedIn();
     const guide = el("section", { class: "card home-onboard-card" },
       el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
         el("strong", null, "✨ 30 秒出第一张手绘图：先看到，再花钱"),
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          onClick: async () => {
-            await api("PATCH", "/api/settings", { onboarded: true }, { skipAuthGate: true }).catch(() => {});
-            guide.remove();
-          },
-        }, "收起引导")
+        el("div", { class: "row", style: { gap: "6px" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => ctx.go("atlas"),
+          }, "逛风格画廊"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: async () => {
+              await api("PATCH", "/api/settings", { onboarded: true }, { skipAuthGate: true }).catch(() => {});
+              guide.remove();
+            },
+          }, "收起引导")
+        )
       ),
       el("div", { class: "home-onboard-steps" },
         el("button", {
           type: "button",
-          class: "home-onboard-step",
-          onClick: () => ctx.go("atlas"),
+          class: "home-onboard-step is-highlight",
+          onClick: () => ctx.go("create", {
+            style: "FE-061",
+            ratio: "3:4",
+            directPrompt: false,
+            theme: "周末午后晒太阳发呆的橘猫与热茶，留白松弛有生活感",
+          }),
         },
           el("span", { class: "home-onboard-num" }, "1"),
           el("div", { class: "col", style: { gap: "1px", textAlign: "left" } },
-            el("strong", null, "挑一个手绘画风"),
-            el("span", { class: "muted" }, "370+ 官方画风本地秒翻，先看示例再选")
+            el("strong", null, "一键试画热门免费画风 · FE-061 →"),
+            el("span", { class: "muted" }, "已锁定「当代人文水墨漫画」与示例主题，进工作台点生成即出图")
           )
         ),
         el("button", {
           type: "button",
           class: "home-onboard-step",
-          onClick: () => ctx.go("create", { ratio: "3:4", theme: "新手在家做手冲咖啡不翻车的黄金参数与避坑指南" }),
+          onClick: () => ctx.go("create", {
+            style: "FB-008",
+            ratio: "3:4",
+            directPrompt: false,
+            theme: "新手在家做手冲咖啡不翻车的黄金参数与避坑指南",
+          }),
         },
           el("span", { class: "home-onboard-num" }, "2"),
           el("div", { class: "col", style: { gap: "1px", textAlign: "left" } },
-            el("strong", null, "打开生图工作台试填主题"),
-            el("span", { class: "muted" }, "支持单图或一次规划小红书多张卡片")
+            el("strong", null, "小红书图文卡片 · FB-008 淡彩绘本"),
+            el("span", { class: "muted" }, "锁定古典钢笔淡彩画风，支持单图或一次规划多张卡片")
           )
         ),
         el("button", {
           type: "button",
-          class: "home-onboard-step is-highlight",
+          class: "home-onboard-step",
           onClick: async () => {
             if (!isLoggedIn()) {
               const ok = await openAuthPromptModal({ mode: "welcome", allowByok: true });
               if (!ok) return;
             }
-            ctx.go("create", { ratio: "2.35:1", theme: "深夜亮着暖灯的街角独立书店，橘猫趴在木质窗台打盹，公众号横版手绘封面" });
+            ctx.go("create", {
+              style: "FE-061",
+              ratio: "2.35:1",
+              directPrompt: false,
+              theme: "深夜亮着暖灯的街角独立书店，橘猫趴在木质窗台打盹，公众号横版手绘封面",
+            });
           },
         },
           el("span", { class: "home-onboard-num" }, "3"),
           el("div", { class: "col", style: { gap: "1px", textAlign: "left" } },
-            el("strong", null, signedIn ? "用免费额度生成首图 →" : "免费注册/登录领额度出图 →"),
+            el("strong", null, signedIn ? "用免费额度生成公众号封面 →" : "免费注册/登录领额度出图 →"),
             el("span", { class: "muted" }, "成品默认保存在本机电脑，主动发布才公开")
           )
         )
@@ -686,6 +708,8 @@ export async function renderHome(container, ctx) {
     );
     root.appendChild(guide);
   }
+
+  mountWindvane(root, settRes.settings?.siteBase);
   const secRecent = el("section", { style: { marginBottom: "22px" } },
     el("div", { class: "page-head" },
       el("h2", { style: { margin: 0, fontSize: "16px" } }, "最近创作"),

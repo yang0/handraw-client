@@ -90,6 +90,96 @@ function writeCoverAnchorPref(enabled) {
   } catch {}
 }
 
+const REMIX_REF_MODES = [
+  {
+    id: "pixel_lock",
+    label: "🎯 原样精仿",
+    hint: "生图时直传对应原图做 1:1 视觉锁定，高度还原构图、画幅、人物与色彩细节",
+    tooltip: "直传对应原图做 1:1 像素级视觉基准，锁定构图、比例、人物、色彩与笔触细节",
+    feedback: "已切换至原样精仿 · 每页直传原图 1:1 锁定",
+  },
+  {
+    id: "style_ref",
+    label: "🎨 借风参考",
+    hint: "生图时附带原图作画风与角色视觉参考，按当前分镜自由构图重绘",
+    tooltip: "携带原图作为画风、笔触、配色与角色外观参考，不锁死原构图，按本页描述重绘",
+    feedback: "已切换至借风参考 · 生图将附带原图作画风与角色参考",
+  },
+  {
+    id: "text_only",
+    label: "✨ 纯文字",
+    hint: "生图时不附带原图，仅按确认的文字分镜与视觉设定全新重绘",
+    tooltip: "不传递任何原图给生图模型，仅按文字方案与视觉设定重新绘制",
+    feedback: "已切换至纯文字重绘 · 仅按文字方案出图",
+  },
+];
+
+function normalizeRemixRefMode(rawRefMode, fidelityMode, exactFallback = false) {
+  const rm = String(rawRefMode || "").trim();
+  if (rm === "pixel_lock" || rm === "style_ref" || rm === "text_only") return rm;
+  const fm = String(fidelityMode || "").trim();
+  if (fm === "exact") return "pixel_lock";
+  if (fm === "style_ref") return "style_ref";
+  if (fm === "inspire") return "text_only";
+  return exactFallback ? "pixel_lock" : "text_only";
+}
+
+function remixRefModeToFidelity(refMode) {
+  if (refMode === "pixel_lock") return "exact";
+  if (refMode === "style_ref") return "style_ref";
+  return "inspire";
+}
+
+function dedupeImagePaths(list) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(list) ? list : []) {
+    const p = String(raw || "").trim();
+    if (!p) continue;
+    const key = p.replace(/\\/g, "/").toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(p);
+  }
+  return out;
+}
+
+function collectTurnSourceImages(turn) {
+  if (!turn) return [];
+  const pool = [];
+  if (Array.isArray(turn.sourceImages)) pool.push(...turn.sourceImages);
+  for (const it of turn.items || []) {
+    if (Array.isArray(it?.sourceImages)) pool.push(...it.sourceImages);
+    if (it?.sourceImage) pool.push(it.sourceImage);
+  }
+  return dedupeImagePaths(pool);
+}
+
+function getItemSourceImages(turn, item) {
+  const own = dedupeImagePaths([
+    ...(Array.isArray(item?.sourceImages) ? item.sourceImages : []),
+    item?.sourceImage || "",
+  ]);
+  if (own.length) return own;
+  return dedupeImagePaths(turn?.sourceImages || []);
+}
+
+function getTurnRemixRefMode(turn) {
+  if (!turn?.privateRemix) return "text_only";
+  if (!collectTurnSourceImages(turn).length) return "text_only";
+  return normalizeRemixRefMode(turn.remixRefMode, turn.fidelityMode, Boolean(turn.exactRemix));
+}
+
+function resolvePageRemixRefMode(turn, item) {
+  if (!turn?.privateRemix) return "text_only";
+  const itemSources = getItemSourceImages(turn, item);
+  if (!itemSources.length) return "text_only";
+  if (item?.refMode) {
+    return normalizeRemixRefMode(item.refMode, turn.fidelityMode, Boolean(turn.exactRemix));
+  }
+  return getTurnRemixRefMode(turn);
+}
+
 const SLIDE_ROLE_ORDER = ["cover", "body", "summary"];
 const SLIDE_ROLE_LABELS = {
   cover: "封面",
@@ -629,21 +719,80 @@ export async function renderCreate(root, ctx, params = {}) {
     }
     if (params.preparedRemix) {
       const plan = params.preparedRemix;
-      const items = plan.pages.map((page,i)=>({
-        id:uid("it"), index:i+1, role:normalizeSlideRole("",i,plan.pages.length),
-        title:page.title || "第 "+(i+1)+" 张", subject:page.subject, displayCopy:page.copy || "",
-        characterGuide:page.characterGuide ? "本页固定出镜角色，保持身份、五官、发型、服装及配色不变，不互换特征。"+page.characterGuide : "",
-        layout:"",ratio:"3:4",status:"idle",runId:"",imageId:"",path:"",thumb:""
-      }));
-      const turn = {id:uid("turn"),privateRemix:true,visualGuide:"全局视觉风格："+plan.style,
-        savedStyle:plan.savedStyle && plan.savedStyle.docId ? { ...plan.savedStyle, coverReplaced: false } : null,
-        userMessage:plan.title,reply:"已载入确认的图文方案",source:"remix",kind:items.length>1?"multi":"single",
-        runIds:[],items,common:{},xhsCopy:{titles:[plan.title],activeTitle:plan.title,content:plan.content,tags:plan.tags}};
-      state.turns=[...state.turns,turn];
-      Object.assign(state,{activeTurnIndex:state.turns.length-1,selectedItemIndex:0,mode:"graphic-text",
-        directPrompt:false,xhsSuite:items.length>1,xhsPageCount:items.length,viewMode:items.length>1?"grid":"focused",
-        composerMode:"image",draftInput:"",refs:[],refMeta:[],galleryRefs:[],ratio:"3:4",style:"",style2:"",
-        layout:"",tone:"",color:"",redraw:false,groupId:"",parentId:"",forkOf:"",recipeId:""});
+      const planSourceImages = dedupeImagePaths(plan.sourceImages || []);
+      const rawFidelity = String(plan.fidelityMode || "").trim() || (plan.exact ? "exact" : "inspire");
+      const initialRefMode = normalizeRemixRefMode(plan.refMode, rawFidelity, Boolean(plan.exact));
+      const rawPages = Array.isArray(plan.pages) ? plan.pages : [];
+      const items = rawPages.map((page, i) => {
+        const pageRatio = page.ratio || "3:4";
+        const ownSources = dedupeImagePaths([
+          ...(Array.isArray(page.sourceImages) ? page.sourceImages : []),
+          page.sourceImage || "",
+        ]);
+        const boundSources = ownSources.length ? ownSources : [...planSourceImages];
+        const primarySource = String(page.sourceImage || boundSources[0] || "").trim();
+        const pageRefMode = boundSources.length
+          ? normalizeRemixRefMode(page.refMode || initialRefMode, rawFidelity, initialRefMode === "pixel_lock")
+          : "text_only";
+        return {
+          id: uid("it"), index: i + 1, role: normalizeSlideRole("", i, rawPages.length),
+          title: page.title || "第 " + (i + 1) + " 张", subject: page.subject, displayCopy: page.copy || "",
+          sourceImage: primarySource, sourceImages: boundSources,
+          sourceImageIndices: Array.isArray(page.sourceImageIndices) ? [...page.sourceImageIndices] : [],
+          refMode: pageRefMode, sourceRatio: page.ratio || "",
+          characterGuide: page.characterGuide ? "本页固定出镜角色，保持身份、五官、发型、服装及配色不变，不互换特征。" + page.characterGuide : "",
+          layout: "", ratio: pageRatio, ratioLocked: Boolean(page.ratio), status: "idle", runId: "", imageId: "", path: "", thumb: ""
+        };
+      });
+      const allSourceImages = dedupeImagePaths([
+        ...planSourceImages,
+        ...items.flatMap((it) => it.sourceImages || []),
+      ]);
+      const turnRefMode = allSourceImages.length ? initialRefMode : "text_only";
+      const isExact = turnRefMode === "pixel_lock";
+      const savedStyleObj = plan.savedStyle && (plan.savedStyle.docId || plan.savedStyle.number)
+        ? { ...plan.savedStyle, coverReplaced: false }
+        : null;
+      const savedStyleNum = String(savedStyleObj?.number || "").trim();
+      if (savedStyleNum && !styles.some((s) => resourceId(s) === savedStyleNum)) {
+        styles.unshift({
+          number: savedStyleNum,
+          name: savedStyleObj.name || plan.styleName || "灵感复刻画风",
+          source: "mine",
+          traits: savedStyleObj.traits || plan.style || "",
+        });
+      }
+      const leadRatio = items[0]?.ratio || "3:4";
+      const hasCopyText = plan.hasCopy !== undefined ? Boolean(plan.hasCopy) : Boolean(plan.title || plan.content);
+      const copyTitle = plan.title || "灵感复刻";
+      const replyText = turnRefMode === "pixel_lock"
+        ? "已载入原样精仿方案（每页已绑定原图做 1:1 视觉基准）"
+        : (turnRefMode === "style_ref"
+            ? "已载入借风参考方案（生图将附带原图作画风与角色参考）"
+            : "已载入确认的图文方案");
+      const turn = {
+        id: uid("turn"), privateRemix: true,
+        fidelityMode: remixRefModeToFidelity(turnRefMode),
+        remixRefMode: turnRefMode,
+        exactRemix: isExact,
+        sourceImages: allSourceImages,
+        styleName: String(plan.styleName || "").trim(),
+        observations: Array.isArray(plan.observations) ? plan.observations : [],
+        visionMeta: plan.visionMeta || null,
+        visualGuide: plan.style ? "全局视觉风格：" + plan.style : "",
+        savedStyle: savedStyleObj,
+        userMessage: copyTitle, reply: replyText, source: "remix", kind: items.length > 1 ? "multi" : "single",
+        runIds: [], items, common: {},
+        xhsCopy: hasCopyText ? { titles: [copyTitle], activeTitle: copyTitle, content: plan.content || "", tags: plan.tags || [] } : null
+      };
+      state.turns = [...state.turns, turn];
+      Object.assign(state, {
+        activeTurnIndex: state.turns.length - 1, selectedItemIndex: 0, mode: "graphic-text",
+        directPrompt: false, xhsSuite: items.length > 1, xhsPageCount: items.length, viewMode: items.length > 1 ? "grid" : "focused",
+        composerMode: "image", draftInput: "", refs: [], refMeta: [], galleryRefs: [], ratio: leadRatio,
+        style: savedStyleNum, style2: "", fusion: false,
+        layout: "", tone: "", color: "", redraw: false, groupId: "", parentId: "", forkOf: "", recipeId: ""
+      });
       session.persist();
     }
     if (params.preparedTopic) {
@@ -1189,6 +1338,7 @@ export async function renderCreate(root, ctx, params = {}) {
       if (!currentTurn()) {
         renderOutput();
       } else {
+        if (currentTurn()?.privateRemix) syncRemix();
         renderPlanStrip();
         renderGridView();
         renderStage(true);
@@ -1286,10 +1436,14 @@ export async function renderCreate(root, ctx, params = {}) {
     refsStrip.classList.toggle("hidden", localRefs.length === 0 && gRefs.length === 0);
     gRefs.forEach((gr, idx) => {
       const label = `${gr.galleryName || gr.kind} · ${gr.name || gr.id}`;
+      const grSrc = gr.imageUrl ? galleryImg(gr.imageUrl) : "";
+      const grImg = grSrc
+        ? (grSrc.startsWith("/files/local")
+            ? bindLocalImgFallback(el("img", { src: grSrc, alt: label }), { compact: true })
+            : el("img", { src: grSrc, alt: label }))
+        : el("span", { class: "badge badge-accent", style: { padding: "6px 8px", display: "inline-flex", alignItems: "center" } }, label);
       refsStrip.appendChild(el("div", { class: "make-image-ref-thumb", title: label },
-        gr.imageUrl
-          ? el("img", { src: galleryImg(gr.imageUrl), alt: label })
-          : el("span", { class: "badge badge-accent", style: { padding: "6px 8px", display: "inline-flex", alignItems: "center" } }, label),
+        grImg,
         el("button", {
           type: "button",
           "aria-label": `移除画廊参考 ${label}`,
@@ -1660,26 +1814,160 @@ export async function renderCreate(root, ctx, params = {}) {
     getKind: () => (state.directPrompt ? "inspiration" : "work"),
   });
 
-  const remixBar = el("div", { class: "row", style: { flexWrap: "wrap", gap: "8px", fontSize: "12px" } });
+  const remixBar = el("div", { class: "row sc-remix-bar-wrap", style: { flexWrap: "wrap", gap: "8px", fontSize: "12px", alignItems: "center" } });
   let pendingLink = "";
+  function setTurnRemixRefMode(turn, nextMode) {
+    if (!turn?.privateRemix) return;
+    const resolvedMode = normalizeRemixRefMode(nextMode, "", false);
+    const allSources = collectTurnSourceImages(turn);
+    if (resolvedMode !== "text_only" && !allSources.length) {
+      toast("当前复刻方案未绑定本地原图，请返回复刻准备页选择参考图");
+      return;
+    }
+    const curMode = getTurnRemixRefMode(turn);
+    const itemsUniform = (turn.items || []).every((it) => resolvePageRemixRefMode(turn, it) === resolvedMode);
+    if (curMode === resolvedMode && itemsUniform) return;
+
+    turn.remixRefMode = resolvedMode;
+    turn.exactRemix = resolvedMode === "pixel_lock";
+    turn.fidelityMode = remixRefModeToFidelity(resolvedMode);
+    (turn.items || []).forEach((it) => {
+      it.refMode = resolvedMode;
+      if (resolvedMode === "pixel_lock" && it.sourceRatio) {
+        it.ratio = it.sourceRatio;
+        it.ratioLocked = true;
+      }
+    });
+    if (resolvedMode === "pixel_lock") {
+      const activeIt = currentItem();
+      if (activeIt?.ratio) state.ratio = activeIt.ratio;
+    }
+    syncLeftControls();
+    syncRemix();
+    renderPlanStrip();
+    controls?.sync?.();
+    controls?.syncActiveParamsBar?.();
+    session.persist();
+    const meta = REMIX_REF_MODES.find((m) => m.id === resolvedMode) || REMIX_REF_MODES[2];
+    pulseAnchor(null, resolvedMode === "text_only" ? "muted" : "seal");
+    inkFeedback(meta.feedback, {
+      tone: resolvedMode === "text_only" ? "ink" : "seal",
+    });
+  }
+  function openTurnSourcePreview(turn, focusPath = "") {
+    const allSources = collectTurnSourceImages(turn);
+    if (!allSources.length) return;
+    const norm = (p) => String(p || "").trim().replace(/\\/g, "/").toLowerCase();
+    const srcEntries = allSources.map((srcPath, idx) => {
+      const matchedPage = (turn?.items || []).find((it) => norm(it.sourceImage) === norm(srcPath));
+      const title = matchedPage && (turn?.items || []).length > 1
+        ? `原图 ${idx + 1} · ${matchedPage.title || `第 ${idx + 1} 页`}`
+        : `原图 ${idx + 1}`;
+      return { path: srcPath, thumb: srcPath, title };
+    });
+    const preferred = focusPath || currentItem()?.sourceImage || getItemSourceImages(turn, currentItem())[0] || "";
+    const hitIdx = preferred ? Math.max(0, srcEntries.findIndex((e) => norm(e.path) === norm(preferred))) : 0;
+    openMediaLightbox({ items: srcEntries, index: hitIdx, title: "灵感复刻 · 原图对照" });
+  }
   function syncRemix() {
     clear(remixBar);
-    const prepared = currentTurn()?.privateRemix;
-    addRefBtn.disabled = Boolean(prepared);
-    addRefBtn.title = prepared ? "复刻仅使用文字方案，请在准备页选择原图" : "添加参考图";
-    autoSharePill.el.classList.toggle("hidden", Boolean(prepared));
+    const turn = currentTurn();
+    const prepared = Boolean(turn?.privateRemix);
+    const allSources = prepared ? collectTurnSourceImages(turn) : [];
+    const hasSourceImages = Boolean(prepared && allSources.length > 0);
+    const refMode = hasSourceImages ? getTurnRemixRefMode(turn) : "text_only";
+    const modeMeta = REMIX_REF_MODES.find((m) => m.id === refMode) || REMIX_REF_MODES[2];
+    addRefBtn.disabled = prepared;
+    addRefBtn.title = prepared
+      ? (refMode === "pixel_lock"
+          ? "原样精仿已自动为每页锁定对应原图"
+          : (refMode === "style_ref"
+              ? "借风参考已自动挂载原图作为画风与角色参考"
+              : "纯文字重绘不附带原图，可在上方切换「借风参考」或「原样精仿」"))
+      : "添加参考图";
+    autoSharePill.el.classList.toggle("hidden", prepared);
     remixBar.style.display = pendingLink || prepared || state.refs.length ? "flex" : "none";
     if (pendingLink) {
       remixBar.append(el("span", null, "打开笔记后，点击页面上的「灵感复刻」"),
-        el("button", { type:"button", class:"btn btn-accent-soft", onClick:()=>openURL(pendingLink) }, "打开小红书 ↗"),
-        el("button", { type:"button", class:"btn", onClick:()=>{ pendingLink=""; syncRemix(); } }, "取消"));
+        el("button", { type: "button", class: "btn btn-accent-soft", onClick: () => openURL(pendingLink) }, "打开小红书 ↗"),
+        el("button", { type: "button", class: "btn", onClick: () => { pendingLink = ""; syncRemix(); } }, "取消"));
     } else if (prepared) {
-      remixBar.append(el("span",{class:"muted"},"灵感复刻 · 按已确认的文字方案出图，不附带图片"),
-        el("button",{type:"button",class:"btn",onClick:()=>ctx.go("remix")},"返回复刻准备页"));
+      const activeSources = hasSourceImages ? getItemSourceImages(turn, currentItem()) : [];
+      const previewSources = activeSources.length ? activeSources : allSources;
+      const modeSwitcher = hasSourceImages
+        ? el("div", { class: "sc-remix-mode-group", role: "radiogroup", "aria-label": "复刻参考模式" },
+            ...REMIX_REF_MODES.map((m) => {
+              const active = m.id === refMode;
+              return el("button", {
+                type: "button",
+                role: "radio",
+                class: "sc-remix-mode-btn" + (active ? ` is-active is-${m.id}` : ""),
+                "aria-checked": String(active),
+                "data-remix-ref-mode": m.id,
+                title: m.tooltip,
+                onClick: () => setTurnRemixRefMode(turn, m.id),
+              }, m.label);
+            })
+          )
+        : el("span", { class: "sc-remix-static-tag" }, "✨ 灵感复刻 · 纯文字重绘");
+
+      const topRow = el("div", { class: "sc-remix-banner-top" },
+        modeSwitcher,
+        el("div", { class: "sc-remix-banner-actions" },
+          hasSourceImages
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: "放大查看原图以便对比复刻一致性",
+                onClick: () => openTurnSourcePreview(turn),
+              }, `🖼 原图对照${allSources.length > 1 ? ` (${allSources.length})` : ""}`)
+            : null,
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("remix") }, "返回复刻准备页")
+        )
+      );
+
+      const thumbsRow = hasSourceImages
+        ? el("div", { class: "sc-remix-thumbs" + (refMode === "text_only" ? " is-muted" : "") },
+            ...previewSources.slice(0, 6).map((srcPath, idx) => {
+              const thumbImg = bindLocalImgFallback(
+                el("img", { src: localImg(srcPath), alt: `原图 ${idx + 1}`, class: "sc-remix-thumb-img" }),
+                { compact: true }
+              );
+              return el("button", {
+                type: "button",
+                class: "sc-remix-thumb-chip",
+                title: refMode === "text_only"
+                  ? `原图 ${idx + 1}（纯文字模式下暂不发送给生图模型，点击预览）`
+                  : `原图 ${idx + 1}（当前将作为${refMode === "pixel_lock" ? "1:1 精仿基准" : "画风与角色参考"}发送，点击预览）`,
+                onClick: () => openTurnSourcePreview(turn, srcPath),
+              }, thumbImg, el("span", null, `原图 ${idx + 1}`));
+            }),
+            turn.savedStyle?.number && state.style === turn.savedStyle.number
+              ? el("span", {
+                  class: "sc-remix-style-chip",
+                  title: `已自动绑定自建画风 ${turn.savedStyle.number}`,
+                }, `🎨 ${turn.savedStyle.name || turn.savedStyle.number}`)
+              : null
+          )
+        : (turn.savedStyle?.number && state.style === turn.savedStyle.number
+            ? el("div", { class: "sc-remix-thumbs" },
+                el("span", {
+                  class: "sc-remix-style-chip",
+                  title: `已自动绑定自建画风 ${turn.savedStyle.number}`,
+                }, `🎨 ${turn.savedStyle.name || turn.savedStyle.number}`)
+              )
+            : null);
+
+      const subRow = el("div", { class: "sc-remix-banner-sub" },
+        el("span", { class: "sc-remix-hint" }, modeMeta.hint),
+        thumbsRow
+      );
+
+      remixBar.append(el("div", { class: `sc-remix-banner is-mode-${refMode}` }, topRow, subRow));
     } else if (state.refs.length) {
-      remixBar.append(el("button",{type:"button",class:"btn",onClick:()=>{
-        ctx.go("remix",{note:{refs:[...state.refs],text:state.draftInput||""}});
-      }},"以图复刻"));
+      remixBar.append(el("button", { type: "button", class: "btn", onClick: () => {
+        ctx.go("remix", { note: { refs: [...state.refs], text: state.draftInput || "" } });
+      } }, "以图复刻"));
     }
   }
   subjectInput.addEventListener("paste", e=>{
@@ -1930,7 +2218,14 @@ export async function renderCreate(root, ctx, params = {}) {
     autoSharePill.refresh();
     headerRecipeGroup.classList.toggle("hidden", isDirect);
     rollDiceBtn.classList.toggle("hidden", isDirect);
-    headerSubtitle.textContent = currentTurn()?.privateRemix ? "已载入灵感复刻方案 · 原图仅用于分析，出图使用逐页描述与统一视觉设定" : isDirect
+    headerSubtitle.textContent = currentTurn()?.privateRemix
+      ? (() => {
+          const rm = getTurnRemixRefMode(currentTurn());
+          if (rm === "pixel_lock") return "🎯 原样精仿 · 每页直传对应原图作为 1:1 像素级视觉基准并锁定原图画幅，极高还原构图、色彩与细节";
+          if (rm === "style_ref") return "🎨 借风参考 · 已挂载原图作为画风与角色视觉参考，按分镜文字描述自由构图重绘";
+          return "✨ 灵感复刻 · 当前仅按确认的文字方案与视觉设定出图（可随时在下方切换「借风参考」或「原样精仿」）";
+        })()
+      : isDirect
       ? "提示词直出模式：跳过手绘 Skill，将你的完整提示词原样发给生图模型"
       : (isXhs
           ? "小红书成套图文工作台：一句话拆解分页大纲 → 首图成片视觉锚定出图 → 一键配齐文案直发"
@@ -2137,6 +2432,24 @@ export async function renderCreate(root, ctx, params = {}) {
         el("span", { class: "sc-batch-pill-dot", "aria-hidden": "true" }),
         anchorOn ? "首图锚定 · 开" : "首图锚定 · 关"
       ));
+    } else if (turn.privateRemix && collectTurnSourceImages(turn).length > 0) {
+      const activeRefMode = getTurnRemixRefMode(turn);
+      leftGroup.appendChild(el("div", {
+        class: "sc-batch-remix-seg",
+        role: "radiogroup",
+        "aria-label": "复刻参考模式",
+      }, ...REMIX_REF_MODES.map((m) => {
+        const active = m.id === activeRefMode;
+        return el("button", {
+          type: "button",
+          role: "radio",
+          class: "sc-batch-remix-btn" + (active ? ` is-active is-${m.id}` : ""),
+          "aria-checked": String(active),
+          "data-remix-ref-mode": m.id,
+          title: m.tooltip,
+          onClick: () => setTurnRemixRefMode(turn, m.id),
+        }, m.label);
+      })));
     }
 
     if (doneItems.length >= 2) {
@@ -2313,8 +2626,11 @@ export async function renderCreate(root, ctx, params = {}) {
     const recStyleBadge = (() => {
       if (!styleLabel || state.style) return null;
       const fullLabel = styleLabel + (effStyle2 ? ` + ${effStyle2}` : "");
-      const thumbNode = styleObj?.image
-        ? el("img", { src: packImg(styleObj.image, 120), alt: "", class: "sc-plan-style-thumb" })
+      const styleThumbSrc = styleObj?.image ? packImg(styleObj.image, 120) : "";
+      const thumbNode = styleThumbSrc
+        ? (styleThumbSrc.startsWith("/files/local")
+            ? bindLocalImgFallback(el("img", { src: styleThumbSrc, alt: "", class: "sc-plan-style-thumb" }), { compact: true })
+            : el("img", { src: styleThumbSrc, alt: "", class: "sc-plan-style-thumb" }))
         : null;
       return el("button", {
         type: "button",
@@ -4706,17 +5022,104 @@ export async function renderCreate(root, ctx, params = {}) {
       id: g.id,
       ...(g.variant ? { variant: g.variant } : {}),
     }));
+    const buildRemixItemRefs = (it, slideIdx) => {
+      if (!turn.privateRemix) return { pageRefMode: "text_only", refPaths: [], refSpecs: [] };
+      const pageRefMode = resolvePageRemixRefMode(turn, it);
+      const itemSources = getItemSourceImages(turn, it);
+      if (pageRefMode === "text_only" || !itemSources.length) {
+        return { pageRefMode: "text_only", refPaths: [], refSpecs: [] };
+      }
+      if (pageRefMode === "pixel_lock") {
+        const primary = String(it.sourceImage || itemSources[0] || "").trim();
+        const refPaths = primary ? [primary] : [];
+        const refSpecs = refPaths.map((p) => ({
+          path: p,
+          localPath: p,
+          source: "exact_remix",
+          role: "精确复刻原图",
+          label: `原图 ${slideIdx + 1}`,
+        }));
+        return { pageRefMode: "pixel_lock", refPaths, refSpecs };
+      }
+      const refPaths = itemSources.slice(0, 6);
+      const refSpecs = refPaths.map((p, idx) => ({
+        path: p,
+        localPath: p,
+        source: "style_ref_remix",
+        role: "借风复刻参考图",
+        label: refPaths.length > 1 ? `参考原图 ${idx + 1}` : "参考原图",
+      }));
+      return { pageRefMode: "style_ref", refPaths, refSpecs };
+    };
+    const targetRemixStates = turn.privateRemix
+      ? targetItems.map((it) => buildRemixItemRefs(it, Math.max(0, allTurnItems.indexOf(it))))
+      : [];
+    const hasAnyExactSrc = targetRemixStates.some((r) => r.pageRefMode === "pixel_lock" && r.refPaths.length > 0);
+    const hasAnyStyleRefSrc = targetRemixStates.some((r) => r.pageRefMode === "style_ref" && r.refPaths.length > 0);
+    const hasAnyRemixRef = hasAnyExactSrc || hasAnyStyleRefSrc;
+    const effectiveRemixRefMode = hasAnyExactSrc ? "pixel_lock" : (hasAnyStyleRefSrc ? "style_ref" : "text_only");
+    const remixRecipeMeta = turn.privateRemix
+      ? {
+          remixRefMode: effectiveRemixRefMode,
+          exactRemix: Boolean(hasAnyExactSrc),
+          textOnlyRemix: Boolean(!hasAnyRemixRef),
+        }
+      : {};
     if (isDirect) {
-      payloadItems = targetItems.map((it) => {
-        const rawP = [it.subject || turn.userMessage,turn.visualGuide,it.characterGuide,turn.privateRemix && it.displayCopy ? "画面文字："+it.displayCopy : ""].filter(Boolean).join("\n").trim();
+      payloadItems = targetItems.map((it, idx) => {
+        const rState = turn.privateRemix ? targetRemixStates[idx] : { pageRefMode: "text_only", refPaths: [], refSpecs: [] };
+        if (turn.privateRemix && rState.pageRefMode === "pixel_lock" && rState.refPaths.length) {
+          const copyLine = it.displayCopy
+            ? `图中文字（严格按参考图原有排版位置、字重层级与字体风格精准呈现）：${it.displayCopy}`
+            : "";
+          const rawP = [
+            "【1:1 像素级精确复刻】请以所附参考图为直接视觉基准，复刻生成一张与参考图几乎完全一致的图片：严格锁定参考图的画幅构图、镜头机位、主体位置与面积比例、人物/物体造型姿态与神情服饰、背景环境与道具陈设、精确色彩搭配与明暗光影、线条粗细与笔触肌理、版式留白与文字排版；除下方明确描述的画面或文字调整外，严禁自由发挥、严禁增删画面元素或改变布局。",
+            it.subject ? `画面细节：${it.subject}` : "",
+            turn.visualGuide,
+            it.characterGuide,
+            copyLine,
+          ].filter(Boolean).join("\n").trim();
+          return {
+            theme: rawP,
+            prompt: rawP,
+            ratio: effectiveItemRatio(it),
+            mode: "pure-image",
+            refMode: "pixel_lock",
+            sourceImage: rState.refPaths[0],
+            sourceImages: rState.refPaths,
+            refs: rState.refPaths,
+            refSpecs: rState.refSpecs,
+          };
+        }
+        if (turn.privateRemix && rState.pageRefMode === "style_ref" && rState.refPaths.length) {
+          const rawP = [
+            it.subject || turn.userMessage,
+            turn.visualGuide,
+            it.characterGuide,
+            it.displayCopy ? "画面文字：" + it.displayCopy : "",
+          ].filter(Boolean).join("\n").trim();
+          return {
+            theme: rawP,
+            prompt: rawP,
+            ratio: effectiveItemRatio(it),
+            mode: "pure-image",
+            refMode: "style_ref",
+            sourceImage: rState.refPaths[0],
+            sourceImages: rState.refPaths,
+            refs: rState.refPaths,
+            refSpecs: rState.refSpecs,
+          };
+        }
+        const rawP = [it.subject || turn.userMessage, turn.visualGuide, it.characterGuide, turn.privateRemix && it.displayCopy ? "画面文字：" + it.displayCopy : ""].filter(Boolean).join("\n").trim();
         return {
           theme: rawP,
           prompt: rawP,
           ratio: effectiveItemRatio(it),
           mode: "pure-image",
+          ...(turn.privateRemix ? { refMode: "text_only" } : {}),
         };
       });
-      payloadRecipe = {};
+      payloadRecipe = { ...remixRecipeMeta };
     } else {
       const freeFallbackStyle = (styles || []).find((s) => s && !s.promptHidden && !s.siteModelOnly && s.source !== "community" && s.source !== "exclusive")?.number || "FA-002";
       const effectiveStyle = state.style || common.style1 || freeFallbackStyle;
@@ -4725,7 +5128,7 @@ export async function renderCreate(root, ctx, params = {}) {
       const effectiveColor = isColorEnabled() ? (state.color || (common.colors?.[0] || "")) : "";
       const effectiveTone = state.tone || "";
       const baseExtra = extraInstructions(state);
-      payloadItems = targetItems.map((it) => {
+      payloadItems = targetItems.map((it, idx) => {
         const mergedMood = state.mood || "";
         const rawItemLayout = effectiveItemLayoutId(it);
         const itemIsLogo = isLogoLayout(rawItemLayout, layouts);
@@ -4733,17 +5136,28 @@ export async function renderCreate(root, ctx, params = {}) {
         const finalLayout = (itemMode === "pure-image" && !itemIsLogo) ? "" : rawItemLayout;
         const itemIsComic = isComicStoryboardLayout(finalLayout, layouts);
         const slideIdx = Math.max(0, allTurnItems.indexOf(it));
+        const rState = turn.privateRemix ? targetRemixStates[idx] : { pageRefMode: "text_only", refPaths: [], refSpecs: [] };
+        const isItemPixelLock = Boolean(turn.privateRemix && rState.pageRefMode === "pixel_lock" && rState.refPaths.length);
+        const isItemStyleRef = Boolean(turn.privateRemix && rState.pageRefMode === "style_ref" && rState.refPaths.length);
+        const exactExtraLock = isItemPixelLock
+          ? "【1:1 精确构图与细节锁定】严格对齐所附原图的整体构图布局、主体准确位置比例、动作姿态、色彩氛围与文字版式位置，不擅自增删主体元素"
+          : "";
         const seriesCtx = isMultiTurn && !turn.privateRemix ? buildTurnSeriesContext(turn, slideIdx, allTurnItems.length, itemMode) : "";
-        const itemExtra = [baseExtra, seriesCtx, turn.visualGuide, it.characterGuide].filter(Boolean).join("\n\n");
-        const itemRefSpecs = coverAnchorPath && slideIdx > 0
-          ? [{
-              path: coverAnchorPath,
-              localPath: coverAnchorPath,
-              source: "cover_anchor",
-              role: "首图版式与画风锚点",
-              label: "P1 封面成片",
-            }]
-          : undefined;
+        const itemExtra = [baseExtra, exactExtraLock, seriesCtx, turn.visualGuide, it.characterGuide].filter(Boolean).join("\n\n");
+        const itemRefSpecs = (isItemPixelLock || isItemStyleRef)
+          ? rState.refSpecs
+          : (coverAnchorPath && slideIdx > 0
+              ? [{
+                  path: coverAnchorPath,
+                  localPath: coverAnchorPath,
+                  source: "cover_anchor",
+                  role: "首图版式与画风锚点",
+                  label: "P1 封面成片",
+                }]
+              : undefined);
+        const itemRefPaths = (isItemPixelLock || isItemStyleRef)
+          ? rState.refPaths
+          : (itemRefSpecs ? [coverAnchorPath] : undefined);
         return {
           theme: it.subject || turn.userMessage || "手绘插画",
           style: effectiveStyle,
@@ -4763,7 +5177,9 @@ export async function renderCreate(root, ctx, params = {}) {
           mode: itemMode,
           redraw: Boolean(state.redraw && canShowRedraw()),
           extra: itemExtra,
-          ...(itemRefSpecs ? { refs: [coverAnchorPath], refSpecs: itemRefSpecs } : {}),
+          ...(turn.privateRemix ? { refMode: rState.pageRefMode } : {}),
+          ...(isItemPixelLock || isItemStyleRef ? { sourceImage: rState.refPaths[0], sourceImages: rState.refPaths } : {}),
+          ...(itemRefSpecs && itemRefPaths ? { refs: itemRefPaths, refSpecs: itemRefSpecs } : {}),
         };
       });
       const activeRecLayout = state.layout || payloadItems[0]?.layout || "";
@@ -4785,6 +5201,7 @@ export async function renderCreate(root, ctx, params = {}) {
         mode: effectiveMode || payloadItems[0]?.mode || "",
         resolution: state.resolution || "",
         quality: state.quality || "",
+        ...remixRecipeMeta,
       };
     }
 
@@ -4819,7 +5236,9 @@ export async function renderCreate(root, ctx, params = {}) {
         quality: state.quality,
         confirmed,
         directPrompt: isDirect,
-        textOnlyRemix: Boolean(turn.privateRemix),
+        ...(turn.privateRemix ? { remixRefMode: effectiveRemixRefMode } : {}),
+        textOnlyRemix: Boolean(turn.privateRemix && !hasAnyRemixRef),
+        exactRemix: Boolean(hasAnyExactSrc),
         groupId: state.groupId,
         parentId: turn.privateRemix ? "" : state.parentId,
         forkOf: isDirect ? "" : (state.forkOf || ""),

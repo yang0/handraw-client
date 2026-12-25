@@ -91,16 +91,34 @@ export function invalidateChapterTakes(bible) {
 function savedTakes(bible) {
   if (!previews.has(bible)) {
     const clips = new Map();
-    const queue = bible.assetKitId ? [...new Set(bible.characters.map(c => c.id).filter(Boolean))] : [];
-    const load = async () => {
-      while (queue.length) {
-        const id = queue.shift();
-        const url = "/api/asset-kits/" + encodeURIComponent(bible.assetKitId) + "/characters/" + encodeURIComponent(id) + "/audition";
-        try { clips.set(id, await api("GET", url, null, { noCache: true })); }
-        catch (e) { clips.set(id, { error: e.message }); }
+    const candidateIds = bible.assetKitId
+      ? [...new Set((bible.characters || []).map(c => c.id).filter(Boolean))]
+      : [];
+    const run = async () => {
+      if (!candidateIds.length) return clips;
+      // Intersect snapshot character IDs with the live asset kit before querying
+      // /audition so stale/deleted/unlinked IDs never burst 404 errors (#890).
+      let queue = [];
+      try {
+        const res = await api("GET", "/api/asset-kits/" + encodeURIComponent(bible.assetKitId), null, { noCache: true });
+        const liveIds = new Set((res?.kit?.characters || []).map(c => c.id).filter(Boolean));
+        queue = candidateIds.filter(id => liveIds.has(id));
+      } catch {
+        return clips;
       }
+      if (!queue.length) return clips;
+      const load = async () => {
+        while (queue.length) {
+          const id = queue.shift();
+          const url = "/api/asset-kits/" + encodeURIComponent(bible.assetKitId) + "/characters/" + encodeURIComponent(id) + "/audition";
+          try { clips.set(id, await api("GET", url, null, { noCache: true })); }
+          catch (e) { clips.set(id, { error: e.message }); }
+        }
+      };
+      await Promise.all([load(), load(), load()]);
+      return clips;
     };
-    previews.set(bible, Promise.all([load(), load(), load()]).then(() => clips));
+    previews.set(bible, run());
   }
   return previews.get(bible);
 }

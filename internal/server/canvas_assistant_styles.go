@@ -663,11 +663,11 @@ func (s *Server) buildCanvasAssistantPrompt(ctx context.Context, userPrompt stri
 7. **一角一节点铁律（适用于所有工作流）**：只要需求中有多个常驻角色（如情侣、夫妻、母女、搭档等），**每个角色必须拥有自己独立的 reference 角色定妆节点**（全部并联直连到 output 及 copy，各自设 sourceMode:"generate"、portraitRatio:"16:9"、portraitView:"three_view" 或 "four_view"），**绝对不能**把多个角色混写进同一个定妆节点或同一张定妆照！
 
 节点类型支持：
-- parameters(多参数卡，fields 支持 prompt|text|style1|layout|ratio|colors|tones|moods|mode|refs)
+- parameters(多参数卡，fields 支持 prompt|text|style1|layout|ratio|colors|tones|moods|mode|refs|fileName；其中 fields.fileName 为可选数组，与 fields.prompt 一一对应指定每张图落盘文件名，不含扩展名；亦支持节点级 fileNamePrefix)
 - reference(参考图节点，仅当用户提到参考图/角色一致性/换装/垫图时添加；若为角色定妆，严禁把 2 个及以上角色塞进同一个节点，必须一角一个独立 reference 节点并各自设 sourceMode:"generate"、portraitRatio:"16:9"、portraitView:"three_view" 或 "four_view")
 - parameter(单项参数)
 - combine(参数组合)
-- output(批量出图)
+- output(批量出图，接收上游参数与参考图并执行批量生成；文件命名统一在「出图参数」的批量数据表 / fields.fileName 中管理)
 - copy(社媒文案生成节点，platform 支持 xiaohongshu|wechat|douyin|moments；需要文案时将上游参数同时连向 output 和 copy)
 - post(笔记汇聚节点，不调用模型；有 copy 节点时添加，把 output 与 copy 都连向 post，组成可预览、导出的图文笔记)`, userPrompt, exampleStyle, exampleStyle)
 

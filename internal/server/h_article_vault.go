@@ -190,6 +190,10 @@ func (s *Server) vaultTreePayload(activeAbs string) map[string]any {
 }
 
 func (s *Server) vaultTreePayloadOpts(activeAbs string, includeHidden bool) map[string]any {
+	return s.vaultTreePayloadWithOpts(activeAbs, includeHidden, false)
+}
+
+func (s *Server) vaultTreePayloadWithOpts(activeAbs string, includeHidden, notesOnly bool) map[string]any {
 	st := settings.Get()
 	vaults := buildVaultSummaries(st, activeAbs)
 	exists := statIsDir(activeAbs)
@@ -205,7 +209,16 @@ func (s *Server) vaultTreePayloadOpts(activeAbs string, includeHidden bool) map[
 			"vaults":        vaults,
 		}
 	}
-	tree, count, truncated := scanVaultTreeWithLimitsOpts(activeAbs, vaultMaxDepth, vaultMaxNotes, vaultMaxAssets, includeHidden)
+	var (
+		tree      []vaultNode
+		count     int
+		truncated bool
+	)
+	if notesOnly {
+		tree, count, truncated = scanVaultNotesTreeOpts(activeAbs, vaultMaxDepth, vaultMaxNotes, includeHidden)
+	} else {
+		tree, count, truncated = scanVaultTreeWithLimitsOpts(activeAbs, vaultMaxDepth, vaultMaxNotes, vaultMaxAssets, includeHidden)
+	}
 	noteCount := countVaultNotes(tree)
 	return map[string]any{
 		"dir":           activeAbs,
@@ -397,15 +410,31 @@ func scanVaultTreeWithLimits(rootAbs string, maxDepth, maxNotes, maxAssets int) 
 // When includeHidden is true, .-prefixed directories/files (except VCS/OS junk like .git/.DS_Store)
 // are included and tagged with Hidden: true (#421).
 func scanVaultTreeWithLimitsOpts(rootAbs string, maxDepth, maxNotes, maxAssets int, includeHidden bool) ([]vaultNode, int, bool) {
+	return scanVaultTreeCore(rootAbs, maxDepth, maxNotes, maxAssets, includeHidden, false)
+}
+
+// scanVaultNotesTreeOpts scans a local vault directory for Markdown notes (.md/.markdown) only.
+// Non-Markdown files are skipped without incrementing asset counts or tripping truncated,
+// and directories containing 0 Markdown notes recursively are pruned (#908).
+func scanVaultNotesTreeOpts(rootAbs string, maxDepth, maxNotes int, includeHidden bool) ([]vaultNode, int, bool) {
+	return scanVaultTreeCore(rootAbs, maxDepth, maxNotes, 0, includeHidden, true)
+}
+
+func scanVaultTreeCore(rootAbs string, maxDepth, maxNotes, maxAssets int, includeHidden, notesOnly bool) ([]vaultNode, int, bool) {
 	noteCount := 0
 	assetCount := 0
 	truncated := false
 	var walk func(dir, relPrefix string, depth int, parentHidden bool) []vaultNode
 	walk = func(dir, relPrefix string, depth int, parentHidden bool) []vaultNode {
-		if depth > maxDepth || (noteCount >= maxNotes && assetCount >= maxAssets) {
-			if depth > maxDepth {
-				truncated = true
+		if depth > maxDepth {
+			truncated = true
+			return nil
+		}
+		if notesOnly {
+			if noteCount >= maxNotes && truncated {
+				return nil
 			}
+		} else if noteCount >= maxNotes && assetCount >= maxAssets {
 			return nil
 		}
 		entries, err := os.ReadDir(dir)
@@ -439,6 +468,9 @@ func scanVaultTreeWithLimitsOpts(rootAbs string, maxDepth, maxNotes, maxAssets i
 				}
 				children := walk(subDir, subRel, depth+1, parentHidden || isDot)
 				if len(children) == 0 {
+					if notesOnly {
+						continue
+					}
 					// Keep genuinely empty newly-created folders visible so users can select them
 					// and create notes inside, while pruning folders containing only unsupported files (#71, #140).
 					subEntries, rErr := os.ReadDir(subDir)
@@ -453,6 +485,36 @@ func scanVaultTreeWithLimitsOpts(rootAbs string, maxDepth, maxNotes, maxAssets i
 					Kind:     "dir",
 					Hidden:   parentHidden || isDot,
 					Children: children,
+				})
+				continue
+			}
+			if notesOnly {
+				if !isMarkdownExt(name) {
+					continue
+				}
+				if noteCount >= maxNotes {
+					truncated = true
+					continue
+				}
+				noteCount++
+				subRel := name
+				if relPrefix != "" {
+					subRel = relPrefix + "/" + name
+				}
+				var modMs, sz int64
+				if info, err := e.Info(); err == nil {
+					modMs = info.ModTime().UnixMilli()
+					sz = info.Size()
+				}
+				ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(name)), ".")
+				files = append(files, vaultNode{
+					Name:    name,
+					Path:    subRel,
+					Kind:    "file",
+					Ext:     ext,
+					Hidden:  parentHidden || isDot,
+					ModTime: modMs,
+					Size:    sz,
 				})
 				continue
 			}
@@ -544,7 +606,9 @@ func (s *Server) articleVaultTree(w http.ResponseWriter, r *http.Request) (any, 
 	}
 	hv := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("hidden")))
 	includeHidden := hv == "1" || hv == "true" || hv == "yes"
-	return s.vaultTreePayloadOpts(dir, includeHidden), nil
+	nv := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("notesOnly")))
+	notesOnly := nv == "1" || nv == "true" || nv == "yes"
+	return s.vaultTreePayloadWithOpts(dir, includeHidden, notesOnly), nil
 }
 
 func (s *Server) articleVaultSetRoot(w http.ResponseWriter, r *http.Request) (any, error) {

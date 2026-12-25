@@ -277,6 +277,47 @@ func SaveFileOS(defaultName, dir string) (string, error) {
 	}
 }
 
+// NotifyOS sends a non-intrusive native OS tray/desktop notification without
+// blocking the caller (#950). Title and message are passed via environment
+// variables (Windows) or argv (macOS) so untrusted characters can never inject
+// script syntax.
+func NotifyOS(title, message string) error {
+	title = strings.TrimSpace(title)
+	message = strings.TrimSpace(message)
+	if title == "" && message == "" {
+		return nil
+	}
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		script := `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $n = New-Object System.Windows.Forms.NotifyIcon; try { $n.Icon = [System.Drawing.SystemIcons]::Information; $n.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info; $n.BalloonTipTitle = $env:HANDRAW_NOTIFY_TITLE; $n.BalloonTipText = $env:HANDRAW_NOTIFY_BODY; $n.Visible = $true; $n.ShowBalloonTip(6000); Start-Sleep -Milliseconds 6500 } finally { $n.Visible = $false; $n.Dispose() }`
+		cmd = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command", script)
+		hideDesktopSubprocessWindow(cmd)
+		cmd.Env = append(os.Environ(),
+			"HANDRAW_NOTIFY_TITLE="+title,
+			"HANDRAW_NOTIFY_BODY="+message,
+		)
+	case "darwin":
+		cmd = exec.Command("osascript",
+			"-e", `on run argv`,
+			"-e", `display notification (item 2 of argv) with title (item 1 of argv)`,
+			"-e", `end run`,
+			title, message,
+		)
+	default:
+		bin, err := exec.LookPath("notify-send")
+		if err != nil {
+			return nil
+		}
+		cmd = exec.Command(bin, title, message)
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
 type webHost struct{}
 
 // WebHost returns a server.Host backed by OS tools for `handraw web` debug mode.

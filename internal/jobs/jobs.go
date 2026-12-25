@@ -55,6 +55,7 @@ type Spec struct {
 	QuoteID    string            `json:"quoteId,omitempty"`
 	QuoteIndex int               `json:"quoteIndex,omitempty"`
 	RemoteURL  string            `json:"remoteUrl,omitempty"`
+	FileName   string            `json:"fileName,omitempty"`
 	Extra      map[string]string `json:"extra,omitempty"`
 }
 
@@ -1817,7 +1818,121 @@ func sanitizeFileLabel(s string, maxRunes int) string {
 	return strings.Trim(b.String(), "._-")
 }
 
+var (
+	fileNameAllocMu       sync.Mutex
+	windowsReservedNames  = map[string]bool{
+		"CON": true, "PRN": true, "AUX": true, "NUL": true,
+		"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true,
+		"COM6": true, "COM7": true, "COM8": true, "COM9": true,
+		"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true,
+		"LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
+	}
+	imageExtSuffixes = []string{".png", ".jpg", ".jpeg", ".webp", ".gif"}
+)
+
+// SanitizeCustomFileName normalizes a user-supplied image filename into a safe,
+// cross-platform base name (without extension or directory separators, #850).
+func SanitizeCustomFileName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	// Strip one or more trailing image extensions (e.g. "card.png" or "card.png.png").
+	for {
+		lower := strings.ToLower(s)
+		trimmed := false
+		for _, ext := range imageExtSuffixes {
+			if strings.HasSuffix(lower, ext) {
+				s = strings.TrimSpace(s[:len(s)-len(ext)])
+				trimmed = true
+				break
+			}
+		}
+		if !trimmed {
+			break
+		}
+	}
+	var b strings.Builder
+	prevSep := false
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`<>:"/\|?*`, r) {
+			if !prevSep && b.Len() > 0 {
+				b.WriteByte('_')
+				prevSep = true
+			}
+			continue
+		}
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			if !prevSep && b.Len() > 0 {
+				b.WriteByte('_')
+				prevSep = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		prevSep = r == '_'
+	}
+	out := strings.Trim(b.String(), ". _-")
+	if out == "" {
+		return ""
+	}
+	// Truncate safely by rune count.
+	runes := []rune(out)
+	if len(runes) > 80 {
+		out = strings.TrimRight(string(runes[:80]), ". _-")
+	}
+	if out == "" {
+		return ""
+	}
+	if windowsReservedNames[strings.ToUpper(out)] {
+		out += "_img"
+	}
+	return out
+}
+
+func imageBaseNameOccupied(dir, base string) bool {
+	if strings.TrimSpace(dir) == "" || strings.TrimSpace(base) == "" {
+		return false
+	}
+	for _, ext := range imageExtSuffixes {
+		if _, err := os.Stat(filepath.Join(dir, base+ext)); err == nil {
+			return true
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".thumbs", base+"_preview"+ext)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveUniqueCustomBaseName(dir, customBase string) string {
+	if !imageBaseNameOccupied(dir, customBase) {
+		return customBase
+	}
+	for v := 2; v <= 999; v++ {
+		cand := fmt.Sprintf("%s_v%d", customBase, v)
+		if !imageBaseNameOccupied(dir, cand) {
+			return cand
+		}
+	}
+	return fmt.Sprintf("%s_%s", customBase, time.Now().Format("150405"))
+}
+
+func customFileNameFromImage(im store.Image) string {
+	if len(im.Meta) == 0 {
+		return ""
+	}
+	var sp Spec
+	if err := json.Unmarshal(im.Meta, &sp); err != nil {
+		return ""
+	}
+	return SanitizeCustomFileName(sp.FileName)
+}
+
 func computeImageBaseName(run store.Run, im store.Image) string {
+	if custom := customFileNameFromImage(im); custom != "" {
+		return resolveUniqueCustomBaseName(run.Dir, custom)
+	}
 	baseName := fmt.Sprintf("%02d", im.Idx+1)
 	if IsSharedRunMeta(run.Meta) {
 		stamp := time.Now().Format("150405")
@@ -1845,13 +1960,17 @@ func (m *Manager) savePreview(im store.Image, data []byte, cost int) (string, st
 		return "", "", err
 	}
 	ext := sniffExt(data)
+	fileNameAllocMu.Lock()
 	baseName := computeImageBaseName(run, im)
 	previewPath := filepath.Join(dir, ".thumbs", baseName+"_preview"+ext)
 	if err := os.MkdirAll(filepath.Dir(previewPath), 0o755); err != nil {
+		fileNameAllocMu.Unlock()
 		return "", "", err
 	}
-	if err := writeImageFileWithMonotonicMtime(previewPath, data); err != nil {
-		return "", "", err
+	writeErr := writeImageFileWithMonotonicMtime(previewPath, data)
+	fileNameAllocMu.Unlock()
+	if writeErr != nil {
+		return "", "", writeErr
 	}
 	sum := sha256.Sum256(data)
 	w, h := 0, 0
@@ -1966,11 +2085,14 @@ func (m *Manager) save(im store.Image, data []byte, cost int) error {
 		return err
 	}
 	ext := sniffExt(data)
+	fileNameAllocMu.Lock()
 	baseName := computeImageBaseName(run, im)
 	name := baseName + ext
 	path := filepath.Join(dir, name)
-	if err := writeImageFileWithMonotonicMtime(path, data); err != nil {
-		return err
+	writeErr := writeImageFileWithMonotonicMtime(path, data)
+	fileNameAllocMu.Unlock()
+	if writeErr != nil {
+		return writeErr
 	}
 	sum := sha256.Sum256(data)
 	w, h := 0, 0

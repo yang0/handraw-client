@@ -1607,34 +1607,36 @@ export async function openPublishModal(opts = {}) {
       : null;
 
     summaryLineBox.append(
-      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-        el("strong", null, initTitle),
-        plainLen > 0 ? el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
-          humanizedMeta ? el("span", { class: "pub-plat-badge" }, "✨ 已去 AI 味") : null,
-          humanizedMeta ? el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            onClick: () => {
-              curMarkdown = initMarkdown;
-              curPlain = initPlain;
-              humanizedMeta = null;
-              renderSummaryLine();
-              renderTuning();
-              schedulePreflight();
-              pulseAnchor(null, "muted");
-            },
-          }, "恢复原文") : null,
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            title: "发布前用 AI 清理生硬套话，严格保留图片与事实",
-            onClick: openHumanizeDialog,
-          }, humanizedMeta ? "重新润色" : "✨ 去 AI 味")
-        ) : null
-      ),
-      plainSnippet ? el("div", { class: "pub-summary-preview muted" }, plainSnippet) : null,
-      el("span", { class: "muted", style: { fontSize: "11.5px" } }, summaryParts.join(" · ")),
-      missingCoverNotice
+      ...[
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+          el("strong", null, initTitle),
+          plainLen > 0 ? el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+            humanizedMeta ? el("span", { class: "pub-plat-badge" }, "✨ 已去 AI 味") : null,
+            humanizedMeta ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => {
+                curMarkdown = initMarkdown;
+                curPlain = initPlain;
+                humanizedMeta = null;
+                renderSummaryLine();
+                renderTuning();
+                schedulePreflight();
+                pulseAnchor(null, "muted");
+              },
+            }, "恢复原文") : null,
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              title: "发布前用 AI 清理生硬套话，严格保留图片与事实",
+              onClick: openHumanizeDialog,
+            }, humanizedMeta ? "重新润色" : "✨ 去 AI 味")
+          ) : null
+        ),
+        plainSnippet ? el("div", { class: "pub-summary-preview muted" }, plainSnippet) : null,
+        el("span", { class: "muted", style: { fontSize: "11.5px" } }, summaryParts.join(" · ")),
+        missingCoverNotice,
+      ].filter(Boolean)
     );
   };
   renderSummaryLine();

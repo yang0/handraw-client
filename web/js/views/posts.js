@@ -129,41 +129,109 @@ function pickWorkImages(existingIds, onPick, title = "从作品库添加配图")
   const have = new Set(existingIds);
   const grid = el("div", { class: "post-pick-grid" }, el("div", { class: "muted" }, "加载中…"));
   const countEl = el("span", { class: "muted" }, "已选 0 张");
+  const searchIn = el("input", {
+    class: "input input-sm",
+    type: "search",
+    autocomplete: "off",
+    placeholder: "搜作品标题、主题、标签…",
+    style: { flex: "1 1 160px", minWidth: "140px" },
+  });
+  const colSel = el("select", { class: "select select-sm", "aria-label": "按作品集筛选" },
+    el("option", { value: "" }, "全部作品"),
+    el("option", { value: "__starred__" }, "★ 星标精选"),
+    el("option", { value: "__unorganized__" }, "📥 未归类")
+  );
+  const tagSel = el("select", { class: "select select-sm", "aria-label": "按标签筛选" },
+    el("option", { value: "" }, "全部标签")
+  );
+  const filterRow = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+    searchIn, colSel, tagSel, countEl
+  );
+
   const confirmBtn = el("button", {
     type: "button",
     class: "btn btn-primary",
     onClick: () => { closeModal(); onPick(chosen.slice()); },
   }, "确定");
-  showModal(title, el("div", { class: "col", style: { gap: "10px" } }, countEl, grid), [
+  showModal(title, el("div", { class: "col", style: { gap: "10px" } }, filterRow, grid), [
     el("button", { type: "button", class: "btn", onClick: closeModal }, "取消"),
     confirmBtn,
   ], { className: "modal-post-pick" });
-  api("GET", "/api/works?hasImages=1&limit=60").then((res) => {
-    clear(grid);
-    const runs = res.items || [];
-    let n = 0;
-    runs.forEach((run) => (run.images || []).forEach((im) => {
-      if (im.status !== "done" || !im.path || have.has(im.id)) return;
-      n++;
-      const btn = el("button", { type: "button", class: "post-pick-item", "aria-pressed": "false", title: run.title || "" },
-        el("img", { src: imgSrc(im), alt: im.theme || run.title || "", loading: "lazy" }),
-        el("span", { class: "post-pick-order" }));
-      btn.addEventListener("click", () => {
-        const i = chosen.findIndex((x) => x.imageId === im.id);
-        if (i >= 0) chosen.splice(i, 1);
-        else chosen.push({ runId: run.id, imageId: im.id });
-        grid.querySelectorAll(".post-pick-item").forEach((b) => b.setAttribute("aria-pressed", "false"));
-        chosen.forEach((c, idx) => {
-          const b = grid.querySelector(`[data-image-id="${c.imageId}"]`);
-          if (b) { b.setAttribute("aria-pressed", "true"); b.querySelector(".post-pick-order").textContent = String(idx + 1); }
+
+  let fetchSeq = 0;
+  const syncBadges = () => {
+    grid.querySelectorAll(".post-pick-item").forEach((b) => {
+      b.setAttribute("aria-pressed", "false");
+      const ord = b.querySelector(".post-pick-order");
+      if (ord) ord.textContent = "";
+    });
+    chosen.forEach((c, idx) => {
+      const b = grid.querySelector(`[data-image-id="${c.imageId}"]`);
+      if (b) {
+        b.setAttribute("aria-pressed", "true");
+        const ord = b.querySelector(".post-pick-order");
+        if (ord) ord.textContent = String(idx + 1);
+      }
+    });
+    countEl.textContent = `已选 ${chosen.length} 张（按点选顺序）`;
+  };
+
+  const loadWorks = async () => {
+    const seq = ++fetchSeq;
+    const qs = new URLSearchParams({ hasImages: "1", limit: "80" });
+    if (searchIn.value.trim()) qs.set("q", searchIn.value.trim());
+    if (colSel.value === "__starred__") qs.set("starred", "1");
+    else if (colSel.value) qs.set("collectionId", colSel.value);
+    if (tagSel.value) qs.set("tag", tagSel.value);
+    try {
+      const res = await api("GET", `/api/works?${qs.toString()}`);
+      if (seq !== fetchSeq || !grid.isConnected) return;
+      clear(grid);
+      const runs = res.items || [];
+      let n = 0;
+      runs.forEach((run) => (run.images || []).forEach((im) => {
+        if (im.status !== "done" || !im.path || have.has(im.id)) return;
+        n++;
+        const btn = el("button", { type: "button", class: "post-pick-item", "aria-pressed": "false", title: im.theme || run.title || "" },
+          el("img", { src: imgSrc(im), alt: im.theme || run.title || "", loading: "lazy" }),
+          el("span", { class: "post-pick-order" }));
+        btn.addEventListener("click", () => {
+          const i = chosen.findIndex((x) => x.imageId === im.id);
+          if (i >= 0) chosen.splice(i, 1);
+          else chosen.push({ runId: run.id, imageId: im.id });
+          syncBadges();
         });
-        countEl.textContent = `已选 ${chosen.length} 张（按点选顺序排列）`;
-      });
-      btn.dataset.imageId = im.id;
-      grid.appendChild(btn);
-    }));
-    if (!n) grid.appendChild(el("div", { class: "muted" }, "作品库里没有可添加的图片"));
-  }).catch((e) => { clear(grid); grid.appendChild(el("div", { class: "muted" }, e.message)); });
+        btn.dataset.imageId = im.id;
+        grid.appendChild(btn);
+      }));
+      if (!n) grid.appendChild(el("div", { class: "muted", style: { gridColumn: "1 / -1", padding: "18px", textAlign: "center" } }, "当前筛选下没有可添加的图片"));
+      else syncBadges();
+    } catch (e) {
+      if (seq !== fetchSeq || !grid.isConnected) return;
+      clear(grid);
+      grid.appendChild(el("div", { class: "muted" }, e.message || "加载作品失败"));
+    }
+  };
+
+  let searchTimer = null;
+  searchIn.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => void loadWorks(), 180);
+  });
+  colSel.addEventListener("change", () => void loadWorks());
+  tagSel.addEventListener("change", () => void loadWorks());
+
+  api("GET", "/api/works/org").then((res) => {
+    if (!colSel.isConnected || !res?.facets) return;
+    (res.facets.collections || []).forEach((c) => {
+      colSel.appendChild(el("option", { value: c.id }, `${c.icon || "📁"} ${c.name} (${c.runCount || 0})`));
+    });
+    (res.facets.tags || []).slice(0, 40).forEach((t) => {
+      tagSel.appendChild(el("option", { value: t.tag }, `#${t.tag} (${t.count || 0})`));
+    });
+  }).catch(() => {});
+
+  void loadWorks();
 }
 
 // ==================== Editor ====================

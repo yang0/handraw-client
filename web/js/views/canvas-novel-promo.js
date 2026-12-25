@@ -3849,6 +3849,7 @@ export function createNovelPromoController({
                 }
               };
               nameIn.addEventListener("keydown", (ev) => {
+                if (ev.isComposing || ev.keyCode === 229) return;
                 if (ev.key === "Enter") { ev.preventDefault(); void saveRename(); }
                 if (ev.key === "Escape") { renaming = false; paintRow(); }
               });
@@ -12020,6 +12021,7 @@ export function createNovelPromoController({
         }
       });
       ta.addEventListener("keydown", (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
         if (isHero) {
           if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter" && !scanning && !applying && sel.length > 0) {
             ev.preventDefault();

@@ -1,4 +1,5 @@
 import { el } from "../api.js";
+import { consumeMdTable } from "../md-table.js";
 
 function splitBlocks(text) {
   const norm = String(text || "").replace(/\r\n/g, "\n").trim();
@@ -210,7 +211,7 @@ export function renderInlineWordDiff(oldStr, newStr) {
 
 function renderInlineMd(text) {
   const frag = document.createDocumentFragment();
-  const re = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  const re = /(\*\*[^*]+\*\*|`[^`]+`|<br\s*\/?>)/gi;
   let last = 0;
   let m;
   while ((m = re.exec(text)) !== null) {
@@ -220,6 +221,8 @@ function renderInlineMd(text) {
       frag.appendChild(el("strong", null, tok.slice(2, -2)));
     } else if (tok.startsWith("`")) {
       frag.appendChild(el("code", { class: "ic-cop-code" }, tok.slice(1, -1)));
+    } else {
+      frag.appendChild(el("br"));
     }
     last = re.lastIndex;
   }
@@ -247,10 +250,48 @@ export function renderCopilotMarkdown(md, opts = {}) {
     }
   };
 
-  for (const raw of lines) {
+  for (let li = 0; li < lines.length; li++) {
+    const raw = lines[li];
     const line = raw.trim();
     if (!line) {
       flushList();
+      continue;
+    }
+    // Fenced code blocks
+    if (line.startsWith("```")) {
+      flushList();
+      const codeLines = [];
+      li++;
+      while (li < lines.length && !lines[li].trim().startsWith("```")) {
+        codeLines.push(lines[li]);
+        li++;
+      }
+      wrap.appendChild(el("pre", { class: "ic-cop-pre" }, el("code", null, codeLines.join("\n"))));
+      continue;
+    }
+    // GFM Markdown tables (#858)
+    const tbl = consumeMdTable(lines, li);
+    if (tbl) {
+      flushList();
+      const thead = el("thead", null,
+        el("tr", null, ...tbl.headers.map((h, ci) => el("th", {
+          style: tbl.aligns[ci] ? { textAlign: tbl.aligns[ci] } : null,
+        }, renderInlineMd(h))))
+      );
+      const tbody = el("tbody", null,
+        ...tbl.rows.map((row) => el("tr", null,
+          ...row.map((cell, ci) => el("td", {
+            style: tbl.aligns[ci] ? { textAlign: tbl.aligns[ci] } : null,
+          }, renderInlineMd(cell)))
+        ))
+      );
+      wrap.appendChild(el("div", { class: "ic-cop-table-wrap" }, el("table", { class: "ic-cop-table" }, thead, tbody)));
+      li = tbl.nextIndex - 1;
+      continue;
+    }
+    if (/^[-*_]{3,}$/.test(line)) {
+      flushList();
+      wrap.appendChild(el("hr", { class: "ic-cop-md-hr" }));
       continue;
     }
     if (resolveImageSrc) {

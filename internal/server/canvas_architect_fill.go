@@ -13,6 +13,7 @@ import (
 type canvasSlotFillRequest struct {
 	PresetID       string   `json:"presetId"`
 	Topic          string   `json:"topic"`
+	SourceContent  string   `json:"sourceContent,omitempty"`
 	CharacterCount int      `json:"characterCount"`
 	PageCount      int      `json:"pageCount"`
 	Ratio          string   `json:"ratio"`
@@ -113,6 +114,10 @@ func clampCanvasSlotFillReq(req *canvasSlotFillRequest) {
 		req.PresetID = "single_post"
 	}
 	req.Topic = strings.TrimSpace(req.Topic)
+	req.SourceContent = strings.TrimSpace(req.SourceContent)
+	if runes := []rune(req.SourceContent); len(runes) > 6000 {
+		req.SourceContent = string(runes[:6000])
+	}
 	if req.CharacterCount < 0 {
 		req.CharacterCount = 0
 	} else if req.CharacterCount > 6 {
@@ -451,6 +456,10 @@ func buildCanvasSlotFillPrompt(req canvasSlotFillRequest) string {
    - 反面教材：「她终于回应，两人约定明天继续加班」（缺少人物身份、外貌、场景、可见动作，无法正确生图）。
    - 正确示范：「深夜的现代开放式办公室，窗外是微亮的城市夜景。短发穿奶油白针织开衫的林晚坐在亮着屏幕的笔记本电脑前，抬起头带着腼腆微笑看向对面轻轻点头；戴细框眼镜穿驼色卫衣的顾沉站在工位旁，手里递过一杯热咖啡，眼睛亮起笑着回应，桌上散落着文件与便利贴。」`
 	}
+	sourceSection := ""
+	if sc := strings.TrimSpace(req.SourceContent); sc != "" {
+		sourceSection = "\n6. 【原文参考材料（必须基于以下文章真实观点、结构、金句与案例提炼拆页，禁止脱离原文胡编）】：\n" + sc
+	}
 	return fmt.Sprintf(`你只需为已锁定的画布模板填充纯内容，严格只输出一个 JSON 对象（不要输出 nodes、edges 或坐标）：
 {
   "title": "6~16字精炼标题",
@@ -463,7 +472,7 @@ func buildCanvasSlotFillPrompt(req canvasSlotFillRequest) string {
 1. 主题：「%s」（预置类型：%s，画幅：%s，平台：%s）。
 2. %s
 3. %s
-4. 若预置不是 xhs_batch，persona 省略或留空。%s`, req.Topic, req.PresetID, req.Ratio, req.Platform, charHint, modeHint, selfContainedRule)
+4. 若预置不是 xhs_batch，persona 省略或留空。%s%s`, req.Topic, req.PresetID, req.Ratio, req.Platform, charHint, modeHint, selfContainedRule, sourceSection)
 }
 
 func (s *Server) fillCanvasPresetSlots(ctx context.Context, req canvasSlotFillRequest) (canvasSlotFillResult, bool, string) {

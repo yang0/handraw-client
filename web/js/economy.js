@@ -108,13 +108,87 @@ export function parseEconomy(balRes) {
   const tier1k = quotaTiers.find((q) => q.resolution === "1K") || quotaTiers[0] || null;
   const totalFreeRemaining = quotaTiers.reduce((sum, q) => sum + q.remaining, 0);
   const specs = Array.isArray(rawEco?.specs) ? rawEco.specs : [];
-  // #250: null when the website predates check-in status (handraw-web#664).
+
+  // #950 / #951: additive freeGeneration expiry & daily check-in 1K fields from GET /api/economy.
+  const rawFreeGen = rawEco?.freeGeneration && typeof rawEco.freeGeneration === "object"
+    ? rawEco.freeGeneration
+    : null;
+  const parseExpiringGrant = (g) => {
+    if (!g || typeof g !== "object") return null;
+    const remaining = Math.max(0, Math.trunc(Number(g.remaining ?? g.remainingUnits ?? 0) || 0));
+    const expiresAt = typeof g.expiresAt === "string" && g.expiresAt.trim() ? g.expiresAt.trim() : null;
+    let hoursLeft = g.hoursLeft !== undefined && g.hoursLeft !== null && Number.isFinite(Number(g.hoursLeft))
+      ? Math.max(0, Math.trunc(Number(g.hoursLeft)))
+      : null;
+    let daysLeft = g.daysLeft !== undefined && g.daysLeft !== null && Number.isFinite(Number(g.daysLeft))
+      ? Math.max(0, Math.trunc(Number(g.daysLeft)))
+      : null;
+    if ((hoursLeft === null || daysLeft === null) && expiresAt) {
+      const ms = Date.parse(expiresAt) - Date.now();
+      if (Number.isFinite(ms)) {
+        const clampedMs = Math.max(0, ms);
+        if (hoursLeft === null) hoursLeft = Math.ceil(clampedMs / 3600000);
+        if (daysLeft === null) daysLeft = Math.ceil(clampedMs / 86400000);
+      }
+    }
+    return {
+      remaining,
+      expiresAt,
+      hoursLeft: hoursLeft ?? 0,
+      daysLeft: daysLeft ?? 0,
+      reason: typeof g.reason === "string" ? g.reason : "",
+      resolution: typeof g.resolution === "string" ? g.resolution.toUpperCase() : "1K",
+    };
+  };
+  const expiringGrants = Array.isArray(rawFreeGen?.expiringGrants)
+    ? rawFreeGen.expiringGrants.map(parseExpiringGrant).filter((g) => g && g.remaining > 0)
+    : [];
+  let soonestExpiringGrant = parseExpiringGrant(rawFreeGen?.soonestExpiringGrant);
+  if (!soonestExpiringGrant || soonestExpiringGrant.remaining <= 0) {
+    soonestExpiringGrant = null;
+    const nonCheckin = expiringGrants.filter((g) => g.reason !== "daily_checkin" && g.expiresAt);
+    if (nonCheckin.length > 0) {
+      nonCheckin.sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
+      soonestExpiringGrant = nonCheckin[0];
+    }
+  }
+  const dailyCheckinRemaining = Math.max(
+    0,
+    Math.trunc(Number(rawFreeGen?.dailyCheckinRemaining ?? 0) || 0)
+  );
+  const dailyCheckinExpiresAt =
+    typeof rawFreeGen?.dailyCheckinExpiresAt === "string" && rawFreeGen.dailyCheckinExpiresAt.trim()
+      ? rawFreeGen.dailyCheckinExpiresAt.trim()
+      : null;
+  const freeGeneration = {
+    expiringGrants,
+    soonestExpiringGrant,
+    dailyCheckinRemaining,
+    dailyCheckinExpiresAt,
+  };
+
+  // #250 / #848 / #951: null when the website predates check-in status (handraw-web#664, #942).
   const rawCheckin = rawEco?.checkin && typeof rawEco.checkin === "object" ? rawEco.checkin : null;
+  const checkinMonthCount = rawCheckin ? Math.max(0, Math.trunc(Number(rawCheckin.monthCount) || 0)) : 0;
+  const checkinMonthLimit = rawCheckin ? Math.max(0, Math.trunc(Number(rawCheckin.monthLimit) || 0)) : 0;
+  const checkinRewardFree1k = rawCheckin
+    ? (rawCheckin.checkinRewardFree1k !== undefined && rawCheckin.checkinRewardFree1k !== null
+        ? Math.max(0, Math.trunc(Number(rawCheckin.checkinRewardFree1k) || 0))
+        : 2)
+    : 0;
+  const checkinStreak = rawCheckin
+    ? Math.max(0, Math.trunc(Number(rawCheckin.checkinStreak) || 0))
+    : 0;
   const checkin = rawCheckin ? {
     checkedInToday: Boolean(rawCheckin.checkedInToday),
-    units: Math.max(0, Math.trunc(Number(rawCheckin.units) || 1)),
-    monthCount: Math.max(0, Math.trunc(Number(rawCheckin.monthCount) || 0)),
-    monthLimit: Math.max(0, Math.trunc(Number(rawCheckin.monthLimit) || 0)),
+    units: Math.max(1, Math.trunc(Number(rawCheckin.units) || 1)),
+    monthCount: checkinMonthCount,
+    monthLimit: checkinMonthLimit,
+    monthlyCapReached: Boolean(
+      rawCheckin.monthlyCapReached ?? (checkinMonthLimit > 0 && checkinMonthCount >= checkinMonthLimit)
+    ),
+    checkinRewardFree1k,
+    checkinStreak,
   } : null;
 
   return {
@@ -136,6 +210,11 @@ export function parseEconomy(balRes) {
     quotaTiers,
     tier1k,
     totalFreeRemaining,
+    expiringGrants,
+    soonestExpiringGrant,
+    dailyCheckinRemaining,
+    dailyCheckinExpiresAt,
+    freeGeneration,
     specs,
     checkin,
   };
@@ -235,6 +314,33 @@ export function computeResolutionHint({
   return null;
 }
 
+/**
+ * Formats the expiring-quota countdown notice shown in the economy popover &
+ * header tooltip when soonestExpiringGrant has remaining > 0 && daysLeft <= 7 (#950).
+ */
+export function formatExpiringQuotaText(soonest) {
+  if (!soonest || !(Number(soonest.remaining) > 0)) return "";
+  const daysLeft = Number(soonest.daysLeft ?? 0);
+  const hoursLeft = Number(soonest.hoursLeft ?? 0);
+  if (!Number.isFinite(daysLeft) || daysLeft > 7) return "";
+  if (hoursLeft > 0 && hoursLeft < 24) {
+    return `含 ${soonest.remaining} 张将于 ${hoursLeft} 小时后到期`;
+  }
+  const d = Math.max(1, Math.trunc(daysLeft));
+  return `含 ${soonest.remaining} 张将于 ${d} 天后到期`;
+}
+
+export function formatExpiringPillSuffix(soonest) {
+  if (!soonest || !(Number(soonest.remaining) > 0)) return "";
+  const daysLeft = Number(soonest.daysLeft ?? 0);
+  const hoursLeft = Number(soonest.hoursLeft ?? 0);
+  if (!Number.isFinite(daysLeft) || daysLeft > 7) return "";
+  if (hoursLeft > 0 && hoursLeft < 24) {
+    return `${hoursLeft}h到期`;
+  }
+  return `${Math.max(1, Math.trunc(daysLeft))}天到期`;
+}
+
 export function formatEconomyPillText(eco) {
   if (!eco?.loggedIn) return "";
   if (!eco.hasData) {
@@ -247,7 +353,10 @@ export function formatEconomyPillText(eco) {
     parts.push(formatYuanMicros(Number(eco.balanceCents) * 10000, 2, 2));
   }
   if (eco.points !== null) parts.push(`${eco.points} 积分`);
-  if (eco.tier1k) parts.push(`${eco.tier1k.resolution}剩${eco.tier1k.remaining}`);
+  if (eco.tier1k) {
+    const expSuffix = formatExpiringPillSuffix(eco.soonestExpiringGrant);
+    parts.push(expSuffix ? `${eco.tier1k.resolution}剩${eco.tier1k.remaining}·${expSuffix}` : `${eco.tier1k.resolution}剩${eco.tier1k.remaining}`);
+  }
   if (!parts.length) return "查看资产";
   if (eco.offline) parts.push("离线");
   return parts.join(" · ");

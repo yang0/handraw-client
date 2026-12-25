@@ -198,7 +198,7 @@ const ATMOSPHERE_OPTIONS = [
 
 const SUBTITLE_STYLE_OPTIONS = [
   ["none", "🚫 不烧录字幕（推荐 · 完整展示原漫旁白与气泡）"],
-  ["cinema_safe", "🎬 底部安全区字幕 + 角色朱砂名签"],
+  ["cinema_safe", "🎬 底部安全区字幕 + 角色醒目名签"],
   ["minimal", "📝 极简纯净字幕"],
 ];
 

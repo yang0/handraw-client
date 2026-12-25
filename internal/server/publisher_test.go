@@ -523,3 +523,300 @@ func TestPublisherToutiaoZhihuBaijiahaoTargets(t *testing.T) {
 		t.Fatalf("expected publish_job with 3 targets, got %+v", jobMsg)
 	}
 }
+
+func doPubTokenReq(t *testing.T, h http.Handler, pubToken, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf strings.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		buf = *strings.NewReader(string(b))
+	}
+	req := httptest.NewRequest(method, "http://127.0.0.1:18520"+path, &buf)
+	req.Host = "127.0.0.1:18520"
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if pubToken != "" {
+		req.Header.Set("X-Handraw-Publish-Token", pubToken)
+	}
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	return rr
+}
+
+func TestPublisherXPostDraftPublishReplyAndUncertain(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	pubToken := settings.EnsurePublishToken()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/publisher/ws?token=" + pubToken
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"chrome-extension://testxpost"}},
+	})
+	if err != nil {
+		t.Fatalf("dial ws failed: %v", err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "done")
+	_ = wsjson.Write(ctx, conn, map[string]any{"type": "hello", "version": "1.0.25"})
+	var welcome map[string]any
+	if err := wsjson.Read(ctx, conn, &welcome); err != nil {
+		t.Fatalf("read welcome failed: %v", err)
+	}
+
+	// 1. Security checks on X-Handraw-Publish-Token auth for publisher API endpoints (#912).
+	// Query-string token on POST must be refused (CSRF guard).
+	qReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18520/api/publisher/jobs?token="+pubToken, strings.NewReader(`{"targets":["x_post"]}`))
+	qReq.Host = "127.0.0.1:18520"
+	qRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(qRR, qReq)
+	if qRR.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for POST with query token only, got %d", qRR.Code)
+	}
+	// Foreign Origin with valid header must be refused.
+	fReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18520/api/publisher/jobs", strings.NewReader(`{"targets":["x_post"]}`))
+	fReq.Host = "127.0.0.1:18520"
+	fReq.Header.Set("Origin", "https://evil.example")
+	fReq.Header.Set("X-Handraw-Publish-Token", pubToken)
+	fRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(fRR, fReq)
+	if fRR.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for foreign origin, got %d", fRR.Code)
+	}
+	// Local automation script using X-Handraw-Publish-Token header can query status.
+	stRR := doPubTokenReq(t, srv.Handler(), pubToken, http.MethodGet, "/api/publisher/status", nil)
+	if stRR.Code != http.StatusOK || !strings.Contains(stRR.Body.String(), `"connected":true`) {
+		t.Fatalf("expected status 200 connected=true with X-Handraw-Publish-Token, got %d %s", stRR.Code, stRR.Body.String())
+	}
+
+	// 2. Validation rejects invalid publishMode and invalid/mismatched reply targets.
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+	}{
+		{
+			name: "invalid publishMode",
+			body: map[string]any{"targets": []string{"x_post"}, "overrides": map[string]any{"x_post": map[string]any{"publishMode": "live"}}},
+		},
+		{
+			name: "invalid replyToTweetId",
+			body: map[string]any{"targets": []string{"x_post"}, "overrides": map[string]any{"x_post": map[string]any{"replyToTweetId": "not-numeric"}}},
+		},
+		{
+			name: "invalid replyToUrl",
+			body: map[string]any{"targets": []string{"x_post"}, "overrides": map[string]any{"x_post": map[string]any{"replyToUrl": "https://example.com/foo"}}},
+		},
+		{
+			name: "mismatched replyToTweetId and replyToUrl",
+			body: map[string]any{"targets": []string{"x_post"}, "overrides": map[string]any{"x_post": map[string]any{
+				"replyToTweetId": "1900000000000000001",
+				"replyToUrl":     "https://x.com/yang02010/status/1900000000000000002",
+			}}},
+		},
+	} {
+		badRR := doPubTokenReq(t, srv.Handler(), pubToken, http.MethodPost, "/api/publisher/jobs", tc.body)
+		if badRR.Code != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400, got %d %s", tc.name, badRR.Code, badRR.Body.String())
+		}
+	}
+
+	// 3. Default x_post stays 100% draft-only when publishMode is omitted.
+	rrDraft := doPubTokenReq(t, srv.Handler(), pubToken, http.MethodPost, "/api/publisher/jobs", map[string]any{
+		"source":    "article",
+		"title":     "默认草稿测试",
+		"plainText": "默认仅存草稿",
+		"targets":   []string{"x_post"},
+	})
+	if rrDraft.Code != http.StatusOK {
+		t.Fatalf("draft job failed: %d %s", rrDraft.Code, rrDraft.Body.String())
+	}
+	var draftWS map[string]any
+	if err := wsjson.Read(ctx, conn, &draftWS); err != nil {
+		t.Fatalf("read draft ws msg failed: %v", err)
+	}
+	draftOv, _ := draftWS["overrides"].(map[string]any)
+	draftXOv, _ := draftOv["x_post"].(map[string]any)
+	if draftWS["mode"] != "draft" || draftXOv["publishMode"] != "draft" {
+		t.Fatalf("expected default draft mode, got ws=%#v", draftWS)
+	}
+	draftJobID, _ := draftWS["jobId"].(string)
+	_ = wsjson.Write(ctx, conn, map[string]any{
+		"type":      "job_progress",
+		"jobId":     draftJobID,
+		"platform":  "x_post",
+		"status":    "done",
+		"state":     "draft_saved",
+		"mode":      "draft",
+		"draftOnly": true,
+		"url":       "https://x.com/compose/post/unsent/drafts",
+		"draftUrl":  "https://x.com/compose/post/unsent/drafts",
+		"progress":  100,
+	})
+
+	// 4. Opt-in live publish + reply + backgroundTab + autoCloseTab -> structured tweetId/url in job & history.
+	rrLive := doPubTokenReq(t, srv.Handler(), pubToken, http.MethodPost, "/api/publisher/jobs", map[string]any{
+		"source": "x_pipeline",
+		"title":  "自回复实发测试",
+		"targets": []string{"x_post"},
+		"overrides": map[string]any{
+			"x_post": map[string]any{
+				"text":           "补充产品链接与说明",
+				"publishMode":    "publish",
+				"replyToTweetId": "1901234567890123456",
+				"backgroundTab":  true,
+				"autoCloseTab":   true,
+			},
+		},
+	})
+	if rrLive.Code != http.StatusOK {
+		t.Fatalf("live reply job failed: %d %s", rrLive.Code, rrLive.Body.String())
+	}
+	var liveWS map[string]any
+	if err := wsjson.Read(ctx, conn, &liveWS); err != nil {
+		t.Fatalf("read live ws msg failed: %v", err)
+	}
+	liveOv, _ := liveWS["overrides"].(map[string]any)
+	liveXOv, _ := liveOv["x_post"].(map[string]any)
+	if liveXOv["publishMode"] != "publish" || liveXOv["replyToTweetId"] != "1901234567890123456" ||
+		liveXOv["replyToUrl"] != "https://x.com/i/status/1901234567890123456" ||
+		liveXOv["backgroundTab"] != true || liveXOv["autoCloseTab"] != true {
+		t.Fatalf("unexpected live x_post overrides: %#v", liveXOv)
+	}
+	liveJobID, _ := liveWS["jobId"].(string)
+	replyNewID := "1901234567890999999"
+	replyNewURL := "https://x.com/yang02010/status/" + replyNewID
+	_ = wsjson.Write(ctx, conn, map[string]any{
+		"type":           "job_progress",
+		"jobId":          liveJobID,
+		"platform":       "x_post",
+		"status":         "done",
+		"state":          "published",
+		"mode":           "publish",
+		"draftOnly":      false,
+		"tweetId":        replyNewID,
+		"url":            replyNewURL,
+		"postUrl":        replyNewURL,
+		"replyToTweetId": "1901234567890123456",
+		"progress":       100,
+		"message":        "已发布 X 回复",
+	})
+
+	deadline := time.Now().Add(3 * time.Second)
+	var liveJobResp struct {
+		Job PublishJobState `json:"job"`
+	}
+	for time.Now().Before(deadline) {
+		rrGet := doPubTokenReq(t, srv.Handler(), pubToken, http.MethodGet, "/api/publisher/jobs/"+liveJobID, nil)
+		_ = json.Unmarshal(rrGet.Body.Bytes(), &liveJobResp)
+		if liveJobResp.Job.Status == "done" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	xr := liveJobResp.Job.Results["x_post"]
+	if xr == nil || xr.Status != "done" || xr.State != "published" || xr.Mode != "publish" ||
+		xr.DraftOnly || xr.TweetID != replyNewID || xr.URL != replyNewURL || xr.PostURL != replyNewURL ||
+		xr.ReplyToTweetID != "1901234567890123456" {
+		t.Fatalf("unexpected live x_post result: %+v", xr)
+	}
+	// Verify /api/publisher/history also exposes the structured fields.
+	histRR := doPubTokenReq(t, srv.Handler(), pubToken, http.MethodGet, "/api/publisher/history", nil)
+	if histRR.Code != http.StatusOK || !strings.Contains(histRR.Body.String(), `"tweetId":"`+replyNewID+`"`) || !strings.Contains(histRR.Body.String(), `"state":"published"`) {
+		t.Fatalf("expected structured x_post fields in history, got %d %s", histRR.Code, histRR.Body.String())
+	}
+
+	// 5. Uncertain state when submit was clicked and confirmation timed out.
+	rrUnc := doPubTokenReq(t, srv.Handler(), pubToken, http.MethodPost, "/api/publisher/jobs", map[string]any{
+		"source":      "x_pipeline",
+		"title":       "不确定状态测试",
+		"publishMode": "publish",
+		"targets":     []string{"x_post"},
+	})
+	if rrUnc.Code != http.StatusOK {
+		t.Fatalf("uncertain test job failed: %d %s", rrUnc.Code, rrUnc.Body.String())
+	}
+	var uncWS map[string]any
+	if err := wsjson.Read(ctx, conn, &uncWS); err != nil {
+		t.Fatalf("read unc ws msg failed: %v", err)
+	}
+	uncJobID, _ := uncWS["jobId"].(string)
+	_ = wsjson.Write(ctx, conn, map[string]any{
+		"type":      "job_progress",
+		"jobId":     uncJobID,
+		"platform":  "x_post",
+		"status":    "uncertain",
+		"state":     "uncertain",
+		"mode":      "publish",
+		"draftOnly": false,
+		"progress":  90,
+		"error":     "已点击发布按钮但确认超时",
+	})
+
+	deadlineUnc := time.Now().Add(3 * time.Second)
+	var uncJobResp struct {
+		Job PublishJobState `json:"job"`
+	}
+	for time.Now().Before(deadlineUnc) {
+		rrGet := doPubTokenReq(t, srv.Handler(), pubToken, http.MethodGet, "/api/publisher/jobs/"+uncJobID, nil)
+		_ = json.Unmarshal(rrGet.Body.Bytes(), &uncJobResp)
+		if uncJobResp.Job.Status == "uncertain" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if uncJobResp.Job.Status != "uncertain" {
+		t.Fatalf("expected aggregate job status=uncertain, got %+v", uncJobResp.Job)
+	}
+	if r := uncJobResp.Job.Results["x_post"]; r == nil || r.Status != "uncertain" || r.State != "uncertain" || r.Mode != "publish" || r.DraftOnly {
+		t.Fatalf("unexpected uncertain x_post result: %+v", r)
+	}
+
+	// 6. Disconnect after submit phase (progress >= 75) on x_post publish job marks uncertain (never blind error).
+	rrDrop := doPubTokenReq(t, srv.Handler(), pubToken, http.MethodPost, "/api/publisher/jobs", map[string]any{
+		"source":      "x_pipeline",
+		"title":       "提交后断连防重发测试",
+		"publishMode": "publish",
+		"targets":     []string{"x_post"},
+	})
+	if rrDrop.Code != http.StatusOK {
+		t.Fatalf("drop job failed: %d %s", rrDrop.Code, rrDrop.Body.String())
+	}
+	var dropWS map[string]any
+	if err := wsjson.Read(ctx, conn, &dropWS); err != nil {
+		t.Fatalf("read drop ws msg failed: %v", err)
+	}
+	dropJobID, _ := dropWS["jobId"].(string)
+	_ = wsjson.Write(ctx, conn, map[string]any{
+		"type":      "job_progress",
+		"jobId":     dropJobID,
+		"platform":  "x_post",
+		"status":    "running",
+		"state":     "running",
+		"mode":      "publish",
+		"draftOnly": false,
+		"progress":  80,
+		"message":   "正在提交发布 X 推文…",
+	})
+	time.Sleep(60 * time.Millisecond)
+	_ = conn.Close(websocket.StatusGoingAway, "dropped mid-submit")
+
+	deadlineDrop := time.Now().Add(3 * time.Second)
+	var dropResp struct {
+		Job PublishJobState `json:"job"`
+	}
+	for time.Now().Before(deadlineDrop) {
+		rrGet := doPubTokenReq(t, srv.Handler(), pubToken, http.MethodGet, "/api/publisher/jobs/"+dropJobID, nil)
+		_ = json.Unmarshal(rrGet.Body.Bytes(), &dropResp)
+		if dropResp.Job.Status == "uncertain" {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("expected post-click disconnect to mark job uncertain, got %+v", dropResp.Job)
+}

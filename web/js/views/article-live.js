@@ -1605,7 +1605,10 @@ export function createArticleLiveEditor(opts) {
       closeModal();
       cmView.focus();
     };
-    urlIn.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
+    urlIn.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Enter") { e.preventDefault(); submit(); }
+    });
     showModal("添加外部链接", el("div", { class: "col", style: { gap: "10px" } },
       el("div", { class: "field" }, el("label", null, "显示文字"), labelIn),
       el("div", { class: "field" }, el("label", null, "链接 URL"), urlIn)

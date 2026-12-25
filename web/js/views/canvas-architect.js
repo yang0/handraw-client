@@ -1233,7 +1233,14 @@ export function createCanvasArchitectController({
     if (cfg.assetKitId) await loadAssetKitDetail(cfg.assetKitId);
     const fresh = buildInstantPresetProposal(proposal.presetId, { ...cfg, topic });
     Object.assign(proposal, fresh);
-    proposal.presetConfig = { ...(proposal.presetConfig || {}), assetKitId: cfg.assetKitId || "", selectedCharIds: cfg.selectedCharIds || [] };
+    proposal.presetConfig = {
+      ...(proposal.presetConfig || {}),
+      assetKitId: cfg.assetKitId || "",
+      selectedCharIds: cfg.selectedCharIds || [],
+      sourceContent: cfg.sourceContent || "",
+      sourceArticleTitle: cfg.sourceArticleTitle || "",
+      sourceArticlePath: cfg.sourceArticlePath || "",
+    };
     let effectiveTopic = topic;
     if (cfg.assetKitId && Array.isArray(cfg.selectedCharIds) && cfg.selectedCharIds.length > 0) {
       const kit = assetKitDetailsCache.get(cfg.assetKitId);
@@ -1249,6 +1256,7 @@ export function createCanvasArchitectController({
       const res = await api("POST", "/api/canvas/architect/fill", {
         presetId: proposal.presetId,
         topic: effectiveTopic,
+        sourceContent: String(cfg.sourceContent || "").trim() || undefined,
         characterCount: Number(cfg.characterCount || 0),
         pageCount: Number(cfg.pageCount || 1),
         ratio: String(cfg.ratio || "3:4"),
@@ -1701,6 +1709,9 @@ export function createCanvasArchitectController({
           ...(proposal.presetConfig || {}),
           assetKitId: nextCfg.assetKitId || "",
           selectedCharIds: Array.isArray(nextCfg.selectedCharIds) ? nextCfg.selectedCharIds : [],
+          sourceContent: nextCfg.sourceContent || "",
+          sourceArticleTitle: nextCfg.sourceArticleTitle || "",
+          sourceArticlePath: nextCfg.sourceArticlePath || "",
         };
         applyAssetKitToProposal(proposal, proposal.presetConfig);
         proposal._slotFilled = false;
@@ -1982,6 +1993,12 @@ export function createCanvasArchitectController({
           )
         );
 
+    const articleBannerEl = proposal.presetConfig?.sourceArticleTitle
+      ? el("div", { class: "pc-arch-article-banner" },
+          `📄 已关联文章《${proposal.presetConfig.sourceArticleTitle}》（${String(proposal.presetConfig.sourceContent || "").length} 字）· AI 填充将严格基于原文观点与结构拆页`
+        )
+      : null;
+
     return el("div", { class: "pc-architect-blueprint" },
       el("div", { class: "pc-architect-blueprint-head" },
         el("div", { class: "row", style: { gap: "7px", alignItems: "center", flexWrap: "wrap" } },
@@ -1991,6 +2008,7 @@ export function createCanvasArchitectController({
         el("span", { class: "muted mono", style: { fontSize: "11.5px" } }, `${nodes.length} 节点 · ${edges.length} 连线`)
       ),
       proposal.summary ? el("div", { class: "pc-architect-blueprint-desc" }, proposal.summary) : null,
+      articleBannerEl,
       chainEl,
       stylesRow,
       quickCfgEl,
@@ -2597,7 +2615,7 @@ export function createCanvasArchitectController({
     paint,
     resetForNewCanvas,
     clearAnimTimers,
-    openOnboardingDialog: ({ fresh = false, assetKitId = "" } = {}) => {
+    openOnboardingDialog: ({ fresh = false, assetKitId = "", fromArticlePreset = null } = {}) => {
       resetNovelPickerSelection();
       novelBooksList = null;
       assetKitsListCache = null;
@@ -2610,7 +2628,48 @@ export function createCanvasArchitectController({
       state.onboardingActive = true;
       state.activePanel = "";
       renderWorkspace();
-      paint({ focusInput: !assetKitId });
+      paint({ focusInput: !assetKitId && !fromArticlePreset });
+      if (fromArticlePreset) {
+        const targetId = String(fromArticlePreset.presetId || "single_post").trim();
+        const targetPreset = CANVAS_PRESETS.find((p) => p.id === targetId)
+          || CANVAS_PRESETS.find((p) => p.id === "single_post")
+          || CANVAS_PRESETS[0];
+        if (targetPreset) {
+          handlePresetClick(targetPreset);
+          const lastMsg = [...(state.architectMessages || [])].reverse().find((m) => m.proposal?.presetId);
+          if (lastMsg?.proposal) {
+            const baseCfg = lastMsg.proposal.presetConfig || defaultPresetConfig(targetPreset.id, catalog);
+            const nextCfg = {
+              ...baseCfg,
+              topic: String(fromArticlePreset.topic || fromArticlePreset.sourceArticleTitle || baseCfg.topic || "").trim(),
+              pageCount: Number(fromArticlePreset.pageCount || baseCfg.pageCount || 6),
+              ratio: String(fromArticlePreset.ratio || baseCfg.ratio || "3:4"),
+              platform: String(fromArticlePreset.platform || baseCfg.platform || "xiaohongshu"),
+              characterCount: fromArticlePreset.characterCount !== undefined ? Number(fromArticlePreset.characterCount) : Number(baseCfg.characterCount || 0),
+              includeCopy: fromArticlePreset.includeCopy !== undefined ? Boolean(fromArticlePreset.includeCopy) : Boolean(baseCfg.includeCopy),
+              ...(Array.isArray(fromArticlePreset.styleIds) && fromArticlePreset.styleIds.length ? { styleIds: fromArticlePreset.styleIds } : {}),
+            };
+            const rebuilt = buildInstantPresetProposal(targetPreset.id, nextCfg);
+            Object.assign(lastMsg.proposal, rebuilt);
+            lastMsg.proposal.presetConfig = {
+              ...(lastMsg.proposal.presetConfig || nextCfg),
+              sourceContent: String(fromArticlePreset.sourceContent || "").trim(),
+              sourceArticleTitle: String(fromArticlePreset.sourceArticleTitle || nextCfg.topic || "").trim(),
+              sourceArticlePath: String(fromArticlePreset.sourceArticlePath || "").trim(),
+            };
+            const artTitle = lastMsg.proposal.presetConfig.sourceArticleTitle;
+            const artLen = lastMsg.proposal.presetConfig.sourceContent.length;
+            lastMsg.content = artTitle
+              ? `已载入文章《${artTitle}》（${artLen} 字）到「${targetPreset.title}」蓝图。可先选画风或角色，点「✨ AI 填充并创建」即可严格基于原文拆页出图。`
+              : `已载入文章到「${targetPreset.title}」蓝图。`;
+            paint({ scrollToBottom: true });
+            if (fromArticlePreset.autoFill) {
+              void fillAndMaterializePreset(lastMsg.proposal);
+            }
+          }
+        }
+        return;
+      }
       if (assetKitId) {
         const rolePreset = CANVAS_PRESETS.find((p) => p.id === "role_series") || CANVAS_PRESETS[0];
         if (rolePreset) {

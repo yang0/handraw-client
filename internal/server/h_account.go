@@ -854,7 +854,114 @@ func (s *Server) balance(w http.ResponseWriter, r *http.Request) (any, error) {
 		}, nil
 	}
 	_ = s.DB.SetKV("balance_cache", raw)
+	s.maybeNotifyExpiringQuota(raw)
 	return map[string]any{"loggedIn": true, "economy": raw}, nil
+}
+
+var cstZone = time.FixedZone("CST", 8*3600)
+
+// maybeNotifyExpiringQuota inspects GET /api/economy's additive
+// freeGeneration.soonestExpiringGrant and delivers at most one non-intrusive
+// OS tray notification per CST day when remaining >= 10 and expiry is within
+// <= 72h (or <= 24h), deduplicated in SQLite kv (#950).
+func (s *Server) maybeNotifyExpiringQuota(raw json.RawMessage) {
+	if s == nil || s.DB == nil || s.Host == nil || len(raw) == 0 {
+		return
+	}
+	nh, ok := s.Host.(NotifierHost)
+	if !ok {
+		return
+	}
+	var eco struct {
+		FreeGeneration *struct {
+			SoonestExpiringGrant *struct {
+				Remaining int    `json:"remaining"`
+				ExpiresAt string `json:"expiresAt"`
+				HoursLeft *int   `json:"hoursLeft"`
+				DaysLeft  *int   `json:"daysLeft"`
+			} `json:"soonestExpiringGrant"`
+		} `json:"freeGeneration"`
+	}
+	if err := json.Unmarshal(raw, &eco); err != nil || eco.FreeGeneration == nil || eco.FreeGeneration.SoonestExpiringGrant == nil {
+		return
+	}
+	g := eco.FreeGeneration.SoonestExpiringGrant
+	if g.Remaining < 10 {
+		return
+	}
+	now := time.Now()
+	if s.nowFn != nil {
+		now = s.nowFn()
+	}
+	hoursLeft := -1
+	if g.HoursLeft != nil {
+		hoursLeft = *g.HoursLeft
+	}
+	daysLeft := -1
+	if g.DaysLeft != nil {
+		daysLeft = *g.DaysLeft
+	}
+	if hoursLeft < 0 && strings.TrimSpace(g.ExpiresAt) != "" {
+		if exp, err := time.Parse(time.RFC3339, strings.TrimSpace(g.ExpiresAt)); err == nil {
+			rem := exp.Sub(now)
+			if rem <= 0 {
+				return
+			}
+			hoursLeft = int((rem + time.Hour - 1) / time.Hour)
+			if daysLeft < 0 {
+				daysLeft = int((rem + 24*time.Hour - 1) / (24 * time.Hour))
+			}
+		}
+	}
+	withinWindow := false
+	if hoursLeft > 0 && hoursLeft <= 72 {
+		withinWindow = true
+	} else if hoursLeft < 0 && daysLeft > 0 && daysLeft <= 3 {
+		withinWindow = true
+	}
+	if !withinWindow {
+		return
+	}
+
+	tokenFP := "anon"
+	if s.Site != nil {
+		tokenFP = s.Site.TokenFingerprint()
+	}
+	todayCST := now.In(cstZone).Format("2006-01-02")
+	kvKey := "expiring_quota_toast_day:" + tokenFP
+
+	s.quotaNotifyMu.Lock()
+	var lastDay string
+	_ = s.DB.GetKV(kvKey, &lastDay)
+	if lastDay == todayCST {
+		s.quotaNotifyMu.Unlock()
+		return
+	}
+	if err := s.DB.SetKV(kvKey, todayCST); err != nil {
+		s.quotaNotifyMu.Unlock()
+		return
+	}
+	s.quotaNotifyMu.Unlock()
+
+	title := "手绘风 · 免费额度即将到期"
+	var msg string
+	if hoursLeft > 0 && hoursLeft <= 24 {
+		msg = fmt.Sprintf("你有 %d 张免费 1K 生图额度将在 %d 小时内到期，打开工作台即可一键出图。", g.Remaining, hoursLeft)
+	} else {
+		d := daysLeft
+		if d <= 0 && hoursLeft > 0 {
+			d = (hoursLeft + 23) / 24
+		}
+		if d < 1 {
+			d = 1
+		}
+		msg = fmt.Sprintf("你有 %d 张免费 1K 生图额度将在 %d 天内到期，趁有效期内多创作几张吧。", g.Remaining, d)
+	}
+	go func() {
+		if err := nh.Notify(title, msg); err != nil && s.Log != nil {
+			s.Log.Warn("expiring quota toast failed", "err", err)
+		}
+	}()
 }
 
 // checkinMu keeps a double click from sending two check-in requests (#250).
@@ -1050,6 +1157,163 @@ func (s *Server) siteHistorySWROptions(force bool) swrOptions {
 	}
 }
 
+func (s *Server) buildSiteHistoryLocalRunsMap(payload json.RawMessage) map[string]string {
+	out := map[string]string{}
+	if s.DB == nil || len(payload) == 0 {
+		return out
+	}
+	var raw any
+	if json.Unmarshal(payload, &raw) != nil {
+		return out
+	}
+	var list []any
+	switch v := raw.(type) {
+	case []any:
+		list = v
+	case map[string]any:
+		for _, k := range []string{"items", "generations", "runs"} {
+			if arr, ok := v[k].([]any); ok {
+				list = arr
+				break
+			}
+		}
+	}
+	var remoteIDs, workIDs []string
+	for _, it := range list {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, k := range []string{"id", "genId", "runId"} {
+			if sVal := strings.TrimSpace(asString(m[k])); sVal != "" {
+				remoteIDs = append(remoteIDs, sVal)
+			}
+		}
+		for _, k := range []string{"workId", "publishedWorkId"} {
+			if sVal := strings.TrimSpace(asString(m[k])); sVal != "" {
+				workIDs = append(workIDs, sVal)
+			}
+		}
+	}
+	if mapped, err := s.DB.FindLocalRunsByRemoteKeys(remoteIDs, workIDs); err == nil {
+		out = mapped
+	}
+	// Fallback match (#870): locally-generated site-model runs may not store remote genId,
+	// so match unmatched history items against recent local runs by normalized title/prompt snippet.
+	normKey := func(raw string) string {
+		s := strings.TrimSpace(raw)
+		for _, pfx := range []string{"封面主标题：", "画面主标题：", "主标题：", "画面：", "提示词："} {
+			s = strings.TrimPrefix(s, pfx)
+		}
+		s = strings.TrimLeft(s, "「『“\"【[")
+		s = strings.Join(strings.Fields(s), "")
+		rs := []rune(strings.ToLower(s))
+		if len(rs) > 22 {
+			rs = rs[:22]
+		}
+		if len(rs) < 5 {
+			return ""
+		}
+		return string(rs)
+	}
+	var unmatched []struct {
+		histID string
+		keys   []string
+	}
+	for _, it := range list {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		hid := ""
+		for _, k := range []string{"id", "genId", "runId"} {
+			if sVal := strings.TrimSpace(asString(m[k])); sVal != "" {
+				hid = sVal
+				break
+			}
+		}
+		wid := ""
+		for _, k := range []string{"workId", "publishedWorkId"} {
+			if sVal := strings.TrimSpace(asString(m[k])); sVal != "" {
+				wid = sVal
+				break
+			}
+		}
+		if hid == "" || out[hid] != "" || (wid != "" && out[wid] != "") {
+			continue
+		}
+		var ks []string
+		for _, f := range []string{"title", "originalRequest", "prompt"} {
+			if nk := normKey(asString(m[f])); nk != "" {
+				ks = append(ks, nk)
+			}
+		}
+		if len(ks) > 0 {
+			unmatched = append(unmatched, struct {
+				histID string
+				keys   []string
+			}{histID: hid, keys: ks})
+		}
+	}
+	if len(unmatched) > 0 {
+		if recent, _, err := s.DB.ListRuns(store.RunQuery{Limit: 300}); err == nil && len(recent) > 0 {
+			localByKey := map[string]string{}
+			for _, run := range recent {
+				if run.Status != "done" && run.Status != "partial" {
+					continue
+				}
+				for _, f := range []string{run.Title, run.OriginalRequest, run.PromptZh} {
+					if nk := normKey(f); nk != "" && localByKey[nk] == "" {
+						localByKey[nk] = run.ID
+					}
+				}
+			}
+			for _, u := range unmatched {
+				for _, nk := range u.keys {
+					if lid := localByKey[nk]; lid != "" {
+						out[u.histID] = lid
+						break
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (s *Server) buildLocalThumbsForRunIDs(localRuns map[string]string) map[string]string {
+	thumbs := map[string]string{}
+	if s.DB == nil || len(localRuns) == 0 {
+		return thumbs
+	}
+	seen := map[string]bool{}
+	for _, runID := range localRuns {
+		runID = strings.TrimSpace(runID)
+		if runID == "" || seen[runID] {
+			continue
+		}
+		seen[runID] = true
+		run, err := s.DB.GetRun(runID)
+		if err != nil {
+			continue
+		}
+		for _, im := range run.Images {
+			if im.Status != "done" {
+				continue
+			}
+			p := strings.TrimSpace(im.Thumb)
+			if p == "" {
+				p = strings.TrimSpace(im.Path)
+			}
+			if p != "" {
+				thumbs[runID] = p
+				break
+			}
+		}
+	}
+	return thumbs
+}
+
 func (s *Server) siteHistory(w http.ResponseWriter, r *http.Request) (any, error) {
 	if !s.Site.LoggedIn() {
 		return nil, site.ErrNotLoggedIn
@@ -1061,7 +1325,13 @@ func (s *Server) siteHistory(w http.ResponseWriter, r *http.Request) (any, error
 		if err != nil {
 			return nil, err
 		}
-		out := map[string]any{"data": res.Payload, "siteBase": s.Site.Base()}
+		localRuns := s.buildSiteHistoryLocalRunsMap(res.Payload)
+		out := map[string]any{
+			"data":        res.Payload,
+			"siteBase":    s.Site.Base(),
+			"localRuns":   localRuns,
+			"localThumbs": s.buildLocalThumbsForRunIDs(localRuns),
+		}
 		if res.Cached {
 			out["cached"] = true
 		}
@@ -1081,9 +1351,11 @@ func (s *Server) siteHistory(w http.ResponseWriter, r *http.Request) (any, error
 		if err2 != nil {
 			return nil, err
 		}
-		return map[string]any{"data": raw2, "siteBase": s.Site.Base()}, nil
+		localRuns := s.buildSiteHistoryLocalRunsMap(raw2)
+		return map[string]any{"data": raw2, "siteBase": s.Site.Base(), "localRuns": localRuns, "localThumbs": s.buildLocalThumbsForRunIDs(localRuns)}, nil
 	}
-	return map[string]any{"data": raw, "siteBase": s.Site.Base()}, nil
+	localRuns := s.buildSiteHistoryLocalRunsMap(raw)
+	return map[string]any{"data": raw, "siteBase": s.Site.Base(), "localRuns": localRuns, "localThumbs": s.buildLocalThumbsForRunIDs(localRuns)}, nil
 }
 
 func (s *Server) siteHistoryDelete(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -1146,12 +1418,27 @@ func (s *Server) siteHistoryDownload(w http.ResponseWriter, r *http.Request) (an
 	if len(body.Images) == 0 {
 		return nil, bad("没有可下载的图片")
 	}
+	siteRunKey := firstStr(body.SiteRun, r.PathValue("id"))
+	pubWID := strings.TrimSpace(body.WorkID)
+	if s.DB != nil && (siteRunKey != "" || pubWID != "") {
+		if existingMap, err := s.DB.FindLocalRunsByRemoteKeys([]string{siteRunKey}, []string{pubWID}); err == nil {
+			localID := existingMap[siteRunKey]
+			if localID == "" {
+				localID = existingMap[pubWID]
+			}
+			if localID != "" {
+				if existingRun, gErr := s.DB.GetRun(localID); gErr == nil {
+					normalizeRunDisplayTitle(&existingRun)
+					return map[string]any{"run": existingRun, "alreadySynced": true}, nil
+				}
+			}
+		}
+	}
 	runID := jobs.NewID("run")
 	dir := jobs.RunDir(runID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	pubWID := strings.TrimSpace(body.WorkID)
 	pubURL := strings.TrimSpace(body.WorkURL)
 	if pubWID != "" && pubURL == "" && s.Site != nil {
 		pubURL = strings.TrimRight(s.Site.Base(), "/") + "/t/work-" + pubWID
@@ -1167,7 +1454,7 @@ func (s *Server) siteHistoryDownload(w http.ResponseWriter, r *http.Request) (an
 		Source:          "site",
 		Status:          "done",
 		Dir:             dir,
-		RemoteRunID:     firstStr(body.SiteRun, r.PathValue("id")),
+		RemoteRunID:     siteRunKey,
 		PublishedWorkID: pubWID,
 		PublishedURL:    pubURL,
 	}

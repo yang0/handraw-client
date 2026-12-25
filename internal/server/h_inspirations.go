@@ -1174,6 +1174,7 @@ func (s *Server) inspirationsPatch(w http.ResponseWriter, r *http.Request) (any,
 		Title          *string            `json:"title"`
 		Prompt         *string            `json:"prompt"`
 		PromptZh       *string            `json:"promptZh"`
+		RawText        *string            `json:"rawText"`
 		Notes          *string            `json:"notes"`
 		Folder         *string            `json:"folder"`
 		Tags           *[]string          `json:"tags"`
@@ -1197,6 +1198,9 @@ func (s *Server) inspirationsPatch(w http.ResponseWriter, r *http.Request) (any,
 	}
 	if body.PromptZh != nil {
 		d.PromptZh = strings.TrimSpace(*body.PromptZh)
+	}
+	if body.RawText != nil {
+		d.RawText = strings.TrimSpace(*body.RawText)
 	}
 	if body.Notes != nil {
 		d.Notes = strings.TrimSpace(*body.Notes)
@@ -2011,12 +2015,38 @@ func (s *Server) inspirationsOrganize(w http.ResponseWriter, r *http.Request) (a
 	return resp, nil
 }
 
+var reDefaultInspFilenameTitle = regexp.MustCompile(`(?i)^(?:img|dsc|screenshot|snipaste|media|image|photo|wechatimg|wx_camera|微信图片|截屏|屏幕截图)[\s_\-\d().]*$|\.(?:png|jpe?g|webp|gif|bmp|avif)$`)
+
+func isDefaultInspirationTitle(title string) bool {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return true
+	}
+	low := strings.ToLower(t)
+	switch low {
+	case "未命名", "未命名灵感", "无提示词", "暂无提示词", "无效提示词", "纯图", "纯图收藏", "图片灵感", "小红书灵感", "灵感收藏", "untitled", "image":
+		return true
+	}
+	if strings.Contains(t, "无提示词") || strings.Contains(t, "暂无提示词") || strings.Contains(t, "未命名灵感") {
+		return true
+	}
+	return reDefaultInspFilenameTitle.MatchString(t)
+}
+
 func (s *Server) inspirationsReversePrompt(w http.ResponseWriter, r *http.Request) (any, error) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	item, err := s.readInspiration(id)
 	if err != nil {
 		return nil, err
 	}
+	var body struct {
+		Apply *bool `json:"apply"`
+	}
+	if r.Body != nil {
+		_ = decode(r, &body)
+	}
+	shouldApply := body.Apply == nil || *body.Apply
+
 	image := strings.TrimSpace(item.ImagePath)
 	if image == "" && strings.HasPrefix(strings.TrimSpace(item.ImageURL), "data:image/") {
 		image = item.ImageURL
@@ -2048,10 +2078,57 @@ func (s *Server) inspirationsReversePrompt(w http.ResponseWriter, r *http.Reques
 	if err := json.Unmarshal([]byte(text), &parsed); err != nil {
 		return nil, bad("模型未返回完整的提示词方案，请重试")
 	}
-	if strings.TrimSpace(fmt.Sprint(parsed["prompt"])) == "" && strings.TrimSpace(fmt.Sprint(parsed["promptZh"])) == "" {
+	prompt := strings.TrimSpace(asString(parsed["prompt"]))
+	promptZh := strings.TrimSpace(asString(parsed["promptZh"]))
+	if prompt == "" {
+		prompt = promptZh
+	}
+	if prompt == "" {
 		return nil, bad("模型未返回可用的提示词，请重试")
 	}
-	return map[string]any{"ok": true, "result": parsed}, nil
+	resp := map[string]any{"ok": true, "result": parsed}
+	if !shouldApply {
+		return resp, nil
+	}
+
+	d := item.inspirationData
+	d.Prompt = prompt
+	if promptZh != "" {
+		d.PromptZh = promptZh
+	}
+	d.RawText = prompt
+	titleUpdated := false
+	if newTitle := strings.TrimSpace(asString(parsed["title"])); newTitle != "" && isDefaultInspirationTitle(d.Title) {
+		d.Title = firstNRunes(newTitle, 24)
+		titleUpdated = true
+	}
+	saved, err := s.saveInspiration(id, d)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(saved.Folder) == "" {
+		saved = s.autoAssignInspirationFolder(r.Context(), saved)
+	}
+	s.Emit("inspirations", map[string]any{"updated": true, "id": saved.ID})
+	resp["item"] = saved
+	resp["titleUpdated"] = titleUpdated
+	if saved.PublishedID != "" {
+		if s.Site == nil || !s.Site.LoggedIn() {
+			resp["cloudSynced"] = false
+			resp["cloudSyncError"] = "请先登录手绘风账号后再同步到网上"
+		} else {
+			syncCtx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+			synced, syncErr := s.syncPublishedInspirationOnline(syncCtx, saved)
+			cancel()
+			if synced {
+				resp["cloudSynced"] = true
+			} else if syncErr != nil {
+				resp["cloudSynced"] = false
+				resp["cloudSyncError"] = syncErr.Error()
+			}
+		}
+	}
+	return resp, nil
 }
 
 type inspirationPublishOptions struct {

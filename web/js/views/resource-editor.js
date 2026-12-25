@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, inkFeedback, localImg, pulseAnchor, showModal, showStackedModal, toast } from "../api.js";
+import { api, clear, closeModal, el, galleryImg, inkFeedback, localImg, pulseAnchor, showModal, showStackedModal, toast } from "../api.js";
 import { createAutoShareMicroPill } from "../autoshare.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import {
@@ -24,7 +24,18 @@ function initialCoverImage(initial) {
       if (clean) return clean;
     }
   }
+  const remote = String(initial?.remoteImageUrl || "").trim();
+  if (remote) return remote;
   return "";
+}
+
+function previewCoverSrc(pathOrUrl) {
+  const s = String(pathOrUrl || "").trim();
+  if (!s) return "";
+  if (s.startsWith("/api/") || s.startsWith("/uploads/") || s.startsWith("/images/")) {
+    return galleryImg(s, 480);
+  }
+  return localImg(s);
 }
 
 function openResourceEditor(kind, initial = {}, onSaved, opts = {}) {
@@ -371,7 +382,7 @@ function openResourceEditor(kind, initial = {}, onSaved, opts = {}) {
       mediaStage.classList.add("is-empty");
       mediaStage.append(
         el("div", { class: "re-empty-ico", "aria-hidden": "true" }, isLayout ? "📐" : "🎨"),
-        el("strong", { class: "re-empty-title" }, "添加 1 张参考封面图（选填）"),
+        el("strong", { class: "re-empty-title" }, isLayout ? "添加 1 张参考封面图（选填）" : "添加 1 张参考封面图（必填）"),
         el("p", { class: "muted re-empty-sub" }, "支持拖拽、Ctrl/⌘ + V 粘贴，或从作品库 / 灵感库挑选并带入提示词"),
         el("div", { class: "re-source-btns" },
           el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => fileInput.click() }, "📁 本地选图"),
@@ -383,9 +394,17 @@ function openResourceEditor(kind, initial = {}, onSaved, opts = {}) {
       );
       mediaActionsBar.classList.add("hidden");
     } else {
-      mediaStage.classList.remove("is-empty");
+      mediaStage.classList.remove("is-empty", "is-missing-cover");
+      const previewImg = el("img", { class: "re-hero-img", src: previewCoverSrc(coverImage), alt: `${label}封面预览` });
+      previewImg.dataset.localFallback = "1";
+      previewImg.addEventListener("error", () => {
+        if (!previewImg.isConnected) return;
+        coverImage = "";
+        uploadStatus.textContent = "原封面图文件已丢失，请重新选择 1 张封面图";
+        renderMedia();
+      }, { once: true });
       mediaStage.append(
-        el("img", { class: "re-hero-img", src: localImg(coverImage), alt: `${label}封面预览` }),
+        previewImg,
         el("span", { class: "re-cover-pill" }, "封面参考图")
       );
       mediaActionsBar.classList.remove("hidden");
@@ -522,6 +541,11 @@ function openResourceEditor(kind, initial = {}, onSaved, opts = {}) {
       descIn.focus();
       return toast(isLayout ? "请填写排版与构图约束" : "请填写视觉特征描述");
     }
+    if (!isLayout && !coverImage) {
+      mediaStage.classList.add("is-missing-cover");
+      mediaStage.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+      return toast("请先添加 1 张画风封面图（可上传、粘贴或从作品/灵感库挑选）");
+    }
     isSaving = true;
     syncActionButtons();
     const singleImages = coverImage ? [coverImage] : [];
@@ -552,6 +576,7 @@ function openResourceEditor(kind, initial = {}, onSaved, opts = {}) {
           traitsEn: desc,
           image: coverImage,
           images: singleImages,
+          requireCover: true,
           autoShareSkip: Boolean(resAutoSharePill.getValue().skip),
         });
         if (res.violations?.length) {

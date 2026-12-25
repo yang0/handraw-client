@@ -120,8 +120,8 @@ function deletePersistedAiHtmlState(articleKey) {
 export const TYPESET_THEMES = [
   {
     id: "editorial_paper",
-    name: "暖纸社论",
-    desc: "手绘风招牌 · 暖纸底色 + 朱红竖标",
+    name: "人文社论",
+    desc: "手绘风招牌 · 柔和米白底色 + 醒目竖标",
     accent: "#c84b31",
     bg: "#fffdf9",
     text: "#2c2825",
@@ -169,7 +169,7 @@ export const TYPESET_THEMES = [
   {
     id: "magazine_red",
     name: "红刊深度",
-    desc: "商业杂志 · 醒目朱红顶线 + 强节奏",
+    desc: "商业杂志 · 醒目红标顶线 + 强节奏",
     accent: "#d93829",
     bg: "#ffffff",
     text: "#222222",
@@ -304,7 +304,7 @@ const CUSTOM_TYPESET_SKILL_TEMPLATE = `# 公众号排版规范
 
 ## 视觉基调
 - 整体保持干净克制、适合微信手机端长文深度阅读。
-- 主强调色：暖朱红 #c84b31（或根据文章题材微调为沉稳深蓝/墨绿）。
+- 主强调色：暖砖红 #c84b31（或根据文章题材微调为沉稳深蓝/墨绿）。
 - 背景：浅暖白 #fffdf9，正文深炭色 #2c2825，字号 15px，行高 1.8，字间距 0.03em。
 
 ## 结构与标题

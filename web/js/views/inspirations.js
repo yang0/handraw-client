@@ -1935,6 +1935,7 @@ function openManageFoldersModal(initialFolderItems, onChanged) {
           }
         };
         editIn.addEventListener("keydown", (e) => {
+          if (e.isComposing || e.keyCode === 229) return;
           if (e.key === "Enter") { e.preventDefault(); doSave(); }
           if (e.key === "Escape") { editingName = ""; renderList(); }
         });
@@ -2243,6 +2244,7 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
       } catch (e) { toast(e?.message || "分组保存失败"); }
     };
     newFolderIn.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Enter") { e.preventDefault(); createAndAssignFolder(); }
       if (e.key === "Escape") { newFolderRow.classList.add("hidden"); folderSel.value = cur.folder || ""; }
     });

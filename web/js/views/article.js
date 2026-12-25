@@ -2964,7 +2964,9 @@ export async function renderArticle(root, ctx, params = {}) {
     const q = String(query || "").toLowerCase();
     const builtins = [
       { id: "init", icon: "📜", label: "/init", desc: "扫描代表作，自动生成文章库 AGENTS.md 规则", run: () => { aiInput.value = ""; resizeAiInput(); runInitAgents(""); } },
+      { id: "editor", icon: "🎯", label: "/editor", desc: "挂载或切换蒸馏好的「选题主编」，用于选题把关与稿件诊断", run: () => { aiInput.value = ""; resizeAiInput(); void openEditorPickerModal(); } },
       { id: "writer", icon: "🎭", label: "/writer", desc: "打开写作分身工坊：蒸馏特定风格写手、300 字试写与一句话调教", run: () => { aiInput.value = ""; resizeAiInput(); openWriterWorkshop(); } },
+      { id: "distill", icon: "⚗️", label: "/distill", desc: "前往独立「蒸馏工坊」调教主编与写手（支持沙盒 A/B 对比）", run: () => { aiInput.value = ""; resizeAiInput(); ctx.go?.("distill"); } },
       { id: "compact", icon: "🗜️", label: "/compact", desc: "将较早对话精简为摘要，让后续回复更聚焦", run: () => { aiInput.value = ""; resizeAiInput(); runAiCompactContext(); } },
       { id: "write", icon: "✍️", label: "/write", desc: "从 0 写一篇新文章（不覆盖当前文档）", run: () => { state.aiMode = "write"; state.aiWriteOutlineOnly = false; aiInput.value = ""; resizeAiInput(); renderCopilotPanel(); aiInput.focus(); } },
       { id: "outline", icon: "🧭", label: "/outline", desc: "先拟选题角度与文章结构大纲 (Plan)", run: () => { state.aiMode = "write"; state.aiWriteOutlineOnly = true; aiInput.value = ""; resizeAiInput(); renderCopilotPanel(); aiInput.focus(); } },
@@ -3356,35 +3358,267 @@ export async function renderArticle(root, ctx, params = {}) {
   }, "🧭 先规划");
 
   const activeWriterSkillId = () => (Array.isArray(state.aiSkillIds) ? state.aiSkillIds.find((id) => String(id || "").startsWith("writer-")) || "" : "");
+  const activeEditorSkillId = () => (Array.isArray(state.aiSkillIds) ? state.aiSkillIds.find((id) => String(id || "").startsWith("topic-editor-")) || "" : "");
+
+  const aiEditorBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm ic-art-ai-skill-btn",
+    title: "挂载已蒸馏的「选题主编」（可与写手同时挂载：主编把关选题/诊断，写手负责成稿文风）",
+    onClick: () => void openEditorPickerModal(),
+  }, "🎯 主编");
 
   const aiWriterBtn = el("button", {
     type: "button",
     class: "btn btn-sm ic-art-ai-skill-btn",
     title: "打开「写作分身工坊」：多源喂料蒸馏专属写手文风、300 字试写验货与一键切换主笔",
     onClick: () => void openWriterWorkshop(),
-  }, "🎭 写作分身");
+  }, "🎭 写手");
+
+  const syncEditorBtnLabel = () => {
+    const eid = activeEditorSkillId();
+    if (!eid) {
+      aiEditorBtn.textContent = "🎯 主编";
+      aiEditorBtn.classList.remove("is-has-skills");
+      return;
+    }
+    const sk = (installedSkills || []).find((x) => x.id === eid);
+    const shortName = String(sk?.name || eid.replace(/^topic-editor-/, "")).replace(/^选题主编[·\s]*/, "").slice(0, 8);
+    aiEditorBtn.textContent = `🎯 ${shortName || "主编"}`;
+    aiEditorBtn.classList.add("is-has-skills");
+  };
 
   const syncWriterBtnLabel = () => {
     const wid = activeWriterSkillId();
     if (!wid) {
-      aiWriterBtn.textContent = "🎭 写作分身";
+      aiWriterBtn.textContent = "🎭 写手";
       aiWriterBtn.classList.remove("is-has-skills");
       return;
     }
     const sk = (installedSkills || []).find((x) => x.id === wid);
-    const shortName = String(sk?.name || wid.replace(/^writer-/, "")).slice(0, 10);
-    aiWriterBtn.textContent = `🎭 ${shortName}`;
+    const shortName = String(sk?.name || wid.replace(/^writer-/, "")).replace(/^写作分身[·\s]*/, "").slice(0, 8);
+    aiWriterBtn.textContent = `🎭 ${shortName || "写手"}`;
     aiWriterBtn.classList.add("is-has-skills");
   };
+
+  let cachedWritersList = null;
+  let cachedWritersPromise = null;
+  async function loadWritersForFeedback(force = false) {
+    if (!force && Array.isArray(cachedWritersList)) return cachedWritersList;
+    if (!force && cachedWritersPromise) return cachedWritersPromise;
+    cachedWritersPromise = api("GET", "/api/writers")
+      .then((res) => {
+        cachedWritersList = Array.isArray(res?.items) ? res.items : (Array.isArray(res?.writers) ? res.writers : []);
+        return cachedWritersList;
+      })
+      .catch(() => [])
+      .finally(() => { cachedWritersPromise = null; });
+    return cachedWritersPromise;
+  }
+
+  function findMsgWriterSkillId(msg) {
+    const used = [
+      ...(Array.isArray(msg?.usedSkills) ? msg.usedSkills : []),
+      ...(Array.isArray(msg?.revision?.usedSkills) ? msg.revision.usedSkills : []),
+    ];
+    const fromMsg = used.find((u) => String(u?.id || "").startsWith("writer-"))?.id || "";
+    return fromMsg || activeWriterSkillId();
+  }
+
+  async function submitWriterFeedbackSample(msg, isPositive, rawText, titleHint) {
+    const wid = findMsgWriterSkillId(msg);
+    if (!wid) {
+      toast("请先挂载一位写手分身");
+      return;
+    }
+    const cleanText = String(rawText || "").trim();
+    if (cleanText.length < 30) {
+      toast("该回复字数太短，不适合作为文风样本");
+      return;
+    }
+    const list = await loadWritersForFeedback();
+    let writer = list.find((w) => w.skillId === wid);
+    if (!writer) {
+      const fresh = await loadWritersForFeedback(true);
+      writer = fresh.find((w) => w.skillId === wid);
+    }
+    if (!writer?.id) {
+      toast("未找到对应的写手档案，请前往蒸馏工坊查看");
+      return;
+    }
+    msg.writerFeedbackBusy = true;
+    renderCopilotPanel();
+    try {
+      await api("POST", `/api/writers/${encodeURIComponent(writer.id)}/samples`, {
+        isPositive: Boolean(isPositive),
+        sourceType: "text",
+        title: String(titleHint || state.title || "文章工作台实战片段").trim().slice(0, 60),
+        content: cleanText.slice(0, 6000),
+        reasonTags: [isPositive ? "实战出稿好样本" : "实战出稿偏味"],
+        userNote: isPositive
+          ? "文章工作台实战点赞回流（保留此文风节奏）"
+          : "文章工作台实战踩雷回流（后续写作规避此类表达）",
+        modelRef: state.textModelRef || "",
+      });
+      msg.writerFeedback = isPositive ? "pos" : "neg";
+      inkFeedback(
+        isPositive
+          ? `👍 已收入「${writer.name}」正例样本库`
+          : `👎 已记入「${writer.name}」避雷反例库`,
+        { icon: "spark" }
+      );
+      session.persist();
+      saveActiveAiChatSession();
+    } catch (err) {
+      toast(err?.message || "样本回流失败");
+    } finally {
+      msg.writerFeedbackBusy = false;
+      renderCopilotPanel();
+    }
+  }
+
+  function renderWriterFeedbackBtns(msg, rawText, titleHint = "") {
+    const wid = findMsgWriterSkillId(msg);
+    const cleanText = String(rawText || "").trim();
+    if (!wid || cleanText.length < 40) return [];
+    if (msg.writerFeedback === "pos") {
+      return [el("span", { class: "badge badge-ok", style: { fontSize: "11px" } }, "👍 已收入写手正例")];
+    }
+    if (msg.writerFeedback === "neg") {
+      return [el("span", { class: "badge", style: { fontSize: "11px" } }, "👎 已记入写手反例")];
+    }
+    const busy = Boolean(msg.writerFeedbackBusy);
+    return [
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        disabled: busy,
+        title: "把这篇 AI 输出收入当前写手的「正例样本」，下次重编译越写越像",
+        onClick: () => void submitWriterFeedbackSample(msg, true, cleanText, titleHint),
+      }, busy ? "收录中…" : "👍 收入正例"),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        disabled: busy,
+        title: "把这篇 AI 输出记入当前写手的「反例避雷库」，让写手下次避开这种味道",
+        onClick: () => void submitWriterFeedbackSample(msg, false, cleanText, titleHint),
+      }, "👎 记入反例"),
+    ];
+  }
+
+  async function openEditorPickerModal() {
+    let editors = [];
+    try {
+      const res = await api("GET", "/api/topic-editors");
+      editors = Array.isArray(res?.editors) ? res.editors : [];
+    } catch (err) {
+      toast(err?.message || "加载选题主编列表失败");
+      return;
+    }
+    const curSkillId = activeEditorSkillId();
+    const activeEd = editors.find((e) => e.skillId === curSkillId) || null;
+    const body = el("div", { class: "col", style: { gap: "10px", minWidth: "460px", maxWidth: "600px" } });
+    body.append(
+      el("div", { class: "muted", style: { fontSize: "12.5px", lineHeight: "1.55" } },
+        "「🎯 选题主编」可与「🎭 写手」同时挂载：主编负责把关选题角度、诊断文章逻辑与标题；写手负责正文口吻与节奏。"
+      )
+    );
+    if (!editors.length) {
+      body.append(
+        el("div", { class: "panel", style: { padding: "18px", textAlign: "center" } },
+          el("div", { style: { fontWeight: 700, marginBottom: "6px" } }, "还没有已蒸馏的选题主编"),
+          el("div", { class: "muted", style: { fontSize: "12.5px", marginBottom: "12px" } }, "前往「⚗️ 蒸馏工坊」喂入 3~5 条爆款/避雷样本，即可蒸馏专属主编。"),
+          el("button", {
+            type: "button",
+            class: "btn btn-primary btn-sm",
+            onClick: () => { closeModal(); ctx.go?.("distill", { role: "editor" }); },
+          }, "⚗️ 去蒸馏工坊创建主编 →")
+        )
+      );
+    } else {
+      const listEl = el("div", { class: "col", style: { gap: "8px", maxHeight: "340px", overflowY: "auto" } });
+      for (const ed of editors) {
+        const isOn = ed.skillId && ed.skillId === curSkillId;
+        const sampleCnt = (ed.positiveCount || 0) + (ed.negativeCount || 0);
+        listEl.append(
+          el("div", {
+            class: "panel row",
+            style: {
+              padding: "10px 12px",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: "10px",
+              borderColor: isOn ? "var(--accent, #b5452e)" : undefined,
+              background: isOn ? "rgba(181,69,46,.05)" : undefined,
+            },
+          },
+            el("div", { class: "col", style: { gap: "2px", minWidth: 0, flex: "1" } },
+              el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+                el("strong", { style: { fontSize: "13.5px" } }, `🎯 ${ed.name || "未命名主编"}`),
+                el("span", { class: "badge" }, `v${ed.version || 1}`),
+                isOn ? el("span", { class: "badge badge-accent" }, "已挂载") : null
+              ),
+              el("div", { class: "muted", style: { fontSize: "12px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } },
+                `${ed.niche || "通用领域"} · ${sampleCnt} 条样本${ed.tasteProfile ? " · " + ed.tasteProfile.slice(0, 32) : ""}`
+              )
+            ),
+            el("div", { class: "row", style: { gap: "6px", flexShrink: "0" } },
+              el("button", {
+                type: "button",
+                class: "btn btn-sm" + (isOn ? "" : " btn-primary"),
+                onClick: async () => {
+                  const cur = Array.isArray(state.aiSkillIds)
+                    ? state.aiSkillIds.filter((id) => !String(id || "").startsWith("topic-editor-"))
+                    : [];
+                  if (!isOn && ed.skillId) cur.unshift(ed.skillId);
+                  state.aiSkillIds = cur;
+                  await refreshInstalledSkillsFromServer();
+                  session.persist();
+                  closeModal();
+                  inkFeedback(isOn ? `已卸下主编「${ed.name}」` : `🎯 已挂载主编「${ed.name}」`, { icon: "spark" });
+                },
+              }, isOn ? "卸下" : "挂载"),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: "前往蒸馏工坊调教该主编",
+                onClick: () => {
+                  closeModal();
+                  ctx.go?.("distill", { role: "editor", id: ed.id, step: "debug" });
+                },
+              }, "⚗️ 调教")
+            )
+          )
+        );
+      }
+      body.append(listEl);
+    }
+    body.append(
+      el("div", { class: "row", style: { justifyContent: "space-between", marginTop: "6px", paddingTop: "10px", borderTop: "1px solid var(--border, #e5dfd2)" } },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => {
+            closeModal();
+            ctx.go?.("distill", { role: "editor", id: activeEd?.id || "" });
+          },
+        }, "⚗️ 打开蒸馏工坊管理主编 ↗"),
+        el("button", { type: "button", class: "btn btn-sm", onClick: closeModal }, "关闭")
+      )
+    );
+    showModal("🎯 挂载选题主编（双挂协同）", body);
+  }
 
   async function refreshInstalledSkillsFromServer() {
     try {
       const skRes = await api("GET", "/api/skills");
-      if (Array.isArray(skRes?.skills)) {
-        installedSkills = skRes.skills.filter((sk) => sk.enabled !== false);
+      const rawList = Array.isArray(skRes?.items) ? skRes.items : (Array.isArray(skRes?.skills) ? skRes.skills : null);
+      if (rawList) {
+        installedSkills = rawList.filter((sk) => sk.enabled !== false);
       }
     } catch {}
+    cachedWritersList = null;
     renderAiSkillsBar();
+    syncEditorBtnLabel();
     syncWriterBtnLabel();
   }
 
@@ -3402,6 +3636,9 @@ export async function renderArticle(root, ctx, params = {}) {
       },
       onWritersChanged: () => {
         void refreshInstalledSkillsFromServer();
+      },
+      onOpenDistill: (writerId) => {
+        ctx.go?.("distill", { role: "writer", id: writerId || "", step: "debug" });
       },
     });
   }
@@ -3668,6 +3905,7 @@ export async function renderArticle(root, ctx, params = {}) {
         }
       };
       titleIn.addEventListener("keydown", (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
         if (e.key === "Enter") { e.preventDefault(); submit(); }
       });
       showModal("提取选中内容为新笔记", el("div", { class: "col", style: { gap: "8px" } },
@@ -4188,6 +4426,7 @@ export async function renderArticle(root, ctx, params = {}) {
       el("div", { class: "ic-cop-composer-foot" },
         el("div", { class: "ic-cop-toolbar-left" },
           aiAtBtn,
+          aiEditorBtn,
           aiWriterBtn,
           aiPickSkillBtn,
           el("div", { class: "agp-model-slot ic-cop-model-slot" }, textModelPicker.el),
@@ -4333,11 +4572,15 @@ export async function renderArticle(root, ctx, params = {}) {
     aiSkillsStrip.classList.toggle("hidden", valid.length === 0);
     aiPickSkillBtn.textContent = valid.length > 0 ? `⚡ Skill (${valid.length})` : "⚡ Skill";
     aiPickSkillBtn.classList.toggle("is-has-skills", valid.length > 0);
+    syncEditorBtnLabel();
     syncWriterBtnLabel();
     valid.forEach((id) => {
       const sk = byId.get(id);
+      const rolePrefix = String(id).startsWith("topic-editor-")
+        ? "🎯 "
+        : (String(id).startsWith("writer-") ? "🎭 " : (sk.isLocal ? "⚡ [本库] " : "⚡ "));
       aiSkillsStrip.appendChild(el("span", { class: "ic-art-skill-chip", title: sk.description || sk.id },
-        el("span", null, `${sk.isLocal ? "⚡ [本库] " : "⚡ "}${sk.name || sk.id}`),
+        el("span", null, `${rolePrefix}${sk.name || sk.id}`),
         el("button", {
           type: "button",
           class: "ic-art-skill-chip-x",
@@ -4915,7 +5158,8 @@ export async function renderArticle(root, ctx, params = {}) {
                     aiInput.focus();
                   },
                 }, msg.selection ? "按此改选中片段 →" : "按此改稿 →")
-              : null
+              : null,
+            ...renderWriterFeedbackBtns(msg, msg.reply || "", state.title || "AI 助手回复")
           )
         ));
         return;
@@ -5022,7 +5266,8 @@ export async function renderArticle(root, ctx, params = {}) {
             }, "复制"),
             canUndoThis
               ? el("button", { type: "button", class: "btn btn-sm", onClick: undoLastAiRevision }, "↩ 撤销写入")
-              : null
+              : null,
+            ...renderWriterFeedbackBtns(msg, rev.content || "", rev.title || state.title || "AI 新文章初稿")
           )
         ));
         return;
@@ -5095,7 +5340,12 @@ export async function renderArticle(root, ctx, params = {}) {
                     openInlineDiffReview(msg);
                   },
                 }, "重新查看")
-              : null
+              : null,
+            ...renderWriterFeedbackBtns(
+              msg,
+              rev.kind === "selection" ? (rev.replacement || "") : (rev.content || ""),
+              state.title || "AI 改写片段"
+            )
           )
         ));
       }
@@ -7966,6 +8216,7 @@ export async function renderArticle(root, ctx, params = {}) {
       pulseAnchor();
     };
     altIn.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Enter") { e.preventDefault(); submit(); }
     });
     showModal("编辑图片说明", el("div", { class: "col", style: { gap: "8px" } },
@@ -9848,7 +10099,14 @@ export async function renderArticle(root, ctx, params = {}) {
     if (msg.type === "article_ai_step" && aiEditing && activeAiTraceId && msg.data?.traceId === activeAiTraceId) {
       const ev = msg.data || {};
       if (ev.phase === "tool_done") {
-        const idx = liveAiSteps.findLastIndex((s) => s.phase === "tool_start" && s.tool === ev.tool && s.target === ev.target);
+        let idx = -1;
+        for (let i = liveAiSteps.length - 1; i >= 0; i--) {
+          const s = liveAiSteps[i];
+          if (s.phase === "tool_start" && s.tool === ev.tool && s.target === ev.target) {
+            idx = i;
+            break;
+          }
+        }
         if (idx >= 0) liveAiSteps[idx] = ev;
         else liveAiSteps.push(ev);
         if (pendingAiApproval && pendingAiApproval.tool === ev.tool) pendingAiApproval = null;
@@ -9907,6 +10165,22 @@ export async function renderArticle(root, ctx, params = {}) {
       if (!state.activeFile) state.editorActive = false;
       renderAll();
     });
+  }
+  if (params.activateDistillSkill && params.activateDistillSkill.skillId) {
+    const act = params.activateDistillSkill;
+    const prefix = act.role === "writer" ? "writer-" : "topic-editor-";
+    const cur = Array.isArray(state.aiSkillIds)
+      ? state.aiSkillIds.filter((id) => !String(id || "").startsWith(prefix))
+      : [];
+    cur.unshift(String(act.skillId));
+    state.aiSkillIds = cur;
+    state.rightDrawerTab = "ai";
+    state.aiDrawerOpen = true;
+    await refreshInstalledSkillsFromServer();
+    toggleAiDrawer(true);
+    session.persist();
+    const roleTag = act.role === "writer" ? "🎭 写手" : "🎯 主编";
+    inkFeedback(`已挂载${roleTag}「${act.name || act.skillId}」`, { icon: "spark" });
   }
   if (params.openAiAssistant || params.aiNewSession || params.aiMode) {
     if (params.aiMode && ["auto", "write", "edit", "advise"].includes(params.aiMode)) {

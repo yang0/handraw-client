@@ -461,6 +461,23 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
     });
   }
 
+  const preloadedRaw = new Set();
+  function preloadNeighbors() {
+    if (list.length <= 1) return;
+    [curIdx + 1, curIdx - 1, curIdx + 2].forEach((nIdx) => {
+      if (nIdx < 0 || nIdx >= list.length) return;
+      const it = list[nIdx];
+      if (!it || !(it.path || it.thumb)) return;
+      const ver = it.version || imgCacheKey(it.raw) || it.imageId || "";
+      const url = localRawImg(it.path || it.thumb, ver);
+      if (!url || preloadedRaw.has(url)) return;
+      preloadedRaw.add(url);
+      const im = new Image();
+      im.decoding = "async";
+      im.src = url;
+    });
+  }
+
   function renderCurrent() {
     const cur = list[curIdx];
     resetView();
@@ -473,8 +490,11 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
     const ver = cur.version || imgCacheKey(cur.raw) || cur.imageId || "";
     imgEl.dataset.fallbackTried = "0";
     // Load true lossless original resolution so full-screen inspection is razor sharp (#512).
-    imgEl.src = localRawImg(cur.path || cur.thumb, ver);
+    const rawUrl = localRawImg(cur.path || cur.thumb, ver);
+    preloadedRaw.add(rawUrl);
+    imgEl.src = rawUrl;
     imgEl.alt = curTitle;
+    setTimeout(preloadNeighbors, 30);
 
     const w = cur.width || 0;
     const h = cur.height || 0;

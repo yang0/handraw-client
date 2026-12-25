@@ -510,8 +510,43 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) (any, error) {
 	st := settings.Get()
 	siteModels := s.fetchSiteModelsCached(r.Context())
 	normSite := normalizeSiteModels(siteModels)
+	type apiModelWithVision struct {
+		settings.Model
+		SupportsVision bool `json:"supportsVision"`
+	}
+	type apiTextProvider struct {
+		ID             string               `json:"id"`
+		Name           string               `json:"name"`
+		Kind           string               `json:"kind"`
+		Purpose        string               `json:"purpose"`
+		BaseURL        string               `json:"baseUrl"`
+		ImageProtocol  string               `json:"imageProtocol,omitempty"`
+		MaxConcurrency int                  `json:"maxConcurrency,omitempty"`
+		Models         []apiModelWithVision `json:"models"`
+		Enabled        bool                 `json:"enabled"`
+	}
 	var imgProvs []settings.Provider
-	var txtProvs []settings.Provider
+	var txtProvs []apiTextProvider
+	wrapTextProv := func(p settings.Provider, models []settings.Model) apiTextProvider {
+		outModels := make([]apiModelWithVision, 0, len(models))
+		for _, m := range models {
+			outModels = append(outModels, apiModelWithVision{
+				Model:          m,
+				SupportsVision: providerModelSupportsVision(p, m.ID),
+			})
+		}
+		return apiTextProvider{
+			ID:             p.ID,
+			Name:           p.Name,
+			Kind:           p.Kind,
+			Purpose:        p.Purpose,
+			BaseURL:        p.BaseURL,
+			ImageProtocol:  p.ImageProtocol,
+			MaxConcurrency: p.MaxConcurrency,
+			Models:         outModels,
+			Enabled:        p.Enabled,
+		}
+	}
 	for _, p := range st.Providers {
 		if !p.Enabled {
 			continue
@@ -524,13 +559,11 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) (any, error) {
 			imgProvs = append(imgProvs, cp)
 		}
 		if len(txts) > 0 {
-			cp := p
-			cp.Models = txts
-			txtProvs = append(txtProvs, cp)
+			txtProvs = append(txtProvs, wrapTextProv(p, txts))
 		}
 		if len(imgs) == 0 && len(txts) == 0 {
 			if isTextOrVisionPurpose(p.Purpose) {
-				txtProvs = append(txtProvs, p)
+				txtProvs = append(txtProvs, wrapTextProv(p, p.Models))
 			} else if p.Purpose == "image" {
 				imgProvs = append(imgProvs, p)
 			}
@@ -543,20 +576,33 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) (any, error) {
 		imgProvs = []settings.Provider{}
 	}
 	if txtProvs == nil {
-		txtProvs = []settings.Provider{}
+		txtProvs = []apiTextProvider{}
+	}
+	normSiteAI := normalizeSiteAIModels(siteModels)
+	siteVisionAvailable := false
+	if s.Site != nil && s.Site.LoggedIn() {
+		for _, item := range normSiteAI {
+			capStr := strings.ToLower(strings.TrimSpace(planString(item, "capability")))
+			isDefVis, _ := item["isDefaultVision"].(bool)
+			if capStr == "vision" || capStr == "both" || isDefVis {
+				siteVisionAvailable = true
+				break
+			}
+		}
 	}
 	return map[string]any{
-		"site":               normSite,
-		"siteAI":             normalizeSiteAIModels(siteModels),
-		"providers":          imgProvs,
-		"textProviders":      txtProvs,
-		"harnesses":          harnesses.Discover(st.Harnesses),
-		"sceneModels":        st.SceneModels,
-		"defaultModel":       resolveDefaultImageModel(st.DefaultModel, normSite),
-		"defaultTextModel":   st.DefaultTextModel,
-		"defaultVisionModel": st.DefaultVisionModel,
-		"costLimitCents":     st.CostLimitCents,
-		"loggedIn":           s.Site.LoggedIn(),
+		"site":                normSite,
+		"siteAI":              normSiteAI,
+		"siteVisionAvailable": siteVisionAvailable,
+		"providers":           imgProvs,
+		"textProviders":       txtProvs,
+		"harnesses":           harnesses.Discover(st.Harnesses),
+		"sceneModels":         st.SceneModels,
+		"defaultModel":        resolveDefaultImageModel(st.DefaultModel, normSite),
+		"defaultTextModel":    st.DefaultTextModel,
+		"defaultVisionModel":  st.DefaultVisionModel,
+		"costLimitCents":      st.CostLimitCents,
+		"loggedIn":            s.Site.LoggedIn(),
 	}, nil
 }
 
@@ -937,10 +983,14 @@ type generateItem struct {
 	ComicBubble               bool              `json:"comicBubble,omitempty"`
 	SuppressGraphicTextSuffix bool              `json:"suppressGraphicTextSuffix,omitempty"`
 	Extra     string            `json:"extra"`
-	Prompt    string            `json:"prompt"`
-	SlotIndex *int              `json:"slotIndex,omitempty"`
-	Refs      []string          `json:"refs,omitempty"`
-	RefSpecs  []generateItemRef `json:"refSpecs,omitempty"`
+	Prompt       string            `json:"prompt"`
+	FileName     string            `json:"fileName,omitempty"`
+	SlotIndex    *int              `json:"slotIndex,omitempty"`
+	RefMode      string            `json:"refMode,omitempty"` // "pixel_lock" | "style_ref" | "text_only"
+	SourceImage  string            `json:"sourceImage,omitempty"`
+	SourceImages []string          `json:"sourceImages,omitempty"`
+	Refs         []string          `json:"refs,omitempty"`
+	RefSpecs     []generateItemRef `json:"refSpecs,omitempty"`
 }
 
 func defaultRefRoleDirective(role string) string {
@@ -959,6 +1009,10 @@ func defaultRefRoleDirective(role string) string {
 		return "必须严格参考该图的背景环境、空间光影与整体氛围基调"
 	case "垫图重绘":
 		return "必须基于该图的整体构图与核心主体进行二次创作与风格化重绘"
+	case "精确复刻原图", "exact_replica":
+		return "【1:1 像素级精确复刻基准图】必须与该参考图保持极高视觉一致性：严格1:1还原该图的整体构图与镜头机位、主体位置与大小比例、人物五官发型姿态与服饰细节、背景环境与道具陈设、精确色彩搭配与明暗光影、线条粗细与笔触肌理、文字排版位置与字形层级；除提示词明确指定的画面或文字微调外，严禁自由发挥、严禁增删画面元素或改变版式布局"
+	case "借风复刻参考图", "style_ref_remix", "remix_style_ref":
+		return "【借风复刻视觉参考图】请重点继承该参考图的绘画媒介、线条笔触、材质肌理、色彩搭配、光影氛围以及核心角色的画风/外貌气质；但必须按本页画面描述独立重构新构图、动作与文字排版，严禁机械 1:1 像素照搬原图或照抄无关文字"
 	case "首图版式与画风锚点", "cover_style_anchor":
 		return "必须严格继承该首图样片的整体绘画媒介、笔触线条、配色冷暖、纸张肌理、卡片边框留白比例与标题字形排版气质，保持同一套视觉系列统一感；但本页必须独立绘制当前页专属主题与当前页文字，严禁照抄或重复首图中的具体标题文字与主体构图"
 	default:
@@ -1114,14 +1168,18 @@ type generateRequest struct {
 	Confirmed             bool             `json:"confirmed"`
 	GroupID               string           `json:"groupId"`
 	GroupTitle            string           `json:"groupTitle"`
+	SourceDocFile         string           `json:"sourceDocFile,omitempty"`
 	OutputRelDir          string           `json:"outputRelDir"`
 	OutputSubDir          string           `json:"outputSubDir"`
+	FileNamePrefix        string           `json:"fileNamePrefix,omitempty"`
 	SubRun                bool             `json:"subRun,omitempty"`
 	ParentID              string           `json:"parentId"`
 	ForkOf                string           `json:"forkOf"`
 	Recipe                json.RawMessage  `json:"recipe"`
 	DirectPrompt          bool             `json:"directPrompt"`
+	RemixRefMode          string           `json:"remixRefMode,omitempty"` // "pixel_lock" | "style_ref" | "text_only"
 	TextOnlyRemix         bool             `json:"textOnlyRemix,omitempty"`
+	ExactRemix            bool             `json:"exactRemix,omitempty"`
 	PromptCustomized      bool             `json:"promptCustomized"`
 	CustomPrompt          string           `json:"customPrompt"`
 	Annotations           []map[string]any `json:"annotations"`
@@ -1135,6 +1193,7 @@ type generateRequest struct {
 	Input                 prompt.Input     `json:"input"`
 	AutoShareSkip         bool             `json:"autoShareSkip"`
 	AutoSharePrice        int              `json:"autoSharePrice"`
+	TopicMeta             map[string]any   `json:"topicMeta,omitempty"`
 }
 
 func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -1145,7 +1204,115 @@ func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
 	return s.executeGenerate(r.Context(), body)
 }
 
+func normalizeRemixRefMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "pixel_lock", "exact":
+		return "pixel_lock"
+	case "style_ref", "style":
+		return "style_ref"
+	case "text_only", "inspire":
+		return "text_only"
+	default:
+		return ""
+	}
+}
+
 func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map[string]any, error) {
+	remixRefMode := normalizeRemixRefMode(body.RemixRefMode)
+	if remixRefMode == "" && len(body.Recipe) > 0 {
+		var recipeMode struct {
+			RemixRefMode string `json:"remixRefMode"`
+		}
+		if json.Unmarshal(body.Recipe, &recipeMode) == nil {
+			remixRefMode = normalizeRemixRefMode(recipeMode.RemixRefMode)
+		}
+	}
+	if remixRefMode == "" {
+		if body.ExactRemix {
+			remixRefMode = "pixel_lock"
+		} else if body.TextOnlyRemix {
+			remixRefMode = "text_only"
+		}
+	}
+	switch remixRefMode {
+	case "pixel_lock":
+		body.ExactRemix = true
+		body.TextOnlyRemix = false
+	case "text_only":
+		body.TextOnlyRemix = true
+		body.ExactRemix = false
+	case "style_ref":
+		body.ExactRemix = false
+		body.TextOnlyRemix = false
+	}
+
+	// Auto-populate per-item refSpecs from sourceImages/sourceImage when using pixel_lock or style_ref (#899).
+	for i := range body.Items {
+		it := &body.Items[i]
+		effItemMode := normalizeRemixRefMode(firstStr(it.RefMode, remixRefMode))
+		if effItemMode != "pixel_lock" && effItemMode != "style_ref" {
+			continue
+		}
+		var srcs []string
+		seenSrc := map[string]bool{}
+		addSrc := func(p string) {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				return
+			}
+			k := strings.ToLower(p)
+			if seenSrc[k] {
+				return
+			}
+			seenSrc[k] = true
+			srcs = append(srcs, p)
+		}
+		for _, p := range it.SourceImages {
+			addSrc(p)
+		}
+		addSrc(it.SourceImage)
+		if len(srcs) == 0 {
+			continue
+		}
+		existingSpec := map[string]bool{}
+		for _, sp := range it.RefSpecs {
+			if p := strings.TrimSpace(firstStr(sp.Path, sp.LocalPath)); p != "" {
+				existingSpec[strings.ToLower(p)] = true
+			}
+		}
+		existingRef := map[string]bool{}
+		for _, r := range it.Refs {
+			if p := strings.TrimSpace(r); p != "" {
+				existingRef[strings.ToLower(p)] = true
+			}
+		}
+		srcTag := "style_ref_remix"
+		roleTag := "借风复刻参考图"
+		lblPrefix := "参考原图"
+		if effItemMode == "pixel_lock" {
+			srcTag = "exact_remix"
+			roleTag = "精确复刻原图"
+			lblPrefix = "原图"
+		}
+		for idx, p := range srcs {
+			k := strings.ToLower(p)
+			if !existingRef[k] {
+				it.Refs = append(it.Refs, p)
+				existingRef[k] = true
+			}
+			if !existingSpec[k] {
+				it.RefSpecs = append(it.RefSpecs, generateItemRef{
+					Path:      p,
+					LocalPath: p,
+					Source:    srcTag,
+					Role:      roleTag,
+					Label:     fmt.Sprintf("%s %d", lblPrefix, idx+1),
+				})
+				existingSpec[k] = true
+			}
+		}
+	}
+
 	if body.TextOnlyRemix {
 		if len(body.Refs)+len(body.RefMeta)+len(body.GalleryRefs) > 0 || body.MaskDataURL != "" || body.AnnotatedGuideDataURL != "" {
 			return nil, bad("复刻方案只能使用文字，不能附带参考图")
@@ -1154,6 +1321,20 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			if len(it.Refs)+len(it.RefSpecs) > 0 {
 				return nil, bad("复刻分页不能附带图片或首图锚点")
 			}
+		}
+	}
+	if body.ExactRemix {
+		hasRef := len(body.Refs) > 0
+		if !hasRef {
+			for _, it := range body.Items {
+				if len(it.Refs)+len(it.RefSpecs) > 0 {
+					hasRef = true
+					break
+				}
+			}
+		}
+		if !hasRef {
+			return nil, bad("「精确复刻」需要挂载对应的原图作为 1:1 视觉基准，请返回复刻准备页确认原图")
 		}
 	}
 	if body.Mode == "" {
@@ -1230,6 +1411,26 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	_, rawModel, _ := strings.Cut(body.ModelRef, ":")
 	canRef := providerSupportsRef(body.ModelRef)
 	supportsAnyRef := isSite || canRef
+	if !supportsAnyRef {
+		needsExactRef := body.ExactRemix
+		if !needsExactRef {
+			for _, it := range body.Items {
+				for _, sp := range it.RefSpecs {
+					r := strings.TrimSpace(sp.Role)
+					if r == "精确复刻原图" || r == "exact_replica" {
+						needsExactRef = true
+						break
+					}
+				}
+				if needsExactRef {
+					break
+				}
+			}
+		}
+		if needsExactRef {
+			return nil, bad("「精确复刻」需要将原图直接发送给生图模型进行 1:1 视觉锁定，但当前所选生图模型不支持参考图（垫图）。请切换至网站官方模型或支持参考图的生图接口。")
+		}
+	}
 	seriesOutlineCtx := ""
 	if trimmedOutline := strings.TrimSpace(body.SeriesOutline); trimmedOutline != "" {
 		seriesOutlineCtx = "【同套系列图文一致性锚点（请保持整套版式留白、字重层级与配色肌理统一，仅聚焦绘制当前页自身主题与文字）】\n" + firstNRunes(trimmedOutline, 420)
@@ -1264,7 +1465,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			droppedAnchor := false
 			for _, sp := range it.RefSpecs {
 				rRole := strings.TrimSpace(sp.Role)
-				if rRole == "首图版式与画风锚点" || rRole == "cover_style_anchor" {
+				if rRole == "首图版式与画风锚点" || rRole == "cover_style_anchor" || rRole == "借风复刻参考图" || rRole == "style_ref_remix" || rRole == "remix_style_ref" {
 					droppedAnchor = true
 					continue
 				}
@@ -1680,6 +1881,24 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		mergedRawPaths = append(mergedRawPaths, rList...)
 	}
 	refMetaList := s.buildRunRefMeta(mergedExplicitMeta, body.GalleryRefs, mergedRawPaths)
+	attachSourceDoc := func(m map[string]any) {
+		mode := strings.ToLower(strings.TrimSpace(body.Mode))
+		if mode != "canvas" && mode != "article" {
+			return
+		}
+		if strings.TrimSpace(body.GroupID) == "" && strings.TrimSpace(body.GroupTitle) == "" && strings.TrimSpace(body.SourceDocFile) == "" {
+			return
+		}
+		sd := map[string]any{
+			"kind":  mode,
+			"docId": strings.TrimSpace(body.GroupID),
+			"title": strings.TrimSpace(firstStr(body.GroupTitle, body.Title)),
+		}
+		if f := strings.TrimSpace(body.SourceDocFile); f != "" {
+			sd["file"] = f
+		}
+		m["sourceDoc"] = sd
+	}
 	if body.DirectPrompt {
 		persistedRecipe = json.RawMessage("{}")
 		metaObj := map[string]any{
@@ -1694,6 +1913,12 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		if body.AutoShareSkip {
 			metaObj["autoShareSkip"] = true
 		}
+		if body.ExactRemix {
+			metaObj["exactRemix"] = true
+		}
+		if remixRefMode != "" {
+			metaObj["remixRefMode"] = remixRefMode
+		}
 		if body.AutoSharePrice > 0 {
 			metaObj["autoSharePrice"] = body.AutoSharePrice
 		}
@@ -1706,6 +1931,10 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		if outputRelDir != "" {
 			metaObj["outputRelDir"] = outputRelDir
 		}
+		if len(body.TopicMeta) > 0 {
+			metaObj["topicMeta"] = body.TopicMeta
+		}
+		attachSourceDoc(metaObj)
 		runMeta, _ = json.Marshal(metaObj)
 		defaultRunTitle = "直出创作"
 	} else {
@@ -1737,26 +1966,36 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			body.Resolution,
 			body.Quality,
 		)
-		if len(refMetaList) > 0 || body.AutoShareSkip || body.AutoSharePrice > 0 || sharedDir || body.SubRun || outputRelDir != "" {
-			metaMap := map[string]any{}
-			if len(refMetaList) > 0 {
-				metaMap["refs"] = refMetaList
-			}
-			if body.AutoShareSkip {
-				metaMap["autoShareSkip"] = true
-			}
-			if body.AutoSharePrice > 0 {
-				metaMap["autoSharePrice"] = body.AutoSharePrice
-			}
-			if sharedDir {
-				metaMap["sharedDir"] = true
-			}
-			if body.SubRun {
-				metaMap["subRun"] = true
-			}
-			if outputRelDir != "" {
-				metaMap["outputRelDir"] = outputRelDir
-			}
+		metaMap := map[string]any{}
+		if len(body.TopicMeta) > 0 {
+			metaMap["topicMeta"] = body.TopicMeta
+		}
+		if len(refMetaList) > 0 {
+			metaMap["refs"] = refMetaList
+		}
+		if body.AutoShareSkip {
+			metaMap["autoShareSkip"] = true
+		}
+		if body.ExactRemix {
+			metaMap["exactRemix"] = true
+		}
+		if remixRefMode != "" {
+			metaMap["remixRefMode"] = remixRefMode
+		}
+		if body.AutoSharePrice > 0 {
+			metaMap["autoSharePrice"] = body.AutoSharePrice
+		}
+		if sharedDir {
+			metaMap["sharedDir"] = true
+		}
+		if body.SubRun {
+			metaMap["subRun"] = true
+		}
+		if outputRelDir != "" {
+			metaMap["outputRelDir"] = outputRelDir
+		}
+		attachSourceDoc(metaMap)
+		if len(metaMap) > 0 {
 			runMeta, _ = json.Marshal(metaMap)
 		}
 	}
@@ -1796,6 +2035,16 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 				}
 			}
 		}
+		customFileName := strings.TrimSpace(it.FileName)
+		if customFileName == "" {
+			if pfx := strings.TrimSpace(body.FileNamePrefix); pfx != "" {
+				if len(body.Items) > 1 {
+					customFileName = fmt.Sprintf("%s_%02d", pfx, i+1)
+				} else {
+					customFileName = pfx
+				}
+			}
+		}
 		spec := jobs.Spec{
 			ModelRef:   body.ModelRef,
 			Prompt:     finalItemPrompt,
@@ -1805,6 +2054,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			Refs:       refs,
 			Mask:       maskPath,
 			RequestID:  jobs.NewID("req"),
+			FileName:   jobs.SanitizeCustomFileName(customFileName),
 		}
 		if i < quotedItems {
 			spec.QuoteID, spec.QuoteIndex = quoteID, i
@@ -1936,6 +2186,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	if err := s.DB.InsertRun(run, imgs); err != nil {
 		return nil, err
 	}
+	s.autoAssignUpstreamCollection(body.Mode, body.GroupTitle, body.Title, runID)
 	_ = jobs.WriteRunJSON(s.DB, runID)
 	for _, im := range imgs {
 		s.Jobs.Enqueue(im.ID)

@@ -3607,7 +3607,8 @@ export function createXhsBatchController({
 
     let activeProgress = null;
     const updateProgress = () => {
-      const label = [...pendingActions.values()].at(-1) || (saving ? "正在保存分镜" :
+      const pendingVals = [...pendingActions.values()];
+      const label = pendingVals[pendingVals.length - 1] || (saving ? "正在保存分镜" :
         getBatch().status === "running" ? (getBatch().autopilotStage || "正在批量制作") : "");
       if (closed || label === (activeProgress?.dataset.label || "")) return;
       activeProgress?.remove();

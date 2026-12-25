@@ -323,8 +323,8 @@ func TestPutCustomStylePromotesCachedRemixCoverAndIsIdempotent(t *testing.T) {
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Minimal valid PNG header bytes so sniffImageExt recognizes .png
-	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R'}
+	// Valid minimal PNG bytes so image.DecodeConfig & sniffImageExt both accept it
+	pngBytes := tinyPNG(t)
 	cachedCover := filepath.Join(cacheDir, "lead_cover.png")
 	if err := os.WriteFile(cachedCover, pngBytes, 0o644); err != nil {
 		t.Fatal(err)

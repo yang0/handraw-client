@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/yang0/handraw-client/internal/appdir"
+	"github.com/yang0/handraw-client/internal/jobs"
 	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/store"
 )
@@ -31,6 +32,7 @@ type canvasSheetJobItem struct {
 	RowID      string       `json:"rowId"`
 	RowIndex   int          `json:"rowIndex"`
 	Group      string       `json:"group,omitempty"`
+	FileName   string       `json:"fileName,omitempty"`
 	Title      string       `json:"title,omitempty"`
 	Item       generateItem `json:"item"`
 	Status     string       `json:"status"` // pending | running | done | failed | skipped
@@ -98,6 +100,7 @@ type canvasSheetStartItemInput struct {
 	RowID    string       `json:"rowId"`
 	RowIndex int          `json:"rowIndex"`
 	Group    string       `json:"group"`
+	FileName string       `json:"fileName,omitempty"`
 	Title    string       `json:"title"`
 	Item     generateItem `json:"item"`
 }
@@ -128,6 +131,7 @@ type canvasSheetExportRowInput struct {
 	RowID     string `json:"rowId"`
 	RowIndex  int    `json:"rowIndex"`
 	Group     string `json:"group"`
+	FileName  string `json:"fileName,omitempty"`
 	Title     string `json:"title"`
 	Prompt    string `json:"prompt"`
 	Text      string `json:"text"`
@@ -671,12 +675,18 @@ func (s *Server) canvasSheetJobStart(w http.ResponseWriter, r *http.Request) (an
 		if idx <= 0 {
 			idx = i + 1
 		}
+		itemSpec := in.Item
+		cleanFN := jobs.SanitizeCustomFileName(firstStr(strings.TrimSpace(in.FileName), strings.TrimSpace(itemSpec.FileName)))
+		if cleanFN != "" {
+			itemSpec.FileName = cleanFN
+		}
 		jobItems = append(jobItems, canvasSheetJobItem{
 			RowID:    rid,
 			RowIndex: idx,
 			Group:    strings.TrimSpace(in.Group),
+			FileName: cleanFN,
 			Title:    strings.TrimSpace(in.Title),
-			Item:     in.Item,
+			Item:     itemSpec,
 			Status:   "pending",
 		})
 	}
@@ -890,15 +900,17 @@ func (s *Server) canvasSheetExport(w http.ResponseWriter, r *http.Request) (any,
 		return nil, fmt.Errorf("创建导出目录失败：%w", err)
 	}
 
-	nameTpl := strings.TrimSpace(req.NameTemplate)
+	rawTpl := strings.TrimSpace(req.NameTemplate)
+	nameTpl := rawTpl
 	if nameTpl == "" {
 		nameTpl = "{index}_{group}_{title}"
 	}
+	isDefaultTpl := rawTpl == "" || rawTpl == "{index}_{group}_{title}"
 
 	usedNames := map[string]int{}
 	exportedCount := 0
 	skippedCount := 0
-	csvRows := [][]string{{"序号", "分组", "状态", "标星", "主题提示词", "画面文案", "导出文件"}}
+	csvRows := [][]string{{"序号", "分组", "自定义文件名", "状态", "标星", "主题提示词", "画面文案", "导出文件"}}
 
 	for i, row := range req.Rows {
 		if req.OnlyStarred && !row.Starred {
@@ -927,12 +939,21 @@ func (s *Server) canvasSheetExport(w http.ResponseWriter, r *http.Request) (any,
 		if titleSeg == "" {
 			titleSeg = fmt.Sprintf("item_%03d", idx)
 		}
-		baseName := nameTpl
-		baseName = strings.ReplaceAll(baseName, "{index}", fmt.Sprintf("%03d", idx))
-		baseName = strings.ReplaceAll(baseName, "{group}", grpSeg)
-		baseName = strings.ReplaceAll(baseName, "{title}", titleSeg)
-		baseName = strings.ReplaceAll(baseName, "__", "_")
-		baseName = sanitizeSheetPathSegment(baseName, 64)
+		customSeg := jobs.SanitizeCustomFileName(row.FileName)
+		var baseName string
+		if customSeg != "" && isDefaultTpl {
+			// When a row provides an explicit custom filename and the export template is default,
+			// prefer the clean custom filename directly (without _v2 disk redraw suffixes, #850).
+			baseName = customSeg
+		} else {
+			baseName = nameTpl
+			baseName = strings.ReplaceAll(baseName, "{filename}", firstStr(customSeg, titleSeg))
+			baseName = strings.ReplaceAll(baseName, "{index}", fmt.Sprintf("%03d", idx))
+			baseName = strings.ReplaceAll(baseName, "{group}", grpSeg)
+			baseName = strings.ReplaceAll(baseName, "{title}", titleSeg)
+			baseName = strings.ReplaceAll(baseName, "__", "_")
+			baseName = sanitizeSheetPathSegment(baseName, 80)
+		}
 		if baseName == "" {
 			baseName = fmt.Sprintf("%03d_%s", idx, titleSeg)
 		}
@@ -962,6 +983,7 @@ func (s *Server) canvasSheetExport(w http.ResponseWriter, r *http.Request) (any,
 		csvRows = append(csvRows, []string{
 			fmt.Sprintf("%d", idx),
 			row.Group,
+			customSeg,
 			firstStr(row.Status, "done"),
 			starTxt,
 			row.Prompt,

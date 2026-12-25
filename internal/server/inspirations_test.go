@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1307,5 +1309,98 @@ func TestInspirationHideAndNsfwFilter(t *testing.T) {
 	_ = json.Unmarshal(rrOffHide.Body.Bytes(), &offRes)
 	if offRes["synced"] != false || offRes["syncError"] == "" {
 		t.Fatalf("expected synced=false with syncError, got %+v", offRes)
+	}
+}
+
+func TestInspirationsReversePromptPersistsPromptAndFixesDefaultTitle(t *testing.T) {
+	mockVision := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		resp := `{"prompt":"Warm paper hand-drawn watercolor illustration of an orange tabby cat beside a ceramic pour-over coffee mug on a wooden desk, soft morning window light","promptZh":"暖纸手绘水彩插画，一只橘猫端坐在木质书桌的陶瓷手冲咖啡杯旁，柔和清晨窗光","title":"暖纸手绘橘猫咖啡插画","ratio":"3:4","style":"暖纸水彩手绘"}`
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": resp}}},
+		})
+	}))
+	defer mockVision.Close()
+
+	srv, cancel := setupTestServer(t, "")
+	defer cancel()
+	h := srv.Handler()
+
+	// Configure mock vision text provider as default vision route.
+	rrProv := doReq(t, h, srv.Token, http.MethodPost, "/api/providers", map[string]any{
+		"id": "rev-vision", "name": "rev-vision", "kind": "openai", "purpose": "text",
+		"baseUrl": mockVision.URL + "/v1", "apiKey": "mock", "enabled": true,
+		"models": []any{map[string]any{"id": "gpt-4o-mini", "kind": "text", "canVision": true}},
+	})
+	if rrProv.Code != http.StatusOK {
+		t.Fatalf("add provider failed: %d %s", rrProv.Code, rrProv.Body.String())
+	}
+
+	tmp := t.TempDir()
+	imgPath := filepath.Join(tmp, "cat.jpg")
+	var imgBuf bytes.Buffer
+	if err := jpeg.Encode(&imgBuf, image.NewRGBA(image.Rect(0, 0, 48, 64)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(imgPath, imgBuf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Default/placeholder title ("未命名灵感") with empty prompt -> reverse-prompt persists prompt, promptZh, rawText, clears PromptInvalid, and replaces default title.
+	itDefault, err := srv.saveInspiration("", inspirationData{
+		Title:     "",
+		ImagePath: imgPath,
+		Source:    "import",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if itDefault.Title != "未命名灵感" || !itDefault.PromptInvalid {
+		t.Fatalf("expected default title 未命名灵感 and promptInvalid=true, got title=%q invalid=%v", itDefault.Title, itDefault.PromptInvalid)
+	}
+
+	rr1 := doReq(t, h, srv.Token, http.MethodPost, "/api/inspirations/"+itDefault.ID+"/reverse-prompt", map[string]any{})
+	if rr1.Code != http.StatusOK {
+		t.Fatalf("reverse-prompt failed: %d %s", rr1.Code, rr1.Body.String())
+	}
+	var res1 struct {
+		OK           bool            `json:"ok"`
+		TitleUpdated bool            `json:"titleUpdated"`
+		Item         inspirationItem `json:"item"`
+	}
+	if err := json.Unmarshal(rr1.Body.Bytes(), &res1); err != nil {
+		t.Fatal(err)
+	}
+	if !res1.OK || !res1.TitleUpdated || res1.Item.Title != "暖纸手绘橘猫咖啡插画" {
+		t.Fatalf("expected title updated to 暖纸手绘橘猫咖啡插画, got %+v", res1)
+	}
+	if res1.Item.PromptInvalid || !strings.Contains(res1.Item.Prompt, "orange tabby cat") || !strings.Contains(res1.Item.PromptZh, "橘猫") || res1.Item.RawText != res1.Item.Prompt {
+		t.Fatalf("expected persisted prompt/promptZh/rawText and promptInvalid=false, got %+v", res1.Item)
+	}
+	stored1, err := srv.readInspiration(itDefault.ID)
+	if err != nil || stored1.Title != "暖纸手绘橘猫咖啡插画" || stored1.Prompt != res1.Item.Prompt || stored1.RawText != res1.Item.Prompt || stored1.PromptInvalid {
+		t.Fatalf("expected persisted item in DB, got %+v err=%v", stored1, err)
+	}
+
+	// 2. Custom non-placeholder title is preserved while prompt/rawText are still persisted.
+	itCustom, err := srv.saveInspiration("", inspirationData{
+		Title:     "我的手工咖啡馆参考",
+		ImagePath: imgPath,
+		Source:    "import",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr2 := doReq(t, h, srv.Token, http.MethodPost, "/api/inspirations/"+itCustom.ID+"/reverse-prompt", map[string]any{})
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("reverse-prompt custom failed: %d %s", rr2.Code, rr2.Body.String())
+	}
+	var res2 struct {
+		TitleUpdated bool            `json:"titleUpdated"`
+		Item         inspirationItem `json:"item"`
+	}
+	_ = json.Unmarshal(rr2.Body.Bytes(), &res2)
+	if res2.TitleUpdated || res2.Item.Title != "我的手工咖啡馆参考" || res2.Item.PromptInvalid || res2.Item.Prompt == "" {
+		t.Fatalf("expected custom title preserved and prompt saved, got %+v", res2)
 	}
 }

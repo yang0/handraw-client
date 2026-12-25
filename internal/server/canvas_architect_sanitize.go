@@ -404,11 +404,41 @@ func sanitizeArchitectParametersNode(nm map[string]any, defaultStyle string) {
 	nm["fields"] = cleanFields
 	nm["fieldOrder"] = order
 
-	// Sanitize per-theme exclusive reference hints & slots aligned to fields.prompt length.
+	// Preserve optional per-theme custom filenames aligned to fields.prompt (#850).
 	promptCount := 1
 	if prompts, ok := cleanFields["prompt"].([]string); ok && len(prompts) > 0 {
 		promptCount = len(prompts)
 	}
+	if rawFNs := rawFields["fileName"]; rawFNs != nil {
+		fns := make([]string, promptCount)
+		hasAnyFN := false
+		switch fv := rawFNs.(type) {
+		case []string:
+			for i := 0; i < promptCount && i < len(fv); i++ {
+				fns[i] = strings.TrimSpace(fv[i])
+				if fns[i] != "" {
+					hasAnyFN = true
+				}
+			}
+		case []any:
+			for i := 0; i < promptCount && i < len(fv); i++ {
+				fns[i] = strings.TrimSpace(asString(fv[i]))
+				if fns[i] != "" {
+					hasAnyFN = true
+				}
+			}
+		}
+		if hasAnyFN {
+			cleanFields["fileName"] = fns
+		}
+	}
+	if pfx := strings.TrimSpace(asString(nm["fileNamePrefix"])); pfx != "" {
+		nm["fileNamePrefix"] = pfx
+	} else {
+		delete(nm, "fileNamePrefix")
+	}
+
+	// Sanitize per-theme exclusive reference hints & slots aligned to fields.prompt length.
 	rawHints := nm["themeRefHints"]
 	if rawHints == nil {
 		for _, alias := range []string{"theme_ref_hints", "pageRefHints", "page_ref_hints"} {

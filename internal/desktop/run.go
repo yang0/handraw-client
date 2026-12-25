@@ -298,6 +298,10 @@ func (h *desktopHost) SetAutoStart(enabled bool) error {
 	return SetAutoStart(enabled)
 }
 
+func (h *desktopHost) Notify(title, message string) error {
+	return NotifyOS(title, message)
+}
+
 func (h *desktopHost) Restart() {
 	h.flushSavedMainBounds()
 	exe, err := os.Executable()

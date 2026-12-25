@@ -1676,6 +1676,28 @@ export async function renderCanvas(host, ctx, params = {}) {
     return { items, error: "", count: items.length };
   }
 
+  function resolveOutputItemFileName(outNode, item, idx, totalCount) {
+    const perSlot = Array.isArray(outNode?.itemFileNames) ? sanitizeClientFileName(outNode.itemFileNames[idx] || "") : "";
+    if (perSlot) return perSlot;
+    const upstreamFN = sanitizeClientFileName(item?.fileName || "");
+    if (upstreamFN) return upstreamFN;
+    const rawTpl = String(outNode?.fileNameTemplate || "").trim();
+    if (!rawTpl) return "";
+    const idxPad = String(idx + 1).padStart(totalCount >= 100 ? 3 : 2, "0");
+    const titleSeg = sanitizeClientFileName(String(item?.theme || "").replace(/^主题[:：]\s*/, "").slice(0, 14));
+    const layoutSeg = sanitizeClientFileName(String(item?.layout || ""));
+    if (/\{(index|title|layout)\}/i.test(rawTpl)) {
+      const rendered = rawTpl
+        .replace(/\{index\}/gi, idxPad)
+        .replace(/\{title\}/gi, titleSeg || `图${idxPad}`)
+        .replace(/\{layout\}/gi, layoutSeg);
+      return sanitizeClientFileName(rendered);
+    }
+    const basePrefix = sanitizeClientFileName(rawTpl);
+    if (!basePrefix) return "";
+    return totalCount > 1 ? `${basePrefix}_${idxPad}` : basePrefix;
+  }
+
   function expandOutputNode(outNode) {
     if (!outNode) return { items: [], rows: [], error: "请添加「批量出图」节点", count: 0, formula: "" };
     const sources = upstreamSources(outNode.id);
@@ -1707,7 +1729,10 @@ export async function renderCanvas(host, ctx, params = {}) {
       const terms = sources.map((s) => (s.combinedRows ? `${s.count} 组` : `${(s.values || []).length} 个${s.name}`));
       formula = `${terms.join(" × ")} × 每组 ${repeat} 张`;
     }
-    const items = rows.map(rowToGenerateItem);
+    const items = rows.map(rowToGenerateItem).map((it, idx, arr) => ({
+      ...it,
+      fileName: resolveOutputItemFileName(outNode, it, idx, arr.length),
+    }));
     return { items, rows, error: "", count: items.length, formula };
   }
 
@@ -6056,32 +6081,6 @@ export async function renderCanvas(host, ctx, params = {}) {
         card.appendChild(ta);
 
         if (node?.type === "parameters") {
-          if (!Array.isArray(node.fields.fileName)) node.fields.fileName = [];
-          while (node.fields.fileName.length < values.length) node.fields.fileName.push("");
-          const curFN = String(node.fields.fileName[idx] || "");
-          const pfxClean = sanitizeClientFileName(node.fileNamePrefix || "");
-          const fnExtTag = el("span", { class: "pc-theme-filename-ext", hidden: !sanitizeClientFileName(curFN) }, ".png");
-          const fnIn = el("input", {
-            class: "pc-theme-filename-input mono",
-            value: curFN,
-            placeholder: pfxClean
-              ? `留空自动：${values.length > 1 ? `${pfxClean}_${String(idx + 1).padStart(2, "0")}` : pfxClean}.png`
-              : "文件名（选填，留空自动命名）",
-            title: "为此张图片指定落盘文件名（无需填扩展名；重绘同名会自动追加 _v2 保护旧图）",
-          });
-          fnIn.addEventListener("input", () => {
-            node.fields.fileName[idx] = fnIn.value;
-            fnExtTag.hidden = !sanitizeClientFileName(fnIn.value);
-            recordEdit(false);
-          });
-          card.appendChild(el("div", { class: "pc-theme-filename-row" },
-            el("span", { class: "pc-theme-filename-label" }, "文件名"),
-            fnIn,
-            fnExtTag
-          ));
-        }
-
-        if (node?.type === "parameters") {
           if (!Array.isArray(node.themeRefs)) node.themeRefs = [];
           if (!Array.isArray(node.themeRefHints)) node.themeRefHints = [];
           while (node.themeRefs.length < values.length) node.themeRefs.push([]);
@@ -7443,6 +7442,7 @@ export async function renderCanvas(host, ctx, params = {}) {
 
       tabsBar.appendChild(el("button", {
         type: "button",
+        dataset: { helpId: "canvas.params.sheet" },
         title: "在全屏批量数据表中浏览、编辑、导入（支持 10~2000 行与 {{变量}} 模板）",
         onClick: () => openBatchSheetForParamsNode(node),
       }, "⤢ 数据表"));
@@ -7451,37 +7451,11 @@ export async function renderCanvas(host, ctx, params = {}) {
         title: "从「我的配方」一键填入画风、图型与比例",
         onClick: () => openApplyRecipeModal(node),
       }, "📋 套用配方"));
-      tabsBar.appendChild(el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        title: "将当前节点的主题/分镜提示词存为资产库提示词片段",
-        onClick: () => {
-          const prompts = Array.isArray(node.fields?.prompt) ? node.fields.prompt : [];
-          const txt = prompts.map((p) => (typeof p === "string" ? p : (p?.text || ""))).filter(Boolean).join("\n\n").trim();
-          if (!txt) { toast("请先填写至少一条主题/分镜提示词"); return; }
-          void openSaveToAssetKitModal({ kind: "prompt", name: (node.title || txt).slice(0, 20), description: txt, category: "storyboard" });
-        },
-      }, "⭐ 存提示词"));
 
       body.appendChild(tabsBar);
       if (hasOwn(node.fields || {}, "style1") || activeField === "style1") {
         const recStrip = renderRecommendedStylesStrip(node, "node");
         if (recStrip) body.appendChild(recStrip);
-      }
-      if (activeField === "prompt") {
-        const pfxIn = el("input", {
-          class: "pc-param-prefix-input mono",
-          value: String(node.fileNamePrefix || ""),
-          placeholder: "选填，如 主图 或 词卡（未单独命名的卡片将自动按 前缀_01 落盘）",
-        });
-        pfxIn.addEventListener("input", () => {
-          node.fileNamePrefix = pfxIn.value;
-          recordEdit(false);
-        });
-        body.appendChild(el("div", { class: "pc-param-prefix-bar" },
-          el("span", { class: "pc-param-prefix-label" }, "统一文件名前缀"),
-          pfxIn
-        ));
       }
       if (hasOwn(node.fields || {}, activeField)) {
         body.appendChild(renderFieldEditor(node, activeField, node.fields[activeField]));
@@ -7580,6 +7554,8 @@ export async function renderCanvas(host, ctx, params = {}) {
           )
         : null;
 
+      const hasAnyOutFileName = exp.items.some((it) => Boolean(it.fileName));
+
       body.append(...[
         el("div", { class: "row", style: { gap: "10px", justifyContent: "space-between", flexWrap: "wrap" } },
           el("div", { class: "row", style: { gap: "6px" } }, el("span", { class: "muted" }, "分辨率"), resPills),
@@ -7590,15 +7566,16 @@ export async function renderCanvas(host, ctx, params = {}) {
         ),
         dupRepeatBanner,
         stageGateBanner,
-        (!exp.error && hasRefs && exp.items.length > 0)
+        (!exp.error && (hasRefs || hasAnyOutFileName) && exp.items.length > 0)
           ? el("div", { class: "pc-output-ref-map" },
               ...exp.items.slice(0, 4).map((it, ii) => el("div", { class: "pc-output-ref-row" },
                 el("span", { class: "muted mono", style: { fontSize: "10.5px", flexShrink: 0 } }, `#${ii + 1}`),
+                it.fileName ? el("span", { class: "pc-match-fn-pill mono", title: `落盘文件名：${it.fileName}.png` }, `📄 ${it.fileName}.png`) : null,
                 ...(it.refSpecs || []).slice(0, 3).map((r, ri) => el("span", { class: "pc-match-ref-pill", title: r.note || r.label || `参考图 ${ri + 1}` },
                   bindLocalImgFallback(el("img", { src: localImg(r.path), alt: "" }), { compact: true }),
                   (r.note || r.label || r.role || `图${ri + 1}`).slice(0, 10)
                 )),
-                !(it.refSpecs || []).length ? el("span", { class: "muted", style: { fontSize: "10.5px" } }, "无参考图") : null
+                (!it.fileName && !(it.refSpecs || []).length) ? el("span", { class: "muted", style: { fontSize: "10.5px" } }, "默认命名") : null
               )),
               exp.items.length > 4 ? el("span", { class: "muted", style: { fontSize: "10.5px" } }, `…其余 ${exp.items.length - 4} 张见「预览清单」`) : null
             )
@@ -8743,8 +8720,23 @@ export async function renderCanvas(host, ctx, params = {}) {
         type: "button",
         class: "btn btn-primary",
         disabled: selCount === 0,
-        onClick: () => runItems(exp.items.filter((_, i) => state.selectedOrdinals.has(i)), false, out),
+        onClick: () => {
+          const freshExp = expandOutputNode(out);
+          runItems(freshExp.items.filter((_, i) => state.selectedOrdinals.has(i)), false, out);
+        },
       }, `开始生成选中的 ${selCount} 张 (${effRes.toUpperCase()})`);
+
+      const upParamsForSheet = out ? findUpstreamParamsNodeForOutput(out.id) : null;
+      const sheetNameHint = upParamsForSheet
+        ? el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+            el("span", { class: "muted", style: { fontSize: "11.5px" } }, "需要自定义文件名？请在批量数据表用 AI 一键命名"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => openBatchSheetForParamsNode(upParamsForSheet),
+            }, "⤢ 打开批量数据表")
+          )
+        : null;
 
       const listEl = el("div", { class: "pc-plan-list" });
       exp.items.forEach((it, idx) => {
@@ -8754,6 +8746,11 @@ export async function renderCanvas(host, ctx, params = {}) {
           else state.selectedOrdinals.delete(idx);
           renderDrawer();
         });
+        const fnBadge = it.fileName
+          ? el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
+              el("span", { class: "pc-match-fn-pill mono", title: `落盘文件名：${it.fileName}.png` }, `📄 ${it.fileName}.png`)
+            )
+          : null;
         const refRow = Array.isArray(it.refSpecs) && it.refSpecs.length
           ? el("div", { class: "pc-plan-refs" },
               ...it.refSpecs.map((rs, rIdx) => el("span", {
@@ -8765,11 +8762,12 @@ export async function renderCanvas(host, ctx, params = {}) {
               ))
             )
           : null;
-        listEl.appendChild(el("label", { class: "pc-plan-item" },
+        listEl.appendChild(el("div", { class: "pc-plan-item" },
           chk,
-          el("div", { class: "col", style: { gap: "3px", minWidth: "0", flex: "1" } },
+          el("div", { class: "col", style: { gap: "4px", minWidth: "0", flex: "1" } },
             el("strong", null, `${idx + 1}. ${it.theme.slice(0, 48)}`),
             el("span", { class: "muted" }, [it.style, it.style2, it.layout, it.ratio, it.color].filter(Boolean).join(" · ")),
+            fnBadge,
             refRow
           ),
           exp.items.length > 1
@@ -8787,7 +8785,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         ));
       });
 
-      drawerBody.append(quoteLine, goBtn, listEl);
+      drawerBody.append(...[quoteLine, goBtn, sheetNameHint, listEl].filter(Boolean));
 
       if (selCount > 0) {
         api("POST", "/api/quote", { modelRef: effModel, resolution: effRes, count: selCount })
@@ -10778,11 +10776,136 @@ export async function renderCanvas(host, ctx, params = {}) {
       }).catch(() => {});
     }
     toast(`✓ 已从文章载入「${chLabel}」到 3 节点漫画画布`);
+  } else if (params?.fromArticlePreset) {
+    canvasArchitect.openOnboardingDialog({ fresh: true, fromArticlePreset: params.fromArticlePreset });
   } else if (params?.openAssetKitId) {
     canvasArchitect.openOnboardingDialog({ fresh: true, assetKitId: params.openAssetKitId });
   } else {
     renderWorkspace();
     if (state.onboardingActive) canvasArchitect.paint({ focusInput: true });
   }
+  // Expose read-only live canvas snapshot for the Help Center's offscreen
+  // real-screenshot capture iframe, plus a capture-only preparation hook so
+  // canvas help screenshots always show real workflow nodes / batch sheet
+  // instead of the empty onboarding screen (#857).
+  const isHelpCaptureMode = new URLSearchParams(location.search).get("helpCapture") === "1";
+  if (!isHelpCaptureMode) {
+    window.__handrawActiveCanvasSnapshot = () => {
+      if (!state || state.onboardingActive || !(state.graph?.nodes?.length > 0)) return null;
+      try {
+        return { name: state.name || "当前画布", graph: JSON.parse(JSON.stringify(state.graph)) };
+      } catch {
+        return null;
+      }
+    };
+  } else {
+    window.__handrawCanvasHelpPrep = async (step = {}) => {
+      try { closeModal(); } catch {}
+      const tid = String(step?.targetId || "");
+      const ttxt = String(step?.targetText || "");
+      const title = String(step?.title || "");
+      const surface = String(step?.surface || "");
+      const clickBefore = Array.isArray(step?.clickBefore) ? step.clickBefore.map(String) : [];
+      const hay = `${tid} ${ttxt} ${title} ${clickBefore.join(" ")}`;
+
+      const wantsNovel =
+        tid === "canvas.preset.novel_video" ||
+        /漫剧|小说|有声漫|novel_video|novel_director|分镜审稿/.test(hay);
+      const wantsSheetModal =
+        tid === "canvas.sheet.ai_filename" ||
+        clickBefore.includes("canvas.params.sheet") ||
+        (surface === "modal" && /数据表|文件名|取名|审图墙/.test(hay)) ||
+        /AI 取名|AI 取文件名|审图墙/.test(hay);
+      const wantsPreviewDrawer =
+        surface === "drawer" && /预览清单/.test(hay);
+
+      const ensureStandardWorkflow = () => {
+        // Prefer mirroring the user's real currently open canvas from parent window
+        let parentSnap = null;
+        try {
+          if (window.parent && window.parent !== window && typeof window.parent.__handrawActiveCanvasSnapshot === "function") {
+            parentSnap = window.parent.__handrawActiveCanvasSnapshot();
+          }
+        } catch {}
+        const parentHasParams = Boolean(parentSnap?.graph?.nodes?.some((n) => n.type === "parameters"));
+        if (parentHasParams && (state.onboardingActive || !state.graph?.nodes?.some((n) => n.type === "parameters"))) {
+          state.docId = "";
+          state.name = parentSnap.name || "当前画布";
+          state.onboardingActive = false;
+          state.activePanel = "";
+          state.graph = normalizeGraphData(parentSnap.graph, catalog, recipes);
+          renderWorkspace();
+          fitView();
+          return;
+        }
+        if (state.onboardingActive || !state.graph?.nodes?.some((n) => n.type === "parameters")) {
+          const g = blankGraph(catalog);
+          const pNode = g.nodes.find((n) => n.type === "parameters");
+          if (pNode?.fields) {
+            pNode.fields.prompt = ["温暖手绘风咖啡馆清晨桌景", "雨夜巷口提灯少年背影"];
+          }
+          state.docId = "";
+          state.name = "批量出图画布";
+          state.onboardingActive = false;
+          state.activePanel = "";
+          state.graph = normalizeGraphData(g, catalog, recipes);
+          renderWorkspace();
+          fitView();
+        }
+      };
+
+      if (wantsNovel) {
+        const hasNovel = (state.graph?.nodes || []).some((n) =>
+          ["novel_book", "novel_source", "novel_bible", "novel_director", "novel_video"].includes(n.type)
+        );
+        if (state.onboardingActive || !hasNovel) {
+          applyNovelPromoTemplate();
+          // Ensure a novel_video node is visible in the pipeline if template omitted it
+          if (!(state.graph?.nodes || []).some((n) => n.type === "novel_video")) {
+            const dir = (state.graph?.nodes || []).find((n) => n.type === "novel_director");
+            if (dir) {
+              const vNode = normalizeNovelPromoNode({
+                id: "novel_video_help",
+                type: "novel_video",
+                title: "漫剧视频合成",
+                x: (dir.x || 820) + 420,
+                y: dir.y || 52,
+              }, catalog);
+              state.graph.nodes.push(vNode);
+              state.graph.edges.push({ id: "e_help_nv", from: dir.id, to: vNode.id });
+            }
+          }
+          renderWorkspace();
+          fitView();
+        }
+        return;
+      }
+
+      ensureStandardWorkflow();
+
+      if (wantsSheetModal) {
+        const pNode = (state.graph?.nodes || []).find((n) => n.type === "parameters");
+        if (pNode) {
+          openBatchSheetForParamsNode(pNode);
+        }
+        return;
+      }
+
+      if (wantsPreviewDrawer) {
+        const outNode = (state.graph?.nodes || []).find((n) => n.type === "output");
+        if (outNode) {
+          state.outputNodeId = outNode.id;
+          state.activePanel = "preview";
+          renderDrawer();
+        }
+        return;
+      }
+
+      state.activePanel = "";
+      renderWorkspace();
+      fitView();
+    };
+  }
+
   if (state.docId) hydrateLoadedCanvasRuntime();
 }

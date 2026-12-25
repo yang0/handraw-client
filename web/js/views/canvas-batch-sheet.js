@@ -1,5 +1,5 @@
 import { SAVE_SHORTCUT_HINT, api, clear, closeModal, copyText, el, hasStackedModalOpen, inkFeedback, localImg, pulseAnchor, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
-import { openMediaLightbox } from "../lightbox.js";
+import { extractFileNameParts, openMediaLightbox, openRenameImageFileModal, sanitizeClientFileName } from "../lightbox.js";
 import { openResourceDialog, resourceDisplayCode, resourceId, resourceName, resourceThumbUrl } from "./studio-controls.js";
 import { createSketchSpinnerSvg } from "./sketch-fx.js";
 import { openCanvasDirectTableImportModal, parseDelimitedTable, buildSheetRowsFromGrid, guessColumnMapping, looksLikeHeaderRow } from "./canvas-table-direct-import.js";
@@ -10,6 +10,7 @@ const SHEET_RATIOS = ["3:4", "4:3", "1:1", "9:16", "16:9", "2:3", "3:2", "21:9"]
 
 export const DEFAULT_SHEET_COL_WIDTHS = {
   group: 112,
+  fileName: 148,
   prompt: 360,
   text: 200,
   override: 184,
@@ -31,6 +32,7 @@ export function createSheetRow(partial = {}) {
     id: String(partial.id || "").trim() || newRowId(),
     enabled: partial.enabled !== false,
     group: String(partial.group || "").trim(),
+    fileName: String(partial.fileName || "").trim(),
     prompt: String(partial.prompt ?? ""),
     text: String(partial.text ?? ""),
     vars: partial.vars && typeof partial.vars === "object" && !Array.isArray(partial.vars) ? { ...partial.vars } : {},
@@ -160,6 +162,9 @@ export function computeRowHeight(row, sheet, view, widthOverrides = null) {
   if (!hidden.has("group") && row?.group) {
     checks.push([row.group, colWOf("group")]);
   }
+  if (!hidden.has("fileName") && row?.fileName) {
+    checks.push([row.fileName, colWOf("fileName")]);
+  }
   for (const vc of sheet?.varColumns || []) {
     const ck = `var:${vc}`;
     if (!hidden.has(ck) && row?.vars?.[vc]) {
@@ -194,6 +199,7 @@ export function computeAutoFitColWidth(colKey, rows = [], sheet = null) {
   const sampleStep = list.length > 250 ? Math.ceil(list.length / 250) : 1;
   let headerUnits = 4;
   if (colKey === "group") headerUnits = 4;
+  else if (colKey === "fileName") headerUnits = 6;
   else if (colKey === "prompt") headerUnits = 10;
   else if (colKey === "text") headerUnits = 6;
   else if (colKey === "override") headerUnits = 10;
@@ -206,6 +212,7 @@ export function computeAutoFitColWidth(colKey, rows = [], sheet = null) {
     if (!r) continue;
     let val = "";
     if (colKey === "group") val = r.group || "";
+    else if (colKey === "fileName") val = r.fileName || "";
     else if (colKey === "prompt") val = sheet?.template ? resolveRowPrompt(r, sheet) : (r.prompt || "");
     else if (colKey === "text") val = r.text || "";
     else if (colKey === "override") val = [r.layout, r.style1, r.ratio].filter(Boolean).join(" · ") || "沿用全局";
@@ -283,6 +290,7 @@ export function sortSheetRowsByColumn(rows, colKey, dir = "asc", sheet = null) {
   const sign = dir === "desc" ? -1 : 1;
   const valOf = (r) => {
     if (colKey === "group") return String(r?.group || "");
+    if (colKey === "fileName") return String(r?.fileName || "");
     if (colKey === "prompt") return String(sheet?.template ? resolveRowPrompt(r, sheet) : (r?.prompt || ""));
     if (colKey === "text") return String(r?.text || "");
     if (colKey === "override") return [r?.layout, r?.style1, r?.ratio].filter(Boolean).join(" ");
@@ -344,6 +352,7 @@ export function promoteFieldsToSheet(node) {
   const layouts = Array.isArray(fields.layout) ? fields.layout : [];
   const styles = Array.isArray(fields.style1) ? fields.style1 : [];
   const ratios = Array.isArray(fields.ratio) ? fields.ratio : [];
+  const fileNames = Array.isArray(fields.fileName) ? fields.fileName : [];
   const themeRefs = Array.isArray(node.themeRefs) ? node.themeRefs : [];
   const themeHints = Array.isArray(node.themeRefHints) ? node.themeRefHints : [];
 
@@ -355,7 +364,9 @@ export function promoteFieldsToSheet(node) {
     const layoutVal = layouts.length > 1 ? String(layouts[i] || "").trim().toUpperCase() : "";
     const ratioVal = ratios.length > 1 ? String(ratios[i] || "").trim() : "";
     const textVal = texts.length > 1 ? String(texts[i] || "") : (i === 0 && texts.length === 1 && count === 1 ? String(texts[0] || "") : "");
+    const fileNameVal = String(fileNames[i] || "").trim();
     rows.push(createSheetRow({
+      fileName: fileNameVal,
       prompt: String(prompts[i] || ""),
       text: textVal,
       layout: layoutVal,
@@ -400,6 +411,11 @@ export function demoteSheetToFields(node) {
     node.fields.layout = list.map((r) => r.layout || defL);
     if (!node.fieldOrder.includes("layout")) node.fieldOrder.push("layout");
   }
+  if (list.some((r) => r.fileName)) {
+    node.fields.fileName = list.map((r) => String(r.fileName || "").trim());
+  } else {
+    delete node.fields.fileName;
+  }
   node.themeRefs = list.map((r) => Array.isArray(r.refs) ? r.refs : []);
   node.themeRefHints = list.map((r) => r.refHint || "");
   node.mode = list.length > 1 ? "zip" : "cartesian";
@@ -434,6 +450,48 @@ export function resolveRowText(row, sheet) {
   const rendered = renderTemplateText(tpl, row?.vars || {});
   if (rendered && base) return `${rendered}\n${base}`;
   return rendered || base;
+}
+
+/**
+ * Resolves a row's custom filename (supporting {{var}}, {index}, {group}),
+ * returning a sanitized base name without extension, or "" when left blank (#850).
+ */
+export function resolveRowFileName(row, sheet, rowIndex = 1) {
+  const raw = String(row?.fileName || "").trim();
+  if (!raw) return "";
+  let s = renderTemplateText(raw, row?.vars || {});
+  const idxPad = String(Math.max(1, Number(rowIndex) || 1)).padStart(3, "0");
+  s = s.replace(/\{index\}/gi, idxPad).replace(/\{group\}/gi, String(row?.group || "").trim());
+  return sanitizeClientFileName(s);
+}
+
+/**
+ * Computes the export filename preview matching backend canvasSheetExport (#850).
+ */
+export function buildExportFilenamePreview(row, rowIndex, sheet, nameTemplate = "{index}_{group}_{title}") {
+  const idx = Math.max(1, Number(rowIndex) || 1);
+  const idxPad = String(idx).padStart(3, "0");
+  const ext = extractFileNameParts(row?.activeImagePath || "").ext || ".png";
+  const grpSeg = sanitizeClientFileName(row?.group || "").slice(0, 20);
+  const titleSrc = (resolveRowPrompt(row, sheet) || resolveRowText(row, sheet) || `item_${idx}`).slice(0, 24);
+  const titleSeg = sanitizeClientFileName(titleSrc) || `item_${idxPad}`;
+  const customSeg = resolveRowFileName(row, sheet, idx);
+  const rawTpl = String(nameTemplate || "").trim();
+  const isDefaultTpl = !rawTpl || rawTpl === "{index}_{group}_{title}";
+  let base = "";
+  if (customSeg && isDefaultTpl) {
+    base = customSeg;
+  } else {
+    base = (rawTpl || "{index}_{group}_{title}")
+      .replace(/\{filename\}/gi, customSeg || titleSeg)
+      .replace(/\{index\}/gi, idxPad)
+      .replace(/\{group\}/gi, grpSeg)
+      .replace(/\{title\}/gi, titleSeg)
+      .replace(/__+/g, "_");
+    base = sanitizeClientFileName(base);
+  }
+  if (!base) base = `${idxPad}_${titleSeg}`;
+  return base + ext;
 }
 
 export function sheetSummaryStats(node) {
@@ -491,9 +549,11 @@ export function expandSheetRows(node) {
     const styleVal = row.style1 || defStyle;
     const layoutVal = row.layout || defLayout;
     const ratioVal = row.ratio || defRatio;
+    const fileNameVal = resolveRowFileName(row, sheet, idx + 1);
     const rec = {
       prompt: promptVal,
       text: textVal,
+      fileName: fileNameVal,
       style1: styleVal,
       layout: layoutVal,
       ratio: ratioVal,
@@ -503,7 +563,8 @@ export function expandSheetRows(node) {
       _sheetRowId: row.id,
       _sheetRowIndex: idx + 1,
       _sheetGroup: row.group || "",
-      _sheetTitle: (row.group ? `${row.group} · ` : "") + (promptVal || textVal || `第 ${idx + 1} 行`).slice(0, 20),
+      _sheetFileName: fileNameVal,
+      _sheetTitle: (row.group ? `${row.group} · ` : "") + (fileNameVal || promptVal || textVal || `第 ${idx + 1} 行`).slice(0, 20),
     };
     if (defColor) rec.colors = defColor;
     if (defTone) rec.tones = defTone;
@@ -532,12 +593,27 @@ export function expandSheetRows(node) {
 export function applyBulkRowPatch(rows, selectedIds, patch = {}) {
   const sel = selectedIds instanceof Set ? selectedIds : new Set(selectedIds || []);
   let changed = 0;
-  for (const r of rows) {
-    if (!sel.has(r.id)) continue;
+  rows.forEach((r, idx) => {
+    if (!sel.has(r.id)) return;
     if (patch.style1 !== undefined) { r.style1 = String(patch.style1 || "").trim(); changed++; }
     if (patch.layout !== undefined) { r.layout = String(patch.layout || "").trim().toUpperCase(); changed++; }
     if (patch.ratio !== undefined) { r.ratio = String(patch.ratio || "").trim(); changed++; }
     if (patch.group !== undefined) { r.group = String(patch.group || "").trim(); changed++; }
+    if (patch.fileName !== undefined) { r.fileName = String(patch.fileName || "").trim(); changed++; }
+    if (patch.fileNameTemplate !== undefined) {
+      const tpl = String(patch.fileNameTemplate || "").trim();
+      if (!tpl) {
+        r.fileName = "";
+      } else {
+        const idxPad = String(idx + 1).padStart(3, "0");
+        const rendered = renderTemplateText(tpl, r.vars || {})
+          .replace(/\{index\}/gi, idxPad)
+          .replace(/\{group\}/gi, String(r.group || "").trim())
+          .replace(/\{title\}/gi, sanitizeClientFileName(String(r.prompt || r.text || "").slice(0, 16)));
+        r.fileName = sanitizeClientFileName(rendered);
+      }
+      changed++;
+    }
     if (patch.enabled !== undefined) { r.enabled = Boolean(patch.enabled); changed++; }
     if (patch.findReplace && patch.findReplace.find) {
       const { find, replace = "", field = "prompt" } = patch.findReplace;
@@ -547,9 +623,12 @@ export function applyBulkRowPatch(rows, selectedIds, patch = {}) {
       } else if (field === "text" && r.text.includes(find)) {
         r.text = r.text.split(find).join(replace);
         changed++;
+      } else if (field === "fileName" && String(r.fileName || "").includes(find)) {
+        r.fileName = String(r.fileName || "").split(find).join(replace);
+        changed++;
       }
     }
-  }
+  });
   return changed;
 }
 
@@ -797,6 +876,7 @@ export function openCanvasBatchSheetModal({
   onStopJob = null,
   onPickRefs = null,
   onApplyAIImport = null,
+  onImageRenamed = null,
   registerJobSync = null,
   onClosed = null,
 } = {}) {
@@ -1023,6 +1103,9 @@ export function openCanvasBatchSheetModal({
     if (!hidden.has("group")) {
       cols.push({ key: "group", label: "分组", width: getSheetColWidth("group", view), resizable: true, hideable: true, sortable: true, fillable: true });
     }
+    if (!hidden.has("fileName")) {
+      cols.push({ key: "fileName", label: "文件名", width: getSheetColWidth("fileName", view), resizable: true, hideable: true, sortable: true, fillable: true });
+    }
     for (const vc of sheet.varColumns || []) {
       const ck = `var:${vc}`;
       if (!hidden.has(ck)) {
@@ -1060,6 +1143,7 @@ export function openCanvasBatchSheetModal({
   const getCellTextValue = (row, col) => {
     if (!row || !col) return "";
     if (col.key === "group") return row.group || "";
+    if (col.key === "fileName") return row.fileName || "";
     if (col.key === "prompt") return sheet.template ? resolveRowPrompt(row, sheet) : (row.prompt || "");
     if (col.key === "text") return row.text || "";
     if (col.key === "override") return [row.layout, row.style1, row.ratio].filter(Boolean).join(" · ");
@@ -1072,6 +1156,7 @@ export function openCanvasBatchSheetModal({
     if (!row || !col) return false;
     const str = String(val ?? "");
     if (col.key === "group") { row.group = str.trim(); return true; }
+    if (col.key === "fileName") { row.fileName = str.trim(); return true; }
     if (col.key === "prompt") { row.prompt = str; return true; }
     if (col.key === "text") { row.text = str; return true; }
     if (col.varName) { row.vars = row.vars || {}; row.vars[col.varName] = str; return true; }
@@ -1089,7 +1174,7 @@ export function openCanvasBatchSheetModal({
       if (statusFilter === "starred" && !r.starred) return false;
       if (statusFilter === "redraw" && !r.needsRedraw) return false;
       if (q) {
-        const hay = `${r.group} ${r.prompt} ${r.text} ${r.layout} ${r.style1} ${r.refHint} ${Object.values(r.vars || {}).join(" ")}`.toLowerCase();
+        const hay = `${r.group} ${r.fileName || ""} ${r.prompt} ${r.text} ${r.layout} ${r.style1} ${r.refHint} ${Object.values(r.vars || {}).join(" ")}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -1098,6 +1183,252 @@ export function openCanvasBatchSheetModal({
 
   const notifyEdit = () => {
     onChanged?.(node);
+  };
+
+  const syncRenamedImageInSheet = (res) => {
+    if (!res?.oldPath || !res?.newPath) return;
+    const oldLow = String(res.oldPath).toLowerCase();
+    for (const r of sheet.rows) {
+      if (String(r.activeImagePath || "").toLowerCase() === oldLow) {
+        r.activeImagePath = res.newPath;
+        if (res.newThumbPath) r.activeThumbPath = res.newThumbPath;
+        else if (String(r.activeThumbPath || "").toLowerCase() === oldLow) r.activeThumbPath = res.newPath;
+        if (res.baseName) r.fileName = res.baseName;
+      }
+      if (Array.isArray(r.history)) {
+        for (const h of r.history) {
+          if (String(h.path || "").toLowerCase() === oldLow) {
+            h.path = res.newPath;
+            if (res.newThumbPath) h.thumb = res.newThumbPath;
+            else if (String(h.thumb || "").toLowerCase() === oldLow) h.thumb = res.newPath;
+          }
+        }
+      }
+    }
+    notifyEdit();
+    onImageRenamed?.(res);
+    renderStage();
+    renderInspector();
+  };
+
+  const createSparkleIconEl = () => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 20 20");
+    svg.setAttribute("width", "14");
+    svg.setAttribute("height", "14");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("aria-hidden", "true");
+    const p1 = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p1.setAttribute("d", "M10 2.2c.6 3.5 1.8 5.2 5.4 5.8-3.6.6-4.8 2.3-5.4 5.8-.6-3.5-1.8-5.2-5.4-5.8 3.6-.6 4.8-2.3 5.4-5.8Z");
+    p1.setAttribute("stroke", "currentColor");
+    p1.setAttribute("stroke-width", "1.6");
+    p1.setAttribute("stroke-linejoin", "round");
+    const p2 = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p2.setAttribute("d", "M15.4 13.1c.3 1.4.8 2 2.2 2.3-1.4.3-1.9.9-2.2 2.3-.3-1.4-.8-2-2.2-2.3 1.4-.3 1.9-.9 2.2-2.3Z");
+    p2.setAttribute("fill", "currentColor");
+    svg.append(p1, p2);
+    return svg;
+  };
+
+  const openAIFileNameDialog = (targetSet = null) => {
+    const rawIds = targetSet instanceof Set && targetSet.size > 0
+      ? targetSet
+      : (selectedIds.size > 0 ? new Set(selectedIds) : new Set(getFilteredRows().map((r) => r.id)));
+    if (!rawIds.size) {
+      toast("当前没有可命名的数据行", { type: "warn" });
+      return;
+    }
+    const targetEntries = sheet.rows
+      .map((r, i) => ({ row: r, idx: i + 1 }))
+      .filter(({ row }) => rawIds.has(row.id));
+    if (!targetEntries.length) return;
+
+    const existingNamedCount = targetEntries.filter(({ row }) => Boolean(String(row.fileName || "").trim())).length;
+    const ruleIn = el("textarea", {
+      class: "textarea",
+      rows: "3",
+      placeholder: "说人话描述命名方式，留空则按提示词提炼简洁短名。\n例如：今天日期 + 提示词核心关键词、分组 + 英文短名 + 两位序号、提取产品型号 + 卖点…",
+    });
+    const onlyEmptyChk = el("input", { type: "checkbox", checked: existingNamedCount > 0 && existingNamedCount < targetEntries.length });
+    const statusLine = el("div", { class: "muted", style: { fontSize: "12px", minHeight: "18px" } },
+      existingNamedCount > 0
+        ? `当前目标 ${targetEntries.length} 行（其中 ${existingNamedCount} 行已有文件名），生成后可在表格中随时微调。`
+        : `将为 ${targetEntries.length} 行自动生成统一风格的文件名，生成后可在表格单元格内随时微调。`
+    );
+
+    const presets = [
+      ["📝 提示词提炼短名", "根据每行提示词提炼简洁清晰的中文短名（6~14字），同类风格一致"],
+      ["📅 日期 + 提示词", "以今天日期(YYYYMMDD)开头，下划线连接每行提示词核心关键词和两位序号"],
+      ["🏷️ 分组 + 主体", "按 分组_提示词核心主体_两位序号 的格式命名（无分组时省略分组）"],
+      ["🔤 英文短名 + 序号", "将每行提示词提炼为简洁小写英文短名（用下划线连接）并附两位序号"],
+    ];
+
+    let dlg = null;
+    let busy = false;
+    const runBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "✨ 开始 AI 取名");
+    const cancelBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => { if (!busy) dlg?._closeSelf?.(); } }, "取消");
+    const clearBtn = existingNamedCount > 0
+      ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          style: { marginRight: "auto" },
+          onClick: () => {
+            if (busy) return;
+            for (const { row } of targetEntries) row.fileName = "";
+            notifyEdit();
+            dlg?._closeSelf?.();
+            renderAll();
+            inkFeedback("已清空文件名，恢复默认命名", { icon: "check", tone: "muted" });
+          },
+        }, "🧹 清空已有文件名")
+      : null;
+
+    runBtn.addEventListener("click", async () => {
+      if (busy) return;
+      busy = true;
+      runBtn.disabled = true;
+      cancelBtn.disabled = true;
+      if (clearBtn) clearBtn.disabled = true;
+      runBtn.textContent = "⏳ AI 正在取名…";
+      statusLine.textContent = `正在为 ${targetEntries.length} 行生成文件名，请稍候…`;
+      try {
+        const now = new Date();
+        const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+        const payload = {
+          rule: ruleIn.value.trim(),
+          modelRef: modelRef || "",
+          today,
+          onlyEmpty: Boolean(onlyEmptyChk.checked),
+          keepUnique: true,
+          rows: targetEntries.map(({ row, idx }) => ({
+            id: row.id,
+            index: idx,
+            group: row.group || "",
+            prompt: sheet.template ? resolveRowPrompt(row, sheet) : (row.prompt || ""),
+            text: sheet.textTemplate ? renderTemplateText(sheet.textTemplate, row.vars || {}) : (row.text || ""),
+            vars: row.vars || {},
+            currentFileName: row.fileName || "",
+          })),
+        };
+        const res = await api("POST", "/api/canvas/sheet/ai-filenames", payload);
+        const list = Array.isArray(res?.items) ? res.items : [];
+        const byId = new Map(list.map((it) => [String(it.id || ""), String(it.fileName || "").trim()]));
+        let applied = 0;
+        for (const { row } of targetEntries) {
+          const nextName = byId.get(row.id);
+          if (nextName) {
+            row.fileName = nextName;
+            applied++;
+          }
+        }
+        if (applied === 0 && res?.skipped > 0) {
+          toast("目标行均已有文件名，如需覆盖请取消勾选「仅填充空白文件名」", { type: "warn" });
+        } else {
+          notifyEdit();
+          dlg?._closeSelf?.();
+          renderAll();
+          inkFeedback(`已为 ${applied} 行生成文件名，可直接点击单元格微调`, { icon: "check" });
+          return;
+        }
+      } catch (err) {
+        statusLine.textContent = err?.message || "AI 取文件名失败，请重试";
+        toast(err?.message || "AI 取文件名失败，请重试", { type: "error" });
+      } finally {
+        busy = false;
+        runBtn.disabled = false;
+        cancelBtn.disabled = false;
+        if (clearBtn) clearBtn.disabled = false;
+        runBtn.textContent = "✨ 开始 AI 取名";
+      }
+    });
+
+    const body = el("div", { class: "col", style: { gap: "10px", minWidth: "min(480px, 88vw)" } },
+      el("label", { class: "col", style: { gap: "5px" } },
+        el("span", { class: "muted", style: { fontSize: "12px" } }, "告诉 AI 你想怎么取文件名（提示词、日期、分组、英文、序号等任意组合均可）"),
+        ruleIn
+      ),
+      el("div", { class: "pc-sh-ai-fn-chips" },
+        ...presets.map(([lbl, text]) => el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => { ruleIn.value = text; ruleIn.focus(); },
+        }, lbl))
+      ),
+      el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12px", cursor: "pointer" } },
+        onlyEmptyChk,
+        "仅填充空白文件名（保留我已微调过的）"
+      ),
+      statusLine
+    );
+
+    dlg = showStackedModal(`✨ AI 智能取文件名（目标 ${targetEntries.length} 行）`, body, [
+      clearBtn,
+      cancelBtn,
+      runBtn,
+    ].filter(Boolean));
+    setTimeout(() => ruleIn.focus(), 40);
+  };
+
+  const openBulkFileNameDialog = (targetSet = selectedIds) => {
+    const ids = targetSet instanceof Set ? targetSet : new Set(targetSet || []);
+    if (!ids.size) return;
+    const targetRows = sheet.rows.map((r, i) => ({ row: r, idx: i + 1 })).filter(({ row }) => ids.has(row.id));
+    const varHint = sheet.varColumns.length ? ` / ${sheet.varColumns.map((v) => `{{${v}}}`).join(" / ")}` : "";
+    const tplIn = el("input", {
+      class: "input mono",
+      value: "{group}_{index}",
+      placeholder: `例如：SKU_{index} 或 {group}_{index}${varHint}（留空则清空自定义文件名）`,
+    });
+    const prevHost = el("div", { class: "col", style: { gap: "4px", padding: "8px 10px", borderRadius: "8px", background: "var(--paper-soft, #f7f3eb)", border: "1px solid var(--line)" } });
+    const renderPrev = () => {
+      clear(prevHost);
+      const tpl = tplIn.value.trim();
+      prevHost.appendChild(el("span", { class: "muted", style: { fontSize: "11.5px" } }, "前 3 行命名预览："));
+      targetRows.slice(0, 3).forEach(({ row, idx }) => {
+        if (!tpl) {
+          prevHost.appendChild(el("div", { class: "mono muted", style: { fontSize: "12px" } }, `#${idx} → （清空，恢复自动命名）`));
+          return;
+        }
+        const idxPad = String(idx).padStart(3, "0");
+        const rendered = renderTemplateText(tpl, row.vars || {})
+          .replace(/\{index\}/gi, idxPad)
+          .replace(/\{group\}/gi, String(row.group || "").trim())
+          .replace(/\{title\}/gi, sanitizeClientFileName(String(row.prompt || row.text || "").slice(0, 16)));
+        const clean = sanitizeClientFileName(rendered) || "(无效命名)";
+        prevHost.appendChild(el("div", { class: "mono", style: { fontSize: "12px" } }, `#${idx} → ${clean}.png`));
+      });
+    };
+    tplIn.addEventListener("input", renderPrev);
+    renderPrev();
+
+    let dlg = null;
+    dlg = showStackedModal(`📝 批量按模板命名（目标 ${ids.size} 行）`, el("div", { class: "col", style: { gap: "10px", minWidth: "min(440px, 86vw)" } },
+      el("label", { class: "col", style: { gap: "4px" } },
+        el("span", { class: "muted", style: { fontSize: "12px" } }, `命名模板（支持 {index} / {group} / {title}${varHint}）`),
+        tplIn
+      ),
+      el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+        ...["{index}_{group}", "主图_{index}", "{group}_{title}", ""].map((preset) => el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => { tplIn.value = preset; renderPrev(); },
+        }, preset || "清空自定义名"))
+      ),
+      prevHost
+    ), [
+      el("button", { type: "button", class: "btn btn-sm", onClick: () => dlg?._closeSelf?.() }, "取消"),
+      el("button", {
+        type: "button",
+        class: "btn btn-sm btn-primary",
+        onClick: () => {
+          applyBulkRowPatch(sheet.rows, ids, { fileNameTemplate: tplIn.value });
+          notifyEdit();
+          dlg?._closeSelf?.();
+          renderAll();
+          pulseAnchor();
+        },
+      }, "应用到所选行"),
+    ]);
   };
 
   const openBulkValueDialog = (field, label, targetSet = selectedIds) => {
@@ -1382,9 +1713,29 @@ export function openCanvasBatchSheetModal({
     const grpChk = el("input", { type: "checkbox", checked: true });
     grpChk.addEventListener("change", () => { groupSubdirs = grpChk.checked; });
     const starChk = el("input", { type: "checkbox", checked: false, disabled: stats.starred === 0 });
-    starChk.addEventListener("change", () => { onlyStarred = starChk.checked; });
     const tplIn = el("input", { class: "input mono", value: nameTemplate });
-    tplIn.addEventListener("input", () => { nameTemplate = tplIn.value; });
+    const previewBox = el("div", { class: "col", style: { gap: "3px", padding: "8px 10px", borderRadius: "8px", background: "var(--paper-soft, #f7f3eb)", border: "1px solid var(--line)" } });
+    const updateExportPreview = () => {
+      clear(previewBox);
+      const cand = sheet.rows
+        .map((r, i) => ({ row: r, idx: i + 1 }))
+        .filter(({ row }) => row.activeImagePath && (!onlyStarred || row.starred))
+        .slice(0, 3);
+      previewBox.appendChild(el("span", { class: "muted", style: { fontSize: "11.5px" } }, `导出文件名预览（前 ${cand.length} 张）：`));
+      if (!cand.length) {
+        previewBox.appendChild(el("span", { class: "muted", style: { fontSize: "12px" } }, "当前筛选范围内暂无已生成图片"));
+        return;
+      }
+      cand.forEach(({ row, idx }) => {
+        const sub = groupSubdirs && row.group ? `${sanitizeClientFileName(row.group)}/` : "";
+        const fn = buildExportFilenamePreview(row, idx, sheet, nameTemplate);
+        previewBox.appendChild(el("div", { class: "mono", style: { fontSize: "12px" } }, `#${idx} → ${sub}${fn}`));
+      });
+    };
+    grpChk.addEventListener("change", updateExportPreview);
+    starChk.addEventListener("change", () => { onlyStarred = starChk.checked; updateExportPreview(); });
+    tplIn.addEventListener("input", () => { nameTemplate = tplIn.value; updateExportPreview(); });
+    updateExportPreview();
     const resultHost = el("div", { class: "col", style: { gap: "6px" } });
     const expBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, `📦 导出图片与 CSV 清单 (${stats.done} 张)`);
 
@@ -1403,6 +1754,7 @@ export function openCanvasBatchSheetModal({
             rowId: r.id,
             rowIndex: i + 1,
             group: r.group || "",
+            fileName: resolveRowFileName(r, sheet, i + 1),
             title: (resolveRowPrompt(r, sheet) || r.text || `item_${i + 1}`).slice(0, 24),
             prompt: resolveRowPrompt(r, sheet),
             text: resolveRowText(r, sheet),
@@ -1413,13 +1765,15 @@ export function openCanvasBatchSheetModal({
         });
         clear(resultHost);
         resultHost.append(
-          el("div", { class: "pc-dimp-var-hint" }, `✓ 已成功导出 ${res?.exported || 0} 张图片及 manifest.csv 到：${res?.dir || ""}`),
-          res?.dir ? el("button", {
+          el("div", { class: "pc-dimp-var-hint" }, `✓ 已成功导出 ${res?.exported || 0} 张图片及 manifest.csv 到：${res?.dir || ""}`)
+        );
+        if (res?.dir) {
+          resultHost.append(el("button", {
             type: "button",
             class: "btn btn-sm btn-primary",
             onClick: () => void api("POST", "/api/open", { path: res.dir }).catch((e) => toast(e?.message || "打开目录失败", { type: "error" })),
-          }, "📂 打开导出目录") : null
-        );
+          }, "📂 打开导出目录"));
+        }
         toast(`✓ 已导出 ${res?.exported || 0} 张图片`);
       } catch (e) {
         toast(e?.message || "导出失败", { type: "error" });
@@ -1430,7 +1784,7 @@ export function openCanvasBatchSheetModal({
       }
     });
 
-    dlg = showStackedModal("📦 规则化批量导出与 CSV 回执", el("div", { class: "col", style: { gap: "10px", minWidth: "min(460px, 86vw)" } },
+    dlg = showStackedModal("📦 规则化批量导出与 CSV 回执", el("div", { class: "col", style: { gap: "10px", minWidth: "min(480px, 86vw)" } },
       el("label", { class: "row", style: { gap: "6px", alignItems: "center", fontSize: "12.5px", cursor: "pointer" } },
         grpChk,
         el("span", null, "按「分组」列自动创建子文件夹")
@@ -1440,9 +1794,10 @@ export function openCanvasBatchSheetModal({
         el("span", null, `仅导出已标星通过的图片（当前 ${stats.starred} 张）`)
       ),
       el("label", { class: "col", style: { gap: "4px" } },
-        el("span", { class: "muted", style: { fontSize: "12px" } }, "文件命名模板（支持 {index} / {group} / {title}）"),
+        el("span", { class: "muted", style: { fontSize: "12px" } }, "文件命名模板（支持 {filename} / {index} / {group} / {title}；已填「文件名」列时默认优先以干净文件名导出）"),
         tplIn
       ),
+      previewBox,
       resultHost
     ), [
       el("button", { type: "button", class: "btn btn-sm", onClick: () => dlg?._closeSelf?.() }, "关闭"),
@@ -1451,7 +1806,7 @@ export function openCanvasBatchSheetModal({
   };
 
   const downloadLocalCSV = () => {
-    const cols = ["序号", "启用", "分组", "主题提示词", "画面文案", "图型", "画风", "比例", ...sheet.varColumns, "状态", "成图路径"];
+    const cols = ["序号", "启用", "分组", "文件名", "主题提示词", "画面文案", "图型", "画风", "比例", ...sheet.varColumns, "状态", "成图路径"];
     const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
     const lines = [cols.map(esc).join(",")];
     sheet.rows.forEach((r, i) => {
@@ -1459,6 +1814,7 @@ export function openCanvasBatchSheetModal({
         i + 1,
         r.enabled !== false ? "1" : "0",
         r.group,
+        r.fileName || "",
         r.prompt,
         r.text,
         r.layout,
@@ -1553,10 +1909,16 @@ export function openCanvasBatchSheetModal({
     if (!doneRows.length) return;
     const lbItems = doneRows.map((r) => ({
       path: r.activeImagePath,
-      title: `${r.group ? `[${r.group}] ` : ""}${(resolveRowPrompt(r, sheet) || r.text || "成品图").slice(0, 32)}`,
+      thumb: r.activeThumbPath || r.activeImagePath,
+      title: `${r.fileName ? `${r.fileName} · ` : ""}${r.group ? `[${r.group}] ` : ""}${(resolveRowPrompt(r, sheet) || r.text || "成品图").slice(0, 32)}`,
     }));
     const idx = Math.max(0, doneRows.findIndex((r) => r.id === row.id));
-    openMediaLightbox({ items: lbItems, index: idx, title: `${node.title || "批量数据表"} · 成图预览` });
+    openMediaLightbox({
+      items: lbItems,
+      index: idx,
+      title: `${node.title || "批量数据表"} · 成图预览`,
+      onRenamed: (res) => syncRenamedImageInSheet(res),
+    });
   };
 
   const renderTopbar = () => {
@@ -1810,6 +2172,8 @@ export function openCanvasBatchSheetModal({
       el("button", { type: "button", class: "btn btn-sm", onClick: () => openBulkValueDialog("layout", "图型") }, "批量设图型"),
       el("button", { type: "button", class: "btn btn-sm", onClick: () => openBulkValueDialog("ratio", "比例") }, "批量设比例"),
       el("button", { type: "button", class: "btn btn-sm", onClick: () => openBulkValueDialog("group", "分组") }, "批量设分组"),
+      el("button", { type: "button", class: "btn btn-sm", onClick: () => openAIFileNameDialog(selectedIds) }, "✨ AI 取名"),
+      el("button", { type: "button", class: "btn btn-sm", onClick: () => openBulkFileNameDialog(selectedIds) }, "📝 模板命名"),
       el("button", { type: "button", class: "btn btn-sm", onClick: openFindReplaceDialog }, "查找替换"),
       el("button", { type: "button", class: "btn btn-sm", onClick: () => { applyBulkRowPatch(sheet.rows, selectedIds, { enabled: true }); notifyEdit(); renderAll(); } }, "批量启用"),
       el("button", { type: "button", class: "btn btn-sm", onClick: () => { applyBulkRowPatch(sheet.rows, selectedIds, { enabled: false }); notifyEdit(); renderAll(); } }, "批量停用"),
@@ -1988,6 +2352,17 @@ export function openCanvasBatchSheetModal({
               renderStage();
               pulseAnchor();
             },
+          }
+        );
+      }
+      if (col.key === "fileName") {
+        entries.push(
+          { divider: true },
+          {
+            icon: "✨",
+            label: "AI 智能取文件名…",
+            hint: selectedIds.size > 0 ? `已选 ${selectedIds.size} 行` : `全部 ${filtered.length} 行`,
+            onClick: () => openAIFileNameDialog(selectedIds.size > 0 ? selectedIds : new Set(filtered.map((r) => r.id))),
           }
         );
       }
@@ -2174,6 +2549,16 @@ export function openCanvasBatchSheetModal({
         { icon: "🧩", label: `设置图型（${scopeLabel}）…`, onClick: () => openBulkValueDialog("layout", "图型", targetIds) },
         { icon: "📐", label: `设置比例（${scopeLabel}）…`, onClick: () => openBulkValueDialog("ratio", "比例", targetIds) },
         { icon: "🏷️", label: `设置分组（${scopeLabel}）…`, onClick: () => openBulkValueDialog("group", "分组", targetIds) },
+        { icon: "📝", label: `按模板批量命名（${scopeLabel}）…`, onClick: () => openBulkFileNameDialog(targetIds) },
+        row.activeImagePath ? {
+          icon: "✏️",
+          label: "重命名已生成的图片文件…",
+          onClick: () => openRenameImageFileModal({
+            path: row.activeImagePath,
+            currentName: row.fileName || extractFileNameParts(row.activeImagePath).baseName,
+            onRenamed: (res) => syncRenamedImageInSheet(res),
+          }),
+        } : null,
         onStartSheetJob ? { divider: true } : null,
         onStartSheetJob ? {
           icon: "🚀",
@@ -2321,16 +2706,31 @@ export function openCanvasBatchSheetModal({
 
     // Build header cells with draggable column resizers + right-click menu
     for (const col of cols) {
+      const headerContent = col.key === "chk"
+        ? [headChk]
+        : col.key === "fileName"
+          ? [
+              el("span", { class: "pc-sh-hlabel" }, col.label),
+              el("button", {
+                type: "button",
+                class: "pc-sh-h-ai-btn",
+                dataset: { helpId: "canvas.sheet.ai_filename", helpLabel: "批量数据表·AI 取文件名" },
+                title: "✨ AI 智能取文件名（按提示词、日期、分组或自定义规则批量生成，默认留空，生成后可微调）",
+                "aria-label": "AI 智能取文件名",
+                onClick: (ev) => {
+                  ev.stopPropagation();
+                  openAIFileNameDialog(selectedIds.size > 0 ? selectedIds : new Set(filtered.map((r) => r.id)));
+                },
+              }, createSparkleIconEl()),
+            ]
+          : [el("span", { class: "pc-sh-hlabel" }, col.label)];
+
       const cell = el("div", {
         class: `pc-sh-hc pc-sh-c pc-sh-col-${col.key.startsWith("var:") ? "var" : col.key}` + (col.sticky ? " is-sticky" : ""),
         style: col.sticky ? { left: `${col.stickyLeft}px` } : null,
         title: col.resizable ? `${col.label}（拖动任意单元格右边框调宽 · 双击自适应 · 右键更多选项）` : col.label,
         onContextmenu: (ev) => openHeaderContextMenu(ev, col),
-      },
-        col.key === "chk"
-          ? headChk
-          : el("span", { class: "pc-sh-hlabel" }, col.label)
-      );
+      }, ...headerContent);
 
       if (col.resizable) {
         const resizer = el("div", {
@@ -2450,6 +2850,11 @@ export function openCanvasBatchSheetModal({
             ].filter(Boolean);
           } else if (col.key === "group") {
             cellInner = makeEditableTextarea(col, row.group, "分组…", (v) => { row.group = v; });
+          } else if (col.key === "fileName") {
+            const defHint = row.activeImagePath
+              ? extractFileNameParts(row.activeImagePath).baseName
+              : "留空自动命名";
+            cellInner = makeEditableTextarea(col, row.fileName, defHint, (v) => { row.fileName = v; });
           } else if (col.varName) {
             cellInner = makeEditableTextarea(col, row.vars?.[col.varName] || "", `{{${col.varName}}}…`, (v) => {
               row.vars = row.vars || {};
@@ -2692,6 +3097,48 @@ export function openCanvasBatchSheetModal({
     const grpIn = el("input", { class: "input", value: row.group || "", placeholder: "如：第1集 / 春季SKU" });
     grpIn.addEventListener("input", () => { row.group = grpIn.value; syncRowFieldToGrid("group", grpIn.value); notifyEdit(); });
 
+    const hasCustomFileName = Boolean(String(row.fileName || "").trim());
+    const fileNamePreview = el("small", { class: "muted mono", style: { fontSize: "11px" } });
+    const updateInspFileNameHint = () => {
+      const resolved = resolveRowFileName(row, sheet, rowIdx + 1);
+      fileNamePreview.textContent = resolved ? `落盘名：${resolved}.png` : "默认留空（自动命名），点表头 ✨ 可由 AI 批量取名";
+    };
+    const fileNameIn = el("input", {
+      class: "input mono",
+      value: row.fileName || "",
+      placeholder: "留空自动命名（建议点 ✨ AI 取名后在此微调）",
+    });
+    fileNameIn.addEventListener("input", () => {
+      row.fileName = fileNameIn.value;
+      syncRowFieldToGrid("fileName", fileNameIn.value);
+      updateInspFileNameHint();
+      notifyEdit();
+    });
+    updateInspFileNameHint();
+    const fileNameBlock = hasCustomFileName
+      ? el("label", { class: "col", style: { gap: "3px" } },
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
+            el("span", { class: "ak-cs-label" }, "文件名微调"),
+            el("button", {
+              type: "button",
+              class: "pc-link-btn",
+              style: { fontSize: "11px" },
+              onClick: () => openAIFileNameDialog(new Set([row.id])),
+            }, "✨ AI 重取")
+          ),
+          fileNameIn,
+          fileNamePreview
+        )
+      : el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", padding: "4px 0" } },
+          el("span", { class: "muted", style: { fontSize: "11.5px" } }, "文件名：留空（自动命名）"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            title: "用 AI 为批量数据表生成文件名（生成后可微调）",
+            onClick: () => openAIFileNameDialog(),
+          }, "✨ AI 取文件名")
+        );
+
     const promptIn = el("textarea", {
       class: "textarea pc-sh-insp-prompt",
       rows: "8",
@@ -2844,11 +3291,23 @@ export function openCanvasBatchSheetModal({
           type: "button",
           class: "btn btn-sm" + (row.needsRedraw ? " is-active" : ""),
           onClick: () => { row.needsRedraw = !row.needsRedraw; if (row.needsRedraw) row.starred = false; notifyEdit(); renderFilterBar(); renderStage(); renderInspector(); },
-        }, row.needsRedraw ? "⚑ 待重绘" : "⚑ 标记重绘")
+        }, row.needsRedraw ? "⚑ 待重绘" : "⚑ 标记重绘"),
+        row.activeImagePath ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: `当前磁盘文件：${extractFileNameParts(row.activeImagePath).fileName}`,
+          onClick: () => openRenameImageFileModal({
+            path: row.activeImagePath,
+            currentName: row.fileName || extractFileNameParts(row.activeImagePath).baseName,
+            onRenamed: (res) => syncRenamedImageInSheet(res),
+          }),
+        }, "✏️ 重命名文件") : null
       ),
+      row.activeImagePath ? el("div", { class: "muted mono", style: { fontSize: "11px", wordBreak: "break-all" } }, `文件：${extractFileNameParts(row.activeImagePath).fileName}`) : null,
       row.error ? el("div", { class: "badge badge-warn", style: { whiteSpace: "normal", fontSize: "11.5px" } }, `上次失败：${row.error}`) : null,
       historyStrip,
       el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "ak-cs-label" }, "分组 / 集数 / 批次"), grpIn),
+      fileNameBlock,
       varFields,
       el("label", { class: "col", style: { gap: "3px" } }, el("span", { class: "ak-cs-label" }, sheet.template ? "本行补充提示词（选填）" : "主题 / 提示词"), promptIn),
       sheet.template ? el("div", { class: "pc-sh-rendered-box" },

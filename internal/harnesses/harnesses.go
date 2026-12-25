@@ -76,6 +76,7 @@ type Status struct {
 	Detected        bool     `json:"detected"`
 	Enabled         bool     `json:"enabled"`
 	Available       bool     `json:"available"`
+	SupportsVision  bool     `json:"supportsVision"`
 	ResolvedPath    string   `json:"resolvedPath,omitempty"`
 	DetectionSource string   `json:"detectionSource,omitempty"`
 	Candidates      []string `json:"candidates,omitempty"`
@@ -434,6 +435,17 @@ func ValidID(id string) bool {
 	return validIDRe.MatchString(id)
 }
 
+// DriverSupportsVision reports whether a local CLI harness driver reliably
+// forwards local image files / read access to a multimodal model (#899).
+func DriverSupportsVision(driver string) bool {
+	switch NormalizeDriver(driver) {
+	case "codex", "opencode", "claude", "dsh":
+		return true
+	default:
+		return false
+	}
+}
+
 func NormalizeDriver(d string) string {
 	switch strings.ToLower(strings.TrimSpace(d)) {
 	case "agy", "antigravity":
@@ -629,6 +641,7 @@ func Discover(configs []Config) []Status {
 			Detected:        detected,
 			Enabled:         enabled,
 			Available:       enabled && detected,
+			SupportsVision:  DriverSupportsVision(driver),
 			ResolvedPath:    res.Path,
 			DetectionSource: source,
 			Candidates:      res.Candidates,
@@ -677,6 +690,7 @@ func Discover(configs []Config) []Status {
 			Detected:        detected,
 			Enabled:         enabled,
 			Available:       enabled && detected,
+			SupportsVision:  DriverSupportsVision(driver),
 			ResolvedPath:    res.Path,
 			DetectionSource: res.Source,
 			Candidates:      res.Candidates,

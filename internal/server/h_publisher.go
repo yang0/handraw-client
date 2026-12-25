@@ -77,7 +77,12 @@ type PublishMediaSpec struct {
 
 type PublishTargetResult struct {
 	Platform        string `json:"platform"`
-	Status          string `json:"status"` // pending | running | done | error
+	Status          string `json:"status"`          // pending | running | done | uncertain | error
+	State           string `json:"state,omitempty"` // pending | running | draft_saved | published | uncertain | error
+	Mode            string `json:"mode,omitempty"`  // draft | publish
+	TweetID         string `json:"tweetId,omitempty"`
+	URL             string `json:"url,omitempty"`
+	ReplyToTweetID  string `json:"replyToTweetId,omitempty"`
 	Message         string `json:"message,omitempty"`
 	Progress        int    `json:"progress,omitempty"` // 0..100
 	DraftURL        string `json:"draftUrl,omitempty"`
@@ -92,10 +97,10 @@ type PublishTargetResult struct {
 
 type PublishJobState struct {
 	JobID     string                          `json:"jobId"`
-	Source    string                          `json:"source"` // article | canvas_xhs
+	Source    string                          `json:"source"` // article | canvas_xhs | x_pipeline
 	Title     string                          `json:"title"`
 	Targets   []string                        `json:"targets"`
-	Status    string                          `json:"status"` // running | done | partial | error
+	Status    string                          `json:"status"` // running | done | partial | uncertain | error
 	Results   map[string]*PublishTargetResult `json:"results"`
 	CreatedAt string                          `json:"createdAt"`
 	UpdatedAt string                          `json:"updatedAt"`
@@ -103,21 +108,88 @@ type PublishJobState struct {
 }
 
 type publishJobRequest struct {
-	Source     string `json:"source"`
-	Title      string `json:"title"`
-	Summary    string `json:"summary"`
-	Markdown   string `json:"markdown"`
-	WechatHTML string `json:"wechatHtml"`
-	PlainText  string `json:"plainText"`
-	Tags       []string `json:"tags"`
-	Targets    []string `json:"targets"` // weixin | xiaohongshu | x_article | x_post | handraw_web
-	Media      []struct {
+	Source      string   `json:"source"`
+	Title       string   `json:"title"`
+	Summary     string   `json:"summary"`
+	Markdown    string   `json:"markdown"`
+	WechatHTML  string   `json:"wechatHtml"`
+	PlainText   string   `json:"plainText"`
+	Tags        []string `json:"tags"`
+	Targets     []string `json:"targets"` // weixin | xiaohongshu | x_article | x_post | handraw_web
+	PublishMode string   `json:"publishMode,omitempty"`
+	Media       []struct {
 		Path        string `json:"path"`
 		Role        string `json:"role"`
 		Filename    string `json:"filename"`
 		Placeholder string `json:"placeholder"`
 	} `json:"media"`
 	Overrides map[string]map[string]any `json:"overrides"`
+}
+
+var (
+	xTweetIDRe     = regexp.MustCompile(`^\d{5,25}$`)
+	xStatusURLIDRe = regexp.MustCompile(`(?i)^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/[^/\s]+/status/(\d{5,25})(?:[/?#].*)?$`)
+)
+
+func parseXPostPublishMode(req publishJobRequest) (string, error) {
+	raw := strings.TrimSpace(strings.ToLower(req.PublishMode))
+	if xov := req.Overrides["x_post"]; xov != nil {
+		if ovMode := strings.TrimSpace(strings.ToLower(asString(xov["publishMode"]))); ovMode != "" {
+			raw = ovMode
+		}
+	}
+	if raw == "" || raw == "draft" {
+		return "draft", nil
+	}
+	if raw == "publish" {
+		return "publish", nil
+	}
+	return "", bad(fmt.Sprintf("不支持的 x_post publishMode：%q（仅支持 \"draft\" 或 \"publish\"）", raw))
+}
+
+func parseXPostReplyTarget(xov map[string]any) (tweetID string, replyURL string, err error) {
+	if xov == nil {
+		return "", "", nil
+	}
+	rawID := strings.TrimSpace(asString(xov["replyToTweetId"]))
+	rawURL := strings.TrimSpace(asString(xov["replyToUrl"]))
+	if rawURL != "" {
+		m := xStatusURLIDRe.FindStringSubmatch(rawURL)
+		if len(m) != 2 {
+			return "", "", bad(fmt.Sprintf("无效的 replyToUrl：%q（需为 https://x.com/.../status/<tweetId>）", rawURL))
+		}
+		if rawID == "" {
+			rawID = m[1]
+		} else if rawID != m[1] {
+			return "", "", bad(fmt.Sprintf("replyToTweetId (%s) 与 replyToUrl 中的推文 ID (%s) 不一致", rawID, m[1]))
+		}
+		replyURL = rawURL
+	}
+	if rawID != "" {
+		if !xTweetIDRe.MatchString(rawID) {
+			return "", "", bad(fmt.Sprintf("无效的 replyToTweetId：%q（需为纯数字推文 ID）", rawID))
+		}
+		tweetID = rawID
+		if replyURL == "" {
+			replyURL = "https://x.com/i/status/" + tweetID
+		}
+	}
+	return tweetID, replyURL, nil
+}
+
+func cloneOverrides(src map[string]map[string]any) map[string]map[string]any {
+	out := make(map[string]map[string]any, len(src))
+	for k, m := range src {
+		if m == nil {
+			continue
+		}
+		cp := make(map[string]any, len(m))
+		for mk, mv := range m {
+			cp[mk] = mv
+		}
+		out[k] = cp
+	}
+	return out
 }
 
 func newPublishBroker(s *Server) *PublishBroker {
@@ -143,14 +215,19 @@ func (b *PublishBroker) ackTimeout() time.Duration {
 }
 
 // failActiveJobsForConn transitions any pending/running external targets owned
-// by a dropped WebSocket connection to error so UI never stays stuck in pending (#300).
+// by a dropped WebSocket connection to error (or uncertain if an x_post live
+// publish had already entered the submit phase) so UI/pipelines never stay stuck (#300, #912).
 func (b *PublishBroker) failActiveJobsForConn(cid, reason string) {
 	if cid == "" {
 		return
 	}
 	type targetPair struct {
-		jobID    string
-		platform string
+		jobID          string
+		platform       string
+		mode           string
+		draftOnly      bool
+		replyToTweetID string
+		uncertain      bool
 	}
 	var toFail []targetPair
 	b.mu.Lock()
@@ -169,7 +246,24 @@ func (b *PublishBroker) failActiveJobsForConn(cid, reason string) {
 			}
 			r := job.Results[t]
 			if r == nil || r.Status == "pending" || r.Status == "running" {
-				toFail = append(toFail, targetPair{jobID: jobID, platform: t})
+				pair := targetPair{
+					jobID:     jobID,
+					platform:  t,
+					mode:      "draft",
+					draftOnly: true,
+				}
+				if r != nil {
+					if r.Mode != "" {
+						pair.mode = r.Mode
+					}
+					pair.draftOnly = r.DraftOnly
+					pair.replyToTweetID = r.ReplyToTweetID
+					if t == "x_post" && r.Mode == "publish" && r.Status == "running" && r.Progress >= 75 {
+						pair.uncertain = true
+						pair.draftOnly = false
+					}
+				}
+				toFail = append(toFail, pair)
 			}
 		}
 		delete(b.jobConnID, jobID)
@@ -178,12 +272,23 @@ func (b *PublishBroker) failActiveJobsForConn(cid, reason string) {
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, p := range toFail {
+		status := "error"
+		state := "error"
+		errMsg := reason
+		if p.uncertain {
+			status = "uncertain"
+			state = "uncertain"
+			errMsg = "浏览器发布助手在点击发布后连接断开，推文可能已发出；为防止重复发推已标记为 uncertain，请勿自动重试并人工核对 X 主页"
+		}
 		b.updateJobResult(p.jobID, p.platform, &PublishTargetResult{
-			Platform:  p.platform,
-			Status:    "error",
-			Error:     reason,
-			DraftOnly: true,
-			UpdatedAt: now,
+			Platform:       p.platform,
+			Status:         status,
+			State:          state,
+			Mode:           p.mode,
+			ReplyToTweetID: p.replyToTweetID,
+			Error:          errMsg,
+			DraftOnly:      p.draftOnly,
+			UpdatedAt:      now,
 		})
 	}
 }
@@ -199,7 +304,13 @@ func (b *PublishBroker) watchJobAck(jobID, cid string, extTargets []string, time
 	defer timer.Stop()
 	<-timer.C
 
-	var stale []string
+	type staleTarget struct {
+		platform       string
+		mode           string
+		draftOnly      bool
+		replyToTweetID string
+	}
+	var stale []staleTarget
 	var zombieConn *websocket.Conn
 	b.mu.Lock()
 	acked := b.ackedJobs[jobID]
@@ -208,7 +319,15 @@ func (b *PublishBroker) watchJobAck(jobID, cid string, extTargets []string, time
 		for _, t := range extTargets {
 			r := job.Results[t]
 			if r == nil || r.Status == "pending" {
-				stale = append(stale, t)
+				st := staleTarget{platform: t, mode: "draft", draftOnly: true}
+				if r != nil {
+					if r.Mode != "" {
+						st.mode = r.Mode
+					}
+					st.draftOnly = r.DraftOnly
+					st.replyToTweetID = r.ReplyToTweetID
+				}
+				stale = append(stale, st)
 			}
 		}
 		if len(stale) > 0 && cid != "" && b.connID == cid && b.conn != nil {
@@ -222,13 +341,16 @@ func (b *PublishBroker) watchJobAck(jobID, cid string, extTargets []string, time
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	const errMsg = "浏览器扩展未响应发布任务（连接可能已休眠），请点击 Chrome 右上角「手绘风多平台发布助手」图标或在扩展页刷新 ↻ 后重试"
-	for _, t := range stale {
-		b.updateJobResult(jobID, t, &PublishTargetResult{
-			Platform:  t,
-			Status:    "error",
-			Error:     errMsg,
-			DraftOnly: true,
-			UpdatedAt: now,
+	for _, st := range stale {
+		b.updateJobResult(jobID, st.platform, &PublishTargetResult{
+			Platform:       st.platform,
+			Status:         "error",
+			State:          "error",
+			Mode:           st.mode,
+			ReplyToTweetID: st.replyToTweetID,
+			Error:          errMsg,
+			DraftOnly:      st.draftOnly,
+			UpdatedAt:      now,
 		})
 	}
 	if zombieConn != nil {
@@ -237,10 +359,16 @@ func (b *PublishBroker) watchJobAck(jobID, cid string, extTargets []string, time
 }
 
 func isPublisherBridgePath(path string) bool {
-	if path == "/api/publisher/ws" || path == "/api/publisher/ping" {
+	switch path {
+	case "/api/publisher/ws",
+		"/api/publisher/ping",
+		"/api/publisher/status",
+		"/api/publisher/check-auth",
+		"/api/publisher/jobs",
+		"/api/publisher/history":
 		return true
 	}
-	if strings.HasPrefix(path, "/api/publisher/jobs/") && strings.Contains(path, "/media/") {
+	if strings.HasPrefix(path, "/api/publisher/jobs/") {
 		return true
 	}
 	return false
@@ -248,14 +376,23 @@ func isPublisherBridgePath(path string) bool {
 
 func (s *Server) authorizedPublisher(r *http.Request) bool {
 	if s.authorized(r) {
-		return true
+		if !isStateChanging(r.Method) || r.Header.Get("X-Handraw-Token") != "" {
+			return true
+		}
+	}
+	if !isLocalHostHeader(r.Host) {
+		return false
+	}
+	if o := r.Header.Get("Origin"); o != "" && o != "null" && !isLocalOrigin(o) && !isClipOrigin(o) {
+		return false
 	}
 	want := settings.EnsurePublishToken()
 	if want == "" {
 		return false
 	}
 	got := strings.TrimSpace(r.Header.Get("X-Handraw-Publish-Token"))
-	if got == "" {
+	// Query-string token is only permitted on non-state-changing requests (e.g. WebSocket handshake).
+	if got == "" && !isStateChanging(r.Method) {
 		got = strings.TrimSpace(r.URL.Query().Get("token"))
 	}
 	return got != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
@@ -756,29 +893,84 @@ func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
 			if jobID == "" || platform == "" {
 				return
 			}
+			var prevMode, prevReplyTo string
+			prevDraftOnly := true
 			b.mu.Lock()
 			b.ackedJobs[jobID] = true
+			if job := b.jobs[jobID]; job != nil && job.Results != nil {
+				if prev := job.Results[platform]; prev != nil {
+					prevMode = prev.Mode
+					prevReplyTo = prev.ReplyToTweetID
+					prevDraftOnly = prev.DraftOnly
+				}
+			}
 			b.mu.Unlock()
+
+			status := firstStr(strings.ToLower(strField(msg, "status")), "running")
+			state := strings.ToLower(strField(msg, "state"))
+			if state == "uncertain" {
+				status = "uncertain"
+			}
+			mode := firstStr(strings.ToLower(strField(msg, "mode")), prevMode)
+			draftOnly := prevDraftOnly
+			if d, ok := msg["draftOnly"].(bool); ok {
+				draftOnly = d
+			} else if mode == "publish" {
+				draftOnly = false
+			}
+			if mode == "" {
+				if draftOnly {
+					mode = "draft"
+				} else {
+					mode = "publish"
+				}
+			}
+			if state == "" {
+				switch status {
+				case "uncertain":
+					state = "uncertain"
+				case "done":
+					if mode == "publish" || !draftOnly {
+						state = "published"
+					} else {
+						state = "draft_saved"
+					}
+				case "error":
+					state = "error"
+				case "pending":
+					state = "pending"
+				default:
+					state = "running"
+				}
+			}
+			draftURL := strField(msg, "draftUrl")
+			postURL := strField(msg, "postUrl")
+			resURL := firstStr(strField(msg, "url"), postURL, draftURL)
+			if mode == "publish" && postURL == "" && resURL != "" && status == "done" {
+				postURL = resURL
+			}
 			res := &PublishTargetResult{
-				Platform:   platform,
-				Status:     firstStr(strField(msg, "status"), "running"),
-				Message:    strField(msg, "message"),
-				DraftURL:   strField(msg, "draftUrl"),
-				DraftID:    strField(msg, "draftId"),
-				AccountKey: strField(msg, "accountKey"),
-				PostURL:    strField(msg, "postUrl"),
-				Error:      strField(msg, "error"),
-				DraftOnly:  true,
-				UpdatedAt:  time.Now().UTC().Format(time.RFC3339),
+				Platform:       platform,
+				Status:         status,
+				State:          state,
+				Mode:           mode,
+				TweetID:        strField(msg, "tweetId"),
+				URL:            resURL,
+				ReplyToTweetID: firstStr(strField(msg, "replyToTweetId"), prevReplyTo),
+				Message:        strField(msg, "message"),
+				DraftURL:       draftURL,
+				DraftID:        strField(msg, "draftId"),
+				AccountKey:     strField(msg, "accountKey"),
+				PostURL:        postURL,
+				Error:          strField(msg, "error"),
+				DraftOnly:      draftOnly,
+				UpdatedAt:      time.Now().UTC().Format(time.RFC3339),
 			}
 			if u, ok := msg["updatedExisting"].(bool); ok {
 				res.UpdatedExisting = u
 			}
 			if p, ok := msg["progress"].(float64); ok {
 				res.Progress = int(p)
-			}
-			if d, ok := msg["draftOnly"].(bool); ok {
-				res.DraftOnly = d
 			}
 			b.updateJobResult(jobID, platform, res)
 		}
@@ -829,6 +1021,7 @@ func (b *PublishBroker) updateJobResult(jobID, platform string, res *PublishTarg
 
 func computeJobAggregateStatus(targets []string, results map[string]*PublishTargetResult) string {
 	doneCount := 0
+	uncertainCount := 0
 	errCount := 0
 	runningCount := 0
 	for _, t := range targets {
@@ -837,6 +1030,8 @@ func computeJobAggregateStatus(targets []string, results map[string]*PublishTarg
 			runningCount++
 		} else if r.Status == "done" {
 			doneCount++
+		} else if r.Status == "uncertain" || r.State == "uncertain" {
+			uncertainCount++
 		} else {
 			errCount++
 		}
@@ -844,11 +1039,14 @@ func computeJobAggregateStatus(targets []string, results map[string]*PublishTarg
 	if runningCount > 0 {
 		return "running"
 	}
-	if errCount == 0 {
+	if errCount == 0 && uncertainCount == 0 {
 		return "done"
 	}
 	if doneCount > 0 {
 		return "partial"
+	}
+	if uncertainCount > 0 {
+		return "uncertain"
 	}
 	return "error"
 }
@@ -982,6 +1180,25 @@ func (s *Server) publisherCreateJob(w http.ResponseWriter, r *http.Request) (any
 	if len(targets) == 0 {
 		return nil, bad("未包含有效的目标平台")
 	}
+
+	xPostMode := "draft"
+	xReplyTweetID := ""
+	xReplyURL := ""
+	if seen["x_post"] || strings.TrimSpace(req.PublishMode) != "" {
+		var err error
+		xPostMode, err = parseXPostPublishMode(req)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if seen["x_post"] {
+		var err error
+		xReplyTweetID, xReplyURL, err = parseXPostReplyTarget(req.Overrides["x_post"])
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	if len(extTargets) > 0 {
 		s.Publisher.mu.Lock()
 		connected := s.Publisher.conn != nil
@@ -1029,12 +1246,25 @@ func (s *Server) publisherCreateJob(w http.ResponseWriter, r *http.Request) (any
 	now := time.Now().UTC().Format(time.RFC3339)
 	results := make(map[string]*PublishTargetResult, len(targets))
 	for _, t := range targets {
+		mode := "draft"
+		draftOnly := t != "handraw_web"
+		replyTo := ""
+		if t == "handraw_web" {
+			mode = "publish"
+		} else if t == "x_post" {
+			mode = xPostMode
+			draftOnly = xPostMode != "publish"
+			replyTo = xReplyTweetID
+		}
 		results[t] = &PublishTargetResult{
-			Platform:  t,
-			Status:    "pending",
-			Message:   "等待开始…",
-			DraftOnly: t != "handraw_web",
-			UpdatedAt: now,
+			Platform:       t,
+			Status:         "pending",
+			State:          "pending",
+			Mode:           mode,
+			ReplyToTweetID: replyTo,
+			Message:        "等待开始…",
+			DraftOnly:      draftOnly,
+			UpdatedAt:      now,
 		}
 	}
 
@@ -1085,10 +1315,23 @@ func (s *Server) publisherCreateJob(w http.ResponseWriter, r *http.Request) (any
 		if coverIdx < 0 && len(mediaSpecs) > 0 {
 			coverIdx = 0
 		}
+		dispatchedOverrides := cloneOverrides(req.Overrides)
+		if seen["x_post"] {
+			xov := dispatchedOverrides["x_post"]
+			if xov == nil {
+				xov = map[string]any{}
+				dispatchedOverrides["x_post"] = xov
+			}
+			xov["publishMode"] = xPostMode
+			if xReplyTweetID != "" {
+				xov["replyToTweetId"] = xReplyTweetID
+				xov["replyToUrl"] = xReplyURL
+			}
+		}
 		payload := map[string]any{
 			"type":    "publish_job",
 			"jobId":   jobID,
-			"mode":    "draft", // All external platforms save to Draft Box by design (#279).
+			"mode":    "draft", // Default stays draft for all external platforms; x_post opt-in live publish rides via overrides.x_post.publishMode (#279, #912).
 			"targets": extTargets,
 			"article": map[string]any{
 				"title":         job.Title,
@@ -1100,16 +1343,27 @@ func (s *Server) publisherCreateJob(w http.ResponseWriter, r *http.Request) (any
 				"coverMediaIdx": coverIdx,
 				"media":         mediaSpecs,
 			},
-			"overrides": req.Overrides,
+			"overrides": dispatchedOverrides,
 		}
 		if err := b.sendWS(r.Context(), payload); err != nil {
 			for _, t := range extTargets {
+				mode := "draft"
+				draftOnly := true
+				replyTo := ""
+				if t == "x_post" {
+					mode = xPostMode
+					draftOnly = xPostMode != "publish"
+					replyTo = xReplyTweetID
+				}
 				b.updateJobResult(jobID, t, &PublishTargetResult{
-					Platform:  t,
-					Status:    "error",
-					Error:     err.Error(),
-					DraftOnly: true,
-					UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+					Platform:       t,
+					Status:         "error",
+					State:          "error",
+					Mode:           mode,
+					ReplyToTweetID: replyTo,
+					Error:          err.Error(),
+					DraftOnly:      draftOnly,
+					UpdatedAt:      time.Now().UTC().Format(time.RFC3339),
 				})
 			}
 		} else {

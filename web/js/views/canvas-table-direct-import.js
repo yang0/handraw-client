@@ -5,6 +5,7 @@ export const MAPPING_ROLES = [
   { key: "prompt", label: "主题 / 提示词" },
   { key: "text", label: "画面文案" },
   { key: "group", label: "分组 / 集数 / 批次" },
+  { key: "fileName", label: "自定义文件名" },
   { key: "layout", label: "图型编号" },
   { key: "style1", label: "画风编号" },
   { key: "ratio", label: "画面比例" },
@@ -103,7 +104,9 @@ export function guessColumnMapping(headers = []) {
   return headers.map((raw, idx) => {
     const h = String(raw || "").trim().toLowerCase();
     if (!h) return idx === 0 ? pickOnce("prompt") : "var";
-    if (/^(序号|编号|id|no\.?|index|#)$/.test(h)) return "ignore";
+    if (/^(序号|id|no\.?|index|#)$/.test(h)) return "ignore";
+    if (/(文件名|文件名称|输出名|输出文件名|图片名|图片名称|filename|file_name|output_name|outputname)/.test(h)) return pickOnce("fileName");
+    if (/^(编号)$/.test(h)) return "ignore";
     if (/(主题|提示词|画面|场景|分镜|prompt|theme|scene|描述|卖点)/.test(h)) return pickOnce("prompt");
     if (/(文案|标题|文字|标语|副标题|copy|text|caption|title)/.test(h)) return pickOnce("text");
     if (/(分组|批次|集数|章节|系列|品类|sku|group|batch|episode|category)/.test(h)) return pickOnce("group");
@@ -120,7 +123,7 @@ export function looksLikeHeaderRow(rows = []) {
   if (rows.length < 2) return false;
   const first = rows[0] || [];
   const joined = first.join(" ").toLowerCase();
-  if (/(主题|提示词|画面|文案|卖点|分组|图型|画风|比例|序号|城市|名称|角色|prompt|title|group|layout|style|ratio|sku)/.test(joined)) {
+  if (/(主题|提示词|画面|文案|卖点|分组|文件名|图型|画风|比例|序号|城市|名称|角色|prompt|title|group|filename|layout|style|ratio|sku)/.test(joined)) {
     return true;
   }
   // If every cell in row 0 is short (<=12 chars) and row 1 is longer, treat row 0 as header.
@@ -170,6 +173,7 @@ export function buildSheetRowsFromGrid(rawRows, { hasHeader = true, headers = []
     const rec = {
       enabled: true,
       group: "",
+      fileName: "",
       prompt: "",
       text: "",
       layout: "",
