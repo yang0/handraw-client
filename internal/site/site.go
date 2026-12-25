@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -114,10 +115,31 @@ func (c *Client) Base() string { return c.base() }
 
 // APIError carries the site's error code and message.
 type APIError struct {
-	Status  int    `json:"status"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	Raw     []byte `json:"-"`
+	Status     int    `json:"status"`
+	Code       string `json:"code"`
+	Message    string `json:"message"`
+	RetryAfter int    `json:"retryAfter,omitempty"`
+	Raw        []byte `json:"-"`
+}
+
+func parseRetryAfterSeconds(raw string) int {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0
+	}
+	if n, err := strconv.Atoi(s); err == nil {
+		if n < 0 {
+			return 0
+		}
+		return n
+	}
+	if t, err := http.ParseTime(s); err == nil {
+		sec := int(time.Until(t).Seconds())
+		if sec > 0 {
+			return sec
+		}
+	}
+	return 0
 }
 
 func (e *APIError) Error() string {
@@ -286,6 +308,9 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any, aut
 		}
 		ae.Raw = append([]byte(nil), data...)
 		if resp.StatusCode == http.StatusTooManyRequests {
+			if ra := parseRetryAfterSeconds(resp.Header.Get("Retry-After")); ra > 0 {
+				ae.RetryAfter = ra
+			}
 			if ae.Code == "" {
 				ae.Code = "rate_limited"
 			}
@@ -882,15 +907,15 @@ type AIChatToolCall struct {
 }
 
 type AIChatRequest struct {
-	Capability   string `json:"capability,omitempty"` // "text" | "vision" | "auto"
-	System       string `json:"system,omitempty"`
-	Messages     any    `json:"messages"`
-	Tools        any    `json:"tools,omitempty"`
-	ToolChoice   any    `json:"toolChoice,omitempty"`
-	JSONMode     bool   `json:"jsonMode,omitempty"`
+	Capability   string   `json:"capability,omitempty"` // "text" | "vision" | "auto"
+	System       string   `json:"system,omitempty"`
+	Messages     any      `json:"messages"`
+	Tools        any      `json:"tools,omitempty"`
+	ToolChoice   any      `json:"toolChoice,omitempty"`
+	JSONMode     bool     `json:"jsonMode,omitempty"`
 	Temperature  *float64 `json:"temperature,omitempty"`
-	MaxTokens    int    `json:"maxTokens,omitempty"`
-	FeatureScope string `json:"featureScope,omitempty"`
+	MaxTokens    int      `json:"maxTokens,omitempty"`
+	FeatureScope string   `json:"featureScope,omitempty"`
 }
 
 type AIChatResult struct {

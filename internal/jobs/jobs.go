@@ -339,7 +339,7 @@ func (m *Manager) releaseProviderSlot(parent context.Context, pid string, slotFr
 		m.enqueueAsync(nextNow)
 	}
 	if nextDelayed != "" {
-		m.scheduleBusyRetry(parent, nextDelayed, 1)
+		m.scheduleBusyRetry(parent, nextDelayed, 1, 0)
 	}
 }
 
@@ -524,7 +524,7 @@ func (m *Manager) releaseSiteSlot(parent context.Context, serverSlotFreed bool) 
 		m.enqueueAsync(nextNow)
 	}
 	if nextDelayed != "" {
-		m.scheduleBusyRetry(parent, nextDelayed, 1)
+		m.scheduleBusyRetry(parent, nextDelayed, 1, 0)
 	}
 }
 
@@ -544,12 +544,18 @@ func isConcurrencyBusyError(isSite bool, err error) bool {
 				// when another free image is currently in flight; waiting frees a slot.
 				msg := ae.Message
 				return strings.Contains(msg, "当前已有") || strings.Contains(msg, "等待") || strings.Contains(msg, "进行中")
-			case "quota_daily_limit_reached", "insufficient_balance", "insufficient_quota":
+			case "quota_daily_limit_reached", "insufficient_balance", "insufficient_quota",
+				"content_policy_cooldown", "content_policy", "content_policy_rejected",
+				"account_restricted", "ip_rate_limited":
 				return false
 			}
 			if ae.Status == 429 {
 				low := strings.ToLower(ae.Message)
-				if strings.Contains(low, "余额") || strings.Contains(low, "次日") || strings.Contains(low, "今日免费") || strings.Contains(low, "insufficient") {
+				if strings.Contains(low, "余额") || strings.Contains(low, "次日") ||
+					strings.Contains(low, "今日免费") || strings.Contains(low, "insufficient") ||
+					strings.Contains(low, "内容安全") || strings.Contains(low, "安全过滤") ||
+					strings.Contains(low, "修改提示词") || strings.Contains(low, "cooldown") ||
+					strings.Contains(low, "冷却") {
 					return false
 				}
 				return true
@@ -586,7 +592,7 @@ func (m *Manager) recordBusyAttempt(imageID string) (int, bool) {
 	return m.busyAttempts[imageID], true
 }
 
-func (m *Manager) scheduleBusyRetry(parent context.Context, imageID string, attempt int) {
+func (m *Manager) scheduleBusyRetry(parent context.Context, imageID string, attempt int, minDelay time.Duration) {
 	base := m.busyBaseDelay()
 	maxD := m.busyMaxDelay()
 	delay := base * time.Duration(attempt)
@@ -595,6 +601,12 @@ func (m *Manager) scheduleBusyRetry(parent context.Context, imageID string, atte
 	}
 	if delay > maxD {
 		delay = maxD
+	}
+	if minDelay > 60*time.Second {
+		minDelay = 60 * time.Second
+	}
+	if minDelay > delay {
+		delay = minDelay
 	}
 	settle := base / 8
 	if settle > 250*time.Millisecond {
@@ -611,6 +623,10 @@ func (m *Manager) scheduleBusyRetry(parent context.Context, imageID string, atte
 	}
 	m.waiting[imageID] = waitCancel
 	sig := m.slotSignal
+	if minDelay > 0 {
+		// Server gave an explicit Retry-After cooldown; do not wake early on sibling completions (#911).
+		sig = nil
+	}
 	m.mu.Unlock()
 
 	go func() {
@@ -748,19 +764,25 @@ func (m *Manager) process(parent context.Context, imageID string) {
 		if isConcurrencyBusyError(isSite, err) {
 			if attempt, ok := m.recordBusyAttempt(imageID); ok {
 				requeuedBusy = true
+				var retryWait time.Duration
 				if isSite {
 					m.mu.Lock()
 					m.siteCfgAt = time.Time{}
 					m.mu.Unlock()
 					var ae *site.APIError
-					if errors.As(err, &ae) && strings.EqualFold(strings.TrimSpace(ae.Code), "free_concurrency_limited") {
-						m.noteFreeConcurrencyLimit()
+					if errors.As(err, &ae) {
+						if strings.EqualFold(strings.TrimSpace(ae.Code), "free_concurrency_limited") {
+							m.noteFreeConcurrencyLimit()
+						}
+						if ae.RetryAfter > 0 {
+							retryWait = time.Duration(ae.RetryAfter) * time.Second
+						}
 					}
 				}
 				_ = m.DB.UpdateImage(imageID, map[string]any{"status": "queued", "error": "", "remote_task_id": ""})
 				m.refreshRun(im.RunID)
 				m.Emit(Event{Type: "image", RunID: im.RunID, ImageID: imageID, Status: "queued"})
-				m.scheduleBusyRetry(parent, imageID, attempt)
+				m.scheduleBusyRetry(parent, imageID, attempt, retryWait)
 				return
 			}
 		}

@@ -140,3 +140,28 @@ func TestDoNonJSON429UsesFriendlyRateLimitedMessage(t *testing.T) {
 		t.Fatalf("JSON 429 message/code must be preserved, got %+v", ae2)
 	}
 }
+
+func TestDo429ParsesRetryAfterHeader(t *testing.T) {
+	c := NewWithBase("https://handraw-style.example", "0.6.67")
+	c.HTTP = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Header: http.Header{
+					"Content-Type": []string{"application/json"},
+					"Retry-After":  []string{"42"},
+				},
+				Body: io.NopCloser(bytes.NewBufferString(`{"ok":false,"code":"content_policy_cooldown","error":"你冷静点！近期触发上游内容安全过滤次数过多，请 42 秒后修改提示词再试"}`)),
+			}, nil
+		}),
+	}
+
+	err := c.Public(context.Background(), http.MethodPost, "/api/studio/generate", map[string]any{"prompt": "x"}, nil)
+	var ae *APIError
+	if !errors.As(err, &ae) {
+		t.Fatalf("expected *APIError, got %T: %v", err, err)
+	}
+	if ae.Code != "content_policy_cooldown" || ae.RetryAfter != 42 {
+		t.Fatalf("expected content_policy_cooldown with RetryAfter=42, got %+v", ae)
+	}
+}

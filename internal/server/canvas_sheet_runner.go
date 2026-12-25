@@ -333,6 +333,18 @@ func isTransientSheetGenErr(msg string) bool {
 	if low == "" {
 		return false
 	}
+	if strings.Contains(low, "content_policy") ||
+		strings.Contains(low, "内容安全") ||
+		strings.Contains(low, "安全过滤") ||
+		strings.Contains(low, "修改提示词") ||
+		strings.Contains(low, "cooldown") ||
+		strings.Contains(low, "冷却") ||
+		strings.Contains(low, "余额") ||
+		strings.Contains(low, "今日免费") ||
+		strings.Contains(low, "次数已达上限") ||
+		strings.Contains(low, "insufficient") {
+		return false
+	}
 	return strings.Contains(low, "429") ||
 		strings.Contains(low, "rate limit") ||
 		strings.Contains(low, "too many") ||
