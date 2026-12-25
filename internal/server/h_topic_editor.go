@@ -1597,6 +1597,44 @@ func (s *Server) normalizePickCard(c *TopicPickCard, fallbackSlot, fallbackBadge
 	normalizeOneLight(&c.Lights.InfoGap)
 }
 
+// resolveTopicEditorSnapshot resolves either the live editor or a historical compiled snapshot
+// without mutating the live TopicEditorDoc (#892, #924).
+func resolveTopicEditorSnapshot(ed *TopicEditorDoc, reqVersion int) (*TopicEditorDoc, int, string, error) {
+	if ed == nil {
+		return nil, 0, "", bad("选题主编不存在")
+	}
+	evalEd := *ed
+	usedVersion := maxInt(1, ed.Version)
+	compiledMD := ed.CompiledMD
+	if reqVersion > 0 && reqVersion != ed.Version {
+		found := false
+		for _, v := range ed.Versions {
+			if v.Version == reqVersion {
+				found = true
+				usedVersion = v.Version
+				compiledMD = v.CompiledMD
+				evalEd.Version = v.Version
+				evalEd.TasteProfile = v.TasteProfile
+				evalEd.Patterns = append([]TopicPattern(nil), v.Patterns...)
+				evalEd.AntiPatterns = append([]string(nil), v.AntiPatterns...)
+				evalEd.CustomRules = append([]string(nil), v.CustomRules...)
+				if len(v.AnchorSamples) > 0 {
+					evalEd.AnchorSamples = append([]TopicAnchorRef(nil), v.AnchorSamples...)
+				}
+				break
+			}
+		}
+		if !found {
+			return nil, 0, "", notFound(fmt.Sprintf("未找到 v%d 历史版本快照", reqVersion))
+		}
+	}
+	if strings.TrimSpace(compiledMD) == "" {
+		compiledMD = renderTopicEditorSkillMD(&evalEd)
+	}
+	evalEd.CompiledMD = compiledMD
+	return &evalEd, usedVersion, compiledMD, nil
+}
+
 // POST /api/topic-editors/{id}/audition (#892)
 // Sandbox dry-run for Distillation Studio: evaluates a benchmark topic or candidate list
 // against the current or a historical editor version WITHOUT writing into formal TopicSessionDoc history.
@@ -1633,30 +1671,9 @@ func (s *Server) topicEditorAudition(_ http.ResponseWriter, r *http.Request) (an
 		}
 	}
 
-	evalEd := *ed
-	usedVersion := maxInt(1, ed.Version)
-	compiledMD := ed.CompiledMD
-	if body.Version > 0 && body.Version != ed.Version {
-		found := false
-		for _, v := range ed.Versions {
-			if v.Version == body.Version {
-				found = true
-				usedVersion = v.Version
-				compiledMD = v.CompiledMD
-				evalEd.Version = v.Version
-				evalEd.TasteProfile = v.TasteProfile
-				evalEd.Patterns = append([]TopicPattern(nil), v.Patterns...)
-				evalEd.AntiPatterns = append([]string(nil), v.AntiPatterns...)
-				evalEd.CustomRules = append([]string(nil), v.CustomRules...)
-				break
-			}
-		}
-		if !found {
-			return nil, notFound(fmt.Sprintf("未找到 v%d 历史版本快照", body.Version))
-		}
-	}
-	if strings.TrimSpace(compiledMD) == "" {
-		compiledMD = renderTopicEditorSkillMD(&evalEd)
+	evalEd, usedVersion, compiledMD, err := resolveTopicEditorSnapshot(ed, body.Version)
+	if err != nil {
+		return nil, err
 	}
 
 	targetPlatform := normalizeTopicPlatform(firstStr(body.Platform, ed.Platform))
@@ -1771,20 +1788,27 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 		Mode            string                `json:"mode"` // filter | generate | rewrite
 		Prompt          string                `json:"prompt"`
 		Candidates      []TopicCandidateInput `json:"candidates"`
-		AutoSources     []string              `json:"autoSources,omitempty"`     // radar | vault | archive | works
+		AutoSources     []string              `json:"autoSources,omitempty"`     // radar | vault | archive | works | article
 		UseLocalContext *bool                 `json:"useLocalContext,omitempty"` // default true in generate mode
 		PreferComments  bool                  `json:"preferComments,omitempty"`
+		Version         int                   `json:"version,omitempty"`
+		Scope           *TopicDecisionScope   `json:"scope,omitempty"`
+		ExcludeTitles   []string              `json:"excludeTitles,omitempty"`
 		Platform        string                `json:"platform"`
 		ModelRef        string                `json:"modelRef"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
+	evalEd, usedVersion, compiledMD, err := resolveTopicEditorSnapshot(ed, body.Version)
+	if err != nil {
+		return nil, err
+	}
 	mode := strings.ToLower(strings.TrimSpace(body.Mode))
 	if mode != "filter" && mode != "rewrite" {
 		mode = "generate"
 	}
-	targetPlatform := firstStr(strings.TrimSpace(body.Platform), ed.Platform, "xiaohongshu")
+	targetPlatform := firstStr(strings.TrimSpace(body.Platform), evalEd.Platform, "xiaohongshu")
 	targetRatio := defaultRatioForTopicPlatform(targetPlatform)
 	useLocalCtx := body.UseLocalContext == nil || *body.UseLocalContext
 
@@ -1828,9 +1852,26 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 		}
 	}
 
-	// For filter mode, parse multi-line text prompt into candidates, or auto-pull from local pool (#861, #921).
+	var excludeTitles []string
+	seenExclude := map[string]bool{}
+	for _, raw := range body.ExcludeTitles {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		k := strings.ToLower(t)
+		if seenExclude[k] {
+			continue
+		}
+		seenExclude[k] = true
+		excludeTitles = append(excludeTitles, firstNRunes(t, 80))
+	}
+	rankingRecentTitles := append(append([]string(nil), recentTitles...), excludeTitles...)
+
+	// For filter mode, parse multi-line text prompt into candidates, or auto-pull from local pool (#861, #921, #924).
 	candidates := body.Candidates
 	autoPulled := false
+	narrowScope := hasNarrowTopicScope(body.Scope)
 	if mode == "filter" && len(candidates) == 0 && strings.TrimSpace(body.Prompt) != "" {
 		for _, ln := range strings.Split(strings.ReplaceAll(body.Prompt, "\r\n", "\n"), "\n") {
 			t := strings.TrimSpace(strings.TrimLeft(ln, "-•*0123456789.、) "))
@@ -1844,18 +1885,34 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 		if len(srcs) == 0 {
 			srcs = []string{"radar", "vault", "archive"}
 		}
-		pool := s.collectLocalTopicPoolWithOpts(localTopicPoolOptions{
+		poolOpts := localTopicPoolOptions{
 			Sources:        srcs,
 			LimitPerSource: 30,
 			PreferComments: body.PreferComments,
 			IncludeCounts:  false,
-		})
+		}
+		if body.Scope != nil {
+			poolOpts.Platforms = body.Scope.Platforms
+			poolOpts.TimeRange = strings.TrimSpace(body.Scope.TimeRange)
+			poolOpts.Query = strings.TrimSpace(body.Scope.Query)
+			poolOpts.RadarGroup = strings.TrimSpace(body.Scope.RadarGroup)
+			poolOpts.AccountID = strings.TrimSpace(body.Scope.AccountID)
+			poolOpts.VaultFolder = strings.TrimSpace(body.Scope.VaultFolder)
+			poolOpts.Folder = strings.TrimSpace(body.Scope.ArticleFolder)
+			poolOpts.OnlyHot = body.Scope.OnlyHot
+			poolOpts.OnlyUnread = body.Scope.OnlyUnread
+			poolOpts.MinLikes = body.Scope.MinLikes
+		}
+		pool := s.collectLocalTopicPoolWithOpts(poolOpts)
 		if len(pool.Items) > 0 {
 			candidates = balanceTopicCandidatesBySource(pool.Items, 35)
 			autoPulled = true
 		}
 	}
 	if mode == "filter" && len(candidates) == 0 {
+		if narrowScope {
+			return nil, bad("当前筛选条件下没有命中候选素材，请放宽时间/平台/分组范围或切换数据源")
+		}
 		return nil, bad("本地雷达、爆款库和已购档案里暂无候选素材，请先收录几条或粘贴待筛选标题")
 	}
 	if mode == "rewrite" && strings.TrimSpace(body.Prompt) == "" {
@@ -1865,7 +1922,7 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 	var shortlisted []scoredTopicCandidate
 	var autoDropped []TopicRejectedItem
 	if mode == "filter" {
-		shortlisted, autoDropped = rankTopicFilterCandidatesWithOpts(ed, samples, candidates, recentTitles, body.PreferComments)
+		shortlisted, autoDropped = rankTopicFilterCandidatesWithOpts(evalEd, samples, candidates, rankingRecentTitles, body.PreferComments)
 		if len(shortlisted) == 0 && len(candidates) > 0 {
 			// Ensure at least top 3 survive if everything hit soft threshold so user gets constructive rewrite
 			for i := 0; i < len(candidates) && i < 3; i++ {
@@ -1875,7 +1932,7 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 	}
 
 	outcomes := s.collectRecentWorkOutcomes(ed.ID, 15)
-	catalogSnippet := s.buildTopicCatalogPromptSnippet(ed.Niche + " " + body.Prompt)
+	catalogSnippet := s.buildTopicCatalogPromptSnippet(evalEd.Niche + " " + body.Prompt)
 
 	sys := fmt.Sprintf(`你是「手绘风」毒舌选题主编兼决策降维引擎。你的核心使命不是发散出 10 个“看起来都不错”的选题让用户陷入决策瘫痪，而是**替用户做减法和拍板**！
 
@@ -1937,9 +1994,10 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 
 %s`, targetPlatform, targetRatio, targetPlatform, targetRatio, catalogSnippet)
 
-	// Embed this editor's compiled SKILL.md directly into system prompt (capped to 6000 runes #921).
-	if strings.TrimSpace(ed.CompiledMD) != "" {
-		sys += "\n\n【当前启用的个人爆款主编 SKILL.md（最高品味与排雷依据）】\n<skill id=\"" + ed.SkillID + "\" name=\"" + ed.Name + "\">\n" + firstNRunes(ed.CompiledMD, topicCompiledMDMaxRunes) + "\n</skill>"
+	// Embed the selected editor version's compiled SKILL.md directly into system prompt (capped to 6000 runes #921, #924).
+	if strings.TrimSpace(compiledMD) != "" {
+		sys += fmt.Sprintf("\n\n【当前启用的个人爆款主编 SKILL.md（v%d · 最高品味与排雷依据）】\n<skill id=\"%s\" name=\"%s\">\n%s\n</skill>",
+			usedVersion, evalEd.SkillID, evalEd.Name, firstNRunes(compiledMD, topicCompiledMDMaxRunes))
 	}
 
 	var user strings.Builder
@@ -2026,12 +2084,15 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 		}
 	}
 
+	if len(excludeTitles) > 0 {
+		user.WriteString("\n【本轮「换一批」明确排除的上一轮选题与切角（严禁重复或换汤不换药，必须给出全新角度与不同素材切入）】\n- " + strings.Join(excludeTitles, "\n- ") + "\n")
+	}
 	if len(recentTitles) > 0 {
 		user.WriteString("\n【近期已推过/已做过的主题（请避开重复，保持多样性）】\n- " + strings.Join(recentTitles, "\n- ") + "\n")
 	}
-	if len(ed.RejectedTopics) > 0 {
+	if len(evalEd.RejectedTopics) > 0 {
 		user.WriteString("\n【用户明确点过「没感觉」拒绝的方向（严禁再推同类）】\n")
-		for i, rj := range ed.RejectedTopics {
+		for i, rj := range evalEd.RejectedTopics {
 			if i >= 10 {
 				break
 			}
@@ -2112,7 +2173,7 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 		ID:            jobs.NewID("tsess"),
 		EditorID:      ed.ID,
 		EditorName:    ed.Name,
-		EditorVersion: ed.Version,
+		EditorVersion: usedVersion,
 		Mode:          mode,
 		InputSummary:  firstNRunes(inputSummary, 80),
 		PrimaryPick:   parsed.PrimaryPick,
@@ -2138,6 +2199,7 @@ func (s *Server) topicEditorFixLight(_ http.ResponseWriter, r *http.Request) (an
 		SessionID string         `json:"sessionId"`
 		PickID    string         `json:"pickId"`
 		LightKey  string         `json:"lightKey"` // visualizable | hook3s | saveWorthy | infoGap
+		Version   int            `json:"version,omitempty"`
 		Pick      *TopicPickCard `json:"pick"`
 		ModelRef  string         `json:"modelRef"`
 	}
@@ -2179,6 +2241,17 @@ func (s *Server) topicEditorFixLight(_ http.ResponseWriter, r *http.Request) (an
 		return nil, notFound("未找到待改绿的选题卡片")
 	}
 
+	reqVersion := body.Version
+	if reqVersion <= 0 && sess != nil && sess.EditorVersion > 0 {
+		reqVersion = sess.EditorVersion
+	}
+	evalEd := ed
+	if reqVersion > 0 && reqVersion != ed.Version {
+		if snap, _, _, snapErr := resolveTopicEditorSnapshot(ed, reqVersion); snapErr == nil && snap != nil {
+			evalEd = snap
+		}
+	}
+
 	cardJSON, _ := json.Marshal(target)
 	sys := `你是手绘风毒舌选题主编，正在执行「一键消红灯」手术级改写。
 只针对指定短板维度定向优化该选题的封面标题、副标题、第一眼画面意象、切入角度与大纲要点，使其真正达到绿灯标准，同时保留原选题的核心赛道与推荐图型定位，严禁违背主编的避雷红线（AntiPatterns）和用户死命令（CustomRules）。
@@ -2196,12 +2269,12 @@ func (s *Server) topicEditorFixLight(_ http.ResponseWriter, r *http.Request) (an
   "changeSummary": "一句话告诉用户改了哪里（如：把抽象词改成了左右对比场景，标题压缩到13字）"
 }`
 	var userBuf strings.Builder
-	userBuf.WriteString("【主编品味】" + ed.TasteProfile + "\n")
-	if len(ed.AntiPatterns) > 0 {
-		userBuf.WriteString("【主编避雷红线（严禁触犯）】\n- " + strings.Join(ed.AntiPatterns, "\n- ") + "\n")
+	userBuf.WriteString("【主编品味】" + evalEd.TasteProfile + "\n")
+	if len(evalEd.AntiPatterns) > 0 {
+		userBuf.WriteString("【主编避雷红线（严禁触犯）】\n- " + strings.Join(evalEd.AntiPatterns, "\n- ") + "\n")
 	}
-	if len(ed.CustomRules) > 0 {
-		userBuf.WriteString("【用户不可违背死命令】\n- " + strings.Join(ed.CustomRules, "\n- ") + "\n")
+	if len(evalEd.CustomRules) > 0 {
+		userBuf.WriteString("【用户不可违背死命令】\n- " + strings.Join(evalEd.CustomRules, "\n- ") + "\n")
 	}
 	userBuf.WriteString("【需要一键改绿的维度】" + lightDesc + "\n")
 	userBuf.WriteString("【当前选题卡 JSON】\n" + string(cardJSON))

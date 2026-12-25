@@ -258,6 +258,50 @@ type TopicCandidateInput struct {
 	SampledPolarity  string   `json:"sampledPolarity,omitempty"` // positive | negative | ""
 }
 
+// TopicDecisionScope constrains candidate selection for precision filter-mode decisions (#924).
+type TopicDecisionScope struct {
+	Platforms     []string `json:"platforms,omitempty"`
+	TimeRange     string   `json:"timeRange,omitempty"` // "" | "24h" | "3d" | "7d" | "30d"
+	Query         string   `json:"query,omitempty"`
+	RadarGroup    string   `json:"radarGroup,omitempty"`
+	AccountID     string   `json:"accountId,omitempty"`
+	VaultFolder   string   `json:"vaultFolder,omitempty"`
+	ArticleFolder string   `json:"articleFolder,omitempty"`
+	OnlyHot       bool     `json:"onlyHot,omitempty"`
+	OnlyUnread    bool     `json:"onlyUnread,omitempty"`
+	MinLikes      int64    `json:"minLikes,omitempty"`
+}
+
+func hasNarrowTopicScope(sc *TopicDecisionScope) bool {
+	if sc == nil {
+		return false
+	}
+	for _, p := range sc.Platforms {
+		if s := strings.ToLower(strings.TrimSpace(p)); s != "" && s != "all" {
+			return true
+		}
+	}
+	if s := strings.TrimSpace(sc.TimeRange); s != "" && !strings.EqualFold(s, "all") {
+		return true
+	}
+	if strings.TrimSpace(sc.Query) != "" {
+		return true
+	}
+	if s := strings.TrimSpace(sc.RadarGroup); s != "" && !strings.EqualFold(s, "all") {
+		return true
+	}
+	if s := strings.TrimSpace(sc.AccountID); s != "" && !strings.EqualFold(s, "all") {
+		return true
+	}
+	if s := strings.TrimSpace(sc.VaultFolder); s != "" && !strings.EqualFold(s, "all") {
+		return true
+	}
+	if s := strings.TrimSpace(sc.ArticleFolder); s != "" && !strings.EqualFold(s, "all") {
+		return true
+	}
+	return sc.OnlyHot || sc.OnlyUnread || sc.MinLikes > 0
+}
+
 type scoredTopicCandidate struct {
 	Item       TopicCandidateInput
 	Score      float64
@@ -848,9 +892,38 @@ func parseTopicPublishedTime(raw string) (time.Time, bool) {
 		time.RFC3339Nano,
 		"2006-01-02 15:04:05",
 		"2006-01-02",
+		"2006/01/02 15:04:05",
+		"2006/01/02",
 	} {
 		if t, err := time.Parse(layout, s); err == nil {
 			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func parseTopicTimeRangeCutoff(raw string, now time.Time) (time.Time, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "24h", "1d":
+		return now.Add(-24 * time.Hour), true
+	case "3d":
+		return now.Add(-72 * time.Hour), true
+	case "7d":
+		return now.Add(-168 * time.Hour), true
+	case "30d":
+		return now.Add(-720 * time.Hour), true
+	default:
+		return time.Time{}, false
+	}
+}
+
+func resolveCandidateTimestamp(primary string, fallbacks ...string) (time.Time, bool) {
+	if ts, ok := parseTopicPublishedTime(primary); ok {
+		return ts, true
+	}
+	for _, fb := range fallbacks {
+		if ts, ok := parseTopicPublishedTime(fb); ok {
+			return ts, true
 		}
 	}
 	return time.Time{}, false

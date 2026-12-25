@@ -39,6 +39,11 @@ type localPoolFolderItem struct {
 	Count int    `json:"count"`
 }
 
+type localFacetCount struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
 type localPoolAccountItem struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -49,11 +54,14 @@ type localPoolAccountItem struct {
 type localTopicPoolResult struct {
 	Items          []TopicCandidateInput  `json:"items"`
 	Counts         localTopicPoolCounts   `json:"counts"`
+	FilteredTotal  int                    `json:"filteredTotal"`
 	Platforms      map[string]int         `json:"platforms,omitempty"`
 	ArticleFolders []localPoolFolderItem  `json:"articleFolders,omitempty"`
 	ArticleVaults  []vaultSummary         `json:"articleVaults,omitempty"`
 	ActiveVaultDir string                 `json:"activeVaultDir,omitempty"`
 	RadarAccounts  []localPoolAccountItem `json:"radarAccounts,omitempty"`
+	RadarGroups    []localFacetCount      `json:"radarGroups,omitempty"`
+	VaultFolders   []localFacetCount      `json:"vaultFolders,omitempty"`
 	SampledIDs     map[string]string      `json:"sampledIds,omitempty"`
 }
 
@@ -64,11 +72,16 @@ type localTopicPoolOptions struct {
 	PreferComments bool
 	EditorID       string
 	Platform       string
+	Platforms      []string
+	TimeRange      string
+	RadarGroup     string
+	VaultFolder    string
 	Folder         string
 	AccountID      string
 	SortBy         string // recommended | likes | collects | outlier | growth | comments | newest
 	MinLikes       int64
 	OnlyHot        bool
+	OnlyUnread     bool
 	ExcludeSampled bool
 	IncludeCounts  bool
 }
@@ -393,14 +406,26 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 		}
 	}
 
-	wantPlat := strings.ToLower(strings.TrimSpace(opts.Platform))
-	if wantPlat == "all" {
-		wantPlat = ""
+	wantPlats := map[string]bool{}
+	addWantPlat := func(raw string) {
+		for _, part := range strings.Split(raw, ",") {
+			p := strings.ToLower(strings.TrimSpace(part))
+			if p == "" || p == "all" {
+				continue
+			}
+			wantPlats[p] = true
+		}
 	}
+	addWantPlat(opts.Platform)
+	for _, p := range opts.Platforms {
+		addWantPlat(p)
+	}
+	now := time.Now().UTC()
+	timeCutoff, hasTimeCutoff := parseTopicTimeRangeCutoff(opts.TimeRange, now)
 	platforms := map[string]int{}
 
-	// Annotate AlreadySampled, tally platform facet, and apply secondary filters BEFORE per-source truncation (#921).
-	acceptCandidate := func(it *TopicCandidateInput) bool {
+	// Annotate AlreadySampled, tally platform facet, and apply secondary filters BEFORE per-source truncation (#921, #924).
+	acceptCandidate := func(it *TopicCandidateInput, fallbackTimes ...string) bool {
 		normPlat := strings.ToLower(strings.TrimSpace(it.Platform))
 		if pol, ok := sampledByID[strings.TrimSpace(it.ID)]; ok && it.ID != "" {
 			it.AlreadySampled = true
@@ -418,10 +443,16 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 		if opts.OnlyHot && it.Likes < 500 && it.Outlier < 2.0 && it.Rating != "hot" && it.Collects < 300 {
 			return false
 		}
+		if hasTimeCutoff {
+			ts, ok := resolveCandidateTimestamp(it.PublishedAt, fallbackTimes...)
+			if !ok || ts.Before(timeCutoff) {
+				return false
+			}
+		}
 		if normPlat != "" {
 			platforms[normPlat]++
 		}
-		if wantPlat != "" && normPlat != wantPlat {
+		if len(wantPlats) > 0 && !wantPlats[normPlat] {
 			return false
 		}
 		return true
@@ -434,8 +465,11 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 	}
 
 	counts := localTopicPoolCounts{}
+	var radarMatched, vaultMatched, archiveMatched, workMatched, articleMatched []poolEntry
 	var radarEntries, vaultEntries, archiveEntries, workEntries, articleEntries []poolEntry
 	var radarAccounts []localPoolAccountItem
+	var radarGroups []localFacetCount
+	var vaultFolders []localFacetCount
 	var articleFolders []localPoolFolderItem
 	var articleVaults []vaultSummary
 	activeVaultDir := ""
@@ -443,6 +477,14 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 	wantAccountID := strings.TrimSpace(opts.AccountID)
 	if strings.EqualFold(wantAccountID, "all") {
 		wantAccountID = ""
+	}
+	wantRadarGroup := strings.TrimSpace(opts.RadarGroup)
+	if strings.EqualFold(wantRadarGroup, "all") {
+		wantRadarGroup = ""
+	}
+	wantVaultFolder := strings.TrimSpace(opts.VaultFolder)
+	if strings.EqualFold(wantVaultFolder, "all") {
+		wantVaultFolder = ""
 	}
 	wantFolder := strings.TrimSpace(opts.Folder)
 	if strings.EqualFold(wantFolder, "all") {
@@ -486,13 +528,21 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 		counts.Radar = res.Total
 
 		if opts.IncludeCounts {
-			// Build radarAccounts facet from all non-ignored posts so users can filter by tracked account (#903)
+			// Build radarAccounts and radarGroups facets from all non-ignored posts (#903, #924)
 			accCountMap := map[string]int{}
 			accNameMap := map[string]string{}
 			accPlatMap := map[string]string{}
+			groupCountMap := map[string]int{}
 			for _, p := range res.Posts {
 				if p.IsIgnored {
 					continue
+				}
+				grp := strings.TrimSpace(p.Group)
+				if am, ok := accMeta[p.AccountID]; ok && strings.TrimSpace(am.Group) != "" {
+					grp = strings.TrimSpace(am.Group)
+				}
+				if grp != "" {
+					groupCountMap[grp]++
 				}
 				aid := strings.TrimSpace(p.AccountID)
 				if aid == "" {
@@ -527,6 +577,15 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 				}
 				return radarAccounts[i].Name < radarAccounts[j].Name
 			})
+			for gname, cnt := range groupCountMap {
+				radarGroups = append(radarGroups, localFacetCount{Name: gname, Count: cnt})
+			}
+			sort.Slice(radarGroups, func(i, j int) bool {
+				if radarGroups[i].Count != radarGroups[j].Count {
+					return radarGroups[i].Count > radarGroups[j].Count
+				}
+				return radarGroups[i].Name < radarGroups[j].Name
+			})
 		}
 
 		if hasSource("radar") {
@@ -535,8 +594,18 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 				if p.IsIgnored {
 					continue
 				}
+				if opts.OnlyUnread && p.IsRead {
+					continue
+				}
+				postGroup := strings.TrimSpace(p.Group)
+				if am, ok := accMeta[p.AccountID]; ok && strings.TrimSpace(am.Group) != "" {
+					postGroup = strings.TrimSpace(am.Group)
+				}
+				if wantRadarGroup != "" && !strings.EqualFold(postGroup, wantRadarGroup) {
+					continue
+				}
 				cmStr := strings.Join(extractCommentSnippets(p.TopComments, 4), " ")
-				if !matchesKW(p.Title, p.Summary, p.FullText, p.AuthorName, p.Group, strings.Join(p.Tags, " "), cmStr) {
+				if !matchesKW(p.Title, p.Summary, p.FullText, p.AuthorName, postGroup, strings.Join(p.Tags, " "), cmStr) {
 					continue
 				}
 				if wantAccountID != "" {
@@ -565,18 +634,19 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 				return firstStr(posts[i].PublishedAt, posts[i].FetchedAt) > firstStr(posts[j].PublishedAt, posts[j].FetchedAt)
 			})
 			for _, p := range posts {
-				if len(radarEntries) >= limitPerSource {
-					break
-				}
 				cm := extractCommentSnippets(p.TopComments, 6)
 				srcType := "radar"
 				sum := firstNRunes(firstStr(p.Summary, p.FullText), 200)
 				fullBody := firstNRunes(firstStr(p.FullText, p.Summary), 4000)
 				var learnTags []string
 				authorLabel := strings.TrimSpace(p.AuthorName)
+				postGroup := strings.TrimSpace(p.Group)
 				if am, ok := accMeta[p.AccountID]; ok {
 					if authorLabel == "" {
 						authorLabel = strings.TrimSpace(am.Name)
+					}
+					if strings.TrimSpace(am.Group) != "" {
+						postGroup = strings.TrimSpace(am.Group)
 					}
 					if am.IsSelf {
 						srcType = "self"
@@ -641,7 +711,7 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 					SourceURL:        p.SourceURL,
 					AccountID:        aid,
 					AuthorName:       authorLabel,
-					Group:            p.Group,
+					Group:            postGroup,
 					AccountLearnTags: learnTags,
 					Tags:             p.Tags,
 					CoverURL:         p.CoverURL,
@@ -659,17 +729,21 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 					TopComments:      cm,
 					PublishedAt:      firstStr(p.PublishedAt, p.FetchedAt),
 				}
-				if !acceptCandidate(&cand) {
+				if !acceptCandidate(&cand, p.FetchedAt) {
 					continue
 				}
-				if len(cm) > 0 {
-					counts.WithComments++
-				}
-				radarEntries = append(radarEntries, poolEntry{
+				ent := poolEntry{
 					item:         cand,
 					savedViralID: linkedID,
 					canonicalKey: strings.TrimSpace(p.CanonicalKey),
-				})
+				}
+				radarMatched = append(radarMatched, ent)
+				if len(radarEntries) < limitPerSource {
+					if len(cm) > 0 {
+						counts.WithComments++
+					}
+					radarEntries = append(radarEntries, ent)
+				}
 			}
 		}
 	}
@@ -677,15 +751,35 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 	// 2. Viral Vault
 	if len(allVault) > 0 {
 		counts.Vault = len(allVault)
+		if opts.IncludeCounts {
+			vfCounts := map[string]int{}
+			for _, it := range allVault {
+				if f := strings.TrimSpace(it.Folder); f != "" {
+					vfCounts[f]++
+				}
+			}
+			for fname, cnt := range vfCounts {
+				vaultFolders = append(vaultFolders, localFacetCount{Name: fname, Count: cnt})
+			}
+			sort.Slice(vaultFolders, func(i, j int) bool {
+				if vaultFolders[i].Count != vaultFolders[j].Count {
+					return vaultFolders[i].Count > vaultFolders[j].Count
+				}
+				return vaultFolders[i].Name < vaultFolders[j].Name
+			})
+		}
 		if hasSource("vault") {
 			cands := make([]viral.Item, 0, len(allVault))
 			for _, it := range allVault {
+				if wantVaultFolder != "" && !strings.EqualFold(strings.TrimSpace(it.Folder), wantVaultFolder) {
+					continue
+				}
 				trHint := ""
 				if it.Transcript != nil {
 					trHint = firstStr(it.Transcript.Hook, it.Transcript.CleanScript, it.Transcript.RawText)
 				}
 				cmStr := strings.Join(extractCommentSnippets(it.TopComments, 4), " ")
-				if !matchesKW(it.Title, it.Summary, it.RawText, it.AuthorName, trHint, strings.Join(it.Tags, " "), cmStr) {
+				if !matchesKW(it.Title, it.Summary, it.RawText, it.AuthorName, it.Folder, trHint, strings.Join(it.Tags, " "), cmStr) {
 					continue
 				}
 				cands = append(cands, it)
@@ -708,9 +802,6 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 				return cands[i].UpdatedAt > cands[j].UpdatedAt
 			})
 			for _, it := range cands {
-				if len(vaultEntries) >= limitPerSource {
-					break
-				}
 				cm := extractCommentSnippets(it.TopComments, 6)
 				sum := firstStr(it.Summary, it.RawText)
 				transcriptText := ""
@@ -736,6 +827,7 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 					Platform:        it.Platform,
 					SourceURL:       it.SourceURL,
 					AuthorName:      it.AuthorName,
+					Folder:          strings.TrimSpace(it.Folder),
 					Group:           firstStr(it.Folder, it.Category),
 					Tags:            it.Tags,
 					CoverURL:        it.CoverURL,
@@ -750,20 +842,24 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 					Comments:        it.Metrics.Comments,
 					Shares:          it.Metrics.Shares,
 					TopComments:     cm,
-					PublishedAt:     firstStr(it.PublishedAt, it.CapturedAt),
+					PublishedAt:     firstStr(it.PublishedAt, it.CapturedAt, it.UpdatedAt),
 					ExistingInsight: existingInsight,
 				}
-				if !acceptCandidate(&cand) {
+				if !acceptCandidate(&cand, it.CapturedAt, it.UpdatedAt) {
 					continue
 				}
-				if len(cm) > 0 {
-					counts.WithComments++
-				}
-				vaultEntries = append(vaultEntries, poolEntry{
+				ent := poolEntry{
 					item:         cand,
 					savedViralID: it.ID,
 					canonicalKey: strings.TrimSpace(it.CanonicalKey),
-				})
+				}
+				vaultMatched = append(vaultMatched, ent)
+				if len(vaultEntries) < limitPerSource {
+					if len(cm) > 0 {
+						counts.WithComments++
+					}
+					vaultEntries = append(vaultEntries, ent)
+				}
 			}
 		}
 	}
@@ -806,6 +902,7 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 							CoverURL    string   `json:"coverUrl"`
 							VideoURL    string   `json:"videoUrl"`
 							VideoPath   string   `json:"videoPath"`
+							PublishedAt string   `json:"publishedAt"`
 							Tags        []string `json:"tags"`
 							Metrics     struct {
 								Views    int64 `json:"views"`
@@ -874,9 +971,9 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 							Views:       it.Metrics.Views,
 							Comments:    it.Metrics.Comments,
 							Shares:      it.Metrics.Shares,
-							PublishedAt: ver.FetchedAt,
+							PublishedAt: firstStr(it.PublishedAt, ver.FetchedAt),
 						}
-						if !acceptCandidate(&cand) {
+						if !acceptCandidate(&cand, ver.FetchedAt) {
 							continue
 						}
 						allArch = append(allArch, poolEntry{
@@ -896,16 +993,19 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 					}
 					return ai.PublishedAt > aj.PublishedAt
 				})
+				archiveMatched = allArch
 				if len(allArch) > limitPerSource {
-					allArch = allArch[:limitPerSource]
+					archiveEntries = allArch[:limitPerSource]
+				} else {
+					archiveEntries = allArch
 				}
-				archiveEntries = allArch
 			}
 		}
 	}
 
 	// 4. Recent completed Works
-	if (opts.IncludeCounts || hasSource("works")) && s.DB != nil {
+	wantWorks := hasSource("works") || hasSource("work")
+	if (opts.IncludeCounts || wantWorks) && s.DB != nil {
 		if runs, _, err := s.DB.ListRuns(store.RunQuery{Limit: 80}); err == nil {
 			var validCount int
 			for _, run := range runs {
@@ -913,7 +1013,7 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 					continue
 				}
 				validCount++
-				if !hasSource("works") || len(workEntries) >= limitPerSource {
+				if !wantWorks {
 					continue
 				}
 				title := firstStr(strings.TrimSpace(run.Title), firstNRunes(run.OriginalRequest, 48), "未命名作品")
@@ -968,12 +1068,16 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 					Collects:        collects,
 					Rating:          rating,
 					ExistingInsight: workNote,
-					PublishedAt:     run.CreatedAt,
+					PublishedAt:     firstStr(run.CreatedAt, run.UpdatedAt),
 				}
-				if !acceptCandidate(&cand) {
+				if !acceptCandidate(&cand, run.UpdatedAt) {
 					continue
 				}
-				workEntries = append(workEntries, poolEntry{item: cand})
+				ent := poolEntry{item: cand}
+				workMatched = append(workMatched, ent)
+				if len(workEntries) < limitPerSource {
+					workEntries = append(workEntries, ent)
+				}
 			}
 			counts.Works = validCount
 		}
@@ -1049,21 +1153,65 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 					if !acceptCandidate(&cand) {
 						return
 					}
-					articleEntries = append(articleEntries, poolEntry{item: cand})
+					pe := poolEntry{item: cand}
+					articleMatched = append(articleMatched, pe)
+					if len(articleEntries) < limitPerSource {
+						articleEntries = append(articleEntries, pe)
+					}
 				}
 
 				var bodyCandidates []vaultNoteEntry
 				for _, ent := range mdEntries {
-					if len(articleEntries) >= limitPerSource {
-						break
-					}
 					if wantFolder != "" && !articleRelMatchesFolder(ent.path, wantFolder) {
 						continue
+					}
+					if hasTimeCutoff {
+						if ent.modTime <= 0 || time.UnixMilli(ent.modTime).UTC().Before(timeCutoff) {
+							continue
+						}
 					}
 					folder := articleRelFolder(ent.path)
 					title := strings.TrimSuffix(filepath.Base(ent.path), filepath.Ext(ent.path))
 					if kw != "" && !matchesKW(title, ent.path, folder) {
-						bodyCandidates = append(bodyCandidates, ent)
+						if len(articleEntries) < limitPerSource {
+							bodyCandidates = append(bodyCandidates, ent)
+						}
+						continue
+					}
+					if len(articleEntries) >= limitPerSource {
+						pubAt := ""
+						if ent.modTime > 0 {
+							pubAt = time.UnixMilli(ent.modTime).UTC().Format(time.RFC3339)
+						}
+						stub := TopicCandidateInput{
+							ID:          ent.path,
+							SourceType:  "article",
+							Title:       title,
+							Platform:    "wechat_article",
+							MediaType:   "text",
+							Folder:      folder,
+							Group:       folder,
+							PublishedAt: pubAt,
+						}
+						if acceptCandidate(&stub) {
+							articleMatched = append(articleMatched, poolEntry{item: stub})
+						}
+						continue
+					}
+					if opts.OnlyHot || opts.MinLikes > 0 || (len(wantPlats) > 0 && !wantPlats["wechat_article"]) {
+						// Still tally platform facet if non-platform filters passed.
+						pubAt := ""
+						if ent.modTime > 0 {
+							pubAt = time.UnixMilli(ent.modTime).UTC().Format(time.RFC3339)
+						}
+						stub := TopicCandidateInput{
+							ID:          ent.path,
+							SourceType:  "article",
+							Title:       title,
+							Platform:    "wechat_article",
+							PublishedAt: pubAt,
+						}
+						_ = acceptCandidate(&stub)
 						continue
 					}
 					absPath, _, pErr := resolveVaultMarkdownPath(vaultDir, ent.path, false)
@@ -1077,7 +1225,7 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 					appendArticle(ent, folder, title, text)
 				}
 
-				if kw != "" && len(articleEntries) < limitPerSource && len(bodyCandidates) > 0 {
+				if kw != "" && len(articleEntries) < limitPerSource && len(bodyCandidates) > 0 && !opts.OnlyHot && opts.MinLikes <= 0 && (len(wantPlats) == 0 || wantPlats["wechat_article"]) {
 					const maxBodyProbeFiles = 1500
 					probed := 0
 					for _, ent := range bodyCandidates {
@@ -1111,103 +1259,118 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 
 	// Cross-source deduplication preferring richer Vault records (#921):
 	// Match by SavedViralID / CanonicalKey / normalized SourceURL / normalized Title.
+	dedupPoolEntries := func(entries []poolEntry) []TopicCandidateInput {
+		out := make([]TopicCandidateInput, 0, len(entries))
+		idxByViralID := map[string]int{}
+		idxByCanon := map[string]int{}
+		idxByURL := map[string]int{}
+		idxByTitle := map[string]int{}
+
+		registerKeys := func(e poolEntry, idx int) {
+			if e.savedViralID != "" && e.savedViralID != "saved" {
+				idxByViralID[e.savedViralID] = idx
+			}
+			if e.item.SourceType == "vault" && e.item.ID != "" {
+				idxByViralID[e.item.ID] = idx
+			}
+			if e.canonicalKey != "" {
+				idxByCanon[e.canonicalKey] = idx
+			}
+			if u := normalizeTopicDedupURL(e.item.SourceURL); u != "" {
+				idxByURL[u] = idx
+			}
+			if t := normalizeTopicDedupTitle(e.item.Title); t != "" {
+				idxByTitle[t] = idx
+			}
+		}
+
+		mergeDuplicate := func(dst *TopicCandidateInput, incoming TopicCandidateInput) {
+			// Keep richer Vault record as primary, backfilling missing radar signals (outlier/growth/comments).
+			if incoming.SourceType == "vault" && dst.SourceType != "vault" {
+				prev := *dst
+				*dst = incoming
+				incoming = prev
+			}
+			if dst.Outlier <= 0 && incoming.Outlier > 0 {
+				dst.Outlier = incoming.Outlier
+			}
+			if dst.Growth24h <= 0 && incoming.Growth24h > 0 {
+				dst.Growth24h = incoming.Growth24h
+			}
+			if len(dst.TopComments) == 0 && len(incoming.TopComments) > 0 {
+				dst.TopComments = incoming.TopComments
+			}
+			if dst.Transcript == "" && incoming.Transcript != "" {
+				dst.Transcript = incoming.Transcript
+			}
+			if dst.VideoPath == "" && incoming.VideoPath != "" {
+				dst.VideoPath = incoming.VideoPath
+			}
+			if dst.FullText == "" && incoming.FullText != "" {
+				dst.FullText = incoming.FullText
+			}
+		}
+
+		for _, e := range entries {
+			dupIdx := -1
+			if e.savedViralID != "" && e.savedViralID != "saved" {
+				if idx, ok := idxByViralID[e.savedViralID]; ok {
+					dupIdx = idx
+				}
+			}
+			if dupIdx < 0 && e.item.SourceType == "vault" && e.item.ID != "" {
+				if idx, ok := idxByViralID[e.item.ID]; ok {
+					dupIdx = idx
+				}
+			}
+			if dupIdx < 0 && e.canonicalKey != "" {
+				if idx, ok := idxByCanon[e.canonicalKey]; ok {
+					dupIdx = idx
+				}
+			}
+			if dupIdx < 0 {
+				if u := normalizeTopicDedupURL(e.item.SourceURL); u != "" {
+					if idx, ok := idxByURL[u]; ok {
+						dupIdx = idx
+					}
+				}
+			}
+			if dupIdx < 0 {
+				if t := normalizeTopicDedupTitle(e.item.Title); t != "" {
+					if idx, ok := idxByTitle[t]; ok {
+						dupIdx = idx
+					}
+				}
+			}
+			if dupIdx >= 0 {
+				mergeDuplicate(&out[dupIdx], e.item)
+				registerKeys(e, dupIdx)
+				continue
+			}
+			newIdx := len(out)
+			out = append(out, e.item)
+			registerKeys(e, newIdx)
+		}
+		return out
+	}
+
 	allEntries := make([]poolEntry, 0, len(radarEntries)+len(vaultEntries)+len(archiveEntries)+len(workEntries)+len(articleEntries))
 	allEntries = append(allEntries, radarEntries...)
 	allEntries = append(allEntries, vaultEntries...)
 	allEntries = append(allEntries, archiveEntries...)
 	allEntries = append(allEntries, workEntries...)
 	allEntries = append(allEntries, articleEntries...)
+	items := dedupPoolEntries(allEntries)
 
-	items := make([]TopicCandidateInput, 0, len(allEntries))
-	idxByViralID := map[string]int{}
-	idxByCanon := map[string]int{}
-	idxByURL := map[string]int{}
-	idxByTitle := map[string]int{}
-
-	registerKeys := func(e poolEntry, idx int) {
-		if e.savedViralID != "" && e.savedViralID != "saved" {
-			idxByViralID[e.savedViralID] = idx
-		}
-		if e.item.SourceType == "vault" && e.item.ID != "" {
-			idxByViralID[e.item.ID] = idx
-		}
-		if e.canonicalKey != "" {
-			idxByCanon[e.canonicalKey] = idx
-		}
-		if u := normalizeTopicDedupURL(e.item.SourceURL); u != "" {
-			idxByURL[u] = idx
-		}
-		if t := normalizeTopicDedupTitle(e.item.Title); t != "" {
-			idxByTitle[t] = idx
-		}
-	}
-
-	mergeDuplicate := func(dst *TopicCandidateInput, incoming TopicCandidateInput) {
-		// Keep richer Vault record as primary, backfilling missing radar signals (outlier/growth/comments).
-		if incoming.SourceType == "vault" && dst.SourceType != "vault" {
-			prev := *dst
-			*dst = incoming
-			incoming = prev
-		}
-		if dst.Outlier <= 0 && incoming.Outlier > 0 {
-			dst.Outlier = incoming.Outlier
-		}
-		if dst.Growth24h <= 0 && incoming.Growth24h > 0 {
-			dst.Growth24h = incoming.Growth24h
-		}
-		if len(dst.TopComments) == 0 && len(incoming.TopComments) > 0 {
-			dst.TopComments = incoming.TopComments
-		}
-		if dst.Transcript == "" && incoming.Transcript != "" {
-			dst.Transcript = incoming.Transcript
-		}
-		if dst.VideoPath == "" && incoming.VideoPath != "" {
-			dst.VideoPath = incoming.VideoPath
-		}
-		if dst.FullText == "" && incoming.FullText != "" {
-			dst.FullText = incoming.FullText
-		}
-	}
-
-	for _, e := range allEntries {
-		dupIdx := -1
-		if e.savedViralID != "" && e.savedViralID != "saved" {
-			if idx, ok := idxByViralID[e.savedViralID]; ok {
-				dupIdx = idx
-			}
-		}
-		if dupIdx < 0 && e.item.SourceType == "vault" && e.item.ID != "" {
-			if idx, ok := idxByViralID[e.item.ID]; ok {
-				dupIdx = idx
-			}
-		}
-		if dupIdx < 0 && e.canonicalKey != "" {
-			if idx, ok := idxByCanon[e.canonicalKey]; ok {
-				dupIdx = idx
-			}
-		}
-		if dupIdx < 0 {
-			if u := normalizeTopicDedupURL(e.item.SourceURL); u != "" {
-				if idx, ok := idxByURL[u]; ok {
-					dupIdx = idx
-				}
-			}
-		}
-		if dupIdx < 0 {
-			if t := normalizeTopicDedupTitle(e.item.Title); t != "" {
-				if idx, ok := idxByTitle[t]; ok {
-					dupIdx = idx
-				}
-			}
-		}
-		if dupIdx >= 0 {
-			mergeDuplicate(&items[dupIdx], e.item)
-			registerKeys(e, dupIdx)
-			continue
-		}
-		newIdx := len(items)
-		items = append(items, e.item)
-		registerKeys(e, newIdx)
+	allMatched := make([]poolEntry, 0, len(radarMatched)+len(vaultMatched)+len(archiveMatched)+len(workMatched)+len(articleMatched))
+	allMatched = append(allMatched, radarMatched...)
+	allMatched = append(allMatched, vaultMatched...)
+	allMatched = append(allMatched, archiveMatched...)
+	allMatched = append(allMatched, workMatched...)
+	allMatched = append(allMatched, articleMatched...)
+	filteredTotal := len(dedupPoolEntries(allMatched))
+	if filteredTotal < len(items) {
+		filteredTotal = len(items)
 	}
 
 	sortBy := strings.ToLower(strings.TrimSpace(opts.SortBy))
@@ -1267,16 +1430,19 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 	return localTopicPoolResult{
 		Items:          items,
 		Counts:         counts,
+		FilteredTotal:  filteredTotal,
 		Platforms:      platforms,
 		ArticleFolders: articleFolders,
 		ArticleVaults:  articleVaults,
 		ActiveVaultDir: activeVaultDir,
 		RadarAccounts:  radarAccounts,
+		RadarGroups:    radarGroups,
+		VaultFolders:   vaultFolders,
 		SampledIDs:     sampledIDs,
 	}
 }
 
-// GET /api/topic-editors/local-pool (#861, #878, #903, #908, #921)
+// GET /api/topic-editors/local-pool (#861, #878, #903, #908, #921, #924)
 func (s *Server) topicEditorLocalPool(_ http.ResponseWriter, r *http.Request) (any, error) {
 	q := r.URL.Query()
 	srcRaw := strings.TrimSpace(q.Get("source"))
@@ -1294,30 +1460,54 @@ func (s *Server) topicEditorLocalPool(_ http.ResponseWriter, r *http.Request) (a
 	}
 	minLikes, _ := strconv.ParseInt(strings.TrimSpace(q.Get("minLikes")), 10, 64)
 	editorID := strings.TrimSpace(q.Get("editorId"))
+	var platformsList []string
+	if rawPlats := strings.TrimSpace(q.Get("platforms")); rawPlats != "" {
+		platformsList = strings.Split(rawPlats, ",")
+	}
+	articleFolder := strings.TrimSpace(q.Get("articleFolder"))
+	if articleFolder == "" {
+		articleFolder = strings.TrimSpace(q.Get("folder"))
+	}
 	res := s.collectLocalTopicPoolWithOpts(localTopicPoolOptions{
 		Sources:        sources,
 		Query:          q.Get("q"),
 		LimitPerSource: limit,
-		PreferComments: q.Get("preferComments") == "1" || q.Get("preferComments") == "true",
+		PreferComments: q.Get("preferComments") == "1" || strings.EqualFold(q.Get("preferComments"), "true"),
 		EditorID:       editorID,
 		Platform:       strings.TrimSpace(q.Get("platform")),
-		Folder:         strings.TrimSpace(q.Get("folder")),
+		Platforms:      platformsList,
+		TimeRange:      strings.TrimSpace(q.Get("timeRange")),
+		RadarGroup:     strings.TrimSpace(q.Get("radarGroup")),
+		VaultFolder:    strings.TrimSpace(q.Get("vaultFolder")),
+		Folder:         articleFolder,
 		AccountID:      strings.TrimSpace(q.Get("accountId")),
 		SortBy:         strings.TrimSpace(q.Get("sort")),
 		MinLikes:       minLikes,
-		OnlyHot:        q.Get("onlyHot") == "1" || q.Get("onlyHot") == "true",
-		ExcludeSampled: q.Get("excludeSampled") == "1" || q.Get("excludeSampled") == "true",
+		OnlyHot:        q.Get("onlyHot") == "1" || strings.EqualFold(q.Get("onlyHot"), "true"),
+		OnlyUnread:     q.Get("onlyUnread") == "1" || strings.EqualFold(q.Get("onlyUnread"), "true"),
+		ExcludeSampled: q.Get("excludeSampled") == "1" || strings.EqualFold(q.Get("excludeSampled"), "true"),
 		IncludeCounts:  true,
 	})
+	radarGroups := res.RadarGroups
+	if radarGroups == nil {
+		radarGroups = []localFacetCount{}
+	}
+	vaultFolders := res.VaultFolders
+	if vaultFolders == nil {
+		vaultFolders = []localFacetCount{}
+	}
 	out := map[string]any{
 		"ok":             true,
 		"items":          res.Items,
 		"counts":         res.Counts,
+		"filteredTotal":  res.FilteredTotal,
 		"platforms":      res.Platforms,
 		"articleFolders": res.ArticleFolders,
 		"articleVaults":  res.ArticleVaults,
 		"activeVaultDir": res.ActiveVaultDir,
 		"radarAccounts":  res.RadarAccounts,
+		"radarGroups":    radarGroups,
+		"vaultFolders":   vaultFolders,
 	}
 	if editorID != "" {
 		if res.SampledIDs == nil {

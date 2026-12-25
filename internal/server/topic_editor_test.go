@@ -2113,3 +2113,533 @@ func TestTopicEditorCoverPKAutoWriteback(t *testing.T) {
 		t.Fatalf("unexpected auto-written PKEntry: %+v", ent)
 	}
 }
+
+func TestLocalPoolPrecisionFiltersAndFacets(t *testing.T) {
+	srv, h, _, _, _ := setupMockTopicEditorLLM(t)
+	now := time.Now().UTC()
+
+	// Seed 2 radar accounts with distinct groups & platforms
+	radar := srv.viralRadar()
+	rrAcc1 := doReq(t, h, srv.Token, http.MethodPost, "/api/viral/radar/accounts", map[string]any{
+		"url": "https://www.xiaohongshu.com/user/profile/5f1234560000000001009241",
+	})
+	if rrAcc1.Code != 200 {
+		t.Fatalf("add radar acc1 failed: %d %s", rrAcc1.Code, rrAcc1.Body.String())
+	}
+	rrAcc2 := doReq(t, h, srv.Token, http.MethodPost, "/api/viral/radar/accounts", map[string]any{
+		"url": "https://www.douyin.com/user/MS4wLjABAAAA9242test",
+	})
+	if rrAcc2.Code != 200 {
+		t.Fatalf("add radar acc2 failed: %d %s", rrAcc2.Code, rrAcc2.Body.String())
+	}
+	var accXHS, accDY viral.RadarAccount
+	for _, a := range radar.ListAccounts() {
+		if a.Platform == viral.PlatformXiaohongshu {
+			accXHS = a
+		} else if a.Platform == viral.PlatformDouyin {
+			accDY = a
+		}
+	}
+	gAI := "AI效率"
+	gCareer := "职场副业"
+	if _, err := radar.PatchAccount(accXHS.ID, nil, &gAI, nil, nil); err != nil {
+		t.Fatalf("patch accXHS group: %v", err)
+	}
+	if _, err := radar.PatchAccount(accDY.ID, nil, &gCareer, nil, nil); err != nil {
+		t.Fatalf("patch accDY group: %v", err)
+	}
+
+	if _, err := radar.IngestWorkerReport(viral.RadarWorkerReport{
+		AccountID: accXHS.ID,
+		Status:    viral.RadarStatusOK,
+		Posts: []viral.RadarWorkerPost{
+			{
+				ItemID:      "p924_ai_unread_2h",
+				Title:       "AI手绘工作流2小时缩到5分钟",
+				Summary:     "最新未读AI雷达帖子",
+				SourceURL:   "https://www.xiaohongshu.com/explore/p924_1",
+				PublishedAt: now.Add(-2 * time.Hour).Format(time.RFC3339),
+				Metrics:     viral.Metrics{Likes: 3200, Collects: 2100},
+			},
+			{
+				ItemID:      "p924_ai_read_5d",
+				Title:       "5天前已读AI复盘技巧",
+				Summary:     "已读旧帖",
+				SourceURL:   "https://www.xiaohongshu.com/explore/p924_2",
+				PublishedAt: now.Add(-5 * 24 * time.Hour).Format(time.RFC3339),
+				Metrics:     viral.Metrics{Likes: 1800, Collects: 900},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("ingest accXHS: %v", err)
+	}
+	if _, err := radar.IngestWorkerReport(viral.RadarWorkerReport{
+		AccountID: accDY.ID,
+		Status:    viral.RadarStatusOK,
+		Posts: []viral.RadarWorkerPost{
+			{
+				ItemID:      "p924_career_unread_10h",
+				Title:       "抖音职场副业避坑实测",
+				Summary:     "副业分组未读帖",
+				SourceURL:   "https://www.douyin.com/video/p924_3",
+				PublishedAt: now.Add(-10 * time.Hour).Format(time.RFC3339),
+				Metrics:     viral.Metrics{Likes: 4500, Collects: 1500},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("ingest accDY: %v", err)
+	}
+	// Mark the 5d old post as read
+	for _, p := range radar.ListPosts(viral.RadarListQuery{TimeRange: "30d", Limit: 20}).Posts {
+		if strings.Contains(p.Title, "5天前已读") {
+			radar.MarkRead(p.ID, "", "")
+		}
+	}
+
+	// Seed 3 vault items across 2 folders & 3 platforms
+	for _, vi := range []viral.Item{
+		{
+			ID:          "vi_924_1",
+			Platform:    viral.PlatformXiaohongshu,
+			ContentType: viral.ContentNote,
+			Title:       "手绘干货对比卡模板1",
+			Folder:      "手绘干货",
+			Metrics:     viral.Metrics{Likes: 5100, Collects: 3600},
+			PublishedAt: now.Add(-12 * time.Hour).Format(time.RFC3339),
+			CapturedAt:  now.Add(-12 * time.Hour).Format(time.RFC3339),
+			UpdatedAt:   now.Add(-12 * time.Hour).Format(time.RFC3339),
+		},
+		{
+			ID:          "vi_924_2",
+			Platform:    "wechat_article",
+			ContentType: "article",
+			Title:       "公众号深度手绘拆解2",
+			Folder:      "手绘干货",
+			Metrics:     viral.Metrics{Likes: 900, Collects: 700},
+			PublishedAt: now.Add(-48 * time.Hour).Format(time.RFC3339),
+			CapturedAt:  now.Add(-48 * time.Hour).Format(time.RFC3339),
+			UpdatedAt:   now.Add(-48 * time.Hour).Format(time.RFC3339),
+		},
+		{
+			ID:          "vi_924_3",
+			Platform:    viral.PlatformDouyin,
+			ContentType: viral.ContentVideo,
+			Title:       "12天前情绪条漫剧本",
+			Folder:      "情绪漫画",
+			Metrics:     viral.Metrics{Likes: 2600, Collects: 1400},
+			PublishedAt: now.Add(-12 * 24 * time.Hour).Format(time.RFC3339),
+			CapturedAt:  now.Add(-12 * 24 * time.Hour).Format(time.RFC3339),
+			UpdatedAt:   now.Add(-12 * 24 * time.Hour).Format(time.RFC3339),
+		},
+	} {
+		if _, err := srv.saveViralItem(vi); err != nil {
+			t.Fatalf("saveViralItem %s: %v", vi.ID, err)
+		}
+	}
+
+	// Seed 2 local markdown articles with distinct folders & mod times
+	vaultDir := t.TempDir()
+	colDir := filepath.Join(vaultDir, "公众号专栏")
+	oldDir := filepath.Join(vaultDir, "随笔")
+	_ = os.MkdirAll(colDir, 0o755)
+	_ = os.MkdirAll(oldDir, 0o755)
+	freshArt := filepath.Join(colDir, "今日商业拆解.md")
+	oldArt := filepath.Join(oldDir, "十天前旧随笔.md")
+	_ = os.WriteFile(freshArt, []byte("# 今日商业拆解\n\n最新文章内容"), 0o644)
+	_ = os.WriteFile(oldArt, []byte("# 十天前旧随笔\n\n十天前旧文"), 0o644)
+	tenDaysAgo := now.Add(-10 * 24 * time.Hour)
+	_ = os.Chtimes(oldArt, tenDaysAgo, tenDaysAgo)
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.ArticleVaultDir = vaultDir
+		return nil
+	})
+
+	type poolRespType struct {
+		OK            bool                  `json:"ok"`
+		Items         []TopicCandidateInput `json:"items"`
+		FilteredTotal int                   `json:"filteredTotal"`
+		RadarGroups   []localFacetCount     `json:"radarGroups"`
+		VaultFolders  []localFacetCount     `json:"vaultFolders"`
+	}
+
+	// 1. Full query returns radarGroups, vaultFolders, and accurate filteredTotal
+	rrAll := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=all", nil)
+	if rrAll.Code != 200 {
+		t.Fatalf("local-pool all failed: %d %s", rrAll.Code, rrAll.Body.String())
+	}
+	var allResp poolRespType
+	if err := json.Unmarshal(rrAll.Body.Bytes(), &allResp); err != nil {
+		t.Fatalf("decode allResp: %v", err)
+	}
+	if allResp.FilteredTotal != len(allResp.Items) || allResp.FilteredTotal != 8 {
+		t.Fatalf("expected 8 total items and filteredTotal=8, got len=%d filteredTotal=%d", len(allResp.Items), allResp.FilteredTotal)
+	}
+	if len(allResp.RadarGroups) != 2 || allResp.RadarGroups[0].Name != "AI效率" || allResp.RadarGroups[0].Count != 2 {
+		t.Fatalf("expected radarGroups [{AI效率 2} {职场副业 1}], got %+v", allResp.RadarGroups)
+	}
+	if len(allResp.VaultFolders) != 2 || allResp.VaultFolders[0].Name != "手绘干货" || allResp.VaultFolders[0].Count != 2 {
+		t.Fatalf("expected vaultFolders [{手绘干货 2} {情绪漫画 1}], got %+v", allResp.VaultFolders)
+	}
+
+	// 2. Limit cap keeps filteredTotal equal to total pre-cap matches
+	rrCap := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=radar&limit=1", nil)
+	var capResp poolRespType
+	_ = json.Unmarshal(rrCap.Body.Bytes(), &capResp)
+	if len(capResp.Items) != 1 || capResp.FilteredTotal != 3 {
+		t.Fatalf("expected limit=1 to return 1 item with filteredTotal=3, got len=%d filteredTotal=%d", len(capResp.Items), capResp.FilteredTotal)
+	}
+
+	// 3. Multi-select platforms filter (xiaohongshu,douyin excludes wechat_article)
+	rrPlat := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=radar,vault&platforms=xiaohongshu,douyin", nil)
+	var platResp poolRespType
+	_ = json.Unmarshal(rrPlat.Body.Bytes(), &platResp)
+	if len(platResp.Items) != 5 || platResp.FilteredTotal != 5 {
+		t.Fatalf("expected 5 xhs+douyin items across radar+vault, got len=%d filteredTotal=%d items=%+v", len(platResp.Items), platResp.FilteredTotal, platResp.Items)
+	}
+	for _, it := range platResp.Items {
+		if it.Platform != "xiaohongshu" && it.Platform != "douyin" {
+			t.Fatalf("unexpected platform in filtered result: %+v", it)
+		}
+	}
+
+	// 4. timeRange=24h vs timeRange=3d
+	rr24h := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=all&timeRange=24h", nil)
+	var r24Resp poolRespType
+	_ = json.Unmarshal(rr24h.Body.Bytes(), &r24Resp)
+	if len(r24Resp.Items) != 4 || r24Resp.FilteredTotal != 4 {
+		t.Fatalf("expected 4 items within 24h (2 radar + 1 vault + 1 article), got %d (filteredTotal=%d)", len(r24Resp.Items), r24Resp.FilteredTotal)
+	}
+	rr3d := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=all&timeRange=3d", nil)
+	var r3dResp poolRespType
+	_ = json.Unmarshal(rr3d.Body.Bytes(), &r3dResp)
+	if len(r3dResp.Items) != 5 || r3dResp.FilteredTotal != 5 {
+		t.Fatalf("expected 5 items within 3d (+vi_924_2 at 48h), got %d (filteredTotal=%d)", len(r3dResp.Items), r3dResp.FilteredTotal)
+	}
+
+	// 5. radarGroup (case-insensitive) + onlyUnread
+	rrGrp := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=radar&radarGroup=ai效率", nil)
+	var grpResp poolRespType
+	_ = json.Unmarshal(rrGrp.Body.Bytes(), &grpResp)
+	if len(grpResp.Items) != 2 {
+		t.Fatalf("expected 2 AI效率 radar posts, got %d", len(grpResp.Items))
+	}
+	rrUnread := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=radar&radarGroup=AI效率&onlyUnread=1", nil)
+	var unreadResp poolRespType
+	_ = json.Unmarshal(rrUnread.Body.Bytes(), &unreadResp)
+	if len(unreadResp.Items) != 1 || !strings.Contains(unreadResp.Items[0].Title, "AI手绘工作流") {
+		t.Fatalf("expected only unread AI效率 post, got %+v", unreadResp.Items)
+	}
+
+	// 6. vaultFolder & articleFolder query params
+	rrVF := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=vault&vaultFolder=手绘干货", nil)
+	var vfResp poolRespType
+	_ = json.Unmarshal(rrVF.Body.Bytes(), &vfResp)
+	if len(vfResp.Items) != 2 || vfResp.FilteredTotal != 2 {
+		t.Fatalf("expected 2 items in vaultFolder 手绘干货, got len=%d filteredTotal=%d", len(vfResp.Items), vfResp.FilteredTotal)
+	}
+	rrAF := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=article&articleFolder=公众号专栏", nil)
+	var afResp poolRespType
+	_ = json.Unmarshal(rrAF.Body.Bytes(), &afResp)
+	if len(afResp.Items) != 1 || afResp.Items[0].Title != "今日商业拆解" {
+		t.Fatalf("expected 1 article in 公众号专栏, got %+v", afResp.Items)
+	}
+}
+
+func TestTopicEditorDecideVersionSnapshotAndFixLight(t *testing.T) {
+	srv, h, modelRef, setReply, lastPrompt := setupMockTopicEditorLLM(t)
+
+	// 1. Create v1 editor with distinct v1 rules
+	rrCreate := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors", map[string]any{
+		"name":         "版本快照决策测试主编",
+		"platform":     "xiaohongshu",
+		"niche":        "效率可视化",
+		"tasteProfile": "v1极简极客口味：只看可落地流程图",
+		"antiPatterns": []string{"v1专属禁忌词"},
+		"customRules":  []string{"v1死命令：封面必须含步骤流程图"},
+	})
+	if rrCreate.Code != 200 {
+		t.Fatalf("create editor failed: %d %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	var cResp struct {
+		Editor TopicEditorDoc `json:"editor"`
+	}
+	_ = json.Unmarshal(rrCreate.Body.Bytes(), &cResp)
+	edID := cResp.Editor.ID
+
+	// 2. Add sample and compile to v2 with completely different rules
+	setReply(`{"hookPattern":"情感故事钩子","whyVerdict":"强共鸣"}`)
+	_ = doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/samples", map[string]any{
+		"isPositive": true,
+		"title":      "深夜加班后的自我和解",
+		"modelRef":   modelRef,
+	})
+	setReply(`{"tasteProfile":"v2重情感共鸣口味：专攻深夜治愈故事","patterns":[{"id":"p2","name":"v2情感故事母版","formula":"深夜独白+治愈反转","preferredLayout":"SB-006"}],"antiPatterns":["v2情绪红线"],"changelog":"升级至v2情感路线"}`)
+	rrComp := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/compile", map[string]any{"modelRef": modelRef})
+	if rrComp.Code != 200 {
+		t.Fatalf("compile failed: %d %s", rrComp.Code, rrComp.Body.String())
+	}
+	// Update v2 customRules so v1 vs v2 custom rules are clearly distinguishable
+	_ = doReq(t, h, srv.Token, http.MethodPatch, "/api/topic-editors/"+edID, map[string]any{
+		"customRules": []string{"v2死命令：严禁出现步骤数字"},
+	})
+
+	// 3. Decide with unknown version -> 404
+	rr404 := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/decide", map[string]any{
+		"mode":     "generate",
+		"prompt":   "测试不存在版本",
+		"version":  99,
+		"modelRef": modelRef,
+	})
+	if rr404.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on unknown editor version, got %d %s", rr404.Code, rr404.Body.String())
+	}
+
+	// 4. Decide with version: 1 in filter mode -> uses v1's AntiPatterns + CompiledMD, stores EditorVersion=1, leaves live v2 untouched!
+	setReply(`{"primaryPick":{"id":"pk_v1_1","slot":"primary","goalBadge":"🏆 今日唯一主推","coverTitle":"3步手绘流程图救活周复盘","coverSubtitle":"照抄就能用","visualScene":"手绘3步流程图卡片","angleSummary":"用流程图替代文字复盘","hardReason":"符合v1极简极客口味","recommendedSpec":{"platform":"xiaohongshu","ratio":"3:4","layout":"IG-008","layoutKind":"IG","style":"FA-002","pageCount":4,"outline":["P1：程序员小林在桌前画三步复盘流程图"]},"lights":{"visualizable":{"status":"green","reason":"流程图直观"},"hook3s":{"status":"red","reason":"标题不够尖锐","fixTip":"加反差数字"},"saveWorthy":{"status":"green","reason":"可照抄"},"infoGap":{"status":"green","reason":"具体流程"}}},"alternatives":[],"rejected":[]}`)
+	rrDec := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/decide", map[string]any{
+		"mode":    "filter",
+		"version": 1,
+		"candidates": []map[string]any{
+			{"title": "v1专属禁忌词大合集推荐", "likes": 9900},
+			{"title": "3步手绘流程图提升周复盘效率", "likes": 2200, "collects": 1800},
+		},
+		"modelRef": modelRef,
+	})
+	if rrDec.Code != 200 {
+		t.Fatalf("decide with version=1 failed: %d %s", rrDec.Code, rrDec.Body.String())
+	}
+	promptSent := lastPrompt()
+	if !strings.Contains(promptSent, "v1极简极客口味") || !strings.Contains(promptSent, "v1死命令：封面必须含步骤流程图") {
+		t.Fatalf("expected v1 compiled rules in decide prompt, got: %s", promptSent)
+	}
+	if strings.Contains(promptSent, "v2重情感共鸣口味") {
+		t.Fatalf("did not expect v2 live tasteProfile in v1 decide prompt, got: %s", promptSent)
+	}
+	var decResp struct {
+		Session TopicSessionDoc `json:"session"`
+	}
+	_ = json.Unmarshal(rrDec.Body.Bytes(), &decResp)
+	if decResp.Session.EditorVersion != 1 {
+		t.Fatalf("expected session.EditorVersion == 1, got %d", decResp.Session.EditorVersion)
+	}
+	foundV1AutoDrop := false
+	for _, rj := range decResp.Session.Rejected {
+		if strings.Contains(rj.Title, "v1专属禁忌词") {
+			foundV1AutoDrop = true
+			break
+		}
+	}
+	if !foundV1AutoDrop {
+		t.Fatalf("expected v1 AntiPattern to auto-drop matching candidate during ranking, rejected=%+v", decResp.Session.Rejected)
+	}
+
+	// Verify live editor stayed at v2 untouched!
+	liveEd, err := srv.loadTopicEditor(edID)
+	if err != nil {
+		t.Fatalf("load live editor: %v", err)
+	}
+	if liveEd.Version != 2 || !strings.Contains(liveEd.TasteProfile, "v2重情感共鸣口味") {
+		t.Fatalf("expected live editor untouched at v2, got v%d taste=%q", liveEd.Version, liveEd.TasteProfile)
+	}
+
+	// 5. Fix-light on the v1 session resolves v1's TasteProfile / AntiPatterns / CustomRules!
+	setReply(`{"coverTitle":"周复盘总烂尾？3步手绘流程图省2小时","coverSubtitle":"照抄即用","visualScene":"左右手绘对照图与3步流程图","angleSummary":"用省时反差强化3秒钩子","outline":["P1：程序员小林在深夜书桌前划掉旧文字笔记改画3步手绘流程图"],"lightReason":"加入2小时数字反差","changeSummary":"标题升级反差痛点"}`)
+	rrFix := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/fix-light", map[string]any{
+		"sessionId": decResp.Session.ID,
+		"pickId":    decResp.Session.PrimaryPick.ID,
+		"lightKey":  "hook3s",
+		"modelRef":  modelRef,
+	})
+	if rrFix.Code != 200 {
+		t.Fatalf("fix-light on v1 session failed: %d %s", rrFix.Code, rrFix.Body.String())
+	}
+	fixPrompt := lastPrompt()
+	if !strings.Contains(fixPrompt, "v1极简极客口味") || !strings.Contains(fixPrompt, "v1专属禁忌词") || !strings.Contains(fixPrompt, "v1死命令：封面必须含步骤流程图") {
+		t.Fatalf("expected fix-light to resolve v1 snapshot rules, got: %s", fixPrompt)
+	}
+	if strings.Contains(fixPrompt, "v2死命令") {
+		t.Fatalf("did not expect v2 live custom rule in v1 session fix-light prompt, got: %s", fixPrompt)
+	}
+}
+
+func TestTopicEditorDecideScopeAndExcludeTitles(t *testing.T) {
+	srv, h, modelRef, setReply, lastPrompt := setupMockTopicEditorLLM(t)
+	now := time.Now().UTC()
+
+	rrCreate := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors", map[string]any{
+		"templateId": "tpl_xhs_pitfall",
+	})
+	if rrCreate.Code != 200 {
+		t.Fatalf("create editor failed: %d %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	var cResp struct {
+		Editor TopicEditorDoc `json:"editor"`
+	}
+	_ = json.Unmarshal(rrCreate.Body.Bytes(), &cResp)
+	edID := cResp.Editor.ID
+
+	// Seed radar accounts (AI效率 vs 情感日常)
+	radar := srv.viralRadar()
+	_ = doReq(t, h, srv.Token, http.MethodPost, "/api/viral/radar/accounts", map[string]any{
+		"url": "https://www.xiaohongshu.com/user/profile/5f1234560000000001009248",
+	})
+	_ = doReq(t, h, srv.Token, http.MethodPost, "/api/viral/radar/accounts", map[string]any{
+		"url": "https://www.xiaohongshu.com/user/profile/5f1234560000000001009249",
+	})
+	accs := radar.ListAccounts()
+	if len(accs) < 2 {
+		t.Fatalf("expected 2 radar accounts, got %d", len(accs))
+	}
+	gMatch := "AI效率"
+	gOther := "情感日常"
+	_, _ = radar.PatchAccount(accs[0].ID, nil, &gMatch, nil, nil)
+	_, _ = radar.PatchAccount(accs[1].ID, nil, &gOther, nil, nil)
+
+	_, _ = radar.IngestWorkerReport(viral.RadarWorkerReport{
+		AccountID: accs[0].ID,
+		Status:    viral.RadarStatusOK,
+		Posts: []viral.RadarWorkerPost{
+			{
+				ItemID:      "sc_in_1",
+				Title:       "命中的AI未读效率对比卡",
+				Summary:     "符合所有筛选条件",
+				SourceURL:   "https://www.xiaohongshu.com/explore/sc_in_1",
+				PublishedAt: now.Add(-6 * time.Hour).Format(time.RFC3339),
+				Metrics:     viral.Metrics{Likes: 2800, Collects: 1900},
+			},
+			{
+				ItemID:      "sc_read_drop",
+				Title:       "已读的AI旧帖不应进入",
+				Summary:     "已读应被onlyUnread排除",
+				SourceURL:   "https://www.xiaohongshu.com/explore/sc_read_drop",
+				PublishedAt: now.Add(-4 * time.Hour).Format(time.RFC3339),
+				Metrics:     viral.Metrics{Likes: 8800, Collects: 6000},
+			},
+		},
+	})
+	_, _ = radar.IngestWorkerReport(viral.RadarWorkerReport{
+		AccountID: accs[1].ID,
+		Status:    viral.RadarStatusOK,
+		Posts: []viral.RadarWorkerPost{
+			{
+				ItemID:      "sc_other_grp",
+				Title:       "情感日常分组噪音不应进入",
+				Summary:     "不同分组",
+				SourceURL:   "https://www.xiaohongshu.com/explore/sc_other_grp",
+				PublishedAt: now.Add(-3 * time.Hour).Format(time.RFC3339),
+				Metrics:     viral.Metrics{Likes: 9900, Collects: 7000},
+			},
+		},
+	})
+	for _, p := range radar.ListPosts(viral.RadarListQuery{TimeRange: "30d", Limit: 20}).Posts {
+		if strings.Contains(p.Title, "已读的AI旧帖") {
+			radar.MarkRead(p.ID, "", "")
+		}
+	}
+
+	// Seed vault items (手绘干货 vs 旅行摄影)
+	_, _ = srv.saveViralItem(viral.Item{
+		ID:          "vi_sc_in",
+		Platform:    viral.PlatformXiaohongshu,
+		ContentType: viral.ContentNote,
+		Title:       "命中的手绘干货收纳模板",
+		Folder:      "手绘干货",
+		Metrics:     viral.Metrics{Likes: 3500, Collects: 2600},
+		PublishedAt: now.Add(-20 * time.Hour).Format(time.RFC3339),
+		CapturedAt:  now.Add(-20 * time.Hour).Format(time.RFC3339),
+		UpdatedAt:   now.Add(-20 * time.Hour).Format(time.RFC3339),
+	})
+	_, _ = srv.saveViralItem(viral.Item{
+		ID:          "vi_sc_out",
+		Platform:    viral.PlatformXiaohongshu,
+		ContentType: viral.ContentNote,
+		Title:       "旅行摄影目录噪音不应进入",
+		Folder:      "旅行摄影",
+		Metrics:     viral.Metrics{Likes: 9500, Collects: 8000},
+		PublishedAt: now.Add(-10 * time.Hour).Format(time.RFC3339),
+		CapturedAt:  now.Add(-10 * time.Hour).Format(time.RFC3339),
+		UpdatedAt:   now.Add(-10 * time.Hour).Format(time.RFC3339),
+	})
+
+	// Seed local article in 专栏 folder & a completed work
+	vaultDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(vaultDir, "专栏"), 0o755)
+	_ = os.WriteFile(filepath.Join(vaultDir, "专栏", "命中专栏文章复盘.md"), []byte("# 命中专栏文章复盘\n\n详细拆解手绘结构"), 0o644)
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.ArticleVaultDir = vaultDir
+		return nil
+	})
+	workMeta, _ := json.Marshal(map[string]any{
+		"outcome": map[string]any{"rating": "hot", "platform": "xiaohongshu", "likes": 1600, "collects": 1100},
+	})
+	_ = srv.DB.InsertRun(&store.Run{
+		ID:              "run_sc_work_1",
+		Title:           "命中的实战手绘作品案例",
+		OriginalRequest: "实战作品手绘对比",
+		Mode:            "series",
+		Status:          "done",
+		Meta:            workMeta,
+		Recipe:          json.RawMessage(`{}`),
+		CreatedAt:       now.Add(-8 * time.Hour).Format(time.RFC3339),
+		UpdatedAt:       now.Add(-8 * time.Hour).Format(time.RFC3339),
+	}, nil)
+
+	// 1. Decide with scope + excludeTitles + autoSources including article & works
+	setReply(`{"primaryPick":{"id":"pk_sc_1","slot":"primary","goalBadge":"🏆 今日唯一主推","coverTitle":"3步手绘收纳卡救活效率","coverSubtitle":"全新视角","visualScene":"暖纸手绘三栏对比卡","angleSummary":"避开上轮角度切入收纳实操","hardReason":"精准命中筛选范围内的高潜素材","recommendedSpec":{"platform":"xiaohongshu","ratio":"3:4","layout":"IG-003","layoutKind":"IG","style":"FA-002","pageCount":4,"outline":["P1：插画师阿青在木桌上展开3张手绘收纳卡"]},"lights":{"visualizable":{"status":"green","reason":"三栏清晰"},"hook3s":{"status":"green","reason":"反差明显"},"saveWorthy":{"status":"green","reason":"可照抄"},"infoGap":{"status":"green","reason":"新切角"}}},"alternatives":[],"rejected":[]}`)
+	rrDec := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/decide", map[string]any{
+		"mode":        "filter",
+		"autoSources": []string{"radar", "vault", "article", "works"},
+		"scope": map[string]any{
+			"platforms":     []string{"xiaohongshu", "wechat_article"},
+			"timeRange":     "7d",
+			"radarGroup":    "AI效率",
+			"vaultFolder":   "手绘干货",
+			"articleFolder": "专栏",
+			"onlyUnread":    true,
+		},
+		"excludeTitles": []string{"上一轮主推的旧切角标题"},
+		"modelRef":      modelRef,
+	})
+	if rrDec.Code != 200 {
+		t.Fatalf("scoped decide failed: %d %s", rrDec.Code, rrDec.Body.String())
+	}
+	promptSent := lastPrompt()
+	for _, mustHave := range []string{
+		"命中的AI未读效率对比卡",
+		"命中的手绘干货收纳模板",
+		"命中专栏文章复盘",
+		"命中的实战手绘作品案例",
+		"上一轮主推的旧切角标题",
+		"换一批",
+	} {
+		if !strings.Contains(promptSent, mustHave) {
+			t.Fatalf("expected %q in scoped decide prompt, got:\n%s", mustHave, promptSent)
+		}
+	}
+	for _, mustNotHave := range []string{
+		"已读的AI旧帖不应进入",
+		"情感日常分组噪音不应进入",
+		"旅行摄影目录噪音不应进入",
+	} {
+		if strings.Contains(promptSent, mustNotHave) {
+			t.Fatalf("did NOT expect out-of-scope candidate %q in prompt, got:\n%s", mustNotHave, promptSent)
+		}
+	}
+
+	// 2. Narrow scope matching 0 candidates returns helpful error message
+	rrEmpty := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/decide", map[string]any{
+		"mode":        "filter",
+		"autoSources": []string{"radar", "vault"},
+		"scope": map[string]any{
+			"radarGroup":  "不存在的雷达分组",
+			"vaultFolder": "不存在的爆款目录",
+		},
+		"modelRef": modelRef,
+	})
+	if rrEmpty.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty narrow scope, got %d %s", rrEmpty.Code, rrEmpty.Body.String())
+	}
+	if !strings.Contains(rrEmpty.Body.String(), "当前筛选条件下没有命中候选素材，请放宽时间/平台/分组范围或切换数据源") {
+		t.Fatalf("expected helpful empty-scope error message, got: %s", rrEmpty.Body.String())
+	}
+}

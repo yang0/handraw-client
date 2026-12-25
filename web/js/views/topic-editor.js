@@ -36,10 +36,44 @@ const EXTRA_PLATFORM_LABELS = {
   bilibili: "B站",
   x_article: "X 长文",
   youtube: "YouTube",
+  rss: "RSS",
   video_script: "短视频口播",
   general: "通用写作",
   other: "其他",
 };
+
+const SCOPE_PLATFORM_LABELS = {
+  xiaohongshu: "小红书",
+  douyin: "抖音",
+  wechat_article: "公众号",
+  wechat_channels: "视频号",
+  wechat_gallery: "小绿书",
+  x_article: "X",
+  x: "X",
+  bilibili: "B站",
+  youtube: "YouTube",
+  rss: "RSS",
+  other: "其他",
+};
+
+const TIME_RANGE_OPTIONS = [
+  { id: "", label: "不限" },
+  { id: "24h", label: "近 24h" },
+  { id: "3d", label: "近 3 天" },
+  { id: "7d", label: "近 7 天" },
+  { id: "30d", label: "近 30 天" },
+];
+
+const FILTER_SOURCE_DEFS = [
+  { id: "radar", icon: "📡", label: "对标雷达", shortLabel: "对标雷达", countKey: "radar" },
+  { id: "vault", icon: "🔥", label: "我的爆款库", shortLabel: "爆款库", countKey: "vault" },
+  { id: "archive", icon: "🗂", label: "已购档案", shortLabel: "已购档案", countKey: "archive" },
+  { id: "article", icon: "📝", label: "本地文章", shortLabel: "本地文章", countKey: "articles" },
+  { id: "works", icon: "🖼️", label: "历史作品", shortLabel: "历史作品", countKey: "works" },
+];
+
+const ALL_FILTER_SOURCE_IDS = FILTER_SOURCE_DEFS.map((s) => s.id);
+const MAX_MULTI_PICK_ITEMS = 30;
 
 const LIGHT_DEFS = [
   { key: "visualizable", label: "一眼可画" },
@@ -103,6 +137,117 @@ function platformLabel(id) {
   if (hit) return hit.label;
   if (EXTRA_PLATFORM_LABELS[key]) return EXTRA_PLATFORM_LABELS[key];
   return id ? String(id) : "小红书";
+}
+
+function scopePlatformLabel(id) {
+  const key = String(id || "").toLowerCase().trim();
+  if (!key) return "其他";
+  if (SCOPE_PLATFORM_LABELS[key]) return SCOPE_PLATFORM_LABELS[key];
+  return platformLabel(key);
+}
+
+function normalizePlatformsFacet(raw) {
+  const out = [];
+  if (Array.isArray(raw)) {
+    for (let i = 0; i < raw.length; i++) {
+      const p = raw[i];
+      if (!p) continue;
+      const id = String(p.id || p.platform || p.name || "").trim().toLowerCase();
+      if (!id) continue;
+      const count = Number(p.count || 0) || 0;
+      const label = p.label ? String(p.label) : scopePlatformLabel(id);
+      out.push({ id, label, count });
+    }
+  } else if (raw && typeof raw === "object") {
+    const keys = Object.keys(raw);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const id = String(k || "").trim().toLowerCase();
+      if (!id) continue;
+      const count = Number(raw[k] || 0) || 0;
+      if (count > 0) out.push({ id, label: scopePlatformLabel(id), count });
+    }
+  }
+  out.sort((a, b) => (b.count - a.count) || a.label.localeCompare(b.label));
+  return out;
+}
+
+function normalizeNamedCountList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (typeof item === "string") {
+      const name = item.trim();
+      if (name) out.push({ name, count: 0 });
+    } else if (item && typeof item === "object") {
+      const name = String(item.name || item.label || item.id || "").trim();
+      if (name) out.push({ name, count: Number(item.count || 0) || 0 });
+    }
+  }
+  return out;
+}
+
+function normalizeRadarAccountsFacet(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    const a = raw[i];
+    if (!a || typeof a !== "object") continue;
+    const id = String(a.id || "").trim();
+    const name = String(a.name || id).trim();
+    if (!id && !name) continue;
+    out.push({
+      id: id || name,
+      name,
+      platform: String(a.platform || "").trim().toLowerCase(),
+      count: Number(a.count || 0) || 0,
+    });
+  }
+  return out;
+}
+
+function itemCandidateKey(it) {
+  const id = String(it?.id || "").trim();
+  if (id) return `id:${id}`;
+  return `t:${String(it?.title || "").trim().toLowerCase()}`;
+}
+
+function bindIMESafeSubmitShortcut(textarea, onSubmit) {
+  let composing = false;
+  textarea.addEventListener("compositionstart", () => { composing = true; });
+  textarea.addEventListener("compositionend", () => { composing = false; });
+  textarea.addEventListener("keydown", (e) => {
+    if (composing || e.isComposing || e.keyCode === 229) return;
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      onSubmit();
+    }
+  });
+}
+
+function buildLocalPoolQuery(opts = {}) {
+  const qs = new URLSearchParams();
+  if (Array.isArray(opts.sources) && opts.sources.length) {
+    qs.set("source", opts.sources.join(","));
+  } else {
+    qs.set("source", opts.source || "all");
+  }
+  if (Array.isArray(opts.platforms) && opts.platforms.length) {
+    qs.set("platforms", opts.platforms.join(","));
+  }
+  if (opts.timeRange) qs.set("timeRange", String(opts.timeRange));
+  if (opts.q) qs.set("q", String(opts.q).trim());
+  if (opts.radarGroup) qs.set("radarGroup", String(opts.radarGroup));
+  if (opts.accountId) qs.set("accountId", String(opts.accountId));
+  if (opts.vaultFolder) qs.set("vaultFolder", String(opts.vaultFolder));
+  if (opts.articleFolder) qs.set("articleFolder", String(opts.articleFolder));
+  if (opts.onlyHot) qs.set("onlyHot", "1");
+  if (opts.onlyUnread) qs.set("onlyUnread", "1");
+  if (opts.preferComments) qs.set("preferComments", "1");
+  if (Number(opts.minLikes || 0) > 0) qs.set("minLikes", String(Number(opts.minLikes)));
+  qs.set("limit", String(opts.limit || 25));
+  return qs;
 }
 
 function defaultRatioForPlatform(platform) {
@@ -295,7 +440,7 @@ function buildPreparedTopic(pick, editor, session, pkEntry, fallbackRatio) {
     topicMeta: {
       editorId: editor?.id || "",
       editorName: editor?.name || "",
-      editorVersion: editor?.version || 1,
+      editorVersion: session?.editorVersion || editor?.version || 1,
       sessionId: session?.id || "",
       pickId: pick.id || "",
       patternName: pick.matchedPattern || "",
@@ -349,8 +494,30 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     promptText: "",
     filterQueue: initialQueue,
     filterPasteText: "",
-    filterFoldOpen: null, // null = auto until user toggles
+    filterFoldOpen: false,
+    pasteOpen: false,
     autoSources: new Set(["radar", "vault", "archive"]),
+    scopePlatforms: new Set(),
+    scopeTimeRange: "",
+    scopeRadarGroup: "",
+    scopeAccountId: "",
+    scopeAccountSearch: "",
+    scopeVaultFolder: "",
+    scopeArticleFolder: "",
+    scopeOnlyHot: false,
+    scopeOnlyUnread: false,
+    scopeMinLikes: 0,
+    scopeQuery: "",
+    scopeLiveCount: null,
+    scopeLiveLoading: false,
+    scopeFacets: {
+      platforms: [],
+      radarGroups: [],
+      radarAccounts: [],
+      vaultFolders: [],
+      articleFolders: [],
+    },
+    selectedVersion: 0,
     useLocalContext: true,
     preferComments: false,
     localPool: { items: [], counts: { radar: 0, vault: 0, archive: 0, works: 0, articles: 0, withComments: 0 } },
@@ -371,6 +538,18 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
   };
 
   let mountHost = null;
+  let scopePreviewSeq = 0;
+  let scopePreviewTimer = null;
+  let liveScopeEls = null;
+  let activeVersionPopoverCleanup = null;
+
+  function closeVersionPopover() {
+    if (typeof activeVersionPopoverCleanup === "function") {
+      const fn = activeVersionPopoverCleanup;
+      activeVersionPopoverCleanup = null;
+      fn();
+    }
+  }
 
   function activeEditor() {
     if (!state.editors.length) return null;
@@ -383,22 +562,233 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     return mountHost.closest("main") || document.querySelector("main") || document.scrollingElement;
   }
 
+  function buildActiveScopePayload() {
+    const hasRadar = state.autoSources.has("radar");
+    const hasVault = state.autoSources.has("vault");
+    const hasArticle = state.autoSources.has("article");
+    return {
+      platforms: Array.from(state.scopePlatforms),
+      timeRange: state.scopeTimeRange || "",
+      query: String(state.scopeQuery || "").trim(),
+      radarGroup: hasRadar ? (state.scopeRadarGroup || "") : "",
+      accountId: hasRadar ? (state.scopeAccountId || "") : "",
+      vaultFolder: hasVault ? (state.scopeVaultFolder || "") : "",
+      articleFolder: hasArticle ? (state.scopeArticleFolder || "") : "",
+      onlyHot: Boolean(state.scopeOnlyHot),
+      onlyUnread: hasRadar ? Boolean(state.scopeOnlyUnread) : false,
+      minLikes: Number(state.scopeMinLikes || 0) || 0,
+    };
+  }
+
+  function hasNarrowingScopeFilters() {
+    return (
+      state.scopePlatforms.size > 0 ||
+      Boolean(state.scopeTimeRange) ||
+      Boolean(state.scopeRadarGroup) ||
+      Boolean(state.scopeAccountId) ||
+      Boolean(state.scopeVaultFolder) ||
+      Boolean(state.scopeArticleFolder) ||
+      Boolean(state.scopeOnlyHot) ||
+      Boolean(state.scopeOnlyUnread) ||
+      Boolean(state.preferComments) ||
+      Boolean(String(state.scopeQuery || "").trim()) ||
+      Number(state.scopeMinLikes || 0) > 0
+    );
+  }
+
+  function countActiveNarrowingFilters() {
+    let n = 0;
+    if (state.scopePlatforms.size > 0) n++;
+    if (state.scopeTimeRange) n++;
+    if (state.scopeRadarGroup) n++;
+    if (state.scopeAccountId) n++;
+    if (state.scopeVaultFolder) n++;
+    if (state.scopeArticleFolder) n++;
+    if (state.scopeOnlyHot) n++;
+    if (state.scopeOnlyUnread) n++;
+    if (state.preferComments) n++;
+    if (String(state.scopeQuery || "").trim()) n++;
+    if (Number(state.scopeMinLikes || 0) > 0) n++;
+    return n;
+  }
+
+  function buildScopeSummaryText() {
+    const parts = [];
+    const activeSrcs = FILTER_SOURCE_DEFS.filter((d) => state.autoSources.has(d.id));
+    if (activeSrcs.length === FILTER_SOURCE_DEFS.length) {
+      parts.push("全部来源");
+    } else if (activeSrcs.length > 0) {
+      parts.push(activeSrcs.map((d) => d.shortLabel).join(" + "));
+    }
+    if (state.scopeTimeRange) {
+      const tr = TIME_RANGE_OPTIONS.find((t) => t.id === state.scopeTimeRange);
+      if (tr) parts.push(tr.label);
+    }
+    if (state.scopePlatforms.size > 0) {
+      const pList = Array.from(state.scopePlatforms).map((p) => scopePlatformLabel(p));
+      if (pList.length <= 2) parts.push(pList.join(" / "));
+      else parts.push(`${pList[0]} 等 ${pList.length} 平台`);
+    }
+    if (state.autoSources.has("radar") && state.scopeRadarGroup) {
+      parts.push(`分组：${state.scopeRadarGroup}`);
+    }
+    if (state.autoSources.has("radar") && state.scopeAccountId) {
+      const acc = state.scopeFacets.radarAccounts.find((a) => a.id === state.scopeAccountId);
+      parts.push(`账号：${acc ? acc.name : state.scopeAccountId}`);
+    }
+    if (state.autoSources.has("vault") && state.scopeVaultFolder) {
+      parts.push(`爆款夹：${state.scopeVaultFolder}`);
+    }
+    if (state.autoSources.has("article") && state.scopeArticleFolder) {
+      parts.push(`文章夹：${state.scopeArticleFolder}`);
+    }
+    if (state.scopeOnlyHot) parts.push("仅高热");
+    if (state.autoSources.has("radar") && state.scopeOnlyUnread) parts.push("仅未读");
+    if (state.preferComments) parts.push("优先热评");
+    const kw = String(state.scopeQuery || "").trim();
+    if (kw) parts.push(`关键词「${kw.length > 10 ? `${kw.slice(0, 10)}…` : kw}」`);
+    return parts.join(" · ");
+  }
+
+  function syncLiveScopeDOM() {
+    if (!liveScopeEls) return;
+    const { summaryEl, countEl, relaxBtn, filterBtn, resetBtn } = liveScopeEls;
+    if (summaryEl) {
+      summaryEl.textContent = buildScopeSummaryText();
+    }
+    if (countEl) {
+      if (state.scopeLiveLoading) {
+        countEl.textContent = "统计命中…";
+        countEl.className = "te-scope-count-badge is-loading";
+      } else if (state.scopeLiveCount === null) {
+        const c = state.localPool.counts || {};
+        const approx = FILTER_SOURCE_DEFS.reduce((acc, d) => acc + (state.autoSources.has(d.id) ? (c[d.countKey] || 0) : 0), 0);
+        countEl.textContent = `命中 ${approx} 条`;
+        countEl.className = "te-scope-count-badge" + (approx === 0 ? " is-zero" : "");
+      } else if (state.scopeLiveCount === 0) {
+        countEl.textContent = "当前条件命中 0 条";
+        countEl.className = "te-scope-count-badge is-zero";
+      } else {
+        countEl.textContent = `命中 ${state.scopeLiveCount} 条`;
+        countEl.className = "te-scope-count-badge";
+      }
+    }
+    if (relaxBtn) {
+      relaxBtn.hidden = !(state.scopeLiveCount === 0 && !state.scopeLiveLoading);
+    }
+    if (filterBtn) {
+      const cnt = countActiveNarrowingFilters();
+      filterBtn.textContent = cnt > 0 ? `🎛 精确筛选 (${cnt})` : "🎛 精确筛选";
+      filterBtn.classList.toggle("is-active", Boolean(state.filterFoldOpen));
+    }
+    if (resetBtn) {
+      const isDefaultSrcs = state.autoSources.size === 3 && state.autoSources.has("radar") && state.autoSources.has("vault") && state.autoSources.has("archive");
+      resetBtn.hidden = !hasNarrowingScopeFilters() && isDefaultSrcs;
+    }
+  }
+
+  function resetScopeFilters({ expandAllSources = false } = {}) {
+    state.autoSources = expandAllSources
+      ? new Set(ALL_FILTER_SOURCE_IDS)
+      : new Set(["radar", "vault", "archive"]);
+    state.scopePlatforms = new Set();
+    state.scopeTimeRange = "";
+    state.scopeRadarGroup = "";
+    state.scopeAccountId = "";
+    state.scopeAccountSearch = "";
+    state.scopeVaultFolder = "";
+    state.scopeArticleFolder = "";
+    state.scopeOnlyHot = false;
+    state.scopeOnlyUnread = false;
+    state.scopeMinLikes = 0;
+    state.preferComments = false;
+    state.scopeQuery = "";
+  }
+
+  function scheduleScopePreview(delayMs = 120) {
+    clearTimeout(scopePreviewTimer);
+    scopePreviewTimer = setTimeout(() => {
+      void refreshScopePreview();
+    }, delayMs);
+  }
+
+  async function refreshScopePreview() {
+    const seq = ++scopePreviewSeq;
+    state.scopeLiveLoading = true;
+    syncLiveScopeDOM();
+    try {
+      const scope = buildActiveScopePayload();
+      const res = await loadLocalPool({
+        sources: Array.from(state.autoSources),
+        platforms: scope.platforms,
+        timeRange: scope.timeRange,
+        q: scope.query,
+        radarGroup: scope.radarGroup,
+        accountId: scope.accountId,
+        vaultFolder: scope.vaultFolder,
+        articleFolder: scope.articleFolder,
+        onlyHot: scope.onlyHot,
+        onlyUnread: scope.onlyUnread,
+        preferComments: state.preferComments,
+        minLikes: scope.minLikes,
+        limit: 1,
+      });
+      if (seq !== scopePreviewSeq) return;
+      if (typeof res?.filteredTotal === "number") {
+        state.scopeLiveCount = res.filteredTotal;
+      } else if (Array.isArray(res?.items)) {
+        state.scopeLiveCount = res.items.length;
+      } else {
+        state.scopeLiveCount = 0;
+      }
+    } catch {
+      if (seq !== scopePreviewSeq) return;
+    } finally {
+      if (seq === scopePreviewSeq) {
+        state.scopeLiveLoading = false;
+        syncLiveScopeDOM();
+      }
+    }
+  }
+
   async function loadLocalPool(opts = {}) {
     try {
-      const qs = new URLSearchParams();
-      qs.set("source", opts.source || "all");
-      qs.set("limit", String(opts.limit || 25));
-      if (opts.q) qs.set("q", String(opts.q));
+      const qs = buildLocalPoolQuery(opts);
       const res = await api("GET", `/api/topic-editors/local-pool?${qs.toString()}`);
-      if (res?.counts && (!opts.source || opts.source === "all") && !opts.q) {
+      const isBaselineUnfiltered =
+        (!opts.source || opts.source === "all") &&
+        !opts.sources &&
+        !opts.q &&
+        !opts.platforms?.length &&
+        !opts.timeRange &&
+        !opts.radarGroup &&
+        !opts.accountId &&
+        !opts.vaultFolder &&
+        !opts.articleFolder &&
+        !opts.onlyHot &&
+        !opts.onlyUnread &&
+        !opts.minLikes;
+      if (res?.counts && isBaselineUnfiltered) {
         state.localPool = {
           items: Array.isArray(res.items) ? res.items : [],
           counts: res.counts,
         };
+        state.scopeFacets = {
+          platforms: normalizePlatformsFacet(res.platforms),
+          radarGroups: normalizeNamedCountList(res.radarGroups),
+          radarAccounts: normalizeRadarAccountsFacet(res.radarAccounts),
+          vaultFolders: normalizeNamedCountList(res.vaultFolders),
+          articleFolders: normalizeNamedCountList(res.articleFolders),
+        };
         state.localPoolLoaded = true;
         if (!state.modeInitialized) {
           state.modeInitialized = true;
-          const totalCands = (res.counts.radar || 0) + (res.counts.vault || 0) + (res.counts.archive || 0);
+          const totalCands =
+            (res.counts.radar || 0) +
+            (res.counts.vault || 0) +
+            (res.counts.archive || 0) +
+            (res.counts.articles || 0) +
+            (res.counts.works || 0);
           state.mode = (totalCands > 0 || state.filterQueue.length > 0) ? "filter" : "generate";
         }
       }
@@ -694,6 +1084,350 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     void reload();
   }
 
+  function openMultiSelectPickerModal() {
+    let curSrc = "all";
+    const modalPlatforms = new Set(state.scopePlatforms);
+    let curTimeRange = state.scopeTimeRange || "";
+    let kw = "";
+    let items = [];
+    let filteredTotal = 0;
+    let modalPlatformFacets = state.scopeFacets.platforms.slice();
+    let loading = true;
+    let isComposing = false;
+    let loadSeq = 0;
+
+    // Seed selectedMap from current filterQueue
+    const selectedMap = new Map();
+    const titleToKey = new Map();
+    for (let i = 0; i < state.filterQueue.length; i++) {
+      const q = state.filterQueue[i];
+      const key = itemCandidateKey(q);
+      selectedMap.set(key, q);
+      const nt = String(q.title || "").trim().toLowerCase();
+      if (nt) titleToKey.set(nt, key);
+    }
+
+    const findSelectedKey = (it) => {
+      const k = itemCandidateKey(it);
+      if (selectedMap.has(k)) return k;
+      const nt = String(it?.title || "").trim().toLowerCase();
+      if (nt && titleToKey.has(nt) && selectedMap.has(titleToKey.get(nt))) {
+        return titleToKey.get(nt);
+      }
+      return "";
+    };
+
+    const listHost = el("div", { class: "te-mpicker-list" });
+    const platHost = el("div", { class: "te-mpicker-plat-row" });
+    const statusLabel = el("span", { class: "muted", style: { fontSize: "12px" } }, "");
+    let dlg = null;
+
+    const srcLabels = {
+      radar: "📡 雷达",
+      self: "📡 主号",
+      vault: "🔥 爆款库",
+      archive: "🗂 档案",
+      works: "🖼️ 作品",
+      article: "📝 文章",
+    };
+
+    const confirmBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      onClick: () => {
+        if (selectedMap.size === 0 && state.filterQueue.length === 0) {
+          toast("请先勾选至少 1 条候选素材");
+          return;
+        }
+        const picked = Array.from(selectedMap.values()).slice(0, MAX_MULTI_PICK_ITEMS);
+        dlg?._closeSelf?.();
+        if (picked.length === 0) {
+          state.filterQueue = [];
+          saveSessionQueue(state.filterQueue);
+          if (typeof onQueueChanged === "function") onQueueChanged(0);
+          toast("已清空待筛队列");
+          render();
+          return;
+        }
+        enqueueFilterCandidates(picked, { replace: true });
+        toast(`已选定 ${picked.length} 条素材进入筛题队列`);
+      },
+    }, "");
+
+    const syncSelectionUI = () => {
+      const n = selectedMap.size;
+      confirmBtn.textContent = `✓ 加入筛题队列 (已选 ${n} 条)`;
+      if (loading) {
+        statusLabel.textContent = `读取素材中… · 已选 ${n} / ${MAX_MULTI_PICK_ITEMS}`;
+      } else {
+        const totalShow = filteredTotal > items.length ? `命中 ${filteredTotal} 条（显示前 ${items.length} 条）` : `命中 ${items.length} 条`;
+        statusLabel.textContent = `${totalShow} · 已选 ${n} / ${MAX_MULTI_PICK_ITEMS}`;
+      }
+    };
+
+    const toggleItem = (it, rowEl, cbEl) => {
+      const existingKey = findSelectedKey(it);
+      if (existingKey) {
+        selectedMap.delete(existingKey);
+        const nt = String(it?.title || "").trim().toLowerCase();
+        if (nt && titleToKey.get(nt) === existingKey) titleToKey.delete(nt);
+        if (rowEl) rowEl.classList.remove("is-picked");
+        if (cbEl) cbEl.checked = false;
+      } else {
+        if (selectedMap.size >= MAX_MULTI_PICK_ITEMS) {
+          toast(`单次自选最多支持 ${MAX_MULTI_PICK_ITEMS} 条素材`);
+          if (cbEl) cbEl.checked = false;
+          return;
+        }
+        const k = itemCandidateKey(it);
+        selectedMap.set(k, it);
+        const nt = String(it?.title || "").trim().toLowerCase();
+        if (nt) titleToKey.set(nt, k);
+        if (rowEl) rowEl.classList.add("is-picked");
+        if (cbEl) cbEl.checked = true;
+      }
+      syncSelectionUI();
+    };
+
+    const renderPlatforms = () => {
+      clear(platHost);
+      if (!modalPlatformFacets.length) {
+        platHost.style.display = "none";
+        return;
+      }
+      platHost.style.display = "";
+      platHost.append(
+        el("span", { class: "te-mpicker-mini-lbl" }, "平台："),
+        el("button", {
+          type: "button",
+          class: "te-scope-pill" + (modalPlatforms.size === 0 ? " is-active" : ""),
+          onClick: () => {
+            if (modalPlatforms.size === 0) return;
+            modalPlatforms.clear();
+            renderPlatforms();
+            void reload();
+          },
+        }, "不限")
+      );
+      modalPlatformFacets.forEach((pf) => {
+        const on = modalPlatforms.has(pf.id);
+        platHost.append(el("button", {
+          type: "button",
+          class: "te-scope-pill" + (on ? " is-active" : ""),
+          onClick: () => {
+            if (modalPlatforms.has(pf.id)) modalPlatforms.delete(pf.id);
+            else modalPlatforms.add(pf.id);
+            renderPlatforms();
+            void reload();
+          },
+        }, pf.count > 0 ? `${pf.label} (${pf.count})` : pf.label));
+      });
+    };
+
+    const rowRefs = [];
+
+    const renderList = () => {
+      const prevTop = listHost.scrollTop;
+      rowRefs.length = 0;
+      clear(listHost);
+      if (loading) {
+        listHost.append(el("div", { class: "muted", style: { padding: "24px", textAlign: "center" } }, "正在读取本地素材库…"));
+        syncSelectionUI();
+        return;
+      }
+      if (!items.length) {
+        listHost.append(el("div", { class: "muted", style: { padding: "24px", textAlign: "center" } }, "当前条件下没有匹配的本地素材，可放宽平台、时间或关键词。"));
+        syncSelectionUI();
+        return;
+      }
+      items.forEach((it) => {
+        const picked = Boolean(findSelectedKey(it));
+        const cb = el("input", {
+          type: "checkbox",
+          class: "te-mpicker-cb",
+          checked: picked,
+          "aria-label": `选择 ${it.title || "素材"}`,
+        });
+        const badges = [
+          el("span", { class: "te-spec-pill" }, srcLabels[it.sourceType] || it.sourceType || "素材"),
+          it.platform ? el("span", { class: "te-spec-pill" }, scopePlatformLabel(it.platform)) : null,
+          it.authorName ? el("span", { class: "te-mpicker-author" }, it.authorName) : null,
+          it.likes > 0 ? el("span", { class: "te-spec-pill" }, `👍 ${it.likes}`) : null,
+          it.collects > 0 ? el("span", { class: "te-spec-pill" }, `⭐ ${it.collects}`) : null,
+          it.outlier >= 1.8 ? el("span", { class: "te-spec-pill is-hot" }, `🔥 ${it.outlier}×`) : null,
+          it.growth24h > 0 ? el("span", { class: "te-spec-pill is-rise" }, `📈 +${it.growth24h}/24h`) : null,
+          it.topComments?.length ? el("span", { class: "te-spec-pill" }, `💬 ${it.topComments.length}热评`) : null,
+          it.rating === "hot" ? el("span", { class: "te-spec-pill is-hot" }, "小爆") : null,
+          it.rating === "cold" ? el("span", { class: "te-spec-pill" }, "偏凉") : null,
+        ].filter(Boolean);
+
+        const row = el("div", {
+          class: "te-mpicker-row" + (picked ? " is-picked" : ""),
+          onClick: (e) => {
+            if (e.target === cb) return;
+            toggleItem(it, row, cb);
+          },
+        },
+          cb,
+          el("div", { class: "te-mpicker-main" },
+            el("div", { class: "te-mpicker-badges" }, ...badges),
+            el("div", { class: "te-mpicker-title" }, it.title || "未命名素材"),
+            it.summary ? el("div", { class: "te-mpicker-snippet" }, it.summary) : null
+          )
+        );
+        cb.addEventListener("change", () => {
+          toggleItem(it, row, cb);
+        });
+        rowRefs.push({ it, row, cb });
+        listHost.append(row);
+      });
+      listHost.scrollTop = prevTop;
+      syncSelectionUI();
+    };
+
+    const reload = async () => {
+      const seq = ++loadSeq;
+      loading = true;
+      renderList();
+      const res = await loadLocalPool({
+        source: curSrc,
+        platforms: Array.from(modalPlatforms),
+        timeRange: curTimeRange,
+        q: kw,
+        limit: 40,
+      });
+      if (seq !== loadSeq) return;
+      items = Array.isArray(res?.items) ? res.items : [];
+      filteredTotal = typeof res?.filteredTotal === "number" ? res.filteredTotal : items.length;
+      if (!modalPlatformFacets.length && res?.platforms) {
+        modalPlatformFacets = normalizePlatformsFacet(res.platforms);
+        renderPlatforms();
+      }
+      loading = false;
+      renderList();
+    };
+
+    const tabBar = el("div", { class: "te-mode-tabs" },
+      ...[
+        ["all", "全部"],
+        ["radar", "📡 雷达"],
+        ["vault", "🔥 爆款库"],
+        ["archive", "🗂 档案"],
+        ["article", "📝 文章"],
+        ["works", "🖼️ 作品"],
+      ].map(([k, lbl]) => {
+        const b = el("button", {
+          type: "button",
+          class: "te-mode-tab" + (curSrc === k ? " is-active" : ""),
+          onClick: () => {
+            curSrc = k;
+            tabBar.querySelectorAll("button").forEach((x) => x.classList.remove("is-active"));
+            b.classList.add("is-active");
+            void reload();
+          },
+        }, lbl);
+        return b;
+      })
+    );
+
+    const timeSeg = el("div", { class: "te-seg-group" },
+      ...TIME_RANGE_OPTIONS.map((t) => {
+        const b = el("button", {
+          type: "button",
+          class: "te-seg-btn" + (curTimeRange === t.id ? " is-active" : ""),
+          onClick: () => {
+            curTimeRange = t.id;
+            timeSeg.querySelectorAll("button").forEach((x) => x.classList.remove("is-active"));
+            b.classList.add("is-active");
+            void reload();
+          },
+        }, t.label);
+        return b;
+      })
+    );
+
+    const searchIn = el("input", {
+      type: "search",
+      class: "input te-mpicker-search",
+      placeholder: "搜索标题、摘要、作者或关键词…",
+    });
+    let searchTmr = null;
+    const scheduleSearch = () => {
+      kw = searchIn.value.trim();
+      clearTimeout(searchTmr);
+      searchTmr = setTimeout(() => void reload(), 220);
+    };
+    searchIn.addEventListener("compositionstart", () => { isComposing = true; });
+    searchIn.addEventListener("compositionend", () => {
+      isComposing = false;
+      scheduleSearch();
+    });
+    searchIn.addEventListener("input", (e) => {
+      if (isComposing || e.isComposing) return;
+      scheduleSearch();
+    });
+
+    const selectAllPageBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: () => {
+        let hitLimit = false;
+        for (let i = 0; i < rowRefs.length; i++) {
+          const { it, row, cb } = rowRefs[i];
+          if (findSelectedKey(it)) continue;
+          if (selectedMap.size >= MAX_MULTI_PICK_ITEMS) {
+            hitLimit = true;
+            break;
+          }
+          const k = itemCandidateKey(it);
+          selectedMap.set(k, it);
+          const nt = String(it?.title || "").trim().toLowerCase();
+          if (nt) titleToKey.set(nt, k);
+          row.classList.add("is-picked");
+          cb.checked = true;
+        }
+        if (hitLimit) toast(`已选满上限 ${MAX_MULTI_PICK_ITEMS} 条`);
+        syncSelectionUI();
+      },
+    }, "全选当前页");
+
+    const clearAllBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: () => {
+        selectedMap.clear();
+        titleToKey.clear();
+        for (let i = 0; i < rowRefs.length; i++) {
+          rowRefs[i].row.classList.remove("is-picked");
+          rowRefs[i].cb.checked = false;
+        }
+        syncSelectionUI();
+      },
+    }, "清空");
+
+    renderPlatforms();
+
+    const body = el("div", { class: "col te-mpicker-body" },
+      el("div", { class: "te-mpicker-top-row" }, tabBar, timeSeg),
+      platHost,
+      el("div", { class: "te-mpicker-search-row" },
+        searchIn,
+        selectAllPageBtn,
+        clearAllBtn
+      ),
+      el("div", { class: "te-mpicker-status-row" }, statusLabel),
+      listHost
+    );
+
+    dlg = showStackedModal("📋 自选候选素材进入筛题队列", body, [
+      el("button", { type: "button", class: "btn", onClick: () => dlg?._closeSelf?.() }, "取消"),
+      confirmBtn,
+    ], { className: "modal-wide" });
+
+    syncSelectionUI();
+    void reload();
+  }
+
   async function loadModels() {
     if (state.models) return state.models;
     if (typeof ensureModels === "function") {
@@ -756,6 +1490,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       state.pkSelectedIds = new Set();
       state.editingPickIds = new Set();
       state.historyOpen = false;
+      state.selectedVersion = 0;
     } catch (err) {
       toast(err?.message || "加载主编详情失败");
     }
@@ -779,6 +1514,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       seen.add(title);
       state.filterQueue.push({
         id: String(raw?.id || ""),
+        sourceType: String(raw?.sourceType || ""),
         title,
         summary: String(raw?.summary || "").slice(0, 260),
         platform: String(raw?.platform || ""),
@@ -1179,8 +1915,193 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     ]);
   }
 
+  // ==================== Actions: Version Rollback / Popover ====================
+  async function rollbackEditorVersion(ed, targetVer) {
+    if (!ed || !targetVer || targetVer === ed.version) return;
+    const ok = await confirmModal({
+      title: `将 v${targetVer} 设为当前默认版本？`,
+      message: `确认把「${ed.name}」的默认生效版本从 v${ed.version} 切换为历史版本 v${targetVer}？当前 v${ed.version} 快照会自动保留，随时可以再切回来。`,
+      confirmText: `设为默认 (v${targetVer})`,
+    });
+    if (!ok) return;
+    try {
+      const res = await api("POST", `/api/topic-editors/${encodeURIComponent(ed.id)}/rollback`, {
+        version: Number(targetVer),
+      });
+      if (res?.editor) {
+        updateEditorInState(res.editor);
+      } else {
+        await loadActiveEditorDetail(ed.id);
+      }
+      state.selectedVersion = 0;
+      toast(`已将「${ed.name}」默认版本切换为 v${targetVer}`);
+      render();
+    } catch (err) {
+      toast(err?.message || "切换默认版本失败", { type: "error" });
+    }
+  }
+
+  function openVersionPopover(triggerBtn, ed) {
+    if (!triggerBtn || !ed) return;
+    if (activeVersionPopoverCleanup) {
+      closeVersionPopover();
+      return;
+    }
+
+    const liveVer = Number(ed.version || 1) || 1;
+    const activeVer = state.selectedVersion > 0 ? state.selectedVersion : liveVer;
+
+    // Collect historical versions sorted descending, excluding liveVer
+    const histMap = new Map();
+    const rawVers = Array.isArray(ed.versions) ? ed.versions : [];
+    for (let i = 0; i < rawVers.length; i++) {
+      const v = rawVers[i];
+      const vn = Number(v?.version || 0);
+      if (vn > 0 && vn !== liveVer && !histMap.has(vn)) {
+        histMap.set(vn, v);
+      }
+    }
+    const histVersions = Array.from(histMap.values()).sort((a, b) => Number(b.version || 0) - Number(a.version || 0));
+
+    const pop = el("div", { class: "te-ver-popover", role: "dialog", "aria-label": "切换主编版本" });
+
+    const cleanup = () => {
+      document.removeEventListener("pointerdown", onDocPointerDown, true);
+      document.removeEventListener("keydown", onDocKeyDown);
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportScroll, true);
+      if (pop.parentNode) pop.parentNode.removeChild(pop);
+      triggerBtn.setAttribute("aria-expanded", "false");
+    };
+
+    const closeSelf = () => {
+      if (activeVersionPopoverCleanup === cleanup) activeVersionPopoverCleanup = null;
+      cleanup();
+    };
+
+    const onDocPointerDown = (e) => {
+      if (pop.contains(e.target) || triggerBtn.contains(e.target)) return;
+      closeSelf();
+    };
+    const onDocKeyDown = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeSelf();
+      }
+    };
+    const onViewportChange = () => closeSelf();
+    const onViewportScroll = (e) => {
+      if (e.target && pop.contains(e.target)) return;
+      closeSelf();
+    };
+
+    const livePatCount = Array.isArray(ed.patterns) ? ed.patterns.length : 0;
+    const liveAntiCount = Array.isArray(ed.antiPatterns) ? ed.antiPatterns.length : 0;
+    const liveNote = String(ed.lastChangelog || ed.tasteProfile || "").trim();
+
+    const liveRow = el("button", {
+      type: "button",
+      class: "te-ver-row is-live" + (activeVer === liveVer ? " is-selected" : ""),
+      onClick: () => {
+        state.selectedVersion = 0;
+        closeSelf();
+        render();
+      },
+    },
+      el("div", { class: "te-ver-row-head" },
+        el("strong", null, `🟢 v${liveVer} · 当前生效`),
+        el("span", { class: "te-ver-row-counts" }, `母题 ${livePatCount} · 避雷 ${liveAntiCount}`),
+        activeVer === liveVer ? el("span", { class: "te-ver-using-tag" }, "✓ 使用中") : null
+      ),
+      liveNote ? el("div", { class: "te-ver-row-desc" }, liveNote) : null
+    );
+
+    const listEl = el("div", { class: "te-ver-popover-list" }, liveRow);
+
+    if (histVersions.length) {
+      listEl.append(el("div", { class: "te-ver-sep-label" }, `历史快照（共 ${histVersions.length} 版 · 点击无损试跑）`));
+      histVersions.forEach((v) => {
+        const vn = Number(v.version || 0);
+        const isSelected = activeVer === vn;
+        const patCnt = Array.isArray(v.patterns) ? v.patterns.length : 0;
+        const antiCnt = Array.isArray(v.antiPatterns) ? v.antiPatterns.length : 0;
+        const desc = String(v.changelog || v.tasteProfile || "").trim();
+        const ts = fmtShortTime(v.compiledAt);
+
+        const promoteBtn = el("button", {
+          type: "button",
+          class: "btn btn-sm te-ver-promote-btn",
+          title: `把 v${vn} 设为默认生效版本`,
+          onClick: (e) => {
+            e.stopPropagation();
+            closeSelf();
+            void rollbackEditorVersion(ed, vn);
+          },
+        }, "设为默认");
+
+        const rowWrap = el("div", {
+          class: "te-ver-hist-item" + (isSelected ? " is-selected" : ""),
+        },
+          el("button", {
+            type: "button",
+            class: "te-ver-hist-main",
+            onClick: () => {
+              state.selectedVersion = vn;
+              closeSelf();
+              toast(`已切换至历史版本 v${vn} 试跑拍板（不修改当前默认版）`);
+              render();
+            },
+          },
+            el("div", { class: "te-ver-row-head" },
+              el("strong", null, `v${vn}`),
+              ts ? el("span", { class: "te-ver-row-time" }, ts) : null,
+              el("span", { class: "te-ver-row-counts" }, `母题 ${patCnt} · 避雷 ${antiCnt}`),
+              isSelected ? el("span", { class: "te-ver-using-tag is-trial" }, "试跑中") : null
+            ),
+            desc ? el("div", { class: "te-ver-row-desc" }, desc) : null
+          ),
+          promoteBtn
+        );
+        listEl.append(rowWrap);
+      });
+    } else {
+      listEl.append(el("div", { class: "te-ver-empty-note" }, "暂无历史快照；在蒸馏工坊升级新版本后，旧版本会自动保留在这里供随时试跑与回滚。"));
+    }
+
+    pop.append(
+      el("div", { class: "te-ver-popover-head" },
+        el("strong", null, "切换主编版本"),
+        el("span", { class: "muted" }, "点击历史版本可试跑对比")
+      ),
+      listEl
+    );
+
+    pop.style.visibility = "hidden";
+    document.body.appendChild(pop);
+
+    const rect = triggerBtn.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    const pad = 12;
+    const left = Math.max(pad, Math.min(rect.left, window.innerWidth - popRect.width - pad));
+    let top = rect.bottom + 6;
+    if (top + popRect.height > window.innerHeight - pad) {
+      const aboveTop = rect.top - popRect.height - 6;
+      top = aboveTop >= pad ? aboveTop : Math.max(pad, window.innerHeight - popRect.height - pad);
+    }
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+    pop.style.visibility = "visible";
+
+    triggerBtn.setAttribute("aria-expanded", "true");
+    activeVersionPopoverCleanup = cleanup;
+    document.addEventListener("pointerdown", onDocPointerDown, true);
+    document.addEventListener("keydown", onDocKeyDown);
+    window.addEventListener("resize", onViewportChange);
+    window.addEventListener("scroll", onViewportScroll, true);
+  }
+
   // ==================== Actions: Decide / FixLight / Feedback / Cover PK ====================
-  async function runDecide() {
+  async function runDecide(opts = {}) {
     const ed = activeEditor();
     if (!ed) return toast("请先启用或新建一位选题主编");
 
@@ -1196,27 +2117,44 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         }
       });
       const c = state.localPool.counts || {};
-      const hasAnyLocal = (c.radar || 0) + (c.vault || 0) + (c.archive || 0) > 0;
+      const hasAnyLocal = (c.radar || 0) + (c.vault || 0) + (c.archive || 0) + (c.articles || 0) + (c.works || 0) > 0;
       if (!candidates.length && !hasAnyLocal) {
-        return toast("当前本地库暂无数据，请先收藏几条爆款或展开粘贴候选标题");
+        return toast("当前本地库暂无数据，请先收藏几条爆款或点「手动贴题」粘贴候选标题");
+      }
+      if (!candidates.length && state.scopeLiveCount === 0 && !state.scopeLiveLoading) {
+        return toast("当前筛选条件命中 0 条素材，请先点「放宽筛选」或调整筛选条件");
       }
     } else if (state.mode === "rewrite" && !state.promptText.trim()) {
       return toast("请先从本地库直接选一条，或输入一个需要整容的旧选题");
     }
 
+    const edVer = Number(ed.version || 1) || 1;
+    const wantVersion = (state.selectedVersion > 0 && state.selectedVersion !== edVer) ? state.selectedVersion : 0;
+    const excludeTitles = Array.isArray(opts.excludeTitles)
+      ? opts.excludeTitles.map((t) => String(t || "").trim()).filter(Boolean).slice(0, 12)
+      : [];
+
     state.deciding = true;
     render();
     try {
-      const res = await api("POST", `/api/topic-editors/${encodeURIComponent(ed.id)}/decide`, {
+      const payload = {
         mode: state.mode,
         prompt: state.promptText.trim(),
         candidates,
         autoSources: state.mode === "filter" ? Array.from(state.autoSources) : undefined,
+        scope: state.mode === "filter" ? buildActiveScopePayload() : undefined,
         useLocalContext: state.mode === "generate" ? state.useLocalContext : undefined,
         preferComments: state.preferComments,
         platform: state.targetPlatform || ed.platform,
         modelRef: state.textModelRef || "",
-      });
+      };
+      if (wantVersion > 0) {
+        payload.version = wantVersion;
+      }
+      if (excludeTitles.length) {
+        payload.excludeTitles = excludeTitles;
+      }
+      const res = await api("POST", `/api/topic-editors/${encodeURIComponent(ed.id)}/decide`, payload);
       if (res?.editor) updateEditorInState(res.editor);
       if (res?.session) {
         state.currentSession = res.session;
@@ -1225,7 +2163,13 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         state.pkSelectedIds = new Set();
         state.editingPickIds = new Set();
         state.historyOpen = false;
-        toast("主编已完成筛选与四维选题体检");
+        if (excludeTitles.length) {
+          toast("主编已避开上一批角度，重新挑出 1 主推 + 2 备选");
+        } else if (wantVersion > 0) {
+          toast(`已用历史版本 v${wantVersion} 完成试跑拍板`);
+        } else {
+          toast("主编已完成筛选与四维选题体检");
+        }
       }
     } catch (err) {
       toast(err?.message || "主编决策失败");
@@ -1458,7 +2402,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
             topicMeta: {
               editorId: ed.id,
               editorName: ed.name,
-              editorVersion: ed.version || 1,
+              editorVersion: sess.editorVersion || ed.version || 1,
               sessionId: sess.id,
               pickId: pick.id,
               patternName: pick.matchedPattern || "",
@@ -2076,6 +3020,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
                 "div",
                 { class: "te-history-item-main" },
                 el("span", { class: "te-spec-pill" }, MODE_LABELS[s.mode] || s.mode || "拍板"),
+                s.editorVersion > 0 ? el("span", { class: "te-spec-pill te-hist-ver-pill" }, `v${s.editorVersion}`) : null,
                 el("span", { class: "te-history-title" }, s.primaryPick?.coverTitle || s.inputSummary || "未命名拍板")
               ),
               el(
@@ -2189,15 +3134,48 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         )
       : null;
 
-    const ratioMiniSel = el("select", {
-      class: "input",
-      style: { width: "auto", fontSize: "12px", padding: "3px 8px" },
-      title: "仅切换下方模拟封面的预览比例",
-      onChange: () => {
-        state.previewRatio = ratioMiniSel.value;
-        render();
+    const ed = activeEditor();
+    const sessVer = Number(sess.editorVersion || 0);
+    const liveVer = Number(ed?.version || 1) || 1;
+    const isHistSess = sessVer > 0 && sessVer !== liveVer;
+
+    const ratioSeg = el(
+      "div",
+      { class: "te-seg-group te-preview-ratio-seg", role: "group", "aria-label": "模拟封面预览画幅" },
+      ...RATIO_PREVIEW_OPTIONS.map((r) =>
+        el(
+          "button",
+          {
+            type: "button",
+            class: "te-seg-btn" + (r.id === state.previewRatio ? " is-active" : ""),
+            title: `预览画幅：${r.label}`,
+            onClick: () => {
+              if (state.previewRatio === r.id) return;
+              state.previewRatio = r.id;
+              render();
+            },
+          },
+          r.id
+        )
+      )
+    );
+
+    const rerollBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "btn btn-sm te-reroll-btn",
+        disabled: state.deciding,
+        title: "避开当前这批标题，直接让主编换一批新角度",
+        onClick: () => {
+          const excludeTitles = picks
+            .map((x) => String(x?.pick?.coverTitle || "").trim())
+            .filter(Boolean);
+          void runDecide({ excludeTitles });
+        },
       },
-    }, ...RATIO_PREVIEW_OPTIONS.map((r) => el("option", { value: r.id, selected: r.id === state.previewRatio }, `预览画幅 ${r.label}`)));
+      state.deciding ? "换批中…" : "↻ 换一批角度"
+    );
 
     return el(
       "div",
@@ -2206,9 +3184,20 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       el(
         "div",
         { class: "te-results-head" },
-        el("div", { class: "te-gut-prompt" }, "👀「如果你现在刷手机，你会点开哪张？」"),
+        el(
+          "div",
+          { class: "te-gut-prompt" },
+          "👀「如果你现在刷手机，你会点开哪张？」",
+          sessVer > 0
+            ? el("span", {
+                class: "te-sess-ver-badge" + (isHistSess ? " is-hist" : ""),
+                title: isHistSess ? `本次拍板使用历史版本 v${sessVer} 试跑` : `本次拍板使用主编版本 v${sessVer}`,
+              }, `v${sessVer}`)
+            : null
+        ),
         el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-          ratioMiniSel,
+          rerollBtn,
+          ratioSeg,
           historyToggleBtn
         )
       ),
@@ -2283,6 +3272,8 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
 
   function render() {
     if (!mountHost || !mountHost.isConnected) return;
+    closeVersionPopover();
+    liveScopeEls = null;
     const scrollHost = getScrollHost();
     const prevScrollTop = scrollHost ? scrollHost.scrollTop : 0;
 
@@ -2303,6 +3294,8 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     }
 
     const ed = activeEditor();
+    const liveVer = Number(ed.version || 1) || 1;
+    const isTrialVersion = state.selectedVersion > 0 && state.selectedVersion !== liveVer;
 
     const editorSel = el(
       "select",
@@ -2310,6 +3303,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         class: "input te-editor-select",
         onChange: async () => {
           state.activeEditorId = editorSel.value;
+          state.selectedVersion = 0;
           saveLocal(TE_ACTIVE_EDITOR_KEY, state.activeEditorId);
           await loadActiveEditorDetail(state.activeEditorId);
           render();
@@ -2319,6 +3313,31 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         el("option", { value: item.id, selected: item.id === ed.id }, `${item.name} · ${platformLabel(item.platform)}`)
       )
     );
+
+    const verTriggerBtn = el("button", {
+      type: "button",
+      class: "te-ver-trigger" + (isTrialVersion ? " is-trial" : ""),
+      "aria-haspopup": "dialog",
+      "aria-expanded": "false",
+      title: isTrialVersion
+        ? `当前正在试跑历史版本 v${state.selectedVersion}，点击切换或设为默认`
+        : (ed.skillId ? `已同步专属规则：${ed.skillId}（点击切换或试跑历史版本）` : "点击切换或试跑历史版本"),
+      onClick: () => openVersionPopover(verTriggerBtn, ed),
+    }, isTrialVersion ? `v${state.selectedVersion} · 历史试跑 ▾` : `v${liveVer} · 当前生效 ▾`);
+
+    const trialBannerPill = isTrialVersion
+      ? el("span", { class: "te-ver-trial-pill" },
+          el("span", null, `正用历史版本 v${state.selectedVersion} 拍板`),
+          el("button", {
+            type: "button",
+            class: "te-ver-trial-back",
+            onClick: () => {
+              state.selectedVersion = 0;
+              render();
+            },
+          }, `切回最新 v${liveVer}`)
+        )
+      : null;
 
     const modelPicker = state.models
       ? createTextModelPicker(state.models, state.textModelRef, "text", (v) => {
@@ -2336,7 +3355,8 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         "div",
         { class: "te-topbar-left" },
         editorSel,
-        el("span", { class: "te-ver-pill", title: ed.skillId ? `已同步专属规则：${ed.skillId}` : "" }, formatEditorVersionText(ed)),
+        verTriggerBtn,
+        trialBannerPill,
         el("button", { type: "button", class: "btn btn-sm", onClick: openCreateEditorModal }, "＋ 新建主编")
       ),
       el(
@@ -2380,6 +3400,9 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
               state.mode = m.id;
               state.modeInitialized = true;
               render();
+              if (m.id === "filter" && state.scopeLiveCount === null) {
+                scheduleScopePreview(0);
+              }
             },
           },
           m.label
@@ -2412,16 +3435,12 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     const inputArea = el("div", { class: "col", style: { gap: "8px" } });
     if (state.mode === "filter") {
       const c = state.localPool.counts || {};
-      const totalLocal = (c.radar || 0) + (c.vault || 0) + (c.archive || 0);
-      const sourceDefs = [
-        ["radar", `对标雷达 (${c.radar || 0})`],
-        ["vault", `我的爆款库 (${c.vault || 0})`],
-        ["archive", `已购档案 (${c.archive || 0})`],
-      ];
+      const facets = state.scopeFacets || {};
+
       if (state.filterQueue.length) {
         inputArea.append(
           el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
-            el("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, `已选定 ${state.filterQueue.length} 条候选素材待主编筛选：`),
+            el("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, `已选定 ${state.filterQueue.length} 条具体素材进入筛题队列：`),
             el("button", {
               type: "button",
               class: "btn btn-sm",
@@ -2431,7 +3450,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
                 if (typeof onQueueChanged === "function") onQueueChanged(0);
                 render();
               },
-            }, "清空")
+            }, "清空队列")
           ),
           el("div", { class: "te-queue-chips" },
             ...state.filterQueue.map((item, idx) =>
@@ -2451,57 +3470,446 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
             )
           )
         );
-      } else {
-        inputArea.append(el("div", { class: "te-calm-hint" },
-          totalLocal > 0
-            ? `已自动连接本地素材库（共 ${totalLocal} 条雷达/爆款/档案），无需填表，直接点右下角「让主编拍板」即可挑出 1 个今日主推。`
-            : "本地素材库暂时为空，可展开下方手动粘贴几条候选标题，或切换到「💡 直接帮我出题」。"
-        ));
       }
 
-      const pasteArea = el("textarea", {
-        class: "input te-input-textarea",
-        placeholder: "可选：每行粘贴一条你想对比的候选标题…",
-        onInput: () => { state.filterPasteText = pasteArea.value; },
-      }, state.filterPasteText);
+      // 1-Line Scope Summary Strip
+      const summaryEl = el("span", { class: "te-scope-tags" }, buildScopeSummaryText());
+      const countEl = el("span", { class: "te-scope-count-badge" }, "");
+      const relaxBtn = el("button", {
+        type: "button",
+        class: "te-scope-relax-btn",
+        hidden: true,
+        onClick: () => {
+          resetScopeFilters({ expandAllSources: true });
+          render();
+          scheduleScopePreview(0);
+        },
+      }, "放宽筛选");
 
-      const isFoldOpen = state.filterFoldOpen !== null
-        ? state.filterFoldOpen
-        : (Boolean(state.filterPasteText.trim()) || totalLocal === 0);
+      const activeNarrowCnt = countActiveNarrowingFilters();
+      const filterBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm te-scope-act-btn" + (state.filterFoldOpen ? " is-active" : ""),
+        onClick: () => {
+          state.filterFoldOpen = !state.filterFoldOpen;
+          render();
+        },
+      }, activeNarrowCnt > 0 ? `🎛 精确筛选 (${activeNarrowCnt})` : "🎛 精确筛选");
 
-      const filterFold = el("details", { class: "te-manual-fold", open: isFoldOpen },
-        el("summary", null, "⚙ 筛选范围与手动贴题（可选）"),
-        el("div", { class: "col", style: { gap: "8px", paddingTop: "8px" } },
-          el("div", { class: "te-src-chips" },
-            ...sourceDefs.map(([k, lbl]) => el("button", {
-              type: "button",
-              class: "te-src-chip" + (state.autoSources.has(k) ? " is-active" : ""),
-              onClick: () => {
-                if (state.autoSources.has(k)) {
-                  if (state.autoSources.size <= 1) {
-                    toast("至少保留 1 个素材来源");
-                    return;
-                  }
-                  state.autoSources.delete(k);
-                } else {
-                  state.autoSources.add(k);
-                }
-                render();
-              },
-            }, lbl)),
-            el("button", {
-              type: "button",
-              class: "te-src-chip" + (state.preferComments ? " is-active" : ""),
-              onClick: () => { state.preferComments = !state.preferComments; render(); },
-            }, `优先含热评${c.withComments ? ` (${c.withComments})` : ""}`)
-          ),
-          pasteArea
-        )
+      const pickItemsBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm te-scope-act-btn",
+        onClick: () => openMultiSelectPickerModal(),
+      }, "📋 自选具体条目");
+
+      const pasteToggleBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm te-scope-act-btn" + (state.pasteOpen ? " is-active" : ""),
+        onClick: () => {
+          state.pasteOpen = !state.pasteOpen;
+          render();
+        },
+      }, state.filterPasteText.trim() ? "✍️ 手动贴题 (已填)" : "✍️ 手动贴题");
+
+      liveScopeEls = { summaryEl, countEl, relaxBtn, filterBtn };
+      syncLiveScopeDOM();
+
+      const scopeStrip = el(
+        "div",
+        { class: "te-scope-strip" + (state.filterQueue.length ? " is-subtle" : "") },
+        el("div", { class: "te-scope-summary-main" }, summaryEl, countEl, relaxBtn),
+        el("div", { class: "te-scope-actions" }, filterBtn, pickItemsBtn, pasteToggleBtn)
       );
-      filterFold.addEventListener("toggle", () => {
-        state.filterFoldOpen = filterFold.open;
-      });
-      inputArea.append(filterFold);
+      inputArea.append(scopeStrip);
+
+      // Expandable Precision Filter Panel
+      if (state.filterFoldOpen) {
+        const panel = el("div", { class: "te-scope-panel" });
+
+        // Row 1: Data Sources (all 5)
+        const allFiveSelected = ALL_FILTER_SOURCE_IDS.every((id) => state.autoSources.has(id));
+        panel.append(
+          el("div", { class: "te-filter-row" },
+            el("span", { class: "te-filter-label" }, "数据来源"),
+            el("div", { class: "te-filter-chips" },
+              ...FILTER_SOURCE_DEFS.map((src) => {
+                const cnt = c[src.countKey] || 0;
+                const on = state.autoSources.has(src.id);
+                return el("button", {
+                  type: "button",
+                  class: "te-scope-pill" + (on ? " is-active" : ""),
+                  onClick: () => {
+                    if (state.autoSources.has(src.id)) {
+                      if (state.autoSources.size <= 1) {
+                        toast("至少保留 1 个素材来源");
+                        return;
+                      }
+                      state.autoSources.delete(src.id);
+                      if (src.id === "radar") {
+                        state.scopeRadarGroup = "";
+                        state.scopeAccountId = "";
+                        state.scopeAccountSearch = "";
+                        state.scopeOnlyUnread = false;
+                      } else if (src.id === "vault") {
+                        state.scopeVaultFolder = "";
+                      } else if (src.id === "article") {
+                        state.scopeArticleFolder = "";
+                      }
+                    } else {
+                      state.autoSources.add(src.id);
+                    }
+                    render();
+                    scheduleScopePreview(60);
+                  },
+                }, `${src.icon} ${src.label} (${cnt})`);
+              }),
+              el("button", {
+                type: "button",
+                class: "te-scope-pill is-ghost" + (allFiveSelected ? " is-active" : ""),
+                onClick: () => {
+                  state.autoSources = new Set(ALL_FILTER_SOURCE_IDS);
+                  render();
+                  scheduleScopePreview(60);
+                },
+              }, "全部来源")
+            )
+          )
+        );
+
+        // Row 2: Platforms
+        const platList = Array.isArray(facets.platforms) ? facets.platforms : [];
+        if (platList.length > 0) {
+          panel.append(
+            el("div", { class: "te-filter-row" },
+              el("span", { class: "te-filter-label" }, "内容平台"),
+              el("div", { class: "te-filter-chips" },
+                el("button", {
+                  type: "button",
+                  class: "te-scope-pill" + (state.scopePlatforms.size === 0 ? " is-active" : ""),
+                  onClick: () => {
+                    if (state.scopePlatforms.size === 0) return;
+                    state.scopePlatforms.clear();
+                    render();
+                    scheduleScopePreview(60);
+                  },
+                }, "不限平台"),
+                ...platList.map((pf) => {
+                  const on = state.scopePlatforms.has(pf.id);
+                  return el("button", {
+                    type: "button",
+                    class: "te-scope-pill" + (on ? " is-active" : ""),
+                    onClick: () => {
+                      if (state.scopePlatforms.has(pf.id)) state.scopePlatforms.delete(pf.id);
+                      else state.scopePlatforms.add(pf.id);
+                      render();
+                      scheduleScopePreview(60);
+                    },
+                  }, pf.count > 0 ? `${pf.label} (${pf.count})` : pf.label);
+                })
+              )
+            )
+          );
+        }
+
+        // Row 3: Time Range
+        panel.append(
+          el("div", { class: "te-filter-row" },
+            el("span", { class: "te-filter-label" }, "时间范围"),
+            el("div", { class: "te-seg-group" },
+              ...TIME_RANGE_OPTIONS.map((tr) =>
+                el("button", {
+                  type: "button",
+                  class: "te-seg-btn" + (state.scopeTimeRange === tr.id ? " is-active" : ""),
+                  onClick: () => {
+                    if (state.scopeTimeRange === tr.id) return;
+                    state.scopeTimeRange = tr.id;
+                    render();
+                    scheduleScopePreview(60);
+                  },
+                }, tr.label)
+              )
+            )
+          )
+        );
+
+        // Row 4a: Radar Groups (dynamic)
+        const rGroups = Array.isArray(facets.radarGroups) ? facets.radarGroups : [];
+        if (state.autoSources.has("radar") && rGroups.length > 0) {
+          panel.append(
+            el("div", { class: "te-filter-row" },
+              el("span", { class: "te-filter-label" }, "雷达分组"),
+              el("div", { class: "te-filter-chips" },
+                el("button", {
+                  type: "button",
+                  class: "te-scope-pill" + (!state.scopeRadarGroup ? " is-active" : ""),
+                  onClick: () => {
+                    state.scopeRadarGroup = "";
+                    render();
+                    scheduleScopePreview(60);
+                  },
+                }, "全部分组"),
+                ...rGroups.map((g) =>
+                  el("button", {
+                    type: "button",
+                    class: "te-scope-pill" + (state.scopeRadarGroup === g.name ? " is-active" : ""),
+                    onClick: () => {
+                      state.scopeRadarGroup = state.scopeRadarGroup === g.name ? "" : g.name;
+                      render();
+                      scheduleScopePreview(60);
+                    },
+                  }, g.count > 0 ? `${g.name} (${g.count})` : g.name)
+                )
+              )
+            )
+          );
+        }
+
+        // Row 4b: Radar Benchmark Accounts (dynamic; pills if <=8, searchable chip strip if >8)
+        const rAccounts = Array.isArray(facets.radarAccounts) ? facets.radarAccounts : [];
+        if (state.autoSources.has("radar") && rAccounts.length > 0) {
+          const accChipsHost = el("div", { class: "te-filter-chips te-account-chips" });
+          const renderAccountChips = () => {
+            clear(accChipsHost);
+            const q = String(state.scopeAccountSearch || "").trim().toLowerCase();
+            let list = rAccounts;
+            if (q) {
+              list = rAccounts.filter((a) =>
+                a.name.toLowerCase().includes(q) || scopePlatformLabel(a.platform).toLowerCase().includes(q)
+              );
+            }
+            // Pin active account first if selected
+            if (state.scopeAccountId) {
+              const activeAcc = rAccounts.find((a) => a.id === state.scopeAccountId);
+              if (activeAcc && !list.some((a) => a.id === activeAcc.id)) {
+                list = [activeAcc, ...list];
+              }
+            }
+            accChipsHost.append(
+              el("button", {
+                type: "button",
+                class: "te-scope-pill" + (!state.scopeAccountId ? " is-active" : ""),
+                onClick: () => {
+                  state.scopeAccountId = "";
+                  render();
+                  scheduleScopePreview(60);
+                },
+              }, "全部账号")
+            );
+            list.slice(0, 16).forEach((acc) => {
+              const on = state.scopeAccountId === acc.id;
+              accChipsHost.append(
+                el("button", {
+                  type: "button",
+                  class: "te-scope-pill" + (on ? " is-active" : ""),
+                  title: acc.platform ? `${acc.name} · ${scopePlatformLabel(acc.platform)}` : acc.name,
+                  onClick: () => {
+                    state.scopeAccountId = on ? "" : acc.id;
+                    render();
+                    scheduleScopePreview(60);
+                  },
+                }, acc.count > 0 ? `${acc.name} (${acc.count})` : acc.name)
+              );
+            });
+            if (list.length > 16) {
+              accChipsHost.append(el("span", { class: "muted", style: { fontSize: "11.5px", alignSelf: "center" } }, `还有 ${list.length - 16} 个，可输入筛选`));
+            }
+          };
+          renderAccountChips();
+
+          const accCol = el("div", { class: "col", style: { gap: "6px", flex: 1, minWidth: 0 } });
+          if (rAccounts.length > 8) {
+            const accSearchIn = el("input", {
+              type: "search",
+              class: "input te-account-search",
+              value: state.scopeAccountSearch || "",
+              placeholder: `筛选对标账号（共 ${rAccounts.length} 个）…`,
+            });
+            let accComposing = false;
+            accSearchIn.addEventListener("compositionstart", () => { accComposing = true; });
+            accSearchIn.addEventListener("compositionend", () => {
+              accComposing = false;
+              state.scopeAccountSearch = accSearchIn.value;
+              renderAccountChips();
+            });
+            accSearchIn.addEventListener("input", (e) => {
+              if (accComposing || e.isComposing) return;
+              state.scopeAccountSearch = accSearchIn.value;
+              renderAccountChips();
+            });
+            accCol.append(accSearchIn);
+          }
+          accCol.append(accChipsHost);
+
+          panel.append(
+            el("div", { class: "te-filter-row" },
+              el("span", { class: "te-filter-label" }, "对标账号"),
+              accCol
+            )
+          );
+        }
+
+        // Row 4c: Vault Folders (dynamic)
+        const vFolders = Array.isArray(facets.vaultFolders) ? facets.vaultFolders : [];
+        if (state.autoSources.has("vault") && vFolders.length > 0) {
+          panel.append(
+            el("div", { class: "te-filter-row" },
+              el("span", { class: "te-filter-label" }, "爆款分组"),
+              el("div", { class: "te-filter-chips" },
+                el("button", {
+                  type: "button",
+                  class: "te-scope-pill" + (!state.scopeVaultFolder ? " is-active" : ""),
+                  onClick: () => {
+                    state.scopeVaultFolder = "";
+                    render();
+                    scheduleScopePreview(60);
+                  },
+                }, "全部分组"),
+                ...vFolders.map((f) =>
+                  el("button", {
+                    type: "button",
+                    class: "te-scope-pill" + (state.scopeVaultFolder === f.name ? " is-active" : ""),
+                    onClick: () => {
+                      state.scopeVaultFolder = state.scopeVaultFolder === f.name ? "" : f.name;
+                      render();
+                      scheduleScopePreview(60);
+                    },
+                  }, f.count > 0 ? `${f.name} (${f.count})` : f.name)
+                )
+              )
+            )
+          );
+        }
+
+        // Row 4d: Article Folders (dynamic)
+        const aFolders = Array.isArray(facets.articleFolders) ? facets.articleFolders : [];
+        if (state.autoSources.has("article") && aFolders.length > 0) {
+          panel.append(
+            el("div", { class: "te-filter-row" },
+              el("span", { class: "te-filter-label" }, "文章目录"),
+              el("div", { class: "te-filter-chips" },
+                el("button", {
+                  type: "button",
+                  class: "te-scope-pill" + (!state.scopeArticleFolder ? " is-active" : ""),
+                  onClick: () => {
+                    state.scopeArticleFolder = "";
+                    render();
+                    scheduleScopePreview(60);
+                  },
+                }, "全部目录"),
+                ...aFolders.map((f) =>
+                  el("button", {
+                    type: "button",
+                    class: "te-scope-pill" + (state.scopeArticleFolder === f.name ? " is-active" : ""),
+                    onClick: () => {
+                      state.scopeArticleFolder = state.scopeArticleFolder === f.name ? "" : f.name;
+                      render();
+                      scheduleScopePreview(60);
+                    },
+                  }, f.count > 0 ? `${f.name} (${f.count})` : f.name)
+                )
+              )
+            )
+          );
+        }
+
+        // Row 5: Quality Thresholds & Keyword Filter
+        const kwInput = el("input", {
+          type: "search",
+          class: "input te-scope-kw-input",
+          value: state.scopeQuery || "",
+          placeholder: "按标题或摘要关键词过滤素材…",
+        });
+        let kwComposing = false;
+        const onKwUpdate = () => {
+          state.scopeQuery = kwInput.value;
+          syncLiveScopeDOM();
+          scheduleScopePreview(260);
+        };
+        kwInput.addEventListener("compositionstart", () => { kwComposing = true; });
+        kwInput.addEventListener("compositionend", () => {
+          kwComposing = false;
+          onKwUpdate();
+        });
+        kwInput.addEventListener("input", (e) => {
+          if (kwComposing || e.isComposing) return;
+          onKwUpdate();
+        });
+        kwInput.addEventListener("keydown", (e) => {
+          if (kwComposing || e.isComposing || e.keyCode === 229) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            scheduleScopePreview(0);
+          }
+        });
+
+        const resetBtn = el("button", {
+          type: "button",
+          class: "btn btn-sm te-scope-reset-btn",
+          hidden: !hasNarrowingScopeFilters(),
+          onClick: () => {
+            resetScopeFilters();
+            render();
+            scheduleScopePreview(0);
+          },
+        }, "↺ 重置全部筛选");
+        if (liveScopeEls) liveScopeEls.resetBtn = resetBtn;
+
+        const qualityChips = el("div", { class: "te-filter-chips" },
+          el("button", {
+            type: "button",
+            class: "te-scope-pill" + (state.scopeOnlyHot ? " is-active" : ""),
+            onClick: () => {
+              state.scopeOnlyHot = !state.scopeOnlyHot;
+              render();
+              scheduleScopePreview(60);
+            },
+          }, "🔥 仅高热/超常"),
+          state.autoSources.has("radar")
+            ? el("button", {
+                type: "button",
+                class: "te-scope-pill" + (state.scopeOnlyUnread ? " is-active" : ""),
+                onClick: () => {
+                  state.scopeOnlyUnread = !state.scopeOnlyUnread;
+                  render();
+                  scheduleScopePreview(60);
+                },
+              }, "📬 仅未读")
+            : null,
+          el("button", {
+            type: "button",
+            class: "te-scope-pill" + (state.preferComments ? " is-active" : ""),
+            onClick: () => {
+              state.preferComments = !state.preferComments;
+              render();
+              scheduleScopePreview(60);
+            },
+          }, `💬 优先含热评${c.withComments ? ` (${c.withComments})` : ""}`),
+          kwInput,
+          resetBtn
+        );
+
+        panel.append(
+          el("div", { class: "te-filter-row" },
+            el("span", { class: "te-filter-label" }, "质量与词"),
+            qualityChips
+          )
+        );
+
+        inputArea.append(panel);
+      }
+
+      // Compact Manual-Paste Area (toggled by "✍️ 手动贴题")
+      if (state.pasteOpen) {
+        const pasteArea = el("textarea", {
+          class: "input te-input-textarea",
+          placeholder: "每行粘贴一条你想对比的候选标题…（Ctrl/⌘ + Enter 立即拍板）",
+          onInput: () => { state.filterPasteText = pasteArea.value; },
+        }, state.filterPasteText);
+        bindIMESafeSubmitShortcut(pasteArea, () => {
+          if (!state.deciding) void runDecide();
+        });
+        inputArea.append(pasteArea);
+      }
     } else if (state.mode === "generate") {
       const quickPrompts = [
         "帮我挑今天最值得发的一篇",
@@ -2510,12 +3918,15 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       ];
       const genArea = el("textarea", {
         class: "input te-input-textarea",
-        placeholder: "输入今天想聊的方向（留空也行，主编会直接按你的口味和近期热点出题）…",
+        placeholder: "输入今天想聊的方向（留空也行，主编会直接按你的口味和近期热点出题 · Ctrl/⌘ + Enter 立即拍板）…",
         onInput: () => {
           state.promptText = genArea.value;
           genRecall.update(genArea.value);
         },
       }, state.promptText);
+      bindIMESafeSubmitShortcut(genArea, () => {
+        if (!state.deciding) void runDecide();
+      });
       const genRecall = createVaultRecallController({
         label: "相关旧藏可一并参考",
         onPick: (h) => {
@@ -2543,9 +3954,12 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     } else {
       const rwArea = el("textarea", {
         class: "input te-input-textarea",
-        placeholder: "输入一个觉得平淡的旧标题/想法，或点上方从本地库选一条，主编会帮你重塑成 1 主推 + 2 备选…",
+        placeholder: "输入一个觉得平淡的旧标题/想法，或点上方从本地库选一条，主编会帮你重塑成 1 主推 + 2 备选（Ctrl/⌘ + Enter 立即拍板）…",
         onInput: () => { state.promptText = rwArea.value; },
       }, state.promptText);
+      bindIMESafeSubmitShortcut(rwArea, () => {
+        if (!state.deciding) void runDecide();
+      });
       inputArea.append(
         el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
           el("button", {
@@ -2570,9 +3984,11 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         type: "button",
         class: "btn btn-primary",
         disabled: state.deciding,
-        onClick: runDecide,
+        onClick: () => void runDecide(),
       },
-      state.deciding ? "主编审稿拍板中…" : "✨ 让主编拍板"
+      state.deciding
+        ? "主编审稿拍板中…"
+        : (isTrialVersion ? `✨ 用 v${state.selectedVersion} 试跑拍板` : "✨ 让主编拍板")
     );
 
     const decisionPanel = el(
@@ -2637,6 +4053,9 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       await Promise.all(tasks);
     }
     render();
+    if (state.mode === "filter") {
+      void refreshScopePreview();
+    }
     if (opts.autoDecide && activeEditor()) {
       state.mode = "filter";
       state.modeInitialized = true;
@@ -2653,6 +4072,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     refresh: async () => {
       await Promise.all([refreshEditorsList(state.activeEditorId), loadLocalPool()]);
       render();
+      if (state.mode === "filter") void refreshScopePreview();
     },
   };
 }
