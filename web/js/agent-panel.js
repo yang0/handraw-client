@@ -2,7 +2,9 @@
 // Embeddable in any view (Plugins Helper, Canvas Architect, Article, Global Drawer)
 // Strictly macOS 12 WebKit 15 compatible.
 import { api, clear, copyText, el, onEvent, randomId, toast } from "./api.js";
+import { consumeMdTable } from "./md-table.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "./skills-ui.js";
+import { captureLiveUISnapshot, executeUIGuideSteps, renderUIGuideArtifactCard } from "./ui-help-guide.js";
 
 const MAX_ATTACHMENTS = 6;
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
@@ -83,19 +85,41 @@ function renderSafeMarkdownHTML(raw) {
     };
     const inlineFmt = (line) => {
       let s = escapeHTML(line);
+      s = s.replace(/&lt;br\s*\/?&gt;/gi, "<br>");
       s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
       s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
       return s;
     };
-    for (const rawLine of lines) {
-      const ln = rawLine.trim();
+    for (let li = 0; li < lines.length; li++) {
+      const ln = lines[li].trim();
       if (!ln) {
         closeLists();
         continue;
       }
-      if (/^###\s+/.test(ln)) {
+      const tbl = consumeMdTable(lines, li);
+      if (tbl) {
         closeLists();
-        out.push(`<h4>${inlineFmt(ln.replace(/^###\s+/, ""))}</h4>`);
+        const ths = tbl.headers.map((h, ci) => {
+          const al = tbl.aligns[ci] ? ` style="text-align:${tbl.aligns[ci]}"` : "";
+          return `<th${al}>${inlineFmt(h)}</th>`;
+        }).join("");
+        const trs = tbl.rows.map((row) => {
+          const tds = row.map((cell, ci) => {
+            const al = tbl.aligns[ci] ? ` style="text-align:${tbl.aligns[ci]}"` : "";
+            return `<td${al}>${inlineFmt(cell)}</td>`;
+          }).join("");
+          return `<tr>${tds}</tr>`;
+        }).join("");
+        out.push(`<div class="agp-table-wrap"><table class="agp-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`);
+        li = tbl.nextIndex - 1;
+        continue;
+      }
+      if (/^[-*_]{3,}$/.test(ln)) {
+        closeLists();
+        out.push("<hr>");
+      } else if (/^#{3,6}\s+/.test(ln)) {
+        closeLists();
+        out.push(`<h4>${inlineFmt(ln.replace(/^#{3,6}\s+/, ""))}</h4>`);
       } else if (/^##?\s+/.test(ln)) {
         closeLists();
         out.push(`<h3>${inlineFmt(ln.replace(/^##?\s+/, ""))}</h3>`);
@@ -369,15 +393,39 @@ export function createAgentPanel(opts = {}) {
     textareaEl?.focus();
   };
 
+  const notifySessionsUpdated = () => {
+    try {
+      opts.onSessionsUpdated?.({
+        sessionId: st.sessionId,
+        sessions: st.sessions.slice(),
+      });
+    } catch {}
+  };
+
   const loadSessionsList = async () => {
     try {
-      const qs = new URLSearchParams({ scope, limit: "30" });
+      const qs = new URLSearchParams({ scope, limit: "40" });
       const res = await api("GET", `/api/agent/sessions?${qs.toString()}`);
       st.sessions = Array.isArray(res?.items) ? res.items : [];
     } catch {
       st.sessions = [];
     }
     renderHistoryBar();
+    notifySessionsUpdated();
+    return st.sessions;
+  };
+
+  const deleteSessionById = async (sid) => {
+    if (!sid || st.busy) return false;
+    try {
+      await api("DELETE", `/api/agent/sessions/${encodeURIComponent(sid)}`);
+      if (st.sessionId === sid) newSession();
+      await loadSessionsList();
+      return true;
+    } catch (e) {
+      toast(e?.message || "删除会话失败");
+      return false;
+    }
   };
 
   const persistCurrentSession = async () => {
@@ -408,6 +456,7 @@ export function createAgentPanel(opts = {}) {
           usage: m.usage,
         })),
       });
+      void loadSessionsList();
     } catch {}
   };
 
@@ -430,6 +479,7 @@ export function createAgentPanel(opts = {}) {
       historyToggleBtn?.classList.remove("is-active");
       renderHistoryBar();
       renderThread();
+      notifySessionsUpdated();
     } catch (e) {
       toast(e?.message || "加载会话失败");
     }
@@ -449,6 +499,7 @@ export function createAgentPanel(opts = {}) {
     renderComposerShelf();
     renderThread();
     syncSendBtn();
+    notifySessionsUpdated();
     textareaEl?.focus();
   };
 
@@ -632,6 +683,12 @@ export function createAgentPanel(opts = {}) {
 
       const arts = Array.isArray(m.artifacts) ? m.artifacts : [];
       const artNodes = arts.map((art) => {
+        if (art && (art.type === "ui_guide" || art.kind === "ui_guide")) {
+          return renderUIGuideArtifactCard(art, {
+            onBeforeShow: opts.onBeforeUIGuideRun || null,
+            onReturnToHelp: opts.onReturnToHelp || null,
+          });
+        }
         if (typeof opts.renderArtifactCard === "function") {
           const custom = opts.renderArtifactCard(art, apiHelpers);
           if (custom) return custom;
@@ -725,7 +782,12 @@ export function createAgentPanel(opts = {}) {
 
     abortCtrl = new AbortController();
     const baseCtx = typeof opts.getContext === "function" ? (opts.getContext() || {}) : {};
-    const mergedCtx = extraContext ? Object.assign({}, baseCtx, extraContext) : baseCtx;
+    const mergedCtx = extraContext ? Object.assign({}, baseCtx, extraContext) : Object.assign({}, baseCtx);
+    if (!mergedCtx.uiSnapshot) {
+      try {
+        mergedCtx.uiSnapshot = captureLiveUISnapshot({ excludeRoot: rootEl });
+      } catch {}
+    }
     const sessionKey = st.sessionId || `${scope}:${profile}:${randomId()}`;
     if (!st.sessionId) st.sessionId = sessionKey;
 
@@ -763,6 +825,15 @@ export function createAgentPanel(opts = {}) {
       });
       if (artifacts.length && typeof opts.onArtifacts === "function") {
         opts.onArtifacts(artifacts, res);
+      }
+      const guideArt = artifacts.find((a) => a && (a.type === "ui_guide" || a.kind === "ui_guide") && a.data && a.data.autoShow !== false && Array.isArray(a.data.steps) && a.data.steps.length);
+      const allowAutoGuide = typeof opts.shouldAutoShowUIGuide === "function"
+        ? Boolean(opts.shouldAutoShowUIGuide(guideArt))
+        : (opts.autoShowUIGuide !== false);
+      if (guideArt && allowAutoGuide) {
+        requestAnimationFrame(() => {
+          void executeUIGuideSteps(guideArt.data.steps, { allowNavigate: false });
+        });
       }
       await persistCurrentSession();
     } catch (e) {
@@ -1021,9 +1092,9 @@ export function createAgentPanel(opts = {}) {
       return types.includes("Files");
     };
 
-    rootEl = el("div", { class: "agp-root" },
-      headEl,
-      historyEl,
+    rootEl = el("div", { class: "agp-root" + (opts.hideHeader ? " is-headless" : "") },
+      opts.hideHeader ? null : headEl,
+      opts.hideHeader ? null : historyEl,
       threadEl,
       el("div", { class: "agp-composer-dock" }, composerCardEl)
     );
@@ -1065,6 +1136,13 @@ export function createAgentPanel(opts = {}) {
     renderComposerShelf();
     renderThread();
     syncSendBtn();
+    if (opts.autoRestoreLastSession && !st.messages.length && !st.sessionId) {
+      void loadSessionsList().then((list) => {
+        if (!st.messages.length && !st.sessionId && Array.isArray(list) && list.length > 0 && list[0]?.id) {
+          void openSession(list[0].id);
+        }
+      });
+    }
   };
 
   const unmount = () => {
@@ -1083,6 +1161,11 @@ export function createAgentPanel(opts = {}) {
     unmount,
     ask: (promptText, extraCtx) => sendMessage(promptText, extraCtx),
     newSession,
+    openSession,
+    deleteSession: deleteSessionById,
+    loadSessionsList,
+    getSessionId: () => st.sessionId,
+    getSessions: () => st.sessions.slice(),
     focus: () => textareaEl?.focus(),
   };
 }

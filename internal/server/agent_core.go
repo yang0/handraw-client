@@ -127,6 +127,7 @@ func (s *Server) agentProfilesMap() map[string]*AgentProfile {
 		s.newCanvasArchitectProfile(),
 		s.newArticleGeneralProfile(),
 		s.newGeneralAssistantProfile(),
+		s.newAppHelpProfile(),
 	}
 	out := make(map[string]*AgentProfile, len(profiles))
 	for _, p := range profiles {
@@ -280,6 +281,10 @@ func (s *Server) buildAgentRuntimeTools(
 
 	// 1. Base built-in tools allowed by profile
 	for _, sp := range s.buildBuiltinAgentTools(profile.BaseTools, toolMode) {
+		addSpec(sp)
+	}
+	// 1b. Universal interactive software-help & live hand-drawn UI annotation tools (#854)
+	for _, sp := range s.buildUIGuideAgentTools() {
 		addSpec(sp)
 	}
 	// 2. Domain-specific tools provided by profile
@@ -667,6 +672,9 @@ func (s *Server) runAgentLoop(
 		if err != nil {
 			return nil, err
 		}
+	}
+	if parseLiveUISnapshot(req) != nil {
+		sysPrompt += uiGuideSystemInstruction()
 	}
 
 	toolMode := harnesses.NormalizeToolMode(req.ToolMode)
