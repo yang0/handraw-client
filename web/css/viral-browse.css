@@ -375,7 +375,8 @@
   gap: 6px;
 }
 
-.vr-cover-retry-btn {
+.vr-rank-card-textcover .vr-cover-retry-btn,
+.vr-list-thumb .vr-cover-retry-btn {
   appearance: none;
   margin-top: 4px;
   padding: 3px 9px;
@@ -390,7 +391,8 @@
   z-index: 3;
 }
 
-.vr-cover-retry-btn:hover {
+.vr-rank-card-textcover .vr-cover-retry-btn:hover,
+.vr-list-thumb .vr-cover-retry-btn:hover {
   border-color: var(--accent);
   color: var(--accent);
 }

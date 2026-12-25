@@ -987,8 +987,8 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
                 )
               : null,
             el("strong", { style: { fontSize: "15px", lineHeight: "1.45" } }, normItem.title),
-            (normItem.summary && !isDuplicateSummary(normItem.title, normItem.summary))
-              ? el("p", { class: "muted", style: { margin: 0, fontSize: "13px", lineHeight: "1.6", whiteSpace: "pre-wrap" } }, normItem.summary)
+            dedupSummaryText(normItem.title, normItem.summary)
+              ? el("p", { class: "muted", style: { margin: 0, fontSize: "13px", lineHeight: "1.6", whiteSpace: "pre-wrap" } }, dedupSummaryText(normItem.title, normItem.summary))
               : null,
             (normItem.authorName || metricSummary)
               ? el("div", { class: "muted", style: { fontSize: "12px" } }, [normItem.authorName ? `@${normItem.authorName}` : "", metricSummary].filter(Boolean).join(" · "))
@@ -1705,14 +1705,29 @@ function normalizeMatchText(s) {
     .replace(/[\s\u3000.,，。!！?？:：;；"'""''【】\[\]()（）#\-—_·•…|~`]+/g, "");
 }
 
-function isDuplicateSummary(title, summary) {
-  const ns = normalizeMatchText(summary);
-  if (!ns || ns.length <= 2) return true;
+function dedupSummaryText(title, summary) {
+  const rawSummary = String(summary || "").trim();
+  const ns = normalizeMatchText(rawSummary);
+  if (!ns || ns.length <= 2) return "";
   const nt = normalizeMatchText(title);
-  if (!nt) return false;
-  if (ns === nt || nt.startsWith(ns)) return true;
-  if (ns.startsWith(nt) && ns.length <= Math.max(nt.length + 14, Math.round(nt.length * 1.18))) return true;
-  return false;
+  if (!nt) return rawSummary;
+  if (ns === nt || nt.startsWith(ns)) return "";
+  if (ns.startsWith(nt)) {
+    let matched = 0;
+    let cutPos = 0;
+    while (cutPos < rawSummary.length && matched < nt.length) {
+      const ch = rawSummary[cutPos];
+      if (normalizeMatchText(ch)) matched++;
+      cutPos++;
+    }
+    const rem = rawSummary
+      .slice(cutPos)
+      .replace(/^[\s\u3000.,，。!！?？:：;；"'""''\-—_·•…|~`]+/, "")
+      .trim();
+    if (normalizeMatchText(rem).length <= 2) return "";
+    return rem;
+  }
+  return rawSummary;
 }
 
 function cardMediaRatioClass(item) {
@@ -1802,6 +1817,7 @@ export function createCloudResultsToolbar({
   initialLowFan = "all",
   initialSort = "default",
   initialViewMode = "grid",
+  showViewModeSwitcher = false,
   placeholder = "筛当前结果标题/作者…",
   onChange = null,
   onExport = null,
@@ -1861,7 +1877,9 @@ export function createCloudResultsToolbar({
 
   const filterChipsSlot = el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap", alignItems: "center" } });
   const sortChipsSlot = el("div", { class: "vr-cloud-sort-group" });
-  const viewSegSlot = el("div", { class: "vr-cloud-view-seg", role: "group", "aria-label": "浏览视图切换" });
+  const viewSegSlot = showViewModeSwitcher
+    ? el("div", { class: "vr-cloud-view-seg", role: "group", "aria-label": "浏览视图切换" })
+    : null;
   const exportSlot = el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap", alignItems: "center" } });
 
   const root = el("div", { class: "vr-cloud-results-bar" },
@@ -1942,25 +1960,27 @@ export function createCloudResultsToolbar({
       }, lbl))
     );
 
-    clear(viewSegSlot);
-    const viewDefs = [
-      ["grid", "瀑布流"],
-      ["list", "列表"],
-      ["split", "分栏"],
-    ];
-    viewSegSlot.append(
-      ...viewDefs.map(([m, lbl]) => el("button", {
-        type: "button",
-        class: "vr-cloud-view-btn" + (state.viewMode === m ? " is-active" : ""),
-        "aria-pressed": String(state.viewMode === m),
-        onClick: () => {
-          if (state.viewMode === m) return;
-          state.viewMode = m;
-          paintControls();
-          if (typeof onViewModeChange === "function") onViewModeChange(m);
-        },
-      }, lbl))
-    );
+    if (viewSegSlot) {
+      clear(viewSegSlot);
+      const viewDefs = [
+        ["grid", "瀑布流"],
+        ["list", "列表"],
+        ["split", "分栏"],
+      ];
+      viewSegSlot.append(
+        ...viewDefs.map(([m, lbl]) => el("button", {
+          type: "button",
+          class: "vr-cloud-view-btn" + (state.viewMode === m ? " is-active" : ""),
+          "aria-pressed": String(state.viewMode === m),
+          onClick: () => {
+            if (state.viewMode === m) return;
+            state.viewMode = m;
+            paintControls();
+            if (typeof onViewModeChange === "function") onViewModeChange(m);
+          },
+        }, lbl))
+      );
+    }
 
     clear(exportSlot);
     const visItems = Array.isArray(latestMeta.visibleItems) ? latestMeta.visibleItems : [];
@@ -2505,7 +2525,7 @@ function renderCloudCardsGrid(wrap, items, {
         it.publishedAt ? el("span", { class: "muted", style: { fontSize: "12px" } }, String(it.publishedAt).slice(0, 16).replace("T", " ")) : null
       );
 
-      const showSummary = Boolean(it.summary && !isDuplicateSummary(it.title, it.summary));
+      const summaryText = dedupSummaryText(it.title, it.summary);
 
       const metricBoxes = [
         { lbl: "阅读 / 播放", val: m.views ? fmtShortNum(m.views) : "—" },
@@ -2564,7 +2584,7 @@ function renderCloudCardsGrid(wrap, items, {
         metaBadges,
         el("h3", { class: "vr-cloud-split-title" }, it.title || it.authorName || `#${rankNo}`),
         coverWrap,
-        showSummary ? el("p", { class: "vr-cloud-split-summary" }, it.summary) : null,
+        summaryText ? el("p", { class: "vr-cloud-split-summary" }, summaryText) : null,
         el("div", { class: "vr-cloud-split-metrics" },
           ...metricBoxes.map((b) => el("div", { class: "vr-cloud-split-metric-box" + (b.highlight ? " is-highlight" : "") },
             el("span", null, b.lbl),
@@ -2673,7 +2693,7 @@ function renderCloudCardsGrid(wrap, items, {
       const rankTier = rankNo === 1 ? " is-gold" : (rankNo === 2 ? " is-silver" : (rankNo === 3 ? " is-bronze" : ""));
       const saveKey = it.id || `${keyPrefix}:${i}`;
       const extLink = resolveExternalPostLink(it);
-      const showSummary = Boolean(it.summary && !isDuplicateSummary(it.title, it.summary));
+      const summaryText = dedupSummaryText(it.title, it.summary);
 
       boardEl.append(
         el("article", {
@@ -2708,7 +2728,7 @@ function renderCloudCardsGrid(wrap, items, {
                 el("span", { class: "vr-hotspot-heat-val" }, `阅读 ${fmtShortNum(views)}`)
               )
             : null,
-          showSummary ? el("p", { class: "vr-hotspot-summary" }, it.summary) : null,
+          summaryText ? el("p", { class: "vr-hotspot-summary" }, summaryText) : null,
           el("div", { class: "vr-hotspot-acts" },
             onSearchTopic
               ? el("button", {
@@ -2874,7 +2894,7 @@ function renderCloudCardsGrid(wrap, items, {
     });
 
     const metricChips = buildUnifiedMetricChips(it, lf);
-    const showSummary = Boolean(it.summary && !isDuplicateSummary(it.title, it.summary));
+    const summaryText = dedupSummaryText(it.title, it.summary);
     const sourceBar = typeof sourceBadgeRenderer === "function" ? sourceBadgeRenderer(it, i) : null;
 
     cardEls.push(
@@ -2900,7 +2920,7 @@ function renderCloudCardsGrid(wrap, items, {
             class: "vr-rank-card-title",
             title: it.title || "",
           }, it.title || `#${rankNo}`),
-          showSummary ? el("p", { class: "vr-rank-card-summary" }, it.summary) : null,
+          summaryText ? el("p", { class: "vr-rank-card-summary" }, summaryText) : null,
           metricChips.length ? el("div", { class: "vr-rank-card-metrics" }, ...metricChips) : null,
           el("div", { class: "vr-rank-card-foot" },
             el("div", { class: "vr-rank-card-author" },
@@ -3060,12 +3080,10 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
 
     if (quoteErr) {
       const needLogin = /登录|401/.test(quoteErr);
-      shell.append(
-        el("div", { class: "vr-cloud-err" }, quoteErr),
-        needLogin
-          ? el("div", { class: "muted", style: { fontSize: "12.5px" } }, "请先点击左下角账号区域登录手绘风账号后再使用云端同步。")
-          : null
-      );
+      shell.append(el("div", { class: "vr-cloud-err" }, quoteErr));
+      if (needLogin) {
+        shell.append(el("div", { class: "muted", style: { fontSize: "12.5px" } }, "请先点击左下角账号区域登录手绘风账号后再使用云端同步。"));
+      }
       foot.append(el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "关闭"));
       return;
     }
@@ -3640,6 +3658,8 @@ export function createHotRanksController({
   onOpenArchive,
   initialCardSize = "2x",
   initialViewMode = "grid",
+  showViewModeSwitcher = false,
+  onViewModeChange = null,
 } = {}) {
   let recentRankArchives = [];
   let recentArchivesLoaded = false;
@@ -3740,6 +3760,7 @@ export function createHotRanksController({
       initialLowFan: rankState.lowFanFilter,
       initialSort: rankState.clientSort,
       initialViewMode: rankState.viewMode,
+      showViewModeSwitcher,
       placeholder: "筛当前榜单标题 / 作者…",
       onChange: (next) => {
         rankState.localKeyword = next.keyword;
@@ -3749,8 +3770,10 @@ export function createHotRanksController({
         renderResultsOnly();
       },
       onViewModeChange: (mode) => {
-        rankState.viewMode = normalizeViewMode(mode);
+        const next = normalizeViewMode(mode);
+        rankState.viewMode = next;
         renderResultsOnly();
+        onViewModeChange?.(next);
       },
       onSendToEditor: onSendToTopicEditor,
     });
@@ -4980,6 +5003,8 @@ export function createTopicSearchController({
   getSuggestedKeywords,
   initialCardSize = "2x",
   initialViewMode = "grid",
+  showViewModeSwitcher = false,
+  onViewModeChange = null,
 } = {}) {
   const saved = loadSavedTopicState();
   const initialProfile = TOPIC_SEARCH_PROFILES.find((p) => p.id === saved.profileId) || TOPIC_SEARCH_PROFILES[0];
@@ -5460,6 +5485,7 @@ export function createTopicSearchController({
       initialLowFan: st.lowFanFilter,
       initialSort: st.clientSort,
       initialViewMode: st.viewMode,
+      showViewModeSwitcher,
       placeholder: "筛当前结果标题 / 作者…",
       onChange: (next) => {
         st.localKeyword = next.keyword;
@@ -5470,8 +5496,10 @@ export function createTopicSearchController({
         renderTopicResultsOnly();
       },
       onViewModeChange: (mode) => {
-        st.viewMode = normalizeViewMode(mode);
+        const next = normalizeViewMode(mode);
+        st.viewMode = next;
         renderTopicResultsOnly();
+        onViewModeChange?.(next);
       },
       onSendToEditor: onSendToTopicEditor,
     });
@@ -6001,6 +6029,8 @@ export function createCloudArchiveController({
   onCountChange,
   initialCardSize = "2x",
   initialViewMode = "grid",
+  showViewModeSwitcher = false,
+  onViewModeChange = null,
 } = {}) {
   const st = {
     mode: "browse", // browse | search
@@ -6140,6 +6170,7 @@ export function createCloudArchiveController({
       initialLowFan: st.searchLowFanFilter,
       initialSort: st.searchClientSort,
       initialViewMode: st.viewMode,
+      showViewModeSwitcher,
       placeholder: "二次过滤命中结果…",
       onChange: (next) => {
         st.searchLocalKeyword = next.keyword;
@@ -6149,9 +6180,11 @@ export function createCloudArchiveController({
         renderSearchPaneBody();
       },
       onViewModeChange: (mode) => {
-        st.viewMode = normalizeViewMode(mode);
-        detailToolbar?.setViewMode(st.viewMode);
+        const next = normalizeViewMode(mode);
+        st.viewMode = next;
+        detailToolbar?.setViewMode(next);
         renderSearchPaneBody();
+        onViewModeChange?.(next);
       },
       onSendToEditor: onSendToTopicEditor,
     });
@@ -6180,6 +6213,7 @@ export function createCloudArchiveController({
       initialLowFan: st.lowFanFilter,
       initialSort: st.clientSort,
       initialViewMode: st.viewMode,
+      showViewModeSwitcher,
       placeholder: "筛当前档案标题 / 作者…",
       onChange: (next) => {
         st.localKeyword = next.keyword;
@@ -6189,9 +6223,11 @@ export function createCloudArchiveController({
         renderDetailItemsOnly();
       },
       onViewModeChange: (mode) => {
-        st.viewMode = normalizeViewMode(mode);
-        searchToolbar?.setViewMode(st.viewMode);
+        const next = normalizeViewMode(mode);
+        st.viewMode = next;
+        searchToolbar?.setViewMode(next);
         renderDetailItemsOnly();
+        onViewModeChange?.(next);
       },
       onSendToEditor: onSendToTopicEditor,
     });
