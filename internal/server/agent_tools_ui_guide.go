@@ -132,11 +132,11 @@ var staticCrossViewHelpEntries = []uiGuideCrossViewEntry{
 		Description:    "点击顶栏「✦ 灵感复刻」打开灵感复刻工作台，支持复刻图文、提取画风、提取构图与提取角色资产",
 	},
 	{
-		View: "remix", ViewLabel: "灵感复刻", TargetID: "remix.intents", TargetText: "复刻图文|提取画风|提取构图|提取角色资产|原样精仿|借风重做|自由发挥",
+		View: "remix", ViewLabel: "灵感复刻", TargetID: "remix.intents", TargetText: "复刻图文|提取画风|提取构图|提取角色资产|原样精仿|纯词复刻|借风重做|自由发挥",
 		Surface: "workspace", Region: "灵感复刻 · 左侧复刻目标与保真度面板",
-		NearbyControls: []string{"复刻图文", "提取画风", "提取构图", "提取角色资产", "原样精仿", "借风重做", "自由发挥"},
-		Label:          "灵感复刻·四大目标与三档保真度",
-		Description:    "选择复刻图文、提取画风、提取构图或提取角色资产，并在原样精仿（1:1 锁定）/借风重做/自由发挥间切换",
+		NearbyControls: []string{"复刻图文", "提取画风", "提取构图", "提取角色资产", "原样精仿", "纯词复刻", "借风重做", "自由发挥"},
+		Label:          "灵感复刻·四大目标与四档模式",
+		Description:    "选择复刻图文、提取画风、提取构图或提取角色资产，并在原样精仿 / 纯词复刻（无图参还原宫格）/ 借风重做 / 自由发挥间切换",
 	},
 	{
 		View: "remix", ViewLabel: "灵感复刻", TargetID: "remix.extract_asset", TargetText: "提取角色资产|AI 资产架构师|复刻图文|提取画风|提取构图",

@@ -645,11 +645,12 @@ func (s *Server) putCustomLayout(r *http.Request) (any, error) {
 		return nil, err
 	}
 	name := strings.TrimSpace(body.Name)
-	desc := strings.TrimSpace(firstStr(body.Description, body.PromptZh, body.PromptEn))
-	if name == "" || desc == "" {
+	promptZh := strings.TrimSpace(firstStr(body.PromptZh, body.Description, body.PromptEn))
+	desc := strings.TrimSpace(firstStr(body.Description, promptZh))
+	if name == "" || promptZh == "" {
 		return nil, bad("图型名称与排版约束不能为空")
 	}
-	promptEn := strings.TrimSpace(firstStr(body.PromptEn, desc))
+	promptEn := strings.TrimSpace(firstStr(body.PromptEn, promptZh))
 	docID := strings.TrimSpace(body.DocID)
 	if docID == "" {
 		docID = "mine:" + uuid.NewString()
@@ -684,11 +685,12 @@ func (s *Server) putCustomLayout(r *http.Request) (any, error) {
 		Category:       "mine",
 		Name:           name,
 		NameEn:         firstStr(body.NameEn, name),
+		Description:    desc,
 		Image:          cover,
 		Images:         imgList,
 		RemoteImageURL: remoteImgURL,
 		Keywords:       body.Keywords,
-		PromptZh:       desc,
+		PromptZh:       promptZh,
 		PromptEn:       promptEn,
 		License:        lic,
 		Source:         "mine",
@@ -2330,7 +2332,7 @@ func (s *Server) mineAnalyze(w http.ResponseWriter, r *http.Request) (any, error
 
 	promptText := "请仅提取以下参考图的纯粹视觉艺术语言（媒介、笔触线条、纸张材质肌理、色彩倾向、光影质感、空间氛围）。严禁描述任何具体人物、性别、发型、服饰、动物、道具、建筑或场景故事。只用一段精炼清晰的中文概括视觉特征即可。返回严格 JSON: {\"name\":\"画风名称（4-12字）\",\"description\":\"纯视觉艺术语言描述\"}"
 	if kind == "layout" {
-		promptText = "请仅提取以下参考图的画面构图与版面排版结构（视觉动线、区域网格划分、标题区/主体配图区/说明文案区位置与比例、边框分隔与留白机制）。不要描述具体画风笔触、不要描述具体人物或故事题材。只用一段清晰可复用的中文排版约束描述。返回严格 JSON: {\"name\":\"图型名称（4-12字）\",\"description\":\"构图与版面排版约束描述\"}"
+		promptText = "请仅提取以下参考图的精确画面构图与版面排版骨架，使其即使在不传参考图（纯文字生图）的情况下也能稳定复现网格结构：开头必须明确画格数量（单幅/上下两宫格/左右两宫格/四宫格/多格）、切分方向与面积比例（如上50%:下50%）、格间分隔线颜色粗细与外框留白，再逐区说明主体区与标题/注释文字区的空间位置；若为多宫格必须明确强调各格独立成框、严禁合并为单幅连续场景。严禁描述具体画风笔触、具体人物或故事题材。返回严格 JSON: {\"name\":\"图型名称（4-12字）\",\"description\":\"构图与版面排版约束中文描述\",\"promptZh\":\"无图参可直接复用的中文几何分格排版指令\",\"promptEn\":\"English geometric grid & zone layout blueprint with anti-collapse rule\"}"
 	}
 
 	buildResult := func(source, service, modelName, rawReply string) (map[string]any, error) {
@@ -2346,18 +2348,22 @@ func (s *Server) mineAnalyze(w http.ResponseWriter, r *http.Request) (any, error
 			return nil, bad("视觉解析模型返回格式无法解析，请确认所选模型支持看图（Vision）并重试")
 		}
 		desc := strings.TrimSpace(firstStr(out.Description, out.TraitsZh, out.PromptZh, out.TraitsEn, out.PromptEn))
-		if desc == "" {
+		promptZhVal := strings.TrimSpace(firstStr(out.PromptZh, out.TraitsZh, out.Description, out.PromptEn, out.TraitsEn))
+		if desc == "" && promptZhVal == "" {
 			return nil, bad("视觉解析模型未返回有效特征描述，请重试或切换支持视觉识图的模型")
+		}
+		if desc == "" {
+			desc = promptZhVal
 		}
 		res := map[string]any{
 			"source":      source,
 			"kind":        kind,
 			"name":        strings.TrimSpace(out.Name),
 			"description": desc,
-			"traitsZh":    desc,
+			"traitsZh":    firstStr(strings.TrimSpace(out.TraitsZh), desc),
 			"traitsEn":    firstStr(strings.TrimSpace(out.TraitsEn), desc),
-			"promptZh":    desc,
-			"promptEn":    firstStr(strings.TrimSpace(out.PromptEn), desc),
+			"promptZh":    promptZhVal,
+			"promptEn":    firstStr(strings.TrimSpace(out.PromptEn), promptZhVal),
 		}
 		if service != "" {
 			res["service"] = service

@@ -154,9 +154,36 @@ func decodeRemixDraft(raw string) (visualRemixPlan, error) {
 	}
 	for _, item := range pages {
 		row, _ := item.(map[string]any)
-		page := remixPage{Title: remixText(remixValue(row, "title", "name", "标题")), Subject: remixText(remixValue(row, "subject", "prompt", "description", "scene", "画面描述")), Copy: remixText(remixValue(row, "copy", "displayCopy", "text", "画面文字"))}
+		pageRatio := remixText(remixValue(row, "ratio", "aspectRatio", "aspect_ratio"))
+		pageTopo := decodeVisualTopology(remixValue(row, "topology", "layoutSpec", "layout_spec", "layout"), pageRatio)
+		pagePanels := decodeVisualPanels(remixValue(row, "panels", "gridPanels", "cells", "画格"), pageTopo)
+		if pageTopo != nil || len(pagePanels) > 0 {
+			pageTopo = NormalizeVisualTopology(pageTopo, pagePanels, pageRatio)
+			pagePanels = NormalizeVisualPanels(pagePanels, pageTopo)
+		}
+		page := remixPage{
+			Title:      remixText(remixValue(row, "title", "name", "标题")),
+			Subject:    remixText(remixValue(row, "subject", "prompt", "description", "scene", "画面描述")),
+			Copy:       remixText(remixValue(row, "copy", "displayCopy", "text", "画面文字")),
+			Ratio:      pageRatio,
+			Topology:   pageTopo,
+			Panels:     pagePanels,
+			HeaderText: remixText(remixValue(row, "headerText", "header_text", "headerOrFooterText", "bannerText", "跨格标题")),
+		}
 		if str, ok := item.(string); ok {
 			page.Subject = strings.TrimSpace(str)
+		}
+		if page.Subject == "" && len(page.Panels) > 0 {
+			var parts []string
+			if page.Topology != nil && page.Topology.PanelCount >= 2 {
+				parts = append(parts, page.Topology.Label)
+			}
+			for _, p := range page.Panels {
+				if p.Subject != "" {
+					parts = append(parts, p.Slot+"："+p.Subject)
+				}
+			}
+			page.Subject = strings.Join(parts, "；")
 		}
 		cast := row["cast"]
 		values, ok := cast.([]any)
@@ -251,6 +278,12 @@ func decodeRemixObservations(raw any) []remixObservation {
 				}
 			}
 		}
+		obsTopo := decodeVisualTopology(remixValue(row, "topology", "layoutSpec", "layout_spec", "layout"), "")
+		obsPanels := decodeVisualPanels(remixValue(row, "panels", "gridPanels", "cells", "画格"), obsTopo)
+		if obsTopo != nil || len(obsPanels) > 0 {
+			obsTopo = NormalizeVisualTopology(obsTopo, obsPanels, "")
+			obsPanels = NormalizeVisualPanels(obsPanels, obsTopo)
+		}
 		obs := remixObservation{
 			Index:              idx,
 			SourceImage:        remixText(remixValue(row, "sourceImage", "source_image")),
@@ -259,8 +292,10 @@ func decodeRemixObservations(raw any) []remixObservation {
 			Palette:            remixStringList(remixValue(row, "palette", "colors", "配色")),
 			DetectedCharacters: remixStringList(remixValue(row, "detectedCharacters", "detected_characters", "characters", "人物", "角色")),
 			StyleCues:          remixStringList(remixValue(row, "styleCues", "style_cues", "style", "画风特征")),
+			Topology:           obsTopo,
+			Panels:             obsPanels,
 		}
-		if obs.MainSubject == "" && obs.VisibleText == "" && len(obs.Palette) == 0 && len(obs.DetectedCharacters) == 0 && len(obs.StyleCues) == 0 {
+		if obs.MainSubject == "" && obs.VisibleText == "" && len(obs.Palette) == 0 && len(obs.DetectedCharacters) == 0 && len(obs.StyleCues) == 0 && obs.Topology == nil && len(obs.Panels) == 0 {
 			continue
 		}
 		out = append(out, obs)

@@ -3,6 +3,7 @@ import {
   api,
   bindLocalImgFallback,
   clear,
+  copyText,
   el,
   inkFeedback,
   isAuthCanceledError,
@@ -19,7 +20,13 @@ import { createHandrawLoaderOverlay } from "../handraw-loader.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { bindPageImagePaste, importTempReferenceFile } from "./ref-picker.js";
-import { renderModularExtractionPanel, renderVisionGroundingStrip } from "./remix-extract-panels.js";
+import {
+  compileNoRefRecreationPrompt,
+  formatTopologyBadgeText,
+  normalizeVisualTopology,
+  renderModularExtractionPanel,
+  renderVisionGroundingStrip,
+} from "./remix-extract-panels.js";
 import { ensureYouTubeLocalVideo } from "../yt-ejs-solver.js";
 
 const PRIMARY_REMIX_INTENTS = [
@@ -46,6 +53,16 @@ const FIDELITY_MODES = [
     reqPlaceholder: "留空 = 原样高清复刻；可填如「把图上文字换成『慢慢来，比较快』」「衣服改成浅蓝色」…",
   },
   {
+    id: "prompt_recreate",
+    icon: "🧬",
+    label: "纯词复刻",
+    sub: "无图参还原宫格/构图",
+    refMode: "text_only",
+    desc: "不传参考图，把原图的宫格分栏、每格画面与文字、画风反推成结构化提示词直出；留空=纯词复现原图，填新主题=锁死宫格构图换内容。",
+    reqLabel: "替换主题或文案（留空=纯词复现原图）",
+    reqPlaceholder: "留空 = 不传参考图、纯靠结构化提示词复现原图宫格与细节；填新主题 = 锁死原图宫格构图与画风，仅换内容…",
+  },
+  {
     id: "style_ref",
     icon: "🎨",
     label: "借风重做",
@@ -59,7 +76,7 @@ const FIDELITY_MODES = [
     id: "inspire",
     icon: "✨",
     label: "自由发挥",
-    sub: "纯文字借氛围",
+    sub: "仅借氛围全新构思",
     refMode: "text_only",
     desc: "仅借鉴参考图的氛围与版式节奏，生图时不附带原图，适合彻底换题的自由原创。",
     reqLabel: "新主题与创意方向",
@@ -179,18 +196,19 @@ function createRemixPageCountControl({ label = "生成页数", value = 1, onChan
 
 function fidelityToRefMode(fidelityMode) {
   if (fidelityMode === "exact") return "pixel_lock";
-  if (fidelityMode === "inspire") return "text_only";
+  if (fidelityMode === "prompt_recreate" || fidelityMode === "inspire") return "text_only";
   return "style_ref";
 }
 
 function getFidelityMeta(fidelityMode) {
-  return FIDELITY_MODES.find((m) => m.id === fidelityMode) || FIDELITY_MODES[1];
+  return FIDELITY_MODES.find((m) => m.id === fidelityMode) || FIDELITY_MODES.find((m) => m.id === "style_ref") || FIDELITY_MODES[0];
 }
 
-function getRefModeBadge(refMode) {
-  if (refMode === "pixel_lock") return { cls: "is-exact", text: "🎯 原样精仿" };
+function getRefModeBadge(refMode, fidelityMode = "", preserveLayout = false) {
+  if (refMode === "pixel_lock" || fidelityMode === "exact") return { cls: "is-exact", text: "🎯 原样精仿" };
+  if (fidelityMode === "prompt_recreate") return { cls: "is-recreate", text: "🧬 纯词复刻 · 无图参" };
   if (refMode === "text_only") return { cls: "is-text", text: "✨ 自由发挥" };
-  return { cls: "is-style", text: "🎨 借风重做" };
+  return { cls: "is-style", text: preserveLayout ? "🎨 借风重做 · 锁构图" : "🎨 借风重做" };
 }
 
 const REMIX_AUTO_SAVE_VIRAL_KEY = "handraw_remix_auto_save_viral";
@@ -293,6 +311,7 @@ function newDraft(rawNote) {
     images,
     selected: new Set(images.slice(0, 20)),
     fidelityMode: initFidelity,
+    preserveLayout: Boolean(note.preserveLayout),
     exactScope: "all", // "all" (1:1 per selected image) | "first" (only 1st image -> 1 page)
     multiImageMode: note.multiImageMode || "shared_ref",
     intent: note.intent || "note",
@@ -344,6 +363,7 @@ function computeDraftInputSig(d) {
     sel,
     intent: d.intent || "note",
     fidelityMode: d.fidelityMode || "style_ref",
+    preserveLayout: Boolean(d.preserveLayout),
     exactScope: d.exactScope || "all",
     multiImageMode: d.multiImageMode || "shared_ref",
     count: Number(d.count || 1),
@@ -398,10 +418,19 @@ function hydrateDraftFromTurn(turn) {
   const srcImgs = Array.isArray(turn?.sourceImages) ? turn.sourceImages.filter(Boolean) : [];
   const items = Array.isArray(turn?.items) ? turn.items : [];
   const refMode = String(turn?.remixRefMode || (turn?.exactRemix ? "pixel_lock" : "style_ref"));
-  const fidelityMode = refMode === "pixel_lock" ? "exact" : (refMode === "text_only" ? "inspire" : "style_ref");
+  const rawTurnFidelity = String(turn?.fidelityMode || "").trim();
+  const fidelityMode = ["exact", "prompt_recreate", "style_ref", "inspire"].includes(rawTurnFidelity)
+    ? rawTurnFidelity
+    : (refMode === "pixel_lock"
+        ? "exact"
+        : (refMode === "text_only"
+            ? (items.some((it) => it?.compiledPrompt) ? "prompt_recreate" : "inspire")
+            : "style_ref"));
+  const preserveLayout = Boolean(turn?.preserveLayout && fidelityMode === "style_ref");
   const d = newDraft({
     refs: srcImgs,
     fidelityMode,
+    preserveLayout,
     count: Math.max(1, items.length || srcImgs.length || 1),
     title: turn?.xhsCopy?.activeTitle || turn?.userMessage || "",
   });
@@ -418,22 +447,28 @@ function hydrateDraftFromTurn(turn) {
     d.plan = {
       intent: "note",
       fidelityMode,
+      preserveLayout: Boolean(turn?.preserveLayout || fidelityMode === "prompt_recreate"),
       exact: refMode === "pixel_lock",
       style: cleanStyle || "保持参考原图的视觉风格与色彩质感",
       styleName: d.styleName || "",
-      characters: [],
+      characters: Array.isArray(turn?.characters) ? [...turn.characters] : [],
       observations: Array.isArray(turn.observations) ? clonePlan(turn.observations) : [],
       visionMeta: turn.visionMeta ? clonePlan(turn.visionMeta) : null,
       pages: items.map((it, idx) => ({
         title: it.title || `第 ${idx + 1} 页`,
-        subject: it.subject || "",
-        copy: it.displayCopy || "",
-        cast: [],
+        subject: it.subjectEdited ? (it.subject || "") : (it.rawSubject || it.subject || ""),
+        copy: it.rawCopy !== undefined ? (it.rawCopy || "") : (it.displayCopy || ""),
+        cast: Array.isArray(it.cast) ? [...it.cast] : [],
         sourceImage: it.sourceImage || srcImgs[Math.min(idx, Math.max(0, srcImgs.length - 1))] || "",
         sourceImages: Array.isArray(it.sourceImages) && it.sourceImages.length ? [...it.sourceImages] : (it.sourceImage ? [it.sourceImage] : []),
         sourceImageIndices: Array.isArray(it.sourceImageIndices) ? [...it.sourceImageIndices] : [],
         refMode: it.refMode || refMode,
         ratio: it.ratio || "3:4",
+        topology: it.topology ? clonePlan(it.topology) : null,
+        panels: Array.isArray(it.panels) ? clonePlan(it.panels) : [],
+        headerText: it.headerText || "",
+        compiledPrompt: it.subjectEdited ? (it.subject || it.compiledPrompt || "") : (it.compiledPrompt || ""),
+        compiledPromptEn: it.compiledPromptEn || "",
       })),
       title: turn?.xhsCopy?.activeTitle || turn?.userMessage || "灵感复刻",
       content: turn?.xhsCopy?.content || "",
@@ -790,15 +825,19 @@ export async function renderRemix(root, ctx, params = {}) {
           note: [
             d.fidelityMode === "exact"
               ? "🎯 原样精仿：1:1 锁定原图构图与细节"
-              : d.fidelityMode === "inspire"
-                ? "✨ 自由发挥：借原图氛围与节奏重新创作"
-                : "🎨 借风重做：先核验 AI 看到了什么，再确认方案",
+              : d.fidelityMode === "prompt_recreate"
+                ? "🧬 纯词复刻：0 参考图，结构化反推还原宫格与细节"
+                : d.fidelityMode === "inspire"
+                  ? "✨ 自由发挥：借原图氛围与节奏重新创作"
+                  : "🎨 借风重做：先核验 AI 看到了什么，再确认方案",
             d.fidelityMode === "exact"
               ? "点击左下角「读图并生成图文方案」可先核验识图并逐字提取图中文字；若无需改字也可直接点「⚡ 跳过拆解直接 1:1 复刻」。"
-              : d.fidelityMode === "inspire"
-                ? "填好左侧你想画的新主题后点击读图。AI 会先向你核验它从原图中看到的视觉信息，再生成纯文字重绘方案。"
-                : "在左侧选图并点击读图（新主题留空将严格沿用原图题材与主角做同款变体）。读图后可先核验 AI 看到的画面，再调整画风、角色与分镜。",
-            `当前复刻方式：${fMeta.icon} ${fMeta.label}（${fMeta.sub}）· 读图完成后右侧顶部将第一时间展示「🔍 识图核验」，杜绝跑题瞎编。`,
+              : d.fidelityMode === "prompt_recreate"
+                ? "AI 会先识别原图是单幅还是两宫格/四宫格/漫画分格，逐格拆解主体、景别、光色与格内文字并编译为结构化反推提示词；新主题留空=纯词复现原图，填新主题=锁死宫格构图换内容。"
+                : d.fidelityMode === "inspire"
+                  ? "填好左侧你想画的新主题后点击读图。AI 会先向你核验它从原图中看到的视觉信息，再生成纯文字重绘方案。"
+                  : "在左侧选图并点击读图（新主题留空将严格沿用原图题材与主角做同款变体）。读图后可先核验 AI 看到的画面，再调整画风、角色与分镜。",
+            `当前复刻方式：${fMeta.icon} ${fMeta.label}（${fMeta.sub}）· 读图完成后右侧顶部将第一时间展示「🔍 识图核验」与版式拓扑检测。`,
           ],
           style: [
             "🎨 提取画风：提炼可跨题材复用的画风配方",
@@ -915,7 +954,15 @@ export async function renderRemix(root, ctx, params = {}) {
           sourceImageIndices: Array.isArray(p.sourceImageIndices) ? [...p.sourceImageIndices] : [],
           refMode: p.refMode || "",
           ratio: p.ratio || "",
+          topology: p.topology ? clonePlan(p.topology) : null,
+          panels: Array.isArray(p.panels) ? clonePlan(p.panels) : [],
+          headerText: p.headerText || "",
+          compiledPrompt: p.compiledPrompt || "",
+          compiledPromptEn: p.compiledPromptEn || "",
         }));
+        const effPlanPreserveLayout = planFidelity === "prompt_recreate"
+          ? true
+          : Boolean(d.plan.preserveLayout ?? d.preserveLayout);
         const snapshot = isModularPlan
           ? clonePlan(d.plan)
           : {
@@ -925,6 +972,7 @@ export async function renderRemix(root, ctx, params = {}) {
               characters: [...(d.plan.characters || [])],
               exact: isExactPlan,
               fidelityMode: planFidelity,
+              preserveLayout: effPlanPreserveLayout,
               multiImageMode: d.plan.multiImageMode || d.multiImageMode || "shared_ref",
               observations: prevObs,
               visionMeta: prevMeta,
@@ -938,6 +986,11 @@ export async function renderRemix(root, ctx, params = {}) {
                 sourceImageIndices: Array.isArray(p.sourceImageIndices) ? [...p.sourceImageIndices] : [],
                 refMode: p.refMode || planRefMode,
                 ratio: p.ratio || "",
+                topology: p.topology ? clonePlan(p.topology) : undefined,
+                panels: Array.isArray(p.panels) && p.panels.length ? clonePlan(p.panels) : undefined,
+                headerText: p.headerText || "",
+                compiledPrompt: p.compiledPrompt || "",
+                compiledPromptEn: p.compiledPromptEn || "",
               })),
               title: d.plan.title || "",
               content: d.plan.content || "",
@@ -964,6 +1017,8 @@ export async function renderRemix(root, ctx, params = {}) {
             instruction,
             characters: d.characters || "auto",
             exact: isExactPlan,
+            fidelityMode: planFidelity,
+            preserveLayout: effPlanPreserveLayout,
             modelRef: d.refineModelRef === "site:auto" ? "site:text" : d.refineModelRef,
           });
           if (unmounted || rev !== d.revision || draft !== d) {
@@ -978,6 +1033,7 @@ export async function renderRemix(root, ctx, params = {}) {
           }
           if (!next.visionMeta && prevMeta) next.visionMeta = prevMeta;
           if (!next.fidelityMode) next.fidelityMode = planFidelity;
+          if (next.preserveLayout === undefined) next.preserveLayout = effPlanPreserveLayout;
           if (!next.styleName && prevStyleName) next.styleName = prevStyleName;
           if (!isModularPlan && Array.isArray(next.pages)) {
             next.pages.forEach((pg, idx) => {
@@ -988,6 +1044,11 @@ export async function renderRemix(root, ctx, params = {}) {
               if ((!Array.isArray(pg.sourceImageIndices) || !pg.sourceImageIndices.length) && pm.sourceImageIndices.length) pg.sourceImageIndices = pm.sourceImageIndices;
               if (!pg.refMode && pm.refMode) pg.refMode = pm.refMode;
               if (!pg.ratio && pm.ratio) pg.ratio = pm.ratio;
+              if (!pg.topology && pm.topology) pg.topology = pm.topology;
+              if ((!Array.isArray(pg.panels) || !pg.panels.length) && pm.panels.length && next.pages.length === prevPagesMeta.length) {
+                pg.panels = pm.panels;
+              }
+              if (!pg.headerText && pm.headerText) pg.headerText = pm.headerText;
             });
           }
           d.prevPlan = clonePlan(snapshot);
@@ -1134,20 +1195,32 @@ export async function renderRemix(root, ctx, params = {}) {
       };
       mountGrounding();
 
+      const planPreserveLayout = planFidelity === "prompt_recreate"
+        ? true
+        : Boolean(plan.preserveLayout ?? d.preserveLayout);
+      const pagePromptSyncers = [];
+      const syncAllPageCompiledPrompts = () => {
+        pagePromptSyncers.forEach((fn) => fn());
+      };
+
       const contentWrap = el("div", { class: "rm-result-body" });
+      const headBadge = getRefModeBadge(planRefMode, planFidelity, planPreserveLayout);
       contentWrap.append(
         staleBanner,
         el("div", { class: "rm-head-bar" },
           el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
             el("h2", null, "出图方案 · " + plan.pages.length + " 页"),
-            el("span", { class: "rm-mode-pill " + getRefModeBadge(planRefMode).cls }, `${fMeta.icon} ${fMeta.label}`)
+            el("span", { class: "rm-mode-pill " + headBadge.cls }, headBadge.text)
           ),
           undoBtn
         ),
         groundingHost,
         ...(plan.warnings || []).map((text) => el("p", { class: "rm-summary rm-warning-note", role: "alert" }, text)),
         ...(plan.summary ? [el("p", { class: "rm-summary" }, plan.summary)] : []),
-        edit(plan, "style", "全套视觉设定", 3, () => persistDraftToSession(d)),
+        edit(plan, "style", "全套视觉设定", 3, () => {
+          syncAllPageCompiledPrompts();
+          persistDraftToSession(d);
+        }),
         styleSaveBar
       );
 
@@ -1223,7 +1296,10 @@ export async function renderRemix(root, ctx, params = {}) {
         cast.forEach((_, i) => {
           box.append(
             el("div", { class: "rm-cast-card" },
-              edit(cast, i, "角色 " + (i + 1) + " · 名称与固定外貌服饰", 3, () => persistDraftToSession(d)),
+              edit(cast, i, "角色 " + (i + 1) + " · 名称与固定外貌服饰", 3, () => {
+                syncAllPageCompiledPrompts();
+                persistDraftToSession(d);
+              }),
               el("div", { class: "rm-cast-card-foot" },
                 el("button", {
                   type: "button",
@@ -1272,16 +1348,73 @@ export async function renderRemix(root, ctx, params = {}) {
         p.sourceImage = bound.sourceImages[0] || "";
         p.sourceImageIndices = bound.sourceImageIndices;
 
-        const defaultSlideRatio = p.ratio || d.defaultRatio || "3:4";
+        const defaultSlideRatio = p.ratio || p.topology?.aspectRatio || d.defaultRatio || "3:4";
         if (!p.ratio) p.ratio = defaultSlideRatio;
 
-        const modeBadge = getRefModeBadge(p.refMode);
+        const normTopo = (p.topology || (Array.isArray(p.panels) && p.panels.length > 0))
+          ? normalizeVisualTopology(p.topology, p.panels, p.ratio)
+          : null;
+        if (normTopo && p.topology) {
+          p.topology = { ...p.topology, ...normTopo, aspectRatio: p.ratio };
+        }
+        const hasMultiPanels = Array.isArray(p.panels) && p.panels.length >= 2;
+        const isMultiTopo = Boolean(hasMultiPanels || (normTopo && (normTopo.panelCount >= 2 || normTopo.kind !== "single")));
+        const shouldCompilePage = Boolean(
+          planFidelity === "prompt_recreate" ||
+          isMultiTopo ||
+          planPreserveLayout ||
+          p.compiledPrompt
+        );
+
+        let refreshCompiledDrawer = () => {};
+        const syncPageCompiledPrompt = ({ syncSummaryFromPanels = false } = {}) => {
+          if (syncSummaryFromPanels && hasMultiPanels) {
+            const summarySegs = p.panels
+              .map((pn, pIdx) => {
+                const s = String(pn.subject || "").trim();
+                const slot = String(pn.slot || `第${pIdx + 1}格`).trim();
+                return s ? `【${slot}】${s}` : "";
+              })
+              .filter(Boolean);
+            if (summarySegs.length) p.subject = summarySegs.join("；");
+            p.copy = [p.headerText, ...p.panels.map((pn) => pn.text)]
+              .map((s) => String(s || "").trim())
+              .filter(Boolean)
+              .join(" / ");
+          }
+          if (!shouldCompilePage) return;
+          if (p.topology) p.topology.aspectRatio = p.ratio || "3:4";
+          const charGuideStr = (p.cast || [])
+            .map((n) => (cast[n - 1] ? `角色 ${n}：${cast[n - 1]}` : ""))
+            .filter(Boolean)
+            .join("；");
+          const compiled = compileNoRefRecreationPrompt({
+            topology: p.topology || normTopo,
+            panels: p.panels,
+            headerText: p.headerText,
+            subjectFallback: p.subject,
+            copyFallback: p.copy,
+            visualGuide: plan.style,
+            characterGuide: charGuideStr,
+            fallbackRatio: p.ratio || "3:4",
+          });
+          p.compiledPrompt = compiled.zh;
+          p.compiledPromptEn = compiled.en;
+          refreshCompiledDrawer();
+        };
+        if (shouldCompilePage && (!p.compiledPrompt || (hasMultiPanels && !String(p.subject || "").trim()))) {
+          syncPageCompiledPrompt({ syncSummaryFromPanels: hasMultiPanels && !String(p.subject || "").trim() });
+        }
+        pagePromptSyncers.push(() => syncPageCompiledPrompt());
+
+        const modeBadge = getRefModeBadge(p.refMode, planFidelity, planPreserveLayout);
         const ratioSel = el("select", {
           class: "input rm-slide-ratio-sel",
           "aria-label": `第 ${i + 1} 页画幅比例`,
           title: "本页画幅比例",
           onChange: (e) => {
             p.ratio = e.target.value;
+            syncPageCompiledPrompt();
             updateStickySummary();
             persistDraftToSession(d);
           },
@@ -1403,22 +1536,163 @@ export async function renderRemix(root, ctx, params = {}) {
         };
         paintSlideRefs();
 
+        const topoBadgeEl = isMultiTopo
+          ? el("span", {
+              class: "rm-topo-badge",
+              title: [
+                formatTopologyBadgeText(p.topology || normTopo, p.panels),
+                (p.topology || normTopo)?.divider,
+                (p.topology || normTopo)?.outerFrame,
+              ].filter(Boolean).join(" · "),
+            }, `📐 ${formatTopologyBadgeText(p.topology || normTopo, p.panels, { preferCount: true })}`)
+          : null;
+
         const slideHead = el("div", { class: "rm-slide-head" },
           el("div", { class: "rm-slide-head-left" },
             el("strong", null, "第 " + (i + 1) + " 页"),
             el("span", { class: "rm-ref-mode-pill " + modeBadge.cls }, modeBadge.text),
+            topoBadgeEl,
             p.refMode !== "text_only" ? refChipsHost : null,
             toggleRefEditBtn
           ),
           el("div", { class: "rm-slide-head-right" }, ratioSel, removePageBtn)
         );
 
+        let visualBodyNodes;
+        if (hasMultiPanels) {
+          const panelCards = p.panels.map((pn, pIdx) => {
+            const panelNum = Number(pn.index || pIdx + 1);
+            const slotLabel = String(pn.slot || `画格 ${panelNum}`).trim();
+            const metaInfo = [pn.shotScale, pn.textPlacement].map((s) => String(s || "").trim()).filter(Boolean).join(" · ");
+            return el("div", { class: "rm-panel-subcard" },
+              el("div", { class: "rm-panel-subhead" },
+                el("span", { class: "rm-panel-slot-tag" }, `第 ${panelNum} 格 · ${slotLabel}`),
+                metaInfo ? el("span", { class: "rm-panel-meta-tag" }, metaInfo) : null
+              ),
+              edit(pn, "subject", `第 ${panelNum} 格画面内容`, 2, () => {
+                syncPageCompiledPrompt({ syncSummaryFromPanels: true });
+                persistDraftToSession(d);
+              }),
+              edit(pn, "text", `第 ${panelNum} 格格内文字`, 1, () => {
+                syncPageCompiledPrompt({ syncSummaryFromPanels: true });
+                persistDraftToSession(d);
+              })
+            );
+          });
+          const panelsEditor = el("div", { class: "rm-panels-editor" },
+            el("div", { class: "rm-panels-head" },
+              el("span", null, `📐 分格独立编辑（共 ${p.panels.length} 格 · 修改即时同步反推提示词）`),
+              (p.topology || normTopo)?.splitRatio
+                ? el("span", { class: "muted", style: { fontWeight: "500", fontSize: "11.5px" } }, (p.topology || normTopo).splitRatio)
+                : null
+            ),
+            p.headerText
+              ? edit(p, "headerText", "跨格通栏主标题（无则留空）", 1, () => {
+                  syncPageCompiledPrompt({ syncSummaryFromPanels: true });
+                  persistDraftToSession(d);
+                })
+              : null,
+            ...panelCards
+          );
+          visualBodyNodes = [panelsEditor];
+        } else {
+          visualBodyNodes = [
+            edit(p, "subject", "画面描述", 4, () => {
+              syncPageCompiledPrompt();
+              persistDraftToSession(d);
+            }),
+            edit(p, "copy", "画面文字", 2, () => {
+              syncPageCompiledPrompt();
+              persistDraftToSession(d);
+            }),
+          ];
+        }
+
+        let compiledDrawerNode = null;
+        if (shouldCompilePage && p.compiledPrompt) {
+          let compiledOpen = Boolean(p._compiledOpen);
+          let compiledLang = p._compiledLang === "en" ? "en" : "zh";
+          const compiledBox = el("pre", { class: "rm-compiled-box" }, "");
+          const zhTab = el("button", {
+            type: "button",
+            class: "rm-compiled-lang-tab",
+            onClick: () => {
+              compiledLang = "zh";
+              p._compiledLang = "zh";
+              refreshCompiledDrawer();
+            },
+          }, "中文结构化提示词");
+          const enTab = el("button", {
+            type: "button",
+            class: "rm-compiled-lang-tab",
+            onClick: () => {
+              compiledLang = "en";
+              p._compiledLang = "en";
+              refreshCompiledDrawer();
+            },
+          }, "English Prompt");
+          const copyCompiledBtn = el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: async () => {
+              const txt = compiledLang === "en" && p.compiledPromptEn ? p.compiledPromptEn : (p.compiledPrompt || "");
+              const ok = await copyText(txt);
+              toast(ok ? "✓ 已复制结构化反推提示词" : "复制失败");
+            },
+          }, "📋 复制提示词");
+          const compiledBody = el("div", { class: "rm-compiled-body", hidden: !compiledOpen },
+            el("div", { class: "rm-compiled-toolbar" },
+              el("div", { class: "rm-compiled-lang-tabs" }, zhTab, enTab),
+              copyCompiledBtn
+            ),
+            compiledBox
+          );
+          const toggleCompiledBtn = el("button", {
+            type: "button",
+            class: "rm-compiled-toggle-btn",
+            "aria-expanded": String(compiledOpen),
+            onClick: () => {
+              compiledOpen = !compiledOpen;
+              p._compiledOpen = compiledOpen;
+              compiledBody.hidden = !compiledOpen;
+              toggleCompiledBtn.setAttribute("aria-expanded", String(compiledOpen));
+              toggleCompiledBtn.textContent = compiledOpen ? "📋 收起反推提示词 ▴" : "📋 查看 / 复制反推提示词 ▾";
+            },
+          }, compiledOpen ? "📋 收起反推提示词 ▴" : "📋 查看 / 复制反推提示词 ▾");
+
+          refreshCompiledDrawer = () => {
+            const hasEn = Boolean(p.compiledPromptEn);
+            enTab.hidden = !hasEn;
+            if (!hasEn && compiledLang === "en") compiledLang = "zh";
+            zhTab.classList.toggle("is-active", compiledLang === "zh");
+            enTab.classList.toggle("is-active", compiledLang === "en");
+            compiledBox.textContent = (compiledLang === "en" && hasEn) ? p.compiledPromptEn : (p.compiledPrompt || "");
+          };
+          refreshCompiledDrawer();
+
+          compiledDrawerNode = el("div", { class: "rm-compiled-drawer" },
+            el("div", { class: "rm-compiled-toggle-row" },
+              toggleCompiledBtn,
+              el("button", {
+                type: "button",
+                class: "btn-link",
+                style: { fontSize: "12px" },
+                onClick: async () => {
+                  const ok = await copyText(p.compiledPrompt || "");
+                  toast(ok ? "✓ 已复制结构化反推提示词" : "复制失败");
+                },
+              }, "一键复制")
+            ),
+            compiledBody
+          );
+        }
+
         const row = el("section", { class: "rm-slide" },
           slideHead,
           p.refMode !== "text_only" && selPaths.length > 1 ? refPickerHost : null,
           edit(p, "title", "页标题", 1, () => persistDraftToSession(d)),
-          edit(p, "subject", "画面描述", 4, () => persistDraftToSession(d)),
-          edit(p, "copy", "画面文字", 2, () => persistDraftToSession(d))
+          ...visualBodyNodes,
+          compiledDrawerNode
         );
         if (cast.length) {
           row.append(el("div", { class: "rm-line" }, "出镜",
@@ -1427,6 +1701,7 @@ export async function renderRemix(root, ctx, params = {}) {
               checked: p.cast.includes(idx + 1),
               onChange: (e) => {
                 p.cast = e.target.checked ? [...p.cast, idx + 1] : p.cast.filter((n) => n !== idx + 1);
+                syncPageCompiledPrompt();
                 persistDraftToSession(d);
               },
             }), " 角色 " + (idx + 1)))));
@@ -1448,9 +1723,13 @@ export async function renderRemix(root, ctx, params = {}) {
         const ratios = [...new Set(plan.pages.map((p) => p.ratio || "3:4"))];
         const ratioStr = ratios.length === 1 ? ratios[0] : `${ratios[0]} 等`;
         const boundCount = new Set(plan.pages.flatMap((p) => (p.refMode !== "text_only" ? (p.sourceImages || []) : []))).size;
-        const refDesc = planRefMode === "text_only"
-          ? "仅按文字重绘"
-          : (boundCount > 0 ? `挂 ${boundCount} 张原图${planRefMode === "pixel_lock" ? " 1:1 锁定" : "参考"}` : "无参考图");
+        const refDesc = planFidelity === "prompt_recreate"
+          ? "0 参考图 · 结构化纯词还原"
+          : (planRefMode === "text_only"
+              ? "仅按文字重绘"
+              : (boundCount > 0
+                  ? `挂 ${boundCount} 张原图${planRefMode === "pixel_lock" ? " 1:1 锁定" : (planPreserveLayout ? "参考+锁构图" : "参考")}`
+                  : "无参考图"));
         stickySummary.textContent = `${plan.pages.length} 页 · ${ratioStr} · ${fMeta.label} · ${refDesc}`;
       };
       updateStickySummary();
@@ -1482,11 +1761,19 @@ export async function renderRemix(root, ctx, params = {}) {
         },
       }, refineToggleLabel, refineDot);
 
-      const defaultConfirmLabel = isExactPlan ? "确认方案，1:1 原样精仿出图 →" : "确认方案，进入生图工作台 →";
+      const defaultConfirmLabel = isExactPlan
+        ? "确认方案，1:1 原样精仿出图 →"
+        : (planFidelity === "prompt_recreate" ? "确认方案，纯词无图参复刻出图 →" : "确认方案，进入生图工作台 →");
       const confirmBtn = button(
         defaultConfirmLabel,
         async () => {
-          if (!plan.style.trim() || plan.pages.some((p) => !p.subject.trim()) || !plan.title.trim() || !plan.content.trim()) {
+          syncAllPageCompiledPrompts();
+          const hasEmptyVisual = plan.pages.some((p) => {
+            const hasSubj = Boolean(String(p.subject || "").trim());
+            const hasPanels = Array.isArray(p.panels) && p.panels.some((pn) => String(pn?.subject || "").trim());
+            return !hasSubj && !hasPanels;
+          });
+          if (!plan.style.trim() || hasEmptyVisual || !plan.title.trim() || !plan.content.trim()) {
             return toast("请补全画面、视觉设定和笔记文案");
           }
           if (d.characters === "fixed" && !cast.length) return toast("请添加固定角色，或切换为不固定");
@@ -1506,17 +1793,23 @@ export async function renderRemix(root, ctx, params = {}) {
             const pages = await Promise.all(plan.pages.map(async (p, idx) => {
               const bound = resolvePageBindings(p, idx, selPaths, planRefMode);
               const leadSrc = bound.sourceImages[0] || "";
-              const ratio = p.ratio || (leadSrc ? await probeLocalImageRatio(leadSrc, d.defaultRatio || "3:4") : (d.defaultRatio || "3:4"));
+              const ratio = p.ratio || p.topology?.aspectRatio || (leadSrc ? await probeLocalImageRatio(leadSrc, d.defaultRatio || "3:4") : (d.defaultRatio || "3:4"));
               return {
                 title: p.title,
                 subject: p.subject,
                 copy: p.copy,
+                cast: [...(p.cast || [])],
                 sourceImage: leadSrc,
                 sourceImages: bound.sourceImages,
                 sourceImageIndices: bound.sourceImageIndices,
                 refMode: bound.refMode,
                 ratio,
                 characterGuide: p.cast.map((n) => "角色 " + n + "：" + cast[n - 1]).join("\n"),
+                topology: p.topology ? clonePlan(p.topology) : null,
+                panels: Array.isArray(p.panels) ? clonePlan(p.panels) : [],
+                headerText: p.headerText || "",
+                compiledPrompt: p.compiledPrompt || "",
+                compiledPromptEn: p.compiledPromptEn || "",
               };
             }));
             persistDraftToSession(d);
@@ -1525,6 +1818,7 @@ export async function renderRemix(root, ctx, params = {}) {
                 fidelityMode: planFidelity,
                 refMode: planRefMode,
                 exact: isExactPlan,
+                preserveLayout: planPreserveLayout,
                 sourceImages: [...selPaths],
                 pages,
                 style: plan.style,
@@ -1729,7 +2023,14 @@ export async function renderRemix(root, ctx, params = {}) {
     const effPaths = isExact && d.exactScope === "first" && paths.length > 1 ? [paths[0]] : paths;
     const effCount = isExact ? effPaths.length : d.count;
     const fidelityMode = intent === "note" ? (d.fidelityMode || "style_ref") : "style_ref";
-    const effStrength = fidelityMode === "exact" ? 100 : (fidelityMode === "style_ref" ? 75 : 35);
+    const effStrength = fidelityMode === "exact"
+      ? 100
+      : (fidelityMode === "prompt_recreate" ? 92 : (fidelityMode === "style_ref" ? 75 : 35));
+    const effPreserveLayout = intent === "note"
+      ? (fidelityMode === "exact" || fidelityMode === "prompt_recreate"
+          ? true
+          : (fidelityMode === "style_ref" ? Boolean(d.preserveLayout) : false))
+      : false;
     const keepOriginalTopic = intent === "note" && !String(d.request || "").trim() && fidelityMode !== "inspire";
     const multiImageMode = (effPaths.length > 1 && effCount < effPaths.length)
       ? (d.multiImageMode || "shared_ref")
@@ -1776,6 +2077,8 @@ export async function renderRemix(root, ctx, params = {}) {
         paths: effPaths,
         intent,
         fidelityMode: intent === "note" ? fidelityMode : undefined,
+        refMode: intent === "note" ? fidelityToRefMode(fidelityMode) : undefined,
+        preserveLayout: intent === "note" ? effPreserveLayout : undefined,
         multiImageMode: intent === "note" ? multiImageMode : undefined,
         keepOriginalTopic: intent === "note" ? keepOriginalTopic : undefined,
         dimensions: intent === "custom" ? (d.dimensions || ["style", "layout"]) : undefined,
@@ -2514,6 +2817,23 @@ export async function renderRemix(root, ctx, params = {}) {
     onClick: () => void makeFastExactAction(stickyFastExactBtn, stickyFastExactLabel),
   }, stickyFastExactLabel);
 
+  const preserveLayoutChk = el("input", {
+    type: "checkbox",
+    checked: Boolean(d.preserveLayout),
+    onChange: (e) => {
+      d.preserveLayout = Boolean(e.target.checked);
+      invalidate();
+      pulseAnchor(null, d.preserveLayout ? "seal" : "ink");
+    },
+  });
+  const preserveLayoutRow = el("div", { class: "rm-preserve-layout-row", hidden: true },
+    el("label", { class: "rm-autosave-toggle" },
+      preserveLayoutChk,
+      el("span", null, "🔒 保持原图宫格构图")
+    ),
+    el("span", { class: "muted", style: { fontSize: "11px" } }, "锁定分格比例，不打散重排")
+  );
+
   const fidelityCard = el("div", { class: "rm-fidelity-box" },
     el("div", { class: "rm-fidelity-top" },
       el("span", { class: "rm-section-kicker" }, "复刻方式"),
@@ -2521,6 +2841,7 @@ export async function renderRemix(root, ctx, params = {}) {
     ),
     fidelitySeg,
     fidelityDesc,
+    preserveLayoutRow,
     exactScopeRow
   );
 
@@ -2585,7 +2906,12 @@ export async function renderRemix(root, ctx, params = {}) {
   const syncTopicHint = () => {
     const isNote = (d.intent || "note") === "note";
     const emptyReq = !String(d.request || "").trim();
-    if (isNote && d.fidelityMode === "style_ref" && emptyReq) {
+    if (isNote && d.fidelityMode === "prompt_recreate") {
+      topicHint.hidden = false;
+      topicHint.textContent = emptyReq
+        ? "💡 当前留空：将纯靠反推的结构化提示词（0 参考图）精准复现原图的宫格分栏、每格画面文字与画风"
+        : "💡 已填新主题：将严格锁死原图宫格分栏与画风指纹（0 参考图），仅按新主题替换各格内容与文案";
+    } else if (isNote && d.fidelityMode === "style_ref" && emptyReq) {
       topicHint.hidden = false;
       topicHint.textContent = "💡 当前留空：AI 将严格沿用原图题材与主角做同款变体，不会擅自跑题";
     } else if (isNote && d.fidelityMode === "inspire" && emptyReq) {
@@ -2716,6 +3042,8 @@ export async function renderRemix(root, ctx, params = {}) {
     });
 
     fidelityDesc.textContent = fMeta.desc;
+    preserveLayoutChk.checked = Boolean(d.preserveLayout);
+    preserveLayoutRow.hidden = !(isNote && fm === "style_ref");
     const showFastExact = Boolean(isNote && fm === "exact" && selCount > 0);
     fastExactBtn.hidden = !showFastExact;
     stickyFastExactBtn.hidden = !showFastExact;

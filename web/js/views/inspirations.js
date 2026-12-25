@@ -2083,6 +2083,8 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
   let foldersList = Array.isArray(availableFolders) ? [...availableFolders] : [];
   if (cur.folder && !foldersList.includes(cur.folder)) foldersList.push(cur.folder);
   let showZh = false;
+  let showTemplate = false;
+  let lastReverseMeta = null;
   let isEditing = Boolean(opts.startEditing);
   let focusField = opts.focusField || "prompt";
 
@@ -2090,10 +2092,27 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
     const slots = Array.isArray(cur.slots) ? cur.slots : [];
     const slotValues = {};
     slots.forEach((s) => { if (s?.key) slotValues[s.key] = s.defaultValue || ""; });
+    const activeTopology = cur.topology || lastReverseMeta?.topology || null;
+    const activePanels = Array.isArray(cur.panels) && cur.panels.length
+      ? cur.panels
+      : (Array.isArray(lastReverseMeta?.panels) ? lastReverseMeta.panels : []);
+    const activeTemplateZh = String(cur.editableTemplateZh || lastReverseMeta?.editableTemplateZh || "").trim();
+    const topoPanelCount = Math.max(Number(activeTopology?.panelCount || 0), activePanels.length || 0);
+    const isMultiPanelTopo = Boolean(topoPanelCount >= 2 || (activeTopology?.kind && activeTopology.kind !== "single"));
+    const topoBadgeText = activeTopology
+      ? (isMultiPanelTopo
+          ? `${activeTopology.label || `${topoPanelCount}宫格`} · ${activeTopology.splitRatio || `${topoPanelCount} 格`}`
+          : (activeTopology.label || "单幅整图"))
+      : "";
 
     const imgSrc = cur.imagePath ? localImg(cur.imagePath, 760) : (cur.imageUrl ? remoteThumb(cur.imageUrl, 760) : "");
     const promptDisplay = el("div", { class: "insp-prompt-text" }, "");
     const updatePrompt = () => {
+      if (showTemplate && activeTemplateZh) {
+        promptDisplay.classList.remove("muted");
+        promptDisplay.textContent = activeTemplateZh;
+        return;
+      }
       const base = (showZh && cur.promptZh) ? cur.promptZh : (cur.prompt || cur.promptZh || "");
       if (base.trim()) {
         promptDisplay.classList.remove("muted");
@@ -2153,6 +2172,15 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
           const promptZh = String(result.promptZh || "").trim();
           const inferredTitle = String(result.title || "").trim();
           if (!prompt) throw new Error("模型未返回可用的提示词");
+          lastReverseMeta = {
+            topology: result.topology || r.topology || null,
+            panels: Array.isArray(result.panels || r.panels) ? (result.panels || r.panels) : [],
+            editableTemplateZh: String(result.editableTemplateZh || r.editableTemplateZh || "").trim(),
+            ratio: String(result.ratio || result.topology?.aspectRatio || r.topology?.aspectRatio || "").trim(),
+            fromReverse: true,
+          };
+          showTemplate = false;
+          if (promptZh && promptZh !== prompt) showZh = true;
           let nextItem = r.item || null;
           let titleUpdated = Boolean(r.titleUpdated);
           if (!nextItem) {
@@ -2184,11 +2212,30 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
       },
     }, "🧠 从图片反推提示词");
 
+    const templateBtn = activeTemplateZh
+      ? el("button", {
+          type: "button",
+          class: "btn btn-sm" + (showTemplate ? " btn-accent-soft" : ""),
+          title: "冻结原图宫格构图与画风骨架，只把可替换的主体与文字标为【可替换位】",
+          onClick: () => {
+            showTemplate = !showTemplate;
+            templateBtn.classList.toggle("btn-accent-soft", showTemplate);
+            templateBtn.textContent = showTemplate ? "看完整反推词" : "🧩 带【可替换位】模板";
+            updatePrompt();
+          },
+        }, showTemplate ? "看完整反推词" : "🧩 带【可替换位】模板")
+      : null;
+
     const langBtn = cur.promptZh && cur.prompt && cur.promptZh !== cur.prompt
       ? el("button", {
           type: "button",
           class: "btn btn-sm",
           onClick: () => {
+            showTemplate = false;
+            if (templateBtn) {
+              templateBtn.classList.remove("btn-accent-soft");
+              templateBtn.textContent = "🧩 带【可替换位】模板";
+            }
             showZh = !showZh;
             langBtn.textContent = showZh ? "看原版提示词" : "看中文理解版";
             updatePrompt();
@@ -2703,15 +2750,21 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
         ) : null,
         el("div", { class: "insp-prompt-box" },
           el("div", { class: "row", style: { justifyContent: "space-between", marginBottom: "6px", flexWrap: "wrap", gap: "6px" } },
-            el("strong", { style: { fontSize: "12.5px" } }, "提示词内容"),
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+              el("strong", { style: { fontSize: "12.5px" } }, "提示词内容"),
+              topoBadgeText
+                ? el("span", { class: "badge badge-accent", title: activeTopology?.divider ? `分隔样式：${activeTopology.divider}` : undefined }, `📐 ${topoBadgeText}`)
+                : null
+            ),
             el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
               orgBtn,
               reverseBtn,
+              templateBtn,
               langBtn,
               el("button", {
                 type: "button",
                 class: "btn btn-sm",
-                onClick: async () => toast((await copyText(promptDisplay.textContent)) ? "提示词已复制" : "复制失败"),
+                onClick: async () => toast((await copyText(promptDisplay.textContent)) ? (showTemplate ? "已复制带【可替换位】模板" : "提示词已复制") : "复制失败"),
               }, "📋 复制")
             )
           ),
@@ -2746,13 +2799,17 @@ function openLocalInspirationDetail(item, ctx, onChanged, availableFolders = [],
             class: "btn btn-primary",
             onClick: () => {
               const finalPrompt = promptDisplay.textContent;
-              const hasSkill = Boolean(cur.suggestedStyle || cur.recipe?.styleIds?.length || cur.recipe?.layoutId);
+              const looksStructuredReverse = /宫格|独立画格|版式铁律|【第\s*1\s*格|\[Panel\s*1/i.test(finalPrompt);
+              const forceDirect = Boolean(lastReverseMeta?.fromReverse || isMultiPanelTopo || showTemplate || looksStructuredReverse);
+              const hasSkill = !forceDirect && Boolean(cur.recipe?.styleIds?.length || cur.recipe?.layoutId);
+              const effRatio = activeTopology?.aspectRatio || lastReverseMeta?.ratio || cur.recipe?.ratio || "";
               closeModal();
               ctx.go("create", {
                 directPrompt: !hasSkill,
+                ...(effRatio ? { ratio: effRatio } : {}),
                 forkOf: hasSkill ? (cur.workId || "") : "",
                 forkTitle: cur.title || "",
-                style: hasSkill ? (cur.suggestedStyle || cur.recipe?.styleIds?.[0] || "") : "",
+                style: hasSkill ? (cur.recipe?.styleIds?.[0] || cur.suggestedStyle || "") : "",
                 recipe: hasSkill ? (cur.recipe || (cur.suggestedStyle ? { styleIds: [cur.suggestedStyle] } : {})) : undefined,
                 theme: finalPrompt,
               });
@@ -3463,7 +3520,10 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
               type: "button",
               class: "btn btn-sm",
               onClick: async () => {
-                const hasSkill = Boolean(item.suggestedStyle || item.recipe?.styleIds?.length || item.recipe?.layoutId);
+                const rawPromptText = String(item.prompt || item.promptZh || item.rawText || item.title || "").trim();
+                const looksStructuredReverse = /宫格|独立画格|版式铁律|【第\s*1\s*格|\[Panel\s*1/i.test(rawPromptText) || Number(item.topology?.panelCount || 0) >= 2;
+                const hasSkill = !looksStructuredReverse && Boolean(item.recipe?.styleIds?.length || item.recipe?.layoutId);
+                const effRatio = item.topology?.aspectRatio || item.recipe?.ratio || "";
                 let remixRefs = [];
                 let remixRefMeta = [];
                 if (Array.isArray(item.refSpecs) && item.refSpecs.length) {
@@ -3481,11 +3541,12 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
                 }
                 ctx.go("create", {
                   directPrompt: !hasSkill,
+                  ...(effRatio ? { ratio: effRatio } : {}),
                   forkOf: hasSkill ? (item.workId || "") : "",
                   forkTitle: item.title || "",
-                  style: hasSkill ? (item.suggestedStyle || item.recipe?.styleIds?.[0] || "") : "",
+                  style: hasSkill ? (item.recipe?.styleIds?.[0] || item.suggestedStyle || "") : "",
                   recipe: hasSkill ? (item.recipe || (item.suggestedStyle ? { styleIds: [item.suggestedStyle] } : {})) : undefined,
-                  theme: item.prompt || item.promptZh || item.rawText || item.title,
+                  theme: rawPromptText,
                   ...(remixRefs.length ? { refs: remixRefs, refMeta: remixRefMeta } : {}),
                 });
               },

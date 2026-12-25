@@ -492,6 +492,7 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 	if in.OrderedComicText {
 		in.Language = "zh"
 	}
+	explicitPureImage := strings.EqualFold(strings.TrimSpace(in.Mode), "pure-image")
 	res := Result{Labels: []string{}}
 	if in.Mode == "" {
 		in.Mode = "pure-image"
@@ -668,7 +669,7 @@ func Build(p *resources.Pack, r Rules, in Input) (Result, error) {
 			// models do not invent prose caption boxes inside comic panels. Social cards (SC-*)
 			// are unaffected and continue to receive full graphic-text instructions.
 			res.GraphicText = in.ComicBubble
-		} else if !isEcom && !in.SuppressGraphicTextSuffix {
+		} else if !isEcom && !in.SuppressGraphicTextSuffix && !explicitPureImage {
 			parts = append(parts, r.GraphicTextSuffix)
 			res.GraphicText = true
 		} else {

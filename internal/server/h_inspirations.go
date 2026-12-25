@@ -2058,12 +2058,18 @@ func (s *Server) inspirationsReversePrompt(w http.ResponseWriter, r *http.Reques
 	if len(dataURLs) == 0 {
 		return nil, bad("图片文件不存在或无法读取，请先重新保存图片")
 	}
-	system := `你是专业的生图提示词逆向分析师。只根据图片中可见内容提炼方案，不猜测图片外的故事或不可见信息。只输出合法 JSON。`
-	user := `请分析图片并生成可直接用于图像生成模型的方案。提示词必须自包含，避免“同上、她、他、主角”等指代。返回 JSON：{"prompt":"完整正向提示词","promptZh":"完整中文提示词","negativePrompt":"建议避免的内容","title":"不超过22字标题","ratio":"如 1:1/4:5/16:9，不确定留空","style":"画面风格","subject":"主体","composition":"构图与镜头","lighting":"光线与色彩","text":"可见文字，没有则为空"}`
+	detectedRatio := detectImageAspectRatio(image)
+	topoInst := BuildVisualTopologyVLMInstruction([]string{detectedRatio}, true)
+	system := `你是专业的无图参生图提示词逆向分析师。严格基于图片中真实可见内容进行版面拓扑优先的结构化反推，不猜测图片外的故事，不用 8K/masterpiece 等空洞堆词。只输出合法 JSON。`
+	user := fmt.Sprintf(`请对图片进行高精度无图参反推，生成无需附带参考图即可稳定还原原图构图（尤其是两宫格/四宫格/多格分栏）与画风的结构化提示词方案。提示词必须自包含，严禁出现“同上、她、他、主角”等指代。
+%s
+额外输出 editableTemplateZh：在锁死画幅、宫格分栏骨架、分隔线与画风指纹的前提下，仅把主体和文字用【可替换内容】括出，方便创作者直接套模板换内容。
+返回严格 JSON：
+{"topology":{"kind":"single|split_2_tb|split_2_lr|grid_2x2|grid_3_tb|grid_3_lr|comic_asymmetric|infographic_zones","panelCount":1,"splitRatio":"","divider":"","outerFrame":"","aspectRatio":"%s"},"headerText":"","panels":[{"index":1,"slot":"主画面或上格/下格","shotScale":"景别机位","subject":"本格独立完整画面描述","envLighting":"本格背景与光色","text":"仅属于本格的逐字文字","textPlacement":"格内文字位置与字形"}],"styleFingerprint":{"primaryMedium":"绘画/摄影媒介","lineAndEdge":"线条与边缘特征","colorGrammar":"3-5个主辅色与占比","shadingAndTexture":"光影与材质肌理"},"prompt":"完整英文正向提示词（多宫格必须拓扑前置+逐格分段+防合并约束）","promptZh":"完整中文正向提示词（多宫格必须拓扑前置+逐格分段+防合并约束）","editableTemplateZh":"保留宫格骨架与画风的【可替换位】中文模板","negativePrompt":"建议避免的内容（多宫格须包含防止合并画格/漏分隔线）","title":"不超过22字标题","ratio":"%s","style":"解耦画风描述（无具体物体）","subject":"主体概括","composition":"构图与分格拓扑概述","lighting":"光线与色彩","text":"图中可见文字汇总，没有则为空"}`, topoInst, detectedRatio, detectedRatio)
 	res, err := s.executeHostChatWithJSONFallback(r.Context(), hostChatRequest{
 		ModelRef: "", Scene: "canvas", Capability: "vision", System: system,
 		Messages: []providers.ChatMessage{{Role: "user", Content: []any{map[string]any{"type": "text", "text": user}, map[string]any{"type": "image_url", "image_url": map[string]any{"url": dataURLs[0]}}}}},
-		JSONMode: true, MaxTokens: 1800,
+		JSONMode: true, MaxTokens: 3600,
 	})
 	if err != nil {
 		return nil, bad("图片反推提示词失败：" + err.Error())
@@ -2078,25 +2084,94 @@ func (s *Server) inspirationsReversePrompt(w http.ResponseWriter, r *http.Reques
 	if err := json.Unmarshal([]byte(text), &parsed); err != nil {
 		return nil, bad("模型未返回完整的提示词方案，请重试")
 	}
-	prompt := strings.TrimSpace(asString(parsed["prompt"]))
-	promptZh := strings.TrimSpace(asString(parsed["promptZh"]))
-	if prompt == "" {
-		prompt = promptZh
+	effRatio := firstStr(strings.TrimSpace(asString(parsed["ratio"])), detectedRatio)
+	topo := decodeVisualTopology(parsed["topology"], effRatio)
+	panels := decodeVisualPanels(parsed["panels"], topo)
+	if topo != nil || len(panels) > 0 {
+		topo = NormalizeVisualTopology(topo, panels, effRatio)
+		panels = NormalizeVisualPanels(panels, topo)
+	} else {
+		topo = NormalizeVisualTopology(&VisualTopology{Kind: "single", PanelCount: 1, AspectRatio: effRatio}, nil, effRatio)
 	}
-	if prompt == "" {
+	styleFP := decodeVisualStyleFingerprint(parsed["styleFingerprint"])
+	headerText := strings.TrimSpace(asString(parsed["headerText"]))
+	parsed["topology"] = topo
+	if len(panels) > 0 {
+		parsed["panels"] = panels
+	}
+	parsed["ratio"] = firstStr(topo.AspectRatio, effRatio)
+
+	promptStr := strings.TrimSpace(asString(parsed["prompt"]))
+	promptZh := strings.TrimSpace(asString(parsed["promptZh"]))
+	isMultiPanel := topo.PanelCount >= 2 || len(panels) >= 2
+	if isMultiPanel || (promptZh == "" && promptStr == "") {
+		compiledZh, compiledEn := CompileNoRefRecreationPrompt(VisualTopologySpec{
+			Topology:         topo,
+			HeaderText:       headerText,
+			Panels:           panels,
+			StyleFingerprint: styleFP,
+			SubjectFallback:  firstStr(strings.TrimSpace(asString(parsed["subject"])), promptZh, promptStr),
+			CopyFallback:     strings.TrimSpace(asString(parsed["text"])),
+		}, strings.TrimSpace(asString(parsed["style"])), "", effRatio)
+		if isMultiPanel || promptZh == "" {
+			promptZh = compiledZh
+		}
+		if isMultiPanel || promptStr == "" {
+			// For multi-panel grids, prefer the topology-first compiled prompt so zero-ref generation never collapses panels.
+			promptStr = compiledZh
+			if compiledEn != "" && strings.TrimSpace(asString(parsed["promptEn"])) == "" {
+				parsed["promptEn"] = compiledEn
+			}
+		}
+		parsed["promptZh"] = promptZh
+		parsed["prompt"] = promptStr
+	} else {
+		// Ensure single-panel prompts still preserve composition & ratio clarity (#916).
+		if promptStr == "" {
+			promptStr = promptZh
+		}
+		if promptZh == "" {
+			promptZh = promptStr
+		}
+		if comp := strings.TrimSpace(asString(parsed["composition"])); comp != "" && !strings.Contains(promptZh, comp) {
+			promptZh = strings.TrimSpace("构图与版式：" + comp + "。\n" + promptZh)
+			if promptStr == strings.TrimSpace(asString(parsed["promptZh"])) || promptStr == "" {
+				promptStr = promptZh
+			}
+		}
+		parsed["prompt"] = promptStr
+		parsed["promptZh"] = promptZh
+	}
+	if strings.TrimSpace(asString(parsed["editableTemplateZh"])) == "" {
+		parsed["editableTemplateZh"] = promptZh
+	}
+	if promptStr == "" {
 		return nil, bad("模型未返回可用的提示词，请重试")
 	}
-	resp := map[string]any{"ok": true, "result": parsed}
+	finalRatio := firstStr(strings.TrimSpace(asString(parsed["ratio"])), effRatio)
+	resp := map[string]any{
+		"ok":                 true,
+		"result":             parsed,
+		"topology":           topo,
+		"panels":             panels,
+		"editableTemplateZh": strings.TrimSpace(asString(parsed["editableTemplateZh"])),
+	}
 	if !shouldApply {
 		return resp, nil
 	}
 
 	d := item.inspirationData
-	d.Prompt = prompt
+	d.Prompt = promptStr
 	if promptZh != "" {
 		d.PromptZh = promptZh
 	}
-	d.RawText = prompt
+	d.RawText = promptStr
+	if finalRatio != "" {
+		if d.Recipe == nil {
+			d.Recipe = map[string]any{}
+		}
+		d.Recipe["ratio"] = finalRatio
+	}
 	titleUpdated := false
 	if newTitle := strings.TrimSpace(asString(parsed["title"])); newTitle != "" && isDefaultInspirationTitle(d.Title) {
 		d.Title = firstNRunes(newTitle, 24)

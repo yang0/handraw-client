@@ -1,7 +1,254 @@
-// 灵感复刻 · 识图核验条 & 模块化定向拆解结果面板（画风卡 / 构图图型卡 / 复用资产蓝图工作台 / 自定义组合）(#887, #899, #901)
+// 灵感复刻 · 识图核验条 & 模块化定向拆解结果面板（画风卡 / 构图图型卡 / 复用资产蓝图工作台 / 自定义组合）(#887, #899, #901, #916)
 import { api, bindLocalImgFallback, el, inkFeedback, localImg, toast } from "../api.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { mountAssetBlueprintWorkbench } from "./asset-architect.js";
+
+function inferTopologyKindByCount(panelCount) {
+  if (panelCount === 2) return "split_2_tb";
+  if (panelCount === 3) return "grid_3_tb";
+  if (panelCount === 4) return "grid_2x2";
+  if (panelCount > 4) return "comic_asymmetric";
+  return "single";
+}
+
+export function normalizeTopologyKind(raw, panelCount = 1) {
+  const s = String(raw || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const cnt = Number(panelCount || 0);
+  if (["split_2_tb", "split_2_vertical", "vertical_2", "top_bottom", "2_panel_vertical", "two_panel_vertical", "上下两宫格", "上下分格", "上下二分"].includes(s)) return "split_2_tb";
+  if (["split_2_lr", "split_2_horizontal", "horizontal_2", "left_right", "2_panel_horizontal", "two_panel_horizontal", "左右两宫格", "左右分格", "左右对比"].includes(s)) return "split_2_lr";
+  if (["grid_2x2", "2x2", "4_panel", "four_panel", "quad", "四宫格"].includes(s)) return "grid_2x2";
+  if (["grid_3_tb", "split_3_tb", "3_panel_vertical", "three_panel_vertical", "三格竖排", "三宫格竖排"].includes(s)) return "grid_3_tb";
+  if (["grid_3_lr", "split_3_lr", "3_panel_horizontal", "three_panel_horizontal", "三格横排", "三宫格横排"].includes(s)) return "grid_3_lr";
+  if (["comic_asymmetric", "comic", "comic_multi", "comic_strip", "manga", "storyboard", "漫画分格", "不规则分格"].includes(s)) return "comic_asymmetric";
+  if (["infographic_zones", "infographic", "poster_zones", "multi_zone", "collage", "多区信息图", "多区排版"].includes(s)) return "infographic_zones";
+  if (["single", "full", "full_bleed", "单幅", "单幅整图", "单图"].includes(s)) {
+    return cnt >= 2 ? inferTopologyKindByCount(cnt) : "single";
+  }
+  if (s.includes("上下") && (s.includes("两") || s.includes("2") || s.includes("双"))) return "split_2_tb";
+  if (s.includes("左右") && (s.includes("两") || s.includes("2") || s.includes("双") || s.includes("对比"))) return "split_2_lr";
+  if (s.includes("四宫格") || s.includes("2x2") || s.includes("四格")) return "grid_2x2";
+  if (s.includes("三格") && s.includes("横")) return "grid_3_lr";
+  if (s.includes("三格") || s.includes("三宫格")) return "grid_3_tb";
+  if (s.includes("漫画") || s.includes("分格")) return "comic_asymmetric";
+  if (s.includes("信息图") || s.includes("多区")) return "infographic_zones";
+  return cnt >= 2 ? inferTopologyKindByCount(cnt) : "single";
+}
+
+export function normalizeTopologyLabel(kind, panelCount = 1, rawLabel = "") {
+  const cleanLabel = String(rawLabel || "").trim();
+  if (cleanLabel) return cleanLabel;
+  const cnt = Number(panelCount || 0);
+  const k = normalizeTopologyKind(kind, cnt);
+  switch (k) {
+    case "split_2_tb": return "上下两宫格";
+    case "split_2_lr": return "左右两宫格";
+    case "grid_2x2": return "四宫格";
+    case "grid_3_tb": return "三格竖排";
+    case "grid_3_lr": return "三格横排";
+    case "comic_asymmetric": return cnt >= 2 ? `${cnt} 格漫画分格` : "漫画分格";
+    case "infographic_zones": return "多区信息图";
+    default: return "单幅整图";
+  }
+}
+
+function topologyLabelEn(kind, panelCount = 1) {
+  const cnt = Number(panelCount || 0);
+  switch (normalizeTopologyKind(kind, cnt)) {
+    case "split_2_tb": return "2-panel vertical split-screen (top and bottom)";
+    case "split_2_lr": return "2-panel horizontal split-screen (left and right)";
+    case "grid_2x2": return "4-panel 2x2 grid";
+    case "grid_3_tb": return "3-panel vertical stack";
+    case "grid_3_lr": return "3-panel horizontal triptych";
+    case "comic_asymmetric": return cnt >= 2 ? `${cnt}-panel comic storyboard layout` : "multi-panel comic storyboard layout";
+    case "infographic_zones": return "multi-zone structured infographic layout";
+    default: return "single full-frame composition";
+  }
+}
+
+function defaultSplitRatioForKind(kind, panelCount) {
+  switch (kind) {
+    case "split_2_tb": return "上50% : 下50%";
+    case "split_2_lr": return "左50% : 右50%";
+    case "grid_2x2": return "2行×2列等分（各占25%）";
+    case "grid_3_tb": return "上/中/下三等分";
+    case "grid_3_lr": return "左/中/右三等分";
+    case "comic_asymmetric": return panelCount >= 2 ? `共 ${panelCount} 个错落分格` : "多格漫画分区";
+    case "infographic_zones": return "分区信息块网格";
+    default: return "";
+  }
+}
+
+function defaultDividerForKind(kind) {
+  switch (kind) {
+    case "split_2_tb":
+    case "grid_3_tb": return "清晰水平分隔带";
+    case "split_2_lr":
+    case "grid_3_lr": return "清晰竖直分隔带";
+    case "grid_2x2": return "清晰十字分隔线";
+    case "comic_asymmetric": return "清晰漫画格边框与留白槽";
+    case "infographic_zones": return "清晰分区边框与留白间距";
+    default: return "";
+  }
+}
+
+function defaultPanelSlot(kind, idx, total) {
+  if (kind === "split_2_tb") return idx === 1 ? "上格" : "下格";
+  if (kind === "split_2_lr") return idx === 1 ? "左格" : "右格";
+  if (kind === "grid_2x2") return ["左上格", "右上格", "左下格", "右下格"][idx - 1] || `第${idx}格`;
+  if (kind === "grid_3_tb") return ["上格", "中格", "下格"][idx - 1] || `第${idx}格`;
+  if (kind === "grid_3_lr") return ["左格", "中格", "右格"][idx - 1] || `第${idx}格`;
+  return total <= 1 ? "主画面" : `第${idx}格`;
+}
+
+export function normalizeVisualTopology(rawTopo, rawPanels = [], fallbackRatio = "3:4") {
+  const panelList = Array.isArray(rawPanels) ? rawPanels.filter(Boolean) : [];
+  if (!rawTopo && !panelList.length) return null;
+  const t = rawTopo && typeof rawTopo === "object" ? { ...rawTopo } : {};
+  let panelCount = Math.max(Number(t.panelCount || 0), panelList.length);
+  const kind = normalizeTopologyKind(t.kind || t.label, panelCount);
+  if ((kind === "split_2_tb" || kind === "split_2_lr") && panelCount < 2) panelCount = 2;
+  else if ((kind === "grid_3_tb" || kind === "grid_3_lr") && panelCount < 3) panelCount = 3;
+  else if (kind === "grid_2x2" && panelCount < 4) panelCount = 4;
+  else if (kind === "single" && panelCount <= 0) panelCount = 1;
+  else if (kind !== "single" && panelCount < 2) panelCount = Math.max(2, panelList.length || 2);
+  panelCount = Math.min(9, panelCount);
+  const label = normalizeTopologyLabel(kind, panelCount, t.label);
+  const splitRatio = String(t.splitRatio || "").trim() || (panelCount >= 2 ? defaultSplitRatioForKind(kind, panelCount) : "");
+  const divider = String(t.divider || "").trim() || (panelCount >= 2 ? defaultDividerForKind(kind) : "");
+  const outerFrame = String(t.outerFrame || "").trim();
+  const aspectRatio = String(t.aspectRatio || fallbackRatio || "3:4").trim();
+  return { kind, label, panelCount, splitRatio, outerFrame, divider, aspectRatio };
+}
+
+export function formatTopologyBadgeText(rawTopo, rawPanels = [], { preferCount = false } = {}) {
+  const topo = normalizeVisualTopology(rawTopo, rawPanels);
+  if (!topo) return "";
+  if (topo.panelCount >= 2 || topo.kind !== "single") {
+    if (!preferCount && topo.splitRatio) {
+      return `${topo.label} · ${topo.splitRatio}`;
+    }
+    return `${topo.label} · ${topo.panelCount} 格`;
+  }
+  return topo.label || "单幅整图";
+}
+
+/**
+ * Deterministic client-side mirror of Go's `CompileNoRefRecreationPrompt` (#916).
+ * Live-recompiles Chinese & English structured prompts whenever the user edits
+ * per-panel scene/text, headerText, visualGuide, cast, or ratio.
+ */
+export function compileNoRefRecreationPrompt({
+  topology = null,
+  panels = [],
+  headerText = "",
+  subjectFallback = "",
+  copyFallback = "",
+  visualGuide = "",
+  characterGuide = "",
+  fallbackRatio = "3:4",
+} = {}) {
+  const rawPanels = Array.isArray(panels) ? panels.filter(Boolean) : [];
+  const topo = normalizeVisualTopology(topology || { kind: "single", panelCount: 1, aspectRatio: fallbackRatio }, rawPanels, fallbackRatio);
+  const ratio = topo.aspectRatio || String(fallbackRatio || "3:4").trim();
+  const isMulti = topo.panelCount >= 2 || (topo.kind && topo.kind !== "single");
+
+  const normPanels = rawPanels
+    .map((p, idx) => ({
+      index: idx + 1,
+      slot: String(p.slot || "").trim() || defaultPanelSlot(topo.kind, idx + 1, rawPanels.length),
+      shotScale: String(p.shotScale || "").trim(),
+      subject: String(p.subject || "").trim(),
+      envLighting: String(p.envLighting || "").trim(),
+      text: String(p.text || "").trim(),
+      textPlacement: String(p.textPlacement || "").trim(),
+    }))
+    .filter((p) => p.subject || p.text || p.envLighting)
+    .slice(0, 9)
+    .map((p, idx) => ({ ...p, index: idx + 1 }));
+
+  const zhLines = [];
+  const enLines = [];
+
+  if (isMulti) {
+    const geom = [`${ratio}画幅`, `整张画面严格划分为 ${topo.panelCount} 个独立画格`];
+    if (topo.splitRatio) geom.push(`分区比例：${topo.splitRatio}`);
+    if (topo.divider) geom.push(`格间采用${topo.divider}`);
+    if (topo.outerFrame) geom.push(topo.outerFrame);
+    zhLines.push(`${topo.label}（${geom.join("，")}）。`);
+
+    const enGeom = [`${ratio} aspect ratio`, `strictly partitioned into ${topo.panelCount} distinct independent panels`];
+    if (topo.splitRatio) enGeom.push(`proportions: ${topo.splitRatio}`);
+    if (topo.divider) enGeom.push(`separated by ${topo.divider}`);
+    if (topo.outerFrame) enGeom.push(`outer frame: ${topo.outerFrame}`);
+    enLines.push(`${topologyLabelEn(topo.kind, topo.panelCount)} (${enGeom.join(", ")}).`);
+  } else {
+    const frameSuffix = topo.outerFrame ? `，${topo.outerFrame}` : "";
+    zhLines.push(`单幅整图（${ratio}画幅${frameSuffix}）。`);
+    const enFrame = topo.outerFrame ? `, ${topo.outerFrame}` : "";
+    enLines.push(`Single full-frame composition (${ratio} aspect ratio${enFrame}).`);
+  }
+
+  const hdr = String(headerText || "").trim();
+  if (hdr) {
+    zhLines.push(`页面主标题/跨格文字精确显示：“${hdr}”。`);
+    enLines.push(`Cross-panel header/banner text rendered verbatim: "${hdr}".`);
+  }
+
+  if (normPanels.length > 0) {
+    normPanels.forEach((p) => {
+      const segs = [];
+      const lead = [p.shotScale, p.subject].filter(Boolean).join("，");
+      if (lead) segs.push(lead);
+      if (p.envLighting) segs.push(`背景与光色：${p.envLighting}`);
+      if (p.text) {
+        segs.push(p.textPlacement ? `本格${p.textPlacement}清晰显示文字：“${p.text}”` : `本格清晰显示文字：“${p.text}”`);
+      }
+      if (!segs.length) return;
+      zhLines.push(isMulti ? `【第${p.index}格 · ${p.slot}】：${segs.join("；")}。` : `画面内容：${segs.join("；")}。`);
+
+      const enSegs = [];
+      if (p.shotScale) enSegs.push(p.shotScale);
+      if (p.subject) enSegs.push(p.subject);
+      if (p.envLighting) enSegs.push(`environment & lighting: ${p.envLighting}`);
+      if (p.text) {
+        enSegs.push(p.textPlacement ? `in-panel text (${p.textPlacement}): "${p.text}"` : `in-panel text: "${p.text}"`);
+      }
+      enLines.push(isMulti ? `[Panel ${p.index} - ${p.slot}]: ${enSegs.join("; ")}.` : `Scene: ${enSegs.join("; ")}.`);
+    });
+  } else {
+    const fb = String(subjectFallback || "").trim();
+    if (fb) {
+      zhLines.push(`画面内容：${fb}`);
+      enLines.push(`Scene: ${fb}`);
+    }
+    const cp = String(copyFallback || "").trim();
+    if (cp) {
+      zhLines.push(`画面文字精确显示：“${cp}”。`);
+      enLines.push(`On-image text rendered verbatim: "${cp}".`);
+    }
+  }
+
+  const vg = String(visualGuide || "").trim().replace(/^全局视觉风格[：:]\s*/, "").trim();
+  if (vg) {
+    zhLines.push(`统一绘制画风：${vg}${/[。！!]$/.test(vg) ? "" : "。"}`);
+    enLines.push(`Unified visual style: ${vg}.`);
+  }
+  const cg = String(characterGuide || "").trim();
+  if (cg) {
+    zhLines.push(`出镜角色设定：${cg}`);
+    enLines.push(`Character consistency: ${cg}`);
+  }
+
+  if (isMulti) {
+    zhLines.push(`版式铁律：严格保持上述 ${topo.panelCount} 个独立画格与清晰可见的格间分隔边界，每格背景、视角与构图各自独立成框，严禁将多格合并为单一连续场景，严禁增减或颠倒画格顺序，图内文字逐字准确清晰无乱码，绝不将“第1格/上格/排版指令”等提示词标签印入画面。`);
+    enLines.push(`Layout integrity rule: strictly maintain all ${topo.panelCount} distinct framed panels and crisp visible dividers; keep each panel's background and camera framing completely self-contained; never merge panels into one continuous scene, never alter panel count or order, render quoted text accurately without typos, and never print panel numbers or layout instructions onto the image.`);
+  } else {
+    zhLines.push("画面要求：构图完整均衡、细节清晰无畸变，图内文字准确清晰无乱码，绝不将排版或方位指令词印入画面。");
+    enLines.push("Quality rule: coherent framing and crisp details, render any quoted text accurately without garbled characters, and never print layout instruction words onto the image.");
+  }
+
+  return { zh: zhLines.join("\n"), en: enLines.join("\n") };
+}
 
 /**
  * Renders the top #1 "🔍 识图核验（AI 看到了什么）" grounding strip across all remix intents.
@@ -90,6 +337,12 @@ export function renderVisionGroundingStrip({
           : String(obs.styleCues || "").split(/[,，、；;]+/).map((s) => s.trim()).filter(Boolean);
         const visibleText = String(obs.visibleText || "").trim();
         const subject = String(obs.mainSubject || "").trim() || "（未返回明确画面主体，请核对）";
+        const topoBadgeText = (obs.topology || (Array.isArray(obs.panels) && obs.panels.length >= 2))
+          ? formatTopologyBadgeText(obs.topology, obs.panels)
+          : "";
+        const topoTooltip = obs.topology
+          ? [topoBadgeText, obs.topology.divider, obs.topology.outerFrame].filter(Boolean).join(" · ")
+          : topoBadgeText;
 
         const thumbNode = src
           ? el("button", {
@@ -114,6 +367,9 @@ export function renderVisionGroundingStrip({
           el("div", { class: "rm-obs-meta" },
             el("div", { class: "rm-obs-subject-row" },
               el("span", { class: "rm-obs-idx" }, `图 ${idx}`),
+              topoBadgeText
+                ? el("span", { class: "rm-obs-pill is-topology", title: topoTooltip || undefined }, `📐 ${topoBadgeText}`)
+                : null,
               el("span", { class: "rm-obs-subject" }, subject)
             ),
             visibleText
@@ -153,6 +409,12 @@ function editField(obj, key, label, rows = 1, placeholder = "") {
     "aria-label": label,
     onInput: (e) => { obj[key] = e.target.value; },
   });
+  if (rows === 1) {
+    input.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Enter") e.preventDefault();
+    });
+  }
   input.value = obj[key] || "";
   return el("label", { class: "rm-field" }, el("span", null, label), input);
 }
@@ -215,6 +477,8 @@ async function persistExtractedLayout(ly, selPaths) {
     id: ly._savedId || "",
     name,
     name_en: String(ly.nameEn || "").trim(),
+    category: String(ly.category || "SC").trim(),
+    ratio: String(ly.ratio || "3:4").trim(),
     description: String(ly.description || promptZh).trim(),
     prompt_zh: promptZh,
     prompt_en: String(ly.promptEn || promptZh).trim(),
@@ -262,7 +526,7 @@ function renderExtractedStyleCard(st, { selPaths, ctx, renderPlan, primary = tru
       btn.textContent = "准备中…";
       try {
         const res = st._savedNumber ? { number: st._savedNumber } : await persistExtractedStyle(st, selPaths);
-        ctx.go("create", { style: res.number || "" });
+        ctx.go("create", { directPrompt: false, style: res.number || "" });
       } catch (err) {
         toast(err?.message || "无法带入生图台", { type: "error" });
         btn.disabled = false;
@@ -359,7 +623,7 @@ function renderExtractedLayoutCard(ly, { selPaths, ctx, renderPlan, primary = tr
       btn.textContent = "准备中…";
       try {
         const res = ly._savedId ? { id: ly._savedId, ratio: ly.ratio } : await persistExtractedLayout(ly, selPaths);
-        ctx.go("create", { layout: res.id || "", ratio: res.ratio || ly.ratio || "3:4" });
+        ctx.go("create", { directPrompt: false, layout: res.id || "", ratio: res.ratio || ly.ratio || "3:4" });
       } catch (err) {
         toast(err?.message || "无法带入生图台", { type: "error" });
         btn.disabled = false;
@@ -641,19 +905,32 @@ export function renderModularExtractionPanel({
                   refMode,
                   ratio: p.ratio || ratio,
                   characterGuide: "",
+                  topology: p.topology || null,
+                  panels: Array.isArray(p.panels) ? p.panels : [],
+                  headerText: p.headerText || "",
+                  compiledPrompt: p.compiledPrompt || "",
+                  compiledPromptEn: p.compiledPromptEn || "",
                 };
               });
               const hasRefs = pages.some((p) => p.refMode !== "text_only" && p.sourceImages.length > 0);
-              const fidelityMode = hasRefs ? "style_ref" : "inspire";
+              const hasLayoutBlueprint = Boolean(plan.extractedLayout?.promptZh);
+              const fidelityMode = hasRefs ? "style_ref" : (hasLayoutBlueprint || pages.some((p) => p.compiledPrompt) ? "prompt_recreate" : "inspire");
               const refMode = hasRefs ? "style_ref" : "text_only";
+              const mergedStyle = [
+                plan.extractedStyle?.traits || plan.style || "",
+                hasLayoutBlueprint ? `构图与版式骨架：${plan.extractedLayout.promptZh}` : "",
+              ].filter(Boolean).join("\n");
               ctx.go("create", {
                 preparedRemix: {
                   fidelityMode,
                   refMode,
                   exact: false,
+                  preserveLayout: Boolean(hasLayoutBlueprint || pages.some((p) => (p.panels?.length || 0) >= 2)),
+                  savedLayout: String(plan.extractedLayout?._savedId || "").trim(),
+                  extractedLayoutPrompt: String(plan.extractedLayout?.promptZh || "").trim(),
                   sourceImages: [...selPaths],
                   pages,
-                  style: plan.extractedStyle?.traits || plan.style || "",
+                  style: mergedStyle,
                   styleName: plan.extractedStyle?.name || plan.styleName || "",
                   title: plan.title || "自定义复刻",
                   content: plan.content || "",

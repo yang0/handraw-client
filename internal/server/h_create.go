@@ -1013,6 +1013,8 @@ func defaultRefRoleDirective(role string) string {
 		return "【1:1 像素级精确复刻基准图】必须与该参考图保持极高视觉一致性：严格1:1还原该图的整体构图与镜头机位、主体位置与大小比例、人物五官发型姿态与服饰细节、背景环境与道具陈设、精确色彩搭配与明暗光影、线条粗细与笔触肌理、文字排版位置与字形层级；除提示词明确指定的画面或文字微调外，严禁自由发挥、严禁增删画面元素或改变版式布局"
 	case "借风复刻参考图", "style_ref_remix", "remix_style_ref":
 		return "【借风复刻视觉参考图】请重点继承该参考图的绘画媒介、线条笔触、材质肌理、色彩搭配、光影氛围以及核心角色的画风/外貌气质；但必须按本页画面描述独立重构新构图、动作与文字排版，严禁机械 1:1 像素照搬原图或照抄无关文字"
+	case "借风保构图参考图", "style_ref_preserve_layout":
+		return "【借风保构图视觉参考图】请继承该参考图的绘画媒介、线条笔触、材质肌理、色彩光影，并严格保留原图的宫格分栏数量、画面分区比例、分隔线样式与整体构图骨架；仅按本页画面描述替换或更新各画格内的主体动作与文字内容，严禁将多宫格合并为单幅连续场景"
 	case "首图版式与画风锚点", "cover_style_anchor":
 		return "必须严格继承该首图样片的整体绘画媒介、笔触线条、配色冷暖、纸张肌理、卡片边框留白比例与标题字形排版气质，保持同一套视觉系列统一感；但本页必须独立绘制当前页专属主题与当前页文字，严禁照抄或重复首图中的具体标题文字与主体构图"
 	default:
@@ -1177,9 +1179,11 @@ type generateRequest struct {
 	ForkOf                string           `json:"forkOf"`
 	Recipe                json.RawMessage  `json:"recipe"`
 	DirectPrompt          bool             `json:"directPrompt"`
-	RemixRefMode          string           `json:"remixRefMode,omitempty"` // "pixel_lock" | "style_ref" | "text_only"
-	TextOnlyRemix         bool             `json:"textOnlyRemix,omitempty"`
-	ExactRemix            bool             `json:"exactRemix,omitempty"`
+	RemixRefMode              string           `json:"remixRefMode,omitempty"` // "pixel_lock" | "style_ref" | "text_only"
+	TextOnlyRemix             bool             `json:"textOnlyRemix,omitempty"`
+	ExactRemix                bool             `json:"exactRemix,omitempty"`
+	PreserveLayout            bool             `json:"preserveLayout,omitempty"`
+	SuppressGraphicTextSuffix bool             `json:"suppressGraphicTextSuffix,omitempty"`
 	PromptCustomized      bool             `json:"promptCustomized"`
 	CustomPrompt          string           `json:"customPrompt"`
 	Annotations           []map[string]any `json:"annotations"`
@@ -1267,6 +1271,14 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			seenSrc[k] = true
 			srcs = append(srcs, p)
 		}
+		if body.PreserveLayout && effItemMode == "style_ref" {
+			for si := range it.RefSpecs {
+				r := strings.TrimSpace(it.RefSpecs[si].Role)
+				if r == "借风复刻参考图" || r == "style_ref_remix" || r == "remix_style_ref" {
+					it.RefSpecs[si].Role = "借风保构图参考图"
+				}
+			}
+		}
 		for _, p := range it.SourceImages {
 			addSrc(p)
 		}
@@ -1293,6 +1305,8 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			srcTag = "exact_remix"
 			roleTag = "精确复刻原图"
 			lblPrefix = "原图"
+		} else if body.PreserveLayout {
+			roleTag = "借风保构图参考图"
 		}
 		for idx, p := range srcs {
 			k := strings.ToLower(p)
@@ -1465,7 +1479,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			droppedAnchor := false
 			for _, sp := range it.RefSpecs {
 				rRole := strings.TrimSpace(sp.Role)
-				if rRole == "首图版式与画风锚点" || rRole == "cover_style_anchor" || rRole == "借风复刻参考图" || rRole == "style_ref_remix" || rRole == "remix_style_ref" {
+				if rRole == "首图版式与画风锚点" || rRole == "cover_style_anchor" || rRole == "借风复刻参考图" || rRole == "借风保构图参考图" || rRole == "style_ref_remix" || rRole == "remix_style_ref" || rRole == "style_ref_preserve_layout" {
 					droppedAnchor = true
 					continue
 				}
@@ -1523,7 +1537,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			Text: it.Text, Model: rawModel, Mode: it.Mode, Redraw: it.Redraw,
 			ComicNarration: it.ComicNarration, ComicBubble: it.ComicBubble, Extra: effExtra,
 			SuppressStyleRefIsolation: isSite || len(iRefs) > 0 || !canRef,
-			SuppressGraphicTextSuffix: it.SuppressGraphicTextSuffix,
+			SuppressGraphicTextSuffix: body.SuppressGraphicTextSuffix || it.SuppressGraphicTextSuffix,
 			OrderedComicText: it.orderedComicText,
 		}
 		// The user's own published resources resolve to their local copy (#170).

@@ -251,29 +251,30 @@ func (s *Server) planModularRemix(ctx context.Context, b remixRequest, intent st
 		case "SB":
 			catHint = "按 SB（连环画/多格分镜）类别归纳该版式结构。"
 		}
-		prompt = fmt.Sprintf(`你是资深平面排版与构图骨架分析师。请分析全部 %d 张参考图的版式布局，**彻底抽离原图中的具体人物、商品和题材内容**，提炼出一套可套用到任意新主题的通用「自定义图型/构图配方」。
+		prompt = fmt.Sprintf(`你是资深平面排版与构图骨架分析师。请分析全部 %d 张参考图的版式布局，**彻底抽离原图中的具体人物、商品和题材内容**，提炼出一套即使**不传参考图（纯文字生图）**也能稳定还原网格结构与分区比例的通用「自定义图型/构图配方」。
 %s
 核心要求：
 1. %s
-2. 只描述版式骨架：画面分区比例、视觉重心与动线、留白节奏、主副标题/标签/注释的文字层级位置、边框/分隔线/信息块组织方式、镜头视角与构图法则（如三分法/左右对比/上文下图/四宫格）。
-3. 严禁写入原图里的具体物体、具体人物名称或原图正文内容。
-4. 推荐画幅默认参考原图比例（%s），也可结合用户补充要求调整。
+2. **先明确几何分格拓扑（最关键）**：精确识别并写出画格数量（panelCount：单幅=1、上下两宫格=2、左右两宫格=2、四宫格=4 等）、精确切分方向与面积比例（splitRatio，如上50%%:下50%%或左45%%:右55%%）、格间分隔线/留白槽材质颜色与粗细（divider）、外边框留白（outerFrame），以及每个分区的坐标职责（zoneMap：如「上格承载场景A+左上短标题，下格承载对比场景B+右下标签」）。
+3. **内置防合并硬约束**：若为两宫格/多宫格，promptZh 与 promptEn 开头必须先声明画格数、切分方向与分隔线，并在末尾强调「严格保持独立分框与清晰分隔边界，严禁将多格合并为单一连续画面」。
+4. 严禁写入原图里的具体物体、具体人物名称或原图正文内容。
+5. 推荐画幅默认参考原图比例（%s），也可结合用户补充要求调整。
 严格仅输出一个 JSON 对象（不要 Markdown 代码块）：
 {
-  "observations": [{"index": 1, "mainSubject": "第1张图实际看到的画面主体与版面结构", "visibleText": "", "palette": ["主色"], "detectedCharacters": [], "styleCues": ["构图骨架"]}],
+  "observations": [{"index": 1, "mainSubject": "第1张图实际看到的画面主体与版面结构", "visibleText": "", "palette": ["主色"], "detectedCharacters": [], "styleCues": ["构图骨架"], "topology": {"kind": "single|split_2_tb|split_2_lr|grid_2x2|grid_3_tb|grid_3_lr|comic_asymmetric|infographic_zones", "panelCount": 1, "splitRatio": "", "divider": "", "outerFrame": "", "aspectRatio": "%s"}}],
   "summary": "一句话概括这个构图/版式的最大视觉优势（40字内）",
   "extractedLayout": {
-    "name": "≤14字清晰好懂的中文图型名（如：左右反差对比干货卡）",
+    "name": "≤14字清晰好懂的中文图型名（如：上下两宫格对比手账卡）",
     "nameEn": "Concise English layout template name",
     "category": "SC | IG | SB",
     "ratio": "%s",
-    "description": "60-120字给创作者看的大白话版式说明（适合什么内容、怎么排）",
-    "promptZh": "120-240字可直接用于生图排版的中文构图与版式指令（完全去具象化）",
-    "promptEn": "Concise English composition & layout blueprint prompt (zones, hierarchy, whitespace, typography placement, no concrete subjects)",
-    "keywords": ["3-5个适用场景关键词，如：对比、干货、清单、封面"]
+    "description": "60-120字给创作者看的大白话版式说明（适合什么内容、怎么分区）",
+    "promptZh": "160-360字可直接用于无图参生图的中文构图与版式指令（开头先定画格数/切分比例/分隔线/外框，再逐区说明主体与文字层级，结尾加防合并约束，完全去具象化）",
+    "promptEn": "Detailed English composition & layout blueprint prompt starting with exact panel count, split proportions, divider & outer frame, per-zone layout & typography anchors, and anti-collapse rule (no concrete subjects)",
+    "keywords": ["3-5个适用场景关键词，如：两宫格、上下对比、分镜、干货"]
   }
 }
-输入：%s`, len(urls), obsRule, catHint, leadRatio, leadRatio, inputMeta)
+输入：%s`, len(urls), obsRule, catHint, leadRatio, leadRatio, leadRatio, inputMeta)
 
 	case "asset":
 		scopeHint := "自动识别参考图中所有有复用价值的视觉资产：核心人物/IP角色、关键道具/物品、以及标志性场景环境。"

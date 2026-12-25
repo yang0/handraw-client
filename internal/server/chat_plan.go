@@ -1097,20 +1097,30 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 		it.Ratio = normalizeChatRatio(it.Ratio, resp.Common.Ratio)
 		lid := firstStr(sel.Layout, it.Layout)
 		isLogo := prompt.IsLogoLayoutID(lid)
-		if !isLogo && p != nil && lid != "" {
-			if l, ok := p.Layout(lid); ok && prompt.IsLogoLayout(l) {
-				isLogo = true
+		keepInPureImage := strings.HasPrefix(strings.ToUpper(strings.TrimSpace(lid)), "MY-L-") ||
+			prompt.IsComicStoryboardLayoutID(lid) ||
+			strings.TrimSpace(sel.Layout) != ""
+		if p != nil && lid != "" {
+			if l, ok := p.Layout(lid); ok {
+				if prompt.IsLogoLayout(l) {
+					isLogo = true
+				}
+				if strings.EqualFold(strings.TrimSpace(l.Source), "mine") ||
+					strings.EqualFold(strings.TrimSpace(l.Category), "mine") ||
+					prompt.IsComicStoryboardLayout(l) {
+					keepInPureImage = true
+				}
 			}
 		}
 		if isLogo {
 			resp.Common.Mode = "pure-image"
 		}
-		if resp.Common.Mode == "pure-image" && !isLogo {
+		if resp.Common.Mode == "pure-image" && !isLogo && !keepInPureImage {
 			it.Layout = ""
 			it.LayoutName = ""
 			it.DisplayCopy = ""
 		} else {
-			if isLogo {
+			if resp.Common.Mode == "pure-image" || isLogo {
 				it.DisplayCopy = ""
 			}
 			if lid != "" {

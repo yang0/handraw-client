@@ -29048,6 +29048,10 @@ dialog.modal.modal-wk-compare {
   border-color: rgba(168, 108, 42, 0.32);
   background: rgba(186, 134, 62, 0.06);
 }
+.sc-remix-banner.is-mode-prompt_recreate {
+  border-color: rgba(44, 82, 130, 0.34);
+  background: rgba(44, 82, 130, 0.05);
+}
 .sc-remix-banner-top {
   display: flex;
   align-items: center;
@@ -29092,6 +29096,11 @@ dialog.modal.modal-wk-compare {
   background: rgba(186, 114, 38, 0.16);
   color: #7c440c;
   border-color: rgba(186, 114, 38, 0.42);
+}
+.sc-remix-mode-btn.is-active.is-prompt_recreate {
+  background: #23436e;
+  color: #fffaf2;
+  border-color: #23436e;
 }
 .sc-remix-mode-btn.is-active.is-text_only {
   background: var(--ink, #231f1b);
