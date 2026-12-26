@@ -392,3 +392,29 @@ func TestLiveWechatArticleImportSmoke(t *testing.T) {
 	}
 	t.Logf("Live OK: title=%q author=%q runes=%d images=%d preview=%q", ext.Title, ext.Author, len([]rune(ext.Text)), len(ext.Images), firstNRunes(ext.Text, 120))
 }
+
+func TestSanitizePublishSourceURL(t *testing.T) {
+	xhsLong := "https://www.xiaohongshu.com/explore/66aabbcc11223344?xsec_token=" + strings.Repeat("A", 620) + "&utm_source=share#frag"
+	if got := sanitizePublishSourceURL(xhsLong, true); got != "https://www.xiaohongshu.com/explore/66aabbcc11223344" {
+		t.Fatalf("expected stripped XHS URL, got %q", got)
+	}
+
+	tmallLong := "https://detail.tmall.com/item.htm?blob=" + strings.Repeat("Z", 520) + "&id=987654321&spm=a21n57"
+	if got := sanitizePublishSourceURL(tmallLong, false); got != "https://detail.tmall.com/item.htm?id=987654321" {
+		t.Fatalf("expected essential id param preserved and query bloat trimmed, got %q", got)
+	}
+
+	if got := sanitizePublishSourceURL("https://xhslink.com/abc123", true); got != "" {
+		t.Fatalf("expected auto-derived shortener omitted, got %q", got)
+	}
+	if got := sanitizePublishSourceURL("https://chatgpt.com/", true); got != "" {
+		t.Fatalf("expected auto-derived bare root omitted, got %q", got)
+	}
+	longPath := "https://example.com/posts/" + strings.Repeat("a", 510)
+	if got := sanitizePublishSourceURL(longPath, true); got != "" {
+		t.Fatalf("expected auto-derived >500-char path omitted, got %q", got)
+	}
+	if got := sanitizePublishSourceURL(longPath, false); got != longPath {
+		t.Fatalf("expected explicit >500-char path preserved for server validation, got %q", got)
+	}
+}

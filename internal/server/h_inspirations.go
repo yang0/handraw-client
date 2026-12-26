@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -2348,7 +2349,14 @@ func (s *Server) publishInspirationInternal(ctx context.Context, id string, body
 		return nil, bad("分享灵感卡需要至少一张图片")
 	}
 
-	sourceURL := firstStr(strings.TrimSpace(body.SourceURL), cur.SourceURL, extractFirstNetworkURL(cur.RawText, cur.Prompt))
+	explicitSourceURL := strings.TrimSpace(body.SourceURL)
+	var sourceURL string
+	if explicitSourceURL != "" && explicitSourceURL != strings.TrimSpace(cur.SourceURL) {
+		sourceURL = sanitizePublishSourceURL(explicitSourceURL, false)
+	} else {
+		rawAuto := firstStr(explicitSourceURL, strings.TrimSpace(cur.SourceURL), extractFirstNetworkURL(cur.RawText, cur.Prompt))
+		sourceURL = sanitizePublishSourceURL(rawAuto, true)
+	}
 	payload := map[string]any{
 		"title":          title,
 		"prompt":         promptTxt,
@@ -2450,7 +2458,7 @@ func (s *Server) syncPublishedInspirationOnline(ctx context.Context, item inspir
 		"tags":           tags,
 		"suggestedStyle": strings.TrimSpace(item.SuggestedStyle),
 		"sourceAuthor":   strings.TrimSpace(item.SourceAuthor),
-		"sourceUrl":      strings.TrimSpace(item.SourceURL),
+		"sourceUrl":      sanitizePublishSourceURL(item.SourceURL, true),
 	}
 	if len(item.Recipe) > 0 {
 		payload["recipe"] = item.Recipe
@@ -3409,6 +3417,167 @@ func extractFirstNetworkURL(texts ...string) string {
 		}
 	}
 	return ""
+}
+
+const maxPublishSourceURLLen = 500
+
+var publishTrackingQueryKeys = map[string]bool{
+	"fbclid": true, "gclid": true, "yclid": true, "mc_cid": true, "mc_eid": true,
+	"spm": true, "s": true, "t": true, "ref_src": true, "ref_url": true, "si": true,
+	"share_source": true, "share_id": true, "share_from": true, "share_token": true,
+	"share_medium": true, "share_plat": true, "share_session_id": true,
+	"xsec_token": true, "xsec_source": true, "xhsshare": true,
+	"appuid": true, "apptime": true, "from": true, "isappinstalled": true,
+	"vd_source": true, "source": true, "utparam": true, "ali_trackid": true,
+	"pisk": true, "abbucket": true, "dib": true, "dib_tag": true,
+	"crid": true, "sprefix": true, "ref_": true, "igsh": true, "ig_rid": true,
+	"tt_from": true, "u_code": true, "sec_user_id": true, "chksm": true,
+	"poc_token": true, "pass_ticket": true, "scene": true, "clicktime": true,
+	"enterid": true, "sessionid": true,
+}
+
+var publishEssentialQueryKeys = map[string]bool{
+	"id": true, "v": true, "p": true, "bvid": true, "item_id": true,
+	"skuid": true, "__biz": true, "mid": true, "idx": true, "sn": true,
+	"note_id": true, "aweme_id": true, "q": true, "k": true,
+}
+
+var publishBlockedShortenerDomains = map[string]bool{
+	"bit.ly": true, "t.co": true, "tinyurl.com": true, "t.cn": true,
+	"dwz.cn": true, "url.cn": true, "suo.im": true, "shorturl.at": true,
+	"rebrand.ly": true, "is.gd": true, "ow.ly": true, "rb.gy": true,
+	"cutt.ly": true, "goo.gl": true, "lnkd.in": true, "v.gd": true,
+	"tiny.cc": true, "xhslink.com": true, "b23.tv": true,
+}
+
+func isPublishPrivateOrIPHost(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "" || h == "localhost" || h == "localhost.localdomain" ||
+		strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") ||
+		strings.HasSuffix(h, ".lan") || strings.HasSuffix(h, ".home") || !strings.Contains(h, ".") {
+		return true
+	}
+	return net.ParseIP(strings.Trim(h, "[]")) != nil
+}
+
+func isPublishBlockedShortener(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if publishBlockedShortenerDomains[h] {
+		return true
+	}
+	for d := range publishBlockedShortenerDomains {
+		if strings.HasSuffix(h, "."+d) {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitizePublishSourceURL strips tracking parameters and trims query bloat to
+// keep sourceUrl within the server's 500-char limit. When autoDerived is true
+// (clipped/extracted metadata rather than a freshly typed URL), unpublishable
+// URLs (shorteners, bare homepages, private hosts, >500-char paths) are omitted
+// so they never block publishing (#944).
+func sanitizePublishSourceURL(raw string, autoDerived bool) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		if autoDerived {
+			return ""
+		}
+		return s
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		if autoDerived {
+			return ""
+		}
+		return s
+	}
+	if u.User != nil {
+		if autoDerived {
+			return ""
+		}
+		return s
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if isPublishPrivateOrIPHost(host) || isPublishBlockedShortener(host) {
+		if autoDerived {
+			return ""
+		}
+		return s
+	}
+	type qPair struct{ k, v string }
+	var essential, others []qPair
+	if u.RawQuery != "" {
+		for _, part := range strings.Split(u.RawQuery, "&") {
+			if part == "" {
+				continue
+			}
+			kEsc, vEsc, hasEq := strings.Cut(part, "=")
+			k, kErr := url.QueryUnescape(kEsc)
+			v, vErr := url.QueryUnescape(vEsc)
+			if kErr != nil || vErr != nil || (!hasEq && k == "") || strings.TrimSpace(v) == "" {
+				continue
+			}
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if publishTrackingQueryKeys[lk] || strings.HasPrefix(lk, "utm_") || strings.HasPrefix(lk, "xsec_") {
+				continue
+			}
+			p := qPair{k: k, v: v}
+			if publishEssentialQueryKeys[lk] {
+				essential = append(essential, p)
+			} else {
+				others = append(others, p)
+			}
+		}
+	}
+	cleanPairs := append(essential, others...)
+	if strings.Trim(u.Path, "/") == "" && len(cleanPairs) == 0 {
+		if autoDerived {
+			return ""
+		}
+		return s
+	}
+	netloc := host
+	if port := u.Port(); port != "" && port != "80" && port != "443" {
+		netloc = host + ":" + port
+	}
+	buildURL := func(pairs []qPair) string {
+		var parts []string
+		for _, p := range pairs {
+			parts = append(parts, url.QueryEscape(p.k)+"="+url.QueryEscape(p.v))
+		}
+		out := url.URL{
+			Scheme:   scheme,
+			Host:     netloc,
+			Path:     u.Path,
+			RawQuery: strings.Join(parts, "&"),
+		}
+		return out.String()
+	}
+	cleaned := buildURL(cleanPairs)
+	if len(cleaned) > maxPublishSourceURLLen && len(cleanPairs) > 0 {
+		var kept []qPair
+		for _, p := range cleanPairs {
+			cand := buildURL(append(kept, p))
+			if len(cand) <= maxPublishSourceURLLen {
+				kept = append(kept, p)
+			}
+		}
+		if strings.Trim(u.Path, "/") != "" || len(kept) > 0 {
+			cleaned = buildURL(kept)
+		}
+	}
+	if len(cleaned) > maxPublishSourceURLLen {
+		if autoDerived {
+			return ""
+		}
+	}
+	return cleaned
 }
 
 const creatorEarningsFreshTTL = 3 * time.Minute
