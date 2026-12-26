@@ -2424,6 +2424,7 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
    - 1 个 🏆 primaryPick（唯一主推：80%% 稳健命中主编高胜率母版或历史爆款战绩，告诉用户“拿不定主意今天就做这个”）；
    - 最多 2 个 alternatives（按目的分流：slot="alt_traffic"「拉流量·引评论」、slot="alt_followers"「涨精准粉·立人设」或 slot="alt_explore"「20%%跨界探索」）；
    - 2~5 个 rejected（淘汰/踩雷区：毫不留情写清为什么不能写，命中哪条红线）。
+   - **每日风向标公平评判原则**：标注为「每日风向标·人工精选当日热点」的素材来自手绘风社区编辑部人工精选的当日前沿热点，不以官网点赞/评论数论英雄，**严禁以“赞数少/缺社媒互动数据”为由淘汰它**，请直接按信息差、切入角度和主编母题契合度公平评判！
 2. 每张候选卡必须能直接渲染成**模拟封面卡**：
    - coverTitle：封面大字主标题，**严格 ≤15 字**，带数字/反差/具体痛点，绝不像工作汇报；
    - coverSubtitle：简短角标或副标题（≤16 字）；
@@ -2492,18 +2493,26 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 		for i, sc := range shortlisted {
 			it := sc.Item
 			promptSourcePool = append(promptSourcePool, it)
+			isWindvane := strings.EqualFold(strings.TrimSpace(it.SourceType), "windvane")
 			line := fmt.Sprintf("[#%d] 《%s》", i+1, firstNRunes(it.Title, 60))
-			if it.Platform != "" {
-				line += " [" + it.Platform + "]"
-			}
-			if it.Outlier >= 1.8 {
-				line += fmt.Sprintf(" 爆款倍率:%.1fx", it.Outlier)
-			}
-			if it.Growth24h > 0 {
-				line += fmt.Sprintf(" 24h增速:+%d", it.Growth24h)
-			}
-			if it.Likes > 0 || it.Collects > 0 {
-				line += fmt.Sprintf(" 赞:%d 藏:%d", it.Likes, it.Collects)
+			if isWindvane {
+				line += " [每日风向标·人工精选当日热点]"
+				if it.Views >= 50 {
+					line += fmt.Sprintf(" 社区浏览:%d", it.Views)
+				}
+			} else {
+				if it.Platform != "" {
+					line += " [" + it.Platform + "]"
+				}
+				if it.Outlier >= 1.8 {
+					line += fmt.Sprintf(" 爆款倍率:%.1fx", it.Outlier)
+				}
+				if it.Growth24h > 0 {
+					line += fmt.Sprintf(" 24h增速:+%d", it.Growth24h)
+				}
+				if it.Likes > 0 || it.Collects > 0 {
+					line += fmt.Sprintf(" 赞:%d 藏:%d", it.Likes, it.Collects)
+				}
 			}
 			if sc.PatternHit != "" {
 				line += " 初筛命中母版:" + sc.PatternHit
@@ -2557,7 +2566,11 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 				user.WriteString("\n【本地实时热点与热评参考（请优先结合这些真实信号出题，并在 sourceIdx / sourceTitle / sourceUrl / evidenceSource 中注明对应的 [#序号] 原帖来源）】\n")
 				for i, it := range balancedCtx {
 					promptSourcePool = append(promptSourcePool, it)
-					line := fmt.Sprintf("[#%d] [%s] 《%s》", i+1, it.SourceType, firstNRunes(it.Title, 52))
+					srcTag := it.SourceType
+					if strings.EqualFold(strings.TrimSpace(it.SourceType), "windvane") {
+						srcTag = "每日风向标·人工精选当日热点"
+					}
+					line := fmt.Sprintf("[#%d] [%s] 《%s》", i+1, srcTag, firstNRunes(it.Title, 52))
 					if it.Outlier >= 1.8 {
 						line += fmt.Sprintf(" %.1fx", it.Outlier)
 					}

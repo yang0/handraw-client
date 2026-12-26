@@ -3074,3 +3074,163 @@ func TestTopicEditorDecideHydratesOriginalSourcePost(t *testing.T) {
 		t.Fatalf("expected hydrated rejected sourceUrl, got %+v", decResp.Session.Rejected)
 	}
 }
+
+func TestTopicEditorWindvaneFairRankingAndPromptFraming(t *testing.T) {
+	nowRFC := time.Now().UTC().Format(time.RFC3339)
+	ed := &TopicEditorDoc{
+		Patterns: []TopicPattern{
+			{
+				Name:         "开源工具成本实测对比",
+				Formula:      "开源替代方案与大厂账单实测成本对比拆解",
+				ExampleTitle: "开源本地模型成本实测对比",
+				Weight:       1.2,
+			},
+		},
+	}
+
+	// Build 15 genuinely distinct high-engagement public radar/vault posts + 4 low-like curated windvane posts.
+	distinctTitles := []string{
+		"早起五点极简收纳房间翻新前后实拍",
+		"新手手冲咖啡萃取参数避坑指南汇总",
+		"独居女生低脂减脂便当一周备菜清单",
+		"租房合同签字前必查的八大隐蔽条款",
+		"零基础平板手绘人物表情速成练习表",
+		"北京周末冷门古建胡同漫步拍照路线",
+		"猫咪换粮软便调理与猫粮配料表解读",
+		"打工人下班两小时副业接单真实复盘",
+		"春季通勤显瘦穿搭胶囊衣橱六件组合",
+		"家庭路由器摆放与千兆宽带测速排障",
+		"新手露营装备轻量化必买与劝退红黑榜",
+		"考研英语阅读长难句拆分三步法笔记",
+		"家用投影仪亮度虚标实测与幕布挑选",
+		"三十岁开始存钱的记账分类表格模板",
+		"新手多肉植物夏季度夏浇水控型技巧",
+	}
+	var cands []TopicCandidateInput
+	for i, ttl := range distinctTitles {
+		src := "radar"
+		if (i+1)%3 == 0 {
+			src = "vault"
+		}
+		cands = append(cands, TopicCandidateInput{
+			ID:          fmt.Sprintf("%s_%d", src, i+1),
+			SourceType:  src,
+			Platform:    "xiaohongshu",
+			Title:       ttl,
+			Summary:     ttl + "，高赞爆款实战分享。",
+			Likes:       8000 + int64((i+1)*100),
+			Collects:    5000 + int64((i+1)*50),
+			Outlier:     3.5,
+			Growth24h:   800,
+			Comments:    320,
+			TopComments: []string{"求模板", "太实用了"},
+			Rating:      "hot",
+			PublishedAt: nowRFC,
+		})
+	}
+	cands = append(cands,
+		TopicCandidateInput{
+			ID:          "windvane:wv_fair_1",
+			SourceType:  "windvane",
+			Platform:    "windvane",
+			Title:       "大厂算力账单收紧：开源本地模型成本实测对比",
+			Summary:     "社群多位开发者实测开源替代方案后的真实成本下降曲线。",
+			Likes:       1,
+			Views:       140,
+			Rating:      "hot",
+			Tags:        []string{"风向标", "#01"},
+			SourceURL:   "https://forum.handraw-style.com/?id=wv_fair_1&view=topic",
+			PublishedAt: nowRFC,
+		},
+		TopicCandidateInput{
+			ID:          "windvane:wv_fair_2",
+			SourceType:  "windvane",
+			Platform:    "windvane",
+			Title:       "AI视频模型降价内卷与创作者工作流重构",
+			Summary:     "多家视频生成模型价格下调后的实战影响观察。",
+			Likes:       0,
+			Views:       80,
+			Rating:      "normal",
+			Tags:        []string{"风向标", "#02"},
+			SourceURL:   "https://forum.handraw-style.com/?id=wv_fair_2&view=topic",
+			PublishedAt: nowRFC,
+		},
+		TopicCandidateInput{
+			ID:          "windvane:wv_fair_3",
+			SourceType:  "windvane",
+			Platform:    "windvane",
+			Title:       "独立开发者小程序与语音厅变现一线实录",
+			Summary:     "流量变现与防限流排查经验汇总。",
+			Likes:       2,
+			Views:       65,
+			Rating:      "normal",
+			Tags:        []string{"风向标", "#03"},
+			SourceURL:   "https://forum.handraw-style.com/?id=wv_fair_3&view=topic",
+			PublishedAt: nowRFC,
+		},
+		TopicCandidateInput{
+			ID:          "windvane:wv_fair_4",
+			SourceType:  "windvane",
+			Platform:    "windvane",
+			Title:       "多图工作流人物一致性LoRA底模实战笔记",
+			Summary:     "手绘资产库升级后的角色一致性方案。",
+			Likes:       0,
+			Views:       45,
+			Rating:      "normal",
+			Tags:        []string{"风向标", "#04"},
+			SourceURL:   "https://forum.handraw-style.com/?id=wv_fair_4&view=topic",
+			PublishedAt: nowRFC,
+		},
+	)
+
+	shortlisted, _ := rankTopicFilterCandidatesWithOpts(ed, nil, cands, nil, true)
+	if len(shortlisted) != 12 {
+		t.Fatalf("expected 12 shortlisted candidates, got %d", len(shortlisted))
+	}
+	wvCount := 0
+	patternWVPresent := false
+	for _, sc := range shortlisted {
+		if sc.Item.SourceType == "windvane" {
+			wvCount++
+			if sc.Item.ID == "windvane:wv_fair_1" {
+				patternWVPresent = true
+			}
+		}
+	}
+	if wvCount < 3 {
+		t.Fatalf("expected at least 3 windvane items preserved in Top 12 mixed shortlist, got %d", wvCount)
+	}
+	if !patternWVPresent {
+		t.Fatalf("expected pattern-matched windvane item wv_fair_1 to survive in Top 12 shortlist")
+	}
+
+	// Verify LLM prompt framing omits low likes for windvane and labels it as curated daily hotspot.
+	srv, h, modelRef, setReply, lastPrompt := setupMockTopicEditorLLM(t)
+	rrCreate := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors", map[string]any{
+		"templateId": "tpl_xhs_pitfall",
+	})
+	if rrCreate.Code != http.StatusOK {
+		t.Fatalf("create editor failed: %d %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	var cResp struct {
+		Editor TopicEditorDoc `json:"editor"`
+	}
+	_ = json.Unmarshal(rrCreate.Body.Bytes(), &cResp)
+	setReply(`{"primaryPick":{"slot":"primary","goalBadge":"🏆 今日唯一主推","coverTitle":"算力降本3步实测对照","visualScene":"书桌双栏账单对比","hardReason":"信息差强","sourceIdx":1,"recommendedSpec":{"platform":"xiaohongshu","ratio":"3:4","layout":"IG-003","layoutKind":"IG","style":"FA-002","pageCount":4,"outline":["P1：展示对比账单"]},"lights":{"visualizable":{"status":"green","reason":"ok"},"hook3s":{"status":"green","reason":"ok"},"saveWorthy":{"status":"green","reason":"ok"},"infoGap":{"status":"green","reason":"ok"}}},"alternatives":[],"rejected":[]}`)
+
+	rrDec := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+cResp.Editor.ID+"/decide", map[string]any{
+		"mode":       "filter",
+		"modelRef":   modelRef,
+		"candidates": []TopicCandidateInput{cands[len(cands)-4]},
+	})
+	if rrDec.Code != http.StatusOK {
+		t.Fatalf("decide failed: %d %s", rrDec.Code, rrDec.Body.String())
+	}
+	sent := lastPrompt()
+	if !strings.Contains(sent, "[每日风向标·人工精选当日热点]") {
+		t.Fatalf("expected curated windvane framing tag in LLM prompt, got:\n%s", sent)
+	}
+	if strings.Contains(sent, "赞:1 藏:0") {
+		t.Fatalf("did not expect low raw likes on windvane line in LLM prompt, got:\n%s", sent)
+	}
+}

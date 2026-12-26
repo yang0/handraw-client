@@ -1104,38 +1104,60 @@ func rankTopicFilterCandidatesWithOpts(
 		}
 
 		// 2. Engagement & freshness signal (log-scaled, capped so metrics don't overwhelm editorial fit)
+		// Curated community windvane items lack public Xiaohongshu/Douyin viral counters, so they use
+		// an editorial baseline + relative forum signal instead of competing on raw likes (#935).
 		eng := 0.0
-		if c.Outlier >= 1.8 {
-			eng += math.Min(1.5, (c.Outlier-1.0)*0.4)
-		}
-		if c.Collects > 0 {
-			eng += math.Min(1.0, math.Log10(float64(c.Collects+1))*0.25)
-		}
-		if c.Likes > 0 {
-			eng += math.Min(0.8, math.Log10(float64(c.Likes+1))*0.18)
-		}
-		if c.Growth24h > 0 {
-			eng += math.Min(0.9, math.Log10(float64(c.Growth24h+1))*0.25)
-		}
-		commentMult := 1.0
-		if preferComments {
-			commentMult = 2.0
-		}
-		if c.Comments > 0 {
-			eng += math.Min(0.6*commentMult, math.Log10(float64(c.Comments+1))*0.18*commentMult)
-		}
-		if len(c.TopComments) > 0 {
-			if preferComments {
-				eng += 0.65
-			} else {
-				eng += 0.25
+		if strings.EqualFold(strings.TrimSpace(c.SourceType), "windvane") {
+			eng += 2.2
+			if strings.EqualFold(strings.TrimSpace(c.Rating), "hot") {
+				eng += 0.5
 			}
-		}
-		switch strings.ToLower(strings.TrimSpace(c.Rating)) {
-		case "hot":
-			eng += 0.8
-		case "cold":
-			eng -= 1.2
+			for _, tg := range c.Tags {
+				t := strings.TrimSpace(tg)
+				if t == "#01" || t == "#02" || t == "#03" || t == "#04" || t == "#05" {
+					eng += 0.25
+					break
+				}
+			}
+			if c.Views > 0 {
+				eng += math.Min(0.45, math.Log10(float64(c.Views+1))*0.15)
+			}
+			if c.Comments > 0 {
+				eng += math.Min(0.25, math.Log10(float64(c.Comments+1))*0.15)
+			}
+		} else {
+			if c.Outlier >= 1.8 {
+				eng += math.Min(1.5, (c.Outlier-1.0)*0.4)
+			}
+			if c.Collects > 0 {
+				eng += math.Min(1.0, math.Log10(float64(c.Collects+1))*0.25)
+			}
+			if c.Likes > 0 {
+				eng += math.Min(0.8, math.Log10(float64(c.Likes+1))*0.18)
+			}
+			if c.Growth24h > 0 {
+				eng += math.Min(0.9, math.Log10(float64(c.Growth24h+1))*0.25)
+			}
+			commentMult := 1.0
+			if preferComments {
+				commentMult = 2.0
+			}
+			if c.Comments > 0 {
+				eng += math.Min(0.6*commentMult, math.Log10(float64(c.Comments+1))*0.18*commentMult)
+			}
+			if len(c.TopComments) > 0 {
+				if preferComments {
+					eng += 0.65
+				} else {
+					eng += 0.25
+				}
+			}
+			switch strings.ToLower(strings.TrimSpace(c.Rating)) {
+			case "hot":
+				eng += 0.8
+			case "cold":
+				eng -= 1.2
+			}
 		}
 		if pubAt, ok := parseTopicPublishedTime(c.PublishedAt); ok {
 			ageDays := now.Sub(pubAt).Hours() / 24.0
@@ -1222,8 +1244,10 @@ func rankTopicFilterCandidatesWithOpts(
 		return scored[i].Score > scored[j].Score
 	})
 
-	// Cluster deduplication among candidates: keep diverse topics in top shortlist (max 12).
+	// Cluster deduplication among candidates: keep diverse topics, then enforce fair multi-source
+	// representation in the Top 12 shortlist so high-like public sources never starve curated sources (#935).
 	var keptBigrams [][]string
+	var deduped []scoredTopicCandidate
 	for _, sc := range scored {
 		bg := extractTopicBigrams(sc.Item.Title)
 		isDup := false
@@ -1242,9 +1266,72 @@ func rankTopicFilterCandidatesWithOpts(
 			))
 			continue
 		}
-		if len(shortlisted) < 12 {
+		deduped = append(deduped, sc)
+		keptBigrams = append(keptBigrams, bg)
+	}
+
+	const maxShortlist = 12
+	if len(deduped) <= maxShortlist {
+		shortlisted = deduped
+		return shortlisted, autoDropped
+	}
+
+	sourceBucket := func(src string) string {
+		switch strings.ToLower(strings.TrimSpace(src)) {
+		case "radar", "self":
+			return "radar"
+		case "vault":
+			return "vault"
+		case "windvane":
+			return "windvane"
+		case "archive":
+			return "archive"
+		case "article", "articles":
+			return "article"
+		case "works", "work":
+			return "works"
+		default:
+			return "other"
+		}
+	}
+	bucketIndices := map[string][]int{}
+	var bucketOrder []string
+	for idx, sc := range deduped {
+		b := sourceBucket(sc.Item.SourceType)
+		if _, exists := bucketIndices[b]; !exists {
+			bucketOrder = append(bucketOrder, b)
+		}
+		bucketIndices[b] = append(bucketIndices[b], idx)
+	}
+
+	selectedIdx := make([]bool, len(deduped))
+	if len(bucketOrder) > 1 {
+		baseFloor := 2
+		if len(bucketOrder) >= 6 {
+			baseFloor = 1
+		}
+		for _, b := range bucketOrder {
+			quota := baseFloor
+			if b == "windvane" && len(bucketOrder) <= 4 {
+				quota = 3
+			}
+			list := bucketIndices[b]
+			for i := 0; i < len(list) && i < quota && len(shortlisted) < maxShortlist; i++ {
+				idx := list[i]
+				if !selectedIdx[idx] {
+					selectedIdx[idx] = true
+					shortlisted = append(shortlisted, deduped[idx])
+				}
+			}
+		}
+	}
+	for idx, sc := range deduped {
+		if selectedIdx[idx] {
+			continue
+		}
+		if len(shortlisted) < maxShortlist {
+			selectedIdx[idx] = true
 			shortlisted = append(shortlisted, sc)
-			keptBigrams = append(keptBigrams, bg)
 		} else if len(autoDropped) < 6 {
 			autoDropped = append(autoDropped, makeTopicRejectedFromCandidate(
 				sc.Item,
@@ -1254,5 +1341,8 @@ func rankTopicFilterCandidatesWithOpts(
 			))
 		}
 	}
+	sort.SliceStable(shortlisted, func(i, j int) bool {
+		return shortlisted[i].Score > shortlisted[j].Score
+	})
 	return shortlisted, autoDropped
 }
