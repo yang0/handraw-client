@@ -66,6 +66,7 @@ type RadarListResult struct {
 	HasMore        bool           `json:"hasMore"`
 	PlatformCounts map[string]int `json:"platformCounts"`
 	GroupCounts    map[string]int `json:"groupCounts"`
+	AccountCounts  map[string]int `json:"accountCounts"`
 	UnreadTotal    int            `json:"unreadTotal"`
 	OutlierTotal   int            `json:"outlierTotal"`
 	RisingTotal    int            `json:"risingTotal"`
@@ -2182,6 +2183,7 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 
 	platCounts := map[string]int{}
 	groupCounts := map[string]int{}
+	accountCounts := map[string]int{}
 	unreadTotal := 0
 	outlierTotal := 0
 	risingTotal := 0
@@ -2194,6 +2196,9 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 		platCounts[p.Platform]++
 		if p.Group != "" {
 			groupCounts[p.Group]++
+		}
+		if p.AccountID != "" {
+			accountCounts[p.AccountID]++
 		}
 		if !p.IsRead {
 			unreadTotal++
@@ -2372,6 +2377,7 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 		HasMore:        offset+len(page) < total,
 		PlatformCounts: platCounts,
 		GroupCounts:    groupCounts,
+		AccountCounts:  accountCounts,
 		UnreadTotal:    unreadTotal,
 		OutlierTotal:   outlierTotal,
 		RisingTotal:    risingTotal,

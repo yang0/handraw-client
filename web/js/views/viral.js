@@ -678,6 +678,7 @@ export async function renderViral(root, ctx, params = {}) {
     radarLoaded: false,
     radarPlatformCounts: {},
     radarGroupCounts: {},
+    radarAccountCounts: {},
     radarUnreadTotal: 0,
     radarOutlierTotal: 0,
     radarRisingTotal: 0,
@@ -1182,6 +1183,7 @@ export async function renderViral(root, ctx, params = {}) {
   let activeAddTrackerRefresh = null;
   const deepFetchWaiters = new Set();
   let radarSyncStripHost = null;
+  let refreshRadarAccountControl = null;
   let deepFetchStripHost = null;
   const unsubEvents = onEvent((msg) => {
     if (!root.isConnected) return;
@@ -1508,6 +1510,7 @@ export async function renderViral(root, ctx, params = {}) {
     updateHeader();
     renderRadarSyncStrip();
     renderDeepFetchStrip();
+    refreshRadarAccountControl?.();
   }
 
   function renderRadarSyncStrip() {
@@ -3747,6 +3750,7 @@ export async function renderViral(root, ctx, params = {}) {
       state.radarHasMore = Boolean(res.hasMore);
       state.radarPlatformCounts = res.platformCounts || {};
       state.radarGroupCounts = res.groupCounts || {};
+      state.radarAccountCounts = res.accountCounts || {};
       state.radarUnreadTotal = res.unreadTotal || 0;
       state.radarOutlierTotal = res.outlierTotal || 0;
       state.radarRisingTotal = res.risingTotal || 0;
@@ -4535,7 +4539,12 @@ export async function renderViral(root, ctx, params = {}) {
           class: "pp-filter-chip vr-group-chip" + (state.radarGroup === g ? " is-active" : ""),
           "aria-pressed": String(state.radarGroup === g),
           onClick: () => {
-            state.radarGroup = state.radarGroup === g ? "" : g;
+            const nextGroup = state.radarGroup === g ? "" : g;
+            state.radarGroup = nextGroup;
+            if (nextGroup && state.radarAccountId) {
+              const curAcc = state.accounts.find((a) => a.id === state.radarAccountId);
+              if (curAcc && (curAcc.group || "") !== nextGroup) state.radarAccountId = "";
+            }
             void resetAndLoadRadarPosts();
           },
         }, `${g} ${cnt}`)),
@@ -4591,7 +4600,12 @@ export async function renderViral(root, ctx, params = {}) {
             type: "button",
             class: "vr-group-pop-item" + (state.radarGroup === g ? " is-active" : ""),
             onClick: () => {
-              state.radarGroup = state.radarGroup === g ? "" : g;
+              const nextGroup = state.radarGroup === g ? "" : g;
+              state.radarGroup = nextGroup;
+              if (nextGroup && state.radarAccountId) {
+                const curAcc = state.accounts.find((a) => a.id === state.radarAccountId);
+                if (curAcc && (curAcc.group || "") !== nextGroup) state.radarAccountId = "";
+              }
               closePopover();
               void resetAndLoadRadarPosts();
             },
@@ -4653,6 +4667,193 @@ export async function renderViral(root, ctx, params = {}) {
       popWrap.append(triggerBtn, popMenu);
       radarGroupControl = popWrap;
     }
+
+    // Searchable Benchmark Account Picker in Radar Toolbar (#937, HP-001, HP-003 targeted refresh)
+    const radarAccountControl = el("span", { class: "vr-acc-slot" });
+    const buildRadarAccountPicker = () => {
+      const existingOpenPop = radarAccountControl.querySelector(".vr-acc-popover:not([hidden])");
+      if (existingOpenPop) return; // Don't clobber an open search popover on background overview ticks
+      const accPostCount = (acc) => {
+        if (!acc) return 0;
+        if (Object.prototype.hasOwnProperty.call(state.radarAccountCounts || {}, acc.id)) {
+          return Number(state.radarAccountCounts[acc.id] || 0);
+        }
+        return Number(acc.postCount || 0);
+      };
+      const curVisibleAccounts = state.radarPlatform === "all"
+        ? state.accounts
+        : state.accounts.filter((a) => a.platform === state.radarPlatform);
+      const scopedAccounts = curVisibleAccounts
+        .filter((a) => !state.radarGroup || (a.group || "") === state.radarGroup || a.id === state.radarAccountId)
+        .slice()
+        .sort((a, b) => {
+          const diff = accPostCount(b) - accPostCount(a);
+          if (diff !== 0) return diff;
+          return String(a.name || a.platformUserID || "").localeCompare(String(b.name || b.platformUserID || ""), "zh-Hans-CN");
+        });
+      if (state.accounts.length === 0) {
+        radarAccountControl.replaceChildren(el("button", {
+          type: "button",
+          class: "btn btn-sm vr-group-pop-btn vr-acc-pop-btn",
+          title: "添加对标账号后可按账号筛选雷达动态",
+          onClick: () => switchTab("accounts"),
+        }, "👤 添加对标账号"));
+        return;
+      }
+      const accPopWrap = el("div", { class: "vr-group-pop-wrap vr-acc-pop-wrap" });
+      const accPopMenu = el("div", { class: "vr-group-popover vr-acc-popover", hidden: true });
+      let aQuery = "";
+      let aComposing = false;
+      const accPopList = el("div", { class: "vr-group-pop-list vr-acc-pop-list" });
+      let accTriggerBtn = null;
+      const onAccOutside = (ev) => {
+        if (!accPopWrap.contains(ev.target)) closeAccPopover();
+      };
+      const onAccKey = (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
+        if (ev.key === "Escape") closeAccPopover();
+      };
+      const closeAccPopover = () => {
+        accPopMenu.hidden = true;
+        accPopMenu.classList.remove("is-align-right");
+        if (accTriggerBtn) accTriggerBtn.setAttribute("aria-expanded", "false");
+        document.removeEventListener("pointerdown", onAccOutside, true);
+        document.removeEventListener("keydown", onAccKey, true);
+      };
+      const paintAccountItems = () => {
+        clear(accPopList);
+        const qLow = aQuery.trim().toLowerCase();
+        const filteredAccs = qLow
+          ? scopedAccounts.filter((acc) => {
+              const pi = platformInfo(acc.platform);
+              const hay = `${acc.name || ""} ${acc.platformUserID || ""} ${acc.group || ""} ${pi.label || ""} ${pi.short || ""}`.toLowerCase();
+              return hay.includes(qLow);
+            })
+          : scopedAccounts;
+        accPopList.append(
+          el("button", {
+            type: "button",
+            class: "vr-group-pop-item vr-acc-pop-item" + (!state.radarAccountId ? " is-active" : ""),
+            onClick: () => {
+              state.radarAccountId = "";
+              closeAccPopover();
+              void resetAndLoadRadarPosts();
+            },
+          },
+            el("span", { class: "vr-acc-pop-name" }, "全部账号"),
+            el("span", { class: "vr-acc-pop-cnt muted" }, `${scopedAccounts.length} 个`)
+          )
+        );
+        for (const acc of filteredAccs) {
+          const pi = platformInfo(acc.platform);
+          const cnt = accPostCount(acc);
+          const isAct = state.radarAccountId === acc.id;
+          const hasWarn = acc.status === "needs_login" || acc.status === "error";
+          const displayName = acc.name || acc.platformUserID || "未命名账号";
+          const avaNode = acc.avatarUrl
+            ? el("img", {
+                class: "vr-acc-pop-ava",
+                src: viralCoverImg(acc.avatarUrl),
+                alt: "",
+                "data-local-fallback": "1",
+                onError: (ev) => {
+                  ev.currentTarget.replaceWith(el("span", { class: `vr-plat-badge is-${pi.tone} vr-acc-pop-badge` }, pi.short));
+                },
+              })
+            : el("span", { class: `vr-plat-badge is-${pi.tone} vr-acc-pop-badge` }, pi.short);
+          const metaParts = [];
+          if (state.radarPlatform === "all") metaParts.push(pi.short);
+          if (acc.group) metaParts.push(acc.group);
+          if (hasWarn) metaParts.push("需处理");
+          accPopList.append(
+            el("button", {
+              type: "button",
+              class: "vr-group-pop-item vr-acc-pop-item" + (isAct ? " is-active" : "") + (hasWarn ? " is-warn" : ""),
+              title: `${displayName}${metaParts.length ? " · " + metaParts.join(" · ") : ""}`,
+              onClick: () => {
+                state.radarAccountId = isAct ? "" : acc.id;
+                closeAccPopover();
+                void resetAndLoadRadarPosts();
+              },
+            },
+              el("span", { class: "vr-acc-pop-left" },
+                avaNode,
+                el("span", { class: "vr-acc-pop-main" },
+                  el("span", { class: "vr-acc-pop-name" }, displayName),
+                  metaParts.length
+                    ? el("span", { class: "vr-acc-pop-meta" }, metaParts.join(" · "))
+                    : null
+                )
+              ),
+              el("span", { class: "vr-acc-pop-cnt muted" }, String(cnt))
+            )
+          );
+        }
+        if (!filteredAccs.length) {
+          accPopList.append(el("div", { class: "muted", style: { padding: "8px 10px", fontSize: "12px" } }, "无匹配对标账号"));
+        }
+      };
+      const accSearch = el("input", {
+        type: "search",
+        class: "input vr-group-pop-search",
+        placeholder: "搜索账号名、平台或赛道…",
+        onCompositionStart: () => { aComposing = true; },
+        onCompositionEnd: (ev) => { aComposing = false; aQuery = ev.target.value; paintAccountItems(); },
+        onInput: (ev) => { if (!aComposing && !ev.isComposing && ev.keyCode !== 229) { aQuery = ev.target.value; paintAccountItems(); } },
+      });
+      const accFoot = el("div", { class: "vr-group-pop-foot is-row" },
+        el("button", {
+          type: "button",
+          class: "vr-group-pop-foot-btn",
+          onClick: () => {
+            closeAccPopover();
+            openCreatorsDrawer("all");
+          },
+        }, "📋 账号抽屉"),
+        el("button", {
+          type: "button",
+          class: "vr-group-pop-foot-btn",
+          onClick: () => {
+            closeAccPopover();
+            switchTab("accounts");
+          },
+        }, "⚙ 管理账号")
+      );
+      accPopMenu.append(accSearch, accPopList, accFoot);
+      const selectedAcc = state.radarAccountId ? state.accounts.find((a) => a.id === state.radarAccountId) : null;
+      const selName = selectedAcc ? (selectedAcc.name || selectedAcc.platformUserID || "已选账号") : "";
+      const accBtnLabel = selectedAcc
+        ? `👤 ${selName.length > 10 ? selName.slice(0, 10) + "…" : selName} ▾`
+        : `👤 全部账号 (${scopedAccounts.length}) ▾`;
+      accTriggerBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm vr-group-pop-btn vr-acc-pop-btn" + (selectedAcc ? " is-active" : ""),
+        title: selectedAcc ? `当前已筛选账号：${selName}（点击切换或重置）` : "按对标账号筛选雷达动态",
+        "aria-expanded": "false",
+        onClick: (e) => {
+          e.stopPropagation();
+          const opening = accPopMenu.hidden;
+          if (!opening) {
+            closeAccPopover();
+            return;
+          }
+          accPopMenu.hidden = false;
+          const rect = accTriggerBtn.getBoundingClientRect();
+          accPopMenu.classList.toggle("is-align-right", rect.left + 300 > window.innerWidth - 12);
+          accTriggerBtn.setAttribute("aria-expanded", "true");
+          paintAccountItems();
+          requestAnimationFrame(() => accSearch.focus({ preventScroll: true }));
+          document.addEventListener("pointerdown", onAccOutside, true);
+          document.addEventListener("keydown", onAccKey, true);
+        },
+      }, accBtnLabel);
+      accPopWrap.append(accTriggerBtn, accPopMenu);
+      radarAccountControl.replaceChildren(accPopWrap);
+    };
+    buildRadarAccountPicker();
+    refreshRadarAccountControl = () => {
+      if (radarAccountControl.isConnected) buildRadarAccountPicker();
+    };
 
     const hasRadarActiveFilter = Boolean(
       state.radarOnlyUnread ||
@@ -4725,7 +4926,8 @@ export async function renderViral(root, ctx, params = {}) {
           el("span", { class: "vr-bar-sep", "aria-hidden": "true" }),
           signalPills,
           el("span", { class: "vr-bar-sep", "aria-hidden": "true" }),
-          radarGroupControl
+          radarGroupControl,
+          radarAccountControl
         ),
         el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
           state.radarPosts.length > 0

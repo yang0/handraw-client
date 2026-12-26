@@ -114,10 +114,16 @@ func TestRadarListPostsSearchFiltersSortAndAccountEnrichment_917(t *testing.T) {
 		}
 	}
 
-	// 1. AccountLearnTags enrichment & Followers backfill
+	// 1. AccountLearnTags enrichment & Followers backfill + AccountCounts facet (#937)
 	allRes := svc.ListPosts(RadarListQuery{Limit: 20})
 	if allRes.Total != 3 {
 		t.Fatalf("expected 3 posts, got %d", allRes.Total)
+	}
+	if allRes.AccountCounts[accA.ID] != 2 || allRes.AccountCounts[accB.ID] != 1 {
+		t.Fatalf("expected accountCounts accA=2 accB=1, got %+v", allRes.AccountCounts)
+	}
+	if byAcc := svc.ListPosts(RadarListQuery{AccountID: accB.ID, Limit: 20}); byAcc.Total != 1 || byAcc.Posts[0].ID != "p_video_unsaved" {
+		t.Fatalf("expected accountId filter for accB to return p_video_unsaved, got total=%d posts=%+v", byAcc.Total, byAcc.Posts)
 	}
 	byID := map[string]RadarPost{}
 	for _, p := range allRes.Posts {
