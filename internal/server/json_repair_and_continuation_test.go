@@ -217,3 +217,35 @@ func TestNovelAnalyzeRecoversFromBrokenJSONModeRelayViaFallback(t *testing.T) {
 		t.Fatalf("expected initial JSONMode=true then fallback JSONMode=false, history=%v", jsonModeHistory)
 	}
 }
+
+func TestSanitizeJSONSyntaxInteriorQuotesAndInvalidEscapes(t *testing.T) {
+	// 1. Unescaped ASCII quotes followed by comma + Chinese text, or colon inside value string (#933).
+	rawCommaColon := `{
+  "primaryPick": {
+    "coverTitle": "实测"免费领", 坑有多深？",
+    "hardReason": "正文出现"X": 空泛无实操, 且路径 C:\Users\demo\~test 包含非法转义 \'foo\'"
+  },
+  "rejected": [
+    {"title": "包含大括号"}的句子", "reason": "命中红线"营销号", 直接淘汰", "fatalLight": "visualizable"}
+  ]
+}`
+	repaired, ok := extractAndRepairJSON(rawCommaColon)
+	if !ok {
+		t.Fatalf("expected extractAndRepairJSON to repair interior quotes/escapes, got ok=false cand=%q", repaired)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(repaired), &obj); err != nil {
+		t.Fatalf("expected valid JSON after repair: %v\nrepaired=%s", err, repaired)
+	}
+	pk, _ := obj["primaryPick"].(map[string]any)
+	if !strings.Contains(asString(pk["coverTitle"]), "免费领") {
+		t.Fatalf("unexpected coverTitle: %v", pk["coverTitle"])
+	}
+	if !strings.Contains(asString(pk["hardReason"]), "空泛无实操") {
+		t.Fatalf("unexpected hardReason: %v", pk["hardReason"])
+	}
+	rej, _ := obj["rejected"].([]any)
+	if len(rej) != 1 {
+		t.Fatalf("expected 1 rejected item, got %v", rej)
+	}
+}

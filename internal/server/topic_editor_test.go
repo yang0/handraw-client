@@ -2886,3 +2886,98 @@ func TestTopicEditorDecideWithWindvaneSource(t *testing.T) {
 		t.Fatalf("expected session persisted in DB: %v", err)
 	}
 }
+
+func TestTopicEditorDecideLenientJSONAndQuoteRecovery(t *testing.T) {
+	srv, h, modelRef, setReply, _ := setupMockTopicEditorLLM(t)
+
+	rrCreate := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors", map[string]any{
+		"templateId": "tpl_xhs_pitfall",
+	})
+	if rrCreate.Code != http.StatusOK {
+		t.Fatalf("create editor failed: %d %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	var cResp struct {
+		Editor TopicEditorDoc `json:"editor"`
+	}
+	_ = json.Unmarshal(rrCreate.Body.Bytes(), &cResp)
+	edID := cResp.Editor.ID
+
+	// Simulate an LLM response with multiple real-world quirks that used to trigger
+	// "选题主编返回结构解析失败，请重试":
+	// - pageCount returned as string "5~7 页" instead of int
+	// - commentSignals returned as plain string "无" instead of []string
+	// - outline returned as array of objects instead of []string
+	// - lights.visualizable returned as plain string "green"
+	// - rejected.hitRule returned as []string + unescaped ASCII quotes followed by comma in Chinese text
+	quirkyReply := `{
+  "primaryPick": {
+    "slot": "primary",
+    "goalBadge": "🏆 今日唯一主推",
+    "coverTitle": "别被"免费额度", 骗了！3步省80%",
+    "coverSubtitle": "实测账单对照",
+    "visualScene": "书桌前红蓝双栏账单对比，标注每步成本",
+    "angleSummary": "用实测账单戳破免费额度陷阱",
+    "hardReason": "命中反常识痛点，有真实账单数字",
+    "commentSignals": "无",
+    "recommendedSpec": {
+      "platform": "xiaohongshu",
+      "ratio": "3:4",
+      "layout": "IG-003",
+      "layoutKind": "IG",
+      "style": "FA-002",
+      "pageCount": "5~7 页",
+      "outline": [
+        {"page": 1, "content": "工程师阿明在书桌前摊开两张API账单，左边标红200美元，右边标绿38美元"},
+        {"page": 2, "content": "阿明手指白板上的缓存命中率曲线，对比开启前后的token消耗"}
+      ]
+    },
+    "lights": {
+      "visualizable": "green",
+      "hook3s": {"status": "green", "reason": "数字反差强烈"},
+      "saveWorthy": {"status": "green", "reason": "附可直接照抄的3步清单"},
+      "infoGap": {"status": "green", "reason": "揭示隐藏计费项"}
+    }
+  },
+  "alternatives": [],
+  "rejected": [
+    {
+      "title": "纯资讯搬运稿",
+      "reason": "正文出现"转发", 缺少个人实测与5~6 页结构",
+      "hitRule": ["纯资讯转述", "无实操细节"],
+      "fatalLight": "visualizable"
+    }
+  ]
+}`
+	setReply(quirkyReply)
+
+	rrDec := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/decide", map[string]any{
+		"mode":     "generate",
+		"prompt":   "AI API 省钱实测",
+		"modelRef": modelRef,
+	})
+	if rrDec.Code != http.StatusOK {
+		t.Fatalf("expected lenient recovery to succeed, got %d %s", rrDec.Code, rrDec.Body.String())
+	}
+	var decResp struct {
+		OK      bool            `json:"ok"`
+		Session TopicSessionDoc `json:"session"`
+	}
+	if err := json.Unmarshal(rrDec.Body.Bytes(), &decResp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if !decResp.OK || decResp.Session.PrimaryPick == nil {
+		t.Fatalf("expected valid primaryPick, got %+v", decResp)
+	}
+	if decResp.Session.PrimaryPick.RecommendedSpec.PageCount != 5 {
+		t.Fatalf("expected pageCount coerced to 5, got %d", decResp.Session.PrimaryPick.RecommendedSpec.PageCount)
+	}
+	if len(decResp.Session.PrimaryPick.RecommendedSpec.Outline) != 2 {
+		t.Fatalf("expected 2 coerced outline lines, got %+v", decResp.Session.PrimaryPick.RecommendedSpec.Outline)
+	}
+	if decResp.Session.PrimaryPick.Lights.Visualizable.Status != "green" {
+		t.Fatalf("expected visualizable light coerced to green, got %+v", decResp.Session.PrimaryPick.Lights.Visualizable)
+	}
+	if len(decResp.Session.Rejected) != 1 || !strings.Contains(decResp.Session.Rejected[0].HitRule, "纯资讯转述") {
+		t.Fatalf("expected coerced rejected item, got %+v", decResp.Session.Rejected)
+	}
+}

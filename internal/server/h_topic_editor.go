@@ -255,15 +255,320 @@ const (
 var reSBCoverPrefix = regexp.MustCompile(`(?i)^\s*(?:P\s*1\s*)?封面(?:海报|大字|页)?\s*[：:·\-—]?\s*`)
 
 func (s *Server) unmarshalTopicJSON(op, raw, finishReason string, dst any) error {
-	if repaired, ok := extractAndRepairJSON(raw); ok {
+	repaired, ok := extractAndRepairJSON(raw)
+	var unmarshalErr error
+	if ok {
 		if err := json.Unmarshal([]byte(repaired), dst); err == nil {
 			return nil
+		} else {
+			unmarshalErr = err
 		}
 	}
 	if s.Log != nil {
-		s.Log.Warn("topic_editor_json_parse_failed", "op", op, "diag", formatJSONDiagnosticSnippet(raw, finishReason))
+		errText := ""
+		if unmarshalErr != nil {
+			errText = unmarshalErr.Error()
+		}
+		s.Log.Warn("topic_editor_json_parse_failed",
+			"op", op,
+			"extractOK", ok,
+			"err", errText,
+			"diag", formatJSONDiagnosticSnippet(raw, finishReason))
 	}
 	return fmt.Errorf("invalid topic editor json (%s)", op)
+}
+
+type topicDecisionLLMResp struct {
+	PrimaryPick  *TopicPickCard      `json:"primaryPick"`
+	Alternatives []TopicPickCard     `json:"alternatives"`
+	Rejected     []TopicRejectedItem `json:"rejected"`
+}
+
+func topicMapGet(m map[string]any, keys ...string) any {
+	if m == nil {
+		return nil
+	}
+	for _, k := range keys {
+		if v, ok := m[k]; ok && v != nil {
+			return v
+		}
+	}
+	for _, k := range keys {
+		kl := strings.ToLower(k)
+		for mk, mv := range m {
+			if mv != nil && strings.ToLower(mk) == kl {
+				return mv
+			}
+		}
+	}
+	return nil
+}
+
+func coerceTopicString(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(x)
+	case float64:
+		if x == float64(int64(x)) {
+			return stringFromInt(int(x))
+		}
+		return fmt.Sprintf("%g", x)
+	case bool:
+		if x {
+			return "true"
+		}
+		return "false"
+	case []any:
+		var parts []string
+		for _, item := range x {
+			if s := coerceTopicString(item); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		return strings.Join(parts, "、")
+	case map[string]any:
+		for _, k := range []string{"text", "content", "title", "reason", "name", "summary", "desc", "value"} {
+			if s := coerceTopicString(topicMapGet(x, k)); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+var reFirstPositiveInt = regexp.MustCompile(`\d+`)
+
+func coerceTopicInt(v any) int {
+	switch x := v.(type) {
+	case float64:
+		return int(x + 0.5)
+	case int:
+		return x
+	case int64:
+		return int(x)
+	case string:
+		if m := reFirstPositiveInt.FindString(strings.TrimSpace(x)); m != "" {
+			n := 0
+			for i := 0; i < len(m); i++ {
+				n = n*10 + int(m[i]-'0')
+			}
+			return n
+		}
+	}
+	return 0
+}
+
+func coerceTopicStringSlice(v any, splitLines bool) []string {
+	switch x := v.(type) {
+	case nil:
+		return nil
+	case string:
+		t := strings.TrimSpace(x)
+		if t == "" || t == "无" || t == "暂无" || t == "-" || strings.EqualFold(t, "none") || strings.EqualFold(t, "null") {
+			return nil
+		}
+		if !splitLines {
+			return []string{t}
+		}
+		var out []string
+		for _, ln := range strings.Split(strings.ReplaceAll(t, "\r\n", "\n"), "\n") {
+			if s := strings.TrimSpace(ln); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []any:
+		var out []string
+		for _, item := range x {
+			switch it := item.(type) {
+			case string:
+				if s := strings.TrimSpace(it); s != "" {
+					out = append(out, s)
+				}
+			case map[string]any:
+				var segs []string
+				if pg := coerceTopicString(topicMapGet(it, "page", "pageNo", "index", "step")); pg != "" {
+					if !strings.HasPrefix(strings.ToUpper(pg), "P") && reFirstPositiveInt.MatchString(pg) {
+						pg = "P" + pg
+					}
+					segs = append(segs, pg)
+				}
+				if ttl := coerceTopicString(topicMapGet(it, "title", "heading", "name")); ttl != "" {
+					segs = append(segs, ttl)
+				}
+				if body := coerceTopicString(topicMapGet(it, "content", "scene", "desc", "description", "text", "topic", "visual")); body != "" {
+					segs = append(segs, body)
+				}
+				if joined := strings.TrimSpace(strings.Join(segs, "：")); joined != "" {
+					out = append(out, joined)
+				}
+			default:
+				if s := coerceTopicString(it); s != "" {
+					out = append(out, s)
+				}
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func coerceTopicLightItem(v any) TopicLightItem {
+	switch x := v.(type) {
+	case string:
+		st := strings.ToLower(strings.TrimSpace(x))
+		if st == "green" || st == "yellow" || st == "red" {
+			return TopicLightItem{Status: st}
+		}
+		return TopicLightItem{Status: "yellow", Reason: strings.TrimSpace(x)}
+	case map[string]any:
+		return TopicLightItem{
+			Status: coerceTopicString(topicMapGet(x, "status", "level", "light")),
+			Reason: coerceTopicString(topicMapGet(x, "reason", "detail", "desc", "comment")),
+			FixTip: coerceTopicString(topicMapGet(x, "fixTip", "fix_tip", "tip", "suggestion")),
+		}
+	}
+	return TopicLightItem{}
+}
+
+func coerceTopicPickCard(v any) *TopicPickCard {
+	m, ok := v.(map[string]any)
+	if !ok || m == nil {
+		return nil
+	}
+	card := &TopicPickCard{
+		ID:             coerceTopicString(topicMapGet(m, "id")),
+		Slot:           coerceTopicString(topicMapGet(m, "slot")),
+		GoalBadge:      coerceTopicString(topicMapGet(m, "goalBadge", "goal_badge", "badge")),
+		CoverTitle:     coerceTopicString(topicMapGet(m, "coverTitle", "cover_title", "title")),
+		CoverSubtitle:  coerceTopicString(topicMapGet(m, "coverSubtitle", "cover_subtitle", "subtitle")),
+		VisualScene:    coerceTopicString(topicMapGet(m, "visualScene", "visual_scene", "scene")),
+		AngleSummary:   coerceTopicString(topicMapGet(m, "angleSummary", "angle_summary", "angle")),
+		HardReason:     coerceTopicString(topicMapGet(m, "hardReason", "hard_reason", "reason")),
+		MatchedPattern: coerceTopicString(topicMapGet(m, "matchedPattern", "matched_pattern", "pattern")),
+		EvidenceSource: coerceTopicString(topicMapGet(m, "evidenceSource", "evidence_source", "evidence")),
+		CommentSignals: coerceTopicStringSlice(topicMapGet(m, "commentSignals", "comment_signals"), false),
+		SourceTitle:    coerceTopicString(topicMapGet(m, "sourceTitle", "source_title")),
+		SourceURL:      coerceTopicString(topicMapGet(m, "sourceUrl", "source_url", "url")),
+		Feedback:       coerceTopicString(topicMapGet(m, "feedback")),
+	}
+	if specMap, ok := topicMapGet(m, "recommendedSpec", "recommended_spec", "spec").(map[string]any); ok {
+		card.RecommendedSpec = TopicVisualRecipe{
+			Platform:   coerceTopicString(topicMapGet(specMap, "platform")),
+			Ratio:      coerceTopicString(topicMapGet(specMap, "ratio")),
+			Layout:     coerceTopicString(topicMapGet(specMap, "layout")),
+			LayoutKind: coerceTopicString(topicMapGet(specMap, "layoutKind", "layout_kind")),
+			Style:      coerceTopicString(topicMapGet(specMap, "style")),
+			PageCount:  coerceTopicInt(topicMapGet(specMap, "pageCount", "page_count", "pages")),
+			Outline:    coerceTopicStringSlice(topicMapGet(specMap, "outline", "pagesOutline", "slides"), true),
+		}
+	}
+	if lightsMap, ok := topicMapGet(m, "lights", "fourLights", "four_lights").(map[string]any); ok {
+		card.Lights = TopicFourLights{
+			Visualizable: coerceTopicLightItem(topicMapGet(lightsMap, "visualizable")),
+			Hook3s:       coerceTopicLightItem(topicMapGet(lightsMap, "hook3s", "hook_3s")),
+			SaveWorthy:   coerceTopicLightItem(topicMapGet(lightsMap, "saveWorthy", "save_worthy")),
+			InfoGap:      coerceTopicLightItem(topicMapGet(lightsMap, "infoGap", "info_gap")),
+		}
+	}
+	if strings.TrimSpace(card.CoverTitle) == "" {
+		return nil
+	}
+	return card
+}
+
+func coerceTopicRejectedList(v any) []TopicRejectedItem {
+	var rawList []any
+	switch x := v.(type) {
+	case []any:
+		rawList = x
+	case map[string]any:
+		rawList = []any{x}
+	default:
+		return nil
+	}
+	out := make([]TopicRejectedItem, 0, len(rawList))
+	for _, it := range rawList {
+		switch m := it.(type) {
+		case map[string]any:
+			title := coerceTopicString(topicMapGet(m, "title", "topic", "coverTitle", "name"))
+			reason := coerceTopicString(topicMapGet(m, "reason", "why", "detail"))
+			if title == "" && reason == "" {
+				continue
+			}
+			out = append(out, TopicRejectedItem{
+				Title:      firstStr(title, "未命名候选"),
+				Reason:     reason,
+				HitRule:    coerceTopicString(topicMapGet(m, "hitRule", "hit_rule", "rule")),
+				FatalLight: coerceTopicString(topicMapGet(m, "fatalLight", "fatal_light", "light")),
+			})
+		case string:
+			if s := strings.TrimSpace(m); s != "" {
+				out = append(out, TopicRejectedItem{Title: s, Reason: "不符合主编标准"})
+			}
+		}
+	}
+	return out
+}
+
+func (s *Server) parseTopicDecisionPayload(raw, finishReason string) (*topicDecisionLLMResp, error) {
+	var strict topicDecisionLLMResp
+	if err := s.unmarshalTopicJSON("decide", raw, finishReason, &strict); err == nil && strict.PrimaryPick != nil && strings.TrimSpace(strict.PrimaryPick.CoverTitle) != "" {
+		return &strict, nil
+	}
+	// Lenient fallback: handle LLM type quirks (e.g. pageCount:"5~7", outline objects, commentSignals:"无", lights string) (#933).
+	repaired, ok := extractAndRepairJSON(raw)
+	if !ok {
+		return nil, fmt.Errorf("invalid topic decision json")
+	}
+	var root map[string]any
+	if err := json.Unmarshal([]byte(repaired), &root); err != nil || root == nil {
+		return nil, fmt.Errorf("invalid topic decision json object: %w", err)
+	}
+	res := &topicDecisionLLMResp{}
+	res.PrimaryPick = coerceTopicPickCard(topicMapGet(root, "primaryPick", "primary_pick", "primary", "mainPick", "main_pick"))
+	switch alts := topicMapGet(root, "alternatives", "altPicks", "alt_picks", "backups").(type) {
+	case []any:
+		for _, item := range alts {
+			if c := coerceTopicPickCard(item); c != nil {
+				res.Alternatives = append(res.Alternatives, *c)
+			}
+		}
+	case map[string]any:
+		if c := coerceTopicPickCard(alts); c != nil {
+			res.Alternatives = append(res.Alternatives, *c)
+		}
+	}
+	if res.PrimaryPick == nil && len(res.Alternatives) > 0 {
+		first := res.Alternatives[0]
+		res.PrimaryPick = &first
+		res.Alternatives = res.Alternatives[1:]
+	}
+	if res.PrimaryPick == nil {
+		if picks, ok := topicMapGet(root, "picks", "topics", "recommendations").([]any); ok && len(picks) > 0 {
+			for i, item := range picks {
+				c := coerceTopicPickCard(item)
+				if c == nil {
+					continue
+				}
+				if i == 0 && res.PrimaryPick == nil {
+					res.PrimaryPick = c
+				} else {
+					res.Alternatives = append(res.Alternatives, *c)
+				}
+			}
+		}
+	}
+	res.Rejected = coerceTopicRejectedList(topicMapGet(root, "rejected", "rejectedItems", "rejected_items", "eliminated"))
+	if res.PrimaryPick == nil || strings.TrimSpace(res.PrimaryPick.CoverTitle) == "" {
+		return nil, fmt.Errorf("missing valid primaryPick in topic decision payload")
+	}
+	if s.Log != nil {
+		s.Log.Info("topic_editor_json_lenient_recovered", "op", "decide", "alts", len(res.Alternatives), "rejected", len(res.Rejected))
+	}
+	return res, nil
 }
 
 func (s *Server) buildTopicCatalogPromptSnippet(hintText string) string {
@@ -2131,12 +2436,27 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 		return nil, fmt.Errorf("选题主编分析失败：%w", err)
 	}
 	raw := strings.TrimSpace(asString(chatRes["text"]))
-	var parsed struct {
-		PrimaryPick  *TopicPickCard      `json:"primaryPick"`
-		Alternatives []TopicPickCard     `json:"alternatives"`
-		Rejected     []TopicRejectedItem `json:"rejected"`
+	finishReason := asString(chatRes["finishReason"])
+	parsed, parseErr := s.parseTopicDecisionPayload(raw, finishReason)
+	if parseErr != nil && len(raw) > 20 && llmCtx.Err() == nil {
+		// Single automatic JSON repair pass when model output had unrecoverable syntax defects (#933).
+		repairRes, rErr := s.executeHostChatWithJSONFallback(llmCtx, hostChatRequest{
+			ModelRef:   strings.TrimSpace(body.ModelRef),
+			Scene:      "canvas",
+			Capability: "text",
+			System:     "你是严格的 JSON 语法修复器。将用户提供的不规范 JSON 修复为严格合法、可直接 JSON.parse 的单个 JSON 对象，完整保留 primaryPick、alternatives、rejected 的内容与字段名，字符串内部双引号改为中文引号「」或正确转义，pageCount 必须为整数，不要输出任何解释或 Markdown 代码块。",
+			Messages:   []providers.ChatMessage{{Role: "user", Content: raw}},
+			JSONMode:   true,
+		})
+		if rErr == nil {
+			raw2 := strings.TrimSpace(asString(repairRes["text"]))
+			if p2, err2 := s.parseTopicDecisionPayload(raw2, asString(repairRes["finishReason"])); err2 == nil {
+				parsed = p2
+				parseErr = nil
+			}
+		}
 	}
-	if err := s.unmarshalTopicJSON("decide", raw, asString(chatRes["finishReason"]), &parsed); err != nil {
+	if parseErr != nil {
 		return nil, bad("选题主编返回结构解析失败，请重试")
 	}
 	if parsed.PrimaryPick == nil || strings.TrimSpace(parsed.PrimaryPick.CoverTitle) == "" {
@@ -2295,6 +2615,8 @@ func (s *Server) topicEditorFixLight(_ http.ResponseWriter, r *http.Request) (an
 	if err != nil {
 		return nil, fmt.Errorf("一键改绿失败：%w", err)
 	}
+	rawFix := strings.TrimSpace(asString(chatRes["text"]))
+	fixFinish := asString(chatRes["finishReason"])
 	var parsed struct {
 		CoverTitle    string   `json:"coverTitle"`
 		CoverSubtitle string   `json:"coverSubtitle"`
@@ -2304,8 +2626,23 @@ func (s *Server) topicEditorFixLight(_ http.ResponseWriter, r *http.Request) (an
 		LightReason   string   `json:"lightReason"`
 		ChangeSummary string   `json:"changeSummary"`
 	}
-	if err := s.unmarshalTopicJSON("fix_light", strings.TrimSpace(asString(chatRes["text"])), asString(chatRes["finishReason"]), &parsed); err != nil {
-		return nil, bad("改绿结果解析失败，请重试")
+	if err := s.unmarshalTopicJSON("fix_light", rawFix, fixFinish, &parsed); err != nil {
+		// Lenient fallback for fix_light (e.g. outline returned as objects or newline string) (#933).
+		repaired, ok := extractAndRepairJSON(rawFix)
+		var m map[string]any
+		if !ok || json.Unmarshal([]byte(repaired), &m) != nil || m == nil {
+			return nil, bad("改绿结果解析失败，请重试")
+		}
+		parsed.CoverTitle = coerceTopicString(topicMapGet(m, "coverTitle", "cover_title", "title"))
+		parsed.CoverSubtitle = coerceTopicString(topicMapGet(m, "coverSubtitle", "cover_subtitle", "subtitle"))
+		parsed.VisualScene = coerceTopicString(topicMapGet(m, "visualScene", "visual_scene", "scene"))
+		parsed.AngleSummary = coerceTopicString(topicMapGet(m, "angleSummary", "angle_summary", "angle"))
+		parsed.Outline = coerceTopicStringSlice(topicMapGet(m, "outline", "pagesOutline"), true)
+		parsed.LightReason = coerceTopicString(topicMapGet(m, "lightReason", "light_reason", "reason"))
+		parsed.ChangeSummary = coerceTopicString(topicMapGet(m, "changeSummary", "change_summary", "summary"))
+		if parsed.CoverTitle == "" && parsed.VisualScene == "" && len(parsed.Outline) == 0 && parsed.LightReason == "" {
+			return nil, bad("改绿结果解析失败，请重试")
+		}
 	}
 
 	applyFix := func(dst *TopicPickCard) {

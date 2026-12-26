@@ -166,19 +166,61 @@ func stitchContinuedJSON(prev, chunk string) string {
 	return cleanPrev + cont[overlap:]
 }
 
+func isHexDigitByte(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+func nextNonWSIdx(s string, idx int) int {
+	for idx < len(s) && (s[idx] == ' ' || s[idx] == '\t' || s[idx] == '\r' || s[idx] == '\n') {
+		idx++
+	}
+	return idx
+}
+
+func isJSONValueStarter(b byte) bool {
+	return b == '"' || b == '{' || b == '[' || b == '-' || (b >= '0' && b <= '9') || b == 't' || b == 'f' || b == 'n'
+}
+
 // sanitizeJSONSyntax repairs common universal LLM JSON defects (raw newlines/tabs in strings,
-// unescaped interior quotes in string values, trailing commas before } or ]) (#401).
+// invalid backslash escapes, unescaped interior quotes in string values, trailing commas before } or ]) (#401, #933).
 func sanitizeJSONSyntax(s string) string {
-	// Pass 1: escape raw control characters and unescaped interior quotes inside string literals.
+	// Pass 1: escape raw control characters, invalid escapes, and unescaped interior quotes inside string literals.
 	var b strings.Builder
 	b.Grow(len(s) + 32)
+	var containerStack []byte
 	inStr := false
+	strIsKey := false
+	expectKey := false
 	escaped := false
+
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		if !inStr {
-			if ch == '"' {
+			switch ch {
+			case '{':
+				containerStack = append(containerStack, '{')
+				expectKey = true
+			case '[':
+				containerStack = append(containerStack, '[')
+				expectKey = false
+			case '}':
+				if len(containerStack) > 0 && containerStack[len(containerStack)-1] == '{' {
+					containerStack = containerStack[:len(containerStack)-1]
+				}
+				expectKey = false
+			case ']':
+				if len(containerStack) > 0 && containerStack[len(containerStack)-1] == '[' {
+					containerStack = containerStack[:len(containerStack)-1]
+				}
+				expectKey = false
+			case ',':
+				expectKey = len(containerStack) > 0 && containerStack[len(containerStack)-1] == '{'
+			case ':':
+				expectKey = false
+			case '"':
 				inStr = true
+				strIsKey = expectKey
+				expectKey = false
 			}
 			b.WriteByte(ch)
 			continue
@@ -189,8 +231,23 @@ func sanitizeJSONSyntax(s string) string {
 			continue
 		}
 		if ch == '\\' {
-			escaped = true
-			b.WriteByte(ch)
+			if i+1 >= len(s) {
+				b.WriteString(`\\`)
+				continue
+			}
+			nxt := s[i+1]
+			validEsc := nxt == '"' || nxt == '\\' || nxt == '/' || nxt == 'b' || nxt == 'f' || nxt == 'n' || nxt == 'r' || nxt == 't'
+			if nxt == 'u' && i+5 < len(s) &&
+				isHexDigitByte(s[i+2]) && isHexDigitByte(s[i+3]) && isHexDigitByte(s[i+4]) && isHexDigitByte(s[i+5]) {
+				validEsc = true
+			}
+			if validEsc {
+				escaped = true
+				b.WriteByte(ch)
+			} else {
+				// Invalid JSON escape (e.g. \~, \', \-, Windows path C:\Users): double-escape the backslash (#933).
+				b.WriteString(`\\`)
+			}
 			continue
 		}
 		switch ch {
@@ -202,13 +259,48 @@ func sanitizeJSONSyntax(s string) string {
 			b.WriteString(`\t`)
 		case '"':
 			// Check whether this quote genuinely terminates the JSON string or is an unescaped
-			// interior quote (e.g. dialogue like "他喊道"快跑"").
-			j := i + 1
-			for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\r' || s[j] == '\n') {
-				j++
+			// interior quote (e.g. "标题出现"免费领", 属于营销号" or "他喊道"快跑"").
+			j := nextNonWSIdx(s, i+1)
+			closes := false
+			if j >= len(s) {
+				closes = true
+			} else {
+				top := byte(0)
+				if len(containerStack) > 0 {
+					top = containerStack[len(containerStack)-1]
+				}
+				switch s[j] {
+				case ':':
+					// Only an object key string may close before ':'.
+					closes = strIsKey
+				case ',':
+					if !strIsKey {
+						k := nextNonWSIdx(s, j+1)
+						if k >= len(s) {
+							closes = true
+						} else if top == '{' {
+							closes = s[k] == '"' || s[k] == '}'
+						} else if top == '[' {
+							closes = isJSONValueStarter(s[k]) || s[k] == ']'
+						} else {
+							closes = isJSONValueStarter(s[k]) || s[k] == '}' || s[k] == ']'
+						}
+					}
+				case '}':
+					if !strIsKey && (top == '{' || top == 0) {
+						k := nextNonWSIdx(s, j+1)
+						closes = k >= len(s) || s[k] == ',' || s[k] == '}' || s[k] == ']'
+					}
+				case ']':
+					if !strIsKey && (top == '[' || top == 0) {
+						k := nextNonWSIdx(s, j+1)
+						closes = k >= len(s) || s[k] == ',' || s[k] == '}' || s[k] == ']'
+					}
+				}
 			}
-			if j >= len(s) || s[j] == ',' || s[j] == '}' || s[j] == ']' || s[j] == ':' {
+			if closes {
 				inStr = false
+				strIsKey = false
 				b.WriteByte('"')
 			} else {
 				b.WriteString(`\"`)
@@ -397,6 +489,24 @@ func extractAndRepairJSON(raw string) (string, bool) {
 	// confuse the first balance pass before sanitization fixes them!).
 	if bal2, ok2 := extractBalancedJSON(sanitized); ok2 && json.Valid([]byte(bal2)) {
 		return bal2, true
+	}
+	// Full-body sanitization fallback: if an unescaped interior quote contained '}' or ']',
+	// the initial extractBalancedJSON(raw) may have stopped early; sanitize the full cleaned
+	// payload from its opening bracket and re-extract (#933).
+	cleanedFull := strings.TrimSpace(stripMarkdownCodeFences(stripThinkBlocks(raw)))
+	objIdx := strings.IndexByte(cleanedFull, '{')
+	arrIdx := strings.IndexByte(cleanedFull, '[')
+	start := -1
+	if objIdx >= 0 && (arrIdx < 0 || objIdx < arrIdx) {
+		start = objIdx
+	} else if arrIdx >= 0 {
+		start = arrIdx
+	}
+	if start >= 0 {
+		sanFull := sanitizeJSONSyntax(cleanedFull[start:])
+		if bal3, ok3 := extractBalancedJSON(sanFull); ok3 && json.Valid([]byte(bal3)) {
+			return bal3, true
+		}
 	}
 	return cand, false
 }
