@@ -26,7 +26,7 @@ import (
 // 4. Provides recovery workbench APIs: list grouped by missing root, relocate folder
 //    (Lightroom-style), and batch cloud refetch.
 
-const worksHealthCacheTTL = 8 * time.Second
+const worksHealthCacheTTL = 5 * time.Minute
 
 type MissingRootGroup struct {
 	Root          string `json:"root"`
@@ -54,8 +54,9 @@ type worksHealthSnapshot struct {
 }
 
 var (
-	worksHealthMu    sync.Mutex
-	worksHealthStore = map[*store.DB]*worksHealthSnapshot{}
+	worksHealthMu         sync.Mutex
+	worksHealthStore      = map[*store.DB]*worksHealthSnapshot{}
+	worksHealthRefreshing = map[*store.DB]bool{}
 )
 
 func (s *Server) invalidateWorksHealthCache() {
@@ -65,6 +66,63 @@ func (s *Server) invalidateWorksHealthCache() {
 	worksHealthMu.Lock()
 	delete(worksHealthStore, s.DB)
 	worksHealthMu.Unlock()
+}
+
+func (s *Server) refreshWorksHealthAsync() {
+	if s == nil || s.DB == nil {
+		return
+	}
+	db := s.DB
+	worksHealthMu.Lock()
+	if worksHealthRefreshing[db] {
+		worksHealthMu.Unlock()
+		return
+	}
+	worksHealthRefreshing[db] = true
+	worksHealthMu.Unlock()
+
+	go func() {
+		defer func() {
+			worksHealthMu.Lock()
+			delete(worksHealthRefreshing, db)
+			worksHealthMu.Unlock()
+		}()
+		s.buildWorksFileHealth()
+	}()
+}
+
+// prewarmWorksHealth warms the missing-file health snapshot right after boot so
+// Home and Works never stall on a cold full-disk os.Stat scan (#947).
+func (s *Server) prewarmWorksHealth(ctx context.Context) {
+	if s == nil || s.DB == nil {
+		return
+	}
+	go func() {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		s.buildWorksFileHealth()
+	}()
+}
+
+// getWorksFileHealthSWR returns the cached snapshot immediately without blocking
+// on full-disk os.Stat scans. When stale or cold, it kicks off a single
+// background refresh (#947).
+func (s *Server) getWorksFileHealthSWR() *worksHealthSnapshot {
+	if s == nil || s.DB == nil {
+		return &worksHealthSnapshot{MissingIDs: map[string]bool{}}
+	}
+	worksHealthMu.Lock()
+	snap, ok := worksHealthStore[s.DB]
+	worksHealthMu.Unlock()
+	if ok && snap != nil {
+		if time.Since(snap.BuiltAt) >= worksHealthCacheTTL {
+			s.refreshWorksHealthAsync()
+		}
+		return snap
+	}
+	s.refreshWorksHealthAsync()
+	return &worksHealthSnapshot{MissingIDs: map[string]bool{}}
 }
 
 var dateSegmentRe = regexp.MustCompile(`^20\d{2}-\d{2}-\d{2}$`)
@@ -299,6 +357,13 @@ func (s *Server) getWorksFileHealth() *worksHealthSnapshot {
 		return snap
 	}
 	worksHealthMu.Unlock()
+	return s.buildWorksFileHealth()
+}
+
+func (s *Server) buildWorksFileHealth() *worksHealthSnapshot {
+	if s == nil || s.DB == nil {
+		return &worksHealthSnapshot{MissingIDs: map[string]bool{}}
+	}
 
 	knownRoots := s.knownWorksRoots()
 	runs, err := listAllMatchingRuns(s.DB, store.RunQuery{HasImages: true})

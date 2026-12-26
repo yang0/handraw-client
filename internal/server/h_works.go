@@ -61,6 +61,40 @@ func (s *Server) works(w http.ResponseWriter, r *http.Request) (any, error) {
 	q := parseWorksRunQuery(r, 48)
 	missingMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("missing")))
 	if q.HasImages && missingMode != "include" {
+		if missingMode != "only" && q.Offset == 0 && q.Limit > 0 && q.Limit <= 12 {
+			// Fast non-blocking path for Home recent-works strip (#947): uses SWR health cache
+			// and overfetches a small page instead of scanning all matching runs out of a large SQLite DB.
+			snap := s.getWorksFileHealthSWR()
+			overfetch := q.Limit * 3
+			if overfetch < 24 {
+				overfetch = 24
+			}
+			fq := q
+			fq.Limit = overfetch
+			batch, rawTotal, err := s.DB.ListRuns(fq)
+			if err != nil {
+				return nil, err
+			}
+			filtered := make([]store.Run, 0, q.Limit)
+			for i := range batch {
+				if snap.MissingIDs[batch[i].ID] {
+					continue
+				}
+				normalizeRunDisplayTitle(&batch[i])
+				prioritizeExistingRunImages(&batch[i])
+				filtered = append(filtered, batch[i])
+				if len(filtered) >= q.Limit {
+					break
+				}
+			}
+			if len(filtered) >= q.Limit || rawTotal <= len(batch) {
+				adjTotal := rawTotal - len(snap.MissingIDs)
+				if adjTotal < len(filtered) {
+					adjTotal = len(filtered)
+				}
+				return map[string]any{"items": filtered, "total": adjTotal}, nil
+			}
+		}
 		snap := s.getWorksFileHealth()
 		if missingMode == "only" || len(snap.MissingIDs) > 0 {
 			all, err := listAllMatchingRuns(s.DB, q)

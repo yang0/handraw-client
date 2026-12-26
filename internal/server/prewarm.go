@@ -16,9 +16,9 @@ import (
 )
 
 var (
-	prewarmStage1Delay     = 1 * time.Second
-	prewarmStage2Delay     = 3500 * time.Millisecond
-	prewarmStage3Delay     = 10 * time.Second
+	prewarmStage1Delay     = 250 * time.Millisecond
+	prewarmStage2Delay     = 600 * time.Millisecond
+	prewarmStage3Delay     = 8 * time.Second
 	prewarmTickInterval    = 5 * time.Minute
 	prewarmActiveInterval  = 15 * time.Minute
 	prewarmIdleInterval    = 60 * time.Minute

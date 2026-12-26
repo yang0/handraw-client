@@ -77,8 +77,56 @@ const HISTORY_KIND_LABEL = {
   briefing: "往期简报",
 };
 
-// Lightweight in-memory snapshot so re-mounting on filter/tab changes avoids flicker.
-let _cachedLatest = null;
+// Lightweight in-memory + localStorage snapshot so Home/Viral render instantaneously
+// on frame 0 ("开箱即有") and silently refresh in the background (#947).
+const BRIEFING_CACHE_KEY = "handraw_briefing_latest_v1";
+
+function loadPersistedBriefingLatest() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(BRIEFING_CACHE_KEY) || "null");
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  } catch {}
+  return null;
+}
+
+function savePersistedBriefingLatest(res) {
+  if (!res || typeof res !== "object") return;
+  try {
+    const slimRun = res.run && typeof res.run === "object"
+      ? { ...res.run, markdown: "" }
+      : null;
+    localStorage.setItem(BRIEFING_CACHE_KEY, JSON.stringify({
+      ok: true,
+      run: slimRun,
+      recentRuns: Array.isArray(res.recentRuns) ? res.recentRuns.slice(0, 14) : [],
+      profiles: Array.isArray(res.profiles) ? res.profiles : [],
+      editors: Array.isArray(res.editors) ? res.editors : [],
+      settings: res.settings || {},
+      runningJob: null,
+      hasLocalSources: Boolean(res.hasLocalSources),
+    }));
+  } catch {}
+}
+
+function briefingLatestSignature(res) {
+  const r = res?.run;
+  const clusters = Array.isArray(r?.clusters) ? r.clusters : [];
+  const fbSig = clusters.map((c) => `${c.id}:${c.feedback || ""}`).join(",");
+  return [
+    r?.id || "",
+    r?.status || "",
+    clusters.length,
+    fbSig,
+    res?.hasLocalSources ? 1 : 0,
+    res?.runningJob?.runId || "",
+    res?.runningJob?.stepIndex || 0,
+    res?.settings?.profileId || "",
+    res?.settings?.editorId || "",
+    Array.isArray(res?.recentRuns) ? res.recentRuns.length : 0,
+  ].join("|");
+}
+
+let _cachedLatest = loadPersistedBriefingLatest();
 let _cachedAt = 0;
 
 function getPlatformMeta(plat) {
@@ -529,6 +577,7 @@ export async function openBriefingSettingsModal({
         const saved = res?.settings || draft;
         if (_cachedLatest) {
           _cachedLatest = { ..._cachedLatest, settings: saved };
+          savePersistedBriefingLatest(_cachedLatest);
         }
         inkFeedback("简报设置已保存", { anchor: saveBtn, icon: "check" });
         dlg?._closeSelf?.();
@@ -623,8 +672,17 @@ export function mountBriefingView(host, ctx, opts = {}) {
     try {
       const res = await api("GET", "/api/briefing/latest");
       if (destroyed || !root.isConnected || seq !== loadSeq) return;
+      const prevSig = briefingLatestSignature({
+        run: state.run,
+        hasLocalSources: state.hasLocalSources,
+        runningJob: state.runningJob,
+        settings: state.settings,
+        recentRuns: state.recentRuns,
+      });
+      const hadRendered = Boolean(state.run || !state.loading);
       _cachedLatest = res;
       _cachedAt = Date.now();
+      savePersistedBriefingLatest(res);
       state.loading = false;
       state.error = "";
       state.profiles = Array.isArray(res?.profiles) ? res.profiles : [];
@@ -646,8 +704,12 @@ export function mountBriefingView(host, ctx, opts = {}) {
       const prevRunId = state.run?.id || "";
       state.run = res?.run || null;
       state.activeRunId = state.run?.id || "";
+      const nextSig = briefingLatestSignature(res);
       clampHomeActiveIdx(state.run?.clusters, Boolean(state.activeRunId && state.activeRunId !== prevRunId));
-      render();
+      // Avoid unnecessary DOM replacement on silent SWR refresh when nothing changed (#947).
+      if (!silent || !hadRendered || prevSig !== nextSig) {
+        render();
+      }
       notifyMeta();
       if (typeof opts.onLoaded === "function") {
         opts.onLoaded(res);
@@ -1742,10 +1804,10 @@ export function mountBriefingView(host, ctx, opts = {}) {
     }
   }
 
-  // Initial paint (from cache if warm, or loading skeleton) then fresh fetch
+  // Initial paint (from persistent snapshot if warm, or skeleton) then silent background refresh
   render();
   notifyMeta();
-  void loadLatest({ silent: Boolean(_cachedLatest && Date.now() - _cachedAt < 15000) });
+  void loadLatest({ silent: Boolean(_cachedLatest) });
 
   return {
     el: root,

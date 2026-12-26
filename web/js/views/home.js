@@ -6,6 +6,35 @@ import { mountBriefingView } from "./viral-briefing.js";
 import { createHomeActivityBanner, getCachedActiveActivity, loadSiteActivities } from "../activity-submit.js";
 
 const discoveryLabels = { work: "作品", inspiration: "灵感", style: "画风", layout: "图型", topic: "论坛" };
+const HOME_SNAP_KEY = "handraw_home_snap_v1";
+
+function loadHomeSnap() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(HOME_SNAP_KEY) || "null");
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  } catch {}
+  return {};
+}
+
+function saveHomeSnap(patch) {
+  try {
+    const next = { ...loadHomeSnap(), ...(patch || {}), updatedAt: Date.now() };
+    localStorage.setItem(HOME_SNAP_KEY, JSON.stringify(next));
+  } catch {}
+}
+
+function worksSignature(items) {
+  return (items || []).map((r) => `${r.id}:${r.updatedAt || ""}:${(r.images || []).length}`).join("|");
+}
+
+function discoverSignature(items) {
+  return (items || []).slice(0, 20).map((i) => `${i.kind}:${i.id}:${i.title || ""}`).join("|");
+}
+
+function windvaneSignature(feed) {
+  const cols = Array.isArray(feed?.columns) ? feed.columns : [];
+  return [feed?.issueDate || "", feed?.digest?.id || "", cols.map((c) => c.id).join(",")].join("|");
+}
 
 function openWebsite(url) {
   void openURL(url).catch((error) => toast(error.message));
@@ -199,6 +228,14 @@ function mountDiscovery(root, initialBase, ctx) {
     }
   }
 
+  let renderedDiscoverSig = "";
+  const initialDiscover = loadHomeSnap().discover;
+  if (initialDiscover && Array.isArray(initialDiscover.items) && initialDiscover.items.length) {
+    siteBase = initialDiscover.siteBase || siteBase;
+    renderedDiscoverSig = discoverSignature(initialDiscover.items);
+    renderDiscoverItems(initialDiscover);
+  }
+
   async function load({ swr = true } = {}) {
     if (!stage.childElementCount) {
       stage.replaceChildren(el("p", { class: "muted" }, "正在加载发现内容…"));
@@ -207,7 +244,16 @@ function mountDiscovery(root, initialBase, ctx) {
       const feed = await api("GET", swr ? "/api/site/discover?swr=1" : "/api/site/discover");
       if (!stage.isConnected) return;
       siteBase = feed.siteBase || siteBase;
-      renderDiscoverItems(feed);
+      const nextSig = discoverSignature(feed.items);
+      if (Array.isArray(feed.items) && feed.items.length) {
+        saveHomeSnap({ discover: { siteBase, items: feed.items.slice(0, 24) } });
+      }
+      if (!renderedDiscoverSig || nextSig !== renderedDiscoverSig) {
+        if ((window.scrollY || 0) < 220 || !renderedDiscoverSig) {
+          renderedDiscoverSig = nextSig;
+          renderDiscoverItems(feed);
+        }
+      }
       if (feed.stale) {
         unsubDiscover = onEvent((msg) => {
           if (!stage.isConnected) {
@@ -226,8 +272,10 @@ function mountDiscovery(root, initialBase, ctx) {
       }
     } catch {
       if (!stage.isConnected) return;
-      clear(stage);
-      unavailable();
+      if (!renderedDiscoverSig) {
+        clear(stage);
+        unavailable();
+      }
     }
   }
 
@@ -826,6 +874,15 @@ function mountWindvane(root, initialBase, ctx) {
     }
   }
 
+  let renderedWindvaneSig = "";
+  const initialWindvane = loadHomeSnap().windvane;
+  if (initialWindvane && (initialWindvane.digest || (Array.isArray(initialWindvane.columns) && initialWindvane.columns.length) || (Array.isArray(initialWindvane.items) && initialWindvane.items.length))) {
+    siteBase = initialWindvane.siteBase || siteBase;
+    if (initialWindvane.boardHref) boardHref = initialWindvane.boardHref;
+    renderedWindvaneSig = windvaneSignature(initialWindvane);
+    renderBriefing(initialWindvane);
+  }
+
   async function load({ swr = true, refresh = false } = {}) {
     if (!stage.childElementCount) renderLoadingSkeleton();
     refreshBtn.disabled = true;
@@ -835,7 +892,16 @@ function mountWindvane(root, initialBase, ctx) {
       if (!stage.isConnected) return;
       siteBase = feed.siteBase || siteBase;
       if (feed.boardHref) boardHref = feed.boardHref;
-      renderBriefing(feed);
+      const nextSig = windvaneSignature(feed);
+      if (feed.digest || (Array.isArray(feed.columns) && feed.columns.length) || (Array.isArray(feed.items) && feed.items.length)) {
+        saveHomeSnap({ windvane: feed });
+      }
+      if (refresh || !renderedWindvaneSig || nextSig !== renderedWindvaneSig) {
+        if (refresh || !renderedWindvaneSig || (window.scrollY || 0) < 220) {
+          renderedWindvaneSig = nextSig;
+          renderBriefing(feed);
+        }
+      }
       if (feed.stale) {
         unsubWindvane = onEvent((msg) => {
           if (!stage.isConnected) {
@@ -850,11 +916,13 @@ function mountWindvane(root, initialBase, ctx) {
       }
     } catch {
       if (!stage.isConnected) return;
-      clear(stage);
-      stage.appendChild(el("div", { class: "home-briefing-empty muted" },
-        el("span", null, "暂时无法加载每日风向标。"),
-        el("button", { type: "button", class: "btn btn-sm", onClick: () => void load({ swr: false, refresh: true }) }, "重试")
-      ));
+      if (!renderedWindvaneSig) {
+        clear(stage);
+        stage.appendChild(el("div", { class: "home-briefing-empty muted" },
+          el("span", null, "暂时无法加载每日风向标。"),
+          el("button", { type: "button", class: "btn btn-sm", onClick: () => void load({ swr: false, refresh: true }) }, "重试")
+        ));
+      }
     } finally {
       if (refreshBtn.isConnected) refreshBtn.disabled = false;
     }
@@ -866,23 +934,30 @@ function mountWindvane(root, initialBase, ctx) {
 export async function renderHome(container, ctx) {
   const root = el("div");
   container.replaceChildren(root);
-  const [worksRes, settRes] = await Promise.all([
-    api("GET", "/api/works?limit=6&hasImages=1").catch(() => ({ items: [] })),
-    api("GET", "/api/settings").catch(() => ({ settings: {} })),
-  ]);
+
+  // Instant frame-0 paint from local snapshot (#947) — never block the entire Home screen
+  // behind /api/works or /api/settings!
+  const snap = loadHomeSnap();
+  let initialSiteBase = snap.siteBase || "https://handraw-style.com";
+  let cachedWorks = Array.isArray(snap.works) ? snap.works : [];
+  let cachedOnboarded = Boolean(snap.onboarded);
+  let lastWorksSig = worksSignature(cachedWorks);
 
   const sizeSwitcher = createCardSizeSwitcher({
     storageKey: "handraw_home_size",
     host: root,
   });
 
-  // Recent works (only completed works with real images, #80)
-  const recentWorks = (worksRes.items || []).filter((run) => (run.images || []).some((i) => i.status === "done" && i.path));
-
-  // Interactive 3-step activation guide for first-time / zero-work creators (#376, #949).
-  // Placed ABOVE 每日风向标 so new desktop users immediately see the visual creation CTA,
-  // with Step 1 pre-locking a proven top free style (FE-061) in create view for 1-click generation.
-  if (!settRes.settings?.onboarded && recentWorks.length === 0) {
+  // Optional 3-step onboarding card (hidden immediately once onboarded or works exist).
+  const guideHost = el("div");
+  root.appendChild(guideHost);
+  function renderOnboardGuide(onboarded, recentWorks) {
+    if (!guideHost.isConnected) return;
+    if (onboarded || recentWorks.length > 0) {
+      clear(guideHost);
+      return;
+    }
+    if (guideHost.childElementCount > 0) return;
     const signedIn = isLoggedIn();
     const guide = el("section", { class: "card home-onboard-card" },
       el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
@@ -898,6 +973,7 @@ export async function renderHome(container, ctx) {
             class: "btn btn-sm",
             onClick: async () => {
               await api("PATCH", "/api/settings", { onboarded: true }, { skipAuthGate: true }).catch(() => {});
+              saveHomeSnap({ onboarded: true });
               guide.remove();
             },
           }, "收起引导")
@@ -960,7 +1036,10 @@ export async function renderHome(container, ctx) {
         )
       )
     );
-    root.appendChild(guide);
+    guideHost.appendChild(guide);
+  }
+  if (snap.onboarded === false && cachedWorks.length === 0) {
+    renderOnboardGuide(false, []);
   }
 
   // Mount editorial community activity strip right above 每日风向标 (#939).
@@ -980,7 +1059,9 @@ export async function renderHome(container, ctx) {
     renderHomeActivity(res?.activeActivity || null);
   });
 
-  mountWindvane(root, settRes.settings?.siteBase, ctx);
+  mountWindvane(root, initialSiteBase, ctx);
+
+  const recentBody = el("div");
   const secRecent = el("section", { style: { marginBottom: "22px" } },
     el("div", { class: "page-head" },
       el("h2", { style: { margin: 0, fontSize: "16px" } }, "最近创作"),
@@ -991,11 +1072,22 @@ export async function renderHome(container, ctx) {
         el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("canvas") }, "自由画布"),
         el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("works") }, "全部作品 →")
       )
-    )
+    ),
+    recentBody
   );
-  if (recentWorks.length === 0) {
-    secRecent.appendChild(el("div", { class: "card muted" }, "还没有本地生图记录。点击「生图工作台」或「风格画廊」挑选一种画风开始第一张创作吧。"));
-  } else {
+  root.appendChild(secRecent);
+
+  function renderRecentWorks(items, { loading = false } = {}) {
+    if (!recentBody.isConnected) return;
+    const recentWorks = (items || []).filter((run) => (run.images || []).some((i) => i.status === "done" && i.path));
+    if (loading && recentWorks.length === 0) {
+      recentBody.replaceChildren(el("div", { class: "card muted" }, "正在同步最近创作…"));
+      return;
+    }
+    if (recentWorks.length === 0) {
+      recentBody.replaceChildren(el("div", { class: "card muted" }, "还没有本地生图记录。点击「生图工作台」或「风格画廊」挑选一种画风开始第一张创作吧。"));
+      return;
+    }
     const grid = masonry();
     recentWorks.forEach((run) => {
       const doneImgs = (run.images || []).filter((i) => i.status === "done" && i.path);
@@ -1030,11 +1122,39 @@ export async function renderHome(container, ctx) {
         )
       ));
     });
-    secRecent.appendChild(grid);
+    recentBody.replaceChildren(grid);
   }
-  root.appendChild(secRecent);
 
-  if (!root.isConnected) return;
-  mountDiscovery(root, settRes.settings?.siteBase, ctx);
-  await mountSlotPanels(root, "home", { view: "home" });
+  renderRecentWorks(cachedWorks, { loading: cachedWorks.length === 0 });
+  mountDiscovery(root, initialSiteBase, ctx);
+  void mountSlotPanels(root, "home", { view: "home" });
+
+  // Silent parallel revalidation — updates only when data actually changes (#947).
+  void api("GET", "/api/works?limit=6&hasImages=1")
+    .then((worksRes) => {
+      if (!root.isConnected) return;
+      const items = (worksRes?.items || []).filter((run) => (run.images || []).some((i) => i.status === "done" && i.path));
+      const nextSig = worksSignature(items);
+      saveHomeSnap({ works: items.slice(0, 6) });
+      if (nextSig !== lastWorksSig || (cachedWorks.length === 0 && items.length === 0)) {
+        lastWorksSig = nextSig;
+        cachedWorks = items;
+        renderRecentWorks(items, { loading: false });
+      }
+      renderOnboardGuide(cachedOnboarded, items);
+    })
+    .catch(() => {
+      if (root.isConnected && cachedWorks.length === 0) renderRecentWorks([], { loading: false });
+    });
+
+  void api("GET", "/api/settings")
+    .then((settRes) => {
+      if (!root.isConnected) return;
+      const onboarded = Boolean(settRes?.settings?.onboarded);
+      const siteBase = settRes?.settings?.siteBase || initialSiteBase;
+      cachedOnboarded = onboarded;
+      saveHomeSnap({ onboarded, siteBase });
+      renderOnboardGuide(onboarded, cachedWorks);
+    })
+    .catch(() => {});
 }

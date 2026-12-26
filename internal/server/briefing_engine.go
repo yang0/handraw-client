@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yang0/handraw-client/internal/harnesses"
@@ -179,24 +180,49 @@ func (s *Server) hasTextModelAvailable(modelRef string) bool {
 	return false
 }
 
+var (
+	briefingSrcCacheMu  sync.Mutex
+	briefingSrcCacheMap = map[*store.DB]struct {
+		val bool
+		at  time.Time
+	}{}
+)
+
 func (s *Server) hasAnyLocalBriefingSources() bool {
 	if s == nil {
 		return false
 	}
+	if s.DB != nil {
+		briefingSrcCacheMu.Lock()
+		if entry, ok := briefingSrcCacheMap[s.DB]; ok && time.Since(entry.at) < 30*time.Second {
+			briefingSrcCacheMu.Unlock()
+			return entry.val
+		}
+		briefingSrcCacheMu.Unlock()
+	}
+	found := false
 	if r := s.viralRadar(); r != nil {
 		if res := r.ListPosts(viralRadarQuickQuery()); res.Total > 0 {
-			return true
+			found = true
 		}
 	}
-	if len(s.loadAllViralItems()) > 0 {
-		return true
+	if !found && len(s.loadAllViralItems()) > 0 {
+		found = true
+	}
+	if !found && s.DB != nil {
+		if entries, _, err := s.DB.ListViralArchiveEntries("", "", 1); err == nil && len(entries) > 0 {
+			found = true
+		}
 	}
 	if s.DB != nil {
-		if entries, _, err := s.DB.ListViralArchiveEntries("", "", 1); err == nil && len(entries) > 0 {
-			return true
-		}
+		briefingSrcCacheMu.Lock()
+		briefingSrcCacheMap[s.DB] = struct {
+			val bool
+			at  time.Time
+		}{val: found, at: time.Now()}
+		briefingSrcCacheMu.Unlock()
 	}
-	return false
+	return found
 }
 
 // collectBriefingCandidates pulls candidates via collectLocalTopicPoolWithOpts over windowHours,

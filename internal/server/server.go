@@ -278,12 +278,17 @@ func (s *Server) Emit(kind string, data any) {
 	if kind == "novel_video_progress" && !s.videoTasks.progress(data) {
 		return
 	}
-	if kind == "work_updated" || kind == "run" || kind == "job" {
+	if kind == "work_updated" || kind == "run" {
 		s.invalidateWorksHealthCache()
 	}
 	if kind == "job" {
-		if ev, ok := data.(jobs.Event); ok && ev.Type == "image" && ev.Status == "done" && ev.RunID != "" {
-			s.maybeWritebackCoverPK(ev.RunID)
+		if ev, ok := data.(jobs.Event); ok {
+			if ev.Status == "done" || ev.Status == "failed" || ev.Status == "canceled" {
+				s.invalidateWorksHealthCache()
+			}
+			if ev.Type == "image" && ev.Status == "done" && ev.RunID != "" {
+				s.maybeWritebackCoverPK(ev.RunID)
+			}
 		}
 	}
 	s.events.send(kind, data)
@@ -366,6 +371,7 @@ func (s *Server) Listen(ctx context.Context, port int) (string, error) {
 	if s.DSH != nil && s.Plugins != nil {
 		go func() { _ = s.SyncDSH(ctx) }()
 	}
+	s.prewarmWorksHealth(ctx)
 	s.StartGalleryPrewarm(ctx)
 	go s.warmOfficialGallery(ctx)
 	s.StartContentPrewarm(ctx)
