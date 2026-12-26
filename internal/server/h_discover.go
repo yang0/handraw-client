@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,8 +15,9 @@ import (
 )
 
 const (
-	discoveryLimit    = 50
-	discoveryCacheKey = "site_discovery_v4"
+	discoveryLimit    = 144 // 3 pages × 48 from /api/discover/feed (#948)
+	discoveryMaxPages = 3
+	discoveryCacheKey = "site_discovery_v5"
 	discoveryCacheTTL = 5 * time.Minute
 	discoveryTimeout  = 12 * time.Second
 )
@@ -95,17 +97,23 @@ type discoveryCard struct {
 }
 
 type discoveryFeed struct {
-	SiteBase string          `json:"siteBase"`
-	CachedAt time.Time       `json:"cachedAt"`
-	Offline  bool            `json:"offline,omitempty"`
-	Stale    bool            `json:"stale,omitempty"`
-	Items    []discoveryCard `json:"items"`
+	SiteBase   string          `json:"siteBase"`
+	CachedAt   time.Time       `json:"cachedAt"`
+	Offline    bool            `json:"offline,omitempty"`
+	Stale      bool            `json:"stale,omitempty"`
+	TotalItems int             `json:"totalItems,omitempty"`
+	HasMore    bool            `json:"hasMore,omitempty"`
+	Items      []discoveryCard `json:"items"`
 }
 
 type discoveryStaticFeedResponse struct {
-	OK    bool            `json:"ok"`
-	Rev   string          `json:"rev"`
-	Items []discoveryCard `json:"items"`
+	OK         bool            `json:"ok"`
+	Rev        string          `json:"rev"`
+	Page       int             `json:"page"`
+	TotalPages int             `json:"totalPages"`
+	TotalItems int             `json:"totalItems"`
+	HasMore    bool            `json:"hasMore"`
+	Items      []discoveryCard `json:"items"`
 }
 
 func normalizeDiscoveryHref(base, raw string) string {
@@ -150,28 +158,93 @@ func (s *Server) fetchDiscoveryFeed(ctx context.Context, base string) (discovery
 	ctx, cancel := context.WithTimeout(ctx, discoveryTimeout)
 	defer cancel()
 
-	// Primary path (#628): reuse the server's pre-ranked Discover JSON snapshot so
-	// client card order, curation exclusions, titles, and ?v= cover cache-busters
-	// stay 1:1 with the Web Discover page.
+	// Primary path (#628, #948): reuse the server's pre-ranked Discover JSON snapshot
+	// (up to discoveryMaxPages pages pinned to the same rev) so client card order,
+	// curation exclusions, titles, and ?v= cover cache-busters stay 1:1 with Web
+	// while surfacing a richer feed in Home.
 	var staticFeed discoveryStaticFeedResponse
 	if err := s.Site.Public(ctx, http.MethodGet, "/api/discover/feed?tab=recommended&page=1", nil, &staticFeed); err == nil && staticFeed.OK && len(staticFeed.Items) > 0 {
-		cards := make([]discoveryCard, 0, min(len(staticFeed.Items), discoveryLimit))
-		for _, item := range staticFeed.Items {
-			if strings.TrimSpace(item.ID) == "" || strings.TrimSpace(item.Kind) == "" {
-				continue
+		seen := make(map[string]bool, discoveryLimit)
+		cards := make([]discoveryCard, 0, min(discoveryLimit, len(staticFeed.Items)*discoveryMaxPages))
+		appendPage := func(items []discoveryCard) {
+			for _, item := range items {
+				id := strings.TrimSpace(item.ID)
+				kind := strings.TrimSpace(item.Kind)
+				if id == "" || kind == "" {
+					continue
+				}
+				key := kind + ":" + id
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				item.Href = normalizeDiscoveryHref(base, item.Href)
+				if item.Href == "" {
+					item.Href = discoveryLink(base, item.Kind, item.ID)
+				}
+				item.MoreHref = normalizeDiscoveryHref(base, item.MoreHref)
+				cards = append(cards, item)
+				if len(cards) >= discoveryLimit {
+					return
+				}
 			}
-			item.Href = normalizeDiscoveryHref(base, item.Href)
-			if item.Href == "" {
-				item.Href = discoveryLink(base, item.Kind, item.ID)
+		}
+		appendPage(staticFeed.Items)
+
+		lastPage := 1
+		if staticFeed.HasMore && len(cards) < discoveryLimit {
+			if staticFeed.TotalPages > 1 {
+				lastPage = min(discoveryMaxPages, staticFeed.TotalPages)
+			} else {
+				lastPage = discoveryMaxPages
 			}
-			item.MoreHref = normalizeDiscoveryHref(base, item.MoreHref)
-			cards = append(cards, item)
-			if len(cards) >= discoveryLimit {
-				break
+		}
+		if lastPage > 1 {
+			type pageResult struct {
+				page int
+				res  discoveryStaticFeedResponse
+				err  error
+			}
+			revQuery := ""
+			if rev := strings.TrimSpace(staticFeed.Rev); rev != "" {
+				revQuery = "&rev=" + url.QueryEscape(rev)
+			}
+			extraPages := lastPage - 1
+			ch := make(chan pageResult, extraPages)
+			for p := 2; p <= lastPage; p++ {
+				go func(pageNum int) {
+					var pageRes discoveryStaticFeedResponse
+					q := url.Values{"tab": {"recommended"}, "page": {strconv.Itoa(pageNum)}}
+					path := "/api/discover/feed?" + q.Encode() + revQuery
+					pErr := s.Site.Public(ctx, http.MethodGet, path, nil, &pageRes)
+					ch <- pageResult{page: pageNum, res: pageRes, err: pErr}
+				}(p)
+			}
+			byPage := make(map[int]discoveryStaticFeedResponse, extraPages)
+			for range extraPages {
+				pr := <-ch
+				if pr.err == nil && pr.res.OK && len(pr.res.Items) > 0 {
+					byPage[pr.page] = pr.res
+				}
+			}
+			for p := 2; p <= lastPage && len(cards) < discoveryLimit; p++ {
+				if pr, ok := byPage[p]; ok {
+					appendPage(pr.Items)
+				}
 			}
 		}
 		if len(cards) > 0 {
-			feed := discoveryFeed{SiteBase: base, CachedAt: time.Now(), Items: cards}
+			hasMore := (staticFeed.TotalItems > len(cards)) || (staticFeed.TotalPages > lastPage) || (staticFeed.HasMore && lastPage < discoveryMaxPages)
+			if staticFeed.TotalItems == 0 && staticFeed.TotalPages == 0 && !staticFeed.HasMore {
+				hasMore = false
+			}
+			feed := discoveryFeed{
+				SiteBase:   base,
+				CachedAt:   time.Now(),
+				TotalItems: staticFeed.TotalItems,
+				HasMore:    hasMore,
+				Items:      cards,
+			}
 			_ = s.DB.SetKV(discoveryCacheKey, feed)
 			return feed, true, true
 		}

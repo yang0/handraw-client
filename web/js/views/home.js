@@ -28,7 +28,8 @@ function worksSignature(items) {
 }
 
 function discoverSignature(items) {
-  return (items || []).slice(0, 20).map((i) => `${i.kind}:${i.id}:${i.title || ""}`).join("|");
+  const arr = Array.isArray(items) ? items : [];
+  return `${arr.length}|` + arr.slice(0, 20).map((i) => `${i.kind}:${i.id}:${i.title || ""}`).join("|");
 }
 
 function windvaneSignature(feed) {
@@ -174,6 +175,18 @@ function mountDiscovery(root, initialBase, ctx) {
 
   let io = null;
   let unsubDiscover = null;
+  let currentGrid = null;
+  let currentSentinel = null;
+  let currentAllItems = [];
+  let currentOffset = 0;
+  let currentTotalItems = 0;
+  let currentHasMore = false;
+  let currentProgressWrap = null;
+  let currentProgressText = null;
+  let currentLoadMoreBtn = null;
+  let currentCtaSub = null;
+  let currentCtaSiteBtn = null;
+  const batchSize = 24;
 
   function cleanupObservers() {
     if (io) {
@@ -186,46 +199,171 @@ function mountDiscovery(root, initialBase, ctx) {
     }
   }
 
-  function renderDiscoverItems(feed) {
-    cleanupObservers();
-    clear(stage);
-    if (!feed.items?.length) {
-      if (feed.offline) unavailable();
-      else stage.appendChild(el("p", { class: "muted" }, "暂无发现内容。"));
-      return;
-    }
-    if (feed.offline) stage.appendChild(el("p", { class: "muted" }, "暂时无法连接网站，正在显示本地缓存。"));
-    const grid = masonry({ class: "discover-grid" });
-    const sentinel = el("div", { style: { height: "20px" } });
-    const allItems = feed.items;
-    const batchSize = 16;
-    let offset = 0;
-    const appendBatch = () => {
-      const slice = allItems.slice(offset, offset + batchSize);
-      offset += slice.length;
-      slice.forEach((item) => grid.appendChild(discoveryCard(item, siteBase, ctx)));
-      if (offset >= allItems.length) {
-        sentinel.remove();
-        if (io) {
-          io.disconnect();
-          io = null;
-        }
+  function updateDiscoverFooter() {
+    if (!currentProgressWrap || !currentCtaSub) return;
+    const shown = currentOffset;
+    const loaded = currentAllItems.length;
+    const remainingLocal = Math.max(0, loaded - shown);
+    if (remainingLocal > 0) {
+      currentProgressWrap.hidden = false;
+      if (currentProgressText) {
+        currentProgressText.textContent = `已加载 ${shown} / ${loaded} 条`;
       }
-    };
-    stage.append(grid, sentinel);
-    appendBatch();
-    if (offset < allItems.length && typeof IntersectionObserver !== "undefined") {
+      if (currentLoadMoreBtn) {
+        currentLoadMoreBtn.textContent = `继续展开 ${Math.min(batchSize, remainingLocal)} 条`;
+      }
+    } else {
+      currentProgressWrap.hidden = true;
+    }
+    if (currentTotalItems > loaded) {
+      const moreCount = currentTotalItems - loaded;
+      currentCtaSub.textContent = `已为你精选展示 ${loaded} 条，官网还有 ${moreCount}+ 条作品、画风、图型与论坛讨论`;
+    } else if (currentHasMore) {
+      currentCtaSub.textContent = `已展示 ${loaded} 条精选内容，前往官网继续浏览更多作品、画风与论坛讨论`;
+    } else {
+      currentCtaSub.textContent = `已展示 ${loaded} 条精选内容，前往官网浏览全部作品、画风与社区讨论`;
+    }
+    if (currentCtaSiteBtn) {
+      currentCtaSiteBtn.setAttribute("aria-label", `前往官网发现更多（${siteBase}）`);
+    }
+  }
+
+  function appendDiscoverBatch() {
+    if (!currentGrid) return;
+    const slice = currentAllItems.slice(currentOffset, currentOffset + batchSize);
+    currentOffset += slice.length;
+    slice.forEach((item) => currentGrid.appendChild(discoveryCard(item, siteBase, ctx)));
+    if (currentOffset >= currentAllItems.length) {
+      if (currentSentinel) currentSentinel.hidden = true;
+      if (io) {
+        io.disconnect();
+        io = null;
+      }
+    } else if (currentSentinel) {
+      currentSentinel.hidden = false;
+    }
+    updateDiscoverFooter();
+  }
+
+  function observeSentinel() {
+    if (io) {
+      io.disconnect();
+      io = null;
+    }
+    if (!currentSentinel || currentOffset >= currentAllItems.length) return;
+    if (typeof IntersectionObserver !== "undefined") {
       io = new IntersectionObserver((entries) => {
         if (!stage.isConnected) {
           cleanupObservers();
           return;
         }
-        if (entries.some((e) => e.isIntersecting)) appendBatch();
-      }, { rootMargin: "320px" });
-      io.observe(sentinel);
-    } else if (offset < allItems.length) {
-      while (offset < allItems.length) appendBatch();
+        if (entries.some((e) => e.isIntersecting)) appendDiscoverBatch();
+      }, { rootMargin: "360px" });
+      io.observe(currentSentinel);
+    } else {
+      while (currentOffset < currentAllItems.length) appendDiscoverBatch();
     }
+  }
+
+  function renderDiscoverItems(feed) {
+    const nextItems = Array.isArray(feed?.items) ? feed.items : [];
+    const nextTotal = Number(feed?.totalItems) || 0;
+    const nextHasMore = Boolean(feed?.hasMore);
+
+    // Preserve DOM & scroll position when upgrading a short local snapshot to the full feed (#948).
+    if (
+      currentGrid &&
+      currentGrid.isConnected &&
+      currentAllItems.length > 0 &&
+      nextItems.length >= currentAllItems.length &&
+      !feed?.offline
+    ) {
+      let prefixMatches = true;
+      const checkLen = Math.min(currentAllItems.length, 20);
+      for (let i = 0; i < checkLen; i++) {
+        if (
+          currentAllItems[i].kind !== nextItems[i].kind ||
+          currentAllItems[i].id !== nextItems[i].id ||
+          (currentAllItems[i].title || "") !== (nextItems[i].title || "")
+        ) {
+          prefixMatches = false;
+          break;
+        }
+      }
+      if (prefixMatches) {
+        currentAllItems = nextItems;
+        currentTotalItems = nextTotal;
+        currentHasMore = nextHasMore;
+        if (currentOffset >= nextItems.length) {
+          if (currentSentinel) currentSentinel.hidden = true;
+        } else {
+          if (currentSentinel) currentSentinel.hidden = false;
+          observeSentinel();
+        }
+        updateDiscoverFooter();
+        return;
+      }
+    }
+
+    cleanupObservers();
+    clear(stage);
+    currentGrid = null;
+    currentSentinel = null;
+    currentProgressWrap = null;
+    currentProgressText = null;
+    currentLoadMoreBtn = null;
+    currentCtaSub = null;
+    currentCtaSiteBtn = null;
+    currentAllItems = nextItems;
+    currentOffset = 0;
+    currentTotalItems = nextTotal;
+    currentHasMore = nextHasMore;
+
+    if (!nextItems.length) {
+      if (feed?.offline) unavailable();
+      else stage.appendChild(el("p", { class: "muted" }, "暂无发现内容。"));
+      return;
+    }
+    if (feed?.offline) stage.appendChild(el("p", { class: "muted" }, "暂时无法连接网站，正在显示本地缓存。"));
+
+    currentGrid = masonry({ class: "discover-grid" });
+    currentSentinel = el("div", { class: "discover-sentinel", "aria-hidden": "true" });
+
+    currentProgressText = el("span", { class: "muted discover-progress-text" });
+    currentLoadMoreBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: () => appendDiscoverBatch(),
+    }, "继续展开");
+    currentProgressWrap = el("div", { class: "discover-progress", hidden: true },
+      currentProgressText,
+      currentLoadMoreBtn
+    );
+
+    currentCtaSub = el("p", { class: "discover-cta-sub muted" });
+    currentCtaSiteBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary discover-cta-btn",
+      onClick: () => openWebsite(`${siteBase.replace(/\/+$/, "")}/`),
+    }, "前往官网发现更多 ↗");
+    const ctaBar = el("div", { class: "discover-cta card" },
+      el("div", { class: "discover-cta-copy" },
+        el("strong", { class: "discover-cta-title" }, "想看更多社区作品与灵感？"),
+        currentCtaSub
+      ),
+      el("div", { class: "discover-cta-actions" },
+        el("button", {
+          type: "button",
+          class: "btn",
+          onClick: () => ctx.go("inspirations", { tab: "plaza" }),
+        }, "社区灵感广场"),
+        currentCtaSiteBtn
+      )
+    );
+
+    stage.append(currentGrid, currentSentinel, currentProgressWrap, ctaBar);
+    appendDiscoverBatch();
+    observeSentinel();
   }
 
   let renderedDiscoverSig = "";
@@ -246,10 +384,21 @@ function mountDiscovery(root, initialBase, ctx) {
       siteBase = feed.siteBase || siteBase;
       const nextSig = discoverSignature(feed.items);
       if (Array.isArray(feed.items) && feed.items.length) {
-        saveHomeSnap({ discover: { siteBase, items: feed.items.slice(0, 24) } });
+        saveHomeSnap({
+          discover: {
+            siteBase,
+            totalItems: Number(feed.totalItems) || 0,
+            hasMore: Boolean(feed.hasMore),
+            items: feed.items.slice(0, 24),
+          },
+        });
       }
+      const isExpandFromSnap =
+        currentAllItems.length > 0 &&
+        Array.isArray(feed.items) &&
+        feed.items.length > currentAllItems.length;
       if (!renderedDiscoverSig || nextSig !== renderedDiscoverSig) {
-        if ((window.scrollY || 0) < 220 || !renderedDiscoverSig) {
+        if (isExpandFromSnap || (window.scrollY || 0) < 220 || !renderedDiscoverSig) {
           renderedDiscoverSig = nextSig;
           renderDiscoverItems(feed);
         }

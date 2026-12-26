@@ -30,14 +30,14 @@ func TestSiteDiscoverMixAndCache(t *testing.T) {
 			if r.URL.Query().Get("sort") != "newest" {
 				t.Error("discovery must request newest works")
 			}
-			works := make([]map[string]any, 0, 70)
-			for index := range 70 {
+			works := make([]map[string]any, 0, 100)
+			for index := range 100 {
 				works = append(works, map[string]any{"id": fmt.Sprintf("work_%d", index), "images": []string{"/generated/cover.png"}, "publishedAtMs": index + 1})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": works})
 		case "/api/boot":
 			feedHits.Add(1)
-			fmt.Fprint(w, `{"topics":[{"id":"topic_text","title":"A forum post","summary":"Text without a cover","publishedAtMs":100}, {"id":"topic_work","workId":"work_69"}],"officialOverrides":[{"id":"FA-001","name":"Renamed style","publishedAtMs":99}]}`)
+			fmt.Fprint(w, `{"topics":[{"id":"topic_text","title":"A forum post","summary":"Text without a cover","publishedAtMs":100}, {"id":"topic_work","workId":"work_99"}],"officialOverrides":[{"id":"FA-001","name":"Renamed style","publishedAtMs":99}]}`)
 		case "/data/catalog.json":
 			feedHits.Add(1)
 			fmt.Fprint(w, `{"resources":[{"id":"FA-002","kind":"style","image":"/images/style.webp"}, {"id":"FA-001","kind":"style","image":"/images/style.webp"}, {"id":"SC-001","kind":"layout","image":"/images/layout.webp"}, {"id":"C-01","kind":"color","image":"/images/color.webp"}]}`)
@@ -65,8 +65,8 @@ func TestSiteDiscoverMixAndCache(t *testing.T) {
 		return feed
 	}
 	feed := getFeed()
-	if len(feed.Items) != 50 || feed.Offline || feed.Items[0].ID != "work_69" || feed.SiteBase != mock.URL {
-		t.Fatalf("expected latest mixed 50 cards; got %d cards, offline=%v", len(feed.Items), feed.Offline)
+	if len(feed.Items) != 104 || feed.Offline || feed.Items[0].ID != "work_99" || feed.SiteBase != mock.URL {
+		t.Fatalf("expected latest mixed 104 cards; got %d cards, offline=%v", len(feed.Items), feed.Offline)
 	}
 	var nonWorkIDs []string
 	for _, item := range feed.Items {

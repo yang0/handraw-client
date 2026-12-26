@@ -853,6 +853,59 @@ body.is-resizing-sidebar iframe {
 }
 .discover-excerpt { margin: 5px 0 0; }
 .discover-author { margin-top: 5px; font-size: 11px; overflow-wrap: anywhere; }
+.discover-sentinel { height: 20px; }
+.discover-progress {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+.discover-progress-text { font-size: 12.5px; }
+.discover-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 18px;
+  padding: 16px 20px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
+  background: var(--accent-soft);
+  background: linear-gradient(
+    135deg,
+    var(--surface) 0%,
+    var(--accent-soft) 100%
+  );
+}
+.discover-cta-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.discover-cta-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.discover-cta-sub {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.discover-cta-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.discover-cta-btn {
+  white-space: nowrap;
+}
 .style-actions {
   display: flex;
   flex-wrap: wrap;

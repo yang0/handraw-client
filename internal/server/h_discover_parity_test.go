@@ -128,3 +128,98 @@ func TestSiteDiscoverFallbackMergesCatalogOverlayAndFiltersHidden(t *testing.T) 
 		t.Fatalf("override not applied: got %q", firstStyleTitle)
 	}
 }
+
+func TestSiteDiscoverFetchesMultipleStaticPagesAndDedupes(t *testing.T) {
+	var p1Hits, p2Hits, p3Hits atomic.Int32
+	makeCards := func(prefix string, n int) []map[string]any {
+		out := make([]map[string]any, 0, n)
+		for i := range n {
+			out = append(out, map[string]any{
+				"id":    fmt.Sprintf("%s_%d", prefix, i),
+				"kind":  "work",
+				"title": fmt.Sprintf("%s %d", prefix, i),
+				"href":  fmt.Sprintf("/?view=work&id=%s_%d", prefix, i),
+				"image": "/generated/p.png",
+			})
+		}
+		return out
+	}
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/discover/feed" {
+			http.NotFound(w, r)
+			return
+		}
+		page := r.URL.Query().Get("page")
+		switch page {
+		case "1":
+			p1Hits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":         true,
+				"rev":        "snap948",
+				"page":       1,
+				"totalPages": 5,
+				"totalItems": 240,
+				"hasMore":    true,
+				"items":      makeCards("p1", 48),
+			})
+		case "2":
+			p2Hits.Add(1)
+			if r.URL.Query().Get("rev") != "snap948" {
+				t.Errorf("page 2 missing rev pinning: %s", r.URL.RawQuery)
+			}
+			items := makeCards("p2", 47)
+			// Duplicate one item from page 1 to verify kind:id dedup.
+			items = append(items, map[string]any{"id": "p1_0", "kind": "work", "title": "dup"})
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":         true,
+				"rev":        "snap948",
+				"page":       2,
+				"totalPages": 5,
+				"totalItems": 240,
+				"hasMore":    true,
+				"items":      items,
+			})
+		case "3":
+			p3Hits.Add(1)
+			if r.URL.Query().Get("rev") != "snap948" {
+				t.Errorf("page 3 missing rev pinning: %s", r.URL.RawQuery)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":         true,
+				"rev":        "snap948",
+				"page":       3,
+				"totalPages": 5,
+				"totalItems": 240,
+				"hasMore":    true,
+				"items":      makeCards("p3", 48),
+			})
+		default:
+			t.Errorf("unexpected extra page fetch: %s", page)
+			http.NotFound(w, r)
+		}
+	}))
+	defer mock.Close()
+
+	srv, _ := setupTestServer(t, mock.URL)
+	resp := doReq(t, srv.Handler(), srv.Token, http.MethodGet, "/api/site/discover", nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", resp.Code, resp.Body.String())
+	}
+	var feed discoveryFeed
+	if err := json.Unmarshal(resp.Body.Bytes(), &feed); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if p1Hits.Load() != 1 || p2Hits.Load() != 1 || p3Hits.Load() != 1 {
+		t.Fatalf("hits p1=%d p2=%d p3=%d, want 1/1/1", p1Hits.Load(), p2Hits.Load(), p3Hits.Load())
+	}
+	if len(feed.Items) != 143 {
+		t.Fatalf("expected 143 unique cards (48+47+48), got %d", len(feed.Items))
+	}
+	if feed.Items[0].ID != "p1_0" || feed.Items[48].ID != "p2_0" || feed.Items[95].ID != "p3_0" {
+		t.Fatalf("expected page order preserved: [0]=%s [48]=%s [95]=%s", feed.Items[0].ID, feed.Items[48].ID, feed.Items[95].ID)
+	}
+	if feed.TotalItems != 240 || !feed.HasMore {
+		t.Fatalf("expected totalItems=240 hasMore=true, got %d / %v", feed.TotalItems, feed.HasMore)
+	}
+}
