@@ -3,7 +3,12 @@ import { openWallet, economySyncHint, formatQuotaSummary, formatYuanMicros, pars
 import { openPrivacyConsentDialog } from "../consent.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { openClipperSetupModal } from "./inspirations.js";
-import { openPublisherSetupModal } from "./publish-modal.js";
+import {
+  describeWeixinKeepAlive,
+  formatWxKeepAliveActionError,
+  isPublisherVersionOlder,
+  openPublisherSetupModal,
+} from "./publish-modal.js";
 
 const VALID_SETTINGS_TABS = new Set([
   "settings-account",
@@ -1790,21 +1795,203 @@ export async function renderSettings(root, ctx, params = {}) {
 
   const pubStatusPill = el("span", { class: "badge", style: { fontSize: "11px" } }, "检测中…");
   const pubTokenDisplay = el("code", { class: "mono muted", style: { fontSize: "12px", wordBreak: "break-all" } }, "自动读取中…");
-  let pubMeta = { publishToken: "", publisherExtensionDir: "extensions/handraw-publisher", publishEndpoint: curClipEndpoint };
+  let pubMeta = { publishToken: "", publisherExtensionDir: "extensions/handraw-publisher", publishEndpoint: curClipEndpoint, connected: false, weixinKeepAlive: null };
+  let pubStatusLoaded = false;
+  let wxkaBusy = false;
+
+  const wxkaStatusPill = el("span", { class: "pub-wxka-pill is-muted" }, "检测中…");
+  const wxkaAccountEl = el("span", { class: "pub-wxka-account hidden" });
+  const wxkaValidityEl = el("div", { class: "pub-wxka-validity" }, "正在检测公众号保活状态…");
+  const wxkaHeartbeatEl = el("div", { class: "pub-wxka-sub muted hidden" });
+
+  const renderWxKeepAlive = () => {
+    if (!pubStatusLoaded) {
+      wxkaStatusPill.className = "pub-wxka-pill is-muted";
+      wxkaStatusPill.textContent = "检测中…";
+      wxkaAccountEl.textContent = "";
+      wxkaAccountEl.classList.add("hidden");
+      wxkaValidityEl.textContent = "正在读取浏览器发布助手保活状态…";
+      wxkaHeartbeatEl.textContent = "";
+      wxkaHeartbeatEl.classList.add("hidden");
+      wxkaEnabledChk.checked = false;
+      wxkaAutoRenewChk.checked = false;
+      wxkaEnabledChk.disabled = true;
+      wxkaAutoRenewChk.disabled = true;
+      wxkaEnabledWrap.classList.add("is-disabled");
+      wxkaAutoRenewWrap.classList.add("is-disabled");
+      wxkaTriggerBtn.disabled = true;
+      wxkaTriggerBtn.textContent = "立即保活";
+      return;
+    }
+    const info = describeWeixinKeepAlive(pubMeta, { compact: false });
+    wxkaStatusPill.className = `pub-wxka-pill is-${info.tone}`;
+    wxkaStatusPill.textContent = info.badge;
+    if (info.accountName) {
+      wxkaAccountEl.textContent = `公众号：${info.accountName}`;
+      wxkaAccountEl.classList.remove("hidden");
+    } else {
+      wxkaAccountEl.textContent = "";
+      wxkaAccountEl.classList.add("hidden");
+    }
+    wxkaValidityEl.textContent = info.primaryText || "";
+    const subParts = [];
+    if (info.heartbeatText) subParts.push(info.heartbeatText);
+    if (info.connected && info.hasData && info.enabled) {
+      subParts.push(`每 ${info.intervalMinutes} 分钟自动检测`);
+    }
+    if (info.lastError && info.status !== "error") {
+      subParts.push(`最近提示：${info.lastError}`);
+    }
+    if (subParts.length) {
+      wxkaHeartbeatEl.textContent = subParts.join(" · ");
+      wxkaHeartbeatEl.classList.remove("hidden");
+    } else {
+      wxkaHeartbeatEl.textContent = "";
+      wxkaHeartbeatEl.classList.add("hidden");
+    }
+    wxkaEnabledChk.checked = Boolean(info.enabled);
+    wxkaAutoRenewChk.checked = Boolean(info.autoRenew);
+    const baseBlocked = wxkaBusy;
+    const autoRenewBlocked = wxkaBusy || !info.enabled || !info.connected || info.outdated;
+    wxkaEnabledChk.disabled = baseBlocked;
+    wxkaEnabledWrap.classList.toggle("is-disabled", baseBlocked || !info.connected || info.outdated);
+    wxkaAutoRenewChk.disabled = autoRenewBlocked;
+    wxkaAutoRenewWrap.classList.toggle("is-disabled", autoRenewBlocked);
+    wxkaTriggerBtn.disabled = wxkaBusy;
+    wxkaTriggerBtn.textContent = wxkaBusy ? "保活中…" : "立即保活";
+  };
+
+  const applyWxKeepAliveConfig = async (nextEnabled, nextAutoRenew) => {
+    if (wxkaBusy) return;
+    if (pubMeta.connected && !pubMeta.weixinKeepAlive && isPublisherVersionOlder(pubMeta.extensionVersion)) {
+      toast(formatWxKeepAliveActionError(null, pubMeta));
+      renderWxKeepAlive();
+      return;
+    }
+    const intervalMinutes = Number(pubMeta?.weixinKeepAlive?.intervalMinutes) || 15;
+    wxkaBusy = true;
+    renderWxKeepAlive();
+    try {
+      const r = await api("POST", "/api/publisher/weixin-keepalive", {
+        action: "set_config",
+        enabled: Boolean(nextEnabled),
+        autoRenew: Boolean(nextAutoRenew),
+        intervalMinutes,
+      });
+      if (!root.isConnected || root._settingsRenderSeq !== seq) return;
+      if (r?.weixinKeepAlive) {
+        pubMeta = { ...pubMeta, connected: true, weixinKeepAlive: r.weixinKeepAlive };
+      }
+      toast(nextEnabled
+        ? (nextAutoRenew ? "已开启公众号保活与每日免扫码续期" : "已开启公众号心跳保活")
+        : "已暂停公众号登录保活");
+    } catch (e) {
+      toast(formatWxKeepAliveActionError(e, pubMeta));
+    } finally {
+      wxkaBusy = false;
+      if (root.isConnected && root._settingsRenderSeq === seq) renderWxKeepAlive();
+    }
+  };
+
+  const wxkaEnabledChk = el("input", {
+    type: "checkbox",
+    role: "switch",
+    class: "pub-wxka-switch",
+    "aria-label": "开启公众号登录保活",
+    onChange: () => applyWxKeepAliveConfig(wxkaEnabledChk.checked, wxkaAutoRenewChk.checked),
+  });
+  const wxkaEnabledWrap = el("label", { class: "pub-wxka-toggle" },
+    wxkaEnabledChk,
+    el("span", null, "开启登录保活")
+  );
+  const wxkaAutoRenewChk = el("input", {
+    type: "checkbox",
+    role: "switch",
+    class: "pub-wxka-switch",
+    "aria-label": "开启每日自动免扫码续期",
+    onChange: () => applyWxKeepAliveConfig(wxkaEnabledChk.checked, wxkaAutoRenewChk.checked),
+  });
+  const wxkaAutoRenewWrap = el("label", { class: "pub-wxka-toggle" },
+    wxkaAutoRenewChk,
+    el("span", null, "每日自动免扫码续期")
+  );
+  const wxkaTriggerBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm pub-wxka-trigger-btn",
+    onClick: async () => {
+      if (wxkaBusy) return;
+      if (pubMeta.connected && !pubMeta.weixinKeepAlive && isPublisherVersionOlder(pubMeta.extensionVersion)) {
+        toast(formatWxKeepAliveActionError(null, pubMeta));
+        return;
+      }
+      wxkaBusy = true;
+      renderWxKeepAlive();
+      try {
+        const r = await api("POST", "/api/publisher/weixin-keepalive", {
+          action: "trigger_now",
+          forceRenew: true,
+        });
+        if (!root.isConnected || root._settingsRenderSeq !== seq) return;
+        if (r?.weixinKeepAlive) {
+          pubMeta = { ...pubMeta, connected: true, weixinKeepAlive: r.weixinKeepAlive };
+        }
+        toast(r?.weixinKeepAlive?.lastMessage || "已完成公众号保活检测");
+      } catch (e) {
+        toast(formatWxKeepAliveActionError(e, pubMeta));
+      } finally {
+        wxkaBusy = false;
+        if (root.isConnected && root._settingsRenderSeq === seq) renderWxKeepAlive();
+      }
+    },
+  }, "立即保活");
+
+  const wxKeepAliveSection = el("div", { class: "pub-wxka-card" },
+    el("div", { class: "pub-wxka-head" },
+      el("div", { class: "pub-wxka-title-row" },
+        el("strong", { class: "pub-wxka-title" }, "公众号登录保活（三天不掉）"),
+        wxkaStatusPill,
+        wxkaAccountEl
+      ),
+      wxkaTriggerBtn
+    ),
+    el("div", { class: "pub-wxka-meta" },
+      wxkaValidityEl,
+      wxkaHeartbeatEl
+    ),
+    el("div", { class: "pub-wxka-controls" },
+      wxkaEnabledWrap,
+      wxkaAutoRenewWrap,
+      el("span", { class: "pub-wxka-hint muted" }, "编辑页打开时自动避让，不中断草稿编辑")
+    )
+  );
+
+  const syncPublisherStatusPill = () => {
+    pubStatusPill.textContent = pubMeta.connected
+      ? `🟢 已连接${pubMeta.extensionVersion ? ` v${pubMeta.extensionVersion}` : ""}`
+      : "未连接";
+    pubStatusPill.className = "badge " + (pubMeta.connected ? "badge-ok" : "");
+  };
 
   const refreshPublisherCard = async () => {
     try {
       const r = await api("GET", "/api/publisher/status");
+      if (!root.isConnected || root._settingsRenderSeq !== seq) return;
       if (r) {
         pubMeta = { ...pubMeta, ...r };
+        pubStatusLoaded = true;
         pubTokenDisplay.textContent = r.publishToken || "尚未生成";
-        pubStatusPill.textContent = r.connected ? `🟢 已连接${r.extensionVersion ? ` v${r.extensionVersion}` : ""}` : "未连接";
-        pubStatusPill.className = "badge " + (r.connected ? "badge-ok" : "");
+        syncPublisherStatusPill();
+        renderWxKeepAlive();
       }
     } catch {
-      pubStatusPill.textContent = "未连接";
+      if (!root.isConnected || root._settingsRenderSeq !== seq) return;
+      pubMeta = { ...pubMeta, connected: false };
+      pubStatusLoaded = true;
+      syncPublisherStatusPill();
+      renderWxKeepAlive();
     }
   };
+  renderWxKeepAlive();
   refreshPublisherCard();
 
   const publisherCard = el("div", { class: "card col", style: { gap: "8px", marginTop: "6px", background: "var(--paper)" } },
@@ -1864,7 +2051,8 @@ export async function renderSettings(root, ctx, params = {}) {
           },
         }, "重置")
       )
-    )
+    ),
+    wxKeepAliveSection
   );
 
   const prefSection = el("section", {
@@ -2730,6 +2918,16 @@ export async function renderSettings(root, ctx, params = {}) {
       if (completingLogin || currentLoginState?.active) return;
       ctx.refreshTopbar?.(true);
       renderSettings(root, ctx, { preserveScroll: true });
+    } else if (msg.type === "publisher") {
+      const ev = msg.data || {};
+      if (ev.event === "weixin_keepalive_updated" && ev.weixinKeepAlive) {
+        pubMeta = { ...pubMeta, connected: true, weixinKeepAlive: ev.weixinKeepAlive };
+        pubStatusLoaded = true;
+        syncPublisherStatusPill();
+        renderWxKeepAlive();
+      } else if (ev.event === "connected" || ev.event === "disconnected" || ev.event === "auth_updated") {
+        refreshPublisherCard();
+      }
     }
   });
   root._settingsCleanup = cleanup;

@@ -206,6 +206,239 @@ function openExternalURL(url) {
   api("POST", "/api/open", { url }).catch(() => window.open(url, "_blank", "noopener"));
 }
 
+export const WX_KEEPALIVE_MIN_EXT_VERSION = "1.0.28";
+
+export function isPublisherVersionOlder(ver, minVer = WX_KEEPALIVE_MIN_EXT_VERSION) {
+  const clean = String(ver || "").trim().replace(/^v/i, "");
+  if (!clean) return false;
+  const a = clean.split(".").map((n) => parseInt(n, 10) || 0);
+  const b = String(minVer || "").trim().replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    const av = a[i] || 0;
+    const bv = b[i] || 0;
+    if (av !== bv) return av < bv;
+  }
+  return false;
+}
+
+function pad2Num(n) {
+  return String(n).padStart(2, "0");
+}
+
+function formatMonthDayTime(ms) {
+  const d = new Date(ms);
+  return `${pad2Num(d.getMonth() + 1)}-${pad2Num(d.getDate())} ${pad2Num(d.getHours())}:${pad2Num(d.getMinutes())}`;
+}
+
+function formatClockTime(ms) {
+  const d = new Date(ms);
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear()
+    && d.getMonth() === now.getMonth()
+    && d.getDate() === now.getDate();
+  return sameDay
+    ? `${pad2Num(d.getHours())}:${pad2Num(d.getMinutes())}`
+    : formatMonthDayTime(ms);
+}
+
+export function formatWxKeepAliveValidity(estimatedExpireAt, nowMs = Date.now()) {
+  if (!estimatedExpireAt) return "";
+  const expMs = Date.parse(String(estimatedExpireAt));
+  if (!Number.isFinite(expMs)) return "";
+  const diffMs = expMs - nowMs;
+  if (diffMs <= 0) return "登录态可能已过期，建议重新扫码";
+  const timeStr = formatMonthDayTime(expMs);
+  if (diffMs < 3600000) {
+    const mins = Math.max(1, Math.round(diffMs / 60000));
+    return `预计有效至 ${timeStr}（约 ${mins} 分钟）`;
+  }
+  const hrs = Math.max(1, Math.round(diffMs / 3600000));
+  return `预计有效至 ${timeStr}（约 ${hrs} 小时）`;
+}
+
+export function formatWxKeepAliveHeartbeat(lastHeartbeatAt, nowMs = Date.now()) {
+  if (!lastHeartbeatAt) return "";
+  const ts = Date.parse(String(lastHeartbeatAt));
+  if (!Number.isFinite(ts)) return "";
+  const diffMs = Math.max(0, nowMs - ts);
+  const clock = formatClockTime(ts);
+  if (diffMs < 60000) return `上次心跳 刚刚（${clock}）`;
+  if (diffMs < 3600000) {
+    const mins = Math.floor(diffMs / 60000);
+    return `上次心跳 ${clock}（${mins} 分钟前）`;
+  }
+  if (diffMs < 86400000) {
+    const hrs = Math.floor(diffMs / 3600000);
+    return `上次心跳 ${clock}（${hrs} 小时前）`;
+  }
+  return `上次心跳 ${formatMonthDayTime(ts)}`;
+}
+
+export function describeWeixinKeepAlive(pubStatus, { compact = false } = {}) {
+  const connected = Boolean(pubStatus?.connected);
+  const extVer = String(pubStatus?.extensionVersion || "").trim();
+  const ka = pubStatus?.weixinKeepAlive && typeof pubStatus.weixinKeepAlive === "object"
+    ? pubStatus.weixinKeepAlive
+    : null;
+  const fallbackAccount = String(pubStatus?.platforms?.weixin?.username || "").trim();
+  const accountName = String(ka?.accountName || fallbackAccount || "").trim();
+  const outdated = connected && !ka && isPublisherVersionOlder(extVer, WX_KEEPALIVE_MIN_EXT_VERSION);
+
+  if (!connected) {
+    return {
+      connected: false,
+      outdated: false,
+      hasData: false,
+      status: "offline",
+      badge: "扩展未连接",
+      tone: "muted",
+      accountName: "",
+      primaryText: compact
+        ? "连接发布助手后可保持 3 天免扫码"
+        : "连接浏览器发布助手扩展后，可自动维持微信公众号 3 天登录态",
+      heartbeatText: "",
+      lastError: "",
+      enabled: ka ? Boolean(ka.enabled) : true,
+      autoRenew: ka ? Boolean(ka.autoRenew) : true,
+      intervalMinutes: Number(ka?.intervalMinutes) || 15,
+    };
+  }
+
+  if (outdated) {
+    return {
+      connected: true,
+      outdated: true,
+      hasData: false,
+      status: "outdated",
+      badge: "需刷新扩展",
+      tone: "warn",
+      accountName,
+      primaryText: compact
+        ? `扩展 v${extVer} 较旧，请刷新至 v${WX_KEEPALIVE_MIN_EXT_VERSION}+`
+        : `当前发布助手为 v${extVer}，请点击「一键打开扩展目录」并在浏览器扩展页点击刷新（↻）升级至 v${WX_KEEPALIVE_MIN_EXT_VERSION}+`,
+      heartbeatText: "",
+      lastError: "",
+      enabled: false,
+      autoRenew: false,
+      intervalMinutes: 15,
+    };
+  }
+
+  if (!ka) {
+    return {
+      connected: true,
+      outdated: false,
+      hasData: false,
+      status: "idle",
+      badge: "待同步",
+      tone: "muted",
+      accountName,
+      primaryText: compact
+        ? "点击「立即保活」同步保活状态"
+        : "发布助手已连接，点击「立即保活」同步公众号保活状态",
+      heartbeatText: "",
+      lastError: "",
+      enabled: true,
+      autoRenew: true,
+      intervalMinutes: 15,
+    };
+  }
+
+  const enabled = ka.enabled !== false;
+  const autoRenew = ka.autoRenew !== false;
+  const intervalMinutes = Number(ka.intervalMinutes) || 15;
+  const rawStatus = !enabled ? "disabled" : String(ka.status || "idle");
+  const validityText = formatWxKeepAliveValidity(ka.estimatedExpireAt);
+  const heartbeatText = formatWxKeepAliveHeartbeat(ka.lastHeartbeatAt);
+  const lastMsg = String(ka.lastMessage || "").trim();
+  const lastErr = String(ka.lastError || "").trim();
+
+  let badge = "保活中";
+  let tone = "ok";
+  let primaryText = validityText || lastMsg;
+
+  switch (rawStatus) {
+    case "renewed":
+      badge = "已续期";
+      tone = "ok";
+      primaryText = validityText || lastMsg || "已完成每日免扫码续期，登录态预计可保持 72 小时";
+      break;
+    case "active":
+      badge = "保活中";
+      tone = "ok";
+      primaryText = validityText || lastMsg || `每 ${intervalMinutes} 分钟心跳检测并每日自动续期`;
+      break;
+    case "heartbeat_only":
+      badge = "仅心跳";
+      tone = ka.switchPermit === false ? "warn" : "ok";
+      primaryText = validityText || lastMsg || (ka.switchPermit === false
+        ? `当前会话未开放免扫码续期，已启用 ${intervalMinutes} 分钟心跳保活`
+        : `每 ${intervalMinutes} 分钟心跳保活中（未开启每日自动续期）`);
+      break;
+    case "deferred_open_tab":
+      badge = compact ? "编辑页延迟" : "编辑页保护延迟";
+      tone = "warn";
+      primaryText = validityText || lastMsg || "检测到公众号编辑页打开，本次仅做心跳保活，关闭编辑页后将自动续期";
+      break;
+    case "logged_out":
+      badge = compact ? "需重新扫码" : "登录已失效";
+      tone = "err";
+      primaryText = compact
+        ? "需前往 mp.weixin.qq.com 重新扫码"
+        : (lastMsg || "公众号登录已失效，请前往 mp.weixin.qq.com 重新扫码登录");
+      break;
+    case "disabled":
+      badge = "未开启";
+      tone = "muted";
+      primaryText = compact
+        ? "未开启保活"
+        : "已暂停后台保活，开启后将自动维持公众号登录态";
+      break;
+    case "error":
+      badge = "保活异常";
+      tone = "err";
+      primaryText = lastErr || lastMsg || "保活请求异常，请点击「立即保活」重试";
+      break;
+    default:
+      badge = "待保活";
+      tone = "muted";
+      primaryText = validityText || lastMsg || "等待首次心跳检测，可点击「立即保活」立即执行";
+      break;
+  }
+
+  return {
+    connected: true,
+    outdated: false,
+    hasData: true,
+    status: rawStatus,
+    badge,
+    tone,
+    accountName,
+    primaryText,
+    heartbeatText,
+    lastError: lastErr,
+    enabled,
+    autoRenew,
+    intervalMinutes,
+  };
+}
+
+export function formatWxKeepAliveActionError(err, pubStatus) {
+  const raw = String(err?.message || err || "").trim();
+  const extVer = String(pubStatus?.extensionVersion || "").trim();
+  if (!pubStatus?.connected) {
+    return raw || "发布助手扩展未连接，请先在 Chrome / Edge 中打开并配对「手绘风多平台发布助手」";
+  }
+  if (isPublisherVersionOlder(extVer, WX_KEEPALIVE_MIN_EXT_VERSION)) {
+    return `当前发布助手为 v${extVer}，请在浏览器扩展页刷新加载最新 handraw-publisher（v${WX_KEEPALIVE_MIN_EXT_VERSION}+）后再试`;
+  }
+  if (/timeout|timed out|超时|unsupported|unknown/i.test(raw)) {
+    return `${raw || "保活指令响应超时"} — 请在 chrome://extensions 点击「手绘风多平台发布助手」的刷新图标（↻）`;
+  }
+  return raw || "操作公众号保活失败，请确认发布助手扩展已连接并升级至最新版本";
+}
+
 function createPublisherGuidePanel({ getInfo, onInfoUpdate, onCollapse = null, showHeader = true }) {
   const dirCode = el("code", { class: "mono pub-guide-path" }, "extensions/handraw-publisher");
   const copyDirBtn = el("button", {
@@ -665,6 +898,117 @@ export async function openPublishModal(opts = {}) {
   const progressBox = el("div", { class: "pub-progress-box hidden" });
   const submitBtn = el("button", { type: "button", class: "btn btn-primary" }, "🚀 开始发布 / 存草稿");
 
+  // Compact WeChat MP 3-day keep-alive inline bar (targeted DOM updates, #941)
+  let wxkaBusy = false;
+  const wxkaPill = el("span", { class: "pub-wxka-pill is-muted" }, "检测中");
+  const wxkaText = el("span", { class: "pub-wxka-inline-text muted" }, "正在检测公众号保活状态…");
+  const wxkaToggle = el("input", {
+    type: "checkbox",
+    role: "switch",
+    class: "pub-wxka-switch",
+    "aria-label": "开启微信公众号登录保活",
+    onChange: async () => {
+      const nextEnabled = Boolean(wxkaToggle.checked);
+      if (wxkaBusy) return;
+      if (statusData.connected && !statusData.weixinKeepAlive && isPublisherVersionOlder(statusData.extensionVersion)) {
+        toast(formatWxKeepAliveActionError(null, statusData));
+        renderWxKeepAliveBar();
+        return;
+      }
+      const curAutoRenew = statusData?.weixinKeepAlive?.autoRenew !== false;
+      const curInterval = Number(statusData?.weixinKeepAlive?.intervalMinutes) || 15;
+      wxkaBusy = true;
+      renderWxKeepAliveBar();
+      try {
+        const res = await api("POST", "/api/publisher/weixin-keepalive", {
+          action: "set_config",
+          enabled: nextEnabled,
+          autoRenew: curAutoRenew,
+          intervalMinutes: curInterval,
+        });
+        if (!body.isConnected) return;
+        if (res?.weixinKeepAlive) {
+          statusData = { ...statusData, weixinKeepAlive: res.weixinKeepAlive };
+        }
+        toast(nextEnabled ? "已开启公众号登录保活（三天不掉）" : "已暂停公众号登录保活");
+      } catch (e) {
+        toast(formatWxKeepAliveActionError(e, statusData));
+      } finally {
+        wxkaBusy = false;
+        if (body.isConnected) renderWxKeepAliveBar();
+      }
+    },
+  });
+  const wxkaToggleWrap = el("label", { class: "pub-wxka-toggle pub-wxka-toggle-compact" },
+    wxkaToggle,
+    el("span", null, "保活")
+  );
+  const wxkaTriggerBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm pub-wxka-trigger-btn",
+    onClick: async () => {
+      if (wxkaBusy) return;
+      if (statusData.connected && !statusData.weixinKeepAlive && isPublisherVersionOlder(statusData.extensionVersion)) {
+        toast(formatWxKeepAliveActionError(null, statusData));
+        return;
+      }
+      wxkaBusy = true;
+      renderWxKeepAliveBar();
+      try {
+        const res = await api("POST", "/api/publisher/weixin-keepalive", {
+          action: "trigger_now",
+          forceRenew: true,
+        });
+        if (!body.isConnected) return;
+        if (res?.weixinKeepAlive) {
+          statusData = { ...statusData, weixinKeepAlive: res.weixinKeepAlive };
+        }
+        toast(res?.weixinKeepAlive?.lastMessage || "已完成公众号保活检测");
+      } catch (e) {
+        toast(formatWxKeepAliveActionError(e, statusData));
+      } finally {
+        wxkaBusy = false;
+        if (body.isConnected) renderWxKeepAliveBar();
+      }
+    },
+  }, "立即保活");
+  const wxKeepAliveBar = el("div", { class: "pub-wxka-inline" },
+    el("div", { class: "pub-wxka-inline-info" },
+      el("span", { class: "pub-wxka-inline-label" }, "登录保活"),
+      wxkaPill,
+      wxkaText
+    ),
+    el("div", { class: "pub-wxka-inline-actions" },
+      wxkaToggleWrap,
+      wxkaTriggerBtn
+    )
+  );
+
+  const renderWxKeepAliveBar = () => {
+    if (!statusLoaded) {
+      wxkaPill.className = "pub-wxka-pill is-muted";
+      wxkaPill.textContent = "检测中";
+      wxkaText.textContent = "正在同步保活状态…";
+      wxkaToggle.checked = false;
+      wxkaToggle.disabled = true;
+      wxkaToggleWrap.classList.add("is-disabled");
+      wxkaTriggerBtn.disabled = true;
+      wxkaTriggerBtn.textContent = "立即保活";
+      return;
+    }
+    const info = describeWeixinKeepAlive(statusData, { compact: true });
+    wxkaPill.className = `pub-wxka-pill is-${info.tone}`;
+    wxkaPill.textContent = info.badge;
+    wxkaText.textContent = info.primaryText || "";
+    wxkaText.title = [info.accountName ? `公众号：${info.accountName}` : "", info.primaryText, info.heartbeatText].filter(Boolean).join(" · ");
+    wxkaToggle.checked = Boolean(info.enabled);
+    const controlsBlocked = wxkaBusy || !info.connected || info.outdated;
+    wxkaToggle.disabled = controlsBlocked;
+    wxkaToggleWrap.classList.toggle("is-disabled", controlsBlocked);
+    wxkaTriggerBtn.disabled = controlsBlocked;
+    wxkaTriggerBtn.textContent = wxkaBusy ? "保活中…" : "立即保活";
+  };
+
   const currentWeixinAccountKey = () => String(statusData?.platforms?.weixin?.username || "").trim();
   const getSavedWeixinDraft = () => loadSavedWeixinDraft(draftScopeKey, currentWeixinAccountKey(), weixinArticleType);
 
@@ -855,6 +1199,7 @@ export async function openPublishModal(opts = {}) {
                 statusData = await api("POST", "/api/publisher/check-auth", {});
                 renderStatusBar();
                 renderPlatforms();
+                renderWxKeepAliveBar();
               } catch (e) { toast(e?.message || "检测失败"); }
             },
           }, "刷新登录态")
@@ -885,6 +1230,7 @@ export async function openPublishModal(opts = {}) {
           renderStatusBar();
           renderGuideHost();
           renderPlatforms();
+          renderWxKeepAliveBar();
           toast(statusData.connected ? "已连上浏览器发布助手" : "暂未检测到扩展连接，请按引导拖入加载");
         },
       }, "🔄 重检连接") : null
@@ -1141,6 +1487,7 @@ export async function openPublishModal(opts = {}) {
           ) : null
         ),
         wxModeSeg,
+        selected.has("weixin") ? wxKeepAliveBar : null,
         weixinArticleType === "newspic" && selected.has("weixin")
           ? el("div", { class: "muted", style: { fontSize: "12px", lineHeight: "1.5" } },
               `将上传前 ${Math.min(20, media.length)} 张图 + ${Math.min(1000, Array.from(curPlain).length)} 字正文（自动保留 #话题，标题 ≤20 字）到公众号「草稿箱 → 贴图」，绝不自动群发。`
@@ -1733,7 +2080,11 @@ export async function openPublishModal(opts = {}) {
     }
     if (msg?.type !== "publisher") return;
     const ev = msg.data || {};
-    if (ev.event === "connected" || ev.event === "disconnected" || ev.event === "auth_updated") {
+    if (ev.event === "weixin_keepalive_updated" && ev.weixinKeepAlive) {
+      statusData = { ...statusData, connected: true, weixinKeepAlive: ev.weixinKeepAlive };
+      statusLoaded = true;
+      renderWxKeepAliveBar();
+    } else if (ev.event === "connected" || ev.event === "disconnected" || ev.event === "auth_updated") {
       const wasConnected = Boolean(statusData.connected);
       api("GET", "/api/publisher/status").then((s) => {
         statusData = s || statusData;
@@ -1748,12 +2099,14 @@ export async function openPublishModal(opts = {}) {
               renderStatusBar();
               renderGuideHost();
               renderPlatforms();
+              renderWxKeepAliveBar();
             }).catch(() => {});
           }
         }
         renderStatusBar();
         renderGuideHost();
         renderPlatforms();
+        renderWxKeepAliveBar();
       }).catch(() => {});
     } else if (ev.event === "job_progress" && ev.jobId && ev.job) {
       if (activeJob && ev.jobId === activeJob.jobId) {
@@ -1779,6 +2132,7 @@ export async function openPublishModal(opts = {}) {
   renderStatusBar();
   renderGuideHost();
   renderPlatforms();
+  renderWxKeepAliveBar();
   renderTuning();
   schedulePreflight();
 
@@ -1806,6 +2160,7 @@ export async function openPublishModal(opts = {}) {
     renderStatusBar();
     renderGuideHost();
     renderPlatforms();
+    renderWxKeepAliveBar();
     if (statusData.connected) {
       api("POST", "/api/publisher/check-auth", {}).then((fresh) => {
         if (!body.isConnected) return;
@@ -1813,6 +2168,7 @@ export async function openPublishModal(opts = {}) {
         renderStatusBar();
         renderGuideHost();
         renderPlatforms();
+        renderWxKeepAliveBar();
       }).catch(() => {});
     }
   } catch {
@@ -1820,5 +2176,6 @@ export async function openPublishModal(opts = {}) {
     guideExpanded = true;
     renderStatusBar();
     renderGuideHost();
+    renderWxKeepAliveBar();
   }
 }
