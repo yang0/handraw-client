@@ -1113,14 +1113,11 @@ export async function renderViral(root, ctx, params = {}) {
       if (state.tab === "ranks") hotRanksCtrl.onBalanceRefresh({ force: false });
     },
   });
-  // Fetch accurate archive count on initial mount (prevents stale `历史数据档案 1` badge)
+  // Fetch accurate archive count on initial mount via lightweight summary endpoint (#930)
   async function loadInitialArchiveCount() {
     try {
-      const res = await api("GET", "/api/viral/cloud/archive?sync=0&limit=400");
-      const cnt = Math.max(
-        Number(res?.summary?.totalArchives || 0),
-        Array.isArray(res?.items) ? res.items.length : 0
-      );
+      const res = await api("GET", "/api/viral/cloud/archive/summary");
+      const cnt = Number(res?.totalArchives || 0);
       if (cnt > 0 && state.archiveCount !== cnt) {
         state.archiveCount = cnt;
         if (root.isConnected) updateHeader();
@@ -1466,6 +1463,7 @@ export async function renderViral(root, ctx, params = {}) {
     deepFetchWaiters.clear();
     activeAddTrackerRefresh = null;
     document.querySelector(".vr-drawer-backdrop")?.remove();
+    archiveCtrl?.destroy?.();
     disconnectObservers();
     unsubEvents?.();
   };
@@ -4015,12 +4013,6 @@ export async function renderViral(root, ctx, params = {}) {
       );
     } else if (state.tab === "archive") {
       headActions.append(
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          title: "同步当前账号近 180 天云端归档记录",
-          onClick: () => archiveCtrl.refresh(bodyEl, { syncCloud: true }),
-        }, "☁ 同步云端"),
         viewModeSwitcher,
         sizeSwitcher.el
       );

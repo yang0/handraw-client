@@ -880,7 +880,7 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 				seenTitle := map[string]bool{}
 				var allArch []poolEntry
 				for _, ent := range entries {
-					ver, _, _, gErr := s.DB.GetViralArchiveVersion(ent.CacheKey, ent.LatestVersionID)
+					ver, _, _, gErr := s.DB.GetViralArchiveVersionOpts(ent.CacheKey, ent.LatestVersionID, false)
 					if gErr != nil || ver == nil || len(ver.Payload) == 0 {
 						continue
 					}

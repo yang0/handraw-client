@@ -20,10 +20,13 @@ import (
 )
 
 type DB struct {
-	sql     *sql.DB
-	path    string
-	mu      sync.Mutex // serialize writes; SQLite allows one writer
-	docsGen atomic.Uint64
+	sql       *sql.DB
+	path      string
+	mu        sync.Mutex // serialize writes; SQLite allows one writer
+	docsGen   atomic.Uint64
+	closeOnce sync.Once
+	closeCh   chan struct{}
+	bgWG      sync.WaitGroup
 }
 
 const schema = `
@@ -156,28 +159,55 @@ func Open(path string) (*DB, error) {
 		d.Close()
 		return nil, fmt.Errorf("init briefing schema: %w", err)
 	}
-	// Idempotent column migrations for existing databases (#118).
+	if _, err := d.Exec(viralArchivePostsSchema); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("init viral archive posts schema: %w", err)
+	}
+	// Idempotent column migrations for existing databases (#118, #834, #930).
 	for _, ddl := range []string{
 		`ALTER TABLE runs ADD COLUMN published_inspiration_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN published_inspiration_url TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE viral_archive_versions ADD COLUMN payload_bytes INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE viral_archive_versions ADD COLUMN platform TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE viral_archive_versions ADD COLUMN category TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE viral_rank_cache ADD COLUMN latest_version_id TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_viral_archive_versions_cat_fetched ON viral_archive_versions(category, fetched_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_viral_archive_versions_plat_fetched ON viral_archive_versions(platform, fetched_at DESC)`,
 		// Backfill legacy viral_rank_cache rows into viral_archive_versions once (#834).
 		`INSERT OR IGNORE INTO viral_archive_versions(id, cache_key, snapshot_id, request_id, action, label, scope, rank_date, canonical_params, payload, item_count, fetched_at, expires_at)
 		 SELECT 'legacy:' || cache_key, cache_key, '', '', action, '', scope, rank_date, '{}', payload, item_count, fetched_at, expires_at
 		 FROM viral_rank_cache
 		 WHERE NOT EXISTS (SELECT 1 FROM viral_archive_versions v WHERE v.cache_key = viral_rank_cache.cache_key)`,
+		// Lazily backfill byte length & latest_version_id on legacy rows once (#930).
+		`UPDATE viral_archive_versions SET payload_bytes = LENGTH(CAST(payload AS BLOB)) WHERE payload_bytes = 0 AND LENGTH(CAST(payload AS BLOB)) > 0`,
+		`UPDATE viral_rank_cache
+		 SET latest_version_id = COALESCE((SELECT v.id FROM viral_archive_versions v WHERE v.cache_key = viral_rank_cache.cache_key ORDER BY v.fetched_at DESC, v.id DESC LIMIT 1), '')
+		 WHERE latest_version_id = ''`,
 	} {
 		_, _ = d.Exec(ddl)
 	}
-	db := &DB{sql: d, path: path}
+	db := &DB{sql: d, path: path, closeCh: make(chan struct{})}
 	// Fail fast at startup if the SQLite file or journal directory is read-only (#499).
 	if err := db.ProbeWrite(); err != nil {
 		_ = d.Close()
 		return nil, fmt.Errorf("database %s write check failed: %w", path, err)
 	}
+	db.maybeStartViralArchiveBackfillAsync()
 	return db, nil
 }
 
-func (d *DB) Close() error { return d.sql.Close() }
+func (d *DB) Close() error {
+	if d == nil {
+		return nil
+	}
+	d.closeOnce.Do(func() {
+		if d.closeCh != nil {
+			close(d.closeCh)
+		}
+	})
+	d.bgWG.Wait()
+	return d.sql.Close()
+}
 
 // DocsVersion returns a monotonic counter bumped whenever docs are mutated via this DB handle.
 func (d *DB) DocsVersion() uint64 {

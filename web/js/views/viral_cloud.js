@@ -1,6 +1,7 @@
 import { api, clear, closeModal, confirmModal, el, inkFeedback, isLoggedIn, openAuthPromptModal, openURL, pulseAnchor, randomId, showModal, showStackedModal, toast, viralCoverImg } from "../api.js";
 import { markExternalWalletOpened, parseEconomy } from "../economy.js";
 import { masonry, normalizeCardSize } from "../masonry.js";
+import { createArchivePostPoolController, createVersionTimelineBar, openSmartCleanupModal } from "./viral-archive-pool.js";
 
 function openWalletRecharge(openWalletFn) {
   if (typeof openWalletFn === "function") {
@@ -597,7 +598,7 @@ export function createViralStatusCapsule({ openWallet, openBillingHistory, onAut
   };
 }
 
-const CLOUD_PLATFORM_LABELS = {
+export const CLOUD_PLATFORM_LABELS = {
   wechat_article: "公众号",
   wechat_channels: "视频号",
   xiaohongshu: "小红书",
@@ -608,10 +609,12 @@ const CLOUD_PLATFORM_LABELS = {
   toutiao: "头条",
   baidu: "百度",
   kuaishou: "快手",
+  hotspot: "热搜",
+  hot: "热搜",
   multi: "全网热点",
 };
 
-const ARCHIVE_ACTION_LABELS = {
+export const ARCHIVE_ACTION_LABELS = {
   "rank.wechat_10w": "公众号 10W+ 爆文榜",
   "rank.wechat_lowfan": "公众号低粉爆文榜",
   "rank.wechat_surge": "公众号飙升榜",
@@ -1459,7 +1462,7 @@ export async function triggerCloudPostDetailWithConfirm(target, { onUpdated, onS
   }
 }
 
-function fmtShortNum(n) {
+export function fmtShortNum(n) {
   const v = Number(n || 0);
   if (!v) return "";
   if (v >= 100000000) return `${(v / 100000000).toFixed(1)}亿`;
@@ -1475,7 +1478,7 @@ function fmtCooldown(sec) {
   return `${m} 分钟`;
 }
 
-function fmtTimeShort(iso) {
+export function fmtTimeShort(iso) {
   if (!iso) return "";
   try {
     const d = new Date(iso);
@@ -1486,7 +1489,7 @@ function fmtTimeShort(iso) {
   }
 }
 
-function fmtRelativeAgo(iso) {
+export function fmtRelativeAgo(iso) {
   if (!iso) return "";
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return "";
@@ -1534,7 +1537,7 @@ export function resolveExternalPostLink(item) {
   return { url: safeUrl, label: "原文 ↗", title: safeUrl, isSearchFallback: false };
 }
 
-function computeLowFanSignal(item) {
+export function computeLowFanSignal(item) {
   const m = item?.metrics || {};
   const followers = Number(m.followers || 0);
   const likes = Number(m.likes || 0);
@@ -1556,7 +1559,7 @@ function computeLowFanSignal(item) {
   return { hasFollowers: true, followers, likes, collects, ratio, isAmateur, isLowFan, badge };
 }
 
-function viralItemFingerprintJS(it) {
+export function viralItemFingerprintJS(it) {
   if (!it || typeof it !== "object") return "";
   const pick = (keys) => {
     for (const k of keys) {
@@ -1577,6 +1580,55 @@ function viralItemFingerprintJS(it) {
   return "";
 }
 
+export function markSavedKeyVariants(savedKeys, item, fallbackKey = "") {
+  if (!savedKeys || typeof savedKeys.add !== "function") return;
+  if (fallbackKey) savedKeys.add(String(fallbackKey));
+  if (!item || typeof item !== "object") return;
+  if (item.id) savedKeys.add(String(item.id));
+  if (item.canonicalKey) savedKeys.add(String(item.canonicalKey).toLowerCase());
+  const seenK = cloudSeenKey(item);
+  if (seenK) savedKeys.add(seenK);
+  const fp = viralItemFingerprintJS(item);
+  if (fp) savedKeys.add(fp);
+  const src = String(item.sourceUrl || item.url || "").trim().toLowerCase();
+  if (src) savedKeys.add("u:" + src);
+  const plat = String(item.platform || "").trim().toLowerCase();
+  const title = String(item.title || "").trim().toLowerCase();
+  if (title) savedKeys.add(`pt:${plat}:${title}`);
+}
+
+export function isItemInSavedKeys(item, fallbackKey, savedKeys) {
+  if (!savedKeys || savedKeys.size === 0) return false;
+  if (fallbackKey && savedKeys.has(String(fallbackKey))) return true;
+  if (!item || typeof item !== "object") return false;
+  if (item.id && savedKeys.has(String(item.id))) return true;
+  if (item.canonicalKey && savedKeys.has(String(item.canonicalKey).toLowerCase())) return true;
+  const seenK = cloudSeenKey(item);
+  if (seenK && savedKeys.has(seenK)) return true;
+  const fp = viralItemFingerprintJS(item);
+  if (fp && savedKeys.has(fp)) return true;
+  const src = String(item.sourceUrl || item.url || "").trim().toLowerCase();
+  if (src && savedKeys.has("u:" + src)) return true;
+  const plat = String(item.platform || "").trim().toLowerCase();
+  const title = String(item.title || "").trim().toLowerCase();
+  if (title && savedKeys.has(`pt:${plat}:${title}`)) return true;
+  return false;
+}
+
+export async function hydrateVaultSavedKeys(savedKeys) {
+  if (!savedKeys || typeof savedKeys.add !== "function") return 0;
+  try {
+    const res = await api("GET", "/api/viral?limit=500&offset=0");
+    const items = Array.isArray(res?.items) ? res.items : [];
+    for (const it of items) {
+      markSavedKeyVariants(savedKeys, it, it?.id || "");
+    }
+    return items.length;
+  } catch {
+    return 0;
+  }
+}
+
 function fmtArchiveRemainDays(fetchedAt) {
   const ms = Date.parse(fetchedAt || "");
   if (!Number.isFinite(ms)) return "";
@@ -1585,35 +1637,11 @@ function fmtArchiveRemainDays(fetchedAt) {
   return `保留期剩余 ${left} 天`;
 }
 
-function fmtStorageBytes(bytes) {
+export function fmtStorageBytes(bytes) {
   const b = Number(bytes || 0);
   if (!Number.isFinite(b) || b <= 0) return "0 KB";
   if (b < 1024 * 1024) return `${Math.max(1, Math.round(b / 1024))} KB`;
   return `${(b / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function buildArchiveVersionSelect(versions, activeVersionId, onSelect) {
-  if (!Array.isArray(versions) || versions.length < 2) return null;
-  const sel = el("select", {
-    class: "input vr-archive-ver-select",
-    title: "切换同一条件在不同日期抓取的历史快照",
-    onChange: (e) => {
-      const val = String(e.currentTarget.value || "");
-      const chosen = versions.find((v) => v.id === val) || versions[0];
-      if (chosen && typeof onSelect === "function") onSelect(chosen);
-    },
-  },
-    ...versions.map((v, idx) => {
-      const labelDate = fmtTimeShort(v.fetchedAt) || `第 ${versions.length - idx} 期`;
-      const suffix = idx === 0 ? "（最新）" : "";
-      const cloudMark = String(v.id || "").startsWith("cloud:") ? " ☁" : "";
-      return el("option", {
-        value: v.id,
-        selected: activeVersionId ? v.id === activeVersionId : idx === 0,
-      }, `🕘 ${labelDate} · ${v.itemCount || 0}条${suffix}${cloudMark}`);
-    })
-  );
-  return sel;
 }
 
 function downloadTextFile(filename, content, mime = "text/plain;charset=utf-8") {
@@ -1630,7 +1658,7 @@ function downloadTextFile(filename, content, mime = "text/plain;charset=utf-8") 
   }, 500);
 }
 
-function exportArchiveItems(items, format, titleBase = "爆款数据档案") {
+export function exportArchiveItems(items, format, titleBase = "爆款数据档案") {
   const list = Array.isArray(items) ? items : [];
   if (!list.length) return toast("当前档案暂无可导出的条目");
   const safeName = String(titleBase || "爆款数据档案").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 48);
@@ -1689,7 +1717,7 @@ function exportArchiveItems(items, format, titleBase = "爆款数据档案") {
 
 const CLOUD_VIEW_MODES = ["grid", "list", "split"];
 
-function normalizeViewMode(mode) {
+export function normalizeViewMode(mode) {
   return CLOUD_VIEW_MODES.includes(mode) ? mode : "grid";
 }
 
@@ -1705,7 +1733,7 @@ function normalizeMatchText(s) {
     .replace(/[\s\u3000.,，。!！?？:：;；"'""''【】\[\]()（）#\-—_·•…|~`]+/g, "");
 }
 
-function dedupSummaryText(title, summary) {
+export function dedupSummaryText(title, summary) {
   const rawSummary = String(summary || "").trim();
   const ns = normalizeMatchText(rawSummary);
   if (!ns || ns.length <= 2) return "";
@@ -1746,12 +1774,21 @@ function withRetryParam(url, attempt) {
   return `${url}${sep}_retry=${Date.now()}_${attempt}`;
 }
 
+const cloudRecycleObservers = new WeakMap();
+const cloudSplitKeyListeners = new WeakMap();
+
 function observeCloudImageRecycling(container) {
   if (!container || typeof IntersectionObserver === "undefined") return null;
+  const prev = cloudRecycleObservers.get(container);
+  if (prev) {
+    prev.disconnect();
+    cloudRecycleObservers.delete(container);
+  }
   const scrollRoot = document.getElementById("main") || null;
   const io = new IntersectionObserver((entries) => {
     if (!container.isConnected) {
       io.disconnect();
+      cloudRecycleObservers.delete(container);
       return;
     }
     for (const entry of entries) {
@@ -1768,6 +1805,7 @@ function observeCloudImageRecycling(container) {
     }
   }, { root: scrollRoot, rootMargin: "1400px 0px 1400px 0px" });
   container.querySelectorAll("img.vr-cloud-recycle-img").forEach((img) => io.observe(img));
+  cloudRecycleObservers.set(container, io);
   return io;
 }
 
@@ -2489,9 +2527,15 @@ function renderCloudCardsGrid(wrap, items, {
   onSeenChanged = null,
   hideTopSendBtn = false,
 } = {}) {
+  const prevSplitListener = cloudSplitKeyListeners.get(wrap);
+  if (prevSplitListener) {
+    document.removeEventListener("keydown", prevSplitListener);
+    cloudSplitKeyListeners.delete(wrap);
+  }
+
   if (!Array.isArray(items) || !items.length) {
     wrap.append(el("div", { class: "vr-rank-empty muted" }, emptyText));
-    return { gridEl: null, setCardSize: () => {}, markAllVisibleSeen: () => {} };
+    return { gridEl: null, setCardSize: () => {}, markAllVisibleSeen: () => {}, destroy: () => {} };
   }
 
   const effCardSize = normalizeCardSize(cardSize);
@@ -2650,7 +2694,7 @@ function renderCloudCardsGrid(wrap, items, {
   }
 
   function buildCloudSaveBtn(it, saveKey, { primary = false } = {}) {
-    const isSaved = Boolean(savedKeys?.has(saveKey));
+    const isSaved = isItemInSavedKeys(it, saveKey, savedKeys);
     const saveBtn = el("button", {
       type: "button",
       class: "btn btn-sm" + (isSaved ? "" : (primary ? " btn-primary" : " btn-ghost")),
@@ -2658,11 +2702,12 @@ function renderCloudCardsGrid(wrap, items, {
       onClick: async (ev) => {
         ev.stopPropagation();
         markItemSeenInUI(it);
-        if (savedKeys?.has(saveKey)) return;
+        if (isItemInSavedKeys(it, saveKey, savedKeys)) return;
         saveBtn.disabled = true;
         saveBtn.textContent = "收藏中…";
         try {
           const res = await api("POST", "/api/viral/cloud/save-item", it);
+          markSavedKeyVariants(savedKeys, it, saveKey);
           markSavedInUI(saveKey);
           inkFeedback("已收藏到爆款库", { icon: "heart", tone: "seal" });
           if (onSavedToVault) await onSavedToVault(res?.item);
@@ -3186,6 +3231,7 @@ function renderCloudCardsGrid(wrap, items, {
     const onSplitKeydown = (e) => {
       if (!splitWrap.isConnected) {
         document.removeEventListener("keydown", onSplitKeydown);
+        if (cloudSplitKeyListeners.get(wrap) === onSplitKeydown) cloudSplitKeyListeners.delete(wrap);
         return;
       }
       if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -3209,11 +3255,21 @@ function renderCloudCardsGrid(wrap, items, {
       }
     };
     document.addEventListener("keydown", onSplitKeydown);
+    cloudSplitKeyListeners.set(wrap, onSplitKeydown);
 
     renderSplitReader();
     wrap.append(splitWrap);
-    observeCloudImageRecycling(leftListEl);
-    return { gridEl: splitWrap, setCardSize: () => {}, markAllVisibleSeen };
+    const splitIO = observeCloudImageRecycling(leftListEl);
+    return {
+      gridEl: splitWrap,
+      setCardSize: () => {},
+      markAllVisibleSeen,
+      destroy() {
+        document.removeEventListener("keydown", onSplitKeydown);
+        if (cloudSplitKeyListeners.get(wrap) === onSplitKeydown) cloudSplitKeyListeners.delete(wrap);
+        splitIO?.disconnect();
+      },
+    };
   }
 
   // ── VIEW MODE: GRID (`grid`) ──
@@ -3530,7 +3586,7 @@ function renderCloudCardsGrid(wrap, items, {
   gridEl.append(...cardEls);
   wrap.append(gridEl);
   gridEl.relayout?.();
-  observeCloudImageRecycling(gridEl);
+  const gridIO = observeCloudImageRecycling(gridEl);
 
   return {
     gridEl,
@@ -3540,6 +3596,9 @@ function renderCloudCardsGrid(wrap, items, {
       gridEl.relayout?.();
     },
     markAllVisibleSeen,
+    destroy() {
+      gridIO?.disconnect();
+    },
   };
 }
 
@@ -5263,9 +5322,9 @@ export function createHotRanksController({
     const resultItems = Array.isArray(rankState.result?.items) ? rankState.result.items : [];
     const prevSet = Array.isArray(rankState.prevItemKeys) && rankState.prevItemKeys.length ? new Set(rankState.prevItemKeys) : null;
     const newCount = prevSet ? resultItems.filter((it) => { const fp = viralItemFingerprintJS(it); return fp && !prevSet.has(fp); }).length : 0;
-    const versionSel = buildArchiveVersionSelect(rankState.versions, rankState.activeVersionId, (chosen) => {
+    const versionSel = createVersionTimelineBar(rankState.versions, rankState.activeVersionId, (chosen) => {
       void activateCurrentSelection(hostEl, { versionId: chosen.id });
-    });
+    }, { compact: true });
 
     clear(statusSlotEl);
     if (rankState.result) {
@@ -6390,9 +6449,9 @@ export function createTopicSearchController({
       return el("span", { class: "vr-cloud-pill" }, prof.badge);
     }
 
-    const topicVerSel = buildArchiveVersionSelect(st.versions, st.activeVersionId, (chosen) => {
+    const topicVerSel = createVersionTimelineBar(st.versions, st.activeVersionId, (chosen) => {
       void activateTopicSelection(hostEl, { versionId: chosen.id });
-    });
+    }, { compact: true });
     const topicPrevSet = Array.isArray(st.prevItemKeys) && st.prevItemKeys.length ? new Set(st.prevItemKeys) : null;
     const topicNewCount = (topicPrevSet && Array.isArray(st.result?.items))
       ? st.result.items.filter((it) => { const fp = viralItemFingerprintJS(it); return fp && !topicPrevSet.has(fp); }).length
@@ -6625,9 +6684,9 @@ export function createTopicSearchController({
 
 
 /**
- * TAB 5: 🗂 已购档案 — 180-Day Personal Data Asset Center (#834).
- * Master-Detail dual-pane browser + cross-archive ¥0 post search +
- * pinned batch quote & freshness upgrade + safe local storage manager + export.
+ * TAB 5: 🗂 历史数据档案 — 180-Day Dual-Perspective Viral Asset Center (#930).
+ * Perspective 1: 🔥 全部爆款池 (deduplicated post-centric pool, zero keyword gate, L1/L2 virtualization)
+ * Perspective 2: 🗂 拉取记录 (server-paginated snapshot directory, collapsible month accordion, zero scroll-jump)
  */
 export function createCloudArchiveController({
   onSavedToVault,
@@ -6643,29 +6702,63 @@ export function createCloudArchiveController({
   showViewModeSwitcher = false,
   onViewModeChange = null,
 } = {}) {
+  const ARCHIVE_PAGE_SIZE = 50;
+  const SIDEBAR_PLATFORMS = [
+    { id: "", short: "全", title: "全部平台" },
+    { id: "xiaohongshu", short: "红", title: "小红书" },
+    { id: "wechat_article", short: "公", title: "公众号" },
+    { id: "douyin", short: "抖", title: "抖音" },
+    { id: "wechat_channels", short: "视", title: "视频号" },
+    { id: "hotspot", short: "热", title: "全网热搜" },
+  ];
+  const SIDEBAR_CATEGORIES = [
+    { id: "all", label: "全部" },
+    { id: "pinned", label: "★ 置顶" },
+    { id: "rank", label: "🏆 榜单" },
+    { id: "topic", label: "🔍 选题" },
+  ];
+
   const st = {
-    mode: "browse", // browse | search
+    perspective: "pool", // pool | records
     category: "all", // all | pinned | rank | topic
+    platform: "", // "" | xiaohongshu | wechat_article | douyin | wechat_channels | hotspot
     query: "",
     items: [],
+    totalMatching: 0,
+    offset: 0,
+    hasMore: false,
+    facets: {
+      byCategory: {},
+      byPlatform: {},
+      byMonth: [],
+    },
+    expandedMonths: new Set(),
+    monthExtraItems: new Map(), // monthKey -> ArchiveEntry[]
+    monthPaging: new Map(), // monthKey -> { offset, hasMore, total }
+    fetchedMonths: new Set(),
+    loadingMonths: new Set(),
+    recordsLoaded: false,
     summary: {
       totalArchives: 0,
-      localCount: 0,
-      cloudOnlyCount: 0,
+      totalVersions: 0,
       totalItems: 0,
+      uniquePosts: 0,
+      pinnedCount: 0,
       storageBytes: 0,
-      savedCents: 0,
-      freeReplayCalls: 0,
+      retentionDays: 180,
+      expiringSoonCount: 0,
+      backfillReady: true,
     },
     cloudSynced: false,
     loadingList: false,
+    loadingMoreList: false,
     syncingCloud: false,
     listError: "",
     // Selected archive detail
     selectedKey: "",
     detailLoading: false,
     detailError: "",
-    detailData: null, // replay payload envelope
+    detailData: null,
     detailQuote: null,
     detailBalanceCents: null,
     detailQuoteLoading: false,
@@ -6678,40 +6771,27 @@ export function createCloudArchiveController({
     cardSize: normalizeCardSize(initialCardSize),
     viewMode: normalizeViewMode(initialViewMode),
     detailSplitIndex: 0,
-    searchSplitIndex: 0,
     savedKeys: new Set(),
-    // Cross-archive search mode
-    searchQuery: "",
-    searchLocalKeyword: "",
-    searchLowFanFilter: "all",
-    searchClientSort: "default",
-    searchOnlyUnseen: false,
-    searchOnlyNew: false,
-    searchLoading: false,
-    searchHits: [],
-    searchError: "",
-    // Batch pinned update
+    savedKeysHydrated: false,
     batchUpdating: false,
   };
 
   let activeHost = null;
+  let listSeq = 0;
   let detailSeq = 0;
-  let searchSeq = 0;
-  let searchDebounce = null;
-  let topInputComposing = false;
+  let sidebarSearchDebounce = null;
+  let sidebarInputComposing = false;
 
-  // Persistent DOM shell refs so search & filter inputs NEVER lose focus (#917)
+  // Persistent DOM shell refs
   let shellWrap = null;
   let overviewSlotEl = null;
-  let modeTabsEl = null;
-  let topSearchInputEl = null;
+  let perspectiveTabsEl = null;
   let listErrSlotEl = null;
-  let searchPaneEl = null;
-  let searchToolbarHostEl = null;
-  let searchToolbar = null;
-  let searchBodySlotEl = null;
+  let poolWrapEl = null;
   let splitLayoutEl = null;
+  let leftPlatformBarEl = null;
   let leftFilterBarEl = null;
+  let sidebarSearchInputEl = null;
   let listScrollEl = null;
   let leftFootSlotEl = null;
   let rightPaneEl = null;
@@ -6720,7 +6800,161 @@ export function createCloudArchiveController({
   let detailToolbar = null;
   let detailGridSlotEl = null;
   let liveDetailGridHandle = null;
-  let liveSearchGridHandle = null;
+
+  const handleSavedToVault = async (savedItem) => {
+    if (savedItem) {
+      markSavedKeyVariants(st.savedKeys, savedItem, savedItem.id || "");
+    }
+    poolCtrl?.syncSavedState?.();
+    if (typeof onSavedToVault === "function") {
+      await onSavedToVault(savedItem);
+    }
+  };
+
+  const poolCtrl = createArchivePostPoolController({
+    savedKeys: st.savedKeys,
+    onSavedToVault: handleSavedToVault,
+    onTrackedAccount,
+    onOpenRankItem,
+    onSearchTopic,
+    onSendToTopicEditor,
+    onFeedTopicSample,
+    onJumpToSnapshot: ({ cacheKey, versionId }) => {
+      if (!activeHost) return;
+      void openSnapshotInternal(activeHost, { cacheKey, versionId });
+    },
+    onViewModeChange: (mode) => {
+      const next = normalizeViewMode(mode);
+      st.viewMode = next;
+      detailToolbar?.setViewMode(next);
+      onViewModeChange?.(next);
+    },
+    initialCardSize: st.cardSize,
+    initialViewMode: st.viewMode,
+    showViewModeSwitcher,
+  });
+
+  function archiveDisplayTitle(ent) {
+    if (!ent) return "未命名档案";
+    const act = String(ent.action || "");
+    const scope = String(ent.scope || "").trim();
+    const rawLabel = String(ent.label || "").trim();
+    const mappedLabel = ARCHIVE_ACTION_LABELS[act] || "";
+    const label = (rawLabel && !rawLabel.includes(".")) ? rawLabel : (mappedLabel || rawLabel || act);
+    if (act.startsWith("rank.")) {
+      const parts = [label];
+      if (scope) parts.push(scope);
+      if (ent.rankDate && !scope.includes(ent.rankDate)) parts.push(ent.rankDate);
+      return parts.join(" · ");
+    }
+    if (scope) {
+      const prof = TOPIC_SEARCH_PROFILES.find((p) => p.action === act);
+      return `${prof ? prof.shortLabel : label} · ${scope}`;
+    }
+    return label;
+  }
+
+  function archiveShortPlatform(ent) {
+    const p = String(ent?.platform || "").toLowerCase();
+    const a = String(ent?.action || "").toLowerCase();
+    if (p === "xiaohongshu" || a.includes("xhs")) return { label: "小红书", cls: "is-xhs" };
+    if (p === "douyin" || a.includes("douyin")) return { label: "抖音", cls: "is-dy" };
+    if (p === "wechat_channels" || a.includes("channels")) return { label: "视频号", cls: "is-sph" };
+    if (p === "hotspot" || p === "multi" || a.includes("hotspot")) return { label: "热搜", cls: "is-hot" };
+    return { label: "公众号", cls: "is-wx" };
+  }
+
+  function entryFetchedAt(ent) {
+    return ent?.latestFetchedAt || ent?.fetchedAt || "";
+  }
+
+  function monthKeyOfArchive(ent) {
+    const rawM = String(ent?.month || "").trim();
+    if (/^\d{4}-\d{2}$/.test(rawM)) return rawM;
+    const iso = entryFetchedAt(ent);
+    const m = String(iso).match(/^(\d{4}-\d{2})/);
+    if (m) return m[1];
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms)) {
+      const d = new Date(ms);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    }
+    return "older";
+  }
+
+  function formatArchiveMonthTitle(mk) {
+    const m = String(mk || "").match(/^(\d{4})-(\d{2})$/);
+    if (m) return `${m[1]}年${Number(m[2])}月`;
+    return "更早";
+  }
+
+  function findKnownArchiveByKey(cacheKey) {
+    if (!cacheKey) return null;
+    const hit = st.items.find((x) => x.cacheKey === cacheKey);
+    if (hit) return hit;
+    for (const rows of st.monthExtraItems.values()) {
+      const found = rows.find((x) => x.cacheKey === cacheKey);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function buildRefreshParamsForEntry(ent) {
+    if (ent?.canonicalParams && typeof ent.canonicalParams === "object" && Object.keys(ent.canonicalParams).length > 0) {
+      return ent.canonicalParams;
+    }
+    const act = String(ent?.action || "");
+    if (act.startsWith("rank.")) {
+      const p = {};
+      if (ent.rankDate) p.date = ent.rankDate;
+      if (ent.scope) {
+        if (act === "rank.hotspot") p.platform = Number(ent.scope) || 2;
+        else p.category = ent.scope;
+      }
+      return p;
+    }
+    const p = { keyword: ent?.scope || "" };
+    const meta = parseTopicScopeMeta(ent?.rankDate || "");
+    if (act === "xhs.viral_insight") {
+      p.page = meta.page || 1;
+      p.pageSize = 20;
+    } else if (act === "channels.search_works") {
+      p.sort = meta.sort || "最新";
+      p.page = meta.page || 1;
+      p.exactMatch = Boolean(meta.exactMatch);
+    } else {
+      if (meta.sort) p.sortType = meta.sort;
+      p.offset = Math.max(0, ((meta.page || 1) - 1) * 20);
+      p.exactMatch = Boolean(meta.exactMatch);
+    }
+    return p;
+  }
+
+  async function ensureSavedKeysHydrated() {
+    if (st.savedKeysHydrated) return;
+    st.savedKeysHydrated = true;
+    await hydrateVaultSavedKeys(st.savedKeys);
+    poolCtrl?.syncSavedState?.();
+    if (st.perspective === "records" && st.detailData?.result) {
+      renderDetailItemsOnly();
+    }
+  }
+
+  async function fetchSummaryOnly() {
+    try {
+      const res = await api("GET", "/api/viral/cloud/archive/summary");
+      if (res && typeof res === "object") {
+        st.summary = { ...st.summary, ...res };
+        if (typeof onCountChange === "function") {
+          onCountChange(Number(st.summary.totalArchives || 0));
+        }
+        renderOverviewBar();
+        renderPerspectiveTabs();
+      }
+    } catch {
+      // Ignore silent summary fetch errors
+    }
+  }
 
   function ensureShell(hostEl) {
     if (!hostEl || !hostEl.isConnected) return false;
@@ -6728,110 +6962,69 @@ export function createCloudArchiveController({
     clear(hostEl);
 
     overviewSlotEl = el("div", { class: "col" });
-    modeTabsEl = el("div", { class: "vr-seg-tabs" });
-    topSearchInputEl = el("input", {
-      type: "search",
-      class: "input vr-archive-search-input",
-      value: st.mode === "search" ? st.searchQuery : st.query,
-    });
-
-    const handleTopSearchChange = (val) => {
-      if (st.mode === "search") {
-        st.searchQuery = val;
-        clearTimeout(searchDebounce);
-        searchDebounce = setTimeout(() => {
-          if (activeHost && activeHost.isConnected && !topInputComposing) {
-            void runCrossArchiveSearch(activeHost, val);
-          }
-        }, 260);
-      } else {
-        st.query = val;
-        renderLeftListOnly();
-      }
-    };
-
-    topSearchInputEl.addEventListener("compositionstart", () => {
-      topInputComposing = true;
-      clearTimeout(searchDebounce);
-    });
-    topSearchInputEl.addEventListener("compositionend", () => {
-      topInputComposing = false;
-      handleTopSearchChange(String(topSearchInputEl.value || ""));
-    });
-    topSearchInputEl.addEventListener("input", (e) => {
-      if (e.isComposing || topInputComposing) return;
-      handleTopSearchChange(String(topSearchInputEl.value || ""));
-    });
-    topSearchInputEl.addEventListener("keydown", (e) => {
-      if (e.isComposing || topInputComposing || e.keyCode === 229) return;
-      if (e.key === "Enter" && st.mode === "search") {
-        e.preventDefault();
-        clearTimeout(searchDebounce);
-        if (activeHost) void runCrossArchiveSearch(activeHost, String(topSearchInputEl.value || ""));
-      } else if (e.key === "Escape" && topSearchInputEl.value) {
-        e.preventDefault();
-        topSearchInputEl.value = "";
-        handleTopSearchChange("");
-      }
-    });
-
-    const modeBar = el("div", { class: "vr-archive-modebar" }, modeTabsEl, topSearchInputEl);
+    perspectiveTabsEl = el("div", { class: "vr-ap-perspective-bar", role: "tablist", "aria-label": "历史档案视角切换" });
     listErrSlotEl = el("div", { class: "col" });
 
-    // Cross-archive search pane
-    searchToolbarHostEl = el("div", { class: "col" });
-    searchToolbar = createCloudResultsToolbar({
-      initialKeyword: st.searchLocalKeyword,
-      initialLowFan: st.searchLowFanFilter,
-      initialSort: st.searchClientSort,
-      initialOnlyUnseen: st.searchOnlyUnseen,
-      initialOnlyNew: st.searchOnlyNew,
-      initialViewMode: st.viewMode,
-      showViewModeSwitcher,
-      placeholder: "二次过滤命中结果…",
-      onChange: (next) => {
-        st.searchLocalKeyword = next.keyword;
-        st.searchLowFanFilter = next.lowFanFilter;
-        st.searchClientSort = next.clientSort;
-        st.searchOnlyUnseen = Boolean(next.onlyUnseen);
-        st.searchOnlyNew = Boolean(next.onlyNew);
-        st.searchSplitIndex = 0;
-        renderSearchPaneBody();
-      },
-      onMarkAllSeen: () => {
-        const rawHitItems = st.searchHits.map((h) => h.item);
-        const marked = markCloudItemsSeen(rawHitItems);
-        if (st.searchOnlyUnseen) {
-          renderSearchPaneBody();
-        } else {
-          liveSearchGridHandle?.markAllVisibleSeen?.();
-          searchToolbar?.patchUnseenCount(0);
-        }
-        if (marked > 0) inkFeedback(`已标记 ${marked} 条为已看`, { tone: "muted", icon: "none" });
-      },
-      onViewModeChange: (mode) => {
-        const next = normalizeViewMode(mode);
-        st.viewMode = next;
-        detailToolbar?.setViewMode(next);
-        renderSearchPaneBody();
-        onViewModeChange?.(next);
-      },
-      onSendToEditor: onSendToTopicEditor,
-    });
-    searchToolbarHostEl.append(searchToolbar.el);
-    searchToolbarHostEl.hidden = true;
-    searchBodySlotEl = el("div", { class: "col", style: { gap: "10px" } });
-    searchPaneEl = el("div", { class: "vr-archive-search-pane col", style: { gap: "10px" } },
-      searchToolbarHostEl,
-      searchBodySlotEl
-    );
+    // Perspective 1: Post Pool host
+    poolWrapEl = el("div", { class: "vr-ap-host col" });
 
-    // Master-detail browse pane
-    leftFilterBarEl = el("div", { class: "vr-archive-cat-pills row" });
+    // Perspective 2: Snapshot Records master-detail
+    leftPlatformBarEl = el("div", { class: "vr-archive-plat-pills", role: "group", "aria-label": "按平台筛选档案" });
+    leftFilterBarEl = el("div", { class: "vr-archive-cat-pills row", role: "group", "aria-label": "按分类筛选档案" });
+
+    sidebarSearchInputEl = el("input", {
+      type: "search",
+      class: "input vr-archive-sidebar-search",
+      placeholder: "筛档案名称、榜单或搜索词…",
+      value: st.query,
+      "aria-label": "筛选拉取记录",
+    });
+
+    const queueSidebarSearch = (val) => {
+      st.query = val;
+      clearTimeout(sidebarSearchDebounce);
+      sidebarSearchDebounce = setTimeout(() => {
+        if (activeHost && activeHost.isConnected && !sidebarInputComposing) {
+          void loadArchiveList(activeHost, { syncCloud: false, append: false });
+        }
+      }, 260);
+    };
+
+    sidebarSearchInputEl.addEventListener("compositionstart", () => {
+      sidebarInputComposing = true;
+      clearTimeout(sidebarSearchDebounce);
+    });
+    sidebarSearchInputEl.addEventListener("compositionend", () => {
+      sidebarInputComposing = false;
+      queueSidebarSearch(String(sidebarSearchInputEl.value || ""));
+    });
+    sidebarSearchInputEl.addEventListener("input", (e) => {
+      if (e.isComposing || sidebarInputComposing) return;
+      queueSidebarSearch(String(sidebarSearchInputEl.value || ""));
+    });
+    sidebarSearchInputEl.addEventListener("keydown", (e) => {
+      if (e.isComposing || sidebarInputComposing || e.keyCode === 229) return;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        clearTimeout(sidebarSearchDebounce);
+        st.query = String(sidebarSearchInputEl.value || "");
+        if (activeHost) void loadArchiveList(activeHost, { syncCloud: false, append: false });
+      } else if (e.key === "Escape" && sidebarSearchInputEl.value) {
+        e.preventDefault();
+        sidebarSearchInputEl.value = "";
+        st.query = "";
+        clearTimeout(sidebarSearchDebounce);
+        if (activeHost) void loadArchiveList(activeHost, { syncCloud: false, append: false });
+      }
+    });
+
+    const sidebarSearchBox = el("div", { class: "vr-archive-sidebar-search-wrap" }, sidebarSearchInputEl);
     listScrollEl = el("div", { class: "vr-archive-list-scroll" });
     leftFootSlotEl = el("div", { class: "col" });
     const leftPane = el("aside", { class: "vr-archive-sidebar col" },
+      leftPlatformBarEl,
       leftFilterBarEl,
+      sidebarSearchBox,
       listScrollEl,
       leftFootSlotEl
     );
@@ -6870,7 +7063,7 @@ export function createCloudArchiveController({
       onViewModeChange: (mode) => {
         const next = normalizeViewMode(mode);
         st.viewMode = next;
-        searchToolbar?.setViewMode(next);
+        poolCtrl.setViewMode(next);
         renderDetailItemsOnly();
         onViewModeChange?.(next);
       },
@@ -6886,118 +7079,175 @@ export function createCloudArchiveController({
     );
     splitLayoutEl = el("div", { class: "vr-archive-split" }, leftPane, rightPaneEl);
 
-    shellWrap = el("div", { class: "vr-archive-view col", style: { gap: "10px" } },
+    shellWrap = el("div", { class: "vr-archive-view col", style: { gap: "8px" } },
       overviewSlotEl,
-      modeBar,
+      perspectiveTabsEl,
       listErrSlotEl,
-      searchPaneEl,
+      poolWrapEl,
       splitLayoutEl
     );
     hostEl.append(shellWrap);
     return true;
   }
 
-  function archiveDisplayTitle(ent) {
-    if (!ent) return "未命名档案";
-    const act = String(ent.action || "");
-    const scope = String(ent.scope || "").trim();
-    const rawLabel = String(ent.label || "").trim();
-    const mappedLabel = ARCHIVE_ACTION_LABELS[act] || "";
-    const label = (rawLabel && !rawLabel.includes(".")) ? rawLabel : (mappedLabel || rawLabel || act);
-    if (act.startsWith("rank.")) {
-      const parts = [label];
-      if (scope) parts.push(scope);
-      if (ent.rankDate && !scope.includes(ent.rankDate)) parts.push(ent.rankDate);
-      return parts.join(" · ");
-    }
-    if (scope) {
-      const prof = TOPIC_SEARCH_PROFILES.find((p) => p.action === act);
-      return `${prof ? prof.shortLabel : label} · ${scope}`;
-    }
-    return label;
-  }
-
-  function archiveShortPlatform(act) {
-    const a = String(act || "").toLowerCase();
-    if (a.includes("xhs")) return { label: "小红书", cls: "is-xhs" };
-    if (a.includes("douyin")) return { label: "抖音", cls: "is-dy" };
-    if (a.includes("channels")) return { label: "视频号", cls: "is-sph" };
-    if (a.includes("hotspot")) return { label: "热搜", cls: "is-hot" };
-    return { label: "公众号", cls: "is-wx" };
-  }
-
-  function timeGroupOf(ent) {
-    if (ent.pinned) return "pinned";
-    const ms = Date.parse(ent.fetchedAt || "");
-    if (!Number.isFinite(ms)) return "older";
-    const diffDays = (Date.now() - ms) / 86400000;
-    if (diffDays < 1) return "today";
-    if (diffDays < 7) return "week";
-    if (diffDays < 30) return "month";
-    return "older";
-  }
-
-  function buildRefreshParamsForEntry(ent) {
-    if (ent?.canonicalParams && typeof ent.canonicalParams === "object" && Object.keys(ent.canonicalParams).length > 0) {
-      return ent.canonicalParams;
-    }
-    const act = String(ent?.action || "");
-    if (act.startsWith("rank.")) {
-      const p = {};
-      if (ent.rankDate) p.date = ent.rankDate;
-      if (ent.scope) {
-        if (act === "rank.hotspot") p.platform = Number(ent.scope) || 2;
-        else p.category = ent.scope;
-      }
-      return p;
-    }
-    const p = { keyword: ent?.scope || "" };
-    const meta = parseTopicScopeMeta(ent?.rankDate || "");
-    if (act === "xhs.viral_insight") {
-      p.page = meta.page || 1;
-      p.pageSize = 20;
-    } else if (act === "channels.search_works") {
-      p.sort = meta.sort || "最新";
-      p.page = meta.page || 1;
-      p.exactMatch = Boolean(meta.exactMatch);
-    } else {
-      if (meta.sort) p.sortType = meta.sort;
-      p.offset = Math.max(0, ((meta.page || 1) - 1) * 20);
-      p.exactMatch = Boolean(meta.exactMatch);
-    }
-    return p;
-  }
-
-  function filteredListItems() {
-    const qLow = String(st.query || "").trim().toLowerCase();
-    return st.items.filter((ent) => {
-      if (st.category === "pinned" && !ent.pinned) return false;
-      if (st.category === "rank" && ent.category !== "rank") return false;
-      if (st.category === "topic" && ent.category !== "topic") return false;
-      if (qLow) {
-        const hay = `${archiveDisplayTitle(ent)} ${ent.action || ""} ${ent.scope || ""} ${ent.rankDate || ""}`.toLowerCase();
-        if (!hay.includes(qLow)) return false;
-      }
-      return true;
+  function updateActiveRowClassesInPlace() {
+    if (!listScrollEl || !listScrollEl.isConnected) return;
+    listScrollEl.querySelectorAll(".vr-archive-item").forEach((row) => {
+      const isAct = row.dataset.cacheKey === st.selectedKey;
+      row.classList.toggle("is-active", isAct);
+      row.setAttribute("aria-current", isAct ? "true" : "false");
     });
   }
 
-  async function loadArchiveList(hostEl, { syncCloud = true, selectAfter = null } = {}) {
-    activeHost = hostEl || activeHost;
-    if (syncCloud) st.syncingCloud = true;
-    if (!st.items.length) st.loadingList = true;
-    st.listError = "";
-    render(activeHost);
+  function selectArchiveInPlace(hostEl, ent, opts = {}) {
+    if (!ent) return;
+    st.selectedKey = ent.cacheKey;
+    // HP-003: update active row highlight in-place, NEVER rebuild listScrollEl
+    updateActiveRowClassesInPlace();
+    void loadArchiveDetail(hostEl, ent, opts);
+  }
+
+  async function loadMonthBucketItems(monthKey, { append = false } = {}) {
+    if (!monthKey || st.loadingMonths.has(monthKey)) return;
+    const prevMeta = st.monthPaging.get(monthKey) || { offset: 0, hasMore: false, total: 0 };
+    const reqOffset = append ? prevMeta.offset : 0;
+    st.loadingMonths.add(monthKey);
+    const existingBtn = listScrollEl?.querySelector?.(`.vr-archive-month-more-btn[data-month="${CSS.escape(monthKey)}"]`);
+    if (append && existingBtn) {
+      existingBtn.disabled = true;
+      existingBtn.textContent = "正在加载该月更多记录…";
+    } else {
+      renderLeftListOnly({ preserveScroll: true });
+    }
     try {
-      const res = await api("GET", `/api/viral/cloud/archive?sync=${syncCloud ? "1" : "0"}&limit=400`);
-      st.items = Array.isArray(res?.items) ? res.items : [];
-      if (res?.summary) st.summary = res.summary;
-      st.cloudSynced = Boolean(res?.cloudSynced);
-      if (typeof onCountChange === "function") {
-        onCountChange(Number(st.summary?.totalArchives || st.items.length || 0));
+      const qs = new URLSearchParams({
+        sync: "0",
+        category: st.category || "all",
+        month: monthKey,
+        offset: String(reqOffset),
+        limit: String(ARCHIVE_PAGE_SIZE),
+      });
+      if (st.platform) qs.set("platform", st.platform);
+      if (st.query.trim()) qs.set("q", st.query.trim());
+      const res = await api("GET", `/api/viral/cloud/archive?${qs.toString()}`);
+      const rows = Array.isArray(res?.items) ? res.items : [];
+      const merged = append ? [...(st.monthExtraItems.get(monthKey) || [])] : [];
+      const seen = new Set(merged.map((x) => x.cacheKey));
+      for (const r of rows) {
+        if (r?.cacheKey && !seen.has(r.cacheKey)) {
+          seen.add(r.cacheKey);
+          merged.push(r);
+        }
       }
+      st.monthExtraItems.set(monthKey, merged);
+      const nextOffset = reqOffset + rows.length;
+      const totalM = Number(res?.totalMatching ?? merged.length) || merged.length;
+      const hasMoreM = typeof res?.hasMore === "boolean"
+        ? res.hasMore
+        : (rows.length >= ARCHIVE_PAGE_SIZE && nextOffset < totalM);
+      st.monthPaging.set(monthKey, { offset: nextOffset, hasMore: hasMoreM, total: totalM });
+      st.fetchedMonths.add(monthKey);
+    } catch (err) {
+      toast(err?.message || `加载 ${formatArchiveMonthTitle(monthKey)} 档案失败`);
+    } finally {
+      st.loadingMonths.delete(monthKey);
+      renderLeftListOnly({ preserveScroll: true });
+    }
+  }
+
+  async function loadArchiveList(hostEl, { syncCloud = false, append = false, selectAfter = null } = {}) {
+    activeHost = hostEl || activeHost;
+    if (append && (st.loadingList || st.loadingMoreList || !st.hasMore)) return;
+    const seq = ++listSeq;
+    const reqOffset = append ? st.offset : 0;
+
+    if (syncCloud) st.syncingCloud = true;
+    if (append) {
+      st.loadingMoreList = true;
+      // Update load-more button in-place without wiping listScrollEl (prevents DOM detach mid-click)
+      const lmBtn = listScrollEl?.querySelector?.(".vr-archive-loadmore-btn");
+      if (lmBtn) {
+        lmBtn.disabled = true;
+        lmBtn.textContent = "正在加载更多记录…";
+      }
+    } else {
+      st.loadingList = true;
+      st.listError = "";
+      st.monthExtraItems.clear();
+      st.monthPaging.clear();
+      st.fetchedMonths.clear();
+      st.loadingMonths.clear();
+    }
+    renderOverviewBar();
+    if (!append && st.perspective === "records") {
+      renderLeftListOnly({ preserveScroll: false });
+    }
+
+    try {
+      const qs = new URLSearchParams({
+        sync: syncCloud ? "1" : "0",
+        category: st.category || "all",
+        offset: String(reqOffset),
+        limit: String(ARCHIVE_PAGE_SIZE),
+      });
+      if (st.platform) qs.set("platform", st.platform);
+      if (st.query.trim()) qs.set("q", st.query.trim());
+
+      const res = await api("GET", `/api/viral/cloud/archive?${qs.toString()}`);
+      if (seq !== listSeq) return;
+
+      const incoming = Array.isArray(res?.items) ? res.items : [];
+      if (append) {
+        const seen = new Set(st.items.map((x) => x.cacheKey));
+        for (const it of incoming) {
+          if (it?.cacheKey && !seen.has(it.cacheKey)) {
+            seen.add(it.cacheKey);
+            st.items.push(it);
+          }
+        }
+      } else {
+        st.items = incoming;
+      }
+
+      st.totalMatching = Number(res?.totalMatching ?? res?.summary?.totalArchives ?? st.items.length) || st.items.length;
+      st.offset = reqOffset + incoming.length;
+      st.hasMore = typeof res?.hasMore === "boolean"
+        ? res.hasMore
+        : (incoming.length >= ARCHIVE_PAGE_SIZE && st.offset < st.totalMatching);
+
+      if (res?.facets && typeof res.facets === "object") {
+        st.facets = {
+          byCategory: res.facets.byCategory || {},
+          byPlatform: res.facets.byPlatform || {},
+          byMonth: Array.isArray(res.facets.byMonth) ? res.facets.byMonth : [],
+        };
+      }
+      if (res?.summary && typeof res.summary === "object") {
+        st.summary = { ...st.summary, ...res.summary };
+      }
+      st.cloudSynced = Boolean(res?.cloudSynced || st.cloudSynced);
+      st.recordsLoaded = true;
       st.loadingList = false;
+      st.loadingMoreList = false;
       st.syncingCloud = false;
+
+      // Expand the latest month by default on initial load
+      if (!append && st.expandedMonths.size === 0) {
+        const latestMonth = st.facets.byMonth[0]?.month || (st.items[0] ? monthKeyOfArchive(st.items[0]) : "");
+        if (latestMonth) st.expandedMonths.add(latestMonth);
+      }
+
+      if (typeof onCountChange === "function") {
+        onCountChange(Number(st.summary.totalArchives || st.totalMatching || st.items.length || 0));
+      }
+
+      renderOverviewBar();
+      renderPerspectiveTabs();
+      renderErrorBanner();
+
+      if (syncCloud && st.perspective === "pool") {
+        poolCtrl.refresh();
+      }
 
       if (selectAfter) {
         const match = st.items.find((x) =>
@@ -7005,57 +7255,83 @@ export function createCloudArchiveController({
           || (selectAfter.requestId && (x.latestRequestId === selectAfter.requestId || (x.versions || []).some((v) => v.requestId === selectAfter.requestId)))
         );
         if (match) {
+          const mk = monthKeyOfArchive(match);
+          if (mk) st.expandedMonths.add(mk);
           st.selectedKey = match.cacheKey;
-          render(activeHost);
-          await loadArchiveDetail(activeHost, match, { requestId: selectAfter.requestId || "" });
+          renderRecordsSidebarControls();
+          renderLeftListOnly({ preserveScroll: false });
+          await loadArchiveDetail(activeHost, match, {
+            versionId: selectAfter.versionId || "",
+            requestId: selectAfter.requestId || "",
+          });
           return;
         }
-        if (selectAfter.requestId) {
-          await loadArchiveDetailByRequestId(activeHost, selectAfter.requestId);
+        if (selectAfter.cacheKey || selectAfter.requestId) {
+          renderRecordsSidebarControls();
+          renderLeftListOnly({ preserveScroll: false });
+          await loadArchiveDetailDirect(activeHost, selectAfter);
           return;
         }
       }
 
-      const visible = filteredListItems();
-      const stillValid = st.selectedKey && st.items.some((x) => x.cacheKey === st.selectedKey);
-      if (!stillValid && visible.length > 0) {
-        st.selectedKey = visible[0].cacheKey;
-        render(activeHost);
-        await loadArchiveDetail(activeHost, visible[0]);
-        return;
-      }
-      render(activeHost);
-      if (stillValid && !st.detailData) {
-        const cur = st.items.find((x) => x.cacheKey === st.selectedKey);
-        if (cur) await loadArchiveDetail(activeHost, cur);
+      if (st.perspective === "records") {
+        renderRecordsSidebarControls();
+        renderLeftListOnly({ preserveScroll: append });
+        renderLeftFoot();
+        if (!append) {
+          const stillValid = st.selectedKey && Boolean(findKnownArchiveByKey(st.selectedKey));
+          if (!stillValid && st.items.length > 0) {
+            st.selectedKey = st.items[0].cacheKey;
+            updateActiveRowClassesInPlace();
+            await loadArchiveDetail(activeHost, st.items[0]);
+          } else if (stillValid && !st.detailData) {
+            const cur = findKnownArchiveByKey(st.selectedKey);
+            if (cur) await loadArchiveDetail(activeHost, cur);
+          } else {
+            renderDetailPaneOnly();
+          }
+        }
       }
     } catch (err) {
+      if (seq !== listSeq) return;
       st.loadingList = false;
+      st.loadingMoreList = false;
       st.syncingCloud = false;
       st.listError = err?.message || "读取 180 天个人档案失败";
-      render(activeHost);
+      renderOverviewBar();
+      renderErrorBanner();
+      if (st.perspective === "records") renderLeftListOnly({ preserveScroll: append });
     }
   }
 
-  async function loadArchiveDetailByRequestId(hostEl, requestId) {
+  async function loadArchiveDetailDirect(hostEl, { cacheKey = "", requestId = "", versionId = "" } = {}) {
     const seq = ++detailSeq;
     st.detailLoading = true;
     st.detailError = "";
     st.detailQuote = null;
     st.detailSplitIndex = 0;
-    render(hostEl);
+    if (cacheKey) {
+      st.selectedKey = cacheKey;
+      updateActiveRowClassesInPlace();
+    }
+    renderDetailPaneOnly();
     try {
-      const rep = await api("GET", `/api/viral/cloud/archive/replay?requestId=${encodeURIComponent(requestId)}`);
+      const qs = new URLSearchParams();
+      if (cacheKey) qs.set("cacheKey", cacheKey);
+      if (versionId) qs.set("versionId", versionId);
+      if (requestId) qs.set("requestId", requestId);
+      const rep = await api("GET", `/api/viral/cloud/archive/replay?${qs.toString()}`);
       if (seq !== detailSeq) return;
       st.detailData = rep;
       st.selectedKey = rep?.cacheKey || st.selectedKey;
       st.detailLoading = false;
+      updateActiveRowClassesInPlace();
       if (rep?.fromCloudReplay) {
         toast("✓ 已从云端 180 天归档恢复并缓存至本机");
-        void loadArchiveList(hostEl, { syncCloud: false });
+        void fetchSummaryOnly();
       }
-      render(hostEl);
-      const curEnt = st.items.find((x) => x.cacheKey === st.selectedKey);
+      renderDetailPaneOnly();
+      const curEnt = findKnownArchiveByKey(st.selectedKey);
       if (curEnt && !rep?.fresh) {
         void fetchDetailQuote(hostEl, curEnt, seq);
       }
@@ -7063,7 +7339,7 @@ export function createCloudArchiveController({
       if (seq !== detailSeq) return;
       st.detailLoading = false;
       st.detailError = err?.message || "读取历史快照失败";
-      render(hostEl);
+      renderDetailPaneOnly();
     }
   }
 
@@ -7082,7 +7358,8 @@ export function createCloudArchiveController({
     st.detailSplitIndex = 0;
     detailToolbar?.setKeyword("");
     detailToolbar?.setFilterAndSort({ lowFanFilter: "all", clientSort: "default", onlyUnseen: false, onlyNew: false });
-    render(hostEl);
+    // HP-003: ONLY update right detail pane, NEVER touch listScrollEl
+    renderDetailPaneOnly();
     try {
       const qs = new URLSearchParams({ cacheKey: ent.cacheKey });
       if (versionId) qs.set("versionId", versionId);
@@ -7096,7 +7373,7 @@ export function createCloudArchiveController({
         ent.source = "synced";
         toast("✓ 已从云端恢复至本机，后续 0ms 秒开");
       }
-      render(hostEl);
+      renderDetailPaneOnly();
       if (!rep?.fresh) {
         void fetchDetailQuote(hostEl, ent, seq);
       }
@@ -7104,7 +7381,7 @@ export function createCloudArchiveController({
       if (seq !== detailSeq) return;
       st.detailLoading = false;
       st.detailError = err?.message || "打开档案快照失败";
-      render(hostEl);
+      renderDetailPaneOnly();
     }
   }
 
@@ -7128,12 +7405,12 @@ export function createCloudArchiveController({
         });
       }
       st.detailQuoteLoading = false;
-      render(hostEl);
+      renderDetailPaneOnly();
     } catch {
       if (seq !== detailSeq) return;
       st.detailQuoteLoading = false;
       st.detailQuote = null;
-      render(hostEl);
+      renderDetailPaneOnly();
     }
   }
 
@@ -7163,7 +7440,7 @@ export function createCloudArchiveController({
       }
     }
     st.updatingDetail = true;
-    render(hostEl);
+    renderDetailPaneOnly();
     try {
       const params = buildRefreshParamsForEntry(ent);
       const res = await api("POST", "/api/viral/cloud/query", {
@@ -7183,6 +7460,7 @@ export function createCloudArchiveController({
         ? `✓ 已更新至今日最新（${fmtYuanCents(meta.chargedCents)}，旧期档案完整保留）`
         : "✓ 已更新至今日最新，旧期档案完整保留并自动标出新上榜");
       st.updatingDetail = false;
+      poolCtrl.refresh();
       await loadArchiveList(hostEl, { syncCloud: false, selectAfter: { cacheKey: ent.cacheKey } });
     } catch (err) {
       st.updatingDetail = false;
@@ -7196,7 +7474,7 @@ export function createCloudArchiveController({
       } else {
         toast(err?.message || "更新至今日最新失败");
       }
-      render(hostEl);
+      renderDetailPaneOnly();
     }
   }
 
@@ -7209,7 +7487,9 @@ export function createCloudArchiveController({
       ent.pinnedAt = next ? new Date().toISOString() : "";
       if (next) inkFeedback("已置顶", { icon: "pin", tone: "seal" });
       else pulseAnchor(null, "muted");
+      poolCtrl.refresh();
       await loadArchiveList(hostEl, { syncCloud: false });
+      renderDetailPaneOnly();
     } catch (err) {
       toast(err?.message || "置顶操作失败");
     }
@@ -7232,6 +7512,7 @@ export function createCloudArchiveController({
         st.selectedKey = "";
         st.detailData = null;
       }
+      poolCtrl.refresh();
       await loadArchiveList(hostEl, { syncCloud: false });
     } catch (err) {
       toast(err?.message || "清理失败");
@@ -7277,7 +7558,7 @@ export function createCloudArchiveController({
     });
     if (!ok) return;
     st.batchUpdating = true;
-    render(hostEl);
+    renderLeftFoot();
     let updated = 0;
     let failed = 0;
     let insufficientErr = null;
@@ -7312,151 +7593,411 @@ export function createCloudArchiveController({
     } else {
       toast(`✓ 已更新 ${updated} 份置顶档案${failed > 0 ? `（${failed} 份失败未扣费）` : ""}`);
     }
+    poolCtrl.refresh();
     await loadArchiveList(hostEl, { syncCloud: false });
   }
 
-  function openStorageManagerModal(hostEl) {
-    const localItems = st.items.filter((x) => x.source !== "cloud");
-    const unpinnedCount = localItems.filter((x) => !x.pinned).length;
-    const oldUnpinned = localItems.filter((x) => !x.pinned && (Date.now() - Date.parse(x.fetchedAt || "")) > 30 * 86400000);
-    const body = el("div", { class: "col", style: { gap: "12px" } },
-      el("div", { class: "vr-cloud-quote-summary" },
-        el("div", { class: "vr-cloud-quote-row" },
-          el("span", null, "本机 180 天档案占用空间"),
-          el("strong", { style: { fontSize: "15px" } }, `${fmtStorageBytes(st.summary.storageBytes)} · ${localItems.length} 份`)
+  function renderOverviewBar() {
+    if (!overviewSlotEl || !overviewSlotEl.isConnected) return;
+    const sum = st.summary || {};
+    const totalArchives = Number(sum.totalArchives || st.totalMatching || st.items.length || 0);
+    const uniquePosts = Number(sum.uniquePosts || sum.totalItems || 0);
+    const expiringSoon = Number(sum.expiringSoonCount || 0);
+
+    clear(overviewSlotEl);
+    overviewSlotEl.append(
+      el("div", { class: "vr-archive-overview" },
+        el("div", { class: "vr-archive-stats row" },
+          el("span", { class: "vr-cloud-pill is-archive" }, `🗂 已沉淀 ${totalArchives} 份档案`),
+          el("span", { class: "vr-cloud-pill" }, `🔥 去重 ${uniquePosts} 条爆款`),
+          el("span", { class: "muted", style: { fontSize: "12px" } }, `本机 ${fmtStorageBytes(sum.storageBytes)}`),
+          expiringSoon > 0
+            ? el("span", { class: "vr-cloud-pill", title: "临近 180 天保留期的归档，置顶或收藏到爆款库可永久保留" }, `⏳ ${expiringSoon} 份临期`)
+            : null
         ),
-        el("span", { class: "muted", style: { fontSize: "12px" } },
-          "清理仅删除当前电脑的本地缓存，云端 180 天归档仍保留，随时可点击「☁ 同步云端档案」恢复。"
+        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            disabled: st.syncingCloud,
+            title: "拉取当前账号在网页端或其他电脑近 180 天的历史数据档案索引",
+            onClick: () => {
+              if (!activeHost) return;
+              void loadArchiveList(activeHost, { syncCloud: true, append: false });
+            },
+          }, st.syncingCloud ? "☁ 同步中…" : "☁ 同步云端档案"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-ghost",
+            onClick: () => openSmartCleanupModal({
+              summary: st.summary,
+              onCleaned: async (res) => {
+                if (res?.summary) st.summary = { ...st.summary, ...res.summary };
+                st.selectedKey = "";
+                st.detailData = null;
+                poolCtrl.refresh();
+                await fetchSummaryOnly();
+                if (activeHost && st.recordsLoaded) {
+                  await loadArchiveList(activeHost, { syncCloud: false, append: false });
+                }
+              },
+            }),
+          }, "🧹 智能空间管理")
         )
-      ),
-      el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          disabled: oldUnpinned.length === 0,
-          onClick: async () => {
-            for (const ent of oldUnpinned) {
-              try { await api("DELETE", `/api/viral/cloud/archive/item?cacheKey=${encodeURIComponent(ent.cacheKey)}`); } catch {}
-            }
-            closeModal();
-            inkFeedback(`已清理 ${oldUnpinned.length} 份缓存`, { tone: "muted", icon: "none" });
-            await loadArchiveList(hostEl, { syncCloud: false });
-          },
-        }, `清理 30 天前非置顶缓存（${oldUnpinned.length} 份）`),
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          disabled: unpinnedCount === 0,
-          onClick: async () => {
-            const targets = localItems.filter((x) => !x.pinned);
-            for (const ent of targets) {
-              try { await api("DELETE", `/api/viral/cloud/archive/item?cacheKey=${encodeURIComponent(ent.cacheKey)}`); } catch {}
-            }
-            closeModal();
-            inkFeedback(`已清理 ${targets.length} 份缓存`, { tone: "muted", icon: "none" });
-            st.selectedKey = "";
-            st.detailData = null;
-            await loadArchiveList(hostEl, { syncCloud: false });
-          },
-        }, `清理全部非置顶缓存（${unpinnedCount} 份）`)
       )
     );
-    showModal("🧹 180 天档案空间管理", body, [{ label: "关闭", onClick: () => closeModal() }], { className: "modal-works-dir-migrate" });
   }
 
-  async function runCrossArchiveSearch(hostEl, qStr) {
-    const q = String(qStr || "").trim();
-    st.searchQuery = q;
-    const seq = ++searchSeq;
-    if (!q) {
-      st.searchHits = [];
-      st.searchLoading = false;
-      st.searchError = "";
-      renderSearchPaneBody();
+  function renderPerspectiveTabs() {
+    if (!perspectiveTabsEl || !perspectiveTabsEl.isConnected) return;
+    const sum = st.summary || {};
+    const poolCnt = Number(sum.uniquePosts || sum.totalItems || 0);
+    const recCnt = Number(sum.totalArchives || st.totalMatching || st.items.length || 0);
+
+    clear(perspectiveTabsEl);
+    perspectiveTabsEl.append(
+      el("div", { class: "vr-seg-tabs" },
+        el("button", {
+          type: "button",
+          role: "tab",
+          "aria-selected": String(st.perspective === "pool"),
+          class: "vr-seg-tab" + (st.perspective === "pool" ? " is-active" : ""),
+          onClick: () => {
+            if (st.perspective === "pool") return;
+            st.perspective = "pool";
+            syncPerspectiveVisibility();
+          },
+        },
+          "🔥 全部爆款池",
+          poolCnt > 0 ? el("span", { class: "vr-ap-tab-cnt" }, String(poolCnt)) : null
+        ),
+        el("button", {
+          type: "button",
+          role: "tab",
+          "aria-selected": String(st.perspective === "records"),
+          class: "vr-seg-tab" + (st.perspective === "records" ? " is-active" : ""),
+          onClick: () => {
+            if (st.perspective === "records") return;
+            st.perspective = "records";
+            syncPerspectiveVisibility();
+            if (activeHost && !st.recordsLoaded && !st.loadingList) {
+              void loadArchiveList(activeHost, { syncCloud: !st.cloudSynced, append: false });
+            }
+          },
+        },
+          "🗂 拉取记录",
+          recCnt > 0 ? el("span", { class: "vr-ap-tab-cnt" }, String(recCnt)) : null
+        )
+      ),
+      el("span", { class: "muted vr-ap-perspective-hint" },
+        st.perspective === "pool"
+          ? "跨全部历史榜单与搜索自动去重，直接按维度筛选、看连榜轨迹与批量收藏"
+          : "按月份与拉取期次目录浏览完整快照，支持对比多期新上榜与更新至今日最新"
+      )
+    );
+  }
+
+  function renderErrorBanner() {
+    if (!listErrSlotEl) return;
+    clear(listErrSlotEl);
+    if (st.listError) {
+      listErrSlotEl.append(el("div", { class: "vr-cloud-err" }, st.listError));
+      listErrSlotEl.hidden = false;
+    } else {
+      listErrSlotEl.hidden = true;
+    }
+  }
+
+  function renderRecordsSidebarControls() {
+    if (!leftPlatformBarEl || !leftFilterBarEl) return;
+    const byPlat = st.facets?.byPlatform || {};
+    const byCat = st.facets?.byCategory || {};
+
+    clear(leftPlatformBarEl);
+    leftPlatformBarEl.append(
+      ...SIDEBAR_PLATFORMS.map((p) => {
+        const cnt = p.id ? Number(byPlat[p.id] || 0) : null;
+        const active = st.platform === p.id;
+        return el("button", {
+          type: "button",
+          class: "vr-archive-plat-pill" + (active ? " is-active" : ""),
+          "aria-pressed": String(active),
+          title: cnt !== null ? `${p.title} (${cnt})` : p.title,
+          onClick: () => {
+            if (st.platform === p.id) return;
+            st.platform = p.id;
+            renderRecordsSidebarControls();
+            if (activeHost) void loadArchiveList(activeHost, { syncCloud: false, append: false });
+          },
+        },
+          p.short,
+          cnt !== null && cnt > 0 ? el("span", { class: "vr-archive-pill-num" }, String(cnt)) : null
+        );
+      })
+    );
+
+    clear(leftFilterBarEl);
+    leftFilterBarEl.append(
+      ...SIDEBAR_CATEGORIES.map((c) => {
+        const cnt = byCat[c.id] !== undefined ? Number(byCat[c.id] || 0) : null;
+        const active = st.category === c.id;
+        return el("button", {
+          type: "button",
+          class: "vr-sample-chip" + (active ? " is-active" : ""),
+          "aria-pressed": String(active),
+          onClick: () => {
+            if (st.category === c.id) return;
+            st.category = c.id;
+            renderRecordsSidebarControls();
+            if (activeHost) void loadArchiveList(activeHost, { syncCloud: false, append: false });
+          },
+        }, cnt !== null ? `${c.label} (${cnt})` : c.label);
+      })
+    );
+  }
+
+  function buildArchiveSidebarRow(ent) {
+    const hostEl = activeHost;
+    const active = ent.cacheKey === st.selectedKey;
+    const plat = archiveShortPlatform(ent);
+    const ago = fmtRelativeAgo(entryFetchedAt(ent));
+    const titleStr = archiveDisplayTitle(ent);
+
+    return el("div", {
+      class: "vr-archive-item" + (active ? " is-active" : "") + (ent.fresh ? " is-fresh" : ""),
+      role: "button",
+      tabIndex: 0,
+      "aria-current": active ? "true" : "false",
+      dataset: { cacheKey: ent.cacheKey },
+      onClick: () => {
+        if (hostEl) selectArchiveInPlace(hostEl, ent);
+      },
+      onKeydown: (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          if (hostEl) selectArchiveInPlace(hostEl, ent);
+        }
+      },
+    },
+      el("div", { class: "vr-archive-item-top row" },
+        el("span", { class: `vr-archive-plat-dot ${plat.cls}` }, plat.label),
+        el("span", { class: "vr-archive-item-title", title: titleStr }, titleStr),
+        el("button", {
+          type: "button",
+          class: "vr-archive-pin-btn" + (ent.pinned ? " is-pinned" : ""),
+          title: ent.pinned ? "取消置顶" : "置顶常用",
+          onClick: (e) => {
+            e.stopPropagation();
+            if (hostEl) void togglePin(hostEl, ent);
+          },
+        }, ent.pinned ? "★" : "☆")
+      ),
+      el("div", { class: "vr-archive-item-meta row" },
+        el("span", null, `${ent.itemCount || 0} 条`),
+        ent.versionCount > 1 ? el("span", { class: "vr-archive-ver-tag" }, `${ent.versionCount} 期`) : null,
+        ent.source === "cloud" ? el("span", { class: "vr-archive-cloud-tag", title: "保存在云端，点击即可同步至本机" }, "☁ 云端") : null,
+        el("span", { class: "vr-archive-item-ago" }, ent.fresh ? `✓ ${ago || "24h内"}` : (ago || ""))
+      )
+    );
+  }
+
+  function renderLeftListOnly({ preserveScroll = true } = {}) {
+    if (!listScrollEl || !listScrollEl.isConnected) return;
+    const prevTop = preserveScroll ? listScrollEl.scrollTop : 0;
+    clear(listScrollEl);
+
+    if (st.loadingList && !st.items.length) {
+      listScrollEl.append(
+        el("div", { class: "vr-ap-skeleton-list", style: { padding: "10px 6px" } },
+          el("div", { class: "vr-ap-skeleton-line" }),
+          el("div", { class: "vr-ap-skeleton-line is-short" }),
+          el("div", { class: "vr-ap-skeleton-line" }),
+          el("div", { class: "vr-ap-skeleton-line is-short" })
+        )
+      );
       return;
     }
-    st.searchLoading = true;
-    st.searchError = "";
-    renderSearchPaneBody();
-    try {
-      const res = await api("GET", `/api/viral/cloud/archive/search?q=${encodeURIComponent(q)}&limit=100`);
-      if (seq !== searchSeq) return;
-      st.searchHits = Array.isArray(res?.items) ? res.items : [];
-      st.searchLoading = false;
-      renderSearchPaneBody();
-    } catch (err) {
-      if (seq !== searchSeq) return;
-      st.searchLoading = false;
-      st.searchError = err?.message || "跨档案搜索失败";
-      renderSearchPaneBody();
+
+    const facetMonths = Array.isArray(st.facets?.byMonth) ? st.facets.byMonth : [];
+    if (!st.items.length && !facetMonths.length) {
+      listScrollEl.append(
+        el("div", { class: "muted", style: { padding: "24px 12px", textAlign: "center", fontSize: "12.5px", lineHeight: "1.6" } },
+          st.query.trim() || st.platform || st.category !== "all"
+            ? "当前筛选条件下暂无匹配档案。"
+            : "暂无历史数据档案。\n在「热门榜单」或「关键词找爆款」查看过的数据会自动归档到这里，180 天内随时回看。"
+        )
+      );
+      return;
+    }
+
+    const pinnedRows = st.items.filter((x) => x.pinned);
+    const nonPinnedRows = st.items.filter((x) => !x.pinned);
+
+    // Count pinned entries per month so monthly buckets exclude them cleanly without empty "(1)" months
+    const pinnedCountByMonth = new Map();
+    for (const pEnt of pinnedRows) {
+      const mk = monthKeyOfArchive(pEnt);
+      pinnedCountByMonth.set(mk, (pinnedCountByMonth.get(mk) || 0) + 1);
+    }
+
+    // 1. Pinned group (shown across all / pinned / rank / topic so pinned items never vanish)
+    if (pinnedRows.length) {
+      listScrollEl.append(el("div", { class: "vr-archive-group-hd" }, `★ 置顶常用 (${pinnedRows.length})`));
+      for (const ent of pinnedRows) {
+        listScrollEl.append(buildArchiveSidebarRow(ent));
+      }
+    }
+
+    // 2. Collapsible Monthly Accordion
+    if (st.category !== "pinned") {
+      const monthBuckets = new Map(); // mk -> { month, count, rows: [] }
+      for (const fm of facetMonths) {
+        if (!fm?.month) continue;
+        const pinnedInMonth = pinnedCountByMonth.get(fm.month) || 0;
+        const nonPinnedFacetCount = Math.max(0, Number(fm.count || 0) - pinnedInMonth);
+        monthBuckets.set(fm.month, { month: fm.month, count: nonPinnedFacetCount, rows: [] });
+      }
+      const addRowToBucket = (ent) => {
+        const mk = monthKeyOfArchive(ent);
+        if (!monthBuckets.has(mk)) {
+          monthBuckets.set(mk, { month: mk, count: 0, rows: [] });
+        }
+        const b = monthBuckets.get(mk);
+        if (!b.rows.some((r) => r.cacheKey === ent.cacheKey)) {
+          b.rows.push(ent);
+        }
+      };
+      for (const ent of nonPinnedRows) addRowToBucket(ent);
+      for (const [mk, extraRows] of st.monthExtraItems.entries()) {
+        for (const ent of extraRows) {
+          if (!ent.pinned) addRowToBucket(ent);
+        }
+        if (monthBuckets.has(mk)) {
+          const b = monthBuckets.get(mk);
+          if (b.count < b.rows.length) b.count = b.rows.length;
+        }
+      }
+
+      const sortedBuckets = Array.from(monthBuckets.values()).sort((a, b) => {
+        if (a.month === "older") return 1;
+        if (b.month === "older") return -1;
+        return b.month.localeCompare(a.month);
+      });
+
+      const autoExpandAll = Boolean(st.query.trim());
+
+      for (const bucket of sortedBuckets) {
+        const displayCount = Math.max(bucket.count, bucket.rows.length);
+        if (displayCount <= 0) continue;
+        const expanded = autoExpandAll || st.expandedMonths.has(bucket.month);
+        const isLoadingMonth = st.loadingMonths.has(bucket.month);
+        const mPage = st.monthPaging.get(bucket.month);
+
+        const hdBtn = el("button", {
+          type: "button",
+          class: "vr-archive-month-hd" + (expanded ? " is-expanded" : ""),
+          "aria-expanded": String(expanded),
+          onClick: () => {
+            if (st.expandedMonths.has(bucket.month)) {
+              st.expandedMonths.delete(bucket.month);
+              renderLeftListOnly({ preserveScroll: true });
+            } else {
+              st.expandedMonths.add(bucket.month);
+              const needsFetch = bucket.rows.length < displayCount && !st.fetchedMonths.has(bucket.month);
+              if (needsFetch) {
+                void loadMonthBucketItems(bucket.month, { append: false });
+              } else {
+                renderLeftListOnly({ preserveScroll: true });
+              }
+            }
+          },
+        },
+          el("span", { class: "vr-archive-month-caret", "aria-hidden": "true" }, expanded ? "▾" : "▸"),
+          el("span", { class: "vr-archive-month-title" }, formatArchiveMonthTitle(bucket.month)),
+          el("span", { class: "vr-archive-month-cnt" }, String(displayCount))
+        );
+        listScrollEl.append(hdBtn);
+
+        if (expanded) {
+          if (isLoadingMonth && !bucket.rows.length) {
+            listScrollEl.append(el("div", { class: "vr-archive-month-loading muted" }, "正在加载该月记录…"));
+          } else {
+            for (const ent of bucket.rows) {
+              listScrollEl.append(buildArchiveSidebarRow(ent));
+            }
+            if (isLoadingMonth) {
+              listScrollEl.append(el("div", { class: "vr-archive-month-loading muted" }, "正在补全该月更多记录…"));
+            } else if (mPage?.hasMore || (!st.fetchedMonths.has(bucket.month) && bucket.rows.length < displayCount)) {
+              listScrollEl.append(
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm btn-ghost vr-archive-month-more-btn",
+                  dataset: { month: bucket.month },
+                  onClick: () => void loadMonthBucketItems(bucket.month, { append: Boolean(mPage?.hasMore) }),
+                }, `加载该月更多（已显示 ${bucket.rows.length} / ${displayCount}）`)
+              );
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Explicit clickable Load More button (no auto-fetch IntersectionObserver storm on collapsed months)
+    if (st.hasMore) {
+      listScrollEl.append(
+        el("div", { class: "vr-archive-loadmore-row" },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-ghost vr-archive-loadmore-btn",
+            disabled: st.loadingMoreList,
+            onClick: () => {
+              if (activeHost) void loadArchiveList(activeHost, { syncCloud: false, append: true });
+            },
+          }, st.loadingMoreList
+            ? "正在加载更多记录…"
+            : `加载更多记录（已显示 ${st.items.length} / ${st.totalMatching}）`
+          )
+        )
+      );
+    }
+
+    if (preserveScroll && prevTop > 0) {
+      listScrollEl.scrollTop = prevTop;
     }
   }
 
-  function renderLeftListOnly() {
-    if (!listScrollEl || !listScrollEl.isConnected) return;
+  function renderLeftFoot() {
+    if (!leftFootSlotEl) return;
     const hostEl = activeHost;
-    const visibleItems = filteredListItems();
-    clear(listScrollEl);
-    if (st.loadingList && !st.items.length) {
-      listScrollEl.append(el("div", { class: "muted", style: { padding: "24px 12px", textAlign: "center", fontSize: "12.5px" } }, "正在加载 180 天个人档案…"));
-    } else if (!visibleItems.length) {
-      listScrollEl.append(el("div", { class: "muted", style: { padding: "24px 12px", textAlign: "center", fontSize: "12.5px", lineHeight: "1.6" } },
-        st.items.length === 0
-          ? "暂无历史数据档案。\n在「热门榜单」或「关键词找爆款」查看过的数据会自动归档到这里，180 天内随时回看。"
-          : "当前筛选条件下暂无匹配档案。"
-      ));
+    const pinnedUpdateableCount = st.items.filter((x) => x.pinned && !x.fresh).length;
+    clear(leftFootSlotEl);
+    if (pinnedUpdateableCount > 0) {
+      leftFootSlotEl.hidden = false;
+      leftFootSlotEl.append(
+        el("div", { class: "vr-archive-sidebar-foot" },
+          el("button", {
+            type: "button",
+            class: "btn btn-primary btn-sm",
+            style: { width: "100%" },
+            disabled: st.batchUpdating,
+            onClick: () => { if (hostEl) void openPinnedBatchUpdateModal(hostEl); },
+          }, st.batchUpdating ? "批量更新中…" : `⚡ 批量更新置顶 (${pinnedUpdateableCount})`)
+        )
+      );
     } else {
-      const groupDefs = [
-        ["pinned", "★ 置顶常用"],
-        ["today", "今天"],
-        ["week", "近 7 天"],
-        ["month", "近 30 天"],
-        ["older", "1~6 个月前"],
-      ];
-      for (const [gk, glbl] of groupDefs) {
-        const groupRows = visibleItems.filter((x) => timeGroupOf(x) === gk);
-        if (!groupRows.length) continue;
-        listScrollEl.append(el("div", { class: "vr-archive-group-hd" }, `${glbl} (${groupRows.length})`));
-        for (const ent of groupRows) {
-          const active = ent.cacheKey === st.selectedKey;
-          const plat = archiveShortPlatform(ent.action);
-          const ago = fmtRelativeAgo(ent.fetchedAt);
-          listScrollEl.append(
-            el("div", {
-              class: "vr-archive-item" + (active ? " is-active" : "") + (ent.fresh ? " is-fresh" : ""),
-              onClick: () => { if (hostEl) void loadArchiveDetail(hostEl, ent); },
-            },
-              el("div", { class: "vr-archive-item-top row" },
-                el("span", { class: `vr-archive-plat-dot ${plat.cls}` }, plat.label),
-                el("span", { class: "vr-archive-item-title", title: archiveDisplayTitle(ent) }, archiveDisplayTitle(ent)),
-                el("button", {
-                  type: "button",
-                  class: "vr-archive-pin-btn" + (ent.pinned ? " is-pinned" : ""),
-                  title: ent.pinned ? "取消置顶" : "置顶常用",
-                  onClick: (e) => {
-                    e.stopPropagation();
-                    if (hostEl) void togglePin(hostEl, ent);
-                  },
-                }, ent.pinned ? "★" : "☆")
-              ),
-              el("div", { class: "vr-archive-item-meta row" },
-                el("span", null, `${ent.itemCount || 0} 条`),
-                ent.versionCount > 1 ? el("span", { class: "vr-archive-ver-tag" }, `${ent.versionCount} 期`) : null,
-                ent.source === "cloud" ? el("span", { class: "vr-archive-cloud-tag", title: "保存在云端，点击即可同步至本机" }, "☁ 云端") : null,
-                el("span", { class: "vr-archive-item-ago" }, ent.fresh ? `✓ ${ago || "24h内"}` : (ago || ""))
-              )
-            )
-          );
-        }
-      }
+      leftFootSlotEl.hidden = true;
     }
   }
 
   function renderDetailItemsOnly() {
     if (!detailGridSlotEl || !detailGridSlotEl.isConnected || !st.detailData?.result) return;
     withPreservedScroll(() => {
+      liveDetailGridHandle?.destroy?.();
+      liveDetailGridHandle = null;
+
       const dd = st.detailData;
-      const selectedEnt = st.items.find((x) => x.cacheKey === st.selectedKey) || null;
+      const selectedEnt = findKnownArchiveByKey(st.selectedKey);
       const ent = selectedEnt || {
         cacheKey: dd.cacheKey,
         action: dd.action,
@@ -7521,7 +8062,7 @@ export function createCloudArchiveController({
           const nextUnseen = allItems.filter((it) => !isCloudItemSeen(it)).length;
           detailToolbar?.patchUnseenCount(nextUnseen);
         },
-        onSavedToVault,
+        onSavedToVault: handleSavedToVault,
         onTrackedAccount,
         onOpenRankItem,
         onSearchTopic,
@@ -7531,277 +8072,51 @@ export function createCloudArchiveController({
     });
   }
 
-  function renderSearchPaneBody() {
-    if (!searchBodySlotEl || !searchBodySlotEl.isConnected) return;
+  function renderDetailPaneOnly() {
+    if (!detailHeadSlotEl || !detailGridSlotEl) return;
     const hostEl = activeHost;
-    clear(searchBodySlotEl);
-    liveSearchGridHandle = null;
-
-    if (!st.searchQuery.trim()) {
-      searchToolbarHostEl.hidden = true;
-      searchBodySlotEl.append(
-        el("div", { class: "vr-rank-gate" },
-          el("strong", { class: "vr-rank-gate-title" }, "🔎 跨档案搜爆款"),
-          el("p", { class: "vr-rank-gate-desc muted" },
-            "在本地已沉淀的 180 天全部榜单与选题快照中，毫秒级检索帖子标题、摘要或作者。"
-          )
-        )
-      );
-      return;
-    }
-    if (st.searchLoading) {
-      searchToolbarHostEl.hidden = true;
-      searchBodySlotEl.append(el("div", { class: "vr-rank-empty muted" }, "正在检索全部 180 天本地档案…"));
-      return;
-    }
-    if (st.searchError) {
-      searchToolbarHostEl.hidden = true;
-      searchBodySlotEl.append(el("div", { class: "vr-cloud-err" }, st.searchError));
-      return;
-    }
-    if (!st.searchHits.length) {
-      searchToolbarHostEl.hidden = true;
-      searchBodySlotEl.append(el("div", { class: "vr-rank-empty muted" }, `未在本地 180 天档案中找到包含「${st.searchQuery.trim()}」的爆款帖子。`));
-      return;
-    }
-
-    withPreservedScroll(() => {
-      const rawHitItems = st.searchHits.map((h) => h.item);
-      const hitByItem = new Map();
-      st.searchHits.forEach((h) => { if (h?.item) hitByItem.set(h.item, h); });
-      const stats = computeCloudToolbarStats(rawHitItems, null);
-      if (stats.newCount === 0 && st.searchOnlyNew) {
-        st.searchOnlyNew = false;
-      }
-
-      const visibleHits = filterAndSortCloudItems(rawHitItems, {
-        keyword: st.searchLocalKeyword,
-        lowFanFilter: st.searchLowFanFilter,
-        clientSort: st.searchClientSort,
-        onlyUnseen: st.searchOnlyUnseen,
-        onlyNew: st.searchOnlyNew,
-      });
-
-      searchToolbarHostEl.hidden = false;
-      searchToolbar?.update({
-        totalCount: stats.totalCount,
-        visibleCount: visibleHits.length,
-        lowFanCount: stats.lowFanCount,
-        amateurCount: stats.amateurCount,
-        unseenCount: stats.unseenCount,
-        newCount: stats.newCount,
-        hasFollowers: stats.hasFollowers,
-        hasPublishTime: stats.hasPublishTime,
-        lowFanFilter: st.searchLowFanFilter,
-        clientSort: st.searchClientSort,
-        onlyUnseen: st.searchOnlyUnseen,
-        onlyNew: st.searchOnlyNew,
-        viewMode: st.viewMode,
-        exportTitle: `跨档案搜索_${st.searchQuery.trim()}`,
-        visibleItems: visibleHits,
-      });
-
-      liveSearchGridHandle = renderCloudCardsGrid(searchBodySlotEl, visibleHits, {
-        savedKeys: st.savedKeys,
-        keyPrefix: `archsearch:${st.searchQuery}`,
-        source: "archive",
-        cardSize: st.cardSize,
-        viewMode: st.viewMode,
-        clientSort: st.searchClientSort,
-        selectedIndex: st.searchSplitIndex,
-        onSelectIndex: (idx) => { st.searchSplitIndex = idx; },
-        emptyText: "当前筛选条件下暂无命中条目，可点击右上「× 重置」恢复全部。",
-        showRankSeal: false,
-        hideTopSendBtn: true,
-        onSeenChanged: () => {
-          const nextUnseen = rawHitItems.filter((it) => !isCloudItemSeen(it)).length;
-          searchToolbar?.patchUnseenCount(nextUnseen);
-        },
-        sourceBadgeRenderer: (it) => {
-          const hit = hitByItem.get(it);
-          if (!hit) return null;
-          const ago = fmtRelativeAgo(hit.fetchedAt);
-          const srcTitle = [hit.archiveLabel || hit.action, hit.scope].filter(Boolean).join(" · ");
-          return el("div", { class: "vr-archive-hit-source row" },
-            el("span", { class: "vr-archive-hit-src-label", title: srcTitle }, `📦 ${srcTitle}${ago ? ` · ${ago}` : ""}`),
-            el("button", {
-              type: "button",
-              class: "btn-link",
-              style: { fontSize: "11px", flexShrink: 0 },
-              onClick: (ev) => {
-                ev.stopPropagation();
-                st.mode = "browse";
-                const ent = st.items.find((x) => x.cacheKey === hit.cacheKey);
-                if (ent && hostEl) {
-                  void loadArchiveDetail(hostEl, ent);
-                } else if (hostEl) {
-                  render(hostEl);
-                }
-              },
-            }, "原档案 ↗")
-          );
-        },
-        onSavedToVault,
-        onTrackedAccount,
-        onOpenRankItem,
-        onSearchTopic,
-        onSendToTopicEditor,
-        onFeedTopicSample,
-      });
-    });
-  }
-
-  function render(hostEl) {
-    if (!ensureShell(hostEl)) return;
-    activeHost = hostEl;
-
-    const sum = st.summary || {};
-    clear(overviewSlotEl);
-    overviewSlotEl.append(
-      el("div", { class: "vr-archive-overview" },
-        el("div", { class: "vr-archive-stats row" },
-          el("span", { class: "vr-cloud-pill is-archive" }, `🗂 已沉淀 ${sum.totalArchives || st.items.length} 份档案`),
-          el("span", { class: "vr-cloud-pill" }, `共 ${sum.totalItems || 0} 条爆款`),
-          el("span", { class: "vr-cloud-pill is-free" }, "已沉淀 · 180 天内秒开"),
-          el("span", { class: "muted", style: { fontSize: "12px" } }, `本机 ${fmtStorageBytes(sum.storageBytes)}`)
-        ),
-        el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            disabled: st.syncingCloud,
-            title: "拉取当前账号在网页端或其他电脑近 180 天的历史数据档案索引",
-            onClick: () => void loadArchiveList(hostEl, { syncCloud: true }),
-          }, st.syncingCloud ? "☁ 同步中…" : "☁ 同步云端 180 天档案"),
-          el("button", {
-            type: "button",
-            class: "btn btn-sm btn-ghost",
-            onClick: () => openStorageManagerModal(hostEl),
-          }, "🧹 空间管理")
-        )
-      )
-    );
-
-    clear(modeTabsEl);
-    modeTabsEl.append(
-      el("button", {
-        type: "button",
-        class: "vr-seg-tab" + (st.mode === "browse" ? " is-active" : ""),
-        onClick: () => { if (st.mode !== "browse") { st.mode = "browse"; render(hostEl); } },
-      }, "🗂 按档案浏览"),
-      el("button", {
-        type: "button",
-        class: "vr-seg-tab" + (st.mode === "search" ? " is-active" : ""),
-        onClick: () => {
-          if (st.mode !== "search") {
-            st.mode = "search";
-            if (!st.searchQuery && st.query) st.searchQuery = st.query;
-            render(hostEl);
-            if (st.searchQuery) void runCrossArchiveSearch(hostEl, st.searchQuery);
-          }
-        },
-      }, "🔎 跨档案搜爆款")
-    );
-
-    const desiredPlaceholder = st.mode === "search"
-      ? "输入帖子标题或作者关键词，搜索全部 180 天历史爆款（按回车搜索）…"
-      : "筛选历史榜单 / 选题关键词（切右侧「🔎 跨档案搜爆款」可搜帖子内容）…";
-    if (topSearchInputEl.placeholder !== desiredPlaceholder) {
-      topSearchInputEl.placeholder = desiredPlaceholder;
-    }
-    const desiredVal = st.mode === "search" ? st.searchQuery : st.query;
-    if (!topInputComposing && document.activeElement !== topSearchInputEl && topSearchInputEl.value !== desiredVal) {
-      topSearchInputEl.value = desiredVal;
-    }
-
-    clear(listErrSlotEl);
-    if (st.listError) {
-      listErrSlotEl.append(el("div", { class: "vr-cloud-err" }, st.listError));
-      listErrSlotEl.hidden = false;
-    } else {
-      listErrSlotEl.hidden = true;
-    }
-
-    if (st.mode === "search") {
-      searchPaneEl.hidden = false;
-      splitLayoutEl.hidden = true;
-      renderSearchPaneBody();
-      return;
-    }
-
-    searchPaneEl.hidden = true;
-    splitLayoutEl.hidden = false;
-
-    const pinnedUpdateableCount = st.items.filter((x) => x.pinned && !x.fresh).length;
-    const catPills = [
-      ["all", "全部"],
-      ["pinned", "★ 置顶"],
-      ["rank", "🏆 榜单"],
-      ["topic", "🔍 选题"],
-    ];
-
-    clear(leftFilterBarEl);
-    leftFilterBarEl.append(
-      ...catPills.map(([k, lbl]) => el("button", {
-        type: "button",
-        class: "vr-sample-chip" + (st.category === k ? " is-active" : ""),
-        dataset: { cat: k },
-        onClick: () => {
-          st.category = k;
-          leftFilterBarEl.querySelectorAll(".vr-sample-chip").forEach((btn) => {
-            btn.classList.toggle("is-active", btn.dataset.cat === k);
-          });
-          renderLeftListOnly();
-        },
-      }, lbl))
-    );
-
-    renderLeftListOnly();
-
-    clear(leftFootSlotEl);
-    if (pinnedUpdateableCount > 0) {
-      leftFootSlotEl.hidden = false;
-      leftFootSlotEl.append(
-        el("div", { class: "vr-archive-sidebar-foot" },
-          el("button", {
-            type: "button",
-            class: "btn btn-primary btn-sm",
-            style: { width: "100%" },
-            disabled: st.batchUpdating,
-            onClick: () => void openPinnedBatchUpdateModal(hostEl),
-          }, st.batchUpdating ? "批量更新中…" : `⚡ 批量更新置顶 (${pinnedUpdateableCount})`)
-        )
-      );
-    } else {
-      leftFootSlotEl.hidden = true;
-    }
-
-    // Right Detail Workspace
-    const selectedEnt = st.items.find((x) => x.cacheKey === st.selectedKey) || null;
+    const selectedEnt = findKnownArchiveByKey(st.selectedKey);
     clear(detailHeadSlotEl);
-    if (!selectedEnt && !st.detailData) {
+
+    if (!selectedEnt && !st.detailData && !st.detailLoading) {
       detailToolbarHostEl.hidden = true;
+      liveDetailGridHandle?.destroy?.();
       liveDetailGridHandle = null;
       clear(detailGridSlotEl);
       detailGridSlotEl.append(
         el("div", { class: "vr-rank-gate", style: { marginTop: "24px" } },
-          el("strong", { class: "vr-rank-gate-title" }, "🗂 你的 180 天历史数据档案库"),
+          el("strong", { class: "vr-rank-gate-title" }, "🗂 你的 180 天拉取记录档案库"),
           el("p", { class: "vr-rank-gate-desc muted" },
             "点击左侧任意档案即可 0ms 浏览完整图文卡片、切换多期历史版本并对比「🆕 新上榜」增量，或点右上角随时更新至今日最新。"
           )
         )
       );
-    } else if (st.detailLoading) {
+      return;
+    }
+
+    if (st.detailLoading) {
       detailToolbarHostEl.hidden = true;
+      liveDetailGridHandle?.destroy?.();
       liveDetailGridHandle = null;
       clear(detailGridSlotEl);
-      detailGridSlotEl.append(el("div", { class: "vr-rank-empty muted" }, "正在读取档案快照…"));
-    } else if (st.detailError) {
+      detailGridSlotEl.append(
+        el("div", { class: "vr-ap-skeleton-grid" },
+          ...Array.from({ length: 6 }, () => el("div", { class: "vr-ap-skeleton-tile" }))
+        )
+      );
+      return;
+    }
+
+    if (st.detailError) {
       detailToolbarHostEl.hidden = true;
+      liveDetailGridHandle?.destroy?.();
       liveDetailGridHandle = null;
       clear(detailGridSlotEl);
       detailGridSlotEl.append(el("div", { class: "vr-cloud-err" }, st.detailError));
-    } else if (st.detailData?.result) {
+      return;
+    }
+
+    if (st.detailData?.result) {
       const dd = st.detailData;
       const ent = selectedEnt || {
         cacheKey: dd.cacheKey,
@@ -7831,29 +8146,35 @@ export function createCloudArchiveController({
           class: "btn btn-primary btn-sm",
           disabled: st.updatingDetail,
           title: "更新至今日最新，旧期快照完整保留在历史版本中",
-          onClick: () => void updateSelectedArchiveToLatest(hostEl, ent),
+          onClick: () => { if (hostEl) void updateSelectedArchiveToLatest(hostEl, ent); },
         }, st.updatingDetail ? "更新中…" : "↻ 更新至今日最新");
       };
 
-      const verSel = buildArchiveVersionSelect(dd.versions || ent.versions || [], dd.versionId || "", (chosen) => {
-        const isCloudVer = String(chosen.id || "").startsWith("cloud:");
-        void loadArchiveDetail(hostEl, ent, {
-          versionId: isCloudVer ? "" : chosen.id,
-          requestId: isCloudVer ? chosen.requestId : "",
-        });
-      });
+      const versionTimeline = createVersionTimelineBar(
+        dd.versions || ent.versions || [],
+        dd.versionId || "",
+        (chosen) => {
+          const isCloudVer = String(chosen.id || "").startsWith("cloud:") || chosen.source === "cloud";
+          if (hostEl) {
+            void loadArchiveDetail(hostEl, ent, {
+              versionId: isCloudVer ? "" : chosen.id,
+              requestId: isCloudVer ? chosen.requestId : "",
+            });
+          }
+        }
+      );
 
       detailHeadSlotEl.append(
         el("div", { class: "vr-rank-quotebar vr-archive-detail-head" },
-          el("div", { class: "col", style: { gap: "4px", minWidth: 0 } },
+          el("div", { class: "col", style: { gap: "6px", minWidth: 0, flex: 1 } },
             el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
               el("strong", { style: { fontSize: "15px" } }, archiveDisplayTitle(ent)),
               dd.fresh
                 ? el("span", { class: "vr-cloud-pill is-free" }, `已同步${ago ? ` · ${ago}` : ""}`)
                 : el("span", { class: "vr-cloud-pill is-archive" }, `历史档案${ago ? ` · ${ago}` : ""}`),
-              verSel,
               newCount > 0 ? el("span", { class: "vr-new-badge" }, `🆕 较上期新上榜 +${newCount}`) : null
             ),
+            versionTimeline,
             el("span", { class: "muted", style: { fontSize: "12px" } },
               [
                 `共 ${allItems.length} 条`,
@@ -7866,14 +8187,14 @@ export function createCloudArchiveController({
             el("button", {
               type: "button",
               class: "btn btn-sm" + (ent.pinned ? " vr-archive-pin-toggle is-pinned" : " btn-ghost"),
-              onClick: () => void togglePin(hostEl, ent),
+              onClick: () => { if (hostEl) void togglePin(hostEl, ent); },
             }, ent.pinned ? "★ 已置顶" : "☆ 置顶"),
             ent.source !== "cloud"
               ? el("button", {
                   type: "button",
                   class: "btn btn-sm btn-ghost",
                   title: "仅清理本机缓存，云端 180 天归档仍保留",
-                  onClick: () => void deleteLocalArchive(hostEl, ent),
+                  onClick: () => { if (hostEl) void deleteLocalArchive(hostEl, ent); },
                 }, "🗑 清理本地")
               : null,
             buildUpdateBtn()
@@ -7886,22 +8207,73 @@ export function createCloudArchiveController({
     }
   }
 
+  function syncPerspectiveVisibility() {
+    renderPerspectiveTabs();
+    if (!poolWrapEl || !splitLayoutEl) return;
+    if (st.perspective === "pool") {
+      poolWrapEl.hidden = false;
+      splitLayoutEl.hidden = true;
+      poolCtrl.mount(poolWrapEl);
+    } else {
+      poolWrapEl.hidden = true;
+      splitLayoutEl.hidden = false;
+      renderRecordsSidebarControls();
+      renderLeftListOnly({ preserveScroll: true });
+      renderLeftFoot();
+      renderDetailPaneOnly();
+    }
+  }
+
+  function render(hostEl) {
+    if (!ensureShell(hostEl)) return;
+    activeHost = hostEl;
+    renderOverviewBar();
+    renderErrorBanner();
+    syncPerspectiveVisibility();
+  }
+
+  async function openSnapshotInternal(hostEl, { cacheKey = "", requestId = "", versionId = "" } = {}) {
+    activeHost = hostEl || activeHost;
+    st.perspective = "records";
+    if (activeHost && activeHost.isConnected) {
+      render(activeHost);
+      await loadArchiveList(activeHost, {
+        syncCloud: !st.cloudSynced,
+        append: false,
+        selectAfter: { cacheKey, requestId, versionId },
+      });
+    }
+  }
+
   return {
     mount(hostEl) {
       activeHost = hostEl;
       render(hostEl);
-      void loadArchiveList(hostEl, { syncCloud: !st.cloudSynced });
+      void ensureSavedKeysHydrated();
+      void fetchSummaryOnly();
+      if (st.perspective === "records" && !st.recordsLoaded) {
+        void loadArchiveList(hostEl, { syncCloud: !st.cloudSynced, append: false });
+      }
     },
     refresh(hostEl, { syncCloud = true } = {}) {
       activeHost = hostEl || activeHost;
-      void loadArchiveList(activeHost, { syncCloud });
+      void fetchSummaryOnly();
+      if (st.perspective === "pool") {
+        if (syncCloud) {
+          void loadArchiveList(activeHost, { syncCloud: true, append: false });
+        } else {
+          poolCtrl.refresh();
+        }
+      } else {
+        void loadArchiveList(activeHost, { syncCloud, append: false });
+      }
     },
     setCardSize(sizeKey) {
       const next = normalizeCardSize(sizeKey);
       st.cardSize = next;
-      if (st.viewMode === "grid") {
-        if (st.mode === "search" && liveSearchGridHandle) liveSearchGridHandle.setCardSize(next);
-        else if (liveDetailGridHandle) liveDetailGridHandle.setCardSize(next);
+      poolCtrl.setCardSize(next);
+      if (st.viewMode === "grid" && liveDetailGridHandle) {
+        liveDetailGridHandle.setCardSize(next);
       }
     },
     setViewMode(mode) {
@@ -7909,28 +8281,33 @@ export function createCloudArchiveController({
       if (st.viewMode === next) return;
       st.viewMode = next;
       detailToolbar?.setViewMode(next);
-      searchToolbar?.setViewMode(next);
-      if (st.mode === "search") renderSearchPaneBody();
-      else if (st.detailData?.result) renderDetailItemsOnly();
+      poolCtrl.setViewMode(next);
+      if (st.perspective === "records" && st.detailData?.result) {
+        renderDetailItemsOnly();
+      }
     },
     async preloadCount() {
       try {
-        const res = await api("GET", "/api/viral/cloud/archive?sync=0&limit=1");
-        const cnt = Number(res?.summary?.totalArchives || 0);
+        const res = await api("GET", "/api/viral/cloud/archive/summary");
+        const cnt = Number(res?.totalArchives || 0);
         if (typeof onCountChange === "function") onCountChange(cnt);
       } catch {}
     },
-    openSnapshot(hostEl, { cacheKey = "", requestId = "" } = {}) {
-      activeHost = hostEl || activeHost;
-      st.mode = "browse";
-      void loadArchiveList(activeHost, { syncCloud: true, selectAfter: { cacheKey, requestId } });
+    openSnapshot(hostEl, { cacheKey = "", requestId = "", versionId = "" } = {}) {
+      void openSnapshotInternal(hostEl, { cacheKey, requestId, versionId });
     },
     onBalanceRefresh() {
       if (!activeHost || !activeHost.isConnected) return;
-      const ent = st.items.find((x) => x.cacheKey === st.selectedKey);
-      if (ent && st.detailData && !st.detailData.fresh) {
+      const ent = findKnownArchiveByKey(st.selectedKey);
+      if (st.perspective === "records" && ent && st.detailData && !st.detailData.fresh) {
         void fetchDetailQuote(activeHost, ent, detailSeq);
       }
+    },
+    destroy() {
+      clearTimeout(sidebarSearchDebounce);
+      poolCtrl.destroy();
+      liveDetailGridHandle?.destroy?.();
+      liveDetailGridHandle = null;
     },
   };
 }
