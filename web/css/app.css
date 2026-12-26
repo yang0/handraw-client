@@ -27626,3 +27626,310 @@ a.brf-rel-title:hover {
     transition: none;
   }
 }
+
+/* ---- Remix E-Commerce ProductMeta Card (#940) ---- */
+.rx-ecom-host[hidden] {
+  display: none;
+}
+.rx-ecom-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+}
+.rx-ecom-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rx-ecom-head-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.rx-ecom-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  border: 1px solid transparent;
+  background: #ede7dc;
+  color: #4f463c;
+}
+.rx-ecom-badge.is-amazon {
+  background: #fdf0d8;
+  background: color-mix(in srgb, #e68a00 14%, var(--surface));
+  border-color: #f0cfa0;
+  border-color: color-mix(in srgb, #c97700 32%, var(--line));
+  color: #8f4f00;
+}
+.rx-ecom-badge.is-taobao {
+  background: #fdeae0;
+  background: color-mix(in srgb, #ff5000 12%, var(--surface));
+  border-color: #f4c3aa;
+  border-color: color-mix(in srgb, #e04600 30%, var(--line));
+  color: #b53600;
+}
+.rx-ecom-badge.is-tmall {
+  background: #fce4e6;
+  background: color-mix(in srgb, #d91c2b 12%, var(--surface));
+  border-color: #edb8be;
+  border-color: color-mix(in srgb, #c41624 30%, var(--line));
+  color: #a61420;
+}
+.rx-ecom-brand {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rx-ecom-price {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--accent-text);
+  font-variant-numeric: tabular-nums;
+}
+.rx-ecom-rating {
+  font-size: 11.5px;
+  color: var(--warn);
+  font-variant-numeric: tabular-nums;
+}
+.rx-ecom-id-btn {
+  appearance: none;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+.rx-ecom-id-btn:hover {
+  color: var(--ink);
+  border-color: #b74227;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.rx-ecom-toggle {
+  appearance: none;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.rx-ecom-toggle:hover {
+  color: var(--ink);
+  background: var(--surface-2);
+}
+.rx-ecom-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.rx-ecom-counts {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+.rx-ecom-compliance {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.rx-ecom-compliance.is-ok {
+  background: #e6f3ec;
+  background: color-mix(in srgb, var(--ok) 11%, var(--surface));
+  border-color: #b8dcc8;
+  border-color: color-mix(in srgb, var(--ok) 28%, var(--line));
+  color: var(--ok);
+}
+.rx-ecom-compliance.is-warn {
+  background: #fdf1de;
+  background: color-mix(in srgb, var(--warn) 13%, var(--surface));
+  border-color: #ebd0a0;
+  border-color: color-mix(in srgb, var(--warn) 34%, var(--line));
+  color: var(--warn);
+}
+.rx-ecom-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  max-height: 240px;
+  overflow-y: auto;
+}
+.rx-ecom-body[hidden] {
+  display: none;
+}
+.rx-ecom-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--ink);
+  word-break: break-word;
+}
+.rx-ecom-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rx-ecom-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+.rx-ecom-bullets,
+.rx-ecom-specs {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.rx-ecom-specs {
+  color: var(--ink-muted);
+}
+.rx-ecom-variants {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.rx-ecom-variant-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 11px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rx-ecom-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+.rx-ecom-foot-hint {
+  font-size: 11px;
+  line-height: 1.35;
+}
+.rx-ecom-handoff-btn {
+  white-space: nowrap;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-scheme="light"]) .rx-ecom-badge {
+    background: #302a23;
+    color: #e4dbcf;
+  }
+  :root:not([data-color-scheme="light"]) .rx-ecom-badge.is-amazon {
+    background: #3b2d18;
+    border-color: #705121;
+    color: #f5bf6b;
+  }
+  :root:not([data-color-scheme="light"]) .rx-ecom-badge.is-taobao {
+    background: #3c2218;
+    border-color: #743a24;
+    color: #ff9c70;
+  }
+  :root:not([data-color-scheme="light"]) .rx-ecom-badge.is-tmall {
+    background: #3b1e22;
+    border-color: #73343d;
+    color: #f58c96;
+  }
+  :root:not([data-color-scheme="light"]) .rx-ecom-rating {
+    color: #eab765;
+  }
+  :root:not([data-color-scheme="light"]) .rx-ecom-compliance.is-ok {
+    background: #1d3327;
+    border-color: #315e46;
+    color: #7cd4a4;
+  }
+  :root:not([data-color-scheme="light"]) .rx-ecom-compliance.is-warn {
+    background: #382b18;
+    border-color: #6f5327;
+    color: #f0be6e;
+  }
+}
+
+:root[data-color-scheme="dark"] .rx-ecom-badge {
+  background: #302a23;
+  color: #e4dbcf;
+}
+:root[data-color-scheme="dark"] .rx-ecom-badge.is-amazon {
+  background: #3b2d18;
+  border-color: #705121;
+  color: #f5bf6b;
+}
+:root[data-color-scheme="dark"] .rx-ecom-badge.is-taobao {
+  background: #3c2218;
+  border-color: #743a24;
+  color: #ff9c70;
+}
+:root[data-color-scheme="dark"] .rx-ecom-badge.is-tmall {
+  background: #3b1e22;
+  border-color: #73343d;
+  color: #f58c96;
+}
+:root[data-color-scheme="dark"] .rx-ecom-rating {
+  color: #eab765;
+}
+:root[data-color-scheme="dark"] .rx-ecom-compliance.is-ok {
+  background: #1d3327;
+  border-color: #315e46;
+  color: #7cd4a4;
+}
+:root[data-color-scheme="dark"] .rx-ecom-compliance.is-warn {
+  background: #382b18;
+  border-color: #6f5327;
+  color: #f0be6e;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rx-ecom-id-btn {
+    transition: none;
+  }
+}

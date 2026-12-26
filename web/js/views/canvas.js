@@ -15,7 +15,7 @@ import { XHS_BATCH_NODE_ENTRIES, createXhsBatchController, normalizeXhsBatchNode
 import { computeNovelTextSig, NOVEL_PROMO_NODE_ENTRIES, createNovelPromoController, normalizeNovelPromoNode } from "./canvas-novel-promo.js";
 import { createCanvasArchitectController } from "./canvas-architect.js";
 import { createAgentPanel } from "../agent-panel.js";
-import { ADVANCED_TEMPLATE_IDS, savePresetHabits } from "./canvas-presets.js";
+import { ADVANCED_TEMPLATE_IDS, buildPresetProposal, savePresetHabits } from "./canvas-presets.js";
 import { openCanvasTableImportModal } from "./canvas-table-import.js";
 import { openCanvasDirectTableImportModal } from "./canvas-table-direct-import.js";
 import {
@@ -10532,6 +10532,20 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
   });
 
+  let ecomHandoff = null;
+  try {
+    const rawHandoff = sessionStorage.getItem("handraw:ecom-remix-handoff");
+    if (rawHandoff) {
+      sessionStorage.removeItem("handraw:ecom-remix-handoff");
+      const parsed = JSON.parse(rawHandoff);
+      if (parsed && typeof parsed === "object" && parsed.version === 1 && parsed.presetId === "ecommerce_batch") {
+        ecomHandoff = parsed;
+      }
+    }
+  } catch {
+    ecomHandoff = null;
+  }
+
   if (params?.fromTranscript && params.fromTranscript.script) {
     const tr = params.fromTranscript;
     state.name = (tr.title || "口播图文复刻").slice(0, 32);
@@ -10951,6 +10965,36 @@ export async function renderCanvas(host, ctx, params = {}) {
     setTimeout(fitView, 60);
     await saveCanvas({ silent: true, auto: true });
     toast(`✓ 已将「${titleStr.slice(0, 18)}」载入画布（共 ${prompts.length} 页${pkCoverPath ? " · 已挂载封面试水参考图" : ""}），点击「🚀 批量出图」即可开画`);
+  } else if (ecomHandoff) {
+    const rawTitle = String(ecomHandoff.title || "").trim() || "电商商品";
+    const shortTitle = rawTitle.slice(0, 18);
+    const plat = String(ecomHandoff.platform || "").toLowerCase();
+    const ratio = plat === "amazon" ? "1:1" : "3:4";
+    const bullets = Array.isArray(ecomHandoff.bullets)
+      ? ecomHandoff.bullets.map((b) => String(b || "").trim()).filter(Boolean)
+      : [];
+    const pageCount = bullets.length >= 7 ? 8 : 6;
+    const topicSeed = [
+      rawTitle,
+      bullets.slice(0, 3).join("；"),
+    ].filter(Boolean).join(" · ").slice(0, 180);
+    const proposal = buildPresetProposal(
+      "ecommerce_batch",
+      { topic: topicSeed, ratio, pageCount, ecomSeed: ecomHandoff },
+      { catalog, builtins }
+    );
+    state.docId = "";
+    state.workspaceKey = uid("wf");
+    state.name = `${rawTitle.slice(0, 26)} · 电商套图`;
+    state.nameManual = true;
+    state.onboardingActive = false;
+    state.activePanel = "";
+    state.graph = normalizeGraphData({ format: 2, nodes: proposal.nodes, edges: proposal.edges }, catalog, recipes);
+    state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
+    renderWorkspace();
+    setTimeout(fitView, 60);
+    await saveCanvas({ silent: true, auto: true });
+    toast(`已带入「${shortTitle}」商品信息与参考图，可直接规划电商套图`);
   } else if (params?.fromArticlePreset) {
     canvasArchitect.openOnboardingDialog({ fresh: true, fromArticlePreset: params.fromArticlePreset });
   } else if (params?.openAssetKitId) {

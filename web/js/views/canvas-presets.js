@@ -616,7 +616,39 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
   if (def.id === "ecommerce_batch") {
     const savedLayouts = Array.isArray(cfg.layouts) && cfg.layouts.length ? cfg.layouts : SAFE_ECOMMERCE_LAYOUTS;
     const seqLayouts = Array.from({ length: pageCount }, (_, i) => savedLayouts[i % savedLayouts.length]);
+    const ecomSeed = cfg.ecomSeed && typeof cfg.ecomSeed === "object" ? cfg.ecomSeed : null;
+    const seedRefPaths = ecomSeed && Array.isArray(ecomSeed.refPaths)
+      ? [...new Set(ecomSeed.refPaths.map((p) => String(p || "").trim()).filter(Boolean))].slice(0, 6)
+      : [];
+    const seedTitle = ecomSeed ? String(ecomSeed.title || topic || "").trim() : topic;
+    const seedBullets = ecomSeed && Array.isArray(ecomSeed.bullets)
+      ? ecomSeed.bullets.map((b) => String(b || "").trim()).filter(Boolean)
+      : [];
+    const seedVariants = ecomSeed && Array.isArray(ecomSeed.variants)
+      ? ecomSeed.variants.map((v) => String(v || "").trim()).filter(Boolean).slice(0, 6)
+      : [];
+    const rawPrice = ecomSeed ? String(ecomSeed.price || "").trim() : "";
+    const rawCur = ecomSeed ? String(ecomSeed.currency || "").trim() : "";
+    const priceLabel = rawPrice
+      ? (!rawCur || rawPrice.toLowerCase().startsWith(rawCur.toLowerCase()) || /^[$¥￥€£₹₩]/.test(rawPrice) ? rawPrice : `${rawCur}${rawPrice}`)
+      : "";
+    const seedMetaHint = ecomSeed
+      ? [
+          ecomSeed.brand ? `品牌/店铺：${String(ecomSeed.brand).trim()}` : "",
+          priceLabel ? `参考价：${priceLabel}` : "",
+          seedVariants.length ? `规格：${seedVariants.join(" / ")}` : "",
+        ].filter(Boolean).join(" · ")
+      : "";
     const prompts = seqLayouts.map((code, i) => {
+      if (ecomSeed && (seedTitle || seedBullets.length)) {
+        const bullet = seedBullets.length ? seedBullets[i % seedBullets.length] : "";
+        const subj = [
+          seedTitle ? seedTitle.slice(0, 48) : "该商品",
+          `第 ${i + 1} 张 · ${code}，保留产品主体外观`,
+          bullet ? `重点展示卖点：${bullet.slice(0, 90)}` : "自由描述本页背景环境或使用场景",
+        ].join("，");
+        return `主题：${subj}\n文案：${bullet ? bullet.slice(0, 60) : (seedMetaHint || "补充本页卖点文案")}`;
+      }
       if (topic) {
         return `主题：${topic}（第 ${i + 1} 张 · ${code}，保留产品主体外观，自由描述本页背景环境或过场人物动作）\n文案：补充本页卖点文案`;
       }
@@ -630,7 +662,13 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
       refMode: "bundle",
       defaultRole: "产品主体",
       defaultNote: "保持商品主体外观、配色、材质、Logo与比例高度一致",
-      refs: [],
+      refs: seedRefPaths.map((p, idx) => ({
+        path: p,
+        label: seedTitle ? `${seedTitle.slice(0, 14)} · 参考图 ${idx + 1}` : `产品参考图 ${idx + 1}`,
+        role: "产品主体",
+        note: "保持商品主体外观、配色、材质、Logo与比例高度一致",
+        source: "upload",
+      })),
       x: 36,
       y: 36,
     };
@@ -668,15 +706,20 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
       { id: "e_ec_param_out", from: "params", to: "output" },
     ];
     const nodePreview = [
-      { id: "ref_product_1", type: "reference", label: "🛍️ 固定产品参考图", detail: "上传 1~3 张产品实拍/白底图，全套锁定商品外观" },
+      {
+        id: "ref_product_1",
+        type: "reference",
+        label: "🛍️ 固定产品参考图",
+        detail: seedRefPaths.length ? `已带入 ${seedRefPaths.length} 张商品参考图，全套锁定商品外观` : "上传 1~3 张产品实拍/白底图，全套锁定商品外观",
+      },
       { id: "params", type: "parameters", label: `🎛️ ${pageCount} 张电商按序分镜`, detail: `画风 ${primaryStyle} · ${ratio} · ${seqLayouts.slice(0, 3).join("→")}… · 支持表格导入` },
       { id: "output", type: "output", label: "🚀 批量出图", detail: `按顺序一一配对 · 预计 ${pageCount} 张` },
     ];
     return {
       presetId: def.id,
       presetConfig: { ...cfg, layouts: seqLayouts },
-      title: topic ? `${topic.slice(0, 14)} · 电商套图` : "电商套图批量出图",
-      summary: `固定产品主图 + 固定画风 ${primaryStyle} → ${pageCount} 张 ${ratio} 按序电商图（支持 AI 填词与任意表格智能导入，单页可独立换背景/过场人物）`,
+      title: seedTitle ? `${seedTitle.slice(0, 14)} · 电商套图` : "电商套图批量出图",
+      summary: `固定产品主图${seedRefPaths.length ? `（已带入 ${seedRefPaths.length} 张）` : ""} + 固定画风 ${primaryStyle} → ${pageCount} 张 ${ratio} 按序电商图（支持 AI 填词与任意表格智能导入，单页可独立换背景/过场人物）`,
       workflowType: "custom_graph",
       nodePreview,
       recommendedStyles: recStyles,

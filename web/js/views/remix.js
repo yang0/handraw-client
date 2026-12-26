@@ -109,6 +109,190 @@ const REMIX_PAGE_PRESETS = [1, 3, 4, 6, 9];
 const REMIX_PAGE_MIN = 1;
 const REMIX_PAGE_MAX = 20;
 const REMIX_DRAFT_STORAGE_KEY = "handraw_remix_draft_v1";
+const ECOM_HANDOFF_STORAGE_KEY = "handraw:ecom-remix-handoff";
+
+function normalizeProductMeta(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const str = (v) => String(v ?? "").trim();
+  const strArr = (arr, maxLen = 20) =>
+    Array.isArray(arr)
+      ? arr.map((x) => str(x)).filter(Boolean).slice(0, maxLen)
+      : [];
+  const platform = str(raw.platform).toLowerCase();
+  const itemId = str(raw.itemId);
+  const asin = str(raw.asin);
+  const title = str(raw.title);
+  const brand = str(raw.brand);
+  const shopName = str(raw.shopName);
+  const price = str(raw.price);
+  const currency = str(raw.currency);
+  const rating = str(raw.rating);
+  const reviewCount = str(raw.reviewCount);
+  const category = str(raw.category);
+  const bullets = strArr(raw.bullets, 12);
+  const specs = strArr(raw.specs, 30);
+  const variants = strArr(raw.variants, 30);
+  const mainImages = strArr(raw.mainImages, 30);
+  const detailImages = strArr(raw.detailImages, 30);
+  const mainCount = Number.isFinite(Number(raw.mainCount)) && Number(raw.mainCount) > 0
+    ? Math.floor(Number(raw.mainCount))
+    : mainImages.length;
+  const detailCount = Number.isFinite(Number(raw.detailCount)) && Number(raw.detailCount) > 0
+    ? Math.floor(Number(raw.detailCount))
+    : detailImages.length;
+  const hasAny = Boolean(
+    platform || itemId || asin || title || brand || shopName || price ||
+    bullets.length || specs.length || variants.length || mainImages.length ||
+    detailImages.length || mainCount || detailCount
+  );
+  if (!hasAny) return null;
+  return {
+    platform,
+    itemId,
+    asin,
+    title,
+    brand,
+    shopName,
+    price,
+    currency,
+    rating,
+    reviewCount,
+    category,
+    bullets,
+    specs,
+    variants,
+    mainImages,
+    detailImages,
+    mainCount,
+    detailCount,
+  };
+}
+
+function formatEcomPrice(price, currency) {
+  const p = String(price || "").trim();
+  const c = String(currency || "").trim();
+  if (!p) return "";
+  if (!c) return p;
+  if (p.toLowerCase().startsWith(c.toLowerCase()) || /^[$¥￥€£₹₩]/.test(p) || /^(USD|CNY|JPY|EUR|GBP|CAD|AUD|HKD)\b/i.test(p)) {
+    return p;
+  }
+  return `${c}${p}`;
+}
+
+function ecomPlatformLabel(platform) {
+  const p = String(platform || "").toLowerCase();
+  if (p === "amazon") return { key: "amazon", label: "Amazon" };
+  if (p === "tmall") return { key: "tmall", label: "天猫" };
+  if (p === "taobao") return { key: "taobao", label: "淘宝" };
+  return { key: "ecom", label: "电商" };
+}
+
+function calcTaobaoTitleUnits(text) {
+  let units = 0;
+  for (const ch of String(text || "")) {
+    units += ch.charCodeAt(0) > 127 ? 2 : 1;
+  }
+  return units;
+}
+
+function getEcomComplianceHints(pm, fallbackTitle = "") {
+  if (!pm) return [];
+  const p = String(pm.platform || "").toLowerCase();
+  const title = String(pm.title || fallbackTitle || "").trim();
+  const hints = [];
+  if (p === "amazon") {
+    if (title) {
+      const len = Array.from(title).length;
+      hints.push({
+        warn: len > 200,
+        text: len > 200
+          ? `⚠ 标题 ${len}/200 字符（超出 Amazon 建议上限）`
+          : `✓ 标题 ${len}/200 字符`,
+      });
+    }
+    if (Array.isArray(pm.bullets) && pm.bullets.length) {
+      const overCount = pm.bullets.filter((b) => Array.from(String(b || "")).length > 250).length;
+      hints.push({
+        warn: overCount > 0,
+        text: overCount > 0
+          ? `⚠ ${overCount} 条五点超出 250 字符`
+          : `✓ 五点均 ≤250 字符`,
+      });
+    }
+  } else if (p === "taobao" || p === "tmall") {
+    if (title) {
+      const units = calcTaobaoTitleUnits(title);
+      const han = Math.ceil(units / 2);
+      hints.push({
+        warn: units > 60,
+        text: units > 60
+          ? `⚠ 标题 ${units}/60 字符（约 ${han}/30 汉字，建议精简）`
+          : `✓ 标题 ${units}/60 字符（约 ${han}/30 汉字）`,
+      });
+    }
+  }
+  return hints;
+}
+
+function isAvifFile(file) {
+  if (!file) return false;
+  const t = String(file.type || "").toLowerCase();
+  if (t === "image/avif") return true;
+  return /\.avif$/i.test(String(file.name || ""));
+}
+
+async function convertAvifFileToJpeg(file) {
+  const baseName = String(file?.name || "image").replace(/\.avif$/i, "") || "image";
+  let source = null;
+  let w = 0;
+  let h = 0;
+  let objUrl = "";
+  try {
+    if (typeof createImageBitmap === "function") {
+      try {
+        const bmp = await createImageBitmap(file);
+        source = bmp;
+        w = bmp.width;
+        h = bmp.height;
+      } catch {
+        source = null;
+      }
+    }
+    if (!source) {
+      objUrl = URL.createObjectURL(file);
+      const img = await new Promise((resolve, reject) => {
+        const elImg = new Image();
+        elImg.onload = () => resolve(elImg);
+        elImg.onerror = () => reject(new Error("AVIF decode failed"));
+        elImg.src = objUrl;
+      });
+      source = img;
+      w = img.naturalWidth || img.width;
+      h = img.naturalHeight || img.height;
+    }
+    if (!(w > 0 && h > 0)) throw new Error("AVIF empty dimensions");
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx2d = canvas.getContext("2d");
+    if (!ctx2d) throw new Error("Canvas context unavailable");
+    ctx2d.fillStyle = "#ffffff";
+    ctx2d.fillRect(0, 0, w, h);
+    ctx2d.drawImage(source, 0, 0, w, h);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
+    canvas.width = 0;
+    canvas.height = 0;
+    if (!blob) throw new Error("AVIF JPEG encode failed");
+    return new File([blob], `${baseName}.jpg`, { type: "image/jpeg" });
+  } finally {
+    if (source && typeof source.close === "function") {
+      try { source.close(); } catch {}
+    }
+    if (objUrl) {
+      try { URL.revokeObjectURL(objUrl); } catch {}
+    }
+  }
+}
 
 function clampRemixPageCount(val, fallback = 1) {
   const n = Math.round(Number(val));
@@ -408,12 +592,15 @@ function newDraft(rawNote) {
     ytVideoStage: "",
     ytVideoError: "",
     ytVideoAutoTried: false,
+    productMeta: normalizeProductMeta(note.productMeta),
+    ecomCollapsed: false,
   };
 }
 
 function computeDraftInputSig(d) {
   if (!d) return "";
   const sel = (d.images || []).filter((p) => d.selected?.has(p));
+  const pm = d.productMeta;
   return JSON.stringify({
     sel,
     intent: d.intent || "note",
@@ -433,6 +620,7 @@ function computeDraftInputSig(d) {
     title: String(d.title || "").trim(),
     text: String(d.text || "").trim(),
     modelRef: d.modelRef || "",
+    ...(pm ? { ecomId: pm.asin || pm.itemId || pm.title || pm.platform || "" } : {}),
   });
 }
 
@@ -507,6 +695,8 @@ function loadDraftFromSession() {
       images,
       selected: new Set(selList),
       plansByIntent: migratedPlansByIntent,
+      productMeta: normalizeProductMeta(parsed.productMeta),
+      ecomCollapsed: Boolean(parsed.ecomCollapsed),
     };
   } catch {
     return null;
@@ -2326,6 +2516,7 @@ export async function renderRemix(root, ctx, params = {}) {
         count: effCount,
         characters: d.characters,
         modelRef: (!d.modelRef || d.modelRef === "site:auto") ? "site:vision" : d.modelRef,
+        ...(d.productMeta ? { productMeta: d.productMeta } : {}),
       });
       if (unmounted || revision !== d.revision || draft !== d) {
         destroyActiveLoader();
@@ -2843,8 +3034,17 @@ export async function renderRemix(root, ctx, params = {}) {
         ignoredUnsupported++;
         continue;
       }
+      let uploadFile = f;
+      if (isAvifFile(f)) {
+        try {
+          uploadFile = await convertAvifFileToJpeg(f);
+        } catch {
+          toast("当前环境暂不支持 AVIF 格式，请截图粘贴或转为 PNG/JPG");
+          continue;
+        }
+      }
       try {
-        const path = await importTempReferenceFile(f);
+        const path = await importTempReferenceFile(uploadFile);
         if (!d.images.includes(path)) d.images.push(path);
         if (d.selected.size < 20) d.selected.add(path);
         addedImg = true;
@@ -3651,6 +3851,148 @@ export async function renderRemix(root, ctx, params = {}) {
     visionBadge
   );
 
+  const ecomCardHost = el("div", { class: "rx-ecom-host" });
+  const renderProductMetaCard = () => {
+    clear(ecomCardHost);
+    const pm = d.productMeta;
+    if (!pm) {
+      ecomCardHost.hidden = true;
+      return;
+    }
+    ecomCardHost.hidden = false;
+    const plat = ecomPlatformLabel(pm.platform);
+    const priceText = formatEcomPrice(pm.price, pm.currency);
+    const idLabel = pm.asin ? "ASIN" : (pm.itemId ? "ID" : "");
+    const idVal = pm.asin || pm.itemId || "";
+    const shopOrBrand = pm.brand || pm.shopName || "";
+    const mainCount = Number(pm.mainCount || pm.mainImages?.length || 0);
+    const detailCount = Number(pm.detailCount || pm.detailImages?.length || 0);
+    const complianceHints = getEcomComplianceHints(pm, d.title);
+    const collapsed = Boolean(d.ecomCollapsed);
+
+    const idCopyBtn = idVal
+      ? el("button", {
+          type: "button",
+          class: "rx-ecom-id-btn",
+          title: `复制 ${idLabel}：${idVal}`,
+          onClick: async () => {
+            const ok = await copyText(idVal);
+            toast(ok ? `已复制 ${idLabel}：${idVal}` : "复制失败");
+          },
+        }, `${idLabel}: ${idVal}`)
+      : null;
+
+    const toggleBtn = el("button", {
+      type: "button",
+      class: "rx-ecom-toggle",
+      "aria-expanded": String(!collapsed),
+      onClick: () => {
+        d.ecomCollapsed = !d.ecomCollapsed;
+        persistDraftToSession(d);
+        renderProductMetaCard();
+      },
+    }, collapsed ? "展开详情 ▾" : "收起 ▴");
+
+    const headRow = el("div", { class: "rx-ecom-head" },
+      el("div", { class: "rx-ecom-head-left" },
+        el("span", { class: `rx-ecom-badge is-${plat.key}` }, plat.label),
+        shopOrBrand ? el("span", { class: "rx-ecom-brand", title: shopOrBrand }, shopOrBrand) : null,
+        priceText ? el("span", { class: "rx-ecom-price" }, priceText) : null,
+        pm.rating ? el("span", { class: "rx-ecom-rating" }, `★ ${pm.rating}${pm.reviewCount ? ` (${pm.reviewCount})` : ""}`) : null,
+        idCopyBtn
+      ),
+      toggleBtn
+    );
+
+    const countsChip = el("span", { class: "rx-ecom-counts" }, `主图 ${mainCount} 张 · 详情/A+ ${detailCount} 张`);
+    const complianceNodes = complianceHints.map((h) =>
+      el("span", { class: "rx-ecom-compliance" + (h.warn ? " is-warn" : " is-ok") }, h.text)
+    );
+    const metaRow = el("div", { class: "rx-ecom-meta-row" }, countsChip, ...complianceNodes);
+
+    const handoffBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm btn-primary rx-ecom-handoff-btn",
+      onClick: () => {
+        const selectedPaths = d.images.filter((p) => d.selected.has(p));
+        const refPaths = (selectedPaths.length ? selectedPaths : d.images).slice(0, 6);
+        const payload = {
+          version: 1,
+          presetId: "ecommerce_batch",
+          platform: pm.platform || "",
+          title: pm.title || d.title || "",
+          brand: pm.brand || pm.shopName || "",
+          price: pm.price || "",
+          currency: pm.currency || "",
+          bullets: Array.isArray(pm.bullets) ? pm.bullets.slice(0, 12) : [],
+          specs: Array.isArray(pm.specs) ? pm.specs.slice(0, 20) : [],
+          variants: Array.isArray(pm.variants) ? pm.variants.slice(0, 20) : [],
+          refPaths,
+          sourceUrl: String(d.sourceUrl || "").trim(),
+          mainCount,
+          detailCount,
+          createdAt: Date.now(),
+        };
+        try {
+          sessionStorage.setItem(ECOM_HANDOFF_STORAGE_KEY, JSON.stringify(payload));
+        } catch (err) {
+          toast("写入电商套图交接数据失败：" + (err?.message || "存储空间不足"));
+          return;
+        }
+        ctx.go("canvas");
+      },
+    }, "🎨 一键转为电商套图");
+
+    const footRow = el("div", { class: "rx-ecom-foot" },
+      el("span", { class: "rx-ecom-foot-hint muted" }, "将带入标题、卖点与最多 6 张参考图到电商画布"),
+      handoffBtn
+    );
+
+    const hasDetailBody = Boolean(
+      pm.title ||
+      (Array.isArray(pm.bullets) && pm.bullets.length) ||
+      (Array.isArray(pm.specs) && pm.specs.length) ||
+      (Array.isArray(pm.variants) && pm.variants.length)
+    );
+    const bodyEl = hasDetailBody
+      ? el("div", { class: "rx-ecom-body", hidden: collapsed },
+          pm.title ? el("div", { class: "rx-ecom-title" }, pm.title) : null,
+          Array.isArray(pm.bullets) && pm.bullets.length
+            ? el("div", { class: "rx-ecom-section" },
+                el("span", { class: "rx-ecom-section-label" }, `五点卖点（${pm.bullets.length}）`),
+                el("ul", { class: "rx-ecom-bullets" },
+                  ...pm.bullets.map((b) => el("li", null, b))
+                )
+              )
+            : null,
+          Array.isArray(pm.variants) && pm.variants.length
+            ? el("div", { class: "rx-ecom-section" },
+                el("span", { class: "rx-ecom-section-label" }, `SKU 规格（${pm.variants.length}）`),
+                el("div", { class: "rx-ecom-variants" },
+                  ...pm.variants.map((v) => el("span", { class: "rx-ecom-variant-pill" }, v))
+                )
+              )
+            : null,
+          Array.isArray(pm.specs) && pm.specs.length
+            ? el("div", { class: "rx-ecom-section" },
+                el("span", { class: "rx-ecom-section-label" }, `参数规格（${pm.specs.length}）`),
+                el("ul", { class: "rx-ecom-specs" },
+                  ...pm.specs.map((s) => el("li", null, s))
+                )
+              )
+            : null
+        )
+      : null;
+
+    const card = el("section", { class: "rx-ecom-card", "aria-label": "商品信息摘要" },
+      headRow,
+      metaRow,
+      bodyEl,
+      footRow
+    );
+    ecomCardHost.appendChild(card);
+  };
+
   leftFields.append(
     el("div", { class: "rm-line rm-media-head", style: { justifyContent: "space-between", gap: "8px" } },
       el("div", { class: "row", style: { gap: "8px", alignItems: "baseline" } },
@@ -3664,6 +4006,7 @@ export async function renderRemix(root, ctx, params = {}) {
         el("button", { type: "button", class: "btn btn-sm", title: "导入本地视频进行手动或自动等距截帧", onClick: () => videoInput.click() }, "🎬 视频截帧")
       )
     ),
+    ecomCardHost,
     videoHost,
     emptyDropzone,
     grid,
@@ -3755,6 +4098,7 @@ export async function renderRemix(root, ctx, params = {}) {
     ...(socialBar ? [socialBar] : []),
     el("div", { class: "rm-columns" }, left, right)
   );
+  renderProductMetaCard();
   renderVideoWorkbench();
   renderImages();
   renderPlan();
