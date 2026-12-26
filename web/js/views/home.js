@@ -2,6 +2,7 @@ import { api, bindRemoteImgRetry, clear, el, inkFeedback, isLoggedIn, localImg, 
 import { mountSlotPanels } from "../plugins-host.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openInspirationRemixModal, openWorkRemixModal } from "./work-remix-modal.js";
+import { mountBriefingView } from "./viral-briefing.js";
 
 const discoveryLabels = { work: "作品", inspiration: "灵感", style: "画风", layout: "图型", topic: "论坛" };
 
@@ -283,10 +284,20 @@ function mountWindvane(root, initialBase, ctx) {
   let boardHref = `${siteBase.replace(/\/+$/, "")}/forum/?category=windvane`;
   let expanded = false;
   let currentFeed = null;
+  let activeTab = "windvane";
+  let userPickedTab = false;
+  let briefingCtrl = null;
 
   const dateBadge = el("span", { class: "home-briefing-date", hidden: true });
   const metaText = el("span", { class: "home-briefing-meta muted", hidden: true });
   const offlineBadge = el("span", { class: "home-briefing-offline", hidden: true }, "离线缓存");
+  const windvaneMetaWrap = el("span", { class: "home-briefing-meta-group" }, dateBadge, metaText, offlineBadge);
+
+  const personalDateBadge = el("span", { class: "home-briefing-date", hidden: true });
+  const personalProfileBadge = el("span", { class: "home-briefing-meta muted", hidden: true });
+  const personalMetaWrap = el("span", { class: "home-briefing-meta-group", hidden: true }, personalDateBadge, personalProfileBadge);
+
+  const personalStage = el("div", { class: "home-briefing-personal", hidden: true, "aria-live": "polite" });
   const stage = el("div", { class: "home-briefing-stage", "aria-live": "polite" });
 
   const topicEditorBtn = ctx?.go
@@ -307,27 +318,109 @@ function mountWindvane(root, initialBase, ctx) {
     class: "btn btn-sm home-briefing-btn",
     onClick: () => openWebsite(boardHref),
   }, "论坛阅读 ↗");
+  const windvaneActionsWrap = el("div", { class: "home-briefing-actions" },
+    ...[topicEditorBtn, refreshBtn, moreBtn].filter(Boolean)
+  );
+
+  const personalGenBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-primary home-briefing-btn",
+    onClick: () => briefingCtrl?.generate?.(personalGenBtn),
+  }, "✨ 立即生成");
+  const personalSettBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm home-briefing-btn",
+    onClick: () => briefingCtrl?.openSettings?.(),
+  }, "⚙ 设置");
+  const personalFullBtn = ctx?.go
+    ? el("button", {
+        type: "button",
+        class: "btn btn-sm home-briefing-btn",
+        onClick: () => ctx.go("viral", { tab: "radar", expandBriefing: true }),
+      }, "查看完整简报 →")
+    : null;
+  const personalActionsWrap = el("div", { class: "home-briefing-actions", hidden: true },
+    ...[personalGenBtn, personalSettBtn, personalFullBtn].filter(Boolean)
+  );
+
+  const tabPersonalBtn = el("button", {
+    type: "button",
+    role: "tab",
+    class: "home-briefing-tab",
+    "aria-selected": "false",
+    onClick: () => applyTab("personal", { byUser: true }),
+  }, "我的每日简报");
+  const tabWindvaneBtn = el("button", {
+    type: "button",
+    role: "tab",
+    class: "home-briefing-tab is-active",
+    "aria-selected": "true",
+    onClick: () => applyTab("windvane", { byUser: true }),
+  }, "社区风向标");
+
+  function applyTab(nextTab, { byUser = false } = {}) {
+    if (byUser) userPickedTab = true;
+    activeTab = nextTab === "personal" ? "personal" : "windvane";
+    const isPersonal = activeTab === "personal";
+    tabPersonalBtn.classList.toggle("is-active", isPersonal);
+    tabPersonalBtn.setAttribute("aria-selected", String(isPersonal));
+    tabWindvaneBtn.classList.toggle("is-active", !isPersonal);
+    tabWindvaneBtn.setAttribute("aria-selected", String(!isPersonal));
+    personalStage.hidden = !isPersonal;
+    stage.hidden = isPersonal;
+    personalMetaWrap.hidden = !isPersonal;
+    windvaneMetaWrap.hidden = isPersonal;
+    personalActionsWrap.hidden = !isPersonal;
+    windvaneActionsWrap.hidden = isPersonal;
+    if (!isPersonal && typeof refitWindvane === "function") {
+      refitWindvane();
+    }
+  }
 
   const section = el("section", { class: "home-briefing", "aria-labelledby": "home-windvane-title" },
     el("header", { class: "home-briefing-head" },
       el("div", { class: "home-briefing-brand" },
         el("span", { class: "home-briefing-dot", "aria-hidden": "true" }),
-        el("h1", { id: "home-windvane-title", class: "home-briefing-title" }, "每日风向标"),
-        dateBadge,
-        metaText,
-        offlineBadge
+        el("h1", { id: "home-windvane-title", class: "sr-only" }, "每日简报与风向标"),
+        el("div", { class: "home-briefing-tabs", role: "tablist", "aria-label": "首页简报切换" },
+          tabPersonalBtn,
+          tabWindvaneBtn
+        ),
+        personalMetaWrap,
+        windvaneMetaWrap
       ),
-      el("div", { class: "home-briefing-actions" },
-        ...[topicEditorBtn, refreshBtn, moreBtn].filter(Boolean)
-      )
+      personalActionsWrap,
+      windvaneActionsWrap
     ),
+    personalStage,
     stage
   );
   root.appendChild(section);
 
+  briefingCtrl = mountBriefingView(personalStage, ctx, {
+    variant: "home",
+    onMetaChange: (meta) => {
+      personalDateBadge.hidden = !meta?.dateKey;
+      personalDateBadge.textContent = meta?.dateKey || "";
+      personalProfileBadge.hidden = !meta?.profileLabel;
+      personalProfileBadge.textContent = meta?.profileLabel || "";
+      personalGenBtn.disabled = Boolean(meta?.running);
+      personalGenBtn.textContent = meta?.running ? "生成中…" : "✨ 立即生成";
+    },
+    onLoaded: (res) => {
+      if (userPickedTab || !section.isConnected) return;
+      if (res?.run || res?.hasLocalSources) {
+        applyTab("personal");
+      } else {
+        applyTab("windvane");
+      }
+    },
+  });
+
   let unsubWindvane = null;
   let layoutObserver = null;
   let layoutRaf = 0;
+  let refitWindvane = null;
   function cleanupSub() {
     if (unsubWindvane) {
       unsubWindvane();
@@ -569,6 +662,7 @@ function mountWindvane(root, initialBase, ctx) {
         if (layoutRaf) return;
         layoutRaf = requestAnimationFrame(fitHighlights);
       };
+      refitWindvane = scheduleFit;
       scheduleFit();
 
       if (typeof ResizeObserver !== "undefined") {

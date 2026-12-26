@@ -558,6 +558,16 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/topic-editors/{id}/sessions", s.h(s.topicEditorSessionsList))
 	m.HandleFunc("PATCH /api/topic-editors/{id}/sessions/{sid}", s.h(s.topicEditorSessionPatch))
 
+	// Personal Daily Creative Briefing Engine (#929)
+	m.HandleFunc("GET /api/briefing/latest", s.h(s.briefingLatest))
+	m.HandleFunc("GET /api/briefing/list", s.h(s.briefingList))
+	m.HandleFunc("GET /api/briefing/settings", s.h(s.briefingSettingsGet))
+	m.HandleFunc("PUT /api/briefing/settings", s.h(s.briefingSettingsPut))
+	m.HandleFunc("GET /api/briefing/{id}", s.h(s.briefingGet))
+	m.HandleFunc("POST /api/briefing/generate", s.h(s.briefingGenerate))
+	m.HandleFunc("POST /api/briefing/{id}/export-article", s.h(s.briefingExportArticle))
+	m.HandleFunc("POST /api/briefing/feedback", s.h(s.briefingFeedback))
+
 	// extensible prompt packs (local-only open-source & community prompt libraries) (#480)
 	m.HandleFunc("GET /api/prompt-packs", s.h(s.promptPacksList))
 	m.HandleFunc("GET /api/prompt-packs/market", s.h(s.promptPacksMarketList))

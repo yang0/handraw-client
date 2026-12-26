@@ -151,6 +151,9 @@ type Server struct {
 	plazaRefreshing    map[string]bool
 	novelProjMu        sync.Mutex
 	topicEditorMu      sync.Mutex
+	briefingMu         sync.Mutex
+	briefingJob        *BriefingJobProgress
+	briefingChatFn     briefingChatFunc // optional test hook for deterministic briefing unit tests (#929)
 	assetKitMu         sync.Mutex
 	assetKitMigrated   atomic.Bool
 	XHSBatch           *XHSBatchRunner
@@ -342,6 +345,7 @@ func (s *Server) Listen(ctx context.Context, port int) (string, error) {
 	if r := s.viralRadar(); r != nil {
 		r.Start(ctx)
 	}
+	s.startBriefingScheduler(ctx)
 	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()

@@ -7,6 +7,7 @@ import { BALANCE_UPDATED_EVENT, openWallet } from "../economy.js";
 import { createCloudArchiveController, createHotRanksController, createTopicSearchController, createViralMoreMenu, createViralStatusCapsule, isInsufficientCashError, isWithinDailyCloudBudget, openCloudBillingHistoryModal, openCloudSyncConfirmModal, openInsufficientCashModal, refreshViralCloudStatus, renderCloudAccountSearchPane, resolveExternalPostLink, triggerCloudPostDetailWithConfirm } from "./viral_cloud.js";
 import { createTopicEditorController } from "./topic-editor.js";
 import { createViralAccountsController, openRadarAIGroupModal } from "./viral-accounts.js";
+import { mountBriefingView } from "./viral-briefing.js";
 import { openBookmarkSyncModal, openVaultAIOrganizeModal, openVaultSynthesizeModal, renderVaultResurfaceStrip } from "./viral-vault-alchemy.js";
 import {
   attachRetryableCoverError,
@@ -599,6 +600,15 @@ function persistViralViewState(st, scrollTop = null) {
 
 export async function renderViral(root, ctx, params = {}) {
   const navParams = (params && typeof params === "object") ? { ...(ctx.params || {}), ...params } : { ...(ctx.params || {}) };
+  const expandBriefingParam = Boolean(navParams.expandBriefing || ctx.params?.expandBriefing);
+  const initialBriefingRunId = String(navParams.briefingRunId || ctx.params?.briefingRunId || "").trim();
+  const initialOpenVaultItemId = String(navParams.openVaultItemId || ctx.params?.openVaultItemId || "").trim();
+  if (navParams.expandBriefing) navParams.expandBriefing = false;
+  if (ctx.params && ctx.params.expandBriefing) ctx.params.expandBriefing = false;
+  if (navParams.briefingRunId) navParams.briefingRunId = "";
+  if (ctx.params && ctx.params.briefingRunId) ctx.params.briefingRunId = "";
+  if (navParams.openVaultItemId) navParams.openVaultItemId = "";
+  if (ctx.params && ctx.params.openVaultItemId) ctx.params.openVaultItemId = "";
   const prevState = loadSavedViralViewState();
   const explicitTab = navParams.tab;
   const isKnownViralTab = (t) => t === "vault" || t === "ranks" || t === "topic" || t === "radar" || t === "accounts" || t === "archive" || t === "editor";
@@ -657,7 +667,11 @@ export async function renderViral(root, ctx, params = {}) {
     radarIgnoredTotal: 0,
     radarLoadSeq: 0,
     radarSplitActiveId: "",
-    briefingCollapsed: (() => { try { return localStorage.getItem("handraw:viral:briefingCollapsed") !== "0"; } catch { return true; } })(),
+    briefingCollapsed: expandBriefingParam
+      ? false
+      : (() => { try { return localStorage.getItem("handraw:viral:briefingCollapsed") !== "0"; } catch { return true; } })(),
+    pendingBriefingRunId: initialBriefingRunId,
+    pendingOpenVaultItemId: initialOpenVaultItemId,
     pendingEditorSeedPrompt: "",
     pendingEditorAutoDecide: false,
     // Vault state
@@ -880,7 +894,12 @@ export async function renderViral(root, ctx, params = {}) {
 
   let currentSplitCleanup = null;
 
+  let currentBriefingCtrl = null;
   function disconnectObservers() {
+    if (currentBriefingCtrl) {
+      try { currentBriefingCtrl.destroy(); } catch {}
+      currentBriefingCtrl = null;
+    }
     if (typeof currentSplitCleanup === "function") {
       try { currentSplitCleanup(); } catch {}
       currentSplitCleanup = null;
@@ -2868,6 +2887,21 @@ export async function renderViral(root, ctx, params = {}) {
         if (isBaseLatest || state.vaultOnlyRecent || state.vaultRecentCount === 0) {
           state.vaultRecentCount = state.vaultItems.filter((it) => isVaultItemRecent(it, nowMs)).length;
         }
+        if (state.pendingOpenVaultItemId && state.tab === "vault") {
+          const targetId = state.pendingOpenVaultItemId;
+          state.pendingOpenVaultItemId = "";
+          const hitIdx = state.vaultItems.findIndex((x) => x && x.id === targetId);
+          if (hitIdx >= 0) {
+            void openVaultDetailModal(state.vaultItems[hitIdx], { items: state.vaultItems, index: hitIdx });
+          } else {
+            void api("GET", "/api/viral?limit=200").then((allRes) => {
+              if (!viewWrap.isConnected) return;
+              const allItems = Array.isArray(allRes?.items) ? allRes.items : [];
+              const found = allItems.find((x) => x && x.id === targetId);
+              if (found) void openVaultDetailModal(found, { items: [found], index: 0 });
+            }).catch(() => {});
+          }
+        }
       }
       updateHeader();
     } finally {
@@ -4795,6 +4829,48 @@ export async function renderViral(root, ctx, params = {}) {
       }
     }
 
+    // Personal Daily Creative Briefing Engine (#929) — replaces legacy numeric-only strip while preserving fallback signals
+    if (!state.radarOnlyIgnored) {
+      const scoredSignals = state.radarPosts
+        .filter((p) => !p.isIgnored)
+        .map((p) => {
+          const growth = Number(p.growth24h || 0);
+          const ratio = Number(p.outlierRatio || 0);
+          const comments = Number(p.metrics?.comments || 0);
+          const score = (growth > 0 ? Math.min(120, growth / 10) : 0) + (ratio >= 1.5 ? ratio * 18 : 0) + (comments > 0 ? Math.min(30, comments / 5) : 0);
+          return { p, growth, ratio, comments, score };
+        })
+        .filter((x) => x.score > 0 || x.p.title)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 3);
+
+      const briefingHost = el("div", { class: "vr-briefing-host" });
+      bodyEl.appendChild(briefingHost);
+      const runIdToOpen = state.pendingBriefingRunId;
+      state.pendingBriefingRunId = "";
+      if (currentBriefingCtrl) {
+        try { currentBriefingCtrl.destroy(); } catch {}
+      }
+      currentBriefingCtrl = mountBriefingView(briefingHost, ctx, {
+        variant: "full",
+        collapsed: state.briefingCollapsed,
+        initialRunId: runIdToOpen,
+        fallbackSignals: scoredSignals,
+        onToggleCollapse: (nextCollapsed) => {
+          state.briefingCollapsed = Boolean(nextCollapsed);
+          try { localStorage.setItem("handraw:viral:briefingCollapsed", state.briefingCollapsed ? "1" : "0"); } catch {}
+        },
+        onOpenPost: (p) => openRadarPostModal(p, null),
+        onSendFilteredToEditor: state.radarPosts.length > 0 ? sendRadarFilteredToEditor : null,
+        onGoEditorAutoDecide: () => {
+          state.pendingEditorAutoDecide = true;
+          state.tab = "editor";
+          updateHeader();
+          renderBody();
+        },
+      });
+    }
+
     if (!state.radarPosts.length) {
       const anySyncing = visibleAccounts.some((a) => a.status === "syncing" || a.status === "queued");
       bodyEl.append(
@@ -4810,82 +4886,6 @@ export async function renderViral(root, ctx, params = {}) {
         )
       );
       return;
-    }
-
-    // Collapsible 今日主编晨报 strip (#861)
-    if (!state.radarOnlyIgnored && state.radarPosts.length > 0) {
-      const scoredSignals = state.radarPosts
-        .filter((p) => !p.isIgnored)
-        .map((p) => {
-          const growth = Number(p.growth24h || 0);
-          const ratio = Number(p.outlierRatio || 0);
-          const comments = Number(p.metrics?.comments || 0);
-          const score = (growth > 0 ? Math.min(120, growth / 10) : 0) + (ratio >= 1.5 ? ratio * 18 : 0) + (comments > 0 ? Math.min(30, comments / 5) : 0);
-          return { p, growth, ratio, comments, score };
-        })
-        .filter((x) => x.score > 0 || x.p.title)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 3);
-      if (scoredSignals.length > 0) {
-        const toggleBriefing = () => {
-          state.briefingCollapsed = !state.briefingCollapsed;
-          try { localStorage.setItem("handraw:viral:briefingCollapsed", state.briefingCollapsed ? "1" : "0"); } catch {}
-          renderBody();
-        };
-        const briefingEl = el("section", { class: "vr-briefing-strip" + (state.briefingCollapsed ? " is-collapsed" : "") },
-          el("div", { class: "vr-briefing-head" },
-            el("button", {
-              type: "button",
-              class: "vr-briefing-toggle",
-              onClick: toggleBriefing,
-            },
-              el("span", { class: "vr-briefing-title" }, "🎯 今日主编晨报"),
-              el("span", { class: "muted", style: { fontSize: "11.5px" } }, `Top ${scoredSignals.length} 异动信号`),
-              el("span", { class: "vr-briefing-caret" }, state.briefingCollapsed ? "展开 ▾" : "收起 ▴")
-            ),
-            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-              el("button", {
-                type: "button",
-                class: "btn btn-sm btn-accent-soft",
-                title: `把当前列表前 ${Math.min(50, state.radarPosts.length)} 条送入「选题决策」漏斗`,
-                onClick: sendRadarFilteredToEditor,
-              }, "🎯 送入选题决策"),
-              el("button", {
-                type: "button",
-                class: "btn btn-sm btn-primary",
-                onClick: () => {
-                  state.pendingEditorAutoDecide = true;
-                  state.tab = "editor";
-                  updateHeader();
-                  renderBody();
-                },
-              }, "✨ 让主编拍板今日主推")
-            )
-          ),
-          state.briefingCollapsed
-            ? null
-            : el("div", { class: "vr-briefing-list" },
-                ...scoredSignals.map((sig, idx) => {
-                  const pInfo = platformInfo(sig.p.platform);
-                  const tags = [];
-                  if (sig.growth > 0) tags.push(el("span", { class: "vr-growth-pill" }, `📈 +${fmtCount(sig.growth)}/24h`));
-                  if (sig.ratio >= 2) tags.push(el("span", { class: "vr-outlier-pill", style: { position: "static" } }, `🔥 ${sig.ratio}×`));
-                  if (sig.comments > 0) tags.push(el("span", { class: "vr-metric-chip" }, `💬 ${fmtCount(sig.comments)}`));
-                  return el("button", {
-                    type: "button",
-                    class: "vr-briefing-item",
-                    onClick: () => openRadarPostModal(sig.p, null),
-                  },
-                    el("span", { class: "vr-briefing-rank" }, String(idx + 1)),
-                    el("span", { class: `vr-plat-badge is-${pInfo.tone}`, style: { position: "static", flexShrink: 0 } }, pInfo.short),
-                    el("span", { class: "vr-briefing-item-title" }, sig.p.title || sig.p.summary || "未命名作品"),
-                    el("span", { class: "vr-briefing-item-tags" }, ...tags)
-                  );
-                })
-              )
-        );
-        bodyEl.appendChild(briefingEl);
-      }
     }
 
     // Render according to active View Mode: grid | list | split

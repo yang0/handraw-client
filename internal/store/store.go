@@ -152,6 +152,10 @@ func Open(path string) (*DB, error) {
 		d.Close()
 		return nil, fmt.Errorf("init works org schema: %w", err)
 	}
+	if _, err := d.Exec(briefingSchema); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("init briefing schema: %w", err)
+	}
 	// Idempotent column migrations for existing databases (#118).
 	for _, ddl := range []string{
 		`ALTER TABLE runs ADD COLUMN published_inspiration_id TEXT NOT NULL DEFAULT ''`,
