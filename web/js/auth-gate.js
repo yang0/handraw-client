@@ -277,6 +277,9 @@ export function evaluateRequestAuth(method, cleanPath, body, opts = {}) {
   if (m === "POST" && /^\/api\/publisher\/forum/.test(p)) {
     return { kind: "prompt", featureName: "发布内容到社区论坛" };
   }
+  if (m === "POST" && /^\/api\/site\/activities\/[^/]+\/submit$/.test(p)) {
+    return { kind: "prompt", featureName: "向社区活动帖一键投稿" };
+  }
   if (p === "/api/site/collections") {
     return { kind: "prompt", featureName: "查看网站云端收藏" };
   }

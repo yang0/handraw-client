@@ -15,6 +15,7 @@ import {
 } from "../economy.js";
 import { openRecipeEditor, openRecipeManagerModal } from "./recipes.js";
 import { openPublishModal } from "./publish-modal.js";
+import { createActivitySubmitTriggerButton } from "../activity-submit.js";
 import { mountSlotPanels } from "../plugins-host.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { bindPageImagePaste, importTempReferenceFile, MAX_REF_IMAGES, openReferencePickerModal } from "./ref-picker.js";
@@ -3665,6 +3666,14 @@ export async function renderCreate(root, ctx, params = {}) {
 
     // Stage action bar for completed image
     if (item.status === "done" && item.path) {
+      const activitySubmitBtn = createActivitySubmitTriggerButton(() => ({
+        initialImagePath: item.path || "",
+        initialThumb: item.thumb || item.path || "",
+        initialPrompt: String(item.prompt || item.subject || turn?.userMessage || "").trim(),
+        initialStyle: String(item.style1 || turn?.common?.style1 || "").trim(),
+        initialLayout: String(item.layout || turn?.common?.layout || "").trim(),
+        initialTitle: String(item.title || turn?.title || turn?.userMessage || "桌面端作品").trim(),
+      }));
       stageBox.appendChild(el("div", { class: "sc-stage-actions" },
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
           el("button", {
@@ -3678,6 +3687,7 @@ export async function renderCreate(root, ctx, params = {}) {
               mode: "save_as",
             }),
           }, "💾 保存"),
+          activitySubmitBtn,
           doneTurnItems.length > 1
             ? el("button", {
                 type: "button",

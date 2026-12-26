@@ -95,6 +95,7 @@ const CACHEABLE_GET_RULES = [
   { path: "/api/account/balance", exact: true, freshMs: 20000, staleMs: 180000 },
   { path: "/api/site/discover", exact: true, freshMs: 60000, staleMs: 600000 },
   { path: "/api/site/windvane", exact: true, freshMs: 60000, staleMs: 600000 },
+  { path: "/api/site/activities", exact: true, freshMs: 60000, staleMs: 300000 },
   { path: "/api/site/inspirations", exact: true, freshMs: 30000, staleMs: 300000 },
   { path: "/api/site/history", exact: true, freshMs: 45000, staleMs: 300000 },
   { path: "/api/site/collections", exact: true, freshMs: 45000, staleMs: 300000 },

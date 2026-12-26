@@ -16,6 +16,7 @@ import { initPalette } from "./palette.js";
 import { fallbackPluginIcon } from "./plugin-icons.js";
 import { mountPluginFrame } from "./plugins-host.js";
 import { openPrivacyConsentDialog } from "./consent.js";
+import { clearCachedActiveActivity, formatActivityRewardHook, getCachedActiveActivity, loadSiteActivities, openActivitySubmitModal } from "./activity-submit.js";
 
 function lazyView(loader, exportName) {
   let cachedFn = null;
@@ -137,7 +138,7 @@ function getViewPrefetchURLs(viewId) {
   const mirror = getCachedApi("/api/settings")?.settings?.preferredMarketMirror === "github" ? "github" : "gitee";
   const specs = {
     home: {
-      public: ["/api/works?limit=6&hasImages=1", "/api/settings", "/api/site/discover?swr=1", "/api/site/windvane?swr=1"],
+      public: ["/api/works?limit=6&hasImages=1", "/api/settings", "/api/site/discover?swr=1", "/api/site/windvane?swr=1", "/api/site/activities?swr=1"],
     },
     create: {
       public: ["/api/models", "/api/resources/summary", "/api/resources/styles", "/api/resources/layouts", "/api/resources/colors", "/api/resources/tones", "/api/mine/recipes", "/api/mine/assets", "/api/mine/asset-categories", "/api/resources/assets", "/api/galleries", "/api/settings"],
@@ -1596,6 +1597,24 @@ async function start() {
     if (hint) {
       wrap.appendChild(el("div", { class: "economy-hint" }, hint));
     }
+    const activeAct = getCachedActiveActivity();
+    if (activeAct) {
+      const rewardHook = formatActivityRewardHook(activeAct);
+      wrap.appendChild(el("button", {
+        type: "button",
+        class: "economy-activity-cta",
+        title: activeAct.title,
+        onClick: () => {
+          onClose?.();
+          void openActivitySubmitModal({ activity: activeAct });
+        },
+      },
+        el("span", { class: "activity-seal" }, "活动"),
+        el("span", { class: "economy-activity-cta-text" }, rewardHook ? `本周活动 · ${rewardHook} →` : "参与本周活动晒图免费领 1K →")
+      ));
+    } else {
+      void loadSiteActivities({ swr: true });
+    }
     wrap.appendChild(el("div", { class: "row", style: { justifyContent: "flex-end", paddingTop: "4px", borderTop: "1px solid var(--line)" } },
       el("button", {
         type: "button",
@@ -1899,6 +1918,10 @@ async function start() {
     }
     if (msg.type === "windvane_updated") {
       invalidateApiCache(["/api/site/windvane"]);
+    }
+    if (msg.type === "activities_updated") {
+      clearCachedActiveActivity();
+      invalidateApiCache(["/api/site/activities"]);
     }
     if (msg.type === "inspirations_plaza_updated") {
       invalidateApiCache(["/api/site/inspirations"]);

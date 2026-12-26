@@ -7,6 +7,7 @@ import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import { drawPosts, openPostEditor } from "./posts.js";
 import { openPublishModal } from "./publish-modal.js";
+import { createActivitySubmitTriggerButton } from "../activity-submit.js";
 import { openSaveToAssetKitModal } from "./asset-kits.js";
 import { openWorksCompareModal } from "./works-compare.js";
 import { cleanWorkTitleForStack, groupRunsIntoStacks, openStackViewerModal } from "./works-stack.js";
@@ -3728,6 +3729,18 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
   );
   moreMenuList.addEventListener("click", () => { moreMenu.open = false; });
 
+  const activitySubmitBtn = createActivitySubmitTriggerButton(() => {
+    const curImg = doneImages[activeIdx] || doneImages[0];
+    return {
+      initialImagePath: curImg?.path || "",
+      initialThumb: curImg?.thumb || curImg?.path || "",
+      initialPrompt: String(originalReqText || curImg?.prompt || curImg?.theme || expandedInfo?.defaultPrompt || "").trim(),
+      initialStyle: String(curImg?.style1 || run.style1 || (Array.isArray(run.styles) ? run.styles[0] : "") || "").trim(),
+      initialLayout: String(curImg?.layout || run.layout || "").trim(),
+      initialTitle: cleanWorkTitleForStack(run.title) || "桌面端作品",
+    };
+  }, { canShow: () => doneImages.length > 0 });
+
   const stageDock = el("div", { class: "wd-dock" },
     el("div", { class: "wd-dock-group" },
       copyImgBtn,
@@ -3736,13 +3749,16 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
       sendToRemixBtn,
       editImgBtn
     ),
-    el("div", { class: "wd-dock-group" }, exportBtn, moreMenu)
+    el("div", { class: "wd-dock-group" }, activitySubmitBtn, exportBtn, moreMenu)
   );
   const syncImageActionVisibility = () => {
     const hasImgs = doneImages.length > 0;
     const multi = doneImages.length > 1;
     copyImgBtn.hidden = !hasImgs;
     wechatDragBtn.hidden = !hasImgs;
+    if (typeof activitySubmitBtn._syncActivityVisibility === "function") {
+      activitySubmitBtn._syncActivityVisibility();
+    }
     sendToRemixBtn.hidden = !hasImgs;
     editImgBtn.hidden = !hasImgs;
     exportBtn.hidden = !hasImgs;

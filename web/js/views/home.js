@@ -3,6 +3,7 @@ import { mountSlotPanels } from "../plugins-host.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { openInspirationRemixModal, openWorkRemixModal } from "./work-remix-modal.js";
 import { mountBriefingView } from "./viral-briefing.js";
+import { createHomeActivityBanner, getCachedActiveActivity, loadSiteActivities } from "../activity-submit.js";
 
 const discoveryLabels = { work: "作品", inspiration: "灵感", style: "画风", layout: "图型", topic: "论坛" };
 
@@ -961,6 +962,23 @@ export async function renderHome(container, ctx) {
     );
     root.appendChild(guide);
   }
+
+  // Mount editorial community activity strip right above 每日风向标 (#939).
+  const activityHost = el("div", { class: "home-activity-host" });
+  root.appendChild(activityHost);
+  const renderHomeActivity = (act) => {
+    if (!activityHost.isConnected) return;
+    clear(activityHost);
+    const bar = createHomeActivityBanner(act);
+    if (bar) activityHost.appendChild(bar);
+  };
+  const cachedAct = getCachedActiveActivity();
+  if (cachedAct) {
+    renderHomeActivity(cachedAct);
+  }
+  void loadSiteActivities({ swr: true }).then((res) => {
+    renderHomeActivity(res?.activeActivity || null);
+  });
 
   mountWindvane(root, settRes.settings?.siteBase, ctx);
   const secRecent = el("section", { style: { marginBottom: "22px" } },

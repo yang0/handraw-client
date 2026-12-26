@@ -622,6 +622,8 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/site/history/{id}", s.h(s.siteHistoryDelete))
 	m.HandleFunc("GET /api/site/discover", s.h(s.siteDiscover))
 	m.HandleFunc("GET /api/site/windvane", s.h(s.siteWindvane))
+	m.HandleFunc("GET /api/site/activities", s.h(s.siteActivities))
+	m.HandleFunc("POST /api/site/activities/{id}/submit", s.h(s.siteActivitySubmit))
 	m.HandleFunc("GET /api/site/group-qr", s.h(s.siteGroupQR))
 	m.HandleFunc("GET /api/site/works/{id}", s.h(s.siteWorkDetail))
 	m.HandleFunc("POST /api/site/works/{id}/unlock", s.h(s.siteWorkUnlock))

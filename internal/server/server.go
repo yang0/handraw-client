@@ -144,8 +144,10 @@ type Server struct {
 	remoteNegCache     map[string]remoteNegEntry
 	discoverRefreshMu  sync.Mutex
 	discoverRefreshing bool
-	windvaneRefreshMu  sync.Mutex
-	windvaneRefreshing bool
+	windvaneRefreshMu    sync.Mutex
+	windvaneRefreshing   bool
+	activitiesRefreshMu  sync.Mutex
+	activitiesRefreshing bool
 	plazaCacheMu       sync.Mutex
 	plazaCache         map[string]plazaFeedCacheEntry
 	plazaRefreshing    map[string]bool
