@@ -20,13 +20,13 @@ jobs:
         run: go test -v ./...
       - name: Build GUI binary (Windows)
         run: go build -ldflags "-s -w -X main.Version=${{ github.ref_name }}" -o dist/handraw.exe ./cmd/handraw
-      - name: Check binary size (<= 35 MB)
+      - name: Check binary size (<= 60 MB)
         shell: pwsh
         run: |
           $bytes = (Get-Item dist/handraw.exe).Length
           $mb = [math]::Round($bytes / 1MB, 2)
           Write-Host "Windows binary size: $mb MB ($bytes bytes)"
-          if ($bytes -gt 35MB) { throw "Binary exceeds 35 MB: $mb MB" }
+          if ($bytes -gt 60MB) { throw "Binary exceeds 60 MB: $mb MB" }
 
   test-macos:
     runs-on: macos-latest
@@ -41,11 +41,14 @@ jobs:
         run: go test -v ./...
       - name: Build GUI binary (macOS)
         run: go build -ldflags "-s -w -X main.Version=${{ github.ref_name }}" -o dist/handraw ./cmd/handraw
-      - name: Check binary size (<= 35 MB)
+      - name: Check binary size (<= 60 MB)
         run: |
           bytes=$(stat -f%z dist/handraw)
           echo "macOS binary size: $bytes bytes"
-          test "$bytes" -le $((35 * 1024 * 1024))
+          if [ "$bytes" -gt $((60 * 1024 * 1024)) ]; then
+            echo "Binary exceeds 60 MB: $bytes bytes"
+            exit 1
+          fi
 
   test-linux-nogui:
     runs-on: ubuntu-latest

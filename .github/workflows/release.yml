@@ -150,9 +150,9 @@ jobs:
           Copy-Item $exe (Join-Path $stage "handraw.exe")
           $thumbsPath = Join-Path $resDir "gallery-thumbs.pak"
           try {
-            $meta = Invoke-RestMethod -Uri "https://handraw-style.com/static/client/gallery-thumbs.json" -TimeoutSec 20
+            $meta = Invoke-RestMethod -Uri "https://handraw-style.com/static/client/gallery-thumbs.json" -UserAgent "handraw-client-release/1.0" -TimeoutSec 20
             if ($meta -and $meta.url -and $meta.sha256) {
-              Invoke-WebRequest -Uri $meta.url -OutFile $thumbsPath -TimeoutSec 90
+              Invoke-WebRequest -Uri $meta.url -UserAgent "handraw-client-release/1.0" -OutFile $thumbsPath -TimeoutSec 90
               $gotHash = (Get-FileHash -Path $thumbsPath -Algorithm SHA256).Hash.ToLowerInvariant()
               if ($gotHash -ne $meta.sha256.ToLowerInvariant()) {
                 Remove-Item -Force $thumbsPath -ErrorAction SilentlyContinue
@@ -272,10 +272,13 @@ jobs:
           python3 - "$app/Contents/Resources/gallery-thumbs.pak" <<'PY' || rm -f "$app/Contents/Resources/gallery-thumbs.pak"
           import hashlib, json, sys, urllib.request
           dst = sys.argv[1]
-          meta = json.loads(urllib.request.urlopen("https://handraw-style.com/static/client/gallery-thumbs.json", timeout=20).read())
+          headers = {"User-Agent": "handraw-client-release/1.0"}
+          meta_req = urllib.request.Request("https://handraw-style.com/static/client/gallery-thumbs.json", headers=headers)
+          meta = json.loads(urllib.request.urlopen(meta_req, timeout=20).read())
           url, want = meta.get("url", ""), (meta.get("sha256") or "").lower()
           if url and want:
-              data = urllib.request.urlopen(url, timeout=90).read()
+              pak_req = urllib.request.Request(url, headers=headers)
+              data = urllib.request.urlopen(pak_req, timeout=90).read()
               got = hashlib.sha256(data).hexdigest().lower()
               if got != want:
                   raise RuntimeError(f"sha256 mismatch: got {got} != {want}")
