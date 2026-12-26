@@ -2981,3 +2981,96 @@ func TestTopicEditorDecideLenientJSONAndQuoteRecovery(t *testing.T) {
 		t.Fatalf("expected coerced rejected item, got %+v", decResp.Session.Rejected)
 	}
 }
+
+func TestTopicEditorDecideHydratesOriginalSourcePost(t *testing.T) {
+	srv, h, modelRef, setReply, _ := setupMockTopicEditorLLM(t)
+
+	rrCreate := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors", map[string]any{
+		"templateId": "tpl_xhs_pitfall",
+	})
+	if rrCreate.Code != http.StatusOK {
+		t.Fatalf("create editor failed: %d %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	var cResp struct {
+		Editor TopicEditorDoc `json:"editor"`
+	}
+	_ = json.Unmarshal(rrCreate.Body.Bytes(), &cResp)
+	edID := cResp.Editor.ID
+
+	// Simulate an LLM response that only returns sourceIdx=1 and omits sourceUrl/sourceTitle on primaryPick,
+	// plus returns rejected by partial title — server must deterministically hydrate full original post details (#934).
+	setReply(`{
+  "primaryPick": {
+    "slot": "primary",
+    "goalBadge": "🏆 今日唯一主推",
+    "coverTitle": "算力涨价后，个人开发者3招省钱",
+    "visualScene": "书桌对比卡片展示账单优化前后",
+    "hardReason": "痛点明确、有具体实测数据",
+    "sourceIdx": 1,
+    "recommendedSpec": {"platform": "xiaohongshu", "ratio": "3:4", "layout": "IG-003", "layoutKind": "IG", "style": "FA-002", "pageCount": 4, "outline": ["P1：开发者小陈展示优化前后的账单"]},
+    "lights": {
+      "visualizable": {"status": "green", "reason": "清晰对比"},
+      "hook3s": {"status": "green", "reason": "数字痛点"},
+      "saveWorthy": {"status": "green", "reason": "3招清单"},
+      "infoGap": {"status": "green", "reason": "真实账单"}
+    }
+  },
+  "alternatives": [],
+  "rejected": [
+    {"sourceIdx": 2, "title": "纯搬运新闻稿", "reason": "缺少个人实测", "hitRule": "纯资讯转述", "fatalLight": "infoGap"}
+  ]
+}`)
+
+	rrDec := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/decide", map[string]any{
+		"mode":     "filter",
+		"modelRef": modelRef,
+		"candidates": []map[string]any{
+			{
+				"id":          "windvane:wv_934_1",
+				"sourceType":  "windvane",
+				"platform":    "windvane",
+				"title":       "大厂算力账单收紧与开源生态博弈升温",
+				"summary":     "社群实测多家云厂商算力账单变化与开源替代方案。",
+				"fullText":    "完整原帖正文：社群内多位开发者晒出实测账单，对比缓存与本地模型切流后的真实成本下降曲线。",
+				"authorName":  "旺德福",
+				"sourceUrl":   "https://forum.handraw-style.com/?id=wv_934_1&view=topic",
+				"likes":       42,
+				"views":       680,
+				"publishedAt": time.Now().UTC().Format(time.RFC3339),
+			},
+			{
+				"id":          "windvane:wv_934_2",
+				"sourceType":  "windvane",
+				"platform":    "windvane",
+				"title":       "某模型发布例行公告纯搬运新闻稿",
+				"summary":     "官方新闻通稿转发，无个人评测。",
+				"authorName":  "社区风向标",
+				"sourceUrl":   "https://forum.handraw-style.com/?id=wv_934_2&view=topic",
+				"publishedAt": time.Now().UTC().Format(time.RFC3339),
+			},
+		},
+	})
+	if rrDec.Code != http.StatusOK {
+		t.Fatalf("decide failed: %d %s", rrDec.Code, rrDec.Body.String())
+	}
+	var decResp struct {
+		OK      bool            `json:"ok"`
+		Session TopicSessionDoc `json:"session"`
+	}
+	if err := json.Unmarshal(rrDec.Body.Bytes(), &decResp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	pk := decResp.Session.PrimaryPick
+	if pk == nil {
+		t.Fatalf("expected primaryPick")
+	}
+	if pk.SourceType != "windvane" || pk.SourceTitle != "大厂算力账单收紧与开源生态博弈升温" || pk.SourceURL != "https://forum.handraw-style.com/?id=wv_934_1&view=topic" {
+		t.Fatalf("expected hydrated primaryPick source, got type=%q title=%q url=%q", pk.SourceType, pk.SourceTitle, pk.SourceURL)
+	}
+	if pk.SourceAuthor != "旺德福" || !strings.Contains(pk.SourceExcerpt, "真实成本下降曲线") || pk.SourceViews != 680 {
+		t.Fatalf("expected hydrated author/excerpt/views, got author=%q excerpt=%q views=%d", pk.SourceAuthor, pk.SourceExcerpt, pk.SourceViews)
+	}
+	if len(decResp.Session.Rejected) == 0 || decResp.Session.Rejected[0].SourceURL != "https://forum.handraw-style.com/?id=wv_934_2&view=topic" {
+		t.Fatalf("expected hydrated rejected sourceUrl, got %+v", decResp.Session.Rejected)
+	}
+}

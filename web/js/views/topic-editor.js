@@ -1,5 +1,5 @@
 // 选题主编（选题拍板决策台 + 模拟封面 + 四维选题体检 + 封面试水 PK）(#822, #922)
-import { api, clear, confirmModal, el, localImg, showStackedModal, toast } from "../api.js";
+import { api, clear, confirmModal, copyText, el, localImg, openURL, showStackedModal, toast } from "../api.js";
 import { preflightGeneratePermissions } from "../economy.js";
 import { createHandrawLoaderOverlay } from "../handraw-loader.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -2659,6 +2659,186 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     return { wrapEl, titleEl, subEl, sceneEl, editToggleBtn };
   }
 
+  async function openExternalSourceURL(rawUrl) {
+    const u = String(rawUrl || "").trim();
+    if (!/^https?:\/\//i.test(u)) return;
+    try {
+      await openURL(u);
+    } catch {
+      window.open(u, "_blank", "noopener,noreferrer");
+    }
+  }
+
+  function formatSourceTypeLabel(sourceType, platform) {
+    const st = String(sourceType || "").trim().toLowerCase();
+    const map = {
+      windvane: "🧭 每日风向标",
+      radar: "📡 对标雷达",
+      self: "⭐ 我的账号",
+      vault: "🔥 我的爆款库",
+      archive: "🗂 已购档案",
+      article: "📝 本地文章",
+      works: "🖼️ 历史作品",
+    };
+    const base = map[st] || "";
+    const pKey = String(platform || "").trim().toLowerCase();
+    const pLabel = pKey && !(st === "windvane" && pKey === "windvane")
+      ? (SCOPE_PLATFORM_LABELS[pKey] || EXTRA_PLATFORM_LABELS[pKey] || "")
+      : "";
+    if (base && pLabel) return `${base} · ${pLabel}`;
+    return base || pLabel || "📌 来源原帖";
+  }
+
+  function openSourcePreviewModal(item) {
+    if (!item) return;
+    const title = String(item.sourceTitle || item.title || item.coverTitle || "来源原帖").trim();
+    const url = String(item.sourceUrl || "").trim();
+    const hasHttpUrl = /^https?:\/\//i.test(url);
+    const bodyText = String(item.sourceExcerpt || item.sourceSummary || "").trim();
+    const author = String(item.sourceAuthor || "").trim();
+    const pubAt = String(item.sourcePublishedAt || "").trim();
+    const likes = Number(item.sourceLikes || 0);
+    const views = Number(item.sourceViews || 0);
+    const coverUrl = String(item.sourceCoverUrl || "").trim();
+
+    const metaParts = [formatSourceTypeLabel(item.sourceType, item.sourcePlatform)];
+    if (author) metaParts.push(`作者：${author}`);
+    if (pubAt) {
+      const shortDate = pubAt.length >= 10 ? pubAt.slice(0, 10) : pubAt;
+      metaParts.push(shortDate);
+    }
+    if (views > 0) metaParts.push(`${views} 浏览`);
+    if (likes > 0) metaParts.push(`${likes} 赞`);
+
+    const contentNodes = [
+      el("div", { class: "te-src-modal-meta" }, metaParts.join(" · ")),
+      el("div", { class: "te-src-modal-title" }, title),
+    ];
+    if (coverUrl && (/^https?:\/\//i.test(coverUrl) || coverUrl.startsWith("/files/"))) {
+      contentNodes.push(
+        el("div", { class: "te-src-modal-cover" },
+          el("img", { src: coverUrl, alt: title, loading: "lazy" })
+        )
+      );
+    }
+    if (bodyText) {
+      contentNodes.push(el("div", { class: "te-src-modal-excerpt" }, bodyText));
+    } else {
+      contentNodes.push(
+        el("div", { class: "te-src-modal-empty" },
+          hasHttpUrl
+            ? "该历史记录暂未缓存原帖正文摘录，点击下方「打开原帖」可直接查看完整内容。"
+            : "该条目仅记录了原帖标题，暂无正文摘录或外部链接。"
+        )
+      );
+    }
+    if (hasHttpUrl) {
+      contentNodes.push(
+        el("div", { class: "te-src-modal-url" },
+          el("span", { class: "muted" }, "原链接："),
+          el("a", {
+            href: url,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            onClick: (e) => {
+              e.preventDefault();
+              openExternalSourceURL(url);
+            },
+          }, url)
+        )
+      );
+    }
+
+    let dlg = null;
+    const footerBtns = [];
+    const copyPayload = [title, bodyText, hasHttpUrl ? url : ""].filter(Boolean).join("\n\n");
+    if (copyPayload) {
+      footerBtns.push(
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: async () => {
+            try {
+              await copyText(copyPayload);
+              toast("已复制原帖内容");
+            } catch {
+              toast("复制失败");
+            }
+          },
+        }, "📋 复制原帖")
+      );
+    }
+    if (hasHttpUrl) {
+      footerBtns.push(
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          onClick: () => openExternalSourceURL(url),
+        }, "↗ 浏览器打开原帖")
+      );
+    }
+    footerBtns.push(
+      el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: () => dlg?.close?.(),
+      }, "关闭")
+    );
+    dlg = showStackedModal("📄 来源原帖详情", el("div", { class: "te-src-modal-body" }, ...contentNodes), footerBtns);
+  }
+
+  function buildPickSourceStrip(pick) {
+    const srcTitle = String(pick?.sourceTitle || "").trim();
+    const srcUrl = String(pick?.sourceUrl || "").trim();
+    const hasHttpUrl = /^https?:\/\//i.test(srcUrl);
+    const hasDetail = Boolean(srcTitle || hasHttpUrl || pick?.sourceExcerpt || pick?.sourceSummary);
+    if (!hasDetail) return null;
+
+    const badgeText = formatSourceTypeLabel(pick.sourceType, pick.sourcePlatform);
+    const displayTitle = srcTitle || (hasHttpUrl ? srcUrl : "查看原帖摘录");
+    const subBits = [];
+    if (pick.sourceAuthor) subBits.push(pick.sourceAuthor);
+    if (Number(pick.sourceViews || 0) > 0) subBits.push(`${pick.sourceViews} 浏览`);
+    if (Number(pick.sourceLikes || 0) > 0) subBits.push(`${pick.sourceLikes} 赞`);
+
+    const btns = [
+      el("button", {
+        type: "button",
+        class: "te-source-btn",
+        title: "在应用内查看原帖完整摘录、作者与链接",
+        onClick: () => openSourcePreviewModal(pick),
+      }, "📄 查看原帖"),
+    ];
+    if (hasHttpUrl) {
+      btns.push(
+        el("button", {
+          type: "button",
+          class: "te-source-btn is-link",
+          title: `在浏览器打开原帖：${srcUrl}`,
+          onClick: () => openExternalSourceURL(srcUrl),
+        }, "↗ 原文")
+      );
+    }
+
+    return el(
+      "div",
+      { class: "te-source-strip" },
+      el(
+        "div",
+        { class: "te-source-main" },
+        el("span", { class: "te-source-badge" }, badgeText),
+        el("button", {
+          type: "button",
+          class: "te-source-title-btn",
+          title: `点击查看原帖：${displayTitle}`,
+          onClick: () => openSourcePreviewModal(pick),
+        }, displayTitle),
+        subBits.length ? el("span", { class: "te-source-meta" }, subBits.join(" · ")) : null
+      ),
+      el("div", { class: "te-source-acts" }, ...btns)
+    );
+  }
+
   function renderPickCard(pick, isPrimary) {
     const ed = activeEditor();
     const sess = state.currentSession;
@@ -2891,7 +3071,8 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
               { class: "te-evidence-line" },
               [pick.matchedPattern ? `命中母题：${pick.matchedPattern}` : "", pick.evidenceSource ? `依据：${pick.evidenceSource}` : ""].filter(Boolean).join(" · ")
             )
-          : null
+          : null,
+        buildPickSourceStrip(pick)
       ),
       outlineEl,
       el(
@@ -3196,15 +3377,42 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
           el(
             "div",
             { class: "te-rejected-list" },
-            ...rejected.map((rej) =>
-              el(
+            ...rejected.map((rej) => {
+              const rejUrl = String(rej.sourceUrl || "").trim();
+              const hasRejUrl = /^https?:\/\//i.test(rejUrl);
+              const hasRejDetail = Boolean(hasRejUrl || rej.sourceExcerpt || rej.sourceSummary);
+              return el(
                 "div",
                 { class: "te-rejected-item" },
-                el("strong", { style: { color: "#8f3122" } }, `✕ ${rej.title}`),
+                el(
+                  "div",
+                  { class: "te-rejected-head" },
+                  el("strong", { style: { color: "#8f3122" } }, `✕ ${rej.title}`),
+                  hasRejDetail
+                    ? el(
+                        "div",
+                        { class: "te-source-acts" },
+                        el("button", {
+                          type: "button",
+                          class: "te-source-btn",
+                          title: "查看被淘汰的原帖摘录",
+                          onClick: () => openSourcePreviewModal(rej),
+                        }, "📄 原帖"),
+                        hasRejUrl
+                          ? el("button", {
+                              type: "button",
+                              class: "te-source-btn is-link",
+                              title: `在浏览器打开原帖：${rejUrl}`,
+                              onClick: () => openExternalSourceURL(rejUrl),
+                            }, "↗ 原文")
+                          : null
+                      )
+                    : null
+                ),
                 el("div", null, rej.reason),
                 rej.hitRule ? el("div", { class: "muted", style: { fontSize: "11.5px" } }, `命中避雷：${rej.hitRule}`) : null
-              )
-            )
+              );
+            })
           )
         )
       : null;

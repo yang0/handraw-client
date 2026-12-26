@@ -153,30 +153,73 @@ type TopicVisualRecipe struct {
 
 // TopicPickCard is one simulated cover decision card returned by the toxic editor.
 type TopicPickCard struct {
-	ID              string            `json:"id"`
-	Slot            string            `json:"slot"`      // primary | alt_traffic | alt_followers | alt_explore
-	GoalBadge       string            `json:"goalBadge"` // 今日主推 | 拉流量·引评论 | 涨精准粉·立人设 | 20%跨界探索
-	CoverTitle      string            `json:"coverTitle"`
-	CoverSubtitle   string            `json:"coverSubtitle,omitempty"`
-	VisualScene     string            `json:"visualScene"`
-	AngleSummary    string            `json:"angleSummary,omitempty"`
-	HardReason      string            `json:"hardReason"`
-	MatchedPattern  string            `json:"matchedPattern,omitempty"`
-	EvidenceSource  string            `json:"evidenceSource,omitempty"`
-	CommentSignals  []string          `json:"commentSignals,omitempty"`
-	SourceTitle     string            `json:"sourceTitle,omitempty"`
-	SourceURL       string            `json:"sourceUrl,omitempty"`
-	RecommendedSpec TopicVisualRecipe `json:"recommendedSpec"`
-	Lights          TopicFourLights   `json:"lights"`
-	Feedback        string            `json:"feedback,omitempty"` // accepted | rejected | ""
+	ID                string            `json:"id"`
+	Slot              string            `json:"slot"`      // primary | alt_traffic | alt_followers | alt_explore
+	GoalBadge         string            `json:"goalBadge"` // 今日主推 | 拉流量·引评论 | 涨精准粉·立人设 | 20%跨界探索
+	CoverTitle        string            `json:"coverTitle"`
+	CoverSubtitle     string            `json:"coverSubtitle,omitempty"`
+	VisualScene       string            `json:"visualScene"`
+	AngleSummary      string            `json:"angleSummary,omitempty"`
+	HardReason        string            `json:"hardReason"`
+	MatchedPattern    string            `json:"matchedPattern,omitempty"`
+	EvidenceSource    string            `json:"evidenceSource,omitempty"`
+	CommentSignals    []string          `json:"commentSignals,omitempty"`
+	SourceIdx         int               `json:"sourceIdx,omitempty"`
+	SourceType        string            `json:"sourceType,omitempty"` // windvane | radar | vault | archive | article | works | self
+	SourceID          string            `json:"sourceId,omitempty"`
+	SourcePlatform    string            `json:"sourcePlatform,omitempty"`
+	SourceAuthor      string            `json:"sourceAuthor,omitempty"`
+	SourceTitle       string            `json:"sourceTitle,omitempty"`
+	SourceURL         string            `json:"sourceUrl,omitempty"`
+	SourceSummary     string            `json:"sourceSummary,omitempty"`
+	SourceExcerpt     string            `json:"sourceExcerpt,omitempty"`
+	SourceCoverURL    string            `json:"sourceCoverUrl,omitempty"`
+	SourceLikes       int64             `json:"sourceLikes,omitempty"`
+	SourceViews       int64             `json:"sourceViews,omitempty"`
+	SourcePublishedAt string            `json:"sourcePublishedAt,omitempty"`
+	RecommendedSpec   TopicVisualRecipe `json:"recommendedSpec"`
+	Lights            TopicFourLights   `json:"lights"`
+	Feedback          string            `json:"feedback,omitempty"` // accepted | rejected | ""
 }
 
 // TopicRejectedItem explains why a candidate idea was eliminated by the toxic editor.
 type TopicRejectedItem struct {
-	Title      string `json:"title"`
-	Reason     string `json:"reason"`
-	HitRule    string `json:"hitRule,omitempty"`
-	FatalLight string `json:"fatalLight,omitempty"`
+	Title          string `json:"title"`
+	Reason         string `json:"reason"`
+	HitRule        string `json:"hitRule,omitempty"`
+	FatalLight     string `json:"fatalLight,omitempty"`
+	SourceIdx      int    `json:"sourceIdx,omitempty"`
+	SourceType     string `json:"sourceType,omitempty"`
+	SourceID       string `json:"sourceId,omitempty"`
+	SourcePlatform string `json:"sourcePlatform,omitempty"`
+	SourceAuthor   string `json:"sourceAuthor,omitempty"`
+	SourceURL      string `json:"sourceUrl,omitempty"`
+	SourceSummary  string `json:"sourceSummary,omitempty"`
+	SourceExcerpt  string `json:"sourceExcerpt,omitempty"`
+}
+
+func topicCandidateExcerpt(c TopicCandidateInput, maxRunes int) string {
+	raw := firstStr(strings.TrimSpace(c.FullText), strings.TrimSpace(c.Transcript), strings.TrimSpace(c.Summary))
+	if raw == "" {
+		return ""
+	}
+	return firstNRunes(raw, maxRunes)
+}
+
+func makeTopicRejectedFromCandidate(c TopicCandidateInput, reason, hitRule, fatalLight string) TopicRejectedItem {
+	return TopicRejectedItem{
+		Title:          firstNRunes(strings.TrimSpace(c.Title), 60),
+		Reason:         reason,
+		HitRule:        hitRule,
+		FatalLight:     fatalLight,
+		SourceType:     strings.TrimSpace(c.SourceType),
+		SourceID:       strings.TrimSpace(c.ID),
+		SourcePlatform: strings.TrimSpace(c.Platform),
+		SourceAuthor:   strings.TrimSpace(c.AuthorName),
+		SourceURL:      strings.TrimSpace(c.SourceURL),
+		SourceSummary:  firstNRunes(strings.TrimSpace(c.Summary), 260),
+		SourceExcerpt:  topicCandidateExcerpt(c, 1200),
+	}
 }
 
 // TopicPKEntry tracks a low-cost 1-image cover trial run for A/B visual PK.
@@ -1158,12 +1201,12 @@ func rankTopicFilterCandidatesWithOpts(
 				hitPrefix = "红线一票否决："
 				reasonFmt = "直接命中主编避雷红线（匹配度 %.0f%%），初筛直接淘汰"
 			}
-			autoDropped = append(autoDropped, TopicRejectedItem{
-				Title:      firstNRunes(title, 48),
-				Reason:     fmt.Sprintf(reasonFmt, maxNegSim*100),
-				HitRule:    hitPrefix + negLabel,
-				FatalLight: "infoGap",
-			})
+			autoDropped = append(autoDropped, makeTopicRejectedFromCandidate(
+				c,
+				fmt.Sprintf(reasonFmt, maxNegSim*100),
+				hitPrefix+negLabel,
+				"infoGap",
+			))
 			continue
 		}
 		scored = append(scored, scoredTopicCandidate{
@@ -1191,23 +1234,24 @@ func rankTopicFilterCandidatesWithOpts(
 			}
 		}
 		if isDup {
-			autoDropped = append(autoDropped, TopicRejectedItem{
-				Title:      firstNRunes(sc.Item.Title, 48),
-				Reason:     "与同批更高优候选高度同质，去重淘汰",
-				HitRule:    "多样性聚类去重",
-				FatalLight: "infoGap",
-			})
+			autoDropped = append(autoDropped, makeTopicRejectedFromCandidate(
+				sc.Item,
+				"与同批更高优候选高度同质，去重淘汰",
+				"多样性聚类去重",
+				"infoGap",
+			))
 			continue
 		}
 		if len(shortlisted) < 12 {
 			shortlisted = append(shortlisted, sc)
 			keptBigrams = append(keptBigrams, bg)
 		} else if len(autoDropped) < 6 {
-			autoDropped = append(autoDropped, TopicRejectedItem{
-				Title:   firstNRunes(sc.Item.Title, 48),
-				Reason:  "初筛匹配度偏低，未进入主编终审",
-				HitRule: "初筛减法淘汰",
-			})
+			autoDropped = append(autoDropped, makeTopicRejectedFromCandidate(
+				sc.Item,
+				"初筛匹配度偏低，未进入主编终审",
+				"初筛减法淘汰",
+				"",
+			))
 		}
 	}
 	return shortlisted, autoDropped

@@ -450,6 +450,9 @@ func coerceTopicPickCard(v any) *TopicPickCard {
 		MatchedPattern: coerceTopicString(topicMapGet(m, "matchedPattern", "matched_pattern", "pattern")),
 		EvidenceSource: coerceTopicString(topicMapGet(m, "evidenceSource", "evidence_source", "evidence")),
 		CommentSignals: coerceTopicStringSlice(topicMapGet(m, "commentSignals", "comment_signals"), false),
+		SourceIdx:      coerceTopicInt(topicMapGet(m, "sourceIdx", "source_idx", "candidateIdx", "candidate_idx")),
+		SourceType:     coerceTopicString(topicMapGet(m, "sourceType", "source_type")),
+		SourceID:       coerceTopicString(topicMapGet(m, "sourceId", "source_id")),
 		SourceTitle:    coerceTopicString(topicMapGet(m, "sourceTitle", "source_title")),
 		SourceURL:      coerceTopicString(topicMapGet(m, "sourceUrl", "source_url", "url")),
 		Feedback:       coerceTopicString(topicMapGet(m, "feedback")),
@@ -503,6 +506,8 @@ func coerceTopicRejectedList(v any) []TopicRejectedItem {
 				Reason:     reason,
 				HitRule:    coerceTopicString(topicMapGet(m, "hitRule", "hit_rule", "rule")),
 				FatalLight: coerceTopicString(topicMapGet(m, "fatalLight", "fatal_light", "light")),
+				SourceIdx:  coerceTopicInt(topicMapGet(m, "sourceIdx", "source_idx", "candidateIdx")),
+				SourceURL:  coerceTopicString(topicMapGet(m, "sourceUrl", "source_url", "url")),
 			})
 		case string:
 			if s := strings.TrimSpace(m); s != "" {
@@ -569,6 +574,178 @@ func (s *Server) parseTopicDecisionPayload(raw, finishReason string) (*topicDeci
 		s.Log.Info("topic_editor_json_lenient_recovered", "op", "decide", "alts", len(res.Alternatives), "rejected", len(res.Rejected))
 	}
 	return res, nil
+}
+
+func matchTopicCandidateFromPools(sourceIdx int, sourceURL, sourceTitle, secondaryHint string, primaryPool, fallbackPool []TopicCandidateInput) (TopicCandidateInput, bool) {
+	// 1. Direct 1-based candidate index reference from prompt [#N] (#934).
+	if sourceIdx >= 1 && sourceIdx <= len(primaryPool) {
+		return primaryPool[sourceIdx-1], true
+	}
+
+	allPools := make([]TopicCandidateInput, 0, len(primaryPool)+len(fallbackPool))
+	allPools = append(allPools, primaryPool...)
+	allPools = append(allPools, fallbackPool...)
+	if len(allPools) == 0 {
+		return TopicCandidateInput{}, false
+	}
+
+	// 2. Normalized URL exact match.
+	if wantURL := normalizeTopicDedupURL(sourceURL); wantURL != "" {
+		for _, c := range allPools {
+			if normalizeTopicDedupURL(c.SourceURL) == wantURL {
+				return c, true
+			}
+		}
+	}
+
+	// 3. Title exact / substring / bigram similarity match.
+	matchByTitle := func(query string, minSim float64) (TopicCandidateInput, bool) {
+		q := strings.TrimSpace(query)
+		if q == "" {
+			return TopicCandidateInput{}, false
+		}
+		qNorm := normalizeTopicDedupTitle(q)
+		qBg := extractTopicBigrams(q)
+		var best TopicCandidateInput
+		bestScore := 0.0
+		for _, c := range allPools {
+			ct := strings.TrimSpace(c.Title)
+			if ct == "" {
+				continue
+			}
+			cNorm := normalizeTopicDedupTitle(ct)
+			if qNorm != "" && cNorm != "" {
+				if qNorm == cNorm {
+					return c, true
+				}
+				if len([]rune(qNorm)) >= 6 && (strings.Contains(cNorm, qNorm) || strings.Contains(qNorm, cNorm)) {
+					if 0.92 > bestScore {
+						bestScore = 0.92
+						best = c
+					}
+					continue
+				}
+			}
+			if len(qBg) > 0 {
+				cBg := extractTopicBigrams(ct)
+				sim := bigramContainment(qBg, cBg)
+				if jac := bigramJaccard(qBg, cBg); jac > sim {
+					sim = jac
+				}
+				if sim > bestScore {
+					bestScore = sim
+					best = c
+				}
+			}
+		}
+		if bestScore >= minSim {
+			return best, true
+		}
+		return TopicCandidateInput{}, false
+	}
+
+	if hit, ok := matchByTitle(sourceTitle, 0.42); ok {
+		return hit, true
+	}
+	if hit, ok := matchByTitle(secondaryHint, 0.55); ok {
+		return hit, true
+	}
+	// 4. If exactly 1 candidate was pinned into filter mode (e.g. single-item windvane/radar handoff), bind it directly.
+	if len(primaryPool) == 1 && len(fallbackPool) <= 1 {
+		return primaryPool[0], true
+	}
+	return TopicCandidateInput{}, false
+}
+
+func hydrateTopicPickSource(pick *TopicPickCard, primaryPool, fallbackPool []TopicCandidateInput) {
+	if pick == nil {
+		return
+	}
+	c, ok := matchTopicCandidateFromPools(
+		pick.SourceIdx,
+		pick.SourceURL,
+		pick.SourceTitle,
+		strings.TrimSpace(pick.EvidenceSource+" "+pick.CoverTitle),
+		primaryPool,
+		fallbackPool,
+	)
+	if !ok {
+		return
+	}
+	if t := strings.TrimSpace(c.Title); t != "" {
+		pick.SourceTitle = t
+	}
+	if u := strings.TrimSpace(c.SourceURL); u != "" {
+		pick.SourceURL = u
+	}
+	if st := strings.TrimSpace(c.SourceType); st != "" {
+		pick.SourceType = st
+	}
+	if sid := strings.TrimSpace(c.ID); sid != "" {
+		pick.SourceID = sid
+	}
+	if pl := strings.TrimSpace(c.Platform); pl != "" {
+		pick.SourcePlatform = pl
+	}
+	if au := strings.TrimSpace(c.AuthorName); au != "" {
+		pick.SourceAuthor = au
+	}
+	if sm := strings.TrimSpace(c.Summary); sm != "" {
+		pick.SourceSummary = firstNRunes(sm, 320)
+	}
+	if ex := topicCandidateExcerpt(c, 1600); ex != "" {
+		pick.SourceExcerpt = ex
+	}
+	if cv := strings.TrimSpace(c.CoverURL); cv != "" {
+		pick.SourceCoverURL = cv
+	}
+	if c.Likes > 0 {
+		pick.SourceLikes = c.Likes
+	}
+	if c.Views > 0 {
+		pick.SourceViews = c.Views
+	}
+	if pa := strings.TrimSpace(c.PublishedAt); pa != "" {
+		pick.SourcePublishedAt = pa
+	}
+}
+
+func hydrateTopicRejectedSource(rej *TopicRejectedItem, primaryPool, fallbackPool []TopicCandidateInput) {
+	if rej == nil {
+		return
+	}
+	c, ok := matchTopicCandidateFromPools(
+		rej.SourceIdx,
+		rej.SourceURL,
+		rej.Title,
+		"",
+		primaryPool,
+		fallbackPool,
+	)
+	if !ok {
+		return
+	}
+	if u := strings.TrimSpace(c.SourceURL); u != "" {
+		rej.SourceURL = u
+	}
+	if st := strings.TrimSpace(c.SourceType); st != "" {
+		rej.SourceType = st
+	}
+	if sid := strings.TrimSpace(c.ID); sid != "" {
+		rej.SourceID = sid
+	}
+	if pl := strings.TrimSpace(c.Platform); pl != "" {
+		rej.SourcePlatform = pl
+	}
+	if au := strings.TrimSpace(c.AuthorName); au != "" {
+		rej.SourceAuthor = au
+	}
+	if sm := strings.TrimSpace(c.Summary); sm != "" {
+		rej.SourceSummary = firstNRunes(sm, 260)
+	}
+	if ex := topicCandidateExcerpt(c, 1200); ex != "" {
+		rej.SourceExcerpt = ex
+	}
 }
 
 func (s *Server) buildTopicCatalogPromptSnippet(hintText string) string {
@@ -2274,8 +2451,9 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
     "matchedPattern": "命中的母版名",
     "evidenceSource": "证据来源（如：命中母版#1 / 历史2篇同类小爆 / 雷达3.2x高爆发动态）",
     "commentSignals": ["如引用了候选热评中的提问/抱怨/求模板需求，在此列出1-2条精炼信号，无则留空数组"],
-    "sourceTitle": "如源自某候选素材则填原标题，否则留空",
-    "sourceUrl": "如有则保留原链接",
+    "sourceIdx": 1,
+    "sourceTitle": "如源自候选列表某条素材，必须原样填其原标题；纯原创留空",
+    "sourceUrl": "如源自候选素材则原样保留其 URL，否则留空",
     "recommendedSpec": {
       "platform": "%s",
       "ratio": "%s",
@@ -2294,7 +2472,7 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
   },
   "alternatives": [],
   "rejected": [
-    {"title": "被淘汰的想法或素材", "reason": "毒舌具体淘汰理由", "hitRule": "命中的红线名", "fatalLight": "visualizable|hook3s|saveWorthy|infoGap"}
+    {"sourceIdx": 2, "title": "被淘汰的想法或素材", "reason": "毒舌具体淘汰理由", "hitRule": "命中的红线名", "fatalLight": "visualizable|hook3s|saveWorthy|infoGap"}
   ]
 }
 
@@ -2306,13 +2484,15 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 			usedVersion, evalEd.SkillID, evalEd.Name, firstNRunes(compiledMD, topicCompiledMDMaxRunes))
 	}
 
+	var promptSourcePool []TopicCandidateInput
 	var user strings.Builder
 	switch mode {
 	case "filter":
-		user.WriteString(fmt.Sprintf("【任务模式：漏斗筛选（从以下 %d 条初筛候选中毙掉 80%%，拍板 1 个主推 + 最多 2 个备选，其余写入 rejected）】\n", len(shortlisted)))
+		user.WriteString(fmt.Sprintf("【任务模式：漏斗筛选（从以下 %d 条初筛候选中毙掉 80%%，拍板 1 个主推 + 最多 2 个备选，其余写入 rejected；务必在 sourceIdx 中填对应的 [#序号] 并在 sourceTitle / sourceUrl 保留原帖信息）】\n", len(shortlisted)))
 		for i, sc := range shortlisted {
 			it := sc.Item
-			line := fmt.Sprintf("%d. 《%s》", i+1, firstNRunes(it.Title, 60))
+			promptSourcePool = append(promptSourcePool, it)
+			line := fmt.Sprintf("[#%d] 《%s》", i+1, firstNRunes(it.Title, 60))
 			if it.Platform != "" {
 				line += " [" + it.Platform + "]"
 			}
@@ -2374,9 +2554,10 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 			}
 			balancedCtx := balanceTopicCandidatesBySource(ctxPool.Items, 14)
 			if len(balancedCtx) > 0 {
-				user.WriteString("\n【本地实时热点与热评参考（请优先结合这些真实信号出题，并在 evidenceSource / commentSignals 中注明来源）】\n")
-				for _, it := range balancedCtx {
-					line := fmt.Sprintf("- [%s] 《%s》", it.SourceType, firstNRunes(it.Title, 52))
+				user.WriteString("\n【本地实时热点与热评参考（请优先结合这些真实信号出题，并在 sourceIdx / sourceTitle / sourceUrl / evidenceSource 中注明对应的 [#序号] 原帖来源）】\n")
+				for i, it := range balancedCtx {
+					promptSourcePool = append(promptSourcePool, it)
+					line := fmt.Sprintf("[#%d] [%s] 《%s》", i+1, it.SourceType, firstNRunes(it.Title, 52))
 					if it.Outlier >= 1.8 {
 						line += fmt.Sprintf(" %.1fx", it.Outlier)
 					}
@@ -2385,6 +2566,9 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 					}
 					if len(it.TopComments) > 0 {
 						line += " | 热评:" + strings.Join(it.TopComments[:minInt(2, len(it.TopComments))], " / ")
+					}
+					if it.SourceURL != "" {
+						line += " | URL:" + it.SourceURL
 					}
 					user.WriteString(line + "\n")
 				}
@@ -2464,6 +2648,7 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 	}
 
 	s.normalizePickCard(parsed.PrimaryPick, "primary", "🏆 今日唯一主推", targetPlatform)
+	hydrateTopicPickSource(parsed.PrimaryPick, promptSourcePool, candidates)
 	if len(parsed.Alternatives) > 2 {
 		parsed.Alternatives = parsed.Alternatives[:2]
 	}
@@ -2475,6 +2660,10 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 			defBadge = "✨ 20% 跨界探索"
 		}
 		s.normalizePickCard(&parsed.Alternatives[i], defSlot, defBadge, targetPlatform)
+		hydrateTopicPickSource(&parsed.Alternatives[i], promptSourcePool, candidates)
+	}
+	for i := range parsed.Rejected {
+		hydrateTopicRejectedSource(&parsed.Rejected[i], promptSourcePool, candidates)
 	}
 	allRejected := append(parsed.Rejected, autoDropped...)
 	if len(allRejected) > 10 {
