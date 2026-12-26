@@ -551,8 +551,8 @@ export async function openBriefingSettingsModal({
 /**
  * Mounts the Personal Daily Creative Briefing view.
  * Supports:
- *   variant: "home" (compact top-5 card feed for Home dual tab)
- *   variant: "full" (full Viral Radar briefing workbench with history pills, filters, settings & fallback signals)
+ *   variant: "home" (2-column editorial Master-Detail briefing for Home dual tab)
+ *   variant: "full" (full Viral Radar briefing workbench with multi-column magazine grid, history pills, filters, settings & fallback signals)
  */
 export function mountBriefingView(host, ctx, opts = {}) {
   const variant = opts.variant === "home" ? "home" : "full";
@@ -572,7 +572,7 @@ export function mountBriefingView(host, ctx, opts = {}) {
     hasLocalSources: Boolean(_cachedLatest?.hasLocalSources),
     activeRunId: String(opts.initialRunId || _cachedLatest?.run?.id || ""),
     filter: "all",
-    homeExpanded: false,
+    homeActiveIdx: 0,
     generating: Boolean(_cachedLatest?.runningJob),
   };
 
@@ -583,6 +583,19 @@ export function mountBriefingView(host, ctx, opts = {}) {
   let unsubSSE = null;
   let destroyed = false;
   let loadSeq = 0;
+
+  function clampHomeActiveIdx(clusters, resetIfChanged = false) {
+    if (resetIfChanged) {
+      state.homeActiveIdx = 0;
+      return;
+    }
+    const maxLen = Math.min(6, Array.isArray(clusters) ? clusters.length : 0);
+    if (maxLen <= 0) {
+      state.homeActiveIdx = 0;
+    } else if (state.homeActiveIdx < 0 || state.homeActiveIdx >= maxLen) {
+      state.homeActiveIdx = 0;
+    }
+  }
 
   function notifyMeta() {
     if (typeof opts.onMetaChange !== "function") return;
@@ -630,8 +643,10 @@ export function mountBriefingView(host, ctx, opts = {}) {
         return;
       }
 
+      const prevRunId = state.run?.id || "";
       state.run = res?.run || null;
       state.activeRunId = state.run?.id || "";
+      clampHomeActiveIdx(state.run?.clusters, Boolean(state.activeRunId && state.activeRunId !== prevRunId));
       render();
       notifyMeta();
       if (typeof opts.onLoaded === "function") {
@@ -659,6 +674,7 @@ export function mountBriefingView(host, ctx, opts = {}) {
         state.run = res.run;
         state.activeRunId = res.run.id;
         state.filter = "all";
+        clampHomeActiveIdx(res.run.clusters, true);
         render();
         notifyMeta();
       }
@@ -783,16 +799,7 @@ export function mountBriefingView(host, ctx, opts = {}) {
     });
   }
 
-  function renderClusterCard(cluster, run, index) {
-    const tier = getScoreTier(cluster.score);
-    const pMeta = getPlatformMeta(cluster.primaryPlatform);
-    const relTime = formatRelativeTime(cluster.publishedAt);
-    const sourceCount = Number(cluster.sourceCount || 0);
-    const relatedSources = Array.isArray(cluster.relatedSources) ? cluster.relatedSources : [];
-    const historyLinks = Array.isArray(cluster.historyLinks) ? cluster.historyLinks : [];
-    const tags = Array.isArray(cluster.tags) ? cluster.tags.filter(Boolean).slice(0, 5) : [];
-    const metrics = cluster.metrics || {};
-
+  function createFeedbackControls(cluster, run) {
     let currentVerdict = String(cluster.feedback || "").toLowerCase();
     let fbBusy = false;
 
@@ -851,114 +858,13 @@ export function mountBriefingView(host, ctx, opts = {}) {
       }
     }
 
-    // Expandable detail drawer (strictly local DOM toggle — HP-003 zero scroll jump)
-    const hasDrawerContent = Boolean(
-      (cluster.reason && cluster.reason.trim()) ||
-      relatedSources.length > 0 ||
-      historyLinks.length > 0
-    );
-    let drawerExpanded = false;
-    let drawerEl = null;
-    let detailToggleBtn = null;
+    return el("div", { class: "brf-fb-group" }, upBtn, downBtn);
+  }
 
-    if (hasDrawerContent) {
-      const reasonBlock = cluster.reason
-        ? el("div", { class: "brf-drawer-sec" },
-            el("div", { class: "brf-drawer-label" }, "入选理由"),
-            el("p", { class: "brf-drawer-text" }, cluster.reason)
-          )
-        : null;
-
-      const sourcesBlock = relatedSources.length > 0
-        ? el("div", { class: "brf-drawer-sec" },
-            el("div", { class: "brf-drawer-label" }, `多源线索（${relatedSources.length} 条）`),
-            el("div", { class: "brf-rel-list" },
-              ...relatedSources.map((src) => {
-                const sp = getPlatformMeta(src.platform);
-                const linkNode = src.url
-                  ? el("a", {
-                      class: "brf-rel-title",
-                      href: src.url,
-                      onClick: (e) => {
-                        e.preventDefault();
-                        void openURL(src.url).catch((err) => toast(err?.message || "打开链接失败"));
-                      },
-                    }, src.title || src.url)
-                  : el("span", { class: "brf-rel-title" }, src.title || "相关线索");
-                return el("div", { class: "brf-rel-item" },
-                  el("div", { class: "brf-rel-head" },
-                    el("span", { class: `vr-plat-badge is-${sp.tone} brf-plat-inline` }, sp.short),
-                    linkNode,
-                    src.author ? el("span", { class: "muted brf-rel-author" }, src.author) : null,
-                    Number(src.score || 0) > 0 ? el("span", { class: "brf-rel-score" }, Number(src.score).toFixed(1)) : null
-                  ),
-                  src.summary ? el("p", { class: "brf-rel-sum muted" }, src.summary) : null
-                );
-              })
-            )
-          )
-        : null;
-
-      const historyBlock = historyLinks.length > 0
-        ? el("div", { class: "brf-drawer-sec" },
-            el("div", { class: "brf-drawer-label" }, `历史关联（${historyLinks.length} 条）`),
-            el("div", { class: "brf-hist-list" },
-              ...historyLinks.map((hl) => {
-                const kLabel = HISTORY_KIND_LABEL[hl.kind] || "相关记录";
-                return el("button", {
-                  type: "button",
-                  class: "brf-hist-item",
-                  onClick: () => {
-                    if (hl.kind === "article" && hl.id) {
-                      ctx?.go?.("article", { openVaultFile: hl.id });
-                    } else if (hl.kind === "briefing" && hl.id) {
-                      if (variant === "full") {
-                        void loadRunById(hl.id);
-                      } else {
-                        ctx?.go?.("viral", { tab: "radar", expandBriefing: true, briefingRunId: hl.id });
-                      }
-                    } else {
-                      ctx?.go?.("viral", { tab: "vault", openVaultItemId: hl.id || "" });
-                    }
-                  },
-                },
-                  el("span", { class: `brf-hist-kind is-${hl.kind || "other"}` }, kLabel),
-                  el("span", { class: "brf-hist-main" },
-                    el("strong", { class: "brf-hist-title" }, hl.title || "查看记录"),
-                    hl.snippet ? el("span", { class: "brf-hist-snip muted" }, hl.snippet) : null
-                  ),
-                  hl.date ? el("span", { class: "brf-hist-date muted" }, hl.date) : null,
-                  el("span", { class: "brf-hist-arrow", "aria-hidden": "true" }, "→")
-                );
-              })
-            )
-          )
-        : null;
-
-      drawerEl = el("div", { class: "brf-card-drawer", hidden: true },
-        reasonBlock,
-        sourcesBlock,
-        historyBlock
-      );
-
-      detailToggleBtn = el("button", {
-        type: "button",
-        class: "btn btn-sm brf-detail-toggle",
-        "aria-expanded": "false",
-        onClick: () => {
-          drawerExpanded = !drawerExpanded;
-          drawerEl.hidden = !drawerExpanded;
-          detailToggleBtn.setAttribute("aria-expanded", String(drawerExpanded));
-          detailToggleBtn.classList.toggle("is-open", drawerExpanded);
-          detailToggleBtn.textContent = drawerExpanded ? "收起详情 ▴" : "展开详情 ▾";
-        },
-      }, "展开详情 ▾");
-    }
-
-    // 4 Closed-Loop Action Buttons (exact contract #29)
+  function createActionButtons(cluster, run) {
     const btnTopicEditor = el("button", {
       type: "button",
-      class: "btn btn-sm brf-act-btn",
+      class: "brf-action-btn",
       title: "带着这条线索进入选题决策台深挖角度",
       onClick: () => {
         ctx?.go?.("viral", {
@@ -971,14 +877,14 @@ export function mountBriefingView(host, ctx, opts = {}) {
 
     const btnWriteArticle = el("button", {
       type: "button",
-      class: "btn btn-sm brf-act-btn",
+      class: "brf-action-btn",
       title: "导出为选题大纲并在文章工作台直接开始写作",
       onClick: (e) => void exportBriefingToArticle(run?.id, cluster.id, e.currentTarget, { openAssistant: true }),
     }, "✍️ 写文章");
 
     const btnCanvas = el("button", {
       type: "button",
-      class: "btn btn-sm brf-act-btn",
+      class: "brf-action-btn",
       title: "送入自由画布策划图文卡片或配图分镜",
       onClick: () => {
         ctx?.go?.("canvas", { fromTranscript: buildCanvasPayload(cluster) });
@@ -989,7 +895,7 @@ export function mountBriefingView(host, ctx, opts = {}) {
     if (cluster.primarySourceKind === "radar" && cluster.primarySourceId) {
       btnSecondary = el("button", {
         type: "button",
-        class: "btn btn-sm brf-act-btn is-subtle",
+        class: "brf-action-btn is-subtle",
         title: "深度抓取这条对标作品的完整正文与详情",
         onClick: async (e) => {
           const btn = e.currentTarget;
@@ -1019,7 +925,7 @@ export function mountBriefingView(host, ctx, opts = {}) {
       }, "🔍 抓全文");
     } else if (cluster.primaryUrl) {
       btnSecondary = el("a", {
-        class: "btn btn-sm brf-act-btn is-subtle",
+        class: "brf-action-btn is-subtle",
         href: cluster.primaryUrl,
         title: "在浏览器中打开原文",
         onClick: (e) => {
@@ -1029,7 +935,324 @@ export function mountBriefingView(host, ctx, opts = {}) {
       }, "↗ 原文");
     }
 
-    // Metric pills (optional)
+    return [btnTopicEditor, btnWriteArticle, btnCanvas, btnSecondary].filter(Boolean);
+  }
+
+  function buildRelatedSourcesList(relatedSources) {
+    return el("div", { class: "brf-rel-list" },
+      ...relatedSources.map((src) => {
+        const sp = getPlatformMeta(src.platform);
+        const linkNode = src.url
+          ? el("a", {
+              class: "brf-rel-title",
+              href: src.url,
+              onClick: (e) => {
+                e.preventDefault();
+                void openURL(src.url).catch((err) => toast(err?.message || "打开链接失败"));
+              },
+            }, src.title || src.url)
+          : el("span", { class: "brf-rel-title" }, src.title || "相关线索");
+        return el("div", { class: "brf-rel-item" },
+          el("div", { class: "brf-rel-head" },
+            el("span", { class: `vr-plat-badge is-${sp.tone} brf-plat-inline` }, sp.short),
+            linkNode,
+            src.author ? el("span", { class: "muted brf-rel-author" }, src.author) : null,
+            Number(src.score || 0) > 0 ? el("span", { class: "brf-rel-score" }, Number(src.score).toFixed(1)) : null
+          ),
+          src.summary ? el("p", { class: "brf-rel-sum muted" }, src.summary) : null
+        );
+      })
+    );
+  }
+
+  function buildHistoryLinksList(historyLinks) {
+    return el("div", { class: "brf-hist-list" },
+      ...historyLinks.map((hl) => {
+        const kLabel = HISTORY_KIND_LABEL[hl.kind] || "相关记录";
+        return el("button", {
+          type: "button",
+          class: "brf-hist-item",
+          onClick: () => {
+            if (hl.kind === "article" && hl.id) {
+              ctx?.go?.("article", { openVaultFile: hl.id });
+            } else if (hl.kind === "briefing" && hl.id) {
+              if (variant === "full") {
+                void loadRunById(hl.id);
+              } else {
+                ctx?.go?.("viral", { tab: "radar", expandBriefing: true, briefingRunId: hl.id });
+              }
+            } else {
+              ctx?.go?.("viral", { tab: "vault", openVaultItemId: hl.id || "" });
+            }
+          },
+        },
+          el("span", { class: `brf-hist-kind is-${hl.kind || "other"}` }, kLabel),
+          el("span", { class: "brf-hist-main" },
+            el("strong", { class: "brf-hist-title" }, hl.title || "查看记录"),
+            hl.snippet ? el("span", { class: "brf-hist-snip muted" }, hl.snippet) : null
+          ),
+          hl.date ? el("span", { class: "brf-hist-date muted" }, hl.date) : null,
+          el("span", { class: "brf-hist-arrow", "aria-hidden": "true" }, "→")
+        );
+      })
+    );
+  }
+
+  function buildHomeLeadContent(cluster, run) {
+    const tier = getScoreTier(cluster.score);
+    const pMeta = getPlatformMeta(cluster.primaryPlatform);
+    const relTime = formatRelativeTime(cluster.publishedAt);
+    const relatedSources = Array.isArray(cluster.relatedSources) ? cluster.relatedSources : [];
+    const historyLinks = Array.isArray(cluster.historyLinks) ? cluster.historyLinks : [];
+
+    const bylineText = [pMeta.short, cluster.primaryAuthor, relTime].filter(Boolean).join(" · ");
+    const topRow = el("div", { class: "brf-home-lead-top" },
+      el("div", { class: "brf-home-lead-meta" },
+        el("span", { class: `brf-score-pill is-${tier.key}`, title: `综合推荐分 ${tier.text}` },
+          el("span", { class: "brf-score-num" }, tier.text),
+          el("span", { class: "brf-score-tier" }, tier.label)
+        ),
+        bylineText ? el("span", { class: "brf-home-lead-byline", title: bylineText }, bylineText) : null
+      ),
+      createFeedbackControls(cluster, run)
+    );
+
+    const headlineEl = cluster.primaryUrl
+      ? el("a", {
+          class: "brf-home-lead-title",
+          href: cluster.primaryUrl,
+          title: cluster.title || "",
+          onClick: (e) => {
+            e.preventDefault();
+            void openURL(cluster.primaryUrl).catch((err) => toast(err?.message || "打开原文失败"));
+          },
+        }, cluster.title || "精选线索")
+      : el("h3", { class: "brf-home-lead-title", title: cluster.title || "" }, cluster.title || "精选线索");
+
+    // Compact inline disclosures (strictly targeted DOM toggle inside .brf-home-lead — HP-003 zero scroll jump)
+    let disclosuresEl = null;
+    if (relatedSources.length > 0 || historyLinks.length > 0) {
+      let openKey = "";
+      const triggers = [];
+      const panels = {};
+
+      const syncDisclosures = () => {
+        triggers.forEach(({ key, btn, label }) => {
+          const isOpen = openKey === key;
+          btn.classList.toggle("is-open", isOpen);
+          btn.setAttribute("aria-expanded", String(isOpen));
+          btn.textContent = `${label} ${isOpen ? "▴" : "▾"}`;
+        });
+        Object.keys(panels).forEach((k) => {
+          panels[k].hidden = openKey !== k;
+        });
+      };
+
+      const toggleKey = (key) => {
+        openKey = openKey === key ? "" : key;
+        syncDisclosures();
+      };
+
+      const btnRow = el("div", { class: "brf-home-disclosure-bar" });
+      const panelNodes = [];
+
+      if (relatedSources.length > 0) {
+        const label = `多源线索 (${relatedSources.length})`;
+        const btn = el("button", {
+          type: "button",
+          class: "brf-home-disclosure-btn",
+          "aria-expanded": "false",
+          onClick: () => toggleKey("sources"),
+        }, `${label} ▾`);
+        triggers.push({ key: "sources", btn, label });
+        btnRow.appendChild(btn);
+        const p = el("div", { class: "brf-home-disclosure-panel", hidden: true }, buildRelatedSourcesList(relatedSources));
+        panels.sources = p;
+        panelNodes.push(p);
+      }
+
+      if (historyLinks.length > 0) {
+        const label = `历史关联 (${historyLinks.length})`;
+        const btn = el("button", {
+          type: "button",
+          class: "brf-home-disclosure-btn",
+          "aria-expanded": "false",
+          onClick: () => toggleKey("history"),
+        }, `${label} ▾`);
+        triggers.push({ key: "history", btn, label });
+        btnRow.appendChild(btn);
+        const p = el("div", { class: "brf-home-disclosure-panel", hidden: true }, buildHistoryLinksList(historyLinks));
+        panels.history = p;
+        panelNodes.push(p);
+      }
+
+      disclosuresEl = el("div", { class: "brf-home-disclosures" }, btnRow, ...panelNodes);
+    }
+
+    return el("div", { class: "brf-home-lead-inner" },
+      topRow,
+      headlineEl,
+      cluster.summary ? el("p", { class: "brf-home-lead-summary" }, cluster.summary) : null,
+      cluster.angle
+        ? el("div", { class: "brf-angle-box" },
+            el("span", { class: "brf-angle-label" }, "💡 可做角度"),
+            el("span", { class: "brf-angle-text" }, cluster.angle)
+          )
+        : null,
+      disclosuresEl,
+      el("div", { class: "brf-home-lead-actions" }, ...createActionButtons(cluster, run))
+    );
+  }
+
+  function renderHomeEditorial(clusters, run, profileLabel) {
+    const HOME_LIMIT = 6;
+    const homeClusters = clusters.slice(0, HOME_LIMIT);
+    clampHomeActiveIdx(homeClusters, false);
+
+    const leadPane = el("div", { class: "brf-home-lead" });
+    const paintLead = (idx) => {
+      const target = homeClusters[idx] || homeClusters[0];
+      if (!target) return;
+      leadPane.replaceChildren(buildHomeLeadContent(target, run));
+    };
+
+    const footMetaText = [
+      profileLabel,
+      run?.dateKey || "",
+      clusters.length > homeClusters.length
+        ? `展示前 ${homeClusters.length} / 共 ${clusters.length} 条`
+        : `共 ${clusters.length} 条精选`,
+    ].filter(Boolean).join(" · ");
+
+    const indexFoot = el("div", { class: "brf-home-index-foot" },
+      el("span", { class: "brf-home-index-meta muted", title: footMetaText }, footMetaText),
+      el("button", {
+        type: "button",
+        class: "brf-home-more-link",
+        onClick: () => ctx?.go?.("viral", { tab: "radar", expandBriefing: true }),
+      }, `查看完整简报 (${clusters.length}) →`)
+    );
+
+    if (homeClusters.length <= 1) {
+      paintLead(0);
+      return el("div", { class: "brf-home-editorial is-single" }, leadPane, indexFoot);
+    }
+
+    const rowBtns = [];
+    homeClusters.forEach((c, idx) => {
+      const tier = getScoreTier(c.score);
+      const pMeta = getPlatformMeta(c.primaryPlatform);
+      const relTime = formatRelativeTime(c.publishedAt);
+      const sourceCount = Number(c.sourceCount || 0);
+      const historyCount = Array.isArray(c.historyLinks) ? c.historyLinks.length : 0;
+      const isAct = idx === state.homeActiveIdx;
+      const metaLine = [pMeta.short, c.primaryAuthor, relTime].filter(Boolean).join(" · ");
+      const previewText = String(c.angle || c.summary || "").trim();
+
+      const rowBtn = el("button", {
+        type: "button",
+        class: "brf-home-row" + (isAct ? " is-active" : ""),
+        "aria-pressed": String(isAct),
+        onClick: () => {
+          if (state.homeActiveIdx === idx) return;
+          state.homeActiveIdx = idx;
+          rowBtns.forEach((btn, j) => {
+            const active = j === idx;
+            btn.classList.toggle("is-active", active);
+            btn.setAttribute("aria-pressed", String(active));
+          });
+          paintLead(idx);
+        },
+      },
+        el("span", { class: `brf-home-row-score is-${tier.key}` }, tier.text),
+        el("span", { class: "brf-home-row-main" },
+          el("span", { class: "brf-home-row-head" },
+            el("span", { class: "brf-home-row-title", title: c.title || "" }, c.title || "精选线索"),
+            sourceCount > 1 ? el("span", { class: "brf-micro-tag is-multi", title: `${sourceCount} 条多源线索` }, "多源") : null,
+            historyCount > 0 ? el("span", { class: "brf-micro-tag is-hist", title: `${historyCount} 条历史关联` }, "历史") : null
+          ),
+          el("span", { class: "brf-home-row-sub" },
+            metaLine ? el("span", { class: "brf-home-row-meta" }, metaLine) : null,
+            metaLine && previewText ? el("span", { class: "brf-home-row-sep", "aria-hidden": "true" }, "·") : null,
+            previewText ? el("span", { class: "brf-home-row-preview" }, previewText) : null
+          )
+        )
+      );
+      rowBtns.push(rowBtn);
+    });
+
+    paintLead(state.homeActiveIdx);
+
+    const indexPane = el("div", { class: "brf-home-index" },
+      el("div", { class: "brf-home-list" }, ...rowBtns),
+      indexFoot
+    );
+    return el("div", { class: "brf-home-editorial" }, leadPane, indexPane);
+  }
+
+  function renderClusterCard(cluster, run, index) {
+    const tier = getScoreTier(cluster.score);
+    const pMeta = getPlatformMeta(cluster.primaryPlatform);
+    const relTime = formatRelativeTime(cluster.publishedAt);
+    const sourceCount = Number(cluster.sourceCount || 0);
+    const relatedSources = Array.isArray(cluster.relatedSources) ? cluster.relatedSources : [];
+    const historyLinks = Array.isArray(cluster.historyLinks) ? cluster.historyLinks : [];
+    const tags = Array.isArray(cluster.tags) ? cluster.tags.filter(Boolean).slice(0, 5) : [];
+    const metrics = cluster.metrics || {};
+
+    // Expandable detail drawer (strictly local DOM toggle — HP-003 zero scroll jump)
+    const hasDrawerContent = Boolean(
+      (cluster.reason && cluster.reason.trim()) ||
+      relatedSources.length > 0 ||
+      historyLinks.length > 0
+    );
+    let drawerExpanded = false;
+    let drawerEl = null;
+    let detailToggleBtn = null;
+
+    if (hasDrawerContent) {
+      const reasonBlock = cluster.reason
+        ? el("div", { class: "brf-drawer-sec" },
+            el("div", { class: "brf-drawer-label" }, "入选理由"),
+            el("p", { class: "brf-drawer-text" }, cluster.reason)
+          )
+        : null;
+
+      const sourcesBlock = relatedSources.length > 0
+        ? el("div", { class: "brf-drawer-sec" },
+            el("div", { class: "brf-drawer-label" }, `多源线索（${relatedSources.length} 条）`),
+            buildRelatedSourcesList(relatedSources)
+          )
+        : null;
+
+      const historyBlock = historyLinks.length > 0
+        ? el("div", { class: "brf-drawer-sec" },
+            el("div", { class: "brf-drawer-label" }, `历史关联（${historyLinks.length} 条）`),
+            buildHistoryLinksList(historyLinks)
+          )
+        : null;
+
+      drawerEl = el("div", { class: "brf-card-drawer", hidden: true },
+        reasonBlock,
+        sourcesBlock,
+        historyBlock
+      );
+
+      detailToggleBtn = el("button", {
+        type: "button",
+        class: "brf-detail-toggle",
+        "aria-expanded": "false",
+        onClick: () => {
+          drawerExpanded = !drawerExpanded;
+          drawerEl.hidden = !drawerExpanded;
+          detailToggleBtn.setAttribute("aria-expanded", String(drawerExpanded));
+          detailToggleBtn.classList.toggle("is-open", drawerExpanded);
+          detailToggleBtn.textContent = drawerExpanded ? "收起详情 ▴" : "展开详情 ▾";
+        },
+      }, "展开详情 ▾");
+    }
+
+    // Metric chips (optional)
     const metricChips = [];
     if (Number(metrics.likes || 0) > 0) metricChips.push(el("span", { class: "brf-metric-chip" }, `❤ ${formatCompactCount(metrics.likes)}`));
     if (Number(metrics.comments || 0) > 0) metricChips.push(el("span", { class: "brf-metric-chip" }, `💬 ${formatCompactCount(metrics.comments)}`));
@@ -1045,10 +1268,9 @@ export function mountBriefingView(host, ctx, opts = {}) {
         el("span", { class: `vr-plat-badge is-${pMeta.tone} brf-plat-inline` }, pMeta.short),
         cluster.primaryAuthor ? el("span", { class: "brf-card-author" }, cluster.primaryAuthor) : null,
         relTime ? el("span", { class: "brf-card-time muted" }, relTime) : null,
-        sourceCount > 1 ? el("span", { class: "brf-resonance-badge", title: `共有 ${sourceCount} 条相关来源提到同一事件` }, `多源共振 (${sourceCount})`) : null,
-        historyLinks.length > 0 ? el("span", { class: "brf-history-badge", title: `关联到 ${historyLinks.length} 条本地历史记录` }, `历史关联 (${historyLinks.length})`) : null
-      ),
-      el("div", { class: "brf-fb-group" }, upBtn, downBtn)
+        sourceCount > 1 ? el("span", { class: "brf-resonance-badge", title: `共有 ${sourceCount} 条相关来源提到同一事件` }, `多源 ${sourceCount}`) : null,
+        historyLinks.length > 0 ? el("span", { class: "brf-history-badge", title: `关联到 ${historyLinks.length} 条本地历史记录` }, `历史 ${historyLinks.length}`) : null
+      )
     );
 
     const titleEl = cluster.primaryUrl
@@ -1087,12 +1309,12 @@ export function mountBriefingView(host, ctx, opts = {}) {
       tagsAndMetricsRow,
       el("div", { class: "brf-card-actions" },
         el("div", { class: "brf-card-actions-left" },
-          btnTopicEditor,
-          btnWriteArticle,
-          btnCanvas,
-          btnSecondary
+          ...createActionButtons(cluster, run)
         ),
-        detailToggleBtn
+        el("div", { class: "brf-card-actions-right" },
+          detailToggleBtn,
+          createFeedbackControls(cluster, run)
+        )
       ),
       drawerEl
     );
@@ -1142,21 +1364,36 @@ export function mountBriefingView(host, ctx, opts = {}) {
     return clusters;
   }
 
+  function createSwitchCommunityBtn() {
+    if (variant !== "home" || typeof opts.onSwitchCommunity !== "function") return null;
+    return el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: () => opts.onSwitchCommunity(),
+    }, "先看社区风向标");
+  }
+
+  function wrapHomePad(node) {
+    return variant === "home" ? el("div", { class: "brf-home-pad" }, node) : node;
+  }
+
   function renderEmptyState() {
+    const switchBtn = createSwitchCommunityBtn();
     if (state.error) {
-      return el("div", { class: "brf-empty" },
+      return wrapHomePad(el("div", { class: "brf-empty" },
         el("div", { class: "brf-empty-copy" },
           el("strong", null, "暂时无法读取每日简报"),
           el("p", { class: "muted" }, state.error)
         ),
         el("div", { class: "brf-empty-acts" },
-          el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => void loadLatest() }, "重试加载")
+          el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => void loadLatest() }, "重试加载"),
+          switchBtn
         )
-      );
+      ));
     }
 
     if (!state.hasLocalSources) {
-      return el("div", { class: "brf-empty" },
+      return wrapHomePad(el("div", { class: "brf-empty" },
         el("div", { class: "brf-empty-copy" },
           el("strong", null, "还没有可用于汇总的本地素材"),
           el("p", { class: "muted" }, "先去对标雷达添加几位关注的博主，或往爆款库收藏几篇内容，AI 就能每天为你筛出最值得跟进的选题。")
@@ -1171,16 +1408,17 @@ export function mountBriefingView(host, ctx, opts = {}) {
             type: "button",
             class: "btn btn-sm",
             onClick: () => void openSettings(),
-          }, "⚙ 简报设置")
+          }, "⚙ 简报设置"),
+          switchBtn
         )
-      );
+      ));
     }
 
     const activeEditor = state.editors.find((e) => e.id && e.id === state.settings?.editorId);
     const activeProfile = state.profiles.find((p) => p.id === state.settings?.profileId);
     const dirLabel = activeEditor?.name || activeProfile?.name || "爆款图文与短视频猎手";
 
-    return el("div", { class: "brf-empty-stack" },
+    return wrapHomePad(el("div", { class: "brf-empty-stack" },
       el("div", { class: "brf-empty is-ready" },
         el("div", { class: "brf-empty-copy" },
           el("strong", null, "已就绪，随时生成你的专属每日简报"),
@@ -1196,10 +1434,31 @@ export function mountBriefingView(host, ctx, opts = {}) {
             type: "button",
             class: "btn btn-sm",
             onClick: () => void openSettings(),
-          }, "⚙ 选择方向与设置")
+          }, "⚙ 选择方向与设置"),
+          switchBtn
         )
       ),
       variant === "full" ? renderFallbackStrip() : null
+    ));
+  }
+
+  function renderHomeLoadingSkeleton() {
+    const skelRows = [];
+    for (let i = 0; i < 6; i++) {
+      skelRows.push(el("div", { class: "home-briefing-skel-row" },
+        el("span", { class: "home-briefing-skel-bar is-num" }),
+        el("span", { class: "home-briefing-skel-bar is-row" })
+      ));
+    }
+    return el("div", { class: "brf-home-editorial is-skeleton" },
+      el("div", { class: "brf-home-lead is-skeleton" },
+        el("span", { class: "home-briefing-skel-bar is-kicker" }),
+        el("span", { class: "home-briefing-skel-bar is-lead-title" }),
+        el("span", { class: "home-briefing-skel-bar" }),
+        el("span", { class: "home-briefing-skel-bar" }),
+        el("span", { class: "home-briefing-skel-bar is-short" })
+      ),
+      el("div", { class: "brf-home-index" }, ...skelRows)
     );
   }
 
@@ -1218,36 +1477,50 @@ export function mountBriefingView(host, ctx, opts = {}) {
     // Build shared body section (progress / loading / error / clusters / empty)
     let bodyContent = null;
     if (state.loading && !run && !state.runningJob) {
-      bodyContent = el("div", { class: "brf-skel-wrap" },
-        el("div", { class: "brf-skel-card" },
-          el("span", { class: "brf-skel-line is-sm" }),
-          el("span", { class: "brf-skel-line is-lg" }),
-          el("span", { class: "brf-skel-line" })
-        ),
-        el("div", { class: "brf-skel-card" },
-          el("span", { class: "brf-skel-line is-sm" }),
-          el("span", { class: "brf-skel-line is-lg" }),
-          el("span", { class: "brf-skel-line" })
-        )
-      );
+      if (variant === "home") {
+        bodyContent = renderHomeLoadingSkeleton();
+      } else {
+        bodyContent = el("div", { class: "brf-skel-wrap" },
+          el("div", { class: "brf-skel-card" },
+            el("span", { class: "brf-skel-line is-sm" }),
+            el("span", { class: "brf-skel-line is-lg" }),
+            el("span", { class: "brf-skel-line" })
+          ),
+          el("div", { class: "brf-skel-card" },
+            el("span", { class: "brf-skel-line is-sm" }),
+            el("span", { class: "brf-skel-line is-lg" }),
+            el("span", { class: "brf-skel-line" })
+          )
+        );
+      }
     } else if (state.runningJob) {
       progressCtrl = createProgressView(state.runningJob);
-      const previewList = variant === "home"
-        ? clusters.slice(0, state.homeExpanded ? 5 : 3)
-        : filterClusters(clusters);
-      bodyContent = el("div", { class: "brf-body-stack" },
-        progressCtrl.el,
-        clusters.length > 0
-          ? el("div", { class: "brf-prev-hint muted" }, `下方暂显示上一期简报（${run?.dateKey || ""}），新版完成后自动刷新：`)
-          : null,
-        clusters.length > 0
-          ? el("div", { class: "brf-cluster-list" },
-              ...previewList.map((c, i) => renderClusterCard(c, run, i))
-            )
-          : null
-      );
+      if (variant === "home") {
+        bodyContent = el("div", { class: "brf-home-running-stack" },
+          el("div", { class: "brf-home-pad" + (clusters.length > 0 ? " has-preview" : "") },
+            progressCtrl.el,
+            clusters.length > 0
+              ? el("div", { class: "brf-prev-hint muted" }, `下方暂显示上一期简报（${run?.dateKey || ""}），新版完成后自动刷新：`)
+              : null
+          ),
+          clusters.length > 0 ? renderHomeEditorial(clusters, run, profileLabel) : null
+        );
+      } else {
+        const previewList = filterClusters(clusters);
+        bodyContent = el("div", { class: "brf-body-stack" },
+          progressCtrl.el,
+          clusters.length > 0
+            ? el("div", { class: "brf-prev-hint muted" }, `下方暂显示上一期简报（${run?.dateKey || ""}），新版完成后自动刷新：`)
+            : null,
+          clusters.length > 0
+            ? el("div", { class: "brf-cluster-list" },
+                ...previewList.map((c, i) => renderClusterCard(c, run, i))
+              )
+            : null
+        );
+      }
     } else if (isRunError && clusters.length === 0) {
-      bodyContent = el("div", { class: "brf-empty-stack" },
+      bodyContent = wrapHomePad(el("div", { class: "brf-empty-stack" },
         el("div", { class: "brf-empty is-error" },
           el("div", { class: "brf-empty-copy" },
             el("strong", null, "上次简报生成未能完成"),
@@ -1263,42 +1536,30 @@ export function mountBriefingView(host, ctx, opts = {}) {
               type: "button",
               class: "btn btn-sm",
               onClick: () => void openSettings(),
-            }, "⚙ 检查设置")
+            }, "⚙ 检查设置"),
+            createSwitchCommunityBtn()
           )
         ),
         variant === "full" ? renderFallbackStrip() : null
-      );
+      ));
     } else if (!run || clusters.length === 0) {
       bodyContent = renderEmptyState();
+    } else if (variant === "home") {
+      bodyContent = renderHomeEditorial(clusters, run, profileLabel);
     } else {
-      const HOME_DEFAULT_LIMIT = 3;
-      const HOME_MAX_LIMIT = 5;
       const listHost = el("div", { class: "brf-cluster-list" });
-      let homeExpandBtn = null;
-      let homeFootMetaEl = null;
+      const filterBtns = [];
 
-      const getHomeSlice = () => clusters.slice(0, state.homeExpanded ? Math.min(HOME_MAX_LIMIT, clusters.length) : HOME_DEFAULT_LIMIT);
-
-      const syncHomeFooter = () => {
-        if (variant !== "home") return;
-        const cap = Math.min(HOME_MAX_LIMIT, clusters.length);
-        const shown = state.homeExpanded ? cap : Math.min(HOME_DEFAULT_LIMIT, clusters.length);
-        if (homeFootMetaEl) {
-          homeFootMetaEl.textContent = [
-            profileLabel,
-            run.dateKey ? `· ${run.dateKey}` : "",
-            clusters.length > shown ? `· 展示前 ${shown} / 共 ${clusters.length} 条` : `· 共 ${clusters.length} 条精选`,
-          ].filter(Boolean).join(" ");
-        }
-        if (homeExpandBtn) {
-          const extraCnt = Math.max(0, cap - HOME_DEFAULT_LIMIT);
-          homeExpandBtn.textContent = state.homeExpanded ? "收起至前 3 条 ▴" : `展开其余 ${extraCnt} 条 ▾`;
-          homeExpandBtn.setAttribute("aria-expanded", String(state.homeExpanded));
-        }
+      const syncFilterPills = () => {
+        filterBtns.forEach(({ id, btn }) => {
+          const act = state.filter === id;
+          btn.classList.toggle("is-active", act);
+          btn.setAttribute("aria-pressed", String(act));
+        });
       };
 
       const paintList = () => {
-        const list = variant === "home" ? getHomeSlice() : filterClusters(clusters);
+        const list = filterClusters(clusters);
         if (!list.length) {
           listHost.replaceChildren(
             el("div", { class: "brf-filter-empty muted" },
@@ -1317,87 +1578,45 @@ export function mountBriefingView(host, ctx, opts = {}) {
           return;
         }
         listHost.replaceChildren(...list.map((c, i) => renderClusterCard(c, run, i)));
-        syncHomeFooter();
       };
 
-      let filterBar = null;
-      const filterBtns = [];
-      const syncFilterPills = () => {
-        filterBtns.forEach(({ id, btn }) => {
-          const act = state.filter === id;
-          btn.classList.toggle("is-active", act);
-          btn.setAttribute("aria-pressed", String(act));
-        });
+      const counts = {
+        all: clusters.length,
+        high: clusters.filter((c) => Number(c.score || 0) >= 8.0).length,
+        multi: clusters.filter((c) => Number(c.sourceCount || 0) > 1).length,
+        history: clusters.filter((c) => Array.isArray(c.historyLinks) && c.historyLinks.length > 0).length,
       };
-
-      if (variant === "full") {
-        const counts = {
-          all: clusters.length,
-          high: clusters.filter((c) => Number(c.score || 0) >= 8.0).length,
-          multi: clusters.filter((c) => Number(c.sourceCount || 0) > 1).length,
-          history: clusters.filter((c) => Array.isArray(c.historyLinks) && c.historyLinks.length > 0).length,
-        };
-        filterBar = el("div", { class: "brf-filter-bar" },
-          el("div", { class: "brf-pill-row" },
-            ...FILTER_OPTIONS.map((f) => {
-              const btn = el("button", {
-                type: "button",
-                class: "brf-filter-pill" + (state.filter === f.id ? " is-active" : ""),
-                "aria-pressed": String(state.filter === f.id),
-                onClick: () => {
-                  if (state.filter === f.id) return;
-                  state.filter = f.id;
-                  syncFilterPills();
-                  paintList();
-                },
-              }, `${f.label} (${counts[f.id] || 0})`);
-              filterBtns.push({ id: f.id, btn });
-              return btn;
-            })
-          ),
-          run.stats
-            ? el("span", { class: "brf-stats-line muted" },
-                [
-                  run.stats.dedupedTotal ? `筛自 ${run.stats.dedupedTotal} 条素材` : "",
-                  run.stats.clusterCount ? `合并 ${run.stats.clusterCount} 个事件` : "",
-                  run.stats.historyLinked ? `历史关联 ${run.stats.historyLinked} 处` : "",
-                ].filter(Boolean).join(" · ")
-              )
-            : null
-        );
-      }
-
-      let footerBar = null;
-      if (variant === "home") {
-        homeFootMetaEl = el("span", { class: "muted brf-home-foot-meta" });
-        const canExpandHome = clusters.length > HOME_DEFAULT_LIMIT;
-        if (canExpandHome) {
-          homeExpandBtn = el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            "aria-expanded": String(state.homeExpanded),
-            onClick: () => {
-              state.homeExpanded = !state.homeExpanded;
-              paintList();
-            },
-          });
-        }
-        footerBar = el("div", { class: "brf-home-foot" },
-          homeFootMetaEl,
-          el("div", { class: "brf-home-foot-acts" },
-            homeExpandBtn,
-            el("button", {
+      const filterBar = el("div", { class: "brf-filter-bar" },
+        el("div", { class: "brf-pill-row" },
+          ...FILTER_OPTIONS.map((f) => {
+            const btn = el("button", {
               type: "button",
-              class: "btn btn-sm btn-accent-soft",
-              onClick: () => ctx?.go?.("viral", { tab: "radar", expandBriefing: true }),
-            }, `查看完整简报（${clusters.length}）→`)
-          )
-        );
-      }
+              class: "brf-filter-pill" + (state.filter === f.id ? " is-active" : ""),
+              "aria-pressed": String(state.filter === f.id),
+              onClick: () => {
+                if (state.filter === f.id) return;
+                state.filter = f.id;
+                syncFilterPills();
+                paintList();
+              },
+            }, `${f.label} (${counts[f.id] || 0})`);
+            filterBtns.push({ id: f.id, btn });
+            return btn;
+          })
+        ),
+        run.stats
+          ? el("span", { class: "brf-stats-line muted" },
+              [
+                run.stats.dedupedTotal ? `筛自 ${run.stats.dedupedTotal} 条素材` : "",
+                run.stats.clusterCount ? `合并 ${run.stats.clusterCount} 个事件` : "",
+                run.stats.historyLinked ? `历史关联 ${run.stats.historyLinked} 处` : "",
+              ].filter(Boolean).join(" · ")
+            )
+          : null
+      );
 
       paintList();
-
-      bodyContent = el("div", { class: "brf-body-stack" }, filterBar, listHost, footerBar);
+      bodyContent = el("div", { class: "brf-body-stack" }, filterBar, listHost);
     }
 
     if (variant === "home") {

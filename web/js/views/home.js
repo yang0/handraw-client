@@ -343,13 +343,18 @@ function mountWindvane(root, initialBase, ctx) {
     ...[personalGenBtn, personalSettBtn, personalFullBtn].filter(Boolean)
   );
 
+  const tabPersonalDot = el("span", {
+    class: "home-briefing-tab-dot",
+    hidden: true,
+    "aria-hidden": "true",
+  });
   const tabPersonalBtn = el("button", {
     type: "button",
     role: "tab",
     class: "home-briefing-tab",
     "aria-selected": "false",
     onClick: () => applyTab("personal", { byUser: true }),
-  }, "我的每日简报");
+  }, "我的每日简报", tabPersonalDot);
   const tabWindvaneBtn = el("button", {
     type: "button",
     role: "tab",
@@ -357,6 +362,30 @@ function mountWindvane(root, initialBase, ctx) {
     "aria-selected": "true",
     onClick: () => applyTab("windvane", { byUser: true }),
   }, "社区风向标");
+
+  const personalHintState = {
+    hasRun: false,
+    hasLocalSources: false,
+    running: false,
+  };
+
+  function syncPersonalHintDot(patch = null) {
+    if (patch) {
+      if ("hasRun" in patch) personalHintState.hasRun = Boolean(patch.hasRun);
+      if ("hasLocalSources" in patch) personalHintState.hasLocalSources = Boolean(patch.hasLocalSources);
+      if ("running" in patch) personalHintState.running = Boolean(patch.running);
+    }
+    const showHint = activeTab !== "personal"
+      && !personalHintState.hasRun
+      && !personalHintState.running
+      && personalHintState.hasLocalSources;
+    tabPersonalDot.hidden = !showHint;
+    if (showHint) {
+      tabPersonalBtn.title = "已有本地素材，点击生成你的专属每日简报";
+    } else {
+      tabPersonalBtn.removeAttribute("title");
+    }
+  }
 
   function applyTab(nextTab, { byUser = false } = {}) {
     if (byUser) userPickedTab = true;
@@ -372,6 +401,7 @@ function mountWindvane(root, initialBase, ctx) {
     windvaneMetaWrap.hidden = isPersonal;
     personalActionsWrap.hidden = !isPersonal;
     windvaneActionsWrap.hidden = isPersonal;
+    syncPersonalHintDot();
     if (!isPersonal && typeof refitWindvane === "function") {
       refitWindvane();
     }
@@ -399,6 +429,7 @@ function mountWindvane(root, initialBase, ctx) {
 
   briefingCtrl = mountBriefingView(personalStage, ctx, {
     variant: "home",
+    onSwitchCommunity: () => applyTab("windvane", { byUser: true }),
     onMetaChange: (meta) => {
       personalDateBadge.hidden = !meta?.dateKey;
       personalDateBadge.textContent = meta?.dateKey || "";
@@ -406,10 +437,21 @@ function mountWindvane(root, initialBase, ctx) {
       personalProfileBadge.textContent = meta?.profileLabel || "";
       personalGenBtn.disabled = Boolean(meta?.running);
       personalGenBtn.textContent = meta?.running ? "生成中…" : "✨ 立即生成";
+      syncPersonalHintDot({
+        hasRun: Boolean(meta?.hasRun),
+        hasLocalSources: Boolean(meta?.hasLocalSources),
+        running: Boolean(meta?.running),
+      });
     },
     onLoaded: (res) => {
+      const hasGeneratedRun = Boolean(res?.run && Array.isArray(res.run.clusters) && res.run.clusters.length > 0);
+      syncPersonalHintDot({
+        hasRun: hasGeneratedRun,
+        hasLocalSources: Boolean(res?.hasLocalSources),
+        running: Boolean(res?.runningJob),
+      });
       if (userPickedTab || !section.isConnected) return;
-      if (res?.run || res?.hasLocalSources) {
+      if (hasGeneratedRun) {
         applyTab("personal");
       } else {
         applyTab("windvane");
