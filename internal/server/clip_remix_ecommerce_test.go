@@ -71,6 +71,7 @@ func TestClipRemixEcommerceProductMetaAndXHSCompat(t *testing.T) {
 			"rating":       "4.8",
 			"reviewCount":  "2,340",
 			"bullets":      []string{"Fast charging", "Fast charging", "Compact design"},
+			"specs":        []string{"Color: Midnight Black", "Weight: 180g"},
 			"mainImages":   []string{"https://m.media-amazon.com/images/I/619fvcDP+rL._AC_SL1500_.jpg"},
 			"detailImages": []string{"https://m.media-amazon.com/images/S/aplus-media-library-service-media/123.__CR0,0,970,600_PT0_SX970_V1___.jpg"},
 		},

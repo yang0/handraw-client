@@ -457,13 +457,16 @@
     }
 
     // Specs: detail tables, detail bullets, and softlines product-facts-detail
-    const specs = {};
+    const specs = [];
+    const seenSpecKeys = new Set();
     const addSpec = (k, v) => {
       const key = cleanText(k, 80).replace(/[\u200e\u200f:：]+$/g, "").trim();
       const val = cleanText(v, 220).replace(/^[\u200e\u200f:：\s]+/g, "").trim();
       if (!key || !val || key === val) return;
-      if (Object.keys(specs).length < 30 && !(key in specs)) {
-        specs[key] = val;
+      const normKey = key.toLowerCase();
+      if (specs.length < 30 && !seenSpecKeys.has(normKey)) {
+        seenSpecKeys.add(normKey);
+        specs.push(`${key}: ${val}`);
       }
     };
     for (const tr of doc.querySelectorAll("#productDetails_detailBullets_sections1 tr, #productDetails_techSpec_section_1 tr")) {
@@ -663,15 +666,18 @@
     ], 80);
     const { price, currency } = parsePriceAndCurrency(String(icePrice || domPrice || ""), "CNY");
 
-    const specs = {};
+    const specs = [];
+    const seenSpecKeys = new Set();
     let brand = "";
     const addSpec = (k, v) => {
       const key = cleanText(k, 80).replace(/[:：]+$/g, "").trim();
       const val = cleanText(v, 220).replace(/^[:：\s]+/g, "").trim();
       if (!key || !val) return;
       if (!brand && /^(?:品牌|Brand)$/i.test(key)) brand = val;
-      if (Object.keys(specs).length < 30 && !(key in specs)) {
-        specs[key] = val;
+      const normKey = key.toLowerCase();
+      if (specs.length < 30 && !seenSpecKeys.has(normKey)) {
+        seenSpecKeys.add(normKey);
+        specs.push(`${key}: ${val}`);
       }
     };
 
@@ -769,9 +775,7 @@
       }
     }
 
-    const bullets = Object.entries(specs)
-      .slice(0, 8)
-      .map(([k, v]) => `${k}: ${v}`);
+    const bullets = specs.slice(0, 8);
 
     const anomalyHint = (detailRoots.length === 0 || detailImages.length <= 1 || hasLazyPlaceholder)
       ? "检测到页面未加载完详情图，可手动向下滚动后再打开"
@@ -824,9 +828,9 @@
     if (Array.isArray(meta.bullets) && meta.bullets.length) {
       lines.push("", ...meta.bullets.map((b) => `- ${b}`));
     }
-    const specEntries = meta.specs ? Object.entries(meta.specs) : [];
-    if (specEntries.length) {
-      lines.push("", ...specEntries.slice(0, 16).map(([k, v]) => `${k}: ${v}`));
+    const specList = Array.isArray(meta.specs) ? meta.specs.filter(Boolean) : [];
+    if (specList.length) {
+      lines.push("", ...specList.slice(0, 16));
     }
     return lines.join("\n").slice(0, 3000);
   }
@@ -1388,11 +1392,12 @@
         body.append(warn);
       }
 
-      if (meta.bullets.length > 0 || Object.keys(meta.specs).length > 0) {
+      const specList = Array.isArray(meta.specs) ? meta.specs.filter(Boolean) : [];
+      if (meta.bullets.length > 0 || specList.length > 0) {
         const det = document.createElement("details");
         det.className = "hd-details";
         const sum = document.createElement("summary");
-        sum.textContent = `卖点与参数（卖点 ${meta.bullets.length} · 参数 ${Object.keys(meta.specs).length}）`;
+        sum.textContent = `卖点与参数（卖点 ${meta.bullets.length} · 参数 ${specList.length}）`;
         det.append(sum);
         if (meta.bullets.length > 0) {
           const ul = document.createElement("ul");
@@ -1404,13 +1409,12 @@
           }
           det.append(ul);
         }
-        const specEntries = Object.entries(meta.specs || {});
-        if (specEntries.length > 0) {
+        if (specList.length > 0) {
           const specUl = document.createElement("ul");
           specUl.className = "hd-bullets";
-          for (const [k, v] of specEntries.slice(0, 12)) {
+          for (const line of specList.slice(0, 12)) {
             const li = document.createElement("li");
-            li.textContent = `${k}: ${v}`;
+            li.textContent = line;
             specUl.append(li);
           }
           det.append(specUl);
