@@ -679,12 +679,77 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }, tab?.id || null);
 });
 
+const AMAZON_HOST_RE = /^(?:www\.)?amazon\.(?:com|co\.jp|co\.uk|de|fr|it|es|ca|com\.au|com\.mx|com\.br|nl|se|pl|sg|in)$/i;
+const ECOM_EXACT_HOSTS = new Set(["item.taobao.com", "detail.tmall.com", "detail.tmall.hk"]);
+const ECOM_CDN_HOST_RE = /(?:^|\.)(?:media-amazon\.com|images-amazon\.com|ssl-images-amazon\.com|alicdn\.com|tbcdn\.cn|taobaocdn\.com)$/i;
+
+function isAllowedRemixSender(urlStr) {
+  try {
+    const u = new URL(String(urlStr || ""));
+    if (u.protocol !== "https:") return false;
+    const h = u.hostname.toLowerCase();
+    if (h === "xiaohongshu.com" || h.endsWith(".xiaohongshu.com")) return true;
+    if (AMAZON_HOST_RE.test(h)) return true;
+    if (ECOM_EXACT_HOSTS.has(h)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedEcomCdnUrl(urlStr) {
+  try {
+    const u = new URL(String(urlStr || ""));
+    if (u.protocol !== "https:") return false;
+    return ECOM_CDN_HOST_RE.test(u.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+async function fetchEcomImageAsDataUrl(imageUrl) {
+  const url = String(imageUrl || "").trim();
+  if (!isAllowedEcomCdnUrl(url)) {
+    return { ok: false, error: "图片域名不在允许列表中" };
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12000);
+  try {
+    const resp = await fetch(url, {
+      method: "GET",
+      credentials: "omit",
+      redirect: "follow",
+      signal: ctrl.signal,
+    });
+    if (!resp.ok) {
+      return { ok: false, error: `HTTP ${resp.status}` };
+    }
+    if (resp.url && !isAllowedEcomCdnUrl(resp.url)) {
+      return { ok: false, error: "图片重定向域名不在允许列表中" };
+    }
+    const ct = String(resp.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    if (ct && !ct.startsWith("image/") && ct !== "application/octet-stream") {
+      return { ok: false, error: "响应不是有效图片" };
+    }
+    const buf = await resp.arrayBuffer();
+    if (!buf || buf.byteLength < 16 || buf.byteLength > MAX_CLIP_IMAGE_BYTES) {
+      return { ok: false, error: "图片体积超出限制或为空" };
+    }
+    const mime = ct && ct.startsWith("image/") ? ct : "image/jpeg";
+    return { ok: true, dataUrl: `data:${mime};base64,${arrayBufferToBase64(buf)}`, contentType: mime };
+  } catch (err) {
+    return { ok: false, error: err?.name === "AbortError" ? "图片下载超时" : "图片下载失败" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
-      if (msg?.type === "xhsRemix") {
-        if (!sender.tab || sender.frameId !== 0 || !/^https:\/\/([\w-]+\.)*xiaohongshu\.com\//i.test(sender.url)) {
-          sendResponse({error:"请在小红书笔记页使用"});
+      if (msg?.type === "sendRemix" || msg?.type === "xhsRemix") {
+        if (!sender.tab || sender.frameId !== 0 || !isAllowedRemixSender(sender.url)) {
+          sendResponse({ error: msg?.type === "xhsRemix" ? "请在小红书笔记页使用" : "请在支持的笔记或商品页使用" });
           return;
         }
         const cfg = await loadConfig();
@@ -693,14 +758,28 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({error:"请先配对本机手绘风"});
           return;
         }
+        const payload = msg.payload || msg.note;
+        if (!payload || typeof payload !== "object") {
+          sendResponse({ error: "缺少复刻内容" });
+          return;
+        }
         const res = await fetch(base.origin+"/api/inspirations/clip/remix", {
           method:"POST", redirect:"error", credentials:"omit", signal:AbortSignal.timeout(15000),
           headers:{"Content-Type":"application/json","X-Handraw-Clip-Token":cfg.clipToken},
-          body:JSON.stringify(msg.note)
+          body:JSON.stringify(payload)
         }).catch(()=>null);
         if (!res) sendResponse({offline:true});
-        else if (!res.ok) sendResponse({error:res.status===403?"请重新配对灵感捕手":"请检查客户端版本或笔记内容"});
+        else if (!res.ok) sendResponse({error:res.status===403?"请重新配对灵感捕手":"请检查客户端版本或提交内容"});
         else sendResponse({ok:true});
+        return;
+      }
+      if (msg?.type === "fetchEcomImage") {
+        if (!sender.tab || sender.frameId !== 0 || !isAllowedRemixSender(sender.url)) {
+          sendResponse({ ok: false, error: "来源页面不受支持" });
+          return;
+        }
+        const out = await fetchEcomImageAsDataUrl(msg.url);
+        sendResponse(out);
         return;
       }
       if (msg?.type === "viralClip") {
