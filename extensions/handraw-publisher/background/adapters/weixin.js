@@ -7,7 +7,7 @@ import { fetchJobMedia, blobToDataUrl } from "../bridge.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const HEADER_RULES = [
+export const WEIXIN_HEADER_RULES = [
   {
     urlFilter: "*://mp.weixin.qq.com/cgi-bin/*",
     headers: {
@@ -18,7 +18,13 @@ const HEADER_RULES = [
   },
 ];
 
+const HEADER_RULES = WEIXIN_HEADER_RULES;
+
 let cachedMeta = null;
+
+export function getCachedWeixinMeta() {
+  return cachedMeta ? { ...cachedMeta } : null;
+}
 
 // Strictly parse WeChat MP login state from final redirected URL + HTML (#296).
 // Logged-out https://mp.weixin.qq.com/ contains unrelated JS objects with `t: "...account-logout...svg"`,

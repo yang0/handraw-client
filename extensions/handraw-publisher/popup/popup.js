@@ -15,6 +15,73 @@ const platformList = document.getElementById("platformList");
 const historyList = document.getElementById("historyList");
 const clientUrlIn = document.getElementById("clientUrlIn");
 const tokenIn = document.getElementById("tokenIn");
+const wxkaBadge = document.getElementById("wxkaBadge");
+const wxkaEnabledIn = document.getElementById("wxkaEnabledIn");
+const wxkaAutoRenewIn = document.getElementById("wxkaAutoRenewIn");
+const wxkaTriggerBtn = document.getElementById("wxkaTriggerBtn");
+const wxkaMeta = document.getElementById("wxkaMeta");
+const wxkaMsg = document.getElementById("wxkaMsg");
+
+const WXKA_STATUS_BADGE = {
+  renewed: { label: "已续期", cls: "is-on" },
+  active: { label: "保活中", cls: "is-on" },
+  heartbeat_only: { label: "仅心跳", cls: "is-warn" },
+  deferred_open_tab: { label: "已延迟", cls: "is-warn" },
+  logged_out: { label: "需扫码", cls: "is-off" },
+  error: { label: "异常", cls: "is-off" },
+  disabled: { label: "已关闭", cls: "is-muted" },
+  idle: { label: "待检测", cls: "is-muted" },
+};
+
+function formatShortDateTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mi = String(d.getMinutes()).padStart(2, "0");
+  return `${mm}-${dd} ${hh}:${mi}`;
+}
+
+function formatShortTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mi = String(d.getMinutes()).padStart(2, "0");
+  return `${hh}:${mi}`;
+}
+
+function renderKeepAlive(ka) {
+  const state = ka || {};
+  const enabled = state.enabled !== false;
+  const autoRenew = state.autoRenew !== false;
+  const statusKey = enabled ? (state.status || "idle") : "disabled";
+  const badgeInfo = WXKA_STATUS_BADGE[statusKey] || WXKA_STATUS_BADGE.idle;
+
+  wxkaBadge.textContent = badgeInfo.label;
+  wxkaBadge.className = "badge " + badgeInfo.cls;
+  wxkaEnabledIn.checked = enabled;
+  wxkaAutoRenewIn.checked = autoRenew;
+  wxkaAutoRenewIn.disabled = !enabled;
+  if (wxkaAutoRenewIn.parentElement) {
+    wxkaAutoRenewIn.parentElement.classList.toggle("is-disabled", !enabled);
+  }
+  wxkaTriggerBtn.disabled = !enabled;
+
+  const metaParts = [];
+  if (state.accountName) metaParts.push(state.accountName);
+  const expText = formatShortDateTime(state.estimatedExpireAt);
+  if (expText) metaParts.push(`预计有效至 ${expText}`);
+  const hbText = formatShortTime(state.lastHeartbeatAt);
+  if (hbText) metaParts.push(`上次心跳 ${hbText}`);
+
+  wxkaMeta.textContent = metaParts.length
+    ? metaParts.join(" · ")
+    : (enabled ? `每 ${state.intervalMinutes || 15} 分钟自动检测一次` : "保活功能已暂停");
+  wxkaMsg.textContent = state.lastMessage || state.lastError || "";
+}
 
 function renderState(res) {
   if (!res?.ok) return;
@@ -64,6 +131,8 @@ function renderState(res) {
     row.append(left, right);
     platformList.appendChild(row);
   }
+
+  renderKeepAlive(res.weixinKeepAlive);
 
   const hist = Array.isArray(res.recentPublishes) ? res.recentPublishes : [];
   historyList.innerHTML = "";
@@ -126,6 +195,51 @@ document.getElementById("saveCfgBtn").onclick = async () => {
   await chrome.runtime.sendMessage({ type: "SAVE_CONFIG", ...patch });
   tokenIn.value = "";
   setTimeout(load, 400);
+};
+
+async function updateKeepAliveConfig() {
+  wxkaEnabledIn.disabled = true;
+  wxkaAutoRenewIn.disabled = true;
+  wxkaTriggerBtn.disabled = true;
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: "SET_WX_KEEPALIVE",
+      enabled: wxkaEnabledIn.checked,
+      autoRenew: wxkaAutoRenewIn.checked,
+    });
+    if (res?.ok) {
+      renderKeepAlive(res.weixinKeepAlive);
+      if (res.platforms) await load();
+    }
+  } finally {
+    wxkaEnabledIn.disabled = false;
+    wxkaAutoRenewIn.disabled = !wxkaEnabledIn.checked;
+    if (wxkaAutoRenewIn.parentElement) {
+      wxkaAutoRenewIn.parentElement.classList.toggle("is-disabled", !wxkaEnabledIn.checked);
+    }
+    wxkaTriggerBtn.disabled = !wxkaEnabledIn.checked;
+  }
+}
+
+wxkaEnabledIn.onchange = updateKeepAliveConfig;
+wxkaAutoRenewIn.onchange = updateKeepAliveConfig;
+
+wxkaTriggerBtn.onclick = async () => {
+  wxkaTriggerBtn.disabled = true;
+  wxkaTriggerBtn.textContent = "保活中…";
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: "TRIGGER_WX_KEEPALIVE",
+      forceRenew: true,
+    });
+    if (res?.ok) {
+      renderKeepAlive(res.weixinKeepAlive);
+      await load();
+    }
+  } finally {
+    wxkaTriggerBtn.textContent = "立即保活";
+    wxkaTriggerBtn.disabled = !wxkaEnabledIn.checked;
+  }
 };
 
 load();

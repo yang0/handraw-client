@@ -34,6 +34,26 @@
     <div id="platformList" class="plat-list"></div>
   </section>
 
+  <section class="card wxka-card">
+    <div class="row-between">
+      <span class="label">公众号登录保活（三天不掉）</span>
+      <span id="wxkaBadge" class="badge is-muted">待检测</span>
+    </div>
+    <div class="wxka-controls">
+      <label class="wxka-toggle">
+        <input id="wxkaEnabledIn" type="checkbox" checked />
+        <span>开启保活</span>
+      </label>
+      <label class="wxka-toggle">
+        <input id="wxkaAutoRenewIn" type="checkbox" checked />
+        <span>每日自动续期</span>
+      </label>
+      <button id="wxkaTriggerBtn" class="btn-link" type="button">立即保活</button>
+    </div>
+    <div id="wxkaMeta" class="hint wxka-meta">正在读取保活状态…</div>
+    <div id="wxkaMsg" class="hint wxka-msg"></div>
+  </section>
+
   <section class="card">
     <div class="label">最近草稿记录</div>
     <div id="historyList" class="hist-list">

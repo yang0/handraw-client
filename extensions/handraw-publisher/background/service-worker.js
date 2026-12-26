@@ -3,6 +3,13 @@
 
 import { PublisherBridge, loadConfig, saveConfig } from "./bridge.js";
 import { checkWeixinAuth, publishWeixinDraft } from "./adapters/weixin.js";
+import {
+  ALARM_WX_KEEPALIVE,
+  getWeixinKeepAliveState,
+  updateWeixinKeepAliveConfig,
+  runWeixinKeepAlive,
+  syncWeixinKeepAliveAlarm,
+} from "./adapters/weixin-keepalive.js";
 import { checkXiaohongshuAuth, publishXiaohongshuDraft } from "./adapters/xiaohongshu.js";
 import { checkXAuth, publishXArticleDraft } from "./adapters/x-article.js";
 import { publishXPostDraft } from "./adapters/x-post.js";
@@ -191,6 +198,22 @@ async function handlePublishJob(msg) {
   ]);
 }
 
+async function pushWeixinKeepAliveStatus(keepAlive, requestId = "") {
+  if (!bridge.connected || !keepAlive) return;
+  bridge.send({
+    type: "weixin_keepalive_status",
+    requestId,
+    keepAlive,
+  });
+}
+
+function recordWeixinAuth(auth) {
+  if (!auth) return null;
+  const entry = { ...auth, checkedAt: new Date().toISOString() };
+  latestAuth = { ...latestAuth, weixin: entry };
+  return entry;
+}
+
 async function onBridgeMessage(msg) {
   if (!msg || typeof msg !== "object") return;
   if (msg.type === "check_auth") {
@@ -202,6 +225,40 @@ async function onBridgeMessage(msg) {
     });
   } else if (msg.type === "publish_job") {
     await handlePublishJob(msg);
+  } else if (msg.type === "weixin_keepalive_control") {
+    const reqId = String(msg.requestId || "");
+    const action = String(msg.action || "").trim();
+    try {
+      if (action === "set_config") {
+        const prev = await getWeixinKeepAliveState();
+        let keepAlive = await updateWeixinKeepAliveConfig(msg);
+        if (!prev.enabled && keepAlive.enabled) {
+          const res = await runWeixinKeepAlive({ trigger: "manual", forceRenew: false });
+          keepAlive = res.state;
+          const wxAuth = recordWeixinAuth(res.auth);
+          if (wxAuth && bridge.connected) {
+            bridge.send({ type: "auth_result", requestId: reqId || "wx_keepalive", platforms: { weixin: wxAuth } });
+          }
+        }
+        await pushWeixinKeepAliveStatus(keepAlive, reqId);
+      } else if (action === "trigger_now") {
+        const res = await runWeixinKeepAlive({ trigger: "manual", forceRenew: Boolean(msg.forceRenew) });
+        const wxAuth = recordWeixinAuth(res.auth);
+        if (wxAuth && bridge.connected) {
+          bridge.send({ type: "auth_result", requestId: reqId || "wx_keepalive", platforms: { weixin: wxAuth } });
+        }
+        await pushWeixinKeepAliveStatus(res.state, reqId);
+      } else {
+        const keepAlive = await getWeixinKeepAliveState();
+        await pushWeixinKeepAliveStatus(keepAlive, reqId);
+      }
+    } catch (err) {
+      const fallback = await getWeixinKeepAliveState().catch(() => ({}));
+      await pushWeixinKeepAliveStatus(
+        { ...fallback, status: "error", lastError: err?.message || String(err) },
+        reqId
+      );
+    }
   }
 }
 
@@ -210,7 +267,23 @@ const bridge = new PublisherBridge(onBridgeMessage, (status) => {
   if (status.connected) {
     chrome.action.setBadgeText({ text: "ON" }).catch(() => {});
     chrome.action.setBadgeBackgroundColor({ color: "#2e7d32" }).catch(() => {});
-    // Push initial auth state proactively right after connecting.
+    // Push initial auth state and WeChat keep-alive state proactively right after connecting.
+    getWeixinKeepAliveState()
+      .then((keepAlive) => {
+        bridge.send({ type: "weixin_keepalive_status", requestId: "initial", keepAlive });
+        if (keepAlive.enabled && (keepAlive.status === "idle" || !keepAlive.lastHeartbeatAt)) {
+          return runWeixinKeepAlive({ trigger: "startup", forceRenew: false }).then(({ state, auth }) => {
+            const wxAuth = recordWeixinAuth(auth);
+            if (bridge.connected) {
+              bridge.send({ type: "weixin_keepalive_status", requestId: "startup", keepAlive: state });
+              if (wxAuth) {
+                bridge.send({ type: "auth_result", requestId: "wx_keepalive", platforms: { weixin: wxAuth } });
+              }
+            }
+          });
+        }
+      })
+      .catch(() => {});
     runCheckAllAuth().then((platforms) => {
       bridge.send({ type: "auth_result", requestId: "initial", platforms });
     }).catch(() => {});
@@ -221,6 +294,7 @@ const bridge = new PublisherBridge(onBridgeMessage, (status) => {
 
 function ensureAlarm() {
   chrome.alarms.create(ALARM_KEEPALIVE, { periodInMinutes: 1 });
+  syncWeixinKeepAliveAlarm().catch(() => {});
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -241,6 +315,20 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     } else {
       bridge.send({ type: "ping", ts: Date.now() });
     }
+    return;
+  }
+  if (alarm?.name === ALARM_WX_KEEPALIVE) {
+    runWeixinKeepAlive({ trigger: "alarm", forceRenew: false })
+      .then(({ state, auth }) => {
+        const wxAuth = recordWeixinAuth(auth);
+        if (bridge.connected) {
+          bridge.send({ type: "weixin_keepalive_status", requestId: "alarm", keepAlive: state });
+          if (wxAuth) {
+            bridge.send({ type: "auth_result", requestId: "wx_keepalive", platforms: { weixin: wxAuth } });
+          }
+        }
+      })
+      .catch(() => {});
   }
 });
 
@@ -248,16 +336,47 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
     if (msg?.type === "GET_STATE") {
-      const cfg = await loadConfig();
-      const { recentPublishes = [] } = await chrome.storage.local.get("recentPublishes");
+      const [cfg, stored, weixinKeepAlive] = await Promise.all([
+        loadConfig(),
+        chrome.storage.local.get("recentPublishes"),
+        getWeixinKeepAliveState(),
+      ]);
+      const recentPublishes = stored?.recentPublishes || [];
       if (!bridge.connected && !bridge.superseded) bridge.connect(false);
       return {
         ok: true,
         status: latestStatus,
         platforms: latestAuth,
+        weixinKeepAlive,
         recentPublishes,
         config: { clientUrl: cfg.clientUrl, hasToken: Boolean(cfg.publishToken) },
       };
+    }
+    if (msg?.type === "SET_WX_KEEPALIVE") {
+      const prev = await getWeixinKeepAliveState();
+      let keepAlive = await updateWeixinKeepAliveConfig(msg);
+      if (!prev.enabled && keepAlive.enabled) {
+        const res = await runWeixinKeepAlive({ trigger: "manual", forceRenew: false });
+        keepAlive = res.state;
+        const wxAuth = recordWeixinAuth(res.auth);
+        if (wxAuth && bridge.connected) {
+          bridge.send({ type: "auth_result", requestId: "popup", platforms: { weixin: wxAuth } });
+        }
+      }
+      await pushWeixinKeepAliveStatus(keepAlive, "popup");
+      return { ok: true, weixinKeepAlive: keepAlive, platforms: latestAuth };
+    }
+    if (msg?.type === "TRIGGER_WX_KEEPALIVE") {
+      const res = await runWeixinKeepAlive({
+        trigger: "manual",
+        forceRenew: msg.forceRenew !== false,
+      });
+      const wxAuth = recordWeixinAuth(res.auth);
+      if (wxAuth && bridge.connected) {
+        bridge.send({ type: "auth_result", requestId: "popup", platforms: { weixin: wxAuth } });
+      }
+      await pushWeixinKeepAliveStatus(res.state, "popup");
+      return { ok: true, weixinKeepAlive: res.state, platforms: latestAuth };
     }
     if (msg?.type === "RECONNECT") {
       bridge.reconnect(true);
