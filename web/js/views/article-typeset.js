@@ -1075,7 +1075,92 @@ function hydrateAiHtmlForPublish(templateHtml, imageMap, mediaList, theme, cfg) 
   return html;
 }
 
-async function copyRichHTMLToClipboard(html, plainText) {
+function isLocalUnpasteableImgSrc(rawSrc) {
+  const s = String(rawSrc || "").trim();
+  if (!s) return false;
+  if (/^\/files\//i.test(s)) return true;
+  if (/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//i.test(s)) return true;
+  if (/^(?:blob:|data:image\/)/i.test(s)) return true;
+  if (/^file:\/\//i.test(s)) return true;
+  if (/^[a-zA-Z]:[\\/]/.test(s)) return true;
+  return false;
+}
+
+function collectLocalImgSrcsFromHtml(html) {
+  const doc = new DOMParser().parseFromString(`<div>${String(html || "")}</div>`, "text/html");
+  const root = doc.body.firstElementChild;
+  if (!root) return [];
+  const seen = new Set();
+  const out = [];
+  root.querySelectorAll("img").forEach((img) => {
+    const raw = String(img.getAttribute("src") || "").trim();
+    if (!raw || !isLocalUnpasteableImgSrc(raw) || seen.has(raw)) return;
+    seen.add(raw);
+    out.push(raw);
+  });
+  return out;
+}
+
+function rewriteHtmlImagesForWeChat(html, urlMap = {}, { stripUnresolvedLocal = false } = {}) {
+  const doc = new DOMParser().parseFromString(`<div>${String(html || "")}</div>`, "text/html");
+  const root = doc.body.firstElementChild;
+  if (!root) return { html: String(html || ""), replacedCount: 0, strippedCount: 0, unresolvedCount: 0 };
+  let replacedCount = 0;
+  let strippedCount = 0;
+  let unresolvedCount = 0;
+
+  Array.from(root.querySelectorAll("img")).forEach((img) => {
+    const raw = String(img.getAttribute("src") || "").trim();
+    if (!raw) return;
+    // Strip cross-origin flags that can trigger WeChat editor rejections (#946).
+    img.removeAttribute("crossorigin");
+    img.removeAttribute("referrerpolicy");
+
+    const mapped = urlMap && typeof urlMap === "object" ? urlMap[raw] : "";
+    if (mapped) {
+      img.setAttribute("src", mapped);
+      img.removeAttribute("data-src");
+      replacedCount++;
+      return;
+    }
+    if (isLocalUnpasteableImgSrc(raw)) {
+      if (stripUnresolvedLocal) {
+        const fig = img.closest("figure");
+        if (fig && fig.querySelectorAll("img").length === 1) {
+          const cap = fig.querySelector("figcaption");
+          const capTxt = String(cap?.textContent || img.getAttribute("alt") || "").trim();
+          const note = doc.createElement("p");
+          note.setAttribute("style", "font-size:12px;color:#8c8276;text-align:center;margin:12px 0;padding:8px 12px;background:#f7f2ea;border-radius:6px;");
+          note.textContent = capTxt ? `【此处插入配图：${capTxt}】` : "【此处插入配图】";
+          fig.replaceWith(note);
+        } else {
+          const note = doc.createElement("p");
+          note.setAttribute("style", "font-size:12px;color:#8c8276;text-align:center;margin:10px 0;");
+          const altTxt = String(img.getAttribute("alt") || "").trim();
+          note.textContent = altTxt ? `【此处插入配图：${altTxt}】` : "【此处插入配图】";
+          img.replaceWith(note);
+        }
+        strippedCount++;
+      } else {
+        unresolvedCount++;
+      }
+      return;
+    }
+    // Upgrade plain http://mmbiz.qpic.cn links to https://
+    if (/^http:\/\/mmbiz\./i.test(raw)) {
+      img.setAttribute("src", `https://${raw.slice(7)}`);
+    }
+  });
+
+  return {
+    html: root.innerHTML,
+    replacedCount,
+    strippedCount,
+    unresolvedCount,
+  };
+}
+
+async function copyRichHTMLToClipboard(html, plainText, { silent = false } = {}) {
   try {
     if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
       await navigator.clipboard.write([
@@ -1084,8 +1169,8 @@ async function copyRichHTMLToClipboard(html, plainText) {
           "text/plain": new Blob([plainText], { type: "text/plain" }),
         }),
       ]);
-      inkFeedback("已复制富文本", { icon: "copy", tone: "seal" });
-      return;
+      if (!silent) inkFeedback("已复制富文本", { icon: "copy", tone: "seal" });
+      return true;
     }
   } catch {
     // Fall through to hidden DOM rich selection copy
@@ -1103,13 +1188,192 @@ async function copyRichHTMLToClipboard(html, plainText) {
   sel.removeAllRanges();
   sel.addRange(range);
   try {
-    document.execCommand("copy");
-    inkFeedback("已复制富文本", { icon: "copy", tone: "seal" });
+    const ok = Boolean(document.execCommand("copy"));
+    if (ok && !silent) inkFeedback("已复制富文本", { icon: "copy", tone: "seal" });
+    return ok;
   } catch {
-    toast("复制失败，请切换到「内联 HTML」手动复制");
+    if (!silent) toast("复制失败，请切换到「内联 HTML」手动复制");
+    return false;
   } finally {
     sel.removeAllRanges();
     holder.remove();
+  }
+}
+
+function openWeChatCopyReadyModal(readyHtml, plainText, summaryText) {
+  const copyBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-primary",
+    onClick: async () => {
+      const ok = await copyRichHTMLToClipboard(readyHtml, plainText, { silent: true });
+      if (ok) {
+        closeModal();
+        inkFeedback("已复制富文本，可直接粘贴到公众号", { icon: "copy", tone: "seal" });
+      } else {
+        toast("浏览器阻止了自动复制，请重试或改用「发布到公众号」");
+      }
+    },
+  }, "📋 一键复制富文本");
+  showModal(
+    "配图已上传到公众号",
+    el("div", { class: "col", style: { gap: "10px" } },
+      el("p", { style: { margin: 0, lineHeight: "1.6" } }, summaryText),
+      el("p", { class: "muted", style: { margin: 0, fontSize: "12px", lineHeight: "1.6" } },
+        "由于浏览器安全限制，等待图片上传完成后需再点一次按钮完成写入剪贴板，粘贴到微信公众号编辑器即可正常显示全部图片。"
+      )
+    ),
+    [
+      el("button", { type: "button", class: "btn btn-sm", onClick: closeModal }, "关闭"),
+      copyBtn,
+    ]
+  );
+}
+
+function openWeChatLocalImageCopyGuideModal({
+  localCount,
+  reasonText,
+  html,
+  plainText,
+  onPublish,
+  onExportImages,
+}) {
+  const actions = [];
+  if (onPublish) {
+    actions.push(el("button", {
+      type: "button",
+      class: "btn btn-sm btn-primary",
+      onClick: () => {
+        closeModal();
+        onPublish();
+      },
+    }, "🚀 发布到公众号草稿箱"));
+  }
+  const copyNoImgBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm" + (onPublish ? "" : " btn-primary"),
+    onClick: async () => {
+      const cleaned = rewriteHtmlImagesForWeChat(html, {}, { stripUnresolvedLocal: true });
+      const ok = await copyRichHTMLToClipboard(cleaned.html, plainText, { silent: true });
+      closeModal();
+      if (ok) {
+        toast(`已复制纯排版富文本（已将 ${cleaned.strippedCount} 处本地图改为占位提示），可配合配图包拖入公众号`);
+      } else {
+        toast("复制失败，请切换到「内联 HTML」手动复制");
+      }
+    },
+  }, "📋 仅复制排版（不含本地图）");
+  actions.push(copyNoImgBtn);
+  if (onExportImages) {
+    actions.push(el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: () => {
+        onExportImages();
+      },
+    }, "🖼 导出配图包"));
+  }
+  actions.push(el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    title: "仅适合本地编辑器预览或自查，直接粘贴到微信公众号会提示图片载入失败",
+    onClick: async () => {
+      const ok = await copyRichHTMLToClipboard(html, plainText, { silent: true });
+      closeModal();
+      if (ok) toast("已复制原 HTML（含本地图片路径，直接粘贴到公众号会提示图片载入失败）");
+    },
+  }, "仍复制原 HTML"));
+
+  showModal(
+    `含 ${localCount} 张本地配图 · 公众号粘贴提示`,
+    el("div", { class: "col", style: { gap: "10px" } },
+      el("p", { style: { margin: 0, lineHeight: "1.6" } },
+        "微信公众号编辑器无法读取电脑上的本地图片地址，直接粘贴会出现「图片载入失败」。"
+      ),
+      reasonText
+        ? el("p", {
+            class: "muted",
+            style: {
+              margin: 0,
+              fontSize: "12.5px",
+              lineHeight: "1.55",
+              padding: "8px 10px",
+              borderRadius: "8px",
+              background: "var(--surface-2, #f5f0e8)",
+            },
+          }, `自动上传未完成：${reasonText}`)
+        : null,
+      el("p", { class: "muted", style: { margin: 0, fontSize: "12px", lineHeight: "1.6" } },
+        "推荐直接点击「发布到公众号草稿箱」，或先在 Chrome 中连接并登录「手绘风多平台发布助手」后再点「复制富文本」，系统会自动把配图上传至公众号并替换链接。"
+      )
+    ),
+    actions
+  );
+}
+
+async function copyRichTextForWeChat({
+  html,
+  plainText,
+  btnEl,
+  onPublish,
+  onExportImages,
+}) {
+  const localSrcs = collectLocalImgSrcsFromHtml(html);
+  if (localSrcs.length === 0) {
+    const cleaned = rewriteHtmlImagesForWeChat(html, {}, { stripUnresolvedLocal: false });
+    await copyRichHTMLToClipboard(cleaned.html, plainText);
+    return;
+  }
+
+  const origLabel = btnEl ? btnEl.textContent : "📋 复制富文本";
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = `⏳ 上传配图 (${localSrcs.length})…`;
+  }
+  let res = null;
+  let uploadErr = null;
+  try {
+    res = await api("POST", "/api/publisher/weixin/upload-images", { sources: localSrcs });
+  } catch (err) {
+    uploadErr = err;
+  } finally {
+    if (btnEl && btnEl.isConnected) {
+      btnEl.disabled = false;
+      btnEl.textContent = origLabel;
+    }
+  }
+
+  if (uploadErr || !res?.ok) {
+    const reason = uploadErr?.message || "请先连接「手绘风多平台发布助手」并登录微信公众号后台";
+    openWeChatLocalImageCopyGuideModal({
+      localCount: localSrcs.length,
+      reasonText: reason,
+      html,
+      plainText,
+      onPublish,
+      onExportImages,
+    });
+    return;
+  }
+
+  const urlMap = res.urlMap || {};
+  const missingCount = Array.isArray(res.missing) ? res.missing.length : 0;
+  const rewritten = rewriteHtmlImagesForWeChat(html, urlMap, { stripUnresolvedLocal: missingCount > 0 });
+  const uploadedCnt = Number(res.uploaded || 0);
+  const cachedCnt = Number(res.cached || 0);
+  const readyCount = rewritten.replacedCount;
+  const parts = [];
+  if (uploadedCnt > 0) parts.push(`已上传 ${uploadedCnt} 张`);
+  if (cachedCnt > 0) parts.push(`复用已传 ${cachedCnt} 张`);
+  if (rewritten.strippedCount > 0) parts.push(`${rewritten.strippedCount} 张未找到本地文件已改占位提示`);
+  const summary = parts.length
+    ? `配图处理完成（${parts.join("，")}），共就绪 ${readyCount} 张公众号可用图片。`
+    : `已处理 ${readyCount} 张公众号可用图片。`;
+
+  const copied = await copyRichHTMLToClipboard(rewritten.html, plainText, { silent: true });
+  if (copied) {
+    inkFeedback(summary.replace("。", "，可直接粘贴"), { icon: "copy", tone: "seal" });
+  } else {
+    openWeChatCopyReadyModal(rewritten.html, plainText, summary);
   }
 }
 
@@ -2472,8 +2736,14 @@ export function createArticleTypesetController(opts) {
         el("button", {
           type: "button",
           class: "btn btn-sm" + (onPublish ? "" : " btn-primary"),
-          title: "复制带完整内联 CSS 的富文本，可直接 Ctrl+V 粘贴到微信公众号后台",
-          onClick: () => copyRichHTMLToClipboard(compiledHTML, getContent?.() || ""),
+          title: "自动将本地配图上传到公众号并复制完整内联 CSS 富文本，可直接 Ctrl+V 粘贴到微信公众号后台",
+          onClick: (ev) => void copyRichTextForWeChat({
+            html: compiledHTML,
+            plainText: getContent?.() || "",
+            btnEl: ev.currentTarget,
+            onPublish: onPublish ? () => onPublish({ preferAiHtml: showingAiHtml, themeId: cfg.themeId }) : null,
+            onExportImages: onExport ? () => onExport("images_zip", false) : null,
+          }),
         }, "📋 复制富文本"),
         el("button", {
           type: "button",

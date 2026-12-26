@@ -760,3 +760,49 @@ export async function publishWeixinDraft(jobId, article, overrides, reportProgre
     };
   });
 }
+
+// Batch-upload local images referenced in rich-text HTML to WeChat MP CDN (mmbiz.qpic.cn)
+// so users can Ctrl+V straight into mp.weixin.qq.com without "图片载入失败" (#946).
+export async function uploadWeixinMediaBatch(jobId, mediaList) {
+  return withHeaderRules(HEADER_RULES, async () => {
+    const auth = await checkWeixinAuth();
+    if (!auth.isAuthenticated || !cachedMeta) {
+      return {
+        ok: false,
+        code: "needs_login",
+        error: "未登录微信公众号，请先在浏览器打开 mp.weixin.qq.com 扫码登录",
+        urls: {},
+        errors: {},
+      };
+    }
+    const meta = cachedMeta;
+    const accountKey = String(meta.userName || meta.nickName || "").trim();
+    const list = Array.isArray(mediaList) ? mediaList : [];
+    const urls = {};
+    const errors = {};
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      const key = String(m?.idx ?? i);
+      try {
+        const { blob, filename } = await fetchJobMedia(jobId, m.idx, m.filename, m.mime);
+        const res = await uploadBlobToWeixin(meta, blob, filename);
+        if (res?.url) {
+          urls[key] = String(res.url).replace(/^http:\/\/mmbiz\./i, "https://mmbiz.");
+        } else {
+          errors[key] = "公众号图床未返回图片地址";
+        }
+      } catch (err) {
+        errors[key] = err?.message || "上传公众号图片失败";
+      }
+    }
+    const ok = list.length === 0 || Object.keys(urls).length > 0;
+    return {
+      ok,
+      code: ok ? "" : "upload_failed",
+      accountKey,
+      urls,
+      errors,
+      error: ok ? "" : (Object.values(errors)[0] || "上传公众号图片失败"),
+    };
+  });
+}

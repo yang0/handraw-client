@@ -2,7 +2,7 @@
 // 负责与本地 handraw-client (127.0.0.1:18520) 维持 WebSocket 连接并调度各平台草稿箱适配器。
 
 import { PublisherBridge, loadConfig, saveConfig } from "./bridge.js";
-import { checkWeixinAuth, publishWeixinDraft } from "./adapters/weixin.js";
+import { checkWeixinAuth, publishWeixinDraft, uploadWeixinMediaBatch } from "./adapters/weixin.js";
 import {
   ALARM_WX_KEEPALIVE,
   getWeixinKeepAliveState,
@@ -258,6 +258,33 @@ async function onBridgeMessage(msg) {
         { ...fallback, status: "error", lastError: err?.message || String(err) },
         reqId
       );
+    }
+  } else if (msg.type === "weixin_upload_images") {
+    const reqId = String(msg.requestId || "");
+    const jobId = String(msg.jobId || "");
+    const media = Array.isArray(msg.media) ? msg.media : [];
+    try {
+      const res = await uploadWeixinMediaBatch(jobId, media);
+      bridge.send({
+        type: "weixin_upload_images_result",
+        requestId: reqId,
+        ok: Boolean(res?.ok),
+        code: res?.code || "",
+        accountKey: res?.accountKey || "",
+        urls: res?.urls || {},
+        errors: res?.errors || {},
+        error: res?.error || "",
+      });
+    } catch (err) {
+      bridge.send({
+        type: "weixin_upload_images_result",
+        requestId: reqId,
+        ok: false,
+        code: "upload_failed",
+        urls: {},
+        errors: {},
+        error: err?.message || String(err),
+      });
     }
   }
 }

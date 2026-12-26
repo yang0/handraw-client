@@ -597,6 +597,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/publisher/handraw-boards", s.h(s.publisherHandrawBoards))
 	m.HandleFunc("POST /api/publisher/check-auth", s.h(s.publisherCheckAuth))
 	m.HandleFunc("POST /api/publisher/weixin-keepalive", s.h(s.publisherWeixinKeepAlive))
+	m.HandleFunc("POST /api/publisher/weixin/upload-images", s.h(s.publisherWeixinUploadImages))
 	m.HandleFunc("POST /api/publisher/preflight", s.h(s.publisherPreflight))
 	m.HandleFunc("POST /api/publisher/jobs", s.h(s.publisherCreateJob))
 	m.HandleFunc("GET /api/publisher/jobs/{id}", s.h(s.publisherGetJob))

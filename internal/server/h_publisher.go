@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,6 +51,8 @@ type PublishBroker struct {
 	pendingAuth      map[string]chan map[string]PublishPlatformAuth
 	weixinKeepAlive  map[string]any
 	keepAliveWaiters map[string]chan map[string]any
+	uploadWaiters    map[string]chan map[string]any
+	wxImgCache       map[string]string // accountKey + ":" + sha256 -> https://mmbiz.qpic.cn/...
 	jobs             map[string]*PublishJobState
 	jobOrder         []string
 	ackedJobs        map[string]bool
@@ -203,6 +207,8 @@ func newPublishBroker(s *Server) *PublishBroker {
 		platformAuth:     map[string]PublishPlatformAuth{},
 		pendingAuth:      map[string]chan map[string]PublishPlatformAuth{},
 		keepAliveWaiters: map[string]chan map[string]any{},
+		uploadWaiters:    map[string]chan map[string]any{},
+		wxImgCache:       map[string]string{},
 		jobs:             map[string]*PublishJobState{},
 		ackedJobs:        map[string]bool{},
 		jobConnID:        map[string]string{},
@@ -240,12 +246,15 @@ func extractKeepAliveMap(msg map[string]any) map[string]any {
 
 func (b *PublishBroker) cancelKeepAliveWaiters() {
 	b.mu.Lock()
-	if len(b.keepAliveWaiters) == 0 {
-		b.mu.Unlock()
-		return
+	var waiters []chan map[string]any
+	for _, ch := range b.keepAliveWaiters {
+		waiters = append(waiters, ch)
 	}
-	waiters := b.keepAliveWaiters
 	b.keepAliveWaiters = map[string]chan map[string]any{}
+	for _, ch := range b.uploadWaiters {
+		waiters = append(waiters, ch)
+	}
+	b.uploadWaiters = map[string]chan map[string]any{}
 	b.mu.Unlock()
 	for _, ch := range waiters {
 		close(ch)
@@ -842,6 +851,305 @@ func (s *Server) publisherWeixinKeepAlive(w http.ResponseWriter, r *http.Request
 	}, nil
 }
 
+func (s *Server) resolveWeixinCopySourcePath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", bad("图片路径为空")
+	}
+	if strings.HasPrefix(p, "/files/remote") {
+		if u, err := url.Parse(p); err == nil {
+			width := normalizeRemoteThumbWidth(u.Query().Get("w"))
+			if targetURL, rErr := resolveRemoteMediaURL(s, u.Query().Get("url"), width); rErr == nil {
+				cachePath := remoteImgCachePath(targetURL)
+				if st, sErr := os.Stat(cachePath); sErr == nil && !st.IsDir() && st.Size() > 0 {
+					return cachePath, nil
+				}
+			}
+		}
+		return "", notFound("远程图片尚未缓存到本地")
+	}
+	return s.resolvePublishMediaPath(p)
+}
+
+func normalizeMmbizURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(strings.ToLower(s), "http://mmbiz.") {
+		return "https://" + s[len("http://"):]
+	}
+	return s
+}
+
+func fileSHA256Hex(absPath string) (string, int64, error) {
+	data, err := os.ReadFile(absPath)
+	if err != nil {
+		return "", 0, err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), int64(len(data)), nil
+}
+
+func (b *PublishBroker) currentWeixinCacheAccount() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if auth, ok := b.platformAuth["weixin"]; ok && auth.IsAuthenticated {
+		if k := strings.TrimSpace(auth.UserID); k != "" {
+			return k
+		}
+		if k := strings.TrimSpace(auth.Username); k != "" {
+			return k
+		}
+	}
+	return ""
+}
+
+// POST /api/publisher/weixin/upload-images (#946)
+// Uploads local images referenced in rich-text typesetting HTML to WeChat MP CDN
+// (mmbiz.qpic.cn) via the paired handraw-publisher extension, caching results per
+// WeChat account + file SHA-256 so re-copying after theme tweaks is instant.
+func (s *Server) publisherWeixinUploadImages(w http.ResponseWriter, r *http.Request) (any, error) {
+	var req struct {
+		Sources []string `json:"sources"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if len(req.Sources) == 0 {
+		return map[string]any{
+			"ok":       true,
+			"urlMap":   map[string]string{},
+			"uploaded": 0,
+			"cached":   0,
+			"missing":  []string{},
+		}, nil
+	}
+	if len(req.Sources) > 40 {
+		return nil, bad("单次最多自动上传 40 张配图，请改用「发布到公众号」")
+	}
+
+	b := s.Publisher
+	urlMap := map[string]string{}
+	missing := []string{}
+	cachedCount := 0
+
+	type pendingImg struct {
+		idx      int
+		origSrc  string
+		hash     string
+		spec     PublishMediaSpec
+		filename string
+	}
+	var pending []pendingImg
+	seenHash := map[string]int{} // hash -> idx inside pending
+	aliasesByHash := map[string][]string{}
+	acctHint := b.currentWeixinCacheAccount()
+
+	seenSrc := map[string]bool{}
+	for _, raw := range req.Sources {
+		orig := strings.TrimSpace(raw)
+		if orig == "" || seenSrc[orig] {
+			continue
+		}
+		seenSrc[orig] = true
+		absPath, err := s.resolveWeixinCopySourcePath(orig)
+		if err != nil {
+			missing = append(missing, orig)
+			continue
+		}
+		h, sz, err := fileSHA256Hex(absPath)
+		if err != nil {
+			missing = append(missing, orig)
+			continue
+		}
+		if acctHint != "" {
+			b.mu.Lock()
+			cachedURL := b.wxImgCache[acctHint+":"+h]
+			b.mu.Unlock()
+			if cachedURL != "" {
+				urlMap[orig] = cachedURL
+				cachedCount++
+				continue
+			}
+		}
+		if _, exists := seenHash[h]; exists {
+			aliasesByHash[h] = append(aliasesByHash[h], orig)
+			continue
+		}
+		idx := len(pending)
+		seenHash[h] = idx
+		ext := strings.ToLower(filepath.Ext(absPath))
+		mt := mime.TypeByExtension(ext)
+		if mt == "" {
+			mt = "image/png"
+		}
+		fname := filepath.Base(absPath)
+		pending = append(pending, pendingImg{
+			idx:     idx,
+			origSrc: orig,
+			hash:    h,
+			spec: PublishMediaSpec{
+				Idx:      idx,
+				Filename: fname,
+				Mime:     mt,
+				Role:     "inline",
+				AbsPath:  absPath,
+				Size:     sz,
+			},
+			filename: fname,
+		})
+	}
+
+	if len(pending) == 0 {
+		return map[string]any{
+			"ok":       true,
+			"urlMap":   urlMap,
+			"uploaded": 0,
+			"cached":   cachedCount,
+			"missing":  missing,
+		}, nil
+	}
+
+	b.mu.Lock()
+	if b.conn == nil {
+		b.mu.Unlock()
+		return nil, &apiError{
+			Status: http.StatusConflict,
+			Code:   "publisher_offline",
+			Msg:    "发布助手扩展未连接，无法自动上传配图到公众号",
+		}
+	}
+	reqID := "wxup_" + uuid.NewString()[:8]
+	tempJobID := "wxupjob_" + uuid.NewString()[:8]
+	mediaMap := make(map[int]PublishMediaSpec, len(pending))
+	wsMedia := make([]map[string]any, 0, len(pending))
+	for _, p := range pending {
+		mediaMap[p.idx] = p.spec
+		wsMedia = append(wsMedia, map[string]any{
+			"idx":      p.idx,
+			"filename": p.filename,
+			"mime":     p.spec.Mime,
+		})
+	}
+	b.jobs[tempJobID] = &PublishJobState{
+		JobID:    tempJobID,
+		Source:   "typeset_copy",
+		Status:   "running",
+		mediaMap: mediaMap,
+	}
+	ch := make(chan map[string]any, 1)
+	if b.uploadWaiters == nil {
+		b.uploadWaiters = map[string]chan map[string]any{}
+	}
+	b.uploadWaiters[reqID] = ch
+	b.mu.Unlock()
+
+	defer func() {
+		b.mu.Lock()
+		delete(b.uploadWaiters, reqID)
+		delete(b.jobs, tempJobID)
+		b.mu.Unlock()
+	}()
+
+	if err := b.sendWS(r.Context(), map[string]any{
+		"type":      "weixin_upload_images",
+		"requestId": reqID,
+		"jobId":     tempJobID,
+		"media":     wsMedia,
+	}); err != nil {
+		return nil, err
+	}
+
+	timeout := time.Duration(30+len(pending)*12) * time.Second
+	if timeout > 120*time.Second {
+		timeout = 120 * time.Second
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	var resp map[string]any
+	select {
+	case msg, ok := <-ch:
+		if !ok {
+			return nil, &apiError{
+				Status: http.StatusConflict,
+				Code:   "publisher_disconnected",
+				Msg:    "发布助手连接已断开，请重新连接后再试",
+			}
+		}
+		resp = msg
+	case <-timer.C:
+		return nil, &apiError{
+			Status: http.StatusGatewayTimeout,
+			Code:   "publisher_timeout",
+			Msg:    "等待发布助手上传配图超时，请确认「手绘风多平台发布助手」已更新至 v1.0.29 并重新加载",
+		}
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+
+	okFlag, _ := resp["ok"].(bool)
+	codeStr := strings.TrimSpace(asString(resp["code"]))
+	errStr := strings.TrimSpace(asString(resp["error"]))
+	acctKey := strings.TrimSpace(firstStr(asString(resp["accountKey"]), acctHint))
+	rawURLs, _ := resp["urls"].(map[string]any)
+	rawErrs, _ := resp["errors"].(map[string]any)
+
+	if !okFlag {
+		status := http.StatusBadGateway
+		if codeStr == "needs_login" {
+			status = http.StatusConflict
+		}
+		if codeStr == "" {
+			codeStr = "upload_failed"
+		}
+		if errStr == "" {
+			errStr = "上传配图到公众号失败"
+		}
+		return nil, &apiError{Status: status, Code: codeStr, Msg: errStr}
+	}
+
+	uploadedCount := 0
+	b.mu.Lock()
+	if b.wxImgCache == nil {
+		b.wxImgCache = map[string]string{}
+	}
+	if len(b.wxImgCache) > 800 {
+		b.wxImgCache = map[string]string{}
+	}
+	for _, p := range pending {
+		key := strconv.Itoa(p.idx)
+		u := normalizeMmbizURL(asString(rawURLs[key]))
+		if u == "" {
+			missing = append(missing, p.origSrc)
+			continue
+		}
+		urlMap[p.origSrc] = u
+		for _, alias := range aliasesByHash[p.hash] {
+			urlMap[alias] = u
+		}
+		if acctKey != "" {
+			b.wxImgCache[acctKey+":"+p.hash] = u
+		}
+		uploadedCount++
+	}
+	b.mu.Unlock()
+
+	failedErrors := map[string]string{}
+	for k, v := range rawErrs {
+		if s := strings.TrimSpace(asString(v)); s != "" {
+			failedErrors[k] = s
+		}
+	}
+
+	return map[string]any{
+		"ok":       true,
+		"urlMap":   urlMap,
+		"uploaded": uploadedCount,
+		"cached":   cachedCount,
+		"missing":  missing,
+		"errors":   failedErrors,
+	}, nil
+}
+
 const wsCloseSuperseded = websocket.StatusCode(4009)
 
 func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
@@ -1069,6 +1377,22 @@ func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
 					"event":           "weixin_keepalive_updated",
 					"weixinKeepAlive": copyMap(ka),
 				})
+			}
+
+		case "weixin_upload_images_result":
+			reqID, _ := msg["requestId"].(string)
+			b.mu.Lock()
+			var ch chan map[string]any
+			if reqID != "" {
+				ch = b.uploadWaiters[reqID]
+				delete(b.uploadWaiters, reqID)
+			}
+			b.mu.Unlock()
+			if ch != nil {
+				select {
+				case ch <- copyMap(msg):
+				default:
+				}
 			}
 
 		case "ping":
