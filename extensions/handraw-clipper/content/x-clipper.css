@@ -31,6 +31,18 @@
   cursor: default;
 }
 
+.handraw-x-action-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 2px;
+  flex-wrap: wrap;
+}
+.handraw-x-action-row .handraw-x-clip-btn {
+  margin-left: 0;
+}
+
 .handraw-x-toast {
   position: fixed;
   right: 20px;

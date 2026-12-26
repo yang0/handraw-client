@@ -329,14 +329,65 @@
     return false;
   }
 
+  function queryTweetArticles() {
+    const legacy = document.querySelectorAll('article[data-testid="tweet"]');
+    if (legacy.length > 0) return Array.from(legacy);
+    return Array.from(document.querySelectorAll("article")).filter((a) =>
+      Boolean(a.querySelector('[data-engagement-action="reply"], a[href*="/status/"]'))
+    );
+  }
+
+  function findEngagementBar(article) {
+    const byAction = article.querySelector('[role="group"][id$="-counts"]');
+    if (byAction) return { bar: byAction, isXWeb: true };
+    const groups = article.querySelectorAll('[role="group"]');
+    for (const g of groups) {
+      if (g.querySelector('[data-engagement-action="reply"], [data-engagement-action="like"]')) {
+        return { bar: g, isXWeb: true };
+      }
+      if (g.querySelector('[data-testid="reply"], [data-testid="like"], [data-testid="retweet"]')) {
+        return { bar: g, isXWeb: false };
+      }
+    }
+    return { bar: null, isXWeb: false };
+  }
+
   function readTweetText(article) {
     const allNodes = Array.from(article.querySelectorAll('[data-testid="tweetText"]'));
-    const ownNodes = allNodes.filter((n) => !isInsideQuotedTweet(n, article));
-    const useNodes = ownNodes.length > 0 ? ownNodes : allNodes.slice(0, 1);
-    return useNodes
-      .map((n) => (n.innerText || n.textContent || "").trim())
-      .filter(Boolean)
-      .join("\n\n");
+    if (allNodes.length > 0) {
+      const ownNodes = allNodes.filter((n) => !isInsideQuotedTweet(n, article));
+      const useNodes = ownNodes.length > 0 ? ownNodes : allNodes.slice(0, 1);
+      return useNodes
+        .map((n) => (n.innerText || n.textContent || "").trim())
+        .filter(Boolean)
+        .join("\n\n");
+    }
+    // New x-web rewrite (no data-testid): extract visible body text excluding chrome & engagement bar.
+    const { bar } = findEngagementBar(article);
+    const clone = article.cloneNode(true);
+    for (const sel of [
+      '[role="group"]',
+      'button',
+      '[data-post-avatar]',
+      'time',
+      'video',
+      'svg',
+      '[class*="handraw-x-"]',
+    ]) {
+      for (const n of clone.querySelectorAll(sel)) n.remove();
+    }
+    // Remove leading @handle / display name lines if repeated in header
+    const lines = String(clone.innerText || clone.textContent || "")
+      .replace(/\r/g, "")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l && !SHOW_MORE_TEXT_RE.test(l) && !/^(翻译自|显示原文|关于自动翻译|来自 .+ 的广告)$/.test(l));
+    if (!lines.length && bar) return "";
+    // Drop first 2 header lines when second line is @handle
+    if (lines.length >= 2 && /^@[A-Za-z0-9_]+$/.test(lines[1])) {
+      return lines.slice(2).join("\n");
+    }
+    return lines.join("\n");
   }
 
   function extractImages(article) {
@@ -422,7 +473,7 @@
     // timelines, adjacent tweets by the same author are unrelated posts — let the
     // serialized background detail-tab fetcher pull real comment-section replies instead.
     if (!authorHandle || !isStatusDetailPage()) return { replyTexts: [], replyUrls: [] };
-    const all = Array.from(document.querySelectorAll('article[data-testid="tweet"]'));
+    const all = queryTweetArticles();
     const idx = all.indexOf(article);
     if (idx < 0) return { replyTexts: [], replyUrls: [] };
 
@@ -458,7 +509,7 @@
 
   function findParentTweetMedia(article, authorHandle) {
     if (!isStatusDetailPage()) return null;
-    const all = Array.from(document.querySelectorAll('article[data-testid="tweet"]'));
+    const all = queryTweetArticles();
     const idx = all.indexOf(article);
     if (idx <= 0) return null;
 
@@ -576,12 +627,12 @@
 
   function attachButtonToTweet(article) {
     if (!article || article.getAttribute(MARK_ATTR) === "1") return;
-    const hasMedia = Boolean(article.querySelector('img[src*="pbs.twimg.com/media"]'));
-    const hasText = Boolean(article.querySelector('[data-testid="tweetText"]'));
+    const { bar: actionBar, isXWeb } = findEngagementBar(article);
+    if (!actionBar) return;
+    const hasMedia = Boolean(article.querySelector('img[src*="pbs.twimg.com/media"], video, [data-press-control]'));
+    const hasText = Boolean(article.querySelector('[data-testid="tweetText"]')) || (isXWeb && Boolean(article.querySelector('a[href*="/status/"]')));
     if (!hasMedia && !hasText) return;
 
-    const actionBar = article.querySelector('[role="group"]');
-    if (!actionBar) return;
     article.setAttribute(MARK_ATTR, "1");
 
     const btn = document.createElement("button");
@@ -635,8 +686,6 @@
       }
     });
 
-    actionBar.appendChild(btn);
-
     const viralBtn = document.createElement("button");
     viralBtn.type = "button";
     viralBtn.className = "handraw-x-clip-btn";
@@ -651,11 +700,25 @@
       try {
         const expandRes = await tryExpandTweetInline(article);
         const payload = await extractTweetPayload(article, { truncated: expandRes.stillTruncated });
-        const readBtnMetric = (testId) => {
+        const readBtnMetric = (testId, actionName, groupLabelPattern) => {
           const n = article.querySelector(`[data-testid="${testId}"]`);
-          const aria = n?.getAttribute("aria-label") || "";
-          const m = aria.match(/([0-9][0-9.,]*\s*[KMBkmb万亿]?)/);
-          return m?.[1] || n?.innerText?.trim() || "";
+          if (n) {
+            const aria = n.getAttribute("aria-label") || "";
+            const m = aria.match(/([0-9][0-9.,]*\s*[KMBkmb万亿]?)/);
+            return m?.[1] || n.innerText?.trim() || "";
+          }
+          if (actionName) {
+            const xBtn = actionBar.querySelector(`[data-engagement-action="${actionName}"] button`);
+            const xAria = xBtn?.getAttribute("aria-label") || "";
+            const xm = xAria.match(/([0-9][0-9.,]*\s*[KMBkmb万亿]?)/);
+            if (xm?.[1]) return xm[1];
+          }
+          if (groupLabelPattern) {
+            const gAria = actionBar.getAttribute("aria-label") || "";
+            const gm = gAria.match(groupLabelPattern);
+            if (gm?.[1]) return gm[1];
+          }
+          return "";
         };
         const viewsLink = article.querySelector('a[href$="/analytics"]');
         const viewsText = viewsLink?.getAttribute("aria-label")?.match(/([0-9][0-9.,]*\s*[KMBkmb万亿]?)/)?.[1]
@@ -675,7 +738,7 @@
         };
         const topComments = [];
         if (location.pathname.includes("/status/")) {
-          const allTweets = [...document.querySelectorAll('article[data-testid="tweet"]')];
+          const allTweets = queryTweetArticles();
           const focalIdx = allTweets.indexOf(article);
           const seenC = new Set();
           for (const rep of allTweets.slice(focalIdx >= 0 ? focalIdx + 1 : 0)) {
@@ -703,10 +766,13 @@
             authorName: payload.sourceAuthor || "",
             coverUrl: payload.imageUrl || "",
             views: viewsText,
-            likes: readBtnMetric("like") || readBtnMetric("unlike"),
-            shares: readBtnMetric("retweet") || readBtnMetric("unretweet"),
-            comments: readBtnMetric("reply"),
-            collects: readBtnMetric("bookmark") || readBtnMetric("removeBookmark"),
+            likes: readBtnMetric("like", "like", /([0-9][0-9.,]*\s*[KMBkmb万亿]?)\s*(?:次点赞|likes?)/i)
+              || readBtnMetric("unlike", "like", /([0-9][0-9.,]*\s*[KMBkmb万亿]?)\s*(?:次点赞|likes?)/i),
+            shares: readBtnMetric("retweet", "retweet", /([0-9][0-9.,]*\s*[KMBkmb万亿]?)\s*(?:次?转帖|reposts?|retweets?)/i)
+              || readBtnMetric("unretweet", "retweet", /([0-9][0-9.,]*\s*[KMBkmb万亿]?)\s*(?:次?转帖|reposts?|retweets?)/i),
+            comments: readBtnMetric("reply", "reply", /([0-9][0-9.,]*\s*[KMBkmb万亿]?)\s*(?:条回复|repl(?:y|ies))/i),
+            collects: readBtnMetric("bookmark", "bookmark", /([0-9][0-9.,]*\s*[KMBkmb万亿]?)\s*(?:次收藏|bookmarks?)/i)
+              || readBtnMetric("removeBookmark", "bookmark", /([0-9][0-9.,]*\s*[KMBkmb万亿]?)\s*(?:次收藏|bookmarks?)/i),
             topComments,
             ingestMode: "clipper",
           },
@@ -726,7 +792,17 @@
         showInlineToast(`收藏爆款失败：${err?.message || "扩展通信异常"}`, true);
       }
     });
-    actionBar.appendChild(viralBtn);
+    if (isXWeb) {
+      const row = document.createElement("div");
+      row.className = "handraw-x-action-row";
+      row.appendChild(btn);
+      row.appendChild(viralBtn);
+      const container = actionBar.parentElement || actionBar;
+      container.insertAdjacentElement("afterend", row);
+    } else {
+      actionBar.appendChild(btn);
+      actionBar.appendChild(viralBtn);
+    }
   }
 
   let pendingFrame = 0;
@@ -734,9 +810,10 @@
     if (pendingFrame) return;
     pendingFrame = requestAnimationFrame(() => {
       pendingFrame = 0;
-      const tweets = document.querySelectorAll('article[data-testid="tweet"]:not([' + MARK_ATTR + '="1"])');
-      for (const art of tweets) {
-        attachButtonToTweet(art);
+      for (const art of queryTweetArticles()) {
+        if (art.getAttribute(MARK_ATTR) !== "1") {
+          attachButtonToTweet(art);
+        }
       }
     });
   }
