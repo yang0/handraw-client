@@ -47,6 +47,8 @@ type PublishBroker struct {
 	lastSeenAt       time.Time
 	platformAuth     map[string]PublishPlatformAuth
 	pendingAuth      map[string]chan map[string]PublishPlatformAuth
+	weixinKeepAlive  map[string]any
+	keepAliveWaiters map[string]chan map[string]any
 	jobs             map[string]*PublishJobState
 	jobOrder         []string
 	ackedJobs        map[string]bool
@@ -197,13 +199,56 @@ func cloneOverrides(src map[string]map[string]any) map[string]map[string]any {
 
 func newPublishBroker(s *Server) *PublishBroker {
 	return &PublishBroker{
-		srv:             s,
-		platformAuth:    map[string]PublishPlatformAuth{},
-		pendingAuth:     map[string]chan map[string]PublishPlatformAuth{},
-		jobs:            map[string]*PublishJobState{},
-		ackedJobs:       map[string]bool{},
-		jobConnID:       map[string]string{},
-		ackWatchTimeout: 15 * time.Second,
+		srv:              s,
+		platformAuth:     map[string]PublishPlatformAuth{},
+		pendingAuth:      map[string]chan map[string]PublishPlatformAuth{},
+		keepAliveWaiters: map[string]chan map[string]any{},
+		jobs:             map[string]*PublishJobState{},
+		ackedJobs:        map[string]bool{},
+		jobConnID:        map[string]string{},
+		ackWatchTimeout:  15 * time.Second,
+	}
+}
+
+func copyMap(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	out := make(map[string]any, len(src))
+	for k, v := range src {
+		if m, ok := v.(map[string]any); ok {
+			out[k] = copyMap(m)
+		} else {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func extractKeepAliveMap(msg map[string]any) map[string]any {
+	if msg == nil {
+		return nil
+	}
+	if raw, ok := msg["keepAlive"].(map[string]any); ok && len(raw) > 0 {
+		return copyMap(raw)
+	}
+	if raw, ok := msg["weixinKeepAlive"].(map[string]any); ok && len(raw) > 0 {
+		return copyMap(raw)
+	}
+	return nil
+}
+
+func (b *PublishBroker) cancelKeepAliveWaiters() {
+	b.mu.Lock()
+	if len(b.keepAliveWaiters) == 0 {
+		b.mu.Unlock()
+		return
+	}
+	waiters := b.keepAliveWaiters
+	b.keepAliveWaiters = map[string]chan map[string]any{}
+	b.mu.Unlock()
+	for _, ch := range waiters {
+		close(ch)
 	}
 }
 
@@ -588,6 +633,7 @@ func (b *PublishBroker) statusPayload() map[string]any {
 	for k, v := range b.platformAuth {
 		authCopy[k] = v
 	}
+	keepAliveCopy := copyMap(b.weixinKeepAlive)
 	b.mu.Unlock()
 
 	// Handraw website auth comes straight from the desktop client's own API session (no extension needed).
@@ -617,6 +663,7 @@ func (b *PublishBroker) statusPayload() map[string]any {
 		"duplicateWarning":         dupWarn,
 		"connectedAt":              connectedAt,
 		"platforms":                authCopy,
+		"weixinKeepAlive":          keepAliveCopy,
 		"publisherExtensionDir":    extDir,
 		"publisherExtensionExists": extExists,
 		"publishToken":             settings.EnsurePublishToken(),
@@ -671,6 +718,130 @@ func (s *Server) publisherCheckAuth(w http.ResponseWriter, r *http.Request) (any
 	return s.Publisher.checkAuthSync(r.Context()), nil
 }
 
+func (b *PublishBroker) ControlWeixinKeepAlive(ctx context.Context, payload map[string]any) (map[string]any, error) {
+	reqID := "wxka_" + uuid.NewString()[:8]
+	ch := make(chan map[string]any, 1)
+
+	b.mu.Lock()
+	if b.conn == nil {
+		b.mu.Unlock()
+		return nil, &apiError{
+			Status: http.StatusConflict,
+			Code:   "publisher_offline",
+			Msg:    "发布助手扩展未连接，请先在 Chrome 中打开并配对「手绘风多平台发布助手」",
+		}
+	}
+	if b.keepAliveWaiters == nil {
+		b.keepAliveWaiters = map[string]chan map[string]any{}
+	}
+	b.keepAliveWaiters[reqID] = ch
+	b.mu.Unlock()
+
+	defer func() {
+		b.mu.Lock()
+		delete(b.keepAliveWaiters, reqID)
+		b.mu.Unlock()
+	}()
+
+	msg := make(map[string]any, len(payload)+2)
+	for k, v := range payload {
+		msg[k] = v
+	}
+	msg["type"] = "weixin_keepalive_control"
+	msg["requestId"] = reqID
+
+	if err := b.sendWS(ctx, msg); err != nil {
+		return nil, err
+	}
+
+	timer := time.NewTimer(15 * time.Second)
+	defer timer.Stop()
+
+	select {
+	case state, ok := <-ch:
+		if !ok {
+			return nil, &apiError{
+				Status: http.StatusConflict,
+				Code:   "publisher_disconnected",
+				Msg:    "发布助手扩展连接已断开，请重新连接后再试",
+			}
+		}
+		if state == nil {
+			b.mu.Lock()
+			state = copyMap(b.weixinKeepAlive)
+			b.mu.Unlock()
+		}
+		return state, nil
+	case <-timer.C:
+		return nil, &apiError{
+			Status: http.StatusGatewayTimeout,
+			Code:   "publisher_timeout",
+			Msg:    "等待发布助手响应保活指令超时，请确认浏览器插件已更新至最新版本并重新加载",
+		}
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *Server) publisherWeixinKeepAlive(w http.ResponseWriter, r *http.Request) (any, error) {
+	var req struct {
+		Action          string `json:"action"`
+		Enabled         *bool  `json:"enabled"`
+		AutoRenew       *bool  `json:"autoRenew"`
+		IntervalMinutes *int   `json:"intervalMinutes"`
+		ForceRenew      bool   `json:"forceRenew"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+
+	action := strings.TrimSpace(strings.ToLower(req.Action))
+	if action == "" {
+		if req.Enabled != nil || req.AutoRenew != nil || req.IntervalMinutes != nil {
+			action = "set_config"
+		} else {
+			action = "trigger_now"
+		}
+	}
+	switch action {
+	case "set_config", "trigger_now":
+	default:
+		return nil, bad(fmt.Sprintf("不支持的 action：%q（仅支持 \"set_config\" 或 \"trigger_now\"）", action))
+	}
+
+	payload := map[string]any{
+		"action": action,
+	}
+	if action == "set_config" {
+		if req.Enabled != nil {
+			payload["enabled"] = *req.Enabled
+		}
+		if req.AutoRenew != nil {
+			payload["autoRenew"] = *req.AutoRenew
+		}
+		if req.IntervalMinutes != nil {
+			mins := *req.IntervalMinutes
+			if mins < 5 {
+				mins = 5
+			} else if mins > 60 {
+				mins = 60
+			}
+			payload["intervalMinutes"] = mins
+		}
+	} else {
+		payload["forceRenew"] = req.ForceRenew
+	}
+
+	state, err := s.Publisher.ControlWeixinKeepAlive(r.Context(), payload)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"ok":              true,
+		"weixinKeepAlive": state,
+	}, nil
+}
+
 const wsCloseSuperseded = websocket.StatusCode(4009)
 
 func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
@@ -700,6 +871,7 @@ func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
 	incomingClientID := strings.TrimSpace(r.URL.Query().Get("cid"))
 	forceTakeover := r.URL.Query().Get("force") == "1"
 	isHello := false
+	var helloKeepAlive map[string]any
 	if mtype, _ := firstMsg["type"].(string); mtype == "hello" {
 		isHello = true
 		if v := strField(firstMsg, "version"); v != "" {
@@ -711,6 +883,7 @@ func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
 		if f, ok := firstMsg["force"].(bool); ok && f {
 			forceTakeover = true
 		}
+		helloKeepAlive = extractKeepAliveMap(firstMsg)
 	}
 
 	// Arbitrate against any currently active extension connection so an older version
@@ -787,6 +960,9 @@ func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
 		b.extClientID = incomingClientID
 		b.connectedAt = now
 		b.lastSeenAt = now
+		if helloKeepAlive != nil {
+			b.weixinKeepAlive = copyMap(helloKeepAlive)
+		}
 		b.mu.Unlock()
 		break
 	}
@@ -795,6 +971,12 @@ func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
 		_ = b.sendWS(r.Context(), map[string]any{"type": "welcome", "clientVersion": s.Version})
 	}
 	s.Emit("publisher", map[string]any{"event": "connected", "extensionVersion": incomingVer})
+	if helloKeepAlive != nil {
+		s.Emit("publisher", map[string]any{
+			"event":           "weixin_keepalive_updated",
+			"weixinKeepAlive": copyMap(helloKeepAlive),
+		})
+	}
 
 	// Background liveness monitor: evicts half-open / suspended MV3 Service Worker sockets (#300).
 	wsDone := make(chan struct{})
@@ -830,6 +1012,7 @@ func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
 		}
 		b.mu.Unlock()
 		if wasActive {
+			b.cancelKeepAliveWaiters()
 			b.failActiveJobsForConn(cid, "浏览器发布助手连接已断开，请点击 Chrome 扩展图标或刷新扩展后重试")
 			s.Emit("publisher", map[string]any{"event": "disconnected"})
 		}
@@ -844,13 +1027,49 @@ func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
 		switch mtype {
 		case "hello":
 			ver, _ := msg["version"].(string)
+			ka := extractKeepAliveMap(msg)
 			b.mu.Lock()
 			if ver != "" {
 				b.extVersion = ver
 			}
+			if ka != nil {
+				b.weixinKeepAlive = copyMap(ka)
+			}
 			b.mu.Unlock()
 			_ = b.sendWS(r.Context(), map[string]any{"type": "welcome", "clientVersion": s.Version})
 			s.Emit("publisher", map[string]any{"event": "connected", "extensionVersion": ver})
+			if ka != nil {
+				s.Emit("publisher", map[string]any{
+					"event":           "weixin_keepalive_updated",
+					"weixinKeepAlive": copyMap(ka),
+				})
+			}
+
+		case "weixin_keepalive_status":
+			reqID, _ := msg["requestId"].(string)
+			ka := extractKeepAliveMap(msg)
+			b.mu.Lock()
+			if ka != nil {
+				b.weixinKeepAlive = copyMap(ka)
+			}
+			var ch chan map[string]any
+			if reqID != "" {
+				ch = b.keepAliveWaiters[reqID]
+				delete(b.keepAliveWaiters, reqID)
+			}
+			b.mu.Unlock()
+			if ch != nil {
+				select {
+				case ch <- copyMap(ka):
+				default:
+				}
+			}
+			if ka != nil {
+				s.Emit("publisher", map[string]any{
+					"event":           "weixin_keepalive_updated",
+					"weixinKeepAlive": copyMap(ka),
+				})
+			}
 
 		case "ping":
 			_ = b.sendWS(r.Context(), map[string]any{"type": "pong", "ts": time.Now().UnixMilli()})
@@ -1767,17 +1986,17 @@ type publishPreflightCheck struct {
 }
 
 var (
-	preflightExtLinkRe          = regexp.MustCompile(`https?://[^\s)"'<>]+`)
-	newspicFenceRe              = regexp.MustCompile("(?s)```.*?```")
-	newspicImgRe                = regexp.MustCompile(`!\[[^\]]*\]\([^)]+\)`)
-	newspicLinkRe               = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
-	newspicHeadingRe            = regexp.MustCompile(`(?m)^#{1,6}\s+`)
-	newspicInlineCodeRe         = regexp.MustCompile("`([^`]+)`")
-	newspicBoldAsteriskRe       = regexp.MustCompile(`\*\*([^*]+)\*\*`)
-	newspicBoldUnderscoreRe     = regexp.MustCompile(`__([^_]+)__`)
-	newspicItalicAsteriskRe     = regexp.MustCompile(`\*([^*\n]+)\*`)
-	newspicItalicUnderscoreRe   = regexp.MustCompile(`(^|[^A-Za-z0-9_])_([^_\n]+)_($|[^A-Za-z0-9_])`)
-	newspicMultiNewlineRe       = regexp.MustCompile(`\n{3,}`)
+	preflightExtLinkRe        = regexp.MustCompile(`https?://[^\s)"'<>]+`)
+	newspicFenceRe            = regexp.MustCompile("(?s)```.*?```")
+	newspicImgRe              = regexp.MustCompile(`!\[[^\]]*\]\([^)]+\)`)
+	newspicLinkRe             = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
+	newspicHeadingRe          = regexp.MustCompile(`(?m)^#{1,6}\s+`)
+	newspicInlineCodeRe       = regexp.MustCompile("`([^`]+)`")
+	newspicBoldAsteriskRe     = regexp.MustCompile(`\*\*([^*]+)\*\*`)
+	newspicBoldUnderscoreRe   = regexp.MustCompile(`__([^_]+)__`)
+	newspicItalicAsteriskRe   = regexp.MustCompile(`\*([^*\n]+)\*`)
+	newspicItalicUnderscoreRe = regexp.MustCompile(`(^|[^A-Za-z0-9_])_([^_\n]+)_($|[^A-Za-z0-9_])`)
+	newspicMultiNewlineRe     = regexp.MustCompile(`\n{3,}`)
 )
 
 func stripWeixinNewspicMarkdown(raw string) string {
