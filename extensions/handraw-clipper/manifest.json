@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "手绘风灵感捕手",
-  "version": "1.3.20",
+  "version": "1.3.21",
   "description": "支持小红书、亚马逊、淘宝/天猫、抖音、B站、微信公众号、视频号、知乎、X 及全网网页的无损剪藏、商品采集、复刻与对标号静默雷达巡检。",
   "icons": {
     "16": "icons/icon-16.png",
@@ -215,9 +215,9 @@
         "https://www.amazon.in/gp/product/*",
         "https://www.amazon.in/-/zh/dp/*",
         "https://www.amazon.in/*/dp/*",
-        "https://item.taobao.com/item.htm*",
-        "https://detail.tmall.com/item.htm*",
-        "https://detail.tmall.hk/item.htm*"
+        "https://*.taobao.com/item.htm*",
+        "https://*.tmall.com/item.htm*",
+        "https://*.tmall.hk/item.htm*"
       ],
       "js": [
         "content/ecommerce-clipper.js"

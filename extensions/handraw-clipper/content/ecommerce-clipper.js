@@ -6,7 +6,7 @@
   const MAX_JPEG_HEIGHT = 2048;
   const MAX_DATA_URL_BYTES = 4.6 * 1024 * 1024;
   const AMAZON_HOST_RE = /^(?:www\.)?amazon\.(com|co\.jp|co\.uk|de|fr|it|es|ca|com\.au|com\.mx|com\.br|nl|se|pl|sg|in)$/i;
-  const TAOBAO_EXACT_HOSTS = new Set(["item.taobao.com", "detail.tmall.com", "detail.tmall.hk"]);
+  const TAOBAO_HOST_RE = /^(?:[\w-]+\.)*(?:taobao\.com|tmall\.com|tmall\.hk)$/i;
 
   const AMAZON_CURRENCY_BY_TLD = {
     "com": "USD",
@@ -43,7 +43,7 @@
         }
         return "";
       }
-      if (TAOBAO_EXACT_HOSTS.has(host)) {
+      if (TAOBAO_HOST_RE.test(host)) {
         if (/\/item\.htm/i.test(u.pathname) || /^\d+$/.test(u.searchParams.get("id") || "")) {
           return host.includes("tmall") ? "tmall" : "taobao";
         }

@@ -680,7 +680,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 });
 
 const AMAZON_HOST_RE = /^(?:www\.)?amazon\.(?:com|co\.jp|co\.uk|de|fr|it|es|ca|com\.au|com\.mx|com\.br|nl|se|pl|sg|in)$/i;
-const ECOM_EXACT_HOSTS = new Set(["item.taobao.com", "detail.tmall.com", "detail.tmall.hk"]);
+const ECOM_TAOBAO_HOST_RE = /^(?:[\w-]+\.)*(?:taobao\.com|tmall\.com|tmall\.hk)$/i;
 const ECOM_CDN_HOST_RE = /(?:^|\.)(?:media-amazon\.com|images-amazon\.com|ssl-images-amazon\.com|alicdn\.com|tbcdn\.cn|taobaocdn\.com)$/i;
 
 function isAllowedRemixSender(urlStr) {
@@ -690,7 +690,7 @@ function isAllowedRemixSender(urlStr) {
     const h = u.hostname.toLowerCase();
     if (h === "xiaohongshu.com" || h.endsWith(".xiaohongshu.com")) return true;
     if (AMAZON_HOST_RE.test(h)) return true;
-    if (ECOM_EXACT_HOSTS.has(h)) return true;
+    if (ECOM_TAOBAO_HOST_RE.test(h)) return true;
     return false;
   } catch {
     return false;
