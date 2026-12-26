@@ -2038,11 +2038,115 @@ func (s *Server) viralClipVideo(w http.ResponseWriter, r *http.Request) (any, er
 	return map[string]any{"ok": true, "videoPath": dst, "size": totalBytes}, nil
 }
 
+func xClipNeedsFxEnrichment(req *viralUpsertReq) bool {
+	if req == nil {
+		return false
+	}
+	if _, _, ok := viral.ParseXStatusURL(req.SourceURL); !ok {
+		return false
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" || title == "X 爆款内容" || title == "X 推文灵感" {
+		return true
+	}
+	if strings.TrimSpace(req.RawText) == "" ||
+		strings.TrimSpace(req.AuthorName) == "" ||
+		strings.TrimSpace(req.AuthorHandle) == "" ||
+		strings.TrimSpace(req.CoverURL) == "" ||
+		strings.TrimSpace(req.VideoURL) == "" ||
+		strings.TrimSpace(req.PublishedAt) == "" ||
+		len(req.RemoteImageURLs) == 0 {
+		return true
+	}
+	if parseAnyMetricCount(req.Views) == 0 ||
+		parseAnyMetricCount(req.Likes) == 0 ||
+		parseAnyMetricCount(req.Shares) == 0 ||
+		parseAnyMetricCount(req.Comments) == 0 ||
+		parseAnyMetricCount(req.Collects) == 0 {
+		return true
+	}
+	return false
+}
+
+// enrichXClipViaFxTwitter backfills missing X/Twitter fields from FxTwitter/VxTwitter
+// when the browser DOM changes (e.g. x-web rewrite), without ever overwriting fields
+// the extension already captured (such as reply-thread text or topComments) (#945).
+func enrichXClipViaFxTwitter(ctx context.Context, req *viralUpsertReq) {
+	if !xClipNeedsFxEnrichment(req) {
+		return
+	}
+	eCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	opts := viral.XVideoOptions{
+		FxAPIBase:  fxTwitterAPIBase,
+		VxAPIBase:  vxTwitterAPIBase,
+		DirectBase: "-",
+	}
+	meta, err := viral.ResolveXVideoMeta(eCtx, nil, req.SourceURL, opts)
+	if err != nil {
+		return
+	}
+	if strings.TrimSpace(req.Title) == "" || strings.TrimSpace(req.Title) == "X 爆款内容" || strings.TrimSpace(req.Title) == "X 推文灵感" {
+		if t := strings.TrimSpace(meta.Title); t != "" {
+			req.Title = t
+		}
+	}
+	if strings.TrimSpace(req.RawText) == "" && strings.TrimSpace(meta.FullText) != "" {
+		req.RawText = strings.TrimSpace(meta.FullText)
+	}
+	if strings.TrimSpace(req.Summary) == "" && strings.TrimSpace(meta.FullText) != "" {
+		req.Summary = firstNRunes(strings.TrimSpace(meta.FullText), 260)
+	}
+	if strings.TrimSpace(req.AuthorName) == "" && strings.TrimSpace(meta.AuthorName) != "" {
+		req.AuthorName = strings.TrimSpace(meta.AuthorName)
+	}
+	if strings.TrimSpace(req.AuthorHandle) == "" && strings.TrimSpace(meta.AuthorHandle) != "" {
+		req.AuthorHandle = strings.TrimSpace(meta.AuthorHandle)
+	}
+	if strings.TrimSpace(req.PublishedAt) == "" && strings.TrimSpace(meta.PublishedAt) != "" {
+		req.PublishedAt = strings.TrimSpace(meta.PublishedAt)
+	}
+	if strings.TrimSpace(req.VideoURL) == "" && strings.TrimSpace(meta.VideoURL) != "" {
+		req.VideoURL = strings.TrimSpace(meta.VideoURL)
+	}
+	if req.DurationSec == 0 && meta.DurationSec > 0 {
+		req.DurationSec = meta.DurationSec
+	}
+	if strings.TrimSpace(req.CoverURL) == "" {
+		if strings.TrimSpace(meta.ThumbnailURL) != "" {
+			req.CoverURL = strings.TrimSpace(meta.ThumbnailURL)
+		} else if len(meta.MediaURLs) > 0 {
+			req.CoverURL = strings.TrimSpace(meta.MediaURLs[0])
+		}
+	}
+	if len(req.RemoteImageURLs) == 0 && len(meta.MediaURLs) > 0 {
+		req.RemoteImageURLs = append([]string(nil), meta.MediaURLs...)
+	}
+	if meta.Metrics != nil {
+		if parseAnyMetricCount(req.Views) == 0 && meta.Metrics.Views > 0 {
+			req.Views = meta.Metrics.Views
+		}
+		if parseAnyMetricCount(req.Likes) == 0 && meta.Metrics.Likes > 0 {
+			req.Likes = meta.Metrics.Likes
+		}
+		if parseAnyMetricCount(req.Shares) == 0 && meta.Metrics.Shares > 0 {
+			req.Shares = meta.Metrics.Shares
+		}
+		if parseAnyMetricCount(req.Comments) == 0 && meta.Metrics.Comments > 0 {
+			req.Comments = meta.Metrics.Comments
+		}
+		if parseAnyMetricCount(req.Collects) == 0 && meta.Metrics.Collects > 0 {
+			req.Collects = meta.Metrics.Collects
+		}
+	}
+}
+
 func (s *Server) viralClip(_ http.ResponseWriter, r *http.Request) (any, error) {
 	var req viralUpsertReq
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
+	enrichXClipViaFxTwitter(r.Context(), &req)
 	item, merged, err := s.upsertViralFromRequest(r.Context(), req, "clipper")
 	if err != nil {
 		return nil, err
