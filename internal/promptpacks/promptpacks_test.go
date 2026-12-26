@@ -353,3 +353,56 @@ func TestQueryItemsDeterministicRandomPagination(t *testing.T) {
 		t.Fatalf("expected all 20 unique items covered, got %d", len(seen))
 	}
 }
+
+func TestConvertPromptGalleryPreservesAllCategoriesIncludingSexy(t *testing.T) {
+	indexRaw := []byte(`[
+		{"name":"产品电商","slug":"product","count":1,"file":"product.json"},
+		{"name":"性感写真","slug":"sexy","count":1,"file":"sexy.json"},
+		{"name":"画风图鉴","slug":"styles","count":1,"file":"styles.json"}
+	]`)
+	productShard := []byte(`[{
+		"id":"13510","title":"日式饮料海报","category":"产品电商","subcategory":"女性产品海报",
+		"width":1200,"height":1200,"prompt":"饮料广告海报提示词","image":"images/13510.jpg","thumb":"images/thumbs/13510.webp",
+		"keys":["清爽","夏日"]
+	}]`)
+	sexyShard := []byte(`[{
+		"id":"sx-99","title":"海边写真","category":"性感写真","subcategory":"胶片感",
+		"width":1024,"height":1536,"prompt":"胶片人像提示词","image":"images/sx-99.webp","thumb":"images/thumbs/sx-99.webp"
+	}]`)
+	stylesShard := []byte(`[{
+		"id":"fa-101","title":"现代艺术水粉插画风","titleEn":"Contemporary Graphic Gouache Illustration",
+		"category":"画风图鉴","subcategory":"绘画插画","width":1648,"height":927,
+		"prompt":"水粉插画提示词","style":"欧洲独立插画","note":"纸面干笔纹理可见","keys":["纯净撞色"],
+		"image":"images/fa-101a.webp","thumb":"images/thumbs/fa-101a.webp"
+	}]`)
+
+	reg, err := ConvertPromptGallery(
+		indexRaw,
+		[][]byte{productShard, sexyShard, stylesShard},
+		"https://cdn.jsdelivr.net/gh/lukaizj/prompt-gallery@main",
+		"lukaizj",
+		"prompt-gallery",
+		"",
+	)
+	if err != nil {
+		t.Fatalf("ConvertPromptGallery failed: %v", err)
+	}
+	if reg.ID != "prompt-gallery" || !reg.LocalOnly {
+		t.Fatalf("unexpected id/localOnly: id=%s localOnly=%v", reg.ID, reg.LocalOnly)
+	}
+	if len(reg.Categories) != 3 {
+		t.Fatalf("expected all 3 categories preserved (including sexy), got %+v", reg.Categories)
+	}
+	if len(reg.Items) != 3 {
+		t.Fatalf("expected all 3 items preserved (including sexy), got %d", len(reg.Items))
+	}
+	if reg.Items[1].Category != "sexy" || reg.Items[1].CategoryName != "性感写真" {
+		t.Fatalf("expected sexy category item retained, got %+v", reg.Items[1])
+	}
+	if reg.Items[2].TitleEn != "Contemporary Graphic Gouache Illustration" || reg.Items[2].PromptPreview != "纸面干笔纹理可见" || len(reg.Items[2].Styles) != 1 {
+		t.Fatalf("expected styles metadata preserved, got %+v", reg.Items[2])
+	}
+	if reg.ImageBaseURL != "https://cdn.jsdelivr.net/gh/lukaizj/prompt-gallery@main/" {
+		t.Fatalf("unexpected ImageBaseURL: %s", reg.ImageBaseURL)
+	}
+}

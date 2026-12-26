@@ -124,6 +124,36 @@ func ConvertFromGitHubRepo(ctx context.Context, repoURL, idHint, mirror string) 
 		}
 	}
 
+	// 2c. Check for lukaizj/prompt-gallery sharded format (data/by-category/index.json + *.json).
+	if pgIdxRaw, err := fetchRaw("data/by-category/index.json"); err == nil {
+		var idxEntries []promptGalleryCategoryEntry
+		if json.Unmarshal(trimUTF8BOM(pgIdxRaw), &idxEntries) == nil && len(idxEntries) > 0 {
+			catFiles := make([][]byte, len(idxEntries))
+			var wg sync.WaitGroup
+			for i, entry := range idxEntries {
+				file := strings.TrimLeft(strings.TrimSpace(entry.File), "/")
+				if file == "" || strings.Contains(file, "..") {
+					continue
+				}
+				wg.Add(1)
+				go func(idx int, relName string) {
+					defer wg.Done()
+					if b, fErr := fetchRaw("data/by-category/" + relName); fErr == nil && len(b) > 2 {
+						catFiles[idx] = b
+					}
+				}(i, file)
+			}
+			wg.Wait()
+			imgBase := fmt.Sprintf("https://cdn.jsdelivr.net/gh/%s/%s@%s/", owner, repo, branch)
+			if strings.EqualFold(mirror, "github") {
+				imgBase = fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/", owner, repo, branch)
+			}
+			if reg, cErr := ConvertPromptGallery(pgIdxRaw, catFiles, imgBase, owner, repo, idHint); cErr == nil {
+				return reg, nil
+			}
+		}
+	}
+
 	// 3. Fallback: try common open-source prompt JSON paths.
 	for _, cand := range []string{"prompts.json", "data/prompts.json", "cases.json", "index.json"} {
 		raw, err := fetchRaw(cand)
@@ -738,6 +768,137 @@ func ConvertShuixianPrompts(metaRaw []byte, promptShards [][]byte, imgBase, owne
 		UpstreamURL: repoURL,
 		LocalOnly:   true,
 		ModelTags:   []string{"中文提示词", "Midjourney", "Flux", "即梦", "可灵", "GPT Image"},
+		Categories:  categories,
+		Items:       items,
+	}
+	if isHTTPURL(imgBase) {
+		reg.ImageBaseURL = strings.TrimRight(imgBase, "/") + "/"
+	}
+	return reg, nil
+}
+
+type promptGalleryCategoryEntry struct {
+	Name  string `json:"name"`
+	Slug  string `json:"slug"`
+	Count int    `json:"count"`
+	File  string `json:"file"`
+}
+
+type promptGalleryItemRow struct {
+	ID          any      `json:"id"`
+	Title       string   `json:"title"`
+	TitleEn     string   `json:"titleEn"`
+	Category    string   `json:"category"`
+	Subcategory string   `json:"subcategory"`
+	Width       int      `json:"width"`
+	Height      int      `json:"height"`
+	Prompt      string   `json:"prompt"`
+	Image       string   `json:"image"`
+	Thumb       string   `json:"thumb"`
+	Keys        []string `json:"keys"`
+	Note        string   `json:"note"`
+	Style       string   `json:"style"`
+}
+
+// ConvertPromptGallery normalizes lukaizj/prompt-gallery category shards into a
+// local-only Handraw Prompt Pack Format 1 manifest, preserving all categories
+// (including 性感写真 and 画风图鉴) and upstream attribution (#942).
+func ConvertPromptGallery(indexRaw []byte, categoryShards [][]byte, imgBase, owner, repo, idHint string) (Registration, error) {
+	var idxEntries []promptGalleryCategoryEntry
+	if err := json.Unmarshal(trimUTF8BOM(indexRaw), &idxEntries); err != nil {
+		return Registration{}, err
+	}
+	if len(idxEntries) == 0 {
+		return Registration{}, errors.New("prompt-gallery 分类索引为空")
+	}
+
+	var categories []Category
+	seenCat := map[string]bool{}
+	var items []Item
+	seenID := map[string]bool{}
+
+	for i, entry := range idxEntries {
+		catID := slugifyCategory(firstNonEmpty(entry.Slug, entry.Name))
+		catName := firstNonEmpty(strings.TrimSpace(entry.Name), catID)
+		if !seenCat[catID] {
+			seenCat[catID] = true
+			categories = append(categories, Category{ID: catID, Name: catName})
+		}
+		if i >= len(categoryShards) || len(categoryShards[i]) == 0 {
+			continue
+		}
+		var rows []promptGalleryItemRow
+		if err := json.Unmarshal(trimUTF8BOM(categoryShards[i]), &rows); err != nil {
+			continue
+		}
+		for _, row := range rows {
+			idStr := formatAnyID(row.ID)
+			if idStr == "" || seenID[idStr] {
+				continue
+			}
+			prompt := strings.TrimSpace(row.Prompt)
+			if prompt == "" {
+				continue
+			}
+			seenID[idStr] = true
+			itemCatName := firstNonEmpty(strings.TrimSpace(row.Category), catName)
+			tags := mergeUniqueStrings([]string{strings.TrimSpace(row.Subcategory)}, row.Keys)
+			var styles []string
+			if s := strings.TrimSpace(row.Style); s != "" {
+				styles = []string{s}
+			}
+			imgRel := strings.TrimLeft(strings.TrimSpace(row.Image), "/")
+			thumbRel := strings.TrimLeft(strings.TrimSpace(row.Thumb), "/")
+			if thumbRel == imgRel {
+				thumbRel = ""
+			}
+			items = append(items, Item{
+				ID:            "pg-" + idStr,
+				Type:          ItemTypeCase,
+				Title:         firstNonEmpty(strings.TrimSpace(row.Title), strings.TrimSpace(row.TitleEn), "提示词 #"+idStr),
+				TitleEn:       strings.TrimSpace(row.TitleEn),
+				Category:      catID,
+				CategoryName:  itemCatName,
+				Tags:          tags,
+				Styles:        styles,
+				Prompt:        prompt,
+				PromptPreview: strings.TrimSpace(row.Note),
+				Image:         imgRel,
+				Thumb:         thumbRel,
+				Width:         row.Width,
+				Height:        row.Height,
+			})
+		}
+	}
+
+	if len(items) == 0 {
+		return Registration{}, errors.New("未在 prompt-gallery 分类分片中解析到有效提示词")
+	}
+
+	packID := sanitizePackID(firstNonEmpty(idHint, repo, "prompt-gallery"))
+	repoURL := fmt.Sprintf("https://github.com/%s/%s", owner, repo)
+	name := repo
+	author := owner
+	if strings.EqualFold(repo, "prompt-gallery") {
+		name = "Prompt Gallery 提示词档案"
+		author = "奇点造物所 (lukaizj)"
+	}
+
+	reg := Registration{
+		Format:      1,
+		Kind:        "prompt-pack",
+		ID:          packID,
+		Version:     fmt.Sprintf("1.0.%d", len(items)),
+		Name:        name,
+		NameEn:      "Prompt Gallery",
+		Description: fmt.Sprintf("直连上游「%s」（%s）按需本机缓存的精选 AI 图像与提示词库（共 %d 条，含全部分类与 32 套画风图鉴；非商用学习参考，版权归原作者）。", name, repoURL, len(items)),
+		Badge:       fmt.Sprintf("%d 条中文提示词", len(items)),
+		Author:      author,
+		License:     "Attribution Required (Non-Commercial)",
+		Homepage:    repoURL,
+		UpstreamURL: repoURL,
+		LocalOnly:   true,
+		ModelTags:   []string{"中文提示词", "GPT Image", "Nano Banana Pro", "SeeDream", "Grok", "通用多模态"},
 		Categories:  categories,
 		Items:       items,
 	}
