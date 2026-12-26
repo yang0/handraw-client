@@ -544,12 +544,15 @@ body.is-resizing-sidebar iframe {
   transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
 }
 .input:hover:not(:disabled), .select:hover:not(:disabled), .textarea:hover:not(:disabled) {
+  border-color: rgba(156, 59, 36, 0.41);
   border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
 }
 .input:focus, .select:focus, .textarea:focus,
 .input:focus-visible, .select:focus-visible, .textarea:focus-visible {
   outline: none;
+  border-color: rgba(177, 64, 38, 0.75);
   border-color: color-mix(in srgb, var(--accent) 72%, var(--line));
+  box-shadow: 0 0 0 3px rgba(183, 66, 39, 0.14);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 /* Global low-specificity fallback so native inputs/textareas/selects with custom classes
@@ -565,6 +568,7 @@ body.is-resizing-sidebar iframe {
   select
 ):focus-visible {
   outline: none;
+  border-color: rgba(175, 64, 38, 0.72);
   border-color: color-mix(in srgb, var(--accent) 68%, var(--line));
 }
 @media (prefers-reduced-motion: reduce) {
@@ -2392,6 +2396,7 @@ dialog::backdrop {
 }
 .economy-pill.is-expiring {
   border-color: rgba(183, 66, 39, 0.36);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--vermilion, #b74227) 8%, var(--surface));
   color: var(--vermilion, #b74227);
 }
@@ -3766,6 +3771,7 @@ dialog::backdrop {
 }
 .sk-pick-item.is-sub {
   padding: 7px 10px;
+  background: var(--surface-2);
   background: color-mix(in srgb, var(--paper) 92%, var(--ink) 3%);
 }
 .sk-pick-suite-wrap {
@@ -3778,6 +3784,7 @@ dialog::backdrop {
   flex-direction: column;
   gap: 5px;
   padding-left: 16px;
+  border-left: 2px solid rgba(154, 59, 36, 0.39);
   border-left: 2px solid color-mix(in srgb, var(--accent) 32%, var(--line));
   margin-left: 8px;
 }
@@ -3810,6 +3817,7 @@ dialog::backdrop {
   border-color: var(--accent);
 }
 .sk-suite-badge {
+  border: 1px solid rgba(157, 59, 36, 0.42);
   border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
   background: var(--accent-soft);
   color: var(--accent);
@@ -3828,8 +3836,10 @@ dialog::backdrop {
   flex-direction: column;
   gap: 10px;
   padding: 12px 14px;
+  border: 1px solid rgba(157, 59, 36, 0.42);
   border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
   border-radius: 12px;
+  background: var(--paper);
   background: color-mix(in srgb, var(--paper) 94%, var(--accent) 3%);
 }
 .sk-suite-drawer-head {
@@ -3865,6 +3875,7 @@ dialog::backdrop {
   line-height: 1.6;
   padding: 9px 11px;
   border-radius: 9px;
+  background: var(--surface-2);
   background: color-mix(in srgb, var(--paper) 92%, var(--ink) 3%);
   border: 1px dashed var(--line);
 }
@@ -3874,7 +3885,9 @@ dialog::backdrop {
   gap: 4px;
   padding: 9px 12px;
   border-radius: 10px;
+  background: var(--paper);
   background: color-mix(in srgb, var(--paper) 92%, var(--accent) 5%);
+  border: 1px solid rgba(154, 59, 36, 0.39);
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
   font-size: 12.5px;
 }
@@ -3896,7 +3909,9 @@ dialog::backdrop {
   background: var(--paper);
 }
 .sk-smart-preview-row.is-entry {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: var(--paper);
   background: color-mix(in srgb, var(--paper) 95%, var(--accent) 4%);
 }
 .sk-smart-preview-row.is-sub {
@@ -4282,6 +4297,7 @@ dialog::backdrop {
   align-items: center;
   justify-content: center;
   padding: 24px;
+  background: rgba(246, 243, 236, 0.78);
   background: color-mix(in srgb, var(--paper, #faf6ee) 78%, transparent);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
@@ -4294,6 +4310,7 @@ dialog::backdrop {
   gap: 8px;
   padding: 28px 40px;
   border-radius: 20px;
+  border: 2px dashed rgba(30, 27, 24, 0.32);
   border: 2px dashed color-mix(in srgb, var(--ink, #1f1c18) 32%, transparent);
   background: var(--surface, #fffdf9);
   box-shadow: 0 12px 36px rgba(31, 28, 24, 0.12);
@@ -4315,6 +4332,7 @@ dialog::backdrop {
   line-height: 1.5;
 }
 .insp-create-form.is-dragover {
+  outline: 2px dashed rgba(30, 27, 24, 0.3);
   outline: 2px dashed color-mix(in srgb, var(--ink, #1f1c18) 30%, transparent);
   outline-offset: 4px;
   border-radius: 12px;
@@ -4328,6 +4346,7 @@ dialog::backdrop {
   padding: 5px;
   border-radius: 12px;
   background: var(--surface, #fffdf9);
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--ink, #1f1c18) 14%, transparent);
   box-shadow:
     0 4px 12px rgba(31, 28, 24, 0.1),
@@ -4356,6 +4375,7 @@ dialog::backdrop {
 }
 .hd-ctx-item:hover,
 .hd-ctx-item:focus-visible {
+  background: rgba(30, 27, 24, 0.07);
   background: color-mix(in srgb, var(--ink, #1f1c18) 7%, transparent);
   outline: none;
 }
@@ -4384,6 +4404,7 @@ dialog::backdrop {
 .hd-ctx-sep {
   height: 1px;
   margin: 4px 6px;
+  background: rgba(30, 27, 24, 0.09);
   background: color-mix(in srgb, var(--ink, #1f1c18) 9%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
@@ -10837,8 +10858,13 @@ dialog.modal.modal-viral-lightbox .modal-inner {
 }
 
 .home-composer:focus-within {
+  border-color: rgba(30, 27, 24, 0.28);
   border-color: color-mix(in srgb, var(--ink) 28%, transparent);
   background: var(--surface);
+  box-shadow:
+    0 0 0 3px rgba(30, 27, 24, 0.05),
+    0 4px 14px rgba(31, 28, 24, 0.06),
+    0 12px 30px rgba(31, 28, 24, 0.08);
   box-shadow:
     0 0 0 3px color-mix(in srgb, var(--ink) 5%, transparent),
     0 4px 14px rgba(31, 28, 24, 0.06),
@@ -17739,6 +17765,7 @@ dialog.modal.modal-hw-confirm .modal-foot {
   flex-wrap: wrap;
   padding: 2px 0 8px;
   margin-bottom: 6px;
+  border-bottom: 1px solid var(--line);
   border-bottom: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
 }
 .vr-sub-segs {
@@ -22134,8 +22161,10 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
   padding: 5px 11px 6px 9px;
   max-width: min(260px, calc(100vw - 24px));
   border-radius: 999px;
+  background: var(--surface);
   background: color-mix(in srgb, var(--surface) 97%, #fff7ea);
   color: var(--ink);
+  border: 1.5px solid rgba(163, 61, 37, 0.48);
   border: 1.5px solid color-mix(in srgb, var(--accent, #c93b2b) 42%, var(--line));
   box-shadow:
     0 6px 18px rgba(42, 27, 16, 0.13),
@@ -22171,11 +22200,15 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
   transform: translate3d(0, 7px, 0) scale(0.95);
 }
 .hm-ink-fb.is-tone-seal {
+  background: #f8eae4;
   background: color-mix(in srgb, var(--accent, #c93b2b) 10%, var(--surface));
+  border-color: rgba(172, 63, 38, 0.63);
   border-color: color-mix(in srgb, var(--accent, #c93b2b) 58%, var(--line));
+  color: var(--accent-text);
   color: color-mix(in srgb, var(--accent, #c93b2b) 88%, var(--ink));
 }
 .hm-ink-fb.is-tone-muted {
+  background: var(--surface-2);
   background: color-mix(in srgb, var(--surface-2, var(--surface)) 96%, var(--paper));
   border-color: var(--line);
   color: var(--ink-muted);
@@ -22197,10 +22230,12 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
   stroke-linejoin: round;
 }
 .hm-ink-fb-stroke-soft {
+  stroke: var(--ink);
   stroke: color-mix(in srgb, var(--ink) 62%, var(--accent, #c93b2b));
   stroke-width: 1.55;
 }
 .hm-ink-fb-fill-soft {
+  fill: rgba(183, 66, 39, 0.16);
   fill: color-mix(in srgb, var(--accent, #c93b2b) 16%, transparent);
 }
 .hm-ink-fb-stroke-main {
@@ -22222,6 +22257,7 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
 }
 .hm-ink-fb-underline-path {
   fill: none;
+  stroke: rgba(183, 66, 39, 0.58);
   stroke: color-mix(in srgb, var(--accent, #c93b2b) 58%, transparent);
   stroke-width: 1.6;
   stroke-linecap: round;
@@ -22229,6 +22265,7 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
   stroke-dashoffset: 104;
 }
 .hm-ink-fb.is-tone-muted .hm-ink-fb-underline-path {
+  stroke: rgba(118, 109, 98, 0.42);
   stroke: color-mix(in srgb, var(--ink-muted) 42%, transparent);
 }
 .hm-ink-fb.is-visible .hm-ink-fb-underline-path {
@@ -22276,12 +22313,12 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
   100% { stroke-dashoffset: -14; opacity: 0; transform: scale(1.18); }
 }
 @keyframes hmInkBtnPulse {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent, #c93b2b) 45%, transparent); }
-  55% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent, #c93b2b) 16%, transparent); }
+  0% { box-shadow: 0 0 0 0 rgba(183, 66, 39, 0.45); box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent, #c93b2b) 45%, transparent); }
+  55% { box-shadow: 0 0 0 5px rgba(183, 66, 39, 0.16); box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent, #c93b2b) 16%, transparent); }
   100% { box-shadow: 0 0 0 8px transparent; }
 }
 @keyframes hmInkBtnPulseMuted {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ink-muted) 34%, transparent); }
+  0% { box-shadow: 0 0 0 0 rgba(118, 109, 98, 0.34); box-shadow: 0 0 0 0 color-mix(in srgb, var(--ink-muted) 34%, transparent); }
   100% { box-shadow: 0 0 0 6px transparent; }
 }
 

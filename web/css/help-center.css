@@ -4,7 +4,9 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  border-color: rgba(152, 58, 36, 0.38);
   border-color: color-mix(in srgb, var(--accent, #b74227) 30%, var(--line, #e3dcd0));
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent, #b74227) 7%, var(--surface, #fffdf9));
   color: var(--ink, #1e1b18);
   font-weight: 600;
@@ -12,6 +14,7 @@
 
 .pill-app-help:hover {
   border-color: var(--accent, #b74227);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent, #b74227) 13%, var(--surface, #fffdf9));
   color: var(--accent, #b74227);
 }
@@ -87,6 +90,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent, #b74227) 12%, var(--paper, #f6f3ec));
   font-size: 16px;
   flex: none;
@@ -128,6 +132,7 @@
 .hc-left {
   flex: none;
   width: 276px;
+  background: var(--surface);
   background: color-mix(in srgb, var(--surface, #fffdf9) 70%, var(--paper, #f6f3ec));
   border-right: 1px solid var(--line, #e3dcd0);
   display: flex;
@@ -145,6 +150,7 @@
   grid-template-columns: 1fr 1fr;
   gap: 4px;
   padding: 10px 10px 8px;
+  border-bottom: 1px solid var(--line);
   border-bottom: 1px solid color-mix(in srgb, var(--line, #e3dcd0) 75%, transparent);
 }
 
@@ -163,6 +169,7 @@
 
 .hc-seg-btn:hover {
   color: var(--ink, #1e1b18);
+  background: rgba(30, 27, 24, 0.05);
   background: color-mix(in srgb, var(--ink, #1e1b18) 5%, transparent);
 }
 
@@ -206,6 +213,7 @@
   gap: 2px;
   padding: 8px 10px;
   border-radius: 10px;
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--line, #e3dcd0) 85%, transparent);
   background: var(--surface, #fffdf9);
   cursor: pointer;
@@ -213,7 +221,9 @@
 }
 
 .hc-preset-card:hover {
+  border-color: rgba(167, 62, 37, 0.54);
   border-color: color-mix(in srgb, var(--accent, #b74227) 48%, var(--line, #e3dcd0));
+  background: var(--surface);
   background: color-mix(in srgb, var(--accent, #b74227) 4%, var(--surface, #fffdf9));
 }
 
@@ -264,7 +274,9 @@
 }
 
 .hc-hist-row.is-active {
+  border-color: rgba(166, 62, 37, 0.52);
   border-color: color-mix(in srgb, var(--accent, #b74227) 46%, var(--line, #e3dcd0));
+  background: var(--surface);
   background: color-mix(in srgb, var(--accent, #b74227) 6%, var(--surface, #fffdf9));
 }
 
@@ -308,6 +320,7 @@
 }
 
 .hc-hist-del:hover {
+  background: rgba(184, 51, 42, 0.12);
   background: color-mix(in srgb, var(--danger, #c53030) 12%, transparent);
   color: var(--danger, #c53030);
 }
@@ -346,6 +359,7 @@
   gap: 6px;
   padding: 9px 15px;
   border-radius: 999px;
+  border: 1px solid rgba(165, 61, 37, 0.51);
   border: 1px solid color-mix(in srgb, var(--accent, #b74227) 45%, var(--line, #e3dcd0));
   background: #fffdf8;
   color: var(--accent, #b74227);

@@ -24,7 +24,7 @@
   flex-shrink: 0;
 }
 .creation-page textarea { resize: vertical; }
-.creation-page :focus-visible:not(input):not(textarea):not(select) { outline: 2px solid color-mix(in srgb, var(--accent, #ba3e27) 48%, transparent); outline-offset: 2px; }
+.creation-page :focus-visible:not(input):not(textarea):not(select) { outline: 2px solid rgba(183, 66, 39, 0.48); outline: 2px solid color-mix(in srgb, var(--accent, #ba3e27) 48%, transparent); outline-offset: 2px; }
 .creation-page .agp-textarea,
 .creation-page .ic-cop-input,
 .creation-page .pc-architect-input,
@@ -208,7 +208,9 @@
 }
 .make-image-picker-card.is-ai-recommended {
   border-style: dashed;
+  border-color: rgba(169, 62, 38, 0.57);
   border-color: color-mix(in srgb, var(--accent) 52%, var(--line));
+  background: var(--surface);
   background: color-mix(in srgb, var(--accent) 4%, var(--surface));
 }
 .make-image-picker-card.is-ai-recommended .make-image-picker-badge {
@@ -256,6 +258,7 @@
   width: 30px;
   height: 16px;
   padding: 0;
+  border: 1px solid rgba(99, 91, 82, 0.36);
   border: 1px solid color-mix(in srgb, var(--ink-muted) 28%, var(--line));
   border-radius: 999px;
   background: var(--surface-2);
@@ -519,7 +522,9 @@ dialog.modal-picker .modal-body {
   max-width: min(100%, 340px);
   padding: 3px 10px 3px 5px;
   border-radius: 999px;
+  border: 1px solid rgba(158, 60, 37, 0.43);
   border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line));
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 7%, var(--paper));
   color: var(--ink);
   font: inherit;
@@ -528,6 +533,7 @@ dialog.modal-picker .modal-body {
   transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
 }
 .studio-picker-locate-btn:hover {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 13%, var(--paper));
   border-color: var(--accent);
 }
@@ -537,6 +543,7 @@ dialog.modal-picker .modal-body {
   border-radius: 999px;
   object-fit: cover;
   flex-shrink: 0;
+  border: 1px solid rgba(183, 66, 39, 0.35);
   border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
 }
 .studio-picker-locate-text {
@@ -651,8 +658,8 @@ dialog.modal-picker .modal-body {
 }
 .hrq-chip { background: var(--accent-soft); color: var(--accent); }
 .hrq-chip.is-muted { background: var(--surface-2); color: var(--ink-muted); font-weight: 500; }
-.hrq-badge { background: color-mix(in srgb, #b7791f 14%, transparent); color: #8a5a12; }
-.hrq-badge.is-rising { background: color-mix(in srgb, #2f7d55 14%, transparent); color: #2f7d55; }
+.hrq-badge { background: rgba(183, 121, 31, 0.14); background: color-mix(in srgb, #b7791f 14%, transparent); color: #8a5a12; }
+.hrq-badge.is-rising { background: rgba(47, 125, 85, 0.14); background: color-mix(in srgb, #2f7d55 14%, transparent); color: #2f7d55; }
 .studio-resource-sentinel {
   grid-column: 1 / -1;
   height: 1px;
@@ -689,6 +696,7 @@ dialog.modal-picker .modal-body {
 .studio-picker-random-btn {
   height: 36px;
   padding: 0 13px;
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
   background: var(--accent-soft);
   color: var(--accent);
@@ -702,7 +710,9 @@ dialog.modal-picker .modal-body {
 }
 .studio-resource-option[aria-pressed="true"] {
   border: 2px solid var(--accent);
+  background: var(--paper);
   background: color-mix(in srgb, var(--accent) 5%, var(--paper));
+  box-shadow: 0 4px 14px rgba(183, 66, 39, 0.16);
   box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 .studio-resource-current-badge {
@@ -721,9 +731,9 @@ dialog.modal-picker .modal-body {
   pointer-events: none;
 }
 @keyframes studioPickerLocatePulse {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
-  55% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--accent) 18%, transparent); }
-  100% { box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 16%, transparent); }
+  0% { box-shadow: 0 0 0 0 rgba(183, 66, 39, 0.55); box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+  55% { box-shadow: 0 0 0 8px rgba(183, 66, 39, 0.18); box-shadow: 0 0 0 8px color-mix(in srgb, var(--accent) 18%, transparent); }
+  100% { box-shadow: 0 4px 14px rgba(183, 66, 39, 0.16); box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 16%, transparent); }
 }
 .studio-resource-option.is-locate-pulse {
   animation: studioPickerLocatePulse 0.85s ease-out 1;
@@ -838,10 +848,16 @@ dialog.modal-picker .modal-body {
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 .make-image-composer:hover {
+  border-color: rgba(30, 27, 24, 0.2);
   border-color: color-mix(in srgb, var(--ink) 20%, transparent);
 }
 .make-image-composer:focus-within {
+  border-color: rgba(30, 27, 24, 0.28);
   border-color: color-mix(in srgb, var(--ink) 28%, transparent);
+  box-shadow:
+    0 0 0 3px rgba(30, 27, 24, 0.05),
+    0 4px 12px rgba(31, 28, 24, 0.06),
+    0 12px 28px rgba(31, 28, 24, 0.07);
   box-shadow:
     0 0 0 3px color-mix(in srgb, var(--ink) 5%, transparent),
     0 4px 12px rgba(31, 28, 24, 0.06),
@@ -890,6 +906,7 @@ dialog.modal-picker .modal-body {
   margin-bottom: 2px;
 }
 .sc-composer-modes.is-compact {
+  border-bottom-color: var(--line);
   border-bottom-color: color-mix(in srgb, var(--line) 60%, transparent);
 }
 .sc-composer-tabs {
@@ -1027,6 +1044,7 @@ dialog.modal-picker .modal-body {
   resize: none;
 }
 .make-image-composer-subject::placeholder {
+  color: var(--ink-muted);
   color: color-mix(in srgb, var(--ink-muted) 86%, transparent);
 }
 .make-image-composer-subject:focus-visible {
@@ -1039,6 +1057,7 @@ dialog.modal-picker .modal-body {
   flex-wrap: nowrap;
   gap: 8px;
   padding-top: 8px;
+  border-top: 1px solid var(--line);
   border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
   min-width: 0;
 }
@@ -1073,12 +1092,15 @@ dialog.modal-picker .modal-body {
   cursor: pointer;
 }
 .studio-model-pill:hover {
+  border-color: rgba(30, 27, 24, 0.34);
   border-color: color-mix(in srgb, var(--ink) 26%, var(--line));
   background: var(--surface);
 }
 .studio-model-pill:focus-within {
+  border-color: rgba(169, 62, 38, 0.57);
   border-color: color-mix(in srgb, var(--accent) 52%, var(--line));
   background: var(--surface);
+  box-shadow: 0 0 0 2px rgba(183, 66, 39, 0.12);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .studio-model-pill-tag {
@@ -1087,6 +1109,7 @@ dialog.modal-picker .modal-body {
   font-weight: 600;
   color: var(--ink-muted);
   padding: 0 7px 0 10px;
+  border-right: 1px solid var(--line);
   border-right: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
   line-height: 1;
   white-space: nowrap;
@@ -1270,6 +1293,7 @@ dialog.modal-picker .modal-body {
 .make-image-clear-btn:hover:not(:disabled) {
   color: var(--ink);
   background: var(--paper);
+  border-color: rgba(108, 99, 89, 0.51);
   border-color: color-mix(in srgb, var(--ink-muted) 45%, var(--line));
 }
 .make-image-clear-btn:disabled {
@@ -1643,6 +1667,7 @@ dialog.modal-picker .modal-body {
 }
 
 .ic-art-copilot-toggle.is-active {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   background: var(--accent-soft);
   color: var(--accent);
@@ -1761,7 +1786,9 @@ dialog.modal-picker .modal-body {
 }
 .ic-cop-appr-toggle:hover { color: var(--ink); border-color: var(--ink-muted); }
 .ic-cop-appr-toggle.is-active {
+  background: #dee5da;
   background: color-mix(in srgb, #2e7d55 12%, var(--paper));
+  border-color: rgba(44, 110, 76, 0.45);
   border-color: color-mix(in srgb, #2e7d55 38%, var(--line));
   color: #216141;
 }
@@ -1775,6 +1802,7 @@ dialog.modal-picker .modal-body {
 }
 .ic-cop-ctx-meter.is-high {
   color: var(--accent);
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   background: var(--accent-soft);
 }
@@ -1807,7 +1835,9 @@ dialog.modal-picker .modal-body {
   margin-top: 6px;
   padding: 10px 11px;
   border-radius: 9px;
+  border: 1.5px solid rgba(170, 63, 38, 0.6);
   border: 1.5px solid color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: var(--paper);
   background: color-mix(in srgb, var(--accent) 4%, var(--paper));
   display: flex;
   flex-direction: column;
@@ -1861,6 +1891,7 @@ dialog.modal-picker .modal-body {
   color: #9f2d18;
 }
 .ic-cop-diff-line.is-hunk {
+  background: rgba(30, 27, 24, 0.05);
   background: color-mix(in srgb, var(--ink) 5%, transparent);
   color: var(--ink-muted);
   font-weight: 600;
@@ -1874,6 +1905,7 @@ dialog.modal-picker .modal-body {
 }
 .ic-cop-compact-card {
   border-style: dashed;
+  background: #eeeee6;
   background: color-mix(in srgb, #2e7d55 4%, var(--paper));
 }
 /* Persistent AI chat history drawer (#446) */
@@ -1935,11 +1967,14 @@ dialog.modal-picker .modal-body {
   transition: border-color 0.12s ease, background-color 0.12s ease;
 }
 .ic-cop-hist-item:hover {
+  border-color: rgba(168, 62, 38, 0.56);
   border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+  background: var(--surface-2);
   background: color-mix(in srgb, var(--accent-soft) 35%, var(--paper));
 }
 .ic-cop-hist-item.is-active {
   border-color: var(--accent);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent-soft) 60%, var(--paper));
 }
 .ic-cop-hist-item-top {
@@ -2178,10 +2213,12 @@ dialog.modal-picker .modal-body {
 }
 .ic-cop-outline-toggle:hover {
   color: var(--ink);
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 .ic-cop-outline-toggle.is-active {
   background: var(--accent-soft);
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
   color: var(--accent);
 }
@@ -2233,6 +2270,7 @@ dialog.modal-picker .modal-body {
   color: var(--ink-muted);
 }
 .ic-cop-outline-card {
+  border-color: rgba(149, 57, 36, 0.36);
   border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
 }
 .ic-draft-preview-body {
@@ -2294,11 +2332,14 @@ dialog.modal-picker .modal-body {
   transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
 }
 .ic-cop-rules-pill:hover {
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
   color: var(--ink);
 }
 .ic-cop-rules-pill.is-active {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent-soft) 72%, var(--paper));
+  border-color: rgba(157, 59, 36, 0.42);
   border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
   color: var(--accent);
 }
@@ -2322,6 +2363,7 @@ dialog.modal-picker .modal-body {
 }
 .ic-cop-rules-mute:hover {
   color: var(--ink);
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 .ic-cop-composer-wrap {
@@ -2329,7 +2371,9 @@ dialog.modal-picker .modal-body {
 }
 .ic-cop-composer-wrap.is-drop-target .ic-cop-composer {
   border-color: var(--accent);
+  background: var(--surface);
   background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  box-shadow: 0 0 0 2px rgba(183, 66, 39, 0.2);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 .ic-cop-drop-hint {
@@ -2341,6 +2385,7 @@ dialog.modal-picker .modal-body {
   justify-content: center;
   border-radius: 10px;
   border: 1.5px dashed var(--accent);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--surface) 92%, var(--accent));
   color: var(--accent);
   font-size: 12.5px;
@@ -2402,6 +2447,7 @@ dialog.modal-picker .modal-body {
 }
 .ic-cop-mention-item:hover,
 .ic-cop-mention-item.is-active {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent-soft) 78%, var(--paper));
 }
 .ic-cop-mention-ico {
@@ -2432,6 +2478,7 @@ dialog.modal-picker .modal-body {
   padding: 4px 6px;
   margin-bottom: 2px;
   border-radius: 7px;
+  background: var(--paper);
   background: color-mix(in srgb, var(--paper) 75%, var(--surface));
   border: 1px solid var(--line);
   font-size: 11.5px;
@@ -2448,6 +2495,7 @@ dialog.modal-picker .modal-body {
   border-radius: 5px;
 }
 .ic-cop-mention-back:hover {
+  background: rgba(183, 66, 39, 0.08);
   background: color-mix(in srgb, var(--accent-soft) 70%, transparent);
 }
 .ic-cop-mention-crumb {
@@ -2481,7 +2529,9 @@ dialog.modal-picker .modal-body {
   line-height: 1;
 }
 .ic-cop-ctx-chip {
+  background: #e2e6e6;
   background: color-mix(in srgb, #2b6cb0 10%, var(--paper));
+  border-color: rgba(40, 91, 145, 0.38);
   border-color: color-mix(in srgb, #2b6cb0 30%, var(--line));
 }
 .ic-draft-path-row {
@@ -2564,7 +2614,9 @@ dialog.modal-picker .modal-body {
   transition: border-color 0.12s ease, background-color 0.12s ease;
 }
 .ic-cop-preset-btn:hover {
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent-soft) 45%, var(--paper));
 }
 .ic-cop-preset-tag {
@@ -2594,7 +2646,9 @@ dialog.modal-picker .modal-body {
 .ic-cop-msg.is-user {
   align-self: flex-end;
   max-width: 92%;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent-soft) 72%, var(--paper));
+  border: 1px solid rgba(140, 55, 35, 0.31);
   border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
   color: var(--ink);
 }
@@ -2634,6 +2688,7 @@ dialog.modal-picker .modal-body {
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
 .ic-cop-rev-card.is-applied {
+  border-color: rgba(31, 106, 67, 0.42);
   border-color: color-mix(in srgb, #1f7a4c 35%, var(--line));
 }
 .ic-cop-rev-summary {
@@ -2755,8 +2810,10 @@ dialog.modal-picker .modal-body {
   text-align: left;
   font-weight: 700;
   padding: 6px 9px;
+  background: var(--surface-2);
   background: color-mix(in srgb, var(--surface-2) 78%, var(--surface));
   border-bottom: 1px solid var(--line);
+  border-right: 1px solid var(--line);
   border-right: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
   white-space: nowrap;
 }
@@ -2767,10 +2824,13 @@ dialog.modal-picker .modal-body {
 .ic-cop-table tbody td {
   padding: 6px 9px;
   vertical-align: top;
+  border-bottom: 1px solid var(--line);
   border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  border-right: 1px solid var(--line);
   border-right: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
 }
 .ic-cop-table tbody tr:nth-child(even) td {
+  background: rgba(239, 234, 224, 0.32);
   background: color-mix(in srgb, var(--surface-2) 32%, transparent);
 }
 .ic-cop-table tbody tr:last-child td {
@@ -2793,7 +2853,9 @@ dialog.modal-picker .modal-body {
   gap: 6px;
   padding: 5px 8px;
   border-radius: 7px;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent-soft) 65%, var(--paper));
+  border: 1px solid rgba(152, 58, 36, 0.38);
   border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
   font-size: 11.5px;
   color: var(--ink);
@@ -2822,6 +2884,7 @@ dialog.modal-picker .modal-body {
   padding: 2px 8px;
   border-radius: 999px;
   background: var(--accent-soft);
+  border: 1px solid rgba(183, 66, 39, 0.3);
   border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
   color: var(--accent);
   font-size: 11.5px;
@@ -2841,6 +2904,7 @@ dialog.modal-picker .modal-body {
   flex-direction: column;
   gap: 6px;
   padding: 10px 10px 8px 12px;
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--ink) 13%, transparent);
   border-radius: 15px;
   background: var(--surface, #fffdf9);
@@ -2850,10 +2914,16 @@ dialog.modal-picker .modal-body {
   transition: border-color 0.16s ease, box-shadow 0.18s ease;
 }
 .ic-cop-composer:hover {
+  border-color: rgba(30, 27, 24, 0.2);
   border-color: color-mix(in srgb, var(--ink) 20%, transparent);
 }
 .ic-cop-composer:focus-within {
+  border-color: rgba(30, 27, 24, 0.28);
   border-color: color-mix(in srgb, var(--ink) 28%, transparent);
+  box-shadow:
+    0 0 0 3px rgba(30, 27, 24, 0.05),
+    0 4px 12px rgba(24, 20, 16, 0.06),
+    0 12px 26px rgba(24, 20, 16, 0.07);
   box-shadow:
     0 0 0 3px color-mix(in srgb, var(--ink) 5%, transparent),
     0 4px 12px rgba(24, 20, 16, 0.06),
@@ -2926,7 +2996,9 @@ dialog.modal-picker .modal-body {
   padding: 10px 14px;
   margin: -10px -10px 4px;
   border-radius: 10px;
+  background: var(--surface);
   background: color-mix(in srgb, var(--surface) 94%, var(--paper));
+  border: 1px solid rgba(154, 59, 36, 0.39);
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
   box-shadow: 0 6px 18px rgba(28, 25, 23, 0.08);
   backdrop-filter: blur(6px);
@@ -2953,6 +3025,7 @@ dialog.modal-picker .modal-body {
   white-space: pre-wrap;
   font-size: 14.5px;
   line-height: 1.8;
+  color: #312d28;
   color: color-mix(in srgb, var(--ink) 78%, var(--ink-muted));
 }
 .ic-diff-hunk {
@@ -2966,7 +3039,9 @@ dialog.modal-picker .modal-body {
   transition: border-color 0.12s ease, opacity 0.12s ease;
 }
 .ic-diff-hunk.is-accepted {
+  border-color: rgba(31, 105, 67, 0.41);
   border-color: color-mix(in srgb, #1f7a4c 34%, var(--line));
+  background: #f6faf5;
   background: color-mix(in srgb, #e8f5ee 38%, var(--surface));
 }
 .ic-diff-hunk.is-rejected {
@@ -2996,6 +3071,7 @@ dialog.modal-picker .modal-body {
   cursor: pointer;
 }
 .ic-diff-hunk-toggle.is-on {
+  border-color: rgba(31, 111, 70, 0.51);
   border-color: color-mix(in srgb, #1f7a4c 45%, var(--line));
   background: #e7f5ee;
   color: #18643d;
@@ -3015,7 +3091,9 @@ dialog.modal-picker .modal-body {
   color: var(--ink-muted);
 }
 .ic-diff-del {
+  background: rgba(184, 51, 42, 0.14);
   background: color-mix(in srgb, var(--err) 14%, transparent);
+  color: #a93128;
   color: color-mix(in srgb, var(--err) 90%, var(--ink));
   text-decoration: line-through;
   text-decoration-thickness: 1.5px;
@@ -3130,6 +3208,7 @@ dialog.modal-picker .modal-body {
 .ic-wechat-editor-root,
 .ic-wechat-editor-root * {
   scrollbar-width: thin;
+  scrollbar-color: rgba(30, 27, 24, 0.2) transparent;
   scrollbar-color: color-mix(in srgb, var(--ink) 20%, transparent) transparent;
 }
 .ic-wechat-editor-root ::-webkit-scrollbar {
@@ -3140,12 +3219,14 @@ dialog.modal-picker .modal-body {
   background: transparent;
 }
 .ic-wechat-editor-root ::-webkit-scrollbar-thumb {
+  background: rgba(30, 27, 24, 0.18);
   background: color-mix(in srgb, var(--ink) 18%, transparent);
   border-radius: 999px;
   border: 1.5px solid transparent;
   background-clip: content-box;
 }
 .ic-wechat-editor-root ::-webkit-scrollbar-thumb:hover {
+  background: #723020;
   background: color-mix(in srgb, var(--accent) 55%, var(--ink));
   background-clip: content-box;
 }
@@ -3296,6 +3377,7 @@ dialog.modal-picker .modal-body {
   background: transparent;
 }
 .ic-vault-dir-wrap.is-selected {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent-soft) 62%, var(--paper));
   box-shadow: inset 2px 0 0 var(--accent);
 }
@@ -3305,6 +3387,7 @@ dialog.modal-picker .modal-body {
   opacity: 0.45;
 }
 .ic-vault-dir-wrap.is-drop-target {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent-soft) 90%, var(--paper));
   box-shadow: inset 0 0 0 1.5px var(--accent);
 }
@@ -3313,7 +3396,9 @@ dialog.modal-picker .modal-body {
   margin: 0 0 4px;
   padding: 6px 10px;
   border-radius: 7px;
+  border: 1.5px dashed rgba(165, 61, 37, 0.51);
   border: 1.5px dashed color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: var(--surface-2);
   background: color-mix(in srgb, var(--accent-soft) 35%, var(--paper));
   color: var(--ink-muted);
   font-size: 11.5px;
@@ -3327,10 +3412,12 @@ dialog.modal-picker .modal-body {
 .ic-vault-root-drop.is-drop-target {
   border-style: solid;
   border-color: var(--accent);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent-soft) 85%, var(--paper));
   color: var(--accent);
 }
 .ic-vault-tree.is-root-drop-over {
+  box-shadow: inset 0 0 0 1.5px rgba(183, 66, 39, 0.55);
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
   border-radius: 7px;
 }
@@ -3401,7 +3488,9 @@ body.is-vault-dragging * {
 }
 .ic-vault-dir-wrap.is-ctx-target,
 .ic-vault-file-wrap.is-ctx-target {
+  box-shadow: inset 0 0 0 1px rgba(183, 66, 39, 0.6);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent-soft) 50%, var(--surface-2));
 }
 .ic-vault-selected-dir {
@@ -3410,7 +3499,9 @@ body.is-vault-dragging * {
   gap: 5px;
   padding: 4px 7px;
   border-radius: 7px;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent-soft) 58%, var(--paper));
+  border: 1px solid rgba(147, 57, 35, 0.34);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
   font-size: 11.5px;
   color: var(--ink);
@@ -3575,6 +3666,7 @@ body.is-vault-dragging * {
 }
 .ic-vault-ctx-item.is-danger:hover,
 .ic-vault-ctx-item.is-danger:focus-visible {
+  background: #f7e7e2;
   background: color-mix(in srgb, var(--err) 11%, var(--surface));
   color: var(--err);
 }
@@ -4683,7 +4775,9 @@ body.is-vault-dragging * {
 .pub-wx-draft-reuse {
   padding: 5px 8px;
   border-radius: 7px;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  border: 1px solid rgba(140, 55, 35, 0.31);
   border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
   cursor: pointer;
 }
@@ -4721,16 +4815,22 @@ body.is-vault-dragging * {
   background: var(--paper);
 }
 .pub-preflight-box.is-ok {
+  background: #eef3e9;
   background: color-mix(in srgb, #2e7d32 8%, var(--surface));
+  border-color: rgba(42, 103, 44, 0.36);
   border-color: color-mix(in srgb, #2e7d32 28%, var(--line));
   color: #215f25;
 }
 .pub-preflight-box.is-warn {
+  background: #fcf2e6;
   background: color-mix(in srgb, #d97706 8%, var(--surface));
+  border-color: rgba(182, 102, 9, 0.39);
   border-color: color-mix(in srgb, #d97706 32%, var(--line));
 }
 .pub-preflight-box.is-err {
+  background: #faede7;
   background: color-mix(in srgb, #c84b31 9%, var(--surface));
+  border-color: rgba(172, 67, 45, 0.43);
   border-color: color-mix(in srgb, #c84b31 36%, var(--line));
 }
 .pub-pf-ok,
@@ -4953,6 +5053,7 @@ body.is-vault-dragging * {
 }
 .pc-ghost-btn.is-active {
   background: var(--accent-soft);
+  border-color: rgba(158, 60, 37, 0.43);
   border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
   color: var(--accent-text, var(--accent));
   font-weight: 600;
@@ -4967,10 +5068,13 @@ body.is-vault-dragging * {
 }
 .pc-ghost-btn.pc-ai-btn {
   color: var(--accent-text, var(--accent));
+  border-color: rgba(147, 57, 35, 0.34);
   border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
+  background: rgba(183, 66, 39, 0.06);
   background: color-mix(in srgb, var(--accent-soft) 55%, transparent);
 }
 .pc-ghost-btn.pc-ai-btn:hover {
+  border-color: rgba(167, 62, 37, 0.54);
   border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
   background: var(--accent-soft);
 }
@@ -4994,6 +5098,7 @@ body.is-vault-dragging * {
   background: var(--paper);
 }
 .pc-ghost-btn.pc-new-btn:hover {
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
   background: var(--accent-soft);
   color: var(--accent-text, var(--accent));
@@ -5029,7 +5134,9 @@ body.is-vault-dragging * {
   display: none;
 }
 .pc-run-btn.is-running {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  border: 1px solid rgba(173, 64, 38, 0.66);
   border: 1px solid color-mix(in srgb, var(--accent) 62%, var(--line));
   color: var(--accent);
   box-shadow: 0 0 0 0 rgba(200, 75, 49, 0.32);
@@ -5039,6 +5146,12 @@ body.is-vault-dragging * {
   content: "";
   position: absolute;
   inset: 0;
+  background: linear-gradient(
+    110deg,
+    transparent 20%,
+    rgba(183, 66, 39, 0.16) 50%,
+    transparent 80%
+  );
   background: linear-gradient(
     110deg,
     transparent 20%,
@@ -5080,6 +5193,7 @@ body.is-vault-dragging * {
   border-color: var(--accent);
   color: #fff;
   animation: none;
+  box-shadow: 0 3px 10px rgba(183, 66, 39, 0.32);
   box-shadow: 0 3px 10px color-mix(in srgb, var(--accent) 32%, transparent);
 }
 .pc-run-btn.is-running:hover::before,
@@ -5219,6 +5333,7 @@ body.is-vault-dragging * {
   padding: 5px 6px;
   border-radius: 8px;
   background: var(--surface-2);
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
   flex-shrink: 0;
 }
@@ -5243,6 +5358,7 @@ body.is-vault-dragging * {
 }
 .pc-recent-proj-toggle:hover,
 .pc-recent-proj-toggle.is-open {
+  background: rgba(246, 243, 236, 0.82);
   background: color-mix(in srgb, var(--paper) 82%, transparent);
   color: var(--accent-text, var(--accent));
 }
@@ -5292,6 +5408,7 @@ body.is-vault-dragging * {
   background: var(--surface-2);
 }
 .pc-recent-proj-row.is-active {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent-soft) 65%, var(--paper));
 }
 .pc-recent-proj-item {
@@ -5388,6 +5505,7 @@ body.is-vault-dragging * {
 }
 .pc-recent-proj-del:hover {
   opacity: 1;
+  background: rgba(184, 51, 42, 0.12);
   background: color-mix(in srgb, var(--danger, #c43d2c) 12%, transparent);
   color: var(--danger, #c43d2c);
 }
@@ -5467,6 +5585,7 @@ body.is-vault-dragging * {
   transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
 .pc-recent-dir-btn:hover {
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
   background: var(--accent-soft);
   color: var(--accent-text, var(--accent));
@@ -5502,6 +5621,7 @@ body.is-vault-dragging * {
 }
 .pc-recent-row.is-active {
   background: var(--accent-soft, rgba(196, 62, 47, 0.08));
+  border-color: rgba(160, 60, 37, 0.45);
   border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
 }
 .pc-recent-open {
@@ -5662,6 +5782,7 @@ body.is-vault-dragging * {
   padding: 4px 5px;
   border-radius: 13px;
   border: 1px solid var(--line);
+  background: rgba(255, 253, 249, 0.94);
   background: color-mix(in srgb, var(--surface) 94%, transparent);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -5681,6 +5802,7 @@ body.is-vault-dragging * {
   height: 30px;
   padding: 0 7px;
   border-radius: 8px;
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
   background: var(--paper);
   color: var(--ink);
@@ -5689,6 +5811,7 @@ body.is-vault-dragging * {
 }
 .pc-dock-model-pill:hover,
 .pc-dock-model-pill:focus-within {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   background: var(--surface);
 }
@@ -5876,6 +5999,7 @@ body.is-vault-dragging * {
   padding: 3px;
   border-radius: 11px;
   border: 1px solid var(--line);
+  background: rgba(255, 253, 249, 0.92);
   background: color-mix(in srgb, var(--surface) 92%, transparent);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
@@ -5938,6 +6062,7 @@ body.is-vault-dragging * {
   height: 32px;
   border-radius: 10px;
   border: 1px solid var(--line);
+  background: rgba(255, 253, 249, 0.92);
   background: color-mix(in srgb, var(--surface) 92%, transparent);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
@@ -5949,6 +6074,7 @@ body.is-vault-dragging * {
 .pc-help-btn:hover,
 .pc-help-wrap.is-open .pc-help-btn {
   color: var(--accent);
+  border-color: rgba(158, 60, 37, 0.43);
   border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
   background: var(--surface);
 }
@@ -6261,6 +6387,7 @@ body.is-vault-dragging * {
   padding: 7px 8px;
   border: 1px solid var(--line);
   border-radius: 9px;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent-soft) 45%, var(--paper));
 }
 .pc-rec-strip-head {
@@ -6284,6 +6411,7 @@ body.is-vault-dragging * {
   font-weight: 600;
   color: var(--ink);
   background: var(--surface);
+  border: 1px solid rgba(154, 59, 36, 0.39);
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
   border-radius: 999px;
   padding: 1px 6px;
@@ -6486,8 +6614,10 @@ body.is-vault-dragging * {
 }
 .pc-style-preview-reason {
   padding: 9px 11px;
+  border: 1px solid rgba(147, 57, 35, 0.34);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
   border-radius: 8px;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent-soft) 50%, var(--paper));
   font-size: 12.5px;
   line-height: 1.55;
@@ -6879,7 +7009,9 @@ body.is-vault-dragging * {
 }
 .pc-out-thumb-card.is-failed {
   cursor: pointer;
+  border-color: rgba(175, 50, 41, 0.69);
   border-color: color-mix(in srgb, var(--err) 65%, var(--line));
+  background: #faefeb;
   background: color-mix(in srgb, var(--err) 7%, var(--surface));
   flex-direction: column;
   gap: 3px;
@@ -6889,6 +7021,7 @@ body.is-vault-dragging * {
 }
 .pc-out-thumb-card.is-failed:hover {
   border-color: var(--err);
+  background: #f6e5e0;
   background: color-mix(in srgb, var(--err) 12%, var(--surface));
 }
 .pc-out-thumb-idx {
@@ -6910,6 +7043,7 @@ body.is-vault-dragging * {
   font-weight: 600;
   color: var(--accent);
   background: var(--surface);
+  border: 1px solid rgba(161, 60, 37, 0.47);
   border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
   border-radius: 999px;
   padding: 1px 6px;
@@ -6934,14 +7068,18 @@ body.is-vault-dragging * {
   background: var(--accent-soft);
 }
 .pc-out-expand-btn.has-fail {
+  border-color: rgba(171, 49, 41, 0.6);
   border-color: color-mix(in srgb, var(--err) 55%, var(--line));
   color: var(--err);
+  background: #f2e7e0;
   background: color-mix(in srgb, var(--err) 6%, var(--paper));
 }
 .pc-img-diag-box {
   padding: 10px 12px;
   border-radius: 9px;
+  border: 1px solid rgba(162, 48, 39, 0.47);
   border: 1px solid color-mix(in srgb, var(--err) 40%, var(--line));
+  background: #f2e7e0;
   background: color-mix(in srgb, var(--err) 6%, var(--paper));
   display: flex;
   flex-direction: column;
@@ -7144,6 +7282,7 @@ body.is-vault-dragging * {
   justify-content: center;
   border: 2px dashed var(--accent);
   border-radius: 14px;
+  background: rgba(255, 253, 249, 0.88);
   background: color-mix(in srgb, var(--surface) 88%, transparent);
   pointer-events: none;
 }
@@ -7254,6 +7393,7 @@ body.is-vault-dragging * {
   flex-direction: column;
   gap: 5px;
   padding-top: 4px;
+  border-top: 1px dashed var(--line);
   border-top: 1px dashed color-mix(in srgb, var(--line) 80%, transparent);
 }
 .pc-theme-filename-row {
@@ -7262,7 +7402,9 @@ body.is-vault-dragging * {
   gap: 6px;
   padding: 3px 7px;
   border-radius: 6px;
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+  background: var(--surface);
   background: color-mix(in srgb, var(--surface) 60%, var(--paper));
 }
 .pc-theme-filename-row:focus-within {
@@ -7298,6 +7440,7 @@ body.is-vault-dragging * {
   margin-bottom: 6px;
   border-radius: 8px;
   border: 1px dashed var(--line);
+  background: var(--paper);
   background: color-mix(in srgb, var(--paper) 80%, var(--surface));
 }
 .pc-param-prefix-bar:focus-within {
@@ -7326,6 +7469,7 @@ body.is-vault-dragging * {
   padding: 4px 6px 4px 8px;
   border-radius: 8px;
   border: 1px solid var(--line);
+  background: var(--surface);
   background: color-mix(in srgb, var(--surface) 75%, var(--paper));
 }
 .pc-out-fn-bar:focus-within {
@@ -7358,7 +7502,9 @@ body.is-vault-dragging * {
   align-items: center;
   padding: 1px 6px;
   border-radius: 5px;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 10%, var(--paper));
+  border: 1px solid rgba(149, 57, 36, 0.36);
   border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
   color: var(--ink);
   font-size: 10.5px;
@@ -7373,6 +7519,7 @@ body.is-vault-dragging * {
   gap: 5px;
   padding: 3px 7px;
   border-radius: 6px;
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
   background: var(--surface);
 }
@@ -7403,6 +7550,7 @@ body.is-vault-dragging * {
   width: 100%;
   text-align: left;
   border: 1px dashed var(--line);
+  background: var(--paper);
   background: color-mix(in srgb, var(--surface) 55%, var(--paper));
   color: var(--ink-muted);
   border-radius: 7px;
@@ -7417,7 +7565,9 @@ body.is-vault-dragging * {
   color: var(--accent);
 }
 .pc-theme-ref-add-btn.is-hinted {
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 7%, var(--paper));
   color: var(--accent);
   font-weight: 600;
@@ -7542,6 +7692,7 @@ body.is-vault-dragging * {
   gap: 4px;
   padding: 6px 8px;
   border-radius: 8px;
+  background: var(--surface);
   background: color-mix(in srgb, var(--surface) 70%, var(--paper));
   border: 1px solid var(--line);
 }
@@ -7557,7 +7708,9 @@ body.is-vault-dragging * {
   gap: 4px;
   padding: 6px 8px;
   border-radius: 8px;
+  background: var(--paper);
   background: color-mix(in srgb, var(--accent) 5%, var(--paper));
+  border: 1px solid rgba(140, 55, 35, 0.31);
   border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
 }
 .pc-ref-anchor-label {
@@ -7587,7 +7740,9 @@ body.is-vault-dragging * {
   width: 100%;
   padding: 6px 10px;
   border-radius: 8px;
+  border: 1px dashed rgba(170, 63, 38, 0.6);
   border: 1px dashed color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 7%, var(--paper));
   color: var(--accent);
   font: inherit;
@@ -7598,6 +7753,7 @@ body.is-vault-dragging * {
   transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 .pc-ref-gen-btn:hover {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 13%, var(--paper));
   border-color: var(--accent);
 }
@@ -7607,6 +7763,7 @@ body.is-vault-dragging * {
   gap: 4px;
   padding: 3px;
   border-radius: 9px;
+  background: var(--surface);
   background: color-mix(in srgb, var(--surface) 75%, var(--paper));
   border: 1px solid var(--line);
 }
@@ -7626,6 +7783,7 @@ body.is-vault-dragging * {
 .pc-ref-source-tab.is-active {
   background: var(--paper);
   color: var(--accent);
+  border-color: rgba(154, 59, 36, 0.39);
   border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
   box-shadow: 0 1px 2px rgba(26, 22, 18, 0.05);
 }
@@ -7653,7 +7811,9 @@ body.is-vault-dragging * {
   cursor: pointer;
 }
 .pc-ref-opt-pill.is-active {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 10%, var(--paper));
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   color: var(--accent);
   font-weight: 600;
@@ -7695,6 +7855,7 @@ body.is-vault-dragging * {
 }
 .pc-ref-cand-item.is-locked {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(183, 66, 39, 0.18);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .pc-ref-cand-item img {
@@ -7721,6 +7882,7 @@ body.is-vault-dragging * {
 }
 .pc-ref-cand-toggle:hover {
   color: var(--ink);
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   background: var(--surface-2);
 }
@@ -7764,7 +7926,9 @@ body.is-vault-dragging * {
   gap: 5px;
   padding: 7px 9px;
   border-radius: 8px;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 7%, var(--paper));
+  border: 1px dashed rgba(163, 61, 37, 0.48);
   border: 1px dashed color-mix(in srgb, var(--accent) 42%, var(--line));
 }
 .pc-stage-gate-text {
@@ -7775,6 +7939,7 @@ body.is-vault-dragging * {
 .pc-stage-gate-btn {
   align-self: flex-start;
   appearance: none;
+  border: 1px solid rgba(160, 60, 37, 0.45);
   border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--line));
   background: var(--paper);
   color: var(--accent);
@@ -7786,6 +7951,7 @@ body.is-vault-dragging * {
   cursor: pointer;
 }
 .pc-stage-gate-btn:hover {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 10%, var(--paper));
 }
 @media (prefers-reduced-motion: reduce) {
@@ -8225,6 +8391,7 @@ body.is-vault-dragging * {
   max-width: calc(100% - 24px);
   padding: 4px 10px;
   border-radius: 999px;
+  background: rgba(255, 253, 249, 0.88);
   background: color-mix(in srgb, var(--surface) 88%, transparent);
   border: 1px solid var(--line);
   backdrop-filter: blur(6px);
@@ -8256,6 +8423,7 @@ body.is-vault-dragging * {
   height: 34px;
   border-radius: 50%;
   border: 1px solid var(--line);
+  background: rgba(255, 253, 249, 0.9);
   background: color-mix(in srgb, var(--surface) 90%, transparent);
   color: var(--ink);
   font-size: 20px;
@@ -8461,6 +8629,7 @@ body.is-vault-dragging * {
   font-size: 11px;
   font-weight: 700;
   font-family: var(--font-mono);
+  background: rgba(255, 253, 249, 0.88);
   background: color-mix(in srgb, var(--surface) 88%, transparent);
   border: 1px solid var(--line);
   color: var(--ink);
@@ -8675,7 +8844,9 @@ dialog.modal-ref-picker::backdrop {
 }
 .rp-upload-dest-bar.is-saving {
   border-style: solid;
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 8%, var(--paper));
 }
 .rp-upload-dest-copy {
@@ -8690,6 +8861,7 @@ dialog.modal-ref-picker::backdrop {
 }
 .rp-upload-dest-clear {
   appearance: none;
+  border: 1px solid rgba(154, 59, 36, 0.39);
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
   background: var(--paper);
   color: var(--accent);
@@ -8702,6 +8874,7 @@ dialog.modal-ref-picker::backdrop {
   transition: background-color 0.14s ease, border-color 0.14s ease;
 }
 .rp-upload-dest-clear:hover {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 12%, var(--paper));
   border-color: var(--accent);
 }
@@ -8909,6 +9082,7 @@ dialog.modal-ref-picker-studio {
   font-weight: 600;
   padding: 1px 5px;
   border-radius: 999px;
+  background: var(--line);
   background: color-mix(in srgb, var(--line) 55%, transparent);
   color: var(--ink-muted);
 }
@@ -8929,10 +9103,12 @@ dialog.modal-ref-picker-studio {
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 .rp-rail-item:hover {
+  background: rgba(30, 27, 24, 0.05);
   background: color-mix(in srgb, var(--ink) 5%, transparent);
 }
 .rp-rail-item.is-active {
   background: var(--accent-soft, rgba(209, 75, 40, 0.1));
+  border-color: rgba(183, 66, 39, 0.32);
   border-color: color-mix(in srgb, var(--accent) 32%, transparent);
   color: var(--accent);
   font-weight: 700;
@@ -8954,6 +9130,7 @@ dialog.modal-ref-picker-studio {
   font-weight: 600;
   padding: 1px 5px;
   border-radius: 999px;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
   flex-shrink: 0;
@@ -8993,6 +9170,7 @@ dialog.modal-ref-picker-studio {
   gap: 2px;
   margin: 2px 0 4px 12px;
   padding-left: 8px;
+  border-left: 1.5px solid var(--line);
   border-left: 1.5px solid color-mix(in srgb, var(--line) 85%, transparent);
 }
 .rp-rail-sub {
@@ -9012,6 +9190,7 @@ dialog.modal-ref-picker-studio {
   transition: background 0.12s ease, color 0.12s ease;
 }
 .rp-rail-sub:hover {
+  background: rgba(30, 27, 24, 0.05);
   background: color-mix(in srgb, var(--ink) 5%, transparent);
   color: var(--ink);
 }
@@ -9163,15 +9342,18 @@ dialog.modal-ref-picker-studio {
   transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.14s ease;
 }
 .rp-card:hover {
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
   box-shadow: 0 4px 12px rgba(28, 25, 23, 0.07);
 }
 .rp-card.is-focused {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(183, 66, 39, 0.22);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 .rp-card.is-selected {
   border-color: var(--accent);
+  background: var(--paper);
   background: color-mix(in srgb, var(--accent) 6%, var(--paper));
 }
 .rp-card.is-just-added {
@@ -9190,6 +9372,7 @@ dialog.modal-ref-picker-studio {
 .rp-thumb-wrap.is-contain-thumb {
   aspect-ratio: 3 / 4;
   background: var(--surface-2);
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
 }
 .rp-thumb-wrap.is-ext-thumb {
@@ -9451,6 +9634,7 @@ dialog.modal-ref-picker-studio {
   transition: border-color 0.12s ease, background 0.12s ease;
 }
 .rp-angle-tile:hover {
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
 }
 .rp-angle-tile.is-active {
@@ -9458,6 +9642,7 @@ dialog.modal-ref-picker-studio {
   background: var(--accent-soft, rgba(209, 75, 40, 0.1));
 }
 .rp-angle-tile.is-picked {
+  box-shadow: inset 0 0 0 1px rgba(183, 66, 39, 0.45);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
 }
 .rp-angle-tile img {
@@ -9529,6 +9714,7 @@ dialog.modal-ref-picker-studio {
 }
 .rp-link-btn:hover {
   color: var(--accent);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 .rp-selected-empty {
@@ -9564,6 +9750,7 @@ dialog.modal-ref-picker-studio {
   border-radius: 6px;
   object-fit: contain;
   background: #fff;
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
   flex-shrink: 0;
 }
@@ -9600,6 +9787,7 @@ dialog.modal-ref-picker-studio {
   flex-shrink: 0;
 }
 .rp-selected-rm:hover {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
 }
@@ -9612,6 +9800,7 @@ dialog.modal-ref-picker-studio {
   display: flex;
   align-items: center;
   justify-content: center;
+  background: rgba(246, 243, 236, 0.88);
   background: color-mix(in srgb, var(--paper) 88%, transparent);
   backdrop-filter: blur(3px);
   pointer-events: none;
@@ -9701,6 +9890,7 @@ dialog.modal-recipe-mgr {
 }
 #rcp-edit-name.is-invalid {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(183, 66, 39, 0.18);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .rcp-attr-grid {
@@ -9829,8 +10019,10 @@ dialog.modal-recipe-mgr {
   line-height: 1;
   padding: 2px 5px;
   border-radius: 4px;
+  background: var(--surface-2);
   background: color-mix(in srgb, var(--ink) 7%, var(--paper));
   color: var(--ink-muted);
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
 }
 .ic-vault-ext-badge.is-image {
@@ -9854,8 +10046,10 @@ dialog.modal-recipe-mgr {
   border-color: rgba(168, 48, 48, 0.22);
 }
 .ic-vault-file-wrap.is-active .ic-vault-ext-badge {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--accent);
+  border-color: rgba(183, 66, 39, 0.32);
   border-color: color-mix(in srgb, var(--accent) 32%, transparent);
 }
 .ic-art-tab-ico {
@@ -9944,6 +10138,9 @@ dialog.modal-recipe-mgr {
 }
 .ic-asset-stage.is-image {
   background:
+    radial-gradient(rgba(30, 27, 24, 0.07) 1px, transparent 1px) 0 0 / 16px 16px,
+    var(--paper);
+  background:
     radial-gradient(color-mix(in srgb, var(--ink) 7%, transparent) 1px, transparent 1px) 0 0 / 16px 16px,
     var(--paper);
 }
@@ -10031,7 +10228,9 @@ dialog.modal-recipe-mgr {
   display: grid;
   place-items: center;
   font-size: 30px;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 11%, var(--paper));
+  border: 1px solid rgba(147, 57, 35, 0.34);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
 }
 .ic-asset-audio-title {
@@ -10108,6 +10307,7 @@ dialog.modal-recipe-mgr {
 .ic-asset-csv-table td {
   padding: 8px 12px;
   border-bottom: 1px solid var(--line);
+  border-right: 1px solid var(--line);
   border-right: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
   text-align: left;
   vertical-align: top;
@@ -10115,12 +10315,14 @@ dialog.modal-recipe-mgr {
 .ic-asset-csv-table th {
   position: sticky;
   top: 0;
+  background: var(--paper);
   background: color-mix(in srgb, var(--paper) 92%, var(--surface));
   font-weight: 700;
   color: var(--ink);
   z-index: 1;
 }
 .ic-asset-csv-table tr:nth-child(even) td {
+  background: rgba(246, 243, 236, 0.45);
   background: color-mix(in srgb, var(--paper) 45%, transparent);
 }
 
@@ -10140,6 +10342,7 @@ dialog.modal-recipe-mgr {
   justify-content: space-between;
   gap: 8px;
   padding: 6px 10px;
+  background: var(--paper);
   background: color-mix(in srgb, var(--paper) 82%, var(--surface));
   border-bottom: 1px solid var(--line);
   font-size: 12px;
@@ -10185,6 +10388,7 @@ dialog.modal-recipe-mgr {
 }
 .ic-link-embed-act:hover {
   color: var(--ink);
+  border-color: rgba(30, 27, 24, 0.36);
   border-color: color-mix(in srgb, var(--ink) 28%, var(--line));
 }
 .ic-link-embed-video {
@@ -10343,6 +10547,7 @@ dialog.modal-resource-editor .modal-body {
 }
 .re-remove-img-btn:hover {
   color: var(--err, #b83227);
+  border-color: rgba(162, 48, 39, 0.47);
   border-color: color-mix(in srgb, var(--err, #b83227) 40%, var(--line));
 }
 .re-ai-card {
@@ -10389,6 +10594,7 @@ dialog.modal-resource-editor .modal-body {
   font-weight: 600;
 }
 .re-analyze-btn {
+  border-color: rgba(161, 60, 37, 0.47);
   border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
   color: var(--accent);
   background: var(--accent-soft);
@@ -10419,7 +10625,9 @@ dialog.modal-resource-editor .modal-body {
   gap: 8px;
   padding: 10px 12px;
   border-radius: 11px;
+  border: 1.5px solid rgba(163, 61, 37, 0.48);
   border: 1.5px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: var(--paper);
   background: color-mix(in srgb, var(--accent) 4%, var(--paper));
 }
 .re-ai-result-head {
@@ -10437,6 +10645,7 @@ dialog.modal-resource-editor .modal-body {
   line-height: 1.55;
   color: var(--ink);
   background: var(--surface);
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
   border-radius: 8px;
   padding: 8px 10px;
@@ -10513,6 +10722,7 @@ dialog.modal-resource-editor .modal-body {
 }
 .re-name-ai-btn:hover:not(:disabled) {
   background: var(--accent-soft);
+  border-color: rgba(183, 66, 39, 0.32);
   border-color: color-mix(in srgb, var(--accent) 32%, transparent);
 }
 .re-name-ai-btn:disabled {
@@ -10526,7 +10736,9 @@ dialog.modal-resource-editor .modal-body {
   gap: 8px;
   padding: 6px 10px;
   border-radius: 9px;
+  border: 1px solid rgba(149, 57, 36, 0.36);
   border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: var(--paper);
   background: color-mix(in srgb, var(--accent) 5%, var(--paper));
   font-size: 12px;
 }
@@ -10546,7 +10758,9 @@ dialog.modal-resource-editor .modal-body {
 .re-warn-banner {
   padding: 8px 11px;
   border-radius: 9px;
+  border: 1px solid rgba(177, 109, 22, 0.47);
   border: 1px solid color-mix(in srgb, #c97a16 40%, var(--line));
+  background: #fef4e1;
   background: color-mix(in srgb, #f59e0b 10%, var(--surface));
   color: #9a5408;
   font-size: 12px;
@@ -10558,6 +10772,7 @@ dialog.modal-resource-editor .modal-body {
   padding: 8px 10px;
   border-radius: 9px;
   background: var(--paper);
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
 }
 .re-drop-overlay {
@@ -10565,6 +10780,7 @@ dialog.modal-resource-editor .modal-body {
   inset: -4px;
   z-index: 20;
   border-radius: 14px;
+  background: rgba(255, 253, 249, 0.9);
   background: color-mix(in srgb, var(--surface) 90%, transparent);
   backdrop-filter: blur(4px);
   display: grid;
@@ -10596,6 +10812,7 @@ dialog.modal-resource-editor .modal-body {
   transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
 }
 .style-thumb-empty:hover {
+  background: var(--paper);
   background: color-mix(in srgb, var(--accent) 6%, var(--surface-2));
   color: var(--accent);
 }
@@ -10610,7 +10827,9 @@ dialog.modal-resource-editor .modal-body {
 }
 .re-media-stage.is-missing-cover {
   border-color: var(--accent);
+  background: var(--paper);
   background: color-mix(in srgb, var(--accent) 5%, var(--surface-2));
+  box-shadow: 0 0 0 3px rgba(183, 66, 39, 0.16);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 @media (max-width: 720px) {
@@ -10626,6 +10845,7 @@ dialog.modal-resource-editor .modal-body {
   bottom: 7px;
   padding: 1px 7px;
   border-radius: 999px;
+  border: 1px solid rgba(154, 59, 36, 0.39);
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
   background: var(--surface);
   color: var(--accent);
@@ -12119,7 +12339,9 @@ dialog.modal.xhs-prompt-editor-modal .modal-body {
   gap: 6px;
   padding: 10px 12px;
   border-radius: 10px;
+  background: var(--paper);
   background: color-mix(in srgb, var(--accent, #bd5135) 6%, var(--paper, #fffdf9));
+  border: 1.5px dashed rgba(158, 60, 37, 0.43);
   border: 1.5px dashed color-mix(in srgb, var(--accent, #bd5135) 36%, var(--line, #d9c6af));
 }
 .xhs-pe-auto-append-head {
@@ -12148,17 +12370,21 @@ dialog.modal.xhs-prompt-editor-modal .modal-body {
   font-size: 11px;
 }
 .xhs-pe-auto-takeover {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent, #bd5135) 45%, var(--line, #d9c6af));
   color: var(--accent, #bd5135);
   background: var(--surface, #fffdf9);
 }
 .xhs-pe-auto-takeover:hover:not(:disabled) {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent, #bd5135) 10%, var(--surface, #fffdf9));
 }
 .xhs-pe-auto-append.is-taken-over {
   padding: 8px 12px;
+  background: #eaebe1;
   background: color-mix(in srgb, #4f7d4b 7%, var(--paper, #fffdf9));
   border-style: solid;
+  border-color: rgba(68, 103, 64, 0.36);
   border-color: color-mix(in srgb, #4f7d4b 28%, var(--line, #d9c6af));
 }
 .xhs-pe-auto-append.is-taken-over .xhs-pe-auto-append-hint {
@@ -12220,7 +12446,9 @@ dialog.modal.xhs-prompt-editor-modal .modal-body {
   min-width: 0;
   font-size: 11px;
   color: var(--accent, #bd5135);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent, #bd5135) 7%, var(--paper, #fffdf9));
+  border: 1px dashed rgba(157, 59, 36, 0.42);
   border: 1px dashed color-mix(in srgb, var(--accent, #bd5135) 35%, var(--line, #d9c6af));
   border-radius: 7px;
   padding: 4px 8px;
@@ -12325,6 +12553,7 @@ dialog.modal.cls-modal .modal-body {
 .cls-mode-tab span { font-size: 11px; color: var(--muted, #7d6652); line-height: 1.35; }
 .cls-mode-tab.is-active {
   border-color: var(--accent, #bd5135);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent, #bd5135) 7%, var(--surface, #fffdf9));
 }
 .cls-mode-tab.is-active strong { color: var(--accent, #bd5135); }
@@ -12501,6 +12730,7 @@ dialog.modal.cls-modal .modal-body {
 .cls-cnt-btn.is-active {
   border-color: var(--accent, #bd5135);
   color: var(--accent, #bd5135);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent, #bd5135) 10%, var(--surface, #fffdf9));
 }
 .cls-preview-list {
@@ -12555,6 +12785,7 @@ dialog.modal.cls-picker-modal .modal-body { flex: 1 1 auto; min-height: 0; displ
 .cls-group-btn.is-active {
   border-color: var(--accent, #bd5135);
   color: var(--accent, #bd5135);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent, #bd5135) 10%, var(--surface, #fffdf9));
 }
 .cls-picker-grid {
@@ -12580,10 +12811,11 @@ dialog.modal.cls-picker-modal .modal-body { flex: 1 1 auto; min-height: 0; displ
   text-align: left;
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
-.cls-pick-card:hover { border-color: color-mix(in srgb, var(--accent, #bd5135) 55%, var(--line, #dfd0bb)); }
+.cls-pick-card:hover { border-color: rgba(170, 63, 38, 0.6); border-color: color-mix(in srgb, var(--accent, #bd5135) 55%, var(--line, #dfd0bb)); }
 .cls-pick-card.is-selected {
   border-color: var(--accent, #bd5135);
   box-shadow: 0 0 0 2px rgba(189, 81, 53, 0.16);
+  background: var(--surface);
   background: color-mix(in srgb, var(--accent, #bd5135) 6%, var(--surface, #fffdf9));
 }
 .cls-pick-thumb {
@@ -12941,9 +13173,11 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 .pc-novel-asset-card:hover {
+  border-color: rgba(167, 62, 37, 0.54);
   border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
 }
 .pc-novel-asset-card.has-ref {
+  border-color: rgba(154, 59, 36, 0.39);
   border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
 }
 .pc-novel-asset-head {
@@ -13039,6 +13273,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   font-size: 10.5px;
   font-weight: 600;
   color: var(--accent);
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
   background: var(--accent-soft, rgba(196, 62, 47, 0.08));
 }
@@ -13074,6 +13309,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   flex-direction: column;
   gap: 4px;
   padding-top: 5px;
+  border-top: 1px dashed var(--line);
   border-top: 1px dashed color-mix(in srgb, var(--line) 78%, transparent);
   min-width: 0;
 }
@@ -13167,6 +13403,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   cursor: pointer;
 }
 .pc-novel-cast-pill.is-active {
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
   background: var(--accent-soft, rgba(196, 62, 47, 0.1));
   color: var(--accent);
@@ -13182,6 +13419,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   padding: 7px 9px;
   border-radius: 8px;
   background: var(--accent-soft, rgba(196, 62, 47, 0.08));
+  border: 1px solid rgba(154, 59, 36, 0.39);
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
 }
 .pc-novel-slice-preview {
@@ -13222,6 +13460,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   padding: 8px 10px;
   border-radius: 8px;
   background: var(--accent-soft, rgba(196, 62, 47, 0.08));
+  border: 1px solid rgba(158, 60, 37, 0.43);
   border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line));
 }
 .pc-novel-asset-card.is-generating {
@@ -13234,11 +13473,13 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   justify-content: center;
   font-size: 15px;
   color: var(--accent);
+  border-color: rgba(167, 62, 37, 0.54);
   border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
   background: var(--accent-soft, rgba(196, 62, 47, 0.1));
 }
 .pc-bible-studio-card.is-highlighted {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(183, 66, 39, 0.24), 0 4px 14px rgba(42, 33, 24, 0.08);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent), 0 4px 14px rgba(42, 33, 24, 0.08);
 }
 .pc-bible-preview-empty {
@@ -13262,6 +13503,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   gap: 8px;
   padding: 12px 14px;
   border-radius: 10px;
+  border: 1px dashed rgba(167, 62, 37, 0.54);
   border: 1px dashed color-mix(in srgb, var(--accent) 48%, var(--line));
   background: var(--accent-soft, rgba(196, 62, 47, 0.06));
 }
@@ -13280,6 +13522,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   color: var(--muted);
 }
 .pc-bible-step-pill.is-done {
+  border-color: rgba(152, 58, 36, 0.38);
   border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
   color: var(--ink);
 }
@@ -13366,6 +13609,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   padding: 7px 11px;
   border-radius: 8px;
   background: var(--accent-soft, rgba(196, 62, 47, 0.08));
+  border: 1px solid rgba(154, 59, 36, 0.39);
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
   color: var(--accent);
   font-size: 12px;
@@ -13400,6 +13644,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   max-width: 260px;
   padding: 4px 10px;
   border-radius: 999px;
+  border: 1px solid rgba(163, 61, 37, 0.48);
   border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
   background: var(--accent-soft, rgba(181, 83, 47, 0.08));
   color: var(--accent);
@@ -13414,6 +13659,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .pc-novel-proj-pill:hover {
   border-color: var(--accent);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 16%, var(--paper));
 }
 .pc-novel-proj-pill.is-unbound {
@@ -13476,6 +13722,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   gap: 2px;
   border-radius: 999px;
   background: var(--paper);
+  border: 1px solid rgba(158, 60, 37, 0.43);
   border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line));
   padding-right: 4px;
 }
@@ -13510,6 +13757,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   color: var(--ink-muted);
 }
 .pc-novel-scope-pill.is-core {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   background: var(--accent-soft, rgba(181, 83, 47, 0.1));
   color: var(--accent);
@@ -13530,22 +13778,29 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   background: var(--surface);
 }
 .pc-novel-vault-row.is-active {
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: var(--surface);
   background: color-mix(in srgb, var(--accent) 5%, var(--surface));
 }
 
 /* Single-Slide Context-Aware Replan (#333) */
 .xhs-studio-slide-card.is-replanning {
+  border-color: rgba(173, 63, 38, 0.64);
   border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
+  box-shadow: 0 0 0 2px rgba(183, 66, 39, 0.14);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 .xhs-studio-replan-btn {
+  border-color: rgba(160, 60, 37, 0.45);
   border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
   color: var(--accent);
+  background: var(--surface);
   background: color-mix(in srgb, var(--accent) 6%, var(--surface));
 }
 .xhs-studio-replan-btn:hover:not(:disabled) {
   border-color: var(--accent);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
 }
 .xhs-replan-ctx {
@@ -13578,6 +13833,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   color: var(--ink-muted);
 }
 .xhs-replan-ctx-tag.is-target {
+  border-color: rgba(168, 62, 38, 0.56);
   border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
   background: var(--accent-soft, rgba(181, 83, 47, 0.1));
   color: var(--accent);
@@ -13600,6 +13856,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .xhs-replan-chip:hover {
   border-color: var(--accent);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
   color: var(--accent);
 }
@@ -13628,6 +13885,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   gap: 8px;
   padding: 16px 14px;
   border-radius: 10px;
+  border: 1.5px dashed rgba(79, 72, 65, 0.22);
   border: 1.5px dashed color-mix(in srgb, var(--line) 88%, var(--ink-muted));
   background: var(--paper);
   text-align: center;
@@ -13635,6 +13893,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .pc-nb-empty.is-dragover {
   border-color: var(--accent);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent-soft) 55%, var(--paper));
 }
 .pc-nb-empty-ico {
@@ -13702,6 +13961,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 .pc-nb-title-in:focus {
   outline: none;
   background: var(--surface);
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
 }
 .pc-nb-header-acts {
@@ -13736,6 +13996,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 .pc-nb-ico-btn.is-subtle:hover:not(:disabled) {
   opacity: 1;
   color: var(--err, #b8332a);
+  background: rgba(184, 51, 42, 0.1);
   background: color-mix(in srgb, var(--err, #b8332a) 10%, transparent);
 }
 .pc-nb-ico-btn:disabled {
@@ -13758,6 +14019,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   height: 3.5px;
   width: 100%;
   border-radius: 999px;
+  background: var(--line);
   background: color-mix(in srgb, var(--line) 70%, transparent);
   overflow: hidden;
 }
@@ -13808,6 +14070,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   justify-content: space-between;
   gap: 8px;
   padding-top: 7px;
+  border-top: 1px solid var(--line);
   border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
   min-width: 0;
 }
@@ -13844,10 +14107,12 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
 .pc-nb-sel-pill:hover {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   color: var(--accent);
 }
 .pc-nb-sel-pill.is-current {
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
   background: var(--accent-soft);
   color: var(--accent);
@@ -13904,7 +14169,9 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   background: var(--surface-2);
 }
 .pc-nb-picker-row.is-selected {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent-soft) 72%, var(--surface));
+  border-color: rgba(161, 60, 37, 0.47);
   border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
 }
 .pc-nb-picker-idx {
@@ -13968,10 +14235,13 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   padding: 5px 8px;
   border-radius: 7px;
   background: var(--surface-2);
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
 }
 .pc-nb-context-bar.is-accent {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent-soft) 65%, var(--paper));
+  border-color: rgba(157, 59, 36, 0.42);
   border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
 }
 .pc-nb-inline-btn {
@@ -13992,6 +14262,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
 }
 .pc-nb-inline-btn:hover {
+  border-color: rgba(168, 62, 38, 0.56);
   border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
   color: var(--accent);
   background: var(--accent-soft);
@@ -14028,7 +14299,9 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   gap: 6px;
   padding: 5px 8px;
   border-radius: 7px;
+  border: 1px dashed rgba(161, 60, 37, 0.47);
   border: 1px dashed color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: var(--surface-2);
   background: color-mix(in srgb, var(--accent-soft) 35%, var(--surface));
   font-size: 11px;
 }
@@ -14055,6 +14328,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   padding: 8px 9px;
   border-radius: 8px;
   background: var(--surface);
+  border: 1px solid rgba(170, 63, 38, 0.6);
   border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line));
 }
 .pc-nb-ap-head {
@@ -14094,7 +14368,9 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 .pc-novel-upstream-bar {
   padding: 6px 9px;
   border-radius: 8px;
+  border: 1px solid rgba(152, 58, 36, 0.38);
   border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  background: var(--paper);
   background: color-mix(in srgb, var(--accent) 5%, var(--paper));
   color: var(--ink);
 }
@@ -14129,6 +14405,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   display: flex;
   flex-direction: column;
   min-height: 0;
+  background: radial-gradient(circle at 50% 0%, var(--surface), var(--bg, #f6f2eb) 72%);
   background: radial-gradient(circle at 50% 0%, color-mix(in srgb, var(--accent) 4%, var(--surface, #fffdf9)), var(--bg, #f6f2eb) 72%);
 }
 .pc-architect-page.is-first-enter {
@@ -14154,6 +14431,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 .pc-architect-topbar {
   flex-shrink: 0;
   padding: 16px 0 14px;
+  background: var(--surface);
   background: color-mix(in srgb, var(--surface, #fffdf9) 92%, var(--paper));
   border-bottom: 1px solid var(--line);
 }
@@ -14177,6 +14455,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 .pc-architect-dock {
   flex-shrink: 0;
   padding: 12px 0 16px;
+  background: var(--surface);
   background: color-mix(in srgb, var(--surface, #fffdf9) 94%, var(--paper));
   border-top: 1px solid var(--line);
 }
@@ -14195,6 +14474,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   width: 26px;
   height: 26px;
   border-radius: 8px;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 14%, var(--paper));
   color: var(--accent);
   font-size: 14px;
@@ -14236,6 +14516,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .pc-architect-preset-card:hover {
   border-color: var(--accent);
+  background: var(--surface);
   background: color-mix(in srgb, var(--accent) 4%, var(--surface, #fff));
   transform: translateY(-1px);
   box-shadow: 0 6px 16px rgba(181, 83, 47, 0.08);
@@ -14248,6 +14529,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   font-size: 10.5px;
   padding: 1px 7px;
   border-radius: 999px;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 12%, var(--paper));
   color: var(--accent);
   font-weight: 600;
@@ -14299,6 +14581,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   transition: border-color 0.15s ease;
 }
 .pc-architect-recent-item:hover {
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
 }
 .pc-architect-recent-item .pc-architect-recent-open {
@@ -14320,6 +14603,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   padding: 4px 9px 4px 7px;
   border: none;
   border-left: 1px solid var(--line);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 7%, var(--paper));
   color: var(--accent);
   font-size: 11px;
@@ -14328,6 +14612,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   white-space: nowrap;
 }
 .pc-architect-recent-item .pc-architect-recent-refactor:hover {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 16%, var(--paper));
 }
 
@@ -14338,7 +14623,9 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   gap: 10px;
   padding: 9px 13px;
   border-radius: 11px;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 7%, var(--paper));
+  border: 1px solid rgba(156, 59, 36, 0.41);
   border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
   flex-wrap: wrap;
 }
@@ -14361,6 +14648,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   gap: 10px;
   padding: 8px 12px;
   border-radius: 10px;
+  border: 1px solid rgba(152, 58, 36, 0.38);
   border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
   background: var(--surface, #fff);
   color: var(--ink);
@@ -14370,6 +14658,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .pc-architect-cand-btn:hover {
   border-color: var(--accent);
+  background: var(--surface);
   background: color-mix(in srgb, var(--accent) 6%, var(--surface, #fff));
   transform: translateX(2px);
 }
@@ -14395,6 +14684,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .pc-architect-doc-row:hover {
   border-color: var(--accent);
+  background: var(--paper);
   background: color-mix(in srgb, var(--accent) 4%, var(--paper));
 }
 
@@ -14416,6 +14706,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   width: 26px;
   height: 26px;
   border-radius: 50%;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 14%, var(--paper));
   color: var(--accent);
   display: inline-flex;
@@ -14436,7 +14727,9 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .pc-architect-bubble.is-user {
   max-width: 78%;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 13%, var(--paper));
+  border: 1px solid rgba(152, 58, 36, 0.38);
   border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
   color: var(--ink);
   border-bottom-right-radius: 4px;
@@ -14449,11 +14742,15 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .pc-architect-bubble.is-assistant.is-degraded {
   border-style: dashed;
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: var(--paper);
   background: color-mix(in srgb, var(--accent) 3%, var(--paper));
 }
 .pc-architect-msg.is-degraded .pc-architect-avatar {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 16%, var(--paper));
+  border-color: rgba(167, 62, 37, 0.54);
   border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
   color: var(--accent);
   font-weight: 700;
@@ -14464,7 +14761,9 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   gap: 10px;
   padding: 10px 12px;
   border-radius: 10px;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 9%, var(--paper));
+  border: 1.5px solid rgba(165, 61, 37, 0.51);
   border: 1.5px solid color-mix(in srgb, var(--accent) 45%, var(--line));
   color: var(--ink);
 }
@@ -14496,6 +14795,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 .pc-architect-degraded-retry {
   flex-shrink: 0;
   align-self: center;
+  border-color: rgba(168, 62, 38, 0.56);
   border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
   color: var(--accent);
 }
@@ -14531,7 +14831,9 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 .pc-architect-opt-chip {
   padding: 5px 11px;
   border-radius: 999px;
+  border: 1px solid rgba(154, 59, 36, 0.39);
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: var(--surface);
   background: color-mix(in srgb, var(--accent) 5%, var(--surface, #fff));
   color: var(--ink);
   font-size: 12px;
@@ -14540,6 +14842,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .pc-architect-opt-chip:hover {
   border-color: var(--accent);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 12%, var(--surface, #fff));
   color: var(--accent);
 }
@@ -14550,7 +14853,9 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   gap: 10px;
   padding: 13px 14px;
   border-radius: 12px;
+  background: linear-gradient(180deg, var(--surface), var(--paper));
   background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 5%, var(--surface, #fff)), var(--paper));
+  border: 1.5px solid rgba(163, 61, 37, 0.48);
   border: 1.5px solid color-mix(in srgb, var(--accent) 42%, var(--line));
 }
 .pc-architect-blueprint-head {
@@ -14593,11 +14898,14 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .pc-architect-node-pill.is-added {
   border-color: var(--accent);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 8%, var(--surface, #fff));
   box-shadow: 0 2px 10px rgba(181, 83, 47, 0.1);
 }
 .pc-architect-node-pill.is-updated {
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: var(--surface);
   background: color-mix(in srgb, var(--accent) 3%, var(--surface, #fff));
 }
 .pc-architect-diff-tag {
@@ -14613,10 +14921,12 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   color: #fff;
 }
 .pc-architect-diff-tag.is-updated {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 16%, var(--paper));
   color: var(--accent);
 }
 .pc-architect-diff-tag.is-kept {
+  background: var(--surface-2);
   background: color-mix(in srgb, var(--ink) 7%, var(--paper));
   color: var(--muted);
 }
@@ -14650,6 +14960,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   font-size: 11.5px;
 }
 .pc-architect-style-chip.is-primary {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 .pc-architect-style-chip img {
@@ -14665,6 +14976,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   padding: 10px 12px;
   border-radius: 10px;
   background: var(--surface, #fffdf9);
+  border: 1px solid rgba(147, 57, 35, 0.34);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
 }
 .pc-architect-book-grid {
@@ -14688,11 +15000,14 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .pc-architect-book-chip:hover {
   border-color: var(--accent);
+  background: var(--paper);
   background: color-mix(in srgb, var(--accent) 5%, var(--paper));
 }
 .pc-architect-book-chip.is-selected {
   border-color: var(--accent);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 10%, var(--surface, #fff));
+  box-shadow: 0 0 0 1px rgba(183, 66, 39, 0.25);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 .pc-architect-book-chip.is-selected strong {
@@ -14756,9 +15071,11 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   cursor: pointer;
 }
 .pc-architect-qcfg-pill:hover {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 .pc-architect-qcfg-pill.is-active {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
   border-color: var(--accent);
   color: var(--accent);
@@ -14791,17 +15108,23 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .pc-health-pill.is-ok {
   color: #15803d;
+  border-color: rgba(23, 107, 53, 0.38);
   border-color: color-mix(in srgb, #15803d 30%, var(--line));
+  background: #ecf3ea;
   background: color-mix(in srgb, #15803d 8%, var(--surface));
 }
 .pc-health-pill.is-warn {
   color: #b45309;
+  border-color: rgba(192, 107, 8, 0.48);
   border-color: color-mix(in srgb, #d97706 42%, var(--line));
+  background: #fbf0e1;
   background: color-mix(in srgb, #d97706 10%, var(--surface));
 }
 .pc-health-pill.is-error {
   color: #b91c1c;
+  border-color: rgba(195, 37, 36, 0.48);
   border-color: color-mix(in srgb, #dc2626 42%, var(--line));
+  background: #fce8e4;
   background: color-mix(in srgb, #dc2626 10%, var(--surface));
 }
 .pc-health-item {
@@ -14811,9 +15134,11 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   gap: 10px;
 }
 .pc-health-item.is-error {
+  border-color: rgba(189, 36, 36, 0.43);
   border-color: color-mix(in srgb, #dc2626 36%, var(--line));
 }
 .pc-health-item.is-warn {
+  border-color: rgba(186, 104, 9, 0.43);
   border-color: color-mix(in srgb, #d97706 36%, var(--line));
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -14834,6 +15159,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   padding: 11px 12px 10px 14px;
   border-radius: 16px;
   background: var(--surface, #fffdf9);
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--ink) 13%, transparent);
   box-shadow:
     0 1px 2px rgba(24, 20, 16, 0.03),
@@ -14841,10 +15167,16 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   transition: border-color 0.16s ease, box-shadow 0.18s ease;
 }
 .pc-architect-composer:hover {
+  border-color: rgba(30, 27, 24, 0.2);
   border-color: color-mix(in srgb, var(--ink) 20%, transparent);
 }
 .pc-architect-composer:focus-within {
+  border-color: rgba(30, 27, 24, 0.28);
   border-color: color-mix(in srgb, var(--ink) 28%, transparent);
+  box-shadow:
+    0 0 0 3px rgba(30, 27, 24, 0.05),
+    0 4px 12px rgba(24, 20, 16, 0.06),
+    0 12px 28px rgba(24, 20, 16, 0.07);
   box-shadow:
     0 0 0 3px color-mix(in srgb, var(--ink) 5%, transparent),
     0 4px 12px rgba(24, 20, 16, 0.06),
@@ -14864,7 +15196,9 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   max-width: 100%;
   padding: 6px 10px;
   border-radius: 10px;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 7%, var(--surface, #fffdf9));
+  border: 1px solid rgba(147, 57, 35, 0.34);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
 }
 .pc-architect-attach-ico {
@@ -14963,6 +15297,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   0% {
     opacity: 0;
     transform: translateY(18px) scale(0.93);
+    box-shadow: 0 0 0 4px rgba(183, 66, 39, 0.32), 0 18px 36px rgba(181, 83, 47, 0.18);
     box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 32%, transparent), 0 18px 36px rgba(181, 83, 47, 0.18);
   }
   70% {
@@ -14980,9 +15315,11 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 @keyframes pcNodeEntryPulse {
   0% {
+    box-shadow: 0 0 0 0 rgba(183, 66, 39, 0.45), var(--shadow);
     box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent), var(--shadow);
   }
   50% {
+    box-shadow: 0 0 0 7px transparent, var(--shadow);
     box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent) 0%, transparent), var(--shadow);
   }
   100% {
@@ -15025,12 +15362,15 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   display: flex;
   flex-direction: column;
   border-radius: 8px;
+  border: 1px dashed rgba(30, 27, 24, 0.25);
   border: 1px dashed color-mix(in srgb, var(--ink) 16%, var(--line));
+  background: rgba(246, 243, 236, 0.65);
   background: color-mix(in srgb, var(--paper) 65%, transparent);
   overflow: hidden;
 }
 .pc-node-adv-drawer.is-open {
   border-style: solid;
+  border-color: rgba(149, 57, 36, 0.36);
   border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
   background: var(--paper);
 }
@@ -15050,6 +15390,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   transition: background 0.14s ease, color 0.14s ease;
 }
 .pc-node-adv-toggle:hover {
+  background: var(--paper);
   background: color-mix(in srgb, var(--accent) 6%, var(--paper));
   color: var(--accent);
 }
@@ -15095,7 +15436,9 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   padding: 5px 9px;
   max-width: calc(100% - 28px);
   border-radius: 999px;
+  background: var(--surface);
   background: color-mix(in srgb, var(--surface, #fffdf9) 95%, var(--paper));
+  border: 1px solid rgba(147, 57, 35, 0.34);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
   box-shadow: 0 6px 20px rgba(32, 24, 18, 0.08);
   overflow-x: auto;
@@ -15119,6 +15462,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 .pc-novel-step-pill:hover {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 7%, var(--paper));
   color: var(--ink);
 }
@@ -15129,7 +15473,9 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 .pc-novel-step-pill.is-next {
   color: var(--accent);
   font-weight: 700;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 11%, var(--surface, #fff));
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
 }
 .pc-novel-step-arrow {
@@ -15143,9 +15489,11 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 /* ==================== Node 5: Motion-Comic Video Synthesis & Studio (#340) ==================== */
 .pc-node.pc-novel-video-node {
   width: 372px;
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
 }
 .pc-node.pc-novel-video-node > header {
+  background: linear-gradient(135deg, var(--accent-soft), var(--paper));
   background: linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 72%, var(--paper)), var(--paper));
 }
 
@@ -15166,6 +15514,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   gap: 10px;
   padding: 16px;
   border-right: 1px solid var(--line);
+  background: #dbd8d2;
   background: color-mix(in srgb, var(--paper) 88%, #151316 12%);
   overflow-y: auto;
 }
@@ -15252,6 +15601,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 .pc-series-ep-item:hover {
+  border-color: rgba(167, 62, 37, 0.54);
   border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
 }
 .pc-series-ep-item.is-active {
@@ -15280,6 +15630,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   justify-content: center;
   gap: 14px;
   padding: 18px 24px;
+  background: #d2cfca;
   background: color-mix(in srgb, var(--paper) 84%, #151316 16%);
 }
 .pc-series-theater-video {
@@ -15311,6 +15662,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 .pc-architect-mode-card:hover {
+  border-color: rgba(167, 62, 37, 0.54);
   border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
 }
 .pc-architect-mode-card.is-selected {
@@ -15348,6 +15700,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   z-index: 6;
 }
 .pc-node.is-comfy-done {
+  border-color: rgba(29, 128, 82, 0.48);
   border-color: color-mix(in srgb, var(--comfy-exec) 42%, var(--line));
 }
 @keyframes pcComfyNodePulse {
@@ -15421,6 +15774,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   50% { opacity: 0.35; transform: scale(0.78); }
 }
 .pc-node-exec-pill.is-done {
+  background: #e2eadf;
   background: color-mix(in srgb, var(--comfy-exec) 9%, var(--paper));
   color: #1c6b47;
   border: 1px solid rgba(29, 143, 91, 0.24);
@@ -15432,6 +15786,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   gap: 7px;
   padding: 6px 9px;
   border-radius: 8px;
+  background: #e5ebe0;
   background: color-mix(in srgb, var(--comfy-exec) 8%, var(--paper));
   border: 1px solid rgba(29, 143, 91, 0.34);
   color: #145a39;
@@ -15448,6 +15803,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   filter: drop-shadow(0 0 3px rgba(29, 143, 91, 0.32));
 }
 .pc-wire.is-comfy-done .pc-wire-line {
+  stroke: rgba(29, 133, 85, 0.6);
   stroke: color-mix(in srgb, #1d8f5b 55%, var(--line));
   stroke-width: 2px;
 }
@@ -15476,6 +15832,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .pc-director-ep-card.is-running {
   border-color: rgba(29, 143, 91, 0.45);
+  background: #ebeee5;
   background: color-mix(in srgb, #1d8f5b 5%, var(--paper));
 }
 .pc-director-slide-strip {
@@ -15626,6 +15983,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
 }
 .pc-novel-ch-chip:hover {
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
 }
 .pc-novel-ch-chip.is-done {
@@ -15757,6 +16115,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 .pc-proofread-ch-row:hover {
+  border-color: rgba(167, 62, 37, 0.54);
   border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
 }
 .pc-proofread-ch-row.is-active {
@@ -16029,7 +16388,9 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   flex-wrap: wrap;
   padding: 7px 11px;
   border-radius: 9px;
+  border: 1px solid rgba(149, 57, 36, 0.36);
   border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: var(--paper);
   background: color-mix(in srgb, var(--accent) 6%, var(--card, #fffdf9));
   font-size: 12px;
   line-height: 1.45;
@@ -16088,6 +16449,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
 }
 .pc-cast-ch-pill:hover {
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
 }
 .pc-cast-ch-pill.is-active {
@@ -16097,7 +16459,9 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   font-weight: 600;
 }
 .pc-cast-ch-pill.is-in-plan {
+  border-color: rgba(168, 62, 38, 0.56);
   border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 9%, var(--card, #fffdf9));
 }
 .pc-cast-ai-row {
@@ -16150,8 +16514,10 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   gap: 12px;
 }
 .pc-cast-plan-drawer {
+  border: 1.5px solid rgba(163, 61, 37, 0.48);
   border: 1.5px solid color-mix(in srgb, var(--accent) 42%, var(--line));
   border-radius: 12px;
+  background: var(--paper);
   background: color-mix(in srgb, var(--accent) 4%, var(--card, #fffdf9));
   padding: 11px 13px;
   display: flex;
@@ -16334,7 +16700,9 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   padding: 2px 7px;
   border-radius: 6px;
   font-size: 11px;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 9%, var(--paper));
+  border: 1px solid rgba(154, 59, 36, 0.39);
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
   color: var(--ink);
 }
@@ -16693,6 +17061,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .sc-inline-create-btn {
   color: var(--accent-text, var(--accent));
+  border-color: rgba(154, 59, 36, 0.39);
   border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
   background: var(--accent-soft);
 }
@@ -16803,6 +17172,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .sc-color-switch-btn.is-on {
   color: var(--ink);
+  border-color: rgba(158, 60, 37, 0.43);
   border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
 }
 .sc-color-switch-btn.is-on .sc-color-switch-track {
@@ -16837,6 +17207,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .sc-inline-cat-pill:hover {
   color: var(--ink);
+  border-color: rgba(30, 27, 24, 0.36);
   border-color: color-mix(in srgb, var(--ink) 28%, var(--line));
 }
 .sc-inline-cat-pill.is-active {
@@ -16896,6 +17267,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   transition: border-color 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
 }
 .sc-inline-card:hover {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   transform: translateY(-1px);
   box-shadow: 0 4px 12px rgba(34, 27, 20, 0.08);
@@ -16910,6 +17282,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   box-shadow: 0 0 0 2px var(--accent-soft), 0 4px 12px rgba(183, 66, 39, 0.12);
 }
 .sc-inline-card.is-ai-rec {
+  border: 1.5px dashed rgba(173, 63, 38, 0.64);
   border: 1.5px dashed color-mix(in srgb, var(--accent) 60%, var(--line));
   background: var(--surface);
 }
@@ -17104,6 +17477,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 .sc-xhs-group {
   padding: 10px;
   border-radius: 10px;
+  border: 1px solid rgba(149, 57, 36, 0.36);
   border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
   background: var(--paper);
 }
@@ -17171,6 +17545,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .sc-redraw-toggle-btn:hover {
   color: var(--ink);
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 .sc-redraw-toggle-btn.is-active {
@@ -17260,6 +17635,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
 }
 .sc-ratio-pill:hover {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 .sc-ratio-pill.is-active {
@@ -17375,10 +17751,12 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   transition: border-color 0.12s ease, background-color 0.12s ease;
 }
 .sc-param-chip:hover {
+  border-color: rgba(168, 62, 38, 0.56);
   border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
 }
 .sc-param-chip.is-ai-rec {
   border-style: dashed;
+  border-color: rgba(167, 62, 37, 0.54);
   border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
   background: var(--accent-soft);
 }
@@ -17387,6 +17765,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .sc-param-chip.is-spec {
   background: var(--surface);
+  border-color: var(--line);
   border-color: color-mix(in srgb, var(--line) 85%, transparent);
 }
 .sc-param-chip.is-spec .sc-param-chip-main {
@@ -17472,6 +17851,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 
 /* Image-linked parameter scope badge, override chips, and inline edit popovers (#474) */
 .sc-active-params-bar.is-slot-linked {
+  border-color: rgba(147, 57, 35, 0.34);
   border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
 }
 .sc-param-scope-badge {
@@ -17483,12 +17863,15 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   font-weight: 600;
   color: var(--accent-text-strong, var(--accent));
   background: var(--accent-soft);
+  border: 1px solid rgba(183, 66, 39, 0.36);
   border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
   white-space: nowrap;
   flex-shrink: 0;
 }
 .sc-param-chip.is-slot-override {
+  border-color: rgba(169, 62, 38, 0.57);
   border-color: color-mix(in srgb, var(--accent) 52%, var(--line));
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent-soft) 55%, var(--paper));
 }
 .sc-param-chip.is-slot-override .sc-param-chip-prefix {
@@ -17507,6 +17890,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   color: var(--accent);
 }
 .sc-param-chip.is-toggle-on {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   background: var(--accent-soft);
 }
@@ -17522,6 +17906,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   padding: 12px;
   border-radius: 12px;
   background: var(--paper);
+  border: 1px solid rgba(154, 59, 36, 0.39);
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
   box-shadow: 0 12px 32px rgba(24, 18, 12, 0.16), 0 2px 8px rgba(24, 18, 12, 0.08);
   display: flex;
@@ -17992,6 +18377,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .sc-xhs-page-custom.is-active {
   border-color: var(--accent);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 9%, var(--surface));
   color: var(--accent);
 }
@@ -18814,6 +19200,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 .sc-xhs-title-item:hover,
 .sc-xhs-title-item.is-active {
   border-color: var(--accent);
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));
 }
 .sc-xhs-title-text {
@@ -18973,10 +19360,12 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   font-size: 11px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 13%, transparent);
   color: var(--accent);
 }
 .tab.active .pp-tab-cnt {
+  background: rgba(255, 255, 255, 0.24);
   background: color-mix(in srgb, #fff 24%, transparent);
   color: inherit;
 }
@@ -18988,13 +19377,16 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   gap: 8px;
   margin: -4px -16px 0;
   padding: 8px 16px 10px;
+  background: rgba(246, 243, 236, 0.94);
   background: color-mix(in srgb, var(--paper) 94%, transparent);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid transparent;
   transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
 }
 .pp-toolbar-shell.is-stuck {
+  background: rgba(255, 253, 249, 0.94);
   background: color-mix(in srgb, var(--surface) 94%, transparent);
+  border-bottom-color: var(--line);
   border-bottom-color: color-mix(in srgb, var(--line) 85%, transparent);
   box-shadow: 0 6px 18px rgba(28, 25, 23, 0.06);
 }
@@ -19034,6 +19426,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
 }
 .pp-pack-pill:hover {
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
 }
 .pp-pack-pill.is-active {
@@ -19108,6 +19501,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 .pp-filter-chip {
   padding: 4px 10px;
   border-radius: 999px;
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
   background: var(--paper);
   color: var(--ink-muted);
@@ -19118,10 +19512,13 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .pp-filter-chip:hover {
   color: var(--ink);
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 .pp-filter-chip.is-active {
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border-color: rgba(183, 66, 39, 0.48);
   border-color: color-mix(in srgb, var(--accent) 48%, transparent);
   color: var(--accent);
   font-weight: 600;
@@ -19159,6 +19556,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   border-radius: 999px;
   font-size: 11.5px;
   font-weight: 600;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 11%, transparent);
   color: var(--accent);
 }
@@ -19320,6 +19718,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   transition: border-color 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
 }
 .pp-tpl-card:hover {
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
   transform: translateY(-2px);
   box-shadow: 0 8px 22px rgba(28, 25, 23, 0.08);
@@ -19384,6 +19783,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   padding-top: 6px;
   justify-content: space-between;
   align-items: center;
+  border-top: 1px solid var(--line);
   border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
 }
 
@@ -19452,6 +19852,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 .pp-btn-fav-active {
   border-color: var(--accent) !important;
   color: var(--accent) !important;
+  background: var(--accent-soft) !important;
   background: color-mix(in srgb, var(--accent) 10%, var(--surface)) !important;
 }
 .pp-tag-chip {
@@ -19461,6 +19862,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   border-radius: 999px;
   font-size: 11px;
   background: var(--paper);
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
   color: var(--ink-muted);
 }
@@ -19470,7 +19872,9 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   gap: 8px;
   padding: 11px 12px;
   border-radius: 10px;
+  border: 1px solid rgba(149, 57, 36, 0.36);
   border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: var(--paper);
   background: color-mix(in srgb, var(--accent) 4%, var(--paper));
 }
 .pp-slots-title {
@@ -19523,6 +19927,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 .pp-slot-mark {
   padding: 1px 4px;
   border-radius: 4px;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent);
   font-weight: 600;
@@ -19544,6 +19949,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   line-height: 1.55;
 }
 .pp-tpl-block.is-warn {
+  border-color: rgba(154, 59, 36, 0.39);
   border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
 }
 .pp-tpl-block-k {
@@ -19667,7 +20073,9 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   gap: 6px;
   padding: 5px 7px 5px 12px;
   border-radius: 999px;
+  background: rgba(255, 253, 249, 0.88);
   background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--line) 90%, transparent);
   backdrop-filter: blur(10px);
   box-shadow: 0 8px 24px rgba(28, 25, 23, 0.12);
@@ -20307,6 +20715,7 @@ dialog.modal-asset-architect .modal-body {
   z-index: 25;
   border-radius: 14px;
   border: 2px dashed var(--accent, #ba3e27);
+  background: rgba(242, 232, 224, 0.96);
   background: color-mix(in srgb, var(--paper, #faf6ef) 90%, var(--accent, #ba3e27) 6%);
   backdrop-filter: blur(3px);
   -webkit-backdrop-filter: blur(3px);
@@ -20326,6 +20735,7 @@ dialog.modal-asset-architect .modal-body {
   padding: 20px 28px;
   border-radius: 14px;
   background: var(--card, #fffdf9);
+  border: 1px solid rgba(154, 59, 36, 0.39);
   border: 1px solid color-mix(in srgb, var(--accent, #ba3e27) 32%, var(--line, #e6dccd));
   box-shadow: 0 12px 30px rgba(35, 31, 27, 0.12);
   color: var(--ink, #231f1b);
@@ -20496,13 +20906,16 @@ dialog.modal-asset-architect .modal-body {
   transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
 }
 .aka-input:hover {
+  border-color: rgba(158, 60, 37, 0.43);
   border-color: color-mix(in srgb, var(--accent, #ba3e27) 36%, var(--line, #e6dccd));
 }
 .aka-input:focus,
 .aka-input:focus-visible {
   outline: none;
   background: var(--card, #fffdf9);
+  border-color: rgba(177, 64, 38, 0.75);
   border-color: color-mix(in srgb, var(--accent, #ba3e27) 72%, var(--line, #e6dccd));
+  box-shadow: 0 0 0 3px rgba(183, 66, 39, 0.14);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #ba3e27) 14%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
@@ -20632,7 +21045,9 @@ dialog.modal-asset-architect .modal-body {
 .aka-draft-card.is-dragover {
   border-style: dashed;
   border-color: var(--accent, #ba3e27);
+  background: var(--paper);
   background: color-mix(in srgb, var(--accent, #ba3e27) 6%, var(--card, #fffdf9));
+  box-shadow: 0 0 0 2px rgba(183, 66, 39, 0.18);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #ba3e27) 18%, transparent);
 }
 .aka-draft-card.is-unchecked {
@@ -22675,6 +23090,7 @@ dialog.modal.nsrw-batch-modal { width: min(760px, 92vw); max-width: 92vw; }
 }
 .nsrw-composer-card {
   border-radius: 14px;
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--ink, #231f1b) 13%, transparent);
   background: var(--card, #fffdf9);
   padding: 9px 11px 8px;
@@ -22687,10 +23103,16 @@ dialog.modal.nsrw-batch-modal { width: min(760px, 92vw); max-width: 92vw; }
   transition: border-color 0.16s ease, box-shadow 0.18s ease;
 }
 .nsrw-composer-card:hover {
+  border-color: rgba(30, 27, 24, 0.2);
   border-color: color-mix(in srgb, var(--ink, #231f1b) 20%, transparent);
 }
 .nsrw-composer-card:focus-within {
+  border-color: rgba(30, 27, 24, 0.28);
   border-color: color-mix(in srgb, var(--ink, #231f1b) 28%, transparent);
+  box-shadow:
+    0 0 0 3px rgba(30, 27, 24, 0.05),
+    0 4px 12px rgba(35, 31, 27, 0.06),
+    0 10px 24px rgba(35, 31, 27, 0.06);
   box-shadow:
     0 0 0 3px color-mix(in srgb, var(--ink, #231f1b) 5%, transparent),
     0 4px 12px rgba(35, 31, 27, 0.06),
@@ -23440,7 +23862,7 @@ dialog.sc-gallery-full[open] { display:grid; grid-template-rows:auto minmax(0,1f
 @container (max-width:570px){.scan-slip:nth-child(2){display:none}.scan-sketchbook{flex-basis:65px}.scan-journal{gap:8px}}
 @media(prefers-reduced-motion:reduce){.scan-paper *{animation:none!important;transition:none!important}}
 .ak-personal-heading { display:flex; align-items:center; justify-content:space-between; gap:6px; margin:4px 2px 6px; color:var(--ink); }
-.ak-all-assets-btn,.ak-more-kits-btn { border:1px solid color-mix(in srgb, var(--vermillion,#bd5135) 42%, var(--line)); background:var(--paper); color:var(--vermillion,#bd5135); border-radius:12px 10px 11px 9px; padding:5px 8px; cursor:pointer; box-shadow:1px 2px 0 rgba(73,51,35,.12); transition:transform .16s ease, box-shadow .16s ease; }
+.ak-all-assets-btn,.ak-more-kits-btn { border:1px solid rgba(163, 61, 37, 0.48); border:1px solid color-mix(in srgb, var(--vermillion,#bd5135) 42%, var(--line)); background:var(--paper); color:var(--vermillion,#bd5135); border-radius:12px 10px 11px 9px; padding:5px 8px; cursor:pointer; box-shadow:1px 2px 0 rgba(73,51,35,.12); transition:transform .16s ease, box-shadow .16s ease; }
 .ak-all-assets-btn:hover,.ak-more-kits-btn:hover { transform:translateY(-1px) rotate(-.4deg); box-shadow:2px 3px 0 rgba(73,51,35,.16); }
 .ak-more-kits-btn { width:100%; margin:5px 0; font-size:12px; }
 .ak-all-assets-head { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:18px 20px 12px; border-bottom:1px dashed var(--line); }
@@ -24228,6 +24650,7 @@ dialog.modal.ak-look-compare-modal .ak-look-compare-foot {
   padding: 4px;
   border-radius: 10px;
   border: 1px solid var(--line, #dfcdb6);
+  background: #f5f0e7;
   background: color-mix(in srgb, var(--paper, #fffaf2) 70%, #f4eadb);
 }
 .ak-tree-row {
@@ -24254,6 +24677,7 @@ dialog.modal.ak-look-compare-modal .ak-look-compare-foot {
 }
 .ak-tree-row.is-active {
   background: #fffaf2;
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent, #bd5135) 55%, var(--line, #dfcdb6));
   box-shadow: 0 2px 6px rgba(92, 60, 35, 0.08);
 }
@@ -24767,7 +25191,9 @@ dialog.modal.ak-cs-modal .modal-body {
   padding: 2px 7px;
   border-radius: 999px;
   font-size: 11px;
+  background: #f7e6db;
   background: color-mix(in srgb, #bd5135 12%, #fffaf2);
+  border: 1px solid #d3a48c;
   border: 1px solid color-mix(in srgb, #bd5135 35%, #dfd0bb);
   color: #8f351e;
 }
@@ -24882,6 +25308,7 @@ dialog.modal.ak-cs-modal .modal-body {
   gap: 8px;
   padding: 10px;
   border-radius: 12px;
+  border: 1.5px solid #d0977f;
   border: 1.5px solid color-mix(in srgb, #bd5135 45%, #dfd0bb);
   background: #fff8ee;
 }
@@ -25550,6 +25977,7 @@ dialog.modal.pc-sheet-modal .modal-body {
   gap: 8px;
   padding: 11px 14px;
   border-radius: 14px;
+  border: 1.5px solid #d09a83;
   border: 1.5px solid color-mix(in srgb, var(--accent, #bd5135) 38%, #dfd0bb);
   background:
     radial-gradient(rgba(189, 81, 53, 0.06) 1px, transparent 1px) 0 0 / 16px 16px,
@@ -25562,6 +25990,7 @@ dialog.modal.pc-sheet-modal .modal-body {
   gap: 6px;
 }
 .pc-sheet-hud.is-done {
+  border-color: #98af92;
   border-color: color-mix(in srgb, #2e7d55 40%, #dfd0bb);
   background: linear-gradient(135deg, #fbfffc 0%, #f1f8f3 100%);
 }
@@ -25783,7 +26212,9 @@ dialog.modal.pc-sheet-modal .modal-body {
   flex-wrap: wrap;
   gap: 6px;
   padding: 7px 18px;
+  background: #f9ebe1;
   background: color-mix(in srgb, #bd5135 9%, #fffaf2);
+  border-bottom: 1px solid #d4a790;
   border-bottom: 1px solid color-mix(in srgb, #bd5135 32%, #dfd0bb);
 }
 .pc-sheet-bulkbar[hidden] { display: none; }
@@ -25904,7 +26335,9 @@ dialog.modal.pc-sheet-modal .modal-body {
   margin-left: 5px;
   padding: 0;
   border-radius: 6px;
+  border: 1px solid rgba(158, 60, 37, 0.43);
   border: 1px solid color-mix(in srgb, var(--accent, #bd5135) 36%, var(--line));
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent, #bd5135) 10%, var(--paper));
   color: var(--accent, #bd5135);
   cursor: pointer;
@@ -26122,6 +26555,7 @@ dialog.modal.pc-sheet-modal .modal-body {
   box-shadow: 0 3px 10px rgba(107, 65, 36, 0.1);
 }
 .pc-sh-res-card.is-custom {
+  border-color: #cb876c;
   border-color: color-mix(in srgb, #bd5135 55%, #dcc8b0);
   background: #fffaf3;
 }
@@ -27355,6 +27789,7 @@ body.is-row-resizing * {
   gap: 4px;
   padding: 3px 9px;
   border-radius: 999px;
+  border: 1px solid #cd8f69;
   border: 1px solid color-mix(in srgb, var(--accent, #b74227) 35%, #d9b88c);
   background: #fdf4e7;
   color: #7c4d19;
@@ -27686,6 +28121,7 @@ body.is-row-resizing * {
   box-shadow: 0 1px 3px rgba(30, 27, 24, 0.08);
 }
 .wk-ai-org-btn {
+  border-color: rgba(161, 60, 37, 0.47);
   border-color: color-mix(in srgb, var(--accent, #b74227) 40%, var(--line, rgba(30, 27, 24, 0.12)));
   color: var(--accent-text-strong, #8f2e1a);
   font-weight: 600;
@@ -27726,6 +28162,7 @@ body.is-row-resizing * {
   gap: 5px;
   padding: 3px 9px;
   border-radius: 999px;
+  border: 1px solid rgba(183, 66, 39, 0.35);
   border: 1px solid color-mix(in srgb, var(--accent, #b74227) 35%, transparent);
   background: var(--accent-soft, rgba(183, 66, 39, 0.1));
   color: var(--accent-text-strong, #8f2e1a);
@@ -27751,6 +28188,7 @@ body.is-row-resizing * {
   margin-bottom: 10px;
   padding: 7px 11px;
   border-radius: 10px;
+  border: 1px solid rgba(147, 57, 35, 0.34);
   border: 1px solid color-mix(in srgb, var(--accent, #b74227) 26%, var(--line, rgba(30, 27, 24, 0.12)));
   background: var(--paper, #f6f3ec);
 }
@@ -27786,6 +28224,7 @@ body.is-row-resizing * {
   width: 100%;
   padding: 7px 10px;
   border-radius: 9px;
+  border: 1px dashed rgba(183, 66, 39, 0.55);
   border: 1px dashed color-mix(in srgb, var(--accent, #b74227) 55%, transparent);
   background: var(--accent-soft, rgba(183, 66, 39, 0.08));
   color: var(--accent-text-strong, #8f2e1a);
@@ -27826,6 +28265,7 @@ dialog.modal.modal-article-to-canvas {
   transition: border-color 0.14s ease, background 0.14s ease;
 }
 .art-to-canvas-card:hover {
+  border-color: rgba(167, 62, 37, 0.54);
   border-color: color-mix(in srgb, var(--accent, #b74227) 48%, var(--line, rgba(30, 27, 24, 0.14)));
 }
 .art-to-canvas-card.is-selected {
@@ -27857,6 +28297,7 @@ dialog.modal.modal-article-to-canvas {
 .pc-arch-article-banner {
   padding: 7px 11px;
   border-radius: 8px;
+  border: 1px solid rgba(152, 58, 36, 0.38);
   border: 1px solid color-mix(in srgb, var(--accent, #b74227) 30%, var(--line, rgba(30, 27, 24, 0.12)));
   background: var(--paper, #f6f3ec);
   color: var(--accent-text-strong, #8f2e1a);
@@ -27915,6 +28356,7 @@ dialog.modal.modal-article-to-canvas {
 .work-local-card.is-selected {
   outline: 2.5px solid var(--accent, #c84b31);
   outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(183, 66, 39, 0.18);
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent, #c84b31) 18%, transparent);
 }
 .work-local-card.is-dragging {
@@ -27978,6 +28420,7 @@ dialog.modal.modal-article-to-canvas {
   max-width: calc(100vw - 36px);
   border-radius: 999px;
   background: var(--surface, #fffdf9);
+  border: 1.5px solid rgba(163, 61, 37, 0.48);
   border: 1.5px solid color-mix(in srgb, var(--accent, #b74227) 42%, var(--line, rgba(30, 27, 24, 0.15)));
   box-shadow: 0 12px 32px rgba(30, 24, 18, 0.18);
 }
@@ -28073,6 +28516,7 @@ dialog.modal.modal-wk-ai .modal-body {
 }
 .wk-chip-input-box:focus-within {
   border-color: var(--accent, #b74227);
+  box-shadow: 0 0 0 2px rgba(183, 66, 39, 0.14);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #b74227) 14%, transparent);
 }
 .wk-chip-input-field {
@@ -28329,6 +28773,7 @@ dialog.modal.modal-wk-ai .modal-body {
   flex-shrink: 0;
   padding: 2px 7px;
   border-radius: 999px;
+  border: 1px solid rgba(158, 60, 37, 0.43);
   border: 1px solid color-mix(in srgb, var(--accent, #b74227) 36%, var(--line, rgba(30, 27, 24, 0.12)));
   background: var(--accent-soft, rgba(183, 66, 39, 0.08));
   color: var(--accent-text-strong, #8f2e1a);
@@ -28358,6 +28803,7 @@ dialog.modal.modal-wk-ai .modal-body {
   pointer-events: none;
 }
 .wk-stack-badge {
+  background: #a53d25;
   background: color-mix(in srgb, var(--accent, #b74227) 88%, #1e1b18);
 }
 .wk-card-hover-dock {
@@ -28443,6 +28889,7 @@ dialog.modal.modal-wk-ai .modal-body {
 .wk-stack-kind-badge {
   background: var(--accent-soft, rgba(183, 66, 39, 0.1));
   color: var(--accent-text-strong, #8f2e1a);
+  border-color: rgba(183, 66, 39, 0.26);
   border-color: color-mix(in srgb, var(--accent, #b74227) 26%, transparent);
 }
 
@@ -28544,6 +28991,7 @@ dialog.modal.modal-wk-compare {
 }
 .wk-cmp-col.is-winner {
   border-color: var(--accent, #c84b31);
+  box-shadow: 0 0 0 3px rgba(183, 66, 39, 0.16);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #c84b31) 16%, transparent);
 }
 .wk-cmp-col-head {
@@ -28738,6 +29186,7 @@ dialog.modal.modal-wk-compare {
   width: 100%;
   aspect-ratio: 4 / 3;
   border-radius: 8px;
+  background: linear-gradient(90deg, var(--surface-2, #efeae0) 25%, var(--surface) 50%, var(--surface-2, #efeae0) 75%);
   background: linear-gradient(90deg, var(--surface-2, #efeae0) 25%, color-mix(in srgb, var(--surface, #fffdf9) 65%, var(--surface-2, #efeae0)) 50%, var(--surface-2, #efeae0) 75%);
   background-size: 200% 100%;
   animation: wk-skel-shimmer 1.3s ease-in-out infinite;
@@ -28778,7 +29227,9 @@ dialog.modal.modal-wk-compare {
   gap: 6px;
   padding: 4px 5px 4px 10px;
   border-radius: 999px;
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--line, rgba(30, 27, 24, 0.16)) 90%, transparent);
+  background: rgba(255, 253, 249, 0.92);
   background: color-mix(in srgb, var(--surface, #fffdf9) 92%, transparent);
   backdrop-filter: blur(10px);
   box-shadow: 0 8px 24px rgba(30, 27, 24, 0.14);
@@ -28806,6 +29257,7 @@ dialog.modal.modal-wk-compare {
   width: 28px;
   height: 28px;
   border-radius: 999px;
+  border: 1px solid rgba(152, 58, 36, 0.38);
   border: 1px solid color-mix(in srgb, var(--accent, #b74227) 30%, var(--line, rgba(30, 27, 24, 0.12)));
   background: var(--accent-soft, rgba(183, 66, 39, 0.1));
   color: var(--accent-text-strong, #8f2e1a);
@@ -28878,6 +29330,7 @@ dialog.modal.modal-wk-compare {
   color: #9a5212;
 }
 .wk-nav-item.is-warn .wk-nav-count {
+  background: rgba(200, 122, 36, 0.16);
   background: color-mix(in srgb, #c87a24 16%, transparent);
   color: #8c480c;
   padding: 1px 6px;
@@ -28900,7 +29353,9 @@ dialog.modal.modal-wk-compare {
   gap: 12px;
   padding: 14px 16px;
   border-radius: 12px;
+  border: 1px solid rgba(168, 104, 34, 0.39);
   border: 1px solid color-mix(in srgb, #c87a24 32%, var(--line, rgba(30, 27, 24, 0.12)));
+  background: #fcf5e9;
   background: color-mix(in srgb, #f9edd8 48%, var(--surface, #fffdf9));
 }
 .wk-missing-actions {
@@ -28917,6 +29372,7 @@ dialog.modal.modal-wk-compare {
   gap: 10px;
   padding: 10px 14px;
   border-radius: 10px;
+  border: 1px solid rgba(158, 60, 37, 0.43);
   border: 1px solid color-mix(in srgb, var(--accent, #b74227) 36%, var(--line, rgba(30, 27, 24, 0.12)));
   background: var(--accent-soft, rgba(183, 66, 39, 0.08));
   color: var(--accent-text-strong, #8f2e1a);
