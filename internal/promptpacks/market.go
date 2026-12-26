@@ -23,7 +23,7 @@ const (
 	OfficialMarketGiteeURL  = "https://gitee.com/yang02010/handraw-prompt-packs/raw/main/index.json"
 	OfficialMarketGitHubURL = "https://raw.githubusercontent.com/yang0/handraw-prompt-packs/main/index.json"
 	maxMarketIndexBytes     = 4 << 20   // 4 MiB max for index.json
-	maxPackJSONBytes        = 24 << 20  // 24 MiB max for one prompt pack JSON
+	maxPackJSONBytes        = 128 << 20 // 128 MiB max for one prompt pack JSON (supports large multi-shard packs like prompt-gallery)
 	maxPackZipBytes         = 150 << 20 // 150 MiB max for an offline zip pack
 	marketCacheTTL          = 5 * time.Minute
 	installMetaFile         = ".prompt-pack-meta.json"
@@ -548,7 +548,7 @@ func InstallFromURL(ctx context.Context, packsDir, rawURL, idHint, preferredMirr
 		return installZipBytes(packsDir, data, rawURL, idHint, mirror)
 	}
 	if len(data) > maxPackJSONBytes {
-		return MarketPackStatus{}, errors.New("提示词库 JSON 体积超过上限（24 MB）")
+		return MarketPackStatus{}, errors.New("提示词库 JSON 体积超过上限（128 MB）")
 	}
 	return installJSONBytes(packsDir, data, rawURL, MarketPackStatus{
 		ID:          strings.ToLower(strings.TrimSpace(idHint)),

@@ -140,6 +140,9 @@ func buildCandidateImageURLs(e packEntry, it Item, wantThumb bool, preferredMirr
 				add(joinBase(base, thumbRel))
 			}
 		}
+		if thumbRel != "" && !isHTTPURL(thumbRel) && e.imageBaseURL != "" {
+			add(joinBase(e.imageBaseURL, thumbRel))
+		}
 	}
 
 	// Full / fallback image mirrors:
@@ -166,6 +169,28 @@ func buildCandidateImageURLs(e packEntry, it Item, wantThumb bool, preferredMirr
 		}
 		for _, base := range e.imageMirrors {
 			add(joinBase(base, imgRel))
+		}
+	}
+
+	// When viewing full size and the upstream repo only publishes thumbnails in git
+	// (e.g. full originals archived in Releases), fall back cleanly to thumb URLs.
+	if !wantThumb {
+		add(it.RemoteThumb)
+		if isHTTPURL(thumbRel) {
+			add(thumbRel)
+		}
+		if thumbRel != "" && !isHTTPURL(thumbRel) {
+			for _, k := range []string{"jsdelivr", "cdn", "github", "gitee"} {
+				if base := e.thumbMirrors[k]; base != "" {
+					add(joinBase(base, thumbRel))
+				}
+			}
+			if e.imageBaseURL != "" {
+				add(joinBase(e.imageBaseURL, thumbRel))
+			}
+			for _, base := range e.thumbMirrors {
+				add(joinBase(base, thumbRel))
+			}
 		}
 	}
 	return out

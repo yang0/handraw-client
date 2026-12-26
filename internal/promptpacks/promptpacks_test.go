@@ -376,9 +376,18 @@ func TestConvertPromptGalleryPreservesAllCategoriesIncludingSexy(t *testing.T) {
 		"image":"images/fa-101a.webp","thumb":"images/thumbs/fa-101a.webp"
 	}]`)
 
+	openNanaShard := []byte(`[{
+		"id":"on-31132","title":"圣诞晚餐拍立得拼贴海报","category":"修图编辑","subcategory":"9宫格",
+		"width":0,"height":0,"prompt":"圣诞拼贴提示词",
+		"image":"https://img.opennana.com/prompts/assets/202612/demo.jpg",
+		"thumb":"images/opennana/31132.jpg","source":"opennana","sourceName":"OpenNana",
+		"sourceUrl":"https://opennana.com/awesome-prompt-gallery/demo","model":"ChatGPT","keywords":"ChatGPT,海报"
+	}]`)
+
 	reg, err := ConvertPromptGallery(
 		indexRaw,
 		[][]byte{productShard, sexyShard, stylesShard},
+		[][]byte{openNanaShard},
 		"https://cdn.jsdelivr.net/gh/lukaizj/prompt-gallery@main",
 		"lukaizj",
 		"prompt-gallery",
@@ -390,11 +399,11 @@ func TestConvertPromptGalleryPreservesAllCategoriesIncludingSexy(t *testing.T) {
 	if reg.ID != "prompt-gallery" || !reg.LocalOnly {
 		t.Fatalf("unexpected id/localOnly: id=%s localOnly=%v", reg.ID, reg.LocalOnly)
 	}
-	if len(reg.Categories) != 3 {
-		t.Fatalf("expected all 3 categories preserved (including sexy), got %+v", reg.Categories)
+	if len(reg.Categories) != 4 {
+		t.Fatalf("expected all 4 categories preserved (including sexy & opennana 修图编辑), got %+v", reg.Categories)
 	}
-	if len(reg.Items) != 3 {
-		t.Fatalf("expected all 3 items preserved (including sexy), got %d", len(reg.Items))
+	if len(reg.Items) != 4 {
+		t.Fatalf("expected all 4 items preserved (including sexy & opennana), got %d", len(reg.Items))
 	}
 	if reg.Items[1].Category != "sexy" || reg.Items[1].CategoryName != "性感写真" {
 		t.Fatalf("expected sexy category item retained, got %+v", reg.Items[1])
@@ -402,7 +411,28 @@ func TestConvertPromptGalleryPreservesAllCategoriesIncludingSexy(t *testing.T) {
 	if reg.Items[2].TitleEn != "Contemporary Graphic Gouache Illustration" || reg.Items[2].PromptPreview != "纸面干笔纹理可见" || len(reg.Items[2].Styles) != 1 {
 		t.Fatalf("expected styles metadata preserved, got %+v", reg.Items[2])
 	}
+	if reg.Items[3].ID != "on-31132" || reg.Items[3].CategoryName != "修图编辑" || reg.Items[3].Image != "https://img.opennana.com/prompts/assets/202612/demo.jpg" || reg.Items[3].ModelHint != "ChatGPT" {
+		t.Fatalf("expected opennana item preserved cleanly, got %+v", reg.Items[3])
+	}
 	if reg.ImageBaseURL != "https://cdn.jsdelivr.net/gh/lukaizj/prompt-gallery@main/" {
 		t.Fatalf("unexpected ImageBaseURL: %s", reg.ImageBaseURL)
+	}
+	if reg.ThumbMirrors["cdn"] != "https://lukaizj.github.io/prompt-gallery/" || reg.ThumbMirrors["github"] != "https://raw.githubusercontent.com/lukaizj/prompt-gallery/main/" {
+		t.Fatalf("expected ThumbMirrors fallback chain, got %+v", reg.ThumbMirrors)
+	}
+	e := packEntry{imageBaseURL: reg.ImageBaseURL}
+	thumbURLs := buildCandidateImageURLs(e, reg.Items[0], true, "gitee")
+	if len(thumbURLs) == 0 || thumbURLs[0] != "https://cdn.jsdelivr.net/gh/lukaizj/prompt-gallery@main/images/thumbs/13510.webp" {
+		t.Fatalf("expected thumb URL resolved from ImageBaseURL fallback, got %+v", thumbURLs)
+	}
+	fullURLs := buildCandidateImageURLs(e, reg.Items[0], false, "gitee")
+	foundThumbFallback := false
+	for _, u := range fullURLs {
+		if u == "https://cdn.jsdelivr.net/gh/lukaizj/prompt-gallery@main/images/thumbs/13510.webp" {
+			foundThumbFallback = true
+		}
+	}
+	if !foundThumbFallback {
+		t.Fatalf("expected full image candidates to include thumb fallback, got %+v", fullURLs)
 	}
 }

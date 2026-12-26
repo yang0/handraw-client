@@ -124,7 +124,7 @@ func ConvertFromGitHubRepo(ctx context.Context, repoURL, idHint, mirror string) 
 		}
 	}
 
-	// 2c. Check for lukaizj/prompt-gallery sharded format (data/by-category/index.json + *.json).
+	// 2c. Check for lukaizj/prompt-gallery sharded format (data/by-category/index.json + optional data/opennana/index.json).
 	if pgIdxRaw, err := fetchRaw("data/by-category/index.json"); err == nil {
 		var idxEntries []promptGalleryCategoryEntry
 		if json.Unmarshal(trimUTF8BOM(pgIdxRaw), &idxEntries) == nil && len(idxEntries) > 0 {
@@ -143,12 +143,32 @@ func ConvertFromGitHubRepo(ctx context.Context, repoURL, idHint, mirror string) 
 					}
 				}(i, file)
 			}
+			var openNanaFiles [][]byte
+			if onIdxRaw, onErr := fetchRaw("data/opennana/index.json"); onErr == nil {
+				var onIdx promptGalleryOpenNanaIndex
+				if json.Unmarshal(trimUTF8BOM(onIdxRaw), &onIdx) == nil && len(onIdx.Parts) > 0 {
+					openNanaFiles = make([][]byte, len(onIdx.Parts))
+					for i, part := range onIdx.Parts {
+						file := strings.TrimLeft(strings.TrimSpace(part.File), "/")
+						if file == "" || strings.Contains(file, "..") {
+							continue
+						}
+						wg.Add(1)
+						go func(idx int, relName string) {
+							defer wg.Done()
+							if b, fErr := fetchRaw("data/opennana/" + relName); fErr == nil && len(b) > 2 {
+								openNanaFiles[idx] = b
+							}
+						}(i, file)
+					}
+				}
+			}
 			wg.Wait()
 			imgBase := fmt.Sprintf("https://cdn.jsdelivr.net/gh/%s/%s@%s/", owner, repo, branch)
 			if strings.EqualFold(mirror, "github") {
 				imgBase = fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/", owner, repo, branch)
 			}
-			if reg, cErr := ConvertPromptGallery(pgIdxRaw, catFiles, imgBase, owner, repo, idHint); cErr == nil {
+			if reg, cErr := ConvertPromptGallery(pgIdxRaw, catFiles, openNanaFiles, imgBase, owner, repo, idHint); cErr == nil {
 				return reg, nil
 			}
 		}
@@ -784,6 +804,14 @@ type promptGalleryCategoryEntry struct {
 	File  string `json:"file"`
 }
 
+type promptGalleryOpenNanaIndex struct {
+	Total int `json:"total"`
+	Parts []struct {
+		File  string `json:"file"`
+		Count int    `json:"count"`
+	} `json:"parts"`
+}
+
 type promptGalleryItemRow struct {
 	ID          any      `json:"id"`
 	Title       string   `json:"title"`
@@ -796,14 +824,19 @@ type promptGalleryItemRow struct {
 	Image       string   `json:"image"`
 	Thumb       string   `json:"thumb"`
 	Keys        []string `json:"keys"`
+	Keywords    string   `json:"keywords"`
 	Note        string   `json:"note"`
 	Style       string   `json:"style"`
+	Source      string   `json:"source"`
+	SourceName  string   `json:"sourceName"`
+	SourceURL   string   `json:"sourceUrl"`
+	Model       string   `json:"model"`
 }
 
-// ConvertPromptGallery normalizes lukaizj/prompt-gallery category shards into a
-// local-only Handraw Prompt Pack Format 1 manifest, preserving all categories
-// (including 性感写真 and 画风图鉴) and upstream attribution (#942).
-func ConvertPromptGallery(indexRaw []byte, categoryShards [][]byte, imgBase, owner, repo, idHint string) (Registration, error) {
+// ConvertPromptGallery normalizes lukaizj/prompt-gallery category shards and optional
+// OpenNana shards into a local-only Handraw Prompt Pack Format 1 manifest, preserving
+// all categories (including 性感写真 and 画风图鉴) and upstream attribution (#942).
+func ConvertPromptGallery(indexRaw []byte, categoryShards [][]byte, openNanaShards [][]byte, imgBase, owner, repo, idHint string) (Registration, error) {
 	var idxEntries []promptGalleryCategoryEntry
 	if err := json.Unmarshal(trimUTF8BOM(indexRaw), &idxEntries); err != nil {
 		return Registration{}, err
@@ -814,46 +847,80 @@ func ConvertPromptGallery(indexRaw []byte, categoryShards [][]byte, imgBase, own
 
 	var categories []Category
 	seenCat := map[string]bool{}
+	catIDByName := map[string]string{}
 	var items []Item
 	seenID := map[string]bool{}
 
-	for i, entry := range idxEntries {
-		catID := slugifyCategory(firstNonEmpty(entry.Slug, entry.Name))
-		catName := firstNonEmpty(strings.TrimSpace(entry.Name), catID)
+	ensureCat := func(name, slug string) string {
+		catID := slugifyCategory(firstNonEmpty(slug, name))
+		catName := firstNonEmpty(strings.TrimSpace(name), catID)
 		if !seenCat[catID] {
 			seenCat[catID] = true
 			categories = append(categories, Category{ID: catID, Name: catName})
 		}
-		if i >= len(categoryShards) || len(categoryShards[i]) == 0 {
-			continue
+		if catName != "" {
+			catIDByName[catName] = catID
 		}
-		var rows []promptGalleryItemRow
-		if err := json.Unmarshal(trimUTF8BOM(categoryShards[i]), &rows); err != nil {
-			continue
-		}
+		return catID
+	}
+
+	appendRows := func(rows []promptGalleryItemRow, defaultCatID, defaultCatName, idPrefix string) {
 		for _, row := range rows {
 			idStr := formatAnyID(row.ID)
-			if idStr == "" || seenID[idStr] {
+			if idStr == "" {
+				continue
+			}
+			fullID := idStr
+			if idPrefix != "" && !strings.HasPrefix(strings.ToLower(idStr), strings.ToLower(idPrefix)) {
+				fullID = idPrefix + idStr
+			}
+			if seenID[fullID] {
 				continue
 			}
 			prompt := strings.TrimSpace(row.Prompt)
 			if prompt == "" {
 				continue
 			}
-			seenID[idStr] = true
-			itemCatName := firstNonEmpty(strings.TrimSpace(row.Category), catName)
-			tags := mergeUniqueStrings([]string{strings.TrimSpace(row.Subcategory)}, row.Keys)
+			seenID[fullID] = true
+			itemCatName := firstNonEmpty(strings.TrimSpace(row.Category), defaultCatName, "其他")
+			catID := defaultCatID
+			if catID == "" {
+				if existing, ok := catIDByName[itemCatName]; ok {
+					catID = existing
+				} else {
+					catID = ensureCat(itemCatName, "")
+				}
+			}
+			var kwTags []string
+			if kw := strings.TrimSpace(row.Keywords); kw != "" {
+				for _, part := range strings.FieldsFunc(kw, func(r rune) bool { return r == ',' || r == '，' || r == '/' || r == '|' }) {
+					if t := strings.TrimSpace(part); t != "" {
+						kwTags = append(kwTags, t)
+					}
+				}
+			}
+			var srcTag []string
+			if strings.EqualFold(strings.TrimSpace(row.Source), "opennana") {
+				srcTag = []string{"OpenNana"}
+			}
+			tags := mergeUniqueStrings([]string{strings.TrimSpace(row.Subcategory)}, row.Keys, kwTags, srcTag)
 			var styles []string
 			if s := strings.TrimSpace(row.Style); s != "" {
 				styles = []string{s}
 			}
-			imgRel := strings.TrimLeft(strings.TrimSpace(row.Image), "/")
-			thumbRel := strings.TrimLeft(strings.TrimSpace(row.Thumb), "/")
-			if thumbRel == imgRel {
-				thumbRel = ""
+			imgRaw := strings.TrimSpace(row.Image)
+			if !isHTTPURL(imgRaw) {
+				imgRaw = strings.TrimLeft(imgRaw, "/")
+			}
+			thumbRaw := strings.TrimSpace(row.Thumb)
+			if !isHTTPURL(thumbRaw) {
+				thumbRaw = strings.TrimLeft(thumbRaw, "/")
+			}
+			if thumbRaw == imgRaw {
+				thumbRaw = ""
 			}
 			items = append(items, Item{
-				ID:            "pg-" + idStr,
+				ID:            fullID,
 				Type:          ItemTypeCase,
 				Title:         firstNonEmpty(strings.TrimSpace(row.Title), strings.TrimSpace(row.TitleEn), "提示词 #"+idStr),
 				TitleEn:       strings.TrimSpace(row.TitleEn),
@@ -863,13 +930,43 @@ func ConvertPromptGallery(indexRaw []byte, categoryShards [][]byte, imgBase, own
 				Styles:        styles,
 				Prompt:        prompt,
 				PromptPreview: strings.TrimSpace(row.Note),
-				Image:         imgRel,
-				Thumb:         thumbRel,
+				Image:         imgRaw,
+				Thumb:         thumbRaw,
 				Width:         row.Width,
 				Height:        row.Height,
+				Author:        strings.TrimSpace(row.SourceName),
+				SourceURL:     strings.TrimSpace(row.SourceURL),
+				ModelHint:     strings.TrimSpace(row.Model),
 			})
 		}
 	}
+
+	curatedCount := 0
+	for i, entry := range idxEntries {
+		catID := ensureCat(entry.Name, entry.Slug)
+		catName := firstNonEmpty(strings.TrimSpace(entry.Name), catID)
+		if i >= len(categoryShards) || len(categoryShards[i]) == 0 {
+			continue
+		}
+		var rows []promptGalleryItemRow
+		if err := json.Unmarshal(trimUTF8BOM(categoryShards[i]), &rows); err != nil {
+			continue
+		}
+		appendRows(rows, catID, catName, "pg-")
+	}
+	curatedCount = len(items)
+
+	for _, shard := range openNanaShards {
+		if len(shard) == 0 {
+			continue
+		}
+		var rows []promptGalleryItemRow
+		if err := json.Unmarshal(trimUTF8BOM(shard), &rows); err != nil {
+			continue
+		}
+		appendRows(rows, "", "", "on-")
+	}
+	openNanaCount := len(items) - curatedCount
 
 	if len(items) == 0 {
 		return Registration{}, errors.New("未在 prompt-gallery 分类分片中解析到有效提示词")
@@ -884,6 +981,11 @@ func ConvertPromptGallery(indexRaw []byte, categoryShards [][]byte, imgBase, own
 		author = "奇点造物所 (lukaizj)"
 	}
 
+	desc := fmt.Sprintf("直连上游「%s」（%s）按需本机缓存的 AI 图像与提示词库（共 %d 条：精选原库 %d 条 + OpenNana %d 条，含全部分类与 32 套画风图鉴；非商用学习参考，版权归原作者）。", name, repoURL, len(items), curatedCount, openNanaCount)
+	if openNanaCount == 0 {
+		desc = fmt.Sprintf("直连上游「%s」（%s）按需本机缓存的精选 AI 图像与提示词库（共 %d 条，含全部分类与 32 套画风图鉴；非商用学习参考，版权归原作者）。", name, repoURL, len(items))
+	}
+
 	reg := Registration{
 		Format:      1,
 		Kind:        "prompt-pack",
@@ -891,7 +993,7 @@ func ConvertPromptGallery(indexRaw []byte, categoryShards [][]byte, imgBase, own
 		Version:     fmt.Sprintf("1.0.%d", len(items)),
 		Name:        name,
 		NameEn:      "Prompt Gallery",
-		Description: fmt.Sprintf("直连上游「%s」（%s）按需本机缓存的精选 AI 图像与提示词库（共 %d 条，含全部分类与 32 套画风图鉴；非商用学习参考，版权归原作者）。", name, repoURL, len(items)),
+		Description: desc,
 		Badge:       fmt.Sprintf("%d 条中文提示词", len(items)),
 		Author:      author,
 		License:     "Attribution Required (Non-Commercial)",
@@ -905,5 +1007,20 @@ func ConvertPromptGallery(indexRaw []byte, categoryShards [][]byte, imgBase, own
 	if isHTTPURL(imgBase) {
 		reg.ImageBaseURL = strings.TrimRight(imgBase, "/") + "/"
 	}
+	jsdBase := fmt.Sprintf("https://cdn.jsdelivr.net/gh/%s/%s@main/", owner, repo)
+	rawBase := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/main/", owner, repo)
+	pagesBase := fmt.Sprintf("https://%s.github.io/%s/", strings.ToLower(owner), repo)
+	if isHTTPURL(imgBase) && strings.Contains(imgBase, "cdn.jsdelivr.net/gh/") {
+		jsdBase = strings.TrimRight(imgBase, "/") + "/"
+	} else if isHTTPURL(imgBase) && strings.Contains(imgBase, "raw.githubusercontent.com/") {
+		rawBase = strings.TrimRight(imgBase, "/") + "/"
+	}
+	mirrors := map[string]string{
+		"jsdelivr": jsdBase,
+		"cdn":      pagesBase,
+		"github":   rawBase,
+	}
+	reg.ImageMirrors = mirrors
+	reg.ThumbMirrors = mirrors
 	return reg, nil
 }
