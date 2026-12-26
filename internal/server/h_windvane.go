@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"html"
 	"net"
 	"net/http"
 	"net/url"
@@ -61,7 +62,7 @@ type windvaneTopicCard struct {
 	ReplyCount    int    `json:"replyCount,omitempty"`
 	Href          string `json:"href"`
 
-	columnOrder int
+	ColumnOrder int `json:"columnOrder,omitempty"`
 }
 
 type windvaneFeed struct {
@@ -102,6 +103,8 @@ func discoveryForumBoardLink(base, category string) string {
 
 func normalizeWindvaneText(raw string) string {
 	s := reWindvaneHTML.ReplaceAllString(raw, " ")
+	s = html.UnescapeString(s)
+	s = strings.ReplaceAll(s, "\u00a0", " ")
 	s = reWindvaneSpaces.ReplaceAllString(s, " ")
 	s = reWindvanePunctSpace.ReplaceAllString(s, "$1")
 	s = reWindvaneOpenSpace.ReplaceAllString(s, "$1")
@@ -174,7 +177,8 @@ func isWindvaneDigestTopic(title string, pinned bool) bool {
 }
 
 func enrichWindvaneCard(card *windvaneTopicCard) {
-	title := strings.TrimSpace(card.Title)
+	title := normalizeWindvaneText(card.Title)
+	card.Title = title
 	card.Summary = normalizeWindvaneText(card.Summary)
 	if m := reWindvaneDate.FindStringSubmatch(title); len(m) == 2 {
 		card.IssueDate = m[1]
@@ -192,13 +196,13 @@ func enrichWindvaneCard(card *windvaneTopicCard) {
 	if m := reWindvaneColTitle.FindStringSubmatch(title); len(m) == 4 {
 		card.IssueDate = m[1]
 		if n, err := strconv.Atoi(m[2]); err == nil && n > 0 {
-			card.columnOrder = n
+			card.ColumnOrder = n
 			card.ColumnNo = fmt.Sprintf("%02d", n)
 		}
 		body = strings.TrimSpace(m[3])
 	} else if m := reWindvaneSimpleNum.FindStringSubmatch(title); len(m) == 3 {
 		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
-			card.columnOrder = n
+			card.ColumnOrder = n
 			card.ColumnNo = fmt.Sprintf("%02d", n)
 		}
 		body = strings.TrimSpace(m[2])
@@ -261,13 +265,13 @@ func organizeWindvaneBriefing(rawCards []windvaneTopicCard) (issueDate, issueMet
 
 	sort.SliceStable(columns, func(i, j int) bool {
 		a, b := columns[i], columns[j]
-		if a.columnOrder > 0 && b.columnOrder > 0 {
-			if a.columnOrder != b.columnOrder {
-				return a.columnOrder < b.columnOrder
+		if a.ColumnOrder > 0 && b.ColumnOrder > 0 {
+			if a.ColumnOrder != b.ColumnOrder {
+				return a.ColumnOrder < b.ColumnOrder
 			}
-		} else if a.columnOrder > 0 {
+		} else if a.ColumnOrder > 0 {
 			return true
-		} else if b.columnOrder > 0 {
+		} else if b.ColumnOrder > 0 {
 			return false
 		}
 		return a.PublishedAtMs > b.PublishedAtMs
@@ -416,6 +420,35 @@ func (s *Server) refreshWindvaneAsync(base string) {
 			s.Emit("windvane_updated", map[string]any{"count": len(feed.Items)})
 		}
 	}()
+}
+
+func (s *Server) loadCachedWindvaneFeed(ctx context.Context, allowFetch bool) (windvaneFeed, bool) {
+	var base string
+	if s.Site != nil {
+		base = strings.TrimSpace(s.Site.Base())
+	}
+	var cached windvaneFeed
+	if s.DB != nil && s.DB.GetKV(windvaneCacheKey, &cached) == nil {
+		if len(cached.Columns) > 0 || len(cached.Items) > 0 || cached.Digest != nil {
+			if time.Since(cached.CachedAt) >= windvaneCacheTTL && s.Site != nil && base != "" {
+				s.refreshWindvaneAsync(base)
+			}
+			return cached, true
+		}
+	}
+	if allowFetch && s.Site != nil && base != "" {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if feed, ok := s.fetchWindvaneFeed(fetchCtx, base); ok {
+			if len(feed.Columns) > 0 || len(feed.Items) > 0 || feed.Digest != nil {
+				return feed, true
+			}
+		}
+	}
+	return windvaneFeed{}, false
 }
 
 func (s *Server) siteWindvane(_ http.ResponseWriter, r *http.Request) (any, error) {

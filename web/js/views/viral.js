@@ -609,6 +609,23 @@ export async function renderViral(root, ctx, params = {}) {
   if (ctx.params && ctx.params.briefingRunId) ctx.params.briefingRunId = "";
   if (navParams.openVaultItemId) navParams.openVaultItemId = "";
   if (ctx.params && ctx.params.openVaultItemId) ctx.params.openVaultItemId = "";
+  const editorOneShotKeys = [
+    "seedPrompt",
+    "editorId",
+    "autoDecide",
+    "mode",
+    "autoSources",
+    "sources",
+    "candidates",
+    "replaceQueue",
+    "openFilterFold",
+  ];
+  if (ctx.params && typeof ctx.params === "object") {
+    for (let i = 0; i < editorOneShotKeys.length; i++) {
+      const k = editorOneShotKeys[i];
+      if (k in ctx.params) delete ctx.params[k];
+    }
+  }
   const prevState = loadSavedViralViewState();
   const explicitTab = navParams.tab;
   const isKnownViralTab = (t) => t === "vault" || t === "ranks" || t === "topic" || t === "radar" || t === "accounts" || t === "archive" || t === "editor";
@@ -4186,16 +4203,42 @@ export async function renderViral(root, ctx, params = {}) {
       archiveCtrl.mount(bodyEl);
     } else if (state.tab === "editor") {
       const seedPrompt = state.pendingEditorSeedPrompt || navParams.seedPrompt || ctx.params?.seedPrompt || "";
-      const autoDecide = Boolean(state.pendingEditorAutoDecide);
+      const autoDecide = Boolean(navParams.autoDecide || state.pendingEditorAutoDecide || ctx.params?.autoDecide);
       const editorId = state.pendingEditorId || navParams.editorId || ctx.params?.editorId || "";
+      const mode = String(navParams.mode || ctx.params?.mode || "").trim();
+      const rawAutoSources = Array.isArray(navParams.autoSources)
+        ? navParams.autoSources
+        : (Array.isArray(navParams.sources)
+            ? navParams.sources
+            : (Array.isArray(ctx.params?.autoSources)
+                ? ctx.params.autoSources
+                : (Array.isArray(ctx.params?.sources) ? ctx.params.sources : null)));
+      const autoSources = rawAutoSources ? rawAutoSources.slice() : undefined;
+      const rawCandidates = Array.isArray(navParams.candidates)
+        ? navParams.candidates
+        : (Array.isArray(ctx.params?.candidates) ? ctx.params.candidates : null);
+      const candidates = rawCandidates ? rawCandidates.slice() : undefined;
+      const replaceQueue = Boolean(navParams.replaceQueue || ctx.params?.replaceQueue);
+      const openFilterFold = navParams.openFilterFold !== undefined
+        ? Boolean(navParams.openFilterFold)
+        : (ctx.params?.openFilterFold !== undefined ? Boolean(ctx.params.openFilterFold) : undefined);
+
       state.pendingEditorSeedPrompt = "";
       state.pendingEditorAutoDecide = false;
       state.pendingEditorId = "";
-      navParams.editorId = "";
-      navParams.seedPrompt = "";
-      if (ctx.params && ctx.params.editorId) ctx.params.editorId = "";
-      if (ctx.params && ctx.params.seedPrompt) ctx.params.seedPrompt = "";
-      void topicEditorCtrl.mount(bodyEl, { seedPrompt, autoDecide, editorId });
+      for (let i = 0; i < editorOneShotKeys.length; i++) {
+        const k = editorOneShotKeys[i];
+        delete navParams[k];
+        if (ctx.params && k in ctx.params) delete ctx.params[k];
+      }
+
+      const mountOpts = { seedPrompt, autoDecide, editorId };
+      if (mode) mountOpts.mode = mode;
+      if (autoSources && autoSources.length) mountOpts.autoSources = autoSources;
+      if (candidates && candidates.length) mountOpts.candidates = candidates;
+      if (replaceQueue) mountOpts.replaceQueue = true;
+      if (openFilterFold !== undefined) mountOpts.openFilterFold = openFilterFold;
+      void topicEditorCtrl.mount(bodyEl, mountOpts);
     } else {
       renderVaultTab();
     }

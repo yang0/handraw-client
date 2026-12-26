@@ -1883,9 +1883,10 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 	if mode == "filter" && len(candidates) == 0 {
 		srcs := body.AutoSources
 		if len(srcs) == 0 {
-			srcs = []string{"radar", "vault", "archive"}
+			srcs = []string{"radar", "vault", "windvane", "archive"}
 		}
 		poolOpts := localTopicPoolOptions{
+			Context:        r.Context(),
 			Sources:        srcs,
 			LimitPerSource: 30,
 			PreferComments: body.PreferComments,
@@ -1913,7 +1914,7 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 		if narrowScope {
 			return nil, bad("当前筛选条件下没有命中候选素材，请放宽时间/平台/分组范围或切换数据源")
 		}
-		return nil, bad("本地雷达、爆款库和已购档案里暂无候选素材，请先收录几条或粘贴待筛选标题")
+		return nil, bad("本地雷达、爆款库、每日风向标和已购档案里暂无候选素材，请先收录几条或粘贴待筛选标题")
 	}
 	if mode == "rewrite" && strings.TrimSpace(body.Prompt) == "" {
 		return nil, bad("请输入你想到但觉得不够抓人的原始选题或标题，或从本地库直接点选一条")
@@ -2050,7 +2051,8 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 		}
 		if useLocalCtx {
 			ctxPool := s.collectLocalTopicPoolWithOpts(localTopicPoolOptions{
-				Sources:        []string{"radar", "vault"},
+				Context:        r.Context(),
+				Sources:        []string{"radar", "vault", "windvane"},
 				Query:          strings.TrimSpace(body.Prompt),
 				LimitPerSource: 10,
 				PreferComments: body.PreferComments,
@@ -2058,7 +2060,8 @@ func (s *Server) topicEditorDecide(_ http.ResponseWriter, r *http.Request) (any,
 			})
 			if len(ctxPool.Items) == 0 && strings.TrimSpace(body.Prompt) != "" {
 				ctxPool = s.collectLocalTopicPoolWithOpts(localTopicPoolOptions{
-					Sources:        []string{"radar", "vault"},
+					Context:        r.Context(),
+					Sources:        []string{"radar", "vault", "windvane"},
 					LimitPerSource: 10,
 					PreferComments: body.PreferComments,
 					IncludeCounts:  false,

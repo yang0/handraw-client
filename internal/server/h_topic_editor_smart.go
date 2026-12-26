@@ -28,6 +28,7 @@ import (
 type localTopicPoolCounts struct {
 	Radar        int `json:"radar"`
 	Vault        int `json:"vault"`
+	Windvane     int `json:"windvane"`
 	Archive      int `json:"archive"`
 	Works        int `json:"works"`
 	Articles     int `json:"articles"`
@@ -66,6 +67,7 @@ type localTopicPoolResult struct {
 }
 
 type localTopicPoolOptions struct {
+	Context        context.Context
 	Sources        []string
 	Query          string
 	LimitPerSource int
@@ -193,6 +195,8 @@ func balanceTopicCandidatesBySource(items []TopicCandidateInput, maxTotal int) [
 			return "radar"
 		case "vault":
 			return "vault"
+		case "windvane":
+			return "windvane"
 		case "archive":
 			return "archive"
 		case "works":
@@ -203,7 +207,7 @@ func balanceTopicCandidatesBySource(items []TopicCandidateInput, maxTotal int) [
 			return firstStr(strings.ToLower(strings.TrimSpace(src)), "other")
 		}
 	}
-	order := []string{"vault", "radar", "archive", "article", "works"}
+	order := []string{"vault", "radar", "windvane", "archive", "article", "works"}
 	buckets := map[string][]TopicCandidateInput{}
 	for _, it := range items {
 		b := bucketOf(it.SourceType)
@@ -465,8 +469,8 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 	}
 
 	counts := localTopicPoolCounts{}
-	var radarMatched, vaultMatched, archiveMatched, workMatched, articleMatched []poolEntry
-	var radarEntries, vaultEntries, archiveEntries, workEntries, articleEntries []poolEntry
+	var radarMatched, vaultMatched, windvaneMatched, archiveMatched, workMatched, articleMatched []poolEntry
+	var radarEntries, vaultEntries, windvaneEntries, archiveEntries, workEntries, articleEntries []poolEntry
 	var radarAccounts []localPoolAccountItem
 	var radarGroups []localFacetCount
 	var vaultFolders []localFacetCount
@@ -1257,6 +1261,113 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 		}
 	}
 
+	// 6. Daily Windvane (每日风向标) — local SQLite KV cache with optional bounded fetch (#932)
+	wantWindvane := hasSource("windvane")
+	if opts.IncludeCounts || wantWindvane {
+		wvCtx := opts.Context
+		if wvCtx == nil {
+			wvCtx = context.Background()
+		}
+		allowFetch := !wantAll && want["windvane"] && len(want) == 1
+		if feed, ok := s.loadCachedWindvaneFeed(wvCtx, allowFetch); ok {
+			var cards []windvaneTopicCard
+			switch {
+			case len(feed.Columns) > 0:
+				cards = feed.Columns
+			case len(feed.Items) > 0:
+				cards = feed.Items
+			case feed.Digest != nil:
+				cards = []windvaneTopicCard{*feed.Digest}
+			}
+			for _, c := range cards {
+				title := normalizeWindvaneText(firstStr(c.CleanTitle, c.Title))
+				if title == "" {
+					continue
+				}
+				counts.Windvane++
+				if !wantWindvane {
+					continue
+				}
+				subtitle := normalizeWindvaneText(c.Subtitle)
+				leadOrSummary := normalizeWindvaneText(firstStr(c.LeadSummary, c.Summary))
+				summary := firstStr(leadOrSummary, subtitle)
+
+				fullParts := []string{title}
+				if subtitle != "" && !strings.Contains(title, subtitle) {
+					fullParts = append(fullParts, subtitle)
+				}
+				if leadOrSummary != "" && leadOrSummary != title && leadOrSummary != subtitle && !strings.Contains(title, leadOrSummary) {
+					fullParts = append(fullParts, leadOrSummary)
+				}
+				fullText := firstNRunes(strings.Join(fullParts, "\n"), 4000)
+
+				authorName := firstStr(strings.TrimSpace(c.Author), "社区风向标")
+				issueDate := firstStr(strings.TrimSpace(c.IssueDate), strings.TrimSpace(feed.IssueDate))
+				coverURL := strings.TrimSpace(c.Image)
+				sourceURL := strings.TrimSpace(c.Href)
+				mediaType := "text"
+				if coverURL != "" {
+					mediaType = "image"
+				}
+
+				pubAt := ""
+				if c.PublishedAtMs > 0 {
+					pubAt = time.UnixMilli(c.PublishedAtMs).UTC().Format(time.RFC3339)
+				} else if issueDate != "" {
+					if parsedDate, dErr := time.Parse("2006-01-02", issueDate); dErr == nil {
+						pubAt = parsedDate.UTC().Format(time.RFC3339)
+					}
+				}
+
+				colOrder := c.ColumnOrder
+				if colOrder == 0 && strings.TrimSpace(c.ColumnNo) != "" {
+					colOrder, _ = strconv.Atoi(strings.TrimSpace(c.ColumnNo))
+				}
+				rating := "normal"
+				if c.Featured || c.Pinned || colOrder == 1 || c.Views >= 100 || c.Likes >= 5 {
+					rating = "hot"
+				}
+
+				tags := []string{firstStr(strings.TrimSpace(c.CategoryLabel), "风向标")}
+				if colNo := strings.TrimSpace(c.ColumnNo); colNo != "" {
+					tags = append(tags, "#"+colNo)
+				}
+
+				if !matchesKW(title, subtitle, summary, fullText, authorName, issueDate, strings.Join(tags, " ")) {
+					continue
+				}
+
+				cand := TopicCandidateInput{
+					ID:          "windvane:" + strings.TrimSpace(c.ID),
+					SourceType:  "windvane",
+					Platform:    "windvane",
+					Title:       title,
+					Summary:     firstNRunes(summary, 240),
+					FullText:    fullText,
+					AuthorName:  authorName,
+					Group:       issueDate,
+					CoverURL:    coverURL,
+					SourceURL:   sourceURL,
+					MediaType:   mediaType,
+					Likes:       int64(c.Likes),
+					Views:       int64(c.Views),
+					Comments:    int64(c.ReplyCount),
+					PublishedAt: pubAt,
+					Rating:      rating,
+					Tags:        tags,
+				}
+				if !acceptCandidate(&cand) {
+					continue
+				}
+				ent := poolEntry{item: cand}
+				windvaneMatched = append(windvaneMatched, ent)
+				if len(windvaneEntries) < limitPerSource {
+					windvaneEntries = append(windvaneEntries, ent)
+				}
+			}
+		}
+	}
+
 	// Cross-source deduplication preferring richer Vault records (#921):
 	// Match by SavedViralID / CanonicalKey / normalized SourceURL / normalized Title.
 	dedupPoolEntries := func(entries []poolEntry) []TopicCandidateInput {
@@ -1354,17 +1465,19 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 		return out
 	}
 
-	allEntries := make([]poolEntry, 0, len(radarEntries)+len(vaultEntries)+len(archiveEntries)+len(workEntries)+len(articleEntries))
+	allEntries := make([]poolEntry, 0, len(radarEntries)+len(vaultEntries)+len(windvaneEntries)+len(archiveEntries)+len(workEntries)+len(articleEntries))
 	allEntries = append(allEntries, radarEntries...)
 	allEntries = append(allEntries, vaultEntries...)
+	allEntries = append(allEntries, windvaneEntries...)
 	allEntries = append(allEntries, archiveEntries...)
 	allEntries = append(allEntries, workEntries...)
 	allEntries = append(allEntries, articleEntries...)
 	items := dedupPoolEntries(allEntries)
 
-	allMatched := make([]poolEntry, 0, len(radarMatched)+len(vaultMatched)+len(archiveMatched)+len(workMatched)+len(articleMatched))
+	allMatched := make([]poolEntry, 0, len(radarMatched)+len(vaultMatched)+len(windvaneMatched)+len(archiveMatched)+len(workMatched)+len(articleMatched))
 	allMatched = append(allMatched, radarMatched...)
 	allMatched = append(allMatched, vaultMatched...)
+	allMatched = append(allMatched, windvaneMatched...)
 	allMatched = append(allMatched, archiveMatched...)
 	allMatched = append(allMatched, workMatched...)
 	allMatched = append(allMatched, articleMatched...)
@@ -1469,6 +1582,7 @@ func (s *Server) topicEditorLocalPool(_ http.ResponseWriter, r *http.Request) (a
 		articleFolder = strings.TrimSpace(q.Get("folder"))
 	}
 	res := s.collectLocalTopicPoolWithOpts(localTopicPoolOptions{
+		Context:        r.Context(),
 		Sources:        sources,
 		Query:          q.Get("q"),
 		LimitPerSource: limit,
@@ -1533,9 +1647,10 @@ func (s *Server) topicEditorAutoBootstrap(_ http.ResponseWriter, r *http.Request
 
 	srcs := body.Sources
 	if len(srcs) == 0 {
-		srcs = []string{"radar", "vault", "works", "archive", "article"}
+		srcs = []string{"radar", "vault", "windvane", "works", "archive", "article"}
 	}
 	pool := s.collectLocalTopicPoolWithOpts(localTopicPoolOptions{
+		Context:        r.Context(),
 		Sources:        srcs,
 		LimitPerSource: 16,
 		IncludeCounts:  false,

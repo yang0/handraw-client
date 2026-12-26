@@ -18329,6 +18329,40 @@ dialog.modal.modal-hw-confirm .modal-foot {
 .home-briefing-lead-cta:hover {
   text-decoration: underline;
 }
+.home-briefing-lead-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.home-briefing-topic-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  color: var(--accent-text);
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.home-briefing-topic-btn:hover,
+.home-briefing-topic-btn:focus-visible {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  outline: none;
+}
 .home-briefing-index {
   display: flex;
   flex-direction: column;
@@ -18342,11 +18376,11 @@ dialog.modal.modal-hw-confirm .modal-foot {
 }
 .home-briefing-row {
   display: flex;
-  align-items: baseline;
-  gap: 10px;
-  padding: 9px 16px;
-  text-decoration: none;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 16px;
   color: var(--ink);
+  border-bottom: 1px solid var(--line);
   border-bottom: 1px solid color-mix(in srgb, var(--line) 58%, transparent);
   transition: background 0.14s ease, color 0.14s ease;
 }
@@ -18354,7 +18388,18 @@ dialog.modal.modal-hw-confirm .modal-foot {
   border-bottom: none;
 }
 .home-briefing-row:hover {
+  background: var(--surface-2);
   background: color-mix(in srgb, var(--surface-2) 68%, transparent);
+}
+.home-briefing-row-link {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 9px 0;
+  text-decoration: none;
+  color: inherit;
 }
 .home-briefing-no {
   flex-shrink: 0;
@@ -18382,7 +18427,8 @@ dialog.modal.modal-hw-confirm .modal-foot {
   color: var(--ink);
   transition: color 0.14s ease;
 }
-.home-briefing-row:hover .home-briefing-row-title {
+.home-briefing-row-link:hover .home-briefing-row-title,
+.home-briefing-row-link:focus-visible .home-briefing-row-title {
   color: var(--accent);
 }
 .home-briefing-row-sub {
@@ -18397,6 +18443,7 @@ dialog.modal.modal-hw-confirm .modal-foot {
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--paper);
+  border: 1px solid var(--line);
   border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
 }
 .home-briefing-arrow {
@@ -18406,10 +18453,35 @@ dialog.modal.modal-hw-confirm .modal-foot {
   opacity: 0.4;
   transition: opacity 0.14s ease, color 0.14s ease, transform 0.14s ease;
 }
-.home-briefing-row:hover .home-briefing-arrow {
+.home-briefing-row-link:hover .home-briefing-arrow,
+.home-briefing-row-link:focus-visible .home-briefing-arrow {
   opacity: 1;
   color: var(--accent);
   transform: translate(1px, -1px);
+}
+.home-briefing-row-pick {
+  appearance: none;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+.home-briefing-row-pick:hover,
+.home-briefing-row-pick:focus-visible {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  outline: none;
 }
 .home-briefing-more-bar {
   display: flex;
@@ -18481,15 +18553,18 @@ dialog.modal.modal-hw-confirm .modal-foot {
 @media (prefers-reduced-motion: reduce) {
   .home-briefing-lead,
   .home-briefing-lead-title,
+  .home-briefing-topic-btn,
   .home-briefing-hl-item,
   .home-briefing-hl-title,
   .home-briefing-row,
   .home-briefing-row-title,
+  .home-briefing-row-pick,
   .home-briefing-arrow,
   .home-briefing-more-btn {
     transition: none;
   }
-  .home-briefing-row:hover .home-briefing-arrow {
+  .home-briefing-row-link:hover .home-briefing-arrow,
+  .home-briefing-row-link:focus-visible .home-briefing-arrow {
     transform: none;
   }
 }

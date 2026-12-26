@@ -2643,3 +2643,246 @@ func TestTopicEditorDecideScopeAndExcludeTitles(t *testing.T) {
 		t.Fatalf("expected helpful empty-scope error message, got: %s", rrEmpty.Body.String())
 	}
 }
+
+func TestTopicEditorLocalPoolWindvane(t *testing.T) {
+	srv, h, _, _, _ := setupMockTopicEditorLLM(t)
+	now := time.Now().UTC()
+	today := now.Format("2006-01-02")
+	oldDate := now.AddDate(0, 0, -20).Format("2006-01-02")
+
+	feed := windvaneFeed{
+		SiteBase:  "https://handraw-style.com",
+		BoardHref: "https://forum.handraw-style.com/?category=windvane",
+		CachedAt:  now,
+		IssueDate: today,
+		Digest: &windvaneTopicCard{
+			ID:            "wv_digest",
+			Title:         "今日风向标 · " + today,
+			CleanTitle:    "今日风向标 · " + today,
+			IsDigest:      true,
+			Pinned:        true,
+			Summary:       "Meta 汇总导航帖，不应在存在分篇专栏时混入",
+			IssueDate:     today,
+			PublishedAtMs: now.Add(-1 * time.Hour).UnixMilli(),
+		},
+		Columns: []windvaneTopicCard{
+			{
+				ID:            "wv_col_1",
+				Title:         "[" + today + "] 01-AI&nbsp;&amp;&nbsp;手绘工作流实测",
+				CleanTitle:    "AI&nbsp;&amp;&nbsp;手绘工作流实测",
+				Subtitle:      "&quot;三步&quot;提效方案",
+				ColumnNo:      "01",
+				ColumnOrder:   1,
+				IssueDate:     today,
+				Summary:       "<p>实测速度提升&nbsp;3&nbsp;倍，适配&amp;多模态</p>",
+				LeadSummary:   "<p>实测速度提升&nbsp;3&nbsp;倍，适配&amp;多模态</p>",
+				CategoryLabel: "风向标",
+				Author:        "旺德福",
+				Featured:      true,
+				Image:         "https://handraw-style.com/uploads/wv1.jpg",
+				Views:         260,
+				Likes:         18,
+				ReplyCount:    7,
+				PublishedAtMs: now.Add(-2 * time.Hour).UnixMilli(),
+				Href:          "https://forum.handraw-style.com/?id=wv_col_1&view=topic",
+			},
+			{
+				ID:            "wv_col_2",
+				Title:         "02-低成本图文排版技巧",
+				CleanTitle:    "低成本图文排版技巧",
+				ColumnNo:      "02",
+				ColumnOrder:   2,
+				IssueDate:     "",
+				Summary:       "普通热度分栏，缺少单篇日期时回退到 feed.IssueDate",
+				CategoryLabel: "风向标",
+				Author:        "",
+				Featured:      false,
+				Views:         30,
+				Likes:         2,
+				ReplyCount:    1,
+				PublishedAtMs: 0,
+				Href:          "https://forum.handraw-style.com/?id=wv_col_2&view=topic",
+			},
+			{
+				ID:            "wv_col_3",
+				Title:         "[" + oldDate + "] 03-二十天前的旧刊复盘",
+				CleanTitle:    "二十天前的旧刊复盘",
+				ColumnNo:      "03",
+				ColumnOrder:   3,
+				IssueDate:     oldDate,
+				Summary:       "过往旧刊用于验证 timeRange 过滤",
+				CategoryLabel: "风向标",
+				Author:        "旺德福",
+				Featured:      false,
+				Views:         15,
+				Likes:         1,
+				PublishedAtMs: now.AddDate(0, 0, -20).UnixMilli(),
+				Href:          "https://forum.handraw-style.com/?id=wv_col_3&view=topic",
+			},
+		},
+	}
+	feed.Items = append([]windvaneTopicCard{*feed.Digest}, feed.Columns...)
+	if err := srv.DB.SetKV(windvaneCacheKey, feed); err != nil {
+		t.Fatalf("seed windvaneCacheKey failed: %v", err)
+	}
+
+	type poolRespType struct {
+		OK            bool                  `json:"ok"`
+		Items         []TopicCandidateInput `json:"items"`
+		FilteredTotal int                   `json:"filteredTotal"`
+		Counts        localTopicPoolCounts  `json:"counts"`
+		Platforms     map[string]int        `json:"platforms"`
+	}
+
+	// 1. Query source=windvane: 3 columns, excludes digest, unescapes HTML entities, registers platform
+	rr := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=windvane", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("local-pool windvane failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var resp poolRespType
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode windvane pool: %v", err)
+	}
+	if !resp.OK || resp.Counts.Windvane != 3 || len(resp.Items) != 3 {
+		t.Fatalf("expected counts.windvane=3 and 3 items, got counts=%+v len=%d", resp.Counts, len(resp.Items))
+	}
+	if resp.Platforms["windvane"] != 3 {
+		t.Fatalf("expected platforms[windvane]==3, got %+v", resp.Platforms)
+	}
+	for _, it := range resp.Items {
+		if it.ID == "windvane:wv_digest" || strings.Contains(it.Title, "今日风向标") {
+			t.Fatalf("meta-digest should be excluded when columns exist, got %+v", it)
+		}
+		if it.SourceType != "windvane" || it.Platform != "windvane" {
+			t.Fatalf("expected sourceType/platform=windvane, got %+v", it)
+		}
+	}
+	col1 := resp.Items[0]
+	if col1.ID != "windvane:wv_col_1" || col1.Title != "AI & 手绘工作流实测" {
+		t.Fatalf("expected HTML entities unescaped in col1 title, got %+v", col1)
+	}
+	if strings.Contains(col1.Summary, "&nbsp;") || strings.Contains(col1.Summary, "&amp;") || strings.Contains(col1.FullText, "&quot;") {
+		t.Fatalf("expected no raw HTML entities in summary/fullText, got summary=%q fullText=%q", col1.Summary, col1.FullText)
+	}
+	if !strings.Contains(col1.FullText, `"三步"提效方案`) || col1.MediaType != "image" || col1.Rating != "hot" {
+		t.Fatalf("unexpected col1 mapping: %+v", col1)
+	}
+	if len(col1.Tags) < 2 || col1.Tags[0] != "风向标" || col1.Tags[1] != "#01" {
+		t.Fatalf("unexpected col1 tags: %+v", col1.Tags)
+	}
+	col2 := resp.Items[1]
+	if col2.AuthorName != "社区风向标" || col2.MediaType != "text" || col2.Rating != "normal" || col2.Group != today || col2.PublishedAt == "" {
+		t.Fatalf("unexpected col2 defaults/date parsing: %+v", col2)
+	}
+
+	// 2. Keyword filter q=...
+	rrQ := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=windvane&q=排版技巧", nil)
+	var qResp poolRespType
+	_ = json.Unmarshal(rrQ.Body.Bytes(), &qResp)
+	if len(qResp.Items) != 1 || qResp.Items[0].ID != "windvane:wv_col_2" {
+		t.Fatalf("expected q filter to match wv_col_2, got %+v", qResp.Items)
+	}
+
+	// 3. timeRange=7d excludes 20-day-old column while preserving total counts.windvane == 3
+	rr7d := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=windvane&timeRange=7d", nil)
+	var r7dResp poolRespType
+	_ = json.Unmarshal(rr7d.Body.Bytes(), &r7dResp)
+	if r7dResp.Counts.Windvane != 3 || len(r7dResp.Items) != 2 {
+		t.Fatalf("expected timeRange=7d to keep 2 recent columns with counts.windvane=3, got counts=%+v items=%+v", r7dResp.Counts, r7dResp.Items)
+	}
+
+	// 4. onlyHot=1 returns only hot windvane post (col1)
+	rrHot := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=windvane&onlyHot=1", nil)
+	var hotResp poolRespType
+	_ = json.Unmarshal(rrHot.Body.Bytes(), &hotResp)
+	if len(hotResp.Items) != 1 || hotResp.Items[0].ID != "windvane:wv_col_1" {
+		t.Fatalf("expected onlyHot=1 to keep only wv_col_1, got %+v", hotResp.Items)
+	}
+
+	// 5. Querying another source still reports accurate counts.windvane == 3
+	rrVault := doReq(t, h, srv.Token, http.MethodGet, "/api/topic-editors/local-pool?source=vault", nil)
+	var vaultResp poolRespType
+	_ = json.Unmarshal(rrVault.Body.Bytes(), &vaultResp)
+	if vaultResp.Counts.Windvane != 3 || len(vaultResp.Items) != 0 {
+		t.Fatalf("expected source=vault to still report counts.windvane=3 with 0 items, got counts=%+v len=%d", vaultResp.Counts, len(vaultResp.Items))
+	}
+}
+
+func TestTopicEditorDecideWithWindvaneSource(t *testing.T) {
+	srv, h, modelRef, setReply, lastPrompt := setupMockTopicEditorLLM(t)
+	now := time.Now().UTC()
+	today := now.Format("2006-01-02")
+
+	// Seed windvane cache
+	feed := windvaneFeed{
+		SiteBase:  "https://handraw-style.com",
+		CachedAt:  now,
+		IssueDate: today,
+		Columns: []windvaneTopicCard{
+			{
+				ID:            "wv_dec_1",
+				Title:         "[" + today + "] 01-开源 Agent &amp; 本地生图基准横评",
+				CleanTitle:    "开源 Agent &amp; 本地生图基准横评",
+				Subtitle:      "端侧显存与文字渲染实测",
+				ColumnNo:      "01",
+				ColumnOrder:   1,
+				IssueDate:     today,
+				Summary:       "<p>实测 6 款生图模型在手绘排版下的&nbsp;成本与效果差异</p>",
+				CategoryLabel: "风向标",
+				Author:        "旺德福",
+				Featured:      true,
+				Views:         320,
+				Likes:         24,
+				PublishedAtMs: now.Add(-1 * time.Hour).UnixMilli(),
+				Href:          "https://forum.handraw-style.com/?id=wv_dec_1&view=topic",
+			},
+		},
+	}
+	feed.Items = feed.Columns
+	if err := srv.DB.SetKV(windvaneCacheKey, feed); err != nil {
+		t.Fatalf("seed windvaneCacheKey failed: %v", err)
+	}
+
+	rrCreate := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors", map[string]any{
+		"templateId": "tpl_xhs_pitfall",
+	})
+	if rrCreate.Code != http.StatusOK {
+		t.Fatalf("create editor failed: %d %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	var cResp struct {
+		Editor TopicEditorDoc `json:"editor"`
+	}
+	_ = json.Unmarshal(rrCreate.Body.Bytes(), &cResp)
+	edID := cResp.Editor.ID
+
+	setReply(`{"primaryPick":{"id":"pk_wv_1","slot":"primary","goalBadge":"🏆 今日唯一主推","coverTitle":"6款生图模型横评：谁最会画手绘字？","coverSubtitle":"附成本与显存对比表","visualScene":"暖纸桌面六宫格实测对照卡片，红笔圈出文字渲染最清晰的优胜者","angleSummary":"借每日风向标最新横评做小白一眼看懂的选型对照图","hardReason":"结合今日风向标热点，对比明确且收藏动机极强","evidenceSource":"每日风向标 #01 专栏实测信号","sourceTitle":"开源 Agent & 本地生图基准横评","sourceUrl":"https://forum.handraw-style.com/?id=wv_dec_1&view=topic","recommendedSpec":{"platform":"xiaohongshu","ratio":"3:4","layout":"IG-003","layoutKind":"IG","style":"FA-002","pageCount":4,"outline":["P1：插画师阿青在书桌前展开6款生图模型的文字渲染实测对比卡片"]},"lights":{"visualizable":{"status":"green","reason":"六宫格实测对比画面直观"},"hook3s":{"status":"green","reason":"6款横评+手绘字痛点3秒抓人"},"saveWorthy":{"status":"green","reason":"自带选型与成本对照表"},"infoGap":{"status":"green","reason":"提供真实显存与文字渲染对比"}}},"alternatives":[],"rejected":[]}`)
+
+	rrDec := doReq(t, h, srv.Token, http.MethodPost, "/api/topic-editors/"+edID+"/decide", map[string]any{
+		"mode":        "filter",
+		"autoSources": []string{"windvane"},
+		"modelRef":    modelRef,
+	})
+	if rrDec.Code != http.StatusOK {
+		t.Fatalf("decide with windvane source failed: %d %s", rrDec.Code, rrDec.Body.String())
+	}
+	promptSent := lastPrompt()
+	if !strings.Contains(promptSent, "开源 Agent & 本地生图基准横评") {
+		t.Fatalf("expected unescaped windvane candidate title in LLM prompt, got:\n%s", promptSent)
+	}
+	if strings.Contains(promptSent, "&amp;") || strings.Contains(promptSent, "&nbsp;") {
+		t.Fatalf("did not expect raw HTML entities in LLM prompt, got:\n%s", promptSent)
+	}
+	var decResp struct {
+		OK      bool            `json:"ok"`
+		Session TopicSessionDoc `json:"session"`
+	}
+	if err := json.Unmarshal(rrDec.Body.Bytes(), &decResp); err != nil {
+		t.Fatalf("decode decide response: %v", err)
+	}
+	if !decResp.OK || decResp.Session.ID == "" || decResp.Session.PrimaryPick == nil || decResp.Session.PrimaryPick.CoverTitle == "" {
+		t.Fatalf("expected valid saved decision session, got %+v", decResp)
+	}
+	if _, err := srv.loadTopicSession(decResp.Session.ID); err != nil {
+		t.Fatalf("expected session persisted in DB: %v", err)
+	}
+}

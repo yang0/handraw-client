@@ -254,15 +254,48 @@ function splitLeadSnippet(raw) {
   return { headline: "", body: clean };
 }
 
-function windvaneRow(item, idx) {
+function windvaneCardToCandidate(item) {
+  if (!item) return null;
+  const title = String(item.cleanTitle || item.title || "").trim();
+  if (!title) return null;
+  const summary = String(item.leadSummary || item.summary || item.subtitle || "").trim();
+  const parts = [title];
+  if (item.subtitle && item.subtitle !== title) parts.push(String(item.subtitle).trim());
+  if (summary && summary !== item.subtitle) parts.push(summary);
+  let publishedAt = "";
+  if (Number(item.publishedAtMs) > 0) {
+    try { publishedAt = new Date(Number(item.publishedAtMs)).toISOString(); } catch {}
+  } else if (item.issueDate) {
+    publishedAt = `${String(item.issueDate).trim()}T09:00:00+08:00`;
+  }
+  return {
+    id: `windvane:${item.id || title}`,
+    sourceType: "windvane",
+    platform: "windvane",
+    title,
+    summary,
+    fullText: parts.filter(Boolean).join("\n"),
+    authorName: String(item.author || "社区风向标").trim(),
+    sourceUrl: String(item.href || "").trim(),
+    coverUrl: String(item.image || "").trim(),
+    likes: Number(item.likes) || 0,
+    views: Number(item.views) || 0,
+    comments: Number(item.replyCount) || 0,
+    publishedAt,
+  };
+}
+
+function windvaneRow(item, idx, onPick) {
   const num = item.columnNo || String(idx + 1).padStart(2, "0");
   const isTop = idx < 3;
   const mainTitle = item.cleanTitle || item.title || "未命名专栏";
   const fullTooltip = item.subtitle ? `${mainTitle}：${item.subtitle}` : (item.title || mainTitle);
 
-  return el("a", {
-    class: "home-briefing-row",
+  const linkEl = el("a", {
+    class: "home-briefing-row-link",
     href: item.href,
+    target: "_blank",
+    rel: "noopener",
     title: fullTooltip,
     onClick: (event) => {
       event.preventDefault();
@@ -277,6 +310,21 @@ function windvaneRow(item, idx) {
     item.imageCount > 0 ? el("span", { class: "home-briefing-pic" }, `${item.imageCount} 图`) : null,
     el("span", { class: "home-briefing-arrow", "aria-hidden": "true" }, "↗")
   );
+
+  const pickBtn = typeof onPick === "function"
+    ? el("button", {
+        type: "button",
+        class: "home-briefing-row-pick",
+        title: "送入选题池，由选题主编评估并一键创作",
+        "aria-label": `将「${mainTitle}」送入选题池`,
+        onClick: (event) => {
+          event.stopPropagation();
+          onPick(item);
+        },
+      }, "入选题池")
+    : null;
+
+  return el("div", { class: "home-briefing-row" }, ...[linkEl, pickBtn].filter(Boolean));
 }
 
 function mountWindvane(root, initialBase, ctx) {
@@ -300,13 +348,55 @@ function mountWindvane(root, initialBase, ctx) {
   const personalStage = el("div", { class: "home-briefing-personal", hidden: true, "aria-live": "polite" });
   const stage = el("div", { class: "home-briefing-stage", "aria-live": "polite" });
 
+  function hasWindvaneItems(feed) {
+    return Boolean(
+      feed && (
+        (Array.isArray(feed.columns) && feed.columns.length > 0) ||
+        (Array.isArray(feed.items) && feed.items.length > 0) ||
+        feed.digest
+      )
+    );
+  }
+
+  function sendWindvaneIssueToPool() {
+    if (!ctx?.go) return;
+    if (hasWindvaneItems(currentFeed)) {
+      ctx.go("viral", {
+        tab: "editor",
+        mode: "filter",
+        autoSources: ["windvane"],
+        openFilterFold: true,
+        replaceQueue: true,
+      });
+    } else {
+      ctx.go("viral", { tab: "editor" });
+    }
+  }
+
+  function sendWindvaneItemToPool(item) {
+    if (!ctx?.go || !item) return;
+    if (item.isDigest && Array.isArray(currentFeed?.columns) && currentFeed.columns.length > 0) {
+      sendWindvaneIssueToPool();
+      return;
+    }
+    const cand = windvaneCardToCandidate(item);
+    if (!cand) return;
+    ctx.go("viral", {
+      tab: "editor",
+      mode: "filter",
+      autoSources: ["windvane"],
+      candidates: [cand],
+      replaceQueue: true,
+    });
+  }
+
   const topicEditorBtn = ctx?.go
     ? el("button", {
         type: "button",
         class: "btn btn-sm btn-accent-soft home-briefing-btn",
-        title: "进入爆款「选题决策」台，让专属主编拍板今日主推",
-        onClick: () => ctx.go("viral", { tab: "editor" }),
-      }, "🎯 今日选题拍板")
+        title: "将本期每日风向标带入选题决策池，AI 评估角度并一键生成图文/文章/画布",
+        onClick: () => sendWindvaneIssueToPool(),
+      }, "🎯 入选题池")
     : null;
   const refreshBtn = el("button", {
     type: "button",
@@ -503,6 +593,9 @@ function mountWindvane(root, initialBase, ctx) {
 
   function renderBriefing(feed) {
     currentFeed = feed;
+    if (topicEditorBtn) {
+      topicEditorBtn.textContent = hasWindvaneItems(feed) ? "🎯 本期入选题池" : "🎯 入选题池";
+    }
     cleanupSub();
     cleanupLayoutObserver();
     clear(stage);
@@ -598,9 +691,25 @@ function mountWindvane(root, initialBase, ctx) {
 
     const statsParts = Array.isArray(feed?.issueStats) ? feed.issueStats.filter(Boolean).slice(0, 3) : [];
     const authorMeta = [leadItem.author || "手绘风社区", ...statsParts].join(" · ");
+    const isWholeDigestLead = Boolean(leadItem.isDigest && columns.length > 0);
+    const leadTopicBtn = ctx?.go
+      ? el("button", {
+          type: "button",
+          class: "home-briefing-topic-btn",
+          title: isWholeDigestLead
+            ? "将本期每日风向标带入选题决策池，AI 评估角度并一键生成图文/文章/画布"
+            : "将本篇风向标送入选题决策池，由选题主编评估并一键创作",
+          onClick: () => sendWindvaneItemToPool(leadItem),
+        }, isWholeDigestLead ? "🎯 整期入选题池" : "🎯 送入选题池")
+      : null;
+    const leadReadMore = el("a", {
+      class: "home-briefing-lead-cta",
+      href: leadItem.href,
+      onClick: openLead,
+    }, leadCta);
     const leadFoot = el("div", { class: "home-briefing-lead-foot" },
       el("span", { class: "home-briefing-lead-author muted", title: authorMeta }, authorMeta),
-      el("a", { class: "home-briefing-lead-cta", href: leadItem.href, onClick: openLead }, leadCta)
+      el("div", { class: "home-briefing-lead-acts" }, ...[leadTopicBtn, leadReadMore].filter(Boolean))
     );
 
     const leadPane = el("div", { class: "home-briefing-lead" }, leadMain, hlWrap, leadFoot);
@@ -613,8 +722,9 @@ function mountWindvane(root, initialBase, ctx) {
     const visibleItems = expanded ? listItems : listItems.slice(0, WINDVANE_DEFAULT_VISIBLE);
     const hiddenCount = Math.max(0, listItems.length - WINDVANE_DEFAULT_VISIBLE);
 
+    const rowPickHandler = ctx?.go ? sendWindvaneItemToPool : null;
     const listEl = el("div", { class: "home-briefing-list" },
-      ...visibleItems.map((item, i) => windvaneRow(item, i))
+      ...visibleItems.map((item, i) => windvaneRow(item, i, rowPickHandler))
     );
 
     let toggleBar = null;

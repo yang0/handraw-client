@@ -14,6 +14,7 @@ const PLATFORM_LABELS = {
   wechat_article: "公众号长文",
   x: "X / 推特",
   douyin: "抖音 / 短视频",
+  windvane: "每日风向标",
   video_script: "短视频口播",
   general: "通用写作",
 };
@@ -1315,6 +1316,7 @@ const PICKER_SOURCE_LABELS = {
   radar: "📡 雷达",
   self: "🏠 主号实战",
   vault: "🔥 爆款库",
+  windvane: "🧭 每日风向标",
   archive: "🗂 档案",
   works: "🖼️ 作品",
   article: "📰 文章库",
@@ -1474,7 +1476,7 @@ export function renderVisualSamplePicker(opts = {}) {
     loading: false,
     didAutoFallback: false,
     items: [],
-    counts: { radar: 0, vault: 0, archive: 0, works: 0, articles: 0 },
+    counts: { radar: 0, vault: 0, windvane: 0, archive: 0, works: 0, articles: 0 },
     platforms: {},
     articleFolders: [],
     articleVaults: [],
@@ -2143,11 +2145,18 @@ export function renderVisualSamplePicker(opts = {}) {
   function renderTabs() {
     clear(tabsEl);
     const c = st.counts || {};
-    const totalAll = Number(c.articles || 0) + Number(c.vault || 0) + Number(c.radar || 0) + Number(c.archive || 0) + Number(c.works || 0);
+    const totalAll =
+      Number(c.articles || 0) +
+      Number(c.vault || 0) +
+      Number(c.windvane || 0) +
+      Number(c.radar || 0) +
+      Number(c.archive || 0) +
+      Number(c.works || 0);
     const tabDefs = [
       { id: "all", label: "🗂 全部本地库", count: totalAll },
       { id: "article", label: "📰 文章库", count: Number(c.articles || 0) },
       { id: "vault", label: "🔥 爆款库", count: Number(c.vault || 0) },
+      { id: "windvane", label: "🧭 每日风向标", count: Number(c.windvane || 0) },
       { id: "radar", label: "📡 对标雷达", count: Number(c.radar || 0) },
       { id: "archive", label: "🗂 已购档案", count: Number(c.archive || 0) },
       { id: "paste", label: "✍️ 粘贴 / 拖入文稿", count: null },
@@ -2392,7 +2401,7 @@ export function renderVisualSamplePicker(opts = {}) {
     }
 
     const platKeys = Object.keys(st.platforms || {}).sort((a, b) => (st.platforms[b] || 0) - (st.platforms[a] || 0));
-    if (st.source !== "article" && st.source !== "works" && (platKeys.length >= 1 || st.platform !== "all")) {
+    if (st.source !== "article" && st.source !== "works" && st.source !== "windvane" && (platKeys.length >= 1 || st.platform !== "all")) {
       rows.push(el("div", { class: "ds-picker-facet-row" },
         el("span", { class: "ds-picker-facet-label" }, "🌐 平台："),
         mkChip("全平台", st.platform === "all", () => {
@@ -2716,7 +2725,7 @@ export function renderVisualSamplePicker(opts = {}) {
     // Header
     const headMeta = [
       PICKER_SOURCE_LABELS[activeItem.sourceType] || "📄 本地素材",
-      activeItem.platform ? platformLabel(activeItem.platform) : "",
+      activeItem.platform && !(activeItem.sourceType === "windvane" && activeItem.platform === "windvane") ? platformLabel(activeItem.platform) : "",
       isVideo ? "🎬 视频素材" : "",
       activeItem.authorName ? `作者：${activeItem.authorName}` : "",
       activeItem.group ? `分组：${activeItem.group}` : "",
@@ -3447,7 +3456,13 @@ export function renderVisualSamplePicker(opts = {}) {
       renderFacetsBar();
 
       // Auto-fallback once if initial tab (e.g. writer's "article") is empty while other local pools have content
-      const totalOther = Number(st.counts.articles || 0) + Number(st.counts.vault || 0) + Number(st.counts.radar || 0) + Number(st.counts.archive || 0) + Number(st.counts.works || 0);
+      const totalOther =
+        Number(st.counts.articles || 0) +
+        Number(st.counts.vault || 0) +
+        Number(st.counts.windvane || 0) +
+        Number(st.counts.radar || 0) +
+        Number(st.counts.archive || 0) +
+        Number(st.counts.works || 0);
       const countHere = inArticleSource ? Number(st.counts.articles || 0) : items.length;
       if (!st.didAutoFallback && st.source !== "all" && !trimmedQ && countHere === 0 && totalOther > 0) {
         st.didAutoFallback = true;

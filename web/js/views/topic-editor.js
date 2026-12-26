@@ -37,6 +37,7 @@ const EXTRA_PLATFORM_LABELS = {
   x_article: "X 长文",
   youtube: "YouTube",
   rss: "RSS",
+  windvane: "每日风向标",
   video_script: "短视频口播",
   general: "通用写作",
   other: "其他",
@@ -53,6 +54,7 @@ const SCOPE_PLATFORM_LABELS = {
   bilibili: "B站",
   youtube: "YouTube",
   rss: "RSS",
+  windvane: "风向标",
   other: "其他",
 };
 
@@ -67,10 +69,13 @@ const TIME_RANGE_OPTIONS = [
 const FILTER_SOURCE_DEFS = [
   { id: "radar", icon: "📡", label: "对标雷达", shortLabel: "对标雷达", countKey: "radar" },
   { id: "vault", icon: "🔥", label: "我的爆款库", shortLabel: "爆款库", countKey: "vault" },
+  { id: "windvane", icon: "🧭", label: "每日风向标", shortLabel: "风向标", countKey: "windvane" },
   { id: "archive", icon: "🗂", label: "已购档案", shortLabel: "已购档案", countKey: "archive" },
   { id: "article", icon: "📝", label: "本地文章", shortLabel: "本地文章", countKey: "articles" },
   { id: "works", icon: "🖼️", label: "历史作品", shortLabel: "历史作品", countKey: "works" },
 ];
+
+const DEFAULT_AUTO_SOURCE_IDS = ["radar", "vault", "windvane", "archive"];
 
 const ALL_FILTER_SOURCE_IDS = FILTER_SOURCE_DEFS.map((s) => s.id);
 const MAX_MULTI_PICK_ITEMS = 30;
@@ -399,6 +404,12 @@ function buildArticleDraft(pick) {
   sections.forEach((sec, idx) => {
     lines.push(`### ${idx + 1}. ${sec}`, "", "（在此展开具体案例、数据或个人经历……）", "");
   });
+  const sourceUrl = String(pick.sourceUrl || "").trim();
+  if (/^https?:\/\//i.test(sourceUrl)) {
+    const cleanSourceTitle = String(pick.sourceTitle || "").replace(/[\r\n\[\]]+/g, " ").replace(/\s+/g, " ").trim();
+    const sourceTitle = cleanSourceTitle || "查看原文";
+    lines.push(`> 参考素材：[${sourceTitle}](${sourceUrl})`, "");
+  }
   return lines.join("\n").trim() + "\n";
 }
 
@@ -496,7 +507,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     filterPasteText: "",
     filterFoldOpen: false,
     pasteOpen: false,
-    autoSources: new Set(["radar", "vault", "archive"]),
+    autoSources: new Set(DEFAULT_AUTO_SOURCE_IDS),
     scopePlatforms: new Set(),
     scopeTimeRange: "",
     scopeRadarGroup: "",
@@ -520,12 +531,12 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     selectedVersion: 0,
     useLocalContext: true,
     preferComments: false,
-    localPool: { items: [], counts: { radar: 0, vault: 0, archive: 0, works: 0, articles: 0, withComments: 0 } },
+    localPool: { items: [], counts: { radar: 0, vault: 0, windvane: 0, archive: 0, works: 0, articles: 0, withComments: 0 } },
     localPoolLoaded: false,
     bootstrapping: false,
     activatingTpl: "",
     bootstrapHint: "",
-    bootstrapSources: new Set(["radar", "vault", "works", "archive", "article"]),
+    bootstrapSources: new Set(["radar", "vault", "windvane", "works", "archive", "article"]),
     deciding: false,
     fixingKey: "",
     pkSelectedIds: new Set(),
@@ -682,7 +693,9 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       filterBtn.classList.toggle("is-active", Boolean(state.filterFoldOpen));
     }
     if (resetBtn) {
-      const isDefaultSrcs = state.autoSources.size === 3 && state.autoSources.has("radar") && state.autoSources.has("vault") && state.autoSources.has("archive");
+      const isDefaultSrcs =
+        state.autoSources.size === DEFAULT_AUTO_SOURCE_IDS.length &&
+        DEFAULT_AUTO_SOURCE_IDS.every((id) => state.autoSources.has(id));
       resetBtn.hidden = !hasNarrowingScopeFilters() && isDefaultSrcs;
     }
   }
@@ -690,7 +703,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
   function resetScopeFilters({ expandAllSources = false } = {}) {
     state.autoSources = expandAllSources
       ? new Set(ALL_FILTER_SOURCE_IDS)
-      : new Set(["radar", "vault", "archive"]);
+      : new Set(DEFAULT_AUTO_SOURCE_IDS);
     state.scopePlatforms = new Set();
     state.scopeTimeRange = "";
     state.scopeRadarGroup = "";
@@ -768,28 +781,41 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         !opts.onlyHot &&
         !opts.onlyUnread &&
         !opts.minLikes;
-      if (res?.counts && isBaselineUnfiltered) {
-        state.localPool = {
-          items: Array.isArray(res.items) ? res.items : [],
-          counts: res.counts,
-        };
-        state.scopeFacets = {
-          platforms: normalizePlatformsFacet(res.platforms),
-          radarGroups: normalizeNamedCountList(res.radarGroups),
-          radarAccounts: normalizeRadarAccountsFacet(res.radarAccounts),
-          vaultFolders: normalizeNamedCountList(res.vaultFolders),
-          articleFolders: normalizeNamedCountList(res.articleFolders),
-        };
-        state.localPoolLoaded = true;
-        if (!state.modeInitialized) {
-          state.modeInitialized = true;
-          const totalCands =
-            (res.counts.radar || 0) +
-            (res.counts.vault || 0) +
-            (res.counts.archive || 0) +
-            (res.counts.articles || 0) +
-            (res.counts.works || 0);
-          state.mode = (totalCands > 0 || state.filterQueue.length > 0) ? "filter" : "generate";
+      if (res?.counts) {
+        const prevCounts = state.localPool.counts || {};
+        const nextCounts = { ...prevCounts, ...res.counts };
+        const grewFromZero = Object.keys(res.counts).some(
+          (k) => Number(prevCounts[k] || 0) === 0 && Number(res.counts[k] || 0) > 0
+        );
+        if (isBaselineUnfiltered) {
+          state.localPool = {
+            items: Array.isArray(res.items) ? res.items : [],
+            counts: nextCounts,
+          };
+          state.scopeFacets = {
+            platforms: normalizePlatformsFacet(res.platforms),
+            radarGroups: normalizeNamedCountList(res.radarGroups),
+            radarAccounts: normalizeRadarAccountsFacet(res.radarAccounts),
+            vaultFolders: normalizeNamedCountList(res.vaultFolders),
+            articleFolders: normalizeNamedCountList(res.articleFolders),
+          };
+          state.localPoolLoaded = true;
+          if (!state.modeInitialized) {
+            state.modeInitialized = true;
+            const totalCands =
+              (nextCounts.radar || 0) +
+              (nextCounts.vault || 0) +
+              (nextCounts.windvane || 0) +
+              (nextCounts.archive || 0) +
+              (nextCounts.articles || 0) +
+              (nextCounts.works || 0);
+            state.mode = (totalCands > 0 || state.filterQueue.length > 0) ? "filter" : "generate";
+          }
+        } else {
+          state.localPool.counts = nextCounts;
+          if (grewFromZero && mountHost && mountHost.isConnected && !state.deciding) {
+            render();
+          }
         }
       }
       return res;
@@ -826,18 +852,30 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
 
   function buildLocalDataBadges(counts) {
     const c = counts || state.localPool.counts || {};
-    return [
+    const badges = [
       ["radar", "📡 雷达", c.radar || 0],
       ["vault", "🔥 爆款库", c.vault || 0],
+    ];
+    if ((c.windvane || 0) > 0) {
+      badges.push(["windvane", "🧭 每日风向标", c.windvane || 0]);
+    }
+    badges.push(
       ["archive", "🗂 已购档案", c.archive || 0],
       ["works", "🖼️ 作品", c.works || 0],
-      ["article", "📰 本地文章", c.articles || 0],
-    ];
+      ["article", "📰 本地文章", c.articles || 0]
+    );
+    return badges;
   }
 
   function buildAutoBootstrapCard({ compact = false, onDone = null } = {}) {
     const c = state.localPool.counts || {};
-    const totalData = (c.radar || 0) + (c.vault || 0) + (c.archive || 0) + (c.works || 0) + (c.articles || 0);
+    const totalData =
+      (c.radar || 0) +
+      (c.vault || 0) +
+      (c.windvane || 0) +
+      (c.archive || 0) +
+      (c.works || 0) +
+      (c.articles || 0);
 
     const syncGoBtn = () => {
       const hasHint = Boolean(hintIn.value.trim());
@@ -965,14 +1003,22 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
 
     let dlg = null;
 
-    const srcLabels = { radar: "📡 雷达", vault: "🔥 爆款库", archive: "🗂 档案", works: "🖼️ 作品", article: "📰 文章" };
+    const srcLabels = {
+      radar: "📡 雷达",
+      vault: "🔥 爆款库",
+      windvane: "🧭 每日风向标",
+      archive: "🗂 档案",
+      works: "🖼️ 作品",
+      article: "📰 文章",
+    };
 
     const totalInSelectedPool = () => {
       const c = latestCounts || {};
       if (curSrc === "all") {
-        return (c.radar || 0) + (c.vault || 0) + (c.archive || 0) + (c.works || 0) + (c.articles || 0);
+        return (c.radar || 0) + (c.vault || 0) + (c.windvane || 0) + (c.archive || 0) + (c.works || 0) + (c.articles || 0);
       }
       if (curSrc === "article") return c.articles || 0;
+      if (curSrc === "windvane") return c.windvane || 0;
       return c[curSrc] || 0;
     };
 
@@ -990,7 +1036,9 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       items.forEach((it) => {
         const badges = [
           el("span", { class: "te-spec-pill" }, srcLabels[it.sourceType] || it.sourceType),
-          it.platform ? el("span", { class: "te-spec-pill" }, platformLabel(it.platform)) : null,
+          it.platform && !(it.sourceType === "windvane" && it.platform === "windvane")
+            ? el("span", { class: "te-spec-pill" }, platformLabel(it.platform))
+            : null,
           it.likes > 0 ? el("span", { class: "te-spec-pill" }, `👍 ${it.likes}`) : null,
           it.collects > 0 ? el("span", { class: "te-spec-pill" }, `⭐ ${it.collects}`) : null,
           it.outlier >= 1.8 ? el("span", { class: "te-spec-pill is-hot" }, `🔥 ${it.outlier}×`) : null,
@@ -1054,7 +1102,15 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     });
 
     const tabBar = el("div", { class: "te-mode-tabs" },
-      ...[["all", "全部"], ["radar", "📡 雷达"], ["vault", "🔥 爆款库"], ["archive", "🗂 已购档案"], ["works", "🖼️ 作品"], ["article", "📰 文章"]].map(([k, lbl]) => {
+      ...[
+        ["all", "全部"],
+        ["radar", "📡 雷达"],
+        ["vault", "🔥 爆款库"],
+        ["windvane", "🧭 每日风向标"],
+        ["archive", "🗂 已购档案"],
+        ["works", "🖼️ 作品"],
+        ["article", "📰 文章"],
+      ].map(([k, lbl]) => {
         const b = el("button", {
           type: "button",
           class: "te-mode-tab" + (curSrc === k ? " is-active" : ""),
@@ -1085,7 +1141,12 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
   }
 
   function openMultiSelectPickerModal() {
+    const validModalSrcs = new Set(["radar", "vault", "windvane", "archive", "article", "works"]);
     let curSrc = "all";
+    if (state.autoSources.size === 1) {
+      const onlySrc = Array.from(state.autoSources)[0];
+      if (validModalSrcs.has(onlySrc)) curSrc = onlySrc;
+    }
     const modalPlatforms = new Set(state.scopePlatforms);
     let curTimeRange = state.scopeTimeRange || "";
     let kw = "";
@@ -1126,6 +1187,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       radar: "📡 雷达",
       self: "📡 主号",
       vault: "🔥 爆款库",
+      windvane: "🧭 每日风向标",
       archive: "🗂 档案",
       works: "🖼️ 作品",
       article: "📝 文章",
@@ -1191,7 +1253,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
 
     const renderPlatforms = () => {
       clear(platHost);
-      if (!modalPlatformFacets.length) {
+      if (!modalPlatformFacets.length || curSrc === "windvane" || curSrc === "article" || curSrc === "works") {
         platHost.style.display = "none";
         return;
       }
@@ -1250,7 +1312,9 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         });
         const badges = [
           el("span", { class: "te-spec-pill" }, srcLabels[it.sourceType] || it.sourceType || "素材"),
-          it.platform ? el("span", { class: "te-spec-pill" }, scopePlatformLabel(it.platform)) : null,
+          it.platform && !(it.sourceType === "windvane" && it.platform === "windvane")
+            ? el("span", { class: "te-spec-pill" }, scopePlatformLabel(it.platform))
+            : null,
           it.authorName ? el("span", { class: "te-mpicker-author" }, it.authorName) : null,
           it.likes > 0 ? el("span", { class: "te-spec-pill" }, `👍 ${it.likes}`) : null,
           it.collects > 0 ? el("span", { class: "te-spec-pill" }, `⭐ ${it.collects}`) : null,
@@ -1291,7 +1355,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       renderList();
       const res = await loadLocalPool({
         source: curSrc,
-        platforms: Array.from(modalPlatforms),
+        platforms: (curSrc === "windvane" || curSrc === "article" || curSrc === "works") ? [] : Array.from(modalPlatforms),
         timeRange: curTimeRange,
         q: kw,
         limit: 40,
@@ -1312,6 +1376,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         ["all", "全部"],
         ["radar", "📡 雷达"],
         ["vault", "🔥 爆款库"],
+        ["windvane", "🧭 每日风向标"],
         ["archive", "🗂 档案"],
         ["article", "📝 文章"],
         ["works", "🖼️ 作品"],
@@ -1323,6 +1388,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
             curSrc = k;
             tabBar.querySelectorAll("button").forEach((x) => x.classList.remove("is-active"));
             b.classList.add("is-active");
+            renderPlatforms();
             void reload();
           },
         }, lbl);
@@ -1517,9 +1583,12 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         sourceType: String(raw?.sourceType || ""),
         title,
         summary: String(raw?.summary || "").slice(0, 260),
+        fullText: String(raw?.fullText || "").slice(0, 800),
         platform: String(raw?.platform || ""),
         sourceUrl: String(raw?.sourceUrl || raw?.url || ""),
+        coverUrl: String(raw?.coverUrl || raw?.image || ""),
         authorName: String(raw?.authorName || ""),
+        publishedAt: String(raw?.publishedAt || ""),
         likes: Number(raw?.likes || 0) || 0,
         collects: Number(raw?.collects || 0) || 0,
         views: Number(raw?.views || 0) || 0,
@@ -2117,7 +2186,13 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
         }
       });
       const c = state.localPool.counts || {};
-      const hasAnyLocal = (c.radar || 0) + (c.vault || 0) + (c.archive || 0) + (c.articles || 0) + (c.works || 0) > 0;
+      const hasAnyLocal =
+        (c.radar || 0) +
+        (c.vault || 0) +
+        (c.windvane || 0) +
+        (c.archive || 0) +
+        (c.articles || 0) +
+        (c.works || 0) > 0 || (state.scopeLiveCount || 0) > 0;
       if (!candidates.length && !hasAnyLocal) {
         return toast("当前本地库暂无数据，请先收藏几条爆款或点「手动贴题」粘贴候选标题");
       }
@@ -3526,8 +3601,8 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       if (state.filterFoldOpen) {
         const panel = el("div", { class: "te-scope-panel" });
 
-        // Row 1: Data Sources (all 5)
-        const allFiveSelected = ALL_FILTER_SOURCE_IDS.every((id) => state.autoSources.has(id));
+        // Row 1: Data Sources (all 6)
+        const allSourcesSelected = ALL_FILTER_SOURCE_IDS.every((id) => state.autoSources.has(id));
         panel.append(
           el("div", { class: "te-filter-row" },
             el("span", { class: "te-filter-label" }, "数据来源"),
@@ -3565,7 +3640,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
               }),
               el("button", {
                 type: "button",
-                class: "te-scope-pill is-ghost" + (allFiveSelected ? " is-active" : ""),
+                class: "te-scope-pill is-ghost" + (allSourcesSelected ? " is-active" : ""),
                 onClick: () => {
                   state.autoSources = new Set(ALL_FILTER_SOURCE_IDS);
                   render();
@@ -4034,11 +4109,52 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
 
   async function mount(container, opts = {}) {
     mountHost = container;
+    const hasExplicitAutoSources = Array.isArray(opts.autoSources) && opts.autoSources.length > 0;
+    const hasExplicitCandidates = Array.isArray(opts.candidates) && opts.candidates.length > 0;
+
     if (opts.seedPrompt) {
       state.promptText = String(opts.seedPrompt);
       state.mode = "generate";
       state.modeInitialized = true;
     }
+    if (opts.mode === "filter" || opts.mode === "generate" || opts.mode === "rewrite") {
+      state.mode = opts.mode;
+      state.modeInitialized = true;
+    }
+    if (hasExplicitAutoSources) {
+      const normalized = opts.autoSources
+        .map((s) => String(s || "").trim())
+        .filter(Boolean);
+      if (normalized.length) {
+        state.scopePlatforms = new Set();
+        state.scopeTimeRange = "";
+        state.scopeRadarGroup = "";
+        state.scopeAccountId = "";
+        state.scopeAccountSearch = "";
+        state.scopeVaultFolder = "";
+        state.scopeArticleFolder = "";
+        state.scopeQuery = "";
+        state.scopeOnlyHot = false;
+        state.scopeOnlyUnread = false;
+        state.scopeMinLikes = 0;
+        state.preferComments = false;
+        state.scopeLiveCount = null;
+        state.autoSources = new Set(normalized);
+      }
+    }
+    if (typeof opts.openFilterFold === "boolean") {
+      state.filterFoldOpen = opts.openFilterFold;
+    }
+    if (hasExplicitCandidates) {
+      state.mode = "filter";
+      state.modeInitialized = true;
+      enqueueFilterCandidates(opts.candidates, { replace: Boolean(opts.replaceQueue) });
+    } else if (opts.replaceQueue && state.filterQueue.length) {
+      state.filterQueue = [];
+      saveSessionQueue(state.filterQueue);
+      if (typeof onQueueChanged === "function") onQueueChanged(0);
+    }
+
     const wantEditorId = String(opts.editorId || "").trim();
     if (!state.loaded) {
       render();
@@ -4059,7 +4175,9 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     if (opts.autoDecide && activeEditor()) {
       state.mode = "filter";
       state.modeInitialized = true;
-      state.autoSources = new Set(["radar", "vault", "archive"]);
+      if (!hasExplicitAutoSources && !hasExplicitCandidates) {
+        state.autoSources = new Set(DEFAULT_AUTO_SOURCE_IDS);
+      }
       void runDecide();
     }
   }

@@ -59,6 +59,7 @@ const SOURCE_TABS = [
   { id: "all", label: "🗂 全部素材" },
   { id: "article", label: "📰 本地文章" },
   { id: "vault", label: "🔥 爆款库" },
+  { id: "windvane", label: "🧭 每日风向标" },
   { id: "radar", label: "📡 对标雷达" },
   { id: "archive", label: "🗂 已购档案" },
   { id: "works", label: "🖼️ 我的作品" },
@@ -83,6 +84,7 @@ const PLATFORM_LABELS = {
   x: "X / 推特",
   x_article: "X 长文",
   youtube: "YouTube",
+  windvane: "每日风向标",
   video_script: "短视频口播",
   general: "通用写作",
   other: "其他",
@@ -92,6 +94,7 @@ const SOURCE_LABELS = {
   radar: "📡 雷达",
   self: "🏠 主号实战",
   vault: "🔥 爆款库",
+  windvane: "🧭 每日风向标",
   archive: "🗂 已购档案",
   works: "🖼️ 我的作品",
   article: "📰 文章库",
@@ -382,7 +385,7 @@ export async function fetchSamplePoolForPersona({
 
   return {
     items,
-    counts: res?.counts || { radar: 0, vault: 0, archive: 0, works: 0, articles: 0, withComments: 0 },
+    counts: res?.counts || { radar: 0, vault: 0, windvane: 0, archive: 0, works: 0, articles: 0, withComments: 0 },
     platforms: res?.platforms && typeof res.platforms === "object" ? res.platforms : {},
     articleFolders: Array.isArray(res?.articleFolders) ? res.articleFolders : [],
     articleVaults: Array.isArray(res?.articleVaults) ? res.articleVaults : [],
@@ -774,7 +777,7 @@ export function openSampleCurationWorkbench({
     excludeSampled: false,
     loading: true,
     items: [],
-    counts: { radar: 0, vault: 0, archive: 0, works: 0, articles: 0, withComments: 0 },
+    counts: { radar: 0, vault: 0, windvane: 0, archive: 0, works: 0, articles: 0, withComments: 0 },
     platforms: {},
     articleFolders: [],
     articleVaults: [],
@@ -1243,6 +1246,7 @@ export function openSampleCurationWorkbench({
       const totalAny =
         Number(st.counts.articles || 0) +
         Number(st.counts.vault || 0) +
+        Number(st.counts.windvane || 0) +
         Number(st.counts.radar || 0) +
         Number(st.counts.archive || 0) +
         Number(st.counts.works || 0);
@@ -1544,9 +1548,10 @@ export function openSampleCurationWorkbench({
   function renderLibraryToolbar() {
     const c = st.counts || {};
     const cntMap = {
-      all: (c.radar || 0) + (c.vault || 0) + (c.archive || 0) + (c.works || 0) + (c.articles || 0),
+      all: (c.radar || 0) + (c.vault || 0) + (c.windvane || 0) + (c.archive || 0) + (c.works || 0) + (c.articles || 0),
       radar: c.radar || 0,
       vault: c.vault || 0,
+      windvane: c.windvane || 0,
       archive: c.archive || 0,
       works: c.works || 0,
       article: c.articles || 0,
@@ -1707,7 +1712,7 @@ export function openSampleCurationWorkbench({
 
     // Platform filter bar: visible on all / radar / vault / archive whenever >=1 platform OR active filter (#903)
     const platKeys = Object.keys(st.platforms || {}).sort((a, b) => (st.platforms[b] || 0) - (st.platforms[a] || 0));
-    const showPlatBar = st.source !== "article" && st.source !== "works" && (platKeys.length >= 1 || st.platform !== "all");
+    const showPlatBar = st.source !== "article" && st.source !== "works" && st.source !== "windvane" && (platKeys.length >= 1 || st.platform !== "all");
     const platRow = showPlatBar
       ? el("div", { class: "te-cur-facet-row" },
           el("span", { class: "te-cur-facet-label" }, "🌐 平台："),
@@ -1892,7 +1897,9 @@ export function openSampleCurationWorkbench({
           el("div", { class: "te-cur-card-info" },
             el("div", { class: "te-cur-card-badges" },
               el("span", { class: "te-cur-src-tag" }, SOURCE_LABELS[it.sourceType] || it.sourceType || "素材"),
-              it.platform ? el("span", { class: "te-cur-plat-tag" }, platName(it.platform)) : null,
+              it.platform && !(it.sourceType === "windvane" && it.platform === "windvane")
+                ? el("span", { class: "te-cur-plat-tag" }, platName(it.platform))
+                : null,
               it.authorName ? el("span", { class: "te-cur-author" }, `@${it.authorName}`) : null,
               it.alreadySampled
                 ? el("span", { class: "te-cur-sampled-stamp " + (it.sampledPolarity === "negative" ? "is-neg" : "is-pos") },
@@ -1999,7 +2006,9 @@ export function openSampleCurationWorkbench({
 
     const metaRow = el("div", { class: "te-cur-reader-meta" },
       el("span", { class: "te-cur-src-tag" }, SOURCE_LABELS[item.sourceType] || item.sourceType || "本地文稿"),
-      item.platform ? el("span", { class: "te-cur-plat-tag" }, platName(item.platform)) : null,
+      item.platform && !(item.sourceType === "windvane" && item.platform === "windvane")
+        ? el("span", { class: "te-cur-plat-tag" }, platName(item.platform))
+        : null,
       isVideo ? el("span", { class: "te-cur-src-tag" }, hasTranscript ? "🎬 视频 · 已提字幕" : "🎬 视频素材") : null,
       item.authorName ? el("span", { class: "te-cur-meta-item" }, `作者：${item.authorName}`) : null,
       item.group ? el("span", { class: "te-cur-meta-item" }, `分组：${item.group}`) : null,

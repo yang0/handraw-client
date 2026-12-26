@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -184,5 +185,63 @@ func TestOrganizeWindvaneBriefingFallbackWithoutDigestOrPrefixes(t *testing.T) {
 	}
 	if len(items) != 2 {
 		t.Fatalf("expected 2 items, got %d", len(items))
+	}
+}
+
+func TestWindvaneNormalizeTextUnescapesHTMLEntities(t *testing.T) {
+	raw := "<p>AI&nbsp;&amp;&nbsp;&quot;Agent&quot;\u00a0架构升级 ：<b>效率提升&#39;3x&#39;</b>（ 实测 ）</p>"
+	got := normalizeWindvaneText(raw)
+	want := `AI & "Agent" 架构升级： 效率提升'3x' （实测）`
+	if got != want {
+		t.Fatalf("normalizeWindvaneText mismatch:\n got: %q\nwant: %q", got, want)
+	}
+	if strings.Contains(got, "&amp;") || strings.Contains(got, "&nbsp;") || strings.Contains(got, "&quot;") || strings.Contains(got, "&#39;") || strings.Contains(got, "\u00a0") {
+		t.Fatalf("expected all HTML entities and NBSP normalized, got %q", got)
+	}
+}
+
+func TestWindvaneLoadCachedFeedBehavior(t *testing.T) {
+	var hits atomic.Int32
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true,
+			"items": []map[string]any{
+				{
+					"id":            "wv_live_1",
+					"title":         "[2026-12-20] 01-AI &amp; 工具链实测",
+					"summary":       "<p>无损&nbsp;提取</p>",
+					"publishedAtMs": time.Now().UnixMilli(),
+				},
+			},
+		})
+	}))
+	defer mock.Close()
+
+	srv, _ := setupTestServer(t, mock.URL)
+
+	// 1. Empty cache with allowFetch=false -> returns false without any network hit
+	if _, ok := srv.loadCachedWindvaneFeed(t.Context(), false); ok || hits.Load() != 0 {
+		t.Fatalf("expected miss with 0 network hits when allowFetch=false, ok=%v hits=%d", ok, hits.Load())
+	}
+
+	// 2. Empty cache with allowFetch=true -> fetches bounded and caches
+	feed, ok := srv.loadCachedWindvaneFeed(t.Context(), true)
+	if !ok || hits.Load() != 1 || len(feed.Columns) != 1 || feed.Columns[0].CleanTitle != "AI & 工具链实测" {
+		t.Fatalf("expected live fetch on allowFetch=true, ok=%v hits=%d cols=%+v", ok, hits.Load(), feed.Columns)
+	}
+
+	// 3. Subsequent call hits fresh cache with 0 additional network hits
+	feed2, ok := srv.loadCachedWindvaneFeed(t.Context(), true)
+	if !ok || hits.Load() != 1 || len(feed2.Columns) != 1 {
+		t.Fatalf("expected fresh cache hit without network, ok=%v hits=%d", ok, hits.Load())
+	}
+
+	// 4. Offline with empty cache and allowFetch=true -> returns false cleanly
+	mock.Close()
+	_ = srv.DB.SetKV(windvaneCacheKey, windvaneFeed{})
+	if _, ok := srv.loadCachedWindvaneFeed(t.Context(), true); ok {
+		t.Fatalf("expected false when offline and cache empty")
 	}
 }
