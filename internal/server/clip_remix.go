@@ -33,21 +33,22 @@ func (s *Server) clipRemix(w http.ResponseWriter, r *http.Request) (any, error) 
 	var b struct {
 		Images             []string
 		Title, Text, Theme string
-		SourceURL          string `json:"sourceUrl"`
-		AuthorName         string `json:"authorName"`
-		AuthorHandle       string `json:"authorHandle"`
-		NoteID             string `json:"noteId"`
-		Platform           string `json:"platform"`
-		ContentType        string `json:"contentType"`
-		VideoURL           string `json:"videoUrl"`
-		VideoPath          string `json:"videoPath"`
-		DurationSec        int    `json:"durationSec"`
-		ViralID            string `json:"viralId"`
-		Likes              any    `json:"likes"`
-		Collects           any    `json:"collects"`
-		Comments           any    `json:"comments"`
-		Shares             any    `json:"shares"`
-		Views              any    `json:"views"`
+		SourceURL          string             `json:"sourceUrl"`
+		AuthorName         string             `json:"authorName"`
+		AuthorHandle       string             `json:"authorHandle"`
+		NoteID             string             `json:"noteId"`
+		Platform           string             `json:"platform"`
+		ContentType        string             `json:"contentType"`
+		ProductMeta        *viral.ProductMeta `json:"productMeta,omitempty"`
+		VideoURL           string             `json:"videoUrl"`
+		VideoPath          string             `json:"videoPath"`
+		DurationSec        int                `json:"durationSec"`
+		ViralID            string             `json:"viralId"`
+		Likes              any                `json:"likes"`
+		Collects           any                `json:"collects"`
+		Comments           any                `json:"comments"`
+		Shares             any                `json:"shares"`
+		Views              any                `json:"views"`
 		Strength           int
 		Blocked, Truncated bool
 		Total              int
@@ -141,7 +142,20 @@ func (s *Server) clipRemix(w http.ResponseWriter, r *http.Request) (any, error) 
 		}
 		paths = append(paths, p)
 	}
-	title := firstNRunes(firstStr(strings.TrimSpace(b.Title), "小红书笔记"), 100)
+	pm := viral.SanitizeProductMeta(b.ProductMeta)
+	pmPlatform := ""
+	pmTitle := ""
+	if pm != nil {
+		pmPlatform = pm.Platform
+		pmTitle = pm.Title
+	}
+	platform := firstStr(strings.TrimSpace(b.Platform), pmPlatform, "xiaohongshu")
+	defaultTitle := "小红书笔记"
+	switch strings.ToLower(platform) {
+	case "amazon", "taobao", "tmall":
+		defaultTitle = "商品复刻"
+	}
+	title := firstNRunes(firstStr(strings.TrimSpace(b.Title), pmTitle, defaultTitle), 100)
 	text := firstNRunes(b.Text, 3000)
 	metrics := viral.Metrics{
 		Likes:        parseAnyMetricCount(b.Likes),
@@ -153,14 +167,12 @@ func (s *Server) clipRemix(w http.ResponseWriter, r *http.Request) (any, error) 
 		ImageCount:   max(b.Total, len(paths)),
 		MetricSource: "clipper",
 	}
-	platform := firstStr(strings.TrimSpace(b.Platform), "xiaohongshu")
 	contentType := strings.TrimSpace(b.ContentType)
 	if contentType == "" && (videoPath != "" || videoURL != "") {
 		contentType = "video"
 	}
 	committed = true
-	s.remix.Lock()
-	s.remix.note = map[string]any{
+	note := map[string]any{
 		"refs":         paths,
 		"strength":     b.Strength,
 		"title":        title,
@@ -179,6 +191,11 @@ func (s *Server) clipRemix(w http.ResponseWriter, r *http.Request) (any, error) 
 		"total":        max(b.Total, len(paths)),
 		"truncated":    b.Truncated,
 	}
+	if pm != nil {
+		note["productMeta"] = pm
+	}
+	s.remix.Lock()
+	s.remix.note = note
 	s.remix.Unlock()
 	s.Host.ShowMain()
 	s.Emit("xhs_remix", map[string]bool{"ready": true})

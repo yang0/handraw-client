@@ -28,6 +28,7 @@ import (
 	"github.com/yang0/handraw-client/internal/site"
 	"github.com/yang0/handraw-client/internal/store"
 	"github.com/yang0/handraw-client/internal/telemetry"
+	"github.com/yang0/handraw-client/internal/viral"
 )
 
 type inspirationSlot struct {
@@ -305,7 +306,7 @@ func saveInspirationImageBytes(id string, raw []byte) (string, string, error) {
 }
 
 func fetchRemoteImageBytes(ctx context.Context, rawURL string, referer ...string) ([]byte, error) {
-	rawURL = strings.TrimSpace(rawURL)
+	rawURL = viral.NormalizeEcommerceImageURL(strings.TrimSpace(rawURL))
 	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
 		return nil, fmt.Errorf("不支持的图片链接")
 	}
@@ -316,10 +317,15 @@ func fetchRemoteImageBytes(ctx context.Context, rawURL string, referer ...string
 	if ref == "" {
 		if pu, pErr := url.Parse(rawURL); pErr == nil {
 			host := strings.ToLower(pu.Hostname())
-			if strings.HasSuffix(host, "twimg.com") {
+			switch {
+			case strings.HasSuffix(host, "twimg.com"):
 				ref = "https://x.com/"
-			} else if strings.HasSuffix(host, "xhscdn.com") {
+			case strings.HasSuffix(host, "xhscdn.com"):
 				ref = "https://www.xiaohongshu.com/"
+			case host == "alicdn.com" || strings.HasSuffix(host, ".alicdn.com") || host == "tbcdn.cn" || strings.HasSuffix(host, ".tbcdn.cn") || host == "taobaocdn.com" || strings.HasSuffix(host, ".taobaocdn.com"):
+				ref = "https://item.taobao.com/"
+			case host == "media-amazon.com" || strings.HasSuffix(host, ".media-amazon.com") || host == "images-amazon.com" || strings.HasSuffix(host, ".images-amazon.com") || host == "ssl-images-amazon.com" || strings.HasSuffix(host, ".ssl-images-amazon.com"):
+				ref = "https://www.amazon.com/"
 			}
 		}
 	}
@@ -330,7 +336,7 @@ func fetchRemoteImageBytes(ctx context.Context, rawURL string, referer ...string
 			return nil, rErr
 		}
 		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-		req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+		req.Header.Set("Accept", "image/webp,image/apng,image/*,*/*;q=0.8")
 		if ref != "" {
 			req.Header.Set("Referer", ref)
 		}

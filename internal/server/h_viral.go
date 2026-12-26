@@ -372,6 +372,10 @@ func refererForViralCover(host string) (referer string, preferDirect bool) {
 		return "https://x.com/", false
 	case h == "ytimg.com" || strings.HasSuffix(h, ".ytimg.com") || h == "ggpht.com" || strings.HasSuffix(h, ".ggpht.com"):
 		return "https://www.youtube.com/", false
+	case h == "alicdn.com" || strings.HasSuffix(h, ".alicdn.com") || h == "tbcdn.cn" || strings.HasSuffix(h, ".tbcdn.cn") || h == "taobaocdn.com" || strings.HasSuffix(h, ".taobaocdn.com"):
+		return "https://item.taobao.com/", true
+	case h == "media-amazon.com" || strings.HasSuffix(h, ".media-amazon.com") || h == "images-amazon.com" || strings.HasSuffix(h, ".images-amazon.com") || h == "ssl-images-amazon.com" || strings.HasSuffix(h, ".ssl-images-amazon.com"):
+		return "https://www.amazon.com/", false
 	default:
 		return "", false
 	}
@@ -576,6 +580,7 @@ func upgradeViralCoverScheme(u *url.URL) {
 }
 
 func fetchViralCoverBytes(ctx context.Context, rawURL string) ([]byte, string, error) {
+	rawURL = viral.NormalizeEcommerceImageURL(rawURL)
 	u, ok := viralCoverURLGuard(rawURL)
 	if !ok {
 		return nil, "", &apiError{Status: http.StatusForbidden, Msg: "不允许代理该封面地址"}
@@ -599,7 +604,7 @@ func fetchViralCoverBytes(ctx context.Context, rawURL string) ([]byte, string, e
 		return nil, "", err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36")
-	req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+	req.Header.Set("Accept", "image/webp,image/apng,image/*,*/*;q=0.8")
 	if referer != "" {
 		req.Header.Set("Referer", referer)
 	}
@@ -1339,17 +1344,17 @@ func (s *Server) viralList(_ http.ResponseWriter, r *http.Request) (any, error) 
 }
 
 type viralUpsertReq struct {
-	Platform        string          `json:"platform"`
-	ContentType     string          `json:"contentType"`
-	CanonicalKey    string          `json:"canonicalKey"`
-	Title           string          `json:"title"`
-	Summary         string          `json:"summary"`
-	RawText         string          `json:"rawText"`
-	SourceURL       string          `json:"sourceUrl"`
-	AuthorName      string          `json:"authorName"`
-	AuthorHandle    string          `json:"authorHandle"`
-	CoverURL        string          `json:"coverUrl"`
-	VideoURL        string          `json:"videoUrl"`
+	Platform        string               `json:"platform"`
+	ContentType     string               `json:"contentType"`
+	CanonicalKey    string               `json:"canonicalKey"`
+	Title           string               `json:"title"`
+	Summary         string               `json:"summary"`
+	RawText         string               `json:"rawText"`
+	SourceURL       string               `json:"sourceUrl"`
+	AuthorName      string               `json:"authorName"`
+	AuthorHandle    string               `json:"authorHandle"`
+	CoverURL        string               `json:"coverUrl"`
+	VideoURL        string               `json:"videoUrl"`
 	VideoPath       string               `json:"videoPath"`
 	CoverDataURL    string               `json:"coverDataUrl"`
 	Images          []string             `json:"images"`          // data:image/... strings
@@ -1357,25 +1362,25 @@ type viralUpsertReq struct {
 	LocalImagePaths []string             `json:"localImagePaths"` // paths under appdir (e.g. from remix.js)
 	TopComments     []viral.RadarComment `json:"topComments"`     // captured top/hot comments (#528)
 	EvidenceDataURL string               `json:"evidenceDataUrl"`
-	PublishedAt     string          `json:"publishedAt"`
-	Category        string          `json:"category"`
-	Folder          string          `json:"folder"`
-	Tags            []string        `json:"tags"`
-	Notes           string          `json:"notes"`
-	IngestMode      string          `json:"ingestMode"`
-	SourceExtID     string          `json:"sourceExtId"`
-	Metrics         *viral.Metrics  `json:"metrics"`
-	Likes           any             `json:"likes"`
-	Collects        any             `json:"collects"`
-	Comments        any             `json:"comments"`
-	Shares          any             `json:"shares"`
-	Views           any             `json:"views"`
-	Followers       any             `json:"followers"`
-	Heat            any             `json:"heat"`
-	DurationSec     int             `json:"durationSec"`
-	ImageCount      int             `json:"imageCount"`
-	Analysis        *viral.Analysis `json:"analysis"`
-	Extra           map[string]any  `json:"extra"`
+	PublishedAt     string               `json:"publishedAt"`
+	Category        string               `json:"category"`
+	Folder          string               `json:"folder"`
+	Tags            []string             `json:"tags"`
+	Notes           string               `json:"notes"`
+	IngestMode      string               `json:"ingestMode"`
+	SourceExtID     string               `json:"sourceExtId"`
+	Metrics         *viral.Metrics       `json:"metrics"`
+	Likes           any                  `json:"likes"`
+	Collects        any                  `json:"collects"`
+	Comments        any                  `json:"comments"`
+	Shares          any                  `json:"shares"`
+	Views           any                  `json:"views"`
+	Followers       any                  `json:"followers"`
+	Heat            any                  `json:"heat"`
+	DurationSec     int                  `json:"durationSec"`
+	ImageCount      int                  `json:"imageCount"`
+	Analysis        *viral.Analysis      `json:"analysis"`
+	Extra           map[string]any       `json:"extra"`
 }
 
 func sanitizeViralComments(in []viral.RadarComment) []viral.RadarComment {
@@ -2056,16 +2061,16 @@ func (s *Server) viralPatch(_ http.ResponseWriter, r *http.Request) (any, error)
 		return nil, bad("爆款数据损坏")
 	}
 	var req struct {
-		Title        *string         `json:"title"`
-		Summary      *string         `json:"summary"`
-		RawText      *string         `json:"rawText"`
-		SourceURL    *string         `json:"sourceUrl"`
-		AuthorName   *string         `json:"authorName"`
-		Platform     *string         `json:"platform"`
-		ContentType  *string         `json:"contentType"`
-		Category     *string         `json:"category"`
-		Folder       *string         `json:"folder"`
-		Tags         *[]string       `json:"tags"`
+		Title            *string               `json:"title"`
+		Summary          *string               `json:"summary"`
+		RawText          *string               `json:"rawText"`
+		SourceURL        *string               `json:"sourceUrl"`
+		AuthorName       *string               `json:"authorName"`
+		Platform         *string               `json:"platform"`
+		ContentType      *string               `json:"contentType"`
+		Category         *string               `json:"category"`
+		Folder           *string               `json:"folder"`
+		Tags             *[]string             `json:"tags"`
 		Notes            *string               `json:"notes"`
 		Favorite         *bool                 `json:"favorite"`
 		DigestStatus     *string               `json:"digestStatus"`
@@ -2211,10 +2216,23 @@ func (s *Server) viralOpenRemix(_ http.ResponseWriter, r *http.Request) (any, er
 		// Best-effort cache remote cover/image URLs for cloud/radar viral items (#914).
 		var remoteURLs []string
 		seenURL := map[string]bool{}
+		isEcom := func(p, src string) bool {
+			switch strings.ToLower(strings.TrimSpace(p)) {
+			case "amazon", "taobao", "tmall":
+				return true
+			case "", "web", "other":
+				return viral.DetectEcommercePlatform(src) != ""
+			default:
+				return false
+			}
+		}(it.Platform, it.SourceURL)
 		addRemote := func(raw string) {
-			u := strings.TrimSpace(raw)
+			u := viral.NormalizeEcommerceImageURL(strings.TrimSpace(raw))
 			if u == "" || seenURL[u] || (!strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://")) {
 				return
+			}
+			if !isEcom && viral.DetectEcommercePlatform(u) != "" {
+				isEcom = true
 			}
 			seenURL[u] = true
 			remoteURLs = append(remoteURLs, u)
@@ -2229,11 +2247,17 @@ func (s *Server) viralOpenRemix(_ http.ResponseWriter, r *http.Request) (any, er
 				}
 			}
 		}
-		if len(remoteURLs) > 4 {
-			remoteURLs = remoteURLs[:4]
+		maxRemote := 4
+		dlTimeout := 8 * time.Second
+		if isEcom {
+			maxRemote = 20
+			dlTimeout = 20 * time.Second
+		}
+		if len(remoteURLs) > maxRemote {
+			remoteURLs = remoteURLs[:maxRemote]
 		}
 		if len(remoteURLs) > 0 {
-			dlCtx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+			dlCtx, cancel := context.WithTimeout(r.Context(), dlTimeout)
 			for _, u := range remoteURLs {
 				if p := downloadCoverToViral(dlCtx, u); p != "" {
 					refs = append(refs, p)
