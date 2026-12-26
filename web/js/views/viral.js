@@ -11289,7 +11289,6 @@ export async function renderViral(root, ctx, params = {}) {
                     title: it.title || "",
                     text: it.summary || "",
                     count: 1,
-                    fidelityMode: "style_ref",
                     viralId: it.id,
                     platform: it.platform,
                     sourceUrl: it.sourceUrl || "",

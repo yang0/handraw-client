@@ -51,16 +51,6 @@ const ALL_REMIX_INTENTS = [...PRIMARY_REMIX_INTENTS, CUSTOM_REMIX_INTENT];
 
 const FIDELITY_MODES = [
   {
-    id: "style_swap",
-    icon: "🎨",
-    label: "仅换画风",
-    sub: "内容构图不变 · 只改画风",
-    refMode: "style_swap",
-    desc: "保留原图的人物、物体、构图布局与图上文字，只把整张图重新画成你指定的目标画风。",
-    reqLabel: "可选微调（留空 = 只换画风）",
-    reqPlaceholder: "可选：如「把图上文字改成『慢慢来』」「衣服换成浅蓝色」，留空则只换画风…",
-  },
-  {
     id: "prompt_recreate",
     icon: "🧬",
     label: "纯词复刻",
@@ -69,6 +59,16 @@ const FIDELITY_MODES = [
     desc: "不传参考图，把原图的宫格分栏、每格画面与文字、画风反推成结构化提示词直出；留空=纯词复现原图，填新主题=锁死宫格构图换内容。",
     reqLabel: "替换主题或文案（留空=纯词复现原图）",
     reqPlaceholder: "留空 = 不传参考图、纯靠结构化提示词复现原图宫格与细节；填新主题 = 锁死原图宫格构图与画风，仅换内容…",
+  },
+  {
+    id: "style_swap",
+    icon: "🎨",
+    label: "仅换画风",
+    sub: "内容构图不变 · 只改画风",
+    refMode: "style_swap",
+    desc: "保留原图的人物、物体、构图布局与图上文字，只把整张图重新画成你指定的目标画风。",
+    reqLabel: "可选微调（留空 = 只换画风）",
+    reqPlaceholder: "可选：如「把图上文字改成『慢慢来』」「衣服换成浅蓝色」，留空则只换画风…",
   },
   {
     id: "style_ref",
@@ -206,7 +206,7 @@ function normalizeFidelityMode(raw, legacyExact = false) {
   const fm = String(raw || "").trim();
   if (fm === "style_swap" || fm === "prompt_recreate" || fm === "style_ref" || fm === "inspire") return fm;
   if (fm === "exact" || fm === "pixel_lock" || legacyExact) return "style_swap";
-  return "style_ref";
+  return "prompt_recreate";
 }
 
 function fidelityToRefMode(fidelityMode) {
@@ -216,7 +216,7 @@ function fidelityToRefMode(fidelityMode) {
 }
 
 function getFidelityMeta(fidelityMode) {
-  return FIDELITY_MODES.find((m) => m.id === fidelityMode) || FIDELITY_MODES.find((m) => m.id === "style_ref") || FIDELITY_MODES[0];
+  return FIDELITY_MODES.find((m) => m.id === fidelityMode) || FIDELITY_MODES.find((m) => m.id === "prompt_recreate") || FIDELITY_MODES[0];
 }
 
 function getRefModeBadge(refMode, fidelityMode = "", preserveLayout = false) {
@@ -417,7 +417,7 @@ function computeDraftInputSig(d) {
   return JSON.stringify({
     sel,
     intent: d.intent || "note",
-    fidelityMode: d.fidelityMode || "style_ref",
+    fidelityMode: d.fidelityMode || "prompt_recreate",
     targetStyle: String(d.targetStyle || "").trim(),
     compareStyles: normalizeSwapCompareStyles(d.targetStyle, d.compareStyles),
     preserveLayout: Boolean(d.preserveLayout),
@@ -1025,7 +1025,7 @@ export async function renderRemix(root, ctx, params = {}) {
       const isModularPlan = Boolean(plan.intent && plan.intent !== "note");
       const cast = (plan.characters ||= []);
       plan.tagLine ??= (plan.tags || []).join(" ");
-      const planFidelity = normalizeFidelityMode(plan.fidelityMode || d.fidelityMode || "style_ref", false);
+      const planFidelity = normalizeFidelityMode(plan.fidelityMode || d.fidelityMode || "prompt_recreate", false);
       const planRefMode = fidelityToRefMode(planFidelity);
       const isStyleSwapPlan = planFidelity === "style_swap";
 
@@ -2252,7 +2252,7 @@ export async function renderRemix(root, ctx, params = {}) {
     const isStyleSwap = intent === "note" && d.fidelityMode === "style_swap";
     const effPaths = isStyleSwap && d.swapScope === "first" && paths.length > 1 ? [paths[0]] : paths;
     const effCount = isStyleSwap ? effPaths.length : d.count;
-    const fidelityMode = intent === "note" ? (d.fidelityMode || "style_ref") : "style_ref";
+    const fidelityMode = intent === "note" ? (d.fidelityMode || "prompt_recreate") : "style_ref";
     const effStrength = fidelityMode === "style_swap"
       ? 95
       : (fidelityMode === "prompt_recreate" ? 92 : (fidelityMode === "style_ref" ? 75 : 35));
@@ -3364,7 +3364,7 @@ export async function renderRemix(root, ctx, params = {}) {
   syncFidelityControls = () => {
     const isNote = (d.intent || "note") === "note";
     const selCount = d.images.filter((p) => d.selected.has(p)).length;
-    const fm = d.fidelityMode || "style_ref";
+    const fm = d.fidelityMode || "prompt_recreate";
     const fMeta = getFidelityMeta(fm);
 
     clear(fidelitySeg);
