@@ -267,6 +267,7 @@ function createHelpCenterController() {
 
   const onKeyDown = (e) => {
     if (!isOpen) return;
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape") {
       e.preventDefault();
       close();

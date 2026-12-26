@@ -2097,7 +2097,7 @@ export function renderPromptPacksMarketTab(stage, ctx, { getMirror, refreshHub, 
           class: "btn btn-sm",
           onClick: async () => {
             try {
-              const r = await api("POST", "/api/fs/pick-dir", { title: "选择本地提示词库文件夹" });
+              const r = await api("POST", "/api/host/pick-directory", { title: "选择本地提示词库文件夹" });
               if (r?.path) srcIn.value = r.path;
             } catch (e) { toast(e.message); }
           },

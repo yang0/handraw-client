@@ -134,6 +134,7 @@ export function openRenameImageFileModal({ path = "", currentName = "", onRename
   };
 
   inputEl.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter") {
       e.preventDefault();
       void submit();
@@ -634,6 +635,9 @@ export function openMediaLightbox({ items = [], index = 0, title = "大图预览
   }
 
   const onKeyDown = (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    const t = e.target;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
     if (e.key === "ArrowLeft" && list.length > 1) {
       e.preventDefault();
       e.stopPropagation();
