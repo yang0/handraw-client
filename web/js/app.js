@@ -263,7 +263,7 @@ function predictNextViews(fromView, maxCount = 2) {
 }
 
 function getViewPrefetchURLs(viewId) {
-  const mirror = getCachedApi("/api/settings")?.settings?.preferredMarketMirror === "github" ? "github" : "gitee";
+  const mirror = getCachedApi("/api/settings")?.settings?.preferredMarketMirror === "github" ? "github" : "atomgit";
   const specs = {
     home: {
       public: ["/api/works?limit=6&hasImages=1", "/api/settings", "/api/site/discover?swr=1", "/api/site/windvane?swr=1", "/api/site/activities?swr=1"],

@@ -76,22 +76,32 @@ func TestVerifySums(t *testing.T) {
 }
 
 // Default metadata feeds prefer Cloudflare-cached latest.json first (for ETag/304
-// zero-load checks), then Gitee, then GitHub; ResourceFeed keeps Gitee first (#182).
-func TestDefaultFeedsPreferGitee(t *testing.T) {
+// zero-load checks), then AtomGit, then GitHub; ResourceFeed prefers official
+// handraw-style.com first, then AtomGit domestic fallback, then GitHub (#182).
+func TestDefaultFeedsPreferAtomGit(t *testing.T) {
 	if len(Feeds) < 3 {
 		t.Fatalf("expected at least 3 update feeds, got %v", Feeds)
 	}
 	if !strings.Contains(Feeds[0], "handraw-style.com/static/client/latest.json") {
 		t.Fatalf("expected Cloudflare-cached official latest.json as primary metadata feed, got %q", Feeds[0])
 	}
-	if !strings.Contains(Feeds[1], "gitee.com/") {
-		t.Fatalf("expected Gitee as second fallback feed, got %q", Feeds[1])
+	if !strings.Contains(Feeds[1], "api.atomgit.com/api/v5/repos/yang0/handraw-client/releases/latest") {
+		t.Fatalf("expected AtomGit API as second fallback feed, got %q", Feeds[1])
 	}
 	if !strings.Contains(Feeds[2], "api.github.com/") {
 		t.Fatalf("expected GitHub as third fallback feed, got %q", Feeds[2])
 	}
-	if len(ResourceFeed) < 3 || !strings.Contains(ResourceFeed[0], "gitee.com/") {
-		t.Fatalf("expected Gitee first in ResourceFeed, got %v", ResourceFeed)
+	if len(ResourceFeed) < 3 {
+		t.Fatalf("expected at least 3 resource feeds, got %v", ResourceFeed)
+	}
+	if !strings.Contains(ResourceFeed[0], "handraw-style.com/static/client/resources") {
+		t.Fatalf("expected official handraw-style.com first in ResourceFeed, got %v", ResourceFeed)
+	}
+	if !strings.Contains(ResourceFeed[1], "atomgit.com/yang0/handraw-client/releases/download/resources") {
+		t.Fatalf("expected AtomGit second in ResourceFeed, got %v", ResourceFeed)
+	}
+	if !strings.Contains(ResourceFeed[2], "github.com/") {
+		t.Fatalf("expected GitHub third in ResourceFeed, got %v", ResourceFeed)
 	}
 }
 
@@ -115,7 +125,7 @@ func TestReleaseHasPlatformAsset(t *testing.T) {
 
 // End-to-end verification of the v0.6.0 -> v0.6.1 upgrade path (#172):
 // - Skips a v0.6.1 release that lacks this platform's asset
-// - Fails over from unreachable primary (GitHub) + 404 secondary (Gitee) to the
+// - Fails over from unreachable primary (GitHub) + 404 secondary (AtomGit) to the
 //   third fallback feed (handraw-style.com/static/client/latest.json schema)
 // - Verifies ed25519 signature and SHA256, stages the verified binary
 // - Rejects a tampered binary payload
@@ -309,15 +319,15 @@ func TestHelperApplyV060ToV061(t *testing.T) {
 		http.Error(w, "github blocked", http.StatusBadGateway)
 	}))
 	defer brokenGH.Close()
-	missingGitee := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	missingAtomGit := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	}))
-	defer missingGitee.Close()
+	defer missingAtomGit.Close()
 
 	origFeeds := Feeds
 	Feeds = []string{
 		brokenGH.URL + "/releases/latest",
-		missingGitee.URL + "/releases/latest",
+		missingAtomGit.URL + "/releases/latest",
 		mirror.URL + "/static/client/latest.json",
 	}
 	t.Cleanup(func() { Feeds = origFeeds })

@@ -2,7 +2,7 @@ import { api, canSoftRefreshView, clear, closeModal, confirmModal, el, getCached
 import { createTextModelPicker, formatSkillSourceLabel, groupSkillsForDisplay, openHarnessSkillImportModal } from "../skills-ui.js";
 
 export function mirrorTag(m) {
-  if (m === "gitee") return "Gitee";
+  if (m === "atomgit" || m === "gitee") return "AtomGit";
   if (m === "github") return "GitHub";
   return "";
 }
@@ -124,7 +124,7 @@ const SUBMISSION_STATUS_MAP = {
 function inferAuthorFromRepoUrl(raw) {
   const s = String(raw || "").trim();
   if (!s) return "";
-  const gh = s.match(/^https?:\/\/(?:www\.)?(?:github\.com|gitee\.com)\/([A-Za-z0-9_.-]+)\/[A-Za-z0-9_.-]+/i);
+  const gh = s.match(/^https?:\/\/(?:www\.)?(?:github\.com|atomgit\.com|gitee\.com)\/([A-Za-z0-9_.-]+)\/[A-Za-z0-9_.-]+/i);
   if (gh) return gh[1];
   const shortRepo = s.match(/^([A-Za-z0-9_.-]+)\/[A-Za-z0-9_.-]+$/);
   if (shortRepo) return shortRepo[1];
@@ -302,7 +302,7 @@ export function openExtensionSubmitModal(ctx, { channel = "plugin", prefill = nu
     setErr("");
     const rawUrl = repoIn.value.trim();
     if (!rawUrl) {
-      setErr("请先粘贴仓库地址（支持 GitHub / Gitee 链接、owner/repo 或 npm 包名）", { field: repoIn });
+      setErr("请先粘贴仓库地址（支持 GitHub / AtomGit 链接、owner/repo 或 npm 包名）", { field: repoIn });
       repoIn.focus();
       return;
     }
@@ -590,7 +590,7 @@ export function openExtensionSubmitModal(ctx, { channel = "plugin", prefill = nu
             ),
             repoIn,
             el("span", { id: "ext-sub-repo-help", class: "ext-sub-help" },
-              "支持 GitHub / Gitee 链接、owner/repo、npm:@scope/pkg、SKILL.md 或 index.json 地址"
+              "支持 GitHub / AtomGit 链接、owner/repo、npm:@scope/pkg、SKILL.md 或 index.json 地址"
             )
           ),
           inspecting
@@ -1328,7 +1328,7 @@ export function renderSkillsHubTab(stage, root, ctx, initialInstalledSkills, hel
           class: "input",
           style: { flex: "1" },
           value: sourceText,
-          placeholder: "粘贴 GitHub/Gitee 仓库链接、owner/repo、npx skills add … 或本地路径",
+          placeholder: "粘贴 GitHub/AtomGit 仓库链接、owner/repo、npx skills add … 或本地路径",
           disabled: analyzing,
           onInput: () => { sourceText = srcIn.value; selectedFile = null; },
           onKeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); void runAnalyze(); } },

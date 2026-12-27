@@ -425,10 +425,10 @@ func (s *Server) galleryMarketSWROptions(mirror string, force bool) swrOptions {
 }
 
 // galleryMarketList returns the merged extension gallery plugin market catalog
-// (official Gitee/GitHub dual-mirror handraw-galleries + custom subscribed sources + locally installed packs) (#122, #123).
+// (official AtomGit/GitHub dual-mirror handraw-galleries + custom subscribed sources + locally installed packs) (#122, #123, #960).
 func (s *Server) galleryMarketList(w http.ResponseWriter, r *http.Request) (any, error) {
 	refresh := r.URL.Query().Get("refresh") == "1" || strings.EqualFold(r.URL.Query().Get("refresh"), "true")
-	mirror := firstStr(strings.TrimSpace(r.URL.Query().Get("mirror")), settings.Get().PreferredMarketMirror, galleries.RuiCMirrorGitee)
+	mirror := settings.NormalizeMarketMirror(firstStr(strings.TrimSpace(r.URL.Query().Get("mirror")), settings.Get().PreferredMarketMirror))
 	res, err := s.serveSQLiteSWR(r.Context(), s.galleryMarketSWROptions(mirror, refresh))
 	if err != nil {
 		return nil, err
@@ -475,7 +475,7 @@ func (s *Server) galleryMarketAddSource(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		return nil, bad(err.Error())
 	}
-	res := galleries.ListMarketPacks(ctx, appdir.Galleries(), galleryMarketSourcesFromSettings(), galleries.RuiCMirrorGitee, false)
+	res := galleries.ListMarketPacks(ctx, appdir.Galleries(), galleryMarketSourcesFromSettings(), settings.NormalizeMarketMirror(settings.Get().PreferredMarketMirror), false)
 	s.invalidateSWRCachePrefix("swr_gallery_market_v1:")
 	return map[string]any{
 		"ok":            true,
@@ -518,7 +518,7 @@ func (s *Server) galleryMarketRemoveSource(w http.ResponseWriter, r *http.Reques
 	s.invalidateSWRCachePrefix("swr_gallery_market_v1:")
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	res := galleries.ListMarketPacks(ctx, appdir.Galleries(), galleryMarketSourcesFromSettings(), galleries.RuiCMirrorGitee, false)
+	res := galleries.ListMarketPacks(ctx, appdir.Galleries(), galleryMarketSourcesFromSettings(), settings.NormalizeMarketMirror(settings.Get().PreferredMarketMirror), false)
 	return map[string]any{
 		"ok":            true,
 		"defaultMirror": res.DefaultMirror,
@@ -546,7 +546,7 @@ func (s *Server) galleryPacksInstall(w http.ResponseWriter, r *http.Request) (an
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	mirror := firstStr(strings.TrimSpace(body.Mirror), galleries.RuiCMirrorGitee)
+	mirror := settings.NormalizeMarketMirror(firstStr(strings.TrimSpace(body.Mirror), settings.Get().PreferredMarketMirror))
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 
@@ -633,7 +633,7 @@ func (s *Server) galleryPackUninstall(w http.ResponseWriter, r *http.Request) (a
 	s.Emit("galleries", map[string]any{"updated": true})
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	refreshed := galleries.ListMarketPacks(ctx, appdir.Galleries(), galleryMarketSourcesFromSettings(), galleries.RuiCMirrorGitee, false)
+	refreshed := galleries.ListMarketPacks(ctx, appdir.Galleries(), galleryMarketSourcesFromSettings(), settings.NormalizeMarketMirror(settings.Get().PreferredMarketMirror), false)
 	return map[string]any{
 		"ok":            true,
 		"defaultMirror": refreshed.DefaultMirror,

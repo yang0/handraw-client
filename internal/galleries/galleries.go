@@ -345,7 +345,7 @@ func (r *Registry) Item(pack *resources.Pack, kind, id string, extraDirs ...stri
 type ImageTarget struct {
 	LocalPath  string   // non-empty if already present on disk
 	CachePath  string   // verified target path inside gallery ImageRoot for on-demand caching
-	RemoteURLs []string // ordered upstream URLs (e.g., Gitee mirror -> GitHub fallback)
+	RemoteURLs []string // ordered upstream URLs (e.g., AtomGit mirror -> GitHub fallback)
 }
 
 // ResolveImage returns a verified local file path for a gallery item's image.
@@ -1024,6 +1024,7 @@ func expandRemoteWithMirrors(rawURL, preferredMirror string, imageMirrors map[st
 			}
 		}
 		addK(preferredMirror)
+		addK(RuiCMirrorAtomGit)
 		addK(RuiCMirrorGitee)
 		addK(RuiCMirrorGitHub)
 		var rest []string
@@ -1046,14 +1047,11 @@ func expandRemoteWithMirrors(rawURL, preferredMirror string, imageMirrors map[st
 	bases := orderedMirrorBases()
 	if strings.HasPrefix(rawURL, "https://") || strings.HasPrefix(rawURL, "http://") {
 		// If rawURL matches any declared mirror base, emit preferred mirror first and then all fallbacks.
+		// Handle query-bearing mirror bases such as AtomGit's v5 raw endpoint (?ref=main).
 		matchedRel := ""
 		for _, b := range bases {
-			nb := b
-			if !strings.HasSuffix(nb, "/") {
-				nb += "/"
-			}
-			if strings.HasPrefix(rawURL, nb) {
-				matchedRel = strings.TrimPrefix(rawURL, nb)
+			if rel, ok := matchMirrorBaseRel(rawURL, b); ok {
+				matchedRel = rel
 				break
 			}
 		}
@@ -1074,6 +1072,22 @@ func expandRemoteWithMirrors(rawURL, preferredMirror string, imageMirrors map[st
 		add(resolveRemoteURL(b, rawURL))
 	}
 	return out
+}
+
+func matchMirrorBaseRel(rawURL, base string) (string, bool) {
+	bu, err1 := url.Parse(strings.TrimSpace(base))
+	ru, err2 := url.Parse(strings.TrimSpace(rawURL))
+	if err1 != nil || err2 != nil || bu.Host == "" || !strings.EqualFold(bu.Scheme, ru.Scheme) || !strings.EqualFold(bu.Host, ru.Host) {
+		return "", false
+	}
+	bp := bu.Path
+	if !strings.HasSuffix(bp, "/") {
+		bp += "/"
+	}
+	if !strings.HasPrefix(ru.Path, bp) {
+		return "", false
+	}
+	return strings.TrimPrefix(ru.Path, bp), true
 }
 
 // mirrorFallbacks preserves backward-compatible failover for legacy packs that

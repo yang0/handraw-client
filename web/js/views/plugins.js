@@ -15,7 +15,7 @@ const VALID_TABS = new Set(["plugins", "galleries", "prompt-packs", "skills"]);
 const state = {
   tab: "plugins", // plugins | galleries | skills
   pluginSubMode: "market", // market | installed | builtin (scoped inside plugins tab)
-  mirror: "gitee", // gitee | github
+  mirror: "atomgit", // atomgit | github
   mirrorLoaded: false,
   marketCategory: "",
   marketQuery: "",
@@ -186,7 +186,7 @@ export async function renderPlugins(root, ctx, params = {}) {
   const cachedSkills = getCachedApi("/api/skills");
   const cachedSet = state.mirrorLoaded ? null : getCachedApi("/api/settings");
   if (cachedSet?.settings?.preferredMarketMirror) {
-    state.mirror = cachedSet.settings.preferredMarketMirror === "github" ? "github" : "gitee";
+    state.mirror = cachedSet.settings.preferredMarketMirror === "github" ? "github" : "atomgit";
     state.mirrorLoaded = true;
   }
   if (cachedPlug?.updates && (!state.lastCheck || (cachedPlug.updates.at || 0) >= (state.lastCheck.at || 0))) {
@@ -241,7 +241,7 @@ export async function renderPlugins(root, ctx, params = {}) {
   };
 
   const mirrorSwitch = el("div", { class: "pm-mirror-switch", role: "group", "aria-label": "市场镜像" });
-  [["gitee", "Gitee 国内"], ["github", "GitHub 原仓"]].forEach(([key, label]) => {
+  [["atomgit", "AtomGit 国内"], ["github", "GitHub 原仓"]].forEach(([key, label]) => {
     const btn = el("button", {
       type: "button",
       class: "pm-seg-btn" + (state.mirror === key ? " is-active" : ""),
@@ -633,7 +633,7 @@ export async function renderPlugins(root, ctx, params = {}) {
       api("GET", "/api/settings")
         .then((setRes) => {
           if (!isAlive() || !setRes?.settings?.preferredMarketMirror) return;
-          const next = setRes.settings.preferredMarketMirror === "github" ? "github" : "gitee";
+          const next = setRes.settings.preferredMarketMirror === "github" ? "github" : "atomgit";
           const changed = next !== state.mirror;
           state.mirror = next;
           state.mirrorLoaded = true;
@@ -682,7 +682,7 @@ function openManualInstallPluginModal(root, ctx, onInstalled) {
     autocorrect: "off",
     autocapitalize: "none",
     spellcheck: "false",
-    placeholder: "本地目录、Git 仓库（GitHub/Gitee）、npm:包名 或 .zip / .tar.gz 地址…",
+    placeholder: "本地目录、Git 仓库（GitHub/AtomGit）、npm:包名 或 .zip / .tar.gz 地址…",
   });
   const enableChk = el("input", { type: "checkbox", checked: true });
   const body = el("div", { class: "col", style: { gap: "10px" } },
@@ -704,7 +704,7 @@ function openManualInstallPluginModal(root, ctx, onInstalled) {
       el("span", null, "安装后立即启用")
     ),
     el("span", { class: "muted", style: { fontSize: "12px", lineHeight: "1.5" } },
-      "支持本地插件目录（含 package.json）、GitHub/Gitee 仓库地址、npm:包名 或 .zip / .tar.gz 压缩包直链。")
+      "支持本地插件目录（含 package.json）、GitHub/AtomGit 仓库地址、npm:包名 或 .zip / .tar.gz 压缩包直链。")
   );
   const submitBtn = el("button", {
     type: "button",

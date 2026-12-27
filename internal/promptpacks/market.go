@@ -20,8 +20,8 @@ import (
 )
 
 const (
-	OfficialMarketGiteeURL  = "https://gitee.com/yang02010/handraw-prompt-packs/raw/main/index.json"
-	OfficialMarketGitHubURL = "https://raw.githubusercontent.com/yang0/handraw-prompt-packs/main/index.json"
+	OfficialMarketAtomGitURL = "https://api.atomgit.com/api/v5/repos/yang0/handraw-prompt-packs/raw/index.json?ref=main"
+	OfficialMarketGitHubURL  = "https://raw.githubusercontent.com/yang0/handraw-prompt-packs/main/index.json"
 	maxMarketIndexBytes     = 4 << 20   // 4 MiB max for index.json
 	maxPackJSONBytes        = 128 << 20 // 128 MiB max for one prompt pack JSON (supports large multi-shard packs like prompt-gallery)
 	maxPackZipBytes         = 150 << 20 // 150 MiB max for an offline zip pack
@@ -201,12 +201,12 @@ func BuiltinFallbackPromptPacks() []MarketPack {
 				Type: "json",
 				URL:  "https://raw.githubusercontent.com/yang0/handraw-prompt-packs/main/packs/awesome-gpt-image-2.json",
 				Mirrors: map[string]string{
-					"gitee":    "https://gitee.com/yang02010/handraw-prompt-packs/raw/main/packs/awesome-gpt-image-2.json",
+					"atomgit":  "https://api.atomgit.com/api/v5/repos/yang0/handraw-prompt-packs/raw/packs/awesome-gpt-image-2.json?ref=main",
 					"jsdelivr": "https://cdn.jsdelivr.net/gh/yang0/handraw-prompt-packs@main/packs/awesome-gpt-image-2.json",
 					"github":   "https://raw.githubusercontent.com/yang0/handraw-prompt-packs/main/packs/awesome-gpt-image-2.json",
 				},
 				UpstreamURL: "https://github.com/freestylefly/awesome-gpt-image-2",
-				MirrorURL:   "https://gitee.com/yang02010/handraw-prompt-packs",
+				MirrorURL:   "https://atomgit.com/yang0/handraw-prompt-packs",
 			},
 		},
 	}
@@ -431,7 +431,7 @@ func fetchSourceWithMirrors(ctx context.Context, src MarketSource, mirror string
 		if u := src.Mirrors[mirror]; u != "" {
 			add(mirror, u)
 		}
-		for _, m := range []string{"gitee", "jsdelivr", "github"} {
+		for _, m := range []string{"atomgit", "jsdelivr", "github", "gitee"} {
 			if u := src.Mirrors[m]; u != "" {
 				add(m, u)
 			}
@@ -906,7 +906,7 @@ func candidatePackSourceURLs(src MarketPackSource, mirror string) []string {
 	if src.Mirrors != nil {
 		add(src.Mirrors[mirror])
 	}
-	for _, m := range []string{"gitee", "jsdelivr", "github"} {
+	for _, m := range []string{"atomgit", "jsdelivr", "github", "gitee"} {
 		if src.Mirrors != nil {
 			add(src.Mirrors[m])
 		}
@@ -943,7 +943,7 @@ func normalizeMirror(m string) string {
 	if strings.EqualFold(strings.TrimSpace(m), "github") {
 		return "github"
 	}
-	return "gitee"
+	return "atomgit"
 }
 
 func writeAtomicFile(path string, data []byte) error {

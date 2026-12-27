@@ -158,9 +158,9 @@ await hr.galleries.unregister("my-poses");
 除功能型插件在运行时动态注册画廊外，纯素材/参考图类图库可直接打包为**扩展图库插件**，由用户在 **画廊 → `🧩 扩展图库`** 中按需选装（不随启动自动安装，索引与图片仅缓存在本机）：
 
 - **官方图库插件市场仓库（双镜像同步）**：
-  - Gitee 国内镜像（默认优先）：<https://gitee.com/yang02010/handraw-galleries>（订阅索引：`https://gitee.com/yang02010/handraw-galleries/raw/main/index.json`）
+  - AtomGit 国内镜像（默认优先）：<https://atomgit.com/yang0/handraw-galleries>（订阅索引：`https://api.atomgit.com/api/v5/repos/yang0/handraw-galleries/raw/index.json?ref=main`）
   - GitHub 官方原仓：<https://github.com/yang0/handraw-galleries>（订阅索引：`https://raw.githubusercontent.com/yang0/handraw-galleries/main/index.json`）
-- **统一标准接口（Format 1）**：所有收录图库（包括已改造迁移至 [handraw-gallery-ruic-poseatlas](https://github.com/yang0/handraw-gallery-ruic-poseatlas) / [Gitee 镜像](https://gitee.com/yang02010/handraw-gallery-ruic-poseatlas) 的 `ruic-poses`、`ruic-costumes`、`ruic-faces` 三套开源图鉴）均采用统一标准格式，无需客户端硬编码适配：
+- **统一标准接口（Format 1）**：所有收录图库（包括已改造迁移至 [handraw-gallery-ruic-poseatlas](https://github.com/yang0/handraw-gallery-ruic-poseatlas) / [AtomGit 镜像](https://atomgit.com/yang0/handraw-gallery-ruic-poseatlas) 的 `ruic-poses`、`ruic-costumes`、`ruic-faces` 三套开源图鉴）均采用统一标准格式，无需客户端硬编码适配：
   1. `json`：标准 Format 1 声明式 `gallery.json`，原生支持单图与 `variants[]` 多视角变体，并支持通过 `imageMirrors` 声明国内/国际多图床自动容错切换。
   2. `zip`：离线图库压缩包（内含 `gallery.json` 与相对路径图片，解压即用）。
 - **社区 PR 投稿与自定义扩展**：
@@ -171,14 +171,14 @@ await hr.galleries.unregister("my-poses");
 
 ## 4. 四大官方扩展市场仓库与商业化预留协议（#127）
 
-手绘风桌面端左侧「扩展与插件中心」统一管理以下 4 套官方市场，均内置 **Gitee 国内镜像（默认优先）+ GitHub 原仓（自动回退）** 双镜像，并支持社区通过 PR 投稿：
+手绘风桌面端左侧「扩展与插件中心」统一管理以下 4 套官方市场，均内置 **AtomGit 国内镜像（默认优先）+ GitHub 原仓（自动回退）** 双镜像，并支持社区通过 PR 投稿：
 
-| 生态频道 | GitHub 官方原仓 | Gitee 国内镜像（默认优先） | 规范类型 |
+| 生态频道 | GitHub 官方原仓 | AtomGit 国内镜像（默认优先） | 规范类型 |
 | --- | --- | --- | --- |
-| 功能插件（Handraw / DSH） | <https://github.com/yang0/handraw-plugins> | <https://gitee.com/yang02010/handraw-plugins> | DSH Format 1 |
-| 扩展图库 | <https://github.com/yang0/handraw-galleries> | <https://gitee.com/yang02010/handraw-galleries> | Gallery Format 1 |
-| AI Skills | <https://github.com/yang0/handraw-skills> | <https://gitee.com/yang02010/handraw-skills> | Skills Format 1 |
-| 写作插件（Obsidian 兼容） | <https://github.com/yang0/handraw-obsidian-plugins> | <https://gitee.com/yang02010/handraw-obsidian-plugins> | Obsidian Format 1 |
+| 功能插件（Handraw / DSH） | <https://github.com/yang0/handraw-plugins> | <https://atomgit.com/yang0/handraw-plugins> | DSH Format 1 |
+| 扩展图库 | <https://github.com/yang0/handraw-galleries> | <https://atomgit.com/yang0/handraw-galleries> | Gallery Format 1 |
+| AI Skills | <https://github.com/yang0/handraw-skills> | <https://atomgit.com/yang0/handraw-skills> | Skills Format 1 |
+| 写作插件（Obsidian 兼容） | <https://github.com/yang0/handraw-obsidian-plugins> | <https://atomgit.com/yang0/handraw-obsidian-plugins> | Obsidian Format 1 |
 
 ### 可选商业化扩展字段（向后兼容，免费项可省略）
 4 套市场的条目均支持预留字段 `pricing`（`model`: `free` / `pro` / `credits` / `paid`、`credits`、`priceCents`）与 `delivery`（`auth`: `none` / `handraw-account`），供后续接入会员权益、积分兑换与创作者分成市场使用。

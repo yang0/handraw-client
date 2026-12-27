@@ -17,10 +17,11 @@ import (
 )
 
 var (
-	submissionGitHubAPIBase = "https://api.github.com"
-	submissionGitHubRawBase = "https://raw.githubusercontent.com"
-	submissionGiteeAPIBase  = "https://gitee.com/api/v5"
-	submissionGiteeRawBase  = "https://gitee.com"
+	submissionGitHubAPIBase  = "https://api.github.com"
+	submissionGitHubRawBase  = "https://raw.githubusercontent.com"
+	submissionAtomGitAPIBase = "https://api.atomgit.com/api/v5"
+	submissionGiteeAPIBase   = "https://gitee.com/api/v5"
+	submissionGiteeRawBase   = "https://gitee.com"
 )
 
 type inspectedExtensionInfo struct {
@@ -46,7 +47,7 @@ func normalizeSubmissionRepoURL(raw string) (canonical string, hostKind string, 
 		s = "https://github.com/" + s
 	}
 	if !strings.HasPrefix(strings.ToLower(s), "http://") && !strings.HasPrefix(strings.ToLower(s), "https://") {
-		if strings.HasPrefix(strings.ToLower(s), "github.com/") || strings.HasPrefix(strings.ToLower(s), "gitee.com/") {
+		if strings.HasPrefix(strings.ToLower(s), "github.com/") || strings.HasPrefix(strings.ToLower(s), "atomgit.com/") || strings.HasPrefix(strings.ToLower(s), "gitee.com/") {
 			s = "https://" + s
 		} else {
 			return "", "", "", "", "", "", bad("请输入有效的 http(s) 仓库地址或 GitHub 的 owner/repo")
@@ -73,6 +74,20 @@ func normalizeSubmissionRepoURL(raw string) (canonical string, hostKind string, 
 			}
 		}
 		return fmt.Sprintf("https://github.com/%s/%s", owner, repo), "github", owner, repo, branch, subpath, nil
+	}
+	if (lowHost == "atomgit.com" || lowHost == "www.atomgit.com") && len(segs) >= 2 {
+		owner = segs[0]
+		repo = strings.TrimSuffix(segs[1], ".git")
+		if len(segs) >= 5 && segs[2] == "-" && (segs[3] == "tree" || segs[3] == "blob") {
+			segs = append(segs[:2], segs[3:]...)
+		}
+		if len(segs) >= 4 && (segs[2] == "tree" || segs[2] == "blob") {
+			branch = segs[3]
+			if len(segs) > 4 {
+				subpath = strings.Join(segs[4:], "/")
+			}
+		}
+		return fmt.Sprintf("https://atomgit.com/%s/%s", owner, repo), "atomgit", owner, repo, branch, subpath, nil
 	}
 	if (lowHost == "gitee.com" || lowHost == "www.gitee.com") && len(segs) >= 2 {
 		owner = segs[0]
@@ -182,7 +197,7 @@ func firstNonEmptyReadmeSummary(readme string) string {
 	return ""
 }
 
-// extensionSubmissionInspect fetches a GitHub/Gitee repository or direct manifest URL,
+// extensionSubmissionInspect fetches a GitHub/AtomGit/Gitee repository or direct manifest URL,
 // extracts structured baseline metadata, and uses the configured text AI to produce
 // clean Chinese basic fields so users only need to paste a repo URL and confirm (#157).
 func (s *Server) extensionSubmissionInspect(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -215,10 +230,12 @@ func (s *Server) extensionSubmissionInspect(w http.ResponseWriter, r *http.Reque
 	var repoAPIDesc string
 	var repoAPITopics []string
 
-	if hostKind == "github" || hostKind == "gitee" {
+	if hostKind == "github" || hostKind == "atomgit" || hostKind == "gitee" {
 		// 1. Fetch repository API metadata for default branch, description, topics, homepage.
 		apiURL := fmt.Sprintf("%s/repos/%s/%s", strings.TrimRight(submissionGitHubAPIBase, "/"), owner, repo)
-		if hostKind == "gitee" {
+		if hostKind == "atomgit" {
+			apiURL = fmt.Sprintf("%s/repos/%s/%s", strings.TrimRight(submissionAtomGitAPIBase, "/"), owner, repo)
+		} else if hostKind == "gitee" {
 			apiURL = fmt.Sprintf("%s/repos/%s/%s", strings.TrimRight(submissionGiteeAPIBase, "/"), owner, repo)
 		}
 		if rawMeta, status := fetchLimitedText(fetchCtx, httpClient, apiURL, 64*1024); status == 200 && rawMeta != "" {
@@ -263,6 +280,9 @@ func (s *Server) extensionSubmissionInspect(w http.ResponseWriter, r *http.Reque
 			p := file
 			if subpath != "" && !strings.Contains(subpath, ".") {
 				p = strings.Trim(subpath, "/") + "/" + file
+			}
+			if hostKind == "atomgit" {
+				return fmt.Sprintf("%s/repos/%s/%s/raw/%s?ref=%s", strings.TrimRight(submissionAtomGitAPIBase, "/"), owner, repo, p, url.QueryEscape(br))
 			}
 			if hostKind == "gitee" {
 				return fmt.Sprintf("%s/%s/%s/raw/%s/%s", strings.TrimRight(submissionGiteeRawBase, "/"), owner, repo, br, p)

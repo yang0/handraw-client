@@ -112,7 +112,13 @@ func buildCandidateImageURLs(e packEntry, it Item, wantThumb bool, preferredMirr
 		if isHTTPURL(rel) {
 			return rel
 		}
-		return strings.TrimRight(base, "/") + "/" + strings.TrimLeft(strings.ReplaceAll(rel, "\\", "/"), "/")
+		rel = strings.TrimLeft(strings.ReplaceAll(rel, "\\", "/"), "/")
+		// Preserve query string (e.g. AtomGit v5 raw API ?ref=main) when joining relative paths.
+		if qIdx := strings.IndexByte(base, '?'); qIdx >= 0 {
+			prefix := strings.TrimRight(base[:qIdx], "/")
+			return prefix + "/" + rel + base[qIdx:]
+		}
+		return strings.TrimRight(base, "/") + "/" + rel
 	}
 
 	thumbRel := strings.TrimSpace(it.Thumb)
@@ -125,11 +131,11 @@ func buildCandidateImageURLs(e packEntry, it Item, wantThumb bool, preferredMirr
 			add(thumbRel)
 		}
 		// 2. Dedicated lightweight thumb mirrors (480px WebP/JPEG):
-		// Prefer jsDelivr CDN first to protect Gitee bandwidth quotas, then Gitee, then GitHub.
+		// Prefer jsDelivr CDN first to save repo bandwidth quotas, then AtomGit, then GitHub, then legacy Gitee.
 		if thumbRel != "" && !isHTTPURL(thumbRel) && len(e.thumbMirrors) > 0 {
-			order := []string{"jsdelivr", "cdn", "gitee", "github"}
+			order := []string{"jsdelivr", "cdn", "atomgit", "github", "gitee"}
 			if strings.EqualFold(preferredMirror, "github") {
-				order = []string{"jsdelivr", "github", "cdn", "gitee"}
+				order = []string{"jsdelivr", "github", "cdn", "atomgit", "gitee"}
 			}
 			for _, k := range order {
 				if base := e.thumbMirrors[k]; base != "" {
@@ -146,18 +152,15 @@ func buildCandidateImageURLs(e packEntry, it Item, wantThumb bool, preferredMirr
 	}
 
 	// Full / fallback image mirrors:
-	// Prefer jsDelivr CDN first (fast & free CDN, avoids Gitee >1MB login wall & quota),
-	// then GitHub Raw, then Gitee as last fallback.
+	// Prefer jsDelivr CDN first, then GitHub Raw, then AtomGit, then legacy Gitee as last fallback.
 	add(it.RemoteImage)
 	if isHTTPURL(imgRel) {
 		add(imgRel)
 	}
 	if imgRel != "" && !isHTTPURL(imgRel) {
-		order := []string{"jsdelivr", "cdn", "github", "gitee"}
-		if strings.EqualFold(preferredMirror, "gitee") && wantThumb && len(e.thumbMirrors) == 0 {
-			// When no separate thumbMirrors exist, still prefer jsDelivr first to avoid Gitee rate limits,
-			// falling back to Gitee then GitHub.
-			order = []string{"jsdelivr", "cdn", "gitee", "github"}
+		order := []string{"jsdelivr", "cdn", "github", "atomgit", "gitee"}
+		if (strings.EqualFold(preferredMirror, "atomgit") || strings.EqualFold(preferredMirror, "gitee")) && wantThumb && len(e.thumbMirrors) == 0 {
+			order = []string{"jsdelivr", "cdn", "atomgit", "github", "gitee"}
 		}
 		for _, k := range order {
 			if base := e.imageMirrors[k]; base != "" {
@@ -180,7 +183,7 @@ func buildCandidateImageURLs(e packEntry, it Item, wantThumb bool, preferredMirr
 			add(thumbRel)
 		}
 		if thumbRel != "" && !isHTTPURL(thumbRel) {
-			for _, k := range []string{"jsdelivr", "cdn", "github", "gitee"} {
+			for _, k := range []string{"jsdelivr", "cdn", "github", "atomgit", "gitee"} {
 				if base := e.thumbMirrors[k]; base != "" {
 					add(joinBase(base, thumbRel))
 				}
@@ -376,7 +379,7 @@ func fetchFirstValidImage(ctx context.Context, urls []string) ([]byte, string, e
 		}
 		ext, ok := sniffValidImageExt(resp.Header.Get("Content-Type"), data)
 		if !ok {
-			// Guard against Gitee login HTML pages or rate-limit text responses.
+			// Guard against HTML login pages or rate-limit text responses.
 			markHostCooldown(rawURL)
 			lastErr = fmt.Errorf("非有效图片响应 (%s)", resp.Header.Get("Content-Type"))
 			continue
@@ -399,7 +402,8 @@ func sniffValidImageExt(contentType string, raw []byte) (string, bool) {
 	if strings.HasPrefix(lowHead, "<!doctype") || strings.HasPrefix(lowHead, "<html") || strings.HasPrefix(lowHead, "{") {
 		return "", false
 	}
-	// Check image magic bytes.
+	// Check image magic bytes BEFORE Content-Type (AtomGit v5 raw API serves .png
+	// with Content-Type: image/jpeg;charset=UTF-8 while returning exact PNG bytes).
 	if raw[0] == 0xFF && raw[1] == 0xD8 && raw[2] == 0xFF {
 		return ".jpg", true
 	}

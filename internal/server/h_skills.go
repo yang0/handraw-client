@@ -314,7 +314,7 @@ func (s *Server) skillMarketSWROptions(mirror string, force bool) swrOptions {
 func (s *Server) skillMarketList(w http.ResponseWriter, r *http.Request) (any, error) {
 	refresh := r.URL.Query().Get("refresh") == "1" || strings.EqualFold(r.URL.Query().Get("refresh"), "true")
 	st := settings.Get()
-	mirror := firstStr(strings.TrimSpace(r.URL.Query().Get("mirror")), st.PreferredMarketMirror, skills.SkillMirrorGitee)
+	mirror := settings.NormalizeMarketMirror(firstStr(strings.TrimSpace(r.URL.Query().Get("mirror")), st.PreferredMarketMirror))
 	res, err := s.serveSQLiteSWR(r.Context(), s.skillMarketSWROptions(mirror, refresh))
 	if err != nil {
 		return nil, err
@@ -361,7 +361,7 @@ func (s *Server) skillMarketAddSource(w http.ResponseWriter, r *http.Request) (a
 		return nil, bad(err.Error())
 	}
 	s.invalidateSWRCachePrefix("swr_skill_market_v1:")
-	mirror := firstStr(settings.Get().PreferredMarketMirror, skills.SkillMirrorGitee)
+	mirror := settings.NormalizeMarketMirror(settings.Get().PreferredMarketMirror)
 	res := s.skillsManager().ListMarketSkills(ctx, skillMarketSourcesFromSettings(), mirror, false)
 	return map[string]any{
 		"ok":            true,
@@ -403,7 +403,7 @@ func (s *Server) skillMarketRemoveSource(w http.ResponseWriter, r *http.Request)
 	s.invalidateSWRCachePrefix("swr_skill_market_v1:")
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	mirror := firstStr(settings.Get().PreferredMarketMirror, skills.SkillMirrorGitee)
+	mirror := settings.NormalizeMarketMirror(settings.Get().PreferredMarketMirror)
 	res := s.skillsManager().ListMarketSkills(ctx, skillMarketSourcesFromSettings(), mirror, false)
 	return map[string]any{
 		"ok":            true,
@@ -426,7 +426,7 @@ func (s *Server) skillMarketInstall(w http.ResponseWriter, r *http.Request) (any
 	if id == "" {
 		return nil, bad("请选择要安装的 Skill")
 	}
-	mirror := firstStr(strings.TrimSpace(body.Mirror), settings.Get().PreferredMarketMirror, skills.SkillMirrorGitee)
+	mirror := settings.NormalizeMarketMirror(firstStr(strings.TrimSpace(body.Mirror), settings.Get().PreferredMarketMirror))
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	mgr := s.skillsManager()

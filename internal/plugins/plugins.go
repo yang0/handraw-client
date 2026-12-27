@@ -564,7 +564,7 @@ func (r *Runtime) Community(id string) (Community, error) {
 var ghRe = regexp.MustCompile(`^(?:https://github\.com/)?([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$`)
 
 // Install installs a plugin from a local directory (or link:), npm:<pkg>[@ver],
-// a Git repository (GitHub owner/repo, https://...git, Gitee/GitLab), or a
+// a Git repository (GitHub owner/repo, https://...git, AtomGit/Gitee/GitLab), or a
 // direct .tar.gz / .tgz / .zip URL. It returns the plugin, not yet enabled.
 func (r *Runtime) Install(ctx context.Context, source string) (Community, error) {
 	source = strings.TrimSpace(source)
@@ -599,7 +599,7 @@ func (r *Runtime) Install(ctx context.Context, source string) (Community, error)
 		return r.InstallTarGzURL(ctx, source, "", source)
 	case strings.HasSuffix(lower, ".zip"):
 		return r.InstallZipURL(ctx, source, "", source)
-	case strings.HasSuffix(lower, ".git"), strings.Contains(lower, "github.com/"), strings.Contains(lower, "gitee.com/"), strings.Contains(lower, "gitlab.com/"):
+	case strings.HasSuffix(lower, ".git"), strings.Contains(lower, "github.com/"), strings.Contains(lower, "atomgit.com/"), strings.Contains(lower, "gitee.com/"), strings.Contains(lower, "gitlab.com/"):
 		return r.InstallGit(ctx, source, "HEAD", "", source)
 	default:
 		return r.InstallZipURL(ctx, source, "", source)

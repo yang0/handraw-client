@@ -2637,7 +2637,7 @@ export async function renderGalleryMarket(container, onChanged, onOpenPack) {
   let packs = [];
   let sources = [];
   let categories = [];
-  let mirror = "gitee";
+  let mirror = "atomgit";
   let activeCat = ""; // "" | "__installed__" | categoryId
   let panelMode = ""; // "" | "add-source" | "manual-install"
   let busyId = "";
@@ -2652,7 +2652,7 @@ export async function renderGalleryMarket(container, onChanged, onOpenPack) {
     packs = Array.isArray(res?.packs) ? res.packs : [];
     sources = Array.isArray(res?.sources) ? res.sources : [];
     categories = Array.isArray(res?.categories) ? res.categories : [];
-    if (res?.defaultMirror && !mirror) mirror = res.defaultMirror;
+    if (res?.defaultMirror && !mirror) mirror = res.defaultMirror === "github" ? "github" : "atomgit";
   };
 
   const loadMarket = async (refresh = false) => {
@@ -2670,7 +2670,7 @@ export async function renderGalleryMarket(container, onChanged, onOpenPack) {
   };
 
   const mirrorTag = (m) => {
-    if (m === "gitee") return "Gitee";
+    if (m === "atomgit" || m === "gitee") return "AtomGit";
     if (m === "github") return "GitHub";
     return "";
   };
@@ -2724,11 +2724,11 @@ export async function renderGalleryMarket(container, onChanged, onOpenPack) {
         el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
           el("strong", { style: { fontSize: "13px" } }, "图库源"),
           el("a", {
-            href: "https://gitee.com/yang02010/handraw-galleries",
+            href: "https://atomgit.com/yang0/handraw-galleries",
             class: "muted",
             style: { fontSize: "11.5px" },
-            onClick: (e) => { e.preventDefault(); openURL("https://gitee.com/yang02010/handraw-galleries"); },
-          }, "Gitee 国内镜像 ↗"),
+            onClick: (e) => { e.preventDefault(); openURL("https://atomgit.com/yang0/handraw-galleries"); },
+          }, "AtomGit 国内镜像 ↗"),
           el("a", {
             href: "https://github.com/yang0/handraw-galleries",
             class: "muted",
@@ -2893,10 +2893,10 @@ export async function renderGalleryMarket(container, onChanged, onOpenPack) {
         el("span", { class: "muted", style: { fontSize: "12px" } }, "镜像："),
         el("button", {
           type: "button",
-          class: "pill-btn" + (mirror === "gitee" ? " pill-accent" : ""),
+          class: "pill-btn" + (mirror === "atomgit" ? " pill-accent" : ""),
           disabled: Boolean(busyId),
-          onClick: () => switchMirror("gitee"),
-        }, "Gitee 国内"),
+          onClick: () => switchMirror("atomgit"),
+        }, "AtomGit 国内"),
         el("button", {
           type: "button",
           class: "pill-btn" + (mirror === "github" ? " pill-accent" : ""),

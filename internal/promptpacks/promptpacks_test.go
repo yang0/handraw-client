@@ -253,7 +253,7 @@ func TestInstallFromURLAndUninstall(t *testing.T) {
 	defer srv.Close()
 
 	packsDir := t.TempDir()
-	st, err := InstallFromURL(context.Background(), packsDir, srv.URL+"/demo-prompts.json", "", "gitee")
+	st, err := InstallFromURL(context.Background(), packsDir, srv.URL+"/demo-prompts.json", "", "atomgit")
 	if err != nil {
 		t.Fatalf("InstallFromURL failed: %v", err)
 	}
@@ -424,11 +424,11 @@ func TestConvertPromptGalleryPreservesAllCategoriesIncludingSexy(t *testing.T) {
 		t.Fatalf("expected ThumbMirrors fallback chain, got %+v", reg.ThumbMirrors)
 	}
 	e := packEntry{imageBaseURL: reg.ImageBaseURL}
-	thumbURLs := buildCandidateImageURLs(e, reg.Items[0], true, "gitee")
+	thumbURLs := buildCandidateImageURLs(e, reg.Items[0], true, "atomgit")
 	if len(thumbURLs) == 0 || thumbURLs[0] != "https://cdn.jsdelivr.net/gh/lukaizj/prompt-gallery@main/images/thumbs/13510.webp" {
 		t.Fatalf("expected thumb URL resolved from ImageBaseURL fallback, got %+v", thumbURLs)
 	}
-	fullURLs := buildCandidateImageURLs(e, reg.Items[0], false, "gitee")
+	fullURLs := buildCandidateImageURLs(e, reg.Items[0], false, "atomgit")
 	foundThumbFallback := false
 	for _, u := range fullURLs {
 		if u == "https://cdn.jsdelivr.net/gh/lukaizj/prompt-gallery@main/images/thumbs/13510.webp" {
@@ -750,5 +750,23 @@ func TestSensitiveClassificationAndDefaultFiltering(t *testing.T) {
 	}
 	if !foundSecretModel {
 		t.Fatalf("expected sensitive-only model restored on IncludeSensitive=true: %+v", resOptIn.Models)
+	}
+}
+
+func TestSniffAtomGitPNGWithJPEGContentTypeAndRefQueryJoin(t *testing.T) {
+	pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R'}
+	ext, ok := sniffValidImageExt("image/jpeg;charset=UTF-8", pngBytes)
+	if !ok || ext != ".png" {
+		t.Fatalf("expected PNG magic bytes with image/jpeg Content-Type to be accepted as .png, got ok=%v ext=%q", ok, ext)
+	}
+	e := packEntry{
+		thumbMirrors: map[string]string{
+			"atomgit": "https://api.atomgit.com/api/v5/repos/yang0/handraw-prompt-packs/raw/?ref=main",
+		},
+	}
+	urls := buildCandidateImageURLs(e, Item{Thumb: "thumbs/demo.png"}, true, "atomgit")
+	want := "https://api.atomgit.com/api/v5/repos/yang0/handraw-prompt-packs/raw/thumbs/demo.png?ref=main"
+	if len(urls) == 0 || urls[0] != want {
+		t.Fatalf("expected query-preserving AtomGit URL %q, got %+v", want, urls)
 	}
 }

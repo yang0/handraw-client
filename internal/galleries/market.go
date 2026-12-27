@@ -23,18 +23,18 @@ import (
 )
 
 const (
-	OfficialGalleryMarketGiteeURL  = "https://gitee.com/yang02010/handraw-galleries/raw/main/index.json"
-	OfficialGalleryMarketGitHubURL = "https://raw.githubusercontent.com/yang0/handraw-galleries/main/index.json"
-	OfficialGalleryMarketURL       = OfficialGalleryMarketGitHubURL
-	StandardRuiCRepoGitHubURL      = "https://github.com/yang0/handraw-gallery-ruic-poseatlas"
-	StandardRuiCRepoGiteeURL       = "https://gitee.com/yang02010/handraw-gallery-ruic-poseatlas"
-	StandardRuiCRawBaseGitee       = "https://gitee.com/yang02010/handraw-gallery-ruic-poseatlas/raw/main/galleries/"
-	StandardRuiCRawBaseGitHub      = "https://raw.githubusercontent.com/yang0/handraw-gallery-ruic-poseatlas/main/galleries/"
-	maxMarketIndexBytes            = 4 << 20   // 4 MiB max for index.json
-	maxGalleryJSONBytes            = 24 << 20  // 24 MiB max for a single gallery JSON
-	maxGalleryZipBytes             = 150 << 20 // 150 MiB max for a zip gallery pack
-	marketCacheTTL                 = 5 * time.Minute
-	marketMetaFile                 = ".gallery-market-meta.json"
+	OfficialGalleryMarketAtomGitURL = "https://api.atomgit.com/api/v5/repos/yang0/handraw-galleries/raw/index.json?ref=main"
+	OfficialGalleryMarketGitHubURL  = "https://raw.githubusercontent.com/yang0/handraw-galleries/main/index.json"
+	OfficialGalleryMarketURL        = OfficialGalleryMarketGitHubURL
+	StandardRuiCRepoGitHubURL       = "https://github.com/yang0/handraw-gallery-ruic-poseatlas"
+	StandardRuiCRepoAtomGitURL      = "https://atomgit.com/yang0/handraw-gallery-ruic-poseatlas"
+	StandardRuiCRawBaseAtomGit      = "https://api.atomgit.com/api/v5/repos/yang0/handraw-gallery-ruic-poseatlas/raw/galleries/"
+	StandardRuiCRawBaseGitHub       = "https://raw.githubusercontent.com/yang0/handraw-gallery-ruic-poseatlas/main/galleries/"
+	maxMarketIndexBytes             = 4 << 20   // 4 MiB max for index.json
+	maxGalleryJSONBytes             = 24 << 20  // 24 MiB max for a single gallery JSON
+	maxGalleryZipBytes              = 150 << 20 // 150 MiB max for a zip gallery pack
+	marketCacheTTL                  = 5 * time.Minute
+	marketMetaFile                  = ".gallery-market-meta.json"
 )
 
 // MarketSource is one subscribed Format 1 gallery market index URL (with optional mirrors).
@@ -192,9 +192,9 @@ func ClearMarketCache() {
 }
 
 // BuiltinFallbackGalleries returns the curated Standard Format 1 fallback catalog
-// matching yang0/handraw-galleries (and its Gitee mirror yang02010/handraw-galleries)
+// matching yang0/handraw-galleries (and its AtomGit mirror yang0/handraw-galleries)
 // so users can still discover and install standard gallery manifests if both market
-// index mirrors are temporarily unreachable (#123).
+// index mirrors are temporarily unreachable (#123, #960).
 func BuiltinFallbackGalleries() []MarketGallery {
 	t := true
 	return []MarketGallery{
@@ -218,11 +218,11 @@ func BuiltinFallbackGalleries() []MarketGallery {
 				Type: "json",
 				URL:  StandardRuiCRawBaseGitHub + "ruic-poses.json",
 				Mirrors: map[string]string{
-					RuiCMirrorGitee:  StandardRuiCRawBaseGitee + "ruic-poses.json",
-					RuiCMirrorGitHub: StandardRuiCRawBaseGitHub + "ruic-poses.json",
+					RuiCMirrorAtomGit: StandardRuiCRawBaseAtomGit + "ruic-poses.json?ref=main",
+					RuiCMirrorGitHub:  StandardRuiCRawBaseGitHub + "ruic-poses.json",
 				},
 				UpstreamURL: StandardRuiCRepoGitHubURL,
-				MirrorURL:   StandardRuiCRepoGiteeURL,
+				MirrorURL:   StandardRuiCRepoAtomGitURL,
 			},
 		},
 		{
@@ -244,11 +244,11 @@ func BuiltinFallbackGalleries() []MarketGallery {
 				Type: "json",
 				URL:  StandardRuiCRawBaseGitHub + "ruic-costumes.json",
 				Mirrors: map[string]string{
-					RuiCMirrorGitee:  StandardRuiCRawBaseGitee + "ruic-costumes.json",
-					RuiCMirrorGitHub: StandardRuiCRawBaseGitHub + "ruic-costumes.json",
+					RuiCMirrorAtomGit: StandardRuiCRawBaseAtomGit + "ruic-costumes.json?ref=main",
+					RuiCMirrorGitHub:  StandardRuiCRawBaseGitHub + "ruic-costumes.json",
 				},
 				UpstreamURL: StandardRuiCRepoGitHubURL,
-				MirrorURL:   StandardRuiCRepoGiteeURL,
+				MirrorURL:   StandardRuiCRepoAtomGitURL,
 			},
 		},
 		{
@@ -270,11 +270,11 @@ func BuiltinFallbackGalleries() []MarketGallery {
 				Type: "json",
 				URL:  StandardRuiCRawBaseGitHub + "ruic-faces.json",
 				Mirrors: map[string]string{
-					RuiCMirrorGitee:  StandardRuiCRawBaseGitee + "ruic-faces.json",
-					RuiCMirrorGitHub: StandardRuiCRawBaseGitHub + "ruic-faces.json",
+					RuiCMirrorAtomGit: StandardRuiCRawBaseAtomGit + "ruic-faces.json?ref=main",
+					RuiCMirrorGitHub:  StandardRuiCRawBaseGitHub + "ruic-faces.json",
 				},
 				UpstreamURL: StandardRuiCRepoGitHubURL,
-				MirrorURL:   StandardRuiCRepoGiteeURL,
+				MirrorURL:   StandardRuiCRepoAtomGitURL,
 			},
 		},
 	}
@@ -345,7 +345,7 @@ func marketSourceCandidates(src MarketSource, preferredMirror string) []mirrorCa
 	}
 	pref := strings.ToLower(strings.TrimSpace(preferredMirror))
 	if pref != RuiCMirrorGitHub {
-		pref = RuiCMirrorGitee
+		pref = RuiCMirrorAtomGit
 	}
 	if len(src.Mirrors) > 0 {
 		add(pref, src.Mirrors[pref])
@@ -360,8 +360,8 @@ func marketSourceCandidates(src MarketSource, preferredMirror string) []mirrorCa
 	return out
 }
 
-// FetchMarketIndexForSource tries the preferred mirror first (default Gitee in China)
-// and falls back across other configured mirrors and the primary URL (#123).
+// FetchMarketIndexForSource tries the preferred mirror first (default AtomGit in China)
+// and falls back across other configured mirrors and the primary URL (#123, #960).
 func FetchMarketIndexForSource(ctx context.Context, src MarketSource, preferredMirror string, forceRefresh bool) (MarketIndex, string, string, error) {
 	cands := marketSourceCandidates(src, preferredMirror)
 	if len(cands) == 0 {
@@ -536,7 +536,7 @@ func ListMarketPacks(ctx context.Context, galleriesDir string, sources []MarketS
 					st.HasUpdate = true
 				}
 			} else {
-				st.Mirror = firstNonEmpty(reg.Mirror, RuiCMirrorGitee)
+				st.Mirror = firstNonEmpty(reg.Mirror, RuiCMirrorAtomGit)
 			}
 			st.CachedFiles, st.CachedBytes = genericPackCacheStats(galleriesDir, id)
 		}
@@ -567,7 +567,7 @@ func ListMarketPacks(ctx context.Context, galleriesDir string, sources []MarketS
 		})
 	}
 	return MarketCatalogResult{
-		DefaultMirror: RuiCMirrorGitee,
+		DefaultMirror: RuiCMirrorAtomGit,
 		Sources:       srcStatuses,
 		Categories:    cats,
 		Packs:         packs,
@@ -607,7 +607,7 @@ func InstallMarketPack(ctx context.Context, galleriesDir string, pack MarketPack
 	}
 	mirror = strings.ToLower(strings.TrimSpace(mirror))
 	if mirror != RuiCMirrorGitHub {
-		mirror = RuiCMirrorGitee
+		mirror = RuiCMirrorAtomGit
 	}
 
 	switch strings.ToLower(strings.TrimSpace(pack.SourceType)) {
@@ -1007,7 +1007,7 @@ func candidateSourceURLs(src MarketGallerySource, mirror string) []string {
 		add(src.Mirrors[mirror])
 	}
 	add(src.URL)
-	for _, k := range []string{RuiCMirrorGitee, RuiCMirrorGitHub} {
+	for _, k := range []string{RuiCMirrorAtomGit, RuiCMirrorGitee, RuiCMirrorGitHub} {
 		if src.Mirrors != nil {
 			add(src.Mirrors[k])
 		}
@@ -1358,7 +1358,12 @@ func resolveRemoteURL(baseURL, raw string) string {
 	if err != nil {
 		return raw
 	}
-	return b.ResolveReference(rel).String()
+	resolved := b.ResolveReference(rel)
+	if b.RawQuery != "" && rel.RawQuery == "" {
+		// Preserve query params such as AtomGit's ?ref=main on v5 raw endpoints.
+		resolved.RawQuery = b.RawQuery
+	}
+	return resolved.String()
 }
 
 func cacheRelPath(packID, itemKey, suffix, remoteURL string) string {

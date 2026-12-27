@@ -404,25 +404,25 @@ jobs:
             gh release upload "$TAG" artifacts/SHA256SUMS artifacts/SHA256SUMS.sig --clobber
             gh release edit "$TAG" --draft=false --latest="$is_latest"
           fi
-      - name: Mirror tag to Gitee
+      - name: Mirror tag to AtomGit
         continue-on-error: true
         env:
-          GITEE_RSA_PRIVATE_KEY: ${{ secrets.GITEE_RSA_PRIVATE_KEY }}
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          GITEE_OWNER: ${{ vars.GITEE_OWNER || 'yang02010' }}
-          GITEE_REPO: ${{ vars.GITEE_REPO || 'handraw-client' }}
+          ATOMGIT_RSA_PRIVATE_KEY: ${{ secrets.ATOMGIT_RSA_PRIVATE_KEY }}
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+          ATOMGIT_OWNER: ${{ vars.ATOMGIT_OWNER || 'yang0' }}
+          ATOMGIT_REPO: ${{ vars.ATOMGIT_REPO || 'handraw-client' }}
         run: |
-          if [ -n "$GITEE_RSA_PRIVATE_KEY" ]; then
+          if [ -n "$ATOMGIT_RSA_PRIVATE_KEY" ]; then
             mkdir -p ~/.ssh
-            printf '%s\n' "$GITEE_RSA_PRIVATE_KEY" > ~/.ssh/id_rsa
+            printf '%s\n' "$ATOMGIT_RSA_PRIVATE_KEY" > ~/.ssh/id_rsa
             chmod 600 ~/.ssh/id_rsa
-            ssh-keyscan gitee.com >> ~/.ssh/known_hosts
-            git push --force "git@gitee.com:${GITEE_OWNER}/${GITEE_REPO}.git" "refs/tags/${TAG}:refs/tags/${TAG}"
-          elif [ -n "$GITEE_TOKEN" ]; then
-            git push --force "https://${GITEE_OWNER}:${GITEE_TOKEN}@gitee.com/${GITEE_OWNER}/${GITEE_REPO}.git" "refs/tags/${TAG}:refs/tags/${TAG}"
+            ssh-keyscan atomgit.com >> ~/.ssh/known_hosts
+            git push --force "git@atomgit.com:${ATOMGIT_OWNER}/${ATOMGIT_REPO}.git" "refs/tags/${TAG}:refs/tags/${TAG}"
+          else
+            echo "ATOMGIT_RSA_PRIVATE_KEY is not set; skipping SSH tag push (AtomGit Pull Mirror from GitHub is already enabled)."
           fi
-          # Release binaries are mirrored from mainland China by handraw-sync-client.timer
-          # (avoids cross-Pacific GitHub Actions -> Gitee upload throttling).
-          if [ "${{ vars.GITEE_UPLOAD_FROM_ACTIONS }}" = "true" ] && [ -n "$GITEE_TOKEN" ]; then
-            python3 tools/mirror-gitee.py "$TAG" artifacts release-notes.txt
+          if [ -n "$ATOMGIT_TOKEN" ]; then
+            python3 tools/mirror-atomgit.py "$TAG" artifacts release-notes.txt
+          else
+            echo "ATOMGIT_TOKEN is not set; skipping AtomGit release asset upload."
           fi

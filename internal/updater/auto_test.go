@@ -100,15 +100,15 @@ func TestAutoUpdateETag304CooldownMirrorsAndStagedRestore(t *testing.T) {
 	zeroSpread := 0.0
 	pubTime := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
 
-	// Primary mirror (simulating Gitee Releases CDN) serves the binary.
+	// Primary mirror (simulating AtomGit Releases CDN) serves the binary.
 	cdnMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/gitee/" + curAsset:
+		case "/atomgit/" + curAsset:
 			mirrorHits.Add(1)
 			_, _ = w.Write(payload)
-		case "/gitee/SHA256SUMS":
+		case "/atomgit/SHA256SUMS":
 			_, _ = w.Write([]byte(sumsText))
-		case "/gitee/SHA256SUMS.sig":
+		case "/atomgit/SHA256SUMS.sig":
 			_, _ = w.Write([]byte(sigB64))
 		default:
 			http.NotFound(w, r)
@@ -140,19 +140,19 @@ func TestAutoUpdateETag304CooldownMirrorsAndStagedRestore(t *testing.T) {
 					{
 						Name:    curAsset,
 						URL:     "http://127.0.0.1:1/should-not-hit-origin",
-						Mirrors: []string{cdnMirror.URL + "/gitee/" + curAsset},
+						Mirrors: []string{cdnMirror.URL + "/atomgit/" + curAsset},
 						Size:    int64(len(payload)),
 					},
 					{
 						Name:    "SHA256SUMS",
 						URL:     "http://127.0.0.1:1/sums",
-						Mirrors: []string{cdnMirror.URL + "/gitee/SHA256SUMS"},
+						Mirrors: []string{cdnMirror.URL + "/atomgit/SHA256SUMS"},
 						Size:    int64(len(sumsText)),
 					},
 					{
 						Name:    "SHA256SUMS.sig",
 						URL:     "http://127.0.0.1:1/sig",
-						Mirrors: []string{cdnMirror.URL + "/gitee/SHA256SUMS.sig"},
+						Mirrors: []string{cdnMirror.URL + "/atomgit/SHA256SUMS.sig"},
 						Size:    int64(len(sigB64)),
 					},
 				},
@@ -424,7 +424,7 @@ func TestAssetURLsPrioritizesDomesticMirrorsBeforeGitHub(t *testing.T) {
 		Name: "handraw-darwin-arm64.zip",
 		URL:  "https://handraw-style.com/static/client/v0.6.18/handraw-darwin-arm64.zip",
 		Mirrors: []string{
-			"https://gitee.com/yang02010/handraw-client/releases/download/v0.6.18/handraw-darwin-arm64.zip",
+			"https://atomgit.com/yang0/handraw-client/releases/download/v0.6.18/handraw-darwin-arm64.zip",
 			"https://github.com/yang0/handraw-client/releases/download/v0.6.18/handraw-darwin-arm64.zip",
 			"https://handraw-style.com/static/client/v0.6.18/handraw-darwin-arm64.zip",
 		},
@@ -434,7 +434,7 @@ func TestAssetURLsPrioritizesDomesticMirrorsBeforeGitHub(t *testing.T) {
 		t.Fatalf("expected 3 deduplicated URLs, got %v", got)
 	}
 	if got[0] != a.Mirrors[0] || got[1] != a.URL || got[2] != a.Mirrors[1] {
-		t.Fatalf("expected Gitee -> handraw-style.com -> GitHub order, got %v", got)
+		t.Fatalf("expected AtomGit -> handraw-style.com -> GitHub order, got %v", got)
 	}
 }
 

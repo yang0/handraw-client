@@ -449,14 +449,14 @@ export async function openPromptPackMarketModal(ctx, { onChanged, onSelectPack }
   let query = "";
   let busyId = "";
   let panelMode = ""; // "" | "manual" | "add-source"
-  let mirror = "gitee";
+  let mirror = "atomgit";
 
   const load = async (refresh = false) => {
     try {
       const qs = new URLSearchParams({ mirror });
       if (refresh) qs.set("refresh", "1");
       data = await api("GET", `/api/prompt-packs/market?${qs.toString()}`);
-      if (data?.defaultMirror) mirror = data.defaultMirror;
+      if (data?.defaultMirror) mirror = data.defaultMirror === "github" ? "github" : "atomgit";
       paint();
     } catch (e) {
       clear(host);
@@ -508,9 +508,9 @@ export async function openPromptPackMarketModal(ctx, { onChanged, onSelectPack }
     const mirrorSeg = el("div", { class: "pm-mirror-switch", role: "group", "aria-label": "镜像源" },
       el("button", {
         type: "button",
-        class: "pm-seg-btn" + (mirror === "gitee" ? " is-active" : ""),
-        onClick: () => { if (mirror !== "gitee") { mirror = "gitee"; load(true); } },
-      }, "Gitee 国内"),
+        class: "pm-seg-btn" + (mirror === "atomgit" ? " is-active" : ""),
+        onClick: () => { if (mirror !== "atomgit") { mirror = "atomgit"; load(true); } },
+      }, "AtomGit 国内"),
       el("button", {
         type: "button",
         class: "pm-seg-btn" + (mirror === "github" ? " is-active" : ""),

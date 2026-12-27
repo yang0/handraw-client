@@ -298,13 +298,13 @@ func TestExternalPacksAndFiveAnglePoseMaterialize(t *testing.T) {
 	srv, _ := setupTestServer(t, "")
 	h := srv.Handler()
 
-	// 1. GET /api/galleries/packs lists the 3 RuiC-PoseAtlas packs with Gitee default & localOnly.
+	// 1. GET /api/galleries/packs lists the 3 RuiC-PoseAtlas packs with AtomGit default & localOnly.
 	rrPacks := doReq(t, h, srv.Token, "GET", "/api/galleries/packs", nil)
 	if rrPacks.Code != 200 {
 		t.Fatalf("GET /api/galleries/packs failed: %d %s", rrPacks.Code, rrPacks.Body.String())
 	}
 	body := rrPacks.Body.String()
-	for _, want := range []string{`"ruic-poses"`, `"ruic-costumes"`, `"ruic-faces"`, `"defaultMirror":"gitee"`, `"localOnly":true`} {
+	for _, want := range []string{`"ruic-poses"`, `"ruic-costumes"`, `"ruic-faces"`, `"defaultMirror":"atomgit"`, `"localOnly":true`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("GET /api/galleries/packs missing %s: %s", want, body)
 		}
@@ -320,7 +320,7 @@ func TestExternalPacksAndFiveAnglePoseMaterialize(t *testing.T) {
 		"supportsRefImage": true,
 		"localOnly": true,
 		"multiVariant": true,
-		"mirror": "gitee",
+		"mirror": "atomgit",
 		"items": [
 			{
 				"id": "POSE-001",

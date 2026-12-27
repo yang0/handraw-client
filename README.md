@@ -17,9 +17,9 @@ Windows / macOS 桌面客户端，连接 [手绘风 Skill](https://github.com/ya
 
 ## 下载与安装
 
-支持以下任意镜像下载（所有正式包均附带 ed25519 签名 `SHA256SUMS.sig`，内置自动更新优先使用国内 Gitee 源并自动回退官网镜像 / GitHub）：
+支持以下任意镜像下载（所有正式包均附带 ed25519 签名 `SHA256SUMS.sig`，内置自动更新优先使用官网镜像 / 国内 AtomGit 源并自动回退 GitHub）：
 
-- **Gitee Releases（国内推荐）**：https://gitee.com/yang02010/handraw-client/releases
+- **AtomGit Releases（国内推荐）**：https://atomgit.com/yang0/handraw-client/releases
 - **官网镜像直链**：https://handraw-style.com/static/client/latest.json
 - **GitHub Releases**：https://github.com/yang0/handraw-client/releases
 

@@ -39,7 +39,7 @@ type InstallProgress struct {
 	Percent         int    `json:"percent,omitempty"`         // 0..100 (0 when indeterminate)
 	DownloadedBytes int64  `json:"downloadedBytes,omitempty"` // bytes received so far when known
 	TotalBytes      int64  `json:"totalBytes,omitempty"`      // total bytes when known
-	Mirror          string `json:"mirror,omitempty"`          // gitee | github | npm | url
+	Mirror          string `json:"mirror,omitempty"`          // atomgit | github | npm | url
 }
 
 type installProgressCtxKey struct{}
@@ -53,7 +53,7 @@ func WithInstallProgress(ctx context.Context, fn func(InstallProgress)) context.
 	return context.WithValue(ctx, installProgressCtxKey{}, fn)
 }
 
-// WithPreferMirror hints which domestic mirror (e.g. "gitee") to try first for official GitHub repos.
+// WithPreferMirror hints which domestic mirror (e.g. "atomgit") to try first for official GitHub repos.
 func WithPreferMirror(ctx context.Context, mirror string) context.Context {
 	return context.WithValue(ctx, preferMirrorCtxKey{}, strings.ToLower(strings.TrimSpace(mirror)))
 }
@@ -229,8 +229,8 @@ func (sr *stallProgressReader) Close() error {
 	return sr.src.Close()
 }
 
-// giteeMirrorForGitHubRepo maps official yang0 GitHub repos onto their domestic Gitee mirror.
-func giteeMirrorForGitHubRepo(repoURL string) string {
+// atomGitMirrorForGitHubRepo maps official yang0 GitHub repos onto their domestic AtomGit mirror.
+func atomGitMirrorForGitHubRepo(repoURL string) string {
 	m := ghGitRe.FindStringSubmatch(strings.TrimSpace(repoURL))
 	if m == nil {
 		return ""
@@ -242,7 +242,7 @@ func giteeMirrorForGitHubRepo(repoURL string) string {
 	if repo == "" {
 		return ""
 	}
-	return fmt.Sprintf("https://gitee.com/yang02010/%s.git", repo)
+	return fmt.Sprintf("https://atomgit.com/yang0/%s.git", repo)
 }
 
 var (
@@ -518,23 +518,23 @@ func (r *Runtime) InstallGit(ctx context.Context, repoURL, commit, subdir, sourc
 		return c, err
 	}
 
-	// Strategy 1: Native Git shallow clone / sparse-checkout (works on GitHub, Gitee, GitLab, any repo size).
+	// Strategy 1: Native Git shallow clone / sparse-checkout (works on GitHub, AtomGit, Gitee, GitLab, any repo size).
 	if gitBin, err := exec.LookPath("git"); err == nil && gitBin != "" {
-		// Build ordered mirror candidates: when domestic Gitee mirror is preferred (default in China)
-		// and this is an official yang0 GitHub repo, try Gitee first (fails fast in <1s if 401/404 or
+		// Build ordered mirror candidates: when domestic AtomGit mirror is preferred (default in China)
+		// and this is an official yang0 GitHub repo, try AtomGit first (fails fast in <1s if 401/404 or
 		// commit not synced yet), then GitHub.
 		type gitCand struct {
 			url    string
 			mirror string
 		}
 		var cands []gitCand
-		giteeMirror := giteeMirrorForGitHubRepo(repoURL)
-		if giteeMirror != "" && preferredMirrorFromCtx(ctx) != "github" {
-			cands = append(cands, gitCand{url: giteeMirror, mirror: "gitee"})
+		atomGitMirror := atomGitMirrorForGitHubRepo(repoURL)
+		if atomGitMirror != "" && preferredMirrorFromCtx(ctx) != "github" {
+			cands = append(cands, gitCand{url: atomGitMirror, mirror: "atomgit"})
 		}
 		cands = append(cands, gitCand{url: repoURL, mirror: mirrorLabelForURL(repoURL)})
-		if giteeMirror != "" && preferredMirrorFromCtx(ctx) == "github" {
-			cands = append(cands, gitCand{url: giteeMirror, mirror: "gitee"})
+		if atomGitMirror != "" && preferredMirrorFromCtx(ctx) == "github" {
+			cands = append(cands, gitCand{url: atomGitMirror, mirror: "atomgit"})
 		}
 
 		var lastGitErr error
@@ -595,6 +595,8 @@ func (r *Runtime) InstallGit(ctx context.Context, repoURL, commit, subdir, sourc
 func mirrorLabelForURL(rawURL string) string {
 	low := strings.ToLower(strings.TrimSpace(rawURL))
 	switch {
+	case strings.Contains(low, "atomgit.com"):
+		return "atomgit"
 	case strings.Contains(low, "gitee.com"):
 		return "gitee"
 	case strings.Contains(low, "github.com"):

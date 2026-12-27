@@ -32,9 +32,11 @@ type ManifestFile struct {
 
 // ResourceFeed is the base URL of the published resource pack: <base>/manifest.json,
 // <base>/manifest.json.sig, <base>/<path>.
+// Prefers the official handraw-style.com host first, then AtomGit Releases as
+// the domestic fallback, and GitHub Releases last.
 var ResourceFeed = []string{
-	"https://gitee.com/yang02010/handraw-client/releases/download/resources",
 	"https://handraw-style.com/static/client/resources",
+	"https://atomgit.com/yang0/handraw-client/releases/download/resources",
 	"https://github.com/yang0/handraw-client/releases/download/resources",
 }
 

@@ -40,6 +40,9 @@ func TestSmartSourceParseInputs(t *testing.T) {
 		{"owner/repo", "github", "owner", "repo", "", "", ""},
 		{"npx skills add acme/dbs-skills --skill dbs-action", "github", "acme", "dbs-skills", "", "", "dbs-action"},
 		{"https://github.com/acme/toolbox/tree/dev/skills/writer", "github", "acme", "toolbox", "dev", "skills/writer", ""},
+		{"https://atomgit.com/yang0/handraw-skills", "atomgit", "yang0", "handraw-skills", "", "", ""},
+		{"https://atomgit.com/yang0/handraw-skills/tree/main/skills/writer", "atomgit", "yang0", "handraw-skills", "main", "skills/writer", ""},
+		{"https://api.atomgit.com/api/v5/repos/yang0/handraw-skills/raw/skills/writer/SKILL.md?ref=main", "atomgit", "yang0", "handraw-skills", "main", "skills/writer", ""},
 		{"https://gitee.com/acme/cn-skills", "gitee", "acme", "cn-skills", "", "", ""},
 	}
 	for _, tc := range cases {

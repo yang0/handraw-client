@@ -563,7 +563,7 @@ func isGitHubDownloadURL(raw string) bool {
 }
 
 // assetURLs returns deduplicated candidate download URLs for an asset,
-// preferring domestic mirrors (Gitee CDN and official handraw-style.com mirror)
+// preferring domestic mirrors (AtomGit CDN and official handraw-style.com mirror)
 // before GitHub fallback so mainland China users never stall on GitHub (#182, #218).
 func assetURLs(a Asset) []string {
 	seen := map[string]bool{}

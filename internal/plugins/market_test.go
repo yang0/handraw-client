@@ -177,8 +177,8 @@ func TestInstallGitShallowAndSparseSubdir(t *testing.T) {
 }
 
 func TestParseGitProgressLine(t *testing.T) {
-	p, ok := parseGitProgressLine("Receiving objects:  42% (126/300), 18.40 MiB | 1.25 MiB/s", "gitee")
-	if !ok || p.Stage != "downloading" || p.Percent != 42 || p.Mirror != "gitee" || !strings.Contains(p.Message, "18.40 MiB") || !strings.Contains(p.Message, "1.25 MiB/s") {
+	p, ok := parseGitProgressLine("Receiving objects:  42% (126/300), 18.40 MiB | 1.25 MiB/s", "atomgit")
+	if !ok || p.Stage != "downloading" || p.Percent != 42 || p.Mirror != "atomgit" || !strings.Contains(p.Message, "18.40 MiB") || !strings.Contains(p.Message, "1.25 MiB/s") {
 		t.Fatalf("unexpected receiving progress: ok=%v p=%+v", ok, p)
 	}
 	p2, ok := parseGitProgressLine("Resolving deltas: 100% (45/45), done.", "github")
@@ -194,15 +194,15 @@ func TestParseGitProgressLine(t *testing.T) {
 	}
 }
 
-func TestGiteeMirrorForGitHubRepo(t *testing.T) {
-	if got := giteeMirrorForGitHubRepo("https://github.com/yang0/handraw-style.git"); got != "https://gitee.com/yang02010/handraw-style.git" {
+func TestAtomGitMirrorForGitHubRepo(t *testing.T) {
+	if got := atomGitMirrorForGitHubRepo("https://github.com/yang0/handraw-style.git"); got != "https://atomgit.com/yang0/handraw-style.git" {
 		t.Fatalf("unexpected mirror: %q", got)
 	}
-	if got := giteeMirrorForGitHubRepo("https://github.com/yang0/dsh-handraw-style"); got != "https://gitee.com/yang02010/dsh-handraw-style.git" {
+	if got := atomGitMirrorForGitHubRepo("https://github.com/yang0/dsh-handraw-style"); got != "https://atomgit.com/yang0/dsh-handraw-style.git" {
 		t.Fatalf("unexpected mirror without .git: %q", got)
 	}
-	if got := giteeMirrorForGitHubRepo("https://github.com/someoneelse/demo.git"); got != "" {
-		t.Fatalf("expected third-party repo not to map to yang02010 gitee, got %q", got)
+	if got := atomGitMirrorForGitHubRepo("https://github.com/someoneelse/demo.git"); got != "" {
+		t.Fatalf("expected third-party repo not to map to yang0 atomgit, got %q", got)
 	}
 }
 

@@ -88,7 +88,7 @@ func ReadInstallMeta(slotDir string) *InstallMeta {
 	}
 	lower := strings.ToLower(src)
 	if strings.HasPrefix(lower, "https://") {
-		if strings.HasSuffix(lower, ".git") || strings.Contains(lower, "github.com/") || strings.Contains(lower, "gitee.com/") || strings.Contains(lower, "gitlab.com/") {
+		if strings.HasSuffix(lower, ".git") || strings.Contains(lower, "github.com/") || strings.Contains(lower, "atomgit.com/") || strings.Contains(lower, "gitee.com/") || strings.Contains(lower, "gitlab.com/") {
 			if !strings.HasSuffix(lower, ".zip") && !strings.HasSuffix(lower, ".tar.gz") && !strings.HasSuffix(lower, ".tgz") {
 				return &InstallMeta{
 					Type:    "git",

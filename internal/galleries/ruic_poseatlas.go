@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	RuiCMirrorGitee  = "gitee"
-	RuiCMirrorGitHub = "github"
+	RuiCMirrorAtomGit = "atomgit"
+	RuiCMirrorGitee   = "gitee" // legacy key kept strictly for third-party RuiC-PoseAtlas
+	RuiCMirrorGitHub  = "github"
 
 	RuiCRepoGitHubURL  = "https://github.com/HRuiCcc/RuiC-PoseAtlas"
 	RuiCRepoGiteeURL   = "https://gitee.com/mingtian2018/RuiC-PoseAtlas"
@@ -364,10 +365,10 @@ func findExternalPack(id string) (ExternalPackStatus, bool) {
 func mirrorOrder(preferred string) []string {
 	switch strings.ToLower(strings.TrimSpace(preferred)) {
 	case RuiCMirrorGitHub:
-		return []string{RuiCMirrorGitHub, RuiCMirrorGitee}
+		return []string{RuiCMirrorGitHub, RuiCMirrorAtomGit, RuiCMirrorGitee}
 	default:
-		// Default to China Gitee mirror, with automatic GitHub fallback.
-		return []string{RuiCMirrorGitee, RuiCMirrorGitHub}
+		// Default to domestic AtomGit mirror first, then legacy third-party Gitee (for RuiC-PoseAtlas), then GitHub.
+		return []string{RuiCMirrorAtomGit, RuiCMirrorGitee, RuiCMirrorGitHub}
 	}
 }
 

@@ -22,7 +22,7 @@ func TestMetadataMirrorPairsPrefersOfficialAndKeepsOriginsCoupled(t *testing.T) 
 		Name: "SHA256SUMS",
 		URL:  "https://handraw-style.com/static/client/v0.6.67/SHA256SUMS",
 		Mirrors: []string{
-			"https://gitee.com/yang02010/handraw-client/releases/download/v0.6.67/SHA256SUMS",
+			"https://atomgit.com/yang0/handraw-client/releases/download/v0.6.67/SHA256SUMS",
 			"https://handraw-style.com/static/client/v0.6.67/SHA256SUMS",
 			"https://github.com/yang0/handraw-client/releases/download/v0.6.67/SHA256SUMS",
 		},
@@ -31,7 +31,7 @@ func TestMetadataMirrorPairsPrefersOfficialAndKeepsOriginsCoupled(t *testing.T) 
 		Name: "SHA256SUMS.sig",
 		URL:  "https://handraw-style.com/static/client/v0.6.67/SHA256SUMS.sig",
 		Mirrors: []string{
-			"https://gitee.com/yang02010/handraw-client/releases/download/v0.6.67/SHA256SUMS.sig",
+			"https://atomgit.com/yang0/handraw-client/releases/download/v0.6.67/SHA256SUMS.sig",
 			"https://handraw-style.com/static/client/v0.6.67/SHA256SUMS.sig",
 			"https://github.com/yang0/handraw-client/releases/download/v0.6.67/SHA256SUMS.sig",
 		},
@@ -44,8 +44,8 @@ func TestMetadataMirrorPairsPrefersOfficialAndKeepsOriginsCoupled(t *testing.T) 
 	if !strings.Contains(pairs[0][0], "handraw-style.com") || !strings.Contains(pairs[0][1], "handraw-style.com") {
 		t.Fatalf("expected official handraw-style.com pair first, got %+v", pairs[0])
 	}
-	if !strings.Contains(pairs[1][0], "gitee.com") || !strings.Contains(pairs[1][1], "gitee.com") {
-		t.Fatalf("expected gitee pair second, got %+v", pairs[1])
+	if !strings.Contains(pairs[1][0], "atomgit.com") || !strings.Contains(pairs[1][1], "atomgit.com") {
+		t.Fatalf("expected atomgit pair second, got %+v", pairs[1])
 	}
 	if !strings.Contains(pairs[2][0], "github.com") || !strings.Contains(pairs[2][1], "github.com") {
 		t.Fatalf("expected github pair third, got %+v", pairs[2])
@@ -53,7 +53,7 @@ func TestMetadataMirrorPairsPrefersOfficialAndKeepsOriginsCoupled(t *testing.T) 
 }
 
 // TestDownloadFailsOverWhenFirstMirrorHasStaleSignatureAndCorruptBinary verifies #952:
-// when the first mirror (e.g. Gitee CDN after a multi-platform release republish)
+// when the first mirror (e.g. AtomGit CDN after a multi-platform release republish)
 // serves a stale SHA256SUMS.sig or stale installer binary with HTTP 200, Download
 // fails over to the next mirror while strictly enforcing ed25519 + SHA-256 verification.
 func TestDownloadFailsOverWhenFirstMirrorHasStaleSignatureAndCorruptBinary(t *testing.T) {
@@ -80,7 +80,7 @@ func TestDownloadFailsOverWhenFirstMirrorHasStaleSignatureAndCorruptBinary(t *te
 	goodSums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), curAsset)
 	goodSig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, append([]byte("handraw release 0.6.67\n"), []byte(goodSums)...)))
 
-	// Stale signature signed over an older Windows-only SHA256SUMS (exact live Gitee bug!).
+	// Stale signature signed over an older Windows-only SHA256SUMS.
 	staleSums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sha256.New().Sum(nil)), curAsset)
 	staleSig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, append([]byte("handraw release 0.6.67\n"), []byte(staleSums)...)))
 
@@ -232,7 +232,7 @@ func TestDownloadRemainsStrictlyFailClosedWhenAllMirrorsHaveBadSignature(t *test
 
 func TestEnrichedAssetRestoresDomesticMirrorsForFallbackFeeds(t *testing.T) {
 	// 1. Release discovered via GitHub API fallback (no mirrors[] in payload):
-	//    must synthesize Gitee + handraw-style.com ahead of GitHub.
+	//    must synthesize AtomGit + handraw-style.com ahead of GitHub.
 	ghRel := &Release{
 		Tag:  "v0.7.0",
 		Feed: "https://api.github.com/repos/yang0/handraw-client/releases/latest",
@@ -245,12 +245,30 @@ func TestEnrichedAssetRestoresDomesticMirrorsForFallbackFeeds(t *testing.T) {
 	if len(binURLs) != 3 {
 		t.Fatalf("expected 3 binary URLs after enrichment, got %v", binURLs)
 	}
-	if !strings.Contains(binURLs[0], "gitee.com/") || !strings.Contains(binURLs[1], "handraw-style.com/") || !strings.Contains(binURLs[2], "github.com/") {
-		t.Fatalf("expected gitee -> handraw-style.com -> github order, got %v", binURLs)
+	if !strings.Contains(binURLs[0], "atomgit.com/") || !strings.Contains(binURLs[1], "handraw-style.com/") || !strings.Contains(binURLs[2], "github.com/") {
+		t.Fatalf("expected atomgit -> handraw-style.com -> github order, got %v", binURLs)
 	}
 
-	// 2. Official latest.json intentionally omits Gitee from SHA256SUMS/sig for
-	//    <0.7.0 safety; >=0.7.0 enriches Gitee as secondary coupled fallback
+	// 1b. Release discovered via AtomGit API fallback (no mirrors[] in payload):
+	//     must preserve AtomGit first, then handraw-style.com, then GitHub.
+	agRel := &Release{
+		Tag:  "v0.7.0",
+		Feed: "https://api.atomgit.com/api/v5/repos/yang0/handraw-client/releases/latest",
+	}
+	agBin := Asset{
+		Name: "handraw-windows-amd64.exe",
+		URL:  "https://atomgit.com/yang0/handraw-client/releases/download/v0.7.0/handraw-windows-amd64.exe",
+	}
+	agURLs := assetURLs(enrichedAsset(agRel, agBin))
+	if len(agURLs) != 3 {
+		t.Fatalf("expected 3 binary URLs after AtomGit enrichment, got %v", agURLs)
+	}
+	if !strings.Contains(agURLs[0], "atomgit.com/") || !strings.Contains(agURLs[1], "handraw-style.com/") || !strings.Contains(agURLs[2], "github.com/") {
+		t.Fatalf("expected atomgit -> handraw-style.com -> github order, got %v", agURLs)
+	}
+
+	// 2. Official latest.json intentionally omits AtomGit from SHA256SUMS/sig for
+	//    <0.7.0 safety; >=0.7.0 enriches AtomGit as secondary coupled fallback
 	//    while keeping handraw-style.com strictly first.
 	officialRel := &Release{
 		Tag:  "v0.7.0",
@@ -276,8 +294,8 @@ func TestEnrichedAssetRestoresDomesticMirrorsForFallbackFeeds(t *testing.T) {
 	if len(pairs) != 3 {
 		t.Fatalf("expected 3 coupled metadata pairs, got %+v", pairs)
 	}
-	if !strings.Contains(pairs[0][0], "handraw-style.com/") || !strings.Contains(pairs[1][0], "gitee.com/") || !strings.Contains(pairs[2][0], "github.com/") {
-		t.Fatalf("expected handraw-style.com -> gitee.com -> github.com metadata pairs, got %+v", pairs)
+	if !strings.Contains(pairs[0][0], "handraw-style.com/") || !strings.Contains(pairs[1][0], "atomgit.com/") || !strings.Contains(pairs[2][0], "github.com/") {
+		t.Fatalf("expected handraw-style.com -> atomgit.com -> github.com metadata pairs, got %+v", pairs)
 	}
 
 	// 3. Non-official / localhost test server releases must remain untouched.

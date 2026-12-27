@@ -661,7 +661,7 @@ export function openReferencePickerModal({
     extInstallingSet.add(gal.id);
     renderCenter();
     try {
-      await api("POST", "/api/galleries/packs/install", { id: gal.id, mirror: "gitee" });
+      await api("POST", "/api/galleries/packs/install", { id: gal.id, mirror: "atomgit" });
       toast(`已安装「${gal.name}」到本地`);
       await refreshExtensionGalleries(true);
       const updated = extGalleries.find((g) => g.id === gal.id);
@@ -1596,13 +1596,13 @@ export function openReferencePickerModal({
       grid.appendChild(el("div", { class: "ref-picker-empty" },
         el("div", { style: { fontSize: "28px" } }, galleryIcon(gal)),
         el("strong", null, installing ? `正在安装「${gal.name}」索引…` : `「${gal.name}」尚未安装到本地`),
-        el("p", { class: "muted" }, gal.description || "由客户端直接从 Gitee 国内镜像安装轻量索引（约 1 秒完成），图片按需缓存在本机，绝不上传或同步到网站。"),
+        el("p", { class: "muted" }, gal.description || "由客户端直接从 AtomGit 国内镜像安装轻量索引（约 1 秒完成），图片按需缓存在本机，绝不上传或同步到网站。"),
         el("button", {
           type: "button",
           class: "btn btn-primary btn-sm",
           disabled: installing,
           onClick: () => installPackInline(gal),
-        }, installing ? "正在从 Gitee 安装…" : `⚡ 一键安装「${gal.name}」`)
+        }, installing ? "正在从 AtomGit 安装…" : `⚡ 一键安装「${gal.name}」`)
       ));
       return;
     }

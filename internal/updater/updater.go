@@ -1,4 +1,4 @@
-// Package updater checks Gitee / official mirror / GitHub Releases for new
+// Package updater checks official mirror / AtomGit / GitHub Releases for new
 // versions, verifies the ed25519-signed SHA256SUMS (like Magpie), replaces the
 // program, and updates the resource pack file by file.
 package updater
@@ -48,11 +48,11 @@ const (
 
 // Feeds are tried in order; the first that answers wins.
 // Metadata checks (< 2 KB) prefer the Cloudflare-cached static latest.json
-// with ETag/304 so large user bases put near-zero load on origin or Gitee API;
-// 26 MB binary downloads prefer asset.Mirrors (Gitee Releases CDN first) (#182).
+// with ETag/304 so large user bases put near-zero load on origin or AtomGit API;
+// 26 MB binary downloads prefer asset.Mirrors (AtomGit Releases CDN first) (#182).
 var Feeds = []string{
 	"https://handraw-style.com/static/client/latest.json",
-	"https://gitee.com/api/v5/repos/yang02010/handraw-client/releases/latest",
+	"https://api.atomgit.com/api/v5/repos/yang0/handraw-client/releases/latest",
 	"https://api.github.com/repos/" + Repo + "/releases/latest",
 }
 
@@ -68,6 +68,7 @@ type Release struct {
 	Name           string   `json:"name"`
 	Body           string   `json:"body"`
 	Published      string   `json:"published_at"`
+	CreatedAt      string   `json:"created_at,omitempty"`
 	Assets         []Asset  `json:"assets"`
 	Feed           string   `json:"feed"`
 	RolloutPercent int      `json:"rolloutPercent,omitempty"`
@@ -308,6 +309,9 @@ func (u *Updater) fetchRelease(ctx context.Context, feed, ifNoneMatch string, ca
 	if rel.Tag == "" {
 		return nil, "", false, errors.New("发布信息缺少版本号")
 	}
+	if strings.TrimSpace(rel.Published) == "" && strings.TrimSpace(rel.CreatedAt) != "" {
+		rel.Published = strings.TrimSpace(rel.CreatedAt)
+	}
 	rel.Feed = feed
 	return &rel, strings.TrimSpace(resp.Header.Get("ETag")), false, nil
 }
@@ -527,7 +531,7 @@ func VerifySums(version string, sums, sigB64 []byte, pubB64 string) (map[string]
 }
 
 // Download fetches, verifies and stages the new program.
-// Prefers asset.Mirrors (e.g. Gitee Releases CDN) before asset.URL (#182).
+// Prefers asset.Mirrors (e.g. AtomGit Releases CDN) before asset.URL (#182).
 func (u *Updater) Download(ctx context.Context) error {
 	u.mu.Lock()
 	st := u.status
@@ -767,7 +771,7 @@ func isOfficialOrigin(origin, feedOrigin string) bool {
 // metadataMirrorPairs pairs SHA256SUMS and SHA256SUMS.sig URLs by mirror origin
 // so the updater NEVER mixes SHA256SUMS from mirror A with SHA256SUMS.sig from
 // mirror B, and prefers the atomically-synced official origin (handraw-style.com
-// / feed origin) before third-party CDN mirrors like Gitee whose edge cache can
+// / feed origin) before third-party CDN mirrors like AtomGit whose edge cache can
 // serve a stale SHA256SUMS.sig after a multi-platform release republish (#952).
 func metadataMirrorPairs(sumsA, sigA Asset, feedURL string) [][2]string {
 	sumsURLs := assetURLs(sumsA)
@@ -821,7 +825,7 @@ func isOfficialReleaseFeedOrURL(rel *Release, a Asset) bool {
 	if rel != nil {
 		feed := strings.ToLower(strings.TrimSpace(rel.Feed))
 		if strings.HasPrefix(feed, "https://handraw-style.com/static/client/") ||
-			strings.HasPrefix(feed, "https://gitee.com/api/v5/repos/yang02010/handraw-client/") ||
+			strings.HasPrefix(feed, "https://api.atomgit.com/api/v5/repos/yang0/handraw-client/") ||
 			strings.HasPrefix(feed, "https://api.github.com/repos/"+ghRepo+"/") {
 			return true
 		}
@@ -829,7 +833,7 @@ func isOfficialReleaseFeedOrURL(rel *Release, a Asset) bool {
 	for _, raw := range append([]string{a.URL}, a.Mirrors...) {
 		low := strings.ToLower(strings.TrimSpace(raw))
 		if strings.HasPrefix(low, "https://handraw-style.com/static/client/") ||
-			strings.HasPrefix(low, "https://gitee.com/yang02010/handraw-client/releases/download/") ||
+			strings.HasPrefix(low, "https://atomgit.com/yang0/handraw-client/releases/download/") ||
 			strings.HasPrefix(low, "https://github.com/"+ghRepo+"/releases/download/") {
 			return true
 		}
@@ -838,9 +842,9 @@ func isOfficialReleaseFeedOrURL(rel *Release, a Asset) bool {
 }
 
 // enrichedAsset ensures official release downloads always retain the full
-// domestic-first mirror fallback chain (handraw-style.com + gitee.com +
-// github.com), even when Check() fell back to the GitHub/Gitee API feeds
-// (whose JSON responses omit mirrors[]) or when latest.json omits Gitee from
+// domestic-first mirror fallback chain (handraw-style.com + atomgit.com +
+// github.com), even when Check() fell back to the GitHub/AtomGit API feeds
+// (whose JSON responses omit mirrors[]) or when latest.json omits AtomGit from
 // SHA256SUMS/SHA256SUMS.sig to shield <0.7.0 clients. Non-official / test
 // server URLs are returned unchanged.
 func enrichedAsset(rel *Release, a Asset) Asset {
@@ -857,17 +861,17 @@ func enrichedAsset(rel *Release, a Asset) Asset {
 	escTag := url.PathEscape(tag)
 	escName := url.PathEscape(strings.TrimSpace(a.Name))
 	officialURL := "https://handraw-style.com/static/client/" + escTag + "/" + escName
-	giteeURL := "https://gitee.com/yang02010/handraw-client/releases/download/" + escTag + "/" + escName
+	atomgitURL := "https://atomgit.com/yang0/handraw-client/releases/download/" + escTag + "/" + escName
 	githubURL := "https://github.com/" + Repo + "/releases/download/" + escTag + "/" + escName
 
 	var extras []string
 	if a.Name == "SHA256SUMS" || a.Name == "SHA256SUMS.sig" {
-		// Official origin first (atomically synced), Gitee domestic fallback
+		// Official origin first (atomically synced), AtomGit domestic fallback
 		// second (strictly verified via ed25519 in fetchVerifiedSums), GitHub last.
-		extras = []string{officialURL, giteeURL, githubURL}
+		extras = []string{officialURL, atomgitURL, githubURL}
 	} else {
 		// Domestic CDN mirrors first, GitHub last.
-		extras = []string{giteeURL, officialURL, githubURL}
+		extras = []string{atomgitURL, officialURL, githubURL}
 	}
 
 	seen := map[string]bool{}

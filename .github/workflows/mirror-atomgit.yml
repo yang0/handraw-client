@@ -1,0 +1,71 @@
+name: Sync to AtomGit
+
+# Optional mirror of main branch and tags from GitHub to AtomGit (#960).
+# Note: AtomGit's built-in Pull Mirror from https://github.com/yang0/handraw-client.git
+# is already enabled on https://atomgit.com/yang0/handraw-client, so this workflow
+# gracefully skips unless repository secret ATOMGIT_RSA_PRIVATE_KEY is configured.
+# Optional repository secret ATOMGIT_TOKEN also enables mirroring Release assets via
+# tools/mirror-atomgit.py.
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional tag (e.g. v0.7.0) whose GitHub Release assets should also be mirrored to AtomGit (requires ATOMGIT_TOKEN)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-atomgit
+  cancel-in-progress: false
+
+jobs:
+  sync-to-atomgit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Push branch and tags to AtomGit
+        env:
+          ATOMGIT_RSA_PRIVATE_KEY: ${{ secrets.ATOMGIT_RSA_PRIVATE_KEY }}
+          ATOMGIT_OWNER: ${{ vars.ATOMGIT_OWNER || 'yang0' }}
+          ATOMGIT_REPO: ${{ vars.ATOMGIT_REPO || 'handraw-client' }}
+        run: |
+          if [ -z "$ATOMGIT_RSA_PRIVATE_KEY" ]; then
+            echo "ATOMGIT_RSA_PRIVATE_KEY secret is not set; skipping SSH push (AtomGit Pull Mirror from GitHub is already enabled)."
+            exit 0
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$ATOMGIT_RSA_PRIVATE_KEY" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan atomgit.com >> ~/.ssh/known_hosts
+          REMOTE="git@atomgit.com:${ATOMGIT_OWNER}/${ATOMGIT_REPO}.git"
+          git push --force "$REMOTE" "refs/remotes/origin/main:refs/heads/main"
+          git push --tags --force "$REMOTE"
+
+      - name: Mirror specified GitHub Release to AtomGit
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+          ATOMGIT_OWNER: ${{ vars.ATOMGIT_OWNER || 'yang0' }}
+          ATOMGIT_REPO: ${{ vars.ATOMGIT_REPO || 'handraw-client' }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          if [ -z "$ATOMGIT_TOKEN" ]; then
+            echo "ATOMGIT_TOKEN secret is not set; skipping AtomGit release asset mirror."
+            exit 0
+          fi
+          mkdir -p artifacts
+          gh release download "$TAG" --dir artifacts --clobber
+          gh release view "$TAG" --json body --jq '.body // ""' > release-notes.txt
+          python3 tools/mirror-atomgit.py "$TAG" artifacts release-notes.txt

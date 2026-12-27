@@ -146,9 +146,9 @@ func pluginMarketCandidateURLs(src settings.PluginMarketSource, preferredMirror 
 			}{mirror: m, url: u})
 		}
 	}
-	order := []string{"gitee", "github"}
-	if strings.EqualFold(strings.TrimSpace(preferredMirror), "github") {
-		order = []string{"github", "gitee"}
+	order := []string{"atomgit", "github", "gitee"}
+	if settings.NormalizeMarketMirror(preferredMirror) == "github" {
+		order = []string{"github", "atomgit", "gitee"}
 	}
 	for _, m := range order {
 		if src.Mirrors != nil {
@@ -361,7 +361,7 @@ func (s *Server) fetchMarketCached(ctx context.Context, src settings.PluginMarke
 func (s *Server) pluginMarketList(w http.ResponseWriter, r *http.Request) (any, error) {
 	force := r.URL.Query().Get("refresh") == "1"
 	st := settings.Get()
-	mirror := firstStr(strings.TrimSpace(r.URL.Query().Get("mirror")), st.PreferredMarketMirror, "gitee")
+	mirror := settings.NormalizeMarketMirror(firstStr(strings.TrimSpace(r.URL.Query().Get("mirror")), st.PreferredMarketMirror))
 	sources := st.PluginMarkets
 	if len(sources) == 0 {
 		sources = settings.DefaultPluginMarkets()
@@ -756,7 +756,7 @@ func (s *Server) pluginMarketInstall(w http.ResponseWriter, r *http.Request) (an
 		s.Emit("plugin_install", snap)
 	}
 
-	installCtx = plugins.WithPreferMirror(installCtx, firstStr(st.PreferredMarketMirror, "gitee"))
+	installCtx = plugins.WithPreferMirror(installCtx, settings.NormalizeMarketMirror(st.PreferredMarketMirror))
 	installCtx = plugins.WithInstallProgress(installCtx, updateProgress)
 
 	c, err := s.Plugins.InstallFromMarketVersion(installCtx, targetPlugin.Name, chosen, targetSrc.URL)

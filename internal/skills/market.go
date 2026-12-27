@@ -13,13 +13,14 @@ import (
 )
 
 const (
-	SkillMirrorGitee  = "gitee"
-	SkillMirrorGitHub = "github"
+	SkillMirrorAtomGit = "atomgit"
+	SkillMirrorGitee   = "gitee" // legacy alias
+	SkillMirrorGitHub  = "github"
 
-	OfficialSkillMarketGiteeURL  = "https://gitee.com/yang02010/handraw-skills/raw/main/index.json"
-	OfficialSkillMarketGitHubURL = "https://raw.githubusercontent.com/yang0/handraw-skills/main/index.json"
-	OfficialSkillRawGiteeBase    = "https://gitee.com/yang02010/handraw-skills/raw/main/"
-	OfficialSkillRawGitHubBase   = "https://raw.githubusercontent.com/yang0/handraw-skills/main/"
+	OfficialSkillMarketAtomGitURL = "https://api.atomgit.com/api/v5/repos/yang0/handraw-skills/raw/index.json?ref=main"
+	OfficialSkillMarketGitHubURL  = "https://raw.githubusercontent.com/yang0/handraw-skills/main/index.json"
+	OfficialSkillRawAtomGitBase   = "https://api.atomgit.com/api/v5/repos/yang0/handraw-skills/raw/"
+	OfficialSkillRawGitHubBase    = "https://raw.githubusercontent.com/yang0/handraw-skills/main/"
 
 	maxSkillMarketIndexBytes = 4 << 20
 	skillMarketCacheTTL      = 5 * time.Minute
@@ -165,9 +166,9 @@ func ClearMarketCache() {
 
 func skillMirrorOrder(preferred string) []string {
 	if strings.EqualFold(strings.TrimSpace(preferred), SkillMirrorGitHub) {
-		return []string{SkillMirrorGitHub, SkillMirrorGitee}
+		return []string{SkillMirrorGitHub, SkillMirrorAtomGit, SkillMirrorGitee}
 	}
-	return []string{SkillMirrorGitee, SkillMirrorGitHub}
+	return []string{SkillMirrorAtomGit, SkillMirrorGitHub, SkillMirrorGitee}
 }
 
 func FetchMarketIndex(ctx context.Context, rawURL string, forceRefresh bool) (MarketIndex, error) {
@@ -255,7 +256,7 @@ func FetchMarketIndexForSource(ctx context.Context, src MarketSource, preferredM
 }
 
 // BuiltinFallbackSkills provides an offline starter list matching yang0/handraw-skills
-// if both Gitee and GitHub index endpoints are temporarily unreachable.
+// if both AtomGit and GitHub index endpoints are temporarily unreachable.
 func BuiltinFallbackSkills() []MarketSkill {
 	mk := func(id, name, badge, cat, desc string) MarketSkill {
 		return MarketSkill{
@@ -274,8 +275,8 @@ func BuiltinFallbackSkills() []MarketSkill {
 				Type: "skill-md",
 				URL:  OfficialSkillRawGitHubBase + "skills/" + id + "/SKILL.md",
 				Mirrors: map[string]string{
-					SkillMirrorGitee:  OfficialSkillRawGiteeBase + "skills/" + id + "/SKILL.md",
-					SkillMirrorGitHub: OfficialSkillRawGitHubBase + "skills/" + id + "/SKILL.md",
+					SkillMirrorAtomGit: OfficialSkillRawAtomGitBase + "skills/" + id + "/SKILL.md?ref=main",
+					SkillMirrorGitHub:  OfficialSkillRawGitHubBase + "skills/" + id + "/SKILL.md",
 				},
 			},
 		}
@@ -412,7 +413,7 @@ func (m *Manager) ListMarketSkills(ctx context.Context, sources []MarketSource, 
 			Count: catCounts[cid],
 		})
 	}
-	pref := SkillMirrorGitee
+	pref := SkillMirrorAtomGit
 	if strings.EqualFold(strings.TrimSpace(preferredMirror), SkillMirrorGitHub) {
 		pref = SkillMirrorGitHub
 	}

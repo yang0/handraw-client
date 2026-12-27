@@ -191,11 +191,11 @@ func TestGalleryFormat1ImageMirrorsFailoverAndVariants(t *testing.T) {
 
 	pngBytes := tinyPNG(t)
 
-	var giteeHits, githubHits int
+	var atomGitHits, githubHits int
 	mockHost := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/gitee/poses.json":
-			// Simulate Gitee returning 451 / error on manifest so installer falls back to GitHub.
+		case "/atomgit/poses.json":
+			// Simulate AtomGit returning 451 / error on manifest so installer falls back to GitHub.
 			w.WriteHeader(http.StatusUnavailableForLegalReasons)
 			_, _ = w.Write([]byte("blocked"))
 		case "/github/poses.json":
@@ -209,8 +209,8 @@ func TestGalleryFormat1ImageMirrorsFailoverAndVariants(t *testing.T) {
 				"license":      "MIT",
 				"multiVariant": true,
 				"imageMirrors": map[string]string{
-					"gitee":  "http://" + r.Host + "/gitee-img/",
-					"github": "http://" + r.Host + "/github-img/",
+					"atomgit": "http://" + r.Host + "/atomgit-img/",
+					"github":  "http://" + r.Host + "/github-img/",
 				},
 				"items": []map[string]any{
 					{
@@ -226,9 +226,9 @@ func TestGalleryFormat1ImageMirrorsFailoverAndVariants(t *testing.T) {
 					},
 				},
 			})
-		case "/gitee-img/full/p01_side.png":
-			giteeHits++
-			// Primary Gitee image mirror fails; generic imageMirrors must fail over to GitHub!
+		case "/atomgit-img/full/p01_side.png":
+			atomGitHits++
+			// Primary AtomGit image mirror fails; generic imageMirrors must fail over to GitHub!
 			w.WriteHeader(http.StatusBadGateway)
 		case "/github-img/full/p01_side.png":
 			githubHits++
@@ -252,8 +252,8 @@ func TestGalleryFormat1ImageMirrorsFailoverAndVariants(t *testing.T) {
 							"type": "json",
 							"url":  "http://" + r.Host + "/github/poses.json",
 							"mirrors": map[string]string{
-								"gitee":  "http://" + r.Host + "/gitee/poses.json",
-								"github": "http://" + r.Host + "/github/poses.json",
+								"atomgit": "http://" + r.Host + "/atomgit/poses.json",
+								"github":  "http://" + r.Host + "/github/poses.json",
 							},
 						},
 					},
@@ -265,7 +265,7 @@ func TestGalleryFormat1ImageMirrorsFailoverAndVariants(t *testing.T) {
 	}))
 	defer mockHost.Close()
 
-	// Subscribe test market & install with preferred mirror="gitee" (which fails over to github for poses.json).
+	// Subscribe test market & install with preferred mirror="atomgit" (which fails over to github for poses.json).
 	if rr := doReq(t, h, srv.Token, "POST", "/api/galleries/market/sources", map[string]any{
 		"url": mockHost.URL + "/index.json",
 	}); rr.Code != 200 {
@@ -273,18 +273,18 @@ func TestGalleryFormat1ImageMirrorsFailoverAndVariants(t *testing.T) {
 	}
 	if rr := doReq(t, h, srv.Token, "POST", "/api/galleries/market/install", map[string]any{
 		"id":     "std-poses",
-		"mirror": "gitee",
+		"mirror": "atomgit",
 	}); rr.Code != 200 {
 		t.Fatalf("install std-poses failed: %d %s", rr.Code, rr.Body.String())
 	}
 
-	// Fetch variant="side" full image: must try gitee-img first and fail over automatically to github-img.
+	// Fetch variant="side" full image: must try atomgit-img first and fail over automatically to github-img.
 	rrImg := doReq(t, h, srv.Token, "GET", "/api/galleries/std-poses/items/P01/image?variant=side", nil)
 	if rrImg.Code != 200 || rrImg.Body.Len() != len(pngBytes) {
 		t.Fatalf("expected multi-mirror failover image 200 len=%d, got %d len=%d", len(pngBytes), rrImg.Code, rrImg.Body.Len())
 	}
-	if giteeHits == 0 || githubHits == 0 {
-		t.Fatalf("expected failover sequence gitee->github, got giteeHits=%d githubHits=%d", giteeHits, githubHits)
+	if atomGitHits == 0 || githubHits == 0 {
+		t.Fatalf("expected failover sequence atomgit->github, got atomGitHits=%d githubHits=%d", atomGitHits, githubHits)
 	}
 }
 

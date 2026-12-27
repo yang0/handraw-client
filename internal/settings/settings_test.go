@@ -16,8 +16,14 @@ func TestSettingsPersistenceAndUnifiedMarkets(t *testing.T) {
 	t.Cleanup(Reset)
 
 	st := Get()
-	if st.PreferredMarketMirror != "gitee" {
-		t.Fatalf("expected default mirror gitee, got %q", st.PreferredMarketMirror)
+	if st.PreferredMarketMirror != "atomgit" {
+		t.Fatalf("expected default mirror atomgit, got %q", st.PreferredMarketMirror)
+	}
+	if got := NormalizeMarketMirror("gitee"); got != "atomgit" {
+		t.Fatalf("expected legacy gitee mirror normalized to atomgit, got %q", got)
+	}
+	if got := NormalizeMarketMirror("github"); got != "github" {
+		t.Fatalf("expected github mirror preserved, got %q", got)
 	}
 	if len(st.PluginMarkets) != 1 || len(st.SkillMarkets) != 1 || len(st.GalleryMarkets) != 1 {
 		t.Fatalf("expected all 4 official markets initialized")
@@ -38,8 +44,37 @@ func TestSettingsPersistenceAndUnifiedMarkets(t *testing.T) {
 	if reloaded.Theme != "dark" || !reloaded.TelemetryDisabled {
 		t.Fatalf("settings did not persist: %+v", reloaded)
 	}
-	if reloaded.PluginMarkets[0].Mirrors["gitee"] == "" {
+	if reloaded.PluginMarkets[0].Mirrors["atomgit"] == "" {
 		t.Fatalf("expected official market mirrors to be backfilled")
+	}
+	if !strings.Contains(reloaded.PluginMarkets[0].Mirrors["atomgit"], "https://api.atomgit.com/api/v5/repos/yang0/handraw-plugins/raw/index.json?ref=main") {
+		t.Fatalf("unexpected atomgit mirror URL: %q", reloaded.PluginMarkets[0].Mirrors["atomgit"])
+	}
+
+	// Legacy settings.json with preferredMarketMirror="gitee" and gitee mirror map seamlessly upgrades.
+	if err := os.WriteFile(appdir.Settings(), []byte(`{
+		"preferredMarketMirror": "gitee",
+		"pluginMarkets": [{
+			"id": "handraw-official",
+			"name": "手绘风官方插件市场",
+			"url": "https://raw.githubusercontent.com/yang0/handraw-plugins/main/index.json",
+			"mirrors": {"gitee": "https://gitee.com/yang02010/handraw-plugins/raw/main/index.json"},
+			"official": true,
+			"enabled": true
+		}]
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	Reset()
+	migrated := Get()
+	if migrated.PreferredMarketMirror != "atomgit" {
+		t.Fatalf("expected legacy preferredMarketMirror=gitee migrated to atomgit, got %q", migrated.PreferredMarketMirror)
+	}
+	if _, hasOld := migrated.PluginMarkets[0].Mirrors["gitee"]; hasOld {
+		t.Fatalf("expected legacy gitee mirror removed from official source: %+v", migrated.PluginMarkets[0].Mirrors)
+	}
+	if migrated.PluginMarkets[0].Mirrors["atomgit"] == "" || migrated.PluginMarkets[0].Mirrors["github"] == "" {
+		t.Fatalf("expected atomgit and github mirrors backfilled: %+v", migrated.PluginMarkets[0].Mirrors)
 	}
 
 	// EnsureClipToken / RotateClipToken / EnsureTelemetryID

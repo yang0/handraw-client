@@ -220,7 +220,7 @@
 ### F7 版本检查和增量更新
 
 - 检查时机：每次启动、此后每 6 小时；设置页可以手动检查。
-- 版本信息来自 GitHub Releases（程序 `latest.yml`、资源包 `manifest.json`）；GitHub 不可达时依次回退到 Gitee 镜像和网站静态地址。
+- 版本信息来自官网静态地址（`latest.json`）；不可达时依次回退到 AtomGit 镜像和 GitHub Releases。
 - 有新版本时顶栏显示「有更新」，点击显示版本号和更新说明，按钮「立即更新」。
 - 两类更新分开：
   1. **程序更新**：下载新版本程序（约 25–30 MB），校验 SHA-256 和 ed25519 签名后替换，提示「重启以完成更新」，也可以选择下次启动时更新（见 5.1.2）。
@@ -374,7 +374,7 @@ handraw.exe / 手绘风.app（一个 Go 程序）
 
 参照 Magpie 的更新方式，不依赖 Apple/Windows 代码签名：
 
-- 每次启动和每 6 小时读取 GitHub Releases 最新版本（GitHub 不可达时回退到 Gitee 镜像、网站静态地址）。
+- 每次启动和每 6 小时读取官网静态地址（不可达时回退到 AtomGit 镜像、GitHub Releases）最新版本。
 - 每个版本发布 `SHA256SUMS` 和 `SHA256SUMS.sig`。签名用项目自己的 ed25519 私钥（存在 GitHub Actions 密钥中），公钥内置在程序里。签名内容为 `handraw release <版本号>` + `SHA256SUMS`，所以一个签名只对一个版本有效，防止降级攻击。
 - 客户端下载新版本 → 校验 SHA-256 和签名 → 替换程序文件 → 提示「重启以完成更新」。校验失败则丢弃，保留旧版本。
 - **程序更新**：Go 程序约 25–30 MB，按整个文件下载（不做二进制差分，体积已经可接受）；为后续保留差分包扩展点。
@@ -420,7 +420,7 @@ Windows：`%APPDATA%\handraw-client`；macOS：`~/Library/Application Support/ha
 ### 5.4 发布与更新
 
 - 仓库：公开仓库 https://github.com/yang0/handraw-client 。
-- GitHub Actions 在 Windows（x64、arm64）和 macOS（arm64、amd64）上构建，产出 `handraw-windows-amd64.exe`、`handraw-darwin-arm64.dmg` 等，连同 `SHA256SUMS`、`SHA256SUMS.sig` 发布到 Releases，并同步到 Gitee 镜像。
+- GitHub Actions 在 Windows（x64、arm64）和 macOS（arm64、amd64）上构建，产出 `handraw-windows-amd64.exe`、`handraw-darwin-arm64.dmg` 等，连同 `SHA256SUMS`、`SHA256SUMS.sig` 发布到 Releases，并同步到 AtomGit 镜像。
 - 资源包：由 handraw-style 仓库生成 `manifest.json`（路径、大小、SHA-256、资源版本），版本号与程序独立，同样签名。
 
 ### 5.5 开发流程
@@ -473,7 +473,7 @@ Windows：`%APPDATA%\handraw-client`；macOS：`~/Library/Application Support/ha
 | M4 自建与社区 | 从参考图新建画风、图型、同步；以图找风格；收藏与网站历史；首页发现 | W4、W6、W7、W8 |
 | M5 系列与文章 | 系列图、CSV 批量、文章到图文、批注改图 | |
 | M6 画布 | 自由画布、节点模式、工作流模板、助手搭建 | |
-| M7 生态 | 社区插件（页面、面板、菜单动作、生图接口插件）、插件市场；资源包增量更新完善；CI 发布与 Gitee 镜像 | |
+| M7 生态 | 社区插件（页面、面板、菜单动作、生图接口插件）、插件市场；资源包增量更新完善；CI 发布与 AtomGit 镜像 | |
 
 ---
 

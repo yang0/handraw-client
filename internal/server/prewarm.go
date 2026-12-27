@@ -8,11 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/yang0/handraw-client/internal/galleries"
 	"github.com/yang0/handraw-client/internal/harnesses"
 	"github.com/yang0/handraw-client/internal/plugins"
 	"github.com/yang0/handraw-client/internal/settings"
-	"github.com/yang0/handraw-client/internal/skills"
 )
 
 var (
@@ -165,13 +163,13 @@ func (s *Server) prewarmStage3(ctx context.Context) {
 		return
 	}
 	st := settings.Get()
-	mirror := firstStr(st.PreferredMarketMirror, galleries.RuiCMirrorGitee)
+	mirror := settings.NormalizeMarketMirror(st.PreferredMarketMirror)
 	tasks := []func(context.Context){
 		func(c context.Context) { s.prewarmLocalSnapshots(c) },
 		func(c context.Context) { s.prewarmPluginMarkets(c) },
 		func(c context.Context) { _, _ = s.refreshSWRCacheSync(c, s.galleryMarketSWROptions(mirror, false)) },
 		func(c context.Context) {
-			skillMirror := firstStr(st.PreferredMarketMirror, skills.SkillMirrorGitee)
+			skillMirror := settings.NormalizeMarketMirror(st.PreferredMarketMirror)
 			_, _ = s.refreshSWRCacheSync(c, s.skillMarketSWROptions(skillMirror, false))
 		},
 	}
@@ -341,7 +339,7 @@ func (s *Server) prewarmPluginMarkets(ctx context.Context) {
 		return
 	}
 	st := settings.Get()
-	mirror := firstStr(st.PreferredMarketMirror, "gitee")
+	mirror := settings.NormalizeMarketMirror(st.PreferredMarketMirror)
 	sources := st.PluginMarkets
 	if len(sources) == 0 {
 		sources = settings.DefaultPluginMarkets()

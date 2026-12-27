@@ -45,14 +45,16 @@ macOS 验证完成后，手动运行 Release，`tag` 填同一个版本、`platf
 
 客户端只在 Release 里有本平台安装包和签名文件时才提示更新（v0.6.0 起）。v0.5.0 及更早的 macOS 客户端会先看到新版本，点更新时提示“新版本没有 handraw-darwin-… 安装包”，补齐 macOS 安装包后即可正常更新。
 
-## 备用更新源自动同步（Gitee & 官网镜像）
+## 备用更新源自动同步（AtomGit & 官网镜像）
 
-客户端默认按顺序尝试 3 个更新源：Gitee Releases（默认主源）→ `https://handraw-style.com/static/client/latest.json`（官网镜像）→ GitHub Releases。
+客户端元数据检查默认按顺序尝试 3 个更新源：`https://handraw-style.com/static/client/latest.json`（官网镜像主源）→ AtomGit Releases API → GitHub Releases API；安装包下载优先使用 AtomGit 国内源并自动回退官网镜像 / GitHub（资源包更新默认优先官网镜像 → AtomGit → GitHub）。
 
-- **官网镜像 & Gitee Releases 安装包自动同步（已全部自动生效）**：
-  - 国内生产服务器上的 `handraw-sync-client.timer` 每 **5 分钟**自动检测 GitHub 最新签名版本，校验 SHA256 后原子发布到 `https://handraw-style.com/static/client/latest.json`，并同时通过国内高速链路把全部签名安装包与 `SHA256SUMS` / `SHA256SUMS.sig` 自动同步到 `yang02010/handraw-client` 的 Gitee Releases（避免 GitHub Actions 美国节点跨境直传 Gitee 被限速）。
-- **Gitee 代码仓库自动同步（与 `handraw-style` 一致，已配置 `GITEE_RSA_PRIVATE_KEY`）**：
-  - 每次推送到 GitHub `main` 分支或 `v*` 标签，`.github/workflows/mirror-gitee.yml` 会通过 SSH 自动同步代码与标签到 `yang02010/handraw-client`。
+- **官网镜像 & AtomGit Releases 安装包同步**：
+  - 国内生产服务器上的 `handraw-sync-client.timer` 每 **5 分钟**自动检测 GitHub 最新签名版本，校验 SHA256 后原子发布到 `https://handraw-style.com/static/client/latest.json`，并可同步签名安装包与 `SHA256SUMS` / `SHA256SUMS.sig` 到 `https://atomgit.com/yang0/handraw-client/releases`。
+  - 如需在 GitHub Actions 中直接上传 Release 附件到 AtomGit，可配置仓库 Secret `ATOMGIT_TOKEN`（可选变量 `ATOMGIT_OWNER` 默认 `yang0`、`ATOMGIT_REPO` 默认 `handraw-client`），流水线会调用 `tools/mirror-atomgit.py` 上传；未配置时自动跳过且不影响发版。
+- **AtomGit 代码仓库同步**：
+  - AtomGit 仓库（`https://atomgit.com/yang0/handraw-client`）已开启从 GitHub 的内置 **Pull Mirror** 自动同步代码与标签。
+  - `.github/workflows/mirror-atomgit.yml` 作为可选的 SSH 主动推送工作流：仅在配置了 Secret `ATOMGIT_RSA_PRIVATE_KEY` 时向 `git@atomgit.com:yang0/handraw-client.git` 推送 `main` 与 `v*` 标签，未配置时自动跳过。
 
 ## 已知限制
 

@@ -133,17 +133,17 @@ type (
 	PromptPackMarketSource = MarketSource
 )
 
-func officialMarket(id, name, githubRepo, giteeRepo string) []MarketSource {
+func officialMarket(id, name, githubRepo, atomGitRepo string) []MarketSource {
 	gh := "https://raw.githubusercontent.com/" + githubRepo + "/main/index.json"
-	gt := "https://gitee.com/" + giteeRepo + "/raw/main/index.json"
+	ag := "https://api.atomgit.com/api/v5/repos/" + atomGitRepo + "/raw/index.json?ref=main"
 	return []MarketSource{
 		{
 			ID:   id,
 			Name: name,
 			URL:  gh,
 			Mirrors: map[string]string{
-				"gitee":  gt,
-				"github": gh,
+				"atomgit": ag,
+				"github":  gh,
 			},
 			Official: true,
 			Enabled:  true,
@@ -163,8 +163,17 @@ func backfillOfficialMarkets(markets, defaults []MarketSource) []MarketSource {
 		if markets[i].ID == def.ID && strings.EqualFold(strings.TrimSpace(markets[i].URL), def.URL) {
 			if len(markets[i].Mirrors) == 0 {
 				markets[i].Mirrors = map[string]string{
-					"gitee":  def.Mirrors["gitee"],
-					"github": def.Mirrors["github"],
+					"atomgit": def.Mirrors["atomgit"],
+					"github":  def.Mirrors["github"],
+				}
+			} else {
+				// Seamlessly migrate legacy Gitee mirror entries on official sources (#960).
+				delete(markets[i].Mirrors, "gitee")
+				if strings.TrimSpace(markets[i].Mirrors["atomgit"]) == "" {
+					markets[i].Mirrors["atomgit"] = def.Mirrors["atomgit"]
+				}
+				if strings.TrimSpace(markets[i].Mirrors["github"]) == "" {
+					markets[i].Mirrors["github"] = def.Mirrors["github"]
 				}
 			}
 		}
@@ -174,22 +183,22 @@ func backfillOfficialMarkets(markets, defaults []MarketSource) []MarketSource {
 
 // DefaultPluginMarkets returns the built-in official plugin market sources.
 func DefaultPluginMarkets() []PluginMarketSource {
-	return officialMarket("handraw-official", "手绘风官方插件市场", "yang0/handraw-plugins", "yang02010/handraw-plugins")
+	return officialMarket("handraw-official", "手绘风官方插件市场", "yang0/handraw-plugins", "yang0/handraw-plugins")
 }
 
 // DefaultSkillMarkets returns the built-in official AI Skills market sources.
 func DefaultSkillMarkets() []SkillMarketSource {
-	return officialMarket("handraw-skills-official", "手绘风官方 Skills 市场", "yang0/handraw-skills", "yang02010/handraw-skills")
+	return officialMarket("handraw-skills-official", "手绘风官方 Skills 市场", "yang0/handraw-skills", "yang0/handraw-skills")
 }
 
 // DefaultGalleryMarkets returns the built-in official extension gallery market sources.
 func DefaultGalleryMarkets() []GalleryMarketSource {
-	return officialMarket("handraw-galleries-official", "手绘风官方图库市场", "yang0/handraw-galleries", "yang02010/handraw-galleries")
+	return officialMarket("handraw-galleries-official", "手绘风官方图库市场", "yang0/handraw-galleries", "yang0/handraw-galleries")
 }
 
 // DefaultPromptPackMarkets returns the built-in official extension prompt pack market sources (#480).
 func DefaultPromptPackMarkets() []PromptPackMarketSource {
-	return officialMarket("handraw-prompt-packs-official", "手绘风官方提示词库市场", "yang0/handraw-prompt-packs", "yang02010/handraw-prompt-packs")
+	return officialMarket("handraw-prompt-packs-official", "手绘风官方提示词库市场", "yang0/handraw-prompt-packs", "yang0/handraw-prompt-packs")
 }
 
 type Settings struct {
@@ -223,7 +232,7 @@ type Settings struct {
 	SceneModels                 map[string]string        `json:"sceneModels,omitempty"` // per-scene text/planning model overrides (#119)
 	Plugins                     map[string]bool          `json:"plugins"`
 	PluginConfig                map[string]any           `json:"pluginConfig"`
-	PreferredMarketMirror       string                   `json:"preferredMarketMirror,omitempty"` // gitee | github (#127)
+	PreferredMarketMirror       string                   `json:"preferredMarketMirror,omitempty"` // atomgit | github (#127, #960)
 	PluginMarkets               []PluginMarketSource     `json:"pluginMarkets,omitempty"`
 	GalleryMarkets              []GalleryMarketSource    `json:"galleryMarkets,omitempty"`
 	PromptPackMarkets           []PromptPackMarketSource `json:"promptPackMarkets,omitempty"`
@@ -402,7 +411,7 @@ func Defaults() Settings {
 		SceneModels:                 map[string]string{},
 		Plugins:                     map[string]bool{},
 		PluginConfig:                map[string]any{},
-		PreferredMarketMirror:       "gitee",
+		PreferredMarketMirror:       "atomgit",
 		PluginMarkets:               DefaultPluginMarkets(),
 		GalleryMarkets:              DefaultGalleryMarkets(),
 		PromptPackMarkets:           DefaultPromptPackMarkets(),
@@ -562,6 +571,15 @@ func NormalizeAutoUpdateMode(raw string, legacyAutoCheck bool) string {
 	}
 }
 
+// NormalizeMarketMirror maps empty or legacy "gitee" values to "atomgit"
+// while keeping explicit "github" (#960).
+func NormalizeMarketMirror(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), "github") {
+		return "github"
+	}
+	return "atomgit"
+}
+
 // EffectiveAutoUpdateMode returns the normalized auto-update mode.
 func (s Settings) EffectiveAutoUpdateMode() string {
 	return NormalizeAutoUpdateMode(s.AutoUpdateMode, s.AutoCheckUpdate)
@@ -580,9 +598,7 @@ func clone(s Settings) Settings {
 	if out.PluginConfig == nil {
 		out.PluginConfig = map[string]any{}
 	}
-	if out.PreferredMarketMirror != "github" {
-		out.PreferredMarketMirror = "gitee"
-	}
+	out.PreferredMarketMirror = NormalizeMarketMirror(out.PreferredMarketMirror)
 	out.AutoUpdateMode = NormalizeAutoUpdateMode(out.AutoUpdateMode, out.AutoCheckUpdate)
 	out.AutoCheckUpdate = out.AutoUpdateMode != "off"
 	out.PluginMarkets = backfillOfficialMarkets(out.PluginMarkets, DefaultPluginMarkets())
@@ -615,9 +631,7 @@ func load() Settings {
 	if s.WorksDir == "" {
 		s.WorksDir = appdir.DefaultWorks()
 	}
-	if s.PreferredMarketMirror != "github" {
-		s.PreferredMarketMirror = "gitee"
-	}
+	s.PreferredMarketMirror = NormalizeMarketMirror(s.PreferredMarketMirror)
 	s.AutoUpdateMode = NormalizeAutoUpdateMode(s.AutoUpdateMode, s.AutoCheckUpdate)
 	s.AutoCheckUpdate = s.AutoUpdateMode != "off"
 	s.PluginMarkets = backfillOfficialMarkets(s.PluginMarkets, DefaultPluginMarkets())

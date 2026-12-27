@@ -214,10 +214,8 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) (any, err
 		}
 		if body.PreferredMarketMirror != nil {
 			m := strings.ToLower(strings.TrimSpace(*body.PreferredMarketMirror))
-			if m == "github" {
-				st.PreferredMarketMirror = "github"
-			} else if m == "gitee" {
-				st.PreferredMarketMirror = "gitee"
+			if m == "github" || m == "atomgit" || m == "gitee" {
+				st.PreferredMarketMirror = settings.NormalizeMarketMirror(m)
 			}
 		}
 		if body.LastRecipeID != nil {

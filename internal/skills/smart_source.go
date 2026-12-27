@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -32,10 +33,10 @@ const (
 	maxStageSessions       = 12
 )
 
-// ParsedSource describes a normalized user input (GitHub/Gitee/shorthand/npx/URL/local).
+// ParsedSource describes a normalized user input (GitHub/AtomGit/Gitee/shorthand/npx/URL/local).
 type ParsedSource struct {
 	Raw          string `json:"raw"`
-	Kind         string `json:"kind"` // github | gitee | url | local | upload
+	Kind         string `json:"kind"` // github | atomgit | gitee | url | local | upload
 	Owner        string `json:"owner,omitempty"`
 	Repo         string `json:"repo,omitempty"`
 	Branch       string `json:"branch,omitempty"`
@@ -168,13 +169,13 @@ var (
 	reNpxSkillsFlag  = regexp.MustCompile(`(?i)--skill(?:=|\s+)([^\s]+)`)
 )
 
-// ParseSmartSourceInput normalizes GitHub/Gitee URLs, owner/repo shorthand,
+// ParseSmartSourceInput normalizes GitHub/AtomGit/Gitee URLs, owner/repo shorthand,
 // `npx skills add ...` commands, HTTP direct links, and local paths.
 func ParseSmartSourceInput(raw string) (ParsedSource, error) {
 	s := strings.TrimSpace(raw)
 	s = strings.Trim(s, `"'`+"`")
 	if s == "" {
-		return ParsedSource{}, errors.New("请粘贴 GitHub/Gitee 仓库链接、命令或本地路径")
+		return ParsedSource{}, errors.New("请粘贴 GitHub/AtomGit 仓库链接、命令或本地路径")
 	}
 	out := ParsedSource{Raw: s}
 
@@ -212,7 +213,7 @@ func ParseSmartSourceInput(raw string) (ParsedSource, error) {
 	}
 
 	// Shorthand owner/repo[/subpath]
-	if !strings.Contains(s, "://") && !strings.HasPrefix(s, "github.com/") && !strings.HasPrefix(s, "gitee.com/") {
+	if !strings.Contains(s, "://") && !strings.HasPrefix(s, "github.com/") && !strings.HasPrefix(s, "atomgit.com/") && !strings.HasPrefix(s, "gitee.com/") {
 		if m := reOwnerRepoShort.FindStringSubmatch(s); len(m) >= 3 && !strings.Contains(m[1], ".") {
 			owner, repo := m[1], strings.TrimSuffix(m[2], ".git")
 			sub := strings.Trim(m[3], "/")
@@ -225,7 +226,7 @@ func ParseSmartSourceInput(raw string) (ParsedSource, error) {
 		}
 	}
 
-	if strings.HasPrefix(strings.ToLower(s), "github.com/") || strings.HasPrefix(strings.ToLower(s), "gitee.com/") {
+	if strings.HasPrefix(strings.ToLower(s), "github.com/") || strings.HasPrefix(strings.ToLower(s), "atomgit.com/") || strings.HasPrefix(strings.ToLower(s), "gitee.com/") {
 		s = "https://" + s
 	}
 
@@ -237,7 +238,7 @@ func ParseSmartSourceInput(raw string) (ParsedSource, error) {
 			out.LocalPath = filepath.Clean(s)
 			return out, nil
 		}
-		return ParsedSource{}, fmt.Errorf("无法识别该来源：%s（支持 GitHub/Gitee 链接、owner/repo、npx skills add 命令或本地路径）", s)
+		return ParsedSource{}, fmt.Errorf("无法识别该来源：%s（支持 GitHub/AtomGit/Gitee 链接、owner/repo、npx skills add 命令或本地路径）", s)
 	}
 
 	host := strings.ToLower(pu.Host)
@@ -266,6 +267,53 @@ func ParseSmartSourceInput(raw string) (ParsedSource, error) {
 				} else {
 					out.Subpath = strings.Trim(rest, "/")
 				}
+			}
+		}
+		return out, nil
+	}
+
+	if (host == "atomgit.com" || host == "www.atomgit.com") && len(segs) >= 2 {
+		owner, repo := segs[0], strings.TrimSuffix(segs[1], ".git")
+		out.Kind = "atomgit"
+		out.Owner = owner
+		out.Repo = repo
+		out.CanonicalURL = fmt.Sprintf("https://atomgit.com/%s/%s", owner, repo)
+		if len(segs) >= 5 && segs[2] == "-" && (segs[3] == "tree" || segs[3] == "blob") {
+			segs = append(segs[:2], segs[3:]...)
+		}
+		if len(segs) >= 4 && (segs[2] == "tree" || segs[2] == "blob") {
+			out.Branch = segs[3]
+			if len(segs) >= 5 {
+				rest := strings.Join(segs[4:], "/")
+				if segs[2] == "blob" && strings.EqualFold(path.Base(rest), "SKILL.md") {
+					d := path.Dir(rest)
+					if d != "." {
+						out.Subpath = d
+					}
+				} else {
+					out.Subpath = strings.Trim(rest, "/")
+				}
+			}
+		}
+		return out, nil
+	}
+
+	if host == "api.atomgit.com" && len(segs) >= 6 && segs[0] == "api" && segs[1] == "v5" && segs[2] == "repos" && segs[5] == "raw" {
+		owner, repo := segs[3], strings.TrimSuffix(segs[4], ".git")
+		out.Kind = "atomgit"
+		out.Owner = owner
+		out.Repo = repo
+		out.Branch = strings.TrimSpace(pu.Query().Get("ref"))
+		out.CanonicalURL = fmt.Sprintf("https://atomgit.com/%s/%s", owner, repo)
+		if len(segs) >= 7 {
+			rest := strings.Join(segs[6:], "/")
+			if strings.EqualFold(path.Base(rest), "SKILL.md") {
+				d := path.Dir(rest)
+				if d != "." {
+					out.Subpath = d
+				}
+			} else {
+				out.Subpath = strings.Trim(rest, "/")
 			}
 		}
 		return out, nil
@@ -320,6 +368,8 @@ func ScanSmartSource(ctx context.Context, rawSource string, planID string) (*Sca
 		return scanLocalPath(ps, planID)
 	case "github":
 		return scanGitRepoArchive(ctx, ps, planID)
+	case "atomgit":
+		return scanAtomGitRepo(ctx, ps, planID)
 	case "gitee":
 		return scanGitRepoArchive(ctx, ps, planID)
 	case "url":
@@ -416,7 +466,7 @@ func scanDirectURL(ctx context.Context, ps ParsedSource, planID string) (*ScanBu
 	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if strings.Contains(ct, "text/html") && !strings.HasPrefix(strings.TrimSpace(string(raw)), "---") {
-		return nil, errors.New("该链接返回了 HTML 网页而非 Skill 文件或压缩包，请改贴 GitHub/Gitee 仓库链接")
+		return nil, errors.New("该链接返回了 HTML 网页而非 Skill 文件或压缩包，请改贴 GitHub/AtomGit/Gitee 仓库链接")
 	}
 	pu, _ := url.Parse(ps.CanonicalURL)
 	fname := path.Base(pu.Path)
@@ -429,6 +479,82 @@ func scanDirectURL(ctx context.Context, ps ParsedSource, planID string) (*ScanBu
 	}
 	b.Source = ps
 	return b, nil
+}
+
+// scanAtomGitRepo clones an AtomGit repository via shallow git clone because
+// AtomGit's anonymous zipball/metadata endpoints return 401 and web archive URLs
+// serve HTML SPA shells (#960).
+func scanAtomGitRepo(ctx context.Context, ps ParsedSource, planID string) (*ScanBundle, error) {
+	gitBin, err := exec.LookPath("git")
+	if err != nil || gitBin == "" {
+		return nil, errors.New("未检测到本机 git，无法拉取 AtomGit 仓库；请安装 git 或改用 GitHub 仓库链接")
+	}
+	stageDir, err := os.MkdirTemp("", "handraw-skill-stage-*")
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(ps.Branch, "-") {
+		return nil, fmt.Errorf("非法的分支名称：%s", ps.Branch)
+	}
+	cloneURL := fmt.Sprintf("https://atomgit.com/%s/%s.git", ps.Owner, ps.Repo)
+	branches := []string{"main", "master"}
+	if ps.Branch != "" {
+		branches = []string{ps.Branch}
+	}
+	var lastErr error
+	cloned := false
+	for _, br := range branches {
+		_ = os.RemoveAll(stageDir)
+		if mkErr := os.MkdirAll(stageDir, 0o755); mkErr != nil {
+			lastErr = mkErr
+			break
+		}
+		gctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		cmd := exec.CommandContext(gctx, gitBin, "clone", "--depth", "1", "--branch", br, "--single-branch", "--", cloneURL, stageDir)
+		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "GIT_ASKPASS=")
+		out, cerr := cmd.CombinedOutput()
+		cancel()
+		if cerr == nil {
+			ps.Branch = br
+			cloned = true
+			break
+		}
+		msg := strings.TrimSpace(string(out))
+		if len(msg) > 200 {
+			msg = msg[len(msg)-200:]
+		}
+		lastErr = fmt.Errorf("%v (%s)", cerr, msg)
+	}
+	if !cloned {
+		_ = os.RemoveAll(stageDir)
+		return nil, fmt.Errorf("无法拉取 AtomGit 仓库 %s/%s（请确认仓库公开且网络可访问）：%v", ps.Owner, ps.Repo, lastErr)
+	}
+	_ = os.RemoveAll(filepath.Join(stageDir, ".git"))
+	scanRoot := stageDir
+	if ps.Subpath != "" {
+		cleanStage := filepath.Clean(stageDir)
+		target := filepath.Clean(filepath.Join(cleanStage, filepath.FromSlash(ps.Subpath)))
+		rel, rErr := filepath.Rel(cleanStage, target)
+		if rErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			_ = os.RemoveAll(stageDir)
+			return nil, fmt.Errorf("非法的子路径：%s", ps.Subpath)
+		}
+		if st, err := os.Stat(target); err == nil {
+			if st.IsDir() {
+				scanRoot = target
+			} else {
+				scanRoot = filepath.Dir(target)
+			}
+		}
+	}
+	bundle, err := buildScanBundleFromRoot(scanRoot, false, ps, ps.Repo, planID)
+	if err != nil {
+		_ = os.RemoveAll(stageDir)
+		return nil, err
+	}
+	bundle.StageDir = stageDir
+	bundle.OwnsStageDir = true
+	return bundle, nil
 }
 
 func scanGitRepoArchive(ctx context.Context, ps ParsedSource, planID string) (*ScanBundle, error) {
@@ -530,7 +656,13 @@ func scanGitRepoArchive(ctx context.Context, ps ParsedSource, planID string) (*S
 
 	scanRoot := stageDir
 	if ps.Subpath != "" {
-		target := filepath.Join(stageDir, filepath.FromSlash(ps.Subpath))
+		cleanStage := filepath.Clean(stageDir)
+		target := filepath.Clean(filepath.Join(cleanStage, filepath.FromSlash(ps.Subpath)))
+		rel, rErr := filepath.Rel(cleanStage, target)
+		if rErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			_ = os.RemoveAll(stageDir)
+			return nil, fmt.Errorf("非法的子路径：%s", ps.Subpath)
+		}
 		if st, err := os.Stat(target); err == nil {
 			if st.IsDir() {
 				scanRoot = target
@@ -539,7 +671,14 @@ func scanGitRepoArchive(ctx context.Context, ps ParsedSource, planID string) (*S
 			}
 		}
 	}
-	return buildScanBundleFromRoot(scanRoot, true, ps, ps.Repo, planID)
+	bundle, err := buildScanBundleFromRoot(scanRoot, false, ps, ps.Repo, planID)
+	if err != nil {
+		_ = os.RemoveAll(stageDir)
+		return nil, err
+	}
+	bundle.StageDir = stageDir
+	bundle.OwnsStageDir = true
+	return bundle, nil
 }
 
 func extractArchiveToStage(raw []byte, stageDir string) error {

@@ -16,7 +16,7 @@ func TestUnifiedMarketsSkillsAndPreferredMirror(t *testing.T) {
 		skills.ClearMarketCache()
 	})
 
-	var skillGiteeHits, skillGithubHits int
+	var skillAtomGitHits, skillGithubHits int
 
 	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -44,15 +44,15 @@ func TestUnifiedMarketsSkillsAndPreferredMirror(t *testing.T) {
 							"type": "skill-md",
 							"url":  "http://" + r.Host + "/skills/github/SKILL.md",
 							"mirrors": map[string]string{
-								"gitee":  "http://" + r.Host + "/skills/gitee/SKILL.md",
-								"github": "http://" + r.Host + "/skills/github/SKILL.md",
+								"atomgit": "http://" + r.Host + "/skills/atomgit/SKILL.md",
+								"github":  "http://" + r.Host + "/skills/github/SKILL.md",
 							},
 						},
 					},
 				},
 			})
-		case "/skills/gitee/SKILL.md":
-			skillGiteeHits++
+		case "/skills/atomgit/SKILL.md":
+			skillAtomGitHits++
 			w.WriteHeader(http.StatusBadGateway)
 		case "/skills/github/SKILL.md":
 			skillGithubHits++
@@ -66,7 +66,7 @@ func TestUnifiedMarketsSkillsAndPreferredMirror(t *testing.T) {
 	srv, _ := setupTestServer(t, "")
 	h := srv.Handler()
 
-	// 1. Global PreferredMarketMirror persists via PATCH /api/settings.
+	// 1. Global PreferredMarketMirror persists via PATCH /api/settings, and legacy "gitee" normalizes to "atomgit".
 	if rr := doReq(t, h, srv.Token, "PATCH", "/api/settings", map[string]any{"preferredMarketMirror": "github"}); rr.Code != 200 {
 		t.Fatalf("PATCH preferredMarketMirror=github failed: %d %s", rr.Code, rr.Body.String())
 	}
@@ -74,15 +74,24 @@ func TestUnifiedMarketsSkillsAndPreferredMirror(t *testing.T) {
 	if !strings.Contains(rrSet.Body.String(), `"preferredMarketMirror":"github"`) {
 		t.Fatalf("expected preferredMarketMirror=github persisted, got %s", rrSet.Body.String())
 	}
-	// Reset back to gitee to test gitee -> github failover below.
+	_ = doReq(t, h, srv.Token, "PATCH", "/api/settings", map[string]any{"preferredMarketMirror": "atomgit"})
+	rrSetAtom := doReq(t, h, srv.Token, "GET", "/api/settings", nil)
+	if !strings.Contains(rrSetAtom.Body.String(), `"preferredMarketMirror":"atomgit"`) {
+		t.Fatalf("expected preferredMarketMirror=atomgit persisted, got %s", rrSetAtom.Body.String())
+	}
+	_ = doReq(t, h, srv.Token, "PATCH", "/api/settings", map[string]any{"preferredMarketMirror": "github"})
 	_ = doReq(t, h, srv.Token, "PATCH", "/api/settings", map[string]any{"preferredMarketMirror": "gitee"})
+	rrSetNorm := doReq(t, h, srv.Token, "GET", "/api/settings", nil)
+	if !strings.Contains(rrSetNorm.Body.String(), `"preferredMarketMirror":"atomgit"`) {
+		t.Fatalf("expected legacy gitee normalized to atomgit, got %s", rrSetNorm.Body.String())
+	}
 
 	// 2. Official skill market source cannot be deleted.
 	if rr := doReq(t, h, srv.Token, "DELETE", "/api/skills/market/sources/handraw-skills-official", nil); rr.Code != 400 {
 		t.Fatalf("expected 400 deleting official skill market source, got %d", rr.Code)
 	}
 
-	// 3. Subscribe custom Skills market & install with gitee->github failover.
+	// 3. Subscribe custom Skills market & install with atomgit->github failover.
 	rrAddSk := doReq(t, h, srv.Token, "POST", "/api/skills/market/sources", map[string]any{
 		"url": mockSrv.URL + "/skills/index.json",
 	})
@@ -96,13 +105,13 @@ func TestUnifiedMarketsSkillsAndPreferredMirror(t *testing.T) {
 
 	rrInstSk := doReq(t, h, srv.Token, "POST", "/api/skills/market/install", map[string]any{
 		"id":     "test-polish-skill",
-		"mirror": "gitee",
+		"mirror": "atomgit",
 	})
 	if rrInstSk.Code != 200 {
 		t.Fatalf("POST /api/skills/market/install failed: %d %s", rrInstSk.Code, rrInstSk.Body.String())
 	}
-	if skillGiteeHits == 0 || skillGithubHits == 0 {
-		t.Fatalf("expected skill install failover gitee->github, got gitee=%d github=%d", skillGiteeHits, skillGithubHits)
+	if skillAtomGitHits == 0 || skillGithubHits == 0 {
+		t.Fatalf("expected skill install failover atomgit->github, got atomgit=%d github=%d", skillAtomGitHits, skillGithubHits)
 	}
 
 	// 4. Remove custom market source cleanly.
