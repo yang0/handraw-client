@@ -291,6 +291,7 @@ func (s *Server) createInspirationThemes(w http.ResponseWriter, r *http.Request)
 		temp := 1.0
 		res, sErr := s.Site.AIChat(ctx, site.AIChatRequest{
 			Capability:   "text",
+			Model:        route.Model,
 			Messages:     msgs,
 			JSONMode:     true,
 			Temperature:  &temp,

@@ -83,8 +83,8 @@ func TestTextAndVisionModelsDiscoveryAndCustomRelayRouting(t *testing.T) {
 				"ok": true,
 				"specifications": [{"model":"seedream-4.5","name":"Seedream 4.5","resolution":"1k","priceCents":10,"enabled":true}],
 				"aiModels": [
-					{"id":"deepseek-v3","name":"DeepSeek V3","capability":"text","isDefaultText":true,"isDefaultVision":false,"inputPriceMicrosPerM":240000,"outputPriceMicrosPerM":980000},
-					{"id":"gemini-2.5-flash","name":"Gemini 2.5 Flash","capability":"both","isDefaultText":false,"isDefaultVision":true,"inputPriceMicrosPerM":300000,"outputPriceMicrosPerM":1200000}
+					{"id":"deepseek-v4.1-flash","name":"DeepSeek V4.1 Flash","capability":"both","isDefaultText":true,"isDefaultVision":true,"inputPriceMicrosPerM":240000,"outputPriceMicrosPerM":980000},
+					{"id":"gemini-helium","name":"Gemini Helium","capability":"text","isDefaultText":false,"isDefaultVision":false,"inputPriceMicrosPerM":1000000,"outputPriceMicrosPerM":5000000}
 				]
 			}`))
 		case "/api/studio/batch-plan":
@@ -158,7 +158,8 @@ func TestTextAndVisionModelsDiscoveryAndCustomRelayRouting(t *testing.T) {
 		t.Fatalf("vision test failed: %d %s", rrVisTest.Code, rrVisTest.Body.String())
 	}
 
-	// 2. Verify /api/models exposes abstract siteAI service entries (never leaking raw site model IDs) alongside textProviders (#45).
+	// 2. Verify /api/models preserves backward-compatible abstract capability entries ("text", "vision")
+	//    AND surfaces concrete public selectable site models (e.g. gemini-helium, deepseek-v4.1-flash) (#962).
 	rrMods := doReq(t, h, srv.Token, "GET", "/api/models", nil)
 	if rrMods.Code != 200 {
 		t.Fatalf("/api/models failed: %d %s", rrMods.Code, rrMods.Body.String())
@@ -168,15 +169,39 @@ func TestTextAndVisionModelsDiscoveryAndCustomRelayRouting(t *testing.T) {
 		TextProviders []map[string]any `json:"textProviders"`
 	}
 	_ = json.Unmarshal(rrMods.Body.Bytes(), &modsOut)
-	if len(modsOut.SiteAI) != 2 || len(modsOut.TextProviders) != 1 {
+	if len(modsOut.SiteAI) != 4 || len(modsOut.TextProviders) != 1 {
 		t.Fatalf("unexpected /api/models output: siteAI=%d textProvs=%d body=%s", len(modsOut.SiteAI), len(modsOut.TextProviders), rrMods.Body.String())
 	}
-	siteAIRaw, _ := json.Marshal(modsOut.SiteAI)
-	if strings.Contains(string(siteAIRaw), "deepseek-v3") || strings.Contains(string(siteAIRaw), "gemini-2.5-flash") {
-		t.Fatalf("expected /api/models siteAI not to expose internal site multimodal model names: %s", string(siteAIRaw))
+	var sawCapText, sawCapVision, sawHelium, sawDeepSeek bool
+	for _, entry := range modsOut.SiteAI {
+		id, _ := entry["id"].(string)
+		kind, _ := entry["kind"].(string)
+		sel, _ := entry["selectable"].(bool)
+		switch id {
+		case "text":
+			if kind == "capability" && !sel {
+				sawCapText = true
+			}
+		case "vision":
+			if kind == "capability" && !sel {
+				sawCapVision = true
+			}
+		case "gemini-helium":
+			if kind == "model" && sel && entry["capability"] == "text" {
+				sawHelium = true
+			}
+		case "deepseek-v4.1-flash":
+			if kind == "model" && sel && entry["capability"] == "both" {
+				sawDeepSeek = true
+			}
+		}
+	}
+	if !sawCapText || !sawCapVision || !sawHelium || !sawDeepSeek {
+		t.Fatalf("expected /api/models siteAI to include capability entries and selectable models (text=%v vision=%v helium=%v ds=%v): %+v",
+			sawCapText, sawCapVision, sawHelium, sawDeepSeek, modsOut.SiteAI)
 	}
 
-	// 3. Default (site:auto) and legacy site:<model> both call fixed online site endpoints without forwarding a site model name (#45).
+	// 3. Default (site:auto) calls fixed online site endpoints without forwarding a site model name.
 	rrExpandSite := doReq(t, h, srv.Token, "POST", "/api/prompt/expand", map[string]any{"theme": "咖啡屋", "style": "FA-001"})
 	if rrExpandSite.Code != 200 || !strings.Contains(rrExpandSite.Body.String(), `"source":"site"`) || lastSiteBatchSeed != "咖啡屋" || lastSiteBatchModel != "" {
 		t.Fatalf("expected online site expand without model override, got %d %s (seed=%q, model=%q)", rrExpandSite.Code, rrExpandSite.Body.String(), lastSiteBatchSeed, lastSiteBatchModel)
@@ -184,10 +209,10 @@ func TestTextAndVisionModelsDiscoveryAndCustomRelayRouting(t *testing.T) {
 	rrAnalyzeSite := doReq(t, h, srv.Token, "POST", "/api/mine/analyze", map[string]any{
 		"images":   []string{"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="},
 		"purpose":  "find",
-		"modelRef": "site:gemini-2.5-flash",
+		"modelRef": "site:vision",
 	})
-	if rrAnalyzeSite.Code != 200 || !strings.Contains(rrAnalyzeSite.Body.String(), `"source":"site"`) || lastSiteAnalyzeModel != "" || strings.Contains(rrAnalyzeSite.Body.String(), "gemini-2.5-flash") {
-		t.Fatalf("expected fixed online site analyze without model override/leak, got %d %s (model=%q)", rrAnalyzeSite.Code, rrAnalyzeSite.Body.String(), lastSiteAnalyzeModel)
+	if rrAnalyzeSite.Code != 200 || !strings.Contains(rrAnalyzeSite.Body.String(), `"source":"site"`) || lastSiteAnalyzeModel != "" {
+		t.Fatalf("expected fixed online site analyze without model override, got %d %s (model=%q)", rrAnalyzeSite.Code, rrAnalyzeSite.Body.String(), lastSiteAnalyzeModel)
 	}
 
 	// 4. Configure settings to use custom relay models directly (even while logged into website!).

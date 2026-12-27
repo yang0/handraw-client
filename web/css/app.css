@@ -14255,10 +14255,30 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   min-width: 0;
   gap: 1px;
 }
+.hm-model-name-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
 .hm-model-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.hm-site-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 8%, var(--paper));
+  color: var(--ink-muted);
+}
+.hm-site-badge.is-writing {
+  background: color-mix(in srgb, var(--accent) 12%, var(--paper));
+  color: var(--accent);
 }
 .hm-model-id {
   font-size: 10.5px;

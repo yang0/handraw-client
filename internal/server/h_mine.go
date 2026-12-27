@@ -2442,6 +2442,7 @@ func (s *Server) mineAnalyze(w http.ResponseWriter, r *http.Request) (any, error
 		}
 		aiRes, aiErr := s.Site.AIChat(r.Context(), site.AIChatRequest{
 			Capability:   "vision",
+			Model:        route.Model,
 			Messages:     []providers.ChatMessage{{Role: "user", Content: parts}},
 			JSONMode:     true,
 			FeatureScope: "vision_extract",
@@ -2449,7 +2450,7 @@ func (s *Server) mineAnalyze(w http.ResponseWriter, r *http.Request) (any, error
 		if aiErr != nil {
 			return nil, aiErr
 		}
-		return buildResult("site", aiRes.Service, "", aiRes.Content)
+		return buildResult("site", aiRes.Service, firstStr(aiRes.Model, route.Model), aiRes.Content)
 	}
 
 	analyzeWithProvider := func(tp settings.Provider, model string) (map[string]any, error) {
@@ -2606,6 +2607,7 @@ func (s *Server) mineDistillFromPrompt(ctx context.Context, kind, sourceText, mo
 	distillWithSite := func() (map[string]any, error) {
 		aiRes, aiErr := s.Site.AIChat(ctx, site.AIChatRequest{
 			Capability:   "text",
+			Model:        route.Model,
 			Messages:     []providers.ChatMessage{{Role: "user", Content: promptText}},
 			JSONMode:     true,
 			FeatureScope: "resource_distill",
@@ -2613,7 +2615,7 @@ func (s *Server) mineDistillFromPrompt(ctx context.Context, kind, sourceText, mo
 		if aiErr != nil {
 			return nil, aiErr
 		}
-		return finish("site", aiRes.Service, "", aiRes.Content)
+		return finish("site", aiRes.Service, firstStr(aiRes.Model, route.Model), aiRes.Content)
 	}
 
 	distillWithProvider := func(tp settings.Provider, model string) (map[string]any, error) {
@@ -2757,6 +2759,7 @@ func (s *Server) mineSuggestName(w http.ResponseWriter, r *http.Request) (any, e
 	suggestWithSite := func() (map[string]any, error) {
 		aiRes, aiErr := s.Site.AIChat(r.Context(), site.AIChatRequest{
 			Capability:   "text",
+			Model:        route.Model,
 			Messages:     []providers.ChatMessage{{Role: "user", Content: promptText}},
 			JSONMode:     true,
 			FeatureScope: "resource_name",
@@ -2764,7 +2767,7 @@ func (s *Server) mineSuggestName(w http.ResponseWriter, r *http.Request) (any, e
 		if aiErr != nil {
 			return nil, aiErr
 		}
-		return finish("site", aiRes.Service, aiRes.Content)
+		return finish("site", firstStr(aiRes.Model, route.Model, aiRes.Service), aiRes.Content)
 	}
 
 	suggestWithProvider := func(tp settings.Provider, model string) (map[string]any, error) {

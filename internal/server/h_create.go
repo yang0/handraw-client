@@ -2724,6 +2724,7 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 	planWithSiteAIChat := func() (map[string]any, error) {
 		res, err := s.Site.AIChat(r.Context(), site.AIChatRequest{
 			Capability:   "text",
+			Model:        route.Model,
 			Messages:     planMsgs,
 			JSONMode:     true,
 			FeatureScope: "article_plan",
@@ -2739,11 +2740,11 @@ func (s *Server) articlePlan(w http.ResponseWriter, r *http.Request) (any, error
 			"slots":             slots,
 			"recommendedStyles": styles,
 			"source":            "site",
-			"model":             firstStr(res.Service, "官方智能文字服务"),
+			"model":             firstStr(res.Model, route.Model, res.Service, "官方智能文字服务"),
 		}), nil
 	}
 	planWithSite := func() (map[string]any, error) {
-		if skillSuffix != "" {
+		if skillSuffix != "" || route.Model != "" {
 			return planWithSiteAIChat()
 		}
 		if res, err := planWithSiteEndpoint(); err == nil {
@@ -3163,10 +3164,11 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 		return s.enrichCanvasAssistantStyles(r.Context(), body.Prompt, normalizeCanvasAssistantResponse(body.Prompt, g)), nil
 	}
 	buildWithSite := func() (map[string]any, error) {
-		if skillBlock != "" {
+		if skillBlock != "" || route.Model != "" {
 			ask := buildAsk()
 			aiRes, aiErr := s.Site.AIChat(r.Context(), site.AIChatRequest{
 				Capability:   "text",
+				Model:        route.Model,
 				Messages:     []providers.ChatMessage{{Role: "user", Content: ask}},
 				JSONMode:     true,
 				FeatureScope: "canvas_assistant",
@@ -3179,6 +3181,9 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 				return nil, bad("官方文字服务返回的画布 JSON 无法解析")
 			}
 			g["source"] = "site"
+			if m := firstStr(aiRes.Model, route.Model); m != "" {
+				g["model"] = m
+			}
 			return s.enrichCanvasAssistantStyles(r.Context(), body.Prompt, normalizeCanvasAssistantResponse(body.Prompt, g)), nil
 		}
 		req := map[string]any{"prompt": body.Prompt}
@@ -3189,6 +3194,7 @@ func (s *Server) canvasAssistant(w http.ResponseWriter, r *http.Request) (any, e
 				ask := buildAsk()
 				aiRes, aiErr := s.Site.AIChat(r.Context(), site.AIChatRequest{
 					Capability:   "text",
+					Model:        route.Model,
 					Messages:     []providers.ChatMessage{{Role: "user", Content: ask}},
 					JSONMode:     true,
 					FeatureScope: "canvas_assistant",

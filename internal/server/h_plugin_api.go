@@ -17,7 +17,7 @@ import (
 )
 
 // hostModelsSummary returns a sanitized, secret-free model catalog for plugins
-// and DSH bridges. Respects #45 (never exposes raw internal website AI model names).
+// and DSH bridges, including public selectable official site models (#962).
 func (s *Server) hostModelsSummary(ctx context.Context, purpose string) (map[string]any, error) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", "/api/models", nil)
 	raw, err := s.models(httptest.NewRecorder(), req)
@@ -40,6 +40,7 @@ func (s *Server) hostModelsSummary(ctx context.Context, purpose string) (map[str
 		out["defaultModel"] = m["defaultModel"]
 	case "text", "vision":
 		out["siteAI"] = m["siteAI"]
+		out["siteVisionAvailable"] = m["siteVisionAvailable"]
 		out["textProviders"] = m["textProviders"]
 		out["harnesses"] = m["harnesses"]
 		out["sceneModels"] = m["sceneModels"]
@@ -197,6 +198,7 @@ func (s *Server) executeHostChat(ctx context.Context, req hostChatRequest) (map[
 	callSite := func() (map[string]any, error) {
 		res, err := s.Site.AIChat(ctx, site.AIChatRequest{
 			Capability:   capStr,
+			Model:        route.Model,
 			Messages:     msgs,
 			JSONMode:     req.JSONMode,
 			MaxTokens:    effMaxTokens,
@@ -212,6 +214,9 @@ func (s *Server) executeHostChat(ctx context.Context, req hostChatRequest) (map[
 			"source":       "site",
 			"service":      res.Service,
 			"capability":   res.Capability,
+		}
+		if m := firstStr(res.Model, route.Model); m != "" {
+			out["model"] = m
 		}
 		if res.Usage != nil {
 			out["usage"] = res.Usage

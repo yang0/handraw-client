@@ -1032,13 +1032,13 @@ func (s *Server) runRemixLLMWithMeta(ctx context.Context, capability, modelRef, 
 		if s.Site == nil || !s.Site.LoggedIn() {
 			return "", "", remixRouteMeta{}, site.ErrNotLoggedIn
 		}
-		res, e := s.Site.AIChat(ctx, site.AIChatRequest{Capability: capability, Messages: msgs, JSONMode: true, MaxTokens: maxTokens, FeatureScope: featureScope})
+		res, e := s.Site.AIChat(ctx, site.AIChatRequest{Capability: capability, Model: route.Model, Messages: msgs, JSONMode: true, MaxTokens: maxTokens, FeatureScope: featureScope})
 		if e != nil {
 			return "", "", remixRouteMeta{}, e
 		}
 		return firstStr(res.Content, res.Text), res.FinishReason, remixRouteMeta{
 			Provider: "site",
-			Model:    firstStr(res.Service, "site:"+capability),
+			Model:    firstStr(res.Model, route.Model, res.Service, "site:"+capability),
 		}, nil
 	}
 }

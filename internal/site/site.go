@@ -988,6 +988,7 @@ type AIChatToolCall struct {
 
 type AIChatRequest struct {
 	Capability   string   `json:"capability,omitempty"` // "text" | "vision" | "auto"
+	Model        string   `json:"model,omitempty"`      // optional explicit public site model ID (e.g. "gemini-helium"); omitted for auto-routing
 	System       string   `json:"system,omitempty"`
 	Messages     any      `json:"messages"`
 	Tools        any      `json:"tools,omitempty"`
@@ -1001,6 +1002,7 @@ type AIChatRequest struct {
 type AIChatResult struct {
 	OK           bool             `json:"ok"`
 	Capability   string           `json:"capability"`
+	Model        string           `json:"model,omitempty"`
 	Service      string           `json:"service"`
 	Content      string           `json:"content"`
 	Text         string           `json:"text"`
@@ -1011,7 +1013,7 @@ type AIChatResult struct {
 }
 
 // AIChat invokes the website's unified text/vision AI gateway (/api/ai/chat).
-// The client never specifies or receives internal upstream model names.
+// When req.Model is empty, the website auto-routes by capability without model pinning.
 func (c *Client) AIChat(ctx context.Context, req AIChatRequest) (AIChatResult, error) {
 	var out AIChatResult
 	c2 := *c

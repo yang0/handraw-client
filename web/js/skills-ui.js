@@ -49,6 +49,16 @@ export function buildTextModelSelect(modRes, currentVal, scene = "") {
     : "官网智能文字服务（需登录）";
   siteGroup.appendChild(el("option", { value: "site:auto" }, siteLabel));
   optVals.push("site:auto");
+  if (Array.isArray(siteAI)) {
+    siteAI.forEach((m) => {
+      const id = String(m?.id || m?.model || "").trim();
+      const low = id.toLowerCase();
+      if (!low || low === "auto" || low === "text" || low === "vision" || m?.kind === "capability" || m?.selectable === false) return;
+      const val = `site:${id}`;
+      siteGroup.appendChild(el("option", { value: val }, `官网 · ${m.label || m.name || id}`));
+      optVals.push(val);
+    });
+  }
   sel.appendChild(siteGroup);
 
   const harnesses = Array.isArray(modRes?.harnesses) ? modRes.harnesses : [];
@@ -113,7 +123,54 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
   const textProviders = Array.isArray(modRes?.textProviders) ? modRes.textProviders.filter((p) => (p?.models || []).length > 0) : [];
   const siteAI = modRes?.siteAI || {};
   const isVisionScene = scene === "vision" || opts?.purpose === "vision";
+  const isWritingScene = scene === "articleEdit" || scene === "article" || scene === "articlePlan";
   const VISION_HARNESS_IDS = new Set(["codex", "opencode", "claude", "dsh"]);
+
+  const isAbstractSiteId = (id) => {
+    const low = String(id || "").trim().toLowerCase();
+    return !low || low === "auto" || low === "text" || low === "vision";
+  };
+  const siteModels = (Array.isArray(siteAI) ? siteAI : []).filter((m) => {
+    if (!m || typeof m !== "object") return false;
+    const id = String(m.id || m.model || "").trim();
+    if (isAbstractSiteId(id)) return false;
+    if (m.kind === "capability" || m.selectable === false) return false;
+    return true;
+  });
+  const hasSelectableSiteModels = siteModels.length > 0;
+  const isSiteModelVisionSupported = (m) => {
+    if (!m) return false;
+    const cap = String(m.capability || "").toLowerCase();
+    return cap === "vision" || cap === "both" || Boolean(m.isDefaultVision);
+  };
+  const isHeliumModel = (m) => String(m?.id || m?.model || "").toLowerCase().includes("helium");
+  const formatSiteModelName = (m, fallbackId = "") => {
+    const raw = String(m?.label || m?.name || fallbackId || "").trim();
+    if (isHeliumModel(m || { id: fallbackId })) {
+      return raw.replace(/\s*[·•-]\s*写作(?:专精|推荐)\s*$/, "").trim() || raw;
+    }
+    return raw;
+  };
+  const findSiteModel = (subId) => {
+    const needle = String(subId || "").trim().toLowerCase();
+    if (!needle) return null;
+    return siteModels.find((m) => String(m.id || m.model || "").trim().toLowerCase() === needle) || null;
+  };
+  const fmtMicrosYuan = (micros) => {
+    const n = Number(micros || 0);
+    if (!(n > 0)) return "";
+    const yuan = n / 1_000_000;
+    if (yuan >= 10) return `¥${Number(yuan.toFixed(1))}`;
+    return `¥${Number(yuan.toFixed(2))}`;
+  };
+  const formatSiteModelHint = (m) => {
+    const inStr = fmtMicrosYuan(m?.inputPriceMicrosPerM);
+    const outStr = fmtMicrosYuan(m?.outputPriceMicrosPerM);
+    const pricePart = inStr && outStr ? `${inStr}/${outStr}` : (inStr || outStr || "");
+    const cap = String(m?.capability || "").toLowerCase();
+    const capPart = cap === "both" ? "视觉+文本" : (cap === "vision" ? "视觉" : "纯文本");
+    return [pricePart, capPart].filter(Boolean).join(" · ");
+  };
 
   const computeSiteVisionAvailable = () => {
     if (typeof modRes?.siteVisionAvailable === "boolean") return modRes.siteVisionAvailable;
@@ -177,7 +234,11 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
   const parseRef = (ref) => {
     const s = String(ref || "").trim();
     if (!s) return { kind: "empty", id: "", sub: "" };
-    if (s === "site:auto" || s === "site:text" || s.startsWith("site:")) return { kind: "site", id: "site:auto", sub: "" };
+    if (s.startsWith("site:")) {
+      const sub = s.slice(5).trim();
+      if (isAbstractSiteId(sub)) return { kind: "site", id: "site", sub: "" };
+      return { kind: "site", id: "site", sub };
+    }
     if (s.startsWith("harness:")) {
       const rest = s.slice(8);
       const idx = rest.indexOf(":");
@@ -193,8 +254,14 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
     if (!isVisionScene) return { supported: true, label: "", kind: "ok" };
     const p = parseRef(ref);
     if (p.kind === "site") {
-      if (siteVisionAvailable) return { supported: true, label: "✓ 支持看图", kind: "ok" };
       if (!modRes?.loggedIn) return { supported: false, label: "需登录官网", kind: "warn", reason: "login" };
+      if (p.sub) {
+        const sm = findSiteModel(p.sub);
+        if (sm && !isSiteModelVisionSupported(sm)) {
+          return { supported: false, label: "仅支持纯文本", kind: "error", reason: "no_vision" };
+        }
+      }
+      if (siteVisionAvailable) return { supported: true, label: "✓ 支持看图", kind: "ok" };
       return { supported: false, label: "官网识图暂不可用", kind: "error", reason: "site_unavailable" };
     }
     if (p.kind === "harness") {
@@ -225,6 +292,20 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
     const p = parseRef(ref);
     if (p.kind === "empty") return { ico: "↻", text: emptyLabel, title: emptyLabel };
     if (p.kind === "site") {
+      if (p.sub) {
+        const sm = findSiteModel(p.sub);
+        const mName = formatSiteModelName(sm, p.sub);
+        let suffix = "";
+        if (!modRes?.loggedIn) {
+          suffix = "（需登录）";
+        } else if (isVisionScene && sm && !isSiteModelVisionSupported(sm)) {
+          suffix = "（仅支持纯文本）";
+        } else if (isVisionScene && !siteVisionAvailable) {
+          suffix = "（暂不可用）";
+        }
+        const lbl = `官网 · ${mName}${suffix}`;
+        return { ico: "✨", text: lbl, title: lbl };
+      }
       const serviceName = isVisionScene ? "官网识图服务" : "官网智能文字服务";
       let suffix = "";
       if (isVisionScene) {
@@ -329,10 +410,14 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
   const openPopover = () => {
     if (popEl) { closePopover(); return; }
     const cur = parseRef(value);
-    if (cur.kind === "harness" && readyHarnesses.some((h) => h.id === cur.id)) {
+    if (cur.kind === "site" && hasSelectableSiteModels) {
+      activeGroup = { kind: "site", id: "site" };
+    } else if (cur.kind === "harness" && readyHarnesses.some((h) => h.id === cur.id)) {
       activeGroup = { kind: "harness", id: cur.id };
     } else if (cur.kind === "provider" && textProviders.some((p) => p.id === cur.id)) {
       activeGroup = { kind: "provider", id: cur.id };
+    } else if (hasSelectableSiteModels) {
+      activeGroup = { kind: "site", id: "site" };
     } else if (isVisionScene) {
       const vh = readyHarnesses.find(isHarnessVisionSupported);
       const vp = textProviders.find(providerHasVisionModel);
@@ -363,7 +448,79 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
       }
       const curParsed = parseRef(value);
 
-      if (activeGroup.kind === "harness") {
+      if (activeGroup.kind === "site") {
+        const siteHeadTag = !modRes?.loggedIn
+          ? el("span", { class: "hm-vision-tag is-warn" }, "需登录")
+          : (isVisionScene
+            ? el("span", { class: "hm-vision-tag" + (siteVisionAvailable ? " is-ok" : " is-warn") }, siteVisionAvailable ? "✓ 支持看图" : "暂不可用")
+            : null);
+        rightCol.appendChild(el("div", { class: "hm-pop-rhead" },
+          el("span", { class: "hm-pop-rtitle" }, isVisionScene ? "手绘风官方识图 · 模型" : "手绘风官方服务 · 模型"),
+          siteHeadTag
+        ));
+
+        const listBox = el("div", { class: "hm-model-list" });
+        const isAutoSel = curParsed.kind === "site" && !curParsed.sub;
+        listBox.appendChild(el("button", {
+          type: "button",
+          class: "hm-model-row" + (isAutoSel ? " is-selected" : ""),
+          title: isVisionScene ? "自动选最优官方识图模型" : "自动选最优官方模型",
+          onClick: () => commitValue("site:auto"),
+        },
+          el("span", { class: "hm-model-main" },
+            el("span", { class: "hm-model-name" }, "自动调度（推荐）"),
+            el("span", { class: "hm-model-id" }, isVisionScene ? "自动选最优官方识图模型" : "自动选最优官方模型")
+          ),
+          isAutoSel ? el("span", { class: "hm-check" }, "✓") : null
+        ));
+
+        const orderedSiteModels = [...siteModels].sort((a, b) => {
+          if (isVisionScene) {
+            const vDiff = Number(isSiteModelVisionSupported(b)) - Number(isSiteModelVisionSupported(a));
+            if (vDiff !== 0) return vDiff;
+          } else if (isWritingScene) {
+            const hDiff = Number(isHeliumModel(b)) - Number(isHeliumModel(a));
+            if (hDiff !== 0) return hDiff;
+          }
+          return 0;
+        });
+
+        orderedSiteModels.forEach((m) => {
+          const mId = String(m.id || m.model || "").trim();
+          const mName = formatSiteModelName(m, mId);
+          const selected = curParsed.kind === "site" && curParsed.sub.toLowerCase() === mId.toLowerCase();
+          const canSee = !isVisionScene || isSiteModelVisionSupported(m);
+          const hint = formatSiteModelHint(m);
+          const helium = isHeliumModel(m);
+          const badgeText = helium ? "写作推荐" : String(m.badge || "").trim();
+          const tip = canSee
+            ? [m.description || mName, hint].filter(Boolean).join(" · ")
+            : "仅支持纯文本";
+
+          listBox.appendChild(el("button", {
+            type: "button",
+            class: "hm-model-row" + (selected ? " is-selected" : "") + (!canSee ? " is-vision-disabled" : ""),
+            disabled: !canSee,
+            title: tip,
+            onClick: () => { if (canSee) commitValue(`site:${mId}`); },
+          },
+            el("span", { class: "hm-model-main" },
+              el("span", { class: "hm-model-name-row" },
+                el("span", { class: "hm-model-name" }, mName),
+                badgeText
+                  ? el("span", { class: "hm-site-badge" + (helium ? " is-writing" : "") }, badgeText)
+                  : null
+              ),
+              hint ? el("span", { class: "hm-model-id" }, hint) : null
+            ),
+            isVisionScene
+              ? el("span", { class: "hm-vision-tag" + (canSee ? " is-ok" : " is-no") }, canSee ? "✓ 看图" : "纯文本")
+              : null,
+            selected ? el("span", { class: "hm-check" }, "✓") : null
+          ));
+        });
+        rightCol.appendChild(listBox);
+      } else if (activeGroup.kind === "harness") {
         const h = readyHarnesses.find((x) => x.id === activeGroup.id);
         if (!h) return;
         const harnessVisionOk = !isVisionScene || isHarnessVisionSupported(h);
@@ -549,18 +706,36 @@ export function createTextModelPicker(modRes, currentVal, scene = "", onChange =
       }
 
       const isSiteSel = curParsed.kind === "site";
-      leftCol.appendChild(el("button", {
-        type: "button",
-        class: "hm-eng-row" + (isSiteSel ? " is-selected" : ""),
-        onClick: () => commitValue("site:auto"),
-      },
-        el("span", { class: "hm-eng-ico" }, "✨"),
-        el("span", { class: "hm-eng-name" }, formatTriggerInfo("site:auto").text),
-        isVisionScene
-          ? el("span", { class: "hm-vision-tag" + (siteVisionAvailable ? " is-ok" : " is-warn") }, siteVisionAvailable ? "✓ 看图" : (modRes?.loggedIn ? "不可用" : "需登录"))
-          : null,
-        isSiteSel ? el("span", { class: "hm-check" }, "✓") : null
-      ));
+      if (hasSelectableSiteModels) {
+        const isSiteActive = activeGroup?.kind === "site";
+        leftCol.appendChild(el("button", {
+          type: "button",
+          class: "hm-eng-row" + (isSiteActive ? " is-active" : "") + (isSiteSel ? " is-selected" : ""),
+          onMouseEnter: () => selectActiveGroup({ kind: "site", id: "site" }),
+          onClick: () => selectActiveGroup({ kind: "site", id: "site" }),
+        },
+          el("span", { class: "hm-eng-ico" }, "✨"),
+          el("span", { class: "hm-eng-name" }, "手绘风官方服务"),
+          isVisionScene
+            ? el("span", { class: "hm-vision-tag" + (siteVisionAvailable ? " is-ok" : " is-warn") }, siteVisionAvailable ? "✓ 看图" : (modRes?.loggedIn ? "不可用" : "需登录"))
+            : null,
+          isSiteSel ? el("span", { class: "hm-dot", title: "当前使用" }) : null,
+          el("span", { class: "hm-chev" }, "›")
+        ));
+      } else {
+        leftCol.appendChild(el("button", {
+          type: "button",
+          class: "hm-eng-row" + (isSiteSel ? " is-selected" : ""),
+          onClick: () => commitValue("site:auto"),
+        },
+          el("span", { class: "hm-eng-ico" }, "✨"),
+          el("span", { class: "hm-eng-name" }, formatTriggerInfo("site:auto").text),
+          isVisionScene
+            ? el("span", { class: "hm-vision-tag" + (siteVisionAvailable ? " is-ok" : " is-warn") }, siteVisionAvailable ? "✓ 看图" : (modRes?.loggedIn ? "不可用" : "需登录"))
+            : null,
+          isSiteSel ? el("span", { class: "hm-check" }, "✓") : null
+        ));
+      }
 
       if (readyHarnesses.length) {
         leftCol.appendChild(el("div", { class: "hm-eng-sec" }, "本地 AI Harness"));

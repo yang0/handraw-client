@@ -167,6 +167,7 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 			msgs := buildChatPlanMessagesWithRefs(p, snap, body, refDataURLs)
 			aiRes, vErr := s.Site.AIChat(r.Context(), site.AIChatRequest{
 				Capability:   "vision",
+				Model:        route.Model,
 				Messages:     msgs,
 				JSONMode:     true,
 				FeatureScope: "studio_plan",
@@ -183,6 +184,25 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 					refLocalPaths = nil
 				}
 			}
+		}
+		if route.Model != "" {
+			msgs := buildChatPlanMessages(p, snap, body)
+			aiRes, cErr := s.Site.AIChat(r.Context(), site.AIChatRequest{
+				Capability:   "text",
+				Model:        route.Model,
+				Messages:     msgs,
+				JSONMode:     true,
+				FeatureScope: "studio_plan",
+			})
+			if cErr != nil {
+				return nil, cErr
+			}
+			raw := json.RawMessage(extractJSON(firstStr(aiRes.Content, aiRes.Text)))
+			resp, pErr := parseAndNormalizeChatPlan(raw, p, body.Selected, "site")
+			if pErr != nil {
+				return nil, bad("官方智能文字服务返回的主题规划无法解析")
+			}
+			return resp, nil
 		}
 		hist := make([]map[string]string, 0, len(body.History))
 		start := 0

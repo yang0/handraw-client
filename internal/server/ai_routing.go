@@ -61,15 +61,19 @@ func resolveAIRouteForScene(capability, scene, overrideRef string) (aiRoute, err
 			Model:           firstStr(subModel, hst.Model, hst.ID),
 		}, nil
 	}
-	// Official website text/vision always uses fixed capability endpoints without
-	// exposing or selecting internal site model names (#45). Legacy "site:<model>"
-	// values gracefully route to the fixed official site service.
+	// Official website text/vision supports both model-agnostic auto/capability
+	// routing ("site:auto", "site:text", "site:vision") and explicit public site
+	// models ("site:gemini-helium", etc.) returned by /api/economy/public-models (#962).
 	if strings.HasPrefix(ref, "site:") {
 		sub := strings.TrimSpace(strings.TrimPrefix(ref, "site:"))
-		if sub == "" || sub == "auto" {
+		low := strings.ToLower(sub)
+		if low == "" || low == "auto" {
 			return aiRoute{Mode: "auto"}, nil
 		}
-		return aiRoute{Mode: "site"}, nil
+		if low == "text" || low == "vision" {
+			return aiRoute{Mode: "site"}, nil
+		}
+		return aiRoute{Mode: "site", Model: sub}, nil
 	}
 	pid, mid, ok := strings.Cut(ref, ":")
 	if !ok || strings.TrimSpace(pid) == "" {
@@ -122,9 +126,11 @@ func normalizeSiteAIModels(raw json.RawMessage) []map[string]any {
 	if json.Unmarshal(raw, &obj) != nil || len(obj.AIModels) == 0 {
 		return out
 	}
-	// Never expose raw internal website multimodal model names to client UI (#45).
-	// Collapse any server response into fixed abstract capability service entries.
+	// Preserve backward-compatible abstract capability entries ("text", "vision")
+	// alongside concrete public selectable site models returned by /api/economy/public-models (#962).
 	var textItem, visionItem map[string]any
+	concrete := make([]map[string]any, 0, len(obj.AIModels))
+	seen := map[string]bool{}
 	for _, it := range obj.AIModels {
 		capStr := strings.ToLower(strings.TrimSpace(planString(it, "capability")))
 		if capStr != "text" && capStr != "vision" && capStr != "both" {
@@ -142,8 +148,51 @@ func normalizeSiteAIModels(raw json.RawMessage) []map[string]any {
 				visionItem = it
 			}
 		}
+
+		// Respect explicit selectable:false if server marks an internal entry non-selectable.
+		if sel, ok := it["selectable"].(bool); ok && !sel {
+			continue
+		}
+		id := strings.TrimSpace(firstStr(planString(it, "id"), planString(it, "model")))
+		lowID := strings.ToLower(id)
+		if lowID == "" || lowID == "auto" || lowID == "text" || lowID == "vision" || seen[lowID] {
+			continue
+		}
+		seen[lowID] = true
+
+		name := strings.TrimSpace(firstStr(planString(it, "name"), planString(it, "label"), id))
+		label := strings.TrimSpace(firstStr(planString(it, "label"), planString(it, "name"), id))
+		inPrice, _ := it["inputPriceMicrosPerM"].(float64)
+		outPrice, _ := it["outputPriceMicrosPerM"].(float64)
+		cacheReadPrice, _ := it["cacheReadPriceMicrosPerM"].(float64)
+		entry := map[string]any{
+			"id":                    id,
+			"model":                 id,
+			"name":                  name,
+			"label":                 label,
+			"kind":                  "model",
+			"selectable":            true,
+			"capability":            capStr,
+			"isDefaultText":         isDefText,
+			"isDefaultVision":       isDefVision,
+			"inputPriceMicrosPerM":  int64(inPrice),
+			"outputPriceMicrosPerM": int64(outPrice),
+		}
+		if cacheReadPrice > 0 {
+			entry["cacheReadPriceMicrosPerM"] = int64(cacheReadPrice)
+		}
+		if desc := strings.TrimSpace(planString(it, "description")); desc != "" {
+			entry["description"] = desc
+		}
+		if badge := strings.TrimSpace(planString(it, "badge")); badge != "" {
+			entry["badge"] = badge
+		}
+		if tou, ok := it["touEnabled"].(bool); ok {
+			entry["touEnabled"] = tou
+		}
+		concrete = append(concrete, entry)
 	}
-	makeEntry := func(id, name, capStr string, isDefText, isDefVision bool, src map[string]any) map[string]any {
+	makeCapabilityEntry := func(id, name, capStr string, isDefText, isDefVision bool, src map[string]any) map[string]any {
 		inPrice, _ := src["inputPriceMicrosPerM"].(float64)
 		outPrice, _ := src["outputPriceMicrosPerM"].(float64)
 		return map[string]any{
@@ -151,6 +200,8 @@ func normalizeSiteAIModels(raw json.RawMessage) []map[string]any {
 			"model":                 id,
 			"name":                  name,
 			"label":                 name,
+			"kind":                  "capability",
+			"selectable":            false,
 			"capability":            capStr,
 			"isDefaultText":         isDefText,
 			"isDefaultVision":       isDefVision,
@@ -159,10 +210,11 @@ func normalizeSiteAIModels(raw json.RawMessage) []map[string]any {
 		}
 	}
 	if textItem != nil {
-		out = append(out, makeEntry("text", "智能文字服务", "text", true, false, textItem))
+		out = append(out, makeCapabilityEntry("text", "智能文字服务", "text", true, false, textItem))
 	}
 	if visionItem != nil {
-		out = append(out, makeEntry("vision", "智能视觉理解服务", "vision", false, true, visionItem))
+		out = append(out, makeCapabilityEntry("vision", "智能视觉理解服务", "vision", false, true, visionItem))
 	}
+	out = append(out, concrete...)
 	return out
 }
