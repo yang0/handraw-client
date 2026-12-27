@@ -3204,6 +3204,7 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
     ? { id: run.publishedInspirationId, url: run.publishedInspirationUrl || "", price: 0 }
     : null;
   let conflictNotice = null;
+  let similarWarningNotice = null;
   let trashArmed = false;
   let trashTimer = null;
   let selectedIds = new Set(doneImages.slice(0, 12).map((i) => i.id));
@@ -4291,6 +4292,7 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
       ? { id: run.publishedInspirationId, url: run.publishedInspirationUrl || "", price: 0 }
       : null;
     conflictNotice = null;
+    similarWarningNotice = null;
     selectedIds = new Set(doneImages.slice(0, 12).map((i) => i.id));
     lastSavedTitle = run.title || "";
     if (document.activeElement !== titleIn) titleIn.value = lastSavedTitle;
@@ -4599,11 +4601,12 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
       ));
       pubWrap.appendChild(el("div", { class: "field" }, el("label", null, "创作说明（可选，公开可见）"), notesIn));
 
-      submitBtn.addEventListener("click", async () => {
+      const submitWorkPublish = async (acknowledgeSimilar = false) => {
         if (!selectedIds.size) return toast("请至少勾选 1 张已完成的图片");
         submitBtn.disabled = true;
         const prevLabel = submitBtn.textContent;
         conflictNotice = null;
+        similarWarningNotice = null;
         try {
           const { ids, encoded } = await encodeSelectedImages(submitBtn);
           const refEncoded = await encodeLocalRefs(runRefs, submitBtn);
@@ -4615,6 +4618,7 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
             imageIds: ids,
             encoded,
             refEncoded,
+            ...(acknowledgeSimilar ? { acknowledgeSimilar: true } : {}),
           });
           toast(`作品已发布！配方定价 ${workPrice} 积分`);
           run.publishedWorkId = res.workId;
@@ -4626,12 +4630,31 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
           if (e?.conflictTarget) {
             conflictNotice = e.conflictTarget;
             renderPane();
+          } else if (e?.code === "similar_content_warning") {
+            similarWarningNotice = e.message || "发现站内已有较相似的作品，确认差异明显后可继续发布为新版本。";
+            renderPane();
           }
           toast(e.message || "发布失败");
           submitBtn.disabled = false;
           submitBtn.textContent = prevLabel;
         }
-      });
+      };
+
+      if (similarWarningNotice) {
+        pubWrap.appendChild(el("div", { class: "work-published-card", style: { borderColor: "var(--accent)" } },
+          el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "6px" } },
+            el("strong", null, "⚠ 检测到较相似的站内作品"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              onClick: () => void submitWorkPublish(true),
+            }, "仍要发布为新版本")
+          ),
+          el("span", { class: "muted", style: { fontSize: "12px" } }, similarWarningNotice)
+        ));
+      }
+
+      submitBtn.addEventListener("click", () => void submitWorkPublish(false));
 
       pane.appendChild(pubWrap);
       inspectorFoot.hidden = false;

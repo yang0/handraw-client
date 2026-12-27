@@ -487,7 +487,7 @@ func TestAutoShareDuplicate409Skipped(t *testing.T) {
 		{code: "duplicate_source_url", status: 409, wantSkip: true, wantSubstr: "相同出处"},
 		{code: "duplicate_inspiration", status: 409, wantSkip: true, wantSubstr: "相同或高度相似"},
 		{code: "similar_content_blocked", status: 409, wantSkip: true, wantSubstr: "相同或高度相似"},
-		{code: "similar_content_warning", status: 409, wantSkip: true, wantSubstr: "相同或高度相似"},
+		{code: "similar_content_warning", status: 409, wantSkip: true, wantSubstr: "手动确认仍要发布"},
 		{code: "already_published_as_work", status: 409, wantSkip: true, wantSubstr: "发布过"},
 		{code: "invalid_source_url", status: 400, wantSkip: false},
 		{code: "price_above_level_cap", status: 403, wantSkip: false},

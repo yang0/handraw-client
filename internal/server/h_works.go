@@ -767,8 +767,9 @@ func (s *Server) workImageDelete(w http.ResponseWriter, r *http.Request) (any, e
 type workPublishOptions struct {
 	Title    string   `json:"title"`
 	Notes    string   `json:"notes"`
-	Price    int      `json:"price"`
-	ImageIDs []string `json:"imageIds"`
+	Price              int      `json:"price"`
+	AcknowledgeSimilar bool     `json:"acknowledgeSimilar,omitempty"`
+	ImageIDs           []string `json:"imageIds"`
 	// WebP data URLs encoded by the UI (long edge <= 1024), keyed by image id.
 	Encoded map[string]string `json:"encoded"`
 	// Optional WebP data URLs for local reference images, keyed by localPath.
@@ -893,6 +894,9 @@ func (s *Server) publishWorkInternal(ctx context.Context, id string, body workPu
 	}
 	if body.Notes != "" {
 		payload["notes"] = body.Notes
+	}
+	if body.AcknowledgeSimilar {
+		payload["acknowledgeSimilar"] = true
 	}
 	if run.RemoteRunID != "" {
 		payload["remoteRunId"] = run.RemoteRunID

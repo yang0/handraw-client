@@ -841,7 +841,9 @@ func duplicateAutoShareSkipReason(err error) (string, bool) {
 	switch strings.TrimSpace(ae.Code) {
 	case "duplicate_source_url":
 		return "社区已有相同出处的灵感，已自动跳过", true
-	case "duplicate_inspiration", "similar_content_blocked", "similar_content_warning":
+	case "similar_content_warning":
+		return "文本或画面与站内作品较相似，已暂停自动发布（可在作品页手动确认仍要发布）", true
+	case "duplicate_inspiration", "similar_content_blocked":
 		return "社区已有相同或高度相似的内容，已自动跳过", true
 	case "already_published_as_work", "already_published_as_inspiration":
 		return "该内容已在社区发布过，已自动跳过", true

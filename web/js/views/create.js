@@ -403,7 +403,7 @@ function buildStageFailureDiagnostic(item, modelRef, resolution) {
   );
 }
 
-function buildTurnSeriesContext(turn, idx, total, itemMode = "graphic-text") {
+function buildTurnSeriesContext(turn, idx, total, itemMode = "graphic-text", opts = {}) {
   if (!turn || total <= 1) return "";
   const topic = String(turn.userMessage || "").trim().replace(/\s+/g, " ").slice(0, 64);
   const item = turn.items?.[idx];
@@ -416,8 +416,14 @@ function buildTurnSeriesContext(turn, idx, total, itemMode = "graphic-text") {
   ];
   if (topic) lines.push(`所属套图总主题：《${topic}》`);
   lines.push(`当前位置：第 ${idx + 1}/${total} 页 · ${roleDesc}（请保持与首图同一套笔触媒介、色温、纸张底色、卡片边框留白比例与字形气质，只绘制本页主题与本页文字）`);
-  if (itemMode !== "pure-image" && (role === "body" || role === "summary") && slideHasMultiPointCopy(item?.subject)) {
-    const headline = String(item?.displayCopy || "").trim();
+  const headline = String(item?.displayCopy || "").trim();
+  if (itemMode !== "pure-image" && role === "cover" && headline) {
+    if (opts.comicNarration || opts.comicBubble) {
+      lines.push(`【封面图文协同要求】画面主标题大字使用「${headline}」；同时将本页「主题」中的核心观点或疑问提炼为简短清晰的中文旁白或对白气泡呈现在画面中，严禁只画主标题而把正文全替换成空白问号或纯图标！`);
+    } else {
+      lines.push(`【封面文案要求】画面主标题大字使用「${headline}」，突出主视觉冲击力，保持画面干净利落。`);
+    }
+  } else if (itemMode !== "pure-image" && (role === "body" || role === "summary") && slideHasMultiPointCopy(item?.subject)) {
     if (headline) {
       lines.push(`【本页文案完整入图要求】画面主标题大字使用「${headline}」；同时必须将本页「主题」里规划的每一条干货/清单要点提炼成清晰可读的简短中文小标题或标注全部呈现在画面中，图文一一对应，严禁只画主标题而遗漏正文要点！`);
     } else {
@@ -5939,7 +5945,18 @@ export async function renderCreate(root, ctx, params = {}) {
           activeCompiled &&
           (turnFidelity === "prompt_recreate" || turnPreserveLayout || hasMultiPanels || it.compiledPromptSeeded)
         );
-        const seriesCtx = isMultiTurn && !turn.privateRemix ? buildTurnSeriesContext(turn, slideIdx, allTurnItems.length, itemMode) : "";
+        const itemComicNarration = !isItemStyleSwap && itemIsComic
+          ? (it.comicNarration !== undefined ? Boolean(it.comicNarration) : (state.comicNarration !== false))
+          : false;
+        const itemComicBubble = !isItemStyleSwap && itemIsComic
+          ? (it.comicBubble !== undefined ? Boolean(it.comicBubble) : (state.comicBubble !== false))
+          : false;
+        const seriesCtx = isMultiTurn && !turn.privateRemix
+          ? buildTurnSeriesContext(turn, slideIdx, allTurnItems.length, itemMode, {
+              comicNarration: itemComicNarration,
+              comicBubble: itemComicBubble,
+            })
+          : "";
         const itemExtra = [
           baseExtra,
           seriesCtx,
@@ -5978,12 +5995,8 @@ export async function renderCreate(root, ctx, params = {}) {
           style: isItemStyleSwap ? swapStyleId : effectiveStyle,
           style2: isItemStyleSwap ? (!it.styleLocked ? effectiveStyle2 : "") : effectiveStyle2,
           layout: (isItemStyleSwap || (useCompiledPrompt && hasMultiPanels && !state.layout)) ? "" : finalLayout,
-          comicNarration: !isItemStyleSwap && itemIsComic
-            ? (it.comicNarration !== undefined ? Boolean(it.comicNarration) : (state.comicNarration !== false))
-            : false,
-          comicBubble: !isItemStyleSwap && itemIsComic
-            ? (it.comicBubble !== undefined ? Boolean(it.comicBubble) : (state.comicBubble !== false))
-            : false,
+          comicNarration: itemComicNarration,
+          comicBubble: itemComicBubble,
           color: effectiveColor,
           tone: effectiveTone,
           mood: mergedMood,
