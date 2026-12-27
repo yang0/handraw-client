@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -47,32 +48,32 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) (any, error
 
 func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body struct {
-		SiteBase                   *string `json:"siteBase"`
-		WorksDir                   *string `json:"worksDir"`
-		CanvasProjectDir           *string `json:"canvasProjectDir"`
-		Theme                      *string `json:"theme"`
-		AutoSyncResources          *bool   `json:"autoSyncResources"`
-		KeepSiteGenerationsPrivate *bool   `json:"keepSiteGenerationsPrivate"`
-		TelemetryDisabled          *bool   `json:"telemetryDisabled"`
-		TelemetryEnabled           *bool   `json:"telemetryEnabled"`
-		AutoCheckUpdate            *bool   `json:"autoCheckUpdate"`
-		AutoUpdateMode             *string `json:"autoUpdateMode"`
-		CostLimitCents             *int    `json:"costLimitCents"`
+		SiteBase                   *string           `json:"siteBase"`
+		WorksDir                   *string           `json:"worksDir"`
+		CanvasProjectDir           *string           `json:"canvasProjectDir"`
+		Theme                      *string           `json:"theme"`
+		AutoSyncResources          *bool             `json:"autoSyncResources"`
+		KeepSiteGenerationsPrivate *bool             `json:"keepSiteGenerationsPrivate"`
+		TelemetryDisabled          *bool             `json:"telemetryDisabled"`
+		TelemetryEnabled           *bool             `json:"telemetryEnabled"`
+		AutoCheckUpdate            *bool             `json:"autoCheckUpdate"`
+		AutoUpdateMode             *string           `json:"autoUpdateMode"`
+		CostLimitCents             *int              `json:"costLimitCents"`
 		DefaultModel               *string           `json:"defaultModel"`
 		DefaultTextModel           *string           `json:"defaultTextModel"`
 		DefaultVisionModel         *string           `json:"defaultVisionModel"`
 		SceneModels                map[string]string `json:"sceneModels"`
 		QuickShotHotkey            *string           `json:"quickShotHotkey"`
-		QuickShotEnabled           *bool   `json:"quickShotEnabled"`
-		MinimizeToTray             *bool   `json:"minimizeToTray"`
-		LaunchAtLogin              *bool   `json:"launchAtLogin"`
-		PreferredMarketMirror      *string `json:"preferredMarketMirror"`
-		LastRecipeID               *string `json:"lastRecipeId"`
-		Onboarded                  *bool   `json:"onboarded"`
-		AcceptPrivacyConsent       *bool   `json:"acceptPrivacyConsent"`
-		AutoShareOnboarded         *bool   `json:"autoShareOnboarded"`
-		AuthOnboarded              *bool   `json:"authOnboarded"`
-		AutoGenerateMultiPlan      *bool   `json:"autoGenerateMultiPlan"`
+		QuickShotEnabled           *bool             `json:"quickShotEnabled"`
+		MinimizeToTray             *bool             `json:"minimizeToTray"`
+		LaunchAtLogin              *bool             `json:"launchAtLogin"`
+		PreferredMarketMirror      *string           `json:"preferredMarketMirror"`
+		LastRecipeID               *string           `json:"lastRecipeId"`
+		Onboarded                  *bool             `json:"onboarded"`
+		AcceptPrivacyConsent       *bool             `json:"acceptPrivacyConsent"`
+		AutoShareOnboarded         *bool             `json:"autoShareOnboarded"`
+		AuthOnboarded              *bool             `json:"authOnboarded"`
+		AutoGenerateMultiPlan      *bool             `json:"autoGenerateMultiPlan"`
 		AutoShare                  *struct {
 			Works *struct {
 				Enabled      *bool `json:"enabled"`
@@ -741,11 +742,23 @@ func (s *Server) pluginInstall(w http.ResponseWriter, r *http.Request) (any, err
 }
 
 func (s *Server) pluginRemove(w http.ResponseWriter, r *http.Request) (any, error) {
-	id := r.PathValue("id")
-	if err := s.Plugins.Remove(id); err != nil {
+	id := strings.TrimSpace(r.PathValue("id"))
+	id = strings.TrimPrefix(id, "community:")
+	dir, err := s.Plugins.CommunityDir(id)
+	if err != nil {
 		return nil, bad(err.Error())
 	}
-	s.invalidatePluginUpdateCache()
+	_, statErr := os.Stat(dir)
+	_, inSettings := settings.Get().Plugins["community:"+id]
+	if statErr != nil && !inSettings {
+		if os.IsNotExist(statErr) {
+			return nil, notFound("找不到插件 " + id)
+		}
+		return nil, bad(statErr.Error())
+	}
+
+	// Unregister galleries, disable in settings, and sync DSH sidecar BEFORE
+	// deleting files on disk so active plugins run dispose() and release locks (#215).
 	if s.Galleries != nil {
 		s.Galleries.UnregisterByOwner(id)
 	}
@@ -755,6 +768,12 @@ func (s *Server) pluginRemove(w http.ResponseWriter, r *http.Request) (any, erro
 	})
 	if s.DSH != nil {
 		_ = s.SyncDSH(r.Context())
+	}
+	s.invalidatePluginUpdateCache()
+
+	if err := s.Plugins.Remove(id); err != nil {
+		s.Emit("plugins", s.Plugins.States())
+		return nil, conflict("插件已停用并从运行环境卸载，但目录仍被文件占用，请关闭占用进程或重启应用后重试删除：" + err.Error())
 	}
 	s.Emit("plugins", s.Plugins.States())
 	return okv, nil

@@ -387,7 +387,14 @@ function createPluginCtx(pluginId, pluginDir, disposers) {
       registerDisposer(res);
       return typeof res === 'function' ? res : () => {};
     },
-    on() {
+    on(event, fn) {
+      if (event === 'dispose' && typeof fn === 'function') {
+        registerDisposer(fn);
+        return () => {
+          const idx = disposers.indexOf(fn);
+          if (idx >= 0) disposers.splice(idx, 1);
+        };
+      }
       return () => {};
     },
     plugin(target, cfg = {}) {
@@ -651,12 +658,22 @@ const server = http.createServer((req, res) => {
   }
 });
 
+let shuttingDown = false;
 async function shutdown(code = 0) {
-  for (const id of Array.from(loadedPlugins.keys())) {
-    await unloadPlugin(id);
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const forceTimer = setTimeout(() => process.exit(code), 3500);
+  forceTimer.unref();
+  try {
+    for (const id of Array.from(loadedPlugins.keys())) {
+      await unloadPlugin(id);
+    }
+  } finally {
+    server.close(() => process.exit(code));
+    if (typeof server.closeAllConnections === 'function') {
+      server.closeAllConnections();
+    }
   }
-  server.close(() => process.exit(code));
-  setTimeout(() => process.exit(code), 1500).unref();
 }
 
 process.on('SIGTERM', () => void shutdown(0));

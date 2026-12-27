@@ -51,6 +51,8 @@ type Status struct {
 	PrefixRoutes []string       `json:"prefixRoutes"`
 }
 
+const defaultGracefulStopTimeout = 4000 * time.Millisecond
+
 // Manager supervises the Node sidecar process and exposes reverse-proxy matching.
 type Manager struct {
 	mu           sync.Mutex
@@ -59,6 +61,9 @@ type Manager struct {
 	hostToken    string
 	cmd          *exec.Cmd
 	stdin        io.WriteCloser
+	exitCh       chan struct{}
+	procGuard    *procGuard
+	stopTimeout  time.Duration
 	baseURL      string
 	secret       string
 	proxy        *httputil.ReverseProxy
@@ -297,7 +302,7 @@ func (m *Manager) ensureRunningLocked() error {
 	secret := hex.EncodeToString(rb[:])
 
 	cmd := exec.Command(m.nodePath, scriptPath)
-	hideWindow(cmd)
+	prepareSidecarCmd(cmd)
 	env := append([]string(nil), os.Environ()...)
 	env = append(env,
 		"HANDRAW_BRIDGE_SECRET="+secret,
@@ -323,6 +328,15 @@ func (m *Manager) ensureRunningLocked() error {
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
 		return fmt.Errorf("启动 Node Sidecar 失败：%w", err)
+	}
+	guard := attachSidecarProcess(cmd)
+	abortStart := func() {
+		_ = stdin.Close()
+		killProcessTree(cmd.Process, guard)
+		_ = cmd.Wait()
+		if guard != nil {
+			guard.Close()
+		}
 	}
 
 	// Capture early stderr for startup diagnostics while keeping the pipe drained.
@@ -390,10 +404,10 @@ func (m *Manager) ensureRunningLocked() error {
 	select {
 	case readyLine = <-readyCh:
 	case err := <-errCh:
-		_ = cmd.Process.Kill()
+		abortStart()
 		return fmt.Errorf("Node Sidecar 启动异常：%w", err)
 	case <-time.After(30 * time.Second):
-		_ = cmd.Process.Kill()
+		abortStart()
 		if msg := readStderr(); msg != "" {
 			return fmt.Errorf("Node Sidecar 启动超时：%s", msg)
 		}
@@ -404,7 +418,7 @@ func (m *Manager) ensureRunningLocked() error {
 		Port int `json:"port"`
 	}
 	if err := json.Unmarshal([]byte(readyLine), &ready); err != nil || ready.Port <= 0 {
-		_ = cmd.Process.Kill()
+		abortStart()
 		return fmt.Errorf("Node Sidecar 握手无效：%s", readyLine)
 	}
 
@@ -416,19 +430,28 @@ func (m *Manager) ensureRunningLocked() error {
 		req.Header.Set("X-Bridge-Secret", secret)
 	}
 
+	exitCh := make(chan struct{})
 	m.cmd = cmd
 	m.stdin = stdin
+	m.exitCh = exitCh
+	m.procGuard = guard
 	m.baseURL = target.String()
 	m.secret = secret
 	m.proxy = proxy
 
-	// Watch process exit so we reset state if Node exits unexpectedly.
-	go func(c *exec.Cmd) {
+	// Single watcher owns cmd.Wait() so stopLocked() never races on Process.Wait().
+	go func(c *exec.Cmd, ch chan struct{}, g *procGuard) {
 		_ = c.Wait()
+		if g != nil {
+			g.Close()
+		}
+		close(ch)
 		m.mu.Lock()
 		if m.cmd == c {
 			m.cmd = nil
 			m.stdin = nil
+			m.exitCh = nil
+			m.procGuard = nil
 			m.baseURL = ""
 			m.proxy = nil
 			m.exactRoutes = map[string]bool{}
@@ -436,7 +459,7 @@ func (m *Manager) ensureRunningLocked() error {
 			m.pluginStates = nil
 		}
 		m.mu.Unlock()
-	}(cmd)
+	}(cmd, exitCh, guard)
 
 	return nil
 }
@@ -514,23 +537,39 @@ func (m *Manager) stopLocked() {
 		_ = m.stdin.Close()
 		m.stdin = nil
 	}
-	if m.cmd != nil && m.cmd.Process != nil {
-		done := make(chan struct{})
-		p := m.cmd.Process
-		go func() {
-			_, _ = p.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(1500 * time.Millisecond):
-			_ = p.Kill()
-		}
-		m.cmd = nil
+	cmd := m.cmd
+	exitCh := m.exitCh
+	guard := m.procGuard
+	timeout := m.stopTimeout
+	if timeout <= 0 {
+		timeout = defaultGracefulStopTimeout
 	}
+
+	m.cmd = nil
+	m.exitCh = nil
+	m.procGuard = nil
 	m.baseURL = ""
 	m.proxy = nil
 	m.exactRoutes = map[string]bool{}
 	m.prefixRoutes = nil
 	m.pluginStates = nil
+
+	if cmd != nil && cmd.Process != nil {
+		if exitCh != nil {
+			select {
+			case <-exitCh:
+			case <-time.After(timeout):
+				killProcessTree(cmd.Process, guard)
+				select {
+				case <-exitCh:
+				case <-time.After(2 * time.Second):
+				}
+			}
+		} else {
+			killProcessTree(cmd.Process, guard)
+		}
+	}
+	if guard != nil {
+		guard.Close()
+	}
 }

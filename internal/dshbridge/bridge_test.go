@@ -7,9 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/yang0/handraw-client/internal/plugins"
 )
@@ -162,5 +166,191 @@ export function apply(ctx) {
 	}
 	if mgr.Status().Running {
 		t.Fatal("sidecar should stop when all DSH plugins are disabled")
+	}
+}
+
+func isProcessAlive(nodePath string, pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	cmd := exec.Command(nodePath, "-e", "try { process.kill("+strconv.Itoa(pid)+", 0); process.exit(0); } catch { process.exit(1); }")
+	hideWindow(cmd)
+	return cmd.Run() == nil
+}
+
+func waitForFile(t *testing.T, path string, timeout time.Duration) string {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		b, err := os.ReadFile(path)
+		if err == nil && strings.TrimSpace(string(b)) != "" {
+			return strings.TrimSpace(string(b))
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s: %v", path, err)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestBridgeStopReapsChildProcessTreeAndNoDoubleWaitRace(t *testing.T) {
+	nodePath, _ := DetectNode()
+	if nodePath == "" {
+		t.Skip("node not installed in test environment")
+	}
+
+	plugDir := t.TempDir()
+	lockFile := filepath.Join(plugDir, "venv-held.lock")
+	pidFile := filepath.Join(plugDir, "child.pid")
+	childScript := `
+import fs from 'node:fs';
+const fd = fs.openSync(process.argv[2], 'w');
+fs.writeSync(fd, 'locked');
+fs.writeFileSync(process.argv[3], String(process.pid));
+setInterval(() => {}, 1000);
+`
+	if err := os.WriteFile(filepath.Join(plugDir, "child.mjs"), []byte(childScript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Plugin spawns a long-lived child process holding an open handle inside plugDir
+	// and intentionally hangs during dispose so stopLocked() must force-reap the tree.
+	hostJS := `
+import { spawn } from 'node:child_process';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const dir = fileURLToPath(new URL('.', import.meta.url));
+export function apply(ctx) {
+  spawn(process.execPath, [join(dir, 'child.mjs'), join(dir, 'venv-held.lock'), join(dir, 'child.pid')], {
+    stdio: 'ignore',
+  });
+  ctx.on('dispose', () => new Promise(() => {}));
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: '/api/hung.ping',
+    methods: ['GET'],
+    fetch() { return Response.json({ ok: true }); }
+  }));
+}
+`
+	if err := os.WriteFile(filepath.Join(plugDir, "host.js"), []byte(hostJS), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := New(t.TempDir())
+	mgr.stopTimeout = 450 * time.Millisecond
+	defer mgr.Stop()
+
+	comm := plugins.Community{
+		ID:      "dsh-hung-child",
+		Kind:    "dsh",
+		Name:    "Hung Child",
+		Dir:     plugDir,
+		Enabled: true,
+		DSH: &plugins.DSHMeta{
+			PackageName: "dsh-hung-child",
+			HostEntry:   "host.js",
+			Compat:      "full",
+		},
+	}
+	if err := mgr.Sync(context.Background(), []plugins.Community{comm}); err != nil {
+		t.Fatalf("Sync failed: %v", err)
+	}
+
+	pidStr := waitForFile(t, pidFile, 5*time.Second)
+	childPID, err := strconv.Atoi(pidStr)
+	if err != nil || childPID <= 0 {
+		t.Fatalf("invalid child pid %q: %v", pidStr, err)
+	}
+	if !isProcessAlive(nodePath, childPID) {
+		t.Fatalf("expected child process %d to be alive before stop", childPID)
+	}
+
+	// Concurrent Stop + Sync(empty) exercises locking and verifies zero double-Wait race.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_ = mgr.Sync(context.Background(), nil)
+	}()
+	go func() {
+		defer wg.Done()
+		mgr.Stop()
+	}()
+	wg.Wait()
+
+	if mgr.Status().Running {
+		t.Fatal("expected sidecar to be stopped")
+	}
+
+	// Child process must be reaped shortly after Stop returns.
+	deadline := time.Now().Add(3 * time.Second)
+	for isProcessAlive(nodePath, childPID) {
+		if time.Now().After(deadline) {
+			t.Fatalf("child process %d survived sidecar stop", childPID)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// File previously locked by child must now be removable.
+	if err := os.Remove(lockFile); err != nil && !os.IsNotExist(err) {
+		t.Fatalf("failed to remove previously locked file: %v", err)
+	}
+}
+
+func TestBridgeGracefulDisposeRunsBeforeStop(t *testing.T) {
+	nodePath, _ := DetectNode()
+	if nodePath == "" {
+		t.Skip("node not installed in test environment")
+	}
+
+	plugDir := t.TempDir()
+	markerDir := t.TempDir()
+	markerFile := filepath.Join(markerDir, "disposed.txt")
+	markerJSON, _ := json.Marshal(markerFile)
+
+	hostJS := `
+import fs from 'node:fs';
+export function apply(ctx) {
+  ctx.on('dispose', async () => {
+    await new Promise((r) => setTimeout(r, 80));
+    fs.writeFileSync(` + string(markerJSON) + `, 'disposed-ok');
+  });
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: '/api/graceful.ping',
+    methods: ['GET'],
+    fetch() { return Response.json({ ok: true }); }
+  }));
+}
+`
+	if err := os.WriteFile(filepath.Join(plugDir, "host.js"), []byte(hostJS), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := New(t.TempDir())
+	defer mgr.Stop()
+
+	comm := plugins.Community{
+		ID:      "dsh-graceful",
+		Kind:    "dsh",
+		Name:    "Graceful Dispose",
+		Dir:     plugDir,
+		Enabled: true,
+		DSH: &plugins.DSHMeta{
+			PackageName: "dsh-graceful",
+			HostEntry:   "host.js",
+			Compat:      "full",
+		},
+	}
+	if err := mgr.Sync(context.Background(), []plugins.Community{comm}); err != nil {
+		t.Fatalf("Sync failed: %v", err)
+	}
+	if err := mgr.Sync(context.Background(), nil); err != nil {
+		t.Fatalf("Sync(empty) failed: %v", err)
+	}
+	if mgr.Status().Running {
+		t.Fatal("sidecar should be stopped after Sync(empty)")
+	}
+	got, err := os.ReadFile(markerFile)
+	if err != nil || string(got) != "disposed-ok" {
+		t.Fatalf("expected graceful dispose marker, got %q err=%v", string(got), err)
 	}
 }

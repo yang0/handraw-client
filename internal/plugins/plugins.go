@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/yang0/handraw-client/internal/ziputil"
 )
@@ -53,7 +54,7 @@ type Manifest struct {
 	Pages     []string  `json:"pages"` // UI page keys this plugin owns
 	Settings  []Setting `json:"settings"`
 	// InUse counts user data that depends on the plugin; >0 keeps it on.
-	InUse func() (int, error) `json:"-"`
+	InUse func() (int, error)  `json:"-"`
 	Apply func(ctx *Ctx) error `json:"-"`
 }
 
@@ -64,9 +65,9 @@ type Ctx struct {
 	service  func(name string) any
 }
 
-func (c *Ctx) OnDispose(f func())          { c.disposes = append(c.disposes, f) }
-func (c *Ctx) Provide(name string, v any)  { c.provide(name, v) }
-func (c *Ctx) Service(name string) any     { return c.service(name) }
+func (c *Ctx) OnDispose(f func())         { c.disposes = append(c.disposes, f) }
+func (c *Ctx) Provide(name string, v any) { c.provide(name, v) }
+func (c *Ctx) Service(name string) any    { return c.service(name) }
 
 type State struct {
 	ID       string         `json:"id"`
@@ -660,11 +661,43 @@ func (r *Runtime) InstallZip(data []byte, source string) (Community, error) {
 	return c, nil
 }
 
-func (r *Runtime) Remove(id string) error {
-	if !idRe.MatchString(id) {
-		return errors.New("插件 id 无效")
+var removeBackoffs = []time.Duration{
+	150 * time.Millisecond,
+	200 * time.Millisecond,
+	250 * time.Millisecond,
+	250 * time.Millisecond,
+	300 * time.Millisecond,
+}
+
+func removeAllWithRetry(path string) error {
+	err := os.RemoveAll(path)
+	if err == nil {
+		return nil
 	}
-	return os.RemoveAll(filepath.Join(r.Dir, id))
+	for _, d := range removeBackoffs {
+		time.Sleep(d)
+		err = os.RemoveAll(path)
+		if err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+// CommunityDir validates a community plugin id and returns its slot path.
+func (r *Runtime) CommunityDir(id string) (string, error) {
+	if !idRe.MatchString(id) {
+		return "", errors.New("插件 id 无效")
+	}
+	return filepath.Join(r.Dir, id), nil
+}
+
+func (r *Runtime) Remove(id string) error {
+	dir, err := r.CommunityDir(id)
+	if err != nil {
+		return err
+	}
+	return removeAllWithRetry(dir)
 }
 
 // FilePath resolves a file inside a community plugin's folder (following .link pointers).
