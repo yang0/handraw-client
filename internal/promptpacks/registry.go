@@ -22,11 +22,11 @@ import (
 )
 
 var (
-	validPackIDRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,60}$`)
-	bracketSlotRe   = regexp.MustCompile(`\[([A-Z][A-Z0-9_ -]{1,28})\]`)
-	braceSlotRe     = regexp.MustCompile(`\{\{([^{}\n]{1,32})\}\}`)
-	angleZhSlotRe   = regexp.MustCompile(`<([\p{Han}A-Za-z0-9_ -]{1,24})>`)
-	argumentSlotRe  = regexp.MustCompile(`\{argument\s+name="([^"]{1,40})"\s+default="([^"]*)"\}`)
+	validPackIDRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,60}$`)
+	bracketSlotRe  = regexp.MustCompile(`\[([A-Z][A-Z0-9_ -]{1,28})\]`)
+	braceSlotRe    = regexp.MustCompile(`\{\{([^{}\n]{1,32})\}\}`)
+	angleZhSlotRe  = regexp.MustCompile(`<([\p{Han}A-Za-z0-9_ -]{1,24})>`)
+	argumentSlotRe = regexp.MustCompile(`\{argument\s+name="([^"]{1,40})"\s+default="([^"]*)"\}`)
 )
 
 const (
@@ -41,6 +41,17 @@ type Category struct {
 	NameEn      string `json:"nameEn,omitempty"`
 	Description string `json:"description,omitempty"`
 	Count       int    `json:"count"`
+}
+
+// FacetCount summarizes one filterable facet value (such as model or tag) and its hit count.
+type FacetCount struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
+type facetToken struct {
+	key  string
+	name string
 }
 
 // Slot describes one replaceable placeholder variable inside a prompt.
@@ -62,64 +73,67 @@ type TemplateMeta struct {
 
 // PackMeta describes an installed prompt pack returned to the UI.
 type PackMeta struct {
-	ID             string     `json:"id"`
-	Version        string     `json:"version,omitempty"`
-	Name           string     `json:"name"`
-	NameEn         string     `json:"nameEn,omitempty"`
-	Description    string     `json:"description,omitempty"`
-	Badge          string     `json:"badge,omitempty"`
-	Author         string     `json:"author,omitempty"`
-	License        string     `json:"license,omitempty"`
-	Homepage       string     `json:"homepage,omitempty"`
-	UpstreamURL    string     `json:"upstreamUrl,omitempty"`
-	Mirror         string     `json:"mirror,omitempty"`
-	LocalOnly      bool       `json:"localOnly"`
-	ModelTags      []string   `json:"modelTags,omitempty"`
-	Count          int        `json:"count"`
-	CaseCount      int        `json:"caseCount"`
-	TemplateCount  int        `json:"templateCount"`
-	Categories     []Category `json:"categories,omitempty"`
-	CachedFiles    int        `json:"cachedFiles"`
-	CachedBytes    int64      `json:"cachedBytes"`
-	InstalledAt    string     `json:"installedAt,omitempty"`
+	ID            string     `json:"id"`
+	Version       string     `json:"version,omitempty"`
+	Name          string     `json:"name"`
+	NameEn        string     `json:"nameEn,omitempty"`
+	Description   string     `json:"description,omitempty"`
+	Badge         string     `json:"badge,omitempty"`
+	Author        string     `json:"author,omitempty"`
+	License       string     `json:"license,omitempty"`
+	Homepage      string     `json:"homepage,omitempty"`
+	UpstreamURL   string     `json:"upstreamUrl,omitempty"`
+	Mirror        string     `json:"mirror,omitempty"`
+	LocalOnly     bool       `json:"localOnly"`
+	ModelTags     []string   `json:"modelTags,omitempty"`
+	Count         int        `json:"count"`
+	CaseCount     int        `json:"caseCount"`
+	TemplateCount int        `json:"templateCount"`
+	Categories    []Category `json:"categories,omitempty"`
+	CachedFiles   int        `json:"cachedFiles"`
+	CachedBytes   int64      `json:"cachedBytes"`
+	InstalledAt   string     `json:"installedAt,omitempty"`
 }
 
 // Item is one prompt case or structured template inside a prompt pack.
 type Item struct {
-	ID            string         `json:"id"`
-	PackID        string         `json:"packId,omitempty"`
-	PackName      string         `json:"packName,omitempty"`
-	Type          string         `json:"type,omitempty"` // case | template
-	Title         string         `json:"title"`
-	TitleEn       string         `json:"titleEn,omitempty"`
-	Category      string         `json:"category,omitempty"`
-	CategoryName  string         `json:"categoryName,omitempty"`
-	Tags          []string       `json:"tags,omitempty"`
-	Styles        []string       `json:"styles,omitempty"`
-	Scenes        []string       `json:"scenes,omitempty"`
-	Prompt        string         `json:"prompt,omitempty"`
-	PromptZh      string         `json:"promptZh,omitempty"`
-	PromptPreview string         `json:"promptPreview,omitempty"`
-	Slots         []Slot         `json:"slots,omitempty"`
-	SlotCount     int            `json:"slotCount,omitempty"`
-	Image         string         `json:"image,omitempty"`
-	Thumb         string         `json:"thumb,omitempty"`
-	RemoteImage   string         `json:"remoteImage,omitempty"`
-	RemoteThumb   string         `json:"remoteThumb,omitempty"`
-	ImageURL      string         `json:"imageUrl,omitempty"`
-	ThumbURL      string         `json:"thumbUrl,omitempty"`
-	Width         int            `json:"width,omitempty"`
-	Height        int            `json:"height,omitempty"`
-	Author        string         `json:"author,omitempty"`
-	SourceURL     string         `json:"sourceUrl,omitempty"`
-	GithubURL     string         `json:"githubUrl,omitempty"`
-	Featured      bool           `json:"featured,omitempty"`
-	Favorited     bool           `json:"favorited,omitempty"`
-	ModelHint     string         `json:"modelHint,omitempty"`
-	Meta          *TemplateMeta  `json:"meta,omitempty"`
-	ImagePath     string         `json:"-"`
-	ThumbPath     string         `json:"-"`
-	searchHay     string         `json:"-"`
+	ID            string        `json:"id"`
+	PackID        string        `json:"packId,omitempty"`
+	PackName      string        `json:"packName,omitempty"`
+	Type          string        `json:"type,omitempty"` // case | template
+	Title         string        `json:"title"`
+	TitleEn       string        `json:"titleEn,omitempty"`
+	Category      string        `json:"category,omitempty"`
+	CategoryName  string        `json:"categoryName,omitempty"`
+	Tags          []string      `json:"tags,omitempty"`
+	Styles        []string      `json:"styles,omitempty"`
+	Scenes        []string      `json:"scenes,omitempty"`
+	Prompt        string        `json:"prompt,omitempty"`
+	PromptZh      string        `json:"promptZh,omitempty"`
+	PromptPreview string        `json:"promptPreview,omitempty"`
+	Slots         []Slot        `json:"slots,omitempty"`
+	SlotCount     int           `json:"slotCount,omitempty"`
+	Image         string        `json:"image,omitempty"`
+	Thumb         string        `json:"thumb,omitempty"`
+	RemoteImage   string        `json:"remoteImage,omitempty"`
+	RemoteThumb   string        `json:"remoteThumb,omitempty"`
+	ImageURL      string        `json:"imageUrl,omitempty"`
+	ThumbURL      string        `json:"thumbUrl,omitempty"`
+	Width         int           `json:"width,omitempty"`
+	Height        int           `json:"height,omitempty"`
+	Author        string        `json:"author,omitempty"`
+	SourceURL     string        `json:"sourceUrl,omitempty"`
+	GithubURL     string        `json:"githubUrl,omitempty"`
+	Featured      bool          `json:"featured,omitempty"`
+	Favorited     bool          `json:"favorited,omitempty"`
+	ModelHint     string        `json:"modelHint,omitempty"`
+	Meta          *TemplateMeta `json:"meta,omitempty"`
+	ImagePath     string        `json:"-"`
+	ThumbPath     string        `json:"-"`
+	searchHay     string        `json:"-"`
+	modelName     string        `json:"-"`
+	modelKey      string        `json:"-"`
+	facetTags     []facetToken  `json:"-"`
 }
 
 // Registration is the Handraw Prompt Pack Format 1 manifest file (<id>.json).
@@ -152,6 +166,7 @@ type Query struct {
 	PackID        string
 	Type          string // "" | "case" | "template"
 	Category      string
+	Model         string
 	Tag           string
 	Q             string
 	Sort          string // "" | "random"
@@ -281,43 +296,43 @@ func ExtractSlots(prompt string) []Slot {
 }
 
 var slotLabelDict = map[string]string{
-	"HUMAN":       "人物主体",
-	"SUBJECT":     "画面主体",
-	"CHARACTER":   "角色设定",
-	"ACTION":      "动作姿态",
-	"POSE":        "姿势动作",
-	"EXPRESSION":  "神态表情",
-	"LIGHTING":    "光影氛围",
-	"CAMERA":      "镜头景别",
-	"PERSON":      "人物",
-	"CLOTHING":    "服饰穿搭",
-	"OUTFIT":      "穿搭服饰",
-	"ANIMAL":      "动物/伙伴",
-	"SCENERY":     "场景背景",
-	"BACKGROUND":  "背景环境",
-	"SCENE":       "场景",
-	"COLORS":      "配色方案",
-	"COLOR":       "色彩",
-	"PALETTE":     "色板",
-	"TITLE":       "主标题",
-	"SUBTITLE":    "副标题",
-	"TEXT":        "画面文字",
-	"BRAND":       "品牌名",
-	"PRODUCT":     "产品主体",
-	"CITY":        "城市",
-	"LOCATION":    "地点",
-	"STYLE":       "视觉风格",
-	"MOOD":        "氛围情绪",
-	"TIME":        "时间/时段",
-	"WEATHER":     "天气",
-	"TOPIC":       "主题内容",
-	"LANGUAGE":    "文字语言",
-	"ASPECT":      "画幅比例",
-	"OBJECT":      "核心物件",
-	"FOOD":        "食物",
-	"DISH":        "菜品",
-	"SEASON":      "季节",
-	"ERA":         "时代",
+	"HUMAN":      "人物主体",
+	"SUBJECT":    "画面主体",
+	"CHARACTER":  "角色设定",
+	"ACTION":     "动作姿态",
+	"POSE":       "姿势动作",
+	"EXPRESSION": "神态表情",
+	"LIGHTING":   "光影氛围",
+	"CAMERA":     "镜头景别",
+	"PERSON":     "人物",
+	"CLOTHING":   "服饰穿搭",
+	"OUTFIT":     "穿搭服饰",
+	"ANIMAL":     "动物/伙伴",
+	"SCENERY":    "场景背景",
+	"BACKGROUND": "背景环境",
+	"SCENE":      "场景",
+	"COLORS":     "配色方案",
+	"COLOR":      "色彩",
+	"PALETTE":    "色板",
+	"TITLE":      "主标题",
+	"SUBTITLE":   "副标题",
+	"TEXT":       "画面文字",
+	"BRAND":      "品牌名",
+	"PRODUCT":    "产品主体",
+	"CITY":       "城市",
+	"LOCATION":   "地点",
+	"STYLE":      "视觉风格",
+	"MOOD":       "氛围情绪",
+	"TIME":       "时间/时段",
+	"WEATHER":    "天气",
+	"TOPIC":      "主题内容",
+	"LANGUAGE":   "文字语言",
+	"ASPECT":     "画幅比例",
+	"OBJECT":     "核心物件",
+	"FOOD":       "食物",
+	"DISH":       "菜品",
+	"SEASON":     "季节",
+	"ERA":        "时代",
 }
 
 func humanizeSlotLabel(key string) string {
@@ -504,6 +519,12 @@ func buildPackEntry(id string, reg Registration, packsDir string, im installedPa
 			it.ImageURL = ItemImageURL(id, it.ID, false)
 			it.ThumbURL = ItemImageURL(id, it.ID, true)
 		}
+		it.ModelHint = strings.TrimSpace(it.ModelHint)
+		if it.ModelHint != "" {
+			it.modelName = it.ModelHint
+			it.modelKey = strings.ToLower(it.ModelHint)
+		}
+		it.facetTags = collectItemFacetTags(it)
 		it.searchHay = buildSearchHaystack(it)
 		byID[it.ID] = len(items)
 		items = append(items, it)
@@ -602,6 +623,7 @@ func buildSearchHaystack(it Item) string {
 	write(it.CategoryName)
 	write(it.Author)
 	write(it.PackName)
+	write(it.ModelHint)
 	for _, t := range it.Tags {
 		write(t)
 	}
@@ -633,13 +655,17 @@ func (r *Registry) ListPacks(packsDir string) []PackMeta {
 	return out
 }
 
+const maxTopTags = 16
+
 // QueryResult is the paginated server-side query response for prompt pack items.
 type QueryResult struct {
-	Items         []Item     `json:"items"`
-	Total         int        `json:"total"`
-	CaseTotal     int        `json:"caseTotal"`
-	TemplateTotal int        `json:"templateTotal"`
-	Categories    []Category `json:"categories"`
+	Items         []Item       `json:"items"`
+	Total         int          `json:"total"`
+	CaseTotal     int          `json:"caseTotal"`
+	TemplateTotal int          `json:"templateTotal"`
+	Categories    []Category   `json:"categories"`
+	Models        []FacetCount `json:"models,omitempty"`
+	TopTags       []FacetCount `json:"topTags,omitempty"`
 }
 
 // QueryItems searches and paginates across one pack or all installed packs.
@@ -650,11 +676,14 @@ func (r *Registry) QueryItems(packsDir string, q Query) QueryResult {
 	packFilter := strings.ToLower(strings.TrimSpace(q.PackID))
 	typeFilter := strings.ToLower(strings.TrimSpace(q.Type))
 	catFilter := strings.ToLower(strings.TrimSpace(q.Category))
+	modelFilter := strings.ToLower(strings.TrimSpace(q.Model))
 	tagFilter := strings.ToLower(strings.TrimSpace(q.Tag))
 	tokens := strings.Fields(strings.ToLower(strings.TrimSpace(q.Q)))
 
 	catAgg := map[string]Category{}
 	catOrder := []string{}
+	modelAgg := map[string]FacetCount{}
+	tagAgg := map[string]FacetCount{}
 	var matched []Item
 	caseTotal := 0
 	tplTotal := 0
@@ -671,20 +700,20 @@ func (r *Registry) QueryItems(packsDir string, q Query) QueryResult {
 			if len(tokens) > 0 && !matchesAllTokens(it.searchHay, tokens) {
 				continue
 			}
-			if tagFilter != "" && !itemHasTag(it, tagFilter) {
-				continue
+			matchesType := typeFilter == "" || it.Type == typeFilter
+			matchesCat := catFilter == "" || strings.EqualFold(it.Category, catFilter) || strings.EqualFold(it.CategoryName, catFilter)
+			matchesModel := modelFilter == "" || it.modelKey == modelFilter
+			matchesTag := tagFilter == "" || itemHasTag(it, tagFilter)
+
+			// Aggregate facet counts so sibling choices remain visible for drill-down switching.
+			if matchesModel && matchesTag {
+				if it.Type == ItemTypeTemplate {
+					tplTotal++
+				} else {
+					caseTotal++
+				}
 			}
-			// Aggregate category counts before applying type/category filters so
-			// filter chips reflect available categories cleanly.
-			if it.Type == ItemTypeTemplate {
-				tplTotal++
-			} else {
-				caseTotal++
-			}
-			if typeFilter != "" && it.Type != typeFilter {
-				continue
-			}
-			if it.Category != "" {
+			if matchesType && matchesModel && matchesTag && it.Category != "" {
 				ck := strings.ToLower(it.Category)
 				c, ok := catAgg[ck]
 				if !ok {
@@ -694,7 +723,25 @@ func (r *Registry) QueryItems(packsDir string, q Query) QueryResult {
 				c.Count++
 				catAgg[ck] = c
 			}
-			if catFilter != "" && !strings.EqualFold(it.Category, catFilter) && !strings.EqualFold(it.CategoryName, catFilter) {
+			if matchesType && matchesCat && matchesTag && it.modelKey != "" {
+				mc, ok := modelAgg[it.modelKey]
+				if !ok {
+					mc = FacetCount{Name: it.modelName}
+				}
+				mc.Count++
+				modelAgg[it.modelKey] = mc
+			}
+			if matchesType && matchesCat && matchesModel && len(it.facetTags) > 0 {
+				for _, ft := range it.facetTags {
+					tc, ok := tagAgg[ft.key]
+					if !ok {
+						tc = FacetCount{Name: ft.name}
+					}
+					tc.Count++
+					tagAgg[ft.key] = tc
+				}
+			}
+			if !matchesType || !matchesCat || !matchesModel || !matchesTag {
 				continue
 			}
 			slim := it
@@ -718,6 +765,9 @@ func (r *Registry) QueryItems(packsDir string, q Query) QueryResult {
 		}
 		return cats[i].Name < cats[j].Name
 	})
+
+	models := sortFacetCounts(modelAgg, 0)
+	topTags := sortFacetCounts(tagAgg, maxTopTags)
 
 	if strings.EqualFold(strings.TrimSpace(q.Sort), "random") && len(matched) > 1 {
 		seed := q.Seed
@@ -749,6 +799,8 @@ func (r *Registry) QueryItems(packsDir string, q Query) QueryResult {
 			CaseTotal:     caseTotal,
 			TemplateTotal: tplTotal,
 			Categories:    cats,
+			Models:        models,
+			TopTags:       topTags,
 		}
 	}
 	end := offset + limit
@@ -761,7 +813,64 @@ func (r *Registry) QueryItems(packsDir string, q Query) QueryResult {
 		CaseTotal:     caseTotal,
 		TemplateTotal: tplTotal,
 		Categories:    cats,
+		Models:        models,
+		TopTags:       topTags,
 	}
+}
+
+func collectItemFacetTags(it Item) []facetToken {
+	total := len(it.Tags) + len(it.Styles) + len(it.Scenes)
+	if total == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, total)
+	out := make([]facetToken, 0, total)
+	add := func(list []string) {
+		for _, raw := range list {
+			name := strings.TrimSpace(raw)
+			if name == "" {
+				continue
+			}
+			key := strings.ToLower(name)
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, facetToken{key: key, name: name})
+		}
+	}
+	add(it.Tags)
+	add(it.Styles)
+	add(it.Scenes)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func sortFacetCounts(agg map[string]FacetCount, limit int) []FacetCount {
+	if len(agg) == 0 {
+		return nil
+	}
+	out := make([]FacetCount, 0, len(agg))
+	for _, fc := range agg {
+		if fc.Count > 0 && fc.Name != "" {
+			out = append(out, fc)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].Name < out[j].Name
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
 }
 
 // GetItem returns the full item (including complete prompt and slots) and its pack metadata.

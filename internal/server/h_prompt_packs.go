@@ -310,6 +310,7 @@ func (s *Server) promptPacksQueryItems(w http.ResponseWriter, r *http.Request) (
 		PackID:        strings.TrimSpace(qs.Get("pack")),
 		Type:          strings.TrimSpace(qs.Get("type")),
 		Category:      strings.TrimSpace(qs.Get("category")),
+		Model:         strings.TrimSpace(qs.Get("model")),
 		Tag:           strings.TrimSpace(qs.Get("tag")),
 		Q:             strings.TrimSpace(qs.Get("q")),
 		Sort:          strings.TrimSpace(qs.Get("sort")),

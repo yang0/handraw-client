@@ -146,3 +146,133 @@ func TestPromptPacksHTTPWorkflow(t *testing.T) {
 		t.Fatalf("uninstall failed: %d %s", rr.Code, rr.Body.String())
 	}
 }
+
+func TestPromptPacksQueryModelAndFacetsHTTP(t *testing.T) {
+	tmp := t.TempDir()
+	appdir.SetRoot(tmp)
+	defer appdir.SetRoot("")
+	settings.Reset()
+	promptpacks.ResetImageBreakers()
+
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"format": 1,
+			"kind": "prompt-pack",
+			"id": "facet-http-pack",
+			"version": "1.0.0",
+			"name": "多模型图词库",
+			"items": [
+				{
+					"id": "m1",
+					"type": "case",
+					"title": "圣诞拍立得拼贴",
+					"category": "edit",
+					"categoryName": "修图编辑",
+					"modelHint": "ChatGPT",
+					"tags": ["OpenNana", "9宫格"],
+					"prompt": "Polaroid collage"
+				},
+				{
+					"id": "m2",
+					"type": "case",
+					"title": "咖啡品牌主视觉",
+					"category": "product",
+					"categoryName": "产品电商",
+					"modelHint": "Nano Banana Pro",
+					"tags": ["OpenNana", "电商海报"],
+					"prompt": "Coffee hero visual"
+				},
+				{
+					"id": "m3",
+					"type": "case",
+					"title": "水墨江南夜景",
+					"category": "illustration",
+					"categoryName": "插画艺术",
+					"modelHint": "SeeDream",
+					"tags": ["国风"],
+					"prompt": "Ink painting night town"
+				}
+			]
+		}`))
+	}))
+	defer remote.Close()
+
+	db, err := store.Open(appdir.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	s := New("test")
+	s.DB = db
+	mux := s.Handler()
+
+	doReq := func(method, target string, payload any) *httptest.ResponseRecorder {
+		var body bytes.Buffer
+		if payload != nil {
+			_ = json.NewEncoder(&body).Encode(payload)
+		}
+		req := httptest.NewRequest(method, target, &body)
+		req.Host = "127.0.0.1"
+		req.Header.Set("X-Handraw-Token", s.Token)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		return rr
+	}
+
+	rr := doReq(http.MethodPost, "/api/prompt-packs/market/install", map[string]any{
+		"url": remote.URL + "/facet-http-pack.json",
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("install failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 1. Model query param passthrough (case-insensitive)
+	rr = doReq(http.MethodGet, "/api/prompt-packs/items?pack=facet-http-pack&model=nano+banana+pro", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("model query failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var qResp promptpacks.QueryResult
+	if err := json.Unmarshal(rr.Body.Bytes(), &qResp); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if qResp.Total != 1 || len(qResp.Items) != 1 || qResp.Items[0].ID != "m2" {
+		t.Fatalf("expected only m2 for model=nano banana pro, got %+v", qResp)
+	}
+	if len(qResp.Models) != 3 {
+		t.Fatalf("expected 3 models in facet response, got %+v", qResp.Models)
+	}
+	if len(qResp.TopTags) != 2 {
+		t.Fatalf("expected 2 scoped topTags under Nano Banana Pro, got %+v", qResp.TopTags)
+	}
+
+	// 2. Keyword query hitting ModelHint
+	rr = doReq(http.MethodGet, "/api/prompt-packs/items?pack=facet-http-pack&q=seedream", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("keyword model search failed: %d %s", rr.Code, rr.Body.String())
+	}
+	qResp = promptpacks.QueryResult{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &qResp); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if qResp.Total != 1 || qResp.Items[0].ID != "m3" {
+		t.Fatalf("expected m3 for q=seedream, got %+v", qResp)
+	}
+
+	// 3. Combined model + tag drill-down
+	rr = doReq(http.MethodGet, "/api/prompt-packs/items?pack=facet-http-pack&model=chatgpt&tag=opennana", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("combined model+tag query failed: %d %s", rr.Code, rr.Body.String())
+	}
+	qResp = promptpacks.QueryResult{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &qResp); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if qResp.Total != 1 || qResp.Items[0].ID != "m1" {
+		t.Fatalf("expected m1 for model=chatgpt&tag=opennana, got %+v", qResp)
+	}
+}

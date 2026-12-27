@@ -436,3 +436,164 @@ func TestConvertPromptGalleryPreservesAllCategoriesIncludingSexy(t *testing.T) {
 		t.Fatalf("expected full image candidates to include thumb fallback, got %+v", fullURLs)
 	}
 }
+
+func TestQueryItemsModelFilterAndFacetAggregation(t *testing.T) {
+	packsDir := t.TempDir()
+	// Build > 16 unique tags to verify TopTags cap at 16 and frequency ordering.
+	manyTags := make([]string, 0, 20)
+	for i := 1; i <= 20; i++ {
+		manyTags = append(manyTags, "Tag-"+string(rune('A'+(i-1)%26))+string(rune('0'+i/10))+string(rune('0'+i%10)))
+	}
+
+	items := []Item{
+		{
+			ID:           "i1",
+			Title:        "圣诞九宫格拼贴",
+			Category:     "edit",
+			CategoryName: "修图编辑",
+			ModelHint:    "ChatGPT",
+			Tags:         append([]string{"OpenNana", "9宫格", "海报"}, manyTags...),
+			Styles:       []string{"海报"}, // duplicate across Tags & Styles must count once per item
+			Prompt:       "Christmas polaroid grid collage",
+		},
+		{
+			ID:           "i2",
+			Title:        "复古胶片人像",
+			Category:     "edit",
+			CategoryName: "修图编辑",
+			ModelHint:    "chatgpt", // case-insensitive merge with ChatGPT
+			Tags:         []string{"OpenNana", "9宫格"},
+			Prompt:       "Retro film portrait",
+		},
+		{
+			ID:           "i3",
+			Title:        "产品主图精修",
+			Category:     "product",
+			CategoryName: "产品电商",
+			ModelHint:    "Nano Banana Pro",
+			Tags:         []string{"OpenNana", "电商主图"},
+			Prompt:       "Studio product hero shot",
+		},
+		{
+			ID:           "i4",
+			Title:        "未来都市插画",
+			Category:     "illustration",
+			CategoryName: "插画艺术",
+			ModelHint:    "SeeDream",
+			Tags:         []string{"赛博朋克"},
+			Prompt:       "Futuristic city illustration",
+		},
+		{
+			ID:           "i5",
+			Title:        "极简留白文字卡",
+			Category:     "minimal",
+			CategoryName: "极简卡片",
+			Prompt:       "Minimal text card with no model or tags",
+		},
+	}
+
+	raw, err := json.Marshal(Registration{
+		Format: 1,
+		Kind:   "prompt-pack",
+		ID:     "facet-pack",
+		Name:   "Facet Pack",
+		Items:  items,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(packsDir, "facet-pack.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r := New()
+
+	// 1. Keyword search hits ModelHint (nano banana / seedream / gpt)
+	resNano := r.QueryItems(packsDir, Query{PackID: "facet-pack", Q: "nano banana"})
+	if resNano.Total != 1 || resNano.Items[0].ID != "i3" {
+		t.Fatalf("expected keyword 'nano banana' to hit i3, got total=%d items=%+v", resNano.Total, resNano.Items)
+	}
+	resSeed := r.QueryItems(packsDir, Query{PackID: "facet-pack", Q: "seedream"})
+	if resSeed.Total != 1 || resSeed.Items[0].ID != "i4" {
+		t.Fatalf("expected keyword 'seedream' to hit i4, got total=%d items=%+v", resSeed.Total, resSeed.Items)
+	}
+	resGPT := r.QueryItems(packsDir, Query{PackID: "facet-pack", Q: "gpt"})
+	if resGPT.Total != 2 {
+		t.Fatalf("expected keyword 'gpt' to hit 2 ChatGPT items, got total=%d", resGPT.Total)
+	}
+
+	// 2. Unfiltered facet aggregation: Models merged case-insensitively and sorted by count desc; TopTags capped at 16
+	resAll := r.QueryItems(packsDir, Query{PackID: "facet-pack"})
+	if resAll.Total != 5 {
+		t.Fatalf("expected 5 total items, got %d", resAll.Total)
+	}
+	if len(resAll.Models) != 3 {
+		t.Fatalf("expected 3 models, got %+v", resAll.Models)
+	}
+	if resAll.Models[0].Name != "ChatGPT" || resAll.Models[0].Count != 2 {
+		t.Fatalf("expected ChatGPT count=2 first, got %+v", resAll.Models)
+	}
+	if resAll.Models[1].Name != "Nano Banana Pro" || resAll.Models[1].Count != 1 ||
+		resAll.Models[2].Name != "SeeDream" || resAll.Models[2].Count != 1 {
+		t.Fatalf("unexpected model tie-break order: %+v", resAll.Models)
+	}
+	if len(resAll.TopTags) != maxTopTags {
+		t.Fatalf("expected TopTags capped at %d, got %d", maxTopTags, len(resAll.TopTags))
+	}
+	if resAll.TopTags[0].Name != "OpenNana" || resAll.TopTags[0].Count != 3 {
+		t.Fatalf("expected OpenNana count=3 first, got %+v", resAll.TopTags[0])
+	}
+	if resAll.TopTags[1].Name != "9宫格" || resAll.TopTags[1].Count != 2 {
+		t.Fatalf("expected 9宫格 count=2 second, got %+v", resAll.TopTags[1])
+	}
+	for _, ft := range resAll.TopTags {
+		if ft.Name == "海报" && ft.Count != 1 {
+			t.Fatalf("expected duplicate tag across Tags/Styles to count once per item, got %+v", ft)
+		}
+	}
+
+	// 3. Case-insensitive Model filter narrows items & TopTags, while keeping sibling Models visible
+	resModel := r.QueryItems(packsDir, Query{PackID: "facet-pack", Model: "CHATGPT"})
+	if resModel.Total != 2 {
+		t.Fatalf("expected 2 items for model=CHATGPT, got %d", resModel.Total)
+	}
+	if len(resModel.Models) != 3 {
+		t.Fatalf("expected sibling models preserved when model filter active, got %+v", resModel.Models)
+	}
+	for _, ft := range resModel.TopTags {
+		if ft.Name == "赛博朋克" || ft.Name == "电商主图" {
+			t.Fatalf("unexpected out-of-model tag in TopTags: %+v", resModel.TopTags)
+		}
+	}
+
+	// 4. Category with zero models & zero tags omits models/topTags in JSON
+	resMinimal := r.QueryItems(packsDir, Query{PackID: "facet-pack", Category: "minimal"})
+	if resMinimal.Total != 1 || len(resMinimal.Models) != 0 || len(resMinimal.TopTags) != 0 {
+		t.Fatalf("expected no models/tags for minimal category, got %+v", resMinimal)
+	}
+	encoded, err := json.Marshal(resMinimal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(encoded, &obj); err != nil {
+		t.Fatal(err)
+	}
+	for _, legacyKey := range []string{"items", "total", "caseTotal", "templateTotal", "categories"} {
+		if _, ok := obj[legacyKey]; !ok {
+			t.Fatalf("missing backward-compatible JSON key %q in %s", legacyKey, string(encoded))
+		}
+	}
+	if _, ok := obj["models"]; ok {
+		t.Fatalf("expected empty models omitted in JSON, got %s", string(encoded))
+	}
+	if _, ok := obj["topTags"]; ok {
+		t.Fatalf("expected empty topTags omitted in JSON, got %s", string(encoded))
+	}
+
+	// 5. Offset >= Total still returns facet counts cleanly
+	resOOB := r.QueryItems(packsDir, Query{PackID: "facet-pack", Offset: 99, Limit: 24})
+	if resOOB.Total != 5 || len(resOOB.Items) != 0 || len(resOOB.Models) != 3 || len(resOOB.TopTags) != maxTopTags {
+		t.Fatalf("expected facets preserved on out-of-range offset, got %+v", resOOB)
+	}
+}

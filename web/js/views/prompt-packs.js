@@ -35,13 +35,29 @@ const packState = {
   packId: "all", // "all" | specific packId
   type: "", // "" | "case" | "template"
   category: "",
+  model: "",
+  tag: "",
   q: "",
   sort: "", // "" | "random"
   seed: nextRandomSeed(),
   onlyFavorited: false,
   windowStart: 0, // segment start offset (0, 360, 720...) to keep DOM <= 360 cards
   showAllCats: false,
+  showAllTags: false,
 };
+
+let activeTabCleanup = null;
+
+function isEditableElement(node) {
+  if (!node || typeof node !== "object") return false;
+  const tag = String(node.tagName || "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (node.isContentEditable) return true;
+  if (typeof node.closest === "function" && node.closest('[contenteditable="true"], [contenteditable=""]')) {
+    return true;
+  }
+  return false;
+}
 
 function applySlotsToPrompt(basePrompt, slots, values) {
   let out = String(basePrompt || "");
@@ -782,10 +798,17 @@ export async function openPromptPackMarketModal(ctx, { onChanged, onSelectPack }
 }
 
 export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPacksMeta } = {}) {
+  if (typeof activeTabCleanup === "function") {
+    try { activeTabCleanup(); } catch {}
+    activeTabCleanup = null;
+  }
+
   if (initialPack) {
     packState.packId = initialPack;
     packState.windowStart = 0;
     packState.category = "";
+    packState.model = "";
+    packState.tag = "";
   }
 
   const topShell = el("div", { class: "pp-toolbar-shell col" });
@@ -796,6 +819,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
   let totalItemsAll = 0;
   let favCount = 0;
   let querySeq = 0;
+  let lastToolbarState = { cats: [], caseTotal: 0, templateTotal: 0, models: [], topTags: [], total: 0 };
 
   // Infinite scroll & memory-guard observers
   let sentinelObserver = null;
@@ -861,16 +885,24 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
   };
 
   let scrollRaf = 0;
+  let searchDebounce = null;
+  let cleanedUp = false;
+  let unmountObserver = null;
   const scrollTarget = document.getElementById("main") || window;
+  const isMounted = () => Boolean(stage.isConnected && topShell.isConnected);
+
   const onMainScroll = () => {
-    if (!stage.isConnected) {
-      scrollTarget.removeEventListener("scroll", onMainScroll);
-      disconnectObservers();
+    if (!isMounted()) {
+      cleanup();
       return;
     }
     if (!scrollRaf) {
       scrollRaf = requestAnimationFrame(() => {
         scrollRaf = 0;
+        if (!isMounted()) {
+          cleanup();
+          return;
+        }
         syncFloatDock();
       });
     }
@@ -882,6 +914,75 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
     sentinelObserver = null;
     imgRecycleObserver?.disconnect();
     imgRecycleObserver = null;
+  }
+
+  const searchIn = el("input", {
+    type: "search",
+    class: "input pp-search-input",
+    placeholder: "搜索标题、提示词、模型或标签… (按 / 聚焦)",
+    value: packState.q,
+    "aria-label": "搜索扩展提示词库",
+  });
+  searchIn.addEventListener("input", () => {
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(() => {
+      packState.q = searchIn.value.trim();
+      packState.windowStart = 0;
+      resetAndLoadItems();
+    }, 130);
+  });
+
+  const onKeydown = (e) => {
+    if (!isMounted()) {
+      cleanup();
+      return;
+    }
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+    if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (document.querySelector("dialog[open], .modal-backdrop")) return;
+    if (isEditableElement(e.target) || isEditableElement(document.activeElement)) return;
+    if (!searchIn.isConnected || stage.closest?.(".hidden")) return;
+    e.preventDefault();
+    try {
+      searchIn.focus({ preventScroll: true });
+    } catch {
+      searchIn.focus();
+    }
+    if (typeof searchIn.select === "function" && searchIn.value) {
+      searchIn.select();
+    }
+  };
+  document.addEventListener("keydown", onKeydown);
+
+  function cleanup() {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    document.removeEventListener("keydown", onKeydown);
+    scrollTarget.removeEventListener("scroll", onMainScroll);
+    clearTimeout(searchDebounce);
+    searchDebounce = null;
+    if (scrollRaf) {
+      cancelAnimationFrame(scrollRaf);
+      scrollRaf = 0;
+    }
+    disconnectObservers();
+    unmountObserver?.disconnect();
+    unmountObserver = null;
+    if (activeTabCleanup === cleanup) {
+      activeTabCleanup = null;
+    }
+  }
+  activeTabCleanup = cleanup;
+
+  if (typeof MutationObserver !== "undefined") {
+    unmountObserver = new MutationObserver(() => {
+      if (!isMounted()) cleanup();
+    });
+    unmountObserver.observe(stage, { childList: true });
+    const mainHost = document.getElementById("main");
+    if (mainHost && mainHost !== stage) {
+      unmountObserver.observe(mainHost, { childList: true });
+    }
   }
 
   function ensureImgRecycleObserver() {
@@ -914,6 +1015,8 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
     onSelectPack: (pid) => {
       packState.packId = pid || "all";
       packState.category = "";
+      packState.model = "";
+      packState.tag = "";
       packState.windowStart = 0;
       loadAll();
     },
@@ -1078,26 +1181,56 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
     if (stage.isConnected) paintEmptyMarket();
   }
 
-  const searchIn = el("input", {
-    type: "search",
-    class: "input pp-search-input",
-    placeholder: "搜索标题、中英提示词、标签或作者…",
-    value: packState.q,
-    "aria-label": "搜索扩展提示词库",
-  });
-  let searchDebounce = null;
-  searchIn.addEventListener("input", () => {
-    clearTimeout(searchDebounce);
-    searchDebounce = setTimeout(() => {
-      packState.q = searchIn.value.trim();
-      packState.windowStart = 0;
-      resetAndLoadItems();
-    }, 130);
-  });
+  const packPills = el("div", { class: "pp-pack-pills", role: "tablist", "aria-label": "切换提示词库" });
+  const hitCountEl = el("span", {
+    class: "muted",
+    "aria-live": "polite",
+    style: { fontSize: "12px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" },
+  }, "");
+  const toolbarRow1 = el("div", { class: "pp-toolbar-row1" },
+    packPills,
+    el("div", { class: "pp-toolbar-right" },
+      searchIn,
+      hitCountEl,
+      el("button", {
+        type: "button",
+        class: "btn btn-sm pp-market-btn",
+        onClick: openMarket,
+      }, "＋ 扩展库")
+    )
+  );
+  const toolbarFilters = el("div", { class: "col", style: { gap: "6px" } });
 
-  function renderToolbar(cats = [], caseTotal = 0, templateTotal = 0) {
-    clear(topShell);
-    if (!packsMeta.length) return;
+  function hasActiveFilter() {
+    return Boolean(
+      packState.q ||
+      packState.category ||
+      packState.model ||
+      packState.tag ||
+      packState.type ||
+      packState.onlyFavorited
+    );
+  }
+
+  function syncHitCount(total) {
+    const n = Math.max(0, Number(total || 0));
+    hitCountEl.textContent = hasActiveFilter() ? `命中 ${n} 条` : `共 ${n} 条`;
+  }
+
+  function renderToolbar(cats = [], caseTotal = 0, templateTotal = 0, models = [], topTags = [], total = feedTotal) {
+    lastToolbarState = { cats, caseTotal, templateTotal, models, topTags, total };
+    if (!packsMeta.length) {
+      clear(topShell);
+      return;
+    }
+
+    const scrollHost = getScrollHost();
+    const prevScrollTop = scrollHost ? scrollHost.scrollTop : 0;
+
+    if (toolbarRow1.parentElement !== topShell || toolbarFilters.parentElement !== topShell) {
+      clear(topShell);
+      topShell.append(toolbarRow1, toolbarFilters);
+    }
 
     // Validate selected packId still exists
     if (packState.packId !== "all" && !packsMeta.some((p) => p.id === packState.packId)) {
@@ -1105,8 +1238,8 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
     }
     const curPack = packState.packId !== "all" ? packsMeta.find((p) => p.id === packState.packId) : null;
 
-    // Row 1: Installed pack switcher pills + search + market trigger
-    const packPills = el("div", { class: "pp-pack-pills", role: "tablist", "aria-label": "切换提示词库" });
+    // Row 1: Installed pack switcher pills + search + hit count + market trigger
+    clear(packPills);
     if (packsMeta.length > 1) {
       packPills.appendChild(el("button", {
         type: "button",
@@ -1117,6 +1250,8 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
           if (packState.packId === "all") return;
           packState.packId = "all";
           packState.category = "";
+          packState.model = "";
+          packState.tag = "";
           packState.windowStart = 0;
           resetAndLoadItems();
         },
@@ -1133,56 +1268,51 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
         onClick: () => {
           packState.packId = p.id;
           packState.category = "";
+          packState.model = "";
+          packState.tag = "";
           packState.windowStart = 0;
           resetAndLoadItems();
         },
       }, p.name, el("span", { class: "pp-pill-cnt" }, String(p.count || 0))));
     });
-
-    const row1 = el("div", { class: "pp-toolbar-row1" },
-      packPills,
-      el("div", { class: "pp-toolbar-right" },
-        searchIn,
-        el("button", {
-          type: "button",
-          class: "btn btn-sm pp-market-btn",
-          onClick: openMarket,
-        }, "＋ 扩展库")
-      )
-    );
+    syncHitCount(total);
 
     // Row 2: Type / Favorite / Random / Category lightweight paper pills
+    clear(toolbarFilters);
     const filterPills = el("div", { class: "pp-filter-pills" });
-    const addFilter = (label, active, onClick, extraCls = "") => {
-      filterPills.appendChild(el("button", {
+    const addFilter = (parent, label, active, onClick, extraCls = "") => {
+      parent.appendChild(el("button", {
         type: "button",
         class: "pp-filter-chip" + (active ? " is-active" : "") + (extraCls ? " " + extraCls : ""),
+        "aria-pressed": String(Boolean(active)),
         onClick,
       }, label));
     };
 
-    const isAll = !packState.onlyFavorited && !packState.type && !packState.category && packState.sort !== "random";
-    addFilter("全部", isAll, () => {
+    const isAll = !packState.onlyFavorited && !packState.type && !packState.category && !packState.model && !packState.tag && packState.sort !== "random";
+    addFilter(filterPills, "全部", isAll, () => {
       packState.onlyFavorited = false;
       packState.type = "";
       packState.category = "";
+      packState.model = "";
+      packState.tag = "";
       packState.sort = "";
       packState.windowStart = 0;
       resetAndLoadItems();
     });
-    addFilter(packState.sort === "random" ? "🎲 换一批" : "🎲 随机逛逛", packState.sort === "random", () => {
+    addFilter(filterPills, packState.sort === "random" ? "🎲 换一批" : "🎲 随机逛逛", packState.sort === "random", () => {
       packState.sort = "random";
       packState.seed = nextRandomSeed();
       packState.windowStart = 0;
       resetAndLoadItems();
     }, "is-rand");
-    addFilter(favCount > 0 ? `♥ 收藏 ${favCount}` : "♥ 收藏", packState.onlyFavorited, () => {
+    addFilter(filterPills, favCount > 0 ? `♥ 收藏 ${favCount}` : "♥ 收藏", packState.onlyFavorited, () => {
       packState.onlyFavorited = !packState.onlyFavorited;
       packState.windowStart = 0;
       resetAndLoadItems();
     }, "is-fav");
     if (templateTotal > 0) {
-      addFilter(`✦ 模板 ${templateTotal}`, packState.type === "template", () => {
+      addFilter(filterPills, `✦ 模板 ${templateTotal}`, packState.type === "template", () => {
         packState.type = packState.type === "template" ? "" : "template";
         packState.category = "";
         packState.windowStart = 0;
@@ -1194,16 +1324,23 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
       filterPills.appendChild(el("span", { class: "pp-filter-sep", "aria-hidden": "true" }));
       const maxVisible = packState.showAllCats ? cats.length : 8;
       cats.slice(0, maxVisible).forEach((c) => {
-        addFilter(`${c.name} ${c.count}`, packState.category === c.id, () => {
+        addFilter(filterPills, `${c.name} ${c.count}`, packState.category === c.id, () => {
           packState.category = packState.category === c.id ? "" : c.id;
           packState.windowStart = 0;
           resetAndLoadItems();
         });
       });
       if (cats.length > 8) {
-        addFilter(packState.showAllCats ? "收起 ▴" : `更多 (${cats.length - 8}) ▾`, false, () => {
+        addFilter(filterPills, packState.showAllCats ? "收起 ▴" : `更多 (${cats.length - 8}) ▾`, false, () => {
           packState.showAllCats = !packState.showAllCats;
-          renderToolbar(cats, caseTotal, templateTotal);
+          renderToolbar(
+            lastToolbarState.cats,
+            lastToolbarState.caseTotal,
+            lastToolbarState.templateTotal,
+            lastToolbarState.models,
+            lastToolbarState.topTags,
+            lastToolbarState.total
+          );
         }, "is-more");
       }
     }
@@ -1224,10 +1361,86 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
       }, `缓存 ${formatBytes(curPack.cachedBytes)} · 清理`);
     }
 
-    topShell.append(
-      row1,
-      el("div", { class: "pp-toolbar-row2" }, filterPills, cacheBadge)
-    );
+    toolbarFilters.appendChild(el("div", { class: "pp-toolbar-row2" }, filterPills, cacheBadge));
+
+    // Row 3 (conditional): Model & TopTags drill-down pills
+    const modelList = Array.isArray(models) ? models.filter((m) => m && m.name) : [];
+    const activeModelKey = packState.model.trim().toLowerCase();
+    const displayModels = modelList.slice();
+    if (activeModelKey && !displayModels.some((m) => String(m.name).toLowerCase() === activeModelKey)) {
+      displayModels.unshift({ name: packState.model, count: 0 });
+    }
+    const modelNameSet = new Set(displayModels.map((m) => String(m.name).toLowerCase()));
+
+    const rawTags = Array.isArray(topTags) ? topTags.filter((t) => t && t.name) : [];
+    const activeTagKey = packState.tag.trim().toLowerCase();
+    const displayTags = rawTags.filter((t) => {
+      const tk = String(t.name).toLowerCase();
+      return !modelNameSet.has(tk) || tk === activeTagKey;
+    });
+    if (activeTagKey && !displayTags.some((t) => String(t.name).toLowerCase() === activeTagKey)) {
+      displayTags.unshift({ name: packState.tag, count: 0 });
+    }
+
+    if (displayModels.length > 0 || displayTags.length > 0) {
+      const drillPills = el("div", { class: "pp-filter-pills" });
+      if (displayModels.length > 0) {
+        drillPills.appendChild(el("span", {
+          class: "muted",
+          style: { fontSize: "11.5px", whiteSpace: "nowrap" },
+        }, "模型"));
+        displayModels.forEach((m) => {
+          const isAct = activeModelKey === String(m.name).toLowerCase();
+          const label = m.count > 0 ? `${m.name} ${m.count}` : m.name;
+          addFilter(drillPills, label, isAct, () => {
+            packState.model = isAct ? "" : m.name;
+            packState.windowStart = 0;
+            resetAndLoadItems();
+          });
+        });
+      }
+      if (displayModels.length > 0 && displayTags.length > 0) {
+        drillPills.appendChild(el("span", { class: "pp-filter-sep", "aria-hidden": "true" }));
+      }
+      if (displayTags.length > 0) {
+        drillPills.appendChild(el("span", {
+          class: "muted",
+          style: { fontSize: "11.5px", whiteSpace: "nowrap" },
+        }, "标签"));
+        const activeTagIdx = activeTagKey
+          ? displayTags.findIndex((t) => String(t.name).toLowerCase() === activeTagKey)
+          : -1;
+        const expandedTags = packState.showAllTags || activeTagIdx >= 10;
+        const maxVisibleTags = expandedTags ? displayTags.length : 10;
+        displayTags.slice(0, maxVisibleTags).forEach((t) => {
+          const isAct = activeTagKey === String(t.name).toLowerCase();
+          const label = t.count > 0 ? `${t.name} ${t.count}` : t.name;
+          addFilter(drillPills, label, isAct, () => {
+            packState.tag = isAct ? "" : t.name;
+            packState.windowStart = 0;
+            resetAndLoadItems();
+          });
+        });
+        if (displayTags.length > 10 && activeTagIdx < 10) {
+          addFilter(drillPills, packState.showAllTags ? "收起 ▴" : `更多 (${displayTags.length - 10}) ▾`, false, () => {
+            packState.showAllTags = !packState.showAllTags;
+            renderToolbar(
+              lastToolbarState.cats,
+              lastToolbarState.caseTotal,
+              lastToolbarState.templateTotal,
+              lastToolbarState.models,
+              lastToolbarState.topTags,
+              lastToolbarState.total
+            );
+          }, "is-more");
+        }
+      }
+      toolbarFilters.appendChild(el("div", { class: "pp-toolbar-row2" }, drillPills));
+    }
+
+    if (scrollHost && scrollHost.scrollTop !== prevScrollTop) {
+      scrollHost.scrollTop = prevScrollTop;
+    }
   }
 
   function renderCaseCard(item, showPackTag) {
@@ -1412,6 +1625,8 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
     });
     if (packState.type) qs.set("type", packState.type);
     if (packState.category) qs.set("category", packState.category);
+    if (packState.model) qs.set("model", packState.model);
+    if (packState.tag) qs.set("tag", packState.tag);
     if (packState.q) qs.set("q", packState.q);
     if (packState.sort === "random") {
       qs.set("sort", "random");
@@ -1526,6 +1741,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
       if (seq !== querySeq || !stage.isConnected) return;
       const items = res?.items || [];
       feedTotal = Number(res?.total ?? feedTotal);
+      syncHitCount(feedTotal);
       const showPackTag = packState.packId === "all" && packsMeta.length > 1;
       const nodes = packState.type === "template"
         ? items.map((it) => renderTemplateCard(it))
@@ -1600,6 +1816,8 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
     const items = res?.items || [];
     const total = Number(res?.total || 0);
     const cats = res?.categories || [];
+    const models = res?.models || [];
+    const topTags = res?.topTags || [];
     const caseTotal = Number(res?.caseTotal || 0);
     const templateTotal = Number(res?.templateTotal || 0);
     feedTotal = total;
@@ -1609,7 +1827,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
       return resetAndLoadItems();
     }
 
-    renderToolbar(cats, caseTotal, templateTotal);
+    renderToolbar(cats, caseTotal, templateTotal, models, topTags, total);
     clear(contentWrap);
 
     if (!items.length) {
@@ -1619,7 +1837,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
         el("p", { class: "muted", style: { margin: "4px 0 8px" } },
           packState.onlyFavorited
             ? "点击任意提示词卡片右上角的 ♡ 即可快速收藏，方便随时找回。"
-            : "试试换一个中英文关键词，或清除当前分类筛选。"
+            : "试试换一个中英文关键词，或清除当前的分类、模型与标签筛选。"
         ),
         el("button", {
           type: "button",
@@ -1627,6 +1845,8 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
           onClick: () => {
             packState.q = "";
             packState.category = "";
+            packState.model = "";
+            packState.tag = "";
             packState.type = "";
             packState.sort = "";
             packState.onlyFavorited = false;
@@ -1700,5 +1920,5 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
   }
 
   await loadAll();
-  return { openMarket, reload: loadAll };
+  return { openMarket, reload: loadAll, destroy: cleanup };
 }
