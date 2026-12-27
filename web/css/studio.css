@@ -8291,9 +8291,10 @@ body.is-vault-dragging * {
 .sc-stage-wrap {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  flex: 1 1 auto;
-  min-height: 0;
+  gap: 10px;
+  flex: 1 0 auto;
+  min-width: 0;
+  width: 100%;
 }
 .sc-empty-state,
 .sc-thinking-card {
@@ -8372,6 +8373,7 @@ body.is-vault-dragging * {
   position: relative;
   width: 100%;
   height: clamp(290px, 44vh, 460px);
+  flex: 0 0 auto;
   border: 1px solid var(--line);
   border-radius: 13px;
   background: var(--surface);
@@ -8476,8 +8478,21 @@ body.is-vault-dragging * {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   flex-wrap: wrap;
+  flex-shrink: 0;
+  width: 100%;
+  min-width: 0;
+}
+.sc-stage-actions > .row {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sc-stage-wrap > .as-inline-ribbon {
+  flex-shrink: 0;
+  margin-top: 0;
+  width: 100%;
+  min-width: 0;
 }
 
 /* Horizontal thumbnail rail */
@@ -8486,7 +8501,9 @@ body.is-vault-dragging * {
   align-items: center;
   gap: 8px;
   overflow-x: auto;
-  padding: 4px 2px 2px;
+  padding: 6px 6px 4px;
+  width: 100%;
+  min-width: 0;
   flex-shrink: 0;
 }
 .sc-thumb-slot {
