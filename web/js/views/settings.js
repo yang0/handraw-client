@@ -1856,18 +1856,31 @@ export async function renderSettings(root, ctx, params = {}) {
       if (info.outdated) {
         badgeEl.hidden = false;
         badgeEl.className = "badge badge-warn";
-        badgeEl.textContent = `⚠ 有新版 v${info.bundledVersion}（当前 v${info.installedVersion}）· 请重载`;
-        badgeEl.title = `软件内置插件版本为 v${info.bundledVersion}，请在浏览器 chrome://extensions 点刷新 ↻`;
+        badgeEl.style.cursor = "pointer";
+        badgeEl.textContent = `⚠ 有新版 v${info.bundledVersion}（当前 v${info.installedVersion}）· 点此复制扩展页地址刷新 ↻`;
+        badgeEl.title = `新文件已自动更新，点击复制 chrome://extensions，在浏览器扩展页点刷新 ↻`;
+        badgeEl.onclick = async () => {
+          const ok = await copyText("chrome://extensions").catch(() => false);
+          toast(ok
+            ? `已复制 chrome://extensions：切到浏览器地址栏粘贴回车，找到「${info.name || "该插件"}」点 ↻ 刷新`
+            : "请在浏览器地址栏打开 chrome://extensions 并点 ↻ 刷新");
+        };
       } else if (info.mismatch) {
         badgeEl.hidden = false;
         badgeEl.className = "badge badge-warn";
+        badgeEl.style.cursor = "";
+        badgeEl.onclick = null;
         badgeEl.textContent = `版本不同步：浏览器 v${info.installedVersion} / 内置 v${info.bundledVersion}`;
       } else if (info.installedVersion) {
         badgeEl.hidden = false;
         badgeEl.className = "badge badge-ok";
+        badgeEl.style.cursor = "";
+        badgeEl.onclick = null;
         badgeEl.textContent = `v${info.installedVersion} 已同步`;
       } else {
         badgeEl.hidden = true;
+        badgeEl.style.cursor = "";
+        badgeEl.onclick = null;
       }
     };
     paint(clipVersionBadge, byId.clipper);

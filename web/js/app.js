@@ -1,4 +1,4 @@
-import { api, bindIntentPrefetch, clear, clearSuspendedModal, closeModal, configureAuthGateHooks, configureModalNavBridge, connectEvents, el, getCachedApi, getToken, inkFeedback, installDialogLightDismiss, invalidateApiCache, isAuthCanceledError, isLoggedIn, isMainModalOpen, money, onEvent, openAuthPromptModal, openURL, prefetchApi, remoteThumb, reportClientError, restoreSuspendedModal, setColorScheme, setToken, showLogsModal, showModal, suspendActiveModalToMemory, toast } from "./api.js";
+import { api, bindIntentPrefetch, clear, clearSuspendedModal, closeModal, configureAuthGateHooks, configureModalNavBridge, connectEvents, copyText, el, getCachedApi, getToken, inkFeedback, installDialogLightDismiss, invalidateApiCache, isAuthCanceledError, isLoggedIn, isMainModalOpen, money, onEvent, openAuthPromptModal, openURL, prefetchApi, remoteThumb, reportClientError, restoreSuspendedModal, setColorScheme, setToken, showLogsModal, showModal, suspendActiveModalToMemory, toast } from "./api.js";
 import {
   BALANCE_UPDATED_EVENT,
   clearPendingExternalWalletReturn,
@@ -1580,44 +1580,100 @@ async function start() {
         try { localStorage.setItem(storeKey, "1"); } catch {}
         node.remove();
       };
-      const lines = outdated.map((it) => `${it.name}：当前 v${it.installedVersion} → 内置 v${it.bundledVersion}`).join("；");
-      const primaryExt = outdated.length === 1 ? outdated[0] : null;
-      const openDir = async (extId) => {
+      const lines = outdated.map((it) => `${it.name}：v${it.installedVersion} → v${it.bundledVersion}`).join("；");
+      const names = outdated.map((it) => it.name).join("、");
+      const copyExtPage = async (url = "chrome://extensions", browserName = "浏览器") => {
+        const ok = await copyText(url).catch(() => false);
+        if (ok) {
+          toast(`已复制 ${url}：切到${browserName}地址栏粘贴回车，找到「${names}」点 ↻ 刷新`);
+        } else {
+          toast(`请手动在${browserName}地址栏输入 ${url}，找到「${names}」点 ↻ 刷新`);
+        }
+      };
+      const openDir = async (extId, extName) => {
         const ep = extId === "publisher" ? "/api/settings/publisher/prepare" : "/api/settings/clipper/prepare";
         try {
           const r = await api("POST", ep, { openFolder: true });
           const dir = r?.publisherExtensionDir || r?.clipExtensionDir || "";
-          if (dir) await navigator.clipboard?.writeText?.(dir).catch(() => {});
-          toast("已打开插件目录：在 chrome://extensions 点刷新 ↻ 即可生效");
+          if (dir) await copyText(dir).catch(() => false);
+          toast(`已打开「${extName || "插件"}」目录并复制路径，拖进浏览器扩展页即可`);
         } catch (err) {
           toast(err?.message || "打开插件目录失败");
         }
       };
-      const actions = [];
-      if (primaryExt) {
-        actions.push(el("button", {
+      const openReloadStepsModal = () => {
+        const body = el("div", { class: "col", style: { gap: "12px", fontSize: "13px", lineHeight: "1.6" } },
+          el("div", { class: "muted" }, "新版插件文件已自动更新到本机，不用去设置页面，只需在浏览器里点一下刷新图标 ↻ 即可生效。"),
+          el("div", { class: "col", style: { gap: "6px", padding: "10px 12px", borderRadius: "8px", border: "1px solid var(--line)", background: "var(--surface-2, var(--paper))" } },
+            ...outdated.map((it) =>
+              el("div", { class: "row", style: { justifyContent: "space-between", gap: "8px", flexWrap: "wrap" } },
+                el("strong", null, it.name || it.id),
+                el("span", { class: "mono muted", style: { fontSize: "12px" } }, `v${it.installedVersion} → v${it.bundledVersion}`)
+              )
+            )
+          ),
+          el("ol", { style: { margin: "0", paddingLeft: "20px", display: "flex", flexDirection: "column", gap: "10px" } },
+            el("li", null,
+              el("div", null, "复制下面的地址，粘贴到浏览器地址栏并回车打开扩展管理页："),
+              el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", marginTop: "6px" } },
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm btn-primary",
+                  onClick: () => void copyExtPage("chrome://extensions", "Chrome"),
+                }, "📋 复制 chrome://extensions"),
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  onClick: () => void copyExtPage("edge://extensions", "Edge"),
+                }, "📋 复制 edge://extensions")
+              )
+            ),
+            el("li", null,
+              `在页面中找到「${names}」卡片，点击右下角的刷新图标 `,
+              el("strong", null, "↻"),
+              "（更新后此提示会自动消失）。"
+            )
+          ),
+          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center", paddingTop: "8px", borderTop: "1px dashed var(--line)" } },
+            el("span", { class: "muted", style: { fontSize: "12px" } }, "找不到插件或需要重新拖入？"),
+            ...outdated.map((it) =>
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                onClick: () => void openDir(it.id, it.name),
+              }, outdated.length > 1 ? `打开「${it.name}」目录` : "打开插件目录")
+            )
+          )
+        );
+        showModal(
+          "在浏览器里刷新插件即可生效",
+          body,
+          [
+            el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => closeModal() }, "知道了"),
+          ]
+        );
+      };
+      const actions = [
+        el("button", {
           type: "button",
           class: "btn btn-sm btn-primary",
-          onClick: () => void openDir(primaryExt.id),
-        }, "打开插件目录"));
-      }
-      actions.push(el("button", {
-        type: "button",
-        class: primaryExt ? "btn btn-sm" : "btn btn-sm btn-primary",
-        onClick: () => {
-          node.remove();
-          void go("settings", { anchor: "settings-extensions" });
-        },
-      }, "前往设置"));
-      actions.push(el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        onClick: markDismissed,
-      }, "稍后"));
+          onClick: () => void copyExtPage("chrome://extensions", "浏览器"),
+        }, "复制扩展页地址"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: openReloadStepsModal,
+        }, "查看步骤"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: markDismissed,
+        }, "稍后"),
+      ];
       const node = el("div", { class: "toast toast-update-ready toast-ext-update", role: "status", "aria-live": "polite" },
         el("div", { class: "toast-update-body" },
-          el("strong", null, "检测到浏览器插件有新版本"),
-          el("span", { class: "toast-update-sub" }, `${lines}（在 chrome://extensions 点刷新 ↻ 即可）`)
+          el("strong", null, "浏览器插件有新版本，去浏览器刷新一下即可"),
+          el("span", { class: "toast-update-sub" }, `${lines}（新文件已自动更新，无需去设置）`)
         ),
         el("div", { class: "toast-update-actions" }, ...actions)
       );
