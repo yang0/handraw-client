@@ -29,6 +29,15 @@ const PLATFORM_DEFS = [
     loginUrl: "https://creator.xiaohongshu.com/login",
   },
   {
+    id: "douyin",
+    name: "抖音图文",
+    icon: "🎵",
+    badge: "待发编辑页",
+    needsExtension: true,
+    authKey: "douyin",
+    loginUrl: "https://creator.douyin.com/",
+  },
+  {
     id: "x_article",
     name: "X Articles 长文",
     icon: "✍️",
@@ -530,7 +539,7 @@ function createPublisherGuidePanel({ getInfo, onInfoUpdate, onCollapse = null, s
           el("strong", null, "「加载已解压的扩展程序」"), " 选择该目录）"
         ),
         el("div", { class: "muted", style: { fontSize: "11.5px", marginTop: "3px", lineHeight: "1.5" } },
-          "装好后会自动连上客户端并实时变绿（无需重启客户端）。同步前请在浏览器保持公众号 / X / 小红书网页版处于登录状态。"
+          "装好后会自动连上客户端并实时变绿（无需重启客户端）。同步前请在浏览器保持公众号 / X / 小红书 / 抖音网页版处于登录状态。"
         )
       )
     )
@@ -648,7 +657,7 @@ export function openPublisherSetupModal(info = {}, { stacked = false } = {}) {
 
   const body = el("div", { class: "col", style: { gap: "10px", maxWidth: "580px" } },
     el("p", { class: "muted", style: { margin: 0, lineHeight: "1.6", fontSize: "12.5px" } },
-      "内置的「手绘风多平台发布助手」用于将文章与配图一键写入微信公众号（图文/贴图小绿书）、X（长文/推文）和小红书草稿箱；手绘风社区直接走官方 API，无需插件。"
+      "内置的「手绘风多平台发布助手」用于将文章与配图一键写入微信公众号（图文/贴图小绿书）、X（长文/推文）、小红书和抖音图文编辑页/草稿箱；手绘风社区直接走官方 API，无需插件。"
     ),
     statusRow,
     guide.el
@@ -735,7 +744,7 @@ export async function openPublishModal(opts = {}) {
     : (opts.source === "article"
         ? PLATFORM_DEFS.filter((d) => ["handraw_web", "weixin", "toutiao", "zhihu", "baijiahao", "x_article", "x_post"].includes(d.id))
         : (opts.source === "post" || opts.source === "canvas_xhs"
-            ? PLATFORM_DEFS.filter((d) => ["xiaohongshu", "weixin", "x_post", "handraw_web"].includes(d.id))
+            ? PLATFORM_DEFS.filter((d) => ["xiaohongshu", "douyin", "weixin", "x_post", "handraw_web"].includes(d.id))
             : PLATFORM_DEFS));
   const visibleIds = new Set(visibleDefs.map((d) => d.id));
 
@@ -758,6 +767,7 @@ export async function openPublishModal(opts = {}) {
     zhihu: 1.5,
     toutiao: 1.0,
     xiaohongshu: 0.75,
+    douyin: 0.75,
     x_post: 16 / 9,
   };
   const getPlatformPrefRatio = (platformId) => {
@@ -1051,6 +1061,25 @@ export async function openPublishModal(opts = {}) {
       const tLen = Array.from(initTitle).length;
       if (tLen > 20) list.push({ level: "warn", platform: "xiaohongshu", code: "xhs_title_long", message: `小红书标题 ${tLen} 字，建议 ≤20 字（提交时自动适配）` });
     }
+    if (targets.includes("douyin")) {
+      if (media.length === 0) {
+        list.push({ level: "error", platform: "douyin", code: "dy_no_img", message: "抖音图文至少需要 1 张图片" });
+      } else if (media.length > 35) {
+        list.push({ level: "warn", platform: "douyin", code: "dy_img_limit", message: `抖音图文单次最多 35 张图片，当前 ${media.length} 张（超出部分将被忽略）` });
+      }
+      const hasGif = media.some((m) => /\.gif$/i.test(String(m?.path || "")) || /\.gif$/i.test(String(m?.filename || "")));
+      if (hasGif) {
+        list.push({ level: "warn", platform: "douyin", code: "dy_gif_unsupported", message: "抖音图文暂不支持 GIF 动图，发送时将跳过或提示" });
+      }
+      const tLen = Array.from(initTitle).length;
+      if (tLen > 20) {
+        list.push({ level: "warn", platform: "douyin", code: "dy_title_long", message: `抖音图文标题 ${tLen} 字，超过 20 字将自动截断` });
+      }
+      const bLen = Array.from(stripInlineMarkdownForNewspic(curPlain)).length;
+      if (bLen > 1000) {
+        list.push({ level: "warn", platform: "douyin", code: "dy_body_long", message: `抖音图文正文 ${bLen} 字，超过 1000 字将自动截断` });
+      }
+    }
     if (targets.includes("x_post") && media.length > 4) {
       list.push({ level: "warn", platform: "x_post", code: "x_post_limit", message: `X 推文最多 4 张图，当前 ${media.length} 张（将取前 4 张）` });
     }
@@ -1113,6 +1142,7 @@ export async function openPublishModal(opts = {}) {
     const seq = ++preflightSeq;
     preflightTimer = setTimeout(async () => {
       try {
+        const cleanTags = initTags.map((t) => String(t).replace(/^[#＃]+/, "").trim()).filter(Boolean);
         const res = await api("POST", "/api/publisher/preflight", {
           source: opts.source || "article",
           title: initTitle,
@@ -1127,6 +1157,7 @@ export async function openPublishModal(opts = {}) {
           })),
           overrides: {
             weixin: { articleType: weixinArticleType, author: weixinAuthor.trim() },
+            douyin: { title: initTitle, content: curPlain, tags: cleanTags },
           },
         });
         if (!body.isConnected || seq !== preflightSeq) return;
@@ -1729,6 +1760,10 @@ export async function openPublishModal(opts = {}) {
       toast("小红书图文至少需要 1 张已生成图片");
       return;
     }
+    if (targets.includes("douyin") && media.length === 0) {
+      toast("抖音图文至少需要 1 张已生成图片");
+      return;
+    }
     running = true;
     stopJobPoll();
     syncSubmitBtn();
@@ -1736,6 +1771,7 @@ export async function openPublishModal(opts = {}) {
       const cleanTags = initTags.map((t) => String(t).replace(/^[#＃]+/, "").trim()).filter(Boolean);
       const xhsTitle = defaultXhsTitle(initTitle);
       const xhsBody = Array.from(curPlain).slice(0, 960).join("");
+      const dyBody = Array.from(curPlain).slice(0, 1000).join("");
       const xPostText = [initTitle, Array.from(curPlain).slice(0, 200).join("")].filter(Boolean).join("\n\n");
       const savedWxDraft = weixinArticleType === "news" ? getSavedWeixinDraft() : null;
       const useExistingDraftId = (weixinArticleType === "news" && weixinUpdateExisting && savedWxDraft?.draftId) ? savedWxDraft.draftId : "";
@@ -1792,6 +1828,12 @@ export async function openPublishModal(opts = {}) {
             content: xhsBody,
             tags: cleanTags,
             ...(typeof platformCoverChoice.xiaohongshu === "number" ? { coverMediaIdx: platformCoverChoice.xiaohongshu } : {}),
+          },
+          douyin: {
+            title: xhsTitle,
+            content: dyBody,
+            tags: cleanTags,
+            ...(typeof platformCoverChoice.douyin === "number" ? { coverMediaIdx: platformCoverChoice.douyin } : {}),
           },
           x_article: {
             ...(typeof platformCoverChoice.x_article === "number" ? { coverMediaIdx: platformCoverChoice.x_article } : {}),
@@ -2046,7 +2088,7 @@ export async function openPublishModal(opts = {}) {
     ? el("div", {
         class: "muted",
         style: { fontSize: "11.5px", lineHeight: "1.45", padding: "0 2px" },
-      }, "💡 图文笔记支持同时勾选「小红书图文」与「微信公众号（贴图/小绿书）」，一键双存草稿箱。")
+      }, "💡 图文笔记支持同时勾选「小红书图文」「抖音图文」与「微信公众号（贴图/小绿书）」，一键同步到草稿箱/待发编辑页。")
     : null;
 
   const pacingTip = el("div", {
@@ -2128,7 +2170,7 @@ export async function openPublishModal(opts = {}) {
   const modalTitle = opts.source === "article"
     ? "🚀 发布文章（公众号 · X · 手绘风）"
     : (opts.source === "post" || opts.source === "canvas_xhs"
-        ? "🚀 发布笔记（小红书 · 公众号贴图 · X · 手绘风）"
+        ? "🚀 发布笔记（小红书 · 抖音图文 · 公众号贴图 · X · 手绘风）"
         : "🚀 发布与多平台草稿同步");
   showModal(modalTitle, body, [
     el("button", { type: "button", class: "btn", onClick: () => { cleanup(); closeModal(); } }, "关闭"),

@@ -89,7 +89,7 @@ export async function drawPosts(stage, ctx, openEditor) {
     if (!items.length) {
       grid.appendChild(el("div", { class: "card post-empty", style: { gridColumn: "1 / -1" } },
         el("strong", null, "还没有笔记"),
-        el("p", { class: "muted" }, "在画布里用「小红书图文」模板或 AI 助手搭建流程，出图和文案完成后会自动在这里生成笔记草稿，支持一键同步到小红书与微信公众号贴图（小绿书）。也可以点「+ 新建笔记」从作品库挑图。"),
+        el("p", { class: "muted" }, "在画布里用「小红书图文」模板或 AI 助手搭建流程，出图和文案完成后会自动在这里生成笔记草稿，支持一键同步到小红书、抖音图文与微信公众号贴图（小绿书）。也可以点「+ 新建笔记」从作品库挑图。"),
         el("div", { class: "row", style: { gap: "8px" } },
           el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("canvas") }, "去画布"),
         )
@@ -591,7 +591,7 @@ export async function openPostEditor(root, ctx, postId, onBack) {
       el("button", {
         type: "button",
         class: "btn btn-primary",
-        title: "一键同步到小红书、微信公众号贴图（小绿书）、X 推文或手绘风社区",
+        title: "一键同步到小红书、抖音图文、微信公众号贴图（小绿书）、X 推文或手绘风社区",
         onClick: async () => {
           post.title = titleIn.value;
           post.body = bodyTa.value;
@@ -615,7 +615,7 @@ export async function openPostEditor(root, ctx, postId, onBack) {
               filename: String(im.path || "").split(/[\\/]/).pop() || `slide_${i + 1}.png`,
               placeholder: `local://${i}`,
             })),
-            defaultTargets: post.platform === "wechat" ? ["weixin"] : ["xiaohongshu"],
+            defaultTargets: post.platform === "douyin" ? ["douyin"] : post.platform === "wechat" ? ["weixin"] : ["xiaohongshu"],
           });
         },
       }, "🚀 发布到平台"),

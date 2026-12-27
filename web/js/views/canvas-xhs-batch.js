@@ -6045,7 +6045,7 @@ export function createXhsBatchController({
           doneImgs.length > 0 ? el("button", {
             type: "button",
             class: "btn btn-sm",
-            title: "推送本篇套图与文案到小红书、微信公众号贴图（小绿书）、X 推文或手绘风社区",
+            title: "推送本篇套图与文案到小红书、抖音图文、微信公众号贴图（小绿书）、X 推文或手绘风社区",
             onClick: () => {
               const media = doneImgs.map((im, i) => ({
                 path: im.path,
@@ -6590,7 +6590,7 @@ export function createXhsBatchController({
         doneImgs.length > 0 ? el("button", {
           type: "button",
           class: "btn btn-sm btn-primary",
-          title: "推送本篇套图与文案到小红书、微信公众号贴图（小绿书）、X 草稿箱或手绘风社区",
+          title: "推送本篇套图与文案到小红书、抖音图文、微信公众号贴图（小绿书）、X 草稿箱或手绘风社区",
           onClick: () => {
             const media = doneImgs.map((im, i) => ({
               path: im.path,

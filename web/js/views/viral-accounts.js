@@ -918,7 +918,7 @@ export function createViralAccountsController({
       } else if (!res?.publisherOnline) {
         toast("多平台发布器未连接，请先在 Chrome 启用发布器插件，或点击「手动添加」");
       } else if (detected.length === 0) {
-        toast("暂未检测到已登录的创作账号，请先在浏览器登录公众号 / 小红书 / X 后重试");
+        toast("暂未检测到已登录的创作账号，请先在浏览器登录公众号 / 小红书 / 抖音 / X 后重试");
       } else {
         toast(res.message || "暂未检测到可自动绑定的账号，可点击「手动添加」");
       }
@@ -1154,7 +1154,7 @@ export function createViralAccountsController({
         : el("div", { class: "vr-rank-empty muted", style: { marginTop: "10px" } },
             unboundDetected.length > 0
               ? "点击上方「一键全部绑定为主号」，即可立即同步已登录的创作账号；也可点击「＋ 手动添加」绑定其他平台。"
-              : "尚未绑定主号。点击右上角「✨ 自动识别我的账号」一键识别已登录的公众号 / 小红书 / X，或点击「＋ 手动添加」绑定抖音 / 视频号 / B站 / YouTube。"
+              : "尚未绑定主号。点击右上角「✨ 自动识别我的账号」一键识别已登录的公众号 / 小红书 / X（及检测抖音登录态），或点击「＋ 手动添加」绑定抖音 / 视频号 / B站 / YouTube。"
           )
     );
 

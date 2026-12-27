@@ -86,6 +86,7 @@ var publisherPlatformMappings = []publisherPlatformMapping{
 	{PublisherKey: "zhihu", Platform: "zhihu", Label: "知乎", Bindable: false},
 	{PublisherKey: "toutiao", Platform: "toutiao", Label: "今日头条", Bindable: false},
 	{PublisherKey: "baijiahao", Platform: "baijiahao", Label: "百家号", Bindable: false},
+	{PublisherKey: "douyin", Platform: viral.PlatformDouyin, Label: "抖音", Bindable: false},
 }
 
 func extractPublisherStatus(sp map[string]any) (bool, map[string]PublishPlatformAuth) {
@@ -119,7 +120,7 @@ func isPlaceholderUsername(s string) bool {
 		return true
 	}
 	switch t {
-	case "微信公众号", "公众号", "小红书", "小红书创作者", "X", "X / Twitter", "X 账号":
+	case "微信公众号", "公众号", "小红书", "小红书创作者", "抖音", "抖音创作者", "X", "X / Twitter", "X 账号":
 		return true
 	}
 	return false
@@ -518,7 +519,7 @@ var viralAccountPlatformDefs = []struct {
 	PublisherKey string
 }{
 	{viral.PlatformXiaohongshu, "小红书", "extension", "https://www.xiaohongshu.com/explore", "xiaohongshu"},
-	{viral.PlatformDouyin, "抖音", "extension", "https://www.douyin.com/", ""},
+	{viral.PlatformDouyin, "抖音", "extension", "https://www.douyin.com/", "douyin"},
 	{viral.PlatformWechatArticle, "公众号", "cloud", "https://mp.weixin.qq.com/", "weixin"},
 	{viral.PlatformWechatChannels, "视频号", "cloud", "https://channels.weixin.qq.com/", ""},
 	{viral.PlatformXArticle, "X / Twitter", "extension", "https://x.com/home", "x"},

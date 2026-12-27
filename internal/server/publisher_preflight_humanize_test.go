@@ -201,3 +201,108 @@ func TestPublisherPreflightWeixinNewspicRules(t *testing.T) {
 		t.Fatalf("expected news mode >120-rune summary to trigger wx_digest_long: %+v", byCode)
 	}
 }
+
+func TestPublisherPreflightDouyinRules(t *testing.T) {
+	tmp := t.TempDir()
+	imgPath := filepath.Join(tmp, "slide.png")
+	if err := os.WriteFile(imgPath, []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gifPath := filepath.Join(tmp, "anim.gif")
+	if err := os.WriteFile(gifPath, []byte("GIF89a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{}
+
+	runPreflight := func(payload map[string]any) (bool, int, int, map[string]publishPreflightCheck) {
+		t.Helper()
+		b, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/publisher/preflight", bytes.NewReader(b))
+		res, err := s.publisherPreflight(httptest.NewRecorder(), req)
+		if err != nil {
+			t.Fatalf("preflight error: %v", err)
+		}
+		m := res.(map[string]any)
+		checks := m["checks"].([]publishPreflightCheck)
+		byCode := make(map[string]publishPreflightCheck, len(checks))
+		for _, c := range checks {
+			byCode[c.Code] = c
+		}
+		return m["canSubmit"].(bool), m["errorCount"].(int), m["warnCount"].(int), byCode
+	}
+
+	// 1. 0 images -> blocking error (dy_no_img).
+	canSubmit, errCount, _, byCode := runPreflight(map[string]any{
+		"title":     "抖音无图拦截",
+		"plainText": "正文内容",
+		"targets":   []string{"douyin"},
+	})
+	if canSubmit || errCount == 0 || byCode["dy_no_img"].Level != "error" || byCode["dy_no_img"].Platform != "douyin" {
+		t.Fatalf("expected dy_no_img error, got canSubmit=%v errCount=%d checks=%+v", canSubmit, errCount, byCode)
+	}
+
+	// 2. >35 images -> warn (dy_img_limit).
+	media36 := make([]map[string]any, 36)
+	for i := range media36 {
+		media36[i] = map[string]any{"path": imgPath, "role": "slide", "filename": "slide.png"}
+	}
+	canSubmit, errCount, _, byCode = runPreflight(map[string]any{
+		"title":     "三十六张图测试",
+		"plainText": "正文",
+		"targets":   []string{"douyin"},
+		"media":     media36,
+	})
+	if !canSubmit || errCount != 0 || byCode["dy_img_limit"].Level != "warn" {
+		t.Fatalf("expected dy_img_limit warn, got canSubmit=%v errCount=%d checks=%+v", canSubmit, errCount, byCode)
+	}
+
+	// 3. GIF file -> warn (dy_gif_unsupported).
+	canSubmit, errCount, _, byCode = runPreflight(map[string]any{
+		"title":     "动图警告测试",
+		"plainText": "正文",
+		"targets":   []string{"douyin"},
+		"media":     []map[string]any{{"path": gifPath, "role": "slide", "filename": "anim.gif"}},
+	})
+	if !canSubmit || errCount != 0 || byCode["dy_gif_unsupported"].Level != "warn" {
+		t.Fatalf("expected dy_gif_unsupported warn, got canSubmit=%v errCount=%d checks=%+v", canSubmit, errCount, byCode)
+	}
+
+	// 4. Title >20 runes (via override) -> warn (dy_title_long).
+	canSubmit, errCount, _, byCode = runPreflight(map[string]any{
+		"title":     "短标题",
+		"plainText": "正文",
+		"targets":   []string{"douyin"},
+		"media":     []map[string]any{{"path": imgPath, "role": "slide", "filename": "slide.png"}},
+		"overrides": map[string]any{"douyin": map[string]any{"title": strings.Repeat("标", 21)}},
+	})
+	if !canSubmit || errCount != 0 || byCode["dy_title_long"].Level != "warn" {
+		t.Fatalf("expected dy_title_long warn, got canSubmit=%v errCount=%d checks=%+v", canSubmit, errCount, byCode)
+	}
+
+	// 5. Body >1000 cleaned runes -> warn (dy_body_long).
+	canSubmit, errCount, _, byCode = runPreflight(map[string]any{
+		"title":     "超长正文测试",
+		"plainText": strings.Repeat("文", 1001),
+		"targets":   []string{"douyin"},
+		"media":     []map[string]any{{"path": imgPath, "role": "slide", "filename": "slide.png"}},
+	})
+	if !canSubmit || errCount != 0 || byCode["dy_body_long"].Level != "warn" {
+		t.Fatalf("expected dy_body_long warn, got canSubmit=%v errCount=%d checks=%+v", canSubmit, errCount, byCode)
+	}
+
+	// 6. Markdown-heavy body >1000 raw runes but <=1000 cleaned runes should NOT warn.
+	mdBody := "## 标题\n\n```js\n" + strings.Repeat("console.log('ignored');\n", 20) + "```\n\n" +
+		"**" + strings.Repeat("字", 200) + "** [链接文字](https://example.com/" + strings.Repeat("a", 400) + ") `code`"
+	canSubmit, errCount, warnCount, byCode := runPreflight(map[string]any{
+		"title":    strings.Repeat("标", 20),
+		"markdown": mdBody,
+		"targets":  []string{"douyin"},
+		"media":    []map[string]any{{"path": imgPath, "role": "slide", "filename": "slide.png"}},
+	})
+	if !canSubmit || errCount != 0 || warnCount != 0 {
+		t.Fatalf("expected valid douyin payload with 0 errors and 0 warnings, got canSubmit=%v err=%d warn=%d checks=%+v", canSubmit, errCount, warnCount, byCode)
+	}
+}

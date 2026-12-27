@@ -2164,7 +2164,7 @@ export async function renderSettings(root, ctx, params = {}) {
           pubStatusPill,
           pubVersionBadge
         ),
-        el("span", { class: "muted" }, "将文章与套图一键存入微信公众号（图文 / 贴图小绿书）、小红书、X（推文与长文）草稿箱；手绘风社区直接走客户端官方 API，无需插件")
+        el("span", { class: "muted" }, "将文章与套图一键存入微信公众号（图文 / 贴图小绿书）、小红书、抖音（图文）、X（推文与长文）草稿箱/待发编辑页；手绘风社区直接走客户端官方 API，无需插件")
       ),
       el("div", { class: "row", style: { gap: "6px" } },
         el("button", {

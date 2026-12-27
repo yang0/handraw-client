@@ -1,6 +1,7 @@
 const PLATFORM_LABELS = {
   weixin: { name: "微信公众号", loginUrl: "https://mp.weixin.qq.com/" },
   xiaohongshu: { name: "小红书", loginUrl: "https://creator.xiaohongshu.com/login" },
+  douyin: { name: "抖音", loginUrl: "https://creator.douyin.com/" },
   x: { name: "X (Twitter)", loginUrl: "https://x.com/i/flow/login" },
   x_article: { name: "X 长文", loginUrl: "https://x.com/compose/articles" },
   x_post: { name: "X 推文", loginUrl: "https://x.com/compose/post" },
@@ -98,7 +99,7 @@ function renderState(res) {
 
   const plats = res.platforms || {};
   platformList.innerHTML = "";
-  for (const key of ["weixin", "xiaohongshu", "x", "toutiao", "zhihu", "baijiahao"]) {
+  for (const key of ["weixin", "xiaohongshu", "douyin", "x", "toutiao", "zhihu", "baijiahao"]) {
     const meta = PLATFORM_LABELS[key];
     const info = plats[key] || {};
     const row = document.createElement("div");

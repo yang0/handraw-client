@@ -5068,7 +5068,7 @@ export async function renderCreate(root, ctx, params = {}) {
       type: "button",
       class: "btn btn-sm btn-primary",
       disabled: doneCount === 0,
-      title: doneCount === 0 ? "请先生成至少 1 张配图" : "一键将成套多图+标题+正文+标签推入小红书、微信公众号贴图（小绿书）或 X 草稿箱",
+      title: doneCount === 0 ? "请先生成至少 1 张配图" : "一键将成套多图+标题+正文+标签推入小红书、抖音图文编辑页，或微信公众号贴图（小绿书） / X 草稿箱",
       onClick: () => publishTurnToXhsDraft(turn),
     }, "🚀 发草稿箱");
     const mediaSlot = el("div", { class: "sc-xhs-media-slot" }, buildXhsMediaAside(turn));

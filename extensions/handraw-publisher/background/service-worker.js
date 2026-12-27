@@ -11,6 +11,7 @@ import {
   syncWeixinKeepAliveAlarm,
 } from "./adapters/weixin-keepalive.js";
 import { checkXiaohongshuAuth, publishXiaohongshuDraft } from "./adapters/xiaohongshu.js";
+import { checkDouyinAuth, publishDouyinDraft } from "./adapters/douyin.js";
 import { checkXAuth, publishXArticleDraft } from "./adapters/x-article.js";
 import { publishXPostDraft } from "./adapters/x-post.js";
 import { checkToutiaoAuth, publishToutiaoDraft } from "./adapters/toutiao.js";
@@ -28,13 +29,14 @@ async function recordHistory(entry) {
   await chrome.storage.local.set({ recentPublishes: next });
 }
 
-const ALL_AUTH_PLATFORMS = ["weixin", "xiaohongshu", "x", "toutiao", "zhihu", "baijiahao"];
+const ALL_AUTH_PLATFORMS = ["weixin", "xiaohongshu", "douyin", "x", "toutiao", "zhihu", "baijiahao"];
 
 async function runCheckAllAuth(platforms = ALL_AUTH_PLATFORMS) {
   const list = Array.isArray(platforms) && platforms.length ? platforms : ALL_AUTH_PLATFORMS;
   const tasks = list.map(async (p) => {
     if (p === "weixin") return ["weixin", await checkWeixinAuth()];
     if (p === "xiaohongshu") return ["xiaohongshu", await checkXiaohongshuAuth()];
+    if (p === "douyin") return ["douyin", await checkDouyinAuth()];
     if (p === "x") return ["x", await checkXAuth()];
     if (p === "toutiao") return ["toutiao", await checkToutiaoAuth()];
     if (p === "zhihu") return ["zhihu", await checkZhihuAuth()];
@@ -95,6 +97,8 @@ async function handlePublishJob(msg) {
         res = await publishWeixinDraft(jobId, article, overrides.weixin || {}, report);
       } else if (platform === "xiaohongshu") {
         res = await publishXiaohongshuDraft(jobId, article, overrides.xiaohongshu || {}, report);
+      } else if (platform === "douyin") {
+        res = await publishDouyinDraft(jobId, article, overrides.douyin || {}, report);
       } else if (platform === "x_article") {
         res = await publishXArticleDraft(jobId, article, overrides.x_article || {}, report);
       } else if (platform === "x_post") {
@@ -179,7 +183,7 @@ async function handlePublishJob(msg) {
   };
 
   // Pure-HTTP targets (WeChat long-form news / Zhihu / Baijiahao) run in parallel with tab-based targets
-  // (X / Xiaohongshu / Toutiao / WeChat newspic), while tab-based targets remain sequential (#300, #595, #927).
+  // (X / Xiaohongshu / Douyin / Toutiao / WeChat newspic), while tab-based targets remain sequential (#300, #595, #927, #963).
   const isWeixinNewspic =
     String(overrides.weixin?.articleType || "news").trim().toLowerCase() === "newspic";
   const isPureHttpTarget = (t) => {

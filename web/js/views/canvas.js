@@ -8207,7 +8207,7 @@ export async function renderCanvas(host, ctx, params = {}) {
           filename: String(im.path || "").split(/[\\/]/).pop() || `slide_${i + 1}.png`,
           placeholder: `local://${i}`,
         })),
-        defaultTargets: post.platform === "wechat" ? ["weixin"] : ["xiaohongshu"],
+        defaultTargets: post.platform === "douyin" ? ["douyin"] : post.platform === "wechat" ? ["weixin"] : ["xiaohongshu"],
       });
     } catch (e) {
       toast(e?.message || "加载笔记草稿失败");
@@ -8259,7 +8259,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       el("button", {
         type: "button",
         class: "btn btn-sm",
-        title: "一键同步到小红书、微信公众号贴图（小绿书）、X 推文或手绘风社区",
+        title: "一键同步到小红书、抖音图文、微信公众号贴图（小绿书）、X 推文或手绘风社区",
         onClick: () => publishPostFromNode(node),
       }, "🚀 发布到平台"),
       el("button", {

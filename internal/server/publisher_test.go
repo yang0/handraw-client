@@ -46,9 +46,11 @@ func TestPublisherPrepareAndTokenRotate(t *testing.T) {
 		"background/adapters/xiaohongshu.js",
 		"background/adapters/x-article.js",
 		"background/adapters/x-post.js",
+		"background/adapters/douyin.js",
 		"content/xhs-composer.js",
 		"content/x-composer.js",
 		"content/wx-newspic-composer.js",
+		"content/douyin-composer.js",
 	} {
 		if _, err := os.Stat(filepath.Join(res.PublisherExtensionDir, filepath.FromSlash(rel))); err != nil {
 			t.Fatalf("missing materialized extension file %s: %v", rel, err)
@@ -662,8 +664,8 @@ func TestPublisherXPostDraftPublishReplyAndUncertain(t *testing.T) {
 
 	// 4. Opt-in live publish + reply + backgroundTab + autoCloseTab -> structured tweetId/url in job & history.
 	rrLive := doPubTokenReq(t, srv.Handler(), pubToken, http.MethodPost, "/api/publisher/jobs", map[string]any{
-		"source": "x_pipeline",
-		"title":  "自回复实发测试",
+		"source":  "x_pipeline",
+		"title":   "自回复实发测试",
 		"targets": []string{"x_post"},
 		"overrides": map[string]any{
 			"x_post": map[string]any{
@@ -928,5 +930,108 @@ func TestPublisherWeixinNewspicWithXiaohongshuJob(t *testing.T) {
 	}
 	if xhsRes == nil || xhsRes.Status != "done" || !xhsRes.DraftOnly {
 		t.Fatalf("unexpected xiaohongshu result: %+v", xhsRes)
+	}
+}
+
+func TestPublisherDouyinDraftOnlyJob(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	pubToken := settings.EnsurePublishToken()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/publisher/ws?token=" + pubToken
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"chrome-extension://testdouyin"}},
+	})
+	if err != nil {
+		t.Fatalf("dial ws failed: %v", err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "done")
+	_ = wsjson.Write(ctx, conn, map[string]any{"type": "hello", "version": "1.0.30"})
+	var welcome map[string]any
+	if err := wsjson.Read(ctx, conn, &welcome); err != nil {
+		t.Fatalf("read welcome failed: %v", err)
+	}
+
+	imgPath := filepath.Join(settings.Get().WorksDir, "dy_01.png")
+	_ = os.MkdirAll(filepath.Dir(imgPath), 0o755)
+	if err := os.WriteFile(imgPath, []byte("\x89PNG\r\n\x1a\ndouyin-slide"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := doReq(t, srv.Handler(), srv.Token, http.MethodPost, "/api/publisher/jobs", map[string]any{
+		"source":    "canvas_xhs",
+		"title":     "抖音图文草稿测试",
+		"plainText": "测试抖音图文同步默认仅存草稿",
+		"tags":      []string{"手绘风", "抖音图文"},
+		"targets":   []string{"douyin"},
+		"media": []map[string]any{
+			{"path": imgPath, "role": "slide", "filename": "dy_01.png"},
+		},
+		"overrides": map[string]any{
+			"douyin": map[string]any{"title": "抖音图文草稿测试", "content": "正文内容"},
+		},
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("create douyin job failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	var createResp struct {
+		Job PublishJobState `json:"job"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &createResp); err != nil {
+		t.Fatalf("unmarshal create response failed: %v", err)
+	}
+	dyInit := createResp.Job.Results["douyin"]
+	if dyInit == nil || dyInit.Mode != "draft" || !dyInit.DraftOnly {
+		t.Fatalf("expected douyin job default mode=draft draftOnly=true, got %+v", dyInit)
+	}
+
+	var wsMsg map[string]any
+	if err := wsjson.Read(ctx, conn, &wsMsg); err != nil {
+		t.Fatalf("read ws publish_job failed: %v", err)
+	}
+	if wsMsg["type"] != "publish_job" || wsMsg["mode"] != "draft" {
+		t.Fatalf("unexpected ws publish_job: %#v", wsMsg)
+	}
+	targets, _ := wsMsg["targets"].([]any)
+	if len(targets) != 1 || targets[0] != "douyin" {
+		t.Fatalf("expected targets=[douyin], got %#v", wsMsg["targets"])
+	}
+	jobID, _ := wsMsg["jobId"].(string)
+	draftURL := "https://creator.douyin.com/creator-micro/content/upload?default-tab=3&enter_from=dou_web"
+	_ = wsjson.Write(ctx, conn, map[string]any{
+		"type":      "job_progress",
+		"jobId":     jobID,
+		"platform":  "douyin",
+		"status":    "done",
+		"state":     "draft_saved",
+		"draftOnly": true,
+		"draftUrl":  draftURL,
+		"progress":  100,
+		"message":   "已上传 1 张图片并填入标题与正文",
+	})
+
+	deadline := time.Now().Add(3 * time.Second)
+	var jobResp struct {
+		Job PublishJobState `json:"job"`
+	}
+	for time.Now().Before(deadline) {
+		rrGet := doReq(t, srv.Handler(), srv.Token, http.MethodGet, "/api/publisher/jobs/"+jobID, nil)
+		_ = json.Unmarshal(rrGet.Body.Bytes(), &jobResp)
+		if jobResp.Job.Status == "done" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if jobResp.Job.Status != "done" {
+		t.Fatalf("expected job done, got %+v", jobResp.Job)
+	}
+	dyRes := jobResp.Job.Results["douyin"]
+	if dyRes == nil || dyRes.Status != "done" || dyRes.Mode != "draft" || !dyRes.DraftOnly || dyRes.DraftURL != draftURL {
+		t.Fatalf("unexpected douyin result: %+v", dyRes)
 	}
 }

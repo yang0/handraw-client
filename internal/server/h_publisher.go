@@ -705,7 +705,7 @@ func (b *PublishBroker) checkAuthSync(ctx context.Context) map[string]any {
 	if err := b.sendWS(ctx, map[string]any{
 		"type":      "check_auth",
 		"requestId": reqID,
-		"platforms": []string{"weixin", "xiaohongshu", "x", "toutiao", "zhihu", "baijiahao"},
+		"platforms": []string{"weixin", "xiaohongshu", "x", "toutiao", "zhihu", "baijiahao", "douyin"},
 	}); err != nil {
 		return b.statusPayload()
 	}
@@ -1707,6 +1707,7 @@ func (s *Server) publisherCreateJob(w http.ResponseWriter, r *http.Request) (any
 		"toutiao":     true,
 		"zhihu":       true,
 		"baijiahao":   true,
+		"douyin":      true,
 		"handraw_web": true,
 	}
 	var targets []string
@@ -2304,7 +2305,7 @@ func buildHandrawForumHTML(markdown, plainText, coverURL string, uploadedURLs []
 
 type publishPreflightCheck struct {
 	Level    string `json:"level"`              // error | warn | ok
-	Platform string `json:"platform,omitempty"` // weixin | xiaohongshu | x_post | x_article | handraw_web | common
+	Platform string `json:"platform,omitempty"` // weixin | xiaohongshu | douyin | x_post | x_article | handraw_web | common
 	Code     string `json:"code"`
 	Message  string `json:"message"`
 }
@@ -2462,6 +2463,36 @@ func (s *Server) publisherPreflight(w http.ResponseWriter, r *http.Request) (any
 		}
 		if len([]rune(xhsBody)) > 1000 {
 			addCheck("warn", "xiaohongshu", "xhs_body_long", fmt.Sprintf("小红书正文当前 %d 字，超过 1000 字上限", len([]rune(xhsBody))))
+		}
+	}
+
+	if targets["douyin"] {
+		dyOv := req.Overrides["douyin"]
+		dyTitle := strings.TrimSpace(firstStr(asString(dyOv["title"]), title))
+		dyBody := strings.TrimSpace(firstStr(asString(dyOv["content"]), bodyPlain))
+		hasGif := false
+		for _, m := range req.Media {
+			if strings.TrimSpace(m.Path) == "" {
+				continue
+			}
+			if strings.EqualFold(filepath.Ext(m.Path), ".gif") {
+				hasGif = true
+				break
+			}
+		}
+		if validMediaCount == 0 {
+			addCheck("error", "douyin", "dy_no_img", "抖音图文至少需要 1 张图片")
+		} else if validMediaCount > 35 {
+			addCheck("warn", "douyin", "dy_img_limit", "抖音图文单次最多 35 张图片，超出部分将被忽略")
+		}
+		if hasGif {
+			addCheck("warn", "douyin", "dy_gif_unsupported", "抖音图文暂不支持 GIF 动图，发送时将跳过或提示")
+		}
+		if len([]rune(dyTitle)) > 20 {
+			addCheck("warn", "douyin", "dy_title_long", "抖音图文标题超过 20 字，填入时将自动截断")
+		}
+		if len([]rune(stripWeixinNewspicMarkdown(dyBody))) > 1000 {
+			addCheck("warn", "douyin", "dy_body_long", "抖音图文正文超过 1000 字，填入时将自动截断")
 		}
 	}
 

@@ -1214,7 +1214,7 @@ async function drawLocal(stage, ctx, root) {
       el("button", {
         type: "button",
         class: "btn btn-sm btn-primary",
-        title: "将选中作品的成图直接同步到小红书、微信公众号贴图（小绿书）等平台草稿箱",
+        title: "将选中作品的成图直接同步到小红书、抖音图文、微信公众号贴图（小绿书）等平台草稿箱/待发编辑页",
         onClick: () => {
           const pickedRuns = ids.map((id) => currentItems.find((r) => r.id === id)).filter(Boolean);
           const media = [];
@@ -3620,7 +3620,7 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
   const publishNoteBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
-    title: "将本组作品直接同步到小红书、微信公众号贴图（小绿书）等平台草稿箱",
+    title: "将本组作品直接同步到小红书、抖音图文、微信公众号贴图（小绿书）等平台草稿箱/待发编辑页",
     onClick: () => {
       if (!doneImages.length) { toast("暂无可用成图"); return; }
       const media = doneImages.slice(0, 20).map((im, idx) => ({
