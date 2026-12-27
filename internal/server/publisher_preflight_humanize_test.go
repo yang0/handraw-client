@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -260,50 +259,15 @@ func TestPublisherPreflightDouyinRules(t *testing.T) {
 		t.Fatalf("expected dy_img_limit warn, got canSubmit=%v errCount=%d checks=%+v", canSubmit, errCount, byCode)
 	}
 
-	// 3a. ALL-GIF media -> blocking error (dy_gif_unsupported, canSubmit=false, matching douyin.js).
+	// 3. GIF file -> warn (dy_gif_unsupported).
 	canSubmit, errCount, _, byCode = runPreflight(map[string]any{
-		"title":     "全动图拦截测试",
+		"title":     "动图警告测试",
 		"plainText": "正文",
 		"targets":   []string{"douyin"},
 		"media":     []map[string]any{{"path": gifPath, "role": "slide", "filename": "anim.gif"}},
 	})
-	if canSubmit || errCount == 0 || byCode["dy_gif_unsupported"].Level != "error" {
-		t.Fatalf("expected all-GIF dy_gif_unsupported error, got canSubmit=%v errCount=%d checks=%+v", canSubmit, errCount, byCode)
-	}
-
-	// 3b. Mixed GIF + static image -> warn only (dy_gif_unsupported, canSubmit=true).
-	canSubmit, errCount, _, byCode = runPreflight(map[string]any{
-		"title":     "混合动图警告测试",
-		"plainText": "正文",
-		"targets":   []string{"douyin"},
-		"media": []map[string]any{
-			{"path": imgPath, "role": "slide", "filename": "slide.png"},
-			{"path": gifPath, "role": "slide", "filename": "anim.gif"},
-		},
-	})
 	if !canSubmit || errCount != 0 || byCode["dy_gif_unsupported"].Level != "warn" {
-		t.Fatalf("expected mixed-GIF dy_gif_unsupported warn, got canSubmit=%v errCount=%d checks=%+v", canSubmit, errCount, byCode)
-	}
-
-	// 3c. GIF detected via /files/img?path=...&from=... resolved path and via m.Filename.
-	urlGifPath := "/files/img?path=" + url.QueryEscape(gifPath) + "&from=test.md"
-	canSubmit, errCount, _, byCode = runPreflight(map[string]any{
-		"title":     "URL路径动图拦截测试",
-		"plainText": "正文",
-		"targets":   []string{"douyin"},
-		"media":     []map[string]any{{"path": urlGifPath, "role": "slide", "filename": "cover"}},
-	})
-	if canSubmit || errCount == 0 || byCode["dy_gif_unsupported"].Level != "error" {
-		t.Fatalf("expected URL-wrapped GIF dy_gif_unsupported error, got canSubmit=%v errCount=%d checks=%+v", canSubmit, errCount, byCode)
-	}
-	canSubmit, errCount, _, byCode = runPreflight(map[string]any{
-		"title":     "文件名动图拦截测试",
-		"plainText": "正文",
-		"targets":   []string{"douyin"},
-		"media":     []map[string]any{{"path": imgPath, "role": "slide", "filename": "override.gif"}},
-	})
-	if canSubmit || errCount == 0 || byCode["dy_gif_unsupported"].Level != "error" {
-		t.Fatalf("expected filename GIF dy_gif_unsupported error, got canSubmit=%v errCount=%d checks=%+v", canSubmit, errCount, byCode)
+		t.Fatalf("expected dy_gif_unsupported warn, got canSubmit=%v errCount=%d checks=%+v", canSubmit, errCount, byCode)
 	}
 
 	// 4. Title >20 runes (via override) -> warn (dy_title_long).
@@ -340,17 +304,5 @@ func TestPublisherPreflightDouyinRules(t *testing.T) {
 	})
 	if !canSubmit || errCount != 0 || warnCount != 0 {
 		t.Fatalf("expected valid douyin payload with 0 errors and 0 warnings, got canSubmit=%v err=%d warn=%d checks=%+v", canSubmit, errCount, warnCount, byCode)
-	}
-
-	// 7. Body <=1000 alone, but appended #tags push effective length >1000 -> warn (dy_body_long).
-	canSubmit, errCount, _, byCode = runPreflight(map[string]any{
-		"title":     "话题超长测试",
-		"plainText": strings.Repeat("字", 990),
-		"tags":      []string{"手绘风格", "插画教程", "灵感日常"},
-		"targets":   []string{"douyin"},
-		"media":     []map[string]any{{"path": imgPath, "role": "slide", "filename": "slide.png"}},
-	})
-	if !canSubmit || errCount != 0 || byCode["dy_body_long"].Level != "warn" {
-		t.Fatalf("expected tags+body >1000 to trigger dy_body_long warn, got canSubmit=%v err=%d checks=%+v", canSubmit, errCount, byCode)
 	}
 }

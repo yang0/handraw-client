@@ -159,10 +159,7 @@ function renderState(res) {
         a.className = "hist-link";
         a.href = item.draftUrl;
         a.target = "_blank";
-        a.textContent =
-          item.state === "editor_ready" || item.savedToDraft === false
-            ? "打开待发页 ↗"
-            : "打开草稿箱 ↗";
+        a.textContent = "打开草稿箱 ↗";
         div.appendChild(a);
       } else if (item.error) {
         const err = document.createElement("div");

@@ -124,7 +124,7 @@ type publishJobRequest struct {
 	WechatHTML  string   `json:"wechatHtml"`
 	PlainText   string   `json:"plainText"`
 	Tags        []string `json:"tags"`
-	Targets     []string `json:"targets"` // weixin | xiaohongshu | douyin | x_article | x_post | toutiao | zhihu | baijiahao | handraw_web
+	Targets     []string `json:"targets"` // weixin | xiaohongshu | x_article | x_post | handraw_web
 	PublishMode string   `json:"publishMode,omitempty"`
 	Media       []struct {
 		Path        string `json:"path"`
@@ -1080,7 +1080,7 @@ func (s *Server) publisherWeixinUploadImages(w http.ResponseWriter, r *http.Requ
 		return nil, &apiError{
 			Status: http.StatusGatewayTimeout,
 			Code:   "publisher_timeout",
-			Msg:    "等待发布助手上传配图超时，请确认「手绘风多平台发布助手」已更新至 v1.0.30 并重新加载",
+			Msg:    "等待发布助手上传配图超时，请确认「手绘风多平台发布助手」已更新至 v1.0.29 并重新加载",
 		}
 	case <-r.Context().Done():
 		return nil, r.Context().Err()
@@ -2375,9 +2375,6 @@ func (s *Server) publisherPreflight(w http.ResponseWriter, r *http.Request) (any
 	validMediaCount := 0
 	hasCover := false
 	oversizedWeixin := 0
-	oversizedDouyin := 0
-	douyinGifCount := 0
-	douyinNonGifCount := 0
 	missingFiles := make([]string, 0)
 	for _, m := range req.Media {
 		if strings.TrimSpace(m.Path) == "" {
@@ -2392,20 +2389,8 @@ func (s *Server) publisherPreflight(w http.ResponseWriter, r *http.Request) (any
 		if strings.EqualFold(strings.TrimSpace(m.Role), "cover") {
 			hasCover = true
 		}
-		if st, sErr := os.Stat(abs); sErr == nil {
-			if st.Size() > 10<<20 {
-				oversizedWeixin++
-			}
-			if st.Size() > 50<<20 {
-				oversizedDouyin++
-			}
-		}
-		extAbs := strings.ToLower(filepath.Ext(abs))
-		extName := strings.ToLower(filepath.Ext(strings.TrimSpace(m.Filename)))
-		if extAbs == ".gif" || extName == ".gif" {
-			douyinGifCount++
-		} else {
-			douyinNonGifCount++
+		if st, sErr := os.Stat(abs); sErr == nil && st.Size() > 10<<20 {
+			oversizedWeixin++
 		}
 	}
 	if len(missingFiles) > 0 {
@@ -2485,65 +2470,28 @@ func (s *Server) publisherPreflight(w http.ResponseWriter, r *http.Request) (any
 		dyOv := req.Overrides["douyin"]
 		dyTitle := strings.TrimSpace(firstStr(asString(dyOv["title"]), title))
 		dyBody := strings.TrimSpace(firstStr(asString(dyOv["content"]), bodyPlain))
-		dyCleanBody := stripWeixinNewspicMarkdown(dyBody)
-		if validMediaCount == 0 {
-			addCheck("error", "douyin", "dy_no_img", "抖音图文至少需要 1 张图片")
-		} else if douyinGifCount > 0 && douyinNonGifCount == 0 {
-			addCheck("error", "douyin", "dy_gif_unsupported", "抖音图文不支持 GIF 格式，当前所有图片均为 GIF，请提供 JPG / PNG / WebP 等静态图片")
-		} else {
-			if douyinGifCount > 0 {
-				addCheck("warn", "douyin", "dy_gif_unsupported", fmt.Sprintf("抖音图文暂不支持 GIF 动图，检测到 %d 张 GIF，发送时将跳过", douyinGifCount))
+		hasGif := false
+		for _, m := range req.Media {
+			if strings.TrimSpace(m.Path) == "" {
+				continue
 			}
-			if douyinNonGifCount > 35 {
-				addCheck("warn", "douyin", "dy_img_limit", "抖音图文单次最多 35 张图片，超出部分将被忽略")
+			if strings.EqualFold(filepath.Ext(m.Path), ".gif") {
+				hasGif = true
+				break
 			}
 		}
-		if oversizedDouyin > 0 {
-			addCheck("warn", "douyin", "dy_img_large", fmt.Sprintf("有 %d 张图片超过 50MB，超出抖音图文单图上限，发送时将被跳过", oversizedDouyin))
+		if validMediaCount == 0 {
+			addCheck("error", "douyin", "dy_no_img", "抖音图文至少需要 1 张图片")
+		} else if validMediaCount > 35 {
+			addCheck("warn", "douyin", "dy_img_limit", "抖音图文单次最多 35 张图片，超出部分将被忽略")
+		}
+		if hasGif {
+			addCheck("warn", "douyin", "dy_gif_unsupported", "抖音图文暂不支持 GIF 动图，发送时将跳过或提示")
 		}
 		if len([]rune(dyTitle)) > 20 {
 			addCheck("warn", "douyin", "dy_title_long", "抖音图文标题超过 20 字，填入时将自动截断")
 		}
-		// Match douyin.js buildDouyinBody: include missing #tags (up to 10) in length estimate.
-		var rawTags []string
-		if ovTags, ok := dyOv["tags"].([]any); ok {
-			for _, t := range ovTags {
-				rawTags = append(rawTags, asString(t))
-			}
-		} else if ovTagsStr, ok := dyOv["tags"].([]string); ok {
-			rawTags = ovTagsStr
-		} else {
-			rawTags = req.Tags
-		}
-		seenTags := map[string]bool{}
-		var missingTagParts []string
-		for _, t := range rawTags {
-			clean := strings.ReplaceAll(strings.TrimLeft(strings.TrimSpace(t), "#"), " ", "")
-			if clean == "" {
-				continue
-			}
-			key := strings.ToLower(clean)
-			if seenTags[key] {
-				continue
-			}
-			seenTags[key] = true
-			tag := "#" + clean
-			if !strings.Contains(dyCleanBody, tag) {
-				missingTagParts = append(missingTagParts, tag)
-			}
-			if len(seenTags) >= 10 {
-				break
-			}
-		}
-		dyEffectiveLen := len([]rune(dyCleanBody))
-		if len(missingTagParts) > 0 {
-			tagLine := strings.Join(missingTagParts, " ")
-			if dyEffectiveLen > 0 {
-				dyEffectiveLen += 2
-			}
-			dyEffectiveLen += len([]rune(tagLine))
-		}
-		if dyEffectiveLen > 1000 {
+		if len([]rune(stripWeixinNewspicMarkdown(dyBody))) > 1000 {
 			addCheck("warn", "douyin", "dy_body_long", "抖音图文正文超过 1000 字，填入时将自动截断")
 		}
 	}
