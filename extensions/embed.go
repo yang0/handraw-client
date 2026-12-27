@@ -32,15 +32,49 @@ type extCacheEntry struct {
 }
 
 var (
-	extCacheMu          sync.Mutex
-	extCache            = map[extCacheKey]extCacheEntry{}
-	extDirLocksMu       sync.Mutex
-	extDirLocks         = map[extCacheKey]*sync.Mutex{}
-	clipperHashOnce     sync.Once
-	clipperHashVal      string
-	publisherHashOnce   sync.Once
-	publisherHashVal    string
+	extCacheMu        sync.Mutex
+	extCache          = map[extCacheKey]extCacheEntry{}
+	extDirLocksMu     sync.Mutex
+	extDirLocks       = map[extCacheKey]*sync.Mutex{}
+	clipperHashOnce   sync.Once
+	clipperHashVal    string
+	clipperVerOnce    sync.Once
+	clipperVerVal     string
+	publisherHashOnce sync.Once
+	publisherHashVal  string
+	publisherVerOnce  sync.Once
+	publisherVerVal   string
 )
+
+func readEmbeddedManifestVersion(fsys embed.FS, manifestPath string) string {
+	data, err := fsys.ReadFile(manifestPath)
+	if err != nil {
+		return ""
+	}
+	var m struct {
+		Version string `json:"version"`
+	}
+	if json.Unmarshal(data, &m) != nil {
+		return ""
+	}
+	return strings.TrimSpace(m.Version)
+}
+
+// ClipperVersion returns the version string from the embedded handraw-clipper manifest.json.
+func ClipperVersion() string {
+	clipperVerOnce.Do(func() {
+		clipperVerVal = readEmbeddedManifestVersion(ClipperFS, "handraw-clipper/manifest.json")
+	})
+	return clipperVerVal
+}
+
+// PublisherVersion returns the version string from the embedded handraw-publisher manifest.json.
+func PublisherVersion() string {
+	publisherVerOnce.Do(func() {
+		publisherVerVal = readEmbeddedManifestVersion(PublisherFS, "handraw-publisher/manifest.json")
+	})
+	return publisherVerVal
+}
 
 func lockExtDir(kind, absDir string) func() {
 	key := extCacheKey{kind: kind, absDir: absDir}

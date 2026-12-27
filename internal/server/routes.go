@@ -589,6 +589,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/prompt-packs/{packId}/items/{itemId}/save-to-vault", s.h(s.promptPacksSaveToVault))
 	m.HandleFunc("POST /api/settings/clip-token/rotate", s.h(s.clipTokenRotate))
 	m.HandleFunc("POST /api/settings/clipper/prepare", s.h(s.clipperPrepare))
+	m.HandleFunc("GET /api/extensions/versions", s.h(s.extensionsVersions))
 
 	// multi-platform browser publisher extension ("手绘风多平台发布助手") + direct site API (#279)
 	m.HandleFunc("POST /api/settings/publisher/prepare", s.h(s.publisherPrepare))

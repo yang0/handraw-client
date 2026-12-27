@@ -1846,10 +1846,45 @@ export async function renderSettings(root, ctx, params = {}) {
   const curClipExtExists = settRes.clipExtensionExists;
   const clipTokenDisplay = el("code", { class: "mono muted", style: { fontSize: "12px", wordBreak: "break-all" } }, curClipToken || "尚未生成");
 
-  const clipperCard = el("div", { class: "card col", style: { gap: "8px", marginTop: "6px", background: "var(--paper)" } },
+  const clipVersionBadge = el("span", { class: "badge", hidden: true, style: { fontSize: "11px" } });
+  const pubVersionBadge = el("span", { class: "badge", hidden: true, style: { fontSize: "11px" } });
+
+  const applyExtensionVersionBadges = (list) => {
+    const byId = Object.fromEntries((Array.isArray(list) ? list : []).map((it) => [it.id, it]));
+    const paint = (badgeEl, info) => {
+      if (!badgeEl || !info) return;
+      if (info.outdated) {
+        badgeEl.hidden = false;
+        badgeEl.className = "badge badge-warn";
+        badgeEl.textContent = `⚠ 有新版 v${info.bundledVersion}（当前 v${info.installedVersion}）· 请重载`;
+        badgeEl.title = `软件内置插件版本为 v${info.bundledVersion}，请在浏览器 chrome://extensions 点刷新 ↻`;
+      } else if (info.mismatch) {
+        badgeEl.hidden = false;
+        badgeEl.className = "badge badge-warn";
+        badgeEl.textContent = `版本不同步：浏览器 v${info.installedVersion} / 内置 v${info.bundledVersion}`;
+      } else if (info.installedVersion) {
+        badgeEl.hidden = false;
+        badgeEl.className = "badge badge-ok";
+        badgeEl.textContent = `v${info.installedVersion} 已同步`;
+      } else {
+        badgeEl.hidden = true;
+      }
+    };
+    paint(clipVersionBadge, byId.clipper);
+    paint(pubVersionBadge, byId.publisher);
+  };
+  void api("GET", "/api/extensions/versions").then((r) => {
+    if (!root.isConnected || root._settingsRenderSeq !== seq) return;
+    applyExtensionVersionBadges(r?.extensions);
+  }).catch(() => {});
+
+  const clipperCard = el("div", { id: "settings-extensions", class: "card col", style: { gap: "8px", marginTop: "6px", background: "var(--paper)" } },
     el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
       el("div", { class: "col", style: { gap: "2px" } },
-        el("strong", null, "🧩 Chrome / Edge 灵感捕手扩展（免手动配对）"),
+        el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+          el("strong", null, "🧩 Chrome / Edge 灵感捕手扩展（免手动配对）"),
+          clipVersionBadge
+        ),
         el("span", { class: "muted" }, "单文件版已内置扩展并自动预配对，打开目录拖进浏览器扩展页即可一键收藏 X 与网页灵感")
       ),
       el("div", { class: "row", style: { gap: "6px" } },
@@ -2111,9 +2146,10 @@ export async function renderSettings(root, ctx, params = {}) {
   const publisherCard = el("div", { class: "card col", style: { gap: "8px", marginTop: "6px", background: "var(--paper)" } },
     el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
       el("div", { class: "col", style: { gap: "2px" } },
-        el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+        el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
           el("strong", null, "🚀 Chrome / Edge 多平台发布助手扩展（免手动配对）"),
-          pubStatusPill
+          pubStatusPill,
+          pubVersionBadge
         ),
         el("span", { class: "muted" }, "将文章与套图一键存入微信公众号（图文 / 贴图小绿书）、小红书、X（推文与长文）草稿箱；手绘风社区直接走客户端官方 API，无需插件")
       ),

@@ -1402,6 +1402,88 @@ async function start() {
     region.appendChild(node);
   }
 
+  let extUpdateToastShownSig = "";
+  let extUpdateCheckTimer = null;
+  function scheduleExtensionVersionCheck(delayMs = 450) {
+    if (extUpdateCheckTimer) clearTimeout(extUpdateCheckTimer);
+    extUpdateCheckTimer = setTimeout(() => {
+      extUpdateCheckTimer = null;
+      void checkExtensionVersions();
+    }, delayMs);
+  }
+  async function checkExtensionVersions() {
+    try {
+      const res = await api("GET", "/api/extensions/versions");
+      if (!res?.ok || !Array.isArray(res.extensions)) return;
+      const outdated = res.extensions.filter((it) => it && it.outdated);
+      const region = document.getElementById("toast-region");
+      const existing = region ? region.querySelector(".toast-ext-update") : null;
+      if (!outdated.length) {
+        if (existing) {
+          existing.remove();
+          toast("浏览器插件已更新至最新版本");
+        }
+        extUpdateToastShownSig = "";
+        return;
+      }
+      const sig = outdated.map((it) => `${it.id}:${it.installedVersion}->${it.bundledVersion}`).join("|");
+      const storeKey = `handraw_ext_upd_dismiss:${sig}`;
+      try {
+        if (localStorage.getItem(storeKey) === "1") return;
+      } catch {}
+      if (extUpdateToastShownSig === sig && existing) return;
+      extUpdateToastShownSig = sig;
+      if (!region) return;
+      if (existing) existing.remove();
+      const markDismissed = () => {
+        try { localStorage.setItem(storeKey, "1"); } catch {}
+        node.remove();
+      };
+      const lines = outdated.map((it) => `${it.name}：当前 v${it.installedVersion} → 内置 v${it.bundledVersion}`).join("；");
+      const primaryExt = outdated.length === 1 ? outdated[0] : null;
+      const openDir = async (extId) => {
+        const ep = extId === "publisher" ? "/api/settings/publisher/prepare" : "/api/settings/clipper/prepare";
+        try {
+          const r = await api("POST", ep, { openFolder: true });
+          const dir = r?.publisherExtensionDir || r?.clipExtensionDir || "";
+          if (dir) await navigator.clipboard?.writeText?.(dir).catch(() => {});
+          toast("已打开插件目录：在 chrome://extensions 点刷新 ↻ 即可生效");
+        } catch (err) {
+          toast(err?.message || "打开插件目录失败");
+        }
+      };
+      const actions = [];
+      if (primaryExt) {
+        actions.push(el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          onClick: () => void openDir(primaryExt.id),
+        }, "打开插件目录"));
+      }
+      actions.push(el("button", {
+        type: "button",
+        class: primaryExt ? "btn btn-sm" : "btn btn-sm btn-primary",
+        onClick: () => {
+          node.remove();
+          void go("settings", { anchor: "settings-extensions" });
+        },
+      }, "前往设置"));
+      actions.push(el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        onClick: markDismissed,
+      }, "稍后"));
+      const node = el("div", { class: "toast toast-update-ready toast-ext-update", role: "status", "aria-live": "polite" },
+        el("div", { class: "toast-update-body" },
+          el("strong", null, "检测到浏览器插件有新版本"),
+          el("span", { class: "toast-update-sub" }, `${lines}（在 chrome://extensions 点刷新 ↻ 即可）`)
+        ),
+        el("div", { class: "toast-update-actions" }, ...actions)
+      );
+      region.appendChild(node);
+    } catch {}
+  }
+
   let updateFeedbackHold = false;
   let updateFeedbackTimer = null;
 
@@ -1980,6 +2062,9 @@ async function start() {
       }
       refreshTopbar({ account: false, balance: doneLike && Boolean(lastKnownAcc?.loggedIn), queue: true, update: false, cached: false });
     }
+    if (msg.type === "publisher" || msg.type === "extensions_version") {
+      scheduleExtensionVersionCheck(400);
+    }
     if (msg.type === "plugins") {
       invalidateApiCache(["/api/plugins", "/api/plugins/market"]);
       refreshNav();
@@ -2085,6 +2170,7 @@ async function start() {
 
   // Reconcile live account & economy in the background without blocking UI interaction.
   void refreshTopbar({ account: true, balance: true, queue: false, update: false, cached: false });
+  scheduleExtensionVersionCheck(1800);
 
   if (!settRes.settings?.privacyConsentVersion) {
     await openPrivacyConsentDialog(settRes.settings || {}, {

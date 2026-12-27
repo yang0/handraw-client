@@ -844,12 +844,17 @@ func (s *RadarService) HandleAuthHeartbeat(hb RadarAuthHeartbeat) (int, bool, er
 
 	s.mu.Lock()
 	s.workerLastSeen = now
-	if v := strings.TrimSpace(hb.WorkerVersion); v != "" {
+	var verChanged string
+	if v := strings.TrimSpace(hb.WorkerVersion); v != "" && v != s.workerVersion {
 		s.workerVersion = v
+		verChanged = v
 	}
 	rec := s.loadGuard()
 	guardActive := rec.PausedUntil[p] > now.Unix()
 	s.mu.Unlock()
+	if verChanged != "" {
+		s.emit("extensions_version", map[string]any{"extension": "clipper", "version": verChanged})
+	}
 
 	if !hb.Authenticated || hb.Guest || hb.Captcha {
 		return 0, guardActive, nil
@@ -1738,8 +1743,10 @@ func (s *RadarService) NextWorkerTask(workerVersion string, skipPlatforms ...str
 
 	s.mu.Lock()
 	s.workerLastSeen = now
-	if strings.TrimSpace(workerVersion) != "" {
-		s.workerVersion = strings.TrimSpace(workerVersion)
+	var verChanged string
+	if v := strings.TrimSpace(workerVersion); v != "" && v != s.workerVersion {
+		s.workerVersion = v
+		verChanged = v
 	}
 	// Clean expired leases and recover any account stuck in "syncing" after lease timeout.
 	var expiredIDs []string
@@ -1752,12 +1759,18 @@ func (s *RadarService) NextWorkerTask(workerVersion string, skipPlatforms ...str
 	// Only allow 1 active extension lease at a time (human-like serial politeness).
 	if len(s.leases) > 0 {
 		s.mu.Unlock()
+		if verChanged != "" {
+			s.emit("extensions_version", map[string]any{"extension": "clipper", "version": verChanged})
+		}
 		return nil
 	}
 	prioCopy := append([]string(nil), s.priorityQueue...)
 	manualID := s.manualOverrideID
 	rec := s.loadGuard()
 	s.mu.Unlock()
+	if verChanged != "" {
+		s.emit("extensions_version", map[string]any{"extension": "clipper", "version": verChanged})
+	}
 
 	for _, eid := range expiredIDs {
 		if acc, err := s.GetAccount(eid); err == nil && acc.Status == RadarStatusSyncing {
@@ -1874,11 +1887,18 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 
 	s.mu.Lock()
 	delete(s.leases, rep.AccountID)
-	if rep.WorkerVersion != "" {
+	var verChanged string
+	if v := strings.TrimSpace(rep.WorkerVersion); v != "" {
 		s.workerLastSeen = now
-		s.workerVersion = strings.TrimSpace(rep.WorkerVersion)
+		if v != s.workerVersion {
+			s.workerVersion = v
+			verChanged = v
+		}
 	}
 	s.mu.Unlock()
+	if verChanged != "" {
+		s.emit("extensions_version", map[string]any{"extension": "clipper", "version": verChanged})
+	}
 
 	acc, err := s.GetAccount(rep.AccountID)
 	if err != nil {
