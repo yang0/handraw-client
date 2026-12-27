@@ -1,11 +1,15 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io/fs"
 	"net/http"
 	"path"
+	"reflect"
 	"strings"
+	"sync"
 
 	"github.com/yang0/handraw-client/internal/appdir"
 	"github.com/yang0/handraw-client/internal/harnesses"
@@ -709,6 +713,59 @@ func (s *Server) routes() {
 	m.HandleFunc("/", s.ui)
 }
 
+const maxStaticETagEntries = 2048
+
+type staticETagKey struct {
+	fsys fs.FS
+	path string
+}
+
+var (
+	staticETagMu    sync.RWMutex
+	staticETagCache = map[staticETagKey]string{}
+)
+
+func isStaticUIAsset(p string) bool {
+	switch strings.ToLower(path.Ext(p)) {
+	case ".js", ".css", ".html", ".svg", ".woff2", ".png", ".webp":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) staticAssetETag(p string, info fs.FileInfo) string {
+	if info == nil || info.IsDir() || !info.ModTime().IsZero() {
+		return ""
+	}
+	t := reflect.TypeOf(s.Web)
+	cacheable := t != nil && t.Comparable()
+	var key staticETagKey
+	if cacheable {
+		key = staticETagKey{fsys: s.Web, path: p}
+		staticETagMu.RLock()
+		tag, ok := staticETagCache[key]
+		staticETagMu.RUnlock()
+		if ok {
+			return tag
+		}
+	}
+	data, err := fs.ReadFile(s.Web, p)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	tag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	if cacheable {
+		staticETagMu.Lock()
+		if len(staticETagCache) < maxStaticETagEntries {
+			staticETagCache[key] = tag
+		}
+		staticETagMu.Unlock()
+	}
+	return tag
+}
+
 func (s *Server) ui(w http.ResponseWriter, r *http.Request) {
 	if s.Web == nil {
 		http.NotFound(w, r)
@@ -718,23 +775,36 @@ func (s *Server) ui(w http.ResponseWriter, r *http.Request) {
 	if p == "" || p == "." {
 		p = "index.html"
 	}
-	if _, err := fs.Stat(s.Web, p); err != nil {
+	info, err := fs.Stat(s.Web, p)
+	if err != nil {
 		p = "index.html"
+		info, _ = fs.Stat(s.Web, p)
 	}
 	if p == "index.html" || p == "quick.html" || p == "dsh-host.html" {
 		// The page needs the API token; a cookie scoped to this origin carries it.
 		http.SetCookie(w, &http.Cookie{Name: "hw", Value: s.Token, Path: "/", HttpOnly: false, SameSite: http.SameSiteStrictMode})
 		w.Header().Set("Cache-Control", "no-store")
-	} else if strings.HasSuffix(p, ".js") || strings.HasSuffix(p, ".css") || strings.HasSuffix(p, ".html") {
-		// Embedded UI assets have zero ModTime in embed.FS; prevent WebView2
-		// persistent disk cache from serving stale JS/CSS across upgrades (#255).
-		w.Header().Set("Cache-Control", "no-store")
+	} else if isStaticUIAsset(p) {
+		if etag := s.staticAssetETag(p, info); etag != "" {
+			// Embedded UI assets have zero ModTime in embed.FS; revalidate with ETag
+			// so upgrades always fetch fresh assets (#255) while avoiding redundant
+			// loopback body transfers during normal navigation/reloads (#959).
+			w.Header().Set("ETag", etag)
+			w.Header().Set("Cache-Control", "no-cache")
+			if (r.Method == http.MethodGet || r.Method == http.MethodHead) && etagMatches(r.Header.Get("If-None-Match"), etag) {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		} else {
+			// Non-embedded/dev assets (non-zero ModTime) or unreadable entries stay no-store.
+			w.Header().Set("Cache-Control", "no-store")
+		}
 	}
 	http.ServeFileFS(w, r, s.Web, p)
 }
 
 func (s *Server) boot(w http.ResponseWriter, r *http.Request) (any, error) {
-	p := s.Pack()
+	p, _ := s.pack()
 	st := settings.Get()
 	loggedIn := s.Site != nil && s.Site.LoggedIn()
 	siteBase := strings.TrimRight(st.SiteBase, "/")

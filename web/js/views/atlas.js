@@ -172,6 +172,7 @@ export async function renderAtlas(root, ctx, params = {}) {
   };
 
   let summary = getCachedApi("/api/resources/summary") || { groups: [], counts: {} };
+  const hasCachedSummary = Array.isArray(summary.groups) && summary.groups.length > 0;
   const summaryPromise = api("GET", "/api/resources/summary").catch(() => ({ groups: [], counts: {} }));
 
   const tabMeta = [
@@ -218,11 +219,13 @@ export async function renderAtlas(root, ctx, params = {}) {
     tabBar.appendChild(btn);
   });
 
-  // Update tab counts as soon as /api/resources/summary resolves (runs in parallel with active catalog).
-  void summaryPromise.then((fresh) => {
-    if (root.atlasRender !== renderKey || ctx.gallerySignal?.aborted) return;
+  // Single summary handler updates tab counts as soon as /api/resources/summary resolves
+  // (runs in parallel with active catalog; never registered twice).
+  const summaryReady = summaryPromise.then((fresh) => {
+    if (root.atlasRender !== renderKey || ctx.gallerySignal?.aborted) return null;
     summary = fresh || { groups: [], counts: {} };
     syncTabLabels(summary);
+    return summary;
   });
 
   // Start the active tab's fetch in parallel with /api/resources/summary.
@@ -234,7 +237,8 @@ export async function renderAtlas(root, ctx, params = {}) {
         stylesRes: mineOnly ? Promise.resolve({ items: [] }) : api("GET", styleCatalogPath()),
         mineRes: api("GET", "/api/mine/styles").catch(() => ({ items: [] })),
         ranking: mineOnly ? Promise.resolve(null) : loadResourceRanking("style").catch(() => null),
-        summary: summaryPromise,
+        summary: hasCachedSummary ? null : summaryReady,
+        summaryUpdate: hasCachedSummary ? summaryReady : null,
       };
     }
     if (state.tab === "layouts") {
@@ -398,14 +402,7 @@ export async function renderAtlas(root, ctx, params = {}) {
   };
   root.releaseAtlas = release;
   ctx.gallerySignal?.addEventListener("abort", release, { once: true });
-  await Promise.all([
-    drawContent(initialTabPrefetch),
-    summaryPromise.then((fresh) => {
-      if (root.atlasRender !== renderKey || ctx.gallerySignal?.aborted) return;
-      summary = fresh || { groups: [], counts: {} };
-      syncTabLabels(summary);
-    }),
-  ]);
+  await drawContent(initialTabPrefetch);
   if (root.atlasRender !== renderKey || ctx.gallerySignal?.aborted) return;
   if (destination !== root) {
     root.replaceChildren(destination);
@@ -424,8 +421,8 @@ async function drawStyles(stage, groups, ctx, totalStylesCount = 0, observerScop
     prefetched?.summary ?? Promise.resolve(null),
   ]);
   if (observerScope && myGen !== undefined && !observerScope.isCurrent(myGen)) return;
-  const effectiveGroups = Array.isArray(resolvedSummary?.groups) ? resolvedSummary.groups : groups;
-  const effectiveTotalStylesCount = Number(resolvedSummary?.counts?.styles) > 0
+  let effectiveGroups = Array.isArray(resolvedSummary?.groups) ? resolvedSummary.groups : groups;
+  let effectiveTotalStylesCount = Number(resolvedSummary?.counts?.styles) > 0
     ? Number(resolvedSummary.counts.styles)
     : totalStylesCount;
   const query = state.q.trim().toLowerCase();
@@ -444,12 +441,17 @@ async function drawStyles(stage, groups, ctx, totalStylesCount = 0, observerScop
   // My styles lead "全部流派" and own the "我的画风" group.
   const items = [...(state.group === "" || mineOnly ? mine.map((m) => ({ ...m, _mine: true })) : []), ...official];
 
-  const groupBtn = (key, label, count, extra = "") => el("button", {
-    type: "button",
-    class: "group-btn" + extra + (state.group === key ? " active" : ""),
-    "aria-pressed": String(state.group === key),
-    onClick: () => { state.group = key; drawStylesWrap(); },
-  }, el("span", null, label), el("span", { class: "muted" }, String(count)));
+  const groupCountEls = new Map();
+  const groupBtn = (key, label, count, extra = "") => {
+    const cntEl = el("span", { class: "muted" }, String(count));
+    groupCountEls.set(key, cntEl);
+    return el("button", {
+      type: "button",
+      class: "group-btn" + extra + (state.group === key ? " active" : ""),
+      "aria-pressed": String(state.group === key),
+      onClick: () => { state.group = key; drawStylesWrap(); },
+    }, el("span", null, label), cntEl);
+  };
   const fallbackAllCount = Math.max(
     0,
     effectiveGroups.filter((g) => g.code !== "MY" && g.code !== "EXCLUSIVE").reduce((total, g) => total + g.count, 0)
@@ -464,6 +466,35 @@ async function drawStyles(stage, groups, ctx, totalStylesCount = 0, observerScop
   effectiveGroups.filter((g) => g.code !== "MY").forEach((g) => {
     groupNav.appendChild(groupBtn(g.code, categoryName(g.zh || g.en), g.count));
   });
+
+  if (prefetched?.summaryUpdate) {
+    const prevCodes = effectiveGroups.filter((g) => g.code !== "MY").map((g) => g.code).join(",");
+    void prefetched.summaryUpdate.then((fresh) => {
+      if (!fresh || (observerScope && myGen !== undefined && !observerScope.isCurrent(myGen))) return;
+      if (!Array.isArray(fresh.groups)) return;
+      const nextGroups = fresh.groups;
+      const nextTotal = Number(fresh.counts?.styles) > 0 ? Number(fresh.counts.styles) : effectiveTotalStylesCount;
+      effectiveGroups = nextGroups;
+      effectiveTotalStylesCount = nextTotal;
+      const nextCodes = nextGroups.filter((g) => g.code !== "MY").map((g) => g.code).join(",");
+      if (nextCodes !== prevCodes) {
+        drawStylesWrap();
+        return;
+      }
+      const nextFallbackAll = Math.max(
+        0,
+        nextGroups.filter((g) => g.code !== "MY" && g.code !== "EXCLUSIVE").reduce((total, g) => total + g.count, 0)
+          + mineAll.length
+          - minePublishedCodes.size
+      );
+      const allEl = groupCountEls.get("");
+      if (allEl) allEl.textContent = String(Number(fresh.counts?.styles) > 0 ? Number(fresh.counts.styles) : nextFallbackAll);
+      nextGroups.filter((g) => g.code !== "MY").forEach((g) => {
+        const cEl = groupCountEls.get(g.code);
+        if (cEl) cEl.textContent = String(g.count);
+      });
+    });
+  }
 
   function drawStylesWrap() {
     observerScope?.clear();

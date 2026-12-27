@@ -978,6 +978,12 @@ func (s *Server) articleVaultWriteFile(w http.ResponseWriter, r *http.Request) (
 
 	content := strings.ReplaceAll(body.Content, "\r\n", "\n")
 	writtenImages := 0
+	wroteMarkdown := false
+	defer func() {
+		if writtenImages > 0 || wroteMarkdown {
+			invalidateVaultLinkIndex(dir)
+		}
+	}()
 
 	// Optionally copy generated illustrations to relative ./assets/<slug>/ and embed
 	// standard Markdown image links so Obsidian renders them natively (#65).
@@ -1057,7 +1063,7 @@ func (s *Server) articleVaultWriteFile(w http.ResponseWriter, r *http.Request) (
 	if err := os.WriteFile(absPath, []byte(content), 0o644); err != nil {
 		return nil, err
 	}
-	invalidateVaultLinkIndex(dir)
+	wroteMarkdown = true
 	if s.DB != nil && len(body.Meta) > 0 {
 		doc := store.Doc{
 			Kind: "article_meta",
@@ -1485,7 +1491,7 @@ func (s *Server) articleVaultRename(w http.ResponseWriter, r *http.Request) (any
 	if err := os.Rename(fromAbs, toAbs); err != nil {
 		return nil, bad("重命名失败：" + err.Error())
 	}
-	invalidateVaultLinkIndex(dir)
+	defer invalidateVaultLinkIndex(dir)
 	var renamedPairs []renamedNotePair
 	var movedAssetPairs []renamedNotePair
 	if info.IsDir() {

@@ -1,7 +1,7 @@
 import { chapterLook, includedInChapter } from "./asset-looks.js";
 import { chapterNarrator, chapterStyle, connectChapterMovie } from "./chapter-movie.js";
 import { comicEpisode, prepareComicAssets } from "./novel-comic.js";
-import { SAVE_SHORTCUT_HINT, api, bindLocalImgFallback, bindRemoteImgRetry, clear, cloneData, closeModal, copyText, el, hasOwn, inkFeedback, isMainModalOpen, localImg, money, onEvent, packImg, pulseAnchor, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, bindLocalImgFallback, bindRemoteImgRetry, clear, cloneData, closeModal, copyText, el, getCachedApi, hasOwn, inkFeedback, isMainModalOpen, localImg, money, onEvent, packImg, pulseAnchor, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
 import { extractFileNameParts, openMediaLightbox, openRenameImageFileModal, revealWorkPath, sanitizeClientFileName } from "../lightbox.js";
 import {
   findLockedPaidAssets,
@@ -1076,19 +1076,59 @@ export function _resetCanvasSessionForTest() {
 export async function renderCanvas(host, ctx, params = {}) {
   host = studioMount(host);
 
-  const [docsRes, tplRes, modRes, recRes, stylesRes, layoutsRes, colorsRes, tonesRes, worksRes, projRes] = await Promise.all([
-    api("GET", "/api/docs/canvas").catch(() => ({ items: [] })),
-    api("GET", "/api/docs/template").catch(() => ({ items: [], builtin: [] })),
-    api("GET", "/api/models").catch(() => ({ site: [], providers: [] })),
-    api("GET", "/api/mine/recipes").catch(() => ({ items: [] })),
-    api("GET", "/api/resources/styles").catch(() => ({ items: [] })),
-    api("GET", "/api/resources/layouts").catch(() => ({ items: [] })),
-    api("GET", "/api/resources/colors").catch(() => ({ items: [] })),
-    api("GET", "/api/resources/tones").catch(() => ({ items: [] })),
-    api("GET", "/api/works?mode=canvas&limit=12").catch(() => ({ items: [] })),
-    api("GET", "/api/canvas/projects").catch(() => null),
-  ]);
+  const CANVAS_BOOT_SPECS = [
+    { key: "docs", path: "/api/docs/canvas", fallback: { items: [] } },
+    { key: "tpl", path: "/api/docs/template", fallback: { items: [], builtin: [] } },
+    { key: "models", path: "/api/models", fallback: { site: [], providers: [] } },
+    { key: "recipes", path: "/api/mine/recipes", fallback: { items: [] } },
+    { key: "styles", path: "/api/resources/styles", fallback: { items: [] } },
+    { key: "layouts", path: "/api/resources/layouts", fallback: { items: [] } },
+    { key: "colors", path: "/api/resources/colors", fallback: { items: [] } },
+    { key: "tones", path: "/api/resources/tones", fallback: { items: [] } },
+    { key: "works", path: "/api/works?mode=canvas&limit=12", fallback: { items: [] } },
+    { key: "proj", path: "/api/canvas/projects", fallback: null },
+  ];
+  const cachedBoot = {};
+  for (const spec of CANVAS_BOOT_SPECS) {
+    cachedBoot[spec.key] = getCachedApi(spec.path);
+  }
+  const coreWarm = Boolean(
+    cachedBoot.docs
+    && cachedBoot.models
+    && cachedBoot.styles
+    && cachedBoot.layouts
+    && cachedBoot.colors
+    && cachedBoot.tones
+  );
+  const bootData = {};
+  if (coreWarm) {
+    for (const spec of CANVAS_BOOT_SPECS) {
+      bootData[spec.key] = cachedBoot[spec.key] !== null ? cachedBoot[spec.key] : spec.fallback;
+    }
+  } else {
+    const fetched = await Promise.all(
+      CANVAS_BOOT_SPECS.map((spec) =>
+        cachedBoot[spec.key] !== null
+          ? Promise.resolve(cachedBoot[spec.key])
+          : api("GET", spec.path).catch(() => spec.fallback)
+      )
+    );
+    CANVAS_BOOT_SPECS.forEach((spec, idx) => {
+      bootData[spec.key] = fetched[idx] !== null && fetched[idx] !== undefined ? fetched[idx] : spec.fallback;
+    });
+  }
   if (!host.isConnected) return;
+
+  const docsRes = bootData.docs;
+  const tplRes = bootData.tpl;
+  const modRes = { ...(bootData.models || { site: [], providers: [] }) };
+  const recRes = bootData.recipes;
+  const stylesRes = bootData.styles;
+  const layoutsRes = bootData.layouts;
+  const colorsRes = bootData.colors;
+  const tonesRes = bootData.tones;
+  const worksRes = bootData.works;
+  const projRes = bootData.proj;
 
   const projectState = {
     active: projRes?.active || {
@@ -11127,4 +11167,70 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   if (state.docId) hydrateLoadedCanvasRuntime();
+
+  if (coreWarm) {
+    const isCanvasAlive = () => host.isConnected && root.isConnected;
+    const mergeMeta = (targetList, incoming) => {
+      if (!Array.isArray(targetList) || !Array.isArray(incoming)) return;
+      const byId = new Map(incoming.map((x) => [String(resourceId(x)).toUpperCase(), x]));
+      for (const item of targetList) {
+        const hit = byId.get(String(resourceId(item)).toUpperCase());
+        if (!hit) continue;
+        item.unlocked = Boolean(hit.unlocked || hit.isMine);
+        item.isMine = Boolean(hit.isMine);
+      }
+    };
+    api("GET", "/api/docs/canvas").then((fresh) => {
+      if (!isCanvasAlive() || !Array.isArray(fresh?.items)) return;
+      docs = fresh.items;
+      syncRecentBtnLabel();
+      if (recentWrap.classList.contains("is-open")) renderRecentMenu();
+    }).catch(() => {});
+    api("GET", "/api/canvas/projects").then((fresh) => {
+      if (!isCanvasAlive() || !fresh) return;
+      if (fresh.fallbackFrom && !projRes?.fallbackFrom) {
+        toast("原项目目录已不存在，已自动切换回默认项目");
+      }
+      applyProjectsPayload(fresh);
+      syncRecentBtnLabel();
+      if (recentWrap.classList.contains("is-open")) renderRecentMenu();
+    }).catch(() => {});
+    api("GET", "/api/docs/template").then((fresh) => {
+      if (!isCanvasAlive() || !fresh) return;
+      if (Array.isArray(fresh.builtin)) builtins.splice(0, builtins.length, ...fresh.builtin);
+      if (Array.isArray(fresh.items)) userTpls.splice(0, userTpls.length, ...fresh.items);
+    }).catch(() => {});
+    api("GET", "/api/mine/recipes").then((fresh) => {
+      if (!isCanvasAlive() || !Array.isArray(fresh?.items)) return;
+      recipes.splice(0, recipes.length, ...fresh.items);
+    }).catch(() => {});
+    api("GET", "/api/models").then((fresh) => {
+      if (!isCanvasAlive() || !fresh) return;
+      Object.assign(modRes, fresh);
+      syncBottomDockModels();
+    }).catch(() => {});
+    api("GET", "/api/resources/styles").then((fresh) => {
+      if (isCanvasAlive()) mergeMeta(catalog.styles, fresh?.items);
+    }).catch(() => {});
+    api("GET", "/api/resources/layouts").then((fresh) => {
+      if (isCanvasAlive()) mergeMeta(catalog.layouts, fresh?.items);
+    }).catch(() => {});
+    api("GET", "/api/resources/colors").then((fresh) => {
+      if (isCanvasAlive()) mergeMeta(catalog.colors, fresh?.items);
+    }).catch(() => {});
+    api("GET", "/api/resources/tones").then((fresh) => {
+      if (isCanvasAlive()) mergeMeta(catalog.tones, fresh?.items);
+    }).catch(() => {});
+    api("GET", "/api/works?mode=canvas&limit=12").then((fresh) => {
+      if (!isCanvasAlive() || !Array.isArray(fresh?.items)) return;
+      let addedOwned = false;
+      for (const r of fresh.items) {
+        if (!r?.id) continue;
+        const existed = state.runsById.has(r.id);
+        state.runsById.set(r.id, r);
+        if (!existed && isRunOwnedByCurrentCanvas(r)) addedOwned = true;
+      }
+      if (addedOwned) syncScopedCanvasRuns();
+    }).catch(() => {});
+  }
 }

@@ -531,6 +531,7 @@ func (s *Server) inspirationsList(w http.ResponseWriter, r *http.Request) (any, 
 	catsSet := map[string]int{}
 	totalCount := 0
 	items := make([]inspirationItem, 0, len(docs))
+	runCache := map[string]*store.Run{}
 
 	for _, d := range docs {
 		var data inspirationData
@@ -620,12 +621,20 @@ func (s *Server) inspirationsList(w http.ResponseWriter, r *http.Request) (any, 
 		}
 		annotateInspirationPromptValidity(&it)
 		if data.RunID != "" {
-			if linkedRun, rErr := s.DB.GetRun(data.RunID); rErr == nil {
+			linkedRun, seen := runCache[data.RunID]
+			if !seen {
+				if lr, rErr := s.DB.GetRun(data.RunID); rErr == nil {
+					lrCopy := lr
+					linkedRun = &lrCopy
+				}
+				runCache[data.RunID] = linkedRun
+			}
+			if linkedRun != nil {
 				it.RunPublishedWorkID = linkedRun.PublishedWorkID
 				it.RunPublishedURL = linkedRun.PublishedURL
-				it.RunIsSkill = !isDirectPromptRun(linkedRun, s.resolveRunRecipe(linkedRun, nil))
+				it.RunIsSkill = !isDirectPromptRun(*linkedRun, s.resolveRunRecipe(*linkedRun, nil))
 				if len(it.RefSpecs) == 0 {
-					it.RefSpecs = extractRunRefMeta(linkedRun)
+					it.RefSpecs = extractRunRefMeta(*linkedRun)
 				}
 			}
 		}

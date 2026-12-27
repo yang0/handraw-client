@@ -1,4 +1,4 @@
-import { SAVE_SHORTCUT_HINT, api, bindLocalImgFallback, clear, closeModal, copyText, el, ensureLoggedIn, galleryImg, inkFeedback, isLoggedIn, isSiteImageModelRef, localImg, localRawImg, money, onEvent, openURL, packImg, prefetchApi, pulseAnchor, registerSaveShortcut, showModal, toast } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, bindLocalImgFallback, clear, closeModal, copyText, el, ensureLoggedIn, galleryImg, getCachedApi, inkFeedback, isLoggedIn, isSiteImageModelRef, localImg, localRawImg, money, onEvent, openURL, packImg, prefetchApi, pulseAnchor, registerSaveShortcut, showModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { bindImageContextMenu, openBatchExportPopover, saveImageFile, saveImagesBatch } from "../image-context-menu.js";
 import { createAutoShareMicroPill, createAutoShareTargetRibbon } from "../autoshare.js";
@@ -655,26 +655,66 @@ export async function renderCreate(root, ctx, params = {}) {
   // Queue gallery metadata before thumbnail warming fills the local connection pool.
   for (const path of ["/api/resources/summary", "/api/mine/styles", "/api/mine/layouts"]) void prefetchApi(path);
 
-  const [stylesRes, layoutsRes, colorsRes, tonesRes, recRes, modRes, settRes, balRes] = await Promise.all([
-    api("GET", "/api/resources/styles").catch(() => ({ items: [] })),
-    api("GET", "/api/resources/layouts").catch(() => ({ items: [] })),
-    api("GET", "/api/resources/colors").catch(() => ({ items: [] })),
-    api("GET", "/api/resources/tones").catch(() => ({ items: [] })),
-    api("GET", "/api/mine/recipes").catch(() => ({ items: [] })),
-    api("GET", "/api/models").catch(() => ({ site: [], providers: [] })),
-    api("GET", "/api/settings").catch(() => ({ settings: {} })),
-    api("GET", "/api/account/balance?cached=1").catch(() => ({ loggedIn: false })),
-  ]);
+  const CREATE_BOOT_SPECS = [
+    { key: "styles", path: "/api/resources/styles", fallback: { items: [] } },
+    { key: "layouts", path: "/api/resources/layouts", fallback: { items: [] } },
+    { key: "colors", path: "/api/resources/colors", fallback: { items: [] } },
+    { key: "tones", path: "/api/resources/tones", fallback: { items: [] } },
+    { key: "recipes", path: "/api/mine/recipes", fallback: { items: [] } },
+    { key: "models", path: "/api/models", fallback: { site: [], providers: [] } },
+    { key: "settings", path: "/api/settings", fallback: { settings: {} } },
+    { key: "balance", path: "/api/account/balance?cached=1", fallback: { loggedIn: false } },
+  ];
+  const cachedBoot = {};
+  for (const spec of CREATE_BOOT_SPECS) {
+    cachedBoot[spec.key] = getCachedApi(spec.path);
+  }
+  const coreReadyWarm = Boolean(
+    cachedBoot.styles && cachedBoot.layouts && cachedBoot.colors && cachedBoot.tones
+  );
+  const bootData = {};
+  let bootWasWarm = false;
+  if (coreReadyWarm) {
+    bootWasWarm = true;
+    for (const spec of CREATE_BOOT_SPECS) {
+      bootData[spec.key] = cachedBoot[spec.key] || spec.fallback;
+    }
+  } else {
+    const fetched = await Promise.all(
+      CREATE_BOOT_SPECS.map((spec) =>
+        cachedBoot[spec.key]
+          ? Promise.resolve(cachedBoot[spec.key])
+          : api("GET", spec.path).catch(() => spec.fallback)
+      )
+    );
+    CREATE_BOOT_SPECS.forEach((spec, idx) => {
+      bootData[spec.key] = fetched[idx] || spec.fallback;
+    });
+  }
   if (!host.isConnected) return;
 
-  const styles = stylesRes.items || [];
-  const layouts = layoutsRes.items || [];
-  const colors = colorsRes.items || [];
-  const tones = tonesRes.items || [];
-  let recipes = recRes.items || [];
-  const settings = settRes.settings || {};
-  const siteBase = String(settings.siteBase || "https://handraw-style.com").replace(/\/+$/, "");
+  const stylesRes = bootData.styles;
+  const layoutsRes = bootData.layouts;
+  const colorsRes = bootData.colors;
+  const tonesRes = bootData.tones;
+  const recRes = bootData.recipes;
+  const modRes = { ...(bootData.models || { site: [], providers: [] }) };
+  const settRes = bootData.settings;
+  const balRes = bootData.balance;
+
+  const styles = Array.isArray(stylesRes.items) ? stylesRes.items : [];
+  const layouts = Array.isArray(layoutsRes.items) ? layoutsRes.items : [];
+  const colors = Array.isArray(colorsRes.items) ? colorsRes.items : [];
+  const tones = Array.isArray(tonesRes.items) ? tonesRes.items : [];
+  let recipes = Array.isArray(recRes.items) ? recRes.items : [];
+  const settings = { ...(settRes.settings || {}) };
+  let siteBase = String(settings.siteBase || "https://handraw-style.com").replace(/\/+$/, "");
   let economyState = parseEconomy(balRes);
+  let disposed = false;
+  let userPickedImageModel = false;
+  let userPickedTextModel = false;
+  let didInitialRecipesSync = Boolean(modRes.loggedIn);
+  const isAlive = () => !disposed && root.isConnected;
   let needsBalanceRefreshOnFocus = false;
   let latestUnitQuote = null;
   let lastQuoteKey = "";
@@ -1859,32 +1899,45 @@ export async function renderCreate(root, ctx, params = {}) {
     }),
   }, "+");
 
-  const textModelPicker = createTextModelPicker(modRes, state.textModelRef, "studioPlan", (nextRef) => {
-    state.textModelRef = nextRef;
-    writeModelPref("studio", "text", nextRef);
-    session.persist();
-  }, {
-    ariaLabel: "生图规划模型（网站 / 第三方接口 / 本地 AI Harness）",
-    className: "hm-trigger-sm",
-  });
-  state.textModelRef = textModelPicker.value;
+  function makeTextModelPicker() {
+    return createTextModelPicker(modRes, state.textModelRef, "studioPlan", (nextRef) => {
+      userPickedTextModel = true;
+      state.textModelRef = nextRef;
+      writeModelPref("studio", "text", nextRef);
+      session.persist();
+    }, {
+      ariaLabel: "生图规划模型（网站 / 第三方接口 / 本地 AI Harness）",
+      className: "hm-trigger-sm",
+    });
+  }
+  let textModelPicker = makeTextModelPicker();
+  if (cachedBoot.models || !state.textModelRef) {
+    state.textModelRef = textModelPicker.value;
+  }
   const planModelField = el("div", { class: "studio-model-pill is-plan", title: "对话规划与画面分镜引擎（支持第三方接口与本地 AI Harness）" },
     el("span", { class: "studio-model-pill-tag" }, "规划"),
     textModelPicker.el
   );
 
-  const modelSel = buildGroupedModelSelect(modRes, state.modelRef, {
-    className: "studio-model-select",
-    name: "imageModelRef",
-    ariaLabel: "生图出图模型",
-  });
-  state.modelRef = modelSel.value;
-  modelSel.addEventListener("change", () => {
+  function makeImageModelSelect() {
+    const sel = buildGroupedModelSelect(modRes, state.modelRef, {
+      className: "studio-model-select",
+      name: "imageModelRef",
+      ariaLabel: "生图出图模型",
+    });
+    sel.addEventListener("change", () => {
+      userPickedImageModel = true;
+      state.modelRef = sel.value;
+      writeModelPref("studio", "image", sel.value);
+      refreshQuote();
+      session.persist();
+    });
+    return sel;
+  }
+  let modelSel = makeImageModelSelect();
+  if (cachedBoot.models || !state.modelRef) {
     state.modelRef = modelSel.value;
-    writeModelPref("studio", "image", modelSel.value);
-    refreshQuote();
-    session.persist();
-  });
+  }
   const imageModelField = el("label", { class: "studio-model-pill is-image", title: "出图渲染模型（支持网站模型与第三方生图接口）" },
     el("span", { class: "studio-model-pill-tag" }, "出图"),
     modelSel
@@ -6275,6 +6328,7 @@ export async function renderCreate(root, ctx, params = {}) {
 
   const onWindowFocus = () => {
     if (!root.isConnected) {
+      disposed = true;
       window.removeEventListener("focus", onWindowFocus);
       return;
     }
@@ -6288,6 +6342,7 @@ export async function renderCreate(root, ctx, params = {}) {
   };
   const onCreateBalanceUpdated = () => {
     if (!root.isConnected) {
+      disposed = true;
       window.removeEventListener(BALANCE_UPDATED_EVENT, onCreateBalanceUpdated);
       return;
     }
@@ -6299,6 +6354,7 @@ export async function renderCreate(root, ctx, params = {}) {
   // Keyboard ← / → navigation for multi-image focused stage
   const onKeyDown = (e) => {
     if (!root.isConnected) {
+      disposed = true;
       window.removeEventListener("keydown", onKeyDown);
       return;
     }
@@ -6322,10 +6378,114 @@ export async function renderCreate(root, ctx, params = {}) {
   };
   window.addEventListener("keydown", onKeyDown);
 
+  const mergeCatalogMeta = (targetList, incoming) => {
+    if (!Array.isArray(targetList) || !Array.isArray(incoming)) return false;
+    const byId = new Map(incoming.map((x) => [String(resourceId(x)).toUpperCase(), x]));
+    let changed = false;
+    for (const item of targetList) {
+      const hit = byId.get(String(resourceId(item)).toUpperCase());
+      if (!hit) continue;
+      const nextUnlocked = Boolean(hit.unlocked || hit.isMine);
+      const nextIsMine = Boolean(hit.isMine);
+      if (Boolean(item.unlocked) !== nextUnlocked || Boolean(item.isMine) !== nextIsMine) {
+        item.unlocked = nextUnlocked;
+        item.isMine = nextIsMine;
+        changed = true;
+      }
+    }
+    return changed;
+  };
+
+  function revalidateWarmBoot() {
+    if (!bootWasWarm) return;
+    const prevRecipesSig = JSON.stringify(recipes.map((r) => [r?.id, r?.updatedAt, r?.name]));
+    const prevModelsSig = JSON.stringify(modRes);
+    const prevSettingsSig = JSON.stringify(settings);
+    const prevBalSig = JSON.stringify(balRes);
+    const hadCachedModels = Boolean(cachedBoot.models);
+
+    api("GET", "/api/resources/styles").then((res) => {
+      if (!isAlive() || !res?.items) return;
+      if (mergeCatalogMeta(styles, res.items)) syncSiteModelGuard();
+    }).catch(() => {});
+    api("GET", "/api/resources/layouts").then((res) => {
+      if (!isAlive() || !res?.items) return;
+      if (mergeCatalogMeta(layouts, res.items)) syncSiteModelGuard();
+    }).catch(() => {});
+    api("GET", "/api/resources/colors").then((res) => {
+      if (!isAlive() || !res?.items) return;
+      mergeCatalogMeta(colors, res.items);
+    }).catch(() => {});
+    api("GET", "/api/resources/tones").then((res) => {
+      if (!isAlive() || !res?.items) return;
+      mergeCatalogMeta(tones, res.items);
+    }).catch(() => {});
+    api("GET", "/api/mine/recipes").then((res) => {
+      if (!isAlive() || !Array.isArray(res?.items)) return;
+      const nextSig = JSON.stringify(res.items.map((r) => [r?.id, r?.updatedAt, r?.name]));
+      if (nextSig === prevRecipesSig) return;
+      recipes = res.items;
+      if (document.activeElement !== recSel) {
+        renderRecipeOptions();
+      }
+    }).catch(() => {});
+    api("GET", "/api/settings").then((res) => {
+      if (!isAlive() || !res?.settings) return;
+      const nextSig = JSON.stringify(res.settings);
+      if (nextSig === prevSettingsSig) return;
+      Object.assign(settings, res.settings);
+      siteBase = String(settings.siteBase || "https://handraw-style.com").replace(/\/+$/, "");
+    }).catch(() => {});
+    api("GET", "/api/account/balance?cached=1").then((res) => {
+      if (!isAlive() || !res) return;
+      const nextSig = JSON.stringify(res);
+      if (nextSig === prevBalSig) return;
+      economyState = parseEconomy(res);
+      refreshQuote();
+    }).catch(() => {});
+    api("GET", "/api/models").then((res) => {
+      if (!isAlive() || !res) return;
+      const nextSig = JSON.stringify(res);
+      if (nextSig === prevModelsSig) return;
+      const prevEffModel = state.modelRef;
+      Object.assign(modRes, res);
+      if (!hadCachedModels && !userPickedImageModel && !savedImageModel && !params.modelRef && res.defaultModel) {
+        state.modelRef = res.defaultModel;
+      }
+      if (!hadCachedModels && !userPickedTextModel && !savedTextModel && !params.textModelRef) {
+        const nextTextDefault = res.sceneModels?.studioPlan || res.defaultTextModel || "";
+        if (nextTextDefault) state.textModelRef = nextTextDefault;
+      }
+      if (document.activeElement !== modelSel) {
+        const nextSel = makeImageModelSelect();
+        modelSel.replaceWith(nextSel);
+        modelSel = nextSel;
+      }
+      const pickerFocused = textModelPicker?.el?.contains?.(document.activeElement);
+      const pickerOpen = Boolean(textModelPicker?.el?.querySelector?.("[aria-expanded='true']"));
+      if (!pickerFocused && !pickerOpen) {
+        const nextPicker = makeTextModelPicker();
+        textModelPicker.el.replaceWith(nextPicker.el);
+        textModelPicker = nextPicker;
+      }
+      syncSiteModelGuard();
+      if (state.modelRef !== prevEffModel) refreshQuote();
+      if (res.loggedIn && !didInitialRecipesSync) {
+        didInitialRecipesSync = true;
+        api("POST", "/api/mine/recipes/sync").then((syncRes) => {
+          if (isAlive() && syncRes && (syncRes.pulled || syncRes.pushed || syncRes.conflictForks)) {
+            reloadRecipes();
+          }
+        }).catch(() => {});
+      }
+    }).catch(() => {});
+  }
+
   // Initial render
   syncLeftControls();
   syncComposerExpand();
   renderAll();
+  if (bootWasWarm) revalidateWarmBoot();
   await refreshQuote();
 
   // Re-sync any still-running runs if user switched views and came back

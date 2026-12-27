@@ -5,6 +5,7 @@ import {
   clear,
   copyText,
   el,
+  getCachedApi,
   inkFeedback,
   isAuthCanceledError,
   isLoggedIn,
@@ -863,10 +864,28 @@ function choice(data, key, label, options, changed) {
 }
 
 export async function renderRemix(root, ctx, params = {}) {
+  const cachedModels = getCachedApi("/api/models");
+  const cachedStyles = getCachedApi("/api/resources/styles");
+  const needsTake = !params.note && Boolean(params.fromViral);
+  const modelsPromise = cachedModels
+    ? Promise.resolve(cachedModels)
+    : api("GET", "/api/models").catch(() => ({}));
+  const stylesPromise = cachedStyles
+    ? Promise.resolve(cachedStyles)
+    : api("GET", "/api/resources/styles").catch(() => ({ items: [] }));
+
   let incomingNote = params.note || undefined;
-  if (!incomingNote && params.fromViral) {
-    const taken = await api("POST", "/api/remix/take", {}).catch(() => null);
+  let models = cachedModels || null;
+  let stylesRes = cachedStyles || null;
+  if (needsTake) {
+    const [taken, nextModels, nextStyles] = await Promise.all([
+      api("POST", "/api/remix/take", {}).catch(() => null),
+      models ? Promise.resolve(models) : modelsPromise,
+      stylesRes ? Promise.resolve(stylesRes) : stylesPromise,
+    ]);
     if (taken?.note) incomingNote = taken.note;
+    if (!models) models = nextModels;
+    if (!stylesRes) stylesRes = nextStyles;
   }
   if (!root.isConnected) return;
 
@@ -907,12 +926,32 @@ export async function renderRemix(root, ctx, params = {}) {
     if (mainEl) mainEl.scrollTop = mainTop;
   };
 
-  const [models, stylesRes] = await Promise.all([
-    api("GET", "/api/models").catch(() => ({})),
-    api("GET", "/api/resources/styles").catch(() => ({ items: [] })),
-  ]);
+  if (!models || !stylesRes) {
+    const [nextModels, nextStyles] = await Promise.all([
+      models ? Promise.resolve(models) : modelsPromise,
+      stylesRes ? Promise.resolve(stylesRes) : stylesPromise,
+    ]);
+    if (!models) models = nextModels;
+    if (!stylesRes) stylesRes = nextStyles;
+  }
   if (!root.isConnected || unmounted) return;
   const stylesList = Array.isArray(stylesRes?.items) ? stylesRes.items : [];
+  if (cachedModels || cachedStyles) {
+    if (cachedModels) {
+      api("GET", "/api/models").then((fresh) => {
+        if (!root.isConnected || unmounted || !fresh) return;
+        Object.assign(models, fresh);
+      }).catch(() => {});
+    }
+    if (cachedStyles) {
+      api("GET", "/api/resources/styles").then((fresh) => {
+        if (!root.isConnected || unmounted || !Array.isArray(fresh?.items)) return;
+        if (fresh.items.length && fresh.items.length !== stylesList.length) {
+          stylesList.splice(0, stylesList.length, ...fresh.items);
+        }
+      }).catch(() => {});
+    }
+  }
 
   const leftFields = el("fieldset", { class: "rm-left-fields" });
   const leftStickyFoot = el("div", { class: "rm-left-sticky-foot" });

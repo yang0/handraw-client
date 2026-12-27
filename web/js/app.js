@@ -18,6 +18,134 @@ import { mountPluginFrame } from "./plugins-host.js";
 import { openPrivacyConsentDialog } from "./consent.js";
 import { clearCachedActiveActivity, formatActivityRewardHook, getCachedActiveActivity, loadSiteActivities, openActivitySubmitModal } from "./activity-submit.js";
 
+const stylesheetPromises = new Map();
+const stylesheetLoaded = new Set();
+
+// Route-scoped stylesheets verified via JS/class audit (#959).
+// app.css remains eager in index.html; these load before commitPane() to avoid FOUC.
+const VIEW_STYLESHEETS = {
+  "asset-kits": ["/css/comic-sound.css"],
+  viral: ["/css/viral-browse.css", "/css/topic-editor.css", "/css/distill-studio.css"],
+  distill: ["/css/topic-editor.css", "/css/distill-studio.css"],
+  remix: ["/css/remix.css", "/css/topic-editor.css"],
+  article: [
+    "/css/chapter-movie.css",
+    "/css/writer-distiller.css",
+    "/css/topic-editor.css",
+    "/css/distill-studio.css",
+    "/css/agent-panel.css",
+  ],
+  canvas: ["/css/chapter-movie.css", "/css/novel-video.css", "/css/agent-panel.css"],
+  works: ["/css/topic-editor.css", "/css/agent-panel.css"],
+  plugins: ["/css/agent-panel.css"],
+};
+
+// Shared modal / cross-view stylesheets prefetched during idle time after window.load:
+// - remix.css contains .hm-vision-tag/.hm-vision-warn used by skills-ui.js
+// - agent-panel.css & help-center.css power the topbar/F1 Help Center modal
+const GLOBAL_IDLE_STYLESHEETS = [
+  "/css/remix.css",
+  "/css/agent-panel.css",
+  "/css/help-center.css",
+];
+
+export function ensureStylesheet(href) {
+  const url = String(href || "").trim();
+  if (!url) return Promise.resolve(false);
+  if (stylesheetLoaded.has(url)) return Promise.resolve(true);
+  const inflight = stylesheetPromises.get(url);
+  if (inflight) return inflight;
+
+  let absUrl = url;
+  try {
+    absUrl = new URL(url, location.origin).href;
+  } catch {}
+
+  const links = document.querySelectorAll('link[rel="stylesheet"]');
+  let existingLink = null;
+  for (let i = 0; i < links.length; i++) {
+    const ln = links[i];
+    if (ln.getAttribute("media") === "print") continue;
+    if (ln.getAttribute("href") === url || ln.href === absUrl) {
+      existingLink = ln;
+      break;
+    }
+  }
+
+  const p = new Promise((resolve) => {
+    const link = existingLink || document.createElement("link");
+    if (existingLink && existingLink.sheet) {
+      stylesheetLoaded.add(url);
+      resolve(true);
+      return;
+    }
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      link.removeEventListener("load", onLoad);
+      link.removeEventListener("error", onErr);
+      if (ok) {
+        stylesheetLoaded.add(url);
+      } else {
+        // Never cache transient errors permanently so later navigations can retry.
+        if (!existingLink) {
+          try { link.remove(); } catch {}
+        }
+        stylesheetPromises.delete(url);
+      }
+      resolve(ok);
+    };
+    const onLoad = () => finish(true);
+    const onErr = () => finish(false);
+    const timer = setTimeout(() => finish(Boolean(link.sheet)), 8000);
+    link.addEventListener("load", onLoad, { once: true });
+    link.addEventListener("error", onErr, { once: true });
+    if (!existingLink) {
+      link.rel = "stylesheet";
+      link.href = url;
+      document.head.appendChild(link);
+    }
+  });
+  if (stylesheetLoaded.has(url)) {
+    return Promise.resolve(true);
+  }
+  stylesheetPromises.set(url, p);
+  return p;
+}
+
+function ensureStylesheetsForView(viewId) {
+  const list = VIEW_STYLESHEETS[String(viewId || "")];
+  if (!list || !list.length) return Promise.resolve();
+  return Promise.all(list.map((href) => ensureStylesheet(href))).then(() => undefined);
+}
+
+let globalCssPrefetchScheduled = false;
+function scheduleGlobalStylesheetPrefetch() {
+  if (globalCssPrefetchScheduled) return;
+  globalCssPrefetchScheduled = true;
+  const runIdle = () => {
+    const loadAll = () => {
+      for (let i = 0; i < GLOBAL_IDLE_STYLESHEETS.length; i++) {
+        void ensureStylesheet(GLOBAL_IDLE_STYLESHEETS[i]);
+      }
+    };
+    if (typeof requestIdleCallback === "function") {
+      requestIdleCallback(loadAll, { timeout: 2500 });
+    } else {
+      setTimeout(loadAll, 800);
+    }
+  };
+  if (document.readyState === "complete") {
+    runIdle();
+  } else {
+    window.addEventListener("load", runIdle, { once: true });
+  }
+}
+
+window.__handrawEnsureCSS = ensureStylesheet;
+
 function lazyView(loader, exportName) {
   let cachedFn = null;
   let loadPromise = null;
@@ -195,6 +323,7 @@ function prefetchView(viewId, { force = false } = {}) {
   if (typeof viewFn.preload === "function") {
     void viewFn.preload();
   }
+  void ensureStylesheetsForView(id);
   const now = Date.now();
   if (!force && now - (prefetchedViewAt.get(id) || 0) < VIEW_PREFETCH_COOLDOWN_MS) {
     return;
@@ -657,8 +786,12 @@ async function start() {
   });
 
   const openHelpCenter = (opts = {}) => {
-    void import("./help-center.js")
-      .then(({ openHelpCenterModal }) => openHelpCenterModal(opts))
+    void Promise.all([
+      ensureStylesheet("/css/agent-panel.css"),
+      ensureStylesheet("/css/help-center.css"),
+      import("./help-center.js"),
+    ])
+      .then(([, , { openHelpCenterModal }]) => openHelpCenterModal(opts))
       .catch((e) => toast(e?.message || "打开使用帮助失败"));
   };
   document.getElementById("btn-app-help")?.addEventListener("click", () => openHelpCenter());
@@ -666,7 +799,13 @@ async function start() {
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "F1" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       ev.preventDefault();
-      void import("./help-center.js").then(({ toggleHelpCenterModal }) => toggleHelpCenterModal());
+      void Promise.all([
+        ensureStylesheet("/css/agent-panel.css"),
+        ensureStylesheet("/css/help-center.css"),
+        import("./help-center.js"),
+      ])
+        .then(([, , { toggleHelpCenterModal }]) => toggleHelpCenterModal())
+        .catch(() => {});
     }
   });
 
@@ -1115,7 +1254,14 @@ async function start() {
     }
 
     const renderer = VIEWS[currentView] || VIEWS.home;
+    // Start JS module + route CSS in parallel; wait for CSS before mounting so layout
+    // measurements inside the view and first paint into the staged pane have zero FOUC.
+    if (typeof renderer.preload === "function") {
+      void renderer.preload();
+    }
+    const cssReady = ensureStylesheetsForView(viewKind);
     try {
+      await cssReady;
       await renderer(nextPane, ctx, currentParams);
       commitPane();
     } catch (e) {
@@ -2161,6 +2307,7 @@ async function start() {
   }
   window.__handrawBooted = true;
   if (isHelpCapture) return;
+  scheduleGlobalStylesheetPrefetch();
   await takeRemix();
 
   // Reconcile live account & economy in the background without blocking UI interaction.
