@@ -101,21 +101,29 @@ type vaultLinkIndex struct {
 	BacklinksByTarget map[string][]vaultBacklink
 }
 
-const vaultLinkIndexCacheTTL = 20 * time.Second
+const vaultLinkIndexCacheTTL = 10 * time.Minute
 
 type cachedVaultLinkEntry struct {
 	idx     *vaultLinkIndex
 	builtAt time.Time
 }
 
+type vaultLinkInflight struct {
+	done chan struct{}
+	idx  *vaultLinkIndex
+}
+
 var (
-	vaultLinkCacheMu sync.Mutex
-	vaultLinkCache   = map[string]*cachedVaultLinkEntry{}
+	vaultLinkCacheMu     sync.Mutex
+	vaultLinkCache       = map[string]*cachedVaultLinkEntry{}
+	vaultLinkInflightMap = map[string]*vaultLinkInflight{}
+	vaultLinkCacheGen    uint64
 )
 
 func invalidateVaultLinkIndex(rootAbs string) {
 	vaultLinkCacheMu.Lock()
 	defer vaultLinkCacheMu.Unlock()
+	vaultLinkCacheGen++
 	if strings.TrimSpace(rootAbs) == "" {
 		vaultLinkCache = map[string]*cachedVaultLinkEntry{}
 		return
@@ -126,13 +134,35 @@ func invalidateVaultLinkIndex(rootAbs string) {
 func getCachedVaultLinkIndex(rootAbs string) *vaultLinkIndex {
 	key := filepath.Clean(rootAbs)
 	vaultLinkCacheMu.Lock()
-	defer vaultLinkCacheMu.Unlock()
 	if ent, ok := vaultLinkCache[key]; ok && ent != nil && ent.idx != nil && time.Since(ent.builtAt) < vaultLinkIndexCacheTTL {
-		return ent.idx
+		idx := ent.idx
+		vaultLinkCacheMu.Unlock()
+		return idx
 	}
-	idx := buildVaultLinkIndex(rootAbs)
+	if call, busy := vaultLinkInflightMap[key]; busy {
+		vaultLinkCacheMu.Unlock()
+		<-call.done
+		return call.idx
+	}
+	gen := vaultLinkCacheGen
+	call := &vaultLinkInflight{done: make(chan struct{})}
+	vaultLinkInflightMap[key] = call
+	vaultLinkCacheMu.Unlock()
+
+	var idx *vaultLinkIndex
+	defer func() {
+		vaultLinkCacheMu.Lock()
+		if idx != nil && vaultLinkCacheGen == gen {
+			vaultLinkCache[key] = &cachedVaultLinkEntry{idx: idx, builtAt: time.Now()}
+		}
+		delete(vaultLinkInflightMap, key)
+		call.idx = idx
+		close(call.done)
+		vaultLinkCacheMu.Unlock()
+	}()
+
+	idx = buildVaultLinkIndex(rootAbs)
 	idx.ensureGraphSnapshot()
-	vaultLinkCache[key] = &cachedVaultLinkEntry{idx: idx, builtAt: time.Now()}
 	return idx
 }
 
@@ -988,7 +1018,7 @@ func resolveVaultAssetAbsPath(rootAbs, rawPath, fromNote string) (string, os.Fil
 
 	// Fallback: Obsidian shortest-path lookup across vault attachments.
 	resolved := cand
-	idx := buildVaultLinkIndex(rootAbs)
+	idx := getCachedVaultLinkIndex(rootAbs)
 	if rp, ok, _ := idx.resolveTarget(cand, fromNote); ok {
 		resolved = rp
 	} else if cand != rawPath {

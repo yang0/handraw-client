@@ -153,7 +153,7 @@ function getViewPrefetchURLs(viewId) {
       public: ["/api/resources/summary", "/api/galleries", "/api/resources/styles", "/api/resources/layouts", "/api/mine/styles", "/api/mine/layouts"],
     },
     works: {
-      public: ["/api/works?q=&mode=&starred=&published=&hasImages=1&limit=60"],
+      public: ["/api/works?q=&mode=&starred=&published=&collectionId=&tag=&style=&model=&outcome=&days=&month=&sort=newest&hasImages=1&limit=48&offset=0"],
       auth: ["/api/site/history", "/api/site/collections?bucket=all&limit=36&offset=0"],
     },
     inspirations: {
@@ -599,11 +599,23 @@ async function start() {
   installDialogLightDismiss();
   installPopoverFallback();
 
-  const boot = await api("GET", "/api/boot").catch(() => ({}));
-  if (boot.token) setToken(boot.token);
-
-  const settRes = await api("GET", "/api/settings").catch(() => ({ settings: {} }));
-  setColorScheme(settRes.settings?.theme || "light");
+  // Parallelize /api/boot and /api/settings (#949); index.html sets the hw cookie
+  // before app.js loads, so /api/settings authenticates immediately without waiting on boot.
+  const [boot, settResRaw] = await Promise.all([
+    api("GET", "/api/boot").catch(() => ({})),
+    api("GET", "/api/settings").catch(() => null),
+  ]);
+  if (boot?.token) setToken(boot.token);
+  const settRes = settResRaw || { settings: {} };
+  if (settResRaw?.settings?.theme) {
+    setColorScheme(settResRaw.settings.theme);
+  } else if (settResRaw) {
+    setColorScheme("light");
+  } else {
+    let savedTheme = "";
+    try { savedTheme = localStorage.getItem("color-scheme") || ""; } catch {}
+    if (savedTheme === "light" || savedTheme === "dark") setColorScheme(savedTheme);
+  }
 
   const main = document.getElementById("main");
   const sidebar = document.getElementById("sidebar");
@@ -718,10 +730,47 @@ async function start() {
   let updatingNow = false;
   let latestUpdateStatus = {};
 
-  async function refreshNav() {
-    const plugRes = await api("GET", "/api/plugins").catch(() => ({ builtin: [], community: [] }));
-    const enabledBuiltins = new Set((plugRes.builtin || []).filter((b) => b.enabled).map((b) => b.id));
-    const pluginUpdateCount = Number(plugRes.updates?.outdatedCount || 0);
+  const NAV_PLUGINS_CACHE_KEY = "handraw_nav_plugins_v1";
+  let navRefreshSeq = 0;
+
+  function readCachedNavPlugins() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(NAV_PLUGINS_CACHE_KEY) || "null");
+      if (raw && typeof raw === "object" && (Array.isArray(raw.builtin) || Array.isArray(raw.community))) {
+        return raw;
+      }
+    } catch {}
+    return null;
+  }
+
+  function writeCachedNavPlugins(plugRes) {
+    try {
+      if (!plugRes || typeof plugRes !== "object") return;
+      const compact = {
+        builtin: (plugRes.builtin || []).map((b) => ({ id: b.id, enabled: Boolean(b.enabled) })),
+        community: (plugRes.community || [])
+          .filter((c) => c && c.enabled)
+          .map((c) => ({
+            id: c.id,
+            name: c.name || "",
+            enabled: true,
+            kind: c.kind || "",
+            categories: Array.isArray(c.categories) ? c.categories : [],
+            page: c.page ? { title: c.page.title || "", file: c.page.file || "", icon: c.page.icon || "" } : null,
+            panels: Array.isArray(c.panels)
+              ? c.panels.map((p) => ({ slot: p.slot || "", title: p.title || "" }))
+              : [],
+            dsh: c.dsh ? { clientEntry: Boolean(c.dsh.clientEntry), compat: c.dsh.compat || "", packageName: c.dsh.packageName || "" } : null,
+          })),
+        updates: { outdatedCount: Number(plugRes.updates?.outdatedCount || 0) },
+      };
+      localStorage.setItem(NAV_PLUGINS_CACHE_KEY, JSON.stringify(compact));
+    } catch {}
+  }
+
+  function renderNavFromPlugins(plugRes) {
+    const enabledBuiltins = new Set((plugRes?.builtin || []).filter((b) => b.enabled).map((b) => b.id));
+    const pluginUpdateCount = Number(plugRes?.updates?.outdatedCount || 0);
     clear(navList);
 
     const makeBtn = (id, ico, label, dotCount = 0) => {
@@ -758,7 +807,7 @@ async function start() {
     }
 
     const communityButtons = [];
-    for (const c of plugRes.community || []) {
+    for (const c of plugRes?.community || []) {
       if (!c.enabled) continue;
       const plugIco = c.page?.icon || fallbackPluginIcon(c);
       if (c.kind === "dsh" && c.dsh?.clientEntry && c.dsh?.compat !== "unsupported") {
@@ -803,6 +852,32 @@ async function start() {
       navList.appendChild(extChildren);
     }
     updateActiveNav();
+  }
+
+  async function refreshNav({ allowSnapshot = false } = {}) {
+    const seq = ++navRefreshSeq;
+    const revalidate = async () => {
+      const plugRes = await api("GET", "/api/plugins").catch(() => null);
+      if (seq !== navRefreshSeq) return;
+      if (plugRes && typeof plugRes === "object") {
+        writeCachedNavPlugins(plugRes);
+        renderNavFromPlugins(plugRes);
+      } else if (!allowSnapshot) {
+        renderNavFromPlugins({ builtin: [], community: [] });
+      }
+    };
+    if (allowSnapshot) {
+      const cached = getCachedApi("/api/plugins") || readCachedNavPlugins();
+      if (cached) {
+        renderNavFromPlugins(cached);
+        void revalidate();
+        return;
+      }
+    }
+    await revalidate();
+    if (seq === navRefreshSeq && !navList.childNodes.length) {
+      renderNavFromPlugins({ builtin: [], community: [] });
+    }
   }
 
   function updateActiveNav() {
@@ -973,7 +1048,7 @@ async function start() {
 
     if (currentView.startsWith("dsh:")) {
       const pid = currentView.slice(4);
-      const plugRes = await api("GET", "/api/plugins").catch(() => ({ community: [] }));
+      const plugRes = getCachedApi("/api/plugins") || await api("GET", "/api/plugins").catch(() => ({ community: [] }));
       if (navSeq !== myNavSeq) { nextPane.remove(); return; }
       const rawComm = (plugRes.community || []).find((x) => x.id === pid && x.kind === "dsh");
       if (rawComm && rawComm.dsh?.compat === "unsupported") {
@@ -1025,7 +1100,7 @@ async function start() {
 
     if (currentView.startsWith("plugin:")) {
       const [, pid, idxStr] = currentView.split(":");
-      const plugRes = await api("GET", "/api/plugins").catch(() => ({ community: [] }));
+      const plugRes = getCachedApi("/api/plugins") || await api("GET", "/api/plugins").catch(() => ({ community: [] }));
       if (navSeq !== myNavSeq) { nextPane.remove(); return; }
       const comm = (plugRes.community || []).find((x) => x.id === pid && x.enabled);
       const panel = idxStr === "page" ? comm?.page : comm?.panels?.[Number(idxStr || 0)];
@@ -1665,7 +1740,7 @@ async function start() {
       setTopbarUpdateBtn("busy", "准备更新…", 6, "正在检查并执行更新");
     }
     try {
-      const st = await api("GET", "/api/update").catch(() => latestUpdateStatus || {});
+      const st = await api("GET", "/api/update", undefined, { noCache: true }).catch(() => latestUpdateStatus || {});
       let didResourceUpdate = false;
       if (st.resourceNew) {
         setTopbarUpdateBtn("busy", "更新资源中…", 10, "正在增量更新本地资源包");
@@ -1674,7 +1749,7 @@ async function start() {
           didResourceUpdate = true;
         }
       }
-      const afterRes = await api("GET", "/api/update").catch(() => st);
+      const afterRes = await api("GET", "/api/update", undefined, { noCache: true }).catch(() => st);
       if (afterRes.ready) {
         setTopbarUpdateBtn("busy", "正在重启…", 100, "正在应用新版本并重启客户端");
         await api("POST", "/api/update/apply");
@@ -1688,7 +1763,7 @@ async function start() {
         const deadline = Date.now() + 10 * 60 * 1000;
         while (Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 600));
-          const cur = await api("GET", "/api/update").catch(() => null);
+          const cur = await api("GET", "/api/update", undefined, { noCache: true }).catch(() => null);
           if (!cur) continue;
           if (cur.ready) {
             setTopbarUpdateBtn("busy", "正在重启…", 100, "正在应用新版本并重启客户端");
@@ -1840,6 +1915,21 @@ async function start() {
     if (!result?.note) return;
     await go("remix", { note:result.note });
   }
+  let jobQueueTimer = null;
+  function scheduleJobQueueRefresh() {
+    if (jobQueueTimer) return;
+    jobQueueTimer = setTimeout(() => {
+      jobQueueTimer = null;
+      void refreshTopbar({ account: false, balance: false, queue: true, update: false });
+    }, 200);
+  }
+  function flushJobQueueRefresh() {
+    if (jobQueueTimer) {
+      clearTimeout(jobQueueTimer);
+      jobQueueTimer = null;
+    }
+  }
+
   onEvent((msg) => {
     if (msg.type === "xhs_remix" && window.__handrawBooted) {
       void takeRemix();
@@ -1857,12 +1947,17 @@ async function start() {
       setTopbarUpdateBtn("busy", total > 0 ? `资源 ${done}/${total}` : "更新资源中…", pct, "正在增量更新本地资源包");
       return;
     }
-    if (msg.type === "update" && msg.data && typeof msg.data === "object") {
-      // #249: progress ticks repaint only the update button.
-      lastUpdateEventAt = Date.now();
-      renderTopbarUpdate(msg.data);
+    if (msg.type === "update") {
+      invalidateApiCache(["/api/update"]);
+      if (msg.data && typeof msg.data === "object") {
+        // #249: progress ticks repaint only the update button.
+        lastUpdateEventAt = Date.now();
+        renderTopbarUpdate(msg.data);
+      } else {
+        refreshTopbar({ account: false, balance: false, queue: false, update: true });
+      }
     } else if (msg.type === "account") {
-      invalidateApiCache(["/api/resources/", "/api/models", "/api/mine/", "/api/account/balance", "/api/site/"]);
+      invalidateApiCache(["/api/resources/", "/api/models", "/api/mine/", "/api/account", "/api/site/"]);
       refreshTopbar({ account: true, balance: true, queue: false, update: false, cached: false });
     } else if (msg.type === "balance") {
       invalidateApiCache(["/api/resources/", "/api/models", "/api/mine/", "/api/account/balance", "/api/site/"]);
@@ -1870,15 +1965,20 @@ async function start() {
         notifyBalanceUpdated({ source: "sse_balance" });
       });
     } else if (msg.type === "job") {
-      refreshTopbar({ account: false, balance: false, queue: true, update: false });
+      const doneLike = ["done", "partial", "failed", "canceled"].includes(msg.data?.status);
+      if (doneLike) {
+        flushJobQueueRefresh();
+        refreshTopbar({ account: false, balance: false, queue: true, update: false });
+      } else {
+        scheduleJobQueueRefresh();
+      }
     } else if (msg.type === "run") {
       const doneLike = ["done", "partial", "failed", "canceled"].includes(msg.data?.status);
       if (doneLike) {
+        flushJobQueueRefresh();
         invalidateApiCache(["/api/works", "/api/account/balance", "/api/site/history"]);
       }
       refreshTopbar({ account: false, balance: doneLike && Boolean(lastKnownAcc?.loggedIn), queue: true, update: false, cached: false });
-    } else if (msg.type === "update") {
-      refreshTopbar({ account: false, balance: false, queue: false, update: true });
     }
     if (msg.type === "plugins") {
       invalidateApiCache(["/api/plugins", "/api/plugins/market"]);
@@ -1962,7 +2062,7 @@ async function start() {
   // #391: Paint local navigation + persisted SQLite topbar snapshot + initial view
   // immediately without blocking on remote website login/balance timeouts.
   const [, , pendingDL] = await Promise.all([
-    refreshNav(),
+    refreshNav({ allowSnapshot: true }),
     refreshTopbar({ local: true }),
     isHelpCapture ? Promise.resolve(null) : api("GET", "/api/deeplink/pending").catch(() => null),
   ]);

@@ -192,26 +192,32 @@ func (s *Server) hasAnyLocalBriefingSources() bool {
 	if s == nil {
 		return false
 	}
+	now := s.currentTime()
 	if s.DB != nil {
 		briefingSrcCacheMu.Lock()
-		if entry, ok := briefingSrcCacheMap[s.DB]; ok && time.Since(entry.at) < 30*time.Second {
-			briefingSrcCacheMu.Unlock()
-			return entry.val
+		if entry, ok := briefingSrcCacheMap[s.DB]; ok {
+			age := now.Sub(entry.at)
+			if age >= 0 && age < 30*time.Second {
+				briefingSrcCacheMu.Unlock()
+				return entry.val
+			}
 		}
 		briefingSrcCacheMu.Unlock()
 	}
 	found := false
-	if r := s.viralRadar(); r != nil {
-		if res := r.ListPosts(viralRadarQuickQuery()); res.Total > 0 {
+	if s.DB != nil {
+		if ok, err := s.DB.HasActiveDocKind("viral_radar_post"); err == nil && ok {
 			found = true
 		}
-	}
-	if !found && len(s.loadAllViralItems()) > 0 {
-		found = true
-	}
-	if !found && s.DB != nil {
-		if entries, _, err := s.DB.ListViralArchiveEntries("", "", 1); err == nil && len(entries) > 0 {
-			found = true
+		if !found {
+			if ok, err := s.DB.HasActiveDocKind(viralDocKind); err == nil && ok {
+				found = true
+			}
+		}
+		if !found {
+			if ok, err := s.DB.HasAnyViralArchiveVersion(); err == nil && ok {
+				found = true
+			}
 		}
 	}
 	if s.DB != nil {
@@ -219,7 +225,7 @@ func (s *Server) hasAnyLocalBriefingSources() bool {
 		briefingSrcCacheMap[s.DB] = struct {
 			val bool
 			at  time.Time
-		}{val: found, at: time.Now()}
+		}{val: found, at: now}
 		briefingSrcCacheMu.Unlock()
 	}
 	return found
@@ -883,7 +889,7 @@ func (s *Server) runBriefingPipeline(
 			run.Stats.ModelUsed = modelUsed
 		}
 
-		nowISO := time.Now().UTC().Format(time.RFC3339)
+		nowISO := s.currentTime().UTC().Format(time.RFC3339)
 		toPersist := make([]store.BriefingItemScore, 0, len(items))
 		for _, sc := range items {
 			ci, ok := idxByKey[strings.TrimSpace(sc.ItemKey)]

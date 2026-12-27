@@ -153,6 +153,7 @@ func (s *Server) invalidateViralCache() {
 	s.viralCacheMu.Lock()
 	s.viralCacheValid = false
 	s.viralCacheItems = nil
+	s.viralCacheGen = 0
 	s.viralCacheMu.Unlock()
 }
 
@@ -160,11 +161,13 @@ func (s *Server) loadAllViralItems() []viral.Item {
 	if s.DB == nil {
 		return nil
 	}
+	// Key on DocsVersion only (dropping FileModTimeUnixNano so writes to non-docs tables
+	// like runs/images/kv/viral_rank_cache no longer bust the cache or run os.Stat).
+	// Full decoupling from non-viral doc kinds awaits store.DB.DocsKindVersion(kind) (#949).
 	gen := s.DB.DocsVersion()
-	mtime := s.DB.FileModTimeUnixNano()
 
 	s.viralCacheMu.RLock()
-	if s.viralCacheValid && s.viralCacheDB == s.DB && s.viralCacheGen == gen && s.viralCacheMtime == mtime {
+	if s.viralCacheValid && s.viralCacheDB == s.DB && s.viralCacheGen == gen {
 		cp := make([]viral.Item, len(s.viralCacheItems))
 		copy(cp, s.viralCacheItems)
 		s.viralCacheMu.RUnlock()
@@ -176,8 +179,7 @@ func (s *Server) loadAllViralItems() []viral.Item {
 	defer s.viralCacheMu.Unlock()
 	// Re-check under write lock in case another goroutine populated it.
 	gen = s.DB.DocsVersion()
-	mtime = s.DB.FileModTimeUnixNano()
-	if s.viralCacheValid && s.viralCacheDB == s.DB && s.viralCacheGen == gen && s.viralCacheMtime == mtime {
+	if s.viralCacheValid && s.viralCacheDB == s.DB && s.viralCacheGen == gen {
 		cp := make([]viral.Item, len(s.viralCacheItems))
 		copy(cp, s.viralCacheItems)
 		return cp
@@ -198,7 +200,6 @@ func (s *Server) loadAllViralItems() []viral.Item {
 	s.viralCacheValid = true
 	s.viralCacheDB = s.DB
 	s.viralCacheGen = gen
-	s.viralCacheMtime = mtime
 	return out
 }
 
@@ -388,6 +389,10 @@ func isPrivateOrLocalIP(ip net.IP) bool {
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
 }
 
+var viralCoverLookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
 func isSafePublicCoverURL(raw string) (*url.URL, bool) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
@@ -403,11 +408,22 @@ func isSafePublicCoverURL(raw string) (*url.URL, bool) {
 		}
 		return u, true
 	}
-	if ips, err := net.LookupIP(host); err == nil {
-		for _, ip := range ips {
-			if isPrivateOrLocalIP(ip) {
-				return nil, false
-			}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ips, err := viralCoverLookupIPAddr(ctx, host)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			return nil, false
+		}
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return nil, false
+		}
+		return u, true
+	}
+	for _, ip := range ips {
+		if isPrivateOrLocalIP(ip.IP) {
+			return nil, false
 		}
 	}
 	return u, true
@@ -859,7 +875,9 @@ func (s *Server) precacheViralCoversAsync(urls []string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
-		precacheViralCovers(ctx, copied)
+		if precacheViralCovers(ctx, copied) > 0 && s.ViralRadar != nil {
+			s.ViralRadar.InvalidateCoverCacheStats()
+		}
 	}()
 }
 
@@ -934,6 +952,9 @@ func (s *Server) viralCoverProxy(w http.ResponseWriter, r *http.Request) {
 		if os.MkdirAll(cacheDir, 0o755) == nil {
 			_ = os.WriteFile(cacheFile, raw, 0o600)
 			_ = os.WriteFile(metaFile, []byte(ct), 0o600)
+			if s.ViralRadar != nil {
+				s.ViralRadar.InvalidateCoverCacheStats()
+			}
 		}
 	}
 

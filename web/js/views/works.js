@@ -174,7 +174,7 @@ export async function renderWorks(root, ctx, params = {}) {
     }, label);
     bindIntentPrefetch(btn, () => {
       if (k === "local") {
-        void prefetchApi("/api/works?q=&mode=&starred=&published=&hasImages=1&limit=48");
+        void prefetchApi("/api/works?q=&mode=&starred=&published=&collectionId=&tag=&style=&model=&outcome=&days=&month=&sort=newest&hasImages=1&limit=48&offset=0");
       } else if (k === "history" && isLoggedIn()) {
         void prefetchApi("/api/site/history");
       } else if (k === "collections" && isLoggedIn()) {
@@ -2169,15 +2169,30 @@ async function drawLocal(stage, ctx, root) {
   }
 
   async function loadOrg() {
+    const cachedRes = getCachedApi("/api/works/org");
+    const warmFacets = cachedRes?.facets || cachedOrgFacets;
+    let paintedSig = "";
+    if (warmFacets) {
+      facets = warmFacets;
+      cachedOrgFacets = warmFacets;
+      paintedSig = JSON.stringify(warmFacets);
+      populateFacetSelects();
+      renderSidebar();
+      renderActiveChips();
+      virtualCtrl.syncHud();
+    }
     try {
       const res = await api("GET", "/api/works/org");
+      if (!root.isConnected || state.tab !== "local") return;
       if (res?.facets) {
         facets = res.facets;
         cachedOrgFacets = res.facets;
-        populateFacetSelects();
-        renderSidebar();
-        renderActiveChips();
-        virtualCtrl.syncHud();
+        if (!paintedSig || JSON.stringify(res.facets) !== paintedSig) {
+          populateFacetSelects();
+          renderSidebar();
+          renderActiveChips();
+          virtualCtrl.syncHud();
+        }
       }
     } catch {}
   }

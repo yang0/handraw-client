@@ -1,4 +1,4 @@
-import { SAVE_SHORTCUT_HINT, api, clear, cloneData, closeModal, copyText, el, inkFeedback, money, onEvent, openURL, pulseAnchor, registerSaveShortcut, setColorScheme, showModal, showSupportModal, toast } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, clear, cloneData, closeModal, copyText, el, getCachedApi, inkFeedback, money, onEvent, openURL, pulseAnchor, registerSaveShortcut, setColorScheme, showModal, showSupportModal, toast } from "../api.js";
 import { openWallet, economySyncHint, formatQuotaSummary, formatYuanMicros, parseEconomy } from "../economy.js";
 import { openPrivacyConsentDialog } from "../consent.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -62,7 +62,93 @@ export async function renderSettings(root, ctx, params = {}) {
   }
 
   const navSeqAtStart = root._navSeq;
-  if (!params?.preserveScroll) {
+  const isAlive = () => root.isConnected && root._settingsRenderSeq === seq && root._navSeq === navSeqAtStart && root.dataset.view === "settings";
+  const withTimeout = (promise, ms, fallback) => Promise.race([
+    promise.catch(() => fallback),
+    new Promise((resolve) => setTimeout(() => resolve(fallback), ms)),
+  ]);
+  const harnessPath = params?.rescanHarnesses ? "/api/harnesses?rescan=1" : "/api/harnesses";
+  const safeCached = (p) => (typeof getCachedApi === "function" ? getCachedApi(p) : null);
+
+  const cachedAcc = safeCached("/api/account");
+  const cachedBal = safeCached("/api/account/balance?cached=1") || safeCached("/api/account/balance");
+  const cachedSett = safeCached("/api/settings");
+  const cachedUpd = safeCached("/api/update");
+  const cachedSkills = safeCached("/api/skills");
+  const cachedHarness = params?.rescanHarnesses ? null : safeCached("/api/harnesses");
+  const cachedMod = safeCached("/api/models");
+  const cachedMcp = safeCached("/api/mcp/servers");
+
+  // Kick off all requests in parallel; slow endpoints hydrate their own sections progressively (#949).
+  const accPromise = withTimeout(api("GET", "/api/account"), 8000, cachedAcc || { loggedIn: false });
+  const balPromise = withTimeout(
+    api("GET", "/api/account/balance?cached=1").catch((e) => ({ loggedIn: false, error: e?.message || "" })),
+    8000,
+    cachedBal || { loggedIn: false }
+  );
+  const settPromise = withTimeout(api("GET", "/api/settings"), 6000, cachedSett || { settings: {}, providers: [] });
+  const loginPromise = withTimeout(api("GET", "/api/account/login"), 6000, null);
+  const modPromise = withTimeout(api("GET", "/api/models"), 6000, cachedMod || { textProviders: [], harnesses: [], loggedIn: false });
+
+  let updLoading = !cachedUpd;
+  let skillsLoading = !cachedSkills;
+  let harnessLoading = !cachedHarness;
+  let mcpLoading = !cachedMcp;
+  let updRes = cachedUpd || {};
+  let skillsRes = cachedSkills || { items: [] };
+  let harnessRes = cachedHarness || { items: [], scenes: [], sceneModels: {} };
+  let mcpRes = cachedMcp || { items: [] };
+
+  const updPromise = withTimeout(api("GET", "/api/update"), 6000, cachedUpd || {}).then((r) => {
+    updRes = r || {};
+    updLoading = false;
+    return updRes;
+  });
+  const skillsPromise = withTimeout(api("GET", "/api/skills"), 6000, cachedSkills || { items: [] }).then((r) => {
+    skillsRes = r || { items: [] };
+    skillsLoading = false;
+    return skillsRes;
+  });
+  const harnessPromise = withTimeout(api("GET", harnessPath), 8000, cachedHarness || { items: [], scenes: [], sceneModels: {} }).then((r) => {
+    harnessRes = r || { items: [], scenes: [], sceneModels: {} };
+    harnessLoading = false;
+    return harnessRes;
+  });
+  const mcpPromise = withTimeout(api("GET", "/api/mcp/servers"), 6000, cachedMcp || { items: [] }).then((r) => {
+    mcpRes = r || { items: [] };
+    mcpLoading = false;
+    return mcpRes;
+  });
+
+  const useWarmCache = Boolean(cachedSett && !params?.preserveScroll && !params?.rescanHarnesses && !params?.justLoggedIn && !params?._skipCacheRevalidate);
+  if (!params?.preserveScroll && !useWarmCache) {
+    // Render real settings navigation shell immediately on cold start (no bare spinner screen).
+    const shellTabs = [
+      ["settings-account", "账户与资产"],
+      ["settings-models", "第三方接口"],
+      ["settings-harnesses", "本地 Harness"],
+      ["settings-mcp", "MCP 服务"],
+      ["settings-preferences", "通用偏好与存储"],
+      ["settings-updates", "版本与资源更新"],
+    ];
+    const shellNav = el("div", { class: "settings-nav", role: "tablist", "aria-label": "设置分组", "aria-orientation": "vertical" });
+    shellTabs.forEach(([id, label]) => {
+      shellNav.appendChild(el("button", {
+        type: "button",
+        id: `tab-${id}`,
+        class: "settings-nav-link" + (activeSettingsTab === id ? " is-active" : ""),
+        role: "tab",
+        "aria-selected": String(activeSettingsTab === id),
+        onClick: () => {
+          activeSettingsTab = id;
+          shellNav.querySelectorAll(".settings-nav-link").forEach((b) => {
+            const cur = b.id === `tab-${id}`;
+            b.classList.toggle("is-active", cur);
+            b.setAttribute("aria-selected", String(cur));
+          });
+        },
+      }, el("span", { class: "settings-nav-title" }, label)));
+    });
     clear(root);
     root.append(
       el("div", { class: "page-head" },
@@ -71,28 +157,34 @@ export async function renderSettings(root, ctx, params = {}) {
           el("span", { class: "muted" }, "按功能分类管理账号资产、第三方接口、本地偏好与客户端更新")
         )
       ),
-      el("div", { class: "card row muted", style: { gap: "8px", alignItems: "center" } },
-        el("span", { class: "login-spinner", "aria-hidden": "true" }),
-        el("span", null, "正在加载设置与本地环境…")
+      el("div", { class: "settings-shell" },
+        shellNav,
+        el("div", { class: "settings-content" },
+          el("div", { class: "card row muted", style: { gap: "8px", alignItems: "center" } },
+            el("span", { class: "login-spinner", "aria-hidden": "true" }),
+            el("span", null, "正在加载设置与本地环境…")
+          )
+        )
       )
     );
   }
-  const withTimeout = (promise, ms, fallback) => Promise.race([
-    promise.catch(() => fallback),
-    new Promise((resolve) => setTimeout(() => resolve(fallback), ms)),
-  ]);
-  const [accRes, balRes, settRes, updRes, loginRes, skillsRes, harnessRes, modRes, mcpRes] = await Promise.all([
-    withTimeout(api("GET", "/api/account"), 8000, { loggedIn: false }),
-    withTimeout(api("GET", "/api/account/balance").catch((e) => ({ loggedIn: false, error: e?.message || "" })), 8000, { loggedIn: false }),
-    withTimeout(api("GET", "/api/settings"), 6000, { settings: {}, providers: [] }),
-    withTimeout(api("GET", "/api/update"), 6000, {}),
-    withTimeout(api("GET", "/api/account/login"), 6000, null),
-    withTimeout(api("GET", "/api/skills"), 6000, { items: [] }),
-    withTimeout(api("GET", params?.rescanHarnesses ? "/api/harnesses?rescan=1" : "/api/harnesses"), 8000, { items: [], scenes: [], sceneModels: {} }),
-    withTimeout(api("GET", "/api/models"), 6000, { textProviders: [], harnesses: [], loggedIn: false }),
-    withTimeout(api("GET", "/api/mcp/servers"), 6000, { items: [] }),
-  ]);
-  if (!root.isConnected || root._settingsRenderSeq !== seq || root._navSeq !== navSeqAtStart || root.dataset.view !== "settings") return;
+
+  // Wait only for fast core endpoints (instant on warm cache, never blocked by 6-8s slow scans).
+  let accRes = cachedAcc || { loggedIn: false };
+  let balRes = cachedBal || { loggedIn: false };
+  let settRes = cachedSett || { settings: {}, providers: [] };
+  let loginRes = null;
+  let modRes = cachedMod || { textProviders: [], harnesses: [], loggedIn: false };
+  if (!useWarmCache) {
+    [accRes, balRes, settRes, loginRes, modRes] = await Promise.all([
+      accPromise,
+      balPromise,
+      settPromise,
+      loginPromise,
+      modPromise,
+    ]);
+  }
+  if (!isAlive()) return;
 
   root._settingsCleanup?.();
   clear(root);
@@ -948,12 +1040,12 @@ export async function renderSettings(root, ctx, params = {}) {
     .catch(() => renderAsrSettingsCard({ mode: "site", model: "doubao-asr-2.0", autoPay: false }));
 
   // 2.5 Local AI Harnesses & Per-Scene Routing (#119)
-  const harnesses = Array.isArray(harnessRes?.items) ? harnessRes.items : [];
-  const harnessScenes = Array.isArray(harnessRes?.scenes) ? harnessRes.scenes : [];
-  const sceneModels = Object.assign({}, settings.sceneModels || harnessRes?.sceneModels || {});
-  const readyHarnessCount = harnesses.filter((h) => h && h.available).length;
+  let harnesses = Array.isArray(harnessRes?.items) ? harnessRes.items : [];
+  let harnessScenes = Array.isArray(harnessRes?.scenes) ? harnessRes.scenes : [];
+  let sceneModels = Object.assign({}, settings.sceneModels || harnessRes?.sceneModels || {});
+  let readyHarnessCount = harnesses.filter((h) => h && h.available).length;
 
-  const pickerModRes = {
+  let pickerModRes = {
     ...(modRes || {}),
     harnesses,
   };
@@ -967,29 +1059,17 @@ export async function renderSettings(root, ctx, params = {}) {
   }
 
   const sceneRowsWrap = el("div", { class: "harness-scene-list" });
-  const defaultTextSel = buildSceneModelSelect(settings.defaultTextModel || "", false);
-  defaultTextSel.addEventListener("change", async () => {
-    try {
-      await api("PATCH", "/api/settings", { defaultTextModel: defaultTextSel.value });
-      pulseAnchor();
-    } catch (e) {
-      toast(e.message || "保存失败");
-    }
-  });
-  sceneRowsWrap.appendChild(el("div", { class: "harness-scene-row" },
-    el("div", { class: "harness-scene-info" },
-      el("strong", null, "通用默认文字引擎"),
-      el("span", { class: "muted" }, "各场景未单独指定时默认使用的文字/规划模型")
-    ),
-    defaultTextSel
-  ));
+  const harnessCardsWrap = el("div", { class: "harness-list" });
+  const moreHarnessCardsWrap = el("div", { class: "harness-list", style: { marginTop: "8px" } });
+  const harnessSubheadEl = el("div", { class: "settings-subhead", style: { marginTop: "6px" } });
+  const moreHarnessesHost = el("div");
 
-  harnessScenes.forEach((sc) => {
-    const sel = buildSceneModelSelect(sceneModels[sc.key] || "", true, sc.key);
-    sel.addEventListener("change", async () => {
+  function renderHarnessSections() {
+    clear(sceneRowsWrap);
+    const defaultTextSel = buildSceneModelSelect(settings.defaultTextModel || "", false);
+    defaultTextSel.addEventListener("change", async () => {
       try {
-        await api("PATCH", "/api/settings", { sceneModels: { [sc.key]: sel.value } });
-        sceneModels[sc.key] = sel.value;
+        await api("PATCH", "/api/settings", { defaultTextModel: defaultTextSel.value });
         pulseAnchor();
       } catch (e) {
         toast(e.message || "保存失败");
@@ -997,15 +1077,33 @@ export async function renderSettings(root, ctx, params = {}) {
     });
     sceneRowsWrap.appendChild(el("div", { class: "harness-scene-row" },
       el("div", { class: "harness-scene-info" },
-        el("strong", null, sc.label),
-        el("span", { class: "muted" }, sc.description)
+        el("strong", null, "通用默认文字引擎"),
+        el("span", { class: "muted" }, "各场景未单独指定时默认使用的文字/规划模型")
       ),
-      sel
+      defaultTextSel
     ));
-  });
 
-  const harnessCardsWrap = el("div", { class: "harness-list" });
-  const moreHarnessCardsWrap = el("div", { class: "harness-list", style: { marginTop: "8px" } });
+    harnessScenes.forEach((sc) => {
+      const sel = buildSceneModelSelect(sceneModels[sc.key] || "", true, sc.key);
+      sel.addEventListener("change", async () => {
+        try {
+          await api("PATCH", "/api/settings", { sceneModels: { [sc.key]: sel.value } });
+          sceneModels[sc.key] = sel.value;
+          pulseAnchor();
+        } catch (e) {
+          toast(e.message || "保存失败");
+        }
+      });
+      sceneRowsWrap.appendChild(el("div", { class: "harness-scene-row" },
+        el("div", { class: "harness-scene-info" },
+          el("strong", null, sc.label),
+          el("span", { class: "muted" }, sc.description)
+        ),
+        sel
+      ));
+    });
+  }
+  renderHarnessSections();
 
   function renderHarnessCard(h) {
     const statusBadge = h.available
@@ -1150,29 +1248,45 @@ export async function renderSettings(root, ctx, params = {}) {
     );
   }
 
-  let primaryCount = 0;
-  let moreCount = 0;
-  harnesses.forEach((h) => {
-    const isPrimary = Boolean(h.detected || h.core || h.custom || h.command || (h.configDetected && h.diagnosticHint));
-    if (isPrimary) {
-      primaryCount++;
-      harnessCardsWrap.appendChild(renderHarnessCard(h));
-    } else {
-      moreCount++;
-      moreHarnessCardsWrap.appendChild(renderHarnessCard(h));
-    }
-  });
+  let detectedHarnessCount = 0;
 
-  const moreHarnessesDrawer = moreCount > 0
-    ? el("details", { style: { marginTop: "6px" } },
+  function renderHarnessList() {
+    clear(harnessCardsWrap);
+    clear(moreHarnessCardsWrap);
+    clear(moreHarnessesHost);
+    if (harnessLoading && !harnesses.length) {
+      harnessSubheadEl.textContent = "本机 Harness 客户端（正在扫描本机环境…）";
+      harnessCardsWrap.appendChild(el("div", { class: "row muted", style: { gap: "8px", padding: "12px 4px", alignItems: "center" } },
+        el("span", { class: "login-spinner", "aria-hidden": "true" }),
+        el("span", null, "正在扫描本机 CLI Harness…")
+      ));
+      return;
+    }
+    let primaryCount = 0;
+    let moreCount = 0;
+    harnesses.forEach((h) => {
+      const isPrimary = Boolean(h.detected || h.core || h.custom || h.command || (h.configDetected && h.diagnosticHint));
+      if (isPrimary) {
+        primaryCount++;
+        harnessCardsWrap.appendChild(renderHarnessCard(h));
+      } else {
+        moreCount++;
+        moreHarnessCardsWrap.appendChild(renderHarnessCard(h));
+      }
+    });
+    readyHarnessCount = harnesses.filter((h) => h && h.available).length;
+    detectedHarnessCount = harnesses.filter((h) => h && h.detected).length;
+    harnessSubheadEl.textContent = `本机 Harness 客户端（已就绪 ${readyHarnessCount} / 已检测 ${detectedHarnessCount} / 内置支持 ${harnesses.length}）`;
+    if (moreCount > 0) {
+      moreHarnessesHost.appendChild(el("details", { style: { marginTop: "6px" } },
         el("summary", { class: "muted", style: { cursor: "pointer", fontSize: "12.5px", userSelect: "none" } },
           `展开更多内置支持的本地 CLI Harness（另有 ${moreCount} 个未检测到）`
         ),
         moreHarnessCardsWrap
-      )
-    : null;
-
-  const detectedHarnessCount = harnesses.filter((h) => h && h.detected).length;
+      ));
+    }
+  }
+  renderHarnessList();
 
   const harnessSection = el("section", {
     id: "settings-harnesses",
@@ -1206,9 +1320,9 @@ export async function renderSettings(root, ctx, params = {}) {
     ),
     el("div", { class: "settings-subhead" }, "分场景引擎分配（各页面内也可随时临时切换）"),
     sceneRowsWrap,
-    el("div", { class: "settings-subhead", style: { marginTop: "6px" } }, `本机 Harness 客户端（已就绪 ${readyHarnessCount} / 已检测 ${detectedHarnessCount} / 内置支持 ${harnesses.length}）`),
+    harnessSubheadEl,
     harnessCardsWrap,
-    moreHarnessesDrawer
+    moreHarnessesHost
   );
 
   // 3. Preferences & Storage
@@ -2074,8 +2188,8 @@ export async function renderSettings(root, ctx, params = {}) {
   );
 
   // 4. Version, Built-in Handraw Skill & Incremental Resource Updates
-  const builtinSkill = (Array.isArray(skillsRes?.items) ? skillsRes.items : []).find((sk) => sk.builtin || sk.id === "handraw-skill") || null;
-  const hasAnyUpdate = Boolean(updRes.available || updRes.ready || updRes.resourceNew || builtinSkill?.updateAvailable);
+  let builtinSkill = (Array.isArray(skillsRes?.items) ? skillsRes.items : []).find((sk) => sk.builtin || sk.id === "handraw-skill") || null;
+  let hasAnyUpdate = Boolean(updRes.available || updRes.ready || updRes.resourceNew || builtinSkill?.updateAvailable);
   let dlPollTimer = null;
   let updatingResourcesInline = false;
   let updatingSkillInline = false;
@@ -2183,7 +2297,7 @@ export async function renderSettings(root, ctx, params = {}) {
           setInlineActionBtn(btn, "error", "升级失败，重试", 0, msg);
           toast(`升级失败：${msg}`);
           try {
-            const fresh = await api("GET", "/api/update");
+            const fresh = await api("GET", "/api/update", undefined, { noCache: true });
             renderUpdateDynamic(fresh);
           } catch {
             renderUpdateDynamic(curUpdState);
@@ -2332,7 +2446,7 @@ export async function renderSettings(root, ctx, params = {}) {
         clearInterval(dlPollTimer);
         return;
       }
-      const cur = await api("GET", "/api/update").catch(() => null);
+      const cur = await api("GET", "/api/update", undefined, { noCache: true }).catch(() => null);
       if (!cur) return;
       renderUpdateDynamic(cur);
       if (!cur.downloading) {
@@ -2389,6 +2503,33 @@ export async function renderSettings(root, ctx, params = {}) {
     },
   }, builtinSkill?.updateAvailable && builtinSkill?.latestVersion ? `更新手绘 Skill (v${builtinSkill.latestVersion})` : "更新手绘 Skill");
 
+  const updStatusBadgeEl = el("span", { class: hasAnyUpdate ? "badge badge-accent" : "badge" },
+    hasAnyUpdate ? "发现可更新内容" : (updLoading ? "检查中…" : `v${updRes.current || "?"}`)
+  );
+  const curClientVerEl = el("strong", { class: "mono" }, updRes.current || (updLoading ? "加载中…" : "?"));
+  const resLocalVerEl = el("strong", { class: "mono" }, updLoading && !updRes.resourceLocal ? "加载中…" : `${updRes.resourceLocal || "?"}${updRes.resourceNew ? " → " + updRes.resourceNew : ""}`);
+  const skillVerEl = el("strong", { class: "mono" }, builtinSkill
+    ? `v${builtinSkill.version || "?"}${builtinSkill.updateAvailable && builtinSkill.latestVersion ? " → v" + builtinSkill.latestVersion : ""}`
+    : (skillsLoading ? "加载中…" : "未加载"));
+
+  function syncUpdateSummaryUI() {
+    hasAnyUpdate = Boolean(curUpdState.available || curUpdState.ready || curUpdState.resourceNew || builtinSkill?.updateAvailable);
+    updStatusBadgeEl.className = hasAnyUpdate ? "badge badge-accent" : "badge";
+    updStatusBadgeEl.textContent = hasAnyUpdate ? "发现可更新内容" : (updLoading ? "检查中…" : `v${curUpdState.current || "?"}`);
+    curClientVerEl.textContent = curUpdState.current || (updLoading ? "加载中…" : "?");
+    resLocalVerEl.textContent = updLoading && !curUpdState.resourceLocal
+      ? "加载中…"
+      : `${curUpdState.resourceLocal || "?"}${curUpdState.resourceNew ? " → " + curUpdState.resourceNew : ""}`;
+    skillVerEl.textContent = builtinSkill
+      ? `v${builtinSkill.version || "?"}${builtinSkill.updateAvailable && builtinSkill.latestVersion ? " → v" + builtinSkill.latestVersion : ""}`
+      : (skillsLoading ? "加载中…" : "未加载");
+    if (!updatingSkillInline) {
+      skillUpdBtn.textContent = builtinSkill?.updateAvailable && builtinSkill?.latestVersion
+        ? `更新手绘 Skill (v${builtinSkill.latestVersion})`
+        : "更新手绘 Skill";
+    }
+  }
+
   const updSection = el("section", {
     id: "settings-updates",
     class: "card settings-section",
@@ -2401,12 +2542,12 @@ export async function renderSettings(root, ctx, params = {}) {
         el("h2", { class: "settings-section-title" }, "客户端版本与资源包更新"),
         el("p", { class: "muted", style: { margin: 0 } }, "检查客户端新版发布、内置手绘 Skill 在线热更新与画风/图型资源包增量同步")
       ),
-      hasAnyUpdate ? el("span", { class: "badge badge-accent" }, "发现可更新内容") : el("span", { class: "badge" }, `v${updRes.current || "?"}`)
+      updStatusBadgeEl
     ),
     el("div", { class: "settings-economy-grid" },
       el("div", { class: "economy-stat" },
         el("span", { class: "muted" }, "客户端当前版本"),
-        el("strong", { class: "mono" }, updRes.current || "?")
+        curClientVerEl
       ),
       el("div", { class: "economy-stat" },
         el("span", { class: "muted" }, "远端最新版本"),
@@ -2414,13 +2555,11 @@ export async function renderSettings(root, ctx, params = {}) {
       ),
       el("div", { class: "economy-stat" },
         el("span", { class: "muted" }, "本地资源包"),
-        el("strong", { class: "mono" }, `${updRes.resourceLocal || "?"}${updRes.resourceNew ? " → " + updRes.resourceNew : ""}`)
+        resLocalVerEl
       ),
       el("div", { class: "economy-stat" },
         el("span", { class: "muted" }, "内置手绘 Skill"),
-        el("strong", { class: "mono" }, builtinSkill
-          ? `v${builtinSkill.version || "?"}${builtinSkill.updateAvailable && builtinSkill.latestVersion ? " → v" + builtinSkill.latestVersion : ""}`
-          : "未加载")
+        skillVerEl
       )
     ),
     updActionsRow,
@@ -2649,6 +2788,13 @@ export async function renderSettings(root, ctx, params = {}) {
 
   function renderMCPList() {
     clear(mcpListWrap);
+    if (mcpLoading && !mcpItems.length) {
+      mcpListWrap.appendChild(el("div", { class: "row muted", style: { gap: "8px", padding: "14px 4px", fontSize: "13px", alignItems: "center" } },
+        el("span", { class: "login-spinner", "aria-hidden": "true" }),
+        el("span", null, "正在加载 MCP 服务列表…")
+      ));
+      return;
+    }
     if (!mcpItems.length) {
       mcpListWrap.appendChild(el("div", { class: "muted", style: { padding: "14px 4px", fontSize: "13px" } },
         "尚未配置 MCP 服务。点击右上角「＋ 添加 MCP」或「📋 粘贴 JSON 导入」接入 handraw-mark 等标准 MCP Server，文章右侧 AI 写作助手将自动识别并调用其工具。"
@@ -2809,13 +2955,14 @@ export async function renderSettings(root, ctx, params = {}) {
   const tabDefs = [
     { id: "settings-account", label: "账户与资产", meta: accRes.loggedIn ? "已登录" : "未登录", panel: accSection },
     { id: "settings-models", label: "第三方接口", meta: providers.length ? `${providers.length} 个接口` : "未配置", panel: provSection },
-    { id: "settings-harnesses", label: "本地 Harness", meta: readyHarnessCount ? `${readyHarnessCount} 个就绪` : "未检测", panel: harnessSection },
-    { id: "settings-mcp", label: "MCP 服务", meta: enabledMCPCount ? `${enabledMCPCount} 个已启用` : (mcpItems.length ? `${mcpItems.length} 个已配` : "未配置"), panel: mcpSection },
+    { id: "settings-harnesses", label: "本地 Harness", meta: harnessLoading && !harnesses.length ? "扫描中…" : (readyHarnessCount ? `${readyHarnessCount} 个就绪` : "未检测"), panel: harnessSection },
+    { id: "settings-mcp", label: "MCP 服务", meta: mcpLoading && !mcpItems.length ? "加载中…" : (enabledMCPCount ? `${enabledMCPCount} 个已启用` : (mcpItems.length ? `${mcpItems.length} 个已配` : "未配置")), panel: mcpSection },
     { id: "settings-preferences", label: "通用偏好与存储", meta: "", panel: prefSection },
-    { id: "settings-updates", label: "版本与资源更新", meta: hasAnyUpdate ? "有更新" : (updRes.current || ""), panel: updSection },
+    { id: "settings-updates", label: "版本与资源更新", meta: hasAnyUpdate ? "有更新" : (updLoading && !updRes.current ? "检查中…" : (updRes.current || "")), panel: updSection },
   ];
 
   const navButtons = [];
+  const navMetaEls = new Map();
   const nav = el("div", { class: "settings-nav", role: "tablist", "aria-label": "设置分组", "aria-orientation": "vertical" });
   const content = el("div", { class: "settings-content" },
     accSection,
@@ -2825,6 +2972,27 @@ export async function renderSettings(root, ctx, params = {}) {
     prefSection,
     updSection
   );
+
+  function setNavMeta(tabId, text) {
+    const btn = navButtons[tabDefs.findIndex((d) => d.id === tabId)];
+    if (!btn) return;
+    let metaEl = navMetaEls.get(tabId);
+    const val = String(text || "");
+    if (!val) {
+      if (metaEl) {
+        metaEl.remove();
+        navMetaEls.delete(tabId);
+      }
+      return;
+    }
+    if (!metaEl) {
+      metaEl = el("span", { class: "settings-nav-meta" }, val);
+      navMetaEls.set(tabId, metaEl);
+      btn.appendChild(metaEl);
+    } else {
+      metaEl.textContent = val;
+    }
+  }
 
   function activateTab(tabId, { focusTab = false, resetScroll = false } = {}) {
     if (!VALID_SETTINGS_TABS.has(tabId)) tabId = tabDefs[0].id;
@@ -2844,6 +3012,8 @@ export async function renderSettings(root, ctx, params = {}) {
   }
 
   tabDefs.forEach((item, index) => {
+    const metaEl = item.meta ? el("span", { class: "settings-nav-meta" }, item.meta) : null;
+    if (metaEl) navMetaEls.set(item.id, metaEl);
     const btn = el("button", {
       type: "button",
       id: `tab-${item.id}`,
@@ -2866,7 +3036,7 @@ export async function renderSettings(root, ctx, params = {}) {
       },
     },
       el("span", { class: "settings-nav-title" }, item.label),
-      item.meta ? el("span", { class: "settings-nav-meta" }, item.meta) : null
+      metaEl
     );
     navButtons.push(btn);
     nav.appendChild(btn);
@@ -2880,6 +3050,77 @@ export async function renderSettings(root, ctx, params = {}) {
   if (savedScrollTop !== null) {
     requestAnimationFrame(() => {
       scrollContainerEl.scrollTop = savedScrollTop;
+    });
+  }
+
+  // Progressively hydrate slower sections as each request finishes (#949).
+  void harnessPromise.then((fresh) => {
+    if (!isAlive()) return;
+    const focusedInside = harnessSection.contains(document.activeElement)
+      && ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName || "");
+    harnesses = Array.isArray(fresh?.items) ? fresh.items : [];
+    harnessScenes = Array.isArray(fresh?.scenes) ? fresh.scenes : [];
+    sceneModels = Object.assign({}, settings.sceneModels || fresh?.sceneModels || {});
+    pickerModRes = { ...(modRes || {}), harnesses };
+    if (!focusedInside) {
+      renderHarnessSections();
+      renderHarnessList();
+    } else {
+      readyHarnessCount = harnesses.filter((h) => h && h.available).length;
+    }
+    setNavMeta("settings-harnesses", readyHarnessCount ? `${readyHarnessCount} 个就绪` : "未检测");
+  });
+
+  void mcpPromise.then((fresh) => {
+    if (!isAlive()) return;
+    mcpItems = Array.isArray(fresh?.items) ? fresh.items : [];
+    renderMCPList();
+    const enabled = mcpItems.filter((x) => x.enabled).length;
+    setNavMeta("settings-mcp", enabled ? `${enabled} 个已启用` : (mcpItems.length ? `${mcpItems.length} 个已配` : "未配置"));
+  });
+
+  void updPromise.then((fresh) => {
+    if (!isAlive()) return;
+    curUpdState = { ...curUpdState, ...(fresh || {}) };
+    syncUpdateSummaryUI();
+    renderUpdateDynamic(curUpdState);
+    if (curUpdState.downloading) startDownloadPoll();
+    setNavMeta("settings-updates", hasAnyUpdate ? "有更新" : (curUpdState.current || ""));
+  });
+
+  void skillsPromise.then((fresh) => {
+    if (!isAlive()) return;
+    builtinSkill = (Array.isArray(fresh?.items) ? fresh.items : []).find((sk) => sk.builtin || sk.id === "handraw-skill") || null;
+    syncUpdateSummaryUI();
+    setNavMeta("settings-updates", hasAnyUpdate ? "有更新" : (curUpdState.current || ""));
+  });
+
+  if (useWarmCache) {
+    void loginPromise.then((freshLogin) => {
+      if (!isAlive()) return;
+      if (freshLogin && (freshLogin.active || freshLogin.status === "pending" || freshLogin.status === "syncing")) {
+        applyLoginState(freshLogin);
+      }
+    });
+    void Promise.all([accPromise, balPromise, settPromise, modPromise]).then(([freshAcc, freshBal, freshSett, freshMod]) => {
+      if (!isAlive()) return;
+      const activeTag = document.activeElement?.tagName || "";
+      if (root.contains(document.activeElement) && (activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT")) {
+        return;
+      }
+      if (freshMod) {
+        modRes = freshMod;
+        pickerModRes = { ...(modRes || {}), harnesses };
+      }
+      const changed = (
+        Boolean(freshAcc?.loggedIn) !== Boolean(accRes?.loggedIn) ||
+        JSON.stringify(freshSett?.settings || {}) !== JSON.stringify(settings) ||
+        JSON.stringify(freshSett?.providers || []) !== JSON.stringify(providers) ||
+        JSON.stringify(freshBal || {}) !== JSON.stringify(balRes || {})
+      );
+      if (changed) {
+        renderSettings(root, ctx, { ...params, preserveScroll: true, _skipCacheRevalidate: true });
+      }
     });
   }
 

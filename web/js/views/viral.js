@@ -1,4 +1,4 @@
-import { api, bindNativeMediaDrag, clear, closeModal, confirmModal, copyMediaToWeChat, copyText, el, getToken, inkFeedback, localImg, onEvent, openURL, promptModal, pulseAnchor, showModal, showStackedModal, toast, viralCoverImg, viralVideoSrc } from "../api.js";
+import { api, bindNativeMediaDrag, clear, closeModal, confirmModal, copyMediaToWeChat, copyText, el, getCachedApi, getToken, inkFeedback, localImg, onEvent, openURL, promptModal, pulseAnchor, showModal, showStackedModal, toast, viralCoverImg, viralVideoSrc } from "../api.js";
 import { ensureYouTubeLocalVideo } from "../yt-ejs-solver.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
@@ -22,6 +22,23 @@ import {
   renderTranslateBar,
   renderUnifiedMetricChips,
 } from "./viral-detail-modal.js";
+
+const VIRAL_SNAP_KEY = "handraw_viral_snap_v1";
+
+function loadViralSnap() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(VIRAL_SNAP_KEY) || "null");
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  } catch {}
+  return {};
+}
+
+function saveViralSnap(patch) {
+  try {
+    const next = { ...loadViralSnap(), ...(patch || {}), updatedAt: Date.now() };
+    localStorage.setItem(VIRAL_SNAP_KEY, JSON.stringify(next));
+  } catch {}
+}
 
 const PLATFORM_META = {
   douyin: { label: "抖音", short: "抖音", tone: "dy" },
@@ -1499,7 +1516,7 @@ export async function renderViral(root, ctx, params = {}) {
 
   async function loadRadarOverview() {
     const res = await api("GET", "/api/viral/radar/overview").catch(() => null);
-    if (!res) return;
+    if (!res || !viewWrap.isConnected) return;
     state.accounts = res.accounts || [];
     if (Array.isArray(res.deepFetchJobs)) state.deepFetchJobs = res.deepFetchJobs;
     if (res.settings) state.settings = res.settings;
@@ -1507,6 +1524,13 @@ export async function renderViral(root, ctx, params = {}) {
     if (state.radarAccountId && !state.accounts.some((a) => a.id === state.radarAccountId)) {
       state.radarAccountId = "";
     }
+    saveViralSnap({
+      overview: {
+        accounts: Array.isArray(res.accounts) ? res.accounts.slice(0, 80) : [],
+        settings: res.settings || null,
+        stats: res.stats || null,
+      },
+    });
     updateHeader();
     renderRadarSyncStrip();
     renderDeepFetchStrip();
@@ -3743,7 +3767,8 @@ export async function renderViral(root, ctx, params = {}) {
       currentSentinelEl.textContent = "正在加载更多动态…";
     }
     try {
-      const res = await api("GET", `/api/viral/radar/posts?${buildRadarPostsQuery(offset)}`);
+      const queryStr = buildRadarPostsQuery(offset);
+      const res = await api("GET", `/api/viral/radar/posts?${queryStr}`);
       if (seq !== state.radarLoadSeq || !viewWrap.isConnected) return;
       const incoming = res.posts || [];
       state.radarTotal = res.total || 0;
@@ -3755,6 +3780,23 @@ export async function renderViral(root, ctx, params = {}) {
       state.radarOutlierTotal = res.outlierTotal || 0;
       state.radarRisingTotal = res.risingTotal || 0;
       state.radarIgnoredTotal = res.ignoredTotal || 0;
+      if (!append && offset === 0 && !state.radarQ.trim()) {
+        saveViralSnap({
+          radarPosts: {
+            key: queryStr,
+            posts: incoming.slice(0, 24),
+            total: state.radarTotal,
+            hasMore: state.radarHasMore,
+            platformCounts: state.radarPlatformCounts,
+            groupCounts: state.radarGroupCounts,
+            accountCounts: state.radarAccountCounts,
+            unreadTotal: state.radarUnreadTotal,
+            outlierTotal: state.radarOutlierTotal,
+            risingTotal: state.radarRisingTotal,
+            ignoredTotal: state.radarIgnoredTotal,
+          },
+        });
+      }
       if (append && state.tab === "radar") {
         const startIdx = state.radarPosts.length;
         state.radarPosts = state.radarPosts.concat(incoming);
@@ -3795,12 +3837,14 @@ export async function renderViral(root, ctx, params = {}) {
     }
   }
 
-  async function resetAndLoadRadarPosts() {
+  async function resetAndLoadRadarPosts({ preserveExisting = false } = {}) {
     // A filter change or sync refresh already includes the committed query.
     clearTimeout(radarSearchTimer);
     state.radarLoaded = true;
-    state.radarPosts = [];
-    state.radarHasMore = false;
+    if (!preserveExisting) {
+      state.radarPosts = [];
+      state.radarHasMore = false;
+    }
     await loadRadarPosts(false);
   }
 
@@ -12619,12 +12663,77 @@ export async function renderViral(root, ctx, params = {}) {
     });
   }
 
-  // Initial load
-  await Promise.all([loadRadarOverview(), loadVault(), refreshViralCloudStatus()]);
-  updateHeader();
+  // Initial load: hydrate warm cache/snapshot immediately, then refresh all endpoints in parallel (#949).
+  const viralSnap = loadViralSnap();
+  const cachedOverview = (typeof getCachedApi === "function" ? getCachedApi("/api/viral/radar/overview") : null) || viralSnap.overview || null;
+  if (cachedOverview) {
+    state.accounts = Array.isArray(cachedOverview.accounts) ? cachedOverview.accounts : [];
+    if (Array.isArray(cachedOverview.deepFetchJobs)) state.deepFetchJobs = cachedOverview.deepFetchJobs;
+    if (cachedOverview.settings) state.settings = cachedOverview.settings;
+    if (cachedOverview.stats) state.stats = cachedOverview.stats;
+    if (state.radarAccountId && !state.accounts.some((a) => a.id === state.radarAccountId)) {
+      state.radarAccountId = "";
+    }
+  }
+  let hasWarmRadarPosts = false;
   if (state.tab === "radar") {
-    await resetAndLoadRadarPosts();
-  } else {
+    const firstPageKey = buildRadarPostsQuery(0);
+    const snapPosts = viralSnap.radarPosts;
+    if (snapPosts && snapPosts.key === firstPageKey && Array.isArray(snapPosts.posts) && snapPosts.posts.length > 0) {
+      state.radarLoaded = true;
+      state.radarPosts = snapPosts.posts;
+      state.radarTotal = Number(snapPosts.total) || snapPosts.posts.length;
+      state.radarHasMore = Boolean(snapPosts.hasMore);
+      state.radarPlatformCounts = snapPosts.platformCounts || {};
+      state.radarGroupCounts = snapPosts.groupCounts || {};
+      state.radarAccountCounts = snapPosts.accountCounts || {};
+      state.radarUnreadTotal = Number(snapPosts.unreadTotal) || 0;
+      state.radarOutlierTotal = Number(snapPosts.outlierTotal) || 0;
+      state.radarRisingTotal = Number(snapPosts.risingTotal) || 0;
+      state.radarIgnoredTotal = Number(snapPosts.ignoredTotal) || 0;
+      hasWarmRadarPosts = true;
+    }
+  }
+  let hasWarmVault = false;
+  if (state.tab === "vault" && typeof getCachedApi === "function") {
+    const vqs = new URLSearchParams();
+    if (state.vaultPlatform && state.vaultPlatform !== "all") vqs.set("platform", state.vaultPlatform);
+    if (state.vaultFavoriteOnly) vqs.set("favorite", "1");
+    if (state.vaultFolder) vqs.set("folder", state.vaultFolder);
+    if (state.vaultDigestStatus) vqs.set("digestStatus", state.vaultDigestStatus);
+    if (state.vaultContentType) vqs.set("contentType", state.vaultContentType);
+    if (state.vaultHasTranscript) vqs.set("hasTranscript", "1");
+    if (state.vaultAnalyzed) vqs.set("analyzed", "1");
+    if (state.vaultSort && state.vaultSort !== "latest") vqs.set("sort", state.vaultSort);
+    if (state.vaultQ.trim()) vqs.set("q", state.vaultQ.trim());
+    vqs.set("offset", "0");
+    vqs.set("limit", String(state.vaultOnlyRecent ? 200 : VAULT_BATCH_SIZE));
+    const cachedVault = getCachedApi(`/api/viral?${vqs.toString()}`);
+    if (cachedVault && Array.isArray(cachedVault.items) && cachedVault.items.length > 0) {
+      state.vaultItems = cachedVault.items;
+      state.vaultFolders = Array.isArray(cachedVault.folders) ? cachedVault.folders : [];
+      state.vaultFolderCounts = cachedVault.folderCounts || {};
+      state.vaultDigestStats = cachedVault.digestStats || {};
+      state.vaultTotal = Number(cachedVault.total ?? cachedVault.items.length) || 0;
+      state.vaultFilteredTotal = Number(cachedVault.filteredTotal ?? cachedVault.total ?? cachedVault.items.length) || 0;
+      state.vaultPlatformCounts = cachedVault.platformCounts || {};
+      state.vaultHasMore = state.vaultOnlyRecent ? false : Boolean(cachedVault.hasMore);
+      hasWarmVault = true;
+    }
+  }
+  updateHeader();
+  if (hasWarmRadarPosts || hasWarmVault || (state.tab !== "radar" && state.tab !== "vault")) {
+    renderBody();
+  }
+
+  const initTasks = [loadRadarOverview(), loadVault(), refreshViralCloudStatus()];
+  if (state.tab === "radar") {
+    initTasks.push(resetAndLoadRadarPosts({ preserveExisting: hasWarmRadarPosts }));
+  }
+  await Promise.all(initTasks);
+  if (!viewWrap.isConnected) return;
+  updateHeader();
+  if (state.tab !== "radar") {
     renderBody();
   }
   saveCurrentViewState(false);

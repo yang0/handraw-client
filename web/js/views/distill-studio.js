@@ -1,5 +1,5 @@
 // 独立「⚗️ 蒸馏工坊」：零门槛 3 步渐进式养成（喂养塑魂 → 试炼 PK 场 → 一键上岗）+ 风格底牌抽屉 + 双栏挑样阅读器 (#892, #895, #897, #900, #909)
-import { api, clear, closeModal, confirmModal, copyText, el, inkFeedback, showModal, toast } from "../api.js";
+import { api, clear, closeModal, confirmModal, copyText, el, getCachedApi, inkFeedback, showModal, toast } from "../api.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import {
   openSampleCurationWorkbench,
@@ -276,18 +276,20 @@ export async function renderDistillStudio(root, ctx, params = {}) {
     st.debugCompareVersion = prevs[0]?.version || 0;
   };
 
-  async function ensureModels() {
-    if (st.modelsInfo) return st.modelsInfo;
-    st.modelsInfo = await api("GET", "/api/models").catch(() => ({}));
+  async function ensureModels({ preferCache = false } = {}) {
+    if (st.modelsInfo && !preferCache) return st.modelsInfo;
+    if (preferCache) {
+      const cached = getCachedApi("/api/models");
+      if (cached && !st.modelsInfo) st.modelsInfo = cached;
+    }
+    const fresh = await api("GET", "/api/models").catch(() => null);
+    if (disposed) return st.modelsInfo || {};
+    if (fresh) st.modelsInfo = fresh;
+    else if (!st.modelsInfo) st.modelsInfo = {};
     return st.modelsInfo;
   }
 
-  async function loadAllLists({ keepSelection = true } = {}) {
-    const [edRes, wrRes] = await Promise.all([
-      api("GET", "/api/topic-editors").catch(() => ({})),
-      api("GET", "/api/writers").catch(() => ({})),
-    ]);
-    if (disposed) return;
+  function applyListsData(edRes, wrRes, { keepSelection = true } = {}) {
     st.editors = Array.isArray(edRes?.editors) ? edRes.editors : (Array.isArray(edRes?.items) ? edRes.items : []);
     st.editorTemplates = Array.isArray(edRes?.templates) ? edRes.templates : [];
     st.writers = Array.isArray(wrRes?.items) ? wrRes.items : (Array.isArray(wrRes?.writers) ? wrRes.writers : []);
@@ -307,6 +309,15 @@ export async function renderDistillStudio(root, ctx, params = {}) {
     if (!keepSelection || !st.writers.some((x) => x.id === st.selectedWriterId)) {
       st.selectedWriterId = st.writers[0]?.id || "";
     }
+  }
+
+  async function loadAllLists({ keepSelection = true } = {}) {
+    const [edRes, wrRes] = await Promise.all([
+      api("GET", "/api/topic-editors").catch(() => ({})),
+      api("GET", "/api/writers").catch(() => ({})),
+    ]);
+    if (disposed) return;
+    applyListsData(edRes, wrRes, { keepSelection });
     await loadCurrentDetail();
   }
 
@@ -2385,10 +2396,47 @@ export async function renderDistillStudio(root, ctx, params = {}) {
     renderStage();
   }
 
-  await ensureModels();
-  await loadAllLists({ keepSelection: Boolean(params.id) });
-  resetDebugView();
+  // Hydrate immediately from warm GET cache so frame 0 renders without blank flash (#949).
+  const cachedModels = typeof getCachedApi === "function" ? getCachedApi("/api/models") : null;
+  const cachedEd = typeof getCachedApi === "function" ? getCachedApi("/api/topic-editors") : null;
+  const cachedWr = typeof getCachedApi === "function" ? getCachedApi("/api/writers") : null;
+  if (cachedModels) st.modelsInfo = cachedModels;
+  const hasWarmLists = Boolean(cachedEd || cachedWr);
+  if (hasWarmLists) {
+    applyListsData(cachedEd || {}, cachedWr || {}, { keepSelection: Boolean(params.id) });
+    const pWarm = curPersona();
+    if (pWarm && typeof getCachedApi === "function") {
+      const detailPath = st.role === "editor"
+        ? `/api/topic-editors/${encodeURIComponent(pWarm.id)}`
+        : `/api/writers/${encodeURIComponent(pWarm.id)}`;
+      const cachedDetail = getCachedApi(detailPath);
+      if (cachedDetail) {
+        if (st.role === "editor" && cachedDetail.editor) {
+          const i = st.editors.findIndex((x) => x.id === cachedDetail.editor.id);
+          if (i >= 0) st.editors[i] = cachedDetail.editor;
+        } else if (st.role === "writer" && cachedDetail.writer) {
+          const i = st.writers.findIndex((x) => x.id === cachedDetail.writer.id);
+          if (i >= 0) st.writers[i] = cachedDetail.writer;
+        }
+        if (Array.isArray(cachedDetail.samples)) st.samples = cachedDetail.samples;
+      }
+    }
+    resetDebugView();
+  }
   renderAll();
+  const prevDebugInput = st.debugInput;
+  const prevPersonaId = curPersona()?.id || "";
+
+  await Promise.all([
+    ensureModels({ preferCache: Boolean(cachedModels) }),
+    loadAllLists({ keepSelection: Boolean(params.id) }),
+  ]);
+  if (!disposed) {
+    const nextPersonaId = curPersona()?.id || "";
+    const keepUserInput = Boolean(hasWarmLists && prevPersonaId && prevPersonaId === nextPersonaId && st.debugInput !== prevDebugInput);
+    if (!keepUserInput) resetDebugView();
+    renderAll();
+  }
 
   if (!disposed && initRoute.openInspector && curPersona()) {
     openInspectorDrawer();

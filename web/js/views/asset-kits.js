@@ -2,7 +2,7 @@ import { dialogueIndex, voiceFilters } from "./dialogue-status.js";
 import { assetAutosave } from "./asset-autosave.js";
 import { assetGalleries } from "./asset-galleries.js";
 import { chapterLook, generationTargets, isBaseModelLook } from "./asset-looks.js";
-import { api, bindLocalImgFallback, clear, cloneData, closeModal, confirmModal, copyText, el, getToken, inkFeedback, localImg, pulseAnchor, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
+import { api, bindLocalImgFallback, clear, cloneData, closeModal, confirmModal, copyText, el, getCachedApi, getToken, inkFeedback, localImg, pulseAnchor, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
 import { openMediaLightbox, previewInkIcon } from "../lightbox.js";
 import { openReferencePickerModal } from "./ref-picker.js";
 import { resourceName, resourceThumbUrl } from "./studio-controls.js";
@@ -1410,15 +1410,29 @@ export function renderAssetKits(root, ctx, params = {}) {
     }
   }
 
-  async function refreshKits(selectId = "") {
-    const res = await api("GET", "/api/asset-kits").catch(() => ({ items: [] }));
-    ui.kits = Array.isArray(res?.items) ? res.items : [];
+  async function refreshKits(selectId = "", { parallelKnownKit = false } = {}) {
+    const requestedId = String(selectId || "").trim();
+    const knownKitId = parallelKnownKit ? (requestedId || String(ui.activeKitId || "").trim()) : "";
+    let prefetchedKitRes = null;
+    if (knownKitId) {
+      const [listRes, kitRes] = await Promise.all([
+        api("GET", "/api/asset-kits").catch(() => ({ items: [] })),
+        api("GET", `/api/asset-kits/${encodeURIComponent(knownKitId)}`).catch(() => null),
+      ]);
+      if (disposed) return;
+      ui.kits = Array.isArray(listRes?.items) ? listRes.items : [];
+      prefetchedKitRes = kitRes;
+    } else {
+      const res = await api("GET", "/api/asset-kits").catch(() => ({ items: [] }));
+      if (disposed) return;
+      ui.kits = Array.isArray(res?.items) ? res.items : [];
+    }
     if (embedded && !ui.kits.some(k => k.id === params.kitId)) ui.kits.push({ id: params.kitId });
-    if (selectId) ui.activeKitId = selectId;
+    if (requestedId) ui.activeKitId = requestedId;
     if (!ui.kits.some((k) => k.id === ui.activeKitId)) {
       ui.activeKitId = ui.kits[0]?.id || "kit_default";
     }
-    await loadActiveKit();
+    await loadActiveKit(prefetchedKitRes && ui.activeKitId === knownKitId ? prefetchedKitRes : undefined);
   }
 
   function linkedNovelDirOf(kit) {
@@ -1525,7 +1539,7 @@ export function renderAssetKits(root, ctx, params = {}) {
     return false; // when filtering by novel chapters, hide unrelated refs/prompts unless searching
   }
 
-  async function loadActiveKit() {
+  async function loadActiveKit(prefetchedRes) {
     if (!ui.activeKitId) return;
     if (ui.activeKit?.id !== ui.activeKitId) {
       statusFilter = "all";
@@ -1538,7 +1552,9 @@ export function renderAssetKits(root, ctx, params = {}) {
     }
     try {
       const id = ui.activeKitId;
-      const res = await api("GET", `/api/asset-kits/${encodeURIComponent(id)}`);
+      const res = prefetchedRes !== undefined
+        ? prefetchedRes
+        : await api("GET", `/api/asset-kits/${encodeURIComponent(id)}`);
       if (disposed || id !== ui.activeKitId) return;
       ui.activeKit = res?.kit || null;
       if (ui.activeKit) {
@@ -3461,7 +3477,7 @@ export function renderAssetKits(root, ctx, params = {}) {
             },
           },
             el("div", { class: "ak-card-media" },
-              img ? el("img", { src: localImg(img), alt: title, "data-local-fallback": "1", onError: e => {
+              img ? el("img", { src: localImg(img, 420), alt: title, loading: "lazy", decoding: "async", "data-local-fallback": "1", onError: e => {
                 e.currentTarget.replaceWith(el("div", { class: "ak-card-empty" }, "图片加载失败"));
               } }) : el("div", { class: "ak-card-empty" }, kind === "prompt" ? "提示词" : "暂无图片"),
               failErr ? el("span", { class: "ak-card-fail-badge", title: failErr }, "⚠ 生图失败") : null,
@@ -3790,10 +3806,27 @@ export function renderAssetKits(root, ctx, params = {}) {
   }
 
   galleries?.start();
-  params.onRefreshReady?.(loadActiveKit, () => autosave.flush());
+  params.onRefreshReady?.(() => loadActiveKit(), () => autosave.flush());
+  // Paint cached kits & active kit immediately when warm, then revalidate in parallel (#949).
+  const initialKitId = String(params?.kitId || ui.activeKitId || "").trim();
+  const cachedKitsRes = typeof getCachedApi === "function" ? getCachedApi("/api/asset-kits") : null;
+  if (Array.isArray(cachedKitsRes?.items)) {
+    ui.kits = cachedKitsRes.items;
+    if (embedded && params?.kitId && !ui.kits.some((k) => k.id === params.kitId)) ui.kits.push({ id: params.kitId });
+    if (initialKitId) ui.activeKitId = initialKitId;
+    if (!ui.kits.some((k) => k.id === ui.activeKitId)) ui.activeKitId = ui.kits[0]?.id || "kit_default";
+  }
+  const warmKitId = String(ui.activeKitId || initialKitId || "").trim();
+  const cachedActiveRes = (warmKitId && typeof getCachedApi === "function")
+    ? getCachedApi(`/api/asset-kits/${encodeURIComponent(warmKitId)}`)
+    : null;
+  if (cachedActiveRes?.kit) {
+    ui.activeKit = cachedActiveRes.kit;
+  }
+  if (!params?.openArchitect) paint();
   void Promise.all([
     ensureStylesCatalog(),
-    refreshKits(params?.kitId || ""),
+    refreshKits(params?.kitId || "", { parallelKnownKit: Boolean(initialKitId || warmKitId) }),
   ]).then(() => {
     if (disposed) return;
     if (params?.openArchitect) {

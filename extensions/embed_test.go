@@ -103,3 +103,53 @@ func TestEnsurePublisherExtractsAndPrePairsDefaults(t *testing.T) {
 		t.Fatalf("unexpected defaults.json: %+v", got)
 	}
 }
+
+func TestEnsureClipperCacheHitAndRecovery(t *testing.T) {
+	dst := filepath.Join(t.TempDir(), "extensions", "handraw-clipper")
+	defs := ClipperDefaults{
+		ClientURL: "http://127.0.0.1:18520",
+		ClipToken: "hwc_cache_token_1",
+		SiteBase:  "https://handraw-style.com",
+	}
+	if err := EnsureClipper(dst, defs); err != nil {
+		t.Fatalf("initial EnsureClipper failed: %v", err)
+	}
+	defPath := filepath.Join(dst, "defaults.json")
+	info1, err := os.Stat(defPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Second call with identical defaults hits memory cache without rewriting files.
+	if err := EnsureClipper(dst, defs); err != nil {
+		t.Fatalf("cached EnsureClipper failed: %v", err)
+	}
+	info2, err := os.Stat(defPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info1.ModTime().Equal(info2.ModTime()) {
+		t.Fatalf("expected defaults.json untouched on cache hit")
+	}
+
+	// Deleting target directory (manifest.json missing) triggers re-extraction.
+	if err := os.RemoveAll(dst); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureClipper(dst, defs); err != nil {
+		t.Fatalf("recovery EnsureClipper failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "manifest.json")); err != nil {
+		t.Fatalf("expected manifest.json restored after delete: %v", err)
+	}
+
+	// Changing token invalidates cache and updates defaults.json.
+	defs.ClipToken = "hwc_cache_token_2"
+	if err := EnsureClipper(dst, defs); err != nil {
+		t.Fatalf("rotated EnsureClipper failed: %v", err)
+	}
+	raw, _ := os.ReadFile(defPath)
+	if !strings.Contains(string(raw), "hwc_cache_token_2") {
+		t.Fatalf("expected rotated token written, got %s", string(raw))
+	}
+}

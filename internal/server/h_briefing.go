@@ -63,11 +63,21 @@ func (s *Server) briefingLatest(w http.ResponseWriter, r *http.Request) (any, er
 		}
 	}
 
+	editors := s.listBriefingEditorOptions()
+	editorNames := make(map[string]string, len(editors))
+	for _, ed := range editors {
+		editorNames[ed.ID] = ed.Name
+	}
+
 	recentRuns := []BriefingRunSummary{}
 	if s.DB != nil {
-		if recs, err := s.DB.ListBriefingRuns(14); err == nil {
+		if recs, err := s.DB.ListBriefingRunSummaries(14); err == nil {
 			for _, rec := range recs {
-				recentRuns = append(recentRuns, s.recordToBriefingSummary(rec))
+				sum := s.recordToBriefingSummary(rec)
+				if sum.EditorName == "" && rec.EditorID != "" {
+					sum.EditorName = editorNames[rec.EditorID]
+				}
+				recentRuns = append(recentRuns, sum)
 			}
 		}
 	}
@@ -77,7 +87,7 @@ func (s *Server) briefingLatest(w http.ResponseWriter, r *http.Request) (any, er
 		"run":             latestRun,
 		"recentRuns":      recentRuns,
 		"profiles":        listBriefingProfileMetas(),
-		"editors":         s.listBriefingEditorOptions(),
+		"editors":         editors,
 		"settings":        s.loadBriefingSettings(),
 		"runningJob":      s.briefingRunningJob(),
 		"hasLocalSources": s.hasAnyLocalBriefingSources(),

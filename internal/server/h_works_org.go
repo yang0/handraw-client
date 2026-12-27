@@ -30,7 +30,7 @@ func (s *Server) worksOrg(w http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	snap := s.getWorksFileHealth()
+	snap := s.getWorksFileHealthSmart()
 	facets.Smart.Missing = len(snap.MissingItems)
 	if len(snap.MissingItems) > 0 {
 		sevenDaysAgo := time.Now().AddDate(0, 0, -7).UTC().Format(time.RFC3339)

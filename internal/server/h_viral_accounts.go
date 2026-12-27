@@ -525,9 +525,7 @@ func (s *Server) viralAccountsDashboard(_ http.ResponseWriter, _ *http.Request) 
 	if r == nil {
 		return nil, bad("对标雷达服务尚未初始化")
 	}
-	accs := r.ListAccounts()
-	stats := r.Stats()
-	healthMap := r.ComputeAccountHealthStats()
+	accs, stats, healthMap := r.Snapshot()
 
 	var pubConnected bool
 	pubAuth := map[string]PublishPlatformAuth{}
@@ -905,8 +903,7 @@ func (s *Server) viralRadarAIGroupAccounts(_ http.ResponseWriter, req *http.Requ
 		return map[string]any{"ok": true, "applied": applied, "accounts": r.ListAccounts()}, nil
 	}
 
-	accs := r.ListAccounts()
-	health := r.ComputeAccountHealthStats()
+	accs, _, health := r.Snapshot()
 	var targets []viral.RadarAccount
 	for _, a := range accs {
 		if body.OnlyUngrouped && strings.TrimSpace(a.Group) != "" {

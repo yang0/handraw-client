@@ -424,7 +424,7 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 	for _, p := range opts.Platforms {
 		addWantPlat(p)
 	}
-	now := time.Now().UTC()
+	now := s.currentTime().UTC()
 	timeCutoff, hasTimeCutoff := parseTopicTimeRangeCutoff(opts.TimeRange, now)
 	platforms := map[string]int{}
 

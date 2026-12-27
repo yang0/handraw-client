@@ -255,3 +255,57 @@ func TestBriefingFeedbackCRUDAndClear(t *testing.T) {
 		t.Fatalf("expected k_1 cleared, got %+v", fbMap)
 	}
 }
+
+func TestBriefingFastSourceChecksAndRunSummaries(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "briefing_fast.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	if has, err := db.HasActiveDocKind("viral"); err != nil || has {
+		t.Fatalf("expected false for empty viral kind, got has=%v err=%v", has, err)
+	}
+	if has, err := db.HasAnyViralArchiveVersion(); err != nil || has {
+		t.Fatalf("expected false for empty archive versions, got has=%v err=%v", has, err)
+	}
+
+	if err := db.PutDoc(&Doc{Kind: "viral", ID: "v1", Name: "test", Data: []byte(`{}`), Deleted: false}); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := db.HasActiveDocKind("viral"); err != nil || !has {
+		t.Fatalf("expected true for active viral doc, got has=%v err=%v", has, err)
+	}
+	if err := db.PutDoc(&Doc{Kind: "viral", ID: "v1", Name: "test", Data: []byte(`{}`), Deleted: true}); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := db.HasActiveDocKind("viral"); err != nil || has {
+		t.Fatalf("expected false after soft-delete, got has=%v err=%v", has, err)
+	}
+
+	if err := db.SaveBriefingRun(BriefingRunRecord{
+		ID:          "brf_sum_1",
+		DateKey:     "2026-12-26",
+		ProfileID:   "creator_viral",
+		EditorID:    "ed_1",
+		WindowHours: 24,
+		Status:      "done",
+		ItemCount:   12,
+		ClusterCount: 5,
+		PayloadJSON: `{"big":"blob"}`,
+		Markdown:    "# huge markdown",
+		CreatedAt:   "2026-12-26T08:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sums, err := db.ListBriefingRunSummaries(14)
+	if err != nil {
+		t.Fatalf("ListBriefingRunSummaries: %v", err)
+	}
+	if len(sums) != 1 || sums[0].ID != "brf_sum_1" || sums[0].EditorID != "ed_1" || sums[0].ClusterCount != 5 {
+		t.Fatalf("unexpected summaries: %+v", sums)
+	}
+	if sums[0].PayloadJSON != "" || sums[0].Markdown != "" {
+		t.Fatalf("expected heavy blobs omitted from summary, got payload=%q md=%q", sums[0].PayloadJSON, sums[0].Markdown)
+	}
+}

@@ -88,11 +88,23 @@ const CACHEABLE_GET_RULES = [
   { path: "/api/mine/styles", exact: true, freshMs: 30000, staleMs: 300000 },
   { path: "/api/mine/layouts", exact: true, freshMs: 30000, staleMs: 300000 },
   { path: "/api/works", exact: true, freshMs: 20000, staleMs: 180000 },
+  { path: "/api/works/org", exact: true, freshMs: 20000, staleMs: 180000 },
+  { path: "/api/asset-kits", exact: true, freshMs: 25000, staleMs: 300000 },
+  { path: "/api/viral", exact: true, freshMs: 15000, staleMs: 180000 },
+  { path: "/api/viral/radar/overview", exact: true, freshMs: 20000, staleMs: 180000 },
+  { path: "/api/viral/sources", exact: true, freshMs: 60000, staleMs: 600000 },
+  { path: "/api/topic-editors", exact: true, freshMs: 30000, staleMs: 300000 },
+  { path: "/api/writers", exact: true, freshMs: 30000, staleMs: 300000 },
+  { path: "/api/article/vault/tree", exact: true, freshMs: 20000, staleMs: 180000 },
+  { path: "/api/canvas/projects", exact: true, freshMs: 30000, staleMs: 300000 },
   { path: "/api/inspirations", exact: true, freshMs: 20000, staleMs: 180000 },
   { path: "/api/docs/canvas", exact: true, freshMs: 20000, staleMs: 180000 },
   { path: "/api/docs/article", exact: true, freshMs: 20000, staleMs: 180000 },
   { path: "/api/docs/template", exact: true, freshMs: 30000, staleMs: 300000 },
+  { path: "/api/account", exact: true, freshMs: 20000, staleMs: 180000 },
   { path: "/api/account/balance", exact: true, freshMs: 20000, staleMs: 180000 },
+  { path: "/api/update", exact: true, freshMs: 15000, staleMs: 180000 },
+  { path: "/api/mcp/servers", exact: true, freshMs: 30000, staleMs: 300000 },
   { path: "/api/site/discover", exact: true, freshMs: 60000, staleMs: 600000 },
   { path: "/api/site/windvane", exact: true, freshMs: 60000, staleMs: 600000 },
   { path: "/api/site/activities", exact: true, freshMs: 60000, staleMs: 300000 },
@@ -102,9 +114,11 @@ const CACHEABLE_GET_RULES = [
   { path: "/api/site/creator-earnings", exact: true, freshMs: 45000, staleMs: 300000 },
 ];
 const GALLERY_ITEMS_CACHE_RULE = { freshMs: 60000, staleMs: 600000 };
+const ASSET_KIT_DETAIL_CACHE_RULE = { freshMs: 25000, staleMs: 300000 };
 const API_GET_CACHE_MAX_ENTRIES = 180;
 const apiGetCache = new Map();
 const apiGetInFlight = new Map();
+const apiGetBgInFlight = new Set();
 
 function matchCacheableGetRule(path) {
   const clean = String(path || "").split("?")[0];
@@ -115,6 +129,9 @@ function matchCacheableGetRule(path) {
   }
   if (/^\/api\/galleries\/[^/]+\/items$/.test(clean)) {
     return GALLERY_ITEMS_CACHE_RULE;
+  }
+  if (/^\/api\/asset-kits\/[^/]+$/.test(clean)) {
+    return ASSET_KIT_DETAIL_CACHE_RULE;
   }
   return null;
 }
@@ -179,6 +196,24 @@ export function isNonMutatingPostPath(cleanPath) {
   if (/^\/api\/files\/[^/]+\/(?:reveal|open)$/.test(p)) return true;
   if (/^\/api\/harnesses\/[^/]+\/(?:test|reset-session)$/.test(p)) return true;
   if (/^\/api\/topic-editors\/[^/]+\/samples\/ai-recommend$/.test(p)) return true;
+  if (/^\/api\/mcp\/servers\/[^/]+\/probe$/.test(p)) return true;
+  if (
+    p === "/api/viral/prepare-media" ||
+    p === "/api/viral/copy-media" ||
+    p === "/api/viral/drag-media" ||
+    p === "/api/viral/resolve-url" ||
+    p === "/api/viral/track-convert" ||
+    p === "/api/viral/translate" ||
+    p === "/api/viral/cloud/quote" ||
+    p === "/api/viral/youtube/prepare-stream" ||
+    p === "/api/asset-kits/dialogue-status" ||
+    p === "/api/asset-kits/ai-assist" ||
+    p === "/api/article/vault/reveal" ||
+    p === "/api/article/vault/inspect-hmark"
+  ) {
+    return true;
+  }
+  if (/^\/api\/viral\/[^/]+\/(?:transcript\/(?:quote|export)|open-remix)$/.test(p)) return true;
   return false;
 }
 
@@ -224,7 +259,31 @@ export function getInvalidationPrefixesForMutation(cleanPath) {
     return ["/api/settings", "/api/models", "/api/harnesses", "/api/resources/"];
   }
   if (p.startsWith("/api/account")) {
-    return ["/api/account/", "/api/models", "/api/site/", "/api/mine/", "/api/resources/"];
+    return ["/api/account", "/api/models", "/api/site/", "/api/mine/", "/api/resources/"];
+  }
+  if (p.startsWith("/api/asset-kits")) {
+    return ["/api/asset-kits"];
+  }
+  if (p.startsWith("/api/viral")) {
+    return ["/api/viral"];
+  }
+  if (p.startsWith("/api/topic-editors")) {
+    return ["/api/topic-editors"];
+  }
+  if (p.startsWith("/api/writers")) {
+    return ["/api/writers"];
+  }
+  if (p.startsWith("/api/article/vault")) {
+    return ["/api/article/vault/tree"];
+  }
+  if (p.startsWith("/api/canvas/projects")) {
+    return ["/api/canvas/projects", "/api/settings"];
+  }
+  if (p.startsWith("/api/update")) {
+    return ["/api/update"];
+  }
+  if (p.startsWith("/api/mcp/servers")) {
+    return ["/api/mcp/servers"];
   }
   if (p.startsWith("/api/novel/") || p.startsWith("/api/xhs/") || p.startsWith("/api/publish/")) {
     return ["/api/docs/", "/api/works"];
@@ -235,11 +294,23 @@ export function getInvalidationPrefixesForMutation(cleanPath) {
 export function invalidateApiCache(prefixes = null) {
   if (!prefixes || !prefixes.length) {
     apiGetCache.clear();
+    apiGetInFlight.clear();
+    apiGetBgInFlight.clear();
     return;
   }
   for (const key of Array.from(apiGetCache.keys())) {
     if (prefixes.some((p) => key.startsWith(p))) {
       apiGetCache.delete(key);
+    }
+  }
+  for (const key of Array.from(apiGetInFlight.keys())) {
+    if (prefixes.some((p) => key.startsWith(p))) {
+      apiGetInFlight.delete(key);
+    }
+  }
+  for (const key of Array.from(apiGetBgInFlight)) {
+    if (prefixes.some((p) => key.startsWith(p))) {
+      apiGetBgInFlight.delete(key);
     }
   }
 }
@@ -528,6 +599,12 @@ export async function api(method, path, body, opts = {}) {
     return data;
   };
 
+  const canCoalesce =
+    upperMethod === "GET" &&
+    !forceRefresh &&
+    !opts?.signal &&
+    !opts?.noCoalesce;
+
   if (canCache && !forceRefresh) {
     const hit = apiGetCache.get(path);
     if (hit) {
@@ -536,23 +613,24 @@ export async function api(method, path, body, opts = {}) {
         return cloneData(hit.data);
       }
       if (age < cacheRule.staleMs && !opts?.isPrefetch) {
-        if (!apiGetInFlight.has(path)) {
-          const bg = runFetch(false)
+        if (!apiGetBgInFlight.has(path)) {
+          apiGetBgInFlight.add(path);
+          runFetch(false)
             .catch(() => null)
             .finally(() => {
-              if (apiGetInFlight.get(path) === bg) apiGetInFlight.delete(path);
+              apiGetBgInFlight.delete(path);
             });
-          apiGetInFlight.set(path, bg);
         }
         return cloneData(hit.data);
       }
     }
-    if (apiGetInFlight.has(path)) {
-      return cloneData(await apiGetInFlight.get(path));
-    }
   }
 
-  if (!canCache || forceRefresh) {
+  if (canCoalesce && apiGetInFlight.has(path)) {
+    return cloneData(await apiGetInFlight.get(path));
+  }
+
+  if (!canCoalesce) {
     return runFetch();
   }
   const p = runFetch();

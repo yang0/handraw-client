@@ -57,6 +57,27 @@ func parseWorksRunQuery(r *http.Request, defaultLimit int) store.RunQuery {
 	}
 }
 
+const worksHealthColdSyncThreshold = 120
+
+// getWorksFileHealthSmart keeps large cold DBs non-blocking (SWR) while
+// scanning small cold DBs synchronously so initial gallery loads and tests
+// immediately filter out missing runs (#949).
+func (s *Server) getWorksFileHealthSmart() *worksHealthSnapshot {
+	if s == nil || s.DB == nil {
+		return &worksHealthSnapshot{MissingIDs: map[string]bool{}}
+	}
+	worksHealthMu.Lock()
+	snap, ok := worksHealthStore[s.DB]
+	worksHealthMu.Unlock()
+	if ok && snap != nil {
+		return s.getWorksFileHealthSWR()
+	}
+	if _, total, err := s.DB.ListRunIDs(store.RunQuery{HasImages: true, Limit: 1}); err == nil && total <= worksHealthColdSyncThreshold {
+		return s.getWorksFileHealth()
+	}
+	return s.getWorksFileHealthSWR()
+}
+
 func (s *Server) works(w http.ResponseWriter, r *http.Request) (any, error) {
 	q := parseWorksRunQuery(r, 48)
 	missingMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("missing")))
@@ -64,7 +85,7 @@ func (s *Server) works(w http.ResponseWriter, r *http.Request) (any, error) {
 		if missingMode != "only" && q.Offset == 0 && q.Limit > 0 && q.Limit <= 12 {
 			// Fast non-blocking path for Home recent-works strip (#947): uses SWR health cache
 			// and overfetches a small page instead of scanning all matching runs out of a large SQLite DB.
-			snap := s.getWorksFileHealthSWR()
+			snap := s.getWorksFileHealthSmart()
 			overfetch := q.Limit * 3
 			if overfetch < 24 {
 				overfetch = 24
@@ -95,7 +116,12 @@ func (s *Server) works(w http.ResponseWriter, r *http.Request) (any, error) {
 				return map[string]any{"items": filtered, "total": adjTotal}, nil
 			}
 		}
-		snap := s.getWorksFileHealth()
+		var snap *worksHealthSnapshot
+		if missingMode == "only" {
+			snap = s.getWorksFileHealth()
+		} else {
+			snap = s.getWorksFileHealthSmart()
+		}
 		if missingMode == "only" || len(snap.MissingIDs) > 0 {
 			all, err := listAllMatchingRuns(s.DB, q)
 			if err != nil {
@@ -157,7 +183,12 @@ func (s *Server) worksIDs(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	if q.HasImages && missingMode != "include" {
-		snap := s.getWorksFileHealth()
+		var snap *worksHealthSnapshot
+		if missingMode == "only" {
+			snap = s.getWorksFileHealth()
+		} else {
+			snap = s.getWorksFileHealthSmart()
+		}
 		if missingMode == "only" || len(snap.MissingIDs) > 0 {
 			out := make([]string, 0, len(ids))
 			for _, id := range ids {

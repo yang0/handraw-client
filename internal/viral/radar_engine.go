@@ -103,7 +103,23 @@ type RadarService struct {
 
 	wxHydrateMu        sync.Mutex
 	wxHydrateAttempted map[string]time.Time // postID -> last free cover hydration attempt (#548)
+
+	// In-memory cache of parsed RadarPost docs invalidated on RadarService mutators (#949).
+	postsCacheMu    sync.RWMutex
+	postsCache      []RadarPost // immutable snapshot; callers must not mutate elements or nested slices
+	postsCacheValid bool
+	postsCacheDB    *store.DB
+	postsCacheGen   uint64
+
+	// Cached MeasureCacheDir footprint with 5-minute TTL (#949).
+	coverStatsMu        sync.Mutex
+	coverStatsDir       string
+	coverStatsFiles     int
+	coverStatsBytes     int64
+	coverStatsUpdatedAt time.Time
 }
+
+const coverCacheStatsTTL = 5 * time.Minute
 
 type radarSyncState struct {
 	Stage      string
@@ -635,6 +651,10 @@ func (s *RadarService) SaveSettings(next RadarSettings) (RadarSettings, error) {
 // ListAccounts returns all tracked benchmark creators sorted by newest created first,
 // enriched with live post counts and unread counts.
 func (s *RadarService) ListAccounts() []RadarAccount {
+	return s.listAccountsWithPosts(s.loadAllPostsSnapshot())
+}
+
+func (s *RadarService) listAccountsWithPosts(posts []RadarPost) []RadarAccount {
 	if s.db == nil {
 		return nil
 	}
@@ -642,9 +662,8 @@ func (s *RadarService) ListAccounts() []RadarAccount {
 	if err != nil {
 		return nil
 	}
-	posts := s.loadAllPosts()
-	postCounts := map[string]int{}
-	unreadCounts := map[string]int{}
+	postCounts := make(map[string]int, len(docs))
+	unreadCounts := make(map[string]int, len(docs))
 	for _, p := range posts {
 		postCounts[p.AccountID]++
 		if !p.IsRead {
@@ -972,6 +991,10 @@ func (s *RadarService) PatchAccountEx(id string, patch RadarAccountPatch) (*Rada
 // ComputeAccountHealthStats calculates outlier rates, rising counts, avg engagement,
 // latest post timestamps, and up to 5 recent post titles per tracked account (#864).
 func (s *RadarService) ComputeAccountHealthStats() map[string]AccountHealthStats {
+	return s.computeAccountHealthStatsWithPosts(s.loadAllPostsSnapshot())
+}
+
+func (s *RadarService) computeAccountHealthStatsWithPosts(posts []RadarPost) map[string]AccountHealthStats {
 	out := map[string]AccountHealthStats{}
 	type accAgg struct {
 		count    int
@@ -982,7 +1005,6 @@ func (s *RadarService) ComputeAccountHealthStats() map[string]AccountHealthStats
 		titles   []string
 	}
 	aggs := map[string]*accAgg{}
-	posts := s.loadAllPosts()
 	for _, p := range posts {
 		if p.AccountID == "" || p.IsIgnored {
 			continue
@@ -1027,16 +1049,32 @@ func (s *RadarService) ComputeAccountHealthStats() map[string]AccountHealthStats
 	return out
 }
 
+// Snapshot returns accounts, storage stats, and per-account health stats
+// computed from a single cached load of radar posts and accounts (#949).
+func (s *RadarService) Snapshot() ([]RadarAccount, RadarStorageStats, map[string]AccountHealthStats) {
+	posts := s.loadAllPostsSnapshot()
+	accounts := s.listAccountsWithPosts(posts)
+	stats := s.statsWithData(posts, accounts)
+	health := s.computeAccountHealthStatsWithPosts(posts)
+	return accounts, stats, health
+}
+
 // DeleteAccount removes a tracked creator and optionally all its cached radar posts
 // (already collected Viral Vault items remain untouched).
 func (s *RadarService) DeleteAccount(id string) error {
 	if s.db == nil {
 		return nil
 	}
-	for _, p := range s.loadAllPosts() {
+	deletedPosts := false
+	for _, p := range s.loadAllPostsSnapshot() {
 		if p.AccountID == id {
-			_ = s.db.DeleteDocHard(docKindRadarPost, p.ID)
+			if s.db.DeleteDocHard(docKindRadarPost, p.ID) == nil {
+				deletedPosts = true
+			}
 		}
+	}
+	if deletedPosts {
+		s.invalidatePostsCache()
 	}
 	if err := s.db.DeleteDocHard(docKindRadarAccount, id); err != nil {
 		return err
@@ -1901,10 +1939,64 @@ func sanitizeRadarPostTimestamps(p *RadarPost) {
 	}
 }
 
-func (s *RadarService) loadAllPosts() []RadarPost {
+func (s *RadarService) invalidatePostsCache() {
+	s.postsCacheMu.Lock()
+	s.postsCacheGen++
+	s.postsCacheValid = false
+	s.postsCache = nil
+	s.postsCacheMu.Unlock()
+}
+
+// InvalidateCoverCacheStats clears the cached MeasureCacheDir footprint so the next
+// Stats call reflects newly written or removed cover cache files (#949).
+func (s *RadarService) InvalidateCoverCacheStats() {
+	s.coverStatsMu.Lock()
+	s.coverStatsDir = ""
+	s.coverStatsFiles = 0
+	s.coverStatsBytes = 0
+	s.coverStatsUpdatedAt = time.Time{}
+	s.coverStatsMu.Unlock()
+}
+
+func (s *RadarService) measureCoverCacheDir(dir string) (int, int64) {
+	if dir == "" {
+		return 0, 0
+	}
+	now := time.Now()
+	s.coverStatsMu.Lock()
+	if s.coverStatsDir == dir && !s.coverStatsUpdatedAt.IsZero() && now.Sub(s.coverStatsUpdatedAt) < coverCacheStatsTTL {
+		files, bytes := s.coverStatsFiles, s.coverStatsBytes
+		s.coverStatsMu.Unlock()
+		return files, bytes
+	}
+	s.coverStatsMu.Unlock()
+
+	files, bytes := MeasureCacheDir(dir)
+
+	s.coverStatsMu.Lock()
+	s.coverStatsDir = dir
+	s.coverStatsFiles = files
+	s.coverStatsBytes = bytes
+	s.coverStatsUpdatedAt = time.Now()
+	s.coverStatsMu.Unlock()
+	return files, bytes
+}
+
+// loadAllPostsSnapshot returns the cached immutable slice of parsed RadarPost documents.
+// Callers must NOT mutate slice elements or nested slice/map fields in place.
+func (s *RadarService) loadAllPostsSnapshot() []RadarPost {
 	if s.db == nil {
 		return nil
 	}
+	s.postsCacheMu.RLock()
+	if s.postsCacheValid && s.postsCacheDB == s.db {
+		snap := s.postsCache
+		s.postsCacheMu.RUnlock()
+		return snap
+	}
+	gen := s.postsCacheGen
+	s.postsCacheMu.RUnlock()
+
 	docs, err := s.db.ListDocs(docKindRadarPost, false)
 	if err != nil {
 		return nil
@@ -1917,7 +2009,25 @@ func (s *RadarService) loadAllPosts() []RadarPost {
 			out = append(out, p)
 		}
 	}
+
+	s.postsCacheMu.Lock()
+	if s.postsCacheGen == gen {
+		s.postsCache = out
+		s.postsCacheValid = true
+		s.postsCacheDB = s.db
+	}
+	s.postsCacheMu.Unlock()
 	return out
+}
+
+func (s *RadarService) loadAllPosts() []RadarPost {
+	snap := s.loadAllPostsSnapshot()
+	if len(snap) == 0 {
+		return nil
+	}
+	cp := make([]RadarPost, len(snap))
+	copy(cp, snap)
+	return cp
 }
 
 func (s *RadarService) savePost(p *RadarPost) error {
@@ -1926,14 +2036,18 @@ func (s *RadarService) savePost(p *RadarPost) error {
 		return err
 	}
 	ts := firstNonEmptyStr(p.PublishedAt, p.FetchedAt, time.Now().UTC().Format(time.RFC3339))
-	return s.db.PutDoc(&store.Doc{
+	if err := s.db.PutDoc(&store.Doc{
 		Kind:      docKindRadarPost,
 		ID:        p.ID,
 		Name:      p.Title,
 		Data:      raw,
 		CreatedAt: ts,
 		UpdatedAt: p.FetchedAt,
-	})
+	}); err != nil {
+		return err
+	}
+	s.invalidatePostsCache()
+	return nil
 }
 
 // GetPost loads one RadarPost by ID.
@@ -1966,6 +2080,7 @@ func (s *RadarService) DeletePost(id string) error {
 	if err := s.db.DeleteDocHard(docKindRadarPost, clean); err != nil {
 		return err
 	}
+	s.invalidatePostsCache()
 	s.emit("viral_radar", map[string]any{
 		"action": "post_deleted",
 		"postId": clean,
@@ -2149,13 +2264,13 @@ func (s *RadarService) MarkSavedViral(postID, viralID string) {
 
 // ListPosts filters and paginates radar posts for the infinite-scroll masonry waterfall.
 func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
-	accList := s.ListAccounts()
+	rawAll := s.loadAllPostsSnapshot()
+	accList := s.listAccountsWithPosts(rawAll)
 	accByID := make(map[string]RadarAccount, len(accList))
 	for _, a := range accList {
 		accByID[a.ID] = a
 	}
 
-	rawAll := s.loadAllPosts()
 	all := make([]RadarPost, 0, len(rawAll))
 	for _, p := range rawAll {
 		if isHiddenInternalAccountID(p.AccountID) {
@@ -2172,14 +2287,6 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 		}
 		all = append(all, p)
 	}
-	sort.Slice(all, func(i, j int) bool {
-		ti := firstNonEmptyStr(all[i].PublishedAt, all[i].FetchedAt)
-		tj := firstNonEmptyStr(all[j].PublishedAt, all[j].FetchedAt)
-		if ti != tj {
-			return ti > tj
-		}
-		return all[i].ID > all[j].ID
-	})
 
 	platCounts := map[string]int{}
 	groupCounts := map[string]int{}
@@ -2320,33 +2427,59 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 		filtered = append(filtered, p)
 	}
 
+	lessByTime := func(a, b RadarPost) bool {
+		ti := firstNonEmptyStr(a.PublishedAt, a.FetchedAt)
+		tj := firstNonEmptyStr(b.PublishedAt, b.FetchedAt)
+		if ti != tj {
+			return ti > tj
+		}
+		return a.ID > b.ID
+	}
+	var lessFn func(a, b RadarPost) bool
 	switch strings.ToLower(strings.TrimSpace(q.SortBy)) {
 	case "growth":
-		sort.SliceStable(filtered, func(i, j int) bool {
-			if filtered[i].Growth24h != filtered[j].Growth24h {
-				return filtered[i].Growth24h > filtered[j].Growth24h
+		lessFn = func(a, b RadarPost) bool {
+			if a.Growth24h != b.Growth24h {
+				return a.Growth24h > b.Growth24h
 			}
-			return filtered[i].OutlierRatio > filtered[j].OutlierRatio
-		})
+			if a.OutlierRatio != b.OutlierRatio {
+				return a.OutlierRatio > b.OutlierRatio
+			}
+			return lessByTime(a, b)
+		}
 	case "outlier":
-		sort.SliceStable(filtered, func(i, j int) bool {
-			if filtered[i].OutlierRatio != filtered[j].OutlierRatio {
-				return filtered[i].OutlierRatio > filtered[j].OutlierRatio
+		lessFn = func(a, b RadarPost) bool {
+			if a.OutlierRatio != b.OutlierRatio {
+				return a.OutlierRatio > b.OutlierRatio
 			}
-			return filtered[i].Growth24h > filtered[j].Growth24h
-		})
+			if a.Growth24h != b.Growth24h {
+				return a.Growth24h > b.Growth24h
+			}
+			return lessByTime(a, b)
+		}
 	case "likes":
-		sort.SliceStable(filtered, func(i, j int) bool {
-			return filtered[i].Metrics.Likes > filtered[j].Metrics.Likes
-		})
+		lessFn = func(a, b RadarPost) bool {
+			if a.Metrics.Likes != b.Metrics.Likes {
+				return a.Metrics.Likes > b.Metrics.Likes
+			}
+			return lessByTime(a, b)
+		}
 	case "views":
-		sort.SliceStable(filtered, func(i, j int) bool {
-			return filtered[i].Metrics.Views > filtered[j].Metrics.Views
-		})
+		lessFn = func(a, b RadarPost) bool {
+			if a.Metrics.Views != b.Metrics.Views {
+				return a.Metrics.Views > b.Metrics.Views
+			}
+			return lessByTime(a, b)
+		}
 	case "comments":
-		sort.SliceStable(filtered, func(i, j int) bool {
-			return filtered[i].Metrics.Comments > filtered[j].Metrics.Comments
-		})
+		lessFn = func(a, b RadarPost) bool {
+			if a.Metrics.Comments != b.Metrics.Comments {
+				return a.Metrics.Comments > b.Metrics.Comments
+			}
+			return lessByTime(a, b)
+		}
+	default:
+		lessFn = lessByTime
 	}
 
 	total := len(filtered)
@@ -2359,14 +2492,26 @@ func (s *RadarService) ListPosts(q RadarListQuery) RadarListResult {
 		offset = 0
 	}
 	var page []RadarPost
-	if offset < total {
+	if offset >= total {
+		page = []RadarPost{}
+	} else if limit == 1 && offset == 0 {
+		// Fast path: select single top post in O(n) without sorting the full slice (#949).
+		best := 0
+		for i := 1; i < len(filtered); i++ {
+			if lessFn(filtered[i], filtered[best]) {
+				best = i
+			}
+		}
+		page = filtered[best : best+1]
+	} else {
+		sort.Slice(filtered, func(i, j int) bool {
+			return lessFn(filtered[i], filtered[j])
+		})
 		end := offset + limit
 		if end > total {
 			end = total
 		}
 		page = filtered[offset:end]
-	} else {
-		page = []RadarPost{}
 	}
 
 	return RadarListResult{
@@ -2396,9 +2541,9 @@ func (s *RadarService) PruneHistory() (RadarPruneReport, error) {
 		return report, nil
 	}
 
-	posts := s.loadAllPosts()
+	posts := s.loadAllPostsSnapshot()
 	accByID := map[string]RadarAccount{}
-	for _, a := range s.ListAccounts() {
+	for _, a := range s.listAccountsWithPosts(posts) {
 		accByID[a.ID] = a
 	}
 	now := time.Now().UTC()
@@ -2451,6 +2596,9 @@ func (s *RadarService) PruneHistory() (RadarPruneReport, error) {
 		remaining += len(kept)
 	}
 	report.RemainingPosts = remaining
+	if report.RemovedExpiredPosts > 0 || report.RemovedOverflowPosts > 0 {
+		s.invalidatePostsCache()
+	}
 
 	if s.coverCacheDir != nil {
 		dir := s.coverCacheDir()
@@ -2459,6 +2607,9 @@ func (s *RadarService) PruneHistory() (RadarPruneReport, error) {
 			report.RemovedCacheFiles = rmFiles
 			report.FreedCacheBytes = freed
 			report.RemainingCacheBytes = remBytes
+			if rmFiles > 0 {
+				s.InvalidateCoverCacheStats()
+			}
 		}
 	}
 
@@ -2470,21 +2621,19 @@ func (s *RadarService) PruneHistory() (RadarPruneReport, error) {
 
 // Stats returns live counts, cover cache footprint, and Chrome extension worker status.
 func (s *RadarService) Stats() RadarStorageStats {
-	rawAll := s.loadAllPosts()
-	all := make([]RadarPost, 0, len(rawAll))
+	posts := s.loadAllPostsSnapshot()
+	return s.statsWithData(posts, s.listAccountsWithPosts(posts))
+}
+
+func (s *RadarService) statsWithData(rawAll []RadarPost, accounts []RadarAccount) RadarStorageStats {
+	st := RadarStorageStats{
+		AccountCount: len(accounts),
+	}
 	for _, p := range rawAll {
 		if isHiddenInternalAccountID(p.AccountID) {
 			continue
 		}
-		p.SourceURL = SanitizeHTTPURL(p.SourceURL)
-		all = append(all, p)
-	}
-	accounts := s.ListAccounts()
-	st := RadarStorageStats{
-		TotalPosts:   len(all),
-		AccountCount: len(accounts),
-	}
-	for _, p := range all {
+		st.TotalPosts++
 		if !p.IsRead {
 			st.UnreadPosts++
 		}
@@ -2493,7 +2642,7 @@ func (s *RadarService) Stats() RadarStorageStats {
 		}
 	}
 	if s.coverCacheDir != nil {
-		st.CacheFiles, st.CacheBytes = MeasureCacheDir(s.coverCacheDir())
+		st.CacheFiles, st.CacheBytes = s.measureCoverCacheDir(s.coverCacheDir())
 	}
 	s.mu.Lock()
 	if !s.workerLastSeen.IsZero() {

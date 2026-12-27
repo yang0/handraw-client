@@ -49,14 +49,14 @@ func (s *Server) viralRadarOverview(_ http.ResponseWriter, _ *http.Request) (any
 	if r == nil {
 		return nil, bad("对标雷达服务尚未初始化")
 	}
-	accounts := r.ListAccounts()
+	accounts, stats, _ := r.Snapshot()
 	if accounts == nil {
 		accounts = []viral.RadarAccount{}
 	}
 	return map[string]any{
 		"accounts":      accounts,
 		"settings":      r.GetSettings(),
-		"stats":         r.Stats(),
+		"stats":         stats,
 		"deepFetchJobs": r.ListDeepFetchJobs(),
 	}, nil
 }

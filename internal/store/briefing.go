@@ -444,6 +444,74 @@ func (d *DB) ListBriefingRuns(limit int) ([]BriefingRunRecord, error) {
 	return out, nil
 }
 
+// ListBriefingRunSummaries returns recent briefing run metadata without loading
+// heavy payload_json or markdown blobs (#949).
+func (d *DB) ListBriefingRunSummaries(limit int) ([]BriefingRunRecord, error) {
+	out := []BriefingRunRecord{}
+	if d == nil || d.sql == nil {
+		return out, nil
+	}
+	if limit <= 0 {
+		limit = 14
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	rows, err := d.sql.Query(`
+		SELECT id, date_key, profile_id, editor_id, window_hours, status, error, item_count, cluster_count, cached_hits, llm_scored, created_at
+		FROM briefing_runs
+		ORDER BY created_at DESC
+		LIMIT ?
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rec BriefingRunRecord
+		if err := rows.Scan(
+			&rec.ID, &rec.DateKey, &rec.ProfileID, &rec.EditorID, &rec.WindowHours,
+			&rec.Status, &rec.Error, &rec.ItemCount, &rec.ClusterCount, &rec.CachedHits,
+			&rec.LLMScored, &rec.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// HasActiveDocKind checks whether at least one non-deleted doc of kind exists (#949).
+func (d *DB) HasActiveDocKind(kind string) (bool, error) {
+	if d == nil || d.sql == nil {
+		return false, nil
+	}
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		return false, nil
+	}
+	var exists bool
+	if err := d.sql.QueryRow(`SELECT EXISTS(SELECT 1 FROM docs WHERE kind = ? AND deleted = 0 LIMIT 1)`, kind).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists, nil
+}
+
+// HasAnyViralArchiveVersion checks whether any viral archive snapshot exists (#949).
+func (d *DB) HasAnyViralArchiveVersion() (bool, error) {
+	if d == nil || d.sql == nil {
+		return false, nil
+	}
+	var exists bool
+	if err := d.sql.QueryRow(`SELECT EXISTS(SELECT 1 FROM viral_archive_versions LIMIT 1)`).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists, nil
+}
+
 func (d *DB) HasCompletedBriefingRunForDate(dateKey string) (bool, error) {
 	if d == nil || d.sql == nil || strings.TrimSpace(dateKey) == "" {
 		return false, nil
