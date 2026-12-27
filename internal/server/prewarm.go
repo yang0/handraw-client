@@ -167,6 +167,7 @@ func (s *Server) prewarmStage3(ctx context.Context) {
 	st := settings.Get()
 	mirror := firstStr(st.PreferredMarketMirror, galleries.RuiCMirrorGitee)
 	tasks := []func(context.Context){
+		func(c context.Context) { s.prewarmLocalSnapshots(c) },
 		func(c context.Context) { s.prewarmPluginMarkets(c) },
 		func(c context.Context) { _, _ = s.refreshSWRCacheSync(c, s.galleryMarketSWROptions(mirror, false)) },
 		func(c context.Context) {
@@ -176,6 +177,39 @@ func (s *Server) prewarmStage3(ctx context.Context) {
 	}
 	runBoundedTasks(ctx, 2, tasks)
 	s.prewarmTopRemoteThumbnails(ctx, prewarmMaxRemoteThumbs)
+}
+
+// prewarmLocalSnapshots warms cheap, strictly local read-only caches (works facets,
+// briefing source check, local resource pack + persisted community own-aliases,
+// and radar overview snapshot) with zero remote network calls (#958).
+func (s *Server) prewarmLocalSnapshots(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	if s.DB != nil {
+		_, _ = s.DB.GetWorksFacets()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	_ = s.hasAnyLocalBriefingSources()
+	if ctx.Err() != nil {
+		return
+	}
+	_, _ = s.pack()
+	if s.Site != nil {
+		base := s.Site.Base()
+		fp := s.Site.TokenFingerprint()
+		if snap, ok := s.loadPersistedCommunityCatalog(communityCatalogKVPrefix+base+":"+fp, communityCatalogKVPrefix+base+":public"); ok {
+			_ = s.ownCommunityAliases(snap)
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if r := s.viralRadar(); r != nil {
+		_, _, _ = r.Snapshot()
+	}
 }
 
 // PrewarmLoggedInContent warms authenticated endpoints immediately after login

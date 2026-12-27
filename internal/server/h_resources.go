@@ -14,7 +14,31 @@ import (
 
 	"github.com/yang0/handraw-client/internal/resources"
 	"github.com/yang0/handraw-client/internal/site"
+	"github.com/yang0/handraw-client/internal/store"
 )
+
+const resPackCacheTTL = 30 * time.Second
+
+type cachedResPackEntry struct {
+	base      *resources.Pack
+	styleVer  uint64
+	layoutVer uint64
+	builtAt   time.Time
+	pack      *resources.Pack
+}
+
+var (
+	resPackCacheMu  sync.Mutex
+	resPackCacheGen uint64
+	resPackCache    = map[*store.DB]*cachedResPackEntry{}
+)
+
+func invalidateResourcesPackCache() {
+	resPackCacheMu.Lock()
+	resPackCacheGen++
+	resPackCache = map[*store.DB]*cachedResPackEntry{}
+	resPackCacheMu.Unlock()
+}
 
 var packFetchRetryBaseDelay = 350 * time.Millisecond
 
@@ -179,10 +203,43 @@ func (f *packImageFetcher) fetch(ctx context.Context, key string, fn func(contex
 }
 
 func (s *Server) pack() (*resources.Pack, error) {
+	base := resources.Current()
+	if base == nil {
+		return nil, &apiError{Status: 503, Msg: "资源包未加载"}
+	}
+	if s.DB == nil {
+		return base, nil
+	}
+	styleVer := s.DB.DocsKindVersion("style")
+	layoutVer := s.DB.DocsKindVersion("layout")
+	resPackCacheMu.Lock()
+	if ent, ok := resPackCache[s.DB]; ok && ent != nil &&
+		ent.base == base &&
+		ent.styleVer == styleVer &&
+		ent.layoutVer == layoutVer &&
+		time.Since(ent.builtAt) < resPackCacheTTL {
+		p := ent.pack
+		resPackCacheMu.Unlock()
+		return p, nil
+	}
+	gen := resPackCacheGen
+	resPackCacheMu.Unlock()
+
 	p := s.Pack()
 	if p == nil {
 		return nil, &apiError{Status: 503, Msg: "资源包未加载"}
 	}
+	resPackCacheMu.Lock()
+	if resPackCacheGen == gen {
+		resPackCache[s.DB] = &cachedResPackEntry{
+			base:      base,
+			styleVer:  styleVer,
+			layoutVer: layoutVer,
+			builtAt:   time.Now(),
+			pack:      p,
+		}
+	}
+	resPackCacheMu.Unlock()
 	return p, nil
 }
 

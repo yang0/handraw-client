@@ -106,6 +106,45 @@ function makePluginIcon(src, fb, cls = "pm-logo-img") {
   });
 }
 
+function pluginsDataSig(plugRes) {
+  if (!plugRes) return "";
+  try {
+    return JSON.stringify({
+      c: (plugRes.community || []).map((x) => `${x.id}:${x.version || ""}:${x.enabled ? 1 : 0}:${x.install?.commit || ""}`),
+      b: (plugRes.builtin || []).map((x) => `${x.id}:${x.enabled ? 1 : 0}`),
+      u: plugRes.updates?.at || 0,
+      oc: plugRes.updates?.outdatedCount || 0,
+    });
+  } catch {
+    return "";
+  }
+}
+
+function skillsDataSig(skillsRes) {
+  if (!skillsRes) return "";
+  try {
+    return JSON.stringify((skillsRes.items || []).map((x) => `${x.id || x.slug || x.name}:${x.enabled !== false ? 1 : 0}:${x.version || ""}`));
+  } catch {
+    return "";
+  }
+}
+
+function readScrollerTop(root) {
+  const scroller = root?.closest?.("#main, .main, .content") || document.getElementById("main") || null;
+  return {
+    rootTop: root ? root.scrollTop : 0,
+    scroller,
+    scrollerTop: scroller ? scroller.scrollTop : (document.scrollingElement ? document.scrollingElement.scrollTop : 0),
+  };
+}
+
+function restoreScrollerTop(snap, root) {
+  if (!snap) return;
+  if (root && root.isConnected) root.scrollTop = snap.rootTop;
+  if (snap.scroller && snap.scroller.isConnected) snap.scroller.scrollTop = snap.scrollerTop;
+  else if (document.scrollingElement) document.scrollingElement.scrollTop = snap.scrollerTop;
+}
+
 export async function renderPlugins(root, ctx, params = {}) {
   const hashQ = (location.hash.includes("?") ? new URLSearchParams(location.hash.split("?")[1]).get("tab") : "") || "";
   const reqTab = params.tab || hashQ;
@@ -125,78 +164,120 @@ export async function renderPlugins(root, ctx, params = {}) {
   }
   if (!VALID_TABS.has(state.tab)) state.tab = "plugins";
 
-  const [plugRes, skillsRes, setRes] = await Promise.all([
-    api("GET", "/api/plugins").catch(() => ({ builtin: [], community: [], dshStatus: {} })),
-    api("GET", "/api/skills").catch(() => ({ items: [] })),
-    state.mirrorLoaded ? Promise.resolve(null) : api("GET", "/api/settings").catch(() => null),
-  ]);
-  if (!root.isConnected) return;
+  const existing = root._pluginsShell;
+  if (existing && existing.hubBar.isConnected && existing.ctx === ctx) {
+    existing.syncHeader();
+    existing.syncAgentDrawer();
+    if (params.refresh) {
+      const target = params.refresh === true
+        ? { plugins: true, skills: true }
+        : params.refresh;
+      if (params.renderNow) {
+        existing.renderActiveTab({ preserveScroll: Boolean(params.preserveScroll) });
+      }
+      existing.refreshData(target, { preserveScroll: true });
+    } else if (!params.headerOnly) {
+      existing.renderActiveTab({ preserveScroll: Boolean(params.preserveScroll) });
+    }
+    return;
+  }
 
-  if (setRes?.settings?.preferredMarketMirror) {
-    state.mirror = setRes.settings.preferredMarketMirror === "github" ? "github" : "gitee";
+  const cachedPlug = getCachedApi("/api/plugins");
+  const cachedSkills = getCachedApi("/api/skills");
+  const cachedSet = state.mirrorLoaded ? null : getCachedApi("/api/settings");
+  if (cachedSet?.settings?.preferredMarketMirror) {
+    state.mirror = cachedSet.settings.preferredMarketMirror === "github" ? "github" : "gitee";
     state.mirrorLoaded = true;
   }
-
-  if (plugRes.updates && (!state.lastCheck || (plugRes.updates.at || 0) >= (state.lastCheck.at || 0))) {
-    state.lastCheck = plugRes.updates;
+  if (cachedPlug?.updates && (!state.lastCheck || (cachedPlug.updates.at || 0) >= (state.lastCheck.at || 0))) {
+    state.lastCheck = cachedPlug.updates;
   }
 
+  const shell = {
+    root,
+    ctx,
+    plugRes: cachedPlug || null,
+    skillsRes: cachedSkills || null,
+    plugSig: pluginsDataSig(cachedPlug),
+    skillsSig: skillsDataSig(cachedSkills),
+    updatesWarmTriggered: false,
+    hubBar: null,
+    tabBar: null,
+    stage: null,
+    bodyWrap: null,
+    drawerHost: null,
+    agentToggleBtn: null,
+    mirrorBtns: new Map(),
+    tabButtons: new Map(),
+  };
+
   clear(root);
+  root._pluginsShell = shell;
 
-  const builtins = plugRes.builtin || [];
-  const community = plugRes.community || [];
-  const skillsList = skillsRes.items || [];
-  const dshStatus = plugRes.dshStatus || {};
-  const dshRuntimeMap = new Map((dshStatus.plugins || []).map((p) => [p.id, p]));
-  const permsMap = plugRes.knownPermissions || {};
+  const isAlive = () => root.isConnected && root._pluginsShell === shell;
 
-  const checkMap = new Map(((state.lastCheck?.plugins) || []).map((x) => [x.id, x]));
-  const outdatedCount = community.filter((c) => checkMap.get(c.id)?.status === "update").length;
+  const getPlugBundle = () => {
+    const plugRes = shell.plugRes || { builtin: [], community: [], dshStatus: {} };
+    const builtins = plugRes.builtin || [];
+    const community = plugRes.community || [];
+    const dshStatus = plugRes.dshStatus || {};
+    const dshRuntimeMap = new Map((dshStatus.plugins || []).map((p) => [p.id, p]));
+    const permsMap = plugRes.knownPermissions || {};
+    const checkMap = new Map(((state.lastCheck?.plugins) || []).map((x) => [x.id, x]));
+    const outdatedCount = community.filter((c) => checkMap.get(c.id)?.status === "update").length;
+    return { plugRes, builtins, community, dshStatus, dshRuntimeMap, permsMap, outdatedCount };
+  };
 
   const switchGlobalMirror = async (nextMirror) => {
     if (state.mirror === nextMirror) return;
     state.mirror = nextMirror;
     state.mirrorLoaded = true;
+    shell.syncHeader();
+    shell.renderActiveTab({ preserveScroll: true });
     try {
       await api("PATCH", "/api/settings", { preferredMarketMirror: nextMirror });
       pulseAnchor();
     } catch {}
-    renderPlugins(root, ctx);
   };
 
-  const mirrorSwitch = el("div", { class: "pm-mirror-switch", role: "group", "aria-label": "市场镜像" },
-    el("button", {
+  const mirrorSwitch = el("div", { class: "pm-mirror-switch", role: "group", "aria-label": "市场镜像" });
+  [["gitee", "Gitee 国内"], ["github", "GitHub 原仓"]].forEach(([key, label]) => {
+    const btn = el("button", {
       type: "button",
-      class: "pm-seg-btn" + (state.mirror === "gitee" ? " is-active" : ""),
-      onClick: () => switchGlobalMirror("gitee"),
-    }, "Gitee 国内"),
-    el("button", {
-      type: "button",
-      class: "pm-seg-btn" + (state.mirror === "github" ? " is-active" : ""),
-      onClick: () => switchGlobalMirror("github"),
-    }, "GitHub 原仓")
-  );
+      class: "pm-seg-btn" + (state.mirror === key ? " is-active" : ""),
+      onClick: () => switchGlobalMirror(key),
+    }, label);
+    shell.mirrorBtns.set(key, btn);
+    mirrorSwitch.appendChild(btn);
+  });
 
-  const tabs = [
-    ["plugins", "工作台插件", outdatedCount],
-    ["galleries", "图库插件", 0],
-    ["prompt-packs", "提示词扩展库", 0],
-    ["skills", "Skills", 0],
+  const tabsMeta = [
+    ["plugins", "工作台插件"],
+    ["galleries", "图库插件"],
+    ["prompt-packs", "提示词扩展库"],
+    ["skills", "Skills"],
   ];
 
   const tabBar = el("div", { class: "tabs", role: "tablist", "aria-label": "插件栏目" });
-  tabs.forEach(([k, label, dotCount]) => {
+  tabsMeta.forEach(([k, label]) => {
+    const dotEl = el("span", { class: "pm-tab-dot hidden" }, "");
     const btn = el("button", {
       type: "button",
       role: "tab",
       class: "tab" + (state.tab === k ? " active" : ""),
       dataset: { pluginTab: k },
       "aria-selected": String(state.tab === k),
-      onClick: () => { state.tab = k; renderPlugins(root, ctx); },
+      onClick: () => {
+        if (state.tab === k) return;
+        state.tab = k;
+        shell.syncHeader();
+        shell.renderActiveTab({ preserveScroll: false });
+      },
     },
       el("span", null, label),
-      dotCount > 0 ? el("span", { class: "pm-tab-dot", title: `${dotCount} 个插件可更新` }, String(dotCount)) : null
+      dotEl
     );
+    shell.tabButtons.set(k, { btn, dotEl });
     bindIntentPrefetch(btn, () => {
       const m = encodeURIComponent(state.mirror);
       if (k === "plugins") {
@@ -212,6 +293,7 @@ export async function renderPlugins(root, ctx, params = {}) {
     });
     tabBar.appendChild(btn);
   });
+  shell.tabBar = tabBar;
 
   const submitExtBtn = el("button", {
     type: "button",
@@ -229,94 +311,125 @@ export async function renderPlugins(root, ctx, params = {}) {
     title: "打开插件与 Skill 智能帮手（查用法、排查报错、管理配置）",
     onClick: () => {
       state.agentOpen = !state.agentOpen;
-      renderPlugins(root, ctx);
+      shell.syncHeader();
+      shell.syncAgentDrawer();
     },
   }, state.agentOpen ? "🤖 收起帮手" : "🤖 插件帮手");
+  shell.agentToggleBtn = agentToggleBtn;
 
   // Minimal single-row header: 4 category tabs on left, helper + submit + mirror switch on far right.
-  root.appendChild(el("div", { class: "pm-hub-bar" },
+  shell.hubBar = el("div", { class: "pm-hub-bar" },
     tabBar,
     el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } }, agentToggleBtn, submitExtBtn, mirrorSwitch)
-  ));
+  );
+  root.appendChild(shell.hubBar);
 
-  const stage = el("div", { class: "col", style: { gap: "12px", minWidth: "0" } });
-  pluginsAgentHostCtx = { root, ctx, communityCount: community.length, skillsCount: skillsList.length };
-  if (state.agentOpen) {
-    const drawerHost = el("aside", { class: "pm-agent-drawer", "aria-label": "插件与 Skill 智能帮手" });
-    root.appendChild(el("div", { class: "pm-with-agent" }, stage, drawerHost));
-    if (!pluginsAgentPanel) {
-      pluginsAgentPanel = createAgentPanel({
-        scope: "plugins",
-        profile: "plugins_helper",
-        title: "🤖 插件与 Skill 帮手",
-        subtitle: "查插件用法 · 排障诊断 · 套件管理",
-        defaultToolMode: "workspace-write",
-        allowSkills: true,
-        allowAttachments: true,
-        placeholder: "问我任何插件用法、粘贴报错截图或日志文件，或挂载 Skill 协同排障…",
-        quickPrompts: [
-          "帮我检查当前插件运行环境和近期日志，看看有没有报错或缺失依赖",
-          "列出我现在装了哪些插件、Skill 和 MCP，分别适合在什么场景用",
-          "怎么用「智能安装」安装一个非规范的 GitHub Skill 仓库？",
-          "Chrome 灵感捕手连不上或小红书抓不到数据怎么排查？",
-        ],
-        getContext: () => ({
-          activeTab: state.tab,
-          installedPluginCount: pluginsAgentHostCtx.communityCount,
-          installedSkillCount: pluginsAgentHostCtx.skillsCount,
-        }),
-        onClose: () => {
-          state.agentOpen = false;
-          if (pluginsAgentHostCtx.root) renderPlugins(pluginsAgentHostCtx.root, pluginsAgentHostCtx.ctx);
-        },
-        renderArtifactCard: (art) => {
-          if (art?.type !== "plugin_action_card") return null;
-          const d = art.data || {};
-          return el("div", { class: "agp-artifact-card" },
-            el("strong", null, art.title || d.label || "快捷操作"),
-            art.summary ? el("span", { class: "muted", style: { fontSize: "12px" } }, art.summary) : null,
-            el("div", { class: "row", style: { justifyContent: "flex-end" } },
-              el("button", {
-                type: "button",
-                class: "btn btn-sm btn-primary",
-                onClick: () => {
-                  if (d.action === "switch_tab" && VALID_TABS.has(d.tab)) {
-                    state.tab = d.tab;
-                    if (pluginsAgentHostCtx.root) renderPlugins(pluginsAgentHostCtx.root, pluginsAgentHostCtx.ctx);
-                  } else if (d.action === "refresh_plugins") {
-                    if (pluginsAgentHostCtx.root) renderPlugins(pluginsAgentHostCtx.root, pluginsAgentHostCtx.ctx);
-                  } else if (d.action === "open_settings_mcp") {
-                    pluginsAgentHostCtx.ctx?.go?.("settings", { tab: "mcp" });
-                  } else if (d.action === "open_smart_skill_install" || d.action === "open_skill_organize") {
-                    state.tab = "skills";
-                    if (pluginsAgentHostCtx.root) renderPlugins(pluginsAgentHostCtx.root, pluginsAgentHostCtx.ctx);
-                    toast("已切换到 Skills 栏目，点击顶部「✨ 智能安装」或「🗂 AI 整理」即可操作");
-                  }
-                },
-              }, d.label || "立即前往")
-            )
-          );
-        },
-      });
+  shell.stage = el("div", { class: "col", style: { gap: "12px", minWidth: "0" } });
+  shell.drawerHost = el("aside", { class: "pm-agent-drawer", "aria-label": "插件与 Skill 智能帮手" });
+  shell.bodyWrap = el("div", { class: state.agentOpen ? "pm-with-agent" : "" }, shell.stage);
+  root.appendChild(shell.bodyWrap);
+
+  shell.syncHeader = () => {
+    const { community, outdatedCount } = getPlugBundle();
+    const skillsList = shell.skillsRes?.items || [];
+    pluginsAgentHostCtx = { root, ctx, communityCount: community.length, skillsCount: skillsList.length };
+
+    shell.tabButtons.forEach(({ btn, dotEl }, k) => {
+      const active = state.tab === k;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", String(active));
+      const dotCount = k === "plugins" ? outdatedCount : 0;
+      dotEl.textContent = dotCount > 0 ? String(dotCount) : "";
+      dotEl.title = dotCount > 0 ? `${dotCount} 个插件可更新` : "";
+      dotEl.classList.toggle("hidden", dotCount <= 0);
+    });
+
+    shell.mirrorBtns.forEach((btn, key) => {
+      btn.classList.toggle("is-active", state.mirror === key);
+    });
+
+    agentToggleBtn.classList.toggle("btn-primary", state.agentOpen);
+    agentToggleBtn.textContent = state.agentOpen ? "🤖 收起帮手" : "🤖 插件帮手";
+  };
+
+  shell.syncAgentDrawer = () => {
+    if (state.agentOpen) {
+      shell.bodyWrap.className = "pm-with-agent";
+      if (!shell.drawerHost.isConnected) shell.bodyWrap.appendChild(shell.drawerHost);
+      if (!pluginsAgentPanel) {
+        pluginsAgentPanel = createAgentPanel({
+          scope: "plugins",
+          profile: "plugins_helper",
+          title: "🤖 插件与 Skill 帮手",
+          subtitle: "查插件用法 · 排障诊断 · 套件管理",
+          defaultToolMode: "workspace-write",
+          allowSkills: true,
+          allowAttachments: true,
+          placeholder: "问我任何插件用法、粘贴报错截图或日志文件，或挂载 Skill 协同排障…",
+          quickPrompts: [
+            "帮我检查当前插件运行环境和近期日志，看看有没有报错或缺失依赖",
+            "列出我现在装了哪些插件、Skill 和 MCP，分别适合在什么场景用",
+            "怎么用「智能安装」安装一个非规范的 GitHub Skill 仓库？",
+            "Chrome 灵感捕手连不上或小红书抓不到数据怎么排查？",
+          ],
+          getContext: () => ({
+            activeTab: state.tab,
+            installedPluginCount: pluginsAgentHostCtx.communityCount,
+            installedSkillCount: pluginsAgentHostCtx.skillsCount,
+          }),
+          onClose: () => {
+            state.agentOpen = false;
+            const liveShell = pluginsAgentHostCtx.root?._pluginsShell;
+            if (liveShell) {
+              liveShell.syncHeader();
+              liveShell.syncAgentDrawer();
+            }
+          },
+          renderArtifactCard: (art) => {
+            if (art?.type !== "plugin_action_card") return null;
+            const d = art.data || {};
+            return el("div", { class: "agp-artifact-card" },
+              el("strong", null, art.title || d.label || "快捷操作"),
+              art.summary ? el("span", { class: "muted", style: { fontSize: "12px" } }, art.summary) : null,
+              el("div", { class: "row", style: { justifyContent: "flex-end" } },
+                el("button", {
+                  type: "button",
+                  class: "btn btn-sm btn-primary",
+                  onClick: () => {
+                    const liveShell = pluginsAgentHostCtx.root?._pluginsShell;
+                    if (d.action === "switch_tab" && VALID_TABS.has(d.tab)) {
+                      state.tab = d.tab;
+                      if (liveShell) {
+                        liveShell.syncHeader();
+                        liveShell.renderActiveTab({ preserveScroll: false });
+                      }
+                    } else if (d.action === "refresh_plugins") {
+                      liveShell?.refreshData({ plugins: true }, { preserveScroll: true });
+                    } else if (d.action === "open_settings_mcp") {
+                      pluginsAgentHostCtx.ctx?.go?.("settings", { tab: "mcp" });
+                    } else if (d.action === "open_smart_skill_install" || d.action === "open_skill_organize") {
+                      state.tab = "skills";
+                      if (liveShell) {
+                        liveShell.syncHeader();
+                        liveShell.renderActiveTab({ preserveScroll: false });
+                      }
+                      toast("已切换到 Skills 栏目，点击顶部「✨ 智能安装」或「🗂 AI 整理」即可操作");
+                    }
+                  },
+                }, d.label || "立即前往")
+              )
+            );
+          },
+        });
+      }
+      if (!shell.drawerHost.hasChildNodes()) {
+        void pluginsAgentPanel.mount(shell.drawerHost);
+      }
+    } else {
+      shell.bodyWrap.className = "";
+      if (shell.drawerHost.isConnected) shell.drawerHost.remove();
     }
-    void pluginsAgentPanel.mount(drawerHost);
-  } else {
-    root.appendChild(stage);
-  }
-
-  // Warm update status in background once if installed plugins exist and no check snapshot yet.
-  if (community.length > 0 && !state.lastCheck) {
-    api("GET", "/api/plugins/updates")
-      .then((res) => {
-        if (!root.isConnected) return;
-        state.lastCheck = { at: res.checkedAt, outdatedCount: res.count, plugins: res.plugins || [] };
-        if (res.count > 0) {
-          ctx.refreshNav?.();
-          renderPlugins(root, ctx);
-        }
-      })
-      .catch(() => {});
-  }
+  };
 
   const buildDshDiscover = ({ idPrefix, buttonLabel, onImported } = {}) => {
     const panelId = `dsh-discover-${idPrefix || "panel"}`;
@@ -417,28 +530,125 @@ export async function renderPlugins(root, ctx, params = {}) {
 
   const hubHelpers = {
     getMirror: () => state.mirror,
-    switchTab: (nextTab) => { state.tab = nextTab; renderPlugins(root, ctx); },
-    refreshHub: () => renderPlugins(root, ctx),
+    switchTab: (nextTab) => {
+      if (!VALID_TABS.has(nextTab)) return;
+      state.tab = nextTab;
+      shell.syncHeader();
+      shell.renderActiveTab({ preserveScroll: false });
+    },
+    refreshHub: () => shell.refreshData({ plugins: true, skills: true }, { preserveScroll: true }),
     makeSkeletonGrid,
   };
 
-  if (state.tab === "plugins") {
-    renderWorkbenchPluginsTab(stage, root, ctx, {
-      community,
-      builtins,
-      dshRuntimeMap,
-      permsMap,
-      dshStatus,
-      outdatedCount,
-      buildDshDiscover,
-    });
-  } else if (state.tab === "galleries") {
-    renderGalleriesMarketTab(stage, ctx, hubHelpers);
-  } else if (state.tab === "prompt-packs") {
-    renderPromptPacksMarketTab(stage, ctx, hubHelpers);
-  } else if (state.tab === "skills") {
-    renderSkillsHubTab(stage, root, ctx, skillsList, hubHelpers);
-  }
+  shell.renderActiveTab = ({ preserveScroll = false } = {}) => {
+    const snap = preserveScroll ? readScrollerTop(root) : null;
+    const { community, builtins, dshRuntimeMap, permsMap, dshStatus, outdatedCount } = getPlugBundle();
+    const skillsList = shell.skillsRes?.items || [];
+    clear(shell.stage);
+    if (state.tab === "plugins") {
+      renderWorkbenchPluginsTab(shell.stage, root, ctx, {
+        community,
+        builtins,
+        dshRuntimeMap,
+        permsMap,
+        dshStatus,
+        outdatedCount,
+        buildDshDiscover,
+        loading: !shell.plugRes,
+      });
+    } else if (state.tab === "galleries") {
+      renderGalleriesMarketTab(shell.stage, ctx, hubHelpers);
+    } else if (state.tab === "prompt-packs") {
+      renderPromptPacksMarketTab(shell.stage, ctx, hubHelpers);
+    } else if (state.tab === "skills") {
+      renderSkillsHubTab(shell.stage, root, ctx, skillsList, hubHelpers);
+    }
+    if (preserveScroll) restoreScrollerTop(snap, root);
+  };
+
+  const maybeWarmUpdates = () => {
+    const { community } = getPlugBundle();
+    if (shell.updatesWarmTriggered || community.length === 0 || state.lastCheck) return;
+    shell.updatesWarmTriggered = true;
+    api("GET", "/api/plugins/updates")
+      .then((res) => {
+        if (!isAlive()) return;
+        state.lastCheck = { at: res.checkedAt, outdatedCount: res.count, plugins: res.plugins || [] };
+        if (res.count > 0) {
+          ctx.refreshNav?.();
+          shell.syncHeader();
+          if (state.tab === "plugins" && state.pluginSubMode !== "market") {
+            shell.renderActiveTab({ preserveScroll: true });
+          }
+        }
+      })
+      .catch(() => {});
+  };
+
+  shell.refreshData = ({ plugins = false, skills = false, settings = false } = {}, { preserveScroll = true } = {}) => {
+    if (plugins) {
+      api("GET", "/api/plugins")
+        .then((res) => {
+          if (!isAlive() || !res) return;
+          const wasEmpty = !shell.plugRes;
+          const nextSig = pluginsDataSig(res);
+          const changed = wasEmpty || nextSig !== shell.plugSig;
+          shell.plugRes = res;
+          shell.plugSig = nextSig;
+          if (res.updates && (!state.lastCheck || (res.updates.at || 0) >= (state.lastCheck.at || 0))) {
+            state.lastCheck = res.updates;
+          }
+          shell.syncHeader();
+          if (changed && state.tab === "plugins" && state.pluginSubMode !== "market") {
+            shell.renderActiveTab({ preserveScroll });
+          }
+          maybeWarmUpdates();
+        })
+        .catch(() => {
+          if (!isAlive() || shell.plugRes) return;
+          shell.plugRes = { builtin: [], community: [], dshStatus: {} };
+          shell.syncHeader();
+          if (state.tab === "plugins" && state.pluginSubMode !== "market") {
+            shell.renderActiveTab({ preserveScroll });
+          }
+        });
+    }
+    if (skills) {
+      api("GET", "/api/skills")
+        .then((res) => {
+          if (!isAlive() || !res) return;
+          const wasEmpty = !shell.skillsRes;
+          const nextSig = skillsDataSig(res);
+          const changed = wasEmpty || nextSig !== shell.skillsSig;
+          shell.skillsRes = res;
+          shell.skillsSig = nextSig;
+          shell.syncHeader();
+          if (changed && state.tab === "skills") {
+            shell.renderActiveTab({ preserveScroll });
+          }
+        })
+        .catch(() => {});
+    }
+    if (settings && !state.mirrorLoaded) {
+      api("GET", "/api/settings")
+        .then((setRes) => {
+          if (!isAlive() || !setRes?.settings?.preferredMarketMirror) return;
+          const next = setRes.settings.preferredMarketMirror === "github" ? "github" : "gitee";
+          const changed = next !== state.mirror;
+          state.mirror = next;
+          state.mirrorLoaded = true;
+          shell.syncHeader();
+          if (changed) shell.renderActiveTab({ preserveScroll });
+        })
+        .catch(() => {});
+    }
+  };
+
+  shell.syncHeader();
+  shell.syncAgentDrawer();
+  shell.renderActiveTab({ preserveScroll: false });
+  maybeWarmUpdates();
+  shell.refreshData({ plugins: true, skills: true, settings: !state.mirrorLoaded }, { preserveScroll: true });
 }
 
 function makeSkeletonGrid(count = 6) {
@@ -519,7 +729,7 @@ function openManualInstallPluginModal(root, ctx, onInstalled) {
         if (onInstalled) {
           onInstalled(res);
         } else {
-          renderPlugins(root, ctx);
+          renderPlugins(root, ctx, { refresh: { plugins: true }, preserveScroll: true });
         }
       } catch (e) {
         toast(e.message || "安装失败");
@@ -538,24 +748,24 @@ function openManualInstallPluginModal(root, ctx, onInstalled) {
 }
 
 function renderWorkbenchPluginsTab(stage, root, ctx, bundle) {
-  const { community, builtins, dshRuntimeMap, permsMap, dshStatus, outdatedCount, buildDshDiscover } = bundle;
+  const { community, builtins, dshRuntimeMap, permsMap, dshStatus, outdatedCount, buildDshDiscover, loading = false } = bundle;
   const enabledBuiltins = builtins.filter((b) => b.enabled).length;
 
   const subToggle = el("div", { class: "pm-seg-group", role: "tablist", "aria-label": "工作台插件视图" },
     el("button", {
       type: "button",
       class: "pm-seg-btn" + (state.pluginSubMode === "market" ? " is-active" : ""),
-      onClick: () => { state.pluginSubMode = "market"; renderPlugins(root, ctx); },
+      onClick: () => { state.pluginSubMode = "market"; renderPlugins(root, ctx, { preserveScroll: true }); },
     }, "市场"),
     el("button", {
       type: "button",
       class: "pm-seg-btn" + (state.pluginSubMode === "installed" ? " is-active" : ""),
-      onClick: () => { state.pluginSubMode = "installed"; renderPlugins(root, ctx); },
+      onClick: () => { state.pluginSubMode = "installed"; renderPlugins(root, ctx, { preserveScroll: true }); },
     }, outdatedCount > 0 ? `已安装 (${community.length}) · ${outdatedCount} 更新` : `已安装 (${community.length})`),
     el("button", {
       type: "button",
       class: "pm-seg-btn" + (state.pluginSubMode === "builtin" ? " is-active" : ""),
-      onClick: () => { state.pluginSubMode = "builtin"; renderPlugins(root, ctx); },
+      onClick: () => { state.pluginSubMode = "builtin"; renderPlugins(root, ctx, { preserveScroll: true }); },
     }, `内置模块 (${enabledBuiltins}/${builtins.length})`)
   );
 
@@ -571,7 +781,7 @@ function renderWorkbenchPluginsTab(stage, root, ctx, bundle) {
     onImported: () => {
       state.lastCheck = null;
       ctx?.refreshNav?.();
-      renderPlugins(root, ctx);
+      renderPlugins(root, ctx, { refresh: { plugins: true }, preserveScroll: true });
     },
   });
 
@@ -597,7 +807,9 @@ function renderWorkbenchPluginsTab(stage, root, ctx, bundle) {
     state.pluginSubMode === "installed" ? dshDiscover.box : null
   ));
 
-  if (state.pluginSubMode === "builtin") {
+  if (loading) {
+    stage.appendChild(makeSkeletonGrid(4));
+  } else if (state.pluginSubMode === "builtin") {
     renderBuiltinTab(stage, ctx, builtins);
   } else {
     renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap, dshStatus);
@@ -965,7 +1177,7 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
           type: "button",
           class: "pm-act done",
           title: "查看已安装管理",
-          onClick: (ev) => { ev.stopPropagation(); state.pluginSubMode = "installed"; renderPlugins(root, ctx); },
+          onClick: (ev) => { ev.stopPropagation(); state.pluginSubMode = "installed"; renderPlugins(root, ctx, { preserveScroll: true }); },
         }, "已安装");
       } else {
         actBtn = el("button", {
@@ -1195,7 +1407,7 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
   const runCheckUpdates = async () => {
     if (state.checkingUpdates || state.updatingAll || state.busyIds.size > 0) return;
     state.checkingUpdates = true;
-    renderPlugins(root, ctx);
+    renderPlugins(root, ctx, { preserveScroll: true });
     try {
       const res = await api("POST", "/api/plugins/check", {});
       state.lastCheck = { at: res.at, outdatedCount: res.outdatedCount, plugins: res.plugins || [] };
@@ -1216,14 +1428,14 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
       toast("检查更新失败：" + e.message);
     } finally {
       state.checkingUpdates = false;
-      if (root.isConnected) renderPlugins(root, ctx);
+      if (root.isConnected) renderPlugins(root, ctx, { preserveScroll: true });
     }
   };
 
   const runUpdateSingle = async (c) => {
     if (state.busyIds.has(c.id) || state.updatingAll) return;
     state.busyIds.add(c.id);
-    renderPlugins(root, ctx);
+    renderPlugins(root, ctx, { preserveScroll: true });
     try {
       const res = await api("POST", `/api/plugins/${encodeURIComponent(c.id)}/update`, {});
       if (res.updates) state.lastCheck = res.updates;
@@ -1233,14 +1445,14 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
       toast(`更新「${c.name}」失败：${e.message}`);
     } finally {
       state.busyIds.delete(c.id);
-      if (root.isConnected) renderPlugins(root, ctx);
+      if (root.isConnected) renderPlugins(root, ctx, { refresh: { plugins: true }, renderNow: true, preserveScroll: true });
     }
   };
 
   const runUpdateAll = async () => {
     if (state.updatingAll || state.checkingUpdates || state.busyIds.size > 0) return;
     state.updatingAll = true;
-    renderPlugins(root, ctx);
+    renderPlugins(root, ctx, { preserveScroll: true });
     try {
       const res = await api("POST", "/api/plugins/update", {});
       if (res.updates) state.lastCheck = res.updates;
@@ -1258,7 +1470,7 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
       toast("批量更新失败：" + e.message);
     } finally {
       state.updatingAll = false;
-      if (root.isConnected) renderPlugins(root, ctx);
+      if (root.isConnected) renderPlugins(root, ctx, { refresh: { plugins: true }, renderNow: true, preserveScroll: true });
     }
   };
 
@@ -1287,7 +1499,7 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
     stage.appendChild(el("div", { class: "card col", style: { gap: "8px", alignItems: "center", padding: "28px 16px" } },
       el("span", { class: "muted" }, "暂无已安装的工作台插件"),
       el("div", { class: "row", style: { gap: "8px" } },
-        el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => { state.pluginSubMode = "market"; renderPlugins(root, ctx); } }, "浏览市场"),
+        el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => { state.pluginSubMode = "market"; renderPlugins(root, ctx, { preserveScroll: true }); } }, "浏览市场"),
         el("button", { type: "button", class: "btn btn-sm", onClick: () => openManualInstallPluginModal(root, ctx) }, "＋ 手动安装")
       )
     ));
@@ -1316,7 +1528,7 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
         await api("PATCH", `/api/plugins/community:${encodeURIComponent(c.id)}`, { enabled: chk.checked });
         ctx.refreshNav?.();
         pulseAnchor();
-        renderPlugins(root, ctx);
+        renderPlugins(root, ctx, { refresh: { plugins: true }, preserveScroll: true });
       } catch (e) {
         chk.checked = !chk.checked;
         toast(e.message);
@@ -1411,7 +1623,7 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
             await api("DELETE", `/api/plugins/${encodeURIComponent(c.id)}`);
             state.lastCheck = null;
             ctx.refreshNav?.();
-            renderPlugins(root, ctx);
+            renderPlugins(root, ctx, { refresh: { plugins: true }, preserveScroll: true });
             pulseAnchor(null, "muted");
           },
         }, "卸载")

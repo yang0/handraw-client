@@ -4,7 +4,39 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
+	"time"
+
+	"github.com/yang0/handraw-client/internal/store"
 )
+
+const ownAliasesCacheTTL = 30 * time.Second
+
+type ownLocalSnapshot struct {
+	styleVer  uint64
+	layoutVer uint64
+	pubVer    uint64
+	siteBase  string
+	tokenFP   string
+	builtAt   time.Time
+	styles    []ownLocalRes
+	layouts   []ownLocalRes
+	pubCodes  map[string]string
+}
+
+var (
+	ownAliasesCacheMu  sync.Mutex
+	ownAliasesCacheGen uint64
+	ownLocalCache      = map[*store.DB]*ownLocalSnapshot{}
+)
+
+// invalidateOwnCommunityAliases clears the in-memory own-resource alias snapshot.
+func invalidateOwnCommunityAliases() {
+	ownAliasesCacheMu.Lock()
+	ownAliasesCacheGen++
+	ownLocalCache = map[*store.DB]*ownLocalSnapshot{}
+	ownAliasesCacheMu.Unlock()
+}
 
 // ownCommunityAliases maps community codes (upper-case) that were published
 // from the user's own personal styles/layouts to the local resource code
@@ -49,11 +81,33 @@ type ownLocalRes struct {
 	docID, remoteID, code, name string
 }
 
-func (s *Server) ownCommunityAliases(snap communityCatalogSnapshot) ownAliases {
-	out := ownAliases{styles: map[string]string{}, layouts: map[string]string{}}
+func (s *Server) loadOwnLocalSnapshot() *ownLocalSnapshot {
 	if s.DB == nil {
-		return out
+		return &ownLocalSnapshot{pubCodes: map[string]string{}}
 	}
+	styleVer := s.DB.DocsKindVersion("style")
+	layoutVer := s.DB.DocsKindVersion("layout")
+	pubVer := s.DB.DocsKindVersion(publishStateKind)
+	siteBase, tokenFP := "", ""
+	if s.Site != nil {
+		siteBase = s.Site.Base()
+		tokenFP = s.Site.TokenFingerprint()
+	}
+
+	ownAliasesCacheMu.Lock()
+	if ent, ok := ownLocalCache[s.DB]; ok && ent != nil &&
+		ent.styleVer == styleVer &&
+		ent.layoutVer == layoutVer &&
+		ent.pubVer == pubVer &&
+		ent.siteBase == siteBase &&
+		ent.tokenFP == tokenFP &&
+		time.Since(ent.builtAt) < ownAliasesCacheTTL {
+		ownAliasesCacheMu.Unlock()
+		return ent
+	}
+	gen := ownAliasesCacheGen
+	ownAliasesCacheMu.Unlock()
+
 	load := func(kind string) []ownLocalRes {
 		docs, err := s.DB.ListDocs(kind, false)
 		if err != nil {
@@ -78,24 +132,65 @@ func (s *Server) ownCommunityAliases(snap communityCatalogSnapshot) ownAliases {
 			if strings.TrimSpace(code) == "" {
 				continue
 			}
-			list = append(list, ownLocalRes{docID: d.ID, remoteID: d.RemoteID, code: code,
-				name: firstStr(d.Name, v.NameZh, v.GenerationName, v.Name)})
+			list = append(list, ownLocalRes{
+				docID:    d.ID,
+				remoteID: d.RemoteID,
+				code:     code,
+				name:     firstStr(d.Name, v.NameZh, v.GenerationName, v.Name),
+			})
 		}
 		return list
 	}
+
+	pubCodes := map[string]string{}
+	if pubDocs, err := s.DB.ListDocs(publishStateKind, false); err == nil {
+		for _, d := range pubDocs {
+			if len(d.Data) <= 2 {
+				continue
+			}
+			var pub struct {
+				Code string `json:"code"`
+			}
+			if json.Unmarshal(d.Data, &pub) == nil && strings.TrimSpace(pub.Code) != "" {
+				pubCodes[d.ID] = strings.ToUpper(strings.TrimSpace(pub.Code))
+			}
+		}
+	}
+
+	snap := &ownLocalSnapshot{
+		styleVer:  styleVer,
+		layoutVer: layoutVer,
+		pubVer:    pubVer,
+		siteBase:  siteBase,
+		tokenFP:   tokenFP,
+		builtAt:   time.Now(),
+		styles:    load("style"),
+		layouts:   load("layout"),
+		pubCodes:  pubCodes,
+	}
+
+	ownAliasesCacheMu.Lock()
+	if ownAliasesCacheGen == gen {
+		ownLocalCache[s.DB] = snap
+	}
+	ownAliasesCacheMu.Unlock()
+	return snap
+}
+
+func (s *Server) ownCommunityAliases(snap communityCatalogSnapshot) ownAliases {
+	out := ownAliases{styles: map[string]string{}, layouts: map[string]string{}}
+	if s.DB == nil {
+		return out
+	}
+	localSnap := s.loadOwnLocalSnapshot()
 	type remote struct {
 		code, name, personalID string
 		mine                   bool
 	}
-	build := func(kind string, locals []ownLocalRes, remotes []remote, dst map[string]string) {
+	build := func(locals []ownLocalRes, remotes []remote, dst map[string]string) {
 		for _, l := range locals {
-			if raw := s.publishedState(l.docID); raw != nil {
-				var pub struct {
-					Code string `json:"code"`
-				}
-				if json.Unmarshal(raw, &pub) == nil && strings.TrimSpace(pub.Code) != "" {
-					dst[strings.ToUpper(strings.TrimSpace(pub.Code))] = l.code
-				}
+			if commCode := localSnap.pubCodes[l.docID]; commCode != "" {
+				dst[commCode] = l.code
 			}
 		}
 		byRemote := map[string]string{}
@@ -126,12 +221,12 @@ func (s *Server) ownCommunityAliases(snap communityCatalogSnapshot) ownAliases {
 	for _, st := range snap.Styles {
 		rs = append(rs, remote{st.Number, firstStr(st.NameZh, st.GenerationName), st.PersonalResourceID, st.IsMine})
 	}
-	build("style", load("style"), rs, out.styles)
+	build(localSnap.styles, rs, out.styles)
 	var rl []remote
 	for _, l := range snap.Layouts {
 		rl = append(rl, remote{l.ID, l.Name, l.PersonalResourceID, l.IsMine})
 	}
-	build("layout", load("layout"), rl, out.layouts)
+	build(localSnap.layouts, rl, out.layouts)
 	return out
 }
 

@@ -209,3 +209,70 @@ func TestOwnPublishedResourcesAreNotDuplicated(t *testing.T) {
 		t.Fatalf("other user's code must not be rewritten, got %q", got)
 	}
 }
+
+func TestOwnCommunityAliasesAndPackCacheInvalidation(t *testing.T) {
+	srv, cancel := setupTestServer(t, "http://127.0.0.1:1")
+	defer cancel()
+
+	// 1. Pack cache returns identical pointer while docsVer is unchanged.
+	p1, err := srv.pack()
+	if err != nil {
+		t.Fatalf("pack 1: %v", err)
+	}
+	p2, err := srv.pack()
+	if err != nil || p2 != p1 {
+		t.Fatalf("expected cached pack pointer reuse when docsVer unchanged")
+	}
+
+	// 2. Own local snapshot cache reuses instance while docsVer is unchanged.
+	snap1 := srv.loadOwnLocalSnapshot()
+	snap2 := srv.loadOwnLocalSnapshot()
+	if snap1 != snap2 {
+		t.Fatalf("expected cached ownLocalSnapshot reuse when docsVer unchanged")
+	}
+
+	// 3. Adding a custom style bumps DocsVersion -> invalidates BOTH pack and ownLocalSnapshot.
+	stData, _ := json.Marshal(resources.Style{
+		Number:         "MY-S-901",
+		GroupCode:      "MY",
+		NameZh:         "缓存测试画风",
+		GenerationName: "缓存测试画风",
+		Traits:         "水彩颗粒",
+		Source:         "mine",
+	})
+	if err := srv.DB.PutDoc(&store.Doc{Kind: "style", ID: "mine:cache-901", Name: "缓存测试画风", Data: stData}); err != nil {
+		t.Fatal(err)
+	}
+	p3, err := srv.pack()
+	if err != nil {
+		t.Fatalf("pack 3: %v", err)
+	}
+	if p3 == p1 {
+		t.Fatalf("expected pack cache invalidated after style PutDoc")
+	}
+	if _, ok := p3.Style("MY-S-901"); !ok {
+		t.Fatalf("expected new custom style MY-S-901 in refreshed pack")
+	}
+	snap3 := srv.loadOwnLocalSnapshot()
+	if snap3 == snap1 || len(snap3.styles) != 1 || snap3.styles[0].code != "MY-S-901" {
+		t.Fatalf("expected refreshed ownLocalSnapshot with MY-S-901, got %+v", snap3)
+	}
+
+	// 4. Publishing state mutation bumps DocsVersion -> refreshes pubCodes immediately without N+1.
+	pubData, _ := json.Marshal(map[string]any{"code": "USR-S901"})
+	if err := srv.DB.PutDoc(&store.Doc{Kind: publishStateKind, ID: "mine:cache-901", Name: "缓存测试画风", Data: pubData}); err != nil {
+		t.Fatal(err)
+	}
+	aliases := srv.ownCommunityAliases(communityCatalogSnapshot{})
+	if local, ok := aliases.lookup("style", "USR-S901"); !ok || local != "MY-S-901" {
+		t.Fatalf("expected USR-S901 -> MY-S-901 from publish state, got ok=%v local=%q", ok, local)
+	}
+
+	// 5. Explicit invalidation helper drops snapshot immediately.
+	snap4 := srv.loadOwnLocalSnapshot()
+	invalidateOwnCommunityAliases()
+	snap5 := srv.loadOwnLocalSnapshot()
+	if snap5 == snap4 {
+		t.Fatalf("expected invalidateOwnCommunityAliases to force reload")
+	}
+}

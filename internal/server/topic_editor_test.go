@@ -3234,3 +3234,90 @@ func TestTopicEditorWindvaneFairRankingAndPromptFraming(t *testing.T) {
 		t.Fatalf("did not expect low raw likes on windvane line in LLM prompt, got:\n%s", sent)
 	}
 }
+
+func TestTopicEditorLocalPoolArchiveNormalizedFastPath(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	archPayload, _ := json.Marshal(map[string]any{
+		"items": []map[string]any{
+			{
+				"id":        "arch_norm_1",
+				"title":     "小红书爆款手绘时间轴拆解",
+				"summary":   "用一页图看懂AI工作流进化",
+				"sourceUrl": "https://www.xiaohongshu.com/explore/norm1",
+				"metrics":   map[string]any{"likes": 3200, "collects": 2100},
+			},
+			{
+				"id":        "arch_norm_2",
+				"title":     "抖音口播钩子黄金三秒",
+				"summary":   "前3秒反常识留存翻倍",
+				"sourceUrl": "https://www.douyin.com/video/norm2",
+				"metrics":   map[string]any{"likes": 5100, "collects": 800},
+			},
+		},
+	})
+	if err := srv.DB.PutViralArchiveVersion(store.ViralArchiveVersion{
+		ID:        "ver_norm_1",
+		CacheKey:  "xhs:topic:norm",
+		Action:    "xhs_insight",
+		Scope:     "topic",
+		Label:     "小红书爆款洞察",
+		ItemCount: 2,
+		Payload:   archPayload,
+		FetchedAt: now,
+	}); err != nil {
+		t.Fatalf("PutViralArchiveVersion: %v", err)
+	}
+	if !srv.DB.IsViralArchivePostsBackfillReady() {
+		t.Fatalf("expected fresh DB archive backfill ready")
+	}
+
+	// Count-only request skips fetching archive rows while reporting accurate counts.Archive.
+	cntRes := srv.collectLocalTopicPoolWithOpts(localTopicPoolOptions{
+		Sources:        []string{"vault"},
+		IncludeCounts:  true,
+		LimitPerSource: 10,
+	})
+	if cntRes.Counts.Archive != 2 {
+		t.Fatalf("expected counts.Archive=2, got %d", cntRes.Counts.Archive)
+	}
+	for _, it := range cntRes.Items {
+		if it.SourceType == "archive" {
+			t.Fatalf("count-only request must not return archive items, got %+v", it)
+		}
+	}
+
+	// Archive query returns normalized rows with engagement ordering.
+	archRes := srv.collectLocalTopicPoolWithOpts(localTopicPoolOptions{
+		Sources:        []string{"archive"},
+		IncludeCounts:  true,
+		LimitPerSource: 10,
+	})
+	if len(archRes.Items) != 2 {
+		t.Fatalf("expected 2 archive items, got %d", len(archRes.Items))
+	}
+	if archRes.Items[0].Title != "小红书爆款手绘时间轴拆解" {
+		t.Fatalf("expected higher engagement score (likes+collects*2) first, got %+v", archRes.Items[0])
+	}
+
+	// Short keyword uses FTS/LIKE fast path and filters cleanly.
+	kwRes := srv.collectLocalTopicPoolWithOpts(localTopicPoolOptions{
+		Sources:        []string{"archive"},
+		Query:          "时间轴",
+		LimitPerSource: 10,
+	})
+	if len(kwRes.Items) != 1 || kwRes.Items[0].ID != "arch_norm_1" {
+		t.Fatalf("expected short keyword match arch_norm_1, got %+v", kwRes.Items)
+	}
+
+	// Multi-word OR query still matches via matchesKW.
+	multiRes := srv.collectLocalTopicPoolWithOpts(localTopicPoolOptions{
+		Sources:        []string{"archive"},
+		Query:          "时间轴,钩子",
+		LimitPerSource: 10,
+	})
+	if len(multiRes.Items) != 2 {
+		t.Fatalf("expected multi-word OR query to match both items, got %d", len(multiRes.Items))
+	}
+}

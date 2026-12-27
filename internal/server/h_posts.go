@@ -153,9 +153,20 @@ func (s *Server) savePost(doc *store.Doc, p postData) error {
 // resolvePostImages returns usable (done, on-disk) images in post order.
 func (s *Server) resolvePostImages(p postData) []postImageView {
 	out := []postImageView{}
+	if len(p.Images) == 0 {
+		return out
+	}
+	ids := make([]string, len(p.Images))
+	for i, ref := range p.Images {
+		ids[i] = ref.ImageID
+	}
+	byID, err := s.DB.ImagesByIDs(ids)
+	if err != nil {
+		return out
+	}
 	for _, ref := range p.Images {
-		im, err := s.DB.GetImage(ref.ImageID)
-		if err != nil || im.Status != "done" || im.Path == "" {
+		im, ok := byID[ref.ImageID]
+		if !ok || im.Status != "done" || im.Path == "" {
 			continue
 		}
 		out = append(out, postImageView{

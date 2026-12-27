@@ -20,13 +20,20 @@ import (
 )
 
 type DB struct {
-	sql       *sql.DB
-	path      string
-	mu        sync.Mutex // serialize writes; SQLite allows one writer
-	docsGen   atomic.Uint64
-	closeOnce sync.Once
-	closeCh   chan struct{}
-	bgWG      sync.WaitGroup
+	sql         *sql.DB
+	path        string
+	mu          sync.Mutex // serialize writes; SQLite allows one writer
+	docsGen     atomic.Uint64
+	docsKindMu  sync.RWMutex
+	docsKindVer map[string]uint64
+	facetsMu    sync.RWMutex
+	facetsValid bool
+	facetsGen   uint64
+	facetsAt    time.Time
+	facetsCache WorksFacets
+	closeOnce   sync.Once
+	closeCh     chan struct{}
+	bgWG        sync.WaitGroup
 }
 
 const schema = `
@@ -63,6 +70,8 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS runs_created ON runs(created_at DESC);
 CREATE INDEX IF NOT EXISTS runs_group ON runs(group_id);
+CREATE INDEX IF NOT EXISTS idx_runs_deleted_created ON runs(deleted_at, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_parent ON runs(parent_id);
 CREATE TABLE IF NOT EXISTS images (
   id TEXT PRIMARY KEY,
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -83,6 +92,7 @@ CREATE TABLE IF NOT EXISTS images (
   meta TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS images_run ON images(run_id, idx);
+CREATE INDEX IF NOT EXISTS idx_images_run_status ON images(run_id, status);
 CREATE TABLE IF NOT EXISTS docs (
   kind TEXT NOT NULL,          -- recipe | canvas | article | style | layout | asset | plugin
   id TEXT NOT NULL,
@@ -96,6 +106,7 @@ CREATE TABLE IF NOT EXISTS docs (
   deleted INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(kind, id)
 );
+CREATE INDEX IF NOT EXISTS idx_docs_kind_deleted_updated ON docs(kind, deleted, updated_at DESC);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS viral_rank_cache (
   cache_key TEXT PRIMARY KEY,
@@ -186,7 +197,7 @@ func Open(path string) (*DB, error) {
 	} {
 		_, _ = d.Exec(ddl)
 	}
-	db := &DB{sql: d, path: path, closeCh: make(chan struct{})}
+	db := &DB{sql: d, path: path, docsKindVer: make(map[string]uint64), closeCh: make(chan struct{})}
 	// Fail fast at startup if the SQLite file or journal directory is read-only (#499).
 	if err := db.ProbeWrite(); err != nil {
 		_ = d.Close()
@@ -215,6 +226,51 @@ func (d *DB) DocsVersion() uint64 {
 		return 0
 	}
 	return d.docsGen.Load()
+}
+
+// DocsKindVersion returns a monotonic counter bumped whenever docs of the given
+// kind are mutated via this DB handle (#958).
+func (d *DB) DocsKindVersion(kind string) uint64 {
+	if d == nil || kind == "" {
+		return 0
+	}
+	d.docsKindMu.RLock()
+	v := d.docsKindVer[kind]
+	d.docsKindMu.RUnlock()
+	return v
+}
+
+func (d *DB) bumpDocKind(kind string) {
+	if d == nil {
+		return
+	}
+	d.docsGen.Add(1)
+	if kind == "" {
+		return
+	}
+	d.docsKindMu.Lock()
+	if d.docsKindVer == nil {
+		d.docsKindVer = make(map[string]uint64)
+	}
+	d.docsKindVer[kind]++
+	d.docsKindMu.Unlock()
+}
+
+func (d *DB) bumpDocKinds(kinds map[string]bool) {
+	if d == nil || len(kinds) == 0 {
+		return
+	}
+	d.docsGen.Add(1)
+	d.docsKindMu.Lock()
+	if d.docsKindVer == nil {
+		d.docsKindVer = make(map[string]uint64)
+	}
+	for k := range kinds {
+		if k != "" {
+			d.docsKindVer[k]++
+		}
+	}
+	d.docsKindMu.Unlock()
 }
 
 // FileModTimeUnixNano returns the latest on-disk modification timestamp (main DB or WAL)
@@ -336,7 +392,11 @@ func (d *DB) InsertRun(r *Run, images []Image) error {
 	if _, err := tx.Exec(`INSERT INTO runs_fts (run_id, text) VALUES (?, ?)`, r.ID, text); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.invalidateWorksFacets()
+	return nil
 }
 
 // UpdateRun sets the given columns. Only whitelisted columns are accepted.
@@ -401,12 +461,18 @@ func (d *DB) RenameImagePath(oldPath, newPath, oldThumb, newThumb string) ([]str
 			nextThumb = newClean
 		}
 		if _, err := d.sql.Exec(`UPDATE images SET path = ?, thumb = ?, updated_at = ? WHERE id = ?`, newClean, nextThumb, now, h.id); err != nil {
+			if len(runIDs) > 0 {
+				d.invalidateWorksFacets()
+			}
 			return runIDs, err
 		}
 		if h.runID != "" && !seenRuns[h.runID] {
 			seenRuns[h.runID] = true
 			runIDs = append(runIDs, h.runID)
 		}
+	}
+	if len(runIDs) > 0 {
+		d.invalidateWorksFacets()
 	}
 	return runIDs, nil
 }
@@ -440,6 +506,9 @@ func (d *DB) update(table string, allowed map[string]bool, id string, fields map
 	}
 	args = append(args, id)
 	_, err := d.sql.Exec("UPDATE "+table+" SET "+strings.Join(sets, ", ")+" WHERE id = ?", args...)
+	if err == nil && (table == "runs" || table == "images") {
+		d.invalidateWorksFacets()
+	}
 	return err
 }
 
@@ -583,6 +652,66 @@ func (d *DB) ImagesByRunIDs(runIDs []string) (map[string][]Image, error) {
 			}
 			im.Meta = json.RawMessage(meta)
 			res[im.RunID] = append(res[im.RunID], im)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return res, nil
+}
+
+// ImagesByIDs fetches images by ID in deduped, chunked batches to avoid N+1
+// round-trips in callers such as resolvePostImages (#958).
+func (d *DB) ImagesByIDs(ids []string) (map[string]Image, error) {
+	res := make(map[string]Image, len(ids))
+	if d == nil || d.sql == nil || len(ids) == 0 {
+		return res, nil
+	}
+	seen := make(map[string]struct{}, len(ids))
+	clean := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		clean = append(clean, id)
+	}
+	if len(clean) == 0 {
+		return res, nil
+	}
+	const chunkSize = 400
+	for start := 0; start < len(clean); start += chunkSize {
+		end := start + chunkSize
+		if end > len(clean) {
+			end = len(clean)
+		}
+		batch := clean[start:end]
+		placeholders := make([]string, len(batch))
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		q := `SELECT id, run_id, idx, status, path, thumb, width, height, sha256, theme, prompt, error, remote_task_id, cost_cents, created_at, updated_at, meta FROM images WHERE id IN (` + strings.Join(placeholders, ",") + `)`
+		rows, err := d.sql.Query(q, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var im Image
+			var meta string
+			if err := rows.Scan(&im.ID, &im.RunID, &im.Idx, &im.Status, &im.Path, &im.Thumb, &im.Width, &im.Height, &im.SHA256, &im.Theme, &im.Prompt, &im.Error, &im.RemoteTaskID, &im.CostCents, &im.CreatedAt, &im.UpdatedAt, &meta); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			im.Meta = json.RawMessage(meta)
+			res[im.ID] = im
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -758,6 +887,53 @@ func (d *DB) ListRuns(q RunQuery) ([]Run, int, error) {
 	return out, total, nil
 }
 
+// ListRunsByParent returns non-deleted direct child runs for parentID ordered
+// newest first, hydrating images and org metadata consistently with ListRuns (#958).
+func (d *DB) ListRunsByParent(parentID string) ([]Run, error) {
+	parentID = strings.TrimSpace(parentID)
+	if parentID == "" || d == nil || d.sql == nil {
+		return []Run{}, nil
+	}
+	rows, err := d.sql.Query(`SELECT `+runCols+` FROM runs WHERE parent_id = ? AND deleted_at = '' ORDER BY created_at DESC`, parentID)
+	if err != nil {
+		return nil, err
+	}
+	var out []Run
+	var runIDs []string
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out = append(out, r)
+		runIDs = append(runIDs, r.ID)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if len(runIDs) > 0 {
+		byRun, err := d.ImagesByRunIDs(runIDs)
+		if err != nil {
+			return nil, err
+		}
+		for i := range out {
+			if imgs := byRun[out[i].ID]; imgs != nil {
+				out[i].Images = imgs
+			} else {
+				out[i].Images = []Image{}
+			}
+		}
+		d.hydrateRunsOrg(out)
+	}
+	if out == nil {
+		out = []Run{}
+	}
+	return out, nil
+}
+
 // ActiveImages returns images still queued or running (to resume after restart).
 func (d *DB) ActiveImages() ([]Image, error) {
 	rows, err := d.sql.Query(`SELECT id, run_id, idx, status, path, thumb, width, height, sha256, theme, prompt, error, remote_task_id, cost_cents, created_at, updated_at, meta FROM images WHERE status IN ('queued','running') ORDER BY created_at, idx`)
@@ -920,6 +1096,7 @@ func (d *DB) deleteDoomedRunsTx(doomed []Run) ([]Run, error) {
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	d.invalidateWorksFacets()
 	return doomed, nil
 }
 
@@ -973,7 +1150,11 @@ func (d *DB) SetRunCoverImage(runID, imageID string) error {
 	if _, err := tx.Exec(`UPDATE runs SET updated_at = ? WHERE id = ?`, Now(), runID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.invalidateWorksFacets()
+	return nil
 }
 
 func (d *DB) DeleteRunImage(runID, imageID string) (Image, error) {
@@ -1039,6 +1220,7 @@ func (d *DB) DeleteRunImage(runID, imageID string) (Image, error) {
 	if err := tx.Commit(); err != nil {
 		return Image{}, err
 	}
+	d.invalidateWorksFacets()
 	return target, nil
 }
 
@@ -1146,7 +1328,7 @@ ON CONFLICT(kind, id) DO UPDATE SET name=excluded.name, data=excluded.data, upda
  remote_id=excluded.remote_id, remote_rev=excluded.remote_rev, dirty=excluded.dirty, deleted=excluded.deleted`,
 		doc.Kind, doc.ID, doc.Name, rawOr(doc.Data, "{}"), doc.CreatedAt, doc.UpdatedAt, doc.RemoteID, doc.RemoteRev, boolInt(doc.Dirty), boolInt(doc.Deleted))
 	if err == nil {
-		d.docsGen.Add(1)
+		d.bumpDocKind(doc.Kind)
 	}
 	return err
 }
@@ -1197,9 +1379,28 @@ func (d *DB) DeleteDocHard(kind, id string) error {
 	defer d.mu.Unlock()
 	_, err := d.sql.Exec(`DELETE FROM docs WHERE kind = ? AND id = ?`, kind, id)
 	if err == nil {
-		d.docsGen.Add(1)
+		d.bumpDocKind(kind)
 	}
 	return err
+}
+
+// HasDirtyDocKinds reports whether any document in the given kinds has dirty = 1 (#958).
+func (d *DB) HasDirtyDocKinds(kinds ...string) (bool, error) {
+	if d == nil || d.sql == nil || len(kinds) == 0 {
+		return false, nil
+	}
+	placeholders := make([]string, len(kinds))
+	args := make([]any, len(kinds))
+	for i, k := range kinds {
+		placeholders[i] = "?"
+		args[i] = k
+	}
+	var exists int
+	q := `SELECT EXISTS(SELECT 1 FROM docs WHERE kind IN (` + strings.Join(placeholders, ",") + `) AND dirty = 1 LIMIT 1)`
+	if err := d.sql.QueryRow(q, args...).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists == 1, nil
 }
 
 // ---------- kv ----------
@@ -1370,10 +1571,12 @@ func (d *DB) RewritePathPrefix(oldRoot, newRoot string) (PathRewriteStats, error
 		}
 		rows.Close()
 	}
+	docKinds := map[string]bool{}
 	for _, u := range docUpdates {
 		if _, err := tx.Exec(`UPDATE docs SET data = ? WHERE kind = ? AND id = ?`, u.data, u.kind, u.id); err != nil {
 			return stats, err
 		}
+		docKinds[u.kind] = true
 		stats.Docs++
 	}
 
@@ -1381,7 +1584,10 @@ func (d *DB) RewritePathPrefix(oldRoot, newRoot string) (PathRewriteStats, error
 		return stats, err
 	}
 	if stats.Docs > 0 {
-		d.docsGen.Add(1)
+		d.bumpDocKinds(docKinds)
+	}
+	if stats.Runs > 0 || stats.Images > 0 {
+		d.invalidateWorksFacets()
 	}
 	return stats, nil
 }

@@ -1,4 +1,4 @@
-import { api, bindIntentPrefetch, bindLocalImgFallback, bindRemoteImgRetry, clear, closeModal, confirmModal, copyText, el, galleryImg, inkFeedback, localImg, onEvent, openURL, packImg, prefetchApi, pulseAnchor, showModal, toast, toWebp } from "../api.js";
+import { api, bindIntentPrefetch, bindLocalImgFallback, bindRemoteImgRetry, clear, closeModal, confirmModal, copyText, el, galleryImg, getCachedApi, inkFeedback, localImg, onEvent, openURL, packImg, prefetchApi, pulseAnchor, showModal, toast, toWebp } from "../api.js";
 import { categoryDefaultPrice, createSectionAutoShareToggle, getAutoShareSnapshot } from "../autoshare.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -41,7 +41,7 @@ function categoryName(value) {
 }
 
 // Add categories using the existing atlas sidebar and card styles.
-function drawCatalog(stage, { kind, title, allLabel, items, groupKey, groupLabel, groups = [], card, before, empty }) {
+function drawCatalog(stage, { kind, title, allLabel, items, groupKey, groupLabel, groups = [], card, before, empty, observerScope = null }) {
   const categories = new Map(groups.map((g) => [g.key, { ...g, count: 0 }]));
   for (const item of items) {
     const key = groupKey(item) || "other";
@@ -52,10 +52,20 @@ function drawCatalog(stage, { kind, title, allLabel, items, groupKey, groupLabel
   const nav = el("div", { class: "atlas-groups", role: "group", "aria-label": `${title}分类` });
   const right = el("div");
   const grid = masonry();
+  const sentinel = el("div", { style: { height: "20px" } });
   if (before) right.appendChild(before);
   right.appendChild(grid);
+  right.appendChild(sentinel);
   if (categories.size > 1) stage.appendChild(el("div", { class: "atlas-wrap" }, nav, right));
   else stage.appendChild(right);
+
+  let catalogIo = null;
+  const stopCatalogObserver = () => {
+    if (!catalogIo) return;
+    if (observerScope) observerScope.disconnect(catalogIo);
+    else catalogIo.disconnect();
+    catalogIo = null;
+  };
 
   for (const group of [{ key: "", label: allLabel, count: items.length }, ...categories.values()]) {
     nav.appendChild(el("button", {
@@ -64,6 +74,7 @@ function drawCatalog(stage, { kind, title, allLabel, items, groupKey, groupLabel
     }, el("span", null, categoryName(group.label)), el("span", { class: "muted" }, String(group.count))));
   }
   function paint() {
+    stopCatalogObserver();
     nav.querySelectorAll("button").forEach((button) => {
       const selected = button.dataset.group === state.groups[kind];
       button.classList.toggle("active", selected);
@@ -77,11 +88,31 @@ function drawCatalog(stage, { kind, title, allLabel, items, groupKey, groupLabel
       (!query || JSON.stringify(item).toLowerCase().includes(query))
     );
     if (!visible.length) {
+      sentinel.hidden = true;
       const emptyNode = typeof empty === "function" ? empty(selected) : empty;
       grid.appendChild(query ? el("div", { class: "card muted" }, "没有找到匹配的资源")
         : emptyNode instanceof Node ? emptyNode : el("div", { class: "card muted" }, emptyNode || "这个分类暂时没有资源"));
-    } else {
-      visible.forEach((item) => grid.appendChild(card(item)));
+      return;
+    }
+    let offset = 0;
+    const batchSize = 24;
+    const appendBatch = () => {
+      const slice = visible.slice(offset, offset + batchSize);
+      offset += slice.length;
+      slice.forEach((item) => grid.appendChild(card(item)));
+      if (offset >= visible.length) {
+        sentinel.hidden = true;
+        stopCatalogObserver();
+      }
+    };
+    sentinel.hidden = false;
+    appendBatch();
+    if (offset < visible.length) {
+      catalogIo = new IntersectionObserver((entries) => {
+        if (entries.some((e) => e.isIntersecting)) appendBatch();
+      }, { rootMargin: "300px" });
+      if (observerScope) observerScope.track(catalogIo);
+      catalogIo.observe(sentinel);
     }
   }
   paint();
@@ -114,18 +145,51 @@ export async function renderAtlas(root, ctx, params = {}) {
   const destination = ctx.pickResource ? document.createDocumentFragment() : root;
   if (destination === root) clear(root);
 
-  const summary = await api("GET", "/api/resources/summary").catch(() => ({ groups: [], counts: {} }));
-  if (root.atlasRender !== renderKey || ctx.gallerySignal?.aborted) return;
-  const tabs = [
-    ["styles", `画风 (${summary.counts?.styles || 0})`],
-    ["layouts", `图型 (${summary.counts?.layouts || 0})`],
-    ["colors", `主题色 (${summary.counts?.colors || 0})`],
-    ["tones", `影调 (${summary.counts?.tones || 0})`],
-  ];
-  if (!tabs.some(([k]) => k === state.tab)) state.tab = "styles";
+  const validTabKeys = new Set(["styles", "layouts", "colors", "tones"]);
+  if (!validTabKeys.has(state.tab)) state.tab = "styles";
 
+  let observerGen = 0;
+  const activeObservers = new Set();
+  const observerScope = {
+    gen: () => observerGen,
+    isCurrent: (g) => g === observerGen && root.atlasRender === renderKey && !ctx.gallerySignal?.aborted,
+    track(io) {
+      if (io) activeObservers.add(io);
+      return io;
+    },
+    disconnect(io) {
+      if (!io) return;
+      try { io.disconnect(); } catch {}
+      activeObservers.delete(io);
+    },
+    clear() {
+      observerGen++;
+      for (const io of activeObservers) {
+        try { io.disconnect(); } catch {}
+      }
+      activeObservers.clear();
+    },
+  };
+
+  let summary = getCachedApi("/api/resources/summary") || { groups: [], counts: {} };
+  const summaryPromise = api("GET", "/api/resources/summary").catch(() => ({ groups: [], counts: {} }));
+
+  const tabMeta = [
+    ["styles", "画风"],
+    ["layouts", "图型"],
+    ["colors", "主题色"],
+    ["tones", "影调"],
+  ];
+  const tabButtons = new Map();
   const tabBar = el("div", { class: "tabs atlas-tabs" });
-  tabs.forEach(([k, label]) => {
+  const syncTabLabels = (sum) => {
+    const counts = sum?.counts || {};
+    tabMeta.forEach(([k, baseLabel]) => {
+      const btn = tabButtons.get(k);
+      if (btn) btn.textContent = `${baseLabel} (${counts[k] || 0})`;
+    });
+  };
+  tabMeta.forEach(([k, baseLabel]) => {
     const btn = el("button", {
       type: "button",
       class: "tab" + (state.tab === k ? " active" : ""),
@@ -136,7 +200,8 @@ export async function renderAtlas(root, ctx, params = {}) {
         state.tab = k;
         renderAtlas(root, ctx);
       },
-    }, label);
+    }, `${baseLabel} (${summary.counts?.[k] || 0})`);
+    tabButtons.set(k, btn);
     bindIntentPrefetch(btn, () => {
       if (k === "styles") {
         void prefetchApi(styleCatalogPath());
@@ -152,6 +217,48 @@ export async function renderAtlas(root, ctx, params = {}) {
     });
     tabBar.appendChild(btn);
   });
+
+  // Update tab counts as soon as /api/resources/summary resolves (runs in parallel with active catalog).
+  void summaryPromise.then((fresh) => {
+    if (root.atlasRender !== renderKey || ctx.gallerySignal?.aborted) return;
+    summary = fresh || { groups: [], counts: {} };
+    syncTabLabels(summary);
+  });
+
+  // Start the active tab's fetch in parallel with /api/resources/summary.
+  const initialTabPrefetch = (() => {
+    if (state.tab === "styles") {
+      const mineOnly = state.group === MINE;
+      return {
+        tab: "styles",
+        stylesRes: mineOnly ? Promise.resolve({ items: [] }) : api("GET", styleCatalogPath()),
+        mineRes: api("GET", "/api/mine/styles").catch(() => ({ items: [] })),
+        ranking: mineOnly ? Promise.resolve(null) : loadResourceRanking("style").catch(() => null),
+        summary: summaryPromise,
+      };
+    }
+    if (state.tab === "layouts") {
+      return {
+        tab: "layouts",
+        layoutsRes: api("GET", "/api/resources/layouts"),
+        mineRes: api("GET", "/api/mine/layouts").catch(() => ({ items: [] })),
+        ranking: loadResourceRanking("layout").catch(() => null),
+      };
+    }
+    if (state.tab === "colors") {
+      return {
+        tab: "colors",
+        colorsRes: api("GET", "/api/resources/colors"),
+      };
+    }
+    if (state.tab === "tones") {
+      return {
+        tab: "tones",
+        tonesRes: api("GET", "/api/resources/tones"),
+      };
+    }
+    return null;
+  })();
 
   const searchInput = el("input", {
     class: "input",
@@ -257,15 +364,19 @@ export async function renderAtlas(root, ctx, params = {}) {
     }
   });
 
-  async function drawContent() {
+  async function drawContent(prefetched = null) {
+    observerScope.clear();
     clear(stage);
     try {
-      if (state.tab === "styles") await drawStyles(stage, summary.groups || [], ctx, summary.counts?.styles || 0);
-      else if (state.tab === "layouts") await drawLayouts(stage, ctx);
-      else if (state.tab === "colors") await drawColors(stage, ctx);
-      else if (state.tab === "tones") await drawTones(stage, ctx);
+      const p = prefetched && prefetched.tab === state.tab ? prefetched : null;
+      if (state.tab === "styles") await drawStyles(stage, summary.groups || [], ctx, summary.counts?.styles || 0, observerScope, p);
+      else if (state.tab === "layouts") await drawLayouts(stage, ctx, observerScope, p);
+      else if (state.tab === "colors") await drawColors(stage, ctx, observerScope, p);
+      else if (state.tab === "tones") await drawTones(stage, ctx, observerScope, p);
       else if (state.tab === "assets") await drawAssets(stage, ctx);
     } catch (e) {
+      if (root.atlasRender !== renderKey || ctx.gallerySignal?.aborted) return;
+      observerScope.clear();
       clear(stage);
       stage.appendChild(el("div", { class: "card col", style: { gap: "8px", marginTop: "8px" } },
         el("strong", null, "该分类暂时无法加载"),
@@ -280,13 +391,21 @@ export async function renderAtlas(root, ctx, params = {}) {
   const release = () => {
     clearTimeout(timer);
     clearTimeout(eventRefreshTimer);
+    observerScope.clear();
     unsubAtlasEvents();
     ctx.gallerySignal?.removeEventListener("abort", release);
     delete root.releaseAtlas;
   };
   root.releaseAtlas = release;
   ctx.gallerySignal?.addEventListener("abort", release, { once: true });
-  await drawContent();
+  await Promise.all([
+    drawContent(initialTabPrefetch),
+    summaryPromise.then((fresh) => {
+      if (root.atlasRender !== renderKey || ctx.gallerySignal?.aborted) return;
+      summary = fresh || { groups: [], counts: {} };
+      syncTabLabels(summary);
+    }),
+  ]);
   if (root.atlasRender !== renderKey || ctx.gallerySignal?.aborted) return;
   if (destination !== root) {
     root.replaceChildren(destination);
@@ -295,14 +414,20 @@ export async function renderAtlas(root, ctx, params = {}) {
   if (params.openStyle) openStyleDetail(params.openStyle, ctx, () => renderAtlas(root, ctx));
 }
 
-async function drawStyles(stage, groups, ctx, totalStylesCount = 0) {
+async function drawStyles(stage, groups, ctx, totalStylesCount = 0, observerScope = null, prefetched = null) {
+  const myGen = observerScope?.gen?.();
   const mineOnly = state.group === MINE;
-  const [res, mineRes, styleRanking] = await Promise.all([
-    mineOnly ? Promise.resolve({ items: [] })
-      : api("GET", styleCatalogPath()),
-    api("GET", "/api/mine/styles").catch(() => ({ items: [] })),
-    mineOnly ? Promise.resolve(null) : loadResourceRanking("style").catch(() => null),
+  const [res, mineRes, styleRanking, resolvedSummary] = await Promise.all([
+    prefetched?.stylesRes ?? (mineOnly ? Promise.resolve({ items: [] }) : api("GET", styleCatalogPath())),
+    prefetched?.mineRes ?? api("GET", "/api/mine/styles").catch(() => ({ items: [] })),
+    prefetched?.ranking ?? (mineOnly ? Promise.resolve(null) : loadResourceRanking("style").catch(() => null)),
+    prefetched?.summary ?? Promise.resolve(null),
   ]);
+  if (observerScope && myGen !== undefined && !observerScope.isCurrent(myGen)) return;
+  const effectiveGroups = Array.isArray(resolvedSummary?.groups) ? resolvedSummary.groups : groups;
+  const effectiveTotalStylesCount = Number(resolvedSummary?.counts?.styles) > 0
+    ? Number(resolvedSummary.counts.styles)
+    : totalStylesCount;
   const query = state.q.trim().toLowerCase();
   const mineAll = mineRes.items || [];
   const mine = mineAll.filter((m) => !query || JSON.stringify(m).toLowerCase().includes(query));
@@ -327,22 +452,23 @@ async function drawStyles(stage, groups, ctx, totalStylesCount = 0) {
   }, el("span", null, label), el("span", { class: "muted" }, String(count)));
   const fallbackAllCount = Math.max(
     0,
-    groups.filter((g) => g.code !== "MY" && g.code !== "EXCLUSIVE").reduce((total, g) => total + g.count, 0)
+    effectiveGroups.filter((g) => g.code !== "MY" && g.code !== "EXCLUSIVE").reduce((total, g) => total + g.count, 0)
       + mineAll.length
       - minePublishedCodes.size
   );
-  const allStylesCount = Number(totalStylesCount) > 0 ? Number(totalStylesCount) : fallbackAllCount;
+  const allStylesCount = Number(effectiveTotalStylesCount) > 0 ? Number(effectiveTotalStylesCount) : fallbackAllCount;
   const groupNav = el("div", { class: "atlas-groups" },
     groupBtn("", "全部流派", allStylesCount),
     groupBtn(MINE, "我的画风", mineAll.length, " group-mine")
   );
-  groups.filter((g) => g.code !== "MY").forEach((g) => {
+  effectiveGroups.filter((g) => g.code !== "MY").forEach((g) => {
     groupNav.appendChild(groupBtn(g.code, categoryName(g.zh || g.en), g.count));
   });
 
   function drawStylesWrap() {
+    observerScope?.clear();
     clear(stage);
-    drawStyles(stage, groups, ctx, totalStylesCount);
+    drawStyles(stage, effectiveGroups, ctx, effectiveTotalStylesCount, observerScope);
   }
 
   const grid = masonry();
@@ -397,6 +523,7 @@ async function drawStyles(stage, groups, ctx, totalStylesCount = 0) {
     ));
   };
 
+  let styleIo = null;
   const appendBatch = () => {
     const slice = items.slice(offset, offset + batchSize);
     offset += slice.length;
@@ -485,16 +612,24 @@ async function drawStyles(stage, groups, ctx, totalStylesCount = 0) {
       );
       grid.appendChild(card);
     });
-    if (offset >= items.length) sentinel.remove();
+    if (offset >= items.length) {
+      sentinel.remove();
+      if (styleIo) {
+        if (observerScope) observerScope.disconnect(styleIo);
+        else styleIo.disconnect();
+        styleIo = null;
+      }
+    }
   };
 
   appendBatch();
   syncCompareTray();
   if (offset < items.length) {
-    const io = new IntersectionObserver((entries) => {
+    styleIo = new IntersectionObserver((entries) => {
       if (entries.some((e) => e.isIntersecting)) appendBatch();
     }, { rootMargin: "300px" });
-    io.observe(sentinel);
+    if (observerScope) observerScope.track(styleIo);
+    styleIo.observe(sentinel);
   }
 
   const toolbar = mineToolbar([], drawStylesWrap, mineOnly ? "自建的画风只描述视觉语言；登录后会同步到你的网站账号，满意后可以发布到社区。" : "");
@@ -1187,20 +1322,22 @@ async function openStyleDetail(id, ctx, onRefresh) {
   }
 }
 
-async function drawLayouts(stage, ctx) {
-  const reload = () => { clear(stage); drawLayouts(stage, ctx); };
+async function drawLayouts(stage, ctx, observerScope = null, prefetched = null) {
+  const myGen = observerScope?.gen?.();
+  const reload = () => { observerScope?.clear(); clear(stage); drawLayouts(stage, ctx, observerScope); };
   const [res, mineRes, layoutRanking] = await Promise.all([
-    api("GET", "/api/resources/layouts"),
-    api("GET", "/api/mine/layouts").catch(() => ({ items: [] })),
-    loadResourceRanking("layout").catch(() => null),
+    prefetched?.layoutsRes ?? api("GET", "/api/resources/layouts"),
+    prefetched?.mineRes ?? api("GET", "/api/mine/layouts").catch(() => ({ items: [] })),
+    prefetched?.ranking ?? loadResourceRanking("layout").catch(() => null),
   ]);
+  if (observerScope && myGen !== undefined && !observerScope.isCurrent(myGen)) return;
   const mine = (mineRes.items || []).map((l) => ({ ...l, category: "mine", _mine: true }));
   const minePubCodes = new Set(mine.map((m) => String(m?.published?.code || "").toUpperCase()).filter(Boolean));
   const othersRaw = (res.items || []).filter((l) => l.source !== "mine" && !minePubCodes.has(String(l.id || "").toUpperCase()));
   const others = layoutRanking?.order?.length ? rankResourceItems(othersRaw, layoutRanking) : othersRaw;
   const items = [...mine, ...others];
   drawCatalog(stage, {
-    kind: "layouts", title: "图型", allLabel: "全部图型", items,
+    kind: "layouts", title: "图型", allLabel: "全部图型", items, observerScope,
     groups: [{ key: "mine", label: "我的图型" }],
     groupKey: (l) => l.category, groupLabel: (l) => (l.category === "mine" ? "我的图型" : layoutNames[l.category] || l.category),
     before: mineToolbar([], reload, ""),
@@ -1260,10 +1397,12 @@ async function drawLayouts(stage, ctx) {
   });
 }
 
-async function drawColors(stage, ctx) {
-  const res = await api("GET", "/api/resources/colors");
+async function drawColors(stage, ctx, observerScope = null, prefetched = null) {
+  const myGen = observerScope?.gen?.();
+  const res = await (prefetched?.colorsRes ?? api("GET", "/api/resources/colors"));
+  if (observerScope && myGen !== undefined && !observerScope.isCurrent(myGen)) return;
   drawCatalog(stage, {
-    kind: "colors", title: "主题色", allLabel: "全部主题色", items: res.items || [],
+    kind: "colors", title: "主题色", allLabel: "全部主题色", items: res.items || [], observerScope,
     groupKey: (c) => c.category, groupLabel: (c) => c.category_zh || c.category,
     card: (c) => el("div", { class: "style-card" },
       bindRemoteImgRetry(el("img", { class: "style-thumb", src: packImg(c.image), alt: c.name_zh, loading: "lazy", decoding: "async" })),
@@ -1279,10 +1418,12 @@ async function drawColors(stage, ctx) {
   });
 }
 
-async function drawTones(stage, ctx) {
-  const res = await api("GET", "/api/resources/tones");
+async function drawTones(stage, ctx, observerScope = null, prefetched = null) {
+  const myGen = observerScope?.gen?.();
+  const res = await (prefetched?.tonesRes ?? api("GET", "/api/resources/tones"));
+  if (observerScope && myGen !== undefined && !observerScope.isCurrent(myGen)) return;
   drawCatalog(stage, {
-    kind: "tones", title: "影调", allLabel: "全部影调", items: res.items || [],
+    kind: "tones", title: "影调", allLabel: "全部影调", items: res.items || [], observerScope,
     groupKey: (t) => t.category, groupLabel: (t) => t.category_zh || t.category,
     card: (t) => el("div", { class: "style-card" },
       bindRemoteImgRetry(el("img", { class: "style-thumb", src: packImg(t.image), alt: t.name_zh, loading: "lazy", decoding: "async" })),

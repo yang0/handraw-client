@@ -231,8 +231,8 @@ func (s *Server) work(w http.ResponseWriter, r *http.Request) (any, error) {
 		cur = p
 	}
 	versions = append(versions, run)
-	all, _, _ := s.DB.ListRuns(store.RunQuery{Limit: 200})
-	for _, cand := range all {
+	children, _ := s.DB.ListRunsByParent(run.ID)
+	for _, cand := range children {
 		if cand.ParentID == run.ID && !seen[cand.ID] {
 			seen[cand.ID] = true
 			versions = append(versions, cand)

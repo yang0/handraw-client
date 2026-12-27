@@ -283,3 +283,56 @@ func TestArticleVaultTreeNotesOnly(t *testing.T) {
 		t.Fatalf("expected truncated=true count=3 when maxNotes=3, got truncated=%v count=%d", trunc, cnt)
 	}
 }
+
+func TestVaultTreeCacheAndInvalidation(t *testing.T) {
+	root := t.TempDir()
+	notePath := filepath.Join(root, "first.md")
+	if err := os.WriteFile(notePath, []byte("# First"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".secret.md"), []byte("# Secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "pic.png"), []byte("png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { invalidateVaultTreeCache(root) })
+
+	// Cold build populates cache entry keyed by (root, includeHidden, notesOnly).
+	ent1 := getCachedVaultTree(root, false, false)
+	if ent1 == nil || ent1.noteCount != 1 || ent1.fileCount != 2 {
+		t.Fatalf("unexpected initial tree entry: %+v", ent1)
+	}
+	// Separate option tuples cache independently.
+	entHidden := getCachedVaultTree(root, true, true)
+	if entHidden == nil || entHidden.noteCount != 2 || entHidden.fileCount != 2 {
+		t.Fatalf("unexpected hidden+notesOnly tree entry: %+v", entHidden)
+	}
+
+	// External disk write is hidden until explicit invalidation proves cache hit.
+	if err := os.WriteFile(filepath.Join(root, "second.md"), []byte("# Second"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ent2 := getCachedVaultTree(root, false, false)
+	if ent2 != ent1 || ent2.noteCount != 1 {
+		t.Fatalf("expected cached tree hit before invalidation, got noteCount=%d", ent2.noteCount)
+	}
+
+	// Defensive clone protects cached slice from caller mutation.
+	cloned := cloneVaultNodes(ent2.tree)
+	cloned[0].Name = "MUTATED"
+	if ent2.tree[0].Name == "MUTATED" {
+		t.Fatalf("cloneVaultNodes must return a defensive copy")
+	}
+
+	// invalidateVaultLinkIndex cascades to invalidateVaultTreeCache for the same root.
+	invalidateVaultLinkIndex(root)
+	ent3 := getCachedVaultTree(root, false, false)
+	if ent3 == nil || ent3.noteCount != 2 || ent3.fileCount != 3 {
+		t.Fatalf("expected refreshed tree after invalidateVaultLinkIndex (2 notes, 3 files), got %+v", ent3)
+	}
+	entHiddenAfter := getCachedVaultTree(root, true, true)
+	if entHiddenAfter == nil || entHiddenAfter.noteCount != 3 || entHiddenAfter.fileCount != 3 {
+		t.Fatalf("expected hidden+notesOnly cache invalidated too (3 notes), got %+v", entHiddenAfter)
+	}
+}

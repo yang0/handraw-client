@@ -870,7 +870,216 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 
 	// 3. 180-day Cloud Archive (read purely from local SQLite, zero cost!)
 	if (opts.IncludeCounts || hasSource("archive")) && s.DB != nil {
-		if entries, _, err := s.DB.ListViralArchiveEntries("", "", 60); err == nil {
+		appendArchiveCandidate := func(
+			id, title, rawBody, transcript, platform, contentType, mediaType, authorName, srcURL, coverURL, videoURL, videoPath, publishedAt, fetchedAt, action, scope, label, cacheKey string,
+			tags []string, likes, collects, views, comments, shares int64,
+			seenTitle map[string]bool, dst *[]poolEntry,
+		) {
+			title = strings.TrimSpace(title)
+			if title == "" || seenTitle[title] {
+				return
+			}
+			if !matchesKW(title, rawBody, authorName, label, strings.Join(tags, " ")) {
+				return
+			}
+			seenTitle[title] = true
+			normPlat := inferArchivePlatform(platform, action, scope, label)
+			srcURL = strings.TrimSpace(srcURL)
+			aVideoURL := strings.TrimSpace(videoURL)
+			aVideoPath := strings.TrimSpace(videoPath)
+			aTranscript := strings.TrimSpace(transcript)
+			linkedID := ""
+			linkedCanon := ""
+			if srcURL != "" {
+				if linked, ok := vaultByURL[srcURL]; ok {
+					linkedID = linked.ID
+					linkedCanon = strings.TrimSpace(linked.CanonicalKey)
+					if aVideoPath == "" && strings.TrimSpace(linked.VideoPath) != "" {
+						aVideoPath = strings.TrimSpace(linked.VideoPath)
+					}
+					if aVideoURL == "" && strings.TrimSpace(linked.VideoURL) != "" {
+						aVideoURL = strings.TrimSpace(linked.VideoURL)
+					}
+					if aTranscript == "" && linked.Transcript != nil {
+						aTranscript = firstNRunes(firstStr(linked.Transcript.CleanScript, linked.Transcript.RawText), 4000)
+					}
+				}
+			}
+			aHasVideo, aMediaType := detectCandidateMedia(normPlat, firstStr(mediaType, contentType), aVideoURL, aVideoPath, coverURL, "")
+			cand := TopicCandidateInput{
+				ID:          firstStr(id, cacheKey+":"+firstNRunes(title, 20)),
+				SourceType:  "archive",
+				Title:       firstNRunes(title, 96),
+				Summary:     firstNRunes(rawBody, 200),
+				FullText:    firstNRunes(rawBody, 4000),
+				Transcript:  aTranscript,
+				Platform:    normPlat,
+				SourceURL:   srcURL,
+				AuthorName:  authorName,
+				Group:       label,
+				Tags:        tags,
+				CoverURL:    coverURL,
+				HasVideo:    aHasVideo,
+				VideoURL:    aVideoURL,
+				VideoPath:   aVideoPath,
+				MediaType:   aMediaType,
+				Likes:       likes,
+				Collects:    collects,
+				Views:       views,
+				Comments:    comments,
+				Shares:      shares,
+				PublishedAt: firstStr(publishedAt, fetchedAt),
+			}
+			if !acceptCandidate(&cand, fetchedAt) {
+				return
+			}
+			*dst = append(*dst, poolEntry{
+				item:         cand,
+				savedViralID: linkedID,
+				canonicalKey: linkedCanon,
+			})
+		}
+
+		if s.DB.IsViralArchivePostsBackfillReady() {
+			if sum, err := s.DB.GetViralArchiveSummary(); err == nil && sum != nil {
+				if sum.TotalItems > 0 {
+					counts.Archive = sum.TotalItems
+				} else {
+					counts.Archive = sum.UniquePosts
+				}
+			}
+			if hasSource("archive") {
+				// Use SQL/FTS5 directly for empty or single short-token queries; for multi-word
+				// or fuzzy (>4 rune) queries, pull top normalized rows (zero gzip) and match via matchesKW.
+				dbQuery := ""
+				trimmedQ := strings.TrimSpace(opts.Query)
+				if trimmedQ != "" && len([]rune(trimmedQ)) <= 4 && !strings.ContainsAny(trimmedQ, " \t\n\r,，、;；") {
+					dbQuery = trimmedQ
+				}
+				maxScan := limitPerSource * 2
+				if maxScan < 100 {
+					maxScan = 100
+				}
+				if trimmedQ != "" && dbQuery == "" && maxScan < 300 {
+					maxScan = 300
+				}
+				if maxScan > 300 {
+					maxScan = 300
+				}
+				seenTitle := map[string]bool{}
+				var allArch []poolEntry
+				for offset := 0; offset < maxScan; offset += 100 {
+					pageSize := maxScan - offset
+					if pageSize > 100 {
+						pageSize = 100
+					}
+					res, err := s.DB.QueryViralArchivePosts(store.ViralArchivePostQuery{
+						Query:  dbQuery,
+						Sort:   "likes",
+						Offset: offset,
+						Limit:  pageSize,
+					})
+					if err != nil || res == nil {
+						break
+					}
+					if counts.Archive == 0 && res.Total > 0 {
+						counts.Archive = res.Total
+					}
+					for _, p := range res.Items {
+						var it struct {
+							ID          string   `json:"id"`
+							Title       string   `json:"title"`
+							Name        string   `json:"name"`
+							Summary     string   `json:"summary"`
+							RawText     string   `json:"rawText"`
+							Content     string   `json:"content"`
+							Transcript  string   `json:"transcript"`
+							Platform    string   `json:"platform"`
+							ContentType string   `json:"contentType"`
+							MediaType   string   `json:"mediaType"`
+							AuthorName  string   `json:"authorName"`
+							URL         string   `json:"url"`
+							SourceURL   string   `json:"sourceUrl"`
+							CoverURL    string   `json:"coverUrl"`
+							VideoURL    string   `json:"videoUrl"`
+							VideoPath   string   `json:"videoPath"`
+							PublishedAt string   `json:"publishedAt"`
+							Tags        []string `json:"tags"`
+							Metrics     struct {
+								Views    int64 `json:"views"`
+								Likes    int64 `json:"likes"`
+								Collects int64 `json:"collects"`
+								Comments int64 `json:"comments"`
+								Shares   int64 `json:"shares"`
+							} `json:"metrics"`
+						}
+						if len(p.Item) > 2 {
+							_ = json.Unmarshal(p.Item, &it)
+						}
+						title := firstStr(it.Title, it.Name, p.Title)
+						rawBody := firstStr(it.RawText, it.Content, it.Summary, p.Summary)
+						likes, collects, views, comments, shares := p.Likes, p.Collects, p.Views, p.Comments, p.Shares
+						if it.Metrics.Likes > likes {
+							likes = it.Metrics.Likes
+						}
+						if it.Metrics.Collects > collects {
+							collects = it.Metrics.Collects
+						}
+						if it.Metrics.Views > views {
+							views = it.Metrics.Views
+						}
+						if it.Metrics.Comments > comments {
+							comments = it.Metrics.Comments
+						}
+						if it.Metrics.Shares > shares {
+							shares = it.Metrics.Shares
+						}
+						appendArchiveCandidate(
+							firstStr(it.ID, p.PostKey),
+							title,
+							rawBody,
+							it.Transcript,
+							firstStr(it.Platform, p.Platform),
+							firstStr(it.ContentType, p.ContentType),
+							it.MediaType,
+							firstStr(it.AuthorName, p.Author),
+							firstStr(it.SourceURL, it.URL, p.SourceURL),
+							firstStr(it.CoverURL, p.CoverURL),
+							it.VideoURL,
+							it.VideoPath,
+							firstStr(it.PublishedAt, p.PublishedAt),
+							p.LastSeenAt,
+							p.LatestAction,
+							p.SourceCategory,
+							p.LatestLabel,
+							p.LatestCacheKey,
+							it.Tags,
+							likes, collects, views, comments, shares,
+							seenTitle, &allArch,
+						)
+					}
+					if !res.HasMore || len(res.Items) == 0 {
+						break
+					}
+				}
+				sort.SliceStable(allArch, func(i, j int) bool {
+					ai, aj := allArch[i].item, allArch[j].item
+					ei := ai.Likes + ai.Collects*2 + ai.Comments*3 + ai.Views/50
+					ej := aj.Likes + aj.Collects*2 + aj.Comments*3 + aj.Views/50
+					if ei != ej {
+						return ei > ej
+					}
+					return ai.PublishedAt > aj.PublishedAt
+				})
+				archiveMatched = allArch
+				if len(allArch) > limitPerSource {
+					archiveEntries = allArch[:limitPerSource]
+				} else {
+					archiveEntries = allArch
+				}
+			}
+		} else if entries, _, err := s.DB.ListViralArchiveEntries("", "", 60); err == nil {
+			// Legacy fallback when post-pool backfill has not finished yet.
 			totalArchiveItems := 0
 			for _, ent := range entries {
 				if ent.ItemCount > 0 {
@@ -921,70 +1130,29 @@ func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) local
 						continue
 					}
 					for _, it := range payload.Items {
-						title := strings.TrimSpace(firstStr(it.Title, it.Name))
-						if title == "" || seenTitle[title] {
-							continue
-						}
-						rawBody := firstStr(it.RawText, it.Content, it.Summary)
-						if !matchesKW(title, rawBody, it.AuthorName, ent.Label, strings.Join(it.Tags, " ")) {
-							continue
-						}
-						seenTitle[title] = true
-						normPlat := inferArchivePlatform(it.Platform, ent.Action, ent.Scope, ent.Label)
-						srcURL := firstStr(it.SourceURL, it.URL)
-						aVideoURL := strings.TrimSpace(it.VideoURL)
-						aVideoPath := strings.TrimSpace(it.VideoPath)
-						aTranscript := strings.TrimSpace(it.Transcript)
-						linkedID := ""
-						linkedCanon := ""
-						if srcURL != "" {
-							if linked, ok := vaultByURL[srcURL]; ok {
-								linkedID = linked.ID
-								linkedCanon = strings.TrimSpace(linked.CanonicalKey)
-								if aVideoPath == "" && strings.TrimSpace(linked.VideoPath) != "" {
-									aVideoPath = strings.TrimSpace(linked.VideoPath)
-								}
-								if aVideoURL == "" && strings.TrimSpace(linked.VideoURL) != "" {
-									aVideoURL = strings.TrimSpace(linked.VideoURL)
-								}
-								if aTranscript == "" && linked.Transcript != nil {
-									aTranscript = firstNRunes(firstStr(linked.Transcript.CleanScript, linked.Transcript.RawText), 4000)
-								}
-							}
-						}
-						aHasVideo, aMediaType := detectCandidateMedia(normPlat, firstStr(it.MediaType, it.ContentType), aVideoURL, aVideoPath, it.CoverURL, "")
-						cand := TopicCandidateInput{
-							ID:          firstStr(it.ID, ent.CacheKey+":"+firstNRunes(title, 20)),
-							SourceType:  "archive",
-							Title:       firstNRunes(title, 96),
-							Summary:     firstNRunes(rawBody, 200),
-							FullText:    firstNRunes(rawBody, 4000),
-							Transcript:  aTranscript,
-							Platform:    normPlat,
-							SourceURL:   srcURL,
-							AuthorName:  it.AuthorName,
-							Group:       ent.Label,
-							Tags:        it.Tags,
-							CoverURL:    it.CoverURL,
-							HasVideo:    aHasVideo,
-							VideoURL:    aVideoURL,
-							VideoPath:   aVideoPath,
-							MediaType:   aMediaType,
-							Likes:       it.Metrics.Likes,
-							Collects:    it.Metrics.Collects,
-							Views:       it.Metrics.Views,
-							Comments:    it.Metrics.Comments,
-							Shares:      it.Metrics.Shares,
-							PublishedAt: firstStr(it.PublishedAt, ver.FetchedAt),
-						}
-						if !acceptCandidate(&cand, ver.FetchedAt) {
-							continue
-						}
-						allArch = append(allArch, poolEntry{
-							item:         cand,
-							savedViralID: linkedID,
-							canonicalKey: linkedCanon,
-						})
+						appendArchiveCandidate(
+							it.ID,
+							firstStr(it.Title, it.Name),
+							firstStr(it.RawText, it.Content, it.Summary),
+							it.Transcript,
+							it.Platform,
+							it.ContentType,
+							it.MediaType,
+							it.AuthorName,
+							firstStr(it.SourceURL, it.URL),
+							it.CoverURL,
+							it.VideoURL,
+							it.VideoPath,
+							it.PublishedAt,
+							ver.FetchedAt,
+							ent.Action,
+							ent.Scope,
+							ent.Label,
+							ent.CacheKey,
+							it.Tags,
+							it.Metrics.Likes, it.Metrics.Collects, it.Metrics.Views, it.Metrics.Comments, it.Metrics.Shares,
+							seenTitle, &allArch,
+						)
 					}
 				}
 				// Sort archive candidates by engagement + recency before truncating (#921).

@@ -425,3 +425,27 @@ func TestStartContentPrewarmTieredPipeline(t *testing.T) {
 		}
 	}
 }
+
+func TestPrewarmLocalSnapshots(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+
+	// Seed persisted community catalog locally to verify zero-network alias warmup.
+	base := srv.Site.Base()
+	fp := srv.Site.TokenFingerprint()
+	if err := srv.DB.SetKV(communityCatalogKVPrefix+base+":"+fp, communityCatalogSnapshot{}); err != nil {
+		t.Fatalf("SetKV failed: %v", err)
+	}
+
+	// Should complete quickly with zero remote network calls and warm briefing + pack caches.
+	srv.prewarmLocalSnapshots(context.Background())
+
+	// Radar service is initialized and snapshotted cleanly.
+	if srv.ViralRadar == nil {
+		t.Fatalf("expected prewarmLocalSnapshots to initialize and snapshot ViralRadar")
+	}
+
+	// Canceled context short-circuits without error or panic.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	srv.prewarmLocalSnapshots(cctx)
+}

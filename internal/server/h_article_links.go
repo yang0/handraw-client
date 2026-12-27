@@ -121,6 +121,7 @@ var (
 )
 
 func invalidateVaultLinkIndex(rootAbs string) {
+	invalidateVaultTreeCache(rootAbs)
 	vaultLinkCacheMu.Lock()
 	defer vaultLinkCacheMu.Unlock()
 	vaultLinkCacheGen++
@@ -150,19 +151,25 @@ func getCachedVaultLinkIndex(rootAbs string) *vaultLinkIndex {
 	vaultLinkCacheMu.Unlock()
 
 	var idx *vaultLinkIndex
+	completed := false
 	defer func() {
+		var result *vaultLinkIndex
+		if completed {
+			result = idx
+		}
 		vaultLinkCacheMu.Lock()
-		if idx != nil && vaultLinkCacheGen == gen {
-			vaultLinkCache[key] = &cachedVaultLinkEntry{idx: idx, builtAt: time.Now()}
+		if result != nil && vaultLinkCacheGen == gen {
+			vaultLinkCache[key] = &cachedVaultLinkEntry{idx: result, builtAt: time.Now()}
 		}
 		delete(vaultLinkInflightMap, key)
-		call.idx = idx
+		call.idx = result
 		close(call.done)
 		vaultLinkCacheMu.Unlock()
 	}()
 
 	idx = buildVaultLinkIndex(rootAbs)
 	idx.ensureGraphSnapshot()
+	completed = true
 	return idx
 }
 

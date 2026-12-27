@@ -161,10 +161,9 @@ func (s *Server) loadAllViralItems() []viral.Item {
 	if s.DB == nil {
 		return nil
 	}
-	// Key on DocsVersion only (dropping FileModTimeUnixNano so writes to non-docs tables
-	// like runs/images/kv/viral_rank_cache no longer bust the cache or run os.Stat).
-	// Full decoupling from non-viral doc kinds awaits store.DB.DocsKindVersion(kind) (#949).
-	gen := s.DB.DocsVersion()
+	// Key on per-kind DocsKindVersion("viral") so writes to unrelated doc kinds
+	// (e.g. canvas, article_meta) never bust the viral vault cache (#958).
+	gen := s.DB.DocsKindVersion(viralDocKind)
 
 	s.viralCacheMu.RLock()
 	if s.viralCacheValid && s.viralCacheDB == s.DB && s.viralCacheGen == gen {
@@ -178,7 +177,7 @@ func (s *Server) loadAllViralItems() []viral.Item {
 	s.viralCacheMu.Lock()
 	defer s.viralCacheMu.Unlock()
 	// Re-check under write lock in case another goroutine populated it.
-	gen = s.DB.DocsVersion()
+	gen = s.DB.DocsKindVersion(viralDocKind)
 	if s.viralCacheValid && s.viralCacheDB == s.DB && s.viralCacheGen == gen {
 		cp := make([]viral.Item, len(s.viralCacheItems))
 		copy(cp, s.viralCacheItems)

@@ -1,4 +1,4 @@
-import { SAVE_SHORTCUT_HINT, api, clear, closeModal, el, getToken, inkFeedback, localImg, money, onEvent, packImg, pulseAnchor, randomId, registerSaveShortcut, showModal, toast } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, clear, closeModal, el, getCachedApi, getToken, inkFeedback, localImg, money, onEvent, packImg, pulseAnchor, randomId, registerSaveShortcut, showModal, toast } from "../api.js";
 import { maybeHandleInsufficientCashError, preflightGeneratePermissions } from "../economy.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { computeParagraphDiff, mergeAcceptedHunks, renderCopilotMarkdown, renderInlineWordDiff } from "./article-diff.js";
@@ -51,15 +51,25 @@ export async function renderArticle(root, ctx, params = {}) {
   } catch {}
   const vaultTreeUrl = () => (showHiddenFiles ? "/api/article/vault/tree?hidden=1" : "/api/article/vault/tree");
 
+  const vTreeUrl = vaultTreeUrl();
+  const cachedStyles = getCachedApi("/api/resources/styles");
+  const cachedColors = getCachedApi("/api/resources/colors");
+  const cachedTones = getCachedApi("/api/resources/tones");
+  const cachedModels = getCachedApi("/api/models");
+  const cachedDrafts = getCachedApi("/api/docs/article");
+  const cachedLayouts = getCachedApi("/api/resources/layouts");
+  const cachedVault = getCachedApi(vTreeUrl);
+  const cachedSkills = getCachedApi("/api/skills");
+
   const [stylesRes, colorsRes, tonesRes, modRes, draftsRes, layoutsRes, vaultRes, skillsRes] = await Promise.all([
-    api("GET", "/api/resources/styles").catch(() => ({ items: [] })),
-    api("GET", "/api/resources/colors").catch(() => ({ items: [] })),
-    api("GET", "/api/resources/tones").catch(() => ({ items: [] })),
-    api("GET", "/api/models").catch(() => ({ site: [], providers: [] })),
-    api("GET", "/api/docs/article").catch(() => ({ items: [] })),
-    api("GET", "/api/resources/layouts").catch(() => ({ items: [] })),
-    api("GET", vaultTreeUrl()).catch(() => ({ dir: "", name: "articles", exists: false, tree: [], fileCount: 0 })),
-    api("GET", "/api/skills").catch(() => ({ items: [] })),
+    cachedStyles ? Promise.resolve(cachedStyles) : api("GET", "/api/resources/styles").catch(() => ({ items: [] })),
+    cachedColors ? Promise.resolve(cachedColors) : api("GET", "/api/resources/colors").catch(() => ({ items: [] })),
+    cachedTones ? Promise.resolve(cachedTones) : api("GET", "/api/resources/tones").catch(() => ({ items: [] })),
+    cachedModels ? Promise.resolve(cachedModels) : api("GET", "/api/models").catch(() => ({ site: [], providers: [] })),
+    cachedDrafts ? Promise.resolve(cachedDrafts) : api("GET", "/api/docs/article").catch(() => ({ items: [] })),
+    cachedLayouts ? Promise.resolve(cachedLayouts) : api("GET", "/api/resources/layouts").catch(() => ({ items: [] })),
+    cachedVault ? Promise.resolve(cachedVault) : api("GET", vTreeUrl).catch(() => ({ dir: "", name: "articles", exists: false, tree: [], fileCount: 0 })),
+    cachedSkills ? Promise.resolve(cachedSkills) : api("GET", "/api/skills").catch(() => ({ items: [] })),
   ]);
   if (!host.isConnected) return;
 
@@ -10207,5 +10217,45 @@ export async function renderArticle(root, ctx, params = {}) {
     }
   } else if (!Array.isArray(state.aiChat) || state.aiChat.length === 0) {
     restoreAiChatForContext({ activeFile: state.activeFile || "", allowGlobalFallback: true });
+  }
+
+  // Silently revalidate cached bootstrap endpoints after the studio shell is painted
+  // so cold/slow vault scans never block entry while keeping tree/skills fresh.
+  if (cachedVault && !articleDisposed && host.isConnected) {
+    const reqVaultTreeUrl = vTreeUrl;
+    const reqVaultDir = String(vault.dir || "");
+    const reqShowHidden = !!showHiddenFiles;
+    api("GET", reqVaultTreeUrl)
+      .then((res) => {
+        if (articleDisposed || !host.isConnected || !res) return;
+        if (reqShowHidden !== !!showHiddenFiles) return;
+        if (reqVaultDir && res.dir && String(res.dir) !== reqVaultDir) return;
+        if (String(vault.dir || "") !== reqVaultDir) return;
+        const prevSig = JSON.stringify([vault.dir || "", vault.fileCount || 0, vault.tree || [], vault.vaults || []]);
+        const nextSig = JSON.stringify([res.dir || "", res.fileCount || 0, res.tree || [], res.vaults || []]);
+        vault = res;
+        if (!Array.isArray(vault.vaults)) vault.vaults = [];
+        if (prevSig !== nextSig) {
+          renderSidebar();
+          if (!state.editorActive) renderWelcome();
+        }
+      })
+      .catch(() => {});
+  }
+  if (cachedSkills && !articleDisposed && host.isConnected) {
+    api("GET", "/api/skills")
+      .then((res) => {
+        if (articleDisposed || !host.isConnected || !res) return;
+        installedSkills = (res.items || []).filter((sk) => sk.enabled !== false);
+      })
+      .catch(() => {});
+  }
+  if (!articleDisposed && host.isConnected) {
+    if (cachedStyles) void api("GET", "/api/resources/styles").catch(() => {});
+    if (cachedColors) void api("GET", "/api/resources/colors").catch(() => {});
+    if (cachedTones) void api("GET", "/api/resources/tones").catch(() => {});
+    if (cachedLayouts) void api("GET", "/api/resources/layouts").catch(() => {});
+    if (cachedModels) void api("GET", "/api/models").catch(() => {});
+    if (cachedDrafts) void api("GET", "/api/docs/article").catch(() => {});
   }
 }

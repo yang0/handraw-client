@@ -199,6 +199,94 @@ function plazaPayloadSignature(res) {
   }
 }
 
+const VAULT_CACHE_STORAGE_KEY = "handraw-insp-vault-cache-v1";
+const VAULT_CACHE_MAX_ENTRIES = 8;
+const VAULT_CACHE_MAX_ITEMS = 48;
+const vaultMemoryCache = new Map();
+
+function readVaultCacheMap() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(VAULT_CACHE_STORAGE_KEY) || "null");
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  } catch {}
+  return {};
+}
+
+function writeVaultCacheMap(cacheMap) {
+  const entries = Object.entries(cacheMap || {})
+    .filter(([, v]) => v && typeof v === "object" && Array.isArray(v.items))
+    .sort((a, b) => (Number(b[1]?.cachedAt) || 0) - (Number(a[1]?.cachedAt) || 0))
+    .slice(0, VAULT_CACHE_MAX_ENTRIES);
+  while (entries.length >= 0) {
+    try {
+      localStorage.setItem(VAULT_CACHE_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+      return;
+    } catch {
+      if (entries.length === 0) return;
+      entries.pop();
+    }
+  }
+}
+
+function readVaultCacheEntry(cacheKey) {
+  const key = String(cacheKey || "").trim();
+  if (!key) return null;
+  if (vaultMemoryCache.has(key)) return vaultMemoryCache.get(key);
+  const map = readVaultCacheMap();
+  const entry = map[key];
+  if (!entry || !Array.isArray(entry.items)) return null;
+  vaultMemoryCache.set(key, entry);
+  return entry;
+}
+
+function writeVaultCacheEntry(cacheKey, res) {
+  const key = String(cacheKey || "").trim();
+  if (!key || !res || !Array.isArray(res.items)) return null;
+  vaultMemoryCache.set(key, res);
+  const compactEntry = {
+    items: res.items.slice(0, VAULT_CACHE_MAX_ITEMS),
+    tags: Array.isArray(res.tags) ? res.tags : [],
+    folderItems: Array.isArray(res.folderItems) ? res.folderItems : [],
+    folders: Array.isArray(res.folders) ? res.folders : [],
+    totalCount: Number(res.totalCount ?? res.items.length),
+    favoriteCount: Number(res.favoriteCount ?? 0),
+    ungroupedCount: Number(res.ungroupedCount ?? 0),
+    siteBase: res.siteBase || "",
+    clipEndpoint: res.clipEndpoint || "",
+    clipExtensionDir: res.clipExtensionDir || "",
+    clipExtensionExists: res.clipExtensionExists,
+    cachedAt: Date.now(),
+  };
+  const map = readVaultCacheMap();
+  map[key] = compactEntry;
+  writeVaultCacheMap(map);
+  return compactEntry;
+}
+
+function vaultPayloadSignature(res) {
+  try {
+    return JSON.stringify({
+      total: Number(res?.totalCount ?? res?.items?.length ?? 0),
+      fav: Number(res?.favoriteCount ?? 0),
+      ungrouped: Number(res?.ungroupedCount ?? 0),
+      folders: (res?.folderItems || []).map((f) => [f.name, f.count]),
+      tags: (res?.tags || []).map((t) => (typeof t === "string" ? t : [t?.name || t?.tag || "", t?.count || 0])),
+      items: (res?.items || []).map((it) => [
+        it.id,
+        it.title || "",
+        it.folder || "",
+        Boolean(it.liked),
+        Boolean(it.favorite),
+        Boolean(it.promptInvalid),
+        it.publishedId || "",
+        it.localImage || it.imageUrl || "",
+      ]),
+    });
+  } catch {
+    return "";
+  }
+}
+
 function loadSavedPageSize() {
   try {
     const raw = Number(localStorage.getItem(PAGE_SIZE_STORAGE_KEY) || 0);
@@ -549,31 +637,32 @@ export function openClipperSetupModal(meta = {}) {
 export async function renderInspirations(root, ctx, params = {}) {
   let latestVaultMeta = { clipToken: "", clipEndpoint: "", clipExtensionDir: "", clipExtensionExists: false, siteBase: "", folders: [] };
   let prefetchedVaultRes = null;
+  let awaitingDefaultTabProbe = false;
+  let cachedDefaultVault = null;
+
+  const mergeVaultMeta = (src) => {
+    if (!src) return;
+    latestVaultMeta = {
+      clipToken: src.clipToken || latestVaultMeta.clipToken || "",
+      clipEndpoint: src.clipEndpoint || latestVaultMeta.clipEndpoint || "",
+      clipExtensionDir: src.clipExtensionDir || latestVaultMeta.clipExtensionDir || "",
+      clipExtensionExists: src.clipExtensionExists !== undefined ? src.clipExtensionExists : latestVaultMeta.clipExtensionExists,
+      siteBase: src.siteBase || latestVaultMeta.siteBase || "",
+      folders: Array.isArray(src.folders) ? src.folders : latestVaultMeta.folders,
+    };
+  };
 
   if (params.tab && ["vault", "packs", "plaza", "earnings"].includes(params.tab)) {
     viewState.tab = params.tab;
     viewState.userPickedTab = true;
   } else if (!viewState.userPickedTab) {
-    const probe = await api("GET", "/api/inspirations").catch(() => null);
-    if (!root.isConnected) return;
-    if (probe) {
-      latestVaultMeta = {
-        clipToken: probe.clipToken || "",
-        clipEndpoint: probe.clipEndpoint || "",
-        clipExtensionDir: probe.clipExtensionDir || "",
-        clipExtensionExists: probe.clipExtensionExists,
-        siteBase: probe.siteBase || "",
-        folders: Array.isArray(probe.folders) ? probe.folders : [],
-      };
-      const totalLocal = Number(probe.totalCount ?? (probe.items || []).length);
-      if (totalLocal === 0) {
-        viewState.tab = "plaza";
-      } else {
-        viewState.tab = "vault";
-        if (!viewState.q && !viewState.folder && viewState.tags.length === 0) {
-          prefetchedVaultRes = probe;
-        }
-      }
+    cachedDefaultVault = getCachedApi("/api/inspirations") || readVaultCacheEntry("__all__");
+    if (cachedDefaultVault) {
+      mergeVaultMeta(cachedDefaultVault);
+      const totalLocal = Number(cachedDefaultVault.totalCount ?? (cachedDefaultVault.items || []).length);
+      viewState.tab = totalLocal === 0 ? "plaza" : "vault";
+    } else {
+      awaitingDefaultTabProbe = true;
     }
   }
   clear(root);
@@ -865,10 +954,14 @@ export async function renderInspirations(root, ctx, params = {}) {
     clear(stage);
     vaultHandle = null;
     packsHandle = null;
+    if (awaitingDefaultTabProbe) {
+      stage.appendChild(el("div", { class: "card muted", style: { padding: "24px", textAlign: "center" } }, "正在加载灵感库…"));
+      return;
+    }
     if (viewState.tab === "vault") {
       const initialRes = prefetchedVaultRes;
       prefetchedVaultRes = null;
-      vaultHandle = await renderVaultTab(stage, ctx, (meta) => { latestVaultMeta = meta; }, initialRes);
+      vaultHandle = await renderVaultTab(stage, ctx, (meta) => { mergeVaultMeta(meta); }, initialRes);
     } else if (viewState.tab === "packs") {
       packsHandle = await renderPromptPacksTab(stage, ctx, {
         initialPack: params.pack || "",
@@ -915,6 +1008,51 @@ export async function renderInspirations(root, ctx, params = {}) {
       }
     }
   });
+
+  if (!params.tab && !viewState.userPickedTab && (awaitingDefaultTabProbe || !cachedDefaultVault?.clipToken)) {
+    const wasProbing = awaitingDefaultTabProbe;
+    api("GET", "/api/inspirations")
+      .then((probe) => {
+        if (!root.isConnected) return;
+        if (!probe) {
+          if (awaitingDefaultTabProbe) {
+            awaitingDefaultTabProbe = false;
+            drawTabs();
+            syncHeaderActions();
+            void drawBody();
+          }
+          return;
+        }
+        writeVaultCacheEntry("__all__", probe);
+        mergeVaultMeta(probe);
+        if (viewState.userPickedTab) {
+          if (awaitingDefaultTabProbe) {
+            awaitingDefaultTabProbe = false;
+            void drawBody();
+          }
+          return;
+        }
+        const totalLocal = Number(probe.totalCount ?? (probe.items || []).length);
+        const targetTab = totalLocal === 0 ? "plaza" : "vault";
+        if (wasProbing || targetTab !== viewState.tab) {
+          awaitingDefaultTabProbe = false;
+          viewState.tab = targetTab;
+          if (targetTab === "vault" && !viewState.q && !viewState.folder && viewState.tags.length === 0 && !viewState.onlyFavorited) {
+            prefetchedVaultRes = probe;
+          }
+          drawTabs();
+          syncHeaderActions();
+          void drawBody();
+        }
+      })
+      .catch(() => {
+        if (!root.isConnected || !awaitingDefaultTabProbe) return;
+        awaitingDefaultTabProbe = false;
+        drawTabs();
+        syncHeaderActions();
+        void drawBody();
+      });
+  }
 
   await drawBody();
 }
@@ -1224,7 +1362,7 @@ function openCreateInspirationModal(ctx, onCreated, clipMeta = {}) {
             class: "insp-fetch-thumb" + (idx === entry.selectedFetchedIdx ? " is-active" : ""),
             title: `选用第 ${idx + 1} 张原图`,
             onClick: () => applySelectedImage(idx),
-          }, el("img", { src: u, alt: `图 ${idx + 1}`, referrerpolicy: "no-referrer" })));
+          }, el("img", { src: u, alt: `图 ${idx + 1}`, decoding: "async", referrerpolicy: "no-referrer" })));
         });
       } else {
         fetchedThumbsEl.classList.add("hidden");
@@ -3680,6 +3818,7 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
                   src: imgSrc,
                   alt: item.title || "",
                   loading: "lazy",
+                  decoding: "async",
                   referrerpolicy: imgSrc.startsWith("http") ? "no-referrer" : undefined,
                 });
                 thumb.addEventListener("error", () => {
@@ -3759,19 +3898,7 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
 
   let loadSeq = 0;
 
-  async function loadVault() {
-    const mySeq = ++loadSeq;
-    const qs = new URLSearchParams();
-    if (viewState.q) qs.set("q", viewState.q);
-    if (viewState.folder) qs.set("folder", viewState.folder);
-    if (viewState.tags.length > 0) qs.set("tags", viewState.tags.join(","));
-    if (viewState.onlyFavorited) qs.set("favorite", "1");
-    const usePrefetched = Boolean(initialRes) && !viewState.q && !viewState.folder && viewState.tags.length === 0 && !viewState.onlyFavorited;
-    const res = usePrefetched
-      ? initialRes
-      : await api("GET", `/api/inspirations?${qs.toString()}`).catch(() => ({ items: [], tags: [], folderItems: [], folders: [], totalCount: 0, favoriteCount: 0, ungroupedCount: 0 }));
-    initialRes = null;
-    if (mySeq !== loadSeq) return;
+  function applyVaultResponse(res, { preserveScroll = false } = {}) {
     latestRes = res;
     onMeta?.({
       clipToken: res.clipToken || "",
@@ -3895,7 +4022,61 @@ async function renderVaultTab(stage, ctx, onMeta, initialRes = null) {
       }
     }
 
+    const mainEl = preserveScroll ? document.getElementById("main") : null;
+    const prevTop = mainEl ? mainEl.scrollTop : 0;
     renderVaultGrid(res.items || []);
+    if (mainEl) mainEl.scrollTop = prevTop;
+  }
+
+  async function loadVault() {
+    const mySeq = ++loadSeq;
+    const qs = new URLSearchParams();
+    if (viewState.q) qs.set("q", viewState.q);
+    if (viewState.folder) qs.set("folder", viewState.folder);
+    if (viewState.tags.length > 0) qs.set("tags", viewState.tags.join(","));
+    if (viewState.onlyFavorited) qs.set("favorite", "1");
+    const qsStr = qs.toString();
+    const cacheKey = qsStr || "__all__";
+    const apiUrl = qsStr ? `/api/inspirations?${qsStr}` : "/api/inspirations";
+
+    const usePrefetched = Boolean(initialRes) && !qsStr;
+    const prefetched = usePrefetched ? initialRes : null;
+    initialRes = null;
+
+    if (prefetched) {
+      writeVaultCacheEntry(cacheKey, prefetched);
+      applyVaultResponse(prefetched);
+      return;
+    }
+
+    const cached = getCachedApi(apiUrl) || readVaultCacheEntry(cacheKey);
+    const paintedSig = cached ? vaultPayloadSignature(cached) : "";
+    if (cached) {
+      applyVaultResponse(cached);
+    }
+
+    const res = await api("GET", apiUrl).catch(() => null);
+    if (mySeq !== loadSeq) return;
+    if (!res) {
+      if (!cached) {
+        applyVaultResponse({ items: [], tags: [], folderItems: [], folders: [], totalCount: 0, favoriteCount: 0, ungroupedCount: 0 });
+      }
+      return;
+    }
+    writeVaultCacheEntry(cacheKey, res);
+    if (cached && vaultPayloadSignature(res) === paintedSig) {
+      latestRes = res;
+      onMeta?.({
+        clipToken: res.clipToken || "",
+        clipEndpoint: res.clipEndpoint || "",
+        clipExtensionDir: res.clipExtensionDir || "",
+        clipExtensionExists: res.clipExtensionExists,
+        siteBase: res.siteBase || "",
+        folders: Array.isArray(res.folders) ? res.folders : [],
+      });
+      return;
+    }
+    applyVaultResponse(res, { preserveScroll: Boolean(cached) });
   }
 
   await loadVault();
@@ -4105,7 +4286,7 @@ async function renderPlazaTab(stage, ctx) {
         rowEl = el("div", { class: "insp-hidden-row" },
           thumbUrl
             ? bindRemoteImgRetry(
-                el("img", { class: "insp-hidden-row-thumb", src: remoteThumb(thumbUrl, 160), alt: entry.title || "已屏蔽灵感", loading: "lazy" }),
+                el("img", { class: "insp-hidden-row-thumb", src: remoteThumb(thumbUrl, 160), alt: entry.title || "已屏蔽灵感", loading: "lazy", decoding: "async" }),
                 { compact: true }
               )
             : el("div", { class: "insp-hidden-row-thumb insp-hidden-row-thumb-empty" }, "图"),

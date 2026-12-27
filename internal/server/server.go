@@ -106,7 +106,6 @@ type Server struct {
 	viralCacheValid   bool
 	viralCacheDB      *store.DB
 	viralCacheGen     uint64
-	viralCacheMtime   int64
 	DSH               *dshbridge.Manager
 	Host              Host
 	Web               fs.FS // embedded UI
@@ -259,18 +258,8 @@ func (s *Server) hasDirtySyncDocs() bool {
 	if s.DB == nil {
 		return false
 	}
-	for _, kind := range []string{"style", "layout", "recipe"} {
-		docs, err := s.DB.ListDocs(kind, true)
-		if err != nil {
-			continue
-		}
-		for _, d := range docs {
-			if d.Dirty {
-				return true
-			}
-		}
-	}
-	return false
+	dirty, err := s.DB.HasDirtyDocKinds("style", "layout", "recipe")
+	return err == nil && dirty
 }
 
 // Emit pushes an event to every open page.

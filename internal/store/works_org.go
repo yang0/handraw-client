@@ -241,6 +241,9 @@ func (d *DB) CreateWorkCollection(name, color, icon string) (WorkCollection, err
 		`INSERT INTO work_collections(id, name, color, icon, sort_order, created_at, updated_at) VALUES(?,?,?,?,?,?,?)`,
 		c.ID, c.Name, c.Color, c.Icon, c.SortOrder, c.CreatedAt, c.UpdatedAt,
 	)
+	if err == nil {
+		d.invalidateWorksFacets()
+	}
 	return c, err
 }
 
@@ -270,6 +273,9 @@ func (d *DB) UpdateWorkCollection(id, name, color, icon string) (WorkCollection,
 	cur.UpdatedAt = Now()
 	_, err = d.sql.Exec(`UPDATE work_collections SET name = ?, color = ?, icon = ?, updated_at = ? WHERE id = ?`,
 		cur.Name, cur.Color, cur.Icon, cur.UpdatedAt, cur.ID)
+	if err == nil {
+		d.invalidateWorksFacets()
+	}
 	return cur, err
 }
 
@@ -295,7 +301,11 @@ func (d *DB) DeleteWorkCollection(id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.invalidateWorksFacets()
+	return nil
 }
 
 func (d *DB) AddRunsToCollection(collectionID string, runIDs []string) (int, error) {
@@ -328,7 +338,13 @@ func (d *DB) AddRunsToCollection(collectionID string, runIDs []string) (int, err
 		}
 	}
 	_, _ = tx.Exec(`UPDATE work_collections SET updated_at = ? WHERE id = ?`, now, collectionID)
-	return added, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if added > 0 {
+		d.invalidateWorksFacets()
+	}
+	return added, nil
 }
 
 func (d *DB) RemoveRunsFromCollection(collectionID string, runIDs []string) (int, error) {
@@ -353,7 +369,13 @@ func (d *DB) RemoveRunsFromCollection(collectionID string, runIDs []string) (int
 		}
 	}
 	_, _ = tx.Exec(`UPDATE work_collections SET updated_at = ? WHERE id = ?`, Now(), collectionID)
-	return removed, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if removed > 0 {
+		d.invalidateWorksFacets()
+	}
+	return removed, nil
 }
 
 func (d *DB) ListWorkTags() ([]WorkTagCount, error) {
@@ -414,7 +436,11 @@ func (d *DB) BatchUpdateRunTags(runIDs []string, addTags, removeTags []string) e
 			}
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.invalidateWorksFacets()
+	return nil
 }
 
 func (d *DB) BatchSetStarred(runIDs []string, starred bool) (int, error) {
@@ -445,7 +471,13 @@ func (d *DB) BatchSetStarred(runIDs []string, starred bool) (int, error) {
 			updated++
 		}
 	}
-	return updated, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if updated > 0 {
+		d.invalidateWorksFacets()
+	}
+	return updated, nil
 }
 
 func extractStyleCodesFromRecipe(raw string) []string {
@@ -481,7 +513,79 @@ func extractStyleCodesFromRecipe(raw string) []string {
 	return out
 }
 
+func (d *DB) invalidateWorksFacets() {
+	if d == nil {
+		return
+	}
+	d.facetsMu.Lock()
+	d.facetsGen++
+	d.facetsValid = false
+	d.facetsCache = WorksFacets{}
+	d.facetsMu.Unlock()
+}
+
+func cloneWorksFacets(src WorksFacets) WorksFacets {
+	dst := WorksFacets{
+		Smart: src.Smart,
+	}
+	if src.Collections != nil {
+		dst.Collections = make([]WorkCollection, len(src.Collections))
+		copy(dst.Collections, src.Collections)
+	}
+	if src.Tags != nil {
+		dst.Tags = make([]WorkTagCount, len(src.Tags))
+		copy(dst.Tags, src.Tags)
+	}
+	if src.Styles != nil {
+		dst.Styles = make([]WorkFacetItem, len(src.Styles))
+		copy(dst.Styles, src.Styles)
+	}
+	if src.Models != nil {
+		dst.Models = make([]WorkFacetItem, len(src.Models))
+		copy(dst.Models, src.Models)
+	}
+	if src.Months != nil {
+		dst.Months = make([]WorkFacetItem, len(src.Months))
+		copy(dst.Months, src.Months)
+	}
+	if src.Modes != nil {
+		dst.Modes = make([]WorkFacetItem, len(src.Modes))
+		copy(dst.Modes, src.Modes)
+	}
+	return dst
+}
+
+// GetWorksFacets returns cached works facet counts with defensive copying and
+// generation-guarded invalidation on every run/image/org mutation (#958).
 func (d *DB) GetWorksFacets() (WorksFacets, error) {
+	if d == nil || d.sql == nil {
+		return WorksFacets{}, nil
+	}
+	d.facetsMu.RLock()
+	if d.facetsValid && time.Since(d.facetsAt) < time.Minute {
+		cp := cloneWorksFacets(d.facetsCache)
+		d.facetsMu.RUnlock()
+		return cp, nil
+	}
+	genBefore := d.facetsGen
+	d.facetsMu.RUnlock()
+
+	out, err := d.computeWorksFacets()
+	if err != nil {
+		return out, err
+	}
+
+	d.facetsMu.Lock()
+	if d.facetsGen == genBefore {
+		d.facetsCache = cloneWorksFacets(out)
+		d.facetsValid = true
+		d.facetsAt = time.Now()
+	}
+	d.facetsMu.Unlock()
+	return out, nil
+}
+
+func (d *DB) computeWorksFacets() (WorksFacets, error) {
 	var out WorksFacets
 	var err error
 	out.Collections, err = d.ListWorkCollections()

@@ -193,11 +193,137 @@ func (s *Server) vaultTreePayloadOpts(activeAbs string, includeHidden bool) map[
 	return s.vaultTreePayloadWithOpts(activeAbs, includeHidden, false)
 }
 
+const vaultTreeCacheTTL = 10 * time.Minute
+
+type vaultTreeCacheKey struct {
+	root          string
+	includeHidden bool
+	notesOnly     bool
+}
+
+type cachedVaultTreeEntry struct {
+	tree      []vaultNode
+	fileCount int
+	noteCount int
+	truncated bool
+	builtAt   time.Time
+}
+
+type vaultTreeInflight struct {
+	done  chan struct{}
+	entry *cachedVaultTreeEntry
+}
+
+var (
+	vaultTreeCacheMu     sync.Mutex
+	vaultTreeCache       = map[vaultTreeCacheKey]*cachedVaultTreeEntry{}
+	vaultTreeInflightMap = map[vaultTreeCacheKey]*vaultTreeInflight{}
+	vaultTreeCacheGen    uint64
+)
+
+func vaultTreeRootKey(rootAbs string) string {
+	clean := filepath.Clean(strings.TrimSpace(rootAbs))
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+func invalidateVaultTreeCache(rootAbs string) {
+	vaultTreeCacheMu.Lock()
+	defer vaultTreeCacheMu.Unlock()
+	vaultTreeCacheGen++
+	if strings.TrimSpace(rootAbs) == "" {
+		vaultTreeCache = map[vaultTreeCacheKey]*cachedVaultTreeEntry{}
+		return
+	}
+	target := vaultTreeRootKey(rootAbs)
+	for k := range vaultTreeCache {
+		if k.root == target {
+			delete(vaultTreeCache, k)
+		}
+	}
+}
+
+func cloneVaultNodes(nodes []vaultNode) []vaultNode {
+	if nodes == nil {
+		return nil
+	}
+	out := make([]vaultNode, len(nodes))
+	for i, nd := range nodes {
+		if nd.Children != nil {
+			nd.Children = cloneVaultNodes(nd.Children)
+		}
+		out[i] = nd
+	}
+	return out
+}
+
+func getCachedVaultTree(activeAbs string, includeHidden, notesOnly bool) *cachedVaultTreeEntry {
+	key := vaultTreeCacheKey{
+		root:          vaultTreeRootKey(activeAbs),
+		includeHidden: includeHidden,
+		notesOnly:     notesOnly,
+	}
+	vaultTreeCacheMu.Lock()
+	if ent, ok := vaultTreeCache[key]; ok && ent != nil && time.Since(ent.builtAt) < vaultTreeCacheTTL {
+		vaultTreeCacheMu.Unlock()
+		return ent
+	}
+	if call, busy := vaultTreeInflightMap[key]; busy {
+		vaultTreeCacheMu.Unlock()
+		<-call.done
+		return call.entry
+	}
+	gen := vaultTreeCacheGen
+	call := &vaultTreeInflight{done: make(chan struct{})}
+	vaultTreeInflightMap[key] = call
+	vaultTreeCacheMu.Unlock()
+
+	var ent *cachedVaultTreeEntry
+	completed := false
+	defer func() {
+		var result *cachedVaultTreeEntry
+		if completed {
+			result = ent
+		}
+		vaultTreeCacheMu.Lock()
+		if result != nil && vaultTreeCacheGen == gen {
+			vaultTreeCache[key] = result
+		}
+		delete(vaultTreeInflightMap, key)
+		call.entry = result
+		close(call.done)
+		vaultTreeCacheMu.Unlock()
+	}()
+
+	var (
+		tree      []vaultNode
+		count     int
+		truncated bool
+	)
+	if notesOnly {
+		tree, count, truncated = scanVaultNotesTreeOpts(activeAbs, vaultMaxDepth, vaultMaxNotes, includeHidden)
+	} else {
+		tree, count, truncated = scanVaultTreeWithLimitsOpts(activeAbs, vaultMaxDepth, vaultMaxNotes, vaultMaxAssets, includeHidden)
+	}
+	ent = &cachedVaultTreeEntry{
+		tree:      tree,
+		fileCount: count,
+		noteCount: countVaultNotes(tree),
+		truncated: truncated,
+		builtAt:   time.Now(),
+	}
+	completed = true
+	return ent
+}
+
 func (s *Server) vaultTreePayloadWithOpts(activeAbs string, includeHidden, notesOnly bool) map[string]any {
 	st := settings.Get()
 	vaults := buildVaultSummaries(st, activeAbs)
 	exists := statIsDir(activeAbs)
 	if !exists {
+		invalidateVaultTreeCache(activeAbs)
 		return map[string]any{
 			"dir":           activeAbs,
 			"name":          filepath.Base(activeAbs),
@@ -209,25 +335,28 @@ func (s *Server) vaultTreePayloadWithOpts(activeAbs string, includeHidden, notes
 			"vaults":        vaults,
 		}
 	}
-	var (
-		tree      []vaultNode
-		count     int
-		truncated bool
-	)
-	if notesOnly {
-		tree, count, truncated = scanVaultNotesTreeOpts(activeAbs, vaultMaxDepth, vaultMaxNotes, includeHidden)
-	} else {
-		tree, count, truncated = scanVaultTreeWithLimitsOpts(activeAbs, vaultMaxDepth, vaultMaxNotes, vaultMaxAssets, includeHidden)
+	ent := getCachedVaultTree(activeAbs, includeHidden, notesOnly)
+	if ent == nil {
+		return map[string]any{
+			"dir":           activeAbs,
+			"name":          filepath.Base(activeAbs),
+			"exists":        true,
+			"tree":          []vaultNode{},
+			"fileCount":     0,
+			"noteCount":     0,
+			"truncated":     false,
+			"includeHidden": includeHidden,
+			"vaults":        vaults,
+		}
 	}
-	noteCount := countVaultNotes(tree)
 	return map[string]any{
 		"dir":           activeAbs,
 		"name":          filepath.Base(activeAbs),
 		"exists":        true,
-		"tree":          tree,
-		"fileCount":     count,
-		"noteCount":     noteCount,
-		"truncated":     truncated,
+		"tree":          cloneVaultNodes(ent.tree),
+		"fileCount":     ent.fileCount,
+		"noteCount":     ent.noteCount,
+		"truncated":     ent.truncated,
 		"includeHidden": includeHidden,
 		"vaults":        vaults,
 	}
@@ -1084,7 +1213,11 @@ func (s *Server) articleVaultImportImage(w http.ResponseWriter, r *http.Request)
 		return nil, bad("请提供图片来源路径或图片数据")
 	}
 
-	return saveImageBytesToNoteAssets(rootAbs, noteAbs, raw, srcBaseName, body.Alt)
+	res, err := saveImageBytesToNoteAssets(rootAbs, noteAbs, raw, srcBaseName, body.Alt)
+	if err == nil {
+		invalidateVaultLinkIndex(dir)
+	}
+	return res, err
 }
 
 // saveImageBytesToNoteAssets persists raw image bytes under the active note's
@@ -1267,6 +1400,7 @@ func (s *Server) articleVaultMkdir(w http.ResponseWriter, r *http.Request) (any,
 	if err := os.MkdirAll(absPath, 0o755); err != nil {
 		return nil, bad("创建文件夹失败：" + err.Error())
 	}
+	invalidateVaultTreeCache(dir)
 	return map[string]any{
 		"ok":   true,
 		"path": normRel,
@@ -1445,6 +1579,7 @@ func (s *Server) articleVaultDuplicate(w http.ResponseWriter, r *http.Request) (
 	if err := os.WriteFile(dstAbs, raw, 0o644); err != nil {
 		return nil, bad("复制文件失败：" + err.Error())
 	}
+	invalidateVaultLinkIndex(dir)
 	relNew, _ := filepath.Rel(dir, dstAbs)
 	return map[string]any{
 		"ok":   true,
@@ -1476,6 +1611,7 @@ func (s *Server) articleVaultDeleteDir(w http.ResponseWriter, r *http.Request) (
 	if err := os.RemoveAll(absPath); err != nil {
 		return nil, bad("删除文件夹失败：" + err.Error())
 	}
+	invalidateVaultLinkIndex(dir)
 	if s.DB != nil {
 		for _, fp := range mdFiles {
 			_ = s.DB.DeleteDocHard("article_meta", vaultMetaKey(fp))

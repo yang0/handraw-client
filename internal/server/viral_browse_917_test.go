@@ -209,7 +209,29 @@ func TestViralVaultCacheFilteringSortingPagination_917(t *testing.T) {
 		t.Fatalf("expected viral index cache valid after loadAllViralItems")
 	}
 
-	// Direct DB.PutDoc (bypassing saveViralItem) still invalidates via DocsVersion
+	// Writing a non-viral doc must NOT invalidate viralCacheGen / viralCacheItems (#958).
+	s.viralCacheMu.RLock()
+	genBeforeNonViral := s.viralCacheGen
+	itemsBeforeNonViral := len(s.viralCacheItems)
+	s.viralCacheMu.RUnlock()
+	if err := s.DB.PutDoc(&store.Doc{Kind: "canvas", ID: "cv_unrelated_958", Name: "无关画布"}); err != nil {
+		t.Fatalf("put non-viral doc: %v", err)
+	}
+	if err := s.DB.PutDoc(&store.Doc{Kind: "article_meta", ID: "am_unrelated_958", Name: "无关文章"}); err != nil {
+		t.Fatalf("put article_meta doc: %v", err)
+	}
+	_ = s.loadAllViralItems()
+	s.viralCacheMu.RLock()
+	genAfterNonViral := s.viralCacheGen
+	validAfterNonViral := s.viralCacheValid
+	itemsAfterNonViral := len(s.viralCacheItems)
+	s.viralCacheMu.RUnlock()
+	if !validAfterNonViral || genAfterNonViral != genBeforeNonViral || itemsAfterNonViral != itemsBeforeNonViral {
+		t.Fatalf("non-viral doc write must not invalidate viral cache: before=(gen=%d,len=%d) after=(valid=%v,gen=%d,len=%d)",
+			genBeforeNonViral, itemsBeforeNonViral, validAfterNonViral, genAfterNonViral, itemsAfterNonViral)
+	}
+
+	// Direct DB.PutDoc for kind=viral (bypassing saveViralItem) invalidates via DocsKindVersion("viral").
 	raw5, _ := json.Marshal(viral.Item{
 		ID:          "v_5",
 		Platform:    viral.PlatformBilibili,
@@ -224,6 +246,12 @@ func TestViralVaultCacheFilteringSortingPagination_917(t *testing.T) {
 	afterDirectPut := s.loadAllViralItems()
 	if len(afterDirectPut) != 5 {
 		t.Fatalf("expected cache invalidation on direct PutDoc -> 5 items, got %d", len(afterDirectPut))
+	}
+	s.viralCacheMu.RLock()
+	genAfterViral := s.viralCacheGen
+	s.viralCacheMu.RUnlock()
+	if genAfterViral <= genBeforeNonViral {
+		t.Fatalf("expected viralCacheGen bumped after viral PutDoc: before=%d after=%d", genBeforeNonViral, genAfterViral)
 	}
 
 	// Delete via API invalidates cache

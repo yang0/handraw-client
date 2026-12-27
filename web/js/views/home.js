@@ -1249,6 +1249,7 @@ export async function renderHome(container, ctx) {
         src: primarySrc,
         alt: run.title,
         loading: "lazy",
+        decoding: "async",
         "data-local-fallback": "1",
       });
       thumbImg.addEventListener("error", () => {

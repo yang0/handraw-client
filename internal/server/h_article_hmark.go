@@ -1008,6 +1008,9 @@ func (s *Server) importHmarkProjectItems(ctx context.Context, projectPath, noteP
 	if len(imported) == 0 {
 		return nil, bad("未能读取并导入任何有效图片")
 	}
+	if hasNote {
+		invalidateVaultLinkIndex(rootAbs)
+	}
 
 	return map[string]any{
 		"ok":            true,
