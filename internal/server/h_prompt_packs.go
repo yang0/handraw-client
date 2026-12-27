@@ -81,8 +81,14 @@ func (s *Server) savePromptPackTranslations(m map[string]string) error {
 	return s.DB.SetKV(promptPackTranslationsKVKey, m)
 }
 
+func parseBoolQueryParam(raw string) bool {
+	v := strings.TrimSpace(raw)
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
 func (s *Server) promptPacksList(w http.ResponseWriter, r *http.Request) (any, error) {
-	packs := s.PromptPacks.ListPacks(s.promptPacksDir())
+	includeSensitive := parseBoolQueryParam(r.URL.Query().Get("includeSensitive"))
+	packs := s.PromptPacks.ListPacksWithOptions(s.promptPacksDir(), includeSensitive)
 	if packs == nil {
 		packs = []promptpacks.PackMeta{}
 	}
@@ -90,9 +96,11 @@ func (s *Server) promptPacksList(w http.ResponseWriter, r *http.Request) (any, e
 	favCount := 0
 	installedIDs := map[string]bool{}
 	totalItems := 0
+	hiddenSensitiveCount := 0
 	for _, p := range packs {
 		installedIDs[strings.ToLower(p.ID)] = true
 		totalItems += p.Count
+		hiddenSensitiveCount += p.HiddenSensitiveCount
 	}
 	for k, v := range favs {
 		if !v {
@@ -103,9 +111,10 @@ func (s *Server) promptPacksList(w http.ResponseWriter, r *http.Request) (any, e
 		}
 	}
 	return map[string]any{
-		"packs":         packs,
-		"totalItems":    totalItems,
-		"favoriteCount": favCount,
+		"packs":                packs,
+		"totalItems":           totalItems,
+		"favoriteCount":        favCount,
+		"hiddenSensitiveCount": hiddenSensitiveCount,
 	}, nil
 }
 
@@ -302,23 +311,25 @@ func (s *Server) promptPacksQueryItems(w http.ResponseWriter, r *http.Request) (
 	if offset < 0 {
 		offset = 0
 	}
-	onlyFav := qs.Get("favorited") == "1" || strings.EqualFold(qs.Get("favorited"), "true")
+	onlyFav := parseBoolQueryParam(qs.Get("favorited"))
+	includeSensitive := parseBoolQueryParam(qs.Get("includeSensitive"))
 	seed, _ := strconv.ParseInt(strings.TrimSpace(qs.Get("seed")), 10, 64)
 	favs := s.loadPromptPackFavorites()
 
 	res := s.PromptPacks.QueryItems(s.promptPacksDir(), promptpacks.Query{
-		PackID:        strings.TrimSpace(qs.Get("pack")),
-		Type:          strings.TrimSpace(qs.Get("type")),
-		Category:      strings.TrimSpace(qs.Get("category")),
-		Model:         strings.TrimSpace(qs.Get("model")),
-		Tag:           strings.TrimSpace(qs.Get("tag")),
-		Q:             strings.TrimSpace(qs.Get("q")),
-		Sort:          strings.TrimSpace(qs.Get("sort")),
-		Seed:          seed,
-		OnlyFavorited: onlyFav,
-		Favorites:     favs,
-		Limit:         limit,
-		Offset:        offset,
+		PackID:           strings.TrimSpace(qs.Get("pack")),
+		Type:             strings.TrimSpace(qs.Get("type")),
+		Category:         strings.TrimSpace(qs.Get("category")),
+		Model:            strings.TrimSpace(qs.Get("model")),
+		Tag:              strings.TrimSpace(qs.Get("tag")),
+		Q:                strings.TrimSpace(qs.Get("q")),
+		Sort:             strings.TrimSpace(qs.Get("sort")),
+		Seed:             seed,
+		OnlyFavorited:    onlyFav,
+		IncludeSensitive: includeSensitive,
+		Favorites:        favs,
+		Limit:            limit,
+		Offset:           offset,
 	})
 	return res, nil
 }

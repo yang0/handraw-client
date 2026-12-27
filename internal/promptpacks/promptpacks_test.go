@@ -405,8 +405,11 @@ func TestConvertPromptGalleryPreservesAllCategoriesIncludingSexy(t *testing.T) {
 	if len(reg.Items) != 4 {
 		t.Fatalf("expected all 4 items preserved (including sexy & opennana), got %d", len(reg.Items))
 	}
-	if reg.Items[1].Category != "sexy" || reg.Items[1].CategoryName != "性感写真" {
-		t.Fatalf("expected sexy category item retained, got %+v", reg.Items[1])
+	if reg.Items[1].Category != "sexy" || reg.Items[1].CategoryName != "性感写真" || !reg.Items[1].Sensitive {
+		t.Fatalf("expected sexy category item retained and flagged Sensitive=true, got %+v", reg.Items[1])
+	}
+	if reg.Items[0].Sensitive || reg.Items[2].Sensitive || reg.Items[3].Sensitive {
+		t.Fatalf("expected non-sensitive items to remain Sensitive=false, got %+v", reg.Items)
 	}
 	if reg.Items[2].TitleEn != "Contemporary Graphic Gouache Illustration" || reg.Items[2].PromptPreview != "纸面干笔纹理可见" || len(reg.Items[2].Styles) != 1 {
 		t.Fatalf("expected styles metadata preserved, got %+v", reg.Items[2])
@@ -595,5 +598,157 @@ func TestQueryItemsModelFilterAndFacetAggregation(t *testing.T) {
 	resOOB := r.QueryItems(packsDir, Query{PackID: "facet-pack", Offset: 99, Limit: 24})
 	if resOOB.Total != 5 || len(resOOB.Items) != 0 || len(resOOB.Models) != 3 || len(resOOB.TopTags) != maxTopTags {
 		t.Fatalf("expected facets preserved on out-of-range offset, got %+v", resOOB)
+	}
+}
+
+func TestSensitiveClassificationAndDefaultFiltering(t *testing.T) {
+	// Verify classifier true positives and false-positive resistance.
+	for _, tc := range []struct {
+		name string
+		item Item
+		want bool
+	}{
+		{"sexy category", Item{Category: "sexy", CategoryName: "性感写真", Title: "海边写真"}, true},
+		{"adult cn category", Item{Category: "cat-1", CategoryName: "成人"}, true},
+		{"nsfw tag", Item{Category: "portrait", CategoryName: "人像写真", Tags: []string{"NSFW"}}, true},
+		{"18+ tag", Item{Category: "other", Tags: []string{"18+"}}, true},
+		{"r18 tag", Item{Category: "other", Tags: []string{"R18"}}, true},
+		{"r-18 title", Item{Category: "other", Title: "动漫插画 R-18"}, true},
+		{"erotic cn category", Item{Category: "other", CategoryName: "情色艺术"}, true},
+		{"nudity cn tag", Item{Category: "other", Tags: []string{"裸露"}}, true},
+		{"shuixian adult cat", Item{Category: "other", CategoryName: "媚眼诱惑"}, true},
+		{"normal portrait", Item{Category: "portrait", CategoryName: "人像写真", Title: "日系胶片人像"}, false},
+		{"normal product", Item{Category: "product", CategoryName: "产品电商", Tags: []string{"女性产品海报", "nude lipstick"}}, false},
+		{"normal model code ar1800", Item{Category: "tech", CategoryName: "工业设计", Title: "AR1800 机械概念图 2018+"}, false},
+		{"normal synthetic code tag-r18", Item{Category: "edit", CategoryName: "修图编辑", Tags: []string{"Tag-R18"}}, false},
+	} {
+		if got := IsSensitiveItem(tc.item); got != tc.want {
+			t.Fatalf("IsSensitiveItem(%s): got %v, want %v (item=%+v)", tc.name, got, tc.want, tc.item)
+		}
+	}
+
+	// Write a legacy manifest (without explicit "sensitive": true field) to verify
+	// registry load-time classification hides sensitive items by default.
+	packsDir := t.TempDir()
+	raw, err := json.Marshal(Registration{
+		Format: 1,
+		Kind:   "prompt-pack",
+		ID:     "prompt-gallery",
+		Name:   "Prompt Gallery",
+		Categories: []Category{
+			{ID: "product", Name: "产品电商"},
+			{ID: "sexy", Name: "性感写真"},
+			{ID: "styles", Name: "画风图鉴"},
+		},
+		Items: []Item{
+			{
+				ID:           "pg-1",
+				Title:        "日式饮料海报",
+				Category:     "product",
+				CategoryName: "产品电商",
+				ModelHint:    "ChatGPT",
+				Tags:         []string{"清爽", "海报"},
+				Prompt:       "Beverage poster",
+			},
+			{
+				ID:           "pg-sexy-1",
+				Title:        "海边胶片写真",
+				Category:     "sexy",
+				CategoryName: "性感写真",
+				ModelHint:    "SecretModel",
+				Tags:         []string{"海边", "胶片专属"},
+				Prompt:       "Seaside portrait",
+			},
+			{
+				ID:           "pg-2",
+				Title:        "现代水粉插画",
+				Category:     "styles",
+				CategoryName: "画风图鉴",
+				ModelHint:    "Nano Banana Pro",
+				Tags:         []string{"插画"},
+				Prompt:       "Gouache illustration",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(packsDir, "prompt-gallery.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r := New()
+
+	// 1. Default ListPacks hides sensitive items & categories and reports HiddenSensitiveCount.
+	safePacks := r.ListPacks(packsDir)
+	if len(safePacks) != 1 || safePacks[0].Count != 2 || safePacks[0].HiddenSensitiveCount != 1 {
+		t.Fatalf("expected default ListPacks count=2 hiddenSensitiveCount=1, got %+v", safePacks)
+	}
+	for _, c := range safePacks[0].Categories {
+		if c.ID == "sexy" || c.Name == "性感写真" {
+			t.Fatalf("expected sexy category excluded from default ListPacks categories: %+v", safePacks[0].Categories)
+		}
+	}
+
+	// ListPacksWithOptions(..., true) includes all items & categories.
+	fullPacks := r.ListPacksWithOptions(packsDir, true)
+	if len(fullPacks) != 1 || fullPacks[0].Count != 3 || fullPacks[0].HiddenSensitiveCount != 0 || len(fullPacks[0].Categories) != 3 {
+		t.Fatalf("expected full ListPacks count=3 categories=3 hidden=0, got %+v", fullPacks)
+	}
+
+	// 2. Default QueryItems excludes sensitive item from Items, Total, Categories, Models, TopTags, and reports HiddenSensitiveCount.
+	resSafe := r.QueryItems(packsDir, Query{PackID: "prompt-gallery"})
+	if resSafe.Total != 2 || len(resSafe.Items) != 2 || resSafe.CaseTotal != 2 || resSafe.HiddenSensitiveCount != 1 {
+		t.Fatalf("unexpected default QueryItems result: %+v", resSafe)
+	}
+	for _, it := range resSafe.Items {
+		if it.ID == "pg-sexy-1" || it.Sensitive {
+			t.Fatalf("sensitive item leaked into default QueryItems: %+v", it)
+		}
+	}
+	for _, c := range resSafe.Categories {
+		if c.ID == "sexy" || c.Name == "性感写真" {
+			t.Fatalf("sensitive category leaked into default QueryItems categories: %+v", resSafe.Categories)
+		}
+	}
+	for _, m := range resSafe.Models {
+		if m.Name == "SecretModel" {
+			t.Fatalf("sensitive-only model leaked into default QueryItems models: %+v", resSafe.Models)
+		}
+	}
+	for _, tg := range resSafe.TopTags {
+		if tg.Name == "胶片专属" || tg.Name == "海边" {
+			t.Fatalf("sensitive-only tag leaked into default QueryItems topTags: %+v", resSafe.TopTags)
+		}
+	}
+
+	// 3. Directly querying Category="sexy" without opt-in yields 0 items and HiddenSensitiveCount=1.
+	resDirectSexy := r.QueryItems(packsDir, Query{PackID: "prompt-gallery", Category: "sexy"})
+	if resDirectSexy.Total != 0 || len(resDirectSexy.Items) != 0 || resDirectSexy.HiddenSensitiveCount != 1 {
+		t.Fatalf("expected 0 items and hiddenSensitiveCount=1 for category=sexy without opt-in, got %+v", resDirectSexy)
+	}
+
+	// 4. Opt-in with IncludeSensitive=true restores item, category, model, tag, and sets HiddenSensitiveCount=0.
+	resOptIn := r.QueryItems(packsDir, Query{PackID: "prompt-gallery", IncludeSensitive: true})
+	if resOptIn.Total != 3 || len(resOptIn.Items) != 3 || resOptIn.HiddenSensitiveCount != 0 {
+		t.Fatalf("unexpected opt-in QueryItems result: %+v", resOptIn)
+	}
+	foundSexyCat := false
+	for _, c := range resOptIn.Categories {
+		if c.ID == "sexy" && c.Name == "性感写真" && c.Count == 1 {
+			foundSexyCat = true
+		}
+	}
+	if !foundSexyCat {
+		t.Fatalf("expected sexy category restored on IncludeSensitive=true: %+v", resOptIn.Categories)
+	}
+	foundSecretModel := false
+	for _, m := range resOptIn.Models {
+		if m.Name == "SecretModel" && m.Count == 1 {
+			foundSecretModel = true
+		}
+	}
+	if !foundSecretModel {
+		t.Fatalf("expected sensitive-only model restored on IncludeSensitive=true: %+v", resOptIn.Models)
 	}
 }

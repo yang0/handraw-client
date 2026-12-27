@@ -86,10 +86,11 @@ type PackMeta struct {
 	Mirror        string     `json:"mirror,omitempty"`
 	LocalOnly     bool       `json:"localOnly"`
 	ModelTags     []string   `json:"modelTags,omitempty"`
-	Count         int        `json:"count"`
-	CaseCount     int        `json:"caseCount"`
-	TemplateCount int        `json:"templateCount"`
-	Categories    []Category `json:"categories,omitempty"`
+	Count                int        `json:"count"`
+	CaseCount            int        `json:"caseCount"`
+	TemplateCount        int        `json:"templateCount"`
+	HiddenSensitiveCount int        `json:"hiddenSensitiveCount,omitempty"`
+	Categories           []Category `json:"categories,omitempty"`
 	CachedFiles   int        `json:"cachedFiles"`
 	CachedBytes   int64      `json:"cachedBytes"`
 	InstalledAt   string     `json:"installedAt,omitempty"`
@@ -126,6 +127,7 @@ type Item struct {
 	GithubURL     string        `json:"githubUrl,omitempty"`
 	Featured      bool          `json:"featured,omitempty"`
 	Favorited     bool          `json:"favorited,omitempty"`
+	Sensitive     bool          `json:"sensitive,omitempty"`
 	ModelHint     string        `json:"modelHint,omitempty"`
 	Meta          *TemplateMeta `json:"meta,omitempty"`
 	ImagePath     string        `json:"-"`
@@ -171,14 +173,16 @@ type Query struct {
 	Q             string
 	Sort          string // "" | "random"
 	Seed          int64
-	OnlyFavorited bool
-	Favorites     map[string]bool // key: "<packId>:<itemId>"
-	Limit         int
-	Offset        int
+	OnlyFavorited    bool
+	IncludeSensitive bool
+	Favorites        map[string]bool // key: "<packId>:<itemId>"
+	Limit            int
+	Offset           int
 }
 
 type packEntry struct {
 	meta         PackMeta
+	fullMeta     PackMeta
 	imageBaseURL string
 	imageMirrors map[string]string
 	thumbMirrors map[string]string
@@ -390,9 +394,16 @@ func (r *Registry) loadDir(packsDir string) []packEntry {
 		r.mu.RUnlock()
 		if ok && cached.modTime.Equal(fi.ModTime()) && cached.size == fi.Size() {
 			ent := cached.entry
-			ent.meta.CachedFiles, ent.meta.CachedBytes = PackCacheStats(packsDir, ent.meta.ID)
-			if im, ok := installMetas[ent.meta.ID]; ok && ent.meta.InstalledAt == "" {
-				ent.meta.InstalledAt = im.InstalledAt
+			cachedFiles, cachedBytes := PackCacheStats(packsDir, ent.meta.ID)
+			ent.meta.CachedFiles, ent.meta.CachedBytes = cachedFiles, cachedBytes
+			ent.fullMeta.CachedFiles, ent.fullMeta.CachedBytes = cachedFiles, cachedBytes
+			if im, ok := installMetas[ent.meta.ID]; ok {
+				if ent.meta.InstalledAt == "" {
+					ent.meta.InstalledAt = im.InstalledAt
+				}
+				if ent.fullMeta.InstalledAt == "" {
+					ent.fullMeta.InstalledAt = im.InstalledAt
+				}
 			}
 			out = append(out, ent)
 			continue
@@ -451,10 +462,14 @@ func buildPackEntry(id string, reg Registration, packsDir string, im installedPa
 	packName := firstNonEmpty(strings.TrimSpace(reg.Name), strings.TrimSpace(reg.NameEn), id)
 	items := make([]Item, 0, len(reg.Items))
 	byID := make(map[string]int, len(reg.Items))
-	catCounts := map[string]int{}
+	safeCatCounts := map[string]int{}
+	fullCatCounts := map[string]int{}
 	catMeta := map[string]Category{}
-	caseCount := 0
-	tplCount := 0
+	safeCaseCount := 0
+	safeTplCount := 0
+	fullCaseCount := 0
+	fullTplCount := 0
+	sensitiveCount := 0
 
 	for idx, rawIt := range reg.Items {
 		it := rawIt
@@ -470,9 +485,6 @@ func buildPackEntry(id string, reg Registration, packsDir string, im installedPa
 		it.Type = strings.ToLower(strings.TrimSpace(it.Type))
 		if it.Type != ItemTypeTemplate {
 			it.Type = ItemTypeCase
-			caseCount++
-		} else {
-			tplCount++
 		}
 		it.Title = firstNonEmpty(strings.TrimSpace(it.Title), strings.TrimSpace(it.TitleEn), it.ID)
 		it.Category = strings.TrimSpace(it.Category)
@@ -487,7 +499,29 @@ func buildPackEntry(id string, reg Registration, packsDir string, im installedPa
 					catMeta[it.Category] = Category{ID: it.Category, Name: it.CategoryName}
 				}
 			}
-			catCounts[it.Category]++
+		}
+		if !it.Sensitive && IsSensitiveItem(it) {
+			it.Sensitive = true
+		}
+		if it.Type == ItemTypeTemplate {
+			fullTplCount++
+			if !it.Sensitive {
+				safeTplCount++
+			}
+		} else {
+			fullCaseCount++
+			if !it.Sensitive {
+				safeCaseCount++
+			}
+		}
+		if it.Sensitive {
+			sensitiveCount++
+		}
+		if it.Category != "" {
+			fullCatCounts[it.Category]++
+			if !it.Sensitive {
+				safeCatCounts[it.Category]++
+			}
 		}
 		if len(it.Slots) == 0 && it.Prompt != "" {
 			it.Slots = ExtractSlots(it.Prompt)
@@ -530,61 +564,75 @@ func buildPackEntry(id string, reg Registration, packsDir string, im installedPa
 		items = append(items, it)
 	}
 
-	// Build ordered categories list preserving declared order first.
-	cats := make([]Category, 0, len(catCounts))
-	seenCat := map[string]bool{}
-	for _, c := range reg.Categories {
-		if cnt := catCounts[c.ID]; cnt > 0 && !seenCat[c.ID] {
-			seenCat[c.ID] = true
+	buildCats := func(counts map[string]int) []Category {
+		cats := make([]Category, 0, len(counts))
+		seenCat := map[string]bool{}
+		for _, c := range reg.Categories {
+			if cnt := counts[c.ID]; cnt > 0 && !seenCat[c.ID] {
+				seenCat[c.ID] = true
+				c.Count = cnt
+				cats = append(cats, c)
+			}
+		}
+		var extraCats []Category
+		for cid, cnt := range counts {
+			if seenCat[cid] || cnt <= 0 {
+				continue
+			}
+			c := catMeta[cid]
+			c.ID = cid
+			c.Name = firstNonEmpty(c.Name, cid)
 			c.Count = cnt
-			cats = append(cats, c)
+			extraCats = append(extraCats, c)
 		}
+		sort.Slice(extraCats, func(i, j int) bool {
+			if extraCats[i].Count != extraCats[j].Count {
+				return extraCats[i].Count > extraCats[j].Count
+			}
+			return extraCats[i].Name < extraCats[j].Name
+		})
+		return append(cats, extraCats...)
 	}
-	var extraCats []Category
-	for cid, cnt := range catCounts {
-		if seenCat[cid] {
-			continue
-		}
-		c := catMeta[cid]
-		c.ID = cid
-		c.Name = firstNonEmpty(c.Name, cid)
-		c.Count = cnt
-		extraCats = append(extraCats, c)
-	}
-	sort.Slice(extraCats, func(i, j int) bool {
-		if extraCats[i].Count != extraCats[j].Count {
-			return extraCats[i].Count > extraCats[j].Count
-		}
-		return extraCats[i].Name < extraCats[j].Name
-	})
-	cats = append(cats, extraCats...)
+
+	safeCats := buildCats(safeCatCounts)
+	fullCats := buildCats(fullCatCounts)
 
 	cachedFiles, cachedBytes := PackCacheStats(packsDir, id)
-	meta := PackMeta{
-		ID:            id,
-		Version:       firstNonEmpty(strings.TrimSpace(reg.Version), im.Version, "1.0.0"),
-		Name:          packName,
-		NameEn:        strings.TrimSpace(reg.NameEn),
-		Description:   strings.TrimSpace(reg.Description),
-		Badge:         firstNonEmpty(strings.TrimSpace(reg.Badge), formatDefaultBadge(caseCount, tplCount)),
-		Author:        strings.TrimSpace(reg.Author),
-		License:       strings.TrimSpace(reg.License),
-		Homepage:      strings.TrimSpace(reg.Homepage),
-		UpstreamURL:   firstNonEmpty(strings.TrimSpace(reg.UpstreamURL), strings.TrimSpace(reg.Homepage)),
-		Mirror:        firstNonEmpty(strings.TrimSpace(reg.Mirror), im.Mirror),
-		LocalOnly:     true,
-		ModelTags:     reg.ModelTags,
-		Count:         len(items),
-		CaseCount:     caseCount,
-		TemplateCount: tplCount,
-		Categories:    cats,
-		CachedFiles:   cachedFiles,
-		CachedBytes:   cachedBytes,
-		InstalledAt:   im.InstalledAt,
+	baseMeta := PackMeta{
+		ID:          id,
+		Version:     firstNonEmpty(strings.TrimSpace(reg.Version), im.Version, "1.0.0"),
+		Name:        packName,
+		NameEn:      strings.TrimSpace(reg.NameEn),
+		Description: strings.TrimSpace(reg.Description),
+		Badge:       firstNonEmpty(strings.TrimSpace(reg.Badge), formatDefaultBadge(fullCaseCount, fullTplCount)),
+		Author:      strings.TrimSpace(reg.Author),
+		License:     strings.TrimSpace(reg.License),
+		Homepage:    strings.TrimSpace(reg.Homepage),
+		UpstreamURL: firstNonEmpty(strings.TrimSpace(reg.UpstreamURL), strings.TrimSpace(reg.Homepage)),
+		Mirror:      firstNonEmpty(strings.TrimSpace(reg.Mirror), im.Mirror),
+		LocalOnly:   true,
+		ModelTags:   reg.ModelTags,
+		CachedFiles: cachedFiles,
+		CachedBytes: cachedBytes,
+		InstalledAt: im.InstalledAt,
 	}
 
+	safeMeta := baseMeta
+	safeMeta.Count = safeCaseCount + safeTplCount
+	safeMeta.CaseCount = safeCaseCount
+	safeMeta.TemplateCount = safeTplCount
+	safeMeta.HiddenSensitiveCount = sensitiveCount
+	safeMeta.Categories = safeCats
+
+	fullMeta := baseMeta
+	fullMeta.Count = len(items)
+	fullMeta.CaseCount = fullCaseCount
+	fullMeta.TemplateCount = fullTplCount
+	fullMeta.Categories = fullCats
+
 	return packEntry{
-		meta:         meta,
+		meta:         safeMeta,
+		fullMeta:     fullMeta,
 		imageBaseURL: strings.TrimSpace(reg.ImageBaseURL),
 		imageMirrors: cloneStringMap(reg.ImageMirrors),
 		thumbMirrors: cloneStringMap(reg.ThumbMirrors),
@@ -645,12 +693,23 @@ func buildSearchHaystack(it Item) string {
 	return b.String()
 }
 
-// ListPacks returns metadata for all installed prompt packs.
+// ListPacks returns metadata for all installed prompt packs (excluding
+// sensitive items and categories by default).
 func (r *Registry) ListPacks(packsDir string) []PackMeta {
+	return r.ListPacksWithOptions(packsDir, false)
+}
+
+// ListPacksWithOptions returns metadata for all installed prompt packs,
+// optionally including sensitive items and categories in counts/facets.
+func (r *Registry) ListPacksWithOptions(packsDir string, includeSensitive bool) []PackMeta {
 	entries := r.loadDir(packsDir)
 	out := make([]PackMeta, 0, len(entries))
 	for _, e := range entries {
-		out = append(out, e.meta)
+		if includeSensitive {
+			out = append(out, e.fullMeta)
+		} else {
+			out = append(out, e.meta)
+		}
 	}
 	return out
 }
@@ -659,13 +718,14 @@ const maxTopTags = 16
 
 // QueryResult is the paginated server-side query response for prompt pack items.
 type QueryResult struct {
-	Items         []Item       `json:"items"`
-	Total         int          `json:"total"`
-	CaseTotal     int          `json:"caseTotal"`
-	TemplateTotal int          `json:"templateTotal"`
-	Categories    []Category   `json:"categories"`
-	Models        []FacetCount `json:"models,omitempty"`
-	TopTags       []FacetCount `json:"topTags,omitempty"`
+	Items                []Item       `json:"items"`
+	Total                int          `json:"total"`
+	CaseTotal            int          `json:"caseTotal"`
+	TemplateTotal        int          `json:"templateTotal"`
+	HiddenSensitiveCount int          `json:"hiddenSensitiveCount,omitempty"`
+	Categories           []Category   `json:"categories"`
+	Models               []FacetCount `json:"models,omitempty"`
+	TopTags              []FacetCount `json:"topTags,omitempty"`
 }
 
 // QueryItems searches and paginates across one pack or all installed packs.
@@ -687,12 +747,17 @@ func (r *Registry) QueryItems(packsDir string, q Query) QueryResult {
 	var matched []Item
 	caseTotal := 0
 	tplTotal := 0
+	hiddenSensitiveCount := 0
 
 	for _, e := range entries {
 		if packFilter != "" && packFilter != "all" && !strings.EqualFold(e.meta.ID, packFilter) {
 			continue
 		}
 		for _, it := range e.items {
+			if !q.IncludeSensitive && it.Sensitive {
+				hiddenSensitiveCount++
+				continue
+			}
 			fav := q.Favorites != nil && q.Favorites[FavoriteKey(it.PackID, it.ID)]
 			if q.OnlyFavorited && !fav {
 				continue
@@ -794,13 +859,14 @@ func (r *Registry) QueryItems(packsDir string, q Query) QueryResult {
 	}
 	if offset >= total {
 		return QueryResult{
-			Items:         []Item{},
-			Total:         total,
-			CaseTotal:     caseTotal,
-			TemplateTotal: tplTotal,
-			Categories:    cats,
-			Models:        models,
-			TopTags:       topTags,
+			Items:                []Item{},
+			Total:                total,
+			CaseTotal:            caseTotal,
+			TemplateTotal:        tplTotal,
+			HiddenSensitiveCount: hiddenSensitiveCount,
+			Categories:           cats,
+			Models:               models,
+			TopTags:              topTags,
 		}
 	}
 	end := offset + limit
@@ -808,13 +874,14 @@ func (r *Registry) QueryItems(packsDir string, q Query) QueryResult {
 		end = total
 	}
 	return QueryResult{
-		Items:         matched[offset:end],
-		Total:         total,
-		CaseTotal:     caseTotal,
-		TemplateTotal: tplTotal,
-		Categories:    cats,
-		Models:        models,
-		TopTags:       topTags,
+		Items:                matched[offset:end],
+		Total:                total,
+		CaseTotal:            caseTotal,
+		TemplateTotal:        tplTotal,
+		HiddenSensitiveCount: hiddenSensitiveCount,
+		Categories:           cats,
+		Models:               models,
+		TopTags:              topTags,
 	}
 }
 
@@ -881,16 +948,200 @@ func (r *Registry) GetItem(packsDir, packID, itemID string) (Item, PackMeta, boo
 			continue
 		}
 		if idx, ok := e.byID[strings.TrimSpace(itemID)]; ok {
-			return e.items[idx], e.meta, true
+			it := e.items[idx]
+			if it.Sensitive {
+				return it, e.fullMeta, true
+			}
+			return it, e.meta, true
 		}
 		for _, it := range e.items {
 			if strings.EqualFold(it.ID, strings.TrimSpace(itemID)) {
+				if it.Sensitive {
+					return it, e.fullMeta, true
+				}
 				return it, e.meta, true
 			}
 		}
 		return Item{}, PackMeta{}, false
 	}
 	return Item{}, PackMeta{}, false
+}
+
+var (
+	sensitiveStrongZhKeywords = []string{
+		"性感写真",
+		"私房写真",
+		"大尺度",
+		"大凶",
+		"媚眼诱惑",
+		"不漏诱惑",
+		"成人向",
+		"情色",
+		"色情",
+		"裸露",
+		"全裸",
+		"裸体",
+		"限制级",
+		"露骨",
+		"擦边",
+	}
+
+	sensitiveCategoryZhKeywords = []string{
+		"性感",
+		"成人",
+		"私房",
+		"诱惑",
+	}
+
+	sensitiveASCIITokens = map[string]bool{
+		"nsfw":     true,
+		"sexy":     true,
+		"erotic":   true,
+		"erotica":  true,
+		"adult":    true,
+		"hentai":   true,
+		"porn":     true,
+		"xxx":      true,
+		"nudity":   true,
+		"lingerie": true,
+		"boudoir":  true,
+		"explicit": true,
+	}
+
+	sensitiveCategoryExactASCII = map[string]bool{
+		"nude":  true,
+		"nudes": true,
+	}
+)
+
+func contains18PlusMarker(lower string) bool {
+	idx := 0
+	for {
+		pos := strings.Index(lower[idx:], "18+")
+		if pos < 0 {
+			return false
+		}
+		abs := idx + pos
+		if abs == 0 || lower[abs-1] < '0' || lower[abs-1] > '9' {
+			return true
+		}
+		idx = abs + 3
+	}
+}
+
+func containsR18Marker(lower string) bool {
+	trimmed := strings.TrimPrefix(lower, "cat-")
+	if trimmed == "r18" || trimmed == "r-18" || trimmed == "r18+" || trimmed == "r18g" || trimmed == "r-18g" {
+		return true
+	}
+	for _, needle := range []string{"r-18", "r18"} {
+		idx := 0
+		for {
+			pos := strings.Index(lower[idx:], needle)
+			if pos < 0 {
+				break
+			}
+			abs := idx + pos
+			// Reject hyphen/underscore-joined product or synthetic codes like "tag-r18" or "eos-r18",
+			// while allowing standalone "r18", "r-18", "动漫 R18", "R18插画", "R18+".
+			leftOK := abs == 0 || (!isASCIIAlnum(lower[abs-1]) && lower[abs-1] != '-' && lower[abs-1] != '_')
+			rightPos := abs + len(needle)
+			rightOK := rightPos >= len(lower) || !isASCIIAlnum(lower[rightPos]) ||
+				(lower[rightPos] == 'g' && (rightPos+1 >= len(lower) || !isASCIIAlnum(lower[rightPos+1])))
+			if leftOK && rightOK {
+				return true
+			}
+			idx = abs + len(needle)
+		}
+	}
+	return false
+}
+
+func isASCIIAlnum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+func hasSensitiveASCIIToken(lower string) bool {
+	start := -1
+	for i := 0; i <= len(lower); i++ {
+		if i < len(lower) && isASCIIAlnum(lower[i]) {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if start >= 0 {
+			tok := lower[start:i]
+			if sensitiveASCIITokens[tok] {
+				return true
+			}
+			start = -1
+		}
+	}
+	return false
+}
+
+func matchesSensitiveLabel(raw string, categoryLevel bool) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	lower := strings.ToLower(s)
+	if contains18PlusMarker(lower) || containsR18Marker(lower) {
+		return true
+	}
+	for _, kw := range sensitiveStrongZhKeywords {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	if categoryLevel {
+		if sensitiveCategoryExactASCII[lower] {
+			return true
+		}
+		for _, kw := range sensitiveCategoryZhKeywords {
+			if strings.Contains(lower, kw) {
+				return true
+			}
+		}
+	}
+	return hasSensitiveASCIIToken(lower)
+}
+
+// IsSensitiveCategory reports whether a category ID or display name represents
+// adult or risqué content that should be hidden from default browsing.
+func IsSensitiveCategory(name string) bool {
+	return matchesSensitiveLabel(name, true)
+}
+
+// IsSensitiveItem reports whether a prompt pack item belongs to an adult or
+// risqué category/tag and should be excluded unless explicitly opted in.
+func IsSensitiveItem(it Item) bool {
+	if it.Sensitive {
+		return true
+	}
+	if IsSensitiveCategory(it.Category) || IsSensitiveCategory(it.CategoryName) {
+		return true
+	}
+	for _, t := range it.Tags {
+		if matchesSensitiveLabel(t, true) {
+			return true
+		}
+	}
+	for _, st := range it.Styles {
+		if matchesSensitiveLabel(st, false) {
+			return true
+		}
+	}
+	for _, sc := range it.Scenes {
+		if matchesSensitiveLabel(sc, false) {
+			return true
+		}
+	}
+	if matchesSensitiveLabel(it.Title, false) || matchesSensitiveLabel(it.TitleEn, false) {
+		return true
+	}
+	return false
 }
 
 // ResolveImageTarget resolves local paths and ordered remote candidate URLs for an item image.

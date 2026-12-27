@@ -41,6 +41,7 @@ const packState = {
   sort: "", // "" | "random"
   seed: nextRandomSeed(),
   onlyFavorited: false,
+  includeSensitive: false,
   windowStart: 0, // segment start offset (0, 360, 720...) to keep DOM <= 360 cards
   showAllCats: false,
   showAllTags: false,
@@ -817,9 +818,10 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
 
   let packsMeta = [];
   let totalItemsAll = 0;
+  let totalHiddenSensitiveAll = 0;
   let favCount = 0;
   let querySeq = 0;
-  let lastToolbarState = { cats: [], caseTotal: 0, templateTotal: 0, models: [], topTags: [], total: 0 };
+  let lastToolbarState = { cats: [], caseTotal: 0, templateTotal: 0, models: [], topTags: [], total: 0, hiddenSensitiveCount: 0 };
 
   // Infinite scroll & memory-guard observers
   let sentinelObserver = null;
@@ -1217,8 +1219,8 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
     hitCountEl.textContent = hasActiveFilter() ? `命中 ${n} 条` : `共 ${n} 条`;
   }
 
-  function renderToolbar(cats = [], caseTotal = 0, templateTotal = 0, models = [], topTags = [], total = feedTotal) {
-    lastToolbarState = { cats, caseTotal, templateTotal, models, topTags, total };
+  function renderToolbar(cats = [], caseTotal = 0, templateTotal = 0, models = [], topTags = [], total = feedTotal, hiddenSensitiveCount = 0) {
+    lastToolbarState = { cats, caseTotal, templateTotal, models, topTags, total, hiddenSensitiveCount };
     if (!packsMeta.length) {
       clear(topShell);
       return;
@@ -1240,6 +1242,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
 
     // Row 1: Installed pack switcher pills + search + hit count + market trigger
     clear(packPills);
+    const displayTotalAll = totalItemsAll + (packState.includeSensitive ? totalHiddenSensitiveAll : 0);
     if (packsMeta.length > 1) {
       packPills.appendChild(el("button", {
         type: "button",
@@ -1255,10 +1258,11 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
           packState.windowStart = 0;
           resetAndLoadItems();
         },
-      }, "全部已装", el("span", { class: "pp-pill-cnt" }, String(totalItemsAll))));
+      }, "全部已装", el("span", { class: "pp-pill-cnt" }, String(displayTotalAll))));
     }
     packsMeta.forEach((p) => {
       const isAct = packState.packId === p.id || (packsMeta.length === 1 && packState.packId === "all");
+      const displayCount = Number(p.count || 0) + (packState.includeSensitive ? Number(p.hiddenSensitiveCount || 0) : 0);
       packPills.appendChild(el("button", {
         type: "button",
         role: "tab",
@@ -1273,7 +1277,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
           packState.windowStart = 0;
           resetAndLoadItems();
         },
-      }, p.name, el("span", { class: "pp-pill-cnt" }, String(p.count || 0))));
+      }, p.name, el("span", { class: "pp-pill-cnt" }, String(displayCount))));
     });
     syncHitCount(total);
 
@@ -1339,15 +1343,32 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
             lastToolbarState.templateTotal,
             lastToolbarState.models,
             lastToolbarState.topTags,
-            lastToolbarState.total
+            lastToolbarState.total,
+            lastToolbarState.hiddenSensitiveCount
           );
         }, "is-more");
       }
     }
 
-    let cacheBadge = null;
+    const row2RightItems = [];
+    if (hiddenSensitiveCount > 0 || packState.includeSensitive) {
+      const toggleLabel = packState.includeSensitive
+        ? "已显示敏感分类"
+        : (hiddenSensitiveCount > 0 ? `显示敏感分类 (${hiddenSensitiveCount})` : "显示敏感分类");
+      row2RightItems.push(el("button", {
+        type: "button",
+        class: "pp-filter-chip" + (packState.includeSensitive ? " is-active" : " is-more"),
+        "aria-pressed": String(Boolean(packState.includeSensitive)),
+        title: packState.includeSensitive ? "点击重新隐藏敏感分类" : "默认隐藏敏感分类，点击后显示",
+        onClick: () => {
+          packState.includeSensitive = !packState.includeSensitive;
+          packState.windowStart = 0;
+          resetAndLoadItems();
+        },
+      }, toggleLabel));
+    }
     if (curPack && curPack.cachedBytes > 0) {
-      cacheBadge = el("button", {
+      row2RightItems.push(el("button", {
         type: "button",
         class: "pp-cache-pill",
         title: `本机已缓存 ${curPack.cachedFiles} 张缩略图（${formatBytes(curPack.cachedBytes)}），点击清理缓存`,
@@ -1358,10 +1379,14 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
             await loadAll();
           } catch (e) { toast(e?.message || "清理缓存失败"); }
         },
-      }, `缓存 ${formatBytes(curPack.cachedBytes)} · 清理`);
+      }, `缓存 ${formatBytes(curPack.cachedBytes)} · 清理`));
     }
 
-    toolbarFilters.appendChild(el("div", { class: "pp-toolbar-row2" }, filterPills, cacheBadge));
+    const row2Children = [filterPills];
+    if (row2RightItems.length > 0) {
+      row2Children.push(el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } }, ...row2RightItems));
+    }
+    toolbarFilters.appendChild(el("div", { class: "pp-toolbar-row2" }, ...row2Children));
 
     // Row 3 (conditional): Model & TopTags drill-down pills
     const modelList = Array.isArray(models) ? models.filter((m) => m && m.name) : [];
@@ -1430,7 +1455,8 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
               lastToolbarState.templateTotal,
               lastToolbarState.models,
               lastToolbarState.topTags,
-              lastToolbarState.total
+              lastToolbarState.total,
+              lastToolbarState.hiddenSensitiveCount
             );
           }, "is-more");
         }
@@ -1633,6 +1659,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
       qs.set("seed", String(packState.seed || 1));
     }
     if (packState.onlyFavorited) qs.set("favorited", "1");
+    if (packState.includeSensitive) qs.set("includeSensitive", "1");
     return qs;
   }
 
@@ -1781,7 +1808,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
     sentinelObserver.observe(feedSentinelEl);
   }
 
-  async function resetAndLoadItems() {
+  async function resetAndLoadItems({ retryClearedStaleFilter = false } = {}) {
     if (!packsMeta.length) {
       disconnectObservers();
       syncFloatDock();
@@ -1807,7 +1834,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
       clear(contentWrap);
       contentWrap.appendChild(el("div", { class: "card row muted" },
         `加载提示词列表失败：${e?.message || e}`,
-        el("button", { type: "button", class: "btn btn-sm", onClick: resetAndLoadItems }, "重试")
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => resetAndLoadItems() }, "重试")
       ));
       return;
     }
@@ -1820,25 +1847,36 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
     const topTags = res?.topTags || [];
     const caseTotal = Number(res?.caseTotal || 0);
     const templateTotal = Number(res?.templateTotal || 0);
+    const hiddenSensitiveCount = Number(res?.hiddenSensitiveCount || 0);
     feedTotal = total;
+
+    if (!retryClearedStaleFilter && !packState.includeSensitive && total === 0) {
+      let cleared = false;
+      if (packState.category && !cats.some((c) => c.id === packState.category)) {
+        packState.category = "";
+        cleared = true;
+      }
+      if (!packState.q && packState.tag && !topTags.some((t) => String(t.name).toLowerCase() === packState.tag.toLowerCase())) {
+        packState.tag = "";
+        cleared = true;
+      }
+      if (cleared) {
+        packState.windowStart = 0;
+        return resetAndLoadItems({ retryClearedStaleFilter: true });
+      }
+    }
 
     if (!items.length && packState.windowStart > 0 && total > 0) {
       packState.windowStart = 0;
-      return resetAndLoadItems();
+      return resetAndLoadItems({ retryClearedStaleFilter });
     }
 
-    renderToolbar(cats, caseTotal, templateTotal, models, topTags, total);
+    renderToolbar(cats, caseTotal, templateTotal, models, topTags, total, hiddenSensitiveCount);
     clear(contentWrap);
 
     if (!items.length) {
       syncFloatDock();
-      contentWrap.appendChild(el("div", { class: "card col insp-empty" },
-        el("h3", { style: { margin: 0 } }, packState.onlyFavorited ? "还没有收藏的扩展提示词" : "没有找到匹配的提示词"),
-        el("p", { class: "muted", style: { margin: "4px 0 8px" } },
-          packState.onlyFavorited
-            ? "点击任意提示词卡片右上角的 ♡ 即可快速收藏，方便随时找回。"
-            : "试试换一个中英文关键词，或清除当前的分类、模型与标签筛选。"
-        ),
+      const emptyActions = [
         el("button", {
           type: "button",
           class: "btn btn-sm",
@@ -1854,7 +1892,29 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
             searchIn.value = "";
             resetAndLoadItems();
           },
-        }, "重置全部筛选")
+        }, "重置全部筛选"),
+      ];
+      if (!packState.includeSensitive && hiddenSensitiveCount > 0) {
+        emptyActions.push(el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => {
+            packState.includeSensitive = true;
+            packState.windowStart = 0;
+            resetAndLoadItems();
+          },
+        }, `显示敏感分类 (${hiddenSensitiveCount})`));
+      }
+      contentWrap.appendChild(el("div", { class: "card col insp-empty" },
+        el("h3", { style: { margin: 0 } }, packState.onlyFavorited ? "还没有收藏的扩展提示词" : "没有找到匹配的提示词"),
+        el("p", { class: "muted", style: { margin: "4px 0 8px" } },
+          packState.onlyFavorited
+            ? "点击任意提示词卡片右上角的 ♡ 即可快速收藏，方便随时找回。"
+            : (!packState.includeSensitive && hiddenSensitiveCount > 0
+                ? `试试换一个关键词或清除筛选；当前另有 ${hiddenSensitiveCount} 条敏感分类条目已默认隐藏。`
+                : "试试换一个中英文关键词，或清除当前的分类、模型与标签筛选。")
+        ),
+        el("div", { class: "row", style: { gap: "8px", justifyContent: "center", flexWrap: "wrap" } }, ...emptyActions)
       ));
       return;
     }
@@ -1907,10 +1967,12 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
       if (!stage.isConnected) return;
       packsMeta = Array.isArray(res?.packs) ? res.packs : [];
       totalItemsAll = Number(res?.totalItems || 0);
+      totalHiddenSensitiveAll = Number(res?.hiddenSensitiveCount || 0);
       favCount = Number(res?.favoriteCount || 0);
       onPacksMeta?.({ count: packsMeta.length, totalItems: totalItemsAll });
     } catch {
       packsMeta = [];
+      totalHiddenSensitiveAll = 0;
     }
     if (!packsMeta.length) {
       await renderEmptyNoPacks(false);

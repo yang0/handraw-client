@@ -306,6 +306,7 @@ func ConvertAwesomeGPTImage2(casesRaw, styleLibRaw []byte, owner, repo, branch, 
 			Featured:      c.Featured,
 			ModelHint:     "GPT Image 2",
 		}
+		it.Sensitive = IsSensitiveItem(it)
 		items = append(items, it)
 	}
 
@@ -502,6 +503,7 @@ func ConvertGenericPromptJSON(raw []byte, repoURL, owner, repo, branch, idHint s
 		} else if img != "" {
 			it.Image = strings.TrimLeft(img, "/")
 		}
+		it.Sensitive = IsSensitiveItem(it)
 		items = append(items, it)
 	}
 	if len(items) == 0 {
@@ -664,16 +666,7 @@ type shuixianPromptRow struct {
 }
 
 func isShuixianAdultCategory(name string) bool {
-	s := strings.TrimSpace(name)
-	if s == "" {
-		return false
-	}
-	for _, kw := range []string{"大凶", "媚眼诱惑", "不漏诱惑", "NSFW", "18+", "成人"} {
-		if strings.Contains(s, kw) {
-			return true
-		}
-	}
-	return false
+	return IsSensitiveCategory(name)
 }
 
 // ConvertShuixianPrompts normalizes shuixian-prompts sharded JSON files into a
@@ -919,7 +912,7 @@ func ConvertPromptGallery(indexRaw []byte, categoryShards [][]byte, openNanaShar
 			if thumbRaw == imgRaw {
 				thumbRaw = ""
 			}
-			items = append(items, Item{
+			it := Item{
 				ID:            fullID,
 				Type:          ItemTypeCase,
 				Title:         firstNonEmpty(strings.TrimSpace(row.Title), strings.TrimSpace(row.TitleEn), "提示词 #"+idStr),
@@ -937,7 +930,9 @@ func ConvertPromptGallery(indexRaw []byte, categoryShards [][]byte, openNanaShar
 				Author:        strings.TrimSpace(row.SourceName),
 				SourceURL:     strings.TrimSpace(row.SourceURL),
 				ModelHint:     strings.TrimSpace(row.Model),
-			})
+			}
+			it.Sensitive = IsSensitiveItem(it)
+			items = append(items, it)
 		}
 	}
 

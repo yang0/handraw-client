@@ -276,3 +276,153 @@ func TestPromptPacksQueryModelAndFacetsHTTP(t *testing.T) {
 		t.Fatalf("expected m1 for model=chatgpt&tag=opennana, got %+v", qResp)
 	}
 }
+
+func TestPromptPacksSensitiveFilterHTTP(t *testing.T) {
+	tmp := t.TempDir()
+	appdir.SetRoot(tmp)
+	defer appdir.SetRoot("")
+	settings.Reset()
+	promptpacks.ResetImageBreakers()
+
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"format": 1,
+			"kind": "prompt-pack",
+			"id": "pg-sfw-test",
+			"version": "1.0.0",
+			"name": "测试提示词档案",
+			"categories": [
+				{"id": "product", "name": "产品电商"},
+				{"id": "sexy", "name": "性感写真"}
+			],
+			"items": [
+				{
+					"id": "safe-1",
+					"type": "case",
+					"title": "夏日气泡水海报",
+					"category": "product",
+					"categoryName": "产品电商",
+					"modelHint": "ChatGPT",
+					"tags": ["饮品", "海报"],
+					"prompt": "Summer soda poster"
+				},
+				{
+					"id": "sens-1",
+					"type": "case",
+					"title": "海边胶片人像",
+					"category": "sexy",
+					"categoryName": "性感写真",
+					"modelHint": "AdultModelX",
+					"tags": ["敏感专属标签"],
+					"prompt": "Seaside film portrait"
+				}
+			]
+		}`))
+	}))
+	defer remote.Close()
+
+	db, err := store.Open(appdir.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	s := New("test")
+	s.DB = db
+	mux := s.Handler()
+
+	doReq := func(method, target string, payload any) *httptest.ResponseRecorder {
+		var body bytes.Buffer
+		if payload != nil {
+			_ = json.NewEncoder(&body).Encode(payload)
+		}
+		req := httptest.NewRequest(method, target, &body)
+		req.Host = "127.0.0.1"
+		req.Header.Set("X-Handraw-Token", s.Token)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		return rr
+	}
+
+	rr := doReq(http.MethodPost, "/api/prompt-packs/market/install", map[string]any{
+		"url": remote.URL + "/pg-sfw-test.json",
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("install failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 1. Default GET /api/prompt-packs hides sensitive count/category and reports hiddenSensitiveCount.
+	rr = doReq(http.MethodGet, "/api/prompt-packs", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("list packs failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var listResp struct {
+		Packs                []promptpacks.PackMeta `json:"packs"`
+		TotalItems           int                    `json:"totalItems"`
+		HiddenSensitiveCount int                    `json:"hiddenSensitiveCount"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal list resp failed: %v", err)
+	}
+	if listResp.TotalItems != 1 || listResp.HiddenSensitiveCount != 1 || len(listResp.Packs) != 1 || listResp.Packs[0].Count != 1 || len(listResp.Packs[0].Categories) != 1 {
+		t.Fatalf("expected default list packs total=1 hidden=1 safe categories=1, got %+v", listResp)
+	}
+
+	// 2. Default GET /api/prompt-packs/items hides sensitive item & facets.
+	rr = doReq(http.MethodGet, "/api/prompt-packs/items?pack=pg-sfw-test", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("default items query failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var qSafe promptpacks.QueryResult
+	if err := json.Unmarshal(rr.Body.Bytes(), &qSafe); err != nil {
+		t.Fatalf("unmarshal safe query failed: %v", err)
+	}
+	if qSafe.Total != 1 || len(qSafe.Items) != 1 || qSafe.Items[0].ID != "safe-1" || qSafe.HiddenSensitiveCount != 1 {
+		t.Fatalf("expected 1 safe item & hiddenSensitiveCount=1, got %+v", qSafe)
+	}
+	if len(qSafe.Categories) != 1 || qSafe.Categories[0].ID != "product" {
+		t.Fatalf("expected only product category by default, got %+v", qSafe.Categories)
+	}
+	if len(qSafe.Models) != 1 || qSafe.Models[0].Name != "ChatGPT" {
+		t.Fatalf("expected only safe model facet by default, got %+v", qSafe.Models)
+	}
+
+	// 3. Opt-in with includeSensitive=1 and includeSensitive=true restores sensitive items & facets.
+	for _, flag := range []string{"1", "true"} {
+		rr = doReq(http.MethodGet, "/api/prompt-packs/items?pack=pg-sfw-test&includeSensitive="+flag, nil)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("includeSensitive=%s query failed: %d %s", flag, rr.Code, rr.Body.String())
+		}
+		var qFull promptpacks.QueryResult
+		if err := json.Unmarshal(rr.Body.Bytes(), &qFull); err != nil {
+			t.Fatalf("unmarshal opt-in query failed: %v", err)
+		}
+		if qFull.Total != 2 || len(qFull.Items) != 2 || qFull.HiddenSensitiveCount != 0 {
+			t.Fatalf("includeSensitive=%s: expected total=2 hidden=0, got %+v", flag, qFull)
+		}
+		if len(qFull.Categories) != 2 || len(qFull.Models) != 2 {
+			t.Fatalf("includeSensitive=%s: expected 2 categories & 2 models, got cats=%+v models=%+v", flag, qFull.Categories, qFull.Models)
+		}
+	}
+
+	// 4. GET /api/prompt-packs?includeSensitive=1 includes sensitive items in pack totals.
+	rr = doReq(http.MethodGet, "/api/prompt-packs?includeSensitive=1", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("list packs includeSensitive=1 failed: %d %s", rr.Code, rr.Body.String())
+	}
+	listResp = struct {
+		Packs                []promptpacks.PackMeta `json:"packs"`
+		TotalItems           int                    `json:"totalItems"`
+		HiddenSensitiveCount int                    `json:"hiddenSensitiveCount"`
+	}{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal opt-in list resp failed: %v", err)
+	}
+	if listResp.TotalItems != 2 || listResp.HiddenSensitiveCount != 0 || len(listResp.Packs[0].Categories) != 2 {
+		t.Fatalf("expected opt-in list packs total=2 hidden=0 categories=2, got %+v", listResp)
+	}
+}
