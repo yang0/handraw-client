@@ -34,8 +34,14 @@ type viralPlatformConnection struct {
 	AccountCount        int      `json:"accountCount"`
 	SelfCount           int      `json:"selfCount"`
 	NeedsLoginCount     int      `json:"needsLoginCount"`
+	RiskControlCount    int      `json:"riskControlCount"`
+	TransientCount      int      `json:"transientCount"`
 	ErrorCount          int      `json:"errorCount"`
 	NeedsLoginIDs       []string `json:"needsLoginIds,omitempty"`
+	NeedsLoginOnlyIDs   []string `json:"needsLoginOnlyIds,omitempty"`
+	RiskControlIDs      []string `json:"riskControlIds,omitempty"`
+	TransientIDs        []string `json:"transientIds,omitempty"`
+	ErrorIDs            []string `json:"errorIds,omitempty"`
 	ClipperOnline       bool     `json:"clipperOnline"`
 	PublisherKey        string   `json:"publisherKey,omitempty"`
 	PublisherLinked     bool     `json:"publisherLinked"`
@@ -49,6 +55,7 @@ type viralPlatformConnection struct {
 	DetectedAccountID   string   `json:"detectedAccountId,omitempty"`
 	PausedUntil         string   `json:"pausedUntil,omitempty"`
 	PauseReason         string   `json:"pauseReason,omitempty"`
+	PauseKind           string   `json:"pauseKind,omitempty"`
 }
 
 type detectedSelfAccount struct {
@@ -560,7 +567,7 @@ func (s *Server) viralAccountsDashboard(_ http.ResponseWriter, _ *http.Request) 
 		} else {
 			groupCounts[a.Group]++
 		}
-		if a.Status == viral.RadarStatusNeedsLogin || a.Status == viral.RadarStatusError {
+		if a.Status == viral.RadarStatusNeedsLogin || a.Status == viral.RadarStatusRiskControl || a.Status == viral.RadarStatusTransient || a.Status == viral.RadarStatusError {
 			issueCount++
 		}
 		if a.IsSelf {
@@ -611,6 +618,7 @@ func (s *Server) viralAccountsDashboard(_ http.ResponseWriter, _ *http.Request) 
 		if pg, ok := stats.PlatformGuards[def.ID]; ok {
 			pc.PausedUntil = pg.PausedUntil
 			pc.PauseReason = pg.PauseReason
+			pc.PauseKind = pg.PauseKind
 		}
 		for _, a := range accs {
 			if a.Platform != def.ID {
@@ -620,12 +628,22 @@ func (s *Server) viralAccountsDashboard(_ http.ResponseWriter, _ *http.Request) 
 			if a.IsSelf {
 				pc.SelfCount++
 			}
-			if a.Status == viral.RadarStatusNeedsLogin {
+			switch a.Status {
+			case viral.RadarStatusNeedsLogin:
 				pc.NeedsLoginCount++
 				pc.NeedsLoginIDs = append(pc.NeedsLoginIDs, a.ID)
-			} else if a.Status == viral.RadarStatusError {
+				pc.NeedsLoginOnlyIDs = append(pc.NeedsLoginOnlyIDs, a.ID)
+			case viral.RadarStatusRiskControl:
+				pc.RiskControlCount++
+				pc.NeedsLoginIDs = append(pc.NeedsLoginIDs, a.ID)
+				pc.RiskControlIDs = append(pc.RiskControlIDs, a.ID)
+			case viral.RadarStatusTransient:
+				pc.TransientCount++
+				pc.TransientIDs = append(pc.TransientIDs, a.ID)
+			case viral.RadarStatusError:
 				pc.ErrorCount++
 				pc.NeedsLoginIDs = append(pc.NeedsLoginIDs, a.ID)
+				pc.ErrorIDs = append(pc.ErrorIDs, a.ID)
 			}
 		}
 		platMatrix = append(platMatrix, pc)

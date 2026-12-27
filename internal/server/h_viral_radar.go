@@ -354,18 +354,28 @@ func (s *Server) saveRadarPostToVault(ctx context.Context, post *viral.RadarPost
 		}
 	}
 	return s.upsertViralFromRequest(ctx, viralUpsertReq{
-		Platform:        post.Platform,
-		ContentType:     post.ContentType,
-		CanonicalKey:    post.CanonicalKey,
-		Title:           title,
-		Summary:         summary,
-		RawText:         rawText,
-		SourceURL:       post.SourceURL,
-		AuthorName:      post.AuthorName,
-		AuthorHandle:    post.AuthorHandle,
-		CoverURL:        post.CoverURL,
-		VideoURL:        func() string { if filepath.IsAbs(strings.TrimSpace(post.VideoURL)) { return "" }; return post.VideoURL }(),
-		VideoPath:       func() string { if filepath.IsAbs(strings.TrimSpace(post.VideoURL)) { return strings.TrimSpace(post.VideoURL) }; return "" }(),
+		Platform:     post.Platform,
+		ContentType:  post.ContentType,
+		CanonicalKey: post.CanonicalKey,
+		Title:        title,
+		Summary:      summary,
+		RawText:      rawText,
+		SourceURL:    post.SourceURL,
+		AuthorName:   post.AuthorName,
+		AuthorHandle: post.AuthorHandle,
+		CoverURL:     post.CoverURL,
+		VideoURL: func() string {
+			if filepath.IsAbs(strings.TrimSpace(post.VideoURL)) {
+				return ""
+			}
+			return post.VideoURL
+		}(),
+		VideoPath: func() string {
+			if filepath.IsAbs(strings.TrimSpace(post.VideoURL)) {
+				return strings.TrimSpace(post.VideoURL)
+			}
+			return ""
+		}(),
 		LocalImagePaths: localImgs,
 		RemoteImageURLs: remoteImgs,
 		PublishedAt:     post.PublishedAt,
@@ -476,10 +486,14 @@ func (s *Server) viralRadarWorkerNext(_ http.ResponseWriter, req *http.Request) 
 		ver = strings.TrimSpace(req.URL.Query().Get("v"))
 	}
 	task := r.NextWorkerTask(ver, strings.TrimSpace(req.URL.Query().Get("skip")))
-	return map[string]any{
+	resp := map[string]any{
 		"ok":   true,
 		"task": task,
-	}, nil
+	}
+	if resumed := r.GuardResumedAt(); len(resumed) > 0 {
+		resp["guardResumedAt"] = resumed
+	}
+	return resp, nil
 }
 
 func (s *Server) viralRadarWorkerReport(_ http.ResponseWriter, req *http.Request) (any, error) {
@@ -511,6 +525,32 @@ func (s *Server) viralRadarWorkerReport(_ http.ResponseWriter, req *http.Request
 		s.precacheViralCoversAsync(covers)
 	}
 	return map[string]any{"ok": true, "added": added}, nil
+}
+
+func (s *Server) viralRadarWorkerAuthHeartbeat(_ http.ResponseWriter, req *http.Request) (any, error) {
+	r := s.viralRadar()
+	if r == nil {
+		return nil, bad("对标雷达服务尚未初始化")
+	}
+	var hb viral.RadarAuthHeartbeat
+	if err := decode(req, &hb); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(hb.Platform) == "" {
+		return nil, bad("缺少 platform")
+	}
+	if hb.WorkerVersion == "" {
+		hb.WorkerVersion = strings.TrimSpace(req.Header.Get("X-Handraw-Worker-Version"))
+	}
+	cleared, guardActive, err := r.HandleAuthHeartbeat(hb)
+	if err != nil {
+		return nil, bad(err.Error())
+	}
+	return map[string]any{
+		"ok":          true,
+		"cleared":     cleared,
+		"guardActive": guardActive,
+	}, nil
 }
 
 // ==================== ISOLATED SINGLE-POST DEEP-FETCH LANE (#518) ====================

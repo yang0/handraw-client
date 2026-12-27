@@ -495,6 +495,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/viral/radar/prune", s.h(s.viralRadarPrune))
 	m.HandleFunc("GET /api/viral/radar/worker/next", s.h(s.viralRadarWorkerNext))
 	m.HandleFunc("POST /api/viral/radar/worker/report", s.h(s.viralRadarWorkerReport))
+	m.HandleFunc("POST /api/viral/radar/worker/auth-heartbeat", s.h(s.viralRadarWorkerAuthHeartbeat))
 	// Isolated on-demand single-post full deep-fetch lane (#518)
 	m.HandleFunc("GET /api/viral/deepfetch/jobs", s.h(s.viralDeepFetchListJobs))
 	m.HandleFunc("POST /api/viral/radar/posts/{id}/deep-fetch", s.h(s.viralDeepFetchStart))

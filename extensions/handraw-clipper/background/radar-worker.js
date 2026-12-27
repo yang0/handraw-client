@@ -5,12 +5,20 @@
 import { openBackgroundTab } from "./bg-tab.js";
 
 const RADAR_ALARM_NAME = "handraw-radar-poll";
-export const WORKER_VERSION = "1.3.15";
+export const WORKER_VERSION = "1.3.23";
 const DOUYIN_COOLDOWN_MS = 15000;
 const X_COOLDOWN_MS = 15000;
-const XHS_MIN_COOLDOWN_MS = 45000;
-const XHS_MAX_COOLDOWN_MS = 55000;
-const XHS_MAX_PER_HOUR = 8;
+export const XHS_MIN_COOLDOWN_MS = 90000;
+export const XHS_MAX_COOLDOWN_MS = 180000;
+export const XHS_MAX_PER_HOUR = 4;
+const XHS_RISK_PAUSE_STEPS_MS = [4 * 3600 * 1000, 8 * 3600 * 1000, 24 * 3600 * 1000];
+const XHS_STATE_STORAGE_KEY = "handraw_xhs_guard_state_v1";
+const XHS_HEARTBEAT_STORAGE_KEY = "handraw_xhs_auth_heartbeat_v1";
+const XHS_HEARTBEAT_MIN_INTERVAL_MS = 15 * 60 * 1000;
+const XHS_HYDRATION_POLL_MS = 800;
+const XHS_HYDRATION_TIMEOUT_MS = 13000;
+const XHS_SINGLE_POST_TIMEOUT_MS = 10000;
+const XHS_SETTLED_LOGOUT_MIN_WAIT_MS = 4800;
 const WX_MIN_COOLDOWN_MS = 30000;
 const WX_MAX_COOLDOWN_MS = 40000;
 const WX_MAX_PER_HOUR = 12;
@@ -22,10 +30,433 @@ let radarBusy = false;
 let activeRadarPlatform = "";
 let lastDouyinAt = 0;
 let lastXAt = 0;
-let nextXhsAllowedAt = 0;
-let xhsRunTimestamps = [];
 let nextWxAllowedAt = 0;
 let wxRunTimestamps = [];
+let xhsHeartbeatInFlight = false;
+const internalXhsTabIds = new Set();
+let xhsGuardCache = null;
+
+export function registerInternalXhsTab(tabId) {
+  if (typeof tabId === "number") internalXhsTabIds.add(tabId);
+}
+
+export function unregisterInternalXhsTab(tabId) {
+  if (typeof tabId === "number") internalXhsTabIds.delete(tabId);
+}
+
+function normalizeXhsGuardState(raw, now = Date.now()) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const runTimestamps = Array.isArray(src.runTimestamps)
+    ? src.runTimestamps.filter((ts) => typeof ts === "number" && Number.isFinite(ts) && now - ts < 3600 * 1000 && ts <= now + 60000)
+    : [];
+  return {
+    nextAllowedAt: Number.isFinite(Number(src.nextAllowedAt)) ? Number(src.nextAllowedAt) : 0,
+    runTimestamps,
+    riskPausedUntil: Number.isFinite(Number(src.riskPausedUntil)) ? Number(src.riskPausedUntil) : 0,
+    riskStrikeCount: Math.max(0, Math.floor(Number(src.riskStrikeCount) || 0)),
+    lastRiskAt: Number.isFinite(Number(src.lastRiskAt)) ? Number(src.lastRiskAt) : 0,
+    lastServerResumeAt: Number.isFinite(Number(src.lastServerResumeAt)) ? Number(src.lastServerResumeAt) : 0,
+    lastStatus: String(src.lastStatus || ""),
+  };
+}
+
+export async function applyServerXhsGuardResume(resumedAtMs, now = Date.now()) {
+  const ts = Number(resumedAtMs || 0);
+  if (!Number.isFinite(ts) || ts <= 0) return false;
+  const state = await loadXhsGuardState(now);
+  if (ts <= state.lastServerResumeAt) return false;
+  // Clear active local pause/cooldown in sync with the user's explicit desktop resume,
+  // while preserving riskStrikeCount so repeat hits still back off exponentially (#950).
+  await saveXhsGuardState({
+    ...state,
+    riskPausedUntil: 0,
+    nextAllowedAt: 0,
+    lastServerResumeAt: ts,
+  }, now);
+  return true;
+}
+
+export async function loadXhsGuardState(now = Date.now()) {
+  try {
+    const stored = await chrome.storage.local.get(XHS_STATE_STORAGE_KEY);
+    const state = normalizeXhsGuardState(stored?.[XHS_STATE_STORAGE_KEY], now);
+    xhsGuardCache = state;
+    return state;
+  } catch {
+    const fallback = normalizeXhsGuardState(xhsGuardCache, now);
+    xhsGuardCache = fallback;
+    return fallback;
+  }
+}
+
+async function saveXhsGuardState(state, now = Date.now()) {
+  const clean = normalizeXhsGuardState(state, now);
+  xhsGuardCache = clean;
+  try {
+    await chrome.storage.local.set({ [XHS_STATE_STORAGE_KEY]: clean });
+  } catch {}
+  return clean;
+}
+
+export async function getXhsGuardBlock(now = Date.now(), { force = false } = {}) {
+  const state = await loadXhsGuardState(now);
+  // risk_control circuit breaker can NEVER be bypassed, even with force: true.
+  if (state.riskPausedUntil > now) {
+    return {
+      blocked: true,
+      reason: "risk_control",
+      until: state.riskPausedUntil,
+      state,
+    };
+  }
+  if (!force && state.nextAllowedAt > now) {
+    return {
+      blocked: true,
+      reason: "cooldown",
+      until: state.nextAllowedAt,
+      state,
+    };
+  }
+  if (!force && state.runTimestamps.length >= XHS_MAX_PER_HOUR) {
+    return {
+      blocked: true,
+      reason: "hourly_limit",
+      until: state.runTimestamps[0] + 3600 * 1000,
+      state,
+    };
+  }
+  return { blocked: false, reason: "", until: 0, state };
+}
+
+export async function recordXhsActivity({ status = "ok", now = Date.now(), countTowardQuota = true } = {}) {
+  const state = await loadXhsGuardState(now);
+  const next = { ...state, runTimestamps: [...state.runTimestamps] };
+  if (countTowardQuota) {
+    next.runTimestamps.push(now);
+  }
+  next.lastStatus = String(status || "ok");
+  const jitteredCooldown = XHS_MIN_COOLDOWN_MS + Math.floor(Math.random() * (XHS_MAX_COOLDOWN_MS - XHS_MIN_COOLDOWN_MS));
+
+  if (status === "risk_control") {
+    const isRepeat = next.lastRiskAt > 0 && now - next.lastRiskAt < 48 * 3600 * 1000;
+    const strikes = isRepeat ? next.riskStrikeCount + 1 : 1;
+    const pauseMs = XHS_RISK_PAUSE_STEPS_MS[Math.min(strikes - 1, XHS_RISK_PAUSE_STEPS_MS.length - 1)];
+    next.riskStrikeCount = strikes;
+    next.lastRiskAt = now;
+    next.riskPausedUntil = Math.max(next.riskPausedUntil, now + pauseMs);
+    next.nextAllowedAt = Math.max(next.nextAllowedAt, next.riskPausedUntil);
+  } else if (status === "needs_login") {
+    next.nextAllowedAt = Math.max(next.nextAllowedAt, now + Math.max(XHS_MAX_COOLDOWN_MS, 5 * 60 * 1000));
+  } else if (status === "transient" || status === "error") {
+    next.nextAllowedAt = Math.max(next.nextAllowedAt, now + XHS_MAX_COOLDOWN_MS);
+  } else {
+    next.nextAllowedAt = Math.max(next.nextAllowedAt, now + jitteredCooldown);
+    if (next.lastRiskAt > 0 && now - next.lastRiskAt >= 48 * 3600 * 1000 && now >= next.riskPausedUntil) {
+      next.riskStrikeCount = 0;
+    }
+  }
+  return saveXhsGuardState(next, now);
+}
+
+// Executed in page MAIN world (strictly read-only; NEVER reads cookies/tokens).
+export function probeXhsPageStateInPage() {
+  const isElVisible = (el) => {
+    if (!el) return false;
+    try {
+      const st = window.getComputedStyle(el);
+      if (!st || st.display === "none" || st.visibility === "hidden" || Number(st.opacity || 1) <= 0.05) {
+        return false;
+      }
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && (el.offsetParent !== null || st.position === "fixed" || st.position === "sticky");
+    } catch {
+      return false;
+    }
+  };
+  const isBigVisibleEl = (el, minW = 80, minH = 80) => {
+    if (!isElVisible(el)) return false;
+    try {
+      const r = el.getBoundingClientRect();
+      return r.width >= minW && r.height >= minH;
+    } catch {
+      return false;
+    }
+  };
+  const unwrap = (v) => {
+    if (!v || typeof v !== "object") return v;
+    if ("_rawValue" in v) return v._rawValue;
+    if ("value" in v && Object.keys(v).length <= 3) return v.value;
+    return v;
+  };
+
+  const hrefNow = String(location.href || "");
+  const pathname = String(location.pathname || "");
+  const isCaptchaUrl = /\/website-login\/captcha(?:\?|$|\/)/i.test(hrefNow);
+
+  const xhsCaptchaSelectors = [
+    ".captcha-container",
+    "#captcha-container",
+    ".red-captcha",
+    ".reds-captcha",
+    ".verify-bar-box",
+    ".captcha-modal",
+    ".xhs-captcha",
+    "iframe[src*='website-login/captcha']",
+    "iframe[src*='captcha.xiaohongshu']",
+    "iframe[src*='verify.xiaohongshu']",
+    "iframe[src*='redcaptcha']",
+  ];
+  let hasVisibleCaptcha = false;
+  for (const sel of xhsCaptchaSelectors) {
+    for (const el of document.querySelectorAll(sel)) {
+      if (isBigVisibleEl(el, 80, 80)) {
+        hasVisibleCaptcha = true;
+        break;
+      }
+    }
+    if (hasVisibleCaptcha) break;
+  }
+
+  const loginSelectors = [
+    ".login-container",
+    ".login-modal",
+    ".reds-modal .login-box",
+    "[class*='login-modal']",
+  ];
+  let hasVisibleLoginModal = false;
+  for (const sel of loginSelectors) {
+    for (const el of document.querySelectorAll(sel)) {
+      if (isBigVisibleEl(el, 160, 120)) {
+        hasVisibleLoginModal = true;
+        break;
+      }
+    }
+    if (hasVisibleLoginModal) break;
+  }
+
+  let hasInitialState = false;
+  let loggedIn = null;
+  let guest = null;
+  let hasUserId = false;
+  let hasProfileData = false;
+  let hasNotes = false;
+  let hasNoteDetail = false;
+  try {
+    const st = window.__INITIAL_STATE__;
+    if (st && typeof st === "object") {
+      hasInitialState = true;
+      const userMod = unwrap(st.user) || {};
+      const rawLoggedIn = unwrap(userMod.loggedIn);
+      if (typeof rawLoggedIn === "boolean") loggedIn = rawLoggedIn;
+      const userInfo = unwrap(userMod.userInfo) || {};
+      if (typeof userInfo.guest === "boolean") guest = userInfo.guest;
+      else if (typeof userMod.guest === "boolean") guest = userMod.guest;
+      const uid = userInfo.userId || userInfo.user_id || "";
+      hasUserId = Boolean(typeof uid === "string" ? uid.trim() : uid);
+      const userPageData = unwrap(userMod.userPageData);
+      hasProfileData = Boolean(userPageData && userPageData.basicInfo);
+      const rawNotes = unwrap(userMod.notes);
+      const flatNotes = Array.isArray(rawNotes) ? rawNotes.flat(2) : [];
+      hasNotes = flatNotes.some((entry) => {
+        const card = entry?.noteCard || entry;
+        return Boolean(entry?.id || card?.noteId || card?.id);
+      });
+      const detailMap = unwrap(st?.note?.noteDetailMap) || {};
+      hasNoteDetail = Object.values(detailMap).some((v) => v && v.note);
+    }
+  } catch {}
+
+  if (!hasNotes) {
+    hasNotes = Boolean(document.querySelector("section.note-item"));
+  }
+
+  const parts = [];
+  for (const sel of [
+    ".error-page",
+    ".error-container",
+    ".exception-container",
+    ".empty-container",
+    ".access-denied",
+    ".verify-container",
+    ".captcha-container",
+    ".toast",
+    ".reds-toast",
+    ".reds-modal",
+    ".login-container",
+    ".login-modal",
+    "[role='alert']",
+    "[role='dialog']",
+  ]) {
+    for (const el of document.querySelectorAll(sel)) {
+      if (isElVisible(el)) {
+        parts.push(String(el.innerText || "").slice(0, 600));
+      }
+    }
+  }
+  const sysText = parts.join("\n").slice(0, 3000);
+  const noContent = !hasNotes && !hasNoteDetail;
+  const bodySnippet = noContent ? String(document.body?.innerText || "").slice(0, 1200) : "";
+  const riskTextPool = noContent ? `${sysText}\n${bodySnippet}` : sysText;
+  const hasRiskKeyword = /300011|300012|\b461\b|安全验证|滑块验证|请通过安全验证|访问过于频繁|操作过于频繁/.test(riskTextPool);
+  const is404 =
+    /\/404(?:\?|$)/.test(pathname) ||
+    /\/404(?:\?|$)/.test(hrefNow) ||
+    (noContent && /当前笔记暂时无法浏览|页面不见了|你访问的页面不见了/.test(bodySnippet));
+
+  const authenticated = loggedIn === true && guest !== true && hasUserId && !isCaptchaUrl && !hasVisibleCaptcha;
+  const confirmedLoggedOut = (loggedIn === false || guest === true || (hasVisibleLoginModal && !hasUserId)) && !(loggedIn === true && guest !== true);
+
+  return {
+    is404,
+    isCaptchaUrl,
+    hasVisibleCaptcha,
+    hasVisibleLoginModal,
+    hasRiskKeyword,
+    hasInitialState,
+    hasProfileData,
+    hasNotes,
+    hasNoteDetail,
+    loggedIn,
+    guest,
+    hasUserId,
+    authenticated,
+    confirmedLoggedOut,
+    pathname,
+  };
+}
+
+function getLocalOriginFromConfig(cfg) {
+  const base = normalizeBase(cfg?.clientUrl);
+  if (!base || !cfg?.clipToken) return "";
+  try {
+    const parsedBase = new URL(base);
+    if (parsedBase.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(parsedBase.hostname)) {
+      return "";
+    }
+    return parsedBase.origin;
+  } catch {
+    return "";
+  }
+}
+
+async function maybeSendXhsAuthHeartbeat(loadConfig, { authenticated = true, guest = false, captcha = false, source = "passive_tab" } = {}) {
+  if (!authenticated || guest || captcha) return false;
+  const now = Date.now();
+  let last = null;
+  try {
+    const stored = await chrome.storage.local.get(XHS_HEARTBEAT_STORAGE_KEY);
+    last = stored?.[XHS_HEARTBEAT_STORAGE_KEY] || null;
+  } catch {}
+  if (
+    last &&
+    last.lastAuthState === "authenticated" &&
+    Number(last.lastSentAt || 0) > 0 &&
+    now - Number(last.lastSentAt) < XHS_HEARTBEAT_MIN_INTERVAL_MS
+  ) {
+    return false;
+  }
+  const cfg = await loadConfig();
+  const origin = getLocalOriginFromConfig(cfg);
+  if (!origin) return false;
+  const resp = await fetch(`${origin}/api/viral/radar/worker/auth-heartbeat`, {
+    method: "POST",
+    credentials: "omit",
+    signal: AbortSignal.timeout(6000),
+    headers: {
+      "Content-Type": "application/json",
+      "X-Handraw-Clip-Token": cfg.clipToken,
+      "X-Handraw-Worker-Version": WORKER_VERSION,
+    },
+    body: JSON.stringify({
+      platform: "xiaohongshu",
+      authenticated: true,
+      guest: false,
+      captcha: false,
+      source: String(source || "passive_tab"),
+    }),
+  }).catch(() => null);
+  if (!resp || !resp.ok) return false;
+  try {
+    await chrome.storage.local.set({
+      [XHS_HEARTBEAT_STORAGE_KEY]: { lastSentAt: now, lastAuthState: "authenticated" },
+    });
+  } catch {}
+  return true;
+}
+
+function extractXhsUserIdFromUrl(url) {
+  const m = String(url || "").match(/\/user\/profile\/([A-Za-z0-9]{16,40})/);
+  return m ? m[1] : "";
+}
+
+async function inspectExistingXhsTabsReadOnly(targetProfileUrl, loadConfig) {
+  const targetUid = extractXhsUserIdFromUrl(targetProfileUrl);
+  const openTabs = await chrome.tabs.query({ url: "*://*.xiaohongshu.com/*" }).catch(() => []);
+  let riskTabDetected = false;
+  let matchedTabId = null;
+
+  for (const tb of openTabs) {
+    if (!tb || typeof tb.id !== "number" || tb.discarded || tb.status !== "complete") continue;
+    if (internalXhsTabIds.has(tb.id)) continue;
+    const probeRes = await chrome.scripting.executeScript({
+      target: { tabId: tb.id },
+      world: "MAIN",
+      func: probeXhsPageStateInPage,
+    }).catch(() => null);
+    const probe = probeRes?.[0]?.result;
+    if (!probe) continue;
+    if (probe.isCaptchaUrl || probe.hasVisibleCaptcha) {
+      riskTabDetected = true;
+      continue;
+    }
+    if (probe.authenticated && !probe.guest && !probe.hasVisibleCaptcha && !probe.isCaptchaUrl) {
+      void maybeSendXhsAuthHeartbeat(loadConfig, {
+        authenticated: true,
+        guest: false,
+        captcha: false,
+        source: "passive_tab",
+      });
+    }
+    if (targetUid && extractXhsUserIdFromUrl(tb.url || "") === targetUid && !probe.is404) {
+      matchedTabId = tb.id;
+    }
+  }
+  return { riskTabDetected, matchedTabId };
+}
+
+async function waitForXhsProfileReady(tabId, maxWaitMs = XHS_HYDRATION_TIMEOUT_MS) {
+  const start = Date.now();
+  let lastProbe = null;
+  while (Date.now() - start < maxWaitMs) {
+    const res = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func: probeXhsPageStateInPage,
+    }).catch(() => null);
+    const probe = res?.[0]?.result || null;
+    if (probe) {
+      lastProbe = probe;
+      if (probe.isCaptchaUrl || probe.hasVisibleCaptcha) {
+        return { reason: "risk_control", probe };
+      }
+      if (probe.hasNotes) {
+        return { reason: "notes_ready", probe };
+      }
+      if (probe.hasRiskKeyword) {
+        return { reason: "risk_control", probe };
+      }
+      if (probe.is404) {
+        return { reason: "404", probe };
+      }
+      const elapsed = Date.now() - start;
+      if (elapsed >= XHS_SETTLED_LOGOUT_MIN_WAIT_MS && probe.confirmedLoggedOut) {
+        return { reason: "needs_login", probe };
+      }
+    }
+    await sleep(XHS_HYDRATION_POLL_MS + Math.floor(Math.random() * 180));
+  }
+  return { reason: "timeout", probe: lastProbe };
+}
 
 export function getActiveRadarPlatform() {
   return radarBusy ? activeRadarPlatform : "";
@@ -56,7 +487,7 @@ export function waitForTabComplete(tabId, timeoutMs = 20000) {
     const onRemoved = (id) => {
       if (id === tabId) finish(false);
     };
-    const timer = setTimeout(() => finish(true), timeoutMs);
+    const timer = setTimeout(() => finish(false), timeoutMs);
     chrome.tabs.onUpdated.addListener(onUpdated);
     chrome.tabs.onRemoved.addListener(onRemoved);
     chrome.tabs.get(tabId, (tab) => {
@@ -262,30 +693,88 @@ function extractXiaohongshuProfileInPage(maxItems, knownItemIds = []) {
     return Math.round(n);
   };
 
+  const isElVisible = (el) => {
+    if (!el) return false;
+    try {
+      const st = window.getComputedStyle(el);
+      if (!st || st.display === "none" || st.visibility === "hidden" || Number(st.opacity || 1) <= 0.05) {
+        return false;
+      }
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && (el.offsetParent !== null || st.position === "fixed" || st.position === "sticky");
+    } catch {
+      return false;
+    }
+  };
+  const isBigVisibleEl = (el, minW = 80, minH = 80) => {
+    if (!isElVisible(el)) return false;
+    try {
+      const r = el.getBoundingClientRect();
+      return r.width >= minW && r.height >= minH;
+    } catch {
+      return false;
+    }
+  };
+  const unwrap = (v) => {
+    if (!v || typeof v !== "object") return v;
+    if ("_rawValue" in v) return v._rawValue;
+    if ("value" in v && Object.keys(v).length <= 3) return v.value;
+    return v;
+  };
   const hasVisibleXhsCaptcha = () => {
-    for (const el of document.querySelectorAll(".captcha-container, [class*='captcha'], iframe[src*='captcha']")) {
-      try {
-        const st = window.getComputedStyle(el);
-        const r = el.getBoundingClientRect();
-        if (st && st.display !== "none" && st.visibility !== "hidden" && Number(st.opacity || 1) > 0.05 && r.width >= 80 && r.height >= 80) {
-          return true;
-        }
-      } catch {}
+    const selectors = [
+      ".captcha-container",
+      "#captcha-container",
+      ".red-captcha",
+      ".reds-captcha",
+      ".verify-bar-box",
+      ".captcha-modal",
+      ".xhs-captcha",
+      "iframe[src*='website-login/captcha']",
+      "iframe[src*='captcha.xiaohongshu']",
+      "iframe[src*='verify.xiaohongshu']",
+      "iframe[src*='redcaptcha']",
+    ];
+    for (const sel of selectors) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (isBigVisibleEl(el, 80, 80)) return true;
+      }
     }
     return false;
   };
-  const bodyText = (document.body?.innerText || "").slice(0, 4000);
+  const hasVisibleLoginModal = () => {
+    for (const sel of [".login-container", ".login-modal", ".reds-modal .login-box", "[class*='login-modal']"]) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (isBigVisibleEl(el, 160, 120)) return true;
+      }
+    }
+    return false;
+  };
+
   const hrefNow = String(location.href || "");
-  const hasCaptcha =
-    /\/website-login\/captcha|\/404(?:\?|$)/.test(hrefNow) ||
-    /安全验证|滑块验证|请通过安全验证|安全限制|访问过于频繁|操作过于频繁|请稍后再试|300011|账号异常/.test(bodyText) ||
-    hasVisibleXhsCaptcha();
-  if (hasCaptcha) {
+  const pathname = String(location.pathname || "");
+  const isCaptchaUrl = /\/website-login\/captcha(?:\?|$|\/)/i.test(hrefNow);
+  const visibleCaptcha = hasVisibleXhsCaptcha();
+  if (isCaptchaUrl || visibleCaptcha) {
     return {
-      status: "needs_login",
-      error: "小红书触发安全验证或频率限制，已自动熔断暂停小红书巡检 4 小时（请去 Chrome 正常浏览过验证后再恢复）",
+      status: "risk_control",
+      error: "小红书触发安全验证，已自动熔断暂停小红书巡检（请在 Chrome 正常浏览过一次验证后再恢复）",
     };
   }
+
+  let loggedIn = null;
+  let guest = null;
+  let hasUserId = false;
+  try {
+    const uMod = unwrap(window.__INITIAL_STATE__?.user) || {};
+    const rawLoggedIn = unwrap(uMod.loggedIn);
+    if (typeof rawLoggedIn === "boolean") loggedIn = rawLoggedIn;
+    const uInfo = unwrap(uMod.userInfo) || {};
+    if (typeof uInfo.guest === "boolean") guest = uInfo.guest;
+    else if (typeof uMod.guest === "boolean") guest = uMod.guest;
+    const uid = uInfo.userId || uInfo.user_id || "";
+    hasUserId = Boolean(typeof uid === "string" ? uid.trim() : uid);
+  } catch {}
 
   let name = "";
   let avatarUrl = "";
@@ -426,10 +915,68 @@ function extractXiaohongshuProfileInPage(maxItems, knownItemIds = []) {
     };
   }
   if (!posts.length) {
-    const needLogin = hasCaptcha || /登录后查看|扫码登录|立即登录/.test(bodyText) || Boolean(document.querySelector(".login-container, .login-modal"));
+    const sysParts = [];
+    for (const sel of [
+      ".error-page",
+      ".error-container",
+      ".exception-container",
+      ".empty-container",
+      ".access-denied",
+      ".verify-container",
+      ".captcha-container",
+      ".toast",
+      ".reds-toast",
+      ".reds-modal",
+      ".login-container",
+      ".login-modal",
+      "[role='alert']",
+      "[role='dialog']",
+    ]) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (isElVisible(el)) sysParts.push(String(el.innerText || "").slice(0, 600));
+      }
+    }
+    const bodySnippet = String(document.body?.innerText || "").slice(0, 1200);
+    const riskPool = `${sysParts.join("\n")}\n${bodySnippet}`;
+    if (/300011|300012|\b461\b|安全验证|滑块验证|请通过安全验证|访问过于频繁|操作过于频繁/.test(riskPool)) {
+      return {
+        status: "risk_control",
+        error: "小红书触发安全验证或频率限制，已自动熔断暂停小红书巡检（请在 Chrome 正常浏览过一次验证后再恢复）",
+        profile: { name, avatarUrl, bio, followers },
+      };
+    }
+    const is404 =
+      /\/404(?:\?|$)/.test(pathname) ||
+      /\/404(?:\?|$)/.test(hrefNow) ||
+      /页面不见了|你访问的页面不见了|该用户不存在|账号已注销/.test(bodySnippet);
+    if (is404) {
+      return {
+        status: "transient",
+        error: "小红书主页返回 404 或暂时无法访问，未判定为未登录",
+        profile: { name, avatarUrl, bio, followers },
+      };
+    }
+    const loginModalVisible = hasVisibleLoginModal();
+    const confirmedLoggedOut =
+      (loggedIn === false || guest === true || (loginModalVisible && !hasUserId)) &&
+      !(loggedIn === true && guest !== true);
+    if (confirmedLoggedOut) {
+      return {
+        status: "needs_login",
+        error: "确认当前小红书处于未登录或游客态，请先在 Chrome 登录小红书网页版后再刷新对标雷达",
+        profile: { name, avatarUrl, bio, followers },
+      };
+    }
+    if (loggedIn === true && guest !== true) {
+      return {
+        status: "transient",
+        error: "已登录小红书，但该主页暂无公开笔记或仍在加载中（私密/0 篇公开笔记/骨架屏）",
+        profile: { name, avatarUrl, bio, followers },
+      };
+    }
     return {
-      status: needLogin ? "needs_login" : "error",
-      error: needLogin ? "请先在 Chrome 中登录小红书网页版（或过一次验证），再刷新对标雷达" : "未在小红书主页读取到公开笔记",
+      status: "transient",
+      error: "未在小红书主页读取到公开笔记（页面仍在加载或暂未完成渲染，稍后自动重试）",
       profile: { name, avatarUrl, bio, followers },
     };
   }
@@ -1682,56 +2229,166 @@ async function runWechatMpRadarTask(task) {
   }
 }
 
-async function runSingleRadarTask(cfg, task) {
+async function runSingleRadarTask(cfg, task, loadConfig) {
   if (task.platform === "wechat_article") {
     return runWechatMpRadarTask(task);
   }
+  const isXhs = task.platform === "xiaohongshu";
+  const isX = task.platform === "x_article";
   let tabId = null;
   let cleanupBgTab = null;
+  let ownsTab = false;
   try {
     let targetUrl = task.profileUrl;
     const isSinglePostUrl =
       (task.platform === "douyin" && /\/(?:video|note)\/\d+/.test(targetUrl)) ||
-      (task.platform === "xiaohongshu" && /\/(?:explore|discovery\/item)\//.test(targetUrl));
-
-    const handle = await openBackgroundTab(targetUrl);
-    cleanupBgTab = handle.cleanup;
-    tabId = handle.tab.id;
-    const isX = task.platform === "x_article";
-    const remoteXOpsPromise = isX ? fetchTwitterOpenApiOps() : Promise.resolve(null);
-    const loaded = await waitForTabComplete(tabId, isX ? 16000 : 20000);
-    if (!loaded) {
-      return { status: "error", error: "后台巡检标签页提前关闭" };
-    }
-    await sleep(isX ? (1200 + Math.floor(Math.random() * 500)) : (3000 + Math.floor(Math.random() * 1400)));
-
-    let resolvedProfile = null;
-    if (isSinglePostUrl) {
-      const r1 = await chrome.scripting.executeScript({
-        target: { tabId },
-        world: "MAIN",
-        func: extractAuthorProfileUrlInPage,
-        args: [task.platform],
-      });
-      resolvedProfile = r1?.[0]?.result || null;
-      if (!resolvedProfile?.profileUrl) {
-        return {
-          status: "needs_login",
-          error: "未能从该作品页识别出博主主页（请先在 Chrome 登录该平台，或直接粘贴博主主页链接）",
-        };
-      }
-      // Navigate the same background tab to the author's real profile page.
-      await chrome.tabs.update(tabId, { url: resolvedProfile.profileUrl });
-      await waitForTabComplete(tabId, 20000);
-      await sleep(3200 + Math.floor(Math.random() * 1400));
-    }
+      (isXhs && /\/(?:explore|discovery\/item)\//.test(targetUrl));
 
     const maxItems = Number(task.maxItems) > 0 ? Number(task.maxItems) : 16;
     const knownItemIds = Array.isArray(task.knownItemIds) ? task.knownItemIds : [];
     const hasWatermark = knownItemIds.length > 0;
-    const extractor = task.platform === "xiaohongshu"
+    const extractor = isXhs
       ? extractXiaohongshuProfileInPage
       : (isX ? extractXProfileInPage : extractDouyinProfileInPage);
+
+    // For XHS, first do a strictly read-only inspection of already-open, non-discarded tabs
+    // (never reload, never focus, never close the user's tab).
+    if (isXhs) {
+      const existing = await inspectExistingXhsTabsReadOnly(targetUrl, loadConfig);
+      if (existing.riskTabDetected) {
+        return {
+          status: "risk_control",
+          error: "检测到已打开的小红书页面处于安全验证状态，已自动熔断暂停小红书巡检",
+        };
+      }
+      if (!isSinglePostUrl && existing.matchedTabId !== null) {
+        const roRes = await chrome.scripting.executeScript({
+          target: { tabId: existing.matchedTabId },
+          world: "MAIN",
+          func: extractor,
+          args: [maxItems, knownItemIds],
+        }).catch(() => null);
+        const roOut = roRes?.[0]?.result;
+        if (roOut && (roOut.status === "ok" || roOut.status === "risk_control")) {
+          return roOut;
+        }
+      }
+    }
+
+    const handle = await openBackgroundTab(targetUrl);
+    cleanupBgTab = handle.cleanup;
+    tabId = handle.tab.id;
+    ownsTab = true;
+    if (isXhs) registerInternalXhsTab(tabId);
+    const remoteXOpsPromise = isX ? fetchTwitterOpenApiOps() : Promise.resolve(null);
+    const loaded = await waitForTabComplete(tabId, isX ? 16000 : 20000);
+    if (!loaded) {
+      return { status: "transient", error: "后台巡检标签页加载超时或提前关闭，稍后自动重试" };
+    }
+    if (isX) {
+      await sleep(1200 + Math.floor(Math.random() * 500));
+    } else if (!isXhs) {
+      await sleep(3000 + Math.floor(Math.random() * 1400));
+    }
+
+    let resolvedProfile = null;
+    if (isSinglePostUrl) {
+      if (isXhs) {
+        const startSingle = Date.now();
+        let lastProbe = null;
+        while (Date.now() - startSingle < XHS_SINGLE_POST_TIMEOUT_MS) {
+          const pRes = await chrome.scripting.executeScript({
+            target: { tabId },
+            world: "MAIN",
+            func: probeXhsPageStateInPage,
+          }).catch(() => null);
+          const probe = pRes?.[0]?.result || null;
+          if (probe) {
+            lastProbe = probe;
+            if (probe.isCaptchaUrl || probe.hasVisibleCaptcha || (probe.hasRiskKeyword && !probe.hasNoteDetail)) {
+              return {
+                status: "risk_control",
+                error: "小红书笔记页触发安全验证或频率限制，已自动熔断暂停小红书巡检",
+              };
+            }
+            if (probe.is404) {
+              return {
+                status: "transient",
+                error: "小红书笔记页返回 404 或暂时无法访问，未判定为未登录",
+              };
+            }
+          }
+          const r1 = await chrome.scripting.executeScript({
+            target: { tabId },
+            world: "MAIN",
+            func: extractAuthorProfileUrlInPage,
+            args: [task.platform],
+          }).catch(() => null);
+          resolvedProfile = r1?.[0]?.result || null;
+          if (resolvedProfile?.profileUrl) break;
+          await sleep(XHS_HYDRATION_POLL_MS + Math.floor(Math.random() * 180));
+        }
+        if (!resolvedProfile?.profileUrl) {
+          if (lastProbe?.confirmedLoggedOut) {
+            return {
+              status: "needs_login",
+              error: "确认当前小红书处于未登录或游客态，请先在 Chrome 登录小红书网页版后再添加",
+            };
+          }
+          return {
+            status: "transient",
+            error: "暂未从该小红书笔记页解析出博主主页 URL，稍后自动重试（或直接粘贴博主主页链接）",
+          };
+        }
+      } else {
+        const r1 = await chrome.scripting.executeScript({
+          target: { tabId },
+          world: "MAIN",
+          func: extractAuthorProfileUrlInPage,
+          args: [task.platform],
+        });
+        resolvedProfile = r1?.[0]?.result || null;
+        if (!resolvedProfile?.profileUrl) {
+          return {
+            status: "transient",
+            error: "未能从该作品页识别出博主主页，稍后重试或直接粘贴博主主页链接",
+          };
+        }
+      }
+      // Navigate the same background tab to the author's real profile page.
+      await chrome.tabs.update(tabId, { url: resolvedProfile.profileUrl });
+      const loadedProfile = await waitForTabComplete(tabId, 20000);
+      if (!loadedProfile) {
+        return { status: "transient", error: "跳转到博主主页加载超时或标签页提前关闭，稍后自动重试" };
+      }
+      if (!isXhs) {
+        await sleep(3200 + Math.floor(Math.random() * 1400));
+      }
+    }
+
+    if (isXhs) {
+      const ready = await waitForXhsProfileReady(tabId, XHS_HYDRATION_TIMEOUT_MS);
+      if (ready.reason === "risk_control") {
+        return {
+          status: "risk_control",
+          error: "小红书触发安全验证或频率限制，已自动熔断暂停小红书巡检（请在 Chrome 正常浏览过一次验证后再恢复）",
+        };
+      }
+      if (ready.reason === "404") {
+        return {
+          status: "transient",
+          error: "小红书主页返回 404 或暂时无法访问，未判定为未登录",
+        };
+      }
+      if (ready.probe?.authenticated && !ready.probe?.guest && !ready.probe?.hasVisibleCaptcha && !ready.probe?.isCaptchaUrl) {
+        void maybeSendXhsAuthHeartbeat(loadConfig, {
+          authenticated: true,
+          guest: false,
+          captcha: false,
+          source: "passive_tab",
+        });
+      }
+    }
 
     // Incremental fast-path (#518): on Douyin & Xiaohongshu with a known watermark,
     // check top screen FIRST before scrolling — if we already hit known content, skip all scrolling!
@@ -1752,7 +2409,7 @@ async function runSingleRadarTask(cfg, task) {
     let out = preOut;
     if (!out) {
       // Polite human-like dwell & smooth scrolling (extra gentle for Xiaohongshu; X runs GraphQL first).
-      if (task.platform === "xiaohongshu") {
+      if (isXhs) {
         await sleep(1600 + Math.floor(Math.random() * 1800));
         await chrome.scripting.executeScript({
           target: { tabId },
@@ -1788,7 +2445,7 @@ async function runSingleRadarTask(cfg, task) {
       out = results?.[0]?.result;
     }
     if (!out || typeof out !== "object") {
-      return { status: "error", error: "页面数据提取返回空结果" };
+      return { status: "transient", error: "页面数据提取返回空结果，稍后自动重试" };
     }
     if (isX && out._discoveredOps) {
       await saveTwitterOpsCache(out._discoveredOps);
@@ -1806,42 +2463,47 @@ async function runSingleRadarTask(cfg, task) {
   } catch (err) {
     return { status: "error", error: err?.message || String(err) };
   } finally {
-    if (cleanupBgTab) {
-      await cleanupBgTab();
-    } else if (tabId !== null) {
-      await chrome.tabs.remove(tabId).catch(() => {});
+    if (ownsTab) {
+      if (cleanupBgTab) {
+        await cleanupBgTab();
+      } else if (tabId !== null) {
+        await chrome.tabs.remove(tabId).catch(() => {});
+      }
     }
+    if (isXhs && tabId !== null) unregisterInternalXhsTab(tabId);
   }
 }
 
 export async function pollRadarOnce(loadConfig, { force = false } = {}) {
   if (radarBusy) return { ok: true, busy: true };
   const now = Date.now();
-  xhsRunTimestamps = xhsRunTimestamps.filter((ts) => now - ts < 3600 * 1000);
   wxRunTimestamps = wxRunTimestamps.filter((ts) => now - ts < 3600 * 1000);
-  if (!force && now - lastDouyinAt < DOUYIN_COOLDOWN_MS && now < nextXhsAllowedAt && now - lastXAt < X_COOLDOWN_MS && now < nextWxAllowedAt) {
+  const xhsBlockInit = await getXhsGuardBlock(now, { force });
+  if (!force && now - lastDouyinAt < DOUYIN_COOLDOWN_MS && xhsBlockInit.blocked && now - lastXAt < X_COOLDOWN_MS && now < nextWxAllowedAt) {
     return { ok: true, cooldown: true };
   }
   const cfg = await loadConfig();
-  const base = normalizeBase(cfg?.clientUrl);
-  if (!base || !cfg?.clipToken) {
-    return { ok: false, error: "unpaired" };
-  }
-  let parsedBase;
-  try {
-    parsedBase = new URL(base);
-    if (parsedBase.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(parsedBase.hostname)) {
-      return { ok: false, error: "non-local" };
+  const origin = getLocalOriginFromConfig(cfg);
+  if (!origin) {
+    const base = normalizeBase(cfg?.clientUrl);
+    if (!base || !cfg?.clipToken) return { ok: false, error: "unpaired" };
+    try {
+      const parsed = new URL(base);
+      if (parsed.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(parsed.hostname)) {
+        return { ok: false, error: "non-local" };
+      }
+    } catch {
+      return { ok: false, error: "bad-url" };
     }
-  } catch {
     return { ok: false, error: "bad-url" };
   }
 
   radarBusy = true;
   try {
-    // Check local cooldown before pulling a task so we don't lease and drop it.
+    // Check persistent cooldown / risk_control breaker before pulling a task so we don't lease and drop it.
     const nowCheck = Date.now();
-    const xhsCooling = !force && (nowCheck < nextXhsAllowedAt || xhsRunTimestamps.length >= XHS_MAX_PER_HOUR);
+    const xhsBlock = await getXhsGuardBlock(nowCheck, { force });
+    const xhsCooling = xhsBlock.blocked;
     const wxCooling = !force && (nowCheck < nextWxAllowedAt || wxRunTimestamps.length >= WX_MAX_PER_HOUR);
     const dyCooling = !force && (nowCheck - lastDouyinAt < DOUYIN_COOLDOWN_MS);
     const xCooling = !force && (nowCheck - lastXAt < X_COOLDOWN_MS);
@@ -1851,12 +2513,12 @@ export async function pollRadarOnce(loadConfig, { force = false } = {}) {
     if (dyCooling) skipList.push("douyin");
     if (xCooling) skipList.push("x_article");
     if (skipList.length >= 4) {
-      return { ok: true, cooldown: true };
+      return { ok: true, cooldown: true, xhsReason: xhsBlock.reason || "" };
     }
     const qs = new URLSearchParams({ v: WORKER_VERSION });
     if (skipList.length) qs.set("skip", skipList.join(","));
 
-    const nextResp = await fetch(`${parsedBase.origin}/api/viral/radar/worker/next?${qs.toString()}`, {
+    const nextResp = await fetch(`${origin}/api/viral/radar/worker/next?${qs.toString()}`, {
       method: "GET",
       credentials: "omit",
       signal: AbortSignal.timeout(8000),
@@ -1869,14 +2531,25 @@ export async function pollRadarOnce(loadConfig, { force = false } = {}) {
       return { ok: false, offline: true };
     }
     const nextData = await nextResp.json().catch(() => ({}));
+    if (Number(nextData?.guardResumedAt?.xiaohongshu || 0) > 0) {
+      await applyServerXhsGuardResume(Number(nextData.guardResumedAt.xiaohongshu));
+    }
     const task = nextData?.task || null;
     if (!task || !task.accountId || !task.profileUrl) {
       return { ok: true, idle: true };
     }
 
+    // Hard safety guard: never touch XHS while risk_control circuit breaker is active.
+    if (task.platform === "xiaohongshu") {
+      const recheck = await getXhsGuardBlock(Date.now(), { force });
+      if (recheck.blocked && (recheck.reason === "risk_control" || !force)) {
+        return { ok: true, cooldown: true, xhsReason: recheck.reason };
+      }
+    }
+
     activeRadarPlatform = task.platform || "";
-    const extracted = await runSingleRadarTask(cfg, task);
-    await fetch(`${parsedBase.origin}/api/viral/radar/worker/report`, {
+    const extracted = await runSingleRadarTask(cfg, task, loadConfig);
+    await fetch(`${origin}/api/viral/radar/worker/report`, {
       method: "POST",
       credentials: "omit",
       signal: AbortSignal.timeout(15000),
@@ -1900,8 +2573,7 @@ export async function pollRadarOnce(loadConfig, { force = false } = {}) {
 
     const finNow = Date.now();
     if (task.platform === "xiaohongshu") {
-      xhsRunTimestamps.push(finNow);
-      nextXhsAllowedAt = finNow + XHS_MIN_COOLDOWN_MS + Math.floor(Math.random() * (XHS_MAX_COOLDOWN_MS - XHS_MIN_COOLDOWN_MS));
+      await recordXhsActivity({ status: extracted.status || "ok", now: finNow, countTowardQuota: true });
     } else if (task.platform === "wechat_article") {
       wxRunTimestamps.push(finNow);
       nextWxAllowedAt = finNow + WX_MIN_COOLDOWN_MS + Math.floor(Math.random() * (WX_MAX_COOLDOWN_MS - WX_MIN_COOLDOWN_MS));
@@ -1923,6 +2595,42 @@ export async function pollRadarOnce(loadConfig, { force = false } = {}) {
   }
 }
 
+function attachPassiveXhsHeartbeatListener(loadConfig) {
+  try {
+    chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+      if (changeInfo?.status !== "complete") return;
+      if (!tab || tab.discarded) return;
+      if (internalXhsTabIds.has(tabId)) return;
+      const u = String(tab.url || "");
+      if (!/^https:\/\/(?:[^/]+\.)?xiaohongshu\.com\//i.test(u)) return;
+      if (xhsHeartbeatInFlight) return;
+      xhsHeartbeatInFlight = true;
+      void (async () => {
+        try {
+          const res = await chrome.scripting.executeScript({
+            target: { tabId },
+            world: "MAIN",
+            func: probeXhsPageStateInPage,
+          }).catch(() => null);
+          const probe = res?.[0]?.result;
+          if (probe?.authenticated === true && probe.guest !== true && !probe.isCaptchaUrl && !probe.hasVisibleCaptcha) {
+            await maybeSendXhsAuthHeartbeat(loadConfig, {
+              authenticated: true,
+              guest: false,
+              captcha: false,
+              source: "passive_tab",
+            });
+          }
+        } catch {
+          // Swallow transient offline/config/tab errors in passive observer.
+        } finally {
+          xhsHeartbeatInFlight = false;
+        }
+      })();
+    });
+  } catch {}
+}
+
 export function initRadarWorker(loadConfig) {
   const ensureAlarm = () => {
     try {
@@ -1930,6 +2638,8 @@ export function initRadarWorker(loadConfig) {
     } catch {}
   };
   ensureAlarm();
+  attachPassiveXhsHeartbeatListener(loadConfig);
+  void loadXhsGuardState();
   chrome.runtime.onInstalled.addListener(() => {
     ensureAlarm();
     void pollRadarOnce(loadConfig, { force: true });

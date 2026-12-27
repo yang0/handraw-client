@@ -7,13 +7,55 @@ import { openBackgroundTab } from "./bg-tab.js";
 import {
   WORKER_VERSION,
   getActiveRadarPlatform,
+  getXhsGuardBlock,
   normalizeBase,
+  probeXhsPageStateInPage,
+  recordXhsActivity,
+  registerInternalXhsTab,
   sleep,
+  unregisterInternalXhsTab,
   waitForTabComplete,
 } from "./radar-worker.js";
 
 const DEEPFETCH_ALARM_NAME = "handraw-deepfetch-poll";
+const XHS_DEEP_HYDRATION_POLL_MS = 800;
+const XHS_DEEP_HYDRATION_TIMEOUT_MS = 11000;
+const XHS_DEEP_SETTLED_LOGOUT_MIN_WAIT_MS = 4800;
 let deepFetchBusy = false;
+
+async function waitForXhsNoteReady(tabId, maxWaitMs = XHS_DEEP_HYDRATION_TIMEOUT_MS) {
+  const start = Date.now();
+  let lastProbe = null;
+  while (Date.now() - start < maxWaitMs) {
+    const res = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func: probeXhsPageStateInPage,
+    }).catch(() => null);
+    const probe = res?.[0]?.result || null;
+    if (probe) {
+      lastProbe = probe;
+      if (probe.isCaptchaUrl || probe.hasVisibleCaptcha) {
+        return { reason: "risk_control", probe };
+      }
+      if (probe.hasNoteDetail) {
+        return { reason: "note_ready", probe };
+      }
+      if (probe.is404) {
+        return { reason: "404", probe };
+      }
+      if (probe.hasRiskKeyword) {
+        return { reason: "risk_control", probe };
+      }
+      const elapsed = Date.now() - start;
+      if (elapsed >= XHS_DEEP_SETTLED_LOGOUT_MIN_WAIT_MS && probe.confirmedLoggedOut) {
+        return { reason: "needs_login", probe };
+      }
+    }
+    await sleep(XHS_DEEP_HYDRATION_POLL_MS + Math.floor(Math.random() * 160));
+  }
+  return { reason: "timeout", probe: lastProbe };
+}
 
 // Executed in page MAIN world on a single Xiaohongshu note page to capture full body,
 // ALL high-res gallery images, hashtags, exact metrics, and top comments.
@@ -32,20 +74,92 @@ function extractXhsPostDeepInPage() {
     return Math.round(n);
   };
 
-  const bodyText = (document.body?.innerText || "").slice(0, 4000);
+  const isElVisible = (el) => {
+    if (!el) return false;
+    try {
+      const st = window.getComputedStyle(el);
+      if (!st || st.display === "none" || st.visibility === "hidden" || Number(st.opacity || 1) <= 0.05) {
+        return false;
+      }
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && (el.offsetParent !== null || st.position === "fixed" || st.position === "sticky");
+    } catch {
+      return false;
+    }
+  };
+  const isBigVisibleEl = (el, minW = 80, minH = 80) => {
+    if (!isElVisible(el)) return false;
+    try {
+      const r = el.getBoundingClientRect();
+      return r.width >= minW && r.height >= minH;
+    } catch {
+      return false;
+    }
+  };
+  const unwrapUser = (v) => {
+    if (!v || typeof v !== "object") return v;
+    if ("_rawValue" in v) return v._rawValue;
+    if ("value" in v && Object.keys(v).length <= 3) return v.value;
+    return v;
+  };
+  const hasVisibleXhsCaptcha = () => {
+    const selectors = [
+      ".captcha-container",
+      "#captcha-container",
+      ".red-captcha",
+      ".reds-captcha",
+      ".verify-bar-box",
+      ".captcha-modal",
+      ".xhs-captcha",
+      "iframe[src*='website-login/captcha']",
+      "iframe[src*='captcha.xiaohongshu']",
+      "iframe[src*='verify.xiaohongshu']",
+      "iframe[src*='redcaptcha']",
+    ];
+    for (const sel of selectors) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (isBigVisibleEl(el, 80, 80)) return true;
+      }
+    }
+    return false;
+  };
+  const hasVisibleLoginModal = () => {
+    for (const sel of [".login-container", ".login-modal", ".reds-modal .login-box", "[class*='login-modal']"]) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (isBigVisibleEl(el, 160, 120)) return true;
+      }
+    }
+    return false;
+  };
+
   const hrefNow = String(location.href || "");
+  if (/\/website-login\/captcha(?:\?|$|\/)/i.test(hrefNow) || hasVisibleXhsCaptcha()) {
+    return {
+      status: "risk_control",
+      error: "小红书笔记页触发安全验证，已暂停小红书抓取并进入冷却保护（请在 Chrome 正常打开小红书过一次验证）",
+    };
+  }
+  const initialBodySnippet = (document.body?.innerText || "").slice(0, 1200);
   if (
     /\/404(?:\?|$)/.test(hrefNow) ||
-    /当前笔记暂时无法浏览|页面不见了|你访问的页面不见了/.test(bodyText)
+    /当前笔记暂时无法浏览|页面不见了|你访问的页面不见了/.test(initialBodySnippet)
   ) {
     return { status: "missing_token", error: "小红书笔记链接缺少或已过期访问令牌（页面 404），正在尝试从博主主页刷新有效链接" };
   }
-  if (
-    /\/website-login\/captcha/.test(hrefNow) ||
-    /安全验证|滑块验证|请通过安全验证|安全限制|300011|账号异常/.test(bodyText)
-  ) {
-    return { status: "needs_login", error: "小红书笔记页触发安全验证，请先在 Chrome 正常打开小红书过一次验证" };
-  }
+
+  let loggedIn = null;
+  let guest = null;
+  let hasUserId = false;
+  try {
+    const uMod = unwrapUser(window.__INITIAL_STATE__?.user) || {};
+    const rawLoggedIn = unwrapUser(uMod.loggedIn);
+    if (typeof rawLoggedIn === "boolean") loggedIn = rawLoggedIn;
+    const uInfo = unwrapUser(uMod.userInfo) || {};
+    if (typeof uInfo.guest === "boolean") guest = uInfo.guest;
+    else if (typeof uMod.guest === "boolean") guest = uMod.guest;
+    const uid = uInfo.userId || uInfo.user_id || "";
+    hasUserId = Boolean(typeof uid === "string" ? uid.trim() : uid);
+  } catch {}
 
   let title = "";
   let fullText = "";
@@ -243,10 +357,54 @@ function extractXhsPostDeepInPage() {
     }
   }
   if (!fullText && !title && !mediaUrls.length && !videoUrl) {
-    const needLogin = /登录后查看|扫码登录|立即登录/.test(bodyText);
+    const sysParts = [];
+    for (const sel of [
+      ".error-page",
+      ".error-container",
+      ".exception-container",
+      ".empty-container",
+      ".access-denied",
+      ".verify-container",
+      ".captcha-container",
+      ".toast",
+      ".reds-toast",
+      ".reds-modal",
+      ".login-container",
+      ".login-modal",
+      "[role='alert']",
+      "[role='dialog']",
+    ]) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (isElVisible(el)) sysParts.push(String(el.innerText || "").slice(0, 600));
+      }
+    }
+    const bodySnippet = String(document.body?.innerText || "").slice(0, 1200);
+    const riskPool = `${sysParts.join("\n")}\n${bodySnippet}`;
+    if (/300011|300012|\b461\b|安全验证|滑块验证|请通过安全验证|访问过于频繁|操作过于频繁/.test(riskPool)) {
+      return {
+        status: "risk_control",
+        error: "小红书笔记页触发安全验证或频率限制，已暂停小红书抓取并进入冷却保护（请在 Chrome 正常打开小红书过一次验证）",
+      };
+    }
+    const loginModalVisible = hasVisibleLoginModal();
+    const confirmedLoggedOut =
+      (loggedIn === false || guest === true || (loginModalVisible && !hasUserId)) &&
+      !(loggedIn === true && guest !== true);
+    if (confirmedLoggedOut) {
+      return {
+        status: "needs_login",
+        error: "确认当前小红书处于未登录或游客态，请先在 Chrome 登录小红书网页版后再执行单条深抓",
+      };
+    }
+    if (loggedIn === true && guest !== true) {
+      return {
+        status: "transient",
+        error: "已登录小红书，但该笔记页尚未完成渲染或内容暂不可见，稍后可重试",
+      };
+    }
     return {
-      status: needLogin ? "needs_login" : "error",
-      error: needLogin ? "请先在 Chrome 登录小红书网页版后再执行单条深抓" : "未在小红书笔记页读取到完整正文或图片",
+      status: "transient",
+      error: "小红书笔记页尚未完成渲染或未读取到完整正文/图片，稍后可重试",
     };
   }
   if (!authorName) {
@@ -1362,16 +1520,15 @@ async function resolveFreshXhsNoteUrl(tabId, noteId, accountProfileUrl, reportPr
 
 async function runSingleDeepFetchTask(task, reportProgress) {
   let tabId = null;
-  let tabWindowId = null;
-  let keepTabOpen = false;
   let cleanupBgTab = null;
+  const isXhs = task.platform === "xiaohongshu";
   try {
     let targetUrl = String(task.sourceUrl || "").trim();
-    const xhsMatch = task.platform === "xiaohongshu"
+    const xhsMatch = isXhs
       ? targetUrl.match(/\/(?:explore|discovery\/item|notes)\/([A-Za-z0-9]{16,32})/)
       : null;
     const xhsNoteId = xhsMatch ? xhsMatch[1] : "";
-    const needsPreResolveXhs = task.platform === "xiaohongshu" && xhsNoteId && !targetUrl.includes("xsec_token=") && Boolean(task.accountProfileUrl);
+    const needsPreResolveXhs = isXhs && xhsNoteId && !targetUrl.includes("xsec_token=") && Boolean(task.accountProfileUrl);
 
     if (await reportProgress(22, "opening", needsPreResolveXhs ? "正在准备小红书有效访问链接…" : "正在后台打开原帖页面…")) {
       return { status: "canceled" };
@@ -1381,7 +1538,7 @@ async function runSingleDeepFetchTask(task, reportProgress) {
     cleanupBgTab = handle.cleanup;
     const tab = handle.tab;
     tabId = tab.id;
-    tabWindowId = tab.windowId ?? null;
+    if (isXhs) registerInternalXhsTab(tabId);
     let resolvedViaProfile = false;
 
     if (needsPreResolveXhs) {
@@ -1397,18 +1554,28 @@ async function runSingleDeepFetchTask(task, reportProgress) {
     }
 
     const loaded = await waitForTabComplete(tabId, 20000);
-    if (!loaded) return { status: "error", error: "单条深抓后台标签页提前关闭" };
+    if (!loaded) return { status: "transient", error: "单条深抓后台标签页加载超时或提前关闭，稍后可重试" };
     if (await reportProgress(48, "rendering", "页面已加载，等待动态正文与评论渲染…")) {
       return { status: "canceled" };
     }
-    await sleep(task.platform === "x_article" ? 1400 : 2800);
+    if (isXhs) {
+      const ready = await waitForXhsNoteReady(tabId, XHS_DEEP_HYDRATION_TIMEOUT_MS);
+      if (ready.reason === "risk_control") {
+        return {
+          status: "risk_control",
+          error: "小红书笔记页触发安全验证或频率限制，已暂停小红书抓取并进入冷却保护（请在 Chrome 正常打开小红书过一次验证）",
+        };
+      }
+    } else {
+      await sleep(task.platform === "x_article" ? 1400 : 2800);
+    }
 
     if (await reportProgress(72, "extracting", "正在提取完整正文、高清全图与热门评论…")) {
       return { status: "canceled" };
     }
     let func = extractGenericPostDeepInPage;
     let args = [];
-    if (task.platform === "xiaohongshu") {
+    if (isXhs) {
       func = extractXhsPostDeepInPage;
     } else if (task.platform === "douyin") {
       func = extractDouyinPostDeepInPage;
@@ -1432,39 +1599,35 @@ async function runSingleDeepFetchTask(task, reportProgress) {
 
     let out = await runExtract();
     // If Xiaohongshu returned 404 (expired/missing xsec_token) and we haven't tried profile refresh yet, retry once.
-    if (out?.status === "missing_token" && task.platform === "xiaohongshu" && xhsNoteId && task.accountProfileUrl && !resolvedViaProfile) {
+    if (out?.status === "missing_token" && isXhs && xhsNoteId && task.accountProfileUrl && !resolvedViaProfile) {
       const fresh = await resolveFreshXhsNoteUrl(tabId, xhsNoteId, task.accountProfileUrl, reportProgress);
       if (fresh === "__CANCELED__") return { status: "canceled" };
       if (fresh) {
         targetUrl = fresh;
         await chrome.tabs.update(tabId, { url: targetUrl });
         const loaded2 = await waitForTabComplete(tabId, 20000);
-        if (loaded2) {
-          await reportProgress(68, "extracting", "已刷新有效令牌，正在重新提取小红书正文与全图…");
-          await sleep(2600);
-          out = await runExtract();
+        if (!loaded2) {
+          return { status: "transient", error: "刷新小红书访问令牌后页面加载超时，稍后可重试" };
         }
+        await reportProgress(68, "extracting", "已刷新有效令牌，正在重新提取小红书正文与全图…");
+        const ready2 = await waitForXhsNoteReady(tabId, 10000);
+        if (ready2.reason === "risk_control") {
+          return {
+            status: "risk_control",
+            error: "小红书笔记页触发安全验证或频率限制，已暂停小红书抓取并进入冷却保护",
+          };
+        }
+        out = await runExtract();
       }
     }
     if (!out || typeof out !== "object") {
-      return { status: "error", error: "单条爆款深抓返回空结果" };
+      return { status: "transient", error: "单条爆款深抓返回空结果，稍后可重试" };
     }
     if (out.status === "missing_token") {
       return {
-        status: "error",
+        status: "transient",
         error: "该小红书笔记在博主主页近期列表中未找到有效访问令牌（xsec_token 已失效或笔记已设为私密），请点击「原帖 ↗」或在博主主页查看",
       };
-    }
-    if (out.status === "needs_login" && tabId !== null) {
-      // Keep the real verification/login tab open and active so the user can actually see & complete it in Chrome.
-      keepTabOpen = true;
-      await chrome.tabs.update(tabId, { active: true }).catch(() => {});
-      if (tabWindowId !== null) {
-        await chrome.windows.update(tabWindowId, { focused: true }).catch(() => {});
-      }
-      if (out.error && !out.error.includes("已为你保留")) {
-        out.error = `${out.error}（已为你保留并切出验证页，完成后点「重试」即可）`;
-      }
     }
     if ((out.status || "ok") === "ok") {
       out.sourceUrl = out.sourceUrl || targetUrl;
@@ -1474,13 +1637,12 @@ async function runSingleDeepFetchTask(task, reportProgress) {
   } catch (err) {
     return { status: "error", error: err?.message || String(err) };
   } finally {
-    if (!keepTabOpen) {
-      if (cleanupBgTab) {
-        await cleanupBgTab();
-      } else if (tabId !== null) {
-        await chrome.tabs.remove(tabId).catch(() => {});
-      }
+    if (cleanupBgTab) {
+      await cleanupBgTab();
+    } else if (tabId !== null) {
+      await chrome.tabs.remove(tabId).catch(() => {});
     }
+    if (isXhs && tabId !== null) unregisterInternalXhsTab(tabId);
   }
 }
 
@@ -1502,10 +1664,11 @@ export async function pollDeepFetchOnce(loadConfig) {
 
   deepFetchBusy = true;
   try {
-    // Only avoid opening a duplicate tab to Xiaohongshu if radar lane is touching XHS at this exact second.
+    // Share XHS persistent risk_control breaker, minimum cooldown, and hourly rate limit with radar-worker.
     const activeRadarPlat = getActiveRadarPlatform();
+    const xhsBlock = await getXhsGuardBlock(Date.now(), { force: false });
     const qs = new URLSearchParams({ v: WORKER_VERSION });
-    if (activeRadarPlat === "xiaohongshu") {
+    if (activeRadarPlat === "xiaohongshu" || xhsBlock.blocked) {
       qs.set("skip", "xiaohongshu");
     }
 
@@ -1524,6 +1687,13 @@ export async function pollDeepFetchOnce(loadConfig) {
     const task = nextData?.task || null;
     if (!task || !task.jobId || !task.postId || !task.sourceUrl) {
       return { ok: true, idle: true };
+    }
+
+    if (task.platform === "xiaohongshu") {
+      const recheck = await getXhsGuardBlock(Date.now(), { force: false });
+      if (recheck.blocked) {
+        return { ok: true, cooldown: true, xhsReason: recheck.reason };
+      }
     }
 
     const reportProgress = (pct, stage, msg) => postDeepFetchProgress(parsedBase.origin, cfg.clipToken, task, pct, stage, msg);
@@ -1561,7 +1731,11 @@ export async function pollDeepFetchOnce(loadConfig) {
       }),
     }).catch(() => {});
 
-    // Immediately pick up next queued single-post deep-fetch task after a polite 3s gap.
+    if (task.platform === "xiaohongshu") {
+      await recordXhsActivity({ status: res.status || "ok", now: Date.now(), countTowardQuota: true });
+    }
+
+    // Immediately pick up next queued non-cooling task after a polite 3s gap.
     setTimeout(() => void pollDeepFetchOnce(loadConfig), 3000);
     return { ok: true, jobId: task.jobId, status: res.status || "ok" };
   } finally {

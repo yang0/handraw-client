@@ -27,12 +27,14 @@ const (
 
 // RadarAccountStatus represents the latest check state of a tracked benchmark creator.
 const (
-	RadarStatusIdle       = "idle"
-	RadarStatusQueued     = "queued"
-	RadarStatusSyncing    = "syncing"
-	RadarStatusOK         = "ok"
-	RadarStatusNeedsLogin = "needs_login"
-	RadarStatusError      = "error"
+	RadarStatusIdle        = "idle"
+	RadarStatusQueued      = "queued"
+	RadarStatusSyncing     = "syncing"
+	RadarStatusOK          = "ok"
+	RadarStatusNeedsLogin  = "needs_login"
+	RadarStatusRiskControl = "risk_control"
+	RadarStatusTransient   = "transient"
+	RadarStatusError       = "error"
 )
 
 // AllRadarPlatforms enumerates all benchmark radar platforms in UI display order.
@@ -79,45 +81,45 @@ func IsSupportedRadarPlatform(platform string) bool {
 
 // RadarAccount is one tracked benchmark creator profile.
 type RadarAccount struct {
-	ID                 string `json:"id"`
-	Platform           string `json:"platform"`           // douyin | xiaohongshu | bilibili | youtube
-	Engine             string `json:"engine"`             // direct | extension
-	ProfileURL         string            `json:"profileUrl"`         // normalized profile URL
-	PlatformUserID     string            `json:"platformUserId"`     // UC... | mid | sec_uid | xhs_uid
+	ID                 string            `json:"id"`
+	Platform           string            `json:"platform"`              // douyin | xiaohongshu | bilibili | youtube
+	Engine             string            `json:"engine"`                // direct | extension
+	ProfileURL         string            `json:"profileUrl"`            // normalized profile URL
+	PlatformUserID     string            `json:"platformUserId"`        // UC... | mid | sec_uid | xhs_uid
 	CloudParams        map[string]string `json:"cloudParams,omitempty"` // cloud relay lookup params (account/wxId/bizInfo/keyword) (#540)
-	Name               string            `json:"name"`               // creator display name
-	Handle             string `json:"handle,omitempty"`   // @handle or short id
-	AvatarURL          string `json:"avatarUrl,omitempty"`
-	Bio                string `json:"bio,omitempty"`
-	Followers          int64  `json:"followers,omitempty"`
-	Group              string `json:"group,omitempty"`           // custom vertical / niche group
-	Enabled            bool   `json:"enabled"`                   // included in auto silent polling
-	IntervalMinutes    int    `json:"intervalMinutes,omitempty"` // 0 = use global RadarSettings.IntervalMinutes
-	Status             string `json:"status"`                    // idle | queued | syncing | ok | needs_login | error
-	Stage              string `json:"stage,omitempty"`           // queued | connecting | ingesting | done | error (#529)
-	StageLabel         string `json:"stageLabel,omitempty"`      // human-readable live step label (#529)
-	Progress           int    `json:"progress,omitempty"`        // 0..100 live progress (#529)
-	LastAdded          int    `json:"lastAdded,omitempty"`       // posts added in latest completed sync (#529)
-	LastError          string `json:"lastError,omitempty"`
-	LastCheckedAt      string `json:"lastCheckedAt,omitempty"`
-	NextCheckAt        string `json:"nextCheckAt,omitempty"`
-	PostCount          int    `json:"postCount,omitempty"`
-	UnreadCount        int      `json:"unreadCount,omitempty"`
-	BaselineEngagement int64    `json:"baselineEngagement,omitempty"` // median engagement across recent posts
-	LearnTags          []string `json:"learnTags,omitempty"`          // 学封面 | 学钩子 | 学选题 | 学变现 | 学分镜 (#864)
-	Notes              string   `json:"notes,omitempty"`              // creator notes / benchmark takeaways (#864)
-	IsSelf             bool     `json:"isSelf,omitempty"`             // user's own account for Topic Editor feedback (#864)
-	CreatedAt          string   `json:"createdAt"`
-	UpdatedAt          string   `json:"updatedAt"`
+	Name               string            `json:"name"`                  // creator display name
+	Handle             string            `json:"handle,omitempty"`      // @handle or short id
+	AvatarURL          string            `json:"avatarUrl,omitempty"`
+	Bio                string            `json:"bio,omitempty"`
+	Followers          int64             `json:"followers,omitempty"`
+	Group              string            `json:"group,omitempty"`           // custom vertical / niche group
+	Enabled            bool              `json:"enabled"`                   // included in auto silent polling
+	IntervalMinutes    int               `json:"intervalMinutes,omitempty"` // 0 = use global RadarSettings.IntervalMinutes
+	Status             string            `json:"status"`                    // idle | queued | syncing | ok | needs_login | risk_control | transient | error
+	Stage              string            `json:"stage,omitempty"`           // queued | connecting | ingesting | done | error (#529)
+	StageLabel         string            `json:"stageLabel,omitempty"`      // human-readable live step label (#529)
+	Progress           int               `json:"progress,omitempty"`        // 0..100 live progress (#529)
+	LastAdded          int               `json:"lastAdded,omitempty"`       // posts added in latest completed sync (#529)
+	LastError          string            `json:"lastError,omitempty"`
+	LastCheckedAt      string            `json:"lastCheckedAt,omitempty"`
+	NextCheckAt        string            `json:"nextCheckAt,omitempty"`
+	PostCount          int               `json:"postCount,omitempty"`
+	UnreadCount        int               `json:"unreadCount,omitempty"`
+	BaselineEngagement int64             `json:"baselineEngagement,omitempty"` // median engagement across recent posts
+	LearnTags          []string          `json:"learnTags,omitempty"`          // 学封面 | 学钩子 | 学选题 | 学变现 | 学分镜 (#864)
+	Notes              string            `json:"notes,omitempty"`              // creator notes / benchmark takeaways (#864)
+	IsSelf             bool              `json:"isSelf,omitempty"`             // user's own account for Topic Editor feedback (#864)
+	CreatedAt          string            `json:"createdAt"`
+	UpdatedAt          string            `json:"updatedAt"`
 }
 
 // AccountHealthStats aggregates per-account performance metrics for the Account Management workbench (#864).
 type AccountHealthStats struct {
-	OutlierCount  int     `json:"outlierCount"`
-	OutlierRate   float64 `json:"outlierRate"`
-	RisingCount   int     `json:"risingCount"`
-	AvgEngagement int64   `json:"avgEngagement"`
-	LatestPostAt  string  `json:"latestPostAt,omitempty"`
+	OutlierCount  int      `json:"outlierCount"`
+	OutlierRate   float64  `json:"outlierRate"`
+	RisingCount   int      `json:"risingCount"`
+	AvgEngagement int64    `json:"avgEngagement"`
+	LatestPostAt  string   `json:"latestPostAt,omitempty"`
 	RecentTitles  []string `json:"recentTitles,omitempty"`
 }
 
@@ -139,31 +141,31 @@ type MetricSnapshot struct {
 
 // RadarPost is one newly discovered piece of content from a tracked benchmark creator.
 type RadarPost struct {
-	ID              string           `json:"id"`           // deterministic canonical id (e.g. dy:74..., xhs:67..., bili:BV..., yt:dQw...)
-	CanonicalKey    string           `json:"canonicalKey"` // matches ViralItem.CanonicalKey for dedup when saving to vault
-	AccountID       string           `json:"accountId"`
-	Platform        string           `json:"platform"`
-	AuthorName      string           `json:"authorName"`
-	AuthorHandle    string           `json:"authorHandle,omitempty"`
-	AuthorAvatar    string           `json:"authorAvatar,omitempty"`
-	Group           string           `json:"group,omitempty"`
-	ContentType     string           `json:"contentType"` // video | note | article | gallery
-	Title           string           `json:"title"`
-	Summary         string           `json:"summary,omitempty"`
-	FullText        string           `json:"fullText,omitempty"`  // complete untruncated post/article body for local reading
-	SourceURL       string           `json:"sourceUrl"`
-	CoverURL        string           `json:"coverUrl,omitempty"`
-	VideoURL        string           `json:"videoUrl,omitempty"`  // direct playable MP4/stream URL captured by deep fetch (#521)
-	MediaURLs       []string         `json:"mediaUrls,omitempty"` // all attached images (e.g. XHS/X/WeChat full gallery)
-	Tags            []string         `json:"tags,omitempty"`      // hashtags / topics captured by deep fetch
-	TopComments     []RadarComment   `json:"topComments,omitempty"`
-	CoverWidth      int              `json:"coverWidth,omitempty"`
-	CoverHeight     int              `json:"coverHeight,omitempty"`
-	PublishedAt     string           `json:"publishedAt,omitempty"`
-	FetchedAt       string           `json:"fetchedAt"`
-	FullFetchedAt   string           `json:"fullFetchedAt,omitempty"` // set when single-post deep fetch completed
-	Metrics         Metrics          `json:"metrics"`
-	MetricSnapshots []MetricSnapshot `json:"metricSnapshots,omitempty"`
+	ID               string           `json:"id"`           // deterministic canonical id (e.g. dy:74..., xhs:67..., bili:BV..., yt:dQw...)
+	CanonicalKey     string           `json:"canonicalKey"` // matches ViralItem.CanonicalKey for dedup when saving to vault
+	AccountID        string           `json:"accountId"`
+	Platform         string           `json:"platform"`
+	AuthorName       string           `json:"authorName"`
+	AuthorHandle     string           `json:"authorHandle,omitempty"`
+	AuthorAvatar     string           `json:"authorAvatar,omitempty"`
+	Group            string           `json:"group,omitempty"`
+	ContentType      string           `json:"contentType"` // video | note | article | gallery
+	Title            string           `json:"title"`
+	Summary          string           `json:"summary,omitempty"`
+	FullText         string           `json:"fullText,omitempty"` // complete untruncated post/article body for local reading
+	SourceURL        string           `json:"sourceUrl"`
+	CoverURL         string           `json:"coverUrl,omitempty"`
+	VideoURL         string           `json:"videoUrl,omitempty"`  // direct playable MP4/stream URL captured by deep fetch (#521)
+	MediaURLs        []string         `json:"mediaUrls,omitempty"` // all attached images (e.g. XHS/X/WeChat full gallery)
+	Tags             []string         `json:"tags,omitempty"`      // hashtags / topics captured by deep fetch
+	TopComments      []RadarComment   `json:"topComments,omitempty"`
+	CoverWidth       int              `json:"coverWidth,omitempty"`
+	CoverHeight      int              `json:"coverHeight,omitempty"`
+	PublishedAt      string           `json:"publishedAt,omitempty"`
+	FetchedAt        string           `json:"fetchedAt"`
+	FullFetchedAt    string           `json:"fullFetchedAt,omitempty"` // set when single-post deep fetch completed
+	Metrics          Metrics          `json:"metrics"`
+	MetricSnapshots  []MetricSnapshot `json:"metricSnapshots,omitempty"`
 	EngagementScore  int64            `json:"engagementScore,omitempty"`
 	Growth24h        int64            `json:"growth24h,omitempty"`
 	Rank             int              `json:"rank,omitempty"`
@@ -365,13 +367,13 @@ func NormalizePlatformPolicy(platform string, p RadarPlatformPolicy) RadarPlatfo
 
 // RadarSettings controls silent polling cadence, per-platform anti-risk guardrails, and history retention.
 type RadarSettings struct {
-	AutoEnabled        bool                           `json:"autoEnabled"`
-	IntervalMinutes    int                            `json:"intervalMinutes"`    // legacy fallback general cadence; default 120 (2h)
-	XhsIntervalMinutes int                            `json:"xhsIntervalMinutes"` // legacy mirror of platforms.xiaohongshu.intervalMinutes
-	XhsMaxPerHour      int                            `json:"xhsMaxPerHour"`      // legacy mirror of platforms.xiaohongshu.maxPerHour
-	XhsMaxPerDay       int                            `json:"xhsMaxPerDay"`       // legacy mirror of platforms.xiaohongshu.maxPerDay
-	QuietHoursEnabled  bool                           `json:"quietHoursEnabled"`  // legacy global quiet hours toggle
-	Platforms          map[string]RadarPlatformPolicy `json:"platforms,omitempty"`
+	AutoEnabled           bool                           `json:"autoEnabled"`
+	IntervalMinutes       int                            `json:"intervalMinutes"`    // legacy fallback general cadence; default 120 (2h)
+	XhsIntervalMinutes    int                            `json:"xhsIntervalMinutes"` // legacy mirror of platforms.xiaohongshu.intervalMinutes
+	XhsMaxPerHour         int                            `json:"xhsMaxPerHour"`      // legacy mirror of platforms.xiaohongshu.maxPerHour
+	XhsMaxPerDay          int                            `json:"xhsMaxPerDay"`       // legacy mirror of platforms.xiaohongshu.maxPerDay
+	QuietHoursEnabled     bool                           `json:"quietHoursEnabled"`  // legacy global quiet hours toggle
+	Platforms             map[string]RadarPlatformPolicy `json:"platforms,omitempty"`
 	RetentionDays         int                            `json:"retentionDays"`      // auto-prune radar posts older than N days; default 30
 	MaxPostsPerAccount    int                            `json:"maxPostsPerAccount"` // cap retained posts per creator; default 60
 	CoverCacheMaxMB       int                            `json:"coverCacheMaxMB"`    // disk budget for cache/viral-covers; default 250
@@ -517,6 +519,7 @@ type RadarXhsGuardStatus struct {
 	NextAllowedAt string `json:"nextAllowedAt,omitempty"`
 	PausedUntil   string `json:"pausedUntil,omitempty"`
 	PauseReason   string `json:"pauseReason,omitempty"`
+	PauseKind     string `json:"pauseKind,omitempty"`
 	InQuietHours  bool   `json:"inQuietHours"`
 }
 
@@ -532,6 +535,7 @@ type RadarPlatformGuardStatus struct {
 	NextAllowedAt string `json:"nextAllowedAt,omitempty"`
 	PausedUntil   string `json:"pausedUntil,omitempty"`
 	PauseReason   string `json:"pauseReason,omitempty"`
+	PauseKind     string `json:"pauseKind,omitempty"`
 	InQuietHours  bool   `json:"inQuietHours"`
 }
 
@@ -580,7 +584,7 @@ type RadarWorkerPost struct {
 // RadarWorkerReport is posted by the Chrome extension after checking one account.
 type RadarWorkerReport struct {
 	AccountID       string              `json:"accountId"`
-	Status          string              `json:"status"` // ok | needs_login | error
+	Status          string              `json:"status"` // ok | needs_login | risk_control | transient | error
 	Error           string              `json:"error,omitempty"`
 	WorkerVersion   string              `json:"workerVersion,omitempty"`
 	Mode            string              `json:"mode,omitempty"` // "incremental" | "full"
@@ -588,6 +592,17 @@ type RadarWorkerReport struct {
 	SkippedExisting int                 `json:"skippedExisting,omitempty"`
 	Profile         *RadarWorkerProfile `json:"profile,omitempty"`
 	Posts           []RadarWorkerPost   `json:"posts,omitempty"`
+}
+
+// RadarAuthHeartbeat is posted passively by the Chrome extension when it observes
+// the user's real browser session on a platform tab without triggering extra requests (#950).
+type RadarAuthHeartbeat struct {
+	Platform      string `json:"platform"`
+	Authenticated bool   `json:"authenticated"`
+	Guest         bool   `json:"guest"`
+	Captcha       bool   `json:"captcha"`
+	Source        string `json:"source,omitempty"`
+	WorkerVersion string `json:"workerVersion,omitempty"`
 }
 
 // DeepFetchJob tracks one on-demand single-post full-content fetch job on its own isolated lane (#518).
@@ -599,7 +614,7 @@ type DeepFetchJob struct {
 	Engine     string `json:"engine"` // direct | extension
 	Title      string `json:"title"`
 	SourceURL  string `json:"sourceUrl"`
-	Status     string `json:"status"` // queued | running | done | error | canceled
+	Status     string `json:"status"`             // queued | running | done | error | canceled
 	Progress   int    `json:"progress,omitempty"` // 0-100 live stage progress (#519)
 	Stage      string `json:"stage,omitempty"`    // queued | opening | fetching | rendering | extracting | comments | saving | done
 	Message    string `json:"message,omitempty"`

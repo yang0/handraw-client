@@ -267,9 +267,16 @@ async function runBookmarkJob(base, token, job) {
   }
 
   let tab = null;
+  let cleanupBgTab = null;
   try {
     await reportProgress(base, token, job.id, 35, `正在打开${cfg.label}页面…`);
-    tab = await openBackgroundTab(cfg.url);
+    const handle = await openBackgroundTab(cfg.url);
+    cleanupBgTab = handle?.cleanup || null;
+    tab = handle?.tab || null;
+    if (!tab?.id) {
+      await reportResult(base, token, { jobId: job.id, status: "error", error: `打开${cfg.label}后台标签页失败` });
+      return;
+    }
     await waitForTabComplete(tab.id, 20000);
     await sleep(2200);
     await reportProgress(base, token, job.id, 62, `正在读取${cfg.label}列表（最多 ${job.maxItems || 60} 条）…`);
@@ -293,7 +300,9 @@ async function runBookmarkJob(base, token, job) {
   } catch (err) {
     await reportResult(base, token, { jobId: job.id, status: "error", error: String(err?.message || err) });
   } finally {
-    if (tab?.id) {
+    if (cleanupBgTab) {
+      try { await cleanupBgTab(); } catch {}
+    } else if (tab?.id) {
       try { await chrome.tabs.remove(tab.id); } catch {}
     }
   }

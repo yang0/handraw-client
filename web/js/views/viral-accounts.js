@@ -550,14 +550,23 @@ export function createViralAccountsController({
 
     for (const a of visible) {
       const pm = platMeta(a.platform);
-      const isErr = a.status === "needs_login" || a.status === "error";
+      const isRisk = a.status === "risk_control";
+      const isNeedsLogin = a.status === "needs_login";
+      const isTransient = a.status === "transient";
+      const isHardErr = a.status === "error";
+      const isErr = isRisk || isNeedsLogin || isHardErr;
+      const isIssue = isErr || isTransient;
       const checked = st.selectedIds.has(a.id);
-      const statusText = a.status === "needs_login"
-        ? "需登录"
-        : (a.status === "error"
-          ? "异常"
-          : (a.enabled ? "运行中" : "已暂停"));
-      const statusCls = isErr ? "is-err" : (a.enabled ? "is-ok" : "is-paused");
+      const statusText = isRisk
+        ? "🛡 触发验证/限流"
+        : (isNeedsLogin
+          ? "🔑 未登录/游客态"
+          : (isTransient
+            ? "⏳ 暂未就绪/待重试"
+            : (isHardErr
+              ? "⚠ 异常"
+              : (a.enabled ? "运行中" : "已暂停"))));
+      const statusCls = isErr ? "is-err" : ((isTransient || !a.enabled) ? "is-paused" : "is-ok");
 
       const ava = a.avatarUrl
         ? el("img", {
@@ -673,6 +682,9 @@ export function createViralAccountsController({
             }, `${tag} ×`)),
             addTagBtn
           ),
+          isIssue && a.lastError
+            ? el("div", { style: { fontSize: "11.5px", color: isErr ? "#9e3820" : "var(--ink-muted)", lineHeight: "1.4" } }, String(a.lastError))
+            : null,
           el("div", { class: "va-note-row" }, noteBtn)
         )
       );
@@ -688,52 +700,159 @@ export function createViralAccountsController({
       searchInpEl.value = st.search;
     }
 
-    // 1. Platform-grouped login repair banners
+    // 1. Platform-grouped honest repair banners (risk_control / needs_login / transient / error kept separate)
     clear(repairSlotEl);
-    const issuePlatforms = st.platforms.filter((p) => (p.needsLoginCount + p.errorCount) > 0);
-    if (issuePlatforms.length > 0) {
-      repairSlotEl.append(
-        el("div", { class: "va-repair-stack" },
-          ...issuePlatforms.map((p) => {
-            const totalErr = p.needsLoginCount + p.errorCount;
-            return el("div", { class: "va-repair-banner" },
-              el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
-                el("strong", { style: { fontSize: "13px", color: "#9e3820" } },
-                  `⚠ ${p.label} · ${totalErr} 个账号需要登录或巡检异常`
-                ),
-                el("span", { class: "muted", style: { fontSize: "12px" } },
-                  p.pausedUntil
-                    ? `已自动风控熔断保护，点击右侧去 Chrome 登录完成后一键解除并复检全部 ${totalErr} 个账号`
-                    : `在 Chrome 完成一次登录后，一键复检该平台全部 ${totalErr} 个异常账号（无需逐个重跑）`
-                )
-              ),
-              el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", flexShrink: 0 } },
-                p.loginUrl
-                  ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(p.loginUrl) }, `打开 ${p.label} ↗`)
-                  : null,
-                el("button", {
-                  type: "button",
-                  class: "btn btn-sm btn-primary",
-                  onClick: async () => {
-                    try {
-                      await api("POST", "/api/viral/radar/accounts/batch", {
-                        ids: p.needsLoginIds || [],
-                        action: "sync",
-                        resumeGuard: true,
-                      });
-                      inkFeedback(`已复检 ${p.label} ${totalErr} 个账号`, { tone: "seal" });
-                      await loadDashboard();
-                      if (typeof onDataChanged === "function") void onDataChanged();
-                    } catch (err) {
-                      toast(err?.message || "复检失败");
-                    }
-                  },
-                }, `✓ 我已登录，一键复检全部 ${totalErr} 个号`)
-              )
-            );
-          })
-        )
-      );
+    const repairNodes = [];
+    for (const p of st.platforms) {
+      const riskCnt = Number(p.riskControlCount || 0);
+      const loginCnt = Number(p.needsLoginCount || 0);
+      const transCnt = Number(p.transientCount || 0);
+      const errCnt = Number(p.errorCount || 0);
+      const isRiskPaused = Boolean(p.pausedUntil) && (!p.pauseKind || p.pauseKind === "risk_control");
+
+      if (riskCnt > 0 || isRiskPaused) {
+        const title = riskCnt > 0
+          ? `🛡 ${p.label} · ${riskCnt} 个账号触发验证/限流`
+          : `🛡 ${p.label}触发验证/限流，已暂停后台巡检`;
+        repairNodes.push(el("div", { class: "va-repair-banner" },
+          el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
+            el("strong", { style: { fontSize: "13px", color: "#9e3820" } }, title),
+            el("span", { class: "muted", style: { fontSize: "12px" } },
+              String(p.pauseReason || "").trim() || `请在 Chrome 正常浏览 ${p.label} 过一次安全验证后再点击「恢复巡检」（并非未登录）。`
+            )
+          ),
+          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", flexShrink: 0 } },
+            p.loginUrl
+              ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(p.loginUrl) }, `打开 ${p.label} ↗`)
+              : null,
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              onClick: async () => {
+                try {
+                  await api("POST", "/api/viral/radar/guard/resume", { platform: p.id });
+                  inkFeedback(`已恢复 ${p.label} 巡检`, { tone: "seal" });
+                  await loadDashboard();
+                  if (typeof onDataChanged === "function") void onDataChanged();
+                } catch (err) {
+                  toast(err?.message || "恢复失败");
+                }
+              },
+            }, "✓ 我已过验证，恢复巡检")
+          )
+        ));
+      }
+
+      if (loginCnt > 0) {
+        const loginIds = Array.isArray(p.needsLoginOnlyIds) && p.needsLoginOnlyIds.length
+          ? p.needsLoginOnlyIds
+          : (p.needsLoginIds || []);
+        repairNodes.push(el("div", { class: "va-repair-banner" },
+          el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
+            el("strong", { style: { fontSize: "13px", color: "#9e3820" } },
+              `🔑 ${p.label} · ${loginCnt} 个账号未登录/游客态`
+            ),
+            el("span", { class: "muted", style: { fontSize: "12px" } },
+              `请在 Chrome 打开 ${p.label} 确认登录；登录后后台会自动检测并恢复，也可点右侧手动复检。`
+            )
+          ),
+          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", flexShrink: 0 } },
+            p.loginUrl
+              ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(p.loginUrl) }, `打开 ${p.label} ↗`)
+              : null,
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              onClick: async () => {
+                try {
+                  await api("POST", "/api/viral/radar/accounts/batch", {
+                    ids: loginIds,
+                    action: "sync",
+                    resumeGuard: false,
+                  });
+                  inkFeedback(`已复检 ${p.label} ${loginCnt} 个账号`, { tone: "seal" });
+                  await loadDashboard();
+                  if (typeof onDataChanged === "function") void onDataChanged();
+                } catch (err) {
+                  toast(err?.message || "复检失败");
+                }
+              },
+            }, `✓ 我已登录，复检 ${loginCnt} 个号`)
+          )
+        ));
+      }
+
+      if (transCnt > 0) {
+        repairNodes.push(el("div", { class: "va-repair-banner" },
+          el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
+            el("strong", { style: { fontSize: "13px", color: "var(--ink)" } },
+              `⏳ ${p.label} · ${transCnt} 个账号暂未就绪/待重试`
+            ),
+            el("span", { class: "muted", style: { fontSize: "12px" } },
+              "页面超时、404 或未完成加载（并非未登录），后台会按退避节奏自动重试。"
+            )
+          ),
+          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", flexShrink: 0 } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: async () => {
+                try {
+                  await api("POST", "/api/viral/radar/accounts/batch", {
+                    ids: p.transientIds || [],
+                    action: "sync",
+                    resumeGuard: false,
+                  });
+                  inkFeedback(`已重试 ${p.label} ${transCnt} 个账号`, { tone: "seal" });
+                  await loadDashboard();
+                  if (typeof onDataChanged === "function") void onDataChanged();
+                } catch (err) {
+                  toast(err?.message || "重试失败");
+                }
+              },
+            }, `↻ 立即重试 (${transCnt})`)
+          )
+        ));
+      }
+
+      if (errCnt > 0) {
+        repairNodes.push(el("div", { class: "va-repair-banner" },
+          el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
+            el("strong", { style: { fontSize: "13px", color: "#9e3820" } },
+              `⚠ ${p.label} · ${errCnt} 个账号巡检异常`
+            ),
+            el("span", { class: "muted", style: { fontSize: "12px" } },
+              "上次巡检返回错误，可打开平台检查主页链接或稍后重试。"
+            )
+          ),
+          el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", flexShrink: 0 } },
+            p.loginUrl
+              ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(p.loginUrl) }, `打开 ${p.label} ↗`)
+              : null,
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: async () => {
+                try {
+                  await api("POST", "/api/viral/radar/accounts/batch", {
+                    ids: p.errorIds || p.needsLoginIds || [],
+                    action: "sync",
+                    resumeGuard: false,
+                  });
+                  inkFeedback(`已重试 ${p.label} ${errCnt} 个账号`, { tone: "seal" });
+                  await loadDashboard();
+                  if (typeof onDataChanged === "function") void onDataChanged();
+                } catch (err) {
+                  toast(err?.message || "重试失败");
+                }
+              },
+            }, `↻ 重试 ${errCnt} 个号`)
+          )
+        ));
+      }
+    }
+    if (repairNodes.length > 0) {
+      repairSlotEl.append(el("div", { class: "va-repair-stack" }, ...repairNodes));
     }
 
     // 2. Left group tree
@@ -887,7 +1006,16 @@ export function createViralAccountsController({
         const pubStatus = p.publisherKey
           ? (p.publisherLinked ? "发布未登录" : "发布器离线")
           : "仅采集";
-        const issueCnt = (p.needsLoginCount || 0) + (p.errorCount || 0);
+        const riskCnt = Number(p.riskControlCount || 0);
+        const loginCnt = Number(p.needsLoginCount || 0);
+        const transCnt = Number(p.transientCount || 0);
+        const errCnt = Number(p.errorCount || 0);
+        const issueCnt = riskCnt + loginCnt + transCnt + errCnt;
+        const issueParts = [];
+        if (riskCnt > 0) issueParts.push(`🛡 ${riskCnt} 验证/限流`);
+        if (loginCnt > 0) issueParts.push(`🔑 ${loginCnt} 未登录`);
+        if (transCnt > 0) issueParts.push(`⏳ ${transCnt} 待重试`);
+        if (errCnt > 0) issueParts.push(`⚠ ${errCnt} 异常`);
         const displayUser = String(p.publisherUser || "").trim() || "已登录";
         const handleText = formatDistinctHandle(p.publisherHandle, displayUser);
         const isThisBinding = st.bindingPlatform === p.id;
@@ -904,7 +1032,7 @@ export function createViralAccountsController({
           el("div", { class: "va-plat-stats" },
             el("span", null, `对标号 ${p.accountCount || 0}`),
             issueCnt > 0
-              ? el("span", { class: "va-plat-state-err" }, `⚠ ${issueCnt} 需处理`)
+              ? el("span", { class: "va-plat-state-err" }, issueParts.join(" · "))
               : el("span", { class: "va-plat-state-ok" }, "✓ 正常")
           ),
           p.publisherLogged

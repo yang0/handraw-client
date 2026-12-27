@@ -27,10 +27,14 @@ const (
 )
 
 type radarGuardRecord struct {
-	Checks          map[string][]int64 `json:"checks,omitempty"`
-	NextAllowedUnix map[string]int64   `json:"nextAllowedUnix,omitempty"`
-	PausedUntil     map[string]int64   `json:"pausedUntil,omitempty"`
-	PauseReason     map[string]string  `json:"pauseReason,omitempty"`
+	Checks             map[string][]int64 `json:"checks,omitempty"`
+	NextAllowedUnix    map[string]int64   `json:"nextAllowedUnix,omitempty"`
+	PausedUntil        map[string]int64   `json:"pausedUntil,omitempty"`
+	PauseReason        map[string]string  `json:"pauseReason,omitempty"`
+	PauseKind          map[string]string  `json:"pauseKind,omitempty"`
+	RiskStreak         map[string]int     `json:"riskStreak,omitempty"`
+	AccountRetryStreak map[string]int     `json:"accountRetryStreak,omitempty"`
+	ResumedAtUnix      map[string]int64   `json:"resumedAtUnix,omitempty"`
 	// Legacy fields auto-migrated in loadGuard().
 	XhsChecks          []int64 `json:"xhsChecks,omitempty"`
 	XhsNextAllowedUnix int64   `json:"xhsNextAllowedUnix,omitempty"`
@@ -83,10 +87,10 @@ type RadarService struct {
 	onChange      func(event string, payload any)
 
 	mu               sync.Mutex
-	leases           map[string]time.Time    // accountID -> lease expiry for Chrome extension radar worker
-	priorityQueue    []string                // accountIDs explicitly requested for immediate extension radar sync
-	manualOverrideID string                  // single account explicitly retried by user (bypasses cooldown once)
-	directBusy       map[string]bool         // accountID currently syncing directly in Go (radar lane)
+	leases           map[string]time.Time      // accountID -> lease expiry for Chrome extension radar worker
+	priorityQueue    []string                  // accountIDs explicitly requested for immediate extension radar sync
+	manualOverrideID string                    // single account explicitly retried by user (bypasses cooldown once)
+	directBusy       map[string]bool           // accountID currently syncing directly in Go (radar lane)
 	syncStates       map[string]radarSyncState // live in-memory stage progress per account (#529)
 	workerLastSeen   time.Time
 	workerVersion    string
@@ -220,7 +224,19 @@ func (s *RadarService) enrichAccountSyncState(a *RadarAccount, workerOnline bool
 		} else {
 			a.StageLabel = "正在直连抓取主页与最新作品列表…"
 		}
-	case RadarStatusNeedsLogin, RadarStatusError:
+	case RadarStatusRiskControl:
+		a.Stage = "error"
+		a.Progress = 100
+		a.StageLabel = firstNonEmptyStr(a.LastError, "触发安全验证或限流，请在 Chrome 正常浏览过一次验证")
+	case RadarStatusNeedsLogin:
+		a.Stage = "error"
+		a.Progress = 100
+		a.StageLabel = firstNonEmptyStr(a.LastError, "未登录或游客态，请在 Chrome 打开平台确认登录后自动恢复")
+	case RadarStatusTransient:
+		a.Stage = "error"
+		a.Progress = 100
+		a.StageLabel = firstNonEmptyStr(a.LastError, "页面暂未就绪，后台将按退避节奏自动重试")
+	case RadarStatusError:
 		a.Stage = "error"
 		a.Progress = 100
 		a.StageLabel = firstNonEmptyStr(a.LastError, "巡检遇到异常")
@@ -385,15 +401,22 @@ func isInQuietHours(nowLocal time.Time) bool {
 
 func (s *RadarService) loadGuard() radarGuardRecord {
 	rec := radarGuardRecord{
-		Checks:          map[string][]int64{},
-		NextAllowedUnix: map[string]int64{},
-		PausedUntil:     map[string]int64{},
-		PauseReason:     map[string]string{},
+		Checks:             map[string][]int64{},
+		NextAllowedUnix:    map[string]int64{},
+		PausedUntil:        map[string]int64{},
+		PauseReason:        map[string]string{},
+		PauseKind:          map[string]string{},
+		RiskStreak:         map[string]int{},
+		AccountRetryStreak: map[string]int{},
+		ResumedAtUnix:      map[string]int64{},
 	}
 	if s.db != nil {
 		var saved radarGuardRecord
 		if err := s.db.GetKV(kvKeyRadarGuard, &saved); err == nil {
 			rec = saved
+			if rec.ResumedAtUnix == nil {
+				rec.ResumedAtUnix = map[string]int64{}
+			}
 			if rec.Checks == nil {
 				rec.Checks = map[string][]int64{}
 			}
@@ -405,6 +428,15 @@ func (s *RadarService) loadGuard() radarGuardRecord {
 			}
 			if rec.PauseReason == nil {
 				rec.PauseReason = map[string]string{}
+			}
+			if rec.PauseKind == nil {
+				rec.PauseKind = map[string]string{}
+			}
+			if rec.RiskStreak == nil {
+				rec.RiskStreak = map[string]int{}
+			}
+			if rec.AccountRetryStreak == nil {
+				rec.AccountRetryStreak = map[string]int{}
 			}
 			// Migrate legacy fields seamlessly once.
 			if len(rec.XhsChecks) > 0 && len(rec.Checks[PlatformXiaohongshu]) == 0 {
@@ -445,6 +477,7 @@ func (s *RadarService) loadGuard() radarGuardRecord {
 		if exp <= nowUnix {
 			delete(rec.PausedUntil, p)
 			delete(rec.PauseReason, p)
+			delete(rec.PauseKind, p)
 		}
 	}
 	return rec
@@ -514,6 +547,7 @@ func (s *RadarService) platformGuardStatus(rec radarGuardRecord, cfg RadarSettin
 	if exp := rec.PausedUntil[p]; exp > nowUnix {
 		st.PausedUntil = time.Unix(exp, 0).UTC().Format(time.RFC3339)
 		st.PauseReason = rec.PauseReason[p]
+		st.PauseKind = rec.PauseKind[p]
 	}
 	return st
 }
@@ -542,12 +576,28 @@ func computeCooldownDuration(pol RadarPlatformPolicy) time.Duration {
 	return time.Duration(minS+rand.Intn(maxS-minS+1)) * time.Second
 }
 
-func shouldTripCircuitBreaker(status, errText string) bool {
-	if status == RadarStatusNeedsLogin {
-		return true
-	}
+// isRiskControlError detects explicit anti-bot / captcha / rate-limit signals.
+// Broad words like "403", "验证", or "频率" alone are intentionally excluded to avoid false positives (#950).
+func isRiskControlError(errText string) bool {
 	low := strings.ToLower(errText)
-	for _, kw := range []string{"429", "412", "403", "频控", "频率", "限流", "验证", "滑块", "captcha", "rate limit", "200013", "200003"} {
+	if low == "" {
+		return false
+	}
+	for _, kw := range []string{
+		"risk_control",
+		"captcha",
+		"滑块",
+		"300011",
+		"300012",
+		"461",
+		"429",
+		"412",
+		"访问过于频繁",
+		"操作过于频繁",
+		"rate limit",
+		"200013",
+		"200003",
+	} {
 		if strings.Contains(low, kw) {
 			return true
 		}
@@ -555,28 +605,300 @@ func shouldTripCircuitBreaker(status, errText string) bool {
 	return false
 }
 
+// isTransientError detects temporary navigation / hydration / 404 / timeout issues
+// that should back off per-account instead of being misreported as needs_login (#950).
+func isTransientError(errText string) bool {
+	low := strings.ToLower(errText)
+	if low == "" {
+		return false
+	}
+	for _, kw := range []string{
+		"transient",
+		"not_ready",
+		"404",
+		"timeout",
+		"timed out",
+		"超时",
+		"未就绪",
+		"未渲染",
+		"页面空白",
+		"骨架屏",
+		"net::",
+		"network",
+		"econnreset",
+		"tab closed",
+		"标签页被关闭",
+		"请稍后再试",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyWorkerReportStatus(rawStatus, errText string) string {
+	st := strings.ToLower(strings.TrimSpace(rawStatus))
+	switch st {
+	case "", RadarStatusOK:
+		return RadarStatusOK
+	case RadarStatusRiskControl:
+		return RadarStatusRiskControl
+	case RadarStatusTransient, "not_ready":
+		return RadarStatusTransient
+	case RadarStatusNeedsLogin, "logged_out", "guest":
+		if isRiskControlError(errText) {
+			return RadarStatusRiskControl
+		}
+		if isTransientError(errText) {
+			return RadarStatusTransient
+		}
+		return RadarStatusNeedsLogin
+	case RadarStatusError:
+		if isRiskControlError(errText) {
+			return RadarStatusRiskControl
+		}
+		if isTransientError(errText) {
+			return RadarStatusTransient
+		}
+		return RadarStatusError
+	default:
+		if isRiskControlError(errText) {
+			return RadarStatusRiskControl
+		}
+		if isTransientError(errText) {
+			return RadarStatusTransient
+		}
+		return st
+	}
+}
+
+func computeRiskBreakDuration(baseMin, streak int) time.Duration {
+	if baseMin < 240 {
+		baseMin = 240
+	}
+	mult := 1
+	switch {
+	case streak >= 3:
+		mult = 4
+	case streak == 2:
+		mult = 2
+	}
+	totalMin := baseMin * mult
+	if streak == 2 && totalMin < 480 {
+		totalMin = 480
+	}
+	if streak >= 3 && totalMin < 1440 {
+		totalMin = 1440
+	}
+	if totalMin > 1440 {
+		totalMin = 1440
+	}
+	return time.Duration(totalMin) * time.Minute
+}
+
+func computeTransientBackoff(streak int) time.Duration {
+	switch {
+	case streak <= 1:
+		return 10 * time.Minute
+	case streak == 2:
+		return 30 * time.Minute
+	default:
+		return 2 * time.Hour
+	}
+}
+
+func shouldTripCircuitBreaker(status, errText string) bool {
+	if status == RadarStatusRiskControl {
+		return true
+	}
+	if status == RadarStatusTransient || status == RadarStatusNeedsLogin {
+		return false
+	}
+	return isRiskControlError(errText)
+}
+
+func isPlatformRiskControlPaused(rec radarGuardRecord, platform string, now time.Time) bool {
+	p := NormalizePlatform(platform)
+	exp := rec.PausedUntil[p]
+	if exp <= now.Unix() {
+		return false
+	}
+	kind := rec.PauseKind[p]
+	return kind == "" || kind == RadarStatusRiskControl
+}
+
+// IsPlatformRiskControlPaused reports whether a platform currently has an active risk_control circuit breaker (#950).
+func (s *RadarService) IsPlatformRiskControlPaused(platform string) bool {
+	s.mu.Lock()
+	rec := s.loadGuard()
+	s.mu.Unlock()
+	return isPlatformRiskControlPaused(rec, platform, time.Now().UTC())
+}
+
+// GuardResumedAt returns per-platform last explicit resume timestamps (Unix ms)
+// so Chrome extensions can clear persisted local risk_control pauses in sync (#950).
+func (s *RadarService) GuardResumedAt() map[string]int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec := s.loadGuard()
+	if len(rec.ResumedAtUnix) == 0 {
+		return nil
+	}
+	out := make(map[string]int64, len(rec.ResumedAtUnix))
+	for k, v := range rec.ResumedAtUnix {
+		if v > 0 {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (s *RadarService) tripPlatformRiskControl(platform, reason string, now time.Time) time.Duration {
+	p := NormalizePlatform(platform)
+	if p == "" || p == PlatformOther {
+		return 0
+	}
+	cfg := s.GetSettings()
+	pol := cfg.PolicyFor(p)
+	s.mu.Lock()
+	rec := s.loadGuard()
+	rec.RiskStreak[p]++
+	breakDur := computeRiskBreakDuration(pol.CircuitBreakMin, rec.RiskStreak[p])
+	rec.Checks[p] = append(rec.Checks[p], now.Unix())
+	rec.NextAllowedUnix[p] = now.Add(computeCooldownDuration(pol)).Unix()
+	rec.PausedUntil[p] = now.Add(breakDur).Unix()
+	rec.PauseKind[p] = RadarStatusRiskControl
+	rec.PauseReason[p] = firstNonEmptyStr(strings.TrimSpace(reason), fmt.Sprintf("触发平台安全验证或频控保护，已自动暂停 %d 分钟", int(breakDur.Minutes())))
+	s.saveGuard(rec)
+	s.mu.Unlock()
+	return breakDur
+}
+
 // ResumePlatformGuard clears a persisted platform circuit breaker & cooldown after user intervention.
+// Non-risk_control needs_login accounts on the platform are reset to idle so the user is not left deadlocked (#950).
 func (s *RadarService) ResumePlatformGuard(platform string) {
 	p := NormalizePlatform(platform)
 	if p == "" || p == PlatformOther {
 		p = PlatformXiaohongshu
 	}
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339)
+
 	s.mu.Lock()
 	rec := s.loadGuard()
 	delete(rec.PausedUntil, p)
 	delete(rec.PauseReason, p)
+	delete(rec.PauseKind, p)
 	delete(rec.NextAllowedUnix, p)
+	if rec.ResumedAtUnix == nil {
+		rec.ResumedAtUnix = map[string]int64{}
+	}
+	nextResumeMs := now.UnixMilli()
+	if prev := rec.ResumedAtUnix[p]; nextResumeMs <= prev {
+		nextResumeMs = prev + 1
+	}
+	rec.ResumedAtUnix[p] = nextResumeMs
 	s.saveGuard(rec)
 	s.mu.Unlock()
-	s.emit("viral_radar", map[string]any{"action": "guard_resumed", "platform": p})
+
+	resetIDs := []string{}
+	for _, acc := range s.ListAccounts() {
+		if acc.Platform != p {
+			continue
+		}
+		if acc.Status == RadarStatusNeedsLogin {
+			acc.Status = RadarStatusIdle
+			acc.LastError = ""
+			acc.NextCheckAt = ""
+			acc.UpdatedAt = nowStr
+			if s.saveAccount(&acc) == nil {
+				resetIDs = append(resetIDs, acc.ID)
+			}
+		}
+	}
+	if len(resetIDs) > 0 {
+		s.mu.Lock()
+		for _, id := range resetIDs {
+			if st, ok := s.syncStates[id]; ok && st.Stage == "error" {
+				delete(s.syncStates, id)
+			}
+		}
+		s.mu.Unlock()
+	}
+	s.emit("viral_radar", map[string]any{"action": "guard_resumed", "platform": p, "resetAccounts": len(resetIDs)})
+}
+
+// HandleAuthHeartbeat processes a passive browser auth observation without triggering burst fetches
+// or lifting an active risk_control circuit breaker (#950).
+func (s *RadarService) HandleAuthHeartbeat(hb RadarAuthHeartbeat) (int, bool, error) {
+	p := NormalizePlatform(hb.Platform)
+	if p == "" || p == PlatformOther {
+		return 0, false, fmt.Errorf("不支持的平台：%s", strings.TrimSpace(hb.Platform))
+	}
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339)
+
+	s.mu.Lock()
+	s.workerLastSeen = now
+	if v := strings.TrimSpace(hb.WorkerVersion); v != "" {
+		s.workerVersion = v
+	}
+	rec := s.loadGuard()
+	guardActive := rec.PausedUntil[p] > now.Unix()
+	s.mu.Unlock()
+
+	if !hb.Authenticated || hb.Guest || hb.Captcha {
+		return 0, guardActive, nil
+	}
+
+	cfg := s.GetSettings()
+	clearedIDs := []string{}
+	for _, acc := range s.ListAccounts() {
+		if acc.Platform != p || acc.Status != RadarStatusNeedsLogin {
+			continue
+		}
+		if acc.LastCheckedAt != "" {
+			acc.Status = RadarStatusOK
+		} else {
+			acc.Status = RadarStatusIdle
+		}
+		acc.LastError = ""
+		acc.NextCheckAt = computeNextCheck(&acc, cfg, now)
+		acc.UpdatedAt = nowStr
+		if s.saveAccount(&acc) == nil {
+			clearedIDs = append(clearedIDs, acc.ID)
+		}
+	}
+	if len(clearedIDs) > 0 {
+		s.mu.Lock()
+		for _, id := range clearedIDs {
+			if st, ok := s.syncStates[id]; ok && st.Stage == "error" {
+				delete(s.syncStates, id)
+			}
+		}
+		s.mu.Unlock()
+		s.emit("viral_radar", map[string]any{
+			"action":    "auth_recovered",
+			"platform":  p,
+			"cleared":   len(clearedIDs),
+			"source":    strings.TrimSpace(hb.Source),
+			"guardHeld": guardActive,
+		})
+	}
+	return len(clearedIDs), guardActive, nil
 }
 
 func isAccountDue(acc *RadarAccount, cfg RadarSettings, now time.Time) bool {
 	if !acc.Enabled {
 		return false
 	}
-	// Never auto-hammer accounts that explicitly need user login/captcha intervention.
-	if acc.Status == RadarStatusNeedsLogin {
+	// Never auto-hammer accounts that explicitly need user login or captcha/risk_control verification.
+	// Transient accounts use NextCheckAt exponential backoff so they retry automatically without getting stuck (#950).
+	if acc.Status == RadarStatusNeedsLogin || acc.Status == RadarStatusRiskControl {
 		return false
 	}
 	// Archive-only WeChat Channels accounts (merged from single sph share links without an eid profile)
@@ -1613,10 +1935,8 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 		}
 	}
 
-	status := strings.ToLower(strings.TrimSpace(rep.Status))
-	if status == "" {
-		status = RadarStatusOK
-	}
+	rawErr := strings.TrimSpace(rep.Error)
+	status := classifyWorkerReportStatus(rep.Status, rawErr)
 	if status == RadarStatusOK && strings.Contains(acc.Name, "解析中") {
 		if acc.PlatformUserID != "" {
 			prefix := "对标号 "
@@ -1642,17 +1962,69 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 	}
 
 	pol := cfg.PolicyFor(acc.Platform)
-	if status == RadarStatusNeedsLogin || status == RadarStatusError {
-		acc.Status = status
-		acc.LastError = trimRuneLen(strings.TrimSpace(rep.Error), 240)
+	switch status {
+	case RadarStatusRiskControl:
+		acc.Status = RadarStatusRiskControl
+		acc.LastError = trimRuneLen(rawErr, 240)
+		s.mu.Lock()
+		rec := s.loadGuard()
+		rec.RiskStreak[acc.Platform]++
+		breakDur := computeRiskBreakDuration(pol.CircuitBreakMin, rec.RiskStreak[acc.Platform])
+		rec.Checks[acc.Platform] = append(rec.Checks[acc.Platform], now.Unix())
+		rec.NextAllowedUnix[acc.Platform] = now.Add(computeCooldownDuration(pol)).Unix()
+		rec.PausedUntil[acc.Platform] = now.Add(breakDur).Unix()
+		rec.PauseKind[acc.Platform] = RadarStatusRiskControl
+		rec.PauseReason[acc.Platform] = firstNonEmptyStr(acc.LastError, fmt.Sprintf("触发平台安全验证或频控保护，已自动暂停 %d 分钟", int(breakDur.Minutes())))
+		acc.NextCheckAt = now.Add(breakDur).Format(time.RFC3339)
+		s.saveGuard(rec)
+		s.mu.Unlock()
+		_ = s.saveAccount(acc)
+		s.setSyncStage(acc.ID, "error", firstNonEmptyStr(acc.LastError, "触发安全验证或限流，请在 Chrome 正常浏览过一次验证"), 100, 0)
+		s.emit("viral_radar", map[string]any{"action": "sync_error", "accountId": acc.ID, "status": status, "error": acc.LastError})
+		return 0, nil
+
+	case RadarStatusTransient:
+		acc.Status = RadarStatusTransient
+		acc.LastError = trimRuneLen(rawErr, 240)
+		s.mu.Lock()
+		rec := s.loadGuard()
+		rec.AccountRetryStreak[acc.ID]++
+		backoff := computeTransientBackoff(rec.AccountRetryStreak[acc.ID])
+		acc.NextCheckAt = now.Add(backoff).Format(time.RFC3339)
+		s.saveGuard(rec)
+		s.mu.Unlock()
+		_ = s.saveAccount(acc)
+		s.setSyncStage(acc.ID, "error", firstNonEmptyStr(acc.LastError, "页面暂未就绪，后台将按退避节奏自动重试"), 100, 0)
+		s.emit("viral_radar", map[string]any{"action": "sync_error", "accountId": acc.ID, "status": status, "error": acc.LastError})
+		return 0, nil
+
+	case RadarStatusNeedsLogin:
+		acc.Status = RadarStatusNeedsLogin
+		acc.LastError = trimRuneLen(rawErr, 240)
+		acc.NextCheckAt = ""
+		s.mu.Lock()
+		rec := s.loadGuard()
+		rec.NextAllowedUnix[acc.Platform] = now.Add(computeCooldownDuration(pol)).Unix()
+		s.saveGuard(rec)
+		s.mu.Unlock()
+		_ = s.saveAccount(acc)
+		s.setSyncStage(acc.ID, "error", firstNonEmptyStr(acc.LastError, "未登录或游客态，请在 Chrome 打开平台确认登录"), 100, 0)
+		s.emit("viral_radar", map[string]any{"action": "sync_error", "accountId": acc.ID, "status": status, "error": acc.LastError})
+		return 0, nil
+
+	case RadarStatusError:
+		acc.Status = RadarStatusError
+		acc.LastError = trimRuneLen(rawErr, 240)
 		s.mu.Lock()
 		rec := s.loadGuard()
 		rec.Checks[acc.Platform] = append(rec.Checks[acc.Platform], now.Unix())
 		rec.NextAllowedUnix[acc.Platform] = now.Add(computeCooldownDuration(pol)).Unix()
 		if shouldTripCircuitBreaker(status, acc.LastError) {
-			breakDur := time.Duration(pol.CircuitBreakMin) * time.Minute
+			rec.RiskStreak[acc.Platform]++
+			breakDur := computeRiskBreakDuration(pol.CircuitBreakMin, rec.RiskStreak[acc.Platform])
 			rec.PausedUntil[acc.Platform] = now.Add(breakDur).Unix()
-			rec.PauseReason[acc.Platform] = firstNonEmptyStr(acc.LastError, fmt.Sprintf("触发平台风控或登录保护，已自动暂停 %d 分钟", pol.CircuitBreakMin))
+			rec.PauseKind[acc.Platform] = RadarStatusRiskControl
+			rec.PauseReason[acc.Platform] = firstNonEmptyStr(acc.LastError, fmt.Sprintf("触发平台安全验证或频控保护，已自动暂停 %d 分钟", int(breakDur.Minutes())))
 		}
 		s.saveGuard(rec)
 		s.mu.Unlock()
@@ -1667,6 +2039,9 @@ func (s *RadarService) IngestWorkerReport(rep RadarWorkerReport) (int, error) {
 		rec := s.loadGuard()
 		delete(rec.PausedUntil, acc.Platform)
 		delete(rec.PauseReason, acc.Platform)
+		delete(rec.PauseKind, acc.Platform)
+		delete(rec.RiskStreak, acc.Platform)
+		delete(rec.AccountRetryStreak, acc.ID)
 		rec.Checks[acc.Platform] = append(rec.Checks[acc.Platform], now.Unix())
 		rec.NextAllowedUnix[acc.Platform] = now.Add(computeCooldownDuration(pol)).Unix()
 		s.saveGuard(rec)

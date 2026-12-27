@@ -384,15 +384,48 @@ function renderMetricChips(m = {}, opts = {}) {
   return renderUnifiedMetricChips(m, opts);
 }
 
+function isAccountIssueStatus(st) {
+  return st === "risk_control" || st === "needs_login" || st === "transient" || st === "error";
+}
+
 function accountStatusText(acc) {
   if (!acc) return "";
   switch (acc.status) {
     case "syncing": return acc.stageLabel || "正在抓取主页…";
     case "queued": return acc.stageLabel || "排队待拉取";
-    case "needs_login": return "⚠ 需登录";
+    case "risk_control": return "🛡 触发验证/限流";
+    case "needs_login": return "🔑 未登录/游客态";
+    case "transient": return "⏳ 暂未就绪/待重试";
     case "error": return "⚠ 异常";
     case "ok": return acc.lastCheckedAt ? fmtRelativeTime(acc.lastCheckedAt) : "已同步";
     default: return "待巡检";
+  }
+}
+
+function accountShortIssueTag(st) {
+  switch (st) {
+    case "risk_control": return "验证/限流";
+    case "needs_login": return "未登录";
+    case "transient": return "待重试";
+    case "error": return "异常";
+    default: return "";
+  }
+}
+
+function accountIssueHint(acc) {
+  if (!acc) return "";
+  const rawErr = String(acc.lastError || "").trim();
+  switch (acc.status) {
+    case "risk_control":
+      return `🛡 ${rawErr || "触发安全验证或限流，请在 Chrome 正常浏览过一次验证后再恢复（并非未登录）"}`;
+    case "needs_login":
+      return `🔑 ${rawErr || "检测到未登录/游客态，请在 Chrome 打开平台确认登录，登录后将自动恢复"}`;
+    case "transient":
+      return `⏳ ${rawErr || "页面暂未就绪，后台将按退避节奏自动重试（并非未登录）"}`;
+    case "error":
+      return `⚠ ${rawErr || "上次巡检未成功，可点击右侧去浏览器查看或重新巡检"}`;
+    default:
+      return rawErr;
   }
 }
 
@@ -408,7 +441,7 @@ function resolveAccountSyncStage(acc, act, workerOnline) {
   const st = acc?.status || "";
   let stage = stageRaw;
   if (!stage) {
-    if (st === "needs_login" || st === "error") stage = "error";
+    if (isAccountIssueStatus(st)) stage = "error";
     else if (st === "syncing") stage = "connecting";
     else if (st === "queued") stage = "queued";
     else if (st === "ok") stage = "done";
@@ -436,7 +469,7 @@ function resolveAccountSyncStage(acc, act, workerOnline) {
     label,
     added: Number(act?.added ?? acc?.lastAdded ?? 0) || 0,
     isLive: stage === "queued" || stage === "connecting" || stage === "ingesting",
-    isError: stage === "error" || st === "needs_login" || st === "error",
+    isError: stage === "error" || isAccountIssueStatus(st),
   };
 }
 
@@ -3884,7 +3917,7 @@ export async function renderViral(root, ctx, params = {}) {
       }, label, count > 0 ? el("span", { class: "pp-tab-cnt" + (isUnreadBadge ? " vr-unread-cnt" : "") }, String(count)) : null);
 
     const unreadCount = state.radarUnreadTotal || state.stats.unreadPosts || 0;
-    const accIssueCount = state.accountsIssueCount || state.accounts.filter((a) => a.status === "needs_login" || a.status === "error").length;
+    const accIssueCount = state.accountsIssueCount || state.accounts.filter((a) => isAccountIssueStatus(a.status)).length;
     tabBar.append(
       mkTopTab("discover", state._lastDiscoverTab || "radar", "发现爆款", unreadCount, unreadCount > 0, isDiscoverGroup),
       mkTopTab("vault", state._lastVaultTab || "vault", "我的爆款库", state.vaultTotal, false, isVaultGroup),
@@ -4325,7 +4358,7 @@ export async function renderViral(root, ctx, params = {}) {
     const visibleAccounts = state.radarPlatform === "all"
       ? state.accounts
       : state.accounts.filter((a) => a.platform === state.radarPlatform);
-    const problemAccounts = visibleAccounts.filter((a) => a.status === "needs_login" || a.status === "error");
+    const problemAccounts = visibleAccounts.filter((a) => isAccountIssueStatus(a.status));
 
     const activeCreatorPill = state.radarAccountId
       ? el("button", {
@@ -4339,13 +4372,24 @@ export async function renderViral(root, ctx, params = {}) {
         }, `博主：${(state.accounts.find((a) => a.id === state.radarAccountId)?.name || "已筛选").slice(0, 10)} ×`)
       : null;
 
+    const riskCnt = problemAccounts.filter((a) => a.status === "risk_control").length;
+    const loginCnt = problemAccounts.filter((a) => a.status === "needs_login").length;
+    const transCnt = problemAccounts.filter((a) => a.status === "transient").length;
+    const errCnt = problemAccounts.filter((a) => a.status === "error").length;
+    let problemPillLabel = "";
+    if (problemAccounts.length) {
+      if (riskCnt > 0 && loginCnt === 0 && transCnt === 0 && errCnt === 0) problemPillLabel = `🛡 ${riskCnt} 个触发验证/限流`;
+      else if (loginCnt > 0 && riskCnt === 0 && transCnt === 0 && errCnt === 0) problemPillLabel = `🔑 ${loginCnt} 个未登录/游客态`;
+      else if (transCnt > 0 && riskCnt === 0 && loginCnt === 0 && errCnt === 0) problemPillLabel = `⏳ ${transCnt} 个暂未就绪/待重试`;
+      else problemPillLabel = `⚠ ${problemAccounts.length} 个需处理`;
+    }
     const problemPill = problemAccounts.length
       ? el("button", {
           type: "button",
           class: "vr-warn-pill",
-          title: `有 ${problemAccounts.length} 个对标号需要检查或重新登录，点击查看`,
+          title: `有 ${problemAccounts.length} 个对标号待处理（验证/限流 ${riskCnt} · 未登录 ${loginCnt} · 待重试 ${transCnt} · 异常 ${errCnt}），点击查看`,
           onClick: () => openCreatorsDrawer("problem"),
-        }, `⚠ ${problemAccounts.length} 个需处理`)
+        }, problemPillLabel)
       : null;
 
     const workerNeedsSetup = !state.stats.workerOnline && hasExtAccounts;
@@ -4792,7 +4836,7 @@ export async function renderViral(root, ctx, params = {}) {
           const pi = platformInfo(acc.platform);
           const cnt = accPostCount(acc);
           const isAct = state.radarAccountId === acc.id;
-          const hasWarn = acc.status === "needs_login" || acc.status === "error";
+          const hasWarn = isAccountIssueStatus(acc.status);
           const displayName = acc.name || acc.platformUserID || "未命名账号";
           const avaNode = acc.avatarUrl
             ? el("img", {
@@ -4808,7 +4852,7 @@ export async function renderViral(root, ctx, params = {}) {
           const metaParts = [];
           if (state.radarPlatform === "all") metaParts.push(pi.short);
           if (acc.group) metaParts.push(acc.group);
-          if (hasWarn) metaParts.push("需处理");
+          if (hasWarn) metaParts.push(accountShortIssueTag(acc.status) || "需处理");
           accPopList.append(
             el("button", {
               type: "button",
@@ -5006,14 +5050,19 @@ export async function renderViral(root, ctx, params = {}) {
       .map((meta) => ({ meta, g: pGuards[meta.id] }))
       .filter(({ meta, g }) => g?.pausedUntil && (state.radarPlatform === "all" || state.radarPlatform === meta.id));
     for (const { meta, g } of pausedGuards) {
+      const isRisk = !g.pauseKind || g.pauseKind === "risk_control";
       bodyEl.appendChild(
         el("div", { class: "vr-active-creator-bar is-warn" },
           el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
             el("strong", { style: { fontSize: "13px", color: "var(--accent)" } },
-              `🛡️ ${meta.label}访问过频，已自动暂停休息（预计 ${fmtDateShort(g.pausedUntil)} 恢复）`
+              isRisk
+                ? `🛡 ${meta.label}触发验证/限流，已暂停后台巡检（预计 ${fmtDateShort(g.pausedUntil)} 恢复）`
+                : `🛡 ${meta.label}已自动暂停休息（预计 ${fmtDateShort(g.pausedUntil)} 恢复）`
             ),
             el("span", { class: "muted", style: { fontSize: "12px" } },
-              g.pauseReason || `检测到 ${meta.label} 登录态、验证码或频率限制，已自动停止后台巡检以保护账号安全。`
+              g.pauseReason || (isRisk
+                ? `检测到 ${meta.label} 安全验证或频率限制，请在 Chrome 正常浏览过一次验证后再恢复（并非未登录）。`
+                : `已自动停止后台巡检以保护账号安全，可先在 Chrome 正常浏览后再恢复。`)
             )
           ),
           el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
@@ -5058,7 +5107,7 @@ export async function renderViral(root, ctx, params = {}) {
       const selAcc = state.accounts.find((a) => a.id === state.radarAccountId);
       if (selAcc) {
         const pInfo = platformInfo(selAcc.platform);
-        const hasWarn = selAcc.status === "needs_login" || selAcc.status === "error";
+        const hasWarn = isAccountIssueStatus(selAcc.status);
         bodyEl.appendChild(
           el("div", { class: "vr-active-creator-bar" + (hasWarn ? " is-warn" : "") },
             el("div", { class: "row", style: { gap: "10px", alignItems: "center", minWidth: 0, flexWrap: "wrap" } },
@@ -5082,7 +5131,7 @@ export async function renderViral(root, ctx, params = {}) {
                   selAcc.followers > 0 ? el("span", { class: "muted", style: { fontSize: "12px" } }, `${fmtCount(selAcc.followers)} 粉`) : null,
                   el("span", { class: "muted", style: { fontSize: "12px" } }, `· ${selAcc.postCount || 0} 条 · ${accountStatusText(selAcc)}`)
                 ),
-                hasWarn ? el("span", { style: { fontSize: "12px", color: "var(--accent)" } }, `⚠ ${selAcc.lastError || "上次巡检未成功，可点击右侧去浏览器查看或重新巡检"}`) : null
+                hasWarn ? el("span", { style: { fontSize: "12px", color: selAcc.status === "transient" ? "var(--ink-muted)" : "var(--accent)" } }, accountIssueHint(selAcc)) : null
               )
             ),
             el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
@@ -7898,7 +7947,7 @@ export async function renderViral(root, ctx, params = {}) {
       clear(filterBar);
       const base = dPlat === "all" ? state.accounts : state.accounts.filter((a) => a.platform === dPlat);
       const unreadCnt = base.filter((a) => (a.unreadCount || 0) > 0).length;
-      const probCnt = base.filter((a) => a.status === "needs_login" || a.status === "error").length;
+      const probCnt = base.filter((a) => isAccountIssueStatus(a.status)).length;
       const mkF = (id, lbl) => el("button", {
         type: "button",
         class: "vr-drawer-tab" + (dFilter === id ? " is-active" : ""),
@@ -7917,7 +7966,7 @@ export async function renderViral(root, ctx, params = {}) {
       clear(listWrap);
       let rows = dPlat === "all" ? state.accounts : state.accounts.filter((a) => a.platform === dPlat);
       if (dFilter === "unread") rows = rows.filter((a) => (a.unreadCount || 0) > 0);
-      if (dFilter === "problem") rows = rows.filter((a) => a.status === "needs_login" || a.status === "error");
+      if (dFilter === "problem") rows = rows.filter((a) => isAccountIssueStatus(a.status));
       if (dQuery) {
         rows = rows.filter((a) => `${a.name || ""} ${a.group || ""} ${a.platformUserID || ""}`.toLowerCase().includes(dQuery));
       }
@@ -7930,7 +7979,7 @@ export async function renderViral(root, ctx, params = {}) {
       for (const acc of rows) {
         const pInfo = platformInfo(acc.platform);
         const isSelected = state.radarAccountId === acc.id;
-        const hasWarn = acc.status === "needs_login" || acc.status === "error";
+        const hasWarn = isAccountIssueStatus(acc.status);
 
         const groupBtn = el("button", {
           type: "button",

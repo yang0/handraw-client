@@ -24,8 +24,8 @@ import (
 )
 
 const (
-	deepFetchLeaseTTL       = 90 * time.Second
-	deepFetchQueueTimeout   = 45 * time.Second
+	deepFetchLeaseTTL     = 90 * time.Second
+	deepFetchQueueTimeout = 45 * time.Second
 )
 
 func isWorkerVersionOlder(cur, min string) bool {
@@ -258,19 +258,23 @@ func (s *RadarService) StartDeepFetch(postID string, force bool) (*DeepFetchJob,
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	queueMsg := "已加入独立深抓队列，准备开始…"
 	if engine == RadarEngineExtension {
-		curWorkerVer := strings.TrimSpace(s.Stats().WorkerVersion)
-		s.deepFetchMu.Lock()
-		dfOnline := !s.deepFetchWorkerLastSeen.IsZero() && time.Since(s.deepFetchWorkerLastSeen) <= 2*time.Minute
-		s.deepFetchMu.Unlock()
-		if dfOnline {
-			queueMsg = "已派发至 Chrome 独立深抓队列，等待接单…"
-			if post.Platform == PlatformYouTube && curWorkerVer != "" && isWorkerVersionOlder(curWorkerVer, "1.3.14") {
-				queueMsg = "检测到 Chrome 灵感捕手版本较旧（" + curWorkerVer + "），请在 chrome://extensions 点刷新升级至 v1.3.14 以完整抓取油管视频帧、字幕与热评"
-			} else if post.Platform == PlatformDouyin && curWorkerVer != "" && isWorkerVersionOlder(curWorkerVer, "1.3.16") {
-				queueMsg = "检测到 Chrome 灵感捕手版本较旧（" + curWorkerVer + "），请在 chrome://extensions 点刷新升级至 v1.3.16+ 以完整抓取抖音热门评论"
-			}
+		if s.IsPlatformRiskControlPaused(post.Platform) {
+			queueMsg = "当前平台处于风控熔断冷静期，暂缓派发深抓任务；请先在 Chrome 正常浏览过一次验证后再恢复巡检"
 		} else {
-			queueMsg = "等待 Chrome 灵感捕手扩展接单（请确认 Chrome 已打开且「手绘风灵感捕手」已升级至 v1.3.14）"
+			curWorkerVer := strings.TrimSpace(s.Stats().WorkerVersion)
+			s.deepFetchMu.Lock()
+			dfOnline := !s.deepFetchWorkerLastSeen.IsZero() && time.Since(s.deepFetchWorkerLastSeen) <= 2*time.Minute
+			s.deepFetchMu.Unlock()
+			if dfOnline {
+				queueMsg = "已派发至 Chrome 独立深抓队列，等待接单…"
+				if post.Platform == PlatformYouTube && curWorkerVer != "" && isWorkerVersionOlder(curWorkerVer, "1.3.14") {
+					queueMsg = "检测到 Chrome 灵感捕手版本较旧（" + curWorkerVer + "），请在 chrome://extensions 点刷新升级至 v1.3.14 以完整抓取油管视频帧、字幕与热评"
+				} else if post.Platform == PlatformDouyin && curWorkerVer != "" && isWorkerVersionOlder(curWorkerVer, "1.3.16") {
+					queueMsg = "检测到 Chrome 灵感捕手版本较旧（" + curWorkerVer + "），请在 chrome://extensions 点刷新升级至 v1.3.16+ 以完整抓取抖音热门评论"
+				}
+			} else {
+				queueMsg = "等待 Chrome 灵感捕手扩展接单（请确认 Chrome 已打开且「手绘风灵感捕手」已升级至 v1.3.14）"
+			}
 		}
 	}
 	job := &DeepFetchJob{
@@ -393,25 +397,29 @@ func (s *RadarService) NextDeepFetchWorkerTask(workerVersion string, skipPlatfor
 		byID[j.ID] = j
 	}
 
-	var chosen *DeepFetchJob
+	s.mu.Lock()
+	guardRec := s.loadGuard()
+	s.mu.Unlock()
+
+	var chosenJob *DeepFetchJob
 	for _, jid := range qCopy {
-		if j, ok := byID[jid]; ok && j.Engine == RadarEngineExtension && j.Status == DeepFetchStatusQueued && !skip[j.Platform] {
+		if j, ok := byID[jid]; ok && j.Engine == RadarEngineExtension && j.Status == DeepFetchStatusQueued && !skip[j.Platform] && !isPlatformRiskControlPaused(guardRec, j.Platform, now) {
 			copyJ := j
-			chosen = &copyJ
+			chosenJob = &copyJ
 			break
 		}
 	}
-	if chosen == nil {
+	if chosenJob == nil {
 		for i := len(jobs) - 1; i >= 0; i-- {
 			j := jobs[i]
-			if j.Engine == RadarEngineExtension && j.Status == DeepFetchStatusQueued && !skip[j.Platform] {
+			if j.Engine == RadarEngineExtension && j.Status == DeepFetchStatusQueued && !skip[j.Platform] && !isPlatformRiskControlPaused(guardRec, j.Platform, now) {
 				copyJ := j
-				chosen = &copyJ
+				chosenJob = &copyJ
 				break
 			}
 		}
 	}
-	if chosen == nil {
+	if chosenJob == nil {
 		return nil
 	}
 
@@ -420,42 +428,42 @@ func (s *RadarService) NextDeepFetchWorkerTask(workerVersion string, skipPlatfor
 		s.deepFetchMu.Unlock()
 		return nil
 	}
-	s.deepFetchLeases[chosen.ID] = now.Add(deepFetchLeaseTTL)
+	s.deepFetchLeases[chosenJob.ID] = now.Add(deepFetchLeaseTTL)
 	nextQ := s.deepFetchQueue[:0]
 	for _, qid := range s.deepFetchQueue {
-		if qid != chosen.ID {
+		if qid != chosenJob.ID {
 			nextQ = append(nextQ, qid)
 		}
 	}
 	s.deepFetchQueue = nextQ
 	s.deepFetchMu.Unlock()
 
-	chosen.Status = DeepFetchStatusRunning
-	chosen.Progress = 18
-	chosen.Stage = "opening"
-	chosen.StartedAt = now.Format(time.RFC3339)
-	chosen.Message = "Chrome 已接单，正在后台打开原帖页面…"
-	_ = s.saveDeepFetchJob(chosen)
+	chosenJob.Status = DeepFetchStatusRunning
+	chosenJob.Progress = 18
+	chosenJob.Stage = "opening"
+	chosenJob.StartedAt = now.Format(time.RFC3339)
+	chosenJob.Message = "Chrome 已接单，正在后台打开原帖页面…"
+	_ = s.saveDeepFetchJob(chosenJob)
 
 	s.emit("viral_deepfetch", map[string]any{
 		"action": "running",
-		"job":    chosen,
+		"job":    chosenJob,
 	})
 
 	accProfileURL := ""
-	if chosen.AccountID != "" {
-		if acc, err := s.GetAccount(chosen.AccountID); err == nil && acc != nil {
+	if chosenJob.AccountID != "" {
+		if acc, err := s.GetAccount(chosenJob.AccountID); err == nil && acc != nil {
 			accProfileURL = strings.TrimSpace(acc.ProfileURL)
 		}
 	}
 
 	return &DeepFetchWorkerTask{
-		JobID:             chosen.ID,
-		PostID:            chosen.PostID,
-		Platform:          chosen.Platform,
-		SourceURL:         chosen.SourceURL,
+		JobID:             chosenJob.ID,
+		PostID:            chosenJob.PostID,
+		Platform:          chosenJob.Platform,
+		SourceURL:         chosenJob.SourceURL,
 		AccountProfileURL: accProfileURL,
-		Title:             chosen.Title,
+		Title:             chosenJob.Title,
 	}
 }
 
@@ -601,16 +609,13 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 		return nil, nil
 	}
 
-	status := strings.ToLower(strings.TrimSpace(rep.Status))
-	if status == "" {
-		status = RadarStatusOK
-	}
-	if status == RadarStatusNeedsLogin || status == RadarStatusError {
+	status := classifyWorkerReportStatus(rep.Status, rep.Error)
+	if status == RadarStatusNeedsLogin || status == RadarStatusError || status == RadarStatusRiskControl || status == RadarStatusTransient {
 		// Resilience fallback for X/Twitter (#842): when the Chrome background tab times out
 		// (e.g. "X 推文详情页超时未渲染"), recover public tweet text/media/MP4 directly via
 		// FxTwitter -> VxTwitter -> d.fxtwitter.com instead of failing the user's deep-fetch.
 		recoveredX := false
-		if status == RadarStatusError && job.Platform == PlatformXArticle {
+		if (status == RadarStatusError || status == RadarStatusTransient) && job.Platform == PlatformXArticle {
 			if p, pErr := s.GetPost(job.PostID); pErr == nil && p != nil && strings.TrimSpace(p.SourceURL) != "" {
 				eCtx, eCancel := context.WithTimeout(context.Background(), 15*time.Second)
 				meta, mErr := resolveXPostMetaWithHooks(eCtx, s.httpClient, p.SourceURL)
@@ -654,9 +659,21 @@ func (s *RadarService) ReportDeepFetchWorkerResult(rep DeepFetchWorkerReport) (*
 			}
 		}
 		if !recoveredX {
+			if status == RadarStatusRiskControl {
+				s.tripPlatformRiskControl(job.Platform, trimRuneLen(strings.TrimSpace(rep.Error), 240), time.Now().UTC())
+			}
 			job.Status = DeepFetchStatusError
 			job.Error = trimRuneLen(strings.TrimSpace(rep.Error), 240)
-			job.Message = firstNonEmptyStr(strings.TrimSpace(rep.Message), job.Error, "单条全量深抓失败")
+			fallbackMsg := "单条全量深抓失败"
+			switch status {
+			case RadarStatusRiskControl:
+				fallbackMsg = "触发安全验证或限流，已自动暂停该平台后台抓取"
+			case RadarStatusTransient:
+				fallbackMsg = "页面暂未就绪或加载超时，可稍后重试"
+			case RadarStatusNeedsLogin:
+				fallbackMsg = "当前页面为未登录或游客态，请在浏览器登录后重试"
+			}
+			job.Message = firstNonEmptyStr(strings.TrimSpace(rep.Message), job.Error, fallbackMsg)
 			job.FinishedAt = nowStr
 			_ = s.saveDeepFetchJob(job)
 			s.emit("viral_deepfetch", map[string]any{"action": "error", "job": job})
@@ -1520,9 +1537,9 @@ func htmlFragmentToArticleMarkdown(frag string, mpVidMap map[string]string, page
 }
 
 var (
-	dfWxPicCDNRe        = regexp.MustCompile(`(?is)cdn_url\s*:\s*(?:JsDecode\(\s*)?['"](https?://[^'"]+)['"]`)
-	dfWxContentNoEncRe  = regexp.MustCompile(`(?is)\bcontent_noencode\s*:\s*(?:JsDecode\(\s*)?['"]([^'"]{4,})['"]`)
-	dfWxGalleryImgMDRe  = regexp.MustCompile(`(?m)^\s*!\[图\d+\]\(https?://[^)\s]+\)\s*$`)
+	dfWxPicCDNRe       = regexp.MustCompile(`(?is)cdn_url\s*:\s*(?:JsDecode\(\s*)?['"](https?://[^'"]+)['"]`)
+	dfWxContentNoEncRe = regexp.MustCompile(`(?is)\bcontent_noencode\s*:\s*(?:JsDecode\(\s*)?['"]([^'"]{4,})['"]`)
+	dfWxGalleryImgMDRe = regexp.MustCompile(`(?m)^\s*!\[图\d+\]\(https?://[^)\s]+\)\s*$`)
 )
 
 func stripRawWechatGalleryImageMarkdown(s string) string {
@@ -2028,11 +2045,11 @@ func fetchBilibiliPostDeepDirect(ctx context.Context, hc *http.Client, post *Rad
 			Pages    []struct {
 				CID int64 `json:"cid"`
 			} `json:"pages"`
-			Owner    struct {
+			Owner struct {
 				Name string `json:"name"`
 				Face string `json:"face"`
 			} `json:"owner"`
-			Stat     struct {
+			Stat struct {
 				View     int64 `json:"view"`
 				Like     int64 `json:"like"`
 				Favorite int64 `json:"favorite"`

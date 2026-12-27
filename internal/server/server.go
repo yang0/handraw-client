@@ -70,33 +70,33 @@ type NotifierHost interface {
 
 type nopHost struct{}
 
-func (nopHost) OpenURL(string) error                { return errors.New("no desktop host") }
-func (nopHost) OpenPath(string) error               { return errors.New("no desktop host") }
-func (nopHost) CopyImage(string) error              { return errors.New("no desktop host") }
-func (nopHost) CopyFile(string) error               { return errors.New("no desktop host") }
-func (nopHost) CopyText(string) error               { return errors.New("no desktop host") }
-func (nopHost) StartFileDrag(string) (bool, error)  { return false, errors.New("no desktop host") }
-func (nopHost) ShowMain()                 {}
-func (nopHost) HideQuick()                {}
-func (nopHost) Restart()                  {}
-func (nopHost) Quit()                     {}
-func (nopHost) SetHotkey(string) error    { return nil }
-func (nopHost) SetAutoStart(bool) error   { return nil }
+func (nopHost) OpenURL(string) error               { return errors.New("no desktop host") }
+func (nopHost) OpenPath(string) error              { return errors.New("no desktop host") }
+func (nopHost) CopyImage(string) error             { return errors.New("no desktop host") }
+func (nopHost) CopyFile(string) error              { return errors.New("no desktop host") }
+func (nopHost) CopyText(string) error              { return errors.New("no desktop host") }
+func (nopHost) StartFileDrag(string) (bool, error) { return false, errors.New("no desktop host") }
+func (nopHost) ShowMain()                          {}
+func (nopHost) HideQuick()                         {}
+func (nopHost) Restart()                           {}
+func (nopHost) Quit()                              {}
+func (nopHost) SetHotkey(string) error             { return nil }
+func (nopHost) SetAutoStart(bool) error            { return nil }
 
 type Server struct {
-	videoTasks videoTasks
-	Version  string
-	Token    string
-	DB       *store.DB
-	Site     *site.Client
-	Jobs      *jobs.Manager
-	Updater   *updater.Updater
-	Telemetry *telemetry.Client
-	Plugins     *plugins.Runtime
-	Skills      *skills.Manager
-	skillStages *skills.StageStore
-	Galleries    *galleries.Registry
-	PromptPacks  *promptpacks.Registry
+	videoTasks        videoTasks
+	Version           string
+	Token             string
+	DB                *store.DB
+	Site              *site.Client
+	Jobs              *jobs.Manager
+	Updater           *updater.Updater
+	Telemetry         *telemetry.Client
+	Plugins           *plugins.Runtime
+	Skills            *skills.Manager
+	skillStages       *skills.StageStore
+	Galleries         *galleries.Registry
+	PromptPacks       *promptpacks.Registry
 	viralRadarMu      sync.Mutex
 	ViralRadar        *viral.RadarService
 	viralTranscriptMu sync.Mutex
@@ -107,66 +107,66 @@ type Server struct {
 	viralCacheDB      *store.DB
 	viralCacheGen     uint64
 	viralCacheMtime   int64
-	DSH          *dshbridge.Manager
-	Host      Host
-	Web      fs.FS // embedded UI
-	PackDir  string
-	Bundled  string // pack shipped next to the program (first run)
-	Log      *slog.Logger
+	DSH               *dshbridge.Manager
+	Host              Host
+	Web               fs.FS // embedded UI
+	PackDir           string
+	Bundled           string // pack shipped next to the program (first run)
+	Log               *slog.Logger
 
-	mux      *http.ServeMux
-	events   *hub
-	remix    pendingRemix
-	login    *loginState
-	dlMu     sync.Mutex
-	pendingDL *DeepLinkIntent
-	cacheMu         sync.Mutex
-	cache           map[string]cached
-	officialCatalogMu sync.Mutex
-	officialImageMu sync.Mutex
-	swrMu           sync.Mutex
-	swrMem          map[string]swrCacheEntry
-	swrRefreshing   map[string]bool
-	pluginInstallMu sync.Mutex
-	pluginInstalls  map[string]*pluginInstallTask
-	sizeProbeMu     sync.Mutex
-	quotaNotifyMu   sync.Mutex
-	nowFn           func() time.Time
-	sizeProbing     map[string]bool
-	syncResMu       sync.Mutex
-	lastActiveUnix atomic.Int64
-	autoShare      *autoShareManager
-	packImg            *packImageFetcher
-	galleryThumbs      *galleryThumbsPack
-	remoteBreakerMu    sync.Mutex
-	remoteBreakers     map[string]*remoteHostBreaker
-	remoteNegMu        sync.Mutex
-	remoteNegCache     map[string]remoteNegEntry
-	discoverRefreshMu  sync.Mutex
-	discoverRefreshing bool
+	mux                  *http.ServeMux
+	events               *hub
+	remix                pendingRemix
+	login                *loginState
+	dlMu                 sync.Mutex
+	pendingDL            *DeepLinkIntent
+	cacheMu              sync.Mutex
+	cache                map[string]cached
+	officialCatalogMu    sync.Mutex
+	officialImageMu      sync.Mutex
+	swrMu                sync.Mutex
+	swrMem               map[string]swrCacheEntry
+	swrRefreshing        map[string]bool
+	pluginInstallMu      sync.Mutex
+	pluginInstalls       map[string]*pluginInstallTask
+	sizeProbeMu          sync.Mutex
+	quotaNotifyMu        sync.Mutex
+	nowFn                func() time.Time
+	sizeProbing          map[string]bool
+	syncResMu            sync.Mutex
+	lastActiveUnix       atomic.Int64
+	autoShare            *autoShareManager
+	packImg              *packImageFetcher
+	galleryThumbs        *galleryThumbsPack
+	remoteBreakerMu      sync.Mutex
+	remoteBreakers       map[string]*remoteHostBreaker
+	remoteNegMu          sync.Mutex
+	remoteNegCache       map[string]remoteNegEntry
+	discoverRefreshMu    sync.Mutex
+	discoverRefreshing   bool
 	windvaneRefreshMu    sync.Mutex
 	windvaneRefreshing   bool
 	activitiesRefreshMu  sync.Mutex
 	activitiesRefreshing bool
-	plazaCacheMu       sync.Mutex
-	plazaCache         map[string]plazaFeedCacheEntry
-	plazaRefreshing    map[string]bool
-	novelProjMu        sync.Mutex
-	topicEditorMu      sync.Mutex
-	briefingMu         sync.Mutex
-	briefingJob        *BriefingJobProgress
-	briefingChatFn     briefingChatFunc // optional test hook for deterministic briefing unit tests (#929)
-	assetKitMu         sync.Mutex
-	assetKitMigrated   atomic.Bool
-	XHSBatch           *XHSBatchRunner
-	Publisher          *PublishBroker
-	approvalMu         sync.Mutex
-	approvals          *articleApprovalBroker
-	exportDownloadsMu  sync.Mutex
-	exportDownloads    map[string]exportDownloadEntry
+	plazaCacheMu         sync.Mutex
+	plazaCache           map[string]plazaFeedCacheEntry
+	plazaRefreshing      map[string]bool
+	novelProjMu          sync.Mutex
+	topicEditorMu        sync.Mutex
+	briefingMu           sync.Mutex
+	briefingJob          *BriefingJobProgress
+	briefingChatFn       briefingChatFunc // optional test hook for deterministic briefing unit tests (#929)
+	assetKitMu           sync.Mutex
+	assetKitMigrated     atomic.Bool
+	XHSBatch             *XHSBatchRunner
+	Publisher            *PublishBroker
+	approvalMu           sync.Mutex
+	approvals            *articleApprovalBroker
+	exportDownloadsMu    sync.Mutex
+	exportDownloads      map[string]exportDownloadEntry
 	volcTTSEndpoint      string // test override for Volcengine Seed-TTS 2.0 endpoint (#340)
 	volcArkAudioEndpoint string // test override for Volcengine Ark Seed-Audio-1.5 endpoint (#342)
-	addr               string
+	addr                 string
 }
 
 type cached struct {
@@ -178,12 +178,12 @@ func New(version string) *Server {
 	b := make([]byte, 24)
 	_, _ = rand.Read(b)
 	s := &Server{
-		Version:   version,
-		Token:     hex.EncodeToString(b),
-		Skills:      skills.New(appdir.Skills()),
-		Galleries:    galleries.New(),
-		PromptPacks:  promptpacks.New(),
-		DSH:          dshbridge.New(filepath.Join(appdir.Cache(), "dsh-bridge")),
+		Version:        version,
+		Token:          hex.EncodeToString(b),
+		Skills:         skills.New(appdir.Skills()),
+		Galleries:      galleries.New(),
+		PromptPacks:    promptpacks.New(),
+		DSH:            dshbridge.New(filepath.Join(appdir.Cache(), "dsh-bridge")),
 		events:         newHub(),
 		login:          &loginState{},
 		cache:          map[string]cached{},
@@ -192,8 +192,8 @@ func New(version string) *Server {
 		pluginInstalls: map[string]*pluginInstallTask{},
 		sizeProbing:    map[string]bool{},
 		packImg:        newPackImageFetcher(defaultPackImgConcurrency),
-		Host:      nopHost{},
-		Log:       slog.Default(),
+		Host:           nopHost{},
+		Log:            slog.Default(),
 	}
 	_ = s.Skills.EnsureBuiltin()
 	s.Galleries.OnChange = func() {
@@ -496,7 +496,7 @@ func (s *Server) Handler() http.Handler {
 		if isClipBridgePath(r.URL.Path) {
 			if o := r.Header.Get("Origin"); isClipOrigin(o) {
 				w.Header().Set("Access-Control-Allow-Origin", o)
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Handraw-Clip-Token, X-Handraw-Token")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Handraw-Clip-Token, X-Handraw-Token, X-Handraw-Worker-Version")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 				w.Header().Set("Vary", "Origin")
 			}
@@ -604,7 +604,9 @@ func isClipBridgePath(p string) bool {
 		p == "/api/viral/clip/video" ||
 		p == "/api/viral/radar/worker/next" ||
 		p == "/api/viral/radar/worker/report" ||
+		p == "/api/viral/radar/worker/auth-heartbeat" ||
 		p == "/api/viral/deepfetch/worker/next" ||
+		p == "/api/viral/deepfetch/worker/progress" ||
 		p == "/api/viral/deepfetch/worker/report" ||
 		p == "/api/viral/bookmarks/worker/next" ||
 		p == "/api/viral/bookmarks/worker/progress" ||
@@ -637,9 +639,9 @@ type apiError struct {
 
 func (e *apiError) Error() string { return e.Msg }
 
-func bad(msg string) error             { return &apiError{Status: 400, Msg: msg} }
-func notFound(msg string) error        { return &apiError{Status: 404, Msg: msg} }
-func conflict(msg string) error        { return &apiError{Status: 409, Msg: msg, Code: "conflict"} }
+func bad(msg string) error      { return &apiError{Status: 400, Msg: msg} }
+func notFound(msg string) error { return &apiError{Status: 404, Msg: msg} }
+func conflict(msg string) error { return &apiError{Status: 409, Msg: msg, Code: "conflict"} }
 
 type handler func(w http.ResponseWriter, r *http.Request) (any, error)
 
