@@ -177,7 +177,7 @@ jobs:
     # Skipped for a Windows-first release: manual input, or repository variable
     # HANDRAW_RELEASE_PLATFORMS=windows for tag pushes (see docs/release.md).
     if: ${{ (github.event.inputs.platforms || vars.HANDRAW_RELEASE_PLATFORMS || 'all') != 'windows' }}
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     strategy:
       matrix:
         arch: [arm64, amd64]
@@ -191,8 +191,8 @@ jobs:
           GOOS: darwin
           GOARCH: ${{ matrix.arch }}
           CGO_ENABLED: "1"
-          CGO_CFLAGS: ${{ matrix.arch == 'amd64' && '-arch x86_64 -mmacosx-version-min=11.0' || '-mmacosx-version-min=11.0' }}
-          CGO_LDFLAGS: ${{ matrix.arch == 'amd64' && '-arch x86_64 -mmacosx-version-min=11.0' || '-mmacosx-version-min=11.0' }}
+          CGO_CFLAGS: ${{ matrix.arch == 'amd64' && '-arch x86_64 -mmacosx-version-min=11.0' || '-arch arm64 -mmacosx-version-min=11.0' }}
+          CGO_LDFLAGS: ${{ matrix.arch == 'amd64' && '-arch x86_64 -mmacosx-version-min=11.0' || '-arch arm64 -mmacosx-version-min=11.0' }}
           PUB: ${{ vars.HANDRAW_RELEASE_PUBKEY }}
           APPLE_SIGN_CERT_P12_BASE64: ${{ secrets.APPLE_SIGN_CERT_P12_BASE64 }}
           APPLE_SIGN_CERT_PASSWORD: ${{ secrets.APPLE_SIGN_CERT_PASSWORD }}
