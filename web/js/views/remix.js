@@ -132,18 +132,22 @@ function normalizeProductMeta(raw) {
   const bullets = strArr(raw.bullets, 12);
   const specs = strArr(raw.specs, 30);
   const variants = strArr(raw.variants, 30);
-  const mainImages = strArr(raw.mainImages, 30);
-  const detailImages = strArr(raw.detailImages, 30);
+  const mainImages = strArr(raw.mainImages, 36);
+  const skuImages = strArr(raw.skuImages, 36);
+  const detailImages = strArr(raw.detailImages, 36);
   const mainCount = Number.isFinite(Number(raw.mainCount)) && Number(raw.mainCount) > 0
     ? Math.floor(Number(raw.mainCount))
     : mainImages.length;
+  const skuCount = Number.isFinite(Number(raw.skuCount)) && Number(raw.skuCount) > 0
+    ? Math.floor(Number(raw.skuCount))
+    : skuImages.length;
   const detailCount = Number.isFinite(Number(raw.detailCount)) && Number(raw.detailCount) > 0
     ? Math.floor(Number(raw.detailCount))
     : detailImages.length;
   const hasAny = Boolean(
     platform || itemId || asin || title || brand || shopName || price ||
     bullets.length || specs.length || variants.length || mainImages.length ||
-    detailImages.length || mainCount || detailCount
+    skuImages.length || detailImages.length || mainCount || skuCount || detailCount
   );
   if (!hasAny) return null;
   return {
@@ -162,8 +166,10 @@ function normalizeProductMeta(raw) {
     specs,
     variants,
     mainImages,
+    skuImages,
     detailImages,
     mainCount,
+    skuCount,
     detailCount,
   };
 }
@@ -3866,6 +3872,7 @@ export async function renderRemix(root, ctx, params = {}) {
     const idVal = pm.asin || pm.itemId || "";
     const shopOrBrand = pm.brand || pm.shopName || "";
     const mainCount = Number(pm.mainCount || pm.mainImages?.length || 0);
+    const skuCount = Number(pm.skuCount || pm.skuImages?.length || 0);
     const detailCount = Number(pm.detailCount || pm.detailImages?.length || 0);
     const complianceHints = getEcomComplianceHints(pm, d.title);
     const collapsed = Boolean(d.ecomCollapsed);
@@ -3904,7 +3911,10 @@ export async function renderRemix(root, ctx, params = {}) {
       toggleBtn
     );
 
-    const countsChip = el("span", { class: "rx-ecom-counts" }, `主图 ${mainCount} 张 · 详情/A+ ${detailCount} 张`);
+    const countParts = [`主图 ${mainCount} 张`];
+    if (skuCount > 0) countParts.push(`SKU 图 ${skuCount} 张`);
+    countParts.push(`详情/A+ ${detailCount} 张`);
+    const countsChip = el("span", { class: "rx-ecom-counts" }, countParts.join(" · "));
     const complianceNodes = complianceHints.map((h) =>
       el("span", { class: "rx-ecom-compliance" + (h.warn ? " is-warn" : " is-ok") }, h.text)
     );
@@ -3915,7 +3925,35 @@ export async function renderRemix(root, ctx, params = {}) {
       class: "btn btn-sm btn-primary rx-ecom-handoff-btn",
       onClick: () => {
         const selectedPaths = d.images.filter((p) => d.selected.has(p));
-        const refPaths = (selectedPaths.length ? selectedPaths : d.images).slice(0, 6);
+        const pool = selectedPaths.length ? selectedPaths : d.images;
+        let refPaths;
+        const canBalanceSku =
+          pool.length > 6 &&
+          skuCount > 0 &&
+          pool.length === d.images.length &&
+          mainCount > 0 &&
+          d.images.length >= mainCount + skuCount;
+        if (canBalanceSku) {
+          const picked = [];
+          const seen = new Set();
+          const pushSlice = (arr, limit) => {
+            for (const p of arr) {
+              if (picked.length >= 6 || limit <= 0) break;
+              if (p && !seen.has(p)) {
+                seen.add(p);
+                picked.push(p);
+                limit--;
+              }
+            }
+          };
+          pushSlice(pool.slice(0, mainCount), 3);
+          pushSlice(pool.slice(mainCount, mainCount + skuCount), 2);
+          pushSlice(pool.slice(mainCount + skuCount), 1);
+          pushSlice(pool, 6 - picked.length);
+          refPaths = picked;
+        } else {
+          refPaths = pool.slice(0, 6);
+        }
         const payload = {
           version: 1,
           presetId: "ecommerce_batch",
@@ -3927,9 +3965,13 @@ export async function renderRemix(root, ctx, params = {}) {
           bullets: Array.isArray(pm.bullets) ? pm.bullets.slice(0, 12) : [],
           specs: Array.isArray(pm.specs) ? pm.specs.slice(0, 20) : [],
           variants: Array.isArray(pm.variants) ? pm.variants.slice(0, 20) : [],
+          mainImages: Array.isArray(pm.mainImages) ? pm.mainImages.slice(0, 12) : [],
+          skuImages: Array.isArray(pm.skuImages) ? pm.skuImages.slice(0, 12) : [],
+          detailImages: Array.isArray(pm.detailImages) ? pm.detailImages.slice(0, 12) : [],
           refPaths,
           sourceUrl: String(d.sourceUrl || "").trim(),
           mainCount,
+          skuCount,
           detailCount,
           createdAt: Date.now(),
         };

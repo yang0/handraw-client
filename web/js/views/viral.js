@@ -5097,6 +5097,7 @@ export async function renderViral(root, ctx, params = {}) {
             el("button", { type: "button", class: "btn btn-primary", onClick: () => openAddAccountsModal() }, "＋ 批量添加对标号"),
             el("button", { type: "button", class: "btn", onClick: () => switchTab("ranks") }, "🏆 先逛热门榜单"),
             el("button", { type: "button", class: "btn", onClick: () => switchTab("topic") }, "🔎 关键词找爆款"),
+            el("button", { type: "button", class: "btn", onClick: () => openClipperSetupModal({}) }, "🧩 安装采集扩展"),
             el("button", { type: "button", class: "btn", onClick: () => openRadarSettingsModal() }, "⚙ 查看巡检与历史清理规则")
           )
         )

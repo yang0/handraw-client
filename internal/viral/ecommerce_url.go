@@ -23,8 +23,10 @@ type ProductMeta struct {
 	Specs        []string `json:"specs,omitempty"`
 	Variants     []string `json:"variants,omitempty"`
 	MainImages   []string `json:"mainImages,omitempty"`
+	SkuImages    []string `json:"skuImages,omitempty"`
 	DetailImages []string `json:"detailImages,omitempty"`
 	MainCount    int      `json:"mainCount,omitempty"`
+	SkuCount     int      `json:"skuCount,omitempty"`
 	DetailCount  int      `json:"detailCount,omitempty"`
 	Category     string   `json:"category,omitempty"`
 }
@@ -321,16 +323,18 @@ func SanitizeProductMeta(in *ProductMeta) *ProductMeta {
 		Specs:        sanitizeMetaStringList(in.Specs, 30, 200),
 		Variants:     sanitizeMetaStringList(in.Variants, 40, 120),
 		MainImages:   sanitizeMetaImageList(in.MainImages, 36),
+		SkuImages:    sanitizeMetaImageList(in.SkuImages, 36),
 		DetailImages: sanitizeMetaImageList(in.DetailImages, 36),
 	}
 	out.MainCount = clampMetaCount(in.MainCount, len(out.MainImages), 200)
+	out.SkuCount = clampMetaCount(in.SkuCount, len(out.SkuImages), 200)
 	out.DetailCount = clampMetaCount(in.DetailCount, len(out.DetailImages), 200)
 	if out.Platform == "" && out.ItemID == "" && out.ASIN == "" &&
 		out.Title == "" && out.Brand == "" && out.ShopName == "" &&
 		out.Price == "" && out.Category == "" &&
 		len(out.Bullets) == 0 && len(out.Specs) == 0 && len(out.Variants) == 0 &&
-		len(out.MainImages) == 0 && len(out.DetailImages) == 0 &&
-		out.MainCount == 0 && out.DetailCount == 0 {
+		len(out.MainImages) == 0 && len(out.SkuImages) == 0 && len(out.DetailImages) == 0 &&
+		out.MainCount == 0 && out.SkuCount == 0 && out.DetailCount == 0 {
 		return nil
 	}
 	return out

@@ -339,6 +339,26 @@ function inferFailureTroubleshootingHint(rawErr, isByok) {
       ? "当前自定义接口请求太频繁或账户余额不足。如果余额充足仍失败，建议在「设置 → 自定义接口 → 编辑」里改为「逐张顺序生成」。"
       : "当前请求较密集或免费额度已用完，可稍候重试或调整分辨率。";
   }
+  if (
+    s.includes("content_policy") ||
+    s.includes("safety") ||
+    s.includes("moderation") ||
+    s.includes("copyright") ||
+    s.includes("版权") ||
+    s.includes("合规") ||
+    s.includes("拦截")
+  ) {
+    return "画面内容或风格可能触发了模型的内容安全或版权拦截，建议换一种画风或调整描述措辞后重试。";
+  }
+  if (
+    s.includes("502") ||
+    s.includes("503") ||
+    s.includes("504") ||
+    s.includes("bad gateway") ||
+    s.includes("service unavailable")
+  ) {
+    return "上游服务可能正在重启或暂时繁忙，请稍等几秒后点击「重试这张」。";
+  }
   if (s.includes("没有返回图片")) {
     return "接口已响应但未产出图像数据（可能该模型仅输出了纯文本，或触发了上游内容安全拦截）。建议确认该模型支持出图，或略微精简提示词后重试。";
   }
@@ -3189,6 +3209,15 @@ export async function renderCreate(root, ctx, params = {}) {
           }, "🧩 送入画布")
         );
       }
+    } else if (!isMulti && !running && doneItems.length > 0) {
+      actions.appendChild(
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          title: "一键同步到小红书、微信公众号贴图（小绿书）、X 推文或手绘风社区",
+          onClick: () => publishTurnToXhsDraft(turn),
+        }, "🚀 发布到平台")
+      );
     }
     if (isMulti) {
       const toggleButtons = [
@@ -4585,17 +4614,23 @@ export async function renderCreate(root, ctx, params = {}) {
       toast("请先生成至少 1 张配图后再发布到平台草稿箱");
       return;
     }
-    const copy = await ensureTurnXhsCopy(turn);
-    if (!copy) return;
-    await syncTurnXhsPostToWorks(turn, { silent: true, overwriteText: true });
+    let copy = turn.xhsCopy || null;
+    if (canUseCopyView(turn)) {
+      copy = await ensureTurnXhsCopy(turn);
+      if (!copy) return;
+      await syncTurnXhsPostToWorks(turn, { silent: true, overwriteText: true });
+    }
+    const first = doneItems[0] || {};
+    const fallbackTitle = String(first.title || turn.userMessage || first.subject || "图文作品").trim();
+    const fallbackBody = String(first.displayCopy || first.subject || turn.userMessage || "").trim();
     await openPublishModal({
       source: "canvas_xhs",
       draftKey: turn?.xhsPostId ? `post:${turn.xhsPostId}` : (turn?.id ? `create_xhs:${turn.id}` : ""),
       defaultTargets: ["xiaohongshu"],
-      title: copy.activeTitle || copy.titles?.[0] || turn.userMessage || "图文笔记",
-      plainText: copy.content || "",
-      markdown: copy.content || "",
-      tags: copy.tags || [],
+      title: copy?.activeTitle || copy?.titles?.[0] || fallbackTitle || "图文笔记",
+      plainText: copy ? (copy.content || "") : fallbackBody,
+      markdown: copy ? (copy.content || "") : fallbackBody,
+      tags: copy?.tags || [],
       media: doneItems.map((it, i) => ({
         path: it.path,
         thumb: it.thumb || it.path,

@@ -2049,16 +2049,24 @@ export async function openPublishModal(opts = {}) {
       }, "💡 图文笔记支持同时勾选「小红书图文」与「微信公众号（贴图/小绿书）」，一键双存草稿箱。")
     : null;
 
+  const pacingTip = el("div", {
+    class: "pub-status-bar muted",
+    style: { fontSize: "12px", lineHeight: "1.5", justifyContent: "flex-start", gap: "6px" },
+  }, "🛡️ 推荐通过浏览器扩展存入草稿箱再手动检查发布；批量发稿请错峰、避免短时间高频连发，保护账号安全。");
+
   const body = el("div", { class: "col pub-modal-body", style: { gap: "10px" } },
-    summaryLineBox,
-    statusBar,
-    dupWarnLine,
-    guideHost,
-    platformGrid,
-    noteDualHint,
-    tuningBox,
-    preflightBox,
-    progressBox
+    ...[
+      summaryLineBox,
+      statusBar,
+      dupWarnLine,
+      guideHost,
+      platformGrid,
+      noteDualHint,
+      tuningBox,
+      preflightBox,
+      pacingTip,
+      progressBox,
+    ].filter(Boolean)
   );
 
   const cleanup = () => {

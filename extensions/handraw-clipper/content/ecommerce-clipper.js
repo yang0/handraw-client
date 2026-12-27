@@ -578,8 +578,10 @@
       specs,
       variants,
       mainImages,
+      skuImages,
       detailImages,
       mainCount: mainImages.length,
+      skuCount: skuImages.length,
       detailCount: detailImages.length,
     };
 
@@ -796,8 +798,10 @@
       specs,
       variants,
       mainImages,
+      skuImages,
       detailImages,
       mainCount: mainImages.length,
+      skuCount: skuImages.length,
       detailCount: detailImages.length,
     };
 
@@ -1563,13 +1567,18 @@
           return;
         }
 
+        const mainImages = dedupeList(parsed.groups.main).slice(0, MAX_IMAGES);
+        const skuImages = dedupeList(parsed.groups.sku).slice(0, MAX_IMAGES);
+        const detailImages = dedupeList(parsed.groups.detail).slice(0, MAX_IMAGES);
         const totalAll = parsed.groups.main.length + parsed.groups.sku.length + parsed.groups.detail.length;
         const productMeta = {
           ...parsed.productMeta,
           title: cleanText(titleInput?.value, 300) || parsed.productMeta.title,
-          mainImages: parsed.groups.main,
-          detailImages: parsed.groups.detail,
+          mainImages,
+          skuImages,
+          detailImages,
           mainCount: parsed.groups.main.length,
+          skuCount: parsed.groups.sku.length,
           detailCount: parsed.groups.detail.length,
         };
         const payload = {

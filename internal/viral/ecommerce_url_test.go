@@ -208,11 +208,19 @@ func TestSanitizeProductMeta(t *testing.T) {
 			"https://m.media-amazon.com/images/I/51abc._SS40_.jpg",
 			"javascript:alert(1)",
 		},
+		SkuImages: []string{
+			"//img.alicdn.com/imgextra/i1/123/O1CN01sku_red.jpg_400x400q90.jpg_.webp",
+			"https://img.alicdn.com/imgextra/i1/123/O1CN01sku_red.jpg_.webp", // dup after normalize
+			"https://m.media-amazon.com/images/I/51sku._AC_SL1000_.jpg",
+			"https://g.alicdn.com/s.gif/spaceball.gif",
+			"javascript:alert(2)",
+		},
 		DetailImages: []string{
 			"//img.alicdn.com/imgextra/i1/123/O1CN01detail.jpg_q50.jpg_.webp",
 			"https://g.alicdn.com/s.gif/spaceball.gif",
 		},
 		MainCount:   1,
+		SkuCount:    1,
 		DetailCount: 5,
 	})
 	if pm == nil {
@@ -236,10 +244,28 @@ func TestSanitizeProductMeta(t *testing.T) {
 	if len(pm.MainImages) != 1 || pm.MainImages[0] != "https://m.media-amazon.com/images/I/619fvcDP+rL.jpg" {
 		t.Fatalf("unexpected mainImages: %v", pm.MainImages)
 	}
+	if len(pm.SkuImages) != 2 ||
+		pm.SkuImages[0] != "https://img.alicdn.com/imgextra/i1/123/O1CN01sku_red.jpg" ||
+		pm.SkuImages[1] != "https://m.media-amazon.com/images/I/51sku.jpg" {
+		t.Fatalf("unexpected skuImages: %v", pm.SkuImages)
+	}
 	if len(pm.DetailImages) != 1 || pm.DetailImages[0] != "https://img.alicdn.com/imgextra/i1/123/O1CN01detail.jpg" {
 		t.Fatalf("unexpected detailImages: %v", pm.DetailImages)
 	}
-	if pm.MainCount != 1 || pm.DetailCount != 5 {
-		t.Fatalf("unexpected counts: main=%d detail=%d", pm.MainCount, pm.DetailCount)
+	if pm.MainCount != 1 || pm.SkuCount != 2 || pm.DetailCount != 5 {
+		t.Fatalf("unexpected counts: main=%d sku=%d detail=%d", pm.MainCount, pm.SkuCount, pm.DetailCount)
+	}
+
+	// skuImages-only ProductMeta must not be discarded as empty, and must cap at 36 URLs.
+	manySkus := make([]string, 0, 45)
+	for i := 0; i < 45; i++ {
+		manySkus = append(manySkus, fmt.Sprintf("https://m.media-amazon.com/images/I/sku%d._AC_SL1000_.jpg", i))
+	}
+	skuOnly := SanitizeProductMeta(&ProductMeta{SkuImages: manySkus})
+	if skuOnly == nil {
+		t.Fatal("skuImages-only meta must not return nil")
+	}
+	if len(skuOnly.SkuImages) != 36 || skuOnly.SkuCount != 36 {
+		t.Fatalf("expected 36 capped skuImages and skuCount=36, got len=%d count=%d", len(skuOnly.SkuImages), skuOnly.SkuCount)
 	}
 }
