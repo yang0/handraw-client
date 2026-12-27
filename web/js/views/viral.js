@@ -5091,10 +5091,12 @@ export async function renderViral(root, ctx, params = {}) {
           el("div", { style: { fontSize: "30px", lineHeight: 1 } }, "📡"),
           el("strong", { style: { fontSize: "16px" } }, "搭建你的垂直赛道对标号跟踪雷达"),
           el("p", { class: "muted", style: { maxWidth: "560px", textAlign: "center", lineHeight: "1.7", margin: "4px 0 12px", fontSize: "13px" } },
-            "告别大路货公域热榜。批量放入你在抖音、小红书、B站、YouTube 精挑细选的对标博主主页，客户端静默定时拉取最新作品，以瀑布流卡片集中呈现，并自动标出超过该博主常态表现 2× 以上的黑马爆款。"
+            "不用等添加对标号，先去热门榜单或关键词找爆款即可获得灵感；添加对标博主后则可自动跟踪新作动态，并标出超过常态表现 2× 以上的爆款。"
           ),
           el("div", { class: "row", style: { gap: "10px", flexWrap: "wrap", justifyContent: "center" } },
             el("button", { type: "button", class: "btn btn-primary", onClick: () => openAddAccountsModal() }, "＋ 批量添加对标号"),
+            el("button", { type: "button", class: "btn", onClick: () => switchTab("ranks") }, "🏆 先逛热门榜单"),
+            el("button", { type: "button", class: "btn", onClick: () => switchTab("topic") }, "🔎 关键词找爆款"),
             el("button", { type: "button", class: "btn", onClick: () => openRadarSettingsModal() }, "⚙ 查看巡检与历史清理规则")
           )
         )

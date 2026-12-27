@@ -817,11 +817,6 @@ async function start() {
       if (c.page && c.page.file) {
         communityButtons.push(makeBtn(`plugin:${c.id}:page`, plugIco, c.page.title || c.name));
       }
-      (c.panels || []).forEach((p, idx) => {
-        if (!p.slot || p.slot === "nav" || p.slot === "page") {
-          communityButtons.push(makeBtn(`plugin:${c.id}:${idx}`, plugIco, p.title || c.name));
-        }
-      });
     }
 
     if (communityButtons.length) {

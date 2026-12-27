@@ -1357,6 +1357,10 @@ async function copyRichTextForWeChat({
 
   const urlMap = res.urlMap || {};
   const missingCount = Array.isArray(res.missing) ? res.missing.length : 0;
+  const errorEntries = res.errors && typeof res.errors === "object"
+    ? Object.values(res.errors).map((v) => String(v || "").trim()).filter(Boolean)
+    : [];
+  const uniqueErrReasons = Array.from(new Set(errorEntries)).slice(0, 2);
   const rewritten = rewriteHtmlImagesForWeChat(html, urlMap, { stripUnresolvedLocal: missingCount > 0 });
   const uploadedCnt = Number(res.uploaded || 0);
   const cachedCnt = Number(res.cached || 0);
@@ -1364,14 +1368,24 @@ async function copyRichTextForWeChat({
   const parts = [];
   if (uploadedCnt > 0) parts.push(`已上传 ${uploadedCnt} 张`);
   if (cachedCnt > 0) parts.push(`复用已传 ${cachedCnt} 张`);
-  if (rewritten.strippedCount > 0) parts.push(`${rewritten.strippedCount} 张未找到本地文件已改占位提示`);
+  if (rewritten.strippedCount > 0) {
+    const reasonSuffix = uniqueErrReasons.length ? `（原因：${uniqueErrReasons.join("；")}）` : "";
+    if (errorEntries.length > 0 && missingCount > errorEntries.length) {
+      const localMissingCnt = missingCount - errorEntries.length;
+      parts.push(`${errorEntries.length} 张上传失败、${localMissingCnt} 张未找到本地文件（共 ${rewritten.strippedCount} 处已改占位提示）${reasonSuffix}`);
+    } else if (errorEntries.length > 0) {
+      parts.push(`${rewritten.strippedCount} 张上传失败已改占位提示${reasonSuffix}`);
+    } else {
+      parts.push(`${rewritten.strippedCount} 张未找到本地文件已改占位提示`);
+    }
+  }
   const summary = parts.length
     ? `配图处理完成（${parts.join("，")}），共就绪 ${readyCount} 张公众号可用图片。`
     : `已处理 ${readyCount} 张公众号可用图片。`;
 
   const copied = await copyRichHTMLToClipboard(rewritten.html, plainText, { silent: true });
   if (copied) {
-    inkFeedback(summary.replace("。", "，可直接粘贴"), { icon: "copy", tone: "seal" });
+    inkFeedback(summary.replace(/。$/, "，可直接粘贴"), { icon: "copy", tone: "seal" });
   } else {
     openWeChatCopyReadyModal(rewritten.html, plainText, summary);
   }
@@ -2748,9 +2762,13 @@ export function createArticleTypesetController(opts) {
         el("button", {
           type: "button",
           class: "btn btn-sm",
+          title: "复制原始 HTML 源码（含本地图片时直接粘贴到公众号可能显示失败，建议用「复制富文本」或「发布到公众号」）",
           onClick: () => {
             navigator.clipboard?.writeText(compiledHTML).catch(() => {});
             inkFeedback("已复制内联 HTML", { icon: "copy" });
+            if (String(compiledHTML || "").includes("/files/")) {
+              toast("当前 HTML 含本地图片（/files/），直接粘贴到公众号可能显示失败，建议用「复制富文本」或「发布到公众号」");
+            }
           },
         }, "</> 复制 HTML"),
         el("button", { type: "button", class: "btn btn-sm", onClick: () => onExport?.("markdown_zip", false) }, "📦 MD+图 ZIP"),

@@ -556,7 +556,7 @@ export async function renderArticle(root, ctx, params = {}) {
     class: "ic-article-seg-btn",
     title: "公众号桌面 / 手机成品排版预览",
     onClick: () => enterPreviewMode(),
-  }, "排版");
+  }, "公众号排版");
   const graphSwitchBtn = el("button", {
     type: "button",
     class: "ic-article-seg-btn",
