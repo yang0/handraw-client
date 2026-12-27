@@ -6,7 +6,14 @@ Unsigned Windows Go executables (`handraw-windows-*.exe`, including when package
 
 `.github/workflows/release.yml` includes an optional Authenticode signing step right after `go build` and **before** creating `handraw-windows-<arch>.zip` and `SHA256SUMS`.
 
-### Option A: Standard `.pfx` / `.p12` Code Signing Certificate
+### Option A: SignPath Foundation (Free for open-source projects — already wired in CI)
+1. Apply at https://signpath.org/ for the public repository `yang0/handraw-client`.
+2. Configure in GitHub Settings → Secrets and variables → Actions:
+   - **Secret**: `SIGNPATH_API_TOKEN`
+   - **Variable** (or Secret): `SIGNPATH_ORGANIZATION_ID`
+   - Optional **Variables**: `SIGNPATH_PROJECT_SLUG` (default `handraw-client`), `SIGNPATH_POLICY_SLUG` (default `release-signing`).
+
+### Option B: Standard `.pfx` / `.p12` Code Signing Certificate (Fallback)
 Configure two repository **Secrets** in `yang0/handraw-client`:
 - `WINDOWS_SIGN_PFX_BASE64`: Base64-encoded PKCS#12 (`.pfx` / `.p12`) certificate file.
 - `WINDOWS_SIGN_PFX_PASSWORD`: Password for the `.pfx` file.

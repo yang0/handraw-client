@@ -90,6 +90,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("手绘风初始化失败：%v", err)
 	}
+	updater.ReportStarted()
 	desktop.SetBeforeForceExit(closeBackend)
 	defer closeBackend()
 

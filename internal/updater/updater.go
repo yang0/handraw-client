@@ -100,31 +100,31 @@ type Status struct {
 }
 
 type Updater struct {
-	Version         string
-	Dir             string // where downloads are staged
+	Version              string
+	Dir                  string // where downloads are staged
 	HTTP                 *http.Client
 	DownloadStallTimeout time.Duration
 	CheckCooldown        time.Duration
-	StartupDelayMin time.Duration
-	StartupDelayMax time.Duration
-	Mode            func() string    // returns auto | notify | off
-	IsBusy          func() bool      // true when active generation jobs should defer download/apply
-	BucketKey       func() string    // stable anonymous device ID for rollout bucketing
-	Now             func() time.Time // overridable clock for tests
-	mu              sync.Mutex
-	applyMu         sync.Mutex
-	stateMu         sync.Mutex
-	status          Status
-	release         *Release
-	staged          string
-	stagedVersion   string
-	stagedSHA256    string
-	applied         bool
-	appliedExe      string
-	executableFn    func() (string, error) // overridable in tests
-	nudgeCh         chan struct{}
-	OnChange        func(Status)
-	OnDownloadError func(version string, err error)
+	StartupDelayMin      time.Duration
+	StartupDelayMax      time.Duration
+	Mode                 func() string    // returns auto | notify | off
+	IsBusy               func() bool      // true when active generation jobs should defer download/apply
+	BucketKey            func() string    // stable anonymous device ID for rollout bucketing
+	Now                  func() time.Time // overridable clock for tests
+	mu                   sync.Mutex
+	applyMu              sync.Mutex
+	stateMu              sync.Mutex
+	status               Status
+	release              *Release
+	staged               string
+	stagedVersion        string
+	stagedSHA256         string
+	applied              bool
+	appliedExe           string
+	executableFn         func() (string, error) // overridable in tests
+	nudgeCh              chan struct{}
+	OnChange             func(Status)
+	OnDownloadError      func(version string, err error)
 }
 
 func New(version, dir string) *Updater {
@@ -580,11 +580,15 @@ func (u *Updater) Download(ctx context.Context) error {
 		return fail(errors.New("新版本缺少签名文件，已拒绝更新"))
 	}
 	u.mu.Lock()
+	relSnap := u.release
 	feedURL := ""
-	if u.release != nil {
-		feedURL = u.release.Feed
+	if relSnap != nil {
+		feedURL = relSnap.Feed
 	}
 	u.mu.Unlock()
+	a = enrichedAsset(relSnap, a)
+	sumsA = enrichedAsset(relSnap, sumsA)
+	sigA = enrichedAsset(relSnap, sigA)
 	table, err := u.fetchVerifiedSums(ctx, st.Latest, sumsA, sigA, feedURL)
 	if err != nil {
 		return fail(err)
@@ -812,6 +816,94 @@ func metadataMirrorPairs(sumsA, sigA Asset, feedURL string) [][2]string {
 	return out
 }
 
+func isOfficialReleaseFeedOrURL(rel *Release, a Asset) bool {
+	ghRepo := strings.ToLower(Repo)
+	if rel != nil {
+		feed := strings.ToLower(strings.TrimSpace(rel.Feed))
+		if strings.HasPrefix(feed, "https://handraw-style.com/static/client/") ||
+			strings.HasPrefix(feed, "https://gitee.com/api/v5/repos/yang02010/handraw-client/") ||
+			strings.HasPrefix(feed, "https://api.github.com/repos/"+ghRepo+"/") {
+			return true
+		}
+	}
+	for _, raw := range append([]string{a.URL}, a.Mirrors...) {
+		low := strings.ToLower(strings.TrimSpace(raw))
+		if strings.HasPrefix(low, "https://handraw-style.com/static/client/") ||
+			strings.HasPrefix(low, "https://gitee.com/yang02010/handraw-client/releases/download/") ||
+			strings.HasPrefix(low, "https://github.com/"+ghRepo+"/releases/download/") {
+			return true
+		}
+	}
+	return false
+}
+
+// enrichedAsset ensures official release downloads always retain the full
+// domestic-first mirror fallback chain (handraw-style.com + gitee.com +
+// github.com), even when Check() fell back to the GitHub/Gitee API feeds
+// (whose JSON responses omit mirrors[]) or when latest.json omits Gitee from
+// SHA256SUMS/SHA256SUMS.sig to shield <0.7.0 clients. Non-official / test
+// server URLs are returned unchanged.
+func enrichedAsset(rel *Release, a Asset) Asset {
+	if rel == nil || strings.TrimSpace(rel.Tag) == "" || strings.TrimSpace(a.Name) == "" {
+		return a
+	}
+	if !isOfficialReleaseFeedOrURL(rel, a) {
+		return a
+	}
+	tag := strings.TrimSpace(rel.Tag)
+	if !strings.HasPrefix(tag, "v") {
+		tag = "v" + tag
+	}
+	escTag := url.PathEscape(tag)
+	escName := url.PathEscape(strings.TrimSpace(a.Name))
+	officialURL := "https://handraw-style.com/static/client/" + escTag + "/" + escName
+	giteeURL := "https://gitee.com/yang02010/handraw-client/releases/download/" + escTag + "/" + escName
+	githubURL := "https://github.com/" + Repo + "/releases/download/" + escTag + "/" + escName
+
+	var extras []string
+	if a.Name == "SHA256SUMS" || a.Name == "SHA256SUMS.sig" {
+		// Official origin first (atomically synced), Gitee domestic fallback
+		// second (strictly verified via ed25519 in fetchVerifiedSums), GitHub last.
+		extras = []string{officialURL, giteeURL, githubURL}
+	} else {
+		// Domestic CDN mirrors first, GitHub last.
+		extras = []string{giteeURL, officialURL, githubURL}
+	}
+
+	seen := map[string]bool{}
+	merged := make([]string, 0, len(a.Mirrors)+len(extras)+1)
+	add := func(raw string) {
+		u := strings.TrimSpace(raw)
+		if u == "" || seen[u] {
+			return
+		}
+		seen[u] = true
+		merged = append(merged, u)
+	}
+	for _, m := range a.Mirrors {
+		add(m)
+	}
+	if a.URL != "" && !isGitHubDownloadURL(a.URL) {
+		add(a.URL)
+	}
+	for _, e := range extras {
+		add(e)
+	}
+	if a.URL != "" {
+		add(a.URL)
+	}
+	out := a
+	out.Mirrors = merged
+	return out
+}
+
+func summarizeMirrorFetchErrors(errs []string, lastErr error) error {
+	if len(errs) <= 1 {
+		return lastErr
+	}
+	return fmt.Errorf("所有镜像下载失败（%s）", strings.Join(errs, "; "))
+}
+
 // fetchVerifiedSums downloads SHA256SUMS and SHA256SUMS.sig as a coupled pair
 // from each mirror in order and strictly verifies the ed25519 signature via
 // VerifySums. If one mirror serves a stale/corrupted pair or HTTP 200 HTML
@@ -823,6 +915,7 @@ func (u *Updater) fetchVerifiedSums(ctx context.Context, version string, sumsA, 
 		return nil, errors.New("缺少签名清单下载地址")
 	}
 	var lastFetchErr error
+	var fetchErrs []string
 	var lastVerifyErr error
 	for _, pair := range pairs {
 		if ctx.Err() != nil {
@@ -831,11 +924,13 @@ func (u *Updater) fetchVerifiedSums(ctx context.Context, version string, sumsA, 
 		sums, err := u.getLimit(ctx, pair[0], maxMetadataBytes, nil)
 		if err != nil {
 			lastFetchErr = err
+			fetchErrs = append(fetchErrs, hostOf(pair[0])+": "+err.Error())
 			continue
 		}
 		sig, err := u.getLimit(ctx, pair[1], maxSigBytes, nil)
 		if err != nil {
 			lastFetchErr = err
+			fetchErrs = append(fetchErrs, hostOf(pair[1])+": "+err.Error())
 			continue
 		}
 		table, err := VerifySums(version, sums, sig, PublicKey)
@@ -852,19 +947,21 @@ func (u *Updater) fetchVerifiedSums(ctx context.Context, version string, sumsA, 
 		return nil, lastVerifyErr
 	}
 	if lastFetchErr != nil {
-		return nil, lastFetchErr
+		return nil, summarizeMirrorFetchErrors(fetchErrs, lastFetchErr)
 	}
 	return nil, errors.New("签名校验失败，已拒绝此更新")
 }
 
 func (u *Updater) downloadVerifiedToFileAny(ctx context.Context, urls []string, dstPath string, maxBytes int64, wantSHA256 string, progress func(int64)) error {
 	var lastErr error
+	var fetchErrs []string
 	var hashMismatch bool
 	for _, target := range urls {
 		_ = os.Remove(dstPath)
 		gotHash, err := u.downloadToFile(ctx, target, dstPath, maxBytes, progress)
 		if err != nil {
 			lastErr = err
+			fetchErrs = append(fetchErrs, hostOf(target)+": "+err.Error())
 			if ctx.Err() != nil {
 				break
 			}
@@ -883,7 +980,7 @@ func (u *Updater) downloadVerifiedToFileAny(ctx context.Context, urls []string, 
 	if lastErr == nil {
 		lastErr = errors.New("缺少安装包下载地址")
 	}
-	return lastErr
+	return summarizeMirrorFetchErrors(fetchErrs, lastErr)
 }
 
 func (u *Updater) getLimitAny(ctx context.Context, urls []string, maxBytes int64, progress func(int64)) ([]byte, error) {
@@ -924,8 +1021,25 @@ func (u *Updater) downloadToFileAny(ctx context.Context, urls []string, dstPath 
 }
 
 func (u *Updater) getLimit(ctx context.Context, url string, maxBytes int64, progress func(int64)) ([]byte, error) {
-	resp, err := netutil.DoWithRetry(ctx, u.HTTP, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	stall := u.stallTimeout()
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	defer cancelReq()
+
+	// Guard against hung response headers and stalled response bodies so
+	// fetchVerifiedSums / getLimitAny fail over promptly to the next mirror
+	// instead of blocking up to the 30-minute u.HTTP client timeout.
+	var stalled sync.Mutex
+	isStalled := false
+	timer := time.AfterFunc(stall, func() {
+		stalled.Lock()
+		isStalled = true
+		stalled.Unlock()
+		cancelReq()
+	})
+	defer timer.Stop()
+
+	resp, err := netutil.DoWithRetry(reqCtx, u.HTTP, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(reqCtx, "GET", url, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -933,6 +1047,12 @@ func (u *Updater) getLimit(ctx context.Context, url string, maxBytes int64, prog
 		return req, nil
 	})
 	if err != nil {
+		stalled.Lock()
+		s := isStalled
+		stalled.Unlock()
+		if s {
+			return nil, fmt.Errorf("连接或响应超时（>%s）", stall)
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
@@ -942,10 +1062,21 @@ func (u *Updater) getLimit(ctx context.Context, url string, maxBytes int64, prog
 	if maxBytes > 0 && resp.ContentLength > maxBytes {
 		return nil, fmt.Errorf("下载内容超过体积上限（%d 字节）", maxBytes)
 	}
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-reqCtx.Done():
+			_ = resp.Body.Close()
+		case <-done:
+		}
+	}()
+
 	var buf bytes.Buffer
 	var n int64
 	chunk := make([]byte, 64<<10)
 	for {
+		timer.Reset(stall)
 		k, err := resp.Body.Read(chunk)
 		if k > 0 {
 			n += int64(k)
@@ -961,6 +1092,12 @@ func (u *Updater) getLimit(ctx context.Context, url string, maxBytes int64, prog
 			break
 		}
 		if err != nil {
+			stalled.Lock()
+			s := isStalled
+			stalled.Unlock()
+			if s {
+				return nil, fmt.Errorf("下载停滞超过 %s，已切换镜像", stall)
+			}
 			return nil, err
 		}
 	}
@@ -1196,7 +1333,7 @@ func applyWindowsOrDirect(exe, staged string) (string, error) {
 			time.Sleep(wait)
 		}
 		_ = os.Remove(old)
-		if err := os.Rename(exe, old); err == nil {
+		if err := replaceFile(exe, old); err == nil {
 			renamed = true
 			break
 		} else if errors.Is(err, os.ErrNotExist) {
@@ -1216,7 +1353,7 @@ func applyWindowsOrDirect(exe, staged string) (string, error) {
 				fallbackOld = fmt.Sprintf("%s.old.%d.%d", exe, os.Getpid(), i)
 			}
 			_ = os.Remove(fallbackOld)
-			if err2 := os.Rename(exe, fallbackOld); err2 == nil {
+			if err2 := replaceFile(exe, fallbackOld); err2 == nil {
 				old = fallbackOld
 				renamed = true
 				break
@@ -1243,7 +1380,7 @@ func applyWindowsOrDirect(exe, staged string) (string, error) {
 		}
 	}
 	if copyErr != nil {
-		_ = os.Rename(old, exe)
+		_ = replaceFile(old, exe)
 		if os.IsPermission(copyErr) {
 			return "", fmt.Errorf("替换程序失败：写入新程序被拒绝（可能被安全软件拦截或目录只读），请放行杀软或前往官网直接覆盖安装（%v）", copyErr)
 		}
@@ -1506,6 +1643,7 @@ func CleanupOld() {
 
 func cleanupOldFor(exe string) {
 	_ = os.Remove(exe + ".old")
+	_ = os.Remove(exe + ".blocked")
 	dir := filepath.Dir(exe)
 	prefix := filepath.Base(exe) + ".old."
 	entries, err := os.ReadDir(dir)

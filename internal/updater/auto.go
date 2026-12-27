@@ -325,6 +325,9 @@ func (u *Updater) AutoStep(ctx context.Context) (nextWake time.Duration) {
 	if !st.Available || st.Ready || st.Downloading {
 		return 0
 	}
+	if b := ReadBlocked(st.Current); b != nil && b.Version == st.Latest {
+		return 0
+	}
 	if u.IsBusy != nil && u.IsBusy() {
 		return 2 * time.Minute
 	}
