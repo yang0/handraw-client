@@ -121,6 +121,11 @@ async function handlePublishJob(msg) {
       const finalUrl = res.url || res.postUrl || res.draftUrl || "";
       const finalPostUrl = res.postUrl || (finalMode === "publish" && finalStatus === "done" ? finalUrl : "");
       const finalDraftUrl = res.draftUrl || (finalDraftOnly ? finalUrl : "");
+      const hasSavedToDraft = typeof res.savedToDraft === "boolean";
+      const defaultMsg =
+        finalState === "editor_ready" || res.savedToDraft === false
+          ? "已填入编辑页，请核对后手动发布或暂存"
+          : (finalDraftOnly ? "已保存到草稿箱" : "已发布");
 
       sendProgress(platform, {
         status: finalStatus,
@@ -135,8 +140,9 @@ async function handlePublishJob(msg) {
         accountKey: res.accountKey || "",
         updatedExisting: Boolean(res.updatedExisting),
         draftOnly: finalDraftOnly,
+        ...(hasSavedToDraft ? { savedToDraft: res.savedToDraft } : {}),
         progress: finalStatus === "done" ? 100 : (typeof res.progress === "number" ? res.progress : 90),
-        message: res.message || (finalDraftOnly ? "已保存到草稿箱" : "已发布"),
+        message: res.message || defaultMsg,
         error: res.error || "",
       });
       await recordHistory({
@@ -152,7 +158,8 @@ async function handlePublishJob(msg) {
         url: finalUrl,
         postUrl: finalPostUrl,
         draftUrl: finalDraftUrl,
-        message: res.message || (finalDraftOnly ? "已保存到草稿箱" : "已发布"),
+        ...(hasSavedToDraft ? { savedToDraft: res.savedToDraft } : {}),
+        message: res.message || defaultMsg,
         error: res.error || "",
       });
     } catch (err) {

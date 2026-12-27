@@ -216,6 +216,7 @@ function openExternalURL(url) {
 }
 
 export const WX_KEEPALIVE_MIN_EXT_VERSION = "1.0.28";
+export const DOUYIN_MIN_EXT_VERSION = "1.0.30";
 
 export function isPublisherVersionOlder(ver, minVer = WX_KEEPALIVE_MIN_EXT_VERSION) {
   const clean = String(ver || "").trim().replace(/^v/i, "");
@@ -596,7 +597,7 @@ function createPublisherGuidePanel({ getInfo, onInfoUpdate, onCollapse = null, s
     showHeader ? el("div", { class: "pub-guide-head" },
       el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
         el("strong", null, "🧩 3 步安装「手绘风多平台发布助手」扩展"),
-        el("span", { class: "pub-plat-badge" }, "内置免填 Token · 仅存草稿箱")
+        el("span", { class: "pub-plat-badge" }, "内置免填 Token · 仅存草稿箱/待发页")
       ),
       typeof onCollapse === "function"
         ? el("button", { type: "button", class: "btn btn-sm", onClick: onCollapse }, "收起")
@@ -724,6 +725,31 @@ function stripInlineMarkdownForNewspic(raw) {
     .trim();
 }
 
+function stripMarkdownForDouyin(raw) {
+  return stripInlineMarkdownForNewspic(String(raw || "").replace(/^>\s?/gm, ""));
+}
+
+function computeDouyinBodyLength(rawBody, tags) {
+  const clean = stripMarkdownForDouyin(rawBody);
+  const bodyLen = Array.from(clean).length;
+  const seen = new Set();
+  const missingTags = [];
+  for (const t of (Array.isArray(tags) ? tags : [])) {
+    const tag = String(t || "").trim().replace(/^[#＃]+/, "").replace(/\s+/g, "");
+    if (!tag) continue;
+    const key = tag.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const hashTag = `#${tag}`;
+    if (!clean.includes(hashTag)) missingTags.push(hashTag);
+    if (seen.size >= 10) break;
+  }
+  const tagLine = missingTags.join(" ");
+  if (!tagLine) return { totalLen: bodyLen, hasExtraTags: false };
+  const sepLen = clean ? 2 : 0;
+  return { totalLen: bodyLen + sepLen + Array.from(tagLine).length, hasExtraTags: true };
+}
+
 export async function openPublishModal(opts = {}) {
   const media = Array.isArray(opts.media) ? opts.media.filter((m) => m && m.path) : [];
   const initTitle = String(opts.title || "").trim() || "未命名作品";
@@ -748,12 +774,25 @@ export async function openPublishModal(opts = {}) {
             : PLATFORM_DEFS));
   const visibleIds = new Set(visibleDefs.map((d) => d.id));
 
-  const fallbackTargets = Array.isArray(opts.defaultTargets) && opts.defaultTargets.length
-    ? opts.defaultTargets
+  const explicitTargets = Array.isArray(opts.defaultTargets)
+    ? opts.defaultTargets.filter((id) => typeof id === "string" && visibleIds.has(id))
+    : [];
+  const isPlatformSpecificDefault = Boolean(
+    opts.preferDefaultTargets
+    || ((opts.source === "post" || opts.source === "canvas_xhs")
+        && explicitTargets.length === 1
+        && explicitTargets[0] === "douyin")
+  );
+  const fallbackTargets = explicitTargets.length
+    ? explicitTargets
     : (opts.source === "canvas_xhs" || opts.source === "post"
         ? ["xiaohongshu"]
         : ["handraw_web", "weixin", "x_article"]);
-  const selected = new Set(loadSavedPublishTargets(opts.source, visibleIds, fallbackTargets));
+  const selected = new Set(
+    isPlatformSpecificDefault
+      ? explicitTargets
+      : loadSavedPublishTargets(opts.source, visibleIds, fallbackTargets)
+  );
 
   let weixinArticleType = (opts.source === "post" || opts.source === "canvas_xhs") ? "newspic" : "news";
 
@@ -1021,6 +1060,27 @@ export async function openPublishModal(opts = {}) {
 
   const currentWeixinAccountKey = () => String(statusData?.platforms?.weixin?.username || "").trim();
   const getSavedWeixinDraft = () => loadSavedWeixinDraft(draftScopeKey, currentWeixinAccountKey(), weixinArticleType);
+  const isDouyinExtOutdated = () => (
+    Boolean(statusData?.connected)
+    && Boolean(String(statusData?.extensionVersion || "").trim())
+    && isPublisherVersionOlder(statusData.extensionVersion, DOUYIN_MIN_EXT_VERSION)
+  );
+  const douyinExtOutdatedMessage = () => {
+    const extVer = String(statusData?.extensionVersion || "").trim();
+    return `当前发布助手为 v${extVer}，抖音图文需要 v${DOUYIN_MIN_EXT_VERSION}+；请复制 chrome://extensions 打开扩展页，点击「手绘风多平台发布助手」卡片右下角 ↻ 刷新后再试`;
+  };
+  const mergeLocalExtVersionChecks = (checks) => {
+    const next = Array.isArray(checks) ? checks.slice() : [];
+    if (selected.has("douyin") && isDouyinExtOutdated() && !next.some((c) => c?.code === "dy_ext_outdated")) {
+      next.unshift({
+        level: "error",
+        platform: "douyin",
+        code: "dy_ext_outdated",
+        message: douyinExtOutdatedMessage(),
+      });
+    }
+    return next;
+  };
 
   const computeLocalPreflight = () => {
     const list = [];
@@ -1062,6 +1122,14 @@ export async function openPublishModal(opts = {}) {
       if (tLen > 20) list.push({ level: "warn", platform: "xiaohongshu", code: "xhs_title_long", message: `小红书标题 ${tLen} 字，建议 ≤20 字（提交时自动适配）` });
     }
     if (targets.includes("douyin")) {
+      if (isDouyinExtOutdated()) {
+        list.push({
+          level: "error",
+          platform: "douyin",
+          code: "dy_ext_outdated",
+          message: douyinExtOutdatedMessage(),
+        });
+      }
       if (media.length === 0) {
         list.push({ level: "error", platform: "douyin", code: "dy_no_img", message: "抖音图文至少需要 1 张图片" });
       } else if (media.length > 35) {
@@ -1075,9 +1143,16 @@ export async function openPublishModal(opts = {}) {
       if (tLen > 20) {
         list.push({ level: "warn", platform: "douyin", code: "dy_title_long", message: `抖音图文标题 ${tLen} 字，超过 20 字将自动截断` });
       }
-      const bLen = Array.from(stripInlineMarkdownForNewspic(curPlain)).length;
+      const { totalLen: bLen, hasExtraTags } = computeDouyinBodyLength(curPlain, initTags);
       if (bLen > 1000) {
-        list.push({ level: "warn", platform: "douyin", code: "dy_body_long", message: `抖音图文正文 ${bLen} 字，超过 1000 字将自动截断` });
+        list.push({
+          level: "warn",
+          platform: "douyin",
+          code: "dy_body_long",
+          message: hasExtraTags
+            ? `抖音图文正文含话题共 ${bLen} 字，超过 1000 字将自动截断`
+            : `抖音图文正文 ${bLen} 字，超过 1000 字将自动截断`,
+        });
       }
     }
     if (targets.includes("x_post") && media.length > 4) {
@@ -1157,12 +1232,12 @@ export async function openPublishModal(opts = {}) {
           })),
           overrides: {
             weixin: { articleType: weixinArticleType, author: weixinAuthor.trim() },
-            douyin: { title: initTitle, content: curPlain, tags: cleanTags },
+            douyin: { title: initTitle, content: stripMarkdownForDouyin(curPlain), tags: cleanTags },
           },
         });
         if (!body.isConnected || seq !== preflightSeq) return;
         if (Array.isArray(res?.checks)) {
-          preflightChecks = res.checks;
+          preflightChecks = mergeLocalExtVersionChecks(res.checks);
           renderPreflight();
         }
       } catch {
@@ -1231,6 +1306,7 @@ export async function openPublishModal(opts = {}) {
                 renderStatusBar();
                 renderPlatforms();
                 renderWxKeepAliveBar();
+                schedulePreflight();
               } catch (e) { toast(e?.message || "检测失败"); }
             },
           }, "刷新登录态")
@@ -1262,6 +1338,7 @@ export async function openPublishModal(opts = {}) {
           renderGuideHost();
           renderPlatforms();
           renderWxKeepAliveBar();
+          schedulePreflight();
           toast(statusData.connected ? "已连上浏览器发布助手" : "暂未检测到扩展连接，请按引导拖入加载");
         },
       }, "🔄 重检连接") : null
@@ -1570,7 +1647,9 @@ export async function openPublishModal(opts = {}) {
         onChange: () => {
           if (chk.checked) selected.add(def.id);
           else selected.delete(def.id);
-          savePublishTargets(opts.source, selected);
+          if (!isPlatformSpecificDefault) {
+            savePublishTargets(opts.source, selected);
+          }
           renderPlatforms();
           renderTuning();
           schedulePreflight();
@@ -1593,6 +1672,22 @@ export async function openPublishModal(opts = {}) {
             revealInstallGuide();
           },
         }, "需安装发布助手 · 查看 3 步引导 ↑");
+      } else if (def.id === "douyin" && isDouyinExtOutdated()) {
+        authEl = el("button", {
+          type: "button",
+          class: "btn-link-inline",
+          title: douyinExtOutdatedMessage(),
+          onClick: (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            copyText("chrome://extensions").then(() => {
+              toast(`已复制 chrome://extensions，请在浏览器地址栏粘贴并点击 ↻ 刷新扩展至 v${DOUYIN_MIN_EXT_VERSION}+`);
+            }).catch(() => {
+              toast(douyinExtOutdatedMessage());
+            });
+            openPublisherSetupModal(statusData, { stacked: true });
+          },
+        }, `需刷新扩展至 v${DOUYIN_MIN_EXT_VERSION}`);
       } else if (auth.isAuthenticated) {
         authEl = el("span", { class: "pub-auth-ok" }, `✓ ${auth.username || "已登录"}`);
       } else {
@@ -1677,6 +1772,13 @@ export async function openPublishModal(opts = {}) {
         ? "微信公众号（贴图）"
         : def.name;
 
+      const isEditorReady = r.state === "editor_ready"
+        || r.savedToDraft === false
+        || (pid === "douyin" && r.draftOnly && r.savedToDraft !== true);
+      const urlActionLabel = isEditorReady
+        ? "打开待发页 ↗"
+        : (r.draftOnly ? "打开草稿箱 ↗" : "查看帖子 ↗");
+
       const row = el("div", { class: "pub-prog-row is-" + (r.status || "pending") },
         el("div", { class: "pub-prog-main" },
           el("span", { class: "pub-prog-name" }, `${stIcon} ${def.icon} ${progName}`),
@@ -1687,7 +1789,7 @@ export async function openPublishModal(opts = {}) {
             type: "button",
             class: "btn btn-sm btn-primary",
             onClick: () => openExternalURL(url),
-          }, r.draftOnly ? "打开草稿箱 ↗" : "查看帖子 ↗") : null,
+          }, urlActionLabel) : null,
           (r.status === "error" || r.status === "uncertain") ? el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -1747,13 +1849,22 @@ export async function openPublishModal(opts = {}) {
       toast("请至少勾选一个目标平台");
       return;
     }
-    if (!overrideTargets) {
+    if (!overrideTargets && !isPlatformSpecificDefault) {
       savePublishTargets(opts.source, selected);
     }
     const needsExt = targets.some((t) => t !== "handraw_web");
     if (needsExt && !statusData.connected) {
       revealInstallGuide();
       toast("请先按上方 3 步安装引导加载「手绘风多平台发布助手」浏览器插件");
+      return;
+    }
+    if (targets.includes("douyin") && isDouyinExtOutdated()) {
+      copyText("chrome://extensions").then(() => {
+        toast(`已复制 chrome://extensions，请在浏览器地址栏粘贴并点击 ↻ 刷新「手绘风多平台发布助手」至 v${DOUYIN_MIN_EXT_VERSION}+`);
+      }).catch(() => {
+        toast(douyinExtOutdatedMessage());
+      });
+      revealInstallGuide();
       return;
     }
     if (targets.includes("xiaohongshu") && media.length === 0) {
@@ -1769,9 +1880,9 @@ export async function openPublishModal(opts = {}) {
     syncSubmitBtn();
     try {
       const cleanTags = initTags.map((t) => String(t).replace(/^[#＃]+/, "").trim()).filter(Boolean);
-      const xhsTitle = defaultXhsTitle(initTitle);
+      const noteTitle = defaultXhsTitle(initTitle);
       const xhsBody = Array.from(curPlain).slice(0, 960).join("");
-      const dyBody = Array.from(curPlain).slice(0, 1000).join("");
+      const dyBody = Array.from(stripMarkdownForDouyin(curPlain)).slice(0, 1000).join("");
       const xPostText = [initTitle, Array.from(curPlain).slice(0, 200).join("")].filter(Boolean).join("\n\n");
       const savedWxDraft = weixinArticleType === "news" ? getSavedWeixinDraft() : null;
       const useExistingDraftId = (weixinArticleType === "news" && weixinUpdateExisting && savedWxDraft?.draftId) ? savedWxDraft.draftId : "";
@@ -1808,7 +1919,7 @@ export async function openPublishModal(opts = {}) {
             articleType: weixinArticleType,
             ...(weixinArticleType === "newspic"
               ? {
-                  title: xhsTitle,
+                  title: noteTitle,
                   tags: cleanTags,
                   content: "",
                   appMsgId: "",
@@ -1824,13 +1935,13 @@ export async function openPublishModal(opts = {}) {
             ...(typeof platformCoverChoice.weixin === "number" ? { coverMediaIdx: platformCoverChoice.weixin } : {}),
           },
           xiaohongshu: {
-            title: xhsTitle,
+            title: noteTitle,
             content: xhsBody,
             tags: cleanTags,
             ...(typeof platformCoverChoice.xiaohongshu === "number" ? { coverMediaIdx: platformCoverChoice.xiaohongshu } : {}),
           },
           douyin: {
-            title: xhsTitle,
+            title: noteTitle,
             content: dyBody,
             tags: cleanTags,
             ...(typeof platformCoverChoice.douyin === "number" ? { coverMediaIdx: platformCoverChoice.douyin } : {}),
@@ -2033,7 +2144,7 @@ export async function openPublishModal(opts = {}) {
       plainLen > 0 ? `已带入正文 ${plainLen} 字` : "无正文",
       initTags.length > 0 ? `${initTags.length} 个话题` : "",
       `${media.length} 张配图`,
-      "外部平台仅写入草稿箱，绝不自动群发",
+      "外部平台仅写入草稿箱/待发编辑页，绝不自动群发",
     ].filter(Boolean);
     const missingCoverNotice = needsArticleCoverConfirm()
       ? el("div", {
@@ -2041,8 +2152,8 @@ export async function openPublishModal(opts = {}) {
           style: {
             alignSelf: "flex-start",
             marginTop: "2px",
-            background: "color-mix(in srgb, #d97706 12%, var(--surface))",
-            borderColor: "color-mix(in srgb, #d97706 35%, var(--line))",
+            background: "rgba(217, 119, 6, 0.12)",
+            borderColor: "rgba(217, 119, 6, 0.35)",
             color: "#9a5404",
             fontSize: "11.5px",
           },
@@ -2094,7 +2205,7 @@ export async function openPublishModal(opts = {}) {
   const pacingTip = el("div", {
     class: "pub-status-bar muted",
     style: { fontSize: "12px", lineHeight: "1.5", justifyContent: "flex-start", gap: "6px" },
-  }, "🛡️ 推荐通过浏览器扩展存入草稿箱再手动检查发布；批量发稿请错峰、避免短时间高频连发，保护账号安全。");
+  }, "🛡️ 推荐通过浏览器扩展存入草稿箱或打开待发编辑页再手动检查发布；批量发稿请错峰、避免短时间高频连发，保护账号安全。");
 
   const body = el("div", { class: "col pub-modal-body", style: { gap: "10px" } },
     ...[
@@ -2150,6 +2261,7 @@ export async function openPublishModal(opts = {}) {
               renderGuideHost();
               renderPlatforms();
               renderWxKeepAliveBar();
+              schedulePreflight();
             }).catch(() => {});
           }
         }
@@ -2157,6 +2269,7 @@ export async function openPublishModal(opts = {}) {
         renderGuideHost();
         renderPlatforms();
         renderWxKeepAliveBar();
+        schedulePreflight();
       }).catch(() => {});
     } else if (ev.event === "job_progress" && ev.jobId && ev.job) {
       if (activeJob && ev.jobId === activeJob.jobId) {
@@ -2211,6 +2324,7 @@ export async function openPublishModal(opts = {}) {
     renderGuideHost();
     renderPlatforms();
     renderWxKeepAliveBar();
+    schedulePreflight();
     if (statusData.connected) {
       api("POST", "/api/publisher/check-auth", {}).then((fresh) => {
         if (!body.isConnected) return;
@@ -2219,6 +2333,7 @@ export async function openPublishModal(opts = {}) {
         renderGuideHost();
         renderPlatforms();
         renderWxKeepAliveBar();
+        schedulePreflight();
       }).catch(() => {});
     }
   } catch {

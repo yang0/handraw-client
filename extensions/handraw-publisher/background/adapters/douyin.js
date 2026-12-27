@@ -13,6 +13,8 @@ const DOUYIN_PLACEHOLDER_USERNAME = "抖音创作者（已登录）";
 
 const DOUYIN_MAX_IMAGES = 35;
 const DOUYIN_MAX_FILE_BYTES = 50 * 1024 * 1024;
+// 12 MiB of base64 chars (multiple of 4 => 9 MiB raw) stays well under Chrome's 64 MiB sendMessage IPC limit.
+const DOUYIN_IPC_CHUNK_B64_CHARS = 12 * 1024 * 1024;
 const DOUYIN_MAX_TITLE_CHARS = 20;
 const DOUYIN_MAX_BODY_CHARS = 1000;
 const DOUYIN_MAX_TAGS = 10;
@@ -40,8 +42,21 @@ function isGifMedia(filename, mime) {
   return lowerMime === "image/gif" || lowerMime.endsWith("/gif") || /\.gif(?:$|\?)/.test(lowerName);
 }
 
-function isLoginUrl(url) {
+function isExplicitLoginUrl(url) {
   return /\/login(?:$|[/?#])|passport\.|\/signin(?:$|[/?#])/i.test(String(url || ""));
+}
+
+function isRootCreatorUrl(url) {
+  try {
+    const u = new URL(String(url || ""));
+    return u.hostname === "creator.douyin.com" && (u.pathname === "" || u.pathname === "/");
+  } catch {
+    return false;
+  }
+}
+
+function isLoginUrl(url) {
+  return isExplicitLoginUrl(url) || isRootCreatorUrl(url);
 }
 
 export function extractDouyinIdentity(json) {
@@ -154,9 +169,10 @@ function trimDouyinTitle(raw) {
 
 function stripMarkdownForDouyin(raw) {
   return String(raw || "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/```[\s\S]*?```/g, "")
     .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/```[^\n]*\n?/g, "")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/^#{1,6}\s+/gm, "")
     .replace(/^>\s?/gm, "")
@@ -200,6 +216,22 @@ function buildDouyinBody(article, overrides) {
       text = bodyChars ? `${bodyChars}\n\n${tagLine}` : tagLine;
     } else if (!text) {
       text = tagChars.slice(0, DOUYIN_MAX_BODY_CHARS).join("");
+    } else {
+      // Reserve space for as many missing hashtags as fit cleanly within 1000 chars.
+      const keptTags = [];
+      let used = 0;
+      for (const tag of missingTags) {
+        const len = Array.from(tag).length + (keptTags.length ? 1 : 0);
+        if (used + len > DOUYIN_MAX_BODY_CHARS - 2) break;
+        keptTags.push(tag);
+        used += len;
+      }
+      if (keptTags.length > 0) {
+        const keptLine = keptTags.join(" ");
+        const keepBudget = DOUYIN_MAX_BODY_CHARS - Array.from(keptLine).length - 2;
+        const bodyChars = keepBudget > 0 ? Array.from(text).slice(0, keepBudget).join("").trimEnd() : "";
+        text = bodyChars ? `${bodyChars}\n\n${keptLine}` : keptLine;
+      }
     }
   }
   return {
@@ -208,99 +240,213 @@ function buildDouyinBody(article, overrides) {
   };
 }
 
+function splitDataUrlBase64(dataUrl, fallbackMime) {
+  const raw = String(dataUrl || "");
+  const commaIdx = raw.indexOf(",");
+  if (commaIdx === -1) {
+    return { mime: fallbackMime || "image/png", base64: raw };
+  }
+  const header = raw.slice(0, commaIdx);
+  const detectedMime = (header.match(/data:([^;]+);/i) || [])[1] || fallbackMime || "image/png";
+  return { mime: detectedMime, base64: raw.slice(commaIdx + 1) };
+}
+
+async function sendFileToComposer(tabId, sessionId, fileId, filename, mime, size, base64) {
+  const totalLen = base64.length;
+  if (totalLen <= DOUYIN_IPC_CHUNK_B64_CHARS) {
+    const res = await chrome.tabs.sendMessage(tabId, {
+      type: "DOUYIN_UPLOAD_FILE",
+      sessionId,
+      fileId,
+      filename,
+      mime,
+      size,
+      data: base64,
+      chunkIndex: 0,
+      totalChunks: 1,
+      done: true,
+    });
+    if (!res?.ok) {
+      throw new Error(res?.error || `发送图片「${filename}」到抖音编辑页失败`);
+    }
+    return;
+  }
+
+  const totalChunks = Math.ceil(totalLen / DOUYIN_IPC_CHUNK_B64_CHARS);
+  for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+    const start = chunkIndex * DOUYIN_IPC_CHUNK_B64_CHARS;
+    const end = Math.min(totalLen, start + DOUYIN_IPC_CHUNK_B64_CHARS);
+    const res = await chrome.tabs.sendMessage(tabId, {
+      type: "DOUYIN_UPLOAD_FILE",
+      sessionId,
+      fileId,
+      filename,
+      mime,
+      size,
+      data: base64.slice(start, end),
+      chunkIndex,
+      totalChunks,
+      done: chunkIndex === totalChunks - 1,
+    });
+    if (!res?.ok) {
+      throw new Error(res?.error || `分片发送图片「${filename}」到抖音编辑页失败`);
+    }
+  }
+}
+
 export async function publishDouyinDraft(jobId, article, overrides, reportProgress) {
-  reportProgress("running", "正在准备抖音图文素材…", 5);
+  reportProgress("running", "正在检查抖音图文素材与登录态…", 5);
   const rawMedia = Array.isArray(article.media) ? article.media : [];
   if (rawMedia.length === 0) {
     throw new Error("抖音图文作品至少需要 1 张图片");
   }
 
-  let skippedGifCount = 0;
-  let skippedOversizeCount = 0;
-  const candidateMedia = [];
-  for (const m of rawMedia) {
-    if (isGifMedia(m?.filename, m?.mime)) {
-      skippedGifCount++;
-      continue;
-    }
-    candidateMedia.push(m);
-    if (candidateMedia.length >= DOUYIN_MAX_IMAGES) break;
-  }
-
-  if (candidateMedia.length === 0) {
+  // Fast pre-check before auth/tab open: fail immediately if every entry is already known to be GIF.
+  const nonMetaGifCount = rawMedia.filter((m) => !isGifMedia(m?.filename, m?.mime)).length;
+  if (nonMetaGifCount === 0) {
     throw new Error("抖音图文不支持 GIF 格式，请提供 JPG / PNG / WebP 等静态图片");
   }
 
-  const files = [];
-  for (let i = 0; i < candidateMedia.length; i++) {
-    const m = candidateMedia[i];
-    reportProgress(
-      "running",
-      `正在读取本地图片 ${i + 1}/${candidateMedia.length}…`,
-      8 + Math.round(((i + 1) / candidateMedia.length) * 32)
-    );
-    const { blob, filename, mime } = await fetchJobMedia(jobId, m.idx, m.filename, m.mime);
-    if (isGifMedia(filename, mime)) {
-      skippedGifCount++;
-      continue;
-    }
-    if (blob.size > DOUYIN_MAX_FILE_BYTES) {
-      skippedOversizeCount++;
-      continue;
-    }
-    const dataUrl = await blobToDataUrl(blob);
-    files.push({ dataUrl, filename, mime });
-  }
-
-  if (files.length === 0) {
-    const reasons = [];
-    if (skippedGifCount > 0) reasons.push(`跳过 ${skippedGifCount} 张不支持的 GIF`);
-    if (skippedOversizeCount > 0) reasons.push(`跳过 ${skippedOversizeCount} 张超过 50MB 的图片`);
-    throw new Error(`没有可上传到抖音图文的有效图片${reasons.length ? `（${reasons.join("，")}）` : ""}`);
-  }
-
-  const skipNotes = [];
-  if (skippedGifCount > 0) skipNotes.push(`已跳过 ${skippedGifCount} 张不支持的 GIF`);
-  if (skippedOversizeCount > 0) skipNotes.push(`已跳过 ${skippedOversizeCount} 张超过 50MB 的图片`);
-  if (skipNotes.length > 0) {
-    reportProgress("running", `${skipNotes.join("，")}，准备上传 ${files.length} 张图片…`, 42);
-  }
-
-  reportProgress("running", "正在打开抖音创作者中心…", 45);
-  const tab = await chrome.tabs.create({ url: DOUYIN_UPLOAD_URL, active: true });
-  await waitForTabComplete(tab.id, 25000);
-  const tabInfo = await chrome.tabs.get(tab.id);
-  if (isLoginUrl(tabInfo.url)) {
+  // Check login state BEFORE reading or base64-encoding up to 35 images.
+  const auth = await checkDouyinAuth();
+  if (!auth?.isAuthenticated) {
     throw new Error(`抖音创作者中心未登录，请前往 ${DOUYIN_CREATOR_URL} 登录后重试`);
   }
 
-  reportProgress("running", "正在注入图片并填写标题与正文…", 60);
+  reportProgress("running", "正在打开抖音创作者中心…", 15);
+  const tab = await chrome.tabs.create({ url: DOUYIN_UPLOAD_URL, active: true });
+  await waitForTabComplete(tab.id, 25000);
+  const tabInfo = await chrome.tabs.get(tab.id);
+  if (isExplicitLoginUrl(tabInfo.url)) {
+    throw new Error(`抖音创作者中心未登录，请前往 ${DOUYIN_CREATOR_URL} 登录后重试`);
+  }
+  if (isRootCreatorUrl(tabInfo.url)) {
+    // Re-check auth when redirected to root creator.douyin.com/ and let composer also inspect DOM.
+    const liveAuth = await checkDouyinAuth();
+    if (!liveAuth?.isAuthenticated) {
+      throw new Error(`抖音创作者中心未登录，请前往 ${DOUYIN_CREATOR_URL} 登录后重试`);
+    }
+  }
+
   await chrome.scripting.executeScript({
     target: { tabId: tab.id },
     files: ["content/douyin-composer.js"],
   });
 
-  const { content, tags } = buildDouyinBody(article, overrides);
-  const payload = {
-    title: trimDouyinTitle(overrides?.title || article.title || ""),
-    content,
-    tags,
-    files,
-    saveDraft: false,
-  };
-
-  const res = await chrome.tabs.sendMessage(tab.id, { type: "DOUYIN_FILL_AND_SAVE_DRAFT", payload });
-  if (!res?.ok) {
-    throw new Error(res?.error || "抖音图文页面填充失败，请检查打开的创作者中心标签页");
+  const sessionId = `dy_${jobId || "job"}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const beginRes = await chrome.tabs.sendMessage(tab.id, {
+    type: "DOUYIN_UPLOAD_BEGIN",
+    sessionId,
+    maxFiles: DOUYIN_MAX_IMAGES,
+    maxFileBytes: DOUYIN_MAX_FILE_BYTES,
+  });
+  if (!beginRes?.ok) {
+    throw new Error(beginRes?.error || "初始化抖音图文上传会话失败，请检查打开的创作者中心标签页");
   }
 
-  const finalTabInfo = await chrome.tabs.get(tab.id).catch(() => tabInfo);
-  const draftUrl = res.url || finalTabInfo?.url || DOUYIN_UPLOAD_URL;
-  const suffix = skipNotes.length > 0 ? `（${skipNotes.join("，")}）` : "";
+  let fillSent = false;
+  let stagedCount = 0;
+  let skippedGifCount = 0;
+  let skippedOversizeCount = 0;
+  let truncatedCount = 0;
 
-  return {
-    draftUrl,
-    draftOnly: true,
-    message: `已上传 ${files.length} 张图片并填入标题与正文，请在打开的抖音创作者页核对话题与封面后手动点击「发布」或「暂存离开」${suffix}`,
-  };
+  try {
+    // Stream one image at a time (and chunk large files) to stay under Chrome's 64 MiB IPC limit
+    // and backfill from item #36+ when runtime GIF or oversize checks skip earlier entries.
+    const totalCandidates = rawMedia.length;
+    for (let i = 0; i < totalCandidates; i++) {
+      const m = rawMedia[i];
+      if (isGifMedia(m?.filename, m?.mime)) {
+        skippedGifCount++;
+        continue;
+      }
+      if (stagedCount >= DOUYIN_MAX_IMAGES) {
+        truncatedCount++;
+        continue;
+      }
+      const progress = 20 + Math.round(((i + 1) / totalCandidates) * 40);
+      reportProgress(
+        "running",
+        `正在准备并发送第 ${stagedCount + 1} 张图片（${i + 1}/${totalCandidates}）…`,
+        progress
+      );
+      const { blob, filename, mime } = await fetchJobMedia(jobId, m.idx, m.filename, m.mime);
+      if (isGifMedia(filename, mime)) {
+        skippedGifCount++;
+        continue;
+      }
+      if (blob.size > DOUYIN_MAX_FILE_BYTES) {
+        skippedOversizeCount++;
+        continue;
+      }
+      const dataUrl = await blobToDataUrl(blob);
+      const { mime: resolvedMime, base64 } = splitDataUrlBase64(dataUrl, mime);
+      await sendFileToComposer(
+        tab.id,
+        sessionId,
+        `f_${i}_${m.idx}`,
+        filename,
+        resolvedMime,
+        blob.size,
+        base64
+      );
+      stagedCount++;
+    }
+
+    if (stagedCount === 0) {
+      const reasons = [];
+      if (skippedGifCount > 0) reasons.push(`跳过 ${skippedGifCount} 张不支持的 GIF`);
+      if (skippedOversizeCount > 0) reasons.push(`跳过 ${skippedOversizeCount} 张超过 50MB 的图片`);
+      throw new Error(`没有可上传到抖音图文的有效图片${reasons.length ? `（${reasons.join("，")}）` : ""}`);
+    }
+
+    const skipNotes = [];
+    if (skippedGifCount > 0) skipNotes.push(`已跳过 ${skippedGifCount} 张不支持的 GIF`);
+    if (skippedOversizeCount > 0) skipNotes.push(`已跳过 ${skippedOversizeCount} 张超过 50MB 的图片`);
+    if (truncatedCount > 0) skipNotes.push(`已忽略超出 35 张上限的 ${truncatedCount} 张图片`);
+    if (skipNotes.length > 0) {
+      reportProgress("running", `${skipNotes.join("，")}，准备注入 ${stagedCount} 张图片…`, 62);
+    }
+
+    reportProgress("running", "正在注入图片、等待上传完成并填写标题与正文…", 65);
+    const { content, tags } = buildDouyinBody(article, overrides);
+    const payload = {
+      sessionId,
+      title: trimDouyinTitle(overrides?.title || article.title || ""),
+      content,
+      tags,
+      expectedCount: stagedCount,
+      saveDraft: false,
+    };
+
+    fillSent = true;
+    const res = await chrome.tabs.sendMessage(tab.id, { type: "DOUYIN_FILL_AND_SAVE_DRAFT", payload });
+    if (!res?.ok) {
+      throw new Error(res?.error || "抖音图文页面填充失败，请检查打开的创作者中心标签页");
+    }
+
+    const finalTabInfo = await chrome.tabs.get(tab.id).catch(() => tabInfo);
+    const draftUrl = res.url || finalTabInfo?.url || DOUYIN_UPLOAD_URL;
+    const suffix = skipNotes.length > 0 ? `（${skipNotes.join("，")}）` : "";
+    const uploadedCount = typeof res.uploadedCount === "number" ? res.uploadedCount : null;
+    const uploadSummary = res.uploadUnverified
+      ? `已注入 ${stagedCount} 张图片（未能自动校验缩略图数量，请核对）`
+      : `已上传 ${uploadedCount ?? stagedCount}/${stagedCount} 张图片`;
+
+    return {
+      draftUrl,
+      url: draftUrl,
+      draftOnly: true,
+      savedToDraft: false,
+      state: "editor_ready",
+      uploadedCount: uploadedCount ?? stagedCount,
+      expectedCount: stagedCount,
+      message: `${uploadSummary}并填入标题与正文，请在打开的抖音创作者页核对话题与封面后手动点击「发布」或「暂存离开」${suffix}`,
+    };
+  } catch (err) {
+    if (!fillSent) {
+      await chrome.tabs.sendMessage(tab.id, { type: "DOUYIN_UPLOAD_ABORT", sessionId }).catch(() => {});
+    }
+    throw err;
+  }
 }

@@ -1220,7 +1220,7 @@ async function drawLocal(stage, ctx, root) {
           const media = [];
           for (const run of pickedRuns) {
             for (const im of (run.images || [])) {
-              if (im.status === "done" && im.path && media.length < 20) {
+              if (im.status === "done" && im.path && media.length < 35) {
                 const idx = media.length;
                 media.push({
                   path: im.path,
@@ -3623,7 +3623,7 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
     title: "将本组作品直接同步到小红书、抖音图文、微信公众号贴图（小绿书）等平台草稿箱/待发编辑页",
     onClick: () => {
       if (!doneImages.length) { toast("暂无可用成图"); return; }
-      const media = doneImages.slice(0, 20).map((im, idx) => ({
+      const media = doneImages.slice(0, 35).map((im, idx) => ({
         path: im.path,
         role: idx === 0 ? "cover" : "slide",
         filename: String(im.path || "").split(/[\\/]/).pop() || `slide_${idx + 1}.png`,
