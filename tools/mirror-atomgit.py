@@ -9,16 +9,16 @@ Notes:
     - AtomGit's built-in Pull Mirror from GitHub handles git commits/tags;
       this script mirrors Release metadata and signed binary attachments when
       ATOMGIT_TOKEN is configured.
-    - Idempotent: if the tag already has an AtomGit Release, its title/body are
-      updated and existing attachments with matching names are replaced cleanly.
+    - Release attachments use AtomGit / GitCode's 2-step pre-signed upload flow:
+        1) GET /repos/{owner}/{repo}/releases/{tag}/upload_url?file_name={name}
+        2) PUT <url> with the returned headers and raw file body
+    - Idempotent: if the tag already has an AtomGit Release, its metadata is
+      updated and existing attachments matching uploaded filenames are deleted
+      before re-uploading.
     - Binaries are uploaded first and integrity manifests (SHA256SUMS /
       SHA256SUMS.sig) last (#906).
-    - Attachment upload uses curl stdin config (-K -) so the bearer token never
-      appears in process command-line arguments (#177).
-    - AtomGit's v5 attachment upload endpoint follows the GitCode v5 API schema
-      (/repos/{owner}/{repo}/releases/{tag}/upload_file or
-      /repos/{owner}/{repo}/releases/{id}/attach_files); verify against your
-      account token permissions when enabling automated Action uploads.
+    - Tokens and pre-signed header values are passed to curl via stdin (-K -)
+      so credentials never appear in process command-line arguments (#177).
 """
 from __future__ import annotations
 
@@ -34,6 +34,14 @@ from pathlib import Path
 from typing import Any
 
 API_BASE = "https://api.atomgit.com/api/v5"
+
+
+def _scrub(text: str, *secrets: str) -> str:
+    out = text or ""
+    for s in secrets:
+        if s:
+            out = out.replace(s, "***")
+    return out
 
 
 def _api(method: str, path: str, token: str, payload: dict[str, Any] | None = None) -> tuple[int, Any]:
@@ -57,17 +65,80 @@ def _api(method: str, path: str, token: str, payload: dict[str, Any] | None = No
         try:
             parsed = json.loads(raw) if raw.strip() else {}
         except Exception:
-            parsed = {"raw": raw[:300]}
+            parsed = {"raw": _scrub(raw[:300], token)}
         return exc.code, parsed
 
 
-def _upload_attachment(owner: str, repo: str, release_id: int | str, token: str, file_path: Path) -> None:
-    url = f"{API_BASE}/repos/{owner}/{repo}/releases/{release_id}/attach_files"
-    # Pass the bearer token via curl stdin config (-K -) so it never appears in
-    # process command-line arguments (#177).
-    curl_cfg = f'header = "Authorization: Bearer {token}"\n'
+def _curl_escape(val: str) -> str:
+    return val.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "")
+
+
+def _upload_attachment(
+    owner: str,
+    repo: str,
+    tag: str,
+    token: str,
+    file_path: Path,
+    old_attach_ids: list[str] | None = None,
+) -> None:
+    esc_tag = urllib.parse.quote(tag, safe="")
+    esc_name = urllib.parse.quote(file_path.name, safe="")
     for attempt in range(1, 4):
         t0 = time.monotonic()
+        u_status, u_info = _api(
+            "GET",
+            f"/repos/{owner}/{repo}/releases/{esc_tag}/upload_url?file_name={esc_name}",
+            token,
+        )
+        upload_url = ""
+        upload_headers: dict[str, Any] = {}
+        if u_status == 200 and isinstance(u_info, dict):
+            upload_url = str(u_info.get("url") or u_info.get("upload_url") or "").strip()
+            raw_hdrs = u_info.get("headers")
+            if isinstance(raw_hdrs, dict):
+                upload_headers = raw_hdrs
+        if not upload_url:
+            detail = _scrub(json.dumps(u_info, ensure_ascii=False)[:300], token)
+            print(
+                f"  -> attempt {attempt}/3 failed getting upload_url for {file_path.name} "
+                f"(status={u_status}): {detail}",
+                flush=True,
+            )
+            if attempt == 3:
+                raise RuntimeError(f"upload_url for {file_path.name} failed ({u_status}): {detail}")
+            time.sleep(3 * attempt)
+            continue
+
+        # Only delete existing matching attachments AFTER obtaining a valid pre-signed
+        # upload_url so an API/permission error never wipes live release assets.
+        if old_attach_ids:
+            for att_id in list(old_attach_ids):
+                esc_id = urllib.parse.quote(att_id, safe="")
+                d_status, d_resp = _api(
+                    "DELETE",
+                    f"/repos/{owner}/{repo}/releases/{esc_tag}/attach_files/{esc_id}",
+                    token,
+                )
+                if d_status not in (200, 204, 404):
+                    detail = _scrub(json.dumps(d_resp, ensure_ascii=False)[:300], token)
+                    raise RuntimeError(f"delete existing attachment {file_path.name} ({att_id}) failed ({d_status}): {detail}")
+            old_attach_ids.clear()
+
+        cfg_lines = [f'url = "{_curl_escape(upload_url)}"']
+        has_content_type = False
+        for k, v in upload_headers.items():
+            key = str(k).strip()
+            if not key or v is None:
+                continue
+            if key.lower() == "content-type":
+                has_content_type = True
+            if key.lower() == "host":
+                continue
+            cfg_lines.append(f'header = "{_curl_escape(key)}: {_curl_escape(str(v))}"')
+        if not has_content_type:
+            cfg_lines.append('header = "Content-Type: application/octet-stream"')
+        curl_cfg = "\n".join(cfg_lines) + "\n"
+
         proc = subprocess.run(
             [
                 "curl",
@@ -85,11 +156,8 @@ def _upload_attachment(owner: str, repo: str, release_id: int | str, token: str,
                 "300",
                 "-K",
                 "-",
-                "-X",
-                "POST",
-                url,
-                "-F",
-                f"file=@{file_path}",
+                "-T",
+                str(file_path),
             ],
             input=curl_cfg,
             capture_output=True,
@@ -99,9 +167,9 @@ def _upload_attachment(owner: str, repo: str, release_id: int | str, token: str,
         if proc.returncode == 0:
             print(f"  -> uploaded {file_path.name} in {elapsed:.1f}s", flush=True)
             return
-        err_msg = (proc.stderr or proc.stdout or "").replace(token, "***").strip()
+        err_msg = _scrub((proc.stderr or proc.stdout or "").strip(), token, upload_url)
         print(
-            f"  -> attempt {attempt}/3 failed for {file_path.name} after {elapsed:.1f}s "
+            f"  -> attempt {attempt}/3 failed PUT for {file_path.name} after {elapsed:.1f}s "
             f"(rc={proc.returncode}): {err_msg[:300]}",
             flush=True,
         )
@@ -138,33 +206,25 @@ def main() -> int:
     if not files:
         raise RuntimeError(f"no artifacts found in {art_dir}")
 
-    # Check if release already exists for this tag.
     esc_tag = urllib.parse.quote(tag, safe="")
     status, existing = _api("GET", f"/repos/{owner}/{repo}/releases/tags/{esc_tag}", token)
-    release_ref: int | str
-    existing_by_name: dict[str, list[int]] = {}
-    if status == 200 and isinstance(existing, dict) and (existing.get("id") or existing.get("tag_name")):
-        release_ref = int(existing["id"]) if existing.get("id") else str(existing["tag_name"])
-        print(f"Updating existing AtomGit release ref={release_ref} for {tag}", flush=True)
-        _api(
+    existing_by_name: dict[str, list[str]] = {}
+    if status == 200 and isinstance(existing, dict) and existing.get("tag_name"):
+        print(f"Updating existing AtomGit release {tag}", flush=True)
+        p_status, p_resp = _api(
             "PATCH",
-            f"/repos/{owner}/{repo}/releases/{release_ref}",
+            f"/repos/{owner}/{repo}/releases/{esc_tag}",
             token,
             {"tag_name": tag, "name": f"手绘风 {tag}", "body": notes, "prerelease": False},
         )
-        # Collect ALL existing attachment IDs per filename so duplicates are deleted (#906).
-        a_status, cur_att = _api("GET", f"/repos/{owner}/{repo}/releases/{release_ref}/attach_files?per_page=100", token)
-        if a_status == 200 and isinstance(cur_att, list):
-            for item in cur_att:
-                if isinstance(item, dict) and item.get("name") and item.get("id"):
-                    existing_by_name.setdefault(str(item["name"]), []).append(int(item["id"]))
-        elif isinstance(existing.get("assets"), list):
+        if p_status not in (200, 201, 204):
+            detail = _scrub(json.dumps(p_resp, ensure_ascii=False)[:300], token)
+            raise RuntimeError(f"update AtomGit release {tag} failed ({p_status}): {detail}")
+
+        if isinstance(existing.get("assets"), list):
             for item in existing["assets"]:
-                if isinstance(item, dict) and item.get("type") == "attach" and item.get("name") and item.get("id"):
-                    existing_by_name.setdefault(str(item["name"]), []).append(int(item["id"]))
-        for fp in files:
-            for att_id in existing_by_name.get(fp.name, []):
-                _api("DELETE", f"/repos/{owner}/{repo}/releases/{release_ref}/attach_files/{att_id}", token)
+                if isinstance(item, dict) and item.get("type") == "attach" and item.get("name") and item.get("id") is not None:
+                    existing_by_name.setdefault(str(item["name"]), []).append(str(item["id"]))
     else:
         c_status, created = _api(
             "POST",
@@ -178,14 +238,14 @@ def main() -> int:
                 "target_commitish": "main",
             },
         )
-        if c_status not in (200, 201) or not isinstance(created, dict) or not (created.get("id") or created.get("tag_name")):
-            raise RuntimeError(f"create AtomGit release failed ({c_status}): {created}")
-        release_ref = int(created["id"]) if created.get("id") else str(created["tag_name"])
-        print(f"Created AtomGit release ref={release_ref} for {tag}", flush=True)
+        if c_status not in (200, 201) or not isinstance(created, dict) or not created.get("tag_name"):
+            detail = _scrub(json.dumps(created, ensure_ascii=False)[:300], token)
+            raise RuntimeError(f"create AtomGit release failed ({c_status}): {detail}")
+        print(f"Created AtomGit release {tag}", flush=True)
 
     for fp in files:
-        print(f"Uploading {fp.name} ({fp.stat().st_size} bytes) to AtomGit release {release_ref}...", flush=True)
-        _upload_attachment(owner, repo, release_ref, token, fp)
+        print(f"Uploading {fp.name} ({fp.stat().st_size} bytes) to AtomGit release {tag}...", flush=True)
+        _upload_attachment(owner, repo, tag, token, fp, existing_by_name.get(fp.name))
 
     print(f"AtomGit release mirror complete: https://atomgit.com/{owner}/{repo}/releases/tag/{tag}", flush=True)
     return 0
