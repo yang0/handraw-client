@@ -4848,9 +4848,12 @@ export async function renderArticle(root, ctx, params = {}) {
                 if (p.runInit) {
                   runInitAgents("");
                 } else if (p.autoRun) {
-                  state.aiMode = p.mode || "advise";
-                  renderCopilotPanel();
-                  runAiCopilot(p.template, p.mode || "advise");
+                  const targetMode = p.mode || "advise";
+                  state.aiMode = targetMode;
+                  runAiArticleEdit({
+                    instructionOverride: p.template,
+                    modeOverride: targetMode,
+                  });
                 } else {
                   applyWriteTemplate(p.template, { outline: p.outline, useRef: p.useRef });
                 }

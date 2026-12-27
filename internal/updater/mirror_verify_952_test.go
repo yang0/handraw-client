@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestMetadataMirrorPairsPrefersOfficialAndKeepsOriginsCoupled(t *testing.T) {
@@ -226,5 +227,160 @@ func TestDownloadRemainsStrictlyFailClosedWhenAllMirrorsHaveBadSignature(t *test
 	}
 	if u.Status().Ready {
 		t.Fatalf("unverified update must never become Ready")
+	}
+}
+
+func TestEnrichedAssetRestoresDomesticMirrorsForFallbackFeeds(t *testing.T) {
+	// 1. Release discovered via GitHub API fallback (no mirrors[] in payload):
+	//    must synthesize Gitee + handraw-style.com ahead of GitHub.
+	ghRel := &Release{
+		Tag:  "v0.7.0",
+		Feed: "https://api.github.com/repos/yang0/handraw-client/releases/latest",
+	}
+	ghBin := Asset{
+		Name: "handraw-windows-amd64.exe",
+		URL:  "https://github.com/yang0/handraw-client/releases/download/v0.7.0/handraw-windows-amd64.exe",
+	}
+	binURLs := assetURLs(enrichedAsset(ghRel, ghBin))
+	if len(binURLs) != 3 {
+		t.Fatalf("expected 3 binary URLs after enrichment, got %v", binURLs)
+	}
+	if !strings.Contains(binURLs[0], "gitee.com/") || !strings.Contains(binURLs[1], "handraw-style.com/") || !strings.Contains(binURLs[2], "github.com/") {
+		t.Fatalf("expected gitee -> handraw-style.com -> github order, got %v", binURLs)
+	}
+
+	// 2. Official latest.json intentionally omits Gitee from SHA256SUMS/sig for
+	//    <0.7.0 safety; >=0.7.0 enriches Gitee as secondary coupled fallback
+	//    while keeping handraw-style.com strictly first.
+	officialRel := &Release{
+		Tag:  "v0.7.0",
+		Feed: "https://handraw-style.com/static/client/latest.json",
+	}
+	sumsA := enrichedAsset(officialRel, Asset{
+		Name: "SHA256SUMS",
+		URL:  "https://handraw-style.com/static/client/v0.7.0/SHA256SUMS",
+		Mirrors: []string{
+			"https://handraw-style.com/static/client/v0.7.0/SHA256SUMS",
+			"https://github.com/yang0/handraw-client/releases/download/v0.7.0/SHA256SUMS",
+		},
+	})
+	sigA := enrichedAsset(officialRel, Asset{
+		Name: "SHA256SUMS.sig",
+		URL:  "https://handraw-style.com/static/client/v0.7.0/SHA256SUMS.sig",
+		Mirrors: []string{
+			"https://handraw-style.com/static/client/v0.7.0/SHA256SUMS.sig",
+			"https://github.com/yang0/handraw-client/releases/download/v0.7.0/SHA256SUMS.sig",
+		},
+	})
+	pairs := metadataMirrorPairs(sumsA, sigA, officialRel.Feed)
+	if len(pairs) != 3 {
+		t.Fatalf("expected 3 coupled metadata pairs, got %+v", pairs)
+	}
+	if !strings.Contains(pairs[0][0], "handraw-style.com/") || !strings.Contains(pairs[1][0], "gitee.com/") || !strings.Contains(pairs[2][0], "github.com/") {
+		t.Fatalf("expected handraw-style.com -> gitee.com -> github.com metadata pairs, got %+v", pairs)
+	}
+
+	// 3. Non-official / localhost test server releases must remain untouched.
+	localRel := &Release{
+		Tag:  "v0.7.0",
+		Feed: "http://127.0.0.1:9999/latest.json",
+	}
+	localAsset := Asset{
+		Name: "handraw-windows-amd64.exe",
+		URL:  "http://127.0.0.1:9999/handraw-windows-amd64.exe",
+	}
+	gotLocal := enrichedAsset(localRel, localAsset)
+	if len(gotLocal.Mirrors) != 0 || gotLocal.URL != localAsset.URL {
+		t.Fatalf("expected localhost test asset unchanged, got %+v", gotLocal)
+	}
+}
+
+func TestFetchVerifiedSumsStallTimeoutFailsOverToNextMirror(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origPub := PublicKey
+	PublicKey = base64.StdEncoding.EncodeToString(pub)
+	t.Cleanup(func() { PublicKey = origPub })
+
+	sumsText := fmt.Sprintf("%s  handraw-windows-amd64.exe\n", strings.Repeat("a", 64))
+	sigB64 := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, append([]byte("handraw release 0.7.0\n"), []byte(sumsText)...)))
+
+	stalledSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer stalledSrv.Close()
+
+	healthySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/SHA256SUMS":
+			_, _ = w.Write([]byte(sumsText))
+		case "/SHA256SUMS.sig":
+			_, _ = w.Write([]byte(sigB64))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer healthySrv.Close()
+
+	u := New("v0.6.67", t.TempDir())
+	u.HTTP = &http.Client{Timeout: 30 * time.Second}
+	u.DownloadStallTimeout = 150 * time.Millisecond
+
+	sumsA := Asset{
+		Name:    "SHA256SUMS",
+		Mirrors: []string{stalledSrv.URL + "/SHA256SUMS", healthySrv.URL + "/SHA256SUMS"},
+	}
+	sigA := Asset{
+		Name:    "SHA256SUMS.sig",
+		Mirrors: []string{stalledSrv.URL + "/SHA256SUMS.sig", healthySrv.URL + "/SHA256SUMS.sig"},
+	}
+
+	start := time.Now()
+	table, err := u.fetchVerifiedSums(context.Background(), "0.7.0", sumsA, sigA, "")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("expected fetchVerifiedSums to fail over after stall timeout, got err=%v", err)
+	}
+	if table["handraw-windows-amd64.exe"] != strings.Repeat("a", 64) {
+		t.Fatalf("unexpected checksum table: %+v", table)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("expected prompt stall failover in getLimit, took %v", elapsed)
+	}
+}
+
+func TestMultiMirrorNetworkFailurePreservesAllMirrorHosts(t *testing.T) {
+	srv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "mirror1 bad gateway", http.StatusBadGateway)
+	}))
+	defer srv1.Close()
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "mirror2 unavailable", http.StatusServiceUnavailable)
+	}))
+	defer srv2.Close()
+
+	u := New("v0.7.0", t.TempDir())
+	err := u.downloadVerifiedToFileAny(
+		context.Background(),
+		[]string{srv1.URL + "/bin", srv2.URL + "/bin"},
+		t.TempDir()+"/out.bin",
+		maxBinaryBytes,
+		strings.Repeat("b", 64),
+		nil,
+	)
+	if err == nil {
+		t.Fatalf("expected combined mirror failure error")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, hostOf(srv1.URL)) || !strings.Contains(msg, hostOf(srv2.URL)) {
+		t.Fatalf("expected both mirror hosts in error message, got %q", msg)
+	}
+	if !strings.Contains(msg, "502") || !strings.Contains(msg, "503") {
+		t.Fatalf("expected both mirror HTTP statuses in error message, got %q", msg)
 	}
 }
