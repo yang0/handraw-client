@@ -2305,6 +2305,9 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 				}
 				if it.orderedComicText {
 					siteTheme += "\n\n" + prompt.ComicReadingOrder
+					if extraStr := strings.TrimSpace(it.Extra); extraStr != "" && !strings.Contains(siteTheme, extraStr) {
+						siteTheme = strings.TrimSpace(extraStr + "\n\n" + siteTheme)
+					}
 				} else if !it.customSlidePrompt && s.isComicStoryboardLayout(ctx, firstStr(it.Layout, galCtx.Layout)) {
 					if cTags := prompt.ComicStoryboardTags(s.Rules(), it.ComicNarration, it.ComicBubble); cTags != "" {
 						siteTheme = strings.TrimSpace(siteTheme + "\n" + cTags)
@@ -2318,8 +2321,10 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 				if cgStr := strings.TrimSpace(it.CharacterGuide); cgStr != "" && !strings.Contains(siteTheme, cgStr) {
 					siteTheme = strings.TrimSpace(siteTheme + "\n\n" + cgStr)
 				}
-				if extraStr := strings.TrimSpace(it.Extra); extraStr != "" && !strings.Contains(siteTheme, extraStr) {
-					siteTheme = strings.TrimSpace(siteTheme + "\n\n" + extraStr)
+				if !it.orderedComicText {
+					if extraStr := strings.TrimSpace(it.Extra); extraStr != "" && !strings.Contains(siteTheme, extraStr) {
+						siteTheme = strings.TrimSpace(siteTheme + "\n\n" + extraStr)
+					}
 				}
 				if seriesOutlineCtx != "" && !strings.Contains(siteTheme, "【同套系列图文一致性锚点") {
 					siteTheme = strings.TrimSpace(siteTheme + "\n\n" + seriesOutlineCtx)

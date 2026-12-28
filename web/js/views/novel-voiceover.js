@@ -58,6 +58,9 @@ export function detectDraftFormat(text, hint = "") {
   let hasPromo = false;
   let hasTriangle = false;
   let hasScriptMD = false;
+  let hasCastLine = false;
+  let hasBracketCue = false;
+  let dialogueCount = 0;
   for (const ln of raw.split("\n")) {
     const line = ln.trim();
     if (!line) continue;
@@ -69,14 +72,26 @@ export function detectDraftFormat(text, hint = "") {
     if (/^[△▲]/.test(line) || /^【(?:音效|字幕|闪回|切至)】/.test(line) || triangleHeader.test(line) || triangleOS.test(line)) {
       hasTriangle = true;
     }
-    if (/^##\s*(?:场|EP)\s*\d/i.test(line) || /^\[(?:VO|OS|SFX|画面文字|连续性|转场)\]/i.test(line)) {
+    if (/^##\s*(?:场|EP\s*\d)/i.test(line) || /^\[(?:VO|OS|画面文字|连续性|转场)\]/i.test(line)) {
       hasScriptMD = true;
+    }
+    if (/^(?:[\[【](?:对白|台词|SFX|音效词?|拟声词)[\]】]|(?:对白|台词|SFX|音效词?|拟声词)\s*[:：])/i.test(line)) {
+      hasBracketCue = true;
+    }
+    if (/^人物\s*[:：]/.test(line)) {
+      hasCastLine = true;
+      continue;
+    }
+    const dlg = line.match(speech);
+    if (dlg && !silent.test(dlg[1])) {
+      dialogueCount++;
     }
   }
   if (hasPromo) return "promo_script";
   if (hasTriangle) return "script_triangle";
-  if (hasScriptMD) return "script_md";
-  return "prose";
+  if (hasScriptMD || (hasCastLine && dialogueCount >= 2)) return "script_md";
+  if (hasBracketCue) return (normHint === "script_md" || normHint === "script_triangle") ? normHint : "promo_script";
+  return normHint || "prose";
 }
 
 export function extractVoiceoverScript(text) {

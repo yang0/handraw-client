@@ -22887,8 +22887,35 @@ dialog.ns-preflight-modal {
   background: rgba(255, 253, 249, 0.72);
 }
 .nsrw-col-head.is-right {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 6px;
   padding: 8px 20px;
   background: var(--card, #fffdf9);
+}
+.nsrw-col-head.is-right .nsrw-right-head-top,
+.nsrw-col-head.is-right .nsrw-right-head-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.nsrw-col-head.is-right .nsrw-right-head-bar {
+  justify-content: space-between;
+  gap: 6px;
+}
+.nsrw-col-head.is-right .nsrw-right-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.nsrw-col-head.is-right .nsrw-fmt-badge {
+  flex-shrink: 0;
+}
+.nsrw-col-head.is-right .btn[hidden] {
+  display: none;
 }
 .nsrw-col-tag {
   font-size: 11px;
@@ -23192,9 +23219,7 @@ dialog.modal.nsrw-batch-modal { width: min(760px, 92vw); max-width: 92vw; }
   font-size: 11px;
   line-height: 1.45;
   padding: 2px 2px 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
 }
 .nsrw-fmt-badge,
 .pc-script-fmt-badge {
@@ -23344,7 +23369,7 @@ dialog.modal.nsrw-batch-modal { width: min(760px, 92vw); max-width: 92vw; }
 }
 .nsrw-len-wrap:focus-within { border-color: var(--accent, #ba3e27); }
 .nsrw-len-input {
-  width: 54px;
+  width: 64px;
   border: 0;
   background: transparent;
   text-align: center;

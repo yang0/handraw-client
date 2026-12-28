@@ -2,7 +2,6 @@ package server
 
 import (
 	"net/http"
-	"regexp"
 	"strings"
 )
 
@@ -27,12 +26,6 @@ type NovelRewriteSkill struct {
 	Prompt        string `json:"prompt"`
 }
 
-var (
-	reTriangleSceneHead = regexp.MustCompile(`^\d+-\d+\s+\S+\s+(?:内|外|内外)(?:\s|$)`)
-	reTriangleOSLine    = regexp.MustCompile(`^[^\s：:「“（(，。！？；、]{1,16}\s*OS[：:]`)
-	reScriptMDSceneHead = regexp.MustCompile(`(?i)^##\s*(?:场|EP)\s*\d`)
-)
-
 func normalizeRewriteFormatValue(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "script_md", "script_triangle", "promo_script", "prose":
@@ -42,7 +35,7 @@ func normalizeRewriteFormatValue(raw string) string {
 }
 
 func isTriangleSceneHeader(line string) bool {
-	return reTriangleSceneHead.MatchString(strings.TrimSpace(line))
+	return scriptTriangleScene.MatchString(strings.TrimSpace(line))
 }
 
 func resolveChapterAdaptationFormat(metaFormat, body, recipeFormat string) string {
@@ -54,49 +47,9 @@ func resolveChapterAdaptationFormat(metaFormat, body, recipeFormat string) strin
 		if rf := normalizeRewriteFormatValue(recipeFormat); rf != "" {
 			return rf
 		}
-		return "prose"
+		return ScriptFormatProse
 	}
-	hasPromo := false
-	hasTriangle := false
-	hasScriptMD := false
-	for _, raw := range strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" || line == "---HANDOFF---" {
-			if line == "---HANDOFF---" {
-				break
-			}
-			continue
-		}
-		if strings.HasPrefix(line, "[画面]") || strings.HasPrefix(line, "【画面】") ||
-			strings.HasPrefix(line, "[旁白]") || strings.HasPrefix(line, "【旁白】") ||
-			strings.HasPrefix(line, "画面：") || strings.HasPrefix(line, "画面:") ||
-			strings.HasPrefix(line, "旁白：") || strings.HasPrefix(line, "旁白:") {
-			hasPromo = true
-			break
-		}
-		if strings.HasPrefix(line, "△") || strings.HasPrefix(line, "▲") ||
-			strings.HasPrefix(line, "【音效】") || strings.HasPrefix(line, "【字幕】") ||
-			strings.HasPrefix(line, "【闪回】") || strings.HasPrefix(line, "【切至】") ||
-			isTriangleSceneHeader(line) || reTriangleOSLine.MatchString(line) {
-			hasTriangle = true
-		}
-		if reScriptMDSceneHead.MatchString(line) ||
-			strings.HasPrefix(line, "[VO]") || strings.HasPrefix(line, "[OS]") ||
-			strings.HasPrefix(line, "[SFX]") || strings.HasPrefix(line, "[画面文字]") ||
-			strings.HasPrefix(line, "[连续性]") || strings.HasPrefix(line, "[转场]") {
-			hasScriptMD = true
-		}
-	}
-	if hasPromo {
-		return "promo_script"
-	}
-	if hasTriangle {
-		return "script_triangle"
-	}
-	if hasScriptMD {
-		return "script_md"
-	}
-	return "prose"
+	return detectNovelScriptFormat(trimmed)
 }
 
 func resolveEffectiveRewriteFormat(recipeFormat string, formatManual bool, skill NovelRewriteSkill) string {

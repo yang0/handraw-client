@@ -91,14 +91,32 @@ func TestDetectNovelScriptFormats(t *testing.T) {
 		{"triangle_no_sfx", sampleScriptTriangleNoSFX, ScriptFormatTriangle},
 		{"prose", sampleProse, ScriptFormatProse},
 		{"prose_short", "小说散文，没有分镜。", ScriptFormatProse},
+		{"prose_range_minutes", "1-2 分钟后，林遥走回三号窗口前。\n\n“手写的不算。”办事员靠回椅背。", ScriptFormatProse},
+		{"prose_range_days", "3-5 天后，社区服务大厅重新贴出公告。\n\n2026-03 北京的傍晚下起了雨。", ScriptFormatProse},
+		{"md_ep_heading", "## EP1 内 · 社区服务台 · 傍晚\n人物：林遥、办事员\n\n林遥：看清楚时间。", ScriptFormatMD},
+		{"md_ep_spaced_lowercase", "## ep 2 外 · 社区门口 · 夜\n林遥：谁替我撤的？", ScriptFormatMD},
 		{"empty", "", ScriptFormatProse},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := detectNovelScriptFormat(tc.text); got != tc.want {
-				t.Fatalf("got %q, want %q", got, tc.want)
+				t.Fatalf("detectNovelScriptFormat got %q, want %q", got, tc.want)
+			}
+			if tc.text != "" {
+				if got := resolveChapterAdaptationFormat("", tc.text, ScriptFormatProse); got != tc.want {
+					t.Fatalf("resolveChapterAdaptationFormat got %q, want %q", got, tc.want)
+				}
 			}
 		})
+	}
+	// Regression check: prose lines starting with numeric ranges must not be parsed as structured script_triangle.
+	for _, prose := range []string{
+		"1-2 分钟后，林遥把回执重新递进窗口。",
+		"3-5 天后，整条街的告示都换了新纸。",
+	} {
+		if sc := parseNovelScript(prose, 2); sc.IsStructured() || sc.Format() != ScriptFormatProse {
+			t.Fatalf("prose misparsed as structured script: format=%q structured=%v for %q", sc.Format(), sc.IsStructured(), prose)
+		}
 	}
 }
 

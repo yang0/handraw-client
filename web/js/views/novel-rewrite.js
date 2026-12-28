@@ -296,7 +296,8 @@ export function renderNovelRewrite(host, {
   }
 
   function currentDraftFormat(text = st.draft) {
-    return detectDraftFormat(text, chapterData?.adaptationFormat || effectiveRecipeFormat());
+    const explicitHint = chapterData?.adaptationFormat || (String(text || "").trim() ? "" : effectiveRecipeFormat());
+    return detectDraftFormat(text, explicitHint);
   }
 
   async function saveDraft(silent = false) {
@@ -1194,43 +1195,51 @@ export function renderNovelRewrite(host, {
       onClick: () => void saveDraft(false),
     }, st.saving ? "保存中…" : (st.dirty ? "保存*" : (hasDraft ? "已保存" : "保存")));
 
+    let curDraftFmt = draftFmt;
     const fmtBadge = el("span", { class: "nsrw-fmt-badge", title: draftFmtMeta.hint }, draftFmtMeta.label);
+    const copyBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      title: draftFmtMeta.copyTitle,
+      hidden: !(hasDraft && isScriptLikeText(st.draft)),
+      onClick: async () => {
+        const vo = extractVoiceoverScript(st.draft);
+        if (!vo) { toast("没有可复制的口播内容", { type: "warn" }); return; }
+        await copyText(vo);
+        inkFeedback(`已复制${curDraftFmt === "promo_script" ? "口播稿" : "台词稿"}（${spokenLength(vo)} 字）`, { icon: "copy" });
+      },
+    }, draftFmtMeta.copyLabel);
+
     const rightHead = el("div", { class: "nsrw-col-head is-right" },
-      !st.showLeft ? el("button", {
-        type: "button",
-        class: "btn btn-sm",
-        onClick: () => { st.showLeft = true; paint(); },
-      }, "▸ 原作与改写") : null,
-      titleIn,
-      el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
-        fmtBadge,
-        countSpan,
-        viewSwitch,
-        hasDraft && isScriptLikeText(st.draft) ? el("button", {
+      el("div", { class: "nsrw-right-head-top" },
+        !st.showLeft ? el("button", {
           type: "button",
           class: "btn btn-sm",
-          title: draftFmtMeta.copyTitle,
-          onClick: async () => {
-            const vo = extractVoiceoverScript(st.draft);
-            if (!vo) { toast("没有可复制的口播内容", { type: "warn" }); return; }
-            await copyText(vo);
-            inkFeedback(`已复制${draftFmt === "promo_script" ? "口播稿" : "台词稿"}（${spokenLength(vo)} 字）`, { icon: "copy" });
-          },
-        }, draftFmtMeta.copyLabel) : null,
-        saveBtn,
-        el("button", {
-          type: "button",
-          class: "btn btn-sm btn-primary",
-          "data-make-comic": "1",
-          disabled: st.rewriting || st.saving,
-          title: "保存改写稿并检查本章图片，进入画布后先审分镜",
-          onClick: async () => {
-            if (!st.draft.trim()) return toast("请先完成本章改写稿", { type: "warn" });
-            if (st.saving || st.rewriting || st.batchJob?.status === "running") return toast("请等待改写和保存完成");
-            if (st.dirty && !await saveDraft(true)) return;
-            if (!disposed) await onTurnComic?.(() => !disposed && !st.dirty && !st.rewriting);
-          },
-        }, chapterData.adaptationMeta?.canvasId ? "继续制作" : "制作漫画")
+          onClick: () => { st.showLeft = true; paint(); },
+        }, "▸ 原作与改写") : null,
+        titleIn,
+        fmtBadge
+      ),
+      el("div", { class: "nsrw-right-head-bar" },
+        countSpan,
+        el("div", { class: "nsrw-right-head-actions" },
+          viewSwitch,
+          copyBtn,
+          saveBtn,
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            "data-make-comic": "1",
+            disabled: st.rewriting || st.saving,
+            title: "保存改写稿并检查本章图片，进入画布后先审分镜",
+            onClick: async () => {
+              if (!st.draft.trim()) return toast("请先完成本章改写稿", { type: "warn" });
+              if (st.saving || st.rewriting || st.batchJob?.status === "running") return toast("请等待改写和保存完成");
+              if (st.dirty && !await saveDraft(true)) return;
+              if (!disposed) await onTurnComic?.(() => !disposed && !st.dirty && !st.rewriting);
+            },
+          }, chapterData.adaptationMeta?.canvasId ? "继续制作" : "制作漫画")
+        )
       )
     );
 
@@ -1293,11 +1302,15 @@ export function renderNovelRewrite(host, {
       ta.addEventListener("input", () => {
         st.draft = ta.value;
         st.dirty = true;
-        const liveFmt = currentDraftFormat(st.draft);
-        const liveMeta = formatMeta(liveFmt);
+        const liveHasDraft = Boolean(st.draft.trim());
+        curDraftFmt = liveHasDraft ? currentDraftFormat(st.draft) : effFormat;
+        const liveMeta = formatMeta(curDraftFmt);
         fmtBadge.textContent = liveMeta.label;
         fmtBadge.title = liveMeta.hint;
-        countSpan.textContent = draftLengthLabel(st.draft, liveFmt);
+        countSpan.textContent = draftLengthLabel(st.draft, curDraftFmt);
+        copyBtn.hidden = !(liveHasDraft && isScriptLikeText(st.draft));
+        copyBtn.textContent = liveMeta.copyLabel;
+        copyBtn.title = liveMeta.copyTitle;
         saveBtn.disabled = false;
         saveBtn.textContent = "保存*";
       });
