@@ -86,6 +86,7 @@ type MarketPack struct {
 	Description string           `json:"description,omitempty"`
 	Author      string           `json:"author,omitempty"`
 	License     string           `json:"license,omitempty"`
+	Attribution string           `json:"attribution,omitempty"`
 	Homepage    string           `json:"homepage,omitempty"`
 	ModelTags   []string         `json:"modelTags,omitempty"`
 	Categories  []string         `json:"categories,omitempty"`
@@ -120,6 +121,7 @@ type MarketPackStatus struct {
 	Badge            string           `json:"badge,omitempty"`
 	Author           string           `json:"author,omitempty"`
 	License          string           `json:"license,omitempty"`
+	Attribution      string           `json:"attribution,omitempty"`
 	Homepage         string           `json:"homepage,omitempty"`
 	ModelTags        []string         `json:"modelTags,omitempty"`
 	Categories       []string         `json:"categories,omitempty"`
@@ -179,8 +181,8 @@ func ClearMarketCache() {
 }
 
 // BuiltinFallbackPromptPacks provides curated fallback entries when the remote
-// market index is unreachable or not yet published, ensuring awesome-gpt-image-2
-// can always be discovered and installed in one click.
+// market index is unreachable or not yet published, ensuring official curated
+// prompt packs can always be discovered and installed in one click.
 func BuiltinFallbackPromptPacks() []MarketPack {
 	return []MarketPack{
 		{
@@ -189,12 +191,12 @@ func BuiltinFallbackPromptPacks() []MarketPack {
 			Name:        "GPT Image 2 提示词与案例库",
 			NameEn:      "Awesome GPT Image 2",
 			Badge:       "546 案例 · 22 模板",
-			Description: "开源高星 GPT Image 2 / 2.5 提示词案例与工业级模板库，涵盖海报、UI、分镜、插画、摄影、信息图等 13 大分类，支持变量占位符一键做同款。",
+			Description: "GPT Image 2 / 2.5 高星提示词与模板库，覆盖海报、UI、分镜、插画、摄影等 13 大分类，支持变量填空做同款。",
 			Author:      "freestylefly",
 			License:     "MIT",
 			Homepage:    "https://github.com/freestylefly/awesome-gpt-image-2",
 			ModelTags:   []string{"GPT Image 2", "GPT Image 2.5", "通用多模态"},
-			Categories:  []string{"general", "poster", "ui-design", "illustration"},
+			Categories:  []string{"general", "poster", "ui-design", "illustration", "infographic", "scenes"},
 			Labels:      []string{"official-curated", "open-source", "local-only", "has-templates"},
 			LocalOnly:   true,
 			Source: MarketPackSource{
@@ -206,6 +208,99 @@ func BuiltinFallbackPromptPacks() []MarketPack {
 					"github":   "https://raw.githubusercontent.com/yang0/handraw-prompt-packs/main/packs/awesome-gpt-image-2.json",
 				},
 				UpstreamURL: "https://github.com/freestylefly/awesome-gpt-image-2",
+				MirrorURL:   "https://atomgit.com/yang0/handraw-prompt-packs",
+			},
+		},
+		{
+			ID:          "shuixian-prompts",
+			Version:     "2026.12.11",
+			Name:        "水仙的 AI 提示词库",
+			NameEn:      "Shuixian AI Prompts",
+			Badge:       "5,000+ 中文提示词",
+			Description: "近 5,000 条中文 AI 绘画提示词（覆盖动漫、海报、插画、电商等 11 大类，已过滤成人向）。直连上游仓库拉取，非商用署名。",
+			Author:      "水仙 (BaYue-SYJ)",
+			License:     "Attribution Required (Non-Commercial)",
+			Homepage:    "https://github.com/BaYue-SYJ/shuixian-prompts",
+			ModelTags:   []string{"中文提示词", "Midjourney", "Flux", "即梦", "可灵", "GPT Image"},
+			Categories:  []string{"general", "poster", "portrait", "illustration", "ecommerce", "scenes"},
+			Labels:      []string{"open-source", "local-only", "non-commercial", "github-direct"},
+			LocalOnly:   true,
+			Source: MarketPackSource{
+				Type:        "github-repo",
+				URL:         "https://github.com/BaYue-SYJ/shuixian-prompts",
+				UpstreamURL: "https://github.com/BaYue-SYJ/shuixian-prompts",
+			},
+		},
+		{
+			ID:          "prompt-gallery",
+			Version:     "2026.12.26",
+			Name:        "Prompt Gallery 提示词档案",
+			NameEn:      "Prompt Gallery",
+			Badge:       "27,035 条 · 含 OpenNana",
+			Description: "奇点造物所维护的全量 AI 图像与提示词档案（共 27,035 条：精选原库 7,563 条 + OpenNana 19,472 条，覆盖人像、海报、插画、动漫、电商、商业摄影及 32 套画风图鉴）。直连上游仓库按需本机缓存。",
+			Author:      "奇点造物所 (lukaizj)",
+			License:     "Attribution Required (Non-Commercial)",
+			Homepage:    "https://github.com/lukaizj/prompt-gallery",
+			ModelTags:   []string{"中文提示词", "GPT Image", "Nano Banana Pro", "SeeDream", "Grok", "通用多模态"},
+			Categories:  []string{"general", "poster", "portrait", "illustration", "ecommerce", "scenes"},
+			Labels:      []string{"open-source", "local-only", "non-commercial", "github-direct"},
+			LocalOnly:   true,
+			Source: MarketPackSource{
+				Type:        "github-repo",
+				URL:         "https://github.com/lukaizj/prompt-gallery",
+				UpstreamURL: "https://github.com/lukaizj/prompt-gallery",
+			},
+		},
+		{
+			ID:          "motion-prompt-zh",
+			Version:     "2026.12.27",
+			Name:        "Motion Prompt 中文动效与视觉提示词库",
+			NameEn:      "Motion Prompt ZH",
+			Badge:       "264 条中文提示词 · 11 专题",
+			Description: "基于 Shohei Ohtaki 开源 motion-prompt 汉化的 264 条中文动效与视觉提示词（动态图形、运镜转场、UI、网页动效、摄影布光、画风与图表），含 24 张画风预览图与实时示例链接。",
+			Author:      "Shohei Ohtaki / paipiange2",
+			License:     "MIT",
+			Homepage:    "https://github.com/paipiange2/motion-prompt-zh",
+			ModelTags:   []string{"中文提示词", "动效与视频", "运镜转场", "UI 设计", "绘画画风", "图表图解"},
+			Categories:  []string{"general", "ui-design", "infographic", "illustration", "scenes"},
+			Labels:      []string{"official-curated", "open-source", "local-only", "has-templates"},
+			LocalOnly:   true,
+			Source: MarketPackSource{
+				Type: "json",
+				URL:  "https://raw.githubusercontent.com/yang0/handraw-prompt-packs/main/packs/motion-prompt-zh.json",
+				Mirrors: map[string]string{
+					"atomgit":  "https://api.atomgit.com/api/v5/repos/yang0/handraw-prompt-packs/raw/packs/motion-prompt-zh.json?ref=main",
+					"jsdelivr": "https://cdn.jsdelivr.net/gh/yang0/handraw-prompt-packs@main/packs/motion-prompt-zh.json",
+					"github":   "https://raw.githubusercontent.com/yang0/handraw-prompt-packs/main/packs/motion-prompt-zh.json",
+				},
+				UpstreamURL: "https://github.com/paipiange2/motion-prompt-zh",
+				MirrorURL:   "https://atomgit.com/yang0/handraw-prompt-packs",
+			},
+		},
+		{
+			ID:          "ai-visual-prompt-cookbook",
+			Version:     "2026.12.27",
+			Name:        "AI Visual Prompt Cookbook 视觉风格模板库",
+			NameEn:      "AI Visual Prompt Cookbook",
+			Badge:       "359 风格模板 · 6 大类",
+			Description: "359 套结构化视觉风格模板（6 大类，均附中文摘要与变量占位符）。提示词遵循 CC BY 4.0（署名 @VigoCreativeAI），代码文档 MIT；预览图仅直连上游作视觉参考，不转存。",
+			Author:      "VigoZhao (@VigoCreativeAI)",
+			License:     "CC-BY-4.0 (prompts) / MIT (code & docs)",
+			Attribution: "Prompt content from VigoZhao/AI-Visual-Prompt-Cookbook is licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) with credit to @VigoCreativeAI (https://x.com/VigoCreativeAI). Code, scripts, and docs are MIT. Preview images are loaded directly from upstream as visual references only and are not mirrored in this repository.",
+			Homepage:    "https://github.com/VigoZhao/AI-Visual-Prompt-Cookbook",
+			ModelTags:   []string{"GPT Image 2", "Nano Banana Pro", "Midjourney", "中文摘要", "结构化模板"},
+			Categories:  []string{"general", "poster", "illustration", "ecommerce", "portrait"},
+			Labels:      []string{"official-curated", "open-source", "local-only", "has-templates"},
+			LocalOnly:   true,
+			Source: MarketPackSource{
+				Type: "json",
+				URL:  "https://raw.githubusercontent.com/yang0/handraw-prompt-packs/main/packs/ai-visual-prompt-cookbook.json",
+				Mirrors: map[string]string{
+					"atomgit":  "https://api.atomgit.com/api/v5/repos/yang0/handraw-prompt-packs/raw/packs/ai-visual-prompt-cookbook.json?ref=main",
+					"jsdelivr": "https://cdn.jsdelivr.net/gh/yang0/handraw-prompt-packs@main/packs/ai-visual-prompt-cookbook.json",
+					"github":   "https://raw.githubusercontent.com/yang0/handraw-prompt-packs/main/packs/ai-visual-prompt-cookbook.json",
+				},
+				UpstreamURL: "https://github.com/VigoZhao/AI-Visual-Prompt-Cookbook",
 				MirrorURL:   "https://atomgit.com/yang0/handraw-prompt-packs",
 			},
 		},
@@ -289,6 +384,7 @@ func ListMarketPacks(ctx context.Context, packsDir string, sources []MarketSourc
 			Badge:       strings.TrimSpace(mp.Badge),
 			Author:      strings.TrimSpace(mp.Author),
 			License:     strings.TrimSpace(mp.License),
+			Attribution: strings.TrimSpace(mp.Attribution),
 			Homepage:    strings.TrimSpace(mp.Homepage),
 			ModelTags:   mp.ModelTags,
 			Categories:  mp.Categories,
@@ -305,6 +401,9 @@ func ListMarketPacks(ctx context.Context, packsDir string, sources []MarketSourc
 		if inst, ok := installedMap[id]; ok {
 			st.Installed = true
 			st.InstalledVersion = inst.Version
+			if st.Attribution == "" {
+				st.Attribution = inst.Attribution
+			}
 			st.ItemCount = inst.Count
 			st.CaseCount = inst.CaseCount
 			st.TemplateCount = inst.TemplateCount
@@ -379,6 +478,7 @@ func ListMarketPacks(ctx context.Context, packsDir string, sources []MarketSourc
 			Badge:            inst.Badge,
 			Author:           inst.Author,
 			License:          inst.License,
+			Attribution:      inst.Attribution,
 			Homepage:         inst.Homepage,
 			ModelTags:        inst.ModelTags,
 			LocalOnly:        true,
@@ -490,6 +590,7 @@ func InstallFromMarket(ctx context.Context, packsDir, packID string, sources []M
 			reg.ID = target.ID
 			reg.Name = firstNonEmpty(target.Name, reg.Name)
 			reg.Description = firstNonEmpty(target.Description, reg.Description)
+			reg.Attribution = firstNonEmpty(reg.Attribution, target.Attribution)
 			reg.Version = firstNonEmpty(target.Version, reg.Version)
 			reg.Mirror = mirror
 			return writeInstalledRegistration(packsDir, reg, installedPackMeta{
@@ -727,6 +828,7 @@ func installJSONBytes(packsDir string, data []byte, sourceURL string, pack Marke
 	reg.Description = firstNonEmpty(strings.TrimSpace(reg.Description), strings.TrimSpace(pack.Description))
 	reg.Author = firstNonEmpty(strings.TrimSpace(reg.Author), strings.TrimSpace(pack.Author))
 	reg.License = firstNonEmpty(strings.TrimSpace(reg.License), strings.TrimSpace(pack.License))
+	reg.Attribution = firstNonEmpty(strings.TrimSpace(reg.Attribution), strings.TrimSpace(pack.Attribution))
 	reg.Homepage = firstNonEmpty(strings.TrimSpace(reg.Homepage), strings.TrimSpace(pack.Homepage))
 	reg.UpstreamURL = firstNonEmpty(strings.TrimSpace(reg.UpstreamURL), strings.TrimSpace(pack.UpstreamURL), sourceURL)
 	reg.Mirror = mirror
@@ -808,6 +910,7 @@ func writeInstalledRegistration(packsDir string, reg Registration, meta installe
 		Badge:            ent.meta.Badge,
 		Author:           ent.meta.Author,
 		License:          ent.meta.License,
+		Attribution:      ent.meta.Attribution,
 		Homepage:         ent.meta.Homepage,
 		ModelTags:        ent.meta.ModelTags,
 		LocalOnly:        true,

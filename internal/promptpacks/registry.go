@@ -73,27 +73,28 @@ type TemplateMeta struct {
 
 // PackMeta describes an installed prompt pack returned to the UI.
 type PackMeta struct {
-	ID            string     `json:"id"`
-	Version       string     `json:"version,omitempty"`
-	Name          string     `json:"name"`
-	NameEn        string     `json:"nameEn,omitempty"`
-	Description   string     `json:"description,omitempty"`
-	Badge         string     `json:"badge,omitempty"`
-	Author        string     `json:"author,omitempty"`
-	License       string     `json:"license,omitempty"`
-	Homepage      string     `json:"homepage,omitempty"`
-	UpstreamURL   string     `json:"upstreamUrl,omitempty"`
-	Mirror        string     `json:"mirror,omitempty"`
-	LocalOnly     bool       `json:"localOnly"`
-	ModelTags     []string   `json:"modelTags,omitempty"`
+	ID                   string     `json:"id"`
+	Version              string     `json:"version,omitempty"`
+	Name                 string     `json:"name"`
+	NameEn               string     `json:"nameEn,omitempty"`
+	Description          string     `json:"description,omitempty"`
+	Badge                string     `json:"badge,omitempty"`
+	Author               string     `json:"author,omitempty"`
+	License              string     `json:"license,omitempty"`
+	Attribution          string     `json:"attribution,omitempty"`
+	Homepage             string     `json:"homepage,omitempty"`
+	UpstreamURL          string     `json:"upstreamUrl,omitempty"`
+	Mirror               string     `json:"mirror,omitempty"`
+	LocalOnly            bool       `json:"localOnly"`
+	ModelTags            []string   `json:"modelTags,omitempty"`
 	Count                int        `json:"count"`
 	CaseCount            int        `json:"caseCount"`
 	TemplateCount        int        `json:"templateCount"`
 	HiddenSensitiveCount int        `json:"hiddenSensitiveCount,omitempty"`
 	Categories           []Category `json:"categories,omitempty"`
-	CachedFiles   int        `json:"cachedFiles"`
-	CachedBytes   int64      `json:"cachedBytes"`
-	InstalledAt   string     `json:"installedAt,omitempty"`
+	CachedFiles          int        `json:"cachedFiles"`
+	CachedBytes          int64      `json:"cachedBytes"`
+	InstalledAt          string     `json:"installedAt,omitempty"`
 }
 
 // Item is one prompt case or structured template inside a prompt pack.
@@ -150,6 +151,7 @@ type Registration struct {
 	Badge        string            `json:"badge,omitempty"`
 	Author       string            `json:"author,omitempty"`
 	License      string            `json:"license,omitempty"`
+	Attribution  string            `json:"attribution,omitempty"`
 	Homepage     string            `json:"homepage,omitempty"`
 	UpstreamURL  string            `json:"upstreamUrl,omitempty"`
 	Mirror       string            `json:"mirror,omitempty"`
@@ -607,6 +609,7 @@ func buildPackEntry(id string, reg Registration, packsDir string, im installedPa
 		Badge:       firstNonEmpty(strings.TrimSpace(reg.Badge), formatDefaultBadge(fullCaseCount, fullTplCount)),
 		Author:      strings.TrimSpace(reg.Author),
 		License:     strings.TrimSpace(reg.License),
+		Attribution: strings.TrimSpace(reg.Attribution),
 		Homepage:    strings.TrimSpace(reg.Homepage),
 		UpstreamURL: firstNonEmpty(strings.TrimSpace(reg.UpstreamURL), strings.TrimSpace(reg.Homepage)),
 		Mirror:      firstNonEmpty(strings.TrimSpace(reg.Mirror), im.Mirror),
@@ -976,6 +979,15 @@ var (
 		"媚眼诱惑",
 		"不漏诱惑",
 		"成人向",
+		"成人内容",
+		"成人写真",
+		"成人视频",
+		"成人杂志",
+		"成人插画",
+		"成人漫画",
+		"成人限制",
+		"成人级",
+		"成人版",
 		"情色",
 		"色情",
 		"裸露",
@@ -984,35 +996,128 @@ var (
 		"限制级",
 		"露骨",
 		"擦边",
+		"内衣",
+		"吊带袜",
+		"丝袜",
+		"乳沟",
 	}
 
-	sensitiveCategoryZhKeywords = []string{
+	sensitiveMildZhKeywords = []string{
 		"性感",
-		"成人",
 		"私房",
 		"诱惑",
 	}
 
-	sensitiveASCIITokens = map[string]bool{
+	sensitiveLabelASCIITokens = map[string]bool{
+		"nsfw":      true,
+		"sexy":      true,
+		"erotic":    true,
+		"erotica":   true,
+		"adult":     true,
+		"hentai":    true,
+		"porn":      true,
+		"xxx":       true,
+		"nudity":    true,
+		"lingerie":  true,
+		"boudoir":   true,
+		"explicit":  true,
+		"seductive": true,
+		"cleavage":  true,
+		"garter":    true,
+	}
+
+	// Body scanning excludes placeholder/prose-ambiguous tokens such as "xxx", "adult", and "explicit".
+	sensitiveStrongBodyASCIITokens = map[string]bool{
 		"nsfw":     true,
 		"sexy":     true,
 		"erotic":   true,
 		"erotica":  true,
-		"adult":    true,
 		"hentai":   true,
 		"porn":     true,
-		"xxx":      true,
 		"nudity":   true,
 		"lingerie": true,
 		"boudoir":  true,
-		"explicit": true,
+		"cleavage": true,
+		"garter":   true,
 	}
 
 	sensitiveCategoryExactASCII = map[string]bool{
 		"nude":  true,
 		"nudes": true,
 	}
+
+	// Only strip unambiguous SFW safety/negation/makeup phrases; never strip
+	// clothing negations such as "no lingerie" / "without garter".
+	safeEnglishContextRe = regexp.MustCompile(
+		`(?:\b(?:no|not|without|never|avoid|avoiding|zero|free\s+of)\s+(?:any\s+|overt\s+|explicit\s+|gratuitous\s+|revealing\s+|suggestive\s+|sexual\s+|straightforward\s+|excessive\s+|unnecessary\s+){0,2}(?:nudity|nude|nsfw|sexy|sexual|erotic|erotica|porn|hentai|explicit|cleavage|seductive|adult)(?:\s+content)?\b)` +
+			`|(?:\bnon[-\s](?:sexual|nude|explicit|nsfw|erotic|adult)\b)` +
+			`|(?:\b(?:pink|beige|rose|peach|soft|warm|cool|sheer|glossy|matte|velvet|natural)[-\s]nude\b)` +
+			`|(?:\bnude\s+(?:lips?|lipstick|makeup|pink|beige|peach|rose|tones?|shades?|nails?|blush|eyeshadow|palette|colou?r|finish|glow)\b)`,
+	)
+
+	// Only strip unambiguous SFW safety/negation/sportswear/culinary/mechanical
+	// contexts; never strip clothing negations such as "无内衣" / "去掉内衣" / "去除丝袜".
+	safeZhContextRe = regexp.MustCompile(
+		`(?:不要|避免|禁止|不得|绝不|切勿|不含|没有|排除|杜绝|拒绝|无|非)(?:任何|过度|过于|过分|直白|低俗|露骨|色情化|明显|多余|刻意){0,3}(?:性感|色情|情色|裸露|全裸|裸体|诱惑|大尺度|擦边|露骨|暴露|成人向|成人内容|限制级)(?:化)?` +
+			`|(?:运动型?|健身|瑜伽|功能|保暖)内衣` +
+			`|私房(?:菜|面|饭|小炒|料理|烘焙|甜品|糕点|咖啡|茶|火锅|卤味|汤|酱|饺)` +
+			`|(?:关节处?|机械|装甲|外骨骼|墙[壁面]|混凝土|红砖|砖墙|管线|线路|电缆|钢筋|钢骨|钢架|钢梁|木梁|岩石|树根|地面|土壤|金属|电路|齿轮|活塞|部件|零件|结构|工业|管道|电线|水管|底座|骨架)[^。，；\n]{0,4}裸露(?:着|的|出)?` +
+			`|裸露(?:着|的|出)?(?:的)?(?:液压|活塞|机械|管线|线路|电缆|钢筋|钢骨|钢架|钢梁|木梁|岩石|树根|红砖|砖墙|混凝土|金属|电路|齿轮|部件|零件|结构|管道|电线|水管|焊缝|线缆)`,
+	)
+
+	// Exact two-character verb prefixes where "成" + "人" is a cross-word boundary
+	// (e.g. 生成人物, 生成人教版, 合成人, 组成人群, 完成任务), excluding ambiguous forms
+	// such as "做成人玩具" or "男生成人插画".
+	safeAdultZhPrefixes = []string{
+		"生成", "合成", "组成", "形成", "完成", "达成", "构成", "养成", "促成",
+	}
+
+	studentBeforeShengChengRunes = map[rune]bool{
+		'男': true, '女': true, '学': true, '考': true,
+		'师': true, '毕': true, '新': true, '招': true,
+		'研': true, '大': true, '中': true, '小': true, '老': true,
+	}
 )
+
+func stripSafeSensitiveContext(lower string) string {
+	cleaned := safeEnglishContextRe.ReplaceAllString(lower, " ")
+	cleaned = safeZhContextRe.ReplaceAllString(cleaned, " ")
+	return cleaned
+}
+
+func isSafeCrossWordAdultZh(beforePlusCheng string) bool {
+	for _, prefix := range safeAdultZhPrefixes {
+		if !strings.HasSuffix(beforePlusCheng, prefix) {
+			continue
+		}
+		if prefix == "生成" {
+			beforePrefix := beforePlusCheng[:len(beforePlusCheng)-len(prefix)]
+			if beforePrefix != "" {
+				r, _ := utf8.DecodeLastRuneInString(beforePrefix)
+				if studentBeforeShengChengRunes[r] {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func containsAdultZh(lower string) bool {
+	idx := 0
+	for {
+		pos := strings.Index(lower[idx:], "成人")
+		if pos < 0 {
+			return false
+		}
+		abs := idx + pos
+		if !isSafeCrossWordAdultZh(lower[:abs+len("成")]) {
+			return true
+		}
+		idx = abs + len("成人")
+	}
+}
 
 func contains18PlusMarker(lower string) bool {
 	idx := 0
@@ -1061,7 +1166,7 @@ func isASCIIAlnum(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
 }
 
-func hasSensitiveASCIIToken(lower string) bool {
+func hasSensitiveASCIIToken(lower string, tokenSet map[string]bool) bool {
 	start := -1
 	for i := 0; i <= len(lower); i++ {
 		if i < len(lower) && isASCIIAlnum(lower[i]) {
@@ -1072,7 +1177,7 @@ func hasSensitiveASCIIToken(lower string) bool {
 		}
 		if start >= 0 {
 			tok := lower[start:i]
-			if sensitiveASCIITokens[tok] {
+			if tokenSet[tok] {
 				return true
 			}
 			start = -1
@@ -1081,12 +1186,57 @@ func hasSensitiveASCIIToken(lower string) bool {
 	return false
 }
 
+func countASCIIToken(lower, target string) int {
+	count := 0
+	start := -1
+	for i := 0; i <= len(lower); i++ {
+		if i < len(lower) && isASCIIAlnum(lower[i]) {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if start >= 0 {
+			if lower[start:i] == target {
+				count++
+			}
+			start = -1
+		}
+	}
+	return count
+}
+
 func matchesSensitiveLabel(raw string, categoryLevel bool) bool {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return false
 	}
-	lower := strings.ToLower(s)
+	lower := stripSafeSensitiveContext(strings.ToLower(s))
+	if contains18PlusMarker(lower) || containsR18Marker(lower) || containsAdultZh(lower) {
+		return true
+	}
+	for _, kw := range sensitiveStrongZhKeywords {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	for _, kw := range sensitiveMildZhKeywords {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	if categoryLevel && sensitiveCategoryExactASCII[strings.TrimSpace(strings.ToLower(s))] {
+		return true
+	}
+	return hasSensitiveASCIIToken(lower, sensitiveLabelASCIITokens)
+}
+
+func matchesSensitiveBody(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	lower := stripSafeSensitiveContext(strings.ToLower(s))
 	if contains18PlusMarker(lower) || containsR18Marker(lower) {
 		return true
 	}
@@ -1095,17 +1245,17 @@ func matchesSensitiveLabel(raw string, categoryLevel bool) bool {
 			return true
 		}
 	}
-	if categoryLevel {
-		if sensitiveCategoryExactASCII[lower] {
-			return true
-		}
-		for _, kw := range sensitiveCategoryZhKeywords {
-			if strings.Contains(lower, kw) {
-				return true
-			}
-		}
+	if hasSensitiveASCIIToken(lower, sensitiveStrongBodyASCIITokens) {
+		return true
 	}
-	return hasSensitiveASCIIToken(lower)
+	// Require at least two mild descriptors in body prose so single editorial
+	// mentions (e.g. a lipstick brand tone or "subtly seductive expression")
+	// do not false-positive while suggestive portraits remain filtered.
+	mildHits := countASCIIToken(lower, "seductive")
+	for _, kw := range sensitiveMildZhKeywords {
+		mildHits += strings.Count(lower, kw)
+	}
+	return mildHits >= 2
 }
 
 // IsSensitiveCategory reports whether a category ID or display name represents
@@ -1115,7 +1265,8 @@ func IsSensitiveCategory(name string) bool {
 }
 
 // IsSensitiveItem reports whether a prompt pack item belongs to an adult or
-// risqué category/tag and should be excluded unless explicitly opted in.
+// risqué category, tag, title, or prompt body and should be excluded unless
+// explicitly opted in.
 func IsSensitiveItem(it Item) bool {
 	if it.Sensitive {
 		return true
@@ -1139,6 +1290,9 @@ func IsSensitiveItem(it Item) bool {
 		}
 	}
 	if matchesSensitiveLabel(it.Title, false) || matchesSensitiveLabel(it.TitleEn, false) {
+		return true
+	}
+	if matchesSensitiveBody(it.Prompt) || matchesSensitiveBody(it.PromptZh) || matchesSensitiveBody(it.PromptPreview) {
 		return true
 	}
 	return false

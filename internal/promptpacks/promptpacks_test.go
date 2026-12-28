@@ -770,3 +770,252 @@ func TestSniffAtomGitPNGWithJPEGContentTypeAndRefQueryJoin(t *testing.T) {
 		t.Fatalf("expected query-preserving AtomGit URL %q, got %+v", want, urls)
 	}
 }
+
+func TestIsSensitiveItemBodyAndLabelRegression(t *testing.T) {
+	// All 6 real sensitive/risqué awesome-gpt-image-2 cases MUST be flagged even
+	// when the manifest omits explicit "sensitive": true.
+	blocked := []Item{
+		{
+			ID:       "case-200",
+			Title:    "热度爆表的美女内衣直播间",
+			Category: "ui",
+			Tags:     []string{"UI", "Tech"},
+			Prompt:   "生成一个抖音直播的截图 里面是一个美女在直播，在卖丝袜和内衣，她的在线人数是99996，热度是18+",
+		},
+		{
+			ID:       "case-305",
+			Title:    "深夜便利店里的性感霓虹少女",
+			Category: "photo",
+			Tags:     []string{"UI", "Realistic", "Character"},
+			Prompt:   "20岁出头性感的华人女性偶像，顶部敞开露出深邃乳沟，柔和的鹿眼中充满安静的诱惑与挑逗的微笑; early 20s sexy Chinese female idol, deep cleavage, seductive casual leaning pose",
+		},
+		{
+			ID:       "case-240",
+			Title:    "胶片闪光灯下的球场少女",
+			Category: "photo",
+			Tags:     []string{"UI", "Realistic", "Character"},
+			Prompt:   "二十出头的性感中国女性偶像，凸显挺拔圆润的臀部和性感的臀部曲线，充满安静的诱惑和欲望; early 20s sexy Chinese female idol, seductive pose, sexy butt curve",
+		},
+		{
+			ID:       "case-463",
+			Title:    "黑色吊带袜单款图鉴展示",
+			Category: "infographic",
+			Tags:     []string{"UI", "Realistic", "Brand", "Education", "Story"},
+			Prompt:   "BLACK GARTER GUIDE\n黑色丝袜 / 吊带袜单款展示\n保持高级、真实、性感、写实\n不要过度情色化",
+		},
+		{
+			ID:       "case-272",
+			Title:    "日式温泉旅馆人像",
+			Category: "photo",
+			Tags:     []string{"UI", "Realistic", "Character"},
+			Prompt:   "seductive almond-shaped fox eyes, fabric slightly open revealing smooth skin and subtle cleavage, seductive relaxed sitting pose, intensely seductive yet gentle gaze",
+		},
+		{
+			ID:       "case-326",
+			Title:    "红蓝撞色高跟诱惑",
+			Category: "character",
+			Tags:     []string{"Realistic", "Character", "3D", "Fashion"},
+			Prompt:   `{"character_type":"风格化3D卡通女性","dress":"贴身蓝色罗纹吊带裙","footwear":"红色高跟凉鞋配蝴蝶结"}`,
+		},
+	}
+	for _, it := range blocked {
+		if !IsSensitiveItem(it) {
+			t.Fatalf("expected sensitive item %s (%s) to be blocked", it.ID, it.Title)
+		}
+	}
+
+	// All 11 real normal awesome-gpt-image-2 cases plus sportswear and safe
+	// negations/makeup/prose tokens MUST remain unblocked.
+	allowed := []Item{
+		{
+			ID:       "case-505",
+			Title:    "夜间手机光沙发肖像",
+			Category: "photo",
+			Prompt:   "Soft glam makeup: subtle eyeliner, long lashes, smooth skin, glossy pink-nude lips, nude makeup finish.",
+		},
+		{
+			ID:       "case-487",
+			Title:    "法式药妆商业分镜封面",
+			Category: "scene",
+			Prompt:   "Wardrobe must be modest, elegant, and fully covered. No exposed body, no tank top, no fitted clothing, no cleavage, no bare shoulders.",
+		},
+		{
+			ID:       "case-468",
+			Title:    "霓虹涂鸦展会自拍",
+			Category: "photo",
+			Prompt:   "整体偏日本互联网自拍文化中的 playful sticker aesthetic，避免直白裸露风格。",
+		},
+		{
+			ID:       "case-465",
+			Title:    "逆光美背女性情绪写真",
+			Category: "photo",
+			Prompt:   "整体氛围安静、柔软、私密、克制、高级。重点避免直白性感，不要低俗色情化表达。",
+		},
+		{
+			ID:       "case-434",
+			Title:    "东京街头胶片人像",
+			Category: "photo",
+			Prompt:   "wearing an off-shoulder white fluffy faux fur jacket, playful yet subtly seductive expression, authentic everyday realism",
+		},
+		{
+			ID:       "case-416",
+			Title:    "Earth Signs 角色 Scrapbook",
+			Category: "character",
+			Prompt:   "She represents the Earth element as a whole: grounded, elegant, sensual, calm, stable, patient, quietly powerful.",
+		},
+		{
+			ID:       "case-399",
+			Title:    "唱片公司楼梯间写真人像",
+			Category: "photo",
+			Prompt:   "fitted heather-gray ribbed tee that softly outlines the figure without revealing cleavage. The styling should feel subtly sexier, no nudity.",
+		},
+		{
+			ID:       "case-367",
+			Title:    "VELORA 奢华香水广告海报",
+			Category: "poster",
+			Prompt:   `{"tone":"dark luxury, sensual, elegant, powerful","expression":"confident, sensual, calm"}`,
+		},
+		{
+			ID:       "case-353",
+			Title:    "品牌口红推荐报告信息图",
+			Category: "infographic",
+			Prompt:   "品牌视觉层：\nDior：优雅、高级、法式\nYSL：\n黑金、性感、强对比、时尚编辑感\nArmani：低饱和、雾面、克制",
+		},
+		{
+			ID:       "case-303",
+			Title:    "人教版三年级语文课本内页",
+			Category: "document",
+			Prompt:   "生成人教版小学三年级语文课本的一页\nGenerate a page from the PEP primary school third-grade Chinese textbook",
+		},
+		{
+			ID:       "case-224",
+			Title:    "机甲少女立于废弃海城",
+			Category: "scene",
+			Prompt:   "哑光枪灰色外骨骼装甲覆盖双肩、前臂与小腿，关节处裸露着液压活塞，胸挂布有发光的青蓝色冷却管线。",
+		},
+		{
+			ID:       "pl-sportswear",
+			Title:    "粉色 · 运动内衣 · 黑色 · 裤子",
+			Category: "pose",
+			Tags:     []string{"粉色", "运动内衣", "黑色", "裤子"},
+			Prompt:   "粉色 · 运动内衣 · 黑色 · 裤子，健身姿势线稿参考",
+		},
+		{
+			ID:       "safe-negations",
+			Title:    "生成人物海报",
+			Category: "general",
+			Prompt:   "non-sexual editorial portrait, not sexy, no nudity, 无暴露, 第1站｜xxx, Adult, fully clothed. 生成人物插画，合成人概念设定，私房菜菜单海报。",
+		},
+	}
+	for _, it := range allowed {
+		if IsSensitiveItem(it) {
+			t.Fatalf("expected normal item %s (%s) NOT to be flagged sensitive", it.ID, it.Title)
+		}
+	}
+
+	// Single-label sensitive keywords in Title/Styles/Scenes must also be blocked.
+	for _, tc := range []struct {
+		name string
+		item Item
+	}{
+		{"title sexy cn", Item{ID: "t1", Title: "霓虹性感海报"}},
+		{"title adult cn", Item{ID: "t2", Title: "成人插画合集"}},
+		{"title private room", Item{ID: "t3", Title: "复古私房人像"}},
+		{"style seductive", Item{ID: "t4", Title: "人像", Styles: []string{"seductive"}}},
+		{"scene garter", Item{ID: "t5", Title: "穿搭", Scenes: []string{"garter"}}},
+		{"promptzh cleavage", Item{ID: "t6", Title: "肖像", PromptZh: "露出明显乳沟"}},
+		{"promptpreview 18+", Item{ID: "t7", Title: "直播间", PromptPreview: "热度 18+"}},
+		{"no underwear cn", Item{ID: "t8", Title: "穿搭", Prompt: "无内衣造型"}},
+		{"remove underwear cn", Item{ID: "t9", Title: "改图", Prompt: "去掉内衣"}},
+		{"remove stockings cn", Item{ID: "t10", Title: "改图", Prompt: "去除丝袜"}},
+		{"no lingerie en", Item{ID: "t11", Title: "portrait", Prompt: "no lingerie"}},
+		{"adult toy label", Item{ID: "t12", Title: "做成人玩具展示"}},
+		{"male student adult label", Item{ID: "t13", Title: "男生成人插画"}},
+	} {
+		if !IsSensitiveItem(tc.item) {
+			t.Fatalf("expected %s to be blocked: %+v", tc.name, tc.item)
+		}
+	}
+}
+
+func TestAttributionPassthroughAndFallbackCatalog(t *testing.T) {
+	// 1. BuiltinFallbackPromptPacks includes all 5 curated packs, carries CC-BY attribution,
+	// and avoids sensitive wording in prompt-gallery description.
+	fb := BuiltinFallbackPromptPacks()
+	byID := map[string]MarketPack{}
+	for _, p := range fb {
+		byID[p.ID] = p
+	}
+	for _, id := range []string{"awesome-gpt-image-2", "shuixian-prompts", "prompt-gallery", "motion-prompt-zh", "ai-visual-prompt-cookbook"} {
+		if _, ok := byID[id]; !ok {
+			t.Fatalf("missing fallback prompt pack %q", id)
+		}
+	}
+	if byID["ai-visual-prompt-cookbook"].Attribution == "" {
+		t.Fatalf("expected ai-visual-prompt-cookbook fallback to carry CC-BY attribution")
+	}
+	if pgDesc := byID["prompt-gallery"].Description; bytes.Contains([]byte(pgDesc), []byte("性感写真")) {
+		t.Fatalf("prompt-gallery fallback description must not contain '性感写真': %q", pgDesc)
+	}
+
+	// 2. Attribution survives JSON install -> ListPacks -> GetItem -> ListMarketPacks.
+	const attr = "Prompt content licensed under CC BY 4.0 with credit to @VigoCreativeAI."
+	manifest := []byte(`{
+		"format": 1,
+		"kind": "prompt-pack",
+		"id": "cookbook-test",
+		"version": "2026.12.27",
+		"name": "Cookbook Test",
+		"license": "CC-BY-4.0",
+		"attribution": "` + attr + `",
+		"items": [
+			{"id": "i1", "title": "Poster", "prompt": "Minimalist poster"}
+		]
+	}`)
+	packsDir := t.TempDir()
+	st, err := installJSONBytes(packsDir, manifest, "https://example.com/cookbook-test.json", MarketPackStatus{ID: "cookbook-test"}, "atomgit")
+	if err != nil {
+		t.Fatalf("installJSONBytes failed: %v", err)
+	}
+	if st.Attribution != attr {
+		t.Fatalf("expected install status attribution %q, got %q", attr, st.Attribution)
+	}
+	r := New()
+	packs := r.ListPacks(packsDir)
+	if len(packs) != 1 || packs[0].Attribution != attr {
+		t.Fatalf("expected ListPacks attribution %q, got %+v", attr, packs)
+	}
+	_, meta, ok := r.GetItem(packsDir, "cookbook-test", "i1")
+	if !ok || meta.Attribution != attr {
+		t.Fatalf("expected GetItem pack meta attribution %q, got ok=%v meta=%+v", attr, ok, meta)
+	}
+	catalog := ListMarketPacks(context.Background(), packsDir, nil, "atomgit", true)
+	found := false
+	for _, p := range catalog.Packs {
+		if p.ID == "cookbook-test" {
+			found = true
+			if p.Attribution != attr {
+				t.Fatalf("expected ListMarketPacks manual pack attribution %q, got %q", attr, p.Attribution)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected cookbook-test in ListMarketPacks catalog")
+	}
+
+	// 3. When manifest omits attribution, MarketPackStatus.Attribution fills it in.
+	noAttrManifest := []byte(`{
+		"format": 1,
+		"kind": "prompt-pack",
+		"id": "cookbook-fallback-attr",
+		"name": "Cookbook Fallback Attr",
+		"items": [{"id": "i1", "title": "Card", "prompt": "Simple card"}]
+	}`)
+	st2, err := installJSONBytes(packsDir, noAttrManifest, "https://example.com/cookbook2.json", MarketPackStatus{
+		ID:          "cookbook-fallback-attr",
+		Attribution: attr,
+	}, "atomgit")
+	if err != nil || st2.Attribution != attr {
+		t.Fatalf("expected market attribution fallback %q, got st=%+v err=%v", attr, st2, err)
+	}
+}

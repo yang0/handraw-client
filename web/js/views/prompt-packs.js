@@ -186,6 +186,7 @@ export async function openPromptPackDetailModal(packId, itemId, ctx, { onFavorit
       }))
     : null;
 
+  const detailAttribution = String(pack.attribution || "").trim();
   const mediaCol = el("div", { class: "pp-detail-media col" },
     imgEl
       ? el("div", { class: "pp-detail-img-frame", title: "点击放大查看原图" },
@@ -207,7 +208,13 @@ export async function openPromptPackDetailModal(packId, itemId, ctx, { onFavorit
           ? el("button", { type: "button", class: "btn btn-sm", onClick: () => openURL(item.githubUrl) }, "GitHub ↗")
           : null
       )
-    )
+    ),
+    detailAttribution
+      ? el("p", {
+          class: "muted",
+          style: { margin: "0", fontSize: "11.5px", lineHeight: "1.45" },
+        }, `署名说明：${detailAttribution}`)
+      : null
   );
 
   // Favorite button
@@ -768,6 +775,7 @@ export async function openPromptPackMarketModal(ctx, { onChanged, onSelectPack }
               }, "上游仓库 ↗")
             : null);
 
+      const attributionText = String(p.attribution || "").trim();
       grid.appendChild(el("article", { class: "pm-card" },
         el("div", { class: "pm-card-top" },
           el("div", { class: "pm-logo", style: { fontSize: "18px" } }, "📚"),
@@ -782,6 +790,21 @@ export async function openPromptPackMarketModal(ctx, { onChanged, onSelectPack }
           primaryBtn
         ),
         el("p", { class: "pm-card-desc" }, p.description || "开源提示词库插件，按需加载缓存。"),
+        attributionText
+          ? el("p", {
+              class: "muted",
+              title: attributionText,
+              style: {
+                margin: "0",
+                fontSize: "11px",
+                lineHeight: "1.4",
+                display: "-webkit-box",
+                WebkitLineClamp: "2",
+                WebkitBoxOrient: "vertical",
+                overflow: "hidden",
+              },
+            }, `署名说明：${attributionText}`)
+          : null,
         el("div", { class: "pm-card-foot" },
           el("span", { class: "muted", style: { fontSize: "11.5px" } },
             p.installed
@@ -1121,6 +1144,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
       const grid = el("div", { class: "pm-grid" });
       packs.forEach((p) => {
         const isBusy = busyId === p.id;
+        const attributionText = String(p.attribution || "").trim();
         grid.appendChild(el("article", { class: "pm-card" },
           el("div", { class: "pm-card-top" },
             el("div", { class: "pm-logo", style: { fontSize: "18px" } }, "📚"),
@@ -1155,6 +1179,21 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
             }, isBusy ? "安装中…" : "安装")
           ),
           el("p", { class: "pm-card-desc" }, p.description || "开源提示词扩展库"),
+          attributionText
+            ? el("p", {
+                class: "muted",
+                title: attributionText,
+                style: {
+                  margin: "0",
+                  fontSize: "11px",
+                  lineHeight: "1.4",
+                  display: "-webkit-box",
+                  WebkitLineClamp: "2",
+                  WebkitBoxOrient: "vertical",
+                  overflow: "hidden",
+                },
+              }, `署名说明：${attributionText}`)
+            : null,
           el("div", { class: "pm-card-foot" },
             el("span", { class: "muted", style: { fontSize: "11.5px" } },
               [p.author ? `作者 ${p.author}` : "", p.modelTags?.slice(0, 2).join(" / ") || ""].filter(Boolean).join(" · ")

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,10 @@ const (
 	StandardRuiCRepoAtomGitURL      = "https://atomgit.com/yang0/handraw-gallery-ruic-poseatlas"
 	StandardRuiCRawBaseAtomGit      = "https://api.atomgit.com/api/v5/repos/yang0/handraw-gallery-ruic-poseatlas/raw/galleries/"
 	StandardRuiCRawBaseGitHub       = "https://raw.githubusercontent.com/yang0/handraw-gallery-ruic-poseatlas/main/galleries/"
+	StandardGalleriesRepoAtomGitURL = "https://atomgit.com/yang0/handraw-galleries"
+	StandardGalleriesRawBaseAtomGit = "https://api.atomgit.com/api/v5/repos/yang0/handraw-galleries/raw/galleries/"
+	StandardGalleriesRawBaseGitHub  = "https://raw.githubusercontent.com/yang0/handraw-galleries/main/galleries/"
+	StandardGalleriesRawBaseGitee   = "https://gitee.com/yang02010/handraw-galleries/raw/main/galleries/"
 	maxMarketIndexBytes             = 4 << 20   // 4 MiB max for index.json
 	maxGalleryJSONBytes             = 24 << 20  // 24 MiB max for a single gallery JSON
 	maxGalleryZipBytes              = 150 << 20 // 150 MiB max for a zip gallery pack
@@ -275,6 +280,115 @@ func BuiltinFallbackGalleries() []MarketGallery {
 				},
 				UpstreamURL: StandardRuiCRepoGitHubURL,
 				MirrorURL:   StandardRuiCRepoAtomGitURL,
+			},
+		},
+		{
+			ID:               "hanfu-poses",
+			Version:          "1.0.1",
+			Name:             "汉服姿态图鉴",
+			NameEn:           "Hanfu Poses",
+			Badge:            "163组 × 5视角+拟拍",
+			Description:      "形与衣 · 163 组古风人物姿态 × 5 视角（正面/斜侧/侧面/俯拍/仰拍）与拟拍示例参考，支持精确选角度入图。",
+			Author:           "ban-ge",
+			License:          "CC-BY-4.0",
+			Homepage:         "https://github.com/ban-ge/hanfu-pose",
+			Categories:       []string{"pose"},
+			Labels:           []string{"official-curated", "open-source", "local-only", "multi-variant"},
+			MultiVariant:     true,
+			LocalOnly:        true,
+			PromptRole:       "pose",
+			SupportsRefImage: &t,
+			Source: MarketGallerySource{
+				Type: "json",
+				URL:  StandardGalleriesRawBaseGitHub + "hanfu-pose/hanfu-poses.json",
+				Mirrors: map[string]string{
+					RuiCMirrorAtomGit: StandardGalleriesRawBaseAtomGit + "hanfu-pose/hanfu-poses.json?ref=main",
+					RuiCMirrorGitee:   StandardGalleriesRawBaseGitee + "hanfu-pose/hanfu-poses.json",
+					RuiCMirrorGitHub:  StandardGalleriesRawBaseGitHub + "hanfu-pose/hanfu-poses.json",
+				},
+				UpstreamURL: "https://github.com/ban-ge/hanfu-pose",
+				MirrorURL:   StandardGalleriesRepoAtomGitURL,
+			},
+		},
+		{
+			ID:               "hanfu-costumes",
+			Version:          "1.0.1",
+			Name:             "汉服衣装图鉴",
+			NameEn:           "Hanfu Costumes",
+			Badge:            "309 套服饰",
+			Description:      "形与衣 · 309 套历代汉服与内搭参考（覆盖秦汉唐宋元明清等朝代），自带详细形制与配色描述，适合固定古风穿搭。",
+			Author:           "ban-ge",
+			License:          "CC-BY-4.0",
+			Homepage:         "https://github.com/ban-ge/hanfu-pose",
+			Categories:       []string{"costume"},
+			Labels:           []string{"official-curated", "open-source", "local-only"},
+			LocalOnly:        true,
+			PromptRole:       "costume",
+			SupportsRefImage: &t,
+			Source: MarketGallerySource{
+				Type: "json",
+				URL:  StandardGalleriesRawBaseGitHub + "hanfu-pose/hanfu-costumes.json",
+				Mirrors: map[string]string{
+					RuiCMirrorAtomGit: StandardGalleriesRawBaseAtomGit + "hanfu-pose/hanfu-costumes.json?ref=main",
+					RuiCMirrorGitee:   StandardGalleriesRawBaseGitee + "hanfu-pose/hanfu-costumes.json",
+					RuiCMirrorGitHub:  StandardGalleriesRawBaseGitHub + "hanfu-pose/hanfu-costumes.json",
+				},
+				UpstreamURL: "https://github.com/ban-ge/hanfu-pose",
+				MirrorURL:   StandardGalleriesRepoAtomGitURL,
+			},
+		},
+		{
+			ID:               "hanfu-heads",
+			Version:          "1.0.1",
+			Name:             "汉服发饰图鉴",
+			NameEn:           "Hanfu Hairstyles & Headwear",
+			Badge:            "182 组发饰",
+			Description:      "形与衣 · 182 组历代汉服发型与头饰单品参考，按朝代分类，适合固定古风人物发型与发饰细节。",
+			Author:           "ban-ge",
+			License:          "CC-BY-4.0",
+			Homepage:         "https://github.com/ban-ge/hanfu-pose",
+			Categories:       []string{"portrait"},
+			Labels:           []string{"official-curated", "open-source", "local-only"},
+			LocalOnly:        true,
+			PromptRole:       "face",
+			SupportsRefImage: &t,
+			Source: MarketGallerySource{
+				Type: "json",
+				URL:  StandardGalleriesRawBaseGitHub + "hanfu-pose/hanfu-heads.json",
+				Mirrors: map[string]string{
+					RuiCMirrorAtomGit: StandardGalleriesRawBaseAtomGit + "hanfu-pose/hanfu-heads.json?ref=main",
+					RuiCMirrorGitee:   StandardGalleriesRawBaseGitee + "hanfu-pose/hanfu-heads.json",
+					RuiCMirrorGitHub:  StandardGalleriesRawBaseGitHub + "hanfu-pose/hanfu-heads.json",
+				},
+				UpstreamURL: "https://github.com/ban-ge/hanfu-pose",
+				MirrorURL:   StandardGalleriesRepoAtomGitURL,
+			},
+		},
+		{
+			ID:               "pose-lineart",
+			Version:          "1.0.0",
+			Name:             "光影有招 · 姿势线稿",
+			NameEn:           "Pose Lineart Gallery",
+			Badge:            "608 张九宫格线稿",
+			Description:      "608 张九宫格拍照姿势线稿集，覆盖日常休闲、裙装姿态、道具互动、坐姿参考与古风汉服。姿势线稿来源：pigthree · https://github.com/pig3three/pose-lineart-gallery",
+			Author:           "pigthree",
+			License:          "Custom Attribution 1.0 (pigthree)",
+			Homepage:         "https://github.com/pig3three/pose-lineart-gallery",
+			Categories:       []string{"pose"},
+			Labels:           []string{"official-curated", "open-source", "local-only"},
+			LocalOnly:        true,
+			PromptRole:       "pose",
+			SupportsRefImage: &t,
+			Source: MarketGallerySource{
+				Type: "json",
+				URL:  StandardGalleriesRawBaseGitHub + "pose-lineart/pose-lineart.json",
+				Mirrors: map[string]string{
+					RuiCMirrorAtomGit: StandardGalleriesRawBaseAtomGit + "pose-lineart/pose-lineart.json?ref=main",
+					RuiCMirrorGitee:   StandardGalleriesRawBaseGitee + "pose-lineart/pose-lineart.json",
+					RuiCMirrorGitHub:  StandardGalleriesRawBaseGitHub + "pose-lineart/pose-lineart.json",
+				},
+				UpstreamURL: "https://github.com/pig3three/pose-lineart-gallery",
+				MirrorURL:   StandardGalleriesRepoAtomGitURL,
 			},
 		},
 	}
@@ -1003,18 +1117,27 @@ func candidateSourceURLs(src MarketGallerySource, mirror string) []string {
 			out = append(out, u)
 		}
 	}
-	if mirror != "" && src.Mirrors != nil {
-		add(src.Mirrors[mirror])
+	pref := strings.ToLower(strings.TrimSpace(mirror))
+	if pref != "" && src.Mirrors != nil {
+		add(src.Mirrors[pref])
 	}
-	add(src.URL)
-	for _, k := range []string{RuiCMirrorAtomGit, RuiCMirrorGitee, RuiCMirrorGitHub} {
-		if src.Mirrors != nil {
+	if src.Mirrors != nil {
+		for _, k := range []string{RuiCMirrorAtomGit, RuiCMirrorGitee, RuiCMirrorGitHub} {
+			add(src.Mirrors[k])
+		}
+		var rest []string
+		for k := range src.Mirrors {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if lk != pref && lk != RuiCMirrorAtomGit && lk != RuiCMirrorGitee && lk != RuiCMirrorGitHub {
+				rest = append(rest, k)
+			}
+		}
+		sort.Strings(rest)
+		for _, k := range rest {
 			add(src.Mirrors[k])
 		}
 	}
-	for _, v := range src.Mirrors {
-		add(v)
-	}
+	add(src.URL)
 	return out
 }
 

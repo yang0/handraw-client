@@ -106,7 +106,7 @@ func ListExternalPacks(galleriesDir string) []ExternalPackStatus {
 			var reg Registration
 			if json.Unmarshal(raw, &reg) == nil {
 				st.Installed = true
-				st.Mirror = firstNonEmpty(reg.Mirror, RuiCMirrorGitee)
+				st.Mirror = firstNonEmpty(reg.Mirror, RuiCMirrorAtomGit)
 				st.ItemCount = len(reg.Items)
 			}
 		}
@@ -146,9 +146,10 @@ func packCacheStats(galleriesDir, packID string) (int, int64) {
 	return files, bytes
 }
 
-// InstallExternalPack downloads the lightweight catalog JSON from Gitee mirror
-// (default in China) or GitHub, converts it into a local-only Handraw gallery
-// registration JSON inside galleriesDir, and returns the resulting status.
+// InstallExternalPack downloads the lightweight catalog JSON via the preferred
+// mirror order (default AtomGit, then legacy third-party Gitee, then GitHub),
+// converts it into a local-only Handraw gallery registration JSON inside
+// galleriesDir, and returns the resulting status.
 // Images are cached locally on demand so install completes in seconds without
 // forcing an 800MB upfront download.
 func InstallExternalPack(ctx context.Context, galleriesDir, packID, mirror string) (ExternalPackStatus, error) {
@@ -298,8 +299,9 @@ func setPackOptedOut(galleriesDir, packID string, optedOut bool) error {
 
 // EnsureDefaultExternalPacks installs all built-in third-party local libraries
 // that are not yet installed and have not been explicitly uninstalled by the user.
-// Only downloads lightweight ~1 MB JSON indices from Gitee (with GitHub fallback);
-// images remain strictly on-demand and local-only.
+// Only downloads lightweight ~1 MB JSON indices via default mirror order
+// (AtomGit -> legacy third-party Gitee -> GitHub); images remain strictly
+// on-demand and local-only.
 func EnsureDefaultExternalPacks(ctx context.Context, galleriesDir string) int {
 	if galleriesDir == "" {
 		return 0
@@ -327,7 +329,7 @@ func EnsureDefaultExternalPacks(ctx context.Context, galleriesDir string) int {
 		wg.Add(1)
 		go func(packID string) {
 			defer wg.Done()
-			if _, err := InstallExternalPack(ctx, galleriesDir, packID, RuiCMirrorGitee); err == nil {
+			if _, err := InstallExternalPack(ctx, galleriesDir, packID, RuiCMirrorAtomGit); err == nil {
 				mu.Lock()
 				installed++
 				mu.Unlock()
@@ -366,6 +368,8 @@ func mirrorOrder(preferred string) []string {
 	switch strings.ToLower(strings.TrimSpace(preferred)) {
 	case RuiCMirrorGitHub:
 		return []string{RuiCMirrorGitHub, RuiCMirrorAtomGit, RuiCMirrorGitee}
+	case RuiCMirrorGitee:
+		return []string{RuiCMirrorGitee, RuiCMirrorAtomGit, RuiCMirrorGitHub}
 	default:
 		// Default to domestic AtomGit mirror first, then legacy third-party Gitee (for RuiC-PoseAtlas), then GitHub.
 		return []string{RuiCMirrorAtomGit, RuiCMirrorGitee, RuiCMirrorGitHub}
