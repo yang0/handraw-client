@@ -120,11 +120,17 @@ export function createChapterRefresh({ state, xhsBatch, recordEdit, renderWorksp
         (sceneFallbackCount ? `；${sceneFallbackCount} 个场景无图，将自动拼接场景文字提示词` : "");
     } else {
       ep.sourceExcerpt = source.novelText = patch.source;
+      if (cd.adaptationFormat) {
+        source.adaptationFormat = cd.adaptationFormat;
+        if (source.novelStudioRef) source.novelStudioRef.adaptationFormat = cd.adaptationFormat;
+      }
       source.lastAnalyzedTextSig = signature(patch.source);
       bible.shotLookNotes = [];
       bible.chapterScopedTextSig = "";
       const pages = result?.changedPages || [];
-      note = pages.length ? "第 " + pages.join("、") + " 页配字有变化，可在审片台按需重出" : "改写稿已刷新，页数保持不变";
+      note = result?.needsReplan
+        ? "改写稿已刷新，已有成图保持不变；如需按新文稿重排分镜，可在导演台重新规划"
+        : (pages.length ? "第 " + pages.join("、") + " 页配字有变化，可在审片台按需重出" : "改写稿已刷新，页数保持不变");
     }
     recordEdit(false);
     renderWorkspace();

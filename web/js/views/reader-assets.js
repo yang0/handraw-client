@@ -55,7 +55,7 @@ export function localSceneContext(mark) {
   while (prev && steps < 120) {
     if (prev.matches?.("hr")) break;
     const cl = prev.classList;
-    if (cl?.contains("nsr-scene-head")) {
+    if (cl?.contains("nsr-scene-head") || cl?.contains("nsr-h")) {
       sceneChunks.unshift((prev.textContent || "").trim());
       break;
     }

@@ -10659,6 +10659,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     const styleCode = chapterStyle(req.defaultStyleId, kit, prepared?.characters);
     const bookLabel = req.bookTitle || "未命名小说";
     const chLabel = req.chapterTitle || (useAdapt ? chRes?.adaptationTitle : chRes?.title) || "章节";
+    const adaptationFormat = useAdapt ? (chRes?.adaptationFormat || req.adaptationFormat || "") : "";
     const srcNode = {
       id: "novel_src1",
       type: "novel_source",
@@ -10669,8 +10670,9 @@ export async function renderCanvas(host, ctx, params = {}) {
       sliceLabel: chLabel,
       chapterSeq: Number(req.seq) || 1,
       novelText: String(textBody).trim(),
+      adaptationFormat,
       previousContext: String(req.prevHandoffSummary || "").trim(),
-      narrativePov: String(req.narrativePov || kit?.narrativePov || "third_limited"),
+      narrativePov: String(req.narrativePov || chRes?.recipeNarrativePov || kit?.narrativePov || "third_limited"),
       adaptStyle: "faithful_cliffhanger",
       defaultImageCount: 7,
       novelStudioRef: {
@@ -10678,13 +10680,14 @@ export async function renderCanvas(host, ctx, params = {}) {
         bookTitle: bookLabel,
         adaptation: req.adaptation || chRes?.adaptation || "漫剧主线版",
         adaptationPath: useAdapt ? (chRes?.adaptationPath || req.adaptationPath || "") : "",
+        adaptationFormat,
         chapterKey: req.chapterKey || chRes?.key || "",
         chapterTitle: chLabel,
         useAdaptation: useAdapt,
       },
     };
     if (prepared) {
-      const ep = comicEpisode(srcNode.novelText, chLabel);
+      const ep = comicEpisode(srcNode.novelText, chLabel, adaptationFormat);
       Object.assign(srcNode, {
         title: "1. 改写稿与页数", sourceMode: "script", splitMode: "single", imageCountMode: "custom",
         defaultImageCount: ep.imageCount, episodes: [ep], allowNoCharacters: !prepared.characters.length,

@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"regexp"
 	"strings"
 )
 
@@ -26,11 +27,82 @@ type NovelRewriteSkill struct {
 	Prompt        string `json:"prompt"`
 }
 
+var (
+	reTriangleSceneHead = regexp.MustCompile(`^\d+-\d+\s+\S+\s+(?:内|外|内外)(?:\s|$)`)
+	reTriangleOSLine    = regexp.MustCompile(`^[^\s：:「“（(，。！？；、]{1,16}\s*OS[：:]`)
+	reScriptMDSceneHead = regexp.MustCompile(`(?i)^##\s*(?:场|EP)\s*\d`)
+)
+
+func normalizeRewriteFormatValue(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "script_md", "script_triangle", "promo_script", "prose":
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+	return ""
+}
+
+func isTriangleSceneHeader(line string) bool {
+	return reTriangleSceneHead.MatchString(strings.TrimSpace(line))
+}
+
+func resolveChapterAdaptationFormat(metaFormat, body, recipeFormat string) string {
+	if f := normalizeRewriteFormatValue(metaFormat); f != "" {
+		return f
+	}
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		if rf := normalizeRewriteFormatValue(recipeFormat); rf != "" {
+			return rf
+		}
+		return "prose"
+	}
+	hasPromo := false
+	hasTriangle := false
+	hasScriptMD := false
+	for _, raw := range strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || line == "---HANDOFF---" {
+			if line == "---HANDOFF---" {
+				break
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "[画面]") || strings.HasPrefix(line, "【画面】") ||
+			strings.HasPrefix(line, "[旁白]") || strings.HasPrefix(line, "【旁白】") ||
+			strings.HasPrefix(line, "画面：") || strings.HasPrefix(line, "画面:") ||
+			strings.HasPrefix(line, "旁白：") || strings.HasPrefix(line, "旁白:") {
+			hasPromo = true
+			break
+		}
+		if strings.HasPrefix(line, "△") || strings.HasPrefix(line, "▲") ||
+			strings.HasPrefix(line, "【音效】") || strings.HasPrefix(line, "【字幕】") ||
+			strings.HasPrefix(line, "【闪回】") || strings.HasPrefix(line, "【切至】") ||
+			isTriangleSceneHeader(line) || reTriangleOSLine.MatchString(line) {
+			hasTriangle = true
+		}
+		if reScriptMDSceneHead.MatchString(line) ||
+			strings.HasPrefix(line, "[VO]") || strings.HasPrefix(line, "[OS]") ||
+			strings.HasPrefix(line, "[SFX]") || strings.HasPrefix(line, "[画面文字]") ||
+			strings.HasPrefix(line, "[连续性]") || strings.HasPrefix(line, "[转场]") {
+			hasScriptMD = true
+		}
+	}
+	if hasPromo {
+		return "promo_script"
+	}
+	if hasTriangle {
+		return "script_triangle"
+	}
+	if hasScriptMD {
+		return "script_md"
+	}
+	return "prose"
+}
+
 func resolveEffectiveRewriteFormat(recipeFormat string, formatManual bool, skill NovelRewriteSkill) string {
 	if formatManual {
-		switch strings.ToLower(strings.TrimSpace(recipeFormat)) {
-		case "script_md", "script_triangle", "promo_script", "prose":
-			return strings.ToLower(strings.TrimSpace(recipeFormat))
+		if f := normalizeRewriteFormatValue(recipeFormat); f != "" {
+			return f
 		}
 	}
 	if skill.DefaultFormat != "" {
@@ -44,10 +116,10 @@ func novelRewriteFormatInstructions(format string) string {
 	case "script_md":
 		return `【输出格式 · 标准 Markdown 短剧剧本（源自 drama-skills, MIT，严格遵守）】
 必须按以下五类行输出，禁止写成普通小说散文段：
-- 集标题：` + "`# 【本集标题】`" + `
-- 场景标题（每换时空必起新场）：` + "`## 场1 内 · 地点 · 时间/天气`" + `（空间只写「内」「外」或「内外」），紧接一行 ` + "`人物：角色A、角色B`" + `
-- 动作行：独立成段，只写观众看得见的可见动作（如 ` + "`林遥把登记回执拍回台面。`" + `）。严禁在动作行里夹带引号台词，也严禁在动作行首用「短语：」避免被误判成角色台词。
-- 对白行：` + "`角色名（可选具体动作提示）：台词`" + `。说话人始终明确；括号里只写可表演的具体动作（如「压低声音」「推过文件夹」），不写「愤怒地」「悲伤地」等抽象情绪词；台词本身不加引号。
+- 集标题（可选，全文开头写一次）：直接填真实标题，不要保留「本集标题」四字（如 ` + "`# 【五点整的回执】`" + `）
+- 场景标题（每换时空必起新场）：` + "`## 场1 内 · 地点 · 时间/天气`" + `（空间只写「内」「外」或「内外」），紧接一行 ` + "`人物：角色A（简短衣着/识别点）、角色B（简短衣着/识别点）`" + `（换装或首次出场写清简短衣着，便于下游资产与分镜对齐），必要时可补一行 ` + "`场景：本场环境格局与光线`" + `。
+- 动作行：独立成段，只写观众看得见的自包含可见动作（点明具体人名与关键物件状态，避免裸代词如「她/他/对方」，如 ` + "`穿浅杏针织衫的林遥把登记回执拍回台面。`" + `）。严禁在动作行里夹带引号台词，也严禁在动作行首用「短语：」避免被误判成角色台词。
+- 对白行：` + "`角色名（可选具体动作提示）：台词`" + `。说话人始终明确使用角色本名或固定称谓；括号里只写可表演的具体动作（如「压低声音」「推过文件夹」），不写「愤怒地」「悲伤地」等抽象情绪词；台词本身不加引号。
 - 制作标签（仅在推进剧情或制作必需时使用，不强求全填）：
   - ` + "`[OS] 角色名：同一场景画外说话人的台词`" + `
   - ` + "`[VO] 角色名：内心独白或旁白叙述`" + `
@@ -59,13 +131,14 @@ func novelRewriteFormatInstructions(format string) string {
 
 格式示例：
 ## 场1 内 · 社区服务台 · 傍晚
-人物：林遥、办事员
+人物：林遥（浅杏细针织衫，低马尾）、办事员（深蓝制服，细框眼镜）
+场景：傍晚的社区服务大厅，夕阳斜照在泛白玻璃台面上，三号窗口亮着冷白灯箱。
 
 林遥把手写回执拍回窗口台面，食指点住右上角。
 
 林遥（压低声音）：看清楚，我是五点前交的材料。
 
-[OS] 走廊里的同事：别吵了，系统后台刚吐出机打回执。
+[OS] 走廊同事：别吵了，系统后台刚吐出机打回执。
 
 [画面文字] 机打回执首行：提交时间 16:52
 
@@ -74,18 +147,18 @@ func novelRewriteFormatInstructions(format string) string {
 	case "script_triangle":
 		return `【输出格式 · 中文片场三角符号短剧剧本（严格遵守）】
 必须按以下格式输出，禁止写成普通小说散文段，且不要与 [OS]/[VO] Markdown 标签混用：
-- 场头：` + "`1-1 日 内 地点`" + `（格式：集-场 昼/夜/日/傍晚 内/外 地点），紧接一行 ` + "`人物：角色A、角色B`" + `
-- ` + "`△ 环境描写或空镜画面`" + `（独立成行）
-- ` + "`▲ 人物可见动作或反应`" + `（独立成行，不夹带台词引号）
-- ` + "`角色名（可选具体动作提示）：台词`" + `（台词不加引号）
-- ` + "`角色名OS：内心独白或心声`" + `（此格式下 OS 表示内心独白）
+- 场头：` + "`1-1 日 内 地点`" + `（格式：集-场 日/夜/昼/傍晚/清晨 内/外/内外 地点），每换时空必起新场；紧接一行 ` + "`人物：角色A（简短衣着/识别点）、角色B（简短衣着/识别点）`" + `（换装或首次出场写清简短衣着）。
+- ` + "`△ 环境描写或本场视觉底座`" + `（独立成行，写清地点、光线与固定陈设）
+- ` + "`▲ 人物可见动作或反应`" + `（独立成行，点明具体角色名与关键物件动作，避免裸代词，不夹带台词引号）
+- ` + "`角色名（可选具体动作提示）：台词`" + `（说话人明确顶格，台词不加引号）
+- ` + "`角色名OS：内心独白或心声`" + `（角色名与 OS 紧连不加空格；此格式下 OS 表示内心独白）
 - 必要制作提示用方头括号：` + "`【音效】...`" + `、` + "`【字幕】...`" + `、` + "`【闪回】`" + `、` + "`【切至】`" + `
 
 格式示例：
 1-1 傍晚 内 社区服务台
-人物：林遥、办事员
-△ 夕阳斜照进空荡的服务大厅。
-▲ 林遥把手写回执拍回窗口台面。
+人物：林遥（浅杏细针织衫，低马尾）、办事员（深蓝制服，细框眼镜）
+△ 夕阳斜照进空荡的服务大厅，三号窗口亮着冷白灯箱。
+▲ 林遥把手写回执拍回窗口台面，食指按住时间栏。
 林遥（压低声音）：看清楚，我是五点前交的材料。
 林遥OS：三年了，这笔账该算清了。
 【音效】打印机吐纸声。`
@@ -182,8 +255,11 @@ func novelRewriteFormatInstructions(format string) string {
 [旁白] 五点整，我明明还站在三号窗口。谁替我撤的？`
 
 	default: // prose
-		return `【输出格式 · 纯净小说体】
-干净分段输出改编后的正文，角色对话用中文引号「」或“”包裹，不要加“改写后：”前缀，也不要夹杂剧本场头编号。`
+		return `【输出格式 · 纯净小说体（便于下游分镜与配音识别）】
+- 干净分段输出改编后的正文，不要加“改写后：”前缀，也不要夹杂剧本场头编号或 [画面]/[旁白] 标签。
+- 切换时间或地点时，用空行或 ` + "`---`" + ` 分隔，并在新段首句自然交代新的时间、地点与环境光线。
+- 角色对话统一用中文引号「」或“”包裹，并清晰点明说话人（如「林遥把回执拍在台面上，说：“……”」），避免多人对话时出现无归属引号或含糊裸代词（「他/她/对方」）。
+- 人物首次出场或换装时用简短自然的笔墨写清衣着/外形特征，关键冲突落成看得见的具体动作与物件变化，便于下游分镜规划与角色音色匹配。`
 	}
 }
 

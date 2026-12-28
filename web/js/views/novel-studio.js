@@ -477,10 +477,12 @@ export async function renderNovelStudio(host, {
       const idx = st.flatChapters.findIndex(c => c.key === cd.key);
       const chapterTitle = cd.adaptationTitle || cd.title || "未命名章节";
       const style = chapterStyle(project?.defaultStyleId, kit, preparedAssets.characters);
+      const effectivePov = cd.recipeNarrativePov || cd.adaptationMeta?.narrativePov || st.recipe?.narrativePov || project?.narrativePov || kit.narrativePov;
       return ctx.go("canvas", { fromNovelStudio: {
         comicPages: cd.comicPages,
+        adaptationFormat: cd.adaptationFormat || "",
         projectDir: dir, bookTitle: project?.title || "未命名小说",
-        assetKitId: kitId, defaultStyleId: style, narrativePov: project?.narrativePov || kit.narrativePov,
+        assetKitId: kitId, defaultStyleId: style, narrativePov: effectivePov,
         adaptation, adaptationPath: cd.adaptationPath, chapterKey: cd.key, chapterTitle,
         seq: st.flatChapters[idx]?.seq || Math.max(1, idx + 1), useAdaptation: true, canvasId: "",
         prevHandoffSummary: st.flatChapters[idx - 1]?.handoffSummary || "",

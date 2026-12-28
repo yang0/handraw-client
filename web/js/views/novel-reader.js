@@ -1,7 +1,7 @@
 import { markReaderAssets } from "./reader-assets.js";
 import { api, clear, copyText, el, inkFeedback, toast } from "../api.js";
 
-import { draftLengthLabel, extractVoiceoverScript, isScriptLikeText, spokenLength } from "./novel-voiceover.js";
+import { detectDraftFormat, draftLengthLabel, extractVoiceoverScript, formatMeta, isScriptLikeText, spokenLength } from "./novel-voiceover.js";
 
 export function renderProseParagraphs(text, emptyHint = "暂无内容") {
   const wrap = el("div", { class: "nsr-prose" });
@@ -14,23 +14,34 @@ export function renderProseParagraphs(text, emptyHint = "暂无内容") {
   const isScript = isScriptLikeText(raw);
   if (isScript) wrap.classList.add("is-script");
   let shotIdx = 0;
+  let inCastBlock = false;
   for (const [line, ln] of lines.entries()) {
     const tr = ln.trim();
-    if (!tr) continue;
+    if (!tr) {
+      inCastBlock = false;
+      continue;
+    }
     if (/^---+$/.test(tr)) {
+      inCastBlock = false;
       wrap.appendChild(el("hr", { class: "nsr-hr" }));
     } else if (/^#{1,3}\s+/.test(tr)) {
+      inCastBlock = false;
       wrap.appendChild(el("h3", { class: isScript ? "nsr-scene-head" : "nsr-h" }, tr.replace(/^#{1,3}\s+/, "")));
-    } else if (isScript && /^\d+-\d+\s+\S+\s+(?:内|外|内外)/.test(tr)) {
+    } else if (isScript && /^\d+-\d+\s+\S+\s+(?:内|外|内外)(?:\s|$)/.test(tr)) {
+      inCastBlock = false;
       wrap.appendChild(el("h3", { class: "nsr-scene-head" }, tr));
     } else if (isScript && /^人物[：:]/.test(tr)) {
+      const rest = tr.replace(/^人物[：:]\s*/, "");
+      inCastBlock = rest === "";
       wrap.appendChild(el("div", { class: "nsr-cast-line" }, tr));
-    } else if (isScript && /^\[场景\][：:\s]*/.test(tr)) {
+    } else if (isScript && /^(?:\[场景\]|场景)[：:\s]/.test(tr)) {
+      inCastBlock = false;
       wrap.appendChild(el("div", { class: "nsr-scene-desc" },
         el("span", { class: "nsr-scene-desc-tag" }, "场景"),
-        el("span", null, tr.replace(/^\[场景\][：:\s]*/, ""))
+        el("span", null, tr.replace(/^(?:\[场景\]|场景)[：:\s]*/, ""))
       ));
     } else if (isScript && /^\[画面\][：:\s]*/.test(tr)) {
+      inCastBlock = false;
       shotIdx += 1;
       const num = String(shotIdx).padStart(2, "0");
       wrap.appendChild(el("div", { class: "nsr-shot-line" },
@@ -38,11 +49,13 @@ export function renderProseParagraphs(text, emptyHint = "暂无内容") {
         el("span", null, tr.replace(/^\[画面\][：:\s]*/, ""))
       ));
     } else if (isScript && /^\[旁白\][：:\s]*/.test(tr)) {
+      inCastBlock = false;
       wrap.appendChild(el("div", { class: "nsr-tag-line is-narration" },
         el("span", { class: "nsr-tag-pill is-narration" }, "旁白"),
         el("span", null, tr.replace(/^\[旁白\][：:\s]*/, ""))
       ));
     } else if (isScript && /^\[(OS|VO|SFX|画面文字|连续性|转场)\]/i.test(tr)) {
+      inCastBlock = false;
       const m = tr.match(/^\[([^\]]+)\][：:\s]*(.*)$/);
       const key = m[1].toUpperCase();
       const cls = key === "VO" ? "is-vo" : (key === "OS" ? "is-os" : (key === "SFX" ? "is-sfx" : ""));
@@ -50,17 +63,47 @@ export function renderProseParagraphs(text, emptyHint = "暂无内容") {
         el("span", { class: `nsr-tag-pill ${cls}`.trim() }, `[${m[1]}]`),
         el("span", null, m[2])
       ));
-    } else if (isScript && /^[△▲【]/.test(tr)) {
-      wrap.appendChild(el("div", { class: "nsr-action-line" }, tr));
+    } else if (isScript && /^△\s*/.test(tr)) {
+      inCastBlock = false;
+      wrap.appendChild(el("div", { class: "nsr-scene-desc" },
+        el("span", { class: "nsr-scene-desc-tag" }, "△ 环境"),
+        el("span", null, tr.replace(/^△\s*/, ""))
+      ));
+    } else if (isScript && /^▲\s*/.test(tr)) {
+      inCastBlock = false;
+      wrap.appendChild(el("div", { class: "nsr-action-line is-triangle-action" },
+        el("span", { class: "nsr-tri-mark", "aria-hidden": "true" }, "▲"),
+        el("span", null, tr.replace(/^▲\s*/, ""))
+      ));
+    } else if (isScript && /^【(音效|字幕|闪回|切至)】/.test(tr)) {
+      inCastBlock = false;
+      const tm = tr.match(/^【([^】]+)】[：:\s]*(.*)$/);
+      const tag = tm[1];
+      const cls = tag === "音效" ? "is-sfx" : "";
+      wrap.appendChild(el("div", { class: `nsr-tag-line ${cls}`.trim() },
+        el("span", { class: `nsr-tag-pill ${cls}`.trim() }, `【${tag}】`),
+        el("span", null, tm[2])
+      ));
+    } else if (isScript && inCastBlock && !/^[^\s：:「“（(，。！？；、]{1,16}\s*[：:]/.test(tr)) {
+      wrap.appendChild(el("div", { class: "nsr-cast-line is-cast-entry" }, tr));
     } else if (isScript) {
-      const dm = tr.match(/^([^\s：:「“（(，。！？；、]{1,8}(?:（[^）]{0,20}）)?(?:\s*OS)?)[：:]\s*(.+)$/);
-      if (dm) {
-        wrap.appendChild(el("div", { class: "nsr-dial-line" },
-          el("span", { class: "nsr-speaker" }, `${dm[1]}：`),
-          el("span", null, dm[2])
+      inCastBlock = false;
+      const triOS = tr.match(/^([^\s：:「“（(，。！？；、]{1,16})\s*OS[：:]\s*(.+)$/);
+      if (triOS) {
+        wrap.appendChild(el("div", { class: "nsr-tag-line is-vo" },
+          el("span", { class: "nsr-tag-pill is-vo" }, `${triOS[1]} · OS`),
+          el("span", null, triOS[2])
         ));
       } else {
-        wrap.appendChild(el("div", { class: "nsr-action-line" }, tr));
+        const dm = tr.match(/^([^\s：:「“（(，。！？；、]{1,16}(?:（[^）]{0,24}）)?)[：:]\s*(.+)$/);
+        if (dm) {
+          wrap.appendChild(el("div", { class: "nsr-dial-line" },
+            el("span", { class: "nsr-speaker" }, `${dm[1]}：`),
+            el("span", null, dm[2])
+          ));
+        } else {
+          wrap.appendChild(el("div", { class: "nsr-action-line" }, tr));
+        }
       }
     } else {
       wrap.appendChild(el("p", null, tr));
@@ -211,17 +254,20 @@ export function renderNovelReader(host, {
               )
             : el("button", { type: "button", class: "btn btn-sm", title: "原作默认只读，解锁后可修改错别字", onClick: () => { editingOriginal = true; origDraft = chapterData.original || ""; paint(); } }, "🔓 编辑原作")
         ) : null,
-        curMode !== "original" && isScriptLikeText(chapterData.adaptationText) ? el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          title: "自动剥离场头、人物、[场景]、[SFX] 与动作括号，复制纯配音口播稿",
-          onClick: async () => {
-            const vo = extractVoiceoverScript(chapterData.adaptationText);
-            if (!vo) { toast("没有可复制的口播内容", { type: "warn" }); return; }
-            await copyText(vo);
-            inkFeedback(`已复制口播稿（${spokenLength(vo)} 字）`, { icon: "copy" });
-          },
-        }, "📋 复制口播稿") : null,
+        curMode !== "original" && isScriptLikeText(chapterData.adaptationText) ? (() => {
+          const fm = formatMeta(detectDraftFormat(chapterData.adaptationText, chapterData.adaptationFormat));
+          return el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            title: fm.copyTitle,
+            onClick: async () => {
+              const vo = extractVoiceoverScript(chapterData.adaptationText);
+              if (!vo) { toast("没有可复制的口播内容", { type: "warn" }); return; }
+              await copyText(vo);
+              inkFeedback(`已复制${fm.id === "promo_script" ? "口播稿" : "台词稿"}（${spokenLength(vo)} 字）`, { icon: "copy" });
+            },
+          }, fm.copyLabel);
+        })() : null,
         el("button", { type: "button", class: "btn btn-sm", onClick: () => onGoRewrite?.() }, "✍️ 改写本章"),
         el("button", { type: "button", class: "btn btn-sm btn-primary", "data-make-comic": "1", onClick: () => onTurnComic?.() }, chapterData.adaptationMeta?.canvasId ? "继续制作" : "制作漫画")
       )
@@ -266,6 +312,8 @@ export function renderNovelReader(host, {
       lineHeight: String(curPrefs.lineHeight || "1.9"),
     };
 
+    const adaptFmt = detectDraftFormat(chapterData.adaptationText, chapterData.adaptationFormat);
+    const adaptFmtMeta = formatMeta(adaptFmt);
     const scroll = el("div", { class: "nsr-scroll" });
     if (curMode === "split") {
       const splitGrid = el("div", { class: "nsr-split-grid" },
@@ -275,7 +323,7 @@ export function renderNovelReader(host, {
         ),
         el("section", { class: "nsr-col" },
           el("div", { class: "nsr-col-head" },
-            el("span", null, `改写稿（${chapterData.adaptation || ""}）· ${draftLengthLabel(chapterData.adaptationText)}`),
+            el("span", null, `改写稿（${chapterData.adaptation || ""}）· ${adaptFmtMeta.label} · ${draftLengthLabel(chapterData.adaptationText, adaptFmt)}`),
             !hasAdapt ? el("button", { type: "button", class: "pc-link-btn", onClick: () => onGoRewrite?.() }, "✨ 立即改写 →") : null
           ),
           el("div", { style: proseStyle }, renderProseParagraphs(chapterData.adaptationText, "本章尚未改写，点击「改写本章」即可生成或手动编写。"))
@@ -288,7 +336,7 @@ export function renderNovelReader(host, {
         el("h1", { class: "nsr-title" }, curMode === "adaptation" ? (chapterData.adaptationTitle || chapterData.title) : chapterData.title),
         el("div", { class: "muted", style: { fontSize: "12px" } },
           curMode === "adaptation"
-            ? `改编本：${chapterData.adaptation || ""} · ${draftLengthLabel(chapterData.adaptationText)}`
+            ? `改编本：${chapterData.adaptation || ""} · ${adaptFmtMeta.label} · ${draftLengthLabel(chapterData.adaptationText, adaptFmt)}`
             : `原作（只读）· ${chapterData.originalRunes || 0} 字`
         )
       ));

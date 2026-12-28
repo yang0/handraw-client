@@ -172,9 +172,21 @@ export function comicAssetKey(input) {
     input.scenes?.map(describe), input.shotLookNotes || []]);
 }
 
-export function comicEpisode(text, title) {
-  const shots = text.match(/^\s*\[画面\]/gm)?.length;
-  const imageCount = Math.min(20, shots || Math.max(1, Math.ceil(Array.from(text).length / 240)));
+export function comicEpisode(text, title, format = "") {
+  const raw = String(text || "");
+  const shots = raw.match(/^\s*\[画面\]/gm)?.length || 0;
+  let est = shots;
+  if (!est) {
+    const triBeats = raw.match(/^\s*[△▲]/gm)?.length || 0;
+    const mdScenes = raw.match(/^\s*##\s*(?:场|EP)\s*\d/gim)?.length || 0;
+    if (triBeats > 0) {
+      est = Math.max(1, Math.min(20, triBeats));
+    } else if (mdScenes > 0 && format !== "prose") {
+      const blocks = raw.split(/\n\s*\n/).map(s => s.trim()).filter(s => s && !/^#{1,3}\s|^人物[：:]|^场景[：:]|^\[(连续性|转场|画面文字)\]/.test(s)).length;
+      est = Math.max(mdScenes, Math.min(20, Math.ceil(blocks / 2)));
+    }
+  }
+  const imageCount = Math.min(20, est || Math.max(1, Math.ceil(Array.from(raw).length / 240)));
   return { id: "draft_1", index: 0, topic: title, sourceLabel: title, sourceExcerpt: text,
     imageCount, enabled: true, status: "pending" };
 }

@@ -1,7 +1,7 @@
 import { SAVE_SHORTCUT_HINT, api, clear, closeModal, copyText, el, getToken, inkFeedback, pulseAnchor, registerSaveShortcut, showModal, toast } from "../api.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { computeParagraphDiff } from "./article-diff.js";
-import { draftLengthLabel, extractVoiceoverScript, isScriptLikeText, spokenLength } from "./novel-voiceover.js";
+import { detectDraftFormat, draftLengthLabel, extractVoiceoverScript, formatMeta, isScriptLikeText, spokenLength } from "./novel-voiceover.js";
 
 const FALLBACK_SKILLS = [
   { id: "comic_drama", icon: "🎬", label: "AI 漫剧剧本", desc: "常见可见动作 + 运动冷开场 + 短台词 + 集尾卡点，专为 AI 出图/漫剧优化", source: "shuohao-skills / drama-skills", license: "Apache-2.0 / MIT", defaultRunes: 1800, defaultFormat: "script_md", placeholder: "补充改写要求（可选），如：重点突出动作神态、强化双方对峙、每段不超过两句…", prompt: "" },
@@ -289,10 +289,22 @@ export function renderNovelRewrite(host, {
     }
   }).catch(() => {});
 
+  function effectiveRecipeFormat() {
+    const curPreset = st.skills.find((p) => p.id === st.curRecipe.preset) || st.skills[0];
+    const rawFmt = (st.curRecipe.formatManual && st.curRecipe.format !== "motion_comic") ? st.curRecipe.format : "";
+    return rawFmt || curPreset?.defaultFormat || "prose";
+  }
+
+  function currentDraftFormat(text = st.draft) {
+    return detectDraftFormat(text, chapterData?.adaptationFormat || effectiveRecipeFormat());
+  }
+
   async function saveDraft(silent = false) {
     if (!chapterData || st.saving) return;
     st.saving = true;
     const { draft, title, handoff } = st;
+    const saveFmt = currentDraftFormat(draft);
+    const savePov = st.curRecipe.narrativePov || (saveFmt === "promo_script" ? "first_person" : "");
     try {
       const res = await api("PUT", "/api/novel-studio/chapter/adaptation", {
         dir: projectDir,
@@ -303,10 +315,13 @@ export function renderNovelRewrite(host, {
         title: st.title,
         content: st.draft,
         handoffSummary: st.handoff,
+        format: saveFmt,
+        narrativePov: savePov,
       });
       if (res?.adaptationPath) chapterData.adaptationPath = res.adaptationPath;
       chapterData.adaptationText = draft;
       chapterData.adaptationTitle = title;
+      chapterData.adaptationFormat = saveFmt;
       st.dirty = draft !== st.draft || title !== st.title || handoff !== st.handoff;
       if (st.dirty) toast("保存期间文稿有变化，请再次保存");
       else if (!silent) inkFeedback("已保存改写稿", { tone: "seal" });
@@ -322,9 +337,7 @@ export function renderNovelRewrite(host, {
   }
 
   function draftCount(text) {
-    const recipe = st.curRecipe;
-    const format = recipe.formatManual && recipe.format || st.skills.find(p => p.id === recipe.preset)?.defaultFormat;
-    return draftLengthLabel(text, format === "promo_script");
+    return draftLengthLabel(text, currentDraftFormat(text));
   }
 
   function stripStreamHandoff(raw) {
@@ -441,6 +454,7 @@ export function renderNovelRewrite(host, {
       st.handoff = donePayload.handoffSummary || "";
       chapterData.adaptationPath = donePayload.adaptationPath || chapterData.adaptationPath;
       chapterData.adaptationText = st.draft;
+      chapterData.adaptationFormat = donePayload.adaptationFormat || effectiveRecipeFormat();
       st.dirty = false;
       const durSec = ((donePayload.durationMs || (performance.now() - startedAt)) / 1000).toFixed(1);
 
@@ -891,9 +905,17 @@ export function renderNovelRewrite(host, {
   }
 
   function paint() {
+    const prevOrigScroll = root.querySelector(".nsrw-orig-scroll")?.scrollTop || 0;
+    const prevEditorScroll = root.querySelector(".nsrw-editor")?.scrollTop || 0;
+    const prevDiffScroll = root.querySelector(".nsrw-diff-box")?.scrollTop || 0;
+    const prevHostScroll = host.scrollTop || 0;
     clear(root);
     const curPreset = st.skills.find((p) => p.id === st.curRecipe.preset) || st.skills[0];
     const hasDraft = Boolean((st.draft || "").trim());
+    const effFormat = effectiveRecipeFormat();
+    const effFmtMeta = formatMeta(effFormat);
+    const draftFmt = hasDraft ? currentDraftFormat(st.draft) : effFormat;
+    const draftFmtMeta = formatMeta(draftFmt);
 
     if (!chapterData) {
       root.appendChild(el("div", { class: "ns-empty-stage" },
@@ -994,15 +1016,14 @@ export function renderNovelRewrite(host, {
           scheduleRecipeSave();
         });
         promptTa.addEventListener("keydown", (e) => {
+          if (e.isComposing || e.keyCode === 229) return;
           if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
             e.preventDefault();
             void runRewriteOne();
           }
         });
 
-        const rawFmt = (st.curRecipe.formatManual && st.curRecipe.format !== "motion_comic") ? st.curRecipe.format : "";
-        const effFormat = rawFmt || curPreset.defaultFormat || "prose";
-        const fmtSel = el("select", { class: "select select-sm nsrw-len-sel", title: "输出格式：推文剧本（裸声连贯）/ 标准 Markdown 短剧剧本 / 片场三角符号 / 纯小说体", "aria-label": "输出格式" },
+        const fmtSel = el("select", { class: "select select-sm nsrw-len-sel", title: effFmtMeta.hint, "aria-label": "输出格式" },
           el("option", { value: "promo_script", selected: effFormat === "promo_script" }, "推文剧本"),
           el("option", { value: "script_md", selected: effFormat === "script_md" }, "剧本(MD)"),
           el("option", { value: "script_triangle", selected: effFormat === "script_triangle" }, "片场(△▲)"),
@@ -1146,7 +1167,8 @@ export function renderNovelRewrite(host, {
                     onClick: () => void runRewriteOne(),
                   }, hasDraft ? "↻ 重新改写" : "✨ AI 改写")
               )
-            )
+            ),
+            el("div", { class: "nsrw-format-hint muted", title: effFmtMeta.hint }, effFmtMeta.hint)
           )
         );
       }
@@ -1172,6 +1194,7 @@ export function renderNovelRewrite(host, {
       onClick: () => void saveDraft(false),
     }, st.saving ? "保存中…" : (st.dirty ? "保存*" : (hasDraft ? "已保存" : "保存")));
 
+    const fmtBadge = el("span", { class: "nsrw-fmt-badge", title: draftFmtMeta.hint }, draftFmtMeta.label);
     const rightHead = el("div", { class: "nsrw-col-head is-right" },
       !st.showLeft ? el("button", {
         type: "button",
@@ -1180,19 +1203,20 @@ export function renderNovelRewrite(host, {
       }, "▸ 原作与改写") : null,
       titleIn,
       el("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+        fmtBadge,
         countSpan,
         viewSwitch,
         hasDraft && isScriptLikeText(st.draft) ? el("button", {
           type: "button",
           class: "btn btn-sm",
-          title: "自动剥离场头、人物、[场景]、[SFX] 与动作括号，复制纯配音口播稿",
+          title: draftFmtMeta.copyTitle,
           onClick: async () => {
             const vo = extractVoiceoverScript(st.draft);
             if (!vo) { toast("没有可复制的口播内容", { type: "warn" }); return; }
             await copyText(vo);
-            inkFeedback(`已复制口播稿（${spokenLength(vo)} 字）`, { icon: "copy" });
+            inkFeedback(`已复制${draftFmt === "promo_script" ? "口播稿" : "台词稿"}（${spokenLength(vo)} 字）`, { icon: "copy" });
           },
-        }, "📋 复制口播稿") : null,
+        }, draftFmtMeta.copyLabel) : null,
         saveBtn,
         el("button", {
           type: "button",
@@ -1269,7 +1293,11 @@ export function renderNovelRewrite(host, {
       ta.addEventListener("input", () => {
         st.draft = ta.value;
         st.dirty = true;
-        countSpan.textContent = draftCount(st.draft);
+        const liveFmt = currentDraftFormat(st.draft);
+        const liveMeta = formatMeta(liveFmt);
+        fmtBadge.textContent = liveMeta.label;
+        fmtBadge.title = liveMeta.hint;
+        countSpan.textContent = draftLengthLabel(st.draft, liveFmt);
         saveBtn.disabled = false;
         saveBtn.textContent = "保存*";
       });
@@ -1289,6 +1317,19 @@ export function renderNovelRewrite(host, {
 
     grid.appendChild(el("section", { class: "nsrw-right-col" }, rightHead, !st.showLeft ? batchBanner : null, rightContent, handoffBar));
     root.appendChild(grid);
+    if (prevOrigScroll > 0) {
+      const origEl = root.querySelector(".nsrw-orig-scroll");
+      if (origEl) origEl.scrollTop = prevOrigScroll;
+    }
+    if (prevEditorScroll > 0) {
+      const edEl = root.querySelector(".nsrw-editor");
+      if (edEl) edEl.scrollTop = prevEditorScroll;
+    }
+    if (prevDiffScroll > 0) {
+      const dfEl = root.querySelector(".nsrw-diff-box");
+      if (dfEl) dfEl.scrollTop = prevDiffScroll;
+    }
+    if (prevHostScroll > 0) host.scrollTop = prevHostScroll;
   }
 
   const unregRewriteSave = registerSaveShortcut({

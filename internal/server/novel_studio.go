@@ -134,7 +134,7 @@ type NovelStudioVolumeNode struct {
 func defaultNovelStudioRecipe(name string) NovelAdaptationRecipe {
 	return NovelAdaptationRecipe{
 		Name:          firstStr(strings.TrimSpace(name), novelStudioDefaultAdaptation),
-		Preset:        "comic_script",
+		Preset:        "comic_drama",
 		NarrativePOV:  "third_limited",
 		TargetMode:    "half",
 		KeepDialogues: true,
@@ -268,7 +268,7 @@ func loadAdaptationRecipe(projectAbs, adaptation string) NovelAdaptationRecipe {
 		rec.Name = adaptation
 	}
 	if rec.Preset == "" {
-		rec.Preset = "comic_script"
+		rec.Preset = "comic_drama"
 	}
 	return rec
 }
@@ -1283,24 +1283,36 @@ func (s *Server) novelStudioReadChapter(_ http.ResponseWriter, r *http.Request) 
 	}
 
 	edits, editErr := readReaderLooks(projAbs, chapterKey)
+	recipe := loadAdaptationRecipe(projAbs, adaptation)
+	recipeFormat := resolveEffectiveRewriteFormat(recipe.Format, recipe.FormatManual, getNovelRewriteSkill(recipe.Preset))
+	adaptFormat := resolveChapterAdaptationFormat(adaptMeta["format"], adaptBody, recipeFormat)
+	recipePOV := firstStr(strings.TrimSpace(adaptMeta["narrativePov"]), strings.TrimSpace(recipe.NarrativePOV))
+	if adaptFormat == "promo_script" && recipePOV == "" {
+		recipePOV = "first_person"
+	}
+	if recipePOV == "" && m != nil {
+		recipePOV = strings.TrimSpace(m.NarrativePOV)
+	}
 	script := scanNovelScript(adaptBody)
 	return map[string]any{
-		"readerLooks":    edits,
-		"readerLookError": editErr != nil,
-		"key":            chapterKey,
-		"title":          title,
-		"original":       origBody,
-		"originalPath":   origPath,
-		"materialized":   materialized,
-		"originalRunes":  utf8.RuneCountInString(strings.TrimSpace(origBody)),
-		"adaptation":     adaptation,
-		"adaptationPath": adaptPath,
-		"adaptationTitle": adaptTitle,
-		"adaptationText": adaptBody,
-		"comicPages":      script.comicPages(),
-		"adaptationRunes": script.draftLength(adaptBody),
-		"adaptationMeta": adaptMeta,
-		"sourceChapters": sourceChapters,
+		"readerLooks":        edits,
+		"readerLookError":    editErr != nil,
+		"key":                chapterKey,
+		"title":              title,
+		"original":           origBody,
+		"originalPath":       origPath,
+		"materialized":       materialized,
+		"originalRunes":      utf8.RuneCountInString(strings.TrimSpace(origBody)),
+		"adaptation":         adaptation,
+		"adaptationPath":     adaptPath,
+		"adaptationTitle":    adaptTitle,
+		"adaptationText":     adaptBody,
+		"adaptationFormat":   adaptFormat,
+		"recipeNarrativePov": recipePOV,
+		"comicPages":         script.comicPages(),
+		"adaptationRunes":    script.draftLength(adaptBody),
+		"adaptationMeta":     adaptMeta,
+		"sourceChapters":     sourceChapters,
 	}, nil
 }
 
@@ -1453,7 +1465,7 @@ func (s *Server) novelStudioSyncChapterStatus(_ http.ResponseWriter, r *http.Req
 	if hs := strings.TrimSpace(body.HandoffSummary); hs != "" {
 		meta["handoffSummary"] = hs
 	}
-	pref := append([]string{"type", "title", "seq", "sourceKey", "sourceChapters", "status", "canvasId", "doneImages", "handoffSummary"}, order...)
+	pref := append([]string{"type", "title", "seq", "sourceKey", "sourceChapters", "format", "narrativePov", "status", "canvasId", "doneImages", "handoffSummary"}, order...)
 	if err := writeFileAtomic(targetAbs, []byte(renderSimpleYAMLFrontmatter(meta, pref, mdBody))); err != nil {
 		return nil, err
 	}

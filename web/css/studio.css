@@ -22674,10 +22674,24 @@ dialog.ns-preflight-modal {
   color: var(--muted, #7a7064);
   margin: 0 0 0.9em 4px;
 }
+.nsr-cast-line.is-cast-entry {
+  margin: -0.5em 0 0.55em 14px;
+}
 .nsr-action-line {
   margin: 0 0 0.85em;
   color: inherit;
   opacity: 0.88;
+}
+.nsr-action-line.is-triangle-action {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+.nsr-tri-mark {
+  flex: 0 0 auto;
+  font-size: 0.78em;
+  color: var(--accent, #ba3e27);
+  opacity: 0.85;
 }
 .nsr-dial-line {
   margin: 0 0 0.85em;
@@ -23161,6 +23175,28 @@ dialog.modal.nsrw-batch-modal { width: min(760px, 92vw); max-width: 92vw; }
   gap: 8px;
   padding-top: 4px;
   border-top: 1px solid rgba(35, 31, 27, 0.06);
+}
+.nsrw-format-hint {
+  font-size: 11px;
+  line-height: 1.45;
+  padding: 2px 2px 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nsrw-fmt-badge,
+.pc-script-fmt-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  background: rgba(186, 62, 39, 0.1);
+  color: var(--accent, #ba3e27);
+  border: 1px solid rgba(186, 62, 39, 0.22);
 }
 .nsrw-model-mini select,
 .nsrw-model-mini button {

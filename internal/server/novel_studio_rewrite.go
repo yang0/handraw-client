@@ -41,21 +41,6 @@ var (
 	novelRewriteJobs = map[string]*novelRewriteJob{}
 )
 
-func recipePresetGuidance(preset string) string {
-	switch strings.ToLower(strings.TrimSpace(preset)) {
-	case "first_person_hook":
-		return "改为「第一人称」强代入感爆款推文口吻：开头前 3 句必须制造强烈悬念/冲突钩子，节奏紧凑、短句为主、删掉冗长铺垫，结尾留强卡点。"
-	case "faithful_compact":
-		return "「精简忠实版」：严格忠于原作叙事视角、人设与核心剧情，删去注水重复与拖沓心理描写，压缩约 40% 字数，保留原著文风与精彩金句。"
-	case "suspense_fast":
-		return "「悬疑快节奏版」：强化悬念、反差与情绪张力，把平铺直叙改为高能推进，突出关键伏笔与反转瞬间。"
-	case "custom":
-		return "严格遵循下方用户自定义改写指令，同时确保剧情连贯、无错别字。"
-	default: // comic_script
-		return "改为「沉浸漫剧剧本 / 漫画改编稿」：突出可见的画面动作、神态、场景氛围与精炼有张力的角色对白（用中文「」或“”包裹）；大幅精简抽象心理独白，让每一段都能直接转化为漫画分镜。"
-	}
-}
-
 func adaptationRelPathForSource(sourceKey, title string, seq int) string {
 	if !strings.Contains(sourceKey, "::seg:") && strings.HasSuffix(strings.ToLower(sourceKey), ".md") {
 		return sourceKey
@@ -74,7 +59,7 @@ func adaptationRelPathForSource(sourceKey, title string, seq int) string {
 	return fname
 }
 
-func writeAdaptationFile(projectAbs, adaptation, relPath, title, body, sourceKey string, sourceChapters []string, handoffSummary string) (string, error) {
+func writeAdaptationFile(projectAbs, adaptation, relPath, title, body, sourceKey string, sourceChapters []string, handoffSummary, format, narrativePov string) (string, error) {
 	adaptRoot := filepath.Join(projectAbs, novelStudioAdaptationsDir, adaptation)
 	abs, norm, err := safeNovelSubPath(adaptRoot, relPath)
 	if err != nil {
@@ -108,11 +93,17 @@ func writeAdaptationFile(projectAbs, adaptation, relPath, title, body, sourceKey
 	if strings.TrimSpace(handoffSummary) != "" {
 		meta["handoffSummary"] = strings.TrimSpace(handoffSummary)
 	}
+	if f := normalizeRewriteFormatValue(format); f != "" {
+		meta["format"] = f
+	}
+	if pov := strings.TrimSpace(narrativePov); pov != "" {
+		meta["narrativePov"] = pov
+	}
 	if meta["status"] == "" || meta["status"] == "draft" {
 		meta["status"] = "rewritten"
 	}
 	meta["updatedAt"] = time.Now().UTC().Format(time.RFC3339)
-	out := renderSimpleYAMLFrontmatter(meta, []string{"type", "title", "seq", "sourceKey", "sourceChapters", "status", "canvasId", "doneImages", "handoffSummary", "updatedAt"}, normalizeNovelRawText(body))
+	out := renderSimpleYAMLFrontmatter(meta, []string{"type", "title", "seq", "sourceKey", "sourceChapters", "format", "narrativePov", "status", "canvasId", "doneImages", "handoffSummary", "updatedAt"}, normalizeNovelRawText(body))
 	if err := os.WriteFile(abs, []byte(out), 0o644); err != nil {
 		return "", err
 	}
@@ -226,6 +217,81 @@ func promoSpokenTail(body string) string {
 	return string(tail)
 }
 
+// scriptStoryTail builds a format-aware ending excerpt when the model omits
+// ---HANDOFF--- so script_md, script_triangle and prose also carry the chapter's
+// ending beat instead of grabbing the opening title or scene header.
+func scriptStoryTail(body, format string) string {
+	if format == "promo_script" {
+		if tail := promoSpokenTail(body); tail != "" {
+			return tail
+		}
+	}
+	var story []string
+	inCast := false
+	for _, raw := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			inCast = false
+			continue
+		}
+		if line == "---HANDOFF---" {
+			break
+		}
+		if strings.HasPrefix(line, "#") || line == "---" || strings.HasPrefix(line, "人物：") || strings.HasPrefix(line, "人物:") {
+			inCast = line == "人物：" || line == "人物:"
+			continue
+		}
+		if inCast {
+			continue
+		}
+		if strings.HasPrefix(line, "场景：") || strings.HasPrefix(line, "场景:") ||
+			strings.HasPrefix(line, "[场景]") || strings.HasPrefix(line, "[画面]") ||
+			strings.HasPrefix(line, "[SFX]") || strings.HasPrefix(line, "[连续性]") ||
+			strings.HasPrefix(line, "[转场]") || strings.HasPrefix(line, "[画面文字]") ||
+			strings.HasPrefix(line, "【音效】") || strings.HasPrefix(line, "【字幕】") ||
+			strings.HasPrefix(line, "【闪回】") || strings.HasPrefix(line, "【切至】") {
+			continue
+		}
+		if isTriangleSceneHeader(line) {
+			continue
+		}
+		cleaned := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(line, "▲"), "△"))
+		if cleaned == "" {
+			continue
+		}
+		story = append(story, cleaned)
+	}
+	if len(story) == 0 {
+		return ""
+	}
+	joined := strings.Join(story, " ")
+	r := []rune(joined)
+	if len(r) > 120 {
+		return "…" + string(r[len(r)-119:])
+	}
+	return joined
+}
+
+func buildWorldArtBiblePrompt(m *NovelStudioManifest) string {
+	if m == nil {
+		return ""
+	}
+	var parts []string
+	if g := strings.TrimSpace(m.Genre); g != "" {
+		parts = append(parts, "- 题材类型："+g)
+	}
+	if e := strings.TrimSpace(m.EraSpec); e != "" {
+		parts = append(parts, "- 时代与服制建筑基准："+e)
+	}
+	if w := strings.TrimSpace(m.WorldSetting); w != "" {
+		parts = append(parts, "- 世界观与视觉氛围："+w)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "【作品时代与世界观基准（改写与画面/动作描写严禁违背时代服制、器物与世界规则）】\n" + strings.Join(parts, "\n")
+}
+
 // makeChapterTailHandoff builds a lightweight continuity cue from the previous chapter's outline
 // summary and tail text so concurrent batch rewrite workers do not have to wait serially (#677).
 func makeChapterTailHandoff(outline map[string]NovelOutlineEntry, prevKey, prevOrigText string) string {
@@ -267,20 +333,21 @@ func (s *Server) rewriteSkillRules(r NovelAdaptationRecipe) (string, error) {
 }
 
 type singleRewriteOpts struct {
-	projAbs        string
-	adaptation     string
-	sourceKey      string
-	sourceChapters []string
-	customTitle    string
-	prevHandoff    string
-	modelRef       string
-	knownRelPath   string
-	preloadedRec   *NovelAdaptationRecipe
-	skillRules     string
-	preloadedChars []NovelCharacter
-	charsLoaded    bool
-	skipAdaptScan  bool
-	onDelta        func(delta string)
+	projAbs           string
+	adaptation        string
+	sourceKey         string
+	sourceChapters    []string
+	customTitle       string
+	prevHandoff       string
+	modelRef          string
+	knownRelPath      string
+	preloadedRec      *NovelAdaptationRecipe
+	preloadedManifest *NovelStudioManifest
+	skillRules        string
+	preloadedChars    []NovelCharacter
+	charsLoaded       bool
+	skipAdaptScan     bool
+	onDelta           func(delta string)
 }
 
 func (s *Server) executeSingleNovelRewrite(ctx context.Context, projAbs, adaptation, sourceKey string, sourceChapters []string, customTitle, prevHandoff, modelRef string) (string, string, string, error) {
@@ -304,11 +371,15 @@ func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleR
 	} else {
 		recipe = loadAdaptationRecipe(projAbs, adaptation)
 	}
+	manifest := opts.preloadedManifest
+	if manifest == nil {
+		manifest, _ = loadNovelStudioManifest(projAbs)
+	}
 	var kitChars []NovelCharacter
 	if opts.charsLoaded {
 		kitChars = opts.preloadedChars
-	} else if m, _ := loadNovelStudioManifest(projAbs); m != nil {
-		kitChars = s.loadAssetKitCharacters(m.AssetKitID)
+	} else if manifest != nil {
+		kitChars = s.loadAssetKitCharacters(manifest.AssetKitID)
 	}
 
 	keys := opts.sourceChapters
@@ -355,6 +426,12 @@ func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleR
 	}
 	skill := getNovelRewriteSkill(recipe.Preset)
 	effFormat := resolveEffectiveRewriteFormat(recipe.Format, recipe.FormatManual, skill)
+	effPOV := strings.TrimSpace(recipe.NarrativePOV)
+	if skill.ID == "first_person_hook" || effFormat == "promo_script" {
+		effPOV = "first_person"
+	} else if effPOV == "" && manifest != nil {
+		effPOV = strings.TrimSpace(manifest.NarrativePOV)
+	}
 	var sys strings.Builder
 	sys.WriteString("你是资深小说改编与漫剧编剧。请严格按照以下内置 Skill、输出格式与改写参数，将给定原作改写为高质量中文改编稿。\n\n")
 	sys.WriteString(skill.Prompt + "\n\n")
@@ -365,8 +442,8 @@ func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleR
 	}
 	if skill.ID == "first_person_hook" || effFormat == "promo_script" {
 		sys.WriteString("\n【叙事视角（强制）】口播中始终以「我」讲亲历的故事。角色可自然叫出我的名字。人物表和画面描述按格式使用角色本名。\n")
-	} else if recipe.NarrativePOV != "" {
-		sys.WriteString("\n【叙事视角参考】" + recipe.NarrativePOV + "\n")
+	} else if effPOV != "" {
+		sys.WriteString("\n【叙事视角参考】" + effPOV + "\n")
 	}
 	fmt.Fprintf(&sys, "【目标字数】严格贴近约 %d 字（允许 ±15%% 浮动；宁精勿水，也不要无故截短）。\n", targetRunes)
 	if effFormat == "promo_script" {
@@ -377,6 +454,9 @@ func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleR
 	}
 	if strings.TrimSpace(recipe.StylePrompt) != "" {
 		sys.WriteString("【用户附加改写指令（高优先级）】" + strings.TrimSpace(recipe.StylePrompt) + "\n")
+	}
+	if bible := buildWorldArtBiblePrompt(manifest); bible != "" {
+		sys.WriteString("\n" + bible + "\n")
 	}
 	if roster := buildCastRosterPromptForText(kitChars, origText); roster != "" {
 		sys.WriteString("\n" + roster + "\n")
@@ -405,9 +485,13 @@ func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleR
 	if targetRunes >= 2000 {
 		maxTok = targetRunes * 2
 	}
-	if effFormat == "promo_script" {
+	switch effFormat {
+	case "promo_script":
 		// Spoken length excludes the visual directions, cast and scene headings.
-		maxTok = max(maxTok, 2*targetRunes + 140*promoShotTarget(targetRunes))
+		maxTok = max(maxTok, 2*targetRunes+140*promoShotTarget(targetRunes))
+	case "script_md", "script_triangle":
+		// Screenplay formats carry scene headers, cast cues and stage directions alongside dialogue.
+		maxTok = max(maxTok, targetRunes*3)
 	}
 	if maxTok > 16384 {
 		maxTok = 16384
@@ -447,8 +531,8 @@ func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleR
 			handoff = string([]rune(handoff)[:120])
 		}
 	}
-	if handoff == "" && effFormat == "promo_script" {
-		handoff = promoSpokenTail(bodyOut)
+	if handoff == "" {
+		handoff = scriptStoryTail(bodyOut, effFormat)
 	}
 	if handoff == "" {
 		handoff = makeSnippetLead(bodyOut, 65)
@@ -469,7 +553,7 @@ func (s *Server) executeSingleNovelRewriteOpts(ctx context.Context, opts singleR
 		}
 	}
 
-	savedRel, err := writeAdaptationFile(projAbs, adaptation, relPath, title, bodyOut+"\n", keys[0], keys, handoff)
+	savedRel, err := writeAdaptationFile(projAbs, adaptation, relPath, title, bodyOut+"\n", keys[0], keys, handoff, effFormat, effPOV)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -537,6 +621,8 @@ func (s *Server) novelStudioSaveAdaptation(_ http.ResponseWriter, r *http.Reques
 		Title          string   `json:"title"`
 		Content        string   `json:"content"`
 		HandoffSummary string   `json:"handoffSummary"`
+		Format         string   `json:"format"`
+		NarrativePOV   string   `json:"narrativePov"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -555,7 +641,7 @@ func (s *Server) novelStudioSaveAdaptation(_ http.ResponseWriter, r *http.Reques
 	if len(srcs) == 0 && body.SourceKey != "" {
 		srcs = []string{body.SourceKey}
 	}
-	saved, err := writeAdaptationFile(projAbs, adaptation, relPath, body.Title, body.Content, body.SourceKey, srcs, body.HandoffSummary)
+	saved, err := writeAdaptationFile(projAbs, adaptation, relPath, body.Title, body.Content, body.SourceKey, srcs, body.HandoffSummary, body.Format, body.NarrativePOV)
 	if err != nil {
 		return nil, err
 	}
@@ -583,7 +669,7 @@ func (s *Server) novelStudioCreateBundle(_ http.ResponseWriter, r *http.Request)
 	adaptation := firstStr(strings.TrimSpace(body.Adaptation), m.ActiveAdaptation, novelStudioDefaultAdaptation)
 	title := firstStr(strings.TrimSpace(body.Title), fmt.Sprintf("合集（共%d章）", len(body.SourceKeys)))
 	relPath := path.Join("_合集", sanitizeNovelName(title, "合集")+".md")
-	saved, err := writeAdaptationFile(projAbs, adaptation, relPath, title, "", body.SourceKeys[0], body.SourceKeys, "")
+	saved, err := writeAdaptationFile(projAbs, adaptation, relPath, title, "", body.SourceKeys[0], body.SourceKeys, "", "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -621,24 +707,28 @@ func (s *Server) novelStudioRewriteOne(w http.ResponseWriter, r *http.Request) (
 	}
 	started := time.Now()
 	text, handoff, savedRel, err := s.executeSingleNovelRewriteOpts(r.Context(), singleRewriteOpts{
-		projAbs:        projAbs,
-		adaptation:     adaptation,
-		sourceKey:      body.SourceKey,
-		sourceChapters: body.SourceChapters,
-		customTitle:    body.Title,
-		prevHandoff:    body.PrevHandoff,
-		modelRef:       body.ModelRef,
-		knownRelPath:   body.AdaptationPath,
+		projAbs:           projAbs,
+		adaptation:        adaptation,
+		sourceKey:         body.SourceKey,
+		sourceChapters:    body.SourceChapters,
+		customTitle:       body.Title,
+		prevHandoff:       body.PrevHandoff,
+		modelRef:          body.ModelRef,
+		knownRelPath:      body.AdaptationPath,
+		preloadedManifest: m,
 	})
 	if err != nil {
 		return nil, bad("AI 改写失败：" + err.Error())
 	}
+	savedRec := loadAdaptationRecipe(projAbs, adaptation)
+	effFmt := resolveEffectiveRewriteFormat(savedRec.Format, savedRec.FormatManual, getNovelRewriteSkill(savedRec.Preset))
 	return map[string]any{
-		"ok":             true,
-		"adaptationPath": savedRel,
-		"adaptationText": text,
-		"handoffSummary": handoff,
-		"durationMs":     time.Since(started).Milliseconds(),
+		"ok":               true,
+		"adaptationPath":   savedRel,
+		"adaptationText":   text,
+		"adaptationFormat": effFmt,
+		"handoffSummary":   handoff,
+		"durationMs":       time.Since(started).Milliseconds(),
 	}, nil
 }
 
@@ -689,14 +779,15 @@ func (s *Server) novelStudioRewriteOneStream(w http.ResponseWriter, r *http.Requ
 
 	started := time.Now()
 	text, handoff, savedRel, rErr := s.executeSingleNovelRewriteOpts(r.Context(), singleRewriteOpts{
-		projAbs:        projAbs,
-		adaptation:     adaptation,
-		sourceKey:      body.SourceKey,
-		sourceChapters: body.SourceChapters,
-		customTitle:    body.Title,
-		prevHandoff:    body.PrevHandoff,
-		modelRef:       body.ModelRef,
-		knownRelPath:   body.AdaptationPath,
+		projAbs:           projAbs,
+		adaptation:        adaptation,
+		sourceKey:         body.SourceKey,
+		sourceChapters:    body.SourceChapters,
+		customTitle:       body.Title,
+		prevHandoff:       body.PrevHandoff,
+		modelRef:          body.ModelRef,
+		knownRelPath:      body.AdaptationPath,
+		preloadedManifest: m,
 		onDelta: func(delta string) {
 			if delta != "" {
 				sendEvt("delta", map[string]string{"d": delta})
@@ -709,12 +800,15 @@ func (s *Server) novelStudioRewriteOneStream(w http.ResponseWriter, r *http.Requ
 		}
 		return
 	}
+	savedRec := loadAdaptationRecipe(projAbs, adaptation)
+	effFmt := resolveEffectiveRewriteFormat(savedRec.Format, savedRec.FormatManual, getNovelRewriteSkill(savedRec.Preset))
 	sendEvt("done", map[string]any{
-		"ok":             true,
-		"adaptationPath": savedRel,
-		"adaptationText": text,
-		"handoffSummary": handoff,
-		"durationMs":     time.Since(started).Milliseconds(),
+		"ok":               true,
+		"adaptationPath":   savedRel,
+		"adaptationText":   text,
+		"adaptationFormat": effFmt,
+		"handoffSummary":   handoff,
+		"durationMs":       time.Since(started).Milliseconds(),
 	})
 }
 
@@ -822,19 +916,20 @@ func (s *Server) novelStudioBatchRewriteStart(_ http.ResponseWriter, r *http.Req
 
 	runOneWithRetry := func(qi queueItem, title, handoff string) (string, error) {
 		_, nextH, _, rErr := s.executeSingleNovelRewriteOpts(ctx, singleRewriteOpts{
-			projAbs:        projAbs,
-			adaptation:     adaptation,
-			sourceKey:      qi.key,
-			sourceChapters: []string{qi.key},
-			customTitle:    title,
-			prevHandoff:    handoff,
-			modelRef:       body.ModelRef,
-			knownRelPath:   qi.knownRelPath,
-			preloadedRec:   &preloadedRec,
-			skillRules:     skillRules,
-			preloadedChars: preloadedChars,
-			charsLoaded:    true,
-			skipAdaptScan:  true,
+			projAbs:           projAbs,
+			adaptation:        adaptation,
+			sourceKey:         qi.key,
+			sourceChapters:    []string{qi.key},
+			customTitle:       title,
+			prevHandoff:       handoff,
+			modelRef:          body.ModelRef,
+			knownRelPath:      qi.knownRelPath,
+			preloadedRec:      &preloadedRec,
+			preloadedManifest: m,
+			skillRules:        skillRules,
+			preloadedChars:    preloadedChars,
+			charsLoaded:       true,
+			skipAdaptScan:     true,
 		})
 		if rErr != nil && ctx.Err() == nil {
 			// Single automatic retry for transient upstream rate limits / network blips.
@@ -844,19 +939,20 @@ func (s *Server) novelStudioBatchRewriteStart(_ http.ResponseWriter, r *http.Req
 				return "", rErr
 			}
 			_, nextH, _, rErr = s.executeSingleNovelRewriteOpts(ctx, singleRewriteOpts{
-				projAbs:        projAbs,
-				adaptation:     adaptation,
-				sourceKey:      qi.key,
-				sourceChapters: []string{qi.key},
-				customTitle:    title,
-				prevHandoff:    handoff,
-				modelRef:       body.ModelRef,
-				knownRelPath:   qi.knownRelPath,
-				preloadedRec:   &preloadedRec,
-				skillRules:     skillRules,
-				preloadedChars: preloadedChars,
-				charsLoaded:    true,
-				skipAdaptScan:  true,
+				projAbs:           projAbs,
+				adaptation:        adaptation,
+				sourceKey:         qi.key,
+				sourceChapters:    []string{qi.key},
+				customTitle:       title,
+				prevHandoff:       handoff,
+				modelRef:          body.ModelRef,
+				knownRelPath:      qi.knownRelPath,
+				preloadedRec:      &preloadedRec,
+				preloadedManifest: m,
+				skillRules:        skillRules,
+				preloadedChars:    preloadedChars,
+				charsLoaded:       true,
+				skipAdaptScan:     true,
 			})
 		}
 		return nextH, rErr

@@ -1,6 +1,7 @@
 import { scriptDialogue } from "./dialogue-status.js";
 import { createChapterRefresh } from "./chapter-refresh.js";
 import { chapterVoiceList } from "./chapter-movie.js";
+import { detectDraftFormat, draftLengthLabel, formatMeta } from "./novel-voiceover.js";
 import { api, clear, closeModal, confirmModal, copyText, el, getToken, inkFeedback, localImg, pulseAnchor, registerSaveShortcut, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
 import { preflightGeneratePermissions } from "../economy.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
@@ -6248,8 +6249,13 @@ export function createNovelPromoController({
         pages.value = String(ep.imageCount);
         recordEdit(false);
       });
+      const fmt = detectDraftFormat(ep.sourceExcerpt, node.adaptationFormat || ref?.adaptationFormat || "");
+      const fm = formatMeta(fmt);
       appendNodes(wrap,
-        el("div", { class: "muted" }, [ref?.adaptation, formatNovelCharCount(ep.sourceExcerpt)].filter(Boolean).join(" · ")),
+        el("div", { class: "row muted", style: { gap: "6px", alignItems: "center", flexWrap: "wrap", fontSize: "12px" } },
+          el("span", { class: "pc-script-fmt-badge", title: fm.hint }, fm.label),
+          el("span", null, [ref?.adaptation, draftLengthLabel(ep.sourceExcerpt, fmt)].filter(Boolean).join(" · "))
+        ),
         el("div", { class: "pc-script-preview", tabindex: "0" }, ep.sourceExcerpt),
         el("div", { class: "row", style: { justifyContent: "space-between" } },
           el("label", { class: "row" }, "漫画页数", pages),
@@ -6316,9 +6322,10 @@ export function createNovelPromoController({
                     bookTitle: tr?.manifest?.title || ref.bookTitle,
                     assetKitId: tr?.manifest?.assetKitId || "",
                     defaultStyleId: tr?.manifest?.defaultStyleId || "",
-                    narrativePov: tr?.manifest?.narrativePov || "",
+                    narrativePov: tr?.recipe?.narrativePov || tr?.manifest?.narrativePov || "",
                     adaptation: ref.adaptation || "",
                     adaptationPath: nextCh.adaptationPath || "",
+                    adaptationFormat: ref.adaptationFormat || "",
                     chapterKey: nextCh.key,
                     chapterTitle: nextCh.adaptationTitle || nextCh.title,
                     seq: nextCh.seq || (curIdx + 2),

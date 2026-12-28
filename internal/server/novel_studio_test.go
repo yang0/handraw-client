@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -505,6 +506,162 @@ func TestNovelStudioChaptersMatchAssets(t *testing.T) {
 	scanBoth := mBoth["scan"].(map[string]any)
 	if len(scanBoth["charIds"].([]any)) != 2 || len(scanBoth["propIds"].([]any)) != 2 || len(scanBoth["sceneIds"].([]any)) != 2 {
 		t.Fatalf("expected all 2+2+2 assets across k1+k2, got %+v", scanBoth)
+	}
+}
+
+func TestNovelStudioFourFormatsPersistenceAndPrompt(t *testing.T) {
+	if def := defaultNovelStudioRecipe("默认"); def.Preset != "comic_drama" {
+		t.Fatalf("expected default preset comic_drama, got %q", def.Preset)
+	}
+
+	// Verify enriched format prompts across all 4 formats.
+	if inst := novelRewriteFormatInstructions("script_md"); !strings.Contains(inst, "场景：") || !strings.Contains(inst, "衣着") {
+		t.Fatalf("expected script_md prompt enrichment, got: %s", inst)
+	}
+	if inst := novelRewriteFormatInstructions("script_triangle"); !strings.Contains(inst, "△") || !strings.Contains(inst, "▲") || !strings.Contains(inst, "衣着") {
+		t.Fatalf("expected script_triangle prompt enrichment, got: %s", inst)
+	}
+	if inst := novelRewriteFormatInstructions("prose"); !strings.Contains(inst, "说话人") || !strings.Contains(inst, "衣着") {
+		t.Fatalf("expected prose prompt enrichment, got: %s", inst)
+	}
+
+	// Verify format-aware ending tail skips headers/metadata for script_md, script_triangle and prose.
+	mdBody := "# 【五点整的回执】\n## 场1 内 · 社区服务台 · 傍晚\n人物：林遥（浅杏针织衫）、办事员\n场景：夕阳斜照。\n\n林遥拍下回执。\n\n办事员：系统里没你的记录。\n\n林遥：那就把收件记录打出来！"
+	if tail := scriptStoryTail(mdBody, "script_md"); !strings.Contains(tail, "收件记录打出来") || strings.Contains(tail, "## 场1") {
+		t.Fatalf("unexpected script_md tail: %q", tail)
+	}
+	triBody := "1-1 傍晚 内 社区服务台\n人物：林遥、办事员\n△ 夕阳斜照。\n▲ 林遥拍回回执。\n林遥OS：这笔账该算清了。"
+	if tail := scriptStoryTail(triBody, "script_triangle"); !strings.Contains(tail, "这笔账该算清了") || strings.Contains(tail, "1-1 傍晚") {
+		t.Fatalf("unexpected script_triangle tail: %q", tail)
+	}
+	proseBody := "傍晚的社区服务中心人影稀疏。\n\n林遥把机打回执翻到背面，冷声问道：“五点整，谁替我撤的？”"
+	if tail := scriptStoryTail(proseBody, "prose"); !strings.Contains(tail, "谁替我撤的") {
+		t.Fatalf("unexpected prose tail: %q", tail)
+	}
+
+	// Verify legacy chapter detection when frontmatter lacks format.
+	if got := resolveChapterAdaptationFormat("", mdBody, "prose"); got != "script_md" {
+		t.Fatalf("expected script_md detection, got %q", got)
+	}
+	if got := resolveChapterAdaptationFormat("", triBody, "prose"); got != "script_triangle" {
+		t.Fatalf("expected script_triangle detection, got %q", got)
+	}
+	if got := resolveChapterAdaptationFormat("", proseBody, "script_md"); got != "prose" {
+		t.Fatalf("expected prose detection for plain text, got %q", got)
+	}
+	if got := resolveChapterAdaptationFormat("script_triangle", proseBody, "prose"); got != "script_triangle" {
+		t.Fatalf("expected explicit frontmatter format to win, got %q", got)
+	}
+
+	// End-to-end single rewrite verifies Art Bible injection, expanded maxTok, frontmatter persistence & readback.
+	srv, cancel := setupTestServer(t, "")
+	defer cancel()
+	dir := t.TempDir()
+	if err := saveNovelStudioManifest(dir, &NovelStudioManifest{
+		Title:        "古风测试",
+		Genre:        "古代武侠",
+		EraSpec:      "唐宋江湖：交领劲装、夯土酒肆，禁现代服饰",
+		WorldSetting: "暖黄灯笼与青灰石巷对比鲜明",
+		NarrativePOV: "third_limited",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	origDir := filepath.Join(dir, novelStudioOriginalsDir)
+	if err := os.MkdirAll(origDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(origDir, "001.md"), []byte("雨夜里，林遥推开酒肆木门，把令牌拍在柜台上。"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotSys string
+	var gotMaxTok int
+	model := registerMockBatchTextProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			MaxTokens int `json:"max_tokens"`
+			Messages  []struct{ Role, Content string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		gotMaxTok = req.MaxTokens
+		for _, m := range req.Messages {
+			if m.Role == "system" {
+				gotSys = m.Content
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"message": map[string]string{"role": "assistant", "content": triBody},
+			}},
+		})
+	})
+
+	h := srv.Handler()
+	call := func(method, ep string, payload any) map[string]any {
+		t.Helper()
+		rr := doReq(t, h, srv.Token, method, ep, payload)
+		if rr.Code != 200 {
+			t.Fatalf("%s %s -> %d: %s", method, ep, rr.Code, rr.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode %s: %v", ep, err)
+		}
+		return out
+	}
+
+	rw := call("POST", "/api/novel-studio/rewrite/one", map[string]any{
+		"dir":        dir,
+		"adaptation": "片场版",
+		"sourceKey":  "001.md",
+		"modelRef":   model,
+		"recipe": map[string]any{
+			"preset":       "comic_drama",
+			"format":       "script_triangle",
+			"formatManual": true,
+			"narrativePov": "third_person",
+			"targetMode":   "fixed",
+			"targetRunes":  2000,
+		},
+	})
+	if asString(rw["adaptationFormat"]) != "script_triangle" {
+		t.Fatalf("expected adaptationFormat=script_triangle, got %+v", rw["adaptationFormat"])
+	}
+	if !strings.Contains(gotSys, "唐宋江湖") || !strings.Contains(gotSys, "暖黄灯笼") {
+		t.Fatalf("expected World/Era Art Bible injected into rewrite system prompt, got: %s", gotSys)
+	}
+	if gotMaxTok < 6000 {
+		t.Fatalf("expected expanded max_tokens >= 6000 for 2000-rune script_triangle, got %d", gotMaxTok)
+	}
+	if !strings.Contains(asString(rw["handoffSummary"]), "这笔账该算清了") {
+		t.Fatalf("expected ending-beat fallback handoffSummary, got %q", asString(rw["handoffSummary"]))
+	}
+
+	// Read back chapter and confirm format + POV persisted in frontmatter and exposed by API.
+	read := call("GET", "/api/novel-studio/chapter/read?dir="+urlQueryEscape(dir)+"&adaptation="+urlQueryEscape("片场版")+"&key=001.md", nil)
+	if asString(read["adaptationFormat"]) != "script_triangle" || asString(read["recipeNarrativePov"]) != "third_person" {
+		t.Fatalf("unexpected chapter/read format/pov: format=%v pov=%v", read["adaptationFormat"], read["recipeNarrativePov"])
+	}
+
+	// Manual save without format preserves persisted frontmatter format.
+	_ = call("PUT", "/api/novel-studio/chapter/adaptation", map[string]any{
+		"dir":            dir,
+		"adaptation":     "片场版",
+		"adaptationPath": asString(rw["adaptationPath"]),
+		"sourceKey":      "001.md",
+		"title":          "001",
+		"content":        triBody + "\n林遥：走吧。",
+	})
+	rawSaved, err := os.ReadFile(filepath.Join(dir, novelStudioAdaptationsDir, "片场版", filepath.FromSlash(asString(rw["adaptationPath"]))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, _, _ := parseSimpleYAMLFrontmatter(string(rawSaved))
+	if meta["format"] != "script_triangle" || meta["narrativePov"] != "third_person" {
+		t.Fatalf("expected manual save to preserve format/narrativePov frontmatter, got %+v", meta)
 	}
 }
 
