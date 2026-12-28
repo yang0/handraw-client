@@ -178,14 +178,19 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 		base := trimOuterBlankLines(localIn.Theme)
 		if localIn.OrderedComicText {
 			base = prompt.ComicTextBlock(base)
+			if lettering != "" {
+				base = strings.TrimSpace(lettering + "\n\n" + base)
+			}
 			if localIn.Mode == "graphic-text" && !localIn.SuppressGraphicTextSuffix {
 				base += "\n\n" + s.Rules().GraphicTextSuffix
 			}
-		} else if s.isComicStoryboardLayout(r.Context(), in.Layout) {
-			base += prompt.ComicStoryboardTags(s.Rules(), localIn.ComicNarration, localIn.ComicBubble)
-		}
-		if lettering != "" {
-			base += "\n\n" + lettering
+		} else {
+			if s.isComicStoryboardLayout(r.Context(), in.Layout) {
+				base += prompt.ComicStoryboardTags(s.Rules(), localIn.ComicNarration, localIn.ComicBubble)
+			}
+			if lettering != "" {
+				base += "\n\n" + lettering
+			}
 		}
 		res = prompt.Result{Primary: base, Zh: base}
 	}
@@ -241,9 +246,13 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 		// promptOverride never duplicates or freezes stale asset descriptions (#827).
 		editable := prompt.ForGeneration(res, s.Rules())
 		if siteModelOnly {
-			editable = strings.TrimSpace(in.Theme + "\n\n" + in.Extra)
 			if in.OrderedComicText {
-				editable += "\n\n" + prompt.ComicReadingOrder
+				editable = strings.TrimSpace(in.Theme + "\n\n" + prompt.ComicReadingOrder)
+				if extra := strings.TrimSpace(in.Extra); extra != "" {
+					editable = strings.TrimSpace(extra + "\n\n" + editable)
+				}
+			} else {
+				editable = strings.TrimSpace(in.Theme + "\n\n" + in.Extra)
 			}
 		}
 		out["editablePrompt"] = editable
@@ -1811,7 +1820,17 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			pr = res
 			builtLocally = true
 		} else {
-			pr.Primary, pr.Zh = it.Theme, it.Theme
+			base := it.Theme
+			if it.orderedComicText {
+				base = prompt.ComicTextBlock(trimOuterBlankLines(base))
+				if effExtra != "" {
+					base = strings.TrimSpace(effExtra + "\n\n" + base)
+				}
+				if in.Mode == "graphic-text" && !in.SuppressGraphicTextSuffix && s.Rules().GraphicTextSuffix != "" {
+					base += "\n\n" + s.Rules().GraphicTextSuffix
+				}
+			}
+			pr.Primary, pr.Zh = base, base
 		}
 		finalPrompt := prompt.ForGeneration(pr, s.Rules())
 		if it.customSlidePrompt && !usesProtectedResource {

@@ -68,7 +68,8 @@ func (s *Server) canvasBatchRefreshChapter(_ http.ResponseWriter, req *http.Requ
 		}
 		b.NovelBible = next
 	}
-	var changed []int
+	changed := []int{}
+	needsReplan := false
 	if in.Source != nil {
 		text := strings.TrimSpace(*in.Source)
 		if text == "" {
@@ -76,9 +77,6 @@ func (s *Server) canvasBatchRefreshChapter(_ http.ResponseWriter, req *http.Requ
 		}
 		n := len(it.PlanSlides)
 		before, after := parseNovelScript(it.SourceExcerpt, n), parseNovelScript(text, n)
-		if n > 0 && len(after.pages) != n {
-			return nil, bad("无法按现有页数匹配改写稿，请检查旁白、对白和音效标记")
-		}
 		names := map[string]string{}
 		if b.NovelBible != nil {
 			for _, c := range b.NovelBible.Characters {
@@ -93,18 +91,31 @@ func (s *Server) canvasBatchRefreshChapter(_ http.ResponseWriter, req *http.Requ
 				b.NovelBible.ShotLookNotes = nil
 			}
 		}
-		for i := range it.PlanSlides {
-			sl := &it.PlanSlides[i]
-			next := after.pageTopic(i)
-			if len(before.pages) == n && before.pageTopic(i) == next {
-				continue
+		if n > 0 && (!after.IsStructured() || after.Format() == ScriptFormatProse) {
+			// Prose chapters have no per-page script markers to diff deterministically.
+			// Save the updated source while preserving existing slides and images, and
+			// signal the UI that the user may optionally replan the storyboard.
+			needsReplan = true
+		} else if n > 0 {
+			if len(after.pages) != n {
+				return nil, bad("无法按现有页数匹配改写稿，请检查旁白、对白和音效标记")
 			}
-			if sl.Theme == "" || (len(before.pages) == n && strings.TrimSpace(sl.Theme) == before.pageTopic(i)) {
-				sl.Theme = next
-				sl.ThemeEdited = false
+			if !before.IsStructured() && after.IsStructured() {
+				needsReplan = true
 			}
-			after.bindSlide(sl, i, names)
-			changed = append(changed, i+1)
+			for i := range it.PlanSlides {
+				sl := &it.PlanSlides[i]
+				next := after.pageTopic(i)
+				if len(before.pages) == n && before.pageTopic(i) == next {
+					continue
+				}
+				if sl.Theme == "" || (len(before.pages) == n && strings.TrimSpace(sl.Theme) == before.pageTopic(i)) {
+					sl.Theme = next
+					sl.ThemeEdited = false
+				}
+				after.bindSlide(sl, i, names)
+				changed = append(changed, i+1)
+			}
 		}
 		it.SourceExcerpt = text
 	}
@@ -113,5 +124,9 @@ func (s *Server) canvasBatchRefreshChapter(_ http.ResponseWriter, req *http.Requ
 	}
 	result := r.summaryView(b)
 	result["changedPages"] = changed
+	if needsReplan {
+		result["needsReplan"] = true
+		result["message"] = "改写稿已刷新，已有分镜与成图已保留；如需按新文稿重排分镜，可在导演台重新规划"
+	}
 	return result, nil
 }

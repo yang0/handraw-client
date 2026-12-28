@@ -1810,6 +1810,8 @@ func canonicalizeAssetIDs(raw []string, validIDs map[string]string, max int) []s
 	return out
 }
 
+const novelScriptVisualStagingPlanNote = "本稿各页以「【画面】...」开头的行是仅供选角（characterIds）、选场景（sceneId）、选道具（propIds）、选造型（characterLooks）与选图型（layout）参考的非印字画面调度提示（不可当作图上配字）；其后的旁白、内心独白、对白、画外音与音效字已由程序按原文逐字保留，严禁增删、改写或另编配字。"
+
 func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDoc, idx int) ([]BatchSlidePlan, string, string, error) {
 	return r.planNovelPromoSlidesWithDirection(ctx, b, idx, "")
 }
@@ -1890,8 +1892,11 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 	comicNarrOn, comicBubOn := resolveSlideComicFlags(b, BatchSlidePlan{})
 	var comicTextPolicy string
 	switch {
-	case len(script.pages) > 0:
+	case script.IsStructured():
 		comicTextPolicy = novelScriptPlanGuide
+		if script.HasVisualStaging() {
+			comicTextPolicy += "\n" + novelScriptVisualStagingPlanNote
+		}
 	case !comicNarrOn && comicBubOn:
 		comicTextPolicy = `**图型文字分工与声画同步铁律（极重要，专为有声视频观感设计）**：
    - **社媒卡图型（SC-*：封面/quote_card/cliffhanger）**：正常设计醒目主标题、金句独白或留白短文案，大字呈现效果好；
@@ -2726,8 +2731,12 @@ func (r *XHSBatchRunner) planSingleNovelPromoSlide(ctx context.Context, b *XHSBa
 	}
 	sys.WriteString("3. " + slotGuide + " " + pacingHint + "\n")
 	sys.WriteString("4. **精准挂载本镜实际在场资产与造型**：从「设定圣经资产表」中挑选本镜登场的 characterIds（**至少1个，按本镜实际在场人数填写，严禁完全无人空镜**；若原稿本镜偏环境描写或过渡旁白，优先挂载当前视角主角、说话人或紧邻分镜在场角色）、propIds（0~2个）与 sceneId（0~1个）；若角色有多套造型（looks）且本镜处于特定造型可填 characterLooks，场景有变体可填 sceneVariantId。\n")
-	if len(script.pages) > 0 {
-		sys.WriteString("5. " + novelScriptPlanGuide + "\n只输出 JSON。\n")
+	if script.IsStructured() {
+		guide := novelScriptPlanGuide
+		if script.HasVisualStaging() {
+			guide += "\n" + novelScriptVisualStagingPlanNote
+		}
+		sys.WriteString("5. " + guide + "\n只输出 JSON。\n")
 		sys.WriteString(`{"slide":{"role":"` + targetRole + `","layout":"所选图型编号","title":"简短幕名","characterIds":["char_1"],"characterLooks":{},"propIds":[],"sceneId":""}}`)
 	} else {
 		sys.WriteString("5. **分镜净度与沉浸铁律**：theme 直接写清具体动作细节、物证/神态变化与精炼短台词/旁白；严禁在开头写版式名（如「四格起承转合：」「情绪暴击卡：」），多格漫画严禁用「一、二、三、四」或「1. 2. 3. 4.」编号（改用「左上格/右上格/左下格/右下格」或自然衔接）；同一句台词绝不在同页写两次；严禁「眼神一冷/死死攥拳」等套话。\n")

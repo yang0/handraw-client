@@ -2702,6 +2702,11 @@ func (r *XHSBatchRunner) refreshFailedImageForRetry(b *XHSBatchDoc, it BatchTopi
 		}
 		if ordered {
 			if strings.Contains(base, prompt.ComicReadingOrder) {
+				if script.HasVisualStaging() && !strings.Contains(base, eventMarker) {
+					if beat := script.mainVisual(im.Idx); beat != "" {
+						base = insertBeforeComicTheme(base, beat)
+					}
+				}
 				if sceneFallback != "" {
 					base = insertBeforeComicTheme(base, sceneFallback)
 				}

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/yang0/handraw-client/internal/store"
 )
@@ -96,21 +97,46 @@ func scriptTimeline(b *XHSBatchDoc, it BatchTopicItem, bible *NovelBible, opt sc
 	if count == 0 {
 		return nil, nil, 0, bad("请先规划本章分镜，配音时可以暂不出图")
 	}
-	pages := parseNovelScript(it.SourceExcerpt, count).pages
+	if bible == nil {
+		bible = &NovelBible{}
+	}
+	script := parseNovelScript(it.SourceExcerpt, count)
 	byName := map[string]string{}
+	byLowerName := map[string]string{}
 	byID := map[string]NovelCharacter{}
 	assigned := map[string]string{}
 	for _, ch := range bible.Characters {
 		byID[ch.ID] = ch
 		for _, alias := range ch.Aliases {
-			byName[strings.TrimSpace(alias)] = ch.ID
+			if a := strings.TrimSpace(alias); a != "" {
+				byName[a] = ch.ID
+				byLowerName[strings.ToLower(a)] = ch.ID
+			}
 		}
 		if id := ch.EffectiveVoiceID(); id != "" {
 			assigned[ch.ID] = id
 		}
 	}
 	for _, ch := range bible.Characters {
-		byName[strings.TrimSpace(ch.Name)] = ch.ID
+		if nm := strings.TrimSpace(ch.Name); nm != "" {
+			byName[nm] = ch.ID
+			byLowerName[strings.ToLower(nm)] = ch.ID
+		}
+	}
+	resolveSpeakerID := func(id, name string) string {
+		if cid := strings.TrimSpace(id); cid != "" {
+			if _, ok := byID[cid]; ok {
+				return cid
+			}
+		}
+		nm := strings.TrimSpace(name)
+		if nm == "" {
+			return ""
+		}
+		if cid := byName[nm]; cid != "" {
+			return cid
+		}
+		return byLowerName[strings.ToLower(nm)]
 	}
 	narr := opt.Narrator
 	if narr == "" {
@@ -136,9 +162,21 @@ func scriptTimeline(b *XHSBatchDoc, it BatchTopicItem, bible *NovelBible, opt sc
 	} else if narr == "auto" {
 		if bible.NarratorMode != "character" && bible.NarratorVoiceID == "" && bible.NarratorVoicePrompt == "" {
 			for _, line := range strings.Split(it.SourceExcerpt, "\n") {
-				if m := scriptLead.FindStringSubmatch(strings.TrimSpace(line)); m != nil && byName[m[1]] != "" {
-					bible.NarratorMode, bible.NarratorCharacterID = "character", byName[m[1]]
-					break
+				trimmed := strings.TrimSpace(line)
+				if m := scriptLead.FindStringSubmatch(trimmed); m != nil {
+					if cid := resolveSpeakerID("", m[1]); cid != "" {
+						bible.NarratorMode, bible.NarratorCharacterID = "character", cid
+						break
+					}
+				}
+				if strings.HasPrefix(trimmed, "人物：") || strings.HasPrefix(trimmed, "人物:") {
+					rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(trimmed, "人物："), "人物:"))
+					if l := detectScriptLeadFromCastLine(rest); l != "" {
+						if cid := resolveSpeakerID("", l); cid != "" {
+							bible.NarratorMode, bible.NarratorCharacterID = "character", cid
+							break
+						}
+					}
 				}
 			}
 		}
@@ -196,45 +234,258 @@ func scriptTimeline(b *XHSBatchDoc, it BatchTopicItem, bible *NovelBible, opt sc
 	}
 	tl := &NovelVideoTimeline{BatchID: b.ID, TopicID: it.ID, Title: it.Topic, Config: cfg, ScriptMedia: &opt}
 	n := 0
-	for i, cues := range pages {
-		sl := it.PlanSlides[i]
-		sh := NovelVideoShot{
-			Index:         i,
-			SlideIndex:    i,
-			Role:          sl.Role,
-			VisualKind:    sl.VisualKind,
-			Layout:        firstStr(sl.Layout, b.VisualConfig.Layout),
-			Atmosphere:    inferShotAtmosphere(cfg.AtmosphereMode, slideUnifiedTheme(sl), i),
-			SpotlightMode: cfg.SpotlightMode,
-		}
-		for _, cue := range cues {
-			if cue.kind != "旁白框" && cue.kind != "对白气泡" {
-				continue
+	if script.IsStructured() {
+		for i, cues := range script.pages {
+			sl := it.PlanSlides[i]
+			sh := NovelVideoShot{
+				Index:         i,
+				SlideIndex:    i,
+				Role:          sl.Role,
+				VisualKind:    sl.VisualKind,
+				Layout:        firstStr(sl.Layout, b.VisualConfig.Layout),
+				Atmosphere:    inferShotAtmosphere(cfg.AtmosphereMode, slideUnifiedTheme(sl), i),
+				SpotlightMode: cfg.SpotlightMode,
 			}
-			bt := NovelAudioBeat{ID: fmt.Sprintf("script_%d_%d", i, len(sh.Beats)), Text: cue.text, SpeakerRole: "narrator", Speed: opt.Speed, PauseAfterSec: 0.28}
-			slot := 0
-			if cue.kind == "对白气泡" && cue.speaker != "" {
-				if id := byName[cue.speaker]; id != "" {
-					bt.SpeakerRole, bt.CharacterID, bt.CharacterName = "character", id, byID[id].Name
-					slot = slots[id]
-				} else {
-					// Uncast dialogue uses the narrator, without reading out its speaker label.
-					bt.CharacterName = cue.speaker
+			for _, cue := range cues {
+				if cue.kind == "音效字" {
+					if sfx := strings.TrimSpace(cue.text); sfx != "" {
+						sh.OnScreenSFX = append(sh.OnScreenSFX, sfx)
+					}
+					continue
 				}
+				if cue.kind != "旁白框" && cue.kind != "心声" && cue.kind != "对白气泡" && cue.kind != "画外音" {
+					continue
+				}
+				text := strings.TrimSpace(cue.text)
+				if text == "" {
+					continue
+				}
+				bt := NovelAudioBeat{ID: fmt.Sprintf("script_%d_%d", i, len(sh.Beats)), Text: text, SpeakerRole: "narrator", Speed: opt.Speed, PauseAfterSec: 0.28}
+				slot := 0
+				if (cue.kind == "对白气泡" || cue.kind == "画外音" || cue.kind == "心声") && cue.speaker != "" {
+					if id := resolveSpeakerID("", cue.speaker); id != "" {
+						bt.SpeakerRole, bt.CharacterID, bt.CharacterName = "character", id, byID[id].Name
+						slot = slots[id]
+					} else {
+						// Uncast speech/inner-monologue uses the narrator without reading out its speaker label.
+						bt.CharacterName = cue.speaker
+					}
+				}
+				if cast[slot].Sample == "" {
+					cast[slot].Sample = firstNRunes(text, 60)
+				}
+				sh.Beats = append(sh.Beats, bt)
+				n++
 			}
-			if cast[slot].Sample == "" {
-				cast[slot].Sample = firstNRunes(cue.text, 60)
-			}
-			sh.Beats = append(sh.Beats, bt)
-			n++
+			tl.Shots = append(tl.Shots, sh)
 		}
-		tl.Shots = append(tl.Shots, sh)
-	}
-	if n == 0 {
-		return nil, nil, 0, bad("未找到旁白或对白，请用带有口播标记的改写稿重新规划分镜")
+		if n == 0 {
+			return nil, nil, 0, bad("未找到旁白或对白，请用带有口播标记的改写稿重新规划分镜")
+		}
+	} else {
+		// Prose chapters have no structured script markers. Deterministically derive
+		// per-slide beats from PlanSlides (OnScreenDialogues + slide Theme) so
+		// inspect/configure stay zero-LLM-cost and signature-consistent with audio/video.
+		for i, sl := range it.PlanSlides {
+			sh := NovelVideoShot{
+				Index:         i,
+				SlideIndex:    i,
+				Role:          sl.Role,
+				VisualKind:    sl.VisualKind,
+				Layout:        firstStr(sl.Layout, b.VisualConfig.Layout),
+				Atmosphere:    inferShotAtmosphere(cfg.AtmosphereMode, slideUnifiedTheme(sl), i),
+				SpotlightMode: cfg.SpotlightMode,
+				OnScreenSFX:   append([]string(nil), sl.OnScreenSFX...),
+			}
+			beats := buildProseScriptSlideBeats(sl, i, count, it, bible, byID, resolveSpeakerID, opt.Speed)
+			for _, bt := range beats {
+				text := strings.TrimSpace(bt.Text)
+				if text == "" {
+					continue
+				}
+				bt.Text = text
+				bt.ID = fmt.Sprintf("script_%d_%d", i, len(sh.Beats))
+				bt.Speed = opt.Speed
+				slot := 0
+				if bt.SpeakerRole == "character" {
+					if cid := resolveSpeakerID(bt.CharacterID, bt.CharacterName); cid != "" {
+						bt.CharacterID = cid
+						bt.CharacterName = byID[cid].Name
+						slot = slots[cid]
+					} else {
+						bt.SpeakerRole = "narrator"
+						bt.CharacterID = ""
+					}
+				}
+				if cast[slot].Sample == "" {
+					cast[slot].Sample = firstNRunes(text, 60)
+				}
+				sh.Beats = append(sh.Beats, bt)
+				n++
+			}
+			tl.Shots = append(tl.Shots, sh)
+		}
+		if n == 0 {
+			return nil, nil, 0, bad("请先规划本章分镜，配音时可以暂不出图")
+		}
 	}
 	applyBibleVoicesToTimeline(tl, bible)
 	return tl, cast, n, nil
+}
+
+// buildProseScriptSlideBeats deterministically derives spoken beats for a prose
+// chapter slide from its planned Theme and OnScreenDialogues without map-order
+// non-determinism or LLM calls.
+func buildProseScriptSlideBeats(
+	sl BatchSlidePlan,
+	idx, total int,
+	it BatchTopicItem,
+	bible *NovelBible,
+	byID map[string]NovelCharacter,
+	resolveSpeakerID func(id, name string) string,
+	speed float64,
+) []NovelAudioBeat {
+	raw := stripMetaPromptsFromSlideTheme(firstStr(slideUnifiedTheme(sl), sl.Title))
+	if raw == "" && len(sl.OnScreenDialogues) == 0 {
+		if idx == 0 && strings.TrimSpace(it.OpeningHook) != "" {
+			raw = strings.TrimSpace(it.OpeningHook)
+		} else if idx == total-1 && strings.TrimSpace(it.Cliffhanger) != "" {
+			raw = strings.TrimSpace(it.Cliffhanger)
+		}
+	}
+	var beats []NovelAudioBeat
+	if raw != "" {
+		lines := strings.FieldsFunc(raw, func(r rune) bool { return r == '\n' || r == '｜' || r == '|' })
+		storyLine := ""
+		for _, ln := range lines {
+			t := strings.TrimSpace(ln)
+			if t == "" || strings.HasPrefix(t, "构图") || strings.HasPrefix(t, "光影") || strings.HasPrefix(t, "景别") {
+				continue
+			}
+			storyLine = t
+			break
+		}
+		if storyLine == "" {
+			storyLine = firstNRunes(raw, 42)
+		}
+		isFastHook := idx < 3 && (total <= 3 || idx < total-1)
+		pause := 0.30
+		if isFastHook {
+			pause = 0.24
+		} else if idx == total-1 {
+			pause = 0.55
+		}
+		matchedQuote := false
+		if m := reQuotedDialogue.FindStringSubmatchIndex(storyLine); len(m) == 4 {
+			before := strings.TrimSpace(storyLine[:m[0]])
+			quote := strings.TrimSpace(storyLine[m[2]:m[3]])
+			// Deterministically pick the character mentioned closest to the quote.
+			var speaker *NovelCharacter
+			bestPos := -1
+			if bible != nil {
+				for ci := range bible.Characters {
+					ch := bible.Characters[ci]
+					candidates := append([]string{ch.Name}, ch.Aliases...)
+					for _, cand := range candidates {
+						cand = strings.TrimSpace(cand)
+						if cand == "" {
+							continue
+						}
+						if pos := strings.LastIndex(before, cand); pos > bestPos {
+							bestPos = pos
+							cp := ch
+							speaker = &cp
+						}
+					}
+				}
+			}
+			if speaker == nil && len(sl.CharacterIDs) > 0 {
+				if ch, ok := byID[sl.CharacterIDs[0]]; ok {
+					speaker = &ch
+				}
+			}
+			if speaker != nil && quote != "" {
+				matchedQuote = true
+				cleanBefore := strings.TrimRight(before, "：:，, ")
+				if utf8.RuneCountInString(cleanBefore) >= 4 {
+					maxR := 16
+					if isFastHook {
+						maxR = 14
+					}
+					beats = append(beats, NovelAudioBeat{
+						SpeakerRole:   "narrator",
+						Text:          compactClauseRunes(cleanBefore, 8, maxR),
+						Speed:         speed,
+						PauseAfterSec: 0.22,
+					})
+				}
+				beats = append(beats, NovelAudioBeat{
+					SpeakerRole:   "character",
+					CharacterID:   speaker.ID,
+					CharacterName: speaker.Name,
+					Text:          quote,
+					Speed:         speed,
+					PauseAfterSec: pause,
+				})
+			}
+		}
+		if !matchedQuote && storyLine != "" {
+			minR, maxR := 18, 28
+			if isFastHook {
+				minR, maxR = 12, 19
+			}
+			beats = append(beats, NovelAudioBeat{
+				SpeakerRole:   "narrator",
+				Text:          compactClauseRunes(storyLine, minR, maxR),
+				Speed:         speed,
+				PauseAfterSec: pause,
+			})
+		}
+	}
+	for _, dlg := range sl.OnScreenDialogues {
+		line := strings.TrimSpace(dlg.Line)
+		normLine := normalizeComparableSpeech(line)
+		if normLine == "" {
+			continue
+		}
+		cid := resolveSpeakerID(dlg.CharacterID, dlg.CharacterName)
+		cname := strings.TrimSpace(dlg.CharacterName)
+		if cid != "" {
+			cname = byID[cid].Name
+		}
+		matchedIdx := -1
+		for bi := range beats {
+			nb := normalizeComparableSpeech(beats[bi].Text)
+			if nb != "" && (strings.Contains(nb, normLine) || (utf8.RuneCountInString(nb) >= 4 && strings.Contains(normLine, nb))) {
+				matchedIdx = bi
+				break
+			}
+		}
+		if matchedIdx >= 0 {
+			if beats[matchedIdx].SpeakerRole != "character" && (cid != "" || cname != "") {
+				nb := normalizeComparableSpeech(beats[matchedIdx].Text)
+				if utf8.RuneCountInString(nb) <= utf8.RuneCountInString(normLine)+6 {
+					beats[matchedIdx].SpeakerRole = "character"
+					beats[matchedIdx].CharacterID = cid
+					beats[matchedIdx].CharacterName = cname
+				}
+			}
+			continue
+		}
+		role := "narrator"
+		if cid != "" {
+			role = "character"
+		}
+		beats = append(beats, NovelAudioBeat{
+			SpeakerRole:   role,
+			CharacterID:   cid,
+			CharacterName: cname,
+			Text:          line,
+			Speed:         speed,
+			PauseAfterSec: 0.28,
+		})
+	}
+	return beats
 }
 
 var scriptMediaRunning sync.Map
