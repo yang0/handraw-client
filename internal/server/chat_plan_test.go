@@ -1527,4 +1527,51 @@ func TestChatPlanLongNarrativeForcesClarifyInsteadOfSinglePreserveInput(t *testi
 	if clStingy.OutputPlan.DefaultCount < 16 || clStingy.OutputPlan.Counts[len(clStingy.OutputPlan.Counts)-1] < 24 {
 		t.Fatalf("expected stingy [4,6,8] upgraded for 2600-char novel, got %#v", clStingy.OutputPlan)
 	}
+
+	// Verify story/novel Round-2 planning marks storyMode=true, starts P1 on body (no cover),
+	// instructs rich narration+dialogue in displayCopy, and avoids IG-* / SC-001 dry-goods cards.
+	if !looksLikeNarrativeStory(novel) {
+		t.Fatalf("expected novel excerpt to be detected as narrative story")
+	}
+	if looksLikeNarrativeStory("壁挂炉选购避坑指南：1. 看型号带Q 2. 看最低热输出 3. 签合同核对参数") {
+		t.Fatalf("dry-goods listicle must NOT be misclassified as narrative story")
+	}
+	pack, err := srv.pack()
+	if err != nil {
+		t.Fatalf("load pack: %v", err)
+	}
+	storyMsgs := buildChatPlanMessagesWithAssets(pack, communityCatalogSnapshot{}, chatPlanRequest{
+		Message:     novel,
+		TargetCount: 16,
+		ClarifyChoices: &chatPlanClarifyChoices{
+			OutputMode:  "multi",
+			TargetCount: 16,
+		},
+	}, nil)
+	lastUser, _ := storyMsgs[len(storyMsgs)-1].Content.(string)
+	if !strings.Contains(lastUser, "旁白：") || !strings.Contains(lastUser, "对白：") {
+		t.Fatalf("expected story multi-page prompt to require narration+dialogue in displayCopy, got:\n%s", lastUser)
+	}
+	if strings.Contains(lastUser, "小红书成套图文模式") {
+		t.Fatalf("story multi-page prompt must NOT use XHS dry-goods listicle template")
+	}
+	storyResp := &chatPlanResponse{
+		Kind:   "multi",
+		Common: chatPlanCommon{Style1: "FG-023", Mode: "graphic-text", Ratio: "3:4"},
+		Items: []chatPlanItem{
+			{Index: 1, Role: "cover", Title: "第一幕", Subject: "岳重在宿舍手持新手木棒", DisplayCopy: "旁白：神魔倒计时结束。\n岳重：“这是怎么回事？”", Layout: "SC-001"},
+			{Index: 2, Role: "body", Title: "第二幕", Subject: "白骨手持白骨之斧迎战丧尸", DisplayCopy: "旁白：特种骷髅现身。\n岳重：“白骨，干掉它们！”", Layout: "IG-007"},
+		},
+	}
+	finalizeChatPlanWithContext(storyResp, pack, communityCatalogSnapshot{}, chatPlanSelected{}, novel, chatPlanFinalizeContext{})
+	ensureXHSSuiteRecipeDefaults(storyResp, pack, chatPlanSelected{}, novel)
+	if !storyResp.Common.StoryMode {
+		t.Fatalf("expected Common.StoryMode=true for multi-page novel")
+	}
+	if storyResp.Items[0].Role != "body" {
+		t.Fatalf("story P1 must be role=body (no cover poster), got %q", storyResp.Items[0].Role)
+	}
+	if storyResp.Items[0].Layout == "SC-001" || strings.HasPrefix(storyResp.Items[1].Layout, "IG-") {
+		t.Fatalf("story slides must not keep SC-001 or IG-* layouts, got P1=%q P2=%q", storyResp.Items[0].Layout, storyResp.Items[1].Layout)
+	}
 }

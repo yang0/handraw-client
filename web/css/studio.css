@@ -18677,9 +18677,9 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 }
 .sc-grid-copy-wrap {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 7px;
-  padding: 4px 10px 4px 6px;
+  padding: 5px 10px 5px 6px;
   border: 1px solid var(--line);
   border-radius: 9px;
   background: var(--paper);
@@ -18690,6 +18690,7 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   background: var(--surface);
 }
 .sc-grid-copy-tag {
+  margin-top: 3px;
   padding: 2px 7px;
   border-radius: 6px;
   background: var(--accent-soft);
@@ -18701,12 +18702,23 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
 .sc-grid-copy-input {
   flex: 1;
   min-width: 0;
+  min-height: 42px;
+  max-height: 160px;
   border: 0;
   background: transparent;
   color: var(--ink);
   font: inherit;
   font-size: 12.5px;
-  padding: 4px 0;
+  line-height: 1.5;
+  padding: 2px 0;
+  resize: none;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+.sc-se-copy-ta {
+  resize: vertical;
+  min-height: 74px;
+  line-height: 1.5;
 }
 .sc-grid-copy-input:focus {
   outline: none;

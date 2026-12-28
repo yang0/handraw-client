@@ -407,17 +407,31 @@ function buildTurnSeriesContext(turn, idx, total, itemMode = "graphic-text", opt
   if (!turn || total <= 1) return "";
   const topic = String(turn.seriesTitle || turn.userMessage || "").trim().replace(/\s+/g, " ").slice(0, 64);
   const item = turn.items?.[idx];
-  const role = normalizeSlideRole(item?.role, idx, total);
-  const roleDesc = role === "cover"
-    ? "首图封面主视觉"
-    : (role === "summary" ? "尾页总结收藏卡" : "内页干货分卡");
+  const isStory = Boolean(turn.common?.storyMode);
+  const role = isStory ? "body" : normalizeSlideRole(item?.role, idx, total);
+  const roleDesc = isStory
+    ? "连载剧情分镜"
+    : (role === "cover"
+        ? "首图封面主视觉"
+        : (role === "summary" ? "尾页总结收藏卡" : "内页干货分卡"));
   const lines = [
     "【同套系列图文一致性锚点（仅作版式与画风统一参照，严禁把其他页文字画进本图）】",
   ];
   if (topic) lines.push(`所属套图总主题：《${topic}》`);
-  lines.push(`当前位置：第 ${idx + 1}/${total} 页 · ${roleDesc}（请保持与首图同一套笔触媒介、色温、纸张底色、卡片边框留白比例与字形气质，只绘制本页主题与本页文字）`);
+  lines.push(`当前位置：第 ${idx + 1}/${total} 页 · ${roleDesc}（请保持与同套其他页同一套笔触媒介、色温、光影质感与字形气质，只绘制本页主题与本页文字）`);
   const headline = String(item?.displayCopy || "").trim();
-  if (itemMode !== "pure-image" && role === "cover" && headline) {
+  const hasRichNarrativeCopy = Boolean(
+    headline && (headline.includes("\n") || /(旁白|对白|系统|字幕|“|「)/.test(headline) || headline.length >= 20)
+  );
+  if (itemMode !== "pure-image" && (isStory || hasRichNarrativeCopy)) {
+    if (headline) {
+      lines.push(
+        `【本页画面必现叙事文字（必须完整清晰绘制，绝不能省略或只画一个短标题）】\n请将以下画面文字准确、清晰、无错字地呈现在画面中（旁白放在顶部或底部干净字幕框内，角色台词/内心独白放在指向对应角色的漫画对白气泡内，系统提示做成半透明悬浮信息框），确保观众不看原文、只看这一页画面和文字就能完全看懂剧情推进：\n${headline}`
+      );
+    } else {
+      lines.push("【本页剧情可读性要求】请将本页「主题」中的核心剧情提炼为 1~2 句清晰可读的中文旁白字幕框 + 关键角色对白气泡呈现在画面中，确保观众只看画面和文字就能一眼看懂这一幕发生了什么！");
+    }
+  } else if (itemMode !== "pure-image" && role === "cover" && headline) {
     if (opts.comicNarration || opts.comicBubble) {
       lines.push(`【封面图文协同要求】画面主标题大字使用「${headline}」；同时将本页「主题」中的核心观点或疑问提炼为简短清晰的中文旁白或对白气泡呈现在画面中，严禁只画主标题而把正文全替换成空白问号或纯图标！`);
     } else {
@@ -427,12 +441,12 @@ function buildTurnSeriesContext(turn, idx, total, itemMode = "graphic-text", opt
     itemMode !== "pure-image" &&
     !turn.common?.suppressMultiPointCards &&
     (role === "body" || role === "summary") &&
-    slideHasMultiPointCopy(item?.subject)
+    (slideHasMultiPointCopy(item?.subject) || String(item?.subject || "").trim().length >= 24)
   ) {
     if (headline) {
-      lines.push(`【本页文案完整入图要求】画面主标题大字使用「${headline}」；同时必须将本页「主题」里规划的每一条干货/清单要点提炼成清晰可读的简短中文小标题或标注全部呈现在画面中，图文一一对应，严禁只画主标题而遗漏正文要点！`);
+      lines.push(`【本页文案完整入图要求】画面主标题大字使用「${headline}」；同时必须将本页「主题」里规划的核心要点或剧情信息提炼成清晰可读的简短中文小标题、字幕标注或分点文案全部呈现在画面中，图文一一对应，严禁只画主标题而遗漏正文内容！`);
     } else {
-      lines.push("【本页文案完整入图要求】必须将本页「主题」里规划的每一条干货/清单要点提炼成清晰可读的简短中文小标题或标注全部呈现在画面中，图文一一对应，严禁遗漏要点！");
+      lines.push("【本页文案完整入图要求】必须将本页「主题」里规划的核心要点或剧情信息提炼成清晰可读的简短中文小标题、字幕标注或分点文案全部呈现在画面中，图文一一对应，严禁遗漏正文内容！");
     }
   }
   return lines.join("\n");
@@ -4581,14 +4595,14 @@ export async function renderCreate(root, ctx, params = {}) {
       "aria-label": "分镜标题",
     });
     const copyIn = showCopyField
-      ? el("input", {
-          type: "text",
-          class: "input",
-          value: item.displayCopy || "",
-          placeholder: "画在图里的大字主标题或金句（选填）",
-          "aria-label": "画面大字文案",
+      ? el("textarea", {
+          class: "input sc-se-copy-ta",
+          rows: "3",
+          placeholder: "画在图里的标题、旁白字幕或角色对白气泡（建议写清让观众看图即懂的文字）…",
+          "aria-label": "画面文字（标题/旁白/对白）",
         })
       : null;
+    if (copyIn) copyIn.value = item.displayCopy || "";
     const subjTa = el("textarea", {
       class: "input sc-se-subj-ta",
       rows: "6",
@@ -5429,21 +5443,23 @@ export async function renderCreate(root, ctx, params = {}) {
       let copyRow = null;
       let layoutRow = null;
       if (showDisplayCopy) {
-        const copyIn = el("input", {
-          type: "text",
+        const copyIn = el("textarea", {
           class: "sc-grid-copy-input",
-          value: item.displayCopy || "",
-          placeholder: "画面大字文案（选填，建议 ≤18 字）",
+          rows: "2",
+          placeholder: "画在图里的标题、旁白字幕或角色对白（让观众看图即懂）…",
           "aria-label": `P${idx + 1} 画面文字`,
         });
+        copyIn.value = item.displayCopy || "";
         copyIn.addEventListener("input", () => {
           item.displayCopy = copyIn.value;
+          autoSizeGridTextarea(copyIn);
           refreshDensity();
           if (state.selectedItemIndex === idx) controls.syncActiveParamsBar();
           schedulePersist();
         });
+        requestAnimationFrame(() => autoSizeGridTextarea(copyIn));
         copyRow = el("div", { class: "sc-grid-copy-wrap" },
-          el("span", { class: "sc-grid-copy-tag", title: "画在图片里的标题或大字文案" }, "画面大字"),
+          el("span", { class: "sc-grid-copy-tag", title: "会直接绘制到图片里的标题、旁白字幕或对白气泡" }, "画面文字"),
           copyIn
         );
 
@@ -7176,10 +7192,11 @@ export async function renderCreate(root, ctx, params = {}) {
           activeCompiled &&
           (turnFidelity === "prompt_recreate" || turnPreserveLayout || hasMultiPanels || it.compiledPromptSeeded)
         );
-        const itemComicNarration = !isItemStyleSwap && itemIsComic
+        const itemNeedsStoryText = Boolean(itemIsComic || (turn.common?.storyMode && itemMode !== "pure-image"));
+        const itemComicNarration = !isItemStyleSwap && itemNeedsStoryText
           ? (it.comicNarration !== undefined ? Boolean(it.comicNarration) : (state.comicNarration !== false))
           : false;
-        const itemComicBubble = !isItemStyleSwap && itemIsComic
+        const itemComicBubble = !isItemStyleSwap && itemNeedsStoryText
           ? (it.comicBubble !== undefined ? Boolean(it.comicBubble) : (state.comicBubble !== false))
           : false;
         const seriesCtx = isMultiTurn && !turn.privateRemix

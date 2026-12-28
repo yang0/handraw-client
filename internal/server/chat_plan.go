@@ -104,6 +104,7 @@ type chatPlanCommon struct {
 	Audience                string   `json:"audience"`
 	BusinessScene           string   `json:"businessScene"`
 	SeriesTitle             string   `json:"seriesTitle,omitempty"`
+	StoryMode               bool     `json:"storyMode,omitempty"`
 	DisableCoverAnchor      bool     `json:"disableCoverAnchor,omitempty"`
 	SuppressMultiPointCards bool     `json:"suppressMultiPointCards,omitempty"`
 }
@@ -1298,11 +1299,15 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
 				cnt = body.TargetCount
 			}
 			if cnt < 2 {
-				cnt = 6
+				cnt, _ = suggestPageCountsForText(body.Message)
 			}
-			cb.WriteString(fmt.Sprintf("\n- 生成形式与页数：必须拆分为共 %d 页连贯分镜（intent=\"multi\"、kind=\"multi\"，items 长度为 %d）。若原文是小说/故事/漫画剧情，第 1 页直接从故事第一幕核心动作场景开画，严禁画纯标题封面海报页！每页 subject 为 40–90 字独立自洽的具体可见画面与动作（含出场角色全名与外观特征、具体地点时间与关键道具），严禁照搬整篇大段原稿。", cnt, cnt))
+			if looksLikeNarrativeStory(body.Message) {
+				cb.WriteString(fmt.Sprintf("\n- 生成形式与页数：必须拆分为共 %d 页连贯故事/漫剧分镜（intent=\"multi\"、kind=\"multi\"，items 长度为 %d）。第 1 页直接从故事第一幕动作场景开画，严禁画纯标题封面海报页！每页 items[].subject 写 40–90 字独立自洽的纯画面视觉描述（出场角色全名+外貌穿搭、场景时间、可见动作神态与关键道具，严禁写 1. 2. 3. 干货清单）；每页 items[].displayCopy **必填（30–90 字）**，写要直接画在图上的完整可读叙事文字（包含「旁白：…」交代剧情推进 + 「对白：说话人“台词/系统提示”」保留原文最有张力的台词或面板信息），确保观众光看画面和图上文字就能完全看懂剧情，严禁只写一句几字小标题！", cnt, cnt))
+			} else {
+				cb.WriteString(fmt.Sprintf("\n- 生成形式与页数：必须拆分为共 %d 页连贯分镜（intent=\"multi\"、kind=\"multi\"，items 长度为 %d）。每页 subject 为 40–90 字独立自洽的具体要点与场景，displayCopy 写出要呈现在画面上的醒目主标题与核心短句（不要只留空或过于简短导致看不懂）。", cnt, cnt))
+			}
 		case "single":
-			cb.WriteString("\n- 生成形式：只画 1 张最具张力的核心名场面（intent=\"design\"、kind=\"single\"，items 长度为 1），提炼核心场景与出场角色可见动作（50–100 字），严禁把整篇长文原封不动塞进 subject。")
+			cb.WriteString("\n- 生成形式：只画 1 张最具张力的核心名场面（intent=\"design\"、kind=\"single\"，items 长度为 1），提炼核心场景与出场角色可见动作（50–100 字），若为图文模式在 displayCopy 写简明旁白或经典台词，严禁把整篇长文原封不动塞进 subject。")
 		}
 		if len(body.ClarifyChoices.Characters) > 0 {
 			cb.WriteString("\n- 角色出镜与锁定策略（每页 items[i].characters 必须只列出该页实际出镜的角色全名，未出镜页填 []；每页 items[i].subject 必须写清角色全名与简短外貌/穿搭，严禁使用她/他/两人/主角/对方/同上等裸代词）：")
@@ -1346,6 +1351,7 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
 		userContent += cb.String()
 	}
 	if body.TargetCount >= 2 {
+		isStory := looksLikeNarrativeStory(body.Message)
 		colorGuidance := "主题色开关已关闭，common.colors 必须保持 []。"
 		if strictCustomStyle {
 			colorGuidance = "用户当前锁定了实景/极简类自定义画风且未锁定主题色，请保持 common.colors 为 []，不要强行叠加额外主题色。"
@@ -1356,17 +1362,27 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
 				colorGuidance = "用户未锁定主题色，请务必从上方主题色目录中挑选 1 个最契合选题氛围的主题色编号填入 common.colors。"
 			}
 		}
-		layoutGuidance := "用户未锁定图型，请结合每页定位从上方图型目录中为每页搭配合适的排版图型编号填入 items[].layout：第 1 页 cover（封面）适合吸睛封面型（如 SC-008/SC-023/SC-001/SC-014）；中间页 body（干货分卡）与尾页 summary（总结/收藏清单卡）只要包含多条要点或清单，必须选用支持多要点信息展示的图型（如 IG-007 粗体标题标签小图卡、IG-003 多行左文右图信息图、IG-008 多路径流程步骤图、SC-010 上下双格标题列表卡、SC-014 留白驱动主视觉信息卡、SC-020 一大一组非对称信息卡、IG-032 手绘编辑式知识信息图），严禁为多要点内容页或清单总结页分配 SC-016/SC-008/SC-001/SC-002/SC-024 等极简单句封面图型！"
-		if strings.TrimSpace(body.Selected.Layout) != "" {
-			layoutGuidance = "用户已锁定图型 " + strings.TrimSpace(body.Selected.Layout) + "，所有页的 items[].layout 必须统一填为该图型编号。"
-		} else if strictCustomStyle {
-			layoutGuidance = "用户当前锁定了实景/极简类自定义画风且未锁定图型：请将 items[].layout 留空 \"\"，严禁强行套用 IG-* 多点信息卡片或贴纸类版式。"
-		}
-		styleGuidance := "用户未锁定画风，请从上方画风目录挑选最契合该小红书选题调性的画风编号填入 common.style1。"
+		styleGuidance := "用户未锁定画风，请从上方画风目录挑选最契合选题调性的画风编号填入 common.style1。"
 		if strings.TrimSpace(body.Selected.Style1) != "" {
 			styleGuidance = "用户已锁定画风 " + strings.TrimSpace(body.Selected.Style1) + "，common.style1 必须严格沿用。"
 		}
-		userContent += fmt.Sprintf("\n【指定小红书套图页数与视觉配方】用户开启了小红书成套图文模式，请务必将上述选题拆分为共 %d 页连贯的分镜大纲（必须设 intent=\"multi\"、kind=\"multi\"，items 数组长度严格为 %d）：第 1 页 role=\"cover\"（吸睛封面主标题），中间页 role=\"body\"（核心干货要点分卡），第 %d 页 role=\"summary\"（一图流总结或互动收藏卡）。其中每页的 displayCopy 写简短醒目的主标题大字（≤16 字），而 body / summary 页的 subject 请用 3~4 条清晰精炼的短分点（如「1. …；2. …；3. …」）写出该页要呈现在画面中的全部核心要点，方便生图模型逐条完整绘制入图不丢文案。视觉配方要求：\n- 画风：%s\n- 图型：%s\n- 主题色：%s", body.TargetCount, body.TargetCount, body.TargetCount, styleGuidance, layoutGuidance, colorGuidance)
+		if isStory {
+			storyLayoutGuidance := "用户未锁定图型，这是连载故事/漫剧分镜，请优先选用故事/分镜/漫画类图型（如 SB-006、SC-025、SB-003、SB-007、SC-005、SB-002 等，或留空交由画风自然分镜），严禁使用 SC-001 封面海报或 IG-* 干货信息图卡！"
+			if strings.TrimSpace(body.Selected.Layout) != "" {
+				storyLayoutGuidance = "用户已锁定图型 " + strings.TrimSpace(body.Selected.Layout) + "，所有页的 items[].layout 必须统一填为该图型编号。"
+			} else if strictCustomStyle {
+				storyLayoutGuidance = "用户当前锁定了实景/极简类自定义画风且未锁定图型：items[].layout 留空 \"\"。"
+			}
+			userContent += fmt.Sprintf("\n【连载故事/漫剧分镜页数与画面文字规范】请将上述故事按剧情推进拆分为共 %d 页连贯分镜（必须设 intent=\"multi\"、kind=\"multi\"，items 长度严格为 %d）：\n1. 所有页（含第 1 页）均设 role=\"body\"，第 1 页直接从故事第一幕开画，严禁画纯标题封面页。\n2. 每页的 items[].subject 只写给画师看的纯视觉画面描述（40–90 字：具体时间地点、出场角色全名+外貌穿搭、可见动作表情、关键道具与冲突瞬间，不要写成 1. 2. 3. 干货条列）。\n3. 每页的 items[].displayCopy **必须填写完整可读的画面叙事文字（30–90 字，绝不能只写一个简短小标题！）**，使用两行清晰格式让读者光看图就能完全看懂剧情：\n   旁白：<1~2句简明剧情解说，交代本幕发生了什么>\n   对白：<摘录原文最有冲击力的1~2句角色台词/内心独白/系统提示，标明说话人，如 岳重：“这是怎么回事？” / 系统：“新手木棒·攻击0-5”>\n4. 视觉配方要求：\n- 画风：%s\n- 图型：%s\n- 主题色：%s", body.TargetCount, body.TargetCount, styleGuidance, storyLayoutGuidance, colorGuidance)
+		} else {
+			layoutGuidance := "用户未锁定图型，请结合每页定位从上方图型目录中为每页搭配合适的排版图型编号填入 items[].layout：第 1 页 cover（封面）适合吸睛封面型（如 SC-008/SC-023/SC-001/SC-014）；中间页 body（干货分卡）与尾页 summary（总结/收藏清单卡）只要包含多条要点或清单，必须选用支持多要点信息展示的图型（如 IG-007 粗体标题标签小图卡、IG-003 多行左文右图信息图、IG-008 多路径流程步骤图、SC-010 上下双格标题列表卡、SC-014 留白驱动主视觉信息卡、SC-020 一大一组非对称信息卡、IG-032 手绘编辑式知识信息图），严禁为多要点内容页或清单总结页分配 SC-016/SC-008/SC-001/SC-002/SC-024 等极简单句封面图型！"
+			if strings.TrimSpace(body.Selected.Layout) != "" {
+				layoutGuidance = "用户已锁定图型 " + strings.TrimSpace(body.Selected.Layout) + "，所有页的 items[].layout 必须统一填为该图型编号。"
+			} else if strictCustomStyle {
+				layoutGuidance = "用户当前锁定了实景/极简类自定义画风且未锁定图型：请将 items[].layout 留空 \"\"，严禁强行套用 IG-* 多点信息卡片或贴纸类版式。"
+			}
+			userContent += fmt.Sprintf("\n【指定小红书套图页数与视觉配方】用户开启了小红书成套图文模式，请务必将上述选题拆分为共 %d 页连贯的分镜大纲（必须设 intent=\"multi\"、kind=\"multi\"，items 数组长度严格为 %d）：第 1 页 role=\"cover\"（吸睛封面主标题），中间页 role=\"body\"（核心干货要点分卡），第 %d 页 role=\"summary\"（一图流总结或互动收藏卡）。其中每页的 displayCopy 写清晰醒目的画面主标题或核心金句（10–28 字），而 body / summary 页的 subject 请用 3~4 条清晰精炼的短分点（如「1. …；2. …；3. …」）写出该页要呈现在画面中的全部核心要点，方便生图模型逐条完整绘制入图不丢文案。视觉配方要求：\n- 画风：%s\n- 图型：%s\n- 主题色：%s", body.TargetCount, body.TargetCount, body.TargetCount, styleGuidance, layoutGuidance, colorGuidance)
+		}
 	}
 	msgs = append(msgs, providers.ChatMessage{Role: "user", Content: userContent})
 	return msgs
@@ -2195,6 +2211,10 @@ func finalizeChatPlanWithContext(resp *chatPlanResponse, p *resources.Pack, snap
 	if len(resp.Items) > 30 {
 		resp.Items = resp.Items[:30]
 	}
+	isStorySeries := len(resp.Items) > 1 && (resp.Common.StoryMode || looksLikeNarrativeStory(origMsg))
+	if isStorySeries {
+		resp.Common.StoryMode = true
+	}
 	for i := range resp.Items {
 		it := &resp.Items[i]
 		it.Index = i + 1
@@ -2216,20 +2236,25 @@ func finalizeChatPlanWithContext(resp *chatPlanResponse, p *resources.Pack, snap
 			it.Characters = filtered
 		}
 		if len(resp.Items) > 1 {
-			switch strings.ToLower(strings.TrimSpace(it.Role)) {
-			case "cover":
-				it.Role = "cover"
-			case "summary", "ending", "outro":
-				it.Role = "summary"
-			case "body", "content":
+			if isStorySeries {
+				// Story/comic series starts directly on Scene 1 (no cover poster page, per AGENTS.md).
 				it.Role = "body"
-			default:
-				if i == 0 {
+			} else {
+				switch strings.ToLower(strings.TrimSpace(it.Role)) {
+				case "cover":
 					it.Role = "cover"
-				} else if i == len(resp.Items)-1 && len(resp.Items) >= 3 {
+				case "summary", "ending", "outro":
 					it.Role = "summary"
-				} else {
+				case "body", "content":
 					it.Role = "body"
+				default:
+					if i == 0 {
+						it.Role = "cover"
+					} else if i == len(resp.Items)-1 && len(resp.Items) >= 3 {
+						it.Role = "summary"
+					} else {
+						it.Role = "body"
+					}
 				}
 			}
 		} else {
@@ -2946,6 +2971,19 @@ func ensureXHSSuiteRecipeDefaults(resp *chatPlanResponse, p *resources.Pack, sel
 	}
 	for i := range resp.Items {
 		it := &resp.Items[i]
+		if resp.Common.StoryMode {
+			// Story/comic series: never keep SC-001 cover poster or IG-* dry-goods cards unless user locked them.
+			up := strings.ToUpper(strings.TrimSpace(it.Layout))
+			if sel.Layout == "" && (up == "" || up == "SC-001" || strings.HasPrefix(up, "IG-")) {
+				it.Layout = ""
+				it.LayoutName = ""
+				if l, ok := pickStorySlideLayout(p, i, hint); ok {
+					it.Layout = l.ID
+					it.LayoutName = firstStr(l.Name, l.ID)
+				}
+			}
+			continue
+		}
 		if strings.TrimSpace(it.Layout) != "" {
 			continue
 		}
@@ -2954,6 +2992,67 @@ func ensureXHSSuiteRecipeDefaults(resp *chatPlanResponse, p *resources.Pack, sel
 			it.LayoutName = firstStr(l.Name, l.ID)
 		}
 	}
+}
+
+func looksLikeNarrativeStory(msg string) bool {
+	text := strings.TrimSpace(msg)
+	if len([]rune(text)) < 80 {
+		return false
+	}
+	score := 0
+	for _, q := range []string{"“", "”", "「", "」"} {
+		if strings.Contains(text, q) {
+			score++
+			break
+		}
+	}
+	for _, verb := range []string{"说道", "想道", "问道", "喊道", "笑道", "惊骇", "心头", "脑海", "只见", "骤然", "一个箭步", "咬牙", "咆哮", "冲了过来"} {
+		if strings.Contains(text, verb) {
+			score++
+			if score >= 3 {
+				return true
+			}
+		}
+	}
+	for _, genre := range []string{"小说", "漫画", "漫剧", "连载", "故事分镜", "绘本", "丧尸", "末世", "系统降临", "技能书", "骷髅"} {
+		if strings.Contains(text, genre) {
+			score++
+			if score >= 3 {
+				return true
+			}
+		}
+	}
+	return score >= 2
+}
+
+func pickStorySlideLayout(p *resources.Pack, idx int, hint string) (resources.Layout, bool) {
+	if p == nil || len(p.Layouts) == 0 {
+		return resources.Layout{}, false
+	}
+	byID := make(map[string]resources.Layout, len(p.Layouts))
+	for _, l := range p.Layouts {
+		byID[strings.ToUpper(strings.TrimSpace(l.ID))] = l
+	}
+	preferred := []string{"SB-006", "SC-025", "SB-003", "SB-007", "SC-005", "SB-002"}
+	var pool []resources.Layout
+	for _, id := range preferred {
+		if l, ok := byID[id]; ok {
+			pool = append(pool, l)
+		}
+	}
+	if len(pool) == 0 {
+		for _, l := range p.Layouts {
+			if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(l.ID)), "SB-") {
+				pool = append(pool, l)
+			}
+		}
+	}
+	if len(pool) == 0 {
+		return resources.Layout{}, false
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(fmt.Sprintf("story:%s:%d", hint, idx)))
+	return pool[int(h.Sum32())%len(pool)], true
 }
 
 // looksLikeLongNarrativeOrArticle returns true when user input is a long story,
