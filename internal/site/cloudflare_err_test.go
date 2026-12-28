@@ -113,6 +113,7 @@ func TestCloudflare524ErrorTranslation(t *testing.T) {
 			{http.StatusServiceUnavailable, "upstream_insufficient_points"},
 			{http.StatusServiceUnavailable, "upstream_auth_failed"},
 			{http.StatusServiceUnavailable, "upstream_not_configured"},
+			{http.StatusBadGateway, "upstream_error"},
 			{http.StatusNotFound, "upstream_empty_result"},
 			{http.StatusBadRequest, "upstream_bad_params"},
 		} {

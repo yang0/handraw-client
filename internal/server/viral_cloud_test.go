@@ -359,6 +359,46 @@ func TestViralCloudQueryRetriesTransientCloudflare502WithSameIdempotencyKey(t *t
 	}
 }
 
+func TestViralCloudQueryDoesNotRetryStructured502UpstreamError(t *testing.T) {
+	attempts := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/v1/viral-data/query" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		attempts++
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"ok":false,"code":"upstream_error","error":"云端数据服务暂时繁忙，请稍后重试（本次未扣费）"}`))
+	}))
+	defer upstream.Close()
+
+	s, cancel := setupTestServer(t, upstream.URL)
+	defer cancel()
+	h := s.Handler()
+
+	origToken, origErr := secrets.Get(secrets.SiteToken)
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_no_retry_973")
+	t.Cleanup(func() {
+		if origErr == nil && origToken != "" {
+			_ = secrets.Set(secrets.SiteToken, origToken)
+		} else {
+			_ = secrets.Delete(secrets.SiteToken)
+		}
+	})
+
+	rr := doReq(t, h, s.Token, "POST", "/api/viral/cloud/query", map[string]any{
+		"action": "rank.hotspot",
+		"params": map[string]any{"platform": 2},
+	})
+	if rr.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502, got %d %s", rr.Code, rr.Body.String())
+	}
+	if attempts != 1 {
+		t.Fatalf("expected exactly 1 attempt for deterministic structured 502 upstream_error, got %d", attempts)
+	}
+}
+
 func TestViralCloudRankLocalCacheAutoSaveAndLookup(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

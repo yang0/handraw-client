@@ -430,7 +430,11 @@ func isDeterministicRejectionCode(code string) bool {
 		"upstream_wechat_unavailable",
 		"upstream_insufficient_points",
 		"upstream_auth_failed",
-		"upstream_not_configured":
+		"upstream_not_configured",
+		// handraw-web already performs server-side transient upstream retries (#1082)
+		// before emitting structured JSON 502 code="upstream_error". Raw gateway/CF
+		// 502/52x errors map to "upstream_unavailable" / "upstream_timeout" above (#973).
+		"upstream_error":
 		return true
 	}
 	return false
