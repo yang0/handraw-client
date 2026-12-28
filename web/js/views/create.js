@@ -3722,8 +3722,21 @@ export async function renderCreate(root, ctx, params = {}) {
     const defaultCompliance = styleConflict
       ? (rawConflictDefault === "cards" ? "cards" : "strict")
       : "";
+    const rawOutputPlan = clarify?.outputPlan || null;
+    const outputPlan = rawOutputPlan
+      ? {
+          mode: String(rawOutputPlan.defaultMode || "multi").trim().toLowerCase() === "single" ? "single" : "multi",
+          count: Math.max(2, Math.min(12, Number(rawOutputPlan.defaultCount) || 6)),
+          multiLabel: String(rawOutputPlan.multiLabel || "拆成多页分镜（推荐）").trim(),
+          singleLabel: String(rawOutputPlan.singleLabel || "只画 1 张核心名场面").trim(),
+          counts: (Array.isArray(rawOutputPlan.counts) && rawOutputPlan.counts.length
+            ? rawOutputPlan.counts.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n >= 2 && n <= 12)
+            : [4, 6, 8]),
+        }
+      : null;
     return {
       characters,
+      outputPlan,
       styleCompliance: defaultCompliance,
       keyFacts: (Array.isArray(clarify?.keyFacts) ? clarify.keyFacts : []).map((f) => String(f || "").trim()).filter(Boolean),
       asrFixes: (Array.isArray(clarify?.asrFixes) ? clarify.asrFixes : []).map((f) => String(f || "").trim()).filter(Boolean),
@@ -3755,8 +3768,13 @@ export async function renderCreate(root, ctx, params = {}) {
     const keyFacts = (Array.isArray(cs.keyFacts) ? cs.keyFacts : [])
       .map((f) => String(f || "").trim())
       .filter(Boolean);
+    const op = cs.outputPlan || null;
     return {
       characters,
+      ...(op ? {
+        outputMode: op.mode === "single" ? "single" : "multi",
+        targetCount: op.mode === "single" ? 1 : (Number(op.count) || 6),
+      } : {}),
       ...(cs.styleCompliance ? { styleCompliance: cs.styleCompliance } : {}),
       ...(keyFacts.length ? { keyFacts } : {}),
     };
@@ -3996,10 +4014,15 @@ export async function renderCreate(root, ctx, params = {}) {
       cs.resolved = true;
     }
     const choices = buildClarifyChoices(turn);
+    const op = cs?.outputPlan || null;
+    const targetOverride = op
+      ? (op.mode === "single" ? 1 : Math.max(2, Math.min(18, Number(op.count) || 6)))
+      : 0;
     await requestChatPlan(turn.userMessage || "", {
       skipClarify: true,
       clarifyChoices: choices,
       rawPlanMessage: turn.planMessage || turn.userMessage || "",
+      ...(targetOverride ? { targetCountOverride: targetOverride } : {}),
     });
   }
 
@@ -4038,6 +4061,51 @@ export async function renderCreate(root, ctx, params = {}) {
       card.appendChild(el("div", { class: "sc-clarify-fixes" },
         el("span", { class: "sc-clarify-fix-label" }, "已自动纠偏口播词："),
         ...cs.asrFixes.slice(0, 6).map((fx) => el("span", { class: "sc-clarify-fix-pill" }, fx))
+      ));
+    }
+
+    // 1.5 Output form & page count row (when user pasted long narrative/article without locking page count)
+    if (cs.outputPlan && !cs.castingActive) {
+      const op = cs.outputPlan;
+      const countChoices = Array.isArray(op.counts) && op.counts.length ? op.counts : [4, 6, 8];
+      card.appendChild(el("div", { class: "sc-clarify-section" },
+        el("div", { class: "sc-clarify-section-head" },
+          el("span", { class: "sc-clarify-section-title" }, "生成形式与页数"),
+          el("span", { class: "muted sc-clarify-section-sub" }, "内容较长，可按剧情拆成连载分镜，或浓缩为单张核心画面")
+        ),
+        el("div", { class: "sc-clarify-chips", role: "radiogroup", "aria-label": "生成形式" },
+          el("button", {
+            type: "button",
+            role: "radio",
+            class: "sc-clarify-chip" + (op.mode !== "single" ? " is-active" : ""),
+            "aria-checked": String(op.mode !== "single"),
+            onClick: () => {
+              op.mode = "multi";
+              redrawSelf();
+            },
+          }, op.multiLabel || "拆成多页分镜（推荐）"),
+          el("button", {
+            type: "button",
+            role: "radio",
+            class: "sc-clarify-chip" + (op.mode === "single" ? " is-active" : ""),
+            "aria-checked": String(op.mode === "single"),
+            onClick: () => {
+              op.mode = "single";
+              redrawSelf();
+            },
+          }, op.singleLabel || "只画 1 张核心名场面"),
+          ...(op.mode !== "single"
+            ? countChoices.map((cnt) => el("button", {
+                type: "button",
+                class: "sc-clarify-chip is-count" + (Number(op.count) === cnt ? " is-active" : ""),
+                "aria-pressed": String(Number(op.count) === cnt),
+                onClick: () => {
+                  op.count = cnt;
+                  redrawSelf();
+                },
+              }, `${cnt} 页`))
+            : [])
+        )
       ));
     }
 
@@ -4427,7 +4495,10 @@ export async function renderCreate(root, ctx, params = {}) {
 
     // 6. Action bar (zero price/credits text!)
     const castCount = castChars.length;
-    const primaryLabel = castCount > 0 ? `先画角色定妆照（${castCount} 个）` : "按此生成分镜大纲";
+    const isSingleChosen = cs.outputPlan?.mode === "single";
+    const primaryLabel = castCount > 0
+      ? `先画角色定妆照（${castCount} 个）`
+      : (isSingleChosen ? "按此生成核心画面" : "按此生成分镜大纲");
     card.appendChild(el("div", { class: "sc-clarify-actions" },
       el("span", { class: "muted sc-clarify-hint" }, "也可在下方输入框直接打字补充要求"),
       el("div", { class: "sc-clarify-actions-right" },
@@ -4435,10 +4506,15 @@ export async function renderCreate(root, ctx, params = {}) {
           type: "button",
           class: "btn",
           disabled: isPlanning,
-          onClick: () => void requestChatPlan(turn.userMessage || "", {
-            skipClarify: true,
-            rawPlanMessage: turn.planMessage || turn.userMessage || "",
-          }),
+          onClick: () => {
+            const defOp = cs.outputPlan;
+            const defTarget = defOp ? (defOp.mode === "single" ? 1 : (Number(defOp.count) || 6)) : 0;
+            void requestChatPlan(turn.userMessage || "", {
+              skipClarify: true,
+              rawPlanMessage: turn.planMessage || turn.userMessage || "",
+              ...(defTarget ? { targetCountOverride: defTarget } : {}),
+            });
+          },
         }, "直接按默认出大纲"),
         el("button", {
           type: "button",
@@ -6663,7 +6739,11 @@ export async function renderCreate(root, ctx, params = {}) {
 
     try {
       const colorOn = isColorEnabled();
-      const wantTargetCount = state.xhsSuite ? clampXhsPageCount(state.xhsPageCount) : 0;
+      const baseTargetCount = state.xhsSuite ? clampXhsPageCount(state.xhsPageCount) : 0;
+      const wantTargetCount = Number(opts.targetCountOverride) >= 2
+        ? Math.max(2, Math.min(18, Number(opts.targetCountOverride)))
+        : (Number(opts.targetCountOverride) === 1 ? 0 : baseTargetCount);
+      const wantDesignRequest = Boolean(wantTargetCount >= 2 || Number(opts.targetCountOverride) === 1);
       const activeStructureRefs = (!opts.rawPlanMessage && state.xhsSuite && pickedRecallRefs.length) ? [...pickedRecallRefs] : [];
       if (activeStructureRefs.length) {
         clearPickedRecallRefs();
@@ -6689,7 +6769,7 @@ export async function renderCreate(root, ctx, params = {}) {
         ...(shouldAllowClarify ? { allowClarify: true } : {}),
         ...(opts.skipClarify ? { skipClarify: true } : {}),
         ...(opts.clarifyChoices ? { clarifyChoices: opts.clarifyChoices } : {}),
-        ...(wantTargetCount >= 2 ? { targetCount: wantTargetCount, designRequest: true } : {}),
+        ...(wantTargetCount >= 2 ? { targetCount: wantTargetCount, designRequest: true } : (wantDesignRequest ? { designRequest: true } : {})),
         selected: {
           style1: state.style || "",
           style2: state.fusion ? (state.style2 || "") : "",

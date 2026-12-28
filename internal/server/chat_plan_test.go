@@ -1445,3 +1445,71 @@ func TestChatPlanClarifyPriceScrubberAndSiteFallbackCompat(t *testing.T) {
 		t.Fatalf("expected style1Traits & customStyle=true forwarded to site ChatPlan, got %#v", capturedSiteSelected)
 	}
 }
+
+func TestChatPlanLongNarrativeForcesClarifyInsteadOfSinglePreserveInput(t *testing.T) {
+	novel := "云华大学是雷江市大学城之中，在全国范围之内属于二流高校的大学。\n" +
+		"云华大学一间的男生宿舍之中，岳重整理了一下衣物，对着镜子整理着自己的着装。\n" +
+		"“蝼蚁般的凡人们，我是神！现在，倒计时开始！”一个莫名的声音出现在岳重的脑海之中。\n" +
+		"岳重盯着手中凭空出现的新手木棒，一个箭步上前反锁宿舍房门，拿着望远镜看向窗外，发现大道上出现了撕咬女生的丧尸。\n" +
+		"同班同学徐铮化作丧尸撞破木门，岳重一棍砍翻徐铮，爆出三级技能书《召唤特种骷髅》，召唤出浑身黑雾、双目灵魂魔火的人形骷髅白骨，手持白骨之斧劈开木桌迎战冲入宿舍的四头丧尸。"
+
+	if !looksLikeLongNarrativeOrArticle(novel) {
+		t.Fatalf("expected long multi-paragraph novel excerpt to be detected as long narrative")
+	}
+	if looksLikeLongNarrativeOrArticle("一只晒太阳的橘猫") {
+		t.Fatalf("short single-image theme must NOT trigger long narrative guard")
+	}
+	if looksLikeLongNarrativeOrArticle("【画面：暖光咖啡馆里的少女】【文字：周末慢时光】【留白：顶部留白40%】" + strings.Repeat("细节描述补充说明。", 30)) {
+		t.Fatalf("explicitly structured single-image prompt must NOT trigger long narrative guard")
+	}
+
+	// Simulate an LLM that wrongly returns preserve_input/single on call 1,
+	// then returns structured clarify on the forced clarify-only retry (call 2).
+	callCount := 0
+	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/ai/chat" {
+			w.WriteHeader(404)
+			return
+		}
+		callCount++
+		w.Header().Set("Content-Type", "application/json")
+		if callCount == 1 {
+			// Stubborn model ignores Rule 0 and outputs single preserve_input.
+			_, _ = w.Write([]byte(`{"ok":true,"content":"{\"status\":\"ready\",\"intent\":\"preserve_input\",\"kind\":\"single\",\"reply\":\"已保留原稿\",\"common\":{\"style1\":\"FG-023\",\"mode\":\"graphic-text\",\"ratio\":\"3:4\"},\"items\":[{\"index\":1,\"title\":\"宿舍丧尸爆发\",\"subject\":\"原稿\"}]}"}`))
+			return
+		}
+		// Forced clarify-only retry returns characters + outputPlan!
+		_, _ = w.Write([]byte(`{"ok":true,"content":"{\"status\":\"clarify\",\"seriesTitle\":\"末世神魔宿舍求生\",\"reply\":\"这段小说包含多名核心角色和多幕战斗剧情，先确认一下拆页方式与角色安排。\",\"clarify\":{\"summary\":\"云华大学宿舍丧尸爆发，岳重击杀丧尸徐铮并召唤特种骷髅白骨迎战。\",\"outputPlan\":{\"defaultMode\":\"multi\",\"defaultCount\":6,\"multiLabel\":\"拆成多页连载分镜（推荐）\",\"singleLabel\":\"只画 1 张核心名场面\",\"counts\":[4,6,8]},\"characters\":[{\"name\":\"岳重\",\"roleHint\":\"主角\",\"importance\":\"lead\",\"suggestedAppearance\":\"20岁中国男大学生，短黑发，坚毅神情，穿深色休闲夹克与牛仔裤，手持一米长粗糙木棒\",\"defaultMode\":\"cast\"},{\"name\":\"白骨（特种骷髅）\",\"roleHint\":\"召唤物\",\"importance\":\"lead\",\"suggestedAppearance\":\"人形骷髅战士，骨架缠绕黑色死气雾气，眼眶燃烧幽蓝灵魂魔火，手持一米二白骨巨斧\",\"defaultMode\":\"cast\"},{\"name\":\"徐铮\",\"roleHint\":\"配角/丧尸\",\"importance\":\"minor\",\"suggestedAppearance\":\"短发体格健壮的足球队男生丧尸，双眼翻白，穿沾血运动衫\",\"defaultMode\":\"text\"}]},\"common\":{\"style1\":\"FG-023\",\"mode\":\"graphic-text\",\"ratio\":\"3:4\",\"colors\":[]},\"items\":[]}"}`))
+	}))
+	defer mockSite.Close()
+
+	srv, _ := setupTestServer(t, mockSite.URL)
+	t.Cleanup(func() { _ = secrets.Delete(secrets.SiteToken) })
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_long_novel")
+	h := srv.Handler()
+
+	rr := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
+		"message":      novel,
+		"allowClarify": true,
+		"selected":     map[string]any{"style1": "FG-023", "mode": "graphic-text"},
+	})
+	if rr.Code != 200 {
+		t.Fatalf("chat-plan failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var resp chatPlanResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if resp.Status != "clarify" || resp.Clarify == nil {
+		t.Fatalf("expected forced status=clarify on long novel, got status=%q items=%d", resp.Status, len(resp.Items))
+	}
+	if callCount != 2 {
+		t.Fatalf("expected 2 AI calls (initial + forced clarify retry), got %d", callCount)
+	}
+	if resp.Clarify.OutputPlan == nil || resp.Clarify.OutputPlan.DefaultMode != "multi" || resp.Clarify.OutputPlan.DefaultCount != 6 {
+		t.Fatalf("expected outputPlan multi/6, got %#v", resp.Clarify.OutputPlan)
+	}
+	if len(resp.Clarify.Characters) != 3 || resp.Clarify.Characters[0].Name != "岳重" {
+		t.Fatalf("expected 3 extracted characters starting with 岳重, got %#v", resp.Clarify.Characters)
+	}
+}

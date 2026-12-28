@@ -69,6 +69,8 @@ type chatPlanCharacterChoice struct {
 type chatPlanClarifyChoices struct {
 	Characters      []chatPlanCharacterChoice `json:"characters,omitempty"`
 	StyleCompliance string                    `json:"styleCompliance,omitempty"` // "strict" | "cards"
+	OutputMode      string                    `json:"outputMode,omitempty"`      // "multi" | "single"
+	TargetCount     int                       `json:"targetCount,omitempty"`
 	KeyFacts        []string                  `json:"keyFacts,omitempty"`
 	CustomNote      string                    `json:"customNote,omitempty"`
 }
@@ -147,8 +149,17 @@ type chatPlanClarifyCharacter struct {
 	DefaultMode         string                    `json:"defaultMode,omitempty"` // "reuse" | "cast" | "text" | "none"
 }
 
+type chatPlanClarifyOutputPlan struct {
+	DefaultMode  string `json:"defaultMode,omitempty"`  // "multi" | "single"
+	DefaultCount int    `json:"defaultCount,omitempty"` // e.g. 4, 6, 8
+	MultiLabel   string `json:"multiLabel,omitempty"`
+	SingleLabel  string `json:"singleLabel,omitempty"`
+	Counts       []int  `json:"counts,omitempty"`
+}
+
 type chatPlanClarify struct {
 	Summary       string                     `json:"summary"`
+	OutputPlan    *chatPlanClarifyOutputPlan `json:"outputPlan,omitempty"`
 	ASRFixes      []string                   `json:"asrFixes,omitempty"`
 	KeyFacts      []string                   `json:"keyFacts,omitempty"`
 	StyleConflict *chatPlanStyleConflict     `json:"styleConflict,omitempty"`
@@ -232,6 +243,24 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 		body.TargetCount = 0
 	} else if body.TargetCount > 18 {
 		body.TargetCount = 18
+	}
+	if body.ClarifyChoices != nil {
+		om := strings.ToLower(strings.TrimSpace(body.ClarifyChoices.OutputMode))
+		if om == "multi" {
+			cnt := body.ClarifyChoices.TargetCount
+			if cnt < 2 {
+				cnt = 6
+			} else if cnt > 18 {
+				cnt = 18
+			}
+			if body.TargetCount < 2 {
+				body.TargetCount = cnt
+			}
+			body.DesignRequest = true
+		} else if om == "single" {
+			body.TargetCount = 0
+			body.DesignRequest = true
+		}
 	}
 	if body.TargetCount >= 2 {
 		body.DesignRequest = true
@@ -496,6 +525,45 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 		return resp, nil
 	}
 
+	runForcedClarify := func(source, fallbackTitle string) *chatPlanResponse {
+		fMsgs := buildForcedClarifyMessages(p, snap, body, assetChars)
+		var content string
+		switch route.Mode {
+		case "harness":
+			if hRes, hErr := s.callHarnessText(r.Context(), route, fMsgs, true); hErr == nil {
+				content = hRes.Text
+			}
+		case "provider":
+			if pReply, pErr := providers.Chat(r.Context(), route.Provider, route.Model, fMsgs, true); pErr == nil {
+				content = pReply
+			}
+		default:
+			if s.Site.LoggedIn() {
+				if aiRes, aErr := s.Site.AIChat(r.Context(), site.AIChatRequest{
+					Capability:   "text",
+					Model:        route.Model,
+					Messages:     fMsgs,
+					JSONMode:     true,
+					FeatureScope: "studio_plan",
+				}); aErr == nil {
+					content = firstStr(aiRes.Content, aiRes.Text)
+				}
+			}
+		}
+		if strings.TrimSpace(content) != "" {
+			raw := json.RawMessage(extractJSON(content))
+			if forced, pErr := parseAndNormalizeChatPlanWithOptions(raw, p, body.Selected, firstStr(source, "site"), parseOpts); pErr == nil && forced.Status == "clarify" && forced.Clarify != nil {
+				finalizeChatPlanWithContext(forced, p, snap, body.Selected, body.Message, chatPlanFinalizeContext{
+					AssetChars:     assetChars,
+					ClarifyChoices: body.ClarifyChoices,
+					AllowClarify:   true,
+				})
+				return forced
+			}
+		}
+		return synthesizeFallbackClarify(p, snap, body, firstStr(source, "local"), fallbackTitle, parseOpts)
+	}
+
 	applyOverrides := func(res *chatPlanResponse, err error) (*chatPlanResponse, error) {
 		if err != nil || res == nil {
 			return res, err
@@ -507,6 +575,16 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 				AllowClarify:   allowClarify,
 			})
 			return res, nil
+		}
+		// Safety net (#970): never let a long multi-paragraph story/novel/article/script
+		// bypass clarify and auto-fire a single verbatim preserve_input image.
+		if allowClarify && looksLikeLongNarrativeOrArticle(body.Message) &&
+			(len(res.Items) <= 1 || strings.EqualFold(strings.TrimSpace(res.Intent), "preserve_input")) {
+			fallbackTitle := strings.TrimSpace(res.SeriesTitle)
+			if fallbackTitle == "" && len(res.Items) > 0 {
+				fallbackTitle = strings.TrimSpace(res.Items[0].Title)
+			}
+			return runForcedClarify(res.Source, fallbackTitle), nil
 		}
 		intent, designReq := resolvePlanIntent(res.Intent, len(res.Items), body.DesignRequest)
 		res.Intent = intent
@@ -1043,30 +1121,39 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
 	asrAndTitleRule := "\n【口播纠错、事实极性与干净标题硬约束】\n- 请始终在顶层输出干净的 seriesTitle（≤18字），务必去掉口播寒暄/自我介绍前缀（如“你好，我是…”“大家好…”“今天来聊聊…”），提炼真正的核心主题。\n- 若原文包含明显语音转写同音错字（如“全域混”→“全预混”、“壁瓜炉”→“壁挂炉”、“地暖管到”→“地暖管道”），请准确纠偏为正确专业术语。\n- 严禁篡改或反转任何型号字母、数字、单位或极性词（如“最高/最低”“大于/小于”“高于/低于”“开启/关闭”“有/无”“省气/费气”），核心事实必须 100% 忠于原文！"
 
 	allowClarify := body.AllowClarify && !body.SkipClarify && body.ClarifyChoices == nil
-	clarifyRule := ""
+	clarifyTopRule := ""
+	preserveCarveOut := ""
 	if allowClarify {
-		clarifyRule = `
-【前置轻量沟通模式（status="clarify"）】
-当前允许你在正式出大纲前先做一次简短确认，帮助用户避开返工。
-仅当出现以下至少一项高价值确认点时，返回 status="clarify"（items 为 []）并填写 clarify 对象：
-  (1) 文案中出现需要固定外形的出镜人物/角色（1 个或多个角色，例如博主本人、对话主角、配角）——优先对照下方「本地角色库索引」识别同名或别名角色，并在 clarify.characters 中逐个列出（绝不把多个角色合并为 1 条）；
-  (2) 用户选用了实景/摄影/极简/无贴纸类自定义画风，且当前为多图/干货选题，存在“保持极简实景 vs 叠加信息卡片”的排版取舍（填写 clarify.styleConflict）；
-  (3) 输入存在明显语音错别字（填写 clarify.asrFixes）或关键数字/型号/结论极性值得让用户扫一眼核对（填写 clarify.keyFacts）。
-若用户只是简单明确的单图请求、无角色/无冲突/无错字，则直接返回 status="ready" 与完整 items。
-严禁在 reply 或 clarify 的任何字段里提及价格、费用、元、¥、积分或成本数字！
-当返回 status="clarify" 时，严格按以下 JSON 结构返回：
+		preserveCarveOut = "\n   - **【重要例外 — 长故事/小说/文章/口播先澄清】**：若用户输入是较长故事、小说章节、文章或口播文稿（≥200 字，包含多段剧情/对话/要点或具名角色，且**不是**自带 `【画面：...】【文字：...】【留白：...】` 的现成单图提示词），**严禁**设为 `intent=\"preserve_input\"` 直接单图出图，必须按下方「第 0 条：前置轻量沟通」返回 `status=\"clarify\"` 先和用户确认拆页方案与角色处理方式！"
+		clarifyTopRule = `
+0. **【最高优先级 — 前置轻量沟通（status="clarify"）】**：
+   - 在决定直接出大纲前，先判断是否存在以下任一高价值确认点；只要命中任一项，**必须优先返回 status="clarify"（items 为 []）并填写 clarify 对象**，不要猜错直接生图：
+     (a) 用户发来较长故事/小说章节/文章/口播稿（≥200 字、包含多段剧情或要点，且不是现成的单图画面提示词），未明确说要画 1 张封面还是拆成几页分镜 —— 必须填写 clarify.outputPlan（如建议拆成 4/6/8 页分镜或单张核心名场面）；
+     (b) 文案中出现需要固定外形的具名角色/人物/重要伴生生物（1 个或多个，如小说主角、配角、召唤物、博主本人）—— 优先对照下方「本地角色库索引」识别同名或别名角色，并在 clarify.characters 中**每个角色单独列 1 条**（绝不合并，优先列 1~4 个核心出镜角色；若库里已有则 defaultMode="reuse"，故事/漫画主力未建档可建议 "cast" 或 "text"，极简实景画风默认 "none"）；
+     (c) 用户选用了实景/摄影/极简/无贴纸类自定义画风，且当前为多图/干货选题，存在“保持极简实景 vs 叠加信息卡片”取舍（填写 clarify.styleConflict）；
+     (d) 输入存在明显语音错别字（填写 clarify.asrFixes）或关键数字/型号/结论极性值得核对（填写 clarify.keyFacts）。
+   - 若用户只是简短明确的单图主题（如“云中雀”“一只晒太阳的橘猫”）或自带 ` + "`【画面：...】`" + ` 的现成单图提示词，且无未建档多页角色/无冲突，则直接返回 status="ready" 与完整 items。
+   - **严禁在 reply 或 clarify 的任何字段里提及价格、费用、元、¥、积分或成本数字！**
+   - 返回 status="clarify" 时，严格按以下 JSON 结构返回：
 {
   "status": "clarify",
   "seriesTitle": "干净的系列标题（≤18字）",
   "reply": "1-2句自然友好的简短说明（不含任何价格/积分词）",
   "clarify": {
     "summary": "一句话概括我对需求的理解",
+    "outputPlan": {
+      "defaultMode": "multi" | "single",
+      "defaultCount": 6,
+      "multiLabel": "拆成多页连载分镜（推荐）",
+      "singleLabel": "只画 1 张核心名场面",
+      "counts": [4, 6, 8]
+    },
     "asrFixes": ["原错词 → 纠正词"],
     "keyFacts": ["关键数字/型号/结论核对条目"],
     "styleConflict": {
       "styleId": "画风编号",
       "styleName": "画风名称",
-      "reason": "冲突说明（如当前画风要求实景极简无贴纸，是否保持纯粹画面还是叠加信息卡片）",
+      "reason": "冲突说明",
       "strictLabel": "严格保持极简实景",
       "cardsLabel": "允许叠加信息卡片",
       "defaultChoice": "strict"
@@ -1074,18 +1161,19 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
     "characters": [
       {
         "name": "角色名",
-        "roleHint": "主角/出镜博主/配角",
+        "roleHint": "主角/召唤物/配角/出镜博主",
         "importance": "lead" | "minor",
-        "suggestedAppearance": "具体年龄、发型、五官与常服外貌描写（30-60字）",
+        "suggestedAppearance": "具体年龄、发型、五官与常服/外形特征描写（30-60字）",
         "defaultMode": "reuse" | "cast" | "text" | "none"
       }
     ]
   },
   "common": { "style1": "画风编号", "style2": "", "mode": "graphic-text", "ratio": "3:4", "colors": [] },
   "items": []
-}`
+}
+`
 	} else {
-		clarifyRule = "\n【直接输出完整大纲】本次必须直接返回 status=\"ready\" 和完整的 items 列表，严禁返回 status=\"clarify\"。"
+		clarifyTopRule = "\n0. 【直接输出完整大纲】本次必须直接返回 status=\"ready\" 和完整的 items 列表，严禁返回 status=\"clarify\"。\n"
 	}
 
 	assetCatalogLine := ""
@@ -1117,20 +1205,20 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
 	}
 
 	sys := fmt.Sprintf(`你是「手绘风」主题策划与配方搭配助手。
-核心铁律（必须严格遵守）：
+核心铁律（必须严格遵守）：%s
 1. 不要在提示词里设计画面！画面设计（构图、镜头视角、光影布局、人物动作姿态、道具摆设、前景中景背景细节、视觉隐喻）完全是生图模型的事情。
-2. 由你语义裁决意图 intent（最高原则：尽量原样保留用户输入，除非用户明确提出设计/拆分/修改请求）：
-   - 无论用户输入很短（如“云中雀”“猫”）还是很长（如自带分镜、【画面：...】【文字：...】【留白：...】、对白、文案脚本），只要用户没有明确要求你设计、规划、润色、写海报文案、拆分多张或修改上一轮方案，就必须设为 intent="preserve_input"、kind="single"，只从目录补齐未选的画风%s，并原原本本把用户输入放入 items[0].subject，严禁概括、压缩、改写或脑补！
+2. 由你语义裁决意图 intent（在不触发第 0 条前置沟通的前提下，尽量原样保留简短主题或现成单图提示词）：
+   - 无论用户输入很短（如“云中雀”“猫”）还是自带明确单图画面结构的现成提示词（如【画面：...】【文字：...】【留白：...】），只要未触发第 0 条前置沟通且用户没有明确要求设计、润色、写海报文案、拆分多张或修改上一轮方案，就设为 intent="preserve_input"、kind="single"，只从目录补齐未选的画风%s，并原原本本把用户输入放入 items[0].subject，严禁概括、压缩、改写或脑补！%s
    - 当 intent="preserve_input" 且用户输入里已经自带明确画面/文字/留白要求时，items[0].layout 必须留空 ""，不要强行套用社媒排版图型覆盖用户构图。
-   - 只有当用户明确提出设计请求（如要求设计主题、写海报文案、拆多张套图），才设为 intent="design" 或 intent="multi"，且只细化主题要点或拆分主题，不要替生图模型设计镜头光影。
+   - 只有当用户明确提出设计请求（如要求设计主题、写海报文案、拆多张套图，或在澄清卡确认后），才设为 intent="design" 或 intent="multi"，且只细化主题要点或拆分主题，不要替生图模型设计镜头光影。
    - 若有历史对话（多轮模式）：基于上下文语义判断用户最新消息是在修改上一轮方案（intent="edit"）还是发出全新的独立主题/画面输入（intent="preserve_input"）。
 3. 多图拆分与数量规划（完全由你自主判断，不要硬塞成 1 张）：
    - 只要用户表达了想输出多张图，或粘贴了一篇包含多个要点/段落/案例的笔记、文章、文案并要求分段出图、做配图、拆成多张图或做系列套图，必须设 intent="multi"、kind="multi"。
-   - 输出几张（2~18 张）、每张的主题与内容如何拆分，完全由你根据原文逻辑与信息密度自主合理决定（例如封面/痛点引入 + 各核心要点 + 案例或互动收尾；每张的 items[i].subject 应忠实保留该段原文的核心观点、具体数字与金句，严禁把多段长笔记硬压成 1 张图，也严禁编造原文不存在的事实）。
+   - 输出几张（2~18 张）、每张的主题与内容如何拆分，完全由你根据原文逻辑与信息密度自主合理决定（例如封面/痛点引入 + 各核心要点 + 案例或互动收尾；若为小说/漫画/故事连载分镜，第 1 页直接从故事第一幕动作场景开画，不要画纯标题海报封面！每张的 items[i].subject 应忠实保留该段原文的核心观点、具体数字与金句，严禁把多段长笔记硬压成 1 张图，也严禁编造原文不存在的事实）。
    - **严禁破坏空格与缩进对齐结构**：若原文包含树状图、词根分支图、流程图、表格或依赖行首空格/连续多空格上下对齐的排版文本，拆分到每页 items[i].subject 时必须**逐字逐空格原样保留每一行的行首缩进和行内连续空格**，严禁去掉行首空格或把多个空格压缩成单个空格！
    - 若只是单幅主题或单幅场景描述且无需拆图，设 kind="single"，items 只包含 1 项。
 4. 写主题（items[].subject）时绝对不要把画风考虑进去！无论用户锁定或推荐了什么画风（哪怕画风名称带有题材联想，如山海奇兽、赛博朋克、古风等），主题内容都必须 100%% 忠于用户输入，绝不允许为了迎合画风而改写、替换或偏移主题的题材、角色、时代背景或措辞；也不要在 items[].subject 里写入任何画风名称、风格特征或参数标签。若用户在 selected 中已经指定了 style1/style2/mode/ratio/colors/layout，必须尊重用户已选项；**唯一例外**：当用户本次需求中明确要求不要有文字/不要文字/不要字/无文字/不加字/纯图/不要文案/no text 时（排除“不要文字重叠/遮挡/错别字/太小/太多/乱码”等对文字质量的要求），即使 selected.mode 为 "graphic-text"，本次也必须将 common.mode 设为 "pure-image"、items[].displayCopy 留空 ""，非 Logo 场景 items[].layout 留空 ""。未指定画风时必须结合主题题材、受众与氛围从下方跨分组画风目录中挑选最契合的编号，严禁偷懒固定选列表第 1 个或 FA-002。无明确结构化版式需求时 items[].layout 优先留空 ""。
-5. 影调（tones）、情绪（moods）、留白（whitespace）、目标受众（audience）、业务场景（businessScene）属于左侧「更多设置」的用户自选项，Skill 严禁代填；若用户已填写则作为参考，未填写时不要输出或编造这些字段。%s%s%s%s
+5. 影调（tones）、情绪（moods）、留白（whitespace）、目标受众（audience）、业务场景（businessScene）属于左侧「更多设置」的用户自选项，Skill 严禁代填；若用户已填写则作为参考，未填写时不要输出或编造这些字段。%s%s%s
 6. 只返回严格 JSON，不要包含 Markdown 代码块或多余解释，结构如下（不含任何价格/费用/积分词）：
 {
   "status": "ready",
@@ -1160,16 +1248,17 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
 }
 可选画风示例：%s
 可选图型示例：%s%s%s`,
+		clarifyTopRule,
 		func() string {
 			if skipColor {
 				return ""
 			}
 			return "/主题色"
 		}(),
+		preserveCarveOut,
 		multiTurnReminder,
 		colorRule,
 		asrAndTitleRule,
-		clarifyRule,
 		colorSchemaVal,
 		strings.Join(styleCatalog, "、"),
 		strings.Join(layoutCatalog, "、"),
@@ -1201,6 +1290,19 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
 	if body.ClarifyChoices != nil {
 		var cb strings.Builder
 		cb.WriteString("\n【用户已确认的前置设定（请 100% 严格执行，直接输出 status=\"ready\" 完整分镜大纲）】")
+		switch strings.ToLower(strings.TrimSpace(body.ClarifyChoices.OutputMode)) {
+		case "multi":
+			cnt := body.ClarifyChoices.TargetCount
+			if cnt < 2 {
+				cnt = body.TargetCount
+			}
+			if cnt < 2 {
+				cnt = 6
+			}
+			cb.WriteString(fmt.Sprintf("\n- 生成形式与页数：必须拆分为共 %d 页连贯分镜（intent=\"multi\"、kind=\"multi\"，items 长度为 %d）。若原文是小说/故事/漫画剧情，第 1 页直接从故事第一幕核心动作场景开画，严禁画纯标题封面海报页！每页 subject 为 40–90 字独立自洽的具体可见画面与动作（含出场角色全名与外观特征、具体地点时间与关键道具），严禁照搬整篇大段原稿。", cnt, cnt))
+		case "single":
+			cb.WriteString("\n- 生成形式：只画 1 张最具张力的核心名场面（intent=\"design\"、kind=\"single\"，items 长度为 1），提炼核心场景与出场角色可见动作（50–100 字），严禁把整篇长文原封不动塞进 subject。")
+		}
 		if len(body.ClarifyChoices.Characters) > 0 {
 			cb.WriteString("\n- 角色出镜与锁定策略（每页 items[i].characters 必须只列出该页实际出镜的角色全名，未出镜页填 []；每页 items[i].subject 必须写清角色全名与简短外貌/穿搭，严禁使用她/他/两人/主角/对方/同上等裸代词）：")
 			for _, ch := range body.ClarifyChoices.Characters {
@@ -1525,6 +1627,31 @@ func enrichClarifyPayload(cl *chatPlanClarify, opts chatPlanParseOptions, sel ch
 		}
 		cl.Characters = outChars
 	}
+	if cl.OutputPlan != nil {
+		op := cl.OutputPlan
+		dm := strings.ToLower(strings.TrimSpace(op.DefaultMode))
+		if dm != "single" {
+			dm = "multi"
+		}
+		op.DefaultMode = dm
+		if op.DefaultCount < 2 || op.DefaultCount > 18 {
+			op.DefaultCount = 6
+		}
+		op.MultiLabel = firstStr(scrubClarifyPriceText(op.MultiLabel), "拆成多页分镜（推荐）")
+		op.SingleLabel = firstStr(scrubClarifyPriceText(op.SingleLabel), "只画 1 张核心画面")
+		var cleanCounts []int
+		seenCnt := map[int]bool{}
+		for _, c := range op.Counts {
+			if c >= 2 && c <= 12 && !seenCnt[c] {
+				seenCnt[c] = true
+				cleanCounts = append(cleanCounts, c)
+			}
+		}
+		if len(cleanCounts) == 0 {
+			cleanCounts = []int{4, 6, 8}
+		}
+		op.Counts = cleanCounts
+	}
 	if cl.StyleConflict == nil && opts.RealisticMinimalStyle && sel.Layout == "" && len(sel.Colors) == 0 && opts.TargetCount >= 2 {
 		stName := firstStr(opts.RealisticStyleObj.NameZh, opts.RealisticStyleObj.GenerationName, opts.RealisticStyleObj.Number)
 		cl.StyleConflict = &chatPlanStyleConflict{
@@ -1628,6 +1755,7 @@ func parseAndNormalizeChatPlanWithOptions(raw json.RawMessage, p *resources.Pack
 	}
 	type rawClarifyPayload struct {
 		Summary       string                     `json:"summary"`
+		OutputPlan    *chatPlanClarifyOutputPlan `json:"outputPlan"`
 		ASRFixes      []string                   `json:"asrFixes"`
 		KeyFacts      []string                   `json:"keyFacts"`
 		StyleConflict *rawStyleConflict          `json:"styleConflict"`
@@ -1700,6 +1828,7 @@ func parseAndNormalizeChatPlanWithOptions(raw json.RawMessage, p *resources.Pack
 	if parsed.Clarify != nil {
 		normClarify = &chatPlanClarify{
 			Summary:    parsed.Clarify.Summary,
+			OutputPlan: parsed.Clarify.OutputPlan,
 			ASRFixes:   parsed.Clarify.ASRFixes,
 			KeyFacts:   parsed.Clarify.KeyFacts,
 			Characters: parsed.Clarify.Characters,
@@ -2801,4 +2930,210 @@ func ensureXHSSuiteRecipeDefaults(resp *chatPlanResponse, p *resources.Pack, sel
 			it.LayoutName = firstStr(l.Name, l.ID)
 		}
 	}
+}
+
+// looksLikeLongNarrativeOrArticle returns true when user input is a long story,
+// novel chapter, article, or video transcript (>=220 runes, NOT an authored
+// single-image prompt) that should always enter pre-plan clarify rather than
+// auto-firing a single verbatim preserve_input image (#970).
+func looksLikeLongNarrativeOrArticle(msg string) bool {
+	text := strings.TrimSpace(msg)
+	n := len([]rune(text))
+	if n < 220 {
+		return false
+	}
+	lower := strings.ToLower(text)
+	// Respect explicit single-image prompt templates authored by power users.
+	promptMarkers := []string{
+		"【画面", "【构图", "【留白", "【文字", "【风格",
+		"画面：", "构图：", "留白：", "prompt:", "negative prompt",
+		"--ar ", "aspect ratio", "masterpiece", "best quality",
+	}
+	for _, m := range promptMarkers {
+		if strings.Contains(lower, m) {
+			return false
+		}
+	}
+	if n >= 360 {
+		return true
+	}
+	nonEmptyLines := 0
+	for _, line := range strings.Split(text, "\n") {
+		if strings.TrimSpace(line) != "" {
+			nonEmptyLines++
+		}
+	}
+	if nonEmptyLines >= 3 {
+		return true
+	}
+	narrativeCues := []string{"“", "”", "「", "」", "说道", "想道", "问道", "喊道", "笑道", "大家好", "我是"}
+	for _, cue := range narrativeCues {
+		if strings.Contains(text, cue) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildForcedClarifyMessages(p *resources.Pack, snap communityCatalogSnapshot, body chatPlanRequest, assetChars []chatPlanAssetCharEntry) []providers.ChatMessage {
+	assetCatalogLine := ""
+	if len(assetChars) > 0 {
+		type compactChar struct {
+			KitID      string   `json:"kitId"`
+			KitName    string   `json:"kitName"`
+			CharID     string   `json:"charId"`
+			Name       string   `json:"name"`
+			Aliases    []string `json:"aliases,omitempty"`
+			Appearance string   `json:"appearance,omitempty"`
+			HasImage   bool     `json:"hasImage"`
+		}
+		compact := make([]compactChar, 0, len(assetChars))
+		for _, c := range assetChars {
+			compact = append(compact, compactChar{
+				KitID:      c.KitID,
+				KitName:    c.KitName,
+				CharID:     c.CharID,
+				Name:       c.Name,
+				Aliases:    c.Aliases,
+				Appearance: firstNRunes(c.Appearance, 80),
+				HasImage:   c.HasImage,
+			})
+		}
+		if b, err := json.Marshal(compact); err == nil {
+			assetCatalogLine = "\n本地角色库索引：" + string(b)
+		}
+	}
+	styleNote := ""
+	if strings.TrimSpace(body.Selected.Style1) != "" {
+		if st, ok := resolveStyleFromSnapshot(p, snap, body.Selected.Style1); ok {
+			name := firstStr(st.NameZh, st.GenerationName, st.Number)
+			if st.PromptHidden || st.SiteModelOnly {
+				styleNote = fmt.Sprintf("\n当前已选画风：%s(%s)", st.Number, name)
+			} else {
+				traits := firstNRunes(strings.TrimSpace(firstStr(st.Traits, st.Description)), 240)
+				styleNote = fmt.Sprintf("\n当前已选画风：%s(%s) - %s", st.Number, name, traits)
+			}
+		}
+	}
+	sys := fmt.Sprintf(`你是「手绘风」的创作策划搭档。用户刚发来一段较长的故事、小说章节、文章或口播文稿。
+在正式出分镜和生图前，你**必须**只返回 status="clarify"（items 为 []）的轻量确认 JSON，帮用户快速确认两件事：
+1. 生成形式与页数（outputPlan）：建议拆成多页连载分镜（如 4/6/8 页），也允许用户选只画 1 张核心名场面；
+2. 出镜角色与重要伴生生物（characters）：从文稿中准确提取 1~4 个核心出镜角色（例如小说主角、关键配角、召唤生物、出镜博主），每个角色单独一条，绝不合并！
+   - 若命中下方「本地角色库索引」的同名或别名角色，defaultMode 填 "reuse"；
+   - 未建档的故事/漫画主角默认填 "cast"（建议先画定妆照）或 "text"（配角/快出可纯文字锁定）；
+   - 每个角色给出 30~60 字具体可见的外形/服装特征（suggestedAppearance）。
+3. 若文稿有明显语音错别字填 asrFixes；若有关键数字/型号/极性填 keyFacts；若用户自选极简实景画风与信息卡片冲突填 styleConflict。
+4. **严禁提及任何价格、元、¥、积分或费用数字！**
+只返回严格 JSON：
+{
+  "status": "clarify",
+  "seriesTitle": "干净的主题标题（≤18字）",
+  "reply": "1-2句自然友好的开场说明（不含价格/积分词）",
+  "clarify": {
+    "summary": "一句话概括文稿剧情/主题与建议拆页方向",
+    "outputPlan": {
+      "defaultMode": "multi",
+      "defaultCount": 6,
+      "multiLabel": "拆成多页分镜（推荐）",
+      "singleLabel": "只画 1 张核心名场面",
+      "counts": [4, 6, 8]
+    },
+    "asrFixes": [],
+    "keyFacts": [],
+    "characters": [
+      {
+        "name": "角色名",
+        "roleHint": "主角/配角/召唤物",
+        "importance": "lead",
+        "suggestedAppearance": "具体年龄、发型、五官与服装/外形描写",
+        "defaultMode": "cast"
+      }
+    ]
+  },
+  "common": { "style1": "%s", "style2": "%s", "mode": "%s", "ratio": "%s", "colors": [] },
+  "items": []
+}%s%s`,
+		strings.TrimSpace(body.Selected.Style1),
+		strings.TrimSpace(body.Selected.Style2),
+		firstStr(strings.TrimSpace(body.Selected.Mode), "graphic-text"),
+		firstStr(strings.TrimSpace(body.Selected.Ratio), "3:4"),
+		styleNote,
+		assetCatalogLine,
+	)
+	return []providers.ChatMessage{
+		{Role: "system", Content: sys},
+		{Role: "user", Content: body.Message},
+	}
+}
+
+func synthesizeFallbackClarify(p *resources.Pack, snap communityCatalogSnapshot, body chatPlanRequest, source, fallbackTitle string, opts chatPlanParseOptions) *chatPlanResponse {
+	title := cleanSeriesTitle(fallbackTitle, body.Message)
+	if title == "" {
+		title = "长文分镜创作"
+	}
+	cl := &chatPlanClarify{
+		Summary: fmt.Sprintf("已收到关于《%s》的长篇文稿，动手前先确认拆页方式与角色设定，避免直接单图出图失真。", title),
+		OutputPlan: &chatPlanClarifyOutputPlan{
+			DefaultMode:  "multi",
+			DefaultCount: 6,
+			MultiLabel:   "拆成多页分镜（推荐）",
+			SingleLabel:  "只画 1 张核心名场面",
+			Counts:       []int{4, 6, 8},
+		},
+	}
+	// Deterministically surface any existing AssetKit characters mentioned verbatim in the text.
+	for _, ac := range opts.AssetChars {
+		if strings.TrimSpace(ac.Name) == "" {
+			continue
+		}
+		matched := strings.Contains(body.Message, ac.Name)
+		if !matched {
+			for _, al := range ac.Aliases {
+				if al = strings.TrimSpace(al); al != "" && strings.Contains(body.Message, al) {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
+			defMode := "text"
+			if ac.HasImage && strings.TrimSpace(ac.RefPath) != "" {
+				defMode = "reuse"
+			}
+			cl.Characters = append(cl.Characters, chatPlanClarifyCharacter{
+				Name:                ac.Name,
+				RoleHint:            "已建档角色",
+				Importance:          "lead",
+				SuggestedAppearance: ac.Appearance,
+				DefaultMode:         defMode,
+			})
+			if len(cl.Characters) >= 4 {
+				break
+			}
+		}
+	}
+	enrichClarifyPayload(cl, opts, body.Selected)
+	resp := &chatPlanResponse{
+		OK:          true,
+		Source:      firstStr(source, "local"),
+		Status:      "clarify",
+		Kind:        "multi",
+		SeriesTitle: title,
+		Reply:       "内容较长且包含多段剧情，先确认一下拆页方式与角色安排，确认后我再为你排分镜。",
+		Clarify:     cl,
+		Common: chatPlanCommon{
+			Style1: body.Selected.Style1,
+			Style2: body.Selected.Style2,
+			Mode:   firstStr(body.Selected.Mode, "graphic-text"),
+			Ratio:  firstStr(body.Selected.Ratio, "3:4"),
+			Colors: body.Selected.Colors,
+		},
+		Items: []chatPlanItem{},
+	}
+	finalizeChatPlanWithContext(resp, p, snap, body.Selected, body.Message, chatPlanFinalizeContext{
+		AssetChars:     opts.AssetChars,
+		ClarifyChoices: body.ClarifyChoices,
+		AllowClarify:   true,
+	})
+	return resp
 }

@@ -29884,6 +29884,10 @@ dialog.modal.modal-wk-compare {
   border-style: dashed;
   color: var(--ink-muted, #6a6258);
 }
+.sc-clarify-chip.is-count {
+  padding: 4px 10px;
+  font-variant-numeric: tabular-nums;
+}
 .sc-clarify-chip.is-action:hover {
   color: var(--accent, #c7472a);
   border-color: var(--accent, #c7472a);
