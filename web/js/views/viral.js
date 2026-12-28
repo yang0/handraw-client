@@ -608,13 +608,14 @@ function loadSavedViralViewState() {
 
 function persistViralViewState(st, scrollTop = null) {
   const prev = savedViralViewState || {};
-  const tabKey = st.tab || "radar";
+  const tabKey = st.tab || "ranks";
   const nextScrollByTab = { ...(prev.scrollByTab || {}), ...(st.scrollByTab || {}) };
   if (typeof scrollTop === "number" && Number.isFinite(scrollTop)) {
     nextScrollByTab[tabKey] = Math.max(0, Math.round(scrollTop));
   }
   const snap = {
     tab: tabKey,
+    tabExplicit: Boolean(st.tabExplicit),
     viewMode: normalizeViewMode(st.viewMode),
     radarPlatform: st.radarPlatform || "all",
     radarAccountId: st.radarAccountId || "",
@@ -679,14 +680,31 @@ export async function renderViral(root, ctx, params = {}) {
   const prevState = loadSavedViralViewState();
   const explicitTab = navParams.tab;
   const isKnownViralTab = (t) => t === "vault" || t === "ranks" || t === "topic" || t === "radar" || t === "accounts" || t === "archive" || t === "editor";
-  const initialTab = isKnownViralTab(explicitTab)
+  const viralSnap = loadViralSnap();
+  const cachedOverview = (typeof getCachedApi === "function" ? getCachedApi("/api/viral/radar/overview") : null) || viralSnap.overview || null;
+  const overviewHasAccounts = (ov) => {
+    if (!ov || typeof ov !== "object") return false;
+    if (Array.isArray(ov.accounts) && ov.accounts.length > 0) return true;
+    return Number(ov.stats?.accountCount || 0) > 0;
+  };
+  const hasExplicitTab = isKnownViralTab(explicitTab);
+  const hasSavedExplicitTab = isKnownViralTab(prevState.tab) && (
+    prevState.tabExplicit === true ||
+    (prevState.tabExplicit === undefined && prevState.tab !== "radar")
+  );
+  const deferInitialBody = !hasExplicitTab && !hasSavedExplicitTab && !cachedOverview;
+  let autoTabDecided = !deferInitialBody;
+  const initialTab = hasExplicitTab
     ? explicitTab
-    : (isKnownViralTab(prevState.tab) ? prevState.tab : "radar");
+    : (hasSavedExplicitTab
+        ? prevState.tab
+        : (cachedOverview ? (overviewHasAccounts(cachedOverview) ? "radar" : "ranks") : "ranks"));
   const initialScrollByTab = (prevState.scrollByTab && typeof prevState.scrollByTab === "object") ? { ...prevState.scrollByTab } : {};
-  const initialScrollTop = explicitTab ? 0 : Number(initialScrollByTab[initialTab] ?? prevState.scrollTop ?? 0);
+  const initialScrollTop = hasExplicitTab ? 0 : Number(initialScrollByTab[initialTab] ?? prevState.scrollTop ?? 0);
 
   const state = {
     tab: initialTab, // radar | topic | ranks | vault
+    tabExplicit: hasExplicitTab || hasSavedExplicitTab,
     viewMode: normalizeViewMode(prevState.viewMode || loadSavedViewMode()),
     scrollByTab: initialScrollByTab,
     // Radar state
@@ -788,6 +806,7 @@ export async function renderViral(root, ctx, params = {}) {
     const sh = getScrollHost();
     if (sh) state.scrollByTab[state.tab] = Math.max(0, Math.round(sh.scrollTop));
     state.tab = nextTab;
+    state.tabExplicit = true;
     saveCurrentViewState(false);
     updateHeader();
     renderBody();
@@ -1101,6 +1120,7 @@ export async function renderViral(root, ctx, params = {}) {
     onInspectAccountPosts: (accountId) => {
       state.radarAccountId = accountId;
       state.tab = "radar";
+      state.tabExplicit = true;
       updateHeader();
       void resetAndLoadRadarPosts();
     },
@@ -1549,7 +1569,7 @@ export async function renderViral(root, ctx, params = {}) {
 
   async function loadRadarOverview() {
     const res = await api("GET", "/api/viral/radar/overview").catch(() => null);
-    if (!res || !viewWrap.isConnected) return;
+    if (!res || !viewWrap.isConnected) return false;
     state.accounts = res.accounts || [];
     if (Array.isArray(res.deepFetchJobs)) state.deepFetchJobs = res.deepFetchJobs;
     if (res.settings) state.settings = res.settings;
@@ -1564,10 +1584,15 @@ export async function renderViral(root, ctx, params = {}) {
         stats: res.stats || null,
       },
     });
+    if (!autoTabDecided && !state.tabExplicit) {
+      state.tab = overviewHasAccounts({ accounts: state.accounts, stats: state.stats }) ? "radar" : "ranks";
+      autoTabDecided = true;
+    }
     updateHeader();
     renderRadarSyncStrip();
     renderDeepFetchStrip();
     refreshRadarAccountControl?.();
+    return true;
   }
 
   function renderRadarSyncStrip() {
@@ -12716,8 +12741,6 @@ export async function renderViral(root, ctx, params = {}) {
   }
 
   // Initial load: hydrate warm cache/snapshot immediately, then refresh all endpoints in parallel (#949).
-  const viralSnap = loadViralSnap();
-  const cachedOverview = (typeof getCachedApi === "function" ? getCachedApi("/api/viral/radar/overview") : null) || viralSnap.overview || null;
   if (cachedOverview) {
     state.accounts = Array.isArray(cachedOverview.accounts) ? cachedOverview.accounts : [];
     if (Array.isArray(cachedOverview.deepFetchJobs)) state.deepFetchJobs = cachedOverview.deepFetchJobs;
@@ -12773,20 +12796,47 @@ export async function renderViral(root, ctx, params = {}) {
       hasWarmVault = true;
     }
   }
-  updateHeader();
-  if (hasWarmRadarPosts || hasWarmVault || (state.tab !== "radar" && state.tab !== "vault")) {
-    renderBody();
+  if (!deferInitialBody) {
+    updateHeader();
+    if (hasWarmRadarPosts || hasWarmVault || (state.tab !== "radar" && state.tab !== "vault")) {
+      renderBody();
+    }
+  } else {
+    clear(bodyEl);
+    bodyEl.appendChild(el("div", {
+      class: "muted",
+      role: "status",
+      "aria-live": "polite",
+      style: { padding: "24px 4px", fontSize: "13px" },
+    }, "正在准备爆款视图…"));
   }
 
-  const initTasks = [loadRadarOverview(), loadVault(), refreshViralCloudStatus()];
-  if (state.tab === "radar") {
-    initTasks.push(resetAndLoadRadarPosts({ preserveExisting: hasWarmRadarPosts }));
-  }
-  await Promise.all(initTasks);
-  if (!viewWrap.isConnected) return;
-  updateHeader();
-  if (state.tab !== "radar") {
+  const overviewTask = loadRadarOverview();
+  const initTasks = [overviewTask, loadVault(), refreshViralCloudStatus()];
+  if (deferInitialBody) {
+    await overviewTask;
+    if (!viewWrap.isConnected) return;
+    if (!autoTabDecided && !state.tabExplicit) {
+      autoTabDecided = true;
+    }
+    updateHeader();
     renderBody();
+    if (state.tab === "radar" && !state.radarLoaded && !state.radarLoading) {
+      void resetAndLoadRadarPosts();
+    }
+    await Promise.all(initTasks);
+    if (!viewWrap.isConnected) return;
+    updateHeader();
+  } else {
+    if (state.tab === "radar") {
+      initTasks.push(resetAndLoadRadarPosts({ preserveExisting: hasWarmRadarPosts }));
+    }
+    await Promise.all(initTasks);
+    if (!viewWrap.isConnected) return;
+    updateHeader();
+    if (state.tab !== "radar") {
+      renderBody();
+    }
   }
   saveCurrentViewState(false);
 

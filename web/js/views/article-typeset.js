@@ -1275,11 +1275,11 @@ function openWeChatLocalImageCopyGuideModal({
   actions.push(el("button", {
     type: "button",
     class: "btn btn-sm",
-    title: "仅适合本地编辑器预览或自查，直接粘贴到微信公众号会提示图片载入失败",
+    title: "直接复制原 HTML 可能带本地图片路径，粘贴到微信公众号会显示图片加载失败（仅适合本地预览或自查）",
     onClick: async () => {
       const ok = await copyRichHTMLToClipboard(html, plainText, { silent: true });
       closeModal();
-      if (ok) toast("已复制原 HTML（含本地图片路径，直接粘贴到公众号会提示图片载入失败）");
+      if (ok) toast("已复制原 HTML（可能带本地图片路径，直接粘贴到公众号会显示图片加载失败）");
     },
   }, "仍复制原 HTML"));
 
@@ -1287,7 +1287,7 @@ function openWeChatLocalImageCopyGuideModal({
     `含 ${localCount} 张本地配图 · 公众号粘贴提示`,
     el("div", { class: "col", style: { gap: "10px" } },
       el("p", { style: { margin: 0, lineHeight: "1.6" } },
-        "微信公众号编辑器无法读取电脑上的本地图片地址，直接粘贴会出现「图片载入失败」。"
+        "微信公众号编辑器无法读取电脑上的本地图片地址；直接复制原 HTML 可能带本地路径，粘贴到公众号后会显示图片加载失败。"
       ),
       reasonText
         ? el("p", {
@@ -1303,7 +1303,7 @@ function openWeChatLocalImageCopyGuideModal({
           }, `自动上传未完成：${reasonText}`)
         : null,
       el("p", { class: "muted", style: { margin: 0, fontSize: "12px", lineHeight: "1.6" } },
-        "推荐直接点击「发布到公众号草稿箱」，或先在 Chrome 中连接并登录「手绘风多平台发布助手」后再点「复制富文本」，系统会自动把配图上传至公众号并替换链接。"
+        "自动上传本地图需要保持扩展已连接，且浏览器已登录公众号后台。完成后再点「复制富文本」即可自动上传配图并替换链接，也可以直接点击「发布到公众号草稿箱」。"
       )
     ),
     actions
@@ -1343,7 +1343,7 @@ async function copyRichTextForWeChat({
   }
 
   if (uploadErr || !res?.ok) {
-    const reason = uploadErr?.message || "请先连接「手绘风多平台发布助手」并登录微信公众号后台";
+    const reason = uploadErr?.message || "自动上传本地图需要保持扩展已连接，且浏览器已登录公众号后台";
     openWeChatLocalImageCopyGuideModal({
       localCount: localSrcs.length,
       reasonText: reason,
@@ -2750,7 +2750,7 @@ export function createArticleTypesetController(opts) {
         el("button", {
           type: "button",
           class: "btn btn-sm" + (onPublish ? "" : " btn-primary"),
-          title: "自动将本地配图上传到公众号并复制完整内联 CSS 富文本，可直接 Ctrl+V 粘贴到微信公众号后台",
+          title: "复制完整内联 CSS 富文本，可直接 Ctrl+V 粘贴到公众号。自动上传本地图需要保持扩展已连接，且浏览器已登录公众号后台",
           onClick: (ev) => void copyRichTextForWeChat({
             html: compiledHTML,
             plainText: getContent?.() || "",
@@ -2762,12 +2762,12 @@ export function createArticleTypesetController(opts) {
         el("button", {
           type: "button",
           class: "btn btn-sm",
-          title: "复制原始 HTML 源码（含本地图片时直接粘贴到公众号可能显示失败，建议用「复制富文本」或「发布到公众号」）",
+          title: "复制原始 HTML 源码（可能带本地图片路径，直接粘贴到公众号会显示图片加载失败，建议改用「复制富文本」或「发布到公众号」）",
           onClick: () => {
             navigator.clipboard?.writeText(compiledHTML).catch(() => {});
             inkFeedback("已复制内联 HTML", { icon: "copy" });
             if (String(compiledHTML || "").includes("/files/")) {
-              toast("当前 HTML 含本地图片（/files/），直接粘贴到公众号可能显示失败，建议用「复制富文本」或「发布到公众号」");
+              toast("当前 HTML 带本地图片路径（/files/），直接粘贴到公众号会显示图片加载失败，建议改用「复制富文本」或「发布到公众号」");
             }
           },
         }, "</> 复制 HTML"),

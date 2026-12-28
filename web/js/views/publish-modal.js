@@ -748,12 +748,19 @@ export async function openPublishModal(opts = {}) {
             : PLATFORM_DEFS));
   const visibleIds = new Set(visibleDefs.map((d) => d.id));
 
-  const fallbackTargets = Array.isArray(opts.defaultTargets) && opts.defaultTargets.length
-    ? opts.defaultTargets
+  const explicitTargets = Array.isArray(opts.defaultTargets) && opts.defaultTargets.length
+    ? opts.defaultTargets.filter((id) => typeof id === "string" && visibleIds.has(id))
+    : [];
+  const fallbackTargets = explicitTargets.length > 0
+    ? explicitTargets
     : (opts.source === "canvas_xhs" || opts.source === "post"
         ? ["xiaohongshu"]
         : ["handraw_web", "weixin", "x_article"]);
-  const selected = new Set(loadSavedPublishTargets(opts.source, visibleIds, fallbackTargets));
+  const selected = new Set(
+    opts.forceTargets === true && explicitTargets.length > 0
+      ? explicitTargets
+      : loadSavedPublishTargets(opts.source, visibleIds, fallbackTargets)
+  );
 
   let weixinArticleType = (opts.source === "post" || opts.source === "canvas_xhs") ? "newspic" : "news";
 
@@ -2084,6 +2091,11 @@ export async function openPublishModal(opts = {}) {
   };
   renderSummaryLine();
 
+  const loginProfileTip = el("div", {
+    class: "muted",
+    style: { fontSize: "11.5px", lineHeight: "1.45", padding: "0 2px" },
+  }, "登录态跟随当前浏览器；如需换号请在对应网页切换，运营多号建议为每个账号建一个独立浏览器配置文件（Profile）隔离。");
+
   const noteDualHint = (opts.source === "post" || opts.source === "canvas_xhs")
     ? el("div", {
         class: "muted",
@@ -2103,6 +2115,7 @@ export async function openPublishModal(opts = {}) {
       dupWarnLine,
       guideHost,
       platformGrid,
+      loginProfileTip,
       noteDualHint,
       tuningBox,
       preflightBox,

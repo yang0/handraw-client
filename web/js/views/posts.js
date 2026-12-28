@@ -616,6 +616,7 @@ export async function openPostEditor(root, ctx, postId, onBack) {
               placeholder: `local://${i}`,
             })),
             defaultTargets: post.platform === "douyin" ? ["douyin"] : post.platform === "wechat" ? ["weixin"] : ["xiaohongshu"],
+            forceTargets: true,
           });
         },
       }, "🚀 发布到平台"),

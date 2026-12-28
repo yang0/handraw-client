@@ -8208,6 +8208,7 @@ export async function renderCanvas(host, ctx, params = {}) {
           placeholder: `local://${i}`,
         })),
         defaultTargets: post.platform === "douyin" ? ["douyin"] : post.platform === "wechat" ? ["weixin"] : ["xiaohongshu"],
+        forceTargets: true,
       });
     } catch (e) {
       toast(e?.message || "加载笔记草稿失败");
