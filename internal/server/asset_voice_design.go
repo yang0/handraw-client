@@ -57,6 +57,22 @@ const voiceQuotation = `[“「『"]([^”」』"\n]+)[”」』"]`
 
 var proseVoiceLine = regexp.MustCompile(`(?:^|[。！？；])\s*` + voiceSpeaker + `\s*[：:,，]?\s*` + voiceQuotation)
 var proseVoiceAfter = regexp.MustCompile(`^\s*` + voiceQuotation + `\s*` + voiceSpeaker + `(?:[，。！？；,]|$)`)
+var proseVoiceAction = regexp.MustCompile(`(?:^|[。！？；])\s*([^。！？；“「『"\n]{2,28})[，,]\s*(?:低声|轻声|沉声|冷冷|大声|高声|笑着|缓缓|厉声|轻轻|小声|忽然|忙)?(?:说道|问道|答道|喊道|笑道|喝道|叫道|开口道|回答|反问|说|道|问|答|喊|叫|喝|吼)\s*[：:,，]?\s*` + voiceQuotation)
+var proseAnyQuote = regexp.MustCompile(voiceQuotation)
+
+func (v *voiceEvidence) matchLeadingOwner(clause string) string {
+	lower := strings.ToLower(strings.TrimSpace(clause))
+	best := ""
+	for nameKey := range v.owners {
+		if nameKey == "" || !strings.HasPrefix(lower, nameKey) {
+			continue
+		}
+		if len(nameKey) > len(best) {
+			best = nameKey
+		}
+	}
+	return best
+}
 
 func (v *voiceEvidence) read(text string) {
 	add := func(name, line string) {
@@ -70,32 +86,79 @@ func (v *voiceEvidence) read(text string) {
 			v.samples[id] = appendUniqueStrings(v.samples[id], truncateRunes(line, 100))
 		}
 	}
-	// The script parser also resolves an explicitly declared first-person lead.
+	// The canonical script parser resolves promo_script, script_md ([OS]/[VO]),
+	// script_triangle (角色名OS：), and explicitly declared first-person leads.
 	script := scanNovelScript(text)
-	for _, cue := range script.cues {
-		if cue.kind == "对白气泡" {
-			add(cue.speaker, cue.text)
+	if script.format != ScriptFormatProse {
+		for _, cue := range script.cues {
+			if (cue.kind == "对白气泡" || cue.kind == "画外音" || cue.kind == "心声") && cue.speaker != "" {
+				add(cue.speaker, cue.text)
+			}
 		}
+		return
 	}
+
+	var bodyBeforeHandoff strings.Builder
+	hasUnattributedQuote := false
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "---HANDOFF---" {
 			break
 		}
+		bodyBeforeHandoff.WriteString(line)
+		bodyBeforeHandoff.WriteByte('\n')
 		if scriptCue.MatchString(line) {
 			continue
 		}
-		if len(script.cues) == 0 {
-			if m := scriptSpeech.FindStringSubmatch(line); m != nil {
-				add(m[1], m[2])
+		if m := scriptSpeech.FindStringSubmatch(line); m != nil && !isReservedScriptSpeaker(m[1]) {
+			add(m[1], m[2])
+			if !strings.ContainsAny(line, "“「『\"") {
+				continue
 			}
 		}
 		if strings.ContainsAny(line, "“「『\"") {
+			matched := false
 			if m := proseVoiceAfter.FindStringSubmatch(line); m != nil {
 				add(m[2], m[1])
+				matched = true
 			}
 			for _, m := range proseVoiceLine.FindAllStringSubmatch(line, -1) {
 				add(m[1], m[2])
+				matched = true
+			}
+			if !matched {
+				for _, m := range proseVoiceAction.FindAllStringSubmatch(line, -1) {
+					if owner := v.matchLeadingOwner(m[1]); owner != "" {
+						add(owner, m[2])
+						matched = true
+					}
+				}
+			}
+			if !matched && proseAnyQuote.MatchString(line) {
+				hasUnattributedQuote = true
+			}
+		}
+	}
+	if hasUnattributedQuote && v.coverage != nil {
+		if v.coverage.uncertain == nil {
+			v.coverage.uncertain = map[string]bool{}
+		}
+		bodyLower := strings.ToLower(bodyBeforeHandoff.String())
+		mentionedAny := false
+		for nameKey, id := range v.owners {
+			if id == "" || nameKey == "" {
+				continue
+			}
+			if strings.Contains(bodyLower, nameKey) {
+				v.coverage.uncertain[id] = true
+				mentionedAny = true
+			}
+		}
+		if !mentionedAny {
+			for _, id := range v.owners {
+				if id != "" {
+					v.coverage.uncertain[id] = true
+				}
 			}
 		}
 	}

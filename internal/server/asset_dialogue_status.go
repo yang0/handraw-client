@@ -7,11 +7,14 @@ import (
 
 // Absence of an attributed line is meaningful only if the source was read.
 type dialogueCoverage struct {
-	read, ambiguous map[string]bool
-	partial         bool
+	read, ambiguous, uncertain map[string]bool
+	partial                    bool
 }
 
 func (c *dialogueCoverage) covers(ch NovelCharacter) bool {
+	if c.uncertain[ch.ID] {
+		return false
+	}
 	for _, name := range append([]string{ch.Name}, ch.Aliases...) {
 		if c.ambiguous[strings.ToLower(strings.TrimSpace(name))] {
 			return false

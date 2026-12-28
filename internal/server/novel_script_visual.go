@@ -29,7 +29,7 @@ func narrationFocus(text string) string {
 func pageNarration(cues []novelLettering) string {
 	var events []string
 	for _, cue := range cues {
-		if cue.kind == "旁白框" {
+		if cue.kind == "旁白框" || cue.kind == "心声" {
 			if focus := narrationFocus(cue.text); focus != "" {
 				events = append(events, focus)
 			}
@@ -49,6 +49,11 @@ func (sc novelScript) mainVisual(index int) string {
 	if index < 0 || index >= len(sc.pages) {
 		return ""
 	}
+	if sc.HasVisualStaging() {
+		if visual := sc.PageVisual(index); visual != "" {
+			return eventMarker + visual + "。直接画出以上场景、动作与神态，禁止把这段画面说明印成文字。只按配字要求印字。"
+		}
+	}
 	event := pageNarration(sc.pages[index])
 	if event == "" {
 		return ""
@@ -60,6 +65,12 @@ func (sc novelScript) visualTheme(index int, theme string) string {
 	main := sc.mainVisual(index)
 	if main == "" || strings.HasPrefix(theme, eventMarker) {
 		return theme
+	}
+	if sc.HasVisualStaging() {
+		if prompt.HasExplicitNoTextIntent(theme) {
+			main += "无字画面，不添加任何文字。"
+		}
+		return main
 	}
 	// Old boards can describe a completely different scene. Only omit the
 	// conflicting description for a single unambiguous action beat, never

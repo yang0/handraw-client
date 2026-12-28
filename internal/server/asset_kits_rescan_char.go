@@ -247,12 +247,20 @@ func extractScriptCastWardrobes(chKey, chTitle, body string, names []string) []s
 	inCast := false
 	for _, rawLn := range lines {
 		ln := strings.TrimSpace(rawLn)
+		if ln == "---HANDOFF---" {
+			break
+		}
 		if strings.HasPrefix(ln, "## ") {
 			curScene = strings.TrimSpace(strings.TrimPrefix(ln, "## "))
 			inCast = false
 			continue
 		}
-		if ln == "" || strings.HasPrefix(ln, "场景：") || strings.HasPrefix(ln, "场景:") || strings.HasPrefix(ln, "[场景]") || strings.HasPrefix(ln, "[画面]") || strings.HasPrefix(ln, "[旁白]") {
+		if scriptTriangleScene.MatchString(ln) {
+			curScene = ln
+			inCast = false
+			continue
+		}
+		if ln == "" || strings.HasPrefix(ln, "场景：") || strings.HasPrefix(ln, "场景:") || strings.HasPrefix(ln, "[") || strings.HasPrefix(ln, "【") || strings.HasPrefix(ln, "△") || strings.HasPrefix(ln, "▲") {
 			inCast = false
 			continue
 		}
@@ -263,11 +271,15 @@ func extractScriptCastWardrobes(chKey, chTitle, body string, names []string) []s
 		if strings.HasPrefix(ln, "人物：") || strings.HasPrefix(ln, "人物:") {
 			inCast = false
 			rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(ln, "人物："), "人物:"))
-			// Single-line cast entry: split only top-level separators if multiple chars are listed.
-			parts := strings.Split(rest, "、")
+			// Single-line cast entry: split only top-level separators outside parentheses.
+			parts := splitTopLevelCastEntries(rest)
 			for _, part := range parts {
 				part = strings.TrimSpace(part)
-				if !matchesName(part) {
+				namePart := part
+				if idx := strings.IndexAny(part, "（("); idx > 0 {
+					namePart = strings.TrimSpace(part[:idx])
+				}
+				if !matchesName(namePart) {
 					continue
 				}
 				desc := extractParen(part)

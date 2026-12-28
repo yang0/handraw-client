@@ -4,8 +4,17 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/yang0/handraw-client/internal/prompt"
+)
+
+const (
+	ScriptFormatPromo    = "promo_script"
+	ScriptFormatMD       = "script_md"
+	ScriptFormatTriangle = "script_triangle"
+	ScriptFormatProse    = "prose"
 )
 
 // The script, not the director's summary, owns the words printed on the page.
@@ -15,26 +24,199 @@ type novelLettering struct {
 }
 
 type novelScript struct {
-	annotated string
-	pages     [][]novelLettering
+	format      string
+	annotated   string
+	pages       [][]novelLettering
+	pageVisuals []string
+}
+
+func (sc novelScript) Format() string {
+	return firstStr(sc.format, ScriptFormatProse)
+}
+
+func (sc novelScript) IsStructured() bool {
+	return len(sc.pages) > 0
+}
+
+func (sc novelScript) HasVisualStaging() bool {
+	return sc.format == ScriptFormatMD || sc.format == ScriptFormatTriangle
+}
+
+func (sc novelScript) PageVisual(index int) string {
+	if index < 0 || index >= len(sc.pageVisuals) {
+		return ""
+	}
+	return sc.pageVisuals[index]
 }
 
 var (
-	scriptCue    = regexp.MustCompile(`(?i)^(?:[\[【](画面|旁白|VO|SFX|音效词?|拟声词|对白|台词)[\]】]|(画面|旁白|SFX|音效词?|拟声词|对白|台词)\s*[:：])\s*[:：]?\s*(.*)$`)
-	scriptSpeech = regexp.MustCompile(`^([\p{L}\p{N}·_]{1,20})(?:[（(][^）)]*[）)])?\s*[:：]\s*(.+)$`)
-	scriptLead   = regexp.MustCompile(`^([\p{L}\p{N}·_]{1,20})[（(]我[；;，,）)]`)
+	scriptCue              = regexp.MustCompile(`(?i)^(?:[\[【](画面|旁白|VO|SFX|音效词?|拟声词|对白|台词)[\]】]|(画面|旁白|SFX|音效词?|拟声词|对白|台词)\s*[:：])\s*[:：]?\s*(.*)$`)
+	scriptSpeech           = regexp.MustCompile(`^([\p{L}\p{N}·_]{1,20})(?:[（(][^）)]*[）)])?\s*[:：]\s*(.+)$`)
+	scriptSpeechWithAction = regexp.MustCompile(`^([\p{L}\p{N}·_]{1,20})(?:[（(]([^）)]*)[）)])?\s*[:：]\s*(.+)$`)
+	scriptLead             = regexp.MustCompile(`^([\p{L}\p{N}·_]{1,20})[（(]我[；;，,）)]`)
+	scriptMDScene          = regexp.MustCompile(`^##\s*场`)
+	scriptMDTag            = regexp.MustCompile(`(?i)^\[(OS|VO|SFX|画面文字|连续性|转场)\]\s*[:：]?\s*(.*)$`)
+	scriptTriangleScene    = regexp.MustCompile(`^\d+-\d+\s+\S+`)
+	scriptTriangleOS       = regexp.MustCompile(`^([\p{L}\p{N}·_]{1,20}?)\s*[Oo][Ss]\s*[:：]\s*(.+)$`)
+	scriptTriangleCue      = regexp.MustCompile(`^【(音效|字幕|闪回|切至)】\s*[:：]?\s*(.*)$`)
+	scriptPromoMarker      = regexp.MustCompile(`^(?:[\[【](画面|旁白)[\]】]|(画面|旁白)\s*[:：])`)
 )
 
 type novelScriptLines struct {
+	format            string
 	lines             []string
 	starts, positions []int
 	cues              []novelLettering
 	visualRefs        []string
+	visualPos         []int
+	visualTexts       []string
+	scenePos          []int
+	sceneTexts        []string
+}
+
+func (sc novelScriptLines) Format() string {
+	return firstStr(sc.format, ScriptFormatProse)
+}
+
+func isReservedScriptSpeaker(name string) bool {
+	switch strings.ToUpper(strings.TrimSpace(name)) {
+	case "", "人物", "角色", "场景", "地点", "时间", "环境", "镜头", "动作", "标题", "道具", "提示", "字幕", "转场", "造型", "人物设定", "场次", "画面文字", "连续性", "OS", "VO", "SFX":
+		return true
+	}
+	allDigits := true
+	for _, r := range name {
+		if !unicode.IsDigit(r) {
+			allDigits = false
+			break
+		}
+	}
+	return allDigits
+}
+
+func parseScriptSpeakerPrefix(text string, maxRunes int) (speaker, action, body string, ok bool) {
+	m := scriptSpeechWithAction.FindStringSubmatch(strings.TrimSpace(text))
+	if m == nil {
+		return "", "", "", false
+	}
+	spk := strings.TrimSpace(m[1])
+	if isReservedScriptSpeaker(spk) {
+		return "", "", "", false
+	}
+	if maxRunes > 0 && utf8.RuneCountInString(spk) > maxRunes {
+		return "", "", "", false
+	}
+	body = strings.TrimSpace(m[3])
+	if body == "" {
+		return "", "", "", false
+	}
+	return spk, strings.TrimSpace(m[2]), body, true
+}
+
+func detectScriptLeadFromCastLine(rest string) string {
+	for _, entry := range splitTopLevelCastEntries(rest) {
+		if m := scriptLead.FindStringSubmatch(strings.TrimSpace(entry)); m != nil {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+// detectNovelScriptFormat classifies a chapter manuscript into one of the four
+// canonical Novel Studio formats: promo_script, script_md, script_triangle, or prose.
+func detectNovelScriptFormat(source string) string {
+	if strings.TrimSpace(source) == "" {
+		return ScriptFormatProse
+	}
+	lines := strings.Split(strings.ReplaceAll(source, "\r\n", "\n"), "\n")
+	var (
+		hasPromoTag      bool
+		hasTriangleScene bool
+		hasTriangleAct   bool
+		hasTriangleOS    bool
+		hasTriangleCue   bool
+		hasMDScene       bool
+		hasMDOnlyTag     bool
+		hasCastLine      bool
+		hasBracketCue    bool
+		dialogueCount    int
+	)
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "---HANDOFF---" {
+			break
+		}
+		if line == "" {
+			continue
+		}
+		if scriptPromoMarker.MatchString(line) {
+			hasPromoTag = true
+		}
+		if scriptTriangleScene.MatchString(line) {
+			hasTriangleScene = true
+		}
+		if strings.HasPrefix(line, "△") || strings.HasPrefix(line, "▲") {
+			hasTriangleAct = true
+		}
+		if m := scriptTriangleOS.FindStringSubmatch(line); m != nil && !isReservedScriptSpeaker(m[1]) {
+			hasTriangleOS = true
+		}
+		if scriptTriangleCue.MatchString(line) {
+			hasTriangleCue = true
+		}
+		if scriptMDScene.MatchString(line) {
+			hasMDScene = true
+		}
+		if m := scriptMDTag.FindStringSubmatch(line); m != nil {
+			tag := strings.ToUpper(m[1])
+			if tag == "OS" || tag == "VO" || tag == "画面文字" || tag == "连续性" || tag == "转场" {
+				hasMDOnlyTag = true
+			}
+			if tag == "VO" || tag == "SFX" {
+				hasBracketCue = true
+			}
+		}
+		if scriptCue.MatchString(line) {
+			hasBracketCue = true
+		}
+		if strings.HasPrefix(line, "人物：") || strings.HasPrefix(line, "人物:") {
+			hasCastLine = true
+			continue
+		}
+		if _, _, _, ok := parseScriptSpeakerPrefix(line, 0); ok {
+			dialogueCount++
+		}
+	}
+	switch {
+	case hasPromoTag:
+		return ScriptFormatPromo
+	case hasTriangleScene || hasTriangleAct || hasTriangleOS || (hasTriangleCue && dialogueCount >= 1):
+		return ScriptFormatTriangle
+	case hasMDOnlyTag || (hasMDScene && (dialogueCount >= 1 || hasCastLine || hasBracketCue)) || (hasCastLine && dialogueCount >= 2):
+		return ScriptFormatMD
+	case hasBracketCue:
+		return ScriptFormatPromo
+	default:
+		return ScriptFormatProse
+	}
 }
 
 func scanNovelScript(source string) novelScriptLines {
+	format := detectNovelScriptFormat(source)
+	switch format {
+	case ScriptFormatPromo:
+		return scanPromoScript(source)
+	case ScriptFormatMD:
+		return scanScriptMD(source)
+	case ScriptFormatTriangle:
+		return scanScriptTriangle(source)
+	default:
+		return novelScriptLines{format: ScriptFormatProse}
+	}
+}
+
+func scanPromoScript(source string) novelScriptLines {
 	if !strings.ContainsAny(source, "[【：:") {
-		return novelScriptLines{}
+		return novelScriptLines{format: ScriptFormatProse}
 	}
 	lines := strings.Split(strings.ReplaceAll(source, "\r\n", "\n"), "\n")
 	var starts []int
@@ -51,6 +233,13 @@ func scanNovelScript(source string) novelScriptLines {
 		}
 		if m := scriptLead.FindStringSubmatch(line); m != nil {
 			lead = m[1]
+			continue
+		}
+		if strings.HasPrefix(line, "人物：") || strings.HasPrefix(line, "人物:") {
+			rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(line, "人物："), "人物:"))
+			if l := detectScriptLeadFromCastLine(rest); l != "" {
+				lead = l
+			}
 			continue
 		}
 		var cue novelLettering
@@ -86,8 +275,7 @@ func scanNovelScript(source string) novelScriptLines {
 		}
 		if cue.kind == "" || cue.kind == "对白气泡" {
 			if m := scriptSpeech.FindStringSubmatch(line); m != nil {
-				switch m[1] {
-				case "人物", "角色", "场景", "地点", "时间", "环境", "镜头", "动作", "标题", "道具", "提示", "字幕", "转场", "造型", "人物设定", "场次", "画面文字", "连续性", "OS":
+				if isReservedScriptSpeaker(m[1]) {
 					continue
 				}
 				cue = novelLettering{"对白气泡", m[1], strings.TrimSpace(m[2])}
@@ -112,18 +300,330 @@ func scanNovelScript(source string) novelScriptLines {
 		}
 	}
 	if !tagged {
-		return novelScriptLines{}
+		return novelScriptLines{format: ScriptFormatProse}
 	}
-	return novelScriptLines{lines: lines, starts: starts, positions: positions, cues: cues, visualRefs: visualRefs}
+	return novelScriptLines{format: ScriptFormatPromo, lines: lines, starts: starts, positions: positions, cues: cues, visualRefs: visualRefs}
+}
+
+func scanScriptMD(source string) novelScriptLines {
+	lines := strings.Split(strings.ReplaceAll(source, "\r\n", "\n"), "\n")
+	sc := novelScriptLines{format: ScriptFormatMD, lines: lines}
+	var lead string
+	resolveLead := func(spk string) string {
+		if spk == "我" && lead != "" {
+			return lead
+		}
+		return spk
+	}
+	inCastBlock := false
+	needShot := true
+	seenCueInShot := false
+	addVisual := func(idx int, text string, canStartShot bool) {
+		text = strings.TrimSpace(text)
+		if text == "" {
+			return
+		}
+		if canStartShot && (needShot || seenCueInShot) {
+			sc.starts = append(sc.starts, idx)
+			needShot = false
+			seenCueInShot = false
+		}
+		sc.visualPos = append(sc.visualPos, idx)
+		sc.visualTexts = append(sc.visualTexts, text)
+	}
+	addCue := func(idx int, cue novelLettering) {
+		if strings.TrimSpace(cue.text) == "" {
+			return
+		}
+		if needShot {
+			sc.starts = append(sc.starts, idx)
+			needShot = false
+		}
+		seenCueInShot = true
+		sc.cues = append(sc.cues, cue)
+		sc.positions = append(sc.positions, idx)
+	}
+
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "---HANDOFF---" {
+			break
+		}
+		if line == "" {
+			inCastBlock = false
+			continue
+		}
+		if strings.HasPrefix(line, "# ") {
+			inCastBlock = false
+			continue
+		}
+		if strings.HasPrefix(line, "## ") {
+			inCastBlock = false
+			hdr := strings.TrimSpace(strings.TrimPrefix(line, "## "))
+			if hdr != "" {
+				sc.scenePos = append(sc.scenePos, i)
+				sc.sceneTexts = append(sc.sceneTexts, hdr)
+			}
+			needShot = true
+			seenCueInShot = false
+			continue
+		}
+		if line == "人物：" || line == "人物:" {
+			inCastBlock = true
+			continue
+		}
+		if strings.HasPrefix(line, "人物：") || strings.HasPrefix(line, "人物:") {
+			inCastBlock = false
+			rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(line, "人物："), "人物:"))
+			if l := detectScriptLeadFromCastLine(rest); l != "" {
+				lead = l
+			}
+			continue
+		}
+		if inCastBlock {
+			if m := scriptLead.FindStringSubmatch(line); m != nil {
+				lead = m[1]
+				continue
+			}
+			if !strings.HasPrefix(line, "[") && !strings.HasPrefix(line, "场景") && !strings.ContainsAny(line, "。！？") {
+				continue
+			}
+			inCastBlock = false
+		}
+		if strings.HasPrefix(line, "场景：") || strings.HasPrefix(line, "场景:") {
+			rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(line, "场景："), "场景:"))
+			addVisual(i, rest, false)
+			continue
+		}
+		if strings.HasPrefix(line, "[场景]") {
+			rest := strings.TrimSpace(strings.TrimPrefix(line, "[场景]"))
+			addVisual(i, rest, false)
+			continue
+		}
+		if m := scriptMDTag.FindStringSubmatch(line); m != nil {
+			tag := strings.ToUpper(m[1])
+			rest := strings.TrimSpace(m[2])
+			switch tag {
+			case "OS":
+				if spk, act, txt, ok := parseScriptSpeakerPrefix(rest, 12); ok {
+					if act != "" {
+						addVisual(i, spk+"（"+act+"）", false)
+					}
+					addCue(i, novelLettering{kind: "画外音", speaker: resolveLead(spk), text: txt})
+				} else if rest != "" {
+					addCue(i, novelLettering{kind: "画外音", text: rest})
+				}
+			case "VO":
+				if spk, act, txt, ok := parseScriptSpeakerPrefix(rest, 8); ok {
+					if act != "" {
+						addVisual(i, spk+"（"+act+"）", false)
+					}
+					addCue(i, novelLettering{kind: "心声", speaker: resolveLead(spk), text: txt})
+				} else if rest != "" {
+					addCue(i, novelLettering{kind: "旁白框", text: rest})
+				}
+			case "SFX":
+				if rest != "" {
+					addCue(i, novelLettering{kind: "音效字", text: rest})
+				}
+			case "画面文字":
+				if rest != "" {
+					addVisual(i, "画面文字："+rest, false)
+				}
+			case "连续性":
+				if rest != "" {
+					addVisual(i, "连续性："+rest, false)
+				}
+			case "转场":
+				if rest != "" {
+					addVisual(i, "转场："+rest, false)
+				}
+				needShot = true
+				seenCueInShot = false
+			}
+			continue
+		}
+		if m := scriptCue.FindStringSubmatch(line); m != nil {
+			rest := strings.TrimSpace(m[3])
+			switch strings.ToUpper(firstStr(m[1], m[2])) {
+			case "画面":
+				addVisual(i, rest, true)
+			case "旁白":
+				addCue(i, novelLettering{kind: "旁白框", text: rest})
+			case "对白", "台词":
+				if spk, act, txt, ok := parseScriptSpeakerPrefix(rest, 0); ok {
+					if act != "" {
+						addVisual(i, spk+"（"+act+"）", false)
+					}
+					addCue(i, novelLettering{kind: "对白气泡", speaker: resolveLead(spk), text: txt})
+				} else {
+					addCue(i, novelLettering{kind: "对白气泡", text: rest})
+				}
+			default:
+				addCue(i, novelLettering{kind: "音效字", text: rest})
+			}
+			continue
+		}
+		if spk, act, txt, ok := parseScriptSpeakerPrefix(line, 0); ok {
+			if act != "" {
+				addVisual(i, spk+"（"+act+"）", false)
+			}
+			addCue(i, novelLettering{kind: "对白气泡", speaker: resolveLead(spk), text: txt})
+			continue
+		}
+		// Bare visible action line.
+		addVisual(i, line, true)
+	}
+	return sc
+}
+
+func scanScriptTriangle(source string) novelScriptLines {
+	lines := strings.Split(strings.ReplaceAll(source, "\r\n", "\n"), "\n")
+	sc := novelScriptLines{format: ScriptFormatTriangle, lines: lines}
+	var lead string
+	resolveLead := func(spk string) string {
+		if spk == "我" && lead != "" {
+			return lead
+		}
+		return spk
+	}
+	inCastBlock := false
+	needShot := true
+	seenCueInShot := false
+	addVisual := func(idx int, text string, canStartShot bool) {
+		text = strings.TrimSpace(text)
+		if text == "" {
+			return
+		}
+		if canStartShot && (needShot || seenCueInShot) {
+			sc.starts = append(sc.starts, idx)
+			needShot = false
+			seenCueInShot = false
+		}
+		sc.visualPos = append(sc.visualPos, idx)
+		sc.visualTexts = append(sc.visualTexts, text)
+	}
+	addCue := func(idx int, cue novelLettering) {
+		if strings.TrimSpace(cue.text) == "" {
+			return
+		}
+		if needShot {
+			sc.starts = append(sc.starts, idx)
+			needShot = false
+		}
+		seenCueInShot = true
+		sc.cues = append(sc.cues, cue)
+		sc.positions = append(sc.positions, idx)
+	}
+
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "---HANDOFF---" {
+			break
+		}
+		if line == "" {
+			inCastBlock = false
+			continue
+		}
+		if strings.HasPrefix(line, "# ") {
+			inCastBlock = false
+			continue
+		}
+		if scriptTriangleScene.MatchString(line) || strings.HasPrefix(line, "## ") {
+			inCastBlock = false
+			hdr := strings.TrimSpace(strings.TrimPrefix(line, "## "))
+			sc.scenePos = append(sc.scenePos, i)
+			sc.sceneTexts = append(sc.sceneTexts, hdr)
+			needShot = true
+			seenCueInShot = false
+			continue
+		}
+		if line == "人物：" || line == "人物:" {
+			inCastBlock = true
+			continue
+		}
+		if strings.HasPrefix(line, "人物：") || strings.HasPrefix(line, "人物:") {
+			inCastBlock = false
+			rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(line, "人物："), "人物:"))
+			if l := detectScriptLeadFromCastLine(rest); l != "" {
+				lead = l
+			}
+			continue
+		}
+		if inCastBlock {
+			if m := scriptLead.FindStringSubmatch(line); m != nil {
+				lead = m[1]
+				continue
+			}
+			if !strings.HasPrefix(line, "△") && !strings.HasPrefix(line, "▲") && !strings.HasPrefix(line, "【") && !strings.ContainsAny(line, "。！？") {
+				continue
+			}
+			inCastBlock = false
+		}
+		if strings.HasPrefix(line, "△") {
+			rest := strings.TrimSpace(strings.TrimPrefix(line, "△"))
+			addVisual(i, rest, true)
+			continue
+		}
+		if strings.HasPrefix(line, "▲") {
+			rest := strings.TrimSpace(strings.TrimPrefix(line, "▲"))
+			addVisual(i, rest, true)
+			continue
+		}
+		if m := scriptTriangleCue.FindStringSubmatch(line); m != nil {
+			tag, rest := m[1], strings.TrimSpace(m[2])
+			switch tag {
+			case "音效":
+				if rest != "" {
+					addCue(i, novelLettering{kind: "音效字", text: rest})
+				}
+			case "字幕":
+				if rest != "" {
+					addVisual(i, "字幕："+rest, false)
+				}
+			case "闪回", "切至":
+				if rest != "" {
+					addVisual(i, tag+"："+rest, false)
+				} else {
+					addVisual(i, tag, false)
+				}
+				needShot = true
+				seenCueInShot = false
+			}
+			continue
+		}
+		if m := scriptTriangleOS.FindStringSubmatch(line); m != nil && !isReservedScriptSpeaker(m[1]) {
+			spk := resolveLead(strings.TrimSpace(m[1]))
+			txt := strings.TrimSpace(m[2])
+			addCue(i, novelLettering{kind: "心声", speaker: spk, text: txt})
+			continue
+		}
+		if spk, act, txt, ok := parseScriptSpeakerPrefix(line, 0); ok {
+			if act != "" {
+				addVisual(i, spk+"（"+act+"）", false)
+			}
+			addCue(i, novelLettering{kind: "对白气泡", speaker: resolveLead(spk), text: txt})
+			continue
+		}
+		// Any remaining non-empty stage note in triangle script.
+		addVisual(i, line, false)
+	}
+	return sc
 }
 
 func parseNovelScript(source string, count int) novelScript {
 	if count < 1 || count > 20 {
-		return novelScript{}
+		return novelScript{format: detectNovelScriptFormat(source)}
 	}
 	sc := scanNovelScript(source)
-	if len(sc.cues) == 0 {
-		return novelScript{}
+	if sc.format == ScriptFormatProse {
+		return novelScript{format: ScriptFormatProse}
+	}
+	if sc.format == ScriptFormatPromo && len(sc.cues) == 0 {
+		return novelScript{format: ScriptFormatProse}
+	}
+	if len(sc.cues) == 0 && len(sc.visualTexts) == 0 {
+		return novelScript{format: sc.format}
 	}
 	// Only expand sparse legacy scripts when there is space. Existing boards
 	// with one page per explicit shot keep their original lettering assignment.
@@ -132,7 +632,11 @@ func parseNovelScript(source string, count int) novelScript {
 	}
 	lines, starts, positions, cues := sc.lines, sc.starts, sc.positions, sc.cues
 	if len(starts) == 0 {
-		starts = positions
+		if len(positions) > 0 {
+			starts = positions
+		} else {
+			starts = sc.visualPos
+		}
 	}
 	// Group adjacent shots when the user chooses fewer pages. Extra pages
 	// can expand an action without printing the same words a second time.
@@ -149,11 +653,83 @@ func parseNovelScript(source string, count int) novelScript {
 		page := pageFor(shot)
 		pages[page] = append(pages[page], cue)
 	}
+	var pageVisuals []string
+	if sc.format == ScriptFormatMD || sc.format == ScriptFormatTriangle {
+		pageVisuals = buildScriptPageVisuals(sc, starts, count, pageFor)
+	}
 	annotated := strings.Join(lines, "\n")
 	if len(sc.visualRefs) > 0 {
 		annotated = "【旧稿备选动作，未绑定页码，仅在口播讲到对应事件时参考】\n" + strings.Join(sc.visualRefs, "\n") + "\n【按以下逐页口播重新判断时空】\n" + annotated
 	}
-	return novelScript{annotated, pages}
+	return novelScript{format: sc.format, annotated: annotated, pages: pages, pageVisuals: pageVisuals}
+}
+
+func buildScriptPageVisuals(sc novelScriptLines, starts []int, count int, pageFor func(int) int) []string {
+	out := make([]string, count)
+	if len(starts) == 0 {
+		return out
+	}
+	pageParts := make([][]string, count)
+	pageFirstLine := make([]int, count)
+	for i := range pageFirstLine {
+		pageFirstLine[i] = -1
+	}
+	for sIdx, lineIdx := range starts {
+		p := pageFor(sIdx)
+		if pageFirstLine[p] < 0 {
+			pageFirstLine[p] = lineIdx
+		}
+	}
+	// Map each visual line to its owning shot -> page.
+	shot := 0
+	for i, vPos := range sc.visualPos {
+		for shot+1 < len(starts) && vPos >= starts[shot+1] {
+			shot++
+		}
+		p := pageFor(shot)
+		pageParts[p] = appendUniqueStrings(pageParts[p], sc.visualTexts[i])
+	}
+	// Prepend the active scene heading for each page so every page carries time/place context.
+	activeSceneAt := func(lineIdx int) string {
+		scene := ""
+		for i, sPos := range sc.scenePos {
+			if sPos <= lineIdx {
+				scene = sc.sceneTexts[i]
+			} else {
+				break
+			}
+		}
+		return scene
+	}
+	for p := 0; p < count; p++ {
+		var parts []string
+		if pageFirstLine[p] >= 0 {
+			if scene := activeSceneAt(pageFirstLine[p]); scene != "" {
+				parts = append(parts, "场景："+scene)
+			}
+		}
+		for _, v := range pageParts[p] {
+			parts = appendUniqueStrings(parts, v)
+		}
+		out[p] = strings.Join(parts, "；")
+	}
+	// Inherit nearest scene/visual context for expanded silent pages.
+	for p := 0; p < count; p++ {
+		if out[p] != "" {
+			continue
+		}
+		for d := 1; d < count; d++ {
+			if p-d >= 0 && out[p-d] != "" {
+				out[p] = out[p-d]
+				break
+			}
+			if p+d < count && out[p+d] != "" {
+				out[p] = out[p+d]
+				break
+			}
+		}
+	}
+	return out
 }
 
 // The rewrite editor can still offer staging notes for the manuscript.
@@ -175,6 +751,25 @@ func (sc novelScript) planningText() string {
 }
 
 func (sc novelScript) pageTopic(index int) string {
+	if sc.HasVisualStaging() {
+		visual := sc.PageVisual(index)
+		if len(sc.pages[index]) == 0 {
+			if visual != "" {
+				return "【画面】" + visual
+			}
+		} else {
+			text, _, _ := sc.lettering(BatchSlidePlan{Index: index}, true, true)
+			if visual != "" && text != "" {
+				return "【画面】" + visual + "\n" + text
+			}
+			if text != "" {
+				return text
+			}
+			if visual != "" {
+				return "【画面】" + visual
+			}
+		}
+	}
 	if len(sc.pages[index]) == 0 {
 		// Expanded silent beats need story context but no duplicate lettering.
 		for n := 1; n < len(sc.pages); n++ {
@@ -198,10 +793,16 @@ func (sc novelScript) bindSlide(sl *BatchSlidePlan, index int, ids map[string]st
 	sl.OnScreenDialogues, sl.OnScreenSFX, sl.OnScreenKeywords = nil, nil, nil
 	for _, cue := range sc.pages[index] {
 		switch cue.kind {
-		case "对白气泡":
+		case "对白气泡", "画外音":
 			sl.OnScreenDialogues = append(sl.OnScreenDialogues, SlideOnScreenDialogue{
 				CharacterName: cue.speaker, CharacterID: ids[strings.ToLower(cue.speaker)], Line: cue.text,
 			})
+		case "心声":
+			if cue.speaker != "" {
+				sl.OnScreenDialogues = append(sl.OnScreenDialogues, SlideOnScreenDialogue{
+					CharacterName: cue.speaker, CharacterID: ids[strings.ToLower(cue.speaker)], Line: cue.text,
+				})
+			}
 		case "音效字":
 			sl.OnScreenSFX = append(sl.OnScreenSFX, cue.text)
 		}
@@ -244,15 +845,28 @@ func (sc novelScript) lettering(sl BatchSlidePlan, narration, bubble bool) (stri
 	var out []string
 	var hasNarration, hasBubble bool
 	for _, cue := range cues {
-		if (cue.kind == "旁白框" && !narration) || (cue.kind != "旁白框" && !bubble) {
+		isNarration := cue.kind == "旁白框" || cue.kind == "心声"
+		if (isNarration && !narration) || (!isNarration && !bubble) {
 			continue
 		}
 		label := cue.kind
-		if label == "旁白框" {
+		switch cue.kind {
+		case "旁白框":
 			label = "旁白"
-		}
-		if cue.speaker != "" {
-			label += "（指向" + cue.speaker + "）"
+		case "心声":
+			label = "内心独白"
+			if cue.speaker != "" {
+				label += "（" + cue.speaker + "）"
+			}
+		case "画外音":
+			label = "画外音"
+			if cue.speaker != "" {
+				label += "（" + cue.speaker + "）"
+			}
+		default:
+			if cue.speaker != "" {
+				label += "（指向" + cue.speaker + "）"
+			}
 		}
 		text := strings.TrimSpace(cue.text)
 		if cue.kind == "音效字" {
@@ -261,8 +875,8 @@ func (sc novelScript) lettering(sl BatchSlidePlan, narration, bubble bool) (stri
 			}
 		}
 		if text != "" {
-			hasNarration = hasNarration || cue.kind == "旁白框"
-			hasBubble = hasBubble || cue.kind != "旁白框"
+			hasNarration = hasNarration || isNarration
+			hasBubble = hasBubble || !isNarration
 			if len(sc.pages) > 0 && cue.kind == "旁白框" {
 				out = append(out, text)
 			} else {
@@ -295,12 +909,45 @@ func (sc novelScript) composition(sl BatchSlidePlan, theme string, narration, bu
 	}
 	text, narr, bub := sc.lettering(sl, narration, bubble)
 	if len(sc.pages) > 0 && (narr || bub) && text != "" {
-		return text, "", true, narr, bub
+		visualExtra := ""
+		if sc.HasVisualStaging() {
+			visualExtra = sc.mainVisual(sl.Index)
+		}
+		return text, visualExtra, true, narr, bub
 	}
 	if len(sc.pages) > 0 {
 		theme = sc.visualTheme(sl.Index, slideUnifiedTheme(sl))
 	}
 	return theme, text, false, narr, bub
+}
+
+// splitTopLevelCastEntries splits a single-line cast list (e.g. "林遥（黑长直、针织衫）、办事员")
+// without breaking on separators inside parentheses.
+func splitTopLevelCastEntries(s string) []string {
+	var out []string
+	depth := 0
+	start := 0
+	for i, r := range s {
+		switch r {
+		case '（', '(':
+			depth++
+		case '）', ')':
+			if depth > 0 {
+				depth--
+			}
+		case '、', '；', ';', '，', ',':
+			if depth == 0 {
+				if part := strings.TrimSpace(s[start:i]); part != "" {
+					out = append(out, part)
+				}
+				start = i + utf8.RuneLen(r)
+			}
+		}
+	}
+	if tail := strings.TrimSpace(s[start:]); tail != "" {
+		out = append(out, tail)
+	}
+	return out
 }
 
 // Reference indices must follow the resolved attachments, including when

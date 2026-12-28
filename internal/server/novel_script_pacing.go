@@ -79,13 +79,10 @@ func promoCuts(cues []novelLettering) []promoPause {
 	return cuts
 }
 
-func (sc novelScriptLines) draftLength(source string) int {
-	if len(sc.lines) == 0 {
-		return utf8.RuneCountInString(strings.TrimSpace(source))
-	}
+func (sc novelScriptLines) spokenRunes() int {
 	n := 0
 	for _, cue := range sc.cues {
-		if cue.kind != "旁白框" && cue.kind != "对白气泡" {
+		if cue.kind != "旁白框" && cue.kind != "对白气泡" && cue.kind != "心声" && cue.kind != "画外音" {
 			continue
 		}
 		for _, r := range cue.text {
@@ -97,10 +94,33 @@ func (sc novelScriptLines) draftLength(source string) int {
 	return n
 }
 
+func (sc novelScriptLines) draftLength(source string) int {
+	if len(sc.lines) == 0 || sc.format == ScriptFormatProse {
+		return utf8.RuneCountInString(strings.TrimSpace(source))
+	}
+	n := sc.spokenRunes()
+	if sc.format == ScriptFormatMD || sc.format == ScriptFormatTriangle {
+		for _, v := range sc.visualTexts {
+			for _, r := range v {
+				if unicode.IsLetter(r) || unicode.IsNumber(r) {
+					n++
+				}
+			}
+		}
+	}
+	return n
+}
+
 // A legacy draft is left on disk as written. Suggest the same shot count that
 // the planner will use if the user makes a new comic from it.
 func (sc novelScriptLines) comicPages() int {
+	if sc.format == ScriptFormatProse {
+		return 0
+	}
 	if len(sc.starts) == 0 {
+		if (sc.format == ScriptFormatMD || sc.format == ScriptFormatTriangle) && len(sc.cues) > 0 {
+			return min(20, max(1, len(promoCuts(sc.cues))+1))
+		}
 		return 0
 	}
 	return min(20, len(sc.starts)+len(sc.extraCuts()))
@@ -130,11 +150,25 @@ func (sc novelScriptLines) planningBeats() novelScriptLines {
 	if len(cuts) == 0 {
 		return sc
 	}
-	result := novelScriptLines{visualRefs: sc.visualRefs}
-	shot, cue := 0, 0
+	result := novelScriptLines{
+		format:     sc.format,
+		visualRefs: sc.visualRefs,
+	}
+	shot, cue, vis, scn := 0, 0, 0, 0
 	for i, raw := range sc.lines {
+		newLineIdx := len(result.lines)
+		for vis < len(sc.visualPos) && sc.visualPos[vis] == i {
+			result.visualPos = append(result.visualPos, newLineIdx)
+			result.visualTexts = append(result.visualTexts, sc.visualTexts[vis])
+			vis++
+		}
+		for scn < len(sc.scenePos) && sc.scenePos[scn] == i {
+			result.scenePos = append(result.scenePos, newLineIdx)
+			result.sceneTexts = append(result.sceneTexts, sc.sceneTexts[scn])
+			scn++
+		}
 		if shot < len(sc.starts) && sc.starts[shot] == i {
-			result.starts = append(result.starts, len(result.lines))
+			result.starts = append(result.starts, newLineIdx)
 			shot++
 		}
 		if cue >= len(sc.positions) || sc.positions[cue] != i {

@@ -220,15 +220,26 @@ type scriptVisualLine struct {
 
 func extractScriptVisualLines(body string) ([]string, []scriptVisualLine) {
 	lines := strings.Split(body, "\n")
+	format := detectNovelScriptFormat(body)
+	if format == ScriptFormatProse {
+		return lines, nil
+	}
 	var items []scriptVisualLine
 	inCastBlock := false
 	for i, ln := range lines {
 		trimmed := strings.TrimSpace(ln)
-		if trimmed == "" || strings.HasPrefix(trimmed, "## ") || strings.HasPrefix(trimmed, "[") {
+		if trimmed == "---HANDOFF---" {
+			break
+		}
+		if trimmed == "" || strings.HasPrefix(trimmed, "## ") || strings.HasPrefix(trimmed, "# ") || strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "【") || strings.HasPrefix(trimmed, "△") || strings.HasPrefix(trimmed, "▲") || scriptTriangleScene.MatchString(trimmed) {
 			inCastBlock = false
 		}
 		if trimmed == "人物：" || trimmed == "人物:" {
 			inCastBlock = true
+			continue
+		}
+		if strings.HasPrefix(trimmed, "人物：") || strings.HasPrefix(trimmed, "人物:") {
+			inCastBlock = false
 			continue
 		}
 		if strings.HasPrefix(trimmed, "场景：") {
@@ -255,8 +266,34 @@ func extractScriptVisualLines(body string) ([]string, []scriptVisualLine) {
 			}
 			continue
 		}
+		if format == ScriptFormatTriangle {
+			if strings.HasPrefix(trimmed, "△") {
+				rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "△"))
+				if rest != "" {
+					items = append(items, scriptVisualLine{LineIdx: i, Kind: "场景", Prefix: "△", Text: rest})
+				}
+				continue
+			}
+			if strings.HasPrefix(trimmed, "▲") {
+				rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "▲"))
+				if rest != "" {
+					items = append(items, scriptVisualLine{LineIdx: i, Kind: "画面", Prefix: "▲", Text: rest})
+				}
+				continue
+			}
+		}
 		if inCastBlock && trimmed != "" {
 			items = append(items, scriptVisualLine{LineIdx: i, Kind: "人物", Prefix: "", Text: trimmed})
+			continue
+		}
+		if format == ScriptFormatMD && trimmed != "" {
+			if strings.HasPrefix(trimmed, "#") || scriptMDTag.MatchString(trimmed) || scriptCue.MatchString(trimmed) {
+				continue
+			}
+			if _, _, _, ok := parseScriptSpeakerPrefix(trimmed, 0); ok {
+				continue
+			}
+			items = append(items, scriptVisualLine{LineIdx: i, Kind: "画面", Prefix: "", Text: trimmed})
 		}
 	}
 	return lines, items
