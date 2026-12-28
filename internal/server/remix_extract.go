@@ -189,7 +189,11 @@ func normalizeExtractedAssets(assets *remixExtractedAssets, paths []string) {
 }
 
 func (s *Server) planModularRemix(ctx context.Context, b remixRequest, intent string) (*visualRemixPlan, error) {
-	urls, paths, encodeErrs := encodeRefThumbnailsDetailed(b.Paths, maxRemixImages, 1024, 84)
+	thumbEdge, thumbQual := resolveRemixThumbParams(len(b.Paths), false)
+	if len(b.Paths) <= 4 {
+		thumbEdge, thumbQual = 1024, 84
+	}
+	urls, paths, encodeErrs := encodeRefThumbnailsDetailed(b.Paths, maxRemixImages, thumbEdge, thumbQual)
 	if len(encodeErrs) > 0 || len(urls) == 0 || len(paths) == 0 {
 		msg := "部分图片已失效或无法解码，请重新选择"
 		if len(encodeErrs) > 0 {
@@ -383,26 +387,49 @@ func (s *Server) planModularRemix(ctx context.Context, b remixRequest, intent st
 		maxTokens = 5600
 	}
 
-	raw, _, routeMeta, err := s.runRemixLLMWithMeta(ctx, "vision", b.ModelRef, "", prompt, urls, paths, maxTokens, "vision_extract", nil)
-	if err != nil {
-		if limit, ok := parseVisionImageLimitError(err); ok && len(urls) > 1 {
-			digests, dErr := s.digestVisionImagesInBatchesMode(ctx, b.ModelRef, urls, paths, limit, "vision_extract", false)
-			if dErr == nil && len(digests) > 0 {
-				textModelRef := b.ModelRef
-				if strings.EqualFold(strings.TrimSpace(textModelRef), "site:vision") {
-					textModelRef = "site:text"
-				}
-				synthPrompt := prompt + "\n\n各张参考图分批识图摘要：\n" + strings.Join(digests, "\n\n")
-				var synthMeta remixRouteMeta
-				raw, _, synthMeta, err = s.runRemixLLMWithMeta(ctx, "text", textModelRef, "", synthPrompt, nil, nil, maxTokens, "", nil)
-				if err == nil && (synthMeta.Provider != "" || synthMeta.Model != "") {
-					routeMeta = synthMeta
+	synthesizeExtract := func(digests []string) (string, remixRouteMeta, error) {
+		textModelRef := b.ModelRef
+		if strings.EqualFold(strings.TrimSpace(textModelRef), "site:vision") {
+			textModelRef = "site:text"
+		}
+		synthPrompt := prompt + "\n\n各张参考图分批识图摘要：\n" + strings.Join(digests, "\n\n")
+		out, _, meta, sErr := s.runRemixLLMWithMeta(ctx, "text", textModelRef, "", synthPrompt, nil, nil, maxTokens, "", nil)
+		return out, meta, sErr
+	}
+
+	var (
+		raw       string
+		routeMeta remixRouteMeta
+		err       error
+	)
+	if len(urls) > 10 {
+		if digests, dErr := s.digestVisionImagesInBatchesMode(ctx, b.ModelRef, urls, paths, 6, "vision_extract", false); dErr == nil && len(digests) > 0 {
+			raw, routeMeta, err = synthesizeExtract(digests)
+		} else {
+			err = dErr
+		}
+	} else {
+		raw, _, routeMeta, err = s.runRemixLLMWithMeta(ctx, "vision", b.ModelRef, "", prompt, urls, paths, maxTokens, "vision_extract", nil)
+		if err != nil && len(urls) > 1 && ctx.Err() == nil {
+			batchLimit := 0
+			if limit, ok := parseVisionImageLimitError(err); ok {
+				batchLimit = limit
+			} else if isVisionTimeoutError(err) {
+				batchLimit = min(4, max(1, len(urls)/2))
+			}
+			if batchLimit > 0 {
+				if digests, dErr := s.digestVisionImagesInBatchesMode(ctx, b.ModelRef, urls, paths, batchLimit, "vision_extract", false); dErr == nil && len(digests) > 0 {
+					var synthMeta remixRouteMeta
+					raw, synthMeta, err = synthesizeExtract(digests)
+					if err == nil && (synthMeta.Provider != "" || synthMeta.Model != "") {
+						routeMeta = synthMeta
+					}
 				}
 			}
 		}
-		if err != nil {
-			return nil, err
-		}
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	if containsBlindVisionRefusal(raw) {

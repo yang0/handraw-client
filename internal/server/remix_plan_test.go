@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/jpeg"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/yang0/handraw-client/internal/secrets"
+	"github.com/yang0/handraw-client/internal/site"
 )
 
 const demoRemix = `{"style":"ink","characters":["Jia, blue hair"],"pages":[{"title":"Cover","subject":"Jia","cast":[1]},{"subject":"lake","cast":[]}],"title":"trip","content":"story"}`
@@ -259,6 +261,126 @@ func TestRemixPlanUpTo20AndAutoBatchesOnImageLimit(t *testing.T) {
 	}
 	if len(got.Pages) != 10 || got.Title != "十图复刻标题" {
 		t.Fatalf("unexpected plan: %+v", got)
+	}
+}
+
+func TestRemixAdaptiveThumbsAndVisionTimeoutAutoBatch_972(t *testing.T) {
+	// 1. Adaptive downscaling bounds payload size as image count increases.
+	e1, q1 := resolveRemixThumbParams(3, true)
+	if e1 != 1440 || q1 != 90 {
+		t.Fatalf("expected 1440/90 for <=4 high-detail images, got %d/%d", e1, q1)
+	}
+	e2, q2 := resolveRemixThumbParams(6, true)
+	if e2 != 1024 || q2 != 82 {
+		t.Fatalf("expected 1024/82 for 5-8 high-detail images, got %d/%d", e2, q2)
+	}
+	e3, q3 := resolveRemixThumbParams(12, true)
+	if e3 != 896 || q3 != 78 {
+		t.Fatalf("expected 896/78 for >=9 high-detail images, got %d/%d", e3, q3)
+	}
+	e4, q4 := resolveRemixThumbParams(12, false)
+	if e4 != 768 || q4 != 76 {
+		t.Fatalf("expected 768/76 for >=9 normal images, got %d/%d", e4, q4)
+	}
+
+	// 2. Timeout detection covers APIError codes, HTTP 504/524, and Chinese timeout messages.
+	if !isVisionTimeoutError(&site.APIError{Status: 504, Code: "upstream_timeout", Message: "多模态模型响应超时，请稍后重试"}) {
+		t.Fatalf("expected site 504 timeout error to be detected")
+	}
+	if !isVisionTimeoutError(errors.New("多模态模型响应超时，请稍后重试")) {
+		t.Fatalf("expected Chinese timeout message to be detected")
+	}
+	if isVisionTimeoutError(errors.New("invalid api key")) {
+		t.Fatalf("auth error must NOT be treated as timeout")
+	}
+
+	// 3. Reactive timeout fallback splits a 6-image batch into smaller chunks (and halves again on timeout).
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+	var seenCounts []int
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := ioReadAll(r.Body)
+		imgCount := bytes.Count(raw, []byte("data:image/jpeg;base64,"))
+		seenCounts = append(seenCounts, imgCount)
+		// Any request with >= 3 images times out.
+		if imgCount >= 3 {
+			w.WriteHeader(http.StatusGatewayTimeout)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{"message": "多模态模型响应超时，请稍后重试"},
+			})
+			return
+		}
+		if imgCount > 0 {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{"message": map[string]string{
+					"role":    "assistant",
+					"content": "图：暖色调手绘卡片，主体清晰",
+				}}},
+			})
+			return
+		}
+		pages := make([]map[string]any, 6)
+		for i := range pages {
+			pages[i] = map[string]any{"title": "页", "subject": "超时分批汇总画面", "copy": "", "cast": []int{}}
+		}
+		out, _ := json.Marshal(map[string]any{
+			"summary":    "已完成 6 张图分批识别",
+			"style":      "暖色手绘风",
+			"characters": []string{},
+			"pages":      pages,
+			"title":      "六图超时兜底成功",
+			"content":    "正文",
+			"tags":       []string{"手绘"},
+		})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": string(out)}}},
+		})
+	}))
+	defer mock.Close()
+
+	rrProv := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id": "vision-timeout", "name": "vision", "kind": "openai", "purpose": "text",
+		"baseUrl": mock.URL + "/v1", "apiKey": "mock", "enabled": true,
+		"models": []any{map[string]any{"id": "gpt-4o-mini", "kind": "text", "canVision": true}},
+	})
+	if rrProv.Code != 200 {
+		t.Fatal(rrProv.Body.String())
+	}
+	tmp := t.TempDir()
+	var imgBytes bytes.Buffer
+	if err := jpeg.Encode(&imgBytes, image.NewRGBA(image.Rect(0, 0, 24, 32)), nil); err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for i := 0; i < 6; i++ {
+		p := filepath.Join(tmp, string(rune('a'+i))+".jpg")
+		if err := os.WriteFile(p, imgBytes.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, p)
+	}
+
+	rr := doReq(t, h, srv.Token, "POST", "/api/remix/plan", map[string]any{
+		"paths": paths, "count": 6, "characters": "auto", "strength": 65, "modelRef": "vision-timeout:gpt-4o-mini",
+	})
+	if rr.Code != 200 {
+		t.Fatalf("expected timeout fallback 200, got %d %s", rr.Code, rr.Body.String())
+	}
+	// Calls expected: 6 (504) -> batch 3 (504) -> halve to 1 (6×1 ok) -> synthesis 0 (200)
+	if len(seenCounts) < 4 || seenCounts[0] != 6 || seenCounts[len(seenCounts)-1] != 0 {
+		t.Fatalf("unexpected timeout fallback call pattern: %v", seenCounts)
+	}
+
+	// 4. Proactive batching kicks in for >4 prompt_recreate high-detail images without a failing 6-image call first.
+	seenCounts = nil
+	rrPro := doReq(t, h, srv.Token, "POST", "/api/remix/plan", map[string]any{
+		"paths": paths, "count": 6, "characters": "auto", "strength": 85, "fidelityMode": "prompt_recreate", "modelRef": "vision-timeout:gpt-4o-mini",
+	})
+	if rrPro.Code != 200 {
+		t.Fatalf("expected proactive batching 200, got %d %s", rrPro.Code, rrPro.Body.String())
+	}
+	if len(seenCounts) == 0 || seenCounts[0] != 4 || seenCounts[len(seenCounts)-1] != 0 {
+		t.Fatalf("expected proactive initial chunk of 4 for 6 prompt_recreate images, got: %v", seenCounts)
 	}
 }
 
