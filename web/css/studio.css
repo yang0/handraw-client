@@ -22903,13 +22903,16 @@ dialog.ns-preflight-modal {
 }
 .nsrw-col-head.is-right .nsrw-right-head-bar {
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 6px;
 }
 .nsrw-col-head.is-right .nsrw-right-head-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
-  flex-shrink: 0;
+  margin-left: auto;
+  max-width: 100%;
 }
 .nsrw-col-head.is-right .nsrw-fmt-badge {
   flex-shrink: 0;
