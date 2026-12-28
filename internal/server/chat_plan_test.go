@@ -1512,4 +1512,19 @@ func TestChatPlanLongNarrativeForcesClarifyInsteadOfSinglePreserveInput(t *testi
 	if len(resp.Clarify.Characters) != 3 || resp.Clarify.Characters[0].Name != "岳重" {
 		t.Fatalf("expected 3 extracted characters starting with 岳重, got %#v", resp.Clarify.Characters)
 	}
+
+	// Verify 2600+ char novel dynamically upgrades stingy [4,6,8] counts to [12,16,20,24].
+	longNovel := strings.Repeat(novel, 12)
+	def2600, counts2600 := suggestPageCountsForText(longNovel)
+	if def2600 < 16 || len(counts2600) == 0 || counts2600[len(counts2600)-1] < 24 {
+		t.Fatalf("expected >=16 default and up to 24 counts for 2600+ char novel, got def=%d counts=%v", def2600, counts2600)
+	}
+	clStingy := &chatPlanClarify{
+		Summary:    "长篇小说",
+		OutputPlan: &chatPlanClarifyOutputPlan{DefaultMode: "multi", DefaultCount: 6, Counts: []int{4, 6, 8}},
+	}
+	enrichClarifyPayload(clStingy, chatPlanParseOptions{OrigMsg: longNovel}, chatPlanSelected{})
+	if clStingy.OutputPlan.DefaultCount < 16 || clStingy.OutputPlan.Counts[len(clStingy.OutputPlan.Counts)-1] < 24 {
+		t.Fatalf("expected stingy [4,6,8] upgraded for 2600-char novel, got %#v", clStingy.OutputPlan)
+	}
 }

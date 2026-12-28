@@ -241,17 +241,17 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 	}
 	if body.TargetCount == 1 || body.TargetCount < 0 {
 		body.TargetCount = 0
-	} else if body.TargetCount > 18 {
-		body.TargetCount = 18
+	} else if body.TargetCount > 30 {
+		body.TargetCount = 30
 	}
 	if body.ClarifyChoices != nil {
 		om := strings.ToLower(strings.TrimSpace(body.ClarifyChoices.OutputMode))
 		if om == "multi" {
 			cnt := body.ClarifyChoices.TargetCount
 			if cnt < 2 {
-				cnt = 6
-			} else if cnt > 18 {
-				cnt = 18
+				cnt, _ = suggestPageCountsForText(body.Message)
+			} else if cnt > 30 {
+				cnt = 30
 			}
 			if body.TargetCount < 2 {
 				body.TargetCount = cnt
@@ -278,6 +278,7 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 		RealisticStyleObj:     realisticStyleObj,
 		ClarifyChoices:        body.ClarifyChoices,
 		TargetCount:           body.TargetCount,
+		OrigMsg:               body.Message,
 	}
 
 	route, err := resolveAIRouteForScene("text", "studioPlan", body.ModelRef)
@@ -1128,7 +1129,7 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
 		clarifyTopRule = `
 0. **【最高优先级 — 前置轻量沟通（status="clarify"）】**：
    - 在决定直接出大纲前，先判断是否存在以下任一高价值确认点；只要命中任一项，**必须优先返回 status="clarify"（items 为 []）并填写 clarify 对象**，不要猜错直接生图：
-     (a) 用户发来较长故事/小说章节/文章/口播稿（≥200 字、包含多段剧情或要点，且不是现成的单图画面提示词），未明确说要画 1 张封面还是拆成几页分镜 —— 必须填写 clarify.outputPlan（如建议拆成 4/6/8 页分镜或单张核心名场面）；
+     (a) 用户发来较长故事/小说章节/文章/口播稿（≥200 字、包含多段剧情或要点，且不是现成的单图画面提示词），未明确说要画 1 张封面还是拆成几页分镜 —— 必须填写 clarify.outputPlan，并**严格按原文长度与实际剧情节拍数推算页数**（严禁对两三千字长章节偷懒只给 4/6/8 页！参考尺度：200~600 字建议 4/6/8 页；600~1400 字建议 6/9/12 页；1400~2200 字建议 10/14/18 页；≥2200 字长篇章节建议 12/16/20/24 页，每页承载 1 个核心剧情幕或 1 组连贯分格，上限 30 页）；
      (b) 文案中出现需要固定外形的具名角色/人物/重要伴生生物（1 个或多个，如小说主角、配角、召唤物、博主本人）—— 优先对照下方「本地角色库索引」识别同名或别名角色，并在 clarify.characters 中**每个角色单独列 1 条**（绝不合并，优先列 1~4 个核心出镜角色；若库里已有则 defaultMode="reuse"，故事/漫画主力未建档可建议 "cast" 或 "text"，极简实景画风默认 "none"）；
      (c) 用户选用了实景/摄影/极简/无贴纸类自定义画风，且当前为多图/干货选题，存在“保持极简实景 vs 叠加信息卡片”取舍（填写 clarify.styleConflict）；
      (d) 输入存在明显语音错别字（填写 clarify.asrFixes）或关键数字/型号/结论极性值得核对（填写 clarify.keyFacts）。
@@ -1143,10 +1144,10 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
     "summary": "一句话概括我对需求的理解",
     "outputPlan": {
       "defaultMode": "multi" | "single",
-      "defaultCount": 6,
+      "defaultCount": 16,
       "multiLabel": "拆成多页连载分镜（推荐）",
       "singleLabel": "只画 1 张核心名场面",
-      "counts": [4, 6, 8]
+      "counts": [12, 16, 20, 24]
     },
     "asrFixes": ["原错词 → 纠正词"],
     "keyFacts": ["关键数字/型号/结论核对条目"],
@@ -1214,7 +1215,7 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
    - 若有历史对话（多轮模式）：基于上下文语义判断用户最新消息是在修改上一轮方案（intent="edit"）还是发出全新的独立主题/画面输入（intent="preserve_input"）。
 3. 多图拆分与数量规划（完全由你自主判断，不要硬塞成 1 张）：
    - 只要用户表达了想输出多张图，或粘贴了一篇包含多个要点/段落/案例的笔记、文章、文案并要求分段出图、做配图、拆成多张图或做系列套图，必须设 intent="multi"、kind="multi"。
-   - 输出几张（2~18 张）、每张的主题与内容如何拆分，完全由你根据原文逻辑与信息密度自主合理决定（例如封面/痛点引入 + 各核心要点 + 案例或互动收尾；若为小说/漫画/故事连载分镜，第 1 页直接从故事第一幕动作场景开画，不要画纯标题海报封面！每张的 items[i].subject 应忠实保留该段原文的核心观点、具体数字与金句，严禁把多段长笔记硬压成 1 张图，也严禁编造原文不存在的事实）。
+   - 输出几张（2~30 张）、每张的主题与内容如何拆分，完全由你根据原文逻辑、剧情幕数与信息密度自主合理决定（例如封面/痛点引入 + 各核心要点 + 案例或互动收尾；若为小说/漫画/故事连载分镜，第 1 页直接从故事第一幕动作场景开画，不要画纯标题海报封面！每张的 items[i].subject 应忠实保留该段原文的核心观点、具体数字与金句，严禁把多段长笔记硬压成 1 张图，也严禁编造原文不存在的事实）。
    - **严禁破坏空格与缩进对齐结构**：若原文包含树状图、词根分支图、流程图、表格或依赖行首空格/连续多空格上下对齐的排版文本，拆分到每页 items[i].subject 时必须**逐字逐空格原样保留每一行的行首缩进和行内连续空格**，严禁去掉行首空格或把多个空格压缩成单个空格！
    - 若只是单幅主题或单幅场景描述且无需拆图，设 kind="single"，items 只包含 1 项。
 4. 写主题（items[].subject）时绝对不要把画风考虑进去！无论用户锁定或推荐了什么画风（哪怕画风名称带有题材联想，如山海奇兽、赛博朋克、古风等），主题内容都必须 100%% 忠于用户输入，绝不允许为了迎合画风而改写、替换或偏移主题的题材、角色、时代背景或措辞；也不要在 items[].subject 里写入任何画风名称、风格特征或参数标签。若用户在 selected 中已经指定了 style1/style2/mode/ratio/colors/layout，必须尊重用户已选项；**唯一例外**：当用户本次需求中明确要求不要有文字/不要文字/不要字/无文字/不加字/纯图/不要文案/no text 时（排除“不要文字重叠/遮挡/错别字/太小/太多/乱码”等对文字质量的要求），即使 selected.mode 为 "graphic-text"，本次也必须将 common.mode 设为 "pure-image"、items[].displayCopy 留空 ""，非 Logo 场景 items[].layout 留空 ""。未指定画风时必须结合主题题材、受众与氛围从下方跨分组画风目录中挑选最契合的编号，严禁偷懒固定选列表第 1 个或 FA-002。无明确结构化版式需求时 items[].layout 优先留空 ""。
@@ -1505,6 +1506,7 @@ type chatPlanParseOptions struct {
 	RealisticStyleObj     resources.Style
 	ClarifyChoices        *chatPlanClarifyChoices
 	TargetCount           int
+	OrigMsg               string
 }
 
 type chatPlanFinalizeContext struct {
@@ -1634,21 +1636,43 @@ func enrichClarifyPayload(cl *chatPlanClarify, opts chatPlanParseOptions, sel ch
 			dm = "multi"
 		}
 		op.DefaultMode = dm
-		if op.DefaultCount < 2 || op.DefaultCount > 18 {
-			op.DefaultCount = 6
+		recDef, recCounts := suggestPageCountsForText(opts.OrigMsg)
+		if op.DefaultCount < 2 || op.DefaultCount > 30 {
+			op.DefaultCount = recDef
 		}
 		op.MultiLabel = firstStr(scrubClarifyPriceText(op.MultiLabel), "拆成多页分镜（推荐）")
 		op.SingleLabel = firstStr(scrubClarifyPriceText(op.SingleLabel), "只画 1 张核心画面")
 		var cleanCounts []int
 		seenCnt := map[int]bool{}
+		maxCnt := 0
 		for _, c := range op.Counts {
-			if c >= 2 && c <= 12 && !seenCnt[c] {
+			if c >= 2 && c <= 30 && !seenCnt[c] {
 				seenCnt[c] = true
 				cleanCounts = append(cleanCounts, c)
+				if c > maxCnt {
+					maxCnt = c
+				}
 			}
 		}
-		if len(cleanCounts) == 0 {
-			cleanCounts = []int{4, 6, 8}
+		// Guard against stingy 4/6/8 defaults on long 1500+ char stories/novels (#970).
+		if len(cleanCounts) == 0 || (len([]rune(strings.TrimSpace(opts.OrigMsg))) >= 1500 && maxCnt < recDef) {
+			cleanCounts = recCounts
+			if op.DefaultCount < recCounts[0] {
+				op.DefaultCount = recDef
+			}
+		}
+		if !seenCnt[op.DefaultCount] && op.DefaultCount >= 2 && op.DefaultCount <= 30 {
+			found := false
+			for _, c := range cleanCounts {
+				if c == op.DefaultCount {
+					found = true
+					break
+				}
+			}
+			if !found {
+				cleanCounts = append(cleanCounts, op.DefaultCount)
+				sort.Ints(cleanCounts)
+			}
 		}
 		op.Counts = cleanCounts
 	}
@@ -1941,7 +1965,7 @@ func parseAndNormalizeChatPlanWithOptions(raw json.RawMessage, p *resources.Pack
 		return resp, nil
 	}
 	for i, it := range parsed.Items {
-		if i >= 18 {
+		if i >= 30 {
 			break
 		}
 		subj := firstStr(trimOuterBlankLines(it.Subject), trimOuterBlankLines(it.Theme), trimOuterBlankLines(it.Prompt))
@@ -2168,8 +2192,8 @@ func finalizeChatPlanWithContext(resp *chatPlanResponse, p *resources.Pack, snap
 	}
 
 	// Items normalization.
-	if len(resp.Items) > 18 {
-		resp.Items = resp.Items[:18]
+	if len(resp.Items) > 30 {
+		resp.Items = resp.Items[:30]
 	}
 	for i := range resp.Items {
 		it := &resp.Items[i]
@@ -3015,9 +3039,11 @@ func buildForcedClarifyMessages(p *resources.Pack, snap communityCatalogSnapshot
 			}
 		}
 	}
+	recDef, recCounts := suggestPageCountsForText(body.Message)
+	recCountsJSON, _ := json.Marshal(recCounts)
 	sys := fmt.Sprintf(`你是「手绘风」的创作策划搭档。用户刚发来一段较长的故事、小说章节、文章或口播文稿。
 在正式出分镜和生图前，你**必须**只返回 status="clarify"（items 为 []）的轻量确认 JSON，帮用户快速确认两件事：
-1. 生成形式与页数（outputPlan）：建议拆成多页连载分镜（如 4/6/8 页），也允许用户选只画 1 张核心名场面；
+1. 生成形式与页数（outputPlan）：必须根据原文长度与实际剧情幕数合理推算页数（上限 30 页；当前原文长度建议默认 %d 页，候选档位参考 %s），也允许用户选只画 1 张核心名场面；
 2. 出镜角色与重要伴生生物（characters）：从文稿中准确提取 1~4 个核心出镜角色（例如小说主角、关键配角、召唤生物、出镜博主），每个角色单独一条，绝不合并！
    - 若命中下方「本地角色库索引」的同名或别名角色，defaultMode 填 "reuse"；
    - 未建档的故事/漫画主角默认填 "cast"（建议先画定妆照）或 "text"（配角/快出可纯文字锁定）；
@@ -3033,10 +3059,10 @@ func buildForcedClarifyMessages(p *resources.Pack, snap communityCatalogSnapshot
     "summary": "一句话概括文稿剧情/主题与建议拆页方向",
     "outputPlan": {
       "defaultMode": "multi",
-      "defaultCount": 6,
+      "defaultCount": %d,
       "multiLabel": "拆成多页分镜（推荐）",
       "singleLabel": "只画 1 张核心名场面",
-      "counts": [4, 6, 8]
+      "counts": %s
     },
     "asrFixes": [],
     "keyFacts": [],
@@ -3053,6 +3079,10 @@ func buildForcedClarifyMessages(p *resources.Pack, snap communityCatalogSnapshot
   "common": { "style1": "%s", "style2": "%s", "mode": "%s", "ratio": "%s", "colors": [] },
   "items": []
 }%s%s`,
+		recDef,
+		string(recCountsJSON),
+		recDef,
+		string(recCountsJSON),
 		strings.TrimSpace(body.Selected.Style1),
 		strings.TrimSpace(body.Selected.Style2),
 		firstStr(strings.TrimSpace(body.Selected.Mode), "graphic-text"),
@@ -3066,19 +3096,34 @@ func buildForcedClarifyMessages(p *resources.Pack, snap communityCatalogSnapshot
 	}
 }
 
+func suggestPageCountsForText(msg string) (defaultCount int, counts []int) {
+	n := len([]rune(strings.TrimSpace(msg)))
+	switch {
+	case n >= 2200:
+		return 16, []int{12, 16, 20, 24}
+	case n >= 1400:
+		return 12, []int{10, 12, 16, 20}
+	case n >= 650:
+		return 9, []int{6, 9, 12, 15}
+	default:
+		return 6, []int{4, 6, 8}
+	}
+}
+
 func synthesizeFallbackClarify(p *resources.Pack, snap communityCatalogSnapshot, body chatPlanRequest, source, fallbackTitle string, opts chatPlanParseOptions) *chatPlanResponse {
 	title := cleanSeriesTitle(fallbackTitle, body.Message)
 	if title == "" {
 		title = "长文分镜创作"
 	}
+	recDef, recCounts := suggestPageCountsForText(body.Message)
 	cl := &chatPlanClarify{
-		Summary: fmt.Sprintf("已收到关于《%s》的长篇文稿，动手前先确认拆页方式与角色设定，避免直接单图出图失真。", title),
+		Summary: fmt.Sprintf("已收到关于《%s》的长篇文稿，动手前先确认拆页数量与角色设定，避免直接单图出图失真。", title),
 		OutputPlan: &chatPlanClarifyOutputPlan{
 			DefaultMode:  "multi",
-			DefaultCount: 6,
+			DefaultCount: recDef,
 			MultiLabel:   "拆成多页分镜（推荐）",
 			SingleLabel:  "只画 1 张核心名场面",
-			Counts:       []int{4, 6, 8},
+			Counts:       recCounts,
 		},
 	}
 	// Deterministically surface any existing AssetKit characters mentioned verbatim in the text.

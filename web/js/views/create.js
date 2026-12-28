@@ -3726,11 +3726,11 @@ export async function renderCreate(root, ctx, params = {}) {
     const outputPlan = rawOutputPlan
       ? {
           mode: String(rawOutputPlan.defaultMode || "multi").trim().toLowerCase() === "single" ? "single" : "multi",
-          count: Math.max(2, Math.min(12, Number(rawOutputPlan.defaultCount) || 6)),
+          count: Math.max(2, Math.min(30, Number(rawOutputPlan.defaultCount) || 6)),
           multiLabel: String(rawOutputPlan.multiLabel || "拆成多页分镜（推荐）").trim(),
           singleLabel: String(rawOutputPlan.singleLabel || "只画 1 张核心名场面").trim(),
           counts: (Array.isArray(rawOutputPlan.counts) && rawOutputPlan.counts.length
-            ? rawOutputPlan.counts.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n >= 2 && n <= 12)
+            ? rawOutputPlan.counts.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n >= 2 && n <= 30)
             : [4, 6, 8]),
         }
       : null;
@@ -4016,7 +4016,7 @@ export async function renderCreate(root, ctx, params = {}) {
     const choices = buildClarifyChoices(turn);
     const op = cs?.outputPlan || null;
     const targetOverride = op
-      ? (op.mode === "single" ? 1 : Math.max(2, Math.min(18, Number(op.count) || 6)))
+      ? (op.mode === "single" ? 1 : Math.max(2, Math.min(30, Number(op.count) || 6)))
       : 0;
     await requestChatPlan(turn.userMessage || "", {
       skipClarify: true,
@@ -4068,10 +4068,40 @@ export async function renderCreate(root, ctx, params = {}) {
     if (cs.outputPlan && !cs.castingActive) {
       const op = cs.outputPlan;
       const countChoices = Array.isArray(op.counts) && op.counts.length ? op.counts : [4, 6, 8];
+      let customCountWrap = null;
+      if (op.mode !== "single") {
+        const cntInput = el("input", {
+          type: "number",
+          min: "2",
+          max: "30",
+          step: "1",
+          class: "input sc-clarify-count-input",
+          value: String(Math.max(2, Math.min(30, Number(op.count) || 6))),
+          "aria-label": "自定义分镜页数（2 到 30 页）",
+        });
+        cntInput.addEventListener("change", () => {
+          const parsed = Math.max(2, Math.min(30, Math.round(Number(cntInput.value) || op.count || 6)));
+          op.count = parsed;
+          cntInput.value = String(parsed);
+          redrawSelf();
+        });
+        cntInput.addEventListener("keydown", (e) => {
+          if (e.isComposing || e.keyCode === 229) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            cntInput.blur();
+          }
+        });
+        customCountWrap = el("label", { class: "sc-clarify-count-custom" },
+          el("span", null, "自定"),
+          cntInput,
+          el("span", null, "页")
+        );
+      }
       card.appendChild(el("div", { class: "sc-clarify-section" },
         el("div", { class: "sc-clarify-section-head" },
           el("span", { class: "sc-clarify-section-title" }, "生成形式与页数"),
-          el("span", { class: "muted sc-clarify-section-sub" }, "内容较长，可按剧情拆成连载分镜，或浓缩为单张核心画面")
+          el("span", { class: "muted sc-clarify-section-sub" }, "可按剧情幕数自由选择或手填 2–30 页，也支持浓缩为单张名场面")
         ),
         el("div", { class: "sc-clarify-chips", role: "radiogroup", "aria-label": "生成形式" },
           el("button", {
@@ -4104,7 +4134,8 @@ export async function renderCreate(root, ctx, params = {}) {
                   redrawSelf();
                 },
               }, `${cnt} 页`))
-            : [])
+            : []),
+          customCountWrap
         )
       ));
     }
@@ -6741,7 +6772,7 @@ export async function renderCreate(root, ctx, params = {}) {
       const colorOn = isColorEnabled();
       const baseTargetCount = state.xhsSuite ? clampXhsPageCount(state.xhsPageCount) : 0;
       const wantTargetCount = Number(opts.targetCountOverride) >= 2
-        ? Math.max(2, Math.min(18, Number(opts.targetCountOverride)))
+        ? Math.max(2, Math.min(30, Number(opts.targetCountOverride)))
         : (Number(opts.targetCountOverride) === 1 ? 0 : baseTargetCount);
       const wantDesignRequest = Boolean(wantTargetCount >= 2 || Number(opts.targetCountOverride) === 1);
       const activeStructureRefs = (!opts.rawPlanMessage && state.xhsSuite && pickedRecallRefs.length) ? [...pickedRecallRefs] : [];

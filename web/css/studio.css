@@ -29888,6 +29888,25 @@ dialog.modal.modal-wk-compare {
   padding: 4px 10px;
   font-variant-numeric: tabular-nums;
 }
+.sc-clarify-count-custom {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px dashed var(--line, #dcd2c4);
+  background: var(--surface, #fffdf9);
+  font-size: 12px;
+  color: var(--ink-muted, #6a6258);
+}
+.sc-clarify-count-input {
+  width: 50px;
+  min-width: 0;
+  padding: 2px 5px;
+  font-size: 12px;
+  text-align: center;
+  border-radius: 6px;
+}
 .sc-clarify-chip.is-action:hover {
   color: var(--accent, #c7472a);
   border-color: var(--accent, #c7472a);
