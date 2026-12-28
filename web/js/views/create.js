@@ -405,7 +405,7 @@ function buildStageFailureDiagnostic(item, modelRef, resolution) {
 
 function buildTurnSeriesContext(turn, idx, total, itemMode = "graphic-text", opts = {}) {
   if (!turn || total <= 1) return "";
-  const topic = String(turn.userMessage || "").trim().replace(/\s+/g, " ").slice(0, 64);
+  const topic = String(turn.seriesTitle || turn.userMessage || "").trim().replace(/\s+/g, " ").slice(0, 64);
   const item = turn.items?.[idx];
   const role = normalizeSlideRole(item?.role, idx, total);
   const roleDesc = role === "cover"
@@ -423,7 +423,12 @@ function buildTurnSeriesContext(turn, idx, total, itemMode = "graphic-text", opt
     } else {
       lines.push(`【封面文案要求】画面主标题大字使用「${headline}」，突出主视觉冲击力，保持画面干净利落。`);
     }
-  } else if (itemMode !== "pure-image" && (role === "body" || role === "summary") && slideHasMultiPointCopy(item?.subject)) {
+  } else if (
+    itemMode !== "pure-image" &&
+    !turn.common?.suppressMultiPointCards &&
+    (role === "body" || role === "summary") &&
+    slideHasMultiPointCopy(item?.subject)
+  ) {
     if (headline) {
       lines.push(`【本页文案完整入图要求】画面主标题大字使用「${headline}」；同时必须将本页「主题」里规划的每一条干货/清单要点提炼成清晰可读的简短中文小标题或标注全部呈现在画面中，图文一一对应，严禁只画主标题而遗漏正文要点！`);
     } else {
@@ -1257,7 +1262,16 @@ export async function renderCreate(root, ctx, params = {}) {
     return turn.items[idx];
   };
 
-  const turnHasRunning = (turn) => Boolean(turn?.items?.some((it) => it.status === "queued" || it.status === "running"));
+  const turnHasRunning = (turn) => Boolean(
+    turn?.items?.some((it) => it.status === "queued" || it.status === "running") ||
+    turn?.clarifyState?.characters?.some((c) => c?.castJob && (c.castJob.status === "queued" || c.castJob.status === "running"))
+  );
+
+  const turnHasImageCharacterAnchor = (turn) => Boolean(
+    Array.isArray(turn?.characterAnchors) && turn.characterAnchors.some(
+      (a) => a && a.mode !== "none" && (a.mode === "reuse" || a.mode === "cast") && Boolean(String(a.refPath || "").trim())
+    )
+  );
 
   const canShowRedraw = () => {
     if (state.directPrompt) return false;
@@ -2692,7 +2706,11 @@ export async function renderCreate(root, ctx, params = {}) {
     const isDirect = Boolean(state.directPrompt);
     const isXhs = !isDirect && Boolean(state.xhsSuite);
     const pageCnt = clampXhsPageCount(state.xhsPageCount);
-    if (state.composerMode === "image" && item) {
+    if (turn?.kind === "clarify") {
+      subjectInput.value = state.draftInput || "";
+      subjectInput.placeholder = "可以直接点选上方卡片选项，也可以在这里补充想法继续交流…（Ctrl/⌘ + Enter）";
+      submitBtn.textContent = isPlanning ? "整理中…" : "发送补充";
+    } else if (state.composerMode === "image" && item) {
       subjectInput.value = item.subject || "";
       subjectInput.placeholder = isDirect
         ? "直接修改当前画面的直出提示词，点击右侧按钮只重绘这一张…（Ctrl/⌘ + Enter）"
@@ -2736,13 +2754,15 @@ export async function renderCreate(root, ctx, params = {}) {
     const pillsWrap = el("div", { class: "sc-turn-pills" });
     state.turns.forEach((t, idx) => {
       const cnt = t.items?.length || 0;
-      const label = cnt > 1 ? `第 ${idx + 1} 轮（${cnt}张）` : `第 ${idx + 1} 轮`;
+      const label = t.kind === "clarify"
+        ? `第 ${idx + 1} 轮（${t.clarifyState?.resolved ? "已确认" : "方案确认"}）`
+        : (cnt > 1 ? `第 ${idx + 1} 轮（${cnt}张）` : `第 ${idx + 1} 轮`);
       pillsWrap.appendChild(el("button", {
         type: "button",
         role: "tab",
         class: "sc-turn-pill" + (idx === state.activeTurnIndex ? " is-active" : ""),
         "aria-selected": String(idx === state.activeTurnIndex),
-        title: t.userMessage || label,
+        title: t.seriesTitle || t.userMessage || label,
         onClick: () => {
           const prevTurn = currentTurn();
           if (prevTurn && prevTurn !== t) clearTurnPickedExportKeys(prevTurn);
@@ -2996,7 +3016,7 @@ export async function renderCreate(root, ctx, params = {}) {
     const items = turn?.items || [];
     const total = items.length;
     const sessionDoneItems = getSessionDoneItems();
-    if (!turn || isPlanning || (total <= 1 && sessionDoneItems.length < 2)) {
+    if (!turn || isPlanning || turn.kind === "clarify" || (total <= 1 && sessionDoneItems.length < 2)) {
       batchActionBar.classList.add("hidden");
       return;
     }
@@ -3048,25 +3068,36 @@ export async function renderCreate(root, ctx, params = {}) {
     ));
 
     if (!turn.directPrompt && !turn.privateRemix) {
-      const anchorOn = state.coverVisualAnchor !== false;
-      leftGroup.appendChild(el("button", {
-        type: "button",
-        class: "sc-batch-pill" + (anchorOn ? " is-active" : ""),
-        "data-cover-anchor-toggle": "1",
-        "aria-pressed": String(anchorOn),
-        title: "开启后先渲染 P1 封面成片，再将 P1 实图作为版式与画风锚点自动驱动 P2..Pn，大幅减少套图跨页跑偏",
-        onClick: () => {
-          state.coverVisualAnchor = !anchorOn;
-          writeCoverAnchorPref(state.coverVisualAnchor);
-          controls.sync();
-          renderBatchActionBar();
-          session.persist();
-          pulseAnchor();
+      const hasCharRefAnchor = turnHasImageCharacterAnchor(turn);
+      const disabledByStyle = Boolean(turn.common?.disableCoverAnchor);
+      if (hasCharRefAnchor || disabledByStyle) {
+        leftGroup.appendChild(el("span", {
+          class: "sc-batch-pill is-auto-excluded",
+          title: hasCharRefAnchor
+            ? "已绑定角色参考图，内页将锁定角色外貌并自由变换场景构图，不再复制首图底图"
+            : "当前画风已自动关闭首图底图锚定，每页自由构图避免背景重复",
+        }, hasCharRefAnchor ? "角色锁脸 · 免首图底图" : "自由构图 · 免首图底图"));
+      } else {
+        const anchorOn = state.coverVisualAnchor !== false;
+        leftGroup.appendChild(el("button", {
+          type: "button",
+          class: "sc-batch-pill" + (anchorOn ? " is-active" : ""),
+          "data-cover-anchor-toggle": "1",
+          "aria-pressed": String(anchorOn),
+          title: "开启后先渲染 P1 封面成片，再将 P1 实图作为版式与画风锚点自动驱动 P2..Pn，大幅减少套图跨页跑偏",
+          onClick: () => {
+            state.coverVisualAnchor = !anchorOn;
+            writeCoverAnchorPref(state.coverVisualAnchor);
+            controls.sync();
+            renderBatchActionBar();
+            session.persist();
+            pulseAnchor();
+          },
         },
-      },
-        el("span", { class: "sc-batch-pill-dot", "aria-hidden": "true" }),
-        anchorOn ? "首图锚定 · 开" : "首图锚定 · 关"
-      ));
+          el("span", { class: "sc-batch-pill-dot", "aria-hidden": "true" }),
+          anchorOn ? "首图锚定 · 开" : "首图锚定 · 关"
+        ));
+      }
     } else if (turn.privateRemix && collectTurnSourceImages(turn).length > 0) {
       const activeFidelity = getTurnRemixFidelity(turn);
       leftGroup.appendChild(el("div", {
@@ -3225,7 +3256,7 @@ export async function renderCreate(root, ctx, params = {}) {
   function renderPlanStrip() {
     clear(planStrip);
     const turn = currentTurn();
-    if (!turn || isPlanning) {
+    if (!turn || isPlanning || turn.kind === "clarify") {
       planStrip.classList.add("hidden");
       renderBatchActionBar();
       return;
@@ -3397,19 +3428,84 @@ export async function renderCreate(root, ctx, params = {}) {
       }, `🎨 推荐色：${cName} · 锁定`);
     })();
 
+    const charAnchorBadges = (Array.isArray(turn.characterAnchors) ? turn.characterAnchors : [])
+      .filter((a) => a && a.name && a.mode !== "none")
+      .map((anchor) => {
+        const isImgBacked = (anchor.mode === "reuse" || anchor.mode === "cast") && Boolean(String(anchor.refPath || "").trim());
+        const thumbNode = isImgBacked
+          ? bindLocalImgFallback(
+              el("img", { src: localImg(anchor.refPath), alt: anchor.name, class: "sc-plan-char-thumb" }),
+              { compact: true }
+            )
+          : el("span", { class: "sc-plan-char-icon", "aria-hidden": "true" }, "✎");
+        const canQuickSaveText = !isImgBacked && !anchor.kitId && !anchor._savedToKit;
+        const saveTextBtn = canQuickSaveText
+          ? el("button", {
+              type: "button",
+              class: "sc-plan-char-save",
+              title: "把此角色的文字外貌设定存入个人角色库，下次可直接引用",
+              onClick: async (e) => {
+                e.stopPropagation();
+                const btn = e.currentTarget;
+                btn.disabled = true;
+                btn.textContent = "保存中…";
+                try {
+                  const saved = await saveCharacterToAssetKit({
+                    name: anchor.name,
+                    appearance: anchor.appearance || "",
+                    styleId: effStyle1 || "",
+                  });
+                  anchor._savedToKit = true;
+                  anchor.kitId = saved.kitId || "";
+                  anchor.charId = saved.itemId || "";
+                  renderPlanStrip();
+                  session.persist();
+                  toast(`已将「${anchor.name}」文字设定存入角色库`);
+                } catch (err) {
+                  btn.disabled = false;
+                  btn.textContent = "存入角色库";
+                  toast(err?.message || "存入角色库失败");
+                }
+              },
+            }, "存入角色库")
+          : null;
+        const removeBtn = el("button", {
+          type: "button",
+          class: "sc-plan-char-remove",
+          title: `解除「${anchor.name}」角色绑定`,
+          "aria-label": `解除 ${anchor.name} 角色绑定`,
+          onClick: (e) => {
+            e.stopPropagation();
+            turn.characterAnchors = (turn.characterAnchors || []).filter((x) => x !== anchor);
+            renderPlanStrip();
+            renderBatchActionBar();
+            session.persist();
+          },
+        }, "×");
+        return el("span", {
+          class: "badge sc-plan-char-pill" + (isImgBacked ? " is-image" : " is-text"),
+          title: anchor.appearance ? `${anchor.name}：${anchor.appearance}` : anchor.name,
+        },
+          thumbNode,
+          el("span", { class: "sc-plan-char-name" }, isImgBacked ? anchor.name : `${anchor.name} · 文字锁定`),
+          saveTextBtn,
+          removeBtn
+        );
+      });
+
     const leadBadgeText = isDirectTurn
       ? (isMulti ? `⚡ 提示词直出 · ${doneItems.length}/${total}` : "⚡ 提示词直出")
       : (isXhsTurn
           ? `📕 小红书套图 · ${total} 页`
           : (isMulti ? `✦ 多图分镜 · ${total} 张` : "✦ 单图方案"));
 
-    const optionalChips = [recStyleBadge, layoutBadge, recColorBadge].filter(Boolean);
+    const optionalChips = [recStyleBadge, layoutBadge, recColorBadge, ...charAnchorBadges].filter(Boolean);
 
     planStrip.append(
       el("div", { class: "sc-plan-top" },
         el("div", { class: "sc-plan-lead" },
           el("span", { class: "badge badge-accent sc-plan-kind-pill" }, leadBadgeText),
-          el("p", { class: "sc-plan-reply" }, turn.reply || turn.userMessage || "")
+          el("p", { class: "sc-plan-reply" }, turn.reply || turn.seriesTitle || turn.userMessage || "")
         ),
         actions.childNodes.length ? actions : null
       )
@@ -3579,8 +3675,894 @@ export async function renderCreate(root, ctx, params = {}) {
     ));
   }
 
+  function initClarifyState(clarify) {
+    const rawChars = Array.isArray(clarify?.characters) ? clarify.characters : [];
+    const characters = rawChars.map((ch, idx) => {
+      const matched = ch?.matched && (ch.matched.name || ch.matched.charId || ch.matched.refPath)
+        ? {
+            kitId: String(ch.matched.kitId || "").trim(),
+            kitName: String(ch.matched.kitName || "").trim(),
+            charId: String(ch.matched.charId || "").trim(),
+            name: String(ch.matched.name || ch.name || "").trim(),
+            appearance: String(ch.matched.appearance || "").trim(),
+            refPath: String(ch.matched.refPath || "").trim(),
+            hasImage: Boolean(ch.matched.hasImage && ch.matched.refPath),
+          }
+        : null;
+      const rawDef = String(ch?.defaultMode || "").trim().toLowerCase();
+      let mode = ["reuse", "cast", "text", "none"].includes(rawDef) ? rawDef : "";
+      if (mode === "reuse" && !(matched && matched.hasImage && matched.refPath)) {
+        mode = matched ? "text" : "none";
+      }
+      if (!mode) {
+        if (matched && matched.hasImage) mode = "reuse";
+        else if (matched) mode = "text";
+        else mode = "none";
+      }
+      const importance = String(ch?.importance || "").trim().toLowerCase() === "minor" ? "minor" : "lead";
+      const roleHint = String(ch?.roleHint || "").trim() || (importance === "minor" ? "配角" : "主角");
+      return {
+        id: uid("cch"),
+        name: String(ch?.name || "").trim() || `角色 ${idx + 1}`,
+        roleHint,
+        importance,
+        matched,
+        mode,
+        kitId: matched?.kitId || "",
+        charId: matched?.charId || "",
+        refPath: matched?.hasImage ? matched.refPath : "",
+        pickedLabel: matched?.name || "",
+        appearance: String(matched?.appearance || ch?.suggestedAppearance || "").trim(),
+        editingAppearance: false,
+        castJob: null,
+      };
+    });
+    const styleConflict = clarify?.styleConflict || null;
+    const rawConflictDefault = String(styleConflict?.defaultChoice || styleConflict?.defaultMode || "").trim().toLowerCase();
+    const defaultCompliance = styleConflict
+      ? (rawConflictDefault === "cards" ? "cards" : "strict")
+      : "";
+    return {
+      characters,
+      styleCompliance: defaultCompliance,
+      keyFacts: (Array.isArray(clarify?.keyFacts) ? clarify.keyFacts : []).map((f) => String(f || "").trim()).filter(Boolean),
+      asrFixes: (Array.isArray(clarify?.asrFixes) ? clarify.asrFixes : []).map((f) => String(f || "").trim()).filter(Boolean),
+      castingActive: false,
+      savingToLibrary: false,
+      resolved: false,
+    };
+  }
+
+  function buildClarifyChoices(turn) {
+    const cs = turn?.clarifyState;
+    if (!cs) return null;
+    const characters = (Array.isArray(cs.characters) ? cs.characters : []).map((ch) => {
+      const castDonePath = ch.mode === "cast" && ch.castJob?.status === "done" && ch.castJob?.path
+        ? String(ch.castJob.path).trim()
+        : "";
+      const refPath = ch.mode === "cast"
+        ? (castDonePath || String(ch.refPath || "").trim())
+        : (ch.mode === "reuse" ? String(ch.refPath || "").trim() : "");
+      return {
+        name: String(ch.name || "").trim(),
+        mode: String(ch.mode || "none").trim(),
+        kitId: String(ch.kitId || "").trim(),
+        charId: String(ch.charId || "").trim(),
+        refPath,
+        appearance: String(ch.appearance || "").trim(),
+      };
+    }).filter((c) => Boolean(c.name));
+    const keyFacts = (Array.isArray(cs.keyFacts) ? cs.keyFacts : [])
+      .map((f) => String(f || "").trim())
+      .filter(Boolean);
+    return {
+      characters,
+      ...(cs.styleCompliance ? { styleCompliance: cs.styleCompliance } : {}),
+      ...(keyFacts.length ? { keyFacts } : {}),
+    };
+  }
+
+  function buildClarifyHistorySummary(turn) {
+    if (!turn) return "";
+    const parts = [];
+    const summary = String(turn.clarify?.summary || turn.reply || "").trim();
+    if (summary) parts.push(summary);
+    const chars = Array.isArray(turn.clarifyState?.characters) ? turn.clarifyState.characters : [];
+    if (chars.length) {
+      const modeLabels = { reuse: "引用角色库", cast: "先画定妆照", text: "文字锁定外形", none: "不出镜" };
+      parts.push("角色设定：" + chars.map((c) => `${c.name}(${modeLabels[c.mode] || c.mode})`).join("、"));
+    }
+    if (turn.clarifyState?.styleCompliance) {
+      parts.push(turn.clarifyState.styleCompliance === "cards" ? "排版偏好：允许叠加信息卡片" : "排版偏好：严格保持极简实景");
+    }
+    if (Array.isArray(turn.clarifyState?.keyFacts) && turn.clarifyState.keyFacts.length) {
+      parts.push("核对要点：" + turn.clarifyState.keyFacts.join("；"));
+    }
+    return parts.join("\n");
+  }
+
+  async function resolveDefaultAssetKitId(preferredKitId = "") {
+    const cleanPref = String(preferredKitId || "").trim();
+    if (cleanPref) return cleanPref;
+    try {
+      const res = await api("GET", "/api/asset-kits");
+      const items = Array.isArray(res?.items) ? res.items : [];
+      const fallback = String(
+        res?.defaultKitId ||
+        items.find((k) => k?.isDefaultInbox)?.id ||
+        items.find((k) => k?.id && !k.isOfficial && !k.isExtension && !k.isBuiltin)?.id ||
+        ""
+      ).trim();
+      if (fallback) return fallback;
+      const created = await api("POST", "/api/asset-kits", { name: "默认资料库" });
+      if (created?.kit?.id) return String(created.kit.id).trim();
+    } catch {}
+    return "kit_default";
+  }
+
+  async function saveCharacterToAssetKit({ name, appearance = "", roleHint = "", refPath = "", styleId = "", kitId = "", charId = "" }) {
+    const targetKitId = await resolveDefaultAssetKitId(kitId);
+    const cleanName = String(name || "").trim() || "未命名角色";
+    const cleanApp = String(appearance || "").trim();
+    const cleanRef = String(refPath || "").trim();
+    const cleanStyle = String(styleId || "").trim();
+    const cleanCharId = String(charId || "").trim();
+    const res = await api("POST", `/api/asset-kits/${encodeURIComponent(targetKitId)}/items`, {
+      kind: "character",
+      ...(cleanStyle ? { styleId: cleanStyle } : {}),
+      ...(cleanRef ? { imagePath: cleanRef } : {}),
+      character: {
+        ...(cleanCharId ? { id: cleanCharId } : {}),
+        name: cleanName,
+        roleTag: String(roleHint || "").trim(),
+        appearance: cleanApp,
+        baseFeatures: cleanApp,
+        scope: "core",
+      },
+    });
+    const itemId = String(res?.itemId || "").trim();
+    let stagedPath = cleanRef;
+    const savedChars = Array.isArray(res?.kit?.characters) ? res.kit.characters : [];
+    const hit = savedChars.find((c) => c && c.id === itemId);
+    if (hit) {
+      const activeLook = Array.isArray(hit.looks) ? (hit.looks.find((lk) => lk?.id === hit.activeLookId) || hit.looks[0]) : null;
+      const p = String(activeLook?.refSpecs?.[0]?.path || hit.refSpecs?.[0]?.path || "").trim();
+      if (p) stagedPath = p;
+    }
+    return { kitId: targetKitId, itemId, refPath: stagedPath };
+  }
+
+  const castPollTimers = new Map();
+  function scheduleCastPoll(runId) {
+    if (!runId || castPollTimers.has(runId) || !root.isConnected) return;
+    const timer = setTimeout(async () => {
+      castPollTimers.delete(runId);
+      if (!root.isConnected) return;
+      await syncRunFromServer(runId);
+      const stillRunning = (state.turns || []).some((t) =>
+        t?.kind === "clarify" &&
+        Array.isArray(t.clarifyState?.characters) &&
+        t.clarifyState.characters.some((c) => c?.castJob?.runId === runId && (c.castJob.status === "queued" || c.castJob.status === "running"))
+      );
+      if (stillRunning) scheduleCastPoll(runId);
+    }, 2800);
+    castPollTimers.set(runId, timer);
+  }
+
+  async function castSingleCharacter(turn, ch) {
+    if (!turn || !ch) return;
+    if (isSiteImageModelRef(state.modelRef)) {
+      const ok = await ensureLoggedIn({
+        mode: "feature",
+        featureName: "角色定妆绘制",
+        allowByok: true,
+      });
+      if (!ok) return;
+      economyState.loggedIn = true;
+    }
+    ch.castJob = {
+      status: "queued",
+      runId: "",
+      imageId: "",
+      path: "",
+      thumb: "",
+      error: "",
+      prompt: "",
+      savedToKit: false,
+      editingAppearance: false,
+    };
+    renderClarifyStage(turn, { preserveScroll: true });
+    syncComposerState();
+    session.persist();
+
+    try {
+      const res = await api("POST", "/api/create/cast-character", {
+        name: String(ch.name || "").trim(),
+        appearance: String(ch.appearance || "").trim(),
+        style: state.style || turn.common?.style1 || "",
+        style2: state.style ? (state.fusion ? (state.style2 || "") : "") : (turn.common?.style2 || ""),
+        modelRef: state.modelRef || "",
+        resolution: state.resolution || "1k",
+        quality: state.quality || "standard",
+        view: "three_view",
+        ...(ch.kitId ? { kitId: ch.kitId } : {}),
+      });
+      if (!root.isConnected) return;
+      const runId = String(res?.runId || res?.run?.id || "").trim();
+      const firstImg = Array.isArray(res?.run?.images) ? res.run.images[0] : null;
+      const imageId = String(res?.imageIds?.[0] || firstImg?.id || "").trim();
+      if (runId) {
+        if (!Array.isArray(turn.runIds)) turn.runIds = [];
+        if (!turn.runIds.includes(runId)) turn.runIds.push(runId);
+      }
+      ch.castJob = {
+        ...ch.castJob,
+        runId,
+        imageId,
+        status: String(firstImg?.status || "queued"),
+        path: String(firstImg?.path || ""),
+        thumb: String(firstImg?.thumb || ""),
+        error: String(firstImg?.error || ""),
+        prompt: String(res?.prompt || ""),
+      };
+      if (ch.castJob.status === "done" && ch.castJob.path) {
+        ch.refPath = ch.castJob.path;
+      }
+      renderClarifyStage(turn, { preserveScroll: true });
+      syncComposerState();
+      session.persist();
+      if (runId && (ch.castJob.status === "queued" || ch.castJob.status === "running")) {
+        scheduleCastPoll(runId);
+      }
+    } catch (err) {
+      ch.castJob = {
+        ...(ch.castJob || {}),
+        status: "failed",
+        error: err?.message || "定妆图提交失败，请重试",
+      };
+      renderClarifyStage(turn, { preserveScroll: true });
+      syncComposerState();
+      session.persist();
+      toast(ch.castJob.error);
+    }
+  }
+
+  async function startInlineCastingForTurn(turn) {
+    const cs = turn?.clarifyState;
+    if (!cs) return;
+    const castChars = (cs.characters || []).filter((c) => c.mode === "cast");
+    if (!castChars.length) {
+      await confirmClarifyAndPlan(turn);
+      return;
+    }
+    if (isSiteImageModelRef(state.modelRef)) {
+      const ok = await ensureLoggedIn({
+        mode: "feature",
+        featureName: "角色定妆绘制",
+        allowByok: true,
+      });
+      if (!ok) return;
+      economyState.loggedIn = true;
+    }
+    cs.castingActive = true;
+    renderClarifyStage(turn, { preserveScroll: true });
+    session.persist();
+    const toCast = castChars.filter((c) => !(c.castJob?.status === "done" && c.castJob?.path) && c.castJob?.status !== "queued" && c.castJob?.status !== "running");
+    if (toCast.length) {
+      await Promise.allSettled(toCast.map((ch) => castSingleCharacter(turn, ch)));
+    }
+  }
+
+  async function confirmClarifyAndPlan(turn, { saveCastToLibrary = false } = {}) {
+    if (!turn || isPlanning) return;
+    const cs = turn.clarifyState;
+    if (saveCastToLibrary && cs) {
+      const castChars = (cs.characters || []).filter((c) => c.mode === "cast" && c.castJob?.status === "done" && c.castJob?.path);
+      if (castChars.length) {
+        cs.savingToLibrary = true;
+        renderClarifyStage(turn, { preserveScroll: true });
+        try {
+          const effStyle = state.style || turn.common?.style1 || "";
+          for (const ch of castChars) {
+            if (ch.castJob.savedToKit) continue;
+            const saved = await saveCharacterToAssetKit({
+              name: ch.name,
+              appearance: ch.appearance || "",
+              roleHint: ch.roleHint || "",
+              refPath: ch.castJob.path,
+              styleId: effStyle,
+              kitId: ch.kitId || "",
+              charId: ch.charId || "",
+            });
+            ch.kitId = saved.kitId || ch.kitId;
+            ch.charId = saved.itemId || ch.charId;
+            if (saved.refPath) ch.refPath = saved.refPath;
+            ch.castJob.savedToKit = true;
+          }
+          toast(`已将 ${castChars.length} 个角色定妆照存入角色库`);
+        } catch (err) {
+          toast(err?.message || "部分角色存入角色库失败，将继续生成分镜大纲");
+        } finally {
+          cs.savingToLibrary = false;
+        }
+      }
+    }
+    if (cs) {
+      for (const ch of cs.characters || []) {
+        if (ch.mode === "cast" && ch.castJob?.status === "done" && ch.castJob?.path && !ch.refPath) {
+          ch.refPath = ch.castJob.path;
+        }
+      }
+      cs.resolved = true;
+    }
+    const choices = buildClarifyChoices(turn);
+    await requestChatPlan(turn.userMessage || "", {
+      skipClarify: true,
+      clarifyChoices: choices,
+      rawPlanMessage: turn.planMessage || turn.userMessage || "",
+    });
+  }
+
+  function renderClarifyStage(turn, { preserveScroll = false } = {}) {
+    if (!turn || turn.kind !== "clarify") return;
+    const prevScrollTop = preserveScroll ? outputScroll.scrollTop : null;
+    destroyPlanningStage();
+    stageBox.classList.remove("hidden");
+    gridBox.classList.add("hidden");
+    thumbRail.classList.add("hidden");
+    xhsCopyDock.classList.add("hidden");
+    batchActionBar.classList.add("hidden");
+    planStrip.classList.add("hidden");
+    lastStageRenderKey = "";
+
+    const clarify = turn.clarify || {};
+    if (!turn.clarifyState) {
+      turn.clarifyState = initClarifyState(clarify);
+    }
+    const cs = turn.clarifyState;
+    const redrawSelf = () => {
+      session.persist();
+      renderClarifyStage(turn, { preserveScroll: true });
+    };
+
+    const card = el("div", { class: "sc-clarify-card", "data-clarify-turn": turn.id });
+
+    // 1. Header + one-line understanding + cleaned typos pill
+    const headerRow = el("div", { class: "sc-clarify-head" },
+      el("span", { class: "badge badge-accent sc-clarify-kicker" }, cs.castingActive ? "🎨 角色定妆确认" : "💬 方案微确认"),
+      el("h3", { class: "sc-clarify-summary" }, String(clarify.summary || turn.reply || "开工前和你核对几个关键设定"))
+    );
+    card.appendChild(headerRow);
+
+    if (Array.isArray(cs.asrFixes) && cs.asrFixes.length > 0) {
+      card.appendChild(el("div", { class: "sc-clarify-fixes" },
+        el("span", { class: "sc-clarify-fix-label" }, "已自动纠偏口播词："),
+        ...cs.asrFixes.slice(0, 6).map((fx) => el("span", { class: "sc-clarify-fix-pill" }, fx))
+      ));
+    }
+
+    // 2. If inline casting stage is active, render parallel 16:9 casting cards
+    const castChars = (cs.characters || []).filter((c) => c.mode === "cast");
+    if (cs.castingActive && castChars.length > 0) {
+      const doneCastCount = castChars.filter((c) => c.castJob?.status === "done" && c.castJob?.path).length;
+      const anyCastBusy = castChars.some((c) => c.castJob?.status === "queued" || c.castJob?.status === "running");
+      const allCastDone = doneCastCount === castChars.length && castChars.length > 0;
+
+      card.appendChild(el("div", { class: "sc-clarify-section-head" },
+        el("span", { class: "sc-clarify-section-title" }, `独立角色定妆照（16:9 三视图 · 已完成 ${doneCastCount}/${castChars.length}）`),
+        el("span", { class: "muted sc-clarify-section-sub" }, "每个角色独立定妆，任一角色不满意可单独重画")
+      ));
+
+      const castGrid = el("div", { class: "sc-cast-grid" });
+      castChars.forEach((ch) => {
+        const job = ch.castJob || { status: "idle" };
+        const isBusy = job.status === "queued" || job.status === "running";
+        const isDone = job.status === "done" && Boolean(job.path);
+        const isFailed = job.status === "failed";
+        const statusText = isDone
+          ? "定妆完成"
+          : (job.status === "running" ? "绘制中…" : (job.status === "queued" ? "排队中…" : (isFailed ? "绘制失败" : "待绘制")));
+
+        const previewBox = el("div", { class: "sc-cast-preview" + (isDone ? " is-done" : (isBusy ? " is-busy" : (isFailed ? " is-failed" : ""))) },
+          isDone
+            ? bindLocalImgFallback(el("img", {
+                src: localImg(job.thumb || job.path),
+                alt: `${ch.name} 16:9 定妆照`,
+                class: "sc-cast-img",
+                onClick: () => openLightbox({ path: job.path, thumb: job.thumb || job.path, title: `${ch.name} 定妆照` }),
+              }), { fallbackSrc: job.thumb && job.path && job.thumb !== job.path ? localImg(job.path) : "" })
+            : el("div", { class: "sc-cast-placeholder" },
+                isBusy ? el("span", { class: "dot-pulse", "aria-hidden": "true" }) : null,
+                el("span", { class: "sc-cast-placeholder-title" },
+                  isBusy ? `正在绘制「${ch.name}」16:9 三视图…`
+                  : (isFailed ? "定妆生成失败" : "准备生成角色定妆照")
+                ),
+                isFailed && job.error
+                  ? el("span", { class: "sc-cast-placeholder-err" }, maskDiagnosticText(job.error).slice(0, 72))
+                  : null
+              )
+        );
+
+        let appearanceEditor = null;
+        if (job.editingAppearance) {
+          const appInput = el("input", {
+            type: "text",
+            class: "input sc-clarify-app-input",
+            value: ch.appearance || "",
+            placeholder: "修改发型、穿搭、年龄感或标志特征后重画…",
+            "aria-label": `${ch.name} 外观特征`,
+          });
+          appInput.addEventListener("input", () => {
+            ch.appearance = appInput.value;
+            schedulePersist();
+          });
+          appInput.addEventListener("keydown", (e) => {
+            if (e.isComposing || e.keyCode === 229) return;
+            if (e.key === "Enter") {
+              e.preventDefault();
+              job.editingAppearance = false;
+              void castSingleCharacter(turn, ch);
+            }
+          });
+          appearanceEditor = el("div", { class: "sc-cast-edit-row" },
+            appInput,
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              disabled: isBusy,
+              onClick: () => {
+                job.editingAppearance = false;
+                void castSingleCharacter(turn, ch);
+              },
+            }, "确认重画")
+          );
+        }
+
+        castGrid.appendChild(el("div", { class: "sc-cast-card" },
+          el("div", { class: "sc-cast-card-head" },
+            el("div", { class: "sc-cast-card-id" },
+              el("strong", null, ch.name),
+              ch.roleHint ? el("span", { class: "sc-clarify-role-tag" }, ch.roleHint) : null
+            ),
+            el("span", { class: "sc-cast-status" + (isDone ? " is-done" : (isBusy ? " is-busy" : (isFailed ? " is-failed" : ""))) }, statusText)
+          ),
+          previewBox,
+          appearanceEditor,
+          el("div", { class: "sc-cast-card-actions" },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: isBusy,
+              onClick: () => void castSingleCharacter(turn, ch),
+            }, "↻ 单独重画"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: isBusy,
+              onClick: () => {
+                job.editingAppearance = !job.editingAppearance;
+                redrawSelf();
+              },
+            }, job.editingAppearance ? "收起外观编辑" : "✎ 改外观重画")
+          )
+        ));
+      });
+      card.appendChild(castGrid);
+
+      const castActions = el("div", { class: "sc-clarify-actions" },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          disabled: anyCastBusy || cs.savingToLibrary,
+          onClick: () => {
+            cs.castingActive = false;
+            redrawSelf();
+          },
+        }, "← 返回调整角色"),
+        el("div", { class: "sc-clarify-actions-right" },
+          allCastDone
+            ? el("button", {
+                type: "button",
+                class: "btn",
+                disabled: isPlanning || cs.savingToLibrary,
+                onClick: () => void confirmClarifyAndPlan(turn, { saveCastToLibrary: false }),
+              }, "仅本次使用，生成分镜大纲")
+            : null,
+          allCastDone
+            ? el("button", {
+                type: "button",
+                class: "btn btn-primary",
+                disabled: isPlanning || cs.savingToLibrary,
+                onClick: () => void confirmClarifyAndPlan(turn, { saveCastToLibrary: true }),
+              }, cs.savingToLibrary ? "正在存入角色库…" : "✓ 确认并存入角色库，生成分镜大纲")
+            : el("button", {
+                type: "button",
+                class: "btn",
+                disabled: isPlanning,
+                onClick: () => void requestChatPlan(turn.userMessage || "", { skipClarify: true, rawPlanMessage: turn.planMessage || turn.userMessage || "" }),
+              }, "跳过定妆，直接按默认出大纲")
+        )
+      );
+      card.appendChild(castActions);
+      clear(stageBox);
+      stageBox.appendChild(card);
+      if (prevScrollTop !== null) outputScroll.scrollTop = prevScrollTop;
+      return;
+    }
+
+    // 3. Per-character rows (1 or multiple characters independently)
+    if (Array.isArray(cs.characters) && cs.characters.length > 0) {
+      const charSection = el("div", { class: "sc-clarify-section" },
+        el("div", { class: "sc-clarify-section-head" },
+          el("span", { class: "sc-clarify-section-title" }, "出镜角色安排"),
+          cs.characters.length > 1
+            ? el("span", { class: "muted sc-clarify-section-sub" }, "每个角色可独立选择；需要定妆的角色会各自单独生成 16:9 设定图")
+            : null
+        )
+      );
+
+      const openCharPickerFor = (ch) => {
+        openReferencePickerModal({
+          currentRefs: ch.refPath ? [ch.refPath] : [],
+          maxCount: 1,
+          title: `为「${ch.name}」选择角色参考图`,
+          initialTab: "asset:mine",
+          initialAssetKind: "character",
+          confirmLabel: "✓ 选用此角色",
+          requireSelection: true,
+          onConfirm: (refs, metas) => {
+            const p = String(refs?.[0] || "").trim();
+            const m = Array.isArray(metas) ? metas[0] : null;
+            if (!p) return;
+            ch.mode = "reuse";
+            ch.refPath = p;
+            ch.kitId = String(m?.kitId || "").trim();
+            ch.charId = String(m?.assetId || "").trim();
+            ch.pickedLabel = String(m?.label || ch.name || "").trim();
+            if (m?.note) ch.appearance = String(m.note).trim();
+            ch.matched = {
+              ...(ch.matched || {}),
+              kitId: ch.kitId,
+              charId: ch.charId,
+              name: ch.pickedLabel,
+              appearance: ch.appearance,
+              refPath: p,
+              hasImage: true,
+            };
+            redrawSelf();
+          },
+        });
+      };
+
+      cs.characters.forEach((ch) => {
+        const hasMatchedImage = Boolean((ch.matched && ch.matched.hasImage && ch.matched.refPath) || (ch.mode === "reuse" && ch.refPath));
+        const hasMatchedTextOnly = Boolean(ch.matched && !ch.matched.hasImage && !hasMatchedImage);
+        const reusePath = ch.refPath || ch.matched?.refPath || "";
+        const reuseLabel = ch.pickedLabel || ch.matched?.name || ch.name;
+
+        const chipBtn = (label, active, onClick, extraNode = null) => el("button", {
+          type: "button",
+          class: "sc-clarify-chip" + (active ? " is-active" : ""),
+          "aria-pressed": String(active),
+          onClick,
+        }, extraNode, el("span", null, label));
+
+        const chips = [];
+        if (hasMatchedImage) {
+          const thumbEl = reusePath
+            ? bindLocalImgFallback(el("img", { src: localImg(reusePath), alt: reuseLabel, class: "sc-clarify-chip-thumb" }), { compact: true })
+            : null;
+          chips.push(chipBtn(`引用「${reuseLabel}」`, ch.mode === "reuse", () => {
+            ch.mode = "reuse";
+            if (!ch.refPath && ch.matched?.refPath) ch.refPath = ch.matched.refPath;
+            redrawSelf();
+          }, thumbEl));
+          chips.push(el("button", {
+            type: "button",
+            class: "sc-clarify-chip is-action",
+            onClick: () => openCharPickerFor(ch),
+          }, "更换角色…"));
+          chips.push(chipBtn("详细文字锁定外形", ch.mode === "text", () => {
+            ch.mode = "text";
+            redrawSelf();
+          }));
+          chips.push(chipBtn("不出镜", ch.mode === "none", () => {
+            ch.mode = "none";
+            redrawSelf();
+          }));
+        } else if (hasMatchedTextOnly) {
+          chips.push(chipBtn(`沿用文字设定「${ch.matched.name}」`, ch.mode === "text", () => {
+            ch.mode = "text";
+            if (!ch.appearance && ch.matched?.appearance) ch.appearance = ch.matched.appearance;
+            redrawSelf();
+          }));
+          chips.push(chipBtn("先画定妆照并入库", ch.mode === "cast", () => {
+            ch.mode = "cast";
+            redrawSelf();
+          }));
+          chips.push(chipBtn("不出镜", ch.mode === "none", () => {
+            ch.mode = "none";
+            redrawSelf();
+          }));
+          chips.push(el("button", {
+            type: "button",
+            class: "sc-clarify-chip is-action",
+            onClick: () => openCharPickerFor(ch),
+          }, "从角色库挑一个…"));
+        } else {
+          chips.push(chipBtn("先画定妆照并入库", ch.mode === "cast", () => {
+            ch.mode = "cast";
+            redrawSelf();
+          }));
+          chips.push(chipBtn("仅用详细文字锁定外形", ch.mode === "text", () => {
+            ch.mode = "text";
+            redrawSelf();
+          }));
+          chips.push(chipBtn("不出镜", ch.mode === "none", () => {
+            ch.mode = "none";
+            redrawSelf();
+          }));
+          chips.push(el("button", {
+            type: "button",
+            class: "sc-clarify-chip is-action",
+            onClick: () => openCharPickerFor(ch),
+          }, "从角色库挑一个…"));
+        }
+
+        let appearanceRow = null;
+        if (ch.mode === "cast" || ch.mode === "text") {
+          const appIn = el("input", {
+            type: "text",
+            class: "input sc-clarify-app-input",
+            value: ch.appearance || "",
+            placeholder: "外形特征（发型、服装、年龄感、标志小物件…）",
+            "aria-label": `${ch.name} 外形特征`,
+          });
+          appIn.addEventListener("input", () => {
+            ch.appearance = appIn.value;
+            schedulePersist();
+          });
+          appIn.addEventListener("keydown", (e) => {
+            if (e.isComposing || e.keyCode === 229) return;
+            if (e.key === "Enter") e.preventDefault();
+          });
+          appearanceRow = el("div", { class: "sc-clarify-app-row" },
+            el("span", { class: "sc-clarify-app-label" }, "外形锁定"),
+            appIn
+          );
+        }
+
+        charSection.appendChild(el("div", { class: "sc-clarify-char-row" },
+          el("div", { class: "sc-clarify-char-head" },
+            el("strong", { class: "sc-clarify-char-name" }, ch.name),
+            ch.roleHint ? el("span", { class: "sc-clarify-role-tag" }, ch.roleHint) : null
+          ),
+          el("div", { class: "sc-clarify-chips", role: "group", "aria-label": `${ch.name} 处理方式` }, ...chips),
+          appearanceRow
+        ));
+      });
+      card.appendChild(charSection);
+    }
+
+    // 4. Style conflict row (if clarify.styleConflict)
+    if (clarify.styleConflict) {
+      const sc = clarify.styleConflict;
+      const scOpts = Array.isArray(sc.options) ? sc.options : [];
+      const strictOpt = scOpts.find((o) => String(o?.id || o?.value || "").trim().toLowerCase() === "strict");
+      const cardsOpt = scOpts.find((o) => String(o?.id || o?.value || "").trim().toLowerCase() === "cards");
+      const strictLabel = String(strictOpt?.label || sc.strictLabel || "严格保持极简实景").trim();
+      const cardsLabel = String(cardsOpt?.label || sc.cardsLabel || "允许叠加信息卡片").trim();
+      const conflictReason = String(sc.reason || sc.message || "").trim();
+      card.appendChild(el("div", { class: "sc-clarify-section" },
+        el("div", { class: "sc-clarify-section-head" },
+          el("span", { class: "sc-clarify-section-title" }, "画风与排版取舍"),
+          conflictReason ? el("span", { class: "muted sc-clarify-section-sub" }, conflictReason) : null
+        ),
+        el("div", { class: "sc-clarify-chips", role: "radiogroup", "aria-label": "画风与排版取舍" },
+          el("button", {
+            type: "button",
+            role: "radio",
+            class: "sc-clarify-chip" + (cs.styleCompliance !== "cards" ? " is-active" : ""),
+            "aria-checked": String(cs.styleCompliance !== "cards"),
+            onClick: () => {
+              cs.styleCompliance = "strict";
+              redrawSelf();
+            },
+          }, strictLabel),
+          el("button", {
+            type: "button",
+            role: "radio",
+            class: "sc-clarify-chip" + (cs.styleCompliance === "cards" ? " is-active" : ""),
+            "aria-checked": String(cs.styleCompliance === "cards"),
+            onClick: () => {
+              cs.styleCompliance = "cards";
+              redrawSelf();
+            },
+          }, cardsLabel)
+        )
+      ));
+    }
+
+    // 5. Key facts quick-check (if clarify.keyFacts)
+    if (Array.isArray(cs.keyFacts) && cs.keyFacts.length > 0) {
+      const factsList = el("div", { class: "sc-clarify-facts" });
+      cs.keyFacts.forEach((fact, fIdx) => {
+        const factIn = el("input", {
+          type: "text",
+          class: "input sc-clarify-fact-input",
+          value: fact,
+          "aria-label": `关键信息 ${fIdx + 1}`,
+        });
+        factIn.addEventListener("input", () => {
+          cs.keyFacts[fIdx] = factIn.value;
+          schedulePersist();
+        });
+        factIn.addEventListener("keydown", (e) => {
+          if (e.isComposing || e.keyCode === 229) return;
+          if (e.key === "Enter") e.preventDefault();
+        });
+        factsList.appendChild(el("div", { class: "sc-clarify-fact-row" },
+          el("span", { class: "sc-clarify-fact-idx" }, `${fIdx + 1}`),
+          factIn,
+          el("button", {
+            type: "button",
+            class: "sc-clarify-fact-del",
+            title: "移除这条核对要点",
+            "aria-label": `移除关键信息 ${fIdx + 1}`,
+            onClick: () => {
+              cs.keyFacts.splice(fIdx, 1);
+              redrawSelf();
+            },
+          }, "×")
+        ));
+      });
+      card.appendChild(el("div", { class: "sc-clarify-section" },
+        el("div", { class: "sc-clarify-section-head" },
+          el("span", { class: "sc-clarify-section-title" }, "关键数据与术语核对"),
+          el("span", { class: "muted sc-clarify-section-sub" }, "可直接点开微调数字或高低方向，避免画错")
+        ),
+        factsList
+      ));
+    }
+
+    // 6. Action bar (zero price/credits text!)
+    const castCount = castChars.length;
+    const primaryLabel = castCount > 0 ? `先画角色定妆照（${castCount} 个）` : "按此生成分镜大纲";
+    card.appendChild(el("div", { class: "sc-clarify-actions" },
+      el("span", { class: "muted sc-clarify-hint" }, "也可在下方输入框直接打字补充要求"),
+      el("div", { class: "sc-clarify-actions-right" },
+        el("button", {
+          type: "button",
+          class: "btn",
+          disabled: isPlanning,
+          onClick: () => void requestChatPlan(turn.userMessage || "", {
+            skipClarify: true,
+            rawPlanMessage: turn.planMessage || turn.userMessage || "",
+          }),
+        }, "直接按默认出大纲"),
+        el("button", {
+          type: "button",
+          class: "btn btn-primary",
+          disabled: isPlanning,
+          onClick: () => {
+            if (castCount > 0) {
+              void startInlineCastingForTurn(turn);
+            } else {
+              void confirmClarifyAndPlan(turn);
+            }
+          },
+        }, primaryLabel)
+      )
+    ));
+
+    clear(stageBox);
+    stageBox.appendChild(card);
+    if (prevScrollTop !== null) outputScroll.scrollTop = prevScrollTop;
+  }
+
+  function openQuickCopyRedrawModal(turn, item, idx) {
+    if (!turn || !item) return;
+    const total = turn.items?.length || 1;
+    const isDirectTurn = Boolean(turn.directPrompt || state.directPrompt);
+    const showCopyField = !isDirectTurn && ((turn.common?.modeOverride && turn.common?.mode === "pure-image") ? "pure-image" : (turn.common?.mode || state.mode)) !== "pure-image";
+
+    const titleIn = el("input", {
+      type: "text",
+      class: "input",
+      value: item.title || `第 ${idx + 1} 张`,
+      placeholder: "本页小标题",
+      "aria-label": "分镜标题",
+    });
+    const copyIn = showCopyField
+      ? el("input", {
+          type: "text",
+          class: "input",
+          value: item.displayCopy || "",
+          placeholder: "画在图里的大字主标题或金句（选填）",
+          "aria-label": "画面大字文案",
+        })
+      : null;
+    const subjTa = el("textarea", {
+      class: "input sc-se-subj-ta",
+      rows: "6",
+      placeholder: "修改本页画面描述、要点文案或细节…",
+      "aria-label": "画面描述与要点",
+    });
+    subjTa.value = item.subject || "";
+
+    const saveAndRedraw = () => {
+      const nextTitle = titleIn.value.trim();
+      const nextSubj = subjTa.value.trim();
+      if (!nextSubj) {
+        toast("请填写画面描述内容");
+        subjTa.focus({ preventScroll: true });
+        return;
+      }
+      if (nextTitle) item.title = nextTitle;
+      if (copyIn) item.displayCopy = copyIn.value.trim();
+      if (nextSubj !== String(item.subject || "").trim()) {
+        item.subjectEdited = true;
+      }
+      item.subject = nextSubj;
+      if (item.compiledPrompt || item.compiledPromptSeeded) {
+        item.compiledPrompt = nextSubj;
+      }
+      closeModal();
+      lastStageRenderKey = "";
+      renderAll();
+      session.persist();
+      void generateTurnItems(turn, [item], false);
+    };
+
+    const bindImeSubmit = (node) => {
+      if (!node) return;
+      node.addEventListener("keydown", (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+          e.preventDefault();
+          saveAndRedraw();
+        }
+      });
+    };
+    bindImeSubmit(titleIn);
+    bindImeSubmit(copyIn);
+    bindImeSubmit(subjTa);
+
+    const body = el("div", { class: "col", style: { gap: "10px" } },
+      el("div", { class: "sc-se-field" },
+        el("label", { class: "sc-se-label" }, "分镜标题"),
+        titleIn
+      ),
+      copyIn
+        ? el("div", { class: "sc-se-field" },
+            el("label", { class: "sc-se-label" }, "画面大字文案"),
+            copyIn
+          )
+        : null,
+      el("div", { class: "sc-se-field" },
+        el("label", { class: "sc-se-label" }, "画面内容与文字要点"),
+        subjTa
+      )
+    );
+
+    showModal(
+      total > 1 ? `改文案并重绘 · P${idx + 1}` : "改文案并重绘当前画面",
+      body,
+      [
+        el("button", { type: "button", class: "btn", onClick: () => closeModal() }, "取消"),
+        el("button", { type: "button", class: "btn btn-primary", onClick: saveAndRedraw }, "保存并重绘此页"),
+      ],
+      { className: "sc-quick-redraw-modal" }
+    );
+    setTimeout(() => (copyIn || subjTa).focus({ preventScroll: true }), 20);
+  }
+
   function renderStage(force = false) {
     const turn = currentTurn();
+    if (turn?.kind === "clarify") {
+      renderClarifyStage(turn);
+      return;
+    }
     const item = currentItem();
     if (!turn || !item) {
       renderEmptyOrThinking();
@@ -3816,6 +4798,20 @@ export async function renderCreate(root, ctx, params = {}) {
             class: "btn btn-sm",
             onClick: setItemAsRef,
           }, "🔁 设为参考图"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            title: "修改本页标题、画面大字或描述后，仅重绘这一页",
+            onClick: () => openQuickCopyRedrawModal(turn, item, idx),
+          }, "✎ 改文案重绘"),
+          (turn.items.length > 1 && idx > 0)
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: "不参考首图构图，自由重新构图并仅重绘这一页",
+                onClick: () => generateTurnItems(turn, [item], false, { skipCoverAnchor: true }),
+              }, "🔓 换构图重绘")
+            : null,
           el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -4191,7 +5187,7 @@ export async function renderCreate(root, ctx, params = {}) {
   function renderGridView() {
     clear(gridBox);
     const turn = currentTurn();
-    if (!turn || turn.items.length <= 1 || state.viewMode !== "grid") {
+    if (!turn || turn.kind === "clarify" || turn.items.length <= 1 || state.viewMode !== "grid") {
       gridBox.classList.add("hidden");
       return;
     }
@@ -4372,6 +5368,12 @@ export async function renderCreate(root, ctx, params = {}) {
           }, isPicked ? "✓" : "")
         : null;
 
+      const slideCharTags = (Array.isArray(item.characters) && item.characters.length > 0)
+        ? el("div", { class: "sc-grid-char-tags", title: "本页出场角色" },
+            ...item.characters.map((cn) => el("span", { class: "sc-grid-char-tag" }, cn))
+          )
+        : null;
+
       const card = el("article", {
         class: "sc-grid-card" + (isSelected ? " is-selected" : "") + (isPicked ? " is-picked" : ""),
         "data-grid-slide-idx": String(idx),
@@ -4403,6 +5405,7 @@ export async function renderCreate(root, ctx, params = {}) {
           thumbNode
         ),
         el("div", { class: "sc-grid-body" },
+          slideCharTags,
           subjTa,
           copyRow,
           layoutRow,
@@ -4493,7 +5496,7 @@ export async function renderCreate(root, ctx, params = {}) {
   function renderThumbRail() {
     clear(thumbRail);
     const turn = currentTurn();
-    if (!turn || isPlanning || (canUseCopyView(turn) && state.viewMode === "copy")) {
+    if (!turn || isPlanning || turn.kind === "clarify" || (canUseCopyView(turn) && state.viewMode === "copy")) {
       thumbRail.classList.add("hidden");
       return;
     }
@@ -5440,6 +6443,13 @@ export async function renderCreate(root, ctx, params = {}) {
       await api("POST", `/api/images/${encodeURIComponent(it.imageId)}/cancel`).catch(() => {});
       it.status = "canceled";
     }
+    const runningCasts = (turn.clarifyState?.characters || []).filter(
+      (c) => c?.castJob && (c.castJob.status === "queued" || c.castJob.status === "running") && c.castJob.imageId
+    );
+    for (const ch of runningCasts) {
+      await api("POST", `/api/images/${encodeURIComponent(ch.castJob.imageId)}/cancel`).catch(() => {});
+      ch.castJob.status = "canceled";
+    }
     lastStageRenderKey = "";
     renderAll();
     session.persist();
@@ -5620,38 +6630,65 @@ export async function renderCreate(root, ctx, params = {}) {
       subjectInput.focus();
       return;
     }
+    state.draftInput = "";
+    subjectInput.value = "";
+    await requestChatPlan(message);
+  }
+
+  async function requestChatPlan(message, opts = {}) {
+    const cleanMsg = String(message || "").trim();
+    if (!cleanMsg || isPlanning || isSubmitting) return;
 
     const history = [];
     (state.turns || []).slice(-4).forEach((t) => {
+      if (!t) return;
+      if (t.kind === "clarify") {
+        if (t.userMessage) history.push({ role: "user", content: t.userMessage });
+        const clarifySummary = buildClarifyHistorySummary(t);
+        if (clarifySummary) history.push({ role: "assistant", content: clarifySummary });
+        return;
+      }
       if (t.userMessage) history.push({ role: "user", content: t.userMessage });
       if (t.reply) history.push({ role: "assistant", content: t.reply });
     });
 
+    const activeBeforePlan = currentTurn();
+    const continuingClarify = Boolean(activeBeforePlan?.kind === "clarify" && !opts.skipClarify && !opts.clarifyChoices);
+
     isPlanning = true;
-    planningPrompt = message;
+    planningPrompt = cleanMsg;
     planningStartedAt = Date.now();
-    state.draftInput = "";
-    subjectInput.value = "";
     syncComposerState();
     renderOutput();
 
     try {
       const colorOn = isColorEnabled();
       const wantTargetCount = state.xhsSuite ? clampXhsPageCount(state.xhsPageCount) : 0;
-      const activeStructureRefs = state.xhsSuite && pickedRecallRefs.length ? [...pickedRecallRefs] : [];
+      const activeStructureRefs = (!opts.rawPlanMessage && state.xhsSuite && pickedRecallRefs.length) ? [...pickedRecallRefs] : [];
       if (activeStructureRefs.length) {
         clearPickedRecallRefs();
         vaultRecallCtrl.clear();
       }
-      const planMessage = activeStructureRefs.length
-        ? `${message}\n\n【可借鉴的套图节奏与钩子结构（仅参考叙事节奏，画面主体仍严格按用户主题）】：\n`
-          + activeStructureRefs.map((r, i) => `${i + 1}. ${r.structureTag ? `[${r.structureTag}] ` : ""}${r.title}${r.snippet ? `：${r.snippet}` : ""}`).join("\n")
-        : message;
+      const planMessage = opts.rawPlanMessage
+        ? String(opts.rawPlanMessage)
+        : (activeStructureRefs.length
+            ? `${cleanMsg}\n\n【可借鉴的套图节奏与钩子结构（仅参考叙事节奏，画面主体仍严格按用户主题）】：\n`
+              + activeStructureRefs.map((r, i) => `${i + 1}. ${r.structureTag ? `[${r.structureTag}] ` : ""}${r.title}${r.snippet ? `：${r.snippet}` : ""}`).join("\n")
+            : cleanMsg);
+      const hasClarifyIntentCue = cleanMsg.length >= 40 && /(多页|套图|分镜|连载|漫画|故事|角色|主角|出镜|人物|讲解|口播|几张|\d+\s*[张页图])/.test(cleanMsg);
+      const shouldAllowClarify = Boolean(
+        !opts.skipClarify &&
+        !opts.clarifyChoices &&
+        (state.xhsSuite || wantTargetCount >= 2 || cleanMsg.length >= 160 || hasClarifyIntentCue || continuingClarify)
+      );
       const plan = await api("POST", "/api/studio/chat-plan", {
         message: planMessage,
         history,
         modelRef: state.textModelRef || "",
         refPaths: Array.isArray(state.refs) ? state.refs : [],
+        ...(shouldAllowClarify ? { allowClarify: true } : {}),
+        ...(opts.skipClarify ? { skipClarify: true } : {}),
+        ...(opts.clarifyChoices ? { clarifyChoices: opts.clarifyChoices } : {}),
         ...(wantTargetCount >= 2 ? { targetCount: wantTargetCount, designRequest: true } : {}),
         selected: {
           style1: state.style || "",
@@ -5671,18 +6708,58 @@ export async function renderCreate(root, ctx, params = {}) {
       });
       if (!root.isConnected) return;
 
+      // Pre-plan lightweight clarify conversation turn (#970)
+      if (plan?.status === "clarify" && plan.clarify) {
+        const clarifyTurn = {
+          id: uid("turn"),
+          userMessage: continuingClarify && activeBeforePlan?.userMessage ? activeBeforePlan.userMessage : cleanMsg,
+          planMessage: continuingClarify && activeBeforePlan?.planMessage ? activeBeforePlan.planMessage : planMessage,
+          reply: plan.reply || plan.clarify.summary || "",
+          seriesTitle: String(plan.seriesTitle || "").trim(),
+          source: plan.source || "local",
+          kind: "clarify",
+          common: plan.common || {},
+          clarify: plan.clarify,
+          clarifyState: initClarifyState(plan.clarify),
+          characterAnchors: [],
+          runIds: [],
+          items: [],
+          xhsCopy: null,
+          xhsPostId: "",
+        };
+        state.turns = [...(state.turns || []), clarifyTurn];
+        state.activeTurnIndex = state.turns.length - 1;
+        state.selectedItemIndex = 0;
+        state.viewMode = "focused";
+        state.composerMode = "chat";
+        lastStageRenderKey = "";
+
+        isPlanning = false;
+        planningPrompt = "";
+        planningStartedAt = 0;
+        destroyPlanningStage();
+        renderAll();
+        session.persist();
+        return;
+      }
+
       applyCommonBackToLeft(plan.common, Boolean(plan.styleLocked));
       if (plan.common?.modeOverride && plan.common?.mode === "pure-image") {
         toast("已按主题要求，本次自动关闭图文模式（纯图出图）");
       }
 
-      const plannedItems = (plan.items || []).map((it, idx) => ({
+      const rawItems = Array.isArray(plan.items) ? plan.items : [];
+      const hasAnyExplicitSlideChars = rawItems.some((x) => Array.isArray(x?.characters));
+      const plannedItems = rawItems.map((it, idx) => ({
         id: uid("it"),
         index: idx + 1,
-        role: normalizeSlideRole(it.role, idx, (plan.items || []).length),
-        title: it.title || (plan.items.length > 1 ? `第 ${idx + 1} 张` : message.slice(0, 14)),
-        subject: it.subject || message,
+        role: normalizeSlideRole(it.role, idx, rawItems.length),
+        title: it.title || (rawItems.length > 1 ? `第 ${idx + 1} 张` : (plan.seriesTitle || cleanMsg).slice(0, 14)),
+        subject: it.subject || cleanMsg,
         displayCopy: it.displayCopy || "",
+        characters: Array.isArray(it.characters)
+          ? it.characters.map((c) => String(c || "").trim()).filter(Boolean)
+          : (hasAnyExplicitSlideChars ? [] : undefined),
         layout: it.layout || "",
         layoutName: it.layoutName || "",
         ratio: it.ratio || plan.common?.ratio || state.ratio || "3:4",
@@ -5699,8 +6776,12 @@ export async function renderCreate(root, ctx, params = {}) {
 
       const turn = {
         id: uid("turn"),
-        userMessage: message,
+        userMessage: cleanMsg,
         reply: plan.reply || "",
+        seriesTitle: String(plan.seriesTitle || plan.common?.seriesTitle || "").trim(),
+        characterAnchors: Array.isArray(plan.characterAnchors)
+          ? plan.characterAnchors.filter((a) => a && a.name).map((a) => ({ ...a }))
+          : [],
         source: plan.source || "local",
         kind: plannedItems.length > 1 ? "multi" : "single",
         common: plan.common || {},
@@ -5739,14 +6820,44 @@ export async function renderCreate(root, ctx, params = {}) {
       planningPrompt = "";
       planningStartedAt = 0;
       destroyPlanningStage();
-      state.draftInput = message;
+      if (!opts.skipClarify && !opts.clarifyChoices) {
+        state.draftInput = cleanMsg;
+      }
       syncComposerState();
       renderOutput();
       toast(e.message || "规划失败，请重试");
     }
   }
 
-  async function generateTurnItems(turn, rawTargetItems, confirmed) {
+  function resolveSlideCharacterAnchors(turn, it, totalSlides) {
+    const anchors = (Array.isArray(turn?.characterAnchors) ? turn.characterAnchors : [])
+      .filter((a) => a && String(a.name || "").trim() && a.mode !== "none");
+    if (!anchors.length) return { imageAnchors: [], textAnchors: [] };
+
+    let matched = [];
+    if (Array.isArray(it?.characters) && it.characters.length > 0) {
+      const wanted = new Set(it.characters.map((n) => String(n || "").trim().toLowerCase()).filter(Boolean));
+      matched = anchors.filter((a) => wanted.has(String(a.name || "").trim().toLowerCase()));
+    } else if (Array.isArray(it?.characters) && it.characters.length === 0 && totalSlides > 1) {
+      matched = [];
+    } else {
+      matched = anchors;
+    }
+
+    const imageAnchors = [];
+    const textAnchors = [];
+    for (const a of matched) {
+      const refPath = String(a.refPath || "").trim();
+      if ((a.mode === "reuse" || a.mode === "cast") && refPath) {
+        if (imageAnchors.length < 3) imageAnchors.push(a);
+      } else {
+        textAnchors.push(a);
+      }
+    }
+    return { imageAnchors, textAnchors };
+  }
+
+  async function generateTurnItems(turn, rawTargetItems, confirmed, genOpts = {}) {
     if (!turn || !rawTargetItems?.length || isSubmitting) return;
 
     const resolveSwapItemStyle = (it) => String(
@@ -5786,7 +6897,16 @@ export async function renderCreate(root, ctx, params = {}) {
     );
     const allTurnItems = Array.isArray(turn.items) ? turn.items : [];
     const isMultiTurn = allTurnItems.length > 1;
-    const useCoverAnchor = Boolean(isMultiTurn && !turn.privateRemix && !isDirect && state.coverVisualAnchor !== false);
+    const hasActiveImageCharAnchor = turnHasImageCharacterAnchor(turn);
+    const useCoverAnchor = Boolean(
+      isMultiTurn &&
+      !turn.privateRemix &&
+      !isDirect &&
+      !genOpts?.skipCoverAnchor &&
+      !turn.common?.disableCoverAnchor &&
+      !hasActiveImageCharAnchor &&
+      state.coverVisualAnchor !== false
+    );
     const coverItem = allTurnItems[0] || null;
 
     let targetItems = rawTargetItems;
@@ -5957,26 +7077,57 @@ export async function renderCreate(root, ctx, params = {}) {
               comicBubble: itemComicBubble,
             })
           : "";
+        const slideChars = !turn.privateRemix
+          ? resolveSlideCharacterAnchors(turn, it, allTurnItems.length)
+          : { imageAnchors: [], textAnchors: [] };
+        if (!turn.privateRemix) {
+          if (it._baseCharacterGuide === undefined) {
+            it._baseCharacterGuide = String(it.characterGuide || "").trim();
+          }
+          const textCharBlock = slideChars.textAnchors.length
+            ? [
+                "【固定出场角色外形（请严格按以下特征绘制，不可更改）】",
+                ...slideChars.textAnchors.map((a) => `- ${a.name}：${String(a.appearance || a.name).trim()}`),
+              ].join("\n")
+            : "";
+          it.characterGuide = [it._baseCharacterGuide, textCharBlock].filter(Boolean).join("\n\n");
+        }
         const itemExtra = [
           baseExtra,
           seriesCtx,
           (!useCompiledPrompt && !isItemStyleSwap ? turn.visualGuide : ""),
           (!useCompiledPrompt ? it.characterGuide : ""),
         ].filter(Boolean).join("\n\n");
+        const charRefSpecs = (!isItemStyleSwap && !isItemStyleRef && slideChars.imageAnchors.length)
+          ? slideChars.imageAnchors.map((a) => {
+              const p = String(a.refPath || "").trim();
+              return {
+                path: p,
+                localPath: p,
+                source: "asset",
+                role: "角色长相",
+                label: a.name,
+                note: String(a.appearance || "").trim(),
+                fidelity: "high",
+              };
+            })
+          : [];
         const itemRefSpecs = (isItemStyleSwap || isItemStyleRef)
           ? rState.refSpecs
-          : (coverAnchorPath && slideIdx > 0
-              ? [{
-                  path: coverAnchorPath,
-                  localPath: coverAnchorPath,
-                  source: "cover_anchor",
-                  role: "首图版式与画风锚点",
-                  label: "P1 封面成片",
-                }]
-              : undefined);
+          : (charRefSpecs.length > 0
+              ? charRefSpecs
+              : (coverAnchorPath && slideIdx > 0
+                  ? [{
+                      path: coverAnchorPath,
+                      localPath: coverAnchorPath,
+                      source: "cover_anchor",
+                      role: "首图版式与画风锚点",
+                      label: "P1 封面成片",
+                    }]
+                  : undefined));
         const itemRefPaths = (isItemStyleSwap || isItemStyleRef)
           ? rState.refPaths
-          : (itemRefSpecs ? [coverAnchorPath] : undefined);
+          : (itemRefSpecs ? itemRefSpecs.map((rs) => rs.path).filter(Boolean) : undefined);
         const suppressSuffix = Boolean(
           isItemStyleSwap ||
           useCompiledPrompt ||
@@ -6045,7 +7196,7 @@ export async function renderCreate(root, ctx, params = {}) {
       actionLabel: "继续生成",
       onUnlocked: () => {
         syncSiteModelGuard();
-        generateTurnItems(turn, rawTargetItems, confirmed);
+        generateTurnItems(turn, rawTargetItems, confirmed, genOpts);
       },
     })) {
       turn._autoChainRest = false;
@@ -6061,7 +7212,9 @@ export async function renderCreate(root, ctx, params = {}) {
         mode: isSeriesBatch ? "series" : "single",
         title: (singleEditedText
           ? singleEditedText.replace(/\s+/g, " ")
-          : (targetItems.length === 1 ? (targetItems[0].title || targetItems[0].subject) : (turn.userMessage || (isDirect ? "直出创作" : "系列创作")))).slice(0, 28),
+          : (targetItems.length === 1
+              ? (targetItems[0].title || turn.seriesTitle || targetItems[0].subject)
+              : (turn.seriesTitle || turn.userMessage || (isDirect ? "直出创作" : "系列创作")))).slice(0, 28),
         originalRequest: singleEditedText || turn.userMessage || "",
         modelRef: state.modelRef,
         resolution: state.resolution,
@@ -6109,7 +7262,7 @@ export async function renderCreate(root, ctx, params = {}) {
             class: "btn btn-primary",
             onClick: () => {
               closeModal();
-              generateTurnItems(turn, targetItems, true);
+              generateTurnItems(turn, targetItems, true, genOpts);
             },
           }, "确认继续生成"),
         ]);
@@ -6146,7 +7299,7 @@ export async function renderCreate(root, ctx, params = {}) {
         actionLabel: "继续生成",
         onUnlocked: () => {
           syncSiteModelGuard();
-          generateTurnItems(turn, targetItems, confirmed);
+          generateTurnItems(turn, targetItems, confirmed, genOpts);
         },
       })) {
         return;
@@ -6158,7 +7311,7 @@ export async function renderCreate(root, ctx, params = {}) {
           controls.sync();
           refreshQuote();
           session.persist();
-          generateTurnItems(turn, targetItems, false);
+          generateTurnItems(turn, targetItems, false, genOpts);
         },
       })) {
         turn._autoChainRest = false;
@@ -6207,6 +7360,29 @@ export async function renderCreate(root, ctx, params = {}) {
             changed = true;
           }
         });
+        if (turn.kind === "clarify" && Array.isArray(turn.clarifyState?.characters)) {
+          for (const ch of turn.clarifyState.characters) {
+            const cj = ch?.castJob;
+            if (!cj || cj.runId !== runId) continue;
+            const im = byId.get(cj.imageId) || (run.images || [])[0];
+            if (!im) continue;
+            if (
+              cj.status !== im.status ||
+              cj.path !== (im.path || "") ||
+              cj.thumb !== (im.thumb || "") ||
+              cj.error !== (im.error || "")
+            ) {
+              cj.status = im.status;
+              cj.path = im.path || "";
+              cj.thumb = im.thumb || "";
+              cj.error = im.error || "";
+              if (cj.status === "done" && cj.path) {
+                ch.refPath = cj.path;
+              }
+              changed = true;
+            }
+          }
+        }
         if (changed) {
           if (canUseCopyView(turn) && (turn.items || []).some((it) => it.status === "done" && it.imageId && it.runId)) {
             scheduleSyncTurnXhsPost(turn, { delay: 450, overwriteText: Boolean(turn.xhsCopy) });
@@ -6218,13 +7394,19 @@ export async function renderCreate(root, ctx, params = {}) {
       });
 
       if (touchedActiveTurn) {
-        renderPlanStrip();
-        renderStage(false);
-        renderGridView();
-        renderThumbRail();
-        renderXhsCopyDock();
-        syncComposerState();
-        session.persist();
+        if (activeTurn?.kind === "clarify") {
+          renderClarifyStage(activeTurn, { preserveScroll: true });
+          syncComposerState();
+          session.persist();
+        } else {
+          renderPlanStrip();
+          renderStage(false);
+          renderGridView();
+          renderThumbRail();
+          renderXhsCopyDock();
+          syncComposerState();
+          session.persist();
+        }
       }
 
       // Replace temporary reference cover of remix-saved custom style with user's own generated P1 image (#526)
@@ -6506,6 +7688,7 @@ export async function renderCreate(root, ctx, params = {}) {
   if (cur && turnHasRunning(cur)) {
     for (const rid of cur.runIds || []) {
       syncRunFromServer(rid);
+      if (cur.kind === "clarify") scheduleCastPoll(rid);
     }
   }
   // Auto-backfill any already-finished Studio XHS note turns into "作品 → 笔记" (#511).

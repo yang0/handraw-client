@@ -305,6 +305,7 @@ export function openReferencePickerModal({
   maxCount = MAX_REF_IMAGES,
   title = "选择参考图",
   initialTab = "upload",
+  initialAssetKind = "ALL",
   stacked = false,
   confirmLabel = "✓ 确认选用",
   requireSelection = false,
@@ -363,7 +364,7 @@ export function openReferencePickerModal({
   let inspExpanded = activeTab === "inspirations";
 
   let activeKitId = "ALL"; // "ALL" or specific kit.id
-  let activeAssetKind = "ALL"; // "ALL" | "character" | "prop" | "scene" | "ref"
+  let activeAssetKind = String(initialAssetKind || "ALL").trim() || "ALL"; // "ALL" | "character" | "prop" | "scene" | "ref"
   let activeOfficialFilter = ""; // "" | "brand" | "character" | "prop" | "scene"
   let activeWorkCollection = ""; // "" | "__starred__" | "__unorganized__" | col_xxx
   let activeWorkTag = "";
@@ -491,6 +492,34 @@ export function openReferencePickerModal({
     return `${confirmLabel} (${selectedRefs.length}/${limit})`;
   }
 
+  function resolveCharacterRefNote(meta, pathStr) {
+    if (!meta) return "";
+    const direct = String(meta.appearance || meta.baseFeatures || meta.note || "").trim();
+    if (direct) return direct;
+    if (meta.kind !== "character" || !meta.kitId) return "";
+    const detail = getCachedApi(`/api/asset-kits/${encodeURIComponent(meta.kitId)}`);
+    const chars = Array.isArray(detail?.kit?.characters) ? detail.kit.characters : [];
+    const targetId = String(meta.rawId || meta.id || "").trim();
+    const cleanPath = String(pathStr || "").trim();
+    let ch = chars.find((c) => c && String(c.id || "").trim() === targetId);
+    if (!ch && cleanPath) {
+      ch = chars.find((c) => {
+        if (!c) return false;
+        const specs = [
+          ...(Array.isArray(c.refSpecs) ? c.refSpecs : []),
+          ...((Array.isArray(c.looks) ? c.looks : []).flatMap((lk) => Array.isArray(lk?.refSpecs) ? lk.refSpecs : [])),
+        ];
+        return specs.some((rs) => String(rs?.path || rs?.localPath || "").trim() === cleanPath);
+      });
+    }
+    if (!ch) return "";
+    const looks = Array.isArray(ch.looks) ? ch.looks : [];
+    const matchedLook = cleanPath
+      ? looks.find((lk) => Array.isArray(lk?.refSpecs) && lk.refSpecs.some((rs) => String(rs?.path || rs?.localPath || "").trim() === cleanPath))
+      : null;
+    return String(matchedLook?.appearance || ch.appearance || ch.baseFeatures || "").trim();
+  }
+
   function triggerConfirm() {
     if (requireSelection && selectedRefs.length === 0) {
       toast("请先点击选择图片，或在左侧「本地上传 / 粘贴」导入");
@@ -511,11 +540,15 @@ export function openReferencePickerModal({
         };
       }
       if (meta?.source === "official") {
+        const isChar = meta.kind === "character";
+        const charNote = isChar ? String(meta.appearance || meta.baseFeatures || meta.description || meta.note || "").trim() : "";
         return {
           index: idx + 1,
           source: "official",
           id: meta.id || "",
+          kind: meta.kind || "",
           label: meta.name || "",
+          ...(isChar ? { role: "角色长相", ...(charNote ? { note: charNote } : {}) } : {}),
           localPath: p,
         };
       }
@@ -531,12 +564,16 @@ export function openReferencePickerModal({
         };
       }
       if (meta?.source === "asset" || meta?.id) {
+        const isChar = meta.kind === "character";
+        const charNote = isChar ? resolveCharacterRefNote(meta, p) : String(meta.note || "").trim();
         return {
           index: idx + 1,
           source: "asset",
           assetId: meta.rawId || meta.id || "",
           kitId: meta.kitId || "",
+          kind: meta.kind || "",
           label: meta.name || "",
+          ...(isChar ? { role: "角色长相", ...(charNote ? { note: charNote } : {}) } : (charNote ? { note: charNote } : {})),
           localPath: p,
         };
       }
@@ -1231,7 +1268,7 @@ export function openReferencePickerModal({
         label: k.label,
         count: scoped.filter((it) => it.kind === k.key).length,
       })).filter((k) => k.count > 0);
-      if (activeAssetKind !== "ALL" && !kindEntries.some((k) => k.key === activeAssetKind)) {
+      if (!loadingPersonal && activeAssetKind !== "ALL" && !kindEntries.some((k) => k.key === activeAssetKind)) {
         activeAssetKind = "ALL";
       }
       if (kindEntries.length > 1) {

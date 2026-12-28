@@ -170,6 +170,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/prompt", s.h(s.buildPrompt))
 	m.HandleFunc("POST /api/prompt/expand", s.h(s.expandTheme))
 	m.HandleFunc("POST /api/create/inspiration-themes", s.h(s.createInspirationThemes))
+	m.HandleFunc("POST /api/create/cast-character", s.h(s.createCastCharacter))
 	m.HandleFunc("GET /api/models", s.h(s.models))
 	m.HandleFunc("POST /api/quote", s.h(s.quote))
 	m.HandleFunc("POST /api/generate", s.h(s.generate))

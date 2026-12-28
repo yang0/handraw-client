@@ -41,22 +41,35 @@ type Event struct {
 	Error   string `json:"error,omitempty"`
 }
 
+// SiteRefSpec carries per-reference-image semantic metadata forwarded to
+// handraw-web /api/studio/generate so upstream can apply tiered inputFidelity (#970).
+type SiteRefSpec struct {
+	LocalPath string `json:"localPath,omitempty"`
+	Role      string `json:"role,omitempty"`
+	Note      string `json:"note,omitempty"`
+	Label     string `json:"label,omitempty"`
+	Source    string `json:"source,omitempty"`
+	Fidelity  string `json:"fidelity,omitempty"`
+}
+
 // Spec is everything needed to generate one image; stored in image meta.
 type Spec struct {
-	ModelRef   string            `json:"modelRef"` // site:<id> | <providerId>:<modelId>
-	Prompt     string            `json:"prompt"`
-	Ratio      string            `json:"ratio"`
-	Resolution string            `json:"resolution,omitempty"`
-	Quality    string            `json:"quality,omitempty"`
-	Refs       []string          `json:"refs,omitempty"` // local file paths or pack image paths
-	Mask       string            `json:"mask,omitempty"`
-	SiteBody   map[string]any    `json:"siteBody,omitempty"`
-	RequestID  string            `json:"requestId,omitempty"`
-	QuoteID    string            `json:"quoteId,omitempty"`
-	QuoteIndex int               `json:"quoteIndex,omitempty"`
-	RemoteURL  string            `json:"remoteUrl,omitempty"`
-	FileName   string            `json:"fileName,omitempty"`
-	Extra      map[string]string `json:"extra,omitempty"`
+	ModelRef      string            `json:"modelRef"` // site:<id> | <providerId>:<modelId>
+	Prompt        string            `json:"prompt"`
+	Ratio         string            `json:"ratio"`
+	Resolution    string            `json:"resolution,omitempty"`
+	Quality       string            `json:"quality,omitempty"`
+	Refs          []string          `json:"refs,omitempty"` // local file paths or pack image paths
+	RefSpecs      []SiteRefSpec     `json:"refSpecs,omitempty"`
+	InputFidelity string            `json:"inputFidelity,omitempty"`
+	Mask          string            `json:"mask,omitempty"`
+	SiteBody      map[string]any    `json:"siteBody,omitempty"`
+	RequestID     string            `json:"requestId,omitempty"`
+	QuoteID       string            `json:"quoteId,omitempty"`
+	QuoteIndex    int               `json:"quoteIndex,omitempty"`
+	RemoteURL     string            `json:"remoteUrl,omitempty"`
+	FileName      string            `json:"fileName,omitempty"`
+	Extra         map[string]string `json:"extra,omitempty"`
 }
 
 // DefaultWorkers is the default concurrent image generation limit (#154).
@@ -1300,6 +1313,14 @@ func (m *Manager) resolveSiteRefURL(ctx context.Context, refPath string) (string
 // prepareSiteRefURLs deduplicates up to 6 refs and resolves them concurrently
 // while preserving the exact input order (#305).
 func (m *Manager) prepareSiteRefURLs(ctx context.Context, refs []string) ([]string, error) {
+	urls, _, err := m.prepareSiteRefURLsAligned(ctx, refs)
+	return urls, err
+}
+
+// prepareSiteRefURLsAligned returns the ordered uploaded/encoded URLs along with
+// a lookup map from normalized local ref path -> resolved URL so SiteRefSpec
+// entries stay accurately aligned with refImages (#970).
+func (m *Manager) prepareSiteRefURLsAligned(ctx context.Context, refs []string) ([]string, map[string]string, error) {
 	unique := make([]string, 0, min(len(refs), 6))
 	seen := map[string]bool{}
 	for _, rp := range refs {
@@ -1314,17 +1335,26 @@ func (m *Manager) prepareSiteRefURLs(ctx context.Context, refs []string) ([]stri
 		unique = append(unique, rp)
 	}
 	if len(unique) == 0 {
-		return nil, nil
+		return nil, nil, nil
+	}
+	byPath := make(map[string]string, len(unique)*2)
+	record := func(orig, resolved string) {
+		if resolved == "" {
+			return
+		}
+		byPath[orig] = resolved
+		byPath[strings.ToLower(filepath.Clean(orig))] = resolved
 	}
 	if len(unique) == 1 {
 		u, err := m.resolveSiteRefURL(ctx, unique[0])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if u == "" {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return []string{u}, nil
+		record(unique[0], u)
+		return []string{u}, byPath, nil
 	}
 	out := make([]string, len(unique))
 	errs := make([]error, len(unique))
@@ -1339,16 +1369,17 @@ func (m *Manager) prepareSiteRefURLs(ctx context.Context, refs []string) ([]stri
 	wg.Wait()
 	for _, e := range errs {
 		if e != nil {
-			return nil, e
+			return nil, nil, e
 		}
 	}
 	res := make([]string, 0, len(out))
-	for _, u := range out {
+	for i, u := range out {
 		if u != "" {
+			record(unique[i], u)
 			res = append(res, u)
 		}
 	}
-	return res, nil
+	return res, byPath, nil
 }
 
 func isTransientSiteError(err error) bool {
@@ -1548,13 +1579,55 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) (siteR
 		body["visibility"] = "private"
 	}
 	if len(spec.Refs) > 0 {
-		refURLs, rErr := m.prepareSiteRefURLs(ctx, spec.Refs)
+		refURLs, refByPath, rErr := m.prepareSiteRefURLsAligned(ctx, spec.Refs)
 		if rErr != nil {
 			return siteRunResult{}, rErr
 		}
 		if len(refURLs) > 0 {
 			body["refImages"] = refURLs
+			if len(spec.RefSpecs) > 0 {
+				outRefSpecs := make([]map[string]any, 0, len(spec.RefSpecs))
+				for i, rs := range spec.RefSpecs {
+					lp := strings.TrimSpace(rs.LocalPath)
+					u := ""
+					if lp != "" {
+						u = refByPath[lp]
+						if u == "" {
+							u = refByPath[strings.ToLower(filepath.Clean(lp))]
+						}
+					}
+					if u == "" && i < len(refURLs) {
+						u = refURLs[i]
+					}
+					if u == "" {
+						continue
+					}
+					entry := map[string]any{"url": u}
+					if role := strings.TrimSpace(rs.Role); role != "" {
+						entry["role"] = role
+					}
+					if note := strings.TrimSpace(rs.Note); note != "" {
+						entry["note"] = note
+					}
+					if label := strings.TrimSpace(rs.Label); label != "" {
+						entry["label"] = label
+					}
+					if src := strings.TrimSpace(rs.Source); src != "" {
+						entry["source"] = src
+					}
+					if fid := strings.TrimSpace(rs.Fidelity); fid != "" {
+						entry["fidelity"] = fid
+					}
+					outRefSpecs = append(outRefSpecs, entry)
+				}
+				if len(outRefSpecs) > 0 {
+					body["refSpecs"] = outRefSpecs
+				}
+			}
 		}
+	}
+	if fid := strings.TrimSpace(spec.InputFidelity); fid != "" {
+		body["inputFidelity"] = fid
 	}
 	requoted := false
 	if spec.QuoteID != "" {

@@ -2661,7 +2661,7 @@ func (r *XHSBatchRunner) refreshFailedImageForRetry(b *XHSBatchDoc, it BatchTopi
 			slideSpecs = append(slideSpecs, gs)
 		}
 	}
-	if im.Idx > 0 && b.EffectiveCoverVisualAnchor() && modelSupportsRefImages(b.VisualConfig.ModelRef) && len(slideSpecs) < 6 {
+	if im.Idx > 0 && b.EffectiveCoverVisualAnchor() && modelSupportsRefImages(b.VisualConfig.ModelRef) && len(slideSpecs) < 6 && !slideHasCharacterAssetRef(slideSpecs) {
 		resolved := r.resolveTopicSlideImages(it)
 		if len(resolved) > 0 && resolved[0] != nil && resolved[0].Status == "done" && resolved[0].Path != "" {
 			cleanCover := strings.TrimSpace(resolved[0].Path)
@@ -2816,6 +2816,29 @@ func buildSlideSeriesContext(it BatchTopicItem, sIdx int) string {
 	return fmt.Sprintf("当前位置：第 %d/%d 页 · %s", sIdx+1, total, roleDesc)
 }
 
+// slideHasCharacterAssetRef reports whether a slide already attaches a character
+// portrait/turnaround reference. Attaching a full P1 cover image alongside a
+// character face reference causes high-fidelity face lock to collide with P1
+// background/layout lock (#970).
+func slideHasCharacterAssetRef(specs []generateItemRef) bool {
+	for _, sp := range specs {
+		role := strings.ToLower(strings.TrimSpace(sp.Role))
+		src := strings.ToLower(strings.TrimSpace(sp.Source))
+		assetID := strings.ToLower(strings.TrimSpace(sp.AssetID))
+		if role == "角色长相" ||
+			strings.Contains(role, "角色") ||
+			strings.Contains(role, "character") ||
+			strings.Contains(role, "人物") ||
+			strings.Contains(role, "人像") ||
+			src == "character" ||
+			src == "ip_character" ||
+			strings.HasPrefix(assetID, "char_") {
+			return true
+		}
+	}
+	return false
+}
+
 func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int, coverAnchorPath string) generateItem {
 	sl := it.PlanSlides[sIdx]
 	ipSpecs, globalSpecs := splitBatchRefs(b)
@@ -2886,7 +2909,7 @@ func buildSlideGenerateItem(b *XHSBatchDoc, it BatchTopicItem, sIdx int, coverAn
 			slideSpecs = append(slideSpecs, gs)
 		}
 	}
-	if sIdx > 0 && strings.TrimSpace(coverAnchorPath) != "" && len(slideSpecs) < 6 {
+	if sIdx > 0 && strings.TrimSpace(coverAnchorPath) != "" && len(slideSpecs) < 6 && !slideHasCharacterAssetRef(slideSpecs) {
 		cleanCover := strings.TrimSpace(coverAnchorPath)
 		already := false
 		for _, sp := range slideSpecs {

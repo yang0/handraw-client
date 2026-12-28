@@ -57,55 +57,138 @@ func (sel chatPlanSelected) skipColor() bool {
 	return sel.SkipColor || (sel.ColorEnabled != nil && !*sel.ColorEnabled)
 }
 
+type chatPlanCharacterChoice struct {
+	Name       string `json:"name"`
+	Mode       string `json:"mode"` // "reuse" | "cast" | "text" | "none"
+	KitID      string `json:"kitId,omitempty"`
+	CharID     string `json:"charId,omitempty"`
+	RefPath    string `json:"refPath,omitempty"`
+	Appearance string `json:"appearance,omitempty"`
+}
+
+type chatPlanClarifyChoices struct {
+	Characters      []chatPlanCharacterChoice `json:"characters,omitempty"`
+	StyleCompliance string                    `json:"styleCompliance,omitempty"` // "strict" | "cards"
+	KeyFacts        []string                  `json:"keyFacts,omitempty"`
+	CustomNote      string                    `json:"customNote,omitempty"`
+}
+
 type chatPlanRequest struct {
-	Message       string           `json:"message"`
-	History       []chatPlanTurn   `json:"history"`
-	Selected      chatPlanSelected `json:"selected"`
-	ModelRef      string           `json:"modelRef"`
-	RefPaths      []string         `json:"refPaths,omitempty"`
-	TargetCount   int              `json:"targetCount,omitempty"`
-	DesignRequest bool             `json:"designRequest,omitempty"`
+	Message        string                  `json:"message"`
+	History        []chatPlanTurn          `json:"history"`
+	Selected       chatPlanSelected        `json:"selected"`
+	ModelRef       string                  `json:"modelRef"`
+	RefPaths       []string                `json:"refPaths,omitempty"`
+	TargetCount    int                     `json:"targetCount,omitempty"`
+	DesignRequest  bool                    `json:"designRequest,omitempty"`
+	AllowClarify   bool                    `json:"allowClarify,omitempty"`
+	SkipClarify    bool                    `json:"skipClarify,omitempty"`
+	ClarifyChoices *chatPlanClarifyChoices `json:"clarifyChoices,omitempty"`
 }
 
 type chatPlanCommon struct {
-	Style1        string   `json:"style1"`
-	Style1Name    string   `json:"style1Name"`
-	Style2        string   `json:"style2"`
-	Style2Name    string   `json:"style2Name"`
-	Mode          string   `json:"mode"`
-	ModeOverride  bool     `json:"modeOverride,omitempty"`
-	Ratio         string   `json:"ratio"`
-	Colors        []string `json:"colors"`
-	ColorNames    []string `json:"colorNames"`
-	Tones         []string `json:"tones"`
-	Moods         []string `json:"moods"`
-	Whitespace    string   `json:"whitespace"`
-	Audience      string   `json:"audience"`
-	BusinessScene string   `json:"businessScene"`
+	Style1                  string   `json:"style1"`
+	Style1Name              string   `json:"style1Name"`
+	Style2                  string   `json:"style2"`
+	Style2Name              string   `json:"style2Name"`
+	Mode                    string   `json:"mode"`
+	ModeOverride            bool     `json:"modeOverride,omitempty"`
+	Ratio                   string   `json:"ratio"`
+	Colors                  []string `json:"colors"`
+	ColorNames              []string `json:"colorNames"`
+	Tones                   []string `json:"tones"`
+	Moods                   []string `json:"moods"`
+	Whitespace              string   `json:"whitespace"`
+	Audience                string   `json:"audience"`
+	BusinessScene           string   `json:"businessScene"`
+	SeriesTitle             string   `json:"seriesTitle,omitempty"`
+	DisableCoverAnchor      bool     `json:"disableCoverAnchor,omitempty"`
+	SuppressMultiPointCards bool     `json:"suppressMultiPointCards,omitempty"`
 }
 
 type chatPlanItem struct {
-	Index       int    `json:"index"`
-	Role        string `json:"role,omitempty"` // cover | body | summary (#389)
-	Title       string `json:"title"`
-	Subject     string `json:"subject"`
-	DisplayCopy string `json:"displayCopy"`
-	Layout      string `json:"layout"`
-	LayoutName  string `json:"layoutName"`
-	Ratio       string `json:"ratio"`
-	Mood        string `json:"mood"`
+	Index       int      `json:"index"`
+	Role        string   `json:"role,omitempty"` // cover | body | summary (#389)
+	Title       string   `json:"title"`
+	Subject     string   `json:"subject"`
+	DisplayCopy string   `json:"displayCopy"`
+	Layout      string   `json:"layout"`
+	LayoutName  string   `json:"layoutName"`
+	Ratio       string   `json:"ratio"`
+	Mood        string   `json:"mood"`
+	Characters  []string `json:"characters,omitempty"`
+}
+
+type chatPlanStyleConflict struct {
+	StyleID       string `json:"styleId,omitempty"`
+	StyleName     string `json:"styleName,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	StrictLabel   string `json:"strictLabel,omitempty"`
+	CardsLabel    string `json:"cardsLabel,omitempty"`
+	DefaultChoice string `json:"defaultChoice,omitempty"` // "strict" | "cards"
+}
+
+type chatPlanMatchedCharacter struct {
+	KitID      string `json:"kitId"`
+	KitName    string `json:"kitName,omitempty"`
+	CharID     string `json:"charId"`
+	Name       string `json:"name"`
+	Appearance string `json:"appearance,omitempty"`
+	RefPath    string `json:"refPath,omitempty"`
+	HasImage   bool   `json:"hasImage"`
+}
+
+type chatPlanClarifyCharacter struct {
+	Name                string                    `json:"name"`
+	RoleHint            string                    `json:"roleHint,omitempty"`
+	Importance          string                    `json:"importance,omitempty"` // "lead" | "minor"
+	Matched             *chatPlanMatchedCharacter `json:"matched,omitempty"`
+	SuggestedAppearance string                    `json:"suggestedAppearance,omitempty"`
+	DefaultMode         string                    `json:"defaultMode,omitempty"` // "reuse" | "cast" | "text" | "none"
+}
+
+type chatPlanClarify struct {
+	Summary       string                     `json:"summary"`
+	ASRFixes      []string                   `json:"asrFixes,omitempty"`
+	KeyFacts      []string                   `json:"keyFacts,omitempty"`
+	StyleConflict *chatPlanStyleConflict     `json:"styleConflict,omitempty"`
+	Characters    []chatPlanClarifyCharacter `json:"characters,omitempty"`
+}
+
+type chatPlanCharacterAnchor struct {
+	Name       string `json:"name"`
+	Mode       string `json:"mode"` // "reuse" | "cast" | "text"
+	KitID      string `json:"kitId,omitempty"`
+	CharID     string `json:"charId,omitempty"`
+	RefPath    string `json:"refPath,omitempty"`
+	Appearance string `json:"appearance,omitempty"`
+}
+
+type chatPlanAssetCharEntry struct {
+	KitID      string   `json:"kitId"`
+	KitName    string   `json:"kitName"`
+	CharID     string   `json:"charId"`
+	Name       string   `json:"name"`
+	Aliases    []string `json:"aliases,omitempty"`
+	Appearance string   `json:"appearance,omitempty"`
+	HasImage   bool     `json:"hasImage"`
+	RefPath    string   `json:"refPath,omitempty"`
 }
 
 type chatPlanResponse struct {
-	OK            bool           `json:"ok"`
-	Source        string         `json:"source"`
-	Intent        string         `json:"intent,omitempty"`
-	DesignRequest bool           `json:"designRequest"`
-	StyleLocked   bool           `json:"styleLocked"`
-	Kind          string         `json:"kind"` // single | multi
-	Reply         string         `json:"reply"`
-	Common        chatPlanCommon `json:"common"`
-	Items         []chatPlanItem `json:"items"`
+	OK               bool                      `json:"ok"`
+	Source           string                    `json:"source"`
+	Status           string                    `json:"status,omitempty"` // "ready" | "clarify"
+	Intent           string                    `json:"intent,omitempty"`
+	DesignRequest    bool                      `json:"designRequest"`
+	StyleLocked      bool                      `json:"styleLocked"`
+	Kind             string                    `json:"kind"` // single | multi
+	SeriesTitle      string                    `json:"seriesTitle,omitempty"`
+	Reply            string                    `json:"reply"`
+	Clarify          *chatPlanClarify          `json:"clarify,omitempty"`
+	CharacterAnchors []chatPlanCharacterAnchor `json:"characterAnchors,omitempty"`
+	Common           chatPlanCommon            `json:"common"`
+	Items            []chatPlanItem            `json:"items"`
 }
 
 func resolvePlanIntent(rawIntent string, itemCount int, explicitDesign bool) (string, bool) {
@@ -156,6 +239,17 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 	body.Selected = normalizeChatSelected(body.Selected)
 	snap := s.communityCatalog(r.Context(), false)
 	refDataURLs, refLocalPaths := encodePlanRefThumbnails(body.RefPaths)
+	assetChars := s.collectChatPlanAssetCharacters(40)
+	allowClarify := body.AllowClarify && !body.SkipClarify && body.ClarifyChoices == nil
+	selectedStyleRealisticMinimal, realisticStyleObj := detectSelectedRealisticMinimalStyle(p, snap, body.Selected)
+	parseOpts := chatPlanParseOptions{
+		AllowClarify:          allowClarify,
+		AssetChars:            assetChars,
+		RealisticMinimalStyle: selectedStyleRealisticMinimal,
+		RealisticStyleObj:     realisticStyleObj,
+		ClarifyChoices:        body.ClarifyChoices,
+		TargetCount:           body.TargetCount,
+	}
 
 	route, err := resolveAIRouteForScene("text", "studioPlan", body.ModelRef)
 	if err != nil {
@@ -164,7 +258,7 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 
 	planWithSite := func() (*chatPlanResponse, error) {
 		if len(refDataURLs) > 0 {
-			msgs := buildChatPlanMessagesWithRefs(p, snap, body, refDataURLs)
+			msgs := buildChatPlanMessagesWithRefsAndAssets(p, snap, body, refDataURLs, assetChars)
 			aiRes, vErr := s.Site.AIChat(r.Context(), site.AIChatRequest{
 				Capability:   "vision",
 				Model:        route.Model,
@@ -174,7 +268,7 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 			})
 			if vErr == nil && strings.TrimSpace(aiRes.Content) != "" {
 				raw := json.RawMessage(extractJSON(aiRes.Content))
-				if resp, pErr := parseAndNormalizeChatPlan(raw, p, body.Selected, "site"); pErr == nil {
+				if resp, pErr := parseAndNormalizeChatPlanWithOptions(raw, p, body.Selected, "site", parseOpts); pErr == nil {
 					return resp, nil
 				}
 			} else if limit, ok := parseVisionImageLimitError(vErr); ok && len(refDataURLs) > 1 {
@@ -185,8 +279,8 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 				}
 			}
 		}
-		if route.Model != "" {
-			msgs := buildChatPlanMessages(p, snap, body)
+		if route.Model != "" || allowClarify || body.ClarifyChoices != nil {
+			msgs := buildChatPlanMessagesWithAssets(p, snap, body, assetChars)
 			aiRes, cErr := s.Site.AIChat(r.Context(), site.AIChatRequest{
 				Capability:   "text",
 				Model:        route.Model,
@@ -194,15 +288,21 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 				JSONMode:     true,
 				FeatureScope: "studio_plan",
 			})
-			if cErr != nil {
-				return nil, cErr
-			}
-			raw := json.RawMessage(extractJSON(firstStr(aiRes.Content, aiRes.Text)))
-			resp, pErr := parseAndNormalizeChatPlan(raw, p, body.Selected, "site")
-			if pErr != nil {
+			if cErr == nil && strings.TrimSpace(firstStr(aiRes.Content, aiRes.Text)) != "" {
+				raw := json.RawMessage(extractJSON(firstStr(aiRes.Content, aiRes.Text)))
+				resp, pErr := parseAndNormalizeChatPlanWithOptions(raw, p, body.Selected, "site", parseOpts)
+				if pErr == nil {
+					return resp, nil
+				}
+				if route.Model != "" {
+					return nil, bad("官方智能文字服务返回的主题规划无法解析")
+				}
+			} else if route.Model != "" {
+				if cErr != nil {
+					return nil, cErr
+				}
 				return nil, bad("官方智能文字服务返回的主题规划无法解析")
 			}
-			return resp, nil
 		}
 		hist := make([]map[string]string, 0, len(body.History))
 		start := 0
@@ -235,6 +335,24 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 			selectedPayload["skipColor"] = true
 			selectedPayload["colorEnabled"] = false
 		}
+		// Forward non-hidden style1Traits / customStyle when falling back to handraw-web /api/studio/chat-plan (#970).
+		if strings.TrimSpace(body.Selected.Style1) != "" {
+			if st1, ok := resolveStyleFromSnapshot(p, snap, body.Selected.Style1); ok && !st1.PromptHidden && !st1.SiteModelOnly {
+				rawTraits := strings.TrimSpace(firstStr(st1.Traits, st1.Description))
+				if st1.Traits != "" && st1.Description != "" && !strings.Contains(st1.Traits, st1.Description) {
+					rawTraits = strings.TrimSpace(st1.Traits) + "；" + strings.TrimSpace(st1.Description)
+				}
+				if traits := firstNRunes(rawTraits, 240); traits != "" {
+					selectedPayload["style1Traits"] = traits
+				}
+				if name := firstStr(st1.NameZh, st1.GenerationName); name != "" {
+					selectedPayload["style1Name"] = name
+				}
+				if st1.IsMine || strings.EqualFold(strings.TrimSpace(st1.Source), "mine") || strings.HasPrefix(strings.ToUpper(strings.TrimSpace(st1.Number)), "MY-S-") {
+					selectedPayload["customStyle"] = true
+				}
+			}
+		}
 		siteMsg := body.Message
 		if body.TargetCount >= 2 {
 			siteMsg = fmt.Sprintf("请将以下小红书选题拆分为 %d 张连贯图文分镜大纲（封面+干货内页+总结收藏卡，每页配简短清晰的画面大字）：%s", body.TargetCount, body.Message)
@@ -247,11 +365,20 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 		if body.DesignRequest {
 			req["designRequest"] = true
 		}
+		if allowClarify {
+			req["allowClarify"] = true
+		}
+		if body.SkipClarify {
+			req["skipClarify"] = true
+		}
+		if body.ClarifyChoices != nil {
+			req["clarifyChoices"] = body.ClarifyChoices
+		}
 		raw, err := s.Site.ChatPlan(r.Context(), req)
 		if err != nil {
 			return nil, err
 		}
-		resp, err := parseAndNormalizeChatPlan(raw, p, body.Selected, "site")
+		resp, err := parseAndNormalizeChatPlanWithOptions(raw, p, body.Selected, "site", parseOpts)
 		if err != nil {
 			return nil, err
 		}
@@ -294,6 +421,7 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 		resp := &chatPlanResponse{
 			OK:            true,
 			Source:        "site",
+			Status:        "ready",
 			Intent:        "multi",
 			DesignRequest: true,
 			Reply:         fmt.Sprintf("已规划 %d 张系列主题方案，你可以直接生成或微调单张内容。", len(items)),
@@ -305,10 +433,10 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 
 	planWithProvider := func(tp settings.Provider, model string) (*chatPlanResponse, error) {
 		if len(refDataURLs) > 0 && providerModelSupportsVision(tp, model) {
-			vMsgs := buildChatPlanMessagesWithRefs(p, snap, body, refDataURLs)
+			vMsgs := buildChatPlanMessagesWithRefsAndAssets(p, snap, body, refDataURLs, assetChars)
 			if vReply, vErr := providers.Chat(r.Context(), tp, model, vMsgs, true); vErr == nil {
 				vRaw := json.RawMessage(extractJSON(vReply))
-				if vResp, pErr := parseAndNormalizeChatPlan(vRaw, p, body.Selected, "provider"); pErr == nil {
+				if vResp, pErr := parseAndNormalizeChatPlanWithOptions(vRaw, p, body.Selected, "provider", parseOpts); pErr == nil {
 					return vResp, nil
 				}
 			} else if limit, ok := parseVisionImageLimitError(vErr); ok && len(refDataURLs) > 1 {
@@ -319,13 +447,13 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 				}
 			}
 		}
-		msgs := buildChatPlanMessages(p, snap, body)
+		msgs := buildChatPlanMessagesWithAssets(p, snap, body, assetChars)
 		reply, err := providers.Chat(r.Context(), tp, model, msgs, true)
 		if err != nil {
 			return nil, err
 		}
 		raw := json.RawMessage(extractJSON(reply))
-		resp, err := parseAndNormalizeChatPlan(raw, p, body.Selected, "provider")
+		resp, err := parseAndNormalizeChatPlanWithOptions(raw, p, body.Selected, "provider", parseOpts)
 		if err != nil {
 			return nil, bad("自定义文本模型返回的主题规划无法解析")
 		}
@@ -333,7 +461,7 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 	}
 
 	planWithHarness := func() (*chatPlanResponse, error) {
-		msgs := buildChatPlanMessages(p, snap, body)
+		msgs := buildChatPlanMessagesWithAssets(p, snap, body, assetChars)
 		if len(refLocalPaths) > 0 {
 			hMsgs := make([]harnesses.Message, 0, len(msgs))
 			for _, m := range msgs {
@@ -351,7 +479,7 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 				Model:    route.HarnessSubModel,
 			}); hErr == nil {
 				hRaw := json.RawMessage(extractJSON(hRes.Text))
-				if hResp, pErr := parseAndNormalizeChatPlan(hRaw, p, body.Selected, "harness"); pErr == nil {
+				if hResp, pErr := parseAndNormalizeChatPlanWithOptions(hRaw, p, body.Selected, "harness", parseOpts); pErr == nil {
 					return hResp, nil
 				}
 			}
@@ -361,7 +489,7 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 			return nil, err
 		}
 		raw := json.RawMessage(extractJSON(res.Text))
-		resp, err := parseAndNormalizeChatPlan(raw, p, body.Selected, "harness")
+		resp, err := parseAndNormalizeChatPlanWithOptions(raw, p, body.Selected, "harness", parseOpts)
 		if err != nil {
 			return nil, bad("本地 Harness 返回的主题规划无法解析")
 		}
@@ -371,6 +499,14 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 	applyOverrides := func(res *chatPlanResponse, err error) (*chatPlanResponse, error) {
 		if err != nil || res == nil {
 			return res, err
+		}
+		if res.Status == "clarify" && res.Clarify != nil && allowClarify {
+			finalizeChatPlanWithContext(res, p, snap, body.Selected, body.Message, chatPlanFinalizeContext{
+				AssetChars:     assetChars,
+				ClarifyChoices: body.ClarifyChoices,
+				AllowClarify:   allowClarify,
+			})
+			return res, nil
 		}
 		intent, designReq := resolvePlanIntent(res.Intent, len(res.Items), body.DesignRequest)
 		res.Intent = intent
@@ -396,7 +532,11 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 				}
 			}
 		}
-		finalizeChatPlanWithOverrides(res, p, snap, body.Selected, body.Message)
+		finalizeChatPlanWithContext(res, p, snap, body.Selected, body.Message, chatPlanFinalizeContext{
+			AssetChars:     assetChars,
+			ClarifyChoices: body.ClarifyChoices,
+			AllowClarify:   allowClarify,
+		})
 		if body.TargetCount >= 2 {
 			ensureXHSSuiteRecipeDefaults(res, p, body.Selected, body.Message)
 		}
@@ -505,7 +645,271 @@ func normalizeChatRatio(r, fallback string) string {
 	return "3:4"
 }
 
+// isRealisticOrMinimalCustomStyle reports whether a style carries realistic,
+// architectural, photographic, or minimal no-sticker/no-small-text constraints
+// that conflict with forced IG-* card templates and extra C-* color overrides (#970).
+// Built-in hand-drawn styles (e.g. FA-002 "极简手绘线条") must NOT trigger this
+// merely for mentioning "极简"; only custom/mine styles or explicit photo/realistic/
+// no-sticker/no-small-text styles match.
+func isRealisticOrMinimalCustomStyle(st resources.Style) bool {
+	hay := strings.ToLower(strings.Join([]string{
+		st.NameZh, st.GenerationName, st.Traits, st.Description,
+		st.GroupZh, st.Group, strings.Join(st.Tags, " "),
+	}, " "))
+	if strings.TrimSpace(hay) == "" {
+		return false
+	}
+	for _, kw := range []string{
+		"实景", "摄影", "无小字", "无贴纸", "不要贴纸", "禁止贴纸",
+		"建筑", "装修", "照片", "实拍", "纪实", "无装饰", "去装饰", "不加贴纸",
+		"固定配色", "photoreal", "architecture", "photography",
+	} {
+		if strings.Contains(hay, kw) {
+			return true
+		}
+	}
+	isCustom := st.IsMine ||
+		strings.EqualFold(strings.TrimSpace(st.Source), "mine") ||
+		strings.HasPrefix(strings.ToUpper(strings.TrimSpace(st.Number)), "MY-S-")
+	if isCustom {
+		for _, kw := range []string{"极简", "minimalist"} {
+			if strings.Contains(hay, kw) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func detectSelectedRealisticMinimalStyle(p *resources.Pack, snap communityCatalogSnapshot, sel chatPlanSelected) (bool, resources.Style) {
+	for _, code := range []string{sel.Style1, sel.Style2} {
+		if strings.TrimSpace(code) == "" {
+			continue
+		}
+		if st, ok := resolveStyleFromSnapshot(p, snap, code); ok && isRealisticOrMinimalCustomStyle(st) {
+			return true, st
+		}
+	}
+	return false, resources.Style{}
+}
+
+var (
+	reGreetingLead = regexp.MustCompile(`^(?:你好|您好|大家好|哈喽|嗨|各位好|各位朋友|朋友们)[，,！!。.\s]*`)
+	reSelfIntro    = regexp.MustCompile(`^(?:我是|这里是|今天我是|我叫)[^，,。.\n！!]{1,14}[，,。.\s]*`)
+	reTalkLead     = regexp.MustCompile(`^(?:今天(?:来聊聊|分享|给大家讲讲|给大家聊聊|聊聊|说说|讲讲)|本期(?:聊聊|分享|讲讲)|这期(?:聊聊|分享|讲讲))[：:，,\s]*`)
+)
+
+func cleanSeriesTitle(raw, fallbackMsg string) string {
+	strip := func(s string) string {
+		s = strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
+		if idx := strings.IndexByte(s, '\n'); idx >= 0 {
+			s = strings.TrimSpace(s[:idx])
+		}
+		s = strings.Trim(s, "《》\"'“”‘’【】[] ")
+		for i := 0; i < 3; i++ {
+			next := reGreetingLead.ReplaceAllString(s, "")
+			next = reSelfIntro.ReplaceAllString(next, "")
+			next = reTalkLead.ReplaceAllString(next, "")
+			next = strings.TrimSpace(strings.TrimLeft(next, "，,。.:：!！?？ "))
+			if next == s {
+				break
+			}
+			s = next
+		}
+		return firstNRunes(strings.TrimSpace(s), 18)
+	}
+	if t := strip(raw); t != "" {
+		return t
+	}
+	return strip(fallbackMsg)
+}
+
+func (s *Server) collectChatPlanAssetCharacters(maxCount int) []chatPlanAssetCharEntry {
+	if s == nil || s.DB == nil || maxCount <= 0 {
+		return nil
+	}
+	s.EnsureAssetKitsMigrated()
+	s.assetKitMu.Lock()
+	kits := s.listAssetKitsUnlocked()
+	s.assetKitMu.Unlock()
+	out := make([]chatPlanAssetCharEntry, 0, min(maxCount, 16))
+	for _, kit := range kits {
+		if kit == nil {
+			continue
+		}
+		for _, ch := range kit.Characters {
+			if len(out) >= maxCount {
+				return out
+			}
+			name := strings.TrimSpace(ch.Name)
+			if name == "" {
+				continue
+			}
+			refPath := ""
+			appearance := ""
+			if lk := ch.ActiveLook(); lk != nil {
+				appearance = strings.TrimSpace(lk.Appearance)
+				for _, sp := range lk.RefSpecs {
+					if rp := strings.TrimSpace(firstStr(sp.Path, sp.LocalPath)); rp != "" {
+						refPath = rp
+						break
+					}
+				}
+			}
+			if refPath == "" {
+				for _, sp := range ch.RefSpecs {
+					if rp := strings.TrimSpace(firstStr(sp.Path, sp.LocalPath)); rp != "" {
+						refPath = rp
+						break
+					}
+				}
+			}
+			if refPath == "" {
+				for _, lk := range ch.Looks {
+					for _, sp := range lk.RefSpecs {
+						if rp := strings.TrimSpace(firstStr(sp.Path, sp.LocalPath)); rp != "" {
+							refPath = rp
+							break
+						}
+					}
+					if refPath != "" {
+						break
+					}
+				}
+			}
+			appearance = firstStr(appearance, strings.TrimSpace(ch.Appearance), strings.TrimSpace(ch.BaseFeatures))
+			out = append(out, chatPlanAssetCharEntry{
+				KitID:      kit.ID,
+				KitName:    kit.Name,
+				CharID:     ch.ID,
+				Name:       name,
+				Aliases:    append([]string(nil), ch.Aliases...),
+				Appearance: firstNRunes(appearance, 160),
+				HasImage:   refPath != "",
+				RefPath:    refPath,
+			})
+		}
+	}
+	// Also include standalone character-category refs if space remains.
+	for _, kit := range kits {
+		if kit == nil || len(out) >= maxCount {
+			break
+		}
+		for _, rf := range kit.Refs {
+			if len(out) >= maxCount {
+				return out
+			}
+			if !strings.EqualFold(strings.TrimSpace(rf.Category), "character") {
+				continue
+			}
+			name := strings.TrimSpace(rf.Name)
+			if name == "" {
+				continue
+			}
+			img := strings.TrimSpace(rf.Image)
+			out = append(out, chatPlanAssetCharEntry{
+				KitID:      kit.ID,
+				KitName:    kit.Name,
+				CharID:     rf.ID,
+				Name:       name,
+				Appearance: firstNRunes(strings.TrimSpace(rf.Note), 160),
+				HasImage:   img != "",
+				RefPath:    img,
+			})
+		}
+	}
+	return out
+}
+
+func matchAssetCharacterFromIndex(name, charID string, index []chatPlanAssetCharEntry) *chatPlanMatchedCharacter {
+	if len(index) == 0 {
+		return nil
+	}
+	wantID := strings.TrimSpace(charID)
+	wantName := strings.ToLower(strings.TrimSpace(name))
+	toMatched := func(e chatPlanAssetCharEntry) *chatPlanMatchedCharacter {
+		return &chatPlanMatchedCharacter{
+			KitID:      e.KitID,
+			KitName:    e.KitName,
+			CharID:     e.CharID,
+			Name:       e.Name,
+			Appearance: e.Appearance,
+			RefPath:    e.RefPath,
+			HasImage:   e.HasImage,
+		}
+	}
+	// 1. Exact CharID match.
+	if wantID != "" {
+		for _, e := range index {
+			if strings.EqualFold(strings.TrimSpace(e.CharID), wantID) {
+				return toMatched(e)
+			}
+		}
+	}
+	if wantName == "" {
+		return nil
+	}
+	// 2. Exact name match (prefer image-backed entry if duplicates exist).
+	var exactFallback *chatPlanMatchedCharacter
+	for _, e := range index {
+		if strings.ToLower(strings.TrimSpace(e.Name)) == wantName {
+			if e.HasImage {
+				return toMatched(e)
+			}
+			if exactFallback == nil {
+				exactFallback = toMatched(e)
+			}
+		}
+	}
+	if exactFallback != nil {
+		return exactFallback
+	}
+	// 3. Exact alias match.
+	var aliasFallback *chatPlanMatchedCharacter
+	for _, e := range index {
+		for _, al := range e.Aliases {
+			if strings.ToLower(strings.TrimSpace(al)) == wantName {
+				if e.HasImage {
+					return toMatched(e)
+				}
+				if aliasFallback == nil {
+					aliasFallback = toMatched(e)
+				}
+			}
+		}
+	}
+	if aliasFallback != nil {
+		return aliasFallback
+	}
+	// 4. Safe containment match for names >= 2 runes.
+	if len([]rune(wantName)) >= 2 {
+		var subFallback *chatPlanMatchedCharacter
+		for _, e := range index {
+			en := strings.ToLower(strings.TrimSpace(e.Name))
+			if len([]rune(en)) < 2 {
+				continue
+			}
+			if strings.Contains(en, wantName) || strings.Contains(wantName, en) {
+				if e.HasImage {
+					return toMatched(e)
+				}
+				if subFallback == nil {
+					subFallback = toMatched(e)
+				}
+			}
+		}
+		if subFallback != nil {
+			return subFallback
+		}
+	}
+	return nil
+}
+
 func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, body chatPlanRequest) []providers.ChatMessage {
+	return buildChatPlanMessagesWithAssets(p, snap, body, nil)
+}
+
+func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSnapshot, body chatPlanRequest, assetChars []chatPlanAssetCharEntry) []providers.ChatMessage {
 	allStyles := mergedCanvasStyles(p, snap)
 	byCode := make(map[string]resources.Style, len(allStyles))
 	for _, st := range allStyles {
@@ -513,12 +917,31 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 			byCode[k] = st
 		}
 	}
-	formatStyleEntry := func(st resources.Style) string {
+	selectedCodes := map[string]bool{}
+	for _, selCode := range []string{body.Selected.Style1, body.Selected.Style2} {
+		if k := strings.ToUpper(strings.TrimSpace(selCode)); k != "" {
+			selectedCodes[k] = true
+		}
+	}
+	formatStyleEntry := func(st resources.Style, isSelected bool) string {
 		name := firstStr(st.NameZh, st.GenerationName, st.Number)
 		if st.PromptHidden || st.SiteModelOnly {
 			return fmt.Sprintf("%s(%s)", st.Number, name)
 		}
-		trait := firstNRunes(strings.TrimSpace(firstStr(st.Traits, st.Description)), 20)
+		rawTrait := strings.TrimSpace(firstStr(st.Traits, st.Description))
+		if isSelected {
+			// Pass full traits/description (up to 240 runes) for user-selected styles so
+			// negative constraints ("禁止贴纸/无小字/实景/固定配色") reach the planner (#970).
+			if st.Traits != "" && st.Description != "" && !strings.Contains(st.Traits, st.Description) {
+				rawTrait = strings.TrimSpace(st.Traits) + "；" + strings.TrimSpace(st.Description)
+			}
+			trait := firstNRunes(rawTrait, 240)
+			if trait != "" {
+				return fmt.Sprintf("%s(%s)-%s", st.Number, name, trait)
+			}
+			return fmt.Sprintf("%s(%s)", st.Number, name)
+		}
+		trait := firstNRunes(rawTrait, 20)
 		if trait != "" {
 			return fmt.Sprintf("%s(%s)-%s", st.Number, name, trait)
 		}
@@ -526,6 +949,7 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 	}
 
 	var styleCatalog []string
+	var selectedStyleFullNotes []string
 	added := map[string]bool{}
 	addStyle := func(st resources.Style) {
 		k := strings.ToUpper(strings.TrimSpace(st.Number))
@@ -533,11 +957,16 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 			return
 		}
 		added[k] = true
-		styleCatalog = append(styleCatalog, formatStyleEntry(st))
+		isSel := selectedCodes[k]
+		entry := formatStyleEntry(st, isSel)
+		styleCatalog = append(styleCatalog, entry)
+		if isSel && !st.PromptHidden && !st.SiteModelOnly {
+			selectedStyleFullNotes = append(selectedStyleFullNotes, entry)
+		}
 	}
 
-	// Always include user-selected exclusive/community styles with their live name
-	// so the planner recognizes them without leaking stale static names (#212).
+	// Always include user-selected exclusive/community/custom styles with their live name
+	// and full traits (up to 240 chars) (#212, #970).
 	for _, selCode := range []string{body.Selected.Style1, body.Selected.Style2} {
 		if st, ok := byCode[strings.ToUpper(strings.TrimSpace(selCode))]; ok {
 			addStyle(st)
@@ -591,6 +1020,10 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 		}
 	}
 
+	realisticMinimal, realisticStyleObj := detectSelectedRealisticMinimalStyle(p, snap, body.Selected)
+	strictCustomStyle := realisticMinimal && body.Selected.Layout == "" && len(body.Selected.Colors) == 0 &&
+		(body.ClarifyChoices == nil || !strings.EqualFold(strings.TrimSpace(body.ClarifyChoices.StyleCompliance), "cards"))
+
 	multiTurnReminder := ""
 	if len(body.History) > 0 {
 		multiTurnReminder = "\n【多轮语义判别提醒】当前会话存在历史记录。请结合上下文语境准确区分：（a）只有当用户明显针对上一轮方案提修改（如“把背景换成海边”“第2张字少点”）时才设 intent=\"edit\"；（b）若用户发来一篇待拆分的笔记/多要点内容并要求分段输出图片，设 intent=\"multi\" 与 kind=\"multi\"；（c）若用户发来的是一段全新的独立单图画面、场景或长短提示词（即使文本内含“换”“改”“保留”等字眼，如台词“换位思考”），必须设 intent=\"preserve_input\" 并原样保留用户输入，严禁改写。"
@@ -602,7 +1035,87 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 		colorRule = "\n【主题色已关闭】用户已在界面关闭主题色开关：严禁推荐、补齐或填写任何主题色，common.colors 必须始终返回空数组 []，且不要在 items[].subject 中额外强加主题色编号。"
 		colorSchemaVal = "[]"
 		colorCatalogLine = ""
+	} else if strictCustomStyle {
+		colorRule = "\n【自定义实景/极简画风保护】用户已锁定的画风具备实景/摄影/极简/无贴纸/无小字等约束：不要强行分配 IG-* 信息图卡片版式，不要额外强加 C-* 主题色编号（用户未锁定主题色时 common.colors 保持 []），items[].layout 保持空字符串 \"\"，严格遵守该画风的负向约束（如禁止贴纸、无小字、不堆砌装饰框）。"
+		colorSchemaVal = "[]"
 	}
+
+	asrAndTitleRule := "\n【口播纠错、事实极性与干净标题硬约束】\n- 请始终在顶层输出干净的 seriesTitle（≤18字），务必去掉口播寒暄/自我介绍前缀（如“你好，我是…”“大家好…”“今天来聊聊…”），提炼真正的核心主题。\n- 若原文包含明显语音转写同音错字（如“全域混”→“全预混”、“壁瓜炉”→“壁挂炉”、“地暖管到”→“地暖管道”），请准确纠偏为正确专业术语。\n- 严禁篡改或反转任何型号字母、数字、单位或极性词（如“最高/最低”“大于/小于”“高于/低于”“开启/关闭”“有/无”“省气/费气”），核心事实必须 100% 忠于原文！"
+
+	allowClarify := body.AllowClarify && !body.SkipClarify && body.ClarifyChoices == nil
+	clarifyRule := ""
+	if allowClarify {
+		clarifyRule = `
+【前置轻量沟通模式（status="clarify"）】
+当前允许你在正式出大纲前先做一次简短确认，帮助用户避开返工。
+仅当出现以下至少一项高价值确认点时，返回 status="clarify"（items 为 []）并填写 clarify 对象：
+  (1) 文案中出现需要固定外形的出镜人物/角色（1 个或多个角色，例如博主本人、对话主角、配角）——优先对照下方「本地角色库索引」识别同名或别名角色，并在 clarify.characters 中逐个列出（绝不把多个角色合并为 1 条）；
+  (2) 用户选用了实景/摄影/极简/无贴纸类自定义画风，且当前为多图/干货选题，存在“保持极简实景 vs 叠加信息卡片”的排版取舍（填写 clarify.styleConflict）；
+  (3) 输入存在明显语音错别字（填写 clarify.asrFixes）或关键数字/型号/结论极性值得让用户扫一眼核对（填写 clarify.keyFacts）。
+若用户只是简单明确的单图请求、无角色/无冲突/无错字，则直接返回 status="ready" 与完整 items。
+严禁在 reply 或 clarify 的任何字段里提及价格、费用、元、¥、积分或成本数字！
+当返回 status="clarify" 时，严格按以下 JSON 结构返回：
+{
+  "status": "clarify",
+  "seriesTitle": "干净的系列标题（≤18字）",
+  "reply": "1-2句自然友好的简短说明（不含任何价格/积分词）",
+  "clarify": {
+    "summary": "一句话概括我对需求的理解",
+    "asrFixes": ["原错词 → 纠正词"],
+    "keyFacts": ["关键数字/型号/结论核对条目"],
+    "styleConflict": {
+      "styleId": "画风编号",
+      "styleName": "画风名称",
+      "reason": "冲突说明（如当前画风要求实景极简无贴纸，是否保持纯粹画面还是叠加信息卡片）",
+      "strictLabel": "严格保持极简实景",
+      "cardsLabel": "允许叠加信息卡片",
+      "defaultChoice": "strict"
+    },
+    "characters": [
+      {
+        "name": "角色名",
+        "roleHint": "主角/出镜博主/配角",
+        "importance": "lead" | "minor",
+        "suggestedAppearance": "具体年龄、发型、五官与常服外貌描写（30-60字）",
+        "defaultMode": "reuse" | "cast" | "text" | "none"
+      }
+    ]
+  },
+  "common": { "style1": "画风编号", "style2": "", "mode": "graphic-text", "ratio": "3:4", "colors": [] },
+  "items": []
+}`
+	} else {
+		clarifyRule = "\n【直接输出完整大纲】本次必须直接返回 status=\"ready\" 和完整的 items 列表，严禁返回 status=\"clarify\"。"
+	}
+
+	assetCatalogLine := ""
+	if len(assetChars) > 0 {
+		type compactChar struct {
+			KitID      string   `json:"kitId"`
+			KitName    string   `json:"kitName"`
+			CharID     string   `json:"charId"`
+			Name       string   `json:"name"`
+			Aliases    []string `json:"aliases,omitempty"`
+			Appearance string   `json:"appearance,omitempty"`
+			HasImage   bool     `json:"hasImage"`
+		}
+		compact := make([]compactChar, 0, len(assetChars))
+		for _, c := range assetChars {
+			compact = append(compact, compactChar{
+				KitID:      c.KitID,
+				KitName:    c.KitName,
+				CharID:     c.CharID,
+				Name:       c.Name,
+				Aliases:    c.Aliases,
+				Appearance: firstNRunes(c.Appearance, 80),
+				HasImage:   c.HasImage,
+			})
+		}
+		if b, err := json.Marshal(compact); err == nil {
+			assetCatalogLine = "\n本地角色库索引（最多40条，供角色匹配参考）：" + string(b)
+		}
+	}
+
 	sys := fmt.Sprintf(`你是「手绘风」主题策划与配方搭配助手。
 核心铁律（必须严格遵守）：
 1. 不要在提示词里设计画面！画面设计（构图、镜头视角、光影布局、人物动作姿态、道具摆设、前景中景背景细节、视觉隐喻）完全是生图模型的事情。
@@ -617,9 +1130,11 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
    - **严禁破坏空格与缩进对齐结构**：若原文包含树状图、词根分支图、流程图、表格或依赖行首空格/连续多空格上下对齐的排版文本，拆分到每页 items[i].subject 时必须**逐字逐空格原样保留每一行的行首缩进和行内连续空格**，严禁去掉行首空格或把多个空格压缩成单个空格！
    - 若只是单幅主题或单幅场景描述且无需拆图，设 kind="single"，items 只包含 1 项。
 4. 写主题（items[].subject）时绝对不要把画风考虑进去！无论用户锁定或推荐了什么画风（哪怕画风名称带有题材联想，如山海奇兽、赛博朋克、古风等），主题内容都必须 100%% 忠于用户输入，绝不允许为了迎合画风而改写、替换或偏移主题的题材、角色、时代背景或措辞；也不要在 items[].subject 里写入任何画风名称、风格特征或参数标签。若用户在 selected 中已经指定了 style1/style2/mode/ratio/colors/layout，必须尊重用户已选项；**唯一例外**：当用户本次需求中明确要求不要有文字/不要文字/不要字/无文字/不加字/纯图/不要文案/no text 时（排除“不要文字重叠/遮挡/错别字/太小/太多/乱码”等对文字质量的要求），即使 selected.mode 为 "graphic-text"，本次也必须将 common.mode 设为 "pure-image"、items[].displayCopy 留空 ""，非 Logo 场景 items[].layout 留空 ""。未指定画风时必须结合主题题材、受众与氛围从下方跨分组画风目录中挑选最契合的编号，严禁偷懒固定选列表第 1 个或 FA-002。无明确结构化版式需求时 items[].layout 优先留空 ""。
-5. 影调（tones）、情绪（moods）、留白（whitespace）、目标受众（audience）、业务场景（businessScene）属于左侧「更多设置」的用户自选项，Skill 严禁代填；若用户已填写则作为参考，未填写时不要输出或编造这些字段。%s%s
-6. 只返回严格 JSON，不要包含 Markdown 代码块或多余解释，结构如下：
+5. 影调（tones）、情绪（moods）、留白（whitespace）、目标受众（audience）、业务场景（businessScene）属于左侧「更多设置」的用户自选项，Skill 严禁代填；若用户已填写则作为参考，未填写时不要输出或编造这些字段。%s%s%s%s
+6. 只返回严格 JSON，不要包含 Markdown 代码块或多余解释，结构如下（不含任何价格/费用/积分词）：
 {
+  "status": "ready",
+  "seriesTitle": "干净的系列标题（≤18字，去掉问候语）",
   "intent": "preserve_input" | "design" | "edit" | "multi",
   "kind": "single" | "multi",
   "reply": "简短中文说明（1-2 句）",
@@ -635,15 +1150,16 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
       "index": 1,
       "role": "cover" | "body" | "summary",
       "title": "短标题（12字内）",
-      "subject": "原样主题或细化/拆分后的纯主题要点（严禁设计画面、构图、镜头或光影细节，不含画面文字字段）",
+      "subject": "原样主题或细化/拆分后的纯主题要点（每页独立自洽，写出出场角色全名与简短辨识特征，禁用她/他/两人/主角/对方/同上等裸代词；不含画面文字字段）",
       "displayCopy": "仅用户明确要求必现文字时填写，纯图模式留空",
       "layout": "无明确版式需求留空",
-      "ratio": "3:4"
+      "ratio": "3:4",
+      "characters": ["仅列出本页实际出镜的角色全名，无角色出镜时为空数组 []"]
     }
   ]
 }
 可选画风示例：%s
-可选图型示例：%s%s`,
+可选图型示例：%s%s%s`,
 		func() string {
 			if skipColor {
 				return ""
@@ -652,10 +1168,13 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 		}(),
 		multiTurnReminder,
 		colorRule,
+		asrAndTitleRule,
+		clarifyRule,
 		colorSchemaVal,
 		strings.Join(styleCatalog, "、"),
 		strings.Join(layoutCatalog, "、"),
 		colorCatalogLine,
+		assetCatalogLine,
 	)
 
 	msgs := []providers.ChatMessage{{Role: "system", Content: sys}}
@@ -673,9 +1192,61 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 	}
 	selJSON, _ := json.Marshal(body.Selected)
 	userContent := fmt.Sprintf("用户已选参数：%s\n用户需求：%s", string(selJSON), body.Message)
+	if len(selectedStyleFullNotes) > 0 {
+		userContent += "\n【用户已选画风完整特征与约束】" + strings.Join(selectedStyleFullNotes, " | ")
+	}
+	if realisticMinimal && realisticStyleObj.Number != "" && strictCustomStyle {
+		userContent += fmt.Sprintf("\n【画风冲突提醒】当前画风 %s(%s) 为实景/极简/去贴纸类型，请保持画面干净纯粹，不要强加 IG-* 卡片或多余 C-* 主题色。", realisticStyleObj.Number, firstStr(realisticStyleObj.NameZh, realisticStyleObj.GenerationName))
+	}
+	if body.ClarifyChoices != nil {
+		var cb strings.Builder
+		cb.WriteString("\n【用户已确认的前置设定（请 100% 严格执行，直接输出 status=\"ready\" 完整分镜大纲）】")
+		if len(body.ClarifyChoices.Characters) > 0 {
+			cb.WriteString("\n- 角色出镜与锁定策略（每页 items[i].characters 必须只列出该页实际出镜的角色全名，未出镜页填 []；每页 items[i].subject 必须写清角色全名与简短外貌/穿搭，严禁使用她/他/两人/主角/对方/同上等裸代词）：")
+			for _, ch := range body.ClarifyChoices.Characters {
+				mode := strings.ToLower(strings.TrimSpace(ch.Mode))
+				name := strings.TrimSpace(ch.Name)
+				if name == "" {
+					continue
+				}
+				app := strings.TrimSpace(ch.Appearance)
+				switch mode {
+				case "reuse", "cast":
+					if app != "" {
+						cb.WriteString(fmt.Sprintf("\n  · 角色「%s」：使用定妆参考图锁脸（外形设定：%s）", name, app))
+					} else {
+						cb.WriteString(fmt.Sprintf("\n  · 角色「%s」：使用定妆参考图锁脸", name))
+					}
+				case "text":
+					if app != "" {
+						cb.WriteString(fmt.Sprintf("\n  · 角色「%s」：纯文字锁定外形（每页出镜时必须完整保持该外形：%s）", name, app))
+					} else {
+						cb.WriteString(fmt.Sprintf("\n  · 角色「%s」：纯文字锁定外形", name))
+					}
+				case "none":
+					cb.WriteString(fmt.Sprintf("\n  · 角色「%s」：不出镜（严禁出现在任何页面的 subject 或 characters 中）", name))
+				}
+			}
+		}
+		switch strings.ToLower(strings.TrimSpace(body.ClarifyChoices.StyleCompliance)) {
+		case "strict":
+			cb.WriteString("\n- 画风排版策略：严格遵循当前画风的极简/实景约束，严禁强行分配 IG-* 信息图卡片版式或额外 C-* 主题色，items[].layout 留空 \"\"，common.colors 留空 []。")
+		case "cards":
+			cb.WriteString("\n- 画风排版策略：用户明确允许在当前画风下叠加结构化信息卡片排版（可按需搭配合适的信息卡片图型）。")
+		}
+		if len(body.ClarifyChoices.KeyFacts) > 0 {
+			cb.WriteString("\n- 用户已核对的核心事实（严禁篡改数字、型号或反转极性）：" + strings.Join(body.ClarifyChoices.KeyFacts, "；"))
+		}
+		if note := strings.TrimSpace(body.ClarifyChoices.CustomNote); note != "" {
+			cb.WriteString("\n- 用户补充说明：" + note)
+		}
+		userContent += cb.String()
+	}
 	if body.TargetCount >= 2 {
 		colorGuidance := "主题色开关已关闭，common.colors 必须保持 []。"
-		if !skipColor {
+		if strictCustomStyle {
+			colorGuidance = "用户当前锁定了实景/极简类自定义画风且未锁定主题色，请保持 common.colors 为 []，不要强行叠加额外主题色。"
+		} else if !skipColor {
 			if len(body.Selected.Colors) > 0 {
 				colorGuidance = "用户已锁定主题色 " + strings.Join(body.Selected.Colors, "+") + "，common.colors 必须严格沿用。"
 			} else {
@@ -685,6 +1256,8 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 		layoutGuidance := "用户未锁定图型，请结合每页定位从上方图型目录中为每页搭配合适的排版图型编号填入 items[].layout：第 1 页 cover（封面）适合吸睛封面型（如 SC-008/SC-023/SC-001/SC-014）；中间页 body（干货分卡）与尾页 summary（总结/收藏清单卡）只要包含多条要点或清单，必须选用支持多要点信息展示的图型（如 IG-007 粗体标题标签小图卡、IG-003 多行左文右图信息图、IG-008 多路径流程步骤图、SC-010 上下双格标题列表卡、SC-014 留白驱动主视觉信息卡、SC-020 一大一组非对称信息卡、IG-032 手绘编辑式知识信息图），严禁为多要点内容页或清单总结页分配 SC-016/SC-008/SC-001/SC-002/SC-024 等极简单句封面图型！"
 		if strings.TrimSpace(body.Selected.Layout) != "" {
 			layoutGuidance = "用户已锁定图型 " + strings.TrimSpace(body.Selected.Layout) + "，所有页的 items[].layout 必须统一填为该图型编号。"
+		} else if strictCustomStyle {
+			layoutGuidance = "用户当前锁定了实景/极简类自定义画风且未锁定图型：请将 items[].layout 留空 \"\"，严禁强行套用 IG-* 多点信息卡片或贴纸类版式。"
 		}
 		styleGuidance := "用户未锁定画风，请从上方画风目录挑选最契合该小红书选题调性的画风编号填入 common.style1。"
 		if strings.TrimSpace(body.Selected.Style1) != "" {
@@ -696,8 +1269,8 @@ func buildChatPlanMessages(p *resources.Pack, snap communityCatalogSnapshot, bod
 	return msgs
 }
 
-func buildChatPlanMessagesWithRefs(p *resources.Pack, snap communityCatalogSnapshot, body chatPlanRequest, dataURLs []string) []providers.ChatMessage {
-	msgs := buildChatPlanMessages(p, snap, body)
+func buildChatPlanMessagesWithRefsAndAssets(p *resources.Pack, snap communityCatalogSnapshot, body chatPlanRequest, dataURLs []string, assetChars []chatPlanAssetCharEntry) []providers.ChatMessage {
+	msgs := buildChatPlanMessagesWithAssets(p, snap, body, assetChars)
 	if len(dataURLs) == 0 || len(msgs) == 0 {
 		return msgs
 	}
@@ -823,52 +1396,354 @@ func encodeRefThumbnailsDetailed(refPaths []string, maxCount, maxEdge, quality i
 	return dataURLs, localPaths, errs
 }
 
+type chatPlanParseOptions struct {
+	AllowClarify          bool
+	AssetChars            []chatPlanAssetCharEntry
+	RealisticMinimalStyle bool
+	RealisticStyleObj     resources.Style
+	ClarifyChoices        *chatPlanClarifyChoices
+	TargetCount           int
+}
+
+type chatPlanFinalizeContext struct {
+	AssetChars     []chatPlanAssetCharEntry
+	ClarifyChoices *chatPlanClarifyChoices
+	AllowClarify   bool
+}
+
+func normalizeClarifyCharacterMode(raw string, matched *chatPlanMatchedCharacter) string {
+	m := strings.ToLower(strings.TrimSpace(raw))
+	switch m {
+	case "reuse", "cast", "text", "none":
+	default:
+		m = ""
+	}
+	if matched != nil && matched.HasImage {
+		if m == "" || m == "cast" {
+			return "reuse"
+		}
+		return m
+	}
+	if matched != nil && !matched.HasImage {
+		if m == "" || m == "reuse" {
+			return "text"
+		}
+		return m
+	}
+	if m == "" || m == "reuse" {
+		return "text"
+	}
+	return m
+}
+
+var (
+	reClarifyPriceParen = regexp.MustCompile(`(?i)[（(][^）)\n]*(?:[¥￥]\s*\d|\d+(?:\.\d+)?\s*(?:元|块钱|积分|点数)|扣费|收费|计费|费用|价格)[^）)\n]*[）)]`)
+	reClarifyPriceAmt   = regexp.MustCompile(`(?i)(?:大约|预计|大概|仅需|需要|每张|单张|约|需|共)?\s*(?:[¥￥]\s*\d+(?:\.\d+)?(?:\s*元)?|\d+(?:\.\d+)?\s*(?:元|块钱|积分|点数))(?:\s*[/／]\s*(?:张|次|个))?`)
+	reClarifyFeeTerm    = regexp.MustCompile(`(?:不?扣费|免费额度|需?收费|额外计费|计费标准|参考价格|[¥￥]|积分)`)
+	reClarifyDupPunct   = regexp.MustCompile(`([，,、；;])\s*[，,、；;]+`)
+	reClarifySpacePunct = regexp.MustCompile(`\s+([，,。；;！!？?])`)
+)
+
+// scrubClarifyPriceText deterministically removes any hallucinated currency,
+// yuan, credit, or billing phrasing from clarify cards and replies (#970).
+func scrubClarifyPriceText(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	s = reClarifyPriceParen.ReplaceAllString(s, "")
+	s = reClarifyPriceAmt.ReplaceAllString(s, "")
+	s = reClarifyFeeTerm.ReplaceAllString(s, "")
+	s = reClarifySpacePunct.ReplaceAllString(s, "$1")
+	s = reClarifyDupPunct.ReplaceAllString(s, "$1")
+	s = strings.TrimSpace(strings.TrimLeft(s, "，,、；; "))
+	s = strings.TrimSpace(strings.TrimRight(s, "，,、；; "))
+	return s
+}
+
+func scrubClarifyStringSlice(list []string, maxLen int) []string {
+	cleaned := cleanStringList(list, maxLen)
+	if len(cleaned) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(cleaned))
+	for _, item := range cleaned {
+		if s := scrubClarifyPriceText(item); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func enrichClarifyPayload(cl *chatPlanClarify, opts chatPlanParseOptions, sel chatPlanSelected) {
+	if cl == nil {
+		return
+	}
+	cl.Summary = scrubClarifyPriceText(cl.Summary)
+	cl.ASRFixes = scrubClarifyStringSlice(cl.ASRFixes, 16)
+	cl.KeyFacts = scrubClarifyStringSlice(cl.KeyFacts, 16)
+	if len(cl.Characters) > 0 {
+		outChars := make([]chatPlanClarifyCharacter, 0, len(cl.Characters))
+		seenName := map[string]bool{}
+		for i, ch := range cl.Characters {
+			name := strings.TrimSpace(ch.Name)
+			if name == "" {
+				continue
+			}
+			key := strings.ToLower(name)
+			if seenName[key] {
+				continue
+			}
+			seenName[key] = true
+			ch.Name = name
+			ch.RoleHint = scrubClarifyPriceText(ch.RoleHint)
+			imp := strings.ToLower(strings.TrimSpace(ch.Importance))
+			if imp != "lead" && imp != "minor" {
+				if i == 0 {
+					imp = "lead"
+				} else {
+					imp = "minor"
+				}
+			}
+			ch.Importance = imp
+			hintCharID := ""
+			if ch.Matched != nil {
+				hintCharID = strings.TrimSpace(ch.Matched.CharID)
+			}
+			// Always match deterministically from local AssetKit index so refPath/kitId/charId/hasImage are exact (#970).
+			if matched := matchAssetCharacterFromIndex(name, hintCharID, opts.AssetChars); matched != nil {
+				ch.Matched = matched
+				if strings.TrimSpace(ch.SuggestedAppearance) == "" && strings.TrimSpace(matched.Appearance) != "" {
+					ch.SuggestedAppearance = matched.Appearance
+				}
+			} else {
+				ch.Matched = nil
+			}
+			ch.SuggestedAppearance = scrubClarifyPriceText(ch.SuggestedAppearance)
+			ch.DefaultMode = normalizeClarifyCharacterMode(ch.DefaultMode, ch.Matched)
+			outChars = append(outChars, ch)
+		}
+		cl.Characters = outChars
+	}
+	if cl.StyleConflict == nil && opts.RealisticMinimalStyle && sel.Layout == "" && len(sel.Colors) == 0 && opts.TargetCount >= 2 {
+		stName := firstStr(opts.RealisticStyleObj.NameZh, opts.RealisticStyleObj.GenerationName, opts.RealisticStyleObj.Number)
+		cl.StyleConflict = &chatPlanStyleConflict{
+			StyleID:       opts.RealisticStyleObj.Number,
+			StyleName:     stName,
+			Reason:        fmt.Sprintf("当前所选画风「%s」偏向极简实景风格，是否严格保持纯粹画面，还是允许叠加多要点信息卡片？", stName),
+			StrictLabel:   "严格保持极简实景",
+			CardsLabel:    "允许叠加信息卡片",
+			DefaultChoice: "strict",
+		}
+	} else if cl.StyleConflict != nil {
+		cl.StyleConflict.StyleID = firstStr(strings.TrimSpace(cl.StyleConflict.StyleID), opts.RealisticStyleObj.Number)
+		cl.StyleConflict.StyleName = firstStr(strings.TrimSpace(cl.StyleConflict.StyleName), opts.RealisticStyleObj.NameZh, opts.RealisticStyleObj.GenerationName)
+		cl.StyleConflict.Reason = scrubClarifyPriceText(cl.StyleConflict.Reason)
+		cl.StyleConflict.StrictLabel = firstStr(scrubClarifyPriceText(cl.StyleConflict.StrictLabel), "严格保持极简实景")
+		cl.StyleConflict.CardsLabel = firstStr(scrubClarifyPriceText(cl.StyleConflict.CardsLabel), "允许叠加信息卡片")
+		dc := strings.ToLower(strings.TrimSpace(cl.StyleConflict.DefaultChoice))
+		if dc != "cards" {
+			dc = "strict"
+		}
+		cl.StyleConflict.DefaultChoice = dc
+	}
+}
+
+func buildCharacterAnchorsFromChoices(choices *chatPlanClarifyChoices, assetChars []chatPlanAssetCharEntry) ([]chatPlanCharacterAnchor, map[string]bool) {
+	if choices == nil || len(choices.Characters) == 0 {
+		return nil, nil
+	}
+	excluded := map[string]bool{}
+	anchors := make([]chatPlanCharacterAnchor, 0, len(choices.Characters))
+	seen := map[string]bool{}
+	for _, ch := range choices.Characters {
+		name := strings.TrimSpace(ch.Name)
+		if name == "" {
+			continue
+		}
+		mode := strings.ToLower(strings.TrimSpace(ch.Mode))
+		if mode == "none" {
+			excluded[strings.ToLower(name)] = true
+			continue
+		}
+		switch mode {
+		case "reuse", "cast", "text":
+		default:
+			if strings.TrimSpace(ch.RefPath) != "" {
+				mode = "reuse"
+			} else {
+				mode = "text"
+			}
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		anchor := chatPlanCharacterAnchor{
+			Name:       name,
+			Mode:       mode,
+			KitID:      strings.TrimSpace(ch.KitID),
+			CharID:     strings.TrimSpace(ch.CharID),
+			RefPath:    strings.TrimSpace(ch.RefPath),
+			Appearance: strings.TrimSpace(ch.Appearance),
+		}
+		if matched := matchAssetCharacterFromIndex(name, anchor.CharID, assetChars); matched != nil {
+			if anchor.KitID == "" {
+				anchor.KitID = matched.KitID
+			}
+			if anchor.CharID == "" {
+				anchor.CharID = matched.CharID
+			}
+			if anchor.RefPath == "" && mode == "reuse" && matched.HasImage {
+				anchor.RefPath = matched.RefPath
+			}
+			if anchor.Appearance == "" {
+				anchor.Appearance = matched.Appearance
+			}
+		}
+		if mode == "reuse" && anchor.RefPath == "" {
+			anchor.Mode = "text"
+		}
+		anchors = append(anchors, anchor)
+	}
+	return anchors, excluded
+}
+
 func parseAndNormalizeChatPlan(raw json.RawMessage, p *resources.Pack, sel chatPlanSelected, source string) (*chatPlanResponse, error) {
+	return parseAndNormalizeChatPlanWithOptions(raw, p, sel, source, chatPlanParseOptions{})
+}
+
+func parseAndNormalizeChatPlanWithOptions(raw json.RawMessage, p *resources.Pack, sel chatPlanSelected, source string, opts chatPlanParseOptions) (*chatPlanResponse, error) {
+	type rawStyleConflict struct {
+		StyleID       string `json:"styleId"`
+		StyleCode     string `json:"styleCode"`
+		StyleName     string `json:"styleName"`
+		Reason        string `json:"reason"`
+		Message       string `json:"message"`
+		StrictLabel   string `json:"strictLabel"`
+		CardsLabel    string `json:"cardsLabel"`
+		DefaultChoice string `json:"defaultChoice"`
+		DefaultMode   string `json:"defaultMode"`
+	}
+	type rawClarifyPayload struct {
+		Summary       string                     `json:"summary"`
+		ASRFixes      []string                   `json:"asrFixes"`
+		KeyFacts      []string                   `json:"keyFacts"`
+		StyleConflict *rawStyleConflict          `json:"styleConflict"`
+		Characters    []chatPlanClarifyCharacter `json:"characters"`
+	}
+	type rawCharacterAnchor struct {
+		Name         string `json:"name"`
+		Mode         string `json:"mode"`
+		KitID        string `json:"kitId"`
+		CharID       string `json:"charId"`
+		AssetID      string `json:"assetId"`
+		RefPath      string `json:"refPath"`
+		ImageURL     string `json:"imageUrl"`
+		Appearance   string `json:"appearance"`
+		NeedsCasting bool   `json:"needsCasting"`
+	}
 	var parsed struct {
-		OK            bool   `json:"ok"`
-		Source        string `json:"source"`
-		Intent        string `json:"intent"`
-		DesignRequest *bool  `json:"designRequest"`
-		StyleLocked   bool   `json:"styleLocked"`
-		Kind          string `json:"kind"`
-		Reply         string `json:"reply"`
-		Common      struct {
-			Style1        string   `json:"style1"`
-			Style1Name    string   `json:"style1Name"`
-			Style2        string   `json:"style2"`
-			Style2Name    string   `json:"style2Name"`
-			Mode          string   `json:"mode"`
-			Ratio         string   `json:"ratio"`
-			Colors        []string `json:"colors"`
-			Color         string   `json:"color"`
-			ColorNames    []string `json:"colorNames"`
-			Tones         []string `json:"tones"`
-			Tone          string   `json:"tone"`
-			Moods         []string `json:"moods"`
-			Mood          string   `json:"mood"`
-			Whitespace    string   `json:"whitespace"`
-			Audience      string   `json:"audience"`
-			BusinessScene string   `json:"businessScene"`
+		OK               bool                 `json:"ok"`
+		Source           string               `json:"source"`
+		Status           string               `json:"status"`
+		Intent           string               `json:"intent"`
+		DesignRequest    *bool                `json:"designRequest"`
+		StyleLocked      bool                 `json:"styleLocked"`
+		Kind             string               `json:"kind"`
+		SeriesTitle      string               `json:"seriesTitle"`
+		Reply            string               `json:"reply"`
+		Clarify          *rawClarifyPayload   `json:"clarify"`
+		CharacterAnchors []rawCharacterAnchor `json:"characterAnchors"`
+		Common           struct {
+			Style1                  string   `json:"style1"`
+			Style1Name              string   `json:"style1Name"`
+			Style2                  string   `json:"style2"`
+			Style2Name              string   `json:"style2Name"`
+			Mode                    string   `json:"mode"`
+			Ratio                   string   `json:"ratio"`
+			Colors                  []string `json:"colors"`
+			Color                   string   `json:"color"`
+			ColorNames              []string `json:"colorNames"`
+			Tones                   []string `json:"tones"`
+			Tone                    string   `json:"tone"`
+			Moods                   []string `json:"moods"`
+			Mood                    string   `json:"mood"`
+			Whitespace              string   `json:"whitespace"`
+			Audience                string   `json:"audience"`
+			BusinessScene           string   `json:"businessScene"`
+			SeriesTitle             string   `json:"seriesTitle"`
+			DisableCoverAnchor      bool     `json:"disableCoverAnchor"`
+			SuppressMultiPointCards bool     `json:"suppressMultiPointCards"`
 		} `json:"common"`
 		Items []struct {
-			Index       int    `json:"index"`
-			Role        string `json:"role"`
-			Title       string `json:"title"`
-			Subject     string `json:"subject"`
-			Theme       string `json:"theme"`
-			Prompt      string `json:"prompt"`
-			DisplayCopy string `json:"displayCopy"`
-			Text        string `json:"text"`
-			Layout      string `json:"layout"`
-			LayoutName  string `json:"layoutName"`
-			Ratio       string `json:"ratio"`
-			Mood        string `json:"mood"`
+			Index       int      `json:"index"`
+			Role        string   `json:"role"`
+			Title       string   `json:"title"`
+			Subject     string   `json:"subject"`
+			Theme       string   `json:"theme"`
+			Prompt      string   `json:"prompt"`
+			DisplayCopy string   `json:"displayCopy"`
+			Text        string   `json:"text"`
+			Layout      string   `json:"layout"`
+			LayoutName  string   `json:"layoutName"`
+			Ratio       string   `json:"ratio"`
+			Mood        string   `json:"mood"`
+			Characters  []string `json:"characters"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, err
 	}
-	if len(parsed.Items) == 0 {
+	var normClarify *chatPlanClarify
+	if parsed.Clarify != nil {
+		normClarify = &chatPlanClarify{
+			Summary:    parsed.Clarify.Summary,
+			ASRFixes:   parsed.Clarify.ASRFixes,
+			KeyFacts:   parsed.Clarify.KeyFacts,
+			Characters: parsed.Clarify.Characters,
+		}
+		if sc := parsed.Clarify.StyleConflict; sc != nil {
+			normClarify.StyleConflict = &chatPlanStyleConflict{
+				StyleID:       firstStr(sc.StyleID, sc.StyleCode),
+				StyleName:     sc.StyleName,
+				Reason:        firstStr(sc.Reason, sc.Message),
+				StrictLabel:   sc.StrictLabel,
+				CardsLabel:    sc.CardsLabel,
+				DefaultChoice: firstStr(sc.DefaultChoice, sc.DefaultMode),
+			}
+		}
+	}
+	var normAnchors []chatPlanCharacterAnchor
+	for _, ra := range parsed.CharacterAnchors {
+		name := strings.TrimSpace(ra.Name)
+		if name == "" {
+			continue
+		}
+		refPath := firstStr(strings.TrimSpace(ra.RefPath), strings.TrimSpace(ra.ImageURL))
+		mode := strings.ToLower(strings.TrimSpace(ra.Mode))
+		if mode != "reuse" && mode != "cast" && mode != "text" {
+			if refPath != "" {
+				mode = "reuse"
+			} else if ra.NeedsCasting {
+				mode = "cast"
+			} else {
+				mode = "text"
+			}
+		}
+		normAnchors = append(normAnchors, chatPlanCharacterAnchor{
+			Name:       name,
+			Mode:       mode,
+			KitID:      strings.TrimSpace(ra.KitID),
+			CharID:     firstStr(strings.TrimSpace(ra.CharID), strings.TrimSpace(ra.AssetID)),
+			RefPath:    refPath,
+			Appearance: strings.TrimSpace(ra.Appearance),
+		})
+	}
+	status := strings.ToLower(strings.TrimSpace(parsed.Status))
+	isClarify := opts.AllowClarify && status == "clarify" && normClarify != nil
+	if !isClarify && len(parsed.Items) == 0 {
 		return nil, bad("规划未返回任何画面条目")
 	}
 	colors := parsed.Common.Colors
@@ -893,28 +1768,48 @@ func parseAndNormalizeChatPlan(raw json.RawMessage, p *resources.Pack, sel chatP
 	}
 	rawMode := strings.ToLower(strings.TrimSpace(parsed.Common.Mode))
 	llmRequestedPure := rawMode == "pure" || rawMode == "pure-image" || rawMode == "pure_image"
+	seriesTitle := firstStr(strings.TrimSpace(parsed.SeriesTitle), strings.TrimSpace(parsed.Common.SeriesTitle))
 	resp := &chatPlanResponse{
-		OK:     true,
-		Source: source,
-		Intent: parsedIntent,
-		Kind:   parsed.Kind,
-		Reply:  strings.TrimSpace(parsed.Reply),
+		OK:               true,
+		Source:           source,
+		Status:           "ready",
+		Intent:           parsedIntent,
+		Kind:             parsed.Kind,
+		SeriesTitle:      seriesTitle,
+		Reply:            strings.TrimSpace(parsed.Reply),
+		CharacterAnchors: normAnchors,
 		Common: chatPlanCommon{
-			Style1:        strings.TrimSpace(parsed.Common.Style1),
-			Style1Name:    strings.TrimSpace(parsed.Common.Style1Name),
-			Style2:        strings.TrimSpace(parsed.Common.Style2),
-			Style2Name:    strings.TrimSpace(parsed.Common.Style2Name),
-			Mode:          strings.TrimSpace(parsed.Common.Mode),
-			ModeOverride:  llmRequestedPure && normalizeChatMode(sel.Mode) == "graphic-text",
-			Ratio:         strings.TrimSpace(parsed.Common.Ratio),
-			Colors:        colors,
-			ColorNames:    parsed.Common.ColorNames,
-			Tones:         tones,
-			Moods:         moods,
-			Whitespace:    strings.TrimSpace(parsed.Common.Whitespace),
-			Audience:      strings.TrimSpace(parsed.Common.Audience),
-			BusinessScene: strings.TrimSpace(parsed.Common.BusinessScene),
+			Style1:                  strings.TrimSpace(parsed.Common.Style1),
+			Style1Name:              strings.TrimSpace(parsed.Common.Style1Name),
+			Style2:                  strings.TrimSpace(parsed.Common.Style2),
+			Style2Name:              strings.TrimSpace(parsed.Common.Style2Name),
+			Mode:                    strings.TrimSpace(parsed.Common.Mode),
+			ModeOverride:            llmRequestedPure && normalizeChatMode(sel.Mode) == "graphic-text",
+			Ratio:                   strings.TrimSpace(parsed.Common.Ratio),
+			Colors:                  colors,
+			ColorNames:              parsed.Common.ColorNames,
+			Tones:                   tones,
+			Moods:                   moods,
+			Whitespace:              strings.TrimSpace(parsed.Common.Whitespace),
+			Audience:                strings.TrimSpace(parsed.Common.Audience),
+			BusinessScene:           strings.TrimSpace(parsed.Common.BusinessScene),
+			SeriesTitle:             seriesTitle,
+			DisableCoverAnchor:      parsed.Common.DisableCoverAnchor,
+			SuppressMultiPointCards: parsed.Common.SuppressMultiPointCards,
 		},
+	}
+	if isClarify {
+		resp.Status = "clarify"
+		resp.Clarify = normClarify
+		resp.Reply = scrubClarifyPriceText(resp.Reply)
+		enrichClarifyPayload(resp.Clarify, opts, sel)
+		resp.Items = []chatPlanItem{}
+		finalizeChatPlanWithContext(resp, p, communityCatalogSnapshot{}, sel, "", chatPlanFinalizeContext{
+			AssetChars:     opts.AssetChars,
+			ClarifyChoices: opts.ClarifyChoices,
+			AllowClarify:   true,
+		})
+		return resp, nil
 	}
 	for i, it := range parsed.Items {
 		if i >= 18 {
@@ -934,12 +1829,17 @@ func parseAndNormalizeChatPlan(raw json.RawMessage, p *resources.Pack, sel chatP
 			LayoutName:  strings.TrimSpace(it.LayoutName),
 			Ratio:       strings.TrimSpace(it.Ratio),
 			Mood:        strings.TrimSpace(it.Mood),
+			Characters:  cleanStringList(it.Characters, 8),
 		})
 	}
 	if len(resp.Items) == 0 {
 		return nil, bad("规划未包含有效画面描述")
 	}
-	finalizeChatPlan(resp, p, sel, "")
+	finalizeChatPlanWithContext(resp, p, communityCatalogSnapshot{}, sel, "", chatPlanFinalizeContext{
+		AssetChars:     opts.AssetChars,
+		ClarifyChoices: opts.ClarifyChoices,
+		AllowClarify:   opts.AllowClarify,
+	})
 	return resp, nil
 }
 
@@ -948,8 +1848,18 @@ func finalizeChatPlan(resp *chatPlanResponse, p *resources.Pack, sel chatPlanSel
 }
 
 func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, snap communityCatalogSnapshot, sel chatPlanSelected, origMsg string) {
+	finalizeChatPlanWithContext(resp, p, snap, sel, origMsg, chatPlanFinalizeContext{})
+}
+
+func finalizeChatPlanWithContext(resp *chatPlanResponse, p *resources.Pack, snap communityCatalogSnapshot, sel chatPlanSelected, origMsg string, fctx chatPlanFinalizeContext) {
 	resp.OK = true
 	resp.StyleLocked = sel.Style1 != ""
+	if resp.Status == "clarify" && resp.Clarify != nil && fctx.AllowClarify && fctx.ClarifyChoices == nil {
+		resp.Status = "clarify"
+	} else {
+		resp.Status = "ready"
+		resp.Clarify = nil
+	}
 
 	// Resolve style1 (locked by user if provided). Online exclusive overrides win over bundled pack (#211).
 	hintText := strings.TrimSpace(origMsg)
@@ -960,15 +1870,19 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 	if style1 == "" {
 		style1 = resp.Common.Style1
 	}
+	var resolvedStyle1 resources.Style
+	hasResolvedStyle1 := false
 	if st, ok := resolveStyleFromSnapshot(p, snap, style1); ok {
 		// If the user did NOT lock a style, never auto-assign a locked paid exclusive/community style.
 		if sel.Style1 == "" && (st.PromptHidden || st.SiteModelOnly || st.Source == "exclusive" || st.Source == "community") && !st.Unlocked && !st.IsMine {
 			defStyle := pickContentMatchedChatStyle(p, snap, hintText)
 			resp.Common.Style1 = defStyle.Number
 			resp.Common.Style1Name = firstStr(defStyle.NameZh, defStyle.GenerationName, defStyle.Number)
+			resolvedStyle1, hasResolvedStyle1 = defStyle, true
 		} else {
 			resp.Common.Style1 = st.Number
 			resp.Common.Style1Name = firstStr(st.NameZh, st.GenerationName, st.Number)
+			resolvedStyle1, hasResolvedStyle1 = st, true
 		}
 	} else if looksLikeProtectedCode(style1) {
 		// Preserve community/exclusive protected style codes that live outside the local pack (#207).
@@ -979,6 +1893,7 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 		defStyle := pickContentMatchedChatStyle(p, snap, hintText)
 		resp.Common.Style1 = defStyle.Number
 		resp.Common.Style1Name = firstStr(defStyle.NameZh, defStyle.GenerationName, defStyle.Number)
+		resolvedStyle1, hasResolvedStyle1 = defStyle, true
 	}
 
 	// Resolve style2.
@@ -986,10 +1901,13 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 	if style2 == "" && !resp.StyleLocked {
 		style2 = resp.Common.Style2
 	}
+	var resolvedStyle2 resources.Style
+	hasResolvedStyle2 := false
 	if style2 != "" {
 		if st2, ok := resolveStyleFromSnapshot(p, snap, style2); ok {
 			resp.Common.Style2 = st2.Number
 			resp.Common.Style2Name = firstStr(st2.NameZh, st2.GenerationName, st2.Number)
+			resolvedStyle2, hasResolvedStyle2 = st2, true
 		} else if looksLikeProtectedCode(style2) {
 			code := strings.ToUpper(strings.TrimSpace(style2))
 			resp.Common.Style2 = code
@@ -1001,6 +1919,17 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 	} else {
 		resp.Common.Style2 = ""
 		resp.Common.Style2Name = ""
+	}
+
+	// Detect realistic / minimal custom style constraints when user selected a style (#970).
+	realisticMinimal := (sel.Style1 != "" && hasResolvedStyle1 && isRealisticOrMinimalCustomStyle(resolvedStyle1)) ||
+		(sel.Style2 != "" && hasResolvedStyle2 && isRealisticOrMinimalCustomStyle(resolvedStyle2))
+	userChoseCards := fctx.ClarifyChoices != nil && strings.EqualFold(strings.TrimSpace(fctx.ClarifyChoices.StyleCompliance), "cards")
+	if realisticMinimal && sel.Layout == "" && len(sel.Colors) == 0 && !userChoseCards {
+		resp.Common.DisableCoverAnchor = true
+		resp.Common.SuppressMultiPointCards = true
+	} else if userChoseCards {
+		resp.Common.SuppressMultiPointCards = false
 	}
 
 	// Mode & Ratio.
@@ -1038,7 +1967,7 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 	}
 
 	// Colors.
-	if sel.skipColor() {
+	if sel.skipColor() || (resp.Common.SuppressMultiPointCards && len(sel.Colors) == 0) {
 		resp.Common.Colors = []string{}
 		resp.Common.ColorNames = []string{}
 	} else {
@@ -1076,6 +2005,39 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 	resp.Common.Audience = sel.Audience
 	resp.Common.BusinessScene = sel.BusinessScene
 
+	// Clean seriesTitle synced across top-level & common (#970).
+	cleanTitle := cleanSeriesTitle(firstStr(resp.SeriesTitle, resp.Common.SeriesTitle), origMsg)
+	if cleanTitle != "" {
+		resp.SeriesTitle = cleanTitle
+		resp.Common.SeriesTitle = cleanTitle
+	}
+
+	// Populate CharacterAnchors from ClarifyChoices when supplied (#970).
+	var excludedChars map[string]bool
+	if fctx.ClarifyChoices != nil {
+		anchors, excl := buildCharacterAnchorsFromChoices(fctx.ClarifyChoices, fctx.AssetChars)
+		resp.CharacterAnchors = anchors
+		excludedChars = excl
+		for _, a := range anchors {
+			if (a.Mode == "reuse" || a.Mode == "cast") && strings.TrimSpace(a.RefPath) != "" {
+				resp.Common.DisableCoverAnchor = true
+				break
+			}
+		}
+	}
+
+	// Early exit for clarify status (items intentionally empty).
+	if resp.Status == "clarify" && resp.Clarify != nil {
+		if resp.Kind == "" {
+			resp.Kind = "multi"
+		}
+		resp.Reply = scrubClarifyPriceText(resp.Reply)
+		if resp.Reply == "" {
+			resp.Reply = "我先帮你核对一下关键设定，确认后立刻生成完整分镜大纲。"
+		}
+		return
+	}
+
 	// Items normalization.
 	if len(resp.Items) > 18 {
 		resp.Items = resp.Items[:18]
@@ -1083,6 +2045,23 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 	for i := range resp.Items {
 		it := &resp.Items[i]
 		it.Index = i + 1
+		if len(it.Characters) > 0 {
+			filtered := make([]string, 0, len(it.Characters))
+			seenCh := map[string]bool{}
+			for _, cn := range it.Characters {
+				cn = strings.TrimSpace(cn)
+				if cn == "" {
+					continue
+				}
+				lk := strings.ToLower(cn)
+				if excludedChars[lk] || seenCh[lk] {
+					continue
+				}
+				seenCh[lk] = true
+				filtered = append(filtered, cn)
+			}
+			it.Characters = filtered
+		}
 		if len(resp.Items) > 1 {
 			switch strings.ToLower(strings.TrimSpace(it.Role)) {
 			case "cover":
@@ -1116,6 +2095,11 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 		}
 		it.Ratio = normalizeChatRatio(it.Ratio, resp.Common.Ratio)
 		lid := firstStr(sel.Layout, it.Layout)
+		if resp.Common.SuppressMultiPointCards && sel.Layout == "" && strings.HasPrefix(strings.ToUpper(strings.TrimSpace(lid)), "IG-") {
+			lid = ""
+			it.Layout = ""
+			it.LayoutName = ""
+		}
 		isLogo := prompt.IsLogoLayoutID(lid)
 		keepInPureImage := strings.HasPrefix(strings.ToUpper(strings.TrimSpace(lid)), "MY-L-") ||
 			prompt.IsComicStoryboardLayoutID(lid) ||
@@ -1167,7 +2151,8 @@ func finalizeChatPlanWithOverrides(resp *chatPlanResponse, p *resources.Pack, sn
 			}
 			// Guard against assigning minimalist no-list layouts (e.g. SC-016/SC-008) to
 			// multi-point body/summary slides when the user has not locked a global layout (#460).
-			if sel.Layout == "" && len(resp.Items) > 1 && p != nil && (it.Role == "body" || it.Role == "summary") && isMinimalNoListLayout(it.Layout) && subjectHasMultiPointCopy(it.Subject) {
+			// Skip when SuppressMultiPointCards is active for realistic/minimal custom styles (#970).
+			if !resp.Common.SuppressMultiPointCards && sel.Layout == "" && len(resp.Items) > 1 && p != nil && (it.Role == "body" || it.Role == "summary") && isMinimalNoListLayout(it.Layout) && subjectHasMultiPointCopy(it.Subject) {
 				if upgraded, ok := pickMultiPointSlideLayout(p, it.Role, i); ok {
 					it.Layout = upgraded.ID
 					it.LayoutName = firstStr(upgraded.Name, upgraded.ID)
@@ -1787,10 +2772,13 @@ func pickXHSRoleLayout(p *resources.Pack, role string, idx int, topic string) (r
 }
 
 // ensureXHSSuiteRecipeDefaults guarantees that Xiaohongshu Suite plans always carry
-// concrete color (unless skipColor) and role-matched per-slide layouts (unless pure-image)
-// even when an upstream planner or local fallback omitted them (#389).
+// concrete color (unless skipColor or realistic/minimal custom style) and role-matched
+// per-slide layouts (unless pure-image or SuppressMultiPointCards) (#389, #970).
 func ensureXHSSuiteRecipeDefaults(resp *chatPlanResponse, p *resources.Pack, sel chatPlanSelected, origMsg string) {
-	if resp == nil || p == nil || len(resp.Items) <= 1 {
+	if resp == nil || p == nil || resp.Status == "clarify" || len(resp.Items) <= 1 {
+		return
+	}
+	if resp.Common.SuppressMultiPointCards {
 		return
 	}
 	hint := firstStr(strings.TrimSpace(origMsg), resp.Items[0].Subject)

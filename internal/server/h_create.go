@@ -963,25 +963,27 @@ type generateItemRef struct {
 	ItemID    string `json:"itemId,omitempty"`
 	Variant   string `json:"variant,omitempty"`
 	AssetID   string `json:"assetId,omitempty"`
+	Fidelity  string `json:"fidelity,omitempty"`
 }
 
 type generateItem struct {
-	orderedComicText bool
+	orderedComicText  bool
 	customSlidePrompt bool // internal only: Theme already contains the edited storyboard prompt
-	Theme    string            `json:"theme"`
-	Style    string            `json:"style"`
-	Style2   string            `json:"style2"`
-	Layout   string            `json:"layout"`
-	Color    string            `json:"color"`
-	Tone     string            `json:"tone"`
-	Mood     string            `json:"mood"`
-	Ratio    string            `json:"ratio"`
-	Text     string            `json:"text"`
+	Theme             string            `json:"theme"`
+	Style             string            `json:"style"`
+	Style2            string            `json:"style2"`
+	Layout            string            `json:"layout"`
+	Color             string            `json:"color"`
+	Tone              string            `json:"tone"`
+	Mood              string            `json:"mood"`
+	Ratio             string            `json:"ratio"`
+	Text              string            `json:"text"`
 	Mode                      string            `json:"mode"`
 	Redraw                    bool              `json:"redraw"`
 	ComicNarration            bool              `json:"comicNarration,omitempty"`
 	ComicBubble               bool              `json:"comicBubble,omitempty"`
 	SuppressGraphicTextSuffix bool              `json:"suppressGraphicTextSuffix,omitempty"`
+	CharacterGuide            string            `json:"characterGuide,omitempty"`
 	Extra     string            `json:"extra"`
 	Prompt       string            `json:"prompt"`
 	FileName     string            `json:"fileName,omitempty"`
@@ -1198,6 +1200,87 @@ type generateRequest struct {
 	AutoShareSkip         bool             `json:"autoShareSkip"`
 	AutoSharePrice        int              `json:"autoSharePrice"`
 	TopicMeta             map[string]any   `json:"topicMeta,omitempty"`
+}
+
+// isHighFidelityRefRole reports whether a reference image metadata entry locks
+// character identity, subject geometry, gallery pose/costume, or edit pixels (#970).
+func isHighFidelityRefRole(m RunRefMeta) bool {
+	role := strings.ToLower(strings.TrimSpace(m.Role))
+	src := strings.ToLower(strings.TrimSpace(m.Source))
+	if src == "gallery" || src == "style_swap_source" || src == "character" || src == "ip_character" {
+		return true
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(m.AssetID)), "char_") {
+		return true
+	}
+	for _, tok := range []string{
+		"角色长相", "character", "人物", "人像", "衣装", "服装", "姿态", "姿势",
+		"主体", "产品", "edit", "换画风原图", "style_swap", "垫图重绘",
+	} {
+		if strings.Contains(role, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// isLowFidelityStyleAnchorRef reports whether a reference image metadata entry is
+// purely a cover layout or style/mood anchor that should NOT lock pixels (#970).
+func isLowFidelityStyleAnchorRef(m RunRefMeta) bool {
+	if isHighFidelityRefRole(m) {
+		return false
+	}
+	role := strings.ToLower(strings.TrimSpace(m.Role))
+	src := strings.ToLower(strings.TrimSpace(m.Source))
+	hay := role + " " + src
+	for _, tok := range []string{
+		"cover_anchor", "cover_style_anchor", "首图版式与画风锚点",
+		"style", "画风", "风格", "借风复刻",
+	} {
+		if strings.Contains(hay, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveItemInputFidelity computes tiered inputFidelity ("high" | "low" | "") for
+// upstream site generation so character/subject/edit refs stay crisp while
+// cover/style-only anchors never freeze composition (#970).
+func resolveItemInputFidelity(mode string, metas []RunRefMeta, hasEditBase bool) string {
+	if strings.EqualFold(strings.TrimSpace(mode), "edit") || hasEditBase {
+		return "high"
+	}
+	if len(metas) == 0 {
+		return ""
+	}
+	allLowStyle := true
+	for _, m := range metas {
+		if isHighFidelityRefRole(m) {
+			return "high"
+		}
+		if !isLowFidelityStyleAnchorRef(m) {
+			allLowStyle = false
+		}
+	}
+	if allLowStyle {
+		return "low"
+	}
+	return ""
+}
+
+func inferSingleRefFidelity(m RunRefMeta, explicit string) string {
+	switch strings.ToLower(strings.TrimSpace(explicit)) {
+	case "high", "low":
+		return strings.ToLower(strings.TrimSpace(explicit))
+	}
+	if isHighFidelityRefRole(m) {
+		return "high"
+	}
+	if isLowFidelityStyleAnchorRef(m) {
+		return "low"
+	}
+	return ""
 }
 
 func (s *Server) generate(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -1495,6 +1578,8 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	var itemRatios []string
 	var itemThemes []string
 	var itemRefsList [][]string
+	var itemMetasList [][]RunRefMeta
+	var itemExplicitFidelity []map[string]string
 	var itemRefDirectives []string
 	var collectedItemRefMetas []RunRefMeta
 	var lockedAssets []map[string]any
@@ -1531,6 +1616,18 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			iRefDir = comicReferenceKeys(iMetas)
 		}
 		itemRefsList = append(itemRefsList, iRefs)
+		itemMetasList = append(itemMetasList, iMetas)
+		expFid := map[string]string{}
+		for _, sp := range it.RefSpecs {
+			fid := strings.ToLower(strings.TrimSpace(sp.Fidelity))
+			if fid != "high" && fid != "low" {
+				continue
+			}
+			if rp := normalizeLocalRef(firstStr(sp.Path, sp.LocalPath)); rp != "" {
+				expFid[strings.ToLower(filepath.Clean(rp))] = fid
+			}
+		}
+		itemExplicitFidelity = append(itemExplicitFidelity, expFid)
 		itemRefDirectives = append(itemRefDirectives, iRefDir)
 		collectedItemRefMetas = append(collectedItemRefMetas, iMetas...)
 
@@ -1555,6 +1652,13 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			continue
 		}
 		effExtra := strings.TrimSpace(it.Extra)
+		if cg := strings.TrimSpace(it.CharacterGuide); cg != "" && !strings.Contains(effExtra, cg) {
+			if effExtra != "" {
+				effExtra = effExtra + "\n\n" + cg
+			} else {
+				effExtra = cg
+			}
+		}
 		if seriesOutlineCtx != "" && !strings.Contains(effExtra, "【同套系列图文一致性锚点") {
 			if effExtra != "" {
 				effExtra = effExtra + "\n\n" + seriesOutlineCtx
@@ -2074,17 +2178,72 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	imgs := make([]store.Image, 0, len(body.Items))
 	for i, it := range body.Items {
 		refs := append([]string{}, itemRefsList[i]...)
+		itemMetas := append([]RunRefMeta{}, itemMetasList[i]...)
 		if guidePath != "" && len(refs) < 6 {
 			refs = append(refs, guidePath)
+			itemMetas = append(itemMetas, RunRefMeta{
+				Source:    "upload",
+				Label:     "批注参考图",
+				Role:      "edit",
+				LocalPath: guidePath,
+			})
 		}
 		finalItemPrompt := itemPrompts[i]
 		if !body.TextOnlyRemix && !body.DirectPrompt && !isSite && canRef && built[i].UseReference && built[i].ReferenceImage != "" && len(refs) < 6 {
 			if resolved := jobs.ResolveRef(built[i].ReferenceImage); resolved != "" {
 				hadSubjectRefs := len(refs) > 0
 				refs = append(refs, resolved)
+				itemMetas = append(itemMetas, RunRefMeta{
+					Source:    "catalog",
+					Label:     "画风参考",
+					Role:      "画风质感",
+					LocalPath: resolved,
+				})
 				if hadSubjectRefs {
 					finalItemPrompt += fmt.Sprintf("\n- 参考图 %d（画风参考）：仅提取该图的线条、笔触、媒介、材质与配色倾向，不要复制该图中的任何主体、人物、动物、服装、动作或场景。", len(refs))
 				}
+			}
+		}
+		hasEditBase := strings.EqualFold(strings.TrimSpace(body.Mode), "edit") || maskPath != "" || guidePath != ""
+		itemFidelity := resolveItemInputFidelity(body.Mode, itemMetas, hasEditBase)
+		var siteRefSpecs []jobs.SiteRefSpec
+		if len(refs) > 0 {
+			metaByPath := make(map[string]RunRefMeta, len(itemMetas))
+			for _, m := range itemMetas {
+				if lp := strings.TrimSpace(m.LocalPath); lp != "" {
+					metaByPath[strings.ToLower(filepath.Clean(lp))] = m
+				}
+			}
+			expMap := itemExplicitFidelity[i]
+			siteRefSpecs = make([]jobs.SiteRefSpec, 0, len(refs))
+			allExplicitLow := true
+			hasExplicitHigh := false
+			for idx, rp := range refs {
+				key := strings.ToLower(filepath.Clean(rp))
+				m, ok := metaByPath[key]
+				if !ok && idx < len(itemMetas) {
+					m = itemMetas[idx]
+				}
+				fid := inferSingleRefFidelity(m, expMap[key])
+				if fid == "high" {
+					hasExplicitHigh = true
+				}
+				if fid != "low" {
+					allExplicitLow = false
+				}
+				siteRefSpecs = append(siteRefSpecs, jobs.SiteRefSpec{
+					LocalPath: rp,
+					Role:      strings.TrimSpace(m.Role),
+					Note:      strings.TrimSpace(m.Note),
+					Label:     strings.TrimSpace(m.Label),
+					Source:    strings.TrimSpace(m.Source),
+					Fidelity:  fid,
+				})
+			}
+			if hasExplicitHigh {
+				itemFidelity = "high"
+			} else if itemFidelity == "" && allExplicitLow && len(siteRefSpecs) > 0 {
+				itemFidelity = "low"
 			}
 		}
 		customFileName := strings.TrimSpace(it.FileName)
@@ -2098,15 +2257,17 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			}
 		}
 		spec := jobs.Spec{
-			ModelRef:   body.ModelRef,
-			Prompt:     finalItemPrompt,
-			Ratio:      itemRatios[i],
-			Resolution: effResolution,
-			Quality:    effQuality,
-			Refs:       refs,
-			Mask:       maskPath,
-			RequestID:  jobs.NewID("req"),
-			FileName:   jobs.SanitizeCustomFileName(customFileName),
+			ModelRef:      body.ModelRef,
+			Prompt:        finalItemPrompt,
+			Ratio:         itemRatios[i],
+			Resolution:    effResolution,
+			Quality:       effQuality,
+			Refs:          refs,
+			RefSpecs:      siteRefSpecs,
+			InputFidelity: itemFidelity,
+			Mask:          maskPath,
+			RequestID:     jobs.NewID("req"),
+			FileName:      jobs.SanitizeCustomFileName(customFileName),
 		}
 		if i < quotedItems {
 			spec.QuoteID, spec.QuoteIndex = quoteID, i
@@ -2134,6 +2295,9 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 					siteTheme = withComicReferences(siteTheme, itemRefDirectives[i])
 				} else if itemRefDirectives[i] != "" {
 					siteTheme = strings.TrimSpace(siteTheme + "\n\n" + itemRefDirectives[i])
+				}
+				if cgStr := strings.TrimSpace(it.CharacterGuide); cgStr != "" && !strings.Contains(siteTheme, cgStr) {
+					siteTheme = strings.TrimSpace(siteTheme + "\n\n" + cgStr)
 				}
 				if extraStr := strings.TrimSpace(it.Extra); extraStr != "" && !strings.Contains(siteTheme, extraStr) {
 					siteTheme = strings.TrimSpace(siteTheme + "\n\n" + extraStr)
@@ -3885,4 +4049,125 @@ func buildAnnotateEditPrompt(annotations []map[string]any, hasGuide bool) string
 		sb.WriteString("- 新增或修改的内容必须自然融入原图的画风、透视与光影中。")
 	}
 	return sb.String()
+}
+
+type castCharacterRequest struct {
+	Name       string `json:"name"`
+	Appearance string `json:"appearance"`
+	Style      string `json:"style"`
+	Style2     string `json:"style2"`
+	ModelRef   string `json:"modelRef"`
+	Resolution string `json:"resolution"`
+	Quality    string `json:"quality"`
+	View       string `json:"view"` // "three_view" | "four_view"
+	KitID      string `json:"kitId"`
+}
+
+func buildCastCharacterTheme(name, appearance, view string) string {
+	name = strings.TrimSpace(name)
+	appearance = strings.TrimSpace(appearance)
+	if appearance == "" {
+		appearance = fmt.Sprintf("符合「%s」人设的自然面容、清晰发型与完整常服全身造型", name)
+	}
+	fourView := strings.EqualFold(strings.TrimSpace(view), "four_view")
+	var theme string
+	if fourView {
+		theme = fmt.Sprintf(
+			"单人角色设定四视图基准卡：「%s」。外貌与常服设定：%s。硬性版式要求：整幅 16:9 横图仅画这一位角色的全身等高水平排列四视图（最左侧为正面、其次左侧面、背面、右侧面），头身比、五官、发型前后轮廓与服饰细节在四个视角间高度一致，完整展示头顶到脚底，严禁出现第二个角色或无关人物。\n【四视图署名】请在整张图底部正中用清晰的深色印刷体标注角色名称「%s」。只写一次姓名原文，不加引号、前缀、视角标签或其他文字。底部留足白边，姓名与人物分开，完整展示头顶到脚底。",
+			name, appearance, name,
+		)
+	} else {
+		theme = fmt.Sprintf(
+			"单人角色设定三视图基准卡：「%s」。外貌与常服设定：%s。硬性版式要求：整幅 16:9 横图仅画这一位角色的全身等高水平排列三视图（最左侧为正面、中间为侧面、右侧为背面），头身比、五官、发型前后轮廓与服饰细节在三个视角间高度一致，完整展示头顶到脚底，画面不加文字标签或水印，严禁出现第二个角色或无关人物。",
+			name, appearance,
+		)
+	}
+	return whiteSheet(theme)
+}
+
+// createCastCharacter handles POST /api/create/cast-character (#970).
+// It generates a single-character 16:9 turnaround casting sheet (three_view or
+// four_view) through the standard executeGenerate + jobs.Manager pipeline so
+// the frontend receives identical SSE events and work history records.
+func (s *Server) createCastCharacter(w http.ResponseWriter, r *http.Request) (any, error) {
+	var req castCharacterRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return nil, bad("请输入角色名称")
+	}
+	view := strings.ToLower(strings.TrimSpace(req.View))
+	if view != "four_view" {
+		view = "three_view"
+	}
+	theme := buildCastCharacterTheme(name, req.Appearance, view)
+
+	layout := ""
+	if p, pErr := s.packWithOnlineOfficial(r.Context(), false); pErr == nil && p != nil {
+		if _, ok := p.Layout("IP-002"); ok {
+			layout = "IP-002"
+		}
+	}
+	mode := "pure-image"
+	if view == "four_view" {
+		mode = "graphic-text"
+	}
+	topicMeta := map[string]any{
+		"castCharacter": name,
+		"view":          view,
+	}
+	if kid := strings.TrimSpace(req.KitID); kid != "" {
+		topicMeta["kitId"] = kid
+	}
+	genReq := generateRequest{
+		Mode:            "single",
+		Title:           fmt.Sprintf("角色定妆 · %s", firstNRunes(name, 20)),
+		OriginalRequest: theme,
+		ModelRef:        strings.TrimSpace(req.ModelRef),
+		Resolution:      firstStr(strings.TrimSpace(req.Resolution), "1k"),
+		Quality:         firstStr(strings.TrimSpace(req.Quality), "standard"),
+		Confirmed:       true,
+		TopicMeta:       topicMeta,
+		Items: []generateItem{{
+			Theme:                     theme,
+			Style:                     strings.TrimSpace(req.Style),
+			Style2:                    strings.TrimSpace(req.Style2),
+			Layout:                    layout,
+			Ratio:                     "16:9",
+			Mode:                      mode,
+			SuppressGraphicTextSuffix: true,
+		}},
+	}
+	res, err := s.executeGenerate(r.Context(), genReq)
+	if err != nil {
+		return nil, err
+	}
+	runObj, _ := res["run"].(*store.Run)
+	imgs, _ := res["images"].([]store.Image)
+	imageIDs := make([]string, 0, len(imgs))
+	finalPrompt := ""
+	for _, im := range imgs {
+		if im.ID != "" {
+			imageIDs = append(imageIDs, im.ID)
+		}
+		if finalPrompt == "" && strings.TrimSpace(im.Prompt) != "" {
+			finalPrompt = im.Prompt
+		}
+	}
+	runID := ""
+	if runObj != nil {
+		runID = runObj.ID
+		if finalPrompt == "" {
+			finalPrompt = runObj.PromptZh
+		}
+	}
+	return map[string]any{
+		"ok":       true,
+		"runId":    runID,
+		"imageIds": imageIDs,
+		"run":      runObj,
+		"prompt":   finalPrompt,
+	}, nil
 }

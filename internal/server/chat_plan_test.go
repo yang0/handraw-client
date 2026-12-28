@@ -808,3 +808,640 @@ func TestChatPlanSupportsCustomTargetCountUpTo18(t *testing.T) {
 		t.Fatalf("expected local fallback to produce 15 items, got %d", len(local.Items))
 	}
 }
+
+func TestChatPlanClarifyAndAssetKitMatching(t *testing.T) {
+	var capturedSystem, capturedUser string
+	mockRelay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			w.WriteHeader(404)
+			return
+		}
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if len(req.Messages) >= 2 {
+			capturedSystem = req.Messages[0].Content
+			capturedUser = req.Messages[len(req.Messages)-1].Content
+		}
+		replyJSON := `{
+			"status": "clarify",
+			"seriesTitle": "你好，我是暖通老王，全预混壁挂炉选购避坑指南！",
+			"reply": "我先帮你核对角色和专业术语，确认后立刻生成分镜大纲。",
+			"clarify": {
+				"summary": "4张全预混壁挂炉对比科普图文，包含两位出镜角色",
+				"asrFixes": ["全域混 → 全预混", "壁瓜炉 → 壁挂炉"],
+				"keyFacts": ["全预混热效率最高可达108%", "二级能效常规炉热效率约89%"],
+				"characters": [
+					{"name": "暖暖", "roleHint": "主讲博主", "importance": "lead", "defaultMode": "cast"},
+					{"name": "老陈", "roleHint": "暖通工程师", "importance": "minor", "defaultMode": "reuse"},
+					{"name": "业主小李", "roleHint": "提问业主", "importance": "minor", "suggestedAppearance": "30岁青年男士，短发戴黑框眼镜，穿深蓝卫衣", "defaultMode": "cast"}
+				]
+			},
+			"common": {"style1": "FA-001", "mode": "graphic-text", "ratio": "3:4"},
+			"items": []
+		}`
+		respBytes, _ := json.Marshal(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": replyJSON}}},
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(respBytes)
+	}))
+	defer mockRelay.Close()
+
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	h := srv.Handler()
+
+	// Seed local AssetKit with 1 image-backed character (with alias "暖暖") and 1 text-only character ("老陈").
+	srv.EnsureAssetKitsMigrated()
+	srv.assetKitMu.Lock()
+	_, err := srv.saveAssetKitDocUnlocked(&AssetKit{
+		ID:   "kit_hvac",
+		Name: "暖通专栏人物库",
+		Characters: []NovelCharacter{
+			{
+				ID:         "char_xiaonuan",
+				Name:       "小暖",
+				Aliases:    []string{"暖暖"},
+				Appearance: "28岁短发女博主，穿米白亚麻衬衫配卡其西裤",
+				RefSpecs:   []generateItemRef{{Path: "/local/assets/xiaonuan_sheet.png", Role: "角色长相"}},
+			},
+			{
+				ID:         "char_laochen",
+				Name:       "老陈",
+				Appearance: "45岁暖通高级工程师，戴银边眼镜，穿深灰工装夹克",
+			},
+		},
+	})
+	srv.assetKitMu.Unlock()
+	if err != nil {
+		t.Fatalf("save AssetKit failed: %v", err)
+	}
+
+	rrProv := doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id":      "clarifyrelay",
+		"name":    "ClarifyRelay",
+		"kind":    "openai",
+		"purpose": "text",
+		"baseUrl": mockRelay.URL + "/v1",
+		"apiKey":  "sk-clarify",
+		"enabled": true,
+		"models":  []map[string]any{{"id": "gpt-4o-mini", "name": "GPT-4o Mini"}},
+	})
+	if rrProv.Code != 200 {
+		t.Fatalf("add provider failed: %d %s", rrProv.Code, rrProv.Body.String())
+	}
+
+	rr := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
+		"message":      "你好，我是暖通老王，今天讲全域混壁瓜炉怎么选，暖暖和老陈一起给业主小李拆解参数",
+		"modelRef":     "clarifyrelay:gpt-4o-mini",
+		"targetCount":  4,
+		"allowClarify": true,
+	})
+	if rr.Code != 200 {
+		t.Fatalf("clarify chat-plan failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var res chatPlanResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal clarify response: %v", err)
+	}
+	if res.Status != "clarify" || res.Clarify == nil {
+		t.Fatalf("expected status=clarify with non-nil clarify payload, got %+v", res)
+	}
+	if len(res.Items) != 0 {
+		t.Fatalf("expected 0 items in clarify response, got %d", len(res.Items))
+	}
+	if strings.Contains(res.SeriesTitle, "你好") || strings.Contains(res.SeriesTitle, "我是") || len([]rune(res.SeriesTitle)) > 18 {
+		t.Fatalf("expected clean seriesTitle <=18 chars without greeting, got %q", res.SeriesTitle)
+	}
+	if !strings.Contains(capturedSystem, "本地角色库索引") || !strings.Contains(capturedSystem, "char_xiaonuan") {
+		t.Fatalf("expected AssetKit character index injected into system prompt, got:\n%s", capturedSystem)
+	}
+	if strings.Contains(res.Reply, "¥") || strings.Contains(res.Reply, "积分") || strings.Contains(res.Reply, "元") {
+		t.Fatalf("reply must not contain price/cost text, got %q", res.Reply)
+	}
+	_ = capturedUser
+
+	if len(res.Clarify.Characters) != 3 {
+		t.Fatalf("expected 3 clarify characters, got %+v", res.Clarify.Characters)
+	}
+	c0 := res.Clarify.Characters[0]
+	if c0.Matched == nil || c0.Matched.KitID != "kit_hvac" || c0.Matched.CharID != "char_xiaonuan" || !c0.Matched.HasImage || c0.Matched.RefPath != "/local/assets/xiaonuan_sheet.png" {
+		t.Fatalf("expected alias 暖暖 matched deterministically to 小暖 with image, got %+v", c0.Matched)
+	}
+	if c0.DefaultMode != "reuse" {
+		t.Fatalf("expected image-backed matched character defaultMode=reuse, got %q", c0.DefaultMode)
+	}
+	c1 := res.Clarify.Characters[1]
+	if c1.Matched == nil || c1.Matched.CharID != "char_laochen" || c1.Matched.HasImage {
+		t.Fatalf("expected 老陈 matched as text-only AssetKit character, got %+v", c1.Matched)
+	}
+	if c1.DefaultMode != "text" || !strings.Contains(c1.SuggestedAppearance, "银边眼镜") {
+		t.Fatalf("expected text-only character defaultMode=text & appearance backfilled, got %+v", c1)
+	}
+	c2 := res.Clarify.Characters[2]
+	if c2.Matched != nil || c2.DefaultMode != "cast" {
+		t.Fatalf("expected unmatched character 业主小李 to keep cast mode and nil Matched, got %+v", c2)
+	}
+
+	// SkipClarify=true must NOT accept a clarify response (returns error when items empty).
+	rrSkip := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
+		"message":      "测试跳过澄清",
+		"modelRef":     "clarifyrelay:gpt-4o-mini",
+		"allowClarify": true,
+		"skipClarify":  true,
+	})
+	if rrSkip.Code == 200 {
+		t.Fatalf("expected skipClarify=true to reject empty-items clarify response, got 200 %s", rrSkip.Body.String())
+	}
+}
+
+func TestChatPlanClarifyChoicesSecondTurnAndTextOnlyAnchors(t *testing.T) {
+	var capturedUser string
+	mockRelay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			w.WriteHeader(404)
+			return
+		}
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		capturedUser = req.Messages[len(req.Messages)-1].Content
+		replyJSON := `{
+			"status": "ready",
+			"intent": "multi",
+			"kind": "multi",
+			"seriesTitle": "全预混壁挂炉选购避坑",
+			"reply": "已按确认的角色与事实生成 3 页分镜大纲。",
+			"common": {"style1": "FA-001", "mode": "graphic-text", "ratio": "3:4"},
+			"items": [
+				{"index":1,"role":"cover","title":"避坑封面","subject":"暖通展厅里，小暖（短发米白衬衫）指着全预混壁挂炉讲解选购要点","displayCopy":"全预混壁挂炉避坑","characters":["小暖","路人甲"]},
+				{"index":2,"role":"body","title":"核心参数","subject":"小暖与老陈（银边眼镜深灰夹克）对照结构图对比108%与89%热效率","displayCopy":"热效率核心对比","characters":["小暖","老陈"]},
+				{"index":3,"role":"summary","title":"参数清单","subject":"纯信息卡片总结全预混壁挂炉选购3条核心检查项","displayCopy":"一图收藏选购清单","characters":[]}
+			]
+		}`
+		respBytes, _ := json.Marshal(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": replyJSON}}},
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(respBytes)
+	}))
+	defer mockRelay.Close()
+
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	h := srv.Handler()
+	_ = doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id":      "turn2relay",
+		"name":    "Turn2Relay",
+		"kind":    "openai",
+		"purpose": "text",
+		"baseUrl": mockRelay.URL + "/v1",
+		"apiKey":  "sk-turn2",
+		"enabled": true,
+		"models":  []map[string]any{{"id": "gpt-4o-mini", "name": "GPT-4o Mini"}},
+	})
+
+	rr := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
+		"message":      "你好，我是暖通老王，聊聊全预混壁挂炉",
+		"modelRef":     "turn2relay:gpt-4o-mini",
+		"targetCount":  3,
+		"allowClarify": true,
+		"clarifyChoices": map[string]any{
+			"characters": []map[string]any{
+				{"name": "小暖", "mode": "reuse", "kitId": "kit_hvac", "charId": "char_xiaonuan", "refPath": "/local/xiaonuan.png", "appearance": "短发米白衬衫"},
+				{"name": "老陈", "mode": "text", "appearance": "银边眼镜深灰夹克"},
+				{"name": "路人甲", "mode": "none"},
+			},
+			"keyFacts": []string{"全预混热效率最高可达108%"},
+		},
+	})
+	if rr.Code != 200 {
+		t.Fatalf("second turn chat-plan failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var res chatPlanResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != "ready" || res.Clarify != nil {
+		t.Fatalf("expected status=ready and nil clarify on second turn, got %+v", res)
+	}
+	if !strings.Contains(capturedUser, "银边眼镜深灰夹克") || !strings.Contains(capturedUser, "全预混热效率最高可达108%") {
+		t.Fatalf("expected clarifyChoices injected into prompt, got:\n%s", capturedUser)
+	}
+	if len(res.CharacterAnchors) != 2 {
+		t.Fatalf("expected 2 active characterAnchors (reuse + text, excluding none), got %+v", res.CharacterAnchors)
+	}
+	if res.CharacterAnchors[0].Mode != "reuse" || res.CharacterAnchors[0].RefPath != "/local/xiaonuan.png" {
+		t.Fatalf("unexpected reuse anchor: %+v", res.CharacterAnchors[0])
+	}
+	if res.CharacterAnchors[1].Mode != "text" || res.CharacterAnchors[1].Appearance != "银边眼镜深灰夹克" {
+		t.Fatalf("unexpected text-only anchor: %+v", res.CharacterAnchors[1])
+	}
+	if !res.Common.DisableCoverAnchor {
+		t.Fatalf("expected common.disableCoverAnchor=true when image-backed character anchor is active")
+	}
+	if len(res.Items[0].Characters) != 1 || res.Items[0].Characters[0] != "小暖" {
+		t.Fatalf("expected excluded character 路人甲 filtered from item 0 characters, got %+v", res.Items[0].Characters)
+	}
+	if len(res.Items[1].Characters) != 2 || len(res.Items[2].Characters) != 0 {
+		t.Fatalf("expected per-page character lists preserved, got item1=%v item2=%v", res.Items[1].Characters, res.Items[2].Characters)
+	}
+}
+
+func TestChatPlanCustomRealisticMinimalStyleNonTruncationAndGuards(t *testing.T) {
+	pack, err := resources.Load(filepath.Join("..", "resources", "builtin"))
+	if err != nil {
+		t.Fatalf("resources.Load builtin failed: %v", err)
+	}
+	longConstraint := "现代极简室内装修实景摄影风格，干净自然采光，高质感空间纵深，严格禁止贴纸、禁止手绘涂鸦框、无小字卡片堆积，固定低饱和水泥灰与暖原木配色体系，画面只保留极少大字标题"
+	customStyle := resources.Style{
+		Number:         "MY-S-099",
+		NameZh:         "极简实景装修风",
+		GenerationName: "极简实景装修风",
+		Traits:         longConstraint,
+		Source:         "mine",
+		IsMine:         true,
+	}
+	pack.Styles = append(pack.Styles, customStyle)
+
+	if !isRealisticOrMinimalCustomStyle(customStyle) {
+		t.Fatalf("expected MY-S-099 to be detected as realistic/minimal custom style")
+	}
+	if isRealisticOrMinimalCustomStyle(resources.Style{Number: "FA-001", NameZh: "治愈水彩手绘", Traits: "柔和透明水彩笔触与暖黄纸纹"}) {
+		t.Fatalf("ordinary watercolor style should NOT be flagged as realistic/minimal custom style")
+	}
+
+	msgs := buildChatPlanMessages(pack, communityCatalogSnapshot{}, chatPlanRequest{
+		Message:     "120平极简原木风客厅装修避坑指南",
+		TargetCount: 4,
+		Selected:    chatPlanSelected{Style1: "MY-S-099", Mode: "graphic-text"},
+	})
+	sysMsg, _ := msgs[0].Content.(string)
+	userMsg, _ := msgs[len(msgs)-1].Content.(string)
+	// Full traits beyond 20 chars MUST reach the planner without truncation!
+	if !strings.Contains(sysMsg, "严格禁止贴纸") || !strings.Contains(sysMsg, "固定低饱和水泥灰与暖原木配色体系") {
+		t.Fatalf("expected full selected custom style traits (not truncated to 20 chars) in system prompt, got:\n%s", sysMsg)
+	}
+	if !strings.Contains(userMsg, "无小字卡片堆积") {
+		t.Fatalf("expected selected custom style full constraints in user message, got:\n%s", userMsg)
+	}
+
+	// Finalizer + XHS suite defaults must set DisableCoverAnchor & SuppressMultiPointCards,
+	// keep colors empty, and NOT force IG-* card layouts when layout/color are unlocked.
+	resp := &chatPlanResponse{
+		Kind:   "multi",
+		Common: chatPlanCommon{Style1: "MY-S-099", Mode: "graphic-text", Ratio: "3:4", Colors: []string{"C-001"}},
+		Items: []chatPlanItem{
+			{Index: 1, Role: "cover", Title: "封面", Subject: "120平极简原木客厅全景", Layout: "SC-008"},
+			{Index: 2, Role: "body", Title: "灯光要点", Subject: "1. 无主灯筒灯离墙30cm；2. 3500K暖白光；3. 避免吊顶压层高", Layout: "IG-007"},
+			{Index: 3, Role: "summary", Title: "总结", Subject: "1. 瓷砖通铺；2. 隐藏踢脚线；3. 极简门套", Layout: "SC-016"},
+		},
+	}
+	sel := chatPlanSelected{Style1: "MY-S-099", Mode: "graphic-text"}
+	finalizeChatPlanWithOverrides(resp, pack, communityCatalogSnapshot{}, sel, "120平极简客厅装修")
+	ensureXHSSuiteRecipeDefaults(resp, pack, sel, "120平极简客厅装修")
+
+	if !resp.Common.DisableCoverAnchor || !resp.Common.SuppressMultiPointCards {
+		t.Fatalf("expected disableCoverAnchor=true & suppressMultiPointCards=true for realistic/minimal custom style, got %+v", resp.Common)
+	}
+	if len(resp.Common.Colors) != 0 {
+		t.Fatalf("expected no forced C-* colors when user did not lock color on minimal custom style, got %v", resp.Common.Colors)
+	}
+	if resp.Items[1].Layout != "" {
+		t.Fatalf("expected forced IG-007 cleared on minimal custom style, got %q", resp.Items[1].Layout)
+	}
+	if strings.HasPrefix(resp.Items[2].Layout, "IG-") {
+		t.Fatalf("expected SC-016 NOT upgraded to IG-* card when SuppressMultiPointCards is active, got %q", resp.Items[2].Layout)
+	}
+
+	// When user explicitly chooses styleCompliance="cards", allow card layouts again.
+	cardsResp := &chatPlanResponse{
+		Kind:   "multi",
+		Common: chatPlanCommon{Style1: "MY-S-099", Mode: "graphic-text", Ratio: "3:4"},
+		Items: []chatPlanItem{
+			{Index: 1, Role: "cover", Title: "封面", Subject: "封面", Layout: "SC-008"},
+			{Index: 2, Role: "body", Title: "要点", Subject: "1. 无主灯；2. 3500K；3. 避坑", Layout: "IG-007"},
+		},
+	}
+	finalizeChatPlanWithContext(cardsResp, pack, communityCatalogSnapshot{}, sel, "120平极简客厅装修", chatPlanFinalizeContext{
+		ClarifyChoices: &chatPlanClarifyChoices{StyleCompliance: "cards"},
+	})
+	if cardsResp.Common.SuppressMultiPointCards {
+		t.Fatalf("expected SuppressMultiPointCards=false when user chose styleCompliance=cards")
+	}
+	if cardsResp.Items[1].Layout != "IG-007" {
+		t.Fatalf("expected IG-007 preserved when user chose styleCompliance=cards, got %q", cardsResp.Items[1].Layout)
+	}
+}
+
+func TestResolveItemInputFidelityAndXHSBatchCoverAnchorExclusion(t *testing.T) {
+	if got := resolveItemInputFidelity("edit", nil, false); got != "high" {
+		t.Fatalf("edit mode should resolve to high, got %q", got)
+	}
+	if got := resolveItemInputFidelity("single", nil, true); got != "high" {
+		t.Fatalf("hasEditBase should resolve to high, got %q", got)
+	}
+	if got := resolveItemInputFidelity("series", []RunRefMeta{
+		{Role: "首图版式与画风锚点", Source: "cover_anchor"},
+		{Role: "角色长相", Source: "asset"},
+	}, false); got != "high" {
+		t.Fatalf("mixed character + cover anchor should resolve to high, got %q", got)
+	}
+	if got := resolveItemInputFidelity("series", []RunRefMeta{
+		{Role: "首图版式与画风锚点", Source: "cover_anchor"},
+	}, false); got != "low" {
+		t.Fatalf("cover-anchor-only ref should resolve to low, got %q", got)
+	}
+	if got := resolveItemInputFidelity("series", []RunRefMeta{
+		{Role: "画风质感", Source: "style"},
+	}, false); got != "low" {
+		t.Fatalf("style-only ref should resolve to low, got %q", got)
+	}
+	if got := resolveItemInputFidelity("single", []RunRefMeta{
+		{Source: "gallery", GalleryID: "ruic-poses", ItemID: "p1"},
+	}, false); got != "high" {
+		t.Fatalf("gallery ref should resolve to high, got %q", got)
+	}
+
+	// Verify xhs_batch_runner skips P1 cover anchor when slide already has a character ref.
+	batchWithChar := &XHSBatchDoc{
+		WorkflowKind: WorkflowKindXHSBatch,
+		VisualConfig: BatchVisualConfig{
+			ModelRef:  "site:gpt-image-2.6",
+			Ratio:     "3:4",
+			IPRefMode: IPRefModeAll,
+			Refs:      []string{"/tmp/ip_char.png"},
+			RefSpecs:  []generateItemRef{{Path: "/tmp/ip_char.png", LocalPath: "/tmp/ip_char.png", Role: "角色长相", Label: "主角小暖"}},
+		},
+		Persona: PersonaProfile{IPRefMode: IPRefModeAll},
+	}
+	topic := BatchTopicItem{
+		Topic: "测试角色与首图锚点互斥",
+		PlanSlides: []BatchSlidePlan{
+			{Role: "cover", Title: "P1", Theme: "封面"},
+			{Role: "body", Title: "P2", Theme: "内页干货"},
+		},
+	}
+	itemWithChar := buildSlideGenerateItem(batchWithChar, topic, 1, "/tmp/p1_cover.png")
+	for _, sp := range itemWithChar.RefSpecs {
+		if sp.Role == "首图版式与画风锚点" || sp.Path == "/tmp/p1_cover.png" {
+			t.Fatalf("P2 with character asset ref must NOT also attach P1 cover anchor: %+v", itemWithChar.RefSpecs)
+		}
+	}
+
+	batchNoChar := &XHSBatchDoc{
+		WorkflowKind: WorkflowKindXHSBatch,
+		VisualConfig: BatchVisualConfig{
+			ModelRef: "site:gpt-image-2.6",
+			Ratio:    "3:4",
+		},
+	}
+	itemNoChar := buildSlideGenerateItem(batchNoChar, topic, 1, "/tmp/p1_cover.png")
+	foundCover := false
+	for _, sp := range itemNoChar.RefSpecs {
+		if sp.Role == "首图版式与画风锚点" && sp.Path == "/tmp/p1_cover.png" {
+			foundCover = true
+		}
+	}
+	if !foundCover {
+		t.Fatalf("P2 without character ref should still attach P1 cover anchor, got %+v", itemNoChar.RefSpecs)
+	}
+}
+
+func TestCreateCastCharacterEndpoint(t *testing.T) {
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	tinyB64 := makeTinyPNGB64(t)
+
+	mockImgAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/images/generations" || r.URL.Path == "/v1/images/edits" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"b64_json": tinyB64}},
+			})
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer mockImgAPI.Close()
+
+	h := srv.Handler()
+	_ = doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id":      "castprov",
+		"name":    "CastProv",
+		"kind":    "openai",
+		"purpose": "image",
+		"baseUrl": mockImgAPI.URL + "/v1",
+		"apiKey":  "sk-cast",
+		"enabled": true,
+		"models":  []map[string]any{{"id": "img-1", "name": "Img 1", "kind": "image"}},
+	})
+
+	// 1. Missing name -> 400.
+	rrBad := doReq(t, h, srv.Token, "POST", "/api/create/cast-character", map[string]any{
+		"name":     "   ",
+		"modelRef": "castprov:img-1",
+	})
+	if rrBad.Code != 400 {
+		t.Fatalf("expected 400 for blank character name, got %d %s", rrBad.Code, rrBad.Body.String())
+	}
+
+	// 2. Valid three_view 1-character 16:9 turnaround sheet.
+	rr3 := doReq(t, h, srv.Token, "POST", "/api/create/cast-character", map[string]any{
+		"name":       "林晚",
+		"appearance": "26岁短发职场女性，戴细金丝眼镜，穿米白风衣与深灰直筒裤",
+		"style":      "FA-001",
+		"modelRef":   "castprov:img-1",
+		"resolution": "1k",
+		"quality":    "standard",
+		"view":       "three_view",
+		"kitId":      "kit_default",
+	})
+	if rr3.Code != 200 {
+		t.Fatalf("cast-character three_view failed: %d %s", rr3.Code, rr3.Body.String())
+	}
+	var res3 struct {
+		OK       bool     `json:"ok"`
+		RunID    string   `json:"runId"`
+		ImageIDs []string `json:"imageIds"`
+		Prompt   string   `json:"prompt"`
+	}
+	if err := json.Unmarshal(rr3.Body.Bytes(), &res3); err != nil {
+		t.Fatal(err)
+	}
+	if !res3.OK || res3.RunID == "" || len(res3.ImageIDs) != 1 {
+		t.Fatalf("unexpected cast-character response: %+v", res3)
+	}
+	if !strings.Contains(res3.Prompt, "单人角色设定三视图") || !strings.Contains(res3.Prompt, sheetRule) || !strings.Contains(res3.Prompt, "林晚") {
+		t.Fatalf("expected 1-character three-view whiteSheet prompt, got:\n%s", res3.Prompt)
+	}
+	im3, err := srv.DB.GetImage(res3.ImageIDs[0])
+	if err != nil {
+		t.Fatalf("get created cast image: %v", err)
+	}
+	var spec3 struct {
+		Ratio string `json:"ratio"`
+	}
+	_ = json.Unmarshal(im3.Meta, &spec3)
+	if spec3.Ratio != "16:9" {
+		t.Fatalf("expected cast-character job ratio=16:9, got %q", spec3.Ratio)
+	}
+
+	// 3. Valid four_view turnaround sheet includes bottom name label rule.
+	rr4 := doReq(t, h, srv.Token, "POST", "/api/create/cast-character", map[string]any{
+		"name":       "老陈",
+		"appearance": "45岁工程师，深灰夹克",
+		"modelRef":   "castprov:img-1",
+		"view":       "four_view",
+	})
+	if rr4.Code != 200 {
+		t.Fatalf("cast-character four_view failed: %d %s", rr4.Code, rr4.Body.String())
+	}
+	var res4 struct {
+		OK     bool   `json:"ok"`
+		Prompt string `json:"prompt"`
+	}
+	_ = json.Unmarshal(rr4.Body.Bytes(), &res4)
+	if !res4.OK || !strings.Contains(res4.Prompt, "单人角色设定四视图") || !strings.Contains(res4.Prompt, "四视图署名") {
+		t.Fatalf("expected four_view turnaround prompt with footer label, got:\n%s", res4.Prompt)
+	}
+}
+
+func TestChatPlanClarifyPriceScrubberAndSiteFallbackCompat(t *testing.T) {
+	pack, err := resources.Load(filepath.Join("..", "resources", "builtin"))
+	if err != nil {
+		t.Fatalf("resources.Load builtin failed: %v", err)
+	}
+
+	// 1. Deterministic price/credits scrubber strips hallucinated currency/credits while preserving domain numbers.
+	rawClarify := json.RawMessage(`{
+		"status": "clarify",
+		"seriesTitle": "全预混壁挂炉科普",
+		"reply": "先确认两位角色（每张约¥0.5 / 10积分），不扣费即可生成分镜大纲。",
+		"clarify": {
+			"summary": "4张全预混壁挂炉图文，单张需3元，请确认角色。",
+			"keyFacts": ["全预混热效率最高可达108%（24kW）", "每张参考价格￥2.5元，色温3500K"],
+			"styleConflict": {
+				"styleCode": "MY-S-088",
+				"styleName": "极简实景风",
+				"message": "当前画风偏极简实景，切换卡片需要5积分吗？",
+				"defaultMode": "cards"
+			},
+			"characters": [
+				{"name": "小暖", "roleHint": "主讲（需2元定妆）", "suggestedAppearance": "28岁短发女博主穿米白衬衫，额外计费¥1"}
+			]
+		},
+		"items": []
+	}`)
+	res, err := parseAndNormalizeChatPlanWithOptions(rawClarify, pack, chatPlanSelected{}, "provider", chatPlanParseOptions{AllowClarify: true})
+	if err != nil {
+		t.Fatalf("parseAndNormalizeChatPlanWithOptions failed: %v", err)
+	}
+	checkNoPrice := func(label, val string) {
+		for _, banned := range []string{"¥", "￥", "元", "积分", "扣费"} {
+			if strings.Contains(val, banned) {
+				t.Fatalf("%s must not contain %q, got %q", label, banned, val)
+			}
+		}
+	}
+	checkNoPrice("reply", res.Reply)
+	checkNoPrice("summary", res.Clarify.Summary)
+	checkNoPrice("styleConflict.reason", res.Clarify.StyleConflict.Reason)
+	checkNoPrice("char.roleHint", res.Clarify.Characters[0].RoleHint)
+	checkNoPrice("char.suggestedAppearance", res.Clarify.Characters[0].SuggestedAppearance)
+	if len(res.Clarify.KeyFacts) < 2 || !strings.Contains(res.Clarify.KeyFacts[0], "108%") || !strings.Contains(res.Clarify.KeyFacts[0], "24kW") || !strings.Contains(res.Clarify.KeyFacts[1], "3500K") {
+		t.Fatalf("expected technical numbers preserved after scrubbing, got %+v", res.Clarify.KeyFacts)
+	}
+	if res.Clarify.StyleConflict.StyleID != "MY-S-088" || res.Clarify.StyleConflict.DefaultChoice != "cards" || !strings.Contains(res.Clarify.StyleConflict.Reason, "极简实景") {
+		t.Fatalf("expected styleCode/message/defaultMode normalized cleanly, got %+v", res.Clarify.StyleConflict)
+	}
+
+	// 2. Site fallback normalizes handraw-web characterAnchors (assetId/imageUrl/needsCasting).
+	rawSiteAnchors := json.RawMessage(`{
+		"status": "ready",
+		"kind": "multi",
+		"reply": "已规划",
+		"characterAnchors": [
+			{"name": "小暖", "assetId": "ast_1", "imageUrl": "/uploads/nuan.png", "appearance": "短发衬衫"},
+			{"name": "老陈", "needsCasting": true, "appearance": "深灰夹克"}
+		],
+		"common": {"style1": "FA-001", "mode": "graphic-text", "ratio": "3:4"},
+		"items": [
+			{"index": 1, "title": "P1", "subject": "小暖讲解壁挂炉", "characters": ["小暖"]},
+			{"index": 2, "title": "P2", "subject": "老陈拆解热效率", "characters": ["老陈"]}
+		]
+	}`)
+	resAnchors, err := parseAndNormalizeChatPlanWithOptions(rawSiteAnchors, pack, chatPlanSelected{}, "site", chatPlanParseOptions{})
+	if err != nil {
+		t.Fatalf("parse site characterAnchors failed: %v", err)
+	}
+	if len(resAnchors.CharacterAnchors) != 2 {
+		t.Fatalf("expected 2 normalized characterAnchors, got %+v", resAnchors.CharacterAnchors)
+	}
+	if resAnchors.CharacterAnchors[0].Mode != "reuse" || resAnchors.CharacterAnchors[0].CharID != "ast_1" || resAnchors.CharacterAnchors[0].RefPath != "/uploads/nuan.png" {
+		t.Fatalf("unexpected anchor[0]: %+v", resAnchors.CharacterAnchors[0])
+	}
+	if resAnchors.CharacterAnchors[1].Mode != "cast" {
+		t.Fatalf("expected needsCasting=true -> mode=cast, got %+v", resAnchors.CharacterAnchors[1])
+	}
+
+	// 3. Site ChatPlan fallback forwards non-hidden style1Traits & customStyle=true for MY-S-* custom style.
+	var capturedSiteSelected map[string]any
+	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/ai/chat":
+			w.WriteHeader(503)
+		case "/api/studio/chat-plan":
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			capturedSiteSelected, _ = req["selected"].(map[string]any)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"status":"ready","kind":"single","reply":"ok","common":{"style1":"MY-S-088","mode":"graphic-text","ratio":"3:4"},"items":[{"index":1,"title":"客厅","subject":"现代极简原木客厅"}]}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer mockSite.Close()
+
+	srv, _ := setupTestServer(t, mockSite.URL)
+	t.Cleanup(func() { _ = secrets.Delete(secrets.SiteToken) })
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_site_traits")
+	h := srv.Handler()
+	rrStyle := doReq(t, h, srv.Token, "POST", "/api/mine/styles", map[string]any{
+		"name":           "极简实景建筑风",
+		"nameZh":         "极简实景建筑风",
+		"generationName": "极简实景建筑风",
+		"traits":         "极简现代室内实景摄影，禁止贴纸，无小字卡片，固定原木与水泥灰配色",
+	})
+	if rrStyle.Code != 200 {
+		t.Fatalf("create custom style failed: %d %s", rrStyle.Code, rrStyle.Body.String())
+	}
+	var createdStyle struct {
+		Style struct {
+			Number string `json:"number"`
+		} `json:"style"`
+	}
+	_ = json.Unmarshal(rrStyle.Body.Bytes(), &createdStyle)
+	if createdStyle.Style.Number == "" {
+		t.Fatalf("expected non-empty custom style number, got %s", rrStyle.Body.String())
+	}
+	rr := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
+		"message":      "客厅装修方案",
+		"allowClarify": true,
+		"selected":     map[string]any{"style1": createdStyle.Style.Number, "mode": "graphic-text"},
+	})
+	if rr.Code != 200 {
+		t.Fatalf("site fallback chat-plan failed: %d %s", rr.Code, rr.Body.String())
+	}
+	traitsVal, _ := capturedSiteSelected["style1Traits"].(string)
+	isCustomVal, _ := capturedSiteSelected["customStyle"].(bool)
+	if !strings.Contains(traitsVal, "禁止贴纸") || !isCustomVal {
+		t.Fatalf("expected style1Traits & customStyle=true forwarded to site ChatPlan, got %#v", capturedSiteSelected)
+	}
+}
