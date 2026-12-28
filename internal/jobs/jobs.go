@@ -108,6 +108,7 @@ type Manager struct {
 	busyAttempts      map[string]int
 	busyFirstAt       map[string]time.Time
 	canceled          map[string]bool // user-canceled ids; guards against resurrection (#167)
+	retryingImages    map[string]bool // per-image in-flight RetryWithOptions guard (#969)
 	slotSignal        chan struct{}
 	runCtx            context.Context
 	wg                sync.WaitGroup
@@ -129,10 +130,11 @@ func New(db *store.DB, sc *site.Client, emit func(Event)) *Manager {
 		provPending:  map[string][]string{},
 		refCache:     map[string]string{},
 		refInflight:  map[string]*refUploadCall{},
-		busyAttempts: map[string]int{},
-		busyFirstAt:  map[string]time.Time{},
-		canceled:     map[string]bool{},
-		slotSignal:   make(chan struct{}),
+		busyAttempts:   map[string]int{},
+		busyFirstAt:    map[string]time.Time{},
+		canceled:       map[string]bool{},
+		retryingImages: map[string]bool{},
+		slotSignal:     make(chan struct{}),
 	}
 }
 
@@ -211,8 +213,12 @@ func (m *Manager) Active() int {
 	return len(a)
 }
 
-// Cancel stops a queued or running image. A site job already submitted
-// keeps running on the site; its result is still collected later.
+// Cancel stops a queued or running image. If the site has already returned a
+// remoteTaskId, cancellation is refused so the accepted job continues to be
+// collected. If a running site request is canceled before remoteTaskId arrives,
+// the in-flight request is aborted and status becomes "canceled", keeping
+// spec.RequestID intact so a subsequent same-spec retry probes the server
+// before submitting a new generation (#969).
 func (m *Manager) Cancel(imageID string) error {
 	im, err := m.DB.GetImage(imageID)
 	if err != nil {
@@ -1557,6 +1563,7 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) (siteR
 	}
 	var res site.GenerateResult
 	var err error
+	canGenerate := true
 	// Resume: an image that was submitted before a restart is looked up first.
 	if im.RemoteTaskID != "" || im.Status == "running" {
 		res, err = m.Site.Task(ctx, im.RemoteTaskID, spec.RequestID)
@@ -1568,9 +1575,21 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) (siteR
 			} else {
 				return siteRunResult{}, err
 			}
+		} else {
+			if strings.TrimSpace(res.Status) == "" && len(res.Images) > 0 {
+				res.Status = "succeeded"
+			}
+			if res.TaskID == "" && im.RemoteTaskID != "" {
+				res.TaskID = im.RemoteTaskID
+			}
+			// Never fall through to requote/Generate when the server already
+			// returned a task identity or images (even if status is omitted, #969).
+			if strings.TrimSpace(res.Status) != "" || strings.TrimSpace(res.TaskID) != "" || len(res.Images) > 0 || im.RemoteTaskID != "" {
+				canGenerate = false
+			}
 		}
 	}
-	if res.Status == "" {
+	if canGenerate {
 		if spec.QuoteID == "" {
 			if qErr := m.requoteSiteItem(ctx, im, &spec, body); qErr != nil {
 				return siteRunResult{}, qErr
@@ -1640,8 +1659,16 @@ func (m *Manager) runSite(ctx context.Context, im store.Image, spec Spec) (siteR
 		if err != nil {
 			continue
 		}
-		if r2.Status != "" {
-			res.Status, res.Images, res.Error = r2.Status, r2.Images, r2.Error
+		if r2.Status != "" || len(r2.Images) > 0 {
+			if r2.Status != "" {
+				res.Status = r2.Status
+			} else {
+				res.Status = "succeeded"
+			}
+			res.Images, res.Error = r2.Images, r2.Error
+			if r2.TaskID != "" {
+				res.TaskID = r2.TaskID
+			}
 			if r2.GenID != "" {
 				res.GenID = r2.GenID
 			}
@@ -2209,13 +2236,91 @@ type RetryOptions struct {
 	Quality    string `json:"-"`
 }
 
-// Retry requeues a failed or canceled image with a fresh request id.
+// siteTaskProbeTimeout bounds the pre-retry duplicate-check lookup (#969).
+const siteTaskProbeTimeout = 8 * time.Second
+
+func isSiteTaskNotFoundError(err error) bool {
+	var ae *site.APIError
+	if errors.As(err, &ae) {
+		if ae.Status == 404 {
+			return true
+		}
+		code := strings.ToLower(strings.TrimSpace(ae.Code))
+		if code == "not_found" || code == "task_not_found" {
+			return true
+		}
+	}
+	return false
+}
+
+// probeExistingSiteTask checks whether a previous site request is already
+// queued, running, or completed on the server before issuing a new requestId (#969).
+// It returns (result, true, nil) when an existing active/succeeded task should
+// be attached and collected, (zero, false, nil) when the server confirms no
+// active/succeeded task exists (404 or terminal failure), or an error when
+// status cannot be verified safely.
+func (m *Manager) probeExistingSiteTask(remoteTaskID, requestID string) (site.GenerateResult, bool, error) {
+	m.mu.Lock()
+	parent := m.runCtx
+	m.mu.Unlock()
+	if parent == nil {
+		parent = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(parent, siteTaskProbeTimeout)
+	defer cancel()
+
+	tRes, tErr := m.Site.Task(probeCtx, remoteTaskID, requestID)
+	if tErr != nil {
+		if isSiteTaskNotFoundError(tErr) {
+			return site.GenerateResult{}, false, nil
+		}
+		if site.IsAuthError(tErr) {
+			return site.GenerateResult{}, false, fmt.Errorf("查询原任务状态失败，请先登录或重新登录网站账号后再重试（已保留原请求记录，避免重复扣费）：%w", tErr)
+		}
+		return site.GenerateResult{}, false, fmt.Errorf("查询原任务状态失败，暂时无法确认是否已扣费，请稍后重试（已保留原请求记录，避免重复扣费）：%w", tErr)
+	}
+	st := strings.TrimSpace(tRes.Status)
+	if st == "" {
+		if strings.TrimSpace(tRes.TaskID) != "" || len(tRes.Images) > 0 {
+			return tRes, true, nil
+		}
+		return site.GenerateResult{}, false, errors.New("查询原任务状态返回为空，暂时无法确认是否已扣费，请稍后重试（已保留原请求记录，避免重复扣费）")
+	}
+	if done(st) && !success(st) {
+		return site.GenerateResult{}, false, nil
+	}
+	return tRes, true, nil
+}
+
+// Retry requeues a failed or canceled image, first checking whether an
+// uncollected site request is already running or completed (#969).
 func (m *Manager) Retry(imageID string) error {
 	return m.RetryWithOptions(imageID, RetryOptions{})
 }
 
 // RetryWithOptions requeues a single image with optional prompt/model overrides (#597).
+// For same-spec retries of site images without a saved remoteUrl, it probes
+// /api/studio/tasks with the previous requestId first so canceled/dropped
+// requests that actually reached the server are collected instead of billed twice (#969).
 func (m *Manager) RetryWithOptions(imageID string, opts RetryOptions) error {
+	// Per-image guard prevents concurrent retries from racing across the task
+	// probe window and double-submitting or overwriting newer state (#969).
+	m.mu.Lock()
+	if m.retryingImages == nil {
+		m.retryingImages = map[string]bool{}
+	}
+	if m.retryingImages[imageID] {
+		m.mu.Unlock()
+		return errors.New("正在重试该图片，请稍候")
+	}
+	m.retryingImages[imageID] = true
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.retryingImages, imageID)
+		m.mu.Unlock()
+	}()
+
 	im, err := m.DB.GetImage(imageID)
 	if err != nil {
 		return err
@@ -2228,6 +2333,11 @@ func (m *Manager) RetryWithOptions(imageID string, opts RetryOptions) error {
 	}
 	var spec Spec
 	_ = json.Unmarshal(im.Meta, &spec)
+
+	prevModelRef := strings.TrimSpace(spec.ModelRef)
+	prevRequestID := strings.TrimSpace(spec.RequestID)
+	prevRemoteTaskID := strings.TrimSpace(im.RemoteTaskID)
+	prevRemoteURL := strings.TrimSpace(spec.RemoteURL)
 
 	// Detect cloud-composed protected style/layout runs where handraw-web
 	// assembles style1 + layout + theme server-side (promptFromSkill unset, #212, #597).
@@ -2272,8 +2382,7 @@ func (m *Manager) RetryWithOptions(imageID string, opts RetryOptions) error {
 		if isCloudComposed && !strings.HasPrefix(newModel, "site:") {
 			return errors.New("该图片使用了云端受保护画风/图型，仅支持使用官网生图模型重试")
 		}
-		prevModel := strings.TrimSpace(spec.ModelRef)
-		if newModel != prevModel {
+		if newModel != prevModelRef {
 			regenerating = true
 		}
 		spec.ModelRef = newModel
@@ -2289,20 +2398,75 @@ func (m *Manager) RetryWithOptions(imageID string, opts RetryOptions) error {
 				}
 			}
 			spec.SiteBody["model"] = rawModel
-			if newModel != prevModel {
+			if newModel != prevModelRef {
 				delete(spec.SiteBody, "specId")
 			}
-			if strings.TrimSpace(opts.SiteSpecID) != "" {
-				spec.SiteBody["specId"] = strings.TrimSpace(opts.SiteSpecID)
+			if newSpecID := strings.TrimSpace(opts.SiteSpecID); newSpecID != "" {
+				if prevSpecID := strFromMap(spec.SiteBody, "specId"); newSpecID != prevSpecID {
+					regenerating = true
+				}
+				spec.SiteBody["specId"] = newSpecID
 			}
-			if strings.TrimSpace(opts.Resolution) != "" {
-				spec.Resolution = strings.TrimSpace(opts.Resolution)
+			if newRes := strings.TrimSpace(opts.Resolution); newRes != "" {
+				prevRes := strings.TrimSpace(firstNonEmptyStr(spec.Resolution, strFromMap(spec.SiteBody, "resolution"), "1k"))
+				if !strings.EqualFold(newRes, prevRes) {
+					regenerating = true
+				}
+				spec.Resolution = newRes
 				spec.SiteBody["resolution"] = spec.Resolution
 			}
-			if strings.TrimSpace(opts.Quality) != "" {
-				spec.Quality = strings.TrimSpace(opts.Quality)
+			if newQual := strings.TrimSpace(opts.Quality); newQual != "" {
+				prevQual := strings.TrimSpace(firstNonEmptyStr(spec.Quality, strFromMap(spec.SiteBody, "quality"), "standard"))
+				if !strings.EqualFold(newQual, prevQual) {
+					regenerating = true
+				}
+				spec.Quality = newQual
 				spec.SiteBody["quality"] = spec.Quality
 			}
+		}
+	}
+
+	// Same-spec retry of a site job without a saved result URL: probe the
+	// previous requestId before allocating a fresh one so a canceled or dropped
+	// request that actually completed/started on the server is collected instead
+	// of submitted and billed twice (#969).
+	if m.Site != nil && strings.HasPrefix(prevModelRef, "site:") && !regenerating && prevRemoteURL == "" && (prevRequestID != "" || prevRemoteTaskID != "") {
+		tRes, found, pErr := m.probeExistingSiteTask(prevRemoteTaskID, prevRequestID)
+		if pErr != nil {
+			return pErr
+		}
+		// Re-check latest DB status and requestId after network I/O so we never
+		// revert a task that completed or changed while probing (#969).
+		curIm, rErr := m.DB.GetImage(imageID)
+		if rErr != nil {
+			return rErr
+		}
+		if curIm.Status == "queued" || curIm.Status == "running" {
+			return errors.New("图片正在队列或生成中，请稍候")
+		}
+		if curIm.Status != "failed" && curIm.Status != "canceled" {
+			return errors.New("图片状态已更新，无需重复重试")
+		}
+		var curSpec Spec
+		_ = json.Unmarshal(curIm.Meta, &curSpec)
+		if strings.TrimSpace(curSpec.RequestID) != prevRequestID {
+			return errors.New("图片任务已更新，请刷新后重试")
+		}
+		if found {
+			attachFields := map[string]any{
+				"status":         "running",
+				"error":          "",
+				"remote_task_id": firstNonEmptyStr(tRes.TaskID, prevRemoteTaskID),
+			}
+			if err := m.DB.UpdateImage(imageID, attachFields); err != nil {
+				return err
+			}
+			m.mu.Lock()
+			delete(m.canceled, imageID)
+			m.mu.Unlock()
+			m.refreshRun(im.RunID)
+			m.Enqueue(imageID)
+			return nil
 		}
 	}
 
