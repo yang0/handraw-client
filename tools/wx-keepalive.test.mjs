@@ -173,10 +173,14 @@ test("weixin adapter exports header rules and cached meta helper", () => {
   assert.equal(ALARM_WX_KEEPALIVE, "handraw-publisher-wx-keepalive");
 });
 
-test("manifest.json bumps version to 1.0.28 without adding extra permissions", () => {
+test("manifest.json has valid semver aligned with server bundled prompt without extra permissions", () => {
   const manifestPath = path.join(ROOT, "extensions/handraw-publisher/manifest.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  assert.equal(manifest.version, "1.0.28");
+  assert.match(String(manifest.version || ""), /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/);
+  const pubGo = fs.readFileSync(path.join(ROOT, "internal/server/h_publisher.go"), "utf8");
+  const serverVerMatch = pubGo.match(/手绘风多平台发布助手[^"]*?v(\d+\.\d+\.\d+)/);
+  assert.ok(serverVerMatch, "expected bundled publisher version reference in internal/server/h_publisher.go");
+  assert.equal(serverVerMatch[1], manifest.version);
   assert.equal(manifest.manifest_version, 3);
   for (const perm of ["storage", "cookies", "tabs", "alarms", "declarativeNetRequest"]) {
     assert.ok(manifest.permissions.includes(perm), `missing permission ${perm}`);

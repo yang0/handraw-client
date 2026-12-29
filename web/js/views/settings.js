@@ -1898,7 +1898,8 @@ export async function renderSettings(root, ctx, params = {}) {
           el("strong", null, "🧩 Chrome / Edge 灵感捕手扩展（免手动配对）"),
           clipVersionBadge
         ),
-        el("span", { class: "muted" }, "单文件版已内置扩展并自动预配对，打开目录拖进浏览器扩展页即可一键收藏 X 与网页灵感")
+        el("span", { class: "muted" }, "单文件版已内置扩展并自动预配对，打开目录拖进浏览器扩展页即可一键收藏 X 与网页灵感"),
+        el("span", { class: "muted", style: { fontSize: "11.5px" } }, "更新后无需重装，在 Chrome 扩展页点 ↻ 刷新即可；微信内置浏览器不支持扩展，请使用 Chrome 或 Edge。")
       ),
       el("div", { class: "row", style: { gap: "6px" } },
         el("button", {

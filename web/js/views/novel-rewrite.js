@@ -929,6 +929,7 @@ export function renderNovelRewrite(host, {
 
     syncBatchBanner();
     const grid = el("div", { class: "nsrw-split" + (st.showLeft ? "" : " is-right-only") });
+    let fmtBadgeEl = null;
 
     // === LEFT COLUMN: Top Original (flex: 1) + Bottom Pinned Rewrite Composer ===
     if (st.showLeft) {
@@ -1024,17 +1025,29 @@ export function renderNovelRewrite(host, {
           }
         });
 
+        const fmtHintEl = el("div", { class: "nsrw-format-hint muted", "aria-live": "polite", title: effFmtMeta.hint }, effFmtMeta.hint);
+        const lenUnitEl = el("span", { class: "muted", title: effFormat === "promo_script" ? "仅计算旁白和对白正文，不计标点、角色名标签、场景、画面或音效" : "" }, effFormat === "promo_script" ? "口播字" : "字");
         const fmtSel = el("select", { class: "select select-sm nsrw-len-sel", title: effFmtMeta.hint, "aria-label": "输出格式" },
-          el("option", { value: "promo_script", selected: effFormat === "promo_script" }, "推文剧本"),
-          el("option", { value: "script_md", selected: effFormat === "script_md" }, "剧本(MD)"),
-          el("option", { value: "script_triangle", selected: effFormat === "script_triangle" }, "片场(△▲)"),
-          el("option", { value: "prose", selected: effFormat === "prose" }, "小说体")
+          el("option", { value: "promo_script", selected: effFormat === "promo_script", title: formatMeta("promo_script").hint }, "推文剧本"),
+          el("option", { value: "script_md", selected: effFormat === "script_md", title: formatMeta("script_md").hint }, "剧本(MD)"),
+          el("option", { value: "script_triangle", selected: effFormat === "script_triangle", title: formatMeta("script_triangle").hint }, "片场(△▲)"),
+          el("option", { value: "prose", selected: effFormat === "prose", title: formatMeta("prose").hint }, "小说体")
         );
         fmtSel.addEventListener("change", () => {
           const defFmt = curPreset.defaultFormat || "prose";
           st.curRecipe.formatManual = fmtSel.value !== defFmt;
           st.curRecipe.format = st.curRecipe.formatManual ? fmtSel.value : "";
-          paint();
+          const nextFmt = effectiveRecipeFormat();
+          const nextMeta = formatMeta(nextFmt);
+          fmtSel.title = nextMeta.hint;
+          fmtHintEl.textContent = nextMeta.hint;
+          fmtHintEl.title = nextMeta.hint;
+          lenUnitEl.textContent = nextFmt === "promo_script" ? "口播字" : "字";
+          lenUnitEl.title = nextFmt === "promo_script" ? "仅计算旁白和对白正文，不计标点、角色名标签、场景、画面或音效" : "";
+          if (!Boolean((st.draft || "").trim()) && fmtBadgeEl) {
+            fmtBadgeEl.textContent = nextMeta.label;
+            fmtBadgeEl.title = nextMeta.hint;
+          }
           scheduleRecipeSave();
         });
 
@@ -1076,7 +1089,7 @@ export function renderNovelRewrite(host, {
         const lenWrap = el("div", { class: "nsrw-len-wrap" },
           lenMode,
           lenIn,
-          el("span", { class: "muted", title: effFormat === "promo_script" ? "仅计算旁白和对白正文，不计标点、角色名标签、场景、画面或音效" : "" }, effFormat === "promo_script" ? "口播字" : "字"),
+          lenUnitEl,
           lenList
         );
 
@@ -1169,7 +1182,7 @@ export function renderNovelRewrite(host, {
                   }, hasDraft ? "↻ 重新改写" : "✨ AI 改写")
               )
             ),
-            el("div", { class: "nsrw-format-hint muted", title: effFmtMeta.hint }, effFmtMeta.hint)
+            fmtHintEl
           )
         );
       }
@@ -1197,6 +1210,7 @@ export function renderNovelRewrite(host, {
 
     let curDraftFmt = draftFmt;
     const fmtBadge = el("span", { class: "nsrw-fmt-badge", title: draftFmtMeta.hint }, draftFmtMeta.label);
+    fmtBadgeEl = fmtBadge;
     const copyBtn = el("button", {
       type: "button",
       class: "btn btn-sm",
@@ -1303,7 +1317,7 @@ export function renderNovelRewrite(host, {
         st.draft = ta.value;
         st.dirty = true;
         const liveHasDraft = Boolean(st.draft.trim());
-        curDraftFmt = liveHasDraft ? currentDraftFormat(st.draft) : effFormat;
+        curDraftFmt = liveHasDraft ? currentDraftFormat(st.draft) : effectiveRecipeFormat();
         const liveMeta = formatMeta(curDraftFmt);
         fmtBadge.textContent = liveMeta.label;
         fmtBadge.title = liveMeta.hint;

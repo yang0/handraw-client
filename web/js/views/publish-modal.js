@@ -528,6 +528,9 @@ function createPublisherGuidePanel({ getInfo, onInfoUpdate, onCollapse = null, s
         el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", marginTop: "6px" } },
           makeCopyUrlBtn("📋 复制 chrome://extensions", "chrome://extensions"),
           makeCopyUrlBtn("📋 复制 edge://extensions", "edge://extensions")
+        ),
+        el("div", { class: "muted", style: { fontSize: "11.5px", marginTop: "4px", lineHeight: "1.5" } },
+          "微信内置浏览器不支持扩展，请使用 Chrome 或 Edge。"
         )
       )
     ),
@@ -539,7 +542,7 @@ function createPublisherGuidePanel({ getInfo, onInfoUpdate, onCollapse = null, s
           el("strong", null, "「加载已解压的扩展程序」"), " 选择该目录）"
         ),
         el("div", { class: "muted", style: { fontSize: "11.5px", marginTop: "3px", lineHeight: "1.5" } },
-          "装好后会自动连上客户端并实时变绿（无需重启客户端）。同步前请在浏览器保持公众号 / X / 小红书 / 抖音网页版处于登录状态。"
+          "装好后会自动连上客户端并实时变绿（无需重启客户端）。更新后无需重装，在 Chrome 扩展页点 ↻ 刷新即可。同步前请在浏览器保持公众号 / X / 小红书 / 抖音网页版处于登录状态。"
         )
       )
     )

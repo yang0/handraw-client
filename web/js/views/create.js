@@ -472,6 +472,18 @@ export function buildGroupedModelSelect(modelsData = {}, currentRef = "", opts =
   const providers = Array.isArray(modelsData.providers) ? modelsData.providers : [];
   const textHint = modelsData.loggedIn ? "网站模型" : "网站模型（需先登录）";
 
+  const formatModelOption = (id, rawLabel) => {
+    const base = String(rawLabel || id || "").trim();
+    const key = `${id || ""} ${base}`.toLowerCase();
+    if (key.includes("sunburst") && !/文字海报|精绘/.test(base)) {
+      return {
+        text: `${base} · 文字海报/精绘推荐`,
+        title: `${base}：适合文字海报、排版与精绘场景`,
+      };
+    }
+    return { text: base, title: base };
+  };
+
   const gSite = el("optgroup", { label: textHint });
   const seenRefs = new Set();
   for (const m of siteModels) {
@@ -481,8 +493,8 @@ export function buildGroupedModelSelect(modelsData = {}, currentRef = "", opts =
     const ref = "site:" + id;
     if (seenRefs.has(ref)) continue;
     seenRefs.add(ref);
-    const label = m.label || m.name || id;
-    gSite.appendChild(el("option", { value: ref }, label));
+    const meta = formatModelOption(id, m.label || m.name || id);
+    gSite.appendChild(el("option", { value: ref, title: meta.title }, meta.text));
   }
   if (gSite.children.length > 0) sel.appendChild(gSite);
 
@@ -492,13 +504,14 @@ export function buildGroupedModelSelect(modelsData = {}, currentRef = "", opts =
     const g = el("optgroup", { label: `第三方生图接口 · ${p.name}` });
     for (const m of models) {
       const ref = `${p.id}:${m.id}`;
-      g.appendChild(el("option", { value: ref }, m.label || m.name || m.id));
+      const meta = formatModelOption(m.id, m.label || m.name || m.id);
+      g.appendChild(el("option", { value: ref, title: meta.title }, meta.text));
     }
     sel.appendChild(g);
   }
 
   if (sel.options.length === 0) {
-    sel.appendChild(el("option", { value: "site:gpt-image-2.6" }, "gpt-image-2.6（默认）"));
+    sel.appendChild(el("option", { value: "site:gpt-image-2.6", title: "gpt-image-2.6（默认）" }, "gpt-image-2.6（默认）"));
   }
   const hasOption = (v) => Boolean(v) && Array.from(sel.options).some((o) => o.value === v);
   if (hasOption(currentRef)) {
@@ -508,6 +521,12 @@ export function buildGroupedModelSelect(modelsData = {}, currentRef = "", opts =
   } else if (hasOption("site:gpt-image-2.6")) {
     sel.value = "site:gpt-image-2.6";
   }
+  const syncSelectTitle = () => {
+    const opt = sel.options[sel.selectedIndex];
+    sel.title = opt ? (opt.title || opt.textContent || "") : "";
+  };
+  syncSelectTitle();
+  sel.addEventListener("change", syncSelectTitle);
   return sel;
 }
 

@@ -586,6 +586,9 @@ export function openClipperSetupModal(meta = {}) {
           ),
           el("div", { style: { marginTop: "6px" } }, extDirCode)
         )
+      ),
+      el("div", { class: "muted", style: { fontSize: "11.5px", lineHeight: "1.55" } },
+        "更新后无需重装，在 Chrome 扩展页点 ↻ 刷新即可。微信内置浏览器不支持扩展，请使用 Chrome 或 Edge。"
       )
     ),
     el("details", { class: "card col", style: { gap: "8px", padding: "10px 12px" } },

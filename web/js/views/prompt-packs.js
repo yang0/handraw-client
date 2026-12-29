@@ -783,7 +783,7 @@ export async function openPromptPackMarketModal(ctx, { onChanged, onSelectPack }
             el("div", { class: "pm-card-name" }, el("strong", null, p.name)),
             el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } },
               p.badge ? el("span", { class: "pm-chip soft" }, p.badge) : null,
-              p.license ? el("span", { class: "pm-chip soft" }, p.license) : null,
+              p.license ? el("span", { class: "pm-chip soft", title: String(p.license) }, p.license) : null,
               p.author ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, `by ${p.author}`) : null
             )
           ),
@@ -1152,7 +1152,7 @@ export async function renderPromptPacksTab(stage, ctx, { initialPack = "", onPac
               el("div", { class: "pm-card-name" }, el("strong", null, p.name)),
               el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } },
                 p.badge ? el("span", { class: "pm-chip soft" }, p.badge) : null,
-                p.license ? el("span", { class: "pm-chip soft" }, p.license) : null
+                p.license ? el("span", { class: "pm-chip soft", title: String(p.license) }, p.license) : null
               )
             ),
             el("button", {

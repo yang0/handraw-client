@@ -1,4 +1,4 @@
-import { api, clear, closeModal, el, getToken, inkFeedback, localImg, pulseAnchor, showModal, toast } from "../api.js";
+import { api, clear, closeModal, copyText, el, getToken, inkFeedback, localImg, pulseAnchor, showModal, toast } from "../api.js";
 import { replaceInlineMath, renderMathHTML } from "../math-render.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 
@@ -1303,7 +1303,28 @@ function openWeChatLocalImageCopyGuideModal({
           }, `自动上传未完成：${reasonText}`)
         : null,
       el("p", { class: "muted", style: { margin: 0, fontSize: "12px", lineHeight: "1.6" } },
-        "自动上传本地图需要保持扩展已连接，且浏览器已登录公众号后台。完成后再点「复制富文本」即可自动上传配图并替换链接，也可以直接点击「发布到公众号草稿箱」。"
+        "自动上传本地图需要保持扩展已连接，且 Chrome / Edge 已登录公众号后台。更新后无需重装，在 Chrome 扩展页点 ↻ 刷新即可；微信内置浏览器不支持扩展，请使用 Chrome 或 Edge。完成后再点「复制富文本」即可自动上传配图并替换链接，也可以直接点击「发布到公众号草稿箱」。"
+      ),
+      el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: async () => {
+            const ok = await copyText("chrome://extensions").catch(() => false);
+            toast(ok
+              ? "已复制 chrome://extensions：切到 Chrome / Edge 地址栏粘贴回车，找到「手绘风多平台发布助手」点 ↻ 刷新"
+              : "请在 Chrome / Edge 地址栏输入 chrome://extensions，找到「手绘风多平台发布助手」点 ↻ 刷新");
+          },
+        }, "📋 复制扩展页地址"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => {
+            void import("./publish-modal.js")
+              .then(({ openPublisherSetupModal }) => openPublisherSetupModal({}, { stacked: true }))
+              .catch(() => toast("打开扩展安装指引失败"));
+          },
+        }, "🧩 扩展安装指引")
       )
     ),
     actions
@@ -1343,7 +1364,7 @@ async function copyRichTextForWeChat({
   }
 
   if (uploadErr || !res?.ok) {
-    const reason = uploadErr?.message || "自动上传本地图需要保持扩展已连接，且浏览器已登录公众号后台";
+    const reason = uploadErr?.message || "自动上传本地图需要保持扩展已连接（更新后点 ↻ 刷新），且 Chrome / Edge 已登录公众号后台";
     openWeChatLocalImageCopyGuideModal({
       localCount: localSrcs.length,
       reasonText: reason,
