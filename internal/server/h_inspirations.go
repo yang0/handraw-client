@@ -2648,6 +2648,70 @@ func (s *Server) siteWorkUnlock(w http.ResponseWriter, r *http.Request) (any, er
 	return out, nil
 }
 
+func (s *Server) siteWorkCommentCreate(w http.ResponseWriter, r *http.Request) (any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, site.ErrNotLoggedIn
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		return nil, bad("缺少作品 ID")
+	}
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	body.Text = strings.TrimSpace(body.Text)
+	if body.Text == "" {
+		return nil, bad("评论内容不能为空")
+	}
+	raw, err := s.Site.Send(r.Context(), http.MethodPost, "/api/works/"+url.PathEscape(id)+"/comments", map[string]any{
+		"text": body.Text,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(raw), nil
+}
+
+func (s *Server) siteUserCard(w http.ResponseWriter, r *http.Request) (any, error) {
+	username := strings.TrimSpace(r.PathValue("username"))
+	if username == "" {
+		return nil, bad("缺少用户名")
+	}
+	raw, err := s.siteGetOptionalAuth(r.Context(), "/api/users/"+url.PathEscape(username)+"/card")
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(raw), nil
+}
+
+func (s *Server) siteUserFollow(w http.ResponseWriter, r *http.Request) (any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, site.ErrNotLoggedIn
+	}
+	username := strings.TrimSpace(r.PathValue("username"))
+	if username == "" {
+		return nil, bad("缺少用户名")
+	}
+	var body map[string]any
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	if body == nil {
+		body = map[string]any{}
+	}
+	if action, _ := body["action"].(string); strings.TrimSpace(action) == "" {
+		body["action"] = "toggle"
+	}
+	raw, err := s.Site.Send(r.Context(), http.MethodPost, "/api/users/"+url.PathEscape(username)+"/follow", body)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(raw), nil
+}
+
 const (
 	inspPlazaCacheKind      = "insp_plaza_cache"
 	inspPlazaStaleThreshold = 30 * time.Second
@@ -3365,6 +3429,38 @@ func (s *Server) siteInteractionsLike(w http.ResponseWriter, r *http.Request) (a
 		return nil, err
 	}
 	raw, err := s.Site.Send(r.Context(), http.MethodPost, "/api/interactions/like", body)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(raw), nil
+}
+
+func (s *Server) siteInteractionsToggle(w http.ResponseWriter, r *http.Request) (any, error) {
+	if s.Site == nil || !s.Site.LoggedIn() {
+		return nil, site.ErrNotLoggedIn
+	}
+	var body struct {
+		TargetType string `json:"targetType"`
+		TargetID   string `json:"targetId"`
+		Action     string `json:"action"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	body.TargetType = strings.TrimSpace(body.TargetType)
+	body.TargetID = strings.TrimSpace(body.TargetID)
+	body.Action = strings.TrimSpace(body.Action)
+	if body.TargetType == "" || body.TargetID == "" {
+		return nil, bad("缺少目标类型或目标 ID")
+	}
+	payload := map[string]any{
+		"targetType": body.TargetType,
+		"targetId":   body.TargetID,
+	}
+	if body.Action != "" {
+		payload["action"] = body.Action
+	}
+	raw, err := s.Site.Send(r.Context(), http.MethodPost, "/api/interactions/toggle", payload)
 	if err != nil {
 		return nil, err
 	}

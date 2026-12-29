@@ -1404,3 +1404,172 @@ func TestInspirationsReversePromptPersistsPromptAndFixesDefaultTitle(t *testing.
 		t.Fatalf("expected custom title preserved and prompt saved, got %+v", res2)
 	}
 }
+
+func TestSiteSocialProxyRoutes(t *testing.T) {
+	var mu sync.Mutex
+	var lastCommentText string
+	var cardAuthHeaders []string
+	var followActions []string
+	var togglePayload map[string]any
+
+	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/works/work_42/comments":
+			var body struct {
+				Text string `json:"text"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			lastCommentText = body.Text
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"comment": map[string]any{
+					"id":   "cmt_1",
+					"text": body.Text,
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/users/alice_art/card":
+			auth := r.Header.Get("Authorization")
+			mu.Lock()
+			cardAuthHeaders = append(cardAuthHeaders, auth)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":        true,
+				"username":  "alice_art",
+				"following": auth != "",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/users/alice_art/follow":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			act, _ := body["action"].(string)
+			mu.Lock()
+			followActions = append(followActions, act)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":        true,
+				"username":  "alice_art",
+				"action":    act,
+				"following": act != "unfollow",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/interactions/toggle":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			togglePayload = body
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":         true,
+				"targetType": body["targetType"],
+				"targetId":   body["targetId"],
+				"action":     body["action"],
+				"active":     true,
+				"count":      7,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "not found: " + r.URL.Path})
+		}
+	}))
+	defer mockSite.Close()
+
+	srv, cancel := setupTestServer(t, mockSite.URL)
+	defer cancel()
+	h := srv.Handler()
+
+	// Ensure logged-out state
+	_ = secrets.Delete(secrets.SiteToken)
+	t.Cleanup(func() { _ = secrets.Delete(secrets.SiteToken) })
+
+	// 1. Logged-out: 3 auth-required routes must return 401
+	recCmtUnauth := doReq(t, h, srv.Token, http.MethodPost, "/api/site/works/work_42/comments", map[string]any{"text": "赞"})
+	if recCmtUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for logged-out work comment, got %d %s", recCmtUnauth.Code, recCmtUnauth.Body.String())
+	}
+	recFollowUnauth := doReq(t, h, srv.Token, http.MethodPost, "/api/site/users/alice_art/follow", nil)
+	if recFollowUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for logged-out user follow, got %d %s", recFollowUnauth.Code, recFollowUnauth.Body.String())
+	}
+	recToggleUnauth := doReq(t, h, srv.Token, http.MethodPost, "/api/site/interactions/toggle", map[string]any{
+		"targetType": "work",
+		"targetId":   "work_42",
+		"action":     "like",
+	})
+	if recToggleUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for logged-out interaction toggle, got %d %s", recToggleUnauth.Code, recToggleUnauth.Body.String())
+	}
+
+	// 2. Logged-out: GET /api/site/users/{username}/card uses optional auth (public GET succeeds)
+	recCardAnon := doReq(t, h, srv.Token, http.MethodGet, "/api/site/users/alice_art/card", nil)
+	if recCardAnon.Code != http.StatusOK || !strings.Contains(recCardAnon.Body.String(), `"following":false`) {
+		t.Fatalf("expected logged-out user card 200 with following=false, got %d %s", recCardAnon.Code, recCardAnon.Body.String())
+	}
+
+	// Authenticate client
+	_ = secrets.Set(secrets.SiteToken, "hwt_social_proxy_test")
+
+	// 3. Logged-in: GET /api/site/users/{username}/card forwards auth header
+	recCardAuth := doReq(t, h, srv.Token, http.MethodGet, "/api/site/users/alice_art/card", nil)
+	if recCardAuth.Code != http.StatusOK || !strings.Contains(recCardAuth.Body.String(), `"following":true`) {
+		t.Fatalf("expected logged-in user card 200 with following=true, got %d %s", recCardAuth.Code, recCardAuth.Body.String())
+	}
+	mu.Lock()
+	if len(cardAuthHeaders) != 2 || cardAuthHeaders[0] != "" || !strings.HasPrefix(cardAuthHeaders[1], "Bearer ") {
+		mu.Unlock()
+		t.Fatalf("unexpected card auth headers: %#v", cardAuthHeaders)
+	}
+	mu.Unlock()
+
+	// 4. Logged-in: POST /api/site/works/{id}/comments rejects empty text and forwards valid comment
+	recCmtEmpty := doReq(t, h, srv.Token, http.MethodPost, "/api/site/works/work_42/comments", map[string]any{"text": "   "})
+	if recCmtEmpty.Code != http.StatusBadRequest || !strings.Contains(recCmtEmpty.Body.String(), "评论内容不能为空") {
+		t.Fatalf("expected 400 评论内容不能为空, got %d %s", recCmtEmpty.Code, recCmtEmpty.Body.String())
+	}
+	recCmtOK := doReq(t, h, srv.Token, http.MethodPost, "/api/site/works/work_42/comments", map[string]any{"text": "  画风很治愈！  "})
+	if recCmtOK.Code != http.StatusOK || !strings.Contains(recCmtOK.Body.String(), `"id":"cmt_1"`) {
+		t.Fatalf("expected 200 for work comment, got %d %s", recCmtOK.Code, recCmtOK.Body.String())
+	}
+	mu.Lock()
+	if lastCommentText != "画风很治愈！" {
+		mu.Unlock()
+		t.Fatalf("expected trimmed comment forwarded, got %q", lastCommentText)
+	}
+	mu.Unlock()
+
+	// 5. Logged-in: POST /api/site/users/{username}/follow defaults to {"action":"toggle"} and preserves explicit action
+	recFollowDef := doReq(t, h, srv.Token, http.MethodPost, "/api/site/users/alice_art/follow", nil)
+	if recFollowDef.Code != http.StatusOK || !strings.Contains(recFollowDef.Body.String(), `"action":"toggle"`) {
+		t.Fatalf("expected 200 default toggle follow, got %d %s", recFollowDef.Code, recFollowDef.Body.String())
+	}
+	recFollowExplicit := doReq(t, h, srv.Token, http.MethodPost, "/api/site/users/alice_art/follow", map[string]any{"action": "unfollow"})
+	if recFollowExplicit.Code != http.StatusOK || !strings.Contains(recFollowExplicit.Body.String(), `"following":false`) {
+		t.Fatalf("expected 200 explicit unfollow, got %d %s", recFollowExplicit.Code, recFollowExplicit.Body.String())
+	}
+	mu.Lock()
+	if len(followActions) != 2 || followActions[0] != "toggle" || followActions[1] != "unfollow" {
+		mu.Unlock()
+		t.Fatalf("unexpected follow actions forwarded: %#v", followActions)
+	}
+	mu.Unlock()
+
+	// 6. Logged-in: POST /api/site/interactions/toggle rejects missing target fields and forwards valid payload
+	recToggleBad := doReq(t, h, srv.Token, http.MethodPost, "/api/site/interactions/toggle", map[string]any{"action": "like"})
+	if recToggleBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing targetType/targetId, got %d %s", recToggleBad.Code, recToggleBad.Body.String())
+	}
+	recToggleOK := doReq(t, h, srv.Token, http.MethodPost, "/api/site/interactions/toggle", map[string]any{
+		"targetType": "work",
+		"targetId":   "work_42",
+		"action":     "like",
+	})
+	if recToggleOK.Code != http.StatusOK || !strings.Contains(recToggleOK.Body.String(), `"count":7`) {
+		t.Fatalf("expected 200 for interaction toggle, got %d %s", recToggleOK.Code, recToggleOK.Body.String())
+	}
+	mu.Lock()
+	if togglePayload["targetType"] != "work" || togglePayload["targetId"] != "work_42" || togglePayload["action"] != "like" {
+		mu.Unlock()
+		t.Fatalf("unexpected toggle payload forwarded: %#v", togglePayload)
+	}
+	mu.Unlock()
+}
