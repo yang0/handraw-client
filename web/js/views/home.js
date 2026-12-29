@@ -72,27 +72,27 @@ function discoveryCard(item, siteBase, ctx) {
       aspectRatio: natAr > 0 ? natAr : undefined,
     };
   };
+  const buildCardModalMeta = () => ({
+    title: item.title,
+    author: item.author,
+    authorKey: item.authorKey,
+    authorAvatar: item.authorAvatar,
+    likes: item.likes,
+    favorites: item.favorites,
+    publishedAtMs: item.publishedAtMs,
+    href: item.href,
+    image: absImageUrl,
+    siteBase,
+    ...buildOriginOpts(),
+  });
   const openCard = (event) => {
     event.preventDefault();
     if (item.kind === "work" && item.id) {
-      openWorkRemixModal(item.id, ctx, {
-        title: item.title,
-        author: item.author,
-        href: item.href,
-        image: absImageUrl,
-        siteBase,
-        ...buildOriginOpts(),
-      });
+      openWorkRemixModal(item.id, ctx, buildCardModalMeta());
       return;
     }
     if (isInsp && item.id) {
-      openInspirationRemixModal(item.id, ctx, {
-        title: item.title,
-        author: item.author,
-        image: absImageUrl,
-        siteBase,
-        ...buildOriginOpts(),
-      });
+      openInspirationRemixModal(item.id, ctx, buildCardModalMeta());
       return;
     }
     openWebsite(item.href);
@@ -116,13 +116,7 @@ function discoveryCard(item, siteBase, ctx) {
       el("button", {
         type: "button",
         class: "btn btn-sm btn-primary",
-        onClick: () => openInspirationRemixModal(item.id, ctx, {
-          title: item.title,
-          author: item.author,
-          image: absImageUrl,
-          siteBase,
-          ...buildOriginOpts(),
-        }),
+        onClick: () => openInspirationRemixModal(item.id, ctx, buildCardModalMeta()),
       }, "💡 查看灵感 / 做同款")
     );
   } else if (item.kind === "work" && item.id) {
@@ -155,14 +149,7 @@ function discoveryCard(item, siteBase, ctx) {
       el("button", {
         type: "button",
         class: "btn btn-sm btn-primary",
-        onClick: () => openWorkRemixModal(item.id, ctx, {
-          title: item.title,
-          author: item.author,
-          href: item.href,
-          image: absImageUrl,
-          siteBase,
-          ...buildOriginOpts(),
-        }),
+        onClick: () => openWorkRemixModal(item.id, ctx, buildCardModalMeta()),
       }, "✨ 做同款"),
       item.extraWorkCount > 0 && item.moreHref
         ? el("a", {

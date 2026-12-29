@@ -1,4 +1,4 @@
-import { api, bindLocalImgFallback, bindRemoteImgRetry, clear, closeModal, copyText, el, inkFeedback, localImg, localRawImg, openURL, pulseAnchor, remoteThumb, showModal, toast, toWebp } from "../api.js";
+import { api, bindLocalImgFallback, bindRemoteImgRetry, clear, closeModal, copyText, el, getCachedApi, inkFeedback, isAuthCanceledError, isLoggedIn, localImg, localRawImg, openAuthPromptModal, openURL, pulseAnchor, remoteThumb, showModal, toast, toWebp } from "../api.js";
 import { categoryDefaultPrice, getAutoShareSnapshot } from "../autoshare.js";
 
 function absSiteUrl(pathOrUrl, siteBase) {
@@ -1041,16 +1041,120 @@ function computeQuickModalMetrics(safeAr, vw, vh) {
   const width = Math.max(320, Number(vw) || window.innerWidth || 1280);
   const height = Math.max(420, Number(vh) || window.innerHeight || 800);
   if (width <= 820) {
-    const totalW = Math.min(Math.round(width * 0.94), 560);
-    const modalH = clampNum(Math.round(height * 0.9), 460, 860);
+    const totalW = Math.min(Math.round(width - 16), 600);
+    const modalH = Math.max(480, Math.round(height - 16));
     return { isStacked: true, modalH, sideW: totalW, mediaW: totalW, totalW };
   }
-  const modalH = clampNum(Math.round(height * 0.9), 540, 960);
-  const sideW = clampNum(Math.round(width * 0.28), 370, 420);
-  const maxMediaW = Math.max(360, Math.round(width * 0.94) - sideW);
+  const modalH = Math.max(540, Math.round(height - 20));
+  const sideW = clampNum(Math.round(width * 0.29), 390, 460);
+  const maxMediaW = Math.max(360, Math.round(width - 32) - sideW);
   const mediaW = clampNum(Math.round(modalH * safeAr), 360, maxMediaW);
   const totalW = mediaW + sideW;
   return { isStacked: false, modalH, sideW, mediaW, totalW };
+}
+
+function getAuthorInitial(name) {
+  const clean = String(name || "").trim();
+  if (!clean) return "画";
+  const ch = Array.from(clean)[0] || "画";
+  return /[a-z]/.test(ch) ? ch.toUpperCase() : ch;
+}
+
+function getCurrentUsername() {
+  const acc = getCachedApi("/api/account");
+  if (!acc || !acc.loggedIn) return "";
+  return String(acc.user?.username || acc.user?.name || "").trim();
+}
+
+function isAuthRequiredError(err) {
+  if (!err) return false;
+  if (err.status === 401 || err.code === "login_required") return true;
+  return /登录|login|401|未登录/i.test(String(err.message || ""));
+}
+
+async function ensureModalAuth() {
+  if (isLoggedIn()) return true;
+  return Boolean(await openAuthPromptModal({ mode: "welcome", allowByok: false }));
+}
+
+function formatModalTime(raw) {
+  if (raw == null || raw === "") return "";
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    if (!/^\d+$/.test(trimmed) && !/^\d{4}-\d{2}-\d{2}/.test(trimmed) && Number.isNaN(Date.parse(trimmed))) {
+      return trimmed;
+    }
+  }
+  let ms = 0;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    ms = raw < 1e12 ? raw * 1000 : raw;
+  } else if (/^\d+$/.test(String(raw).trim())) {
+    const n = Number(String(raw).trim());
+    ms = n < 1e12 ? n * 1000 : n;
+  } else {
+    ms = Date.parse(String(raw));
+  }
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  const now = Date.now();
+  const diffSec = Math.floor((now - ms) / 1000);
+  if (diffSec >= 0 && diffSec < 60) return "刚刚";
+  if (diffSec >= 60 && diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec >= 3600 && diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  if (diffSec >= 86400 && diffSec < 7 * 86400) return `${Math.floor(diffSec / 86400)} 天前`;
+  const d = new Date(ms);
+  const nowDate = new Date(now);
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  if (d.getFullYear() === nowDate.getFullYear()) return `${mm}-${dd}`;
+  return `${d.getFullYear()}-${mm}-${dd}`;
+}
+
+function buildAvatarNode(name, avatarUrl, siteBase, size = "md") {
+  const isSm = size === "sm";
+  const initial = getAuthorInitial(name);
+  const fallbackSpan = el("span", { class: "hqm-avatar-initial", "aria-hidden": "true" }, initial);
+  const wrap = el("span", { class: "hqm-avatar" + (isSm ? " is-sm" : "") });
+  const abs = avatarUrl ? absSiteUrl(avatarUrl, siteBase) : "";
+  if (abs) {
+    const thumb = remoteThumb(abs, isSm ? 64 : 96, siteBase) || abs;
+    const img = el("img", {
+      class: "hqm-avatar-img",
+      src: thumb,
+      alt: "",
+      loading: "lazy",
+      decoding: "async",
+      draggable: "false",
+    });
+    img.addEventListener("error", () => {
+      img.remove();
+      wrap.classList.add("is-fallback");
+      if (!fallbackSpan.isConnected) wrap.appendChild(fallbackSpan);
+    }, { once: true });
+    wrap.appendChild(img);
+  } else {
+    wrap.classList.add("is-fallback");
+    wrap.appendChild(fallbackSpan);
+  }
+  return wrap;
+}
+
+function buildCommentRowNode(comment, siteBase) {
+  const c = comment && typeof comment === "object" ? comment : {};
+  const authorName = String(c.authorName || c.name || c.displayName || c.author || c.user || c.username || "创作者").trim() || "创作者";
+  const avatarUrl = c.authorAvatar || c.avatar || c.avatarUrl || c.userAvatar || "";
+  const timeText = formatModalTime(c.time || c.createdAtMs || c.created_at_ms || c.createdAt || c.created_at) || "刚刚";
+  const bodyText = String(c.text || c.content || c.body || "").trim();
+  return el("div", { class: "hqm-comment-row" },
+    buildAvatarNode(authorName, avatarUrl, siteBase, "sm"),
+    el("div", { class: "hqm-comment-body" },
+      el("div", { class: "hqm-comment-meta" },
+        el("span", { class: "hqm-comment-author" }, authorName),
+        el("span", { class: "hqm-comment-time" }, timeText)
+      ),
+      el("div", { class: "hqm-comment-text" }, bodyText)
+    )
+  );
 }
 
 function buildSideSkeleton() {
@@ -1071,6 +1175,243 @@ function buildSideSkeleton() {
       el("span", { class: "hqm-skel-line" }),
       el("span", { class: "hqm-skel-line is-w70" })
     )
+  );
+}
+
+function createSocialFooter({
+  kind,
+  id,
+  title,
+  webHref,
+  initialLiked = false,
+  initialLikes = 0,
+  initialCollected = false,
+  initialFavorites = 0,
+  onCommentSubmitted,
+  onSocialMutated,
+  isModalClosed,
+}) {
+  let liked = Boolean(initialLiked);
+  let likes = Math.max(0, Number(initialLikes) || 0);
+  let collected = Boolean(initialCollected);
+  let favorites = Math.max(0, Number(initialFavorites) || 0);
+
+  const commentInput = el("input", {
+    type: "text",
+    class: "hqm-comment-input",
+    maxlength: "1000",
+    placeholder: "说点什么，夸夸作者或交流技法…",
+    "aria-label": "输入评论",
+  });
+  const sendBtn = el("button", {
+    type: "button",
+    class: "hqm-send-btn",
+  }, "发送");
+
+  let sending = false;
+  const handleSend = async () => {
+    if (sending) return;
+    const txt = commentInput.value.trim();
+    if (!txt) {
+      toast("请输入评论内容");
+      try { commentInput.focus({ preventScroll: true }); } catch {}
+      return;
+    }
+    if (!isLoggedIn()) {
+      const ok = await ensureModalAuth();
+      if (!ok || isModalClosed()) return;
+    }
+    sending = true;
+    sendBtn.disabled = true;
+    sendBtn.textContent = "发送中";
+    try {
+      await onCommentSubmitted(txt);
+      if (isModalClosed()) return;
+      commentInput.value = "";
+      inkFeedback("已发布评论", { anchor: sendBtn, tone: "seal" });
+    } catch (err) {
+      if (isModalClosed() || isAuthCanceledError(err)) return;
+      if (isAuthRequiredError(err)) {
+        void openAuthPromptModal({ mode: "welcome", allowByok: false });
+      } else {
+        toast(err?.message || "发送失败");
+      }
+    } finally {
+      sending = false;
+      if (!isModalClosed()) {
+        sendBtn.disabled = false;
+        sendBtn.textContent = "发送";
+      }
+    }
+  };
+
+  sendBtn.addEventListener("click", () => void handleSend());
+  commentInput.addEventListener("keydown", (e) => {
+    // HP-007: IME guard
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void handleSend();
+    }
+  });
+
+  const likeIco = el("span", { class: "hqm-social-ico", "aria-hidden": "true" }, liked ? "♥" : "♡");
+  const likeCntEl = el("span", { class: "hqm-social-cnt" }, String(likes));
+  const likeBtn = el("button", {
+    type: "button",
+    class: "hqm-social-btn" + (liked ? " is-active is-liked" : ""),
+    "aria-pressed": liked ? "true" : "false",
+    title: liked ? "取消点赞" : "点赞",
+  }, likeIco, likeCntEl);
+
+  const syncLikeUI = () => {
+    likeIco.textContent = liked ? "♥" : "♡";
+    likeCntEl.textContent = String(likes);
+    likeBtn.classList.toggle("is-active", liked);
+    likeBtn.classList.toggle("is-liked", liked);
+    likeBtn.setAttribute("aria-pressed", liked ? "true" : "false");
+    likeBtn.title = liked ? "取消点赞" : "点赞";
+  };
+
+  likeBtn.addEventListener("click", async () => {
+    if (likeBtn.disabled) return;
+    if (!isLoggedIn()) {
+      const ok = await ensureModalAuth();
+      if (!ok || isModalClosed()) return;
+    }
+    const prevLiked = liked;
+    const prevLikes = likes;
+    const next = !prevLiked;
+    liked = next;
+    likes = Math.max(0, prevLikes + (next ? 1 : -1));
+    syncLikeUI();
+    likeBtn.disabled = true;
+    try {
+      const resp = await api("POST", "/api/site/interactions/toggle", {
+        targetType: kind,
+        targetId: id,
+        action: next ? "set" : "unset",
+      }, { skipAuthGate: true });
+      if (isModalClosed()) return;
+      if (resp && (resp.likes != null || resp.likeCount != null || resp.count != null)) {
+        likes = Math.max(0, Number(resp.likes ?? resp.likeCount ?? resp.count) || 0);
+      }
+      if (resp && (resp.liked != null || resp.active != null)) {
+        liked = Boolean(resp.liked ?? resp.active);
+      }
+      syncLikeUI();
+      onSocialMutated?.({ liked, likes, collected, favorites });
+      if (liked) {
+        const rewardTxt = resp?.rewarded > 0 ? `已点赞 +${resp.rewarded}积分` : "已点赞";
+        inkFeedback(rewardTxt, { anchor: likeBtn, icon: "heart", tone: "seal" });
+      } else {
+        pulseAnchor(likeBtn, "muted");
+      }
+    } catch (err) {
+      liked = prevLiked;
+      likes = prevLikes;
+      syncLikeUI();
+      if (isModalClosed() || isAuthCanceledError(err)) return;
+      if (isAuthRequiredError(err)) {
+        void openAuthPromptModal({ mode: "welcome", allowByok: false });
+      } else {
+        toast(err?.message || "点赞失败");
+      }
+    } finally {
+      if (!isModalClosed()) likeBtn.disabled = false;
+    }
+  });
+
+  const collectIco = el("span", { class: "hqm-social-ico", "aria-hidden": "true" }, collected ? "★" : "☆");
+  const collectCntEl = el("span", { class: "hqm-social-cnt" }, String(favorites));
+  const collectBtn = el("button", {
+    type: "button",
+    class: "hqm-social-btn" + (collected ? " is-active is-collected" : ""),
+    "aria-pressed": collected ? "true" : "false",
+    title: collected ? "取消收藏" : "收藏到云端",
+  }, collectIco, collectCntEl);
+
+  const syncCollectUI = () => {
+    collectIco.textContent = collected ? "★" : "☆";
+    collectCntEl.textContent = String(favorites);
+    collectBtn.classList.toggle("is-active", collected);
+    collectBtn.classList.toggle("is-collected", collected);
+    collectBtn.setAttribute("aria-pressed", collected ? "true" : "false");
+    collectBtn.title = collected ? "取消收藏" : "收藏到云端";
+  };
+
+  collectBtn.addEventListener("click", async () => {
+    if (collectBtn.disabled) return;
+    if (!isLoggedIn()) {
+      const ok = await ensureModalAuth();
+      if (!ok || isModalClosed()) return;
+    }
+    const prevCol = collected;
+    const prevFavs = favorites;
+    const next = !prevCol;
+    collected = next;
+    favorites = Math.max(0, prevFavs + (next ? 1 : -1));
+    syncCollectUI();
+    collectBtn.disabled = true;
+    try {
+      const resp = await api("POST", "/api/site/collections/toggle", {
+        bucket: kind === "work" ? "works" : "inspirations",
+        id,
+        title: title || id,
+        action: next ? "set" : "unset",
+      }, { skipAuthGate: true });
+      if (isModalClosed()) return;
+      if (resp && (resp.favorites != null || resp.favoriteCount != null || resp.count != null)) {
+        favorites = Math.max(0, Number(resp.favorites ?? resp.favoriteCount ?? resp.count) || 0);
+      }
+      if (resp && (resp.collected != null || resp.favorited != null || resp.active != null)) {
+        collected = Boolean(resp.collected ?? resp.favorited ?? resp.active);
+      }
+      syncCollectUI();
+      onSocialMutated?.({ liked, likes, collected, favorites });
+      if (collected) {
+        inkFeedback("已收藏", { anchor: collectBtn, icon: "heart", tone: "seal" });
+      } else {
+        pulseAnchor(collectBtn, "muted");
+      }
+    } catch (err) {
+      collected = prevCol;
+      favorites = prevFavs;
+      syncCollectUI();
+      if (isModalClosed() || isAuthCanceledError(err)) return;
+      if (isAuthRequiredError(err)) {
+        void openAuthPromptModal({ mode: "welcome", allowByok: false });
+      } else {
+        toast(err?.message || "收藏失败");
+      }
+    } finally {
+      if (!isModalClosed()) collectBtn.disabled = false;
+    }
+  });
+
+  const shareBtn = el("button", {
+    type: "button",
+    class: "hqm-social-btn",
+    "aria-label": "复制分享链接",
+    title: "复制链接",
+    onClick: async () => {
+      if (!webHref) {
+        toast("暂无可复制的链接");
+        return;
+      }
+      const ok = await copyText(webHref);
+      if (ok) {
+        pulseAnchor(shareBtn, "ink");
+        toast(kind === "work" ? "已复制作品链接" : "已复制灵感链接");
+      } else {
+        toast("复制失败");
+      }
+    },
+  }, el("span", { class: "hqm-social-ico", "aria-hidden": "true" }, "🔗"));
+
+  return el("div", { class: "hqm-social-bar" },
+    el("div", { class: "hqm-comment-compose" }, commentInput, sendBtn),
+    el("div", { class: "hqm-social-actions" }, likeBtn, collectBtn, shareBtn)
   );
 }
 
@@ -1097,28 +1438,18 @@ function createQuickModalShell(opts = {}) {
   const titleId = `hqm-title-${uid}`;
   const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
-  const titleEl = el("h3", { class: "hqm-title", id: titleId }, opts.title || "详情");
-  const titleRowExtra = el("span", { class: "hqm-title-extra" });
-  const subEl = el("div", { class: "hqm-sub muted" }, opts.subtitle || "");
-  if (!opts.subtitle) subEl.hidden = true;
-
-  const headActions = el("div", { class: "hqm-head-actions" });
-  const webLinkSlot = el("span", { class: "hqm-web-slot" });
+  const authorWrap = el("div", { class: "hqm-author-wrap" });
+  const followSlot = el("span", { class: "hqm-follow-slot", hidden: true });
+  const webLinkSlot = el("span", { class: "hqm-web-slot", hidden: true });
   const closeBtn = el("button", {
     type: "button",
     class: "hqm-close-btn",
     "aria-label": "关闭窗口",
     title: "关闭 (Esc)",
   }, "✕");
-  headActions.append(webLinkSlot, closeBtn);
+  const headActions = el("div", { class: "hqm-head-actions" }, followSlot, webLinkSlot, closeBtn);
 
-  const sideHead = el("header", { class: "hqm-side-head" },
-    el("div", { class: "hqm-head-copy" },
-      el("div", { class: "hqm-title-row" }, titleEl, titleRowExtra),
-      subEl
-    ),
-    headActions
-  );
+  const sideHead = el("header", { class: "hqm-side-head" }, authorWrap, headActions);
   const sideBody = el("div", { class: "hqm-side-body" });
   const sideFoot = el("footer", { class: "hqm-side-foot" });
   sideFoot.hidden = true;
@@ -1173,6 +1504,162 @@ function createQuickModalShell(opts = {}) {
   let closing = false;
   let resizeRaf = 0;
   let cancelExitTransition = null;
+
+  // Author header follow state (persisted across right-pane updates)
+  let syncedFollowHandle = "";
+  let currentFollowState = false;
+  let currentFollowHidden = false;
+  let resolvedCardAvatar = "";
+
+  const renderAuthorHeader = ({
+    authorName = "",
+    authorUsername = "",
+    authorAvatar = "",
+    siteBase = initialSiteBase,
+    webHref = "",
+    initialFollowing = null,
+  } = {}) => {
+    if (closed) return;
+    const cleanBase = (siteBase || "https://handraw-style.com").replace(/\/+$/, "");
+    const displayName = String(authorName || authorUsername || "手绘创作者").trim() || "手绘创作者";
+    const handle = String(authorUsername || "").trim();
+    const validHandle = handle && handle !== "匿名创作者" ? handle : "";
+    const effectiveAvatar = authorAvatar || resolvedCardAvatar || "";
+
+    clear(authorWrap);
+    const avatarNode = buildAvatarNode(displayName, effectiveAvatar, cleanBase, "md");
+    const profileHref = validHandle ? `${cleanBase}/?view=works&author=${encodeURIComponent(validHandle)}` : "";
+    const nameNode = profileHref
+      ? el("button", {
+          type: "button",
+          class: "hqm-author-name",
+          title: `查看 ${displayName} 的创作者主页`,
+          onClick: () => openURL(profileHref),
+        }, displayName, el("span", { class: "hqm-author-ext", "aria-hidden": "true" }, "↗"))
+      : el("span", { class: "hqm-author-name is-static" }, displayName);
+    authorWrap.append(avatarNode, el("div", { class: "hqm-author-meta" }, nameNode));
+
+    if (webHref !== undefined) {
+      clear(webLinkSlot);
+      if (webHref) {
+        webLinkSlot.hidden = false;
+        webLinkSlot.appendChild(el("button", {
+          type: "button",
+          class: "hqm-head-pill",
+          title: "在官网打开",
+          onClick: () => openURL(webHref),
+        }, "网页 ↗"));
+      } else {
+        webLinkSlot.hidden = true;
+      }
+    }
+
+    const curUser = getCurrentUsername();
+    const isSelf = Boolean(validHandle && curUser && curUser.toLowerCase() === validHandle.toLowerCase());
+    if (!validHandle || isSelf || currentFollowHidden) {
+      clear(followSlot);
+      followSlot.hidden = true;
+      return;
+    }
+
+    if (typeof initialFollowing === "boolean" && syncedFollowHandle !== validHandle) {
+      currentFollowState = initialFollowing;
+    }
+
+    const followBtn = el("button", {
+      type: "button",
+      class: "hqm-follow-btn" + (currentFollowState ? " is-following" : ""),
+      "aria-pressed": currentFollowState ? "true" : "false",
+    }, currentFollowState ? "已关注" : "+ 关注");
+
+    const syncFollowBtn = () => {
+      followBtn.classList.toggle("is-following", currentFollowState);
+      followBtn.setAttribute("aria-pressed", currentFollowState ? "true" : "false");
+      followBtn.textContent = currentFollowState ? "已关注" : "+ 关注";
+    };
+
+    followBtn.addEventListener("click", async () => {
+      if (followBtn.disabled) return;
+      if (!isLoggedIn()) {
+        const ok = await ensureModalAuth();
+        if (!ok || closed) return;
+      }
+      const prev = currentFollowState;
+      const next = !prev;
+      currentFollowState = next;
+      syncFollowBtn();
+      followBtn.disabled = true;
+      try {
+        const res = await api("POST", `/api/site/users/${encodeURIComponent(validHandle)}/follow`, { action: "toggle" }, { skipAuthGate: true });
+        if (closed) return;
+        const serverFollow = res?.following ?? res?.isFollowing ?? res?.followed;
+        if (typeof serverFollow === "boolean") {
+          currentFollowState = serverFollow;
+        }
+        syncFollowBtn();
+        if (currentFollowState) {
+          inkFeedback("已关注作者", { anchor: followBtn, tone: "seal" });
+        } else {
+          pulseAnchor(followBtn, "muted");
+        }
+      } catch (err) {
+        currentFollowState = prev;
+        syncFollowBtn();
+        if (closed || isAuthCanceledError(err)) return;
+        if (isAuthRequiredError(err)) {
+          void openAuthPromptModal({ mode: "welcome", allowByok: false });
+        } else {
+          toast(err?.message || "操作失败");
+        }
+      } finally {
+        if (!closed) followBtn.disabled = false;
+      }
+    });
+
+    clear(followSlot);
+    followSlot.hidden = false;
+    followSlot.appendChild(followBtn);
+
+    if (isLoggedIn() && syncedFollowHandle !== validHandle) {
+      syncedFollowHandle = validHandle;
+      void api("GET", `/api/site/users/${encodeURIComponent(validHandle)}/card`, undefined, {
+        skipAuthGate: true,
+        silentAuth: true,
+        isPrefetch: true,
+      })
+        .then((cardRes) => {
+          if (closed || syncedFollowHandle !== validHandle) return;
+          const u = cardRes?.user || cardRes?.card || cardRes;
+          if (!u || typeof u !== "object") return;
+          if (u.isSelf || u.isMe) {
+            currentFollowHidden = true;
+            clear(followSlot);
+            followSlot.hidden = true;
+            return;
+          }
+          const serverFollow = u.following ?? u.isFollowing ?? u.followed;
+          if (typeof serverFollow === "boolean") {
+            currentFollowState = serverFollow;
+            syncFollowBtn();
+          }
+          const cardAv = u.avatar || u.avatarUrl || u.authorAvatar || "";
+          if (cardAv && !effectiveAvatar) {
+            resolvedCardAvatar = cardAv;
+            const nextAv = buildAvatarNode(displayName, cardAv, cleanBase, "md");
+            if (avatarNode.isConnected) avatarNode.replaceWith(nextAv);
+          }
+        })
+        .catch(() => {});
+    }
+  };
+
+  renderAuthorHeader({
+    authorName: opts.author || "",
+    authorUsername: opts.authorKey || "",
+    authorAvatar: opts.authorAvatar || "",
+    siteBase: initialSiteBase,
+    webHref: opts.webHref || "",
+  });
 
   const hydrateSlideHiRes = (slide, rawUrl, siteBase) => {
     if (!slide || !rawUrl) return;
@@ -1441,19 +1928,33 @@ function createQuickModalShell(opts = {}) {
     syncCarouselUI();
   };
 
-  // Scroll lock + scrollbar-width compensation on document.body
+  // Scroll lock + scrollbar hiding & zero-shift width compensation on .main and document.body
+  const mainEl = document.querySelector("main.main");
+  const prevMainPaddingRight = mainEl ? mainEl.style.paddingRight : "";
+  const mainSbWidth = mainEl ? Math.max(0, mainEl.offsetWidth - mainEl.clientWidth) : 0;
+  const computedMainPr = mainEl ? (parseFloat(getComputedStyle(mainEl).paddingRight) || 0) : 0;
+
   const prevBodyOverflow = document.body.style.overflow;
   const prevBodyPaddingRight = document.body.style.paddingRight;
   const sbWidth = Math.max(0, window.innerWidth - document.documentElement.clientWidth);
   const computedPr = parseFloat(getComputedStyle(document.body).paddingRight) || 0;
+
+  document.documentElement.classList.add("hqm-modal-open");
   document.body.style.overflow = "hidden";
   if (sbWidth > 0) {
     document.body.style.paddingRight = `${computedPr + sbWidth}px`;
   }
+  if (mainEl && mainSbWidth > 0) {
+    mainEl.style.paddingRight = `${computedMainPr + mainSbWidth}px`;
+  }
 
   const restoreBodyScroll = () => {
+    document.documentElement.classList.remove("hqm-modal-open");
     document.body.style.overflow = prevBodyOverflow;
     document.body.style.paddingRight = prevBodyPaddingRight;
+    if (mainEl) {
+      mainEl.style.paddingRight = prevMainPaddingRight;
+    }
   };
 
   const onResize = () => {
@@ -1637,27 +2138,6 @@ function createQuickModalShell(opts = {}) {
 
   try { shell.focus({ preventScroll: true }); } catch {}
 
-  const setHeader = ({ title, subtitle, webHref, badgeNode } = {}) => {
-    if (closed) return;
-    if (title !== undefined) titleEl.textContent = title || "详情";
-    clear(titleRowExtra);
-    if (badgeNode) titleRowExtra.appendChild(badgeNode);
-    if (subtitle !== undefined) {
-      subEl.textContent = subtitle || "";
-      subEl.hidden = !subtitle;
-    }
-    if (webHref !== undefined) {
-      clear(webLinkSlot);
-      if (webHref) {
-        webLinkSlot.appendChild(el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          onClick: () => openURL(webHref),
-        }, "网页 ↗"));
-      }
-    }
-  };
-
   const setFooter = (nodes) => {
     if (closed) return;
     clear(sideFoot);
@@ -1671,12 +2151,13 @@ function createQuickModalShell(opts = {}) {
   };
 
   const controller = {
+    titleId,
     isClosed: () => closed || closing,
     getSlideCount: () => slides.length,
     close,
     sideBody,
     sideFoot,
-    setHeader,
+    setAuthorHeader: renderAuthorHeader,
     setFooter,
     setMediaList,
   };
@@ -1697,11 +2178,9 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
     image: opts.image || "",
     siteBase: initialSiteBase,
     title: opts.title || "作品详情与做同款",
-    subtitle: opts.author ? `作者：${opts.author}` : "",
-  });
-  modal.setHeader({
-    title: opts.title || "作品详情与做同款",
-    subtitle: opts.author ? `作者：${opts.author}` : "",
+    author: opts.author || "",
+    authorKey: opts.authorKey || "",
+    authorAvatar: opts.authorAvatar || "",
     webHref: initialWebHref,
   });
 
@@ -1719,7 +2198,9 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
     const mediaUrls = extractMediaUrls(w, siteBase, fallbackAbs);
     const imgUrl = mediaUrls[0] || fallbackAbs;
     const title = w.title || opts.title || "社区作品";
-    const author = w.authorName || w.author || w.username || opts.author || "";
+    const authorDisplayName = w.authorName || w.author_name || w.author || w.username || opts.author || "手绘创作者";
+    const authorUsername = w.authorUsername || w.author_username || w.username || (typeof w.author === "string" ? w.author : "") || opts.authorKey || "";
+    const authorAvatar = w.authorAvatar || w.author_avatar || w.avatar || w.avatarUrl || opts.authorAvatar || "";
     const price = Math.max(1, Number(w.price ?? w.unlockCost ?? 2));
     const locked = Boolean(w.recipeLocked === true || w.unlocked === false);
     const promptTxt = w.prompt || w.originalRequest || w.original_request || w.subject || w.promptZh || w.prompt_zh || "";
@@ -1733,6 +2214,7 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
     const mode = w.mode || "graphic-text";
     const forkCount = Number(w.forkCount ?? w.fork_count ?? w.forks ?? 0);
     const unlockCount = Number(w.unlockCount ?? w.unlock_count ?? 0);
+    const publishedTime = formatModalTime(w.publishedAtMs || w.published_at_ms || w.publishedAt || w.createdAtMs || w.createdAt || opts.publishedAtMs);
     const recipe = {
       styleIds: [styleId, style2Id].filter(Boolean),
       layoutId,
@@ -1743,49 +2225,72 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
     };
     const webHref = opts.href || `${siteBase.replace(/\/+$/, "")}/t/work-${encodeURIComponent(id)}`;
 
-    modal.setHeader({
-      title,
-      subtitle: author ? `作者：${author}` : "",
+    modal.setAuthorHeader({
+      authorName: authorDisplayName,
+      authorUsername,
+      authorAvatar,
+      siteBase,
       webHref,
+      initialFollowing: typeof w.authorFollowing === "boolean" ? w.authorFollowing : null,
     });
     if (!preserveScroll || mediaUrls.length > modal.getSlideCount()) {
       modal.setMediaList(mediaUrls, siteBase, title);
     }
 
+    const metaParts = [
+      publishedTime,
+      mediaUrls.length > 1 ? `共 ${mediaUrls.length} 张` : "",
+      unlockCount > 0 ? `${unlockCount} 人已解锁` : "",
+      forkCount > 0 ? `${forkCount} 人做过同款` : "",
+    ].filter(Boolean);
+
     const pills = [
-      !locked && styleId ? el("span", { class: "badge badge-accent" }, `画风 ${styleId}`) : null,
-      !locked && style2Id ? el("span", { class: "badge badge-accent" }, `融合 ${style2Id}`) : null,
-      !locked && layoutId ? el("span", { class: "badge" }, `图型 ${layoutId}`) : null,
-      !locked && colorId ? el("span", { class: "badge" }, `色系 ${colorId}`) : null,
-      !locked && toneId ? el("span", { class: "badge" }, `影调 ${toneId}`) : null,
+      !locked && styleId ? el("span", { class: "hqm-code-pill is-accent" }, `#${styleId}`) : null,
+      !locked && style2Id ? el("span", { class: "hqm-code-pill is-accent" }, `#${style2Id}`) : null,
+      !locked && layoutId ? el("span", { class: "hqm-code-pill" }, `#${layoutId}`) : null,
+      !locked && colorId ? el("span", { class: "hqm-code-pill" }, `#${colorId}`) : null,
+      !locked && toneId ? el("span", { class: "hqm-code-pill" }, `#${toneId}`) : null,
       ratio ? el("span", { class: "badge" }, ratio) : null,
       locked
         ? el("span", { class: "badge badge-accent" }, `🔒 ${price} 积分解锁配方`)
-        : el("span", { class: "badge badge-ok" }, `🔓 已解锁 (${price} 积分)`),
-      unlockCount > 0 ? el("span", { class: "badge" }, `${unlockCount} 人已解锁`) : null,
-      forkCount > 0 ? el("span", { class: "badge badge-ok" }, `✨ ${forkCount} 人做过同款`) : null,
+        : el("span", { class: "badge badge-ok" }, `🔓 已解锁`),
     ].filter(Boolean);
 
     clear(modal.sideBody);
     const contentCol = el("div", { class: "hqm-content col" });
-    if (pills.length) {
-      contentCol.appendChild(el("div", { class: "row", style: { flexWrap: "wrap", gap: "6px" } }, ...pills));
-    }
+
+    // Editorial title + meta
+    const editorialHead = el("div", { class: "hqm-editorial-head" },
+      el("div", { class: "hqm-editorial-title-row" },
+        el("h2", { class: "hqm-editorial-title", id: modal.titleId }, title)
+      ),
+      metaParts.length ? el("div", { class: "hqm-meta-line" }, metaParts.join(" · ")) : null
+    );
+    contentCol.appendChild(editorialHead);
+
     if (w.notes) {
-      contentCol.appendChild(el("p", { class: "muted hqm-notes" }, `作者说明：${w.notes}`));
+      contentCol.appendChild(el("p", { class: "hqm-notes" }, String(w.notes)));
+    }
+    if (pills.length) {
+      contentCol.appendChild(el("div", { class: "hqm-pill-row" }, ...pills));
     }
 
+    // Client-Exclusive Creation Bar + Prompt Card
     if (locked) {
       const unlockHookArea = el("div", { class: "col", style: { gap: "8px" } });
       const cut = Math.max(1, Math.floor((price * 80) / 100));
       const unlockBtn = el("button", {
         type: "button",
-        class: "btn btn-primary hqm-foot-primary",
+        class: "btn btn-primary hqm-action-primary",
         onClick: async () => {
+          if (!isLoggedIn()) {
+            const ok = await ensureModalAuth();
+            if (!ok || modal.isClosed()) return;
+          }
           unlockBtn.disabled = true;
           unlockBtn.textContent = "正在解锁作品配方…";
           try {
-            const uRes = await api("POST", `/api/site/works/${encodeURIComponent(id)}/unlock`, {});
+            const uRes = await api("POST", `/api/site/works/${encodeURIComponent(id)}/unlock`, {}, { skipAuthGate: true });
             ctx.refreshTopbar?.();
             toast(`解锁成功！已消耗 ${price} 积分`);
             const refreshed = uRes.work
@@ -1795,8 +2300,10 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
             renderWorkDetail(refreshed, { preserveScroll: true });
             opts.onUnlocked?.(refreshed);
           } catch (err) {
+            if (modal.isClosed()) return;
             unlockBtn.disabled = false;
             unlockBtn.textContent = `🔓 消耗 ${price} 积分解锁配方与提示词并做同款`;
+            if (isAuthCanceledError(err)) return;
             const msg = err?.message || "解锁失败";
             clear(unlockHookArea);
             if (/积分不足|insufficient/i.test(msg)) {
@@ -1810,16 +2317,8 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
                 }, "💡 去灵感库分享赚积分 →")
               ));
               try { unlockHookArea.scrollIntoView({ block: "nearest" }); } catch {}
-            } else if (/登录|login|401/i.test(msg)) {
-              unlockHookArea.appendChild(el("div", { class: "insp-hook-banner col" },
-                el("strong", null, "请先登录手绘风账号"),
-                el("button", {
-                  type: "button",
-                  class: "btn btn-sm btn-primary",
-                  onClick: () => navigateAway("settings", { anchor: "settings-account" }),
-                }, "去登录账号")
-              ));
-              try { unlockHookArea.scrollIntoView({ block: "nearest" }); } catch {}
+            } else if (isAuthRequiredError(err)) {
+              void openAuthPromptModal({ mode: "welcome", allowByok: false });
             } else {
               toast(msg);
             }
@@ -1829,16 +2328,14 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
 
       contentCol.appendChild(el("div", { class: "insp-locked-box col" },
         el("div", { class: "row", style: { justifyContent: "space-between", gap: "8px" } },
-          el("strong", null, "🔒 作品配方（画风/图型/参数）与原始提示词已锁定"),
+          el("strong", null, "🔒 作品配方与完整提示词已锁定"),
           el("span", { class: "badge badge-accent" }, `${price} 积分`)
         ),
         el("div", { class: "insp-locked-preview" }, "解锁后可查看完整画风编号、图型、配色影调、原始创作提示词，并一键套用做同款…"),
+        unlockBtn,
         el("span", { class: "muted", style: { fontSize: "11.5px" } }, `作者将获得 80% 积分分成（+${cut} 积分）；积分仅用于解锁配方、提示词、付费画风与收费贴，不可兑换生图额度。`),
         unlockHookArea
       ));
-
-      modal.sideBody.appendChild(contentCol);
-      modal.setFooter([unlockBtn]);
     } else {
       const saveBtn = el("button", {
         type: "button",
@@ -1852,42 +2349,24 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
               prompt: promptTxt || title,
               source: "community",
               sourceUrl: webHref,
-              sourceAuthor: author,
+              sourceAuthor: authorDisplayName,
               workId: id,
               recipe,
               suggestedStyle: styleId,
               syncCollection: true,
             });
-            saveBtn.textContent = "★ 已收进灵感库";
-            inkFeedback("已收藏进灵感库", { anchor: saveBtn, icon: "heart", tone: "seal" });
+            saveBtn.textContent = "★ 已收进本地灵感库";
+            inkFeedback("已收藏进本地灵感库", { anchor: saveBtn, icon: "heart", tone: "seal" });
           } catch (e) {
             saveBtn.disabled = false;
-            toast(e?.message || "收藏失败");
+            if (!isAuthCanceledError(e)) toast(e?.message || "收藏失败");
           }
         },
-      }, "★ 收进灵感库");
+      }, "★ 收进本地灵感库");
 
-      if (promptTxt) {
-        contentCol.appendChild(el("div", { class: "insp-prompt-box" },
-          el("div", { class: "row", style: { justifyContent: "space-between", marginBottom: "6px" } },
-            el("strong", { style: { fontSize: "12.5px" } }, "🔓 作品原始提示词与配方"),
-            el("button", {
-              type: "button",
-              class: "btn btn-sm",
-              onClick: async () => toast((await copyText(promptTxt)) ? "提示词已复制" : "复制失败"),
-            }, "📋 复制提示词")
-          ),
-          el("div", { class: "insp-prompt-text" }, promptTxt)
-        ));
-      } else {
-        contentCol.appendChild(el("p", { class: "muted" }, "该作品未附带公开原文，但你可以直接套用它的画风与图型配方做同款。"));
-      }
-      contentCol.appendChild(el("span", { class: "muted", style: { fontSize: "11.5px" } }, "做同款将为原作者带来 +2 积分激励"));
-      modal.sideBody.appendChild(contentCol);
-
-      const footPrimary = el("button", {
+      const primaryRemixBtn = el("button", {
         type: "button",
-        class: "btn btn-primary hqm-foot-primary",
+        class: "btn btn-primary hqm-action-primary",
         onClick: () => navigateAway("create", {
           directPrompt: false,
           forkOf: id,
@@ -1897,12 +2376,11 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
         }),
       }, "✨ 套用配方换主题做同款");
 
-      const footSecRow = el("div", { class: "hqm-foot-row" });
+      const secRow = el("div", { class: "hqm-action-row" });
       if (promptTxt) {
-        footSecRow.appendChild(el("button", {
+        secRow.appendChild(el("button", {
           type: "button",
           class: "btn btn-sm",
-          style: { flex: "1" },
           onClick: () => navigateAway("create", {
             directPrompt: false,
             forkOf: id,
@@ -1910,12 +2388,126 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
             recipe,
             theme: promptTxt,
           }),
-        }, "📝 拿完整提示词微调"));
+        }, "📝 拿完整提示词微调做同款"));
       }
-      footSecRow.appendChild(saveBtn);
+      secRow.appendChild(saveBtn);
 
-      modal.setFooter([footPrimary, footSecRow]);
+      contentCol.appendChild(el("div", { class: "hqm-creation-bar" },
+        primaryRemixBtn,
+        secRow,
+        el("span", { class: "hqm-action-note" }, "做同款将为原作者带来 +2 积分激励")
+      ));
+
+      if (promptTxt) {
+        contentCol.appendChild(el("div", { class: "insp-prompt-box hqm-prompt-card" },
+          el("div", { class: "hqm-prompt-head" },
+            el("strong", { class: "hqm-prompt-label" }, "✨ 创作提示词"),
+            el("button", {
+              type: "button",
+              class: "hqm-head-pill",
+              onClick: async (ev) => {
+                const ok = await copyText(promptTxt);
+                if (ok) {
+                  pulseAnchor(ev.currentTarget, "ink");
+                  toast("提示词已复制");
+                } else {
+                  toast("复制失败");
+                }
+              },
+            }, "📋 复制提示词")
+          ),
+          el("div", { class: "insp-prompt-text" }, promptTxt)
+        ));
+      } else {
+        contentCol.appendChild(el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, "该作品未附带公开原文，但你可以直接套用它的画风与图型配方做同款。"));
+      }
     }
+
+    // Divider + Community Comments Section
+    const commentsCountEl = el("span", { class: "hqm-comments-count" }, "");
+    const commentListEl = el("div", { class: "insp-comment-list hqm-comment-list" });
+
+    const drawWorkComments = (list, totalCount = null) => {
+      const arr = Array.isArray(list) ? list : [];
+      const count = totalCount != null ? Math.max(arr.length, Number(totalCount) || 0) : arr.length;
+      commentsCountEl.textContent = count > 0 ? `(${count})` : "";
+      clear(commentListEl);
+      if (!arr.length) {
+        commentListEl.appendChild(el("div", { class: "hqm-comments-empty" }, "还没有评论，夸夸作者或聊聊创作思路吧～"));
+        return;
+      }
+      arr.forEach((c) => commentListEl.appendChild(buildCommentRowNode(c, siteBase)));
+    };
+    drawWorkComments(w.comments, w.commentCount ?? w.comment_count);
+
+    const commentsSection = el("section", { class: "hqm-comments-section", "aria-label": "作品评论" },
+      el("div", { class: "hqm-comments-head" },
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+          el("strong", { class: "hqm-comments-title" }, "💬 评论"),
+          commentsCountEl
+        )
+      ),
+      commentListEl
+    );
+    contentCol.appendChild(commentsSection);
+    modal.sideBody.appendChild(contentCol);
+
+    // Sticky Bottom Social Interaction Bar
+    const socialBar = createSocialFooter({
+      kind: "work",
+      id,
+      title,
+      webHref,
+      initialLiked: Boolean(w.liked),
+      initialLikes: Number(w.likes ?? w.likeCount ?? w.like_count ?? opts.likes ?? 0),
+      initialCollected: Boolean(w.collected ?? w.favorited),
+      initialFavorites: Number(w.favorites ?? w.favoriteCount ?? w.favorite_count ?? w.collections ?? opts.favorites ?? 0),
+      isModalClosed: () => modal.isClosed(),
+      onSocialMutated: ({ liked, likes, collected, favorites }) => {
+        w.liked = liked;
+        w.likes = likes;
+        w.likeCount = likes;
+        w.collected = collected;
+        w.favorited = collected;
+        w.favorites = favorites;
+        w.favoriteCount = favorites;
+        lruSet(workDetailCache, id, d);
+      },
+      onCommentSubmitted: async (txt) => {
+        const postRes = await api("POST", `/api/site/works/${encodeURIComponent(id)}/comments`, { text: txt }, { skipAuthGate: true });
+        if (modal.isClosed()) return;
+        if (Array.isArray(postRes?.comments)) {
+          w.comments = postRes.comments;
+          w.commentCount = Number(postRes.commentCount ?? postRes.comments.length);
+          lruSet(workDetailCache, id, d);
+          drawWorkComments(w.comments, w.commentCount);
+        } else {
+          const added = postRes?.comment && typeof postRes.comment === "object"
+            ? postRes.comment
+            : { name: getCurrentUsername() || "我", text: txt, time: "刚刚" };
+          w.comments = [...(Array.isArray(w.comments) ? w.comments : []), added];
+          w.commentCount = Math.max(w.comments.length, Number(w.commentCount ?? 0) + 1);
+          lruSet(workDetailCache, id, d);
+          drawWorkComments(w.comments, w.commentCount);
+          void fetchWorkDetail(id, { force: true })
+            .then((fresh) => {
+              if (modal.isClosed()) return;
+              const fw = fresh?.work || fresh;
+              if (fw && Array.isArray(fw.comments)) {
+                w.comments = fw.comments;
+                w.commentCount = Number(fw.commentCount ?? fw.comments.length);
+                lruSet(workDetailCache, id, fresh);
+                drawWorkComments(w.comments, w.commentCount);
+              }
+            })
+            .catch(() => {});
+        }
+        try {
+          commentsSection.scrollIntoView({ block: "end", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+        } catch {}
+      },
+    });
+    modal.setFooter([socialBar]);
 
     if (preserveScroll) {
       modal.sideBody.scrollTop = prevScroll;
@@ -1929,7 +2521,13 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
       return;
     }
     clear(modal.sideBody);
-    modal.sideBody.appendChild(buildSideSkeleton());
+    const loadingCol = el("div", { class: "hqm-content col" },
+      el("div", { class: "hqm-editorial-head" },
+        el("h2", { class: "hqm-editorial-title", id: modal.titleId }, opts.title || "作品详情与做同款")
+      ),
+      buildSideSkeleton()
+    );
+    modal.sideBody.appendChild(loadingCol);
     modal.setFooter([]);
     try {
       const detail = await fetchWorkDetail(id, { force });
@@ -1952,9 +2550,14 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
           onClick: () => openURL(initialWebHref),
         }, "在网站打开 ↗"));
       }
-      modal.sideBody.appendChild(el("div", { class: "hqm-error-card col" },
-        el("p", { class: "muted", style: { margin: 0 } }, `暂时无法获取作品详情：${e?.message || "网络异常"}`),
-        el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } }, ...errActions)
+      modal.sideBody.appendChild(el("div", { class: "hqm-content col" },
+        el("div", { class: "hqm-editorial-head" },
+          el("h2", { class: "hqm-editorial-title", id: modal.titleId }, opts.title || "作品详情")
+        ),
+        el("div", { class: "hqm-error-card col" },
+          el("p", { class: "muted", style: { margin: 0 } }, `暂时无法获取作品详情：${e?.message || "网络异常"}`),
+          el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } }, ...errActions)
+        )
       ));
     }
   };
@@ -1967,6 +2570,7 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
   if (!id) return;
 
   const initialSiteBase = opts.siteBase || "https://handraw-style.com";
+  const initialWebHref = opts.href || `${initialSiteBase.replace(/\/+$/, "")}/?view=inspirations&id=${encodeURIComponent(id)}`;
   const modal = createQuickModalShell({
     originEl: opts.originEl,
     previewImgUrl: opts.previewImgUrl,
@@ -1974,7 +2578,10 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
     image: opts.image || "",
     siteBase: initialSiteBase,
     title: opts.title || "社区灵感详情",
-    subtitle: opts.author ? `分享者：${opts.author}` : "",
+    author: opts.author || "",
+    authorKey: opts.authorKey || "",
+    authorAvatar: opts.authorAvatar || "",
+    webHref: initialWebHref,
   });
 
   const navigateAway = (view, params) => {
@@ -1994,7 +2601,9 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
     const mediaUrls = extractMediaUrls(item, siteBase, fallbackAbs);
     const imgUrl = mediaUrls[0] || fallbackAbs;
     const title = item.title || opts.title || "社区灵感";
-    const author = item.authorName || item.author || item.sourceAuthor || "匿名创作者";
+    const authorDisplayName = item.authorName || item.author_name || item.author || item.sourceAuthor || opts.author || "匿名创作者";
+    const authorUsername = item.authorUsername || item.author_username || item.username || item.author || opts.authorKey || "";
+    const authorAvatar = item.authorAvatar || item.author_avatar || item.avatar || item.avatarUrl || opts.authorAvatar || "";
     const price = Number(item.price || 0);
     const locked = Boolean(item.promptLocked);
     const promptTxt = item.prompt || "";
@@ -2002,12 +2611,18 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
     const slots = Array.isArray(item.slots) ? item.slots : [];
     const tags = Array.isArray(item.tags) ? item.tags : [];
     const suggestedStyle = item.suggestedStyle || item.recipe?.styleIds?.[0] || "";
+    const unlockCount = Number(item.unlockCount ?? item.unlock_count ?? 0);
+    const forkCount = Number(item.forkCount ?? item.fork_count ?? 0);
+    const publishedTime = formatModalTime(item.publishedAtMs || item.published_at_ms || item.publishedAt || item.createdAtMs || item.createdAt || opts.publishedAtMs);
+    const webHref = opts.href || `${siteBase.replace(/\/+$/, "")}/?view=inspirations&id=${encodeURIComponent(id)}`;
 
-    modal.setHeader({
-      title,
-      subtitle: `分享者：${author}`,
-      badgeNode: item.isNsfw ? el("span", { class: "badge badge-nsfw" }, "18+") : null,
-      webHref: "",
+    modal.setAuthorHeader({
+      authorName: authorDisplayName,
+      authorUsername,
+      authorAvatar,
+      siteBase,
+      webHref,
+      initialFollowing: typeof item.authorFollowing === "boolean" ? item.authorFollowing : null,
     });
     if (!preserveScroll || mediaUrls.length > modal.getSlideCount()) {
       modal.setMediaList(mediaUrls, siteBase, title);
@@ -2025,19 +2640,43 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
       promptDisplay.textContent = resolveSlotPrompt(base, slots, slotValues);
     };
 
+    const isHidden = Boolean(item.hidden);
+    const hideActionBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: async () => {
+        hideActionBtn.disabled = true;
+        try {
+          const nextHidden = !Boolean(item.hidden);
+          await api("POST", `/api/site/inspirations/${encodeURIComponent(id)}/${nextHidden ? "hide" : "unhide"}`, {});
+          item.hidden = nextHidden;
+          lruSet(inspDetailCache, id, d);
+          pulseAnchor(hideActionBtn, nextHidden ? "muted" : "ink");
+          renderDetail(d, { preserveScroll: true });
+          opts.onHiddenChanged?.(id, nextHidden);
+        } catch (err) {
+          hideActionBtn.disabled = false;
+          toast(err?.message || "操作失败");
+        }
+      },
+    }, isHidden ? "取消屏蔽" : "屏蔽此图");
+
     const unlockHookArea = el("div", { class: "col", style: { gap: "8px" } });
-    let promptSection = null;
-    const footerNodes = [];
+    let creationAndPromptSection = null;
 
     if (locked) {
       const unlockBtn = el("button", {
         type: "button",
-        class: "btn btn-primary hqm-foot-primary",
+        class: "btn btn-primary hqm-action-primary",
         onClick: async () => {
+          if (!isLoggedIn()) {
+            const ok = await ensureModalAuth();
+            if (!ok || modal.isClosed()) return;
+          }
           unlockBtn.disabled = true;
           unlockBtn.textContent = "正在解锁…";
           try {
-            const uRes = await api("POST", `/api/site/inspirations/${encodeURIComponent(id)}/unlock`, {});
+            const uRes = await api("POST", `/api/site/inspirations/${encodeURIComponent(id)}/unlock`, {}, { skipAuthGate: true });
             ctx.refreshTopbar?.();
             toast(`已消耗 ${price} 积分解锁完整提示词！`);
             const refreshed = uRes.inspiration
@@ -2047,8 +2686,10 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
             renderDetail(refreshed, { preserveScroll: true });
             opts.onUnlocked?.(refreshed);
           } catch (err) {
+            if (modal.isClosed()) return;
             unlockBtn.disabled = false;
             unlockBtn.textContent = `🔓 消耗 ${price} 积分解锁完整提示词并做同款`;
+            if (isAuthCanceledError(err)) return;
             const msg = err?.message || "解锁失败";
             clear(unlockHookArea);
             if (/积分不足|insufficient/i.test(msg)) {
@@ -2062,16 +2703,8 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
                 }, "💡 去灵感库分享 1 张图赚积分 →")
               ));
               try { unlockHookArea.scrollIntoView({ block: "nearest" }); } catch {}
-            } else if (/登录|login|401/i.test(msg)) {
-              unlockHookArea.appendChild(el("div", { class: "insp-hook-banner col" },
-                el("strong", null, "请先登录手绘风账号"),
-                el("button", {
-                  type: "button",
-                  class: "btn btn-sm btn-primary",
-                  onClick: () => navigateAway("settings", { anchor: "settings-account" }),
-                }, "去登录账号")
-              ));
-              try { unlockHookArea.scrollIntoView({ block: "nearest" }); } catch {}
+            } else if (isAuthRequiredError(err)) {
+              void openAuthPromptModal({ mode: "welcome", allowByok: false });
             } else {
               toast(msg);
             }
@@ -2082,26 +2715,26 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
       const refSummary = item.refSummary && typeof item.refSummary === "object" ? item.refSummary : { total: 0 };
       const refTotal = Number(refSummary.total || 0);
       const refLabels = Array.isArray(refSummary.labels) ? refSummary.labels : [];
-      promptSection = el("div", { class: "insp-locked-box col" },
+      creationAndPromptSection = el("div", { class: "insp-locked-box col" },
         el("div", { class: "row", style: { justifyContent: "space-between", gap: "8px" } },
           el("strong", null, `🔒 完整提示词${refTotal > 0 ? "、参考图" : ""}与可替换模板已锁定`),
           el("span", { class: "badge badge-accent" }, `${price} 积分`)
         ),
-        refTotal > 0 ? el("div", { class: "muted", style: { fontSize: "12px", padding: "6px 8px", borderRadius: "8px", background: "var(--paper-soft, rgba(0,0,0,0.04))" } },
+        refTotal > 0 ? el("div", { class: "muted", style: { fontSize: "12px", padding: "6px 8px", borderRadius: "8px", background: "var(--surface-2)" } },
           `🖼 含 ${refTotal} 项配套参考图（${refLabels.join(" / ") || "参考图"}），解锁后可查看并一键还原做同款`
         ) : null,
         el("div", { class: "insp-locked-preview" }, item.promptPreview || "解锁后可查看完整双语提示词、替换变量槽位并一键做同款…"),
+        unlockBtn,
+        el("div", { class: "hqm-action-row" }, hideActionBtn),
         el("span", { class: "muted", style: { fontSize: "11.5px" } }, "注：积分仅用于解锁社区提示词、付费画风与收费贴，不可兑换生图额度；作者将获得 80% 积分分成。"),
         unlockHookArea
       );
-
-      footerNodes.push(unlockBtn);
     } else {
       updatePromptDisplay();
       const langToggle = promptZh && promptTxt && promptZh !== promptTxt
         ? el("button", {
             type: "button",
-            class: "btn btn-sm",
+            class: "hqm-head-pill",
             onClick: () => {
               showZh = !showZh;
               langToggle.textContent = showZh ? "切换原版" : "看中文理解版";
@@ -2148,36 +2781,36 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
               tags,
               notes: item.notes || "",
               source: "community",
-              sourceAuthor: author,
+              sourceAuthor: authorDisplayName,
               recipe: item.recipe || {},
               refSpecs: Array.isArray(item.refSpecs) ? item.refSpecs : [],
               suggestedStyle,
             });
-            saveBtn.textContent = "★ 已收进灵感库";
-            inkFeedback("已保存到灵感库", { anchor: saveBtn, icon: "heart", tone: "seal" });
+            saveBtn.textContent = "★ 已收进本地灵感库";
+            inkFeedback("已保存到本地灵感库", { anchor: saveBtn, icon: "heart", tone: "seal" });
           } catch (e) {
             saveBtn.disabled = false;
-            toast(e?.message || "保存失败");
+            if (!isAuthCanceledError(e)) toast(e?.message || "保存失败");
           }
         },
-      }, "★ 收进我的灵感库");
+      }, "★ 收进本地灵感库");
 
       const unlockedRefSpecs = Array.isArray(item.refSpecs) ? item.refSpecs : [];
       const refSpecsSection = unlockedRefSpecs.length
-        ? el("div", { class: "col", style: { gap: "6px", padding: "10px 12px", borderRadius: "10px", border: "1px solid var(--line)", background: "var(--bg-elevated, var(--paper))" } },
-            el("strong", { style: { fontSize: "12.5px" } }, `🖼 配套参考图（共 ${unlockedRefSpecs.length} 项 · 点下方「做同款」自动还原）`),
+        ? el("div", { class: "col", style: { gap: "6px", padding: "10px 12px", borderRadius: "10px", border: "1px solid var(--line)", background: "var(--paper)" } },
+            el("strong", { style: { fontSize: "12.5px" } }, `🖼 配套参考图（共 ${unlockedRefSpecs.length} 项 · 点「做同款」自动还原）`),
             el("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(110px, 1fr))", gap: "8px" } },
               ...unlockedRefSpecs.map((rf, i) => {
                 const idx = Number(rf?.index || (i + 1));
                 if (rf?.source === "gallery") {
-                  return el("div", { style: { padding: "8px", borderRadius: "8px", border: "1px solid var(--line)", background: "var(--paper)", display: "flex", flexDirection: "column", gap: "3px" } },
+                  return el("div", { style: { padding: "8px", borderRadius: "8px", border: "1px solid var(--line)", background: "var(--surface)", display: "flex", flexDirection: "column", gap: "3px" } },
                     el("span", { style: { fontSize: "11px", color: "var(--accent)", fontWeight: "600" } }, `图 ${idx} · ${galleryLabelOf(rf.galleryId)}`),
                     el("span", { style: { fontSize: "12px", wordBreak: "break-word" } }, rf.label || rf.itemId || ""),
                     el("span", { class: "muted mono", style: { fontSize: "10.5px" } }, `${rf.itemId || ""}${rf.variant ? ` · ${rf.variant}` : ""}`)
                   );
                 }
                 const refAbsUrl = absSiteUrl(rf?.url || "", siteBase);
-                return el("div", { style: { borderRadius: "8px", overflow: "hidden", border: "1px solid var(--line)", background: "var(--paper)", display: "flex", flexDirection: "column" } },
+                return el("div", { style: { borderRadius: "8px", overflow: "hidden", border: "1px solid var(--line)", background: "var(--surface)", display: "flex", flexDirection: "column" } },
                   refAbsUrl ? bindRemoteImgRetry(el("img", { src: remoteThumb(refAbsUrl, 240), alt: rf?.label || `参考图 ${idx}`, style: { width: "100%", aspectRatio: "1/1", objectFit: "cover", display: "block" }, loading: "lazy" })) : null,
                   el("div", { style: { padding: "5px 7px", fontSize: "11.5px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } }, `图 ${idx} · ${rf?.label || "参考垫图"}`)
                 );
@@ -2188,7 +2821,7 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
 
       const remixGoBtn = el("button", {
         type: "button",
-        class: "btn btn-primary hqm-foot-primary",
+        class: "btn btn-primary hqm-action-primary",
         onClick: async () => {
           const finalPrompt = promptDisplay.textContent;
           const hasSkill = Boolean(suggestedStyle || item.recipe?.styleIds?.length || item.recipe?.layoutId);
@@ -2224,40 +2857,44 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
         },
       }, "✨ 一键带入生图工作台做同款");
 
-      promptSection = el("div", { class: "col", style: { gap: "10px" } },
-        el("div", { class: "insp-prompt-box" },
-          el("div", { class: "row", style: { justifyContent: "space-between", marginBottom: "6px", gap: "6px" } },
-            el("strong", { style: { fontSize: "12.5px" } }, price > 0 ? "🔓 已解锁完整提示词" : "完整提示词"),
+      creationAndPromptSection = el("div", { class: "col", style: { gap: "11px" } },
+        el("div", { class: "hqm-creation-bar" },
+          remixGoBtn,
+          el("div", { class: "hqm-action-row" }, saveBtn, hideActionBtn)
+        ),
+        slotsBox,
+        refSpecsSection,
+        el("div", { class: "insp-prompt-box hqm-prompt-card" },
+          el("div", { class: "hqm-prompt-head" },
+            el("strong", { class: "hqm-prompt-label" }, price > 0 ? "✨ 创作提示词（已解锁）" : "✨ 创作提示词"),
             el("div", { class: "row", style: { gap: "6px" } },
               langToggle,
               el("button", {
                 type: "button",
-                class: "btn btn-sm",
-                onClick: async () => toast((await copyText(promptDisplay.textContent)) ? "提示词已复制" : "复制失败"),
-              }, "📋 复制")
+                class: "hqm-head-pill",
+                onClick: async (ev) => {
+                  const ok = await copyText(promptDisplay.textContent);
+                  if (ok) {
+                    pulseAnchor(ev.currentTarget, "ink");
+                    toast("提示词已复制");
+                  } else {
+                    toast("复制失败");
+                  }
+                },
+              }, "📋 复制提示词")
             )
           ),
           promptDisplay
-        ),
-        refSpecsSection,
-        slotsBox
+        )
       );
-
-      footerNodes.push(remixGoBtn);
-      footerNodes._saveBtn = saveBtn;
     }
 
     // Comments block (commenting auto-syncs the inspiration into forum 'prompts' board #83 / web#502)
-    const commentCountSpan = el("span", { class: "muted", style: { fontSize: "12px" } }, "");
+    const commentCountSpan = el("span", { class: "hqm-comments-count" }, "");
     const forumLinkWrap = el("span", null);
-    const commentListEl = el("div", { class: "insp-comment-list" }, el("span", { class: "muted", style: { fontSize: "12px" } }, "正在加载评论…"));
-    const commentIn = el("textarea", {
-      class: "input",
-      rows: 2,
-      maxlength: 3000,
-      placeholder: "写下心得或提问（评论后该灵感将自动进入论坛「贴图与提示词」板块）",
-      style: { flex: "1" },
-    });
+    const commentListEl = el("div", { class: "insp-comment-list hqm-comment-list" },
+      el("div", { class: "hqm-comments-empty" }, "正在加载评论…")
+    );
 
     const renderForumLink = (tid) => {
       clear(forumLinkWrap);
@@ -2265,11 +2902,11 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
         const fUrl = `${siteBase.replace(/\/+$/, "")}/forum/?view=topic&id=${encodeURIComponent(tid)}`;
         forumLinkWrap.appendChild(el("button", {
           type: "button",
-          class: "btn btn-sm",
+          class: "hqm-head-pill",
           onClick: () => openURL(fUrl),
-        }, "前往论坛讨论 ↗"));
+        }, "论坛讨论 ↗"));
       } else {
-        forumLinkWrap.appendChild(el("span", { class: "muted", style: { fontSize: "11.5px" } }, "评论后自动进入论坛「贴图与提示词」板块"));
+        forumLinkWrap.appendChild(el("span", { class: "muted", style: { fontSize: "11px" } }, "评论自动同步至论坛"));
       }
     };
     renderForumLink(item.topicId || "");
@@ -2279,18 +2916,10 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
       if (tid) renderForumLink(tid);
       clear(commentListEl);
       if (!items || !items.length) {
-        commentListEl.appendChild(el("span", { class: "muted", style: { fontSize: "12px" } }, "暂无评论，抢沙发评论即可同步至论坛「贴图与提示词」板块～"));
+        commentListEl.appendChild(el("div", { class: "hqm-comments-empty" }, "还没有评论，夸夸作者或聊聊创作思路吧～（评论后自动同步至论坛「贴图与提示词」板块）"));
         return;
       }
-      items.forEach((c) => {
-        commentListEl.appendChild(el("div", { class: "insp-comment-item" },
-          el("div", { class: "row", style: { justifyContent: "space-between", fontSize: "11.5px", marginBottom: "3px" } },
-            el("strong", null, c.name || c.user || "创作者"),
-            el("span", { class: "muted" }, c.time || "刚刚")
-          ),
-          el("div", { style: { whiteSpace: "pre-wrap", wordBreak: "break-word" } }, c.text || "")
-        ));
-      });
+      items.forEach((c) => commentListEl.appendChild(buildCommentRowNode(c, siteBase)));
     };
 
     const loadComments = async ({ force = false } = {}) => {
@@ -2314,64 +2943,22 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
       } catch {
         if (modal.isClosed()) return;
         clear(commentListEl);
-        commentListEl.appendChild(el("span", { class: "muted", style: { fontSize: "12px" } }, "暂无法加载评论"));
+        commentListEl.appendChild(el("div", { class: "hqm-comments-empty" }, "暂无法加载评论"));
       }
     };
     void loadComments();
 
-    const submitComment = async () => {
-      const txt = commentIn.value.trim();
-      if (!txt) return toast("请输入评论内容");
-      commentSubmitBtn.disabled = true;
-      commentSubmitBtn.textContent = "发送中…";
-      try {
-        const postRes = await api("POST", `/api/site/inspirations/${encodeURIComponent(id)}/comments`, { text: txt });
-        commentIn.value = "";
-        if (postRes.topicId) {
-          item.topicId = postRes.topicId;
-        }
-        if (typeof item.commentCount === "number") {
-          item.commentCount += 1;
-        }
-        lruSet(inspDetailCache, id, d);
-        if (modal.isClosed()) return;
-        inkFeedback("已发布评论", { anchor: commentSubmitBtn, tone: "seal" });
-        await loadComments({ force: true });
-      } catch (err) {
-        const msg = err?.message || "发送失败";
-        if (/登录|login|401/i.test(msg)) toast("请先在「设置 → 账号」登录手绘风账号后再评论");
-        else toast(msg);
-      } finally {
-        commentSubmitBtn.disabled = false;
-        commentSubmitBtn.textContent = "发表评论";
-      }
-    };
-
-    const commentSubmitBtn = el("button", {
-      type: "button",
-      class: "btn btn-sm btn-primary",
-      onClick: () => void submitComment(),
-    }, "发表评论");
-
-    commentIn.addEventListener("keydown", (e) => {
-      // HP-007: IME guard
-      if (e.isComposing || e.keyCode === 229) return;
-      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-        e.preventDefault();
-        void submitComment();
-      }
-    });
-
-    const commentsSection = el("div", { class: "insp-comments-box" },
-      el("div", { class: "row", style: { justifyContent: "space-between", flexWrap: "wrap", gap: "6px" } },
-        el("div", { class: "row", style: { gap: "6px" } }, el("strong", { style: { fontSize: "13px" } }, "💬 讨论与评论"), commentCountSpan),
+    const commentsSection = el("section", { class: "hqm-comments-section", "aria-label": "灵感评论" },
+      el("div", { class: "hqm-comments-head" },
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+          el("strong", { class: "hqm-comments-title" }, "💬 评论"),
+          commentCountSpan
+        ),
         forumLinkWrap
       ),
-      commentListEl,
-      el("div", { class: "row", style: { gap: "8px", alignItems: "flex-end" } }, commentIn, commentSubmitBtn)
+      commentListEl
     );
 
-    const isHidden = Boolean(item.hidden);
     const hiddenBanner = isHidden
       ? el("div", { class: "row hqm-hidden-banner" },
           el("span", { class: "muted", style: { fontSize: "12.5px" } }, "你已屏蔽此灵感，它不会出现在灵感广场中。"),
@@ -2396,27 +2983,37 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
         )
       : null;
 
-    const metaBadges = [
+    const metaParts = [
+      publishedTime,
+      mediaUrls.length > 1 ? `共 ${mediaUrls.length} 张` : "",
+      price > 0 ? `${price} 积分解锁` : "免费灵感",
+      unlockCount > 0 ? `${unlockCount} 人已解锁` : "",
+      forkCount > 0 ? `${forkCount} 人做过同款` : "",
+    ].filter(Boolean);
+
+    const pills = [
       item.sourceChannel === "x" ? el("span", { class: "badge" }, "来自 X") : null,
-      suggestedStyle ? el("span", { class: "badge badge-accent" }, `推荐画风 ${suggestedStyle}`) : null,
-      price > 0
-        ? el("span", { class: "badge badge-accent" }, `${price} 积分解锁 · ${item.unlockCount || 0} 人已解锁`)
-        : el("span", { class: "badge badge-ok" }, `免费 · ${item.forkCount || 0} 人做同款`),
+      suggestedStyle ? el("span", { class: "hqm-code-pill is-accent" }, `#${suggestedStyle}`) : null,
+      ...tags.map((t) => el("span", { class: "hqm-code-pill" }, `#${t}`)),
     ].filter(Boolean);
 
     clear(modal.sideBody);
     const contentCol = el("div", { class: "hqm-content col" });
     if (hiddenBanner) contentCol.appendChild(hiddenBanner);
-    if (metaBadges.length) {
-      contentCol.appendChild(el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } }, ...metaBadges));
-    }
-    if (tags.length) {
-      contentCol.appendChild(el("div", { class: "row", style: { gap: "5px", flexWrap: "wrap" } },
-        ...tags.map((t) => el("span", { class: "badge" }, `#${t}`))
-      ));
-    }
+
+    contentCol.appendChild(el("div", { class: "hqm-editorial-head" },
+      el("div", { class: "hqm-editorial-title-row" },
+        el("h2", { class: "hqm-editorial-title", id: modal.titleId }, title),
+        item.isNsfw ? el("span", { class: "badge badge-nsfw" }, "18+") : null
+      ),
+      metaParts.length ? el("div", { class: "hqm-meta-line" }, metaParts.join(" · ")) : null
+    ));
+
     if (item.notes) {
-      contentCol.appendChild(el("p", { class: "muted hqm-notes" }, `作者心得：${item.notes}`));
+      contentCol.appendChild(el("p", { class: "hqm-notes" }, String(item.notes)));
+    }
+    if (pills.length) {
+      contentCol.appendChild(el("div", { class: "hqm-pill-row" }, ...pills));
     }
     if (!locked && /^https?:\/\//i.test(String(item.sourceUrl || "").trim())) {
       const cleanSrcUrl = String(item.sourceUrl).trim();
@@ -2432,35 +3029,48 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
         }, cleanSrcUrl)
       ));
     }
-    if (promptSection) contentCol.appendChild(promptSection);
+    if (creationAndPromptSection) contentCol.appendChild(creationAndPromptSection);
     contentCol.appendChild(commentsSection);
     modal.sideBody.appendChild(contentCol);
 
-    const hideActionBtn = el("button", {
-      type: "button",
-      class: "btn btn-sm",
-      onClick: async () => {
-        hideActionBtn.disabled = true;
-        try {
-          const nextHidden = !Boolean(item.hidden);
-          await api("POST", `/api/site/inspirations/${encodeURIComponent(id)}/${nextHidden ? "hide" : "unhide"}`, {});
-          item.hidden = nextHidden;
-          lruSet(inspDetailCache, id, d);
-          pulseAnchor(null, nextHidden ? "muted" : "ink");
-          renderDetail(d, { preserveScroll: true });
-          opts.onHiddenChanged?.(id, nextHidden);
-        } catch (err) {
-          hideActionBtn.disabled = false;
-          toast(err?.message || "操作失败");
-        }
+    // Sticky Bottom Social Interaction Bar
+    const socialBar = createSocialFooter({
+      kind: "inspiration",
+      id,
+      title,
+      webHref,
+      initialLiked: Boolean(item.liked),
+      initialLikes: Number(item.likes ?? item.likeCount ?? item.like_count ?? opts.likes ?? 0),
+      initialCollected: Boolean(item.collected ?? item.favorited),
+      initialFavorites: Number(item.favorites ?? item.favoriteCount ?? item.favorite_count ?? opts.favorites ?? 0),
+      isModalClosed: () => modal.isClosed(),
+      onSocialMutated: ({ liked, likes, collected, favorites }) => {
+        item.liked = liked;
+        item.likes = likes;
+        item.likeCount = likes;
+        item.collected = collected;
+        item.favorited = collected;
+        item.favorites = favorites;
+        item.favoriteCount = favorites;
+        lruSet(inspDetailCache, id, d);
       },
-    }, isHidden ? "取消屏蔽" : "屏蔽此图");
-
-    const footSecRow = el("div", { class: "hqm-foot-row" });
-    if (footerNodes._saveBtn) footSecRow.appendChild(footerNodes._saveBtn);
-    footSecRow.appendChild(hideActionBtn);
-
-    modal.setFooter([...footerNodes, footSecRow]);
+      onCommentSubmitted: async (txt) => {
+        const postRes = await api("POST", `/api/site/inspirations/${encodeURIComponent(id)}/comments`, { text: txt }, { skipAuthGate: true });
+        if (postRes?.topicId) {
+          item.topicId = postRes.topicId;
+        }
+        if (typeof item.commentCount === "number") {
+          item.commentCount += 1;
+        }
+        lruSet(inspDetailCache, id, d);
+        if (modal.isClosed()) return;
+        await loadComments({ force: true });
+        try {
+          commentsSection.scrollIntoView({ block: "end", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+        } catch {}
+      },
+    });
+    modal.setFooter([socialBar]);
 
     if (preserveScroll) {
       modal.sideBody.scrollTop = prevScroll;
@@ -2474,7 +3084,12 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
       return;
     }
     clear(modal.sideBody);
-    modal.sideBody.appendChild(buildSideSkeleton());
+    modal.sideBody.appendChild(el("div", { class: "hqm-content col" },
+      el("div", { class: "hqm-editorial-head" },
+        el("h2", { class: "hqm-editorial-title", id: modal.titleId }, opts.title || "社区灵感详情")
+      ),
+      buildSideSkeleton()
+    ));
     modal.setFooter([]);
     try {
       const detail = await fetchInspirationDetail(id, { force });
@@ -2483,14 +3098,19 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
     } catch (e) {
       if (modal.isClosed()) return;
       clear(modal.sideBody);
-      modal.sideBody.appendChild(el("div", { class: "hqm-error-card col" },
-        el("p", { class: "muted", style: { margin: 0 } }, `加载失败：${e?.message || "网络异常"}`),
-        el("div", { class: "row", style: { gap: "8px" } },
-          el("button", {
-            type: "button",
-            class: "btn btn-sm",
-            onClick: () => void loadInsp({ force: true }),
-          }, "重试")
+      modal.sideBody.appendChild(el("div", { class: "hqm-content col" },
+        el("div", { class: "hqm-editorial-head" },
+          el("h2", { class: "hqm-editorial-title", id: modal.titleId }, opts.title || "社区灵感详情")
+        ),
+        el("div", { class: "hqm-error-card col" },
+          el("p", { class: "muted", style: { margin: 0 } }, `加载失败：${e?.message || "网络异常"}`),
+          el("div", { class: "row", style: { gap: "8px" } },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => void loadInsp({ force: true }),
+            }, "重试")
+          )
         )
       ));
     }
