@@ -3966,17 +3966,6 @@ func providerSupportsRef(modelRef string) bool {
 	return false
 }
 
-func modelSupportsRefImages(modelRef string) bool {
-	m := strings.TrimSpace(modelRef)
-	if m == "" {
-		m = firstStr(strings.TrimSpace(settings.Get().DefaultModel), DefaultSiteImageModelRef)
-	}
-	if strings.HasPrefix(m, "site:") {
-		return true
-	}
-	return providerSupportsRef(m)
-}
-
 func firstNRunes(s string, n int) string {
 	r := []rune(strings.TrimSpace(s))
 	if len(r) <= n {
