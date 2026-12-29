@@ -106,7 +106,7 @@ var (
 	reWinFullPath  = regexp.MustCompile(`(?i)(?:<WIN_PATH>|[a-z]:)\\(?:[^\s:,"']|\s+\(\d+\))+`)
 	reUnixFullPath = regexp.MustCompile(`/(?:Users|home|Volumes|var|tmp|opt|Applications)/(?:[^\s:,"']|\s+\(\d+\))+`)
 	reBearerSecret = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
-	reKnownToken   = regexp.MustCompile(`\b(?:hwc_[0-9a-fA-F]{8,}|sk-[A-Za-z0-9_-]{8,}|gh[pou]_[A-Za-z0-9]{12,}|eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{6,})\b`)
+	reKnownToken   = regexp.MustCompile(`\b(?:hw[ctp]_[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{8,}|gh[pou]_[A-Za-z0-9]{12,}|eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{6,})`)
 	reQuerySecret  = regexp.MustCompile(`(\?[^\s"']+)`)
 	reEmail        = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	reCNPhone      = regexp.MustCompile(`\b1[3-9]\d{9}\b`)

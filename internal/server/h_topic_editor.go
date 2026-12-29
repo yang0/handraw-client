@@ -183,6 +183,10 @@ type workOutcomeSummary struct {
 }
 
 func (s *Server) collectRecentWorkOutcomes(editorID string, limit int) []workOutcomeSummary {
+	editorID = strings.TrimSpace(editorID)
+	if editorID == "" {
+		return nil
+	}
 	if limit <= 0 {
 		limit = 16
 	}
@@ -190,7 +194,7 @@ func (s *Server) collectRecentWorkOutcomes(editorID string, limit int) []workOut
 	if err != nil {
 		return nil
 	}
-	var matched, others []workOutcomeSummary
+	var matched []workOutcomeSummary
 	for _, r := range runs {
 		if len(r.Meta) == 0 {
 			continue
@@ -208,13 +212,20 @@ func (s *Server) collectRecentWorkOutcomes(editorID string, limit int) []workOut
 		if json.Unmarshal(b, &out) != nil || strings.TrimSpace(out.Rating) == "" {
 			continue
 		}
-		if out.TopicEditorID == "" {
-			if tm, ok := meta["topicMeta"].(map[string]any); ok {
-				out.TopicEditorID = strings.TrimSpace(asString(tm["editorId"]))
-				if out.PatternName == "" {
-					out.PatternName = strings.TrimSpace(asString(tm["patternName"]))
-				}
+		tmEditorID := ""
+		if tm, ok := meta["topicMeta"].(map[string]any); ok {
+			tmEditorID = strings.TrimSpace(asString(tm["editorId"]))
+			if out.PatternName == "" {
+				out.PatternName = strings.TrimSpace(asString(tm["patternName"]))
 			}
+		}
+		if tmEditorID != "" {
+			out.TopicEditorID = tmEditorID
+		} else {
+			out.TopicEditorID = strings.TrimSpace(out.TopicEditorID)
+		}
+		if out.TopicEditorID != editorID {
+			continue
 		}
 		var rec struct {
 			StyleIds []string `json:"styleIds"`
@@ -225,25 +236,19 @@ func (s *Server) collectRecentWorkOutcomes(editorID string, limit int) []workOut
 		if len(rec.StyleIds) > 0 {
 			styleCode = rec.StyleIds[0]
 		}
-		entry := workOutcomeSummary{
+		matched = append(matched, workOutcomeSummary{
 			RunID:     r.ID,
 			Title:     firstStr(r.Title, firstNRunes(r.OriginalRequest, 32), "未命名作品"),
 			Style:     styleCode,
 			Layout:    rec.LayoutID,
 			Outcome:   out,
 			CreatedAt: r.CreatedAt,
-		}
-		if editorID != "" && out.TopicEditorID == editorID {
-			matched = append(matched, entry)
-		} else {
-			others = append(others, entry)
+		})
+		if len(matched) >= limit {
+			break
 		}
 	}
-	combined := append(matched, others...)
-	if len(combined) > limit {
-		combined = combined[:limit]
-	}
-	return combined
+	return matched
 }
 
 const (

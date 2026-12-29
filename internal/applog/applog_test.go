@@ -19,6 +19,28 @@ func TestRedactSecrets(t *testing.T) {
 	}
 }
 
+func TestRedactHandrawTokenPrefixes(t *testing.T) {
+	in := `{"siteToken":"hwt_live_AbC123-xyZ_99-","publishToken":"hwp_pub_987654-abc","clipToken":"hwc_0123456789abcdef"} standalone hwt_tok_1 hwp_tok_2 sk-proj_1234567890abcdef1234`
+	got := Redact(in)
+	for _, leaked := range []string{
+		"live_AbC123-xyZ_99",
+		"pub_987654-abc",
+		"0123456789abcdef",
+		"tok_1",
+		"tok_2",
+		"proj_1234567890abcdef1234",
+	} {
+		if strings.Contains(got, leaked) {
+			t.Fatalf("Redact leaked token fragment %q in %q", leaked, got)
+		}
+	}
+	for _, marker := range []string{"hwt_[REDACTED]", "hwp_[REDACTED]", "hwc_[REDACTED]", "sk-[REDACTED]"} {
+		if !strings.Contains(got, marker) {
+			t.Fatalf("expected redaction marker %q in %q", marker, got)
+		}
+	}
+}
+
 func TestStoreRingBufferRotationPreloadAndClear(t *testing.T) {
 	dir := t.TempDir()
 	st, err := NewStore(dir, nil, 5, 120)

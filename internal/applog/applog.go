@@ -20,17 +20,19 @@ const (
 
 var (
 	reBearer   = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._\-~+/=]{8,}`)
+	reHWToken  = regexp.MustCompile(`\b(hw[ctp])_[A-Za-z0-9_-]+`)
 	reKVSecret = regexp.MustCompile(`(?i)\b(token|api[_-]?key|secret|password|passwd|cookie|hw)\s*([=:])\s*([^\s&;,}"']{6,})`)
-	reSKKey    = regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{12,}\b`)
+	reSKKey    = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{12,}`)
 )
 
 // Redact masks common credentials, bearer tokens, cookies, and API keys so
-// users can safely copy and share runtime logs for troubleshooting (#542).
+// users can safely copy and share runtime logs for troubleshooting (#542, #985).
 func Redact(s string) string {
 	if s == "" {
 		return ""
 	}
 	s = reBearer.ReplaceAllString(s, "${1}[REDACTED]")
+	s = reHWToken.ReplaceAllString(s, "${1}_[REDACTED]")
 	s = reKVSecret.ReplaceAllString(s, "${1}${2}[REDACTED]")
 	s = reSKKey.ReplaceAllString(s, "sk-[REDACTED]")
 	return s

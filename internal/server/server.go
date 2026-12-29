@@ -87,6 +87,7 @@ type Server struct {
 	videoTasks        videoTasks
 	Version           string
 	Token             string
+	PluginStaticToken string
 	DB                *store.DB
 	Site              *site.Client
 	Jobs              *jobs.Manager
@@ -178,10 +179,19 @@ type cached struct {
 func New(version string) *Server {
 	b := make([]byte, 24)
 	_, _ = rand.Read(b)
+	pb := make([]byte, 24)
+	_, _ = rand.Read(pb)
+	tok := hex.EncodeToString(b)
+	plugTok := hex.EncodeToString(pb)
+	if plugTok == tok {
+		_, _ = rand.Read(pb)
+		plugTok = hex.EncodeToString(pb)
+	}
 	s := &Server{
-		Version:        version,
-		Token:          hex.EncodeToString(b),
-		Skills:         skills.New(appdir.Skills()),
+		Version:           version,
+		Token:             tok,
+		PluginStaticToken: plugTok,
+		Skills:            skills.New(appdir.Skills()),
 		Galleries:      galleries.New(),
 		PromptPacks:    promptpacks.New(),
 		DSH:            dshbridge.New(filepath.Join(appdir.Cache(), "dsh-bridge")),
@@ -546,6 +556,16 @@ func (s *Server) Handler() http.Handler {
 			s.mux.ServeHTTP(w, r)
 			return
 		}
+		// Sandboxed plugin iframes use an isolated read-only PluginStaticToken so
+		// ?t= in iframe.src never exposes the master API s.Token (#985).
+		if strings.HasPrefix(r.URL.Path, "/files/plugin/") {
+			if !s.authorizedPluginStatic(r) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			s.mux.ServeHTTP(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/files/") {
 			if !s.authorized(r) {
 				http.Error(w, "forbidden", http.StatusForbidden)
@@ -585,6 +605,28 @@ func (s *Server) authorized(r *http.Request) bool {
 		}
 	}
 	return tok != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(s.Token)) == 1
+}
+
+func (s *Server) authorizedPluginStatic(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	if !isLocalHostHeader(r.Host) {
+		return false
+	}
+	if o := r.Header.Get("Origin"); o != "" && o != "null" && !isLocalOrigin(o) {
+		return false
+	}
+	if s.PluginStaticToken != "" {
+		tok := r.Header.Get("X-Handraw-Plugin-Token")
+		if tok == "" {
+			tok = r.URL.Query().Get("t")
+		}
+		if tok != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(s.PluginStaticToken)) == 1 {
+			return true
+		}
+	}
+	return s.authorized(r)
 }
 
 func isClipBridgePath(p string) bool {

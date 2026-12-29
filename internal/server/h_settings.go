@@ -621,9 +621,10 @@ func (s *Server) providerTest(w http.ResponseWriter, r *http.Request) (any, erro
 
 func (s *Server) pluginList(w http.ResponseWriter, r *http.Request) (any, error) {
 	out := map[string]any{
-		"builtin":          s.Plugins.States(),
-		"community":        s.Plugins.ListCommunity(s.enabledPlugins()),
-		"knownPermissions": plugins.KnownPermissions,
+		"builtin":           s.Plugins.States(),
+		"community":         s.Plugins.ListCommunity(s.enabledPlugins()),
+		"knownPermissions":  plugins.KnownPermissions,
+		"pluginStaticToken": s.PluginStaticToken,
 	}
 	if snap, ok := s.cachedPluginUpdateSnapshot(30 * time.Minute); ok {
 		out["updates"] = snap

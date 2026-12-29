@@ -221,9 +221,16 @@ func (d *DB) CreateWorkCollection(name, color, icon string) (WorkCollection, err
 	if len([]rune(clean)) > 40 {
 		clean = string([]rune(clean)[:40])
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return WorkCollection{}, err
+	}
+	defer tx.Rollback()
 	now := Now()
 	var maxOrder int
-	_ = d.sql.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM work_collections`).Scan(&maxOrder)
+	_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM work_collections`).Scan(&maxOrder)
 	ic := strings.TrimSpace(icon)
 	if ic == "" {
 		ic = "📁"
@@ -237,18 +244,23 @@ func (d *DB) CreateWorkCollection(name, color, icon string) (WorkCollection, err
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	_, err := d.sql.Exec(
+	if _, err := tx.Exec(
 		`INSERT INTO work_collections(id, name, color, icon, sort_order, created_at, updated_at) VALUES(?,?,?,?,?,?,?)`,
 		c.ID, c.Name, c.Color, c.Icon, c.SortOrder, c.CreatedAt, c.UpdatedAt,
-	)
-	if err == nil {
-		d.invalidateWorksFacets()
+	); err != nil {
+		return c, err
 	}
-	return c, err
+	if err := tx.Commit(); err != nil {
+		return c, err
+	}
+	d.invalidateWorksFacets()
+	return c, nil
 }
 
 func (d *DB) UpdateWorkCollection(id, name, color, icon string) (WorkCollection, error) {
 	id = strings.TrimSpace(id)
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	var cur WorkCollection
 	err := d.sql.QueryRow(`SELECT id, name, color, icon, sort_order, created_at, updated_at FROM work_collections WHERE id = ?`, id).
 		Scan(&cur.ID, &cur.Name, &cur.Color, &cur.Icon, &cur.SortOrder, &cur.CreatedAt, &cur.UpdatedAt)
@@ -286,6 +298,8 @@ func (d *DB) DeleteWorkCollection(id string) error {
 	if id == "" {
 		return ErrNotFound
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	tx, err := d.sql.Begin()
 	if err != nil {
 		return err
@@ -310,6 +324,8 @@ func (d *DB) DeleteWorkCollection(id string) error {
 
 func (d *DB) AddRunsToCollection(collectionID string, runIDs []string) (int, error) {
 	collectionID = strings.TrimSpace(collectionID)
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	var exists int
 	if err := d.sql.QueryRow(`SELECT 1 FROM work_collections WHERE id = ?`, collectionID).Scan(&exists); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -349,6 +365,8 @@ func (d *DB) AddRunsToCollection(collectionID string, runIDs []string) (int, err
 
 func (d *DB) RemoveRunsFromCollection(collectionID string, runIDs []string) (int, error) {
 	collectionID = strings.TrimSpace(collectionID)
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	tx, err := d.sql.Begin()
 	if err != nil {
 		return 0, err
@@ -406,6 +424,8 @@ func (d *DB) BatchUpdateRunTags(runIDs []string, addTags, removeTags []string) e
 	if len(runIDs) == 0 {
 		return nil
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	tx, err := d.sql.Begin()
 	if err != nil {
 		return err
@@ -447,6 +467,8 @@ func (d *DB) BatchSetStarred(runIDs []string, starred bool) (int, error) {
 	if len(runIDs) == 0 {
 		return 0, nil
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	tx, err := d.sql.Begin()
 	if err != nil {
 		return 0, err

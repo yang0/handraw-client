@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -374,43 +375,173 @@ func resolveCharacterVoice(ch NovelCharacter, narratorVoice string, assigned map
 
 var reCmdWrappedExe = regexp.MustCompile(`(?i)"([^"]+\.exe)"`)
 
-// resolveExternalMediaTool locates ffmpeg/ffprobe cleanly across Windows & macOS,
-// unwrapping .cmd/.bat shims (such as npm ffmpeg-static wrappers) to the real .exe
-// so subprocesses run directly without cmd.exe argument-quoting hazards or console flashes.
-func resolveExternalMediaTool(toolName string) (string, error) {
-	// Prefer the per-user runtime directory so an installed media tool survives client updates.
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		for _, dir := range []string{filepath.Join(appdir.Root(), "runtime", "ffmpeg"), filepath.Join(appdir.Root(), "runtime", "ffmpeg", "bin")} {
-			candidate := filepath.Join(dir, toolName)
-			if runtime.GOOS == "windows" {
-				candidate += ".exe"
+var defaultDarwinMediaToolDirs = []string{"/opt/homebrew/bin", "/usr/local/bin"}
+
+func unwrapWindowsCmdShim(p string) string {
+	ext := strings.ToLower(filepath.Ext(p))
+	if ext != ".cmd" && ext != ".bat" {
+		return p
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return p
+	}
+	if m := reCmdWrappedExe.FindStringSubmatch(string(raw)); len(m) > 1 {
+		cand := strings.TrimSpace(m[1])
+		if !filepath.IsAbs(cand) {
+			cand = filepath.Join(filepath.Dir(p), cand)
+		}
+		if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	return p
+}
+
+func findWinGetPackageBinary(packagesDir, binName string) string {
+	entries, err := os.ReadDir(packagesDir)
+	if err != nil || len(entries) == 0 {
+		return ""
+	}
+	var prioritized, rest []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if strings.Contains(strings.ToLower(name), "ffmpeg") {
+			prioritized = append(prioritized, filepath.Join(packagesDir, name))
+		} else {
+			rest = append(rest, filepath.Join(packagesDir, name))
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(prioritized)))
+	sort.Sort(sort.Reverse(sort.StringSlice(rest)))
+
+	var searchDir func(dir string, depth int) string
+	searchDir = func(dir string, depth int) string {
+		if depth > 4 {
+			return ""
+		}
+		for _, cand := range []string{
+			filepath.Join(dir, binName),
+			filepath.Join(dir, "bin", binName),
+		} {
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				return cand
 			}
+		}
+		if depth == 4 {
+			return ""
+		}
+		subs, err := os.ReadDir(dir)
+		if err != nil {
+			return ""
+		}
+		subNames := make([]string, 0, len(subs))
+		for _, sub := range subs {
+			if sub.IsDir() {
+				subNames = append(subNames, sub.Name())
+			}
+		}
+		sort.Sort(sort.Reverse(sort.StringSlice(subNames)))
+		for _, name := range subNames {
+			if hit := searchDir(filepath.Join(dir, name), depth+1); hit != "" {
+				return hit
+			}
+		}
+		return ""
+	}
+
+	for _, pkgDir := range append(prioritized, rest...) {
+		if hit := searchDir(pkgDir, 1); hit != "" {
+			return hit
+		}
+	}
+	return ""
+}
+
+func resolveExternalMediaToolWith(
+	goos string,
+	runtimeRoot string,
+	localAppData string,
+	darwinDirs []string,
+	lookPath func(string) (string, error),
+	toolName string,
+) (string, error) {
+	binName := toolName
+	if goos == "windows" && !strings.HasSuffix(strings.ToLower(binName), ".exe") {
+		binName += ".exe"
+	}
+	// 1. Prefer the per-user runtime directory so an installed media tool survives client updates.
+	if runtimeRoot != "" && (goos == "windows" || goos == "darwin") {
+		for _, dir := range []string{
+			filepath.Join(runtimeRoot, "runtime", "ffmpeg"),
+			filepath.Join(runtimeRoot, "runtime", "ffmpeg", "bin"),
+		} {
+			candidate := filepath.Join(dir, binName)
 			if st, statErr := os.Stat(candidate); statErr == nil && !st.IsDir() {
 				return candidate, nil
 			}
 		}
 	}
-	p, err := exec.LookPath(toolName)
-	if err != nil {
-		return "", err
+	// 2. Standard PATH lookup.
+	p, lookErr := lookPath(toolName)
+	if lookErr == nil && p != "" {
+		if goos == "windows" {
+			return unwrapWindowsCmdShim(p), nil
+		}
+		return p, nil
 	}
-	if runtime.GOOS == "windows" {
-		ext := strings.ToLower(filepath.Ext(p))
-		if ext == ".cmd" || ext == ".bat" {
-			if raw, rErr := os.ReadFile(p); rErr == nil {
-				if m := reCmdWrappedExe.FindStringSubmatch(string(raw)); len(m) > 1 {
-					cand := strings.TrimSpace(m[1])
-					if !filepath.IsAbs(cand) {
-						cand = filepath.Join(filepath.Dir(p), cand)
-					}
-					if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() {
-						return cand, nil
-					}
-				}
+	// 3. OS-specific standard package-manager fallback paths (#985):
+	// - macOS Finder-launched .app bundles inherit a minimal PATH without Homebrew.
+	// - Windows processes started before winget install miss freshly created WinGet Links/Packages.
+	switch goos {
+	case "darwin":
+		for _, dir := range darwinDirs {
+			if strings.TrimSpace(dir) == "" {
+				continue
+			}
+			candidate := filepath.Join(dir, toolName)
+			if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+				return candidate, nil
+			}
+		}
+	case "windows":
+		if strings.TrimSpace(localAppData) != "" {
+			linksCand := filepath.Join(localAppData, "Microsoft", "WinGet", "Links", binName)
+			if st, err := os.Stat(linksCand); err == nil && !st.IsDir() {
+				return linksCand, nil
+			}
+			if pkgHit := findWinGetPackageBinary(filepath.Join(localAppData, "Microsoft", "WinGet", "Packages"), binName); pkgHit != "" {
+				return pkgHit, nil
 			}
 		}
 	}
-	return p, nil
+	if lookErr == nil {
+		lookErr = exec.ErrNotFound
+	}
+	return "", lookErr
+}
+
+// resolveExternalMediaTool locates ffmpeg/ffprobe cleanly across Windows & macOS,
+// unwrapping .cmd/.bat shims (such as npm ffmpeg-static wrappers) to the real .exe
+// so subprocesses run directly without cmd.exe argument-quoting hazards or console flashes.
+func resolveExternalMediaTool(toolName string) (string, error) {
+	localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
+	if localAppData == "" && runtime.GOOS == "windows" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			localAppData = filepath.Join(home, "AppData", "Local")
+		}
+	}
+	return resolveExternalMediaToolWith(
+		runtime.GOOS,
+		appdir.Root(),
+		localAppData,
+		defaultDarwinMediaToolDirs,
+		exec.LookPath,
+		toolName,
+	)
 }
 
 func newHiddenCmd(ctx context.Context, bin string, args ...string) *exec.Cmd {

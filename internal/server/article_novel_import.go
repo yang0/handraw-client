@@ -1772,7 +1772,7 @@ func (s *Server) articleNovelCommitImport(_ http.ResponseWriter, r *http.Request
 		if err := os.MkdirAll(srcDir, 0o755); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(filepath.Join(srcDir, articleNovelSourceTextFile), []byte(text), 0o644); err != nil {
+		if err := settings.WriteFileAtomic(filepath.Join(srcDir, articleNovelSourceTextFile), []byte(text)); err != nil {
 			return nil, err
 		}
 		entries := make([]articleNovelSourceEntry, 0, len(kept))
@@ -1787,7 +1787,7 @@ func (s *Server) articleNovelCommitImport(_ http.ResponseWriter, r *http.Request
 			})
 		}
 		idxRaw, _ := json.MarshalIndent(entries, "", "  ")
-		if err := os.WriteFile(filepath.Join(srcDir, articleNovelSourceIndexFile), idxRaw, 0o644); err != nil {
+		if err := settings.WriteFileAtomic(filepath.Join(srcDir, articleNovelSourceIndexFile), idxRaw); err != nil {
 			return nil, err
 		}
 	} else {
@@ -1807,7 +1807,7 @@ func (s *Server) articleNovelCommitImport(_ http.ResponseWriter, r *http.Request
 				chBody = "# " + ch.Title + "\n\n" + chBody
 			}
 			md := renderSimpleYAMLFrontmatter(chMeta, []string{"type", "bookDir", "title", "seq", "status"}, chBody+"\n")
-			if err := os.WriteFile(filepath.Join(bookAbs, fname), []byte(md), 0o644); err != nil {
+			if err := settings.WriteFileAtomic(filepath.Join(bookAbs, fname), []byte(md)); err != nil {
 				return nil, err
 			}
 			links = append(links, strings.TrimSuffix(fname, ".md"))
@@ -1829,7 +1829,7 @@ func (s *Server) articleNovelCommitImport(_ http.ResponseWriter, r *http.Request
 	}
 	indexRel := path.Join(bookRel, articleNovelIndexFileName)
 	indexMD := renderNovelIndexMarkdown(bookMeta, links)
-	if err := os.WriteFile(filepath.Join(bookAbs, articleNovelIndexFileName), []byte(indexMD), 0o644); err != nil {
+	if err := settings.WriteFileAtomic(filepath.Join(bookAbs, articleNovelIndexFileName), []byte(indexMD)); err != nil {
 		return nil, err
 	}
 	invalidateVaultLinkIndex(vaultRoot)
@@ -2233,7 +2233,7 @@ func (s *Server) articleNovelExtractChapters(_ http.ResponseWriter, r *http.Requ
 			chBody = "# " + se.Title + "\n\n" + chBody
 		}
 		md := renderSimpleYAMLFrontmatter(chMeta, []string{"type", "bookDir", "title", "seq", "segmentIndex", "status"}, chBody+"\n")
-		if err := os.WriteFile(filepath.Join(bookAbs, fname), []byte(md), 0o644); err != nil {
+		if err := settings.WriteFileAtomic(filepath.Join(bookAbs, fname), []byte(md)); err != nil {
 			return nil, err
 		}
 		extracted = append(extracted, path.Join(normRel, fname))
@@ -2313,7 +2313,7 @@ func (s *Server) articleNovelMergeChapter(_ http.ResponseWriter, r *http.Request
 	} else {
 		outMD = mergedBody
 	}
-	if err := os.WriteFile(prevAbs, []byte(outMD), 0o644); err != nil {
+	if err := settings.WriteFileAtomic(prevAbs, []byte(outMD)); err != nil {
 		return nil, err
 	}
 	if err := os.Remove(curAbs); err != nil {
@@ -2368,7 +2368,7 @@ func (s *Server) articleNovelSplitChapter(_ http.ResponseWriter, r *http.Request
 	} else {
 		leftMD = left
 	}
-	if err := os.WriteFile(curAbs, []byte(leftMD), 0o644); err != nil {
+	if err := settings.WriteFileAtomic(curAbs, []byte(leftMD)); err != nil {
 		return nil, err
 	}
 
@@ -2409,7 +2409,7 @@ func (s *Server) articleNovelSplitChapter(_ http.ResponseWriter, r *http.Request
 	} else {
 		rightMD = right + "\n"
 	}
-	if err := os.WriteFile(filepath.Join(dirAbs, newBase), []byte(rightMD), 0o644); err != nil {
+	if err := settings.WriteFileAtomic(filepath.Join(dirAbs, newBase), []byte(rightMD)); err != nil {
 		return nil, err
 	}
 	invalidateVaultLinkIndex(vaultRoot)
@@ -2461,7 +2461,7 @@ func (s *Server) articleNovelSyncChapterStatus(_ http.ResponseWriter, r *http.Re
 	}
 	pref := append([]string{"type", "bookDir", "title", "seq", "segmentIndex", "status", "canvasId", "doneImages", "handoffSummary"}, order...)
 	updated := renderSimpleYAMLFrontmatter(meta, pref, mdBody)
-	if err := os.WriteFile(absPath, []byte(updated), 0o644); err != nil {
+	if err := settings.WriteFileAtomic(absPath, []byte(updated)); err != nil {
 		return nil, err
 	}
 	invalidateVaultLinkIndex(vaultRoot)
@@ -2516,7 +2516,7 @@ func (s *Server) articleNovelUpdateBookMeta(_ http.ResponseWriter, r *http.Reque
 	}
 	pref := append([]string{"type", "title", "assetKitId", "defaultStyleId", "narrativePov", "adaptStyle", "mode", "totalChapters", "totalRunes", "sourceFile", "legacyProjectId"}, order...)
 	updated := renderSimpleYAMLFrontmatter(meta, pref, mdBody)
-	if err := os.WriteFile(idxAbs, []byte(updated), 0o644); err != nil {
+	if err := settings.WriteFileAtomic(idxAbs, []byte(updated)); err != nil {
 		return nil, err
 	}
 	invalidateVaultLinkIndex(vaultRoot)

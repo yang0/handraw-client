@@ -460,6 +460,9 @@ func (s *Server) authorizedPublisher(r *http.Request) bool {
 // defaults.json (#279).
 func (s *Server) EnsurePublisherExtension() (string, bool) {
 	dst := filepath.Join(appdir.Root(), "extensions", "handraw-publisher")
+	if abs, err := filepath.Abs(dst); err == nil {
+		dst = abs
+	}
 	st := settings.Get()
 	defs := extensions.PublisherDefaults{
 		ClientURL:    s.clipBaseURL(),
@@ -471,11 +474,13 @@ func (s *Server) EnsurePublisherExtension() (string, bool) {
 			return dst, true
 		}
 	}
-	// Fallback to repo tree in dev mode.
+	// Fallback to repo tree in dev mode (read-only: never write live hwp_ tokens into the repo source tree, #985).
 	if wd, err := os.Getwd(); err == nil {
 		cand := filepath.Join(wd, "extensions", "handraw-publisher")
+		if abs, aErr := filepath.Abs(cand); aErr == nil {
+			cand = abs
+		}
 		if _, stErr := os.Stat(filepath.Join(cand, "manifest.json")); stErr == nil {
-			_ = extensions.WritePublisherDefaults(cand, defs)
 			return cand, true
 		}
 	}

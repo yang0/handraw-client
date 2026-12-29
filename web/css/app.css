@@ -188,8 +188,10 @@ html, body {
   transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
 }
 .brand-version:hover {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   color: var(--accent);
+  background: #f2e8e0;
   background: color-mix(in srgb, var(--accent) 6%, var(--paper));
 }
 .log-viewer-pre {
@@ -461,6 +463,7 @@ body.is-resizing-sidebar iframe {
   position: absolute;
   inset: 0 auto 0 0;
   width: var(--upd-pct);
+  background: rgba(183, 66, 39, 0.18);
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   transition: width 0.22s ease;
   z-index: 0;
@@ -480,16 +483,19 @@ body.is-resizing-sidebar iframe {
 }
 .btn-update-inline[data-state="done"] {
   opacity: 1;
+  background: #e1e9e0;
   background: color-mix(in srgb, var(--ok) 14%, var(--surface));
   border-color: var(--ok);
   color: var(--ok);
 }
 .btn-update-inline[data-state="done"]::after {
   width: 100%;
+  background: rgba(40, 110, 73, 0.1);
   background: color-mix(in srgb, var(--ok) 10%, transparent);
 }
 .btn-update-inline[data-state="error"] {
   opacity: 1;
+  background: #f6e5e0;
   background: color-mix(in srgb, var(--err) 12%, var(--surface));
   border-color: var(--err);
   color: var(--err);
@@ -498,6 +504,7 @@ body.is-resizing-sidebar iframe {
   width: 12px;
   height: 12px;
   border-radius: 50%;
+  border: 2px solid rgba(30, 27, 24, 0.28);
   border: 2px solid color-mix(in srgb, currentColor 28%, transparent);
   border-top-color: currentColor;
   display: inline-block;
@@ -700,6 +707,7 @@ body.is-resizing-sidebar iframe {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
+  box-shadow: 0 1px 3px rgba(183, 66, 39, 0.32);
   box-shadow: 0 1px 3px color-mix(in srgb, var(--accent) 32%, transparent);
 }
 .size-btn:focus-visible {
@@ -1815,6 +1823,7 @@ dialog::backdrop {
 .annotate-pin:hover,
 .annotate-pin.is-highlighted {
   transform: translate(-50%, -50%) scale(1.18);
+  box-shadow: 0 0 0 5px rgba(183, 66, 39, 0.28), 0 4px 12px rgba(28, 25, 23, 0.36);
   box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 28%, transparent), 0 4px 12px rgba(28, 25, 23, 0.36);
   z-index: 4;
 }
@@ -1841,6 +1850,7 @@ dialog::backdrop {
   padding: 10px 11px;
   border-radius: 11px;
   background: var(--surface);
+  border: 1px solid rgba(149, 57, 36, 0.36);
   border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
   box-shadow: 0 14px 34px rgba(28, 25, 23, 0.18), 0 2px 8px rgba(28, 25, 23, 0.08);
   display: flex;
@@ -1911,7 +1921,9 @@ dialog::backdrop {
   gap: 9px;
   padding: 8px 15px;
   border-radius: 999px;
+  background: #fefcf8;
   background: color-mix(in srgb, var(--surface) 94%, var(--paper));
+  border: 1px solid rgba(156, 59, 36, 0.41);
   border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
   box-shadow: 0 10px 26px rgba(28, 25, 23, 0.16);
   font-size: 12.5px;
@@ -2025,7 +2037,7 @@ dialog::backdrop {
   pointer-events: none;
 }
 .ann-slider-tag.is-left { left: 10px; }
-.ann-slider-tag.is-right { right: 10px; background: color-mix(in srgb, var(--accent) 88%, #000); }
+.ann-slider-tag.is-right { right: 10px; background: #a13a22; background: color-mix(in srgb, var(--accent) 88%, #000); }
 .ann-slider-range {
   position: absolute;
   inset: 0;
@@ -2053,6 +2065,7 @@ dialog::backdrop {
   background: var(--paper);
 }
 .ann-compare-fig.is-new {
+  border-color: rgba(161, 60, 37, 0.47);
   border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
 }
 .ann-compare-cap {
@@ -2101,15 +2114,20 @@ dialog::backdrop {
   background: var(--paper);
 }
 .ann-rev-status.is-running {
+  border-color: rgba(156, 59, 36, 0.41);
   border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+  background: rgba(239, 222, 213, 0.51);
   background: color-mix(in srgb, var(--accent-soft) 55%, var(--paper));
 }
 .ann-rev-status.is-done {
+  border-color: rgba(31, 106, 67, 0.42);
   border-color: color-mix(in srgb, #1f7a4c 35%, var(--line));
   background: #edf8f2;
 }
 .ann-rev-status.is-failed {
+  border-color: rgba(162, 48, 39, 0.47);
   border-color: color-mix(in srgb, var(--err) 40%, var(--line));
+  background: #f1e4dc;
   background: color-mix(in srgb, var(--err) 8%, var(--paper));
 }
 .ann-list {
@@ -2133,6 +2151,7 @@ dialog::backdrop {
 .ann-note-card:hover,
 .ann-note-card.is-highlighted {
   border-color: var(--accent);
+  background: rgba(240, 225, 216, 0.56);
   background: color-mix(in srgb, var(--accent-soft) 50%, var(--paper));
 }
 .ann-note-num {
@@ -2269,11 +2288,13 @@ dialog::backdrop {
 }
 #btn-queue {
   background: var(--accent-soft);
+  border-color: rgba(183, 66, 39, 0.32);
   border-color: color-mix(in srgb, var(--accent) 32%, transparent);
   color: var(--accent);
   font-weight: 600;
 }
 #btn-queue:hover {
+  background: #f2dbd3;
   background: color-mix(in srgb, var(--accent) 18%, var(--surface));
   border-color: var(--accent);
 }
@@ -2365,6 +2386,7 @@ dialog::backdrop {
 .toast-error {
   background: var(--surface);
   color: var(--ink);
+  border: 1px solid rgba(164, 48, 40, 0.48);
   border: 1px solid color-mix(in srgb, var(--err, #c83e37) 42%, var(--line));
   border-left: 4px solid var(--err, #c83e37);
   padding: 10px 12px 11px;
@@ -2375,6 +2397,7 @@ dialog::backdrop {
   box-shadow: 0 10px 28px rgba(24, 18, 12, 0.18);
 }
 .toast-error.is-pulse {
+  outline: 2px solid rgba(184, 51, 42, 0.55);
   outline: 2px solid color-mix(in srgb, var(--err, #c83e37) 55%, transparent);
   outline-offset: 1px;
 }
@@ -2441,6 +2464,7 @@ dialog::backdrop {
 .toast-update-ready {
   background: var(--surface);
   color: var(--ink);
+  border: 1px solid rgba(165, 61, 37, 0.51);
   border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
   border-left: 3px solid var(--accent);
   padding: 12px 14px;
@@ -2483,7 +2507,9 @@ dialog::backdrop {
   line-height: 1.5;
 }
 .update-auto-banner.is-ready {
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: #f2e7de;
   background: color-mix(in srgb, var(--accent) 7%, var(--paper));
   color: var(--ink);
 }
@@ -3077,9 +3103,9 @@ dialog::backdrop {
   100% { transform: translateX(260%); }
 }
 @keyframes loginPulse {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 42%, transparent); }
-  70% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--accent) 0%, transparent); }
-  100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 0%, transparent); }
+  0% { box-shadow: 0 0 0 0 rgba(183, 66, 39, 0.42); box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 42%, transparent); }
+  70% { box-shadow: 0 0 0 8px transparent; box-shadow: 0 0 0 8px color-mix(in srgb, var(--accent) 0%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent; box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 0%, transparent); }
 }
 @keyframes loginSpin {
   to { transform: rotate(360deg); }
@@ -3104,6 +3130,7 @@ dialog::backdrop {
   gap: 14px;
   padding: 16px 18px;
   border-radius: 12px;
+  border: 1px solid rgba(149, 57, 36, 0.36);
   border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
   background: var(--paper);
 }
@@ -3112,9 +3139,11 @@ dialog::backdrop {
 }
 .login-flow-card[data-stage="syncing"],
 .login-flow-card[data-stage="ok"] {
+  border-color: rgba(39, 100, 67, 0.51);
   border-color: color-mix(in srgb, var(--ok) 45%, var(--line));
 }
 .login-flow-card[data-stage="error"] {
+  border-color: rgba(166, 48, 40, 0.51);
   border-color: color-mix(in srgb, var(--err) 45%, var(--line));
 }
 .login-progress-track {
@@ -3238,6 +3267,7 @@ dialog::backdrop {
   width: 14px;
   height: 14px;
   border-radius: 50%;
+  border: 2px solid rgba(30, 27, 24, 0.25);
   border: 2px solid color-mix(in srgb, currentColor 25%, transparent);
   border-top-color: currentColor;
   display: inline-block;
@@ -3250,7 +3280,9 @@ dialog::backdrop {
   gap: 12px;
   padding: 12px 14px;
   border-radius: 10px;
+  background: #eaefe7;
   background: color-mix(in srgb, var(--ok) 10%, var(--surface));
+  border: 1px solid rgba(38, 93, 63, 0.38);
   border: 1px solid color-mix(in srgb, var(--ok) 30%, var(--line));
   animation: loginPopIn 0.22s ease-out;
 }
@@ -3370,6 +3402,7 @@ dialog::backdrop {
   transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
 }
 .pm-card:hover {
+  border-color: rgba(30, 27, 24, 0.31);
   border-color: color-mix(in srgb, var(--ink) 22%, var(--line));
   box-shadow: 0 4px 14px rgba(28, 25, 23, 0.06);
   transform: translateY(-1px);
@@ -3540,6 +3573,7 @@ dialog::backdrop {
 .pm-act.get {
   background: transparent;
   color: var(--ink);
+  box-shadow: inset 0 0 0 1px rgba(30, 27, 24, 0.2);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 20%, transparent);
 }
 .pm-act.get:hover:not(:disabled) {
@@ -3548,8 +3582,10 @@ dialog::backdrop {
   box-shadow: none;
 }
 .pm-act.pm-up {
+  background: rgba(40, 110, 73, 0.11);
   background: color-mix(in srgb, var(--ok) 11%, transparent);
   color: var(--ok);
+  box-shadow: inset 0 0 0 1px rgba(40, 110, 73, 0.4);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 40%, transparent);
 }
 .pm-act.pm-up:hover:not(:disabled) {
@@ -3564,6 +3600,7 @@ dialog::backdrop {
   min-width: 0;
 }
 .pm-act.done:hover:not(:disabled) {
+  background: rgba(40, 110, 73, 0.12);
   background: color-mix(in srgb, var(--ok) 12%, transparent);
 }
 .pm-act.busy {
@@ -3739,6 +3776,7 @@ dialog::backdrop {
   padding: 10px 14px;
   border-radius: 11px;
   background: var(--accent-soft);
+  border: 1px solid rgba(183, 66, 39, 0.26);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
   font-size: 13px;
 }
@@ -3819,6 +3857,7 @@ dialog::backdrop {
   cursor: pointer;
 }
 .sk-discover-row:hover {
+  border-color: rgba(30, 27, 24, 0.31);
   border-color: color-mix(in srgb, var(--ink) 22%, var(--line));
 }
 .sk-discover-row.is-checked {
@@ -4061,6 +4100,7 @@ dialog::backdrop {
 
 .insp-plaza-banner {
   background: var(--accent-soft);
+  border-color: rgba(149, 57, 36, 0.36);
   border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
   padding: 12px 16px;
 }
@@ -4209,6 +4249,7 @@ dialog::backdrop {
 
 .insp-locked-box {
   background: var(--paper);
+  border: 1px dashed rgba(165, 61, 37, 0.51);
   border: 1px dashed color-mix(in srgb, var(--accent) 45%, var(--line));
   border-radius: 10px;
   padding: 14px;
@@ -4227,6 +4268,7 @@ dialog::backdrop {
 }
 .insp-hook-banner {
   background: var(--accent-soft);
+  border: 1px solid rgba(157, 59, 36, 0.42);
   border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
   border-radius: 8px;
   padding: 10px 12px;
@@ -4326,10 +4368,13 @@ dialog::backdrop {
 }
 .insp-drop-remove-btn {
   color: var(--danger, #b83227);
+  border-color: rgba(150, 46, 38, 0.36);
   border-color: color-mix(in srgb, var(--danger, #c0392b) 28%, var(--line));
 }
 .insp-drop-remove-btn:hover {
+  background: #f0e0d9;
   background: color-mix(in srgb, var(--danger, #c0392b) 10%, var(--paper));
+  border-color: rgba(166, 48, 40, 0.51);
   border-color: color-mix(in srgb, var(--danger, #c0392b) 45%, var(--line));
 }
 .modal.modal-create-insp {
@@ -4354,15 +4399,21 @@ dialog::backdrop {
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 .insp-q-card.is-active {
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  box-shadow: 0 0 0 2px rgba(183, 66, 39, 0.12);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .insp-q-card.is-done {
+  border-color: rgba(44, 113, 47, 0.51);
   border-color: color-mix(in srgb, #2e7d32 45%, var(--line));
+  background: #eeeee5;
   background: color-mix(in srgb, #2e7d32 4%, var(--paper));
 }
 .insp-q-card.is-error {
+  border-color: rgba(171, 49, 41, 0.6);
   border-color: color-mix(in srgb, var(--danger, #b83227) 55%, var(--line));
+  background: #f4ebe4;
   background: color-mix(in srgb, var(--danger, #b83227) 4%, var(--paper));
 }
 .insp-q-media {
@@ -4623,10 +4674,12 @@ dialog::backdrop {
   color: var(--accent);
 }
 .insp-q-status.is-done {
+  background: rgba(46, 125, 50, 0.14);
   background: color-mix(in srgb, #2e7d32 14%, transparent);
   color: #256a29;
 }
 .insp-q-status.is-error {
+  background: rgba(184, 51, 42, 0.14);
   background: color-mix(in srgb, var(--danger, #b83227) 14%, transparent);
   color: var(--danger, #b83227);
 }
@@ -4642,6 +4695,7 @@ dialog::backdrop {
 }
 .insp-q-remove:hover {
   color: var(--danger, #b83227);
+  background: rgba(184, 51, 42, 0.1);
   background: color-mix(in srgb, var(--danger, #b83227) 10%, transparent);
 }
 .insp-q-textarea {
@@ -4817,6 +4871,7 @@ dialog::backdrop {
   margin-bottom: 10px;
   border-radius: 10px;
   background: var(--accent-soft);
+  border: 1px solid rgba(152, 58, 36, 0.38);
   border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
   font-size: 13px;
 }
@@ -4824,6 +4879,7 @@ dialog::backdrop {
 .btn-accent-soft {
   background: var(--accent-soft);
   color: var(--accent);
+  border-color: rgba(157, 59, 36, 0.42);
   border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
 }
 .btn-accent-soft:hover {
@@ -4972,6 +5028,7 @@ dialog::backdrop {
   transition: border-color 0.14s ease, background 0.14s ease;
 }
 .work-publish-choice:hover {
+  border-color: rgba(168, 62, 38, 0.56);
   border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
 }
 .work-publish-choice.is-active {
@@ -4997,6 +5054,7 @@ dialog::backdrop {
   padding: 11px 12px;
   border-radius: 10px;
   background: var(--accent-soft);
+  border: 1px solid rgba(154, 59, 36, 0.39);
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
 }
 .work-pricing-panel .pill-btn.pill-accent,
@@ -5046,6 +5104,7 @@ dialog::backdrop {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  background: #f4f1e9;
   background: color-mix(in srgb, var(--paper) 78%, var(--surface-2));
   border-right: 1px solid var(--line);
   position: relative;
@@ -5065,6 +5124,7 @@ dialog::backdrop {
   gap: 6px;
   padding: 3px 10px;
   border-radius: 999px;
+  background: rgba(255, 253, 249, 0.88);
   background: color-mix(in srgb, var(--surface) 88%, transparent);
   border: 1px solid var(--line);
   font-size: 11.5px;
@@ -5123,6 +5183,7 @@ dialog::backdrop {
   padding: 24px 28px;
   border-radius: 12px;
   border: 1px dashed var(--line-strong, var(--line));
+  background: #fefcf8;
   background: color-mix(in srgb, var(--surface) 92%, var(--paper));
   color: var(--ink);
   box-shadow: 0 8px 24px rgba(28, 25, 23, 0.06);
@@ -5144,6 +5205,7 @@ dialog::backdrop {
   height: 34px;
   border-radius: 999px;
   border: 1px solid var(--line);
+  background: rgba(255, 253, 249, 0.92);
   background: color-mix(in srgb, var(--surface) 92%, transparent);
   color: var(--ink);
   font-size: 16px;
@@ -5156,6 +5218,7 @@ dialog::backdrop {
 .wd-nav-btn:hover {
   background: var(--surface);
   color: var(--accent);
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 .wd-nav-btn.is-prev { left: 12px; }
@@ -5168,7 +5231,9 @@ dialog::backdrop {
   padding: 8px 14px;
   overflow-x: auto;
   flex-shrink: 0;
+  border-top: 1px solid rgba(30, 27, 24, 0.08);
   border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  background: #f9f7f1;
   background: color-mix(in srgb, var(--paper) 62%, var(--surface));
 }
 .wd-thumb-item {
@@ -5362,11 +5427,14 @@ dialog::backdrop {
 }
 .wd-ico-btn.is-starred {
   color: #c77d19;
+  background: rgba(229, 169, 60, 0.14);
   background: color-mix(in srgb, #e5a93c 14%, transparent);
 }
 .wd-ico-btn.is-danger-arm {
+  background: rgba(184, 51, 42, 0.12);
   background: color-mix(in srgb, var(--err) 12%, transparent);
   color: var(--err);
+  border-color: rgba(162, 48, 39, 0.47);
   border-color: color-mix(in srgb, var(--err) 40%, var(--line));
   font-size: 12px;
   font-weight: 600;
@@ -5397,6 +5465,7 @@ dialog::backdrop {
 }
 .wd-tab:hover {
   color: var(--ink);
+  background: rgba(255, 253, 249, 0.6);
   background: color-mix(in srgb, var(--surface) 60%, transparent);
 }
 .wd-tab.is-active {
@@ -5514,6 +5583,7 @@ dialog::backdrop {
 .mode-seg-btn.is-active {
   background: var(--surface);
   color: var(--accent);
+  border-color: rgba(154, 59, 36, 0.39);
   border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
   box-shadow: 0 1px 3px rgba(28, 25, 23, 0.07);
 }
@@ -5523,7 +5593,9 @@ dialog::backdrop {
   gap: 4px;
   padding: 10px 12px;
   border-radius: 10px;
+  background: rgba(239, 222, 213, 0.51);
   background: color-mix(in srgb, var(--accent-soft) 55%, var(--paper));
+  border: 1px solid rgba(149, 57, 36, 0.36);
   border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
   font-size: 12px;
   line-height: 1.5;
@@ -5534,12 +5606,15 @@ dialog::backdrop {
   font-size: 12.5px;
 }
 .badge-direct {
+  background: #eeded4;
   background: color-mix(in srgb, var(--accent) 12%, var(--paper));
   color: var(--accent);
+  border-color: rgba(154, 59, 36, 0.39);
   border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
   font-weight: 600;
 }
 .work-info-step.is-direct {
+  background: #eddad0;
   background: color-mix(in srgb, var(--accent) 14%, var(--paper));
   color: var(--accent);
 }
@@ -5571,12 +5646,16 @@ dialog::backdrop {
   display: none !important;
 }
 .insp-fetch-status.is-ok {
+  background: #e6e8df;
   background: color-mix(in srgb, #286e49 8%, var(--paper));
+  border-color: rgba(38, 92, 62, 0.36);
   border-color: color-mix(in srgb, #286e49 28%, var(--line));
   color: #1e5638;
 }
 .insp-fetch-status.is-warn {
+  background: #f0e6d7;
   background: color-mix(in srgb, #b76e1e 10%, var(--paper));
+  border-color: rgba(154, 94, 29, 0.39);
   border-color: color-mix(in srgb, #b76e1e 32%, var(--line));
   color: #7d470e;
 }
@@ -5608,6 +5687,7 @@ dialog::backdrop {
 }
 .insp-fetch-thumb.is-active {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(183, 66, 39, 0.2);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
@@ -5653,12 +5733,14 @@ dialog::backdrop {
 }
 
 .insp-search-input:hover {
+  border-color: rgba(30, 27, 24, 0.32);
   border-color: color-mix(in srgb, var(--ink) 24%, var(--line));
 }
 
 .insp-search-input:focus-visible {
   outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(183, 66, 39, 0.16);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
@@ -5684,12 +5766,15 @@ dialog::backdrop {
   min-height: 36px;
   padding: 0 14px;
   border-radius: 999px;
+  border: 1px solid rgba(156, 59, 36, 0.41);
   border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
+  background: linear-gradient(180deg, var(--surface) 0%, rgba(246, 231, 224, 0.51) 100%);
   background: linear-gradient(180deg, var(--surface) 0%, color-mix(in srgb, var(--accent-soft) 55%, var(--surface)) 100%);
   color: var(--accent);
   font-size: 13px;
   font-weight: 650;
   letter-spacing: 0.01em;
+  box-shadow: 0 2px 8px rgba(183, 66, 39, 0.1);
   box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 10%, transparent);
   transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease, color 140ms ease;
 }
@@ -5697,7 +5782,9 @@ dialog::backdrop {
 .insp-batch-toggle:hover:not(:disabled) {
   transform: translateY(-1px);
   border-color: var(--accent);
+  background: rgba(206, 127, 107, 0.15);
   background: color-mix(in srgb, var(--accent-soft) 95%, var(--surface));
+  box-shadow: 0 4px 12px rgba(183, 66, 39, 0.16);
   box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
@@ -5712,6 +5799,7 @@ dialog::backdrop {
   border-color: var(--accent);
   color: #fffdf9;
   transform: none;
+  box-shadow: 0 4px 14px rgba(183, 66, 39, 0.28);
   box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
@@ -5720,6 +5808,7 @@ dialog::backdrop {
   align-items: center;
   padding: 1px 7px;
   border-radius: 999px;
+  background: rgba(183, 66, 39, 0.14);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent);
   font-size: 11px;
@@ -5749,6 +5838,7 @@ dialog::backdrop {
 
 .insp-tag-trigger:hover,
 .insp-tag-trigger.is-open {
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
   background: var(--surface-2);
 }
@@ -5841,6 +5931,7 @@ dialog::backdrop {
 }
 
 .insp-tag-chip:hover {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   color: var(--accent);
 }
@@ -5855,6 +5946,7 @@ dialog::backdrop {
   width: 100%;
   justify-content: center;
   border-style: dashed;
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
   color: var(--accent);
   background: var(--accent-soft);
@@ -5899,6 +5991,7 @@ dialog::backdrop {
 }
 
 .insp-cat-pill:hover {
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
   background: var(--surface-2);
 }
@@ -5965,8 +6058,11 @@ dialog::backdrop {
   flex-wrap: wrap;
   gap: 10px;
   padding: 10px 14px;
+  background: rgba(254, 252, 248, 0.95);
   background: color-mix(in srgb, var(--surface) 94%, var(--accent-soft));
+  border-color: rgba(156, 59, 36, 0.41);
   border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+  box-shadow: 0 6px 18px rgba(30, 27, 24, 0.08);
   box-shadow: 0 6px 18px color-mix(in srgb, var(--ink) 8%, transparent);
 }
 .insp-batch-bar.hidden {
@@ -5977,6 +6073,7 @@ dialog::backdrop {
 }
 .insp-card.is-batch.is-selected {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(183, 66, 39, 0.24);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
 }
 .insp-card.is-batch.is-ineligible {
@@ -5996,7 +6093,9 @@ dialog::backdrop {
   width: 26px;
   height: 26px;
   border-radius: 7px;
+  border: 2px solid #c0beba;
   border: 2px solid color-mix(in srgb, var(--ink) 28%, var(--surface));
+  background: rgba(255, 253, 249, 0.92);
   background: color-mix(in srgb, var(--surface) 92%, transparent);
   color: #fff;
   font-size: 14px;
@@ -6027,6 +6126,7 @@ dialog::backdrop {
   font-size: 11px;
   font-weight: 600;
   color: var(--ink-muted);
+  background: rgba(246, 243, 236, 0.94);
   background: color-mix(in srgb, var(--paper) 94%, transparent);
   border: 1px solid var(--line);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
@@ -6054,6 +6154,7 @@ dialog::backdrop {
   height: 7px;
   width: 100%;
   border-radius: 999px;
+  background: rgba(186, 184, 180, 0.29);
   background: color-mix(in srgb, var(--line) 80%, var(--surface));
   overflow: hidden;
 }
@@ -6073,11 +6174,15 @@ dialog::backdrop {
   display: none !important;
 }
 .insp-batch-summary.is-ok {
+  background: #e1e6dc;
   background: color-mix(in srgb, var(--ok) 10%, var(--paper));
+  border-color: rgba(38, 94, 64, 0.39);
   border-color: color-mix(in srgb, var(--ok) 32%, var(--line));
 }
 .insp-batch-summary.is-warn {
+  background: #f1e5dc;
   background: color-mix(in srgb, var(--accent) 8%, var(--paper));
+  border-color: rgba(154, 59, 36, 0.39);
   border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
 }
 .insp-batch-list {
@@ -6096,15 +6201,21 @@ dialog::backdrop {
   background: var(--surface);
 }
 .insp-batch-row.is-running {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: rgba(246, 231, 224, 0.51);
   background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
 }
 .insp-batch-row.is-done {
+  border-color: rgba(38, 94, 64, 0.39);
   border-color: color-mix(in srgb, var(--ok) 32%, var(--line));
+  background: #f2f4ee;
   background: color-mix(in srgb, var(--ok) 6%, var(--surface));
 }
 .insp-batch-row.is-error {
+  border-color: rgba(161, 47, 39, 0.45);
   border-color: color-mix(in srgb, var(--danger, #c0392b) 38%, var(--line));
+  background: #fbf1ed;
   background: color-mix(in srgb, var(--danger, #c0392b) 6%, var(--surface));
 }
 .insp-batch-thumb {
@@ -6148,8 +6259,10 @@ dialog::backdrop {
   word-break: break-word;
 }
 .insp-badge-err {
+  background: #edd8d1;
   background: color-mix(in srgb, var(--danger, #c0392b) 14%, var(--paper));
   color: var(--danger, #b83227);
+  border-color: rgba(157, 47, 39, 0.41);
   border-color: color-mix(in srgb, var(--danger, #c0392b) 34%, var(--line));
 }
 .insp-batch-status-running {
@@ -6172,7 +6285,9 @@ dialog::backdrop {
 .insp-folder-add-pill {
   border-style: dashed;
   color: var(--accent);
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: rgba(249, 238, 232, 0.6);
   background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface));
 }
 .insp-folder-add-pill:hover {
@@ -6192,7 +6307,9 @@ dialog::backdrop {
   display: none !important;
 }
 .insp-card-folder-badge {
+  background: rgba(239, 222, 213, 0.51);
   background: color-mix(in srgb, var(--accent-soft) 55%, var(--paper));
+  border-color: rgba(147, 57, 35, 0.34);
   border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
   color: var(--ink);
   font-weight: 400;
@@ -6273,6 +6390,7 @@ dialog::backdrop {
   cursor: pointer;
 }
 .insp-folder-pick-btn:hover {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   background: var(--paper);
 }
@@ -6290,13 +6408,16 @@ dialog::backdrop {
 }
 .insp-modal-info .insp-prompt-box {
   padding: 14px 16px;
+  border: 1px solid rgba(132, 53, 34, 0.27);
   border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--line));
   border-radius: 14px;
   background: linear-gradient(145deg, var(--paper), var(--surface));
+  box-shadow: 0 8px 24px rgba(30, 27, 24, 0.05);
   box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 5%, transparent);
 }
 .insp-modal-info .insp-prompt-box > .row:first-child {
   padding-bottom: 8px;
+  border-bottom: 1px solid rgba(30, 27, 24, 0.08);
   border-bottom: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
 }
 .insp-modal-info .insp-prompt-box .btn {
@@ -6631,6 +6752,7 @@ dialog.modal-gallery-delete { max-width: min(420px, 92vw); }
 }
 .asset-card:hover {
   transform: translateY(-2px);
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   box-shadow: 0 8px 22px rgba(42, 30, 20, 0.08);
 }
@@ -6907,12 +7029,14 @@ dialog.modal-asset-detail {
   transition: border-color 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
 }
 .pose-film-item:hover {
+  border-color: rgba(173, 63, 38, 0.64);
   border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
 }
 .pose-film-item.is-active,
 .pose-film-item.is-selected {
   border-color: var(--accent);
   background: var(--accent-soft);
+  box-shadow: 0 0 0 1px rgba(183, 66, 39, 0.3);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 .pose-film-item img {
@@ -6946,6 +7070,7 @@ dialog.modal-asset-detail {
   padding: 10px 12px;
   border-radius: 12px;
   background: var(--paper);
+  border: 1.5px solid rgba(163, 61, 37, 0.48);
   border: 1.5px solid color-mix(in srgb, var(--accent) 42%, var(--line));
 }
 .ref-picker-card.is-ext-card {
@@ -6954,6 +7079,7 @@ dialog.modal-asset-detail {
 .ref-picker-card.is-ext-card .studio-resource-thumb-wrap {
   aspect-ratio: 3 / 4;
   background: #fff;
+  border: 1px solid rgba(30, 27, 24, 0.09);
   border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
   display: block;
   flex: 0 0 auto;
@@ -7013,6 +7139,7 @@ dialog.modal-asset-detail {
 }
 .ref-picker-card.is-focused-pose {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(183, 66, 39, 0.24);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
 }
 .studio-cat-tabs.is-scroll-row {
@@ -7052,7 +7179,9 @@ dialog.modal-asset-detail {
   font-size: 12.5px;
   line-height: 1.5;
   color: #8a3d10;
+  background: #f3e5d3;
   background: color-mix(in srgb, #d97706 11%, var(--paper));
+  border: 1px solid rgba(182, 102, 9, 0.39);
   border: 1px solid color-mix(in srgb, #d97706 32%, var(--line));
 }
 .works-dir-hint {
@@ -7086,6 +7215,7 @@ dialog.modal-asset-detail {
   transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
 }
 .settings-datadir-pill:hover {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   color: var(--ink);
   background: var(--surface);
@@ -7096,6 +7226,7 @@ dialog.modal-asset-detail {
 }
 .settings-storage-card.is-highlighted {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(183, 66, 39, 0.18);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .storage-card-meta {
@@ -7125,17 +7256,23 @@ dialog.modal-asset-detail {
 }
 .storage-status-pill.is-ok {
   color: #1f6b43;
+  background: #e5f3e6;
   background: color-mix(in srgb, #16a34a 11%, var(--surface));
+  border: 1px solid rgba(24, 131, 62, 0.34);
   border: 1px solid color-mix(in srgb, #16a34a 26%, var(--line));
 }
 .storage-status-pill.is-pending {
   color: #9a4a0c;
+  background: #faeddc;
   background: color-mix(in srgb, #d97706 12%, var(--surface));
+  border: 1px solid rgba(182, 102, 9, 0.39);
   border: 1px solid color-mix(in srgb, #d97706 32%, var(--line));
 }
 .storage-status-pill.is-error {
   color: #991b1b;
+  background: #fbe5e2;
   background: color-mix(in srgb, #dc2626 11%, var(--surface));
+  border: 1px solid rgba(181, 36, 35, 0.38);
   border: 1px solid color-mix(in srgb, #dc2626 30%, var(--line));
 }
 .storage-path-readout {
@@ -7158,7 +7295,9 @@ dialog.modal-asset-detail {
   font-size: 12.5px;
   line-height: 1.55;
   color: #8a3d10;
+  background: #fbf0e1;
   background: color-mix(in srgb, #d97706 10%, var(--surface));
+  border: 1px solid rgba(182, 102, 9, 0.39);
   border: 1px solid color-mix(in srgb, #d97706 32%, var(--line));
 }
 .storage-pending-banner code {
@@ -7223,6 +7362,7 @@ dialog.modal-asset-detail {
   padding: 0 6px;
   border-radius: 999px;
   font-size: 11px;
+  background: rgba(30, 27, 24, 0.1);
   background: color-mix(in srgb, var(--ink) 10%, transparent);
 }
 .vr-body {
@@ -7253,6 +7393,7 @@ dialog.modal-asset-detail {
   cursor: pointer;
 }
 .vr-pill:hover {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   color: var(--ink);
 }
@@ -7289,7 +7430,9 @@ dialog.modal-asset-detail {
 }
 .vr-card:hover {
   transform: translateY(-2px);
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  box-shadow: 0 8px 22px rgba(30, 27, 24, 0.08);
   box-shadow: 0 8px 22px color-mix(in srgb, var(--ink) 8%, transparent);
 }
 .vr-card-media {
@@ -7309,6 +7452,7 @@ dialog.modal-asset-detail {
   align-items: center;
   justify-content: center;
   padding: 18px 14px;
+  background: linear-gradient(135deg, var(--paper), #f2e8e0);
   background: linear-gradient(135deg, var(--paper), color-mix(in srgb, var(--accent) 6%, var(--paper)));
 }
 .vr-text-cover {
@@ -7360,6 +7504,7 @@ dialog.modal-asset-detail {
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
+  background: #a83d24;
   background: color-mix(in srgb, var(--accent) 92%, #000);
   color: #fffaf2;
 }
@@ -7521,7 +7666,9 @@ dialog.modal.modal-viral-detail .modal-body {
 .vr-analysis-card {
   padding: 12px 14px;
   border-radius: 12px;
+  background: #f3ece4;
   background: color-mix(in srgb, var(--accent) 4%, var(--paper));
+  border: 1px solid rgba(140, 55, 35, 0.31);
   border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
 }
 .vr-analysis-item {
@@ -7537,6 +7684,7 @@ dialog.modal.modal-viral-detail .modal-body {
   min-height: 132px;
   padding: 16px;
   border-radius: 12px;
+  border: 1.5px dashed rgba(165, 61, 37, 0.51);
   border: 1.5px dashed color-mix(in srgb, var(--accent) 45%, var(--line));
   background: var(--paper);
   text-align: center;
@@ -7650,6 +7798,7 @@ dialog.modal.modal-viral-detail .modal-body {
 }
 .vr-active-creator-bar.is-warn {
   border-color: rgba(184, 51, 42, 0.4);
+  background: #fbf1ed;
   background: color-mix(in srgb, var(--surface) 94%, #b8332a);
 }
 .vr-author-btn {
@@ -7837,8 +7986,10 @@ dialog.modal.modal-viral-detail .modal-body {
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 10;
+  background: #e4e6d9;
   background: color-mix(in srgb, #16914c 5%, var(--surface-2));
   overflow: hidden;
+  border-bottom: 1px solid rgba(30, 27, 24, 0.08);
   border-bottom: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
 }
 .vr-wx-cover img {
@@ -7908,8 +8059,10 @@ dialog.modal.modal-viral-detail .modal-body {
   flex-shrink: 0;
 }
 .vr-wx-kind-tag.is-gallery {
+  background: #efe0d6;
   background: color-mix(in srgb, var(--accent) 11%, var(--paper));
   color: var(--accent);
+  border: 1px solid rgba(183, 66, 39, 0.26);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
 }
 .vr-wx-kind-tag.is-article {
@@ -7964,6 +8117,7 @@ dialog.modal.modal-viral-detail .modal-body {
   padding: 3px 5px;
   border-radius: 8px;
   border: 1px solid var(--line);
+  background: #fefcf8;
   background: color-mix(in srgb, var(--surface) 94%, var(--paper));
   box-shadow: 0 4px 12px rgba(28, 25, 23, 0.12);
   backdrop-filter: blur(6px);
@@ -7985,7 +8139,9 @@ dialog.modal.modal-viral-detail .modal-body {
   justify-content: center;
   padding: 2px 7px;
   border-radius: 5px;
+  border: 1px solid rgba(24, 121, 65, 0.38);
   border: 1px solid color-mix(in srgb, #16914c 30%, var(--line));
+  background: #e2eade;
   background: color-mix(in srgb, #16914c 9%, var(--paper));
   color: #15733e;
   font-size: 11px;
@@ -7996,6 +8152,7 @@ dialog.modal.modal-viral-detail .modal-body {
   cursor: pointer;
 }
 .vr-wx-free-btn:hover:not(:disabled) {
+  background: #d2e3d2;
   background: color-mix(in srgb, #16914c 16%, var(--paper));
 }
 .vr-wx-free-btn.is-saved {
@@ -8009,7 +8166,9 @@ dialog.modal.modal-viral-detail .modal-body {
 }
 .vr-x-act-btn.is-danger:hover {
   color: #b91c1c;
+  border-color: rgba(159, 28, 27, 0.42);
   border-color: color-mix(in srgb, #b91c1c 35%, var(--line));
+  background: #f1e2db;
   background: color-mix(in srgb, #b91c1c 8%, var(--paper));
 }
 
@@ -8195,11 +8354,13 @@ dialog.modal.modal-import-article .modal-body {
   transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
 .vr-imp-proj-card:hover {
+  background: #fdfbf6;
   background: color-mix(in srgb, var(--surface) 75%, var(--paper));
   border-color: var(--line);
 }
 .vr-imp-proj-card.is-active {
   background: var(--surface);
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   box-shadow: 0 2px 8px rgba(28, 25, 23, 0.05), inset 3px 0 0 var(--accent);
 }
@@ -8252,6 +8413,7 @@ dialog.modal.modal-import-article .modal-body {
   padding: 8px;
   border-radius: 12px;
   border: 1px solid var(--line);
+  background: #f9f7f1;
   background: color-mix(in srgb, var(--paper) 65%, var(--surface));
 }
 .vr-imp-dir-item {
@@ -8273,10 +8435,13 @@ dialog.modal.modal-import-article .modal-body {
 }
 .vr-imp-dir-item:hover {
   background: var(--surface);
+  border-color: rgba(30, 27, 24, 0.09);
   border-color: color-mix(in srgb, var(--line) 80%, transparent);
 }
 .vr-imp-dir-item.is-active {
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: #faf0ea;
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));
   color: var(--accent);
   font-weight: 600;
@@ -8351,17 +8516,23 @@ dialog.modal.modal-import-article .modal-body {
   color: var(--ink-muted);
 }
 .vr-imp-fetch-bar.is-loading {
+  border-color: rgba(152, 58, 36, 0.38);
   border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+  background: #f2e8e0;
   background: color-mix(in srgb, var(--accent) 6%, var(--paper));
   color: var(--ink);
 }
 .vr-imp-fetch-bar.is-done {
+  border-color: rgba(23, 106, 53, 0.36);
   border-color: color-mix(in srgb, #15803d 28%, var(--line));
+  background: #e6ebe0;
   background: color-mix(in srgb, #15803d 7%, var(--paper));
   color: #166534;
 }
 .vr-imp-fetch-bar.is-error {
+  border-color: rgba(153, 28, 27, 0.38);
   border-color: color-mix(in srgb, #b91c1c 30%, var(--line));
+  background: #f2e4dd;
   background: color-mix(in srgb, #b91c1c 7%, var(--paper));
   color: #991b1b;
 }
@@ -8412,6 +8583,7 @@ dialog.modal.modal-import-article .modal-body {
   justify-content: center;
   font-size: 13px;
   font-weight: 700;
+  background: #dad5cc;
   background: color-mix(in srgb, var(--ink) 10%, var(--surface-2));
   color: var(--ink);
   border: 1px solid var(--line);
@@ -8454,6 +8626,7 @@ dialog.modal.modal-import-article .modal-body {
   border-radius: 50%;
   font-size: 11px;
   font-weight: 700;
+  background: rgba(30, 27, 24, 0.09);
   background: color-mix(in srgb, var(--ink) 9%, transparent);
   color: var(--ink-muted);
 }
@@ -8478,6 +8651,7 @@ dialog.modal.modal-import-article .modal-body {
   font-size: 13px;
   font-weight: 400;
   line-height: 1.62;
+  color: rgba(30, 27, 24, 0.88);
   color: color-mix(in srgb, var(--ink) 88%, transparent);
   white-space: pre-wrap;
   word-break: break-word;
@@ -8554,6 +8728,7 @@ dialog.modal.modal-import-article .modal-body {
   flex-direction: column;
   gap: 6px;
   padding-top: 8px;
+  border-top: 1px solid rgba(30, 27, 24, 0.08);
   border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
 }
 .vr-x-stats {
@@ -8574,6 +8749,7 @@ dialog.modal.modal-import-article .modal-body {
   justify-content: space-between;
   gap: 6px;
   padding-top: 6px;
+  border-top: 1px dashed rgba(30, 27, 24, 0.07);
   border-top: 1px dashed color-mix(in srgb, var(--line) 65%, transparent);
 }
 .vr-x-act-btn {
@@ -8696,9 +8872,11 @@ dialog.modal.modal-radar-settings .modal-body {
   transition: border-color 0.14s ease, background 0.14s ease;
 }
 .vr-guard-plat-pill:hover {
+  border-color: rgba(30, 27, 24, 0.42);
   border-color: color-mix(in srgb, var(--ink) 35%, var(--line));
 }
 .vr-guard-plat-pill.is-active {
+  background: #f8eae4;
   background: color-mix(in srgb, var(--accent) 10%, var(--surface));
   border-color: var(--accent);
   color: var(--accent);
@@ -8773,7 +8951,9 @@ dialog.modal.modal-radar-settings .modal-body {
   font-size: 12px;
 }
 .vr-guard-status-bar.is-paused {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: #fbf2ec;
   background: color-mix(in srgb, var(--accent) 6%, var(--surface));
 }
 .vr-guard-grid {
@@ -8834,6 +9014,7 @@ dialog.modal.modal-radar-settings .modal-body {
   transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
 }
 .vr-wf-card.is-unread {
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
 }
 .vr-wf-media {
@@ -8946,7 +9127,9 @@ dialog.modal.modal-radar-settings .modal-body {
   gap: 6px;
   padding: 7px 12px;
   border-radius: 10px;
+  border: 1px solid rgba(140, 55, 35, 0.31);
   border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+  background: #fcf6f2;
   background: color-mix(in srgb, var(--accent) 3.5%, var(--surface));
   min-height: 38px;
 }
@@ -8958,11 +9141,15 @@ dialog.modal.modal-radar-settings .modal-body {
   width: 100%;
 }
 .vr-deep-rail.is-done {
+  border-color: rgba(38, 92, 62, 0.36);
   border-color: color-mix(in srgb, #286e49 28%, var(--line));
+  background: #f6f7f2;
   background: color-mix(in srgb, #286e49 4%, var(--surface));
 }
 .vr-deep-rail.is-warn {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: #faf0ea;
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));
 }
 .vr-deep-rail-main {
@@ -9013,6 +9200,7 @@ dialog.modal.modal-radar-settings .modal-body {
   font-variant-numeric: tabular-nums;
   padding: 1px 6px;
   border-radius: 999px;
+  background: rgba(183, 66, 39, 0.12);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
   flex-shrink: 0;
@@ -9021,6 +9209,7 @@ dialog.modal.modal-radar-settings .modal-body {
   width: 100%;
   height: 4px;
   border-radius: 999px;
+  background: rgba(30, 27, 24, 0.08);
   background: color-mix(in srgb, var(--ink) 8%, transparent);
   overflow: hidden;
 }
@@ -9059,6 +9248,7 @@ dialog.modal.modal-radar-settings .modal-body {
 }
 .vr-deep-dismiss:hover {
   color: var(--ink);
+  background: rgba(30, 27, 24, 0.06);
   background: color-mix(in srgb, var(--ink) 6%, transparent);
 }
 .vr-deep-cta {
@@ -9067,7 +9257,9 @@ dialog.modal.modal-radar-settings .modal-body {
   gap: 8px;
   padding: 9px 12px;
   border-radius: 10px;
+  border: 1px solid rgba(140, 55, 35, 0.31);
   border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+  background: #f4ede5;
   background: color-mix(in srgb, var(--accent) 3.5%, var(--paper));
 }
 .vr-deep-cta.is-info {
@@ -9100,21 +9292,32 @@ dialog.modal.modal-radar-settings .modal-body {
   gap: 9px;
   padding: 11px 14px;
   border-radius: 12px;
+  border: 1px solid rgba(143, 56, 35, 0.32);
   border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
+  background: linear-gradient(
+    180deg,
+    #f4ede5 0%,
+    var(--surface) 100%
+  );
   background: linear-gradient(
     180deg,
     color-mix(in srgb, var(--accent) 3.5%, var(--paper)) 0%,
     var(--surface) 100%
   );
+  box-shadow: 0 2px 10px rgba(30, 27, 24, 0.04);
   box-shadow: 0 2px 10px color-mix(in srgb, var(--ink) 4%, transparent);
   animation: vrStepEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 .vr-sync-card.is-done {
+  border-color: rgba(38, 92, 62, 0.36);
   border-color: color-mix(in srgb, #286e49 28%, var(--line));
+  background: #f6f7f2;
   background: color-mix(in srgb, #286e49 4%, var(--surface));
 }
 .vr-sync-card.is-warn {
+  border-color: rgba(164, 61, 37, 0.5);
   border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
+  background: #faf1eb;
   background: color-mix(in srgb, var(--accent) 6.5%, var(--surface));
 }
 .vr-sync-top {
@@ -9159,17 +9362,22 @@ dialog.modal.modal-radar-settings .modal-body {
   transition: border-color 0.16s ease, transform 0.16s ease, background 0.16s ease;
 }
 .vr-sync-pill:hover {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   transform: translateY(-1px);
 }
 .vr-sync-pill.is-live {
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: #f3eae2;
   background: color-mix(in srgb, var(--accent) 5%, var(--paper));
 }
 .vr-sync-pill.is-done {
+  border-color: rgba(38, 96, 65, 0.43);
   border-color: color-mix(in srgb, #286e49 36%, var(--line));
 }
 .vr-sync-pill.is-err {
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
   color: var(--accent);
 }
@@ -9199,6 +9407,7 @@ dialog.modal.modal-radar-settings .modal-body {
   width: 100%;
   height: 5px;
   border-radius: 999px;
+  background: rgba(30, 27, 24, 0.08);
   background: color-mix(in srgb, var(--ink) 8%, transparent);
   overflow: hidden;
 }
@@ -9467,7 +9676,9 @@ dialog.modal.modal-picker .studio-resource-grid {
   gap: 10px;
   padding: 10px 12px;
   border-radius: 10px;
+  background: #f3ece4;
   background: color-mix(in srgb, var(--accent) 4%, var(--paper));
+  border: 1px solid rgba(140, 55, 35, 0.31);
   border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
 }
 .vr-track-card {
@@ -9481,14 +9692,19 @@ dialog.modal.modal-picker .studio-resource-grid {
   transition: border-color 0.2s ease, background 0.2s ease;
 }
 .vr-track-card.is-live {
+  border-color: rgba(156, 59, 36, 0.41);
   border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
 }
 .vr-track-card.is-done {
+  border-color: rgba(38, 94, 64, 0.39);
   border-color: color-mix(in srgb, #286e49 32%, var(--line));
+  background: #f1f0e8;
   background: color-mix(in srgb, #286e49 2.5%, var(--paper));
 }
 .vr-track-card.is-error {
+  border-color: rgba(167, 62, 37, 0.54);
   border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+  background: #f3ece4;
   background: color-mix(in srgb, var(--accent) 4%, var(--paper));
 }
 .vr-track-head {
@@ -9521,6 +9737,7 @@ dialog.modal.modal-picker .studio-resource-grid {
   padding: 2px 8px;
   border-radius: 999px;
   color: #286e49;
+  background: rgba(40, 110, 73, 0.11);
   background: color-mix(in srgb, #286e49 11%, transparent);
 }
 .vr-stepper {
@@ -9607,8 +9824,8 @@ dialog.modal.modal-picker .studio-resource-grid {
   100% { transform: translateX(180%); }
 }
 @keyframes vrNodePulse {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 40%, transparent); }
-  50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 0%, transparent); }
+  0%, 100% { box-shadow: 0 0 0 0 rgba(183, 66, 39, 0.4); box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 40%, transparent); }
+  50% { box-shadow: 0 0 0 5px transparent; box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 0%, transparent); }
 }
 @media (prefers-reduced-motion: reduce) {
   .vr-sync-card,
@@ -9691,6 +9908,7 @@ dialog.modal.modal-picker .studio-resource-grid {
   padding: 10px 14px;
   margin-bottom: 14px;
   border-radius: 12px;
+  background: #fcfaf5;
   background: color-mix(in srgb, var(--surface) 72%, var(--paper));
   border: 1px solid var(--line);
 }
@@ -9727,7 +9945,9 @@ dialog.modal.modal-picker .studio-resource-grid {
   flex-shrink: 0;
 }
 .vr-vault-batch-btn.is-active {
+  background: #eeded4;
   background: color-mix(in srgb, var(--accent) 12%, var(--paper));
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
   color: var(--accent);
 }
@@ -9741,6 +9961,7 @@ dialog.modal.modal-picker .studio-resource-grid {
   margin-bottom: 12px;
   border-radius: 12px;
   background: var(--paper);
+  border: 1px solid rgba(147, 57, 35, 0.34);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
 }
 .vr-vault-batch-count {
@@ -9754,6 +9975,7 @@ dialog.modal.modal-picker .studio-resource-grid {
 .vr-card.is-batch-selected {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+  box-shadow: 0 6px 20px rgba(183, 66, 39, 0.18);
   box-shadow: 0 6px 20px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .vr-batch-check {
@@ -10028,7 +10250,9 @@ dialog.modal.modal-viral-studio .modal-body {
   color: var(--ink-muted);
 }
 .vr-tr-step.is-active {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: #f0e1d8;
   background: color-mix(in srgb, var(--accent) 10%, var(--paper));
   color: var(--accent);
   font-weight: 600;
@@ -10056,10 +10280,13 @@ dialog.modal.modal-viral-studio .modal-body {
   transition: background 120ms ease, border-color 120ms ease;
 }
 .vr-tr-seg-row:hover {
+  background: #fdfbf6;
   background: color-mix(in srgb, var(--surface) 78%, var(--paper));
 }
 .vr-tr-seg-row.is-active-seg {
+  background: #f3eae2;
   background: color-mix(in srgb, var(--accent) 5%, var(--paper));
+  border-left-color: rgba(183, 66, 39, 0.72);
   border-left-color: color-mix(in srgb, var(--accent) 72%, transparent);
 }
 .vr-tr-ts-btn {
@@ -10070,7 +10297,9 @@ dialog.modal.modal-viral-studio .modal-body {
   line-height: 1.4;
   padding: 2px 7px;
   border-radius: 6px;
+  border: 1px solid rgba(154, 59, 36, 0.39);
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: #f1e5dc;
   background: color-mix(in srgb, var(--accent) 8%, var(--paper));
   color: var(--accent);
   cursor: pointer;
@@ -10094,10 +10323,12 @@ dialog.modal.modal-viral-studio .modal-body {
   padding: 1px 1px;
   border-radius: 4px;
   cursor: pointer;
+  color: #35302b;
   color: color-mix(in srgb, var(--ink) 74%, var(--muted));
   transition: color 70ms ease, background 70ms ease;
 }
 .vr-tr-w:hover {
+  background: #eeded4;
   background: color-mix(in srgb, var(--accent) 12%, var(--paper));
   color: var(--accent);
 }
@@ -10105,6 +10336,7 @@ dialog.modal.modal-viral-studio .modal-body {
   color: var(--ink);
 }
 .vr-tr-w.is-speaking {
+  background: #f3d5ba;
   background: color-mix(in srgb, var(--accent) 16%, #fff1d6);
   color: var(--accent);
   font-weight: 600;
@@ -10116,7 +10348,9 @@ dialog.modal.modal-viral-studio .modal-body {
 .vr-tr-hook-card {
   padding: 8px 10px;
   border-radius: 8px;
+  background: #f2e7de;
   background: color-mix(in srgb, var(--accent) 7%, var(--paper));
+  border: 1px solid rgba(143, 56, 35, 0.32);
   border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
   font-size: 12.5px;
   line-height: 1.6;
@@ -10153,6 +10387,7 @@ dialog.modal.modal-viral-studio .modal-body {
   padding: 8px;
   border-radius: 12px;
   background: var(--surface);
+  border: 1px solid rgba(147, 57, 35, 0.34);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
   box-shadow: var(--shadow);
   display: grid;
@@ -10190,6 +10425,7 @@ dialog.modal.modal-viral-studio .modal-body {
   transition: background 120ms ease;
 }
 .vr-tr-dl-item:hover:not(:disabled) {
+  background: #f0e3da;
   background: color-mix(in srgb, var(--accent) 9%, var(--paper));
 }
 .vr-tr-dl-item:disabled {
@@ -10239,6 +10475,7 @@ dialog.modal.modal-viral-studio .modal-body {
 }
 .vr-studio-icon-btn:hover {
   color: var(--ink);
+  border-color: rgba(30, 27, 24, 0.36);
   border-color: color-mix(in srgb, var(--ink) 28%, var(--line));
 }
 .vr-studio-icon-btn.is-fav {
@@ -10268,6 +10505,7 @@ dialog.modal.modal-viral-studio .modal-body {
   gap: 2px;
   padding: 3px;
   border-radius: 999px;
+  background: #e9e6df;
   background: color-mix(in srgb, var(--ink) 6%, var(--paper));
   border: 1px solid var(--line);
 }
@@ -10543,6 +10781,7 @@ dialog.modal.modal-viral-studio .modal-body {
   height: 58px;
   border-radius: 50%;
   border: 2px solid rgba(255, 255, 255, 0.88);
+  background: #a83d24;
   background: color-mix(in srgb, var(--accent) 92%, #000);
   color: #fff;
   font-size: 22px;
@@ -10585,6 +10824,7 @@ dialog.modal.modal-viral-lightbox .modal-inner {
   justify-content: center;
   min-height: 54vh;
   max-height: 82vh;
+  background: #edeae4;
   background: color-mix(in srgb, var(--ink) 4%, var(--paper));
   border-radius: 10px;
   overflow: hidden;
@@ -10617,7 +10857,9 @@ dialog.modal.modal-viral-lightbox .modal-inner {
   cursor: grab;
   user-select: none;
   border-style: dashed;
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: #faf0ea;
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));
   color: var(--ink);
   font-weight: 600;
@@ -10625,6 +10867,7 @@ dialog.modal.modal-viral-lightbox .modal-inner {
 .vr-stage-drag-pill:hover,
 .lb-drag-pill:hover {
   border-color: var(--accent);
+  background: #f5e3dc;
   background: color-mix(in srgb, var(--accent) 14%, var(--surface));
 }
 .vr-stage-drag-pill:active,
@@ -10647,6 +10890,7 @@ dialog.modal.modal-viral-lightbox .modal-inner {
   gap: 8px;
   padding: 6px 10px;
   border-radius: 999px;
+  background: rgba(255, 253, 249, 0.92);
   background: color-mix(in srgb, var(--surface) 92%, transparent);
   backdrop-filter: blur(8px);
   border: 1px solid var(--line);
@@ -10723,8 +10967,11 @@ dialog.modal.modal-viral-lightbox .modal-inner {
   padding: 2px 8px;
   border-radius: 999px;
   font-size: 12px;
+  color: #9b3b24;
   color: color-mix(in srgb, var(--accent) 82%, var(--ink));
+  background: #f2e8e0;
   background: color-mix(in srgb, var(--accent) 6%, var(--paper));
+  border: 1px solid rgba(127, 52, 34, 0.25);
   border: 1px solid color-mix(in srgb, var(--accent) 16%, var(--line));
 }
 .vr-radar-meta-line {
@@ -10869,6 +11116,7 @@ dialog.modal.modal-viral-lightbox .modal-inner {
   transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
 }
 .vr-sample-chip:hover {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   color: var(--ink);
   background: var(--surface);
@@ -10894,7 +11142,9 @@ dialog.modal.modal-viral-lightbox .modal-inner {
   font-size: 13px;
   font-weight: 700;
   color: var(--accent);
+  background: #f0e3da;
   background: color-mix(in srgb, var(--accent) 9%, var(--paper));
+  border: 1px solid rgba(140, 55, 35, 0.31);
   border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
   flex-shrink: 0;
 }
@@ -10969,6 +11219,7 @@ dialog.modal.modal-viral-lightbox .modal-inner {
 }
 
 .home-composer:hover {
+  border-color: rgba(30, 27, 24, 0.22);
   border-color: color-mix(in srgb, var(--ink) 22%, transparent);
 }
 
@@ -11022,6 +11273,7 @@ dialog.modal.modal-viral-lightbox .modal-inner {
 }
 
 .home-composer-input::placeholder {
+  color: rgba(118, 109, 98, 0.78);
   color: color-mix(in srgb, var(--ink-muted) 78%, transparent);
 }
 
@@ -11066,7 +11318,9 @@ dialog.modal.modal-viral-lightbox .modal-inner {
   justify-content: space-between;
   gap: 8px 12px;
   padding: 8px 12px 9px 15px;
+  border-top: 1px solid rgba(30, 27, 24, 0.08);
   border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  background: rgba(246, 243, 236, 0.42);
   background: color-mix(in srgb, var(--paper) 42%, transparent);
 }
 
@@ -11168,6 +11422,7 @@ dialog.modal.modal-viral-lightbox .modal-inner {
   padding: 6px 16px;
   font-size: 13px;
   font-weight: 600;
+  box-shadow: 0 2px 8px rgba(183, 66, 39, 0.24);
   box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 24%, transparent);
 }
 
@@ -11182,6 +11437,7 @@ dialog.modal.modal-viral-lightbox .modal-inner {
     transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.16s ease, transform 0.14s ease;
   }
   .home-composer-submit:hover {
+    box-shadow: 0 4px 12px rgba(183, 66, 39, 0.32);
     box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 32%, transparent);
   }
   .home-composer-submit:active {
@@ -11281,6 +11537,7 @@ dialog.modal.modal-viral-lightbox .modal-inner {
 /* Extension Gallery Market (#122) */
 .atlas-market-btn {
   flex-shrink: 0;
+  border-color: rgba(154, 59, 36, 0.39);
   border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
 }
 .atlas-market-btn:hover {
@@ -11394,10 +11651,12 @@ dialog.modal.modal-viral-lightbox .modal-inner {
 }
 .ic-cop-resizer:hover::after,
 .ic-cop-resizer.is-dragging::after {
+  background: rgba(170, 63, 38, 0.6);
   background: color-mix(in srgb, var(--accent) 55%, var(--line));
 }
 .ic-cop-resizer:hover,
 .ic-cop-resizer.is-dragging {
+  background: rgba(183, 66, 39, 0.12);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
@@ -11433,7 +11692,9 @@ dialog.modal.modal-viral-lightbox .modal-inner {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  border: 1px solid rgba(147, 57, 35, 0.34);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  background: #faf0ea;
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));
   color: var(--ink);
   border-radius: 999px;
@@ -11449,11 +11710,14 @@ dialog.modal.modal-viral-lightbox .modal-inner {
 }
 .ic-pl-pill:hover {
   border-color: var(--accent);
+  background: #f5e3dc;
   background: color-mix(in srgb, var(--accent) 14%, var(--surface));
   color: var(--accent);
 }
 .ic-pl-pill.is-backlink {
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: #f6e7e0;
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
   color: var(--accent);
   font-weight: 600;
@@ -11494,6 +11758,7 @@ dialog.modal.modal-viral-lightbox .modal-inner {
 .ic-pl-act-btn:hover {
   border-color: var(--accent);
   color: var(--accent);
+  background: #fbf2ec;
   background: color-mix(in srgb, var(--accent) 6%, var(--surface));
 }
 
@@ -11504,6 +11769,7 @@ dialog.modal.modal-viral-lightbox .modal-inner {
   width: 340px;
   max-height: 310px;
   background: var(--surface);
+  border: 1px solid rgba(152, 58, 36, 0.38);
   border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
   border-radius: 12px;
   box-shadow: 0 14px 36px rgba(24, 18, 12, 0.22);
@@ -11548,6 +11814,7 @@ dialog.modal.modal-viral-lightbox .modal-inner {
 }
 .ic-link-ac-item:hover,
 .ic-link-ac-item.is-selected {
+  background: #f6e5de;
   background: color-mix(in srgb, var(--accent) 13%, var(--surface));
 }
 .ic-link-ac-ico {
@@ -11592,7 +11859,9 @@ dialog.modal.modal-viral-lightbox .modal-inner {
 }
 .ic-link-ac-tag.is-new {
   color: var(--accent);
+  border-color: rgba(183, 66, 39, 0.35);
   border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  background: rgba(183, 66, 39, 0.1);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 .ic-link-ac-foot {
@@ -11610,6 +11879,7 @@ dialog.modal.modal-viral-lightbox .modal-inner {
   width: 340px;
   max-height: 260px;
   background: var(--surface);
+  border: 1px solid rgba(154, 59, 36, 0.39);
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
   border-radius: 12px;
   box-shadow: 0 16px 40px rgba(24, 18, 12, 0.24);
@@ -11930,6 +12200,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   border-radius: 99px;
   font-size: 11px;
   font-weight: 600;
+  background: #f6e7e0;
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
   color: var(--accent);
 }
@@ -11951,6 +12222,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   gap: 5px;
   width: 100%;
   text-align: left;
+  border: 1px solid rgba(30, 27, 24, 0.07);
   border: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
   background: var(--surface-2, var(--bg));
   color: var(--ink);
@@ -11966,6 +12238,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 .ic-links-item:hover,
 .ic-links-mention-row:hover {
   background: var(--surface);
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 .ic-links-item-top {
@@ -12008,6 +12281,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   white-space: normal;
 }
 .ic-links-mark {
+  background: rgba(183, 66, 39, 0.14);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent);
   border-radius: 4px;
@@ -12065,6 +12339,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   gap: 4px;
   padding: 3px;
   border-radius: 8px;
+  background: rgba(255, 253, 249, 0.88);
   background: color-mix(in srgb, var(--surface) 88%, transparent);
   border: 1px solid var(--line);
   backdrop-filter: blur(4px);
@@ -12084,6 +12359,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   justify-content: center;
 }
 .ic-link-graph-ctrl-btn:hover {
+  background: #f5e3dc;
   background: color-mix(in srgb, var(--accent) 14%, var(--surface));
   color: var(--accent);
 }
@@ -12098,6 +12374,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   flex-wrap: wrap;
   padding: 5px 10px;
   border-radius: 8px;
+  background: rgba(255, 253, 249, 0.88);
   background: color-mix(in srgb, var(--surface) 88%, transparent);
   border: 1px solid var(--line);
   font-size: 11px;
@@ -12154,7 +12431,9 @@ details.ic-links-sec:not([open]) .ic-links-chev {
    ========================================================================== */
 
 .ic-sidebar-toggle-btn.is-active {
+  background: #f6e7e0;
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border-color: rgba(161, 60, 37, 0.47);
   border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
   color: var(--accent);
 }
@@ -12192,6 +12471,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   transition: background 0.14s ease, color 0.14s ease;
 }
 .ic-art-tab:hover {
+  background: #fcfaf5;
   background: color-mix(in srgb, var(--surface) 70%, var(--paper));
   color: var(--ink);
 }
@@ -12298,6 +12578,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   flex-wrap: wrap;
   padding: 8px 12px;
   border-radius: 12px;
+  background: rgba(255, 253, 249, 0.9);
   background: color-mix(in srgb, var(--surface) 90%, transparent);
   border: 1px solid var(--line);
   box-shadow: 0 6px 22px rgba(24, 20, 16, 0.08);
@@ -12317,6 +12598,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   width: 268px;
   padding: 12px 14px;
   border-radius: 12px;
+  background: rgba(255, 253, 249, 0.96);
   background: color-mix(in srgb, var(--surface) 96%, transparent);
   border: 1px solid var(--line);
   box-shadow: 0 12px 32px rgba(24, 20, 16, 0.14);
@@ -12365,7 +12647,9 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   color: var(--ink);
 }
 .ic-lg-folder-btn.is-active {
+  background: #f5e3dc;
   background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   color: var(--accent);
   font-weight: 600;
@@ -12380,9 +12664,11 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   transition: background 0.12s ease;
 }
 .ic-live-block:hover {
+  background: rgba(246, 243, 236, 0.65);
   background: color-mix(in srgb, var(--paper) 65%, transparent);
 }
 .ic-live-block.is-editing {
+  background: #f3eae2;
   background: color-mix(in srgb, var(--accent) 5%, var(--paper));
   box-shadow: inset 2px 0 0 var(--accent);
   padding: 4px 8px;
@@ -12542,6 +12828,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 .ic-live-table td {
   padding: 9px 13px;
   border-bottom: 1px solid var(--line);
+  border-right: 1px solid rgba(30, 27, 24, 0.08);
   border-right: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
   vertical-align: top;
 }
@@ -12559,6 +12846,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   border-bottom: 0;
 }
 .ic-live-table tbody tr:hover td {
+  background: rgba(246, 243, 236, 0.6);
   background: color-mix(in srgb, var(--paper) 60%, transparent);
 }
 
@@ -12576,6 +12864,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   justify-content: space-between;
   padding: 5px 10px;
   border-bottom: 1px solid var(--line);
+  background: #f2eee5;
   background: color-mix(in srgb, var(--surface-2) 60%, var(--paper));
   font-size: 11.5px;
 }
@@ -12605,6 +12894,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   margin: 4px 0;
   padding: 8px 14px;
   border-left: 3px solid var(--accent);
+  background: rgba(246, 243, 236, 0.75);
   background: color-mix(in srgb, var(--paper) 75%, transparent);
   border-radius: 0 8px 8px 0;
   color: var(--ink);
@@ -12618,26 +12908,32 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   border-radius: 9px;
   border: 1px solid var(--line);
   border-left: 4px solid var(--accent);
+  background: #f3eae2;
   background: color-mix(in srgb, var(--accent) 5%, var(--paper));
 }
 .ic-callout.is-note {
   border-left-color: #3b6ea5;
+  background: #f3f4f4;
   background: color-mix(in srgb, #3b6ea5 6%, var(--surface));
 }
 .ic-callout.is-tip {
   border-left-color: #2f7d57;
+  background: #f3f5ef;
   background: color-mix(in srgb, #2f7d57 6%, var(--surface));
 }
 .ic-callout.is-important {
   border-left-color: #6b4e9b;
+  background: #f6f3f3;
   background: color-mix(in srgb, #6b4e9b 6%, var(--surface));
 }
 .ic-callout.is-warn {
   border-left-color: #b45309;
+  background: #faf1e8;
   background: color-mix(in srgb, #b45309 7%, var(--surface));
 }
 .ic-callout.is-danger {
   border-left-color: #b91c1c;
+  background: #faedea;
   background: color-mix(in srgb, #b91c1c 7%, var(--surface));
 }
 .ic-callout-head {
@@ -12681,6 +12977,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   align-items: flex-start;
 }
 .ic-live-tail:hover {
+  background: rgba(246, 243, 236, 0.6);
   background: color-mix(in srgb, var(--paper) 60%, transparent);
 }
 .ic-live-tail-hint {
@@ -12738,11 +13035,13 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 }
 .ic-ctx-item:hover:not(:disabled),
 .ic-ctx-item:focus-visible {
+  background: #efe0d6;
   background: color-mix(in srgb, var(--accent) 11%, var(--paper));
   color: var(--accent);
   outline: none;
 }
 .ic-ctx-item.is-danger:hover:not(:disabled) {
+  background: #f6e5e0;
   background: color-mix(in srgb, var(--err) 12%, var(--surface));
   color: var(--err);
 }
@@ -12790,11 +13089,13 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   line-height: 1;
 }
 .ic-ctx-item.is-sub-open {
+  background: #e7e3e6;
   background: color-mix(in srgb, var(--wiki-link, #5b4fb3) 10%, var(--paper));
   color: var(--wiki-link, #5b4fb3);
 }
 .ic-ctx-item:hover:not(:disabled),
 .ic-ctx-item:focus-visible {
+  background: #e7e3e6;
   background: color-mix(in srgb, var(--wiki-link, #5b4fb3) 10%, var(--paper));
   color: var(--ink);
   outline: none;
@@ -12813,11 +13114,14 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 
 /* Calm Indigo-Slate Paper Quick-Link Bar (#124) */
 .ic-pl-pill.is-backlink {
+  border-color: rgba(79, 69, 150, 0.39);
   border-color: color-mix(in srgb, var(--wiki-link) 32%, var(--line));
+  background: #f2eff3;
   background: color-mix(in srgb, var(--wiki-link) 8%, var(--surface));
   color: var(--wiki-link);
 }
 .ic-pl-pill:hover {
+  border-color: rgba(84, 73, 161, 0.51);
   border-color: color-mix(in srgb, var(--wiki-link) 45%, var(--line));
   color: var(--wiki-link);
 }
@@ -12934,6 +13238,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 .cm-lp-math {
   font-family: Cambria, "Times New Roman", serif;
   font-style: italic;
+  background: rgba(91, 79, 179, 0.07);
   background: color-mix(in srgb, var(--wiki-link) 7%, transparent);
   padding: 0 4px;
   border-radius: 4px;
@@ -12943,6 +13248,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   margin: 12px 0;
   padding: 14px 18px;
   border-radius: 10px;
+  background: #fdfbf6;
   background: color-mix(in srgb, var(--surface) 78%, var(--paper));
   border: 1px solid var(--line);
   text-align: center;
@@ -12951,6 +13257,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 .cm-lp-math-block:hover {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 .cm-lp-math-block.is-live-preview {
@@ -12969,6 +13276,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   vertical-align: baseline;
 }
 .cm-lp-math-inline:hover {
+  background: rgba(183, 66, 39, 0.08);
   background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 .hw-math-block .katex-display {
@@ -13015,28 +13323,34 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 .cm-lp-host .cm-line.cm-lp-quote-line {
   border-left: 3px solid var(--wiki-link-underline);
   padding-left: 14px;
+  background: rgba(246, 243, 236, 0.65);
   background: color-mix(in srgb, var(--paper) 65%, transparent);
   color: var(--ink-muted);
 }
 .cm-lp-host .cm-line.cm-lp-callout {
   border-left: 4px solid #3b6ea5;
   padding: 3px 14px;
+  background: #f3f4f4;
   background: color-mix(in srgb, #3b6ea5 6%, var(--surface));
 }
 .cm-lp-host .cm-line.cm-lp-callout.is-tip {
   border-left-color: #2f7d57;
+  background: #f3f5ef;
   background: color-mix(in srgb, #2f7d57 6%, var(--surface));
 }
 .cm-lp-host .cm-line.cm-lp-callout.is-important {
   border-left-color: #6b4e9b;
+  background: #f6f3f3;
   background: color-mix(in srgb, #6b4e9b 6%, var(--surface));
 }
 .cm-lp-host .cm-line.cm-lp-callout.is-warn {
   border-left-color: #b45309;
+  background: #faf1e8;
   background: color-mix(in srgb, #b45309 7%, var(--surface));
 }
 .cm-lp-host .cm-line.cm-lp-callout.is-danger {
   border-left-color: #b91c1c;
+  background: #faedea;
   background: color-mix(in srgb, #b91c1c 7%, var(--surface));
 }
 .cm-lp-host .cm-line.cm-lp-callout.is-first {
@@ -13087,6 +13401,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   font-size: 13px;
   line-height: 1.6;
+  background: rgba(246, 243, 236, 0.85);
   background: color-mix(in srgb, var(--paper) 85%, transparent);
   padding: 1px 10px;
 }
@@ -13129,6 +13444,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 }
 .cm-lp-embed-widget.is-image-embed.is-selected .cm-lp-img-stage {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2.5px rgba(183, 66, 39, 0.26), 0 4px 16px rgba(24, 20, 16, 0.09);
   box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--accent) 26%, transparent), 0 4px 16px rgba(24, 20, 16, 0.09);
 }
 .cm-lp-embed-widget.is-image-embed .ic-link-embed-img {
@@ -13182,6 +13498,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   background: rgba(255, 255, 255, 0.16);
 }
 .cm-lp-img-btn.is-accent {
+  background: rgba(183, 66, 39, 0.88);
   background: color-mix(in srgb, var(--accent) 88%, transparent);
   color: #fff;
   font-weight: 600;
@@ -13219,6 +13536,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 .cm-lp-img-insert-line {
   flex: 1 1 auto;
   height: 1px;
+  background: rgba(156, 59, 36, 0.41);
   background: color-mix(in srgb, var(--accent) 34%, var(--line));
 }
 .cm-lp-img-insert-pill {
@@ -13229,7 +13547,9 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   font-weight: 600;
   line-height: 1.5;
   color: var(--accent);
+  background: #f8eae4;
   background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  border: 1px solid rgba(183, 66, 39, 0.32);
   border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
   transition: background-color 0.12s ease, color 0.12s ease;
 }
@@ -13306,6 +13626,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 }
 .ic-slash-item.is-selected,
 .ic-slash-item:hover {
+  background: #e5e1e6;
   background: color-mix(in srgb, var(--wiki-link) 11%, var(--paper));
   color: var(--wiki-link);
 }
@@ -13331,6 +13652,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   z-index: 9985;
   padding: 4px;
   border-radius: 10px;
+  background: rgba(255, 253, 249, 0.97);
   background: color-mix(in srgb, var(--surface) 97%, transparent);
   border: 1px solid var(--line);
   box-shadow: 0 12px 30px rgba(24, 20, 16, 0.16), 0 2px 6px rgba(24, 20, 16, 0.06);
@@ -13358,6 +13680,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 }
 .ic-cm-selbar-btn:hover,
 .ic-cm-selbar-btn.is-active {
+  background: #e5e1e6;
   background: color-mix(in srgb, var(--wiki-link) 11%, var(--paper));
   color: var(--wiki-link);
 }
@@ -13365,6 +13688,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 .ic-cm-selbar-btn.is-italic { font-style: italic; font-family: Georgia, serif; }
 .ic-cm-selbar-btn.is-strike { text-decoration: line-through; }
 .ic-cm-selbar-btn.is-accent {
+  background: #f6e7e0;
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
   color: var(--accent);
   font-weight: 600;
@@ -13423,6 +13747,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   display: block;
   height: 2.5px;
   border-radius: 2px;
+  background: rgba(118, 109, 98, 0.42);
   background: color-mix(in srgb, var(--ink-muted) 42%, transparent);
   transition: background 0.14s ease, width 0.14s ease;
 }
@@ -13441,6 +13766,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   overflow-y: auto;
   padding: 8px;
   border-radius: 10px;
+  background: rgba(255, 253, 249, 0.97);
   background: color-mix(in srgb, var(--surface) 97%, transparent);
   border: 1px solid var(--line);
   box-shadow: 0 12px 32px rgba(24, 20, 16, 0.14);
@@ -13477,6 +13803,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 .ic-live-toc-item.is-l4 { padding-left: 30px; font-size: 11px; }
 .ic-live-toc-item:hover,
 .ic-live-toc-item.is-active {
+  background: #e7e3e6;
   background: color-mix(in srgb, var(--wiki-link) 10%, var(--paper));
   color: var(--wiki-link);
   font-weight: 600;
@@ -13543,12 +13870,15 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   transition: border-color 0.12s ease, background 0.12s ease;
 }
 .ic-ts-theme-card:hover {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   background: var(--paper);
 }
 .ic-ts-theme-card.is-active {
   border-color: var(--accent);
+  background: #fbf2ec;
   background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  box-shadow: 0 0 0 1px rgba(183, 66, 39, 0.25);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 .ic-ts-theme-swatch {
@@ -13640,6 +13970,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 }
 .ic-ts-seg-btn.is-active {
   border-color: var(--accent);
+  background: #f8eae4;
   background: color-mix(in srgb, var(--accent) 10%, var(--surface));
   color: var(--accent);
   font-weight: 600;
@@ -13725,7 +14056,9 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   gap: 8px;
   padding: 10px;
   border-radius: 10px;
+  border: 1px solid rgba(149, 57, 36, 0.36);
   border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: #f3ece4;
   background: color-mix(in srgb, var(--accent) 4%, var(--paper));
 }
 .ic-ts-ai-drawer-pane {
@@ -13763,7 +14096,9 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   display: inline-flex;
   align-items: center;
   border-radius: 999px;
+  border: 1px solid rgba(157, 59, 36, 0.42);
   border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  background: #f9ece6;
   background: color-mix(in srgb, var(--accent) 9%, var(--surface));
   overflow: hidden;
   max-width: 100%;
@@ -13807,6 +14142,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   gap: 5px;
   padding: 8px;
   border-radius: 8px;
+  border: 1px solid rgba(152, 58, 36, 0.38);
   border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
   background: var(--surface);
 }
@@ -13818,11 +14154,15 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   gap: 8px;
   flex-wrap: wrap;
   padding: 7px 16px;
+  background: #faf0ea;
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  border-bottom: 1px solid rgba(136, 54, 34, 0.29);
   border-bottom: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line));
 }
 .ic-ts-ai-strip.is-stale {
+  background: #fbf0e1;
   background: color-mix(in srgb, #d97706 10%, var(--surface));
+  border-bottom-color: rgba(179, 100, 10, 0.38);
   border-bottom-color: color-mix(in srgb, #d97706 30%, var(--line));
 }
 .ic-ts-busy-banner {
@@ -13832,7 +14172,9 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   flex-direction: column;
   gap: 5px;
   padding: 9px 16px 7px;
+  background: #f9ece6;
   background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  border-bottom: 1px solid rgba(147, 57, 35, 0.34);
   border-bottom: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
 }
 .ic-ts-busy-row {
@@ -13846,6 +14188,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   height: 3px;
   border-radius: 999px;
   overflow: hidden;
+  background: rgba(127, 52, 34, 0.25);
   background: color-mix(in srgb, var(--accent) 16%, var(--line));
 }
 @keyframes icTsIndeterminate {
@@ -13867,10 +14210,13 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   gap: 8px;
   flex-wrap: wrap;
   padding: 6px 16px;
+  background: #f0e3da;
   background: color-mix(in srgb, var(--accent) 9%, var(--paper));
+  border-bottom: 1px dashed rgba(161, 60, 37, 0.47);
   border-bottom: 1px dashed color-mix(in srgb, var(--accent) 40%, var(--line));
 }
 .ic-ts-render-mount.is-inline-editing {
+  outline: 2px dashed rgba(165, 61, 37, 0.51);
   outline: 2px dashed color-mix(in srgb, var(--accent) 45%, var(--line));
   outline-offset: -2px;
   cursor: text;
@@ -13881,6 +14227,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 .ic-ts-render-mount.is-inline-editing h3:hover,
 .ic-ts-render-mount.is-inline-editing blockquote:hover,
 .ic-ts-render-mount.is-inline-editing li:hover {
+  outline: 1px dashed rgba(170, 63, 38, 0.6);
   outline: 1px dashed color-mix(in srgb, var(--accent) 55%, var(--line));
   border-radius: 4px;
 }
@@ -13897,11 +14244,14 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 }
 .ic-ts-theme-del:hover {
   color: var(--accent);
+  background: rgba(183, 66, 39, 0.1);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 .ic-ts-theme-run {
   flex: 0 0 auto;
+  border: 1px solid rgba(157, 59, 36, 0.42);
   border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  background: #f9eee8;
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
   color: var(--accent);
   font-size: 11px;
@@ -13911,6 +14261,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   cursor: pointer;
 }
 .ic-ts-theme-run:hover {
+  background: #f2dbd3;
   background: color-mix(in srgb, var(--accent) 18%, var(--surface));
 }
 .ic-ts-ai-tag {
@@ -13921,6 +14272,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   font-size: 9.5px;
   font-weight: 600;
   color: var(--accent);
+  background: rgba(183, 66, 39, 0.12);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   vertical-align: middle;
 }
@@ -13955,6 +14307,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 .ic-ts-recent-chip.is-active {
   border-color: var(--accent);
   color: var(--accent);
+  background: #faf0ea;
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));
 }
 .pub-wx-swatch-dot {
@@ -14051,7 +14404,9 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   flex-direction: column;
   gap: 10px;
   padding: 14px 15px;
+  background: linear-gradient(180deg, var(--surface) 0%, #f9f7f1 100%);
   background: linear-gradient(180deg, var(--surface) 0%, color-mix(in srgb, var(--paper) 65%, var(--surface)) 100%);
+  border-color: rgba(140, 55, 35, 0.31);
   border-color: color-mix(in srgb, var(--accent) 22%, var(--line));
 }
 .pm-bundle-items {
@@ -14071,16 +14426,20 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   color: var(--ink);
 }
 .pm-bundle-pill.is-done {
+  border-color: rgba(38, 97, 66, 0.45);
   border-color: color-mix(in srgb, var(--ok, #2e7d32) 38%, var(--line));
+  background: #ecf0e9;
   background: color-mix(in srgb, var(--ok, #2e7d32) 9%, var(--surface));
   color: var(--ok, #2e7d32);
 }
 .pm-chip.pm-price-pro {
+  background: #f5e3dc;
   background: color-mix(in srgb, var(--accent) 14%, var(--surface));
   color: var(--accent);
   font-weight: 600;
 }
 .pm-chip.pm-price-paid {
+  background: #f5e9d6;
   background: color-mix(in srgb, #b86b00 14%, var(--surface));
   color: #9a5800;
   font-weight: 600;
@@ -14113,11 +14472,13 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
 }
 .hm-trigger:hover {
+  border-color: rgba(30, 27, 24, 0.34);
   border-color: color-mix(in srgb, var(--ink) 26%, var(--line));
   background: var(--surface);
 }
 .hm-trigger.is-open,
 .hm-trigger:focus-visible {
+  border-color: rgba(30, 27, 24, 0.39);
   border-color: color-mix(in srgb, var(--ink) 32%, var(--line));
   box-shadow: 0 2px 8px rgba(24, 20, 16, 0.07);
   outline: none;
@@ -14165,6 +14526,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   min-height: 0;
   max-height: min(388px, calc(100vh - 26px));
   padding: 6px;
+  background: #f7f4ee;
   background: color-mix(in srgb, var(--paper) 88%, var(--surface));
   border-right: 1px solid var(--line);
   overflow-y: auto;
@@ -14193,6 +14555,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 }
 .hm-eng-row:hover,
 .hm-eng-row.is-active {
+  background: #e7e4dd;
   background: color-mix(in srgb, var(--ink) 7%, var(--paper));
 }
 .hm-eng-row.is-selected {
@@ -14259,6 +14622,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   line-height: 1;
 }
 .hm-pop-refresh:hover {
+  background: rgba(30, 27, 24, 0.08);
   background: color-mix(in srgb, var(--ink) 8%, transparent);
   color: var(--ink);
 }
@@ -14276,6 +14640,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   flex-shrink: 0;
 }
 .hm-pop-search:focus {
+  border-color: rgba(30, 27, 24, 0.36);
   border-color: color-mix(in srgb, var(--ink) 28%, var(--line));
 }
 .hm-model-list {
@@ -14304,9 +14669,11 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   cursor: pointer;
 }
 .hm-model-row:hover {
+  background: #e9e6df;
   background: color-mix(in srgb, var(--ink) 6%, var(--paper));
 }
 .hm-model-row.is-selected {
+  background: #f0e3da;
   background: color-mix(in srgb, var(--accent) 9%, var(--paper));
   color: var(--accent);
   font-weight: 600;
@@ -14335,10 +14702,12 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   line-height: 1.3;
   padding: 1px 5px;
   border-radius: 999px;
+  background: #e5e2db;
   background: color-mix(in srgb, var(--ink) 8%, var(--paper));
   color: var(--ink-muted);
 }
 .hm-site-badge.is-writing {
+  background: #eeded4;
   background: color-mix(in srgb, var(--accent) 12%, var(--paper));
   color: var(--accent);
 }
@@ -14367,6 +14736,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   gap: 5px;
   padding: 6px 8px;
   border-top: 1px solid var(--line);
+  background: #faf7f1;
   background: color-mix(in srgb, var(--paper) 60%, var(--surface));
   flex-shrink: 0;
 }
@@ -14384,6 +14754,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   outline: none;
 }
 .hm-pop-custom-in:focus {
+  border-color: rgba(30, 27, 24, 0.36);
   border-color: color-mix(in srgb, var(--ink) 28%, var(--line));
 }
 .harness-scene-row .hm-picker {
@@ -14406,6 +14777,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 /* ================= GLOBAL QUICK-CREATE POPOVER & HOME/STUDIO ENTRY POINTS (#153) ================= */
 .pill-quick-create {
   anchor-name: --quick-create-anchor;
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
   background: var(--accent-soft);
   color: var(--accent);
@@ -14466,6 +14838,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   height: 30px;
   border-radius: 8px;
   background: var(--paper);
+  border: 1px solid rgba(30, 27, 24, 0.09);
   border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
   display: grid;
   place-items: center;
@@ -14473,6 +14846,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   flex: 0 0 30px;
 }
 .qc-item:hover .qc-ico {
+  border-color: rgba(157, 59, 36, 0.42);
   border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
   background: var(--accent-soft);
 }
@@ -14496,6 +14870,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 }
 .qc-sep {
   height: 1px;
+  background: rgba(30, 27, 24, 0.08);
   background: color-mix(in srgb, var(--line) 75%, transparent);
   margin: 5px 6px;
 }
@@ -14515,6 +14890,7 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   padding: 3px 10px;
   font-size: 12px;
   font-weight: 600;
+  border-color: rgba(154, 59, 36, 0.39);
   border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
   color: var(--accent);
   background: var(--surface);
@@ -14836,8 +15212,11 @@ details.ic-links-sec:not([open]) .ic-links-chev {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  border-color: rgba(161, 108, 34, 0.45);
   border-color: color-mix(in srgb, #b87a24 38%, var(--line));
+  background: #fbf3e3;
   background: color-mix(in srgb, #f5e6c8 45%, var(--surface));
+  color: #684210;
   color: color-mix(in srgb, #7a4c0e 80%, var(--ink));
   font-weight: 600;
   transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
@@ -14849,9 +15228,12 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 }
 .pill-submit-plugin:hover,
 .pill-submit-plugin:focus-visible {
+  border-color: rgba(169, 62, 38, 0.57);
   border-color: color-mix(in srgb, var(--accent) 52%, var(--line));
+  background: #f7e8e2;
   background: color-mix(in srgb, var(--accent) 11%, var(--surface));
   color: var(--accent);
+  box-shadow: 0 2px 8px rgba(183, 66, 39, 0.14);
   box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 .pill-submit-plugin:hover .pill-submit-ico {
@@ -14859,8 +15241,11 @@ details.ic-links-sec:not([open]) .ic-links-chev {
 }
 @media (prefers-color-scheme: dark) {
   .pill-submit-plugin {
+    border-color: rgba(231, 181, 103, 0.44);
     border-color: color-mix(in srgb, #e5a94c 36%, var(--line));
+    background: #372d1f;
     background: color-mix(in srgb, #e5a94c 12%, var(--surface));
+    color: #f3ce8b;
     color: color-mix(in srgb, #f3c87b 85%, var(--ink));
   }
 }
@@ -14941,7 +15326,9 @@ dialog.modal.modal-ext-submit .modal-body {
   color: var(--ok, #2d7a47);
 }
 .ext-sub-step.is-done .ext-sub-step-num {
+  border-color: rgba(39, 103, 69, 0.6);
   border-color: color-mix(in srgb, var(--ok, #2d7a47) 55%, var(--line));
+  background: #e1e9e0;
   background: color-mix(in srgb, var(--ok, #2d7a47) 14%, var(--surface));
   color: var(--ok, #2d7a47);
 }
@@ -14954,7 +15341,9 @@ dialog.modal.modal-ext-submit .modal-body {
 .ext-sub-hero {
   padding: 12px 14px;
   border-radius: 12px;
+  border: 1px solid rgba(140, 55, 35, 0.31);
   border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+  background: linear-gradient(135deg, rgba(232, 204, 193, 0.36), var(--paper));
   background: linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 72%, var(--paper)), var(--paper));
 }
 .ext-sub-hero-copy strong {
@@ -15004,12 +15393,15 @@ dialog.modal.modal-ext-submit .modal-body {
   transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
 }
 .ext-sub-role-card:hover {
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
   background: var(--paper);
 }
 .ext-sub-role-card.is-selected {
   border-color: var(--accent);
+  background: rgba(241, 218, 209, 0.39);
   background: color-mix(in srgb, var(--accent-soft) 68%, var(--surface));
+  box-shadow: 0 0 0 1px rgba(183, 66, 39, 0.22);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 .ext-sub-role-card:has(input:focus-visible) {
@@ -15021,6 +15413,7 @@ dialog.modal.modal-ext-submit .modal-body {
   height: 30px;
   border-radius: 9px;
   background: var(--paper);
+  border: 1px solid rgba(30, 27, 24, 0.09);
   border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
   display: grid;
   place-items: center;
@@ -15029,6 +15422,7 @@ dialog.modal.modal-ext-submit .modal-body {
 }
 .ext-sub-role-card.is-selected .ext-sub-role-ico {
   background: var(--surface);
+  border-color: rgba(157, 59, 36, 0.42);
   border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
 }
 .ext-sub-role-copy {
@@ -15070,10 +15464,12 @@ dialog.modal.modal-ext-submit .modal-body {
   transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 .ext-sub-ch-card:hover {
+  border-color: rgba(161, 60, 37, 0.47);
   border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
 }
 .ext-sub-ch-card.is-selected {
   border-color: var(--accent);
+  background: rgba(243, 221, 213, 0.42);
   background: color-mix(in srgb, var(--accent-soft) 65%, var(--surface));
 }
 .ext-sub-ch-card:has(input:focus-visible) {
@@ -15149,6 +15545,7 @@ dialog.modal.modal-ext-submit .modal-body {
 .ext-sub-field input[aria-invalid="true"],
 .ext-sub-field textarea[aria-invalid="true"] {
   border-color: var(--err, #c62828);
+  box-shadow: 0 0 0 2px rgba(184, 51, 42, 0.14);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--err, #c62828) 14%, transparent);
 }
 .ext-sub-help {
@@ -15182,6 +15579,7 @@ dialog.modal.modal-ext-submit .modal-body {
   gap: 9px;
   padding: 10px 12px;
   border-radius: 10px;
+  border: 1px solid rgba(149, 57, 36, 0.36);
   border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
   background: var(--accent-soft);
   color: var(--ink);
@@ -15191,6 +15589,7 @@ dialog.modal.modal-ext-submit .modal-body {
   width: 14px;
   height: 14px;
   border-radius: 999px;
+  border: 2px solid rgba(183, 66, 39, 0.28);
   border: 2px solid color-mix(in srgb, var(--accent) 28%, transparent);
   border-top-color: var(--accent);
   flex: 0 0 14px;
@@ -15207,7 +15606,9 @@ dialog.modal.modal-ext-submit .modal-body {
   gap: 6px;
   padding: 9px 11px;
   border-radius: 9px;
+  border: 1px solid rgba(184, 51, 42, 0.32);
   border: 1px solid color-mix(in srgb, var(--err, #c62828) 32%, transparent);
+  background: #f9ede8;
   background: color-mix(in srgb, var(--err, #c62828) 8%, var(--surface));
   color: var(--err, #b71c1c);
   font-size: 12.5px;
@@ -15240,6 +15641,7 @@ dialog.modal.modal-ext-submit .modal-body {
   gap: 7px;
   padding: 11px 13px;
   border-radius: 11px;
+  border: 1px solid rgba(143, 56, 35, 0.32);
   border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
   background: var(--paper);
 }
@@ -15271,6 +15673,7 @@ dialog.modal.modal-ext-submit .modal-body {
   font-size: 11px;
 }
 .ext-sub-meta-chip.is-tag {
+  border-color: rgba(145, 56, 35, 0.33);
   border-color: color-mix(in srgb, var(--accent) 25%, var(--line));
   color: var(--accent);
   background: var(--accent-soft);
@@ -15429,6 +15832,7 @@ dialog.modal.modal-consent {
   background: var(--paper);
 }
 .consent-opt:has(input:checked) {
+  background: rgba(250, 241, 236, 0.66);
   background: color-mix(in srgb, var(--accent-soft) 38%, var(--surface));
 }
 .consent-opt input[type="checkbox"] {
@@ -15478,7 +15882,9 @@ dialog.modal.modal-consent {
 .consent-status {
   padding: 8px 11px;
   border-radius: 9px;
+  border: 1px solid rgba(154, 100, 18, 0.35);
   border: 1px solid color-mix(in srgb, var(--warn, #b76e1e) 35%, transparent);
+  background: #f5eee2;
   background: color-mix(in srgb, var(--warn, #b76e1e) 10%, var(--surface));
   color: var(--ink);
   font-size: 12px;
@@ -15515,6 +15921,7 @@ dialog.modal.modal-consent {
 }
 
 .settings-privacy-fieldset {
+  border-color: rgba(143, 56, 35, 0.32);
   border-color: color-mix(in srgb, var(--accent) 24%, var(--line));
 }
 .privacy-inspect-box {
@@ -16870,6 +17277,7 @@ dialog.modal.modal-auth-gate::backdrop {
   width: fit-content;
   padding: 3px 10px;
   border-radius: 999px;
+  background: #e9d9ce;
   background: color-mix(in srgb, var(--accent) 10%, var(--surface-2));
   color: var(--accent);
   font-size: 11.5px;
@@ -16931,11 +17339,13 @@ dialog.modal.modal-auth-gate::backdrop {
   font-size: 14.5px;
   font-weight: 600;
   letter-spacing: 0.01em;
+  box-shadow: 0 6px 18px rgba(183, 66, 39, 0.26);
   box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 26%, transparent);
   transition: transform 0.16s ease, box-shadow 0.16s ease, filter 0.16s ease;
 }
 .auth-gate-primary-btn:hover {
   transform: translateY(-1px);
+  box-shadow: 0 9px 22px rgba(183, 66, 39, 0.34);
   box-shadow: 0 9px 22px color-mix(in srgb, var(--accent) 34%, transparent);
 }
 .auth-gate-btn-arrow {
@@ -16956,6 +17366,7 @@ dialog.modal.modal-auth-gate::backdrop {
 }
 .auth-gate-register-btn:hover {
   background: var(--surface-2);
+  border-color: rgba(158, 60, 37, 0.43);
   border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
 }
 .auth-gate-aux-links {
@@ -16980,6 +17391,7 @@ dialog.modal.modal-auth-gate::backdrop {
 }
 .auth-gate-link:hover {
   color: var(--accent);
+  background: rgba(183, 66, 39, 0.07);
   background: color-mix(in srgb, var(--accent) 7%, transparent);
 }
 .auth-gate-sep {
@@ -16993,7 +17405,9 @@ dialog.modal.modal-auth-gate::backdrop {
   gap: 3px;
   padding: 10px 12px;
   border-radius: 10px;
+  background: #f9eee8;
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  border: 1px solid rgba(149, 57, 36, 0.36);
   border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
   font-size: 12.5px;
   line-height: 1.5;
@@ -17001,7 +17415,9 @@ dialog.modal.modal-auth-gate::backdrop {
 .auth-gate-err {
   padding: 9px 12px;
   border-radius: 9px;
+  background: #f8e9e4;
   background: color-mix(in srgb, var(--danger, #b83227) 10%, var(--surface));
+  border: 1px solid rgba(153, 46, 38, 0.38);
   border: 1px solid color-mix(in srgb, var(--danger, #b83227) 30%, var(--line));
   color: var(--danger, #b83227);
   font-size: 12.5px;
@@ -17103,11 +17519,13 @@ dialog.modal.modal-auth-gate::backdrop {
   transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
 }
 .home-scene-pill:hover {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   color: var(--ink);
 }
 .home-scene-pill.is-active {
   border-color: var(--accent);
+  background: #f7e8e2;
   background: color-mix(in srgb, var(--accent) 11%, var(--surface));
   color: var(--accent);
   font-weight: 600;
@@ -17119,6 +17537,7 @@ dialog.modal.modal-auth-gate::backdrop {
 .home-onboard-card {
   margin-bottom: 18px;
   padding: 14px 16px;
+  border-color: rgba(160, 60, 37, 0.45);
   border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
 }
 .home-onboard-steps {
@@ -17151,7 +17570,9 @@ dialog.modal.modal-auth-gate::backdrop {
   background: var(--surface);
 }
 .home-onboard-step.is-highlight {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: #faf0ea;
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));
 }
 .home-onboard-num {
@@ -17187,6 +17608,7 @@ dialog.modal.modal-auth-gate::backdrop {
   gap: 10px;
   padding: 14px 18px;
   border-radius: 14px;
+  border: 1px solid rgba(147, 57, 35, 0.34);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
   background: var(--surface);
   max-width: 560px;
@@ -17324,6 +17746,7 @@ dialog.modal.modal-auth-gate::backdrop {
   padding: 10px 14px;
   border-radius: 10px;
   background: var(--accent-soft);
+  border: 1px solid rgba(147, 57, 35, 0.34);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
   font-size: 12.5px;
 }
@@ -17344,8 +17767,10 @@ dialog.modal.modal-auth-gate::backdrop {
   margin-top: 16px;
   padding: 10px 14px;
   border-radius: 14px;
+  background: rgba(255, 253, 249, 0.94);
   background: color-mix(in srgb, var(--surface) 94%, transparent);
   backdrop-filter: blur(10px);
+  border: 1px solid rgba(157, 59, 36, 0.42);
   border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
   box-shadow: 0 10px 28px rgba(28, 22, 18, 0.14);
 }
@@ -17417,7 +17842,9 @@ dialog.modal.modal-hw-confirm .modal-body {
 dialog.modal.modal-hw-confirm .modal-foot {
   padding: 12px 22px 16px;
   gap: 8px;
+  border-top: 1px solid rgba(30, 27, 24, 0.08);
   border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  background: #f9f7f1;
   background: color-mix(in srgb, var(--paper) 65%, var(--surface));
 }
 .hw-confirm-body {
@@ -17440,23 +17867,31 @@ dialog.modal.modal-hw-confirm .modal-foot {
   font-size: 16px;
   font-weight: 800;
   flex-shrink: 0;
+  background: #efe0d6;
   background: color-mix(in srgb, var(--accent) 11%, var(--paper));
   color: var(--accent);
+  border: 1px solid rgba(183, 66, 39, 0.24);
   border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
 }
 .hw-confirm-ico.is-danger {
+  background: #efdbd5;
   background: color-mix(in srgb, #b91c1c 11%, var(--paper));
   color: #b91c1c;
+  border-color: rgba(185, 28, 28, 0.26);
   border-color: color-mix(in srgb, #b91c1c 26%, transparent);
 }
 .hw-confirm-ico.is-warn {
+  background: #efe1d3;
   background: color-mix(in srgb, #b45309 11%, var(--paper));
   color: #b45309;
+  border-color: rgba(180, 83, 9, 0.26);
   border-color: color-mix(in srgb, #b45309 26%, transparent);
 }
 .hw-confirm-ico.is-billing {
+  background: #f0e1d8;
   background: color-mix(in srgb, var(--accent) 10%, var(--paper));
   color: var(--accent);
+  border-color: rgba(183, 66, 39, 0.26);
   border-color: color-mix(in srgb, var(--accent) 26%, transparent);
 }
 .hw-confirm-copy {
@@ -17834,6 +18269,7 @@ dialog.modal.modal-hw-confirm .modal-foot {
 .view-pane[data-view="works"] > .page-head.is-stuck,
 .view-pane[data-view="inspirations"] > .page-head.is-stuck,
 .view-pane[data-view="viral"] > .page-head.is-stuck {
+  background: #f7f4ed;
   background: color-mix(in srgb, var(--paper) 90%, var(--surface));
   backdrop-filter: blur(10px);
   border-bottom-color: var(--line);
@@ -17864,6 +18300,7 @@ dialog.modal.modal-hw-confirm .modal-foot {
   margin-bottom: 0;
 }
 .view-pane[data-view="viral"] > .page-head.is-stuck {
+  border-bottom-color: rgba(30, 27, 24, 0.06);
   border-bottom-color: color-mix(in srgb, var(--line) 55%, transparent);
   box-shadow: none;
 }
@@ -17884,6 +18321,7 @@ dialog.modal.modal-hw-confirm .modal-foot {
   transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
 }
 .view-pane[data-view="viral"] > .page-head.is-stuck ~ .vr-body .vr-sticky-subnav {
+  background: #f7f4ed;
   background: color-mix(in srgb, var(--paper) 92%, var(--surface));
   backdrop-filter: blur(10px);
   border-bottom-color: var(--line);
@@ -17995,6 +18433,7 @@ dialog.modal.modal-hw-confirm .modal-foot {
 .sc-grid-role-pill.is-cover {
   background: var(--accent-soft);
   color: var(--accent);
+  border-color: rgba(154, 59, 36, 0.39);
   border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
 }
 .sc-grid-role-pill.is-summary {
@@ -18120,6 +18559,7 @@ dialog.modal.modal-hw-confirm .modal-foot {
   padding: 12px 14px;
   border-radius: 12px;
   background: var(--surface);
+  border: 1px solid rgba(147, 57, 35, 0.34);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
 }
 .sc-xhs-dock-panel {
@@ -18154,6 +18594,7 @@ dialog.modal.modal-hw-confirm .modal-foot {
 .sc-xhs-title-item:hover,
 .sc-xhs-title-item.is-active {
   border-color: var(--accent);
+  background: #faf0ea;
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));
 }
 .sc-xhs-title-text {
@@ -18245,6 +18686,7 @@ dialog.modal.modal-hw-confirm .modal-foot {
   justify-content: space-between;
   gap: 8px 14px;
   padding: 11px 16px;
+  background: #f9f7f1;
   background: color-mix(in srgb, var(--paper) 65%, var(--surface));
   border-bottom: 1px solid var(--line);
 }
@@ -18328,6 +18770,7 @@ dialog.modal.modal-hw-confirm .modal-foot {
   gap: 10px;
   padding: 15px 18px 13px;
   color: var(--ink);
+  background: linear-gradient(180deg, #fbf9f4 0%, var(--surface) 100%);
   background: linear-gradient(180deg, color-mix(in srgb, var(--paper) 42%, var(--surface)) 0%, var(--surface) 100%);
   border-right: 1px solid var(--line);
   min-width: 0;
@@ -18396,6 +18839,7 @@ dialog.modal.modal-hw-confirm .modal-foot {
   flex-direction: column;
   gap: 8px;
   padding-top: 10px;
+  border-top: 1px dashed rgba(30, 27, 24, 0.08);
   border-top: 1px dashed color-mix(in srgb, var(--line) 75%, transparent);
   flex: 1 1 auto;
   min-width: 0;
@@ -18424,6 +18868,7 @@ dialog.modal.modal-hw-confirm .modal-foot {
   display: none;
 }
 .home-briefing-hl-item:hover {
+  background: rgba(239, 234, 224, 0.72);
   background: color-mix(in srgb, var(--surface-2) 72%, transparent);
 }
 .home-briefing-hl-head {
@@ -18473,6 +18918,7 @@ dialog.modal.modal-hw-confirm .modal-foot {
   gap: 10px;
   padding-top: 8px;
   margin-top: auto;
+  border-top: 1px dashed rgba(30, 27, 24, 0.09);
   border-top: 1px dashed color-mix(in srgb, var(--line) 80%, transparent);
   font-size: 12px;
 }
@@ -18649,7 +19095,9 @@ dialog.modal.modal-hw-confirm .modal-foot {
   display: flex;
   justify-content: center;
   padding: 6px 12px;
+  border-top: 1px solid rgba(30, 27, 24, 0.08);
   border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  background: #fbf9f4;
   background: color-mix(in srgb, var(--paper) 40%, var(--surface));
 }
 .home-briefing-more-btn {
@@ -18686,6 +19134,7 @@ dialog.modal.modal-hw-confirm .modal-foot {
   align-items: center;
   gap: 10px;
   padding: 11px 16px;
+  border-bottom: 1px solid rgba(30, 27, 24, 0.05);
   border-bottom: 1px solid color-mix(in srgb, var(--line) 45%, transparent);
 }
 .home-briefing-skel-row:last-child {
@@ -18696,6 +19145,7 @@ dialog.modal.modal-hw-confirm .modal-foot {
   height: 11px;
   width: 100%;
   border-radius: 6px;
+  background: #e5e2db;
   background: color-mix(in srgb, var(--ink) 8%, var(--paper));
 }
 .home-briefing-skel-bar.is-kicker { width: 64px; height: 18px; border-radius: 999px; }
@@ -18742,7 +19192,9 @@ dialog.modal.modal-hw-confirm .modal-foot {
   padding: 8px 12px;
   margin-bottom: 10px;
   border-radius: 10px;
+  background: rgba(246, 231, 224, 0.51);
   background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
+  border: 1px solid rgba(149, 57, 36, 0.36);
   border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
   font-size: 12.5px;
   color: var(--ink);
@@ -18887,7 +19339,9 @@ dialog.modal.modal-hmark-import .modal-body {
   border-radius: 8px;
   font-size: 12px;
   color: var(--warn);
+  background: #f5eee2;
   background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+  border: 1px solid rgba(123, 82, 19, 0.33);
   border: 1px solid color-mix(in srgb, var(--warn) 25%, var(--line));
 }
 .ic-hmark-notes-strip {
@@ -18939,11 +19393,13 @@ dialog.modal.modal-hmark-import .modal-body {
   transition: border-color 0.14s, transform 0.14s, box-shadow 0.14s;
 }
 .ic-hmark-card:hover {
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
   box-shadow: 0 4px 12px rgba(30, 27, 24, 0.07);
 }
 .ic-hmark-card.is-selected {
   border-color: var(--accent);
+  background: rgba(253, 247, 242, 0.79);
   background: color-mix(in srgb, var(--accent-soft) 24%, var(--surface));
 }
 .ic-hmark-card.is-dragging {
@@ -19311,6 +19767,7 @@ dialog.modal.modal-vr-ingest {
   padding: 12px 14px;
   border-radius: 12px;
   background: var(--paper);
+  border: 1px solid rgba(38, 92, 62, 0.36);
   border: 1px solid color-mix(in srgb, #286e49 28%, var(--line));
 }
 .vr-ingest-thumb {
@@ -19338,6 +19795,7 @@ dialog.modal.modal-vr-ingest {
   gap: 4px;
   padding: 3px;
   border-radius: 10px;
+  background: var(--paper-soft, rgba(30, 27, 24, 0.05));
   background: var(--paper-soft, color-mix(in srgb, var(--line) 45%, transparent));
   border: 1px solid var(--line);
   align-self: flex-start;
@@ -19385,6 +19843,7 @@ dialog.modal.modal-vr-ingest {
   min-height: 118px;
   padding: 18px 14px;
   border-radius: 12px;
+  border: 1.5px dashed rgba(106, 98, 88, 0.48);
   border: 1.5px dashed color-mix(in srgb, var(--ink-muted) 42%, var(--line));
   background: var(--paper);
   color: var(--ink-muted);
@@ -19395,6 +19854,7 @@ dialog.modal.modal-vr-ingest {
 .vr-upload-dropzone:hover,
 .vr-upload-dropzone:focus-visible {
   border-color: var(--accent);
+  background: #f3ece4;
   background: color-mix(in srgb, var(--accent) 4%, var(--paper));
   color: var(--ink);
   outline: none;
@@ -19402,6 +19862,7 @@ dialog.modal.modal-vr-ingest {
 .vr-upload-dropzone.is-dragover {
   border-color: var(--accent);
   border-style: solid;
+  background: #f1e5dc;
   background: color-mix(in srgb, var(--accent) 8%, var(--paper));
   color: var(--accent);
 }
@@ -19491,6 +19952,7 @@ dialog.modal.modal-vr-ingest {
 .vr-upload-add-tile {
   aspect-ratio: 1 / 1;
   border-radius: 9px;
+  border: 1.5px dashed rgba(106, 97, 88, 0.47);
   border: 1.5px dashed color-mix(in srgb, var(--ink-muted) 40%, var(--line));
   background: var(--paper);
   color: var(--ink-muted);
@@ -19521,6 +19983,7 @@ dialog.modal.modal-vr-ingest {
   border-radius: 8px;
   object-fit: cover;
   flex-shrink: 0;
+  background: rgba(30, 27, 24, 0.08);
   background: color-mix(in srgb, var(--ink) 8%, transparent);
   display: inline-flex;
   align-items: center;
@@ -19561,7 +20024,9 @@ dialog.modal.modal-vr-ingest {
   gap: 8px;
   padding: 12px 14px;
   border-radius: 12px;
+  background: #f3ece4;
   background: color-mix(in srgb, var(--accent) 4%, var(--paper));
+  border: 1px solid rgba(136, 54, 34, 0.29);
   border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line));
 }
 .vr-sph-guide-head {
@@ -19606,7 +20071,9 @@ dialog.modal.modal-vr-ingest {
   width: min(360px, 92%);
   padding: 20px 22px 18px;
   border-radius: 16px;
+  background: #f6f3ed;
   background: color-mix(in srgb, var(--paper) 96%, var(--surface));
+  border: 1.5px solid rgba(30, 27, 24, 0.31);
   border: 1.5px solid color-mix(in srgb, var(--ink) 22%, var(--line));
   box-shadow:
     0 16px 38px rgba(18, 14, 10, 0.34),
@@ -19678,7 +20145,9 @@ dialog.modal.modal-vr-ingest {
   height: 7px;
   margin-top: 4px;
   border-radius: 999px;
+  background: #e5e2db;
   background: color-mix(in srgb, var(--ink) 8%, var(--paper));
+  border: 1px solid rgba(30, 27, 24, 0.23);
   border: 1px solid color-mix(in srgb, var(--ink) 14%, var(--line));
   overflow: visible;
   position: relative;
@@ -19687,6 +20156,7 @@ dialog.modal.modal-vr-ingest {
   position: relative;
   height: 100%;
   border-radius: 999px;
+  background: linear-gradient(90deg, #bf4d26, var(--accent));
   background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 82%, #e67e22), var(--accent));
   transition: width 480ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -19699,6 +20169,7 @@ dialog.modal.modal-vr-ingest {
   border-radius: 50%;
   background: var(--accent);
   border: 2px solid var(--paper);
+  box-shadow: 0 0 0 2px rgba(183, 66, 39, 0.3);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
   transform: translateY(-50%);
 }
@@ -19721,7 +20192,9 @@ dialog.modal.modal-vr-ingest {
 }
 .vr-sketch-step.is-active {
   color: var(--accent);
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: #f1e5dc;
   background: color-mix(in srgb, var(--accent) 8%, var(--paper));
   font-weight: 600;
 }
@@ -19745,7 +20218,9 @@ dialog.modal.modal-vr-ingest {
   font-size: 11px;
   font-weight: 600;
   color: var(--accent);
+  background: #f0e3da;
   background: color-mix(in srgb, var(--accent) 9%, var(--paper));
+  border: 1px solid rgba(147, 57, 35, 0.34);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
   white-space: nowrap;
 }
@@ -19845,6 +20320,7 @@ dialog.modal.modal-vr-ingest {
   transition: border-color 0.14s ease;
 }
 .vr-rank-item:hover {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 .vr-rank-no {
@@ -20517,6 +20993,7 @@ dialog.modal.modal-vr-ingest {
   font-weight: 600;
 }
 .vr-rank-card.is-lowfan-hit {
+  border-color: rgba(163, 61, 37, 0.48);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
 }
 .vr-topic-searchrow {
@@ -20606,6 +21083,7 @@ dialog.modal.modal-vr-ingest {
   gap: 6px;
   padding-top: 8px;
   margin-top: 2px;
+  border-top: 1px dashed rgba(30, 27, 24, 0.09);
   border-top: 1px dashed color-mix(in srgb, var(--line) 80%, transparent);
 }
 .vr-rank-card-author {
@@ -20662,6 +21140,7 @@ dialog.modal.modal-vr-ingest {
   padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--line);
+  background: #fdfbf7;
   background: color-mix(in srgb, var(--surface) 82%, var(--paper));
   color: var(--ink-muted);
   font-size: 12px;
@@ -20669,11 +21148,13 @@ dialog.modal.modal-vr-ingest {
   transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
 }
 .ic-cover-tab:hover {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   color: var(--ink);
 }
 .ic-cover-tab.is-active {
   border-color: var(--accent);
+  background: #f8eae4;
   background: color-mix(in srgb, var(--accent) 10%, var(--surface));
   color: var(--ink);
   font-weight: 600;
@@ -20755,7 +21236,9 @@ dialog.modal.modal-vr-ingest {
   gap: 12px;
   padding: 16px;
   border-radius: 12px;
+  border: 1px dashed rgba(160, 60, 37, 0.45);
   border: 1px dashed color-mix(in srgb, var(--accent) 38%, var(--line));
+  background: #fdfbf6;
   background: color-mix(in srgb, var(--surface) 75%, var(--paper));
 }
 .ic-cover-derive-preview {
@@ -20847,6 +21330,7 @@ dialog.modal.modal-vr-ingest {
 }
 .pub-cover-pick-card.is-active {
   border-color: var(--accent);
+  background: #faf0ea;
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));
 }
 .pub-cover-pick-thumb {
@@ -20883,7 +21367,9 @@ dialog.modal.modal-vr-ingest {
   gap: 10px;
   padding: 9px 12px;
   border-radius: 10px;
+  background: #f1e5dc;
   background: color-mix(in srgb, var(--accent) 8%, var(--paper));
+  border: 1px dashed rgba(165, 61, 37, 0.51);
   border: 1px dashed color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 .vr-clipper-guide-text {
@@ -20900,13 +21386,16 @@ dialog.modal.modal-vr-ingest {
   cursor: pointer;
 }
 .vr-worker-pill.is-needs-setup {
+  border-color: rgba(170, 63, 38, 0.6);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: #f8eae4;
   background: color-mix(in srgb, var(--accent) 10%, var(--surface));
   color: var(--accent);
   font-weight: 600;
 }
 .vr-clipper-head-btn.is-attention {
   border-color: var(--accent);
+  background: #f6e7e0;
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
   color: var(--accent);
   font-weight: 600;
@@ -20921,6 +21410,7 @@ dialog.modal.modal-vr-ingest {
 @media (prefers-reduced-motion: reduce) {
   .vr-clipper-head-btn.is-attention {
     animation: none;
+    box-shadow: 0 0 0 2px rgba(183, 66, 39, 0.32);
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 32%, transparent);
   }
 }
@@ -20932,6 +21422,7 @@ dialog.modal.modal-wallet-recharge {
 dialog.modal.modal-wallet-recharge .modal-head {
   padding: 15px 20px 13px;
   border-bottom: 1px dashed var(--line);
+  background: linear-gradient(180deg, #f9f7f1, var(--surface));
   background: linear-gradient(180deg, color-mix(in srgb, var(--paper) 65%, var(--surface)), var(--surface));
 }
 dialog.modal.modal-wallet-recharge .modal-title {
@@ -20948,6 +21439,7 @@ dialog.modal.modal-wallet-recharge .modal-foot {
   justify-content: space-between;
   align-items: center;
   border-top: 1px dashed var(--line);
+  background: #faf8f2;
   background: color-mix(in srgb, var(--paper) 55%, var(--surface));
 }
 .wl-shell {
@@ -20974,11 +21466,12 @@ dialog.modal.modal-wallet-recharge .modal-foot {
   border-radius: 999px;
   background: var(--accent);
   flex-shrink: 0;
+  box-shadow: 0 0 0 0 rgba(183, 66, 39, 0.45);
   box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent);
   animation: wl-pulse 1.8s ease-out infinite;
 }
 @keyframes wl-pulse {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
+  0% { box-shadow: 0 0 0 0 rgba(183, 66, 39, 0.45); box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
   70% { box-shadow: 0 0 0 7px transparent; }
   100% { box-shadow: 0 0 0 0 transparent; }
 }
@@ -20991,7 +21484,9 @@ dialog.modal.modal-wallet-recharge .modal-foot {
   gap: 12px;
   padding: 11px 13px;
   border-radius: 12px;
+  background: linear-gradient(135deg, var(--paper), rgba(242, 233, 225, 0.69));
   background: linear-gradient(135deg, var(--paper), color-mix(in srgb, var(--accent-soft) 35%, var(--paper)));
+  border: 1px solid rgba(132, 53, 34, 0.27);
   border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--line));
 }
 .wl-account-left {
@@ -21007,7 +21502,9 @@ dialog.modal.modal-wallet-recharge .modal-foot {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  background: #f6e7e0;
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border: 1px solid rgba(183, 66, 39, 0.32);
   border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
   color: var(--accent);
   flex-shrink: 0;
@@ -21040,7 +21537,9 @@ dialog.modal.modal-wallet-recharge .modal-foot {
   padding: 3px 9px;
   border-radius: 999px;
   color: var(--ok);
+  background: #e5ece4;
   background: color-mix(in srgb, var(--ok) 12%, var(--surface));
+  border: 1px solid rgba(40, 110, 73, 0.28);
   border: 1px solid color-mix(in srgb, var(--ok) 28%, transparent);
 }
 
@@ -21080,11 +21579,14 @@ dialog.modal.modal-wallet-recharge .modal-foot {
   transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease, transform 120ms ease;
 }
 .wl-purpose-card:hover:not(:disabled) {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 .wl-purpose-card.is-active {
   border-color: var(--accent);
+  background: #faf0ea;
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  box-shadow: 0 2px 10px rgba(183, 66, 39, 0.12);
   box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .wl-purpose-card:disabled {
@@ -21148,10 +21650,12 @@ dialog.modal.modal-wallet-recharge .modal-foot {
   transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
 }
 .wl-preset-chip:hover:not(:disabled) {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 .wl-preset-chip.is-active {
   border-color: var(--accent);
+  background: #f8eae4;
   background: color-mix(in srgb, var(--accent) 10%, var(--surface));
   color: var(--accent-text-strong);
 }
@@ -21171,6 +21675,7 @@ dialog.modal.modal-wallet-recharge .modal-foot {
 }
 .wl-amount-box:focus-within {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(183, 66, 39, 0.14);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 .wl-yen-sign {
@@ -21225,10 +21730,12 @@ dialog.modal.modal-wallet-recharge .modal-foot {
   transition: border-color 140ms ease, background 140ms ease;
 }
 .wl-method-card:hover:not(:disabled) {
+  border-color: rgba(165, 61, 37, 0.51);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 .wl-method-card.is-active {
   border-color: var(--accent);
+  background: #faf0ea;
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));
 }
 .wl-method-card:disabled {
@@ -21256,7 +21763,9 @@ dialog.modal.modal-wallet-recharge .modal-foot {
 }
 .wl-status-note.is-err {
   color: var(--err);
+  background: #f9ebe6;
   background: color-mix(in srgb, var(--err) 9%, var(--surface));
+  border: 1px solid rgba(184, 51, 42, 0.25);
   border: 1px solid color-mix(in srgb, var(--err) 25%, transparent);
   padding: 8px 10px;
   border-radius: 9px;
@@ -21297,6 +21806,7 @@ dialog.modal.modal-wallet-recharge .modal-foot {
   padding: 11px 13px;
   border-radius: 12px;
   background: var(--paper);
+  border: 1px dashed rgba(30, 27, 24, 0.2);
   border: 1px dashed color-mix(in srgb, var(--ink) 20%, transparent);
   display: grid;
   gap: 6px;
@@ -21402,7 +21912,9 @@ dialog.modal.modal-wallet-recharge .modal-foot {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  background: #e1e9e0;
   background: color-mix(in srgb, var(--ok) 14%, var(--surface));
+  border: 1.5px solid rgba(40, 110, 73, 0.35);
   border: 1.5px solid color-mix(in srgb, var(--ok) 35%, transparent);
   color: var(--ok);
   margin-bottom: 4px;
@@ -21857,6 +22369,7 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
   transition: transform 0.14s ease, background 0.12s ease, color 0.12s ease;
 }
 .rp-tree-caret:hover {
+  background: rgba(30, 27, 24, 0.08);
   background: color-mix(in srgb, var(--ink) 8%, transparent);
   color: var(--ink);
   opacity: 1;
@@ -21867,6 +22380,7 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
 .rp-rail-sublist.is-level-3 {
   margin: 1px 0 4px 14px;
   padding-left: 8px;
+  border-left: 1px solid rgba(30, 27, 24, 0.09);
   border-left: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
   gap: 1px;
 }
@@ -21888,6 +22402,7 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
   transition: background 0.12s ease, color 0.12s ease;
 }
 .rp-rail-leaf:hover {
+  background: rgba(30, 27, 24, 0.05);
   background: color-mix(in srgb, var(--ink) 5%, transparent);
   color: var(--ink);
 }
@@ -21964,7 +22479,12 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
   gap: 12px;
   padding: 18px 22px;
   min-height: 280px;
+  border: 1px solid rgba(136, 54, 34, 0.29);
   border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line));
+  background:
+    radial-gradient(circle at 50% 10%, rgba(183, 66, 39, 0.08), transparent 56%),
+    radial-gradient(rgba(30, 27, 24, 0.08) 1px, transparent 1px),
+    var(--surface);
   background:
     radial-gradient(circle at 50% 10%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 56%),
     radial-gradient(color-mix(in srgb, var(--ink) 8%, transparent) 1px, transparent 1px),
@@ -21991,6 +22511,7 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
   justify-content: center;
   color: var(--accent);
   background: var(--paper);
+  box-shadow: 0 4px 14px rgba(183, 66, 39, 0.1);
   box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 10%, transparent);
 }
 .sc-plan-emblem::before {
@@ -21998,6 +22519,7 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
   position: absolute;
   inset: -4px;
   border-radius: 50%;
+  border: 1px dashed rgba(183, 66, 39, 0.3);
   border: 1px dashed color-mix(in srgb, var(--accent) 30%, transparent);
   animation: scPlanOrbit 14s linear infinite;
   pointer-events: none;
@@ -22046,6 +22568,7 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
 .sc-plan-engine-pill {
   background: var(--accent-soft);
   color: var(--accent-text);
+  border: 1px solid rgba(183, 66, 39, 0.24);
   border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
 }
 .sc-plan-elapsed {
@@ -22057,8 +22580,10 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
   margin: 0;
   max-width: 660px;
   padding: 6px 12px;
+  border-left: 3px solid rgba(183, 66, 39, 0.55);
   border-left: 3px solid color-mix(in srgb, var(--accent) 55%, transparent);
   border-radius: 0 8px 8px 0;
+  background: #f7f4ee;
   background: color-mix(in srgb, var(--paper) 88%, var(--surface));
   color: var(--ink-muted);
   font-size: 12px;
@@ -22078,6 +22603,7 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
   padding: 7px 9px;
   border-radius: 10px;
   border: 1px solid var(--line);
+  background: #fdfbf7;
   background: color-mix(in srgb, var(--surface) 82%, var(--paper));
   text-align: left;
   opacity: 0.62;
@@ -22085,12 +22611,16 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
 }
 .sc-plan-step.is-done {
   opacity: 0.88;
+  border-color: rgba(147, 57, 35, 0.34);
   border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
 }
 .sc-plan-step.is-active {
   opacity: 1;
+  border-color: rgba(167, 62, 37, 0.54);
   border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+  background: #faf0ea;
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  box-shadow: 0 4px 14px rgba(183, 66, 39, 0.1);
   box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 10%, transparent);
 }
 .sc-plan-step-dot {
@@ -22116,6 +22646,7 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
+  box-shadow: 0 0 0 3px rgba(183, 66, 39, 0.18);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
   animation: scPlanPulse 1.8s ease-in-out infinite;
 }
@@ -22175,6 +22706,7 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
   width: 6px;
   height: 6px;
   border-radius: 50%;
+  background: rgba(183, 66, 39, 0.65);
   background: color-mix(in srgb, var(--accent) 65%, transparent);
   animation: scPlanPulse 1.8s ease-in-out infinite;
   animation-delay: calc(var(--card-i, 0) * -0.45s);
@@ -22182,6 +22714,7 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
 .sc-plan-sketch-canvas {
   border-radius: 8px;
   background: var(--surface);
+  border: 1px dashed rgba(30, 27, 24, 0.16);
   border: 1px dashed color-mix(in srgb, var(--ink) 16%, transparent);
   padding: 5px;
   display: grid;
@@ -22191,6 +22724,7 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
   width: 100%;
   height: auto;
   max-height: 64px;
+  color: rgba(30, 27, 24, 0.56);
   color: color-mix(in srgb, var(--ink) 56%, transparent);
 }
 .sc-sketch-stroke {
@@ -22222,6 +22756,12 @@ dialog.modal.modal-picker.modal-ref-picker-studio {
   height: 5px;
   width: 100%;
   border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    #efede9 0%,
+    #f3dfd7 50%,
+    #efede9 100%
+  );
   background: linear-gradient(
     90deg,
     color-mix(in srgb, var(--ink) 7%, var(--surface)) 0%,

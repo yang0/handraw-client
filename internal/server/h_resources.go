@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math/rand"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -831,14 +832,27 @@ func (s *Server) filePlugin(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	f, err := os.Open(full)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
 	// Plugin pages run in a sandboxed iframe with no access to the API.
 	// sandbox gives the page an opaque origin even when opened directly, so it
-	// can never read the API token cookie (#171).
+	// can never read the API token cookie (#171, #985).
 	w.Header().Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline' data: blob:; connect-src 'none'; frame-ancestors 'self'; sandbox allow-scripts")
 	if strings.EqualFold(filepath.Ext(full), ".html") {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	}
-	http.ServeFile(w, r, full)
+	// Use http.ServeContent instead of http.ServeFile so */index.html plugin entrypoints
+	// are served directly as 200 OK instead of 301-redirecting to a directory path.
+	http.ServeContent(w, r, filepath.Base(full), info.ModTime(), f)
 }
 
 func sortStyles(list []resources.Style) {

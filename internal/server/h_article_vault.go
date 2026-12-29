@@ -1004,7 +1004,7 @@ func (s *Server) articleVaultWriteFile(w http.ResponseWriter, r *http.Request) (
 			}
 			_ = os.MkdirAll(assetAbsDir, 0o755)
 			fname := fmt.Sprintf("%02d%s", idx, sniffImageExt(b))
-			if wErr := os.WriteFile(filepath.Join(assetAbsDir, fname), b, 0o644); wErr != nil {
+			if wErr := settings.WriteFileAtomic(filepath.Join(assetAbsDir, fname), b); wErr != nil {
 				return ""
 			}
 			writtenImages++
@@ -1060,7 +1060,7 @@ func (s *Server) articleVaultWriteFile(w http.ResponseWriter, r *http.Request) (
 		content = strings.Join(lines, "\n")
 	}
 
-	if err := os.WriteFile(absPath, []byte(content), 0o644); err != nil {
+	if err := settings.WriteFileAtomic(absPath, []byte(content)); err != nil {
 		return nil, err
 	}
 	wroteMarkdown = true
@@ -1259,7 +1259,7 @@ func saveImageBytesToNoteAssets(rootAbs, noteAbs string, raw []byte, srcBaseName
 		return nil, bad("目标图片路径超出文章库范围")
 	}
 	if _, stErr := os.Stat(dstAbs); stErr != nil {
-		if wErr := os.WriteFile(dstAbs, raw, 0o644); wErr != nil {
+		if wErr := settings.WriteFileAtomic(dstAbs, raw); wErr != nil {
 			return nil, wErr
 		}
 	}
@@ -1582,7 +1582,7 @@ func (s *Server) articleVaultDuplicate(w http.ResponseWriter, r *http.Request) (
 	if dstAbs == "" {
 		return nil, bad("无法生成可用的副本文件名")
 	}
-	if err := os.WriteFile(dstAbs, raw, 0o644); err != nil {
+	if err := settings.WriteFileAtomic(dstAbs, raw); err != nil {
 		return nil, bad("复制文件失败：" + err.Error())
 	}
 	invalidateVaultLinkIndex(dir)
@@ -1974,7 +1974,7 @@ func (s *Server) articleVaultImportViral(_ http.ResponseWriter, r *http.Request)
 	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(absPath, []byte(finalMD), 0o644); err != nil {
+	if err := settings.WriteFileAtomic(absPath, []byte(finalMD)); err != nil {
 		return nil, err
 	}
 	invalidateVaultLinkIndex(dir)

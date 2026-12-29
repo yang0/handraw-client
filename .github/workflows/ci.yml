@@ -7,6 +7,20 @@ on:
   workflow_dispatch:
 
 jobs:
+  frontend-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run frontend syntax & pitfalls audit
+        run: |
+          node --experimental-vm-modules .agents/skills/handraw-pitfalls-kb/scripts/audit-pitfalls.mjs web/js/*.js web/js/views/*.js
+          node --experimental-vm-modules .agents/skills/handraw-pitfalls-kb/scripts/audit-pitfalls.mjs --fail-on-colormix web/css/app.css
+      - name: Run frontend Node tests
+        run: node --test tools/*.test.mjs
+
   test-windows:
     runs-on: windows-latest
     steps:

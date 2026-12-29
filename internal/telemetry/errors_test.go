@@ -39,6 +39,25 @@ func TestSanitizeErrorTextAndStack(t *testing.T) {
 	}
 }
 
+func TestSanitizeHandrawTokenPrefixes(t *testing.T) {
+	raw := `auth failed: site=hwt_live_AbC123-xyZ_99- pub=hwp_pub_987654-abc_def clip=hwc_clip_token-42 openai=sk-proj_1234567890abcdefXYZ`
+	got := SanitizeErrorText(raw)
+	for _, secret := range []string{
+		"hwt_live_AbC123-xyZ_99-",
+		"AbC123-xyZ_99",
+		"hwp_pub_987654-abc_def",
+		"987654-abc_def",
+		"hwc_clip_token-42",
+		"clip_token-42",
+		"sk-proj_1234567890abcdefXYZ",
+		"1234567890abcdefXYZ",
+	} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("SanitizeErrorText leaked token fragment %q in %q", secret, got)
+		}
+	}
+}
+
 func TestReportErrorDedupRateLimitAndCrashReplay(t *testing.T) {
 	c := New("0.6.7")
 	c.Enabled = func() bool { return true }
