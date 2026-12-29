@@ -41,19 +41,42 @@ function openWebsite(url) {
   void openURL(url).catch((error) => toast(error.message));
 }
 
-function discoveryCard(item, siteBase, ctx) {
-  let image;
+function discoveryCard(item, siteBase, ctx, { imgRecycleObserver = null } = {}) {
+  let image = null;
+  let mediaWrap = null;
   let absImageUrl = "";
   if (item.image) {
-    const src = new URL(item.image, `${siteBase.replace(/\/+$/, "")}/`);
-    if (src.protocol === "https:" || src.protocol === "http:") {
-      absImageUrl = src.href;
-      const ratio = Math.min(3, Math.max(0.5, Number(item.aspectRatio) || (item.kind === "topic" ? 4 / 3 : 3 / 4)));
-      image = bindRemoteImgRetry(el("img", {
-        class: "discover-image", src: remoteThumb(src.href, 480), alt: "", loading: "lazy", decoding: "async",
-        style: { aspectRatio: `auto ${ratio}` },
-      }), { retries: 2, placeholderText: "图片加载失败 · 点击重试" });
-    }
+    try {
+      const src = new URL(item.image, `${siteBase.replace(/\/+$/, "")}/`);
+      if (src.protocol === "https:" || src.protocol === "http:") {
+        absImageUrl = src.href;
+        const thumbUrl = remoteThumb(src.href, 480);
+        const ratio = Math.min(3, Math.max(0.5, Number(item.aspectRatio) || (item.kind === "topic" ? 4 / 3 : 3 / 4)));
+        image = bindRemoteImgRetry(el("img", {
+          class: "discover-image",
+          src: thumbUrl,
+          alt: "",
+          loading: "lazy",
+          decoding: "async",
+          dataset: { src: thumbUrl, sized: "0" },
+        }), { retries: 2, placeholderText: "图片加载失败 · 点击重试" });
+        mediaWrap = el("div", {
+          class: "discover-media",
+          style: { aspectRatio: String(ratio) },
+        }, image);
+        const lockNaturalRatio = () => {
+          if (image.dataset.sized !== "1" && image.naturalWidth > 0 && image.naturalHeight > 0) {
+            mediaWrap.style.aspectRatio = `${image.naturalWidth} / ${image.naturalHeight}`;
+            image.dataset.sized = "1";
+          }
+        };
+        image.addEventListener("load", lockNaturalRatio);
+        if (image.complete) lockNaturalRatio();
+        if (imgRecycleObserver) {
+          imgRecycleObserver.observe(image);
+        }
+      }
+    } catch {}
   }
   const resource = item.kind === "style" || item.kind === "layout";
   const isInsp = item.kind === "inspiration";
@@ -61,8 +84,8 @@ function discoveryCard(item, siteBase, ctx) {
   const summary = rawSummary.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 110);
   let cardEl = null;
   const buildOriginOpts = () => {
-    const originEl = image || cardEl;
-    const previewImgUrl = image?.currentSrc || image?.getAttribute("src") || "";
+    const originEl = image || mediaWrap || cardEl;
+    const previewImgUrl = image?.currentSrc || image?.getAttribute("src") || image?.dataset?.src || "";
     const natAr = (image && image.naturalWidth > 0 && image.naturalHeight > 0)
       ? (image.naturalWidth / image.naturalHeight)
       : (Number(item.aspectRatio) || 0);
@@ -103,7 +126,7 @@ function discoveryCard(item, siteBase, ctx) {
   const primary = el("a", {
     class: "discover-primary", href: item.href,
     onClick: openCard,
-  }, image, el("div", { class: "style-body" },
+  }, mediaWrap, el("div", { class: "style-body" },
     el("span", { class: "style-code" }, badgeText),
     el("h3", { class: "style-name", title: item.title }, item.title),
     summary ? el("p", { class: "style-traits discover-excerpt" }, summary) : null,
@@ -206,175 +229,426 @@ function mountDiscovery(root, initialBase, ctx) {
 
   function unavailable() {
     stage.appendChild(el("div", { class: "card row muted" }, "暂时无法加载网站内容。",
-      el("button", { type: "button", class: "btn btn-sm", onClick: load }, "重试")));
+      el("button", { type: "button", class: "btn btn-sm", onClick: () => void load({ swr: false }) }, "重试")));
   }
 
-  let io = null;
+  const batchSize = 24;
+  const maxEmptyDedupeHops = 3;
+
+  let seenKeys = new Set();
+  let bufferedItems = [];
+  let currentRev = "";
+  let nextPage = 0;
+  let hasMore = false;
+  let totalItems = 0;
+  let loadingMore = false;
+  let loadMoreError = "";
+  let shownCount = 0;
+  let initialPrefix = [];
+
+  let feedGen = 0;
+  let sentinelObserver = null;
+  let imgRecycleObserver = null;
+  let unmountObserver = null;
   let unsubDiscover = null;
+  let recheckRaf = 0;
   let currentGrid = null;
   let currentSentinel = null;
-  let currentAllItems = [];
-  let currentOffset = 0;
-  let currentTotalItems = 0;
-  let currentHasMore = false;
-  let currentProgressWrap = null;
-  let currentProgressText = null;
-  let currentLoadMoreBtn = null;
+  let currentFooter = null;
+  let currentCtaBar = null;
   let currentCtaSub = null;
   let currentCtaSiteBtn = null;
-  const batchSize = 24;
 
-  function cleanupObservers() {
-    if (io) {
-      io.disconnect();
-      io = null;
+  function itemKey(item) {
+    const kind = item?.kind || "";
+    const id = item?.id ?? "";
+    return id !== "" ? `${kind}:${id}` : `${kind}:${item?.href || item?.title || ""}`;
+  }
+
+  function getScrollRoot() {
+    return document.getElementById("main") || null;
+  }
+
+  function cancelRecheckRaf() {
+    if (recheckRaf) {
+      cancelAnimationFrame(recheckRaf);
+      recheckRaf = 0;
     }
+  }
+
+  function disconnectFeedObservers() {
+    cancelRecheckRaf();
+    if (sentinelObserver) {
+      sentinelObserver.disconnect();
+      sentinelObserver = null;
+    }
+    if (imgRecycleObserver) {
+      imgRecycleObserver.disconnect();
+      imgRecycleObserver = null;
+    }
+  }
+
+  function cleanupDiscoverSub() {
     if (unsubDiscover) {
       unsubDiscover();
       unsubDiscover = null;
     }
   }
 
-  function updateDiscoverFooter() {
-    if (!currentProgressWrap || !currentCtaSub) return;
-    const shown = currentOffset;
-    const loaded = currentAllItems.length;
-    const remainingLocal = Math.max(0, loaded - shown);
-    if (remainingLocal > 0) {
-      currentProgressWrap.hidden = false;
-      if (currentProgressText) {
-        currentProgressText.textContent = `已加载 ${shown} / ${loaded} 条`;
-      }
-      if (currentLoadMoreBtn) {
-        currentLoadMoreBtn.textContent = `继续展开 ${Math.min(batchSize, remainingLocal)} 条`;
-      }
-    } else {
-      currentProgressWrap.hidden = true;
-    }
-    if (currentTotalItems > loaded) {
-      const moreCount = currentTotalItems - loaded;
-      currentCtaSub.textContent = `已为你精选展示 ${loaded} 条，官网还有 ${moreCount}+ 条作品、画风、图型与论坛讨论`;
-    } else if (currentHasMore) {
-      currentCtaSub.textContent = `已展示 ${loaded} 条精选内容，前往官网继续浏览更多作品、画风与论坛讨论`;
-    } else {
-      currentCtaSub.textContent = `已展示 ${loaded} 条精选内容，前往官网浏览全部作品、画风与社区讨论`;
-    }
-    if (currentCtaSiteBtn) {
-      currentCtaSiteBtn.setAttribute("aria-label", `前往官网发现更多（${siteBase}）`);
+  function cleanupAll() {
+    feedGen++;
+    disconnectFeedObservers();
+    cleanupDiscoverSub();
+    if (unmountObserver) {
+      unmountObserver.disconnect();
+      unmountObserver = null;
     }
   }
 
-  function appendDiscoverBatch() {
-    if (!currentGrid) return;
-    const slice = currentAllItems.slice(currentOffset, currentOffset + batchSize);
-    currentOffset += slice.length;
-    slice.forEach((item) => currentGrid.appendChild(discoveryCard(item, siteBase, ctx)));
-    if (currentOffset >= currentAllItems.length) {
-      if (currentSentinel) currentSentinel.hidden = true;
-      if (io) {
-        io.disconnect();
-        io = null;
+  function ensureUnmountObserver() {
+    if (unmountObserver || typeof MutationObserver === "undefined") return;
+    const mainHost = getScrollRoot();
+    if (!mainHost) return;
+    unmountObserver = new MutationObserver(() => {
+      if (!stage.isConnected) {
+        cleanupAll();
       }
-    } else if (currentSentinel) {
-      currentSentinel.hidden = false;
+    });
+    unmountObserver.observe(mainHost, { childList: true });
+  }
+
+  function ensureImgRecycleObserver() {
+    if (imgRecycleObserver || typeof IntersectionObserver === "undefined") return imgRecycleObserver;
+    const scrollRoot = getScrollRoot();
+    imgRecycleObserver = new IntersectionObserver((entries) => {
+      if (!stage.isConnected) {
+        cleanupAll();
+        return;
+      }
+      for (const entry of entries) {
+        const img = entry.target;
+        const url = img.dataset.src || "";
+        if (!url) continue;
+        if (entry.isIntersecting) {
+          if (img.getAttribute("src") !== url) {
+            img.src = url;
+          }
+        } else if (img.dataset.sized === "1" && img.getAttribute("src")) {
+          // Release far-offscreen decoded bitmap while locked .discover-media aspect-ratio holds exact height.
+          img.removeAttribute("src");
+        }
+      }
+    }, { root: scrollRoot, rootMargin: "1400px 0px 1400px 0px" });
+    return imgRecycleObserver;
+  }
+
+  let renderedDiscoverSig = "";
+  let hydratedFromSnap = false;
+  let initialFeedSettled = false;
+
+  function isExhausted() {
+    return initialFeedSettled && !loadingMore && !loadMoreError && bufferedItems.length === 0 && (!hasMore || nextPage < 2);
+  }
+
+  function renderDiscoverFooter() {
+    if (!currentFooter) return;
+    clear(currentFooter);
+
+    if (loadingMore) {
+      if (currentCtaBar) currentCtaBar.hidden = true;
+      currentFooter.appendChild(el("div", { class: "discover-feed-status" },
+        el("span", { class: "discover-feed-dots", "aria-hidden": "true" }, el("i"), el("i"), el("i")),
+        el("span", null, "正在加载更多作品…")
+      ));
+      return;
     }
-    updateDiscoverFooter();
+
+    if (loadMoreError) {
+      if (currentCtaBar) currentCtaBar.hidden = true;
+      currentFooter.appendChild(el("div", { class: "discover-feed-status" },
+        el("span", { class: "muted", title: loadMoreError }, "加载更多失败"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => void fetchNextDiscoverPage(),
+        }, "重试")
+      ));
+      return;
+    }
+
+    if (isExhausted()) {
+      currentFooter.appendChild(el("div", { class: "discover-feed-end" },
+        el("span", null, `— 已浏览全部 ${shownCount} 条 —`)
+      ));
+      if (currentCtaSub) {
+        currentCtaSub.textContent = `已浏览全部 ${shownCount} 条精选内容，前往官网发现更多作品、画风与社区讨论`;
+      }
+      if (currentCtaSiteBtn) {
+        currentCtaSiteBtn.setAttribute("aria-label", `前往官网发现更多（${siteBase}）`);
+      }
+      if (currentCtaBar) currentCtaBar.hidden = false;
+      return;
+    }
+
+    if (currentCtaBar) currentCtaBar.hidden = true;
+  }
+
+  function syncSentinelAndFooter() {
+    const exhausted = isExhausted();
+    if (currentSentinel) {
+      currentSentinel.hidden = exhausted;
+    }
+    if (exhausted && sentinelObserver) {
+      sentinelObserver.disconnect();
+      sentinelObserver = null;
+    }
+    renderDiscoverFooter();
+  }
+
+  function appendCardsToGrid(items) {
+    if (!currentGrid || !items.length) return;
+    const recObs = ensureImgRecycleObserver();
+    const cards = items.map((item) => discoveryCard(item, siteBase, ctx, { imgRecycleObserver: recObs }));
+    currentGrid.append(...cards);
+    shownCount += cards.length;
+  }
+
+  function scheduleSentinelRecheck() {
+    cancelRecheckRaf();
+    if (!stage.isConnected || !currentSentinel || currentSentinel.hidden) return;
+    if (loadingMore || loadMoreError) return;
+    if (bufferedItems.length === 0 && (!initialFeedSettled || !hasMore || nextPage < 2)) return;
+    recheckRaf = requestAnimationFrame(() => {
+      recheckRaf = requestAnimationFrame(() => {
+        recheckRaf = 0;
+        if (!stage.isConnected || !currentSentinel || currentSentinel.hidden) return;
+        if (loadingMore || loadMoreError) return;
+        if (bufferedItems.length === 0 && (!initialFeedSettled || !hasMore || nextPage < 2)) return;
+        const scrollRoot = getScrollRoot();
+        const rootBottom = scrollRoot
+          ? scrollRoot.getBoundingClientRect().bottom
+          : (window.innerHeight || document.documentElement.clientHeight || 0);
+        if (rootBottom <= 0) return;
+        const sentinelRect = currentSentinel.getBoundingClientRect();
+        if (sentinelRect.top <= rootBottom + 720) {
+          drainOrFetchMore();
+        }
+      });
+    });
+  }
+
+  function drainBufferedBatch() {
+    if (!currentGrid || !bufferedItems.length) return false;
+    const slice = bufferedItems.splice(0, batchSize);
+    appendCardsToGrid(slice);
+    loadMoreError = "";
+    syncSentinelAndFooter();
+    scheduleSentinelRecheck();
+    return true;
+  }
+
+  async function fetchNextDiscoverPage() {
+    if (loadingMore || !initialFeedSettled || !hasMore || nextPage < 2) return;
+    if (!stage.isConnected || !currentGrid?.isConnected) return;
+
+    const gen = feedGen;
+    loadingMore = true;
+    loadMoreError = "";
+    renderDiscoverFooter();
+
+    let emptyHops = 0;
+    let appendedAny = false;
+    try {
+      while (gen === feedGen && stage.isConnected && hasMore && nextPage >= 2) {
+        const reqPage = nextPage;
+        const revQuery = currentRev ? `&rev=${encodeURIComponent(currentRev)}` : "";
+        const res = await api("GET", `/api/site/discover?page=${reqPage}${revQuery}`);
+        if (gen !== feedGen || !stage.isConnected) return;
+
+        if (res?.siteBase) siteBase = res.siteBase;
+        currentRev = res?.rev || currentRev;
+        const parsedNext = Number(res?.nextPage) || 0;
+        const validNext = parsedNext > reqPage ? parsedNext : 0;
+        nextPage = validNext;
+        hasMore = Boolean(res?.hasMore && validNext >= 2);
+        totalItems = Math.max(totalItems, Number(res?.totalItems) || 0);
+
+        const rawItems = Array.isArray(res?.items) ? res.items : [];
+        const fresh = [];
+        for (const item of rawItems) {
+          const k = itemKey(item);
+          if (!seenKeys.has(k)) {
+            seenKeys.add(k);
+            fresh.push(item);
+          }
+        }
+
+        if (fresh.length > 0) {
+          const immediate = fresh.slice(0, batchSize);
+          if (fresh.length > batchSize) {
+            bufferedItems.push(...fresh.slice(batchSize));
+          }
+          appendCardsToGrid(immediate);
+          appendedAny = true;
+          break;
+        }
+
+        if (!hasMore || nextPage < 2) break;
+        emptyHops += 1;
+        if (emptyHops >= maxEmptyDedupeHops) break;
+      }
+    } catch (err) {
+      if (gen !== feedGen || !stage.isConnected) return;
+      loadMoreError = err?.message || "网络异常";
+    } finally {
+      if (gen === feedGen && stage.isConnected) {
+        loadingMore = false;
+        syncSentinelAndFooter();
+        if (!loadMoreError && appendedAny) {
+          scheduleSentinelRecheck();
+        }
+      }
+    }
+  }
+
+  function drainOrFetchMore() {
+    if (!stage.isConnected || !currentGrid?.isConnected) return;
+    if (bufferedItems.length > 0) {
+      drainBufferedBatch();
+      return;
+    }
+    if (initialFeedSettled && hasMore && nextPage >= 2 && !loadingMore && !loadMoreError) {
+      void fetchNextDiscoverPage();
+    }
   }
 
   function observeSentinel() {
-    if (io) {
-      io.disconnect();
-      io = null;
+    if (sentinelObserver) {
+      sentinelObserver.disconnect();
+      sentinelObserver = null;
     }
-    if (!currentSentinel || currentOffset >= currentAllItems.length) return;
+    if (!currentSentinel || isExhausted()) return;
     if (typeof IntersectionObserver !== "undefined") {
-      io = new IntersectionObserver((entries) => {
+      const scrollRoot = getScrollRoot();
+      sentinelObserver = new IntersectionObserver((entries) => {
         if (!stage.isConnected) {
-          cleanupObservers();
+          cleanupAll();
           return;
         }
-        if (entries.some((e) => e.isIntersecting)) appendDiscoverBatch();
-      }, { rootMargin: "360px" });
-      io.observe(currentSentinel);
+        if (entries.some((e) => e.isIntersecting)) {
+          drainOrFetchMore();
+        }
+      }, { root: scrollRoot, rootMargin: "0px 0px 720px 0px" });
+      sentinelObserver.observe(currentSentinel);
     } else {
-      while (currentOffset < currentAllItems.length) appendDiscoverBatch();
+      while (bufferedItems.length > 0) {
+        drainBufferedBatch();
+      }
     }
   }
 
-  function renderDiscoverItems(feed) {
-    const nextItems = Array.isArray(feed?.items) ? feed.items : [];
-    const nextTotal = Number(feed?.totalItems) || 0;
-    const nextHasMore = Boolean(feed?.hasMore);
+  function syncFeedMeta(feed, { fromSnap = false } = {}) {
+    currentRev = feed?.rev || currentRev;
+    const parsedNext = Number(feed?.nextPage) || 0;
+    nextPage = parsedNext;
+    hasMore = fromSnap
+      ? Boolean(feed?.hasMore || (Number(feed?.totalItems) || 0) > (Array.isArray(feed?.items) ? feed.items.length : 0))
+      : Boolean(feed?.hasMore && parsedNext >= 2);
+    totalItems = Math.max(totalItems, Number(feed?.totalItems) || 0);
+  }
 
-    // Preserve DOM & scroll position when upgrading a short local snapshot to the full feed (#948).
-    if (
-      currentGrid &&
-      currentGrid.isConnected &&
-      currentAllItems.length > 0 &&
-      nextItems.length >= currentAllItems.length &&
-      !feed?.offline
-    ) {
-      let prefixMatches = true;
-      const checkLen = Math.min(currentAllItems.length, 20);
-      for (let i = 0; i < checkLen; i++) {
-        if (
-          currentAllItems[i].kind !== nextItems[i].kind ||
-          currentAllItems[i].id !== nextItems[i].id ||
-          (currentAllItems[i].title || "") !== (nextItems[i].title || "")
-        ) {
-          prefixMatches = false;
-          break;
-        }
+  function mergeFeedTail(feed) {
+    const nextItems = Array.isArray(feed?.items) ? feed.items : [];
+    for (const item of nextItems) {
+      const k = itemKey(item);
+      if (!seenKeys.has(k)) {
+        seenKeys.add(k);
+        bufferedItems.push(item);
       }
-      if (prefixMatches) {
-        currentAllItems = nextItems;
-        currentTotalItems = nextTotal;
-        currentHasMore = nextHasMore;
-        if (currentOffset >= nextItems.length) {
-          if (currentSentinel) currentSentinel.hidden = true;
-        } else {
-          if (currentSentinel) currentSentinel.hidden = false;
-          observeSentinel();
-        }
-        updateDiscoverFooter();
-        return;
+    }
+    syncFeedMeta(feed);
+    observeSentinel();
+    syncSentinelAndFooter();
+    scheduleSentinelRecheck();
+  }
+
+  function tryUpgradeCurrentGrid(feed) {
+    const nextItems = Array.isArray(feed?.items) ? feed.items : [];
+    if (
+      !currentGrid ||
+      !currentGrid.isConnected ||
+      initialPrefix.length === 0 ||
+      nextItems.length < initialPrefix.length ||
+      feed?.offline
+    ) {
+      return false;
+    }
+    for (let i = 0; i < initialPrefix.length; i++) {
+      if (
+        initialPrefix[i].kind !== nextItems[i].kind ||
+        initialPrefix[i].id !== nextItems[i].id ||
+        (initialPrefix[i].title || "") !== (nextItems[i].title || "")
+      ) {
+        return false;
+      }
+    }
+    mergeFeedTail(feed);
+    return true;
+  }
+
+  function renderDiscoverItems(feed, { fromSnap = false } = {}) {
+    const rawItems = Array.isArray(feed?.items) ? feed.items : [];
+    feedGen++;
+    disconnectFeedObservers();
+    clear(stage);
+
+    seenKeys = new Set();
+    bufferedItems = [];
+    currentRev = "";
+    nextPage = 0;
+    hasMore = false;
+    totalItems = 0;
+    loadingMore = false;
+    loadMoreError = "";
+    shownCount = 0;
+    initialPrefix = [];
+
+    currentGrid = null;
+    currentSentinel = null;
+    currentFooter = null;
+    currentCtaBar = null;
+    currentCtaSub = null;
+    currentCtaSiteBtn = null;
+
+    const deduped = [];
+    for (const item of rawItems) {
+      const k = itemKey(item);
+      if (!seenKeys.has(k)) {
+        seenKeys.add(k);
+        deduped.push(item);
       }
     }
 
-    cleanupObservers();
-    clear(stage);
-    currentGrid = null;
-    currentSentinel = null;
-    currentProgressWrap = null;
-    currentProgressText = null;
-    currentLoadMoreBtn = null;
-    currentCtaSub = null;
-    currentCtaSiteBtn = null;
-    currentAllItems = nextItems;
-    currentOffset = 0;
-    currentTotalItems = nextTotal;
-    currentHasMore = nextHasMore;
-
-    if (!nextItems.length) {
+    if (!deduped.length) {
       if (feed?.offline) unavailable();
       else stage.appendChild(el("p", { class: "muted" }, "暂无发现内容。"));
       return;
     }
+
+    initialPrefix = deduped.slice(0, 20).map((it) => ({
+      kind: it.kind,
+      id: it.id,
+      title: it.title || "",
+    }));
+    bufferedItems = deduped;
+    syncFeedMeta(feed, { fromSnap });
+
     if (feed?.offline) stage.appendChild(el("p", { class: "muted" }, "暂时无法连接网站，正在显示本地缓存。"));
 
+    ensureUnmountObserver();
     currentGrid = masonry({ class: "discover-grid" });
     currentSentinel = el("div", { class: "discover-sentinel", "aria-hidden": "true" });
-
-    currentProgressText = el("span", { class: "muted discover-progress-text" });
-    currentLoadMoreBtn = el("button", {
-      type: "button",
-      class: "btn btn-sm",
-      onClick: () => appendDiscoverBatch(),
-    }, "继续展开");
-    currentProgressWrap = el("div", { class: "discover-progress", hidden: true },
-      currentProgressText,
-      currentLoadMoreBtn
-    );
+    currentFooter = el("div", { class: "discover-feed-footer" });
 
     currentCtaSub = el("p", { class: "discover-cta-sub muted" });
     currentCtaSiteBtn = el("button", {
@@ -382,7 +656,7 @@ function mountDiscovery(root, initialBase, ctx) {
       class: "btn btn-primary discover-cta-btn",
       onClick: () => openWebsite(`${siteBase.replace(/\/+$/, "")}/`),
     }, "前往官网发现更多 ↗");
-    const ctaBar = el("div", { class: "discover-cta card" },
+    currentCtaBar = el("div", { class: "discover-cta card", hidden: true },
       el("div", { class: "discover-cta-copy" },
         el("strong", { class: "discover-cta-title" }, "想看更多社区作品与灵感？"),
         currentCtaSub
@@ -397,17 +671,17 @@ function mountDiscovery(root, initialBase, ctx) {
       )
     );
 
-    stage.append(currentGrid, currentSentinel, currentProgressWrap, ctaBar);
-    appendDiscoverBatch();
+    stage.append(currentGrid, currentSentinel, currentFooter, currentCtaBar);
+    drainBufferedBatch();
     observeSentinel();
   }
 
-  let renderedDiscoverSig = "";
   const initialDiscover = loadHomeSnap().discover;
   if (initialDiscover && Array.isArray(initialDiscover.items) && initialDiscover.items.length) {
     siteBase = initialDiscover.siteBase || siteBase;
     renderedDiscoverSig = discoverSignature(initialDiscover.items);
-    renderDiscoverItems(initialDiscover);
+    hydratedFromSnap = true;
+    renderDiscoverItems(initialDiscover, { fromSnap: true });
   }
 
   async function load({ swr = true } = {}) {
@@ -418,38 +692,60 @@ function mountDiscovery(root, initialBase, ctx) {
       const feed = await api("GET", swr ? "/api/site/discover?swr=1" : "/api/site/discover");
       if (!stage.isConnected) return;
       siteBase = feed.siteBase || siteBase;
-      const nextSig = discoverSignature(feed.items);
-      if (Array.isArray(feed.items) && feed.items.length) {
+      const items = Array.isArray(feed.items) ? feed.items : [];
+      const nextSig = discoverSignature(items);
+      if (items.length) {
         saveHomeSnap({
           discover: {
             siteBase,
+            rev: feed.rev || "",
+            page: Number(feed.page) || 1,
+            nextPage: Number(feed.nextPage) || 0,
+            totalPages: Number(feed.totalPages) || 0,
             totalItems: Number(feed.totalItems) || 0,
             hasMore: Boolean(feed.hasMore),
-            items: feed.items.slice(0, 24),
+            items: items.slice(0, 24),
           },
         });
       }
-      const isExpandFromSnap =
-        currentAllItems.length > 0 &&
-        Array.isArray(feed.items) &&
-        feed.items.length > currentAllItems.length;
-      if (!renderedDiscoverSig || nextSig !== renderedDiscoverSig) {
-        if (isExpandFromSnap || (window.scrollY || 0) < 220 || !renderedDiscoverSig) {
+
+      const wasSnap = hydratedFromSnap;
+      hydratedFromSnap = false;
+      initialFeedSettled = true;
+
+      const mainScrollTop = document.getElementById("main")?.scrollTop || 0;
+      const canRebuildSafely = !renderedDiscoverSig || (mainScrollTop < 220 && shownCount <= batchSize);
+
+      if (wasSnap || !renderedDiscoverSig || nextSig !== renderedDiscoverSig) {
+        if (tryUpgradeCurrentGrid(feed)) {
+          renderedDiscoverSig = nextSig;
+        } else if (canRebuildSafely) {
           renderedDiscoverSig = nextSig;
           renderDiscoverItems(feed);
+        } else if (wasSnap && items.length > 0) {
+          // User already scrolled before the full initial feed arrived and feed rotated:
+          // merge unseen items without wiping the existing DOM (HP-003).
+          mergeFeedTail(feed);
+          renderedDiscoverSig = nextSig;
         }
+      } else {
+        syncFeedMeta(feed);
+        syncSentinelAndFooter();
+        scheduleSentinelRecheck();
       }
+
+      cleanupDiscoverSub();
       if (feed.stale) {
         unsubDiscover = onEvent((msg) => {
           if (!stage.isConnected) {
-            cleanupObservers();
+            cleanupAll();
             return;
           }
           if (msg?.type === "discover_updated") {
-            cleanupObservers();
+            cleanupDiscoverSub();
             // Silently swap in fresh discovery items only when user is still near top
-            // so reading/scrolling further down never jumps unexpectedly (#321).
-            if ((window.scrollY || 0) < 220) {
+            // and has not expanded beyond the initial batch (HP-003, #321, #978).
+            if ((document.getElementById("main")?.scrollTop || 0) < 220 && shownCount <= batchSize) {
               void load({ swr: false });
             }
           }
@@ -457,9 +753,12 @@ function mountDiscovery(root, initialBase, ctx) {
       }
     } catch {
       if (!stage.isConnected) return;
+      initialFeedSettled = true;
       if (!renderedDiscoverSig) {
         clear(stage);
         unavailable();
+      } else {
+        syncSentinelAndFooter();
       }
     }
   }
@@ -1082,7 +1381,7 @@ function mountWindvane(root, initialBase, ctx) {
         saveHomeSnap({ windvane: feed });
       }
       if (refresh || !renderedWindvaneSig || nextSig !== renderedWindvaneSig) {
-        if (refresh || !renderedWindvaneSig || (window.scrollY || 0) < 220) {
+        if (refresh || !renderedWindvaneSig || (document.getElementById("main")?.scrollTop || 0) < 220) {
           renderedWindvaneSig = nextSig;
           renderBriefing(feed);
         }
@@ -1093,7 +1392,7 @@ function mountWindvane(root, initialBase, ctx) {
             cleanupSub();
             return;
           }
-          if (msg?.type === "windvane_updated" && (window.scrollY || 0) < 220) {
+          if (msg?.type === "windvane_updated" && (document.getElementById("main")?.scrollTop || 0) < 220) {
             cleanupSub();
             void load({ swr: false });
           }
