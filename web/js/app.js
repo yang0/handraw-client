@@ -1090,6 +1090,9 @@ async function start() {
     const prevView = currentView;
     currentView = view && view !== "community" ? view : "home";
     currentParams = params || {};
+    if (prevView && prevView !== currentView) {
+      window.dispatchEvent(new CustomEvent("handraw:view-change", { detail: { from: prevView, to: currentView } }));
+    }
     if (prevView && prevView !== currentView && isMainModalOpen()) {
       suspendActiveModalToMemory(prevView);
     }

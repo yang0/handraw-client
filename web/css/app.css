@@ -28653,7 +28653,7 @@ a.brf-rel-title:hover {
 .hqm-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1200;
+  z-index: 1050;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -28947,6 +28947,9 @@ a.brf-rel-title:hover {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 14px 16px;
+}
+.hqm-side-body .insp-prompt-text {
+  max-height: 280px;
 }
 .hqm-content {
   gap: 11px;

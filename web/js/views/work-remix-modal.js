@@ -973,16 +973,6 @@ function fetchInspirationDetail(inspId, { silent = false, force = false } = {}) 
   return p;
 }
 
-export function invalidateWorkDetail(workId) {
-  const id = String(workId || "").trim();
-  if (id) workDetailCache.delete(id);
-}
-
-export function invalidateInspirationDetail(inspId) {
-  const id = String(inspId || "").trim();
-  if (id) inspDetailCache.delete(id);
-}
-
 export function preheatWorkDetail(workId, { image = "", siteBase = "" } = {}) {
   const id = String(workId || "").trim();
   if (!id) return;
@@ -1170,9 +1160,7 @@ function createQuickModalShell(opts = {}) {
   const applyGeometry = () => {
     const m = computeQuickModalMetrics(safeAr, window.innerWidth, window.innerHeight);
     shell.classList.toggle("is-stacked", m.isStacked);
-    shell.style.setProperty("--hqm-h", `${m.modalH}px`);
     shell.style.setProperty("--hqm-side-w", `${m.sideW}px`);
-    shell.style.setProperty("--hqm-media-w", `${m.mediaW}px`);
     shell.style.width = `${m.totalW}px`;
     shell.style.height = `${m.modalH}px`;
   };
@@ -1219,12 +1207,14 @@ function createQuickModalShell(opts = {}) {
       }
     };
 
+    let retried = false;
     hiImg.onload = reveal;
     hiImg.onerror = () => {
       if (closed || slide.hiResUrl !== myHiUrl) return;
-      // Keep crisp preview visible if present; otherwise let retry handler recover.
-      if (!slide.hasPreview) {
-        bindRemoteImgRetry(hiImg, { retries: 2, placeholderText: "图片暂未加载" });
+      if (!retried) {
+        retried = true;
+        const sep = myHiUrl.includes("?") ? "&" : "?";
+        hiImg.src = `${myHiUrl}${sep}_r=${Date.now()}`;
       }
     };
     hiImg.src = myHiUrl;
@@ -1292,7 +1282,7 @@ function createQuickModalShell(opts = {}) {
   });
 
   const preheatNeighbors = (idx) => {
-    const targets = [idx + 1, idx - 1, idx + 2];
+    const targets = [idx, idx + 1, idx - 1, idx + 2];
     for (const t of targets) {
       if (t >= 0 && t < slides.length) {
         const s = slides[t];
@@ -1514,6 +1504,7 @@ function createQuickModalShell(opts = {}) {
     window.removeEventListener("keydown", onKeyDown, true);
     window.removeEventListener("hashchange", onNavChange);
     window.removeEventListener("popstate", onNavChange);
+    window.removeEventListener("handraw:view-change", onNavChange);
     restoreBodyScroll();
     backdrop.remove();
     if (activeQuickModal === controller) {
@@ -1541,6 +1532,7 @@ function createQuickModalShell(opts = {}) {
     window.removeEventListener("keydown", onKeyDown, true);
     window.removeEventListener("hashchange", onNavChange);
     window.removeEventListener("popstate", onNavChange);
+    window.removeEventListener("handraw:view-change", onNavChange);
 
     if (immediate || prefersReducedMotion()) {
       cleanupDOM({ restoreFocus: !immediate });
@@ -1641,6 +1633,7 @@ function createQuickModalShell(opts = {}) {
   window.addEventListener("keydown", onKeyDown, true);
   window.addEventListener("hashchange", onNavChange);
   window.addEventListener("popstate", onNavChange);
+  window.addEventListener("handraw:view-change", onNavChange);
 
   try { shell.focus({ preventScroll: true }); } catch {}
 
@@ -1658,7 +1651,7 @@ function createQuickModalShell(opts = {}) {
       if (webHref) {
         webLinkSlot.appendChild(el("button", {
           type: "button",
-          class: "btn btn-sm hqm-web-btn",
+          class: "btn btn-sm",
           onClick: () => openURL(webHref),
         }, "网页 ↗"));
       }
@@ -1689,12 +1682,6 @@ function createQuickModalShell(opts = {}) {
   };
   activeQuickModal = controller;
   return controller;
-}
-
-export function closeQuickRemixModal(opts = {}) {
-  if (activeQuickModal) {
-    activeQuickModal.close(opts);
-  }
 }
 
 export async function openWorkRemixModal(workId, ctx, opts = {}) {
@@ -2224,6 +2211,7 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
               remixGoBtn.textContent = "✨ 一键带入生图工作台做同款";
             }
           }
+          if (modal.isClosed()) return;
           navigateAway("create", {
             directPrompt: !hasSkill,
             forkOf: hasSkill ? (item.workId || "") : "",
@@ -2346,6 +2334,7 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
           item.commentCount += 1;
         }
         lruSet(inspDetailCache, id, d);
+        if (modal.isClosed()) return;
         inkFeedback("已发布评论", { anchor: commentSubmitBtn, tone: "seal" });
         await loadComments({ force: true });
       } catch (err) {
