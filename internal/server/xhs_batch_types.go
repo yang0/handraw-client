@@ -441,7 +441,7 @@ type BatchVisualConfig struct {
 	ComicGraphicText  bool              `json:"comicGraphicText,omitempty"`
 	ComicNarration    *bool             `json:"comicNarration,omitempty"`    // 漫画分镜旁白全局默认开关 (#335)
 	ComicBubble       *bool             `json:"comicBubble,omitempty"`       // 漫画分镜气泡文字全局默认开关 (#335)
-	CoverVisualAnchor *bool             `json:"coverVisualAnchor,omitempty"` // 以首图成片锚定内页视觉一致性 (#388)
+	CoverVisualAnchor *bool             `json:"coverVisualAnchor,omitempty"` // Deprecated: ignored since #983; kept for backward-compatible JSON deserialization of legacy saved batches.
 	IPRefMode         string            `json:"ipRefMode,omitempty"`         // auto | cover_summary | all | none
 	Refs              []string          `json:"refs,omitempty"`
 	RefSpecs          []generateItemRef `json:"refSpecs,omitempty"`
@@ -610,17 +610,11 @@ type XHSBatchDoc struct {
 	UpdatedAt         string                `json:"updatedAt,omitempty"`
 }
 
-// EffectiveCoverVisualAnchor returns whether P1 cover image should be generated
-// first and passed as a visual style/layout anchor into P2..Pn (#388).
-// Enabled by default for xhs_batch; disabled by default for novel_promo (which uses NovelBible).
+// EffectiveCoverVisualAnchor is deprecated and always returns false (#983).
+// Two-phase P1 cover-anchored generation has been removed in favor of single-phase
+// full-parallel slide generation with text-level SeriesOutline consistency.
 func (b *XHSBatchDoc) EffectiveCoverVisualAnchor() bool {
-	if b == nil {
-		return false
-	}
-	if b.VisualConfig.CoverVisualAnchor != nil {
-		return *b.VisualConfig.CoverVisualAnchor
-	}
-	return NormalizeWorkflowKind(b.WorkflowKind) == WorkflowKindXHSBatch
+	return false
 }
 
 type TopicsTextMeta struct {

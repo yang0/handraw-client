@@ -367,7 +367,7 @@ func TestDownstreamPromptAssemblyAndPreviewAll4Formats(t *testing.T) {
 	// 1. promo_script: existing behavior preserved (no eventMarker in ordered Extra).
 	slPromo := BatchSlidePlan{Index: 0, Layout: "SB-006", CharacterIDs: []string{"lin"}, SceneID: "dock"}
 	bPromo, itPromo := makeBatch(downstreamPromoFixture, []BatchSlidePlan{slPromo, {Index: 1, Layout: "SB-003"}})
-	giPromo := buildSlideGenerateItem(bPromo, itPromo, 0, "")
+	giPromo := buildSlideGenerateItem(bPromo, itPromo, 0)
 	if !giPromo.orderedComicText || strings.Contains(giPromo.Extra, eventMarker) || !strings.Contains(giPromo.Extra, novelSceneFallbackMarker) {
 		t.Fatalf("promo_script generate item mismatch: %+v", giPromo)
 	}
@@ -381,7 +381,7 @@ func TestDownstreamPromptAssemblyAndPreviewAll4Formats(t *testing.T) {
 	slMD0 := BatchSlidePlan{Index: 0, Layout: "SB-006", CharacterIDs: []string{"lin"}, CharacterLooks: map[string]string{"lin": "look_day"}, SceneID: "dock"}
 	slMD2 := BatchSlidePlan{Index: 2, Layout: "SB-007", CharacterIDs: []string{"lin"}, SceneID: "dock"} // action-only page
 	bMD, itMD := makeBatch(downstreamScriptMDFixture, []BatchSlidePlan{slMD0, {Index: 1, Layout: "SB-003"}, slMD2})
-	giMD0 := buildSlideGenerateItem(bMD, itMD, 0, "")
+	giMD0 := buildSlideGenerateItem(bMD, itMD, 0)
 	if !giMD0.orderedComicText {
 		t.Fatalf("script_md P1 must be orderedComicText: %+v", giMD0)
 	}
@@ -402,7 +402,7 @@ func TestDownstreamPromptAssemblyAndPreviewAll4Formats(t *testing.T) {
 		t.Fatalf("script_md P1 visual staging must precede 主题： so it is never printed as text: %q", resMD0.Zh)
 	}
 	// Action-only page (P3) in script_md switches to silent pure-image with visual staging + anchorBlock.
-	giMD2 := buildSlideGenerateItem(bMD, itMD, 2, "")
+	giMD2 := buildSlideGenerateItem(bMD, itMD, 2)
 	if giMD2.orderedComicText || giMD2.Mode != "pure-image" || !strings.Contains(giMD2.Theme, eventMarker) || !strings.Contains(giMD2.Theme, "孤舟缓缓没入浓雾") || !strings.Contains(giMD2.Extra, novelAnchorMarker) {
 		t.Fatalf("script_md action-only page mismatch: %+v", giMD2)
 	}
@@ -414,7 +414,7 @@ func TestDownstreamPromptAssemblyAndPreviewAll4Formats(t *testing.T) {
 	// 3. script_triangle: orderedComicText=true, Extra preserves 【本页主画面，勿印成字】 from △/▲ without printing as text.
 	slTri0 := BatchSlidePlan{Index: 0, Layout: "SB-006", CharacterIDs: []string{"lin"}, SceneID: "dock"}
 	bTri, itTri := makeBatch(downstreamTriangleFixture, []BatchSlidePlan{slTri0, {Index: 1, Layout: "SB-003"}, {Index: 2, Layout: "SB-007"}})
-	giTri0 := buildSlideGenerateItem(bTri, itTri, 0, "")
+	giTri0 := buildSlideGenerateItem(bTri, itTri, 0)
 	if !giTri0.orderedComicText || !strings.Contains(giTri0.Extra, eventMarker) || !strings.Contains(giTri0.Extra, "暴雨拍打木栈道") || strings.Contains(giTri0.Theme, "暴雨拍打木栈道") {
 		t.Fatalf("script_triangle P1 generate item mismatch: %+v", giTri0)
 	}
@@ -433,7 +433,7 @@ func TestDownstreamPromptAssemblyAndPreviewAll4Formats(t *testing.T) {
 		OnScreenDialogues: []SlideOnScreenDialogue{{CharacterID: "lin", CharacterName: "林遥", Line: "船已经开了！"}},
 	}
 	bProse, itProse := makeBatch(downstreamProseFixture, []BatchSlidePlan{slProse0})
-	giProse0 := buildSlideGenerateItem(bProse, itProse, 0, "")
+	giProse0 := buildSlideGenerateItem(bProse, itProse, 0)
 	if giProse0.orderedComicText || !strings.Contains(giProse0.Theme, "暴雨夜青石码头") || !strings.Contains(giProse0.Extra, "船已经开了！") || !strings.Contains(giProse0.Extra, novelAnchorMarker) {
 		t.Fatalf("prose generate item mismatch: %+v", giProse0)
 	}

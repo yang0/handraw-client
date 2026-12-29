@@ -1059,8 +1059,6 @@ func defaultRefRoleDirective(role string) string {
 		return "【借风复刻视觉参考图】请重点继承该参考图的绘画媒介、线条笔触、材质肌理、色彩搭配、光影氛围以及核心角色的画风/外貌气质；但必须按本页画面描述独立重构新构图、动作与文字排版，严禁机械 1:1 像素照搬原图或照抄无关文字"
 	case "借风保构图参考图", "style_ref_preserve_layout":
 		return "【借风保构图视觉参考图】请继承该参考图的绘画媒介、线条笔触、材质肌理、色彩光影，并严格保留原图的宫格分栏数量、画面分区比例、分隔线样式与整体构图骨架；仅按本页画面描述替换或更新各画格内的主体动作与文字内容，严禁将多宫格合并为单幅连续场景"
-	case "首图版式与画风锚点", "cover_style_anchor":
-		return "必须严格继承该首图样片的整体绘画媒介、笔触线条、配色冷暖、纸张肌理、卡片边框留白比例与标题字形排版气质，保持同一套视觉系列统一感；但本页必须独立绘制当前页专属主题与当前页文字，严禁照抄或重复首图中的具体标题文字与主体构图"
 	default:
 		return ""
 	}
@@ -1267,7 +1265,7 @@ func isHighFidelityRefRole(m RunRefMeta) bool {
 }
 
 // isLowFidelityStyleAnchorRef reports whether a reference image metadata entry is
-// purely a cover layout or style/mood anchor that should NOT lock pixels (#970).
+// purely a style/mood anchor that should NOT lock pixels (#970).
 func isLowFidelityStyleAnchorRef(m RunRefMeta) bool {
 	if isHighFidelityRefRole(m) {
 		return false
@@ -1276,7 +1274,6 @@ func isLowFidelityStyleAnchorRef(m RunRefMeta) bool {
 	src := strings.ToLower(strings.TrimSpace(m.Source))
 	hay := role + " " + src
 	for _, tok := range []string{
-		"cover_anchor", "cover_style_anchor", "首图版式与画风锚点",
 		"style", "画风", "风格", "借风复刻",
 	} {
 		if strings.Contains(hay, tok) {
@@ -1288,7 +1285,7 @@ func isLowFidelityStyleAnchorRef(m RunRefMeta) bool {
 
 // resolveItemInputFidelity computes tiered inputFidelity ("high" | "low" | "") for
 // upstream site generation so character/subject/edit refs stay crisp while
-// cover/style-only anchors never freeze composition (#970).
+// style-only anchors never freeze composition (#970).
 func resolveItemInputFidelity(mode string, metas []RunRefMeta, hasEditBase bool) string {
 	if strings.EqualFold(strings.TrimSpace(mode), "edit") || hasEditBase {
 		return "high"
@@ -1494,7 +1491,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 		}
 		for _, it := range body.Items {
 			if len(it.Refs)+len(it.RefSpecs) > 0 {
-				return nil, bad("复刻分页不能附带图片或首图锚点")
+				return nil, bad("复刻分页不能附带参考图片")
 			}
 		}
 	}
@@ -1632,14 +1629,14 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	refreshedCatalogOnce := false
 	for itemIdx, it := range body.Items {
 		if !supportsAnyRef && len(it.RefSpecs) > 0 {
-			// Gracefully drop cover_style_anchor image refs when the selected BYOK model
-			// does not support reference images so text-only image models still succeed (#388).
+			// Gracefully drop optional style-remix image refs when the selected BYOK model
+			// does not support reference images so text-only image models still succeed.
 			var filteredSpecs []generateItemRef
 			var filteredPaths []string
 			droppedAnchor := false
 			for _, sp := range it.RefSpecs {
 				rRole := strings.TrimSpace(sp.Role)
-				if rRole == "首图版式与画风锚点" || rRole == "cover_style_anchor" || rRole == "借风复刻参考图" || rRole == "借风保构图参考图" || rRole == "style_ref_remix" || rRole == "remix_style_ref" || rRole == "style_ref_preserve_layout" {
+				if rRole == "借风复刻参考图" || rRole == "借风保构图参考图" || rRole == "style_ref_remix" || rRole == "remix_style_ref" || rRole == "style_ref_preserve_layout" {
 					droppedAnchor = true
 					continue
 				}

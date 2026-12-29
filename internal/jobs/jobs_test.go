@@ -46,19 +46,19 @@ func TestRunSiteSendsRefSpecsAndTieredInputFidelity(t *testing.T) {
 			wantSource:   "asset",
 		},
 		{
-			name:          "low_fidelity_cover_anchor",
+			name:          "low_fidelity_style_ref",
 			inputFidelity: "low",
 			refSpec: SiteRefSpec{
-				Role:     "首图版式与画风锚点",
-				Note:     "仅继承配色与版式节奏",
-				Label:    "P1 首图样片",
-				Source:   "cover_anchor",
+				Role:     "画风质感",
+				Note:     "仅继承笔触与色彩氛围",
+				Label:    "画风参考图",
+				Source:   "style",
 				Fidelity: "low",
 			},
 			wantFidelity: "low",
-			wantRole:     "首图版式与画风锚点",
-			wantLabel:    "P1 首图样片",
-			wantSource:   "cover_anchor",
+			wantRole:     "画风质感",
+			wantLabel:    "画风参考图",
+			wantSource:   "style",
 		},
 	}
 

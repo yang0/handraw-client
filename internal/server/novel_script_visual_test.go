@@ -43,23 +43,23 @@ func TestNovelScriptEventAndLettering(t *testing.T) {
 	it := BatchTopicItem{SourceExcerpt: flashbackScript, PlanSlides: []BatchSlidePlan{
 		{Role: "cover", Theme: "夜色中的宫殿"}, {Index: 1, Theme: "宫门前的守将"},
 	}}
-	first := buildSlideGenerateItem(b, it, 0, "")
+	first := buildSlideGenerateItem(b, it, 0)
 	if !strings.Contains(first.Theme, orderedComicLetteringGuide) || !strings.Contains(first.Theme, "旁白：「父王坠马被踩死那年，我十一岁。」") || !first.orderedComicText || first.Extra != "" || len(first.Refs) > 0 {
 		t.Fatalf("%+v", first)
 	}
-	second := buildSlideGenerateItem(b, it, 1, "")
+	second := buildSlideGenerateItem(b, it, 1)
 	if strings.Contains(second.Theme+second.Extra, "坠马") || strings.Contains(first.Theme+first.Extra, "守将") {
 		t.Fatal("cross-page leakage")
 	}
 	it.PlanSlides[0].CharacterIDs = []string{"father"}
 	it.PlanSlides[0].ComicNarration = boolPtr(false)
-	muted := buildSlideGenerateItem(b, it, 0, "")
+	muted := buildSlideGenerateItem(b, it, 0)
 	if muted.ComicNarration || !strings.Contains(muted.Theme, "脱离马鞍") || strings.Contains(muted.Extra, "十一岁") || len(muted.Refs) != 1 || muted.Refs[0] != "father.png" {
 		t.Fatalf("%+v", muted)
 	}
 	it.PlanSlides[0].CharacterIDs = nil
 	it.SourceExcerpt = "普通的未分镜小说"
-	legacy := buildSlideGenerateItem(b, it, 0, "")
+	legacy := buildSlideGenerateItem(b, it, 0)
 	if len(legacy.Refs) != 1 || legacy.Refs[0] != "lead.png" || strings.Contains(legacy.Theme, eventMarker) {
 		t.Fatalf("%+v", legacy)
 	}

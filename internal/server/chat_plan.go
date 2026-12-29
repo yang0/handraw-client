@@ -105,7 +105,6 @@ type chatPlanCommon struct {
 	BusinessScene           string   `json:"businessScene"`
 	SeriesTitle             string   `json:"seriesTitle,omitempty"`
 	StoryMode               bool     `json:"storyMode,omitempty"`
-	DisableCoverAnchor      bool     `json:"disableCoverAnchor,omitempty"`
 	SuppressMultiPointCards bool     `json:"suppressMultiPointCards,omitempty"`
 }
 
@@ -1865,7 +1864,6 @@ func parseAndNormalizeChatPlanWithOptions(raw json.RawMessage, p *resources.Pack
 			BusinessScene           string   `json:"businessScene"`
 			SeriesTitle             string   `json:"seriesTitle"`
 			StoryMode               bool     `json:"storyMode"`
-			DisableCoverAnchor      bool     `json:"disableCoverAnchor"`
 			SuppressMultiPointCards bool     `json:"suppressMultiPointCards"`
 		} `json:"common"`
 		Items []struct {
@@ -1985,7 +1983,6 @@ func parseAndNormalizeChatPlanWithOptions(raw json.RawMessage, p *resources.Pack
 			BusinessScene:           strings.TrimSpace(parsed.Common.BusinessScene),
 			SeriesTitle:             seriesTitle,
 			StoryMode:               parsed.Common.StoryMode,
-			DisableCoverAnchor:      parsed.Common.DisableCoverAnchor,
 			SuppressMultiPointCards: parsed.Common.SuppressMultiPointCards,
 		},
 	}
@@ -2118,12 +2115,6 @@ func finalizeChatPlanWithContext(resp *chatPlanResponse, p *resources.Pack, snap
 		anchors, excl := buildCharacterAnchorsFromChoices(fctx.ClarifyChoices, fctx.AssetChars)
 		resp.CharacterAnchors = anchors
 		excludedChars = excl
-		for _, a := range anchors {
-			if (a.Mode == "reuse" || a.Mode == "cast") && strings.TrimSpace(a.RefPath) != "" {
-				resp.Common.DisableCoverAnchor = true
-				break
-			}
-		}
 	}
 
 	// Detect StoryMode (for both single-page and multi-page story/script/comic plans, #980).
@@ -2137,7 +2128,6 @@ func finalizeChatPlanWithContext(resp *chatPlanResponse, p *resources.Pack, snap
 		(sel.Style2 != "" && hasResolvedStyle2 && isRealisticOrMinimalCustomStyle(resolvedStyle2))
 	userChoseCards := fctx.ClarifyChoices != nil && strings.EqualFold(strings.TrimSpace(fctx.ClarifyChoices.StyleCompliance), "cards")
 	if realisticMinimal && sel.Layout == "" && len(sel.Colors) == 0 && !userChoseCards {
-		resp.Common.DisableCoverAnchor = true
 		if !resp.Common.StoryMode {
 			resp.Common.SuppressMultiPointCards = true
 		} else {

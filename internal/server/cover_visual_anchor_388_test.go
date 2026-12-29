@@ -33,7 +33,23 @@ func makeTinyPNGB64(t *testing.T) string {
 	return base64.StdEncoding.EncodeToString(buf.Bytes())
 }
 
-func TestCoverVisualAnchorAndSeriesOutline(t *testing.T) {
+func TestCoverVisualAnchorRemovedAndSeriesOutlinePreserved(t *testing.T) {
+	// 0. Legacy saved SQLite JSON containing "coverVisualAnchor": true must still
+	// deserialize cleanly without errors, and EffectiveCoverVisualAnchor() must always return false (#983).
+	var legacyDoc XHSBatchDoc
+	if err := json.Unmarshal([]byte(`{"id":"legacy_1","workflowKind":"xhs_batch","visualConfig":{"coverVisualAnchor":true,"modelRef":"site:gpt-image-2.6"}}`), &legacyDoc); err != nil {
+		t.Fatalf("legacy coverVisualAnchor JSON must deserialize cleanly: %v", err)
+	}
+	if legacyDoc.VisualConfig.CoverVisualAnchor == nil || !*legacyDoc.VisualConfig.CoverVisualAnchor {
+		t.Fatalf("expected legacy CoverVisualAnchor field retained for JSON compatibility, got %v", legacyDoc.VisualConfig.CoverVisualAnchor)
+	}
+	if legacyDoc.EffectiveCoverVisualAnchor() {
+		t.Fatalf("EffectiveCoverVisualAnchor() must always return false after #983")
+	}
+	if (&XHSBatchDoc{WorkflowKind: WorkflowKindXHSBatch}).EffectiveCoverVisualAnchor() {
+		t.Fatalf("EffectiveCoverVisualAnchor() must return false even when CoverVisualAnchor is nil")
+	}
+
 	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
 	tinyB64 := makeTinyPNGB64(t)
 
@@ -126,15 +142,15 @@ func TestCoverVisualAnchorAndSeriesOutline(t *testing.T) {
 	srv.xhsBatch().SetParentContext(ctx)
 	h := srv.Handler()
 
-	// 1. Run a 3-slide XHS batch topic on a ref-capable model:
-	// Phase 1 must call /v1/images/generations for P1, then Phase 2 must call /v1/images/edits for P2 & P3!
+	// 1. Run a 3-slide XHS batch topic on a ref-capable model (even if legacy coverVisualAnchor:true is sent):
+	// All 3 slides MUST submit in a single parallel run without two-phase P1 serial wait or P1 cover-anchor injection (#983).
 	rrStart := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/start", map[string]any{
-		"title":         "咖啡首图锚定测试",
+		"title":         "咖啡单阶段全并发测试",
 		"gateMode":      "auto",
 		"styleStrategy": "single",
 		"onError":       "pause",
 		"persona":       map[string]any{"name": "咖啡师", "niche": "手冲咖啡"},
-		"visualConfig":  map[string]any{"modelRef": "mockanchor:img-ref", "style1": "FA-001", "resolution": "1k", "ratio": "3:4"},
+		"visualConfig":  map[string]any{"modelRef": "mockanchor:img-ref", "style1": "FA-001", "resolution": "1k", "ratio": "3:4", "coverVisualAnchor": true},
 		"copyConfig":    map[string]any{"platform": "xiaohongshu", "modelRef": "mockanchor:txt-1"},
 		"items": []map[string]any{
 			{"id": "tp_coffee", "topic": "手冲咖啡新手3大避坑", "imageCount": 3, "enabled": true},
@@ -152,29 +168,39 @@ func TestCoverVisualAnchorAndSeriesOutline(t *testing.T) {
 		t.Fatalf("expected item done, got %+v", doneDoc.Items)
 	}
 
+	// Verify single-phase execution: all 3 slides belong to ONE single runID!
+	topicRunID := doneDoc.Items[0].RunID
+	if topicRunID == "" {
+		t.Fatalf("expected non-empty topic runID")
+	}
+	for sIdx, sl := range doneDoc.Items[0].PlanSlides {
+		if sl.ImageRunID != topicRunID {
+			t.Fatalf("slide %d has separate runID %q != topic runID %q (two-phase cover split must be removed)", sIdx, sl.ImageRunID, topicRunID)
+		}
+	}
+	runImgs, err := srv.DB.Images(topicRunID)
+	if err != nil || len(runImgs) != 3 {
+		t.Fatalf("expected single run with all 3 slides submitted in parallel, got len=%d err=%v", len(runImgs), err)
+	}
+
 	mu.Lock()
-	gotEdits := append([]string{}, editPrompts...)
+	allPrompts := append(append([]string{}, genPrompts...), editPrompts...)
 	mu.Unlock()
 
-	if len(gotEdits) != 3 {
-		t.Fatalf("expected 3 image requests (P1 then P2,P3), got %d (%v)", len(gotEdits), callOrder)
+	if len(allPrompts) != 3 {
+		t.Fatalf("expected 3 image requests, got %d (%v)", len(allPrompts), callOrder)
 	}
-	if strings.Contains(gotEdits[0], "严格继承该首图样片") {
-		t.Fatalf("P1 cover must not anchor to itself: %s", gotEdits[0])
-	}
-	if !strings.Contains(gotEdits[0], "【同套系列图文一致性锚点") {
-		t.Fatalf("P1 cover missing SeriesOutline context: %s", gotEdits[0])
-	}
-	for i := 1; i < 3; i++ {
-		if !strings.Contains(gotEdits[i], "严格继承该首图样片") {
-			t.Fatalf("inner slide %d missing cover_style_anchor directive: %s", i, gotEdits[i])
+	for i, pr := range allPrompts {
+		if strings.Contains(pr, "严格继承该首图样片") || strings.Contains(pr, "首图版式与画风锚点") || strings.Contains(pr, "P1 首图样片") {
+			t.Fatalf("slide %d must NOT inject removed P1 cover visual anchor: %s", i, pr)
 		}
-		if !strings.Contains(gotEdits[i], "【同套系列图文一致性锚点") {
-			t.Fatalf("inner slide %d missing SeriesOutline context: %s", i, gotEdits[i])
+		if !strings.Contains(pr, "【同套系列图文一致性锚点") {
+			t.Fatalf("slide %d missing preserved SeriesOutline text context: %s", i, pr)
 		}
 	}
 
-	// 2. Single-slide regenerate on slideIdx=1 (P2) must also attach P1 cover anchor!
+	// 2. Single-slide regenerate on slideIdx=1 (P2) must NOT attach P1 cover anchor,
+	// while still preserving text-level SeriesOutline context.
 	rrRegen := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/batch/"+doneDoc.ID+"/items/tp_coffee/slides/1/generate", map[string]any{})
 	if rrRegen.Code != 200 {
 		t.Fatalf("single slide regenerate failed: %d %s", rrRegen.Code, rrRegen.Body.String())
@@ -182,7 +208,7 @@ func TestCoverVisualAnchorAndSeriesOutline(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		mu.Lock()
-		n := len(editPrompts)
+		n := len(genPrompts) + len(editPrompts)
 		mu.Unlock()
 		if n >= 4 {
 			break
@@ -193,16 +219,24 @@ func TestCoverVisualAnchorAndSeriesOutline(t *testing.T) {
 	regenPrompt := ""
 	if len(editPrompts) >= 4 {
 		regenPrompt = editPrompts[3]
+	} else if len(genPrompts) > 0 {
+		regenPrompt = genPrompts[len(genPrompts)-1]
 	}
 	mu.Unlock()
-	if !strings.Contains(regenPrompt, "严格继承该首图样片") {
-		t.Fatalf("single-slide regenerate on P2 must carry P1 cover anchor, got: %s", regenPrompt)
+	if regenPrompt == "" {
+		t.Fatalf("expected 4th image request from single-slide regenerate")
+	}
+	if strings.Contains(regenPrompt, "严格继承该首图样片") || strings.Contains(regenPrompt, "首图版式与画风锚点") || strings.Contains(regenPrompt, "P1 首图样片") {
+		t.Fatalf("single-slide regenerate on P2 must NOT carry P1 cover anchor, got: %s", regenPrompt)
+	}
+	if !strings.Contains(regenPrompt, "【同套系列图文一致性锚点") {
+		t.Fatalf("single-slide regenerate on P2 missing preserved SeriesOutline context, got: %s", regenPrompt)
 	}
 
-	// 3. Calling /api/generate with cover_style_anchor on a CanRefImage=false model must drop the image ref cleanly and still succeed!
-	sampleCover := filepath.Join(t.TempDir(), "cover.png")
+	// 3. Calling /api/generate with optional style_ref_remix on a CanRefImage=false model must drop the style ref cleanly and still succeed!
+	sampleStyle := filepath.Join(t.TempDir(), "style.png")
 	rawPNG, _ := base64.StdEncoding.DecodeString(tinyB64)
-	_ = os.WriteFile(sampleCover, rawPNG, 0o644)
+	_ = os.WriteFile(sampleStyle, rawPNG, 0o644)
 	rrFallback := doReq(t, h, srv.Token, http.MethodPost, "/api/generate", map[string]any{
 		"mode":          "series",
 		"modelRef":      "mockanchor:img-noref",
@@ -213,8 +247,8 @@ func TestCoverVisualAnchorAndSeriesOutline(t *testing.T) {
 			"style": "FA-001",
 			"ratio": "3:4",
 			"refSpecs": []map[string]any{{
-				"path": sampleCover,
-				"role": "cover_style_anchor",
+				"path": sampleStyle,
+				"role": "style_ref_remix",
 			}},
 		}},
 	})

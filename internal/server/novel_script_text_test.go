@@ -87,9 +87,9 @@ func TestNovelScriptPromptOverrideKeepsCast(t *testing.T) {
 	it := BatchTopicItem{SourceExcerpt: letteringFixture, PlanSlides: []BatchSlidePlan{
 		{Theme: "拍下回执", CharacterIDs: []string{"lin"}, PromptOverride: "窗口特写"},
 	}}
-	item := buildSlideGenerateItem(b, it, 0, "")
+	item := buildSlideGenerateItem(b, it, 0)
 	it.PlanSlides[0].PromptOverride = ""
-	auto := buildSlideGenerateItem(b, it, 0, "")
+	auto := buildSlideGenerateItem(b, it, 0)
 	if !auto.orderedComicText || len(auto.Refs) != 1 || auto.Extra != "" || strings.Contains(auto.Theme, "拍下回执") || strings.Contains(auto.Theme, "浅色风衣") {
 		t.Fatalf("visual details leaked into lettering or reference lost: %+v", auto)
 	}
@@ -139,12 +139,12 @@ func TestNovelScriptPreviewAndGeneration(t *testing.T) {
 		t.Fatalf("single plan lost page settings or script: %+v (%v)", replanned, err)
 	}
 	doc.Items[0].PlanSlides[0].ComicNarration = nil
-	first := buildSlideGenerateItem(&doc, doc.Items[0], 0, "")
+	first := buildSlideGenerateItem(&doc, doc.Items[0], 0)
 	if first.Mode != "pure-image" || !first.SuppressGraphicTextSuffix || strings.Contains(first.Theme, "封面") {
 		t.Fatalf("%+v", first)
 	}
 	doc.VisualConfig.ComicGraphicText = true
-	if on := buildSlideGenerateItem(&doc, doc.Items[0], 0, ""); on.Mode != "graphic-text" || on.SuppressGraphicTextSuffix || !strings.Contains(on.Theme, "啪！") || on.Extra != "" {
+	if on := buildSlideGenerateItem(&doc, doc.Items[0], 0); on.Mode != "graphic-text" || on.SuppressGraphicTextSuffix || !strings.Contains(on.Theme, "啪！") || on.Extra != "" {
 		t.Fatalf("%+v", on)
 	}
 	r.mu.Lock()
@@ -332,7 +332,7 @@ func TestNovelScriptSceneTextFallbackWhenImageMissing(t *testing.T) {
 	}
 
 	// 1. Missing scene image: keep scene text prompt in orderedComicText mode without leaking character appearance.
-	noImg := buildSlideGenerateItem(b, it, 0, "")
+	noImg := buildSlideGenerateItem(b, it, 0)
 	if !noImg.orderedComicText {
 		t.Fatalf("expected orderedComicText=true, got %+v", noImg)
 	}
@@ -364,7 +364,7 @@ func TestNovelScriptSceneTextFallbackWhenImageMissing(t *testing.T) {
 
 	// 3. Present scene image: attach scene ref and skip redundant text fallback in orderedComicText mode.
 	b.NovelBible.Scenes[0].RefSpecs = []generateItemRef{{Path: "hall.png"}}
-	withImg := buildSlideGenerateItem(b, it, 0, "")
+	withImg := buildSlideGenerateItem(b, it, 0)
 	if len(withImg.Refs) != 2 || withImg.Refs[1] != "hall.png" {
 		t.Fatalf("expected scene ref attached, got %+v", withImg.Refs)
 	}
@@ -577,7 +577,7 @@ func TestNovelPromptInlineTakeOverFlags(t *testing.T) {
 			SkipAutoSceneAnchor: true,
 		}},
 	}
-	gi := buildSlideGenerateItem(doc, it, 0, "")
+	gi := buildSlideGenerateItem(doc, it, 0)
 	if !strings.Contains(gi.Extra, "林遥") || !strings.Contains(gi.Extra, "浅色风衣") {
 		t.Fatalf("expected character anchor preserved, got %q", gi.Extra)
 	}
@@ -596,7 +596,7 @@ func TestNovelPromptInlineTakeOverFlags(t *testing.T) {
 			SkipAutoSceneAnchor: true,
 		}},
 	}
-	if giOnly := buildSlideGenerateItem(doc, itSceneOnly, 0, ""); giOnly.Extra != "" {
+	if giOnly := buildSlideGenerateItem(doc, itSceneOnly, 0); giOnly.Extra != "" {
 		t.Fatalf("expected empty Extra for scene-only takeover, got %q", giOnly.Extra)
 	}
 
@@ -612,7 +612,7 @@ func TestNovelPromptInlineTakeOverFlags(t *testing.T) {
 			SkipAutoAnchor: true,
 		}},
 	}
-	if giFull := buildSlideGenerateItem(doc, itFull, 0, ""); giFull.Extra != "" {
+	if giFull := buildSlideGenerateItem(doc, itFull, 0); giFull.Extra != "" {
 		t.Fatalf("expected empty Extra for full anchor takeover, got %q", giFull.Extra)
 	}
 
@@ -627,7 +627,7 @@ func TestNovelPromptInlineTakeOverFlags(t *testing.T) {
 			PromptOverride: novelSceneFallbackMarker + "自改大厅\n\n拍下回执",
 		}},
 	}
-	giMarker := buildSlideGenerateItem(doc, itMarker, 0, "")
+	giMarker := buildSlideGenerateItem(doc, itMarker, 0)
 	if !strings.Contains(giMarker.Extra, "林遥") || strings.Contains(giMarker.Extra, "办事大厅") {
 		t.Fatalf("expected inline scene marker to prevent duplicate scene line, got %q", giMarker.Extra)
 	}
@@ -641,7 +641,7 @@ func TestNovelPromptInlineTakeOverFlags(t *testing.T) {
 			PromptOverride: "正文\n\n" + novelAnchorMarker + "\n- 林遥",
 		}},
 	}
-	if giAM := buildSlideGenerateItem(doc, itAnchorMarker, 0, ""); giAM.Extra != "" {
+	if giAM := buildSlideGenerateItem(doc, itAnchorMarker, 0); giAM.Extra != "" {
 		t.Fatalf("expected inline anchor marker to prevent duplicate anchor block, got %q", giAM.Extra)
 	}
 

@@ -383,7 +383,7 @@ func TestExclusiveStyleWithLayoutOmitsPromptFromSkill(t *testing.T) {
 		{Theme: "旧画面", PromptOverride: revised, Layout: "SC-001"},
 	}}
 	res, err := srv.executeGenerate(context.Background(), generateRequest{
-		Mode: "canvas", ModelRef: "site:seedream-4.5", Items: []generateItem{buildSlideGenerateItem(&doc, it, 0, "")},
+		Mode: "canvas", ModelRef: "site:seedream-4.5", Items: []generateItem{buildSlideGenerateItem(&doc, it, 0)},
 	})
 	if err != nil {
 		t.Fatal(err)

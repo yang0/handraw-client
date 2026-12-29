@@ -1044,9 +1044,6 @@ func TestChatPlanClarifyChoicesSecondTurnAndTextOnlyAnchors(t *testing.T) {
 	if res.CharacterAnchors[1].Mode != "text" || res.CharacterAnchors[1].Appearance != "银边眼镜深灰夹克" {
 		t.Fatalf("unexpected text-only anchor: %+v", res.CharacterAnchors[1])
 	}
-	if !res.Common.DisableCoverAnchor {
-		t.Fatalf("expected common.disableCoverAnchor=true when image-backed character anchor is active")
-	}
 	if len(res.Items[0].Characters) != 1 || res.Items[0].Characters[0] != "小暖" {
 		t.Fatalf("expected excluded character 路人甲 filtered from item 0 characters, got %+v", res.Items[0].Characters)
 	}
@@ -1093,7 +1090,7 @@ func TestChatPlanCustomRealisticMinimalStyleNonTruncationAndGuards(t *testing.T)
 		t.Fatalf("expected selected custom style full constraints in user message, got:\n%s", userMsg)
 	}
 
-	// Finalizer + XHS suite defaults must set DisableCoverAnchor & SuppressMultiPointCards,
+	// Finalizer + XHS suite defaults must set SuppressMultiPointCards,
 	// keep colors empty, and NOT force IG-* card layouts when layout/color are unlocked.
 	resp := &chatPlanResponse{
 		Kind:   "multi",
@@ -1108,8 +1105,8 @@ func TestChatPlanCustomRealisticMinimalStyleNonTruncationAndGuards(t *testing.T)
 	finalizeChatPlanWithOverrides(resp, pack, communityCatalogSnapshot{}, sel, "120平极简客厅装修")
 	ensureXHSSuiteRecipeDefaults(resp, pack, sel, "120平极简客厅装修")
 
-	if !resp.Common.DisableCoverAnchor || !resp.Common.SuppressMultiPointCards {
-		t.Fatalf("expected disableCoverAnchor=true & suppressMultiPointCards=true for realistic/minimal custom style, got %+v", resp.Common)
+	if !resp.Common.SuppressMultiPointCards {
+		t.Fatalf("expected suppressMultiPointCards=true for realistic/minimal custom style, got %+v", resp.Common)
 	}
 	if len(resp.Common.Colors) != 0 {
 		t.Fatalf("expected no forced C-* colors when user did not lock color on minimal custom style, got %v", resp.Common.Colors)
@@ -1141,7 +1138,7 @@ func TestChatPlanCustomRealisticMinimalStyleNonTruncationAndGuards(t *testing.T)
 	}
 }
 
-func TestResolveItemInputFidelityAndXHSBatchCoverAnchorExclusion(t *testing.T) {
+func TestResolveItemInputFidelityAndXHSBatchCharacterRefPreservation(t *testing.T) {
 	if got := resolveItemInputFidelity("edit", nil, false); got != "high" {
 		t.Fatalf("edit mode should resolve to high, got %q", got)
 	}
@@ -1149,15 +1146,10 @@ func TestResolveItemInputFidelityAndXHSBatchCoverAnchorExclusion(t *testing.T) {
 		t.Fatalf("hasEditBase should resolve to high, got %q", got)
 	}
 	if got := resolveItemInputFidelity("series", []RunRefMeta{
-		{Role: "首图版式与画风锚点", Source: "cover_anchor"},
+		{Role: "画风质感", Source: "style"},
 		{Role: "角色长相", Source: "asset"},
 	}, false); got != "high" {
-		t.Fatalf("mixed character + cover anchor should resolve to high, got %q", got)
-	}
-	if got := resolveItemInputFidelity("series", []RunRefMeta{
-		{Role: "首图版式与画风锚点", Source: "cover_anchor"},
-	}, false); got != "low" {
-		t.Fatalf("cover-anchor-only ref should resolve to low, got %q", got)
+		t.Fatalf("mixed character + style ref should resolve to high, got %q", got)
 	}
 	if got := resolveItemInputFidelity("series", []RunRefMeta{
 		{Role: "画风质感", Source: "style"},
@@ -1170,7 +1162,15 @@ func TestResolveItemInputFidelityAndXHSBatchCoverAnchorExclusion(t *testing.T) {
 		t.Fatalf("gallery ref should resolve to high, got %q", got)
 	}
 
-	// Verify xhs_batch_runner skips P1 cover anchor when slide already has a character ref.
+	// Verify slideHasCharacterAssetRef helper remains intact.
+	if !slideHasCharacterAssetRef([]generateItemRef{{Role: "角色长相", Path: "/tmp/ip_char.png"}}) {
+		t.Fatalf("expected slideHasCharacterAssetRef=true for character ref")
+	}
+	if slideHasCharacterAssetRef([]generateItemRef{{Role: "画风质感", Source: "style", Path: "/tmp/style.png"}}) {
+		t.Fatalf("expected slideHasCharacterAssetRef=false for style-only ref")
+	}
+
+	// Verify buildSlideGenerateItem preserves character IP ref without injecting any P1 cover anchor (#983).
 	batchWithChar := &XHSBatchDoc{
 		WorkflowKind: WorkflowKindXHSBatch,
 		VisualConfig: BatchVisualConfig{
@@ -1183,17 +1183,15 @@ func TestResolveItemInputFidelityAndXHSBatchCoverAnchorExclusion(t *testing.T) {
 		Persona: PersonaProfile{IPRefMode: IPRefModeAll},
 	}
 	topic := BatchTopicItem{
-		Topic: "测试角色与首图锚点互斥",
+		Topic: "测试角色参考与单阶段出图",
 		PlanSlides: []BatchSlidePlan{
 			{Role: "cover", Title: "P1", Theme: "封面"},
 			{Role: "body", Title: "P2", Theme: "内页干货"},
 		},
 	}
-	itemWithChar := buildSlideGenerateItem(batchWithChar, topic, 1, "/tmp/p1_cover.png")
-	for _, sp := range itemWithChar.RefSpecs {
-		if sp.Role == "首图版式与画风锚点" || sp.Path == "/tmp/p1_cover.png" {
-			t.Fatalf("P2 with character asset ref must NOT also attach P1 cover anchor: %+v", itemWithChar.RefSpecs)
-		}
+	itemWithChar := buildSlideGenerateItem(batchWithChar, topic, 1)
+	if !slideHasCharacterAssetRef(itemWithChar.RefSpecs) || len(itemWithChar.RefSpecs) != 1 {
+		t.Fatalf("P2 should preserve its single character IP ref, got: %+v", itemWithChar.RefSpecs)
 	}
 
 	batchNoChar := &XHSBatchDoc{
@@ -1203,15 +1201,9 @@ func TestResolveItemInputFidelityAndXHSBatchCoverAnchorExclusion(t *testing.T) {
 			Ratio:    "3:4",
 		},
 	}
-	itemNoChar := buildSlideGenerateItem(batchNoChar, topic, 1, "/tmp/p1_cover.png")
-	foundCover := false
-	for _, sp := range itemNoChar.RefSpecs {
-		if sp.Role == "首图版式与画风锚点" && sp.Path == "/tmp/p1_cover.png" {
-			foundCover = true
-		}
-	}
-	if !foundCover {
-		t.Fatalf("P2 without character ref should still attach P1 cover anchor, got %+v", itemNoChar.RefSpecs)
+	itemNoChar := buildSlideGenerateItem(batchNoChar, topic, 1)
+	if len(itemNoChar.RefSpecs) != 0 || len(itemNoChar.Refs) != 0 {
+		t.Fatalf("P2 without IP/global refs must NOT attach any P1 cover anchor, got specs=%+v refs=%+v", itemNoChar.RefSpecs, itemNoChar.Refs)
 	}
 }
 
