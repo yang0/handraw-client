@@ -380,19 +380,22 @@ func (s *Server) fetchDiscoveryFeed(ctx context.Context, base string) (discovery
 				}
 			}
 			for p := 2; p <= lastPage && len(cards) < discoveryLimit; p++ {
-				if pr, ok := byPage[p]; ok {
-					cards = appendNormalizedDiscoveryCards(cards, base, pr.Items, seen, discoveryLimit)
-					effectiveLastPage = p
-					lastPageHasMore = pr.HasMore
-					if pr.TotalPages > 0 {
-						totalPages = pr.TotalPages
-					}
-					if pr.TotalItems > 0 {
-						totalItems = pr.TotalItems
-					}
-					if r := strings.TrimSpace(pr.Rev); r != "" {
-						rev = r
-					}
+				pr, ok := byPage[p]
+				if !ok {
+					// Stop at contiguous pages so Mode B fetches the missing page next without skipping.
+					break
+				}
+				cards = appendNormalizedDiscoveryCards(cards, base, pr.Items, seen, discoveryLimit)
+				effectiveLastPage = p
+				lastPageHasMore = pr.HasMore
+				if pr.TotalPages > 0 {
+					totalPages = pr.TotalPages
+				}
+				if pr.TotalItems > 0 {
+					totalItems = pr.TotalItems
+				}
+				if r := strings.TrimSpace(pr.Rev); r != "" {
+					rev = r
 				}
 			}
 		}

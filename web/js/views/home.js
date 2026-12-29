@@ -240,7 +240,6 @@ function mountDiscovery(root, initialBase, ctx) {
   let currentRev = "";
   let nextPage = 0;
   let hasMore = false;
-  let totalItems = 0;
   let loadingMore = false;
   let loadMoreError = "";
   let shownCount = 0;
@@ -330,7 +329,7 @@ function mountDiscovery(root, initialBase, ctx) {
         const url = img.dataset.src || "";
         if (!url) continue;
         if (entry.isIntersecting) {
-          if (img.getAttribute("src") !== url) {
+          if (!img.getAttribute("src")) {
             img.src = url;
           }
         } else if (img.dataset.sized === "1" && img.getAttribute("src")) {
@@ -471,7 +470,6 @@ function mountDiscovery(root, initialBase, ctx) {
         const validNext = parsedNext > reqPage ? parsedNext : 0;
         nextPage = validNext;
         hasMore = Boolean(res?.hasMore && validNext >= 2);
-        totalItems = Math.max(totalItems, Number(res?.totalItems) || 0);
 
         const rawItems = Array.isArray(res?.items) ? res.items : [];
         const fresh = [];
@@ -554,7 +552,6 @@ function mountDiscovery(root, initialBase, ctx) {
     hasMore = fromSnap
       ? Boolean(feed?.hasMore || (Number(feed?.totalItems) || 0) > (Array.isArray(feed?.items) ? feed.items.length : 0))
       : Boolean(feed?.hasMore && parsedNext >= 2);
-    totalItems = Math.max(totalItems, Number(feed?.totalItems) || 0);
   }
 
   function mergeFeedTail(feed) {
@@ -607,7 +604,6 @@ function mountDiscovery(root, initialBase, ctx) {
     currentRev = "";
     nextPage = 0;
     hasMore = false;
-    totalItems = 0;
     loadingMore = false;
     loadMoreError = "";
     shownCount = 0;
@@ -727,6 +723,9 @@ function mountDiscovery(root, initialBase, ctx) {
           // merge unseen items without wiping the existing DOM (HP-003).
           mergeFeedTail(feed);
           renderedDiscoverSig = nextSig;
+        } else if (wasSnap) {
+          syncFeedMeta(feed);
+          syncSentinelAndFooter();
         }
       } else {
         syncFeedMeta(feed);
