@@ -143,6 +143,8 @@ type Server struct {
 	remoteNegCache       map[string]remoteNegEntry
 	discoverRefreshMu    sync.Mutex
 	discoverRefreshing   bool
+	discoverPageCacheMu  sync.Mutex
+	discoverPageCache    map[string]discoveryPageCacheEntry
 	windvaneRefreshMu    sync.Mutex
 	windvaneRefreshing   bool
 	activitiesRefreshMu  sync.Mutex
