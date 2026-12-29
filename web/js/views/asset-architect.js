@@ -1,5 +1,5 @@
 import { api, clear, cloneData, closeModal, el, inkFeedback, localImg, onEvent, showModal, toast } from "../api.js";
-import { preflightGeneratePermissions } from "../economy.js";
+import { maybeHandleGenerationPermissionError, preflightGeneratePermissions } from "../economy.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { openReferencePickerModal } from "./ref-picker.js";
@@ -22,6 +22,20 @@ const CHAR_VIEW_OPTS = [
   { key: "full_body", label: "全身 3:4", layout: "", ratio: "3:4", hint: "单人全身立绘定妆照" },
   { key: "headshot", label: "头像 1:1", layout: "", ratio: "1:1", hint: "单人正面半身头像特写" },
 ];
+
+let cachedArchitectLayouts = null;
+window.addEventListener("handraw:custom-resource-saved", () => {
+  cachedArchitectLayouts = null;
+});
+
+async function loadAllLayouts() {
+  if (Array.isArray(cachedArchitectLayouts) && cachedArchitectLayouts.length) {
+    return cachedArchitectLayouts;
+  }
+  const res = await api("GET", "/api/resources/layouts").catch(() => ({ items: [] }));
+  cachedArchitectLayouts = Array.isArray(res?.items) ? res.items : [];
+  return cachedArchitectLayouts;
+}
 
 function findStyle(styles, id) {
   const key = String(id || "").trim().toUpperCase();
@@ -668,10 +682,11 @@ export async function openAssetArchitect({
   const isInline = Boolean(hostEl);
   const isAppend = Boolean(targetKit && !targetKit.isDefaultInbox);
   const sessionKey = architectSessionKey(targetKit);
-  const [modRes, createMod, kitsRes] = await Promise.all([
+  const [modRes, createMod, kitsRes, layouts] = await Promise.all([
     api("GET", "/api/models").catch(() => ({})),
     import("./create.js").catch(() => ({})),
     isAppend ? Promise.resolve({ items: [] }) : api("GET", "/api/asset-kits").catch(() => ({ items: [] })),
+    loadAllLayouts().catch(() => []),
   ]);
   const userKits = (Array.isArray(kitsRes?.items) ? kitsRes.items : []).filter((k) => k && !k.isDefaultInbox && k.id);
   const savedImgModel = readModelPref("asset_architect", "image") || readModelPref("studio", "image") || "";
@@ -958,6 +973,17 @@ export async function openAssetArchitect({
       if (myEpoch !== st.epoch) return;
       st.genState.set(item.tempId, { ...st.genState.get(item.tempId), kind, item, status: "error", error: e?.message || "生成失败" });
       triggerPaint();
+      if (!st._permHandledEpoch || st._permHandledEpoch !== myEpoch) {
+        if (maybeHandleGenerationPermissionError(e, {
+          stacked: true,
+          styles,
+          layouts,
+          actionLabel: "解锁并重新生成定妆图",
+          onRetry: () => { void submitOneVisualItem(kitId, { kind, item }); },
+        })) {
+          st._permHandledEpoch = myEpoch;
+        }
+      }
     }
   }
 
@@ -1078,10 +1104,13 @@ export async function openAssetArchitect({
         layout: kind === "character" && (!item.portraitView || item.portraitView === "three_view" || item.portraitView === "four_view") ? "IP-002" : "",
       }));
       if (preflightGeneratePermissions({
+        model: st.imageModelRef || modRes?.defaultModel || "",
         modelRef: st.imageModelRef || modRes?.defaultModel || "",
         items: checkItems,
         styles,
-        layouts: [],
+        layouts,
+        stacked: true,
+        imageCount: visuals.length,
         actionLabel: `解锁并批量生成 ${visuals.length} 张定妆图`,
         onUnlocked: () => { void commitDraft({ generateImages: true }); },
       })) {
@@ -1131,8 +1160,17 @@ export async function openAssetArchitect({
     } catch (e) {
       if (myEpoch !== st.epoch) return;
       st.committing = false;
-      toast(e?.message || "保存资产失败", { type: "error" });
       triggerPaint();
+      if (maybeHandleGenerationPermissionError(e, {
+        stacked: true,
+        styles,
+        layouts,
+        actionLabel: `解锁并批量生成 ${visuals.length} 张定妆图`,
+        onRetry: () => { void commitDraft({ generateImages: true }); },
+      })) {
+        return;
+      }
+      toast(e?.message || "保存资产失败", { type: "error" });
     }
   }
 
@@ -1737,6 +1775,7 @@ export function mountAssetBlueprintWorkbench(hostEl, {
     epoch: 0,
     draft,
     styles: Array.isArray(styles) && styles.length ? [...styles] : [],
+    layouts: Array.isArray(cachedArchitectLayouts) ? [...cachedArchitectLayouts] : [],
     userKits: [],
     targetKitId: "",
     selectedStyleId: draft.defaultStyleId || "",
@@ -2011,6 +2050,17 @@ export function mountAssetBlueprintWorkbench(hostEl, {
       if (disposed || myEpoch !== st.epoch) return;
       st.genState.set(item.tempId, { ...st.genState.get(item.tempId), kind, item, status: "error", error: e?.message || "生成失败" });
       paint();
+      if (!st._permHandledEpoch || st._permHandledEpoch !== myEpoch) {
+        if (maybeHandleGenerationPermissionError(e, {
+          stacked: true,
+          styles: st.styles,
+          layouts: st.layouts,
+          actionLabel: "解锁并重新生成定妆图",
+          onRetry: () => { void submitOneVisualItem(kitId, { kind, item }); },
+        })) {
+          st._permHandledEpoch = myEpoch;
+        }
+      }
     }
   }
 
@@ -2101,15 +2151,21 @@ export function mountAssetBlueprintWorkbench(hostEl, {
     }
     const styleId = st.selectedStyleId || st.draft.defaultStyleId || "";
     if (generateImages && visuals.length > 0) {
+      if (!st.layouts.length) {
+        st.layouts = await loadAllLayouts().catch(() => []);
+      }
       const checkItems = visuals.map(({ kind, item }) => ({
         style: (kind === "character" && item.styleId) ? item.styleId : styleId,
         layout: kind === "character" && (!item.portraitView || item.portraitView === "three_view" || item.portraitView === "four_view") ? "IP-002" : "",
       }));
       if (preflightGeneratePermissions({
+        model: st.imageModelRef || st.modRes?.defaultModel || "",
         modelRef: st.imageModelRef || st.modRes?.defaultModel || "",
         items: checkItems,
         styles: st.styles,
-        layouts: [],
+        layouts: st.layouts,
+        stacked: true,
+        imageCount: visuals.length,
         actionLabel: `解锁并批量生成 ${visuals.length} 张定妆图`,
         onUnlocked: () => { void commitDraft({ generateImages: true }); },
       })) {
@@ -2162,8 +2218,17 @@ export function mountAssetBlueprintWorkbench(hostEl, {
     } catch (e) {
       if (disposed || myEpoch !== st.epoch) return;
       st.committing = false;
-      toast(e?.message || "保存资产失败", { type: "error" });
       paint();
+      if (maybeHandleGenerationPermissionError(e, {
+        stacked: true,
+        styles: st.styles,
+        layouts: st.layouts,
+        actionLabel: `解锁并批量生成 ${visuals.length} 张定妆图`,
+        onRetry: () => { void commitDraft({ generateImages: true }); },
+      })) {
+        return;
+      }
+      toast(e?.message || "保存资产失败", { type: "error" });
     }
   }
 
@@ -2457,19 +2522,21 @@ export function mountAssetBlueprintWorkbench(hostEl, {
   // Initial synchronous render
   paint();
 
-  // Async hydrate: kits, styles (if missing or missing selectedStyleId), models, and grouped image model picker.
+  // Async hydrate: kits, styles (if missing or missing selectedStyleId), layouts, models, and grouped image model picker.
   Promise.all([
     api("GET", "/api/asset-kits").catch(() => ({ items: [] })),
     api("GET", "/api/models").catch(() => ({})),
     import("./create.js").catch(() => ({})),
     st.styles.length ? Promise.resolve(st.styles) : loadAllStyles().catch(() => []),
-  ]).then(async ([kitsRes, modRes, createMod, loadedStyles]) => {
+    st.layouts.length ? Promise.resolve(st.layouts) : loadAllLayouts().catch(() => []),
+  ]).then(async ([kitsRes, modRes, createMod, loadedStyles, loadedLayouts]) => {
     if (disposed) return;
     st.userKits = (Array.isArray(kitsRes?.items) ? kitsRes.items : []).filter((k) => k && !k.isDefaultInbox && k.id);
     st.modRes = modRes || {};
     st.createMod = createMod || null;
     if (!st.modelRef) st.modelRef = st.modRes?.sceneModels?.canvas || st.modRes?.defaultTextModel || "";
     if (!st.imageModelRef) st.imageModelRef = st.modRes?.defaultModel || "";
+    if (Array.isArray(loadedLayouts) && loadedLayouts.length) st.layouts = loadedLayouts;
     if (Array.isArray(loadedStyles) && loadedStyles.length) {
       st.styles = loadedStyles;
       if (st.selectedStyleId && !findStyle(st.styles, st.selectedStyleId)) {

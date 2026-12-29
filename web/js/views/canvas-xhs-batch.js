@@ -1,7 +1,7 @@
 import { api, clear, closeModal, confirmModal, copyText, el, imgCacheKey, inkFeedback, localImg, packImg, pulseAnchor, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { openPublishModal } from "./publish-modal.js";
-import { preflightGeneratePermissions } from "../economy.js";
+import { maybeHandleGenerationPermissionError, preflightGeneratePermissions } from "../economy.js";
 import { openSharedSkillPickerModal } from "../skills-ui.js";
 import { extractVideoConfigFromNode } from "./canvas-novel-video.js";
 import { openCustomLayoutStrategyModal, presetToCustomLayoutStrategy, summarizeCustomLayoutStrategy } from "./layout-strategy-modal.js";
@@ -333,6 +333,7 @@ export function createXhsBatchController({
   let drawerLastAutoCanaryBatchId = "";
   let drawerLastAutoPlanReviewBatchId = "";
   let lastAutoStudioKey = "";
+  const handledPauseErrorKeys = new Set();
   const replanning = new Map();
   let activeReviewStudio = null; // { batchId, refreshFromServer, close }
   let slideReviewModalOpen = false;
@@ -1770,6 +1771,37 @@ export function createXhsBatchController({
     return [wrap];
   }
 
+  function buildTopicPermissionCheckItems(batch, topicItem, slideIdx = -1) {
+    const out = [];
+    const vc = batch?.visualConfig || {};
+    const baseStyle = topicItem?.resolvedStyle || topicItem?.styleOverride || vc.style1 || "";
+    const baseStyle2 = vc.style2 || "";
+    const baseLayout = vc.layout || "";
+    const slides = Array.isArray(topicItem?.planSlides) ? topicItem.planSlides : [];
+    if (slideIdx >= 0 && slides[slideIdx]) {
+      const sl = slides[slideIdx];
+      out.push({
+        style: sl.style || sl.style1 || baseStyle,
+        style2: sl.style2 || baseStyle2,
+        layout: sl.layout || baseLayout,
+      });
+      return out;
+    }
+    if (slides.length) {
+      for (const sl of slides) {
+        out.push({
+          style: sl?.style || sl?.style1 || baseStyle,
+          style2: sl?.style2 || baseStyle2,
+          layout: sl?.layout || baseLayout,
+        });
+      }
+    }
+    if (baseStyle || baseStyle2 || baseLayout) {
+      out.push({ style: baseStyle, style2: baseStyle2, layout: baseLayout });
+    }
+    return out;
+  }
+
   function buildBatchPermissionCheckItems(payload) {
     const out = [];
     const lay = payload.visualConfig?.layout || "";
@@ -1891,6 +1923,19 @@ export function createXhsBatchController({
         toast(opts.planOnly ? "正在规划分镜，完成后进入审片台" : node?.type === "novel_director" ? "小说推文工作流已启动" : "批量小红书任务已启动");
       }
     } catch (e) {
+      if (maybeHandleGenerationPermissionError(e, {
+        stacked: true,
+        styles: catalog?.styles || [],
+        layouts: catalog?.layouts || [],
+        resolution: payload.visualConfig?.resolution || "1k",
+        actionLabel: "解锁并启动批跑",
+        onRetry: () => {
+          renderWorkspace();
+          void startOrSyncBatch(node, opts);
+        },
+      })) {
+        return;
+      }
       toast(e.message || "启动批跑失败");
     }
   }
@@ -2220,9 +2265,21 @@ export function createXhsBatchController({
           }
         }
       } catch (e) {
-        toast(e?.message || "启动定额连做失败");
         submitting = false;
         syncDynamicSummary();
+        if (maybeHandleGenerationPermissionError(e, {
+          stacked: true,
+          styles: catalog?.styles || [],
+          layouts: catalog?.layouts || [],
+          actionLabel: `解锁并连做 ${curCount} 篇`,
+          onRetry: () => {
+            renderWorkspace();
+            void handleStart();
+          },
+        })) {
+          return;
+        }
+        toast(e?.message || "启动定额连做失败");
       }
     };
 
@@ -2326,6 +2383,18 @@ export function createXhsBatchController({
       toast("已同步最新配置并从断点继续执行");
       renderWorkspace();
     } catch (e) {
+      if (maybeHandleGenerationPermissionError(e, {
+        stacked: true,
+        styles: catalog?.styles || [],
+        layouts: catalog?.layouts || [],
+        actionLabel: "解锁并继续批跑",
+        onRetry: () => {
+          renderWorkspace();
+          void resumeBatch(batchId, node);
+        },
+      })) {
+        return;
+      }
       toast(e.message || "续跑失败");
     }
   }
@@ -4584,6 +4653,23 @@ export function createXhsBatchController({
         toast(`请先填写 P${sIdx + 1} 的本页主题`);
         return;
       }
+      const b = getBatch();
+      if (preflightGeneratePermissions({
+        model: b.visualConfig?.modelRef || "",
+        modelRef: b.visualConfig?.modelRef || "",
+        items: buildTopicPermissionCheckItems(b, cur, sIdx),
+        styles: catalog?.styles || [],
+        layouts: catalog?.layouts || [],
+        stacked: true,
+        imageCount: 1,
+        actionLabel: `解锁并生成 P${sIdx + 1}`,
+        onUnlocked: () => {
+          renderWorkspace();
+          void triggerSingleSlideGenerate(cur, sIdx);
+        },
+      })) {
+        return;
+      }
       const key = `${cur.id}:${sIdx}`;
       if (generatingSlideKeys.has(key) || planningSlideKeys.has(key)) return;
       generatingSlideKeys.add(key);
@@ -4610,7 +4696,16 @@ export function createXhsBatchController({
         }
         toast(`已提交 P${sIdx + 1} 单张出图`);
       } catch (e) {
-        toast(e.message || "提交单张出图失败");
+        if (!maybeHandleGenerationPermissionError(e, {
+          stacked: true,
+          styles: catalog?.styles || [],
+          layouts: catalog?.layouts || [],
+          resolution: b.visualConfig?.resolution || "1k",
+          actionLabel: `解锁并生成 P${sIdx + 1}`,
+          onRetry: () => { void triggerSingleSlideGenerate(cur, sIdx); },
+        })) {
+          toast(e.message || "提交单张出图失败");
+        }
       } finally {
         generatingSlideKeys.delete(key);
         if (!closed) {
@@ -4647,8 +4742,25 @@ export function createXhsBatchController({
     };
 
     const triggerSingleTopicRun = async (cur, { redraw = false } = {}) => {
-      if (getBatch().status === "running") {
+      const b = getBatch();
+      if (b.status === "running") {
         toast("批量任务正在运行中，请先暂停后再执行单篇出图");
+        return;
+      }
+      if (preflightGeneratePermissions({
+        model: b.visualConfig?.modelRef || "",
+        modelRef: b.visualConfig?.modelRef || "",
+        items: buildTopicPermissionCheckItems(b, cur),
+        styles: catalog?.styles || [],
+        layouts: catalog?.layouts || [],
+        stacked: true,
+        imageCount: Math.max(1, Number(cur.imageCount || cur.planSlides?.length || 1)),
+        actionLabel: `解锁并出图第 ${(cur.index ?? 0) + 1} 篇`,
+        onUnlocked: () => {
+          renderWorkspace();
+          void triggerSingleTopicRun(cur, { redraw });
+        },
+      })) {
         return;
       }
       if (dirtyTopicIds.size > 0) {
@@ -4670,7 +4782,16 @@ export function createXhsBatchController({
         paintAll();
         scheduleStudioPoll();
       } catch (e) {
-        toast(e.message || "启动单篇出图失败");
+        if (!maybeHandleGenerationPermissionError(e, {
+          stacked: true,
+          styles: catalog?.styles || [],
+          layouts: catalog?.layouts || [],
+          resolution: b.visualConfig?.resolution || "1k",
+          actionLabel: `解锁并出图第 ${(cur.index ?? 0) + 1} 篇`,
+          onRetry: () => { void triggerSingleTopicRun(cur, { redraw }); },
+        })) {
+          toast(e.message || "启动单篇出图失败");
+        }
       }
     };
 
@@ -6623,12 +6744,38 @@ export function createXhsBatchController({
           type: "button",
           class: "btn btn-sm",
           onClick: async () => {
-            try {
-              await syncCanvasConfigToBatch();
-              await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(selectedItem.id)}/retry`, { stage: "images" });
-              toast(`已同步最新配置并补跑第 ${idx + 1} 篇失败图片`);
-              renderDrawer();
-            } catch (e) { toast(e.message); }
+            const retryImages = async () => {
+              if (preflightGeneratePermissions({
+                model: batch.visualConfig?.modelRef || "",
+                modelRef: batch.visualConfig?.modelRef || "",
+                items: buildTopicPermissionCheckItems(batch, selectedItem),
+                styles: catalog?.styles || [],
+                layouts: catalog?.layouts || [],
+                stacked: true,
+                actionLabel: `解锁并补跑第 ${idx + 1} 篇失败图片`,
+                onUnlocked: () => { void retryImages(); },
+              })) {
+                return;
+              }
+              try {
+                await syncCanvasConfigToBatch();
+                await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(selectedItem.id)}/retry`, { stage: "images" });
+                toast(`已同步最新配置并补跑第 ${idx + 1} 篇失败图片`);
+                renderDrawer();
+              } catch (e) {
+                if (!maybeHandleGenerationPermissionError(e, {
+                  stacked: true,
+                  styles: catalog?.styles || [],
+                  layouts: catalog?.layouts || [],
+                  resolution: batch.visualConfig?.resolution || "1k",
+                  actionLabel: `解锁并补跑第 ${idx + 1} 篇失败图片`,
+                  onRetry: () => { void retryImages(); },
+                })) {
+                  toast(e.message);
+                }
+              }
+            };
+            await retryImages();
           },
         }, "↻ 重跑失败图") : null,
         (!isRunning && selectedItem.runId && ["done", "partial", "copy_failed"].includes(selectedItem.status)) ? el("button", {
@@ -6647,12 +6794,38 @@ export function createXhsBatchController({
           type: "button",
           class: "btn btn-sm",
           onClick: async () => {
-            try {
-              await syncCanvasConfigToBatch();
-              await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(selectedItem.id)}/retry`, { stage: "all" });
-              toast(`已同步最新配置并重置第 ${idx + 1} 篇`);
-              renderDrawer();
-            } catch (e) { toast(e.message); }
+            const retryAll = async () => {
+              if (preflightGeneratePermissions({
+                model: batch.visualConfig?.modelRef || "",
+                modelRef: batch.visualConfig?.modelRef || "",
+                items: buildTopicPermissionCheckItems(batch, selectedItem),
+                styles: catalog?.styles || [],
+                layouts: catalog?.layouts || [],
+                stacked: true,
+                actionLabel: `解锁并重做第 ${idx + 1} 篇`,
+                onUnlocked: () => { void retryAll(); },
+              })) {
+                return;
+              }
+              try {
+                await syncCanvasConfigToBatch();
+                await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(selectedItem.id)}/retry`, { stage: "all" });
+                toast(`已同步最新配置并重置第 ${idx + 1} 篇`);
+                renderDrawer();
+              } catch (e) {
+                if (!maybeHandleGenerationPermissionError(e, {
+                  stacked: true,
+                  styles: catalog?.styles || [],
+                  layouts: catalog?.layouts || [],
+                  resolution: batch.visualConfig?.resolution || "1k",
+                  actionLabel: `解锁并重做第 ${idx + 1} 篇`,
+                  onRetry: () => { void retryAll(); },
+                })) {
+                  toast(e.message);
+                }
+              }
+            };
+            await retryAll();
           },
         }, "🔄 整篇重做") : null
       );
@@ -6791,12 +6964,38 @@ export function createXhsBatchController({
                   title: "补跑失败图片",
                   onClick: async (e) => {
                     e.stopPropagation();
-                    try {
-                      await syncCanvasConfigToBatch();
-                      await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(it.id)}/retry`, { stage: "images" });
-                      toast(`已同步最新配置并补跑第 ${idx + 1} 篇失败图片`);
-                      renderDrawer();
-                    } catch (err) { toast(err.message); }
+                    const quickRetry = async () => {
+                      if (preflightGeneratePermissions({
+                        model: batch.visualConfig?.modelRef || "",
+                        modelRef: batch.visualConfig?.modelRef || "",
+                        items: buildTopicPermissionCheckItems(batch, it),
+                        styles: catalog?.styles || [],
+                        layouts: catalog?.layouts || [],
+                        stacked: true,
+                        actionLabel: `解锁并补跑第 ${idx + 1} 篇失败图片`,
+                        onUnlocked: () => { void quickRetry(); },
+                      })) {
+                        return;
+                      }
+                      try {
+                        await syncCanvasConfigToBatch();
+                        await api("POST", `/api/canvas/batch/${encodeURIComponent(batchId)}/items/${encodeURIComponent(it.id)}/retry`, { stage: "images" });
+                        toast(`已同步最新配置并补跑第 ${idx + 1} 篇失败图片`);
+                        renderDrawer();
+                      } catch (err) {
+                        if (!maybeHandleGenerationPermissionError(err, {
+                          stacked: true,
+                          styles: catalog?.styles || [],
+                          layouts: catalog?.layouts || [],
+                          resolution: batch.visualConfig?.resolution || "1k",
+                          actionLabel: `解锁并补跑第 ${idx + 1} 篇失败图片`,
+                          onRetry: () => { void quickRetry(); },
+                        })) {
+                          toast(err.message);
+                        }
+                      }
+                    };
+                    await quickRetry();
                   },
                 }, "↻")
               : null;
@@ -7079,6 +7278,23 @@ export function createXhsBatchController({
     }
     const runnerNode = (state.graph.nodes || []).find((n) => isBatchRunnerNode(n) && n.batchId === data.batch.id) || null;
     if (!runnerNode) return;
+
+    // Intercept circuit-breaker paused_error caused by locked asset / insufficient credits / cash (#982).
+    if (data.batch.status === "paused_error" && (data.batch.pauseErrorCode || data.batch.lastErrorCode || data.batch.pauseReason)) {
+      const pauseKey = `${data.batch.id}:${data.batch.updatedAt || ""}:${data.batch.pauseErrorCode || data.batch.pauseReason || ""}`;
+      if (!handledPauseErrorKeys.has(pauseKey)) {
+        if (maybeHandleGenerationPermissionError(data.batch, {
+          stacked: true,
+          styles: catalog?.styles || [],
+          layouts: catalog?.layouts || [],
+          resolution: data.batch.visualConfig?.resolution || "1k",
+          actionLabel: "解锁并恢复批跑",
+          onRetry: () => { void resumeBatch(data.batch.id, runnerNode); },
+        })) {
+          handledPauseErrorKeys.add(pauseKey);
+        }
+      }
+    }
 
     // Auto-open the Full-Screen Review Studio once when entering paused_plan_review (#307).
     if (data.batch.status === "paused_plan_review" && !activeReviewStudio && !replanning.has(data.batch.id)) {

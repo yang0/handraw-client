@@ -3,7 +3,7 @@ import { createChapterRefresh } from "./chapter-refresh.js";
 import { chapterVoiceList } from "./chapter-movie.js";
 import { detectDraftFormat, draftLengthLabel, formatMeta } from "./novel-voiceover.js";
 import { api, clear, closeModal, confirmModal, copyText, el, getToken, inkFeedback, localImg, pulseAnchor, registerSaveShortcut, remoteThumb, showModal, showStackedModal, toast } from "../api.js";
-import { preflightGeneratePermissions } from "../economy.js";
+import { maybeHandleGenerationPermissionError, preflightGeneratePermissions } from "../economy.js";
 import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import {
@@ -7289,7 +7289,21 @@ export function createNovelPromoController({
       if (batchSession.active && batchSession.nodeId === bibleNode.id) {
         batchSession.failed++;
       }
-      toast(job.error);
+      const permHandled = maybeHandleGenerationPermissionError(e, {
+        stacked: true,
+        styles: catalog?.styles || [],
+        layouts: catalog?.layouts || [],
+        resolution,
+        actionLabel: "解锁并重试定妆生图",
+        onRetry: () => { void triggerSingleAssetSheet(bibleNode, kind, item); },
+      });
+      if (permHandled) {
+        if (batchSession.active && batchSession.nodeId === bibleNode.id) {
+          batchSession.stopped = true;
+        }
+      } else {
+        toast(job.error);
+      }
       notifyAssetProgressUI({ structural: false });
       void pumpBatchQueue();
       return false;
@@ -7857,6 +7871,15 @@ export function createNovelPromoController({
         el("button", { type: "button", class: "btn btn-primary", onClick: closeModal }, "关闭"),
       ]);
     } catch (e) {
+      if (maybeHandleGenerationPermissionError(e, {
+        stacked: true,
+        styles: catalog?.styles || [],
+        layouts: catalog?.layouts || [],
+        actionLabel: "解锁并预览定妆提示词",
+        onRetry: () => { void previewAssetAssembledPrompt(bibleNode, kind, item); },
+      })) {
+        return;
+      }
       toast(e?.message || "预览定妆提示词失败");
     }
   }
@@ -10827,7 +10850,60 @@ export function createNovelPromoController({
         atmosphereMode: vNode.atmosphereMode || "auto",
       } : undefined,
     };
-    const res = await api("POST", "/api/canvas/novel/autopilot/start", payload);
+    if (preflightGeneratePermissions({
+      model: payload.imageModelRef,
+      modelRef: payload.imageModelRef,
+      items: [{ style: payload.style, layout: payload.layout }],
+      styles: catalog?.styles || [],
+      layouts: catalog?.layouts || [],
+      stacked: true,
+      actionLabel: "解锁并启动多章自动连跑",
+      onUnlocked: () => {
+        void startNovelMultiChapterAutopilot({
+          bookId,
+          segmentStart,
+          segmentEnd,
+          segmentIndices,
+          style,
+          autoCharacterRefs,
+          autoDesignVoices,
+          autoRenderVideo,
+          forceRemake,
+          openTheater,
+        });
+      },
+    })) {
+      return null;
+    }
+    let res;
+    try {
+      res = await api("POST", "/api/canvas/novel/autopilot/start", payload);
+    } catch (e) {
+      if (maybeHandleGenerationPermissionError(e, {
+        stacked: true,
+        styles: catalog?.styles || [],
+        layouts: catalog?.layouts || [],
+        resolution: payload.resolution,
+        actionLabel: "解锁并启动多章自动连跑",
+        onRetry: () => {
+          void startNovelMultiChapterAutopilot({
+            bookId,
+            segmentStart,
+            segmentEnd,
+            segmentIndices,
+            style,
+            autoCharacterRefs,
+            autoDesignVoices,
+            autoRenderVideo,
+            forceRemake,
+            openTheater,
+          });
+        },
+      })) {
+        return null;
+      }
+      throw e;
+    }
     // Default duplicate-production guard (#398): if all requested chapters are already produced,
     // load the existing historical canvas instead of re-producing!
     if (res?.alreadyProduced) {
@@ -10881,6 +10957,8 @@ export function createNovelPromoController({
     }
     return res;
   }
+
+  const handledAutopilotPermKeys = new Set();
 
   function handleAutopilotSSE(evData) {
     if (!evData) return;
@@ -10956,8 +11034,19 @@ export function createNovelPromoController({
       }
       if (evData.status === "completed") {
         toast(evData.stage || "✅ 多章自动连跑已全部完成！可点击「🎬 剧集与成片检阅」连播验收");
-      } else if (evData.status === "failed" && evData.pauseReason) {
-        toast(`⚠️ ${evData.pauseReason}`);
+      } else if (evData.status === "failed" && (evData.lastErrorCode || evData.pauseErrorCode || evData.pauseReason || evData.error)) {
+        const errKey = `${evData.sessionId || evData.bookId || ""}:${evData.updatedAt || evData.pauseReason || evData.error || ""}`;
+        const permHandled = !handledAutopilotPermKeys.has(errKey) && maybeHandleGenerationPermissionError(evData, {
+          stacked: true,
+          styles: catalog?.styles || [],
+          layouts: catalog?.layouts || [],
+          actionLabel: "解锁并继续多章连跑",
+        });
+        if (permHandled) {
+          handledAutopilotPermKeys.add(errKey);
+        } else if (evData.pauseReason || evData.error) {
+          toast(`⚠️ ${evData.pauseReason || evData.error}`);
+        }
       }
     }
     renderWorkspace();

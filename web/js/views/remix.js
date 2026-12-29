@@ -18,6 +18,7 @@ import {
   viralVideoSrc,
 } from "../api.js";
 import { createHandrawLoaderOverlay } from "../handraw-loader.js";
+import { preflightGeneratePermissions, unlockSingleAssetWithGuide } from "../economy.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { bindPageImagePaste, importTempReferenceFile } from "./ref-picker.js";
@@ -2227,6 +2228,23 @@ export async function renderRemix(root, ctx, params = {}) {
             const activeSwapIds = isStyleSwapPlan
               ? (selPaths.length <= 1 ? getActiveSwapStyleIds(d, 1) : (effTargetStyle ? [effTargetStyle] : []))
               : [];
+            if (isStyleSwapPlan && activeSwapIds.length) {
+              const effImgModel = models?.defaultModel || "site:gpt-image-2.6";
+              if (preflightGeneratePermissions({
+                model: effImgModel,
+                modelRef: effImgModel,
+                styles: stylesList,
+                styleIds: activeSwapIds,
+                actionLabel: "解锁并前往生图",
+                onUnlocked: () => {
+                  syncFidelityControls();
+                  renderPlan();
+                  confirmBtn.click();
+                },
+              })) {
+                return;
+              }
+            }
             const builtPages = await Promise.all(plan.pages.map(async (p, idx) => {
               const bound = resolvePageBindings(p, idx, selPaths, planRefMode);
               const leadSrc = bound.sourceImages[0] || "";
@@ -3318,6 +3336,22 @@ export async function renderRemix(root, ctx, params = {}) {
       openTargetStylePicker();
       return;
     }
+    const preflightSwapStyles = getActiveSwapStyleIds(d, sel.length);
+    const effImgModel = models?.defaultModel || "site:gpt-image-2.6";
+    if (preflightGeneratePermissions({
+      model: effImgModel,
+      modelRef: effImgModel,
+      styles: stylesList,
+      styleIds: preflightSwapStyles,
+      imageCount: sel.length === 1 && preflightSwapStyles.length > 1 ? preflightSwapStyles.length : (d.swapScope === "first" ? 1 : sel.length),
+      actionLabel: "解锁并前往换画风生图",
+      onUnlocked: () => {
+        syncFidelityControls();
+        void makeStyleSwapAction(btnEl);
+      },
+    })) {
+      return;
+    }
     const prevLabel = btnEl.textContent;
     btnEl.disabled = true;
     btnEl.textContent = "正在读取原图规格…";
@@ -3642,6 +3676,7 @@ export async function renderRemix(root, ctx, params = {}) {
     preserveLayoutRow.hidden = !(isNote && fm === "style_ref");
 
     const isStyleSwap = Boolean(isNote && fm === "style_swap");
+    const isStyleLocked = (stObj) => Boolean(stObj && !stObj.unlocked && !stObj.isMine && Number(stObj.unlockCost || 0) > 0);
     clear(styleSwapPanel);
     if (isStyleSwap) {
       styleSwapPanel.hidden = false;
@@ -3649,6 +3684,8 @@ export async function renderRemix(root, ctx, params = {}) {
       const targetThumb = targetObj?.image ? resourceThumbUrl(targetObj) : "";
       const targetLabel = targetObj ? resourceName(targetObj) : (d.targetStyle ? `已选画风 (${d.targetStyle})` : "尚未选择目标画风");
       const targetCode = targetObj ? resourceDisplayCode(targetObj) : (d.targetStyle || "");
+      const targetLocked = isStyleLocked(targetObj);
+      const targetUnlockCost = targetLocked ? Math.max(1, Math.round(Number(targetObj.unlockCost || 1))) : 0;
       const primaryCard = el("div", { class: "rm-style-swap-card" + (d.targetStyle ? " has-style" : "") },
         el("button", {
           type: "button",
@@ -3663,14 +3700,36 @@ export async function renderRemix(root, ctx, params = {}) {
             el("span", { class: "rm-style-swap-kicker" }, "目标画风"),
             el("div", { class: "rm-style-swap-title-row" },
               el("strong", { class: "rm-style-swap-name" }, targetLabel),
-              targetCode ? el("span", { class: "rm-style-swap-code" }, targetCode) : null
+              targetCode ? el("span", { class: "rm-style-swap-code" }, targetCode) : null,
+              targetLocked ? el("span", { class: "badge badge-accent", style: { fontSize: "11px" } }, `🔒 ${targetUnlockCost}积分`) : null
             )
           )
         ),
         el("div", { class: "rm-style-swap-acts" },
+          targetLocked ? el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            title: `使用 ${targetUnlockCost} 积分解锁此画风`,
+            onClick: () => {
+              unlockSingleAssetWithGuide({
+                code: resourceId(targetObj),
+                name: targetLabel,
+                kind: "style",
+                unlockCost: targetUnlockCost,
+                source: targetObj.source || targetObj.sourceType || "community",
+              }, {
+                styles: stylesList,
+                actionLabel: "完成解锁",
+                onUnlocked: () => {
+                  syncFidelityControls();
+                  if (d.plan) renderPlan();
+                },
+              });
+            },
+          }, "解锁") : null,
           el("button", {
             type: "button",
-            class: "btn btn-sm" + (d.targetStyle ? "" : " btn-primary"),
+            class: "btn btn-sm" + (d.targetStyle && !targetLocked ? "" : (targetLocked ? "" : " btn-primary")),
             onClick: () => openTargetStylePicker(),
           }, d.targetStyle ? "更换画风" : "选择画风"),
           el("button", {
@@ -3691,11 +3750,36 @@ export async function renderRemix(root, ctx, params = {}) {
           const stThumb = stObj?.image ? resourceThumbUrl(stObj) : "";
           const stName = stObj ? resourceName(stObj) : stId;
           const stCode = stObj ? resourceDisplayCode(stObj) : stId;
+          const chipLocked = isStyleLocked(stObj);
+          const chipCost = chipLocked ? Math.max(1, Math.round(Number(stObj.unlockCost || 1))) : 0;
           return el("span", { class: "rm-style-swap-chip", title: `${stName} (${stCode})` },
             stThumb
               ? el("img", { class: "rm-style-swap-chip-thumb", src: stThumb, alt: stName })
               : el("span", { class: "rm-style-swap-chip-thumb is-empty", "aria-hidden": "true" }, "🎨"),
             el("span", { class: "rm-style-swap-chip-name" }, stName),
+            chipLocked ? el("button", {
+              type: "button",
+              class: "badge badge-accent",
+              style: { fontSize: "10.5px", cursor: "pointer", border: "none" },
+              title: `需 ${chipCost} 积分，点击立即解锁`,
+              onClick: (e) => {
+                e.stopPropagation();
+                unlockSingleAssetWithGuide({
+                  code: resourceId(stObj),
+                  name: stName,
+                  kind: "style",
+                  unlockCost: chipCost,
+                  source: stObj.source || stObj.sourceType || "community",
+                }, {
+                  styles: stylesList,
+                  actionLabel: "完成解锁",
+                  onUnlocked: () => {
+                    syncFidelityControls();
+                    if (d.plan) renderPlan();
+                  },
+                });
+              },
+            }, `🔒 ${chipCost}积分 · 解锁`) : null,
             el("button", {
               type: "button",
               class: "rm-style-swap-chip-rm",

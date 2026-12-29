@@ -6,8 +6,7 @@ import { createVaultRecallController } from "../vault-recall.js";
 import {
   BALANCE_UPDATED_EVENT,
   computeResolutionHint,
-  maybeHandleAssetLockedError,
-  maybeHandleInsufficientCashError,
+  maybeHandleGenerationPermissionError,
   openBatchUnlockModal,
   parseEconomy,
   preflightGeneratePermissions,
@@ -2241,31 +2240,41 @@ export async function renderCreate(root, ctx, params = {}) {
       return;
     }
     siteGuardBanner.classList.remove("hidden");
-    const lockedEntry = protectedList.find((p) => p.item && !p.item.unlocked && !p.item.isMine);
-    if (lockedEntry) {
-      const cost = Math.max(1, Number(lockedEntry.item.unlockCost || 1));
-      const scopeLabel = lockedEntry.item.source === "exclusive" ? "官网限定收费" : "社区收费";
+    const lockedEntries = protectedList.filter((p) => p.item && !p.item.unlocked && !p.item.isMine);
+    if (lockedEntries.length > 0) {
+      const lockedAssets = lockedEntries.map((p) => ({
+        code: p.id,
+        name: p.name,
+        kind: p.kind === "layout" ? "layout" : "style",
+        unlockCost: Math.max(1, Math.round(Number(p.item.unlockCost || 1))),
+        source: p.item.source || p.item.sourceType || "community",
+      }));
+      const totalCost = lockedAssets.reduce((sum, a) => sum + a.unlockCost, 0);
+      const first = lockedEntries[0];
+      const scopeLabel = first.item.source === "exclusive" ? "官网限定收费" : "社区收费";
+      const summaryText = lockedAssets.length === 1
+        ? `🔒 已选${scopeLabel}${first.kindLabel}《${first.name}》（需 ${totalCost} 积分解锁 · 提示词已隐藏 · 仅支持网站生图模型）`
+        : `🔒 已选 ${lockedAssets.length} 项待解锁收费资源：${lockedEntries.map((p) => `《${p.name}》`).join("、")}（共需 ${totalCost} 积分 · 仅支持网站生图模型）`;
+      const btnText = lockedAssets.length === 1
+        ? `🔓 立即解锁 (${totalCost}积分)`
+        : `🔓 一键解锁 ${lockedAssets.length} 项 (${totalCost}积分)`;
       siteGuardBanner.append(
-        el("span", null, `🔒 已选${scopeLabel}${lockedEntry.kindLabel}《${lockedEntry.name}》（需 ${cost} 积分解锁 · 提示词已隐藏 · 仅支持网站生图模型）`),
+        el("span", null, summaryText),
         el("button", {
           type: "button",
           class: "btn btn-sm btn-primary",
-          onClick: async (e) => {
-            const btn = e.currentTarget;
-            btn.disabled = true;
-            btn.textContent = "解锁中…";
-            try {
-              await api("POST", `/api/resources/community/${encodeURIComponent(lockedEntry.id)}/unlock`, {});
-              lockedEntry.item.unlocked = true;
-              toast(`已解锁《${lockedEntry.name}》，现在可直接用网站模型生图`);
-              syncSiteModelGuard();
-            } catch (err) {
-              toast(err.message || "解锁失败");
-              btn.disabled = false;
-              btn.textContent = `🔓 立即解锁 (${cost}积分)`;
-            }
+          onClick: () => {
+            openBatchUnlockModal(lockedAssets, {
+              styles,
+              layouts,
+              actionLabel: "完成解锁",
+              onUnlocked: () => {
+                syncSiteModelGuard();
+                controls.syncActiveParamsBar();
+              },
+            });
           },
-        }, `🔓 立即解锁 (${cost}积分)`)
+        }, btnText)
       );
     } else {
       const names = protectedList.map((p) => `《${p.name}》`).join("、");
@@ -7755,19 +7764,15 @@ export async function renderCreate(root, ctx, params = {}) {
         toast(targetItems.length > 1 ? `已提交 ${targetItems.length} 张生成任务` : "已提交生成队列，完成后自动显影");
       }
     } catch (e) {
-      if (maybeHandleAssetLockedError(e, {
+      if (maybeHandleGenerationPermissionError(e, {
         styles,
         layouts,
+        resolution: state.resolution,
         actionLabel: "继续生成",
-        onUnlocked: () => {
+        onRetry: () => {
           syncSiteModelGuard();
           generateTurnItems(turn, targetItems, confirmed, genOpts);
         },
-      })) {
-        return;
-      }
-      if (!maybeHandleInsufficientCashError(e, {
-        resolution: state.resolution,
         onSwitchTo1k: () => {
           state.resolution = "1k";
           controls.sync();
@@ -7776,11 +7781,12 @@ export async function renderCreate(root, ctx, params = {}) {
           generateTurnItems(turn, targetItems, false, genOpts);
         },
       })) {
-        turn._autoChainRest = false;
-        renderPlanStrip();
-        renderGridView();
-        toast(e.message || "提交生成失败");
+        return;
       }
+      turn._autoChainRest = false;
+      renderPlanStrip();
+      renderGridView();
+      toast(e.message || "提交生成失败");
     } finally {
       isSubmitting = false;
       syncComposerState();

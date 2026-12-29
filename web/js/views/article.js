@@ -1,5 +1,5 @@
 import { SAVE_SHORTCUT_HINT, api, clear, closeModal, el, getCachedApi, getToken, inkFeedback, localImg, money, onEvent, packImg, pulseAnchor, randomId, registerSaveShortcut, showModal, toast } from "../api.js";
-import { maybeHandleInsufficientCashError, preflightGeneratePermissions } from "../economy.js";
+import { maybeHandleGenerationPermissionError, preflightGeneratePermissions } from "../economy.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
 import { computeParagraphDiff, mergeAcceptedHunks, renderCopilotMarkdown, renderInlineWordDiff } from "./article-diff.js";
 import { closeArticleContextMenu, createArticleLinksController, openArticleContextMenu } from "./article-links.js";
@@ -9736,8 +9736,12 @@ export async function renderArticle(root, ctx, params = {}) {
         }
       }, 450);
     } catch (e) {
-      if (!maybeHandleInsufficientCashError(e, {
+      if (!maybeHandleGenerationPermissionError(e, {
+        styles,
+        layouts,
         resolution: state.resolution,
+        actionLabel: "继续生成",
+        onRetry: () => runGenerate(target, confirmed),
         onSwitchTo1k: () => {
           state.resolution = "1k";
           syncBottomBar();

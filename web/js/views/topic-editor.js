@@ -1,6 +1,6 @@
 // 选题主编（选题拍板决策台 + 模拟封面 + 四维选题体检 + 封面试水 PK）(#822, #922)
 import { api, clear, confirmModal, copyText, el, localImg, openURL, showStackedModal, toast } from "../api.js";
-import { preflightGeneratePermissions } from "../economy.js";
+import { maybeHandleGenerationPermissionError, preflightGeneratePermissions } from "../economy.js";
 import { createHandrawLoaderOverlay } from "../handraw-loader.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { createVaultRecallController } from "../vault-recall.js";
@@ -1508,6 +1508,29 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     return state.models;
   }
 
+  async function loadCatalogResources() {
+    const tasks = [];
+    if (!Array.isArray(state.styles) || !state.styles.length) {
+      tasks.push(
+        api("GET", "/api/resources/styles")
+          .then((r) => { state.styles = Array.isArray(r?.items) ? r.items : []; })
+          .catch(() => { state.styles = []; })
+      );
+    }
+    if (!Array.isArray(state.layouts) || !state.layouts.length) {
+      tasks.push(
+        api("GET", "/api/resources/layouts")
+          .then((r) => { state.layouts = Array.isArray(r?.items) ? r.items : []; })
+          .catch(() => { state.layouts = []; })
+      );
+    }
+    if (tasks.length) await Promise.all(tasks);
+    return {
+      styles: Array.isArray(state.styles) ? state.styles : [],
+      layouts: Array.isArray(state.layouts) ? state.layouts : [],
+    };
+  }
+
   async function refreshEditorsList(selectId = "") {
     state.loading = true;
     try {
@@ -2415,6 +2438,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     if (!picks.length) return toast("请先在卡片右上角勾选 1–2 个选题参与封面试水");
 
     await loadModels();
+    const { styles: catalogStyles, layouts: catalogLayouts } = await loadCatalogResources();
     const imgModel = resolveImageModelInfo(state.models);
     const previewItems = picks.map((pick) => {
       const spec = pick.recommendedSpec || {};
@@ -2425,10 +2449,13 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     });
 
     if (preflightGeneratePermissions({
+      model: imgModel.ref,
       modelRef: imgModel.ref,
       items: previewItems,
-      styles: [],
-      layouts: [],
+      styles: catalogStyles,
+      layouts: catalogLayouts,
+      stacked: true,
+      imageCount: picks.length,
       actionLabel: `生成 ${picks.length} 张 1K 试水封面`,
       onUnlocked: () => void runCoverPK(),
     })) {
@@ -2439,6 +2466,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     render();
     let okCount = 0;
     const errors = [];
+    const rawErrors = [];
 
     try {
       toast(`🎨 已并行提交 ${picks.length} 张 1K 封面试水（${imgModel.label}），等待显影…`);
@@ -2511,6 +2539,7 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
           okCount++;
           if (mountHost && mountHost.isConnected) render();
         } catch (err) {
+          rawErrors.push(err);
           errors.push(err?.message || `「${pick.coverTitle}」生成失败`);
         }
       }));
@@ -2518,7 +2547,17 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
       if (okCount > 0 && mountHost && mountHost.isConnected) {
         toast(`✨ 已完成 ${okCount} 张手绘封面试水，选最顺眼的一张展开整套图文吧`);
       } else if (errors.length && mountHost && mountHost.isConnected) {
-        toast(errors[0], { type: "error" });
+        const permHandled = rawErrors.some((err) => maybeHandleGenerationPermissionError(err, {
+          stacked: true,
+          styles: catalogStyles,
+          layouts: catalogLayouts,
+          resolution: "1k",
+          actionLabel: `重新生成 ${picks.length} 张试水封面`,
+          onRetry: () => { void runCoverPK(); },
+        }));
+        if (!permHandled) {
+          toast(errors[0], { type: "error" });
+        }
       }
     } finally {
       state.pkRunning = false;

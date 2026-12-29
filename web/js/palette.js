@@ -1,4 +1,5 @@
 import { api, clear, closeDialogModal, el, inkFeedback, openDialogModal, toast } from "./api.js";
+import { maybeHandleGenerationPermissionError, preflightGeneratePermissions } from "./economy.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./views/resource-editor.js";
 import { openExtensionSubmitModal } from "./views/plugins-channels.js";
 
@@ -111,12 +112,45 @@ export function initPalette(ctx) {
         label: `用「${rName}」快速生成：${theme}`,
         hint: "回车立即生成",
         run: async () => {
-          const recRes = await api("GET", "/api/mine/recipes").catch(() => ({ items: [] }));
+          await ensureCatalog();
+          const [recRes, settRes, modRes] = await Promise.all([
+            api("GET", "/api/mine/recipes").catch(() => ({ items: [] })),
+            api("GET", "/api/settings").catch(() => ({ settings: {} })),
+            api("GET", "/api/models").catch(() => ({})),
+          ]);
           const rec = (recRes.items || []).find((x) => x.name.includes(rName) || x.id === rName);
           const inputObj = rec ? { style: rec.styleIds?.[0] || "", style2: rec.styleIds?.[1] || "", layout: rec.layoutId || "", color: (rec.colors || []).join(","), ratio: rec.ratio || "3:4", mode: rec.mode || "graphic-text", theme } : { style: "FA-002", theme };
-          await api("POST", "/api/generate", { mode: "quick", title: theme, input: inputObj });
-          toast("已加入后台生成队列");
-          ctx.go("works");
+          const effModelRef = settRes?.settings?.defaultModel || modRes?.defaultModel || "site:gpt-image-2.6";
+          const runQuickGen = async () => {
+            if (preflightGeneratePermissions({
+              model: effModelRef,
+              modelRef: effModelRef,
+              items: [inputObj],
+              styles: cachedStyles || [],
+              layouts: cachedLayouts || [],
+              actionLabel: "解锁并快速生成",
+              onUnlocked: () => { void runQuickGen(); },
+            })) {
+              return;
+            }
+            try {
+              await api("POST", "/api/generate", { mode: "quick", title: theme, modelRef: effModelRef, input: inputObj });
+              toast("已加入后台生成队列");
+              ctx.go("works");
+            } catch (e) {
+              if (maybeHandleGenerationPermissionError(e, {
+                styles: cachedStyles || [],
+                layouts: cachedLayouts || [],
+                resolution: "1k",
+                actionLabel: "解锁并重新生成",
+                onRetry: () => { void runQuickGen(); },
+              })) {
+                return;
+              }
+              toast(e?.message || "快速生成失败", { type: "error" });
+            }
+          };
+          await runQuickGen();
         },
       });
     }

@@ -4,6 +4,7 @@ import { assetGalleries } from "./asset-galleries.js";
 import { chapterLook, generationTargets, isBaseModelLook } from "./asset-looks.js";
 import { api, bindLocalImgFallback, clear, cloneData, closeModal, confirmModal, copyText, el, getCachedApi, getToken, inkFeedback, localImg, pulseAnchor, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
 import { openMediaLightbox, previewInkIcon } from "../lightbox.js";
+import { maybeHandleGenerationPermissionError, preflightGeneratePermissions } from "../economy.js";
 import { openReferencePickerModal } from "./ref-picker.js";
 import { resourceName, resourceThumbUrl } from "./studio-controls.js";
 import { loadAllStyles, findStyleObj, createStyleCoverButton } from "./asset-style-picker.js";
@@ -763,6 +764,48 @@ export function renderAssetKits(root, ctx, params = {}) {
     }
   }
 
+  let lastBatchGenRetry = null;
+
+  function collectEffectiveStyleIds(kit, targets = [], explicitStyleId = "") {
+    const seen = new Set();
+    const out = [];
+    const add = (raw) => {
+      const id = String(raw || "").trim();
+      const key = id.toUpperCase();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      out.push(id);
+    };
+    add(explicitStyleId);
+    add(params.projectStyle?.());
+    add(kit?.defaultStyleId);
+    for (const entry of Array.isArray(targets) ? targets : []) {
+      const item = entry?.item || entry;
+      if (!item || typeof item !== "object") continue;
+      add(item.styleId);
+      const looks = Array.isArray(item.looks) ? item.looks : [];
+      if (entry?.lookId) {
+        const lk = looks.find((l) => l && l.id === entry.lookId);
+        add(lk?.styleId);
+      } else {
+        for (const lk of looks) add(lk?.styleId);
+      }
+    }
+    return out;
+  }
+
+  async function resolveDefaultImageModelRef(explicitModelRef = "") {
+    const direct = String(explicitModelRef || "").trim();
+    if (direct) return direct;
+    let saved = "";
+    try { saved = localStorage.getItem(AK_BATCH_IMG_MODEL_KEY) || ""; } catch {}
+    if (saved) return saved;
+    const cached = getCachedApi("/api/models");
+    if (cached?.defaultModel) return cached.defaultModel;
+    const modRes = await api("GET", "/api/models").catch(() => ({}));
+    return modRes?.defaultModel || "";
+  }
+
   async function pollBatchGenStatus() {
     if (disposed || !root.isConnected) { stopBatchGenPoll(); return; }
     if (batchGenPolling || !ui.activeKitId) return;
@@ -795,15 +838,24 @@ export function renderAssetKits(root, ctx, params = {}) {
         syncBatchGenBanner();
         if (job?.id && !_notifiedKitBatchJobs.has(job.id) && (job.status === "done" || job.status === "error" || job.status === "stopped")) {
           _notifiedKitBatchJobs.add(job.id);
-          if (job.status === "done") {
-            const dur = job.durationMs > 0 ? `，耗时 ${Math.max(1, Math.round(job.durationMs / 1000))} 秒` : "";
-            const failNote = job.failed > 0 ? `，失败 ${job.failed} 张${job.lastError ? `（${job.lastError}）` : ""}` : "";
-            toast(`✓ 批量生图完成（成功 ${job.completed || 0} 张${dur}${failNote}）`, job.failed > 0 ? { type: "warn" } : undefined);
-          } else if (job.status === "error") {
-            toast(`批量生图失败（${job.lastError || "请检查模型或余额"}）`, { type: "error" });
-          } else if (job.status === "stopped") {
-            const errHint = job.lastError ? `：${job.lastError}` : "";
-            toast(`批量生图已停止（已完成 ${job.completed || 0} 张${errHint}）`, job.lastError ? { type: "warn" } : undefined);
+          const hasPermErr = Boolean(job.lastErrorCode || job.lastError) && (job.status === "error" || job.status === "stopped" || job.failed > 0);
+          const permHandled = hasPermErr && maybeHandleGenerationPermissionError(job, {
+            stacked: true,
+            styles: ui.stylesCatalog,
+            actionLabel: "解锁并重新批量生图",
+            onRetry: typeof lastBatchGenRetry === "function" ? () => { void lastBatchGenRetry(); } : null,
+          });
+          if (!permHandled) {
+            if (job.status === "done") {
+              const dur = job.durationMs > 0 ? `，耗时 ${Math.max(1, Math.round(job.durationMs / 1000))} 秒` : "";
+              const failNote = job.failed > 0 ? `，失败 ${job.failed} 张${job.lastError ? `（${job.lastError}）` : ""}` : "";
+              toast(`✓ 批量生图完成（成功 ${job.completed || 0} 张${dur}${failNote}）`, job.failed > 0 ? { type: "warn" } : undefined);
+            } else if (job.status === "error") {
+              toast(`批量生图失败（${job.lastError || "请检查模型或余额"}）`, { type: "error" });
+            } else if (job.status === "stopped") {
+              const errHint = job.lastError ? `：${job.lastError}` : "";
+              toast(`批量生图已停止（已完成 ${job.completed || 0} 张${errHint}）`, job.lastError ? { type: "warn" } : undefined);
+            }
           }
           ui.lastBatchGenCompleted = 0;
           const kRes = await api("GET", `/api/asset-kits/${encodeURIComponent(pollKitId)}`).catch(() => null);
@@ -995,7 +1047,7 @@ export function renderAssetKits(root, ctx, params = {}) {
     const extraChk = el("input", { type: "checkbox", checked: includeExtraLooks });
     extraChk.addEventListener("change", () => { includeExtraLooks = extraChk.checked; syncSummary(); });
 
-    startBtn.addEventListener("click", async () => {
+    const runBatchStart = async () => {
       const targets = planned();
       if (targets.some(it => designing.has(kit.id + ":" + it.kind + ":" + it.item.id))) {
         toast("正在补全设计，请稍后再生图");
@@ -1007,6 +1059,20 @@ export function renderAssetKits(root, ctx, params = {}) {
       }
       const itemsPayload = targets.map(({ kind, item, lookId }) => ({ kind, itemId: item.id, lookId }));
       if (!itemsPayload.length) return;
+      const effStyleIds = collectEffectiveStyleIds(kit, targets, styleId);
+      if (preflightGeneratePermissions({
+        model: modelRef,
+        modelRef,
+        styles,
+        styleIds: effStyleIds,
+        stacked: true,
+        imageCount: itemsPayload.length,
+        actionLabel: `解锁并生成 ${itemsPayload.length} 张`,
+        onUnlocked: () => { void runBatchStart(); },
+      })) {
+        return;
+      }
+      lastBatchGenRetry = () => { void runBatchStart(); };
       startBtn.disabled = true;
       startBtn.textContent = "启动中…";
       try {
@@ -1035,9 +1101,19 @@ export function renderAssetKits(root, ctx, params = {}) {
       } catch (e) {
         startBtn.disabled = false;
         syncSummary();
+        if (maybeHandleGenerationPermissionError(e, {
+          stacked: true,
+          styles,
+          resolution,
+          actionLabel: `解锁并生成 ${itemsPayload.length} 张`,
+          onRetry: () => { void runBatchStart(); },
+        })) {
+          return;
+        }
         toast(e?.message || "启动批量生图失败", { type: "error" });
       }
-    });
+    };
+    startBtn.addEventListener("click", () => { void runBatchStart(); });
 
     const chapterTooltip = scopeKeys.length
       ? `当前范围：${scopeTitles.join("、") || scopeKeys.join("、")}。勾选后仅补齐该章节涉及的角色造型、道具与场景缺图（场景图仍为可选，未出图时会自动拼接文字提示词；后端仍会自动补齐缺失的父素模依赖）`
@@ -1773,33 +1849,67 @@ export function renderAssetKits(root, ctx, params = {}) {
       } }, "完成")].filter(Boolean));
   }
 
-  async function generateAssetSheet({ kind, id = "", name = "", roleTag = "", baseFeatures = "", lookId = "", lookLabel = "", periodTag = "", age = "", identity = "", outfitScene = "", baseRefPath = "", deriveMode = "", inscription = "", description = "", styleId = "", layout = "", ratio = "" }) {
+  async function generateAssetSheet({ kind, id = "", name = "", roleTag = "", baseFeatures = "", lookId = "", lookLabel = "", periodTag = "", age = "", identity = "", outfitScene = "", baseRefPath = "", deriveMode = "", inscription = "", description = "", styleId = "", layout = "", ratio = "", onUnlocked = null }) {
     const kit = ui.activeKit;
     const effMode = deriveMode || (baseRefPath ? "lock_face" : "independent");
-    const res = await api("POST", "/api/canvas/novel/asset-image", {
-      kind,
-      id,
-      name,
-      roleTag,
-      baseFeatures,
-      lookId,
-      lookLabel,
-      periodTag,
-      identity,
-      outfitScene,
-      baseRefPath: effMode === "independent" ? "" : baseRefPath,
-      lockBaseRef: effMode !== "independent" && Boolean(baseRefPath),
-      deriveMode: effMode,
-      inscription,
-      description,
-      eraSpec: kit?.eraSpec || "",
-      worldSummary: kit?.summary || "",
-      style: styleId || params.projectStyle?.() || kit?.defaultStyleId || "",
-      layout,
-      ratio,
-      wait: true,
-    });
-    return res?.path || res?.image?.path || "";
+    const effStyle = styleId || params.projectStyle?.() || kit?.defaultStyleId || "";
+    const [styles, effModelRef] = await Promise.all([
+      ensureStylesCatalog(),
+      resolveDefaultImageModelRef(""),
+    ]);
+    const effStyleIds = collectEffectiveStyleIds(kit, [], effStyle);
+    if (preflightGeneratePermissions({
+      model: effModelRef,
+      modelRef: effModelRef,
+      styles,
+      styleIds: effStyleIds,
+      layoutIds: layout ? [layout] : [],
+      stacked: true,
+      actionLabel: "解锁并绘制定妆图",
+      onUnlocked,
+    })) {
+      const blocked = new Error("");
+      blocked._permissionHandled = true;
+      throw blocked;
+    }
+    try {
+      const res = await api("POST", "/api/canvas/novel/asset-image", {
+        kind,
+        id,
+        name,
+        roleTag,
+        baseFeatures,
+        lookId,
+        lookLabel,
+        periodTag,
+        identity,
+        outfitScene,
+        baseRefPath: effMode === "independent" ? "" : baseRefPath,
+        lockBaseRef: effMode !== "independent" && Boolean(baseRefPath),
+        deriveMode: effMode,
+        inscription,
+        description,
+        eraSpec: kit?.eraSpec || "",
+        worldSummary: kit?.summary || "",
+        style: effStyle,
+        layout,
+        ratio,
+        wait: true,
+      });
+      return res?.path || res?.image?.path || "";
+    } catch (e) {
+      if (maybeHandleGenerationPermissionError(e, {
+        stacked: true,
+        styles,
+        actionLabel: "解锁并重新绘制定妆图",
+        onRetry: onUnlocked,
+      })) {
+        const handled = new Error("");
+        handled._permissionHandled = true;
+        throw handled;
+      }
+      throw e;
+    }
   }
 
   async function openCreateItemModal(defaultKind, { onSwitchAI = null } = {}) {
@@ -2005,6 +2115,7 @@ export function renderAssetKits(root, ctx, params = {}) {
           styleId: pickedStyleId,
           layout: vOpt?.layout || "",
           ratio: vOpt?.ratio || "16:9",
+          onUnlocked: () => { primaryBtn.click(); },
         });
         if (!finalImagePath) throw new Error("未获取到生成的图片路径，请稍后重试");
       }
@@ -2060,7 +2171,23 @@ export function renderAssetKits(root, ctx, params = {}) {
         primaryBtn.disabled = true;
         textOnlyBtn.disabled = true;
         const doAI = sourceMode === "generate" && kind !== "prompt" && kind !== "ref";
-        try { await persistItem({ runAI: doAI }); } catch (e) { toast(e?.message || "操作失败", { type: "error" }); primaryBtn.disabled = false; textOnlyBtn.disabled = false; syncFooter(); }
+        try {
+          await persistItem({ runAI: doAI });
+        } catch (e) {
+          primaryBtn.disabled = false;
+          textOnlyBtn.disabled = false;
+          syncFooter();
+          if (e?._permissionHandled) return;
+          if (maybeHandleGenerationPermissionError(e, {
+            stacked: true,
+            styles,
+            actionLabel: "解锁并生成入库",
+            onRetry: () => { primaryBtn.click(); },
+          })) {
+            return;
+          }
+          toast(e?.message || "操作失败", { type: "error" });
+        }
       },
     }, "✨ AI 生成并入库");
 
@@ -2162,15 +2289,34 @@ export function renderAssetKits(root, ctx, params = {}) {
       return toast("自动保存失败，请重试后再生图", { type: "warn" });
     }
     const itemsPayload = ids.map((lookId) => ({ kind: "character", itemId: item.id, lookId }));
-    const savedModel = (() => {
-      try { return localStorage.getItem(AK_BATCH_IMG_MODEL_KEY) || ""; } catch { return ""; }
-    })();
+    const [styles, effModelRef] = await Promise.all([
+      ensureStylesCatalog(),
+      resolveDefaultImageModelRef(opts.modelRef || ""),
+    ]);
+    const effStyleIds = collectEffectiveStyleIds(
+      kit,
+      ids.map((lookId) => ({ kind: "character", item, lookId })),
+      opts.styleId || ""
+    );
+    if (preflightGeneratePermissions({
+      model: effModelRef,
+      modelRef: effModelRef,
+      styles,
+      styleIds: effStyleIds,
+      stacked: true,
+      imageCount: itemsPayload.length,
+      actionLabel: `解锁并生成 ${itemsPayload.length} 张`,
+      onUnlocked: () => { void startDirectCharacterGenerate(kit, item, genIds, opts); },
+    })) {
+      return;
+    }
+    lastBatchGenRetry = () => { void startDirectCharacterGenerate(kit, item, genIds, opts); };
     try {
       const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kit.id)}/batch-generate/start`, {
         items: itemsPayload,
         styleId: opts.styleId || "",
         projectStyleId: params.projectStyle?.() || "",
-        modelRef: opts.modelRef || savedModel || "",
+        modelRef: effModelRef,
         resolution: opts.resolution || "1k",
         concurrency: 3,
         skipExisting: false,
@@ -2187,6 +2333,15 @@ export function renderAssetKits(root, ctx, params = {}) {
       void pollBatchGenStatus();
       toast(`✓ 已提交 ${itemsPayload.length} 张生图任务`);
     } catch (e) {
+      if (maybeHandleGenerationPermissionError(e, {
+        stacked: true,
+        styles,
+        resolution: opts.resolution || "1k",
+        actionLabel: `解锁并生成 ${itemsPayload.length} 张`,
+        onRetry: () => { void startDirectCharacterGenerate(kit, item, genIds, opts); },
+      })) {
+        return;
+      }
       toast(e?.message || "启动生图失败", { type: "error" });
     }
   }

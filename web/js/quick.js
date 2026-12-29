@@ -1,15 +1,20 @@
 import { api, bindLocalImgFallback, clear, connectEvents, el, inkFeedback, localImg, onEvent, setColorScheme, setToken, toast } from "./api.js";
+import { maybeHandleGenerationPermissionError, preflightGeneratePermissions } from "./economy.js";
 import { buildGroupedModelSelect } from "./views/create.js";
 
 async function startQuick() {
   const boot = await api("GET", "/api/boot").catch(() => ({}));
   if (boot.token) setToken(boot.token);
 
-  const [settRes, recRes, modRes] = await Promise.all([
+  const [settRes, recRes, modRes, stylesRes, layoutsRes] = await Promise.all([
     api("GET", "/api/settings").catch(() => ({ settings: {} })),
     api("GET", "/api/mine/recipes").catch(() => ({ items: [] })),
     api("GET", "/api/models").catch(() => ({ site: [], providers: [] })),
+    api("GET", "/api/resources/styles").catch(() => ({ items: [] })),
+    api("GET", "/api/resources/layouts").catch(() => ({ items: [] })),
   ]);
+  const styles = Array.isArray(stylesRes?.items) ? stylesRes.items : [];
+  const layouts = Array.isArray(layoutsRes?.items) ? layoutsRes.items : [];
 
   if (settRes.settings?.theme) setColorScheme(settRes.settings.theme);
 
@@ -82,25 +87,38 @@ async function startQuick() {
       return;
     }
     const r = recipes[recipeIdx % recipes.length];
+    const effModelRef = modelSelEl?.value || "";
+    const genInput = {
+      style: r.styleIds?.[0] || "FA-002",
+      style2: r.styleIds?.[1] || "",
+      layout: r.layoutId || "",
+      color: r.colors?.[0] || "",
+      tone: r.tones?.[0] || "",
+      ratio: r.ratio || "3:4",
+      mode: r.mode || "graphic-text",
+      theme,
+    };
+    if (preflightGeneratePermissions({
+      model: effModelRef,
+      modelRef: effModelRef,
+      items: [genInput],
+      styles,
+      layouts,
+      actionLabel: "解锁并快速生成",
+      onUnlocked: () => { void submit(confirmed); },
+    })) {
+      return;
+    }
     goBtn.disabled = true;
     try {
       const res = await api("POST", "/api/generate", {
         mode: "quick",
         title: theme.slice(0, 28),
-        modelRef: modelSelEl?.value || "",
+        modelRef: effModelRef,
         resolution: "1k",
         count: 1,
         confirmed,
-        input: {
-          style: r.styleIds?.[0] || "FA-002",
-          style2: r.styleIds?.[1] || "",
-          layout: r.layoutId || "",
-          color: r.colors?.[0] || "",
-          tone: r.tones?.[0] || "",
-          ratio: r.ratio || "3:4",
-          mode: r.mode || "graphic-text",
-          theme,
-        },
+        input: genInput,
         recipe: r,
       });
       if (res.needConfirm) {
@@ -113,6 +131,15 @@ async function startQuick() {
       activeRunId = res.run?.id || "";
       renderStage(res.run, res.images || []);
     } catch (e) {
+      if (maybeHandleGenerationPermissionError(e, {
+        styles,
+        layouts,
+        resolution: "1k",
+        actionLabel: "解锁并重新生成",
+        onRetry: () => { void submit(confirmed); },
+      })) {
+        return;
+      }
       stage.classList.remove("hidden");
       clear(stage);
       stage.appendChild(el("span", { class: "badge badge-err" }, e.message));

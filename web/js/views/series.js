@@ -1,5 +1,5 @@
 import { SAVE_SHORTCUT_HINT, api, clear, closeModal, el, inkFeedback, localImg, money, onEvent, pulseAnchor, registerSaveShortcut, showModal, toast } from "../api.js";
-import { maybeHandleInsufficientCashError, preflightGeneratePermissions } from "../economy.js";
+import { maybeHandleGenerationPermissionError, preflightGeneratePermissions } from "../economy.js";
 import { buildGroupedModelSelect } from "./create.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { choices, defaultFreeStyleCode, extraInstructions, field, isComicStoryboardLayout, ratioToCss, recipeControls, resourceId, resourcePicker, studioMount, studioSession } from "./studio-controls.js";
@@ -398,10 +398,49 @@ export async function renderSeries(host, ctx, params = {}) {
         el("strong", null, im.status === "running" ? "正在绘制本张…" : "排队等待生成…")
       );
     } else if (im && im.status === "failed") {
+      const retryOneImage = async () => {
+        const effLayout = cur.layout || (state.layoutMode === "fixed" ? state.layout : "");
+        if (preflightGeneratePermissions({
+          model: state.modelRef,
+          modelRef: state.modelRef,
+          items: [{
+            style: state.style,
+            style2: state.fusion ? state.style2 : "",
+            layout: effLayout,
+          }],
+          styles,
+          layouts,
+          actionLabel: "解锁并重试这张",
+          onUnlocked: () => { void retryOneImage(); },
+        })) {
+          return;
+        }
+        try {
+          await api("POST", `/api/images/${encodeURIComponent(im.id)}/retry`);
+          pulseAnchor();
+        } catch (e) {
+          if (!maybeHandleGenerationPermissionError(e, {
+            styles,
+            layouts,
+            resolution: state.resolution,
+            actionLabel: "重试这张",
+            onRetry: () => { void retryOneImage(); },
+            onSwitchTo1k: () => {
+              state.resolution = "1k";
+              resChoices.sync("1k");
+              refreshQuote();
+              session.persist();
+              void retryOneImage();
+            },
+          })) {
+            toast(e?.message || "重试失败");
+          }
+        }
+      };
       visual.append(
         el("span", { class: "badge badge-err" }, "生成失败"),
         el("p", { class: "muted", style: { textAlign: "center" } }, im.error || "未知错误"),
-        el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: async () => { await api("POST", `/api/images/${encodeURIComponent(im.id)}/retry`); pulseAnchor(); } }, "重试这张")
+        el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => { void retryOneImage(); } }, "重试这张")
       );
     } else {
       visual.append(
@@ -566,8 +605,12 @@ export async function renderSeries(host, ctx, params = {}) {
       session.persist();
       toast("已加入生成队列，完成后自动在右侧显影");
     } catch (e) {
-      if (!maybeHandleInsufficientCashError(e, {
+      if (!maybeHandleGenerationPermissionError(e, {
+        styles,
+        layouts,
         resolution: state.resolution,
+        actionLabel: "继续生成",
+        onRetry: () => generateBatch(sampleOnly, confirmed),
         onSwitchTo1k: () => {
           state.resolution = "1k";
           resChoices.sync("1k");

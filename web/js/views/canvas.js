@@ -6,6 +6,7 @@ import { extractFileNameParts, openMediaLightbox, openRenameImageFileModal, reve
 import {
   findLockedPaidAssets,
   maybeHandleAssetLockedError,
+  maybeHandleGenerationPermissionError,
   maybeHandleInsufficientCashError,
   openBatchUnlockModal,
   preflightGeneratePermissions,
@@ -9841,10 +9842,20 @@ export async function renderCanvas(host, ctx, params = {}) {
         if (job.status !== "running") {
           stopSheetJobPoll(jobId);
           if (prev?.status === "running") {
-            if (job.status === "done") toast(`✓ 批量出图完成：成功 ${job.completed} 张${job.failed ? `，失败 ${job.failed} 张` : ""}`, job.failed ? { type: "warn" } : undefined);
-            else if (job.status === "paused") toast("⏸ 批量出图已暂停，可随时断点续跑");
-            else if (job.status === "stopped") toast(`⏹ 已终止批量出图（已完成 ${job.completed} 张）`);
-            else if (job.status === "error") toast(`批量出图失败：${job.lastError || "请检查模型配置"}`, { type: "error" });
+            const hasPermErr = Boolean(job.lastErrorCode || job.lastError) && (job.status === "error" || (job.status === "done" && job.failed > 0));
+            const permHandled = hasPermErr && maybeHandleGenerationPermissionError(job, {
+              stacked: true,
+              styles: catalog?.styles || [],
+              layouts: catalog?.layouts || [],
+              actionLabel: "解锁并续跑批量出图",
+              onRetry: () => { void resumeCanvasSheetJob(job.id, paramsNode, { retryFailed: true }); },
+            });
+            if (!permHandled) {
+              if (job.status === "done") toast(`✓ 批量出图完成：成功 ${job.completed} 张${job.failed ? `，失败 ${job.failed} 张` : ""}`, job.failed ? { type: "warn" } : undefined);
+              else if (job.status === "paused") toast("⏸ 批量出图已暂停，可随时断点续跑");
+              else if (job.status === "stopped") toast(`⏹ 已终止批量出图（已完成 ${job.completed} 张）`);
+              else if (job.status === "error") toast(`批量出图失败：${job.lastError || "请检查模型配置"}`, { type: "error" });
+            }
           }
           void saveCanvas({ silent: true, auto: true });
         }
@@ -9874,6 +9885,33 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   async function resumeCanvasSheetJob(jobId, paramsNode, opts = {}) {
+    const targetOut = paramsNode?.id ? findDownstreamOutputForParams(paramsNode.id) : null;
+    const effModel = state.modelRef || targetOut?.modelRef || readModelPref("canvas", "image") || "";
+    const effRes = targetOut?.resolution || "1k";
+    let checkItems = [];
+    if (paramsNode) {
+      const exp = targetOut ? expandOutputNode(targetOut) : null;
+      if (exp && !exp.error && Array.isArray(exp.items) && exp.items.length) {
+        checkItems = exp.items;
+      } else {
+        const directSheet = expandSheetRows(paramsNode);
+        if (directSheet && !directSheet.error && Array.isArray(directSheet.combinedRows)) {
+          checkItems = directSheet.combinedRows.map(rowToGenerateItem);
+        }
+      }
+    }
+    if (checkItems.length && preflightGeneratePermissions({
+      model: effModel,
+      modelRef: effModel,
+      items: checkItems,
+      styles: catalog?.styles || [],
+      layouts: catalog?.layouts || [],
+      stacked: true,
+      actionLabel: "解锁并续跑批量出图",
+      onUnlocked: () => { void resumeCanvasSheetJob(jobId, paramsNode, opts); },
+    })) {
+      return;
+    }
     try {
       const res = await api("POST", `/api/canvas/sheet-jobs/${encodeURIComponent(jobId)}/resume`, {
         retryFailed: Boolean(opts.retryFailed),
@@ -9885,7 +9923,19 @@ export async function renderCanvas(host, ctx, params = {}) {
         startSheetJobPoll(res.job.id, paramsNode);
         toast("▶ 已从断点恢复批量出图");
       }
-    } catch (e) { toast(e?.message || "续跑失败", { type: "error" }); }
+    } catch (e) {
+      if (maybeHandleGenerationPermissionError(e, {
+        stacked: true,
+        styles: catalog?.styles || [],
+        layouts: catalog?.layouts || [],
+        resolution: effRes,
+        actionLabel: "解锁并续跑批量出图",
+        onRetry: () => { void resumeCanvasSheetJob(jobId, paramsNode, opts); },
+      })) {
+        return;
+      }
+      toast(e?.message || "续跑失败", { type: "error" });
+    }
   }
 
   async function stopCanvasSheetJob(jobId, paramsNode) {
@@ -9934,6 +9984,21 @@ export async function renderCanvas(host, ctx, params = {}) {
 
     const effModel = modelRef || state.modelRef || targetOut?.modelRef || readModelPref("canvas", "image") || "";
     const effRes = resolution || targetOut?.resolution || "1k";
+    if (preflightGeneratePermissions({
+      model: effModel,
+      modelRef: effModel,
+      items: payloadItems.map((p) => p.item).filter(Boolean),
+      styles: catalog?.styles || [],
+      layouts: catalog?.layouts || [],
+      stacked: true,
+      imageCount: payloadItems.length,
+      actionLabel: `解锁并启动 ${payloadItems.length} 张批量出图`,
+      onUnlocked: () => {
+        void startCanvasSheetJob({ node, outNode, runMode, trialCount, rowIds, modelRef, resolution, concurrency });
+      },
+    })) {
+      return;
+    }
     try {
       const res = await api("POST", "/api/canvas/sheet-jobs/start", {
         canvasDocId: state.docId || state.workspaceKey || "",
@@ -9955,6 +10020,18 @@ export async function renderCanvas(host, ctx, params = {}) {
       startSheetJobPoll(job.id, node);
       toast(`🚀 已启动 ${job.total} 张批量出图任务（${job.concurrency} 路并发）`);
     } catch (e) {
+      if (maybeHandleGenerationPermissionError(e, {
+        stacked: true,
+        styles: catalog?.styles || [],
+        layouts: catalog?.layouts || [],
+        resolution: effRes,
+        actionLabel: `解锁并启动 ${payloadItems.length} 张批量出图`,
+        onRetry: () => {
+          void startCanvasSheetJob({ node, outNode, runMode, trialCount, rowIds, modelRef, resolution, concurrency });
+        },
+      })) {
+        return;
+      }
       toast(e?.message || "启动批量作业失败", { type: "error" });
     }
   }
