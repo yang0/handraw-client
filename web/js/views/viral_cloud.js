@@ -4193,6 +4193,7 @@ let sharedHotRankSelection = null;
 let sharedHotRankCatalog = loadSavedHotRankCatalog();
 let sharedHotRankCatalogSynced = false;
 let sharedHotRankCatalogSyncedDate = "";
+let sharedHotRankCatalogSyncedSlot = "";
 let sharedHotRankCatalogLastSyncAt = 0;
 let sharedHotRankCatalogSyncInFlight = null;
 let sharedHotRankAutoFocusedDate = "";
@@ -4201,6 +4202,14 @@ function getTodayCSTDate() {
   const cstDate = new Date(Date.now() + 8 * 3600 * 1000);
   const pad = (n) => String(n).padStart(2, "0");
   return `${cstDate.getUTCFullYear()}-${pad(cstDate.getUTCMonth() + 1)}-${pad(cstDate.getUTCDate())}`;
+}
+
+function getCSTCatalogSlot() {
+  const cstDate = new Date(Date.now() + 8 * 3600 * 1000);
+  const pad = (n) => String(n).padStart(2, "0");
+  const day = `${cstDate.getUTCFullYear()}-${pad(cstDate.getUTCMonth() + 1)}-${pad(cstDate.getUTCDate())}`;
+  const slot = cstDate.getUTCHours() >= 19 ? "post19" : "pre19";
+  return `${day}:${slot}`;
 }
 
 function getCatalogDailyFreeDate(cat) {
@@ -4343,7 +4352,7 @@ function computeSmartDefaultRankDate(action, cat) {
   const pad = (n) => String(n).padStart(2, "0");
   const fmtCstDay = (d) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
   const todayCST = fmtCstDay(cstDate);
-  if (act === "rank.hotspot") {
+  if (act === "rank.hotspot" || act === "hotspot.top10") {
     return cat?.todayDate || todayCST;
   }
   const yestCST = fmtCstDay(new Date(cstMs - 86400 * 1000));
@@ -4847,8 +4856,16 @@ export function createHotRanksController({
     const ranks = Array.isArray(cat?.ranks) ? cat.ranks : [];
     const curMeta = ranks.find((r) => r.action === rankState.action) || null;
     if (curMeta && isRankFreeToday(curMeta, cat)) {
-      sharedHotRankAutoFocusedDate = todayCST;
-      return false;
+      const curStatus = computeDailyFreeScopeStatus(curMeta, cat, null, rankState);
+      if (curStatus.isExactMatch) {
+        sharedHotRankAutoFocusedDate = todayCST;
+        return false;
+      }
+      const matchingBoard = boards.find((b) => b.action === curMeta.action)
+        || { action: curMeta.action, ...(curStatus.scope || {}) };
+      const snapped = applyDailyFreeBoard(matchingBoard, cat);
+      if (snapped) sharedHotRankAutoFocusedDate = todayCST;
+      return snapped;
     }
     const targetBoard = boards.find((b) => {
       const r = ranks.find((x) => x.action === b.action);
@@ -4895,13 +4912,18 @@ export function createHotRanksController({
     }
   }
 
-  async function refreshCatalogInBackground(hostEl) {
+  async function refreshCatalogInBackground(hostEl, { force = false } = {}) {
     const todayCST = getTodayCSTDate();
+    const cstSlot = getCSTCatalogSlot();
     const cachedDate = getCatalogDailyFreeDate(rankState.catalog);
-    const crossDayStale = Boolean(cachedDate ? cachedDate !== todayCST : sharedHotRankCatalogSyncedDate !== todayCST);
-    const syncedToday = sharedHotRankCatalogSynced && sharedHotRankCatalogSyncedDate === todayCST;
-    if (syncedToday && !crossDayStale) return;
-    if (syncedToday && crossDayStale && (Date.now() - sharedHotRankCatalogLastSyncAt) < 60000) return;
+    const crossDayOrSlotStale = Boolean(
+      force
+      || (cachedDate ? cachedDate !== todayCST : sharedHotRankCatalogSyncedDate !== todayCST)
+      || sharedHotRankCatalogSyncedSlot !== cstSlot
+    );
+    const syncedThisSlot = sharedHotRankCatalogSynced && sharedHotRankCatalogSyncedSlot === cstSlot;
+    if (!force && syncedThisSlot && !crossDayOrSlotStale) return;
+    if (!force && syncedThisSlot && crossDayOrSlotStale && (Date.now() - sharedHotRankCatalogLastSyncAt) < 60000) return;
     if (sharedHotRankCatalogSyncInFlight) return;
 
     sharedHotRankCatalogSyncInFlight = (async () => {
@@ -4916,6 +4938,7 @@ export function createHotRanksController({
         sharedHotRankCatalog = fresh;
         sharedHotRankCatalogSynced = true;
         sharedHotRankCatalogSyncedDate = todayCST;
+        sharedHotRankCatalogSyncedSlot = cstSlot;
         sharedHotRankCatalogLastSyncAt = Date.now();
         saveHotRankCatalog(fresh);
         syncCatalogMetaToStatus(fresh);
@@ -4979,6 +5002,7 @@ export function createHotRanksController({
       sharedHotRankCatalog = res;
       sharedHotRankCatalogSynced = true;
       sharedHotRankCatalogSyncedDate = getTodayCSTDate();
+      sharedHotRankCatalogSyncedSlot = getCSTCatalogSlot();
       sharedHotRankCatalogLastSyncAt = Date.now();
       saveHotRankCatalog(res);
       syncCatalogMetaToStatus(res);
@@ -5090,6 +5114,11 @@ export function createHotRanksController({
         });
         if (q.effectiveDate) rankState.effectiveDate = q.effectiveDate;
         if (q.dateFallbackNote) rankState.dateFallbackNote = q.dateFallbackNote;
+        const liveScopeDate = String(q.freeTodayScope?.date || "").trim();
+        const cachedScopeDate = String(getRankFreeTodayScope(currentRankMeta(), rankState.catalog)?.date || "").trim();
+        if (liveScopeDate && cachedScopeDate && liveScopeDate !== cachedScopeDate) {
+          void refreshCatalogInBackground(hostEl, { force: true });
+        }
       }
       rankState.quoteLoading = false;
       render(hostEl);
@@ -5099,9 +5128,19 @@ export function createHotRanksController({
       }
       if (!allowAutoLoad) return;
       const autoOn = readViralAutoUnlock();
+      const curFreeStatus = computeDailyFreeScopeStatus(currentRankMeta(), rankState.catalog, q, rankState);
+      const isFreeBoardScopeExit = Boolean(curFreeStatus.boardFreeToday && !curFreeStatus.isExactMatch);
       const canAutoLoadFree = Boolean(q && q.enabled && q.isFree && !q.isTrial);
       const canAutoLoadMicro = Boolean(
-        autoOn && q && q.enabled && !q.isFree && !q.isTrial && q.affordable && q.priceCents < 10 && isWithinDailyCloudBudget(q.priceCents)
+        autoOn
+        && !isFreeBoardScopeExit
+        && q
+        && q.enabled
+        && !q.isFree
+        && !q.isTrial
+        && q.affordable
+        && q.priceCents < 10
+        && isWithinDailyCloudBudget(q.priceCents)
       );
       if (canAutoLoadFree || canAutoLoadMicro) {
         const loadKey = `${q.cacheKey || rankState.action}:${q.snapshotId || "live"}:${q.isFree ? "free" : "auto"}`;
@@ -5711,16 +5750,42 @@ export function createHotRanksController({
       || (rankState.effectiveDate && rankState.date && rankState.effectiveDate !== rankState.date
         ? `所选日期数据尚未出炉，已自动展示最新可用榜单（${rankState.effectiveDate}）`
         : "");
+    const formatScopeHintPrice = () => {
+      const cacheCents = numOrNull(meta?.cachePriceCents ?? meta?.cache_price_cents);
+      const baseCents = numOrNull(meta?.basePriceCents ?? meta?.base_price_cents ?? q?.basePriceCents);
+      const qCents = numOrNull(q?.priceCents);
+      if (cacheCents !== null && baseCents !== null && cacheCents > 0 && baseCents > 0) {
+        const lo = Math.min(cacheCents, baseCents);
+        const hi = Math.max(cacheCents, baseCents);
+        return lo === hi ? fmtYuanCents(lo) : `${fmtYuanCents(lo)}–${fmtYuanCents(hi)}`;
+      }
+      if (qCents !== null && qCents > 0) return fmtYuanCents(qCents);
+      if (baseCents !== null && baseCents > 0) return fmtYuanCents(baseCents);
+      return "¥0.02–¥0.04";
+    };
     const freeScopeHintEl = (freeStatus.boardFreeToday && !isExactDailyFreeScope)
       ? el("div", { class: "vr-rank-free-scope-hint" },
-          el("span", null, `今日限免为「${freeStatus.scopeLabel || "总榜"}」完整数据 · 细分领域/历史日期按次 ¥0.02–¥0.04`),
+          el("span", null, `今日限免为「${freeStatus.scopeLabel || "总榜"}」完整数据 · 细分领域/历史日期按次 ${formatScopeHintPrice()}`),
           el("button", {
             type: "button",
             class: "btn btn-sm btn-ghost vr-rank-free-scope-back",
             onClick: () => {
-              const curBoard = dailyFreeBoards.find((b) => b.action === rankState.action)
-                || (meta ? { action: meta.action, ...(freeStatus.scope || {}) } : null);
-              if (curBoard && applyDailyFreeBoard(curBoard, rankState.catalog)) {
+              const liveScope = (q?.freeTodayScope && typeof q.freeTodayScope === "object") ? q.freeTodayScope : null;
+              const cachedBoard = dailyFreeBoards.find((b) => b.action === rankState.action) || null;
+              const liveScopeDate = String(liveScope?.date || "").trim();
+              const cachedScopeDate = String(cachedBoard?.date || getRankFreeTodayScope(meta, rankState.catalog)?.date || "").trim();
+              if (liveScopeDate && cachedScopeDate && liveScopeDate !== cachedScopeDate) {
+                void refreshCatalogInBackground(hostEl, { force: true });
+              }
+              const resetBoard = liveScope
+                ? {
+                    action: rankState.action,
+                    date: liveScopeDate || cachedBoard?.date || "",
+                    category: liveScope.category ?? cachedBoard?.category ?? "",
+                    platform: liveScope.platform ?? cachedBoard?.platform ?? null,
+                  }
+                : (cachedBoard || (meta ? { action: meta.action, ...(freeStatus.scope || {}) } : null));
+              if (resetBoard && applyDailyFreeBoard(resetBoard, rankState.catalog)) {
                 void activateCurrentSelection(hostEl);
               }
             },
