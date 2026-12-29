@@ -33,18 +33,27 @@ export function normalizeCloudQuoteItem(q, rootRes = null) {
   const effectiveDate = String(q.effectiveDate ?? q.effective_date ?? rootRes?.effectiveDate ?? rootRes?.effective_date ?? "").trim();
   const dateFallbackNote = String(q.dateFallbackNote ?? q.date_fallback_note ?? rootRes?.dateFallbackNote ?? rootRes?.date_fallback_note ?? "").trim();
   const balanceCents = numOrNull(rootRes?.balanceCents ?? rootRes?.balance_cents ?? q.balanceCents ?? q.balance_cents);
+  const freeToday = Boolean(q.freeToday ?? q.free_today ?? rootRes?.freeToday ?? rootRes?.free_today);
+  const rawExactMatch = q.freeTodayExactMatch ?? q.free_today_exact_match ?? rootRes?.freeTodayExactMatch ?? rootRes?.free_today_exact_match;
+  const freeTodayExactMatch = typeof rawExactMatch === "boolean"
+    ? rawExactMatch
+    : (billingMode === "free_public_cache" ? true : null);
+  const freeTodayScope = q.freeTodayScope ?? q.free_today_scope ?? rootRes?.freeTodayScope ?? rootRes?.free_today_scope ?? null;
+  const isTrial = billingMode === "free_trial";
   const isFree = Boolean(
-    priceCents === 0
-    || q.entitled
-    || billingMode === "free_public_cache"
-    || billingMode === "free_entitled"
-    || billingMode === "free_trial"
+    !isTrial && (
+      priceCents === 0
+      || q.entitled
+      || billingMode === "free_public_cache"
+      || billingMode === "free_entitled"
+      || freeTodayExactMatch === true
+    )
   );
   const cacheHit = Boolean(q.cacheHit ?? q.cache_hit ?? (billingMode === "paid_cache" || billingMode === "free_public_cache"));
   const affordable = Boolean(
     q.affordable !== undefined
       ? q.affordable
-      : (isFree || (balanceCents !== null && balanceCents >= priceCents))
+      : (isFree || isTrial || (balanceCents !== null && balanceCents >= priceCents))
   );
   return {
     ...q,
@@ -57,6 +66,10 @@ export function normalizeCloudQuoteItem(q, rootRes = null) {
     effectiveDate,
     dateFallbackNote,
     balanceCents,
+    freeToday,
+    freeTodayExactMatch,
+    freeTodayScope,
+    isTrial,
     entitled: isFree,
     isFree,
     cacheHit,
@@ -135,8 +148,8 @@ export function openInsufficientCashModal({ openWallet, err = null, balanceCents
       el("div", { class: "vr-topup-headline" }, "充 ¥5 通用余额：可查约 100 次爆款，也能用来画图，永不过期"),
       el("div", { class: "vr-topup-sub muted" },
         detailParts.length
-          ? `${detailParts.join(" · ")} · 公共日榜与历史数据档案依然免费查看`
-          : "单次定制查新仅需几分钱，24 小时内重复查看不扣费；公共日榜与历史档案永久免费。"
+          ? `${detailParts.join(" · ")} · 每日 5 榜限免与历史数据档案依然免费查看`
+          : "单次定制查新仅需几分钱，24 小时内重复查看不扣费；每日 5 榜限免与历史档案永久免费。"
       )
     )
   );
@@ -203,13 +216,14 @@ function buildFirstUseNoticeEl(onDismiss) {
   return bar;
 }
 
-// Shared reactive state for the single calm top-right status capsule (#915)
+// Shared reactive state for the single calm top-right status capsule (#915, #974)
 const viralCloudStatusState = {
   loggedIn: false,
   loaded: false,
   balanceCents: null,
   trialRemaining: null,
-  trialTotal: 5,
+  trialTotal: 0,
+  dailyFreeCount: 5,
   todaySpendCents: 0,
   dailyBudgetCents: 500,
 };
@@ -250,8 +264,13 @@ export function syncViralCloudStatusPatch(patch = {}) {
     changed = true;
   }
   const tt = numOrNull(patch.trialTotal ?? patch.trial_total);
-  if (tt !== null && tt > 0 && tt !== viralCloudStatusState.trialTotal) {
+  if (tt !== null && tt >= 0 && tt !== viralCloudStatusState.trialTotal) {
     viralCloudStatusState.trialTotal = tt;
+    changed = true;
+  }
+  const dfc = numOrNull(patch.dailyFreeCount);
+  if (dfc !== null && dfc > 0 && dfc !== viralCloudStatusState.dailyFreeCount) {
+    viralCloudStatusState.dailyFreeCount = dfc;
     changed = true;
   }
   const spent = numOrNull(patch.todaySpendCents);
@@ -305,7 +324,7 @@ export async function refreshViralCloudStatus({ force = false } = {}) {
       const tr = numOrNull(vt.trialRemaining ?? vt.trial_remaining ?? vt.remaining);
       const tt = numOrNull(vt.trialTotal ?? vt.trial_total ?? vt.total);
       if (tr !== null) viralCloudStatusState.trialRemaining = tr;
-      if (tt !== null && tt > 0) viralCloudStatusState.trialTotal = tt;
+      if (tt !== null && tt >= 0) viralCloudStatusState.trialTotal = tt;
     }
   }
   if (viralBalRes && typeof viralBalRes === "object") {
@@ -314,7 +333,7 @@ export async function refreshViralCloudStatus({ force = false } = {}) {
     const tr = numOrNull(viralBalRes.trialRemaining ?? viralBalRes.trial_remaining);
     if (tr !== null) viralCloudStatusState.trialRemaining = tr;
     const tt = numOrNull(viralBalRes.trialTotal ?? viralBalRes.trial_total);
-    if (tt !== null && tt > 0) viralCloudStatusState.trialTotal = tt;
+    if (tt !== null && tt >= 0) viralCloudStatusState.trialTotal = tt;
   }
   viralCloudStatusState.loaded = true;
   emitViralCloudStatus();
@@ -324,16 +343,16 @@ export async function refreshViralCloudStatus({ force = false } = {}) {
 let activeQuotaPopoverCloser = null;
 
 /**
- * Single calm top-right status capsule + expandable popover in #viral header (#915).
- * Consolidates balance, starter trial count, daily budget cap, auto-unlock toggle,
- * recent billing history, and recharge link into ONE quiet control.
+ * Single calm top-right status capsule + expandable popover in #viral header (#915, #974).
+ * Consolidates balance, daily 5 free ranks status, optional promo trial count, daily budget cap,
+ * auto-unlock toggle, recent billing history, and recharge link into ONE quiet control.
  */
 export function createViralStatusCapsule({ openWallet, openBillingHistory, onAutoUnlockChange } = {}) {
   const wrap = el("div", { class: "vr-quota-wrap" });
   const btn = el("button", {
     type: "button",
     class: "vr-quota-capsule",
-    title: "查看云端额度、体验次数、日预算护栏与使用明细",
+    title: "查看云端额度、每日 5 榜限免、日预算护栏与使用明细",
     "aria-haspopup": "dialog",
     "aria-expanded": "false",
   });
@@ -424,9 +443,17 @@ export function createViralStatusCapsule({ openWallet, openBillingHistory, onAut
     const warn = cap > 0 && spent >= cap * 0.8;
     btn.classList.toggle("is-warn", warn);
 
+    const freeCount = Math.max(1, Number(st.dailyFreeCount || 5));
+    const hasActiveTrial = Number(st.trialTotal || 0) > 0 && st.trialRemaining !== null && st.trialRemaining > 0;
+    btn.title = hasActiveTrial
+      ? "查看云端额度、活动体验次数、日预算护栏与使用明细"
+      : `查看云端额度、每日 ${freeCount} 榜限免、日预算护栏与使用明细`;
+
     const parts = [];
-    if (st.trialRemaining !== null && st.trialRemaining > 0) {
+    if (hasActiveTrial) {
       parts.push(`体验剩余 ${st.trialRemaining} 次`);
+    } else {
+      parts.push(`每日 ${freeCount} 榜限免`);
     }
     if (st.balanceCents !== null) {
       parts.push(`余额 ${fmtYuanCents(st.balanceCents)}`);
@@ -444,11 +471,12 @@ export function createViralStatusCapsule({ openWallet, openBillingHistory, onAut
     clear(pop);
 
     if (!st.loggedIn) {
+      const freeCount = Math.max(1, Number(st.dailyFreeCount || 5));
       pop.append(
         el("div", { class: "vr-quota-sec col", style: { gap: "8px" } },
           el("strong", { style: { fontSize: "13.5px" } }, "登录解锁云端爆款数据"),
           el("p", { class: "muted", style: { margin: 0, fontSize: "12px", lineHeight: "1.6" } },
-            "登录后可免费看公共日榜、享新手 5 次免费定制查新，历史记录 180 天随身同步。"
+            `登录后可免费看每日 ${freeCount} 榜限免完整榜单，历史记录 180 天随身同步，细分领域按次仅需几分钱。`
           ),
           el("button", {
             type: "button",
@@ -506,14 +534,17 @@ export function createViralStatusCapsule({ openWallet, openBillingHistory, onAut
         el("div", { class: "muted", style: { fontSize: "11.5px", lineHeight: "1.5" } },
           approxQueries > 0
             ? `约可查 ${approxQueries}+ 次定制爆款 · 与画图共用，永不过期`
-            : "公共日榜与 180 天档案免费查看；定制查新约 ¥0.02–¥0.04/次"
+            : `每日 ${Math.max(1, Number(st.dailyFreeCount || 5))} 榜限免与 180 天档案免费查看；细分查新约 ¥0.02–¥0.04/次`
         ),
-        (st.trialRemaining !== null && st.trialRemaining > 0)
+        (Number(st.trialTotal || 0) > 0 && st.trialRemaining !== null && st.trialRemaining > 0)
           ? el("div", { class: "vr-quota-trial-row" },
-              el("span", null, `新手体验剩余 ${st.trialRemaining} / ${st.trialTotal || 5} 次`),
-              el("span", { class: "muted", style: { fontSize: "11px" } }, "定制查新自动抵扣")
+              el("span", null, `活动体验剩余 ${st.trialRemaining} / ${st.trialTotal} 次`),
+              el("span", { class: "muted", style: { fontSize: "11px" } }, "手动确认后使用")
             )
-          : null
+          : el("div", { class: "vr-quota-trial-row" },
+              el("span", null, `每日 ${Math.max(1, Number(st.dailyFreeCount || 5))} 榜限免`),
+              el("span", { class: "muted", style: { fontSize: "11px" } }, "全站精选完整日榜")
+            )
       ),
       el("div", { class: "vr-quota-sep" }),
       el("div", { class: "vr-quota-sec col", style: { gap: "6px" } },
@@ -1371,7 +1402,19 @@ export async function triggerCloudPostDetailWithConfirm(target, { onUpdated, onS
     toast("云端详情服务暂未开启");
     return;
   }
-  if (!q.isFree) {
+  if (q.isTrial) {
+    emitStage({ stage: "idle" });
+    const remTxt = q.trialRemaining !== null ? `（当前剩余 ${q.trialRemaining} 次）` : "";
+    const ok = await confirmModal({
+      title: isVideoDownload ? "确认使用体验额度解析视频" : "确认使用体验额度获取详情",
+      message: `本次操作将消耗 1 次活动体验额度${remTxt}，24 小时内重复查看不重复消耗。`,
+      tone: "billing",
+      confirmText: "确认使用 1 次体验",
+    });
+    if (!ok) {
+      return;
+    }
+  } else if (!q.isFree) {
     if (!q.affordable) {
       emitStage({ stage: "idle" });
       openInsufficientCashModal({
@@ -3718,10 +3761,12 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
     const enabled = quoteResp ? Boolean(quoteResp.enabled) : true;
 
     let freeCnt = 0;
+    let trialCnt = 0;
     let cacheCnt = 0;
     let missCnt = 0;
     for (const it of items) {
-      if (it?.isFree) freeCnt++;
+      if (it?.isTrial) trialCnt++;
+      else if (it?.isFree) freeCnt++;
       else if (it?.cacheHit) cacheCnt++;
       else missCnt++;
     }
@@ -3742,7 +3787,8 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
         ),
         !loadingQuote && activeAccounts.length > 0
           ? el("div", { class: "vr-cloud-quote-pills" },
-              freeCnt > 0 ? el("span", { class: "vr-cloud-pill is-free" }, `✓ 24h已解锁/体验 ×${freeCnt}`) : null,
+              freeCnt > 0 ? el("span", { class: "vr-cloud-pill is-free" }, `✓ 24h已解锁 ×${freeCnt}`) : null,
+              trialCnt > 0 ? el("span", { class: "vr-cloud-pill is-free" }, `✓ 体验抵扣 ×${trialCnt}`) : null,
               cacheCnt > 0 ? el("span", { class: "vr-cloud-pill is-cache" }, `⚡ 缓存半价 ×${cacheCnt}`) : null,
               missCnt > 0 ? el("span", { class: "vr-cloud-pill is-miss" }, `☁ 实时更新 ×${missCnt}`) : null
             )
@@ -3787,10 +3833,12 @@ export async function openCloudSyncConfirmModal(cloudAccounts, { onSynced, openW
             ? "未选中"
             : (loadingQuote || !q
                 ? "核对中…"
-                : (q.isFree
-                    ? (q.billingMode === "free_trial" ? "体验免费" : "24h复用")
-                    : (q.cacheHit ? `缓存半价 ${fmtYuanCents(q.priceCents)}` : `实时更新 ${fmtYuanCents(q.priceCents)}`)));
-          const tagCls = !checked ? "" : (q?.isFree ? "is-free" : (q?.cacheHit ? "is-cache" : "is-miss"));
+                : (q.isTrial
+                    ? "体验抵扣"
+                    : (q.isFree
+                        ? "24h复用"
+                        : (q.cacheHit ? `缓存半价 ${fmtYuanCents(q.priceCents)}` : `实时更新 ${fmtYuanCents(q.priceCents)}`))));
+          const tagCls = !checked ? "" : ((q?.isFree || q?.isTrial) ? "is-free" : (q?.cacheHit ? "is-cache" : "is-miss"));
           return el("label", { class: "vr-cloud-acc-row", style: { cursor: cloudAccounts.length > 1 ? "pointer" : "default", opacity: checked ? 1 : 0.55 } },
             el("div", { class: "row", style: { gap: "8px", alignItems: "center", minWidth: 0, flex: 1 } },
               cloudAccounts.length > 1
@@ -4144,6 +4192,96 @@ const sharedCachedKeySet = new Set();
 let sharedHotRankSelection = null;
 let sharedHotRankCatalog = loadSavedHotRankCatalog();
 let sharedHotRankCatalogSynced = false;
+let sharedHotRankCatalogSyncedDate = "";
+let sharedHotRankCatalogLastSyncAt = 0;
+let sharedHotRankCatalogSyncInFlight = null;
+let sharedHotRankAutoFocusedDate = "";
+
+function getTodayCSTDate() {
+  const cstDate = new Date(Date.now() + 8 * 3600 * 1000);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${cstDate.getUTCFullYear()}-${pad(cstDate.getUTCMonth() + 1)}-${pad(cstDate.getUTCDate())}`;
+}
+
+function getCatalogDailyFreeDate(cat) {
+  return String(cat?.dailyFreeDate ?? cat?.daily_free_date ?? "").trim();
+}
+
+function getCatalogDailyFreeBoards(cat) {
+  const raw = cat?.dailyFreeBoards ?? cat?.daily_free_boards;
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const b of raw) {
+    if (!b || typeof b !== "object") continue;
+    const action = String(b.action || "").trim();
+    if (!action) continue;
+    const params = (b.params && typeof b.params === "object") ? b.params : null;
+    out.push({
+      action,
+      label: String(b.label || "").trim(),
+      shortLabel: String(b.shortLabel ?? b.short_label ?? "").trim(),
+      platformKey: String(b.platformKey ?? b.platform_key ?? "").trim(),
+      date: String(b.date || params?.date || "").trim(),
+      category: String(b.category ?? params?.category ?? "").trim(),
+      platform: b.platform ?? params?.platform ?? null,
+      cacheKey: String(b.cacheKey ?? b.cache_key ?? "").trim(),
+      params,
+    });
+  }
+  return out;
+}
+
+function isRankFreeToday(rank, cat) {
+  if (!rank || typeof rank !== "object") return false;
+  const rawFlag = rank.freeToday ?? rank.free_today;
+  if (typeof rawFlag === "boolean") return rawFlag;
+  const action = String(rank.action || "").trim();
+  if (!action) return false;
+  return getCatalogDailyFreeBoards(cat).some((b) => b.action === action);
+}
+
+function getRankFreeTodayScope(rank, cat) {
+  if (!rank || typeof rank !== "object") return null;
+  const rawScope = rank.freeTodayScope ?? rank.free_today_scope;
+  if (rawScope && typeof rawScope === "object") {
+    return {
+      date: String(rawScope.date || "").trim(),
+      category: String(rawScope.category ?? "").trim(),
+      platform: rawScope.platform ?? null,
+      rankType: String(rawScope.rankType ?? rawScope.rank_type ?? "").trim(),
+      sort: String(rawScope.sort ?? "").trim(),
+      page: rawScope.page ?? null,
+      keyword: String(rawScope.keyword ?? "").trim(),
+    };
+  }
+  const board = getCatalogDailyFreeBoards(cat).find((b) => b.action === rank.action);
+  if (!board) return null;
+  return {
+    date: board.date,
+    category: board.category,
+    platform: board.platform,
+    rankType: String(board.params?.rankType ?? board.params?.rank_type ?? "").trim(),
+    sort: String(board.params?.sort ?? "").trim(),
+    page: board.params?.page ?? null,
+    keyword: String(board.params?.keyword ?? "").trim(),
+  };
+}
+
+function syncCatalogMetaToStatus(cat) {
+  if (!cat || typeof cat !== "object") return;
+  const tr = numOrNull(cat.trialRemaining ?? cat.trial_remaining);
+  const tt = numOrNull(cat.trialTotal ?? cat.trial_total);
+  const boards = getCatalogDailyFreeBoards(cat);
+  const patch = {};
+  if (tr !== null) patch.trialRemaining = tr;
+  if (tt !== null) patch.trialTotal = tt;
+  if (boards.length > 0) patch.dailyFreeCount = boards.length;
+  if (Object.keys(patch).length > 0) syncViralCloudStatusPatch(patch);
+}
+
+if (sharedHotRankCatalog && getCatalogDailyFreeDate(sharedHotRankCatalog) === getTodayCSTDate()) {
+  syncCatalogMetaToStatus(sharedHotRankCatalog);
+}
 
 function loadSavedHotRankCatalog() {
   try {
@@ -4288,6 +4426,7 @@ export function createHotRanksController({
   const localMemCache = sharedRankMemCache;
   const cachedKeySet = sharedCachedKeySet;
   const restored = loadSavedHotRankState();
+  let userManuallySelected = false;
   let selectionSeq = 0;
   let querySeq = 0;
   let queryAbortCtrl = null;
@@ -4619,62 +4758,197 @@ export function createHotRanksController({
     return p;
   }
 
-  function normalizeSelectionWithCatalog(res) {
+  function computeDailyFreeScopeStatus(meta, cat, q, state) {
+    const boardFreeToday = Boolean(isRankFreeToday(meta, cat) || q?.freeToday);
+    if (!boardFreeToday) {
+      return { boardFreeToday: false, isExactMatch: false, scope: null, scopeLabel: "" };
+    }
+    const rawQScope = q?.freeTodayScope && typeof q.freeTodayScope === "object" ? q.freeTodayScope : null;
+    const scope = rawQScope
+      ? {
+          date: String(rawQScope.date || "").trim(),
+          category: String(rawQScope.category ?? "").trim(),
+          platform: rawQScope.platform ?? null,
+          rankType: String(rawQScope.rankType ?? rawQScope.rank_type ?? "").trim(),
+          sort: String(rawQScope.sort ?? "").trim(),
+          page: rawQScope.page ?? null,
+          keyword: String(rawQScope.keyword ?? "").trim(),
+        }
+      : getRankFreeTodayScope(meta, cat);
+
+    let scopeLabel = "总榜";
+    if (scope?.category) {
+      scopeLabel = scope.category;
+    } else if (scope?.platform !== null && scope?.platform !== undefined && scope?.platform !== "" && Array.isArray(meta?.platforms)) {
+      const matchedPlat = meta.platforms.find((p) => String(p.id) === String(scope.platform) || p.label === String(scope.platform));
+      if (matchedPlat?.label) scopeLabel = matchedPlat.label;
+    }
+
+    if (q && typeof q.freeTodayExactMatch === "boolean") {
+      return {
+        boardFreeToday: true,
+        isExactMatch: Boolean(q.freeTodayExactMatch || q.billingMode === "free_public_cache"),
+        scope,
+        scopeLabel,
+      };
+    }
+
+    let isExactMatch = true;
+    if (scope) {
+      if (Array.isArray(meta?.categories) && meta.categories.length && scope.category) {
+        if (String(state.category || "").trim() !== scope.category) isExactMatch = false;
+      }
+      if (Array.isArray(meta?.platforms) && meta.platforms.length && scope.platform !== null && scope.platform !== undefined && scope.platform !== "") {
+        const matchedScopePlat = meta.platforms.find((p) => String(p.id) === String(scope.platform) || p.label === String(scope.platform));
+        const expectedPlatId = matchedScopePlat ? String(matchedScopePlat.id) : String(scope.platform).trim();
+        if (String(state.platformId ?? "").trim() !== expectedPlatId) isExactMatch = false;
+      }
+      const expectedDate = scope.date || computeSmartDefaultRankDate(meta?.action, cat);
+      if (expectedDate && state.date && String(state.date).trim() !== expectedDate) {
+        isExactMatch = false;
+      }
+    }
+    return { boardFreeToday: true, isExactMatch, scope, scopeLabel };
+  }
+
+  function applyDailyFreeBoard(board, cat) {
+    if (!board?.action) return false;
+    const ranks = Array.isArray(cat?.ranks) ? cat.ranks : [];
+    const rank = ranks.find((r) => r.action === board.action);
+    if (!rank) return false;
+    applyRankDefaults(rank, cat);
+    const scope = getRankFreeTodayScope(rank, cat) || {};
+    const scopeDate = String(board.date || scope.date || board.params?.date || "").trim();
+    const scopeCategory = String(board.category ?? scope.category ?? board.params?.category ?? "").trim();
+    const scopePlatform = board.platform ?? scope.platform ?? board.params?.platform ?? null;
+    if (scopeDate) rankState.date = scopeDate;
+    if (Array.isArray(rank.categories) && rank.categories.length && scopeCategory) {
+      rankState.category = scopeCategory;
+    }
+    if (Array.isArray(rank.platforms) && rank.platforms.length && scopePlatform !== null && scopePlatform !== undefined && scopePlatform !== "") {
+      const numPlat = Number(scopePlatform);
+      const matched = rank.platforms.find((p) => String(p.id) === String(scopePlatform) || p.id === numPlat || p.label === String(scopePlatform));
+      if (matched) rankState.platformId = matched.id;
+      else if (Number.isFinite(numPlat)) rankState.platformId = numPlat;
+    }
+    saveHotRankState(rankState);
+    return true;
+  }
+
+  function maybeAutoFocusDailyFreeBoard(cat, { allowFreshDefault = false } = {}) {
+    if (userManuallySelected) return false;
+    const todayCST = getTodayCSTDate();
+    if (sharedHotRankAutoFocusedDate === todayCST) return false;
+    const boards = getCatalogDailyFreeBoards(cat);
+    if (!boards.length) return false;
+    const catDate = getCatalogDailyFreeDate(cat);
+    if (!allowFreshDefault && catDate && catDate !== todayCST) return false;
+
+    const ranks = Array.isArray(cat?.ranks) ? cat.ranks : [];
+    const curMeta = ranks.find((r) => r.action === rankState.action) || null;
+    if (curMeta && isRankFreeToday(curMeta, cat)) {
+      sharedHotRankAutoFocusedDate = todayCST;
+      return false;
+    }
+    const targetBoard = boards.find((b) => {
+      const r = ranks.find((x) => x.action === b.action);
+      return Boolean(r && r.enabled);
+    }) || boards.find((b) => ranks.some((x) => x.action === b.action));
+    if (!targetBoard) return false;
+    const switched = applyDailyFreeBoard(targetBoard, cat);
+    if (switched) sharedHotRankAutoFocusedDate = todayCST;
+    return switched;
+  }
+
+  function normalizeSelectionWithCatalog(res, { allowAutoFocus = false } = {}) {
+    syncCatalogMetaToStatus(res);
     const ranks = Array.isArray(res?.ranks) ? res.ranks : [];
     const savedRank = rankState.action ? ranks.find((r) => r.action === rankState.action) : null;
     if (savedRank) {
       if (Array.isArray(savedRank.categories) && savedRank.categories.length) {
         if (!rankState.category || !savedRank.categories.includes(rankState.category)) {
-          rankState.category = savedRank.defaultCategory || savedRank.categories[0] || "";
+          const scope = isRankFreeToday(savedRank, res) ? getRankFreeTodayScope(savedRank, res) : null;
+          rankState.category = (scope?.category && savedRank.categories.includes(scope.category))
+            ? scope.category
+            : (savedRank.defaultCategory || savedRank.categories[0] || "");
         }
       }
       if (Array.isArray(savedRank.platforms) && savedRank.platforms.length) {
         if (!savedRank.platforms.some((p) => p.id === rankState.platformId)) {
-          rankState.platformId = savedRank.defaultPlatform || savedRank.platforms[0]?.id || 2;
+          const scope = isRankFreeToday(savedRank, res) ? getRankFreeTodayScope(savedRank, res) : null;
+          const matchedPlat = scope?.platform !== null && scope?.platform !== undefined && scope?.platform !== ""
+            ? savedRank.platforms.find((p) => String(p.id) === String(scope.platform) || p.label === String(scope.platform))
+            : null;
+          rankState.platformId = matchedPlat?.id ?? savedRank.defaultPlatform ?? savedRank.platforms[0]?.id ?? 2;
         }
       }
       if (!rankState.date) {
-        rankState.date = computeSmartDefaultRankDate(savedRank.action, res);
+        const scope = isRankFreeToday(savedRank, res) ? getRankFreeTodayScope(savedRank, res) : null;
+        rankState.date = scope?.date || computeSmartDefaultRankDate(savedRank.action, res);
       }
     } else {
       const first = ranks.find((r) => r.enabled) || ranks[0];
       if (first) applyRankDefaults(first, res);
     }
+    if (allowAutoFocus) {
+      maybeAutoFocusDailyFreeBoard(res, { allowFreshDefault: false });
+    }
   }
 
   async function refreshCatalogInBackground(hostEl) {
-    if (sharedHotRankCatalogSynced) return;
-    sharedHotRankCatalogSynced = true;
-    try {
-      const fresh = await api("GET", "/api/viral/cloud/catalog");
-      if (!fresh || !Array.isArray(fresh.ranks) || !fresh.ranks.length) {
+    const todayCST = getTodayCSTDate();
+    const cachedDate = getCatalogDailyFreeDate(rankState.catalog);
+    const crossDayStale = Boolean(cachedDate ? cachedDate !== todayCST : sharedHotRankCatalogSyncedDate !== todayCST);
+    const syncedToday = sharedHotRankCatalogSynced && sharedHotRankCatalogSyncedDate === todayCST;
+    if (syncedToday && !crossDayStale) return;
+    if (syncedToday && crossDayStale && (Date.now() - sharedHotRankCatalogLastSyncAt) < 60000) return;
+    if (sharedHotRankCatalogSyncInFlight) return;
+
+    sharedHotRankCatalogSyncInFlight = (async () => {
+      try {
+        const fresh = await api("GET", "/api/viral/cloud/catalog");
+        if (!fresh || !Array.isArray(fresh.ranks) || !fresh.ranks.length) {
+          sharedHotRankCatalogSynced = false;
+          return;
+        }
+        const prevSig = JSON.stringify(rankState.catalog || null);
+        const nextSig = JSON.stringify(fresh);
+        sharedHotRankCatalog = fresh;
+        sharedHotRankCatalogSynced = true;
+        sharedHotRankCatalogSyncedDate = todayCST;
+        sharedHotRankCatalogLastSyncAt = Date.now();
+        saveHotRankCatalog(fresh);
+        syncCatalogMetaToStatus(fresh);
+        rankState.catalog = fresh;
+        const autoSwitched = maybeAutoFocusDailyFreeBoard(fresh, { allowFreshDefault: true });
+        if (autoSwitched && hostEl?.isConnected) {
+          render(hostEl);
+          void activateCurrentSelection(hostEl);
+          return;
+        }
+        if (prevSig !== nextSig && hostEl?.isConnected) {
+          render(hostEl);
+        }
+      } catch {
         sharedHotRankCatalogSynced = false;
-        return;
+      } finally {
+        sharedHotRankCatalogSyncInFlight = null;
       }
-      const prevSig = JSON.stringify(rankState.catalog || null);
-      const nextSig = JSON.stringify(fresh);
-      sharedHotRankCatalog = fresh;
-      saveHotRankCatalog(fresh);
-      rankState.catalog = fresh;
-      if (prevSig !== nextSig && hostEl?.isConnected) {
-        render(hostEl);
-      }
-    } catch {
-      sharedHotRankCatalogSynced = false;
-    }
+    })();
+    await sharedHotRankCatalogSyncInFlight;
   }
 
   let activeHostEl = null;
 
   function isCurrentlyInsufficient() {
     const q = rankState.quote;
-    return Boolean(q && !q.isFree && !q.affordable);
+    return Boolean(q && !q.isFree && !q.isTrial && !q.affordable);
   }
 
   async function loadCatalog(hostEl, force = false) {
     activeHostEl = hostEl;
     if (rankState.catalogLoaded && rankState.catalog && !force) {
-      normalizeSelectionWithCatalog(rankState.catalog);
+      normalizeSelectionWithCatalog(rankState.catalog, { allowAutoFocus: true });
       render(hostEl);
       const tasks = [];
       if (cachedKeySet.size === 0) {
@@ -4704,10 +4978,14 @@ export function createHotRanksController({
       ]);
       sharedHotRankCatalog = res;
       sharedHotRankCatalogSynced = true;
+      sharedHotRankCatalogSyncedDate = getTodayCSTDate();
+      sharedHotRankCatalogLastSyncAt = Date.now();
       saveHotRankCatalog(res);
+      syncCatalogMetaToStatus(res);
       rankState.catalog = res;
       rankState.catalogLoaded = true;
-      normalizeSelectionWithCatalog(res);
+      normalizeSelectionWithCatalog(res, { allowAutoFocus: false });
+      maybeAutoFocusDailyFreeBoard(res, { allowFreshDefault: true });
       render(hostEl);
       if (rankState.action) await activateCurrentSelection(hostEl);
     } catch (err) {
@@ -4718,10 +4996,21 @@ export function createHotRanksController({
   }
 
   function applyRankDefaults(rank, cat) {
+    const scope = isRankFreeToday(rank, cat) ? getRankFreeTodayScope(rank, cat) : null;
     rankState.action = rank.action;
-    rankState.category = rank.defaultCategory || rank.categories?.[0] || "";
-    rankState.platformId = rank.defaultPlatform || rank.platforms?.[0]?.id || 2;
-    rankState.date = computeSmartDefaultRankDate(rank.action, cat);
+    if (scope?.category && Array.isArray(rank.categories) && rank.categories.includes(scope.category)) {
+      rankState.category = scope.category;
+    } else {
+      rankState.category = rank.defaultCategory || rank.categories?.[0] || "";
+    }
+    if (scope?.platform !== null && scope?.platform !== undefined && scope?.platform !== "" && Array.isArray(rank.platforms) && rank.platforms.length) {
+      const numPlat = Number(scope.platform);
+      const matched = rank.platforms.find((p) => String(p.id) === String(scope.platform) || p.id === numPlat || p.label === String(scope.platform));
+      rankState.platformId = matched ? matched.id : (Number.isFinite(numPlat) ? numPlat : (rank.defaultPlatform || rank.platforms?.[0]?.id || 2));
+    } else {
+      rankState.platformId = rank.defaultPlatform || rank.platforms?.[0]?.id || 2;
+    }
+    rankState.date = scope?.date || computeSmartDefaultRankDate(rank.action, cat);
     rankState.catExpanded = false;
     rankState.result = null;
     rankState.localCache = null;
@@ -4810,9 +5099,9 @@ export function createHotRanksController({
       }
       if (!allowAutoLoad) return;
       const autoOn = readViralAutoUnlock();
-      const canAutoLoadFree = Boolean(q && q.enabled && q.isFree);
+      const canAutoLoadFree = Boolean(q && q.enabled && q.isFree && !q.isTrial);
       const canAutoLoadMicro = Boolean(
-        autoOn && q && q.enabled && !q.isFree && q.affordable && q.priceCents < 10 && isWithinDailyCloudBudget(q.priceCents)
+        autoOn && q && q.enabled && !q.isFree && !q.isTrial && q.affordable && q.priceCents < 10 && isWithinDailyCloudBudget(q.priceCents)
       );
       if (canAutoLoadFree || canAutoLoadMicro) {
         const loadKey = `${q.cacheKey || rankState.action}:${q.snapshotId || "live"}:${q.isFree ? "free" : "auto"}`;
@@ -4843,7 +5132,16 @@ export function createHotRanksController({
     if (!rankState.action) return;
     const reqSelSeq = selectionSeq;
     const q = rankState.quote;
-    if (!forceRefresh && q && !q.isFree) {
+    if (!forceRefresh && q && q.isTrial) {
+      const remTxt = q.trialRemaining !== null ? `（当前剩余 ${q.trialRemaining} 次）` : "";
+      const ok = await confirmModal({
+        title: "确认使用体验额度解锁",
+        message: `本次查询将消耗 1 次活动体验额度${remTxt}，24 小时内重复查看不重复消耗。`,
+        tone: "billing",
+        confirmText: "确认使用 1 次体验",
+      });
+      if (!ok || reqSelSeq !== selectionSeq) return;
+    } else if (!forceRefresh && q && !q.isFree) {
       if (!q.affordable) {
         openInsufficientCashModal({
           openWallet,
@@ -5067,10 +5365,13 @@ export function createHotRanksController({
     const q = rankState.quote;
     const serviceReady = Boolean(rankState.catalog?.enabled && meta?.enabled);
     const needLogin = !isLoggedIn() || /登录|401/.test(rankState.quoteError);
-    const insufficient = Boolean(q && !q.isFree && !q.affordable);
+    const insufficient = Boolean(q && !q.isFree && !q.isTrial && !q.affordable);
     const activeGroup = rankPlatformGroupOf(meta || ranks[0]);
     const availableGroups = HOT_RANK_PLATFORM_GROUPS.filter((g) => ranks.some((r) => rankPlatformGroupOf(r) === g.id));
     const groupRanks = ranks.filter((r) => rankPlatformGroupOf(r) === activeGroup);
+    const dailyFreeBoards = getCatalogDailyFreeBoards(rankState.catalog);
+    const freeStatus = computeDailyFreeScopeStatus(meta, rankState.catalog, q, rankState);
+    const isExactDailyFreeScope = freeStatus.isExactMatch;
 
     const lc = rankState.localCache;
     const isArchiveReplay = Boolean(lc?.hit && !lc.fresh && rankState.result);
@@ -5083,21 +5384,53 @@ export function createHotRanksController({
         class: "vr-cloud-pill is-archive",
         title: fmtArchiveRemainDays(lc.fetchedAt),
       }, `历史档案${ago ? ` · ${ago}` : ""}`);
+    } else if (isExactDailyFreeScope || q?.billingMode === "free_public_cache") {
+      const ago = lc?.hit && lc.fresh ? fmtRelativeAgo(lc.fetchedAt) : "";
+      statusPill = el("span", { class: "vr-cloud-pill is-free" }, `今日限免${ago ? ` · ${ago}` : ""}`);
     } else if (lc?.hit && lc.fresh) {
       const ago = fmtRelativeAgo(lc.fetchedAt);
       statusPill = el("span", { class: "vr-cloud-pill is-free" }, `已同步${ago ? ` · ${ago}` : ""}`);
-    } else if (q?.billingMode === "free_public_cache") {
-      statusPill = el("span", { class: "vr-cloud-pill is-free" }, "公共日榜");
     } else if (q?.billingMode === "free_trial") {
       statusPill = el("span", { class: "vr-cloud-pill is-free" },
-        q.trialRemaining !== null ? `新手体验 · 剩 ${q.trialRemaining} 次` : "新手体验"
+        q.trialRemaining !== null ? `活动体验 · 剩 ${q.trialRemaining} 次` : "活动体验"
       );
+    }
+
+    function pickNextFreeBoard() {
+      if (!dailyFreeBoards.length) return null;
+      const curIdx = dailyFreeBoards.findIndex((b) => b.action === rankState.action);
+      if (curIdx >= 0) {
+        return dailyFreeBoards[(curIdx + 1) % dailyFreeBoards.length];
+      }
+      return dailyFreeBoards[0];
+    }
+
+    function buildNextFreeBoardBtn() {
+      const nextBoard = pickNextFreeBoard();
+      if (!nextBoard || isExactDailyFreeScope) return null;
+      return el("button", {
+        type: "button",
+        class: "btn btn-sm vr-rank-next-free-btn",
+        title: `前往今日限免：${nextBoard.label || nextBoard.shortLabel}`,
+        onClick: () => {
+          userManuallySelected = true;
+          sharedHotRankAutoFocusedDate = getTodayCSTDate();
+          if (applyDailyFreeBoard(nextBoard, rankState.catalog)) {
+            const mainEl = hostEl.closest("main") || document.getElementById("main");
+            if (mainEl) mainEl.scrollTop = 0;
+            void activateCurrentSelection(hostEl);
+          }
+        },
+      }, "先逛今日限免榜 →");
     }
 
     function buildPrimaryBtn(large = false) {
       const sz = large ? "" : " btn-sm";
       if (!serviceReady) {
         return el("span", { class: "muted", style: { fontSize: "12px" } }, "等待服务端开启");
+      }
+      if (rankState.result && !isArchiveReplay && (isExactDailyFreeScope || q?.billingMode === "free_public_cache")) {
+        return null;
       }
       if (needLogin && !rankState.result) {
         return el("button", {
@@ -5179,8 +5512,40 @@ export function createHotRanksController({
         onClick: () => void runQuery(hostEl, false, false),
       }, rankState.querying
         ? "加载中…"
-        : (q?.isFree ? "查看完整榜单" : "解锁完整榜单"));
+        : (q?.isTrial ? "使用体验解锁榜单" : (q?.isFree ? "查看完整榜单" : "解锁完整榜单")));
     }
+
+    // 0. Quick-Access Strip for Today's Free Boards (right above compact nav)
+    const freeStripEl = dailyFreeBoards.length > 0
+      ? el("div", { class: "vr-free-strip", role: "navigation", "aria-label": "今日限免榜单直达" },
+          el("span", { class: "vr-free-strip-label" }, `今日限免 (${dailyFreeBoards.length})`),
+          el("div", { class: "vr-free-strip-rail" },
+            ...dailyFreeBoards.map((board) => {
+              const boardMeta = ranks.find((r) => r.action === board.action);
+              const isActiveFree = board.action === rankState.action && isExactDailyFreeScope;
+              const pillText = board.shortLabel
+                || board.label
+                || (boardMeta ? shortRankPillLabel(boardMeta, rankPlatformGroupOf(boardMeta)) : board.action);
+              return el("button", {
+                type: "button",
+                class: "vr-free-strip-pill" + (isActiveFree ? " is-active" : ""),
+                "aria-current": isActiveFree ? "true" : "false",
+                title: board.label || pillText,
+                onClick: () => {
+                  if (isActiveFree) return;
+                  userManuallySelected = true;
+                  sharedHotRankAutoFocusedDate = getTodayCSTDate();
+                  if (applyDailyFreeBoard(board, rankState.catalog)) {
+                    const mainEl = hostEl.closest("main") || document.getElementById("main");
+                    if (mainEl) mainEl.scrollTop = 0;
+                    void activateCurrentSelection(hostEl);
+                  }
+                },
+              }, pillText);
+            })
+          )
+        )
+      : null;
 
     // 1. Compact 2-Step Selector (Row 1: Platform segmented bar + active platform's 2-5 boards + Date/Refresh)
     const dateInput = el("input", {
@@ -5190,6 +5555,7 @@ export function createHotRanksController({
       max: rankState.catalog?.todayDate || "",
       "aria-label": "选择榜单日期",
       onChange: (e) => {
+        userManuallySelected = true;
         rankState.date = e.currentTarget.value;
         rankState.result = null;
         rankState.localCache = null;
@@ -5201,37 +5567,53 @@ export function createHotRanksController({
     const row1 = el("div", { class: "vr-rank-row1" },
       el("div", { class: "vr-rank-row1-left" },
         el("div", { class: "vr-rank-plat-seg", role: "tablist", "aria-label": "选择榜单平台" },
-          ...availableGroups.map((g) => el("button", {
-            type: "button",
-            role: "tab",
-            class: "vr-rank-plat-btn" + (g.id === activeGroup ? " is-active" : ""),
-            "aria-selected": String(g.id === activeGroup),
-            onClick: () => {
-              if (g.id === activeGroup) return;
-              const firstInGroup = ranks.find((r) => rankPlatformGroupOf(r) === g.id && r.enabled)
-                || ranks.find((r) => rankPlatformGroupOf(r) === g.id);
-              if (!firstInGroup) return;
-              applyRankDefaults(firstInGroup, rankState.catalog);
-              const mainEl = hostEl.closest("main") || document.getElementById("main");
-              if (mainEl) mainEl.scrollTop = 0;
-              void activateCurrentSelection(hostEl);
+          ...availableGroups.map((g) => {
+            const hasFreeInGroup = ranks.some((r) => rankPlatformGroupOf(r) === g.id && isRankFreeToday(r, rankState.catalog));
+            return el("button", {
+              type: "button",
+              role: "tab",
+              class: "vr-rank-plat-btn" + (g.id === activeGroup ? " is-active" : "") + (hasFreeInGroup ? " has-free" : ""),
+              "aria-selected": String(g.id === activeGroup),
+              title: hasFreeInGroup ? `${g.label}（含今日限免榜）` : g.label,
+              onClick: () => {
+                if (g.id === activeGroup) return;
+                userManuallySelected = true;
+                const firstInGroup = ranks.find((r) => rankPlatformGroupOf(r) === g.id && isRankFreeToday(r, rankState.catalog) && r.enabled)
+                  || ranks.find((r) => rankPlatformGroupOf(r) === g.id && r.enabled)
+                  || ranks.find((r) => rankPlatformGroupOf(r) === g.id);
+                if (!firstInGroup) return;
+                applyRankDefaults(firstInGroup, rankState.catalog);
+                const mainEl = hostEl.closest("main") || document.getElementById("main");
+                if (mainEl) mainEl.scrollTop = 0;
+                void activateCurrentSelection(hostEl);
+              },
             },
-          }, g.label))
+              g.label,
+              hasFreeInGroup ? el("span", { class: "vr-plat-free-dot", "aria-hidden": "true" }) : null
+            );
+          })
         ),
         el("div", { class: "vr-rank-board-pills", role: "tablist", "aria-label": "选择具体榜单" },
-          ...groupRanks.map((r) => el("button", {
-            type: "button",
-            role: "tab",
-            class: "vr-rank-board-pill" + (r.action === rankState.action ? " is-active" : ""),
-            title: r.label,
-            onClick: () => {
-              if (r.action === rankState.action) return;
-              applyRankDefaults(r, rankState.catalog);
-              const mainEl = hostEl.closest("main") || document.getElementById("main");
-              if (mainEl) mainEl.scrollTop = 0;
-              void activateCurrentSelection(hostEl);
+          ...groupRanks.map((r) => {
+            const rFreeToday = isRankFreeToday(r, rankState.catalog);
+            return el("button", {
+              type: "button",
+              role: "tab",
+              class: "vr-rank-board-pill" + (r.action === rankState.action ? " is-active" : ""),
+              title: rFreeToday ? `${r.label}（今日限免）` : r.label,
+              onClick: () => {
+                if (r.action === rankState.action) return;
+                userManuallySelected = true;
+                applyRankDefaults(r, rankState.catalog);
+                const mainEl = hostEl.closest("main") || document.getElementById("main");
+                if (mainEl) mainEl.scrollTop = 0;
+                void activateCurrentSelection(hostEl);
+              },
             },
-          }, shortRankPillLabel(r, activeGroup)))
+              shortRankPillLabel(r, activeGroup),
+              rFreeToday ? el("span", { class: "vr-free-badge", "aria-label": "今日限免" }, "免") : null
+            );
+          })
         )
       ),
       el("div", { class: "vr-rank-row1-right" },
@@ -5245,16 +5627,20 @@ export function createHotRanksController({
     const catList = Array.isArray(meta?.categories) ? meta.categories : [];
     const platList = Array.isArray(meta?.platforms) ? meta.platforms : [];
     const totalSubCount = catList.length + platList.length;
+    const freeScopeCategory = freeStatus.boardFreeToday ? String(freeStatus.scope?.category || "").trim() : "";
+    const freeScopePlatform = freeStatus.boardFreeToday ? freeStatus.scope?.platform : null;
     if (totalSubCount > 0) {
       const catRail = el("div", { class: "vr-rank-cat-rail" + (rankState.catExpanded ? " is-expanded" : "") },
         ...catList.map((cat) => {
           const isCached = cachedKeySet.has(buildRankCacheKey(rankState.action, cat, rankState.date));
+          const isFreeChip = Boolean(freeScopeCategory && String(cat).trim() === freeScopeCategory);
           return el("button", {
             type: "button",
             class: "vr-sample-chip" + (cat === rankState.category ? " is-active" : "") + (isCached ? " is-cached" : ""),
-            title: isCached ? "本地已沉淀，点击秒开" : "",
+            title: isFreeChip ? "今日限免默认分类" : (isCached ? "本地已沉淀，点击秒开" : ""),
             onClick: () => {
               if (cat === rankState.category) return;
+              userManuallySelected = true;
               rankState.category = cat;
               rankState.result = null;
               rankState.localCache = null;
@@ -5263,16 +5649,26 @@ export function createHotRanksController({
               if (mainEl) mainEl.scrollTop = 0;
               void activateCurrentSelection(hostEl);
             },
-          }, cat);
+          },
+            cat,
+            isFreeChip ? el("span", { class: "vr-free-badge is-xs", "aria-hidden": "true" }, "免") : null
+          );
         }),
         ...platList.map((pl) => {
           const isCached = cachedKeySet.has(buildRankCacheKey(rankState.action, pl.id, rankState.date));
+          const isFreeChip = Boolean(
+            freeScopePlatform !== null
+            && freeScopePlatform !== undefined
+            && freeScopePlatform !== ""
+            && (String(pl.id) === String(freeScopePlatform) || pl.label === String(freeScopePlatform))
+          );
           return el("button", {
             type: "button",
             class: "vr-sample-chip" + (pl.id === rankState.platformId ? " is-active" : "") + (isCached ? " is-cached" : ""),
-            title: isCached ? "本地已沉淀，点击秒开" : "",
+            title: isFreeChip ? "今日限免默认平台" : (isCached ? "本地已沉淀，点击秒开" : ""),
             onClick: () => {
               if (pl.id === rankState.platformId) return;
+              userManuallySelected = true;
               rankState.platformId = pl.id;
               rankState.result = null;
               rankState.localCache = null;
@@ -5281,7 +5677,10 @@ export function createHotRanksController({
               if (mainEl) mainEl.scrollTop = 0;
               void activateCurrentSelection(hostEl);
             },
-          }, pl.label);
+          },
+            pl.label,
+            isFreeChip ? el("span", { class: "vr-free-badge is-xs", "aria-hidden": "true" }, "免") : null
+          );
         })
       );
       row2 = el("div", { class: "vr-rank-cat-strip" },
@@ -5300,9 +5699,11 @@ export function createHotRanksController({
     }
 
     clear(navSlotEl);
-    navSlotEl.append(
-      el("div", { class: "vr-rank-compact-nav" }, row1, row2)
-    );
+    const navNodes = [
+      freeStripEl,
+      el("div", { class: "vr-rank-compact-nav" }, row1, row2),
+    ].filter(Boolean);
+    navSlotEl.append(...navNodes);
 
     // Notices & Errors
     clear(noticeSlotEl);
@@ -5310,7 +5711,24 @@ export function createHotRanksController({
       || (rankState.effectiveDate && rankState.date && rankState.effectiveDate !== rankState.date
         ? `所选日期数据尚未出炉，已自动展示最新可用榜单（${rankState.effectiveDate}）`
         : "");
+    const freeScopeHintEl = (freeStatus.boardFreeToday && !isExactDailyFreeScope)
+      ? el("div", { class: "vr-rank-free-scope-hint" },
+          el("span", null, `今日限免为「${freeStatus.scopeLabel || "总榜"}」完整数据 · 细分领域/历史日期按次 ¥0.02–¥0.04`),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-ghost vr-rank-free-scope-back",
+            onClick: () => {
+              const curBoard = dailyFreeBoards.find((b) => b.action === rankState.action)
+                || (meta ? { action: meta.action, ...(freeStatus.scope || {}) } : null);
+              if (curBoard && applyDailyFreeBoard(curBoard, rankState.catalog)) {
+                void activateCurrentSelection(hostEl);
+              }
+            },
+          }, "切回限免默认")
+        )
+      : null;
     const noticeNodes = [
+      freeScopeHintEl,
       dateNoteText ? el("div", { class: "vr-rank-date-note" }, dateNoteText) : null,
       rankState.showFirstUseNotice ? buildFirstUseNoticeEl(() => { rankState.showFirstUseNotice = false; }) : null,
       rankState.error ? el("div", { class: "vr-cloud-err" }, rankState.error) : null,
@@ -5382,8 +5800,10 @@ export function createHotRanksController({
         const subCaption = needLogin
           ? "登录后可查看完整榜单与 180 天历史档案"
           : (insufficient
-              ? "公共日榜与历史档案免费查看；定制榜单充 ¥5 通用余额约可查 100 次"
-              : (q && !q.isFree ? `本次约 ${fmtYuanCents(q.priceCents)} · 24 小时内不重复扣费` : "点击即可查看完整榜单"));
+              ? "每日 5 榜限免与历史档案免费查看；细分榜单充 ¥5 通用余额约可查 100 次"
+              : (q?.isTrial
+                  ? `本次可使用活动体验额度解锁${q.trialRemaining !== null ? `（剩余 ${q.trialRemaining} 次）` : ""} · 需手动点击确认`
+                  : (q && !q.isFree ? `本次约 ${fmtYuanCents(q.priceCents)} · 24 小时内不重复扣费` : "点击即可查看完整榜单")));
         gridSlotEl.append(
           el("div", { class: "vr-rank-preview-stage" },
             previewGridHost,
@@ -5393,20 +5813,25 @@ export function createHotRanksController({
                 el("strong", { style: { fontSize: "14px" } }, totalHint),
                 el("span", { class: "muted", style: { fontSize: "12px" } }, subCaption)
               ),
-              buildPrimaryBtn(true)
+              el("div", { class: "vr-rank-gate-btn-row" },
+                buildPrimaryBtn(true),
+                buildNextFreeBoardBtn()
+              )
             )
           )
         );
       } else {
         const catSuffix = (meta?.categories?.length && rankState.category) ? ` · ${rankState.category}` : "";
         const fallbackSub = needLogin
-          ? "登录后可查看公共日榜，并享新手 5 次免费定制查询。"
+          ? "登录后可免费查看每日 5 榜限免完整榜单，历史记录 180 天随身同步。"
           : (insufficient
               ? "充 ¥5 通用余额：可查约 100 次爆款，也能用来画图，永不过期。"
-              : [
-                  meta?.updateHint || "每日自动更新热门榜单",
-                  q && !q.isFree ? `本次约 ${fmtYuanCents(q.priceCents)} · 24 小时内不重复扣费` : "24 小时内重复查看不扣费",
-                ].filter(Boolean).join(" · "));
+              : (q?.isTrial
+                  ? `本次可使用活动体验额度解锁${q.trialRemaining !== null ? `（剩余 ${q.trialRemaining} 次）` : ""} · 需手动点击确认`
+                  : [
+                      meta?.updateHint || "每日自动更新热门榜单",
+                      q && !q.isFree ? `本次约 ${fmtYuanCents(q.priceCents)} · 24 小时内不重复扣费` : "24 小时内重复查看不扣费",
+                    ].filter(Boolean).join(" · ")));
         gridSlotEl.append(
           el("div", { class: "vr-rank-gate" },
             el("strong", { class: "vr-rank-gate-title" },
@@ -5416,7 +5841,10 @@ export function createHotRanksController({
             ),
             el("p", { class: "vr-rank-gate-desc muted" }, fallbackSub),
             el("div", { class: "vr-rank-gate-actions" },
-              buildPrimaryBtn(true)
+              el("div", { class: "vr-rank-gate-btn-row" },
+                buildPrimaryBtn(true),
+                buildNextFreeBoardBtn()
+              )
             )
           )
         );
@@ -5469,6 +5897,7 @@ export function createHotRanksController({
     },
     onBalanceRefresh({ force = false } = {}) {
       if (!activeHostEl || !activeHostEl.isConnected) return;
+      void refreshCatalogInBackground(activeHostEl);
       if (!rankState.action || rankState.quoteLoading) return;
       if (force || isCurrentlyInsufficient()) {
         void fetchQuote(activeHostEl, { allowAutoLoad: true });
@@ -5911,7 +6340,16 @@ export function createTopicSearchController({
       void refreshViralCloudStatus({ force: true });
     }
     const q = st.quote;
-    if (!forceRefresh && q && !q.isFree) {
+    if (!forceRefresh && q && q.isTrial) {
+      const remTxt = q.trialRemaining !== null ? `（当前剩余 ${q.trialRemaining} 次）` : "";
+      const ok = await confirmModal({
+        title: "确认使用体验额度检索",
+        message: `抓取「${kw}」将消耗 1 次活动体验额度${remTxt}，24 小时内重复查看不重复消耗。`,
+        tone: "billing",
+        confirmText: "确认使用 1 次体验",
+      });
+      if (!ok || reqSelSeq !== selectionSeq) return;
+    } else if (!forceRefresh && q && !q.isFree) {
       if (!q.affordable) {
         openInsufficientCashModal({
           openWallet,
@@ -6293,7 +6731,7 @@ export function createTopicSearchController({
     const q = st.quote;
     const lc = st.localCache;
     const needLogin = !isLoggedIn() || /登录|401/.test(st.quoteError);
-    const insufficient = Boolean(q && !q.isFree && !q.affordable);
+    const insufficient = Boolean(q && !q.isFree && !q.isTrial && !q.affordable);
     const hasKw = Boolean(String(st.keyword || "").trim());
 
     if (kwInputEl.placeholder !== prof.ph) kwInputEl.placeholder = prof.ph;
@@ -6443,7 +6881,7 @@ export function createTopicSearchController({
       }
       if (q?.billingMode === "free_trial") {
         return el("span", { class: "vr-cloud-pill is-free" },
-          q.trialRemaining !== null ? `新手体验 · 剩 ${q.trialRemaining} 次` : "新手体验"
+          q.trialRemaining !== null ? `活动体验 · 剩 ${q.trialRemaining} 次` : "活动体验"
         );
       }
       return el("span", { class: "vr-cloud-pill" }, prof.badge);
@@ -6608,7 +7046,7 @@ export function createTopicSearchController({
 
   function isCurrentlyInsufficient() {
     const q = st.quote;
-    return Boolean(q && !q.isFree && !q.affordable);
+    return Boolean(q && !q.isFree && !q.isTrial && !q.affordable);
   }
 
   return {
@@ -7417,7 +7855,16 @@ export function createCloudArchiveController({
   async function updateSelectedArchiveToLatest(hostEl, ent) {
     if (!ent || st.updatingDetail) return;
     const dq = st.detailQuote;
-    if (dq && !dq.isFree) {
+    if (dq && dq.isTrial) {
+      const remTxt = dq.trialRemaining !== null ? `（当前剩余 ${dq.trialRemaining} 次）` : "";
+      const ok = await confirmModal({
+        title: "确认使用体验额度更新档案",
+        message: `更新「${archiveDisplayTitle(ent)}」将消耗 1 次活动体验额度${remTxt}，旧期快照完整保留。`,
+        tone: "billing",
+        confirmText: "确认使用 1 次体验",
+      });
+      if (!ok) return;
+    } else if (dq && !dq.isFree) {
       if (!dq.affordable) {
         openInsufficientCashModal({
           openWallet,
@@ -7539,8 +7986,8 @@ export function createCloudArchiveController({
     const qItems = (Array.isArray(quoteRes?.items) ? quoteRes.items : []).map((q) => normalizeCloudQuoteItem(q, quoteRes));
     const totalCents = Number(quoteRes?.totalCents ?? quoteRes?.total_cents ?? 0);
     const balCents = Number(quoteRes?.balanceCents ?? quoteRes?.balance_cents ?? 0);
-    const cacheHits = qItems.filter((q) => q && !q.isFree && q.cacheHit).length;
-    const freeCnt = qItems.filter((q) => q?.isFree).length;
+    const cacheHits = qItems.filter((q) => q && !q.isFree && !q.isTrial && q.cacheHit).length;
+    const freeCnt = qItems.filter((q) => q?.isFree || q?.isTrial).length;
     if (totalCents > 0 && balCents < totalCents) {
       openInsufficientCashModal({ openWallet, balanceCents: balCents, requiredCents: totalCents });
       return;

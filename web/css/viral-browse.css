@@ -2,6 +2,181 @@
 /* Loaded right after /css/app.css. WebKit 15 safe: every color-mix() has an immediate preceding solid fallback. */
 
 /* ── 1. Compact 2-Step Hot Ranks Selector (reclaims above-the-fold to y <= 260px) ── */
+.vr-sticky-subnav-rank {
+  gap: 6px;
+}
+
+/* Daily 5 Free Ranks Quick-Access Strip (#974) */
+.vr-free-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  max-height: 34px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border-radius: 10px;
+  background: #fcf4ef;
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  border: 1px solid #efd5c9;
+  border-color: #efd5c9;
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--line));
+  overflow: hidden;
+}
+
+.vr-free-strip-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #b74227;
+  color: var(--accent-text-strong, #b74227);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.vr-free-strip-rail {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  flex-wrap: nowrap;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.vr-free-strip-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.vr-free-strip-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid #ecc9bc;
+  border-color: #ecc9bc;
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.vr-free-strip-pill:hover {
+  border-color: var(--accent);
+  color: var(--accent-text-strong, var(--accent));
+}
+
+.vr-free-strip-pill.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 700;
+}
+
+.vr-plat-free-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #b74227;
+  background: var(--accent, #b74227);
+  pointer-events: none;
+}
+
+.vr-free-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #fff1ec;
+  border: 1px solid #f2c6b7;
+  color: #b74227;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: 0;
+}
+
+.vr-free-badge.is-xs {
+  padding: 0 3px;
+  font-size: 9.5px;
+  line-height: 1.2;
+}
+
+.vr-rank-board-pill.is-active .vr-free-badge {
+  background: #ffe6dc;
+  border-color: #e6a894;
+  color: #9e341c;
+}
+
+.vr-rank-free-scope-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 11px;
+  border-radius: 9px;
+  background: #fcf6f2;
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+  border: 1px solid #edd6ca;
+  border-color: #edd6ca;
+  border-color: color-mix(in srgb, var(--accent) 22%, var(--line));
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.vr-rank-free-scope-back {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  color: var(--accent-text-strong, var(--accent));
+  flex-shrink: 0;
+}
+
+.vr-rank-gate-btn-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vr-rank-next-free-btn {
+  border-color: #ecc9bc;
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+  color: var(--accent-text-strong, var(--accent));
+  background: #fff7f4;
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.vr-rank-next-free-btn:hover {
+  border-color: var(--accent);
+  background: #ffede6;
+  background: color-mix(in srgb, var(--accent) 13%, var(--surface));
+}
+
 .vr-rank-compact-nav {
   display: flex;
   flex-direction: column;
@@ -41,6 +216,7 @@
 }
 
 .vr-rank-plat-btn {
+  position: relative;
   appearance: none;
   border: 0;
   background: transparent;
@@ -141,6 +317,9 @@
 }
 
 .vr-rank-cat-rail .vr-sample-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   flex-shrink: 0;
 }
 
@@ -1332,6 +1511,48 @@
     border-color: #6b3d30;
     border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
   }
+  :root:not([data-color-scheme="light"]) .vr-free-strip {
+    background: #2b211e;
+    background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+    border-color: #5a382e;
+    border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+  }
+  :root:not([data-color-scheme="light"]) .vr-free-strip-pill {
+    background: var(--surface);
+    border-color: #54372f;
+    border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+    color: var(--ink);
+  }
+  :root:not([data-color-scheme="light"]) .vr-free-strip-pill.is-active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  :root:not([data-color-scheme="light"]) .vr-free-badge {
+    background: #3a231d;
+    background: color-mix(in srgb, var(--accent) 26%, var(--surface));
+    border-color: #6d3d30;
+    border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+    color: #ffab96;
+  }
+  :root:not([data-color-scheme="light"]) .vr-rank-board-pill.is-active .vr-free-badge {
+    background: #472820;
+    border-color: #824737;
+    color: #ffc2b2;
+  }
+  :root:not([data-color-scheme="light"]) .vr-rank-free-scope-hint {
+    background: #28201d;
+    background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+    border-color: #54362d;
+    border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+  }
+  :root:not([data-color-scheme="light"]) .vr-rank-next-free-btn {
+    background: #32231f;
+    background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+    border-color: #663c30;
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+    color: #ffab96;
+  }
 }
 
 :root[data-color-scheme="dark"] .va-card,
@@ -1358,7 +1579,58 @@
   border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
 }
 
+:root[data-color-scheme="dark"] .vr-free-strip {
+  background: #2b211e;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border-color: #5a382e;
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+}
+
+:root[data-color-scheme="dark"] .vr-free-strip-pill {
+  background: var(--surface);
+  border-color: #54372f;
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+  color: var(--ink);
+}
+
+:root[data-color-scheme="dark"] .vr-free-strip-pill.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+:root[data-color-scheme="dark"] .vr-free-badge {
+  background: #3a231d;
+  background: color-mix(in srgb, var(--accent) 26%, var(--surface));
+  border-color: #6d3d30;
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+  color: #ffab96;
+}
+
+:root[data-color-scheme="dark"] .vr-rank-board-pill.is-active .vr-free-badge {
+  background: #472820;
+  border-color: #824737;
+  color: #ffc2b2;
+}
+
+:root[data-color-scheme="dark"] .vr-rank-free-scope-hint {
+  background: #28201d;
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  border-color: #54362d;
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+}
+
+:root[data-color-scheme="dark"] .vr-rank-next-free-btn {
+  background: #32231f;
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  border-color: #663c30;
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  color: #ffab96;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .vr-free-strip-pill,
+  .vr-rank-next-free-btn,
   .vr-rank-plat-btn,
   .vr-rank-board-pill,
   .vr-cloud-seg-btn,
