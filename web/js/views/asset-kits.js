@@ -765,8 +765,25 @@ export function renderAssetKits(root, ctx, params = {}) {
   }
 
   let lastBatchGenRetry = null;
+  let cachedLayoutsCatalog = null;
+
+  async function ensureLayoutsCatalog() {
+    if (Array.isArray(cachedLayoutsCatalog) && cachedLayoutsCatalog.length) {
+      return cachedLayoutsCatalog;
+    }
+    const res = await api("GET", "/api/resources/layouts").catch(() => ({ items: [] }));
+    cachedLayoutsCatalog = Array.isArray(res?.items) ? res.items : [];
+    return cachedLayoutsCatalog;
+  }
 
   function collectEffectiveStyleIds(kit, targets = [], explicitStyleId = "") {
+    const explicit = String(explicitStyleId || "").trim();
+    if (explicit) return [explicit];
+    const fallbackStyle = String(params.projectStyle?.() || "").trim() || String(kit?.defaultStyleId || "").trim();
+    const list = Array.isArray(targets) ? targets : [];
+    if (!list.length) {
+      return fallbackStyle ? [fallbackStyle] : [];
+    }
     const seen = new Set();
     const out = [];
     const add = (raw) => {
@@ -776,20 +793,23 @@ export function renderAssetKits(root, ctx, params = {}) {
       seen.add(key);
       out.push(id);
     };
-    add(explicitStyleId);
-    add(params.projectStyle?.());
-    add(kit?.defaultStyleId);
-    for (const entry of Array.isArray(targets) ? targets : []) {
+    for (const entry of list) {
       const item = entry?.item || entry;
-      if (!item || typeof item !== "object") continue;
-      add(item.styleId);
+      if (!item || typeof item !== "object") {
+        add(fallbackStyle);
+        continue;
+      }
       const looks = Array.isArray(item.looks) ? item.looks : [];
+      let lookStyle = "";
       if (entry?.lookId) {
         const lk = looks.find((l) => l && l.id === entry.lookId);
-        add(lk?.styleId);
-      } else {
-        for (const lk of looks) add(lk?.styleId);
+        lookStyle = String(lk?.styleId || "").trim();
+      } else if (looks.length) {
+        const lk = looks.find((l) => l && l.id === item.activeLookId) || looks[0];
+        lookStyle = String(lk?.styleId || "").trim();
       }
+      const eff = lookStyle || String(item.styleId || "").trim() || fallbackStyle;
+      add(eff);
     }
     return out;
   }
@@ -1853,8 +1873,9 @@ export function renderAssetKits(root, ctx, params = {}) {
     const kit = ui.activeKit;
     const effMode = deriveMode || (baseRefPath ? "lock_face" : "independent");
     const effStyle = styleId || params.projectStyle?.() || kit?.defaultStyleId || "";
-    const [styles, effModelRef] = await Promise.all([
+    const [styles, layouts, effModelRef] = await Promise.all([
       ensureStylesCatalog(),
+      layout ? ensureLayoutsCatalog() : Promise.resolve([]),
       resolveDefaultImageModelRef(""),
     ]);
     const effStyleIds = collectEffectiveStyleIds(kit, [], effStyle);
@@ -1862,10 +1883,11 @@ export function renderAssetKits(root, ctx, params = {}) {
       model: effModelRef,
       modelRef: effModelRef,
       styles,
+      layouts,
       styleIds: effStyleIds,
       layoutIds: layout ? [layout] : [],
       stacked: true,
-      actionLabel: "解锁并绘制定妆图",
+      actionLabel: "绘制定妆图",
       onUnlocked,
     })) {
       const blocked = new Error("");
@@ -1901,7 +1923,8 @@ export function renderAssetKits(root, ctx, params = {}) {
       if (maybeHandleGenerationPermissionError(e, {
         stacked: true,
         styles,
-        actionLabel: "解锁并重新绘制定妆图",
+        layouts,
+        actionLabel: "重新绘制定妆图",
         onRetry: onUnlocked,
       })) {
         const handled = new Error("");

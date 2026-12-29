@@ -104,7 +104,8 @@ async function startQuick() {
       items: [genInput],
       styles,
       layouts,
-      actionLabel: "解锁并快速生成",
+      stacked: true,
+      actionLabel: "快速生成",
       onUnlocked: () => { void submit(confirmed); },
     })) {
       return;
@@ -132,10 +133,11 @@ async function startQuick() {
       renderStage(res.run, res.images || []);
     } catch (e) {
       if (maybeHandleGenerationPermissionError(e, {
+        stacked: true,
         styles,
         layouts,
         resolution: "1k",
-        actionLabel: "解锁并重新生成",
+        actionLabel: "重新生成",
         onRetry: () => { void submit(confirmed); },
       })) {
         return;

@@ -4,11 +4,7 @@ import { comicEpisode, prepareComicAssets } from "./novel-comic.js";
 import { SAVE_SHORTCUT_HINT, api, bindLocalImgFallback, bindRemoteImgRetry, clear, cloneData, closeModal, copyText, el, getCachedApi, hasOwn, inkFeedback, isMainModalOpen, localImg, money, onEvent, packImg, pulseAnchor, registerSaveShortcut, showModal, showStackedModal, toast } from "../api.js";
 import { extractFileNameParts, openMediaLightbox, openRenameImageFileModal, revealWorkPath, sanitizeClientFileName } from "../lightbox.js";
 import {
-  findLockedPaidAssets,
-  maybeHandleAssetLockedError,
   maybeHandleGenerationPermissionError,
-  maybeHandleInsufficientCashError,
-  openBatchUnlockModal,
   preflightGeneratePermissions,
 } from "../economy.js";
 import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.js";
@@ -4691,7 +4687,13 @@ export async function renderCanvas(host, ctx, params = {}) {
         } catch (err) {
           retryBtn.disabled = false;
           retryBtn.textContent = isDone ? "↻ 改词重绘这张" : "↻ 仅重试这张";
-          if (maybeHandleInsufficientCashError(err, ctx)) return;
+          if (maybeHandleGenerationPermissionError(err, {
+            stacked: true,
+            styles: catalog?.styles || [],
+            layouts: catalog?.layouts || [],
+            actionLabel: isDone ? "改词重绘这张" : "重试这张",
+            onRetry: () => { retryBtn.click(); },
+          })) return;
           toast(err.message || "重试失败");
         }
       },
@@ -4739,7 +4741,13 @@ export async function renderCanvas(host, ctx, params = {}) {
         await api("POST", `/api/images/${encodeURIComponent(im.id)}/retry`, {});
         okCnt++;
       } catch (err) {
-        if (maybeHandleInsufficientCashError(err, ctx)) break;
+        if (maybeHandleGenerationPermissionError(err, {
+          stacked: true,
+          styles: catalog?.styles || [],
+          layouts: catalog?.layouts || [],
+          actionLabel: "重试失败图片",
+          onRetry: () => { void retryAllFailedInRun(nodeRun); },
+        })) break;
         lastErr = err.message || "重试失败";
       }
     }
@@ -5494,11 +5502,13 @@ export async function renderCanvas(host, ctx, params = {}) {
         ? { ok: true, status: "done", lockedPath, candidates: finalCands }
         : { ok: false, status: "failed" };
     } catch (e) {
-      if (maybeHandleAssetLockedError(e, {
+      if (maybeHandleGenerationPermissionError(e, {
+        stacked: true,
         styles: catalog.styles,
         layouts: catalog.layouts,
+        resolution: effRes,
         actionLabel: "继续生成定妆图",
-        onUnlocked: () => {
+        onRetry: () => {
           void (async () => {
             const r = await runInlineRefPortrait(refNode, confirmed, opts);
             if (r?.ok && opts.onConfirmedContinue) opts.onConfirmedContinue();
@@ -5507,9 +5517,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       })) {
         return { ok: false, status: "need_unlock" };
       }
-      if (!maybeHandleInsufficientCashError(e, { resolution: effRes })) {
-        toast(e?.message || "提交角色定妆图失败", "error");
-      }
+      toast(e?.message || "提交角色定妆图失败", "error");
       return { ok: false, status: "failed" };
     }
   }
@@ -5960,17 +5968,17 @@ export async function renderCanvas(host, ctx, params = {}) {
         };
         void pollUntilDone();
       } catch (e) {
-        if (maybeHandleAssetLockedError(e, {
+        if (maybeHandleGenerationPermissionError(e, {
+          stacked: true,
           styles: catalog.styles,
           layouts: catalog.layouts,
+          resolution: effRes,
           actionLabel: "继续生成定妆照",
-          onUnlocked: () => { void submitPortrait(confirmed); },
+          onRetry: () => { void submitPortrait(confirmed); },
         })) {
           return;
         }
-        if (!maybeHandleInsufficientCashError(e, { resolution: effRes })) {
-          toast(e?.message || "提交定妆照生成失败", "error");
-        }
+        toast(e?.message || "提交定妆照生成失败", "error");
       }
     };
 
@@ -9842,12 +9850,12 @@ export async function renderCanvas(host, ctx, params = {}) {
         if (job.status !== "running") {
           stopSheetJobPoll(jobId);
           if (prev?.status === "running") {
-            const hasPermErr = Boolean(job.lastErrorCode || job.lastError) && (job.status === "error" || (job.status === "done" && job.failed > 0));
+            const hasPermErr = Boolean(job.lastErrorCode || job.lastError) && (job.status === "error" || job.status === "paused" || (job.status === "done" && job.failed > 0));
             const permHandled = hasPermErr && maybeHandleGenerationPermissionError(job, {
               stacked: true,
               styles: catalog?.styles || [],
               layouts: catalog?.layouts || [],
-              actionLabel: "解锁并续跑批量出图",
+              actionLabel: "续跑批量出图",
               onRetry: () => { void resumeCanvasSheetJob(job.id, paramsNode, { retryFailed: true }); },
             });
             if (!permHandled) {
@@ -10504,27 +10512,24 @@ export async function renderCanvas(host, ctx, params = {}) {
         ? `已提交试跑 1 张（${effRes.toUpperCase()}），完成后可在节点内直接预览效果`
         : `已提交 ${items.length} 张组合生图（${effRes.toUpperCase()}），完成后可在节点或「作品」查看`);
     } catch (e) {
-      if (maybeHandleAssetLockedError(e, {
+      if (maybeHandleGenerationPermissionError(e, {
         styles: catalog.styles,
         layouts: catalog.layouts,
+        resolution: effRes,
         actionLabel: "继续生成",
-        onUnlocked: () => {
+        onRetry: () => {
           renderWorkspace();
           runItems(items, confirmed, targetOut, batchConfirmed, metaOpts);
         },
-      })) {
-        return;
-      }
-      if (!maybeHandleInsufficientCashError(e, {
-        resolution: effRes,
         onSwitchTo1k: () => {
           if (targetOut) targetOut.resolution = "1k";
           renderWorkspace();
           runItems(items, false, targetOut, batchConfirmed, metaOpts);
         },
       })) {
-        toast(e.message);
+        return;
       }
+      toast(e.message);
     }
   }
 

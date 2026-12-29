@@ -10788,6 +10788,8 @@ export function createNovelPromoController({
     onOpenSeriesTheater: (opts) => openNovelSeriesTheaterModal(opts || {}),
   });
 
+  let lastAutopilotStartArgs = null;
+
   async function startNovelMultiChapterAutopilot({
     bookId = "",
     segmentStart = 0,
@@ -10800,6 +10802,18 @@ export function createNovelPromoController({
     forceRemake = false,
     openTheater = true,
   } = {}) {
+    lastAutopilotStartArgs = {
+      bookId,
+      segmentStart,
+      segmentEnd,
+      segmentIndices,
+      style,
+      autoCharacterRefs,
+      autoDesignVoices,
+      autoRenderVideo,
+      forceRemake,
+      openTheater,
+    };
     const { bkNode, sNode, bNode, dNode } = getGraphNovelNodes();
     const vNode = (state.graph?.nodes || []).find((n) => n.type === "novel_video") || null;
     const effAutoRenderVideo = typeof autoRenderVideo === "boolean" ? autoRenderVideo : Boolean(vNode);
@@ -11034,17 +11048,40 @@ export function createNovelPromoController({
       }
       if (evData.status === "completed") {
         toast(evData.stage || "✅ 多章自动连跑已全部完成！可点击「🎬 剧集与成片检阅」连播验收");
-      } else if (evData.status === "failed" && (evData.lastErrorCode || evData.pauseErrorCode || evData.pauseReason || evData.error)) {
-        const errKey = `${evData.sessionId || evData.bookId || ""}:${evData.updatedAt || evData.pauseReason || evData.error || ""}`;
+      } else if (
+        (evData.status === "failed" || evData.status === "paused")
+        && (evData.lastErrorCode || evData.pauseErrorCode || evData.errorCode || evData.pauseReason || evData.error)
+      ) {
+        const errKey = `${evData.sessionId || evData.bookId || ""}:${evData.status}:${evData.updatedAt || evData.pauseReason || evData.error || ""}`;
+        const retryAutopilot = () => {
+          if (lastAutopilotStartArgs) {
+            void startNovelMultiChapterAutopilot(lastAutopilotStartArgs);
+            return;
+          }
+          if (evData.batchId && xhsBatch?.resumeBatch) {
+            void xhsBatch.resumeBatch(evData.batchId, dNode);
+            return;
+          }
+          const retryBookId = String(evData.bookId || bkNode?.bookId || sNode?.bookId || "").trim();
+          const retryQueue = Array.isArray(evData.queue) ? evData.queue : [];
+          if (retryBookId && retryQueue.length) {
+            void startNovelMultiChapterAutopilot({
+              bookId: retryBookId,
+              segmentIndices: retryQueue,
+              style: String(bNode?.style || dNode?.style1 || "").trim(),
+            });
+          }
+        };
         const permHandled = !handledAutopilotPermKeys.has(errKey) && maybeHandleGenerationPermissionError(evData, {
           stacked: true,
           styles: catalog?.styles || [],
           layouts: catalog?.layouts || [],
-          actionLabel: "解锁并继续多章连跑",
+          actionLabel: "继续多章连跑",
+          onRetry: retryAutopilot,
         });
         if (permHandled) {
           handledAutopilotPermKeys.add(errKey);
-        } else if (evData.pauseReason || evData.error) {
+        } else if (evData.status === "failed" && (evData.pauseReason || evData.error)) {
           toast(`⚠️ ${evData.pauseReason || evData.error}`);
         }
       }
