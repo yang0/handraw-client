@@ -74,22 +74,6 @@ function writeColorEnabledPref(enabled) {
   } catch {}
 }
 
-const COVER_ANCHOR_STORAGE_KEY = "handraw_studio_cover_anchor_v1";
-
-function readCoverAnchorPref() {
-  try {
-    return localStorage.getItem(COVER_ANCHOR_STORAGE_KEY) !== "0";
-  } catch {
-    return true;
-  }
-}
-
-function writeCoverAnchorPref(enabled) {
-  try {
-    localStorage.setItem(COVER_ANCHOR_STORAGE_KEY, enabled ? "1" : "0");
-  } catch {}
-}
-
 const REMIX_REF_MODES = [
   {
     id: "style_swap",
@@ -938,7 +922,6 @@ export async function renderCreate(root, ctx, params = {}) {
     resolution: settings.defaultResolution || "1k",
     quality: "standard",
     redraw: false,
-    coverVisualAnchor: readCoverAnchorPref(),
     modelRef: savedImageModel || modRes.defaultModel || "site:gpt-image-2.6",
     textModelRef: savedTextModel || modRes.sceneModels?.studioPlan || modRes.defaultTextModel || "",
     refs: [],
@@ -964,9 +947,6 @@ export async function renderCreate(root, ctx, params = {}) {
   }
   if (!state.mode) {
     state.mode = "graphic-text";
-  }
-  if (state.coverVisualAnchor === undefined) {
-    state.coverVisualAnchor = readCoverAnchorPref();
   }
   const isColorEnabled = () => state.colorEnabled !== false;
   const activeColor = () => (isColorEnabled() ? (state.color || "") : "");
@@ -1217,7 +1197,7 @@ export async function renderCreate(root, ctx, params = {}) {
         id: uid("turn"),
         userMessage: plan.title || "选题主编方案",
         reply: plan.pkCoverPath
-          ? "已载入选定的试水封面作为 P1 首图锚点，直接点击生成即可展开其余分镜"
+          ? "已载入选定的试水封面作为 P1，直接点击生成即可并行展开其余分镜"
           : "已从「选题主编」载入精选方案与推荐画风图型",
         source: "topic_editor",
         kind: items.length > 1 ? "multi" : "single",
@@ -1414,12 +1394,6 @@ export async function renderCreate(root, ctx, params = {}) {
   const turnHasRunning = (turn) => Boolean(
     turn?.items?.some((it) => it.status === "queued" || it.status === "running") ||
     turn?.clarifyState?.characters?.some((c) => c?.castJob && (c.castJob.status === "queued" || c.castJob.status === "running"))
-  );
-
-  const turnHasImageCharacterAnchor = (turn) => Boolean(
-    Array.isArray(turn?.characterAnchors) && turn.characterAnchors.some(
-      (a) => a && a.mode !== "none" && (a.mode === "reuse" || a.mode === "cast") && Boolean(String(a.refPath || "").trim())
-    )
   );
 
   const canShowRedraw = () => {
@@ -1748,12 +1722,6 @@ export async function renderCreate(root, ctx, params = {}) {
       syncComposerState();
       if (!currentTurn()) renderOutput();
       refreshQuote();
-      session.persist();
-    },
-    onXhsAnchorChange: (enabled) => {
-      writeCoverAnchorPref(enabled);
-      if (!currentTurn()) renderOutput();
-      else renderPlanStrip();
       session.persist();
     },
     onChange: () => {
@@ -2800,7 +2768,7 @@ export async function renderCreate(root, ctx, params = {}) {
       : isDirect
       ? "提示词直出模式：跳过手绘 Skill，将你的完整提示词原样发给生图模型"
       : (isXhs
-          ? "小红书成套图文工作台：一句话拆解分页大纲 → 首图成片视觉锚定出图 → 一键配齐文案直发"
+          ? "小红书成套图文工作台：一句话拆解分页大纲 → 全套并行出图 → 一键配齐文案直发"
           : "左侧直选画风与图型、底部稳住规格，右侧写想法即刻出图");
     controls.setDirectMode(isDirect);
     controls.sync();
@@ -3231,38 +3199,7 @@ export async function renderCreate(root, ctx, params = {}) {
       )
     ));
 
-    if (!turn.directPrompt && !turn.privateRemix) {
-      const hasCharRefAnchor = turnHasImageCharacterAnchor(turn);
-      const disabledByStyle = Boolean(turn.common?.disableCoverAnchor);
-      if (hasCharRefAnchor || disabledByStyle) {
-        leftGroup.appendChild(el("span", {
-          class: "sc-batch-pill is-auto-excluded",
-          title: hasCharRefAnchor
-            ? "已绑定角色参考图，内页将锁定角色外貌并自由变换场景构图，不再复制首图底图"
-            : "当前画风已自动关闭首图底图锚定，每页自由构图避免背景重复",
-        }, hasCharRefAnchor ? "角色锁脸 · 免首图底图" : "自由构图 · 免首图底图"));
-      } else {
-        const anchorOn = state.coverVisualAnchor !== false;
-        leftGroup.appendChild(el("button", {
-          type: "button",
-          class: "sc-batch-pill" + (anchorOn ? " is-active" : ""),
-          "data-cover-anchor-toggle": "1",
-          "aria-pressed": String(anchorOn),
-          title: "开启后先渲染 P1 封面成片，再将 P1 实图作为版式与画风锚点自动驱动 P2..Pn，大幅减少套图跨页跑偏",
-          onClick: () => {
-            state.coverVisualAnchor = !anchorOn;
-            writeCoverAnchorPref(state.coverVisualAnchor);
-            controls.sync();
-            renderBatchActionBar();
-            session.persist();
-            pulseAnchor();
-          },
-        },
-          el("span", { class: "sc-batch-pill-dot", "aria-hidden": "true" }),
-          anchorOn ? "首图锚定 · 开" : "首图锚定 · 关"
-        ));
-      }
-    } else if (turn.privateRemix && collectTurnSourceImages(turn).length > 0) {
+    if (turn.privateRemix && collectTurnSourceImages(turn).length > 0) {
       const activeFidelity = getTurnRemixFidelity(turn);
       leftGroup.appendChild(el("div", {
         class: "sc-batch-remix-seg",
@@ -3762,7 +3699,6 @@ export async function renderCreate(root, ctx, params = {}) {
 
     if (isXhs) {
       const pageCnt = clampXhsPageCount(state.xhsPageCount);
-      const anchorOn = state.coverVisualAnchor !== false;
       const heroTitleEl = el("h2", { class: "sc-empty-title" }, `一句话规划 ${pageCnt} 页爆款套图`);
       const estimatePillEl = el("span", { class: "sc-xhs-setup-estimate" }, `${state.ratio} · ${state.resolution.toUpperCase()} · ${formatBatchCostLabel(pageCnt)}`);
       const xhsHeroPageCtrl = createXhsPageCountControl({
@@ -3791,25 +3727,6 @@ export async function renderCreate(root, ctx, params = {}) {
           el("div", { class: "sc-xhs-setup-group" },
             el("span", { class: "sc-xhs-setup-label" }, "套图张数"),
             xhsHeroPageCtrl.el
-          ),
-          el("span", { class: "sc-xhs-setup-sep", "aria-hidden": "true" }),
-          el("button", {
-            type: "button",
-            class: "sc-batch-pill" + (anchorOn ? " is-active" : ""),
-            "data-cover-anchor-toggle": "1",
-            "aria-pressed": String(anchorOn),
-            title: "开启后先渲染 P1 封面成片，再将 P1 实图作为视觉锚点自动驱动 P2..Pn，跨页画风更稳",
-            onClick: () => {
-              state.coverVisualAnchor = !anchorOn;
-              writeCoverAnchorPref(state.coverVisualAnchor);
-              controls.sync();
-              renderEmptyOrThinking();
-              session.persist();
-              pulseAnchor();
-            },
-          },
-            el("span", { class: "sc-batch-pill-dot", "aria-hidden": "true" }),
-            anchorOn ? "首图视觉锚定 · 开" : "首图视觉锚定 · 关"
           ),
           estimatePillEl
         ),
@@ -5239,14 +5156,6 @@ export async function renderCreate(root, ctx, params = {}) {
             title: "修改本页标题、画面大字或描述后，仅重绘这一页",
             onClick: () => openQuickCopyRedrawModal(turn, item, idx),
           }, "✎ 改文案重绘"),
-          (turn.items.length > 1 && idx > 0)
-            ? el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                title: "不参考首图构图，自由重新构图并仅重绘这一页",
-                onClick: () => generateTurnItems(turn, [item], false, { skipCoverAnchor: true }),
-              }, "🔓 换构图重绘")
-            : null,
           el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -5637,12 +5546,11 @@ export async function renderCreate(root, ctx, params = {}) {
     turn.items.forEach((item, idx) => {
       item.role = normalizeSlideRole(item.role, idx, total);
       const isSelected = idx === state.selectedItemIndex;
-      const waitingCoverAnchor = Boolean(turn._autoChainRest && idx > 0 && item.status === "idle");
 
       const isDoneImg = item.status === "done" && Boolean(item.path);
       const pickKey = itemExportKey(item, idx);
       const isPicked = isDoneImg && picked.has(pickKey);
-      const isBusy = item.status === "queued" || item.status === "running" || waitingCoverAnchor;
+      const isBusy = item.status === "queued" || item.status === "running";
       const isFailed = item.status === "failed";
       const mediaStateClass = isDoneImg ? "is-done" : (isBusy ? "is-busy" : (isFailed ? "is-failed" : "is-idle"));
 
@@ -5669,7 +5577,6 @@ export async function renderCreate(root, ctx, params = {}) {
               el("span", { class: "sc-grid-placeholder-title" },
                 item.status === "running" ? `正在绘制 P${idx + 1}…`
                 : item.status === "queued" ? "排队等待绘制…"
-                : waitingCoverAnchor ? "等待 P1 封面成片锚定…"
                 : isFailed ? "本页绘制失败"
                 : item.status === "canceled" ? "已取消绘制"
                 : `${effectiveItemRatio(item)} · 待生成分镜`
@@ -6876,7 +6783,6 @@ export async function renderCreate(root, ctx, params = {}) {
 
   async function cancelTurnRunning(turn) {
     if (!turn) return;
-    turn._autoChainRest = false;
     const runningItems = (turn.items || []).filter((it) => (it.status === "queued" || it.status === "running") && it.imageId);
     for (const it of runningItems) {
       await api("POST", `/api/images/${encodeURIComponent(it.imageId)}/cancel`).catch(() => {});
@@ -7310,7 +7216,7 @@ export async function renderCreate(root, ctx, params = {}) {
     return { imageAnchors, textAnchors };
   }
 
-  async function generateTurnItems(turn, rawTargetItems, confirmed, genOpts = {}) {
+  async function generateTurnItems(turn, rawTargetItems, confirmed) {
     if (!turn || !rawTargetItems?.length || isSubmitting) return;
 
     const resolveSwapItemStyle = (it) => String(
@@ -7349,36 +7255,7 @@ export async function renderCreate(root, ctx, params = {}) {
       )
     );
     const allTurnItems = Array.isArray(turn.items) ? turn.items : [];
-    const isMultiTurn = allTurnItems.length > 1;
-    const hasActiveImageCharAnchor = turnHasImageCharacterAnchor(turn);
-    const useCoverAnchor = Boolean(
-      isMultiTurn &&
-      !turn.privateRemix &&
-      !isDirect &&
-      !genOpts?.skipCoverAnchor &&
-      !turn.common?.disableCoverAnchor &&
-      !hasActiveImageCharAnchor &&
-      state.coverVisualAnchor !== false
-    );
-    const coverItem = allTurnItems[0] || null;
-
-    let targetItems = rawTargetItems;
-    // Two-phase cover-anchored batching (#388, #389): when generating multiple slides
-    // that include P1 before P1 has a rendered cover image (or when regenerating the whole set),
-    // render P1 first and auto-chain P2..Pn via SSE once P1 finishes.
-    if (useCoverAnchor && coverItem && rawTargetItems.length > 1 && rawTargetItems.includes(coverItem)) {
-      const restTargets = rawTargetItems.filter((it) => it !== coverItem);
-      restTargets.forEach((it) => {
-        it.status = "idle";
-        it.error = "";
-      });
-      turn._autoChainRest = true;
-      targetItems = [coverItem];
-    }
-
-    const coverAnchorPath = (useCoverAnchor && coverItem && !targetItems.includes(coverItem) && coverItem.status === "done" && coverItem.path)
-      ? coverItem.path
-      : "";
+    const targetItems = rawTargetItems;
 
     isSubmitting = true;
     syncComposerState();
@@ -7583,17 +7460,7 @@ export async function renderCreate(root, ctx, params = {}) {
           : [];
         const itemRefSpecs = (isItemStyleSwap || isItemStyleRef)
           ? rState.refSpecs
-          : (charRefSpecs.length > 0
-              ? charRefSpecs
-              : (coverAnchorPath && slideIdx > 0
-                  ? [{
-                      path: coverAnchorPath,
-                      localPath: coverAnchorPath,
-                      source: "cover_anchor",
-                      role: "首图版式与画风锚点",
-                      label: "P1 封面成片",
-                    }]
-                  : undefined));
+          : (charRefSpecs.length > 0 ? charRefSpecs : undefined);
         const itemRefPaths = (isItemStyleSwap || isItemStyleRef)
           ? rState.refPaths
           : (itemRefSpecs ? itemRefSpecs.map((rs) => rs.path).filter(Boolean) : undefined);
@@ -7665,10 +7532,9 @@ export async function renderCreate(root, ctx, params = {}) {
       actionLabel: "继续生成",
       onUnlocked: () => {
         syncSiteModelGuard();
-        generateTurnItems(turn, rawTargetItems, confirmed, genOpts);
+        generateTurnItems(turn, rawTargetItems, confirmed);
       },
     })) {
-      turn._autoChainRest = false;
       isSubmitting = false;
       syncComposerState();
       return;
@@ -7721,7 +7587,6 @@ export async function renderCreate(root, ctx, params = {}) {
             type: "button",
             class: "btn",
             onClick: () => {
-              turn._autoChainRest = false;
               closeModal();
               renderAll();
             },
@@ -7731,7 +7596,7 @@ export async function renderCreate(root, ctx, params = {}) {
             class: "btn btn-primary",
             onClick: () => {
               closeModal();
-              generateTurnItems(turn, targetItems, true, genOpts);
+              generateTurnItems(turn, targetItems, true);
             },
           }, "确认继续生成"),
         ]);
@@ -7758,11 +7623,7 @@ export async function renderCreate(root, ctx, params = {}) {
 
       lastStageRenderKey = "";
       renderAll();
-      if (turn._autoChainRest && targetItems.length === 1 && targetItems[0] === coverItem) {
-        toast("🔗 首图锚定已启动：先渲染 P1 封面，完成后自动锚定续跑其余分镜");
-      } else {
-        toast(targetItems.length > 1 ? `已提交 ${targetItems.length} 张生成任务` : "已提交生成队列，完成后自动显影");
-      }
+      toast(targetItems.length > 1 ? `已提交 ${targetItems.length} 张生成任务` : "已提交生成队列，完成后自动显影");
     } catch (e) {
       if (maybeHandleGenerationPermissionError(e, {
         styles,
@@ -7771,19 +7632,18 @@ export async function renderCreate(root, ctx, params = {}) {
         actionLabel: "继续生成",
         onRetry: () => {
           syncSiteModelGuard();
-          generateTurnItems(turn, targetItems, confirmed, genOpts);
+          generateTurnItems(turn, targetItems, confirmed);
         },
         onSwitchTo1k: () => {
           state.resolution = "1k";
           controls.sync();
           refreshQuote();
           session.persist();
-          generateTurnItems(turn, targetItems, false, genOpts);
+          generateTurnItems(turn, targetItems, false);
         },
       })) {
         return;
       }
-      turn._autoChainRest = false;
       renderPlanStrip();
       renderGridView();
       toast(e.message || "提交生成失败");
@@ -7907,32 +7767,6 @@ export async function renderCreate(root, ctx, params = {}) {
         }).catch(() => {
           ss._replacing = false;
         });
-      }
-
-      // Auto-chain Phase 2 once P1 cover image finishes rendering (#388, #389)
-      for (const turn of state.turns || []) {
-        if (!turn._autoChainRest || !turn.runIds?.includes(runId)) continue;
-        const p1 = turn.items?.[0];
-        if (!p1) {
-          turn._autoChainRest = false;
-          continue;
-        }
-        if (p1.status === "failed" || p1.status === "canceled") {
-          turn._autoChainRest = false;
-          if (activeTurn && turn.id === activeTurn.id) {
-            renderPlanStrip();
-            renderGridView();
-          }
-          session.persist();
-          continue;
-        }
-        if (p1.status === "done" && p1.path && !isSubmitting) {
-          turn._autoChainRest = false;
-          const restIdle = (turn.items || []).slice(1).filter((it) => it.status === "idle");
-          if (restIdle.length > 0) {
-            void generateTurnItems(turn, restIdle, false);
-          }
-        }
       }
     } catch {}
   }

@@ -67,7 +67,6 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     onResolutionChange = () => {},
     onDirectCountChange = () => {},
     onXhsPageCountChange = () => {},
-    onXhsAnchorChange = () => {},
     recSel = null,
     getRecipes = () => [],
     canShowRedraw = () => false,
@@ -407,19 +406,9 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     },
   });
 
-  const xhsAnchorChk = el("input", { type: "checkbox", checked: state.coverVisualAnchor !== false });
-  xhsAnchorChk.addEventListener("change", () => {
-    state.coverVisualAnchor = xhsAnchorChk.checked;
-    onXhsAnchorChange(state.coverVisualAnchor);
-    syncActiveParamsBar();
-  });
   const xhsSection = el("div", { class: "sc-other-group sc-xhs-group hidden" },
     el("div", { class: "sc-other-group-title" }, "📕 小红书成套图文"),
-    field("套图张数（支持 2–18 张）", xhsPageCountCtrl.el),
-    el("label", {
-      class: "row sc-other-check",
-      title: "先渲染 P1 封面成片，再将 P1 实图作为版式与画风锚点自动驱动 P2..Pn，大幅减少多页风格漂移",
-    }, xhsAnchorChk, el("span", null, "🔗 首图成片视觉锚定（先出封面再锚定内页）"))
+    field("套图张数（支持 2–18 张）", xhsPageCountCtrl.el)
   );
 
   const toneBrowser = createInlineResourceBrowser({
@@ -1408,8 +1397,8 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       chips.push(makeParamChip({
         tabId: "other",
         prefix: "📕 套图",
-        label: `${state.xhsPageCount || 4} 张（可改 2–18）${state.coverVisualAnchor !== false ? " · 首图锚定" : ""}`,
-        title: "点击前往「其他参数」自定义 2–18 张套图数量与首图锚定选项",
+        label: `${state.xhsPageCount || 4} 张（可改 2–18）`,
+        title: "点击前往「其他参数」自定义 2–18 张套图数量",
       }));
     }
 
@@ -1625,7 +1614,6 @@ export function createStudioSidebar(state, catalog, opts = {}) {
 
     xhsSection.classList.toggle("hidden", !xhsMode || Boolean(state.turns?.[state.activeTurnIndex]?.privateRemix));
     xhsPageCountCtrl.sync(state.xhsPageCount || 4);
-    xhsAnchorChk.checked = state.coverVisualAnchor !== false;
 
     whitespaceChoices.sync(state.whitespace || "");
     directCountChoices.sync(String(state.directCount || 1));
