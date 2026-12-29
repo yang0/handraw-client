@@ -322,6 +322,28 @@ function maskDiagnosticText(raw) {
     .replace(/\bsk-[A-Za-z0-9_-]{6,}\b/g, "sk-***");
 }
 
+function isContentSafetyError(rawErr) {
+  const s = String(rawErr || "").toLowerCase();
+  if (!s) return false;
+  return (
+    s.includes("安全过滤") ||
+    s.includes("内容安全") ||
+    s.includes("安全拦截") ||
+    s.includes("敏感词") ||
+    s.includes("敏感内容") ||
+    s.includes("违规") ||
+    s.includes("著名作者") ||
+    s.includes("作品名称") ||
+    s.includes("content_policy") ||
+    s.includes("safety") ||
+    s.includes("moderation") ||
+    s.includes("copyright") ||
+    s.includes("版权") ||
+    s.includes("合规") ||
+    s.includes("拦截")
+  );
+}
+
 function inferFailureTroubleshootingHint(rawErr, isByok) {
   const s = String(rawErr || "").toLowerCase();
   if (s.includes("401") || s.includes("403") || s.includes("鉴权")) {
@@ -334,21 +356,19 @@ function inferFailureTroubleshootingHint(rawErr, isByok) {
       ? "中转站未开放 /v1/images 接口或模型 ID 不匹配。若使用 Gemini Image / OpenRouter 等多模态生图模型，可在「设置 → 第三方接口 → 编辑」将生图协议切换为「多模态 Chat 生图」。"
       : "所选生图模型暂不可用，请切换其他网站生图模型后重试。";
   }
-  if (s.includes("429") || s.includes("请求过多") || s.includes("额度") || s.includes("rate")) {
+  if (isContentSafetyError(s)) {
+    return "画面描述或画面文字可能触发了上游内容安全或版权过滤（如血腥/暴力描写或著名作品/作者名），可直接修改上方画面描述与画面文字后重新生成。";
+  }
+  const hasRefundedQuotaText = s.includes("退还额度") || s.includes("退还积分");
+  if (
+    s.includes("429") ||
+    s.includes("请求过多") ||
+    s.includes("rate") ||
+    (!hasRefundedQuotaText && (s.includes("额度") || s.includes("余额不足")))
+  ) {
     return isByok
       ? "当前自定义接口请求太频繁或账户余额不足。如果余额充足仍失败，建议在「设置 → 自定义接口 → 编辑」里改为「逐张顺序生成」。"
       : "当前请求较密集或免费额度已用完，可稍候重试或调整分辨率。";
-  }
-  if (
-    s.includes("content_policy") ||
-    s.includes("safety") ||
-    s.includes("moderation") ||
-    s.includes("copyright") ||
-    s.includes("版权") ||
-    s.includes("合规") ||
-    s.includes("拦截")
-  ) {
-    return "画面内容或风格可能触发了模型的内容安全或版权拦截，建议换一种画风或调整描述措辞后重试。";
   }
   if (
     s.includes("502") ||
@@ -1664,6 +1684,7 @@ export async function renderCreate(root, ctx, params = {}) {
       item.layout = "";
       item.layoutLocked = false;
       item.layoutName = "";
+      item.needsFreshGenerate = true;
       syncLeftRecommendedPreview();
       controls.syncActiveParamsBar();
       renderPlanStrip();
@@ -1681,6 +1702,7 @@ export async function renderCreate(root, ctx, params = {}) {
         item.ratioLocked = false;
         item.ratio = state.ratio || "3:4";
       }
+      item.needsFreshGenerate = true;
       controls.syncActiveParamsBar();
       renderStage(true);
       renderGridView();
@@ -1690,6 +1712,7 @@ export async function renderCreate(root, ctx, params = {}) {
       const item = currentItem();
       if (!item) return;
       item.displayCopy = String(text || "");
+      item.needsFreshGenerate = true;
       controls.syncActiveParamsBar();
       renderStage(true);
       renderGridView();
@@ -1705,6 +1728,7 @@ export async function renderCreate(root, ctx, params = {}) {
         const cur = item.comicBubble !== undefined ? Boolean(item.comicBubble) : (state.comicBubble !== false);
         item.comicBubble = !cur;
       }
+      item.needsFreshGenerate = true;
       controls.syncActiveParamsBar();
       session.persist();
     },
@@ -1998,6 +2022,7 @@ export async function renderCreate(root, ctx, params = {}) {
     if (state.composerMode === "image" && item) {
       item.subject = subjectInput.value;
       item.subjectEdited = true;
+      item.needsFreshGenerate = true;
       if (item.compiledPrompt || item.compiledPromptSeeded) {
         item.compiledPrompt = subjectInput.value;
       }
@@ -4741,6 +4766,7 @@ export async function renderCreate(root, ctx, params = {}) {
         item.subjectEdited = true;
       }
       item.subject = nextSubj;
+      item.needsFreshGenerate = true;
       if (item.compiledPrompt || item.compiledPromptSeeded) {
         item.compiledPrompt = nextSubj;
       }
@@ -4923,36 +4949,199 @@ export async function renderCreate(root, ctx, params = {}) {
     } else if (item.status === "failed" || item.status === "canceled") {
       const isByokModel = !isSiteImageModelRef(state.modelRef);
       const fallbackSiteRef = String(modRes.defaultModel || "").startsWith("site:") ? modRes.defaultModel : "site:gpt-image-2.6";
-      body.appendChild(el("div", { class: "sc-stage-status" },
-        el("span", { class: "badge badge-err" }, item.status === "canceled" ? "已取消" : "生成失败"),
-        el("p", { class: "muted sc-stage-subject-preview" }, maskDiagnosticText(item.error) || item.subject || "未能完成绘制"),
-        el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", justifyContent: "center" } },
-          el("button", {
-            type: "button",
-            class: "btn btn-sm btn-primary",
-            onClick: () => retryOrGenerateItem(turn, item),
-          }, "重试这张"),
-          isByokModel && item.status === "failed"
-            ? el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                onClick: async () => {
-                  state.modelRef = fallbackSiteRef;
-                  modelSel.value = fallbackSiteRef;
-                  refreshQuote();
-                  session.persist();
-                  await generateTurnItems(turn, [item], false);
-                },
-              }, "☁ 切换网站模型重试")
-            : null,
-          isByokModel && item.status === "failed"
-            ? el("button", {
-                type: "button",
-                class: "btn btn-sm",
-                onClick: () => ctx.go("settings", { tab: "settings-models" }),
-              }, "⚙ 检查接口配置")
+      const isSafetyBlock = item.status === "failed" && isContentSafetyError(item.error);
+      const effectiveMode = (turn.common?.modeOverride && turn.common?.mode === "pure-image")
+        ? "pure-image"
+        : (item.mode || turn.common?.mode || state.mode || "graphic-text");
+      const showCopyEditor = !turn.directPrompt && (effectiveMode !== "pure-image" || Boolean(String(item.displayCopy || "").trim()));
+      const editorInitiallyOpen = Boolean(isSafetyBlock || item._failEditorOpen || item.needsFreshGenerate);
+
+      const failSubjTa = el("textarea", {
+        class: "input sc-fail-editor-ta",
+        rows: "3",
+        placeholder: "修改本张画面描述或提示词，去掉可能触发过滤的敏感词后重试…",
+        "aria-label": "修改画面描述与提示词",
+      });
+      failSubjTa.value = item.subject || "";
+
+      const failCopyTa = showCopyEditor
+        ? el("textarea", {
+            class: "input sc-fail-editor-ta is-copy",
+            rows: "2",
+            placeholder: "修改画在图里的旁白字幕、标题或角色对白气泡文字…",
+            "aria-label": "修改画面文字（旁白/对白）",
+          })
+        : null;
+      if (failCopyTa) failCopyTa.value = item.displayCopy || "";
+
+      const submitEditedRetry = () => {
+        const nextSubj = failSubjTa.value.trim();
+        if (!nextSubj) {
+          toast("请先填写画面描述或提示词");
+          failSubjTa.focus({ preventScroll: true });
+          return;
+        }
+        if (nextSubj !== String(item.subject || "").trim()) {
+          item.subjectEdited = true;
+        }
+        item.subject = nextSubj;
+        if (item.compiledPrompt || item.compiledPromptSeeded) {
+          item.compiledPrompt = nextSubj;
+        }
+        if (failCopyTa) {
+          item.displayCopy = failCopyTa.value.trim();
+        }
+        item.needsFreshGenerate = true;
+        item._failEditorOpen = false;
+        if (state.composerMode === "image" && currentItem() === item) {
+          subjectInput.value = item.subject;
+        }
+        controls.syncActiveParamsBar();
+        session.persist();
+        void retryOrGenerateItem(turn, item, { forceFresh: true });
+      };
+
+      failSubjTa.addEventListener("input", () => {
+        item.subject = failSubjTa.value;
+        item.subjectEdited = true;
+        item.needsFreshGenerate = true;
+        if (item.compiledPrompt || item.compiledPromptSeeded) {
+          item.compiledPrompt = failSubjTa.value;
+        }
+        if (state.composerMode === "image" && currentItem() === item) {
+          subjectInput.value = failSubjTa.value;
+        }
+        schedulePersist();
+      });
+
+      if (failCopyTa) {
+        failCopyTa.addEventListener("input", () => {
+          item.displayCopy = failCopyTa.value;
+          item.needsFreshGenerate = true;
+          lastStageRenderKey = [
+            turn.id,
+            item.id,
+            idx,
+            turn.items.length,
+            doneTurnItems.length,
+            sessionDoneItems.length,
+            item.status,
+            item.path,
+            item.error,
+            item.title,
+            stageEffLayout,
+            stageEffRatio,
+            item.displayCopy || "",
+          ].join("|");
+          controls.syncActiveParamsBar();
+          schedulePersist();
+        });
+      }
+
+      const bindFailEditorKeydown = (ta) => {
+        if (!ta) return;
+        ta.addEventListener("keydown", (e) => {
+          if (e.isComposing || e.keyCode === 229) return;
+          if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+            e.preventDefault();
+            submitEditedRetry();
+          }
+        });
+      };
+      bindFailEditorKeydown(failSubjTa);
+      bindFailEditorKeydown(failCopyTa);
+
+      const byokActionButtons = () => (isByokModel && item.status === "failed"
+        ? [
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: async () => {
+                state.modelRef = fallbackSiteRef;
+                modelSel.value = fallbackSiteRef;
+                refreshQuote();
+                session.persist();
+                await generateTurnItems(turn, [item], false);
+              },
+            }, "☁ 切换网站模型重试"),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => ctx.go("settings", { tab: "settings-models" }),
+            }, "⚙ 检查接口配置"),
+          ]
+        : []);
+
+      const failEditorBox = el("div", {
+        class: "sc-fail-editor" + (editorInitiallyOpen ? "" : " hidden"),
+      },
+        el("div", { class: "sc-fail-editor-grid" + (failCopyTa ? " is-two-col" : "") },
+          el("label", { class: "sc-fail-editor-field" },
+            el("span", { class: "sc-fail-editor-label" },
+              el("strong", null, "画面描述 / 提示词"),
+              el("span", { class: "muted" }, isSafetyBlock ? "改淡敏感/冲突词或替换人名" : "按新提示词重绘")
+            ),
+            failSubjTa
+          ),
+          failCopyTa
+            ? el("label", { class: "sc-fail-editor-field" },
+                el("span", { class: "sc-fail-editor-label" },
+                  el("strong", null, "画面文字（旁白 / 对白）"),
+                  el("span", { class: "muted" }, "旁白框与对白气泡")
+                ),
+                failCopyTa
+              )
             : null
         ),
+        el("div", { class: "sc-fail-editor-foot" },
+          el("span", { class: "muted sc-fail-editor-kbd" }, "Ctrl/⌘ + Enter 快速重试"),
+          el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap", justifyContent: "flex-end" } },
+            isMulti
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  onClick: () => openSlideEditorModal(turn, idx),
+                }, "⤢ 完整分镜编辑")
+              : null,
+            ...byokActionButtons(),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              onClick: submitEditedRetry,
+            }, "修改并重试")
+          )
+        )
+      );
+
+      const compactActionRow = el("div", {
+        class: "row sc-fail-compact-actions" + (editorInitiallyOpen ? " hidden" : ""),
+        style: { gap: "8px", flexWrap: "wrap", justifyContent: "center" },
+      },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          onClick: () => retryOrGenerateItem(turn, item),
+        }, "重试这张"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => {
+            item._failEditorOpen = true;
+            failEditorBox.classList.remove("hidden");
+            compactActionRow.classList.add("hidden");
+            failSubjTa.focus({ preventScroll: true });
+          },
+        }, "✏️ 编辑提示词并重试"),
+        ...byokActionButtons()
+      );
+
+      body.appendChild(el("div", { class: "sc-stage-status is-failed" },
+        el("div", { class: "sc-fail-head" },
+          el("span", { class: "badge badge-err" }, item.status === "canceled" ? "已取消" : "生成失败"),
+          el("p", { class: "muted sc-fail-err-msg" }, maskDiagnosticText(item.error) || item.subject || "未能完成绘制")
+        ),
+        compactActionRow,
+        failEditorBox,
         buildStageFailureDiagnostic(item, state.modelRef, state.resolution)
       ));
     } else {
@@ -5544,6 +5733,7 @@ export async function renderCreate(root, ctx, params = {}) {
       subjTa.addEventListener("input", () => {
         item.subject = subjTa.value;
         item.subjectEdited = true;
+        item.needsFreshGenerate = true;
         if (item.compiledPrompt || item.compiledPromptSeeded) {
           item.compiledPrompt = subjTa.value;
         }
@@ -5568,6 +5758,7 @@ export async function renderCreate(root, ctx, params = {}) {
         copyIn.value = item.displayCopy || "";
         copyIn.addEventListener("input", () => {
           item.displayCopy = copyIn.value;
+          item.needsFreshGenerate = true;
           autoSizeGridTextarea(copyIn);
           refreshDensity();
           if (state.selectedItemIndex === idx) controls.syncActiveParamsBar();
@@ -6695,8 +6886,9 @@ export async function renderCreate(root, ctx, params = {}) {
     pulseAnchor(null, "muted");
   }
 
-  async function retryOrGenerateItem(turn, item) {
-    if (item.imageId && (item.status === "failed" || item.status === "canceled")) {
+  async function retryOrGenerateItem(turn, item, opts = {}) {
+    const forceFresh = Boolean(opts && opts.forceFresh) || Boolean(item && item.needsFreshGenerate);
+    if (!forceFresh && item.imageId && (item.status === "failed" || item.status === "canceled")) {
       try {
         await api("POST", `/api/images/${encodeURIComponent(item.imageId)}/retry`);
         item.status = "queued";
@@ -7549,6 +7741,8 @@ export async function renderCreate(root, ctx, params = {}) {
         it.imageId = im.id;
         it.status = im.status || "queued";
         it.error = im.error || "";
+        it.needsFreshGenerate = false;
+        it._failEditorOpen = false;
         if (im.path) it.path = im.path;
         if (im.thumb) it.thumb = im.thumb;
       });
