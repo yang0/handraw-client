@@ -1005,11 +1005,13 @@ function resolveRecipeParamMeta(kind, entry, linkedResources, catalog, siteBase)
 
   if (kind === "style" || kind === "style2") {
     cat = catalog?.styles?.get(upper) || null;
+    const zhRef = /[\u4e00-\u9fff]/.test(cat?.reference || "") ? cat.reference : "";
     name = String(
       linked?.name
       || entry.inlineName
       || cat?.nameZh
       || cat?.name_zh
+      || zhRef
       || cat?.generation_name
       || cat?.generationName
       || cat?.name
