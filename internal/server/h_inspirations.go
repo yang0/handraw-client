@@ -2631,13 +2631,24 @@ func (s *Server) siteWorkUnlock(w http.ResponseWriter, r *http.Request) (any, er
 	if id == "" {
 		return nil, bad("缺少作品 ID")
 	}
-	raw, err := s.Site.Send(r.Context(), http.MethodPost, "/api/unlocks", map[string]any{
+	var body struct {
+		AllowCashCover bool `json:"allowCashCover"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	payload := map[string]any{
 		"targetType": "work",
 		"targetId":   id,
-	})
+	}
+	if body.AllowCashCover {
+		payload["allowCashCover"] = true
+	}
+	raw, err := s.Site.Send(r.Context(), http.MethodPost, "/api/unlocks", payload)
 	if err != nil {
 		return nil, err
 	}
+	s.invalidateBalanceCache()
 	s.Emit("balance", map[string]any{"refresh": true})
 	var out map[string]any
 	_ = json.Unmarshal(raw, &out)
@@ -3351,10 +3362,21 @@ func (s *Server) siteInspirationUnlock(w http.ResponseWriter, r *http.Request) (
 		return nil, site.ErrNotLoggedIn
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	raw, err := s.Site.Send(r.Context(), http.MethodPost, "/api/inspirations/"+url.PathEscape(id)+"/unlock", map[string]any{})
+	var body struct {
+		AllowCashCover bool `json:"allowCashCover"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	payload := map[string]any{}
+	if body.AllowCashCover {
+		payload["allowCashCover"] = true
+	}
+	raw, err := s.Site.Send(r.Context(), http.MethodPost, "/api/inspirations/"+url.PathEscape(id)+"/unlock", payload)
 	if err != nil {
 		return nil, err
 	}
+	s.invalidateBalanceCache()
 	s.Emit("balance", map[string]any{"refresh": true})
 	var out map[string]any
 	_ = json.Unmarshal(raw, &out)

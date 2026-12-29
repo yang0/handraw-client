@@ -24,9 +24,11 @@ type novelAutopilotSession struct {
 	BookTitle         string    `json:"bookTitle"`
 	Status            string    `json:"status"` // running | stopping_after_current | paused | completed | failed
 	Phase             string    `json:"phase"`  // analyzing | casting | generating | completed | paused | failed
-	Stage             string    `json:"stage"`
-	Error             string    `json:"error,omitempty"`
-	Queue             []int     `json:"queue"`
+	Stage             string         `json:"stage"`
+	Error             string         `json:"error,omitempty"`
+	ErrorCode         string         `json:"errorCode,omitempty"`
+	ErrorExtra        map[string]any `json:"errorExtra,omitempty"`
+	Queue             []int          `json:"queue"`
 	CurrentSegment    int       `json:"currentSegment"`
 	CurrentChapterLbl string    `json:"currentChapterLabel,omitempty"`
 	CurrentBatchID    string    `json:"currentBatchId,omitempty"`
@@ -61,6 +63,11 @@ func snapshotAutopilotSessionLocked(sess *novelAutopilotSession) map[string]any 
 		"autopilotStage":      sess.Stage,
 		"stage":               sess.Stage,
 		"pauseReason":         sess.Error,
+		"lastError":           sess.Error,
+		"pauseErrorCode":      sess.ErrorCode,
+		"pauseErrorExtra":     cloneExtraMap(sess.ErrorExtra),
+		"lastErrorCode":       sess.ErrorCode,
+		"lastErrorExtra":      cloneExtraMap(sess.ErrorExtra),
 		"queue":               qCopy,
 		"currentSegment":      sess.CurrentSegment,
 		"currentChapterLabel": sess.CurrentChapterLbl,
@@ -289,6 +296,8 @@ func (s *Server) ensureBibleMissingAssetsLockedParallel(
 		firstErr  error
 		wg        sync.WaitGroup
 	)
+	castCtx, castCancel := context.WithCancel(ctx)
+	defer castCancel()
 	waitTrue := true
 	styleVal := strings.TrimSpace(bible.Style)
 	eraVal := strings.TrimSpace(bible.EraSpec)
@@ -299,7 +308,7 @@ func (s *Server) ensureBibleMissingAssetsLockedParallel(
 		go func() {
 			defer wg.Done()
 			for tk := range taskCh {
-				if ctx.Err() != nil {
+				if castCtx.Err() != nil {
 					return
 				}
 				assetReq := novelAssetImageReq{
@@ -321,13 +330,13 @@ func (s *Server) ensureBibleMissingAssetsLockedParallel(
 					Resolution:   resolution,
 					Wait:         &waitTrue,
 				}
-				sheetRes, sErr := s.executeNovelAssetImage(ctx, assetReq)
+				sheetRes, sErr := s.executeNovelAssetImage(castCtx, assetReq)
 				// Automatic single retry on transient provider failure / rate-limit so a chapter asset is never silently skipped (#368).
-				if sErr != nil && ctx.Err() == nil && !isCircuitBreakerError(sErr) {
+				if sErr != nil && castCtx.Err() == nil && !isCircuitBreakerError(sErr) {
 					select {
-					case <-ctx.Done():
+					case <-castCtx.Done():
 					case <-time.After(1500 * time.Millisecond):
-						sheetRes, sErr = s.executeNovelAssetImage(ctx, assetReq)
+						sheetRes, sErr = s.executeNovelAssetImage(castCtx, assetReq)
 					}
 				}
 				mu.Lock()
@@ -337,7 +346,12 @@ func (s *Server) ensureBibleMissingAssetsLockedParallel(
 					if firstErr == nil {
 						firstErr = sErr
 					}
-					lbl = fmt.Sprintf("「%s」定妆未成功，继续其余项 (%d/%d)", tk.name, doneCnt, total)
+					if isCircuitBreakerError(sErr) {
+						castCancel()
+						lbl = fmt.Sprintf("「%s」定妆触发中断：%s", tk.name, sErr.Error())
+					} else {
+						lbl = fmt.Sprintf("「%s」定妆未成功，继续其余项 (%d/%d)", tk.name, doneCnt, total)
+					}
 				} else if refSpec, ok := sheetRes["refSpec"].(generateItemRef); ok && strings.TrimSpace(refSpec.Path) != "" {
 					switch tk.kind {
 					case "character":
@@ -1438,7 +1452,8 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 		s.Emit("novel_autopilot_event", snap)
 	}
 
-	failSession := func(errMsg string) {
+	failSessionErr := func(errMsg string, cause error) {
+		errCode, errExtra := extractStructuredError(cause, s.siteBaseURL())
 		novelAutopilotMu.Lock()
 		if sess.Status == "paused" {
 			novelAutopilotMu.Unlock()
@@ -1447,11 +1462,16 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 		sess.Status = "failed"
 		sess.Phase = "failed"
 		sess.Error = errMsg
+		sess.ErrorCode = errCode
+		sess.ErrorExtra = errExtra
 		sess.Stage = "⚠️ 多章连跑中断：" + errMsg
 		sess.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		snap := snapshotAutopilotSessionLocked(sess)
 		novelAutopilotMu.Unlock()
 		s.Emit("novel_autopilot_event", snap)
+	}
+	failSession := func(errMsg string) {
+		failSessionErr(errMsg, nil)
 	}
 
 	meta, err := loadNovelBookMeta(p.BookID)
@@ -1651,7 +1671,7 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 		})
 
 		if p.AutoCharacterRefs {
-			_, _ = s.ensureBibleMissingAssetsLockedParallel(
+			_, castErr := s.ensureBibleMissingAssetsLockedParallel(
 				ctx,
 				chapterBible,
 				p.ImageModelRef,
@@ -1674,6 +1694,15 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 			sess.CastingDone = 0
 			sess.CastingTotal = 0
 			novelAutopilotMu.Unlock()
+			if castErr != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				if isCircuitBreakerError(castErr) {
+					failSessionErr(fmt.Sprintf("%s 定妆生成中断：%s", shortChapterLbl, castErr.Error()), castErr)
+					return
+				}
+			}
 		}
 
 		if p.AutoDesignVoices {
@@ -1740,7 +1769,7 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 
 		started, startErr := s.xhsBatch().Start(chBatch)
 		if startErr != nil {
-			failSession(fmt.Sprintf("启动 %s 分镜出图失败：%v", shortChapterLbl, startErr))
+			failSessionErr(fmt.Sprintf("启动 %s 分镜出图失败：%v", shortChapterLbl, startErr), startErr)
 			return
 		}
 
@@ -1818,6 +1847,12 @@ func (s *Server) runPerChapterAutopilotCoordinator(ctx context.Context, sess *no
 			sess.Status = "paused"
 			sess.Phase = "paused"
 			sess.Error = firstStr(finishedDoc.PauseReason, "章节任务已暂停")
+			sess.ErrorCode = firstStr(finishedDoc.PauseErrorCode, finishedDoc.LastErrorCode)
+			if len(finishedDoc.PauseErrorExtra) > 0 {
+				sess.ErrorExtra = cloneExtraMap(finishedDoc.PauseErrorExtra)
+			} else {
+				sess.ErrorExtra = cloneExtraMap(finishedDoc.LastErrorExtra)
+			}
 			sess.Stage = fmt.Sprintf("⏸ 「%s」已暂停：%s", shortChapterLbl, sess.Error)
 			sess.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 			snap := snapshotAutopilotSessionLocked(sess)
@@ -2038,6 +2073,17 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 	}
 	if imgModel == "" {
 		return nil, bad("请先选择生图模型")
+	}
+	var preflightStyles, preflightLayouts []string
+	if chosenStyle != "" {
+		preflightStyles = append(preflightStyles, chosenStyle)
+	}
+	if ly := strings.TrimSpace(req.Layout); ly != "" {
+		preflightLayouts = append(preflightLayouts, ly)
+	}
+	preflightLayouts = append(preflightLayouts, collectCustomLayoutStrategyLayouts(NormalizeCustomLayoutStrategy(req.CustomLayoutStrategy))...)
+	if lockErr := s.preflightLockedResources(r.Context(), preflightStyles, preflightLayouts); lockErr != nil {
+		return nil, lockErr
 	}
 	textModel := strings.TrimSpace(req.AnalyzeModelRef)
 	if textModel == "" {

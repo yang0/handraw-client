@@ -720,15 +720,9 @@ func (s *Server) h(fn handler) http.HandlerFunc {
 					payload[k] = v
 				}
 			}
-			if se != nil && len(se.Raw) > 0 {
-				var rawObj map[string]any
-				if json.Unmarshal(se.Raw, &rawObj) == nil {
-					if ct, ok := rawObj["conflictTarget"].(map[string]any); ok {
-						if u, _ := ct["url"].(string); strings.HasPrefix(u, "/") && s.Site != nil {
-							ct["fullUrl"] = strings.TrimRight(s.Site.Base(), "/") + u
-						}
-						payload["conflictTarget"] = ct
-					}
+			if se != nil {
+				for k, v := range extractSiteAPIErrorExtra(se, s.siteBaseURL()) {
+					payload[k] = v
 				}
 			}
 			isClientCanceled := errors.Is(err, context.Canceled) || errors.Is(r.Context().Err(), context.Canceled)

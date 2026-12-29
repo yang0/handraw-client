@@ -62,6 +62,8 @@ type assetKitBatchGenJob struct {
 	Concurrency    int                `json:"concurrency,omitempty"`
 	CurrentLabel   string             `json:"currentLabel,omitempty"`
 	LastError      string             `json:"lastError,omitempty"`
+	LastErrorCode  string             `json:"lastErrorCode,omitempty"`
+	LastErrorExtra map[string]any     `json:"lastErrorExtra,omitempty"`
 	DurationMs     int64              `json:"durationMs,omitempty"`
 	StartedAt      string             `json:"startedAt"`
 	UpdatedAt      string             `json:"updatedAt"`
@@ -87,6 +89,7 @@ func cloneAssetKitBatchGenJob(j *assetKitBatchGenJob) assetKitBatchGenJob {
 			cp.FailedKeys[k] = v
 		}
 	}
+	cp.LastErrorExtra = cloneExtraMap(j.LastErrorExtra)
 	return cp
 }
 
@@ -1021,18 +1024,21 @@ func isAssetBatchGenFatalErr(err error) bool {
 	var ae *apiError
 	if errors.As(err, &ae) {
 		if ae.Status == http.StatusPaymentRequired || ae.Status == http.StatusUnauthorized ||
-			ae.Code == "insufficient_cash" || ae.Code == "site_model_required" {
+			ae.Code == "insufficient_cash" || ae.Code == "site_model_required" ||
+			ae.Code == "asset_locked" || ae.Code == "resource_locked" || ae.Code == "insufficient_credits" {
 			return true
 		}
 	}
 	var se *site.APIError
 	if errors.As(err, &se) {
-		if se.Status == http.StatusPaymentRequired || se.Status == http.StatusUnauthorized {
+		if se.Status == http.StatusPaymentRequired || se.Status == http.StatusUnauthorized ||
+			se.Code == "insufficient_cash" || se.Code == "asset_locked" ||
+			se.Code == "resource_locked" || se.Code == "insufficient_credits" {
 			return true
 		}
 	}
 	low := strings.ToLower(err.Error())
-	for _, kw := range []string{"余额不足", "insufficient", "未登录", "登录已过期", "not logged in"} {
+	for _, kw := range []string{"余额不足", "积分不足", "尚未解锁", "insufficient", "asset_locked", "resource_locked", "未登录", "登录已过期", "not logged in"} {
 		if strings.Contains(low, kw) {
 			return true
 		}
@@ -1237,6 +1243,34 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 	units, totalImgs, skipped := planAssetKitBatchGen(kit, req)
 	if totalImgs == 0 {
 		return nil, bad("所选条目均已有图片（如需重绘请取消勾选「跳过已有图片」）")
+	}
+
+	// Collect all effective style/layout IDs and preflight protected resources
+	// BEFORE confirming assets or spawning background workers (#982).
+	var preflightStyles, preflightLayouts []string
+	if st := strings.TrimSpace(req.StyleID); st != "" {
+		preflightStyles = append(preflightStyles, st)
+	}
+	for _, unit := range units {
+		for _, step := range unit.steps {
+			if st := strings.TrimSpace(step.styleID); st != "" {
+				preflightStyles = append(preflightStyles, st)
+			}
+			if ly := strings.TrimSpace(step.layout); ly != "" {
+				preflightLayouts = append(preflightLayouts, ly)
+			}
+		}
+	}
+	if len(preflightStyles) == 0 {
+		if st := strings.TrimSpace(req.ProjectStyleID); st != "" {
+			preflightStyles = append(preflightStyles, st)
+		}
+		if st := strings.TrimSpace(kit.DefaultStyleID); st != "" {
+			preflightStyles = append(preflightStyles, st)
+		}
+	}
+	if lockErr := s.preflightLockedResources(r.Context(), preflightStyles, preflightLayouts); lockErr != nil {
+		return nil, lockErr
 	}
 
 	// assetKitMu serializes submissions and result writes. Do not hold the
@@ -1474,8 +1508,11 @@ func (s *Server) assetKitBatchGenStart(_ http.ResponseWriter, r *http.Request) (
 					syncActiveLocked()
 					if gErr != nil {
 						if ctx.Err() == nil || fatal {
+							errCode, errExtra := extractStructuredError(gErr, s.siteBaseURL())
 							job.Failed++
 							job.LastError = gErr.Error()
+							job.LastErrorCode = errCode
+							job.LastErrorExtra = errExtra
 							job.FailedKeys[firstStr(lookKey, unitKey)] = gErr.Error()
 						}
 					} else {

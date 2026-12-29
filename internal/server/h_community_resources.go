@@ -608,22 +608,44 @@ func (s *Server) resCommunityUnlock(w http.ResponseWriter, r *http.Request) (any
 	if code == "" {
 		return nil, bad("缺少资源编号")
 	}
-	raw, err := s.Site.Send(r.Context(), http.MethodPost, "/api/v1/community/resources/"+url.PathEscape(code)+"/unlock", map[string]any{})
-	if err != nil {
-		// Fallback to /api/unlocks if older server version
-		var ae *site.APIError
-		if err != nil && (!isNotFoundAPIError(err, &ae)) {
-			return nil, err
-		}
+	var body struct {
+		AllowCashCover bool `json:"allowCashCover"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	var (
+		raw json.RawMessage
+		err error
+	)
+	if body.AllowCashCover {
 		raw, err = s.Site.Send(r.Context(), http.MethodPost, "/api/unlocks", map[string]any{
-			"targetType": "asset",
-			"targetId":   code,
+			"targetType":     "asset",
+			"targetId":       code,
+			"allowCashCover": true,
 		})
 		if err != nil {
 			return nil, err
 		}
+	} else {
+		raw, err = s.Site.Send(r.Context(), http.MethodPost, "/api/v1/community/resources/"+url.PathEscape(code)+"/unlock", map[string]any{})
+		if err != nil {
+			// Fallback to /api/unlocks if older server version
+			var ae *site.APIError
+			if !isNotFoundAPIError(err, &ae) {
+				return nil, err
+			}
+			raw, err = s.Site.Send(r.Context(), http.MethodPost, "/api/unlocks", map[string]any{
+				"targetType": "asset",
+				"targetId":   code,
+			})
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	s.invalidateCommunityCache()
+	s.invalidateBalanceCache()
 	s.Emit("economy_changed", map[string]any{"targetId": code})
 	s.Emit("resources_changed", map[string]any{"code": code})
 	var out map[string]any

@@ -328,6 +328,15 @@ func (r *XHSBatchRunner) Start(doc XHSBatchDoc) (*XHSBatchDoc, error) {
 	if strings.HasPrefix(doc.VisualConfig.ModelRef, "site:") && (r.s.Site == nil || !r.s.Site.LoggedIn()) {
 		return nil, site.ErrNotLoggedIn
 	}
+	if styles, layouts := collectXHSBatchResources(&doc, "", false); len(styles) > 0 || len(layouts) > 0 {
+		pfCtx := r.parentCtx
+		if pfCtx == nil {
+			pfCtx = context.Background()
+		}
+		if lockErr := r.s.preflightLockedResources(pfCtx, styles, layouts); lockErr != nil {
+			return nil, lockErr
+		}
+	}
 
 	// Clear any leftover quota when explicitly starting a regular batch run.
 	doc.RunQuotaTarget = 0
@@ -336,6 +345,10 @@ func (r *XHSBatchRunner) Start(doc XHSBatchDoc) (*XHSBatchDoc, error) {
 	doc.AutopilotStage = ""
 	doc.Status = "running"
 	doc.PauseReason = ""
+	doc.PauseErrorCode = ""
+	doc.PauseErrorExtra = nil
+	doc.LastErrorCode = ""
+	doc.LastErrorExtra = nil
 	if err := r.saveDocLocked(&doc); err != nil {
 		return nil, err
 	}
@@ -455,6 +468,15 @@ func (r *XHSBatchRunner) StartAutopilot(doc XHSBatchDoc, count int) (*XHSBatchDo
 	if strings.HasPrefix(doc.VisualConfig.ModelRef, "site:") && (r.s.Site == nil || !r.s.Site.LoggedIn()) {
 		return nil, site.ErrNotLoggedIn
 	}
+	if styles, layouts := collectXHSBatchResources(&doc, "", false); len(styles) > 0 || len(layouts) > 0 {
+		pfCtx := r.parentCtx
+		if pfCtx == nil {
+			pfCtx = context.Background()
+		}
+		if lockErr := r.s.preflightLockedResources(pfCtx, styles, layouts); lockErr != nil {
+			return nil, lockErr
+		}
+	}
 
 	doc.RunQuotaTarget = count
 	doc.RunQuotaRemaining = count
@@ -462,6 +484,10 @@ func (r *XHSBatchRunner) StartAutopilot(doc XHSBatchDoc, count int) (*XHSBatchDo
 	doc.AutopilotStage = ""
 	doc.Status = "running"
 	doc.PauseReason = ""
+	doc.PauseErrorCode = ""
+	doc.PauseErrorExtra = nil
+	doc.LastErrorCode = ""
+	doc.LastErrorExtra = nil
 	if err := r.saveDocLocked(&doc); err != nil {
 		return nil, err
 	}
@@ -545,10 +571,25 @@ func (r *XHSBatchRunner) Resume(batchID string) (*XHSBatchDoc, error) {
 				b.Items[i].Status = "pending"
 			}
 			b.Items[i].Error = ""
+			b.Items[i].ErrorCode = ""
+			b.Items[i].ErrorExtra = nil
+		}
+	}
+	if styles, layouts := collectXHSBatchResources(b, "", false); len(styles) > 0 || len(layouts) > 0 {
+		pfCtx := r.parentCtx
+		if pfCtx == nil {
+			pfCtx = context.Background()
+		}
+		if lockErr := r.s.preflightLockedResources(pfCtx, styles, layouts); lockErr != nil {
+			return nil, lockErr
 		}
 	}
 	b.Status = "running"
 	b.PauseReason = ""
+	b.PauseErrorCode = ""
+	b.PauseErrorExtra = nil
+	b.LastErrorCode = ""
+	b.LastErrorExtra = nil
 	if err := r.saveDocLocked(b); err != nil {
 		return nil, err
 	}
@@ -644,9 +685,23 @@ func (r *XHSBatchRunner) RetryTopic(batchID, topicID, stage string) (*XHSBatchDo
 		return nil, notFound("找不到对应选题条目")
 	}
 	it := &b.Items[found]
+	stageLow := strings.ToLower(strings.TrimSpace(stage))
+	if stageLow != "copy" {
+		if styles, layouts := collectXHSBatchResources(b, topicID, stageLow == "" || stageLow == "all"); len(styles) > 0 || len(layouts) > 0 {
+			pfCtx := r.parentCtx
+			if pfCtx == nil {
+				pfCtx = context.Background()
+			}
+			if lockErr := r.s.preflightLockedResources(pfCtx, styles, layouts); lockErr != nil {
+				return nil, lockErr
+			}
+		}
+	}
 	it.Enabled = true
 	it.Error = ""
-	switch strings.ToLower(strings.TrimSpace(stage)) {
+	it.ErrorCode = ""
+	it.ErrorExtra = nil
+	switch stageLow {
 	case "copy":
 		it.CopyResult = nil
 		it.Status = "copy_failed"
@@ -685,6 +740,10 @@ func (r *XHSBatchRunner) RetryTopic(batchID, topicID, stage string) (*XHSBatchDo
 		wasCanary := b.Status == "paused_canary"
 		b.Status = "running"
 		b.PauseReason = ""
+		b.PauseErrorCode = ""
+		b.PauseErrorExtra = nil
+		b.LastErrorCode = ""
+		b.LastErrorExtra = nil
 		if b.GateMode == GateCanary && !wasCanary {
 			b.CanaryApproved = true
 		}
@@ -877,9 +936,20 @@ func (r *XHSBatchRunner) RunSingleTopic(batchID, topicID string, redraw bool) (*
 	if found < 0 {
 		return nil, notFound("找不到对应选题条目")
 	}
+	if styles, layouts := collectXHSBatchResources(b, topicID, false); len(styles) > 0 || len(layouts) > 0 {
+		pfCtx := r.parentCtx
+		if pfCtx == nil {
+			pfCtx = context.Background()
+		}
+		if lockErr := r.s.preflightLockedResources(pfCtx, styles, layouts); lockErr != nil {
+			return nil, lockErr
+		}
+	}
 	it := &b.Items[found]
 	it.Enabled = true
 	it.Error = ""
+	it.ErrorCode = ""
+	it.ErrorExtra = nil
 	it.PlanApproved = true
 	if redraw {
 		it.RunID = ""
@@ -902,6 +972,10 @@ func (r *XHSBatchRunner) RunSingleTopic(batchID, topicID string, redraw bool) (*
 	b.CurrentIndex = found
 	b.Status = "running"
 	b.PauseReason = ""
+	b.PauseErrorCode = ""
+	b.PauseErrorExtra = nil
+	b.LastErrorCode = ""
+	b.LastErrorExtra = nil
 	if err := r.saveDocLocked(b); err != nil {
 		return nil, err
 	}
@@ -1189,7 +1263,7 @@ func (r *XHSBatchRunner) runLoop(ctx context.Context, batchID string) {
 					return
 				}
 				if sliceErr != nil {
-					r.tripCircuitBreaker(batchID, "", "自动往后切段拆解小说失败："+sliceErr.Error(), "")
+					r.tripCircuitBreakerErr(batchID, "", "自动往后切段拆解小说失败："+sliceErr.Error(), "", sliceErr)
 					return
 				}
 				if added > 0 {
@@ -1352,24 +1426,35 @@ func (r *XHSBatchRunner) updateItem(batchID, topicID string, fn func(b *XHSBatch
 }
 
 func (r *XHSBatchRunner) tripCircuitBreaker(batchID, topicID, errMsg string, itemStatus string) {
+	r.tripCircuitBreakerErr(batchID, topicID, errMsg, itemStatus, nil)
+}
+
+func (r *XHSBatchRunner) tripCircuitBreakerErr(batchID, topicID, errMsg string, itemStatus string, cause error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	b, err := r.loadDoc(batchID)
 	if err != nil {
 		return
 	}
+	errCode, errExtra := extractStructuredError(cause, r.s.siteBaseURL())
 	for i := range b.Items {
 		if b.Items[i].ID == topicID {
 			if itemStatus != "" {
 				b.Items[i].Status = itemStatus
 			}
 			b.Items[i].Error = errMsg
+			b.Items[i].ErrorCode = errCode
+			b.Items[i].ErrorExtra = cloneExtraMap(errExtra)
 			break
 		}
 	}
 	b.Status = "paused_error"
 	b.AutopilotStage = ""
 	b.PauseReason = errMsg
+	b.PauseErrorCode = errCode
+	b.PauseErrorExtra = cloneExtraMap(errExtra)
+	b.LastErrorCode = errCode
+	b.LastErrorExtra = cloneExtraMap(errExtra)
 	_ = r.saveDocLocked(b)
 	r.emitBatch(b)
 }
@@ -1830,12 +1915,22 @@ func isCircuitBreakerError(err error) bool {
 	}
 	var ae *apiError
 	if errors.As(err, &ae) {
-		if ae.Status == http.StatusPaymentRequired || ae.Status == http.StatusUnauthorized || ae.Code == "insufficient_cash" || ae.Code == "asset_locked" || ae.Code == "site_model_required" {
+		if ae.Status == http.StatusPaymentRequired || ae.Status == http.StatusUnauthorized ||
+			ae.Code == "insufficient_cash" || ae.Code == "insufficient_credits" ||
+			ae.Code == "asset_locked" || ae.Code == "resource_locked" || ae.Code == "site_model_required" {
+			return true
+		}
+	}
+	var se *site.APIError
+	if errors.As(err, &se) {
+		if se.Status == http.StatusPaymentRequired || se.Status == http.StatusUnauthorized ||
+			se.Code == "insufficient_cash" || se.Code == "insufficient_credits" ||
+			se.Code == "asset_locked" || se.Code == "resource_locked" {
 			return true
 		}
 	}
 	msg := strings.ToLower(err.Error())
-	for _, kw := range []string{"余额不足", "insufficient", "not logged in", "未登录", "登录已过期", "付费", "asset_locked", "site_model_required", "已隐藏提示词", "402", "401"} {
+	for _, kw := range []string{"余额不足", "积分不足", "尚未解锁", "insufficient", "not logged in", "未登录", "登录已过期", "付费", "asset_locked", "resource_locked", "site_model_required", "已隐藏提示词", "402", "401"} {
 		if strings.Contains(msg, kw) {
 			return true
 		}
@@ -1870,7 +1965,7 @@ func (r *XHSBatchRunner) stepPlanOnly(ctx context.Context, batchID string, idx i
 	}
 	if err != nil {
 		if isCircuitBreakerError(err) || b.OnError == OnErrorPause {
-			r.tripCircuitBreaker(batchID, topicID, "分镜规划失败："+err.Error(), "failed")
+			r.tripCircuitBreakerErr(batchID, topicID, "分镜规划失败："+err.Error(), "failed", err)
 			return true
 		}
 		_, _ = r.updateItem(batchID, topicID, func(_ *XHSBatchDoc, it *BatchTopicItem) {
@@ -1944,7 +2039,7 @@ func (r *XHSBatchRunner) processOneTopic(ctx context.Context, batchID string, id
 		}
 		if err != nil {
 			if isCircuitBreakerError(err) || b.OnError == OnErrorPause {
-				r.tripCircuitBreaker(batchID, topicID, fmt.Sprintf("第 %d 篇分镜规划失败：%s", idx+1, err.Error()), "failed")
+				r.tripCircuitBreakerErr(batchID, topicID, fmt.Sprintf("第 %d 篇分镜规划失败：%s", idx+1, err.Error()), "failed", err)
 				return true, false
 			}
 			_, _ = r.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
@@ -1974,7 +2069,7 @@ func (r *XHSBatchRunner) processOneTopic(ctx context.Context, batchID string, id
 		})
 		it = b.Items[idx]
 
-		runID, imgDone, imgFailed, imgErr, cbTrip := r.runTopicImages(ctx, b, idx)
+		runID, imgDone, imgFailed, imgErr, cbTrip, imgCause := r.runTopicImages(ctx, b, idx)
 		if ctx.Err() != nil {
 			// Graceful pause: preserve runID & generating status for seamless resume.
 			if runID != "" {
@@ -1995,23 +2090,26 @@ func (r *XHSBatchRunner) processOneTopic(ctx context.Context, batchID string, id
 			if imgDone > 0 {
 				itemSt = "partial"
 			}
-			r.tripCircuitBreaker(batchID, topicID, fmt.Sprintf("第 %d 篇出图中断：%s", idx+1, imgErr), itemSt)
+			r.tripCircuitBreakerErr(batchID, topicID, fmt.Sprintf("第 %d 篇出图中断：%s", idx+1, imgErr), itemSt, imgCause)
 			return true, false
 		}
 		if imgDone == 0 {
 			errMsg := firstStr(imgErr, "本篇全部配图生成失败")
 			if b.OnError == OnErrorPause {
-				r.tripCircuitBreaker(batchID, topicID, fmt.Sprintf("第 %d 篇出图失败：%s", idx+1, errMsg), "failed")
+				r.tripCircuitBreakerErr(batchID, topicID, fmt.Sprintf("第 %d 篇出图失败：%s", idx+1, errMsg), "failed", imgCause)
 				return true, false
 			}
+			errCode, errExtra := extractStructuredError(imgCause, r.s.siteBaseURL())
 			_, _ = r.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
 				item.Status = "failed"
 				item.Error = errMsg
+				item.ErrorCode = errCode
+				item.ErrorExtra = errExtra
 			})
 			return false, false
 		}
 		if imgFailed > 0 && b.OnError == OnErrorPause {
-			r.tripCircuitBreaker(batchID, topicID, fmt.Sprintf("第 %d 篇有 %d 张配图失败（已完成 %d 张）：%s", idx+1, imgFailed, imgDone, imgErr), "partial")
+			r.tripCircuitBreakerErr(batchID, topicID, fmt.Sprintf("第 %d 篇有 %d 张配图失败（已完成 %d 张）：%s", idx+1, imgFailed, imgDone, imgErr), "partial", imgCause)
 			return true, false
 		}
 	}
@@ -2030,7 +2128,7 @@ func (r *XHSBatchRunner) processOneTopic(ctx context.Context, batchID string, id
 		}
 		if err != nil {
 			if isCircuitBreakerError(err) || b.OnError == OnErrorPause {
-				r.tripCircuitBreaker(batchID, topicID, fmt.Sprintf("第 %d 篇文案生成失败：%s", idx+1, err.Error()), "copy_failed")
+				r.tripCircuitBreakerErr(batchID, topicID, fmt.Sprintf("第 %d 篇文案生成失败：%s", idx+1, err.Error()), "copy_failed", err)
 				return true, false
 			}
 			_, _ = r.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
@@ -3062,7 +3160,7 @@ func (r *XHSBatchRunner) waitForImageIDs(ctx context.Context, runID string, imgI
 	}
 }
 
-func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx int) (runID string, doneCnt, failedCnt int, lastErr string, cbTrip bool) {
+func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx int) (runID string, doneCnt, failedCnt int, lastErr string, cbTrip bool, causeErr error) {
 	it := b.Items[idx]
 	runID = it.RunID
 
@@ -3105,9 +3203,11 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 					}
 				}
 				if !hasActive {
-					return r.inspectRunImages(runID)
+					rID, dCnt, fCnt, lErr, cb := r.inspectRunImages(runID)
+					return rID, dCnt, fCnt, lErr, cb, nil
 				}
-				return r.waitForRunImages(ctx, runID)
+				rID, dCnt, fCnt, lErr, cb := r.waitForRunImages(ctx, runID)
+				return rID, dCnt, fCnt, lErr, cb, nil
 			}
 		} else {
 			runID = ""
@@ -3148,9 +3248,11 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 			}
 		}
 		if hasActive {
-			return r.waitForImageIDs(ctx, runID, trackIDs)
+			rID, dCnt, fCnt, lErr, cb := r.waitForImageIDs(ctx, runID, trackIDs)
+			return rID, dCnt, fCnt, lErr, cb, nil
 		}
-		return r.inspectImageIDs(runID, trackIDs)
+		rID, dCnt, fCnt, lErr, cb := r.inspectImageIDs(runID, trackIDs)
+		return rID, dCnt, fCnt, lErr, cb, nil
 	}
 
 	topicSub := sanitizeName(firstNRunes(firstStr(it.Topic, fmt.Sprintf("笔记%02d", it.Index+1)), 22))
@@ -3192,14 +3294,14 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 		}
 		coverRes, cErr := r.s.executeGenerate(ctx, coverReq)
 		if cErr != nil {
-			return runID, len(trackIDs), len(missingSlideIdxs), cErr.Error(), isCircuitBreakerError(cErr)
+			return runID, len(trackIDs), len(missingSlideIdxs), cErr.Error(), isCircuitBreakerError(cErr), cErr
 		}
 		var coverRunID string
 		if runObj, ok := coverRes["run"].(*store.Run); ok && runObj != nil {
 			coverRunID = runObj.ID
 		}
 		if coverRunID == "" {
-			return runID, len(trackIDs), len(missingSlideIdxs), "提交首图任务未返回 runId", false
+			return runID, len(trackIDs), len(missingSlideIdxs), "提交首图任务未返回 runId", false, nil
 		}
 		if runID == "" {
 			runID = coverRunID
@@ -3218,7 +3320,7 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 			})
 			_, cDone, cFailed, cLastErr, cTrip := r.waitForImageIDs(ctx, runID, []string{coverImgID})
 			if cFailed > 0 || cDone == 0 {
-				return runID, len(trackIDs), len(missingSlideIdxs), firstStr(cLastErr, "首图生成未完成"), cTrip
+				return runID, len(trackIDs), len(missingSlideIdxs), firstStr(cLastErr, "首图生成未完成"), cTrip, nil
 			}
 			if freshCover, gErr := r.s.DB.GetImage(coverImgID); gErr == nil && freshCover.Path != "" {
 				coverAnchorPath = freshCover.Path
@@ -3258,14 +3360,14 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 
 	res, err := r.s.executeGenerate(ctx, req)
 	if err != nil {
-		return runID, len(trackIDs), len(items), err.Error(), isCircuitBreakerError(err)
+		return runID, len(trackIDs), len(items), err.Error(), isCircuitBreakerError(err), err
 	}
 	newRunID := ""
 	if runObj, ok := res["run"].(*store.Run); ok && runObj != nil {
 		newRunID = runObj.ID
 	}
 	if newRunID == "" {
-		return runID, len(trackIDs), len(items), "提交生图任务未返回 runId", false
+		return runID, len(trackIDs), len(items), "提交生图任务未返回 runId", false, nil
 	}
 	if runID == "" || !hasPinnedSlides {
 		runID = newRunID
@@ -3289,9 +3391,11 @@ func (r *XHSBatchRunner) runTopicImages(ctx context.Context, b *XHSBatchDoc, idx
 		}
 	})
 	if len(trackIDs) > 0 && hasPinnedSlides {
-		return r.waitForImageIDs(ctx, runID, trackIDs)
+		rID, dCnt, fCnt, lErr, cb := r.waitForImageIDs(ctx, runID, trackIDs)
+		return rID, dCnt, fCnt, lErr, cb, nil
 	}
-	return r.waitForRunImages(ctx, newRunID)
+	rID, dCnt, fCnt, lErr, cb := r.waitForRunImages(ctx, newRunID)
+	return rID, dCnt, fCnt, lErr, cb, nil
 }
 
 func (r *XHSBatchRunner) inspectRunImages(runID string) (string, int, int, string, bool) {

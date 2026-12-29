@@ -418,9 +418,11 @@ type BatchTopicItem struct {
 	VideoDurationSec float64          `json:"videoDurationSec,omitempty"` // 成片时长（秒） (#340)
 	VideoStatus      string           `json:"videoStatus,omitempty"`      // "" | "planning" | "tts" | "rendering" | "done" | "failed" (#340)
 	VideoError       string           `json:"videoError,omitempty"`       // 视频合成失败原因 (#340)
-	AutoAppended     bool             `json:"autoAppended,omitempty"`     // appended automatically by novel autopilot slicing (#336)
-	Error            string           `json:"error,omitempty"`
-	Attempts         int              `json:"attempts,omitempty"`
+	AutoAppended     bool           `json:"autoAppended,omitempty"`     // appended automatically by novel autopilot slicing (#336)
+	Error            string         `json:"error,omitempty"`
+	ErrorCode        string         `json:"errorCode,omitempty"`
+	ErrorExtra       map[string]any `json:"errorExtra,omitempty"`
+	Attempts         int            `json:"attempts,omitempty"`
 }
 
 type BatchVisualConfig struct {
@@ -585,6 +587,10 @@ type XHSBatchDoc struct {
 	OnError           string                `json:"onError"` // pause | skip
 	Status            string                `json:"status"`  // idle | running | paused | paused_canary | paused_plan_review | paused_error | paused_recovered | completed | canceled
 	PauseReason       string                `json:"pauseReason,omitempty"`
+	PauseErrorCode    string                `json:"pauseErrorCode,omitempty"`
+	PauseErrorExtra   map[string]any        `json:"pauseErrorExtra,omitempty"`
+	LastErrorCode     string                `json:"lastErrorCode,omitempty"`
+	LastErrorExtra    map[string]any        `json:"lastErrorExtra,omitempty"`
 	CanaryApproved    bool                  `json:"canaryApproved,omitempty"`
 	PlanApproved      bool                  `json:"planApproved,omitempty"`
 	RunQuotaTarget    int                   `json:"runQuotaTarget,omitempty"`    // 定额连跑目标篇数 (#336)

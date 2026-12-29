@@ -1943,20 +1943,7 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 	}
 
 	if len(lockedAssets) > 0 {
-		msg := firstLockedMsg
-		if len(lockedAssets) > 1 {
-			msg = fmt.Sprintf("当前包含 %d 项未解锁的收费画风/图型（共需 %d 积分），确认后可一键解锁并继续生成", len(lockedAssets), totalUnlockCost)
-		}
-		return nil, &apiError{
-			Status: http.StatusForbidden,
-			Code:   "asset_locked",
-			Msg:    msg,
-			Extra: map[string]any{
-				"lockedAssets":    lockedAssets,
-				"totalUnlockCost": totalUnlockCost,
-				"siteBase":        s.Site.Base(),
-			},
-		}
+		return nil, s.buildAssetLockedError(ctx, lockedAssets, totalUnlockCost, firstLockedMsg)
 	}
 
 	var quoteID string

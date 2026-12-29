@@ -39,10 +39,12 @@ type canvasSheetJobItem struct {
 	Attempts   int          `json:"attempts,omitempty"`
 	RunID      string       `json:"runId,omitempty"`
 	ImageID    string       `json:"imageId,omitempty"`
-	ImagePath  string       `json:"imagePath,omitempty"`
-	ThumbPath  string       `json:"thumbPath,omitempty"`
-	Error      string       `json:"error,omitempty"`
-	DurationMs int64        `json:"durationMs,omitempty"`
+	ImagePath  string         `json:"imagePath,omitempty"`
+	ThumbPath  string         `json:"thumbPath,omitempty"`
+	Error      string         `json:"error,omitempty"`
+	ErrorCode  string         `json:"errorCode,omitempty"`
+	ErrorExtra map[string]any `json:"errorExtra,omitempty"`
+	DurationMs int64          `json:"durationMs,omitempty"`
 	UpdatedAt  string       `json:"updatedAt,omitempty"`
 }
 
@@ -79,9 +81,11 @@ type canvasSheetJobData struct {
 	ElapsedMs     int64                 `json:"elapsedMs"`
 	AvgItemMs     int64                 `json:"avgItemMs"`
 	EtaMs         int64                 `json:"etaMs"`
-	ThroughputMin float64               `json:"throughputPerMin"`
-	LastError     string                `json:"lastError,omitempty"`
-	RecentEvents  []canvasSheetJobEvent `json:"recentEvents,omitempty"`
+	ThroughputMin  float64               `json:"throughputPerMin"`
+	LastError      string                `json:"lastError,omitempty"`
+	LastErrorCode  string                `json:"lastErrorCode,omitempty"`
+	LastErrorExtra map[string]any        `json:"lastErrorExtra,omitempty"`
+	RecentEvents   []canvasSheetJobEvent `json:"recentEvents,omitempty"`
 	Items         []canvasSheetJobItem  `json:"items"`
 }
 
@@ -268,8 +272,12 @@ func (j *canvasSheetJob) snapshot() canvasSheetJobData {
 	cp.ActiveRowIDs = append([]string(nil), j.ActiveRowIDs...)
 	cp.ActiveLabels = append([]string(nil), j.ActiveLabels...)
 	cp.RecentEvents = append([]canvasSheetJobEvent(nil), j.RecentEvents...)
+	cp.LastErrorExtra = cloneExtraMap(j.LastErrorExtra)
 	cp.Items = make([]canvasSheetJobItem, len(j.Items))
 	copy(cp.Items, j.Items)
+	for i := range cp.Items {
+		cp.Items[i].ErrorExtra = cloneExtraMap(cp.Items[i].ErrorExtra)
+	}
 	return cp
 }
 
@@ -348,7 +356,11 @@ func isTransientSheetGenErr(msg string) bool {
 		strings.Contains(low, "余额") ||
 		strings.Contains(low, "今日免费") ||
 		strings.Contains(low, "次数已达上限") ||
-		strings.Contains(low, "insufficient") {
+		strings.Contains(low, "insufficient") ||
+		strings.Contains(low, "asset_locked") ||
+		strings.Contains(low, "resource_locked") ||
+		strings.Contains(low, "尚未解锁") ||
+		strings.Contains(low, "积分不足") {
 		return false
 	}
 	return strings.Contains(low, "429") ||
@@ -374,11 +386,13 @@ func (s *Server) runCanvasSheetItem(ctx context.Context, job *canvasSheetJob, it
 	itemStart := time.Now()
 	maxAttempts := 3
 	var lastErr string
+	var lastErrObj error
 	var doneRunID, doneImgID, donePath, doneThumb, doneDir string
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if ctx.Err() != nil {
 			lastErr = "已终止"
+			lastErrObj = nil
 			break
 		}
 		job.mu.Lock()
@@ -400,7 +414,8 @@ func (s *Server) runCanvasSheetItem(ctx context.Context, job *canvasSheetJob, it
 		})
 		if err != nil {
 			lastErr = err.Error()
-			if attempt < maxAttempts && isTransientSheetGenErr(lastErr) && ctx.Err() == nil {
+			lastErrObj = err
+			if attempt < maxAttempts && !isAssetBatchGenFatalErr(err) && isTransientSheetGenErr(lastErr) && ctx.Err() == nil {
 				job.mu.Lock()
 				job.pushEventLocked("retry", it.RowID, it.RowIndex, fmt.Sprintf("↻ #%d 遇到限流/波动，第 %d 次退避重试", it.RowIndex, attempt))
 				job.mu.Unlock()
@@ -526,6 +541,8 @@ func (s *Server) runCanvasSheetItem(ctx context.Context, job *canvasSheetJob, it
 		job.Items[itemIdx].ImagePath = donePath
 		job.Items[itemIdx].ThumbPath = doneThumb
 		job.Items[itemIdx].Error = ""
+		job.Items[itemIdx].ErrorCode = ""
+		job.Items[itemIdx].ErrorExtra = nil
 		job.Items[itemIdx].DurationMs = durMs
 		job.Items[itemIdx].UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		lbl := firstStr(strings.TrimSpace(it.Title), firstNRunes(strings.TrimSpace(it.Item.Theme), 14), it.RowID)
@@ -534,14 +551,24 @@ func (s *Server) runCanvasSheetItem(ctx context.Context, job *canvasSheetJob, it
 		// Revert stopped in-flight item back to pending so resume picks it up cleanly.
 		job.Items[itemIdx].Status = "pending"
 		job.Items[itemIdx].Error = ""
+		job.Items[itemIdx].ErrorCode = ""
+		job.Items[itemIdx].ErrorExtra = nil
 		job.Items[itemIdx].UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	} else {
+		errCode, errExtra := extractStructuredError(lastErrObj, s.siteBaseURL())
 		job.Items[itemIdx].Status = "failed"
 		job.Items[itemIdx].Error = firstStr(lastErr, "生图失败")
+		job.Items[itemIdx].ErrorCode = errCode
+		job.Items[itemIdx].ErrorExtra = errExtra
 		job.Items[itemIdx].DurationMs = durMs
 		job.Items[itemIdx].UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		job.LastError = job.Items[itemIdx].Error
+		job.LastErrorCode = errCode
+		job.LastErrorExtra = cloneExtraMap(errExtra)
 		job.pushEventLocked("failed", it.RowID, it.RowIndex, fmt.Sprintf("✕ #%d 失败：%s", it.RowIndex, firstNRunes(job.Items[itemIdx].Error, 32)))
+		if isAssetBatchGenFatalErr(lastErrObj) {
+			job.pauseFlag = true
+		}
 	}
 	job.recalcLocked()
 	job.mu.Unlock()
@@ -668,6 +695,7 @@ func (s *Server) canvasSheetJobStart(w http.ResponseWriter, r *http.Request) (an
 	effRes := firstStr(strings.ToLower(strings.TrimSpace(req.Resolution)), "1k")
 
 	jobItems := make([]canvasSheetJobItem, 0, len(itemsInput))
+	var preflightStyles, preflightLayouts []string
 	for i, in := range itemsInput {
 		rid := strings.TrimSpace(in.RowID)
 		if rid == "" {
@@ -678,6 +706,15 @@ func (s *Server) canvasSheetJobStart(w http.ResponseWriter, r *http.Request) (an
 			idx = i + 1
 		}
 		itemSpec := in.Item
+		if st := strings.TrimSpace(itemSpec.Style); st != "" {
+			preflightStyles = append(preflightStyles, st)
+		}
+		if st2 := strings.TrimSpace(itemSpec.Style2); st2 != "" {
+			preflightStyles = append(preflightStyles, st2)
+		}
+		if ly := strings.TrimSpace(itemSpec.Layout); ly != "" {
+			preflightLayouts = append(preflightLayouts, ly)
+		}
 		cleanFN := jobs.SanitizeCustomFileName(firstStr(strings.TrimSpace(in.FileName), strings.TrimSpace(itemSpec.FileName)))
 		if cleanFN != "" {
 			itemSpec.FileName = cleanFN
@@ -691,6 +728,9 @@ func (s *Server) canvasSheetJobStart(w http.ResponseWriter, r *http.Request) (an
 			Item:     itemSpec,
 			Status:   "pending",
 		})
+	}
+	if lockErr := s.preflightLockedResources(r.Context(), preflightStyles, preflightLayouts); lockErr != nil {
+		return nil, lockErr
 	}
 
 	jobID := "csj_" + newShortID()
@@ -821,32 +861,59 @@ func (s *Server) canvasSheetJobResume(w http.ResponseWriter, r *http.Request) (a
 			onlySet[t] = true
 		}
 	}
-	pendingCnt := 0
+	var resumeIdxs []int
+	var preflightStyles, preflightLayouts []string
 	for i := range job.Items {
 		st := job.Items[i].Status
+		willRun := false
 		if len(onlySet) > 0 {
-			if onlySet[job.Items[i].RowID] {
-				job.Items[i].Status = "pending"
-				job.Items[i].Error = ""
-				pendingCnt++
-			}
+			willRun = onlySet[job.Items[i].RowID]
+		} else if st == "running" || st == "pending" || (st == "failed" && req.RetryFailed) {
+			willRun = true
+		}
+		if !willRun {
 			continue
 		}
-		if st == "running" {
-			job.Items[i].Status = "pending"
-			pendingCnt++
-		} else if st == "pending" {
-			pendingCnt++
-		} else if st == "failed" && req.RetryFailed {
-			job.Items[i].Status = "pending"
-			job.Items[i].Error = ""
-			pendingCnt++
+		resumeIdxs = append(resumeIdxs, i)
+		if v := strings.TrimSpace(job.Items[i].Item.Style); v != "" {
+			preflightStyles = append(preflightStyles, v)
+		}
+		if v := strings.TrimSpace(job.Items[i].Item.Style2); v != "" {
+			preflightStyles = append(preflightStyles, v)
+		}
+		if v := strings.TrimSpace(job.Items[i].Item.Layout); v != "" {
+			preflightLayouts = append(preflightLayouts, v)
 		}
 	}
-	if pendingCnt == 0 {
+	if len(resumeIdxs) == 0 {
 		job.mu.Unlock()
 		return nil, bad("没有待续跑或失败的行")
 	}
+	job.mu.Unlock()
+
+	if lockErr := s.preflightLockedResources(r.Context(), preflightStyles, preflightLayouts); lockErr != nil {
+		return nil, lockErr
+	}
+
+	job.mu.Lock()
+	if job.Status == "running" && !job.pauseFlag {
+		job.mu.Unlock()
+		return map[string]any{"ok": true, "job": job.snapshot()}, nil
+	}
+	pendingCnt := 0
+	for _, i := range resumeIdxs {
+		if i < 0 || i >= len(job.Items) {
+			continue
+		}
+		job.Items[i].Status = "pending"
+		job.Items[i].Error = ""
+		job.Items[i].ErrorCode = ""
+		job.Items[i].ErrorExtra = nil
+		pendingCnt++
+	}
+	job.LastError = ""
+	job.LastErrorCode = ""
+	job.LastErrorExtra = nil
 	job.pushEventLocked("resumed", "", 0, fmt.Sprintf("▶ 断点续跑：继续生成剩余 %d 张", pendingCnt))
 	job.mu.Unlock()
 
