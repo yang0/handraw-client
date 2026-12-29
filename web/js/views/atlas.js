@@ -1,4 +1,5 @@
 import { api, bindIntentPrefetch, bindLocalImgFallback, bindRemoteImgRetry, clear, closeModal, confirmModal, copyText, el, galleryImg, getCachedApi, inkFeedback, localImg, onEvent, openURL, packImg, prefetchApi, pulseAnchor, showModal, toast, toWebp } from "../api.js";
+import { maybeHandleGenerationPermissionError, preflightGeneratePermissions, unlockSingleAssetWithGuide } from "../economy.js";
 import { categoryDefaultPrice, createSectionAutoShareToggle, getAutoShareSnapshot } from "../autoshare.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -621,20 +622,17 @@ async function drawStyles(stage, groups, ctx, totalStylesCount = 0, observerScop
             ? el("button", {
                 type: "button",
                 class: "btn btn-sm btn-primary",
-                onClick: async (e) => {
+                onClick: (e) => {
                   e.stopPropagation();
-                  const btn = e.currentTarget;
-                  btn.disabled = true;
-                  btn.textContent = "解锁中…";
-                  try {
-                    await api("POST", `/api/resources/community/${encodeURIComponent(s.number)}/unlock`, {});
-                    toast(`已解锁 ${s.nameZh || s.number}，可直接使用网站模型生图`);
-                    drawStylesWrap();
-                  } catch (err) {
-                    toast(err.message || "解锁失败");
-                    btn.disabled = false;
-                    btn.textContent = `🔓 解锁 (${cost}积分)`;
-                  }
+                  unlockSingleAssetWithGuide(s, {
+                    stacked: true,
+                    kind: "style",
+                    actionLabel: "使用该画风",
+                    onUnlocked: () => {
+                      s.unlocked = true;
+                      drawStylesWrap();
+                    },
+                  });
                 },
               }, `🔓 解锁 (${cost}积分)`)
             : ctx.pickResource?.("style", s) ?? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("create", { style: s.number }) }, isProtected ? "☁ 网站模型创作" : "用于创作"),
@@ -708,53 +706,77 @@ function openStyleCompareModal(ctx, onChanged) {
   };
 
   const colsHost = el("div", { class: "atlas-compare-grid" });
+  const runCompare = async () => {
+    const list = getList();
+    const theme = themeInput.value.trim();
+    if (!theme) {
+      toast("请输入测试画面主题");
+      themeInput.focus();
+      return;
+    }
+    const hasProtected = list.some((s) => Boolean(s.promptHidden || s.siteModelOnly || s.source === "community" || s.source === "exclusive") && !s.isMine);
+    if (preflightGeneratePermissions({
+      model: hasProtected ? "site:default" : "",
+      styles: list,
+      styleIds: list.map((s) => s.number),
+      stacked: true,
+      actionLabel: `继续同题对比 (${list.length}个画风)`,
+      onUnlocked: () => {
+        onChanged?.();
+        renderColumns();
+        void runCompare();
+      },
+    })) {
+      return;
+    }
+    runAllBtn.disabled = true;
+    runAllBtn.textContent = "⏳ 提交实测中…";
+    clearPolls();
+    try {
+      for (const st of list) {
+        liveResults.set(st.number, { status: "running", thumb: "", error: "" });
+      }
+      renderColumns();
+      for (const st of list) {
+        try {
+          const res = await api("POST", "/api/generate", {
+            mode: "single",
+            title: `画风对比 · ${st.number}`,
+            originalRequest: theme,
+            recipe: { styleIds: [st.number], ratio: ratioSel.value || "1:1", resolution: "1k" },
+            items: [{ theme }],
+          });
+          const runId = res?.run?.id || "";
+          liveResults.set(st.number, { status: "running", runId });
+          if (runId) pollRunForStyle(st.number, runId);
+        } catch (err) {
+          const handled = maybeHandleGenerationPermissionError(err, {
+            stacked: true,
+            styles: list,
+            actionLabel: "继续同题对比",
+            onRetry: () => {
+              onChanged?.();
+              renderColumns();
+              void runCompare();
+            },
+          });
+          liveResults.set(st.number, {
+            status: "failed",
+            error: handled ? "需完成解锁或充值后重试" : (err?.message || "提交失败"),
+          });
+          renderColumns();
+          if (handled || err?.authCanceled) break;
+        }
+      }
+    } finally {
+      runAllBtn.disabled = false;
+      runAllBtn.textContent = `🚀 同题各生 1 张实测 (${getList().length})`;
+    }
+  };
   const runAllBtn = el("button", {
     type: "button",
     class: "btn btn-sm btn-primary",
-    onClick: async () => {
-      const list = getList();
-      const locked = list.filter((s) => Boolean(s.promptHidden || s.siteModelOnly || s.source === "community" || s.source === "exclusive") && !s.unlocked && !s.isMine);
-      if (locked.length) {
-        toast(`请先解锁或移出未解锁画风：${locked.map((x) => x.number).join("、")}`);
-        return;
-      }
-      const theme = themeInput.value.trim();
-      if (!theme) {
-        toast("请输入测试画面主题");
-        themeInput.focus();
-        return;
-      }
-      runAllBtn.disabled = true;
-      runAllBtn.textContent = "⏳ 提交实测中…";
-      clearPolls();
-      try {
-        for (const st of list) {
-          liveResults.set(st.number, { status: "running", thumb: "", error: "" });
-        }
-        renderColumns();
-        for (const st of list) {
-          try {
-            const res = await api("POST", "/api/generate", {
-              mode: "single",
-              title: `画风对比 · ${st.number}`,
-              originalRequest: theme,
-              recipe: { styleIds: [st.number], ratio: ratioSel.value || "1:1", resolution: "1k" },
-              items: [{ theme }],
-            });
-            const runId = res?.run?.id || "";
-            liveResults.set(st.number, { status: "running", runId });
-            if (runId) pollRunForStyle(st.number, runId);
-          } catch (err) {
-            liveResults.set(st.number, { status: "failed", error: err?.message || "提交失败" });
-            renderColumns();
-            if (err?.authCanceled) break;
-          }
-        }
-      } finally {
-        runAllBtn.disabled = false;
-        runAllBtn.textContent = `🚀 同题各生 1 张实测 (${getList().length})`;
-      }
-    },
+    onClick: () => { void runCompare(); },
   }, `🚀 同题各生 1 张实测 (${getList().length})`);
 
   function pollRunForStyle(styleCode, runId, attempt = 0) {
@@ -1322,21 +1344,18 @@ async function openStyleDetail(id, ctx, onRefresh) {
       footerBtns.push(el("button", {
         type: "button",
         class: "btn btn-primary",
-        onClick: async (e) => {
-          const btn = e.currentTarget;
-          btn.disabled = true;
-          btn.textContent = "解锁中…";
-          try {
-            await api("POST", `/api/resources/community/${encodeURIComponent(st.number)}/unlock`, {});
-            toast(`已解锁 ${st.nameZh || st.number}，现在可用网站模型生图`);
-            closeModal();
-            if (onRefresh) onRefresh();
-            openStyleDetail(st.number, ctx, onRefresh);
-          } catch (err) {
-            toast(err.message || "解锁失败");
-            btn.disabled = false;
-            btn.textContent = `🔓 立即解锁（${cost} 积分）`;
-          }
+        onClick: () => {
+          unlockSingleAssetWithGuide(st, {
+            stacked: true,
+            kind: "style",
+            actionLabel: "使用该画风",
+            onUnlocked: () => {
+              st.unlocked = true;
+              closeModal();
+              if (onRefresh) onRefresh();
+              openStyleDetail(st.number, ctx, onRefresh);
+            },
+          });
         },
       }, `🔓 立即解锁（${cost} 积分）`));
     } else if (!ctx.pickResource) {
@@ -1406,19 +1425,17 @@ async function drawLayouts(stage, ctx, observerScope = null, prefetched = null) 
             ? el("button", {
                 type: "button",
                 class: "btn btn-sm btn-primary",
-                onClick: async (e) => {
-                  const btn = e.currentTarget;
-                  btn.disabled = true;
-                  btn.textContent = "解锁中…";
-                  try {
-                    await api("POST", `/api/resources/community/${encodeURIComponent(l.id)}/unlock`, {});
-                    toast(`已解锁 ${l.name}，可使用网站模型生图`);
-                    reload();
-                  } catch (err) {
-                    toast(err.message || "解锁失败");
-                    btn.disabled = false;
-                    btn.textContent = `🔓 解锁 (${cost}积分)`;
-                  }
+                onClick: (e) => {
+                  e.stopPropagation();
+                  unlockSingleAssetWithGuide(l, {
+                    stacked: true,
+                    kind: "layout",
+                    actionLabel: "使用该图型",
+                    onUnlocked: () => {
+                      l.unlocked = true;
+                      reload();
+                    },
+                  });
                 },
               }, `🔓 解锁 (${cost}积分)`)
             : ctx.pickResource?.("layout", l) ?? el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => ctx.go("create", { layout: l.id }) }, isProtected ? "☁ 网站模型创作" : "用于创作")

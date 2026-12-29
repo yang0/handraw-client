@@ -1,5 +1,113 @@
 import { api, bindLocalImgFallback, bindRemoteImgRetry, clear, closeModal, copyText, el, galleryImg, getCachedApi, inkFeedback, isAuthCanceledError, isLoggedIn, localImg, localRawImg, openAuthPromptModal, openURL, pulseAnchor, remoteThumb, setAuthState, showModal, toast, toWebp } from "../api.js";
 import { categoryDefaultPrice, getAutoShareSnapshot } from "../autoshare.js";
+import { formatYuanCents, notifyBalanceUpdated, openWallet, parseEconomy } from "../economy.js";
+
+function renderInsufficientCreditsBanner({
+  host,
+  price,
+  kindLabel,
+  err,
+  siteBase,
+  onCashCover,
+  onRetryUnlock,
+  onEarnPoints,
+  isClosed,
+}) {
+  clear(host);
+  const data = err?.data && typeof err.data === "object" ? err.data : {};
+  const extractPts = (raw) => (raw !== null && raw !== undefined && raw !== "" && Number.isFinite(Number(raw)) ? Math.trunc(Number(raw)) : null);
+  const extractCash = (raw) => (raw !== null && raw !== undefined && raw !== "" && Number.isFinite(Number(raw)) ? Math.round(Number(raw)) : null);
+
+  let points = extractPts(data.credits ?? data.balanceCredits);
+  let cashBalanceCents = extractCash(data.cashBalanceCents);
+  if (points === null || cashBalanceCents === null) {
+    const cached = getCachedApi("/api/account/balance");
+    if (cached) {
+      const eco = parseEconomy(cached);
+      if (points === null) points = eco.points;
+      if (cashBalanceCents === null) cashBalanceCents = eco.cashBalanceCents;
+    }
+  }
+
+  const paint = () => {
+    if (isClosed?.() || !host.isConnected) return;
+    clear(host);
+    const shortfall = points !== null
+      ? Math.max(1, Number(data.shortfallPoints || (price - points)))
+      : Math.max(1, Number(data.shortfallPoints || price));
+    const shortfallCents = Number(data.shortfallCents || shortfall * 10);
+    const canCashCover = Boolean(
+      data.canCashCover
+      || (cashBalanceCents !== null && cashBalanceCents >= shortfallCents)
+    );
+
+    const summaryText = points !== null
+      ? `当前 ${points} 积分，解锁该${kindLabel}需 ${price} 积分，还差 ${shortfall} 积分。`
+      : `解锁该${kindLabel}需 ${price} 积分，当前积分不足。`;
+
+    const rechargeBtn = el("button", {
+      type: "button",
+      class: canCashCover ? "btn btn-sm" : "btn btn-sm btn-primary",
+      onClick: () => {
+        openWallet("points", {
+          stacked: true,
+          siteBase,
+          shortfallPoints: shortfall,
+          targetPoints: price,
+          hint: `解锁还差 ${shortfall} 积分，充值完成后将自动返回继续`,
+          onPaid: () => {
+            if (!isClosed?.()) void onRetryUnlock?.();
+          },
+        });
+      },
+    }, "💎 去充值积分");
+
+    const cashCoverBtn = canCashCover
+      ? el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary",
+          onClick: () => { void onCashCover?.(); },
+        }, `💳 现金余额补足 ${formatYuanCents(shortfallCents)} 并解锁`)
+      : null;
+
+    const retryBtn = !canCashCover
+      ? el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => { void onRetryUnlock?.(); },
+        }, "🔄 我已充值，刷新并解锁")
+      : null;
+
+    const earnBtn = el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      onClick: () => onEarnPoints?.(),
+    }, "💡 分享作品赚积分");
+
+    host.appendChild(el("div", { class: "insp-hook-banner col" },
+      el("strong", null, points !== null ? `积分不足（还差 ${shortfall} 积分）` : `当前积分不足以解锁该${kindLabel}`),
+      el("span", { class: "muted" }, summaryText),
+      canCashCover
+        ? el("span", { class: "muted", style: { fontSize: "12px" } }, `当前现金余额 ${formatYuanCents(cashBalanceCents)}，可直接补足差额完成解锁。`)
+        : null,
+      el("div", { class: "insp-hook-actions" }, ...[cashCoverBtn, rechargeBtn, retryBtn, earnBtn].filter(Boolean))
+    ));
+    try { host.scrollIntoView({ block: "nearest" }); } catch {}
+  };
+
+  paint();
+  void api("GET", "/api/account/balance?refresh=1", undefined, {
+    skipAuthGate: true,
+    silentAuth: true,
+    noCache: true,
+  }).then((balRes) => {
+    if (isClosed?.()) return;
+    const eco = parseEconomy(balRes);
+    if (eco.points !== null) points = eco.points;
+    if (eco.cashBalanceCents !== null) cashBalanceCents = eco.cashBalanceCents;
+    paint();
+  }).catch(() => {});
+}
 
 function absSiteUrl(pathOrUrl, siteBase) {
   if (!pathOrUrl) return "";
@@ -2812,52 +2920,55 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
     if (locked) {
       const unlockHookArea = el("div", { class: "col", style: { gap: "8px" } });
       const cut = Math.max(1, Math.floor((price * 80) / 100));
+      const attemptWorkUnlock = async (allowCashCover = false) => {
+        if (!isLoggedIn()) {
+          const ok = await ensureModalAuth();
+          if (!ok || modal.isClosed()) return;
+        }
+        unlockBtn.disabled = true;
+        unlockBtn.textContent = allowCashCover ? "正在使用现金补足并解锁…" : "正在解锁作品配方…";
+        try {
+          const payload = allowCashCover ? { allowCashCover: true } : {};
+          const uRes = await api("POST", `/api/site/works/${encodeURIComponent(id)}/unlock`, payload, { skipAuthGate: true });
+          notifyBalanceUpdated({ source: "work_unlock", id });
+          ctx.refreshTopbar?.();
+          toast(allowCashCover ? "解锁成功！已补足差额并解锁作品配方" : `解锁成功！已消耗 ${price} 积分`);
+          const refreshed = uRes.work
+            ? { ...d, work: uRes.work }
+            : await fetchWorkDetail(id, { force: true });
+          lruSet(workDetailCache, id, refreshed);
+          renderWorkDetail(refreshed, { preserveScroll: true });
+          opts.onUnlocked?.(refreshed);
+        } catch (err) {
+          if (modal.isClosed()) return;
+          unlockBtn.disabled = false;
+          unlockBtn.textContent = `🔓 消耗 ${price} 积分解锁配方与提示词并做同款`;
+          if (isAuthCanceledError(err)) return;
+          const msg = err?.message || "解锁失败";
+          if (err?.status === 402 || err?.code === "insufficient_credits" || /积分不足|insufficient/i.test(msg)) {
+            renderInsufficientCreditsBanner({
+              host: unlockHookArea,
+              price,
+              kindLabel: "作品配方",
+              err,
+              siteBase,
+              onCashCover: () => attemptWorkUnlock(true),
+              onRetryUnlock: () => attemptWorkUnlock(false),
+              onEarnPoints: () => navigateAway("inspirations", { tab: "vault" }),
+              isClosed: () => modal.isClosed(),
+            });
+          } else if (isAuthRequiredError(err)) {
+            setAuthState({ loggedIn: false });
+            void openAuthPromptModal({ mode: "welcome", allowByok: false });
+          } else {
+            toast(msg);
+          }
+        }
+      };
       const unlockBtn = el("button", {
         type: "button",
         class: "btn btn-primary hqm-action-primary",
-        onClick: async () => {
-          if (!isLoggedIn()) {
-            const ok = await ensureModalAuth();
-            if (!ok || modal.isClosed()) return;
-          }
-          unlockBtn.disabled = true;
-          unlockBtn.textContent = "正在解锁作品配方…";
-          try {
-            const uRes = await api("POST", `/api/site/works/${encodeURIComponent(id)}/unlock`, {}, { skipAuthGate: true });
-            ctx.refreshTopbar?.();
-            toast(`解锁成功！已消耗 ${price} 积分`);
-            const refreshed = uRes.work
-              ? { ...d, work: uRes.work }
-              : await fetchWorkDetail(id, { force: true });
-            lruSet(workDetailCache, id, refreshed);
-            renderWorkDetail(refreshed, { preserveScroll: true });
-            opts.onUnlocked?.(refreshed);
-          } catch (err) {
-            if (modal.isClosed()) return;
-            unlockBtn.disabled = false;
-            unlockBtn.textContent = `🔓 消耗 ${price} 积分解锁配方与提示词并做同款`;
-            if (isAuthCanceledError(err)) return;
-            const msg = err?.message || "解锁失败";
-            clear(unlockHookArea);
-            if (/积分不足|insufficient/i.test(msg)) {
-              unlockHookArea.appendChild(el("div", { class: "insp-hook-banner col" },
-                el("strong", null, "当前积分不足以解锁该作品配方"),
-                el("span", { class: "muted" }, "去「作品中心」或「灵感库」分享你的创作与私藏提示词，每次被解锁自动赚取 80% 积分分成！"),
-                el("button", {
-                  type: "button",
-                  class: "btn btn-sm btn-primary",
-                  onClick: () => navigateAway("inspirations", { tab: "vault" }),
-                }, "💡 去灵感库分享赚积分 →")
-              ));
-              try { unlockHookArea.scrollIntoView({ block: "nearest" }); } catch {}
-            } else if (isAuthRequiredError(err)) {
-              setAuthState({ loggedIn: false });
-              void openAuthPromptModal({ mode: "welcome", allowByok: false });
-            } else {
-              toast(msg);
-            }
-          }
-        },
+        onClick: () => { void attemptWorkUnlock(false); },
       }, `🔓 消耗 ${price} 积分解锁配方与提示词并做同款`);
 
       contentCol.appendChild(el("div", { class: "insp-locked-box col" },
@@ -3222,52 +3333,55 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
     let creationAndPromptSection = null;
 
     if (locked) {
+      const attemptInspUnlock = async (allowCashCover = false) => {
+        if (!isLoggedIn()) {
+          const ok = await ensureModalAuth();
+          if (!ok || modal.isClosed()) return;
+        }
+        unlockBtn.disabled = true;
+        unlockBtn.textContent = allowCashCover ? "正在使用现金补足并解锁…" : "正在解锁…";
+        try {
+          const payload = allowCashCover ? { allowCashCover: true } : {};
+          const uRes = await api("POST", `/api/site/inspirations/${encodeURIComponent(id)}/unlock`, payload, { skipAuthGate: true });
+          notifyBalanceUpdated({ source: "inspiration_unlock", id });
+          ctx.refreshTopbar?.();
+          toast(allowCashCover ? "解锁成功！已补足差额并解锁完整提示词" : `已消耗 ${price} 积分解锁完整提示词！`);
+          const refreshed = uRes.inspiration
+            ? { ...d, inspiration: uRes.inspiration }
+            : await fetchInspirationDetail(id, { force: true });
+          lruSet(inspDetailCache, id, refreshed);
+          renderDetail(refreshed, { preserveScroll: true });
+          opts.onUnlocked?.(refreshed);
+        } catch (err) {
+          if (modal.isClosed()) return;
+          unlockBtn.disabled = false;
+          unlockBtn.textContent = `🔓 消耗 ${price} 积分解锁完整提示词并做同款`;
+          if (isAuthCanceledError(err)) return;
+          const msg = err?.message || "解锁失败";
+          if (err?.status === 402 || err?.code === "insufficient_credits" || /积分不足|insufficient/i.test(msg)) {
+            renderInsufficientCreditsBanner({
+              host: unlockHookArea,
+              price,
+              kindLabel: "灵感提示词",
+              err,
+              siteBase,
+              onCashCover: () => attemptInspUnlock(true),
+              onRetryUnlock: () => attemptInspUnlock(false),
+              onEarnPoints: () => navigateAway("inspirations", { tab: "vault" }),
+              isClosed: () => modal.isClosed(),
+            });
+          } else if (isAuthRequiredError(err)) {
+            setAuthState({ loggedIn: false });
+            void openAuthPromptModal({ mode: "welcome", allowByok: false });
+          } else {
+            toast(msg);
+          }
+        }
+      };
       const unlockBtn = el("button", {
         type: "button",
         class: "btn btn-primary hqm-action-primary",
-        onClick: async () => {
-          if (!isLoggedIn()) {
-            const ok = await ensureModalAuth();
-            if (!ok || modal.isClosed()) return;
-          }
-          unlockBtn.disabled = true;
-          unlockBtn.textContent = "正在解锁…";
-          try {
-            const uRes = await api("POST", `/api/site/inspirations/${encodeURIComponent(id)}/unlock`, {}, { skipAuthGate: true });
-            ctx.refreshTopbar?.();
-            toast(`已消耗 ${price} 积分解锁完整提示词！`);
-            const refreshed = uRes.inspiration
-              ? { ...d, inspiration: uRes.inspiration }
-              : await fetchInspirationDetail(id, { force: true });
-            lruSet(inspDetailCache, id, refreshed);
-            renderDetail(refreshed, { preserveScroll: true });
-            opts.onUnlocked?.(refreshed);
-          } catch (err) {
-            if (modal.isClosed()) return;
-            unlockBtn.disabled = false;
-            unlockBtn.textContent = `🔓 消耗 ${price} 积分解锁完整提示词并做同款`;
-            if (isAuthCanceledError(err)) return;
-            const msg = err?.message || "解锁失败";
-            clear(unlockHookArea);
-            if (/积分不足|insufficient/i.test(msg)) {
-              unlockHookArea.appendChild(el("div", { class: "insp-hook-banner col" },
-                el("strong", null, "当前积分不足以解锁该提示词"),
-                el("span", { class: "muted" }, "去「灵感库」分享你的私藏好图与提示词（设置 1~20 积分解锁），每次被解锁自动赚取 80% 积分分成！"),
-                el("button", {
-                  type: "button",
-                  class: "btn btn-sm btn-primary",
-                  onClick: () => navigateAway("inspirations", { tab: "vault" }),
-                }, "💡 去灵感库分享 1 张图赚积分 →")
-              ));
-              try { unlockHookArea.scrollIntoView({ block: "nearest" }); } catch {}
-            } else if (isAuthRequiredError(err)) {
-              setAuthState({ loggedIn: false });
-              void openAuthPromptModal({ mode: "welcome", allowByok: false });
-            } else {
-              toast(msg);
-            }
-          }
-        },
+        onClick: () => { void attemptInspUnlock(false); },
       }, `🔓 消耗 ${price} 积分解锁完整提示词并做同款`);
 
       const refSummary = item.refSummary && typeof item.refSummary === "object" ? item.refSummary : { total: 0 };

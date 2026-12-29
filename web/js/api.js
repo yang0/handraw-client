@@ -238,7 +238,7 @@ export function getInvalidationPrefixesForMutation(cleanPath) {
   if (p.startsWith("/api/docs/template")) return ["/api/docs/template"];
   if (p.startsWith("/api/docs/")) return ["/api/docs/"];
   if (p.startsWith("/api/mine/") || p.startsWith("/api/resources/") || p.startsWith("/api/sync/")) {
-    return ["/api/resources/", "/api/mine/", "/api/galleries", "/api/site/discover"];
+    return ["/api/resources/", "/api/mine/", "/api/galleries", "/api/site/discover", "/api/account/balance"];
   }
   if (p.startsWith("/api/plugins")) {
     return ["/api/plugins", "/api/plugins/market", "/api/models"];
@@ -431,7 +431,9 @@ const EXPECTED_4XX_CODES = new Set([
   "token_scope_denied",
   "feature_not_enabled",
   "insufficient_cash",
+  "insufficient_credits",
   "asset_locked",
+  "resource_locked",
   "quote_expired",
   "quote_required",
   "endpoint_unavailable",

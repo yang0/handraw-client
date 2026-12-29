@@ -1,6 +1,30 @@
 import { api, clear, closeDialogModal, closeModal, el, galleryImg, inkFeedback, localImg, openDialogModal, packImg, pulseAnchor, showModal, toast } from "../api.js";
+import { isResourceLockedItem, RESOURCES_UNLOCKED_EVENT, unlockSingleAssetWithGuide } from "../economy.js";
 import { masonry } from "../masonry.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
+
+const activeResourcePickers = new Set();
+if (typeof window !== "undefined") {
+  window.addEventListener(RESOURCES_UNLOCKED_EVENT, (ev) => {
+    const codes = new Set((ev?.detail?.codes || []).map((c) => String(c || "").trim().toUpperCase()).filter(Boolean));
+    for (const entry of Array.from(activeResourcePickers)) {
+      if (!entry.wrap?.isConnected) {
+        activeResourcePickers.delete(entry);
+        continue;
+      }
+      if (codes.size && Array.isArray(entry.items)) {
+        for (const it of entry.items) {
+          const rid = String(resourceId(it) || "").trim().toUpperCase();
+          const cc = String(it?.communityCode || "").trim().toUpperCase();
+          if (codes.has(rid) || (cc && codes.has(cc))) {
+            it.unlocked = true;
+          }
+        }
+      }
+      entry.sync();
+    }
+  });
+}
 
 const css = el("link", { rel: "stylesheet", href: new URL("../../css/studio.css", import.meta.url).href });
 document.head.appendChild(css);
@@ -1088,6 +1112,30 @@ export function resourcePicker(label, items, value, onChange, empty = "不指定
     ? el("div", { class: "make-image-picker-top-actions" }, clearBtn, toggleBtn)
     : null;
 
+  let currentLockedItem = null;
+  const quickUnlockBtn = el("button", {
+    type: "button",
+    class: "make-image-picker-unlock-btn hidden",
+    title: `立即解锁所选${label}`,
+    onClick: (e) => {
+      e.stopPropagation();
+      if (!isEnabled() || !currentLockedItem) return;
+      const pickerKind = kind || createKind || inferResourceKind(currentLockedItem);
+      const target = currentLockedItem;
+      unlockSingleAssetWithGuide(target, {
+        stacked: true,
+        kind: pickerKind,
+        styles: pickerKind === "layout" ? [] : items,
+        layouts: pickerKind === "layout" ? items : [],
+        actionLabel: `使用该${pickerKind === "layout" ? "图型" : "画风"}`,
+        onUnlocked: () => {
+          target.unlocked = true;
+          sync();
+        },
+      });
+    },
+  }, "解锁");
+
   const sync = (v = selected, nextLabel = caption, opts = null) => {
     selected = v;
     caption = nextLabel;
@@ -1103,17 +1151,23 @@ export function resourcePicker(label, items, value, onChange, empty = "不指定
       : null;
     const isAiRec = Boolean(!hasItem && recItem && enabled);
     const displayItem = item || recItem;
+    const lockedItem = Boolean(enabled && item && isResourceLockedItem(item)) ? item : null;
+    currentLockedItem = lockedItem;
+    const lockCost = lockedItem ? Math.max(1, Math.round(Number(lockedItem.unlockCost || 5))) : 0;
     wrap.classList.toggle("is-disabled", !enabled);
+    wrap.classList.toggle("is-locked", Boolean(lockedItem));
+    quickUnlockBtn.classList.toggle("hidden", !lockedItem);
     button.disabled = !enabled;
     button.className = "make-image-picker-card"
       + (hasToggle ? " has-toggle" : "")
       + (hasItem && enabled ? " is-selected" : "")
+      + (lockedItem ? " is-locked" : "")
       + (isAiRec ? " is-ai-recommended" : "")
       + (!enabled ? " is-disabled" : "");
     button.setAttribute(
       "aria-label",
       enabled
-        ? `选择${caption}${item ? `，当前 ${resourceDisplayCode(item)} ${resourceName(item)}` : (isAiRec ? `，AI 推荐 ${resourceDisplayCode(recItem)} ${resourceName(recItem)}` : "")}`
+        ? `选择${caption}${item ? `，当前 ${resourceDisplayCode(item)} ${resourceName(item)}${lockedItem ? `（未解锁，需 ${lockCost} 积分）` : ""}` : (isAiRec ? `，AI 推荐 ${resourceDisplayCode(recItem)} ${resourceName(recItem)}` : "")}`
         : `${caption}已关闭，Skill 推荐将跳过${caption}`
     );
     clear(button);
@@ -1152,12 +1206,15 @@ export function resourcePicker(label, items, value, onChange, empty = "不指定
         : (isAiRec ? `✨ AI 推荐 · ${resourceDisplayCode(recItem)}` : caption);
       const nameText = displayItem ? resourceName(displayItem) : empty;
       const hintText = item
-        ? (!thumbUrl && isPrivateOrMineResource(item) ? "待补封面 · 点击更换" : "点击更换")
+        ? (lockedItem ? `需先解锁后生图 · 点击更换` : (!thumbUrl && isPrivateOrMineResource(item) ? "待补封面 · 点击更换" : "点击更换"))
         : (isAiRec ? (recommendedHint || "本次自动搭配 · 点击更换") : "点击选择");
       button.append(
         el("div", { class: "make-image-picker-thumb" }, thumbChild),
         el("div", { class: "make-image-picker-info" },
-          el("span", { class: "make-image-picker-badge" }, badgeText),
+          el("div", { class: "make-image-picker-badge-row" },
+            el("span", { class: "make-image-picker-badge" }, badgeText),
+            lockedItem ? el("span", { class: "make-image-picker-lock-badge" }, `🔒 ${lockCost}积分`) : null
+          ),
           el("strong", { class: "make-image-picker-name" }, nameText),
           el("span", { class: "make-image-picker-hint" }, hintText))
       );
@@ -1205,7 +1262,8 @@ export function resourcePicker(label, items, value, onChange, empty = "不指定
   });
 
   sync();
-  wrap.append(...[button, quickNewBtn, topActions || clearBtn].filter(Boolean));
+  wrap.append(...[button, quickUnlockBtn, quickNewBtn, topActions || clearBtn].filter(Boolean));
+  activeResourcePickers.add({ wrap, sync, items });
   wrap.sync = sync;
   return wrap;
 }

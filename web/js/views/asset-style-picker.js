@@ -1,8 +1,41 @@
 import { api, clear, el, toast } from "../api.js";
+import { isResourceLockedItem, RESOURCES_UNLOCKED_EVENT, unlockSingleAssetWithGuide } from "../economy.js";
 import { openResourceDialog, resourceId, resourceName, resourceThumbUrl } from "./studio-controls.js";
 
 let sharedStylesCache = [];
 let sharedStylesPromise = null;
+const activeCoverButtons = new Set();
+
+if (typeof window !== "undefined") {
+  window.addEventListener(RESOURCES_UNLOCKED_EVENT, (ev) => {
+    const codes = new Set((ev?.detail?.codes || []).map((c) => String(c || "").trim().toUpperCase()).filter(Boolean));
+    if (codes.size && sharedStylesCache.length) {
+      for (const st of sharedStylesCache) {
+        const rid = String(resourceId(st) || "").trim().toUpperCase();
+        const cc = String(st?.communityCode || "").trim().toUpperCase();
+        if (codes.has(rid) || (cc && codes.has(cc))) {
+          st.unlocked = true;
+        }
+      }
+    }
+    for (const entry of Array.from(activeCoverButtons)) {
+      if (!entry.wrap?.isConnected) {
+        activeCoverButtons.delete(entry);
+        continue;
+      }
+      if (codes.size && Array.isArray(entry.getStyles())) {
+        for (const st of entry.getStyles()) {
+          const rid = String(resourceId(st) || "").trim().toUpperCase();
+          const cc = String(st?.communityCode || "").trim().toUpperCase();
+          if (codes.has(rid) || (cc && codes.has(cc))) {
+            st.unlocked = true;
+          }
+        }
+      }
+      entry.render();
+    }
+  });
+}
 
 export async function loadAllStyles(force = false) {
   if (!force && sharedStylesCache.length > 0) return sharedStylesCache;
@@ -83,10 +116,34 @@ export function createStyleCoverButton({
   onClick = null,
 } = {}) {
   let cur = String(value || "").trim();
+  const wrap = el("span", {
+    class: `ak-style-cover-wrap${compact ? " is-compact" : ""}${block ? " is-block" : ""}`,
+  });
   const btn = el("button", {
     type: "button",
     class: `ak-style-cover-btn${compact ? " is-compact" : ""}${block ? " is-block" : ""}`,
   });
+  const unlockBtn = el("button", {
+    type: "button",
+    class: `ak-style-unlock-btn hidden${compact ? " is-compact" : ""}`,
+    title: "点击解锁当前所选收费画风",
+    onClick: (e) => {
+      e.stopPropagation();
+      const effective = cur || inherit || "";
+      const st = findStyleObj(styles, effective);
+      if (!st || !isResourceLockedItem(st)) return;
+      unlockSingleAssetWithGuide(st, {
+        stacked: true,
+        styles,
+        actionLabel: "使用该画风",
+        onUnlocked: () => {
+          st.unlocked = true;
+          render();
+        },
+      });
+    },
+  }, "解锁");
+
   const render = () => {
     clear(btn);
     const effective = cur || inherit || "";
@@ -94,7 +151,12 @@ export function createStyleCoverButton({
     const thumb = st?.image ? resourceThumbUrl(st) : "";
     const label = st ? resourceName(st) : (effective ? `未找到画风（${effective}）` : placeholder);
     const mode = inherit === null ? caption : (cur ? "单独设置" : "跟随默认");
-    btn.title = [mode, label, "点击选择画风"].filter(Boolean).join(" · ");
+    const locked = Boolean(st && isResourceLockedItem(st));
+    const cost = locked ? Math.max(1, Math.round(Number(st.unlockCost || 5))) : 0;
+    btn.classList.toggle("is-locked", locked);
+    wrap.classList.toggle("is-locked", locked);
+    unlockBtn.classList.toggle("hidden", !locked);
+    btn.title = [mode, label, locked ? `未解锁（需 ${cost} 积分）` : "", "点击选择画风"].filter(Boolean).join(" · ");
     btn.setAttribute("aria-label", btn.title);
     btn.setAttribute("aria-haspopup", "dialog");
     if (thumb) {
@@ -104,6 +166,9 @@ export function createStyleCoverButton({
     }
     if (mode) btn.appendChild(el("span", { class: "ak-style-mode" }, mode));
     btn.appendChild(el("span", { class: "ak-style-cover-name" }, label));
+    if (locked) {
+      btn.appendChild(el("span", { class: "ak-style-lock-badge" }, `🔒 ${cost}积分`));
+    }
     btn.appendChild(el("span", { class: "ak-style-cover-caret" }, "▾"));
   };
   btn.addEventListener("click", async () => {
@@ -115,6 +180,7 @@ export function createStyleCoverButton({
     styles = list;
     openStylePickerDialog(list, cur || inherit, async (nextId) => {
       btn.disabled = true;
+      unlockBtn.disabled = true;
       try {
         if (await onChange?.(nextId) === false) return;
         cur = nextId;
@@ -123,12 +189,26 @@ export function createStyleCoverButton({
         toast(e.message || "画风保存失败，请重试", { type: "error" });
       } finally {
         btn.disabled = false;
+        unlockBtn.disabled = false;
       }
     }, { allowClear, empty });
   });
-  btn.setValue = (nextId) => { cur = String(nextId || "").trim(); render(); };
-  btn.getValue = () => cur;
+  const setValue = (nextId) => { cur = String(nextId || "").trim(); render(); };
+  const getValue = () => cur;
+  wrap.setValue = setValue;
+  wrap.getValue = getValue;
+  btn.setValue = setValue;
+  btn.getValue = getValue;
+  Object.defineProperty(wrap, "disabled", {
+    get: () => btn.disabled,
+    set: (v) => {
+      btn.disabled = Boolean(v);
+      unlockBtn.disabled = Boolean(v);
+    },
+  });
+  wrap.append(btn, unlockBtn);
+  activeCoverButtons.add({ wrap, render, getStyles: () => styles });
   if (!styles.length) void loadAllStyles().then(list => { styles = list; render(); });
   render();
-  return btn;
+  return wrap;
 }
