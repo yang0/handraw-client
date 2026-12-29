@@ -2648,6 +2648,8 @@ func (s *Server) siteWorkUnlock(w http.ResponseWriter, r *http.Request) (any, er
 	return out, nil
 }
 
+var reSkillCommentRequestID = regexp.MustCompile(`^skill-comment-[a-f0-9-]{36}$`)
+
 func (s *Server) siteWorkCommentCreate(w http.ResponseWriter, r *http.Request) (any, error) {
 	if s.Site == nil || !s.Site.LoggedIn() {
 		return nil, site.ErrNotLoggedIn
@@ -2657,7 +2659,8 @@ func (s *Server) siteWorkCommentCreate(w http.ResponseWriter, r *http.Request) (
 		return nil, bad("缺少作品 ID")
 	}
 	var body struct {
-		Text string `json:"text"`
+		Text      string `json:"text"`
+		RequestID string `json:"requestId"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -2666,8 +2669,13 @@ func (s *Server) siteWorkCommentCreate(w http.ResponseWriter, r *http.Request) (
 	if body.Text == "" {
 		return nil, bad("评论内容不能为空")
 	}
+	reqID := strings.TrimSpace(body.RequestID)
+	if !reSkillCommentRequestID.MatchString(reqID) {
+		reqID = "skill-comment-" + strings.ToLower(uuid.NewString())
+	}
 	raw, err := s.Site.Send(r.Context(), http.MethodPost, "/api/v1/works/"+url.PathEscape(id)+"/comments", map[string]any{
-		"text": body.Text,
+		"text":      body.Text,
+		"requestId": reqID,
 	})
 	if err != nil {
 		return nil, err

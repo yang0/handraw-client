@@ -1408,6 +1408,7 @@ func TestInspirationsReversePromptPersistsPromptAndFixesDefaultTitle(t *testing.
 func TestSiteSocialProxyRoutes(t *testing.T) {
 	var mu sync.Mutex
 	var lastCommentText string
+	var lastCommentReqID string
 	var cardAuthHeaders []string
 	var followActions []string
 	rejectAuthCard := false
@@ -1417,11 +1418,18 @@ func TestSiteSocialProxyRoutes(t *testing.T) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/works/work_42/comments":
 			var body struct {
-				Text string `json:"text"`
+				Text      string `json:"text"`
+				RequestID string `json:"requestId"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			if !reSkillCommentRequestID.MatchString(body.RequestID) {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": "invalid_request_id", "error": "评论幂等标识无效"})
+				return
+			}
 			mu.Lock()
 			lastCommentText = body.Text
+			lastCommentReqID = body.RequestID
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ok": true,
@@ -1526,6 +1534,10 @@ func TestSiteSocialProxyRoutes(t *testing.T) {
 	if lastCommentText != "画风很治愈！" {
 		mu.Unlock()
 		t.Fatalf("expected trimmed comment forwarded, got %q", lastCommentText)
+	}
+	if !reSkillCommentRequestID.MatchString(lastCommentReqID) {
+		mu.Unlock()
+		t.Fatalf("expected valid skill-comment UUID requestId, got %q", lastCommentReqID)
 	}
 	mu.Unlock()
 
