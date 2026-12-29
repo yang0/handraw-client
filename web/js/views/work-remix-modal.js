@@ -1,4 +1,4 @@
-import { api, bindLocalImgFallback, bindRemoteImgRetry, clear, closeModal, copyText, el, getCachedApi, inkFeedback, isAuthCanceledError, isLoggedIn, localImg, localRawImg, openAuthPromptModal, openURL, pulseAnchor, remoteThumb, setAuthState, showModal, toast, toWebp } from "../api.js";
+import { api, bindLocalImgFallback, bindRemoteImgRetry, clear, closeModal, copyText, el, galleryImg, getCachedApi, inkFeedback, isAuthCanceledError, isLoggedIn, localImg, localRawImg, openAuthPromptModal, openURL, pulseAnchor, remoteThumb, setAuthState, showModal, toast, toWebp } from "../api.js";
 import { categoryDefaultPrice, getAutoShareSnapshot } from "../autoshare.js";
 
 function absSiteUrl(pathOrUrl, siteBase) {
@@ -810,6 +810,392 @@ const workDetailInFlight = new Map(); // id -> Promise
 const inspDetailInFlight = new Map(); // id -> Promise
 const preloadedHiResMap = new Map(); // hiUrl -> Promise<boolean>
 
+const QUICK_RECIPE_RESOURCE_PATHS = {
+  styles: "/api/resources/styles",
+  layouts: "/api/resources/layouts",
+  colors: "/api/resources/colors",
+  tones: "/api/resources/tones",
+};
+
+const QUICK_RECIPE_KIND_META = {
+  style: { tileLabel: "画风", tipLabel: "画风", icon: "🎨", clickable: true },
+  style2: { tileLabel: "融合", tipLabel: "融合画风", icon: "🎨", clickable: true },
+  layout: { tileLabel: "图型", tipLabel: "图型", icon: "📐", clickable: true },
+  color: { tileLabel: "色系", tipLabel: "色系", icon: "🌈", clickable: false },
+  tone: { tileLabel: "影调", tipLabel: "影调", icon: "🎞", clickable: false },
+};
+
+let quickRecipeCatalog = null;
+let quickRecipeCatalogInFlight = null;
+
+function cleanRecipeCode(raw) {
+  return String(raw ?? "").trim().replace(/^#+/, "").trim();
+}
+
+function normalizeRecipeEntry(raw) {
+  if (raw == null) return null;
+  if (typeof raw === "string" || typeof raw === "number") {
+    const code = cleanRecipeCode(raw);
+    if (!code) return null;
+    return { code, inlineName: "", inlineImage: "", inlineHex: "" };
+  }
+  if (typeof raw === "object") {
+    const code = cleanRecipeCode(
+      raw.code
+      ?? raw.id
+      ?? raw.number
+      ?? raw.styleId
+      ?? raw.style_id
+      ?? raw.layoutId
+      ?? raw.layout_id
+      ?? raw.nameZh
+      ?? raw.name_zh
+      ?? raw.name
+      ?? ""
+    );
+    if (!code) return null;
+    const inlineName = String(raw.nameZh ?? raw.name_zh ?? raw.name ?? "").trim();
+    const inlineImage = String(raw.image ?? raw.imageUrl ?? raw.image_url ?? raw.thumbUrl ?? raw.remoteImageUrl ?? "").trim();
+    const inlineHex = String(raw.hex ?? raw.color ?? "").trim();
+    return { code, inlineName, inlineImage, inlineHex };
+  }
+  return null;
+}
+
+function buildQuickRecipeCatalogIndex({ styles = [], layouts = [], colors = [], tones = [], complete = false } = {}) {
+  const idx = {
+    styles: new Map(),
+    layouts: new Map(),
+    colors: new Map(),
+    tones: new Map(),
+    complete: Boolean(complete),
+  };
+  const putKey = (map, rawKey, val) => {
+    const k = cleanRecipeCode(rawKey).toUpperCase();
+    if (k && !map.has(k)) map.set(k, val);
+  };
+  for (const s of styles) {
+    if (!s || typeof s !== "object") continue;
+    putKey(idx.styles, s.number, s);
+    putKey(idx.styles, s.id, s);
+    putKey(idx.styles, s.communityCode, s);
+  }
+  for (const l of layouts) {
+    if (!l || typeof l !== "object") continue;
+    putKey(idx.layouts, l.id, l);
+    putKey(idx.layouts, l.number, l);
+    putKey(idx.layouts, l.communityCode, l);
+  }
+  for (const c of colors) {
+    if (!c || typeof c !== "object") continue;
+    putKey(idx.colors, c.id, c);
+    putKey(idx.colors, c.name_zh, c);
+    putKey(idx.colors, c.nameZh, c);
+    putKey(idx.colors, c.name, c);
+  }
+  for (const t of tones) {
+    if (!t || typeof t !== "object") continue;
+    putKey(idx.tones, t.id, t);
+    putKey(idx.tones, t.name_zh, t);
+    putKey(idx.tones, t.nameZh, t);
+    putKey(idx.tones, t.name, t);
+  }
+  return idx;
+}
+
+function getQuickRecipeCatalogSync() {
+  if (quickRecipeCatalog?.complete) return quickRecipeCatalog;
+  const stRes = getCachedApi(QUICK_RECIPE_RESOURCE_PATHS.styles);
+  const layRes = getCachedApi(QUICK_RECIPE_RESOURCE_PATHS.layouts);
+  const colRes = getCachedApi(QUICK_RECIPE_RESOURCE_PATHS.colors);
+  const toneRes = getCachedApi(QUICK_RECIPE_RESOURCE_PATHS.tones);
+  if (!stRes && !layRes && !colRes && !toneRes) {
+    return quickRecipeCatalog;
+  }
+  const complete = Boolean(stRes && layRes && colRes && toneRes);
+  const idx = buildQuickRecipeCatalogIndex({
+    styles: Array.isArray(stRes?.items) ? stRes.items : [],
+    layouts: Array.isArray(layRes?.items) ? layRes.items : [],
+    colors: Array.isArray(colRes?.items) ? colRes.items : [],
+    tones: Array.isArray(toneRes?.items) ? toneRes.items : [],
+    complete,
+  });
+  if (complete || !quickRecipeCatalog) {
+    quickRecipeCatalog = idx;
+  }
+  return idx;
+}
+
+function loadQuickRecipeCatalog() {
+  const syncCat = getQuickRecipeCatalogSync();
+  if (syncCat?.complete) return Promise.resolve(syncCat);
+  if (quickRecipeCatalogInFlight) return quickRecipeCatalogInFlight;
+
+  const silentOpts = { skipAuthGate: true, silentAuth: true, isPrefetch: true };
+  const fetchOrCached = (path) => {
+    const cached = getCachedApi(path);
+    if (cached) return Promise.resolve(cached);
+    return api("GET", path, undefined, silentOpts).catch(() => null);
+  };
+
+  quickRecipeCatalogInFlight = Promise.all([
+    fetchOrCached(QUICK_RECIPE_RESOURCE_PATHS.styles),
+    fetchOrCached(QUICK_RECIPE_RESOURCE_PATHS.layouts),
+    fetchOrCached(QUICK_RECIPE_RESOURCE_PATHS.colors),
+    fetchOrCached(QUICK_RECIPE_RESOURCE_PATHS.tones),
+  ])
+    .then(([stRes, layRes, colRes, toneRes]) => {
+      const complete = Boolean(stRes && layRes && colRes && toneRes);
+      const idx = buildQuickRecipeCatalogIndex({
+        styles: Array.isArray(stRes?.items) ? stRes.items : [],
+        layouts: Array.isArray(layRes?.items) ? layRes.items : [],
+        colors: Array.isArray(colRes?.items) ? colRes.items : [],
+        tones: Array.isArray(toneRes?.items) ? toneRes.items : [],
+        complete,
+      });
+      if (complete || idx.styles.size || idx.layouts.size || idx.colors.size || idx.tones.size) {
+        quickRecipeCatalog = idx;
+      }
+      return idx;
+    })
+    .finally(() => {
+      quickRecipeCatalogInFlight = null;
+    });
+  return quickRecipeCatalogInFlight;
+}
+
+function findLinkedResource(linkedResources, code) {
+  if (!linkedResources || typeof linkedResources !== "object" || !code) return null;
+  if (linkedResources[code] && typeof linkedResources[code] === "object") return linkedResources[code];
+  const upper = code.toUpperCase();
+  if (linkedResources[upper] && typeof linkedResources[upper] === "object") return linkedResources[upper];
+  const lower = code.toLowerCase();
+  if (linkedResources[lower] && typeof linkedResources[lower] === "object") return linkedResources[lower];
+  for (const [k, v] of Object.entries(linkedResources)) {
+    if (v && typeof v === "object" && cleanRecipeCode(k).toUpperCase() === upper) {
+      return v;
+    }
+  }
+  return null;
+}
+
+function resolveParamThumbUrl(rawImage, siteBase) {
+  const s = String(rawImage || "").trim();
+  if (!s) return "";
+  if (s.startsWith("data:")) return s;
+  if (s.startsWith("/files/") || s.startsWith("/api/")) {
+    return galleryImg(s, 180);
+  }
+  if (/^https?:\/\//i.test(s) || s.startsWith("/")) {
+    const abs = absSiteUrl(s, siteBase);
+    return remoteThumb(abs, 180, siteBase) || abs;
+  }
+  return galleryImg(s, 180);
+}
+
+function resolveRecipeParamMeta(kind, entry, linkedResources, catalog, siteBase) {
+  const meta = QUICK_RECIPE_KIND_META[kind] || QUICK_RECIPE_KIND_META.style;
+  const code = entry.code;
+  const upper = code.toUpperCase();
+  const linked = findLinkedResource(linkedResources, code);
+  let cat = null;
+  let name = "";
+  let imgUrl = "";
+  let hex = "";
+
+  if (kind === "style" || kind === "style2") {
+    cat = catalog?.styles?.get(upper) || null;
+    name = String(
+      linked?.name
+      || entry.inlineName
+      || cat?.nameZh
+      || cat?.name_zh
+      || cat?.generation_name
+      || cat?.generationName
+      || cat?.name
+      || code
+    ).trim();
+    imgUrl = linked?.image
+      ? resolveParamThumbUrl(linked.image, siteBase)
+      : (entry.inlineImage
+        ? resolveParamThumbUrl(entry.inlineImage, siteBase)
+        : (cat?.image
+          ? galleryImg(cat.image, 180)
+          : (cat?.remoteImageUrl ? resolveParamThumbUrl(cat.remoteImageUrl, siteBase) : "")));
+  } else if (kind === "layout") {
+    cat = catalog?.layouts?.get(upper) || null;
+    name = String(
+      linked?.name
+      || entry.inlineName
+      || cat?.name
+      || cat?.nameZh
+      || cat?.name_zh
+      || cat?.name_en
+      || cat?.nameEn
+      || code
+    ).trim();
+    imgUrl = linked?.image
+      ? resolveParamThumbUrl(linked.image, siteBase)
+      : (entry.inlineImage
+        ? resolveParamThumbUrl(entry.inlineImage, siteBase)
+        : (cat?.image
+          ? galleryImg(cat.image, 180)
+          : (cat?.remoteImageUrl ? resolveParamThumbUrl(cat.remoteImageUrl, siteBase) : "")));
+  } else if (kind === "color") {
+    cat = catalog?.colors?.get(upper) || null;
+    name = String(
+      linked?.name
+      || entry.inlineName
+      || cat?.name_zh
+      || cat?.nameZh
+      || cat?.name_en
+      || cat?.nameEn
+      || cat?.name
+      || code
+    ).trim();
+    imgUrl = linked?.image
+      ? resolveParamThumbUrl(linked.image, siteBase)
+      : (entry.inlineImage
+        ? resolveParamThumbUrl(entry.inlineImage, siteBase)
+        : (cat?.image ? galleryImg(cat.image, 180) : ""));
+    hex = String(linked?.hex || entry.inlineHex || cat?.hex || "").trim();
+  } else if (kind === "tone") {
+    cat = catalog?.tones?.get(upper) || null;
+    name = String(
+      linked?.name
+      || entry.inlineName
+      || cat?.name_zh
+      || cat?.nameZh
+      || cat?.name_en
+      || cat?.nameEn
+      || cat?.name
+      || code
+    ).trim();
+    imgUrl = linked?.image
+      ? resolveParamThumbUrl(linked.image, siteBase)
+      : (entry.inlineImage
+        ? resolveParamThumbUrl(entry.inlineImage, siteBase)
+        : (cat?.image ? galleryImg(cat.image, 180) : ""));
+  }
+
+  const finalName = name || code;
+  const showCode = Boolean(code && finalName.toUpperCase() !== upper);
+  const ariaLabel = showCode
+    ? `${meta.tipLabel}：${finalName} (${code})`
+    : `${meta.tipLabel}：${finalName}`;
+  const cleanBase = (siteBase || "https://handraw-style.com").replace(/\/+$/, "");
+  const href = meta.clickable ? `${cleanBase}/t/${encodeURIComponent(code)}` : "";
+
+  return {
+    kind,
+    code,
+    name: finalName,
+    imgUrl,
+    hex,
+    tileLabel: meta.tileLabel,
+    tipLabel: meta.tipLabel,
+    icon: meta.icon,
+    clickable: meta.clickable,
+    href,
+    ariaLabel,
+  };
+}
+
+function buildRecipeParamStrip({ params, linkedResources, siteBase, modal }) {
+  if (!Array.isArray(params) || !params.length) return null;
+  const syncCat = getQuickRecipeCatalogSync();
+  const stripEl = el("div", { class: "hqm-param-strip", role: "group", "aria-label": "作品配方参数" });
+  const tileStates = [];
+
+  const applyTileVisual = (state, resolved) => {
+    const { tileEl, kindEl } = state;
+    tileEl.dataset.tipKind = resolved.tipLabel;
+    tileEl.dataset.tipName = resolved.name;
+    tileEl.dataset.tipCode = resolved.code;
+    tileEl.setAttribute("aria-label", resolved.ariaLabel);
+
+    const visualKey = resolved.imgUrl
+      ? `img:${resolved.imgUrl}`
+      : (resolved.hex ? `hex:${resolved.hex}` : `ico:${resolved.icon}`);
+    if (state.visualKey !== visualKey) {
+      state.visualKey = visualKey;
+      if (state.mediaNode) {
+        state.mediaNode.remove();
+        state.mediaNode = null;
+      }
+      const mountFallback = () => {
+        if (state.mediaNode) {
+          state.mediaNode.remove();
+          state.mediaNode = null;
+        }
+        const fb = resolved.hex
+          ? el("span", { class: "hqm-param-swatch", style: { background: resolved.hex }, "aria-hidden": "true" })
+          : el("span", { class: "hqm-param-fallback", "aria-hidden": "true" }, resolved.icon);
+        state.mediaNode = fb;
+        tileEl.insertBefore(fb, kindEl);
+      };
+
+      if (resolved.imgUrl) {
+        const img = el("img", {
+          class: "hqm-param-media",
+          src: resolved.imgUrl,
+          alt: "",
+          decoding: "async",
+          draggable: "false",
+        });
+        img.addEventListener("error", () => {
+          if (state.mediaNode === img) {
+            state.visualKey = resolved.hex ? `hex:${resolved.hex}` : `ico:${resolved.icon}`;
+            mountFallback();
+          }
+        }, { once: true });
+        state.mediaNode = img;
+        tileEl.insertBefore(img, kindEl);
+      } else {
+        mountFallback();
+      }
+    }
+
+    modal.refreshParamTip?.(tileEl);
+  };
+
+  for (const p of params) {
+    const resolved = resolveRecipeParamMeta(p.kind, p.entry, linkedResources, syncCat, siteBase);
+    const kindEl = el("span", { class: "hqm-param-kind", "aria-hidden": "true" }, resolved.tileLabel);
+    const tileEl = el("button", {
+      type: "button",
+      class: "hqm-param-tile" + (resolved.clickable ? " is-link" : " is-static"),
+      onClick: resolved.clickable ? () => openURL(resolved.href) : undefined,
+    }, kindEl);
+    const state = {
+      kind: p.kind,
+      entry: p.entry,
+      tileEl,
+      kindEl,
+      mediaNode: null,
+      visualKey: "",
+    };
+    applyTileVisual(state, resolved);
+    modal.bindParamTileTooltip?.(tileEl);
+    tileStates.push(state);
+    stripEl.appendChild(tileEl);
+  }
+
+  if (!syncCat?.complete) {
+    void loadQuickRecipeCatalog()
+      .then((cat) => {
+        if (modal.isClosed() || !stripEl.isConnected || !cat) return;
+        for (const state of tileStates) {
+          const updated = resolveRecipeParamMeta(state.kind, state.entry, linkedResources, cat, siteBase);
+          applyTileVisual(state, updated);
+        }
+      })
+      .catch(() => {});
+  }
+
+  return stripEl;
+}
+
 let activeQuickModal = null;
 let quickModalUid = 0;
 
@@ -976,6 +1362,7 @@ function fetchInspirationDetail(inspId, { silent = false, force = false } = {}) 
 export function preheatWorkDetail(workId, { image = "", siteBase = "" } = {}) {
   const id = String(workId || "").trim();
   if (!id) return;
+  void loadQuickRecipeCatalog().catch(() => {});
   if (image) {
     void preloadHiResImage(image, siteBase);
   }
@@ -993,6 +1380,7 @@ export function preheatWorkDetail(workId, { image = "", siteBase = "" } = {}) {
 export function preheatInspirationDetail(inspId, { image = "", siteBase = "" } = {}) {
   const id = String(inspId || "").trim();
   if (!id) return;
+  void loadQuickRecipeCatalog().catch(() => {});
   if (image) {
     void preloadHiResImage(image, siteBase);
   }
@@ -1489,7 +1877,98 @@ function createQuickModalShell(opts = {}) {
     tabindex: "-1",
   }, mediaCol, sideCol);
 
-  const backdrop = el("div", { class: "hqm-backdrop modal-backdrop", role: "presentation" }, shell);
+  const tipKindEl = el("span", { class: "hqm-param-tip-kind" }, "");
+  const tipNameEl = el("span", { class: "hqm-param-tip-name" }, "");
+  const tipCodeEl = el("span", { class: "hqm-param-tip-code mono", hidden: true }, "");
+  const paramTipEl = el("div", {
+    class: "hqm-param-tip",
+    role: "tooltip",
+    "aria-hidden": "true",
+  },
+    el("div", { class: "hqm-param-tip-main" }, tipKindEl, tipNameEl),
+    tipCodeEl
+  );
+
+  const backdrop = el("div", { class: "hqm-backdrop modal-backdrop", role: "presentation" }, shell, paramTipEl);
+
+  let activeTipTile = null;
+  const hideParamTip = () => {
+    activeTipTile = null;
+    paramTipEl.classList.remove("is-visible");
+    paramTipEl.setAttribute("aria-hidden", "true");
+  };
+
+  const showParamTip = (tileEl) => {
+    if (closed || closing || !tileEl || !tileEl.isConnected) return;
+    const tipKind = String(tileEl.dataset.tipKind || "").trim();
+    const tipName = String(tileEl.dataset.tipName || "").trim();
+    const tipCode = String(tileEl.dataset.tipCode || "").trim();
+    if (!tipName && !tipCode) {
+      hideParamTip();
+      return;
+    }
+    const tr = tileEl.getBoundingClientRect();
+    if (tr.width <= 0 || tr.height <= 0) {
+      hideParamTip();
+      return;
+    }
+
+    activeTipTile = tileEl;
+    tipKindEl.textContent = tipKind ? `[${tipKind}]` : "";
+    tipKindEl.hidden = !tipKind;
+    tipNameEl.textContent = tipName || tipCode;
+    const showCode = Boolean(tipCode && tipName && tipName.toUpperCase() !== tipCode.toUpperCase());
+    tipCodeEl.textContent = showCode ? tipCode : "";
+    tipCodeEl.hidden = !showCode;
+
+    // Reset position to origin before measuring so prior right-edge placement never squishes text wrapping.
+    paramTipEl.style.left = "0px";
+    paramTipEl.style.top = "0px";
+
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+    const pad = 10;
+    const gap = 8;
+    const tipW = paramTipEl.offsetWidth || 120;
+    const tipH = paramTipEl.offsetHeight || 34;
+
+    const tileCenterX = tr.left + tr.width / 2;
+    const left = clampNum(tileCenterX - tipW / 2, pad, Math.max(pad, vw - tipW - pad));
+    let top = tr.top - tipH - gap;
+    let placeBelow = false;
+    if (top < pad) {
+      placeBelow = true;
+      top = Math.min(Math.max(pad, vh - tipH - pad), tr.bottom + gap);
+    }
+    const arrowX = clampNum(tileCenterX - left, 14, Math.max(14, tipW - 14));
+
+    paramTipEl.style.left = `${Math.round(left)}px`;
+    paramTipEl.style.top = `${Math.round(top)}px`;
+    paramTipEl.style.setProperty("--hqm-tip-arrow-x", `${Math.round(arrowX)}px`);
+    paramTipEl.classList.toggle("is-below", placeBelow);
+    paramTipEl.classList.add("is-visible");
+    paramTipEl.setAttribute("aria-hidden", "false");
+  };
+
+  const bindParamTileTooltip = (tileEl) => {
+    if (!tileEl) return;
+    tileEl.addEventListener("pointerenter", () => showParamTip(tileEl));
+    tileEl.addEventListener("pointerleave", () => {
+      if (activeTipTile === tileEl) hideParamTip();
+    });
+    tileEl.addEventListener("focusin", () => showParamTip(tileEl));
+    tileEl.addEventListener("focusout", () => {
+      if (activeTipTile === tileEl) hideParamTip();
+    });
+  };
+
+  const refreshParamTip = (tileEl) => {
+    if (activeTipTile && activeTipTile === tileEl && tileEl.isConnected) {
+      showParamTip(tileEl);
+    }
+  };
+
+  sideBody.addEventListener("scroll", hideParamTip, { passive: true });
 
   // Lock desktop/stacked geometry BEFORE first paint.
   const applyGeometry = () => {
@@ -1985,6 +2464,7 @@ function createQuickModalShell(opts = {}) {
 
   const onResize = () => {
     if (closed || closing) return;
+    hideParamTip();
     if (resizeRaf) return;
     resizeRaf = requestAnimationFrame(() => {
       resizeRaf = 0;
@@ -2023,6 +2503,7 @@ function createQuickModalShell(opts = {}) {
   const cleanupDOM = ({ restoreFocus = true } = {}) => {
     if (closed) return;
     closed = true;
+    hideParamTip();
     if (resizeRaf) {
       cancelAnimationFrame(resizeRaf);
       resizeRaf = 0;
@@ -2044,6 +2525,7 @@ function createQuickModalShell(opts = {}) {
 
   const close = ({ immediate = false } = {}) => {
     if (closed) return;
+    hideParamTip();
     if (closing) {
       if (immediate) {
         if (cancelExitTransition) {
@@ -2186,6 +2668,9 @@ function createQuickModalShell(opts = {}) {
     setAuthorHeader: renderAuthorHeader,
     setFooter,
     setMediaList,
+    bindParamTileTooltip,
+    hideParamTip,
+    refreshParamTip,
   };
   activeQuickModal = controller;
   return controller;
@@ -2231,11 +2716,19 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
     const locked = Boolean(w.recipeLocked === true || w.unlocked === false);
     const promptTxt = w.prompt || w.originalRequest || w.original_request || w.subject || w.promptZh || w.prompt_zh || "";
     const stylesArr = Array.isArray(w.styles) ? w.styles : [];
-    const styleId = stylesArr[0] || w.styleId || w.style_id || w.style || "";
-    const style2Id = stylesArr[1] || w.style2Id || w.style2_id || w.style2 || "";
-    const layoutId = w.layoutId || w.layout_id || w.layout || "";
-    const colorId = w.color || (Array.isArray(w.colors) ? w.colors[0] : "") || "";
-    const toneId = w.tone || (Array.isArray(w.tones) ? w.tones[0] : "") || "";
+    const style1Entry = normalizeRecipeEntry(stylesArr[0] ?? w.styleId ?? w.style_id ?? w.style);
+    const rawStyle2Entry = normalizeRecipeEntry(stylesArr[1] ?? w.style2Id ?? w.style2_id ?? w.style2);
+    const style2Entry = rawStyle2Entry && rawStyle2Entry.code.toUpperCase() !== style1Entry?.code?.toUpperCase()
+      ? rawStyle2Entry
+      : null;
+    const layoutEntry = normalizeRecipeEntry(w.layoutId ?? w.layout_id ?? w.layout);
+    const colorEntry = normalizeRecipeEntry(w.color ?? (Array.isArray(w.colors) ? w.colors[0] : null) ?? w.colorId ?? w.color_id);
+    const toneEntry = normalizeRecipeEntry(w.tone ?? (Array.isArray(w.tones) ? w.tones[0] : null) ?? w.toneId ?? w.tone_id);
+    const styleId = style1Entry?.code || "";
+    const style2Id = style2Entry?.code || "";
+    const layoutId = layoutEntry?.code || "";
+    const colorId = colorEntry?.code || "";
+    const toneId = toneEntry?.code || "";
     const ratio = w.ratio || "3:4";
     const mode = w.mode || "graphic-text";
     const forkCount = Number(w.forkCount ?? w.fork_count ?? w.forks ?? 0);
@@ -2249,6 +2742,13 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
       ratio,
       mode,
     };
+    const recipeParams = [
+      style1Entry ? { kind: "style", entry: style1Entry } : null,
+      style2Entry ? { kind: "style2", entry: style2Entry } : null,
+      layoutEntry ? { kind: "layout", entry: layoutEntry } : null,
+      colorEntry ? { kind: "color", entry: colorEntry } : null,
+      toneEntry ? { kind: "tone", entry: toneEntry } : null,
+    ].filter(Boolean);
     const webHref = opts.href || `${siteBase.replace(/\/+$/, "")}/t/work-${encodeURIComponent(id)}`;
 
     modal.setAuthorHeader({
@@ -2271,17 +2771,13 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
     ].filter(Boolean);
 
     const pills = [
-      !locked && styleId ? el("span", { class: "hqm-code-pill is-accent" }, `#${styleId}`) : null,
-      !locked && style2Id ? el("span", { class: "hqm-code-pill is-accent" }, `#${style2Id}`) : null,
-      !locked && layoutId ? el("span", { class: "hqm-code-pill" }, `#${layoutId}`) : null,
-      !locked && colorId ? el("span", { class: "hqm-code-pill" }, `#${colorId}`) : null,
-      !locked && toneId ? el("span", { class: "hqm-code-pill" }, `#${toneId}`) : null,
       ratio ? el("span", { class: "badge" }, ratio) : null,
       locked
         ? el("span", { class: "badge badge-accent" }, `🔒 ${price} 积分解锁配方`)
         : el("span", { class: "badge badge-ok" }, `🔓 已解锁`),
     ].filter(Boolean);
 
+    modal.hideParamTip();
     clear(modal.sideBody);
     const contentCol = el("div", { class: "hqm-content col" });
 
@@ -2296,6 +2792,15 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
 
     if (w.notes) {
       contentCol.appendChild(el("p", { class: "hqm-notes" }, String(w.notes)));
+    }
+    if (!locked && recipeParams.length) {
+      const paramStrip = buildRecipeParamStrip({
+        params: recipeParams,
+        linkedResources: w.linkedResources,
+        siteBase,
+        modal,
+      });
+      if (paramStrip) contentCol.appendChild(paramStrip);
     }
     if (pills.length) {
       contentCol.appendChild(el("div", { class: "hqm-pill-row" }, ...pills));
@@ -2344,6 +2849,7 @@ export async function openWorkRemixModal(workId, ctx, opts = {}) {
               ));
               try { unlockHookArea.scrollIntoView({ block: "nearest" }); } catch {}
             } else if (isAuthRequiredError(err)) {
+              setAuthState({ loggedIn: false });
               void openAuthPromptModal({ mode: "welcome", allowByok: false });
             } else {
               toast(msg);
@@ -2636,7 +3142,30 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
     const promptZh = item.promptZh || "";
     const slots = Array.isArray(item.slots) ? item.slots : [];
     const tags = Array.isArray(item.tags) ? item.tags : [];
-    const suggestedStyle = item.suggestedStyle || item.recipe?.styleIds?.[0] || "";
+    const inspRecipe = item.recipe && typeof item.recipe === "object" ? item.recipe : {};
+    const inspStyleRawList = Array.isArray(inspRecipe.styleIds)
+      ? inspRecipe.styleIds
+      : (Array.isArray(inspRecipe.styles) ? inspRecipe.styles : []);
+    const inspStylesNorm = [];
+    for (const rawSt of [item.suggestedStyle, ...inspStyleRawList]) {
+      const norm = normalizeRecipeEntry(rawSt);
+      if (norm && !inspStylesNorm.some((x) => x.code.toUpperCase() === norm.code.toUpperCase())) {
+        inspStylesNorm.push(norm);
+      }
+    }
+    const inspStyle1Entry = inspStylesNorm[0] || null;
+    const inspStyle2Entry = inspStylesNorm[1] || null;
+    const inspLayoutEntry = normalizeRecipeEntry(inspRecipe.layoutId ?? inspRecipe.layout_id ?? inspRecipe.layout);
+    const inspColorEntry = normalizeRecipeEntry((Array.isArray(inspRecipe.colors) ? inspRecipe.colors[0] : null) ?? inspRecipe.color ?? inspRecipe.colorId);
+    const inspToneEntry = normalizeRecipeEntry((Array.isArray(inspRecipe.tones) ? inspRecipe.tones[0] : null) ?? inspRecipe.tone ?? inspRecipe.toneId);
+    const suggestedStyle = inspStyle1Entry?.code || "";
+    const inspRecipeParams = [
+      inspStyle1Entry ? { kind: "style", entry: inspStyle1Entry } : null,
+      inspStyle2Entry ? { kind: "style2", entry: inspStyle2Entry } : null,
+      inspLayoutEntry ? { kind: "layout", entry: inspLayoutEntry } : null,
+      inspColorEntry ? { kind: "color", entry: inspColorEntry } : null,
+      inspToneEntry ? { kind: "tone", entry: inspToneEntry } : null,
+    ].filter(Boolean);
     const unlockCount = Number(item.unlockCount ?? item.unlock_count ?? 0);
     const forkCount = Number(item.forkCount ?? item.fork_count ?? 0);
     const publishedTime = formatModalTime(item.publishedAtMs || item.published_at_ms || item.publishedAt || item.createdAtMs || item.createdAt || opts.publishedAtMs);
@@ -2730,6 +3259,7 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
               ));
               try { unlockHookArea.scrollIntoView({ block: "nearest" }); } catch {}
             } else if (isAuthRequiredError(err)) {
+              setAuthState({ loggedIn: false });
               void openAuthPromptModal({ mode: "welcome", allowByok: false });
             } else {
               toast(msg);
@@ -3019,10 +3549,10 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
 
     const pills = [
       item.sourceChannel === "x" ? el("span", { class: "badge" }, "来自 X") : null,
-      suggestedStyle ? el("span", { class: "hqm-code-pill is-accent" }, `#${suggestedStyle}`) : null,
       ...tags.map((t) => el("span", { class: "hqm-code-pill" }, `#${t}`)),
     ].filter(Boolean);
 
+    modal.hideParamTip();
     clear(modal.sideBody);
     const contentCol = el("div", { class: "hqm-content col" });
     if (hiddenBanner) contentCol.appendChild(hiddenBanner);
@@ -3037,6 +3567,15 @@ export async function openInspirationRemixModal(inspId, ctx, opts = {}) {
 
     if (item.notes) {
       contentCol.appendChild(el("p", { class: "hqm-notes" }, String(item.notes)));
+    }
+    if (!locked && inspRecipeParams.length) {
+      const paramStrip = buildRecipeParamStrip({
+        params: inspRecipeParams,
+        linkedResources: item.linkedResources,
+        siteBase,
+        modal,
+      });
+      if (paramStrip) contentCol.appendChild(paramStrip);
     }
     if (pills.length) {
       contentCol.appendChild(el("div", { class: "hqm-pill-row" }, ...pills));
