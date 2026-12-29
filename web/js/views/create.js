@@ -40,6 +40,7 @@ import {
   writeModelPref,
 } from "./studio-controls.js";
 import { createStudioSidebar } from "./create-sidebar.js";
+import { openImageRegionEditorModal } from "./image-region-editor.js";
 
 const SIDEBAR_WIDTH_STORAGE_KEY = "handraw_studio_sidebar_width_v1";
 
@@ -1406,13 +1407,72 @@ export async function renderCreate(root, ctx, params = {}) {
     );
   };
 
-  // ---------- Recipe Picker + Header (Recipe selection, manage & save grouped at top #456) ----------
-  const recSel = el("select", { class: "select select-sm sc-head-recipe-select", "aria-label": "快速套用配方" });
+  // ---------- Recipe Picker + Header (0-recipe decluttered + searchable card popover #986) ----------
+  const hasChosenVisualOrParam = () => Boolean(
+    state.style ||
+    (state.fusion && state.style2) ||
+    state.layout ||
+    activeColor() ||
+    state.tone ||
+    String(state.mood || "").trim() ||
+    state.whitespace ||
+    String(state.audience || "").trim() ||
+    String(state.businessScene || "").trim() ||
+    String(state.extra || "").trim() ||
+    currentTurn()?.common?.style1
+  );
+
+  let recipePopoverEl = null;
+  let recipePopoverCleanup = null;
+  function closeRecipePopover() {
+    if (recipePopoverCleanup) {
+      try { recipePopoverCleanup(); } catch {}
+      recipePopoverCleanup = null;
+    }
+    if (recipePopoverEl && recipePopoverEl.isConnected) {
+      recipePopoverEl.remove();
+    }
+    recipePopoverEl = null;
+    recipeTriggerBtn.setAttribute("aria-expanded", "false");
+  }
+
+  const recipeTriggerLabelEl = el("span", { class: "sc-recipe-pop-btn-text" }, "套用配方");
+  const recipeTriggerBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm sc-recipe-pop-btn",
+    "aria-label": "快速套用配方",
+    "aria-haspopup": "dialog",
+    "aria-expanded": "false",
+    hidden: true,
+    onClick: () => {
+      if (recipePopoverEl) {
+        closeRecipePopover();
+        return;
+      }
+      openRecipePopover();
+    },
+  },
+    recipeTriggerLabelEl,
+    el("span", { class: "muted", "aria-hidden": "true" }, "▾")
+  );
+
+  const recSel = {
+    get value() {
+      return state.recipeId || "";
+    },
+    set value(v) {
+      const next = String(v || "");
+      if (state.recipeId !== next) state.recipeId = next;
+      syncHeaderRecipeUI();
+    },
+  };
+
   const manageRecipesBtn = el("button", {
     type: "button",
     class: "btn btn-sm",
     id: "btn-manage-recipes",
     title: "查看、新建、编辑或导入导出配方",
+    hidden: true,
     onClick: openRecipesManager,
   }, "管理");
   const saveRecipeBtn = el("button", { type: "button", class: "btn btn-sm", title: `存为个人配方（${SAVE_SHORTCUT_HINT}）`, onClick: saveCurrentRecipe }, "💾 存为配方");
@@ -1424,10 +1484,177 @@ export async function renderCreate(root, ctx, params = {}) {
     onSave: () => saveCurrentRecipe(),
   });
   const headerRecipeGroup = el("div", { class: "sc-head-recipe-group", role: "group", "aria-label": "个人配方" },
-    recSel,
+    recipeTriggerBtn,
     manageRecipesBtn,
     saveRecipeBtn
   );
+
+  function syncHeaderRecipeUI() {
+    const isDirect = Boolean(state.directPrompt);
+    const hasRecipes = Array.isArray(recipes) && recipes.length > 0;
+    if (!hasRecipes && state.recipeId) {
+      state.recipeId = "";
+    }
+    const activeRec = hasRecipes && state.recipeId
+      ? recipes.find((r) => r.id === state.recipeId)
+      : null;
+    if (state.recipeId && hasRecipes && !activeRec) {
+      state.recipeId = "";
+    }
+    recipeTriggerBtn.hidden = !hasRecipes;
+    manageRecipesBtn.hidden = !hasRecipes;
+    const canSave = hasRecipes || hasChosenVisualOrParam();
+    saveRecipeBtn.hidden = !canSave;
+    headerRecipeGroup.classList.toggle("hidden", isDirect || (!hasRecipes && !canSave));
+    if (hasRecipes) {
+      recipeTriggerLabelEl.textContent = activeRec
+        ? `配方 · ${activeRec.name}`
+        : `套用配方 (${recipes.length})`;
+      recipeTriggerBtn.classList.toggle("is-active", Boolean(activeRec));
+    } else {
+      closeRecipePopover();
+    }
+  }
+
+  function openRecipePopover() {
+    closeRecipePopover();
+    if (!recipes.length) return;
+    let query = "";
+    const listEl = el("div", { class: "sc-recipe-pop-list" });
+    const renderCards = () => {
+      clear(listEl);
+      const q = query.trim().toLowerCase();
+      const filtered = q
+        ? recipes.filter((r) => {
+            const hay = [r.name, ...(r.styleIds || []), r.layoutId, r.ratio].filter(Boolean).join(" ").toLowerCase();
+            return hay.includes(q);
+          })
+        : recipes;
+      if (state.recipeId && !q) {
+        listEl.appendChild(el("button", {
+          type: "button",
+          class: "sc-recipe-pop-clear",
+          onClick: () => {
+            state.recipeId = "";
+            closeRecipePopover();
+            syncHeaderRecipeUI();
+            controls.syncActiveParamsBar();
+            session.persist();
+          },
+        }, "✕ 取消当前套用的配方"));
+      }
+      if (!filtered.length) {
+        listEl.appendChild(el("div", { class: "muted", style: { padding: "14px 8px", textAlign: "center", fontSize: "12px" } }, "未找到匹配的配方"));
+        return;
+      }
+      filtered.forEach((r) => {
+        const isAct = r.id === state.recipeId;
+        const primaryStyleId = r.styleIds?.[0] || "";
+        const stObj = primaryStyleId ? styles.find((s) => resourceId(s) === primaryStyleId) : null;
+        const thumbUrl = stObj ? resourceThumbUrl(stObj) : "";
+        const metaParts = [
+          (r.styleIds || []).length ? r.styleIds.join("+") : "",
+          r.layoutId || "",
+          r.ratio || "",
+        ].filter(Boolean);
+        listEl.appendChild(el("button", {
+          type: "button",
+          class: "sc-recipe-pop-card" + (isAct ? " is-active" : ""),
+          onClick: () => {
+            closeRecipePopover();
+            applyRecipeObj(r);
+          },
+        },
+          thumbUrl
+            ? el("img", { class: "sc-recipe-pop-thumb", src: thumbUrl, alt: "", loading: "lazy" })
+            : el("span", { class: "sc-recipe-pop-thumb is-empty", "aria-hidden": "true" }, "✦"),
+          el("div", { class: "sc-recipe-pop-info" },
+            el("span", { class: "sc-recipe-pop-name" }, isAct ? `✓ ${r.name}` : r.name),
+            metaParts.length ? el("span", { class: "sc-recipe-pop-meta muted" }, metaParts.join(" · ")) : null
+          )
+        ));
+      });
+    };
+
+    const searchIn = recipes.length > 6
+      ? el("input", {
+          type: "search",
+          class: "input input-sm",
+          placeholder: "搜配方名称或画风编号…",
+          "aria-label": "搜索个人配方",
+        })
+      : null;
+    if (searchIn) {
+      searchIn.addEventListener("input", () => {
+        query = searchIn.value;
+        renderCards();
+      });
+      searchIn.addEventListener("keydown", (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === "Escape" && searchIn.value) {
+          e.preventDefault();
+          e.stopPropagation();
+          searchIn.value = "";
+          query = "";
+          renderCards();
+        }
+      });
+    }
+
+    renderCards();
+    const pop = el("div", { class: "sc-recipe-popover", role: "dialog", "aria-label": "选择个人配方" },
+      el("div", { class: "sc-recipe-pop-head" },
+        el("strong", null, `个人配方 (${recipes.length})`),
+        el("button", {
+          type: "button",
+          class: "btn-link",
+          style: { fontSize: "12px" },
+          onClick: () => {
+            closeRecipePopover();
+            openRecipesManager();
+          },
+        }, "管理配方")
+      ),
+      searchIn,
+      listEl
+    );
+    document.body.appendChild(pop);
+    const rect = recipeTriggerBtn.getBoundingClientRect();
+    const vw = window.innerWidth || 1280;
+    const popW = 296;
+    let left = Math.round(rect.left);
+    if (left + popW > vw - 12) left = Math.max(12, vw - popW - 12);
+    pop.style.width = `${popW}px`;
+    pop.style.left = `${Math.max(12, left)}px`;
+    pop.style.top = `${Math.round(rect.bottom + 6)}px`;
+
+    recipePopoverEl = pop;
+    recipeTriggerBtn.setAttribute("aria-expanded", "true");
+    if (searchIn) {
+      requestAnimationFrame(() => searchIn.focus({ preventScroll: true }));
+    }
+
+    const onDocDown = (ev) => {
+      if (pop.contains(ev.target) || recipeTriggerBtn.contains(ev.target)) return;
+      closeRecipePopover();
+    };
+    const onKey = (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeRecipePopover();
+      }
+    };
+    const raf = requestAnimationFrame(() => {
+      document.addEventListener("pointerdown", onDocDown, true);
+      document.addEventListener("keydown", onKey, true);
+    });
+    recipePopoverCleanup = () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener("pointerdown", onDocDown, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }
 
   const headerSubtitle = el("span", { class: "muted" }, "左侧直选画风与图型、底部稳住规格，右侧写想法即刻出图");
   const rollDiceBtn = el("button", { type: "button", class: "btn btn-sm", onClick: rollDice }, "🎲 摇灵感");
@@ -1462,17 +1689,10 @@ export async function renderCreate(root, ctx, params = {}) {
 
   // ---------- Left Pane: Shared Properties + Selected Item Inspector ----------
   function renderRecipeOptions() {
-    clear(recSel);
-    recSel.appendChild(el("option", { value: "" }, recipes.length ? `— 套用个人配方 (${recipes.length}) —` : "— 暂无个人配方 —"));
-    recipes.forEach((r) => {
-      const stylePart = (r.styleIds || []).length ? ` (${r.styleIds.join("+")})` : "";
-      recSel.appendChild(el("option", { value: r.id }, `${r.name}${stylePart}`));
-    });
-    if (state.recipeId && recipes.some((x) => x.id === state.recipeId)) {
-      recSel.value = state.recipeId;
-    } else {
-      recSel.value = "";
+    if (state.recipeId && !recipes.some((x) => x.id === state.recipeId)) {
+      state.recipeId = "";
     }
+    syncHeaderRecipeUI();
   }
   function applyRecipeObj(r) {
     if (!r) return;
@@ -1523,11 +1743,6 @@ export async function renderCreate(root, ctx, params = {}) {
       if (res && (res.pulled || res.pushed || res.conflictForks)) reloadRecipes();
     }).catch(() => {});
   }
-  recSel.addEventListener("change", () => {
-    const r = recipes.find((x) => x.id === recSel.value);
-    if (!r) return;
-    applyRecipeObj(r);
-  });
 
   let syncSiteModelGuard = () => {};
 
@@ -1751,6 +1966,7 @@ export async function renderCreate(root, ctx, params = {}) {
       lastSidebarStyle = String(state.style || "").trim();
       syncSiteModelGuard();
       syncRedrawToggle();
+      syncHeaderRecipeUI();
       if (!curTurn) {
         renderOutput();
       } else {
@@ -2041,11 +2257,14 @@ export async function renderCreate(root, ctx, params = {}) {
     }),
   }, "+");
 
+  let syncEngineCapsuleUI = () => {};
+
   function makeTextModelPicker() {
     return createTextModelPicker(modRes, state.textModelRef, "studioPlan", (nextRef) => {
       userPickedTextModel = true;
       state.textModelRef = nextRef;
       writeModelPref("studio", "text", nextRef);
+      syncEngineCapsuleUI();
       session.persist();
     }, {
       ariaLabel: "生图规划模型（网站 / 第三方接口 / 本地 AI Harness）",
@@ -2071,6 +2290,7 @@ export async function renderCreate(root, ctx, params = {}) {
       userPickedImageModel = true;
       state.modelRef = sel.value;
       writeModelPref("studio", "image", sel.value);
+      syncEngineCapsuleUI();
       refreshQuote();
       session.persist();
     });
@@ -2084,6 +2304,124 @@ export async function renderCreate(root, ctx, params = {}) {
     el("span", { class: "studio-model-pill-tag" }, "出图"),
     modelSel
   );
+
+  function shortEngineImageLabel() {
+    const opt = modelSel?.options?.[modelSel.selectedIndex];
+    let raw = String(opt?.textContent || state.modelRef || "默认模型").trim();
+    if (raw.includes(":") && !opt?.textContent) {
+      raw = raw.split(":").slice(1).join(":");
+    }
+    raw = raw
+      .replace(/\s*[·•]\s*文字海报.*$/u, "")
+      .replace(/（默认）$/u, "")
+      .trim();
+    if (raw.includes("/")) {
+      const parts = raw.split("/");
+      raw = parts[parts.length - 1] || raw;
+    }
+    return raw.length > 20 ? `${raw.slice(0, 19)}…` : (raw || "默认引擎");
+  }
+
+  const engineCapsuleLabelEl = el("span", { class: "sc-engine-capsule-label" }, "");
+  const enginePlanRow = el("div", { class: "sc-engine-pop-row" },
+    el("span", { class: "sc-engine-pop-label" }, "分镜与对话规划"),
+    planModelField
+  );
+  const engineImageRow = el("div", { class: "sc-engine-pop-row" },
+    el("span", { class: "sc-engine-pop-label" }, "画面渲染出图"),
+    imageModelField
+  );
+  const enginePopover = el("div", {
+    class: "sc-engine-popover hidden",
+    role: "dialog",
+    "aria-label": "生成与规划引擎设置",
+  },
+    el("div", { class: "sc-engine-pop-head" },
+      el("strong", null, "⚡ 生成与规划引擎"),
+      el("span", { class: "muted", style: { fontSize: "11px" } }, "自动记忆偏好")
+    ),
+    enginePlanRow,
+    engineImageRow
+  );
+
+  let enginePopoverOpen = false;
+  let engineDocCleanup = null;
+  function closeEnginePopover() {
+    if (!enginePopoverOpen) return;
+    enginePopoverOpen = false;
+    enginePopover.classList.add("hidden");
+    engineCapsuleBtn.classList.remove("is-open");
+    engineCapsuleBtn.setAttribute("aria-expanded", "false");
+    if (engineDocCleanup) {
+      try { engineDocCleanup(); } catch {}
+      engineDocCleanup = null;
+    }
+  }
+  function toggleEnginePopover() {
+    if (enginePopoverOpen) {
+      closeEnginePopover();
+      return;
+    }
+    enginePopoverOpen = true;
+    enginePopover.classList.remove("hidden");
+    engineCapsuleBtn.classList.add("is-open");
+    engineCapsuleBtn.setAttribute("aria-expanded", "true");
+    const onDocDown = (ev) => {
+      if (!engineCapsuleWrap.isConnected) {
+        closeEnginePopover();
+        return;
+      }
+      if (engineCapsuleWrap.contains(ev.target) || ev.target.closest?.(".hm-popover")) return;
+      closeEnginePopover();
+    };
+    const onKey = (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === "Escape") {
+        if (document.querySelector(".hm-popover")) return;
+        ev.preventDefault();
+        closeEnginePopover();
+      }
+    };
+    const raf = requestAnimationFrame(() => {
+      document.addEventListener("pointerdown", onDocDown, true);
+      document.addEventListener("keydown", onKey, true);
+    });
+    engineDocCleanup = () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener("pointerdown", onDocDown, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }
+
+  const engineCapsuleBtn = el("button", {
+    type: "button",
+    class: "sc-engine-capsule-btn",
+    "aria-haspopup": "dialog",
+    "aria-expanded": "false",
+    onClick: toggleEnginePopover,
+  },
+    el("span", { class: "sc-engine-capsule-ico", "aria-hidden": "true" }, "⚡"),
+    engineCapsuleLabelEl,
+    el("span", { class: "sc-engine-capsule-caret", "aria-hidden": "true" }, "▾")
+  );
+
+  const engineCapsuleWrap = el("div", { class: "sc-engine-capsule-wrap" },
+    engineCapsuleBtn,
+    enginePopover
+  );
+
+  syncEngineCapsuleUI = () => {
+    const imgLbl = shortEngineImageLabel();
+    engineCapsuleLabelEl.textContent = `引擎 · ${imgLbl}`;
+    const planTxt = String(textModelPicker?.el?.textContent || state.textModelRef || "自动").replace(/[▾▼▸]/g, "").trim();
+    const hidePlan = Boolean(state.directPrompt || currentTurn()?.privateRemix);
+    enginePlanRow.classList.toggle("hidden", hidePlan);
+    planModelField.classList.toggle("hidden", hidePlan);
+    engineCapsuleBtn.title = hidePlan
+      ? `出图模型：${imgLbl}（点击切换）`
+      : `出图模型：${imgLbl} ｜ 规划模型：${planTxt}（点击展开切换）`;
+  };
+  syncEngineCapsuleUI();
 
   const clearBtn = el("button", {
     type: "button",
@@ -2199,6 +2537,7 @@ export async function renderCreate(root, ctx, params = {}) {
       if (targetSiteOpt) {
         modelSel.value = targetSiteOpt.value;
         state.modelRef = targetSiteOpt.value;
+        syncEngineCapsuleUI();
         refreshQuote();
       }
     }
@@ -2597,8 +2936,7 @@ export async function renderCreate(root, ctx, params = {}) {
     el("div", { class: "make-image-composer-bottom" },
       el("div", { class: "make-image-composer-tools" },
         addRefBtn,
-        planModelField,
-        imageModelField
+        engineCapsuleWrap
       ),
       el("div", { class: "make-image-composer-actions" }, autoSharePill.el, clearBtn, stopBtn, submitBtn)
     )
@@ -2752,8 +3090,8 @@ export async function renderCreate(root, ctx, params = {}) {
     modeXhsBtn.setAttribute("aria-pressed", String(isXhs));
     modeDirectBtn.setAttribute("aria-pressed", String(isDirect));
     autoSharePill.refresh();
-    headerRecipeGroup.classList.toggle("hidden", isDirect);
     rollDiceBtn.classList.toggle("hidden", isDirect);
+    syncHeaderRecipeUI();
     const curTurnForSub = currentTurn();
     headerSubtitle.textContent = curTurnForSub?.privateRemix
       ? (() => {
@@ -2868,7 +3206,8 @@ export async function renderCreate(root, ctx, params = {}) {
 
     submitBtn.disabled = isPlanning || isSubmitting;
     stopBtn.classList.toggle("hidden", !turnHasRunning(turn));
-    planModelField.classList.toggle("hidden", isDirect || Boolean(turn?.privateRemix));
+    syncEngineCapsuleUI();
+    syncHeaderRecipeUI();
     syncRedrawToggle();
     controls?.syncActiveParamsBar?.();
     autoResizeTextarea();
@@ -4746,6 +5085,76 @@ export async function renderCreate(root, ctx, params = {}) {
     setTimeout(() => (copyIn || subjTa).focus({ preventScroll: true }), 20);
   }
 
+  function openCreateItemRegionEditor(turn, item, idx) {
+    if (!turn || !item || item.status !== "done" || !item.path) return;
+    const effRatio = effectiveItemRatio(item);
+    const itemTitle = String(item.title || turn.seriesTitle || turn.userMessage || "当前画面").trim();
+    void openImageRegionEditorModal({
+      imageUrl: localImg(item.path, 1440),
+      refPath: item.path,
+      ratio: effRatio,
+      parentRunId: item.runId || "",
+      defaultModelRef: state.modelRef || "",
+      defaultResolution: state.resolution || "1k",
+      title: (turn.items?.length || 0) > 1 ? `P${idx + 1} · ${itemTitle}` : itemTitle,
+      onCompleted: (res) => {
+        if (!res?.path) return;
+        if ((turn.items?.length || 0) > 1) {
+          item.path = res.path;
+          item.thumb = res.thumb || res.path;
+          if (res.runId) {
+            item.runId = res.runId;
+            if (!Array.isArray(turn.runIds)) turn.runIds = [];
+            if (!turn.runIds.includes(res.runId)) turn.runIds.push(res.runId);
+          }
+          if (res.imageId) item.imageId = res.imageId;
+          if (res.width) item.width = res.width;
+          if (res.height) item.height = res.height;
+          item.status = "done";
+          item.error = "";
+          state.selectedItemIndex = idx;
+        } else {
+          const cleanBase = itemTitle.replace(/\s*·\s*局部精修$/, "");
+          const refinedItem = {
+            ...item,
+            id: uid("it"),
+            index: 1,
+            title: `${cleanBase} · 局部精修`,
+            status: "done",
+            runId: res.runId || item.runId || "",
+            imageId: res.imageId || item.imageId || "",
+            path: res.path,
+            thumb: res.thumb || res.path,
+            width: res.width || item.width || 0,
+            height: res.height || item.height || 0,
+            error: "",
+          };
+          const refinedTurn = {
+            id: uid("turn"),
+            userMessage: res.run?.originalRequest || "局部改图 / 改字",
+            reply: "已完成局部精准精修，未标注区域保持原样不变。",
+            source: "work",
+            directPrompt: Boolean(turn.directPrompt),
+            kind: "single",
+            common: { ...(turn.common || {}) },
+            runIds: res.runId ? [res.runId] : [],
+            items: [refinedItem],
+          };
+          state.turns = [...(state.turns || []), refinedTurn];
+          state.activeTurnIndex = state.turns.length - 1;
+          state.selectedItemIndex = 0;
+          state.viewMode = "focused";
+        }
+        lastStageRenderKey = "";
+        renderAll();
+        session.persist();
+        if (canUseCopyView(turn)) {
+          scheduleSyncTurnXhsPost(turn, { delay: 400, overwriteText: Boolean(turn.xhsCopy) });
+        }
+      },
+    });
+  }
+
   function renderStage(force = false) {
     const turn = currentTurn();
     if (turn?.kind === "clarify") {
@@ -5150,6 +5559,12 @@ export async function renderCreate(root, ctx, params = {}) {
             class: "btn btn-sm",
             onClick: setItemAsRef,
           }, "🔁 设为参考图"),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-accent-soft",
+            title: "框选或打点局部修改错别字、标题数字或多余元素，保留其余画面不变",
+            onClick: () => openCreateItemRegionEditor(turn, item, idx),
+          }, "🖌 局部改图 / 改字"),
           el("button", {
             type: "button",
             class: "btn btn-sm",
@@ -5768,6 +6183,14 @@ export async function renderCreate(root, ctx, params = {}) {
                   renderAll();
                 },
               }, "大图"),
+              isDoneImg
+                ? el("button", {
+                    type: "button",
+                    class: "btn btn-sm sc-grid-foot-btn",
+                    title: "局部改图 / 改字：框选或打点修改错别字与局部元素",
+                    onClick: () => openCreateItemRegionEditor(turn, item, idx),
+                  }, "🖌 局部改图 / 改字")
+                : null,
               el("button", {
                 type: "button",
                 class: "btn btn-sm sc-grid-foot-btn" + (isFailed ? " is-retry" : (!isDoneImg && idx === 0 ? " is-cover-try" : "")),
@@ -7922,7 +8345,7 @@ export async function renderCreate(root, ctx, params = {}) {
       const nextSig = JSON.stringify(res.items.map((r) => [r?.id, r?.updatedAt, r?.name]));
       if (nextSig === prevRecipesSig) return;
       recipes = res.items;
-      if (document.activeElement !== recSel) {
+      if (!recipePopoverEl) {
         renderRecipeOptions();
       }
     }).catch(() => {});
@@ -7966,6 +8389,7 @@ export async function renderCreate(root, ctx, params = {}) {
         textModelPicker = nextPicker;
       }
       syncSiteModelGuard();
+      syncEngineCapsuleUI();
       if (state.modelRef !== prevEffModel) refreshQuote();
       if (res.loggedIn && !didInitialRecipesSync) {
         didInitialRecipesSync = true;

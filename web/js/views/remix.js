@@ -56,17 +56,17 @@ const FIDELITY_MODES = [
     id: "prompt_recreate",
     icon: "🧬",
     label: "纯词复刻",
-    sub: "无图参还原宫格/构图",
+    sub: "不传原图 · 仅借版式骨架",
     refMode: "text_only",
-    desc: "不传参考图，把原图的宫格分栏、每格画面与文字、画风反推成结构化提示词直出；留空=纯词复现原图，填新主题=锁死宫格构图换内容。",
-    reqLabel: "替换主题或文案（留空=纯词复现原图）",
-    reqPlaceholder: "留空 = 不传参考图、纯靠结构化提示词复现原图宫格与细节；填新主题 = 锁死原图宫格构图与画风，仅换内容…",
+    desc: "生图时不传原图，仅提炼原图的分格版式骨架、每格画面层次与文字排版；留空可复现同款版式，填新主题可借版式骨架替换新内容。",
+    reqLabel: "替换主题或文案（留空=按版式骨架复现）",
+    reqPlaceholder: "留空 = 不传原图、按原图版式骨架复现；填新主题 = 锁定原图分格版式与画风，仅换内容…",
   },
   {
     id: "style_swap",
     icon: "🎨",
     label: "仅换画风",
-    sub: "内容构图不变 · 只改画风",
+    sub: "保留构图内容 · 只换画风",
     refMode: "style_swap",
     desc: "保留原图的人物、物体、构图布局与图上文字，只把整张图重新画成你指定的目标画风。",
     reqLabel: "可选微调（留空 = 只换画风）",
@@ -76,9 +76,9 @@ const FIDELITY_MODES = [
     id: "style_ref",
     icon: "🎨",
     label: "借风重做",
-    sub: "参考画风/角色",
+    sub: "带原图参考 · 借画风与角色",
     refMode: "style_ref",
-    desc: "提炼参考图的画风、笔触与主角形象，生图时携带原图作视觉参考；可换新主题，也可留空做同款变体。",
+    desc: "生图时携带原图参考画风、笔触与主角形象；可填写新主题重做，也可留空做同款变体。",
     reqLabel: "想画什么新主题 / 改写要求",
     reqPlaceholder: "留空 = 沿用原图题材与主角做同款变体；或填新主题，如「换成早起喝咖啡的治愈语录」…",
   },
@@ -86,9 +86,9 @@ const FIDELITY_MODES = [
     id: "inspire",
     icon: "✨",
     label: "自由发挥",
-    sub: "仅借氛围全新构思",
+    sub: "不传原图 · 仅借氛围灵感",
     refMode: "text_only",
-    desc: "仅借鉴参考图的氛围与版式节奏，生图时不附带原图，适合彻底换题的自由原创。",
+    desc: "仅借鉴参考图的配色氛围与版式节奏，生图时不带原图，适合彻底换题自由原创。",
     reqLabel: "新主题与创意方向",
     reqPlaceholder: "建议写清你想画的新主题、受众或风格微调，如「借鉴这种留白节奏，画一套职场复盘干货卡」…",
   },
@@ -413,7 +413,7 @@ function getFidelityMeta(fidelityMode) {
 
 function getRefModeBadge(refMode, fidelityMode = "", preserveLayout = false) {
   if (refMode === "style_swap" || fidelityMode === "style_swap") return { cls: "is-style_swap", text: "🎨 仅换画风" };
-  if (fidelityMode === "prompt_recreate") return { cls: "is-recreate", text: "🧬 纯词复刻 · 无图参" };
+  if (fidelityMode === "prompt_recreate") return { cls: "is-recreate", text: "🧬 纯词复刻 · 仅借版式骨架" };
   if (refMode === "text_only") return { cls: "is-text", text: "✨ 自由发挥" };
   return { cls: "is-style", text: preserveLayout ? "🎨 借风重做 · 锁构图" : "🎨 借风重做" };
 }
@@ -1204,25 +1204,37 @@ export async function renderRemix(root, ctx, params = {}) {
           return;
         }
         const fMeta = getFidelityMeta(d.fidelityMode);
+        const hasAnyRefMedia = d.images.length > 0 || Boolean(d.videoSrc) || (d.platform === "youtube" && Boolean(d.sourceUrl));
+        if (!hasAnyRefMedia) {
+          right.append(
+            el("h2", null, "出图方案"),
+            el("div", { class: "rm-empty" },
+              el("strong", null, "第 1 步：在左侧拖入或粘贴 1–20 张参考图"),
+              el("p", null, "添加图片或视频帧后，左侧会自动展开「仅换画风 / 纯词复刻 / 借风重做 / 提取画风与角色」等复刻选项。"),
+              el("p", { class: "muted" }, "支持直接按 Ctrl+V 粘贴截图、拖入本地图片或视频截帧，也可粘贴社媒作品链接一键导入。")
+            )
+          );
+          return;
+        }
         const emptyTips = {
           note: [
             d.fidelityMode === "style_swap"
-              ? "🎨 仅换画风：内容构图不变，只换目标画风"
+              ? "🎨 仅换画风：保留构图内容，只换目标画风"
               : d.fidelityMode === "prompt_recreate"
-                ? "🧬 纯词复刻：0 参考图，结构化反推还原宫格与细节"
+                ? "🧬 纯词复刻：不传原图 · 仅借版式骨架还原分格与细节"
                 : d.fidelityMode === "inspire"
-                  ? "✨ 自由发挥：借原图氛围与节奏重新创作"
-                  : "🎨 借风重做：先核验 AI 看到了什么，再确认方案",
+                  ? "✨ 自由发挥：不传原图 · 借原图氛围与节奏自由创作"
+                  : "🎨 借风重做：带原图参考画风与角色，确认后再出图",
             d.fidelityMode === "style_swap"
               ? "在左侧选好原图与目标画风后，点击「🎨 立即换画风出图 →」即可免等待直达生图工作台（单张原图最多可添加 4 个画风一次对比出图）。"
               : d.fidelityMode === "prompt_recreate"
-                ? "AI 会先识别原图是单幅还是两宫格/四宫格/漫画分格，逐格拆解主体、景别、光色与格内文字并编译为结构化反推提示词；新主题留空=纯词复现原图，填新主题=锁死宫格构图换内容。"
+                ? "AI 会自动识别原图是单幅还是两宫格/四宫格分栏，逐格提炼版式骨架、主体景别与文字层级；新主题留空=复现同款版式，填新主题=借版式骨架替换新内容。"
                 : d.fidelityMode === "inspire"
                   ? "填好左侧你想画的新主题后点击读图。AI 会先向你核验它从原图中看到的视觉信息，再生成纯文字重绘方案。"
                   : "在左侧选图并点击读图（新主题留空将严格沿用原图题材与主角做同款变体）。读图后可先核验 AI 看到的画面，再调整画风、角色与分镜。",
             d.fidelityMode === "style_swap"
               ? "如需同时修改图上文字或生成配套图文文案，点击「✨ 需要配文案/改字？先读图拆解」，AI 会先读图提取文字再生成可编辑方案。"
-              : `当前复刻方式：${fMeta.icon} ${fMeta.label}（${fMeta.sub}）· 读图完成后右侧顶部将第一时间展示「🔍 识图核验」与版式拓扑检测。`,
+              : `当前复刻方式：${fMeta.icon} ${fMeta.label}（${fMeta.sub}）· 读图完成后右侧顶部将第一时间展示「🔍 识图核验」与版式检测。`,
           ],
           style: [
             "🎨 提取画风：提炼可跨题材复用的画风配方",
@@ -2185,7 +2197,7 @@ export async function renderRemix(root, ctx, params = {}) {
 
       const defaultConfirmLabel = isStyleSwapPlan
         ? "确认方案，仅换画风出图 →"
-        : (planFidelity === "prompt_recreate" ? "确认方案，纯词无图参复刻出图 →" : "确认方案，进入生图工作台 →");
+        : (planFidelity === "prompt_recreate" ? "确认方案，借版式骨架纯词出图 →" : "确认方案，进入生图工作台 →");
       const confirmBtn = button(
         defaultConfirmLabel,
         async () => {
@@ -2628,28 +2640,40 @@ export async function renderRemix(root, ctx, params = {}) {
   }
 
   let syncFidelityControls = () => {};
+  let syncProgressiveDisclosure = () => {};
   const emptyDropzone = el("div", {
     class: "rm-dropzone",
     role: "button",
     tabindex: "0",
     "aria-label": "拖入参考图、粘贴截图或点击选择图片",
   });
-  const mediaHintEl = el("small", { class: "muted" });
+  const mediaHintEl = el("small", { class: "muted", hidden: true });
 
   function renderImages() {
     const prevScroll = grid.scrollTop;
     clear(grid);
     const hasImgs = d.images.length > 0;
     emptyDropzone.hidden = hasImgs;
-    mediaHintEl.hidden = !hasImgs;
-    mediaHintEl.textContent = d.blocked || d.total > d.images.length || d.truncated
-      ? "图片不全时可手动翻看笔记后重新导入，或在此粘贴截图。"
-      : "点击勾选要分析的参考图，最多 20 张（支持继续拖入图片、Ctrl+V 粘贴截图或视频截帧）。";
+    if (!hasImgs) {
+      mediaHintEl.hidden = true;
+      mediaHintEl.textContent = "";
+    } else if (d.blocked || d.total > d.images.length || d.truncated) {
+      mediaHintEl.hidden = false;
+      mediaHintEl.textContent = "图片不全时可手动翻看笔记后重新导入，或在此粘贴截图。";
+    } else if (d.images.length > 1) {
+      mediaHintEl.hidden = false;
+      mediaHintEl.textContent = "点击缩略图可勾选/取消要分析的参考图，最多 20 张。";
+    } else {
+      mediaHintEl.hidden = false;
+      mediaHintEl.textContent = "已自动选中当前参考图，支持继续拖入、Ctrl+V 粘贴或视频截帧（最多 20 张）。";
+    }
     counter.textContent = hasImgs
       ? ("已导入 " + d.images.length + (d.total > d.images.length ? " / " + d.total : "") + " 张 · 选中 " + d.selected.size + " 张")
-      : "尚未添加参考图";
+      : "";
+    syncProgressiveDisclosure();
     syncFidelityControls();
     syncAnalyzeButton();
+    if (!d.plan) renderPlan();
     if (!hasImgs) return;
 
     const lightboxItems = d.images.map((p, idx) => ({
@@ -2849,6 +2873,7 @@ export async function renderRemix(root, ctx, params = {}) {
     clear(videoHost);
     const isPendingYouTube = !d.videoSrc && d.platform === "youtube" && Boolean(d.sourceUrl);
     const hasVideo = Boolean(d.videoSrc);
+    syncProgressiveDisclosure();
     if (!hasVideo && !isPendingYouTube) {
       videoHost.hidden = true;
       return;
@@ -3539,8 +3564,8 @@ export async function renderRemix(root, ctx, params = {}) {
     if (isNote && d.fidelityMode === "prompt_recreate") {
       topicHint.hidden = false;
       topicHint.textContent = emptyReq
-        ? "💡 当前留空：将纯靠反推的结构化提示词（0 参考图）精准复现原图的宫格分栏、每格画面文字与画风"
-        : "💡 已填新主题：将严格锁死原图宫格分栏与画风指纹（0 参考图），仅按新主题替换各格内容与文案";
+        ? "💡 当前留空：生图时不传原图，仅借原图的分格版式骨架与细节描述复现画面"
+        : "💡 已填新主题：生图时不传原图，锁定原图分格版式骨架与画风，仅按新主题替换内容与文字";
     } else if (isNote && d.fidelityMode === "style_ref" && emptyReq) {
       topicHint.hidden = false;
       topicHint.textContent = "💡 当前留空：AI 将严格沿用原图题材与主角做同款变体，不会擅自跑题";
@@ -4158,25 +4183,38 @@ export async function renderRemix(root, ctx, params = {}) {
     ecomCardHost.appendChild(card);
   };
 
-  leftFields.append(
-    el("div", { class: "rm-line rm-media-head", style: { justifyContent: "space-between", gap: "8px" } },
-      el("div", { class: "row", style: { gap: "8px", alignItems: "baseline" } },
-        el("h2", null, "原始素材"),
-        counter
-      ),
-      el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
-        input,
-        videoInput,
-        el("button", { type: "button", class: "btn btn-sm", onClick: () => input.click() }, "＋ 添加图片"),
-        el("button", { type: "button", class: "btn btn-sm", title: "导入本地视频进行手动或自动等距截帧", onClick: () => videoInput.click() }, "🎬 视频截帧")
-      )
-    ),
-    ecomCardHost,
-    videoHost,
-    emptyDropzone,
-    grid,
-    mediaHintEl,
-    ...(transcriptPill ? [transcriptPill] : []),
+  const mediaHeadActs = el("div", { class: "row rm-media-head-acts", style: { gap: "6px", alignItems: "center" }, hidden: true },
+    el("button", { type: "button", class: "btn btn-sm", onClick: () => input.click() }, "＋ 添加图片"),
+    el("button", { type: "button", class: "btn btn-sm", title: "导入本地视频进行手动或自动等距截帧", onClick: () => videoInput.click() }, "🎬 视频截帧")
+  );
+
+  const step1LinkInput = el("input", {
+    class: "input input-sm",
+    placeholder: "或粘贴小红书 / 抖音 / B站 / X 作品链接导入素材…",
+    "aria-label": "粘贴社媒作品链接导入",
+  });
+  step1LinkInput.addEventListener("input", () => {
+    link.value = step1LinkInput.value;
+  });
+  step1LinkInput.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      link.value = step1LinkInput.value;
+      ingestLinkBtn.click();
+    }
+  });
+  const step1LinkBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    onClick: () => {
+      link.value = step1LinkInput.value;
+      ingestLinkBtn.click();
+    },
+  }, "链接导入");
+  const step1LinkRow = el("div", { class: "rm-step1-link-row" }, step1LinkInput, step1LinkBtn);
+
+  const step2ParamsWrap = el("div", { class: "rm-step2-params", hidden: true },
     el("div", { class: "rm-intent-section" },
       el("span", { class: "rm-section-kicker" }, "你想从这些参考图里复刻什么？"),
       intentBar,
@@ -4193,6 +4231,40 @@ export async function renderRemix(root, ctx, params = {}) {
     assetScopeField,
     customCountWrap,
     noteMetaFold
+  );
+
+  syncProgressiveDisclosure = () => {
+    const hasImgs = d.images.length > 0;
+    const isPendingYouTube = !d.videoSrc && d.platform === "youtube" && Boolean(d.sourceUrl);
+    const hasVideo = Boolean(d.videoSrc) || isPendingYouTube;
+    const hasAnyMedia = hasImgs || hasVideo;
+    // Deduplicate: hide top-right add/video pair while emptyDropzone already shows the primary pair
+    mediaHeadActs.hidden = !hasAnyMedia;
+    step1LinkRow.hidden = hasAnyMedia;
+    // Two-step progressive disclosure: reveal 5-dimension & 4-mode controls as soon as >=1 image is loaded
+    step2ParamsWrap.hidden = !hasImgs;
+    leftStickyFoot.hidden = !hasImgs;
+    left.classList.toggle("is-step1-empty", !hasImgs);
+  };
+
+  leftFields.append(
+    input,
+    videoInput,
+    el("div", { class: "rm-line rm-media-head", style: { justifyContent: "space-between", gap: "8px" } },
+      el("div", { class: "row", style: { gap: "8px", alignItems: "baseline" } },
+        el("h2", null, "原始素材"),
+        counter
+      ),
+      mediaHeadActs
+    ),
+    ecomCardHost,
+    videoHost,
+    emptyDropzone,
+    step1LinkRow,
+    grid,
+    mediaHintEl,
+    ...(transcriptPill ? [transcriptPill] : []),
+    step2ParamsWrap
   );
 
   leftStickyFoot.append(

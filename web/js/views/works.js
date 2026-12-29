@@ -1,4 +1,4 @@
-import { api, bindIntentPrefetch, bindLocalImgFallback, bindNativeMediaDrag, bindRemoteImgRetry, canSoftRefreshView, clear, closeModal, confirmModal, copyText, el, getCachedApi, inkFeedback, localImg, localRawImg, onEvent, openURL, prefetchApi, pulseAnchor, remoteThumb, showModal, toast, toWebp } from "../api.js";
+import { api, bindIntentPrefetch, bindLocalImgFallback, bindNativeMediaDrag, bindRemoteImgRetry, canSoftRefreshView, clear, closeModal, confirmModal, copyText, el, getCachedApi, inkFeedback, invalidateApiCache, localImg, localRawImg, onEvent, openURL, prefetchApi, pulseAnchor, remoteThumb, showModal, toast, toWebp } from "../api.js";
 import { openBatchExportPopover } from "../image-context-menu.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { isLoggedIn } from "../auth-gate.js";
@@ -13,6 +13,8 @@ import { openWorksCompareModal } from "./works-compare.js";
 import { cleanWorkTitleForStack, groupRunsIntoStacks, openStackViewerModal } from "./works-stack.js";
 import { applyThumbAspectRatio, createVirtualWorksController } from "./works-virtual.js";
 import { renderMissingWorksWorkbench } from "./works-missing.js";
+import { resourceId, resourceName, resourceThumbUrl } from "./studio-controls.js";
+import { openImageRegionEditorModal } from "./image-region-editor.js";
 import {
   ORG_COLORS,
   ORG_DRAG_MIME,
@@ -523,8 +525,215 @@ async function drawLocal(stage, ctx, root) {
     },
   });
 
-  // Multi-dimensional facet selectors inside expandable strip
-  const styleSel = el("select", { class: "select select-sm", "aria-label": "按画风筛选" });
+  // Multi-dimensional facet selectors inside expandable strip (searchable visual popover for styles #988 HP-001)
+  let styleFilterPopEl = null;
+  let styleFilterPopCleanup = null;
+  function closeStyleFilterPopover() {
+    if (styleFilterPopCleanup) {
+      try { styleFilterPopCleanup(); } catch {}
+      styleFilterPopCleanup = null;
+    }
+    if (styleFilterPopEl && styleFilterPopEl.isConnected) {
+      styleFilterPopEl.remove();
+    }
+    styleFilterPopEl = null;
+    styleFilterBtn.setAttribute("aria-expanded", "false");
+  }
+
+  function lookupCatalogStyle(styleKey) {
+    const k = String(styleKey || "").trim().toUpperCase();
+    if (!k) return null;
+    const cached = getCachedApi("/api/resources/styles");
+    const list = Array.isArray(cached?.items) ? cached.items : [];
+    return list.find((s) => {
+      const rid = String(resourceId(s) || "").trim().toUpperCase();
+      const cc = String(s?.communityCode || "").trim().toUpperCase();
+      return rid === k || (cc && cc === k);
+    }) || null;
+  }
+
+  const styleFilterThumbHost = el("span", { class: "wk-style-filter-thumb-wrap", hidden: true });
+  const styleFilterLabelEl = el("span", { class: "wk-style-filter-label" }, "全部画风");
+  const styleFilterBtn = el("button", {
+    type: "button",
+    class: "wk-style-filter-btn",
+    "aria-label": "按画风筛选",
+    "aria-haspopup": "dialog",
+    "aria-expanded": "false",
+    onClick: () => {
+      if (styleFilterPopEl) {
+        closeStyleFilterPopover();
+        return;
+      }
+      openStyleFilterPopover();
+    },
+  },
+    styleFilterThumbHost,
+    styleFilterLabelEl,
+    el("span", { class: "muted", "aria-hidden": "true" }, "▾")
+  );
+  bindIntentPrefetch(styleFilterBtn, () => {
+    void prefetchApi("/api/resources/styles");
+  });
+
+  function syncStyleFilterBtn() {
+    const curKey = String(state.style || "").trim();
+    clear(styleFilterThumbHost);
+    if (!curKey) {
+      styleFilterThumbHost.hidden = true;
+      styleFilterLabelEl.textContent = "全部画风";
+      styleFilterBtn.classList.remove("is-active");
+      return;
+    }
+    styleFilterBtn.classList.add("is-active");
+    const facetHit = (facets.styles || []).find((s) => s.key === curKey);
+    const catHit = lookupCatalogStyle(curKey);
+    const thumbUrl = catHit ? resourceThumbUrl(catHit) : "";
+    if (thumbUrl) {
+      styleFilterThumbHost.hidden = false;
+      styleFilterThumbHost.appendChild(el("img", { class: "wk-style-filter-thumb", src: thumbUrl, alt: "", loading: "lazy" }));
+    } else {
+      styleFilterThumbHost.hidden = true;
+    }
+    const displayName = facetHit?.label || (catHit ? `${curKey} · ${resourceName(catHit)}` : curKey);
+    styleFilterLabelEl.textContent = displayName;
+  }
+
+  function openStyleFilterPopover() {
+    closeStyleFilterPopover();
+    let query = "";
+    const listHost = el("div", { class: "wk-style-filter-list" });
+
+    const applyPickedStyle = (nextKey) => {
+      state.style = String(nextKey || "");
+      closeStyleFilterPopover();
+      syncStyleFilterBtn();
+      loadedOffset = 0;
+      resetSelection();
+      syncToolbarState();
+      void loadGrid();
+    };
+
+    const renderOptions = () => {
+      clear(listHost);
+      const q = query.trim().toLowerCase();
+      const rawStyles = Array.isArray(facets.styles) ? [...facets.styles] : [];
+      if (state.style && !rawStyles.some((s) => s.key === state.style)) {
+        rawStyles.unshift({ key: state.style, label: state.style, count: 0 });
+      }
+      if (!q) {
+        const allAct = !state.style;
+        listHost.appendChild(el("button", {
+          type: "button",
+          class: "wk-style-pop-item" + (allAct ? " is-active" : ""),
+          onClick: () => applyPickedStyle(""),
+        },
+          el("span", { class: "wk-style-pop-code" }, "全部"),
+          el("span", { class: "wk-style-pop-name" }, allAct ? "✓ 全部画风" : "全部画风")
+        ));
+      }
+      const filtered = q
+        ? rawStyles.filter((s) => {
+            const cat = lookupCatalogStyle(s.key);
+            const hay = `${s.key || ""} ${s.label || ""} ${cat ? resourceName(cat) : ""}`.toLowerCase();
+            return hay.includes(q);
+          })
+        : rawStyles;
+      if (!filtered.length) {
+        listHost.appendChild(el("div", { class: "muted", style: { padding: "12px 8px", textAlign: "center", fontSize: "12px" } }, "未找到匹配的画风"));
+        return;
+      }
+      filtered.forEach((s) => {
+        const isAct = state.style === s.key;
+        const cat = lookupCatalogStyle(s.key);
+        const thumbUrl = cat ? resourceThumbUrl(cat) : "";
+        const labelTxt = s.label || (cat ? `${s.key} · ${resourceName(cat)}` : s.key);
+        listHost.appendChild(el("button", {
+          type: "button",
+          class: "wk-style-pop-item" + (isAct ? " is-active" : ""),
+          onClick: () => applyPickedStyle(s.key),
+        },
+          thumbUrl
+            ? el("img", { class: "wk-style-pop-thumb", src: thumbUrl, alt: "", loading: "lazy" })
+            : el("span", { class: "wk-style-pop-code" }, String(s.key || "").slice(0, 6)),
+          el("span", { class: "wk-style-pop-name" }, isAct ? `✓ ${labelTxt}` : labelTxt),
+          s.count > 0 ? el("span", { class: "wk-style-pop-cnt muted" }, String(s.count)) : null
+        ));
+      });
+    };
+
+    const searchInput = el("input", {
+      type: "search",
+      class: "input input-sm",
+      placeholder: "搜画风编号或名称…",
+      "aria-label": "搜索画风筛选",
+    });
+    searchInput.addEventListener("input", () => {
+      query = searchInput.value;
+      renderOptions();
+    });
+    searchInput.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape" && searchInput.value) {
+        e.preventDefault();
+        e.stopPropagation();
+        searchInput.value = "";
+        query = "";
+        renderOptions();
+      }
+    });
+
+    renderOptions();
+    const pop = el("div", { class: "wk-style-filter-pop", role: "dialog", "aria-label": "按画风筛选作品" },
+      searchInput,
+      listHost
+    );
+    document.body.appendChild(pop);
+    const rect = styleFilterBtn.getBoundingClientRect();
+    const vw = window.innerWidth || 1280;
+    const popW = 280;
+    let left = Math.round(rect.left);
+    if (left + popW > vw - 12) left = Math.max(12, vw - popW - 12);
+    pop.style.width = `${popW}px`;
+    pop.style.left = `${Math.max(12, left)}px`;
+    pop.style.top = `${Math.round(rect.bottom + 6)}px`;
+
+    styleFilterPopEl = pop;
+    styleFilterBtn.setAttribute("aria-expanded", "true");
+    requestAnimationFrame(() => searchInput.focus({ preventScroll: true }));
+
+    if (!getCachedApi("/api/resources/styles")) {
+      void prefetchApi("/api/resources/styles").then(() => {
+        if (styleFilterPopEl === pop && pop.isConnected) {
+          renderOptions();
+          syncStyleFilterBtn();
+        }
+      });
+    }
+
+    const onDocDown = (ev) => {
+      if (!styleFilterBtn.isConnected || (!pop.contains(ev.target) && !styleFilterBtn.contains(ev.target))) {
+        closeStyleFilterPopover();
+      }
+    };
+    const onKey = (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeStyleFilterPopover();
+      }
+    };
+    const raf = requestAnimationFrame(() => {
+      document.addEventListener("pointerdown", onDocDown, true);
+      document.addEventListener("keydown", onKey, true);
+    });
+    styleFilterPopCleanup = () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener("pointerdown", onDocDown, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }
+
   const modelSel = el("select", { class: "select select-sm", "aria-label": "按模型筛选" });
   const modeSel = el("select", { class: "select select-sm", "aria-label": "按类型筛选" },
     el("option", { value: "" }, "全部类型"),
@@ -550,7 +759,6 @@ async function drawLocal(stage, ctx, root) {
     el("option", { value: "most_images", selected: state.sort === "most_images" }, "图片最多")
   );
 
-  styleSel.addEventListener("change", () => { state.style = styleSel.value; loadedOffset = 0; resetSelection(); void loadGrid(); });
   modelSel.addEventListener("change", () => { state.model = modelSel.value; loadedOffset = 0; resetSelection(); void loadGrid(); });
   modeSel.addEventListener("change", () => { state.mode = modeSel.value; loadedOffset = 0; resetSelection(); void loadGrid(); });
   pubSel.addEventListener("change", () => { state.published = pubSel.value; loadedOffset = 0; resetSelection(); void loadGrid(); });
@@ -613,7 +821,7 @@ async function drawLocal(stage, ctx, root) {
     el("div", { class: "wk-toolbar-right" }, batchExportBtn, selectModeBtn, aiOrgBtn)
   );
   const facetsStrip = el("div", { class: "wk-facets-strip", hidden: !state.filtersExpanded },
-    el("label", { class: "wk-facet-field" }, el("span", null, "画风"), styleSel),
+    el("div", { class: "wk-facet-field" }, el("span", null, "画风"), styleFilterBtn),
     el("label", { class: "wk-facet-field" }, el("span", null, "模型"), modelSel),
     el("label", { class: "wk-facet-field" }, el("span", null, "类型"), modeSel),
     el("label", { class: "wk-facet-field" }, el("span", null, "时间"), timeSel),
@@ -694,7 +902,7 @@ async function drawLocal(stage, ctx, root) {
     pubSel.value = state.published || "";
     outcomeSel.value = state.outcome || "";
     sortSel.value = state.sort || "newest";
-    styleSel.value = state.style || "";
+    syncStyleFilterBtn();
     modelSel.value = state.model || "";
     timeSel.value = state.days > 0 ? `days:${state.days}` : (state.month ? `month:${state.month}` : "");
   }
@@ -814,14 +1022,7 @@ async function drawLocal(stage, ctx, root) {
   }
 
   function populateFacetSelects() {
-    clear(styleSel);
-    styleSel.appendChild(el("option", { value: "" }, "全部画风"));
-    (facets.styles || []).forEach((s) => {
-      styleSel.appendChild(el("option", { value: s.key, selected: state.style === s.key }, `${s.label} (${s.count})`));
-    });
-    if (state.style && !(facets.styles || []).some((s) => s.key === state.style)) {
-      styleSel.appendChild(el("option", { value: state.style, selected: true }, state.style));
-    }
+    syncStyleFilterBtn();
 
     clear(modelSel);
     modelSel.appendChild(el("option", { value: "" }, "全部模型"));
@@ -2718,6 +2919,27 @@ function buildWorkOrgCard(run, onChanged, initialFacets = null) {
   return card;
 }
 
+let _topicEditorsLightCache = null;
+let _topicEditorsLightAt = 0;
+
+async function fetchTopicEditorsLight() {
+  const hit = getCachedApi("/api/topic-editors");
+  if (hit && (Array.isArray(hit.editors) || Array.isArray(hit.items))) {
+    const list = Array.isArray(hit.editors) ? hit.editors : hit.items;
+    _topicEditorsLightCache = list;
+    _topicEditorsLightAt = Date.now();
+    return list;
+  }
+  if (_topicEditorsLightCache && Date.now() - _topicEditorsLightAt < 30000) {
+    return _topicEditorsLightCache;
+  }
+  const res = await api("GET", "/api/topic-editors", undefined, { skipAuthGate: true, silentAuth: true });
+  const list = Array.isArray(res?.editors) ? res.editors : (Array.isArray(res?.items) ? res.items : []);
+  _topicEditorsLightCache = list;
+  _topicEditorsLightAt = Date.now();
+  return list;
+}
+
 function buildWorkOutcomeCard(run, onUpdated) {
   const card = el("div", {
     class: "work-info-card",
@@ -2738,47 +2960,152 @@ function buildWorkOutcomeCard(run, onUpdated) {
 
   const meta0 = parseRunMeta(run);
   const initOc = (meta0 && typeof meta0.outcome === "object" && meta0.outcome) ? meta0.outcome : {};
+  const initTm = (meta0 && typeof meta0.topicMeta === "object" && meta0.topicMeta) ? meta0.topicMeta : {};
   let rating = String(initOc.rating || "").trim().toLowerCase();
   if (rating !== "hot" && rating !== "normal" && rating !== "cold") rating = "";
   let likesDraft = Number(initOc.likes || 0) > 0 ? String(Number(initOc.likes)) : "";
   let collectsDraft = Number(initOc.collects || 0) > 0 ? String(Number(initOc.collects)) : "";
   let noteDraft = String(initOc.note || "");
+  let selectedEditorId = String(initTm.editorId || initOc.topicEditorId || "").trim();
+  let selectedEditorName = String(initTm.editorName || "").trim();
+  let userUnlinkedEditor = false;
+  let availableEditors = Array.isArray(_topicEditorsLightCache) ? _topicEditorsLightCache : [];
   let detailsOpen = Boolean(rating || likesDraft || collectsDraft || noteDraft);
   let saving = false;
+  let editorPopEl = null;
+  let editorPopCleanup = null;
+
+  const closeEditorPop = () => {
+    if (editorPopCleanup) {
+      try { editorPopCleanup(); } catch {}
+      editorPopCleanup = null;
+    }
+    if (editorPopEl && editorPopEl.isConnected) {
+      editorPopEl.remove();
+    }
+    editorPopEl = null;
+  };
+
+  const applyEditorsList = (list) => {
+    const valid = (Array.isArray(list) ? list : []).filter((e) => e && String(e.id || "").trim());
+    availableEditors = valid;
+    if (selectedEditorId) {
+      const hit = valid.find((e) => e.id === selectedEditorId);
+      if (hit?.name) selectedEditorName = hit.name;
+      return;
+    }
+    if (userUnlinkedEditor || !valid.length) return;
+    // Auto-default when there is exactly 1 active/deployed editor (or 1 distilled editor overall)
+    const deployed = valid.filter((e) => (
+      e.enabled !== false &&
+      e.status !== "archived" &&
+      Boolean(e.compiledMd || e.skillId || (Array.isArray(e.patterns) && e.patterns.length > 0))
+    ));
+    if (deployed.length === 1) {
+      selectedEditorId = deployed[0].id;
+      selectedEditorName = deployed[0].name || deployed[0].id;
+    } else if (valid.length === 1) {
+      selectedEditorId = valid[0].id;
+      selectedEditorName = valid[0].name || valid[0].id;
+    }
+  };
+  applyEditorsList(availableEditors);
 
   const parseNonNegInt = (val) => {
     const n = parseInt(String(val || "").trim(), 10);
     return (Number.isFinite(n) && n > 0) ? n : 0;
   };
 
-  const commitOutcome = async (nextRating, anchorEl) => {
+  const buildMergedTopicMeta = (existingTopicMeta) => {
+    const base = (existingTopicMeta && typeof existingTopicMeta === "object") ? { ...existingTopicMeta } : {};
+    if (selectedEditorId) {
+      const hit = availableEditors.find((e) => e && e.id === selectedEditorId);
+      const effName = String(hit?.name || selectedEditorName || base.editorName || "").trim();
+      base.editorId = selectedEditorId;
+      if (effName) base.editorName = effName;
+    } else {
+      delete base.editorId;
+      delete base.editorName;
+    }
+    return base;
+  };
+
+  const persistEditorBindingOnly = async (anchorEl) => {
     if (saving) return;
+    if (rating) {
+      await commitOutcome(rating, anchorEl);
+      return;
+    }
     saving = true;
     render();
     const curMeta = parseRunMeta(run);
-    const tm = (curMeta && typeof curMeta.topicMeta === "object" && curMeta.topicMeta) ? curMeta.topicMeta : {};
+    const existingTopicMeta = (curMeta && typeof curMeta.topicMeta === "object" && curMeta.topicMeta) ? curMeta.topicMeta : {};
+    const nextTopicMeta = buildMergedTopicMeta(existingTopicMeta);
+    const nextMeta = { ...curMeta, topicMeta: nextTopicMeta };
+    if (!Object.keys(nextTopicMeta).length) delete nextMeta.topicMeta;
+    try {
+      const res = await api("PATCH", `/api/works/${encodeURIComponent(run.id)}`, {
+        topicMeta: nextTopicMeta,
+        meta: nextMeta,
+      });
+      if (res?.run?.meta !== undefined) {
+        run.meta = res.run.meta;
+      } else {
+        run.meta = nextMeta;
+      }
+      inkFeedback(selectedEditorId ? `已关联选题主编「${selectedEditorName || selectedEditorId}」` : "已取消关联主编", {
+        anchor: anchorEl || card,
+        tone: selectedEditorId ? "seal" : "muted",
+      });
+      onUpdated?.();
+    } catch (err) {
+      toast(err?.message || "更新关联主编失败");
+    } finally {
+      saving = false;
+      render();
+    }
+  };
+
+  const commitOutcome = async (nextRating, anchorEl) => {
+    if (saving) return;
+    closeEditorPop();
+    saving = true;
+    render();
+    const curMeta = parseRunMeta(run);
+    const existingTopicMeta = (curMeta && typeof curMeta.topicMeta === "object" && curMeta.topicMeta) ? curMeta.topicMeta : {};
+    const nextTopicMeta = buildMergedTopicMeta(existingTopicMeta);
     const payload = nextRating
       ? {
           rating: nextRating,
           likes: parseNonNegInt(likesDraft),
           collects: parseNonNegInt(collectsDraft),
           note: String(noteDraft || "").trim(),
-          topicEditorId: String(tm.editorId || initOc.topicEditorId || "").trim(),
-          patternName: String(tm.patternName || initOc.patternName || "").trim(),
+          topicEditorId: String(selectedEditorId || nextTopicMeta.editorId || "").trim(),
+          patternName: String(existingTopicMeta.patternName || initOc.patternName || "").trim(),
         }
       : { rating: "" };
+    const nextMetaForPatch = { ...curMeta, topicMeta: nextTopicMeta };
+    if (!Object.keys(nextTopicMeta).length) delete nextMetaForPatch.topicMeta;
     try {
-      const res = await api("PATCH", `/api/works/${encodeURIComponent(run.id)}`, { outcome: payload });
+      const res = await api("PATCH", `/api/works/${encodeURIComponent(run.id)}`, {
+        outcome: payload,
+        topicMeta: nextTopicMeta,
+        meta: nextMetaForPatch,
+      });
       if (res && res.run && res.run.meta !== undefined) {
         run.meta = res.run.meta;
       } else {
-        const nextMeta = { ...curMeta };
+        const nextMeta = { ...nextMetaForPatch };
         if (nextRating) {
           nextMeta.outcome = { ...payload, updatedAt: new Date().toISOString() };
         } else {
           delete nextMeta.outcome;
         }
         run.meta = nextMeta;
+      }
+      if (nextRating && payload.topicEditorId) {
+        invalidateApiCache(["/api/topic-editors"]);
+        _topicEditorsLightAt = 0;
       }
       rating = nextRating;
       if (!nextRating) {
@@ -2802,11 +3129,87 @@ function buildWorkOutcomeCard(run, onUpdated) {
     }
   };
 
+  const openEditorPickerPopover = (anchorBtn) => {
+    if (editorPopEl) {
+      closeEditorPop();
+      return;
+    }
+    if (!availableEditors.length) return;
+    const pop = el("div", { class: "wk-outcome-editor-pop", role: "listbox", "aria-label": "选择回流选题主编" });
+    availableEditors.forEach((ed) => {
+      const isAct = ed.id === selectedEditorId;
+      const subParts = [ed.platform, ed.niche].filter(Boolean);
+      pop.appendChild(el("button", {
+        type: "button",
+        role: "option",
+        "aria-selected": String(isAct),
+        class: "wk-outcome-editor-opt" + (isAct ? " is-active" : ""),
+        onClick: () => {
+          closeEditorPop();
+          if (selectedEditorId === ed.id && !userUnlinkedEditor) return;
+          selectedEditorId = ed.id;
+          selectedEditorName = ed.name || ed.id;
+          userUnlinkedEditor = false;
+          void persistEditorBindingOnly(anchorBtn);
+        },
+      },
+        el("span", { class: "wk-outcome-editor-opt-name" }, isAct ? `✓ 🎯 ${ed.name || ed.id}` : `🎯 ${ed.name || ed.id}`),
+        subParts.length ? el("span", { class: "wk-outcome-editor-opt-sub muted" }, subParts.join(" · ")) : null
+      ));
+    });
+    if (selectedEditorId) {
+      pop.appendChild(el("button", {
+        type: "button",
+        class: "wk-outcome-editor-opt is-clear",
+        onClick: () => {
+          closeEditorPop();
+          selectedEditorId = "";
+          selectedEditorName = "";
+          userUnlinkedEditor = true;
+          void persistEditorBindingOnly(anchorBtn);
+        },
+      }, "✕ 暂不回流至选题主编"));
+    }
+
+    document.body.appendChild(pop);
+    const rect = anchorBtn.getBoundingClientRect();
+    const vw = window.innerWidth || 1280;
+    const popW = 248;
+    let left = Math.round(rect.left);
+    if (left + popW > vw - 12) left = Math.max(12, vw - popW - 12);
+    pop.style.width = `${popW}px`;
+    pop.style.left = `${Math.max(12, left)}px`;
+    pop.style.top = `${Math.round(rect.bottom + 5)}px`;
+    editorPopEl = pop;
+
+    const onDocDown = (ev) => {
+      if (!anchorBtn.isConnected || (!pop.contains(ev.target) && !anchorBtn.contains(ev.target))) {
+        closeEditorPop();
+      }
+    };
+    const onKey = (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeEditorPop();
+      }
+    };
+    const raf = requestAnimationFrame(() => {
+      document.addEventListener("pointerdown", onDocDown, true);
+      document.addEventListener("keydown", onKey, true);
+    });
+    editorPopCleanup = () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener("pointerdown", onDocDown, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  };
+
   const render = () => {
     clear(card);
-    const curMeta = parseRunMeta(run);
-    const tm = (curMeta && typeof curMeta.topicMeta === "object" && curMeta.topicMeta) ? curMeta.topicMeta : {};
-    const editorName = String(tm.editorName || "").trim();
+    const hitEd = selectedEditorId ? availableEditors.find((e) => e && e.id === selectedEditorId) : null;
+    const activeEditorLabel = String(hitEd?.name || selectedEditorName || "").trim();
 
     const headRight = el("div", { class: "row", style: { gap: "6px", alignItems: "center" } });
     if (rating) {
@@ -2834,6 +3237,29 @@ function buildWorkOutcomeCard(run, onUpdated) {
       ),
       headRight
     ));
+
+    if (availableEditors.length > 0 || activeEditorLabel) {
+      const pillBtn = availableEditors.length > 0
+        ? el("button", {
+            type: "button",
+            class: "wk-outcome-editor-pill" + (selectedEditorId ? " is-linked" : ""),
+            disabled: saving,
+            title: "选择将本次作品实战反馈回流给哪位蒸馏选题主编",
+            onClick: (e) => openEditorPickerPopover(e.currentTarget),
+          },
+            el("span", null, selectedEditorId ? `🎯 ${activeEditorLabel || selectedEditorId}` : "🎯 选择关联主编"),
+            el("span", { class: "muted", "aria-hidden": "true" }, "▾")
+          )
+        : el("span", { class: "wk-outcome-editor-pill is-linked is-static" }, `🎯 ${activeEditorLabel}`);
+
+      card.appendChild(el("div", { class: "wk-outcome-editor-row" },
+        el("span", { class: "wk-outcome-editor-label" }, "回流至主编："),
+        pillBtn,
+        selectedEditorId && rating
+          ? el("span", { class: "wk-outcome-synced-tag" }, "✓ 已入记忆")
+          : null
+      ));
+    }
 
     const segRow = el("div", {
       class: "row",
@@ -2938,23 +3364,17 @@ function buildWorkOutcomeCard(run, onUpdated) {
         )
       ));
     }
-
-    if (editorName) {
-      card.appendChild(el("div", {
-        style: {
-          fontSize: "11.5px",
-          lineHeight: "1.45",
-          color: rating ? "#1e5638" : "var(--ink-muted, #766d62)",
-          paddingTop: "1px",
-        },
-      }, rating
-        ? `✓ 已同步至「${editorName}」实战记忆，下次拍板/蒸馏自动吸收`
-        : `关联选题主编「${editorName}」· 标记实战结果后自动回流至主编记忆`
-      ));
-    }
   };
 
   render();
+  void fetchTopicEditorsLight().then((list) => {
+    const prevCount = availableEditors.length;
+    const prevId = selectedEditorId;
+    applyEditorsList(list);
+    if (card.isConnected && (availableEditors.length !== prevCount || selectedEditorId !== prevId)) {
+      render();
+    }
+  }).catch(() => {});
   return card;
 }
 
@@ -3757,8 +4177,37 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
     };
   }, { canShow: () => doneImages.length > 0 });
 
+  const regionEditBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-accent-soft",
+    title: "框选或打点局部修改错别字、标题数字或多余元素，保留其余画面不变",
+    onClick: () => {
+      const im = doneImages[activeIdx] || doneImages[0];
+      if (!im?.path) return;
+      void openImageRegionEditorModal({
+        imageUrl: versionedLocalImg(im.path, state.imgRev, 1440),
+        refPath: im.path,
+        ratio: parsedRec.ratio || "",
+        parentRunId: run.id || "",
+        defaultModelRef: run.model || "",
+        defaultResolution: parsedRec.resolution || "",
+        title: cleanWorkTitleForStack(run.title) || "作品局部精修",
+        onCompleted: async (res) => {
+          state.imgRev = Date.now();
+          invalidateApiCache(["/api/works"]);
+          invalidateRunDetailCache();
+          await Promise.resolve(onChanged?.());
+          if (res?.runId && stageCol.isConnected) {
+            await mountRun(res.runId, curNavIdx, 0, { isVersionJump: true });
+          }
+        },
+      });
+    },
+  }, "🖌 局部改图 / 改字");
+
   const stageDock = el("div", { class: "wd-dock" },
     el("div", { class: "wd-dock-group" },
+      regionEditBtn,
       copyImgBtn,
       wechatDragBtn,
       remixRecipeBtn,
@@ -3770,6 +4219,7 @@ async function openRunDetail(runId, ctx, onChanged, navCtx = null, initialImgIdx
   const syncImageActionVisibility = () => {
     const hasImgs = doneImages.length > 0;
     const multi = doneImages.length > 1;
+    regionEditBtn.hidden = !hasImgs;
     copyImgBtn.hidden = !hasImgs;
     wechatDragBtn.hidden = !hasImgs;
     if (typeof activitySubmitBtn._syncActivityVisibility === "function") {

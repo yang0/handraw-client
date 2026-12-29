@@ -605,7 +605,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     onClick: () => {
       customRatioOpen = !customRatioOpen;
       syncRatioBar();
-      if (customRatioOpen) customRatioInput.focus();
+      if (customRatioOpen) customRatioInput.focus({ preventScroll: true });
     },
   }, "自定义");
 
@@ -745,7 +745,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     modeSegWrap
   );
   const resGroupNode = el("div", { class: "sc-spec-inline-group is-res" },
-    el("span", { class: "sc-spec-label" }, "分辨"),
+    el("span", { class: "sc-spec-label" }, "画质"),
     resSegWrap
   );
   const modeResRowNode = el("div", { class: "sc-spec-row is-mode-res" },
@@ -849,6 +849,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       closeParamPopover();
     };
     const onKeyDown = (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === "Escape") {
         ev.preventDefault();
         closeParamPopover();
@@ -933,6 +934,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
         closeParamPopover();
       };
       customIn.addEventListener("keydown", (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
         if (ev.key === "Enter") {
           ev.preventDefault();
           applyCustom();
@@ -971,6 +973,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
         onSetSlotDisplayCopy(copyIn.value);
       });
       copyIn.addEventListener("keydown", (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
         if (ev.key === "Enter") {
           ev.preventDefault();
           closeParamPopover();
@@ -1001,7 +1004,7 @@ export function createStudioSidebar(state, catalog, opts = {}) {
 
       popNode.append(head, copyIn, foot);
       requestAnimationFrame(() => {
-        copyIn.focus();
+        copyIn.focus({ preventScroll: true });
         copyIn.select?.();
       });
     });
@@ -1084,21 +1087,28 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     }
     clear(activeParamsBar);
     activeParamsBar.classList.remove("is-minimal");
-    activeParamsBar.classList.toggle("is-slot-linked", Boolean(slotCtx));
+    const showPerSlotSpecs = Boolean(
+      slotCtx && (
+        slotCtx.isMulti ||
+        slotCtx.ratioLocked ||
+        slotCtx.layoutLocked ||
+        Boolean(String(slotCtx.displayCopy || "").trim())
+      )
+    );
+    activeParamsBar.classList.toggle("is-slot-linked", showPerSlotSpecs);
 
     const globalRatio = state.ratio || "3:4";
     const effRatio = slotCtx?.effectiveRatio || globalRatio;
     const ratioName = RATIOS.find(([v]) => v === effRatio)?.[1] || "自定义";
-    const curRes = String(state.resolution || "1k").toUpperCase();
 
-    const scopeBadge = slotCtx
+    const scopeBadge = showPerSlotSpecs && slotCtx
       ? el("span", {
           class: "sc-param-scope-badge",
           title: `${slotCtx.badgeText} · 右侧属性栏与当前选中画面实时联动，点击画幅/图型/文字可直接微调本图`,
         }, slotCtx.badgeText)
       : null;
 
-    const ratioChip = slotCtx && typeof onSetSlotRatio === "function"
+    const ratioChip = showPerSlotSpecs && slotCtx && typeof onSetSlotRatio === "function"
       ? makeParamChip({
           prefix: slotCtx.ratioLocked ? "本图画幅" : "画幅",
           label: effRatio,
@@ -1110,36 +1120,22 @@ export function createStudioSidebar(state, catalog, opts = {}) {
           onClick: (ev) => openRatioPopover(ev.currentTarget, slotCtx),
           onRemove: slotCtx.ratioLocked ? () => onSetSlotRatio("", false) : null,
         })
-      : makeParamChip({
-          prefix: "画幅",
-          label: globalRatio,
-          title: `当前画幅：${ratioName} (${globalRatio})，点击定位左侧底部画幅栏`,
-          spec: true,
-          onClick: () => flashEl(ratioRowNode),
-        });
-
-    const resChip = makeParamChip({
-      prefix: "分辨率",
-      label: curRes,
-      title: `当前分辨率：${curRes}，点击定位左侧底部分辨率栏`,
-      spec: true,
-      onClick: () => flashEl(resGroupNode),
-    });
+      : null;
 
     if (directMode) {
+      if (!showPerSlotSpecs) {
+        activeParamsBar.hidden = true;
+        return;
+      }
       const directChips = [
         scopeBadge,
-        makeParamChip({
-          prefix: "⚡ 直出",
-          label: slotCtx ? "提示词直出" : `${state.directCount || 1} 张`,
-          title: "提示词直出模式",
-          spec: true,
-        }),
         ratioChip,
-        resChip,
       ].filter(Boolean);
-      const strip = el("div", { class: "sc-active-params-list" }, ...directChips);
-      activeParamsBar.appendChild(strip);
+      activeParamsBar.hidden = directChips.length === 0;
+      if (directChips.length) {
+        const strip = el("div", { class: "sc-active-params-list" }, ...directChips);
+        activeParamsBar.appendChild(strip);
+      }
       return;
     }
 
@@ -1147,17 +1143,9 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     if (scopeBadge) chips.push(scopeBadge);
     let manualCount = 0;
 
-    // Core always-active specs: Mode (default 图文) + Ratio (image-linked) + Resolution
-    const curMode = state.mode || "graphic-text";
-    chips.push(makeParamChip({
-      prefix: "模式",
-      label: MODE_LABELS[curMode] || curMode,
-      title: `创作模式：${MODE_LABELS[curMode] || curMode}（点击定位左侧底部模式栏）`,
-      spec: true,
-      onClick: () => flashEl(modeGroupNode),
-    }));
-    chips.push(ratioChip);
-    chips.push(resChip);
+    if (ratioChip) {
+      chips.push(ratioChip);
+    }
 
     // 1. Style(s)
     const s1Obj = state.style ? styles.find((x) => resourceId(x) === state.style) : null;
@@ -1519,6 +1507,11 @@ export function createStudioSidebar(state, catalog, opts = {}) {
       }
     }
 
+    if (!chips.length) {
+      activeParamsBar.hidden = true;
+      return;
+    }
+    activeParamsBar.hidden = false;
     const strip = el("div", { class: "sc-active-params-list" }, ...chips);
     activeParamsBar.appendChild(strip);
 
