@@ -2666,7 +2666,7 @@ func (s *Server) siteWorkCommentCreate(w http.ResponseWriter, r *http.Request) (
 	if body.Text == "" {
 		return nil, bad("评论内容不能为空")
 	}
-	raw, err := s.Site.Send(r.Context(), http.MethodPost, "/api/works/"+url.PathEscape(id)+"/comments", map[string]any{
+	raw, err := s.Site.Send(r.Context(), http.MethodPost, "/api/v1/works/"+url.PathEscape(id)+"/comments", map[string]any{
 		"text": body.Text,
 	})
 	if err != nil {
@@ -2680,9 +2680,18 @@ func (s *Server) siteUserCard(w http.ResponseWriter, r *http.Request) (any, erro
 	if username == "" {
 		return nil, bad("缺少用户名")
 	}
-	raw, err := s.siteGetOptionalAuth(r.Context(), "/api/users/"+url.PathEscape(username)+"/card")
+	cardPath := "/api/users/" + url.PathEscape(username) + "/card"
+	raw, err := s.siteGetOptionalAuth(r.Context(), cardPath)
+	if err != nil && s.Site != nil && s.Site.LoggedIn() {
+		// Upstream web-session-only /card rejects hwt_ client tokens with 403 token_scope_denied;
+		// fall back cleanly to unauthenticated public GET so avatars still load with 0 console errors.
+		if pubRaw, pubErr := s.Site.GetPublic(r.Context(), cardPath); pubErr == nil {
+			return json.RawMessage(pubRaw), nil
+		}
+		return map[string]any{"card": nil, "scopeDenied": true}, nil
+	}
 	if err != nil {
-		return nil, err
+		return map[string]any{"card": nil}, nil
 	}
 	return json.RawMessage(raw), nil
 }
@@ -3429,38 +3438,6 @@ func (s *Server) siteInteractionsLike(w http.ResponseWriter, r *http.Request) (a
 		return nil, err
 	}
 	raw, err := s.Site.Send(r.Context(), http.MethodPost, "/api/interactions/like", body)
-	if err != nil {
-		return nil, err
-	}
-	return json.RawMessage(raw), nil
-}
-
-func (s *Server) siteInteractionsToggle(w http.ResponseWriter, r *http.Request) (any, error) {
-	if s.Site == nil || !s.Site.LoggedIn() {
-		return nil, site.ErrNotLoggedIn
-	}
-	var body struct {
-		TargetType string `json:"targetType"`
-		TargetID   string `json:"targetId"`
-		Action     string `json:"action"`
-	}
-	if err := decode(r, &body); err != nil {
-		return nil, err
-	}
-	body.TargetType = strings.TrimSpace(body.TargetType)
-	body.TargetID = strings.TrimSpace(body.TargetID)
-	body.Action = strings.TrimSpace(body.Action)
-	if body.TargetType == "" || body.TargetID == "" {
-		return nil, bad("缺少目标类型或目标 ID")
-	}
-	payload := map[string]any{
-		"targetType": body.TargetType,
-		"targetId":   body.TargetID,
-	}
-	if body.Action != "" {
-		payload["action"] = body.Action
-	}
-	raw, err := s.Site.Send(r.Context(), http.MethodPost, "/api/interactions/toggle", payload)
 	if err != nil {
 		return nil, err
 	}

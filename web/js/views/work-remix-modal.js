@@ -1,4 +1,4 @@
-import { api, bindLocalImgFallback, bindRemoteImgRetry, clear, closeModal, copyText, el, getCachedApi, inkFeedback, isAuthCanceledError, isLoggedIn, localImg, localRawImg, openAuthPromptModal, openURL, pulseAnchor, remoteThumb, showModal, toast, toWebp } from "../api.js";
+import { api, bindLocalImgFallback, bindRemoteImgRetry, clear, closeModal, copyText, el, getCachedApi, inkFeedback, isAuthCanceledError, isLoggedIn, localImg, localRawImg, openAuthPromptModal, openURL, pulseAnchor, remoteThumb, setAuthState, showModal, toast, toWebp } from "../api.js";
 import { categoryDefaultPrice, getAutoShareSnapshot } from "../autoshare.js";
 
 function absSiteUrl(pathOrUrl, siteBase) {
@@ -1232,6 +1232,7 @@ function createSocialFooter({
     } catch (err) {
       if (isModalClosed() || isAuthCanceledError(err)) return;
       if (isAuthRequiredError(err)) {
+        setAuthState({ loggedIn: false });
         void openAuthPromptModal({ mode: "welcome", allowByok: false });
       } else {
         toast(err?.message || "发送失败");
@@ -1287,8 +1288,9 @@ function createSocialFooter({
     syncLikeUI();
     likeBtn.disabled = true;
     try {
-      const resp = await api("POST", "/api/site/interactions/toggle", {
+      const resp = await api("POST", "/api/site/interactions/like", {
         targetType: kind,
+        id,
         targetId: id,
         action: next ? "set" : "unset",
       }, { skipAuthGate: true });
@@ -1313,6 +1315,7 @@ function createSocialFooter({
       syncLikeUI();
       if (isModalClosed() || isAuthCanceledError(err)) return;
       if (isAuthRequiredError(err)) {
+        setAuthState({ loggedIn: false });
         void openAuthPromptModal({ mode: "welcome", allowByok: false });
       } else {
         toast(err?.message || "点赞失败");
@@ -1380,6 +1383,7 @@ function createSocialFooter({
       syncCollectUI();
       if (isModalClosed() || isAuthCanceledError(err)) return;
       if (isAuthRequiredError(err)) {
+        setAuthState({ loggedIn: false });
         void openAuthPromptModal({ mode: "welcome", allowByok: false });
       } else {
         toast(err?.message || "收藏失败");
@@ -1505,11 +1509,23 @@ function createQuickModalShell(opts = {}) {
   let resizeRaf = 0;
   let cancelExitTransition = null;
 
-  // Author header follow state (persisted across right-pane updates)
+  // Author header follow state & active mounted DOM refs (persisted across right-pane updates)
   let syncedFollowHandle = "";
   let currentFollowState = false;
   let currentFollowHidden = false;
   let resolvedCardAvatar = "";
+  let activeFollowBtn = null;
+  let activeAvatarNode = null;
+  let activeAuthorDisplayName = "手绘创作者";
+  let activeAuthorCleanBase = "https://handraw-style.com";
+  let activeAuthorExplicitAvatar = "";
+
+  const syncActiveFollowUI = () => {
+    if (!activeFollowBtn || !activeFollowBtn.isConnected) return;
+    activeFollowBtn.classList.toggle("is-following", currentFollowState);
+    activeFollowBtn.setAttribute("aria-pressed", currentFollowState ? "true" : "false");
+    activeFollowBtn.textContent = currentFollowState ? "已关注" : "+ 关注";
+  };
 
   const renderAuthorHeader = ({
     authorName = "",
@@ -1524,10 +1540,14 @@ function createQuickModalShell(opts = {}) {
     const displayName = String(authorName || authorUsername || "手绘创作者").trim() || "手绘创作者";
     const handle = String(authorUsername || "").trim();
     const validHandle = handle && handle !== "匿名创作者" ? handle : "";
+    activeAuthorDisplayName = displayName;
+    activeAuthorCleanBase = cleanBase;
+    activeAuthorExplicitAvatar = authorAvatar || "";
     const effectiveAvatar = authorAvatar || resolvedCardAvatar || "";
 
     clear(authorWrap);
     const avatarNode = buildAvatarNode(displayName, effectiveAvatar, cleanBase, "md");
+    activeAvatarNode = avatarNode;
     const profileHref = validHandle ? `${cleanBase}/?view=works&author=${encodeURIComponent(validHandle)}` : "";
     const nameNode = profileHref
       ? el("button", {
@@ -1557,6 +1577,7 @@ function createQuickModalShell(opts = {}) {
     const curUser = getCurrentUsername();
     const isSelf = Boolean(validHandle && curUser && curUser.toLowerCase() === validHandle.toLowerCase());
     if (!validHandle || isSelf || currentFollowHidden) {
+      activeFollowBtn = null;
       clear(followSlot);
       followSlot.hidden = true;
       return;
@@ -1571,12 +1592,7 @@ function createQuickModalShell(opts = {}) {
       class: "hqm-follow-btn" + (currentFollowState ? " is-following" : ""),
       "aria-pressed": currentFollowState ? "true" : "false",
     }, currentFollowState ? "已关注" : "+ 关注");
-
-    const syncFollowBtn = () => {
-      followBtn.classList.toggle("is-following", currentFollowState);
-      followBtn.setAttribute("aria-pressed", currentFollowState ? "true" : "false");
-      followBtn.textContent = currentFollowState ? "已关注" : "+ 关注";
-    };
+    activeFollowBtn = followBtn;
 
     followBtn.addEventListener("click", async () => {
       if (followBtn.disabled) return;
@@ -1587,16 +1603,18 @@ function createQuickModalShell(opts = {}) {
       const prev = currentFollowState;
       const next = !prev;
       currentFollowState = next;
-      syncFollowBtn();
+      syncActiveFollowUI();
       followBtn.disabled = true;
       try {
-        const res = await api("POST", `/api/site/users/${encodeURIComponent(validHandle)}/follow`, { action: "toggle" }, { skipAuthGate: true });
+        const res = await api("POST", `/api/site/users/${encodeURIComponent(validHandle)}/follow`, {
+          action: next ? "follow" : "unfollow",
+        }, { skipAuthGate: true });
         if (closed) return;
         const serverFollow = res?.following ?? res?.isFollowing ?? res?.followed;
         if (typeof serverFollow === "boolean") {
           currentFollowState = serverFollow;
         }
-        syncFollowBtn();
+        syncActiveFollowUI();
         if (currentFollowState) {
           inkFeedback("已关注作者", { anchor: followBtn, tone: "seal" });
         } else {
@@ -1604,10 +1622,14 @@ function createQuickModalShell(opts = {}) {
         }
       } catch (err) {
         currentFollowState = prev;
-        syncFollowBtn();
+        syncActiveFollowUI();
         if (closed || isAuthCanceledError(err)) return;
         if (isAuthRequiredError(err)) {
+          setAuthState({ loggedIn: false });
           void openAuthPromptModal({ mode: "welcome", allowByok: false });
+        } else if (err?.status === 403 || /token_scope_denied|权限/i.test(String(err?.message || err?.code || ""))) {
+          toast("请前往创作者网页主页完成关注");
+          if (profileHref) openURL(profileHref);
         } else {
           toast(err?.message || "操作失败");
         }
@@ -1620,7 +1642,7 @@ function createQuickModalShell(opts = {}) {
     followSlot.hidden = false;
     followSlot.appendChild(followBtn);
 
-    if (isLoggedIn() && syncedFollowHandle !== validHandle) {
+    if (syncedFollowHandle !== validHandle) {
       syncedFollowHandle = validHandle;
       void api("GET", `/api/site/users/${encodeURIComponent(validHandle)}/card`, undefined, {
         skipAuthGate: true,
@@ -1631,22 +1653,26 @@ function createQuickModalShell(opts = {}) {
           if (closed || syncedFollowHandle !== validHandle) return;
           const u = cardRes?.user || cardRes?.card || cardRes;
           if (!u || typeof u !== "object") return;
-          if (u.isSelf || u.isMe) {
+          if (u.isSelf || u.isMe || cardRes?.isSelf || cardRes?.isMe) {
             currentFollowHidden = true;
+            activeFollowBtn = null;
             clear(followSlot);
             followSlot.hidden = true;
             return;
           }
-          const serverFollow = u.following ?? u.isFollowing ?? u.followed;
+          const serverFollow = u.following ?? u.isFollowing ?? u.followed ?? cardRes?.following ?? cardRes?.isFollowing ?? cardRes?.followed;
           if (typeof serverFollow === "boolean") {
             currentFollowState = serverFollow;
-            syncFollowBtn();
+            syncActiveFollowUI();
           }
-          const cardAv = u.avatar || u.avatarUrl || u.authorAvatar || "";
-          if (cardAv && !effectiveAvatar) {
+          const cardAv = u.avatar || u.avatarUrl || u.authorAvatar || cardRes?.avatar || cardRes?.avatarUrl || "";
+          if (cardAv && !activeAuthorExplicitAvatar) {
             resolvedCardAvatar = cardAv;
-            const nextAv = buildAvatarNode(displayName, cardAv, cleanBase, "md");
-            if (avatarNode.isConnected) avatarNode.replaceWith(nextAv);
+            if (activeAvatarNode && activeAvatarNode.isConnected) {
+              const nextAv = buildAvatarNode(activeAuthorDisplayName, cardAv, activeAuthorCleanBase, "md");
+              activeAvatarNode.replaceWith(nextAv);
+              activeAvatarNode = nextAv;
+            }
           }
         })
         .catch(() => {});

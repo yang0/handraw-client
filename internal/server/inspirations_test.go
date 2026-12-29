@@ -1410,12 +1410,12 @@ func TestSiteSocialProxyRoutes(t *testing.T) {
 	var lastCommentText string
 	var cardAuthHeaders []string
 	var followActions []string
-	var togglePayload map[string]any
+	rejectAuthCard := false
 
 	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/works/work_42/comments":
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/works/work_42/comments":
 			var body struct {
 				Text string `json:"text"`
 			}
@@ -1434,11 +1434,18 @@ func TestSiteSocialProxyRoutes(t *testing.T) {
 			auth := r.Header.Get("Authorization")
 			mu.Lock()
 			cardAuthHeaders = append(cardAuthHeaders, auth)
+			reject := rejectAuthCard && auth != ""
 			mu.Unlock()
+			if reject {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": "token_scope_denied"})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ok":        true,
 				"username":  "alice_art",
 				"following": auth != "",
+				"avatarUrl": "/uploads/alice.webp",
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/users/alice_art/follow":
 			var body map[string]any
@@ -1452,20 +1459,6 @@ func TestSiteSocialProxyRoutes(t *testing.T) {
 				"username":  "alice_art",
 				"action":    act,
 				"following": act != "unfollow",
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/interactions/toggle":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			togglePayload = body
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"ok":         true,
-				"targetType": body["targetType"],
-				"targetId":   body["targetId"],
-				"action":     body["action"],
-				"active":     true,
-				"count":      7,
 			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -1482,7 +1475,7 @@ func TestSiteSocialProxyRoutes(t *testing.T) {
 	_ = secrets.Delete(secrets.SiteToken)
 	t.Cleanup(func() { _ = secrets.Delete(secrets.SiteToken) })
 
-	// 1. Logged-out: 3 auth-required routes must return 401
+	// 1. Logged-out: auth-required routes must return 401
 	recCmtUnauth := doReq(t, h, srv.Token, http.MethodPost, "/api/site/works/work_42/comments", map[string]any{"text": "赞"})
 	if recCmtUnauth.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for logged-out work comment, got %d %s", recCmtUnauth.Code, recCmtUnauth.Body.String())
@@ -1490,14 +1483,6 @@ func TestSiteSocialProxyRoutes(t *testing.T) {
 	recFollowUnauth := doReq(t, h, srv.Token, http.MethodPost, "/api/site/users/alice_art/follow", nil)
 	if recFollowUnauth.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for logged-out user follow, got %d %s", recFollowUnauth.Code, recFollowUnauth.Body.String())
-	}
-	recToggleUnauth := doReq(t, h, srv.Token, http.MethodPost, "/api/site/interactions/toggle", map[string]any{
-		"targetType": "work",
-		"targetId":   "work_42",
-		"action":     "like",
-	})
-	if recToggleUnauth.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for logged-out interaction toggle, got %d %s", recToggleUnauth.Code, recToggleUnauth.Body.String())
 	}
 
 	// 2. Logged-out: GET /api/site/users/{username}/card uses optional auth (public GET succeeds)
@@ -1519,9 +1504,16 @@ func TestSiteSocialProxyRoutes(t *testing.T) {
 		mu.Unlock()
 		t.Fatalf("unexpected card auth headers: %#v", cardAuthHeaders)
 	}
+	rejectAuthCard = true
 	mu.Unlock()
 
-	// 4. Logged-in: POST /api/site/works/{id}/comments rejects empty text and forwards valid comment
+	// 3b. Logged-in with 403 token_scope_denied on /card falls back cleanly to public GET (200 OK)
+	recCardFallback := doReq(t, h, srv.Token, http.MethodGet, "/api/site/users/alice_art/card", nil)
+	if recCardFallback.Code != http.StatusOK || !strings.Contains(recCardFallback.Body.String(), `"/uploads/alice.webp"`) {
+		t.Fatalf("expected 200 public fallback on token_scope_denied, got %d %s", recCardFallback.Code, recCardFallback.Body.String())
+	}
+
+	// 4. Logged-in: POST /api/site/works/{id}/comments rejects empty text and forwards to /api/v1/works/{id}/comments
 	recCmtEmpty := doReq(t, h, srv.Token, http.MethodPost, "/api/site/works/work_42/comments", map[string]any{"text": "   "})
 	if recCmtEmpty.Code != http.StatusBadRequest || !strings.Contains(recCmtEmpty.Body.String(), "评论内容不能为空") {
 		t.Fatalf("expected 400 评论内容不能为空, got %d %s", recCmtEmpty.Code, recCmtEmpty.Body.String())
@@ -1550,26 +1542,6 @@ func TestSiteSocialProxyRoutes(t *testing.T) {
 	if len(followActions) != 2 || followActions[0] != "toggle" || followActions[1] != "unfollow" {
 		mu.Unlock()
 		t.Fatalf("unexpected follow actions forwarded: %#v", followActions)
-	}
-	mu.Unlock()
-
-	// 6. Logged-in: POST /api/site/interactions/toggle rejects missing target fields and forwards valid payload
-	recToggleBad := doReq(t, h, srv.Token, http.MethodPost, "/api/site/interactions/toggle", map[string]any{"action": "like"})
-	if recToggleBad.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for missing targetType/targetId, got %d %s", recToggleBad.Code, recToggleBad.Body.String())
-	}
-	recToggleOK := doReq(t, h, srv.Token, http.MethodPost, "/api/site/interactions/toggle", map[string]any{
-		"targetType": "work",
-		"targetId":   "work_42",
-		"action":     "like",
-	})
-	if recToggleOK.Code != http.StatusOK || !strings.Contains(recToggleOK.Body.String(), `"count":7`) {
-		t.Fatalf("expected 200 for interaction toggle, got %d %s", recToggleOK.Code, recToggleOK.Body.String())
-	}
-	mu.Lock()
-	if togglePayload["targetType"] != "work" || togglePayload["targetId"] != "work_42" || togglePayload["action"] != "like" {
-		mu.Unlock()
-		t.Fatalf("unexpected toggle payload forwarded: %#v", togglePayload)
 	}
 	mu.Unlock()
 }
