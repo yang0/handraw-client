@@ -1,7 +1,7 @@
 import { api, bindRemoteImgRetry, clear, el, inkFeedback, isLoggedIn, localImg, onEvent, openAuthPromptModal, openURL, remoteThumb, toast } from "../api.js";
 import { mountSlotPanels } from "../plugins-host.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
-import { openInspirationRemixModal, openWorkRemixModal } from "./work-remix-modal.js";
+import { openInspirationRemixModal, openWorkRemixModal, preheatInspirationDetail, preheatWorkDetail } from "./work-remix-modal.js";
 import { mountBriefingView } from "./viral-briefing.js";
 import { createHomeActivityBanner, getCachedActiveActivity, loadSiteActivities } from "../activity-submit.js";
 
@@ -59,6 +59,19 @@ function discoveryCard(item, siteBase, ctx) {
   const isInsp = item.kind === "inspiration";
   const rawSummary = item.summary || (isInsp && Array.isArray(item.tags) && item.tags.length ? item.tags.map((t) => `#${t}`).join(" ") : "");
   const summary = rawSummary.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 110);
+  let cardEl = null;
+  const buildOriginOpts = () => {
+    const originEl = image || cardEl;
+    const previewImgUrl = image?.currentSrc || image?.getAttribute("src") || "";
+    const natAr = (image && image.naturalWidth > 0 && image.naturalHeight > 0)
+      ? (image.naturalWidth / image.naturalHeight)
+      : (Number(item.aspectRatio) || 0);
+    return {
+      originEl,
+      previewImgUrl,
+      aspectRatio: natAr > 0 ? natAr : undefined,
+    };
+  };
   const openCard = (event) => {
     event.preventDefault();
     if (item.kind === "work" && item.id) {
@@ -68,13 +81,17 @@ function discoveryCard(item, siteBase, ctx) {
         href: item.href,
         image: absImageUrl,
         siteBase,
+        ...buildOriginOpts(),
       });
       return;
     }
     if (isInsp && item.id) {
       openInspirationRemixModal(item.id, ctx, {
         title: item.title,
+        author: item.author,
+        image: absImageUrl,
         siteBase,
+        ...buildOriginOpts(),
       });
       return;
     }
@@ -101,7 +118,10 @@ function discoveryCard(item, siteBase, ctx) {
         class: "btn btn-sm btn-primary",
         onClick: () => openInspirationRemixModal(item.id, ctx, {
           title: item.title,
+          author: item.author,
+          image: absImageUrl,
           siteBase,
+          ...buildOriginOpts(),
         }),
       }, "💡 查看灵感 / 做同款")
     );
@@ -141,6 +161,7 @@ function discoveryCard(item, siteBase, ctx) {
           href: item.href,
           image: absImageUrl,
           siteBase,
+          ...buildOriginOpts(),
         }),
       }, "✨ 做同款"),
       item.extraWorkCount > 0 && item.moreHref
@@ -152,7 +173,35 @@ function discoveryCard(item, siteBase, ctx) {
         : null
     );
   }
-  return el("article", { class: "style-card discover-card discover-" + item.kind }, primary, footer);
+  cardEl = el("article", { class: "style-card discover-card discover-" + item.kind }, primary, footer);
+  if ((item.kind === "work" || isInsp) && item.id) {
+    let preheatTimer = null;
+    const startPreheat = () => {
+      if (preheatTimer) clearTimeout(preheatTimer);
+      preheatTimer = setTimeout(() => {
+        preheatTimer = null;
+        if (!cardEl.isConnected) return;
+        if (item.kind === "work") {
+          preheatWorkDetail(item.id, { image: absImageUrl, siteBase });
+        } else {
+          preheatInspirationDetail(item.id, { image: absImageUrl, siteBase });
+        }
+      }, 60);
+    };
+    const cancelPreheat = () => {
+      if (preheatTimer) {
+        clearTimeout(preheatTimer);
+        preheatTimer = null;
+      }
+    };
+    cardEl.addEventListener("pointerenter", startPreheat);
+    cardEl.addEventListener("pointerleave", cancelPreheat);
+    cardEl.addEventListener("focusin", startPreheat);
+    cardEl.addEventListener("focusout", (e) => {
+      if (!cardEl.contains(e.relatedTarget)) cancelPreheat();
+    });
+  }
+  return cardEl;
 }
 
 function mountDiscovery(root, initialBase, ctx) {

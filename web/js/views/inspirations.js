@@ -1,7 +1,7 @@
 import { api, bindIntentPrefetch, bindRemoteImgRetry, canSoftRefreshView, clear, closeModal, copyText, el, getCachedApi, inkFeedback, isLoggedIn, localImg, onEvent, openURL, prefetchApi, pulseAnchor, remoteThumb, showModal, toast } from "../api.js";
 import { createAutoShareMicroPill, createSectionAutoShareToggle } from "../autoshare.js";
 import { createCardSizeSwitcher, masonry } from "../masonry.js";
-import { openBatchShareInspirationsModal, openInspirationRemixModal, openShareInspirationModal } from "./work-remix-modal.js";
+import { openBatchShareInspirationsModal, openInspirationRemixModal, openShareInspirationModal, preheatInspirationDetail } from "./work-remix-modal.js";
 import { openLayoutEditorModal, openStyleEditorModal } from "./resource-editor.js";
 import { openPromptPackMarketModal, renderPromptPacksTab } from "./prompt-packs.js";
 
@@ -4561,26 +4561,38 @@ async function renderPlazaTab(stage, ctx) {
           },
         }, "✕") : null;
 
+        const thumbImgEl = imgUrl
+          ? bindRemoteImgRetry(el("img", { class: "style-thumb", src: remoteThumb(imgUrl, 480), alt: it.title || "", loading: "lazy", decoding: "async" }))
+          : null;
+
         cardEl = el("article", {
           class: "style-card insp-card",
           dataset: { plazaId: it.id, plazaNsfw: it.isNsfw ? "1" : "0" },
-          onClick: () => openInspirationRemixModal(it.id, ctx, {
-            title: it.title,
-            siteBase,
-            onUnlocked: loadPlaza,
-            onHiddenChanged: (hid, isHidden) => {
-              if (isHidden) plazaHiddenSet.add(String(hid));
-              else plazaHiddenSet.delete(String(hid));
-              syncFilterToolLabels();
-              plazaMemoryCache.clear();
-              loadPlaza();
-            },
-          }),
+          onClick: () => {
+            const natAr = (thumbImgEl && thumbImgEl.naturalWidth > 0 && thumbImgEl.naturalHeight > 0)
+              ? (thumbImgEl.naturalWidth / thumbImgEl.naturalHeight)
+              : (Number(it.aspectRatio) || 0);
+            openInspirationRemixModal(it.id, ctx, {
+              title: it.title,
+              author: it.authorName || it.sourceAuthor || "",
+              image: imgUrl,
+              siteBase,
+              originEl: thumbImgEl || cardEl,
+              previewImgUrl: thumbImgEl?.currentSrc || thumbImgEl?.getAttribute("src") || "",
+              aspectRatio: natAr > 0 ? natAr : undefined,
+              onUnlocked: loadPlaza,
+              onHiddenChanged: (hid, isHidden) => {
+                if (isHidden) plazaHiddenSet.add(String(hid));
+                else plazaHiddenSet.delete(String(hid));
+                syncFilterToolLabels();
+                plazaMemoryCache.clear();
+                loadPlaza();
+              },
+            });
+          },
         },
           hideBtn,
-          imgUrl
-            ? bindRemoteImgRetry(el("img", { class: "style-thumb", src: remoteThumb(imgUrl, 480), alt: it.title || "", loading: "lazy", decoding: "async" }))
-            : null,
+          thumbImgEl,
           el("div", { class: "style-body" },
             el("div", { class: "row", style: { justifyContent: "space-between", gap: "4px", flexWrap: "wrap" } },
               el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } },
@@ -4598,6 +4610,29 @@ async function renderPlazaTab(stage, ctx) {
             el("div", { class: "insp-social-actions" }, likeBtn, favBtn)
           )
         );
+        if (it.id) {
+          let preheatTimer = null;
+          const startPreheat = () => {
+            if (preheatTimer) clearTimeout(preheatTimer);
+            preheatTimer = setTimeout(() => {
+              preheatTimer = null;
+              if (!cardEl.isConnected) return;
+              preheatInspirationDetail(it.id, { image: imgUrl, siteBase });
+            }, 60);
+          };
+          const cancelPreheat = () => {
+            if (preheatTimer) {
+              clearTimeout(preheatTimer);
+              preheatTimer = null;
+            }
+          };
+          cardEl.addEventListener("pointerenter", startPreheat);
+          cardEl.addEventListener("pointerleave", cancelPreheat);
+          cardEl.addEventListener("focusin", startPreheat);
+          cardEl.addEventListener("focusout", (e) => {
+            if (!cardEl.contains(e.relatedTarget)) cancelPreheat();
+          });
+        }
         return cardEl;
     };
 
