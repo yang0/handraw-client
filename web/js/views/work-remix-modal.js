@@ -33,13 +33,30 @@ function renderInsufficientCreditsBanner({
     if (isClosed?.() || !host.isConnected) return;
     clear(host);
     const shortfall = points !== null
-      ? Math.max(1, Number(data.shortfallPoints || (price - points)))
+      ? Math.max(0, price - points)
       : Math.max(1, Number(data.shortfallPoints || price));
-    const shortfallCents = Number(data.shortfallCents || shortfall * 10);
-    const canCashCover = Boolean(
-      data.canCashCover
-      || (cashBalanceCents !== null && cashBalanceCents >= shortfallCents)
-    );
+    const shortfallCents = points !== null
+      ? shortfall * 10
+      : Number(data.shortfallCents || shortfall * 10);
+
+    if (points !== null && shortfall === 0) {
+      const unlockNowBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm btn-primary",
+        onClick: () => { void onRetryUnlock?.(); },
+      }, `🔓 立即消耗 ${price} 积分解锁`);
+      host.appendChild(el("div", { class: "insp-hook-banner col" },
+        el("strong", null, `当前积分已充足（${points} 积分）`),
+        el("span", { class: "muted" }, `解锁该${kindLabel}需 ${price} 积分，解锁后余 ${points - price} 积分。`),
+        el("div", { class: "insp-hook-actions" }, unlockNowBtn)
+      ));
+      try { host.scrollIntoView({ block: "nearest" }); } catch {}
+      return;
+    }
+
+    const canCashCover = cashBalanceCents !== null
+      ? cashBalanceCents >= shortfallCents
+      : Boolean(data.canCashCover);
 
     const summaryText = points !== null
       ? `当前 ${points} 积分，解锁该${kindLabel}需 ${price} 积分，还差 ${shortfall} 积分。`

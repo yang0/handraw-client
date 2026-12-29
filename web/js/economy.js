@@ -9,6 +9,11 @@ function hasOpenModal() {
   return Boolean(document.querySelector("dialog[open], .modal-backdrop"));
 }
 
+function shouldUseStackedModal(stacked) {
+  if (typeof document !== "undefined" && !document.getElementById("app-dialog")) return true;
+  return Boolean(stacked === true || (stacked !== false && hasOpenModal()));
+}
+
 export function formatYuanCents(cents) {
   const n = Number(cents || 0);
   if (!Number.isFinite(n)) return "¥0.00";
@@ -405,8 +410,8 @@ export function economySyncHint(eco) {
  * switch back to 1K free quota (#190) or stacked wallet recharge-and-resume (#982).
  */
 export function maybeHandleInsufficientCashError(err, { resolution = "", onSwitchTo1k = null, onRetry = null, stacked = undefined } = {}) {
-  const code = String(err?.code || err?.lastErrorCode || err?.pauseErrorCode || "").toLowerCase();
-  const msg = String(err?.message || err?.lastError || err?.pauseReason || (typeof err === "string" ? err : ""));
+  const code = String(err?.code || err?.lastErrorCode || err?.pauseErrorCode || err?.errorCode || "").toLowerCase();
+  const msg = String(err?.message || err?.lastError || err?.pauseReason || err?.error || (typeof err === "string" ? err : ""));
   const status = Number(err?.status || 0);
   if (
     code !== "insufficient_cash"
@@ -420,6 +425,7 @@ export function maybeHandleInsufficientCashError(err, { resolution = "", onSwitc
   const data = (err?.data && typeof err.data === "object" ? err.data : null)
     || (err?.lastErrorExtra && typeof err.lastErrorExtra === "object" ? err.lastErrorExtra : null)
     || (err?.pauseErrorExtra && typeof err.pauseErrorExtra === "object" ? err.pauseErrorExtra : null)
+    || (err?.errorExtra && typeof err.errorExtra === "object" ? err.errorExtra : null)
     || {};
   const effRes = String(data.resolution || resolution || "").toLowerCase();
   const resUpper = effRes ? effRes.toUpperCase() : "";
@@ -476,7 +482,7 @@ export function maybeHandleInsufficientCashError(err, { resolution = "", onSwitc
       },
     }, free1kKnown && free1k > 0 ? "切回 1K 免费生成" : "切回 1K 生成"));
   }
-  const useStacked = Boolean(stacked === true || (stacked !== false && hasOpenModal()));
+  const useStacked = shouldUseStackedModal(stacked);
   dlg = useStacked ? showStackedModal(title, body, actions) : showModal(title, body, actions);
   return true;
 }
@@ -639,7 +645,7 @@ function openPreflightCashNoticeModal({
     },
   }, "去充值余额");
 
-  const useStacked = Boolean(stacked === true || (stacked !== false && hasOpenModal()));
+  const useStacked = shouldUseStackedModal(stacked);
   dlg = useStacked
     ? showStackedModal("余额提醒", body, [cancelBtn, tryBtn, topupBtn])
     : showModal("余额提醒", body, [cancelBtn, tryBtn, topupBtn]);
@@ -678,9 +684,11 @@ export function preflightGeneratePermissions(opts = {}) {
     ? onUnlocked
     : (typeof onReady === "function" ? onReady : null);
   const checkItems = buildPreflightItems(items, styleIds, layoutIds);
-  const isSite = effectiveModel.startsWith("site:");
+  // Empty modelRef resolves to the server's default website model (#982 P0-2).
+  const explicitSite = effectiveModel.startsWith("site:");
+  const explicitThirdParty = Boolean(effectiveModel && !explicitSite);
 
-  if (!isSite) {
+  if (explicitThirdParty) {
     const siteOnly = findSiteModelOnlyAssets(checkItems, styles, layouts);
     if (siteOnly.length > 0) {
       const first = siteOnly[0];
@@ -699,7 +707,7 @@ export function preflightGeneratePermissions(opts = {}) {
         )
       );
       const okBtn = el("button", { type: "button", class: "btn btn-primary", onClick: closeSelf }, "我知道了");
-      const useStacked = Boolean(stacked === true || (stacked !== false && hasOpenModal()));
+      const useStacked = shouldUseStackedModal(stacked);
       dlg = useStacked
         ? showStackedModal("需切换为网站生图模型", body, [okBtn])
         : showModal("需切换为网站生图模型", body, [okBtn]);
@@ -709,7 +717,8 @@ export function preflightGeneratePermissions(opts = {}) {
   }
 
   const effectiveLoggedIn = typeof loggedIn === "boolean" ? loggedIn : isLoggedIn();
-  if (!effectiveLoggedIn) {
+  const protectedAssets = explicitSite ? [] : findSiteModelOnlyAssets(checkItems, styles, layouts);
+  if (!effectiveLoggedIn && (explicitSite || protectedAssets.length > 0)) {
     void openAuthPromptModal({
       mode: "feature",
       featureName: "使用手绘风网站模型生图",
@@ -883,6 +892,10 @@ export function openBatchUnlockModal(arg1 = {}, arg2 = {}) {
   const finishCallback = typeof onUnlocked === "function"
     ? onUnlocked
     : (typeof onReady === "function" ? onReady : (typeof onRetry === "function" ? onRetry : null));
+  const cleanActionLabel = String(actionLabel || "继续生成")
+    .trim()
+    .replace(/^解锁并\s*/, "")
+    .replace(/^解锁$/, "继续") || "继续生成";
 
   const seenCodes = new Set();
   const list = [];
@@ -1091,8 +1104,8 @@ export function openBatchUnlockModal(arg1 = {}, arg2 = {}) {
       if (!closed) closeSelf();
       toast(
         list.length > 1
-          ? `已解锁 ${list.length} 项收费资源，正在自动${actionLabel}…`
-          : `已解锁《${list[0].name}》，正在自动${actionLabel}…`
+          ? `已解锁 ${list.length} 项收费资源，正在自动${cleanActionLabel}…`
+          : `已解锁《${list[0].name}》，正在自动${cleanActionLabel}…`
       );
       if (typeof finishCallback === "function") {
         finishCallback(allCodes);
@@ -1133,8 +1146,8 @@ export function openBatchUnlockModal(arg1 = {}, arg2 = {}) {
     const info = getCaseMode();
 
     introEl.textContent = single
-      ? `当前使用了需积分解锁的${single.kind === "layout" ? "图型" : "画风"}，解锁后可立即${actionLabel}：`
-      : `当前包含 ${remaining.length} 项尚未解锁的收费资源，共需 ${info.totalCost} 积分，解锁后可立即${actionLabel}：`;
+      ? `当前使用了需积分解锁的${single.kind === "layout" ? "图型" : "画风"}，解锁后可立即${cleanActionLabel}：`
+      : `当前包含 ${remaining.length} 项尚未解锁的收费资源，共需 ${info.totalCost} 积分，解锁后可立即${cleanActionLabel}：`;
 
     renderRows();
     renderNotice();
@@ -1194,7 +1207,7 @@ export function openBatchUnlockModal(arg1 = {}, arg2 = {}) {
   };
 
   renderAll();
-  const useStacked = Boolean(stacked === true || (stacked !== false && hasOpenModal()));
+  const useStacked = shouldUseStackedModal(stacked);
   const modalOpts = {
     className: "modal-econ-unlock",
     onClose: () => { closed = true; },
@@ -1245,6 +1258,7 @@ function normalizePermissionErrorInput(errOrJob) {
   const data = (errOrJob.data && typeof errOrJob.data === "object" ? errOrJob.data : null)
     || (errOrJob.lastErrorExtra && typeof errOrJob.lastErrorExtra === "object" ? errOrJob.lastErrorExtra : null)
     || (errOrJob.pauseErrorExtra && typeof errOrJob.pauseErrorExtra === "object" ? errOrJob.pauseErrorExtra : null)
+    || (errOrJob.errorExtra && typeof errOrJob.errorExtra === "object" ? errOrJob.errorExtra : null)
     || {};
   const status = Number(errOrJob.status || data.status || 0);
   return { code, message, data, status };
@@ -1543,7 +1557,7 @@ export async function openWallet(arg1 = "https://handraw-style.com/?view=wallet"
   );
   root.append(loadingView);
 
-  const useStacked = Boolean(opts.stacked === true || (opts.stacked !== false && hasOpenModal()));
+  const useStacked = shouldUseStackedModal(opts.stacked);
   const modalOpts = {
     className: "modal-wallet-recharge",
     onClose() {

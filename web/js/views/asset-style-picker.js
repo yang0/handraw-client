@@ -197,6 +197,8 @@ export function createStyleCoverButton({
   const getValue = () => cur;
   wrap.setValue = setValue;
   wrap.getValue = getValue;
+  wrap.click = () => btn.click();
+  wrap.focus = (opts) => btn.focus(opts);
   btn.setValue = setValue;
   btn.getValue = getValue;
   Object.defineProperty(wrap, "disabled", {

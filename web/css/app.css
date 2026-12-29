@@ -29813,6 +29813,13 @@ html.hqm-modal-open .main::-webkit-scrollbar {
 .econ-unlock-item.is-done {
   opacity: 0.78;
 }
+.modal-econ-unlock .econ-unlock-item .badge-accent {
+  color: #8f2d19;
+  background: #f9ebe2;
+  background: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  border: 1px solid #e7c3b2;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+}
 
 .econ-unlock-notice {
   padding: 8px 11px;
@@ -29966,12 +29973,19 @@ html.hqm-modal-open .main::-webkit-scrollbar {
   border-color: color-mix(in srgb, #e0983b 36%, var(--line));
 }
 :root[data-color-scheme="dark"] .ak-style-lock-badge,
-:root[data-color-scheme="dark"] .make-image-picker-lock-badge {
+:root[data-color-scheme="dark"] .make-image-picker-lock-badge,
+:root[data-color-scheme="dark"] .modal-econ-unlock .econ-unlock-item .badge-accent {
   color: #ffd3c2;
   background: #3a231c;
   background: color-mix(in srgb, var(--accent) 20%, var(--surface));
   border-color: #6b3b2c;
   border-color: color-mix(in srgb, var(--accent) 38%, transparent);
+}
+:root[data-color-scheme="dark"] .ak-style-unlock-btn,
+:root[data-color-scheme="dark"] .make-image-picker-unlock-btn {
+  background: #b93f24;
+  border-color: #b93f24;
+  color: #fffdf9;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -29998,12 +30012,19 @@ html.hqm-modal-open .main::-webkit-scrollbar {
     border-color: color-mix(in srgb, #e0983b 36%, var(--line));
   }
   :root:not([data-color-scheme="light"]) .ak-style-lock-badge,
-  :root:not([data-color-scheme="light"]) .make-image-picker-lock-badge {
+  :root:not([data-color-scheme="light"]) .make-image-picker-lock-badge,
+  :root:not([data-color-scheme="light"]) .modal-econ-unlock .econ-unlock-item .badge-accent {
     color: #ffd3c2;
     background: #3a231c;
     background: color-mix(in srgb, var(--accent) 20%, var(--surface));
     border-color: #6b3b2c;
     border-color: color-mix(in srgb, var(--accent) 38%, transparent);
+  }
+  :root:not([data-color-scheme="light"]) .ak-style-unlock-btn,
+  :root:not([data-color-scheme="light"]) .make-image-picker-unlock-btn {
+    background: #b93f24;
+    border-color: #b93f24;
+    color: #fffdf9;
   }
 }
 
