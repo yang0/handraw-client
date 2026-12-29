@@ -653,7 +653,24 @@ func readOriginalChapterText(projectAbs, chapterKey string) (title string, body 
 
 func (s *Server) listAllNovelStudioProjectSummaries() []map[string]any {
 	st := settings.Get()
-	dirs := dedupeVaultDirs(append([]string{st.NovelProjectDir}, st.NovelProjectDirs...))
+	rawDirs := append([]string{st.NovelProjectDir}, st.NovelProjectDirs...)
+	// Also auto-discover valid novel projects stored under <worksDir>/小说项目/*/novel.json
+	// so existing projects remain visible after worksDir migration or settings reset (#984).
+	if worksDir := strings.TrimSpace(st.WorksDir); worksDir != "" {
+		defaultRoot := filepath.Join(worksDir, "小说项目")
+		if entries, err := os.ReadDir(defaultRoot); err == nil {
+			for _, ent := range entries {
+				if !ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+					continue
+				}
+				cand := filepath.Join(defaultRoot, ent.Name())
+				if stInfo, sErr := os.Stat(filepath.Join(cand, novelStudioManifestFile)); sErr == nil && !stInfo.IsDir() {
+					rawDirs = append(rawDirs, cand)
+				}
+			}
+		}
+	}
+	dirs := dedupeVaultDirs(rawDirs)
 	out := make([]map[string]any, 0, len(dirs))
 	for _, d := range dirs {
 		if d == "" {

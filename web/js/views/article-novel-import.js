@@ -735,7 +735,9 @@ export async function openNovelImportModal({
           class: "btn btn-primary",
           disabled: keptCnt === 0,
           onClick: () => void commitImport(),
-        }, st.willIndex && !st.forceMaterialize ? `确认导入（索引 ${keptCnt} 章）` : `确认导入到文章（${keptCnt} 章）`)
+        }, st.willIndex && !st.forceMaterialize
+          ? `确认导入（索引 ${keptCnt} 章）`
+          : (novelStudioMode ? `确认导入到小说工坊（${keptCnt} 章）` : `确认导入到文章（${keptCnt} 章）`))
       )
     );
 

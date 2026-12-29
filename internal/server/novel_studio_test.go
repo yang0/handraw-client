@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/yang0/handraw-client/internal/settings"
 )
 
 func TestNovelStudioFullLifecycle(t *testing.T) {
@@ -662,6 +664,57 @@ func TestNovelStudioFourFormatsPersistenceAndPrompt(t *testing.T) {
 	meta, _, _ := parseSimpleYAMLFrontmatter(string(rawSaved))
 	if meta["format"] != "script_triangle" || meta["narrativePov"] != "third_person" {
 		t.Fatalf("expected manual save to preserve format/narrativePov frontmatter, got %+v", meta)
+	}
+}
+
+func TestNovelStudioAutoDiscoversDefaultWorksProjects(t *testing.T) {
+	srv, cancel := setupTestServer(t, "")
+	defer cancel()
+	h := srv.Handler()
+
+	// Create a valid novel project folder directly inside <worksDir>/小说项目 without registering it in settings.
+	worksDir := settings.Get().WorksDir
+	bookDir := filepath.Join(worksDir, "小说项目", "自动发现测试小说")
+	if err := os.MkdirAll(bookDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := &NovelStudioManifest{
+		SchemaVersion:    1,
+		Title:            "自动发现测试小说",
+		ActiveAdaptation: novelStudioDefaultAdaptation,
+	}
+	if err := saveNovelStudioManifest(bookDir, manifest); err != nil {
+		t.Fatal(err)
+	}
+	// Ensure settings has no registered novel project dirs.
+	_, _ = settings.Update(func(s *settings.Settings) error {
+		s.NovelProjectDir = ""
+		s.NovelProjectDirs = nil
+		return nil
+	})
+
+	rr := doReq(t, h, srv.Token, "GET", "/api/novel-studio/projects", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/novel-studio/projects -> %d: %s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		Items []struct {
+			Dir   string `json:"dir"`
+			Title string `json:"title"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, it := range out.Items {
+		if sameVaultPath(it.Dir, bookDir) && it.Title == "自动发现测试小说" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected auto-discovered novel project %q in items=%+v", bookDir, out.Items)
 	}
 }
 
