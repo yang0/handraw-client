@@ -154,6 +154,7 @@ export function renderNovelReader(host, {
   host.appendChild(root);
 
   const onKeydown = (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (editingOriginal) return;
     if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); onPrev?.(); }
     else if (e.altKey && e.key === "ArrowRight") { e.preventDefault(); onNext?.(); }
@@ -269,7 +270,7 @@ export function renderNovelReader(host, {
           }, fm.copyLabel);
         })() : null,
         el("button", { type: "button", class: "btn btn-sm", onClick: () => onGoRewrite?.() }, "✍️ 改写本章"),
-        el("button", { type: "button", class: "btn btn-sm btn-primary", "data-make-comic": "1", onClick: () => onTurnComic?.() }, chapterData.adaptationMeta?.canvasId ? "继续制作" : "制作漫画")
+        el("button", { type: "button", class: "btn btn-sm btn-primary", "data-make-comic": "1", onClick: () => onTurnComic?.() }, chapterData.adaptationMeta?.canvasId ? "继续画布" : "制作分镜")
       )
     );
 

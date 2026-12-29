@@ -1252,7 +1252,7 @@ export function renderNovelRewrite(host, {
               if (st.dirty && !await saveDraft(true)) return;
               if (!disposed) await onTurnComic?.(() => !disposed && !st.dirty && !st.rewriting);
             },
-          }, chapterData.adaptationMeta?.canvasId ? "继续制作" : "制作漫画")
+          }, chapterData.adaptationMeta?.canvasId ? "继续画布" : "制作分镜")
         )
       )
     );

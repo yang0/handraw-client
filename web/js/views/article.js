@@ -10,7 +10,6 @@ import { openPublishModal } from "./publish-modal.js";
 import { importTempReferenceFile, openReferencePickerModal } from "./ref-picker.js";
 import { createVaultRecallController } from "../vault-recall.js";
 import { openNovelImportModal } from "./article-novel-import.js";
-import { openWriterDistillerModal } from "./writer-distiller.js";
 import { isNovelBookMarkdown, launchChapterToComic, parseFrontmatterQuick, renderNovelBookDashboard } from "./article-novel-book.js";
 import {
   getFileExt,
@@ -44,10 +43,10 @@ export async function renderArticle(root, ctx, params = {}) {
   const host = studioMount(root);
 
   const SHOW_HIDDEN_KEY = "handraw_article_show_hidden";
-  let showHiddenFiles = true;
+  let showHiddenFiles = false;
   try {
     const savedHidden = localStorage.getItem(SHOW_HIDDEN_KEY);
-    if (savedHidden === "0" || savedHidden === "false") showHiddenFiles = false;
+    if (savedHidden === "1" || savedHidden === "true") showHiddenFiles = true;
   } catch {}
   const vaultTreeUrl = () => (showHiddenFiles ? "/api/article/vault/tree?hidden=1" : "/api/article/vault/tree");
 
@@ -167,9 +166,16 @@ export async function renderArticle(root, ctx, params = {}) {
   if (!Array.isArray(state.recommendedStyleDetails)) state.recommendedStyleDetails = [];
   if (!state.viewMode || state.viewMode === "editor" || state.viewMode === "source" || state.viewMode === "edgeless" || state.viewMode === "board") state.viewMode = "live";
   if (state.rightDrawerTab === "obsidian") state.rightDrawerTab = "ai";
+  let sidebarBeforePreview = null;
+  let wasPreviewMode = false;
   if (state.editorActive && state.viewMode === "preview") {
     state.rightDrawerTab = "ai";
     state.aiDrawerOpen = true;
+    if (!state.sidebarCollapsed) {
+      sidebarBeforePreview = false;
+      state.sidebarCollapsed = true;
+    }
+    wasPreviewMode = true;
   }
   if (state.treeFocus !== "dir" && state.treeFocus !== "file") {
     state.treeFocus = (state.activeFile || state.activeAsset) ? "file" : (state.selectedDir ? "dir" : "");
@@ -605,6 +611,28 @@ export async function renderArticle(root, ctx, params = {}) {
       }
     },
   }, "✨ AI 助手");
+  const openVaultBookInComic = async (bookDir, { startAtFirst = false } = {}) => {
+    const cleanDir = String(bookDir || "").trim();
+    if (!cleanDir) {
+      ctx?.go?.("comic");
+      return;
+    }
+    try {
+      const project = await api("POST", "/api/novel-studio/migrate-article-book", {
+        articleBookDir: cleanDir,
+        vaultDir: vault.dir || "",
+      });
+      ctx?.go?.("comic", {
+        projectDir: project?.dir || "",
+        tab: "read",
+        startAtFirst,
+      });
+    } catch (e) {
+      toast(e?.message || "转入有声漫失败，已打开有声漫工作台", { type: "warn" });
+      ctx?.go?.("comic");
+    }
+  };
+
   const triggerOpenNovelImport = (parentDir = "") => {
     void openNovelImportModal({
       defaultParentDir: parentDir || "",
@@ -613,16 +641,8 @@ export async function renderArticle(root, ctx, params = {}) {
           expandedDirs.add(res.bookDir);
           persistExpanded();
           void refreshVaultTree();
-          try {
-            const project = await api("POST", "/api/novel-studio/migrate-article-book", {
-              articleBookDir: res.bookDir, vaultDir: res.vaultDir,
-            });
-            await enterNovelStudioMode({ projectDir: project.dir, tab: "read", startAtFirst: true });
-            return;
-          } catch (e) {
-            exitNovelStudioMode();
-            toast(e?.message || "打开小说失败，原书仍在文章库", { type: "error" });
-          }
+          await openVaultBookInComic(res.bookDir, { startAtFirst: true });
+          return;
         }
         if (res?.indexPath) {
           novelBookMountedDir = "";
@@ -923,7 +943,10 @@ export async function renderArticle(root, ctx, params = {}) {
     open: ["M9.5 2.5h4v4", "M13.5 2.5 8 8", "M11.5 9v3.3a1.2 1.2 0 0 1-1.2 1.2H3.7a1.2 1.2 0 0 1-1.2-1.2V5.7a1.2 1.2 0 0 1 1.2-1.2H7"],
   };
 
-  const sidebarCountBadge = el("span", { class: "ic-vault-count-pill" });
+  const sidebarCountBadge = el("span", {
+    class: "ic-vault-count-pill",
+    style: { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  });
   const newNoteBtn = el("button", {
     type: "button",
     class: "ic-vault-ico-btn",
@@ -1401,51 +1424,12 @@ export async function renderArticle(root, ctx, params = {}) {
     )
   );
 
-  const ARTICLE_SUBMODE_KEY = "handraw.article.subMode.v1";
-  let novelStudioCtrl = null;
   let articleEditorRoot = null;
-  let novelStudioRoot = null;
-  const exitNovelStudioMode = () => {
-    try { localStorage.setItem(ARTICLE_SUBMODE_KEY, "notes"); } catch {}
-    if (novelStudioRoot) novelStudioRoot.classList.add("hidden");
-    if (articleEditorRoot) articleEditorRoot.classList.remove("hidden");
-  };
-  const enterNovelStudioMode = async ({ projectDir = "", tab = "", chapterKey = "", adaptation = "", adaptationPath = "", startAtFirst = false } = {}) => {
-    try { localStorage.setItem(ARTICLE_SUBMODE_KEY, "novel"); } catch {}
-    if (state.dirty) await flushAutoSave().catch(() => {});
-    if (articleEditorRoot) articleEditorRoot.classList.add("hidden");
-    if (novelStudioRoot) novelStudioRoot.classList.remove("hidden");
-    if (!novelStudioCtrl && novelStudioRoot) {
-      const mod = await import("./novel-studio.js");
-      novelStudioCtrl = await mod.renderNovelStudio(novelStudioRoot, {
-        ctx,
-        styles,
-        modRes,
-        initialProjectDir: projectDir || "",
-        initialTab: tab || "",
-        initialChapterKey: chapterKey || "",
-        initialAdaptation: adaptation,
-        initialAdaptationPath: adaptationPath,
-        startAtFirst,
-        onSwitchToNotes: exitNovelStudioMode,
-      });
-    } else if (novelStudioCtrl && (projectDir || tab || chapterKey)) {
-      await novelStudioCtrl.openProject(projectDir || "", tab || "", chapterKey || "", startAtFirst);
-    } else if (novelStudioCtrl) {
-      await novelStudioCtrl.refreshArticleBooks();
-    }
-  };
 
   const sidebar = el("aside", { class: "ic-pv-outline ic-vault-sidebar", "aria-label": "本地 Markdown 文件树" },
-    el("div", { class: "ns-mode-switch-wrap" },
-      el("div", { class: "ns-mode-switch", role: "tablist" },
-        el("button", { type: "button", class: "ns-mode-btn is-active" }, "📰 笔记"),
-        el("button", { type: "button", class: "ns-mode-btn", dataset: { helpId: "article.novel_mode", helpLabel: "小说工作台（有声漫/漫剧）" }, onClick: () => void enterNovelStudioMode() }, "📖 小说")
-      )
-    ),
-    el("div", { class: "ic-vault-head" },
-      el("div", { class: "ic-vault-head-title" },
-        el("strong", { class: "ic-vault-name" }, "本地文档"),
+    el("div", { class: "ic-vault-head", style: { flexWrap: "wrap", rowGap: "4px" } },
+      el("div", { class: "ic-vault-head-title", style: { minWidth: "78px" } },
+        el("strong", { class: "ic-vault-name", style: { flexShrink: "0", whiteSpace: "nowrap" } }, "本地文档"),
         sidebarCountBadge
       ),
       el("div", { class: "ic-vault-actions" },
@@ -1733,6 +1717,7 @@ export async function renderArticle(root, ctx, params = {}) {
       if (!bubble.contains(e.target)) closeSelectionBubble();
     };
     const onKey = (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") closeSelectionBubble();
     };
     const onScroll = () => closeSelectionBubble();
@@ -2026,8 +2011,8 @@ export async function renderArticle(root, ctx, params = {}) {
       const banner = el("div", { class: "ic-diff-banner" },
         el("div", { class: "ic-diff-banner-info" },
           el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
-            el("span", { class: "badge badge-accent" }, isAgents ? "📜 AGENTS.md 预览" : "✨ 新文章预览"),
-            el("strong", { style: { fontSize: "13px" } }, `${rev.newTitle || "未命名新文章"} · 约 ${charCount} 字`),
+            el("span", { class: "badge badge-accent" }, isAgents ? "📜 本库写作风格规范预览" : "✨ 新文章预览"),
+            el("strong", { style: { fontSize: "13px" } }, `${(isAgents ? "本库写作风格规范" : rev.newTitle) || "未命名新文章"} · 约 ${charCount} 字`),
             ...(rev.usedSkills || []).map((u) => el("span", { class: "badge" }, `⚡ ${u.name || u.id}`))
           ),
           el("p", { class: "muted", style: { margin: 0, fontSize: "12px", lineHeight: "1.45" } }, rev.summary),
@@ -2042,7 +2027,7 @@ export async function renderArticle(root, ctx, params = {}) {
                 type: "button",
                 class: "btn btn-sm btn-primary",
                 onClick: () => msg && saveDraftAsNewArticle(msg, pathIn.value),
-              }, "✓ 写入 AGENTS.md")
+              }, "✓ 保存为本库写作风格规范")
             : (blankNow
               ? el("button", {
                   type: "button",
@@ -2399,7 +2384,7 @@ export async function renderArticle(root, ctx, params = {}) {
       title: tip,
       onClick: () => {
         if (!enabled.length) {
-          location.hash = "#/settings";
+          ctx?.go?.("settings");
           toast("请在「设置 → MCP 服务」中添加或扫描导入本机 MCP");
           return;
         }
@@ -2415,7 +2400,7 @@ export async function renderArticle(root, ctx, params = {}) {
           ))
         );
         showModal("当前已启用的 MCP 服务", list, [
-          el("button", { type: "button", class: "btn", onClick: () => { closeModal(); location.hash = "#/settings"; } }, "去设置管理 MCP"),
+          el("button", { type: "button", class: "btn", onClick: () => { closeModal(); ctx?.go?.("settings"); } }, "去设置管理 MCP"),
           el("button", { type: "button", class: "btn btn-primary", onClick: closeModal }, "关闭"),
         ]);
       },
@@ -2472,7 +2457,7 @@ export async function renderArticle(root, ctx, params = {}) {
       aiRulesPillWrap.appendChild(el("button", {
         type: "button",
         class: "ic-cop-rules-pill is-init",
-        title: "扫描当前文章库里的代表作，自动总结你的个人写作风格与规范（保存为 AGENTS.md）",
+        title: "扫描当前文章库里的代表作，自动提炼本库写作风格规范",
         disabled: aiEditing,
         onClick: () => runInitAgents(""),
       }, "✨ 学习文风"));
@@ -2973,14 +2958,14 @@ export async function renderArticle(root, ctx, params = {}) {
   function buildSlashCommands(query) {
     const q = String(query || "").toLowerCase();
     const builtins = [
-      { id: "init", icon: "📜", label: "/init", desc: "扫描代表作，自动生成文章库 AGENTS.md 规则", run: () => { aiInput.value = ""; resizeAiInput(); runInitAgents(""); } },
+      { id: "init", icon: "📜", label: "/init", desc: "扫描代表作，自动提炼本库写作风格规范", run: () => { aiInput.value = ""; resizeAiInput(); runInitAgents(""); } },
       { id: "editor", icon: "🎯", label: "/editor", desc: "挂载或切换蒸馏好的「选题主编」，用于选题把关与稿件诊断", run: () => { aiInput.value = ""; resizeAiInput(); void openEditorPickerModal(); } },
-      { id: "writer", icon: "🎭", label: "/writer", desc: "打开写作分身工坊：蒸馏特定风格写手、300 字试写与一句话调教", run: () => { aiInput.value = ""; resizeAiInput(); openWriterWorkshop(); } },
-      { id: "distill", icon: "⚗️", label: "/distill", desc: "前往独立「蒸馏工坊」调教主编与写手（支持沙盒 A/B 对比）", run: () => { aiInput.value = ""; resizeAiInput(); ctx.go?.("distill"); } },
+      { id: "writer", icon: "🎭", label: "/writer", desc: "挂载或切换蒸馏好的「专栏写手」，或前往蒸馏工坊养成专属文风", run: () => { aiInput.value = ""; resizeAiInput(); void openWriterWorkshop(); } },
+      { id: "distill", icon: "⚗️", label: "/distill", desc: "前往独立「蒸馏工坊」调教主编与写手（支持沙盒 A/B 对比）", run: () => { aiInput.value = ""; resizeAiInput(); ctx.go?.("distill", { returnToArticle: true }); } },
       { id: "compact", icon: "🗜️", label: "/compact", desc: "将较早对话精简为摘要，让后续回复更聚焦", run: () => { aiInput.value = ""; resizeAiInput(); runAiCompactContext(); } },
       { id: "write", icon: "✍️", label: "/write", desc: "从 0 写一篇新文章（不覆盖当前文档）", run: () => { state.aiMode = "write"; state.aiWriteOutlineOnly = false; aiInput.value = ""; resizeAiInput(); renderCopilotPanel(); aiInput.focus(); } },
       { id: "outline", icon: "🧭", label: "/outline", desc: "先拟选题角度与文章结构大纲 (Plan)", run: () => { state.aiMode = "write"; state.aiWriteOutlineOnly = true; aiInput.value = ""; resizeAiInput(); renderCopilotPanel(); aiInput.focus(); } },
-      { id: "polish", icon: "✨", label: "/polish", desc: "按 AGENTS.md 规则去 AI 味通篇润色", run: () => { aiInput.value = ""; resizeAiInput(); runAiArticleEdit({ instructionOverride: "请结合 AGENTS.md 规则去掉文章的 AI 味和套话，保持事实与配图链接不变。", modeOverride: "edit" }); } },
+      { id: "polish", icon: "✨", label: "/polish", desc: "按本库写作风格规范去 AI 味通篇润色", run: () => { aiInput.value = ""; resizeAiInput(); runAiArticleEdit({ instructionOverride: "请结合本库写作风格规范去掉文章的 AI 味和套话，保持事实与配图链接不变。", modeOverride: "edit" }); } },
       { id: "title", icon: "🏷️", label: "/title", desc: "生成 5 个不同切入角度的备选标题", run: () => { aiInput.value = ""; resizeAiInput(); runAiArticleEdit({ instructionOverride: "结合文章核心亮点，给出 5 个不同切入角度的备选标题并各附一句话说明。", modeOverride: "advise" }); } },
       { id: "hmark", icon: "📌", label: "/hmark", desc: "导入手绘图注（handraw-mark）的图片或读取画板标注写教程", run: () => { aiInput.value = ""; resizeAiInput(); openHmarkImporter(); } },
       { id: "diagnose", icon: "🔍", label: "/diagnose", desc: "主编视角诊断结构、逻辑与读者流失点", run: () => { aiInput.value = ""; resizeAiInput(); runAiArticleEdit({ instructionOverride: "像资深主编一样逐段诊断这篇文章哪里容易流失读者、哪里论证偏虚，给出修改方向（先诊断不重写）。", modeOverride: "advise" }); } },
@@ -3315,6 +3300,7 @@ export async function renderArticle(root, ctx, params = {}) {
     }, 120);
   });
   aiInput.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (copilotMenuState && copilotMenuState.items.length) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -3540,7 +3526,7 @@ export async function renderArticle(root, ctx, params = {}) {
           el("button", {
             type: "button",
             class: "btn btn-primary btn-sm",
-            onClick: () => { closeModal(); ctx.go?.("distill", { role: "editor" }); },
+            onClick: () => { closeModal(); ctx.go?.("distill", { role: "editor", returnToArticle: true }); },
           }, "⚗️ 去蒸馏工坊创建主编 →")
         )
       );
@@ -3593,7 +3579,7 @@ export async function renderArticle(root, ctx, params = {}) {
                 title: "前往蒸馏工坊调教该主编",
                 onClick: () => {
                   closeModal();
-                  ctx.go?.("distill", { role: "editor", id: ed.id, step: "debug" });
+                  ctx.go?.("distill", { role: "editor", id: ed.id, step: "debug", returnToArticle: true });
                 },
               }, "⚗️ 调教")
             )
@@ -3609,7 +3595,7 @@ export async function renderArticle(root, ctx, params = {}) {
           class: "btn btn-sm",
           onClick: () => {
             closeModal();
-            ctx.go?.("distill", { role: "editor", id: activeEd?.id || "" });
+            ctx.go?.("distill", { role: "editor", id: activeEd?.id || "", returnToArticle: true });
           },
         }, "⚗️ 打开蒸馏工坊管理主编 ↗"),
         el("button", { type: "button", class: "btn btn-sm", onClick: closeModal }, "关闭")
@@ -3632,25 +3618,108 @@ export async function renderArticle(root, ctx, params = {}) {
     syncWriterBtnLabel();
   }
 
-  function openWriterWorkshop() {
-    void openWriterDistillerModal({
-      activeSkillId: activeWriterSkillId(),
-      modelsInfo: modRes,
-      modelRef: state.textModelRef || "",
-      onSelectWriter: async (writerObj) => {
-        const cur = Array.isArray(state.aiSkillIds) ? state.aiSkillIds.filter((id) => !String(id || "").startsWith("writer-")) : [];
-        if (writerObj?.skillId) cur.unshift(writerObj.skillId);
-        state.aiSkillIds = cur;
-        await refreshInstalledSkillsFromServer();
-        session.persist();
-      },
-      onWritersChanged: () => {
-        void refreshInstalledSkillsFromServer();
-      },
-      onOpenDistill: (writerId) => {
-        ctx.go?.("distill", { role: "writer", id: writerId || "", step: "debug" });
-      },
-    });
+  async function openWriterWorkshop() {
+    let writers = [];
+    try {
+      const res = await api("GET", "/api/writers");
+      writers = Array.isArray(res?.items) ? res.items : (Array.isArray(res?.writers) ? res.writers : []);
+    } catch (err) {
+      toast(err?.message || "加载写手分身列表失败");
+      return;
+    }
+    const curSkillId = activeWriterSkillId();
+    const activeWr = writers.find((w) => w.skillId === curSkillId) || null;
+    const body = el("div", { class: "col", style: { gap: "10px", minWidth: "460px", maxWidth: "600px" } });
+    body.append(
+      el("div", { class: "muted", style: { fontSize: "12.5px", lineHeight: "1.55" } },
+        "挂载「🎭 专栏写手」后，AI 起草或改稿会严格遵循该分身的语感节奏与禁词规范；可与「🎯 选题主编」同时挂载协同。"
+      )
+    );
+    if (!writers.length) {
+      body.append(
+        el("div", { class: "panel", style: { padding: "18px", textAlign: "center" } },
+          el("div", { style: { fontWeight: 700, marginBottom: "6px" } }, "还没有已养成的专栏写手"),
+          el("div", { class: "muted", style: { fontSize: "12.5px", marginBottom: "12px" } }, "前往「⚗️ 蒸馏工坊」贴一段代表作或一句话描述，30 秒即可养成专属写手分身。"),
+          el("button", {
+            type: "button",
+            class: "btn btn-primary btn-sm",
+            onClick: () => { closeModal(); ctx.go?.("distill", { role: "writer", returnToArticle: true }); },
+          }, "⚗️ 去蒸馏工坊创建写手 →")
+        )
+      );
+    } else {
+      const listEl = el("div", { class: "col", style: { gap: "8px", maxHeight: "340px", overflowY: "auto" } });
+      for (const wr of writers) {
+        const isOn = wr.skillId && wr.skillId === curSkillId;
+        const sampleCnt = (wr.positiveCount || 0) + (wr.negativeCount || 0);
+        const summary = wr.bio || wr.voiceSummary || "";
+        listEl.append(
+          el("div", {
+            class: "panel row",
+            style: {
+              padding: "10px 12px",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: "10px",
+              borderColor: isOn ? "var(--accent, #b5452e)" : undefined,
+              background: isOn ? "rgba(181,69,46,.05)" : undefined,
+            },
+          },
+            el("div", { class: "col", style: { gap: "2px", minWidth: 0, flex: "1" } },
+              el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+                el("strong", { style: { fontSize: "13.5px" } }, `🎭 ${wr.name || "未命名写手"}`),
+                el("span", { class: "badge" }, `v${wr.version || 1}`),
+                isOn ? el("span", { class: "badge badge-accent" }, "已挂载") : null
+              ),
+              el("div", { class: "muted", style: { fontSize: "12px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } },
+                `${sampleCnt} 条样稿${summary ? " · " + summary.slice(0, 36) : ""}`
+              )
+            ),
+            el("div", { class: "row", style: { gap: "6px", flexShrink: "0" } },
+              el("button", {
+                type: "button",
+                class: "btn btn-sm" + (isOn ? "" : " btn-primary"),
+                onClick: async () => {
+                  const cur = Array.isArray(state.aiSkillIds)
+                    ? state.aiSkillIds.filter((id) => !String(id || "").startsWith("writer-"))
+                    : [];
+                  if (!isOn && wr.skillId) cur.unshift(wr.skillId);
+                  state.aiSkillIds = cur;
+                  await refreshInstalledSkillsFromServer();
+                  session.persist();
+                  closeModal();
+                  inkFeedback(isOn ? `已卸下写手「${wr.name}」` : `🎭 已挂载写手「${wr.name}」`, { icon: "spark" });
+                },
+              }, isOn ? "卸下" : "挂载"),
+              el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: "前往蒸馏工坊试炼或调教该写手",
+                onClick: () => {
+                  closeModal();
+                  ctx.go?.("distill", { role: "writer", id: wr.id, step: "debug", returnToArticle: true });
+                },
+              }, "⚗️ 调教")
+            )
+          )
+        );
+      }
+      body.append(listEl);
+    }
+    body.append(
+      el("div", { class: "row", style: { justifyContent: "space-between", marginTop: "6px", paddingTop: "10px", borderTop: "1px solid var(--border, #e5dfd2)" } },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => {
+            closeModal();
+            ctx.go?.("distill", { role: "writer", id: activeWr?.id || "", returnToArticle: true });
+          },
+        }, "⚗️ 打开蒸馏工坊管理写手 ↗"),
+        el("button", { type: "button", class: "btn btn-sm", onClick: closeModal }, "关闭")
+      )
+    );
+    showModal("🎭 挂载专栏写手分身", body);
   }
 
   const aiPickSkillBtn = el("button", {
@@ -4883,14 +4952,14 @@ export async function renderArticle(root, ctx, params = {}) {
       const emptyTitle = hasPinnedSel
         ? (isAdvise ? "已锁定选中片段 · 划词问 AI" : "已锁定选中片段 · 局部精准改写")
         : (isAuto
-          ? "文章写作 Harness · 智能协同"
+          ? "AI 写作与改稿助手"
           : (isAdvise ? "随时问 AI，查概念或聊文章" : "边写边聊，所见即所得改稿"));
       const emptyDesc = hasPinnedSel
         ? (isAdvise
           ? "可直接问概念、查事实、要例子，或只针对这一小段提建议，不会跑去诊断整篇文章。"
           : "本次改写只会替换你选中的这一小段，不会改动文章其他段落；点下方快捷指令或在输入框补充要求即可。")
         : (isAuto
-          ? "一句话自动判断改稿、另写新文章或问答；支持 @ 引用库内笔记、/ 呼出命令，自动加载根目录 AGENTS.md。"
+          ? "一句话自动判断改稿、另写新文章或问答；支持 @ 引用库内笔记、/ 呼出命令，自动遵循本库写作风格规范。"
           : (isAdvise
             ? "支持直接问通用知识问题（如「啥是矢量图」），也支持按需起标题、诊断文章结构。"
             : "支持调用已安装的写作 / 排雷 Skill；在左侧正文划选任意段落，还能只改局部不伤全文。"));
@@ -4972,10 +5041,11 @@ export async function renderArticle(root, ctx, params = {}) {
       const renderHarnessMetaBadges = (m) => {
         const out = [];
         if (Array.isArray(m.loadedRules) && m.loadedRules.length) {
+          const ruleLabel = (p) => /(?:^|\/)AGENTS\.md$/i.test(String(p || "")) ? "本库写作风格规范" : p;
           out.push(el("span", {
             class: "badge",
-            title: `已自动加载规则：${m.loadedRules.map((r) => r.path).join(" → ")}`,
-          }, m.loadedRules.length > 1 ? `📜 规则×${m.loadedRules.length}` : `📜 ${m.loadedRules[0].path}`));
+            title: `已自动遵循写作风格规范：${m.loadedRules.map((r) => ruleLabel(r.path)).join(" → ")}`,
+          }, m.loadedRules.length > 1 ? `📜 风格规范×${m.loadedRules.length}` : `📜 ${ruleLabel(m.loadedRules[0].path)}`));
         }
         if (Array.isArray(m.usedContext) && m.usedContext.length) {
           out.push(el("span", {
@@ -5209,18 +5279,18 @@ export async function renderArticle(root, ctx, params = {}) {
           class: "ic-cop-msg is-ai ic-cop-rev-card ic-cop-draft-card" + (isReviewing ? " is-reviewing" : "") + (msg.applied ? " is-applied" : ""),
         },
           el("div", { class: "ic-cop-msg-meta" },
-            el("span", { class: "badge badge-accent" }, isAgents ? "📜 AGENTS.md 草稿" : "✨ 新文章初稿"),
+            el("span", { class: "badge badge-accent" }, isAgents ? "📜 本库写作风格规范草稿" : "✨ 新文章初稿"),
             ...renderHarnessMetaBadges(msg),
             ...(rev.usedSkills || []).map((u) => el("span", { class: "badge" }, `⚡ ${u.name || u.id}`)),
             el("span", { class: "muted mono", style: { fontSize: "11px" } }, `约 ${charCount} 字`),
             formatEngineMeta(msg) ? el("span", { class: "ic-cop-engine-meta mono" }, formatEngineMeta(msg)) : null,
             msg.savedPath
-              ? el("span", { class: "badge badge-ok" }, isAgents ? "✓ 已写入规则" : "✓ 已存为新文")
+              ? el("span", { class: "badge badge-ok" }, isAgents ? "✓ 已保存规范" : "✓ 已存为新文")
               : (msg.applied ? el("span", { class: "badge badge-ok" }, "✓ 已写入") : null),
             msg.discarded ? el("span", { class: "badge" }, "已忽略") : null
           ),
           renderToolTraceDrawer(msg),
-          el("div", { class: "ic-cop-draft-title" }, rev.title || "未命名新文章"),
+          el("div", { class: "ic-cop-draft-title" }, isAgents ? "本库写作风格规范" : (rev.title || "未命名新文章")),
           el("p", { class: "ic-cop-rev-summary" }, rev.summary || "已完成新文章初稿"),
           !msg.applied && !msg.discarded
             ? el("div", { class: "ic-draft-path-row" },
@@ -5241,7 +5311,7 @@ export async function renderArticle(root, ctx, params = {}) {
                     type: "button",
                     class: "btn btn-sm btn-primary",
                     onClick: () => saveDraftAsNewArticle(msg, cardPathIn.value),
-                  }, "✓ 写入 AGENTS.md")
+                  }, "✓ 保存为本库写作风格规范")
                 : (blankDoc
                   ? el("button", {
                       type: "button",
@@ -5478,7 +5548,7 @@ export async function renderArticle(root, ctx, params = {}) {
   async function runInitAgents(extraInstruction = "") {
     if (aiEditing) return;
     if (!Array.isArray(state.aiChat)) state.aiChat = [];
-    const labelText = extraInstruction ? `/init ${extraInstruction}` : "/init（扫描文章库生成 AGENTS.md 写作规则）";
+    const labelText = extraInstruction ? `/init ${extraInstruction}` : "/init（扫描代表作提炼本库写作风格规范）";
     state.aiChat.push({
       id: `u_${Date.now()}`,
       role: "user",
@@ -5491,7 +5561,7 @@ export async function renderArticle(root, ctx, params = {}) {
     aiEditTimer = setInterval(() => {
       aiEditElapsedSec += 1;
       const span = copilotFeed.querySelector(".ic-cop-think-txt");
-      if (span) span.textContent = `正在扫描代表作并生成 AGENTS.md… (${aiEditElapsedSec}s)`;
+      if (span) span.textContent = `正在扫描代表作并提炼本库写作风格规范… (${aiEditElapsedSec}s)`;
     }, 1000);
     renderStageMode();
     renderCopilotPanel();
@@ -5517,19 +5587,19 @@ export async function renderArticle(root, ctx, params = {}) {
         revision: {
           kind: "write",
           isAgentsInit: true,
-          title: "AGENTS.md",
+          title: "本库写作风格规范",
           suggestedPath: "AGENTS.md",
           targetPath: "AGENTS.md",
           content: res.content || "",
           prevTitle: state.title || "",
           prevContent: state.content || "",
-          summary: res.summary || "已生成 AGENTS.md 写作规则，确认后点击写入即可生效",
+          summary: res.summary || "已提炼本库写作风格规范，确认后点击保存即可生效",
           usedSkills: [],
         },
       };
       state.aiChat.push(aiMsg);
       openInlineDiffReview(aiMsg);
-      toast("AGENTS.md 规则草稿已就绪，预览确认后点击「写入 AGENTS.md」");
+      toast("本库写作风格规范草稿已就绪，预览确认后点击「保存为本库写作风格规范」");
       session.persist();
       saveActiveAiChatSession({ immediate: true });
     } catch (e) {
@@ -5537,10 +5607,10 @@ export async function renderArticle(root, ctx, params = {}) {
         id: `err_${Date.now()}`,
         role: "assistant",
         kind: "advise",
-        reply: `⚠️ 生成 AGENTS.md 失败：${e.message || "请求失败"}`,
+        reply: `⚠️ 提炼本库写作风格规范失败：${e.message || "请求失败"}`,
       });
       saveActiveAiChatSession({ immediate: true });
-      toast(e.message || "生成 AGENTS.md 失败");
+      toast(e.message || "提炼本库写作风格规范失败");
     } finally {
       aiEditing = false;
       if (aiEditTimer) { clearInterval(aiEditTimer); aiEditTimer = null; }
@@ -5997,9 +6067,7 @@ export async function renderArticle(root, ctx, params = {}) {
     el("div", { class: "ic-wechat-body" }, sidebar, sidebarResizer, centerCol, copilotBackdrop, drawerResizer, aiDrawer),
     bottombar
   );
-  novelStudioRoot = el("div", { class: "ns-root-host hidden" });
   root.appendChild(articleEditorRoot);
-  root.appendChild(novelStudioRoot);
 
   // Intercept right-click cleanly on paperSheet & empty scrollArea outside flowBox when in live edit mode
   // so browser default context menu never flashes on empty margins/padding (#502).
@@ -6017,6 +6085,7 @@ export async function renderArticle(root, ctx, params = {}) {
       document.removeEventListener("keydown", onArticleGlobalKeydown);
       return;
     }
+    if (e.isComposing || e.keyCode === 229) return;
     if (articleEditorRoot?.classList.contains("hidden")) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l" && state.editorActive) {
       e.preventDefault();
@@ -6525,6 +6594,7 @@ export async function renderArticle(root, ctx, params = {}) {
       }
     };
     const onKeyDown = (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") closeVaultPopover();
     };
     const onResize = () => closeVaultPopover();
@@ -6603,6 +6673,7 @@ export async function renderArticle(root, ctx, params = {}) {
     };
 
     pathIn.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Enter") {
         e.preventDefault();
         submit();
@@ -6650,6 +6721,7 @@ export async function renderArticle(root, ctx, params = {}) {
     };
 
     nameIn.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Enter") {
         e.preventDefault();
         submit();
@@ -6765,6 +6837,7 @@ export async function renderArticle(root, ctx, params = {}) {
     };
 
     nameIn.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Enter") {
         e.preventDefault();
         submit();
@@ -6944,9 +7017,13 @@ export async function renderArticle(root, ctx, params = {}) {
 
     if (kind === "dir") {
       const isExpanded = expandedDirs.has(relPath);
+      const looksLikeNovelDir = Array.isArray(target?.children) && target.children.some((c) => /(?:^|\/)00-目录\.md$/i.test(c?.path || c?.name || ""));
       items.push(
         { label: "在此新建 Markdown", icon: ICONS.newNote, run: () => openNewMarkdownModal(relPath) },
         { label: "新建子文件夹", icon: ICONS.newFolder, run: () => openNewFolderModal(relPath) },
+        ...(looksLikeNovelDir ? [
+          { label: "🎬 转有声漫制作", icon: ICONS.open, run: () => void openVaultBookInComic(relPath) },
+        ] : []),
         { sep: true },
         {
           label: isExpanded ? "折叠文件夹" : "展开文件夹",
@@ -6968,9 +7045,13 @@ export async function renderArticle(root, ctx, params = {}) {
     } else if (kind === "file") {
       const parent = parentDirOf(relPath);
       const base = (target.name || relPath.split("/").pop() || "").replace(/\.(md|markdown)$/i, "");
+      const isBookIndex = /(?:^|\/)00-目录\.md$/i.test(relPath);
       items.push(
         { label: "打开编辑", icon: ICONS.open, run: () => openVaultFile(relPath) },
         { label: "在新标签页打开", icon: ICONS.duplicate, run: () => openVaultFile(relPath, { newTab: true }) },
+        ...(isBookIndex && parent ? [
+          { label: "🎬 转有声漫制作", icon: ICONS.open, run: () => void openVaultBookInComic(parent) },
+        ] : []),
         { label: "🎨 转画布（图文 / 漫画）", icon: ICONS.open, run: () => void openArticleToCanvasModal(relPath) },
         ...(!/(?:^|\/)00-目录\.md$/i.test(relPath) ? [
           {
@@ -7759,7 +7840,7 @@ export async function renderArticle(root, ctx, params = {}) {
         el("button", { type: "button", class: "btn", onClick: openAddVaultDialog }, "＋ 添加本地目录"),
         el("button", { type: "button", class: "btn", onClick: () => linksCtrl.openGraphModal("global") }, "🕸 关系图谱"),
         el("button", { type: "button", class: "btn", onClick: () => fileIn.click() }, "📄 导入文档"),
-        el("button", { type: "button", class: "btn", onClick: () => triggerOpenNovelImport(state.selectedDir || "") }, "📖 导入小说")
+        el("button", { type: "button", class: "btn", onClick: () => ctx?.go?.("comic") }, "🎬 去有声漫导小说")
       ),
       (() => {
         const slot = el("div", { class: "hidden", style: { marginTop: "6px" } });
@@ -8461,21 +8542,98 @@ export async function renderArticle(root, ctx, params = {}) {
 
     const anchorIn = el("input", { class: "input", value: tempAnchor, placeholder: "插在这段原文之后…" });
     anchorIn.addEventListener("input", () => { tempAnchor = anchorIn.value; });
-    const anchorSel = blocks.length ? el("select", { class: "select", "aria-label": "从正文段落选择插入位置" },
-      el("option", { value: "" }, "— 从正文段落定位 —"),
-      ...blocks.slice(0, 40).map((b) => el("option", { value: b.trimmed }, b.trimmed.slice(0, 42) + (b.trimmed.length > 42 ? "…" : "")))
-    ) : null;
-    if (anchorSel) {
-      if (tempAnchor) anchorSel.value = tempAnchor;
-      anchorSel.addEventListener("change", () => {
-        if (!anchorSel.value) return;
-        tempAnchor = anchorSel.value;
-        anchorIn.value = tempAnchor;
+    let anchorPickerBox = null;
+    if (blocks.length) {
+      let paraOpen = false;
+      let paraQuery = "";
+      const paraToggleBtn = el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        style: { alignSelf: "flex-start" },
+        onClick: () => {
+          paraOpen = !paraOpen;
+          paraPanel.classList.toggle("hidden", !paraOpen);
+          paraToggleBtn.textContent = paraOpen ? `▴ 收起正文段落列表` : `📍 从正文段落选择定位（共 ${blocks.length} 段）▾`;
+          if (paraOpen && blocks.length > 6) {
+            setTimeout(() => paraSearchIn.focus({ preventScroll: true }), 20);
+          }
+        },
+      }, `📍 从正文段落选择定位（共 ${blocks.length} 段）▾`);
+      const paraSearchIn = el("input", {
+        type: "search",
+        class: "input",
+        placeholder: "搜索正文段落关键词…",
+        "aria-label": "搜索正文段落",
       });
+      const paraListEl = el("div", {
+        style: {
+          maxHeight: "190px",
+          overflowY: "auto",
+          display: "flex",
+          flexDirection: "column",
+          gap: "4px",
+          padding: "4px",
+          border: "1px solid var(--line, #e6dccd)",
+          borderRadius: "8px",
+          background: "var(--paper, #faf6ef)",
+        },
+      });
+      const renderParaRows = () => {
+        clear(paraListEl);
+        const kw = paraQuery.trim().toLowerCase();
+        const matched = blocks.filter((b) => !kw || b.trimmed.toLowerCase().includes(kw));
+        if (!matched.length) {
+          paraListEl.appendChild(el("div", { class: "muted", style: { padding: "12px", textAlign: "center", fontSize: "12px" } }, "没有匹配的正文段落"));
+          return;
+        }
+        matched.slice(0, 120).forEach((b, idx) => {
+          const isPicked = tempAnchor === b.trimmed;
+          paraListEl.appendChild(el("button", {
+            type: "button",
+            style: {
+              width: "100%",
+              padding: "6px 9px",
+              borderRadius: "6px",
+              border: isPicked ? "1px solid var(--accent, #ba3e27)" : "1px solid transparent",
+              background: isPicked ? "rgba(186, 62, 39, 0.08)" : "var(--card, #fffdf9)",
+              color: "var(--ink, #231f1b)",
+              textAlign: "left",
+              fontSize: "12px",
+              lineHeight: "1.45",
+              cursor: "pointer",
+              display: "flex",
+              gap: "8px",
+              alignItems: "flex-start",
+            },
+            onClick: () => {
+              tempAnchor = b.trimmed;
+              anchorIn.value = tempAnchor;
+              renderParaRows();
+            },
+          },
+            el("span", { class: "mono muted", style: { fontSize: "11px", flexShrink: "0", paddingTop: "1px" } }, `#${String(idx + 1).padStart(2, "0")}`),
+            el("span", { style: { flex: "1", display: "-webkit-box", "-webkit-line-clamp": "2", "-webkit-box-orient": "vertical", overflow: "hidden" } }, b.trimmed)
+          ));
+        });
+      };
+      paraSearchIn.addEventListener("input", () => {
+        paraQuery = paraSearchIn.value;
+        renderParaRows();
+      });
+      paraSearchIn.addEventListener("keydown", (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === "Escape") e.stopPropagation();
+      });
+      renderParaRows();
+      const paraPanel = el("div", { class: "col hidden", style: { gap: "6px" } },
+        blocks.length > 6 ? paraSearchIn : null,
+        paraListEl
+      );
+      anchorPickerBox = el("div", { class: "col", style: { gap: "6px" } }, paraToggleBtn, paraPanel);
     }
     const anchorWrap = el("div", { class: "col" + (tempRole === "cover" ? " hidden" : ""), style: { gap: "6px" } },
       field("正文插入位置（紧跟在该段之后）", anchorIn),
-      anchorSel
+      anchorPickerBox
     );
 
     const selChk = el("input", { type: "checkbox", checked: tempSelected });
@@ -9054,8 +9212,12 @@ export async function renderArticle(root, ctx, params = {}) {
     typesetCtrl.renderAiPanel(typesetAiPaneBody);
   }
 
-  /** Enter typesetting preview mode and expand the AI typesetting assistant drawer by default (#455). */
+  /** Enter typesetting preview mode and expand the AI typesetting assistant drawer while auto-collapsing the left vault file tree (#455, #987). */
   function enterPreviewMode() {
+    if (state.viewMode !== "preview") {
+      sidebarBeforePreview = Boolean(state.sidebarCollapsed);
+      state.sidebarCollapsed = true;
+    }
     state.viewMode = "preview";
     state.graphFullscreen = false;
     state.rightDrawerTab = "ai";
@@ -9068,6 +9230,11 @@ export async function renderArticle(root, ctx, params = {}) {
     const active = Boolean(state.editorActive);
     const isGraph = active && state.viewMode === "graph";
     const isPreview = active && state.viewMode === "preview";
+    if (wasPreviewMode && !isPreview && sidebarBeforePreview !== null) {
+      state.sidebarCollapsed = sidebarBeforePreview;
+      sidebarBeforePreview = null;
+    }
+    wasPreviewMode = isPreview;
     const isAsset = active && state.viewMode === "asset";
     const isNovelBook = active && state.viewMode === "novel-book";
     const isSpatialStage = isGraph || isPreview || isAsset || isNovelBook;
@@ -9488,7 +9655,7 @@ export async function renderArticle(root, ctx, params = {}) {
         return;
       }
       const fresh = (res.slots || []).map((sl) => ({ ...sl, id: randomId(), imagePath: "", variants: [], selected: true }));
-      const viaModel = res.model ? `（${res.model}）` : (res.source === "harness" ? "（本地 Harness）" : (res.source === "site" ? "（官方智能文字服务）" : (res.source === "provider" ? "（自定义文本模型）" : "")));
+      const viaModel = res.model ? `（${res.model}）` : (res.source === "harness" ? "（本地写作助手）" : (res.source === "site" ? "（官方智能文字服务）" : (res.source === "provider" ? "（自定义文本模型）" : "")));
       const noticeMsg = res.source === "local"
         ? (res.fallbackReason
             ? `AI 规划暂不可用（${res.fallbackReason}），已降级为本地规则模板。`
@@ -10156,6 +10323,10 @@ export async function renderArticle(root, ctx, params = {}) {
     }
   });
 
+  if (params.mode === "novel" || params.submode === "novel" || params.novelProjectDir || params.openNovel) {
+    ctx?.go?.("comic", params);
+    return;
+  }
   renderAll();
   if (canAutoSaveCurrent()) scheduleAutoSave();
   linksCtrl.refresh(state.activeFile || "");
@@ -10163,18 +10334,10 @@ export async function renderArticle(root, ctx, params = {}) {
   refreshMcpStatusPill();
   refreshRun().catch(() => {});
   syncActiveRunsPoller();
-  let savedSubMode = "";
-  try { savedSubMode = String(localStorage.getItem(ARTICLE_SUBMODE_KEY) || "").trim(); } catch {}
-  if (params.mode === "novel") {
-    await enterNovelStudioMode({ projectDir: params.novelProjectDir || "", tab: params.novelTab || "", chapterKey: params.novelChapterKey || "", adaptation: params.novelAdaptation, adaptationPath: params.novelAdaptationPath });
-  } else if (params.openVaultFile) {
-    try { localStorage.setItem(ARTICLE_SUBMODE_KEY, "notes"); } catch {}
+  if (params.openVaultFile) {
     await openVaultFile(params.openVaultFile);
   } else if (params.docId) {
-    try { localStorage.setItem(ARTICLE_SUBMODE_KEY, "notes"); } catch {}
     await loadDraft(params.docId);
-  } else if (params.mode !== "notes" && savedSubMode === "novel") {
-    await enterNovelStudioMode();
   } else if (state.viewMode === "asset" && state.activeAsset) {
     await openVaultAsset(state.activeAsset, { fromHistory: true }).catch(() => {
       state.activeAsset = "";

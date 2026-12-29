@@ -23,7 +23,7 @@ function charHasTurnaround(ch) {
 }
 
 /**
- * Full-lifecycle Novel Studio mounted inside the Article view's "📖 小说" sub-mode (#660-#664).
+ * Full-lifecycle Audio-Comic & Novel Studio mounted as a first-class workspace (#660-#664, #987).
  */
 const NOVEL_STUDIO_STATE_KEY = "handraw.novelStudio.state.v1";
 
@@ -45,11 +45,10 @@ export async function renderNovelStudio(host, {
   initialAdaptation = "",
   initialAdaptationPath = "",
   startAtFirst = false,
-  onSwitchToNotes = null,
 } = {}) {
   clear(host);
   const savedState = loadSavedNovelStudioState();
-  const validTabs = new Set(["read", "rewrite", "assets", "overview"]);
+  const validTabs = new Set(["read", "rewrite", "assets", "video", "overview"]);
   const initDir = initialProjectDir || savedState.activeDir || "";
   const initTab = validTabs.has(initialTab) ? initialTab : (validTabs.has(savedState.tab) ? savedState.tab : "read");
   const initChKey = initialChapterKey || (savedState.activeDir && savedState.activeDir === initDir ? (savedState.selectedKey || "") : "");
@@ -292,10 +291,11 @@ export async function renderNovelStudio(host, {
 
   function getReturnToNovelPayload(tabOverride = "") {
     return {
+      view: "comic",
       projectDir: st.activeDir,
       chapterKey: st.selectedKey || "",
       tab: tabOverride || (st.tab === "assets" ? "rewrite" : st.tab) || "rewrite",
-      title: st.manifest?.title || "小说工坊",
+      title: st.manifest?.title || "有声漫",
       chapterTitle: st.chapterData?.title || "",
     };
   }
@@ -315,6 +315,10 @@ export async function renderNovelStudio(host, {
 
   function syncNavStatus() {
     const rd = st.readiness;
+    const rdDot = main.querySelector("[data-ns-dot='read']");
+    if (rdDot) {
+      rdDot.className = "ns-status-dot" + (st.flatChapters.length > 0 ? " is-ok" : "");
+    }
     const rwDot = main.querySelector("[data-ns-dot='rewrite']");
     if (rwDot) {
       const hasAnyRw = st.flatChapters.some((c) => c.hasAdaptation);
@@ -322,9 +326,24 @@ export async function renderNovelStudio(host, {
     }
     const asDot = main.querySelector("[data-ns-dot='assets']");
     if (asDot) {
-      if (rd.charCount > 0) asDot.className = "ns-status-dot is-ok";
-      else if (rd.pendingScanCount > 0) asDot.className = "ns-status-dot is-warn";
+      if (rd.castCount > 0) asDot.className = "ns-status-dot is-ok";
+      else if (rd.charCount > 0 || rd.pendingScanCount > 0) asDot.className = "ns-status-dot is-warn";
       else asDot.className = "ns-status-dot";
+    }
+    const curFlat = st.flatChapters.find((c) => c.key === st.selectedKey);
+    const curCanvasId = st.chapterData?.adaptationMeta?.canvasId || curFlat?.canvasId || "";
+    const sbDot = main.querySelector("[data-ns-dot='storyboard']");
+    if (sbDot) {
+      if (curFlat?.status === "done" || (curFlat?.doneImages || 0) > 0) sbDot.className = "ns-status-dot is-ok";
+      else if (curCanvasId) sbDot.className = "ns-status-dot is-warn";
+      else sbDot.className = "ns-status-dot";
+    }
+    const vdDot = main.querySelector("[data-ns-dot='video']");
+    if (vdDot) {
+      const anyDone = st.flatChapters.some((c) => c.status === "done" || (c.doneImages || 0) > 0);
+      if (anyDone) vdDot.className = "ns-status-dot is-ok";
+      else if (curCanvasId || st.flatChapters.some((c) => c.canvasId)) vdDot.className = "ns-status-dot is-warn";
+      else vdDot.className = "ns-status-dot";
     }
     const pill = main.querySelector("[data-ns-kit-pill]");
     if (pill) {
@@ -333,20 +352,20 @@ export async function renderNovelStudio(host, {
         pill.textContent = "📦 检查资产库…";
       } else if (rd.charCount === 0 && rd.pendingScanCount > 0) {
         pill.className = "ns-kit-pill is-warn";
-        pill.textContent = `🎭 旧盘点 ${rd.pendingScanCount} 项`;
-        pill.title = "打开盘点页，自动导入已有记录";
+        pill.textContent = `🎭 待入库 ${rd.pendingScanCount} 项`;
+        pill.title = "打开角色与资产定妆页，自动导入已有盘点记录";
       } else if (rd.charCount === 0) {
         pill.className = "ns-kit-pill";
         pill.textContent = "📦 资产库 · 0 角色";
-        pill.title = "尚未建立角色资产，点击前往通盘资产盘点";
+        pill.title = "尚未建立角色资产，点击进入角色与资产定妆";
       } else if (rd.castCount === 0) {
         pill.className = "ns-kit-pill is-warn";
         pill.textContent = `📦 ${rd.charCount} 角色 · 0 定妆`;
-        pill.title = "已入库但尚未生成定妆照，点击前往资产库定妆";
+        pill.title = "已入库但尚未生成定妆照，点击打开关联资产库";
       } else {
         pill.className = "ns-kit-pill is-ok";
         pill.textContent = `✓ ${rd.charCount} 角色 · ${rd.castCount} 定妆`;
-        pill.title = "点击打开关联资产库";
+        pill.title = "点击打开关联资产库（支持一键返回有声漫）";
       }
     }
   }
@@ -497,8 +516,79 @@ export async function renderNovelStudio(host, {
     }
   }
 
+  function openAssetKitPickerModal({ currentValue = "", allowAutoNew = false, onPick }) {
+    let q = "";
+    const searchIn = el("input", {
+      type: "search",
+      class: "input",
+      placeholder: "搜索资产库名称…",
+      "aria-label": "搜索资产库",
+    });
+    const listEl = el("div", { class: "cs-picker-list" });
+    const renderRows = () => {
+      clear(listEl);
+      const kw = q.trim().toLowerCase();
+      const options = [];
+      if (allowAutoNew && (!kw || "自动创建同名资产库".includes(kw))) {
+        options.push({ id: "__new__", label: "✨ 自动创建同名资产库", sub: "推荐：自动为当前小说建立专属角色与场景资产库" });
+      }
+      if (!kw || "暂不关联未关联".includes(kw)) {
+        options.push({ id: "", label: allowAutoNew ? "暂不关联资产库" : "— 未关联资产库 —", sub: "稍后在角色与资产定妆步骤会自动创建或关联" });
+      }
+      for (const k of st.kits) {
+        const name = String(k.name || "");
+        if (kw && !name.toLowerCase().includes(kw)) continue;
+        const charCnt = Number(k.characterCount ?? (Array.isArray(k.characters) ? k.characters.length : 0)) || 0;
+        options.push({
+          id: k.id,
+          label: `📦 ${name}`,
+          sub: charCnt > 0 ? `含 ${charCnt} 个角色资产` : "已有资产库",
+        });
+      }
+      if (!options.length) {
+        listEl.appendChild(el("div", { class: "muted", style: { padding: "18px", textAlign: "center", fontSize: "12.5px" } }, "没有匹配的资产库"));
+        return;
+      }
+      for (const opt of options) {
+        const isCur = opt.id === currentValue;
+        listEl.appendChild(el("button", {
+          type: "button",
+          class: "cs-picker-item" + (isCur ? " is-active" : ""),
+          onClick: () => {
+            closeModal();
+            onPick?.(opt.id);
+          },
+        },
+          el("div", { class: "col", style: { gap: "2px", minWidth: "0", flex: "1" } },
+            el("strong", { style: { fontSize: "13px" } }, opt.label),
+            opt.sub ? el("span", { class: "muted", style: { fontSize: "11.5px" } }, opt.sub) : null
+          ),
+          isCur ? el("span", { class: "badge badge-accent" }, "当前选择") : null
+        ));
+      }
+    };
+    searchIn.addEventListener("input", () => {
+      q = searchIn.value;
+      renderRows();
+    });
+    searchIn.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape") {
+        e.stopPropagation();
+      }
+    });
+    renderRows();
+    showModal("📦 选择关联资产库", el("div", { class: "col", style: { gap: "10px", minWidth: "380px" } },
+      st.kits.length > 5 ? searchIn : null,
+      listEl
+    ), [
+      el("button", { type: "button", class: "btn btn-sm", onClick: closeModal }, "关闭"),
+    ]);
+    if (st.kits.length > 5) setTimeout(() => searchIn.focus({ preventScroll: true }), 30);
+  }
+
   function openCreateProjectModal() {
-    const titleIn = el("input", { class: "input", placeholder: "小说项目名称（如：凡人修仙传）" });
+    const titleIn = el("input", { class: "input", placeholder: "有声漫 / 小说项目名称（如：凡人修仙传）" });
     const dirIn = el("input", { class: "input mono", placeholder: "留空则默认建在 作品目录/小说项目/ 下", style: { flex: "1", fontSize: "12px" } });
     const pickBtn = el("button", {
       type: "button",
@@ -513,45 +603,77 @@ export async function renderNovelStudio(host, {
       },
     }, "📂 选择目录");
     const subChk = el("input", { type: "checkbox", checked: true });
-    const kitSel = el("select", { class: "select select-sm" },
-      el("option", { value: "__new__", selected: true }, "✨ 自动创建同名资产库"),
-      el("option", { value: "" }, "暂不关联"),
-      ...st.kits.map((k) => el("option", { value: k.id }, `📦 ${k.name}`))
-    );
+    let chosenKitVal = "__new__";
+    const kitBtnLabel = el("span", { class: "cs-proj-trigger-label" }, "✨ 自动创建同名资产库");
+    const syncChosenKitLabel = () => {
+      if (chosenKitVal === "__new__") {
+        kitBtnLabel.textContent = "✨ 自动创建同名资产库";
+      } else if (!chosenKitVal) {
+        kitBtnLabel.textContent = "暂不关联资产库";
+      } else {
+        const hit = st.kits.find((k) => k.id === chosenKitVal);
+        kitBtnLabel.textContent = hit ? `📦 ${hit.name}` : "暂不关联资产库";
+      }
+    };
+    const kitTriggerBtn = el("button", {
+      type: "button",
+      class: "cs-proj-trigger",
+      onClick: () => {
+        openAssetKitPickerModal({
+          currentValue: chosenKitVal,
+          allowAutoNew: true,
+          onPick: (nextId) => {
+            chosenKitVal = nextId;
+            syncChosenKitLabel();
+          },
+        });
+      },
+    }, kitBtnLabel, el("span", { class: "muted", "aria-hidden": "true" }, "▾"));
+
+    const submitCreate = async () => {
+      const title = titleIn.value.trim();
+      if (!title) { toast("请输入项目名称", { type: "warn" }); return; }
+      createBtn.disabled = true;
+      try {
+        const res = await api("POST", "/api/novel-studio/projects/create", {
+          title,
+          dir: dirIn.value.trim(),
+          createSubdir: subChk.checked,
+          createAssetKit: chosenKitVal === "__new__",
+          assetKitId: chosenKitVal !== "__new__" ? chosenKitVal : "",
+        });
+        closeModal();
+        pulseAnchor();
+        await loadProjects(res.dir);
+      } catch (e) {
+        toast(e?.message || "创建失败", { type: "error" });
+      } finally {
+        createBtn.disabled = false;
+      }
+    };
+    titleIn.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void submitCreate();
+      }
+    });
     const cancelBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => closeModal() }, "取消");
     const createBtn = el("button", {
       type: "button",
       class: "btn btn-sm btn-primary",
-      onClick: async () => {
-        const title = titleIn.value.trim();
-        if (!title) { toast("请输入小说名称", { type: "warn" }); return; }
-        createBtn.disabled = true;
-        try {
-          const res = await api("POST", "/api/novel-studio/projects/create", {
-            title,
-            dir: dirIn.value.trim(),
-            createSubdir: subChk.checked,
-            createAssetKit: kitSel.value === "__new__",
-            assetKitId: kitSel.value !== "__new__" ? kitSel.value : "",
-          });
-          closeModal();
-          pulseAnchor();
-          await loadProjects(res.dir);
-        } catch (e) {
-          createBtn.disabled = false;
-          toast(e?.message || "创建失败", { type: "error" });
-        }
-      },
+      onClick: () => void submitCreate(),
     }, "创建项目");
-    showModal("📖 新建独立小说项目", el("div", { class: "col", style: { gap: "12px" } },
-      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "小说名称"), titleIn),
+    showModal("🎬 新建有声漫项目", el("div", { class: "col", style: { gap: "12px" } },
+      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "项目名称"), titleIn),
       el("div", { class: "col", style: { gap: "4px" } },
         el("span", { class: "muted", style: { fontSize: "12px" } }, "存放目录（可自由指定任意本地文件夹）"),
         el("div", { class: "row", style: { gap: "6px" } }, dirIn, pickBtn),
-        el("label", { class: "row", style: { gap: "5px", alignItems: "center", fontSize: "11.5px" } }, subChk, el("span", { class: "muted" }, "在该目录下自动以小说名新建子文件夹"))
+        el("label", { class: "row", style: { gap: "5px", alignItems: "center", fontSize: "11.5px" } }, subChk, el("span", { class: "muted" }, "在该目录下自动以项目名新建子文件夹"))
       ),
-      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "关联资产库"), kitSel)
+      el("div", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, "关联角色与场景资产库"), kitTriggerBtn)
     ), [cancelBtn, createBtn]);
+    setTimeout(() => titleIn.focus({ preventScroll: true }), 30);
   }
 
   async function openExistingProjectDir() {
@@ -580,11 +702,99 @@ export async function renderNovelStudio(host, {
     });
   }
 
-  function renderModeSwitcher() {
-    return el("div", { class: "ns-mode-switch", role: "tablist" },
-      el("button", { type: "button", class: "ns-mode-btn", onClick: () => { cleanupTab(); onSwitchToNotes?.(); } }, "📰 笔记"),
-      el("button", { type: "button", class: "ns-mode-btn is-active" }, "📖 小说")
-    );
+  function openProjectSwitcherModal() {
+    let q = "";
+    const searchIn = el("input", {
+      type: "search",
+      class: "input",
+      placeholder: "搜索有声漫项目名、书目名或目录路径…",
+      "aria-label": "搜索有声漫项目",
+    });
+    const listEl = el("div", { class: "cs-picker-list" });
+
+    const renderProjectList = () => {
+      clear(listEl);
+      const kw = q.trim().toLowerCase();
+      const matchedProjects = st.projects.filter((p) => {
+        if (!kw) return true;
+        return `${p.title || ""} ${p.dir || ""}`.toLowerCase().includes(kw);
+      });
+      const matchedBooks = st.articleBooks.filter((bk) => {
+        if (!kw) return true;
+        return `${bk.title || ""} ${bk.bookDir || ""}`.toLowerCase().includes(kw);
+      });
+
+      if (!matchedProjects.length && !matchedBooks.length) {
+        listEl.appendChild(el("div", { class: "muted", style: { padding: "22px 12px", textAlign: "center", fontSize: "12.5px" } },
+          kw ? "没有匹配的有声漫项目" : "暂无有声漫项目，点击下方「＋ 新建项目」即可开始"
+        ));
+        return;
+      }
+
+      for (const p of matchedProjects) {
+        const isCur = p.dir === st.activeDir;
+        listEl.appendChild(el("button", {
+          type: "button",
+          class: "cs-picker-item" + (isCur ? " is-active" : ""),
+          onClick: async () => {
+            closeModal();
+            if (isCur) return;
+            await api("POST", "/api/novel-studio/projects/open", { dir: p.dir }).catch(() => {});
+            st.activeDir = p.dir;
+            st.selectedKey = "";
+            await loadTree(false);
+          },
+        },
+          el("div", { class: "col", style: { gap: "2px", minWidth: "0", flex: "1" } },
+            el("strong", { style: { fontSize: "13px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, `🎬 ${p.title || "未命名项目"}`),
+            el("span", { class: "muted mono", style: { fontSize: "11px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, p.dir || "")
+          ),
+          isCur ? el("span", { class: "badge badge-accent" }, "当前项目") : null
+        ));
+      }
+
+      if (matchedBooks.length) {
+        listEl.appendChild(el("div", { class: "muted", style: { fontSize: "11.5px", fontWeight: "600", padding: "6px 4px 2px" } },
+          "文章库中的小说 · 首次打开将建立独立有声漫项目（保留原稿）"
+        ));
+        for (const bk of matchedBooks) {
+          listEl.appendChild(el("button", {
+            type: "button",
+            class: "cs-picker-item",
+            onClick: async () => {
+              closeModal();
+              await openArticleBook(bk);
+            },
+          },
+            el("div", { class: "col", style: { gap: "2px", minWidth: "0", flex: "1" } },
+              el("strong", { style: { fontSize: "13px" } }, `📖 ${bk.title}`),
+              el("span", { class: "muted", style: { fontSize: "11.5px" } }, `共 ${bk.totalChapters || 0} 章 · ${bk.bookDir || ""}`)
+            ),
+            el("span", { class: "badge" }, "转入有声漫")
+          ));
+        }
+      }
+    };
+
+    searchIn.addEventListener("input", () => {
+      q = searchIn.value;
+      renderProjectList();
+    });
+    searchIn.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape") e.stopPropagation();
+    });
+
+    renderProjectList();
+    showModal("🎬 切换有声漫项目", el("div", { class: "col", style: { gap: "10px", minWidth: "420px" } },
+      searchIn,
+      listEl
+    ), [
+      el("button", { type: "button", class: "btn btn-sm", onClick: () => { closeModal(); void openExistingProjectDir(); } }, "📂 打开本地目录"),
+      el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => { closeModal(); openCreateProjectModal(); } }, "＋ 新建项目"),
+      el("button", { type: "button", class: "btn btn-sm", onClick: closeModal }, "关闭"),
+    ]);
+    setTimeout(() => searchIn.focus({ preventScroll: true }), 30);
   }
 
   function setChapterScan(keys) {
@@ -699,35 +909,26 @@ export async function renderNovelStudio(host, {
     sidebar.classList.toggle("is-collapsed", st.sidebarCollapsed);
     if (st.sidebarCollapsed) return;
 
-    const projSel = el("select", { class: "select select-sm", style: { flex: "1", minWidth: "0" }, "aria-label": "切换小说项目" },
-      ...(st.projects.length
-        ? st.projects.map((p) => el("option", { value: p.dir, selected: p.dir === st.activeDir }, `📖 ${p.title}`))
-        : [el("option", { value: "" }, st.articleBooks.length ? "选择小说" : "— 暂无小说项目 —")]),
-      st.articleBooks.length ? el("optgroup", { label: "文章库 · 首次打开创建独立副本" },
-        ...st.articleBooks.map((bk, i) => el("option", { value: "article:" + i, title: bk.bookDir }, `${bk.title}（${bk.totalChapters} 章）`))
-      ) : null
+    const activeProj = st.projects.find((p) => p.dir === st.activeDir);
+    const projTitleText = activeProj?.title || st.manifest?.title || (st.projects.length || st.articleBooks.length ? "选择有声漫项目" : "暂无有声漫项目");
+    const projPickerBtn = el("button", {
+      type: "button",
+      class: "cs-proj-trigger",
+      "aria-label": "切换有声漫项目",
+      title: st.activeDir ? `${projTitleText}\n${st.activeDir}（点击搜索或切换项目）` : "点击选择或新建有声漫项目",
+      onClick: openProjectSwitcherModal,
+    },
+      el("span", { class: "cs-proj-trigger-label" }, `🎬 ${projTitleText}`),
+      el("span", { class: "muted", style: { fontSize: "11px", flexShrink: "0" }, "aria-hidden": "true" },
+        st.projects.length + st.articleBooks.length > 1 ? `(${st.projects.length}) ▾` : "▾"
+      )
     );
-    projSel.addEventListener("change", async () => {
-      if (!projSel.value) return;
-      if (projSel.value.startsWith("article:")) {
-        const bk = st.articleBooks[Number(projSel.value.slice(8))];
-        projSel.value = st.activeDir;
-        projSel.disabled = true;
-        try { await openArticleBook(bk); } finally { projSel.disabled = false; }
-        return;
-      }
-      await api("POST", "/api/novel-studio/projects/open", { dir: projSel.value }).catch(() => {});
-      st.activeDir = projSel.value;
-      st.selectedKey = "";
-      await loadTree(false);
-    });
 
     const head = el("div", { class: "ns-side-head" },
-      renderModeSwitcher(),
-      el("div", { class: "row", style: { gap: "4px", marginTop: "8px" } },
-        projSel,
-        el("button", { type: "button", class: "btn btn-sm", title: "新建小说项目（自选目录）", onClick: openCreateProjectModal }, "＋"),
-        el("button", { type: "button", class: "btn btn-sm", title: "打开已有本地小说目录", onClick: () => void openExistingProjectDir() }, "📂")
+      el("div", { class: "row", style: { gap: "4px" } },
+        projPickerBtn,
+        el("button", { type: "button", class: "btn btn-sm", title: "新建有声漫项目（自选目录）", onClick: openCreateProjectModal }, "＋"),
+        el("button", { type: "button", class: "btn btn-sm", title: "打开已有本地项目目录", onClick: () => void openExistingProjectDir() }, "📂")
       )
     );
 
@@ -840,39 +1041,112 @@ export async function renderNovelStudio(host, {
     if (prevScroll > 0) treeBox.scrollTop = prevScroll;
   }
 
+  function openChapterComicCanvasDirect(canvasId) {
+    if (!canvasId || !st.activeDir) return;
+    ctx?.go?.("canvas", {
+      fromNovelStudio: {
+        projectDir: st.activeDir,
+        canvasId,
+        preserveSnapshot: true,
+      },
+    });
+  }
+
   function renderOverview(stage) {
     clear(stage);
     const m = st.manifest || {};
     const total = st.flatChapters.length;
     const rwCnt = st.flatChapters.filter((c) => c.hasAdaptation).length;
-    const doneCnt = st.flatChapters.filter((c) => c.status === "done").length;
+    const canvasCnt = st.flatChapters.filter((c) => Boolean(c.canvasId)).length;
+    const doneCnt = st.flatChapters.filter((c) => c.status === "done" || (c.doneImages || 0) > 0).length;
     const curKit = st.kits.find((k) => k.id === m.assetKitId);
-    const kitSel = el("select", { class: "select select-sm" },
-      el("option", { value: "", selected: !curKit }, "— 未关联资产库 —"),
-      ...st.kits.map((k) => el("option", { value: k.id, selected: curKit?.id === k.id }, `📦 ${k.name}`))
+    const kitPickerBtn = el("button", {
+      type: "button",
+      class: "cs-proj-trigger",
+      style: { flex: "0 1 auto", maxWidth: "280px" },
+      onClick: () => {
+        openAssetKitPickerModal({
+          currentValue: curKit?.id || "",
+          allowAutoNew: false,
+          onPick: async (nextId) => {
+            await api("POST", "/api/novel-studio/projects/meta", { dir: st.activeDir, assetKitId: nextId });
+            await loadTree();
+          },
+        });
+      },
+    },
+      el("span", { class: "cs-proj-trigger-label" }, curKit ? `📦 ${curKit.name}` : "— 未关联资产库（点击选择） —"),
+      el("span", { class: "muted", "aria-hidden": "true" }, "▾")
     );
-    kitSel.addEventListener("change", async () => {
-      await api("POST", "/api/novel-studio/projects/meta", { dir: st.activeDir, assetKitId: kitSel.value });
-      await loadTree();
-    });
+
+    const curFlat = st.flatChapters.find((c) => c.key === st.selectedKey);
+    const curCanvasId = st.chapterData?.adaptationMeta?.canvasId || curFlat?.canvasId || "";
+
+    const pipelineCards = el("div", { class: "cs-overview-pipe" },
+      el("button", { type: "button", class: "cs-overview-pipe-card", onClick: () => { st.tab = "read"; paintMain(); } },
+        el("strong", { style: { fontSize: "12.5px" } }, "① 导入与拆章"),
+        el("span", { class: "muted", style: { fontSize: "11.5px" } }, total > 0 ? `已拆 ${st.volumes.length} 卷 · ${total} 章` : "点击导入小说原文")
+      ),
+      el("button", { type: "button", class: "cs-overview-pipe-card", onClick: () => { st.tab = "rewrite"; paintMain(); } },
+        el("strong", { style: { fontSize: "12.5px" } }, "② 剧本改写"),
+        el("span", { class: "muted", style: { fontSize: "11.5px" } }, `已改写 ${rwCnt} / ${total} 章`)
+      ),
+      el("button", { type: "button", class: "cs-overview-pipe-card", onClick: () => { st.tab = "assets"; paintMain(); } },
+        el("strong", { style: { fontSize: "12.5px" } }, "③ 角色与资产定妆"),
+        el("span", { class: "muted", style: { fontSize: "11.5px" } },
+          st.readiness.charCount > 0 ? `${st.readiness.charCount} 角色 · ${st.readiness.castCount} 已定妆` : "提取出场角色与三视图"
+        )
+      ),
+      el("button", { type: "button", class: "cs-overview-pipe-card", onClick: () => void turnCurrentToComic() },
+        el("strong", { style: { fontSize: "12.5px" } }, "④ 分镜与批量生图"),
+        el("span", { class: "muted", style: { fontSize: "11.5px" } }, canvasCnt > 0 ? `已建 ${canvasCnt} 章画布 · ${doneCnt} 章出图` : "一键送入分镜画布出图")
+      ),
+      el("button", {
+        type: "button",
+        class: "cs-overview-pipe-card",
+        onClick: () => {
+          if (curCanvasId) {
+            openChapterComicCanvasDirect(curCanvasId);
+            return;
+          }
+          const readyCh = st.flatChapters.find((c) => Boolean(c.canvasId));
+          if (readyCh?.canvasId) {
+            openChapterComicCanvasDirect(readyCh.canvasId);
+            return;
+          }
+          void turnCurrentToComic();
+        },
+      },
+        el("strong", { style: { fontSize: "12.5px" } }, "⑤ 配音合成有声漫"),
+        el("span", { class: "muted", style: { fontSize: "11.5px" } },
+          curCanvasId ? "打开当前章画布合成动态漫 →" : (canvasCnt > 0 ? "打开已有分镜画布配音成片 →" : "先完成分镜出图后合成视频")
+        )
+      )
+    );
 
     const wrap = el("div", { class: "nsas-shell" },
-      el("div", { class: "anb-hero" },
-        el("div", { class: "col", style: { gap: "8px", flex: "1" } },
-          el("h1", { style: { margin: 0, fontSize: "22px" } }, `📖 ${m.title || "未命名小说"}`),
-          el("div", { class: "muted mono", style: { fontSize: "11.5px", cursor: "pointer" }, title: "点击打开目录", onClick: () => void api("POST", "/api/novel-studio/projects/reveal", { dir: st.activeDir }) }, `📂 ${st.activeDir}`),
-          el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
-            kitSel,
-            curKit ? el("button", { type: "button", class: "pc-link-btn", onClick: () => openLinkedAssetKit(curKit.id, "overview") }, "打开资产库 →") : null
+      el("div", { class: "anb-hero", style: { flexDirection: "column", alignItems: "stretch" } },
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "flex-start", gap: "12px", flexWrap: "wrap" } },
+          el("div", { class: "col", style: { gap: "8px", flex: "1", minWidth: "240px" } },
+            el("h1", { style: { margin: 0, fontSize: "22px" } }, `🎬 ${m.title || "未命名有声漫"}`),
+            el("div", { class: "muted mono", style: { fontSize: "11.5px", cursor: "pointer" }, title: "点击打开目录", onClick: () => void api("POST", "/api/novel-studio/projects/reveal", { dir: st.activeDir }) }, `📂 ${st.activeDir}`),
+            el("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap" } },
+              kitPickerBtn,
+              curKit ? el("button", { type: "button", class: "pc-link-btn", onClick: () => openLinkedAssetKit(curKit.id, "overview") }, "独立打开资产库 →") : null
+            ),
+            el("div", { class: "muted", style: { fontSize: "12.5px" } },
+              `共 ${st.volumes.length} 卷 · ${total} 章 · 已改写 ${rwCnt} 章 · 已出图 ${doneCnt} 章`
+            )
           ),
-          el("div", { class: "muted", style: { fontSize: "12.5px" } },
-            `共 ${st.volumes.length} 卷 · ${total} 章 · 已改写 ${rwCnt} 章 · 已出图 ${doneCnt} 章`
+          el("div", { class: "row", style: { gap: "8px", alignItems: "flex-start", flexWrap: "wrap" } },
+            el("button", { type: "button", class: "btn", onClick: openImportIntoProject }, "＋ 导入小说 / 新卷"),
+            el("button", { type: "button", class: "btn", onClick: () => { st.tab = "assets"; paintMain(); } }, "🎭 角色与资产定妆"),
+            curCanvasId
+              ? el("button", { type: "button", class: "btn btn-primary", onClick: () => openChapterComicCanvasDirect(curCanvasId) }, "🎞️ 打开当前章配音合成 →")
+              : el("button", { type: "button", class: "btn btn-primary", onClick: () => void turnCurrentToComic() }, "🎬 制作当前章分镜")
           )
         ),
-        el("div", { class: "row", style: { gap: "8px", alignItems: "flex-start" } },
-          el("button", { type: "button", class: "btn", onClick: openImportIntoProject }, "＋ 导入小说 / 新卷"),
-          el("button", { type: "button", class: "btn btn-primary", onClick: () => { st.tab = "assets"; paintMain(); } }, "🎭 通盘资产盘点")
-        )
+        pipelineCards
       ),
       el("div", { class: "anb-list" },
         ...st.flatChapters.map((ch, idx) => el("div", { class: "anb-row" },
@@ -886,9 +1160,19 @@ export async function renderNovelStudio(host, {
           ),
           ch.status === "done"
             ? el("span", { class: "anb-st is-done" }, `✓ 已出图 ${ch.doneImages || ""}`)
-            : (ch.hasAdaptation ? el("span", { class: "anb-st is-prog" }, "已改写") : el("span", { class: "anb-st is-draft" }, "未改写")),
+            : (ch.canvasId
+              ? el("span", { class: "anb-st is-prog" }, "已建画布")
+              : (ch.hasAdaptation ? el("span", { class: "anb-st is-prog" }, "已改写") : el("span", { class: "anb-st is-draft" }, "未改写"))),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => { st.tab = "read"; void loadChapter(ch.key); } }, "读"),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => { st.tab = "rewrite"; void loadChapter(ch.key); } }, "改"),
+          ch.canvasId
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: "直接进入本章关联画布执行多角色配音与有声漫视频合成",
+                onClick: () => openChapterComicCanvasDirect(ch.canvasId),
+              }, "🎞️ 配音合成")
+            : null,
           el("button", {
             type: "button",
             class: "btn btn-sm btn-primary",
@@ -896,7 +1180,7 @@ export async function renderNovelStudio(host, {
               await loadChapter(ch.key, { silent: true });
               await turnCurrentToComic();
             },
-          }, ch.canvasId && ch.hasAdaptation ? "继续制作" : "制作漫画")
+          }, ch.canvasId && ch.hasAdaptation ? "继续画布" : "制作分镜")
         ))
       )
     );
@@ -908,26 +1192,40 @@ export async function renderNovelStudio(host, {
     cleanupTab();
     clear(main);
     if (!st.activeDir) {
-      const migrateBox = st.articleBooks.length > 0 ? el("div", { class: "col", style: { gap: "6px", marginTop: "16px", maxWidth: "460px", width: "100%" } },
-        el("div", { class: "muted", style: { fontSize: "12px" } }, "文章库中的小说 · 首次打开会创建独立副本，原件保留"),
+      const migrateBox = st.articleBooks.length > 0 ? el("div", { class: "col", style: { gap: "6px", marginTop: "16px", maxWidth: "560px", width: "100%" } },
+        el("div", { class: "muted", style: { fontSize: "12px" } }, "文章库中的小说 · 首次打开自动建立独立有声漫项目，原件保留"),
         ...st.articleBooks.map((bk) => el("div", { class: "pc-art-link-banner" },
           el("span", null, `📖 ${bk.title}（${bk.totalChapters} 章）`),
           el("button", {
             type: "button",
             class: "btn btn-sm btn-primary",
             onClick: () => void openArticleBook(bk),
-          }, "打开小说")
+          }, "转入有声漫")
         ))
       ) : null;
 
       main.appendChild(el("div", { class: "ns-empty-stage" },
-        el("div", { style: { fontSize: "42px" } }, "📖"),
-        el("h2", { style: { margin: 0 } }, "欢迎来到小说工坊"),
-        el("p", { class: "muted", style: { margin: 0, maxWidth: "460px", textAlign: "center", lineHeight: "1.6", fontSize: "13px" } },
-          "每部小说拥有你指定的独立本地目录（支持人界篇/灵界篇等多卷结构），严格分离原作与改写稿，支持沉浸阅读、左右对照、批量 AI 改写与整书/按卷通盘资产盘点。"
+        el("div", { style: { fontSize: "42px" } }, "🎬"),
+        el("h2", { style: { margin: 0 } }, "欢迎来到有声漫工作台"),
+        el("p", { class: "muted", style: { margin: 0, maxWidth: "540px", textAlign: "center", lineHeight: "1.6", fontSize: "13px" } },
+          "把整本或单章小说一站式制作成多角色配音有声漫：导入小说自动拆章 → AI 改写漫剧脚本并盘点角色定妆 → 一键进入分镜出图与多角色配音视频合成。"
         ),
-        el("div", { class: "row", style: { gap: "10px", marginTop: "8px" } },
-          el("button", { type: "button", class: "btn btn-primary", onClick: openCreateProjectModal }, "＋ 新建小说项目"),
+        el("div", { class: "cs-empty-steps" },
+          el("div", { class: "cs-empty-step-card" },
+            el("div", { class: "cs-empty-step-num" }, el("span", { class: "cs-empty-step-badge" }, "1"), el("span", null, "导入小说自动拆章")),
+            el("span", { class: "muted", style: { fontSize: "12px", lineHeight: "1.55" } }, "支持 TXT / Markdown / 多卷目录导入，严格隔离原稿与剧本，随时对照阅读。")
+          ),
+          el("div", { class: "cs-empty-step-card" },
+            el("div", { class: "cs-empty-step-num" }, el("span", { class: "cs-empty-step-badge" }, "2"), el("span", null, "AI 改写脚本与角色定妆")),
+            el("span", { class: "muted", style: { fontSize: "12px", lineHeight: "1.55" } }, "单章或批量改写漫剧脚本，通盘提取出场角色、道具与场景并生成三视图定妆。")
+          ),
+          el("div", { class: "cs-empty-step-card" },
+            el("div", { class: "cs-empty-step-num" }, el("span", { class: "cs-empty-step-badge" }, "3"), el("span", null, "分镜出图与配音合成")),
+            el("span", { class: "muted", style: { fontSize: "12px", lineHeight: "1.55" } }, "一键携带定妆资产进入分镜导演台批量生图，搭配多角色音色直出有声漫视频。")
+          )
+        ),
+        el("div", { class: "row", style: { gap: "10px", marginTop: "10px" } },
+          el("button", { type: "button", class: "btn btn-primary", onClick: openCreateProjectModal }, "＋ 新建有声漫项目"),
           el("button", { type: "button", class: "btn", onClick: () => void openExistingProjectDir() }, "📂 打开已有目录")
         ),
         migrateBox
@@ -935,10 +1233,11 @@ export async function renderNovelStudio(host, {
       return;
     }
 
-    const makeStepTab = (id, num, lbl, dotKey = "") => el("button", {
+    const makeStepTab = (id, num, lbl, dotKey = "", { title = "", onClick = null } = {}) => el("button", {
       type: "button",
-      class: "ns-tab-btn ns-tab-step" + (st.tab === id ? " is-active" : ""),
-      onClick: () => { st.tab = id; paintMain(); if (id === "read") void refreshReadiness(); },
+      class: "ns-tab-btn ns-tab-step" + (id && st.tab === id ? " is-active" : "") + (!id ? " cs-pipeline-action" : ""),
+      title: title || lbl,
+      onClick: onClick || (() => { st.tab = id; paintMain(); if (id === "read") void refreshReadiness(); }),
     },
       num ? el("span", { class: "ns-step-num" }, String(num)) : null,
       el("span", null, lbl),
@@ -949,7 +1248,7 @@ export async function renderNovelStudio(host, {
       class: "ns-kit-pill",
       "data-ns-kit-pill": "1",
       onClick: () => {
-        if (st.readiness.charCount === 0) {
+        if (st.readiness.charCount === 0 && !st.manifest?.assetKitId) {
           st.tab = "assets";
           paintMain();
         } else {
@@ -978,6 +1277,8 @@ export async function renderNovelStudio(host, {
         else main.querySelector(".ns-tab-group .ak-style-cover-btn")?.setValue(id);
       },
     });
+    const curFlatCh = st.flatChapters.find((c) => c.key === st.selectedKey);
+    const activeChapterCanvasId = st.chapterData?.adaptationMeta?.canvasId || curFlatCh?.canvasId || "";
     const navBar = el("div", { class: "ns-main-tabs" },
       el("div", { class: "ns-tab-group" },
         el("button", {
@@ -986,13 +1287,38 @@ export async function renderNovelStudio(host, {
           title: "折叠/展开章节目录",
           onClick: () => { st.sidebarCollapsed = !st.sidebarCollapsed; saveStudioState(); paintSidebar(); },
         }, st.sidebarCollapsed ? "☰ 展开目录" : "☰"),
-        makeStepTab("read", 1, "阅读"),
+        makeStepTab("read", 1, "导入与拆章", "read", { title: "第一步：导入小说分卷拆章并对照阅读" }),
         el("span", { class: "ns-step-sep", "aria-hidden": "true" }, "›"),
-        makeStepTab("rewrite", 2, "改写", "rewrite"),
+        makeStepTab("rewrite", 2, "剧本改写", "rewrite", { title: "第二步：将章节改写为有声漫/漫剧脚本" }),
         el("span", { class: "ns-step-sep", "aria-hidden": "true" }, "›"),
-        makeStepTab("assets", 3, "资产盘点", "assets"),
+        makeStepTab("assets", 3, "角色与资产定妆", "assets", { title: "第三步：通盘提取角色、道具、场景并生成三视图定妆与配音" }),
+        el("span", { class: "ns-step-sep", "aria-hidden": "true" }, "›"),
+        makeStepTab("", 4, activeChapterCanvasId ? "分镜生图(继续)" : "分镜与批量生图", "storyboard", {
+          title: activeChapterCanvasId ? "第四步：继续当前章节的分镜导演台与批量生图画布" : "第四步：一键检查改写稿与定妆资产，进入分镜画布批量生图",
+          onClick: () => {
+            if (!st.flatChapters.length) {
+              openImportIntoProject();
+              return;
+            }
+            void turnCurrentToComic(st.chapterData);
+          },
+        }),
+        el("span", { class: "ns-step-sep", "aria-hidden": "true" }, "›"),
+        makeStepTab("video", 5, "配音合成有声漫", "video", {
+          title: activeChapterCanvasId
+            ? "第五步：打开当前章节画布执行多角色配音与动态有声漫视频合成"
+            : "第五步：查看各章出图完成进度并进入配音视频合成",
+          onClick: () => {
+            if (activeChapterCanvasId) {
+              openChapterComicCanvasDirect(activeChapterCanvasId);
+              return;
+            }
+            st.tab = "video";
+            paintMain();
+          },
+        }),
         el("span", { class: "ns-step-divider", "aria-hidden": "true" }),
-        makeStepTab("overview", 0, "总览"),
+        makeStepTab("overview", 0, "总览", "", { title: "查看全书章节改写、出图与成片进度总览" }),
         styleBtn
       ),
       kitPill

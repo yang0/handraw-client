@@ -28,9 +28,14 @@ const VIEW_STYLESHEETS = {
   viral: ["/css/viral-browse.css", "/css/topic-editor.css", "/css/distill-studio.css"],
   distill: ["/css/topic-editor.css", "/css/distill-studio.css"],
   remix: ["/css/remix.css", "/css/topic-editor.css"],
+  comic: [
+    "/css/studio.css",
+    "/css/chapter-movie.css",
+    "/css/comic-sound.css",
+    "/css/novel-video.css",
+  ],
   article: [
     "/css/chapter-movie.css",
-    "/css/writer-distiller.css",
     "/css/topic-editor.css",
     "/css/distill-studio.css",
     "/css/agent-panel.css",
@@ -181,6 +186,7 @@ const VIEWS = {
   "asset-kits": lazyView(() => import("./views/asset-kits.js"), "renderAssetKits"),
   atlas: lazyView(() => import("./views/atlas.js"), "renderAtlas"),
   create: lazyView(() => import("./views/studio.js"), "renderStudio"),
+  comic: lazyView(() => import("./views/comic-studio.js"), "renderComic"),
   remix: lazyView(() => import("./views/remix.js"), "renderRemix"),
   article: lazyView(() => import("./views/article.js"), "renderArticle"),
   canvas: lazyView(() => import("./views/canvas.js"), "renderCanvas"),
@@ -195,15 +201,16 @@ const VIEWS = {
 // Predictive view prefetching (#469): preloads JS module + exact primary GETs.
 const NAV_TRANSITIONS_KEY = "handraw_nav_transitions_v1";
 const DEFAULT_NEXT_VIEWS = {
-  home: ["create", "atlas"],
+  home: ["create", "comic"],
   create: ["works", "atlas"],
+  comic: ["canvas", "asset-kits"],
   remix: ["create", "atlas"],
   atlas: ["create", "works"],
   works: ["create", "inspirations"],
   inspirations: ["create", "viral"],
   viral: ["article", "distill"],
   distill: ["article", "viral"],
-  canvas: ["works", "create"],
+  canvas: ["works", "comic"],
   article: ["works", "create"],
   plugins: ["atlas", "settings"],
   settings: ["home", "create"],
@@ -270,6 +277,9 @@ function getViewPrefetchURLs(viewId) {
     },
     create: {
       public: ["/api/models", "/api/resources/summary", "/api/resources/styles", "/api/resources/layouts", "/api/resources/colors", "/api/resources/tones", "/api/mine/recipes", "/api/mine/assets", "/api/mine/asset-categories", "/api/resources/assets", "/api/galleries", "/api/settings"],
+    },
+    comic: {
+      public: ["/api/novel-studio/projects", "/api/asset-kits", "/api/article/novel/books?studio=1", "/api/models", "/api/resources/styles"],
     },
     canvas: {
       public: ["/api/docs/canvas", "/api/docs/template", "/api/models", "/api/mine/recipes", "/api/mine/assets", "/api/mine/asset-categories", "/api/resources/assets", "/api/galleries", "/api/resources/styles", "/api/resources/layouts", "/api/resources/colors", "/api/resources/tones", "/api/works?mode=canvas&limit=12"],
@@ -363,6 +373,7 @@ function schedulePredictedNextPrefetch(settledView) {
 const CORE_NAV = [
   { id: "home", ico: "🏠", label: "首页", group: "create" },
   { id: "create", ico: "✨", label: "生图", group: "create" },
+  { id: "comic", ico: "🎬", label: "有声漫", group: "create" },
   { id: "canvas", ico: "🧩", label: "画布", plugin: "canvas", group: "create" },
   { id: "article", ico: "📰", label: "文章", plugin: "article", group: "create" },
   { id: "asset-kits", ico: "📦", label: "资产库", group: "assets" },
@@ -1067,6 +1078,7 @@ async function start() {
   async function go(view, params = {}) {
     const myNavSeq = ++navSeq;
     main._navSeq = myNavSeq;
+    view = String(view || "").replace(/^#?\/?/, "").trim();
     if (view === "create" && params?.prepareRemix) {
       const nextParams = { ...params };
       delete nextParams.prepareRemix;
@@ -1075,6 +1087,24 @@ async function start() {
     }
     if (view === "gallery") {
       view = "atlas";
+    }
+    if (view === "novel" || view === "novel-studio") {
+      view = "comic";
+    }
+    if (view === "assets") {
+      view = "asset-kits";
+    }
+    if (view === "library") {
+      view = "inspirations";
+    }
+    if (
+      view === "article" &&
+      (params?.submode === "novel" ||
+        params?.mode === "novel" ||
+        params?.novelProjectDir ||
+        params?.openNovel)
+    ) {
+      view = "comic";
     }
     if (view === "series") {
       view = "create";
@@ -1174,6 +1204,8 @@ async function start() {
       const hasExplicitSubIntent = Boolean(
         currentParams?.openRun || currentParams?.prepareRemix || currentParams?.openRecipes
         || currentParams?.anchor || currentParams?.theme || currentParams?.tab || currentParams?.openVaultFile
+        || currentParams?.projectDir || currentParams?.novelProjectDir || currentParams?.chapterKey
+        || currentParams?.novelChapterKey || currentParams?.returnToArticle
       );
       if (hasExplicitSubIntent) {
         clearSuspendedModal(currentView);
@@ -2173,6 +2205,14 @@ async function start() {
       await go("create", p);
       return true;
     }
+    if (intent.action === "comic" || intent.action === "novel") {
+      await go("comic", {
+        projectDir: intent.projectDir || intent.dir || "",
+        tab: intent.tab || "",
+        chapterKey: intent.chapterKey || "",
+      });
+      return true;
+    }
     if (intent.action === "article") {
       await go("article");
       return true;
@@ -2354,7 +2394,7 @@ async function start() {
 
   if (!isHelpCapture) scheduleGalleryWarmup();
   const qView = new URLSearchParams(location.search).get("view");
-  const rawInitial = (location.hash && location.hash.slice(1)) || qView || "home";
+  const rawInitial = ((location.hash && location.hash.slice(1)) || qView || "home").replace(/^\/+/, "");
   if (pendingDL?.pending && await applyDeepLinkIntent(pendingDL.pending)) {
     // Handled cold-start handraw:// deep link (#199)
   } else if (rawInitial === "settings-plugins") {
@@ -2364,6 +2404,30 @@ async function start() {
   } else {
     await go(rawInitial);
   }
+  window.addEventListener("hashchange", () => {
+    const nextHash = String(location.hash || "").replace(/^#\/?/, "").trim();
+    if (!nextHash || nextHash === currentView) return;
+    if (nextHash === "settings-plugins") {
+      void go("plugins");
+      return;
+    }
+    if (nextHash.startsWith("settings-")) {
+      void go("settings", { anchor: nextHash });
+      return;
+    }
+    if (
+      VIEWS[nextHash] ||
+      nextHash === "novel" ||
+      nextHash === "novel-studio" ||
+      nextHash === "assets" ||
+      nextHash === "library" ||
+      nextHash === "gallery" ||
+      nextHash.startsWith("dsh:") ||
+      nextHash.startsWith("plugin:")
+    ) {
+      void go(nextHash);
+    }
+  });
   window.__handrawBooted = true;
   if (isHelpCapture) return;
   scheduleGlobalStylesheetPrefetch();
@@ -2373,7 +2437,8 @@ async function start() {
   void refreshTopbar({ account: true, balance: true, queue: false, update: false, cached: false });
   scheduleExtensionVersionCheck(1800);
 
-  if (!settRes.settings?.privacyConsentVersion) {
+  const showedPrivacyGate = !settRes.settings?.privacyConsentVersion;
+  if (showedPrivacyGate) {
     await openPrivacyConsentDialog(settRes.settings || {}, {
       initialGate: true,
       onAccepted: () => {
@@ -2382,7 +2447,7 @@ async function start() {
       },
     });
   }
-  if (!isLoggedIn()) {
+  if (!showedPrivacyGate && !isLoggedIn()) {
     await openAuthPromptModal({
       mode: "welcome",
       allowByok: true,

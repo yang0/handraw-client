@@ -1248,7 +1248,14 @@ export async function renderDistillStudio(root, ctx, params = {}) {
     );
 
     pageHead.append(
-      el("div", { class: "row", style: { gap: "12px", alignItems: "baseline", flexWrap: "wrap" } },
+      el("div", { class: "row", style: { gap: "12px", alignItems: "center", flexWrap: "wrap" } },
+        params?.returnToArticle
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              onClick: () => ctx?.go?.("article"),
+            }, "← 返回文章工作台")
+          : null,
         el("h2", { class: "ds-head-title", style: { margin: 0 } }, "⚗️ 蒸馏工坊"),
         el("span", { class: "ds-head-sub muted" }, "把你偏爱的爆款眼光与代表作文风，喂养成随时听命的专属「选题主编」与「专栏写手」")
       ),

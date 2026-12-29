@@ -1431,6 +1431,49 @@ export async function renderHome(container, ctx) {
     host: root,
   });
 
+  // Crisp 1-click creation quick-action strip for all users (remains available even after onboarding cards hide, #987).
+  const quickActions = [
+    { view: "create", icon: "✨", title: "生图工作台", desc: "选画风与图型 · 单图 / 套图直出" },
+    { view: "comic", icon: "🎬", title: "有声漫", desc: "小说拆章改写 · 角色定妆与配音成片" },
+    { view: "canvas", icon: "🧩", title: "自由画布", desc: "多节点工作流 · 批量分镜与套图" },
+    { view: "article", icon: "📰", title: "写文章", desc: "本地 Markdown · AI 改稿与公众号排版" },
+  ];
+  const quickStrip = el("section", {
+    class: "home-quick-strip",
+    "aria-label": "快速开始创作",
+    style: {
+      display: "grid",
+      gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+      gap: "10px",
+      marginBottom: "14px",
+    },
+  },
+    ...quickActions.map((qa) => el("button", {
+      type: "button",
+      class: "card home-quick-card",
+      style: {
+        display: "flex",
+        alignItems: "center",
+        gap: "10px",
+        padding: "10px 14px",
+        textAlign: "left",
+        cursor: "pointer",
+        border: "1px solid var(--line, #e6dccd)",
+        background: "var(--card, #fffdf9)",
+        borderRadius: "10px",
+      },
+      onClick: () => ctx.go(qa.view),
+    },
+      el("span", { style: { fontSize: "20px", lineHeight: "1", flexShrink: "0" }, "aria-hidden": "true" }, qa.icon),
+      el("span", { class: "col", style: { gap: "2px", minWidth: "0", flex: "1" } },
+        el("strong", { style: { fontSize: "13.5px", color: "var(--ink, #231f1b)" } }, qa.title),
+        el("span", { class: "muted", style: { fontSize: "11.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, qa.desc)
+      ),
+      el("span", { class: "muted", style: { fontSize: "12px", flexShrink: "0" }, "aria-hidden": "true" }, "→")
+    ))
+  );
+  root.appendChild(quickStrip);
+
   // Optional 3-step onboarding card (hidden immediately once onboarded or works exist).
   const guideHost = el("div");
   root.appendChild(guideHost);
@@ -1551,7 +1594,8 @@ export async function renderHome(container, ctx) {
       el("div", { class: "row" },
         sizeSwitcher.el,
         el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("create") }, "生图工作台"),
-        el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("article") }, "文章配图"),
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("comic") }, "有声漫"),
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("article") }, "写文章"),
         el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("canvas") }, "自由画布"),
         el("button", { type: "button", class: "btn btn-sm", onClick: () => ctx.go("works") }, "全部作品 →")
       )
