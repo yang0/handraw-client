@@ -951,11 +951,16 @@ func TestAttributionPassthroughAndFallbackCatalog(t *testing.T) {
 			t.Fatalf("missing fallback prompt pack %q", id)
 		}
 	}
-	if byID["ai-visual-prompt-cookbook"].Attribution == "" {
-		t.Fatalf("expected ai-visual-prompt-cookbook fallback to carry CC-BY attribution")
+	const wantCookbookAttr = "Prompt content from VigoZhao/AI-Visual-Prompt-Cookbook is licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) with credit to @VigoCreativeAI (https://x.com/VigoCreativeAI). Code, scripts, and docs are MIT. Preview images are loaded directly from upstream as visual references only and are not mirrored in this repository."
+	if got := byID["ai-visual-prompt-cookbook"].Attribution; got != wantCookbookAttr {
+		t.Fatalf("unexpected ai-visual-prompt-cookbook fallback attribution:\n got: %q\nwant: %q", got, wantCookbookAttr)
 	}
-	if pgDesc := byID["prompt-gallery"].Description; bytes.Contains([]byte(pgDesc), []byte("性感写真")) {
-		t.Fatalf("prompt-gallery fallback description must not contain '性感写真': %q", pgDesc)
+	pgDesc := byID["prompt-gallery"].Description
+	if bytes.Contains([]byte(pgDesc), []byte("性感写真")) || bytes.Contains([]byte(pgDesc), []byte("商业摄影")) {
+		t.Fatalf("prompt-gallery fallback description contains stale wording: %q", pgDesc)
+	}
+	if !bytes.Contains([]byte(pgDesc), []byte("商业人像")) || !bytes.Contains([]byte(pgDesc), []byte("日常穿搭")) {
+		t.Fatalf("prompt-gallery fallback description must sync '商业人像' and '日常穿搭': %q", pgDesc)
 	}
 
 	// 2. Attribution survives JSON install -> ListPacks -> GetItem -> ListMarketPacks.

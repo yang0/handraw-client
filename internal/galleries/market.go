@@ -184,9 +184,15 @@ type marketCacheEntry struct {
 	index     MarketIndex
 }
 
+const galleryMirrorJSDelivr = "jsdelivr"
+
 var (
-	marketCacheMu sync.Mutex
-	marketCache   = map[string]marketCacheEntry{}
+	marketCacheMu         sync.Mutex
+	marketCache           = map[string]marketCacheEntry{}
+	marketHostCoolMu      sync.Mutex
+	marketHostCooldown    = map[string]time.Time{}
+	marketHostCooldownTTL = 90 * time.Second
+	marketNow             = time.Now
 )
 
 // ClearMarketCache drops the in-memory market index cache (useful in tests or manual refresh).
@@ -194,6 +200,87 @@ func ClearMarketCache() {
 	marketCacheMu.Lock()
 	marketCache = map[string]marketCacheEntry{}
 	marketCacheMu.Unlock()
+}
+
+// ResetMarketHostCooldowns clears the in-memory host rate-limit cooldown map (useful in tests).
+func ResetMarketHostCooldowns() {
+	marketHostCoolMu.Lock()
+	marketHostCooldown = map[string]time.Time{}
+	marketHostCoolMu.Unlock()
+}
+
+func marketHostKey(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Host)
+}
+
+func isMarketHostCoolingDown(rawURL string) bool {
+	host := marketHostKey(rawURL)
+	if host == "" {
+		return false
+	}
+	marketHostCoolMu.Lock()
+	until, ok := marketHostCooldown[host]
+	if ok && !marketNow().Before(until) {
+		delete(marketHostCooldown, host)
+		ok = false
+	}
+	marketHostCoolMu.Unlock()
+	return ok
+}
+
+func markMarketHostCooldown(rawURL string) {
+	host := marketHostKey(rawURL)
+	if host == "" {
+		return
+	}
+	marketHostCoolMu.Lock()
+	marketHostCooldown[host] = marketNow().Add(marketHostCooldownTTL)
+	marketHostCoolMu.Unlock()
+}
+
+func errMarketHostCoolingDown(rawURL string) error {
+	host := marketHostKey(rawURL)
+	if host == "" {
+		return errors.New("HTTP 429 限流冷却中")
+	}
+	return fmt.Errorf("HTTP 429：镜像节点 %s 限流冷却中，已自动跳过", host)
+}
+
+func isAllowedGalleryMirror(m string) bool {
+	switch strings.ToLower(strings.TrimSpace(m)) {
+	case RuiCMirrorAtomGit, RuiCMirrorGitee, galleryMirrorJSDelivr, RuiCMirrorGitHub:
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeGalleryMarketMirror(preferred string) string {
+	m := strings.ToLower(strings.TrimSpace(preferred))
+	if isAllowedGalleryMirror(m) {
+		return m
+	}
+	return RuiCMirrorAtomGit
+}
+
+func galleryMirrorOrder(preferred string) []string {
+	base := []string{RuiCMirrorAtomGit, RuiCMirrorGitee, galleryMirrorJSDelivr, RuiCMirrorGitHub}
+	pref := strings.ToLower(strings.TrimSpace(preferred))
+	if !isAllowedGalleryMirror(pref) || pref == RuiCMirrorAtomGit {
+		return base
+	}
+	out := make([]string, 0, len(base))
+	out = append(out, pref)
+	for _, k := range base {
+		if k != pref {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // BuiltinFallbackGalleries returns the curated Standard Format 1 fallback catalog
@@ -408,6 +495,9 @@ func FetchMarketIndex(ctx context.Context, rawURL string, forceRefresh bool) (Ma
 			return ent.index, nil
 		}
 	}
+	if isMarketHostCoolingDown(rawURL) {
+		return MarketIndex{}, errMarketHostCoolingDown(rawURL)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return MarketIndex{}, err
@@ -419,6 +509,10 @@ func FetchMarketIndex(ctx context.Context, rawURL string, forceRefresh bool) (Ma
 		return MarketIndex{}, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		markMarketHostCooldown(rawURL)
+		return MarketIndex{}, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return MarketIndex{}, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
@@ -457,17 +551,21 @@ func marketSourceCandidates(src MarketSource, preferredMirror string) []mirrorCa
 			out = append(out, mirrorCandidate{mirror: m, url: u})
 		}
 	}
-	pref := strings.ToLower(strings.TrimSpace(preferredMirror))
-	if pref != RuiCMirrorGitHub {
-		pref = RuiCMirrorAtomGit
-	}
+	pref := normalizeGalleryMarketMirror(preferredMirror)
 	if len(src.Mirrors) > 0 {
-		add(pref, src.Mirrors[pref])
-		for _, k := range mirrorOrder(pref) {
+		for _, k := range galleryMirrorOrder(pref) {
 			add(k, src.Mirrors[k])
 		}
-		for k, v := range src.Mirrors {
-			add(k, v)
+		var rest []string
+		for k := range src.Mirrors {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if !isAllowedGalleryMirror(lk) {
+				rest = append(rest, k)
+			}
+		}
+		sort.Strings(rest)
+		for _, k := range rest {
+			add(k, src.Mirrors[k])
 		}
 	}
 	add("", src.URL)
@@ -719,10 +817,7 @@ func InstallMarketPack(ctx context.Context, galleriesDir string, pack MarketPack
 	if err := os.MkdirAll(galleriesDir, 0o755); err != nil {
 		return MarketPackStatus{}, err
 	}
-	mirror = strings.ToLower(strings.TrimSpace(mirror))
-	if mirror != RuiCMirrorGitHub {
-		mirror = RuiCMirrorAtomGit
-	}
+	mirror = normalizeGalleryMarketMirror(mirror)
 
 	switch strings.ToLower(strings.TrimSpace(pack.SourceType)) {
 	case "ruic-poseatlas":
@@ -1117,18 +1212,15 @@ func candidateSourceURLs(src MarketGallerySource, mirror string) []string {
 			out = append(out, u)
 		}
 	}
-	pref := strings.ToLower(strings.TrimSpace(mirror))
-	if pref != "" && src.Mirrors != nil {
-		add(src.Mirrors[pref])
-	}
+	pref := normalizeGalleryMarketMirror(mirror)
 	if src.Mirrors != nil {
-		for _, k := range []string{RuiCMirrorAtomGit, RuiCMirrorGitee, RuiCMirrorGitHub} {
+		for _, k := range galleryMirrorOrder(pref) {
 			add(src.Mirrors[k])
 		}
 		var rest []string
 		for k := range src.Mirrors {
 			lk := strings.ToLower(strings.TrimSpace(k))
-			if lk != pref && lk != RuiCMirrorAtomGit && lk != RuiCMirrorGitee && lk != RuiCMirrorGitHub {
+			if !isAllowedGalleryMirror(lk) {
 				rest = append(rest, k)
 			}
 		}
@@ -1142,6 +1234,9 @@ func candidateSourceURLs(src MarketGallerySource, mirror string) []string {
 }
 
 func downloadBytes(ctx context.Context, rawURL string, limit int64) ([]byte, string, error) {
+	if isMarketHostCoolingDown(rawURL) {
+		return nil, "", errMarketHostCoolingDown(rawURL)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, "", err
@@ -1152,6 +1247,10 @@ func downloadBytes(ctx context.Context, rawURL string, limit int64) ([]byte, str
 		return nil, "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		markMarketHostCooldown(rawURL)
+		return nil, "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
@@ -1433,7 +1532,7 @@ func installZipBytes(galleriesDir string, data []byte, sourceURL string, pack Ma
 
 func pickGalleryImageBaseURL(reg Registration, src MarketGallerySource, sourceURL, mirror string) string {
 	if len(reg.ImageMirrors) > 0 {
-		for _, k := range mirrorOrder(mirror) {
+		for _, k := range galleryMirrorOrder(mirror) {
 			if u := strings.TrimSpace(reg.ImageMirrors[k]); u != "" {
 				return u
 			}

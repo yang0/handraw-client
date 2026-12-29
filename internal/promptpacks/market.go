@@ -237,7 +237,7 @@ func BuiltinFallbackPromptPacks() []MarketPack {
 			Name:        "Prompt Gallery 提示词档案",
 			NameEn:      "Prompt Gallery",
 			Badge:       "27,035 条 · 含 OpenNana",
-			Description: "奇点造物所维护的全量 AI 图像与提示词档案（共 27,035 条：精选原库 7,563 条 + OpenNana 19,472 条，覆盖人像、海报、插画、动漫、电商、商业摄影及 32 套画风图鉴）。直连上游仓库按需本机缓存。",
+			Description: "奇点造物所维护的全量 AI 图像与提示词档案（共 27,035 条：精选原库 7,563 条 + OpenNana 19,472 条，覆盖商业人像、海报、插画、动漫、电商、日常穿搭及 32 套画风图鉴）。直连上游仓库按需本机缓存。",
 			Author:      "奇点造物所 (lukaizj)",
 			License:     "Attribution Required (Non-Commercial)",
 			Homepage:    "https://github.com/lukaizj/prompt-gallery",

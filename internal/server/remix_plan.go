@@ -302,19 +302,24 @@ func validateRemixGrounding(plan *visualRemixPlan, raw string, meta remixRouteMe
 	return nil
 }
 
-func detectImageAspectRatio(path string) string {
+const (
+	extremeWideAspectThreshold = 2.6
+	extremeTallAspectThreshold = 0.38
+)
+
+func detectImageAspectInfo(path string) (ratio string, width, height int, ok bool) {
 	p := strings.TrimSpace(path)
 	if p == "" {
-		return "3:4"
+		return "3:4", 0, 0, false
 	}
 	f, err := os.Open(p)
 	if err != nil {
-		return "3:4"
+		return "3:4", 0, 0, false
 	}
 	defer f.Close()
 	cfg, _, err := image.DecodeConfig(f)
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		return "3:4"
+		return "3:4", 0, 0, false
 	}
 	aspect := float64(cfg.Width) / float64(cfg.Height)
 	candidates := []struct {
@@ -337,7 +342,49 @@ func detectImageAspectRatio(path string) string {
 			best = c.label
 		}
 	}
-	return best
+	return best, cfg.Width, cfg.Height, true
+}
+
+func detectImageAspectRatio(path string) string {
+	ratio, _, _, _ := detectImageAspectInfo(path)
+	return ratio
+}
+
+func extremeAspectRatioWarning(path string) string {
+	ratio, w, h, ok := detectImageAspectInfo(path)
+	if !ok || w <= 0 || h <= 0 {
+		return ""
+	}
+	aspect := float64(w) / float64(h)
+	if aspect > extremeWideAspectThreshold {
+		return fmt.Sprintf("检测到原图尺寸 %d×%d（宽高比 %.2f:1）偏超宽，已自动贴近 %s 画幅规划，以避免生图接口因极端比例拒单。", w, h, aspect, ratio)
+	}
+	if aspect < extremeTallAspectThreshold {
+		return fmt.Sprintf("检测到原图尺寸 %d×%d（宽高比 %.2f:1）偏超长，已自动贴近 %s 画幅规划，以避免生图接口因极端比例拒单。", w, h, aspect, ratio)
+	}
+	return ""
+}
+
+func appendExtremeAspectWarnings(plan *visualRemixPlan, paths []string) {
+	if plan == nil || len(paths) == 0 {
+		return
+	}
+	seenPaths := map[string]bool{}
+	seenWarnings := map[string]bool{}
+	for _, w := range plan.Warnings {
+		seenWarnings[w] = true
+	}
+	for _, raw := range paths {
+		p := strings.TrimSpace(raw)
+		if p == "" || seenPaths[p] {
+			continue
+		}
+		seenPaths[p] = true
+		if msg := extremeAspectRatioWarning(p); msg != "" && !seenWarnings[msg] {
+			seenWarnings[msg] = true
+			plan.Warnings = append(plan.Warnings, msg)
+		}
+	}
 }
 
 func attachRemixSourcePages(plan *visualRemixPlan, paths []string, fidelityMode, multiImageMode string) {
@@ -404,6 +451,7 @@ func attachRemixSourcePages(plan *visualRemixPlan, paths []string, fidelityMode,
 			}
 		}
 	}
+	appendExtremeAspectWarnings(plan, cleanPaths)
 }
 
 func pruneUnreferencedRemixCharacters(plan *visualRemixPlan) {
@@ -622,8 +670,8 @@ func buildEcommerceRemixPromptBlock(pm *viral.ProductMeta) string {
 		maxV := min(len(pm.Variants), 12)
 		lines = append(lines, "SKU 变体："+strings.Join(pm.Variants[:maxV], " / "))
 	}
-	if pm.MainCount > 0 || pm.DetailCount > 0 {
-		lines = append(lines, fmt.Sprintf("采集图片：主图 %d 张 · 详情/A+ %d 张", pm.MainCount, pm.DetailCount))
+	if pm.MainCount > 0 || pm.SkuCount > 0 || pm.DetailCount > 0 {
+		lines = append(lines, fmt.Sprintf("采集图片：主图 %d 张 · SKU %d 张 · 详情/A+ %d 张", pm.MainCount, pm.SkuCount, pm.DetailCount))
 	}
 	lines = append(lines, framing)
 	return "\n" + strings.Join(lines, "\n") + "\n"

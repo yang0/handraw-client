@@ -1,11 +1,17 @@
 package galleries
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestCandidateSourceURLsOrder(t *testing.T) {
@@ -132,5 +138,195 @@ func TestListExternalPacksDefaultsToAtomGitAndMirrorOrder(t *testing.T) {
 	}
 	if !reflect.DeepEqual(mirrorOrder(RuiCMirrorGitHub), []string{RuiCMirrorGitHub, RuiCMirrorAtomGit, RuiCMirrorGitee}) {
 		t.Fatalf("unexpected github mirrorOrder: %v", mirrorOrder(RuiCMirrorGitHub))
+	}
+}
+
+func TestCandidateMirrorsSupportJSDelivrWhitelist(t *testing.T) {
+	gSrc := MarketGallerySource{
+		Type: "json",
+		URL:  "https://example.com/fallback.json",
+		Mirrors: map[string]string{
+			RuiCMirrorGitHub:      "https://github.example/demo.json",
+			galleryMirrorJSDelivr: "https://cdn.jsdelivr.net/gh/yang0/handraw-galleries@main/galleries/demo.json",
+			RuiCMirrorGitee:       "https://gitee.example/demo.json",
+			RuiCMirrorAtomGit:     "https://atomgit.example/demo.json",
+		},
+	}
+	gotDefault := candidateSourceURLs(gSrc, "")
+	wantDefault := []string{
+		gSrc.Mirrors[RuiCMirrorAtomGit],
+		gSrc.Mirrors[RuiCMirrorGitee],
+		gSrc.Mirrors[galleryMirrorJSDelivr],
+		gSrc.Mirrors[RuiCMirrorGitHub],
+		gSrc.URL,
+	}
+	if !reflect.DeepEqual(gotDefault, wantDefault) {
+		t.Fatalf("default order with jsdelivr mismatch:\n got: %v\nwant: %v", gotDefault, wantDefault)
+	}
+	gotJS := candidateSourceURLs(gSrc, galleryMirrorJSDelivr)
+	wantJS := []string{
+		gSrc.Mirrors[galleryMirrorJSDelivr],
+		gSrc.Mirrors[RuiCMirrorAtomGit],
+		gSrc.Mirrors[RuiCMirrorGitee],
+		gSrc.Mirrors[RuiCMirrorGitHub],
+		gSrc.URL,
+	}
+	if !reflect.DeepEqual(gotJS, wantJS) {
+		t.Fatalf("jsdelivr-preferred order mismatch:\n got: %v\nwant: %v", gotJS, wantJS)
+	}
+
+	mSrc := MarketSource{
+		ID:  "official",
+		URL: "https://example.com/index.json",
+		Mirrors: map[string]string{
+			RuiCMirrorGitHub:      "https://github.example/index.json",
+			galleryMirrorJSDelivr: "https://cdn.jsdelivr.net/gh/yang0/handraw-galleries@main/index.json",
+			RuiCMirrorAtomGit:     "https://atomgit.example/index.json",
+			"zeta":                "https://zeta.example/index.json",
+			"alpha":               "https://alpha.example/index.json",
+		},
+	}
+	cands := marketSourceCandidates(mSrc, galleryMirrorJSDelivr)
+	wantURLs := []string{
+		mSrc.Mirrors[galleryMirrorJSDelivr],
+		mSrc.Mirrors[RuiCMirrorAtomGit],
+		mSrc.Mirrors[RuiCMirrorGitHub],
+		mSrc.Mirrors["alpha"],
+		mSrc.Mirrors["zeta"],
+		mSrc.URL,
+	}
+	gotURLs := make([]string, 0, len(cands))
+	for _, c := range cands {
+		gotURLs = append(gotURLs, c.url)
+	}
+	if !reflect.DeepEqual(gotURLs, wantURLs) {
+		t.Fatalf("marketSourceCandidates order mismatch:\n got: %v\nwant: %v", gotURLs, wantURLs)
+	}
+}
+
+func TestMarketHost429CooldownAndMirrorFailover(t *testing.T) {
+	ClearMarketCache()
+	ResetMarketHostCooldowns()
+	origNow := marketNow
+	origTTL := marketHostCooldownTTL
+	t.Cleanup(func() {
+		marketNow = origNow
+		marketHostCooldownTTL = origTTL
+		ClearMarketCache()
+		ResetMarketHostCooldowns()
+	})
+
+	var mu sync.Mutex
+	curTime := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	marketNow = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return curTime
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		curTime = curTime.Add(d)
+		mu.Unlock()
+	}
+	marketHostCooldownTTL = 60 * time.Second
+
+	var atomHits, jsdHits, atomReturnOK atomic.Int32
+	atomSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomHits.Add(1)
+		if atomReturnOK.Load() == 1 {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"format":1,"galleries":[{"id":"atom-ok","name":"Atom OK","source":{"type":"json","url":"https://example.com/a.json"}}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer atomSrv.Close()
+
+	jsdSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		jsdHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"format":1,"galleries":[{"id":"jsd-ok","name":"JSD OK","source":{"type":"json","url":"https://example.com/j.json"}}]}`))
+	}))
+	defer jsdSrv.Close()
+
+	src := MarketSource{
+		ID:      "official",
+		Enabled: true,
+		URL:     jsdSrv.URL + "/index.json",
+		Mirrors: map[string]string{
+			RuiCMirrorAtomGit:     atomSrv.URL + "/index.json",
+			galleryMirrorJSDelivr: jsdSrv.URL + "/index.json",
+		},
+	}
+
+	// 1. First fetch hits atomgit -> 429 triggers host cooldown -> immediately falls back to jsdelivr.
+	idx, activeMirror, activeURL, err := FetchMarketIndexForSource(context.Background(), src, RuiCMirrorAtomGit, true)
+	if err != nil {
+		t.Fatalf("expected failover success, got err: %v", err)
+	}
+	if activeMirror != galleryMirrorJSDelivr || activeURL != jsdSrv.URL+"/index.json" || len(idx.Galleries) != 1 || idx.Galleries[0].ID != "jsd-ok" {
+		t.Fatalf("unexpected failover result: mirror=%q url=%q idx=%+v", activeMirror, activeURL, idx)
+	}
+	if atomHits.Load() != 1 || jsdHits.Load() != 1 {
+		t.Fatalf("expected atom=1 jsd=1 after first fetch, got atom=%d jsd=%d", atomHits.Load(), jsdHits.Load())
+	}
+
+	// 2. Subsequent fetches within cooldown must NOT hit the rate-limited atomgit host.
+	advance(30 * time.Second)
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, m, _, gerr := FetchMarketIndexForSource(context.Background(), src, RuiCMirrorAtomGit, true)
+			if gerr != nil || m != galleryMirrorJSDelivr {
+				t.Errorf("expected cooldown skip to %q, got mirror=%q err=%v", galleryMirrorJSDelivr, m, gerr)
+			}
+		}()
+	}
+	wg.Wait()
+	if atomHits.Load() != 1 {
+		t.Fatalf("expected atomgit skipped during cooldown (hits=1), got %d", atomHits.Load())
+	}
+	if jsdHits.Load() != 5 {
+		t.Fatalf("expected 4 additional jsdelivr hits (total=5), got %d", jsdHits.Load())
+	}
+
+	// 3. Direct downloadBytes on cooled host skips HTTP completely and falls back in installJSONFromURLs.
+	packDir := t.TempDir()
+	var packAtomHits, packJsdHits atomic.Int32
+	packAtomSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		packAtomHits.Add(1)
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer packAtomSrv.Close()
+	packJsdSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		packJsdHits.Add(1)
+		_, _ = w.Write([]byte(`{"id":"demo-pack","name":"Demo","items":[]}`))
+	}))
+	defer packJsdSrv.Close()
+	packMeta := MarketPackStatus{ID: "demo-pack", Name: "Demo", SourceType: "json"}
+	if _, err := installJSONFromURLs(context.Background(), packDir, []string{packAtomSrv.URL + "/p.json", packJsdSrv.URL + "/p.json"}, packMeta, RuiCMirrorAtomGit); err != nil {
+		t.Fatalf("expected installJSONFromURLs failover success, got %v", err)
+	}
+	if _, err := installJSONFromURLs(context.Background(), packDir, []string{packAtomSrv.URL + "/p.json", packJsdSrv.URL + "/p.json"}, packMeta, RuiCMirrorAtomGit); err != nil {
+		t.Fatalf("expected second installJSONFromURLs cooldown skip success, got %v", err)
+	}
+	if packAtomHits.Load() != 1 || packJsdHits.Load() != 2 {
+		t.Fatalf("expected packAtom=1 packJsd=2 with cooldown, got packAtom=%d packJsd=%d", packAtomHits.Load(), packJsdHits.Load())
+	}
+
+	// 4. After TTL expires, atomgit is retried and succeeds.
+	atomReturnOK.Store(1)
+	advance(31 * time.Second)
+	idx2, activeMirror2, _, err := FetchMarketIndexForSource(context.Background(), src, RuiCMirrorAtomGit, true)
+	if err != nil {
+		t.Fatalf("expected recovery after cooldown, got err: %v", err)
+	}
+	if activeMirror2 != RuiCMirrorAtomGit || len(idx2.Galleries) != 1 || idx2.Galleries[0].ID != "atom-ok" {
+		t.Fatalf("unexpected recovery result: mirror=%q idx=%+v", activeMirror2, idx2)
+	}
+	if atomHits.Load() != 2 {
+		t.Fatalf("expected atomgit retried after TTL (hits=2), got %d", atomHits.Load())
 	}
 }
