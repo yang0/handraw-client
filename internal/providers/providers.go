@@ -1219,11 +1219,101 @@ func ChatWithTools(ctx context.Context, p Provider, model string, msgs []ChatMes
 	return ChatWithToolsCached(ctx, p, model, msgs, tools, "")
 }
 
+type tempMode int
+
+const (
+	tempModeDefault tempMode = iota // send 0.7 unless model is known fixed-temperature (then omit)
+	tempModeOmit                    // omit "temperature" completely
+	tempModeOne                     // explicitly send "temperature": 1
+)
+
+// shouldOmitDefaultTemperature reports whether a model is known to restrict or
+// forbid custom non-1 temperature values (e.g. Kimi coding/reasoning models,
+// OpenAI o1/o3/o4/gpt-5, Gemini 4, DeepSeek Reasoner) (#979).
+func shouldOmitDefaultTemperature(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if idx := strings.LastIndex(m, "/"); idx >= 0 {
+		m = m[idx+1:]
+	}
+	if m == "" {
+		return false
+	}
+	switch {
+	case m == "kimi-for-coding", strings.HasPrefix(m, "kimi-for-coding-"),
+		strings.HasPrefix(m, "kimi-k2.5"),
+		strings.HasPrefix(m, "kimi-k2-thinking"),
+		m == "k3", strings.HasPrefix(m, "k3-"), strings.HasPrefix(m, "k3."),
+		m == "o1", strings.HasPrefix(m, "o1-"),
+		m == "o3", strings.HasPrefix(m, "o3-"),
+		m == "o4", strings.HasPrefix(m, "o4-"),
+		m == "gpt-5", strings.HasPrefix(m, "gpt-5-"),
+		strings.HasPrefix(m, "gemini-4"),
+		strings.HasPrefix(m, "deepseek-reasoner"):
+		return true
+	}
+	return false
+}
+
+func applyDefaultTemperature(body map[string]any, model string, mode tempMode) {
+	switch mode {
+	case tempModeOmit:
+		return
+	case tempModeOne:
+		body["temperature"] = 1
+	default:
+		if !shouldOmitDefaultTemperature(model) {
+			body["temperature"] = 0.7
+		}
+	}
+}
+
+func nextTempModeOnError(status int, data []byte, model string, cur tempMode) (tempMode, bool) {
+	if status != 400 && status != 422 {
+		return cur, false
+	}
+	low := strings.ToLower(string(data))
+	if !strings.Contains(low, "temperature") {
+		return cur, false
+	}
+	looksLikeTempReject := strings.Contains(low, "invalid") ||
+		strings.Contains(low, "only 1") ||
+		strings.Contains(low, "must be 1") ||
+		strings.Contains(low, "must be equal to 1") ||
+		strings.Contains(low, "unsupported") ||
+		strings.Contains(low, "not allowed") ||
+		strings.Contains(low, "not supported") ||
+		strings.Contains(low, "allowed for this model") ||
+		strings.Contains(low, "fixed") ||
+		strings.Contains(low, "cannot be")
+	if !looksLikeTempReject {
+		return cur, false
+	}
+	wantsOne := strings.Contains(low, "only 1") ||
+		strings.Contains(low, "must be 1") ||
+		strings.Contains(low, "must be equal to 1")
+	sentCustom := cur == tempModeDefault && !shouldOmitDefaultTemperature(model)
+	if sentCustom {
+		if wantsOne {
+			return tempModeOne, true
+		}
+		return tempModeOmit, true
+	}
+	if cur != tempModeOne && wantsOne {
+		return tempModeOne, true
+	}
+	return cur, false
+}
+
 // ChatWithToolsCached calls /chat/completions with optional tools and an optional
 // prompt_cache_key to maximize upstream relay prompt-cache hits (#61).
-// If the relay rejects prompt_cache_key or tools with HTTP 400/422, it gracefully degrades.
+// If the relay rejects prompt_cache_key, tools, or default temperature with HTTP 400/422, it gracefully degrades (#979).
 func ChatWithToolsCached(ctx context.Context, p Provider, model string, msgs []ChatMessage, tools []ToolDef, cacheKey string) (ChatTurnResult, error) {
-	body := map[string]any{"model": model, "messages": msgs, "temperature": 0.7}
+	return chatWithToolsCached(ctx, p, model, msgs, tools, cacheKey, tempModeDefault)
+}
+
+func chatWithToolsCached(ctx context.Context, p Provider, model string, msgs []ChatMessage, tools []ToolDef, cacheKey string, tMode tempMode) (ChatTurnResult, error) {
+	body := map[string]any{"model": model, "messages": msgs}
+	applyDefaultTemperature(body, model, tMode)
 	if len(tools) > 0 {
 		body["tools"] = tools
 		body["tool_choice"] = "auto"
@@ -1254,11 +1344,14 @@ func ChatWithToolsCached(ctx context.Context, p Provider, model string, msgs []C
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if resp.StatusCode >= 400 {
 		if resp.StatusCode == 400 || resp.StatusCode == 422 {
+			if nextMode, ok := nextTempModeOnError(resp.StatusCode, data, model, tMode); ok {
+				return chatWithToolsCached(ctx, p, model, msgs, tools, cacheKey, nextMode)
+			}
 			if strings.TrimSpace(cacheKey) != "" {
-				return ChatWithToolsCached(ctx, p, model, msgs, tools, "")
+				return chatWithToolsCached(ctx, p, model, msgs, tools, "", tMode)
 			}
 			if len(tools) > 0 {
-				return ChatWithToolsCached(ctx, p, model, msgs, nil, "")
+				return chatWithToolsCached(ctx, p, model, msgs, nil, "", tMode)
 			}
 		}
 		return ChatTurnResult{}, apiErr(resp.StatusCode, data)
@@ -1365,6 +1458,7 @@ type ChatOptions struct {
 	MaxTokens int
 	Tools     []ToolDef
 	OnDelta   func(delta string)
+	tempMode  tempMode
 }
 
 // ChatResult holds the assistant text reply, optional native tool calls, finish reason, and token usage (#401, #437, #439).
@@ -1444,11 +1538,11 @@ func parseChatCompletionJSON(data []byte) (ChatResult, error) {
 
 func chatStreamWithOptions(ctx context.Context, p Provider, model string, msgs []ChatMessage, opts ChatOptions, includeUsage bool) (ChatResult, error) {
 	body := map[string]any{
-		"model":       model,
-		"messages":    msgs,
-		"temperature": 0.7,
-		"stream":      true,
+		"model":    model,
+		"messages": msgs,
+		"stream":   true,
 	}
+	applyDefaultTemperature(body, model, opts.tempMode)
 	if includeUsage {
 		body["stream_options"] = map[string]any{"include_usage": true}
 	}
@@ -1484,6 +1578,11 @@ func chatStreamWithOptions(ctx context.Context, p Provider, model string, msgs [
 	if resp.StatusCode >= 400 {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 		if resp.StatusCode == 400 || resp.StatusCode == 422 {
+			if nextMode, ok := nextTempModeOnError(resp.StatusCode, data, model, opts.tempMode); ok {
+				nextOpts := opts
+				nextOpts.tempMode = nextMode
+				return chatStreamWithOptions(ctx, p, model, msgs, nextOpts, includeUsage)
+			}
 			low := strings.ToLower(string(data))
 			if includeUsage && (strings.Contains(low, "stream_options") || strings.Contains(low, "include_usage")) {
 				return chatStreamWithOptions(ctx, p, model, msgs, opts, false)
@@ -1693,7 +1792,8 @@ func ChatWithOptions(ctx context.Context, p Provider, model string, msgs []ChatM
 	if opts.OnDelta != nil && !opts.JSONMode {
 		return chatStreamWithOptions(ctx, p, model, msgs, opts, true)
 	}
-	body := map[string]any{"model": model, "messages": msgs, "temperature": 0.7}
+	body := map[string]any{"model": model, "messages": msgs}
+	applyDefaultTemperature(body, model, opts.tempMode)
 	if opts.JSONMode {
 		body["response_format"] = map[string]string{"type": "json_object"}
 	}
@@ -1726,6 +1826,11 @@ func ChatWithOptions(ctx context.Context, p Provider, model string, msgs []ChatM
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if resp.StatusCode >= 400 {
+		if nextMode, ok := nextTempModeOnError(resp.StatusCode, data, model, opts.tempMode); ok {
+			nextOpts := opts
+			nextOpts.tempMode = nextMode
+			return ChatWithOptions(ctx, p, model, msgs, nextOpts)
+		}
 		// Some relays reject response_format, max_tokens, or tools (e.g. reasoning models expecting
 		// max_completion_tokens or relays without native function calling); gracefully degrade (#401, #437).
 		// Do not retry parameter fallbacks when the upstream error is an image-count limit (#501).
