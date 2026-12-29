@@ -50,15 +50,19 @@ func (sc novelScript) PageVisual(index int) string {
 }
 
 var (
-	scriptCue              = regexp.MustCompile(`(?i)^(?:[\[【](画面|旁白|VO|SFX|音效词?|拟声词|对白|台词)[\]】]|(画面|旁白|SFX|音效词?|拟声词|对白|台词)\s*[:：])\s*[:：]?\s*(.*)$`)
+	scriptCue              = regexp.MustCompile(`(?i)^(?:[\[【](画面|旁白|VO|OS|SFX|音效词?|拟声词|对白|台词|字幕|画面文字)[\]】]|(画面|旁白|SFX|音效词?|拟声词|对白|台词)\s*[:：])\s*[:：]?\s*(.*)$`)
 	scriptSpeech           = regexp.MustCompile(`^([\p{L}\p{N}·_]{1,20})(?:[（(][^）)]*[）)])?\s*[:：]\s*(.+)$`)
 	scriptSpeechWithAction = regexp.MustCompile(`^([\p{L}\p{N}·_]{1,20})(?:[（(]([^）)]*)[）)])?\s*[:：]\s*(.+)$`)
+	scriptBulletPrefix     = regexp.MustCompile(`^(?:[-*•·+]\s+|>\s+)`)
+	scriptBoldSpeaker      = regexp.MustCompile(`^(?:\*\*|__|[*_])([^*_\n]+?)(?:\*\*|__|[*_])(\s*(?:[（(][^）)]*[）)])?\s*[:：]\s*.*)$`)
+	scriptBoldWithColon    = regexp.MustCompile(`^(?:\*\*|__|[*_])([^*_\n]+?[:：])(?:\*\*|__|[*_])\s*(.*)$`)
 	scriptLead             = regexp.MustCompile(`^([\p{L}\p{N}·_]{1,20})[（(]我[；;，,）)]`)
 	scriptMDScene          = regexp.MustCompile(`(?i)^##\s*(?:场|EP\s*\d)`)
-	scriptMDTag            = regexp.MustCompile(`(?i)^\[(OS|VO|SFX|画面文字|连续性|转场)\]\s*[:：]?\s*(.*)$`)
+	scriptMDTag            = regexp.MustCompile(`(?i)^[\[【](OS|VO|SFX|画面文字|连续性|转场)[\]】]\s*[:：]?\s*(.*)$`)
 	scriptTriangleScene    = regexp.MustCompile(`^\d+-\d+\s+\S+\s+(?:内|外|内外)(?:\s|$)`)
 	scriptTriangleOS       = regexp.MustCompile(`^([\p{L}\p{N}·_]{1,20}?)\s*[Oo][Ss]\s*[:：]\s*(.+)$`)
 	scriptTriangleCue      = regexp.MustCompile(`^【(音效|字幕|闪回|切至)】\s*[:：]?\s*(.*)$`)
+	scriptPromoVisual      = regexp.MustCompile(`^(?:[\[【]画面[\]】]|画面\s*[:：])`)
 	scriptPromoMarker      = regexp.MustCompile(`^(?:[\[【](画面|旁白)[\]】]|(画面|旁白)\s*[:：])`)
 )
 
@@ -93,8 +97,29 @@ func isReservedScriptSpeaker(name string) bool {
 	return allDigits
 }
 
+// stripScriptMarkdownSpeakerWrappers removes leading Markdown list bullets,
+// blockquotes, and bold/italic emphasis around a speaker prefix ("**林遥**：",
+// "- 林遥：", "* **林遥**（压低声音）：") so dialogue lines parse as cues (#980).
+func stripScriptMarkdownSpeakerWrappers(text string) string {
+	s := strings.TrimSpace(text)
+	for {
+		next := scriptBulletPrefix.ReplaceAllString(s, "")
+		if next == s {
+			break
+		}
+		s = strings.TrimSpace(next)
+	}
+	if m := scriptBoldWithColon.FindStringSubmatch(s); m != nil {
+		s = strings.TrimSpace(m[1]) + strings.TrimSpace(m[2])
+	} else if m := scriptBoldSpeaker.FindStringSubmatch(s); m != nil {
+		s = strings.TrimSpace(m[1]) + m[2]
+	}
+	return strings.TrimSpace(s)
+}
+
 func parseScriptSpeakerPrefix(text string, maxRunes int) (speaker, action, body string, ok bool) {
-	m := scriptSpeechWithAction.FindStringSubmatch(strings.TrimSpace(text))
+	cleaned := stripScriptMarkdownSpeakerWrappers(text)
+	m := scriptSpeechWithAction.FindStringSubmatch(cleaned)
 	if m == nil {
 		return "", "", "", false
 	}
@@ -129,6 +154,7 @@ func detectNovelScriptFormat(source string) string {
 	}
 	lines := strings.Split(strings.ReplaceAll(source, "\r\n", "\n"), "\n")
 	var (
+		hasPromoVisual   bool
 		hasPromoTag      bool
 		hasTriangleScene bool
 		hasTriangleAct   bool
@@ -147,6 +173,9 @@ func detectNovelScriptFormat(source string) string {
 		}
 		if line == "" {
 			continue
+		}
+		if scriptPromoVisual.MatchString(line) {
+			hasPromoVisual = true
 		}
 		if scriptPromoMarker.MatchString(line) {
 			hasPromoTag = true
@@ -187,10 +216,12 @@ func detectNovelScriptFormat(source string) string {
 		}
 	}
 	switch {
-	case hasPromoTag:
+	case hasPromoVisual:
 		return ScriptFormatPromo
 	case hasTriangleScene || hasTriangleAct || hasTriangleOS || (hasTriangleCue && dialogueCount >= 1):
 		return ScriptFormatTriangle
+	case hasPromoTag:
+		return ScriptFormatPromo
 	case hasMDOnlyTag || (hasMDScene && (dialogueCount >= 1 || hasCastLine || hasBracketCue)) || (hasCastLine && dialogueCount >= 2):
 		return ScriptFormatMD
 	case hasBracketCue:
@@ -267,18 +298,28 @@ func scanPromoScript(source string) novelScriptLines {
 				continue
 			case "旁白", "VO":
 				cue.kind, cue.text = "旁白框", line
+			case "OS":
+				if spk, _, txt, ok := parseScriptSpeakerPrefix(line, 12); ok {
+					if spk == "我" && lead != "" {
+						spk = lead
+					}
+					cue = novelLettering{"画外音", spk, txt}
+				} else {
+					cue = novelLettering{"画外音", "", line}
+				}
 			case "对白", "台词":
 				cue.kind, cue.text = "对白气泡", line
+			case "字幕":
+				cue.kind, cue.text = "字幕", line
+			case "画面文字":
+				cue.kind, cue.text = "画面文字", line
 			default:
 				cue.kind, cue.text = "音效字", line
 			}
 		}
 		if cue.kind == "" || cue.kind == "对白气泡" {
-			if m := scriptSpeech.FindStringSubmatch(line); m != nil {
-				if isReservedScriptSpeaker(m[1]) {
-					continue
-				}
-				cue = novelLettering{"对白气泡", m[1], strings.TrimSpace(m[2])}
+			if spk, _, body, ok := parseScriptSpeakerPrefix(line, 0); ok {
+				cue = novelLettering{"对白气泡", spk, body}
 				if cue.speaker == "我" && lead != "" {
 					cue.speaker = lead
 				}
@@ -428,7 +469,7 @@ func scanScriptMD(source string) novelScriptLines {
 				}
 			case "画面文字":
 				if rest != "" {
-					addVisual(i, "画面文字："+rest, false)
+					addCue(i, novelLettering{kind: "画面文字", text: rest})
 				}
 			case "连续性":
 				if rest != "" {
@@ -450,6 +491,32 @@ func scanScriptMD(source string) novelScriptLines {
 				addVisual(i, rest, true)
 			case "旁白":
 				addCue(i, novelLettering{kind: "旁白框", text: rest})
+			case "VO":
+				if spk, act, txt, ok := parseScriptSpeakerPrefix(rest, 8); ok {
+					if act != "" {
+						addVisual(i, spk+"（"+act+"）", false)
+					}
+					addCue(i, novelLettering{kind: "心声", speaker: resolveLead(spk), text: txt})
+				} else if rest != "" {
+					addCue(i, novelLettering{kind: "旁白框", text: rest})
+				}
+			case "OS":
+				if spk, act, txt, ok := parseScriptSpeakerPrefix(rest, 12); ok {
+					if act != "" {
+						addVisual(i, spk+"（"+act+"）", false)
+					}
+					addCue(i, novelLettering{kind: "画外音", speaker: resolveLead(spk), text: txt})
+				} else if rest != "" {
+					addCue(i, novelLettering{kind: "画外音", text: rest})
+				}
+			case "字幕":
+				if rest != "" {
+					addCue(i, novelLettering{kind: "字幕", text: rest})
+				}
+			case "画面文字":
+				if rest != "" {
+					addCue(i, novelLettering{kind: "画面文字", text: rest})
+				}
 			case "对白", "台词":
 				if spk, act, txt, ok := parseScriptSpeakerPrefix(rest, 0); ok {
 					if act != "" {
@@ -579,7 +646,7 @@ func scanScriptTriangle(source string) novelScriptLines {
 				}
 			case "字幕":
 				if rest != "" {
-					addVisual(i, "字幕："+rest, false)
+					addCue(i, novelLettering{kind: "字幕", text: rest})
 				}
 			case "闪回", "切至":
 				if rest != "" {
@@ -592,7 +659,56 @@ func scanScriptTriangle(source string) novelScriptLines {
 			}
 			continue
 		}
-		if m := scriptTriangleOS.FindStringSubmatch(line); m != nil && !isReservedScriptSpeaker(m[1]) {
+		if m := scriptCue.FindStringSubmatch(line); m != nil {
+			rest := strings.TrimSpace(m[3])
+			switch strings.ToUpper(firstStr(m[1], m[2])) {
+			case "画面":
+				addVisual(i, rest, true)
+			case "旁白":
+				addCue(i, novelLettering{kind: "旁白框", text: rest})
+			case "VO":
+				if spk, act, txt, ok := parseScriptSpeakerPrefix(rest, 8); ok {
+					if act != "" {
+						addVisual(i, spk+"（"+act+"）", false)
+					}
+					addCue(i, novelLettering{kind: "心声", speaker: resolveLead(spk), text: txt})
+				} else if rest != "" {
+					addCue(i, novelLettering{kind: "旁白框", text: rest})
+				}
+			case "OS":
+				if spk, act, txt, ok := parseScriptSpeakerPrefix(rest, 12); ok {
+					if act != "" {
+						addVisual(i, spk+"（"+act+"）", false)
+					}
+					addCue(i, novelLettering{kind: "画外音", speaker: resolveLead(spk), text: txt})
+				} else if rest != "" {
+					addCue(i, novelLettering{kind: "画外音", text: rest})
+				}
+			case "字幕":
+				if rest != "" {
+					addCue(i, novelLettering{kind: "字幕", text: rest})
+				}
+			case "画面文字":
+				if rest != "" {
+					addCue(i, novelLettering{kind: "画面文字", text: rest})
+				}
+			case "对白", "台词":
+				if spk, act, txt, ok := parseScriptSpeakerPrefix(rest, 0); ok {
+					if act != "" {
+						addVisual(i, spk+"（"+act+"）", false)
+					}
+					addCue(i, novelLettering{kind: "对白气泡", speaker: resolveLead(spk), text: txt})
+				} else if rest != "" {
+					addCue(i, novelLettering{kind: "对白气泡", text: rest})
+				}
+			default:
+				if rest != "" {
+					addCue(i, novelLettering{kind: "音效字", text: rest})
+				}
+			}
+			continue
+		}
+		if m := scriptTriangleOS.FindStringSubmatch(stripScriptMarkdownSpeakerWrappers(line)); m != nil && !isReservedScriptSpeaker(m[1]) {
 			spk := resolveLead(strings.TrimSpace(m[1]))
 			txt := strings.TrimSpace(m[2])
 			addCue(i, novelLettering{kind: "心声", speaker: spk, text: txt})
@@ -612,7 +728,7 @@ func scanScriptTriangle(source string) novelScriptLines {
 }
 
 func parseNovelScript(source string, count int) novelScript {
-	if count < 1 || count > 20 {
+	if count < 1 || count > 60 {
 		return novelScript{format: detectNovelScriptFormat(source)}
 	}
 	sc := scanNovelScript(source)
@@ -758,7 +874,7 @@ func (sc novelScript) pageTopic(index int) string {
 				return "【画面】" + visual
 			}
 		} else {
-			text, _, _ := sc.lettering(BatchSlidePlan{Index: index}, true, true)
+			text := sc.rawPageLines(index)
 			if visual != "" && text != "" {
 				return "【画面】" + visual + "\n" + text
 			}
@@ -780,8 +896,14 @@ func (sc novelScript) pageTopic(index int) string {
 			}
 		}
 	}
-	text, _, _ := sc.lettering(BatchSlidePlan{Index: index}, true, true)
-	return text
+	return sc.rawPageLines(index)
+}
+
+// rawPageLines renders concise script lines for planning/UI slide titles without
+// repeating the image-model lettering directive boilerplate on every page.
+func (sc novelScript) rawPageLines(index int) string {
+	lines, _, _ := sc.formatCueLines(BatchSlidePlan{Index: index}, true, true, true)
+	return strings.Join(lines, "\n")
 }
 
 // Keep the existing audio/editor metadata consistent with the script even
@@ -824,14 +946,13 @@ func (page novelPageCopy) script() novelScript {
 	return parseNovelScript(page.Source, page.Count)
 }
 
-func (sc novelScript) lettering(sl BatchSlidePlan, narration, bubble bool) (string, bool, bool) {
-	if prompt.HasExplicitNoTextIntent(slideUnifiedTheme(sl)) {
-		return "", false, false
-	}
+const orderedComicLetteringGuide = "【本页必须画出的文字】按阅读顺序逐条原样写入画面，保留标点，不省略、不改写、不另编标题或文案。只印每条最外层「」内的原文，不印标签、说话人名或外层引号。对白必须画入尾端指向说话人的白色漫画气泡；旁白、画面文字与字幕放入清晰旁白框；音效字紧贴发声动作。文字清晰工整，不遮挡人物面部和关键物件。"
+
+func (sc novelScript) formatCueLines(sl BatchSlidePlan, narration, bubble, plainNarration bool) ([]string, bool, bool) {
 	var cues []novelLettering
 	if len(sc.pages) > 0 {
 		if sl.Index < 0 || sl.Index >= len(sc.pages) {
-			return "", narration, bubble
+			return nil, narration, bubble
 		}
 		cues = sc.pages[sl.Index]
 	} else {
@@ -845,7 +966,7 @@ func (sc novelScript) lettering(sl BatchSlidePlan, narration, bubble bool) (stri
 	var out []string
 	var hasNarration, hasBubble bool
 	for _, cue := range cues {
-		isNarration := cue.kind == "旁白框" || cue.kind == "心声"
+		isNarration := cue.kind == "旁白框" || cue.kind == "心声" || cue.kind == "画面文字" || cue.kind == "字幕"
 		if (isNarration && !narration) || (!isNarration && !bubble) {
 			continue
 		}
@@ -853,6 +974,10 @@ func (sc novelScript) lettering(sl BatchSlidePlan, narration, bubble bool) (stri
 		switch cue.kind {
 		case "旁白框":
 			label = "旁白"
+		case "画面文字":
+			label = "画面文字"
+		case "字幕":
+			label = "字幕"
 		case "心声":
 			label = "内心独白"
 			if cue.speaker != "" {
@@ -877,13 +1002,21 @@ func (sc novelScript) lettering(sl BatchSlidePlan, narration, bubble bool) (stri
 		if text != "" {
 			hasNarration = hasNarration || isNarration
 			hasBubble = hasBubble || !isNarration
-			if len(sc.pages) > 0 && cue.kind == "旁白框" {
+			if plainNarration && len(sc.pages) > 0 && cue.kind == "旁白框" {
 				out = append(out, text)
 			} else {
 				out = append(out, label+"：「"+text+"」")
 			}
 		}
 	}
+	return out, hasNarration, hasBubble
+}
+
+func (sc novelScript) lettering(sl BatchSlidePlan, narration, bubble bool) (string, bool, bool) {
+	if prompt.HasExplicitNoTextIntent(slideUnifiedTheme(sl)) {
+		return "", false, false
+	}
+	out, hasNarration, hasBubble := sc.formatCueLines(sl, narration, bubble, false)
 	if len(out) == 0 {
 		if len(sc.pages) > 0 {
 			return "【本页为无字剧情画面】只画动作与环境，不添加旁白、气泡、音效字或标题。", false, false
@@ -891,9 +1024,9 @@ func (sc novelScript) lettering(sl BatchSlidePlan, narration, bubble bool) (stri
 		return "", narration, bubble
 	}
 	if len(sc.pages) > 0 {
-		return strings.Join(out, "\n"), hasNarration, hasBubble
+		return orderedComicLetteringGuide + "\n" + strings.Join(out, "\n"), hasNarration, hasBubble
 	}
-	return "画面可服务于旁白做适当增改。\n图文一体，文字参与构图。\n【本页必须画出的文字】按阅读顺序逐条原样写入画面，保留标点，不省略、不改写、不另编标题或文案。只印每条最外层「」内的原文，不印标签、说话人名或外层引号。对白用尾端指向说话人的气泡；音效字紧贴发声动作。文字清晰，不遮挡脸和关键物件。\n" + strings.Join(out, "\n"), narration, bubble
+	return "画面可服务于旁白做适当增改。\n图文一体，文字参与构图。\n" + orderedComicLetteringGuide + "\n" + strings.Join(out, "\n"), narration, bubble
 }
 
 // Separate printable text from visual-only fallbacks. Preview and submission

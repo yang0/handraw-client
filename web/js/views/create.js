@@ -403,12 +403,113 @@ function buildStageFailureDiagnostic(item, modelRef, resolution) {
   );
 }
 
+const COMIC_COPY_SIGNAL_RE = /(旁白|对白|内心独白|画外音|台词|气泡|系统提示|字幕|音效|[“”「」『』])/;
+const STORY_SCRIPT_SIGNAL_RE = /(第\s*[0-9一二三四五六七八九十百]+\s*[集话幕场章回]|连载|漫剧|漫画|条漫|四格|分镜|旁白|对白|台词|剧本|(?:^|\n)\s*(?:#+\s*场\s*\d|△|\[(?:VO|OS|SFX|旁白|对白)\]|【(?:旁白|对白|画面|字幕|第\s*[0-9一二三四五六七八九十]+)))/;
+const DIALOGUE_SPEAKER_LINE_RE = /(?:^|\n)\s*[\u4e00-\u9fa5A-Za-z0-9·_]{1,8}[：:]\s*[^\s]/;
+
+function hasExplicitComicCopy(item) {
+  const headline = String(item?.displayCopy || "").trim();
+  if (headline) {
+    if (COMIC_COPY_SIGNAL_RE.test(headline)) return true;
+    if (
+      DIALOGUE_SPEAKER_LINE_RE.test(headline) &&
+      /(声音|惨叫|喊|问|说|答|哭|笑|惊|喝|低语|嘶哑|来电|血字|纸条)/.test(headline)
+    ) {
+      return true;
+    }
+  }
+  const subject = String(item?.subject || "").trim();
+  if (subject && /(旁白|对白|内心独白|台词|气泡|漫画|分镜|画格|格内|[“”「」『』])/.test(subject)) {
+    return true;
+  }
+  return false;
+}
+
+function turnNeedsComicStoryMode(turn, item, isComicLayout = false) {
+  if (Boolean(turn?.common?.storyMode)) return true;
+  if (Boolean(isComicLayout)) return true;
+  if (hasExplicitComicCopy(item)) return true;
+  const activeAnchors = (Array.isArray(turn?.characterAnchors) ? turn.characterAnchors : [])
+    .filter((a) => a && String(a.name || "").trim() && a.mode !== "none");
+  const multiCharSlide = Array.isArray(item?.characters) && item.characters.length >= 2;
+  if (activeAnchors.length >= 2 || multiCharSlide) return true;
+
+  const userMsg = String(turn?.userMessage || "").trim();
+  const seriesTitle = String(turn?.seriesTitle || "").trim();
+  const allItems = Array.isArray(turn?.items) ? turn.items : [];
+  const hasScriptSignal = STORY_SCRIPT_SIGNAL_RE.test(userMsg) || STORY_SCRIPT_SIGNAL_RE.test(seriesTitle);
+  const hasQuoteInMsg = /[“”「」『』]/.test(userMsg);
+
+  if (activeAnchors.length >= 1) {
+    if (hasScriptSignal || hasQuoteInMsg || allItems.some((it) => hasExplicitComicCopy(it))) {
+      return true;
+    }
+  }
+  if (hasScriptSignal && (hasQuoteInMsg || DIALOGUE_SPEAKER_LINE_RE.test(userMsg) || /(漫画|漫剧|分镜|条漫|四格)/.test(userMsg))) {
+    return true;
+  }
+  if (allItems.length > 1 && (hasScriptSignal || hasQuoteInMsg) && allItems.some((it) => hasExplicitComicCopy(it))) {
+    return true;
+  }
+  return false;
+}
+
+function buildComicLetteringDirective(headline, opts = {}) {
+  const wantNarration = opts.comicNarration !== false;
+  const wantBubble = opts.comicBubble !== false;
+  const text = String(headline || "").trim();
+  const hasStructuredDialog = Boolean(
+    text && (text.includes("\n") || COMIC_COPY_SIGNAL_RE.test(text))
+  );
+
+  if (!wantNarration && !wantBubble) {
+    return text
+      ? `【本页画面文字要求】请将文字「${text}」清晰无错字地呈现在画面中。`
+      : "";
+  }
+
+  if (text) {
+    if (wantNarration && wantBubble) {
+      const expandHint = hasStructuredDialog
+        ? ""
+        : "若本页「主题」中另有明确人物台词或关键剧情转折，也请同步提炼到对应角色的白色漫画对白气泡或旁白字幕框中，严禁只画一个孤立标题；";
+      return `【本页画面必现叙事文字与漫画气泡（必须完整清晰绘制，绝不能省略或只画一个短标题）】\n请将以下画面文字准确、清晰、无错字地呈现在画面中：角色台词与内心独白必须放在白色漫画对白气泡内，气泡尖角明确指向对应说话角色；旁白放在顶部或底部清晰的矩形旁白字幕框内；系统提示做成半透明悬浮信息框。${expandHint}确保观众不看原文、只看这一页画面和文字就能完全看懂剧情推进：\n${text}`;
+    }
+    if (wantBubble) {
+      return `【本页画面必现漫画对白气泡（必须完整清晰绘制，绝不能省略或只画一个短标题）】\n请将以下角色台词准确、清晰、无错字地放进白色漫画对白气泡内，气泡尖角明确指向对应说话角色（不要额外添加画面外旁白框）：\n${text}`;
+    }
+    return `【本页画面必现叙事旁白框（必须完整清晰绘制，绝不能省略或只画一个短标题）】\n请将以下叙事文字准确、清晰、无错字地放在顶部或底部清晰的矩形旁白字幕框内（不绘制人物对白气泡）：\n${text}`;
+  }
+
+  if (wantNarration && wantBubble) {
+    return "【本页剧情可读性与漫画气泡要求】请将本页「主题」中的核心剧情提炼为 1~2 句清晰可读的中文旁白字幕框（置于顶部或底部）以及白色漫画对白气泡（气泡尖角明确指向对应说话角色，填入简短有力的人物台词），确保观众只看画面和文字就能一眼看懂这一幕发生了什么！";
+  }
+  if (wantBubble) {
+    return "【本页漫画对白气泡要求】请将本页「主题」中的关键角色台词提炼并绘入白色漫画对白气泡内，气泡尖角明确指向对应说话角色，确保人物互动与剧情冲突一目了然！";
+  }
+  return "【本页剧情旁白要求】请将本页「主题」中的核心剧情提炼为 1~2 句清晰可读的中文旁白，置于画面顶部或底部清晰的矩形旁白字幕框内，确保观众只看画面和文字就能看懂剧情推进！";
+}
+
 function buildTurnSeriesContext(turn, idx, total, itemMode = "graphic-text", opts = {}) {
-  if (!turn || total <= 1) return "";
-  const topic = String(turn.seriesTitle || turn.userMessage || "").trim().replace(/\s+/g, " ").slice(0, 64);
+  if (!turn) return "";
+  const safeTotal = Number(total) || (Array.isArray(turn.items) ? turn.items.length : 0);
   const item = turn.items?.[idx];
-  const isStory = Boolean(turn.common?.storyMode);
-  const role = isStory ? "body" : normalizeSlideRole(item?.role, idx, total);
+  const headline = String(item?.displayCopy || "").trim();
+  const isStory = turnNeedsComicStoryMode(turn, item, Boolean(opts.isComicLayout));
+  const hasExplicitCopy = hasExplicitComicCopy(item);
+  const hasRichNarrativeCopy = Boolean(
+    hasExplicitCopy || (headline && (headline.includes("\n") || headline.length >= 20))
+  );
+  const hasActiveComicFlag = Boolean(opts.comicNarration || opts.comicBubble);
+
+  if (safeTotal <= 1) {
+    if (itemMode === "pure-image") return "";
+    if (!isStory && !hasExplicitCopy && !hasActiveComicFlag) return "";
+    return buildComicLetteringDirective(headline, opts);
+  }
+
+  const topic = String(turn.seriesTitle || turn.userMessage || "").trim().replace(/\s+/g, " ").slice(0, 64);
+  const role = isStory ? "body" : normalizeSlideRole(item?.role, idx, safeTotal);
   const roleDesc = isStory
     ? "连载剧情分镜"
     : (role === "cover"
@@ -418,22 +519,18 @@ function buildTurnSeriesContext(turn, idx, total, itemMode = "graphic-text", opt
     "【同套系列图文一致性锚点（仅作版式与画风统一参照，严禁把其他页文字画进本图）】",
   ];
   if (topic) lines.push(`所属套图总主题：《${topic}》`);
-  lines.push(`当前位置：第 ${idx + 1}/${total} 页 · ${roleDesc}（请保持与同套其他页同一套笔触媒介、色温、光影质感与字形气质，只绘制本页主题与本页文字）`);
-  const headline = String(item?.displayCopy || "").trim();
-  const hasRichNarrativeCopy = Boolean(
-    headline && (headline.includes("\n") || /(旁白|对白|系统|字幕|“|「)/.test(headline) || headline.length >= 20)
-  );
-  if (itemMode !== "pure-image" && (isStory || hasRichNarrativeCopy)) {
-    if (headline) {
-      lines.push(
-        `【本页画面必现叙事文字（必须完整清晰绘制，绝不能省略或只画一个短标题）】\n请将以下画面文字准确、清晰、无错字地呈现在画面中（旁白放在顶部或底部干净字幕框内，角色台词/内心独白放在指向对应角色的漫画对白气泡内，系统提示做成半透明悬浮信息框），确保观众不看原文、只看这一页画面和文字就能完全看懂剧情推进：\n${headline}`
-      );
-    } else {
-      lines.push("【本页剧情可读性要求】请将本页「主题」中的核心剧情提炼为 1~2 句清晰可读的中文旁白字幕框 + 关键角色对白气泡呈现在画面中，确保观众只看画面和文字就能一眼看懂这一幕发生了什么！");
-    }
+  lines.push(`当前位置：第 ${idx + 1}/${safeTotal} 页 · ${roleDesc}（请保持与同套其他页同一套笔触媒介、色温、光影质感与字形气质，只绘制本页主题与本页文字）`);
+
+  if (itemMode !== "pure-image" && (isStory || hasExplicitCopy)) {
+    const directive = buildComicLetteringDirective(headline, opts);
+    if (directive) lines.push(directive);
+  } else if (itemMode !== "pure-image" && role !== "cover" && hasRichNarrativeCopy) {
+    lines.push(
+      `【本页画面必现文案（必须完整清晰绘制，绝不能省略或只画一个短标题）】\n请将以下画面文字准确、清晰、无错字地呈现在画面中：\n${headline}`
+    );
   } else if (itemMode !== "pure-image" && role === "cover" && headline) {
     if (opts.comicNarration || opts.comicBubble) {
-      lines.push(`【封面图文协同要求】画面主标题大字使用「${headline}」；同时将本页「主题」中的核心观点或疑问提炼为简短清晰的中文旁白或对白气泡呈现在画面中，严禁只画主标题而把正文全替换成空白问号或纯图标！`);
+      lines.push(`【封面图文协同要求】画面主标题大字使用「${headline}」；同时将本页「主题」中的核心观点或疑问提炼为简短清晰的中文旁白框或白色漫画对白气泡（尖角指向对应角色）呈现在画面中，严禁只画主标题而把正文全替换成空白问号或纯图标！`);
     } else {
       lines.push(`【封面文案要求】画面主标题大字使用「${headline}」，突出主视觉冲击力，保持画面干净利落。`);
     }
@@ -6896,10 +6993,19 @@ export async function renderCreate(root, ctx, params = {}) {
 
       const rawItems = Array.isArray(plan.items) ? plan.items : [];
       const hasAnyExplicitSlideChars = rawItems.some((x) => Array.isArray(x?.characters));
+      const planTurnStub = {
+        common: plan.common || {},
+        characterAnchors: Array.isArray(plan.characterAnchors) ? plan.characterAnchors : [],
+        userMessage: cleanMsg,
+        seriesTitle: String(plan.seriesTitle || plan.common?.seriesTitle || "").trim(),
+        items: rawItems,
+      };
       const plannedItems = rawItems.map((it, idx) => ({
         id: uid("it"),
         index: idx + 1,
-        role: normalizeSlideRole(it.role, idx, rawItems.length),
+        role: turnNeedsComicStoryMode(planTurnStub, it, isComicStoryboardLayout(it.layout, layouts))
+          ? "body"
+          : normalizeSlideRole(it.role, idx, rawItems.length),
         title: it.title || (rawItems.length > 1 ? `第 ${idx + 1} 张` : (plan.seriesTitle || cleanMsg).slice(0, 14)),
         subject: it.subject || cleanMsg,
         displayCopy: it.displayCopy || "",
@@ -7195,7 +7301,18 @@ export async function renderCreate(root, ctx, params = {}) {
         const mergedMood = state.mood || "";
         const rawItemLayout = effectiveItemLayoutId(it);
         const itemIsLogo = isLogoLayout(rawItemLayout, layouts);
-        const itemMode = itemIsLogo ? "pure-image" : effectiveMode;
+        const itemHasExplicitCopy = Boolean(String(it.displayCopy || "").trim());
+        const itemExplicitComicOn = Boolean(it.comicNarration === true || it.comicBubble === true);
+        const overriddenPureButNeedsText = Boolean(
+          !itemIsLogo &&
+          common.modeOverride &&
+          common.mode === "pure-image" &&
+          state.mode !== "pure-image" &&
+          (itemHasExplicitCopy || itemExplicitComicOn)
+        );
+        const itemMode = itemIsLogo
+          ? "pure-image"
+          : (overriddenPureButNeedsText ? "graphic-text" : effectiveMode);
         const keepLayoutInPure = shouldKeepLayoutInPureImage(rawItemLayout, layouts, Boolean(state.layout && rawItemLayout === state.layout));
         const finalLayout = (itemMode === "pure-image" && !keepLayoutInPure) ? "" : rawItemLayout;
         const itemIsComic = isComicStoryboardLayout(finalLayout, layouts);
@@ -7211,17 +7328,21 @@ export async function renderCreate(root, ctx, params = {}) {
           activeCompiled &&
           (turnFidelity === "prompt_recreate" || turnPreserveLayout || hasMultiPanels || it.compiledPromptSeeded)
         );
-        const itemNeedsStoryText = Boolean(itemIsComic || (turn.common?.storyMode && itemMode !== "pure-image"));
+        const itemNeedsStoryText = Boolean(
+          itemMode !== "pure-image" &&
+          turnNeedsComicStoryMode(turn, it, itemIsComic)
+        );
         const itemComicNarration = !isItemStyleSwap && itemNeedsStoryText
           ? (it.comicNarration !== undefined ? Boolean(it.comicNarration) : (state.comicNarration !== false))
           : false;
         const itemComicBubble = !isItemStyleSwap && itemNeedsStoryText
           ? (it.comicBubble !== undefined ? Boolean(it.comicBubble) : (state.comicBubble !== false))
           : false;
-        const seriesCtx = isMultiTurn && !turn.privateRemix
+        const seriesCtx = !turn.privateRemix
           ? buildTurnSeriesContext(turn, slideIdx, allTurnItems.length, itemMode, {
               comicNarration: itemComicNarration,
               comicBubble: itemComicBubble,
+              isComicLayout: itemIsComic,
             })
           : "";
         const slideChars = !turn.privateRemix
@@ -7278,7 +7399,7 @@ export async function renderCreate(root, ctx, params = {}) {
         const suppressSuffix = Boolean(
           isItemStyleSwap ||
           useCompiledPrompt ||
-          hasMultiPanels ||
+          (turn.privateRemix && hasMultiPanels) ||
           (itemMode === "pure-image" && finalLayout && !itemIsLogo)
         );
         const swapStyleId = isItemStyleSwap ? resolveSwapItemStyle(it) : "";
@@ -7310,7 +7431,7 @@ export async function renderCreate(root, ctx, params = {}) {
         };
       });
       const activeRecLayout = hasAnyStyleSwapSrc ? "" : (state.layout || payloadItems[0]?.layout || "");
-      const activeRecIsComic = isComicStoryboardLayout(activeRecLayout, layouts);
+      const activeRecIsComic = isComicStoryboardLayout(activeRecLayout, layouts) || payloadItems.some((x) => Boolean(x?.comicNarration || x?.comicBubble));
       const recipeStyleIds = hasAnyStyleSwapSrc
         ? [...new Set(payloadItems.flatMap((x) => [x.style, x.style2]).filter(Boolean))]
         : [effectiveStyle, effectiveStyle2].filter(Boolean);
@@ -7370,7 +7491,7 @@ export async function renderCreate(root, ctx, params = {}) {
         directPrompt: isDirect,
         ...(turn.privateRemix ? { remixRefMode: effectiveRemixRefMode } : {}),
         ...(turnPreserveLayout ? { preserveLayout: true } : {}),
-        ...(payloadItems.some((x) => Boolean(x?.suppressGraphicTextSuffix)) ? { suppressGraphicTextSuffix: true } : {}),
+        ...(payloadItems.length > 0 && payloadItems.every((x) => Boolean(x && x.suppressGraphicTextSuffix)) ? { suppressGraphicTextSuffix: true } : {}),
         textOnlyRemix: Boolean(turn.privateRemix && !hasAnyRemixRef),
         groupId: state.groupId,
         parentId: turn.privateRemix ? "" : state.parentId,

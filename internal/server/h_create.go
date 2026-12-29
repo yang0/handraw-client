@@ -168,24 +168,39 @@ func (s *Server) buildPrompt(w http.ResponseWriter, r *http.Request) (any, error
 		if err != nil {
 			return nil, bad(err.Error())
 		}
-		if !localIn.OrderedComicText && localIn.Layout == "" && s.isComicStoryboardLayout(r.Context(), in.Layout) {
-			if cTags := prompt.ComicStoryboardTags(s.Rules(), localIn.ComicNarration, localIn.ComicBubble); cTags != "" {
-				res.Primary += cTags
-				res.Zh += cTags
+		if localIn.Layout == "" && s.isComicStoryboardLayout(r.Context(), in.Layout) {
+			if cTags := prompt.ComicStoryboardTags(s.Rules(), localIn.ComicNarration, localIn.ComicBubble); cTags != "" && !strings.Contains(res.Zh, cTags) {
+				if localIn.OrderedComicText {
+					res.Primary = insertBeforeComicTheme(res.Primary, cTags)
+					res.Zh = insertBeforeComicTheme(res.Zh, cTags)
+				} else {
+					res.Primary += cTags
+					res.Zh += cTags
+				}
 			}
 		}
 	} else {
 		base := trimOuterBlankLines(localIn.Theme)
+		wantComic := s.isComicStoryboardLayout(r.Context(), in.Layout) || localIn.ComicNarration || localIn.ComicBubble
 		if localIn.OrderedComicText {
 			base = prompt.ComicTextBlock(base)
+			var prefixParts []string
+			if wantComic {
+				if cTags := prompt.ComicStoryboardTags(s.Rules(), localIn.ComicNarration, localIn.ComicBubble); cTags != "" {
+					prefixParts = append(prefixParts, cTags)
+				}
+			}
 			if lettering != "" {
-				base = strings.TrimSpace(lettering + "\n\n" + base)
+				prefixParts = append(prefixParts, lettering)
+			}
+			if len(prefixParts) > 0 {
+				base = strings.TrimSpace(strings.Join(prefixParts, "\n\n") + "\n\n" + base)
 			}
 			if localIn.Mode == "graphic-text" && !localIn.SuppressGraphicTextSuffix {
 				base += "\n\n" + s.Rules().GraphicTextSuffix
 			}
 		} else {
-			if s.isComicStoryboardLayout(r.Context(), in.Layout) {
+			if wantComic {
 				base += prompt.ComicStoryboardTags(s.Rules(), localIn.ComicNarration, localIn.ComicBubble)
 			}
 			if lettering != "" {
@@ -989,10 +1004,11 @@ type generateItem struct {
 	Text              string            `json:"text"`
 	Mode                      string            `json:"mode"`
 	Redraw                    bool              `json:"redraw"`
-	ComicNarration            bool              `json:"comicNarration,omitempty"`
-	ComicBubble               bool              `json:"comicBubble,omitempty"`
-	SuppressGraphicTextSuffix bool              `json:"suppressGraphicTextSuffix,omitempty"`
-	CharacterGuide            string            `json:"characterGuide,omitempty"`
+	ComicNarration               bool              `json:"comicNarration,omitempty"`
+	ComicBubble                  bool              `json:"comicBubble,omitempty"`
+	SuppressGraphicTextSuffix    bool              `json:"suppressGraphicTextSuffix,omitempty"`
+	suppressGraphicTextSuffixSet bool              `json:"-"`
+	CharacterGuide               string            `json:"characterGuide,omitempty"`
 	Extra     string            `json:"extra"`
 	Prompt       string            `json:"prompt"`
 	FileName     string            `json:"fileName,omitempty"`
@@ -1002,6 +1018,23 @@ type generateItem struct {
 	SourceImages []string          `json:"sourceImages,omitempty"`
 	Refs         []string          `json:"refs,omitempty"`
 	RefSpecs     []generateItemRef `json:"refSpecs,omitempty"`
+}
+
+func (g *generateItem) UnmarshalJSON(data []byte) error {
+	type alias generateItem
+	var aux struct {
+		alias
+		RawSuppress *bool `json:"suppressGraphicTextSuffix"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*g = generateItem(aux.alias)
+	if aux.RawSuppress != nil {
+		g.SuppressGraphicTextSuffix = *aux.RawSuppress
+		g.suppressGraphicTextSuffixSet = true
+	}
+	return nil
 }
 
 func defaultRefRoleDirective(role string) string {
@@ -1687,6 +1720,13 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			it.Style = effStyle
 			body.Items[itemIdx].Style = effStyle
 		}
+		itemSuppressSuffix := it.SuppressGraphicTextSuffix
+		if !it.suppressGraphicTextSuffixSet && !it.SuppressGraphicTextSuffix {
+			itemSuppressSuffix = body.SuppressGraphicTextSuffix
+		}
+		if itemIsStyleSwap && strings.TrimSpace(it.Layout) == "" {
+			itemSuppressSuffix = true
+		}
 		in := prompt.Input{
 			Style: effStyle, Style2: it.Style2,
 			Layout: firstStr(it.Layout, galCtx.Layout), Color: firstStr(it.Color, galCtx.Color),
@@ -1694,8 +1734,8 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			Text: it.Text, Model: rawModel, Mode: it.Mode, Redraw: it.Redraw,
 			ComicNarration: it.ComicNarration, ComicBubble: it.ComicBubble, Extra: effExtra,
 			SuppressStyleRefIsolation: isSite || len(iRefs) > 0 || !canRef,
-			SuppressGraphicTextSuffix: body.SuppressGraphicTextSuffix || it.SuppressGraphicTextSuffix || (itemIsStyleSwap && strings.TrimSpace(it.Layout) == ""),
-			OrderedComicText: it.orderedComicText,
+			SuppressGraphicTextSuffix: itemSuppressSuffix,
+			OrderedComicText:          it.orderedComicText,
 		}
 		// The user's own published resources resolve to their local copy (#170).
 		in.Style = s.resolveOwnCode(ctx, "style", in.Style)
@@ -1821,13 +1861,27 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 			builtLocally = true
 		} else {
 			base := it.Theme
+			wantComic := s.isComicStoryboardLayout(ctx, in.Layout) || in.ComicNarration || in.ComicBubble
 			if it.orderedComicText {
 				base = prompt.ComicTextBlock(trimOuterBlankLines(base))
+				var prefixParts []string
+				if wantComic {
+					if cTags := prompt.ComicStoryboardTags(s.Rules(), in.ComicNarration, in.ComicBubble); cTags != "" {
+						prefixParts = append(prefixParts, cTags)
+					}
+				}
 				if effExtra != "" {
-					base = strings.TrimSpace(effExtra + "\n\n" + base)
+					prefixParts = append(prefixParts, effExtra)
+				}
+				if len(prefixParts) > 0 {
+					base = strings.TrimSpace(strings.Join(prefixParts, "\n\n") + "\n\n" + base)
 				}
 				if in.Mode == "graphic-text" && !in.SuppressGraphicTextSuffix && s.Rules().GraphicTextSuffix != "" {
 					base += "\n\n" + s.Rules().GraphicTextSuffix
+				}
+			} else if wantComic {
+				if cTags := prompt.ComicStoryboardTags(s.Rules(), in.ComicNarration, in.ComicBubble); cTags != "" {
+					base = strings.TrimSpace(base + "\n" + cTags)
 				}
 			}
 			pr.Primary, pr.Zh = base, base
@@ -2298,19 +2352,42 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 				siteMode = "edit"
 				siteTheme = finalItemPrompt
 			} else if itemUsesProtected[i] && !body.PromptCustomized && strings.TrimSpace(it.Prompt) == "" {
-				// Preserve gallery cues / reference-image directives when website composes
-				// the full Skill prompt server-side for protected exclusive/community resources (#212).
-				if len(galCtx.PromptCues) > 0 {
-					siteTheme = strings.TrimSpace(siteTheme + "\n" + strings.Join(galCtx.PromptCues, "\n"))
-				}
+				// Preserve gallery cues / reference-image directives and comic bubble/narration
+				// directives when website composes the full Skill prompt server-side for
+				// protected exclusive/community resources (#212, #980).
+				wantComicTags := s.isComicStoryboardLayout(ctx, firstStr(it.Layout, galCtx.Layout)) || it.ComicNarration || it.ComicBubble
 				if it.orderedComicText {
-					siteTheme += "\n\n" + prompt.ComicReadingOrder
-					if extraStr := strings.TrimSpace(it.Extra); extraStr != "" && !strings.Contains(siteTheme, extraStr) {
-						siteTheme = strings.TrimSpace(extraStr + "\n\n" + siteTheme)
+					letteringTheme := trimOuterBlankLines(siteTheme)
+					if !strings.HasPrefix(letteringTheme, "主题：") {
+						letteringTheme = prompt.ComicTextBlock(letteringTheme)
+					} else if !strings.Contains(letteringTheme, prompt.ComicReadingOrder) {
+						letteringTheme += "\n\n" + prompt.ComicReadingOrder
 					}
-				} else if !it.customSlidePrompt && s.isComicStoryboardLayout(ctx, firstStr(it.Layout, galCtx.Layout)) {
-					if cTags := prompt.ComicStoryboardTags(s.Rules(), it.ComicNarration, it.ComicBubble); cTags != "" {
-						siteTheme = strings.TrimSpace(siteTheme + "\n" + cTags)
+					var prefixParts []string
+					if len(galCtx.PromptCues) > 0 {
+						prefixParts = append(prefixParts, strings.Join(galCtx.PromptCues, "\n"))
+					}
+					if wantComicTags {
+						if cTags := prompt.ComicStoryboardTags(s.Rules(), it.ComicNarration, it.ComicBubble); cTags != "" {
+							prefixParts = append(prefixParts, cTags)
+						}
+					}
+					if extraStr := strings.TrimSpace(it.Extra); extraStr != "" && !strings.Contains(letteringTheme, extraStr) {
+						prefixParts = append(prefixParts, extraStr)
+					}
+					if len(prefixParts) > 0 {
+						siteTheme = strings.TrimSpace(strings.Join(prefixParts, "\n\n") + "\n\n" + letteringTheme)
+					} else {
+						siteTheme = letteringTheme
+					}
+				} else {
+					if len(galCtx.PromptCues) > 0 {
+						siteTheme = strings.TrimSpace(siteTheme + "\n" + strings.Join(galCtx.PromptCues, "\n"))
+					}
+					if !it.customSlidePrompt && wantComicTags {
+						if cTags := prompt.ComicStoryboardTags(s.Rules(), it.ComicNarration, it.ComicBubble); cTags != "" && !strings.Contains(siteTheme, cTags) {
+							siteTheme = strings.TrimSpace(siteTheme + "\n" + cTags)
+						}
 					}
 				}
 				if it.orderedComicText {
@@ -2319,7 +2396,11 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 					siteTheme = strings.TrimSpace(siteTheme + "\n\n" + itemRefDirectives[i])
 				}
 				if cgStr := strings.TrimSpace(it.CharacterGuide); cgStr != "" && !strings.Contains(siteTheme, cgStr) {
-					siteTheme = strings.TrimSpace(siteTheme + "\n\n" + cgStr)
+					if it.orderedComicText {
+						siteTheme = insertBeforeComicTheme(siteTheme, cgStr)
+					} else {
+						siteTheme = strings.TrimSpace(siteTheme + "\n\n" + cgStr)
+					}
 				}
 				if !it.orderedComicText {
 					if extraStr := strings.TrimSpace(it.Extra); extraStr != "" && !strings.Contains(siteTheme, extraStr) {
@@ -2327,7 +2408,11 @@ func (s *Server) executeGenerate(ctx context.Context, body generateRequest) (map
 					}
 				}
 				if seriesOutlineCtx != "" && !strings.Contains(siteTheme, "【同套系列图文一致性锚点") {
-					siteTheme = strings.TrimSpace(siteTheme + "\n\n" + seriesOutlineCtx)
+					if it.orderedComicText {
+						siteTheme = insertBeforeComicTheme(siteTheme, seriesOutlineCtx)
+					} else {
+						siteTheme = strings.TrimSpace(siteTheme + "\n\n" + seriesOutlineCtx)
+					}
 				}
 			}
 			if isCastingSheet(it.Layout, it.Theme) {

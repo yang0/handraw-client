@@ -51,7 +51,7 @@ func TestNovelScriptLettering(t *testing.T) {
 		t.Fatal(narr)
 	}
 	dlg, n, b := page.instruction(false, true)
-	if n || !b || strings.Contains(dlg, "文字参与构图") || !strings.Contains(dlg, "看清楚") || strings.Contains(dlg, "他的手在发抖。") {
+	if n || !b || !strings.Contains(dlg, "本页必须画出的文字") || !strings.Contains(dlg, "白色漫画气泡") || !strings.Contains(dlg, "看清楚") || strings.Contains(dlg, "他的手在发抖。") {
 		t.Fatal(dlg)
 	}
 	page.Count, page.Slide.Index = 4, 1
@@ -160,20 +160,23 @@ func TestNovelScriptPreviewAndGeneration(t *testing.T) {
 	})
 	check := func(body string) {
 		t.Helper()
-		theme := "主题：我等了三个小时。\n音效字：「啪！」\n对白气泡（指向林遥）：「看清楚，十六点五十二分。」\n对白气泡（指向办事员）：「你确定？」\n他的手在发抖。\n\n按顺序显示主题中的文字。"
+		theme := "主题：" + orderedComicLetteringGuide + "\n旁白：「我等了三个小时。」\n音效字：「啪！」\n对白气泡（指向林遥）：「看清楚，十六点五十二分。」\n对白气泡（指向办事员）：「你确定？」\n旁白：「他的手在发抖。」\n\n按顺序显示主题中的文字。"
 		suffix := srv.Rules().GraphicTextSuffix
 		if !strings.HasSuffix(body, theme+"\n\n"+suffix) || strings.Count(body, "按顺序显示主题中的文字。") != 1 || strings.Count(body, suffix) != 1 {
 			t.Fatalf("wrong comic text order or suffix: %s", body)
 		}
+		if !strings.Contains(body, srv.Rules().ComicNarrationInstruction) || !strings.Contains(body, srv.Rules().ComicBubbleInstruction) {
+			t.Fatalf("ordered comic prompt missing comic storyboard directives: %s", body)
+		}
 		last := -1
-		for _, part := range []string{"图型：", "排版要求：", "风格名称：", "主题：我等了"} {
+		for _, part := range []string{"图型：", "排版要求：", "风格名称：", srv.Rules().ComicBubbleInstruction, "主题：" + orderedComicLetteringGuide} {
 			if pos := strings.Index(body, part); pos <= last {
 				t.Fatalf("wrong position of %q in %s", part, body)
 			} else {
 				last = pos
 			}
 		}
-		for _, word := range []string{eventMarker, "旁白：", "拍下回执", "本页必须画出的文字", "画面可服务", "旁白框", "滋啦", "旧稿声", "压低声音", "手拍桌子", "[旁白]", "[SFX]", "封面主卡", "悬念封面"} {
+		for _, word := range []string{eventMarker, "勿印成字", "拍下回执", "画面可服务", "滋啦", "旧稿声", "压低声音", "手拍桌子", "[旁白]", "[SFX]", "封面主卡", "悬念封面"} {
 			if strings.Contains(body, word) {
 				t.Fatalf("unexpected %q in %s", word, body)
 			}
@@ -807,5 +810,126 @@ func TestNovelStoryboardEnsuresAtLeastOneCharacter(t *testing.T) {
 	}, 0)
 	if len(fourIDs) != 4 {
 		t.Fatalf("expected all 4 characters preserved without max-3 cap, got %v", fourIDs)
+	}
+}
+
+func TestScriptParserMarkdownSpeakersTriangleCuesAndHighPageCount_980(t *testing.T) {
+	// 1. Markdown bold & bulleted speaker lines in script_md MUST parse as dialogue cues (NOT silent pure-image).
+	mdBold := `## 场1 内 · 停尸间 · 午夜
+人物：陈默（我；黑风衣）、老陆
+
+停尸间白灯滋滋作响。
+
+**陈默**：爸？你不是已经走了吗？
+
+- **老陆**（压低声音）：别信警察，十二点前过来！
+
+* 陈默：是谁在冒充我爸？
+
+[画面文字] 来电显示：爸爸`
+	scMD := parseNovelScript(mdBold, 1)
+	if scMD.Format() != ScriptFormatMD || !scMD.IsStructured() {
+		t.Fatalf("expected structured script_md, got format=%q pages=%d", scMD.Format(), len(scMD.pages))
+	}
+	if len(scMD.pages[0]) != 4 {
+		t.Fatalf("expected 3 dialogue cues + 1 画面文字 cue, got %+v", scMD.pages[0])
+	}
+	txt, hasN, hasB := scMD.lettering(BatchSlidePlan{Index: 0}, true, true)
+	if !hasN || !hasB || strings.Contains(txt, "无字剧情画面") {
+		t.Fatalf("markdown speakers fell through to silent page: hasN=%v hasB=%v txt=%s", hasN, hasB, txt)
+	}
+	if !strings.Contains(txt, orderedComicLetteringGuide) ||
+		!strings.Contains(txt, "对白气泡（指向陈默）：「爸？你不是已经走了吗？」") ||
+		!strings.Contains(txt, "对白气泡（指向老陆）：「别信警察，十二点前过来！」") ||
+		!strings.Contains(txt, "画面文字：「来电显示：爸爸」") {
+		t.Fatalf("missing parsed dialogue or 画面文字 in lettering: %s", txt)
+	}
+	if vis := scMD.mainVisual(0); strings.Contains(vis, "勿印成字") || strings.Contains(vis, "禁止把这段画面说明印成文字") || strings.Contains(vis, "配字要求") {
+		t.Fatalf("mainVisual must not contain legacy negative suppression phrasing: %s", vis)
+	} else if !strings.Contains(vis, "画面场景与动作参考") || !strings.Contains(vis, "停尸间白灯滋滋作响") {
+		t.Fatalf("mainVisual missing positive visual staging: %s", vis)
+	}
+
+	// 2. scanScriptTriangle MUST match 【旁白】/[旁白]/[VO]/[OS]/【对白】/【字幕】 as addCue (NOT addVisual).
+	triSrc := `1-1 午夜 内 停尸间
+人物：陈默（我；黑风衣）、父亲
+△ 惨白灯光照在白布上。
+【旁白】午夜零点，手机疯狂震动。
+[VO] 陈默：不可能，他已经死了。
+[OS] 父亲：别信警察，我不是自杀！
+【对白】陈默：爸，你在哪？
+【字幕】第1集 · 死人来电`
+	scTri := parseNovelScript(triSrc, 1)
+	if scTri.Format() != ScriptFormatTriangle || !scTri.IsStructured() {
+		t.Fatalf("expected structured script_triangle, got format=%q", scTri.Format())
+	}
+	if len(scTri.pages[0]) != 5 {
+		t.Fatalf("expected 5 cues in triangle script, got %d: %+v", len(scTri.pages[0]), scTri.pages[0])
+	}
+	triTxt, triN, triB := scTri.lettering(BatchSlidePlan{Index: 0}, true, true)
+	if !triN || !triB {
+		t.Fatalf("expected both narration and bubble true for triangle cues, got n=%v b=%v", triN, triB)
+	}
+	for _, want := range []string{
+		"旁白：「午夜零点，手机疯狂震动。」",
+		"内心独白（陈默）：「不可能，他已经死了。」",
+		"画外音（父亲）：「别信警察，我不是自杀！」",
+		"对白气泡（指向陈默）：「爸，你在哪？」",
+		"字幕：「第1集 · 死人来电」",
+	} {
+		if !strings.Contains(triTxt, want) {
+			t.Fatalf("triangle lettering missing %q, got:\n%s", want, triTxt)
+		}
+	}
+
+	// 3. parseNovelScript MUST support longer episodes (> 20 pages, up to 60) instead of silently returning empty.
+	var longBuf strings.Builder
+	for i := 1; i <= 25; i++ {
+		longBuf.WriteString("[画面] 场景推进镜头。\n")
+		longBuf.WriteString("陈默：台词第" + string(rune('A'+(i-1)%26)) + "句。\n")
+	}
+	scLong := parseNovelScript(longBuf.String(), 25)
+	if !scLong.IsStructured() || len(scLong.pages) != 25 {
+		t.Fatalf("expected 25 parsed pages (>20 cap raised), got structured=%v len=%d", scLong.IsStructured(), len(scLong.pages))
+	}
+	if scTooLong := parseNovelScript(longBuf.String(), 61); scTooLong.IsStructured() {
+		t.Fatalf("expected count=61 to remain capped, got %d pages", len(scTooLong.pages))
+	}
+}
+
+func TestComicNarrationDefaultsUnifiedAcrossNovelEntrypoints_980(t *testing.T) {
+	// 1. resolveSlideComicFlags defaults BOTH narration and bubble to true for novel_promo,
+	//    while respecting explicit false overrides on batch or slide.
+	b := &XHSBatchDoc{WorkflowKind: WorkflowKindNovelPromo}
+	n, bub := resolveSlideComicFlags(b, BatchSlidePlan{})
+	if !n || !bub {
+		t.Fatalf("novel_promo resolveSlideComicFlags default must be (true,true), got (%v,%v)", n, bub)
+	}
+	nOff, bubOn := resolveSlideComicFlags(b, BatchSlidePlan{ComicNarration: boolPtr(false)})
+	if nOff || !bubOn {
+		t.Fatalf("explicit slide ComicNarration=false must be respected, got (%v,%v)", nOff, bubOn)
+	}
+
+	// 2. normalizeBatchDoc defaults non-canvas novel_promo to ComicNarration=true, ComicBubble=true, ComicGraphicText=true,
+	//    while preserving explicit false flags.
+	docDefault := &XHSBatchDoc{WorkflowKind: WorkflowKindNovelPromo}
+	normalizeBatchDoc(docDefault)
+	if docDefault.VisualConfig.ComicNarration == nil || !*docDefault.VisualConfig.ComicNarration ||
+		docDefault.VisualConfig.ComicBubble == nil || !*docDefault.VisualConfig.ComicBubble ||
+		!docDefault.VisualConfig.ComicGraphicText || docDefault.VisualConfig.Mode != "graphic-text" {
+		t.Fatalf("normalizeBatchDoc non-canvas novel_promo defaults mismatch: %+v", docDefault.VisualConfig)
+	}
+	docExplicitOff := &XHSBatchDoc{
+		WorkflowKind: WorkflowKindNovelPromo,
+		VisualConfig: BatchVisualConfig{
+			ComicNarration:   boolPtr(false),
+			ComicBubble:      boolPtr(false),
+			ComicGraphicText: false,
+			Mode:             "pure-image",
+		},
+	}
+	normalizeBatchDoc(docExplicitOff)
+	if *docExplicitOff.VisualConfig.ComicNarration || *docExplicitOff.VisualConfig.ComicBubble || docExplicitOff.VisualConfig.ComicGraphicText {
+		t.Fatalf("normalizeBatchDoc must respect explicit false for non-canvas novel_promo: %+v", docExplicitOff.VisualConfig)
 	}
 }

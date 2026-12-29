@@ -166,9 +166,13 @@ func TestScriptMDCanonicalParsingAndComposition(t *testing.T) {
 		t.Fatalf("missing parsed cues: os=%v vo=%v sfx=%v dlg=%v pages=%+v", sawOS, sawVO, sawSFX, sawLeadDlg, sc.pages)
 	}
 
-	// Visual staging must be preserved in PageVisual, planningText, and pageTopic.
-	if v0 := sc.PageVisual(0); !strings.Contains(v0, "社区服务台") || !strings.Contains(v0, "拍回窗口台面") || !strings.Contains(v0, "提交时间 16:52") {
+	// Visual staging must be preserved in PageVisual, planningText, and pageTopic;
+	// [画面文字] is routed as a printable lettering cue (addCue), not non-printed visual staging (#980).
+	if v0 := sc.PageVisual(0); !strings.Contains(v0, "社区服务台") || !strings.Contains(v0, "拍回窗口台面") {
 		t.Fatalf("page 0 missing visual staging: %q", v0)
+	}
+	if txt0, _, _ := sc.lettering(BatchSlidePlan{Index: 0}, true, true); !strings.Contains(txt0, "画面文字：「机打回执首行：提交时间 16:52」") {
+		t.Fatalf("page 0 missing [画面文字] cue in lettering: %q", txt0)
 	}
 	if v1 := sc.PageVisual(1); !strings.Contains(v1, "社区服务中心门口") || !strings.Contains(v1, "推开玻璃门") {
 		t.Fatalf("page 1 missing visual staging: %q", v1)
@@ -257,8 +261,11 @@ func TestScriptTriangleCanonicalParsingAndNormalization(t *testing.T) {
 	if !sawCharOS || !sawLeadOS || !sawSFX {
 		t.Fatalf("missing triangle cues: charOS=%v leadOS=%v sfx=%v pages=%+v", sawCharOS, sawLeadOS, sawSFX, sc.pages)
 	}
-	if v0 := sc.PageVisual(0); !strings.Contains(v0, "1-1 傍晚 内 社区服务台") || !strings.Contains(v0, "夕阳斜照") || !strings.Contains(v0, "拍回窗口台面") || !strings.Contains(v0, "字幕：16:52") {
+	if v0 := sc.PageVisual(0); !strings.Contains(v0, "1-1 傍晚 内 社区服务台") || !strings.Contains(v0, "夕阳斜照") || !strings.Contains(v0, "拍回窗口台面") {
 		t.Fatalf("triangle page 0 missing visual staging: %q", v0)
+	}
+	if txt0, _, _ := sc.lettering(BatchSlidePlan{Index: 0}, true, true); !strings.Contains(txt0, "字幕：「16:52 提交成功」") {
+		t.Fatalf("triangle page 0 missing 【字幕】 cue in lettering: %q", txt0)
 	}
 	if v1 := sc.PageVisual(1); !strings.Contains(v1, "1-2 夜 外 社区服务中心门口") || !strings.Contains(v1, "脸色骤变") {
 		t.Fatalf("triangle page 1 missing visual staging: %q", v1)

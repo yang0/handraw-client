@@ -265,16 +265,12 @@ type BatchSlidePlan struct {
 	ImageRunID        string                  `json:"imageRunId,omitempty"` // run ID owning ImageID (#307)
 }
 
-// resolveSlideComicFlags resolves the comic-storyboard explanatory narration & speech-bubble/SFX
-// switches for a storyboard slide. For novel_promo (#367), explanatory narration text on comic
-// storyboards defaults to FALSE (social cards SC-* remain full-text), while dialogue bubbles/SFX/
-// keywords default to TRUE. Non-novel XHS batches keep both true by default.
+// resolveSlideComicFlags resolves the comic-storyboard narration & speech-bubble/SFX
+// switches for a storyboard slide. Both narration and dialogue bubbles default to TRUE
+// across comic/novel_promo and XHS workflows unless explicitly set to false (#980).
 func resolveSlideComicFlags(b *XHSBatchDoc, sl BatchSlidePlan) (narration, bubble bool) {
 	narration = true
 	bubble = true
-	if b != nil && NormalizeWorkflowKind(b.WorkflowKind) == WorkflowKindNovelPromo {
-		narration = false
-	}
 	if b != nil {
 		if b.VisualConfig.ComicNarration != nil {
 			narration = *b.VisualConfig.ComicNarration
@@ -2055,11 +2051,22 @@ func normalizeBatchDoc(b *XHSBatchDoc) {
 	}
 	if b.WorkflowKind == WorkflowKindNovelPromo {
 		// Existing canvas batches may predate the director's fixed text defaults.
-		// Preserve explicit per-slide overrides and non-canvas callers.
+		// Default ComicNarration, ComicBubble, and ComicGraphicText to true unless
+		// explicitly disabled by a non-canvas caller (#980).
 		if b.NodeID != "" {
 			b.VisualConfig.ComicNarration = boolPtr(true)
 			b.VisualConfig.ComicBubble = boolPtr(true)
 			b.VisualConfig.ComicGraphicText = true
+		} else {
+			if b.VisualConfig.ComicNarration == nil {
+				b.VisualConfig.ComicNarration = boolPtr(true)
+			}
+			if b.VisualConfig.ComicBubble == nil {
+				b.VisualConfig.ComicBubble = boolPtr(true)
+			}
+			if !b.VisualConfig.ComicGraphicText && !strings.EqualFold(strings.TrimSpace(b.VisualConfig.Mode), "pure-image") {
+				b.VisualConfig.ComicGraphicText = true
+			}
 		}
 		b.VisualConfig.Mode = novelGraphicMode(b.VisualConfig.ComicGraphicText)
 	} else if strings.TrimSpace(b.VisualConfig.Mode) == "" {

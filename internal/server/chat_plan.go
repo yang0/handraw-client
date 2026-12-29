@@ -310,7 +310,8 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 				}
 			}
 		}
-		if route.Model != "" || allowClarify || body.ClarifyChoices != nil {
+		if route.Model != "" || allowClarify || body.ClarifyChoices != nil ||
+			shouldEnableStoryMode(body.Message, body.Selected, body.ClarifyChoices, nil, false) {
 			msgs := buildChatPlanMessagesWithAssets(p, snap, body, assetChars)
 			aiRes, cErr := s.Site.AIChat(r.Context(), site.AIChatRequest{
 				Capability:   "text",
@@ -385,8 +386,13 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 			}
 		}
 		siteMsg := body.Message
+		isStorySite := shouldEnableStoryMode(body.Message, body.Selected, body.ClarifyChoices, nil, false)
 		if body.TargetCount >= 2 {
-			siteMsg = fmt.Sprintf("请将以下小红书选题拆分为 %d 张连贯图文分镜大纲（封面+干货内页+总结收藏卡，每页配简短清晰的画面大字）：%s", body.TargetCount, body.Message)
+			if isStorySite {
+				siteMsg = fmt.Sprintf("请将以下故事/剧本拆分为 %d 页连贯漫画分镜大纲（第1页直接从故事第一幕开画，不要画纯标题封面页，每页使用 SB-* 漫画分镜图型，并在 displayCopy 填写完整的「旁白：…」与「对白：说话人“台词”」）：%s", body.TargetCount, body.Message)
+			} else {
+				siteMsg = fmt.Sprintf("请将以下小红书选题拆分为 %d 张连贯图文分镜大纲（封面+干货内页+总结收藏卡，每页配简短清晰的画面大字）：%s", body.TargetCount, body.Message)
+			}
 		}
 		req := map[string]any{
 			"message":  siteMsg,
@@ -589,6 +595,11 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 			return runForcedClarify(res.Source, fallbackTitle), nil
 		}
 		intent, designReq := resolvePlanIntent(res.Intent, len(res.Items), body.DesignRequest)
+		// Never let preserve_input collapse a pasted multi-beat/episodic script and wipe DisplayCopy (#980).
+		if !designReq && intent == "preserve_input" && looksLikeMultiBeatScript(body.Message) {
+			intent = "design"
+			designReq = true
+		}
 		res.Intent = intent
 		res.DesignRequest = designReq
 		// Lossless backfill (#243, handraw-web#643/#644): when AI classifies a
@@ -617,7 +628,7 @@ func (s *Server) studioChatPlan(w http.ResponseWriter, r *http.Request) (any, er
 			ClarifyChoices: body.ClarifyChoices,
 			AllowClarify:   allowClarify,
 		})
-		if body.TargetCount >= 2 {
+		if body.TargetCount >= 2 || res.Common.StoryMode {
 			ensureXHSSuiteRecipeDefaults(res, p, body.Selected, body.Message)
 		}
 		return res, nil
@@ -725,26 +736,26 @@ func normalizeChatRatio(r, fallback string) string {
 	return "3:4"
 }
 
-// isRealisticOrMinimalCustomStyle reports whether a style carries realistic,
-// architectural, photographic, or minimal no-sticker/no-small-text constraints
-// that conflict with forced IG-* card templates and extra C-* color overrides (#970).
-// Built-in hand-drawn styles (e.g. FA-002 "极简手绘线条") must NOT trigger this
-// merely for mentioning "极简"; only custom/mine styles or explicit photo/realistic/
-// no-sticker/no-small-text styles match.
+// isRealisticOrMinimalCustomStyle reports whether a style carries custom realistic,
+// architectural, photographic, or explicit no-text/no-sticker constraints that
+// conflict with forced IG-* card templates and extra C-* color overrides (#970, #980).
+// Official/exclusive cinematic styles (e.g. FI-030 in group "写实摄影与视觉大片" /
+// "Photography & Cinematic Styles") MUST NOT false-positive on broad category labels:
+// only inspect the style's own metadata (never Group/GroupZh), and restrict realistic/
+// photographic/minimalist suppression to user custom styles (MY-S-* / mine) or explicit
+// no-text/no-sticker/pure-canvas constraints.
 func isRealisticOrMinimalCustomStyle(st resources.Style) bool {
-	hay := strings.ToLower(strings.Join([]string{
-		st.NameZh, st.GenerationName, st.Traits, st.Description,
-		st.GroupZh, st.Group, strings.Join(st.Tags, " "),
+	ownHay := strings.ToLower(strings.Join([]string{
+		st.NameZh, st.GenerationName, st.Traits, st.Description, strings.Join(st.Tags, " "),
 	}, " "))
-	if strings.TrimSpace(hay) == "" {
+	if strings.TrimSpace(ownHay) == "" {
 		return false
 	}
 	for _, kw := range []string{
-		"实景", "摄影", "无小字", "无贴纸", "不要贴纸", "禁止贴纸",
-		"建筑", "装修", "照片", "实拍", "纪实", "无装饰", "去装饰", "不加贴纸",
-		"固定配色", "photoreal", "architecture", "photography",
+		"无字", "无小字", "极简留白", "纯画面",
+		"无贴纸", "不要贴纸", "禁止贴纸", "不加贴纸", "无装饰", "去装饰",
 	} {
-		if strings.Contains(hay, kw) {
+		if strings.Contains(ownHay, kw) {
 			return true
 		}
 	}
@@ -752,8 +763,11 @@ func isRealisticOrMinimalCustomStyle(st resources.Style) bool {
 		strings.EqualFold(strings.TrimSpace(st.Source), "mine") ||
 		strings.HasPrefix(strings.ToUpper(strings.TrimSpace(st.Number)), "MY-S-")
 	if isCustom {
-		for _, kw := range []string{"极简", "minimalist"} {
-			if strings.Contains(hay, kw) {
+		for _, kw := range []string{
+			"实景", "摄影", "建筑", "装修", "照片", "实拍", "纪实",
+			"固定配色", "极简", "minimalist", "photoreal", "architecture", "photography",
+		} {
+			if strings.Contains(ownHay, kw) {
 				return true
 			}
 		}
@@ -1088,7 +1102,8 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
 			break
 		}
 	}
-	layoutCatalog := curateChatPlanLayouts(p, body.TargetCount >= 2, body.Selected.Layout)
+	isStory := shouldEnableStoryMode(body.Message, body.Selected, body.ClarifyChoices, nil, false)
+	layoutCatalog := curateChatPlanLayoutsForMode(p, body.TargetCount >= 2, isStory, body.Selected.Layout)
 	skipColor := body.Selected.skipColor()
 	var colorCatalog []string
 	if !skipColor {
@@ -1101,7 +1116,7 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
 	}
 
 	realisticMinimal, realisticStyleObj := detectSelectedRealisticMinimalStyle(p, snap, body.Selected)
-	strictCustomStyle := realisticMinimal && body.Selected.Layout == "" && len(body.Selected.Colors) == 0 &&
+	strictCustomStyle := realisticMinimal && !isStory && body.Selected.Layout == "" && len(body.Selected.Colors) == 0 &&
 		(body.ClarifyChoices == nil || !strings.EqualFold(strings.TrimSpace(body.ClarifyChoices.StyleCompliance), "cards"))
 
 	multiTurnReminder := ""
@@ -1126,15 +1141,15 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
 	clarifyTopRule := ""
 	preserveCarveOut := ""
 	if allowClarify {
-		preserveCarveOut = "\n   - **【重要例外 — 长故事/小说/文章/口播先澄清】**：若用户输入是较长故事、小说章节、文章或口播文稿（≥200 字，包含多段剧情/对话/要点或具名角色，且**不是**自带 `【画面：...】【文字：...】【留白：...】` 的现成单图提示词），**严禁**设为 `intent=\"preserve_input\"` 直接单图出图，必须按下方「第 0 条：前置轻量沟通」返回 `status=\"clarify\"` 先和用户确认拆页方案与角色处理方式！"
+		preserveCarveOut = "\n   - **【重要例外 — 长故事/小说/剧本/文章/口播先澄清】**：若用户输入是较长故事、小说章节、分集/多场剧本（即使文中包含 `【画面】` / `画面：` / `【旁白】` / `【对白】` / `【音效】` / `## 场` / `△` 等分镜脚本标记）、文章或口播文稿（包含多段剧情/对话/要点或具名角色，且**不是**单幅现成提示词），**严禁**设为 `intent=\"preserve_input\"` 直接单图出图或清空 `displayCopy`，必须按下方「第 0 条：前置轻量沟通」返回 `status=\"clarify\"` 先和用户确认拆页方案与角色处理方式！"
 		clarifyTopRule = `
 0. **【最高优先级 — 前置轻量沟通（status="clarify"）】**：
    - 在决定直接出大纲前，先判断是否存在以下任一高价值确认点；只要命中任一项，**必须优先返回 status="clarify"（items 为 []）并填写 clarify 对象**，不要猜错直接生图：
-     (a) 用户发来较长故事/小说章节/文章/口播稿（≥200 字、包含多段剧情或要点，且不是现成的单图画面提示词），未明确说要画 1 张封面还是拆成几页分镜 —— 必须填写 clarify.outputPlan，并**严格按原文长度与实际剧情节拍数推算页数**（严禁对两三千字长章节偷懒只给 4/6/8 页！参考尺度：200~600 字建议 4/6/8 页；600~1400 字建议 6/9/12 页；1400~2200 字建议 10/14/18 页；≥2200 字长篇章节建议 12/16/20/24 页，每页承载 1 个核心剧情幕或 1 组连贯分格，上限 30 页）；
+     (a) 用户发来较长故事/小说章节/多幕剧本/文章/口播稿（≥200 字或包含 ` + "`【第N集】`/`【旁白】`/`【对白】`/`【音效】`/`## 场`/`△`" + ` 或多段 ` + "`【画面】`" + ` 的多幕脚本，且不是单幅现成画面提示词），未明确说要画 1 张封面还是拆成几页分镜 —— 必须填写 clarify.outputPlan，并**严格按原文长度与实际剧情节拍数推算页数**（严禁对两三千字长章节偷懒只给 4/6/8 页！参考尺度：200~600 字建议 4/6/8 页；600~1400 字建议 6/9/12 页；1400~2200 字建议 10/14/18 页；≥2200 字长篇章节建议 12/16/20/24 页，每页承载 1 个核心剧情幕或 1 组连贯分格，上限 30 页）；
      (b) 文案中出现需要固定外形的具名角色/人物/重要伴生生物（1 个或多个，如小说主角、配角、召唤物、博主本人）—— 优先对照下方「本地角色库索引」识别同名或别名角色，并在 clarify.characters 中**每个角色单独列 1 条**（绝不合并，优先列 1~4 个核心出镜角色；若库里已有则 defaultMode="reuse"，故事/漫画主力未建档可建议 "cast" 或 "text"，极简实景画风默认 "none"）；
      (c) 用户选用了实景/摄影/极简/无贴纸类自定义画风，且当前为多图/干货选题，存在“保持极简实景 vs 叠加信息卡片”取舍（填写 clarify.styleConflict）；
      (d) 输入存在明显语音错别字（填写 clarify.asrFixes）或关键数字/型号/结论极性值得核对（填写 clarify.keyFacts）。
-   - 若用户只是简短明确的单图主题（如“云中雀”“一只晒太阳的橘猫”）或自带 ` + "`【画面：...】`" + ` 的现成单图提示词，且无未建档多页角色/无冲突，则直接返回 status="ready" 与完整 items。
+   - 若用户只是简短明确的单图主题（如“云中雀”“一只晒太阳的橘猫”）或仅描述单一幅画面的现成提示词（仅含单段 ` + "`【画面：...】【文字：...】【留白：...】`" + `，不含多幕分镜/旁白/对白/分集脚本），且无未建档多页角色/无冲突，则直接返回 status="ready" 与完整 items。
    - **严禁在 reply 或 clarify 的任何字段里提及价格、费用、元、¥、积分或成本数字！**
    - 返回 status="clarify" 时，严格按以下 JSON 结构返回：
 {
@@ -1210,7 +1225,7 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
 核心铁律（必须严格遵守）：%s
 1. 不要在提示词里设计画面！画面设计（构图、镜头视角、光影布局、人物动作姿态、道具摆设、前景中景背景细节、视觉隐喻）完全是生图模型的事情。
 2. 由你语义裁决意图 intent（在不触发第 0 条前置沟通的前提下，尽量原样保留简短主题或现成单图提示词）：
-   - 无论用户输入很短（如“云中雀”“猫”）还是自带明确单图画面结构的现成提示词（如【画面：...】【文字：...】【留白：...】），只要未触发第 0 条前置沟通且用户没有明确要求设计、润色、写海报文案、拆分多张或修改上一轮方案，就设为 intent="preserve_input"、kind="single"，只从目录补齐未选的画风%s，并原原本本把用户输入放入 items[0].subject，严禁概括、压缩、改写或脑补！%s
+   - 无论用户输入很短（如“云中雀”“猫”）还是仅描述单幅画面的现成单图提示词（单段【画面：...】【文字：...】【留白：...】，不含【第N集】【旁白】【对白】【音效】/多段【画面】/## 场/△ 等多幕脚本结构），只要未触发第 0 条前置沟通且用户没有明确要求设计、润色、写海报文案、拆分多张或修改上一轮方案，就设为 intent="preserve_input"、kind="single"，只从目录补齐未选的画风%s，并原原本本把用户输入放入 items[0].subject，严禁概括、压缩、改写或脑补！**注意**：粘贴的分集/多幕剧本（即使带有【画面】或画面：标记）严禁判为 preserve_input，更不可清空 displayCopy！%s
    - 当 intent="preserve_input" 且用户输入里已经自带明确画面/文字/留白要求时，items[0].layout 必须留空 ""，不要强行套用社媒排版图型覆盖用户构图。
    - 只有当用户明确提出设计请求（如要求设计主题、写海报文案、拆多张套图，或在澄清卡确认后），才设为 intent="design" 或 intent="multi"，且只细化主题要点或拆分主题，不要替生图模型设计镜头光影。
    - 若有历史对话（多轮模式）：基于上下文语义判断用户最新消息是在修改上一轮方案（intent="edit"）还是发出全新的独立主题/画面输入（intent="preserve_input"）。
@@ -1301,13 +1316,17 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
 			if cnt < 2 {
 				cnt, _ = suggestPageCountsForText(body.Message)
 			}
-			if looksLikeNarrativeStory(body.Message) {
-				cb.WriteString(fmt.Sprintf("\n- 生成形式与页数：必须拆分为共 %d 页连贯故事/漫剧分镜（intent=\"multi\"、kind=\"multi\"，items 长度为 %d）。第 1 页直接从故事第一幕动作场景开画，严禁画纯标题封面海报页！每页 items[].subject 写 40–90 字独立自洽的纯画面视觉描述（出场角色全名+外貌穿搭、场景时间、可见动作神态与关键道具，严禁写 1. 2. 3. 干货清单）；每页 items[].displayCopy **必填（30–90 字）**，写要直接画在图上的完整可读叙事文字（包含「旁白：…」交代剧情推进 + 「对白：说话人“台词/系统提示”」保留原文最有张力的台词或面板信息），确保观众光看画面和图上文字就能完全看懂剧情，严禁只写一句几字小标题！", cnt, cnt))
+			if isStory {
+				cb.WriteString(fmt.Sprintf("\n- 生成形式与页数：必须拆分为共 %d 页连贯故事/漫剧分镜（intent=\"multi\"、kind=\"multi\"，items 长度为 %d）。第 1 页直接从故事第一幕动作场景开画，严禁画纯标题封面海报页！每页必须分配 SB-* 漫画分镜图型（如 SB-006、SB-003、SB-007、SB-002、SB-004，严禁留空、严禁 SC-001/SC-005/IG-*）；每页 items[].subject 写 40–90 字独立自洽的纯画面视觉描述（出场角色全名+外貌穿搭、场景时间、可见动作神态与关键道具，严禁写 1. 2. 3. 干货清单）；每页 items[].displayCopy **必填（30–90 字）**，写要直接画在图上的完整可读叙事文字（包含「旁白：…」交代剧情推进 + 「对白：说话人“台词/系统提示”」保留原文最有张力的台词或面板信息），确保观众光看画面和图上文字就能完全看懂剧情，严禁只写一句几字小标题！", cnt, cnt))
 			} else {
 				cb.WriteString(fmt.Sprintf("\n- 生成形式与页数：必须拆分为共 %d 页连贯分镜（intent=\"multi\"、kind=\"multi\"，items 长度为 %d）。每页 subject 为 40–90 字独立自洽的具体要点与场景，displayCopy 写出要呈现在画面上的醒目主标题与核心短句（不要只留空或过于简短导致看不懂）。", cnt, cnt))
 			}
 		case "single":
-			cb.WriteString("\n- 生成形式：只画 1 张最具张力的核心名场面（intent=\"design\"、kind=\"single\"，items 长度为 1），提炼核心场景与出场角色可见动作（50–100 字），若为图文模式在 displayCopy 写简明旁白或经典台词，严禁把整篇长文原封不动塞进 subject。")
+			if isStory {
+				cb.WriteString("\n- 生成形式：只画 1 页最具张力的核心漫画分镜（intent=\"design\"、kind=\"single\"，items 长度为 1），提炼核心场景与出场角色可见动作（50–100 字）；items[0].layout 必须选用 SB-* 漫画分镜图型（如 SB-006、SB-003、SB-007、SB-002，除非用户已锁定图型，严禁留空或选 SC-001/SC-005/IG-*）；非纯图模式下 items[0].displayCopy **必填（30–90 字）**，包含「旁白：…」与「对白：说话人“台词”」，严禁把整篇长文原封不动塞进 subject 或把 displayCopy 留空。")
+			} else {
+				cb.WriteString("\n- 生成形式：只画 1 张最具张力的核心名场面（intent=\"design\"、kind=\"single\"，items 长度为 1），提炼核心场景与出场角色可见动作（50–100 字），若为图文模式在 displayCopy 写简明旁白或经典台词，严禁把整篇长文原封不动塞进 subject。")
+			}
 		}
 		if len(body.ClarifyChoices.Characters) > 0 {
 			cb.WriteString("\n- 角色出镜与锁定策略（每页 items[i].characters 必须只列出该页实际出镜的角色全名，未出镜页填 []；每页 items[i].subject 必须写清角色全名与简短外貌/穿搭，严禁使用她/他/两人/主角/对方/同上等裸代词）：")
@@ -1351,7 +1370,6 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
 		userContent += cb.String()
 	}
 	if body.TargetCount >= 2 {
-		isStory := looksLikeNarrativeStory(body.Message)
 		colorGuidance := "主题色开关已关闭，common.colors 必须保持 []。"
 		if strictCustomStyle {
 			colorGuidance = "用户当前锁定了实景/极简类自定义画风且未锁定主题色，请保持 common.colors 为 []，不要强行叠加额外主题色。"
@@ -1367,11 +1385,9 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
 			styleGuidance = "用户已锁定画风 " + strings.TrimSpace(body.Selected.Style1) + "，common.style1 必须严格沿用。"
 		}
 		if isStory {
-			storyLayoutGuidance := "用户未锁定图型，这是连载故事/漫剧分镜，请优先选用故事/分镜/漫画类图型（如 SB-006、SC-025、SB-003、SB-007、SC-005、SB-002 等，或留空交由画风自然分镜），严禁使用 SC-001 封面海报或 IG-* 干货信息图卡！"
+			storyLayoutGuidance := "用户未锁定图型，这是连载故事/漫剧分镜，每一页（含第 1 页）都**必须**选用 SB-* 漫画分镜图型（如 SB-006、SB-003、SB-007、SB-002、SB-004、SB-008 等），严禁留空 \"\"、严禁使用 SC-001 封面海报、SC-005 留白思考卡或 IG-* 干货信息图卡！"
 			if strings.TrimSpace(body.Selected.Layout) != "" {
 				storyLayoutGuidance = "用户已锁定图型 " + strings.TrimSpace(body.Selected.Layout) + "，所有页的 items[].layout 必须统一填为该图型编号。"
-			} else if strictCustomStyle {
-				storyLayoutGuidance = "用户当前锁定了实景/极简类自定义画风且未锁定图型：items[].layout 留空 \"\"。"
 			}
 			userContent += fmt.Sprintf("\n【连载故事/漫剧分镜页数与画面文字规范】请将上述故事按剧情推进拆分为共 %d 页连贯分镜（必须设 intent=\"multi\"、kind=\"multi\"，items 长度严格为 %d）：\n1. 所有页（含第 1 页）均设 role=\"body\"，第 1 页直接从故事第一幕开画，严禁画纯标题封面页。\n2. 每页的 items[].subject 只写给画师看的纯视觉画面描述（40–90 字：具体时间地点、出场角色全名+外貌穿搭、可见动作表情、关键道具与冲突瞬间，不要写成 1. 2. 3. 干货条列）。\n3. 每页的 items[].displayCopy **必须填写完整可读的画面叙事文字（30–90 字，绝不能只写一个简短小标题！）**，使用两行清晰格式让读者光看图就能完全看懂剧情：\n   旁白：<1~2句简明剧情解说，交代本幕发生了什么>\n   对白：<摘录原文最有冲击力的1~2句角色台词/内心独白/系统提示，标明说话人，如 岳重：“这是怎么回事？” / 系统：“新手木棒·攻击0-5”>\n4. 视觉配方要求：\n- 画风：%s\n- 图型：%s\n- 主题色：%s", body.TargetCount, body.TargetCount, styleGuidance, storyLayoutGuidance, colorGuidance)
 		} else {
@@ -1383,6 +1399,12 @@ func buildChatPlanMessagesWithAssets(p *resources.Pack, snap communityCatalogSna
 			}
 			userContent += fmt.Sprintf("\n【指定小红书套图页数与视觉配方】用户开启了小红书成套图文模式，请务必将上述选题拆分为共 %d 页连贯的分镜大纲（必须设 intent=\"multi\"、kind=\"multi\"，items 数组长度严格为 %d）：第 1 页 role=\"cover\"（吸睛封面主标题），中间页 role=\"body\"（核心干货要点分卡），第 %d 页 role=\"summary\"（一图流总结或互动收藏卡）。其中每页的 displayCopy 写清晰醒目的画面主标题或核心金句（10–28 字），而 body / summary 页的 subject 请用 3~4 条清晰精炼的短分点（如「1. …；2. …；3. …」）写出该页要呈现在画面中的全部核心要点，方便生图模型逐条完整绘制入图不丢文案。视觉配方要求：\n- 画风：%s\n- 图型：%s\n- 主题色：%s", body.TargetCount, body.TargetCount, body.TargetCount, styleGuidance, layoutGuidance, colorGuidance)
 		}
+	} else if isStory {
+		storyLayoutGuidance := "用户未锁定图型，必须为每一页分配 SB-* 漫画分镜图型（如 SB-006、SB-003、SB-007、SB-002、SB-004），严禁留空 \"\"、严禁使用 SC-001/SC-005/IG-*！"
+		if strings.TrimSpace(body.Selected.Layout) != "" {
+			storyLayoutGuidance = "用户已锁定图型 " + strings.TrimSpace(body.Selected.Layout) + "，必须沿用该图型编号。"
+		}
+		userContent += fmt.Sprintf("\n【故事/漫画分镜画面与文字规范】上述内容属于故事/剧本/漫画分镜，禁止按纯干货海报或 preserve_input 原文塌缩处理：\n1. 每页 items[].subject 只写给画师看的纯视觉画面描述（40–90 字：具体时间地点、出场角色全名+外貌穿搭、可见动作神态与关键道具）。\n2. 非纯图模式下，每页 items[].displayCopy **必须填写完整可读的画面叙事文字（30–90 字）**，使用清晰两行格式：\n   旁白：<1~2句剧情推进解说>\n   对白：<1~2句最有冲击力的角色台词，标明说话人，如 陈默：“别信警察，我不是自杀……”>\n3. 图型要求：%s", storyLayoutGuidance)
 	}
 	msgs = append(msgs, providers.ChatMessage{Role: "user", Content: userContent})
 	return msgs
@@ -1692,7 +1714,7 @@ func enrichClarifyPayload(cl *chatPlanClarify, opts chatPlanParseOptions, sel ch
 		}
 		op.Counts = cleanCounts
 	}
-	if cl.StyleConflict == nil && opts.RealisticMinimalStyle && sel.Layout == "" && len(sel.Colors) == 0 && opts.TargetCount >= 2 {
+	if cl.StyleConflict == nil && opts.RealisticMinimalStyle && !looksLikeNarrativeStory(opts.OrigMsg) && sel.Layout == "" && len(sel.Colors) == 0 && opts.TargetCount >= 2 {
 		stName := firstStr(opts.RealisticStyleObj.NameZh, opts.RealisticStyleObj.GenerationName, opts.RealisticStyleObj.Number)
 		cl.StyleConflict = &chatPlanStyleConflict{
 			StyleID:       opts.RealisticStyleObj.Number,
@@ -1842,6 +1864,7 @@ func parseAndNormalizeChatPlanWithOptions(raw json.RawMessage, p *resources.Pack
 			Audience                string   `json:"audience"`
 			BusinessScene           string   `json:"businessScene"`
 			SeriesTitle             string   `json:"seriesTitle"`
+			StoryMode               bool     `json:"storyMode"`
 			DisableCoverAnchor      bool     `json:"disableCoverAnchor"`
 			SuppressMultiPointCards bool     `json:"suppressMultiPointCards"`
 		} `json:"common"`
@@ -1935,8 +1958,6 @@ func parseAndNormalizeChatPlanWithOptions(raw json.RawMessage, p *resources.Pack
 			parsedIntent = "preserve_input"
 		}
 	}
-	rawMode := strings.ToLower(strings.TrimSpace(parsed.Common.Mode))
-	llmRequestedPure := rawMode == "pure" || rawMode == "pure-image" || rawMode == "pure_image"
 	seriesTitle := firstStr(strings.TrimSpace(parsed.SeriesTitle), strings.TrimSpace(parsed.Common.SeriesTitle))
 	resp := &chatPlanResponse{
 		OK:               true,
@@ -1953,7 +1974,7 @@ func parseAndNormalizeChatPlanWithOptions(raw json.RawMessage, p *resources.Pack
 			Style2:                  strings.TrimSpace(parsed.Common.Style2),
 			Style2Name:              strings.TrimSpace(parsed.Common.Style2Name),
 			Mode:                    strings.TrimSpace(parsed.Common.Mode),
-			ModeOverride:            llmRequestedPure && normalizeChatMode(sel.Mode) == "graphic-text",
+			ModeOverride:            false,
 			Ratio:                   strings.TrimSpace(parsed.Common.Ratio),
 			Colors:                  colors,
 			ColorNames:              parsed.Common.ColorNames,
@@ -1963,6 +1984,7 @@ func parseAndNormalizeChatPlanWithOptions(raw json.RawMessage, p *resources.Pack
 			Audience:                strings.TrimSpace(parsed.Common.Audience),
 			BusinessScene:           strings.TrimSpace(parsed.Common.BusinessScene),
 			SeriesTitle:             seriesTitle,
+			StoryMode:               parsed.Common.StoryMode,
 			DisableCoverAnchor:      parsed.Common.DisableCoverAnchor,
 			SuppressMultiPointCards: parsed.Common.SuppressMultiPointCards,
 		},
@@ -1973,7 +1995,7 @@ func parseAndNormalizeChatPlanWithOptions(raw json.RawMessage, p *resources.Pack
 		resp.Reply = scrubClarifyPriceText(resp.Reply)
 		enrichClarifyPayload(resp.Clarify, opts, sel)
 		resp.Items = []chatPlanItem{}
-		finalizeChatPlanWithContext(resp, p, communityCatalogSnapshot{}, sel, "", chatPlanFinalizeContext{
+		finalizeChatPlanWithContext(resp, p, communityCatalogSnapshot{}, sel, opts.OrigMsg, chatPlanFinalizeContext{
 			AssetChars:     opts.AssetChars,
 			ClarifyChoices: opts.ClarifyChoices,
 			AllowClarify:   true,
@@ -2004,7 +2026,7 @@ func parseAndNormalizeChatPlanWithOptions(raw json.RawMessage, p *resources.Pack
 	if len(resp.Items) == 0 {
 		return nil, bad("规划未包含有效画面描述")
 	}
-	finalizeChatPlanWithContext(resp, p, communityCatalogSnapshot{}, sel, "", chatPlanFinalizeContext{
+	finalizeChatPlanWithContext(resp, p, communityCatalogSnapshot{}, sel, opts.OrigMsg, chatPlanFinalizeContext{
 		AssetChars:     opts.AssetChars,
 		ClarifyChoices: opts.ClarifyChoices,
 		AllowClarify:   opts.AllowClarify,
@@ -2090,21 +2112,45 @@ func finalizeChatPlanWithContext(resp *chatPlanResponse, p *resources.Pack, snap
 		resp.Common.Style2Name = ""
 	}
 
-	// Detect realistic / minimal custom style constraints when user selected a style (#970).
+	// Populate CharacterAnchors from ClarifyChoices when supplied (#970).
+	var excludedChars map[string]bool
+	if fctx.ClarifyChoices != nil {
+		anchors, excl := buildCharacterAnchorsFromChoices(fctx.ClarifyChoices, fctx.AssetChars)
+		resp.CharacterAnchors = anchors
+		excludedChars = excl
+		for _, a := range anchors {
+			if (a.Mode == "reuse" || a.Mode == "cast") && strings.TrimSpace(a.RefPath) != "" {
+				resp.Common.DisableCoverAnchor = true
+				break
+			}
+		}
+	}
+
+	// Detect StoryMode (for both single-page and multi-page story/script/comic plans, #980).
+	if shouldEnableStoryMode(origMsg, sel, fctx.ClarifyChoices, resp.CharacterAnchors, resp.Common.StoryMode) {
+		resp.Common.StoryMode = true
+	}
+
+	// Detect realistic / minimal custom style constraints when user selected a style (#970, #980).
+	// In StoryMode, NEVER set SuppressMultiPointCards=true to suppress SB-* story/comic layouts.
 	realisticMinimal := (sel.Style1 != "" && hasResolvedStyle1 && isRealisticOrMinimalCustomStyle(resolvedStyle1)) ||
 		(sel.Style2 != "" && hasResolvedStyle2 && isRealisticOrMinimalCustomStyle(resolvedStyle2))
 	userChoseCards := fctx.ClarifyChoices != nil && strings.EqualFold(strings.TrimSpace(fctx.ClarifyChoices.StyleCompliance), "cards")
 	if realisticMinimal && sel.Layout == "" && len(sel.Colors) == 0 && !userChoseCards {
 		resp.Common.DisableCoverAnchor = true
-		resp.Common.SuppressMultiPointCards = true
-	} else if userChoseCards {
+		if !resp.Common.StoryMode {
+			resp.Common.SuppressMultiPointCards = true
+		} else {
+			resp.Common.SuppressMultiPointCards = false
+		}
+	} else if userChoseCards || resp.Common.StoryMode {
 		resp.Common.SuppressMultiPointCards = false
 	}
 
 	// Mode & Ratio.
-	// When the user defaults to graphic-text but the planner (Skill) detected an explicit
-	// pure-image / no-text request for this single turn — or the user's message directly
-	// states no text — switch ONLY this turn to pure-image without modifying their default (#753).
+	// Only switch graphic-text to pure-image when the user explicitly expressed no-text intent.
+	// Never let an unprompted LLM "pure-image" response silently override sel.Mode=="graphic-text"
+	// and wipe DisplayCopy when explicitNoText is false (#753, #980).
 	selModeNorm := ""
 	if sel.Mode != "" {
 		selModeNorm = normalizeChatMode(sel.Mode)
@@ -2113,16 +2159,18 @@ func finalizeChatPlanWithContext(resp *chatPlanResponse, p *resources.Pack, snap
 	if !explicitNoText && len(resp.Items) == 1 {
 		explicitNoText = prompt.HasExplicitNoTextIntent(resp.Items[0].Subject)
 	}
-	rawRespMode := strings.ToLower(strings.TrimSpace(resp.Common.Mode))
-	plannerAutoPure := resp.Common.ModeOverride || rawRespMode == "pure" || rawRespMode == "pure-image" || rawRespMode == "pure_image"
-	if (selModeNorm == "" || selModeNorm == "graphic-text") && (explicitNoText || plannerAutoPure) {
+	if (selModeNorm == "" || selModeNorm == "graphic-text") && explicitNoText {
 		resp.Common.Mode = "pure-image"
 		resp.Common.ModeOverride = true
 	} else if selModeNorm != "" {
 		resp.Common.Mode = selModeNorm
 		resp.Common.ModeOverride = false
 	} else {
-		resp.Common.Mode = normalizeChatMode(resp.Common.Mode)
+		m := normalizeChatMode(resp.Common.Mode)
+		if resp.Common.StoryMode && m == "pure-image" {
+			m = "graphic-text"
+		}
+		resp.Common.Mode = m
 		resp.Common.ModeOverride = false
 	}
 	defaultRatio := "3:4"
@@ -2181,20 +2229,6 @@ func finalizeChatPlanWithContext(resp *chatPlanResponse, p *resources.Pack, snap
 		resp.Common.SeriesTitle = cleanTitle
 	}
 
-	// Populate CharacterAnchors from ClarifyChoices when supplied (#970).
-	var excludedChars map[string]bool
-	if fctx.ClarifyChoices != nil {
-		anchors, excl := buildCharacterAnchorsFromChoices(fctx.ClarifyChoices, fctx.AssetChars)
-		resp.CharacterAnchors = anchors
-		excludedChars = excl
-		for _, a := range anchors {
-			if (a.Mode == "reuse" || a.Mode == "cast") && strings.TrimSpace(a.RefPath) != "" {
-				resp.Common.DisableCoverAnchor = true
-				break
-			}
-		}
-	}
-
 	// Early exit for clarify status (items intentionally empty).
 	if resp.Status == "clarify" && resp.Clarify != nil {
 		if resp.Kind == "" {
@@ -2211,10 +2245,7 @@ func finalizeChatPlanWithContext(resp *chatPlanResponse, p *resources.Pack, snap
 	if len(resp.Items) > 30 {
 		resp.Items = resp.Items[:30]
 	}
-	isStorySeries := len(resp.Items) > 1 && (resp.Common.StoryMode || looksLikeNarrativeStory(origMsg))
-	if isStorySeries {
-		resp.Common.StoryMode = true
-	}
+	isStorySeries := len(resp.Items) > 1 && resp.Common.StoryMode
 	for i := range resp.Items {
 		it := &resp.Items[i]
 		it.Index = i + 1
@@ -2327,10 +2358,24 @@ func finalizeChatPlanWithContext(resp *chatPlanResponse, p *resources.Pack, snap
 					it.LayoutName = ""
 				}
 			}
-			// Guard against assigning minimalist no-list layouts (e.g. SC-016/SC-008) to
-			// multi-point body/summary slides when the user has not locked a global layout (#460).
-			// Skip when SuppressMultiPointCards is active for realistic/minimal custom styles (#970).
-			if !resp.Common.SuppressMultiPointCards && sel.Layout == "" && len(resp.Items) > 1 && p != nil && (it.Role == "body" || it.Role == "summary") && isMinimalNoListLayout(it.Layout) && subjectHasMultiPointCopy(it.Subject) {
+			// In StoryMode (both single-page and multi-page comics), ensure every page receives an
+			// SB-* comic storyboard layout when the user has not locked a layout (#980).
+			if resp.Common.StoryMode && resp.Common.Mode != "pure-image" && sel.Layout == "" && p != nil {
+				up := strings.ToUpper(strings.TrimSpace(it.Layout))
+				if up == "" || (!prompt.IsComicStoryboardLayoutID(up) && !strings.HasPrefix(up, "MY-L-")) {
+					if up == "SC-001" || up == "SC-005" || up == "SC-025" || strings.HasPrefix(up, "IG-") {
+						it.Layout = ""
+						it.LayoutName = ""
+					}
+					if l, ok := pickStorySlideLayout(p, i, hintText); ok {
+						it.Layout = l.ID
+						it.LayoutName = firstStr(l.Name, l.ID)
+					}
+				}
+			} else if !resp.Common.SuppressMultiPointCards && sel.Layout == "" && len(resp.Items) > 1 && p != nil && (it.Role == "body" || it.Role == "summary") && isMinimalNoListLayout(it.Layout) && subjectHasMultiPointCopy(it.Subject) {
+				// Guard against assigning minimalist no-list layouts (e.g. SC-016/SC-008) to
+				// multi-point body/summary slides when the user has not locked a global layout (#460).
+				// Skip when SuppressMultiPointCards is active for realistic/minimal custom styles (#970).
 				if upgraded, ok := pickMultiPointSlideLayout(p, it.Role, i); ok {
 					it.Layout = upgraded.ID
 					it.LayoutName = firstStr(upgraded.Name, upgraded.ID)
@@ -2434,6 +2479,12 @@ func pickMultiPointSlideLayout(p *resources.Pack, role string, slideIdx int) (re
 // curateChatPlanLayouts builds a balanced cross-category layout catalog for the
 // chat planner instead of slicing only the first 24 comic-storyboard layouts (#460).
 func curateChatPlanLayouts(p *resources.Pack, isXhsSuite bool, selectedLayout string) []string {
+	return curateChatPlanLayoutsForMode(p, isXhsSuite, false, selectedLayout)
+}
+
+// curateChatPlanLayoutsForMode builds a layout catalog prioritizing SB-* comic storyboard
+// layouts when isStory is true, or XHS covers + multi-point cards otherwise (#460, #980).
+func curateChatPlanLayoutsForMode(p *resources.Pack, isXhsSuite bool, isStory bool, selectedLayout string) []string {
 	if p == nil || len(p.Layouts) == 0 {
 		return nil
 	}
@@ -2442,7 +2493,9 @@ func curateChatPlanLayouts(p *resources.Pack, isXhsSuite bool, selectedLayout st
 	seen := map[string]bool{}
 	formatEntry := func(l resources.Layout) string {
 		tag := ""
-		if isMinimalNoListLayout(l.ID) {
+		if prompt.IsComicStoryboardLayout(l) {
+			tag = "·漫画/故事分镜"
+		} else if isMinimalNoListLayout(l.ID) {
 			tag = "·封面/极简单句"
 		} else if strings.HasPrefix(l.ID, "IG-") || l.ID == "SC-010" || l.ID == "SC-011" || l.ID == "SC-014" || l.ID == "SC-018" || l.ID == "SC-019" || l.ID == "SC-020" {
 			tag = "·多要点/干货清单"
@@ -2464,7 +2517,15 @@ func curateChatPlanLayouts(p *resources.Pack, isXhsSuite bool, selectedLayout st
 		addByID(sel)
 	}
 
-	if isXhsSuite {
+	if isStory {
+		preferredStory := []string{
+			"SB-006", "SB-003", "SB-007", "SB-002", "SB-004", "SB-008", "SB-005", "SB-001",
+			"SB-009", "SB-010", "SB-011", "SB-012", "SB-013", "SB-014", "SB-015",
+		}
+		for _, id := range preferredStory {
+			addByID(id)
+		}
+	} else if isXhsSuite {
 		// Surface the strongest Xiaohongshu covers + multi-point infographic/list cards first.
 		preferred := []string{
 			"SC-008", "SC-023", "SC-014", "SC-001",
@@ -2477,8 +2538,11 @@ func curateChatPlanLayouts(p *resources.Pack, isXhsSuite bool, selectedLayout st
 		}
 	}
 
-	// Round-robin across categories (social-card and infographic first, skip logo unless explicitly selected).
+	// Round-robin across categories (comic-storyboard first when isStory, else social-card/infographic first).
 	catOrder := []string{"social-card", "infographic", "comic-storyboard", "ecommerce", "ip-character"}
+	if isStory {
+		catOrder = []string{"comic-storyboard", "social-card", "infographic", "ecommerce", "ip-character"}
+	}
 	byCat := map[string][]resources.Layout{}
 	for _, l := range p.Layouts {
 		if prompt.IsLogoLayout(l) && !strings.EqualFold(l.ID, strings.TrimSpace(selectedLayout)) {
@@ -2951,16 +3015,23 @@ func pickXHSRoleLayout(p *resources.Pack, role string, idx int, topic string) (r
 
 // ensureXHSSuiteRecipeDefaults guarantees that Xiaohongshu Suite plans always carry
 // concrete color (unless skipColor or realistic/minimal custom style) and role-matched
-// per-slide layouts (unless pure-image or SuppressMultiPointCards) (#389, #970).
+// per-slide layouts (unless pure-image or SuppressMultiPointCards).
+// For StoryMode (single-page or multi-page comics/stories), NEVER suppress SB-* layouts:
+// always assign SB-* comic storyboard layouts starting from Page 1 Scene 1 (#389, #970, #980).
 func ensureXHSSuiteRecipeDefaults(resp *chatPlanResponse, p *resources.Pack, sel chatPlanSelected, origMsg string) {
-	if resp == nil || p == nil || resp.Status == "clarify" || len(resp.Items) <= 1 {
+	if resp == nil || p == nil || resp.Status == "clarify" || len(resp.Items) == 0 {
 		return
 	}
-	if resp.Common.SuppressMultiPointCards {
+	if !resp.Common.StoryMode && len(resp.Items) <= 1 {
+		return
+	}
+	if resp.Common.StoryMode {
+		resp.Common.SuppressMultiPointCards = false
+	} else if resp.Common.SuppressMultiPointCards {
 		return
 	}
 	hint := firstStr(strings.TrimSpace(origMsg), resp.Items[0].Subject)
-	if !sel.skipColor() && len(resp.Common.Colors) == 0 {
+	if !sel.skipColor() && len(resp.Common.Colors) == 0 && len(resp.Items) > 1 {
 		if c, ok := pickContentMatchedChatColor(p, hint); ok {
 			resp.Common.Colors = []string{c.ID}
 			resp.Common.ColorNames = []string{firstStr(c.NameZh, c.ID)}
@@ -2972,9 +3043,14 @@ func ensureXHSSuiteRecipeDefaults(resp *chatPlanResponse, p *resources.Pack, sel
 	for i := range resp.Items {
 		it := &resp.Items[i]
 		if resp.Common.StoryMode {
-			// Story/comic series: never keep SC-001 cover poster or IG-* dry-goods cards unless user locked them.
+			// Story/comic series starts directly on Scene 1 (no cover poster page, per AGENTS.md).
+			if len(resp.Items) > 1 {
+				it.Role = "body"
+			}
+			// Always assign SB-* comic storyboard layouts (never empty, SC-001, SC-005, SC-025, or IG-*)
+			// unless the user explicitly locked a layout or a custom MY-L-* layout is present.
 			up := strings.ToUpper(strings.TrimSpace(it.Layout))
-			if sel.Layout == "" && (up == "" || up == "SC-001" || strings.HasPrefix(up, "IG-")) {
+			if sel.Layout == "" && (up == "" || (!prompt.IsComicStoryboardLayoutID(up) && !strings.HasPrefix(up, "MY-L-"))) {
 				it.Layout = ""
 				it.LayoutName = ""
 				if l, ok := pickStorySlideLayout(p, i, hint); ok {
@@ -2994,19 +3070,254 @@ func ensureXHSSuiteRecipeDefaults(resp *chatPlanResponse, p *resources.Pack, sel
 	}
 }
 
+var (
+	reScriptEpisodeScene = regexp.MustCompile(`(?m)(?:^|[\s【\[（(])(?:第[0-9一二三四五六七八九十百千]+[集场幕回章话]|#{1,4}\s*(?:场|第?[0-9一二三四五六七八九十]+场|场景|镜头|分镜|幕|集)(?:[\s0-9一二三四五六七八九十：:.\-]|$))`)
+	reScreenplaySceneNum = regexp.MustCompile(`(?m)^\s*\d{1,2}-\d{1,2}\s+(\S+)`)
+	reScriptCueTag       = regexp.MustCompile(`(?i)(?:【\s*(?:旁白|对白|台词|音效|画外音|内心|独白|动作|镜头|转场)\s*(?:】|[：:][^】\n]{0,16}】)|\[\s*(?:vo|os|sfx|旁白|对白|音效|画外音|内心)\s*(?:\]|[：:][^\]\n]{0,16}\]))`)
+	reScriptVisualBlock  = regexp.MustCompile(`(?m)(?:【\s*画面(?:\s*\d+)?\s*(?:】|[：:])|^\s*画面(?:\s*\d+)?\s*[：:])`)
+	reScriptTriangleLine = regexp.MustCompile(`(?m)^\s*[△▲]\s*\S+`)
+	reScriptSpeakerLine  = regexp.MustCompile(`(?m)^\s*(?:[-*•]\s*)?(?:\*\*|__)?([\p{Han}A-Za-z0-9·_]{1,8})(?:\*\*|__)?(?:\s*[（(][^）)\n]{1,10}[）)])?\s*[：:]\s*\S+`)
+	reBookTitle          = regexp.MustCompile(`《[^》\n]{2,40}》`)
+	reNumberedDryPoint   = regexp.MustCompile(`(?m)(?:^|\s)[1-9][.、)）]\s*\S+`)
+	reDryListLabel       = regexp.MustCompile(`^第[0-9一二三四五六七八九十]+[点步条项招种类个页张天周月]`)
+	reAllDigits          = regexp.MustCompile(`^\d+$`)
+)
+
+var nonSpeakerLabels = map[string]bool{
+	"画面": true, "文字": true, "文案": true, "留白": true, "构图": true, "风格": true, "画风": true,
+	"配色": true, "主题色": true, "色调": true, "比例": true, "尺寸": true, "背景": true, "主体": true,
+	"前景": true, "中景": true, "远景": true, "光线": true, "光影": true, "要点": true, "重点": true,
+	"注意": true, "注意事项": true, "提示": true, "温馨提示": true, "总结": true, "小结": true, "结论": true,
+	"建议": true, "技巧": true, "方法": true, "步骤": true, "原因": true, "缺点": true, "优点": true,
+	"对比": true, "参数": true, "价格": true, "费用": true, "预算": true, "清单": true, "攻略": true,
+	"指南": true, "避坑": true, "案例": true, "示例": true, "说明": true, "备注": true, "标题": true,
+	"副标题": true, "封面": true, "内页": true, "尾页": true, "标签": true, "人群": true, "受众": true,
+	"场景": true, "时间": true, "地点": true, "天气": true, "人物": true, "角色": true, "道具": true,
+	"第一": true, "第二": true, "第三": true, "第四": true, "第五": true,
+	"第一步": true, "第二步": true, "第三步": true, "赛前": true, "赛中": true, "赛后": true,
+	"核心": true, "痛点": true, "工具": true, "效果": true, "结果": true, "原理": true, "特点": true,
+	"适用": true, "适合": true, "推荐": true, "必看": true, "干货": true, "福利": true, "互动": true,
+	"彩蛋": true, "问": true, "答": true, "q": true, "a": true,
+	"prompt": true, "negative": true, "style": true, "ratio": true, "layout": true,
+	"color": true, "colors": true, "text": true, "title": true, "subject": true,
+	"note": true, "tip": true, "tips": true, "step": true, "summary": true, "cover": true, "body": true,
+}
+
+func hasScreenplaySceneNumber(text string) bool {
+	matches := reScreenplaySceneNum.FindAllStringSubmatch(text, 4)
+	if len(matches) == 0 {
+		return false
+	}
+	unitPrefixes := []string{
+		"岁", "天", "周", "月", "年", "小时", "分钟", "秒", "次", "个", "人",
+		"元", "块", "米", "厘米", "公里", "克", "斤", "倍", "成", "点", "步",
+		"条", "页", "张", "种", "类", "款", "套", "件", "杯", "勺", "碗", "平", "万", "千", "百", "%",
+	}
+	for _, m := range matches {
+		tok := strings.TrimSpace(m[1])
+		if tok == "" {
+			continue
+		}
+		isUnit := false
+		for _, u := range unitPrefixes {
+			if strings.HasPrefix(tok, u) {
+				isUnit = true
+				break
+			}
+		}
+		if !isUnit {
+			return true
+		}
+	}
+	return false
+}
+
+func countScriptSpeakerLines(text string) (lineCount int, distinctSpeakers int) {
+	matches := reScriptSpeakerLine.FindAllStringSubmatch(text, 20)
+	if len(matches) == 0 {
+		return 0, 0
+	}
+	seen := map[string]bool{}
+	for _, m := range matches {
+		name := strings.TrimSpace(m[1])
+		if name == "" || reAllDigits.MatchString(name) || reDryListLabel.MatchString(name) {
+			continue
+		}
+		low := strings.ToLower(name)
+		if nonSpeakerLabels[low] {
+			continue
+		}
+		skip := false
+		for _, sub := range []string{"技巧", "要点", "方法", "步骤", "建议", "指南", "攻略", "避坑", "清单", "总结", "准备", "恢复", "阶段", "注意", "参数"} {
+			if strings.Contains(name, sub) {
+				skip = true
+				break
+			}
+		}
+		if skip {
+			continue
+		}
+		lineCount++
+		seen[low] = true
+	}
+	return lineCount, len(seen)
+}
+
+// looksLikeMultiBeatScript reports whether msg contains explicit multi-beat or
+// episodic script notation (episode/scene headers, 【旁白】/【对白】/【音效】/[VO]/[OS]/[SFX],
+// △/▲ stage directions, multiple 【画面】/画面： blocks, or multi-line speaker dialogue) (#980).
+func looksLikeMultiBeatScript(msg string) bool {
+	text := strings.TrimSpace(msg)
+	if len([]rune(text)) < 24 {
+		return false
+	}
+	if reScriptEpisodeScene.MatchString(text) || hasScreenplaySceneNumber(text) {
+		return true
+	}
+	if reScriptCueTag.MatchString(text) {
+		return true
+	}
+	if reScriptTriangleLine.MatchString(text) {
+		return true
+	}
+	if len(reScriptVisualBlock.FindAllString(text, 2)) >= 2 {
+		return true
+	}
+	lines, distinct := countScriptSpeakerLines(text)
+	if lines >= 3 || (lines >= 2 && distinct >= 2) {
+		return true
+	}
+	return false
+}
+
+func looksLikeDryGoodsListicle(text string) bool {
+	if len(reNumberedDryPoint.FindAllString(text, 3)) < 2 {
+		return false
+	}
+	for _, kw := range []string{"攻略", "指南", "避坑", "干货", "教程", "清单", "注意事项", "选购", "测评", "推荐", "技巧", "方法", "复盘", "笔记", "食谱"} {
+		if strings.Contains(text, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeDryGoodsTopic(text string) bool {
+	for _, kw := range []string{"攻略", "指南", "避坑", "干货", "教程", "清单", "注意事项", "选购", "测评", "热效率", "参数", "装修", "壁挂炉", "食谱", "科普"} {
+		if strings.Contains(text, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func clarifyChoicesIndicatesStory(cc *chatPlanClarifyChoices) bool {
+	if cc == nil {
+		return false
+	}
+	hay := strings.ToLower(strings.TrimSpace(cc.CustomNote + " " + strings.Join(cc.KeyFacts, " ")))
+	if hay == "" {
+		return false
+	}
+	cleaned := strings.NewReplacer("漫画风", "", "绘本风", "").Replace(hay)
+	for _, kw := range []string{
+		"漫画", "漫剧", "故事", "分镜", "剧情", "剧本", "连载", "绘本", "叙事", "对白", "气泡", "role_series",
+		"comic", "manga", "storyboard", "narrative", "story",
+	} {
+		if strings.Contains(cleaned, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func shouldEnableStoryMode(origMsg string, sel chatPlanSelected, cc *chatPlanClarifyChoices, anchors []chatPlanCharacterAnchor, existingStoryMode bool) bool {
+	if existingStoryMode {
+		return true
+	}
+	if prompt.IsComicStoryboardLayoutID(sel.Layout) {
+		return true
+	}
+	if looksLikeNarrativeStory(origMsg) {
+		return true
+	}
+	if strings.Contains(strings.ToLower(origMsg), "role_series") {
+		return true
+	}
+	if clarifyChoicesIndicatesStory(cc) {
+		return true
+	}
+	// Multi-character casting planned (2+ characters cast, or 2+ active cast/reuse
+	// characters on a non-dry-goods topic) forces StoryMode (#980).
+	castCount := 0
+	activeVisualChars := 0
+	if cc != nil {
+		for _, ch := range cc.Characters {
+			m := strings.ToLower(strings.TrimSpace(ch.Mode))
+			if m == "cast" {
+				castCount++
+				activeVisualChars++
+			} else if m == "reuse" {
+				activeVisualChars++
+			}
+		}
+	}
+	if castCount == 0 && activeVisualChars == 0 && len(anchors) > 0 {
+		for _, a := range anchors {
+			m := strings.ToLower(strings.TrimSpace(a.Mode))
+			if m == "cast" {
+				castCount++
+				activeVisualChars++
+			} else if m == "reuse" {
+				activeVisualChars++
+			}
+		}
+	}
+	if castCount >= 2 {
+		return true
+	}
+	if activeVisualChars >= 2 && strings.TrimSpace(origMsg) != "" && !looksLikeDryGoodsTopic(origMsg) {
+		return true
+	}
+	return false
+}
+
 func looksLikeNarrativeStory(msg string) bool {
 	text := strings.TrimSpace(msg)
-	if len([]rune(text)) < 80 {
+	n := len([]rune(text))
+	if n < 24 {
+		return false
+	}
+	if looksLikeMultiBeatScript(text) {
+		return true
+	}
+	if n < 50 {
 		return false
 	}
 	score := 0
+	hasQuotes := false
 	for _, q := range []string{"“", "”", "「", "」"} {
 		if strings.Contains(text, q) {
+			hasQuotes = true
 			score++
 			break
 		}
 	}
-	for _, verb := range []string{"说道", "想道", "问道", "喊道", "笑道", "惊骇", "心头", "脑海", "只见", "骤然", "一个箭步", "咬牙", "咆哮", "冲了过来"} {
+	if hasQuotes && reBookTitle.MatchString(text) && !looksLikeDryGoodsListicle(text) {
+		score++
+	}
+	for _, sfx := range []string{"叮铃铃", "嘟——", "嘟嘟", "咔嚓", "砰", "轰隆", "咚咚", "滋啦", "嘀嗒", "啪嗒", "嘎吱", "铃声大作"} {
+		if strings.Contains(text, sfx) {
+			score++
+			break
+		}
+	}
+	for _, verb := range []string{
+		"说道", "想道", "问道", "喊道", "笑道", "惊骇", "心头", "脑海", "只见", "骤然",
+		"一个箭步", "咬牙", "咆哮", "冲了过来",
+		"传来", "喘息", "惊恐", "冲到", "惨叫", "颤抖", "盯着", "推门", "低声",
+		"嘶吼", "怒吼", "猛地", "浑身一震", "脸色煞白", "瞳孔骤缩", "尖叫", "攥紧", "掀开", "颤声", "沉声", "厉声",
+	} {
 		if strings.Contains(text, verb) {
 			score++
 			if score >= 3 {
@@ -3014,8 +3325,9 @@ func looksLikeNarrativeStory(msg string) bool {
 			}
 		}
 	}
-	for _, genre := range []string{"小说", "漫画", "漫剧", "连载", "故事分镜", "绘本", "丧尸", "末世", "系统降临", "技能书", "骷髅"} {
-		if strings.Contains(text, genre) {
+	genreText := strings.NewReplacer("漫画风", "", "绘本风", "", "故事感", "").Replace(text)
+	for _, genre := range []string{"小说", "漫画", "漫剧", "连载", "故事分镜", "分镜脚本", "绘本", "短剧", "剧本", "丧尸", "末世", "系统降临", "技能书", "骷髅", "role_series"} {
+		if strings.Contains(genreText, genre) {
 			score++
 			if score >= 3 {
 				return true
@@ -3033,7 +3345,8 @@ func pickStorySlideLayout(p *resources.Pack, idx int, hint string) (resources.La
 	for _, l := range p.Layouts {
 		byID[strings.ToUpper(strings.TrimSpace(l.ID))] = l
 	}
-	preferred := []string{"SB-006", "SC-025", "SB-003", "SB-007", "SC-005", "SB-002"}
+	// Pure SB-* comic storyboard layouts only (never SC-001 cover poster or SC-005 sparse card, #980).
+	preferred := []string{"SB-006", "SB-003", "SB-007", "SB-002", "SB-004", "SB-008", "SB-005"}
 	var pool []resources.Layout
 	for _, id := range preferred {
 		if l, ok := byID[id]; ok {
@@ -3056,12 +3369,17 @@ func pickStorySlideLayout(p *resources.Pack, idx int, hint string) (resources.La
 }
 
 // looksLikeLongNarrativeOrArticle returns true when user input is a long story,
-// novel chapter, article, or video transcript (>=220 runes, NOT an authored
-// single-image prompt) that should always enter pre-plan clarify rather than
-// auto-firing a single verbatim preserve_input image (#970).
+// novel chapter, multi-beat script, article, or video transcript (NOT a single-image
+// authored prompt) that should always enter pre-plan clarify rather than auto-firing
+// a single verbatim preserve_input image (#970, #980).
 func looksLikeLongNarrativeOrArticle(msg string) bool {
 	text := strings.TrimSpace(msg)
 	n := len([]rune(text))
+	// Multi-beat / episodic scripts (even with 【画面】/画面： tags) MUST NOT be treated
+	// as single-image power-user prompts (#980).
+	if n >= 50 && looksLikeMultiBeatScript(text) {
+		return true
+	}
 	if n < 220 {
 		return false
 	}

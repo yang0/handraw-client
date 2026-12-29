@@ -1924,8 +1924,8 @@ func TestStoryboardDefaultComicNarrationAndBubbleEnabled(t *testing.T) {
 	srv.xhsBatch().SetParentContext(ctx)
 
 	h := srv.Handler()
-	const narrTag = "【在图片上方或底部有清晰的旁白陈述】"
-	const bubTag = "【气泡文字清晰】"
+	narrTag := srv.Rules().ComicNarrationInstruction
+	bubTag := srv.Rules().ComicBubbleInstruction
 
 	// 1. Verify /api/prompt stitches both keywords when comicNarration & comicBubble are checked on SB-002.
 	rrPrompt := doReq(t, h, srv.Token, http.MethodPost, "/api/prompt", map[string]any{
@@ -1943,15 +1943,14 @@ func TestStoryboardDefaultComicNarrationAndBubbleEnabled(t *testing.T) {
 		t.Fatalf("/api/prompt missing comic tags: %s", rrPrompt.Body.String())
 	}
 
-	// 2. Verify novel_promo defaults ComicNarration=false (no explanatory prose narration boxes on SB-*)
-	// and ComicBubble=true (dialogue bubbles, SFX onomatopoeia, impact keywords allowed), while SC-*
-	// social cards also omit auto copy by default (#769). Per-slide toggles override cleanly (#367).
+	// 2. Verify novel_promo defaults ComicNarration=true, ComicBubble=true, and ComicGraphicText=true (#980),
+	//    while explicit per-slide toggles override cleanly (#367, #980).
 	tVal := true
 	fVal := false
 	doc := XHSBatchDoc{
 		ID:           "batch_comic_defaults_335",
 		WorkflowKind: "novel_promo",
-		Title:        "分镜默认关闭讲解文字并保留对白音效回归测试",
+		Title:        "分镜默认开启旁白与对白气泡并支持逐页覆写回归测试",
 		Status:       "paused_plan_review",
 		NovelBible:   &NovelBible{Title: "凡人测试", Style: "FA-002"},
 		VisualConfig: BatchVisualConfig{
@@ -1959,7 +1958,7 @@ func TestStoryboardDefaultComicNarrationAndBubbleEnabled(t *testing.T) {
 			Style1:     "FA-002",
 			Resolution: "1k",
 			Ratio:      "3:4",
-			// ComicNarration & ComicBubble intentionally left nil -> novel_promo defaults to narration=false, bubble=true!
+			// ComicNarration & ComicBubble intentionally left nil -> novel_promo defaults to narration=true, bubble=true!
 		},
 		CopyConfig: BatchCopyConfig{Platform: "xiaohongshu", ModelRef: "mockxhs:txt-1"},
 		Items: []BatchTopicItem{
@@ -1967,14 +1966,15 @@ func TestStoryboardDefaultComicNarrationAndBubbleEnabled(t *testing.T) {
 				ID:         "ep_comic",
 				Index:      0,
 				Topic:      "七玄门暗流",
-				ImageCount: 4,
+				ImageCount: 5,
 				Enabled:    true,
 				Status:     "plan_ready",
 				PlanSlides: []BatchSlidePlan{
-					{Index: 0, Role: "cover", VisualKind: "cover", Layout: "SC-001", Theme: "封面：山雨欲来"},
+					{Index: 0, Role: "cover", VisualKind: "cover", Layout: "SC-001", Theme: "封面：山雨欲来", ComicNarration: &fVal, ComicBubble: &fVal},
 					{Index: 1, Role: "body", VisualKind: "comic_panel", Layout: "SB-002", Theme: "对峙：墨大夫缓缓转身，铛！铁剑出鞘"},
 					{Index: 2, Role: "body", VisualKind: "comic_panel", Layout: "SB-004", Theme: "旁白说明测试：少年贴墙屏息", ComicNarration: &tVal, ComicBubble: &fVal},
 					{Index: 3, Role: "body", VisualKind: "comic_panel", Layout: "SB-004", Theme: "纯动作无字潜行", ComicNarration: &fVal, ComicBubble: &fVal},
+					{Index: 4, Role: "body", VisualKind: "comic_panel", Layout: "SB-002", Theme: "仅对白气泡无旁白测试", ComicNarration: &fVal, ComicBubble: &tVal},
 				},
 			},
 		},
@@ -1989,24 +1989,24 @@ func TestStoryboardDefaultComicNarrationAndBubbleEnabled(t *testing.T) {
 	}
 	doneDoc := waitForBatchStatus(t, srv, doc.ID, "completed")
 	ep := doneDoc.Items[0]
-	if ep.Status != "done" || len(ep.PlanSlides) != 4 {
-		t.Fatalf("expected ep_comic done with 4 slides, got status=%q err=%q", ep.Status, ep.Error)
+	if ep.Status != "done" || len(ep.PlanSlides) != 5 {
+		t.Fatalf("expected ep_comic done with 5 slides, got status=%q err=%q", ep.Status, ep.Error)
 	}
 
 	im0, err := srv.DB.GetImage(ep.PlanSlides[0].ImageID)
 	if err != nil {
 		t.Fatalf("GetImage slide 0 failed: %v", err)
 	}
-	if strings.Contains(im0.Prompt, narrTag) || strings.Contains(im0.Prompt, bubTag) || strings.Contains(im0.Prompt, "文字参与构图，图文一体】") {
-		t.Fatalf("SC-001 in novel_promo must omit automatic copy and comic tags by default, got: %s", im0.Prompt)
+	if strings.Contains(im0.Prompt, narrTag) || strings.Contains(im0.Prompt, bubTag) {
+		t.Fatalf("SC-001 with explicit false comic flags must omit comic tags, got: %s", im0.Prompt)
 	}
 
 	im1, err := srv.DB.GetImage(ep.PlanSlides[1].ImageID)
 	if err != nil {
 		t.Fatalf("GetImage slide 1 failed: %v", err)
 	}
-	if strings.Contains(im1.Prompt, narrTag) || strings.Contains(im1.Prompt, "文字参与构图，图文一体】") || !strings.Contains(im1.Prompt, "漫画分镜禁写讲解旁白：") || strings.Contains(im1.Prompt, "旁白框") {
-		t.Fatalf("SB-002 in novel_promo must default to no explanatory narration boxes while keeping bubbles/SFX/keywords, got: %s", im1.Prompt)
+	if !strings.Contains(im1.Prompt, narrTag) || !strings.Contains(im1.Prompt, bubTag) {
+		t.Fatalf("SB-002 in novel_promo must default to both narration and bubble directives (#980), got: %s", im1.Prompt)
 	}
 
 	im2, err := srv.DB.GetImage(ep.PlanSlides[2].ImageID)
@@ -2023,6 +2023,14 @@ func TestStoryboardDefaultComicNarrationAndBubbleEnabled(t *testing.T) {
 	}
 	if !strings.Contains(im3.Prompt, "纯视觉无字漫画分镜") || strings.Contains(im3.Prompt, narrTag) {
 		t.Fatalf("SB-004 slide with both ComicNarration=false & ComicBubble=false must enforce pure visual comic panel, got: %s", im3.Prompt)
+	}
+
+	im4, err := srv.DB.GetImage(ep.PlanSlides[4].ImageID)
+	if err != nil {
+		t.Fatalf("GetImage slide 4 failed: %v", err)
+	}
+	if strings.Contains(im4.Prompt, narrTag) || !strings.Contains(im4.Prompt, "漫画分镜禁写讲解旁白：") || !strings.Contains(im4.Prompt, bubTag) {
+		t.Fatalf("SB-002 slide with explicit ComicNarration=false & ComicBubble=true must suppress narration while keeping bubbles, got: %s", im4.Prompt)
 	}
 }
 

@@ -1094,9 +1094,10 @@ func (s *Server) buildLocalCanvasRefactorFallback(
 						"title":          "4. 漫画推文导演台",
 						"formatStrategy": "hybrid_promo",
 						"styleStrategy":  "single",
-						"layout":         "SB-002",
-						"comicNarration": false,
-						"comicBubble":    true,
+						"layout":           "SB-002",
+						"comicGraphicText": true,
+						"comicNarration":   true,
+						"comicBubble":      true,
 						"ratio":          firstStr(wantedRatio, "3:4"),
 						"gateMode":       "plan_first",
 					}

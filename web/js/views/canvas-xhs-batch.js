@@ -2057,7 +2057,7 @@ export function createXhsBatchController({
         ? el("span", { class: "badge" }, payload.formatStrategy === "custom" ? `编排 自定义（${summarizeCustomLayoutStrategy(payload.customLayoutStrategy)}）` : `编排 ${payload.formatStrategy || "hybrid_promo"}`)
         : (vc.layout ? el("span", { class: "badge" }, `图型 ${vc.layout}`) : null),
       (bookState.isNovel || isComicStoryboardLayout(vc.layout, catalog?.layouts))
-        ? el("span", { class: "badge" }, `漫画分镜：${(typeof vc.comicNarration === "boolean" ? vc.comicNarration : !bookState.isNovel) ? "讲解字✓" : "讲解字×"} ${vc.comicBubble !== false ? "对白音效✓" : "对白音效×"}`)
+        ? el("span", { class: "badge" }, `漫画分镜：${(typeof vc.comicNarration === "boolean" ? vc.comicNarration : true) ? "讲解字✓" : "讲解字×"} ${vc.comicBubble !== false ? "对白音效✓" : "对白音效×"}`)
         : null,
       el("span", { class: "badge" }, `比例 ${vc.ratio || "3:4"} · ${(vc.resolution || "1k").toUpperCase()}`),
       vc.modelRef ? el("span", { class: "badge mono" }, vc.modelRef) : null
@@ -3716,7 +3716,7 @@ export function createXhsBatchController({
       const novel = isNovelPromo();
       const mode = novel ? (vc.comicGraphicText ? "graphic-text" : "pure-image") : (vc.mode || "graphic-text");
       const isComicLay = novel || (mode !== "pure-image" && isComicStoryboardLayout(layoutCode, catalog?.layouts));
-      const defaultNarr = !novel;
+      const defaultNarr = true;
       const buildSlideNovelBiblePayload = (nb, sl) => {
         if (!nb) return undefined;
         const cSet = new Set((Array.isArray(sl?.characterIds) ? sl.characterIds : []).map((x) => String(x || "").split(":")[0].trim().toLowerCase()).filter(Boolean));
@@ -3846,7 +3846,7 @@ export function createXhsBatchController({
         comicNarration: isComicLay
           ? (typeof sl.comicNarration === "boolean"
               ? sl.comicNarration
-              : (typeof vc.comicNarration === "boolean" ? vc.comicNarration : !novel))
+              : (typeof vc.comicNarration === "boolean" ? vc.comicNarration : true))
           : false,
         comicBubble: isComicLay
           ? (typeof sl.comicBubble === "boolean" ? sl.comicBubble : (vc.comicBubble !== false))
@@ -5575,7 +5575,7 @@ export function createXhsBatchController({
 
           let slideComicBar = null;
           if (isNovelPromo() || isComicStoryboardLayout(slideEffLayout, catalog?.layouts)) {
-            const defNarr = !isNovelPromo();
+            const defNarr = true;
             const effNarr = typeof sl.comicNarration === "boolean"
               ? sl.comicNarration
               : (typeof b.visualConfig?.comicNarration === "boolean" ? b.visualConfig.comicNarration : defNarr);

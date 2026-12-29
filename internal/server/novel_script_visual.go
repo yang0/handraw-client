@@ -41,7 +41,10 @@ func pageNarration(cues []novelLettering) string {
 	return strings.Join(events, "；")
 }
 
-const eventMarker = "【本页主画面，勿印成字】"
+const (
+	eventMarker       = "【画面场景与动作参考（仅作绘图依据，画面文字按下方标注的旁白、气泡对白与音效字绘制）】"
+	legacyEventMarker = "【本页主画面，勿印成字】"
+)
 
 // Put the beat in the subject itself, even in silent mode and when redrawing
 // a board saved before event-first planning. Do not mutate the editable slide.
@@ -51,19 +54,19 @@ func (sc novelScript) mainVisual(index int) string {
 	}
 	if sc.HasVisualStaging() {
 		if visual := sc.PageVisual(index); visual != "" {
-			return eventMarker + visual + "。直接画出以上场景、动作与神态，禁止把这段画面说明印成文字。只按配字要求印字。"
+			return eventMarker + visual + "。直接将以上场景、动作与人物神态转化为漫画画面表现。"
 		}
 	}
 	event := pageNarration(sc.pages[index])
 	if event == "" {
 		return ""
 	}
-	return eventMarker + event + "。直接画出事件主体、动作与后果，连续动作可分格。心理活动用神态动作表达。回忆画事发现场，不因第一人称或年龄说明加入讲述者。只按配字要求印字。"
+	return eventMarker + event + "。直接画出事件主体、动作与后果，连续动作可分格，心理活动用神态动作表达；回忆画事发现场，不因第一人称或年龄说明加入讲述者。"
 }
 
 func (sc novelScript) visualTheme(index int, theme string) string {
 	main := sc.mainVisual(index)
-	if main == "" || strings.HasPrefix(theme, eventMarker) {
+	if main == "" || strings.HasPrefix(theme, eventMarker) || strings.HasPrefix(theme, legacyEventMarker) {
 		return theme
 	}
 	if sc.HasVisualStaging() {

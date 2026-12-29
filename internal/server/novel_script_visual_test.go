@@ -44,7 +44,7 @@ func TestNovelScriptEventAndLettering(t *testing.T) {
 		{Role: "cover", Theme: "夜色中的宫殿"}, {Index: 1, Theme: "宫门前的守将"},
 	}}
 	first := buildSlideGenerateItem(b, it, 0, "")
-	if first.Theme != "父王坠马被踩死那年，我十一岁。" || !first.orderedComicText || first.Extra != "" || len(first.Refs) > 0 {
+	if !strings.Contains(first.Theme, orderedComicLetteringGuide) || !strings.Contains(first.Theme, "旁白：「父王坠马被踩死那年，我十一岁。」") || !first.orderedComicText || first.Extra != "" || len(first.Refs) > 0 {
 		t.Fatalf("%+v", first)
 	}
 	second := buildSlideGenerateItem(b, it, 1, "")
@@ -118,7 +118,8 @@ func TestNovelScriptDelegatesVisualsToImageModel(t *testing.T) {
 	var res struct {
 		Result prompt.Result `json:"result"`
 	}
-	if err := json.Unmarshal(preview.Body.Bytes(), &res); err != nil || res.Result.Primary != "主题：父王坠马被踩死那年，我十一岁。\n\n按顺序显示主题中的文字。" {
-		t.Fatalf("preview: %s", preview.Body.String())
+	wantPreview := s.Rules().ComicNarrationInstruction + "\n\n主题：" + orderedComicLetteringGuide + "\n旁白：「父王坠马被踩死那年，我十一岁。」\n\n按顺序显示主题中的文字。"
+	if err := json.Unmarshal(preview.Body.Bytes(), &res); err != nil || res.Result.Primary != wantPreview {
+		t.Fatalf("preview: got %q, want %q", res.Result.Primary, wantPreview)
 	}
 }

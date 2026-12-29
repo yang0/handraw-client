@@ -1898,7 +1898,7 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 		CustomLayoutStrategy *CustomLayoutStrategy `json:"customLayoutStrategy"`
 		Layout               string                `json:"layout"`
 		Ratio             string            `json:"ratio"`
-		ComicGraphicText  bool              `json:"comicGraphicText"`
+		ComicGraphicText  *bool             `json:"comicGraphicText"`
 		ComicNarration    *bool             `json:"comicNarration"`
 		ComicBubble       *bool             `json:"comicBubble"`
 		NarrativePOV      string            `json:"narrativePov"`
@@ -2086,7 +2086,11 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 	snap := snapshotAutopilotSessionLocked(sess)
 	novelAutopilotMu.Unlock()
 
-	comicNarr := false
+	comicGraphicText := true
+	if req.ComicGraphicText != nil {
+		comicGraphicText = *req.ComicGraphicText
+	}
+	comicNarr := true
 	if req.ComicNarration != nil {
 		comicNarr = *req.ComicNarration
 	}
@@ -2110,7 +2114,7 @@ func (s *Server) canvasNovelAutopilotStart(w http.ResponseWriter, r *http.Reques
 		CustomLayoutStrategy: NormalizeCustomLayoutStrategy(req.CustomLayoutStrategy),
 		Layout:               strings.TrimSpace(req.Layout),
 		Ratio:             strings.TrimSpace(req.Ratio),
-		ComicGraphicText:  req.ComicGraphicText,
+		ComicGraphicText:  comicGraphicText,
 		ComicNarration:    comicNarr,
 		ComicBubble:       comicBub,
 		NarrativePOV:      pov,

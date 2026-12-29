@@ -1575,3 +1575,463 @@ func TestChatPlanLongNarrativeForcesClarifyInsteadOfSinglePreserveInput(t *testi
 		t.Fatalf("story slides must not keep SC-001 or IG-* layouts, got P1=%q P2=%q", storyResp.Items[0].Layout, storyResp.Items[1].Layout)
 	}
 }
+
+func TestChatPlanMidnightThirteenRegressionWithFI030(t *testing.T) {
+	pack, err := resources.Load(filepath.Join("..", "resources", "builtin"))
+	if err != nil {
+		t.Fatalf("resources.Load builtin failed: %v", err)
+	}
+
+	script := "《午夜十三响：我爹的葬礼上，活人替死人收尸》\n" +
+		"【第1集：黄金3秒开场，死人来电】\n" +
+		"灵堂里一片死寂，陈默正准备上香，兜里的手机突然“叮铃铃——”疯响起来。\n" +
+		"屏幕亮着，来电显示赫然是“爸爸”。\n" +
+		"陈默惊恐地按下接听，听筒里传来一阵急促的喘息声，接着是父亲颤抖的声音：“别信警察，我不是自杀……”\n" +
+		"话音未落，一阵凄厉的惨叫划破听筒，电话“嘟——嘟——”挂断了。\n" +
+		"陈默猛地冲到棺材前，一把掀开白布，死死盯着父亲攥紧的左手。"
+
+	if !looksLikeNarrativeStory(script) {
+		t.Fatalf("expected real regression script to be detected by looksLikeNarrativeStory")
+	}
+	if !looksLikeLongNarrativeOrArticle(script) {
+		t.Fatalf("expected real regression script to be detected by looksLikeLongNarrativeOrArticle")
+	}
+
+	fi030 := resources.Style{
+		Number:         "FI-030",
+		NameZh:         "冷绿低饱和精密电影感",
+		GenerationName: "David Fincher Desaturated Moody Green-Toned Precision Thriller Cinema",
+		GroupZh:        "写实摄影与视觉大片",
+		Group:          "FI 写实摄影与视觉大片 / Realistic, Photography & Cinematic Styles",
+		Source:         "exclusive",
+		PromptHidden:   true,
+	}
+	if isRealisticOrMinimalCustomStyle(fi030) {
+		t.Fatalf("official/exclusive cinematic style FI-030 must NOT false-positive as minimal/no-text custom style")
+	}
+	if builtinFI030, ok := pack.Style("FI-030"); ok && isRealisticOrMinimalCustomStyle(builtinFI030) {
+		t.Fatalf("builtin FI-030 must NOT false-positive as minimal/no-text custom style")
+	}
+
+	snap := communityCatalogSnapshot{Styles: []resources.Style{fi030}}
+	sel := chatPlanSelected{Style1: "FI-030", Mode: "graphic-text", Ratio: "3:4"}
+
+	// Planner prompt must use story/comic instructions with SB-* layouts (NOT XHS dry-goods / empty layout).
+	msgs := buildChatPlanMessagesWithAssets(pack, snap, chatPlanRequest{
+		Message:     script,
+		TargetCount: 8,
+		Selected:    sel,
+		ClarifyChoices: &chatPlanClarifyChoices{
+			OutputMode:  "multi",
+			TargetCount: 8,
+			Characters: []chatPlanCharacterChoice{
+				{Name: "陈默", Mode: "cast", Appearance: "26岁青年，黑西装白衬衫，神色惊恐"},
+				{Name: "父亲", Mode: "cast", Appearance: "55岁中年男子，灰色中山装"},
+			},
+		},
+	}, nil)
+	sysMsg, _ := msgs[0].Content.(string)
+	userMsg, _ := msgs[len(msgs)-1].Content.(string)
+	if strings.Contains(sysMsg, "自定义实景/极简画风保护") {
+		t.Fatalf("FI-030 in story mode must NOT emit custom minimal style suppression rule")
+	}
+	if !strings.Contains(sysMsg, "SB-006(") {
+		t.Fatalf("story mode layout catalog must surface SB-* storyboard layouts")
+	}
+	if !strings.Contains(userMsg, "旁白：") || !strings.Contains(userMsg, "对白：") || !strings.Contains(userMsg, "SB-006") {
+		t.Fatalf("expected story prompt with narration/dialogue & SB-* layouts, got:\n%s", userMsg)
+	}
+	if strings.Contains(userMsg, "小红书成套图文模式") || strings.Contains(userMsg, `items[].layout 留空 ""`) {
+		t.Fatalf("story prompt with FI-030 must NOT use XHS dry-goods mode or empty layout guidance, got:\n%s", userMsg)
+	}
+
+	// Finalize + recipe defaults on an 8-page response whose upstream layouts were empty / SC-001 / SC-005 / IG-007.
+	resp := &chatPlanResponse{
+		Kind:   "multi",
+		Common: chatPlanCommon{Style1: "FI-030", Mode: "graphic-text", Ratio: "3:4"},
+		Items: []chatPlanItem{
+			{Index: 1, Role: "cover", Title: "死人来电", Subject: "深夜灵堂白烛摇曳，陈默手持震动手机脸色惨白", DisplayCopy: "旁白：葬礼灵堂骤然死寂。\n陈默：“爸？来电显示竟然是爸爸！”", Layout: ""},
+			{Index: 2, Role: "body", Title: "颤抖警告", Subject: "陈默按下接听紧贴耳边，冷绿灯光照出额头冷汗", DisplayCopy: "旁白：听筒里传来急促喘息。\n父亲：“别信警察，我不是自杀……”", Layout: "SC-001"},
+			{Index: 3, Role: "body", Title: "凄厉惨叫", Subject: "手机屏幕瞬间变黑，听筒传来忙音，陈默瞳孔骤缩", DisplayCopy: "旁白：凄厉惨叫后电话挂断。\n陈默：“爸！你在哪？！”", Layout: "SC-005"},
+			{Index: 4, Role: "body", Title: "掀开白布", Subject: "陈默猛地冲到棺木前一把掀开白布", DisplayCopy: "旁白：他冲向灵堂正中的棺木。\n陈默：“不可能……你刚才明明说话了！”", Layout: "IG-007"},
+			{Index: 5, Role: "body", Title: "死死攥拳", Subject: "陈默盯着父亲青灰僵硬的左手死死攥成拳头", DisplayCopy: "旁白：死者左手反常地死死攥紧。\n陈默：“手里藏着什么？”", Layout: ""},
+			{Index: 6, Role: "body", Title: "血迹钥匙", Subject: "陈默掰开手指，掌心露出沾着黑血的黄铜钥匙和湿纸条", DisplayCopy: "旁白：掌心里没有遗书，只有钥匙与纸条。\n陈默：“老陆钟表行……”", Layout: "SC-025"},
+			{Index: 7, Role: "body", Title: "血字警告", Subject: "湿纸条上歪斜血字在冷光下刺目显现", DisplayCopy: "旁白：纸条上是父亲最后的求救。\n纸条：“十二点前，去老陆钟表行！”", Layout: ""},
+			{Index: 8, Role: "summary", Title: "第十三响", Subject: "灵堂挂钟逼近午夜十二点，门外寒风猛推木门", DisplayCopy: "旁白：挂钟秒针逼近十二点。\n陈默：“第十三声到底是什么？”", Layout: ""},
+		},
+	}
+	finalizeChatPlanWithContext(resp, pack, snap, sel, script, chatPlanFinalizeContext{})
+	ensureXHSSuiteRecipeDefaults(resp, pack, sel, script)
+
+	if !resp.Common.StoryMode {
+		t.Fatalf("expected StoryMode=true for Midnight Thirteen script")
+	}
+	if resp.Common.SuppressMultiPointCards {
+		t.Fatalf("expected SuppressMultiPointCards=false for FI-030 story mode")
+	}
+	for i, it := range resp.Items {
+		if it.Role != "body" {
+			t.Fatalf("page %d must have role=body (no cover poster page), got %q", i+1, it.Role)
+		}
+		if !strings.HasPrefix(it.Layout, "SB-") {
+			t.Fatalf("page %d must be assigned an SB-* storyboard layout (not empty/SC-001/SC-005/IG-*), got %q", i+1, it.Layout)
+		}
+	}
+
+	// Even when a custom MY-S-* minimal/realistic style is used in StoryMode, SuppressMultiPointCards
+	// must NOT suppress SB-* layouts (#980).
+	customMinimal := resources.Style{
+		Number: "MY-S-777",
+		NameZh: "极简实景电影风",
+		Traits: "极简实景摄影，无贴纸，无小字",
+		Source: "mine",
+		IsMine: true,
+	}
+	if !isRealisticOrMinimalCustomStyle(customMinimal) {
+		t.Fatalf("custom MY-S-777 minimal/realistic style should match isRealisticOrMinimalCustomStyle")
+	}
+	customSnap := communityCatalogSnapshot{Styles: []resources.Style{customMinimal}}
+	customSel := chatPlanSelected{Style1: "MY-S-777", Mode: "graphic-text", Ratio: "3:4"}
+	customStoryResp := &chatPlanResponse{
+		Kind:   "multi",
+		Common: chatPlanCommon{Style1: "MY-S-777", Mode: "graphic-text", Ratio: "3:4"},
+		Items: []chatPlanItem{
+			{Index: 1, Role: "cover", Title: "第一幕", Subject: "陈默在灵堂接起死人来电", DisplayCopy: "旁白：手机疯响。\n陈默：“爸？”", Layout: ""},
+			{Index: 2, Role: "body", Title: "第二幕", Subject: "陈默冲到棺材前掀开白布", DisplayCopy: "旁白：左手死死攥紧。\n陈默：“这是什么？”", Layout: "SC-005"},
+		},
+	}
+	finalizeChatPlanWithContext(customStoryResp, pack, customSnap, customSel, script, chatPlanFinalizeContext{})
+	ensureXHSSuiteRecipeDefaults(customStoryResp, pack, customSel, script)
+	if !customStoryResp.Common.StoryMode || customStoryResp.Common.SuppressMultiPointCards {
+		t.Fatalf("StoryMode must never set SuppressMultiPointCards=true, got %+v", customStoryResp.Common)
+	}
+	for i, it := range customStoryResp.Items {
+		if !strings.HasPrefix(it.Layout, "SB-") {
+			t.Fatalf("custom minimal style in StoryMode page %d must still get SB-* layout, got %q", i+1, it.Layout)
+		}
+	}
+}
+
+func TestChatPlanScriptFormatsRecognitionAndNonCollapse(t *testing.T) {
+	promoScript := "【第1集】深夜钟表行\n" +
+		"【画面】暴雨夜，老陆钟表行橱窗泛着冷绿微光，陈默推门而入，雨水顺着黑色风衣滴落。\n" +
+		"【旁白】离午夜十二点只剩最后十分钟，他手里紧攥着那把沾血的黄铜钥匙。\n" +
+		"【对白】陈默：“老陆，我爸临死前让我来找你！”\n" +
+		"【音效】咔嚓——墙上十三座老座钟同时停摆。"
+
+	multiVisualScript := "【画面】镜1：深夜灵堂，陈默低头盯着震动的手机屏幕，呼吸骤停。\n" +
+		"【画面】镜2：他猛地冲到棺木前掀开白布，冷光照出父亲青灰色的左手。\n" +
+		"【画面】镜3：掌心滚出一把沾满黑血的黄铜钥匙和折成方块的湿纸条。"
+
+	scriptMD := "## 场1 灵堂 内 夜\n" +
+		"**陈默**：谁在外面敲门？\n" +
+		"[VO] 灵堂里的白烛无风自灭，空气瞬间降至冰点。\n" +
+		"**父亲**：别信警察，去老陆钟表行。\n" +
+		"[SFX] 叮铃铃——电话铃声再度刺破死寂。"
+
+	scriptTriangle := "1-1 灵堂 内 夜\n" +
+		"△ 灵堂空无一人，惨白灯光下棺木静静停放，陈默缓缓走近。\n" +
+		"陈默：爸，你到底留下了什么？\n" +
+		"△ 手机骤然震动，屏幕上亮起刺眼的两个字。"
+
+	dialogueOnly := "林遥：门锁明显被人撬过。\n周沉：别开灯，退到我身后。\n林遥：里面有呼吸声！"
+
+	bookTitleQuotes := "《深夜钟表行》的故事发生在暴雨夜，老陆低头擦着怀表，听见门轴发出一声轻响：“十二点还没到，客人来早了。”"
+
+	for name, sample := range map[string]string{
+		"promo_script":       promoScript,
+		"multi_visual_block": multiVisualScript,
+		"script_md":          scriptMD,
+		"script_triangle":    scriptTriangle,
+		"dialogue_only":      dialogueOnly,
+		"book_title_quotes":  bookTitleQuotes,
+	} {
+		if !looksLikeNarrativeStory(sample) {
+			t.Fatalf("%s must be recognized by looksLikeNarrativeStory", name)
+		}
+	}
+	for name, sample := range map[string]string{
+		"promo_script":       promoScript,
+		"multi_visual_block": multiVisualScript,
+		"script_md":          scriptMD,
+		"script_triangle":    scriptTriangle,
+	} {
+		if !looksLikeLongNarrativeOrArticle(sample) {
+			t.Fatalf("%s must NOT be treated as single-image prompt by looksLikeLongNarrativeOrArticle", name)
+		}
+	}
+
+	// Knowledge / dry-goods / single-image prompts must stay false.
+	dryGoodsCases := map[string]string{
+		"xhs_tips":            "冬季马拉松注意事项：1. 赛前充分热身，采用分层穿衣法；2. 赛中每5公里补水，防止失温；3. 赛后第一时间披上保温毯，更换干爽衣物。记住“宁冷勿捂”口诀，收藏这篇攻略不踩坑！",
+		"book_review_list":    "推荐一本好书《深度工作》，作者提到“深度工作是稀缺能力”。以下是3个实操技巧：\n1. 每天留出90分钟无打扰时段\n2. 关闭手机非必要通知\n3. 用清单记录每日完成事项",
+		"age_range_guide":     "1-3 岁宝宝辅食避坑指南：\n1. 不要过早加盐加糖\n2. 每次只引入一种新食材观察过敏\n3. 保证每日优质蛋白与铁元素摄入",
+		"single_image_prompt": "【画面：暖光咖啡馆里的少女手捧拿铁望向窗外细雨】【文字：周末慢时光】【留白：顶部留白40%用于排版】",
+	}
+	for name, sample := range dryGoodsCases {
+		if looksLikeNarrativeStory(sample) {
+			t.Fatalf("non-story case %s must NOT trigger looksLikeNarrativeStory", name)
+		}
+	}
+	if looksLikeLongNarrativeOrArticle(dryGoodsCases["single_image_prompt"] + strings.Repeat("细节描述补充。", 25)) {
+		t.Fatalf("single-image power-user prompt must still return false from looksLikeLongNarrativeOrArticle")
+	}
+
+	// End-to-end HTTP test: pasted promo_script with 【画面】 must NOT collapse via preserve_input and wipe DisplayCopy.
+	mockRelay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			w.WriteHeader(404)
+			return
+		}
+		replyJSON := `{
+			"status": "ready",
+			"intent": "preserve_input",
+			"kind": "single",
+			"reply": "已按单页分镜整理",
+			"common": {"style1": "FI-030", "mode": "graphic-text", "ratio": "3:4"},
+			"items": [{
+				"index": 1,
+				"title": "暴雨钟表行",
+				"subject": "暴雨夜老陆钟表行冷绿灯光下，陈默身穿湿透黑风衣推门而入，紧攥沾血黄铜钥匙",
+				"displayCopy": "旁白：离午夜十二点只剩最后十分钟。\n陈默：“老陆，我爸临死前让我来找你！”",
+				"layout": ""
+			}]
+		}`
+		respBytes, _ := json.Marshal(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": replyJSON}}},
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(respBytes)
+	}))
+	defer mockRelay.Close()
+
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	builtinPack, err := resources.Load(filepath.Join("..", "resources", "builtin"))
+	if err != nil {
+		t.Fatalf("resources.Load builtin failed: %v", err)
+	}
+	prevPack := resources.Current()
+	resources.SetCurrent(builtinPack)
+	t.Cleanup(func() { resources.SetCurrent(prevPack) })
+	h := srv.Handler()
+	_ = doReq(t, h, srv.Token, "POST", "/api/providers", map[string]any{
+		"id":      "scriptrelay",
+		"name":    "ScriptRelay",
+		"kind":    "openai",
+		"purpose": "text",
+		"baseUrl": mockRelay.URL + "/v1",
+		"apiKey":  "sk-script",
+		"enabled": true,
+		"models":  []map[string]any{{"id": "gpt-4o-mini", "name": "GPT-4o Mini"}},
+	})
+
+	// When allowClarify=false, preserve_input must NOT overwrite Subject or wipe DisplayCopy,
+	// and single-page story still gets StoryMode=true and an SB-* layout.
+	rrNoClarify := doReq(t, h, srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
+		"message":      promoScript,
+		"modelRef":     "scriptrelay:gpt-4o-mini",
+		"allowClarify": false,
+		"selected":     map[string]any{"style1": "FI-030", "mode": "graphic-text", "ratio": "3:4"},
+	})
+	if rrNoClarify.Code != 200 {
+		t.Fatalf("promoScript chat-plan failed: %d %s", rrNoClarify.Code, rrNoClarify.Body.String())
+	}
+	var noClarifyRes chatPlanResponse
+	if err := json.Unmarshal(rrNoClarify.Body.Bytes(), &noClarifyRes); err != nil {
+		t.Fatal(err)
+	}
+	if noClarifyRes.Intent == "preserve_input" {
+		t.Fatalf("promoScript must NOT collapse to preserve_input, got %+v", noClarifyRes)
+	}
+	if !noClarifyRes.Common.StoryMode || noClarifyRes.Common.SuppressMultiPointCards {
+		t.Fatalf("expected StoryMode=true and SuppressMultiPointCards=false, got %+v", noClarifyRes.Common)
+	}
+	if len(noClarifyRes.Items) != 1 || !strings.Contains(noClarifyRes.Items[0].DisplayCopy, "旁白：") {
+		t.Fatalf("expected DisplayCopy preserved on single-page script, got %+v", noClarifyRes.Items)
+	}
+	if !strings.HasPrefix(noClarifyRes.Items[0].Layout, "SB-") {
+		t.Fatalf("expected single-page story to receive SB-* layout, got %q", noClarifyRes.Items[0].Layout)
+	}
+}
+
+func TestChatPlanPlannerAutoPureDoesNotWipeDisplayCopyWithoutExplicitNoText(t *testing.T) {
+	pack, err := resources.Load(filepath.Join("..", "resources", "builtin"))
+	if err != nil {
+		t.Fatalf("resources.Load builtin failed: %v", err)
+	}
+
+	script := "【第1集】灵堂来电\n【画面】深夜灵堂，陈默紧握手机。\n【对白】陈默：“爸，你不是已经……”"
+	rawLLMPure := json.RawMessage(`{
+		"status": "ready",
+		"intent": "multi",
+		"kind": "multi",
+		"reply": "已规划 2 页分镜",
+		"common": {"style1": "FI-030", "mode": "pure-image", "ratio": "3:4"},
+		"items": [
+			{"index": 1, "title": "死人来电", "subject": "深夜灵堂陈默惊恐接听手机", "displayCopy": "旁白：葬礼灵堂手机骤响。\n陈默：“爸？来电显示是爸爸！”", "layout": "SB-006"},
+			{"index": 2, "title": "掀开白布", "subject": "陈默冲向棺木掀开白布", "displayCopy": "旁白：听筒里传来惨叫。\n父亲：“别信警察，我不是自杀！”", "layout": "SB-003"}
+		]
+	}`)
+
+	selGraphic := chatPlanSelected{Style1: "FI-030", Mode: "graphic-text", Ratio: "3:4"}
+	resp, err := parseAndNormalizeChatPlanWithOptions(rawLLMPure, pack, selGraphic, "provider", chatPlanParseOptions{
+		OrigMsg: script,
+	})
+	if err != nil {
+		t.Fatalf("parseAndNormalizeChatPlanWithOptions failed: %v", err)
+	}
+	if resp.Common.Mode != "graphic-text" || resp.Common.ModeOverride {
+		t.Fatalf("plannerAutoPure must NOT override graphic-text without explicitNoText, got mode=%q override=%v", resp.Common.Mode, resp.Common.ModeOverride)
+	}
+	for i, it := range resp.Items {
+		if strings.TrimSpace(it.DisplayCopy) == "" {
+			t.Fatalf("page %d DisplayCopy must NOT be wiped when explicitNoText is false", i+1)
+		}
+		if !strings.HasPrefix(it.Layout, "SB-") {
+			t.Fatalf("page %d expected SB-* layout preserved, got %q", i+1, it.Layout)
+		}
+	}
+
+	// Non-story graphic-text request must also resist unprompted LLM pure-image mode.
+	rawNonStoryPure := json.RawMessage(`{
+		"status": "ready",
+		"intent": "design",
+		"kind": "single",
+		"reply": "已规划单图",
+		"common": {"style1": "FA-002", "mode": "pure-image", "ratio": "3:4"},
+		"items": [
+			{"index": 1, "title": "早安咖啡", "subject": "清晨窗边手冲咖啡与可颂", "displayCopy": "早安慢时光", "layout": "SC-008"}
+		]
+	}`)
+	resp2, err := parseAndNormalizeChatPlanWithOptions(rawNonStoryPure, pack, chatPlanSelected{Style1: "FA-002", Mode: "graphic-text"}, "provider", chatPlanParseOptions{
+		OrigMsg: "画一张清晨手冲咖啡图文卡",
+	})
+	if err != nil {
+		t.Fatalf("parse non-story pure failed: %v", err)
+	}
+	if resp2.Common.Mode != "graphic-text" || resp2.Common.ModeOverride {
+		t.Fatalf("non-story graphic-text must NOT be overridden to pure-image without explicit no-text, got mode=%q override=%v", resp2.Common.Mode, resp2.Common.ModeOverride)
+	}
+	if resp2.Items[0].DisplayCopy != "早安慢时光" {
+		t.Fatalf("expected non-story DisplayCopy preserved, got %q", resp2.Items[0].DisplayCopy)
+	}
+}
+
+func TestChatPlanStoryModeForcedByMultiCharCastingSinglePageAndSiteFallback(t *testing.T) {
+	pack, err := resources.Load(filepath.Join("..", "resources", "builtin"))
+	if err != nil {
+		t.Fatalf("resources.Load builtin failed: %v", err)
+	}
+
+	// 1. Multi-character casting (2+ cast characters) forces StoryMode=true even on a brief prompt.
+	shortPrompt := "陈默和老陆在深夜钟表行见面"
+	respCast := &chatPlanResponse{
+		Kind:   "multi",
+		Common: chatPlanCommon{Style1: "FI-030", Mode: "graphic-text", Ratio: "3:4"},
+		Items: []chatPlanItem{
+			{Index: 1, Role: "cover", Title: "进门", Subject: "陈默推开老陆钟表行木门", DisplayCopy: "旁白：雨夜钟表行。\n陈默：“老陆，开门！”", Layout: ""},
+			{Index: 2, Role: "body", Title: "对峙", Subject: "老陆抬头盯着陈默手中的钥匙", DisplayCopy: "旁白：老陆神色一凛。\n老陆：“你怎么会有这把钥匙？”", Layout: ""},
+		},
+	}
+	finalizeChatPlanWithContext(respCast, pack, communityCatalogSnapshot{}, chatPlanSelected{Style1: "FI-030", Mode: "graphic-text"}, shortPrompt, chatPlanFinalizeContext{
+		ClarifyChoices: &chatPlanClarifyChoices{
+			OutputMode:  "multi",
+			TargetCount: 2,
+			Characters: []chatPlanCharacterChoice{
+				{Name: "陈默", Mode: "cast", Appearance: "黑风衣青年"},
+				{Name: "老陆", Mode: "cast", Appearance: "白发修表匠"},
+			},
+		},
+	})
+	if !respCast.Common.StoryMode {
+		t.Fatalf("expected 2+ cast characters to force StoryMode=true")
+	}
+	if respCast.Items[0].Role != "body" || !strings.HasPrefix(respCast.Items[0].Layout, "SB-") || !strings.HasPrefix(respCast.Items[1].Layout, "SB-") {
+		t.Fatalf("expected StoryMode multi-char casting to drop cover role and assign SB-* layouts, got %+v", respCast.Items)
+	}
+
+	// 2. ClarifyChoices.CustomNote indicating comic/storyboard forces StoryMode=true.
+	respNote := &chatPlanResponse{
+		Kind:   "single",
+		Common: chatPlanCommon{Style1: "FA-002", Mode: "graphic-text", Ratio: "3:4"},
+		Items: []chatPlanItem{
+			{Index: 1, Title: "钟表行", Subject: "雨夜钟表行对峙画面", DisplayCopy: "旁白：十二点将至。\n陈默：“告诉我真相！”", Layout: ""},
+		},
+	}
+	finalizeChatPlanWithContext(respNote, pack, communityCatalogSnapshot{}, chatPlanSelected{Mode: "graphic-text"}, "雨夜钟表行", chatPlanFinalizeContext{
+		ClarifyChoices: &chatPlanClarifyChoices{
+			OutputMode: "single",
+			CustomNote: "画成悬疑漫画分镜，保留对话气泡",
+		},
+	})
+	if !respNote.Common.StoryMode || !strings.HasPrefix(respNote.Items[0].Layout, "SB-") {
+		t.Fatalf("expected clarify customNote comic hint to enable single-page StoryMode + SB-* layout, got common=%+v item=%+v", respNote.Common, respNote.Items[0])
+	}
+
+	// 3. Single-page story prompt (TargetCount <= 1) includes story displayCopy + SB-* layout guidance.
+	singleStoryMsgs := buildChatPlanMessagesWithAssets(pack, communityCatalogSnapshot{}, chatPlanRequest{
+		Message:     "【第1集】\n【画面】暴雨夜，陈默站在钟表行门前。\n【对白】陈默：“老陆，开门！”",
+		TargetCount: 0,
+		Selected:    chatPlanSelected{Style1: "FI-030", Mode: "graphic-text"},
+	}, nil)
+	singleUserMsg, _ := singleStoryMsgs[len(singleStoryMsgs)-1].Content.(string)
+	if !strings.Contains(singleUserMsg, "旁白：") || !strings.Contains(singleUserMsg, "SB-006") {
+		t.Fatalf("expected single-page story prompt to include narration/dialogue & SB-* guidance, got:\n%s", singleUserMsg)
+	}
+
+	// 4. planWithSite fallback must NOT wrap story/script requests in Xiaohongshu cover+dry-goods prompt.
+	var capturedSiteMsg string
+	mockSite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/ai/chat":
+			w.WriteHeader(503)
+		case "/api/studio/chat-plan":
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			capturedSiteMsg, _ = req["message"].(string)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"ok": true,
+				"status": "ready",
+				"kind": "multi",
+				"reply": "ok",
+				"common": {"style1": "FI-030", "mode": "graphic-text", "ratio": "3:4"},
+				"items": [
+					{"index": 1, "role": "cover", "title": "P1", "subject": "灵堂手机疯响", "displayCopy": "旁白：灵堂死寂。\n陈默：“爸？”", "layout": ""},
+					{"index": 2, "role": "body", "title": "P2", "subject": "陈默掀开白布", "displayCopy": "旁白：左手攥紧。\n陈默：“钥匙！”", "layout": ""}
+				]
+			}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer mockSite.Close()
+
+	srv, _ := setupTestServer(t, mockSite.URL)
+	prevPack := resources.Current()
+	resources.SetCurrent(pack)
+	t.Cleanup(func() { resources.SetCurrent(prevPack) })
+	t.Cleanup(func() { _ = secrets.Delete(secrets.SiteToken) })
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_story_site_fallback")
+	rrSite := doReq(t, srv.Handler(), srv.Token, "POST", "/api/studio/chat-plan", map[string]any{
+		"message":     "《午夜十三响》\n【第1集：死人来电】\n陈默惊恐接听电话，听筒传来父亲颤抖的声音：“别信警察！”电话嘟——嘟——挂断。",
+		"targetCount": 2,
+		"selected":    map[string]any{"style1": "FI-030", "mode": "graphic-text", "ratio": "3:4"},
+	})
+	if rrSite.Code != 200 {
+		t.Fatalf("site fallback story chat-plan failed: %d %s", rrSite.Code, rrSite.Body.String())
+	}
+	if strings.Contains(capturedSiteMsg, "小红书选题") || strings.Contains(capturedSiteMsg, "封面+干货内页+总结收藏卡") {
+		t.Fatalf("planWithSite fallback must NOT wrap story script as XHS dry-goods cover+summary, got:\n%s", capturedSiteMsg)
+	}
+	if !strings.Contains(capturedSiteMsg, "漫画分镜") || !strings.Contains(capturedSiteMsg, "SB-*") {
+		t.Fatalf("planWithSite fallback for story should instruct comic storyboard & SB-*, got:\n%s", capturedSiteMsg)
+	}
+	var siteRes chatPlanResponse
+	if err := json.Unmarshal(rrSite.Body.Bytes(), &siteRes); err != nil {
+		t.Fatal(err)
+	}
+	if !siteRes.Common.StoryMode || siteRes.Items[0].Role != "body" || !strings.HasPrefix(siteRes.Items[0].Layout, "SB-") || !strings.HasPrefix(siteRes.Items[1].Layout, "SB-") {
+		t.Fatalf("expected site fallback story normalized with StoryMode=true, role=body, SB-* layouts, got %+v", siteRes)
+	}
+}
