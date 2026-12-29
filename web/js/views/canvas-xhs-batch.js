@@ -1160,6 +1160,7 @@ export function createXhsBatchController({
         };
 
         nameIn.addEventListener("keydown", (e) => {
+          if (e.isComposing || e.keyCode === 229) return;
           if (e.key === "Enter") {
             e.preventDefault();
             doSave(false);
@@ -4379,7 +4380,7 @@ export function createXhsBatchController({
 
       ta.addEventListener("input", updateLiveHeader);
       ta.addEventListener("keydown", (e) => {
-        if (e.isComposing || e.repeat) return;
+        if (e.isComposing || e.keyCode === 229 || e.repeat) return;
         if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
           e.preventDefault();
           e.stopPropagation();
@@ -4584,6 +4585,7 @@ export function createXhsBatchController({
       };
 
       dirTa.addEventListener("keydown", (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
         if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
           ev.preventDefault();
           submit(false);
@@ -6239,6 +6241,7 @@ export function createXhsBatchController({
     });
 
     const onKeyDown = (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (document.querySelector("dialog.modal-replan-all[open]")) return;
       if (e.key === "Escape") {
         // Don't close full-screen studio if a sub-modal (prompt preview / style picker / lightbox) is open on top.
@@ -7015,6 +7018,7 @@ export function createXhsBatchController({
             )
           );
           row.addEventListener("keydown", (e) => {
+            if (e.isComposing || e.keyCode === 229) return;
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
               drawerSelectedTopicId = it.id;
@@ -7119,7 +7123,7 @@ export function createXhsBatchController({
   function paintRecoverableBannerFromCache(bannerEl = activeBannerEl) {
     if (!bannerEl) return;
     const flavor = currentCanvasBatchFlavor();
-    if (!flavor || !Array.isArray(cachedRecoverableItems) || !cachedRecoverableItems.length) {
+    if (!flavor || !state.docId || !Array.isArray(cachedRecoverableItems) || !cachedRecoverableItems.length) {
       bannerEl.hidden = true;
       clear(bannerEl);
       activeBannerBatchId = "";
@@ -7128,6 +7132,7 @@ export function createXhsBatchController({
     const items = cachedRecoverableItems.filter((it) => {
       const b = it?.batch;
       if (!b || !RECOVERABLE_PAUSED_STATUSES.has(b.status)) return false;
+      if (!b.canvasId || b.canvasId !== state.docId) return false;
       const bFlavor = String(b.workflowKind || "").trim().toLowerCase() === "novel_promo" ? "novel_promo" : "xhs_batch";
       if (bFlavor !== flavor) return false;
       if (isBatchOnCurrentCanvas(b.id)) return false;
@@ -7140,8 +7145,8 @@ export function createXhsBatchController({
       activeBannerBatchId = "";
       return;
     }
-    // Prefer a batch belonging to the currently open saved canvas if one matches.
-    const top = (state.docId && items.find((it) => it?.batch?.canvasId === state.docId)) || items[0];
+    // Strict single-canvas isolation: only render a batch belonging to state.docId (#986).
+    const top = items[0];
     const b = top.batch;
     const st = top.stats || {};
     batchDetails.set(b.id, top);
@@ -7154,6 +7159,14 @@ export function createXhsBatchController({
       clear(bannerEl);
       activeBannerBatchId = "";
     };
+    const ensureBoundRunnerForCurrentCanvas = () => {
+      const existing = (state.graph.nodes || []).find((n) => isBatchRunnerNode(n) && n.batchId === b.id);
+      if (existing) return existing;
+      const unbound = (state.graph.nodes || []).find((n) => isBatchRunnerNode(n) && !n.batchId);
+      if (unbound) unbound.batchId = b.id;
+      return unbound || null;
+    };
+    const isPlanReview = b.status === "paused_plan_review";
     const rightActs = el("div", { class: "row", style: { gap: "6px", flexShrink: "0" } });
     appendNodes(rightActs,
       b.status !== "running"
@@ -7161,25 +7174,25 @@ export function createXhsBatchController({
             type: "button",
             class: "btn btn-sm btn-primary",
             onClick: async () => {
-              if (b.canvasId && b.canvasId !== state.docId && typeof openCanvasById === "function") {
-                await openCanvasById(b.canvasId);
+              const runnerNode = ensureBoundRunnerForCurrentCanvas();
+              if (isPlanReview) {
+                const targetItem = (b.items || []).find((it) => it.enabled !== false && it.status === "plan_ready" && !it.planApproved)
+                  || (b.items || []).find((it) => it.enabled !== false && it.status === "plan_ready")
+                  || null;
+                await openReviewStudio(b.id, targetItem?.id || "", runnerNode);
+                hideBanner();
+                return;
               }
-              await resumeBatch(b.id);
+              await resumeBatch(b.id, runnerNode);
               hideBanner();
             },
-          }, "▶ 一键续跑")
+          }, isPlanReview ? "👁 前往审校分镜" : "▶ 一键续跑")
         : null,
       el("button", {
         type: "button",
         class: "btn btn-sm",
         onClick: async () => {
-          if (b.canvasId && b.canvasId !== state.docId && typeof openCanvasById === "function") {
-            const switched = await openCanvasById(b.canvasId);
-            if (!switched) return;
-          } else {
-            const unboundRunner = (state.graph.nodes || []).find((n) => isBatchRunnerNode(n) && !n.batchId);
-            if (unboundRunner) unboundRunner.batchId = b.id;
-          }
+          ensureBoundRunnerForCurrentCanvas();
           state.activeBatchId = b.id;
           state.activePanel = "batch";
           renderDrawer();

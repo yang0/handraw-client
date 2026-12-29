@@ -308,7 +308,11 @@ export const CANVAS_PRESETS = [
     icon: "📖",
     badge: "漫剧与视频",
     title: "小说漫画推文工坊",
-    desc: "从文章选章或粘贴短篇 → AI 分集与资产库定妆锁脸 → 漫画导演台出图 → 漫剧视频合成",
+    desc: "从「有声漫」选章或粘贴短篇 → AI 分集与资产库定妆锁脸 → 漫画导演台出图 → 漫剧视频合成",
+    quickLink: {
+      label: "前往「🎬 有声漫」导入整本小说拆章 →",
+      view: "comic",
+    },
     controls: {
       novelCompact: false,
     },
@@ -416,7 +420,7 @@ function styleRecsFromIds(ids, catalog) {
   });
 }
 
-function makeCharacterRefNodes(count, view, startY = 36) {
+function makeCharacterRefNodes(count, view, startY = 48) {
   const safeView = view === "four_view" ? "four_view" : "three_view";
   const labels = defaultCharacterLabels(count);
   return labels.map((label, i) => ({
@@ -431,7 +435,7 @@ function makeCharacterRefNodes(count, view, startY = 36) {
     defaultRole: "角色长相",
     defaultNote: "",
     refs: [],
-    x: 36,
+    x: 40,
     y: startY + i * 390,
   }));
 }
@@ -509,9 +513,9 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
       }
     });
     const nodePreview = [
-      { id: "novel_src1", type: "novel_source", label: "📖 剧本文稿与分集", detail: "绑定文章章节或粘贴短篇，AI 拆解高完读分集大纲" },
+      { id: "novel_src1", type: "novel_source", label: "📖 剧本文稿与分集", detail: "绑定有声漫章节或粘贴短篇，AI 拆解高完读分集大纲" },
       { id: "novel_bible1", type: "novel_bible", label: "🎭 资产定妆与设定", detail: "关联资产库复用角色三视图、道具与场景" },
-      { id: "novel_dir1", type: "novel_director", label: "🎬 漫画导演台", detail: "沉浸漫剧出图，完成后自动回写文章进度并接力下一章" },
+      { id: "novel_dir1", type: "novel_director", label: "🎬 漫画导演台", detail: "沉浸漫剧出图，完成后自动回写有声漫进度并接力下一章" },
       ...(compact ? [] : [{ id: "novel_video1", type: "novel_video", label: "🎞️ 漫剧视频合成", detail: "火山多角色有声演播 + 9:16 动态漫成片" }]),
     ];
     return {
@@ -519,7 +523,7 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
       presetConfig: cfg,
       title: compact ? "小说漫剧工坊（3 节点）" : "小说漫剧与视频工坊（4 节点）",
       summary: compact
-        ? "3 节点精简单章流水线：剧本文稿 → 资产定妆 → 漫画导演台（小说导入与拆章统一在「文章」完成）"
+        ? "3 节点精简单章流水线：剧本文稿 → 资产定妆 → 漫画导演台（整本小说导入与拆章推荐在「🎬 有声漫」完成）"
         : "4 节点单章漫剧+视频流水线：剧本文稿 → 资产定妆 → 漫画导演台 → 动态漫视频合成",
       workflowType: "novel_promo",
       nodePreview,
@@ -669,8 +673,8 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
         note: "保持商品主体外观、配色、材质、Logo与比例高度一致",
         source: "upload",
       })),
-      x: 36,
-      y: 36,
+      x: 40,
+      y: 48,
     };
     const paramsNode = {
       id: "params",
@@ -678,8 +682,8 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
       title: `第2步 · 电商套图参数（${pageCount} 张按序）`,
       presetId: "ecommerce_batch",
       mode: "zip",
-      x: 36,
-      y: 416,
+      x: 430,
+      y: 48,
       fieldOrder: ["prompt", "style1", "layout", "ratio", "mode"],
       fields: {
         prompt: prompts,
@@ -697,8 +701,8 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
       mode: "cartesian",
       repeat: 1,
       resolution: "1k",
-      x: 500,
-      y: 52,
+      x: 880,
+      y: 48,
     };
     const nodes = [productRefNode, paramsNode, outNode];
     const edges = [
@@ -730,10 +734,14 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
 
   const nodes = [];
   const edges = [];
-  const refNodes = makeCharacterRefNodes(charCount, portraitView, 36);
+  const refNodes = makeCharacterRefNodes(charCount, portraitView, 48);
   refNodes.forEach((rn) => nodes.push(rn));
 
-  const paramY = refNodes.length > 0 ? 36 + refNodes.length * 390 : 36;
+  const hasRefCol = refNodes.length > 0;
+  const paramX = hasRefCol ? 430 : 40;
+  const paramY = 48;
+  const outputX = hasRefCol ? 880 : 500;
+  const postX = hasRefCol ? 1320 : 940;
   const isMatrix = def.id === "style_matrix";
   const isSticker = def.id === "sticker_pack";
   const isPoster = def.id === "single_poster";
@@ -791,7 +799,7 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
     type: "parameters",
     title: paramTitle,
     mode: paramMode,
-    x: 36,
+    x: paramX,
     y: paramY,
     fieldOrder,
     fields,
@@ -806,8 +814,8 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
     mode: "cartesian",
     repeat: 1,
     resolution: "1k",
-    x: 500,
-    y: 52,
+    x: outputX,
+    y: 48,
   });
 
   refNodes.forEach((rn, i) => {
@@ -823,7 +831,7 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
       platform,
       tone: def.id === "role_series" ? "温暖治愈" : "干货种草",
       requirement: "",
-      x: 500,
+      x: outputX,
       y: 380,
     });
     nodes.push({
@@ -831,7 +839,7 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
       type: "post",
       title: `${platName}笔记`,
       platform,
-      x: 940,
+      x: postX,
       y: 196,
     });
     refNodes.forEach((rn, i) => {

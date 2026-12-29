@@ -77,8 +77,10 @@ async function openStudioGallery(trigger, ctx, catalog, snapshot) {
   function refresh() {
     tray.replaceChildren(...Object.keys(tabs).map(key => {
       const id = selectedId(key);
-      const entry = data.get(key + ":" + id) || catalog[tabs[key]].find(v => resourceId(v) === id);
-      const label = resourceName(entry) || id || "未指定";
+      const entry = id
+        ? (data.get(key + ":" + id) || catalog[tabs[key]]?.find(v => resourceId(v) === id) || null)
+        : null;
+      const label = (entry ? resourceName(entry) : "") || id || "未指定";
       return el("button", { type: "button", title: labels[key] + " · " + label,
         onClick: () => content.querySelector(`.atlas-tabs [data-tab="${tabs[key]}"]`)?.click(),
       }, el("small", null, labels[key]), el("span", null, label));

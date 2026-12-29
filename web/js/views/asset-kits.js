@@ -1245,6 +1245,199 @@ export function renderAssetKits(root, ctx, params = {}) {
     return buttons;
   }
 
+  function openMergeAssetModal(kind, item) {
+    const listName = entityLists[kind];
+    if (!listName || !ui.activeKit) return;
+    const candidates = (ui.activeKit[listName] || []).filter((other) => other.id !== item.id);
+    if (!candidates.length) {
+      toast("当前资产库暂无可合并的其他同类资产");
+      return;
+    }
+    const kindLabel = kind === "character" ? "角色" : (kind === "prop" ? "道具" : "场景");
+    let query = "";
+    let pickedId = "";
+    let composing = false;
+
+    const searchIn = el("input", {
+      type: "search",
+      class: "input",
+      placeholder: `搜索要合并到的目标${kindLabel}（名称、身份或特征）…`,
+      "aria-label": `搜索目标${kindLabel}`,
+    });
+    const listBox = el("div", {
+      class: "col",
+      style: { gap: "6px", maxHeight: "min(420px, 52vh)", overflowY: "auto", paddingRight: "2px" },
+    });
+    const confirmBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      disabled: true,
+    }, `合并到所选${kindLabel}`);
+
+    let dlg = null;
+    const hasOpenParentModal = Boolean(document.querySelector("#app-dialog[open]"));
+    const dismiss = () => {
+      if (hasOpenParentModal && dlg?._closeSelf) dlg._closeSelf();
+      else closeModal();
+    };
+
+    const getThumb = (cand) => {
+      if (kind === "character") return getCharacterThumb(cand);
+      if (kind === "prop") return getPropThumb(cand);
+      if (kind === "scene") return getSceneThumb(cand);
+      return "";
+    };
+
+    const renderList = () => {
+      clear(listBox);
+      const q = query.trim().toLowerCase();
+      const filtered = candidates.filter((cand) => {
+        if (!q) return true;
+        const hay = [
+          cand.name,
+          cand.roleTag,
+          ...(Array.isArray(cand.aliases) ? cand.aliases : []),
+          cand.appearance,
+          cand.description,
+          cand.id,
+        ].filter(Boolean).join(" ").toLowerCase();
+        return hay.includes(q);
+      });
+      if (!filtered.length) {
+        listBox.appendChild(el("div", { class: "muted", style: { padding: "20px 12px", textAlign: "center" } }, `没有找到匹配的${kindLabel}`));
+        return;
+      }
+      filtered.forEach((cand) => {
+        const isSelected = cand.id === pickedId;
+        const thumb = getThumb(cand);
+        const desc = String(cand.appearance || cand.description || cand.baseFeatures || "").trim();
+        const chCnt = Array.isArray(cand.chapterKeys) ? cand.chapterKeys.length : 0;
+        const thumbNode = thumb
+          ? bindLocalImgFallback(
+              el("img", {
+                src: localImg(thumb, 120),
+                alt: cand.name || kindLabel,
+                style: { width: "44px", height: "44px", objectFit: "cover", borderRadius: "8px", flexShrink: "0", background: "var(--paper)" },
+              }),
+              { compact: true }
+            )
+          : el("div", {
+              style: {
+                width: "44px",
+                height: "44px",
+                borderRadius: "8px",
+                flexShrink: "0",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                background: "var(--paper, #f6f3ec)",
+                border: "1px solid var(--line, #e3dcd0)",
+                color: "var(--ink-muted, #766d62)",
+                fontWeight: "700",
+                fontSize: "14px",
+              },
+            }, Array.from(cand.name || kindLabel)[0]);
+
+        listBox.appendChild(el("button", {
+          type: "button",
+          class: "card row",
+          "aria-pressed": String(isSelected),
+          style: {
+            gap: "10px",
+            padding: "8px 10px",
+            alignItems: "center",
+            textAlign: "left",
+            cursor: "pointer",
+            borderColor: isSelected ? "var(--accent, #b74227)" : "var(--line, #e3dcd0)",
+            background: isSelected ? "#fdf6f2" : "var(--surface, #fffdf9)",
+          },
+          onClick: () => {
+            pickedId = cand.id;
+            confirmBtn.disabled = false;
+            confirmBtn.textContent = `合并到「${cand.name || cand.id}」`;
+            renderList();
+          },
+        },
+          thumbNode,
+          el("div", { class: "col", style: { gap: "2px", flex: "1", minWidth: "0" } },
+            el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+              el("strong", { style: { fontSize: "13px" } }, cand.name || cand.id),
+              cand.roleTag ? el("span", { class: "ani-info-chip" }, cand.roleTag) : null,
+              chCnt > 0 ? el("span", { class: "muted", style: { fontSize: "11px" } }, `${chCnt} 章`) : null
+            ),
+            desc ? el("span", {
+              class: "muted",
+              style: { fontSize: "11.5px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+            }, desc.slice(0, 56)) : null
+          ),
+          isSelected ? el("span", { class: "badge badge-accent" }, "✓ 已选") : null
+        ));
+      });
+    };
+
+    searchIn.addEventListener("compositionstart", () => { composing = true; });
+    searchIn.addEventListener("compositionend", () => {
+      composing = false;
+      query = searchIn.value;
+      renderList();
+    });
+    searchIn.addEventListener("input", (e) => {
+      if (composing || e.isComposing) return;
+      query = searchIn.value;
+      renderList();
+    });
+    searchIn.addEventListener("keydown", (e) => {
+      if (composing || e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Enter") e.preventDefault();
+    });
+
+    confirmBtn.addEventListener("click", async () => {
+      const dest = candidates.find((x) => x.id === pickedId);
+      if (!dest) return;
+      if (!await confirmModal({
+        title: `合并${kindLabel}`,
+        message: `将「${item.name}」合并到「${dest.name}」并保留全部章节关联与造型信息，合并后无法撤销。`,
+        confirmText: "确认合并",
+      })) return;
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = "合并中…";
+      try {
+        const result = await api("POST", `/api/asset-kits/${encodeURIComponent(ui.activeKitId)}/items/merge`, {
+          kind,
+          sourceId: item.id,
+          targetId: dest.id,
+        });
+        ui.activeKit = result.kit;
+        ui.drawerItem = { kind, itemId: dest.id };
+        dismiss();
+        toast(`已将「${item.name}」合并到「${dest.name}」`);
+        paint();
+      } catch (e) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = `合并到「${dest.name || dest.id}」`;
+        toast(e?.message || "合并失败", { type: "error" });
+      }
+    });
+
+    renderList();
+    const body = el("div", { class: "col", style: { gap: "10px", minWidth: "min(460px, 84vw)" } },
+      el("p", { class: "muted", style: { margin: 0, fontSize: "12px" } },
+        `把「${item.name}」的关联章节与记录归并到另一个已有${kindLabel}名下（支持输入关键词快速筛选）：`
+      ),
+      searchIn,
+      listBox
+    );
+    dlg = (hasOpenParentModal ? showStackedModal : showModal)(
+      `合并${kindLabel} · ${item.name}`,
+      body,
+      [
+        el("button", { type: "button", class: "btn btn-sm", onClick: dismiss }, "取消"),
+        confirmBtn,
+      ]
+    );
+    requestAnimationFrame(() => searchIn.focus({ preventScroll: true }));
+  }
+
   function reviewPanel(kind, item, target) {
     const panel = el("div", { class: "col ak-review" });
     const keys = target.chapterKeys || item.chapterKeys || [];
@@ -1269,22 +1462,14 @@ export function renderAssetKits(root, ctx, params = {}) {
       }
     }
     const candidates = ui.activeKit[entityLists[kind]].filter(other => other.id !== item.id);
-    if (candidates.length && (kind === "character" || item.suggestions?.ambiguous)) {
-      const select = el("select", { class: "select select-sm", "aria-label": "合并到已有资产" },
-        el("option", { value: "" }, "选择合并目标…"),
-        ...candidates.map(x => el("option", { value: x.id }, x.name + " · " + (x.appearance || x.description || x.id).slice(0, 16))));
-      panel.append(el("div", { class: "row" }, select, el("button", {
-        type: "button", class: "btn btn-sm", onClick: async () => {
-          const dest = candidates.find(x => x.id === select.value);
-          if (!dest || !await confirmModal({ title: "合并资产", message: `将「${item.name}」合并到「${dest.name}」并保留章节关联，合并后无法撤销。`, confirmText: "合并" })) return;
-          try {
-            const result = await api("POST", `/api/asset-kits/${encodeURIComponent(ui.activeKitId)}/items/merge`, { kind, sourceId: item.id, targetId: dest.id });
-            ui.activeKit = result.kit;
-            ui.drawerItem = { kind, itemId: dest.id };
-            paint();
-          } catch (e) { toast(e.message, { type: "error" }); }
-        },
-      }, "合并")));
+    if (candidates.length && item.suggestions?.ambiguous) {
+      panel.append(el("div", { class: "row" },
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => openMergeAssetModal(kind, item),
+        }, kind === "character" ? "合并到其他角色…" : "合并到已有资产…")
+      ));
     }
     if (target.previousImages?.length) panel.append(el("button", {
       type: "button", class: "pc-link-btn", onClick: () => openMediaLightbox({ items: target.previousImages.map(path => ({ path, title: item.name })), index: target.previousImages.length - 1, title: "历史图片" }),
@@ -1369,6 +1554,7 @@ export function renderAssetKits(root, ctx, params = {}) {
     const job = ui.batchGenJob?.kitId === ui.activeKitId ? ui.batchGenJob : null;
     const failed = job?.failedKeys?.[kind === "character" ? key + ":" + target.id : key];
     const genKey = generationKey(kind, item, target !== item ? target.id : "");
+    const vBadge = kind === "character" ? voiceBadge(kit, item, target) : null;
     const card = el("div", { class: "nsas-item" + (check.checked ? " is-checked" : ""), "data-ak-key": key, "data-ak-target": genKey,
       onClick: e => {
         if (e.target.closest("button, input, textarea, select, label")) return;
@@ -1382,7 +1568,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         label ? el("span", { class: "ak-status" }, label) : null,
         kind === "character" ? characterStudioButton(kit, item, target.id) : null,
         el("button", { type: "button", class: "pc-link-btn", onClick: open }, "详情")),
-      kind === "character" ? el("div", { class: "ak-look-voice" }, select, voiceBadge(kit, item, target)) : select,
+      (select || vBadge) ? el("div", { class: "ak-look-voice" }, select, vBadge) : null,
       el("div", { class: "ak-text-media" }, edit),
       failed ? el("span", { class: "muted", title: failed }, "上次生成失败，可重试") : null,
       el("div", { class: "row ak-text-head" },
@@ -1404,7 +1590,12 @@ export function renderAssetKits(root, ctx, params = {}) {
               if (value?.trim()) {
                 if (kind === "character" && result.voicePrompt && !item.voicePrompt && !item.voiceId) {
                   item.voicePrompt = result.voicePrompt;
-                  card.querySelector(".voice-status")?.replaceWith(voiceBadge(kit, item, target));
+                  const oldVoiceEl = card.querySelector(".voice-status");
+                  if (oldVoiceEl) {
+                    const nextVoiceEl = voiceBadge(kit, item, target);
+                    if (nextVoiceEl) oldVoiceEl.replaceWith(nextVoiceEl);
+                    else oldVoiceEl.remove();
+                  }
                 }
                 drafts.set(draftKey, value);
                 designFailed.delete(draftKey);
@@ -1535,7 +1726,7 @@ export function renderAssetKits(root, ctx, params = {}) {
     if (!kit) return "";
     if (params.projectDir) return params.projectDir;
     if (kit.linkedNovelStudioDir) return kit.linkedNovelStudioDir;
-    if (retNovelCtx?.projectDir) return retNovelCtx.projectDir;
+    if (retNovelCtx?.projectDir && (!params.kitId || kit.id === params.kitId)) return retNovelCtx.projectDir;
     return "";
   }
 
@@ -1656,7 +1847,8 @@ export function renderAssetKits(root, ctx, params = {}) {
       if (ui.activeKit) {
         params.onKitLoaded?.(ui.activeKit);
         const dir = linkedNovelDirOf(ui.activeKit);
-        dialogue = dialogueIndex(ui.activeKit.characters?.length ? { kitId: id, dir } : null);
+        const hasLinkedNovel = Boolean(dir || ui.activeKit.linkedNovelProjectId || ui.activeKit.linkedArticleIndexPath);
+        dialogue = dialogueIndex(((hasLinkedNovel || focusVoice) && ui.activeKit.characters?.length) ? { kitId: id, dir, hasLinkedNovel } : null);
         const current = dialogue;
         if (voiceFilters.includes(statusFilter)) {
           await current.done;
@@ -2626,6 +2818,8 @@ export function renderAssetKits(root, ctx, params = {}) {
       kit: ui.activeKit || kit,
       item: findEntity(ui.activeKit || kit, "character", item.id) || item,
       initialLookId: lookId || ui.drawerItem?.lookId || item.activeLookId || "",
+      initialChapterKey: ui.chapterFilterKeys.length === 1 ? ui.chapterFilterKeys[0] : "",
+      chapterCatalog: chapterInfo?.flatChapters || [],
       initialMode,
       initialOpenAI,
       stylesCatalog: ui.stylesCatalog,
@@ -2858,6 +3052,9 @@ export function renderAssetKits(root, ctx, params = {}) {
             : null,
           el("button", { type: "button", class: "btn btn-sm", onClick: () => { void openRescanCharModal(kit, item); } }, "🔄 从章节重新盘点"),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => { openSaveAsLookModal(kit, item, activeLook); } }, "＋ 另存为新造型"),
+          (kit.characters || []).length > 1
+            ? el("button", { type: "button", class: "btn btn-sm", onClick: () => { closeModal(); openMergeAssetModal("character", item); } }, "合并到其他角色…")
+            : null,
           embedded ? null : el("button", { type: "button", class: "btn btn-sm", onClick: () => { openTransferModal("character", itemId, item.name || ""); } }, "⇄ 移动 / 复制到其他库"),
           el("button", { type: "button", class: "btn btn-sm btn-danger", onClick: () => { void quickDeleteItem(kit, "character", itemId, item.name); } }, "从资产库删除该角色"),
         ].filter(Boolean);
@@ -3130,7 +3327,15 @@ export function renderAssetKits(root, ctx, params = {}) {
     const foot = kind === "character"
       ? el("div", { class: "ak-drawer-foot" },
           auto.status,
-          ...chapterActions(kind, item)
+          ...chapterActions(kind, item),
+          (kit.characters || []).length > 1
+            ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                title: "将该角色及其关联章节归并到另一个已有角色",
+                onClick: () => openMergeAssetModal("character", item),
+              }, "合并到其他角色…")
+            : null
         )
       : el("div", { class: "ak-drawer-foot" },
           auto.status,
@@ -3354,7 +3559,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       const head = el("div", { class: "ak-all-assets-head" },
         el("div", null, el("h2", null, "全部我的资产库"), el("span", { class: "muted" }, `${shown.length} 个资料库`)),
         el("div", { class: "ak-all-assets-search row" },
-          el("input", { class: "input", type: "search", value: ui.kitQuery, placeholder: "搜索我的资产库…", "aria-label": "搜索我的资产库", onInput: e => { if (e.isComposing) return; const pos = e.target.selectionStart; ui.kitQuery = e.target.value; paint(); const next = root.querySelector(".ak-all-assets-search input"); next?.focus({ preventScroll: true }); next?.setSelectionRange(pos, pos); }, onCompositionend: e => { const pos = e.target.selectionStart; ui.kitQuery = e.target.value; paint(); const next = root.querySelector(".ak-all-assets-search input"); next?.focus({ preventScroll: true }); next?.setSelectionRange(pos, pos); }, onKeydown: e => { if (e.key === "Enter") e.preventDefault(); } }),
+          el("input", { class: "input", type: "search", value: ui.kitQuery, placeholder: "搜索我的资产库…", "aria-label": "搜索我的资产库", onInput: e => { if (e.isComposing) return; const pos = e.target.selectionStart; ui.kitQuery = e.target.value; paint(); const next = root.querySelector(".ak-all-assets-search input"); next?.focus({ preventScroll: true }); next?.setSelectionRange(pos, pos); }, onCompositionend: e => { const pos = e.target.selectionStart; ui.kitQuery = e.target.value; paint(); const next = root.querySelector(".ak-all-assets-search input"); next?.focus({ preventScroll: true }); next?.setSelectionRange(pos, pos); }, onKeydown: e => { if (e.isComposing || e.keyCode === 229) return; if (e.key === "Enter") e.preventDefault(); } }),
           el("select", { class: "select select-sm", value: ui.allAssetKitFilter, onChange: e => { ui.allAssetKitFilter = e.target.value; paint(); } },
             el("option", { value: "all" }, "全部资料库"), ...personal.map(k => el("option", { value: k.id }, k.name))),
           el("button", { type: "button", class: "btn btn-sm", onClick: () => { ui.allAssetsView = false; void loadActiveKit(); } }, "返回当前库")
@@ -3385,13 +3590,24 @@ export function renderAssetKits(root, ctx, params = {}) {
           el("div", { class: "col", style: { gap: "4px", minWidth: 0 } },
             el("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
               el("h2", { style: { margin: 0, fontSize: "18px" } }, kit.name),
-              kit.linkedNovelStudioDir ? el("button", {
+              retNovelCtx ? el("button", {
+                type: "button",
+                class: "btn btn-sm",
+                style: { whiteSpace: "nowrap" },
+                title: `返回有声漫工作台 · ${retNovelCtx.title || kit.linkedNovelStudioTitle || "当前项目"}`,
+                onClick: () => ctx?.go?.(retNovelCtx.view || "comic", {
+                  projectDir: retNovelCtx.projectDir,
+                  tab: retNovelCtx.tab,
+                  chapterKey: retNovelCtx.chapterKey,
+                }),
+              }, `← 返回有声漫 · ${retNovelCtx.title || kit.linkedNovelStudioTitle || "当前项目"}`) : null,
+              (kit.linkedNovelStudioDir && (!retNovelCtx || retNovelCtx.projectDir !== kit.linkedNovelStudioDir)) ? el("button", {
                 type: "button",
                 class: "ak-badge",
                 style: { cursor: "pointer", border: "1px solid var(--line)" },
-                title: `打开小说工坊中的《${kit.linkedNovelStudioTitle || kit.linkedNovelStudioDir}》`,
-                onClick: () => ctx?.go?.("article", { mode: "novel", novelProjectDir: kit.linkedNovelStudioDir, novelTab: "overview" }),
-              }, `小说 · ${kit.linkedNovelStudioTitle || "查看项目"} →`) : (kit.linkedArticleIndexPath ? el("button", {
+                title: `打开有声漫工作台中的《${kit.linkedNovelStudioTitle || kit.linkedNovelStudioDir}》`,
+                onClick: () => ctx?.go?.("comic", { projectDir: kit.linkedNovelStudioDir, tab: "overview" }),
+              }, `🎬 有声漫 · ${kit.linkedNovelStudioTitle || "查看项目"} →`) : (kit.linkedArticleIndexPath ? el("button", {
                 type: "button",
                 class: "ak-badge",
                 style: { cursor: "pointer", border: "1px solid var(--line)" },
@@ -3413,10 +3629,11 @@ export function renderAssetKits(root, ctx, params = {}) {
           el("details", { class: "ak-library-menu",
             onMousedown: e => { if (e.target.closest("button")) e.preventDefault(); },
             onKeydown: e => {
+              if (e.isComposing || e.keyCode === 229) return;
               if (e.key === "Escape") {
                 e.stopPropagation();
                 e.currentTarget.open = false;
-                e.currentTarget.querySelector("summary").focus();
+                e.currentTarget.querySelector("summary")?.focus({ preventScroll: true });
               }
             },
             onFocusout: e => {
@@ -3764,7 +3981,10 @@ export function renderAssetKits(root, ctx, params = {}) {
             onCommitted: (id) => void refreshKits(id),
             onSwitchManual: () => void openCreateItemModal(ui.tab),
           }));
-          inlineIn.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) launchAI(); });
+          inlineIn.addEventListener("keydown", (e) => {
+            if (e.isComposing || e.keyCode === 229) return;
+            if (e.key === "Enter") launchAI();
+          });
           grid.appendChild(el("div", { class: "ak-empty-ai" },
             el("h3", { style: { margin: "0 0 6px" } }, "✨ 用一句话，让 AI 帮你构建整套资产"),
             el("p", { class: "muted", style: { margin: "0 0 14px", fontSize: "13px" } }, "无需逐个填表——说出想法或点选下方模板，AI 自动生成角色三视图、场景、道具与画风推荐。"),
@@ -3937,7 +4157,7 @@ export function renderAssetKits(root, ctx, params = {}) {
         }
       }
       main.addEventListener("keydown", event => {
-        if (event.key !== "Escape" || event.isComposing || ui.batchDeleting || !ui.selectedKeys.size) return;
+        if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || ui.batchDeleting || !ui.selectedKeys.size) return;
         if (event.target.closest("input:not([type=checkbox]), textarea, select, [contenteditable]")) return;
         event.preventDefault();
         setSelection([]);

@@ -488,6 +488,7 @@ function formatEditorVersionText(ed) {
 export function createTopicEditorController({ ctx, ensureModels, onQueueChanged, onOpenDistill } = {}) {
   const initialQueue = loadSessionQueue();
   const state = {
+    initialLoading: true,
     loaded: false,
     loading: false,
     editors: [],
@@ -3602,8 +3603,19 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
     clear(mountHost);
 
     const wrap = el("div", { class: "te-root" });
-    if (state.loading && !state.loaded) {
-      wrap.append(el("div", { class: "muted", style: { padding: "28px", textAlign: "center" } }, "正在唤醒你的选题主编…"));
+    if (state.initialLoading || (state.loading && !state.loaded)) {
+      wrap.append(
+        el("div", {
+          class: "card col",
+          style: { padding: "36px 24px", alignItems: "center", justifyContent: "center", gap: "8px", textAlign: "center" },
+          role: "status",
+          "aria-live": "polite",
+        },
+          el("span", { class: "dot-pulse", "aria-hidden": "true" }),
+          el("strong", { style: { fontSize: "14px" } }, "正在唤醒你的选题主编与本地素材池…"),
+          el("span", { class: "muted", style: { fontSize: "12px" } }, "正在同步主编画像、爆款雷达与旧藏样本")
+        )
+      );
       mountHost.append(wrap);
       return;
     }
@@ -4404,9 +4416,15 @@ export function createTopicEditorController({ ctx, ensureModels, onQueueChanged,
 
     const wantEditorId = String(opts.editorId || "").trim();
     if (!state.loaded) {
+      state.initialLoading = true;
       render();
-      await Promise.all([refreshEditorsList(wantEditorId), loadModels(), loadLocalPool()]);
+      try {
+        await Promise.all([refreshEditorsList(wantEditorId), loadModels(), loadLocalPool()]);
+      } finally {
+        state.initialLoading = false;
+      }
     } else {
+      state.initialLoading = false;
       const tasks = [];
       if (!state.models) tasks.push(loadModels());
       if (wantEditorId && wantEditorId !== state.activeEditorId) {

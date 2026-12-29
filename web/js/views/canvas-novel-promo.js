@@ -1053,6 +1053,7 @@ export function createNovelPromoController({
   openCanvasById,
   drawEdges = null,
   focusNodeInViewport = null,
+  initialNovelStudioRef = null,
 }) {
   const chapterRefresh = createChapterRefresh({
     state, xhsBatch, recordEdit, renderWorkspace, saveCanvas,
@@ -2475,13 +2476,29 @@ export function createNovelPromoController({
   function syncHeaderProjectSlot(slotEl) {
     if (!slotEl) return;
     const { bkNode, sNode, bNode, dNode } = getGraphNovelNodes();
-    if (!bkNode && !sNode && !bNode && !dNode) {
+    const studioRef = (sNode?.novelStudioRef?.projectDir ? sNode.novelStudioRef : null)
+      || (initialNovelStudioRef?.projectDir ? initialNovelStudioRef : null);
+    if (!bkNode && !sNode && !bNode && !dNode && !studioRef) {
       slotEl.hidden = true;
       clear(slotEl);
       return;
     }
     slotEl.hidden = false;
     clear(slotEl);
+    if (studioRef?.projectDir) {
+      slotEl.appendChild(el("button", {
+        type: "button",
+        class: "btn btn-sm",
+        style: { whiteSpace: "nowrap", flexShrink: "0" },
+        title: studioRef.bookTitle ? `返回有声漫工作台《${studioRef.bookTitle}》` : "返回有声漫工作台",
+        onClick: () => ctx?.go?.("comic", {
+          projectDir: studioRef.projectDir,
+          chapterKey: studioRef.chapterKey || "",
+          tab: "rewrite",
+        }),
+      }, "← 返回有声漫"));
+    }
+    if (!bkNode && !sNode && !bNode && !dNode) return;
     const pid = getActiveProjectId();
     if (!pid) {
       slotEl.appendChild(el("button", {
@@ -3965,7 +3982,7 @@ export function createNovelPromoController({
                         });
                       }
                       if (inheritedStyle && (bNode || dNode)) {
-                        // Auto-switch style to match this book's previous chapters across Node 1 / 3 / 4 (#345, #371)
+                        // Auto-switch style to match previous chapters of this book across Node 1 / 3 / 4 (#345, #371)
                         applyCanonicalNovelStyle(bNode, inheritedStyle, { userPicked: true, dirNode: dNode });
                       }
                       applySliceResultToSourceNode(node, bk, sl);
@@ -6260,9 +6277,9 @@ export function createNovelPromoController({
         el("div", { class: "row", style: { justifyContent: "space-between" } },
           el("label", { class: "row" }, "漫画页数", pages),
           ref?.projectDir ? el("button", { type: "button", class: "pc-link-btn",
-            onClick: () => ctx.go("article", { mode: "novel", novelProjectDir: ref.projectDir,
-              novelTab: "rewrite", novelChapterKey: ref.chapterKey, novelAdaptation: ref.adaptation, novelAdaptationPath: ref.adaptationPath }),
-          }, "返回改写稿") : null),
+            onClick: () => ctx?.go?.("comic", { projectDir: ref.projectDir,
+              tab: "rewrite", chapterKey: ref.chapterKey || "", adaptation: ref.adaptation, adaptationPath: ref.adaptationPath }),
+          }, "← 返回有声漫") : null),
         el("small", { class: "muted" }, dir?.batchId ? "本集已进入制作，请在导演台查看分镜。" : "整稿作为一集，确认页数后到导演台规划分镜。")
       );
       return [wrap];
@@ -6280,8 +6297,8 @@ export function createNovelPromoController({
             type: "button",
             class: "pc-link-btn",
             style: { fontSize: "11px" },
-            onClick: () => ctx?.go?.("article", { mode: "novel", novelProjectDir: ref.projectDir, novelChapterKey: ref.chapterKey, novelTab: ref.useAdaptation ? "rewrite" : "read" }),
-          }, "回小说工坊"),
+            onClick: () => ctx?.go?.("comic", { projectDir: ref.projectDir, chapterKey: ref.chapterKey || "", tab: ref.useAdaptation === false ? "read" : "rewrite" }),
+          }, "← 返回有声漫"),
           el("button", {
             type: "button",
             class: "pc-link-btn",

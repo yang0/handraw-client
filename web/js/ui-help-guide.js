@@ -11,6 +11,7 @@ import { el, toast } from "./api.js";
 const VIEW_LABELS = {
   home: "首页",
   create: "生图工作台",
+  comic: "有声漫",
   remix: "灵感复刻",
   canvas: "画布工作流",
   article: "文章创作",
@@ -18,7 +19,7 @@ const VIEW_LABELS = {
   works: "作品与历史",
   "asset-kits": "资产库",
   atlas: "画风与图型库",
-  inspirations: "灵感广场",
+  inspirations: "灵感库",
   viral: "爆款雷达",
   plugins: "插件与扩展",
   settings: "软件设置",
@@ -62,6 +63,8 @@ function detectCurrentView() {
       const v = String(visiblePane.getAttribute("data-view") || "").trim();
       if (v) return v;
     }
+    const hashView = String(location.hash || "").replace(/^#\/?/, "").split("?")[0].trim();
+    if (hashView && VIEW_LABELS[hashView]) return hashView;
   } catch {}
   return "";
 }

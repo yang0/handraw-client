@@ -168,6 +168,9 @@ export async function renderPlugins(root, ctx, params = {}) {
   if (existing && existing.hubBar.isConnected && existing.ctx === ctx) {
     existing.syncHeader();
     existing.syncAgentDrawer();
+    if (!existing.plugRes) {
+      existing.refreshData({ plugins: true }, { preserveScroll: true });
+    }
     if (params.refresh) {
       const target = params.refresh === true
         ? { plugins: true, skills: true }
@@ -329,6 +332,22 @@ export async function renderPlugins(root, ctx, params = {}) {
   shell.bodyWrap = el("div", { class: state.agentOpen ? "pm-with-agent" : "" }, shell.stage);
   root.appendChild(shell.bodyWrap);
 
+  shell.syncPluginSubCounts = () => {
+    if (!shell.stage) return;
+    const { community, builtins, outdatedCount } = getPlugBundle();
+    const enabledBuiltins = builtins.filter((b) => b.enabled).length;
+    const instBtn = shell.stage.querySelector('[data-pm-sub="installed"]');
+    if (instBtn) {
+      instBtn.textContent = outdatedCount > 0
+        ? `已安装 (${community.length}) · ${outdatedCount} 更新`
+        : `已安装 (${community.length})`;
+    }
+    const builtBtn = shell.stage.querySelector('[data-pm-sub="builtin"]');
+    if (builtBtn) {
+      builtBtn.textContent = `内置模块 (${enabledBuiltins}/${builtins.length})`;
+    }
+  };
+
   shell.syncHeader = () => {
     const { community, outdatedCount } = getPlugBundle();
     const skillsList = shell.skillsRes?.items || [];
@@ -350,6 +369,7 @@ export async function renderPlugins(root, ctx, params = {}) {
 
     agentToggleBtn.classList.toggle("btn-primary", state.agentOpen);
     agentToggleBtn.textContent = state.agentOpen ? "🤖 收起帮手" : "🤖 插件帮手";
+    shell.syncPluginSubCounts();
   };
 
   shell.syncAgentDrawer = () => {
@@ -754,16 +774,19 @@ function renderWorkbenchPluginsTab(stage, root, ctx, bundle) {
   const subToggle = el("div", { class: "pm-seg-group", role: "tablist", "aria-label": "工作台插件视图" },
     el("button", {
       type: "button",
+      dataset: { pmSub: "market" },
       class: "pm-seg-btn" + (state.pluginSubMode === "market" ? " is-active" : ""),
       onClick: () => { state.pluginSubMode = "market"; renderPlugins(root, ctx, { preserveScroll: true }); },
     }, "市场"),
     el("button", {
       type: "button",
+      dataset: { pmSub: "installed" },
       class: "pm-seg-btn" + (state.pluginSubMode === "installed" ? " is-active" : ""),
       onClick: () => { state.pluginSubMode = "installed"; renderPlugins(root, ctx, { preserveScroll: true }); },
     }, outdatedCount > 0 ? `已安装 (${community.length}) · ${outdatedCount} 更新` : `已安装 (${community.length})`),
     el("button", {
       type: "button",
+      dataset: { pmSub: "builtin" },
       class: "pm-seg-btn" + (state.pluginSubMode === "builtin" ? " is-active" : ""),
       onClick: () => { state.pluginSubMode = "builtin"; renderPlugins(root, ctx, { preserveScroll: true }); },
     }, `内置模块 (${enabledBuiltins}/${builtins.length})`)
@@ -882,6 +905,7 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
       ctx.refreshNav?.();
       toast(p.installed ? `已更新「${p.title || p.name}」到 v${version || p.latestVersion}` : `已安装并启用「${p.title || p.name}」`);
       closeModal();
+      root?._pluginsShell?.refreshData?.({ plugins: true }, { preserveScroll: true });
       await loadMarket(false);
     } catch (e) {
       const msg = String(e?.message || "操作失败");

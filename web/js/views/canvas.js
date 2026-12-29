@@ -12,7 +12,7 @@ import { XHS_BATCH_NODE_ENTRIES, createXhsBatchController, normalizeXhsBatchNode
 import { computeNovelTextSig, NOVEL_PROMO_NODE_ENTRIES, createNovelPromoController, normalizeNovelPromoNode } from "./canvas-novel-promo.js";
 import { createCanvasArchitectController } from "./canvas-architect.js";
 import { createAgentPanel } from "../agent-panel.js";
-import { ADVANCED_TEMPLATE_IDS, buildPresetProposal, savePresetHabits } from "./canvas-presets.js";
+import { ADVANCED_TEMPLATE_IDS, CANVAS_PRESETS, buildPresetProposal, savePresetHabits } from "./canvas-presets.js";
 import { openCanvasTableImportModal } from "./canvas-table-import.js";
 import { openCanvasDirectTableImportModal } from "./canvas-table-direct-import.js";
 import {
@@ -3005,6 +3005,7 @@ export async function renderCanvas(host, ctx, params = {}) {
   const dockAddBtn = el("button", {
     type: "button",
     class: "pc-dock-btn pc-dock-add-btn",
+    style: { whiteSpace: "nowrap", flexShrink: "0" },
     title: "添加画布节点（也支持右键空白、从圆点拖线或直接 Ctrl+V 粘贴参考图）",
     "aria-expanded": "false",
     onClick: (e) => {
@@ -3697,6 +3698,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     openCanvasById: (...args) => openCanvasDocById(...args),
     drawEdges: () => drawEdges(),
     focusNodeInViewport: (id) => focusNodeInViewport(id),
+    initialNovelStudioRef: (params?.fromNovelStudio && params.fromNovelStudio.projectDir) ? params.fromNovelStudio : null,
   });
 
   const workspaceArea = el("div", { class: "pc-workspace" },
@@ -3758,6 +3760,57 @@ export async function renderCanvas(host, ctx, params = {}) {
     renderWorkspace: () => renderWorkspace(),
     updateStatusAndSummaries: () => updateStatusAndSummaries(),
   });
+
+  const injectPresetQuickLinks = () => {
+    if (!workspaceArea) return;
+    const cards = workspaceArea.querySelectorAll(".pc-architect-preset-card");
+    if (!cards.length) return;
+    cards.forEach((card) => {
+      if (card.querySelector("[data-preset-quick-link]")) return;
+      const titleText = String(card.querySelector(".pc-architect-preset-title")?.textContent || "").trim();
+      const pr = CANVAS_PRESETS.find((p) => p.quickLink && p.title === titleText);
+      if (!pr?.quickLink) return;
+      const ql = pr.quickLink;
+      const goLink = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        ctx?.go?.(ql.view || "comic", ql.params || {});
+      };
+      card.appendChild(el("span", {
+        role: "link",
+        tabindex: "0",
+        dataset: { presetQuickLink: pr.id },
+        style: {
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "4px",
+          marginTop: "6px",
+          padding: "3px 8px",
+          borderRadius: "6px",
+          border: "1px solid rgba(183, 66, 39, 0.28)",
+          background: "#fdf6f2",
+          color: "var(--accent, #b74227)",
+          fontSize: "11.5px",
+          fontWeight: "600",
+          cursor: "pointer",
+          alignSelf: "flex-start",
+        },
+        title: ql.label,
+        onClick: goLink,
+        onKeydown: (e) => {
+          if (e.isComposing || e.keyCode === 229) return;
+          if (e.key === "Enter" || e.key === " ") goLink(e);
+        },
+      }, ql.label));
+    });
+  };
+
+  const origArchitectPaint = canvasArchitect.paint.bind(canvasArchitect);
+  canvasArchitect.paint = (...args) => {
+    const res = origArchitectPaint(...args);
+    injectPresetQuickLinks();
+    return res;
+  };
 
   const canvasAgentPanel = createAgentPanel({
     scope: "canvas",
@@ -10731,12 +10784,12 @@ export async function renderCanvas(host, ctx, params = {}) {
       req.assetKitId ? api("GET", "/api/asset-kits/" + encodeURIComponent(req.assetKitId)) : null,
     ]);
     const textBody = req.prepared?.text || (useAdapt ? chRes?.adaptationText : chRes?.original);
-    if (!textBody?.trim()) throw new Error("文稿为空，请返回文章完成文稿");
+    if (!textBody?.trim()) throw new Error("文稿为空，请返回有声漫完成文稿");
     const kit = req.prepared || kitRes?.kit;
     const prepared = req.prepared || (useAdapt && kit ? await prepareComicAssets(chRes, kit) : null);
     if (useAdapt && (chRes?.readerLookError || !prepared || prepared.missing.length ||
         !(prepared.characters.length || prepared.scenes.length || prepared.props.length))) {
-      throw new Error("请返回文章检查造型关联并补齐角色/道具图片：" + (prepared?.missing || []).join("、"));
+      throw new Error("请返回有声漫检查造型关联并补齐角色/道具图片：" + (prepared?.missing || []).join("、"));
     }
     const styleCode = chapterStyle(req.defaultStyleId, kit, prepared?.characters);
     const bookLabel = req.bookTitle || "未命名小说";

@@ -450,16 +450,31 @@ export function openCharacterStudio({
   let aiOpen = initialOpenAI !== false;
   let activeLookId = initialLookId || item.activeLookId || item.looks[0].id;
   if (!item.looks.some((l) => l.id === activeLookId)) activeLookId = item.looks[0].id;
-  const chapterOptionMap = new Map();
+  const rawChapterEntries = [];
   for (const ch of Array.isArray(chapterCatalog) ? chapterCatalog : []) {
     const key = String(ch?.key || ch?.id || "").trim();
-    if (key) chapterOptionMap.set(key, String(ch?.title || ch?.name || key).trim() || key);
+    if (key) rawChapterEntries.push([key, String(ch?.title || ch?.name || key).trim() || key]);
   }
   for (const lk of item.looks) {
     for (const key of [...(lk.chapterKeys || []), ...(lk.preferredChapters || []), ...(lk.sourceChapterKeys || []), ...(lk.chapters || [])]) {
       const clean = String(key || "").trim();
-      if (clean && !chapterOptionMap.has(clean)) chapterOptionMap.set(clean, clean);
+      if (clean && !rawChapterEntries.some(([k]) => k === clean)) {
+        rawChapterEntries.push([clean, clean]);
+      }
     }
+  }
+  const hasZeroSegKey = rawChapterEntries.some(([k]) => /::seg:0(?:\D|$)/i.test(k));
+  const formatChapterSegmentLabel = (label, fallbackKey = "") => {
+    const src = String(label || fallbackKey || "").trim();
+    if (!src) return "";
+    return src.replace(/(?:\.(?:md|txt|markdown))?::seg:(\d+)/gi, (_, d) => {
+      const num = hasZeroSegKey ? Number(d) + 1 : (Number(d) === 0 ? 1 : Number(d));
+      return ` · 第 ${num} 段`;
+    });
+  };
+  const chapterOptionMap = new Map();
+  for (const [key, rawTitle] of rawChapterEntries) {
+    chapterOptionMap.set(key, formatChapterSegmentLabel(rawTitle, key));
   }
   let chapterKey = String(initialChapterKey || "").trim();
   if (chapterKey && !chapterOptionMap.has(chapterKey)) chapterKey = "";
@@ -849,7 +864,9 @@ export function openCharacterStudio({
     const hasBase = tree.some((t) => t.isBase);
     const visible = showBase ? tree : tree.filter((t) => !t.isBase);
     const chapterOptions = [el("option", { value: "" }, "全部章节")];
-    for (const [key, title] of chapterOptionMap) chapterOptions.push(el("option", { value: key, selected: key === chapterKey }, title));
+    for (const [key, title] of chapterOptionMap) {
+      chapterOptions.push(el("option", { value: key, selected: key === chapterKey }, formatChapterSegmentLabel(title, key)));
+    }
     const chapterSelect = chapterOptionMap.size ? el("select", {
       class: "select select-sm ak-cs-chapter-select",
       value: chapterKey,
@@ -937,7 +954,7 @@ export function openCharacterStudio({
         ...baseNodes.map(renderTreeBtn),
         (baseNodes.length && formalNodes.length) ? el("div", { class: "ak-tree-group-label is-second" }, `正式造型 · ${formalNodes.length}`) : null,
         ...formalNodes.map(renderTreeBtn),
-        (!visible.length && chapterKey) ? el("div", { class: "muted ak-cs-chapter-empty" }, `「${chapterOptionMap.get(chapterKey) || chapterKey}」没有专属造型，已保留全局造型供继续编辑。`) : null
+        (!visible.length && chapterKey) ? el("div", { class: "muted ak-cs-chapter-empty" }, `「${formatChapterSegmentLabel(chapterOptionMap.get(chapterKey), chapterKey)}」没有专属造型，已保留全局造型供继续编辑。`) : null
       ),
       el("div", { class: "ak-cs-left-actions" },
         el("button", {

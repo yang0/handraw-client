@@ -61,22 +61,26 @@ async function startQuick() {
   modelSelEl?.addEventListener("change", refreshQuote);
   refreshQuote();
 
-  const cycleRecipe = () => {
-    recipeIdx = (recipeIdx + 1) % recipes.length;
+  const cycleRecipe = (step = 1) => {
+    recipeIdx = (recipeIdx + step + recipes.length) % recipes.length;
     updateRecipeBtn();
   };
-  recBtn?.addEventListener("click", cycleRecipe);
+  if (recBtn && !recBtn.title) {
+    recBtn.title = "点击切换生图配方（快捷键 Ctrl+Tab）";
+  }
+  recBtn?.addEventListener("click", () => cycleRecipe(1));
 
   const hideWindow = () => api("POST", "/api/quick/hide").catch(() => {});
   hideBtn?.addEventListener("click", hideWindow);
 
   window.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape") {
       e.preventDefault();
       hideWindow();
-    } else if (e.key === "Tab") {
+    } else if (e.key === "Tab" && e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
-      cycleRecipe();
+      cycleRecipe(e.shiftKey ? -1 : 1);
     }
   });
 
@@ -180,6 +184,7 @@ async function startQuick() {
   }
 
   themeIn?.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter") {
       e.preventDefault();
       submit(false);

@@ -355,9 +355,14 @@ export function randomFreeStyleCodes(styles, count = 1, exclude = [], fallback =
   return out;
 }
 const RAW_RESOURCE_UUID_RE = /^(?:mine:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const RAW_USER_HASH_CODE_RE = /^USR-[A-Z]-?[0-9A-F]{6,}$/i;
 
 export function isRawResourceUuid(val) {
   return RAW_RESOURCE_UUID_RE.test(String(val || "").trim());
+}
+
+export function isRawUserHashCode(val) {
+  return RAW_USER_HASH_CODE_RE.test(String(val || "").trim());
 }
 
 export function isPrivateOrMineResource(item) {
@@ -369,8 +374,8 @@ function inferResourceKind(item, explicitKind = "") {
     return explicitKind;
   }
   if (!item || typeof item !== "object") return "style";
-  const id = String(item.id || item.layoutId || "").trim();
-  if (item.prompt_zh !== undefined || item.layoutId || /^MY-L-/i.test(id) || /^(?:SC|IG|SB|IP|EC|LG)-/i.test(id)) {
+  const id = String(item.id || item.layoutId || item.number || "").trim();
+  if (item.prompt_zh !== undefined || item.layoutId || /^(?:MY-L|USR-L|SC|IG|SB|IP|EC|LG)-/i.test(id)) {
     return "layout";
   }
   return "style";
@@ -378,7 +383,7 @@ function inferResourceKind(item, explicitKind = "") {
 
 function cleanNonUuidLabel(val) {
   const s = String(val || "").trim();
-  return s && !isRawResourceUuid(s) ? s : "";
+  return s && !isRawResourceUuid(s) && !isRawUserHashCode(s) ? s : "";
 }
 
 export function resourceSafeAlt(item, kind = "") {
@@ -437,6 +442,7 @@ export function makeResourceEmptyCover(item, {
 }
 
 export function resourceName(item) {
+  if (!item || typeof item !== "object") return "";
   const named =
     cleanNonUuidLabel(item?.nameZh) ||
     cleanNonUuidLabel(item?.name_zh) ||
@@ -447,6 +453,9 @@ export function resourceName(item) {
   const id = String(resourceId(item) || "").trim();
   if (!id || isRawResourceUuid(id)) {
     return inferResourceKind(item) === "layout" ? "自建图型" : "自建画风";
+  }
+  if (isRawUserHashCode(id)) {
+    return inferResourceKind(item) === "layout" || /^USR-L/i.test(id) ? "个人图型" : "个人画风";
   }
   return id;
 }
@@ -486,6 +495,9 @@ export function resourceDisplayCode(item) {
   if (isRawResourceUuid(raw)) {
     return inferResourceKind(item) === "layout" ? "自建图型" : "自建画风";
   }
+  if (isRawUserHashCode(raw)) {
+    return inferResourceKind(item) === "layout" || /^USR-L/i.test(raw) ? "个人图型" : "个人画风";
+  }
   return raw;
 }
 
@@ -493,7 +505,8 @@ function resourceCardLabel(item) {
   const code = resourceDisplayCode(item);
   const privateItem = item?.source === "mine" && !item.communityCode &&
     !item.published?.code && item.published?.status !== "approved";
-  return privateItem ? `${code} · 🔒 私密` : code;
+  if (!privateItem) return code;
+  return code ? `${code} · 🔒 私密` : "🔒 私密";
 }
 
 // Keep speculative image loads below the WebView connection limit so controls
