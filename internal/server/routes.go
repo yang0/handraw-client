@@ -410,6 +410,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/images/save", s.h(s.imageSave))
 	m.HandleFunc("POST /api/images/save-batch", s.h(s.imageSaveBatch))
 	m.HandleFunc("GET /api/images/export-download", s.imageExportDownload)
+	// wallpaper 5-device suite mockup compositor & lossless resolution pack exporter (#994)
+	m.HandleFunc("POST /api/wallpaper/mockup", s.h(s.wallpaperMockup))
+	m.HandleFunc("POST /api/wallpaper/export", s.h(s.wallpaperExport))
 	m.HandleFunc("GET /api/queue", s.h(s.queue))
 
 	// inspirations vault, AI organize, custom folders, prompt unlock & Chrome clipper (#73, #88, #99)
