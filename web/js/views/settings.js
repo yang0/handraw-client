@@ -1,4 +1,4 @@
-import { SAVE_SHORTCUT_HINT, api, clear, cloneData, closeModal, copyText, el, getCachedApi, inkFeedback, money, onEvent, openURL, pulseAnchor, registerSaveShortcut, setColorScheme, showModal, showSupportModal, toast } from "../api.js";
+import { SAVE_SHORTCUT_HINT, api, armUpdateRestartGuard, clear, cloneData, closeModal, connectEvents, copyText, disconnectEvents, el, getCachedApi, inkFeedback, money, onEvent, openURL, pulseAnchor, registerSaveShortcut, setColorScheme, showModal, showSupportModal, toast } from "../api.js";
 import { openWallet, economySyncHint, formatQuotaSummary, formatYuanMicros, parseEconomy } from "../economy.js";
 import { openPrivacyConsentDialog } from "../consent.js";
 import { createTextModelPicker } from "../skills-ui.js";
@@ -2332,16 +2332,37 @@ export async function renderSettings(root, ctx, params = {}) {
     return btn;
   }
 
+  let cancelApplyRecovery = null;
+  function clearApplyRecovery() {
+    if (typeof cancelApplyRecovery === "function") {
+      try { cancelApplyRecovery(); } catch {}
+      cancelApplyRecovery = null;
+    }
+  }
+
   function buildApplyBtn() {
     const btn = el("button", {
       type: "button",
       class: "btn btn-sm btn-primary btn-update-inline",
       onClick: async () => {
+        clearApplyRecovery();
         lastApplyError = "";
         setInlineActionBtn(btn, "busy", "正在重启升级…", 100);
+        // #995: Disconnect the persistent /api/events SSE stream before asking
+        // the backend to quit & swap binaries so shutdown never blocks on SSE.
+        disconnectEvents();
         try {
-          await api("POST", "/api/update/apply");
+          await api("POST", "/api/update/apply", undefined, { timeoutMs: 12000 });
+          cancelApplyRecovery = armUpdateRestartGuard(() => {
+            cancelApplyRecovery = null;
+            connectEvents();
+            setInlineActionBtn(btn, "idle", "立即重启并应用升级", 0, "自动重启耗时较长，可点击重试，或手动关闭软件后自动完成升级");
+            btn.disabled = false;
+            toast("自动重启耗时较长，可点击按钮重试，或手动关闭软件后自动完成升级");
+          }, 8000);
         } catch (e) {
+          clearApplyRecovery();
+          connectEvents();
           const msg = e?.message || "升级失败";
           lastApplyError = msg;
           setInlineActionBtn(btn, "error", "升级失败，重试", 0, msg);

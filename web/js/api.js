@@ -38,6 +38,7 @@ export {
 let token = "";
 
 function readCookie(name) {
+  if (typeof document === "undefined") return "";
   const m = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
   return m ? decodeURIComponent(m[1]) : "";
 }
@@ -453,8 +454,8 @@ const EXPECTED_5XX_CODES = new Set([
 
 let isPageUnloading = false;
 if (typeof window !== "undefined") {
-  window.addEventListener("beforeunload", () => { isPageUnloading = true; });
-  window.addEventListener("pagehide", () => { isPageUnloading = true; });
+  window.addEventListener("beforeunload", () => { isPageUnloading = true; disconnectEvents(); });
+  window.addEventListener("pagehide", () => { isPageUnloading = true; disconnectEvents(); });
 }
 
 export async function api(method, path, body, opts = {}) {
@@ -490,14 +491,36 @@ export async function api(method, path, body, opts = {}) {
   const cacheRule = upperMethod === "GET" ? matchCacheableGetRule(path) : null;
   const forceRefresh = hasRefreshQueryParam(path) || !!opts?.noCache;
   const canCache = !!cacheRule;
+  const timeoutMs = Number(opts?.timeoutMs);
+  const hasTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0;
 
   const runFetch = async (allowAuthRetry = true) => {
     const fetchOpts = {
       method: upperMethod,
       headers: { "X-Handraw-Token": getToken() },
     };
-    if (opts && opts.signal) {
-      fetchOpts.signal = opts.signal;
+    const externalSignal = opts && opts.signal ? opts.signal : null;
+    let timeoutCtrl = null;
+    let timeoutTimer = null;
+    let timedOut = false;
+    let onExternalAbort = null;
+    if (hasTimeout) {
+      timeoutCtrl = new AbortController();
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          timeoutCtrl.abort(externalSignal.reason);
+        } else {
+          onExternalAbort = () => timeoutCtrl.abort(externalSignal.reason);
+          externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+        }
+      }
+      fetchOpts.signal = timeoutCtrl.signal;
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        timeoutCtrl.abort();
+      }, timeoutMs);
+    } else if (externalSignal) {
+      fetchOpts.signal = externalSignal;
     }
     if (body !== undefined && body !== null) {
       if (body instanceof FormData) {
@@ -508,26 +531,53 @@ export async function api(method, path, body, opts = {}) {
       }
     }
     let resp;
+    let txt;
     try {
-      resp = await fetch(path, fetchOpts);
-    } catch (netErr) {
-      if (!opts?.isPrefetch && !isPageUnloading && netErr?.name !== "AbortError" && !cleanPath.startsWith("/api/telemetry")) {
-        // Delay briefly so window quit / restart / OS sleep bursts do not emit
-        // spurious loopback "Failed to fetch" error floods (#202).
-        const msg = netErr?.message || "Network request failed";
-        setTimeout(() => {
-          if (isPageUnloading || document.visibilityState === "hidden" || navigator.onLine === false) return;
-          reportClientError({
-            category: "api_network",
-            severity: "warn",
-            route: `${upperMethod} ${cleanPath}`,
-            message: msg,
-          });
-        }, 300);
+      try {
+        resp = await fetch(path, fetchOpts);
+      } catch (netErr) {
+        if (timedOut) {
+          const timeoutErr = new Error("请求超时，请稍后重试");
+          timeoutErr.code = "request_timeout";
+          timeoutErr.isTimeout = true;
+          throw timeoutErr;
+        }
+        if (!opts?.isPrefetch && !isPageUnloading && netErr?.name !== "AbortError" && !cleanPath.startsWith("/api/telemetry")) {
+          // Delay briefly so window quit / restart / OS sleep bursts do not emit
+          // spurious loopback "Failed to fetch" error floods (#202).
+          const msg = netErr?.message || "Network request failed";
+          setTimeout(() => {
+            if (isPageUnloading || (typeof document !== "undefined" && document.visibilityState === "hidden") || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
+            reportClientError({
+              category: "api_network",
+              severity: "warn",
+              route: `${upperMethod} ${cleanPath}`,
+              message: msg,
+            });
+          }, 300);
+        }
+        throw netErr;
       }
-      throw netErr;
+      try {
+        txt = await resp.text();
+      } catch (readErr) {
+        if (timedOut) {
+          const timeoutErr = new Error("请求超时，请稍后重试");
+          timeoutErr.code = "request_timeout";
+          timeoutErr.isTimeout = true;
+          throw timeoutErr;
+        }
+        throw readErr;
+      }
+    } finally {
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      if (externalSignal && onExternalAbort) {
+        externalSignal.removeEventListener("abort", onExternalAbort);
+      }
     }
-    const txt = await resp.text();
     let data = null;
     try {
       data = txt ? JSON.parse(txt) : null;
@@ -605,6 +655,7 @@ export async function api(method, path, body, opts = {}) {
     upperMethod === "GET" &&
     !forceRefresh &&
     !opts?.signal &&
+    !hasTimeout &&
     !opts?.noCoalesce;
 
   if (canCache && !forceRefresh) {
@@ -2376,12 +2427,48 @@ export function onEvent(fn) {
 
 let es = null;
 let esHasOpenedOnce = false;
+let esReconnectTimer = null;
+let esLoadHandler = null;
+let eventsDisconnected = false;
+
+export function disconnectEvents() {
+  eventsDisconnected = true;
+  if (esReconnectTimer) {
+    clearTimeout(esReconnectTimer);
+    esReconnectTimer = null;
+  }
+  if (esLoadHandler && typeof window !== "undefined") {
+    window.removeEventListener("load", esLoadHandler);
+    esLoadHandler = null;
+  }
+  if (es) {
+    const active = es;
+    es = null;
+    try { active.onopen = null; } catch {}
+    try { active.onmessage = null; } catch {}
+    try { active.onerror = null; } catch {}
+    try { active.close(); } catch {}
+  }
+}
+
 export function connectEvents() {
+  eventsDisconnected = false;
   if (es) return;
+  if (esReconnectTimer) {
+    clearTimeout(esReconnectTimer);
+    esReconnectTimer = null;
+  }
   const openES = () => {
-    if (es) return;
-    es = new EventSource("/api/events?t=" + encodeURIComponent(getToken()));
-    es.onopen = () => {
+    esLoadHandler = null;
+    if (eventsDisconnected || es) return;
+    if (typeof EventSource === "undefined") return;
+    const current = new EventSource("/api/events?t=" + encodeURIComponent(getToken()));
+    es = current;
+    current.onopen = () => {
+      if (eventsDisconnected || es !== current) {
+        try { current.close(); } catch {}
+        return;
+      }
       if (esHasOpenedOnce) {
         for (const fn of listeners) {
           try { fn({ type: "sse_reconnected", data: {} }); } catch {}
@@ -2390,7 +2477,8 @@ export function connectEvents() {
         esHasOpenedOnce = true;
       }
     };
-    es.onmessage = (e) => {
+    current.onmessage = (e) => {
+      if (eventsDisconnected || es !== current) return;
       let msg;
       try {
         msg = JSON.parse(e.data);
@@ -2401,9 +2489,73 @@ export function connectEvents() {
         try { fn(msg); } catch {}
       }
     };
+    current.onerror = () => {
+      if (eventsDisconnected || es !== current) {
+        try { current.close(); } catch {}
+        if (es === current) es = null;
+        return;
+      }
+      // When the browser transitions EventSource to CLOSED (2), schedule a
+      // single clean retry unless disconnectEvents() was explicitly requested.
+      if (current.readyState === 2) {
+        try { current.close(); } catch {}
+        if (es === current) es = null;
+        if (!esReconnectTimer && !eventsDisconnected) {
+          esReconnectTimer = setTimeout(() => {
+            esReconnectTimer = null;
+            if (!eventsDisconnected && !es) openES();
+          }, 1500);
+        }
+      }
+    };
   };
-  if (document.readyState === "complete") openES();
-  else window.addEventListener("load", openES, { once: true });
+  if (typeof document === "undefined" || document.readyState === "complete") {
+    openES();
+  } else {
+    if (esLoadHandler && typeof window !== "undefined") {
+      window.removeEventListener("load", esLoadHandler);
+    }
+    esLoadHandler = openES;
+    window.addEventListener("load", esLoadHandler, { once: true });
+  }
+}
+
+// Arms a post-apply restart recovery guard (#995). If the desktop shell fails
+// to exit within delayMs, invokes onRecover() so the UI unlocks and resumes SSE.
+// Automatically cancels when pagehide/beforeunload fires during normal exit.
+export function armUpdateRestartGuard(onRecover, delayMs = 8000) {
+  let settled = false;
+  let timer = null;
+  const cleanupListeners = () => {
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pagehide", cancel);
+      window.removeEventListener("beforeunload", cancel);
+    }
+  };
+  const cancel = () => {
+    if (settled) return;
+    settled = true;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    cleanupListeners();
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("pagehide", cancel, { once: true });
+    window.addEventListener("beforeunload", cancel, { once: true });
+  }
+  const ms = Number.isFinite(Number(delayMs)) && Number(delayMs) > 0 ? Number(delayMs) : 8000;
+  timer = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    timer = null;
+    cleanupListeners();
+    try {
+      if (typeof onRecover === "function") onRecover();
+    } catch {}
+  }, ms);
+  return cancel;
 }
 
 // ==================== Global Ctrl+S / Cmd+S Save Shortcut Registry (#841) ====================

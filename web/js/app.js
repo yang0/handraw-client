@@ -1,4 +1,4 @@
-import { api, bindIntentPrefetch, clear, clearSuspendedModal, closeModal, configureAuthGateHooks, configureModalNavBridge, connectEvents, copyText, el, getCachedApi, getToken, inkFeedback, installDialogLightDismiss, invalidateApiCache, isAuthCanceledError, isLoggedIn, isMainModalOpen, money, onEvent, openAuthPromptModal, openURL, prefetchApi, remoteThumb, reportClientError, restoreSuspendedModal, setColorScheme, setToken, showLogsModal, showModal, suspendActiveModalToMemory, toast } from "./api.js";
+import { api, armUpdateRestartGuard, bindIntentPrefetch, clear, clearSuspendedModal, closeModal, configureAuthGateHooks, configureModalNavBridge, connectEvents, copyText, disconnectEvents, el, getCachedApi, getToken, inkFeedback, installDialogLightDismiss, invalidateApiCache, isAuthCanceledError, isLoggedIn, isMainModalOpen, money, onEvent, openAuthPromptModal, openURL, prefetchApi, remoteThumb, reportClientError, restoreSuspendedModal, setColorScheme, setToken, showLogsModal, showModal, suspendActiveModalToMemory, toast } from "./api.js";
 import {
   BALANCE_UPDATED_EVENT,
   clearPendingExternalWalletReturn,
@@ -2049,16 +2049,46 @@ async function start() {
     }));
   }
 
+  let cancelUpdateRestartGuard = null;
+  function clearUpdateRestartGuard() {
+    if (typeof cancelUpdateRestartGuard === "function") {
+      try { cancelUpdateRestartGuard(); } catch {}
+      cancelUpdateRestartGuard = null;
+    }
+  }
+
   async function runImmediateUpdate() {
     if (updatingNow) return;
     const updBtn = document.getElementById("btn-update");
     clearTimeout(updateFeedbackTimer);
+    clearUpdateRestartGuard();
     updateFeedbackHold = false;
     updatingNow = true;
+    let sseDisconnectedForApply = false;
     if (updBtn) {
       updBtn.classList.remove("hidden");
       setTopbarUpdateBtn("busy", "准备更新…", 6, "正在检查并执行更新");
     }
+    const triggerApplyRestart = async () => {
+      setTopbarUpdateBtn("busy", "正在重启…", 100, "正在应用新版本并重启客户端");
+      // #995: Disconnect the persistent /api/events SSE stream before asking
+      // the backend to quit & swap binaries so shutdown never blocks on SSE.
+      sseDisconnectedForApply = true;
+      disconnectEvents();
+      await api("POST", "/api/update/apply", undefined, { timeoutMs: 12000 });
+      cancelUpdateRestartGuard = armUpdateRestartGuard(() => {
+        cancelUpdateRestartGuard = null;
+        updatingNow = false;
+        updateFeedbackHold = false;
+        connectEvents();
+        const btn = document.getElementById("btn-update");
+        if (btn) {
+          btn.classList.remove("hidden");
+          setTopbarUpdateBtn("error", "重启未完成，点击重试", 100, "自动重启耗时较长，可点击右上角重试，或手动关闭软件后自动完成升级");
+        }
+        toast("自动重启耗时较长，可点击右上角重试，或手动关闭软件后自动完成升级");
+      }, 8000);
+    };
     try {
       const st = await api("GET", "/api/update", undefined, { noCache: true }).catch(() => latestUpdateStatus || {});
       let didResourceUpdate = false;
@@ -2071,8 +2101,7 @@ async function start() {
       }
       const afterRes = await api("GET", "/api/update", undefined, { noCache: true }).catch(() => st);
       if (afterRes.ready) {
-        setTopbarUpdateBtn("busy", "正在重启…", 100, "正在应用新版本并重启客户端");
-        await api("POST", "/api/update/apply");
+        await triggerApplyRestart();
         return;
       }
       if (afterRes.available) {
@@ -2086,8 +2115,7 @@ async function start() {
           const cur = await api("GET", "/api/update", undefined, { noCache: true }).catch(() => null);
           if (!cur) continue;
           if (cur.ready) {
-            setTopbarUpdateBtn("busy", "正在重启…", 100, "正在应用新版本并重启客户端");
-            await api("POST", "/api/update/apply");
+            await triggerApplyRestart();
             return;
           }
           if (cur.downloading) {
@@ -2110,6 +2138,10 @@ async function start() {
         await refreshTopbar();
       }, 2000);
     } catch (e) {
+      clearUpdateRestartGuard();
+      if (sseDisconnectedForApply) {
+        connectEvents();
+      }
       updatingNow = false;
       updateFeedbackHold = true;
       setTopbarUpdateBtn("error", "更新失败，点击重试", 0, e?.message || "更新失败，点击重试");
