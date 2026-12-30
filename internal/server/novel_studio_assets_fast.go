@@ -118,7 +118,9 @@ func buildScanWindowCacheKey(textSource, userPrompt string, inputs []scanChapter
 
 func loadNovelScanCache(projectAbs string) map[string]scanExtractWindowResult {
 	out := map[string]scanExtractWindowResult{}
+	novelStudioMetaMu.RLock()
 	raw, err := os.ReadFile(filepath.Join(projectAbs, novelStudioPlanningDir, novelStudioScanCacheFile))
+	novelStudioMetaMu.RUnlock()
 	if err != nil {
 		return out
 	}
@@ -139,7 +141,9 @@ func saveNovelScanCache(projectAbs string, cache map[string]scanExtractWindowRes
 	dir := filepath.Join(projectAbs, novelStudioPlanningDir)
 	_ = os.MkdirAll(dir, 0o755)
 	if raw, err := json.Marshal(cache); err == nil {
-		_ = os.WriteFile(filepath.Join(dir, novelStudioScanCacheFile), raw, 0o644)
+		novelStudioMetaMu.Lock()
+		_ = writeJSONFileAtomic(filepath.Join(dir, novelStudioScanCacheFile), raw)
+		novelStudioMetaMu.Unlock()
 	}
 }
 

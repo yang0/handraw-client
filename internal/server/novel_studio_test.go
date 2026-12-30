@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/yang0/handraw-client/internal/settings"
@@ -1090,4 +1092,99 @@ func TestNovelStudioLegacyCanvasZeroDataLossResolution(t *testing.T) {
 func urlQueryEscape(s string) string {
 	r := strings.NewReplacer("%", "%25", " ", "%20", "&", "%26", "+", "%2B", "?", "%3F", "#", "%23", "=", "%3D")
 	return r.Replace(s)
+}
+
+func TestNovelStudioManifestConcurrentAtomicAndEmptyRecovery(t *testing.T) {
+	srv, cancel := setupTestServer(t, "")
+	defer cancel()
+	projDir := filepath.Join(t.TempDir(), "并发读写测试小说")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Empty 0-byte novel.json auto-recovers instead of throwing "unexpected end of JSON input" (#992).
+	if err := os.WriteFile(filepath.Join(projDir, novelStudioManifestFile), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := loadNovelStudioManifest(projDir)
+	if err != nil {
+		t.Fatalf("expected 0-byte novel.json to recover cleanly, got err=%v", err)
+	}
+	if recovered.Title != "并发读写测试小说" || recovered.ActiveAdaptation != novelStudioDefaultAdaptation {
+		t.Fatalf("unexpected recovered manifest: %+v", recovered)
+	}
+
+	if err := saveNovelStudioManifest(projDir, recovered); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Concurrent writers (reading-state / manifest saves) + readers (assets/sync & loadNovelStudioManifest)
+	// must never expose a 0-byte truncated file or fail with "unexpected end of JSON input".
+	errCh := make(chan error, 32)
+	done := make(chan struct{})
+	var writerWG, readerWG sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		writerWG.Add(1)
+		go func(worker int) {
+			defer writerWG.Done()
+			for i := 0; i < 60; i++ {
+				cp := *recovered
+				cp.LastRead = &NovelLastRead{
+					ChapterKey:   "01-正文/001.md",
+					SegmentIndex: worker*100 + i,
+					Mode:         "original",
+				}
+				if sErr := saveNovelStudioManifest(projDir, &cp); sErr != nil {
+					select {
+					case errCh <- sErr:
+					default:
+					}
+					return
+				}
+			}
+		}(w)
+	}
+	for r := 0; r < 6; r++ {
+		readerWG.Add(1)
+		go func() {
+			defer readerWG.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					if _, lErr := loadNovelStudioManifest(projDir); lErr != nil {
+						select {
+						case errCh <- lErr:
+						default:
+						}
+						return
+					}
+					req := httptest.NewRequest(http.MethodPost, "/api/novel-studio/assets/sync", strings.NewReader(`{"dir":`+mustJSONString(projDir)+`}`))
+					req.Header.Set("Content-Type", "application/json")
+					if _, sErr := srv.novelStudioSyncAssets(httptest.NewRecorder(), req); sErr != nil {
+						select {
+						case errCh <- sErr:
+						default:
+						}
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	writerWG.Wait()
+	close(done)
+	readerWG.Wait()
+	select {
+	case cErr := <-errCh:
+		t.Fatalf("concurrent manifest/assets sync error: %v", cErr)
+	default:
+	}
+}
+
+func mustJSONString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }

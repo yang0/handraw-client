@@ -224,7 +224,9 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any, aut
 	}
 
 	var resp *http.Response
+	var data []byte
 	var err error
+	isIdempotent := method == http.MethodGet || method == http.MethodHead
 	for attempt := 0; attempt < 2; attempt++ {
 		var rd io.Reader
 		if bodyBytes != nil {
@@ -244,41 +246,84 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any, aut
 			req.Header.Set("Authorization", "Bearer "+tok)
 		}
 		resp, err = c.HTTP.Do(req)
-		if err == nil {
-			break
-		}
-		if attempt == 0 && ctx.Err() == nil && netutil.IsTransientReset(err) {
-			if tr, ok := c.transport().(*http.Transport); ok {
-				tr.CloseIdleConnections()
-			}
-			select {
-			case <-ctx.Done():
-				return &NetworkError{
-					Timeout: isTimeoutError(ctx.Err()),
-					Message: fmt.Sprintf("无法连接网站：%v", ctx.Err()),
-					Err:     ctx.Err(),
+		if err != nil {
+			if attempt == 0 && ctx.Err() == nil && netutil.IsTransientReset(err) {
+				if tr, ok := c.transport().(*http.Transport); ok {
+					tr.CloseIdleConnections()
 				}
-			case <-time.After(250 * time.Millisecond):
+				select {
+				case <-ctx.Done():
+					return &NetworkError{
+						Timeout: isTimeoutError(ctx.Err()),
+						Message: fmt.Sprintf("无法连接网站：%v", ctx.Err()),
+						Err:     ctx.Err(),
+					}
+				case <-time.After(250 * time.Millisecond):
+				}
+				continue
 			}
-			continue
-		}
-		if friendly := netutil.FriendlyNetworkError(err); friendly != "" {
+			if friendly := netutil.FriendlyNetworkError(err); friendly != "" {
+				return &NetworkError{
+					Timeout: isTimeoutError(err),
+					Message: fmt.Sprintf("无法连接网站：%s（%v）", friendly, err),
+					Err:     err,
+				}
+			}
 			return &NetworkError{
 				Timeout: isTimeoutError(err),
-				Message: fmt.Sprintf("无法连接网站：%s（%v）", friendly, err),
+				Message: fmt.Sprintf("无法连接网站：%v", err),
 				Err:     err,
 			}
 		}
-		return &NetworkError{
-			Timeout: isTimeoutError(err),
-			Message: fmt.Sprintf("无法连接网站：%v", err),
-			Err:     err,
+
+		data, err = io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+		resp.Body.Close()
+		if err != nil {
+			if attempt == 0 && isIdempotent && ctx.Err() == nil {
+				c.CloseIdleConnections()
+				select {
+				case <-ctx.Done():
+					return &NetworkError{
+						Timeout: isTimeoutError(ctx.Err()),
+						Message: fmt.Sprintf("无法连接网站：%v", ctx.Err()),
+						Err:     ctx.Err(),
+					}
+				case <-time.After(250 * time.Millisecond):
+				}
+				continue
+			}
+			return &NetworkError{
+				Timeout: isTimeoutError(err),
+				Message: fmt.Sprintf("读取云端响应中断：%v，请稍后重试", err),
+				Err:     err,
+			}
 		}
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-	if err != nil {
-		return err
+
+		// Guard against empty or mid-stream truncated 2xx JSON responses (especially
+		// when callers pass *json.RawMessage and later run json.Unmarshal, #992).
+		if resp.StatusCode < 400 && out != nil && resp.StatusCode != http.StatusNoContent {
+			trimmed := bytes.TrimSpace(data)
+			_, isRaw := out.(*json.RawMessage)
+			if (isRaw && (len(trimmed) == 0 || !json.Valid(trimmed))) || (!isRaw && len(trimmed) > 0 && !json.Valid(trimmed)) {
+				if attempt == 0 && isIdempotent && ctx.Err() == nil {
+					c.CloseIdleConnections()
+					select {
+					case <-ctx.Done():
+						return &NetworkError{
+							Timeout: isTimeoutError(ctx.Err()),
+							Message: fmt.Sprintf("无法连接网站：%v", ctx.Err()),
+							Err:     ctx.Err(),
+						}
+					case <-time.After(250 * time.Millisecond):
+					}
+					continue
+				}
+				return &NetworkError{
+					Message: "云端服务返回数据不完整，请稍后重试",
+				}
+			}
+		}
+		break
 	}
 	if resp.StatusCode >= 400 {
 		ae := &APIError{Status: resp.StatusCode}

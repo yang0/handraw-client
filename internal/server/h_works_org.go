@@ -355,7 +355,7 @@ func parseWorkOrganizePlanJSON(raw string, validIDs map[string]bool) (string, []
 		Collections []workOrganizeProposal `json:"collections"`
 	}
 	if err := json.Unmarshal([]byte(cand), &parsed); err != nil {
-		return "", nil, err
+		return "", nil, fmt.Errorf("AI 返回的整理方案 JSON 不完整，请重试")
 	}
 	var clean []workOrganizeProposal
 	for i, c := range parsed.Collections {

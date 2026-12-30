@@ -180,14 +180,22 @@ func registerNovelProjectDir(absDir string) {
 	})
 }
 
+var novelStudioMetaMu sync.RWMutex
+
 func loadNovelStudioManifest(projectAbs string) (*NovelStudioManifest, error) {
+	novelStudioMetaMu.RLock()
 	raw, err := os.ReadFile(filepath.Join(projectAbs, novelStudioManifestFile))
+	novelStudioMetaMu.RUnlock()
 	if err != nil {
 		return nil, err
 	}
 	var m NovelStudioManifest
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, err
+	if len(strings.TrimSpace(string(raw))) > 0 {
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return nil, fmt.Errorf("小说项目配置 novel.json 解析失败：%w", err)
+		}
+	} else {
+		m.SchemaVersion = 1
 	}
 	if m.ActiveAdaptation == "" {
 		m.ActiveAdaptation = novelStudioDefaultAdaptation
@@ -214,7 +222,9 @@ func saveNovelStudioManifest(projectAbs string, m *NovelStudioManifest) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(projectAbs, novelStudioManifestFile), raw, 0o644)
+	novelStudioMetaMu.Lock()
+	defer novelStudioMetaMu.Unlock()
+	return writeJSONFileAtomic(filepath.Join(projectAbs, novelStudioManifestFile), raw)
 }
 
 func safeNovelSubPath(rootAbs, rel string) (string, string, error) {
@@ -259,7 +269,9 @@ func listNovelStudioAdaptations(projectAbs string) []string {
 func loadAdaptationRecipe(projectAbs, adaptation string) NovelAdaptationRecipe {
 	adaptation = firstStr(strings.TrimSpace(adaptation), novelStudioDefaultAdaptation)
 	p := filepath.Join(projectAbs, novelStudioAdaptationsDir, adaptation, novelStudioRecipeMetaFile)
+	novelStudioMetaMu.RLock()
 	raw, err := os.ReadFile(p)
+	novelStudioMetaMu.RUnlock()
 	if err != nil {
 		return defaultNovelStudioRecipe(adaptation)
 	}
@@ -288,12 +300,16 @@ func saveAdaptationRecipe(projectAbs, adaptation string, rec NovelAdaptationReci
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, novelStudioRecipeMetaFile), raw, 0o644)
+	novelStudioMetaMu.Lock()
+	defer novelStudioMetaMu.Unlock()
+	return writeJSONFileAtomic(filepath.Join(dir, novelStudioRecipeMetaFile), raw)
 }
 
 func loadNovelOutline(projectAbs string) map[string]NovelOutlineEntry {
 	out := map[string]NovelOutlineEntry{}
+	novelStudioMetaMu.RLock()
 	raw, err := os.ReadFile(filepath.Join(projectAbs, novelStudioPlanningDir, novelStudioOutlineFile))
+	novelStudioMetaMu.RUnlock()
 	if err != nil {
 		return out
 	}
@@ -319,7 +335,9 @@ func saveNovelOutline(projectAbs string, entries map[string]NovelOutlineEntry) e
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, novelStudioOutlineFile), raw, 0o644)
+	novelStudioMetaMu.Lock()
+	defer novelStudioMetaMu.Unlock()
+	return writeJSONFileAtomic(filepath.Join(dir, novelStudioOutlineFile), raw)
 }
 
 type adaptationIndexItem struct {
@@ -1352,7 +1370,7 @@ func (s *Server) novelStudioCreateVolume(_ http.ResponseWriter, r *http.Request)
 		return nil, err
 	}
 	raw, _ := json.MarshalIndent(NovelStudioVolumeMeta{Title: title, Seq: seq, Summary: strings.TrimSpace(body.Summary), Mode: "materialized"}, "", "  ")
-	_ = os.WriteFile(filepath.Join(volAbs, novelStudioVolumeMetaFile), raw, 0o644)
+	_ = writeJSONFileAtomic(filepath.Join(volAbs, novelStudioVolumeMetaFile), raw)
 	return map[string]any{"ok": true, "volumeDir": folder, "title": title}, nil
 }
 
@@ -1379,7 +1397,7 @@ func (s *Server) novelStudioRenameVolume(_ http.ResponseWriter, r *http.Request)
 	}
 	vMeta.Title = firstStr(strings.TrimSpace(body.Title), vMeta.Title, norm)
 	raw, _ := json.MarshalIndent(vMeta, "", "  ")
-	_ = os.WriteFile(filepath.Join(volAbs, novelStudioVolumeMetaFile), raw, 0o644)
+	_ = writeJSONFileAtomic(filepath.Join(volAbs, novelStudioVolumeMetaFile), raw)
 	return map[string]any{"ok": true, "title": vMeta.Title}, nil
 }
 
@@ -1532,9 +1550,9 @@ func (s *Server) novelStudioCommitImport(_ http.ResponseWriter, r *http.Request)
 					Preview:   makeSnippetLead(chunk, 90),
 				})
 			}
-			_ = os.WriteFile(filepath.Join(srcDir, articleNovelSourceTextFile), []byte(volBuf.String()), 0o644)
+			_ = writeJSONFileAtomic(filepath.Join(srcDir, articleNovelSourceTextFile), []byte(volBuf.String()))
 			idxRaw, _ := json.MarshalIndent(entries, "", "  ")
-			_ = os.WriteFile(filepath.Join(srcDir, articleNovelSourceIndexFile), idxRaw, 0o644)
+			_ = writeJSONFileAtomic(filepath.Join(srcDir, articleNovelSourceIndexFile), idxRaw)
 		} else {
 			for i, ch := range g.chapters {
 				seq := i + 1
@@ -1558,7 +1576,7 @@ func (s *Server) novelStudioCommitImport(_ http.ResponseWriter, r *http.Request)
 			Mode:       mode,
 			SourceFile: staged.FileName,
 		}, "", "  ")
-		_ = os.WriteFile(filepath.Join(volAbs, novelStudioVolumeMetaFile), vMetaRaw, 0o644)
+		_ = writeJSONFileAtomic(filepath.Join(volAbs, novelStudioVolumeMetaFile), vMetaRaw)
 		totalImported += len(g.chapters)
 		createdVols = append(createdVols, normVol)
 	}
@@ -2045,7 +2063,7 @@ func (s *Server) novelStudioMigrateFromArticleBook(_ http.ResponseWriter, r *htt
 		mode = "indexed"
 	}
 	vmRaw, _ := json.MarshalIndent(NovelStudioVolumeMeta{Title: "正文", Seq: 1, Mode: mode, SourceFile: meta["sourceFile"]}, "", "  ")
-	if err := os.WriteFile(filepath.Join(volAbs, novelStudioVolumeMetaFile), vmRaw, 0o644); err != nil {
+	if err := writeJSONFileAtomic(filepath.Join(volAbs, novelStudioVolumeMetaFile), vmRaw); err != nil {
 		return nil, err
 	}
 	if err := saveAdaptationRecipe(projAbs, novelStudioDefaultAdaptation, defaultNovelStudioRecipe(novelStudioDefaultAdaptation)); err != nil {

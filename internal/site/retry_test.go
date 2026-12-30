@@ -3,6 +3,7 @@ package site
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -163,5 +164,58 @@ func TestDo429ParsesRetryAfterHeader(t *testing.T) {
 	}
 	if ae.Code != "content_policy_cooldown" || ae.RetryAfter != 42 {
 		t.Fatalf("expected content_policy_cooldown with RetryAfter=42, got %+v", ae)
+	}
+}
+
+func TestClientRawMessageEmptyAndTruncatedJSON(t *testing.T) {
+	// 1. Idempotent GET receiving an empty 200 body on attempt 1 retries once and succeeds (#992).
+	var getAttempts int
+	c := NewWithBase("https://handraw-style.example", "0.7.7")
+	c.HTTP = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			getAttempts++
+			body := ""
+			if getAttempts >= 2 {
+				body = `{"ok":true,"items":[1,2]}`
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewBufferString(body)),
+			}, nil
+		}),
+	}
+	raw, err := c.GetPublic(context.Background(), "/api/v1/viral-data/balance")
+	if err != nil {
+		t.Fatalf("expected GET retry on empty 200 to succeed, got err=%v", err)
+	}
+	if getAttempts != 2 || !strings.Contains(string(raw), `"ok":true`) {
+		t.Fatalf("expected 2 GET attempts and valid JSON, attempts=%d raw=%s", getAttempts, string(raw))
+	}
+
+	// 2. Non-idempotent POST receiving truncated 200 JSON into *json.RawMessage (e.g. ChatPlan)
+	// fails immediately with a friendly NetworkError rather than leaking raw "unexpected end of JSON input".
+	var postAttempts int
+	cPost := NewWithBase("https://handraw-style.example", "0.7.7")
+	cPost.HTTP = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			postAttempts++
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewBufferString(`{"ok":true,"items":[`)),
+			}, nil
+		}),
+	}
+	var rawPost json.RawMessage
+	errPost := cPost.Public(context.Background(), http.MethodPost, "/api/studio/chat-plan", map[string]any{"prompt": "hi"}, &rawPost)
+	if errPost == nil {
+		t.Fatal("expected error for truncated 200 JSON into *json.RawMessage")
+	}
+	if postAttempts != 1 {
+		t.Fatalf("POST must not auto-retry non-idempotent request, got %d attempts", postAttempts)
+	}
+	if strings.Contains(errPost.Error(), "unexpected end of JSON input") || !strings.Contains(errPost.Error(), "数据不完整") {
+		t.Fatalf("expected friendly Chinese incomplete-data error, got: %v", errPost)
 	}
 }

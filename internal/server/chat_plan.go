@@ -1882,8 +1882,11 @@ func parseAndNormalizeChatPlanWithOptions(raw json.RawMessage, p *resources.Pack
 			Characters  []string `json:"characters"`
 		} `json:"items"`
 	}
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("策划服务未返回有效数据，请稍后重试")
+	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("策划服务返回数据不完整，请稍后重试")
 	}
 	var normClarify *chatPlanClarify
 	if parsed.Clarify != nil {

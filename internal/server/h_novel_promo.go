@@ -3380,7 +3380,7 @@ func parseNovelAnalyzeResponse(raw string) (novelAnalyzeParsed, error) {
 
 	var top map[string]any
 	if err := json.Unmarshal([]byte(cand), &top); err != nil {
-		return novelAnalyzeParsed{}, err
+		return novelAnalyzeParsed{}, errors.New("AI 返回的拆集 JSON 数据不完整（可能输出被截断），请重试")
 	}
 	if inner, ok := top["data"].(map[string]any); ok && len(inner) > 0 {
 		top = inner

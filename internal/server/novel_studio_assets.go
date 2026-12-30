@@ -124,12 +124,16 @@ func saveNovelLastScan(projectAbs string, rep *novelAssetScanReport) {
 	dir := filepath.Join(projectAbs, novelStudioPlanningDir)
 	_ = os.MkdirAll(dir, 0o755)
 	if raw, err := json.MarshalIndent(rep, "", "  "); err == nil {
-		_ = os.WriteFile(filepath.Join(dir, novelStudioLastScanFile), raw, 0o644)
+		novelStudioMetaMu.Lock()
+		_ = writeJSONFileAtomic(filepath.Join(dir, novelStudioLastScanFile), raw)
+		novelStudioMetaMu.Unlock()
 	}
 }
 
 func loadNovelLastScan(projectAbs string) *novelAssetScanReport {
+	novelStudioMetaMu.RLock()
 	raw, err := os.ReadFile(filepath.Join(projectAbs, novelStudioPlanningDir, novelStudioLastScanFile))
+	novelStudioMetaMu.RUnlock()
 	if err != nil {
 		return nil
 	}
@@ -447,11 +451,13 @@ func (s *Server) importScan(projAbs string, body scanImport, report *novelAssetS
 	oldManifest := *m
 	kitID := firstStr(strings.TrimSpace(body.AssetKitID), m.AssetKitID)
 	if migrate {
+		novelStudioMetaMu.RLock()
 		raw, readErr := os.ReadFile(filepath.Join(projAbs, novelStudioPlanningDir, novelStudioLastScanFile))
+		novelStudioMetaMu.RUnlock()
 		if readErr != nil && !os.IsNotExist(readErr) {
 			return nil, readErr
 		}
-		if readErr == nil {
+		if readErr == nil && len(strings.TrimSpace(string(raw))) > 0 {
 			if err := json.Unmarshal(raw, &report); err != nil {
 				return nil, fmt.Errorf("旧盘点记录无法解析，已保留原文件：%w", err)
 			}

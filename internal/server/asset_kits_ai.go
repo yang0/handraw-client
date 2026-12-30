@@ -458,7 +458,7 @@ func parseAssetArchitectJSON(raw string) (assetArchitectParsed, error) {
 	}
 	var parsed assetArchitectParsed
 	if err := json.Unmarshal([]byte(cand), &parsed); err != nil {
-		return assetArchitectParsed{}, err
+		return assetArchitectParsed{}, fmt.Errorf("AI 返回的资产设定 JSON 不完整，请重试")
 	}
 	parsed.Status = strings.ToLower(strings.TrimSpace(parsed.Status))
 	if parsed.Status != "clarify" {

@@ -116,8 +116,13 @@ func (s *Server) officialCatalog(ctx context.Context, background bool) ([]offici
 		return nil, err
 	}
 	var items []officialAsset
-	err = json.Unmarshal(res.Payload, &items)
-	return items, err
+	if len(res.Payload) == 0 {
+		return nil, bad("官方图库目录数据为空，请稍后刷新重试")
+	}
+	if err := json.Unmarshal(res.Payload, &items); err != nil {
+		return nil, fmt.Errorf("官方图库目录解析失败，请稍后刷新重试")
+	}
+	return items, nil
 }
 
 func (s *Server) officialFile(a officialAsset) string {

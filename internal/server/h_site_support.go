@@ -127,8 +127,8 @@ func (s *Server) siteGroupQR(_ http.ResponseWriter, r *http.Request) (any, error
 		XURL       string `json:"xUrl"`
 		UpdatedAt  string `json:"updatedAt"`
 	}
-	if err := json.Unmarshal(body, &remote); err != nil {
-		fallback.Error = err.Error()
+	if len(strings.TrimSpace(string(body))) == 0 || json.Unmarshal(body, &remote) != nil {
+		fallback.Error = "官网社群信息暂不可用，请稍后重试"
 		return fallback, nil
 	}
 
