@@ -121,13 +121,13 @@ export async function prepareComicAssets(cd, kit, checkImage = readableImage) {
       if (!resolvedLooks.length && ch.looks?.length) {
         resolvedLooks = [...new Set(chapterLooks(ch, keys).filter(l => l && l !== ch && !isBaseModelLook(l)))];
       }
-      const active = resolvedLooks[0] || null;
-      const ref = active?.refSpecs?.[0] || ch.refSpecs?.[0];
-      const path = ref?.path || ref?.localPath || "";
-      const needsUpdate = Boolean(active?.needsUpdate || ch.needsUpdate);
       const clonedLooks = resolvedLooks.length
-        ? resolvedLooks.map(lk => ({ ...lk }))
-        : (Array.isArray(ch.looks) ? ch.looks.map(lk => ({ ...lk })) : []);
+        ? resolvedLooks.map(lk => ({ ...lk, refSpecs: Array.isArray(lk.refSpecs) ? [...lk.refSpecs] : [] }))
+        : (Array.isArray(ch.looks)
+          ? ch.looks.filter(lk => lk && !isBaseModelLook(lk)).map(lk => ({ ...lk, refSpecs: Array.isArray(lk.refSpecs) ? [...lk.refSpecs] : [] }))
+          : []);
+      const active = clonedLooks[0] || null;
+      const activeHadPath = Boolean(active?.refSpecs?.[0]?.path || active?.refSpecs?.[0]?.localPath);
       const charItem = {
         ...ch,
         scope: "ephemeral",
@@ -139,18 +139,60 @@ export async function prepareComicAssets(cd, kit, checkImage = readableImage) {
           ? [...active.refSpecs]
           : (Array.isArray(ch.refSpecs) ? [...ch.refSpecs] : []),
       };
-      if (!path || needsUpdate) {
-        clearCharacterRefs(charItem);
+      let recordedFallback = false;
+      const recordCharFallback = (reason) => {
+        if (recordedFallback) return;
+        recordedFallback = true;
+        const label = reason === "unreadable"
+          ? `龙套 · ${ch.name}（图片无法读取，将改用文字外貌参考）`
+          : `龙套 · ${ch.name}（${reason === "no_image" ? "未出图" : "图片待更新"}，将自动使用文字外貌参考）`;
         characterFallbacks.push({
           id: ch.id,
           name: ch.name,
           scope: "ephemeral",
-          reason: !path ? "no_image" : "needs_update",
-          label: `龙套 · ${ch.name}（${!path ? "未出图" : "图片待更新"}，将自动使用文字外貌参考）`,
+          reason,
+          label,
         });
+      };
+
+      if (clonedLooks.length > 0) {
+        for (const lk of clonedLooks) {
+          const lkRef = lk.refSpecs?.[0];
+          const lkPath = lkRef?.path || lkRef?.localPath || "";
+          const lkNeedsUpdate = Boolean(lk.needsUpdate || ch.needsUpdate);
+          if (!lkPath || lkNeedsUpdate) {
+            lk.refSpecs = [];
+          } else {
+            if (!optionalCharRefs.has(lkPath)) optionalCharRefs.set(lkPath, []);
+            optionalCharRefs.get(lkPath).push({ charItem, look: lk, isActive: lk === active, recordCharFallback });
+          }
+        }
+        if (active.refSpecs?.length) {
+          charItem.refSpecs = [...active.refSpecs];
+        } else {
+          const chRef = ch.refSpecs?.[0];
+          const chPath = chRef?.path || chRef?.localPath || "";
+          const chNeedsUpdate = Boolean(active.needsUpdate || ch.needsUpdate);
+          if (chPath && !chNeedsUpdate) {
+            charItem.refSpecs = [...ch.refSpecs];
+            if (!optionalCharRefs.has(chPath)) optionalCharRefs.set(chPath, []);
+            optionalCharRefs.get(chPath).push({ charItem, look: null, isActive: true, recordCharFallback });
+          } else {
+            charItem.refSpecs = [];
+            recordCharFallback(!(activeHadPath || chPath) ? "no_image" : "needs_update");
+          }
+        }
       } else {
-        if (!optionalCharRefs.has(path)) optionalCharRefs.set(path, []);
-        optionalCharRefs.get(path).push(charItem);
+        const ref = ch.refSpecs?.[0];
+        const path = ref?.path || ref?.localPath || "";
+        const needsUpdate = Boolean(ch.needsUpdate);
+        if (!path || needsUpdate) {
+          clearCharacterRefs(charItem);
+          recordCharFallback(!path ? "no_image" : "needs_update");
+        } else {
+          if (!optionalCharRefs.has(path)) optionalCharRefs.set(path, []);
+          optionalCharRefs.get(path).push({ charItem, look: null, isActive: true, recordCharFallback });
+        }
       }
       characters.push(charItem);
       if (resolvedLooks.length > 0) emitShotLookNotes(ch, occurrences, resolvedLooks);
@@ -212,15 +254,16 @@ export async function prepareComicAssets(cd, kit, checkImage = readableImage) {
       if (entry.required) {
         entry.targets.forEach(n => missing.add(n + "（图片无法读取）"));
       } else if (entry.kind === "character") {
-        entry.targets.forEach(chItem => {
-          clearCharacterRefs(chItem);
-          characterFallbacks.push({
-            id: chItem.id,
-            name: chItem.name,
-            scope: "ephemeral",
-            reason: "unreadable",
-            label: `龙套 · ${chItem.name}（图片无法读取，将改用文字外貌参考）`,
-          });
+        entry.targets.forEach(({ charItem, look, isActive, recordCharFallback }) => {
+          if (look) {
+            look.refSpecs = [];
+            if (isActive) charItem.refSpecs = [];
+          } else {
+            clearCharacterRefs(charItem);
+          }
+          if (isActive || !charItem.refSpecs?.length) {
+            recordCharFallback("unreadable");
+          }
         });
       } else {
         entry.targets.forEach(sc => {

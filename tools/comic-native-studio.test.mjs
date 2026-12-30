@@ -258,6 +258,7 @@ function installMinimalDomShim() {
   const doc = {
     head,
     body,
+    cookie: "",
     activeElement: null,
     createElement: (tag) => new FakeNode(tag),
     createTextNode: (txt) => {
@@ -868,13 +869,25 @@ test("renderComicStoryboard enables splitting for ephemeral-only cast and toggle
 
     const textRefBadge = host.querySelector(".csb-cast-look");
     assert.ok(textRefBadge && textRefBadge.textContent.includes("龙套·文字参考"), "un-drawn ephemeral cast chip must show 龙套·文字参考 tag");
+    assert.equal(
+      textRefBadge.getAttribute("title"),
+      "龙套无需强制出图，将自动使用文字外貌参考参与分镜与生图",
+      "龙套·文字参考 badge must carry explanatory tooltip"
+    );
     const infoBar = host.querySelector(".csb-readiness-info");
     assert.ok(infoBar && infoBar.textContent.includes("龙套无需强制出图"), "must show non-blocking readiness info for ephemeral text reference");
+    assert.ok(infoBar.textContent.includes("参与分镜与生图。"), "info strip must use clean copy 参与分镜与生图。");
 
     const autoBtn = host.querySelectorAll("button").find((b) => b.textContent.trim() === "✨ 自动");
     const customBtn = host.querySelectorAll("button").find((b) => b.textContent.trim() === "指定");
     assert.ok(autoBtn && autoBtn.classList.contains("is-active"), "✨ 自动 must be active by default");
+    assert.equal(autoBtn.getAttribute("aria-pressed"), "true", "active toggle pill must set aria-pressed=true");
     assert.ok(customBtn && !customBtn.classList.contains("is-active"), "指定 must be inactive by default");
+    assert.equal(customBtn.getAttribute("aria-pressed"), "false", "inactive toggle pill must set aria-pressed=false");
+    const ratio34 = host.querySelectorAll("button").find((b) => b.textContent.trim() === "3:4 竖漫");
+    const res1k = host.querySelectorAll("button").find((b) => b.textContent.trim() === "1K");
+    assert.equal(ratio34?.getAttribute("aria-pressed"), "true");
+    assert.equal(res1k?.getAttribute("aria-pressed"), "true");
     assert.equal(host.querySelector(".csb-stepper-val"), null, "stepper must be hidden in auto mode");
     assert.ok(host.querySelector(".csb-auto-page-hint")?.textContent.includes("约 6 页"), "auto mode must show compact hint");
 
@@ -882,6 +895,7 @@ test("renderComicStoryboard enables splitting for ephemeral-only cast and toggle
     customBtn.click();
     const customBtnAfter = host.querySelectorAll("button").find((b) => b.textContent.trim() === "指定");
     assert.ok(customBtnAfter && customBtnAfter.classList.contains("is-active"), "指定 must become active after click");
+    assert.equal(customBtnAfter.getAttribute("aria-pressed"), "true");
     const stepperVal = host.querySelector(".csb-stepper-val");
     assert.ok(stepperVal && stepperVal.textContent.includes("6 页"), "toggling 指定 must reveal − N 页 + stepper");
     const plusBtn = host.querySelectorAll("button").find((b) => b.textContent.trim() === "+");
@@ -892,4 +906,263 @@ test("renderComicStoryboard enables splitting for ephemeral-only cast and toggle
     dispose();
     globalThis.fetch = prevFetch;
   }
+});
+
+test("resolveAdoptedPageCountState and renderComicStoryboard restore custom vs auto batches accurately (#993)", async () => {
+  const { resolveAdoptedPageCountState } = storyboardMod;
+
+  // (a) Omitted imageCountAuto on legacy/custom batch -> custom, 5
+  assert.deepEqual(resolveAdoptedPageCountState({ imageCount: 5 }, 8), {
+    pageCountMode: "custom",
+    pageCount: 5,
+  });
+  // (b) Explicit imageCountAuto: false -> custom, 5
+  assert.deepEqual(resolveAdoptedPageCountState({ imageCountAuto: false, imageCount: 5 }, 8), {
+    pageCountMode: "custom",
+    pageCount: 5,
+  });
+  // (c) Explicit imageCountAuto: true -> auto, 8
+  assert.deepEqual(resolveAdoptedPageCountState({ imageCountAuto: true, imageCount: 8 }, 6), {
+    pageCountMode: "auto",
+    pageCount: 8,
+  });
+
+  // Live render restore when backend omits imageCountAuto on a custom 5-page batch
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url || "");
+    const payload = u.includes("/api/canvas/batch/batch_custom_5")
+      ? {
+          batch: {
+            id: "batch_custom_5",
+            status: "paused",
+            items: [
+              {
+                id: "draft_1",
+                status: "plan_ready",
+                imageCount: 5, // imageCountAuto intentionally omitted (Go omitempty / legacy)
+                planSlides: Array.from({ length: 5 }, (_, i) => ({ index: i, theme: `第${i + 1}镜画面`, layout: "SB-006" })),
+              },
+            ],
+          },
+          runs: {},
+          images: {},
+        }
+      : { items: [] };
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => "application/json" },
+      json: async () => payload,
+      text: async () => JSON.stringify(payload),
+    };
+  };
+
+  const host = globalThis.document.createElement("div");
+  let dispose = () => {};
+  try {
+    dispose = storyboardMod.renderComicStoryboard(host, {
+      projectDir: "D:/novels/restore-demo",
+      manifest: { title: "测试书", defaultStyleId: "018" },
+      chapterData: {
+        key: "001.md",
+        title: "第一章",
+        batchId: "batch_custom_5",
+        topicId: "draft_1",
+        adaptationText: "[画面] 守城老兵站在城门下。",
+      },
+      flatChapters: [{ key: "001.md", title: "第一章", batchId: "batch_custom_5" }],
+      assetKit: {
+        id: "kit_r",
+        characters: [{ id: "ch_s", name: "守城老兵", scope: "ephemeral", chapterKeys: ["001.md"], appearance: "号衣老兵" }],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 40));
+
+    const customBtn = host.querySelectorAll("button").find((b) => b.textContent.trim() === "指定");
+    const autoBtn = host.querySelectorAll("button").find((b) => b.textContent.trim() === "✨ 自动");
+    assert.ok(customBtn?.classList.contains("is-active"), "custom batch with omitted imageCountAuto must restore 指定 active");
+    assert.equal(autoBtn?.classList.contains("is-active"), false);
+    assert.equal(host.querySelector(".csb-stepper-val")?.textContent.trim(), "5 页");
+  } finally {
+    dispose();
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("switching from a 20-page chapter to an unestimated prose chapter never leaks 20 into quote or stepper (#993)", async () => {
+  const { estimateChapterAutoPages } = storyboardMod;
+
+  const longProse = "沙虫兽在荒漠之下翻涌，黄沙漫天飞舞，韩立御剑悬停半空观察局势。".repeat(160); // ~4800 chars
+  assert.deepEqual(estimateChapterAutoPages({ comicPages: 20, adaptationText: longProse }), {
+    pages: 20,
+    hasStructuredEstimate: true,
+  });
+  const proseEst = estimateChapterAutoPages({ comicPages: 0, adaptationText: longProse, adaptationFormat: "prose" });
+  assert.equal(proseEst.hasStructuredEstimate, false);
+  assert.ok(proseEst.pages >= 4 && proseEst.pages <= 12, `unestimated prose estimate must stay in 4..12, got ${proseEst.pages}`);
+  assert.notEqual(proseEst.pages, 20);
+  assert.deepEqual(estimateChapterAutoPages({ comicPages: 0, adaptationText: "" }), {
+    pages: 8,
+    hasStructuredEstimate: false,
+  });
+
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => "application/json" },
+    json: async () => ({ items: [] }),
+    text: async () => JSON.stringify({ items: [] }),
+  });
+
+  const host = globalThis.document.createElement("div");
+  let dispose1 = () => {};
+  let dispose2 = () => {};
+  try {
+    // Mount Chapter A with 20 structured pages
+    dispose1 = storyboardMod.renderComicStoryboard(host, {
+      projectDir: "D:/novels/switch-demo",
+      manifest: { title: "灵界篇", defaultStyleId: "018" },
+      chapterData: {
+        key: "1268.md",
+        title: "第一千二百六十八章",
+        comicPages: 20,
+        adaptationText: "[画面] 守门大汉站在城楼下。",
+      },
+      flatChapters: [
+        { key: "1268.md", title: "第一千二百六十八章" },
+        { key: "1270.md", title: "第一千二百七十章 沙虫兽" },
+      ],
+      assetKit: {
+        id: "kit_lj",
+        characters: [{ id: "ch_g", name: "守门大汉", scope: "ephemeral", chapterKeys: ["1268.md", "1270.md"], appearance: "高大汉子" }],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(host.querySelector(".csb-auto-page-hint")?.textContent.includes("约 20 页"));
+    dispose1();
+
+    // Switch to Chapter B (unestimated long prose, ~4800 chars)
+    dispose2 = storyboardMod.renderComicStoryboard(host, {
+      projectDir: "D:/novels/switch-demo",
+      manifest: { title: "灵界篇", defaultStyleId: "018" },
+      chapterData: {
+        key: "1270.md",
+        title: "第一千二百七十章 沙虫兽",
+        comicPages: 0,
+        adaptationFormat: "prose",
+        adaptationText: "守门大汉惊呼：" + longProse,
+      },
+      flatChapters: [
+        { key: "1268.md", title: "第一千二百六十八章" },
+        { key: "1270.md", title: "第一千二百七十章 沙虫兽" },
+      ],
+      assetKit: {
+        id: "kit_lj",
+        characters: [{ id: "ch_g", name: "守门大汉", scope: "ephemeral", chapterKeys: ["1268.md", "1270.md"], appearance: "高大汉子" }],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.equal(host.querySelector(".csb-auto-page-hint")?.textContent.trim(), "按剧本自适应");
+    const quoteText = host.querySelector(".csb-quote-badge")?.textContent || "";
+    assert.ok(quoteText.includes("按剧本自适应"), `quote badge must explain adaptive mode, got: ${quoteText}`);
+    assert.ok(!quoteText.includes("20 张"), `quote badge must NOT leak stale 20, got: ${quoteText}`);
+
+    const customBtn = host.querySelectorAll("button").find((b) => b.textContent.trim() === "指定");
+    customBtn.click();
+    const stepperText = host.querySelector(".csb-stepper-val")?.textContent.trim() || "";
+    assert.equal(stepperText, `${proseEst.pages} 页`, "switching to 指定 must seed from prose estimate, never stale 20");
+    assert.notEqual(stepperText, "20 页");
+  } finally {
+    dispose1();
+    dispose2();
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("prepareComicAssets validates every look on multi-look ephemeral characters and clears stale/unreadable secondary looks (#993)", async () => {
+  const { prepareComicAssets } = novelComicMod;
+
+  const cd = {
+    key: "002.md",
+    title: "第二章 驿站换装",
+    adaptationText: "[画面] 驿站伙计穿灰布短打招呼客人，随后夜雨降临，驿站伙计披上蓑衣提灯出门。",
+  };
+  const kit = {
+    id: "kit_multi_eph",
+    characters: [
+      {
+        id: "ch_innboy",
+        name: "驿站伙计",
+        scope: "ephemeral",
+        chapterKeys: ["002.md"],
+        looks: [
+          {
+            id: "lk_base",
+            label: "素模基准",
+            isBaseModel: true,
+            chapterKeys: ["002.md"],
+            refSpecs: [{ path: "D:/ok/base_model.png" }],
+          },
+          {
+            id: "lk_day",
+            label: "白日短打",
+            chapterKeys: ["002.md"],
+            appearance: "灰布短打的年轻伙计",
+            refSpecs: [{ path: "D:/ok/innboy_day.png" }],
+          },
+          {
+            id: "lk_rain_stale",
+            label: "雨夜蓑衣",
+            chapterKeys: ["002.md"],
+            needsUpdate: true,
+            appearance: "披着棕褐蓑衣的伙计",
+            refSpecs: [{ path: "D:/stale/innboy_rain.png" }],
+          },
+          {
+            id: "lk_night_broken",
+            label: "提灯夜巡",
+            chapterKeys: ["002.md"],
+            appearance: "手持油灯的伙计",
+            refSpecs: [{ path: "D:/broken/innboy_night.png" }],
+          },
+        ],
+      },
+    ],
+    props: [],
+    scenes: [],
+  };
+
+  const prep = await prepareComicAssets(cd, kit, async (p) => p !== "D:/broken/innboy_night.png");
+  assert.deepEqual(prep.missing, [], "multi-look ephemeral character must never block");
+  assert.equal(prep.characters.length, 1);
+  const innboy = prep.characters[0];
+  assert.ok(!innboy.looks.some((lk) => lk.id === "lk_base"), "base model look must be excluded");
+
+  const dayLook = innboy.looks.find((lk) => lk.id === "lk_day");
+  assert.deepEqual(dayLook?.refSpecs, [{ path: "D:/ok/innboy_day.png" }], "valid look #1 must retain refSpecs");
+
+  const staleLook = innboy.looks.find((lk) => lk.id === "lk_rain_stale");
+  if (staleLook) {
+    assert.deepEqual(staleLook.refSpecs, [], "stale secondary look must have refSpecs cleared");
+  }
+  const brokenLook = innboy.looks.find((lk) => lk.id === "lk_night_broken");
+  if (brokenLook) {
+    assert.deepEqual(brokenLook.refSpecs, [], "unreadable secondary look must have refSpecs cleared");
+  }
+
+  // Also test when chapterLooks returns all 3 non-base looks directly (no mentions hit)
+  const prepByChapterKey = await prepareComicAssets(
+    { key: "002.md", title: "第二章", adaptationText: "[画面] 驿站院内大雨倾盆。" },
+    kit,
+    async (p) => p !== "D:/broken/innboy_night.png"
+  );
+  assert.deepEqual(prepByChapterKey.missing, []);
+  const ch2 = prepByChapterKey.characters[0];
+  assert.equal(ch2.looks.length, 3);
+  assert.deepEqual(ch2.looks.find((l) => l.id === "lk_day").refSpecs, [{ path: "D:/ok/innboy_day.png" }]);
+  assert.deepEqual(ch2.looks.find((l) => l.id === "lk_rain_stale").refSpecs, []);
+  assert.deepEqual(ch2.looks.find((l) => l.id === "lk_night_broken").refSpecs, []);
 });

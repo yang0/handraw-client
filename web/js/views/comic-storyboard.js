@@ -53,6 +53,80 @@ function clampInt(val, min, max, fallback) {
 }
 
 /**
+ * Estimates a chapter's initial storyboard page count cleanly from its own structure or prose length,
+ * never leaking another chapter's count or capping unestimated prose at 20 (#993).
+ */
+export function estimateChapterAutoPages(chapterData) {
+  const explicitPages = Number(chapterData?.comicPages || 0);
+  if (Number.isFinite(explicitPages) && explicitPages > 0) {
+    return {
+      pages: clampInt(explicitPages, 1, 20, 7),
+      hasStructuredEstimate: true,
+    };
+  }
+  const raw = String(chapterData?.adaptationText || "").trim();
+  const format = String(chapterData?.adaptationFormat || "").trim().toLowerCase();
+  if (raw) {
+    const shots = raw.match(/^\s*\[画面\]/gm)?.length || 0;
+    if (shots > 0) {
+      return { pages: clampInt(shots, 1, 20, 7), hasStructuredEstimate: true };
+    }
+    const triBeats = raw.match(/^\s*[△▲]/gm)?.length || 0;
+    if (triBeats > 0) {
+      return { pages: clampInt(triBeats, 1, 20, 7), hasStructuredEstimate: true };
+    }
+    const mdScenes = raw.match(/^\s*##\s*(?:场|EP)\s*\d/gim)?.length || 0;
+    if (mdScenes > 0 && format !== "prose") {
+      const blocks = raw
+        .split(/\n\s*\n/)
+        .map((s) => s.trim())
+        .filter((s) => s && !/^#{1,3}\s|^人物[：:]|^场景[：:]|^\[(连续性|转场|画面文字)\]/.test(s)).length;
+      return {
+        pages: clampInt(Math.max(mdScenes, Math.ceil(blocks / 2)), 1, 20, 7),
+        hasStructuredEstimate: true,
+      };
+    }
+    const charLen = Array.from(raw).length;
+    return {
+      pages: clampInt(Math.round(charLen / 350), 4, 12, 8),
+      hasStructuredEstimate: false,
+    };
+  }
+  return { pages: 8, hasStructuredEstimate: false };
+}
+
+/**
+ * Restores pageCountMode & pageCount when adopting an existing batch item (#993).
+ * Auto items explicitly carry `imageCountAuto: true`; custom or legacy fixed-count items
+ * carry `imageCount > 0` without `imageCountAuto: true`.
+ */
+export function resolveAdoptedPageCountState(target, fallbackPageCount = 8) {
+  const fb = clampInt(fallbackPageCount, 1, 20, 8);
+  if (!target || typeof target !== "object") {
+    return { pageCountMode: "auto", pageCount: fb };
+  }
+  if (target.imageCountAuto === true) {
+    const synced = Array.isArray(target.planSlides) && target.planSlides.length > 0
+      ? target.planSlides.length
+      : (target.imageCount > 0 ? target.imageCount : fb);
+    return {
+      pageCountMode: "auto",
+      pageCount: clampInt(synced, 1, 20, fb),
+    };
+  }
+  if (target.imageCount > 0) {
+    return {
+      pageCountMode: "custom",
+      pageCount: clampInt(target.imageCount, 1, 20, fb),
+    };
+  }
+  return {
+    pageCountMode: "auto",
+    pageCount: clampInt(target.planSlides?.length || fb, 1, 20, fb),
+  };
+}
+
+/**
  * Deterministic stage badge & dot classifier shared by sidebar tree, overview table, and tests (#989).
  */
 export function getChapterStageBadge(ch) {
@@ -615,7 +689,9 @@ export function renderComicStoryboard(host, {
   }
 
   const curFlat = flatChapters.find((c) => c.key === chapterData.key) || null;
-  const initEstPages = chapterData.comicPages || comicEpisode(chapterData.adaptationText || "", chapterData.title || "", chapterData.adaptationFormat || "").imageCount || 7;
+  const chapterPageEst = estimateChapterAutoPages(chapterData);
+  const initEstPages = chapterPageEst.pages;
+  const hasStructuredEstimate = chapterPageEst.hasStructuredEstimate;
 
   const st = {
     kit: assetKit || null,
@@ -637,7 +713,7 @@ export function renderComicStoryboard(host, {
     customLayoutStrategy: null,
     lockedLayout: "SB-006",
     pageCountMode: "auto",
-    pageCount: clampInt(initEstPages, 1, 20, 7),
+    pageCount: clampInt(initEstPages, 1, 20, 8),
     ratio: "3:4",
     resolution: "1k",
     textModelRef: readModelPref("canvas", "text") || modRes?.sceneModels?.canvas || modRes?.defaultTextModel || "",
@@ -787,18 +863,9 @@ export function renderComicStoryboard(host, {
       } else {
         st.workingItem = JSON.parse(JSON.stringify(target));
       }
-      if (target.imageCountAuto === true) {
-        st.pageCountMode = "auto";
-        if (Array.isArray(target.planSlides) && target.planSlides.length > 0) {
-          st.pageCount = clampInt(target.planSlides.length, 1, 20, st.pageCount);
-        }
-      } else if (target.imageCountAuto === false && target.imageCount > 0) {
-        st.pageCountMode = "custom";
-        st.pageCount = clampInt(target.imageCount, 1, 20, st.pageCount);
-      } else {
-        st.pageCountMode = "auto";
-        st.pageCount = clampInt(target.planSlides?.length || target.imageCount || initEstPages, 1, 20, st.pageCount);
-      }
+      const adoptedPages = resolveAdoptedPageCountState(target, initEstPages);
+      st.pageCountMode = adoptedPages.pageCountMode;
+      st.pageCount = adoptedPages.pageCount;
     }
     const b = res.batch;
     if (b.formatStrategy) st.formatStrategy = b.formatStrategy;
@@ -932,31 +999,46 @@ export function renderComicStoryboard(host, {
 
   function getQuoteTargetCount() {
     const prog = countSlideProgress();
-    if (prog.total > 0) return { count: Math.max(1, prog.remaining), isAutoEst: false };
+    if (prog.total > 0) return { count: Math.max(1, prog.remaining), isAutoEst: false, isAdaptive: false };
     if (st.pageCountMode === "auto") {
-      return { count: clampInt(initEstPages, 1, 20, 7), isAutoEst: true };
+      return { count: clampInt(initEstPages, 1, 20, 8), isAutoEst: true, isAdaptive: !hasStructuredEstimate };
     }
-    return { count: st.pageCount, isAutoEst: false };
+    return { count: st.pageCount, isAutoEst: false, isAdaptive: false };
   }
 
   function formatQuoteText() {
-    const { count, isAutoEst } = getQuoteTargetCount();
+    const { count, isAutoEst, isAdaptive } = getQuoteTargetCount();
+    const adaptivePrefix = `自动页数 · 按剧本自适应（按实际出图计费，估约 ${count} 张`;
     if (!isSiteImageModelRef(st.imgModelRef)) {
+      if (isAutoEst && isAdaptive) return `${adaptivePrefix} · 自带接口）`;
       return isAutoEst ? `自动页数 · 约 ${count} 张` : `自带接口 · ${count} 张`;
     }
     if (!isLoggedIn()) {
+      if (isAutoEst && isAdaptive) return `${adaptivePrefix}）`;
       return isAutoEst ? `自动页数 · 约 ${count} 张` : `登录后可用免额 · ${count} 张`;
     }
     const q = st.quote;
-    if (!q) return isAutoEst ? `自动页数 · 约 ${count} 张` : `${st.resolution.toUpperCase()} · ${count} 张`;
+    if (!q) {
+      if (isAutoEst && isAdaptive) return `${adaptivePrefix}）`;
+      return isAutoEst ? `自动页数 · 约 ${count} 张` : `${st.resolution.toUpperCase()} · ${count} 张`;
+    }
     const disp = String(q.display || q.priceText || "").trim();
-    if (disp) return isAutoEst ? `自动页数 · 约 ${disp}` : disp;
+    if (disp) {
+      if (isAutoEst && isAdaptive) return `${adaptivePrefix} · ${disp}）`;
+      return isAutoEst ? `自动页数 · 约 ${disp}` : disp;
+    }
     const freeCnt = Number(q.freeCount ?? 0);
     const totalCents = Number(q.totalCents ?? 0);
     if (freeCnt > 0 && totalCents <= 0) {
+      if (isAutoEst && isAdaptive) return `${adaptivePrefix} · 免额抵扣）`;
       return isAutoEst ? `自动页数 · 约 ${count} 张（免额抵扣）` : `免额抵扣 ${count} 张`;
     }
     if (totalCents > 0) {
+      if (isAutoEst && isAdaptive) {
+        return freeCnt > 0
+          ? `${adaptivePrefix} · ${money(totalCents)}，免额 ${freeCnt} 张）`
+          : `${adaptivePrefix} · ${money(totalCents)}）`;
+      }
       if (isAutoEst) {
         return freeCnt > 0
           ? `自动页数 · 约 ${money(totalCents)}（免额 ${freeCnt} 张）`
@@ -966,6 +1048,7 @@ export function renderComicStoryboard(host, {
         ? `预计 ${money(totalCents)}（免额 ${freeCnt} 张）`
         : `预计 ${money(totalCents)}`;
     }
+    if (isAutoEst && isAdaptive) return `${adaptivePrefix}）`;
     return isAutoEst ? `自动页数 · 约 ${count} 张` : `${st.resolution.toUpperCase()} · ${count} 张`;
   }
 
@@ -1659,7 +1742,10 @@ export function renderComicStoryboard(host, {
           avatar,
           el("strong", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, ch.name || "未命名角色"),
           isTextRefEphemeral
-            ? el("span", { class: "csb-cast-look is-text-ref" }, "龙套·文字参考")
+            ? el("span", {
+                class: "csb-cast-look is-text-ref",
+                title: "龙套无需强制出图，将自动使用文字外貌参考参与分镜与生图",
+              }, "龙套·文字参考")
             : (activeLook?.label ? el("span", { class: "csb-cast-look" }, activeLook.label) : null)
         );
         chipsRow.appendChild(chip);
@@ -1711,7 +1797,7 @@ export function renderComicStoryboard(host, {
       if (readiness.characterFallbacks.length > 0) {
         const charNames = readiness.characterFallbacks.slice(0, 4).map((c) => c.name).filter(Boolean).join("、");
         const suffix = readiness.characterFallbacks.length > 4 ? ` 等 ${readiness.characterFallbacks.length} 人` : "";
-        infoParts.push(`龙套无需强制出图：「${charNames}${suffix}」将自动使用文字外貌参考参与拆分镜与生图。`);
+        infoParts.push(`龙套无需强制出图：「${charNames}${suffix}」将自动使用文字外貌参考参与分镜与生图。`);
       }
       if (readiness.sceneFallbacks.length > 0) {
         const sceneNames = readiness.sceneFallbacks.slice(0, 3).map((s) => s.name).filter(Boolean).join("、");
@@ -1787,6 +1873,7 @@ export function renderComicStoryboard(host, {
       el("button", {
         type: "button",
         class: "csb-pill-btn" + (st.pageCountMode === "auto" ? " is-active" : ""),
+        "aria-pressed": st.pageCountMode === "auto" ? "true" : "false",
         disabled: active,
         title: "默认由剧本结构或 AI 剧情节奏自动决定最合适的分镜页数",
         onClick: () => {
@@ -1799,6 +1886,7 @@ export function renderComicStoryboard(host, {
       el("button", {
         type: "button",
         class: "csb-pill-btn" + (st.pageCountMode === "custom" ? " is-active" : ""),
+        "aria-pressed": st.pageCountMode === "custom" ? "true" : "false",
         disabled: active,
         title: "手动指定分镜页数（1–20 页）",
         onClick: () => {
@@ -1810,8 +1898,8 @@ export function renderComicStoryboard(host, {
       }, "指定")
     );
     if (st.pageCountMode === "auto") {
-      const autoHint = Number(chapterData?.comicPages) > 0
-        ? `约 ${chapterData.comicPages} 页`
+      const autoHint = hasStructuredEstimate
+        ? `约 ${initEstPages} 页`
         : "按剧本自适应";
       pageCountGroup.appendChild(el("span", { class: "csb-auto-page-hint" }, autoHint));
     } else {
@@ -1823,7 +1911,7 @@ export function renderComicStoryboard(host, {
           disabled: active || st.pageCount <= 1,
           "aria-label": "减少页数",
           onClick: () => {
-            st.pageCount = clampInt(st.pageCount - 1, 1, 20, 7);
+            st.pageCount = clampInt(st.pageCount - 1, 1, 20, 8);
             paint();
             void refreshQuote();
           },
@@ -1835,7 +1923,7 @@ export function renderComicStoryboard(host, {
           disabled: active || st.pageCount >= 20,
           "aria-label": "增加页数",
           onClick: () => {
-            st.pageCount = clampInt(st.pageCount + 1, 1, 20, 7);
+            st.pageCount = clampInt(st.pageCount + 1, 1, 20, 8);
             paint();
             void refreshQuote();
           },
@@ -1848,6 +1936,7 @@ export function renderComicStoryboard(host, {
       ratioGroup.appendChild(el("button", {
         type: "button",
         class: "csb-pill-btn" + (st.ratio === val ? " is-active" : ""),
+        "aria-pressed": st.ratio === val ? "true" : "false",
         disabled: active,
         onClick: () => {
           st.ratio = val;
@@ -1861,6 +1950,7 @@ export function renderComicStoryboard(host, {
       resGroup.appendChild(el("button", {
         type: "button",
         class: "csb-pill-btn" + (st.resolution === val ? " is-active" : ""),
+        "aria-pressed": st.resolution === val ? "true" : "false",
         disabled: active,
         onClick: () => {
           st.resolution = val;
@@ -1987,11 +2077,13 @@ export function renderComicStoryboard(host, {
           el("button", {
             type: "button",
             class: "csb-pill-btn" + (st.viewMode === "grid" ? " is-active" : ""),
+            "aria-pressed": st.viewMode === "grid" ? "true" : "false",
             onClick: () => { st.viewMode = "grid"; paint(); },
           }, "⊞ 网格审校"),
           el("button", {
             type: "button",
             class: "csb-pill-btn" + (st.viewMode === "wide" ? " is-active" : ""),
+            "aria-pressed": st.viewMode === "wide" ? "true" : "false",
             onClick: () => { st.viewMode = "wide"; paint(); },
           }, "☰ 宽栏细编")
         );
