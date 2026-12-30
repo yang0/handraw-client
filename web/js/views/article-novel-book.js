@@ -247,27 +247,20 @@ export async function renderNovelBookDashboard(host, {
     if (paths?.[0]) onOpenChapter?.(paths[0]);
   }
 
-  async function handleTurnToComic(ch, idxInAll) {
+  async function handleTurnToComic(ch) {
     let chPath = ch.path;
     if (!ch.materialized || !chPath) {
       const paths = await extractRange({ indices: [ch.segmentIndex] });
       chPath = paths?.[0];
       if (!chPath) return;
     }
-    const prev = idxInAll > 0 ? st.chapters[idxInAll - 1] : null;
     await launchChapterToComic({
       ctx,
       chapterPath: chPath,
       chapterTitle: ch.title,
       bookDir,
-      bookTitle: st.meta.title || bookDir,
-      seq: ch.seq,
       assetKitId: st.meta.assetKitId || "",
       defaultStyleId: st.meta.defaultStyleId || "",
-      narrativePov: st.meta.narrativePov || "",
-      adaptStyle: st.meta.adaptStyle || "",
-      canvasId: ch.canvasId || "",
-      prevHandoffSummary: prev?.handoffSummary || "",
     });
   }
 
@@ -445,7 +438,7 @@ export async function renderNovelBookDashboard(host, {
           el("button", {
             type: "button",
             class: ch.canvasId ? "btn btn-sm" : "btn btn-sm btn-primary",
-            onClick: () => void handleTurnToComic(ch, idx),
+            onClick: () => void handleTurnToComic(ch),
           }, ch.canvasId ? "继续制作 →" : "🎨 转漫画")
         );
         listEl.appendChild(row);

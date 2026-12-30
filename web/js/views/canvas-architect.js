@@ -2211,8 +2211,8 @@ export function createCanvasArchitectController({
           ? `AI 无损整改：「${targetSavedDoc?.name || "已有画布"}」`
           : "你想在这张画布创建什么？");
     const subText = mode === "new"
-      ? "描述新想法、点选预置模板，或直接说「给之前做的小说画布接上视频节点」对已有画布进行无损升级。"
-      : "增补下游节点（如漫剧视频合成 / 参考图 / 文案）、调整比例或修改参数；确认预览后才增量应用，原有内容与出图 100% 保留。";
+      ? "描述新想法、点选预置模板，或直接说「帮我给已有商品画布补接文案与笔记节点」对已有画布进行无损升级。"
+      : "增补下游节点（如角色参考图 / 文案生成 / 图文笔记）、调整比例或修改参数；确认预览后才增量应用，原有内容与出图 100% 保留。";
 
     const headEl = el("header", { class: "pc-architect-head" },
       el("div", { class: "col", style: { gap: "3px", minWidth: "0", flex: "1" } },
@@ -2446,8 +2446,8 @@ export function createCanvasArchitectController({
       : (activeAttachment
           ? "口播稿已作为附件载入，直接说说你的想法（例如：做成 6 页小红书干货图文、温暖手绘风，回车发送）…"
           : (mode === "new"
-              ? "说说你想创建什么，或直接提整改需求（例如：之前我做了小说推文没接视频生成节点，现在想接上 / 做一套小红书图文）…"
-              : "告诉 AI 你想怎么改（例如：在后面接上漫剧视频合成节点 / 加一个角色参考图节点 / 把画幅改成 9:16）…"));
+              ? "说说你想创建什么，或直接提整改需求（例如：做一套 6 张电商详情页套图 / 对比 3 款手绘画风 / 做一套小红书图文）…"
+              : "告诉 AI 你想怎么改（例如：加一个角色参考图节点 / 补接文案与图文笔记节点 / 把画幅改成 9:16）…"));
 
     const inputTa = el("textarea", {
       class: "textarea pc-architect-input",
@@ -2460,7 +2460,8 @@ export function createCanvasArchitectController({
       state.architectDraft = inputTa.value;
     });
     inputTa.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === "Enter" && !ev.shiftKey) {
         ev.preventDefault();
         void submitUserTurn(inputTa.value);
       }

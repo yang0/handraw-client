@@ -11011,101 +11011,6 @@ export async function renderCanvas(host, ctx, params = {}) {
       return;
     }
     toast(`✓ 已载入「${chLabel}」（${useAdapt ? "改写稿" : "原作"}）到漫画画布`);
-  } else if (params?.fromArticleChapter && params.fromArticleChapter.chapterPath) {
-    const req = params.fromArticleChapter;
-    if (req.canvasId) {
-      const opened = await openCanvasDocById(req.canvasId);
-      if (opened) {
-        toast(`✓ 已续接章节画布：${req.chapterTitle || req.chapterPath}`);
-        hydrateLoadedCanvasRuntime();
-        return;
-      }
-    }
-    const [{ parseFrontmatterQuick }, fileRes, kitRes] = await Promise.all([
-      import("./article-novel-book.js"),
-      api("GET", `/api/article/vault/file?path=${encodeURIComponent(req.chapterPath)}`).catch(() => null),
-      req.assetKitId ? api("GET", `/api/asset-kits/${encodeURIComponent(req.assetKitId)}`).catch(() => null) : Promise.resolve(null),
-    ]);
-    const { body } = parseFrontmatterQuick(fileRes?.content || "");
-    const kit = kitRes?.kit || null;
-    const styleCode = String(req.defaultStyleId || kit?.defaultStyleId || "").trim();
-    const bookLabel = req.bookTitle || req.bookDir || "";
-    const chLabel = req.chapterTitle || req.chapterPath.split("/").pop().replace(/\.md$/i, "");
-    const srcNode = {
-      id: "novel_src1",
-      type: "novel_source",
-      title: "1. 剧本文稿与分集",
-      x: 36,
-      y: 52,
-      novelTitle: bookLabel || chLabel,
-      sliceLabel: chLabel,
-      chapterSeq: Number(req.seq) || 1,
-      novelText: body.trim(),
-      previousContext: String(req.prevHandoffSummary || "").trim(),
-      narrativePov: String(req.narrativePov || kit?.narrativePov || "third_limited"),
-      adaptStyle: String(req.adaptStyle || "faithful_cliffhanger"),
-      defaultImageCount: 7,
-      articleChapterPath: req.chapterPath,
-      articleBookDir: req.bookDir || "",
-      articleBookTitle: bookLabel,
-    };
-    const bibleNode = {
-      id: "novel_bible1",
-      type: "novel_bible",
-      title: "2. 资产定妆与设定",
-      x: 436,
-      y: 52,
-      novelTitle: bookLabel || chLabel,
-      style: styleCode,
-      narrativePov: srcNode.narrativePov,
-      assetKitId: kit?.id || req.assetKitId || "",
-      presetId: kit?.id || "",
-      eraSpec: kit?.eraSpec || "",
-      worldSummary: kit?.summary || "",
-      characters: Array.isArray(kit?.characters) ? JSON.parse(JSON.stringify(kit.characters)) : [],
-      props: Array.isArray(kit?.props) ? JSON.parse(JSON.stringify(kit.props)) : [],
-      scenes: Array.isArray(kit?.scenes) ? JSON.parse(JSON.stringify(kit.scenes)) : [],
-    };
-    const dirNode = {
-      id: "novel_dir1",
-      type: "novel_director",
-      title: "3. 漫画导演台",
-      x: 836,
-      y: 52,
-      formatStrategy: "hybrid_promo",
-      styleStrategy: "single",
-      style1: styleCode,
-      layout: "SB-002",
-      comicNarration: true,
-      comicBubble: true,
-      comicGraphicText: true,
-      ratio: "3:4",
-      gateMode: "plan_first",
-    };
-    state.docId = "";
-    state.name = bookLabel ? `${bookLabel} · ${chLabel}` : `漫画 · ${chLabel}`;
-    state.nameManual = false;
-    state.onboardingActive = false;
-    state.graph = {
-      nodes: [srcNode, bibleNode, dirNode],
-      edges: [
-        { id: "e_np1", from: "novel_src1", to: "novel_bible1" },
-        { id: "e_np2", from: "novel_src1", to: "novel_dir1" },
-        { id: "e_np3", from: "novel_bible1", to: "novel_dir1" },
-      ],
-    };
-    state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
-    renderWorkspace();
-    if (typeof focusNodeInViewport === "function") setTimeout(() => focusNodeInViewport("novel_src1"), 60);
-    await saveCanvas({ silent: true, auto: true });
-    if (state.docId) {
-      void api("POST", "/api/article/novel/sync-chapter-status", {
-        chapterPath: req.chapterPath,
-        canvasId: state.docId,
-        status: "planned",
-      }).catch(() => {});
-    }
-    toast(`✓ 已从文章载入「${chLabel}」到 3 节点漫画画布`);
   } else if (params?.fromTopicEditor && params.fromTopicEditor.title) {
     const req = params.fromTopicEditor;
     const isComic = Boolean(req.isComic);
@@ -11293,7 +11198,6 @@ export async function renderCanvas(host, ctx, params = {}) {
       const hay = `${tid} ${ttxt} ${title} ${clickBefore.join(" ")}`;
 
       const wantsNovel =
-        tid === "canvas.preset.novel_video" ||
         /漫剧|小说|有声漫|novel_video|novel_director|分镜审稿/.test(hay);
       const wantsSheetModal =
         tid === "canvas.sheet.ai_filename" ||
