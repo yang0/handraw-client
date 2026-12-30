@@ -257,6 +257,8 @@ func parseRetryAfter(header string, now time.Time) time.Duration {
 			return minMarketHostCooldownTTL
 		}
 		return d
+	} else if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(h, "-") {
+		return maxMarketHostCooldownTTL
 	}
 	if t, err := http.ParseTime(h); err == nil {
 		d := t.Sub(now)
@@ -282,13 +284,12 @@ func markMarketHostCooldownFor(rawURL string, d time.Duration) {
 	if d <= 0 {
 		d = marketHostCooldownTTL
 	}
+	until := marketNow().Add(d)
 	marketHostCoolMu.Lock()
-	marketHostCooldown[host] = marketNow().Add(d)
+	if prev, ok := marketHostCooldown[host]; !ok || until.After(prev) {
+		marketHostCooldown[host] = until
+	}
 	marketHostCoolMu.Unlock()
-}
-
-func markMarketHostCooldown(rawURL string) {
-	markMarketHostCooldownFor(rawURL, marketHostCooldownTTL)
 }
 
 func errMarketHostCoolingDown(rawURL string) error {
@@ -317,7 +318,7 @@ func normalizeGalleryMarketMirror(preferred string) string {
 }
 
 func galleryMirrorOrder(preferred string) []string {
-	base := []string{RuiCMirrorAtomGit, RuiCMirrorGitee, galleryMirrorJSDelivr, RuiCMirrorGitHub}
+	base := []string{RuiCMirrorAtomGit, RuiCMirrorGitee, galleryMirrorJSDelivr, galleryMirrorOfficial, RuiCMirrorGitHub}
 	pref := strings.ToLower(strings.TrimSpace(preferred))
 	if !isAllowedGalleryMirror(pref) || pref == RuiCMirrorAtomGit {
 		return base
@@ -611,7 +612,7 @@ func marketSourceCandidates(src MarketSource, preferredMirror string) []mirrorCa
 		var rest []string
 		for k := range src.Mirrors {
 			lk := strings.ToLower(strings.TrimSpace(k))
-			if !isAllowedGalleryMirror(lk) {
+			if !isAllowedGalleryMirror(lk) && lk != galleryMirrorOfficial {
 				rest = append(rest, k)
 			}
 		}
@@ -1272,7 +1273,7 @@ func candidateSourceURLs(src MarketGallerySource, mirror string) []string {
 		var rest []string
 		for k := range src.Mirrors {
 			lk := strings.ToLower(strings.TrimSpace(k))
-			if !isAllowedGalleryMirror(lk) {
+			if !isAllowedGalleryMirror(lk) && lk != galleryMirrorOfficial {
 				rest = append(rest, k)
 			}
 		}

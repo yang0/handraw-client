@@ -348,6 +348,7 @@ func TestParseRetryAfter(t *testing.T) {
 		{name: "delta seconds", header: " 120 ", want: 120 * time.Second},
 		{name: "max seconds", header: "300", want: 300 * time.Second},
 		{name: "above max clamped to 300s", header: "999", want: 300 * time.Second},
+		{name: "overflow huge integer clamped to 300s", header: "99999999999999999999999999", want: 300 * time.Second},
 		{name: "http date future", header: now.Truncate(time.Second).Add(46 * time.Second).Format(http.TimeFormat), want: 45*time.Second + 400*time.Millisecond},
 		{name: "http date sub-second clamped to 1s", header: now.Truncate(time.Second).Add(time.Second).Format(http.TimeFormat), want: time.Second},
 		{name: "http date above max clamped to 300s", header: now.Add(10 * time.Minute).UTC().Format(http.TimeFormat), want: 300 * time.Second},
@@ -426,8 +427,8 @@ func TestBuiltinFallbackGalleriesMirrorsMatchIndex(t *testing.T) {
 	cands := candidateSourceURLs(poses.Source, RuiCMirrorAtomGit)
 	wantCands := []string{
 		StandardRuiCRawBaseAtomGit + "ruic-poses.json?ref=main",
-		StandardRuiCRawBaseGitHub + "ruic-poses.json",
 		StandardRuiCPosesOfficialURL,
+		StandardRuiCRawBaseGitHub + "ruic-poses.json",
 	}
 	if !reflect.DeepEqual(cands, wantCands) {
 		t.Fatalf("ruic-poses candidateSourceURLs mismatch:\n got: %v\nwant: %v", cands, wantCands)

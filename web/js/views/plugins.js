@@ -25,11 +25,22 @@ const state = {
   busyIds: new Set(),
   installProgress: new Map(), // pluginName -> { stage, message, percent, mirror, startedAt, canceling }
   lastCheck: null, // { at, outdatedCount, plugins: [] }
+  marketLabelsById: new Map(), // installedId -> string[]
+  marketLabelsByPkg: new Map(), // package name -> string[]
   agentOpen: false,
 };
 
 let pluginsAgentPanel = null;
 let pluginsAgentHostCtx = { root: null, ctx: null, communityCount: 0, skillsCount: 0 };
+
+function rememberMarketPluginLabels(data) {
+  (data?.plugins || []).forEach((mp) => {
+    const labels = Array.isArray(mp?.labels) ? mp.labels.filter((x) => typeof x === "string") : null;
+    if (!labels) return;
+    if (mp.installedId) state.marketLabelsById.set(mp.installedId, labels);
+    if (mp.name) state.marketLabelsByPkg.set(mp.name, labels);
+  });
+}
 
 function formatElapsedShort(startedAt) {
   if (!startedAt) return "";
@@ -1376,6 +1387,7 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
     }
     try {
       marketData = await api("GET", url);
+      rememberMarketPluginLabels(marketData);
       if (stage.isConnected) paint();
     } catch (e) {
       if (!silent) {
@@ -1535,23 +1547,21 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
     getCachedApi("/api/plugins/market?mirror=atomgit") ||
     getCachedApi("/api/plugins/market?mirror=github") ||
     null;
-  const marketById = new Map();
-  const marketByPkg = new Map();
-  (cachedMarket?.plugins || []).forEach((mp) => {
-    if (mp?.installedId) marketById.set(mp.installedId, mp);
-    if (mp?.name) marketByPkg.set(mp.name, mp);
-  });
+  if (cachedMarket) rememberMarketPluginLabels(cachedMarket);
   const resolveOriginBadge = (c, instMeta) => {
-    const mp = marketById.get(c.id) || (instMeta?.package ? marketByPkg.get(instMeta.package) : null) || null;
-    const labels = Array.isArray(mp?.labels) ? mp.labels : [];
+    const labels =
+      state.marketLabelsById.get(c.id) ||
+      (instMeta?.package ? state.marketLabelsByPkg.get(instMeta.package) : null) ||
+      null;
+    const hasMarketEntry = Array.isArray(labels);
     const repoOrSrc = String(instMeta?.repoUrl || c.source || "").toLowerCase();
-    if (labels.includes("official")) {
+    if (hasMarketEntry && labels.includes("official")) {
       return { text: "官方维护", cls: "badge badge-accent", title: "由手绘风官方维护的扩展插件" };
     }
-    if (labels.includes("handraw-verified")) {
+    if (hasMarketEntry && labels.includes("handraw-verified")) {
       return { text: "实测兼容", cls: "badge badge-ok", title: "经手绘风实测兼容的扩展插件" };
     }
-    if (!mp && instMeta?.type !== "local" && /(?:github\.com|atomgit\.com|gitee\.com)\/(?:yang0|yang02010)\/(?:dsh-handraw-style|handraw-style|chatgpt2api-dsh)(?:\.git|\/|$)/.test(repoOrSrc)) {
+    if (!hasMarketEntry && instMeta?.type !== "local" && /(?:github\.com|atomgit\.com|gitee\.com)\/(?:yang0|yang02010)\/(?:dsh-handraw-style|handraw-style|chatgpt2api-dsh)(?:\.git|\/|$)/.test(repoOrSrc)) {
       return { text: "官方维护", cls: "badge badge-accent", title: "来自手绘风官方仓库的扩展插件" };
     }
     return {
@@ -1562,6 +1572,7 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
         : "社区或第三方插件，非官方内置模块",
     };
   };
+  const originBadgeEls = [];
 
   const listCard = el("div", { class: "pm-installed-list" });
   community.forEach((c) => {
@@ -1596,7 +1607,9 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
     if (c.version) badges.push(el("span", { class: "pm-ver mono" }, `v${c.version}`));
     if (commitShort) badges.push(el("span", { class: "pm-ver mono", title: `已安装提交 ${instMeta.commit}` }, commitShort));
     const origin = resolveOriginBadge(c, instMeta);
-    badges.push(el("span", { class: origin.cls, title: origin.title }, origin.text));
+    const originEl = el("span", { class: origin.cls, title: origin.title }, origin.text);
+    originBadgeEls.push({ el: originEl, c, instMeta });
+    badges.push(originEl);
 
     if (hasUpdate) {
       const label = ck.reason === "new_commits" ? "有新提交" : (ck.latestVersion ? `v${ck.latestVersion} 可更新` : "有更新");
@@ -1691,6 +1704,22 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
     ));
   });
   stage.appendChild(listCard);
+
+  if (!cachedMarket && state.marketLabelsById.size === 0 && state.marketLabelsByPkg.size === 0) {
+    void api("GET", `/api/plugins/market?mirror=${encodeURIComponent(state.mirror)}`)
+      .then((data) => {
+        rememberMarketPluginLabels(data);
+        if (!stage.isConnected) return;
+        for (const item of originBadgeEls) {
+          if (!item.el.isConnected) continue;
+          const next = resolveOriginBadge(item.c, item.instMeta);
+          item.el.className = next.cls;
+          item.el.textContent = next.text;
+          item.el.title = next.title;
+        }
+      })
+      .catch(() => {});
+  }
 
   const canCheckAny = community.some((c) => c.install?.type !== "local");
   const footLeft = el("span", { class: "muted", style: { fontSize: "12px" } },

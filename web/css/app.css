@@ -9039,7 +9039,8 @@ dialog.modal.modal-radar-settings .modal-body {
 .vr-wf-media .pp-hover-btn {
   padding: 4px 8px;
 }
-.vr-wf-media:hover .pp-card-hover-bar {
+.vr-wf-media:hover .pp-card-hover-bar,
+.vr-wf-media:focus-within .pp-card-hover-bar {
   opacity: 1;
   transform: translateY(0);
 }

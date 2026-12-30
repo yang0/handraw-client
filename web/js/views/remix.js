@@ -4080,7 +4080,7 @@ export async function renderRemix(root, ctx, params = {}) {
           pool.length > 6 &&
           skuCount > 0 &&
           mainCount > 0 &&
-          d.images.length >= mainCount + skuCount;
+          d.images.length === mainCount + skuCount + detailCount;
         if (canBalanceSku) {
           const filterBucket = (arr) => (hasSelection ? arr.filter((p) => d.selected.has(p)) : arr);
           const mainBucket = filterBucket(d.images.slice(0, mainCount));

@@ -5865,6 +5865,23 @@ export async function renderViral(root, ctx, params = {}) {
       el("div", { class: "vr-x-acts" },
         quickSaveBtn,
         el("div", { class: "vr-x-secondary-acts" },
+          isLongFormArticleForWorkbench(post) && !isVideoContentItem(post)
+            ? el("button", {
+                type: "button",
+                class: "vr-x-act-btn",
+                title: "导入到文章工作台改写",
+                onClick: (e) => {
+                  e.stopPropagation();
+                  openImportToArticleModal({
+                    ...post,
+                    title: String(post.title || "").trim() || "未命名长文",
+                    fullText: post.fullText || post.rawText || post.summary || "",
+                  }, {
+                    radarPost: post,
+                  });
+                },
+              }, "✍️ 改写")
+            : null,
           el("button", {
             type: "button",
             class: "vr-x-act-btn" + (hasRadarPostLocalContent(post) ? " is-saved" : ""),
@@ -6106,7 +6123,7 @@ export async function renderViral(root, ctx, params = {}) {
             e.stopPropagation();
             void toggleRadarPostIgnore(post, !post.isIgnored, card);
           },
-        }, post.isIgnored ? "↩ 恢复" : "🙈 忽略"),
+        }, post.isIgnored ? "↩ 恢复" : "🙈"),
         el("button", {
           type: "button",
           class: "vr-x-act-btn is-danger",
