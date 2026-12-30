@@ -122,8 +122,8 @@ func TestAuthWelcomeGateUIAndRoutes(t *testing.T) {
 		t.Fatalf("read web/js/app.js: %v", err)
 	}
 	appSrc := string(appRaw)
-	if !strings.Contains(appSrc, "if (!isLoggedIn()) {\n    await openAuthPromptModal({") &&
-		!strings.Contains(appSrc, "if (!isLoggedIn()) {\r\n    await openAuthPromptModal({") {
+	if !strings.Contains(appSrc, "if (!showedPrivacyGate && !isLoggedIn()) {\n    await openAuthPromptModal({") &&
+		!strings.Contains(appSrc, "if (!showedPrivacyGate && !isLoggedIn()) {\r\n    await openAuthPromptModal({") {
 		t.Fatalf("web/js/app.js must guide unauthenticated users to openAuthPromptModal on startup")
 	}
 
