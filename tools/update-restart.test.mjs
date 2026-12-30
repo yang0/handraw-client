@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   api,
   armUpdateRestartGuard,
+  bindPageLifecycleEvents,
   connectEvents,
   disconnectEvents,
   onEvent,
@@ -26,11 +27,11 @@ function createFakeEventTarget() {
       if (!list) return;
       map.set(type, list.filter((item) => item.fn !== fn));
     },
-    dispatchEvent(type) {
+    dispatchEvent(type, extra = {}) {
       const list = (map.get(type) || []).slice();
       for (const item of list) {
         if (item.once) this.removeEventListener(type, item.fn);
-        item.fn({ type });
+        item.fn({ type, ...extra });
       }
     },
     listenerCount(type) {
@@ -294,24 +295,87 @@ test("armUpdateRestartGuard recovers on stall and cancels cleanly on pagehide/be
   }
 });
 
-test("app.js and settings.js wire disconnectEvents, 12s apply timeout, and 8s post-apply recovery (#995)", () => {
+test("bindPageLifecycleEvents keeps SSE alive on beforeunload, disconnects on pagehide, and reconnects on BFCache pageshow (#995)", () => {
+  const origEventSource = globalThis.EventSource;
+  const origDocument = globalThis.document;
+  const origWindow = globalThis.window;
+
+  const created = [];
+  class FakeEventSource {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      this.closed = false;
+      this.onopen = null;
+      this.onmessage = null;
+      this.onerror = null;
+      created.push(this);
+    }
+    close() {
+      this.closed = true;
+      this.readyState = 2;
+    }
+  }
+
+  const fakeWin = createFakeEventTarget();
+  globalThis.EventSource = FakeEventSource;
+  globalThis.document = { readyState: "complete", cookie: "" };
+  globalThis.window = fakeWin;
+  setToken("tok-bfcache-995");
+
+  const unbind = bindPageLifecycleEvents(fakeWin);
+  try {
+    connectEvents();
+    assert.equal(created.length, 1);
+    assert.equal(created[0].closed, false);
+
+    // 1. beforeunload must NOT tear down SSE (in case unload is canceled).
+    fakeWin.dispatchEvent("beforeunload");
+    assert.equal(created[0].closed, false);
+
+    // 2. pagehide cleanly disconnects SSE.
+    fakeWin.dispatchEvent("pagehide");
+    assert.equal(created[0].closed, true);
+
+    // 3. pageshow with persisted=false does not spuriously spawn a new EventSource.
+    fakeWin.dispatchEvent("pageshow", { persisted: false });
+    assert.equal(created.length, 1);
+
+    // 4. BFCache restore (pageshow with persisted=true) reconnects SSE cleanly.
+    fakeWin.dispatchEvent("pageshow", { persisted: true });
+    assert.equal(created.length, 2);
+    assert.equal(created[1].closed, false);
+  } finally {
+    unbind();
+    disconnectEvents();
+    globalThis.EventSource = origEventSource;
+    globalThis.document = origDocument;
+    globalThis.window = origWindow;
+  }
+});
+
+test("app.js and settings.js wire disconnectEvents, 12s apply timeout, direct restart retry, and 8s post-apply recovery (#995)", () => {
   const appSrc = fs.readFileSync(path.join(ROOT, "web/js/app.js"), "utf8");
   const settingsSrc = fs.readFileSync(path.join(ROOT, "web/js/views/settings.js"), "utf8");
 
-  // app.js imports and wires disconnectEvents + timeoutMs + recovery guard
+  // app.js imports and wires disconnectEvents + timeoutMs + direct restart retry + recovery guard
   assert.match(appSrc, /import\s*\{[^}]*\bdisconnectEvents\b[^}]*\}\s*from\s*"\.\/api\.js"/);
   assert.match(appSrc, /import\s*\{[^}]*\barmUpdateRestartGuard\b[^}]*\}\s*from\s*"\.\/api\.js"/);
   assert.match(appSrc, /disconnectEvents\(\);\s*[\r\n]+\s*await api\("POST", "\/api\/update\/apply", undefined, \{ timeoutMs: 12000 \}\);/);
   assert.doesNotMatch(appSrc, /api\("POST",\s*"\/api\/update\/apply"\)/, "app.js must not call /api/update/apply without timeoutMs");
-  assert.match(appSrc, /armUpdateRestartGuard\(\(\) => \{[\s\S]*?updatingNow = false;[\s\S]*?connectEvents\(\);[\s\S]*?重启未完成，点击重试[\s\S]*?自动重启耗时较长，可点击右上角重试，或手动关闭软件后自动完成升级[\s\S]*?\}, 8000\);/);
+  assert.match(appSrc, /armUpdateRestartGuard\(\(\) => \{[\s\S]*?updatingNow = false;[\s\S]*?pendingRestartRetry = true;[\s\S]*?updateFeedbackHold = true;[\s\S]*?connectEvents\(\);[\s\S]*?重启未完成，点击重试[\s\S]*?自动重启耗时较长，请点右上角重试或手动重启软件[\s\S]*?\}, 8000\);/);
+  assert.match(appSrc, /if \(shouldRetryRestartDirectly\) \{\s*[\r\n]+\s*await triggerApplyRestart\(\);\s*[\r\n]+\s*return;/);
   assert.match(appSrc, /if \(sseDisconnectedForApply\) \{\s*[\r\n]+\s*connectEvents\(\);/);
+  assert.match(appSrc, /toast\(e\?\.message \|\| "重启升级失败，请稍后重试", \{ type: "error" \}\);/);
 
-  // settings.js imports and wires disconnectEvents + timeoutMs + recovery guard
+  // settings.js imports and wires disconnectEvents + timeoutMs + pendingRestartRetry + consistent copy + punctuation
   assert.match(settingsSrc, /import\s*\{[^}]*\bconnectEvents\b[^}]*\}\s*from\s*"\.\.\/api\.js"/);
   assert.match(settingsSrc, /import\s*\{[^}]*\bdisconnectEvents\b[^}]*\}\s*from\s*"\.\.\/api\.js"/);
   assert.match(settingsSrc, /import\s*\{[^}]*\barmUpdateRestartGuard\b[^}]*\}\s*from\s*"\.\.\/api\.js"/);
   assert.match(settingsSrc, /disconnectEvents\(\);[\s\S]{0,120}await api\("POST", "\/api\/update\/apply", undefined, \{ timeoutMs: 12000 \}\);/);
   assert.doesNotMatch(settingsSrc, /api\("POST",\s*"\/api\/update\/apply"\)/, "settings.js must not call /api/update/apply without timeoutMs");
-  assert.match(settingsSrc, /armUpdateRestartGuard\(\(\) => \{[\s\S]*?connectEvents\(\);[\s\S]*?立即重启并应用升级[\s\S]*?btn\.disabled = false;[\s\S]*?toast\([\s\S]*?\}, 8000\);/);
+  assert.match(settingsSrc, /armUpdateRestartGuard\(\(\) => \{[\s\S]*?pendingRestartRetry = true;[\s\S]*?connectEvents\(\);[\s\S]*?重启完成升级[\s\S]*?btn\.disabled = false;[\s\S]*?toast\([\s\S]*?\}, 8000\);/);
+  assert.match(settingsSrc, /const isReady = \(Boolean\(curUpdState\.ready\) \|\| pendingRestartRetry\) && !isDownloading;/);
   assert.match(settingsSrc, /catch \(e\) \{[\s\S]{0,120}connectEvents\(\);/);
+  assert.match(settingsSrc, /formattedUpdError = \/\[。！？\.!\?\]\$\/\.test\(activeUpdError\.trim\(\)\)/);
 });

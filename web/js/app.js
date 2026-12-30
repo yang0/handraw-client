@@ -2050,6 +2050,7 @@ async function start() {
   }
 
   let cancelUpdateRestartGuard = null;
+  let pendingRestartRetry = false;
   function clearUpdateRestartGuard() {
     if (typeof cancelUpdateRestartGuard === "function") {
       try { cancelUpdateRestartGuard(); } catch {}
@@ -2060,6 +2061,8 @@ async function start() {
   async function runImmediateUpdate() {
     if (updatingNow) return;
     const updBtn = document.getElementById("btn-update");
+    const shouldRetryRestartDirectly = pendingRestartRetry;
+    pendingRestartRetry = false;
     clearTimeout(updateFeedbackTimer);
     clearUpdateRestartGuard();
     updateFeedbackHold = false;
@@ -2067,7 +2070,7 @@ async function start() {
     let sseDisconnectedForApply = false;
     if (updBtn) {
       updBtn.classList.remove("hidden");
-      setTopbarUpdateBtn("busy", "准备更新…", 6, "正在检查并执行更新");
+      setTopbarUpdateBtn("busy", shouldRetryRestartDirectly ? "正在重启…" : "准备更新…", shouldRetryRestartDirectly ? 100 : 6, shouldRetryRestartDirectly ? "正在应用新版本并重启客户端" : "正在检查并执行更新");
     }
     const triggerApplyRestart = async () => {
       setTopbarUpdateBtn("busy", "正在重启…", 100, "正在应用新版本并重启客户端");
@@ -2079,17 +2082,22 @@ async function start() {
       cancelUpdateRestartGuard = armUpdateRestartGuard(() => {
         cancelUpdateRestartGuard = null;
         updatingNow = false;
-        updateFeedbackHold = false;
+        pendingRestartRetry = true;
+        updateFeedbackHold = true;
         connectEvents();
         const btn = document.getElementById("btn-update");
         if (btn) {
           btn.classList.remove("hidden");
-          setTopbarUpdateBtn("error", "重启未完成，点击重试", 100, "自动重启耗时较长，可点击右上角重试，或手动关闭软件后自动完成升级");
+          setTopbarUpdateBtn("error", "重启未完成，点击重试", 100, "自动重启耗时较长，请点右上角重试或手动重启软件");
         }
-        toast("自动重启耗时较长，可点击右上角重试，或手动关闭软件后自动完成升级");
+        toast("自动重启耗时较长，请点右上角重试或手动重启软件");
       }, 8000);
     };
     try {
+      if (shouldRetryRestartDirectly) {
+        await triggerApplyRestart();
+        return;
+      }
       const st = await api("GET", "/api/update", undefined, { noCache: true }).catch(() => latestUpdateStatus || {});
       let didResourceUpdate = false;
       if (st.resourceNew) {
@@ -2145,6 +2153,7 @@ async function start() {
       updatingNow = false;
       updateFeedbackHold = true;
       setTopbarUpdateBtn("error", "更新失败，点击重试", 0, e?.message || "更新失败，点击重试");
+      toast(e?.message || "重启升级失败，请稍后重试", { type: "error" });
       updateFeedbackTimer = setTimeout(async () => {
         updateFeedbackHold = false;
         await refreshTopbar();

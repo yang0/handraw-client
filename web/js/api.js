@@ -453,9 +453,28 @@ const EXPECTED_5XX_CODES = new Set([
 ]);
 
 let isPageUnloading = false;
+export function bindPageLifecycleEvents(target = typeof window !== "undefined" ? window : null) {
+  if (!target || typeof target.addEventListener !== "function") return () => {};
+  const onBeforeUnload = () => { isPageUnloading = true; };
+  const onPageHide = () => {
+    isPageUnloading = true;
+    disconnectEvents();
+  };
+  const onPageShow = (e) => {
+    isPageUnloading = false;
+    if (e && e.persisted) connectEvents();
+  };
+  target.addEventListener("beforeunload", onBeforeUnload);
+  target.addEventListener("pagehide", onPageHide);
+  target.addEventListener("pageshow", onPageShow);
+  return () => {
+    target.removeEventListener("beforeunload", onBeforeUnload);
+    target.removeEventListener("pagehide", onPageHide);
+    target.removeEventListener("pageshow", onPageShow);
+  };
+}
 if (typeof window !== "undefined") {
-  window.addEventListener("beforeunload", () => { isPageUnloading = true; disconnectEvents(); });
-  window.addEventListener("pagehide", () => { isPageUnloading = true; disconnectEvents(); });
+  bindPageLifecycleEvents(window);
 }
 
 export async function api(method, path, body, opts = {}) {

@@ -2333,6 +2333,7 @@ export async function renderSettings(root, ctx, params = {}) {
   }
 
   let cancelApplyRecovery = null;
+  let pendingRestartRetry = false;
   function clearApplyRecovery() {
     if (typeof cancelApplyRecovery === "function") {
       try { cancelApplyRecovery(); } catch {}
@@ -2355,10 +2356,11 @@ export async function renderSettings(root, ctx, params = {}) {
           await api("POST", "/api/update/apply", undefined, { timeoutMs: 12000 });
           cancelApplyRecovery = armUpdateRestartGuard(() => {
             cancelApplyRecovery = null;
+            pendingRestartRetry = true;
             connectEvents();
-            setInlineActionBtn(btn, "idle", "立即重启并应用升级", 0, "自动重启耗时较长，可点击重试，或手动关闭软件后自动完成升级");
+            setInlineActionBtn(btn, "idle", "重启完成升级", 0, "自动重启耗时较长，请点击重试或手动重启软件");
             btn.disabled = false;
-            toast("自动重启耗时较长，可点击按钮重试，或手动关闭软件后自动完成升级");
+            toast("自动重启耗时较长，请点击按钮重试或手动重启软件");
           }, 8000);
         } catch (e) {
           clearApplyRecovery();
@@ -2382,7 +2384,8 @@ export async function renderSettings(root, ctx, params = {}) {
   function renderUpdateDynamic(st) {
     curUpdState = { ...curUpdState, ...(st || {}) };
     const isDownloading = Boolean(curUpdState.downloading);
-    const isReady = Boolean(curUpdState.ready) && !isDownloading;
+    if (isDownloading) pendingRestartRetry = false;
+    const isReady = (Boolean(curUpdState.ready) || pendingRestartRetry) && !isDownloading;
     const isAvailable = Boolean(curUpdState.available);
     const pct = Math.max(0, Math.min(100, Number(curUpdState.progress || 0)));
     const latestTag = curUpdState.latest ? `v${String(curUpdState.latest).replace(/^v/i, "")}` : "新版本";
@@ -2443,17 +2446,19 @@ export async function renderSettings(root, ctx, params = {}) {
       );
     } else if (activeUpdError) {
       const diagText = buildUpdDiagnostic(activeUpdError);
+      const formattedUpdError = /[。！？.!?]$/.test(activeUpdError.trim()) ? activeUpdError.trim() : `${activeUpdError.trim()}。`;
       const forumUrl = `${String(accRes?.siteBase || "https://handraw-style.com").replace(/\/+$/, "")}/forum/`;
       const downloadUrl = `${String(accRes?.siteBase || "https://handraw-style.com").replace(/\/+$/, "")}/download`;
       updBannerSlot.appendChild(
         el("div", { class: "update-auto-banner", style: { borderColor: "color-mix(in srgb, var(--accent) 45%, var(--line))", background: "color-mix(in srgb, var(--accent) 6%, var(--surface))", flexDirection: "column", alignItems: "flex-start", gap: "8px" } },
-          el("span", { style: { color: "var(--accent)", fontWeight: 600, wordBreak: "break-word" } }, `升级失败原因：${activeUpdError}`),
+          el("span", { style: { color: "var(--accent)", fontWeight: 600, wordBreak: "break-word" } }, `升级失败原因：${formattedUpdError}`),
           el("span", { class: "muted", style: { fontSize: "12px" } }, "可先重试或前往官网手动覆盖安装；如仍无法解决，请扫码加微信群联系群主或在官网论坛留言。"),
           el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } },
             el("button", {
               type: "button",
               class: "btn btn-sm",
               onClick: async () => {
+                pendingRestartRetry = false;
                 lastApplyError = "";
                 try {
                   await api("POST", "/api/update/download");
