@@ -14,7 +14,11 @@ import {
   showModal,
   toast,
 } from "../api.js";
-import { maybeHandleGenerationPermissionError, preflightGeneratePermissions } from "../economy.js";
+import {
+  maybeHandleGenerationPermissionError,
+  parseEconomy,
+  preflightGeneratePermissions,
+} from "../economy.js";
 import { saveImageFile } from "../image-context-menu.js";
 import { openMediaLightbox } from "../lightbox.js";
 import { openPublishModal } from "./publish-modal.js";
@@ -607,6 +611,102 @@ function clonePresetSlots(presetId = "classic") {
   }));
 }
 
+/**
+ * Formats an N-image quote badge cleanly even when the remote site quote endpoint
+ * prices a single unit item (quotedCount < count) (#994).
+ */
+export function formatWallpaperQuoteLabel(quoteRes, { count = 1, resolution = "2k", economy = null, modelRef = "" } = {}) {
+  const n = Math.max(1, Math.round(Number(count) || 1));
+  const resKey = normalizeResolutionTier(resolution).toUpperCase();
+  if (!quoteRes || typeof quoteRes !== "object") {
+    return { text: `${n} 张 · ${resKey}`, isFree: false };
+  }
+  if (quoteRes.source === "provider") {
+    const total = Number(quoteRes.totalCents || 0);
+    return {
+      text: total > 0 ? `自有接口 · 预计 ${money(total)}` : "自有接口直连",
+      isFree: false,
+    };
+  }
+
+  let raw = quoteRes.raw;
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      raw = null;
+    }
+  }
+
+  let quotedCount = Number(raw?.count || 0);
+  if (!quotedCount && Array.isArray(raw?.items) && raw.items.length > 0) {
+    quotedCount = raw.items.reduce((sum, it) => sum + Math.max(1, Number(it?.count || 1)), 0);
+  }
+  if (!quotedCount) {
+    const fc = Number(quoteRes.freeCount || 0);
+    const tc = Number(quoteRes.totalCents || 0);
+    if (fc > 0 || tc > 0) quotedCount = Math.max(1, fc);
+  }
+
+  const rawTotalCents = Math.max(0, Number(quoteRes.totalCents || 0));
+  const rawFreeCount = Math.max(0, Number(quoteRes.freeCount || 0));
+
+  let effFree = rawFreeCount;
+  let effTotalCents = rawTotalCents;
+
+  if (quotedCount > 0 && quotedCount < n) {
+    // Site quote returned fewer items than requested (typically 1 unit item). Scale cleanly using live economy quota + unit price.
+    const tier = Array.isArray(economy?.quotaTiers)
+      ? economy.quotaTiers.find((q) => String(q?.resolution || "").toUpperCase() === resKey)
+      : null;
+    const freeAvail = tier ? Math.max(0, Number(tier.remaining || 0)) : (rawFreeCount > 0 && resKey === "1K" ? n : rawFreeCount);
+    effFree = (rawFreeCount > 0 || (resKey === "1K" && freeAvail > 0)) ? Math.min(n, freeAvail) : 0;
+    const paidNeeded = Math.max(0, n - effFree);
+
+    let unitCents = 0;
+    const paidInQuote = Math.max(0, quotedCount - Math.min(quotedCount, rawFreeCount));
+    if (rawTotalCents > 0 && paidInQuote > 0) {
+      unitCents = Math.round(rawTotalCents / paidInQuote);
+    } else {
+      const fromRaw = Number(
+        raw?.unitCents ??
+        raw?.priceCents ??
+        raw?.items?.[0]?.unitCents ??
+        raw?.items?.[0]?.priceCents ??
+        0
+      );
+      if (fromRaw > 0) {
+        unitCents = Math.round(fromRaw);
+      } else if (Array.isArray(economy?.specs)) {
+        const cleanModel = String(modelRef || "").replace(/^site:/, "").trim().toLowerCase();
+        const spec = economy.specs.find(
+          (sp) =>
+            (!cleanModel || String(sp?.model || sp?.id || "").toLowerCase() === cleanModel) &&
+            String(sp?.resolution || "").toUpperCase() === resKey
+        );
+        if (spec && Number(spec.priceCents || 0) > 0) {
+          unitCents = Math.round(Number(spec.priceCents));
+        }
+      }
+    }
+    effTotalCents = paidNeeded * unitCents;
+  }
+
+  if (effFree >= n && effTotalCents === 0) {
+    return { text: `免额抵扣 ${n} 张`, isFree: true };
+  }
+  if (effFree > 0 && effTotalCents > 0) {
+    return { text: `免额 ${effFree} 张 + 预计 ${money(effTotalCents)}`, isFree: false };
+  }
+  if (effTotalCents > 0) {
+    return { text: n > 1 ? `预计 ${money(effTotalCents)}（${n} 张）` : `预计 ${money(effTotalCents)}`, isFree: false };
+  }
+  if (effFree > 0) {
+    return { text: `免额抵扣 ${effFree} 张`, isFree: true };
+  }
+  return { text: `${n} 张 · ${resKey}`, isFree: false };
+}
+
 function createInitialSuiteState() {
   return {
     docId: "",
@@ -619,6 +719,7 @@ function createInitialSuiteState() {
     sampleResolution: "1k",
     samples: [], // { imageId, runId, status, path, thumb, error }
     masterImagePath: "",
+    masterSampleImageId: "",
     masterSource: "", // "sample" | "local"
     packPresetId: "classic",
     activeTemplateId: "",
@@ -830,10 +931,14 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
   let modRes = {};
   let savedSuites = [];
   let savedTemplates = [];
+  let economyState = null;
   let disposed = false;
   let saveTimer = null;
   let saveStateText = "";
   let savingNow = false;
+  let pendingSave = false;
+  let activeSavePromise = null;
+  let suiteEpoch = 0;
   let sampleSubmitting = false;
   let batchSubmitting = false;
   let aiMockupSubmitting = false;
@@ -914,6 +1019,7 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
         error: s.error || "",
       })),
       masterImagePath: st.masterImagePath,
+      masterSampleImageId: st.masterSampleImageId || "",
       masterSource: st.masterSource,
       packPresetId: st.packPresetId,
       activeTemplateId: st.activeTemplateId,
@@ -980,32 +1086,46 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
   }
 
   async function saveSuiteNow({ silent = true } = {}) {
-    if (disposed || savingNow) return;
+    if (disposed) return;
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
     }
-    savingNow = true;
-    try {
-      const targetId = st.docId || "new";
-      const res = await api("PUT", `/api/docs/wallpaper_suite/${encodeURIComponent(targetId)}`, {
-        name: String(st.suiteName || "我的壁纸五件套").trim() || "我的壁纸五件套",
-        data: serializeSuiteForSave(),
-      });
-      if (res?.doc?.id) {
-        st.docId = res.doc.id;
-        const idx = savedSuites.findIndex((d) => d.id === res.doc.id);
-        if (idx >= 0) savedSuites[idx] = res.doc;
-        else savedSuites.unshift(res.doc);
-      }
-      saveStateText = "已自动保存";
-      updateSaveIndicatorOnly();
-      if (!silent) inkFeedback("已保存当前壁纸套装");
-    } catch {
-      saveStateText = "";
-    } finally {
-      savingNow = false;
+    if (savingNow) {
+      pendingSave = true;
+      return activeSavePromise;
     }
+    savingNow = true;
+    const myEpoch = suiteEpoch;
+    const runSave = (async () => {
+      try {
+        const targetId = st.docId || "new";
+        const res = await api("PUT", `/api/docs/wallpaper_suite/${encodeURIComponent(targetId)}`, {
+          name: String(st.suiteName || "我的壁纸五件套").trim() || "我的壁纸五件套",
+          data: serializeSuiteForSave(),
+        });
+        if (myEpoch === suiteEpoch && res?.doc?.id) {
+          st.docId = res.doc.id;
+          const idx = savedSuites.findIndex((d) => d.id === res.doc.id);
+          if (idx >= 0) savedSuites[idx] = res.doc;
+          else savedSuites.unshift(res.doc);
+          saveStateText = "已自动保存";
+          updateSaveIndicatorOnly();
+          if (!silent) inkFeedback("已保存当前壁纸套装");
+        }
+      } catch {
+        if (myEpoch === suiteEpoch) saveStateText = "";
+      } finally {
+        savingNow = false;
+        activeSavePromise = null;
+      }
+      if (pendingSave && !disposed) {
+        pendingSave = false;
+        await saveSuiteNow({ silent: true });
+      }
+    })();
+    activeSavePromise = runSave;
+    return runSave;
   }
 
   function scheduleSave(delayMs = 800) {
@@ -1022,17 +1142,15 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
     if (node) node.textContent = saveStateText;
   }
 
-  function formatQuoteLabel(res, count) {
-    if (!res) return "";
-    if (res.source === "provider") {
-      return res.totalCents > 0 ? `自有接口 · 预计 ${money(res.totalCents)}` : "自有接口直连";
+  async function refreshEconomyState() {
+    if (!isLoggedIn()) {
+      economyState = null;
+      return;
     }
-    const freeCnt = Number(res.freeCount || 0);
-    const totalCents = Number(res.totalCents || 0);
-    if (freeCnt >= count && totalCents === 0) return `免额抵扣 ${count} 张`;
-    if (freeCnt > 0 && totalCents > 0) return `免额 ${freeCnt} 张 + 预计 ${money(totalCents)}`;
-    if (totalCents > 0) return `预计 ${money(totalCents)}`;
-    return freeCnt > 0 ? `免额抵扣 ${freeCnt} 张` : "预计 ¥0.00";
+    try {
+      const bal = await api("GET", "/api/account/balance", null, { skipAuthGate: true });
+      if (!disposed) economyState = parseEconomy({ ...bal, loggedIn: true });
+    } catch {}
   }
 
   async function refreshStep1Quote() {
@@ -1052,8 +1170,14 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
         count,
       }, { skipAuthGate: true });
       if (disposed || mySeq !== quoteStep1Seq) return;
-      quoteStep1Text = formatQuoteLabel(res, count);
-      quoteStep1Free = Number(res?.totalCents || 0) === 0 && Number(res?.freeCount || 0) > 0;
+      const formatted = formatWallpaperQuoteLabel(res, {
+        count,
+        resolution: st.sampleResolution || "1k",
+        economy: economyState,
+        modelRef: st.modelRef,
+      });
+      quoteStep1Text = formatted.text;
+      quoteStep1Free = formatted.isFree;
       updateQuoteBadges();
     } catch {
       if (disposed || mySeq !== quoteStep1Seq) return;
@@ -1086,8 +1210,14 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
         count,
       }, { skipAuthGate: true });
       if (disposed || mySeq !== quoteStep2Seq) return;
-      quoteStep2Text = formatQuoteLabel(res, count);
-      quoteStep2Free = Number(res?.totalCents || 0) === 0 && Number(res?.freeCount || 0) > 0;
+      const formatted = formatWallpaperQuoteLabel(res, {
+        count,
+        resolution: st.finalResolution || "2k",
+        economy: economyState,
+        modelRef: st.modelRef,
+      });
+      quoteStep2Text = formatted.text;
+      quoteStep2Free = formatted.isFree;
       updateQuoteBadges();
     } catch {
       if (disposed || mySeq !== quoteStep2Seq) return;
@@ -1174,23 +1304,30 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
     }
   }
 
-  function lockMasterImage(imagePath, source = "sample", { scrollToStep2 = true } = {}) {
+  function lockMasterImage(imagePath, source = "sample", { scrollToStep2 = true, sampleImageId = "" } = {}) {
     const cleanPath = String(imagePath || "").trim();
     if (!cleanPath) return;
     st.masterImagePath = cleanPath;
+    st.masterSampleImageId = source === "sample" ? String(sampleImageId || "") : "";
     st.masterSource = source;
     st.activeStep = 2;
     scheduleSave(300);
     renderAll();
     void refreshStep2Quote();
     inkFeedback("已锁定定稿主图，可一键出五件套");
+    if (source === "local" || !st.mockupPath || doneSlots().length === 0) {
+      scheduleAutoMockup(120);
+    }
     if (scrollToStep2) {
       requestAnimationFrame(() => scrollToSection(step2Host));
     }
   }
 
-  async function submitGenerateWithPreflight(payload, { actionLabel = "开始生成", resolution = "1k", onSwitchTo1k = null } = {}) {
-    const ok = await preflightGeneratePermissions({
+  async function submitGenerateWithPreflight(
+    payload,
+    { actionLabel = "开始生成", resolution = "1k", onSwitchTo1k = null, onRetry = null } = {}
+  ) {
+    const blocked = preflightGeneratePermissions({
       modelRef: payload.modelRef,
       items: payload.items,
       styleIds: st.style ? [st.style] : [],
@@ -1198,17 +1335,27 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
       actionLabel,
       resolution,
       imageCount: payload.items.length,
+      onReady: onRetry,
+      onUnlocked: onRetry,
     });
-    if (!ok) return null;
+    if (blocked) return null;
 
     const sendReq = async (reqPayload) => {
       const res = await api("POST", "/api/generate", reqPayload);
       if (res?.needConfirm) {
-        const confirmed = await confirmModal(
-          "确认生成费用",
-          `本次预计生成 ${res.count || reqPayload.items.length} 张图片，预计扣费 ${money(res.totalCents || 0)}（已超单次提醒阈值 ${money(res.limitCents || 0)}），是否继续？`,
-          "确认生成"
-        );
+        const cnt = res.count || reqPayload.items.length;
+        const confirmed = await confirmModal({
+          title: "确认生成费用",
+          message: `本次预计生成 ${cnt} 张图片，超出单次提醒阈值，确认后开始绘制。`,
+          rows: [
+            { label: "生成张数", value: `${cnt} 张` },
+            { label: "预计费用", value: money(res.totalCents || 0), accent: true },
+            { label: "免额抵扣", value: `${Number(res.freeCount || 0)} 张` },
+            { label: "单次提醒阈值", value: money(res.limitCents || 0) },
+          ],
+          tone: "billing",
+          confirmText: "确认生成",
+        });
         if (!confirmed) return null;
         return api("POST", "/api/generate", { ...reqPayload, confirmed: true });
       }
@@ -1222,6 +1369,7 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
         styles,
         actionLabel,
         resolution,
+        onRetry,
         onSwitchTo1k,
       });
       if (!handled) {
@@ -1245,6 +1393,7 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
       const res = await submitGenerateWithPreflight(payload, {
         actionLabel: "生成试样图",
         resolution: st.sampleResolution || "1k",
+        onRetry: () => void handleGenerateSamples(),
         onSwitchTo1k: () => {
           st.sampleResolution = "1k";
           renderStep1();
@@ -1299,6 +1448,7 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
       const res = await submitGenerateWithPreflight(payload, {
         actionLabel: chosen.length === 1 ? `重绘「${chosen[0].label}」` : `批量生成 ${chosen.length} 张壁纸`,
         resolution: st.finalResolution,
+        onRetry: () => void handleBatchGenerate(targetSlots),
         onSwitchTo1k: () => {
           st.finalResolution = "1k";
           renderStep2();
@@ -1311,6 +1461,12 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
       chosen.forEach((slot, idx) => {
         const im = imgs[idx];
         if (!im) return;
+        if (slot.imagePath) {
+          slot.prevImagePath = slot.imagePath;
+          slot.prevThumbPath = slot.thumbPath || "";
+          slot.prevImageId = slot.imageId || "";
+          slot.prevRunId = slot.runId || "";
+        }
         slot.status = String(im.status || "queued");
         slot.runId = runId;
         slot.imageId = String(im.id || "");
@@ -1344,6 +1500,7 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
       const res = await submitGenerateWithPreflight(payload, {
         actionLabel: "生成 AI 实景桌搭样机",
         resolution: payload.resolution,
+        onRetry: () => void handleGenerateAiMockup(),
       });
       if (!res?.run?.id) {
         st.aiMockupStatus = st.aiMockupPath ? "done" : "idle";
@@ -1375,7 +1532,7 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
   async function syncRunFromServer(runId) {
     if (!runId || disposed || !root.isConnected) return;
     try {
-      const detail = await api("GET", `/api/works/${encodeURIComponent(runId)}`);
+      const detail = await api("GET", `/api/works/${encodeURIComponent(runId)}?fast=1`);
       const run = detail?.run;
       if (!run || disposed || !root.isConnected) return;
       const imgs = Array.isArray(run.images) ? run.images : [];
@@ -1389,6 +1546,7 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
         if (sample.runId !== runId) continue;
         const im = byId.get(String(sample.imageId));
         if (!im) continue;
+        const prevPath = String(sample.path || "");
         const nextStatus = String(im.status || sample.status);
         const nextPath = String(im.path || "");
         const nextThumb = String(im.thumb || "");
@@ -1404,6 +1562,17 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
           sample.thumb = nextThumb;
           sample.error = nextErr;
           touchedStep1 = true;
+          // Sync Stage-2 lossless original upgrade onto locked masterImagePath (#994)
+          if (
+            nextPath &&
+            nextPath !== prevPath &&
+            ((st.masterImagePath && prevPath && st.masterImagePath === prevPath) ||
+              (st.masterSampleImageId && st.masterSampleImageId === String(sample.imageId)))
+          ) {
+            st.masterImagePath = nextPath;
+            touchedStep2 = true;
+            if (doneSlots().length === 0) newlyCompletedSlot = true;
+          }
         }
       }
 
@@ -1412,22 +1581,54 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
         const im = byId.get(String(slot.imageId));
         if (!im) continue;
         const prevDone = slot.status === "done" && Boolean(slot.imagePath);
+        const prevSlotPath = String(slot.imagePath || "");
+        const wasRedraw = Boolean(slot.prevImagePath);
         const nextStatus = String(im.status || slot.status);
         const nextPath = String(im.path || "");
         const nextThumb = String(im.thumb || "");
         const nextErr = String(im.error || "");
+
+        if ((nextStatus === "failed" || nextStatus === "canceled") && slot.prevImagePath) {
+          slot.imagePath = slot.prevImagePath;
+          slot.thumbPath = slot.prevThumbPath || "";
+          slot.imageId = slot.prevImageId || "";
+          slot.runId = slot.prevRunId || "";
+          slot.prevImagePath = "";
+          slot.prevThumbPath = "";
+          slot.prevImageId = "";
+          slot.prevRunId = "";
+          slot.status = "done";
+          slot.error = "";
+          touchedStep2 = true;
+          toast(`「${slot.label}」重绘未成功，已保留上一张成品${nextErr ? `：${nextErr.slice(0, 60)}` : ""}`);
+          continue;
+        }
+
+        const effectivePath = nextStatus === "queued" || nextStatus === "running"
+          ? (nextPath || slot.imagePath || "")
+          : nextPath;
+        const effectiveThumb = nextStatus === "queued" || nextStatus === "running"
+          ? (nextThumb || slot.thumbPath || "")
+          : nextThumb;
+
         if (
           slot.status !== nextStatus ||
-          slot.imagePath !== nextPath ||
-          slot.thumbPath !== nextThumb ||
+          slot.imagePath !== effectivePath ||
+          slot.thumbPath !== effectiveThumb ||
           slot.error !== nextErr
         ) {
           slot.status = nextStatus;
-          slot.imagePath = nextPath;
-          slot.thumbPath = nextThumb;
+          slot.imagePath = effectivePath;
+          slot.thumbPath = effectiveThumb;
           slot.error = nextErr;
+          if (nextStatus === "done" && effectivePath) {
+            slot.prevImagePath = "";
+            slot.prevThumbPath = "";
+            slot.prevImageId = "";
+            slot.prevRunId = "";
+          }
           touchedStep2 = true;
-          if (!prevDone && nextStatus === "done" && nextPath) {
+          if ((!prevDone || wasRedraw || prevSlotPath !== effectivePath) && nextStatus === "done" && effectivePath) {
             newlyCompletedSlot = true;
           }
         }
@@ -1633,6 +1834,12 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
                 onClick: async () => {
                   try {
                     const got = await api("GET", `/api/docs/wallpaper_suite/${encodeURIComponent(doc.id)}`);
+                    suiteEpoch++;
+                    pendingSave = false;
+                    if (saveTimer) {
+                      clearTimeout(saveTimer);
+                      saveTimer = null;
+                    }
                     st = hydrateSuiteFromDoc(got?.doc || doc);
                     closeModal();
                     renderAll();
@@ -1648,13 +1855,20 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
                 type: "button",
                 class: "btn btn-sm",
                 onClick: async () => {
-                  const yes = await confirmModal("删除历史套装", `确定删除「${doc.name || doc.id}」的记录吗？（已生成的本地原图文件不会删除）`, "删除");
+                  const yes = await confirmModal({
+                    title: "删除历史套装",
+                    message: `确定删除壁纸套装「${doc.name || doc.id}」的记录吗？`,
+                    detail: "仅删除此套装工作记录，已生成的本地高清原图文件会保留在硬盘中。",
+                    tone: "danger",
+                    confirmText: "确认删除",
+                  });
                   if (!yes) return;
                   try {
                     await api("DELETE", `/api/docs/wallpaper_suite/${encodeURIComponent(doc.id)}`);
                     savedSuites = savedSuites.filter((x) => x.id !== doc.id);
                     if (st.docId === doc.id) st.docId = "";
                     paintList();
+                    renderHeader();
                     toast("已删除历史套装记录");
                   } catch (e) {
                     toast(e?.message || "删除失败");
@@ -1675,6 +1889,8 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
         class: "btn btn-sm btn-primary",
         onClick: async () => {
           await saveSuiteNow({ silent: true });
+          suiteEpoch++;
+          pendingSave = false;
           const next = createInitialSuiteState();
           next.modelRef = st.modelRef || resolveDefaultModelRef(modRes);
           st = next;
@@ -1735,16 +1951,27 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
                 type: "button",
                 class: "btn btn-sm",
                 onClick: async () => {
-                  const yes = await confirmModal("删除壁纸模板", `确定删除模板「${doc.name || doc.id}」吗？`, "删除");
+                  const yes = await confirmModal({
+                    title: "删除壁纸模板",
+                    message: `确定删除壁纸模板「${doc.name || doc.id}」吗？`,
+                    detail: "删除后不可恢复，但不影响已生成的壁纸作品。",
+                    tone: "danger",
+                    confirmText: "确认删除",
+                  });
                   if (!yes) return;
                   try {
                     await api("DELETE", `/api/docs/wallpaper_template/${encodeURIComponent(doc.id)}`);
                     savedTemplates = savedTemplates.filter((x) => x.id !== doc.id);
-                    if (st.activeTemplateId === doc.id) {
+                    const wasActive =
+                      (st.activeTemplateId && st.activeTemplateId === doc.id) ||
+                      (doc.name && st.activeTemplateName === doc.name);
+                    if (wasActive) {
                       st.activeTemplateId = "";
                       st.activeTemplateName = "自定义配置";
+                      scheduleSave(200);
                     }
                     paintList();
+                    renderHeader();
                     renderStep2();
                     toast("已删除模板");
                   } catch (e) {
@@ -1797,6 +2024,7 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
           st.activeTemplateId = res.doc.id;
           st.activeTemplateName = res.doc.name || cleanName;
           scheduleSave();
+          renderHeader();
           renderStep2();
         }
         closeModal();
@@ -2057,6 +2285,7 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
   }
 
   function renderStep1() {
+    const savedScrollTop = scrollHost.scrollTop;
     clear(step1Host);
 
     const themeTa = el("textarea", {
@@ -2365,7 +2594,11 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
               ? el("button", {
                   type: "button",
                   class: "btn btn-sm" + (isMaster ? "" : " btn-primary"),
-                  onClick: () => lockMasterImage(sample.path, "sample", { scrollToStep2: true }),
+                  onClick: () =>
+                    lockMasterImage(sample.path, "sample", {
+                      scrollToStep2: true,
+                      sampleImageId: sample.imageId,
+                    }),
                 }, isMaster ? "✓ 当前定稿" : "✅ 设为定稿")
               : null
           )
@@ -2403,9 +2636,11 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
     );
 
     step1Host.append(card);
+    scrollHost.scrollTop = savedScrollTop;
   }
 
   function renderStep2() {
+    const savedScrollTop = scrollHost.scrollTop;
     clear(step2Host);
     const hasMaster = Boolean(st.masterImagePath);
     const activeSlots = enabledSlots();
@@ -2455,17 +2690,12 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
         }, hasMaster ? "更换本地图" : "📤 导入本地图定稿")
       ),
       el("div", { class: "wp-master-lock-right" },
-        el("span", { class: "wp-quote-badge" }, `当前模板：${st.activeTemplateName || "经典五件套"}`),
         el("button", {
           type: "button",
-          class: "btn btn-sm",
+          class: "wp-tpl-pill-btn",
+          title: "点击切换已保存的壁纸模板",
           onClick: () => openTemplatesModal(),
-        }, "切换模板"),
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          onClick: () => openSaveTemplateModal(),
-        }, "💾 保存当前配置为模板")
+        }, `📋 当前模板：${st.activeTemplateName || "经典五件套"} ▾`)
       )
     );
 
@@ -2655,7 +2885,7 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
     const isAiMode = st.mockupDisplayMode === "ai";
     const activeHeroPath = isAiMode ? st.aiMockupPath : st.mockupPath;
     const activeHeroSrc = activeHeroPath
-      ? `${localImg(activeHeroPath, 1280)}&v=${st.mockupRev || imgCacheKey(activeHeroPath)}`
+      ? localImg(activeHeroPath, 1280, String(st.mockupRev || imgCacheKey(activeHeroPath) || ""))
       : "";
 
     let heroStageInner = null;
@@ -2717,6 +2947,7 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
             class: "wp-pill wp-pill-sm" + (!isAiMode ? " is-active" : ""),
             "aria-pressed": String(!isAiMode),
             onClick: () => {
+              if (st.mockupDisplayMode === "precise") return;
               st.mockupDisplayMode = "precise";
               scheduleSave();
               renderStep2();
@@ -2727,6 +2958,7 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
             class: "wp-pill wp-pill-sm" + (isAiMode ? " is-active" : ""),
             "aria-pressed": String(isAiMode),
             onClick: () => {
+              if (st.mockupDisplayMode === "ai") return;
               st.mockupDisplayMode = "ai";
               scheduleSave();
               renderStep2();
@@ -2743,6 +2975,7 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
               class: "wp-pill wp-pill-sm" + (st.mockupAspect === opt.id ? " is-active" : ""),
               "aria-pressed": String(st.mockupAspect === opt.id),
               onClick: () => {
+                if (st.mockupAspect === opt.id) return;
                 st.mockupAspect = opt.id;
                 scheduleSave();
                 if (!isAiMode && (readySlots.length || hasMaster)) {
@@ -2764,6 +2997,7 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
               class: "wp-pill wp-pill-sm" + (st.mockupBackdrop === opt.id ? " is-active" : ""),
               "aria-pressed": String(st.mockupBackdrop === opt.id),
               onClick: () => {
+                if (st.mockupBackdrop === opt.id) return;
                 st.mockupBackdrop = opt.id;
                 scheduleSave();
                 if (!isAiMode && (readySlots.length || hasMaster)) {
@@ -2836,32 +3070,52 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
       const statusText = isDone ? "已完成" : isRunning ? "绘制中…" : isFailed ? "失败" : "待生成";
       const statusCls = isDone ? "is-done" : isRunning ? "is-running" : isFailed ? "is-failed" : "";
 
-      let mediaChild = null;
+      let mediaChildren = [];
       if (isDone) {
-        mediaChild = el("img", {
-          src: localImg(slot.thumbPath || slot.imagePath, 640),
-          alt: `${slot.label}壁纸`,
-          loading: "lazy",
-          onClick: () => {
-            const idx = Math.max(0, allDoneItemsForLightbox.findIndex((it) => it.path === slot.imagePath));
-            openMediaLightbox({ items: allDoneItemsForLightbox, index: idx });
-          },
-        });
+        mediaChildren = [
+          el("img", {
+            src: localImg(slot.thumbPath || slot.imagePath, 640),
+            alt: `${slot.label}壁纸`,
+            loading: "lazy",
+            onClick: () => {
+              const idx = Math.max(0, allDoneItemsForLightbox.findIndex((it) => it.path === slot.imagePath));
+              openMediaLightbox({ items: allDoneItemsForLightbox, index: idx });
+            },
+          }),
+        ];
+      } else if (isRunning && slot.imagePath) {
+        mediaChildren = [
+          el("img", {
+            src: localImg(slot.thumbPath || slot.imagePath, 640),
+            alt: `${slot.label}壁纸（重绘中）`,
+            loading: "lazy",
+          }),
+          el("div", { class: "wp-device-redraw-overlay" },
+            el("div", { class: "wp-breath-ring", "aria-hidden": "true" }),
+            el("span", null, `正在重绘 ${slot.label}…`)
+          ),
+        ];
       } else if (isRunning) {
-        mediaChild = el("div", { class: "wp-progress-box" },
-          el("div", { class: "wp-breath-ring", "aria-hidden": "true" }),
-          el("span", null, `正在绘制 ${slot.label}（${slot.ratio}）…`)
-        );
+        mediaChildren = [
+          el("div", { class: "wp-progress-box" },
+            el("div", { class: "wp-breath-ring", "aria-hidden": "true" }),
+            el("span", null, `正在绘制 ${slot.label}（${slot.ratio}）…`)
+          ),
+        ];
       } else if (isFailed) {
-        mediaChild = el("div", { class: "wp-error-box" },
-          el("strong", null, "生成未完成"),
-          el("span", null, (slot.error || "请点击下方单独重绘").slice(0, 72))
-        );
+        mediaChildren = [
+          el("div", { class: "wp-error-box" },
+            el("strong", null, "生成未完成"),
+            el("span", null, (slot.error || "请点击下方单独重绘").slice(0, 72))
+          ),
+        ];
       } else {
-        mediaChild = el("div", { class: "wp-progress-box" },
-          el("span", { style: { fontSize: "24px", opacity: "0.5" }, "aria-hidden": "true" }, slot.icon || "🖼️"),
-          el("span", null, `${slot.ratio} · ${px.label}`)
-        );
+        mediaChildren = [
+          el("div", { class: "wp-progress-box" },
+            el("span", { style: { fontSize: "24px", opacity: "0.5" }, "aria-hidden": "true" }, slot.icon || "🖼️"),
+            el("span", null, `${slot.ratio} · ${px.label}`)
+          ),
+        ];
       }
 
       deviceGrid.appendChild(
@@ -2873,7 +3127,7 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
             ),
             el("span", { class: `wp-status-pill ${statusCls}`.trim() }, statusText)
           ),
-          el("div", { class: "wp-device-media" }, mediaChild),
+          el("div", { class: "wp-device-media" }, ...mediaChildren),
           el("div", { class: "wp-device-card-foot" },
             el("span", { class: "wp-device-meta-sub" }, `${slot.ratio} · ${px.label}`),
             el("div", { class: "row", style: { gap: "4px" } },
@@ -2923,6 +3177,7 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
     );
 
     step2Host.append(configCard, heroCard, gridSection);
+    scrollHost.scrollTop = savedScrollTop;
   }
 
   function renderDeliveryBar() {
@@ -3017,9 +3272,15 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
       activeRuns.forEach((rid) => scheduleRunSync(rid));
       return;
     }
-    if (msg.type === "account" || msg.type === "balance") {
-      void refreshStep1Quote();
-      void refreshStep2Quote();
+    if (
+      msg.type === "account" ||
+      msg.type === "balance" ||
+      (msg.type === "job" && msg.data?.type === "balance")
+    ) {
+      void refreshEconomyState().then(() => {
+        void refreshStep1Quote();
+        void refreshStep2Quote();
+      });
       return;
     }
     if (msg.type !== "job" && msg.type !== "run") return;
@@ -3031,7 +3292,7 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
 
   ctx?.setViewLifecycle?.(root, {
     beforeLeave: async () => {
-      if (saveTimer) {
+      if (saveTimer || savingNow || pendingSave) {
         await saveSuiteNow({ silent: true });
       }
     },
@@ -3054,6 +3315,7 @@ export async function renderWallpaperSuite(container, ctx, params = {}) {
     api("GET", "/api/models").catch(() => ({})),
     api("GET", "/api/docs/wallpaper_suite").catch(() => ({ items: [] })),
     api("GET", "/api/docs/wallpaper_template").catch(() => ({ items: [] })),
+    refreshEconomyState(),
   ]);
   if (disposed || !root.isConnected) return;
 

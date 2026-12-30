@@ -85,6 +85,7 @@ const {
   buildWallpaperExportPayload,
   buildWallpaperTemplateDoc,
   applyWallpaperTemplateDoc,
+  formatWallpaperQuoteLabel,
   renderWallpaperSuite,
 } = await import("../web/js/views/wallpaper-suite.js");
 
@@ -430,4 +431,79 @@ test("Route registration, canvas/home entrypoints, and pitfall guardrails (HP-00
   assert.equal(bannedRe.test(wpCss), false, "wallpaper-suite.css must not contain HP-011 banned metaphors");
   assert.ok(wpJs.includes("isComposing"), "wallpaper-suite.js must guard Chinese IME composition on keydown");
   assert.ok(wpCss.includes("prefers-reduced-motion: reduce"), "wallpaper-suite.css must honor prefers-reduced-motion");
+});
+
+test("formatWallpaperQuoteLabel computes exact N-image totals even when site quote prices 1 unit (#994 Gate 4)", () => {
+  // 5x 2K paid when site returns count:1 unit quote (4 cents/img -> ¥0.20)
+  const q5 = formatWallpaperQuoteLabel(
+    { source: "site", totalCents: 4, freeCount: 0, raw: { count: 1, totalCents: 4, freeCount: 0 } },
+    { count: 5, resolution: "2k", economy: { quotaTiers: [{ resolution: "1K", remaining: 10 }] } }
+  );
+  assert.equal(q5.text, "预计 ¥0.20（5 张）");
+  assert.equal(q5.isFree, false);
+
+  // Toggling 5 -> 4 slots updates total cleanly to ¥0.16
+  const q4 = formatWallpaperQuoteLabel(
+    { source: "site", totalCents: 4, freeCount: 0, raw: { count: 1, totalCents: 4, freeCount: 0 } },
+    { count: 4, resolution: "2k", economy: { quotaTiers: [{ resolution: "1K", remaining: 10 }] } }
+  );
+  assert.equal(q4.text, "预计 ¥0.16（4 张）");
+
+  // 1K with enough free quota (10 remaining) for 4 samples -> full free deduction
+  const qFree = formatWallpaperQuoteLabel(
+    { source: "site", totalCents: 0, freeCount: 1, raw: { count: 1, totalCents: 0, freeCount: 1 } },
+    { count: 4, resolution: "1k", economy: { quotaTiers: [{ resolution: "1K", remaining: 10 }] } }
+  );
+  assert.equal(qFree.text, "免额抵扣 4 张");
+  assert.equal(qFree.isFree, true);
+
+  // 1K with partial free quota (2 remaining for 5 slots, unit price 4 cents) -> mixed free + paid
+  const qMixed = formatWallpaperQuoteLabel(
+    { source: "site", totalCents: 0, freeCount: 1, raw: { count: 1, freeCount: 1, unitCents: 4 } },
+    { count: 5, resolution: "1k", economy: { quotaTiers: [{ resolution: "1K", remaining: 2 }] } }
+  );
+  assert.equal(qMixed.text, "免额 2 张 + 预计 ¥0.12");
+  assert.equal(qMixed.isFree, false);
+
+  // When backend already returns multi-count quote (count: 5), never double-multiply
+  const qNativeMulti = formatWallpaperQuoteLabel(
+    { source: "site", totalCents: 20, freeCount: 0, raw: { count: 5, totalCents: 20, freeCount: 0 } },
+    { count: 5, resolution: "2k" }
+  );
+  assert.equal(qNativeMulti.text, "预计 ¥0.20（5 张）");
+
+  // Provider (BYOK) quote uses server-multiplied total directly
+  const qProv = formatWallpaperQuoteLabel({ source: "provider", totalCents: 15 }, { count: 5, resolution: "2k" });
+  assert.equal(qProv.text, "自有接口 · 预计 ¥0.15");
+});
+
+test("Gate 4 regressions: preflight polarity, confirmModal object API, scroll/autosave/SSE hygiene, and CSS cleanup (#994)", () => {
+  const wpJs = fs.readFileSync(path.join(ROOT, "web/js/views/wallpaper-suite.js"), "utf8");
+  const wpCss = fs.readFileSync(path.join(ROOT, "web/css/wallpaper-suite.css"), "utf8");
+  const archSrc = fs.readFileSync(path.join(ROOT, "web/js/views/canvas-architect.js"), "utf8");
+
+  // P0-1: preflightGeneratePermissions returns true when blocked
+  assert.match(wpJs, /const blocked = preflightGeneratePermissions\(/);
+  assert.match(wpJs, /if \(blocked\) return null;/);
+
+  // P0-2: every confirmModal call passes an options object (never positional 3-string signature)
+  const confirmCalls = [...wpJs.matchAll(/confirmModal\s*\(([^)]*)/g)];
+  assert.ok(confirmCalls.length >= 3, "expected 3 confirmModal call sites");
+  for (const m of confirmCalls) {
+    assert.ok(m[1].trim().startsWith("{"), `confirmModal must use object signature, saw: ${m[0]}`);
+  }
+
+  // P1-2: canvas-architect preserves onboardingActive when canvas has 0 nodes
+  assert.match(archSrc, /if \(state\.graph\?\.nodes\?\.length > 0\)\s*\{\s*state\.onboardingActive = false;/);
+
+  // P1-1 / P1-3 / P1-4 / P2 checks
+  assert.ok(wpJs.includes("savedScrollTop"), "renderStep1/renderStep2 must preserve scrollTop");
+  assert.ok(wpJs.includes("suiteEpoch") && wpJs.includes("pendingSave"), "autosave must guard suite switches and trailing flush");
+  assert.ok(wpJs.includes("?fast=1"), "SSE sync must call /api/works/{id}?fast=1");
+  assert.ok(wpJs.includes('msg.data?.type === "balance"'), "SSE must handle balance updates wrapped in job events");
+  assert.ok(wpJs.includes("masterSampleImageId"), "Stage-2 lossless upgrade must sync locked masterImagePath");
+  assert.ok(wpJs.includes("prevImagePath"), "single-device redraw must preserve prior wallpaper on failure");
+  assert.equal(wpJs.includes(')}&v='), false, "Hero img src must pass version via localImg 3rd arg instead of raw &v=");
+  assert.equal(wpCss.includes(".wp-hero-foot"), false, "unused .wp-hero-foot CSS rule must be removed");
+  assert.match(wpCss, /\.wp-hero-stage\s*\{[\s\S]*?max-height:\s*420px;/);
 });
