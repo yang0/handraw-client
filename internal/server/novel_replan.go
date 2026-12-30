@@ -92,7 +92,7 @@ func applyReplanInputs(b, workflow *XHSBatchDoc, onlyMissing bool) error {
 		it.Topic, it.SourceLabel, it.SourceExcerpt = src.Topic, src.SourceLabel, src.SourceExcerpt
 		it.Angle, it.OpeningHook, it.Payoff = src.Angle, src.OpeningHook, src.Payoff
 		it.Cliffhanger, it.Suspense = src.Cliffhanger, src.Suspense
-		it.ImageCount, it.StyleOverride = src.ImageCount, src.StyleOverride
+		it.ImageCount, it.ImageCountAuto, it.StyleOverride = src.ImageCount, src.ImageCountAuto, src.StyleOverride
 	}
 	b.Persona, b.FormatStrategy = workflow.Persona, workflow.FormatStrategy
 	if workflow.CustomLayoutStrategy != nil {
@@ -159,8 +159,10 @@ func applyReplanStrategyOverrides(b *XHSBatchDoc, in batchReplanRequest) {
 		}
 		if ec, ok := in.EpisodeCounts[it.ID]; ok && ec >= 1 && ec <= 20 {
 			it.ImageCount = ec
+			it.ImageCountAuto = false
 		} else if globalCnt >= 1 && globalCnt <= 20 {
 			it.ImageCount = globalCnt
+			it.ImageCountAuto = false
 		}
 	}
 	normalizeBatchDoc(b)
@@ -267,6 +269,7 @@ func (r *XHSBatchRunner) replanAll(ctx context.Context, id string, in batchRepla
 			}})
 		}
 
+		isAuto := it.ImageCountAuto && (b.StoryboardStrategy == nil || b.StoryboardStrategy.TargetImageCount <= 0)
 		var lockedMap map[int]BatchSlidePlan
 		effDirection := strings.TrimSpace(in.Direction)
 		if in.PreserveLocked && len(it.PlanSlides) > 0 {
@@ -279,8 +282,8 @@ func (r *XHSBatchRunner) replanAll(ctx context.Context, id string, in batchRepla
 			}
 			var lockedSuffix string
 			lockedSuffix, lockedMap = buildLockedSlidesDirectionSuffix(it.PlanSlides)
-			// If every single slide is locked and imageCount unchanged, skip replanning this episode.
-			if len(lockedMap) == len(it.PlanSlides) && len(it.PlanSlides) == it.ImageCount {
+			// If every single slide is locked and imageCount unchanged (or auto mode), skip replanning this episode.
+			if len(lockedMap) == len(it.PlanSlides) && (isAuto || len(it.PlanSlides) == it.ImageCount) {
 				continue
 			}
 			if lockedSuffix != "" {
@@ -299,7 +302,11 @@ func (r *XHSBatchRunner) replanAll(ctx context.Context, id string, in batchRepla
 		if err != nil {
 			return nil, bad(fmt.Sprintf("第 %d 篇 · %v", idx+1, err))
 		}
-		if len(slides) != it.ImageCount {
+		if isAuto {
+			if len(slides) == 0 {
+				return nil, bad(fmt.Sprintf("第 %d 篇未返回有效分镜，请重试或更换文字模型。", idx+1))
+			}
+		} else if len(slides) != it.ImageCount {
 			return nil, bad(fmt.Sprintf("第 %d 篇需要 %d 镜，实际返回 %d 镜。请重试或更换文字模型。", idx+1, it.ImageCount, len(slides)))
 		}
 		// Preserve locked slides verbatim when PreserveLocked is enabled; preserve page lettering switches otherwise.
@@ -319,6 +326,9 @@ func (r *XHSBatchRunner) replanAll(ctx context.Context, id string, in batchRepla
 			}
 		}
 		it.PlanSlides, it.ResolvedStyle, it.StyleReason = slides, style, reason
+		if isAuto {
+			it.ImageCount = len(slides)
+		}
 		it.Status, it.PlanApproved, it.Error = "plan_ready", false, ""
 		if !hasPreservedImages {
 			it.RunID = ""

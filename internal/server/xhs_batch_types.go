@@ -403,7 +403,7 @@ type BatchTopicItem struct {
 	Cliffhanger      string           `json:"cliffhanger,omitempty"`   // episode cliffhanger hook (#310)
 	Suspense         string           `json:"suspense,omitempty"`      // longer-running unresolved thread (#323)
 	ImageCount       int              `json:"imageCount"`
-	ImageCountAuto   bool             `json:"imageCountAuto,omitempty"`
+	ImageCountAuto   bool             `json:"imageCountAuto"`
 	StyleOverride    string           `json:"styleOverride,omitempty"`
 	ResolvedStyle    string           `json:"resolvedStyle,omitempty"`
 	StyleReason      string           `json:"styleReason,omitempty"`
@@ -1405,6 +1405,8 @@ func (sc novelScript) slideAssetsWithSceneFallback(bible *NovelBible, sl BatchSl
 	for _, ch := range activeChars {
 		lk := resolveCharacterLookForSlide(ch, sl, inlineLookMap)
 		resolvedLooks[ch.ID] = lk
+		_, hasRef := firstValidVisualRef(ch, lk)
+		isEphemeralNoRef := !hasRef && NormalizeNovelAssetScope(ch.Scope, "arc") == "ephemeral"
 		desc := strings.TrimSpace(lk.Appearance)
 		if ch.BaseFeatures != "" && !strings.Contains(desc, ch.BaseFeatures) {
 			if desc != "" {
@@ -1421,6 +1423,7 @@ func (sc novelScript) slideAssetsWithSceneFallback(bible *NovelBible, sl BatchSl
 				strings.TrimSpace(ch.Wardrobe),
 				strings.TrimSpace(lk.OutfitScene),
 				strings.TrimSpace(lk.Identity),
+				strings.TrimSpace(lk.Age),
 				strings.TrimSpace(ch.RoleTag),
 			} {
 				if rawPart == "" || seenPart[rawPart] {
@@ -1431,7 +1434,7 @@ func (sc novelScript) slideAssetsWithSceneFallback(bible *NovelBible, sl BatchSl
 			}
 			desc = strings.Join(fallbackParts, "；")
 		}
-		if desc == "" {
+		if desc == "" && !isEphemeralNoRef {
 			continue
 		}
 		tagParts := []string{}
@@ -1445,9 +1448,14 @@ func (sc novelScript) slideAssetsWithSceneFallback(bible *NovelBible, sl BatchSl
 		if len(tagParts) > 0 {
 			tag = "（" + strings.Join(tagParts, " · ") + "）"
 		}
-		line := fmt.Sprintf("- 出场人物「%s」%s：%s", ch.Name, tag, desc)
-		if _, hasRef := firstValidVisualRef(ch, lk); !hasRef && NormalizeNovelAssetScope(ch.Scope, "arc") == "ephemeral" {
-			line += "（无参考图，请严格按以上文字外貌绘制）"
+		var line string
+		if desc == "" {
+			line = fmt.Sprintf("- 出场人物「%s」%s：按本镜剧情与时代背景绘制（无参考图，请结合剧情保持基础特征稳定）", ch.Name, tag)
+		} else {
+			line = fmt.Sprintf("- 出场人物「%s」%s：%s", ch.Name, tag, desc)
+			if isEphemeralNoRef {
+				line += "（无参考图，请严格按以上文字外貌绘制）"
+			}
 		}
 		anchorLines = append(anchorLines, line)
 	}
