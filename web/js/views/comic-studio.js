@@ -271,6 +271,12 @@ export function ensureComicStudioStyles() {
       text-overflow: ellipsis;
       max-width: 110px;
     }
+    .csb-cast-look.is-text-ref {
+      background: #f2ece1;
+      color: #6b5842;
+      border: 1px solid #dfd3c0;
+      max-width: 120px;
+    }
     .csb-readiness-warn {
       padding: 10px 14px;
       border-radius: 10px;
@@ -396,6 +402,19 @@ export function ensureComicStudioStyles() {
       font-weight: 700;
       font-variant-numeric: tabular-nums;
       color: var(--ink, #231f1b);
+    }
+    .csb-auto-page-hint {
+      padding: 0 7px 0 4px;
+      font-size: 11.5px;
+      color: var(--muted, #6b6156);
+      white-space: nowrap;
+    }
+    .csb-param-sep {
+      width: 1px;
+      height: 16px;
+      background: var(--line, #e6dccd);
+      margin: 0 2px;
+      flex-shrink: 0;
     }
     .csb-model-trigger {
       height: 30px;

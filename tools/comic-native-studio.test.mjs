@@ -74,6 +74,33 @@ function installMinimalDomShim() {
     get firstChild() {
       return this.children[0] || null;
     }
+    get parentElement() {
+      return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
+    }
+    get data() {
+      return this._text;
+    }
+    set data(v) {
+      this._text = String(v ?? "");
+    }
+    get previousElementSibling() {
+      if (!this.parentNode) return null;
+      const sibs = this.parentNode.children;
+      for (let i = sibs.indexOf(this) - 1; i >= 0; i--) {
+        if (sibs[i].nodeType === 1) return sibs[i];
+      }
+      return null;
+    }
+    get nextElementSibling() {
+      if (!this.parentNode) return null;
+      const sibs = this.parentNode.children;
+      const idx = sibs.indexOf(this);
+      if (idx < 0) return null;
+      for (let i = idx + 1; i < sibs.length; i++) {
+        if (sibs[i].nodeType === 1) return sibs[i];
+      }
+      return null;
+    }
     get lastElementChild() {
       for (let i = this.children.length - 1; i >= 0; i--) {
         if (this.children[i].nodeType === 1) return this.children[i];
@@ -109,6 +136,32 @@ function installMinimalDomShim() {
     }
     remove() {
       this.parentNode?.removeChild(this);
+    }
+    replaceWith(...items) {
+      const parent = this.parentNode;
+      if (!parent) return;
+      const idx = parent.children.indexOf(this);
+      if (idx < 0) return;
+      const expanded = [];
+      for (const it of items) {
+        if (typeof it === "string") {
+          const tn = new FakeNode("#TEXT");
+          tn._text = it;
+          tn.parentNode = parent;
+          expanded.push(tn);
+        } else if (it && it.nodeType === 11) {
+          for (const ch of it.children.slice()) {
+            ch.parentNode = parent;
+            expanded.push(ch);
+          }
+          it.children = [];
+        } else if (it instanceof FakeNode) {
+          it.parentNode = parent;
+          expanded.push(it);
+        }
+      }
+      this.parentNode = null;
+      parent.children.splice(idx, 1, ...expanded);
     }
     insertBefore(newNode, refNode) {
       const idx = this.children.indexOf(refNode);
@@ -167,7 +220,21 @@ function installMinimalDomShim() {
       if (target === this) return true;
       return this.children.some((c) => typeof c.contains === "function" && c.contains(target));
     }
-    closest() {
+    matches(sel) {
+      if (this.nodeType !== 1) return false;
+      const parts = String(sel || "").split(",").map((s) => s.trim()).filter(Boolean);
+      return parts.some((part) => {
+        if (part.startsWith("#")) return this.id === part.slice(1);
+        if (part.startsWith(".")) return this.classList.contains(part.slice(1));
+        return this.tagName.toLowerCase() === part.toLowerCase();
+      });
+    }
+    closest(sel) {
+      let cur = this.nodeType === 1 ? this : this.parentElement;
+      while (cur) {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
       return null;
     }
     querySelector(sel) {
@@ -175,15 +242,9 @@ function installMinimalDomShim() {
     }
     querySelectorAll(sel) {
       const out = [];
-      const match = (node) => {
-        if (node.nodeType !== 1) return false;
-        if (sel.startsWith("#")) return node.id === sel.slice(1);
-        if (sel.startsWith(".")) return node.classList.contains(sel.slice(1));
-        return node.tagName.toLowerCase() === sel.toLowerCase();
-      };
       const walk = (node) => {
         for (const ch of node.children) {
-          if (match(ch)) out.push(ch);
+          if (ch.matches(sel)) out.push(ch);
           walk(ch);
         }
       };
@@ -205,6 +266,30 @@ function installMinimalDomShim() {
       return n;
     },
     createDocumentFragment: () => new FakeNode("#FRAGMENT"),
+    createTreeWalker: (root, whatToShow) => {
+      const collected = [];
+      const walk = (node) => {
+        for (const ch of node.children || []) {
+          if (whatToShow === 4) {
+            if (ch.nodeType === 3) collected.push(ch);
+          } else {
+            collected.push(ch);
+          }
+          walk(ch);
+        }
+      };
+      walk(root);
+      let idx = -1;
+      return {
+        get currentNode() {
+          return idx >= 0 && idx < collected.length ? collected[idx] : root;
+        },
+        nextNode() {
+          idx += 1;
+          return idx < collected.length ? collected[idx] : null;
+        },
+      };
+    },
     getElementById: (id) => head.querySelector(`#${id}`) || body.querySelector(`#${id}`),
     querySelector: (sel) => head.querySelector(sel) || body.querySelector(sel),
     querySelectorAll: (sel) => [...head.querySelectorAll(sel), ...body.querySelectorAll(sel)],
@@ -214,6 +299,7 @@ function installMinimalDomShim() {
 
   globalThis.Node = FakeNode;
   globalThis.HTMLElement = FakeNode;
+  globalThis.NodeFilter = { SHOW_ALL: 0xffffffff, SHOW_ELEMENT: 1, SHOW_TEXT: 4 };
   globalThis.localStorage = makeStorage();
   globalThis.sessionStorage = makeStorage();
   globalThis.CSS = { escape: (s) => String(s) };
@@ -242,6 +328,7 @@ installMinimalDomShim();
 
 const comicStudioMod = await import("../web/js/views/comic-studio.js");
 const storyboardMod = await import("../web/js/views/comic-storyboard.js");
+const novelComicMod = await import("../web/js/views/novel-comic.js");
 const videoMod = await import("../web/js/views/comic-video.js");
 const novelStudioMod = await import("../web/js/views/novel-studio.js");
 const novelReaderMod = await import("../web/js/views/novel-reader.js");
@@ -408,6 +495,7 @@ test("buildComicBatchStartPayload preserves independent per-character casting en
     },
     formatStrategy: "single_layout",
     lockedLayout: "SC-001", // must be sanitized to SB-006 per No-Cover-Page invariant
+    pageCountMode: "custom",
     pageCount: 8,
     ratio: "9:16",
     resolution: "2K",
@@ -434,6 +522,7 @@ test("buildComicBatchStartPayload preserves independent per-character casting en
   assert.equal(payload.novelBible.characters[1].id, "char_sanshu");
   assert.equal(payload.novelBible.characters[1].imagePath, "D:/kits/sanshu_turnaround.png");
   assert.equal(payload.items.length, 1);
+  assert.equal(payload.items[0].imageCountAuto, false);
   assert.equal(payload.items[0].imageCount, 8);
 });
 
@@ -568,4 +657,239 @@ test("Stage 4 & Stage 5 guided states navigate in-place via onGoTab and onSelect
   jumpBtn.click();
   assert.equal(selectedChapter, "002.md");
   dispose5();
+});
+
+test("prepareComicAssets allows ephemeral (龙套) characters without images via text ref while blocking core/arc characters (#993)", async () => {
+  const { prepareComicAssets, isEphemeralAssetScope } = novelComicMod;
+
+  assert.equal(isEphemeralAssetScope("ephemeral"), true);
+  assert.equal(isEphemeralAssetScope("龙套"), true);
+  assert.equal(isEphemeralAssetScope("路人"), true);
+  assert.equal(isEphemeralAssetScope("过场"), true);
+  assert.equal(isEphemeralAssetScope("临时"), true);
+  assert.equal(isEphemeralAssetScope("单章"), true);
+  assert.equal(isEphemeralAssetScope("core"), false);
+  assert.equal(isEphemeralAssetScope("arc"), false);
+  assert.equal(isEphemeralAssetScope(""), false);
+
+  const cd = {
+    key: "001.md",
+    title: "第一章 客栈夜话",
+    adaptationText: "[画面] 客栈掌柜站在柜台后拨算盘，店小二端着热茶走过，黑衣门卫守在门口。\n客栈掌柜：客官楼上请。",
+  };
+
+  const kitEphemeralOnly = {
+    id: "kit_eph",
+    characters: [
+      {
+        id: "ch_boss",
+        name: "客栈掌柜",
+        scope: "ephemeral",
+        chapterKeys: ["001.md"],
+        baseFeatures: "瘦高八字胡中年掌柜",
+        appearance: "穿深褐绸面长衫、腰系账房算盘的中年男子",
+        wardrobe: "深褐绸面长衫",
+        personality: "精明圆滑",
+      },
+      {
+        id: "ch_waiter",
+        name: "店小二",
+        scope: "龙套",
+        chapterKeys: ["001.md"],
+        needsUpdate: true,
+        appearance: "肩搭白毛巾的麻利青年",
+        refSpecs: [{ path: "D:/stale/waiter.png" }],
+      },
+      {
+        id: "ch_guard",
+        name: "黑衣门卫",
+        scope: "路人",
+        chapterKeys: ["001.md"],
+        appearance: "面无表情的魁梧门卫，身穿黑色劲装",
+        looks: [
+          {
+            id: "lk_guard",
+            label: "夜班劲装",
+            appearance: "黑色窄袖劲装佩短刀",
+            refSpecs: [{ path: "D:/broken/guard.png" }],
+          },
+        ],
+      },
+    ],
+    props: [],
+    scenes: [],
+  };
+
+  const prepOk = await prepareComicAssets(cd, kitEphemeralOnly, async (p) => p !== "D:/broken/guard.png");
+  assert.deepEqual(prepOk.missing, [], "ephemeral characters without/stale/unreadable images must never block");
+  assert.equal(prepOk.characters.length, 3);
+  assert.equal(prepOk.characterFallbacks.length, 3);
+  assert.deepEqual(
+    prepOk.characterFallbacks.map((f) => [f.id, f.reason]).sort(),
+    [
+      ["ch_boss", "no_image"],
+      ["ch_guard", "unreadable"],
+      ["ch_waiter", "needs_update"],
+    ]
+  );
+
+  const boss = prepOk.characters.find((c) => c.id === "ch_boss");
+  assert.equal(boss.scope, "ephemeral");
+  assert.equal(boss.baseFeatures, "瘦高八字胡中年掌柜");
+  assert.equal(boss.wardrobe, "深褐绸面长衫");
+  assert.deepEqual(boss.refSpecs, []);
+
+  const guard = prepOk.characters.find((c) => c.id === "ch_guard");
+  assert.deepEqual(guard.refSpecs, [], "unreadable ephemeral refSpecs must be cleared");
+  assert.deepEqual(guard.looks[0].refSpecs, [], "unreadable ephemeral look refSpecs must be cleared");
+
+  // Core / arc characters without images must STILL block
+  const kitWithCoreMissing = {
+    id: "kit_mixed",
+    characters: [
+      ...kitEphemeralOnly.characters,
+      {
+        id: "ch_hero",
+        name: "林遥",
+        scope: "core",
+        chapterKeys: ["001.md"],
+        appearance: "青衫少年剑客",
+      },
+    ],
+    props: [],
+    scenes: [],
+  };
+  const prepBlocked = await prepareComicAssets(
+    { ...cd, adaptationText: cd.adaptationText + "\n[画面] 林遥推门而入。" },
+    kitWithCoreMissing,
+    async () => false
+  );
+  assert.ok(prepBlocked.missing.some((m) => m.includes("林遥")), "core character without image must still block");
+  assert.ok(!prepBlocked.missing.some((m) => m.includes("客栈掌柜") || m.includes("店小二") || m.includes("黑衣门卫")), "ephemeral characters must stay out of missing");
+});
+
+test("buildComicBatchStartPayload defaults to auto pageCountMode and supports custom pageCountMode (#993)", () => {
+  const { buildComicBatchStartPayload } = storyboardMod;
+
+  const baseArgs = {
+    manifest: { title: "长安夜行", defaultStyleId: "018" },
+    chapterData: {
+      title: "第一章 夜雨渡口",
+      adaptationText: "[画面] 渡口船夫撑起油纸伞，在雨夜里点亮船头马灯。\n渡口船夫：今晚风急，早些登船。",
+      adaptationFormat: "promo_script",
+    },
+    preparedAssets: {
+      characters: [
+        {
+          id: "ch_boatman",
+          name: "渡口船夫",
+          scope: "ephemeral",
+          roleTag: "龙套",
+          baseFeatures: "黝黑干瘦的老船夫",
+          appearance: "头戴破旧斗笠、身披蓑衣的六十岁船夫",
+          wardrobe: "青灰蓑衣与斗笠",
+          clothing: "青灰蓑衣",
+          personality: "沉默寡言",
+          refSpecs: [],
+        },
+      ],
+      props: [],
+      scenes: [],
+      shotLookNotes: [],
+    },
+  };
+
+  const autoPayload = buildComicBatchStartPayload(baseArgs);
+  assert.equal(autoPayload.items[0].imageCountAuto, true);
+  assert.equal(autoPayload.items[0].imageCount, 0);
+  assert.ok(autoPayload.persona.defaultImageCount >= 1);
+  assert.equal(autoPayload.novelBible.characters[0].imagePath, "");
+  assert.equal(autoPayload.novelBible.characters[0].scope, "ephemeral");
+  assert.equal(autoPayload.novelBible.characters[0].baseFeatures, "黝黑干瘦的老船夫");
+  assert.equal(autoPayload.novelBible.characters[0].wardrobe, "青灰蓑衣与斗笠");
+  assert.equal(autoPayload.novelBible.characters[0].clothing, "青灰蓑衣");
+  assert.equal(autoPayload.novelBible.characters[0].personality, "沉默寡言");
+
+  const customPayload = buildComicBatchStartPayload({
+    ...baseArgs,
+    pageCountMode: "custom",
+    pageCount: 9,
+  });
+  assert.equal(customPayload.items[0].imageCountAuto, false);
+  assert.equal(customPayload.items[0].imageCount, 9);
+  assert.equal(customPayload.persona.defaultImageCount, 9);
+});
+
+test("renderComicStoryboard enables splitting for ephemeral-only cast and toggles auto vs custom pageCount (#993)", async () => {
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => "application/json" },
+    json: async () => ({ items: [] }),
+    text: async () => JSON.stringify({ items: [] }),
+  });
+
+  const host = globalThis.document.createElement("div");
+  let dispose = () => {};
+  try {
+    dispose = storyboardMod.renderComicStoryboard(host, {
+      projectDir: "D:/novels/ephemeral-demo",
+      manifest: { title: "市井奇谈", defaultStyleId: "018" },
+      chapterData: {
+        key: "001.md",
+        title: "第一章 城门盘查",
+        adaptationText: "[画面] 守城老兵拎着红灯笼站在雨中的城门洞下，仔细端详过路商贩。\n守城老兵：入夜关城，出示路引。",
+        comicPages: 6,
+      },
+      flatChapters: [{ key: "001.md", title: "第一章 城门盘查" }],
+      assetKit: {
+        id: "kit_city",
+        characters: [
+          {
+            id: "ch_soldier",
+            name: "守城老兵",
+            scope: "ephemeral",
+            chapterKeys: ["001.md"],
+            baseFeatures: "满脸风霜的五十岁老兵",
+            appearance: "身穿褪色暗红号衣、腰挎长刀的守城老兵",
+          },
+        ],
+        props: [],
+        scenes: [],
+      },
+    });
+
+    await new Promise((r) => setTimeout(r, 40));
+
+    const splitBtn = host.querySelectorAll("button").find((b) => b.textContent.includes("✨ AI 拆解本章分镜"));
+    assert.ok(splitBtn, "must render ✨ AI 拆解本章分镜 button");
+    assert.equal(splitBtn.disabled, false, "ephemeral-only un-drawn cast must NOT disable storyboard splitting");
+
+    const textRefBadge = host.querySelector(".csb-cast-look");
+    assert.ok(textRefBadge && textRefBadge.textContent.includes("龙套·文字参考"), "un-drawn ephemeral cast chip must show 龙套·文字参考 tag");
+    const infoBar = host.querySelector(".csb-readiness-info");
+    assert.ok(infoBar && infoBar.textContent.includes("龙套无需强制出图"), "must show non-blocking readiness info for ephemeral text reference");
+
+    const autoBtn = host.querySelectorAll("button").find((b) => b.textContent.trim() === "✨ 自动");
+    const customBtn = host.querySelectorAll("button").find((b) => b.textContent.trim() === "指定");
+    assert.ok(autoBtn && autoBtn.classList.contains("is-active"), "✨ 自动 must be active by default");
+    assert.ok(customBtn && !customBtn.classList.contains("is-active"), "指定 must be inactive by default");
+    assert.equal(host.querySelector(".csb-stepper-val"), null, "stepper must be hidden in auto mode");
+    assert.ok(host.querySelector(".csb-auto-page-hint")?.textContent.includes("约 6 页"), "auto mode must show compact hint");
+
+    // Toggle to 指定 -> reveals − N 页 + stepper
+    customBtn.click();
+    const customBtnAfter = host.querySelectorAll("button").find((b) => b.textContent.trim() === "指定");
+    assert.ok(customBtnAfter && customBtnAfter.classList.contains("is-active"), "指定 must become active after click");
+    const stepperVal = host.querySelector(".csb-stepper-val");
+    assert.ok(stepperVal && stepperVal.textContent.includes("6 页"), "toggling 指定 must reveal − N 页 + stepper");
+    const plusBtn = host.querySelectorAll("button").find((b) => b.textContent.trim() === "+");
+    assert.ok(plusBtn, "must render + stepper button");
+    plusBtn.click();
+    assert.equal(host.querySelector(".csb-stepper-val")?.textContent.trim(), "7 页", "clicking + must increment page count");
+  } finally {
+    dispose();
+    globalThis.fetch = prevFetch;
+  }
 });

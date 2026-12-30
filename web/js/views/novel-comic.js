@@ -49,12 +49,18 @@ function readableImage(path) {
   });
 }
 
+export function isEphemeralAssetScope(scope) {
+  const s = String(scope || "").trim().toLowerCase();
+  return s === "ephemeral" || s === "transient" || s === "once" || s === "龙套" || s === "过场" || s === "临时" || s === "单章" || s === "路人";
+}
+
 export async function prepareComicAssets(cd, kit, checkImage = readableImage) {
   const keys = [cd.key, ...(cd.sourceChapters || [])].filter(Boolean);
   const hits = chapterMentions(cd, kit);
   const relevant = item => hits.has(item) || keys.some(k => includedInChapter(item, k) &&
     (item.chapterKeys?.includes(k) || item.looks?.some(l => l.chapterKeys?.includes(k) || l.preferredChapters?.includes(k))));
-  const missing = new Set(), sceneFallbacks = [], notes = new Set(), refs = new Map(), sceneRefs = new Map();
+  const missing = new Set(), characterFallbacks = [], sceneFallbacks = [], notes = new Set();
+  const refs = new Map(), optionalCharRefs = new Map(), sceneRefs = new Map();
   const characters = [], scenes = [], props = [];
   function check(name, item) {
     const ref = item?.refSpecs?.[0];
@@ -65,27 +71,19 @@ export async function prepareComicAssets(cd, kit, checkImage = readableImage) {
       refs.get(path).push(name);
     }
   }
+  function clearCharacterRefs(item) {
+    item.refSpecs = [];
+    if (Array.isArray(item.looks)) {
+      item.looks = item.looks.map(lk => (lk ? { ...lk, refSpecs: [] } : lk));
+    }
+  }
   function clearSceneRefs(item) {
     item.refSpecs = [];
     if (Array.isArray(item.variants) && item.variants[0]) {
       item.variants = [{ ...item.variants[0], refSpecs: [] }, ...item.variants.slice(1)];
     }
   }
-  for (const ch of (kit.characters || []).filter(relevant)) {
-    const occurrences = hits.get(ch) || [];
-    const used = occurrences.length ? occurrences.map(o => o.look) : chapterLooks(ch, keys);
-    const looks = [...new Set(used.filter(l => l && l !== ch && !isBaseModelLook(l)))];
-    if (occurrences.some(o => !o.look)) missing.add(ch.name + "（指定造型已失效，请在阅读中重新选择）");
-    if (!ch.looks?.length) {
-      check("角色 · " + ch.name, ch);
-      characters.push(ch);
-      continue;
-    }
-    if (!looks.length && !occurrences.some(o => !o.look)) missing.add(ch.name + "（缺少正式造型）");
-    for (const look of looks) check([ch.name, look.label, look.age].filter(Boolean).join(" · "), look);
-    const active = looks[0];
-    if (!active) continue;
-    characters.push({ ...ch, looks, activeLookId: active.id, appearance: active.appearance, refSpecs: active.refSpecs });
+  function emitShotLookNotes(ch, occurrences, looks) {
     // Emit concise, high-signal shotLookNotes: scene defaults + genuine transition points + all [用户指定] (#831).
     const sceneLastAutoLook = new Map();
     for (const { loc, binding, look } of occurrences) {
@@ -112,10 +110,69 @@ export async function prepareComicAssets(cd, kit, checkImage = readableImage) {
       }
     }
   }
+  for (const ch of (kit.characters || []).filter(relevant)) {
+    const isEphemeral = isEphemeralAssetScope(ch.scope);
+    const occurrences = hits.get(ch) || [];
+    const used = occurrences.length ? occurrences.map(o => o.look) : chapterLooks(ch, keys);
+    const looks = [...new Set(used.filter(l => l && l !== ch && !isBaseModelLook(l)))];
+    if (isEphemeral) {
+      // Ephemeral/passing characters (龙套) never block storyboard creation for missing/stale/unreadable images (#993).
+      let resolvedLooks = looks;
+      if (!resolvedLooks.length && ch.looks?.length) {
+        resolvedLooks = [...new Set(chapterLooks(ch, keys).filter(l => l && l !== ch && !isBaseModelLook(l)))];
+      }
+      const active = resolvedLooks[0] || null;
+      const ref = active?.refSpecs?.[0] || ch.refSpecs?.[0];
+      const path = ref?.path || ref?.localPath || "";
+      const needsUpdate = Boolean(active?.needsUpdate || ch.needsUpdate);
+      const clonedLooks = resolvedLooks.length
+        ? resolvedLooks.map(lk => ({ ...lk }))
+        : (Array.isArray(ch.looks) ? ch.looks.map(lk => ({ ...lk })) : []);
+      const charItem = {
+        ...ch,
+        scope: "ephemeral",
+        age: active?.age || ch.age || "",
+        appearance: active?.appearance || ch.appearance || "",
+        ...(active ? { activeLookId: active.id } : (ch.activeLookId ? { activeLookId: ch.activeLookId } : {})),
+        ...(clonedLooks.length ? { looks: clonedLooks } : {}),
+        refSpecs: active?.refSpecs?.length
+          ? [...active.refSpecs]
+          : (Array.isArray(ch.refSpecs) ? [...ch.refSpecs] : []),
+      };
+      if (!path || needsUpdate) {
+        clearCharacterRefs(charItem);
+        characterFallbacks.push({
+          id: ch.id,
+          name: ch.name,
+          scope: "ephemeral",
+          reason: !path ? "no_image" : "needs_update",
+          label: `龙套 · ${ch.name}（${!path ? "未出图" : "图片待更新"}，将自动使用文字外貌参考）`,
+        });
+      } else {
+        if (!optionalCharRefs.has(path)) optionalCharRefs.set(path, []);
+        optionalCharRefs.get(path).push(charItem);
+      }
+      characters.push(charItem);
+      if (resolvedLooks.length > 0) emitShotLookNotes(ch, occurrences, resolvedLooks);
+      continue;
+    }
+    if (occurrences.some(o => !o.look)) missing.add(ch.name + "（指定造型已失效，请在阅读中重新选择）");
+    if (!ch.looks?.length) {
+      check("角色 · " + ch.name, ch);
+      characters.push(ch);
+      continue;
+    }
+    if (!looks.length && !occurrences.some(o => !o.look)) missing.add(ch.name + "（缺少正式造型）");
+    for (const look of looks) check([ch.name, look.label, look.age].filter(Boolean).join(" · "), look);
+    const active = looks[0];
+    if (!active) continue;
+    characters.push({ ...ch, looks, activeLookId: active.id, appearance: active.appearance, refSpecs: active.refSpecs });
+    emitShotLookNotes(ch, occurrences, looks);
+  }
   for (const prop of (kit.props || []).filter(relevant)) {
     // Passing/ephemeral props never block comic creation for missing images (#833);
     // recurring core/arc props still require reference images.
-    if (String(prop.scope || "").trim().toLowerCase() === "ephemeral") {
+    if (isEphemeralAssetScope(prop.scope)) {
       const ref = prop.refSpecs?.[0];
       const path = ref?.path || ref?.localPath;
       if (path && !prop.needsUpdate) props.push(prop);
@@ -144,8 +201,9 @@ export async function prepareComicAssets(cd, kit, checkImage = readableImage) {
     scenes.push(item);
   }
   const queue = [
-    ...[...refs].map(([path, names]) => ({ path, required: true, targets: names })),
-    ...[...sceneRefs].map(([path, items]) => ({ path, required: false, targets: items })),
+    ...[...refs].map(([path, names]) => ({ path, required: true, kind: "required", targets: names })),
+    ...[...optionalCharRefs].map(([path, items]) => ({ path, required: false, kind: "character", targets: items })),
+    ...[...sceneRefs].map(([path, items]) => ({ path, required: false, kind: "scene", targets: items })),
   ];
   await Promise.all(Array.from({ length: Math.min(5, queue.length) }, async () => {
     while (queue.length) {
@@ -153,6 +211,17 @@ export async function prepareComicAssets(cd, kit, checkImage = readableImage) {
       if (await checkImage(entry.path)) continue;
       if (entry.required) {
         entry.targets.forEach(n => missing.add(n + "（图片无法读取）"));
+      } else if (entry.kind === "character") {
+        entry.targets.forEach(chItem => {
+          clearCharacterRefs(chItem);
+          characterFallbacks.push({
+            id: chItem.id,
+            name: chItem.name,
+            scope: "ephemeral",
+            reason: "unreadable",
+            label: `龙套 · ${chItem.name}（图片无法读取，将改用文字外貌参考）`,
+          });
+        });
       } else {
         entry.targets.forEach(sc => {
           clearSceneRefs(sc);
@@ -161,7 +230,7 @@ export async function prepareComicAssets(cd, kit, checkImage = readableImage) {
       }
     }
   }));
-  return { missing: [...missing], sceneFallbacks, characters, props, scenes, shotLookNotes: [...notes] };
+  return { missing: [...missing], characterFallbacks, sceneFallbacks, characters, props, scenes, shotLookNotes: [...notes] };
 }
 
 export function comicAssetKey(input) {
