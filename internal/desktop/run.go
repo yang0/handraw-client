@@ -30,15 +30,17 @@ var appIcon []byte
 var trayIcon []byte
 
 type desktopHost struct {
-	app       *application.App
-	srv       *server.Server
-	main      *application.WebviewWindow
-	quick     *application.WebviewWindow
-	tray      *application.SystemTray
+	app              *application.App
+	srv              *server.Server
+	main             *application.WebviewWindow
+	quick            *application.WebviewWindow
+	mainHWND         atomic.Uintptr
+	quickHWND        atomic.Uintptr
+	tray             *application.SystemTray
 	hotkeys          *hotkeyManager
 	quitting         atomic.Bool
 	quitOnce         sync.Once
-	quitGuard        *quitWatchdog
+	quitGuard        *shutdownWatchdog
 	ready            chan struct{}
 	readyOnce        sync.Once
 	mainMinW         int
@@ -49,6 +51,20 @@ type desktopHost struct {
 	lastNormalBounds windowRect
 	lastMaximized    bool
 	boundsSaveTimer  *time.Timer
+}
+
+func (h *desktopHost) cacheWindowHWND(dst *atomic.Uintptr, win *application.WebviewWindow) {
+	if win == nil || dst == nil {
+		return
+	}
+	if hwnd := uintptr(win.NativeWindow()); hwnd != 0 {
+		dst.Store(hwnd)
+	}
+}
+
+func (h *desktopHost) hideNativeWindowsAsync() {
+	hideWindowAsync(h.mainHWND.Load())
+	hideWindowAsync(h.quickHWND.Load())
 }
 
 func (h *desktopHost) whenReady(fn func()) {
@@ -249,6 +265,7 @@ func (h *desktopHost) ShowMain() {
 				h.clampMainToScreen()
 			}
 			h.main.Show()
+			h.cacheWindowHWND(&h.mainHWND, h.main)
 			ensureMainWindowChrome(h.main)
 			if wantMax {
 				h.main.Maximise()
@@ -282,6 +299,7 @@ func (h *desktopHost) ToggleQuick() {
 			}
 			h.quick.Center()
 			h.quick.Show()
+			h.cacheWindowHWND(&h.quickHWND, h.quick)
 			h.quick.Focus()
 		})
 	})
@@ -303,6 +321,9 @@ func (h *desktopHost) Notify(title, message string) error {
 }
 
 func (h *desktopHost) Restart() {
+	// Hide windows immediately via async Win32 call so the UI vanishes even if
+	// AV/SmartScreen delays CreateProcessW on the newly swapped executable (#995).
+	h.hideNativeWindowsAsync()
 	h.flushSavedMainBounds()
 	exe, err := os.Executable()
 	if err == nil {
@@ -314,6 +335,9 @@ func (h *desktopHost) Restart() {
 }
 
 func (h *desktopHost) Quit() {
+	// Work around Wails v3.0.0-beta.24 leaving visible HWNDs un-pumped on Quit()
+	// by hiding cached native windows asynchronously before tearing down (#995).
+	h.hideNativeWindowsAsync()
 	h.quitOnce.Do(func() {
 		h.quitting.Store(true)
 		h.flushSavedMainBounds()
@@ -340,11 +364,14 @@ func Run(version string, srv *server.Server, addr string, showMain bool, deepLin
 		srv:   srv,
 		ready: make(chan struct{}),
 	}
-	h.quitGuard = newQuitWatchdog(quitForceTimeout, func() {
-		log.Printf("[shutdown] desktop quit did not finish within %s; forcing clean exit", quitForceTimeout)
-		runBeforeForceExit()
-		os.Exit(0)
-	})
+	h.quitGuard = newShutdownWatchdog(
+		quitForceTimeout,
+		forceCleanupBudget,
+		hardExitTimeout,
+		runBeforeForceExit,
+		os.Exit,
+	)
+	setActiveShutdownWatchdog(h.quitGuard)
 	h.hotkeys = newHotkeyManager(h.ToggleQuick)
 	srv.Host = h
 
@@ -366,10 +393,10 @@ func Run(version string, srv *server.Server, addr string, showMain bool, deepLin
 	}
 
 	h.app = application.New(application.Options{
-		Name:        "手绘风生图工作台",
-		Description: "本地优先的手绘风格创作台 " + version,
-		Icon:        appIcon,
-		Assets:      application.AssetOptions{Handler: srv.Handler()},
+		Name:           "手绘风生图工作台",
+		Description:    "本地优先的手绘风格创作台 " + version,
+		Icon:           appIcon,
+		Assets:         application.AssetOptions{Handler: srv.Handler()},
 		SingleInstance: singleInst,
 		Mac: application.MacOptions{
 			ActivationPolicy: application.ActivationPolicyRegular,
@@ -385,6 +412,10 @@ func Run(version string, srv *server.Server, addr string, showMain bool, deepLin
 		},
 		OnShutdown: func() {
 			h.quitting.Store(true)
+			h.hideNativeWindowsAsync()
+			if h.quitGuard != nil {
+				h.quitGuard.Arm()
+			}
 			h.flushSavedMainBounds()
 			h.hotkeys.Stop()
 		},
@@ -452,6 +483,7 @@ func Run(version string, srv *server.Server, addr string, showMain bool, deepLin
 		mainOpts.Y = mainLayout.Y
 	}
 	h.main = h.app.Window.NewWithOptions(mainOpts)
+	h.cacheWindowHWND(&h.mainHWND, h.main)
 	ensureMainWindowChrome(h.main)
 
 	onBoundsChange := func(*application.WindowEvent) {
@@ -504,6 +536,7 @@ func Run(version string, srv *server.Server, addr string, showMain bool, deepLin
 		qOpts.CloseButtonState = application.ButtonHidden
 	}
 	h.quick = h.app.Window.NewWithOptions(qOpts)
+	h.cacheWindowHWND(&h.quickHWND, h.quick)
 
 	menu := h.app.NewMenu()
 	menu.Add("打开主工作台").OnClick(func(*application.Context) { h.ShowMain() })
@@ -549,6 +582,8 @@ func Run(version string, srv *server.Server, addr string, showMain bool, deepLin
 	})
 
 	err := h.app.Run()
-	h.quitGuard.Cancel()
+	// Cancel only the soft Wails-hang timer; keep the hard-exit ceiling armed
+	// across post-Run defer cleanup until main() finishes cleanly (#995).
+	h.quitGuard.MarkRunReturned()
 	return err
 }

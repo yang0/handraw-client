@@ -119,7 +119,7 @@ func (g *procGuard) Close() {
 		return
 	}
 	_ = windows.TerminateJobObject(job, 1)
-	waitJobEmpty(job, 800*time.Millisecond)
+	waitJobEmpty(job, 250*time.Millisecond)
 	_ = windows.CloseHandle(job)
 }
 
@@ -131,7 +131,7 @@ func killProcessTree(proc *os.Process, guard *procGuard) {
 		return
 	}
 	if proc.Pid > 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
 		cmd := exec.CommandContext(ctx, "taskkill", "/T", "/F", "/PID", strconv.Itoa(proc.Pid))
 		hideWindow(cmd)
 		err := cmd.Run()

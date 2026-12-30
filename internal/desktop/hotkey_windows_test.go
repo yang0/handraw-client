@@ -73,3 +73,20 @@ func TestHotkeyImmediateStopAndConcurrentSet(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestHotkeyStopDoesNotBlockOnHungLoop(t *testing.T) {
+	m := newHotkeyManager(nil)
+	// Simulate a wedged Win32 message thread whose done channel never closes.
+	m.done = make(chan struct{})
+
+	start := time.Now()
+	m.Stop()
+	elapsed := time.Since(start)
+
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("Stop() blocked too long on hung hotkey loop: %v", elapsed)
+	}
+	if m.done != nil {
+		t.Fatal("expected Stop() to clear m.done after timeout")
+	}
+}

@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"context"
+	"reflect"
+	"testing"
+	"time"
+)
 
 func TestIsExpectedJobBusinessError(t *testing.T) {
 	expected := []string{
@@ -23,5 +28,37 @@ func TestIsExpectedJobBusinessError(t *testing.T) {
 		if isExpectedJobBusinessError(msg) {
 			t.Errorf("expected technical error to be reported, got true for %q", msg)
 		}
+	}
+}
+
+func TestBackendCloserCancelsCtxFirstAndBoundsTelemetryFlush(t *testing.T) {
+	var order []string
+	var flushBudget time.Duration
+
+	closeFn := newBackendCloser(
+		func() { order = append(order, "cancel") },
+		func() { order = append(order, "applyUpdate") },
+		func(ctx context.Context) {
+			order = append(order, "flushTelemetry")
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				t.Fatal("expected telemetry flush context to have a deadline")
+			}
+			flushBudget = time.Until(deadline)
+		},
+		func() { order = append(order, "stopDSH") },
+		func() { order = append(order, "closeDB") },
+		func() { order = append(order, "releaseLock") },
+	)
+
+	closeFn()
+	closeFn() // idempotent
+
+	wantOrder := []string{"cancel", "applyUpdate", "flushTelemetry", "stopDSH", "closeDB", "releaseLock"}
+	if !reflect.DeepEqual(order, wantOrder) {
+		t.Fatalf("shutdown order = %v, want %v", order, wantOrder)
+	}
+	if flushBudget <= 0 || flushBudget > shutdownTelemetryFlushTimeout+50*time.Millisecond {
+		t.Fatalf("telemetry flush budget = %v, want <= %v", flushBudget, shutdownTelemetryFlushTimeout)
 	}
 }

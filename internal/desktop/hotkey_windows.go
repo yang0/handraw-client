@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -40,11 +41,14 @@ type winMSG struct {
 	Pt      struct{ X, Y int32 }
 }
 
+const hotkeyStopTimeout = 300 * time.Millisecond
+
 type hotkeyManager struct {
-	mu      sync.Mutex
-	tid     uint32
-	done    chan struct{}
-	trigger func()
+	mu          sync.Mutex
+	tid         uint32
+	done        chan struct{}
+	trigger     func()
+	stopTimeout time.Duration
 }
 
 func newHotkeyManager(trigger func()) *hotkeyManager {
@@ -127,7 +131,16 @@ func (m *hotkeyManager) stopLocked() {
 		m.tid = 0
 	}
 	if m.done != nil {
-		<-m.done
+		timeout := m.stopTimeout
+		if timeout <= 0 {
+			timeout = hotkeyStopTimeout
+		}
+		timer := time.NewTimer(timeout)
+		select {
+		case <-m.done:
+			timer.Stop()
+		case <-timer.C:
+		}
 		m.done = nil
 	}
 }

@@ -169,6 +169,7 @@ type Server struct {
 	volcTTSEndpoint      string // test override for Volcengine Seed-TTS 2.0 endpoint (#340)
 	volcArkAudioEndpoint string // test override for Volcengine Ark Seed-Audio-1.5 endpoint (#342)
 	addr                 string
+	shutdownDone         chan struct{}
 }
 
 type cached struct {
@@ -192,19 +193,19 @@ func New(version string) *Server {
 		Token:             tok,
 		PluginStaticToken: plugTok,
 		Skills:            skills.New(appdir.Skills()),
-		Galleries:      galleries.New(),
-		PromptPacks:    promptpacks.New(),
-		DSH:            dshbridge.New(filepath.Join(appdir.Cache(), "dsh-bridge")),
-		events:         newHub(),
-		login:          &loginState{},
-		cache:          map[string]cached{},
-		swrMem:         map[string]swrCacheEntry{},
-		swrRefreshing:  map[string]bool{},
-		pluginInstalls: map[string]*pluginInstallTask{},
-		sizeProbing:    map[string]bool{},
-		packImg:        newPackImageFetcher(defaultPackImgConcurrency),
-		Host:           nopHost{},
-		Log:            slog.Default(),
+		Galleries:         galleries.New(),
+		PromptPacks:       promptpacks.New(),
+		DSH:               dshbridge.New(filepath.Join(appdir.Cache(), "dsh-bridge")),
+		events:            newHub(),
+		login:             &loginState{},
+		cache:             map[string]cached{},
+		swrMem:            map[string]swrCacheEntry{},
+		swrRefreshing:     map[string]bool{},
+		pluginInstalls:    map[string]*pluginInstallTask{},
+		sizeProbing:       map[string]bool{},
+		packImg:           newPackImageFetcher(defaultPackImgConcurrency),
+		Host:              nopHost{},
+		Log:               slog.Default(),
 	}
 	_ = s.Skills.EnsureBuiltin()
 	s.Galleries.OnChange = func() {
@@ -355,16 +356,24 @@ func (s *Server) Listen(ctx context.Context, port int) (string, error) {
 	}
 	s.startBriefingScheduler(ctx)
 	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	shutdownDone := make(chan struct{})
+	s.shutdownDone = shutdownDone
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
+		// Close SSE hub first so open /api/events streams disconnect immediately
+		// and http.Server.Shutdown does not wait for idle EventSource clients (#995).
+		if s.events != nil {
+			s.events.Close()
+		}
 		s.StopAutoShare()
 		if s.DSH != nil {
-			s.DSH.Stop()
+			s.DSH.StopWithTimeout(500 * time.Millisecond)
 		}
 		if s.galleryThumbs != nil {
 			_ = s.galleryThumbs.Close()
 		}
-		sh, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		sh, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer cancel()
 		_ = srv.Shutdown(sh)
 	}()

@@ -20,20 +20,21 @@ import (
 )
 
 type DB struct {
-	sql         *sql.DB
-	path        string
-	mu          sync.Mutex // serialize writes; SQLite allows one writer
-	docsGen     atomic.Uint64
-	docsKindMu  sync.RWMutex
-	docsKindVer map[string]uint64
-	facetsMu    sync.RWMutex
-	facetsValid bool
-	facetsGen   uint64
-	facetsAt    time.Time
-	facetsCache WorksFacets
-	closeOnce   sync.Once
-	closeCh     chan struct{}
-	bgWG        sync.WaitGroup
+	sql            *sql.DB
+	path           string
+	mu             sync.Mutex // serialize writes; SQLite allows one writer
+	docsGen        atomic.Uint64
+	docsKindMu     sync.RWMutex
+	docsKindVer    map[string]uint64
+	facetsMu       sync.RWMutex
+	facetsValid    bool
+	facetsGen      uint64
+	facetsAt       time.Time
+	facetsCache    WorksFacets
+	closeOnce      sync.Once
+	closeCh        chan struct{}
+	bgWG           sync.WaitGroup
+	bgCloseTimeout time.Duration
 }
 
 const schema = `
@@ -207,6 +208,8 @@ func Open(path string) (*DB, error) {
 	return db, nil
 }
 
+const defaultBGCloseTimeout = 500 * time.Millisecond
+
 func (d *DB) Close() error {
 	if d == nil {
 		return nil
@@ -216,7 +219,24 @@ func (d *DB) Close() error {
 			close(d.closeCh)
 		}
 	})
-	d.bgWG.Wait()
+	waitBG := make(chan struct{})
+	go func() {
+		d.bgWG.Wait()
+		close(waitBG)
+	}()
+	timeout := d.bgCloseTimeout
+	if timeout <= 0 {
+		timeout = defaultBGCloseTimeout
+	}
+	timer := time.NewTimer(timeout)
+	select {
+	case <-waitBG:
+		timer.Stop()
+	case <-timer.C:
+	}
+	if d.sql == nil {
+		return nil
+	}
 	return d.sql.Close()
 }
 
@@ -295,26 +315,26 @@ func Now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 // ---------- runs ----------
 
 type Run struct {
-	ID              string          `json:"id"`
-	CreatedAt       string          `json:"createdAt"`
-	UpdatedAt       string          `json:"updatedAt"`
-	Mode            string          `json:"mode"`
-	Title           string          `json:"title"`
-	OriginalRequest string          `json:"originalRequest"`
-	PromptZh        string          `json:"promptZh"`
-	PromptEn        string          `json:"promptEn"`
-	Recipe          json.RawMessage `json:"recipe"`
-	Model           string          `json:"model"`
-	ModelLabel      string          `json:"modelLabel"`
-	Source          string          `json:"source"`
-	CostCents       int             `json:"costCents"`
-	FreeCount       int             `json:"freeCount"`
-	Status          string          `json:"status"`
-	Error           string          `json:"error"`
-	Dir             string          `json:"dir"`
-	Starred         bool            `json:"starred"`
-	ParentID        string          `json:"parentId"`
-	GroupID         string          `json:"groupId"`
+	ID                      string          `json:"id"`
+	CreatedAt               string          `json:"createdAt"`
+	UpdatedAt               string          `json:"updatedAt"`
+	Mode                    string          `json:"mode"`
+	Title                   string          `json:"title"`
+	OriginalRequest         string          `json:"originalRequest"`
+	PromptZh                string          `json:"promptZh"`
+	PromptEn                string          `json:"promptEn"`
+	Recipe                  json.RawMessage `json:"recipe"`
+	Model                   string          `json:"model"`
+	ModelLabel              string          `json:"modelLabel"`
+	Source                  string          `json:"source"`
+	CostCents               int             `json:"costCents"`
+	FreeCount               int             `json:"freeCount"`
+	Status                  string          `json:"status"`
+	Error                   string          `json:"error"`
+	Dir                     string          `json:"dir"`
+	Starred                 bool            `json:"starred"`
+	ParentID                string          `json:"parentId"`
+	GroupID                 string          `json:"groupId"`
 	RemoteRunID             string          `json:"remoteRunId"`
 	PublishedWorkID         string          `json:"publishedWorkId"`
 	PublishedURL            string          `json:"publishedUrl"`

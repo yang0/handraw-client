@@ -52,6 +52,10 @@ func main() {
 	netutil.InstallDefaultTransport()
 	updater.CleanupOld()
 
+	// Registered first so it runs LAST (LIFO), keeping the hard-exit ceiling
+	// armed across closeBackend(), cancel(), and logStore.Close() (#995).
+	defer desktop.CancelShutdownWatchdog()
+
 	logStore := applog.Install(appdir.Root())
 	defer func() { _ = logStore.Close() }()
 	exePath, _ := os.Executable()
@@ -86,7 +90,7 @@ func main() {
 		rest = append(rest, arg)
 	}
 
-	srv, closeBackend, err := bootBackend(ctx, mode == "gui")
+	srv, closeBackend, err := bootBackend(ctx, cancel, mode == "gui")
 	if err != nil {
 		log.Fatalf("手绘风初始化失败：%v", err)
 	}
@@ -149,7 +153,7 @@ func main() {
 	}
 }
 
-func bootBackend(ctx context.Context, gui bool) (*server.Server, func(), error) {
+func bootBackend(ctx context.Context, cancel context.CancelFunc, gui bool) (*server.Server, func(), error) {
 	db, release, err := openStorage(gui)
 	if err != nil {
 		return nil, nil, err
@@ -293,9 +297,9 @@ func bootBackend(ctx context.Context, gui bool) (*server.Server, func(), error) 
 	_ = telemetry.SetupCrashOutput(crashPath)
 	go tel.Start(ctx)
 
-	var closeOnce sync.Once
-	return srv, func() {
-		closeOnce.Do(func() {
+	closeBackend := newBackendCloser(
+		cancel,
+		func() {
 			if applied, aErr := upd.ApplyIfReady(); aErr != nil {
 				log.Printf("退出自动应用更新失败：%v", aErr)
 				tel.ReportError(telemetry.ErrorReport{
@@ -306,16 +310,60 @@ func bootBackend(ctx context.Context, gui bool) (*server.Server, func(), error) 
 			} else if applied {
 				log.Printf("已在退出时自动应用新版本，下次启动将生效")
 			}
-			fctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			tel.Flush(fctx)
-			cancel()
+		},
+		tel.Flush,
+		func() {
 			if srv.DSH != nil {
-				srv.DSH.Stop()
+				srv.DSH.StopWithTimeout(shutdownDSHStopTimeout)
 			}
-			_ = db.Close()
-			release()
+		},
+		func() { _ = db.Close() },
+		release,
+	)
+	return srv, closeBackend, nil
+}
+
+const (
+	shutdownTelemetryFlushTimeout = 400 * time.Millisecond
+	shutdownDSHStopTimeout        = 500 * time.Millisecond
+)
+
+// newBackendCloser builds an idempotent shutdown callback that cancels ctx
+// FIRST (stopping the HTTP server, SSE hub, jobs, and background workers before
+// SQLite closes) and bounds telemetry flush and DSH teardown (#995).
+func newBackendCloser(
+	cancel context.CancelFunc,
+	applyUpdate func(),
+	flushTelemetry func(context.Context),
+	stopDSH func(),
+	closeDB func(),
+	releaseLock func(),
+) func() {
+	var closeOnce sync.Once
+	return func() {
+		closeOnce.Do(func() {
+			if cancel != nil {
+				cancel()
+			}
+			if applyUpdate != nil {
+				applyUpdate()
+			}
+			if flushTelemetry != nil {
+				fctx, fcancel := context.WithTimeout(context.Background(), shutdownTelemetryFlushTimeout)
+				flushTelemetry(fctx)
+				fcancel()
+			}
+			if stopDSH != nil {
+				stopDSH()
+			}
+			if closeDB != nil {
+				closeDB()
+			}
+			if releaseLock != nil {
+				releaseLock()
+			}
 		})
-	}, nil
+	}
 }
 
 func newServer(db *store.DB, sc *site.Client, upd *updater.Updater, packDir, bundledDir string) *server.Server {

@@ -354,3 +354,86 @@ export function apply(ctx) {
 		t.Fatalf("expected graceful dispose marker, got %q err=%v", string(got), err)
 	}
 }
+
+func TestBridgeStopWithTimeoutWhenMutexBusy(t *testing.T) {
+	mgr := &Manager{
+		runtimeDir:  t.TempDir(),
+		exactRoutes: map[string]bool{},
+	}
+	startCancel := make(chan struct{})
+	mgr.fastMu.Lock()
+	mgr.startCancel = startCancel
+	mgr.fastMu.Unlock()
+
+	// Hold m.mu to simulate an in-flight slow Sync/ensureRunningLocked.
+	mgr.mu.Lock()
+	defer mgr.mu.Unlock()
+
+	start := time.Now()
+	mgr.StopWithTimeout(240 * time.Millisecond)
+	elapsed := time.Since(start)
+
+	if elapsed > 450*time.Millisecond {
+		t.Fatalf("StopWithTimeout blocked too long when mutex was busy: %v", elapsed)
+	}
+	select {
+	case <-startCancel:
+	default:
+		t.Fatal("expected StopWithTimeout to cancel in-flight start immediately")
+	}
+}
+
+func TestBridgeStopWithTimeoutBoundsHungSidecar(t *testing.T) {
+	nodePath, _ := DetectNode()
+	if nodePath == "" {
+		t.Skip("node not installed in test environment")
+	}
+
+	plugDir := t.TempDir()
+	hostJS := `
+export function apply(ctx) {
+  ctx.on('dispose', () => new Promise(() => {}));
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: '/api/faststop.ping',
+    methods: ['GET'],
+    fetch() { return Response.json({ ok: true }); }
+  }));
+}
+`
+	if err := os.WriteFile(filepath.Join(plugDir, "host.js"), []byte(hostJS), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := New(t.TempDir())
+	defer mgr.Stop()
+
+	comm := plugins.Community{
+		ID:      "dsh-faststop",
+		Kind:    "dsh",
+		Name:    "Fast Stop",
+		Dir:     plugDir,
+		Enabled: true,
+		DSH: &plugins.DSHMeta{
+			PackageName: "dsh-faststop",
+			HostEntry:   "host.js",
+			Compat:      "full",
+		},
+	}
+	if err := mgr.Sync(context.Background(), []plugins.Community{comm}); err != nil {
+		t.Fatalf("Sync failed: %v", err)
+	}
+	if !mgr.Status().Running {
+		t.Fatal("expected sidecar to be running")
+	}
+
+	start := time.Now()
+	mgr.StopWithTimeout(500 * time.Millisecond)
+	elapsed := time.Since(start)
+
+	if elapsed > 800*time.Millisecond {
+		t.Fatalf("StopWithTimeout exceeded shutdown budget: %v", elapsed)
+	}
+	if mgr.Status().Running {
+		t.Fatal("expected sidecar to be stopped after StopWithTimeout")
+	}
+}

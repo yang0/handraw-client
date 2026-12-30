@@ -51,11 +51,19 @@ type Status struct {
 	PrefixRoutes []string       `json:"prefixRoutes"`
 }
 
-const defaultGracefulStopTimeout = 4000 * time.Millisecond
+const (
+	defaultGracefulStopTimeout = 4000 * time.Millisecond
+	defaultFastStopTimeout     = 500 * time.Millisecond
+)
 
 // Manager supervises the Node sidecar process and exposes reverse-proxy matching.
 type Manager struct {
 	mu           sync.Mutex
+	fastMu       sync.Mutex
+	startCancel  chan struct{}
+	activeStdin  io.WriteCloser
+	activeProc   *os.Process
+	activeGuard  *procGuard
 	runtimeDir   string
 	hostURL      string
 	hostToken    string
@@ -224,7 +232,7 @@ func (m *Manager) Sync(ctx context.Context, list []plugins.Community) error {
 		m.mu.Unlock()
 		return nil
 	}
-	if err := m.ensureRunningLocked(); err != nil {
+	if err := m.ensureRunningLocked(ctx); err != nil {
 		m.lastErr = err.Error()
 		m.mu.Unlock()
 		return err
@@ -280,9 +288,39 @@ func (m *Manager) Sync(ctx context.Context, list []plugins.Community) error {
 	return nil
 }
 
-func (m *Manager) ensureRunningLocked() error {
+func (m *Manager) cancelInFlightStart() {
+	m.fastMu.Lock()
+	if m.startCancel != nil {
+		close(m.startCancel)
+		m.startCancel = nil
+	}
+	m.fastMu.Unlock()
+}
+
+func (m *Manager) setActiveProcess(stdin io.WriteCloser, proc *os.Process, guard *procGuard) {
+	m.fastMu.Lock()
+	m.activeStdin = stdin
+	m.activeProc = proc
+	m.activeGuard = guard
+	m.fastMu.Unlock()
+}
+
+func (m *Manager) clearActiveProcess(proc *os.Process) {
+	m.fastMu.Lock()
+	if proc == nil || m.activeProc == proc {
+		m.activeStdin = nil
+		m.activeProc = nil
+		m.activeGuard = nil
+	}
+	m.fastMu.Unlock()
+}
+
+func (m *Manager) ensureRunningLocked(ctx context.Context) error {
 	if m.cmd != nil && m.baseURL != "" {
 		return nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
 	}
 	if m.nodePath == "" {
 		m.nodePath, m.nodeVersion = DetectNode()
@@ -300,6 +338,18 @@ func (m *Manager) ensureRunningLocked() error {
 	var rb [24]byte
 	_, _ = rand.Read(rb[:])
 	secret := hex.EncodeToString(rb[:])
+
+	startCancel := make(chan struct{})
+	m.fastMu.Lock()
+	m.startCancel = startCancel
+	m.fastMu.Unlock()
+	defer func() {
+		m.fastMu.Lock()
+		if m.startCancel == startCancel {
+			m.startCancel = nil
+		}
+		m.fastMu.Unlock()
+	}()
 
 	cmd := exec.Command(m.nodePath, scriptPath)
 	prepareSidecarCmd(cmd)
@@ -330,7 +380,9 @@ func (m *Manager) ensureRunningLocked() error {
 		return fmt.Errorf("启动 Node Sidecar 失败：%w", err)
 	}
 	guard := attachSidecarProcess(cmd)
+	m.setActiveProcess(stdin, cmd.Process, guard)
 	abortStart := func() {
+		m.clearActiveProcess(cmd.Process)
 		_ = stdin.Close()
 		killProcessTree(cmd.Process, guard)
 		_ = cmd.Wait()
@@ -400,12 +452,22 @@ func (m *Manager) ensureRunningLocked() error {
 		_, _ = io.Copy(io.Discard, stdout)
 	}()
 
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
+	}
 	var readyLine string
 	select {
 	case readyLine = <-readyCh:
 	case err := <-errCh:
 		abortStart()
 		return fmt.Errorf("Node Sidecar 启动异常：%w", err)
+	case <-ctxDone:
+		abortStart()
+		return ctx.Err()
+	case <-startCancel:
+		abortStart()
+		return errors.New("Node Sidecar 启动已取消")
 	case <-time.After(30 * time.Second):
 		abortStart()
 		if msg := readStderr(); msg != "" {
@@ -442,6 +504,7 @@ func (m *Manager) ensureRunningLocked() error {
 	// Single watcher owns cmd.Wait() so stopLocked() never races on Process.Wait().
 	go func(c *exec.Cmd, ch chan struct{}, g *procGuard) {
 		_ = c.Wait()
+		m.clearActiveProcess(c.Process)
 		if g != nil {
 			g.Close()
 		}
@@ -525,11 +588,180 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	proxy.ServeHTTP(w, r)
 }
 
-// Stop terminates the sidecar cleanly.
+// Stop terminates the sidecar cleanly. Any in-flight startup is canceled
+// immediately so Stop never stalls for 30s waiting on ensureRunningLocked (#995).
 func (m *Manager) Stop() {
+	if m == nil {
+		return
+	}
+	m.cancelInFlightStart()
 	m.mu.Lock()
 	m.stopLocked()
 	m.mu.Unlock()
+}
+
+// StopWithTimeout terminates the sidecar within a strict wall-clock budget for
+// application shutdown paths so a busy mutex or hung sidecar child process can
+// never block process exit (#995).
+func (m *Manager) StopWithTimeout(timeout time.Duration) {
+	if m == nil {
+		return
+	}
+	if timeout <= 0 {
+		timeout = defaultFastStopTimeout
+	}
+	deadline := time.Now().Add(timeout)
+	m.cancelInFlightStart()
+
+	lockBudget := timeout / 3
+	if lockBudget > 200*time.Millisecond {
+		lockBudget = 200 * time.Millisecond
+	}
+	lockDeadline := time.Now().Add(lockBudget)
+	locked := false
+	for {
+		if m.mu.TryLock() {
+			locked = true
+			break
+		}
+		if time.Now().After(lockDeadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if locked {
+		m.stopLockedBounded(deadline)
+		m.mu.Unlock()
+		return
+	}
+
+	// Mutex is held by another goroutine (e.g. slow startup/sync): terminate any
+	// tracked active process directly without waiting beyond deadline.
+	m.fastMu.Lock()
+	stdin := m.activeStdin
+	proc := m.activeProc
+	guard := m.activeGuard
+	m.activeStdin = nil
+	m.activeProc = nil
+	m.activeGuard = nil
+	m.fastMu.Unlock()
+
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	terminateBounded(proc, guard, time.Until(deadline))
+}
+
+func (m *Manager) stopLockedBounded(deadline time.Time) {
+	if m.stdin != nil {
+		_ = m.stdin.Close()
+		m.stdin = nil
+	}
+	cmd := m.cmd
+	exitCh := m.exitCh
+	guard := m.procGuard
+	var proc *os.Process
+	if cmd != nil {
+		proc = cmd.Process
+	}
+	m.clearActiveProcess(proc)
+
+	m.cmd = nil
+	m.exitCh = nil
+	m.procGuard = nil
+	m.baseURL = ""
+	m.proxy = nil
+	m.exactRoutes = map[string]bool{}
+	m.prefixRoutes = nil
+	m.pluginStates = nil
+
+	if proc != nil {
+		if exitCh != nil {
+			rem := time.Until(deadline)
+			grace := rem / 4
+			if grace > 150*time.Millisecond {
+				grace = 150 * time.Millisecond
+			}
+			if grace > 0 {
+				timer := time.NewTimer(grace)
+				select {
+				case <-exitCh:
+					timer.Stop()
+					if guard != nil {
+						closeGuardBounded(guard, time.Until(deadline))
+					}
+					return
+				case <-timer.C:
+				}
+			}
+		}
+		terminateBounded(proc, guard, time.Until(deadline))
+		if exitCh != nil {
+			rem := time.Until(deadline)
+			if rem > 150*time.Millisecond {
+				rem = 150 * time.Millisecond
+			}
+			if rem > 0 {
+				timer := time.NewTimer(rem)
+				select {
+				case <-exitCh:
+					timer.Stop()
+				case <-timer.C:
+				}
+			}
+		}
+		return
+	}
+	if guard != nil {
+		closeGuardBounded(guard, time.Until(deadline))
+	}
+}
+
+func terminateBounded(proc *os.Process, guard *procGuard, budget time.Duration) {
+	if guard != nil && guard.Terminate() {
+		closeGuardBounded(guard, budget)
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if proc != nil {
+			killProcessTree(proc, guard)
+		}
+		if guard != nil {
+			guard.Close()
+		}
+	}()
+	if budget <= 0 {
+		return
+	}
+	timer := time.NewTimer(budget)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
+func closeGuardBounded(guard *procGuard, budget time.Duration) {
+	if guard == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		guard.Close()
+	}()
+	if budget <= 0 {
+		return
+	}
+	timer := time.NewTimer(budget)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
 }
 
 func (m *Manager) stopLocked() {
@@ -544,6 +776,11 @@ func (m *Manager) stopLocked() {
 	if timeout <= 0 {
 		timeout = defaultGracefulStopTimeout
 	}
+	var proc *os.Process
+	if cmd != nil {
+		proc = cmd.Process
+	}
+	m.clearActiveProcess(proc)
 
 	m.cmd = nil
 	m.exitCh = nil
