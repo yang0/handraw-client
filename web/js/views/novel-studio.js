@@ -1,6 +1,6 @@
 import { openArticleContextMenu } from "./article-links.js";
 import { openChapterFilterModal } from "./novel-chapter-picker.js";
-import { api, clear, closeModal, copyText, el, pulseAnchor, showModal, toast } from "../api.js";
+import { api, clear, closeModal, copyText, el, pulseAnchor, showModal, showStackedModal, toast } from "../api.js";
 import { openNovelImportModal } from "./article-novel-import.js";
 import { renderNovelAssetsScan } from "./novel-assets-scan.js";
 import { renderNovelReader } from "./novel-reader.js";
@@ -430,6 +430,8 @@ export async function renderNovelStudio(host, {
 
   function openAssetKitPickerModal({ currentValue = "", allowAutoNew = false, onPick }) {
     let q = "";
+    let dlg = null;
+    const closeSelf = () => { dlg?._closeSelf?.(); };
     const searchIn = el("input", {
       type: "search",
       class: "input",
@@ -467,7 +469,7 @@ export async function renderNovelStudio(host, {
           type: "button",
           class: "cs-picker-item" + (isCur ? " is-active" : ""),
           onClick: () => {
-            closeModal();
+            closeSelf();
             onPick?.(opt.id);
           },
         },
@@ -490,11 +492,11 @@ export async function renderNovelStudio(host, {
       }
     });
     renderRows();
-    showModal("📦 选择关联资产库", el("div", { class: "col", style: { gap: "10px", minWidth: "380px" } },
+    dlg = showStackedModal("📦 选择关联资产库", el("div", { class: "col", style: { gap: "10px", minWidth: "380px" } },
       st.kits.length > 5 ? searchIn : null,
       listEl
     ), [
-      el("button", { type: "button", class: "btn btn-sm", onClick: closeModal }, "关闭"),
+      el("button", { type: "button", class: "btn btn-sm", onClick: closeSelf }, "关闭"),
     ]);
     if (st.kits.length > 5) setTimeout(() => searchIn.focus({ preventScroll: true }), 30);
   }
@@ -745,8 +747,8 @@ export async function renderNovelStudio(host, {
       { header: chapter.title || key },
       { label: adaptationPath ? "阅读合集" : "阅读原文", icon: "阅", onClick: () => open("read") },
       { label: adaptationPath ? "编辑合集" : "改写本章", icon: "✎", onClick: () => open("rewrite") },
-      { label: "🎬 分镜生图", icon: "▧", onClick: () => open("storyboard") },
-      { label: "🎞 合成视频", icon: "▶", onClick: () => open("video") },
+      { label: "分镜生图", icon: "▧", onClick: () => open("storyboard") },
+      { label: "合成视频", icon: "▶", onClick: () => open("video") },
       { sep: true },
       { label: adaptationPath ? "盘点合集来源章节" : "盘点本章资产", icon: "◎",
         disabled: !keys.length || keys.length > 200, onClick: () => setChapterScan(keys) },
@@ -1111,7 +1113,7 @@ export async function renderNovelStudio(host, {
 
     const makeStepTab = (id, num, lbl, dotKey = "", { title = "", onClick = null } = {}) => el("button", {
       type: "button",
-      class: "ns-tab-btn ns-tab-step" + (id && st.tab === id ? " is-active" : "") + (!id ? " cs-pipeline-action" : ""),
+      class: "ns-tab-btn ns-tab-step" + (id && st.tab === id ? " is-active" : ""),
       title: title || lbl,
       onClick: onClick || (() => { st.tab = id; paintMain(); if (id === "read") void refreshReadiness(); }),
     },

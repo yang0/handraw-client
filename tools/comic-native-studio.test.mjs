@@ -481,6 +481,54 @@ test("dialogue & SFX round-trip helpers and video config builder preserve speake
   assert.equal(vCfg.height, 1920);
 });
 
+test("mergeWorkingItemIntoBatchItems preserves non-done sibling episodes on legacy multi-episode batches & buildSlidePackExportPayload preserves native ratios (#989)", () => {
+  const { mergeWorkingItemIntoBatchItems, buildSlidePackExportPayload } = storyboardMod;
+
+  const existingItems = [
+    { id: "ep_1", index: 0, status: "pending", topic: "第一集", planSlides: [{ index: 0, theme: "旧1" }] },
+    { id: "ep_2", index: 1, status: "plan_ready", topic: "第二集", planSlides: [{ index: 0, theme: "旧2" }] },
+    { id: "ep_3", index: 2, status: "partial", topic: "第三集", planSlides: [{ index: 0, theme: "旧3" }] },
+    { id: "ep_4", index: 3, status: "failed", topic: "第四集", planSlides: [{ index: 0, theme: "旧4" }] },
+  ];
+  const editedWorkingItem = {
+    id: "ep_2",
+    index: 1,
+    status: "plan_ready",
+    topic: "第二集",
+    planSlides: [{ index: 0, theme: "审改后的第二集画面描述" }],
+  };
+
+  const merged = mergeWorkingItemIntoBatchItems(existingItems, editedWorkingItem);
+  assert.equal(merged.length, 4, "all 4 sibling episodes must be preserved in exact order");
+  assert.deepEqual(merged.map((x) => x.id), ["ep_1", "ep_2", "ep_3", "ep_4"]);
+  assert.equal(merged[0].status, "pending");
+  assert.equal(merged[1].planSlides[0].theme, "审改后的第二集画面描述");
+  assert.equal(merged[2].status, "partial");
+  assert.equal(merged[3].status, "failed");
+
+  const exportPayload = buildSlidePackExportPayload({
+    slides: [
+      { index: 0, imageId: "im_p1" },
+      { index: 1, imageId: "im_p2_pending" },
+      { index: 2, imageId: "im_p3" },
+    ],
+    workingItem: { id: "ep_2" },
+    imagesMap: {
+      im_p1: { id: "im_p1", status: "done", path: "D:/works/p1_9x16.png" },
+      im_p2_pending: { id: "im_p2_pending", status: "running", path: "" },
+      im_p3: { id: "im_p3", status: "done", path: "D:/works/p3_9x16.png" },
+    },
+    chapterTitle: "第二章 夜闯药园",
+  });
+  assert.equal(exportPayload.mode, "downloads");
+  assert.equal(exportPayload.subfolder, "第二章 夜闯药园_漫画分镜");
+  assert.equal(exportPayload.reveal, true);
+  assert.deepEqual(exportPayload.items, [
+    { imageId: "im_p1", path: "D:/works/p1_9x16.png", title: "P01" },
+    { imageId: "im_p3", path: "D:/works/p3_9x16.png", title: "P03" },
+  ]);
+});
+
 test("Stage 4 & Stage 5 guided states navigate in-place via onGoTab and onSelectChapter without canvas", async () => {
   const host4 = globalThis.document.createElement("div");
   let navigatedTab = "";

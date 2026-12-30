@@ -11,13 +11,12 @@ import {
   isSiteImageModelRef,
   localImg,
   money,
-  pulseAnchor,
   registerSaveShortcut,
   showModal,
   toast,
 } from "../api.js";
 import { maybeHandleGenerationPermissionError, preflightGeneratePermissions } from "../economy.js";
-import { openMediaLightbox, revealWorkPath } from "../lightbox.js";
+import { openMediaLightbox } from "../lightbox.js";
 import { createTextModelPicker } from "../skills-ui.js";
 import { chapterNarrator, chapterStyle } from "./chapter-movie.js";
 import { DIRECTOR_TEXT_OPTIONS, NOVEL_FORMAT_STRATEGIES } from "./canvas-novel-promo.js";
@@ -455,6 +454,52 @@ export function applySlideDialogueText(slide, rawText, characters = []) {
   return slide;
 }
 
+/**
+ * Merges the edited `workingItem` back into the full `batch.items` array so `PATCH /api/canvas/batch/{id}/items`
+ * never drops or reorders non-`done` sibling episodes on legacy multi-episode batches (#989).
+ */
+export function mergeWorkingItemIntoBatchItems(batchItems, workingItem) {
+  if (!workingItem) return Array.isArray(batchItems) ? batchItems : [];
+  const all = Array.isArray(batchItems) ? batchItems : [];
+  if (all.some((it) => it?.id === workingItem.id)) {
+    return all.map((it) => (it?.id === workingItem.id ? workingItem : it));
+  }
+  return [...all, workingItem];
+}
+
+/**
+ * Builds the `POST /api/images/save-batch` payload preserving native lossless aspect ratios
+ * (`3:4` / `9:16` / `16:9`) across both `plan_first` single-slide and `auto` batch flows (#989).
+ */
+export function buildSlidePackExportPayload({
+  slides = [],
+  workingItem = null,
+  runs = {},
+  imagesMap = {},
+  chapterTitle = "本章",
+  mode = "downloads",
+} = {}) {
+  const list = Array.isArray(slides) ? slides : [];
+  const items = [];
+  list.forEach((sl, idx) => {
+    const im = resolveSlideImageRecord(workingItem, sl, idx, runs, imagesMap);
+    if (im?.status === "done" && (im.path || im.id)) {
+      items.push({
+        imageId: String(im.id || ""),
+        path: String(im.path || ""),
+        title: `P${String(idx + 1).padStart(2, "0")}`,
+      });
+    }
+  });
+  const cleanTitle = String(chapterTitle || "本章").trim() || "本章";
+  return {
+    items,
+    mode,
+    subfolder: `${cleanTitle}_漫画分镜`,
+    reveal: true,
+  };
+}
+
 function collectImageModelOptions(modRes) {
   const groups = [];
   const rawSite = modRes?.site;
@@ -849,8 +894,9 @@ export function renderComicStoryboard(host, {
         sl.text = "";
       });
       st.workingItem.imageCount = Math.max(1, slides.length);
+      const mergedItems = mergeWorkingItemIntoBatchItems(st.detail?.batch?.items, st.workingItem);
       const res = await api("PATCH", `/api/canvas/batch/${encodeURIComponent(st.batchId)}/items`, {
-        items: [st.workingItem],
+        items: mergedItems,
       });
       if (disposed) return false;
       st.dirtySlides = false;
@@ -1079,7 +1125,9 @@ export function renderComicStoryboard(host, {
       novelBible,
       visualConfig,
       copyConfig,
-      ...(st.dirtySlides && st.workingItem ? { items: [st.workingItem] } : {}),
+      ...(st.dirtySlides && st.workingItem
+        ? { items: mergeWorkingItemIntoBatchItems(st.detail?.batch?.items, st.workingItem) }
+        : {}),
     });
     st.dirtySlides = false;
   }
@@ -1317,7 +1365,7 @@ export function renderComicStoryboard(host, {
   function openSingleLayoutPicker(currentCode, onPicked) {
     const nonLogo = (st.catalog.layouts || []).filter((l) => !isLogoLayout(l) && String(resourceId(l) || "").toUpperCase() !== "SC-001");
     openResourceDialog({
-      title: "选择漫画分镜图型",
+      title: "漫画分镜图型",
       items: nonLogo,
       selected: currentCode || "SB-006",
       allowEmpty: false,
@@ -1502,26 +1550,36 @@ export function renderComicStoryboard(host, {
   }
 
   async function exportSlidePack() {
-    if (!st.batchId) return;
+    const chapterTitle = chapterData?.adaptationTitle || chapterData?.title || "本章";
+    const dlPayload = buildSlidePackExportPayload({
+      slides: getSlides(),
+      workingItem: st.workingItem,
+      runs: getRuns(),
+      imagesMap: getImagesMap(),
+      chapterTitle,
+      mode: "downloads",
+    });
+    if (!dlPayload.items.length) {
+      toast("当前章节尚无已生成的分镜图片", { type: "warn" });
+      return;
+    }
     try {
-      const res = await api("POST", `/api/canvas/batch/${encodeURIComponent(st.batchId)}/export-all`, {
-        reveal: true,
-      });
-      toast(res?.dir ? `✓ 已导出本章套图：${res.dir}` : "✓ 已导出本章套图");
-    } catch (e) {
-      // Fallback when individual slides were rendered in plan_first mode before post assembly
-      const readyPaths = getSlides()
-        .map((sl, idx) => resolveSlideImageRecord(st.workingItem, sl, idx, getRuns(), getImagesMap()))
-        .filter((im) => im?.status === "done" && im.path);
-      if (readyPaths.length && st.workingItem?.runId) {
-        revealWorkPath({ runId: st.workingItem.runId });
-        return;
+      const res = await api("POST", "/api/images/save-batch", dlPayload);
+      toast(res?.dir ? `✓ 已导出本章套图（${res.saved || dlPayload.items.length} 张）：${res.dir}` : `✓ 已导出本章套图（${dlPayload.items.length} 张）`);
+    } catch {
+      try {
+        const zipPayload = { ...dlPayload, mode: "zip" };
+        const zipRes = await api("POST", "/api/images/save-batch", zipPayload);
+        if (zipRes?.downloadUrl && !zipRes?.revealed && typeof document !== "undefined") {
+          const a = el("a", { href: zipRes.downloadUrl, download: zipRes.fileName || "comic_slides.zip" });
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        }
+        toast(zipRes?.path ? `✓ 已打包导出本章套图：${zipRes.path}` : "✓ 已打包导出本章套图");
+      } catch (err) {
+        toast(err?.message || "导出套图失败", { type: "error" });
       }
-      if (readyPaths[0]?.path) {
-        revealWorkPath({ path: readyPaths[0].path });
-        return;
-      }
-      toast(e?.message || "导出套图失败", { type: "error" });
     }
   }
 
@@ -2265,8 +2323,9 @@ export function renderComicStoryboard(host, {
     stopPoll();
     clearAutoSaveTimer();
     if (st.dirtySlides && st.batchId && st.workingItem) {
+      const mergedItems = mergeWorkingItemIntoBatchItems(st.detail?.batch?.items, st.workingItem);
       void api("PATCH", `/api/canvas/batch/${encodeURIComponent(st.batchId)}/items`, {
-        items: [st.workingItem],
+        items: mergedItems,
       }).catch(() => {});
     }
   };

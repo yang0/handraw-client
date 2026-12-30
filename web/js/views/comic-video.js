@@ -10,6 +10,7 @@ import {
   pulseAnchor,
   registerSaveShortcut,
   showModal,
+  showStackedModal,
   toast,
 } from "../api.js";
 import { revealWorkPath } from "../lightbox.js";
@@ -274,9 +275,9 @@ export function renderComicVideo(host, {
           : kc.looks;
         return {
           ...kc,
-          voiceId: hit.voiceId || kc.voiceId || "",
-          voicePrompt: hit.voicePrompt || kc.voicePrompt || "",
-          auditionLine: hit.auditionLine || kc.auditionLine || "",
+          voiceId: hit.voiceId !== undefined ? hit.voiceId : (kc.voiceId || ""),
+          voicePrompt: hit.voicePrompt !== undefined ? hit.voicePrompt : (kc.voicePrompt || ""),
+          auditionLine: hit.auditionLine !== undefined ? hit.auditionLine : (kc.auditionLine || ""),
           looks: nextLooks,
         };
       });
@@ -322,6 +323,8 @@ export function renderComicVideo(host, {
       placeholder: "豆包语音 VOLC_API_KEY（可选 · 支持 Seed-TTS-2.0 角色音色库）",
     });
     let busy = false;
+    let dlg = null;
+    const closeSelf = () => { dlg?._closeSelf?.(); };
     const saveBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "保存密钥");
     const clearBtn = (st.envConfig.volcConfigured || st.envConfig.arkConfigured || st.envConfig.ttsConfigured)
       ? el("button", {
@@ -334,7 +337,7 @@ export function renderComicVideo(host, {
               await api("POST", "/api/canvas/novel/video/secret", { clear: true });
               const fresh = await api("GET", "/api/canvas/novel/video/config").catch(() => null);
               if (fresh) st.envConfig = { ...st.envConfig, ...fresh };
-              closeModal();
+              closeSelf();
               toast("已清除火山语音密钥");
               if (!disposed) paint();
             } catch (e) {
@@ -345,7 +348,7 @@ export function renderComicVideo(host, {
           },
         }, "清除已有密钥")
       : null;
-    const cancelBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => { if (!busy) closeModal(); } }, "取消");
+    const cancelBtn = el("button", { type: "button", class: "btn btn-sm", onClick: () => { if (!busy) closeSelf(); } }, "取消");
 
     saveBtn.addEventListener("click", async () => {
       if (busy) return;
@@ -365,7 +368,7 @@ export function renderComicVideo(host, {
         });
         const fresh = await api("GET", "/api/canvas/novel/video/config").catch(() => null);
         if (fresh) st.envConfig = { ...st.envConfig, ...fresh };
-        closeModal();
+        closeSelf();
         pulseAnchor();
         toast("✓ 火山语音密钥已保存");
         if (!disposed) paint();
@@ -379,7 +382,7 @@ export function renderComicVideo(host, {
     });
 
     const footer = [clearBtn, cancelBtn, saveBtn].filter(Boolean);
-    showModal("🔑 配置火山引擎语音合成密钥", el("div", { class: "col", style: { gap: "12px", minWidth: "420px" } },
+    dlg = showStackedModal("🔑 配置火山引擎语音合成密钥", el("div", { class: "col", style: { gap: "12px", minWidth: "420px" } },
       el("span", { class: "muted", style: { fontSize: "12.5px", lineHeight: "1.55" } },
         "密钥安全存储在本机系统钥匙串中，绝不上传至第三方服务器。配置火山方舟 ARK_API_KEY 即可解锁多角色全景广播剧演播、动作拟音与电影配乐。"
       ),
@@ -527,6 +530,7 @@ export function renderComicVideo(host, {
             onPick?.(v);
           },
           onKeydown: (e) => {
+            if (e.isComposing || e.keyCode === 229) return;
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
               closeModal();
