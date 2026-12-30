@@ -134,64 +134,6 @@ func macAppBundlePath(exe string) string {
 	return ""
 }
 
-// quitWatchdog guards against Wails v3 App.Quit() deadlocking the UI thread
-// during shutdown on Windows (#591). If Cancel is called before timeout (normal
-// app.Run return), onTimeout never runs; otherwise onTimeout runs exactly once.
-type quitWatchdog struct {
-	mu        sync.Mutex
-	timeout   time.Duration
-	onTimeout func()
-	timer     *time.Timer
-	armed     bool
-	cancelled bool
-	fired     bool
-}
-
-func newQuitWatchdog(timeout time.Duration, onTimeout func()) *quitWatchdog {
-	return &quitWatchdog{
-		timeout:   timeout,
-		onTimeout: onTimeout,
-	}
-}
-
-func (w *quitWatchdog) Arm() {
-	if w == nil {
-		return
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.armed || w.cancelled {
-		return
-	}
-	w.armed = true
-	w.timer = time.AfterFunc(w.timeout, func() {
-		w.mu.Lock()
-		if w.cancelled || w.fired {
-			w.mu.Unlock()
-			return
-		}
-		w.fired = true
-		fn := w.onTimeout
-		w.mu.Unlock()
-		if fn != nil {
-			fn()
-		}
-	})
-}
-
-func (w *quitWatchdog) Cancel() {
-	if w == nil {
-		return
-	}
-	w.mu.Lock()
-	w.cancelled = true
-	if w.timer != nil {
-		w.timer.Stop()
-		w.timer = nil
-	}
-	w.mu.Unlock()
-}
-
 // shutdownWatchdog enforces a two-tier exit deadline across the entire desktop
 // shutdown lifecycle (#591, #995):
 //   - softTimeout: if Wails app.Run() has not returned, runs cleanupFn with at

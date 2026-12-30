@@ -61,46 +61,6 @@ func TestParseWaitPIDArgs(t *testing.T) {
 	}
 }
 
-func TestQuitWatchdogFiresOnceOnHang(t *testing.T) {
-	var fired atomic.Int32
-	done := make(chan struct{})
-	w := newQuitWatchdog(60*time.Millisecond, func() {
-		if fired.Add(1) == 1 {
-			close(done)
-		}
-	})
-
-	w.Arm()
-	w.Arm() // idempotent
-
-	select {
-	case <-done:
-	case <-time.After(1 * time.Second):
-		t.Fatal("expected quitWatchdog to fire after timeout")
-	}
-
-	time.Sleep(80 * time.Millisecond)
-	if n := fired.Load(); n != 1 {
-		t.Fatalf("expected watchdog callback once, got %d", n)
-	}
-}
-
-func TestQuitWatchdogCancelPreventsFire(t *testing.T) {
-	var fired atomic.Int32
-	w := newQuitWatchdog(80*time.Millisecond, func() {
-		fired.Add(1)
-	})
-
-	w.Arm()
-	w.Cancel()
-	w.Arm() // re-arming after cancel must stay a no-op
-
-	time.Sleep(150 * time.Millisecond)
-	if n := fired.Load(); n != 0 {
-		t.Fatalf("expected cancelled watchdog not to fire, got %d", n)
-	}
-}
-
 func TestShutdownWatchdogHardExitWhenCleanupBlocks(t *testing.T) {
 	unblockCleanup := make(chan struct{})
 	t.Cleanup(func() { close(unblockCleanup) })

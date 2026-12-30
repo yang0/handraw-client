@@ -483,8 +483,10 @@ func Run(version string, srv *server.Server, addr string, showMain bool, deepLin
 		mainOpts.Y = mainLayout.Y
 	}
 	h.main = h.app.Window.NewWithOptions(mainOpts)
-	h.cacheWindowHWND(&h.mainHWND, h.main)
 	ensureMainWindowChrome(h.main)
+	h.main.OnWindowEvent(events.Common.WindowShow, func(*application.WindowEvent) {
+		h.cacheWindowHWND(&h.mainHWND, h.main)
+	})
 
 	onBoundsChange := func(*application.WindowEvent) {
 		h.scheduleSaveMainBounds()
@@ -536,7 +538,9 @@ func Run(version string, srv *server.Server, addr string, showMain bool, deepLin
 		qOpts.CloseButtonState = application.ButtonHidden
 	}
 	h.quick = h.app.Window.NewWithOptions(qOpts)
-	h.cacheWindowHWND(&h.quickHWND, h.quick)
+	h.quick.OnWindowEvent(events.Common.WindowShow, func(*application.WindowEvent) {
+		h.cacheWindowHWND(&h.quickHWND, h.quick)
+	})
 
 	menu := h.app.NewMenu()
 	menu.Add("打开主工作台").OnClick(func(*application.Context) { h.ShowMain() })

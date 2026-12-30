@@ -27,7 +27,7 @@ func prepareSidecarCmd(cmd *exec.Cmd) {
 }
 
 type procGuard struct {
-	mu  sync.Mutex
+	mu  sync.RWMutex
 	job windows.Handle
 }
 
@@ -74,13 +74,12 @@ func (g *procGuard) Terminate() bool {
 	if g == nil {
 		return false
 	}
-	g.mu.Lock()
-	job := g.job
-	g.mu.Unlock()
-	if job == 0 {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if g.job == 0 {
 		return false
 	}
-	return windows.TerminateJobObject(job, 1) == nil
+	return windows.TerminateJobObject(g.job, 1) == nil
 }
 
 func waitJobEmpty(job windows.Handle, timeout time.Duration) {
@@ -112,12 +111,12 @@ func (g *procGuard) Close() {
 		return
 	}
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	job := g.job
-	g.job = 0
-	g.mu.Unlock()
 	if job == 0 {
 		return
 	}
+	g.job = 0
 	_ = windows.TerminateJobObject(job, 1)
 	waitJobEmpty(job, 250*time.Millisecond)
 	_ = windows.CloseHandle(job)
