@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +31,9 @@ const (
 	StandardRuiCRepoGitHubURL       = "https://github.com/yang0/handraw-gallery-ruic-poseatlas"
 	StandardRuiCRepoAtomGitURL      = "https://atomgit.com/yang0/handraw-gallery-ruic-poseatlas"
 	StandardRuiCRawBaseAtomGit      = "https://api.atomgit.com/api/v5/repos/yang0/handraw-gallery-ruic-poseatlas/raw/galleries/"
+	StandardRuiCRawBaseGitee        = "https://gitee.com/yang02010/handraw-gallery-ruic-poseatlas/raw/main/galleries/"
 	StandardRuiCRawBaseGitHub       = "https://raw.githubusercontent.com/yang0/handraw-gallery-ruic-poseatlas/main/galleries/"
+	StandardRuiCPosesOfficialURL    = "https://handraw-style.com/static/client/galleries/ruic-poses-v1.json"
 	StandardGalleriesRepoAtomGitURL = "https://atomgit.com/yang0/handraw-galleries"
 	StandardGalleriesRawBaseAtomGit = "https://api.atomgit.com/api/v5/repos/yang0/handraw-galleries/raw/galleries/"
 	StandardGalleriesRawBaseGitHub  = "https://raw.githubusercontent.com/yang0/handraw-galleries/main/galleries/"
@@ -184,7 +187,12 @@ type marketCacheEntry struct {
 	index     MarketIndex
 }
 
-const galleryMirrorJSDelivr = "jsdelivr"
+const (
+	galleryMirrorJSDelivr    = "jsdelivr"
+	galleryMirrorOfficial    = "official"
+	minMarketHostCooldownTTL = time.Second
+	maxMarketHostCooldownTTL = 300 * time.Second
+)
 
 var (
 	marketCacheMu         sync.Mutex
@@ -232,14 +240,55 @@ func isMarketHostCoolingDown(rawURL string) bool {
 	return ok
 }
 
-func markMarketHostCooldown(rawURL string) {
+func parseRetryAfter(header string, now time.Time) time.Duration {
+	h := strings.TrimSpace(header)
+	if h == "" {
+		return marketHostCooldownTTL
+	}
+	if secs, err := strconv.Atoi(h); err == nil {
+		if secs < 0 {
+			return marketHostCooldownTTL
+		}
+		if secs > int(maxMarketHostCooldownTTL/time.Second) {
+			return maxMarketHostCooldownTTL
+		}
+		d := time.Duration(secs) * time.Second
+		if d < minMarketHostCooldownTTL {
+			return minMarketHostCooldownTTL
+		}
+		return d
+	}
+	if t, err := http.ParseTime(h); err == nil {
+		d := t.Sub(now)
+		if d <= 0 {
+			return marketHostCooldownTTL
+		}
+		if d < minMarketHostCooldownTTL {
+			return minMarketHostCooldownTTL
+		}
+		if d > maxMarketHostCooldownTTL {
+			return maxMarketHostCooldownTTL
+		}
+		return d
+	}
+	return marketHostCooldownTTL
+}
+
+func markMarketHostCooldownFor(rawURL string, d time.Duration) {
 	host := marketHostKey(rawURL)
 	if host == "" {
 		return
 	}
+	if d <= 0 {
+		d = marketHostCooldownTTL
+	}
 	marketHostCoolMu.Lock()
-	marketHostCooldown[host] = marketNow().Add(marketHostCooldownTTL)
+	marketHostCooldown[host] = marketNow().Add(d)
 	marketHostCoolMu.Unlock()
+}
+
+func markMarketHostCooldown(rawURL string) {
+	markMarketHostCooldownFor(rawURL, marketHostCooldownTTL)
 }
 
 func errMarketHostCoolingDown(rawURL string) error {
@@ -310,8 +359,9 @@ func BuiltinFallbackGalleries() []MarketGallery {
 				Type: "json",
 				URL:  StandardRuiCRawBaseGitHub + "ruic-poses.json",
 				Mirrors: map[string]string{
-					RuiCMirrorAtomGit: StandardRuiCRawBaseAtomGit + "ruic-poses.json?ref=main",
-					RuiCMirrorGitHub:  StandardRuiCRawBaseGitHub + "ruic-poses.json",
+					RuiCMirrorAtomGit:     StandardRuiCRawBaseAtomGit + "ruic-poses.json?ref=main",
+					galleryMirrorOfficial: StandardRuiCPosesOfficialURL,
+					RuiCMirrorGitHub:      StandardRuiCRawBaseGitHub + "ruic-poses.json",
 				},
 				UpstreamURL: StandardRuiCRepoGitHubURL,
 				MirrorURL:   StandardRuiCRepoAtomGitURL,
@@ -337,6 +387,7 @@ func BuiltinFallbackGalleries() []MarketGallery {
 				URL:  StandardRuiCRawBaseGitHub + "ruic-costumes.json",
 				Mirrors: map[string]string{
 					RuiCMirrorAtomGit: StandardRuiCRawBaseAtomGit + "ruic-costumes.json?ref=main",
+					RuiCMirrorGitee:   StandardRuiCRawBaseGitee + "ruic-costumes.json",
 					RuiCMirrorGitHub:  StandardRuiCRawBaseGitHub + "ruic-costumes.json",
 				},
 				UpstreamURL: StandardRuiCRepoGitHubURL,
@@ -363,6 +414,7 @@ func BuiltinFallbackGalleries() []MarketGallery {
 				URL:  StandardRuiCRawBaseGitHub + "ruic-faces.json",
 				Mirrors: map[string]string{
 					RuiCMirrorAtomGit: StandardRuiCRawBaseAtomGit + "ruic-faces.json?ref=main",
+					RuiCMirrorGitee:   StandardRuiCRawBaseGitee + "ruic-faces.json",
 					RuiCMirrorGitHub:  StandardRuiCRawBaseGitHub + "ruic-faces.json",
 				},
 				UpstreamURL: StandardRuiCRepoGitHubURL,
@@ -510,7 +562,7 @@ func FetchMarketIndex(ctx context.Context, rawURL string, forceRefresh bool) (Ma
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
-		markMarketHostCooldown(rawURL)
+		markMarketHostCooldownFor(rawURL, parseRetryAfter(resp.Header.Get("Retry-After"), marketNow()))
 		return MarketIndex{}, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -1248,7 +1300,7 @@ func downloadBytes(ctx context.Context, rawURL string, limit int64) ([]byte, str
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
-		markMarketHostCooldown(rawURL)
+		markMarketHostCooldownFor(rawURL, parseRetryAfter(resp.Header.Get("Retry-After"), marketNow()))
 		return nil, "", fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {

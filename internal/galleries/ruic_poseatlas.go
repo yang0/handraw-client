@@ -470,6 +470,9 @@ func EnsureCachedImage(ctx context.Context, target ImageTarget) (string, error) 
 }
 
 func fetchBytes(ctx context.Context, rawURL string, limit int64) ([]byte, error) {
+	if isMarketHostCoolingDown(rawURL) {
+		return nil, errMarketHostCoolingDown(rawURL)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
@@ -480,6 +483,10 @@ func fetchBytes(ctx context.Context, rawURL string, limit int64) ([]byte, error)
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		markMarketHostCooldownFor(rawURL, parseRetryAfter(resp.Header.Get("Retry-After"), marketNow()))
+		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, rawURL)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, rawURL)
 	}
@@ -487,6 +494,9 @@ func fetchBytes(ctx context.Context, rawURL string, limit int64) ([]byte, error)
 }
 
 func fetchImageBytes(ctx context.Context, rawURL string) ([]byte, error) {
+	if isMarketHostCoolingDown(rawURL) {
+		return nil, errMarketHostCoolingDown(rawURL)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
@@ -497,6 +507,10 @@ func fetchImageBytes(ctx context.Context, rawURL string) ([]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		markMarketHostCooldownFor(rawURL, parseRetryAfter(resp.Header.Get("Retry-After"), marketNow()))
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}

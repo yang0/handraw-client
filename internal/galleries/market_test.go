@@ -330,3 +330,106 @@ func TestMarketHost429CooldownAndMirrorFailover(t *testing.T) {
 		t.Fatalf("expected atomgit retried after TTL (hits=2), got %d", atomHits.Load())
 	}
 }
+
+func TestParseRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 30, 1, 0, 0, 600_000_000, time.UTC)
+	cases := []struct {
+		name   string
+		header string
+		want   time.Duration
+	}{
+		{name: "empty", header: "", want: marketHostCooldownTTL},
+		{name: "whitespace", header: "   ", want: marketHostCooldownTTL},
+		{name: "invalid", header: "later", want: marketHostCooldownTTL},
+		{name: "negative seconds", header: "-5", want: marketHostCooldownTTL},
+		{name: "float seconds", header: "12.5", want: marketHostCooldownTTL},
+		{name: "zero seconds clamped to 1s", header: "0", want: time.Second},
+		{name: "one second", header: "1", want: time.Second},
+		{name: "delta seconds", header: " 120 ", want: 120 * time.Second},
+		{name: "max seconds", header: "300", want: 300 * time.Second},
+		{name: "above max clamped to 300s", header: "999", want: 300 * time.Second},
+		{name: "http date future", header: now.Truncate(time.Second).Add(46 * time.Second).Format(http.TimeFormat), want: 45*time.Second + 400*time.Millisecond},
+		{name: "http date sub-second clamped to 1s", header: now.Truncate(time.Second).Add(time.Second).Format(http.TimeFormat), want: time.Second},
+		{name: "http date above max clamped to 300s", header: now.Add(10 * time.Minute).UTC().Format(http.TimeFormat), want: 300 * time.Second},
+		{name: "http date past", header: now.Add(-10 * time.Second).UTC().Format(http.TimeFormat), want: marketHostCooldownTTL},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parseRetryAfter(tc.header, now); got != tc.want {
+				t.Fatalf("parseRetryAfter(%q) = %v, want %v", tc.header, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuiltinFallbackGalleriesMirrorsMatchIndex(t *testing.T) {
+	wantMirrors := map[string]map[string]string{
+		"ruic-poses": {
+			RuiCMirrorAtomGit:     StandardRuiCRawBaseAtomGit + "ruic-poses.json?ref=main",
+			galleryMirrorOfficial: StandardRuiCPosesOfficialURL,
+			RuiCMirrorGitHub:      StandardRuiCRawBaseGitHub + "ruic-poses.json",
+		},
+		"ruic-costumes": {
+			RuiCMirrorAtomGit: StandardRuiCRawBaseAtomGit + "ruic-costumes.json?ref=main",
+			RuiCMirrorGitee:   StandardRuiCRawBaseGitee + "ruic-costumes.json",
+			RuiCMirrorGitHub:  StandardRuiCRawBaseGitHub + "ruic-costumes.json",
+		},
+		"ruic-faces": {
+			RuiCMirrorAtomGit: StandardRuiCRawBaseAtomGit + "ruic-faces.json?ref=main",
+			RuiCMirrorGitee:   StandardRuiCRawBaseGitee + "ruic-faces.json",
+			RuiCMirrorGitHub:  StandardRuiCRawBaseGitHub + "ruic-faces.json",
+		},
+		"hanfu-poses": {
+			RuiCMirrorAtomGit: StandardGalleriesRawBaseAtomGit + "hanfu-pose/hanfu-poses.json?ref=main",
+			RuiCMirrorGitee:   StandardGalleriesRawBaseGitee + "hanfu-pose/hanfu-poses.json",
+			RuiCMirrorGitHub:  StandardGalleriesRawBaseGitHub + "hanfu-pose/hanfu-poses.json",
+		},
+		"hanfu-costumes": {
+			RuiCMirrorAtomGit: StandardGalleriesRawBaseAtomGit + "hanfu-pose/hanfu-costumes.json?ref=main",
+			RuiCMirrorGitee:   StandardGalleriesRawBaseGitee + "hanfu-pose/hanfu-costumes.json",
+			RuiCMirrorGitHub:  StandardGalleriesRawBaseGitHub + "hanfu-pose/hanfu-costumes.json",
+		},
+		"hanfu-heads": {
+			RuiCMirrorAtomGit: StandardGalleriesRawBaseAtomGit + "hanfu-pose/hanfu-heads.json?ref=main",
+			RuiCMirrorGitee:   StandardGalleriesRawBaseGitee + "hanfu-pose/hanfu-heads.json",
+			RuiCMirrorGitHub:  StandardGalleriesRawBaseGitHub + "hanfu-pose/hanfu-heads.json",
+		},
+		"pose-lineart": {
+			RuiCMirrorAtomGit: StandardGalleriesRawBaseAtomGit + "pose-lineart/pose-lineart.json?ref=main",
+			RuiCMirrorGitee:   StandardGalleriesRawBaseGitee + "pose-lineart/pose-lineart.json",
+			RuiCMirrorGitHub:  StandardGalleriesRawBaseGitHub + "pose-lineart/pose-lineart.json",
+		},
+	}
+
+	fb := BuiltinFallbackGalleries()
+	if len(fb) != len(wantMirrors) {
+		t.Fatalf("BuiltinFallbackGalleries count = %d, want %d", len(fb), len(wantMirrors))
+	}
+	for _, g := range fb {
+		want, ok := wantMirrors[g.ID]
+		if !ok {
+			t.Fatalf("unexpected gallery %q in BuiltinFallbackGalleries", g.ID)
+		}
+		if !reflect.DeepEqual(g.Source.Mirrors, want) {
+			t.Fatalf("gallery %q mirrors mismatch:\n got: %v\nwant: %v", g.ID, g.Source.Mirrors, want)
+		}
+	}
+
+	// Verify ruic-poses includes official URL in fallback candidates.
+	var poses MarketGallery
+	for _, g := range fb {
+		if g.ID == "ruic-poses" {
+			poses = g
+			break
+		}
+	}
+	cands := candidateSourceURLs(poses.Source, RuiCMirrorAtomGit)
+	wantCands := []string{
+		StandardRuiCRawBaseAtomGit + "ruic-poses.json?ref=main",
+		StandardRuiCRawBaseGitHub + "ruic-poses.json",
+		StandardRuiCPosesOfficialURL,
+	}
+	if !reflect.DeepEqual(cands, wantCands) {
+		t.Fatalf("ruic-poses candidateSourceURLs mismatch:\n got: %v\nwant: %v", cands, wantCands)
+	}
+}

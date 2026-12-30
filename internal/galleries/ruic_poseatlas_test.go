@@ -6,8 +6,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestRuiCPoseAtlasInstallCacheAndUninstall(t *testing.T) {
@@ -143,5 +146,134 @@ func TestRuiCPoseAtlasInstallCacheAndUninstall(t *testing.T) {
 	freshDir := t.TempDir()
 	if n := EnsureDefaultExternalPacks(ctx, freshDir); n != 3 {
 		t.Fatalf("expected EnsureDefaultExternalPacks to auto-install all 3 packs on fresh dir, got %d", n)
+	}
+}
+
+func TestRuiCPoseAtlas429CooldownAndMirrorFallback(t *testing.T) {
+	ResetMarketHostCooldowns()
+	origNow := marketNow
+	prevBases := ruicMirrorRawBases
+	t.Cleanup(func() {
+		marketNow = origNow
+		ruicMirrorRawBases = prevBases
+		ResetMarketHostCooldowns()
+	})
+
+	var mu sync.Mutex
+	curTime := time.Date(2026, 12, 30, 2, 0, 0, 0, time.UTC)
+	marketNow = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return curTime
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		curTime = curTime.Add(d)
+		mu.Unlock()
+	}
+
+	var giteeHits, githubHits atomic.Int32
+	fakeImg := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 'I', 'H', 'D', 'R', 1, 2, 3, 4}
+
+	giteeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		giteeHits.Add(1)
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer giteeSrv.Close()
+
+	githubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		githubHits.Add(1)
+		switch r.URL.Path {
+		case "/data/costumes.json":
+			_, _ = w.Write([]byte(`{
+				"categories":[{"key":"spring","names":{"zh":"春"}}],
+				"groups":[{"key":"dress","names":{"zh":"连衣裙"}}],
+				"costumes":[{"id":"SPR-0001","cat":"spring","group":"dress","color":"ivory","main":"knit","tags":["ivory"],"thumb":"costume/thumbs/SPR-0001.webp","image":"costume/img/SPR-0001.webp"}]
+			}`))
+		default:
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(fakeImg)
+		}
+	}))
+	defer githubSrv.Close()
+
+	ruicMirrorRawBases = map[string]string{
+		RuiCMirrorGitee:  giteeSrv.URL + "/",
+		RuiCMirrorGitHub: githubSrv.URL + "/",
+	}
+
+	dir := t.TempDir()
+	ctx := context.Background()
+
+	// 1. fetchBytes hits gitee 429 (Retry-After: 120), marks shared cooldown, falls back to github.
+	st, err := InstallExternalPack(ctx, dir, "ruic-costumes", RuiCMirrorGitee)
+	if err != nil {
+		t.Fatalf("expected fallback install success, got err: %v", err)
+	}
+	if st.Mirror != RuiCMirrorGitHub || giteeHits.Load() != 1 || githubHits.Load() != 1 {
+		t.Fatalf("unexpected first install state: mirror=%q gitee=%d github=%d", st.Mirror, giteeHits.Load(), githubHits.Load())
+	}
+	if !isMarketHostCoolingDown(giteeSrv.URL + "/data/costumes.json") {
+		t.Fatalf("expected shared cooldown active for gitee host")
+	}
+
+	// 2. At +91s (past default 90s TTL, still within Retry-After: 120s), gitee is skipped.
+	advance(91 * time.Second)
+	if _, _, err := downloadBytes(ctx, giteeSrv.URL+"/data/costumes.json", 1024); err == nil || !strings.Contains(err.Error(), "冷却中") {
+		t.Fatalf("expected shared downloadBytes cooldown error, got %v", err)
+	}
+	if _, err := InstallExternalPack(ctx, dir, "ruic-costumes", RuiCMirrorGitee); err != nil {
+		t.Fatalf("expected second install failover success, got err: %v", err)
+	}
+	if giteeHits.Load() != 1 || githubHits.Load() != 2 {
+		t.Fatalf("expected gitee skipped during Retry-After 120s cooldown: gitee=%d github=%d", giteeHits.Load(), githubHits.Load())
+	}
+
+	// 3. Test fetchImageBytes cooldown & immediate fallback across EnsureCachedImage.
+	ResetMarketHostCooldowns()
+	var imgGiteeHits, imgGitHubHits atomic.Int32
+	imgGiteeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		imgGiteeHits.Add(1)
+		w.Header().Set("Retry-After", "15")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer imgGiteeSrv.Close()
+	imgGitHubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		imgGitHubHits.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(fakeImg)
+	}))
+	defer imgGitHubSrv.Close()
+
+	t1 := ImageTarget{
+		CachePath:  filepath.Join(dir, "img1.png"),
+		RemoteURLs: []string{imgGiteeSrv.URL + "/1.png", imgGitHubSrv.URL + "/1.png"},
+	}
+	if _, err := EnsureCachedImage(ctx, t1); err != nil {
+		t.Fatalf("expected image fallback success, got %v", err)
+	}
+	if imgGiteeHits.Load() != 1 || imgGitHubHits.Load() != 1 {
+		t.Fatalf("expected imgGitee=1 imgGitHub=1, got gitee=%d github=%d", imgGiteeHits.Load(), imgGitHubHits.Load())
+	}
+	if !isMarketHostCoolingDown(imgGiteeSrv.URL + "/2.png") {
+		t.Fatalf("expected shared cooldown active for image host")
+	}
+
+	advance(5 * time.Second)
+	t2 := ImageTarget{
+		CachePath:  filepath.Join(dir, "img2.png"),
+		RemoteURLs: []string{imgGiteeSrv.URL + "/2.png", imgGitHubSrv.URL + "/2.png"},
+	}
+	if _, err := EnsureCachedImage(ctx, t2); err != nil {
+		t.Fatalf("expected second image cooldown skip success, got %v", err)
+	}
+	if imgGiteeHits.Load() != 1 || imgGitHubHits.Load() != 2 {
+		t.Fatalf("expected imgGitee skipped during 15s cooldown: gitee=%d github=%d", imgGiteeHits.Load(), imgGitHubHits.Load())
+	}
+
+	advance(11 * time.Second)
+	if isMarketHostCoolingDown(imgGiteeSrv.URL + "/3.png") {
+		t.Fatalf("expected image host cooldown expired after 16s")
 	}
 }
