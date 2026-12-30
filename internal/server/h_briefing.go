@@ -13,15 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/yang0/handraw-client/internal/store"
-	"github.com/yang0/handraw-client/internal/viral"
 )
-
-func viralRadarQuickQuery() viral.RadarListQuery {
-	return viral.RadarListQuery{
-		TimeRange: "30d",
-		Limit:     1,
-	}
-}
 
 func (s *Server) listBriefingEditorOptions() []BriefingEditorOption {
 	out := []BriefingEditorOption{}

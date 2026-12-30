@@ -6,7 +6,18 @@ import { openCanvasDirectTableImportModal, parseDelimitedTable, buildSheetRowsFr
 
 export const SHEET_AUTO_THRESHOLD = 9;
 const SHEET_OVERSCAN = 8;
-const SHEET_RATIOS = ["3:4", "4:3", "1:1", "9:16", "16:9", "2:3", "3:2", "21:9"];
+const SHEET_RATIOS = ["3:4", "4:3", "1:1", "9:16", "16:9", "2:3", "3:2", "4:5", "21:9"];
+const SHEET_RATIO_LABELS = {
+  "3:4": "小红书",
+  "4:3": "横版",
+  "1:1": "方图",
+  "9:16": "手机竖屏",
+  "16:9": "横屏",
+  "2:3": "竖版海报",
+  "3:2": "笔记本",
+  "4:5": "手表",
+  "21:9": "带鱼屏",
+};
 
 export const DEFAULT_SHEET_COL_WIDTHS = {
   group: 112,
@@ -1464,24 +1475,61 @@ export function openCanvasBatchSheetModal({
       return;
     }
     let ctrl;
+    let getVal;
     if (field === "ratio") {
-      ctrl = el("select", { class: "select" },
-        el("option", { value: "" }, `沿用画布默认 (${defRatio})`),
-        ...SHEET_RATIOS.map((r) => el("option", { value: r }, r))
-      );
+      let pickedRatio = "";
+      const customIn = el("input", {
+        class: "input",
+        style: { fontSize: "12px", fontFamily: "var(--font-mono)" },
+        placeholder: `自定义比例（如 3:2、4:5、21:9；留空沿用默认 ${defRatio}）`,
+        value: "",
+      });
+      const chipsWrap = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" }, role: "group", "aria-label": "选择画面比例" });
+      const syncChips = () => {
+        chipsWrap.querySelectorAll("button[data-ratio-opt]").forEach((b) => {
+          const active = b.dataset.ratioOpt === pickedRatio;
+          b.className = "btn btn-sm" + (active ? " btn-primary" : "");
+          b.setAttribute("aria-pressed", String(active));
+        });
+      };
+      const addChip = (val, text) => {
+        chipsWrap.appendChild(el("button", {
+          type: "button",
+          class: "btn btn-sm" + (pickedRatio === val ? " btn-primary" : ""),
+          dataset: { ratioOpt: val },
+          "aria-pressed": String(pickedRatio === val),
+          onClick: () => {
+            pickedRatio = val;
+            customIn.value = val;
+            syncChips();
+          },
+        }, text));
+      };
+      addChip("", `沿用默认 (${defRatio})`);
+      for (const r of SHEET_RATIOS) {
+        const lbl = SHEET_RATIO_LABELS[r];
+        addChip(r, lbl ? `${lbl} ${r}` : r);
+      }
+      customIn.addEventListener("input", () => {
+        pickedRatio = customIn.value.trim();
+        syncChips();
+      });
+      ctrl = el("div", { class: "col", style: { gap: "8px" } }, chipsWrap, customIn);
+      getVal = () => customIn.value.trim();
     } else {
       ctrl = el("input", { class: "input", placeholder: `输入统一的${label}（留空则清空）` });
+      getVal = () => ctrl.value;
     }
     let dlg = null;
     dlg = showStackedModal(`批量设置${label}（目标 ${ids.size} 行）`, el("div", { class: "col", style: { gap: "10px", minWidth: "340px" } },
-      el("label", { class: "col", style: { gap: "4px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, label), ctrl)
+      el("div", { class: "col", style: { gap: "6px" } }, el("span", { class: "muted", style: { fontSize: "12px" } }, label), ctrl)
     ), [
       el("button", { type: "button", class: "btn btn-sm", onClick: () => dlg?._closeSelf?.() }, "取消"),
       el("button", {
         type: "button",
         class: "btn btn-sm btn-primary",
         onClick: () => {
-          applyBulkRowPatch(sheet.rows, ids, { [field]: ctrl.value });
+          applyBulkRowPatch(sheet.rows, ids, { [field]: getVal() });
           notifyEdit();
           dlg?._closeSelf?.();
           renderAll();

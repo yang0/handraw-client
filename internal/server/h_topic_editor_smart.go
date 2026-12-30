@@ -358,15 +358,6 @@ func extractCommentSnippets(comments []viral.RadarComment, maxN int) []string {
 	return out
 }
 
-func (s *Server) collectLocalTopicPool(sources []string, query string, limitPerSource int, preferComments bool) localTopicPoolResult {
-	return s.collectLocalTopicPoolWithOpts(localTopicPoolOptions{
-		Sources:        sources,
-		Query:          query,
-		LimitPerSource: limitPerSource,
-		PreferComments: preferComments,
-	})
-}
-
 func (s *Server) collectLocalTopicPoolWithOpts(opts localTopicPoolOptions) localTopicPoolResult {
 	limitPerSource := opts.LimitPerSource
 	if limitPerSource <= 0 || limitPerSource > 200 {

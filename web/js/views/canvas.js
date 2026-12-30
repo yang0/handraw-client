@@ -11,9 +11,10 @@ import { createTextModelPicker, openSharedSkillPickerModal } from "../skills-ui.
 import { XHS_BATCH_NODE_ENTRIES, createXhsBatchController, normalizeXhsBatchNode } from "./canvas-xhs-batch.js";
 import { computeNovelTextSig, NOVEL_PROMO_NODE_ENTRIES, createNovelPromoController, normalizeNovelPromoNode } from "./canvas-novel-promo.js";
 import { createCanvasArchitectController } from "./canvas-architect.js";
+import { renderDeviceMockupNode, collectDeviceMockupOutputImages } from "./canvas-device-mockup.js";
+import { createDefaultCustomNodeSpec, renderCustomNode, openDesignCustomNodeModal, loadSavedCustomNodes } from "./canvas-custom-node.js";
 import { createAgentPanel } from "../agent-panel.js";
 import { ADVANCED_TEMPLATE_IDS, CANVAS_PRESETS, buildPresetProposal, savePresetHabits } from "./canvas-presets.js";
-import { openCanvasTableImportModal } from "./canvas-table-import.js";
 import { openCanvasDirectTableImportModal } from "./canvas-table-direct-import.js";
 import {
   SHEET_AUTO_THRESHOLD,
@@ -196,6 +197,8 @@ const NODE_MENU_ENTRIES = [
   { type: "reference", refKind: "upload", name: "🖼️ 参考图素材", group: "生成流程", detail: "上传 1~6 张姿势、背景、商品或画风参考图", out: true },
   { type: "parameters", name: "🎛️ 出图参数", group: "生成流程", detail: "在一张卡里编辑主题、画面文字、参考图、画风、图型和比例", out: true },
   { type: "output", name: "🚀 批量出图", group: "生成流程", detail: "接收参数与参考图，设置模型、分辨率与每组张数", in: true },
+  { type: "device_mockup", name: "📱 多设备样机与打包", group: "生成流程", detail: "零成本合成五端设备展示首图，支持精准像素打包与 AI 实景桌搭", in: true, out: true },
+  { type: "custom_node", action: "design_custom_node", name: "✨ AI 设计新节点…", group: "生成流程", detail: "用一句话让 AI 设计专属分析/拆词/质检节点，可存为复用节点", in: true, out: true },
   { type: "copy", name: "📝 文案生成", group: "生成流程", detail: "读取上游分镜主题与参考元素，同步生成小红书/公众号/抖音/朋友圈标题、正文与标签", in: true },
   { type: "post", name: "📕 笔记", group: "生成流程", detail: "汇聚出图结果与文案，组成可手机预览、导出的图文笔记（不调用模型、不花钱）", in: true },
   { type: "combine", name: "🔀 参数组合", group: "高级节点", detail: "把多条连线的参考图与参数合成出图方案", in: true, out: true },
@@ -440,11 +443,14 @@ function normalizeCanvasNodeTypeAlias(rawType, node) {
   const t = String(rawType || "").trim().toLowerCase();
   if ([
     "parameters", "parameter", "reference", "combine", "output", "copy", "post",
+    "device_mockup", "custom_node",
     "persona", "topics", "batch_runner",
     "novel_book", "novel_source", "novel_bible", "novel_director", "novel_video",
   ].includes(t)) {
     return { type: t, forcedParam: "" };
   }
+  if (["mockup", "wallpaper_mockup", "device_showcase"].includes(t)) return { type: "device_mockup", forcedParam: "" };
+  if (["custom", "ai_custom", "custom_script"].includes(t)) return { type: "custom_node", forcedParam: "" };
   if (["ref", "image_ref", "ref_image", "screenshot", "screenshots", "asset", "assets", "material", "materials", "input_image"].includes(t)) {
     return { type: "reference", forcedParam: "" };
   }
@@ -689,10 +695,18 @@ function isLegalV2EdgeType(fromType, toType) {
   if (toType === "novel_bible") return fromType === "novel_source";
   if (toType === "novel_director") return ["novel_source", "novel_bible", "reference", "copy", "parameters"].includes(fromType);
   if (toType === "novel_video") return fromType === "novel_director";
-  if (toType === "post") return fromType === "output" || fromType === "copy";
+  if (toType === "device_mockup") return fromType === "output" || fromType === "reference";
+  if (fromType === "device_mockup") return toType === "post";
+  if (toType === "custom_node") {
+    return ["parameters", "parameter", "reference", "output", "copy", "combine", "custom_node"].includes(fromType);
+  }
+  if (fromType === "custom_node") {
+    return ["parameters", "output", "copy", "post", "combine", "custom_node"].includes(toType);
+  }
+  if (toType === "post") return fromType === "output" || fromType === "copy" || fromType === "device_mockup" || fromType === "custom_node";
   if (toType === "reference") return fromType === "output";
   if (toType === "combine" || toType === "output" || toType === "copy") {
-    return ["reference", "parameters", "parameter", "combine"].includes(fromType);
+    return ["reference", "parameters", "parameter", "combine", "custom_node"].includes(fromType);
   }
   return false;
 }
@@ -837,21 +851,36 @@ export function layoutNodesInTopologicalColumns(nodes, edges) {
   };
   nodes.forEach((n) => getDepth(n.id));
 
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const isChainedStageOutput = (n) => n.type === "output"
+    && edgeList.some((e) => e.from === n.id && ["reference", "custom_node"].includes(byId.get(e.to)?.type));
+
   let genDepth = 0;
   nodes.forEach((n) => {
-    if (["output", "copy", "batch_runner", "novel_director"].includes(n.type)) {
+    if (["output", "copy", "batch_runner", "novel_director"].includes(n.type) && !isChainedStageOutput(n)) {
       genDepth = Math.max(genDepth, depth.get(n.id) || 0);
     }
   });
   if (genDepth < 1 && nodes.length > 1) genDepth = 1;
   nodes.forEach((n) => {
-    if (["output", "copy", "batch_runner", "novel_director"].includes(n.type)) {
+    if (["output", "copy", "batch_runner", "novel_director"].includes(n.type) && !isChainedStageOutput(n)) {
       depth.set(n.id, Math.max(depth.get(n.id) || 0, genDepth));
     }
   });
   nodes.forEach((n) => {
+    if (n.type === "device_mockup") {
+      const inMax = edgeList
+        .filter((e) => e.to === n.id)
+        .reduce((mx, e) => Math.max(mx, depth.get(e.from) || 0), 0);
+      depth.set(n.id, Math.max(depth.get(n.id) || 0, inMax + 1));
+    }
+  });
+  nodes.forEach((n) => {
     if (n.type === "post" || n.type === "novel_video") {
-      depth.set(n.id, Math.max(depth.get(n.id) || 0, genDepth + 1));
+      const inMax = edgeList
+        .filter((e) => e.to === n.id)
+        .reduce((mx, e) => Math.max(mx, depth.get(e.from) || 0), genDepth);
+      depth.set(n.id, Math.max(depth.get(n.id) || 0, inMax + 1));
     }
   });
 
@@ -871,12 +900,12 @@ export function layoutNodesInTopologicalColumns(nodes, edges) {
       const w = n.type === "parameters" ? 390
         : (n.type === "batch_runner" || n.type === "novel_director") ? 372
         : n.type === "novel_bible" ? 364
-        : ["topics", "copy", "novel_source", "novel_book"].includes(n.type) ? 360
+        : ["topics", "copy", "novel_source", "novel_book", "device_mockup", "custom_node"].includes(n.type) ? 360
         : n.type === "reference" ? 340
         : n.type === "persona" ? 320
         : 300;
-      const h = ["parameters", "batch_runner", "novel_director"].includes(n.type) ? 340
-        : ["topics", "copy", "novel_source", "novel_bible"].includes(n.type) ? 300
+      const h = ["parameters", "batch_runner", "novel_director", "device_mockup"].includes(n.type) ? 340
+        : ["topics", "copy", "novel_source", "novel_bible", "custom_node"].includes(n.type) ? 300
         : 250;
       n.x = curX;
       n.y = curY;
@@ -961,6 +990,34 @@ function normalizeGraphData(raw, catalog, recipes) {
           modelRef: String(baseNode.modelRef || ""),
           skillIds: Array.isArray(baseNode.skillIds) ? baseNode.skillIds.filter(Boolean) : [],
           result: baseNode.result && typeof baseNode.result === "object" ? baseNode.result : null,
+        });
+      } else if (type === "device_mockup") {
+        cleanNodes.push({
+          ...baseNode,
+          title: baseNode.title || "多设备样机与打包",
+          packPreset: String(baseNode.packPreset || "classic"),
+          aspect: ["4:3", "3:4", "16:9"].includes(baseNode.aspect) ? baseNode.aspect : "4:3",
+          backdrop: ["auto", "light", "dark"].includes(baseNode.backdrop) ? baseNode.backdrop : "auto",
+          resolutionTier: RESOLUTIONS.includes(baseNode.resolutionTier) ? baseNode.resolutionTier : "2k",
+          mockupPath: String(baseNode.mockupPath || ""),
+          aiDeskPath: String(baseNode.aiDeskPath || ""),
+          displayMode: baseNode.displayMode === "ai_desk" ? "ai_desk" : "mockup",
+        });
+      } else if (type === "custom_node") {
+        const specDef = createDefaultCustomNodeSpec(baseNode);
+        cleanNodes.push({
+          ...specDef,
+          ...baseNode,
+          id: baseNode.id,
+          type: "custom_node",
+          title: String(baseNode.title || specDef.title || "AI 自定义节点"),
+          icon: String(baseNode.icon || specDef.icon || "✨"),
+          description: String(baseNode.description || specDef.description || ""),
+          runtime: baseNode.runtime === "template" ? "template" : "ai_text",
+          outputKind: ["parameters", "copy", "report"].includes(baseNode.outputKind) ? baseNode.outputKind : "parameters",
+          fields: Array.isArray(baseNode.fields) ? baseNode.fields : specDef.fields,
+          promptTemplate: String(baseNode.promptTemplate || specDef.promptTemplate || ""),
+          lastOutput: baseNode.lastOutput && typeof baseNode.lastOutput === "object" ? baseNode.lastOutput : null,
         });
       } else if (type === "post") {
         cleanNodes.push({
@@ -1580,6 +1637,40 @@ export async function renderCanvas(host, ctx, params = {}) {
           error: expanded.error || "",
           mode: src.mode || "cartesian",
         });
+      } else if (src.type === "custom_node") {
+        const out = src.lastOutput;
+        if (Array.isArray(out?.rows) && out.rows.length > 0) {
+          const mappedRows = out.rows
+            .map((r) => {
+              if (!r || typeof r !== "object") return null;
+              const rowObj = {
+                prompt: String(r.prompt || r.topic || r.theme || "").trim(),
+                text: String(r.text || "").trim(),
+                fileName: sanitizeClientFileName(r.fileName || ""),
+              };
+              if (r.ratio) rowObj.ratio = String(r.ratio).trim();
+              if (r.style1) rowObj.style1 = r.style1;
+              if (r.layout) rowObj.layout = String(r.layout).trim();
+              if (r.mode) rowObj.mode = String(r.mode).trim();
+              return rowObj;
+            })
+            .filter((r) => r && (r.prompt || r.text));
+          if (mappedRows.length) {
+            list.push({
+              combinedRows: mappedRows,
+              count: mappedRows.length,
+              name: src.title || "AI 自定义节点",
+              error: "",
+              mode: "zip",
+            });
+          }
+        } else if (String(out?.text || "").trim()) {
+          list.push({
+            field: "prompt",
+            name: src.title || "AI 自定义节点",
+            values: [String(out.text).trim()],
+          });
+        }
       }
     }
     return list;
@@ -1673,6 +1764,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       mood,
       ratio: row.ratio || "3:4",
       mode,
+      suppressGraphicTextSuffix: mode === "pure-image",
       fileName: sanitizeClientFileName(row.fileName || ""),
       extra: extraParts.join("\n"),
       refs: refSpecs.map((r) => r.path),
@@ -3074,6 +3166,19 @@ export async function renderCanvas(host, ctx, params = {}) {
     dockAddMenu.appendChild(el("button", {
       type: "button",
       role: "menuitem",
+      onClick: (ev) => {
+        ev.stopPropagation();
+        closeAllPopovers();
+        openDesignCustomNodeModal(buildCustomNodeCtx(), {
+          onApply: (spec) => {
+            addNodeOfType("custom_node", "", null, { spec });
+          },
+        });
+      },
+    }, el("span", null, "✨ AI 设计新节点…"), el("small", { class: "muted", style: { fontSize: "10.5px" } }, "自定义")));
+    dockAddMenu.appendChild(el("button", {
+      type: "button",
+      role: "menuitem",
       class: "pc-dock-browse-all",
       onClick: (ev) => {
         ev.stopPropagation();
@@ -3335,6 +3440,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (n.type === "parameter") return PARAM_LABELS[n.parameter] || "单项参数";
     if (n.type === "combine") return "参数组合";
     if (n.type === "output") return "批量出图";
+    if (n.type === "device_mockup") return n.title || "多设备样机与打包";
+    if (n.type === "custom_node") return `${n.icon ? n.icon + " " : ""}${n.title || "AI 自定义节点"}`;
     if (n.type === "copy") return n.title || "文案生成";
     if (n.type === "post") return n.title || "笔记";
     if (n.type === "persona") return n.title || "博主身份";
@@ -3354,15 +3461,34 @@ export async function renderCanvas(host, ctx, params = {}) {
       if (t === "parameters" || t === "reference" || t === "parameter" || t === "combine") {
         const list = [
           { type: "output", label: "🚀 批量出图（输出节点）", hint: "设置模型/分辨率并生图", recommended: true },
+          ...(t === "reference" ? [{ type: "device_mockup", label: "📱 多设备样机与打包", hint: "直接将定稿主图合成五端展示样机" }] : []),
+          { type: "custom_node", label: "✨ AI 自定义节点", hint: "自定义 AI 分析/拆词/质检节点" },
           { type: "copy", label: "📝 文案生成", hint: "同步生成小红书/公众号/抖音配文" },
           { type: "combine", label: "🔀 参数组合", hint: "汇聚多条参数与参考图连线" },
           { type: "batch_runner", label: "🔁 轮询出图+文", hint: "小红书批量流水线生产" },
         ];
-        return t === "combine" ? [list[0], list[1], list[3], list[2]] : list;
+        return t === "combine" ? [list[0], list[1], list[2], list[4], list[3]] : list;
       }
       if (t === "output") {
         return [
-          { type: "post", label: "📕 笔记节点", hint: "汇聚出图与文案 → 手机预览/导出", recommended: true },
+          { type: "device_mockup", label: "📱 多设备样机与打包", hint: "合成五端设备展示首图并精准像素打包", recommended: true },
+          { type: "reference", label: "🖼️ 参考图 / 定稿锁图", hint: "从试样中点选定稿传给下游继续批跑" },
+          { type: "post", label: "📕 笔记节点", hint: "汇聚出图与文案 → 手机预览/导出" },
+          { type: "custom_node", label: "✨ AI 自定义节点", hint: "接入自定义质检/分析节点" },
+        ];
+      }
+      if (t === "device_mockup") {
+        return [
+          { type: "post", label: "📕 笔记节点", hint: "将五端样机首图与壁纸汇聚到图文笔记", recommended: true },
+        ];
+      }
+      if (t === "custom_node") {
+        return [
+          { type: "parameters", label: "🎛️ 出图参数", hint: "将生成的参数行同步到下游参数卡", recommended: true },
+          { type: "output", label: "🚀 批量出图（输出节点）", hint: "直接把自定义节点输出行送去出图" },
+          { type: "copy", label: "📝 文案生成", hint: "把文本/思路送入文案生成节点" },
+          { type: "post", label: "📕 笔记节点", hint: "直接作为图文笔记文字来源" },
+          { type: "custom_node", label: "✨ 下游自定义节点", hint: "串联多步 AI 处理" },
         ];
       }
       if (t === "copy") {
@@ -3424,7 +3550,27 @@ export async function renderCanvas(host, ctx, params = {}) {
       const hasCopy = state.graph.edges.some((e) => e.to === sourceNode.id && state.graph.nodes.find((n) => n.id === e.from)?.type === "copy");
       return [
         { type: "output", label: "🚀 批量出图（输出节点）", hint: "提供笔记配图来源", recommended: true },
+        { type: "device_mockup", label: "📱 多设备样机与打包", hint: "以五端样机展示图作为首图" },
         ...(!hasCopy ? [{ type: "copy", label: "📝 文案生成", hint: "提供笔记标题、正文与标签" }] : []),
+      ];
+    }
+    if (t === "device_mockup") {
+      return [
+        { type: "output", label: "🚀 批量出图（输出节点）", hint: "提供多端壁纸/套图成品图", recommended: true },
+        { type: "reference", label: "🖼️ 参考图 / 定稿锁图", hint: "提供定稿主图作为样机兜底图" },
+      ];
+    }
+    if (t === "custom_node") {
+      return [
+        { type: "parameters", label: "🎛️ 出图参数", hint: "读取上游主题与参数配置", recommended: true },
+        { type: "reference", label: "🖼️ 参考图", hint: "读取参考图说明与数量" },
+        { type: "output", label: "🚀 批量出图", hint: "读取上游出图结果" },
+        { type: "copy", label: "📝 文案生成", hint: "读取上游文案正文" },
+      ];
+    }
+    if (t === "parameters") {
+      return [
+        { type: "custom_node", label: "✨ AI 自定义节点", hint: "由自定义节点自动生成并同步参数行", recommended: true },
       ];
     }
     if (t === "topics") {
@@ -3974,7 +4120,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     if (type === "parameters") return 390;
     if (type === "batch_runner" || type === "novel_director" || type === "novel_video") return 372;
     if (type === "novel_bible") return 364;
-    if (type === "topics" || type === "copy" || type === "novel_source" || type === "novel_book") return 360;
+    if (type === "topics" || type === "copy" || type === "novel_source" || type === "novel_book" || type === "device_mockup" || type === "custom_node") return 360;
     if (type === "reference") return 340;
     if (type === "persona") return 320;
     return 300;
@@ -4386,8 +4532,24 @@ export async function renderCanvas(host, ctx, params = {}) {
       if (fromNode.type === "novel_bible") return "角色与场景设定节点只能连到「分镜审稿与出图」";
       if (fromNode.type === "novel_director") return "分镜审稿与出图请连接到「漫剧视频合成」节点";
       return "漫剧视频合成节点已是流水线终点";
+    } else if (toNode.type === "device_mockup") {
+      if (fromNode.type !== "output" && fromNode.type !== "reference") {
+        return "多设备样机节点只接收「批量出图」或「参考图」节点";
+      }
+    } else if (fromNode.type === "device_mockup") {
+      if (toNode.type !== "post") {
+        return "多设备样机节点可连接到「笔记」节点作为展示首图";
+      }
+    } else if (toNode.type === "custom_node") {
+      if (!["parameters", "parameter", "reference", "output", "copy", "combine", "custom_node"].includes(fromNode.type)) {
+        return "自定义节点仅接收参数、参考图、出图、文案或自定义节点";
+      }
+    } else if (fromNode.type === "custom_node") {
+      if (!["parameters", "output", "copy", "post", "combine", "custom_node"].includes(toNode.type)) {
+        return "自定义节点可连接到参数、批量出图、文案、笔记或下游自定义节点";
+      }
     } else if (toNode.type === "post") {
-      if (fromNode.type !== "output" && fromNode.type !== "copy") return "笔记节点只接收「批量出图」和「文案生成」节点";
+      if (!["output", "copy", "device_mockup", "custom_node"].includes(fromNode.type)) return "笔记节点只接收「批量出图」「多设备样机」「文案生成」或「自定义」节点";
       if (fromNode.type === "copy" && state.graph.edges.some((e) => e.to === toId && state.graph.nodes.find((n) => n.id === e.from)?.type === "copy")) {
         return "一个笔记节点只能连接一个文案节点";
       }
@@ -4395,9 +4557,9 @@ export async function renderCanvas(host, ctx, params = {}) {
       if (fromNode.type !== "output") return "参考图节点的左侧输入圆点仅接收上游「批量出图」节点的成品图";
     } else if (fromNode.type === "output" || fromNode.type === "copy" || fromNode.type === "post" || toNode.type === "parameter" || toNode.type === "parameters" || toNode.type === "persona") {
       return fromNode.type === "output"
-        ? "出图节点的结果可连到「笔记」或下游「参考图」节点"
+        ? "出图节点的结果可连到「多设备样机」「笔记」「自定义节点」或下游「参考图」节点"
         : fromNode.type === "copy"
-        ? "文案节点的结果只能连到「笔记」节点"
+        ? "文案节点的结果可连到「笔记」或「自定义节点」"
         : "只能从上游输出圆点连接到下游输入圆点";
     }
     if (state.graph.edges.some((e) => e.from === fromId && e.to === toId)) return "连线已存在";
@@ -6475,10 +6637,10 @@ export async function renderCanvas(host, ctx, params = {}) {
           ));
         }
       } else if (fieldName === "ratio") {
-        const inp = el("input", { class: "input", style: { fontSize: "12px", fontFamily: "var(--font-mono)" }, value: String(val || "3:4"), placeholder: "如 3:4 或 16:9" });
+        const inp = el("input", { class: "input", style: { fontSize: "12px", fontFamily: "var(--font-mono)" }, value: String(val || "3:4"), placeholder: "如 3:4、3:2、4:5、21:9" });
         inp.addEventListener("input", () => { values[idx] = inp.value.trim(); syncEcommerceHabitFromNode(); recordEdit(false); });
         const pills = el("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } },
-          ...RATIOS.slice(0, 5).map(([rv, rl]) => el("button", {
+          ...RATIOS.map(([rv, rl]) => el("button", {
             type: "button",
             class: "btn btn-sm" + (val === rv ? " btn-primary" : ""),
             style: { padding: "2px 7px", fontSize: "11px" },
@@ -6744,6 +6906,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     copy.x = Math.round((node.x || 40) + 36);
     copy.y = Math.round((node.y || 40) + 36);
     if (copy.type === "output") delete copy.runId;
+    if (copy.type === "device_mockup") { copy.mockupPath = ""; copy.aiDeskPath = ""; }
+    if (copy.type === "custom_node") { copy.lastOutput = null; }
     if (copy.type === "copy") copy.result = null;
     if (copy.type === "post") { copy.postId = ""; copy.postSig = ""; copy.preview = null; copy.textConflict = false; }
     if (copy.type === "batch_runner" || copy.type === "novel_director") copy.batchId = "";
@@ -6795,6 +6959,8 @@ export async function renderCanvas(host, ctx, params = {}) {
       : node.type === "parameters" ? (node.title || "出图参数")
       : node.type === "parameter" ? (PARAM_LABELS[node.parameter] || node.parameter)
       : node.type === "combine" ? "参数组合"
+      : node.type === "device_mockup" ? (node.title || "多设备样机与打包")
+      : node.type === "custom_node" ? `${node.icon ? node.icon + " " : ""}${node.title || "AI 自定义节点"}`
       : node.type === "copy" ? (node.title || "文案生成")
       : node.type === "post" ? (node.title || "笔记")
       : node.type === "persona" ? (node.title || "博主身份")
@@ -6810,6 +6976,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     const typeCls = node.type === "parameters" ? " pc-parameter-group"
       : node.type === "reference" ? " pc-reference-node"
       : node.type === "output" ? " pc-output-node"
+      : node.type === "device_mockup" ? " pc-device-mockup-node"
+      : node.type === "custom_node" ? " pc-custom-node"
       : node.type === "copy" ? " pc-copy-node"
       : node.type === "post" ? " pc-post-node"
       : node.type === "persona" ? " pc-xhs-persona-node"
@@ -6857,7 +7025,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     });
 
     if (!guidedMode) {
-      const hasIn = node.type === "reference" || node.type === "output" || node.type === "combine" || node.type === "copy" || node.type === "post" || node.type === "topics" || node.type === "batch_runner" || node.type === "novel_source" || node.type === "novel_bible" || node.type === "novel_director" || node.type === "novel_video";
+      const hasCustomOnBoard = state.graph.nodes.some((n) => n.type === "custom_node");
+      const hasIn = node.type === "reference" || node.type === "output" || node.type === "combine" || node.type === "device_mockup" || node.type === "custom_node" || (node.type === "parameters" && hasCustomOnBoard) || node.type === "copy" || node.type === "post" || node.type === "topics" || node.type === "batch_runner" || node.type === "novel_source" || node.type === "novel_bible" || node.type === "novel_director" || node.type === "novel_video";
       const hasOut = node.type !== "post" && node.type !== "batch_runner" && node.type !== "novel_video";
       if (hasIn) {
         let suppressInClick = false;
@@ -7007,13 +7176,18 @@ export async function renderCanvas(host, ctx, params = {}) {
       }
     }
 
-    const headTitleEl = (node.type === "reference" || node.type === "copy" || node.type === "post")
+    const headTitleEl = (node.type === "reference" || node.type === "copy" || node.type === "post" || node.type === "device_mockup" || node.type === "custom_node")
       ? (() => {
+          const fallbackTitle = node.type === "copy" ? "文案生成"
+            : node.type === "post" ? "笔记"
+            : node.type === "device_mockup" ? "多设备样机与打包"
+            : node.type === "custom_node" ? "AI 自定义节点"
+            : "参考图";
           const inp = el("input", {
             type: "text",
             class: "pc-node-title-in",
-            value: node.title || (node.type === "copy" ? "文案生成" : node.type === "post" ? "笔记" : "参考图"),
-            "aria-label": node.type === "copy" ? "文案节点名称" : node.type === "post" ? "笔记节点名称" : "参考图节点名称",
+            value: node.title || fallbackTitle,
+            "aria-label": `${fallbackTitle}节点名称`,
           });
           inp.addEventListener("input", () => { node.title = inp.value; recordEdit(false); });
           return inp;
@@ -7661,13 +7835,15 @@ export async function renderCanvas(host, ctx, params = {}) {
       const hasRefs = exp.items.some((it) => Array.isArray(it.refs) && it.refs.length > 0);
 
       const pendingStage1 = pendingStage1RefNodesFor(node.id);
+      const genStage1Refs = pendingStage1.filter((rn) => rn.sourceMode === "generate");
+      const manualStage1Refs = pendingStage1.filter((rn) => rn.sourceMode !== "generate");
       const curStage1Mode = readStage1GateMode();
-      const stageGateBanner = pendingStage1.length
+      const stageGateBanner = genStage1Refs.length
         ? el("div", { class: "pc-stage-gate-banner" },
             el("div", { class: "pc-stage-gate-text" },
-              pendingStage1.length > 1
-                ? `✨ 运行时将自动先并行完成 ${pendingStage1.length} 位角色定妆（${pendingStage1.map((rn) => extractCharacterShortName(rn)).join("、")}）${curStage1Mode === "auto" ? "并直跑本批套图" : "，确认选图后自动续跑"}`
-                : `✨ 运行时将自动先完成「${pendingStage1[0].title || "角色定妆"}」${curStage1Mode === "auto" ? "并直跑本批套图" : "，确认选图后自动续跑"}`
+              genStage1Refs.length > 1
+                ? `✨ 运行时将自动先并行完成 ${genStage1Refs.length} 位角色定妆（${genStage1Refs.map((rn) => extractCharacterShortName(rn)).join("、")}）${curStage1Mode === "auto" ? "并直跑本批套图" : "，确认选图后自动续跑"}`
+                : `✨ 运行时将自动先完成「${genStage1Refs[0].title || "角色定妆"}」${curStage1Mode === "auto" ? "并直跑本批套图" : "，确认选图后自动续跑"}`
             ),
             el("div", { class: "row", style: { gap: "6px", flexShrink: 0, alignItems: "center" } },
               el("button", {
@@ -7685,7 +7861,13 @@ export async function renderCanvas(host, ctx, params = {}) {
               }, curStage1Mode === "auto" ? "⚡ 全自动直跑" : "⏸ 定妆后确认")
             )
           )
-        : null;
+        : (manualStage1Refs.length
+            ? el("div", { class: "pc-stage-gate-banner" },
+                el("div", { class: "pc-stage-gate-text" },
+                  `📌 请先运行上游试样并点击「✓ 设为定稿」，或直接往「${manualStage1Refs[0].title || "参考图"}」上传定稿图后再批量出图`
+                )
+              )
+            : null);
 
       const curRep = Math.max(1, Number(node.repeat || 1));
       const uniqueOutItems = (!exp.error && exp.items.length > 1) ? dedupeCanvasGenerateItems(exp.items) : exp.items;
@@ -7774,10 +7956,23 @@ export async function renderCanvas(host, ctx, params = {}) {
         const hiddenImgs = isExpanded ? [] : imgs.slice(6);
         const hiddenFailCnt = hiddenImgs.filter((im) => im.status === "failed" || im.status === "canceled").length;
         const thumbs = el("div", { class: "pc-out-thumbs" });
+        const downstreamRefNodes = (state.graph?.edges || [])
+          .filter((e) => e.from === node.id)
+          .map((e) => (state.graph?.nodes || []).find((n) => n.id === e.to && n.type === "reference"))
+          .filter(Boolean);
+        const lockedDownstreamPaths = new Set();
+        for (const rn of downstreamRefNodes) {
+          for (const r of (rn.refs || [])) {
+            const pk = normalizeRefPathKey(r?.path || "");
+            if (pk) lockedDownstreamPaths.add(pk);
+          }
+        }
         visibleImgs.forEach((im, visIdx) => {
           const idxLabel = `#${visIdx + 1}`;
           if (im.status === "done" && (im.thumb || im.path)) {
             const diskFile = extractFileNameParts(im.path || "").fileName;
+            const imPathKey = normalizeRefPathKey(im.path || "");
+            const isLockedMaster = Boolean(downstreamRefNodes.length && imPathKey && lockedDownstreamPaths.has(imPathKey));
             const triggerRename = (e) => {
               e.stopPropagation();
               if (!im.path) return;
@@ -7786,8 +7981,23 @@ export async function renderCanvas(host, ctx, params = {}) {
                 onRenamed: (res) => syncRenamedImagePathInCanvas(res),
               });
             };
+            const lockToDownstreamRefs = (e) => {
+              e.stopPropagation();
+              if (!im.path || !downstreamRefNodes.length) return;
+              for (const rn of downstreamRefNodes) {
+                rn.refs = [{
+                  path: im.path,
+                  label: im.theme || `${node.title || "试样"}定稿`,
+                  role: rn.defaultRole || "垫图重绘",
+                  note: String(rn.defaultNote || "").trim(),
+                  source: "work",
+                }];
+              }
+              recordEdit(true);
+              inkFeedback("已设为定稿，可启动下游批量出图", { anchor: e.currentTarget, icon: "check" });
+            };
             thumbs.appendChild(el("div", {
-              class: "pc-out-thumb-card",
+              class: "pc-out-thumb-card" + (isLockedMaster ? " is-locked-master" : ""),
               onContextmenu: (e) => {
                 if (!im.path) return;
                 e.preventDefault();
@@ -7816,13 +8026,21 @@ export async function renderCanvas(host, ctx, params = {}) {
                 onClick: (e) => e.stopPropagation(),
                 onDblclick: triggerRename,
               }, diskFile) : null,
-              el("button", {
-                type: "button",
-                class: "pc-out-thumb-refbtn",
-                title: "将此图转为新的参考图节点继续迭代",
-                onPointerdown: (e) => e.stopPropagation(),
-                onClick: (e) => { e.stopPropagation(); promoteImageToReferenceNode(im, node); },
-              }, "🔁 设参考")
+              downstreamRefNodes.length > 0 && im.path
+                ? el("button", {
+                    type: "button",
+                    class: "pc-out-thumb-refbtn pc-out-thumb-lockbtn" + (isLockedMaster ? " is-locked" : ""),
+                    title: isLockedMaster ? "已锁定为下游定稿主图" : "锁定为下游定稿主图，再点启动批跑即可生成五件套",
+                    onPointerdown: (e) => e.stopPropagation(),
+                    onClick: lockToDownstreamRefs,
+                  }, isLockedMaster ? "✓ 已设定稿" : "✓ 设为定稿")
+                : el("button", {
+                    type: "button",
+                    class: "pc-out-thumb-refbtn",
+                    title: "将此图转为新的参考图节点继续迭代",
+                    onPointerdown: (e) => e.stopPropagation(),
+                    onClick: (e) => { e.stopPropagation(); promoteImageToReferenceNode(im, node); },
+                  }, "🔁 设参考")
             ));
           } else if (im.status === "failed" || im.status === "canceled") {
             const diag = classifyImageFailure(im.error);
@@ -8095,6 +8313,10 @@ export async function renderCanvas(host, ctx, params = {}) {
           onClick: () => composePostFrom(node),
         }, "📕 组成笔记"));
       }
+    } else if (node.type === "device_mockup") {
+      renderDeviceMockupNode(node, body, buildDeviceMockupCtx(node));
+    } else if (node.type === "custom_node") {
+      renderCustomNode(node, body, buildCustomNodeCtx(node));
     } else if (node.type === "post") {
       body.append(...renderPostNodeBody(node));
     } else if (node.type === "persona") {
@@ -8138,6 +8360,296 @@ export async function renderCanvas(host, ctx, params = {}) {
     return card;
   }
 
+  // ==================== Device Mockup & AI Custom Node Context Bridges (#996) ====================
+  function getUpstreamImagesForMockup(mockupNodeId) {
+    const inEdges = dedupeGraphEdges((state.graph?.edges || []).filter((e) => e.to === mockupNodeId));
+    const outImgs = [];
+    const seenPaths = new Set();
+    for (const edge of inEdges) {
+      const src = (state.graph?.nodes || []).find((n) => n.id === edge.from);
+      if (!src || src.type !== "output" || !src.runId) continue;
+      const run = state.runsById.get(src.runId);
+      if (!run || !Array.isArray(run.images)) continue;
+      const exp = expandOutputNode(src);
+      const expItems = Array.isArray(exp?.items) ? exp.items : [];
+      const sorted = [...run.images].sort((a, b) => (a.idx || 0) - (b.idx || 0));
+      sorted.forEach((im, idx) => {
+        if (!im || im.status !== "done" || !im.path) return;
+        const pk = normalizeRefPathKey(im.path);
+        if (!pk || seenPaths.has(pk)) return;
+        seenPaths.add(pk);
+        const itemMeta = expItems[im.idx ?? idx] || expItems[idx] || null;
+        const diskName = extractFileNameParts(im.path).fileName;
+        outImgs.push({
+          path: im.path,
+          thumb: im.thumb || im.path,
+          fileName: itemMeta?.fileName || diskName || "",
+          diskFileName: diskName || "",
+          ratio: String(im.ratio || itemMeta?.ratio || "").trim(),
+          theme: String(im.theme || itemMeta?.theme || "").trim(),
+          label: String(itemMeta?.fileName || im.theme || diskName || "").trim(),
+          runId: run.id,
+          imageId: im.id || "",
+          idx: im.idx ?? idx,
+          width: Number(im.width || 0),
+          height: Number(im.height || 0),
+        });
+      });
+    }
+    return outImgs;
+  }
+
+  function getUpstreamMasterImageForMockup(mockupNodeId) {
+    const inEdges = dedupeGraphEdges((state.graph?.edges || []).filter((e) => e.to === mockupNodeId));
+    // 1. Direct upstream reference node
+    for (const edge of inEdges) {
+      const src = (state.graph?.nodes || []).find((n) => n.id === edge.from);
+      if (src?.type === "reference" && Array.isArray(src.refs) && src.refs[0]?.path) {
+        return src.refs[0].path;
+      }
+    }
+    // 2. Reference node feeding an upstream output node (e.g. ref_master -> out_suite -> mockup1)
+    for (const edge of inEdges) {
+      const src = (state.graph?.nodes || []).find((n) => n.id === edge.from);
+      if (src?.type !== "output") continue;
+      const upRefEdges = (state.graph?.edges || []).filter((e) => e.to === src.id);
+      for (const re of upRefEdges) {
+        const rn = (state.graph?.nodes || []).find((n) => n.id === re.from && n.type === "reference");
+        if (rn && Array.isArray(rn.refs) && rn.refs[0]?.path) {
+          return rn.refs[0].path;
+        }
+      }
+    }
+    return "";
+  }
+
+  function openCanvasGenericLightbox(itemsOrPath, startIndex = 0) {
+    if (!itemsOrPath) return;
+    if (typeof itemsOrPath === "string") {
+      openMediaLightbox({
+        items: [{ path: itemsOrPath, thumb: itemsOrPath, title: extractFileNameParts(itemsOrPath).fileName || "预览" }],
+        index: 0,
+        title: "图片预览",
+      });
+      return;
+    }
+    if (Array.isArray(itemsOrPath)) {
+      const items = itemsOrPath
+        .map((it, idx) => (typeof it === "string"
+          ? { path: it, thumb: it, title: extractFileNameParts(it).fileName || `图片 #${idx + 1}` }
+          : (it && (it.path || it.thumb) ? { ...it, path: it.path || it.thumb, thumb: it.thumb || it.path } : null)))
+        .filter(Boolean);
+      if (!items.length) return;
+      openMediaLightbox({
+        items,
+        index: Math.max(0, Math.min(items.length - 1, Number(startIndex) || 0)),
+        title: "样机与壁纸预览",
+      });
+      return;
+    }
+    if (typeof itemsOrPath === "object" && Array.isArray(itemsOrPath.items)) {
+      openMediaLightbox(itemsOrPath);
+    }
+  }
+
+  function buildDeviceMockupCtx(node) {
+    return {
+      doc: { id: state.docId, name: state.name, graph: state.graph, modelRef: state.modelRef },
+      save: (reRender = false) => {
+        recordEdit(Boolean(reRender));
+        schedulePostSync();
+      },
+      redraw: () => renderWorkspace(),
+      getUpstreamImages: (nid = node?.id) => getUpstreamImagesForMockup(nid),
+      getUpstreamMasterImage: (nid = node?.id) => getUpstreamMasterImageForMockup(nid),
+      toast,
+      openLightbox: openCanvasGenericLightbox,
+      openPublishModal,
+      api,
+      el,
+      clear,
+      showModal,
+      closeModal,
+    };
+  }
+
+  function getUpstreamContextForCustomNode(customNodeId) {
+    const prompts = [];
+    const texts = [];
+    const rows = [];
+    const params = {};
+    let imageCount = 0;
+
+    const inEdges = dedupeGraphEdges((state.graph?.edges || []).filter((e) => e.to === customNodeId));
+    for (const edge of inEdges) {
+      const src = (state.graph?.nodes || []).find((n) => n.id === edge.from);
+      if (!src) continue;
+      if (src.type === "parameters" || src.type === "parameter" || src.type === "combine") {
+        const upSources = upstreamSources(src.id);
+        const exp = src.type === "combine"
+          ? expandRowsFromSources(upSources, src.mode || "cartesian")
+          : (src.type === "parameters"
+              ? expandSourceList(buildParametersFieldSources(src), src.mode || "cartesian")
+              : expandRowsFromSources([{
+                  field: src.parameter,
+                  values: Array.isArray(src.values) ? src.values : [],
+                }], "cartesian"));
+        for (const r of (exp.rows || [])) {
+          const p = String(r.prompt || "").trim();
+          const t = String(r.text || "").trim();
+          if (p) prompts.push(p);
+          if (t) texts.push(t);
+          if (!params.style1 && r.style1) params.style1 = typeof r.style1 === "object" ? r.style1.style1 : r.style1;
+          if (!params.ratio && r.ratio) params.ratio = r.ratio;
+          if (!params.layout && r.layout) params.layout = r.layout;
+          if (!params.mode && r.mode) params.mode = r.mode;
+          rows.push({
+            prompt: p,
+            text: t,
+            ratio: String(r.ratio || "").trim(),
+            fileName: String(r.fileName || "").trim(),
+            style1: typeof r.style1 === "object" ? (r.style1?.style1 || "") : String(r.style1 || ""),
+            layout: String(r.layout || "").trim(),
+          });
+        }
+      } else if (src.type === "reference") {
+        const cleanRefs = normalizeRefList(src.refs, src.defaultRole || "", src.defaultNote || "");
+        imageCount += cleanRefs.length;
+        const note = String(src.defaultNote || "").trim();
+        if (note) texts.push(note);
+        for (const r of cleanRefs) {
+          if (r.note && r.note !== note) texts.push(r.note);
+        }
+      } else if (src.type === "output") {
+        const run = src.runId ? state.runsById.get(src.runId) : null;
+        for (const im of (run?.images || [])) {
+          if (im?.status === "done") {
+            imageCount++;
+            if (im.theme) prompts.push(String(im.theme).trim());
+          }
+        }
+      } else if (src.type === "copy") {
+        const res = src.result;
+        if (res) {
+          const head = String(res.activeTitle || res.titles?.[0] || "").trim();
+          const bodyTxt = String(res.content || "").trim();
+          const joined = [head, bodyTxt].filter(Boolean).join("\n");
+          if (joined) texts.push(joined);
+        }
+      } else if (src.type === "custom_node") {
+        const lo = src.lastOutput;
+        if (lo?.text) texts.push(String(lo.text).trim());
+        if (Array.isArray(lo?.rows)) {
+          for (const r of lo.rows) {
+            if (!r || typeof r !== "object") continue;
+            const p = String(r.prompt || r.topic || r.theme || "").trim();
+            if (p) prompts.push(p);
+            rows.push({
+              prompt: p,
+              text: String(r.text || "").trim(),
+              ratio: String(r.ratio || "").trim(),
+              fileName: String(r.fileName || "").trim(),
+            });
+          }
+        }
+      }
+    }
+    return { prompts, texts, params, imageCount, rows };
+  }
+
+  function syncCustomNodeRowsToDownstreamParams(customNodeId, rows = []) {
+    const cleanRows = (Array.isArray(rows) ? rows : [])
+      .map((r) => {
+        if (!r || typeof r !== "object") return null;
+        const prompt = String(r.prompt || r.topic || r.theme || "").trim();
+        const text = String(r.text || "").trim();
+        if (!prompt && !text) return null;
+        return {
+          prompt: prompt || text,
+          text,
+          ratio: String(r.ratio || "").trim(),
+          fileName: sanitizeClientFileName(r.fileName || ""),
+        };
+      })
+      .filter(Boolean);
+    if (!cleanRows.length) {
+      toast("没有可同步到下游参数节点的有效行");
+      return 0;
+    }
+
+    const srcNode = (state.graph?.nodes || []).find((n) => n.id === customNodeId);
+    let targetParams = (state.graph?.edges || [])
+      .filter((e) => e.from === customNodeId)
+      .map((e) => (state.graph?.nodes || []).find((n) => n.id === e.to && n.type === "parameters"))
+      .filter(Boolean);
+
+    let createdNew = false;
+    if (!targetParams.length) {
+      const pos = srcNode
+        ? { x: Math.round((srcNode.x || 36) + defaultNodeWidth(srcNode.type) + 84), y: Math.round(srcNode.y || 48) }
+        : null;
+      const newParams = addNodeOfType("parameters", "", pos, { skipRecord: true });
+      if (newParams) {
+        state.graph.edges.push({ id: uid("edge"), from: customNodeId, to: newParams.id });
+        targetParams = [newParams];
+        createdNew = true;
+      }
+    }
+
+    const hasRatios = cleanRows.some((r) => r.ratio);
+    const hasTexts = cleanRows.some((r) => r.text);
+    const hasFileNames = cleanRows.some((r) => r.fileName);
+
+    for (const pn of targetParams) {
+      if (!pn.fields || typeof pn.fields !== "object") pn.fields = {};
+      if (!Array.isArray(pn.fieldOrder)) pn.fieldOrder = ["prompt", "style1", "layout", "ratio"];
+      if (!pn.fieldOrder.includes("prompt")) pn.fieldOrder.unshift("prompt");
+      pn.fields.prompt = cleanRows.map((r) => r.prompt);
+      if (hasTexts) {
+        pn.fields.text = cleanRows.map((r) => r.text);
+        if (!pn.fieldOrder.includes("text")) pn.fieldOrder.splice(1, 0, "text");
+      }
+      if (hasRatios) {
+        const defRatio = String(pn.fields.ratio?.[0] || "3:4");
+        pn.fields.ratio = cleanRows.map((r) => r.ratio || defRatio);
+        if (!pn.fieldOrder.includes("ratio")) pn.fieldOrder.push("ratio");
+      }
+      if (hasFileNames) {
+        pn.fields.fileName = cleanRows.map((r) => r.fileName);
+      }
+      pn.mode = cleanRows.length > 1 ? "zip" : "cartesian";
+      if (pn.sheet?.enabled) {
+        pn.sheet.rows = cleanRows.map((r) => createSheetRow({
+          prompt: r.prompt,
+          text: r.text,
+          ratio: r.ratio,
+          fileName: r.fileName,
+        }));
+      }
+    }
+    recordEdit(true);
+    toast(createdNew
+      ? `已新建下游参数节点并同步 ${cleanRows.length} 条数据`
+      : `已同步 ${cleanRows.length} 条数据到 ${targetParams.length} 个下游参数节点`);
+    return cleanRows.length;
+  }
+
+  function buildCustomNodeCtx(node = null) {
+    return {
+      doc: { id: state.docId, name: state.name, graph: state.graph, modelRef: state.assistantModelRef || state.modelRef },
+      save: (reRender = false) => recordEdit(Boolean(reRender)),
+      redraw: () => renderWorkspace(),
+      getUpstreamContext: (nid = node?.id) => getUpstreamContextForCustomNode(nid),
+      syncRowsToDownstreamParams: (nid = node?.id, rows = []) => syncCustomNodeRowsToDownstreamParams(nid, rows),
+      toast,
+      api,
+      el,
+      clear,
+      showModal,
+      closeModal,
+    };
+  }
+
   // ==================== Post (笔记) Node (#165) ====================
   // A post node never calls a model: it gathers the done images of upstream
   // output nodes (in wire order) plus one copy result and upserts a draft in
@@ -8154,12 +8666,15 @@ export async function renderCanvas(host, ctx, params = {}) {
       .filter(Boolean);
     return {
       outputs: ups.filter((n) => n.type === "output"),
+      mockups: ups.filter((n) => n.type === "device_mockup"),
       copyNode: ups.find((n) => n.type === "copy") || null,
+      customNodes: ups.filter((n) => n.type === "custom_node"),
     };
   }
 
   function wirePostNode(post, preferCopy = null) {
-    const outs = state.graph.nodes.filter((n) => n.type === "output");
+    const mockups = state.graph.nodes.filter((n) => n.type === "device_mockup");
+    const outs = mockups.length ? mockups : state.graph.nodes.filter((n) => n.type === "output");
     const copyNode = preferCopy
       || state.graph.nodes.find((n) => n.type === "copy" && n.result)
       || state.graph.nodes.find((n) => n.type === "copy");
@@ -8196,26 +8711,66 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   async function collectPostInputs(post) {
-    const { outputs, copyNode } = postUpstream(post);
+    const { outputs, mockups, copyNode, customNodes } = postUpstream(post);
     const images = [];
+    const seenImageIds = new Set();
+    const mockupImagePaths = [];
+    const seenMockupPaths = new Set();
     let active = 0;
-    for (const o of outputs) {
+
+    // 1. Collect hero showcase & device images from upstream device_mockup nodes first (Cover #1!)
+    const indirectOutputs = [];
+    for (const mn of mockups) {
+      const mPaths = collectDeviceMockupOutputImages(mn, getUpstreamImagesForMockup(mn.id));
+      for (const p of (Array.isArray(mPaths) ? mPaths : [])) {
+        const pk = normalizeRefPathKey(p);
+        if (pk && !seenMockupPaths.has(pk)) {
+          seenMockupPaths.add(pk);
+          mockupImagePaths.push(p);
+        }
+      }
+      // Also gather underlying output nodes feeding this device_mockup so /api/posts/assemble gets real imageIds
+      const mInEdges = (state.graph?.edges || []).filter((e) => e.to === mn.id);
+      for (const me of mInEdges) {
+        const upOut = (state.graph?.nodes || []).find((n) => n.id === me.from && n.type === "output");
+        if (upOut && !outputs.includes(upOut) && !indirectOutputs.includes(upOut)) {
+          indirectOutputs.push(upOut);
+        }
+      }
+    }
+
+    for (const o of [...outputs, ...indirectOutputs]) {
       const run = await ensureRunLoaded(o.runId);
       if (!run) continue;
       const imgs = [...(run.images || [])].sort((a, b) => (a.idx || 0) - (b.idx || 0));
       imgs.forEach((im) => {
         if (im.status === "queued" || im.status === "running") active++;
-        if (im.status === "done" && im.path) images.push({ runId: run.id, imageId: im.id });
+        if (im.status === "done" && im.path && !seenImageIds.has(im.id)) {
+          seenImageIds.add(im.id);
+          images.push({ runId: run.id, imageId: im.id });
+        }
       });
     }
     const r = copyNode?.result;
-    const copy = r ? {
+    let copy = r ? {
       titles: Array.isArray(r.titles) ? r.titles : [],
       activeTitle: String(r.activeTitle || ""),
       content: String(r.content || ""),
       tags: Array.isArray(r.tags) ? r.tags : [],
     } : null;
-    return { outputs, copyNode, images, copy, active };
+    if (!copy && customNodes.length) {
+      const cText = customNodes.map((cn) => String(cn?.lastOutput?.text || "").trim()).filter(Boolean).join("\n\n");
+      if (cText) {
+        const firstLine = cText.split(/\r?\n/).map((s) => s.trim()).find(Boolean) || state.name || "自定义节点输出";
+        copy = {
+          titles: [firstLine.slice(0, 32)],
+          activeTitle: firstLine.slice(0, 32),
+          content: cText,
+          tags: [],
+        };
+      }
+    }
+    return { outputs, mockups, copyNode, customNodes, images, mockupImagePaths, copy, active };
   }
 
   let postSyncTimer = null;
@@ -8231,36 +8786,47 @@ export async function renderCanvas(host, ctx, params = {}) {
     for (const post of posts) {
       if (postSyncing.has(post.id)) continue;
       const inp = await collectPostInputs(post);
-      if (!inp.images.length && !inp.copy) {
-        if (force) toast("笔记节点还没有可用的出图结果或文案，请先运行上游节点");
+      if (!inp.images.length && !inp.mockupImagePaths.length && !inp.copy) {
+        if (force) toast("笔记节点还没有可用的出图结果、样机图或文案，请先运行上游节点");
         continue;
       }
       if (inp.active > 0 && !force) continue; // wait until the batch finishes
-      const sig = JSON.stringify({ i: inp.images.map((x) => x.imageId), c: inp.copy });
+      const sig = JSON.stringify({ i: inp.images.map((x) => x.imageId), m: inp.mockupImagePaths, c: inp.copy });
       if (!force && !overwriteText && post.postId && sig === post.postSig) continue;
       postSyncing.add(post.id);
       try {
-        const res = await api("POST", "/api/posts/assemble", {
-          postId: post.postId || "",
-          canvasId: state.docId || "",
-          nodeId: post.id,
-          platform: inp.copyNode?.platform || post.platform || "xiaohongshu",
-          images: inp.images,
-          copy: inp.copy,
-          overwriteText,
-        });
-        const p = res.post || {};
-        const resolved = p.resolvedImages || [];
-        const coverIm = resolved.find((im) => im.imageId === p.images?.[p.coverIndex]?.imageId) || resolved[0];
-        post.postId = p.id || post.postId;
-        post.postSig = sig;
-        post.textConflict = Boolean(res.textConflict);
-        post.preview = {
-          title: p.title || "",
-          cover: coverIm ? (coverIm.thumb || coverIm.path) : "",
-          count: resolved.length,
-          tags: (p.tags || []).slice(0, 3),
-        };
+        const heroCover = inp.mockupImagePaths[0] || "";
+        if (inp.images.length || inp.copy) {
+          const res = await api("POST", "/api/posts/assemble", {
+            postId: post.postId || "",
+            canvasId: state.docId || "",
+            nodeId: post.id,
+            platform: inp.copyNode?.platform || post.platform || "xiaohongshu",
+            images: inp.images,
+            copy: inp.copy,
+            overwriteText,
+          });
+          const p = res.post || {};
+          const resolved = p.resolvedImages || [];
+          const coverIm = resolved.find((im) => im.imageId === p.images?.[p.coverIndex]?.imageId) || resolved[0];
+          post.postId = p.id || post.postId;
+          post.postSig = sig;
+          post.textConflict = Boolean(res.textConflict);
+          post.preview = {
+            title: p.title || "",
+            cover: heroCover || (coverIm ? (coverIm.thumb || coverIm.path) : ""),
+            count: Math.max(inp.mockupImagePaths.length, resolved.length),
+            tags: (p.tags || []).slice(0, 3),
+          };
+        } else if (heroCover) {
+          post.postSig = sig;
+          post.preview = {
+            title: post.preview?.title || state.name || "多设备壁纸展示笔记",
+            cover: heroCover,
+            count: inp.mockupImagePaths.length,
+            tags: post.preview?.tags || [],
+          };
+        }
         changed = true;
         if (force || overwriteText) toast(overwriteText ? "已用画布最新文案覆盖笔记" : "笔记草稿已更新，可在 作品 → 笔记 中预览");
       } catch (e) {
@@ -8287,38 +8853,57 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   async function publishPostFromNode(node) {
-    if (!node.postId) {
+    const inp = await collectPostInputs(node);
+    const mockupPaths = inp.mockupImagePaths || [];
+    if (!node.postId && (inp.images.length || inp.copy)) {
       await syncPostNodes({ force: true, onlyId: node.id });
-      if (!node.postId) return;
     }
     try {
-      const res = await api("GET", `/api/posts/${encodeURIComponent(node.postId)}`);
-      const post = res?.post;
-      if (!post) {
-        toast("未找到笔记草稿，请先点击「更新笔记」");
+      let post = null;
+      if (node.postId) {
+        const res = await api("GET", `/api/posts/${encodeURIComponent(node.postId)}`);
+        post = res?.post || null;
+      }
+      const imgById = new Map((post?.resolvedImages || []).map((im) => [im.imageId, im]));
+      const ordered = (post?.images || []).map((r) => imgById.get(r.imageId)).filter((im) => im && im.path);
+      const postImgs = ordered.length ? ordered : (post?.resolvedImages || []).filter((im) => im && im.path);
+
+      // Put device_mockup showcase hero image(s) FIRST (Cover #1!), followed by deduped real output images!
+      const mergedPaths = [];
+      const seenKeys = new Set();
+      for (const p of mockupPaths) {
+        const k = normalizeRefPathKey(p);
+        if (k && !seenKeys.has(k)) {
+          seenKeys.add(k);
+          mergedPaths.push(p);
+        }
+      }
+      for (const im of postImgs) {
+        const k = normalizeRefPathKey(im.path);
+        if (k && !seenKeys.has(k)) {
+          seenKeys.add(k);
+          mergedPaths.push(im.path);
+        }
+      }
+      if (!mergedPaths.length) {
+        toast("请先完成上游出图或样机合成，再发布到平台草稿箱");
         return;
       }
-      const imgById = new Map((post.resolvedImages || []).map((im) => [im.imageId, im]));
-      const ordered = (post.images || []).map((r) => imgById.get(r.imageId)).filter((im) => im && im.path);
-      const imgs = ordered.length ? ordered : (post.resolvedImages || []).filter((im) => im && im.path);
-      if (!imgs.length) {
-        toast("请先完成上游出图，再发布到平台草稿箱");
-        return;
-      }
+      const plat = post?.platform || inp.copyNode?.platform || node.platform || "xiaohongshu";
       await openPublishModal({
         source: "post",
-        draftKey: `post:${post.id}`,
-        title: post.title || "未命名笔记",
-        plainText: post.body || "",
-        markdown: post.body || "",
-        tags: Array.isArray(post.tags) ? post.tags : [],
-        media: imgs.map((im, i) => ({
-          path: im.path,
+        draftKey: post?.id ? `post:${post.id}` : `canvas_post:${node.id}`,
+        title: post?.title || inp.copy?.activeTitle || state.name || "未命名笔记",
+        plainText: post?.body || inp.copy?.content || "",
+        markdown: post?.body || inp.copy?.content || "",
+        tags: Array.isArray(post?.tags) ? post.tags : (Array.isArray(inp.copy?.tags) ? inp.copy.tags : []),
+        media: mergedPaths.map((p, i) => ({
+          path: p,
           role: i === 0 ? "cover" : "slide",
-          filename: String(im.path || "").split(/[\\/]/).pop() || `slide_${i + 1}.png`,
+          filename: String(p || "").split(/[\\/]/).pop() || `slide_${i + 1}.png`,
           placeholder: `local://${i}`,
         })),
-        defaultTargets: post.platform === "douyin" ? ["douyin"] : post.platform === "wechat" ? ["weixin"] : ["xiaohongshu"],
+        defaultTargets: plat === "douyin" ? ["douyin"] : plat === "wechat" ? ["weixin"] : ["xiaohongshu"],
         forceTargets: true,
       });
     } catch (e) {
@@ -8327,31 +8912,35 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   function renderPostNodeBody(node) {
-    const { outputs, copyNode } = postUpstream(node);
+    const { outputs, mockups, copyNode, customNodes } = postUpstream(node);
     const parts = [];
     const pv = node.preview;
-    if (pv && (pv.cover || pv.title)) {
+    const liveMockupPaths = mockups.flatMap((m) => collectDeviceMockupOutputImages(m, getUpstreamImagesForMockup(m.id)) || []);
+    const coverPath = liveMockupPaths[0] || pv?.cover || "";
+    const mediaSourceCount = outputs.length + mockups.length;
+    const hasTextSource = Boolean(copyNode || customNodes.some((cn) => String(cn?.lastOutput?.text || "").trim()));
+    if (coverPath || pv?.title) {
       parts.push(el("button", {
         type: "button",
         class: "pc-post-preview",
         title: "打开笔记预览",
         onClick: () => openPostFromNode(node),
       },
-        pv.cover
-          ? bindLocalImgFallback(el("img", { src: localImg(pv.cover), alt: pv.title || "笔记封面", loading: "lazy" }), { compact: true })
+        coverPath
+          ? bindLocalImgFallback(el("img", { src: localImg(coverPath), alt: pv?.title || "笔记封面", loading: "lazy" }), { compact: true })
           : el("div", { class: "pc-post-preview-empty" }, "暂无图片"),
         el("div", { class: "pc-post-preview-meta" },
-          el("strong", null, pv.title || "（还没有标题）"),
-          el("span", { class: "muted" }, `共 ${pv.count || 0} 图`),
-          pv.tags?.length ? el("span", { class: "pc-post-preview-tags" }, pv.tags.map((t) => "#" + t).join(" ")) : null
+          el("strong", null, pv?.title || (liveMockupPaths.length ? "五端样机展示首图已就绪" : "（还没有标题）")),
+          el("span", { class: "muted" }, `共 ${Math.max(liveMockupPaths.length, pv?.count || 0)} 图${liveMockupPaths.length ? " · 首图=样机" : ""}`),
+          pv?.tags?.length ? el("span", { class: "pc-post-preview-tags" }, pv.tags.map((t) => "#" + t).join(" ")) : null
         )
       ));
     } else {
-      parts.push(el("div", { class: "pc-post-empty muted" }, "上游出图与文案完成后，会自动组成一篇笔记草稿"));
+      parts.push(el("div", { class: "pc-post-empty muted" }, "上游出图、样机或文案完成后，会自动组成一篇笔记草稿"));
     }
     parts.push(el("div", {
-      class: "badge" + (outputs.length && copyNode ? " badge-accent" : " badge-warn"),
-    }, `已接入 ${outputs.length} 组出图 · ${copyNode ? "文案 ✓" : "未连接文案"}`));
+      class: "badge" + (mediaSourceCount && hasTextSource ? " badge-accent" : " badge-warn"),
+    }, `已接入 ${outputs.length} 组出图${mockups.length ? ` + ${mockups.length} 样机` : ""} · ${hasTextSource ? "文案 ✓" : "未连接文案"}`));
     if (node.textConflict) {
       parts.push(el("div", { class: "pc-post-conflict" },
         el("span", null, "笔记里的文字已手动修改，画布的新文案没有覆盖它。"),
@@ -9258,6 +9847,33 @@ export async function renderCanvas(host, ctx, params = {}) {
       node = { id, type: "parameter", parameter, values: [initialCandidate(parameter, catalog)], x, y };
     } else if (type === "combine") {
       node = { id, type: "combine", mode: "cartesian", x, y };
+    } else if (type === "device_mockup") {
+      const outs = existing.filter((n) => n.type === "output");
+      const lastOut = outs[outs.length - 1];
+      node = {
+        id,
+        type: "device_mockup",
+        title: "多设备样机与打包",
+        packPreset: String(opts.packPreset || "classic"),
+        aspect: String(opts.aspect || "4:3"),
+        backdrop: String(opts.backdrop || "auto"),
+        resolutionTier: String(opts.resolutionTier || lastOut?.resolution || "2k"),
+        mockupPath: "",
+        aiDeskPath: "",
+        displayMode: "mockup",
+        x: customPos ? customPos.x : (lastOut ? Math.round((lastOut.x || 500) + defaultNodeWidth(lastOut.type) + 80) : x),
+        y: customPos ? customPos.y : (lastOut ? Math.round(lastOut.y || 120) : y),
+      };
+    } else if (type === "custom_node") {
+      const spec = createDefaultCustomNodeSpec(opts.spec || {});
+      node = {
+        ...spec,
+        id,
+        type: "custom_node",
+        lastOutput: null,
+        x,
+        y,
+      };
     } else if (type === "copy") {
       const outNode = existing.find((n) => n.type === "output");
       node = {
@@ -9346,6 +9962,13 @@ export async function renderCanvas(host, ctx, params = {}) {
       }
     }
     if (type === "post" && !customPos) wirePostNode(node);
+    if (type === "device_mockup" && !customPos) {
+      const outs = existing.filter((n) => n.type === "output");
+      const lastOut = outs[outs.length - 1];
+      if (lastOut && !canConnect(lastOut.id, id)) {
+        state.graph.edges.push({ id: uid("edge"), from: lastOut.id, to: id });
+      }
+    }
     if (type === "novel_book" && !customPos) {
       const sDst = existing.find((n) => n.type === "novel_source");
       if (sDst && !canConnect(id, sDst.id)) state.graph.edges.push({ id: uid("edge"), from: id, to: sDst.id });
@@ -9434,9 +10057,10 @@ export async function renderCanvas(host, ctx, params = {}) {
       },
     }[activeFlavor];
 
-    const searchIn = el("input", { class: "input", type: "search", placeholder: "搜索任意节点，如：参考图、主题、画风、参数组合…" });
+    const searchIn = el("input", { class: "input", type: "search", placeholder: "搜索任意节点，如：多设备样机、自定义节点、参考图、主题…" });
     const scopeBar = el("div", { class: "canvas-node-scope-bar" });
     const listBox = el("div", { class: "col", style: { gap: "6px", maxHeight: "52vh", overflowY: "auto" } });
+    let savedCustomNodes = [];
     const allGroups = hasNovel
       ? ["小说推文", "小红书批量", "生成流程", "高级节点", "单项参数"]
       : ["小红书批量", "生成流程", "高级节点", "单项参数"];
@@ -9484,6 +10108,14 @@ export async function renderCanvas(host, ctx, params = {}) {
             style: { justifyContent: "space-between", padding: "9px 12px", textAlign: "left", cursor: "pointer" },
             onClick: () => {
               closeModal();
+              if (it.action === "design_custom_node") {
+                openDesignCustomNodeModal(buildCustomNodeCtx(), {
+                  onApply: (spec) => {
+                    addNodeOfType("custom_node", "", null, { spec });
+                  },
+                });
+                return;
+              }
               addNodeOfType(it.type, it.parameter || "", null, it.refKind ? { refKind: it.refKind } : {});
             },
           },
@@ -9491,9 +10123,36 @@ export async function renderCanvas(host, ctx, params = {}) {
             el("strong", null, it.name),
             it.detail ? el("span", { class: "muted" }, it.detail) : null
           ),
-          el("span", { class: "badge" }, "添加")));
+          el("span", { class: "badge" }, it.action === "design_custom_node" ? "设计" : "添加")));
         });
       });
+
+      const matchedSaved = savedCustomNodes.filter((item) => {
+        const spec = item?.spec || item?.data || item || {};
+        const hay = `${spec.title || item?.name || ""} ${spec.description || ""}`.toLowerCase();
+        return !q || hay.includes(q);
+      });
+      if (matchedSaved.length) {
+        listBox.appendChild(el("span", { class: "studio-row-label", style: { marginTop: "6px" } }, `✨ 我的自定义节点 (${matchedSaved.length})`));
+        matchedSaved.forEach((item) => {
+          const spec = item?.spec || item?.data || item || {};
+          const title = `${spec.icon || "✨"} ${spec.title || item?.name || "自定义节点"}`;
+          listBox.appendChild(el("button", {
+            type: "button",
+            class: "card row",
+            style: { justifyContent: "space-between", padding: "9px 12px", textAlign: "left", cursor: "pointer" },
+            onClick: () => {
+              closeModal();
+              addNodeOfType("custom_node", "", null, { spec });
+            },
+          },
+          el("div", { class: "col", style: { gap: "2px" } },
+            el("strong", null, title),
+            spec.description ? el("span", { class: "muted" }, spec.description) : null
+          ),
+          el("span", { class: "badge badge-accent" }, "添加")));
+        });
+      }
     };
     searchIn.addEventListener("input", paint);
     showModal("添加画布节点", el("div", { class: "col", style: { gap: "10px" } }, searchIn, scopeBar, listBox), [
@@ -9501,6 +10160,11 @@ export async function renderCanvas(host, ctx, params = {}) {
     ]);
     paint();
     searchIn.focus();
+    void loadSavedCustomNodes(api).then((items) => {
+      if (!listBox.isConnected || !Array.isArray(items) || !items.length) return;
+      savedCustomNodes = items;
+      paint();
+    }).catch(() => {});
   }
 
   function extractAutoTitlePayloadFromGraph(nodes = [], currentName = "", excludeDocId = "", extraExisting = null) {
@@ -9893,6 +10557,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     }
   }
 
+  const stage1PendingGuideNodeIds = new Set();
+
   async function runAllOutputs() {
     const batchRunners = state.graph.nodes.filter((n) => n.type === "batch_runner" || n.type === "novel_director");
     const outNodes = state.graph.nodes.filter((n) => n.type === "output");
@@ -9932,14 +10598,74 @@ export async function renderCanvas(host, ctx, params = {}) {
       }
       return;
     }
+    // DAG-stage-aware execution (#996):
+    // 1) When an upstream output feeds a downstream reference node whose refs is empty,
+    //    run ONLY the ready Stage-1 output(s) first and skip gated downstream output(s) cleanly.
+    // 2) Once the user locks a master image into that reference node, skip re-running the
+    //    already-completed Stage-1 output so Stage-2 runs directly without burning extra credits.
+    const isGatedByEmptyUpstreamOutRef = (outNode) => {
+      const pending = pendingStage1RefNodesFor(outNode.id);
+      return pending.some((rn) => rn.sourceMode !== "generate" && !(rn.refs || []).length);
+    };
+    const isCompletedStage1DraftWithLockedDownstream = (outNode, allValidOuts) => {
+      const runObj = outNode.runId ? state.runsById.get(outNode.runId) : null;
+      const hasDone = Boolean(runObj?.images?.some((im) => im.status === "done" && im.path));
+      if (!hasDone) return false;
+      const lockedRefIds = (state.graph?.edges || [])
+        .filter((e) => e.from === outNode.id)
+        .map((e) => (state.graph?.nodes || []).find((n) => n.id === e.to && n.type === "reference"))
+        .filter((rn) => rn && Array.isArray(rn.refs) && rn.refs.length > 0)
+        .map((rn) => rn.id);
+      if (!lockedRefIds.length) return false;
+      return allValidOuts.some((other) => other.id !== outNode.id
+        && (state.graph?.edges || []).some((e) => lockedRefIds.includes(e.from) && e.to === other.id));
+    };
+
+    const gatedOuts = validOuts.filter(isGatedByEmptyUpstreamOutRef);
+    let outsToRun = validOuts;
+    let pausedAfterStage1 = false;
+    if (gatedOuts.length > 0) {
+      const readyOuts = validOuts.filter((n) => !isGatedByEmptyUpstreamOutRef(n));
+      if (readyOuts.length > 0) {
+        outsToRun = readyOuts;
+        pausedAfterStage1 = true;
+      }
+    } else if (validOuts.length > 1) {
+      const stage2Outs = validOuts.filter((n) => !isCompletedStage1DraftWithLockedDownstream(n, validOuts));
+      if (stage2Outs.length > 0 && stage2Outs.length < validOuts.length) {
+        outsToRun = stage2Outs;
+      }
+    }
+
     state.runAllSubmitting = true;
     syncRunAllButton();
     try {
       const tasks = [
-        ...validOuts.map((n) => runOutputNode(n, false)),
-        ...validCopies.map((n) => runCopyNode(n)),
+        ...outsToRun.map((n) => runOutputNode(n, false)),
+        ...(pausedAfterStage1 ? [] : validCopies.map((n) => runCopyNode(n))),
       ];
       await Promise.allSettled(tasks);
+      if (pausedAfterStage1) {
+        let anyAlreadyDone = false;
+        let anyPendingAsync = false;
+        for (const n of outsToRun) {
+          const rObj = n.runId ? state.runsById.get(n.runId) : null;
+          const imgs = Array.isArray(rObj?.images) ? rObj.images : [];
+          const hasDone = imgs.some((im) => im.status === "done");
+          const hasActive = imgs.some((im) => im.status === "queued" || im.status === "running");
+          if (hasDone && !hasActive) {
+            anyAlreadyDone = true;
+          } else if (n.runId) {
+            stage1PendingGuideNodeIds.add(n.id);
+            anyPendingAsync = true;
+          }
+        }
+        if (anyAlreadyDone) {
+          toast("试样已完成！点击满意样图上的「✓ 设为定稿」，再点击启动批跑即可继续生成下游五件套");
+        } else if (anyPendingAsync) {
+          toast("已启动试样出图，完成后点击满意样图上的「✓ 设为定稿」，再点击启动批跑即可继续生成下游五件套");
+        }
+      }
     } finally {
       state.runAllSubmitting = false;
       syncRunAllButton();
@@ -10787,6 +11513,18 @@ export async function renderCanvas(host, ctx, params = {}) {
         const detail = await api("GET", `/api/works/${encodeURIComponent(rid)}`);
         if (detail?.run) {
           upsertRun(detail.run);
+          if (stage1PendingGuideNodeIds.size > 0) {
+            const imgs = Array.isArray(detail.run.images) ? detail.run.images : [];
+            const hasDone = imgs.some((im) => im.status === "done");
+            const hasActive = imgs.some((im) => im.status === "queued" || im.status === "running");
+            if (hasDone && !hasActive) {
+              const matched = state.graph.nodes.filter((n) => n.type === "output" && n.runId === detail.run.id && stage1PendingGuideNodeIds.has(n.id));
+              if (matched.length) {
+                matched.forEach((n) => stage1PendingGuideNodeIds.delete(n.id));
+                toast("试样已完成！点击满意样图上的「✓ 设为定稿」，再点击启动批跑即可继续生成下游五件套");
+              }
+            }
+          }
           renderWorkspace();
           schedulePostSync();
         }
@@ -11165,6 +11903,8 @@ export async function renderCanvas(host, ctx, params = {}) {
     setTimeout(fitView, 60);
     await saveCanvas({ silent: true, auto: true });
     toast(`已带入「${shortTitle}」商品信息与参考图，可直接规划电商套图`);
+  } else if (params?.openPreset) {
+    canvasArchitect.openOnboardingDialog({ fresh: true, openPreset: String(params.openPreset).trim() });
   } else if (params?.fromArticlePreset) {
     canvasArchitect.openOnboardingDialog({ fresh: true, fromArticlePreset: params.fromArticlePreset });
   } else if (params?.openAssetKitId) {

@@ -268,6 +268,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/canvas/assistant", s.h(s.canvasAssistant))
 	m.HandleFunc("POST /api/canvas/architect", s.h(s.canvasArchitect))
 	m.HandleFunc("POST /api/canvas/architect/fill", s.h(s.canvasArchitectFill))
+	m.HandleFunc("POST /api/canvas/custom-node/design", s.h(s.canvasCustomNodeDesign))
+	m.HandleFunc("POST /api/canvas/custom-node/run", s.h(s.canvasCustomNodeRun))
 	m.HandleFunc("POST /api/canvas/table/parse", s.h(s.canvasTableParse))
 	m.HandleFunc("POST /api/canvas/table/extract", s.h(s.canvasTableExtract))
 	m.HandleFunc("POST /api/canvas/sheet-jobs/start", s.h(s.canvasSheetJobStart))

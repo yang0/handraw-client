@@ -37,8 +37,13 @@ func canonicalArchitectNodeType(rawType string, nm map[string]any) (string, stri
 	switch t {
 	case "novel_book", "novel_source", "novel_bible", "novel_director", "novel_video",
 		"persona", "topics", "batch_runner",
-		"reference", "parameters", "parameter", "combine", "output", "copy", "post":
+		"reference", "parameters", "parameter", "combine", "output", "copy", "post",
+		"device_mockup", "custom_node":
 		return t, ""
+	case "mockup", "wallpaper_mockup", "screen_mockup", "device_preview", "multi_device_mockup":
+		return "device_mockup", ""
+	case "custom", "ai_node", "custom_step", "ai_custom_node", "custom_tool":
+		return "custom_node", ""
 	case "ref", "image_ref", "ref_image", "screenshot", "screenshots", "asset", "assets", "material", "materials", "input_image":
 		return "reference", ""
 	case "params", "param_group", "config", "prompt_group", "settings":
@@ -430,6 +435,10 @@ func sanitizeArchitectParametersNode(nm map[string]any, defaultStyle string) {
 		}
 		if hasAnyFN {
 			cleanFields["fileName"] = fns
+			if !seen["fileName"] {
+				order = append(order, "fileName")
+				nm["fieldOrder"] = order
+			}
 		}
 	}
 	if pfx := strings.TrimSpace(asString(nm["fileNamePrefix"])); pfx != "" {
@@ -498,13 +507,13 @@ func sanitizeArchitectParametersNode(nm map[string]any, defaultStyle string) {
 		}
 	}
 
-	// Smart default mode: multi-page storyboard with 1-to-1 per-page layouts or per-page role hints
-	// (and at most 1 style & 1 ratio) should pair sequentially ("zip") rather than exploding into N*N Cartesian pairs.
+	// Smart default mode: multi-page storyboard with 1-to-1 per-page layouts, ratios, or per-page role hints
+	// (and at most 1 style) should pair sequentially ("zip") rather than exploding into N*N Cartesian pairs.
 	styleLen := candidateSliceLen(cleanFields["style1"])
 	layoutLen := candidateSliceLen(cleanFields["layout"])
 	ratioLen := candidateSliceLen(cleanFields["ratio"])
-	if promptCount > 1 && styleLen <= 1 && ratioLen <= 1 {
-		if hasNonEmptyHint || layoutLen == promptCount {
+	if promptCount > 1 && styleLen <= 1 {
+		if (ratioLen <= 1 && (hasNonEmptyHint || layoutLen == promptCount)) || ratioLen == promptCount {
 			nm["mode"] = "zip"
 		}
 	}
@@ -1009,17 +1018,27 @@ func isValidCanvasV2Edge(fromType, toType string) bool {
 	case "novel_video":
 		return fromType == "novel_director"
 	case "post":
-		return fromType == "output" || fromType == "copy"
+		return fromType == "output" || fromType == "copy" || fromType == "device_mockup" || fromType == "custom_node"
+	case "device_mockup":
+		return fromType == "output" || fromType == "reference"
+	case "custom_node":
+		switch fromType {
+		case "parameters", "parameter", "reference", "output", "copy", "custom_node":
+			return true
+		}
+		return false
+	case "parameters":
+		return fromType == "custom_node"
 	case "reference":
 		return fromType == "output"
 	case "combine", "output", "copy":
 		switch fromType {
-		case "reference", "parameters", "parameter", "combine":
+		case "reference", "parameters", "parameter", "combine", "custom_node":
 			return true
 		}
 		return false
 	default:
-		// reference, parameters, parameter, persona have NO incoming port!
+		// parameter, persona have NO incoming port!
 		return false
 	}
 }
@@ -1032,6 +1051,10 @@ func architectNodeDefaultSize(ntype string) (int, int) {
 		return 372, 340
 	case "novel_bible":
 		return 364, 320
+	case "device_mockup":
+		return 360, 340
+	case "custom_node":
+		return 360, 320
 	case "topics", "copy", "novel_source", "novel_book":
 		return 360, 290
 	case "reference":
@@ -1205,6 +1228,36 @@ func sanitizeArchitectProposalGraph(rawNodes []any, rawEdges []any, wfType strin
 				plat = "xiaohongshu"
 			}
 			nm["platform"] = plat
+		case "device_mockup":
+			if strings.TrimSpace(asString(nm["title"])) == "" {
+				nm["title"] = "多设备样机与打包"
+			}
+			aspect := strings.TrimSpace(asString(nm["aspect"]))
+			if aspect != "4:3" && aspect != "3:4" && aspect != "16:9" {
+				aspect = "4:3"
+			}
+			nm["aspect"] = aspect
+			backdrop := strings.ToLower(strings.TrimSpace(asString(nm["backdrop"])))
+			if backdrop != "auto" && backdrop != "light" && backdrop != "dark" {
+				backdrop = "auto"
+			}
+			nm["backdrop"] = backdrop
+			packPreset := strings.ToLower(strings.TrimSpace(asString(nm["packPreset"])))
+			if packPreset != "classic" && packPreset != "creator" && packPreset != "ultrawide" {
+				packPreset = "classic"
+			}
+			nm["packPreset"] = packPreset
+			resTier := strings.ToLower(strings.TrimSpace(asString(nm["resolutionTier"])))
+			if resTier != "1k" && resTier != "2k" && resTier != "4k" {
+				resTier = "2k"
+			}
+			nm["resolutionTier"] = resTier
+		case "custom_node":
+			spec := customNodeSpecFromMap(nm)
+			for k, v := range customNodeSpecToMap(spec) {
+				nm[k] = v
+			}
+			delete(nm, "spec")
 		}
 
 		cleanNodes = append(cleanNodes, nm)
@@ -1746,7 +1799,7 @@ func rewireAndValidateArchitectEdges(
 	}
 
 	// Collect helper sets by node type.
-	var combineIDs, outputIDs, copyIDs, postIDs, feederIDs []string
+	var combineIDs, outputIDs, copyIDs, postIDs, mockupIDs, feederIDs []string
 	for _, n := range nodes {
 		id := asString(n["id"])
 		switch asString(n["type"]) {
@@ -1759,6 +1812,8 @@ func rewireAndValidateArchitectEdges(
 			copyIDs = append(copyIDs, id)
 		case "post":
 			postIDs = append(postIDs, id)
+		case "device_mockup":
+			mockupIDs = append(mockupIDs, id)
 		case "reference", "parameters", "parameter":
 			feederIDs = append(feederIDs, id)
 		}
@@ -1896,9 +1951,20 @@ func rewireAndValidateArchitectEdges(
 				}
 			}
 		}
+		for _, mid := range mockupIDs {
+			if !hasIncoming(mid) && len(outputIDs) > 0 {
+				expanded = append(expanded, rawPair{from: outputIDs[len(outputIDs)-1], to: mid})
+			}
+		}
 		for _, pid := range postIDs {
-			for _, oid := range outputIDs {
-				expanded = append(expanded, rawPair{from: oid, to: pid})
+			if len(mockupIDs) > 0 {
+				for _, mid := range mockupIDs {
+					expanded = append(expanded, rawPair{from: mid, to: pid})
+				}
+			} else {
+				for _, oid := range outputIDs {
+					expanded = append(expanded, rawPair{from: oid, to: pid})
+				}
 			}
 			if len(copyIDs) > 0 {
 				expanded = append(expanded, rawPair{from: copyIDs[0], to: pid})
@@ -2137,12 +2203,38 @@ func ensureNonOverlappingArchitectLayout(
 		calcDepth(asString(n["id"]), map[string]bool{})
 	}
 
-	// Align output & copy into the same generation column, and place post right after them.
+	// Track nodes that feed another mid-stage node (e.g. out_draft -> ref_master -> out_suite)
+	// so multi-stage pipelines keep their earlier stage column instead of being pushed rightward.
+	outMap := make(map[string][]string)
+	for _, item := range edges {
+		em, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		from := asString(em["from"])
+		to := asString(em["to"])
+		if from != "" && to != "" {
+			outMap[from] = append(outMap[from], to)
+		}
+	}
+	isMidStageOutput := func(id string) bool {
+		for _, nxt := range outMap[id] {
+			if tn := nodeByID[nxt]; tn != nil {
+				switch asString(tn["type"]) {
+				case "reference", "parameters", "combine", "custom_node":
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	// Align terminal output & copy into the same generation column, and place post right after them.
 	genDepth := 0
 	for _, n := range nodes {
 		id := asString(n["id"])
 		nt := asString(n["type"])
-		if nt == "output" || nt == "copy" || nt == "batch_runner" || nt == "novel_director" {
+		if (nt == "output" && !isMidStageOutput(id)) || nt == "copy" || nt == "batch_runner" || nt == "novel_director" {
 			if depth[id] > genDepth {
 				genDepth = depth[id]
 			}
@@ -2154,9 +2246,21 @@ func ensureNonOverlappingArchitectLayout(
 	for _, n := range nodes {
 		id := asString(n["id"])
 		nt := asString(n["type"])
-		if nt == "output" || nt == "copy" || nt == "batch_runner" || nt == "novel_director" {
+		if (nt == "output" && !isMidStageOutput(id)) || nt == "copy" || nt == "batch_runner" || nt == "novel_director" {
 			if depth[id] < genDepth {
 				depth[id] = genDepth
+			}
+		}
+	}
+	maxVisualDepth := genDepth
+	for _, n := range nodes {
+		id := asString(n["id"])
+		if asString(n["type"]) == "device_mockup" {
+			if depth[id] <= genDepth {
+				depth[id] = genDepth + 1
+			}
+			if depth[id] > maxVisualDepth {
+				maxVisualDepth = depth[id]
 			}
 		}
 	}
@@ -2164,8 +2268,8 @@ func ensureNonOverlappingArchitectLayout(
 		id := asString(n["id"])
 		nt := asString(n["type"])
 		if nt == "post" || nt == "novel_video" {
-			if depth[id] <= genDepth {
-				depth[id] = genDepth + 1
+			if depth[id] <= maxVisualDepth {
+				depth[id] = maxVisualDepth + 1
 			}
 		}
 	}

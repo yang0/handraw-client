@@ -73,6 +73,7 @@ var (
 		"ecommerce_batch": true,
 		"xhs_batch":       true,
 		"novel_promo":     true,
+		"wallpaper_suite": true,
 	}
 	safeFillLayouts = []string{
 		"SC-001", "IG-007", "SC-010", "IG-003", "SC-020", "SC-007",
@@ -94,6 +95,35 @@ var (
 		"晚安睡觉", "早安问候", "哈哈大笑", "摸鱼喝茶",
 	}
 )
+
+func isWallpaperSuitePrompt(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	if low == "" {
+		return false
+	}
+	hasWallpaper := strings.Contains(s, "壁纸") || strings.Contains(low, "wallpaper")
+	if !hasWallpaper {
+		return false
+	}
+	suiteKeywords := []string{
+		"五件套", "五端", "5件套", "5端", "多设备", "多端", "全套", "套图", "套装", "全家桶",
+		"样机", "打包", "精准像素", "平板", "手表", "笔记本", "带鱼屏", "锁屏",
+		"desktop", "laptop", "ipad", "watch", "suite", "pack", "mockup", "multi-device",
+	}
+	for _, kw := range suiteKeywords {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	// Also detect combinations like "电脑 + 手机壁纸"
+	deviceHits := 0
+	for _, dev := range []string{"电脑", "桌面", "pc", "台式", "手机", "iphone", "平板", "pad", "手表", "笔记本", "mac"} {
+		if strings.Contains(low, dev) {
+			deviceHits++
+		}
+	}
+	return deviceHits >= 2
+}
 
 func isComicOrStoryText(s string) bool {
 	for _, kw := range comicOrStoryKeywords {
@@ -130,6 +160,13 @@ func clampCanvasSlotFillReq(req *canvasSlotFillRequest) {
 	}
 	if req.PresetID == "single_poster" {
 		req.PageCount = 1
+	} else if req.PresetID == "wallpaper_suite" {
+		req.CharacterCount = 0
+		if req.PageCount <= 1 {
+			req.PageCount = 5
+		} else if req.PageCount > 8 {
+			req.PageCount = 8
+		}
 	} else if req.PresetID == "xhs_batch" && req.PageCount > 20 {
 		req.PageCount = 20
 	} else if req.PresetID == "style_matrix" && req.PageCount > 10 {
@@ -137,7 +174,11 @@ func clampCanvasSlotFillReq(req *canvasSlotFillRequest) {
 	}
 	req.Ratio = strings.TrimSpace(req.Ratio)
 	if req.Ratio == "" {
-		req.Ratio = "3:4"
+		if req.PresetID == "wallpaper_suite" {
+			req.Ratio = "16:9"
+		} else {
+			req.Ratio = "3:4"
+		}
 	}
 	req.Platform = strings.TrimSpace(req.Platform)
 	if req.Platform == "" {
@@ -195,6 +236,25 @@ func buildFallbackSlotFill(req canvasSlotFillRequest) canvasSlotFillResult {
 			res.Pages = append(res.Pages, canvasSlotPage{
 				Topic: fmt.Sprintf("%s，表情动作「%s」，干净浅色背景", cleanT, emo),
 				Copy:  emo,
+			})
+		}
+		return res
+	}
+	if req.PresetID == "wallpaper_suite" {
+		req.CharacterCount = 0
+		deviceFramings := []string{
+			"16:9 台式宽屏桌面壁纸，横屏全景舒展延展构图，左右平衡大气，纯净无设备边框与文字",
+			"3:2 笔记本桌面壁纸，均衡视野构图，底部预留清爽 Dock 呼吸空间，纯净无设备边框与文字",
+			"4:3 平板 Pad 壁纸，核心主体稳定居中偏下，适配横竖分屏视野，纯净无设备边框与文字",
+			"9:16 手机锁屏壁纸，顶部 22% 留出干净天空或纯背景供时钟显示，主体位于中下部，纯净无文字",
+			"4:5 智能手表表盘壁纸，极简微距居中聚焦核心视觉元素，边缘干净低干扰，纯净无文字",
+		}
+		for i := 0; i < req.PageCount; i++ {
+			framing := deviceFramings[i%len(deviceFramings)]
+			res.Pages = append(res.Pages, canvasSlotPage{
+				Topic:  fmt.Sprintf("%s，%s", cleanT, framing),
+				Copy:   "",
+				Layout: "",
 			})
 		}
 		return res
@@ -367,8 +427,11 @@ func (s *Server) normalizeSlotFillResult(req canvasSlotFillRequest, raw *canvasS
 				pg.Layout = l
 			}
 		}
-		if req.PresetID == "sticker_pack" || req.PresetID == "style_matrix" || req.PresetID == "xhs_batch" {
+		if req.PresetID == "sticker_pack" || req.PresetID == "style_matrix" || req.PresetID == "xhs_batch" || req.PresetID == "wallpaper_suite" {
 			pg.Layout = ""
+			if req.PresetID == "wallpaper_suite" {
+				pg.Topic = ensureSlotTopicSelfContained(pg.Topic, req.Topic, nil)
+			}
 		} else {
 			pg.Topic = ensureSlotTopicSelfContained(pg.Topic, req.Topic, out.Characters)
 			if req.PresetID == "ecommerce_batch" {
@@ -424,6 +487,8 @@ func buildCanvasSlotFillPrompt(req canvasSlotFillRequest) string {
 		modeHint = fmt.Sprintf("pages 请严格输出 %d 个日常高频表情包（topic 写动作神态与干净浅色背景，copy 写 2~5 字表情配文，layout 留空）。", req.PageCount)
 	case "style_matrix":
 		modeHint = fmt.Sprintf("pages 请严格输出 %d 个适合横评不同手绘画风的画面主题（每条 topic 必须完全自包含：写清具体是谁、时间地点、可见动作神态与关键物件，40~80字，禁止裸代词「她/他/两人/主角」；copy 与 layout 留空）。", req.PageCount)
+	case "wallpaper_suite":
+		modeHint = fmt.Sprintf("这是【五端壁纸全套】纯画面壁纸任务，pages 请严格输出 %d 条适配不同设备屏幕比例的纯画面延展提示词（依次对应：16:9 台式宽屏全景延展、3:2 笔记本底部留 Dock 呼吸空间、4:3 平板居中均衡、9:16 手机顶部 22%% 干净留白给锁屏时钟、4:5 手表极简居中聚焦核心元素）。每条 topic 均保持同一核心画风、主色调与主题元素，强调纯画面禁止出现设备边框、文字或水印；copy 与 layout 均留空字符串 \"\"。", req.PageCount)
 	case "ecommerce_batch":
 		seq := make([]string, 0, req.PageCount)
 		for i := 0; i < req.PageCount; i++ {
@@ -534,9 +599,30 @@ func (s *Server) canvasArchitectFill(w http.ResponseWriter, r *http.Request) (an
 // classification so standard user requests route to deterministic preset
 // skeletons instead of asking weak LLMs to invent raw node/edge JSON (#644).
 func (s *Server) classifyCanvasArchitectIntent(ctx context.Context, userPrompt, modelRef string) (*canvasIntentRoute, bool) {
+	// Deterministic fast-path for 5-device wallpaper suite requests (#996) so weak/offline
+	// models always route cleanly to the 6-node wallpaper_suite blueprint.
+	if isWallpaperSuitePrompt(userPrompt) {
+		topic := extractCleanTitle(userPrompt, 24)
+		if topic == "" {
+			topic = strings.TrimSpace(userPrompt)
+		}
+		includeCopy := strings.Contains(userPrompt, "小红书") || strings.Contains(userPrompt, "文案") || strings.Contains(userPrompt, "笔记")
+		return &canvasIntentRoute{
+			PresetID:       "wallpaper_suite",
+			Topic:          topic,
+			CharacterCount: 0,
+			PageCount:      5,
+			PortraitView:   "three_view",
+			Ratio:          "16:9",
+			IncludeCopy:    includeCopy,
+			Platform:       "xiaohongshu",
+			StyleCount:     1,
+		}, true
+	}
+
 	sys := `你是画布工作流意图路由器。根据用户输入，严格只输出一个 JSON 对象：
 {
-  "presetId": "single_poster | single_post | role_series | sticker_pack | style_matrix | ecommerce_batch | xhs_batch | novel_promo | custom",
+  "presetId": "single_poster | single_post | role_series | sticker_pack | style_matrix | ecommerce_batch | wallpaper_suite | xhs_batch | novel_promo | custom",
   "topic": "提炼后的核心主题（若用户完全没给主题则留空）",
   "characterCount": 0,
   "pageCount": 6,
@@ -553,9 +639,10 @@ func (s *Server) classifyCanvasArchitectIntent(ctx context.Context, userPrompt, 
 - sticker_pack：角色表情包一套（ratio="1:1"，pageCount 6/8/12）。
 - style_matrix：对比/横评多种画风（styleCount 2~4）。
 - ecommerce_batch：批量做电商图/商品主图/详情页卖点图/套图（固定产品参考图 + 按顺序 EC-* 电商图型，characterCount=0，ratio 默认 "3:4" 或 "1:1"）。
+- wallpaper_suite：多设备壁纸五件套/全套壁纸/台式+笔记本+平板+手机+手表多端壁纸打包（characterCount=0，pageCount=5，ratio="16:9"）。
 - xhs_batch：批量做多篇/运营账号矩阵。
 - novel_promo：小说推文/漫剧/动态漫视频。
-- custom：需要复杂自定义多分支、特殊 combine 融合或无法归入以上 7 类时。`
+- custom：需要复杂自定义多分支、特殊 combine 融合或包含自定义 AI 处理节点时。`
 	chatRes, err := s.executeHostChatWithJSONFallback(ctx, hostChatRequest{
 		ModelRef:   strings.TrimSpace(modelRef),
 		Scene:      "canvas",
@@ -588,12 +675,18 @@ func (s *Server) classifyCanvasArchitectIntent(ctx context.Context, userPrompt, 
 	}
 	if route.Ratio == "" {
 		switch route.PresetID {
-		case "single_poster":
+		case "single_poster", "wallpaper_suite":
 			route.Ratio = "16:9"
 		case "sticker_pack":
 			route.Ratio = "1:1"
 		default:
 			route.Ratio = "3:4"
+		}
+	}
+	if route.PresetID == "wallpaper_suite" {
+		route.CharacterCount = 0
+		if route.PageCount <= 1 || route.PageCount > 8 {
+			route.PageCount = 5
 		}
 	}
 	if route.Platform == "" {

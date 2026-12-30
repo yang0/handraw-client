@@ -97,9 +97,14 @@ func summarizeExistingGraphForPrompt(existing *canvasArchitectExistingGraph) str
 		title := strings.TrimSpace(asString(nm["title"]))
 
 		var attrs []string
-		for _, k := range []string{"novelTitle", "style", "style1", "layout", "ratio", "narrativePov", "adaptStyle", "formatStrategy", "narratorVoiceId", "bgmMood", "platform", "tone", "niche"} {
+		for _, k := range []string{"novelTitle", "style", "style1", "layout", "ratio", "narrativePov", "adaptStyle", "formatStrategy", "narratorVoiceId", "bgmMood", "platform", "tone", "niche", "packPreset", "aspect", "backdrop", "resolutionTier", "runtime", "outputKind"} {
 			if val := strings.TrimSpace(asString(nm[k])); val != "" {
 				attrs = append(attrs, fmt.Sprintf("%s=%s", k, firstNRunes(val, 24)))
+			}
+		}
+		if nt == "custom_node" {
+			if cf := asAnySlice(nm["fields"]); len(cf) > 0 {
+				attrs = append(attrs, fmt.Sprintf("控件字段=%d个", len(cf)))
 			}
 		}
 		if fields, ok := nm["fields"].(map[string]any); ok {
@@ -401,7 +406,7 @@ func (s *Server) resolveSavedCanvasFromPrompt(combinedPrompt string) (*canvasArc
 func isSingletonPipelineNodeType(nt string) bool {
 	switch nt {
 	case "novel_book", "novel_source", "novel_bible", "novel_director", "novel_video",
-		"persona", "topics", "batch_runner", "combine", "output", "copy", "post":
+		"persona", "topics", "batch_runner", "combine", "output", "copy", "post", "device_mockup":
 		return true
 	default:
 		return false
@@ -435,6 +440,9 @@ var protectedUserAssetKeys = map[string]bool{
 	"copyTags":             true,
 	"selectedImages":       true,
 	"publishedAt":          true,
+	"mockupPath":           true,
+	"aiDeskPath":           true,
+	"lastOutput":           true,
 }
 
 func mergeSingleExistingNode(existingNode, proposedNode map[string]any, combinedPrompt string) (map[string]any, bool) {

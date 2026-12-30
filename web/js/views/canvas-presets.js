@@ -1,4 +1,5 @@
 import { randomFreeStyleCode, resourceName } from "./studio-controls.js";
+import { getWallpaperPackPresets } from "./canvas-device-mockup.js";
 
 export const ADVANCED_TEMPLATE_IDS = new Set(["tpl_multi_ref_fusion"]);
 
@@ -71,7 +72,7 @@ export function savePresetHabits(presetId, patch) {
     const all = readAllPresetHabits();
     const prev = all[presetId] && typeof all[presetId] === "object" ? all[presetId] : {};
     const next = { ...prev };
-    for (const k of ["ratio", "pageCount", "characterCount", "portraitView", "includeCopy", "platform", "styleCount"]) {
+    for (const k of ["ratio", "pageCount", "characterCount", "portraitView", "includeCopy", "platform", "styleCount", "packPreset", "sampleCount", "finalResolution"]) {
       if (patch[k] !== undefined && patch[k] !== null && patch[k] !== "") next[k] = patch[k];
     }
     if (Array.isArray(patch.styleIds) && patch.styleIds.length) {
@@ -304,15 +305,27 @@ export const CANVAS_PRESETS = [
   },
   {
     id: "wallpaper_suite",
-    route: "wallpaper",
     templateId: "tpl_wallpaper_suite",
     icon: "🖼️",
     badge: "五端壁纸+样机",
     title: "壁纸五件套工作台",
     desc: "先 1K 低成本试样定稿，再套模板一键生成电脑 / 笔记本 / 平板 / 手机 / 手表五端高清壁纸与多设备展示首图",
     topicPlaceholder: "例如：秋日窗边打盹的橘猫书房",
-    controls: {},
-    defaults: {},
+    controls: {
+      topic: true,
+      packPreset: ["classic", "creator", "ultrawide"],
+      sampleCount: [1, 2, 4],
+      finalResolution: ["1k", "2k", "4k"],
+      includeCopy: true,
+    },
+    defaults: {
+      topic: "",
+      packPreset: "classic",
+      sampleCount: 2,
+      finalResolution: "2k",
+      includeCopy: false,
+      platform: "xiaohongshu",
+    },
   },
 ];
 
@@ -413,6 +426,16 @@ export function defaultPresetConfig(presetId, catalog) {
     }
     if (Number.isFinite(Number(habits.styleCount)) && Array.isArray(def?.controls?.styleCount)) {
       base.styleCount = Math.max(2, Math.min(8, Math.round(Number(habits.styleCount))));
+    }
+    if (habits.packPreset && Array.isArray(def?.controls?.packPreset) && def.controls.packPreset.includes(habits.packPreset)) {
+      base.packPreset = habits.packPreset;
+    }
+    if (Number.isFinite(Number(habits.sampleCount)) && Array.isArray(def?.controls?.sampleCount)) {
+      const sc = Math.round(Number(habits.sampleCount));
+      if (def.controls.sampleCount.includes(sc)) base.sampleCount = sc;
+    }
+    if (habits.finalResolution && Array.isArray(def?.controls?.finalResolution) && def.controls.finalResolution.includes(habits.finalResolution)) {
+      base.finalResolution = habits.finalResolution;
     }
     if (Array.isArray(habits.layouts) && habits.layouts.length) {
       base.layouts = habits.layouts.slice();
@@ -636,6 +659,177 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
       title: topic ? `${topic.slice(0, 14)} · 批量工厂` : "批量内容工厂",
       summary: `${nodes.length} 节点批量流水线：博主身份${charCount > 0 ? ` + ${charCount} 位独立角色定妆` : ""} → 批量选题（每篇 ${pageCount} 图）→ 轮询出图与配文`,
       workflowType: "xhs_batch",
+      nodePreview,
+      recommendedStyles: recStyles,
+      nodes,
+      edges,
+    };
+  }
+
+  // Deterministic 6-node (or 8-node with copy+post) Wallpaper Suite workflow (#996)
+  if (def.id === "wallpaper_suite") {
+    const packs = getWallpaperPackPresets();
+    const packPreset = packs[cfg.packPreset] ? cfg.packPreset : "classic";
+    const pack = packs[packPreset] || packs.classic;
+    const rawSample = Number(cfg.sampleCount ?? def.defaults.sampleCount ?? 2);
+    const sampleCount = [1, 2, 4].includes(rawSample) ? rawSample : 2;
+    const rawRes = String(cfg.finalResolution || def.defaults.finalResolution || "2k").trim().toLowerCase();
+    const finalResolution = (rawRes === "1k" || rawRes === "2k" || rawRes === "4k") ? rawRes : "2k";
+    const resUpper = finalResolution.toUpperCase();
+    const draftPrompt = topic
+      ? `${topic}，高清艺术壁纸构图，画面干净舒展，严禁出现任何文字、水印、LOGO 或设备边框`
+      : "秋日窗边打盹的橘猫书房，暖阳透过木窗洒落，高清艺术壁纸构图，严禁出现任何文字、水印、LOGO 或设备边框";
+
+    const suitePrompts = pack.slots.map((slot) => {
+      const parts = [
+        topic ? `壁纸画面主题：${topic}` : "沿用定稿样图主题与氛围的高清艺术壁纸",
+        `适配终端：${slot.label}（${slot.ratio}）`,
+        `构图要求：${slot.hint}`,
+        "纯净壁纸画面，严禁出现任何文字、水印、LOGO、时间数字或设备屏幕边框",
+      ];
+      return parts.join("；");
+    });
+
+    const nodes = [
+      {
+        id: "params_draft",
+        type: "parameters",
+        title: "0. 壁纸主题与试样参数",
+        presetId: "wallpaper_suite",
+        mode: "cartesian",
+        x: 40,
+        y: 56,
+        fieldOrder: ["prompt", "style1", "ratio", "mode"],
+        fields: {
+          prompt: [draftPrompt],
+          style1: [primaryStyle],
+          ratio: ["16:9"],
+          mode: ["pure-image"],
+        },
+        themeRefHints: [""],
+      },
+      {
+        id: "out_draft",
+        type: "output",
+        title: "1. 1K 试样出图",
+        mode: "cartesian",
+        resolution: "1k",
+        repeat: sampleCount,
+        x: 460,
+        y: 56,
+      },
+      {
+        id: "ref_master",
+        type: "reference",
+        title: "2. 定稿锁定（点选试样或拖入原图）",
+        sourceMode: "upload",
+        refMode: "bundle",
+        defaultRole: "垫图重绘",
+        defaultNote: "严格沿用此定稿样图的画风、主色调、光影与核心元素，按目标设备屏幕比例自然重绘延展构图，禁止变形拉伸，画面中严禁出现设备边框、文字或水印",
+        refs: [],
+        x: 840,
+        y: 56,
+      },
+      {
+        id: "params_suite",
+        type: "parameters",
+        title: "3. 五端规格模板",
+        presetId: "wallpaper_suite",
+        mode: "zip",
+        x: 840,
+        y: 560,
+        fieldOrder: ["prompt", "style1", "ratio", "mode", "fileName"],
+        fields: {
+          prompt: suitePrompts,
+          style1: [primaryStyle],
+          ratio: pack.slots.map((s) => s.ratio),
+          mode: ["pure-image"],
+          fileName: pack.slots.map((s) => s.fileName),
+        },
+        themeRefHints: pack.slots.map(() => ""),
+      },
+      {
+        id: "out_suite",
+        type: "output",
+        title: "4. 五端高清批量出图",
+        mode: "cartesian",
+        resolution: finalResolution,
+        repeat: 1,
+        x: 1280,
+        y: 220,
+      },
+      {
+        id: "mockup1",
+        type: "device_mockup",
+        title: "5. 多设备样机首图与像素打包",
+        packPreset,
+        resolutionTier: finalResolution,
+        aspect: "4:3",
+        backdrop: "auto",
+        x: 1660,
+        y: 220,
+      },
+    ];
+
+    const edges = [
+      { id: "e_wp_1", from: "params_draft", to: "out_draft" },
+      { id: "e_wp_2", from: "out_draft", to: "ref_master" },
+      { id: "e_wp_3", from: "ref_master", to: "out_suite" },
+      { id: "e_wp_4", from: "params_suite", to: "out_suite" },
+      { id: "e_wp_5", from: "out_suite", to: "mockup1" },
+      { id: "e_wp_6", from: "ref_master", to: "mockup1" },
+    ];
+
+    if (includeCopy) {
+      nodes.push(
+        {
+          id: "copy1",
+          type: "copy",
+          title: "小红书种草文案",
+          platform: "xiaohongshu",
+          tone: "干货种草",
+          requirement: "围绕这套多端高清壁纸五件套，突出一图延展五端、锁屏不挡时间、精准像素无压缩，生成高互动种草标题、正文与标签",
+          x: 1660,
+          y: 840,
+        },
+        {
+          id: "post1",
+          type: "post",
+          title: "小红书壁纸笔记",
+          platform: "xiaohongshu",
+          x: 2080,
+          y: 420,
+        }
+      );
+      edges.push(
+        { id: "e_wp_7", from: "params_draft", to: "copy1" },
+        { id: "e_wp_8", from: "out_suite", to: "copy1" },
+        { id: "e_wp_9", from: "mockup1", to: "post1" },
+        { id: "e_wp_10", from: "copy1", to: "post1" }
+      );
+    }
+
+    const nodePreview = [
+      { id: "params_draft", type: "parameters", label: "🎛️ 壁纸主题与试样", detail: `16:9 纯图 · 画风 ${primaryStyle}` },
+      { id: "out_draft", type: "output", label: "🧪 1K 试样出图", detail: `先出 ${sampleCount} 张 1K 低成本试样` },
+      { id: "ref_master", type: "reference", label: "📌 定稿锁定", detail: "点选满意样图或拖入本地图，锁定画风主色" },
+      { id: "params_suite", type: "parameters", label: `📐 ${pack.label}规格`, detail: `${pack.slots.map((s) => s.ratio).join(" / ")} 按序延展` },
+      { id: "out_suite", type: "output", label: "🚀 五端高清批量出图", detail: `${pack.slots.length} 张 · ${resUpper} 清晰度` },
+      { id: "mockup1", type: "device_mockup", label: "📱 多设备样机与打包", detail: `0 成本 5 端展示首图 + ${resUpper} 精准像素 ZIP` },
+      ...(includeCopy
+        ? [
+            { id: "copy1", type: "copy", label: "📝 小红书种草文案", detail: "自动提炼壁纸主题与五端卖点" },
+            { id: "post1", type: "post", label: "📕 小红书壁纸笔记", detail: "样机首图自动作为封面 #1" },
+          ]
+        : []),
+    ];
+
+    return {
+      presetId: def.id,
+      presetConfig: { ...cfg, packPreset, sampleCount, finalResolution, includeCopy },
+      title: topic ? `${topic.slice(0, 14)} · 壁纸五件套` : `壁纸五件套 · ${pack.label}`,
+      summary: `1K 试样 ${sampleCount} 张定稿 → ${pack.label}（${pack.slots.length} 端 ${resUpper} 高清延展）→ 0 成本多设备样机首图与精准像素打包${includeCopy ? " + 小红书种草笔记" : ""}`,
+      workflowType: "custom_graph",
       nodePreview,
       recommendedStyles: recStyles,
       nodes,
@@ -970,6 +1164,36 @@ export function applySlotFillToProposal(proposal, fill) {
         enabled: true,
         status: "pending",
       })).filter((it) => it.topic);
+    }
+    return proposal;
+  }
+
+  if (proposal.presetId === "wallpaper_suite") {
+    const pages = Array.isArray(fill.pages) ? fill.pages : [];
+    const baseTopic = String(proposal.presetConfig?.topic || fill.title || "").trim();
+    const draftNode = nodes.find((n) => n.id === "params_draft");
+    const suiteNode = nodes.find((n) => n.id === "params_suite");
+    if (baseTopic && draftNode?.fields) {
+      draftNode.fields.prompt = [`${baseTopic}，高清艺术壁纸构图，画面干净舒展，严禁出现任何文字、水印、LOGO 或设备边框`];
+    }
+    if (suiteNode?.fields) {
+      const packs = getWallpaperPackPresets();
+      const packId = proposal.presetConfig?.packPreset || "classic";
+      const pack = packs[packId] || packs.classic;
+      suiteNode.fields.prompt = pack.slots.map((slot, idx) => {
+        const slotPageTopic = (packId === "classic" && pages.length >= pack.slots.length)
+          ? String(pages[idx]?.topic || "").trim()
+          : "";
+        if (slotPageTopic) {
+          return `${slotPageTopic}；纯净壁纸画面，严禁出现任何文字、水印、LOGO、时间数字或设备屏幕边框`;
+        }
+        const topic = baseTopic || String(fill.title || "高清手绘艺术壁纸").trim();
+        return `壁纸画面主题：${topic}；适配终端：${slot.label}（${slot.ratio}）；构图要求：${slot.hint}；纯净壁纸画面，严禁出现任何文字、水印、LOGO、时间数字或设备屏幕边框`;
+      });
+    }
+    const copyNode = nodes.find((n) => n.type === "copy");
+    if (copyNode && typeof fill.copyRequirement === "string" && fill.copyRequirement.trim()) {
+      copyNode.requirement = fill.copyRequirement.trim();
     }
     return proposal;
   }

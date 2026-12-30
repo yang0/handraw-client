@@ -123,6 +123,8 @@ func (s *Server) canvasArchitect(w http.ResponseWriter, r *http.Request) (any, e
 			reply := fmt.Sprintf("已为你匹配确定性工作流蓝图，并填好了基础方案！可在下方微调角色数、页数、比例或画风后直接创建。")
 			if route.PresetID == "novel_promo" {
 				reply = "已为你匹配「小说漫画推文工坊」蓝图！可在下方选择/导入小说，或切换精简 3 节点模式后直接创建。"
+			} else if route.PresetID == "wallpaper_suite" {
+				reply = "已为你匹配「五端壁纸全套」6 节点蓝图（1K 试样 → 定稿锁定 → 五端高清出图 → 多设备样机首图与精准像素打包）！可在下方选择套装方案与分辨率后直接创建。"
 			}
 			return map[string]any{
 				"status": "ready",
@@ -321,6 +323,15 @@ func (s *Server) buildCanvasArchitectSystemPrompt(ctx context.Context, userTurnC
   - 若用户**未提及**固定 IP / 固定人物出镜 / 角色一致性（或明确表示「不要 IP / 不需要角色 / 纯风景 / 纯干货 / 纯美食」），**不要**添加 ref_ip 节点，直接输出 parameters → output + copy1 → post1；
   - 若用户**明确需要** IP / 固定角色参与，则为**每一位常驻角色各自**添加 1 个独立的 reference 角色定妆节点（sourceMode:"generate", portraitRatio:"16:9", portraitView:"three_view" 或 "four_view", portraitCount:1, defaultRole:"角色长相"；**严禁把 2 个及以上角色塞进同一个定妆节点**）并全部并联直连 output 与 copy1，且每个节点的 **defaultNote 必须只写这 1 位角色的 30~80 字具体、可直接生图的外貌与穿搭详细描述**（性别/年龄感或物种、脸型五官与神态、发型发色、标志服饰与主配色、1~2 个辨识度配饰/道具；**严禁**写「保持主角五官、发型与核心穿搭配色一致」「可补充外貌特征」等空泛套话！）；
 - 多参考图融合（如固定 IP 长相 + 轮换姿势/商品）：用 2 个 reference（一个 bundle、一个 variants）+ parameters → combine → output。
+- **扩展通用节点 1 — 多设备样机与打包节点（type = "device_mockup"）**：
+  - 适用：多设备壁纸五件套（PC 16:9 / 笔记本 3:2 / 平板 4:3 / 手机 9:16 / 手表 4:5）、多端屏幕实景样机首图展示与精准像素 ZIP/目录导出。
+  - 结构：{"id":"mockup1","type":"device_mockup","title":"多设备样机首图与像素打包","packPreset":"classic | creator | ultrawide","resolutionTier":"1k | 2k | 4k","aspect":"4:3 | 3:4 | 16:9","backdrop":"auto | light | dark"}。
+  - 连线：接受 output -> device_mockup 与可选兜底 reference -> device_mockup，并可输出 device_mockup -> post（自动将多设备样机合图作为笔记首图！）。
+  - 五端壁纸典型两阶段链路：params_draft -> out_draft(1k, repeat:2) -> ref_master(defaultRole:"垫图重绘") + params_suite(mode:"zip", 5端比例与fileName) -> out_suite(2k) -> mockup1(device_mockup)。
+- **扩展通用节点 2 — AI 自定义声明式节点（type = "custom_node"）**：
+  - 适用：只要用户提出内置节点无法直接覆盖的**自定义分析、质检审核、打分评审、拆解转换、模板拼接、关键词提炼或自定义逻辑步骤**，请主动在工作流中设计 1 个 custom_node 节点！
+  - 结构：{"id":"custom1","type":"custom_node","title":"简短中文名","icon":"✨","description":"一句话说明节点功能","runtime":"ai_text | template","outputKind":"parameters | copy | report","fields":[{"key":"field_key","label":"中文标签","kind":"text | textarea | select | toggle | number","options":["仅select时填写"],"placeholder":"输入提示","value":"默认值"}],"promptTemplate":"使用 {{field_key}} 与 {{input}} 的执行模板"}（fields 最多 8 个）。
+  - 连线：接受 parameters / reference / output / copy / custom_node -> custom_node；输出可连 custom_node -> parameters / output / copy / post / custom_node（当 outputKind="parameters" 时产出的多行提示词可直接流入下游参数或出图节点！）。
 标准节点与连线示例（含 IP 参考图+出图+文案+笔记时的并联结构）：
 "nodes": [
   {"id":"ref_ip","type":"reference","title":"第1步 · IP角色定妆","sourceMode":"generate","portraitRatio":"16:9","portraitView":"three_view","portraitCount":1,"refMode":"bundle","defaultRole":"角色长相","defaultNote":"该单个角色的五官发型与标志服饰锚点（双人/多人必须拆成多个独立 reference 节点）","x":36,"y":52,"refs":[]},
@@ -818,6 +829,23 @@ func describeCanvasNodeForPreview(ntype string, nm map[string]any) (string, stri
 		return "📝 文案生成", "同步生成匹配配图的标题、正文与标签"
 	case "post":
 		return "📕 图文笔记", "汇聚成图与文案，支持手机预览与一键发布"
+	case "device_mockup":
+		t := firstStr(strings.TrimSpace(asString(nm["title"])), "多设备样机与打包")
+		aspect := firstStr(strings.TrimSpace(asString(nm["aspect"])), "4:3")
+		tier := strings.ToUpper(firstStr(strings.TrimSpace(asString(nm["resolutionTier"])), "2k"))
+		return "📱 " + firstNRunes(t, 18), fmt.Sprintf("多设备样机首图（%s）· %s 精准像素打包导出", aspect, tier)
+	case "custom_node":
+		icon := firstStr(strings.TrimSpace(asString(nm["icon"])), "✨")
+		t := firstStr(strings.TrimSpace(asString(nm["title"])), "AI 自定义节点")
+		desc := strings.TrimSpace(asString(nm["description"]))
+		if desc == "" {
+			if strings.EqualFold(asString(nm["runtime"]), "template") {
+				desc = "零成本模板拼接节点"
+			} else {
+				desc = "AI 声明式自定义处理节点"
+			}
+		}
+		return icon + " " + firstNRunes(t, 18), firstNRunes(desc, 36)
 	default:
 		return firstStr(strings.TrimSpace(asString(nm["title"])), ntype), ""
 	}
@@ -1032,6 +1060,108 @@ func (s *Server) buildLocalCanvasArchitectFallback(ctx context.Context, userText
 			"status":       "ready",
 			"reply":        replyTxt,
 			"quickOptions": []string{"每篇改为 8 张配图", "切换为多画风风格池轮换"},
+			"proposal":     proposal,
+			"source":       "local",
+		}
+	}
+
+	// Custom graph fallback: detect 5-device wallpaper suite first (#996)
+	if isWallpaperSuitePrompt(combinedPrompt) {
+		var localSnap communityCatalogSnapshot
+		if s.Site != nil {
+			localSnap = s.communityCatalog(ctx, false)
+		}
+		localRecs := recommendCanvasStylesLocally(combinedPrompt, mergedCanvasStyles(s.Pack(), localSnap), 3)
+		primaryStyle := "FA-002"
+		if len(localRecs) > 0 && localRecs[0].ID != "" {
+			primaryStyle = localRecs[0].ID
+		}
+		cleanTheme := extractCleanTitle(combinedPrompt, 24)
+		if cleanTheme == "" {
+			cleanTheme = strings.TrimSpace(combinedPrompt)
+		}
+		wsNodes := []any{
+			map[string]any{
+				"id": "params_draft", "type": "parameters", "title": "1. 壁纸主题与画风", "mode": "cartesian", "x": 36, "y": 52,
+				"fieldOrder": []string{"prompt", "style1", "ratio", "mode"},
+				"fields": map[string]any{
+					"prompt": []string{cleanTheme + "，纯净无文字的高质感桌面壁纸"},
+					"style1": []string{primaryStyle},
+					"ratio":  []string{"16:9"},
+					"mode":   []string{"pure-image"},
+				},
+			},
+			map[string]any{
+				"id": "out_draft", "type": "output", "title": "2. 1K 试样出图", "mode": "cartesian", "repeat": 2, "resolution": "1k", "x": 496, "y": 52,
+			},
+			map[string]any{
+				"id": "ref_master", "type": "reference", "title": "3. 定稿锁定（点选试样或拖入原图）", "x": 876, "y": 52,
+				"sourceMode": "upload", "refMode": "bundle", "refs": []any{},
+				"defaultRole": "垫图重绘",
+				"defaultNote": "严格沿用此定稿样图的画风、主色调、光影与核心元素，按目标设备屏幕比例自然重绘延展构图，禁止变形拉伸，画面中严禁出现设备边框、文字或水印",
+			},
+			map[string]any{
+				"id": "params_suite", "type": "parameters", "title": "4. 五端规格模板", "mode": "zip", "x": 876, "y": 460,
+				"fieldOrder": []string{"prompt", "style1", "ratio", "mode", "fileName"},
+				"fields": map[string]any{
+					"prompt": []string{
+						cleanTheme + "，按 16:9 台式宽屏大视野全景延展构图，左右舒展平衡，纯画面无设备边框与文字",
+						cleanTheme + "，按 3:2 笔记本均衡构图延展，底部预留清爽 Dock 呼吸空间，纯画面无设备边框与文字",
+						cleanTheme + "，按 4:3 平板 Pad 均衡构图延展，主体稳定居中偏下，纯画面无设备边框与文字",
+						cleanTheme + "，按 9:16 手机锁屏竖屏构图延展，顶部 22% 干净留白供时钟显示，主体位于中下部，纯画面无文字",
+						cleanTheme + "，按 4:5 手表表盘极简微距居中聚焦核心元素，边缘干净低干扰，纯画面无文字",
+					},
+					"style1":   []string{primaryStyle},
+					"ratio":    []string{"16:9", "3:2", "4:3", "9:16", "4:5"},
+					"mode":     []string{"pure-image"},
+					"fileName": []string{"01_PC_Desktop_16x9", "02_Laptop_3x2", "03_Pad_4x3", "04_Phone_9x16", "05_Watch_4x5"},
+				},
+			},
+			map[string]any{
+				"id": "out_suite", "type": "output", "title": "5. 五端高清批量出图", "mode": "cartesian", "repeat": 1, "resolution": "2k", "x": 1336, "y": 180,
+			},
+			map[string]any{
+				"id": "mockup1", "type": "device_mockup", "title": "6. 多设备样机首图与像素打包", "packPreset": "classic", "resolutionTier": "2k", "aspect": "4:3", "backdrop": "auto", "x": 1716, "y": 180,
+			},
+		}
+		wsEdges := []any{
+			map[string]any{"id": "e_ws1", "from": "params_draft", "to": "out_draft"},
+			map[string]any{"id": "e_ws2", "from": "out_draft", "to": "ref_master"},
+			map[string]any{"id": "e_ws3", "from": "ref_master", "to": "out_suite"},
+			map[string]any{"id": "e_ws4", "from": "params_suite", "to": "out_suite"},
+			map[string]any{"id": "e_ws5", "from": "out_suite", "to": "mockup1"},
+			map[string]any{"id": "e_ws6", "from": "ref_master", "to": "mockup1"},
+		}
+		if wantsCopy {
+			wsNodes = append(wsNodes,
+				map[string]any{"id": "copy1", "type": "copy", "title": "种草配图文案", "platform": "xiaohongshu", "tone": "干货种草", "x": 1716, "y": 540},
+				map[string]any{"id": "post1", "type": "post", "title": "小红书笔记", "platform": "xiaohongshu", "x": 2120, "y": 280},
+			)
+			wsEdges = append(wsEdges,
+				map[string]any{"id": "e_ws7", "from": "params_draft", "to": "copy1"},
+				map[string]any{"id": "e_ws8", "from": "mockup1", "to": "post1"},
+				map[string]any{"id": "e_ws9", "from": "copy1", "to": "post1"},
+			)
+		}
+		propMap := map[string]any{
+			"title":             firstStr(cleanTheme, "五端壁纸全套") + " · 壁纸五件套",
+			"workflowType":      "custom_graph",
+			"recommendedStyles": localRecs,
+			"nodes":             wsNodes,
+			"edges":             wsEdges,
+		}
+		proposal := s.finalizeArchitectProposal(ctx, combinedPrompt, propMap)
+		if proposal != nil {
+			for _, nr := range proposal.Nodes {
+				if nm, ok := nr.(map[string]any); ok && asString(nm["id"]) == "out_draft" {
+					nm["repeat"] = 2
+				}
+			}
+		}
+		return map[string]any{
+			"status":       "ready",
+			"reply":        fmt.Sprintf("已为你规划好「%s」6 节点五端壁纸全套流水线（1K 试样 → 点选定稿锁定 → 五端高清延展 → 0 成本多设备样机首图与精准像素打包）。确认后即可铺设到画布！", cleanTheme),
+			"quickOptions": []string{"切换为带鱼屏五件套", "同步加上小红书种草文案节点", "最终分辨率升级为 4K"},
 			"proposal":     proposal,
 			"source":       "local",
 		}

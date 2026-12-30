@@ -40,8 +40,7 @@ const VIEW_STYLESHEETS = {
     "/css/distill-studio.css",
     "/css/agent-panel.css",
   ],
-  canvas: ["/css/chapter-movie.css", "/css/novel-video.css", "/css/agent-panel.css"],
-  wallpaper: ["/css/wallpaper-suite.css"],
+  canvas: ["/css/chapter-movie.css", "/css/novel-video.css", "/css/agent-panel.css", "/css/canvas-ext-nodes.css"],
   works: ["/css/topic-editor.css", "/css/agent-panel.css"],
   plugins: ["/css/agent-panel.css"],
 };
@@ -191,7 +190,6 @@ const VIEWS = {
   remix: lazyView(() => import("./views/remix.js"), "renderRemix"),
   article: lazyView(() => import("./views/article.js"), "renderArticle"),
   canvas: lazyView(() => import("./views/canvas.js"), "renderCanvas"),
-  wallpaper: lazyView(() => import("./views/wallpaper-suite.js"), "renderWallpaperSuite"),
   works: lazyView(() => import("./views/works.js"), "renderWorks"),
   inspirations: lazyView(() => import("./views/inspirations.js"), "renderInspirations"),
   viral: lazyView(() => import("./views/viral.js"), "renderViral"),
@@ -213,7 +211,6 @@ const DEFAULT_NEXT_VIEWS = {
   viral: ["article", "distill"],
   distill: ["article", "viral"],
   canvas: ["works", "comic"],
-  wallpaper: ["works", "canvas"],
   article: ["works", "create"],
   plugins: ["atlas", "settings"],
   settings: ["home", "create"],
@@ -286,9 +283,6 @@ function getViewPrefetchURLs(viewId) {
     },
     canvas: {
       public: ["/api/docs/canvas", "/api/docs/template", "/api/models", "/api/mine/recipes", "/api/mine/assets", "/api/mine/asset-categories", "/api/resources/assets", "/api/galleries", "/api/resources/styles", "/api/resources/layouts", "/api/resources/colors", "/api/resources/tones", "/api/works?mode=canvas&limit=12"],
-    },
-    wallpaper: {
-      public: ["/api/models", "/api/resources/styles", "/api/docs/wallpaper_suite", "/api/docs/wallpaper_template"],
     },
     article: {
       public: ["/api/docs/article", "/api/models", "/api/skills", "/api/resources/styles", "/api/resources/layouts", "/api/resources/colors", "/api/resources/tones"],

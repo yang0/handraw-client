@@ -6,7 +6,7 @@ import {
   parseChapterSeqFromSlice,
   resolveRealBibleForBook,
 } from "./canvas-novel-promo.js";
-import { openResourceDialog, randomFreeStyleCode, readModelPref, resourceName, writeModelPref } from "./studio-controls.js";
+import { openResourceDialog, readModelPref, resourceName, writeModelPref } from "./studio-controls.js";
 import {
   CANVAS_PRESETS,
   PLATFORM_OPTIONS,
@@ -55,6 +55,19 @@ const PROTECTED_CLIENT_NODE_KEYS = [
   "copyTags",
   "selectedImages",
   "publishedAt",
+  "fields",
+  "promptTemplate",
+  "runtime",
+  "outputKind",
+  "icon",
+  "description",
+  "packPreset",
+  "aspect",
+  "backdrop",
+  "resolutionTier",
+  "mockupPath",
+  "aiDeskPath",
+  "lastOutput",
 ];
 
 function isFilledVal(v) {
@@ -535,7 +548,7 @@ export function createCanvasArchitectController({
     const baseById = new Map(baseNodes.map((n) => [n.id, n]));
     const singletonTypes = new Set([
       "novel_book", "novel_source", "novel_bible", "novel_director", "novel_video",
-      "persona", "topics", "batch_runner", "combine", "output", "copy", "post",
+      "persona", "topics", "batch_runner", "combine", "output", "copy", "post", "device_mockup",
     ]);
 
     targetNodes.forEach((tn) => {
@@ -1284,13 +1297,6 @@ export function createCanvasArchitectController({
   }
 
   function handlePresetClick(preset) {
-    if (preset?.id === "wallpaper_suite" || preset?.route) {
-      if (state.graph?.nodes?.length > 0) {
-        state.onboardingActive = false;
-      }
-      ctx?.go?.(preset.route || "wallpaper");
-      return;
-    }
     ensureArchitectState();
     showSavedDocsView = false;
     targetSavedDoc = null;
@@ -1300,7 +1306,9 @@ export function createCanvasArchitectController({
     const proposal = buildInstantPresetProposal(preset.id);
     const intro = preset.id === "novel_promo"
       ? "小说导入与拆章已统一迁移到「文章」工作台！推荐直接从文章选章进入精简 3 节点画布，或点下方直接导入新小说。"
-      : `已为你准备好「${preset.title}」确定性蓝图（当前 ${proposal.nodes.length} 节点）。在下方填好主题并微调角色数/页数/比例，点「✨ AI 填充人设与分镜并创建」或直接铺设空白框架即可。`;
+      : (preset.id === "wallpaper_suite"
+          ? `已为你准备好「${preset.title}」确定性蓝图（当前 ${proposal.nodes.length} 节点）。在下方填好壁纸主题、选择终端套餐与分辨率，点「✨ AI 填充壁纸主题并创建」或直接铺设框架即可。`
+          : `已为你准备好「${preset.title}」确定性蓝图（当前 ${proposal.nodes.length} 节点）。在下方填好主题并微调角色数/页数/比例，点「✨ AI 填充人设与分镜并创建」或直接铺设空白框架即可。`);
     state.architectMessages = [
       {
         id: "m_" + Math.random().toString(36).slice(2, 8),
@@ -1906,6 +1914,28 @@ export function createCanvasArchitectController({
         const curPages = Number(cfg.pageCount || presetDef.defaults.pageCount);
         qRows.push(makePillRow(lbl, ctl.pageCount.map((n) => ({ value: n, label: `${n} ${unit}` })), curPages, (v) => rebuildWith({ pageCount: v }), { min: 1, max: maxPages, unit, title: `自由输入${lbl}（1~${maxPages} ${unit}）` }));
       }
+      if (Array.isArray(ctl.packPreset) && ctl.packPreset.length) {
+        const packLabels = {
+          classic: "经典五端 (PC/本/Pad/手机/表)",
+          creator: "双手机创作者五件套",
+          ultrawide: "带鱼屏五件套 (21:9)",
+        };
+        qRows.push(makePillRow("设备套件", ctl.packPreset.map((item) => (
+          typeof item === "object"
+            ? { value: item.value ?? item.id, label: item.label || item.name || String(item.value ?? item.id) }
+            : { value: item, label: packLabels[item] || String(item) }
+        )), String(cfg.packPreset || presetDef.defaults?.packPreset || "classic"), (v) => rebuildWith({ packPreset: v })));
+      }
+      if (Array.isArray(ctl.sampleCount) && ctl.sampleCount.length) {
+        qRows.push(makePillRow("1K 试样张数", ctl.sampleCount.map((n) => (
+          typeof n === "object" ? n : { value: n, label: `${n} 张` }
+        )), Number(cfg.sampleCount || presetDef.defaults?.sampleCount || 2), (v) => rebuildWith({ sampleCount: Number(v) })));
+      }
+      if (Array.isArray(ctl.finalResolution) && ctl.finalResolution.length) {
+        qRows.push(makePillRow("成图分辨率", ctl.finalResolution.map((r) => (
+          typeof r === "object" ? r : { value: r, label: String(r).toUpperCase() }
+        )), String(cfg.finalResolution || presetDef.defaults?.finalResolution || "2k"), (v) => rebuildWith({ finalResolution: String(v) })));
+      }
       if (Array.isArray(ctl.ratio) && ctl.ratio.length > 1) {
         qRows.push(makePillRow("画面比例", ctl.ratio, String(cfg.ratio || presetDef.defaults.ratio), (v) => rebuildWith({ ratio: v })));
       }
@@ -1961,10 +1991,10 @@ export function createCanvasArchitectController({
                 void fillAndMaterializePreset(proposal, quickTopicInput);
               },
             }, presetFillBusy
-              ? (isEcommercePreset ? "⏳ AI 正在填充电商分镜…" : "⏳ AI 正在填充人设与分镜…")
+              ? (isEcommercePreset ? "⏳ AI 正在填充电商分镜…" : (presetDef.id === "wallpaper_suite" ? "⏳ AI 正在填充五端壁纸主题…" : "⏳ AI 正在填充人设与分镜…"))
               : (proposal._slotFilled && !proposal._slotDirty
                   ? "✨ 确认创建节点与工作流"
-                  : (isEcommercePreset ? "✨ AI 填充电商分镜并创建" : "✨ AI 填充人设与分镜并创建"))),
+                  : (isEcommercePreset ? "✨ AI 填充电商分镜并创建" : (presetDef.id === "wallpaper_suite" ? "✨ AI 填充壁纸主题并创建" : "✨ AI 填充人设与分镜并创建")))),
             el("button", {
               type: "button",
               class: "btn",
@@ -2623,7 +2653,7 @@ export function createCanvasArchitectController({
     paint,
     resetForNewCanvas,
     clearAnimTimers,
-    openOnboardingDialog: ({ fresh = false, assetKitId = "", fromArticlePreset = null } = {}) => {
+    openOnboardingDialog: ({ fresh = false, assetKitId = "", fromArticlePreset = null, openPreset = "" } = {}) => {
       resetNovelPickerSelection();
       novelBooksList = null;
       assetKitsListCache = null;
@@ -2636,7 +2666,14 @@ export function createCanvasArchitectController({
       state.onboardingActive = true;
       state.activePanel = "";
       renderWorkspace();
-      paint({ focusInput: !assetKitId && !fromArticlePreset });
+      paint({ focusInput: !assetKitId && !fromArticlePreset && !openPreset });
+      if (openPreset) {
+        const targetPreset = CANVAS_PRESETS.find((p) => p.id === openPreset);
+        if (targetPreset) {
+          handlePresetClick(targetPreset);
+          return;
+        }
+      }
       if (fromArticlePreset) {
         const targetId = String(fromArticlePreset.presetId || "single_post").trim();
         const targetPreset = CANVAS_PRESETS.find((p) => p.id === targetId)

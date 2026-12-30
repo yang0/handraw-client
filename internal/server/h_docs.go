@@ -403,6 +403,66 @@ func builtinTemplates() []workflowTemplate {
 				map[string]any{"id": "e1", "from": "params", "to": "output"},
 			},
 		},
+		{
+			ID:   "tpl_wallpaper_suite",
+			Name: "五端壁纸全套（1K 试样 → 定稿锁定 → 五端高清 → 多设备样机打包）",
+			Desc: "6 节点多设备壁纸流水线：1K 试样挑出满意主图 → 锁定为定稿参考 → 一键延展 PC 16:9 / 笔记本 3:2 / 平板 4:3 / 手机 9:16 / 手表 4:5 高清五件套 → 0 成本多设备样机首图与精准像素打包",
+			Tier: "core",
+			Nodes: []any{
+				map[string]any{
+					"id": "params_draft", "type": "parameters", "title": "1. 壁纸主题与画风", "mode": "cartesian", "x": 36, "y": 52,
+					"fieldOrder": []string{"prompt", "style1", "ratio", "mode"},
+					"fields": map[string]any{
+						"prompt": []string{"秋日午后独立书房窗边，阳光透过半透明纱帘洒在原木书桌与打盹的橘猫身上，窗外是微风轻拂的银杏金叶，纯净无文字的高质感桌面壁纸"},
+						"style1": []string{"FA-002"},
+						"ratio":  []string{"16:9"},
+						"mode":   []string{"pure-image"},
+					},
+				},
+				map[string]any{
+					"id": "out_draft", "type": "output", "title": "2. 1K 试样出图", "mode": "cartesian", "repeat": 2, "resolution": "1k", "x": 496, "y": 52,
+				},
+				map[string]any{
+					"id": "ref_master", "type": "reference", "title": "3. 定稿锁定（点选试样或拖入原图）", "x": 876, "y": 52,
+					"sourceMode":  "upload",
+					"refMode":     "bundle",
+					"refs":        []any{},
+					"defaultRole": "垫图重绘",
+					"defaultNote": "严格沿用此定稿样图的画风、主色调、光影与核心元素，按目标设备屏幕比例自然重绘延展构图，禁止变形拉伸，画面中严禁出现设备边框、文字或水印",
+				},
+				map[string]any{
+					"id": "params_suite", "type": "parameters", "title": "4. 五端规格模板", "mode": "zip", "x": 876, "y": 560,
+					"fieldOrder": []string{"prompt", "style1", "ratio", "mode", "fileName"},
+					"fields": map[string]any{
+						"prompt": []string{
+							"严格沿用定稿样图的画风、色彩、光影与核心主体，按 16:9 横屏大视野全景延展构图，左右舒展平衡，适合台式宽屏桌面壁纸，纯画面无设备边框与文字",
+							"严格沿用定稿样图的画风、色彩、光影与核心主体，按 3:2 均衡构图延展，底部预留清爽 Dock 呼吸空间，主体清晰舒展，适合笔记本壁纸，纯画面无设备边框与文字",
+							"严格沿用定稿样图的画风、色彩、光影与核心主体，按 4:3 均衡构图延展，主体稳定居中偏下，适配平板 Pad 桌面与分屏视野，纯画面无设备边框与文字",
+							"严格沿用定稿样图的画风、色彩、光影与核心主体，按 9:16 竖屏构图延展，顶部 22% 留出干净天空或柔和纯色背景作为锁屏时钟区，主体位于中下部，纯画面无设备边框与文字",
+							"严格沿用定稿样图的画风、色彩、光影与核心主体，按 4:5 表盘极简微距构图聚焦核心视觉元素，居中突出、边缘干净低干扰，适合智能手表表盘，纯画面无设备边框与文字",
+						},
+						"style1":   []string{"FA-002"},
+						"ratio":    []string{"16:9", "3:2", "4:3", "9:16", "4:5"},
+						"mode":     []string{"pure-image"},
+						"fileName": []string{"01_PC_Desktop_16x9", "02_Laptop_3x2", "03_Pad_4x3", "04_Phone_9x16", "05_Watch_4x5"},
+					},
+				},
+				map[string]any{
+					"id": "out_suite", "type": "output", "title": "5. 五端高清批量出图", "mode": "cartesian", "repeat": 1, "resolution": "2k", "x": 1336, "y": 180,
+				},
+				map[string]any{
+					"id": "mockup1", "type": "device_mockup", "title": "6. 多设备样机首图与像素打包", "packPreset": "classic", "resolutionTier": "2k", "aspect": "4:3", "backdrop": "auto", "x": 1716, "y": 180,
+				},
+			},
+			Edges: []any{
+				map[string]any{"id": "e_ws1", "from": "params_draft", "to": "out_draft"},
+				map[string]any{"id": "e_ws2", "from": "out_draft", "to": "ref_master"},
+				map[string]any{"id": "e_ws3", "from": "ref_master", "to": "out_suite"},
+				map[string]any{"id": "e_ws4", "from": "params_suite", "to": "out_suite"},
+				map[string]any{"id": "e_ws5", "from": "out_suite", "to": "mockup1"},
+				map[string]any{"id": "e_ws6", "from": "ref_master", "to": "mockup1"},
+			},
+		},
 	}
 }
 
