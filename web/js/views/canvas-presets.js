@@ -302,6 +302,18 @@ export const CANVAS_PRESETS = [
       platform: "xiaohongshu",
     },
   },
+  {
+    id: "wallpaper_suite",
+    route: "wallpaper",
+    templateId: "tpl_wallpaper_suite",
+    icon: "🖼️",
+    badge: "五端壁纸+样机",
+    title: "壁纸五件套工作台",
+    desc: "先 1K 低成本试样定稿，再套模板一键生成电脑 / 笔记本 / 平板 / 手机 / 手表五端高清壁纸与多设备展示首图",
+    topicPlaceholder: "例如：秋日窗边打盹的橘猫书房",
+    controls: {},
+    defaults: {},
+  },
 ];
 
 // Kept internal for backwards-compatible programmatic buildPresetProposal("novel_promo") calls in tests (#989).

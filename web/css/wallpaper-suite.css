@@ -1,0 +1,1079 @@
+/* Wallpaper Suite Studio (#994) — WebKit 15 safe, honors prefers-reduced-motion */
+
+.wp-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  background: var(--paper);
+  color: var(--ink);
+  overflow: hidden;
+}
+
+/* Sticky Top Header */
+.wp-header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 18px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  z-index: 20;
+}
+
+.wp-header-left,
+.wp-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.wp-header-left {
+  flex: 1 1 320px;
+}
+
+.wp-page-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  font-family: var(--font-serif);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.wp-title-sep {
+  color: var(--ink-muted);
+  opacity: 0.45;
+  user-select: none;
+}
+
+.wp-suite-name-input {
+  width: 200px;
+  max-width: 34vw;
+  min-width: 110px;
+  padding: 4px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  outline: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.wp-suite-name-input:hover {
+  border-color: rgba(183, 66, 39, 0.35);
+}
+
+.wp-suite-name-input:focus {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.wp-save-indicator {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+/* Stepper Pills */
+.wp-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.wp-step-pill {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.wp-step-pill:hover {
+  color: var(--ink);
+}
+
+.wp-step-pill.is-active {
+  background: var(--surface);
+  color: var(--accent-text-strong);
+  border-color: var(--line);
+  box-shadow: 0 1px 3px rgba(30, 27, 24, 0.08);
+}
+
+.wp-step-pill.is-done {
+  color: var(--ok);
+}
+
+.wp-step-arrow {
+  font-size: 11px;
+  color: var(--ink-muted);
+  opacity: 0.6;
+  padding: 0 2px;
+}
+
+/* Scroll Workspace */
+.wp-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 20px 32px;
+  scroll-behavior: smooth;
+}
+
+.wp-container {
+  max-width: 1160px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+/* Section Cards */
+.wp-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px 20px;
+  box-shadow: var(--hero-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.wp-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.wp-section-title-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.wp-step-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.wp-step-badge.is-done {
+  background: var(--ok);
+}
+
+.wp-section-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.wp-section-sub {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+/* Step 1: Theme & Starter Chips */
+.wp-field-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.wp-field-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wp-theme-textarea {
+  width: 100%;
+  min-height: 76px;
+  resize: vertical;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.55;
+  outline: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.wp-theme-textarea:focus {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.wp-starter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.wp-starter-label {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  margin-right: 2px;
+}
+
+.wp-chip {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.wp-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent-text-strong);
+  background: var(--accent-soft);
+}
+
+/* Step 1: Style & Local Reference 2-Column Row */
+.wp-setup-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 780px) {
+  .wp-setup-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.wp-subcard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.wp-style-trigger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.wp-style-trigger:hover {
+  border-color: var(--accent);
+  box-shadow: 0 2px 8px rgba(183, 66, 39, 0.08);
+}
+
+.wp-style-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  flex-shrink: 0;
+}
+
+.wp-style-thumb-empty {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  background: var(--surface-2);
+  border: 1px dashed var(--line);
+  flex-shrink: 0;
+}
+
+.wp-style-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.wp-style-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wp-style-code {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+/* Local Reference / Direct Lock Dropzone */
+.wp-ref-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.wp-ref-box.is-dragover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.wp-ref-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  flex-shrink: 0;
+  cursor: zoom-in;
+}
+
+.wp-ref-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+}
+
+/* Parameter Pill Bar */
+.wp-params-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.wp-param-groups {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.wp-param-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wp-param-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.wp-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.wp-pill {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.wp-pill:hover {
+  border-color: rgba(183, 66, 39, 0.45);
+}
+
+.wp-pill.is-active,
+.wp-pill[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-text-strong);
+  font-weight: 600;
+}
+
+.wp-pill-sm {
+  padding: 2px 7px;
+  font-size: 11.5px;
+  border-radius: 6px;
+}
+
+.wp-cta-cluster {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wp-quote-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.wp-quote-badge.is-free {
+  color: var(--ok);
+  background: rgba(40, 110, 73, 0.1);
+  border-color: rgba(40, 110, 73, 0.25);
+}
+
+/* Sample Gallery */
+.wp-samples-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.wp-sample-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  border: 1.5px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+.wp-sample-card.is-master {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(183, 66, 39, 0.16);
+}
+
+.wp-sample-media {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  background: var(--surface-2);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wp-sample-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  cursor: zoom-in;
+}
+
+.wp-master-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+}
+
+.wp-sample-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+
+/* Hand-drawn breathing progress indicator */
+.wp-progress-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  width: 100%;
+  height: 100%;
+  text-align: center;
+  color: var(--ink-muted);
+}
+
+.wp-breath-ring {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 2.5px dashed var(--accent);
+  animation: wp-breathe 1.8s ease-in-out infinite;
+}
+
+@keyframes wp-breathe {
+  0%, 100% {
+    transform: scale(0.92);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+.wp-error-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 14px;
+  text-align: center;
+  color: var(--err);
+  font-size: 12px;
+}
+
+/* Step 2: Master Lock Bar */
+.wp-master-lockbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+
+.wp-master-lockbar.is-locked {
+  border-color: rgba(183, 66, 39, 0.35);
+  background: rgba(183, 66, 39, 0.05);
+}
+
+.wp-master-lock-left,
+.wp-master-lock-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.wp-master-mini {
+  width: 56px;
+  height: 38px;
+  border-radius: 7px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  cursor: zoom-in;
+  flex-shrink: 0;
+}
+
+.wp-master-mini-empty {
+  width: 56px;
+  height: 38px;
+  border-radius: 7px;
+  border: 1px dashed var(--line);
+  background: var(--surface-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+/* Step 2: Device Slots Table-like Compact Rows */
+.wp-slot-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wp-slot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  transition: opacity 0.15s ease, border-color 0.15s ease;
+}
+
+.wp-slot-row.is-disabled {
+  opacity: 0.52;
+}
+
+.wp-slot-row-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 150px;
+}
+
+.wp-slot-check {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.wp-slot-icon {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.wp-slot-name-input {
+  width: 112px;
+  padding: 3px 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  outline: none;
+}
+
+.wp-slot-name-input:hover {
+  border-color: var(--line);
+  background: var(--surface);
+}
+
+.wp-slot-name-input:focus {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.wp-slot-row-mid {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 180px;
+}
+
+.wp-slot-row-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.wp-pixel-tag {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--ink-muted);
+  border: 1px solid var(--line);
+}
+
+.wp-slot-del-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+}
+
+.wp-slot-del-btn:hover:not(:disabled) {
+  color: var(--err);
+  background: rgba(184, 51, 42, 0.1);
+}
+
+.wp-slot-del-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.wp-batch-cta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.wp-disabled-hint {
+  font-size: 12px;
+  color: var(--warn);
+}
+
+/* Output Hero: Multi-Device Mockup Card */
+.wp-hero-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px 18px;
+  box-shadow: var(--hero-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wp-hero-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+
+.wp-hero-stage {
+  position: relative;
+  width: 100%;
+  min-height: 240px;
+  max-height: 460px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wp-hero-stage img {
+  max-width: 100%;
+  max-height: 456px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  display: block;
+  cursor: zoom-in;
+}
+
+.wp-hero-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 36px 20px;
+  text-align: center;
+  color: var(--ink-muted);
+}
+
+.wp-hero-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* Output Device Wallpapers Grid */
+.wp-device-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+  gap: 14px;
+}
+
+.wp-device-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: var(--hero-shadow);
+}
+
+.wp-device-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 9px 11px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+}
+
+.wp-device-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  min-width: 0;
+}
+
+.wp-status-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.wp-status-pill.is-running {
+  background: var(--accent-soft);
+  color: var(--accent-text-strong);
+}
+
+.wp-status-pill.is-done {
+  background: rgba(40, 110, 73, 0.13);
+  color: var(--ok);
+}
+
+.wp-status-pill.is-failed {
+  background: rgba(184, 51, 42, 0.13);
+  color: var(--err);
+}
+
+.wp-device-media {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: var(--surface-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.wp-device-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: var(--surface-2);
+  display: block;
+  cursor: zoom-in;
+}
+
+.wp-device-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.wp-device-meta-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+}
+
+/* Bottom Delivery Bar */
+.wp-delivery-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 18px;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  box-shadow: 0 -4px 16px rgba(30, 27, 24, 0.05);
+  z-index: 20;
+}
+
+.wp-delivery-opts {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.wp-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+}
+
+.wp-check-label input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.wp-delivery-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Modal Lists (History Suites & Templates) */
+.wp-modal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 56vh;
+  overflow-y: auto;
+  min-width: min(500px, 84vw);
+}
+
+.wp-modal-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+
+.wp-modal-row.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.wp-modal-thumb {
+  width: 48px;
+  height: 36px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  flex-shrink: 0;
+}
+
+.wp-modal-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.wp-modal-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wp-modal-meta {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+/* Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+  .wp-scroll {
+    scroll-behavior: auto;
+  }
+  .wp-breath-ring {
+    animation: none;
+    opacity: 0.75;
+  }
+  .wp-step-pill,
+  .wp-chip,
+  .wp-pill,
+  .wp-sample-card,
+  .wp-style-trigger,
+  .wp-ref-box,
+  .wp-slot-row {
+    transition: none;
+  }
+}

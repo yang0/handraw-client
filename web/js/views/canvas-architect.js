@@ -1284,6 +1284,11 @@ export function createCanvasArchitectController({
   }
 
   function handlePresetClick(preset) {
+    if (preset?.id === "wallpaper_suite" || preset?.route) {
+      state.onboardingActive = false;
+      ctx?.go?.(preset.route || "wallpaper");
+      return;
+    }
     ensureArchitectState();
     showSavedDocsView = false;
     targetSavedDoc = null;

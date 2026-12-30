@@ -1436,6 +1436,7 @@ export async function renderHome(container, ctx) {
     { view: "create", icon: "✨", title: "生图工作台", desc: "选画风与图型 · 单图 / 套图直出" },
     { view: "comic", icon: "🎬", title: "有声漫", desc: "小说拆章改写 · 角色定妆与配音成片" },
     { view: "canvas", icon: "🧩", title: "自由画布", desc: "多节点工作流 · 批量分镜与套图" },
+    { view: "wallpaper", icon: "🖼️", title: "壁纸五件套", desc: "1K 试样定稿 · 一键出五端壁纸与样机" },
     { view: "article", icon: "📰", title: "写文章", desc: "本地 Markdown · AI 改稿与公众号排版" },
   ];
   const quickStrip = el("section", {
