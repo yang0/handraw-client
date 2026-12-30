@@ -149,12 +149,12 @@ func TestAgentUIGuideToolsInspectAndHighlightLiveUnregisteredControls(t *testing
 		"steps": []any{
 			map[string]any{
 				"targetView":     "canvas",
-				"targetText":     "漫剧与视频|小说漫剧",
+				"targetText":     "电商套图|批量内容工厂",
 				"surface":        "workspace",
 				"region":         "画布模板库",
-				"nearbyControls": []any{"电商套图", "小红书批量", "漫剧与视频"},
-				"title":          "选用漫剧与视频模板",
-				"text":           "在画布内点击「漫剧与视频」快速搭建有声漫流水线。",
+				"nearbyControls": []any{"单张海报", "表情包矩阵", "电商套图", "批量内容工厂"},
+				"title":          "选用 2D 画布工作流模板",
+				"text":           "在画布内选择电商套图或批量内容工厂模板搭建 2D 节点流水线。",
 			},
 		},
 	}, req, nil)
@@ -163,8 +163,24 @@ func TestAgentUIGuideToolsInspectAndHighlightLiveUnregisteredControls(t *testing
 	}
 	ctData, _ := resCrossText.Artifacts[0].Data.(map[string]any)
 	ctSteps, _ := ctData["steps"].([]map[string]any)
-	if len(ctSteps) != 1 || ctSteps[0]["targetView"] != "canvas" || ctSteps[0]["targetText"] != "漫剧与视频|小说漫剧" || ctSteps[0]["surface"] != "workspace" {
+	if len(ctSteps) != 1 || ctSteps[0]["targetView"] != "canvas" || ctSteps[0]["targetText"] != "电商套图|批量内容工厂" || ctSteps[0]["surface"] != "workspace" {
 		t.Fatalf("unexpected dynamic cross-view step: %#v", ctSteps)
+	}
+
+	// 7. Native comic.storyboard & comic.video targets resolve cleanly inside view="comic" (#989).
+	resComicSteps := highlightTool.Handler(context.Background(), map[string]any{
+		"steps": []any{
+			map[string]any{"targetId": "comic.storyboard", "title": "分镜生图", "text": "在有声漫内联分镜导演台规划分镜并批量生图。"},
+			map[string]any{"targetId": "comic.video", "title": "合成视频", "text": "在有声漫内联演播室配置多角色配音并合成 MP4。"},
+		},
+	}, req, nil)
+	if !resComicSteps.OK || len(resComicSteps.Artifacts) != 1 {
+		t.Fatalf("expected comic.storyboard + comic.video guide OK, got %+v", resComicSteps)
+	}
+	csData, _ := resComicSteps.Artifacts[0].Data.(map[string]any)
+	csSteps, _ := csData["steps"].([]map[string]any)
+	if len(csSteps) != 2 || csSteps[0]["targetView"] != "comic" || csSteps[1]["targetView"] != "comic" {
+		t.Fatalf("expected both comic.storyboard and comic.video on targetView=comic, got %#v", csSteps)
 	}
 }
 
@@ -199,8 +215,14 @@ func TestAppHelpProfileAndKnowledgeSearch(t *testing.T) {
 	}
 
 	voicedRes := reg["search_app_help_docs"].Handler(context.Background(), map[string]any{"query": "有声漫"}, &AgentRunRequest{}, nil)
-	if !voicedRes.OK || !strings.Contains(voicedRes.Output, "🎬 有声漫") || !strings.Contains(voicedRes.Output, "view=comic") || !strings.Contains(voicedRes.Output, "漫剧与视频") {
-		t.Fatalf("expected voiced-comic help doc to cover standalone 🎬 有声漫 (view=comic) and Canvas workflows, got: %+v", voicedRes)
+	if !voicedRes.OK || !strings.Contains(voicedRes.Output, "🎬 有声漫") || !strings.Contains(voicedRes.Output, "view=comic") ||
+		!strings.Contains(voicedRes.Output, "④ 分镜生图") || !strings.Contains(voicedRes.Output, "⑤ 合成视频") {
+		t.Fatalf("expected voiced-comic help doc to cover standalone 5-step 🎬 有声漫 (view=comic), got: %+v", voicedRes)
+	}
+	for _, forbiddenJump := range []string{"分镜画布", "漫剧与视频", "小说漫剧与视频工坊", "路径 B", "novel_video", "进入「画布」"} {
+		if strings.Contains(voicedRes.Output, forbiddenJump) {
+			t.Fatalf("voiced-comic help doc must NEVER tell users to jump to Canvas (%q): %s", forbiddenJump, voicedRes.Output)
+		}
 	}
 
 	// Colloquial Chinese paraphrases without spaces should still rank the right guides via bigram + synonym matching.
@@ -261,6 +283,32 @@ func TestAppHelpProfileAndKnowledgeSearch(t *testing.T) {
 	}
 	if strings.Contains(sys, "article.novel_mode") || strings.Contains(sys, "📖 小说") {
 		t.Fatalf("app_help system prompt still references removed article.novel_mode / 📖 小说: %s", sys)
+	}
+	// Issue #989 guardrail: Help AI & UI guide must describe 🎬 有声漫 as a self-contained 5-step native studio
+	// and NEVER instruct users to jump to 🧩 画布 for storyboarding or video synthesis.
+	for _, badComicCanvas := range []string{"分镜画布", "漫剧与视频", "小说漫剧与视频工坊", "短篇速出：画布", "canvas.preset.novel_video"} {
+		if strings.Contains(sys, badComicCanvas) {
+			t.Fatalf("app_help system prompt still routes comic/video to canvas via %q: %s", badComicCanvas, sys)
+		}
+	}
+	hasComicStoryboardTarget := false
+	hasCanvas2DPresetsTarget := false
+	for _, e := range staticCrossViewHelpEntries {
+		if e.TargetID == "canvas.preset.novel_video" {
+			t.Fatalf("deprecated canvas.preset.novel_video must be removed from staticCrossViewHelpEntries")
+		}
+		if e.TargetID == "comic.storyboard" {
+			hasComicStoryboardTarget = true
+		}
+		if e.TargetID == "canvas.presets" {
+			hasCanvas2DPresetsTarget = true
+		}
+		if e.View == "comic" && strings.Contains(e.Description, "画布") {
+			t.Fatalf("comic UI guide target %s must not instruct jumping to 画布: %s", e.TargetID, e.Description)
+		}
+	}
+	if !hasComicStoryboardTarget || !hasCanvas2DPresetsTarget {
+		t.Fatalf("expected comic.storyboard (%v) and canvas.presets (%v) in staticCrossViewHelpEntries", hasComicStoryboardTarget, hasCanvas2DPresetsTarget)
 	}
 
 	// HP-011 guardrail: zero implicit aesthetic words in help KB / UI guide copy.

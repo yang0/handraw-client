@@ -109,10 +109,13 @@ type NovelStudioChapterNode struct {
 	HasAdaptation  bool     `json:"hasAdaptation"`
 	AdaptationPath string   `json:"adaptationPath,omitempty"` // rel path inside 02-改写稿/<adaptation>
 	AdaptationTitle string  `json:"adaptationTitle,omitempty"`
-	SourceChapters []string `json:"sourceChapters,omitempty"` // non-empty for N:1 bundled adaptations
-	Status         string   `json:"status"`                   // draft | rewritten | planned | running | done
-	CanvasID       string   `json:"canvasId,omitempty"`
-	DoneImages     int      `json:"doneImages,omitempty"`
+	SourceChapters  []string `json:"sourceChapters,omitempty"` // non-empty for N:1 bundled adaptations
+	Status          string   `json:"status"`                   // draft | rewritten | planned | running | done
+	BatchID         string   `json:"batchId,omitempty"`
+	TopicID         string   `json:"topicId,omitempty"`
+	VideoPath       string   `json:"videoPath,omitempty"`
+	CanvasID        string   `json:"canvasId,omitempty"`
+	DoneImages      int      `json:"doneImages,omitempty"`
 	HandoffSummary string   `json:"handoffSummary,omitempty"`
 	Summary        string   `json:"summary,omitempty"`
 	HookScore      int      `json:"hookScore,omitempty"`
@@ -324,6 +327,9 @@ type adaptationIndexItem struct {
 	title          string
 	sourceChapters []string
 	status         string
+	batchID        string
+	topicID        string
+	videoPath      string
 	canvasID       string
 	doneImages     int
 	handoffSummary string
@@ -372,6 +378,9 @@ func scanAdaptationMap(projectAbs, adaptation string) (map[string]adaptationInde
 			title:          firstStr(meta["title"], extractMarkdownTitle(body, name)),
 			sourceChapters: srcs,
 			status:         firstStr(meta["status"], "rewritten"),
+			batchID:        strings.TrimSpace(meta["batchId"]),
+			topicID:        strings.TrimSpace(meta["topicId"]),
+			videoPath:      strings.TrimSpace(meta["videoPath"]),
 			canvasID:       strings.TrimSpace(meta["canvasId"]),
 			doneImages:     doneImgs,
 			handoffSummary: strings.TrimSpace(meta["handoffSummary"]),
@@ -462,6 +471,9 @@ func buildNovelStudioTree(projectAbs, adaptation string) ([]NovelStudioVolumeNod
 				RuneCount:      utf8.RuneCountInString(strings.TrimSpace(body)),
 				Preview:        makeSnippetLead(body, 80),
 				Status:         firstStr(cm["status"], "draft"),
+				BatchID:        strings.TrimSpace(cm["batchId"]),
+				TopicID:        strings.TrimSpace(cm["topicId"]),
+				VideoPath:      strings.TrimSpace(cm["videoPath"]),
 				CanvasID:       strings.TrimSpace(cm["canvasId"]),
 				DoneImages:     doneImgs,
 				HandoffSummary: strings.TrimSpace(cm["handoffSummary"]),
@@ -532,6 +544,15 @@ func buildNovelStudioTree(projectAbs, adaptation string) ([]NovelStudioVolumeNod
 				c.AdaptationPath = ad.relPath
 				c.AdaptationTitle = ad.title
 				c.SourceChapters = ad.sourceChapters
+				if ad.batchID != "" {
+					c.BatchID = ad.batchID
+				}
+				if ad.topicID != "" {
+					c.TopicID = ad.topicID
+				}
+				if ad.videoPath != "" {
+					c.VideoPath = ad.videoPath
+				}
 				if ad.canvasID != "" {
 					c.CanvasID = ad.canvasID
 				}
@@ -931,6 +952,341 @@ func (s *Server) novelStudioReveal(_ http.ResponseWriter, r *http.Request) (any,
 	return map[string]any{"ok": true}, nil
 }
 
+type resolvedCanvasComicRef struct {
+	found     bool
+	batchID   string
+	topicID   string
+	videoPath string
+}
+
+type resolvedBatchTopicState struct {
+	id        string
+	planCount int
+	doneCount int
+	videoPath string
+}
+
+type resolvedBatchComicState struct {
+	found bool
+	items []resolvedBatchTopicState
+}
+
+type chapterComicResolveCache struct {
+	canvases  map[string]resolvedCanvasComicRef
+	batches   map[string]resolvedBatchComicState
+	timelines map[string]string
+}
+
+func newChapterComicResolveCache() *chapterComicResolveCache {
+	return &chapterComicResolveCache{
+		canvases:  map[string]resolvedCanvasComicRef{},
+		batches:   map[string]resolvedBatchComicState{},
+		timelines: map[string]string{},
+	}
+}
+
+func unwrapMaybeStringifiedJSON(raw []byte) []byte {
+	cur := strings.TrimSpace(string(raw))
+	for i := 0; i < 2 && len(cur) >= 2 && cur[0] == '"'; i++ {
+		var s string
+		if err := json.Unmarshal([]byte(cur), &s); err != nil {
+			break
+		}
+		cur = strings.TrimSpace(s)
+	}
+	if cur == "" {
+		return nil
+	}
+	return []byte(cur)
+}
+
+func parseCanvasNodesForComicState(raw json.RawMessage) resolvedCanvasComicRef {
+	var res resolvedCanvasComicRef
+	clean := unwrapMaybeStringifiedJSON(raw)
+	if len(clean) == 0 {
+		return res
+	}
+	var m map[string]any
+	if err := json.Unmarshal(clean, &m); err != nil || m == nil {
+		return res
+	}
+	rawNodes := m["nodes"]
+	if rawNodes == nil {
+		for _, subKey := range []string{"data", "graph"} {
+			switch sub := m[subKey].(type) {
+			case map[string]any:
+				if sub["nodes"] != nil {
+					rawNodes = sub["nodes"]
+				}
+			case string:
+				var subMap map[string]any
+				if json.Unmarshal(unwrapMaybeStringifiedJSON([]byte(sub)), &subMap) == nil && subMap["nodes"] != nil {
+					rawNodes = subMap["nodes"]
+				}
+			}
+			if rawNodes != nil {
+				break
+			}
+		}
+	}
+	nodes, ok := rawNodes.([]any)
+	if !ok {
+		return res
+	}
+	res.found = true
+	nodeField := func(nm map[string]any, key string) string {
+		if v := strings.TrimSpace(asString(nm[key])); v != "" {
+			return v
+		}
+		if nd, ok := nm["data"].(map[string]any); ok {
+			if v := strings.TrimSpace(asString(nd[key])); v != "" {
+				return v
+			}
+		}
+		if np, ok := nm["props"].(map[string]any); ok {
+			if v := strings.TrimSpace(asString(np[key])); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	for _, item := range nodes {
+		nm, ok := item.(map[string]any)
+		if !ok || nm == nil {
+			continue
+		}
+		switch strings.TrimSpace(asString(nm["type"])) {
+		case "novel_director":
+			if bid := nodeField(nm, "batchId"); bid != "" {
+				res.batchID = bid
+			}
+			if tid := firstStr(nodeField(nm, "selectedTopicId"), nodeField(nm, "topicId")); tid != "" && res.topicID == "" {
+				res.topicID = tid
+			}
+		case "novel_video":
+			if tid := firstStr(nodeField(nm, "selectedTopicId"), nodeField(nm, "topicId")); tid != "" {
+				res.topicID = tid
+			}
+			if bid := nodeField(nm, "batchId"); bid != "" && res.batchID == "" {
+				res.batchID = bid
+			}
+			if vp := nodeField(nm, "videoPath"); vp != "" && res.videoPath == "" {
+				res.videoPath = vp
+			}
+		}
+	}
+	return res
+}
+
+// resolveChapterComicState resolves native or legacy canvas-backed storyboard batchId,
+// topicId, live generated slide count, synthesized videoPath, and upgraded chapter status
+// without mutating files on disk (#989).
+func (s *Server) resolveChapterComicState(canvasID, batchID, topicID, videoPath, status string, doneImages int) (string, string, string, string, int) {
+	return s.resolveChapterComicStateCached(nil, canvasID, batchID, topicID, videoPath, status, doneImages)
+}
+
+func (s *Server) resolveChapterComicStateCached(cache *chapterComicResolveCache, canvasID, batchID, topicID, videoPath, status string, doneImages int) (outBatchID, outTopicID, outVideoPath, outStatus string, outDoneImages int) {
+	outBatchID = strings.TrimSpace(batchID)
+	outTopicID = strings.TrimSpace(topicID)
+	outVideoPath = strings.TrimSpace(videoPath)
+	outStatus = strings.TrimSpace(status)
+	if doneImages > 0 {
+		outDoneImages = doneImages
+	}
+	canvasID = strings.TrimSpace(canvasID)
+	if s == nil || s.DB == nil || (canvasID == "" && outBatchID == "") {
+		return
+	}
+	defer func() {
+		_ = recover()
+	}()
+
+	// 1. Legacy zero-data-loss bridge: extract batchId (+ optional selectedTopicId) from saved canvas doc.
+	if outBatchID == "" && canvasID != "" {
+		var cv resolvedCanvasComicRef
+		var cached bool
+		if cache != nil {
+			cv, cached = cache.canvases[canvasID]
+		}
+		if !cached {
+			if doc, err := s.DB.GetDoc("canvas", canvasID); err == nil && !doc.Deleted && len(doc.Data) > 0 {
+				cv = parseCanvasNodesForComicState(doc.Data)
+			}
+			if cache != nil {
+				cache.canvases[canvasID] = cv
+			}
+		}
+		if cv.batchID != "" {
+			outBatchID = cv.batchID
+		}
+		if outTopicID == "" && cv.topicID != "" {
+			outTopicID = cv.topicID
+		}
+		if outVideoPath == "" && cv.videoPath != "" {
+			outVideoPath = cv.videoPath
+		}
+	}
+
+	// 2. Inspect live storyboard batch doc for topicId, generated slide count, status upgrade, and item videoPath.
+	if outBatchID != "" {
+		var bi resolvedBatchComicState
+		var cached bool
+		if cache != nil {
+			bi, cached = cache.batches[outBatchID]
+		}
+		if !cached {
+			if doc, err := s.DB.GetDoc(xhsBatchDocKind, outBatchID); err == nil && !doc.Deleted && len(doc.Data) > 0 {
+				var parsed struct {
+					Items []struct {
+						ID         string           `json:"id"`
+						Status     string           `json:"status"`
+						ImageCount int              `json:"imageCount"`
+						DoneCount  int              `json:"doneCount"`
+						RunID      string           `json:"runId"`
+						VideoPath  string           `json:"videoPath"`
+						PlanSlides []BatchSlidePlan `json:"planSlides"`
+					} `json:"items"`
+				}
+				if json.Unmarshal(unwrapMaybeStringifiedJSON(doc.Data), &parsed) == nil {
+					bi.found = true
+					for _, it := range parsed.Items {
+						runDoneIdx := map[int]bool{}
+						runDone := 0
+						if rid := strings.TrimSpace(it.RunID); rid != "" {
+							if imgs, rErr := s.DB.Images(rid); rErr == nil {
+								for _, im := range imgs {
+									if im.Status == "done" {
+										runDone++
+										runDoneIdx[im.Idx] = true
+									}
+								}
+							}
+						}
+						slideDone := 0
+						if len(it.PlanSlides) > 0 {
+							for sIdx, sl := range it.PlanSlides {
+								if imgID := strings.TrimSpace(sl.ImageID); imgID != "" {
+									if im, gErr := s.DB.GetImage(imgID); gErr == nil {
+										if im.Status == "done" {
+											slideDone++
+										}
+									} else {
+										slideDone++
+									}
+								} else if runDoneIdx[sIdx] {
+									slideDone++
+								}
+							}
+						} else if runDone > 0 {
+							slideDone = runDone
+						}
+						if it.DoneCount > slideDone {
+							slideDone = it.DoneCount
+						}
+						if slideDone == 0 && strings.EqualFold(strings.TrimSpace(it.Status), "done") {
+							if len(it.PlanSlides) > 0 {
+								slideDone = len(it.PlanSlides)
+							} else if it.ImageCount > 0 {
+								slideDone = it.ImageCount
+							}
+						}
+						bi.items = append(bi.items, resolvedBatchTopicState{
+							id:        strings.TrimSpace(it.ID),
+							planCount: len(it.PlanSlides),
+							doneCount: slideDone,
+							videoPath: strings.TrimSpace(it.VideoPath),
+						})
+					}
+				}
+			}
+			if cache != nil {
+				cache.batches[outBatchID] = bi
+			}
+		}
+		if bi.found && len(bi.items) > 0 {
+			if outTopicID == "" {
+				outTopicID = bi.items[0].id
+			}
+			matchedIdx := -1
+			for idx, it := range bi.items {
+				if it.id != "" && it.id == outTopicID {
+					matchedIdx = idx
+					break
+				}
+			}
+			if matchedIdx < 0 {
+				matchedIdx = 0
+				if bi.items[0].id != "" {
+					outTopicID = bi.items[0].id
+				}
+			}
+			matched := bi.items[matchedIdx]
+			if matched.doneCount > outDoneImages {
+				outDoneImages = matched.doneCount
+			}
+			if outDoneImages > 0 && (outStatus == "" || outStatus == "rewritten" || outStatus == "planned" || outStatus == "draft") {
+				outStatus = "done"
+			} else if matched.planCount > 0 && (outStatus == "" || outStatus == "rewritten" || outStatus == "draft") {
+				outStatus = "planned"
+			}
+			if outVideoPath == "" && matched.videoPath != "" {
+				outVideoPath = matched.videoPath
+			}
+		}
+	}
+
+	// 3. Check synthesized novel_video timeline for videoPath if not yet present on frontmatter/batch item.
+	if outVideoPath == "" && outBatchID != "" && outTopicID != "" {
+		tlKey := outBatchID + "\x00" + outTopicID
+		var vp string
+		var cached bool
+		if cache != nil {
+			vp, cached = cache.timelines[tlKey]
+		}
+		if !cached {
+			if tl, err := s.loadNovelVideoTimeline(outBatchID, outTopicID); err == nil && tl != nil {
+				vp = strings.TrimSpace(tl.VideoPath)
+			}
+			if cache != nil {
+				cache.timelines[tlKey] = vp
+			}
+		}
+		if vp != "" {
+			outVideoPath = vp
+		}
+	}
+	if outVideoPath != "" && (outStatus == "" || outStatus == "rewritten" || outStatus == "planned" || outStatus == "draft") {
+		outStatus = "done"
+	}
+	return
+}
+
+func (s *Server) enrichNovelStudioTreeWithBatches(volumes []NovelStudioVolumeNode, bundles []adaptationIndexItem) {
+	if s == nil || s.DB == nil {
+		return
+	}
+	cache := newChapterComicResolveCache()
+	for vi := range volumes {
+		doneCnt := 0
+		for ci := range volumes[vi].Chapters {
+			c := &volumes[vi].Chapters[ci]
+			c.BatchID, c.TopicID, c.VideoPath, c.Status, c.DoneImages = s.resolveChapterComicStateCached(
+				cache, c.CanvasID, c.BatchID, c.TopicID, c.VideoPath, c.Status, c.DoneImages,
+			)
+			if c.Status == "done" {
+				doneCnt++
+			}
+		}
+		volumes[vi].DoneChapters = doneCnt
+	}
+	for bi := range bundles {
+		b := &bundles[bi]
+		b.batchID, b.topicID, b.videoPath, b.status, b.doneImages = s.resolveChapterComicStateCached(
+			cache, b.canvasID, b.batchID, b.topicID, b.videoPath, b.status, b.doneImages,
+		)
+	}
+}
+
 func (s *Server) novelStudioGetTree(_ http.ResponseWriter, r *http.Request) (any, error) {
 	abs, err := s.activeNovelProjectDir(r.URL.Query().Get("dir"))
 	if err != nil {
@@ -945,6 +1301,7 @@ func (s *Server) novelStudioGetTree(_ http.ResponseWriter, r *http.Request) (any
 	if err != nil {
 		return nil, err
 	}
+	s.enrichNovelStudioTreeWithBatches(volumes, bundles)
 	adaptations := listNovelStudioAdaptations(abs)
 	recipe := loadAdaptationRecipe(abs, adaptation)
 	bundleList := make([]map[string]any, 0, len(bundles))
@@ -954,6 +1311,9 @@ func (s *Server) novelStudioGetTree(_ http.ResponseWriter, r *http.Request) (any
 			"title":          b.title,
 			"sourceChapters": b.sourceChapters,
 			"status":         b.status,
+			"batchId":        b.batchID,
+			"topicId":        b.topicID,
+			"videoPath":      b.videoPath,
 			"canvasId":       b.canvasID,
 			"doneImages":     b.doneImages,
 		})
@@ -1236,6 +1596,7 @@ func (s *Server) novelStudioReadChapter(_ http.ResponseWriter, r *http.Request) 
 		origBody       string
 		materialized   bool
 		origPath       string
+		origMeta       = map[string]string{}
 		adaptBody      string
 		adaptPath      string
 		adaptTitle     string
@@ -1261,11 +1622,14 @@ func (s *Server) novelStudioReadChapter(_ http.ResponseWriter, r *http.Request) 
 	}
 
 	if chapterKey != "" {
-		t, b, mat, op, _, rErr := readOriginalChapterText(projectAbsOrEmpty(projAbs), chapterKey)
+		t, b, mat, op, om, rErr := readOriginalChapterText(projectAbsOrEmpty(projAbs), chapterKey)
 		if rErr != nil {
 			return nil, rErr
 		}
 		title, origBody, materialized, origPath = t, b, mat, op
+		if om != nil {
+			origMeta = om
+		}
 		if adaptPath == "" {
 			adaptMap, _ := scanAdaptationMap(projAbs, adaptation)
 			if ad, ok := adaptMap[chapterKey]; ok {
@@ -1279,6 +1643,45 @@ func (s *Server) novelStudioReadChapter(_ http.ResponseWriter, r *http.Request) 
 				}
 			}
 		}
+	}
+
+	if adaptMeta == nil {
+		adaptMeta = map[string]string{}
+	}
+	canvasID := firstStr(strings.TrimSpace(adaptMeta["canvasId"]), strings.TrimSpace(origMeta["canvasId"]))
+	batchID := firstStr(strings.TrimSpace(adaptMeta["batchId"]), strings.TrimSpace(origMeta["batchId"]))
+	topicID := firstStr(strings.TrimSpace(adaptMeta["topicId"]), strings.TrimSpace(origMeta["topicId"]))
+	videoPath := firstStr(strings.TrimSpace(adaptMeta["videoPath"]), strings.TrimSpace(origMeta["videoPath"]))
+	doneImages, _ := strconv.Atoi(firstStr(strings.TrimSpace(adaptMeta["doneImages"]), strings.TrimSpace(origMeta["doneImages"])))
+	status := firstStr(strings.TrimSpace(origMeta["status"]), "draft")
+	if adaptPath != "" {
+		adSt := strings.TrimSpace(adaptMeta["status"])
+		if adSt != "" && adSt != "draft" {
+			status = adSt
+		} else if status == "draft" {
+			status = "rewritten"
+		}
+	}
+	batchID, topicID, videoPath, status, doneImages = s.resolveChapterComicState(
+		canvasID, batchID, topicID, videoPath, status, doneImages,
+	)
+	if status != "" {
+		adaptMeta["status"] = status
+	}
+	if batchID != "" {
+		adaptMeta["batchId"] = batchID
+	}
+	if topicID != "" {
+		adaptMeta["topicId"] = topicID
+	}
+	if videoPath != "" {
+		adaptMeta["videoPath"] = videoPath
+	}
+	if canvasID != "" && adaptMeta["canvasId"] == "" {
+		adaptMeta["canvasId"] = canvasID
+	}
+	if doneImages > 0 || adaptMeta["doneImages"] != "" {
+		adaptMeta["doneImages"] = strconv.Itoa(doneImages)
 	}
 
 	// If this adaptation bundles multiple source chapters (N:1), concatenate all originals for side-by-side reading.
@@ -1330,6 +1733,12 @@ func (s *Server) novelStudioReadChapter(_ http.ResponseWriter, r *http.Request) 
 		"adaptationRunes":    script.draftLength(adaptBody),
 		"adaptationMeta":     adaptMeta,
 		"sourceChapters":     sourceChapters,
+		"status":             status,
+		"batchId":            batchID,
+		"topicId":            topicID,
+		"videoPath":          videoPath,
+		"canvasId":           canvasID,
+		"doneImages":         doneImages,
 	}, nil
 }
 
@@ -1384,6 +1793,9 @@ func (s *Server) novelStudioSaveOriginal(_ http.ResponseWriter, r *http.Request)
 			meta["title"] = strings.TrimSpace(body.Title)
 		}
 	}
+	if err := os.MkdirAll(filepath.Dir(targetAbs), 0o755); err != nil {
+		return nil, err
+	}
 	out := renderSimpleYAMLFrontmatter(meta, []string{"type", "title", "seq", "segmentIndex", "volume"}, normalizeNovelRawText(body.Content))
 	if err := os.WriteFile(targetAbs, []byte(out), 0o644); err != nil {
 		return nil, err
@@ -1430,6 +1842,10 @@ func (s *Server) novelStudioSyncChapterStatus(_ http.ResponseWriter, r *http.Req
 		AdaptationPath   string  `json:"adaptationPath"`
 		ChapterKey       string  `json:"chapterKey"`
 		Status           string  `json:"status"`
+		BatchID          string  `json:"batchId"`
+		ExpectedBatchID  *string `json:"expectedBatchId"`
+		TopicID          string  `json:"topicId"`
+		VideoPath        *string `json:"videoPath"`
 		CanvasID         string  `json:"canvasId"`
 		ExpectedCanvasID *string `json:"expectedCanvasId"`
 		DoneImages       *int    `json:"doneImages"`
@@ -1444,17 +1860,29 @@ func (s *Server) novelStudioSyncChapterStatus(_ http.ResponseWriter, r *http.Req
 	}
 	m, _ := loadNovelStudioManifest(projAbs)
 	adaptation := firstStr(strings.TrimSpace(body.Adaptation), m.ActiveAdaptation, novelStudioDefaultAdaptation)
+	adaptRoot := filepath.Join(projAbs, novelStudioAdaptationsDir, adaptation)
 	var targetAbs string
 	if ap := strings.TrimSpace(body.AdaptationPath); ap != "" {
-		abs, _, sErr := safeNovelSubPath(filepath.Join(projAbs, novelStudioAdaptationsDir, adaptation), ap)
+		abs, _, sErr := safeNovelSubPath(adaptRoot, ap)
 		if sErr == nil && abs != "" {
 			targetAbs = abs
 		}
 	}
-	if targetAbs == "" && body.ChapterKey != "" && !strings.Contains(body.ChapterKey, "::seg:") {
-		abs, _, sErr := safeNovelSubPath(filepath.Join(projAbs, novelStudioOriginalsDir), body.ChapterKey)
-		if sErr == nil && abs != "" {
-			targetAbs = abs
+	if targetAbs == "" && strings.TrimSpace(body.ChapterKey) != "" {
+		ck := strings.TrimSpace(body.ChapterKey)
+		adaptMap, _ := scanAdaptationMap(projAbs, adaptation)
+		if ad, ok := adaptMap[ck]; ok && ad.relPath != "" {
+			if abs, _, sErr := safeNovelSubPath(adaptRoot, ad.relPath); sErr == nil && abs != "" {
+				if _, stErr := os.Stat(abs); stErr == nil {
+					targetAbs = abs
+				}
+			}
+		}
+		if targetAbs == "" && !strings.Contains(ck, "::seg:") {
+			abs, _, sErr := safeNovelSubPath(filepath.Join(projAbs, novelStudioOriginalsDir), ck)
+			if sErr == nil && abs != "" {
+				targetAbs = abs
+			}
 		}
 	}
 	if targetAbs == "" {
@@ -1470,8 +1898,25 @@ func (s *Server) novelStudioSyncChapterStatus(_ http.ResponseWriter, r *http.Req
 	if body.ExpectedCanvasID != nil && meta["canvasId"] != *body.ExpectedCanvasID {
 		return map[string]any{"ok": false, "reason": "本章已关联其他画布"}, nil
 	}
+	if body.ExpectedBatchID != nil && strings.TrimSpace(meta["batchId"]) != strings.TrimSpace(*body.ExpectedBatchID) {
+		return map[string]any{"ok": false, "reason": "本章已关联其他分镜批次"}, nil
+	}
 	if st := strings.TrimSpace(body.Status); st != "" {
 		meta["status"] = st
+	}
+	if bid := strings.TrimSpace(body.BatchID); bid != "" {
+		meta["batchId"] = bid
+	}
+	if tid := strings.TrimSpace(body.TopicID); tid != "" {
+		meta["topicId"] = tid
+	}
+	if body.VideoPath != nil {
+		vp := strings.TrimSpace(*body.VideoPath)
+		if vp == "" {
+			delete(meta, "videoPath")
+		} else {
+			meta["videoPath"] = vp
+		}
 	}
 	if cid := strings.TrimSpace(body.CanvasID); cid != "" {
 		meta["canvasId"] = cid
@@ -1482,7 +1927,7 @@ func (s *Server) novelStudioSyncChapterStatus(_ http.ResponseWriter, r *http.Req
 	if hs := strings.TrimSpace(body.HandoffSummary); hs != "" {
 		meta["handoffSummary"] = hs
 	}
-	pref := append([]string{"type", "title", "seq", "sourceKey", "sourceChapters", "format", "narrativePov", "status", "canvasId", "doneImages", "handoffSummary"}, order...)
+	pref := append([]string{"type", "title", "seq", "sourceKey", "sourceChapters", "format", "narrativePov", "status", "batchId", "topicId", "videoPath", "canvasId", "doneImages", "handoffSummary"}, order...)
 	if err := writeFileAtomic(targetAbs, []byte(renderSimpleYAMLFrontmatter(meta, pref, mdBody))); err != nil {
 		return nil, err
 	}

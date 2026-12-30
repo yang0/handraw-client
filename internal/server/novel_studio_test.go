@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/yang0/handraw-client/internal/settings"
+	"github.com/yang0/handraw-client/internal/store"
 )
 
 func TestNovelStudioFullLifecycle(t *testing.T) {
@@ -715,6 +716,374 @@ func TestNovelStudioAutoDiscoversDefaultWorksProjects(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected auto-discovered novel project %q in items=%+v", bookDir, out.Items)
+	}
+}
+
+func TestNovelStudioNativeBatchAndVideoMetadataRoundTrip(t *testing.T) {
+	srv, cancel := setupTestServer(t, "")
+	defer cancel()
+	h := srv.Handler()
+
+	call := func(method, ep string, payload any) map[string]any {
+		t.Helper()
+		rr := doReq(t, h, srv.Token, method, ep, payload)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s %s -> %d: %s", method, ep, rr.Code, rr.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode %s: %v", ep, err, )
+		}
+		return out
+	}
+
+	parentDir := t.TempDir()
+	created := call("POST", "/api/novel-studio/projects/create", map[string]any{
+		"dir":            parentDir,
+		"createSubdir":   true,
+		"title":          "原生有声漫测试",
+		"createAssetKit": true,
+	})
+	projDir := asString(created["dir"])
+
+	// Write original chapter 1 & chapter 2, plus adaptation for chapter 1 and an N:1 bundle.
+	ch1Key := "01-正文/001-第一章.md"
+	ch2Key := "01-正文/002-第二章.md"
+	_ = call("PUT", "/api/novel-studio/chapter/original", map[string]any{
+		"dir":     projDir,
+		"key":     ch1Key,
+		"title":   "第一章 雪夜",
+		"content": "大雪落在宫墙之上，长公主握紧玉佩。",
+	})
+	_ = call("PUT", "/api/novel-studio/chapter/original", map[string]any{
+		"dir":     projDir,
+		"key":     ch2Key,
+		"title":   "第二章 破阵",
+		"content": "铁骑踏破城门，火光映亮长街。",
+	})
+	savedAdapt := call("PUT", "/api/novel-studio/chapter/adaptation", map[string]any{
+		"dir":        projDir,
+		"adaptation": novelStudioDefaultAdaptation,
+		"sourceKey":  ch1Key,
+		"title":      "第一章 雪夜",
+		"content":    "## 场1 外 · 宫墙 · 夜\n[画面] 长公主立于雪中握紧玉佩。\n[旁白] 那夜大雪封城。",
+	})
+	adPath := asString(savedAdapt["adaptationPath"])
+
+	// 1. Sync native batchId, topicId, videoPath, doneImages, status via chapterKey (auto-locating adaptation).
+	sync1 := call("POST", "/api/novel-studio/chapter/sync-status", map[string]any{
+		"dir":        projDir,
+		"adaptation": novelStudioDefaultAdaptation,
+		"chapterKey": ch1Key,
+		"status":     "done",
+		"batchId":    "xhsb_native_01",
+		"topicId":    "tp_ep_01",
+		"videoPath":  "/tmp/native_ep01.mp4",
+		"doneImages": 7,
+	})
+	if sync1["ok"] != true {
+		t.Fatalf("expected sync-status ok=true, got %+v", sync1)
+	}
+
+	// Stale expectedBatchId must be rejected without clobbering chapter metadata.
+	staleBatch := call("POST", "/api/novel-studio/chapter/sync-status", map[string]any{
+		"dir":             projDir,
+		"adaptation":      novelStudioDefaultAdaptation,
+		"adaptationPath":  adPath,
+		"batchId":         "xhsb_old",
+		"expectedBatchId": "xhsb_old",
+		"doneImages":      0,
+		"status":          "planned",
+	})
+	if staleBatch["ok"] != false {
+		t.Fatalf("expected stale expectedBatchId to be rejected, got %+v", staleBatch)
+	}
+
+	// Verify YAML frontmatter persisted cleanly on disk.
+	rawDisk, err := os.ReadFile(filepath.Join(projDir, novelStudioAdaptationsDir, novelStudioDefaultAdaptation, filepath.FromSlash(adPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	diskMeta, _, _ := parseSimpleYAMLFrontmatter(string(rawDisk))
+	if diskMeta["batchId"] != "xhsb_native_01" || diskMeta["topicId"] != "tp_ep_01" || diskMeta["videoPath"] != "/tmp/native_ep01.mp4" || diskMeta["doneImages"] != "7" {
+		t.Fatalf("unexpected YAML frontmatter on disk: %+v", diskMeta)
+	}
+
+	// 2. Verify GET /api/novel-studio/tree surfaces batchId, topicId, videoPath, doneImages, status.
+	tree := call("GET", "/api/novel-studio/tree?dir="+urlQueryEscape(projDir), nil)
+	vols := tree["volumes"].([]any)
+	vol0 := vols[0].(map[string]any)
+	if int(vol0["doneChapters"].(float64)) != 1 {
+		t.Fatalf("expected doneChapters=1, got %+v", vol0["doneChapters"])
+	}
+	chNode := vol0["chapters"].([]any)[0].(map[string]any)
+	if asString(chNode["batchId"]) != "xhsb_native_01" ||
+		asString(chNode["topicId"]) != "tp_ep_01" ||
+		asString(chNode["videoPath"]) != "/tmp/native_ep01.mp4" ||
+		int(chNode["doneImages"].(float64)) != 7 ||
+		asString(chNode["status"]) != "done" {
+		t.Fatalf("unexpected chapter node in tree: %+v", chNode)
+	}
+
+	// 3. Verify GET /api/novel-studio/chapter/read surfaces metadata both top-level and inside adaptationMeta.
+	read1 := call("GET", "/api/novel-studio/chapter/read?dir="+urlQueryEscape(projDir)+"&key="+urlQueryEscape(ch1Key), nil)
+	if asString(read1["batchId"]) != "xhsb_native_01" ||
+		asString(read1["topicId"]) != "tp_ep_01" ||
+		asString(read1["videoPath"]) != "/tmp/native_ep01.mp4" ||
+		int(read1["doneImages"].(float64)) != 7 ||
+		asString(read1["status"]) != "done" {
+		t.Fatalf("unexpected top-level chapter/read fields: %+v", read1)
+	}
+	adMeta := read1["adaptationMeta"].(map[string]any)
+	if asString(adMeta["batchId"]) != "xhsb_native_01" ||
+		asString(adMeta["topicId"]) != "tp_ep_01" ||
+		asString(adMeta["videoPath"]) != "/tmp/native_ep01.mp4" {
+		t.Fatalf("unexpected adaptationMeta in chapter/read: %+v", adMeta)
+	}
+
+	// 4. Omitting videoPath preserves existing videoPath; passing explicit "" clears videoPath.
+	_ = call("POST", "/api/novel-studio/chapter/sync-status", map[string]any{
+		"dir":            projDir,
+		"adaptation":     novelStudioDefaultAdaptation,
+		"adaptationPath": adPath,
+		"doneImages":     8,
+	})
+	read2 := call("GET", "/api/novel-studio/chapter/read?dir="+urlQueryEscape(projDir)+"&key="+urlQueryEscape(ch1Key), nil)
+	if asString(read2["videoPath"]) != "/tmp/native_ep01.mp4" || int(read2["doneImages"].(float64)) != 8 {
+		t.Fatalf("expected omitted videoPath to preserve existing value, got videoPath=%q doneImages=%v", asString(read2["videoPath"]), read2["doneImages"])
+	}
+
+	_ = call("POST", "/api/novel-studio/chapter/sync-status", map[string]any{
+		"dir":            projDir,
+		"adaptation":     novelStudioDefaultAdaptation,
+		"adaptationPath": adPath,
+		"videoPath":      "",
+	})
+	read3 := call("GET", "/api/novel-studio/chapter/read?dir="+urlQueryEscape(projDir)+"&key="+urlQueryEscape(ch1Key), nil)
+	if asString(read3["videoPath"]) != "" {
+		t.Fatalf("expected explicit empty videoPath to clear value, got %q", asString(read3["videoPath"]))
+	}
+
+	// 5. N:1 bundle also exposes batchId, topicId, videoPath in tree.bundles.
+	bundle := call("POST", "/api/novel-studio/adaptations/bundle", map[string]any{
+		"dir":        projDir,
+		"adaptation": novelStudioDefaultAdaptation,
+		"title":      "合集第1集",
+		"sourceKeys": []string{ch1Key, ch2Key},
+	})
+	bPath := asString(bundle["adaptationPath"])
+	_ = call("POST", "/api/novel-studio/chapter/sync-status", map[string]any{
+		"dir":            projDir,
+		"adaptation":     novelStudioDefaultAdaptation,
+		"adaptationPath": bPath,
+		"batchId":        "xhsb_bundle_01",
+		"topicId":        "tp_bundle_01",
+		"videoPath":      "/tmp/bundle_01.mp4",
+		"doneImages":     5,
+		"status":         "done",
+	})
+	treeWithBundle := call("GET", "/api/novel-studio/tree?dir="+urlQueryEscape(projDir), nil)
+	bundles := treeWithBundle["bundles"].([]any)
+	if len(bundles) != 1 {
+		t.Fatalf("expected 1 bundle, got %d", len(bundles))
+	}
+	bObj := bundles[0].(map[string]any)
+	if asString(bObj["batchId"]) != "xhsb_bundle_01" ||
+		asString(bObj["topicId"]) != "tp_bundle_01" ||
+		asString(bObj["videoPath"]) != "/tmp/bundle_01.mp4" ||
+		int(bObj["doneImages"].(float64)) != 5 {
+		t.Fatalf("unexpected bundle metadata in tree: %+v", bObj)
+	}
+}
+
+func TestNovelStudioLegacyCanvasZeroDataLossResolution(t *testing.T) {
+	srv, cancel := setupTestServer(t, "")
+	defer cancel()
+	h := srv.Handler()
+
+	call := func(method, ep string, payload any) map[string]any {
+		t.Helper()
+		rr := doReq(t, h, srv.Token, method, ep, payload)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s %s -> %d: %s", method, ep, rr.Code, rr.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode %s: %v", ep, err)
+		}
+		return out
+	}
+
+	parentDir := t.TempDir()
+	created := call("POST", "/api/novel-studio/projects/create", map[string]any{
+		"dir":          parentDir,
+		"createSubdir": true,
+		"title":        "001 护国长公主",
+	})
+	projDir := asString(created["dir"])
+
+	// Chapter 1: Legacy chapter with ONLY canvasId: "cv_legacy_1" in adaptation frontmatter.
+	ch1Key := "01-正文/001-第一章.md"
+	ch2Key := "01-正文/002-第二章.md"
+	_ = call("PUT", "/api/novel-studio/chapter/original", map[string]any{
+		"dir":     projDir,
+		"key":     ch1Key,
+		"title":   "第一章 归京",
+		"content": "护国长公主班师回朝，雪满朱雀大街。",
+	})
+	_ = call("PUT", "/api/novel-studio/chapter/original", map[string]any{
+		"dir":     projDir,
+		"key":     ch2Key,
+		"title":   "第二章 朝堂",
+		"content": "金銮殿上群臣寂静。",
+	})
+
+	adaptDir := filepath.Join(projDir, novelStudioAdaptationsDir, novelStudioDefaultAdaptation, "01-正文")
+	if err := os.MkdirAll(adaptDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyCh1MD := renderSimpleYAMLFrontmatter(map[string]string{
+		"type":      "novel_adaptation",
+		"title":     "第一章 归京",
+		"sourceKey": ch1Key,
+		"status":    "rewritten",
+		"canvasId":  "cv_legacy_1",
+	}, []string{"type", "title", "sourceKey", "status", "canvasId"}, "## 场1 外 · 长街 · 白日\n[画面] 长公主骑马踏雪入城。\n")
+	if err := os.WriteFile(filepath.Join(adaptDir, "001-第一章.md"), []byte(legacyCh1MD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Chapter 2: Legacy chapter whose canvas doc stores stringified JSON and has a planned-only batch (0 images generated).
+	legacyCh2MD := renderSimpleYAMLFrontmatter(map[string]string{
+		"type":      "novel_adaptation",
+		"title":     "第二章 朝堂",
+		"sourceKey": ch2Key,
+		"status":    "rewritten",
+		"canvasId":  "cv_legacy_str",
+	}, []string{"type", "title", "sourceKey", "status", "canvasId"}, "## 场1 内 · 大殿 · 白日\n[画面] 群臣肃立。\n")
+	if err := os.WriteFile(filepath.Join(adaptDir, "002-第二章.md"), []byte(legacyCh2MD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed canvas doc cv_legacy_1 -> novel_director with batchId "b_legacy_1".
+	canvas1Raw, _ := json.Marshal(map[string]any{
+		"nodes": []map[string]any{
+			{"id": "src_1", "type": "novel_source"},
+			{"id": "dir_1", "type": "novel_director", "batchId": "b_legacy_1"},
+			{"id": "vid_1", "type": "novel_video"},
+		},
+	})
+	if err := srv.DB.PutDoc(&store.Doc{ID: "cv_legacy_1", Kind: "canvas", Name: "第一章画布", Data: canvas1Raw}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed xhs_batch doc b_legacy_1 with item ep_1 and 6 generated slides.
+	slides := make([]BatchSlidePlan, 6)
+	for i := range slides {
+		slides[i] = BatchSlidePlan{
+			Index:   i,
+			Theme:   fmt.Sprintf("第 %d 镜画面描述", i+1),
+			Layout:  "SB-006",
+			ImageID: fmt.Sprintf("img_legacy_%d", i+1),
+		}
+	}
+	batch1Raw, _ := json.Marshal(XHSBatchDoc{
+		ID:           "b_legacy_1",
+		Title:        "001 护国长公主 · 第一章",
+		WorkflowKind: WorkflowKindNovelPromo,
+		Status:       "completed",
+		Items: []BatchTopicItem{
+			{
+				ID:         "ep_1",
+				Index:      0,
+				Topic:      "第一章 归京",
+				ImageCount: 6,
+				Enabled:    true,
+				Status:     "done",
+				PlanSlides: slides,
+			},
+		},
+	})
+	if err := srv.DB.PutDoc(&store.Doc{ID: "b_legacy_1", Kind: xhsBatchDocKind, Name: "第一章批次", Data: batch1Raw}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed novel_video timeline nv_b_legacy_1_ep_1 with videoPath "/tmp/out.mp4".
+	if err := srv.saveNovelVideoTimeline(&NovelVideoTimeline{
+		BatchID:   "b_legacy_1",
+		TopicID:   "ep_1",
+		Title:     "第一章 归京",
+		VideoPath: "/tmp/out.mp4",
+		Status:    "done",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed stringified canvas doc cv_legacy_str -> planned-only batch b_legacy_2 (3 planned slides, 0 generated images).
+	innerStrJSON := `{"nodes":[{"id":"dir_2","type":"novel_director","batchId":"b_legacy_2"}]}`
+	stringifiedCanvasRaw, _ := json.Marshal(innerStrJSON)
+	if err := srv.DB.PutDoc(&store.Doc{ID: "cv_legacy_str", Kind: "canvas", Name: "第二章画布", Data: stringifiedCanvasRaw}); err != nil {
+		t.Fatal(err)
+	}
+	batch2Raw, _ := json.Marshal(XHSBatchDoc{
+		ID:           "b_legacy_2",
+		WorkflowKind: WorkflowKindNovelPromo,
+		Status:       "paused_plan_review",
+		Items: []BatchTopicItem{
+			{
+				ID:         "ep_2",
+				Topic:      "第二章 朝堂",
+				ImageCount: 3,
+				Enabled:    true,
+				Status:     "plan_ready",
+				PlanSlides: []BatchSlidePlan{{Index: 0, Theme: "镜1"}, {Index: 1, Theme: "镜2"}, {Index: 2, Theme: "镜3"}},
+			},
+		},
+	})
+	if err := srv.DB.PutDoc(&store.Doc{ID: "b_legacy_2", Kind: xhsBatchDocKind, Name: "第二章批次", Data: batch2Raw}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify GET /api/novel-studio/tree resolves legacy chapter 1 & chapter 2 with zero data loss!
+	tree := call("GET", "/api/novel-studio/tree?dir="+urlQueryEscape(projDir), nil)
+	vol0 := tree["volumes"].([]any)[0].(map[string]any)
+	if int(vol0["doneChapters"].(float64)) != 1 {
+		t.Fatalf("expected volume doneChapters=1 after live resolution, got %+v", vol0["doneChapters"])
+	}
+	chs := vol0["chapters"].([]any)
+	c1 := chs[0].(map[string]any)
+	if asString(c1["batchId"]) != "b_legacy_1" ||
+		asString(c1["topicId"]) != "ep_1" ||
+		int(c1["doneImages"].(float64)) != 6 ||
+		asString(c1["status"]) != "done" ||
+		asString(c1["videoPath"]) != "/tmp/out.mp4" {
+		t.Fatalf("unexpected resolved legacy chapter 1 in tree: %+v", c1)
+	}
+	c2 := chs[1].(map[string]any)
+	c2Done, _ := c2["doneImages"].(float64)
+	if asString(c2["batchId"]) != "b_legacy_2" ||
+		asString(c2["topicId"]) != "ep_2" ||
+		int(c2Done) != 0 ||
+		asString(c2["status"]) != "planned" {
+		t.Fatalf("unexpected resolved planned legacy chapter 2 in tree: %+v", c2)
+	}
+
+	// Verify GET /api/novel-studio/chapter/read resolves legacy chapter 1 both top-level and in adaptationMeta!
+	readCh1 := call("GET", "/api/novel-studio/chapter/read?dir="+urlQueryEscape(projDir)+"&key="+urlQueryEscape(ch1Key), nil)
+	if asString(readCh1["batchId"]) != "b_legacy_1" ||
+		asString(readCh1["topicId"]) != "ep_1" ||
+		int(readCh1["doneImages"].(float64)) != 6 ||
+		asString(readCh1["status"]) != "done" ||
+		asString(readCh1["videoPath"]) != "/tmp/out.mp4" {
+		t.Fatalf("unexpected resolved legacy chapter 1 in chapter/read: %+v", readCh1)
+	}
+	adMeta := readCh1["adaptationMeta"].(map[string]any)
+	if asString(adMeta["batchId"]) != "b_legacy_1" ||
+		asString(adMeta["topicId"]) != "ep_1" ||
+		asString(adMeta["doneImages"]) != "6" ||
+		asString(adMeta["status"]) != "done" ||
+		asString(adMeta["videoPath"]) != "/tmp/out.mp4" {
+		t.Fatalf("unexpected adaptationMeta in legacy chapter/read: %+v", adMeta)
 	}
 }
 
