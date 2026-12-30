@@ -495,6 +495,10 @@ var (
 	// overridden in package-internal unit tests targeting httptest servers.
 	viralCoverURLGuard = isSafePublicCoverURL
 
+	// viralCoverAttemptTimeout controls the per-attempt timeout when fetching
+	// remote social cover thumbnails (overridable in unit tests).
+	viralCoverAttemptTimeout = 15 * time.Second
+
 	viralDirectOnce sync.Once
 	viralDirectTr   *http.Transport
 )
@@ -594,27 +598,30 @@ func upgradeViralCoverScheme(u *url.URL) {
 	}
 }
 
-func fetchViralCoverBytes(ctx context.Context, rawURL string) ([]byte, string, error) {
-	rawURL = viral.NormalizeEcommerceImageURL(rawURL)
-	u, ok := viralCoverURLGuard(rawURL)
-	if !ok {
-		return nil, "", &apiError{Status: http.StatusForbidden, Msg: "不允许代理该封面地址"}
+func isRetryableViralCoverErr(err error) bool {
+	var uErr *viralUpstreamError
+	if !errors.As(err, &uErr) || uErr.Status > 0 {
+		return false
 	}
-	// Upgrade known HTTP-only return URLs (such as Bilibili http://i1.hdslb.com or
-	// Xiaohongshu http://sns-img-hw.xhscdn.net) to HTTPS (#910).
-	upgradeViralCoverScheme(u)
-	host := strings.ToLower(u.Hostname())
-	referer, preferDirect := refererForViralCover(host)
-	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	switch uErr.Reason {
+	case "timeout", "eof", "reset", "network", "tls":
+		return true
+	default:
+		return false
+	}
+}
+
+func fetchViralCoverBytesOnce(ctx context.Context, targetURL, referer string, useDirect bool, timeout time.Duration) ([]byte, string, error) {
+	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	var hc *http.Client
-	if preferDirect {
-		hc = &http.Client{Timeout: 10 * time.Second, Transport: getViralDirectTransport()}
+	if useDirect {
+		hc = &http.Client{Timeout: timeout, Transport: getViralDirectTransport()}
 	} else {
-		hc = netutil.NewClient(10 * time.Second)
+		hc = netutil.NewClient(timeout)
 	}
-	req, err := http.NewRequestWithContext(cctx, http.MethodGet, u.String(), nil)
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -647,6 +654,31 @@ func fetchViralCoverBytes(ctx context.Context, rawURL string) ([]byte, string, e
 		ct = detected
 	}
 	return raw, ct, nil
+}
+
+func fetchViralCoverBytes(ctx context.Context, rawURL string) ([]byte, string, error) {
+	rawURL = viral.NormalizeEcommerceImageURL(rawURL)
+	u, ok := viralCoverURLGuard(rawURL)
+	if !ok {
+		return nil, "", &apiError{Status: http.StatusForbidden, Msg: "不允许代理该封面地址"}
+	}
+	// Upgrade known HTTP-only return URLs (such as Bilibili http://i1.hdslb.com or
+	// Xiaohongshu http://sns-img-hw.xhscdn.net) to HTTPS (#910).
+	upgradeViralCoverScheme(u)
+	host := strings.ToLower(u.Hostname())
+	referer, preferDirect := refererForViralCover(host)
+	timeout := viralCoverAttemptTimeout
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	target := u.String()
+	raw, ct, err := fetchViralCoverBytesOnce(ctx, target, referer, preferDirect, timeout)
+	if err == nil || ctx.Err() != nil || !isRetryableViralCoverErr(err) {
+		return raw, ct, err
+	}
+	// One automatic retry on transient timeout/EOF/reset: flip transport mode
+	// (direct <-> system/configured proxy) in case the first route stalled.
+	return fetchViralCoverBytesOnce(ctx, target, referer, !preferDirect, timeout)
 }
 
 func downloadCoverToViral(ctx context.Context, rawURL string) string {
@@ -852,7 +884,7 @@ func precacheViralCovers(ctx context.Context, urls []string) int {
 		go func(target string) {
 			defer wg.Done()
 			defer func() { <-viralCoverPrecacheSem }()
-			fctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			fctx, cancel := context.WithTimeout(ctx, 18*time.Second)
 			ok := cacheViralCoverToDisk(fctx, target)
 			cancel()
 			if ok {

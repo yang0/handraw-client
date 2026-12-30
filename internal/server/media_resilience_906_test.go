@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func resetViralCoverNegCacheForTest() {
@@ -222,5 +223,49 @@ func TestMediaResilienceViralVideoProxyExpiredVsUpstream500(t *testing.T) {
 		if got := rr.Header().Get("X-Handraw-Upstream-Status"); got != tc.wantUpHdr {
 			t.Fatalf("%s: expected X-Handraw-Upstream-Status=%q, got %q", tc.path, tc.wantUpHdr, got)
 		}
+	}
+}
+
+func TestMediaResilienceViralCoverProxyTransientTimeoutRetry(t *testing.T) {
+	resetViralCoverNegCacheForTest()
+	t.Cleanup(resetViralCoverNegCacheForTest)
+
+	var attempts atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := attempts.Add(1)
+		if n == 1 {
+			time.Sleep(250 * time.Millisecond)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("\x89PNG\r\n\x1a\nok"))
+	}))
+	defer upstream.Close()
+
+	origGuard := viralCoverURLGuard
+	viralCoverURLGuard = func(raw string) (*url.URL, bool) {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+			return nil, false
+		}
+		return u, true
+	}
+	origTimeout := viralCoverAttemptTimeout
+	viralCoverAttemptTimeout = 100 * time.Millisecond
+	t.Cleanup(func() {
+		viralCoverURLGuard = origGuard
+		viralCoverAttemptTimeout = origTimeout
+	})
+
+	s, cancel := setupTestServer(t, "")
+	defer cancel()
+	h := s.Handler()
+
+	rr := doReq(t, h, s.Token, "GET", "/api/viral/cover?u="+url.QueryEscape(upstream.URL+"/slow-once.png"), nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected retry to recover with 200 OK after transient timeout, got %d (up=%q)", rr.Code, rr.Header().Get("X-Handraw-Upstream-Status"))
+	}
+	if attempts.Load() != 2 {
+		t.Fatalf("expected exactly 2 attempts (initial timeout + 1 retry), got %d", attempts.Load())
 	}
 }
