@@ -52,91 +52,112 @@ function findStyle(styles, code) {
   return (styles || []).find((s) => resourceId(s) === c || s.number === c) || null;
 }
 
-function isKitEmpty(kit) {
-  if (!kit) return true;
-  return !(kit.characters?.length || kit.props?.length || kit.scenes?.length);
-}
-
 /**
- * Unified handoff: take an article chapter (.md) -> optional AI Asset Architect casting -> Canvas 3-node chapter flow (#657, #658).
+ * Unified handoff: route an article novel book chapter or standalone Markdown article
+ * directly into the standalone 5-step Audio-Comic Studio (`🎬 有声漫`, `#comic`, #989).
  */
 export async function launchChapterToComic({
   ctx,
-  chapterPath,
+  chapterPath = "",
   chapterTitle = "",
+  rawContent = "",
   bookDir = "",
-  bookTitle = "",
-  seq = 0,
+  vaultDir = "",
   assetKitId = "",
   defaultStyleId = "",
-  narrativePov = "",
-  adaptStyle = "",
-  canvasId = "",
-  prevHandoffSummary = "",
-  skipAssetPrompt = false,
-  onKitUpdated = null,
 } = {}) {
-  if (!chapterPath) {
+  const cleanBookDir = String(bookDir || "").trim();
+  if (cleanBookDir) {
+    try {
+      const payload = { articleBookDir: cleanBookDir };
+      if (vaultDir) payload.vaultDir = vaultDir;
+      const project = await api("POST", "/api/novel-studio/migrate-article-book", payload);
+      const fileBase = String(chapterPath || "").replace(/\\/g, "/").split("/").pop() || "";
+      const mappedChapterKey = fileBase && !/^00-目录\.md$/i.test(fileBase) && /\.(md|markdown)$/i.test(fileBase)
+        ? `01-正文/${fileBase}`
+        : "";
+      ctx?.go?.("comic", {
+        projectDir: project?.dir || "",
+        ...(mappedChapterKey ? { chapterKey: mappedChapterKey } : {}),
+        tab: "storyboard",
+      });
+    } catch (e) {
+      toast(e?.message || "转入有声漫失败，已打开有声漫工作台", { type: "warn" });
+      ctx?.go?.("comic");
+    }
+    return;
+  }
+
+  let content = String(rawContent || "");
+  if (!content && chapterPath) {
+    const fileRes = await api("GET", `/api/article/vault/file?path=${encodeURIComponent(chapterPath)}`).catch(() => null);
+    content = String(fileRes?.content || "");
+  }
+  if (!content.trim() && !chapterPath) {
     toast("请先保存或选择一个章节文件", { type: "warn" });
     return;
   }
-  const goCanvas = (finalKitId = assetKitId, finalStyleId = defaultStyleId) => {
-    ctx?.go?.("canvas", {
-      fromArticleChapter: {
-        chapterPath,
-        chapterTitle,
-        bookDir,
-        bookTitle,
-        seq,
-        assetKitId: finalKitId || "",
-        defaultStyleId: finalStyleId || "",
-        narrativePov: narrativePov || "",
-        adaptStyle: adaptStyle || "",
-        canvasId: canvasId || "",
-        prevHandoffSummary: prevHandoffSummary || "",
-      },
+  const { meta, body } = parseFrontmatterQuick(content);
+  const metaBookDir = String(meta.bookDir || "").trim();
+  if (metaBookDir) {
+    return launchChapterToComic({
+      ctx,
+      chapterPath,
+      chapterTitle,
+      bookDir: metaBookDir,
+      vaultDir,
+      assetKitId,
+      defaultStyleId,
     });
-  };
-
-  // If this chapter already has a canvas, resume it directly.
-  if (canvasId) {
-    goCanvas();
+  }
+  const cleanBody = String(body || "").trim();
+  if (!cleanBody) {
+    toast("文稿正文为空，请先输入内容后再转入有声漫", { type: "warn" });
     return;
   }
+  const fallbackName = chapterPath
+    ? String(chapterPath).replace(/\\/g, "/").split("/").pop().replace(/\.(md|markdown)$/i, "")
+    : "";
+  const articleTitle = String(chapterTitle || meta.title || fallbackName || "未命名文章").trim() || "未命名文章";
 
-  // If linked to an AssetKit that is still empty, guide user into AI Asset Architect first (with skip button).
-  if (!skipAssetPrompt && assetKitId) {
-    try {
-      const [kitRes, fileRes, stylesRes] = await Promise.all([
-        api("GET", `/api/asset-kits/${encodeURIComponent(assetKitId)}`).catch(() => null),
-        api("GET", `/api/article/vault/file?path=${encodeURIComponent(chapterPath)}`).catch(() => null),
-        api("GET", "/api/resources/styles").catch(() => ({ items: [] })),
-      ]);
-      const kit = kitRes?.kit || kitRes?.item || kitRes;
-      if (kit && kit.id && isKitEmpty(kit)) {
-        const { body } = parseFrontmatterQuick(fileRes?.content || "");
-        const snippet = Array.from(body.trim()).slice(0, 3200).join("");
-        const initialPrompt = snippet
-          ? `请从以下《${bookTitle || kit.name}》章节原文中，帮我拆解主要出场角色（每人独立建卡，含外貌穿搭与性格）、关键道具和核心场景：\n\n${snippet}`
-          : "";
-        openAssetArchitect({
-          ctx,
-          targetKit: kit,
-          styles: stylesRes?.items || [],
-          initialPrompt,
-          skipLabel: "跳过定妆，直接进画布 →",
-          onSkip: () => goCanvas(kit.id, defaultStyleId || kit.defaultStyleId),
-          onCommitted: (committedId) => { onKitUpdated?.(committedId || kit.id); },
-          onProceedCanvas: (committedId) => goCanvas(committedId || kit.id, defaultStyleId || kit.defaultStyleId),
-        });
-        return;
-      }
-    } catch {
-      // Fall through to canvas directly if preflight fails.
+  try {
+    const createPayload = {
+      title: articleTitle,
+      createSubdir: true,
+      createAssetKit: true,
+    };
+    if (assetKitId) createPayload.assetKitId = String(assetKitId).trim();
+    if (defaultStyleId) createPayload.defaultStyleId = String(defaultStyleId).trim();
+    const created = await api("POST", "/api/novel-studio/projects/create", createPayload);
+    const projectDir = String(created?.dir || "").trim();
+    if (!projectDir) {
+      throw new Error("创建有声漫项目失败：未返回项目目录");
     }
+    const treeRes = await api("GET", `/api/novel-studio/tree?dir=${encodeURIComponent(projectDir)}`).catch(() => null);
+    const existingVol = (treeRes?.volumes || []).find((v) => v?.dir === "01-正文") || (treeRes?.volumes || [])[0];
+    let volDir = String(existingVol?.dir || "").trim();
+    if (!volDir) {
+      const volRes = await api("POST", "/api/novel-studio/volumes/create", {
+        dir: projectDir,
+        title: "正文",
+      }).catch(() => ({ volumeDir: "01-正文" }));
+      volDir = String(volRes?.volumeDir || "01-正文").trim() || "01-正文";
+    }
+    const defaultKey = `${volDir}/001-第一章.md`;
+    const saved = await api("PUT", "/api/novel-studio/chapter/original", {
+      dir: projectDir,
+      key: defaultKey,
+      title: articleTitle,
+      content: cleanBody,
+    });
+    ctx?.go?.("comic", {
+      projectDir,
+      chapterKey: saved?.key || defaultKey,
+      tab: "rewrite",
+    });
+  } catch (e) {
+    toast(e?.message || "创建有声漫项目失败", { type: "error" });
   }
-
-  goCanvas();
 }
 
 /**

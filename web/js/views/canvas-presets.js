@@ -302,28 +302,42 @@ export const CANVAS_PRESETS = [
       platform: "xiaohongshu",
     },
   },
-  {
-    id: "novel_promo",
-    templateId: "tpl_novel_promo_studio",
-    icon: "📖",
-    badge: "漫剧与视频",
-    title: "小说漫画推文工坊",
-    desc: "从「有声漫」选章或粘贴短篇 → AI 分集与资产库定妆锁脸 → 漫画导演台出图 → 漫剧视频合成",
-    quickLink: {
-      label: "前往「🎬 有声漫」导入整本小说拆章 →",
-      view: "comic",
-    },
-    controls: {
-      novelCompact: false,
-    },
-    defaults: {
-      novelCompact: false,
-    },
-  },
 ];
+
+// Kept internal for backwards-compatible programmatic buildPresetProposal("novel_promo") calls in tests (#989).
+const LEGACY_NOVEL_PROMO_PRESET = {
+  id: "novel_promo",
+  templateId: "tpl_novel_promo_studio",
+  icon: "📖",
+  badge: "漫剧与视频",
+  title: "小说漫画推文工坊",
+  desc: "从「有声漫」选章或粘贴短篇 → AI 分集与资产库定妆锁脸 → 漫画导演台出图 → 漫剧视频合成",
+  controls: {
+    novelCompact: false,
+  },
+  defaults: {
+    novelCompact: false,
+  },
+};
 
 export function getPresetDef(presetId) {
   return CANVAS_PRESETS.find((p) => p.id === presetId) || null;
+}
+
+function resolvePresetDefOrLegacy(presetIdOrDef) {
+  if (presetIdOrDef && typeof presetIdOrDef === "object" && presetIdOrDef.id) {
+    if (presetIdOrDef.id === "novel_promo") {
+      return {
+        ...LEGACY_NOVEL_PROMO_PRESET,
+        ...presetIdOrDef,
+        controls: { ...LEGACY_NOVEL_PROMO_PRESET.controls, ...(presetIdOrDef.controls || {}) },
+        defaults: { ...LEGACY_NOVEL_PROMO_PRESET.defaults, ...(presetIdOrDef.defaults || {}) },
+      };
+    }
+    return getPresetDef(presetIdOrDef.id) || presetIdOrDef;
+  }
+  if (presetIdOrDef === "novel_promo") return LEGACY_NOVEL_PROMO_PRESET;
+  return getPresetDef(presetIdOrDef);
 }
 
 function isStyleUnlockedFree(st) {
@@ -362,9 +376,10 @@ export function pickDistinctFreeStyles(catalog, count = 1, preferred = []) {
 }
 
 export function defaultPresetConfig(presetId, catalog) {
-  const def = getPresetDef(presetId);
+  const def = resolvePresetDefOrLegacy(presetId);
+  const resolvedId = def?.id || (typeof presetId === "string" ? presetId : "");
   const base = { ...(def?.defaults || {}) };
-  const habits = loadPresetHabits(presetId);
+  const habits = loadPresetHabits(resolvedId);
   if (habits) {
     if (habits.ratio && (!Array.isArray(def?.controls?.ratio) || def.controls.ratio.includes(habits.ratio))) {
       base.ratio = habits.ratio;
@@ -392,7 +407,7 @@ export function defaultPresetConfig(presetId, catalog) {
     }
     base._fromHabits = true;
   }
-  const styleCnt = presetId === "style_matrix" ? (base.styleCount || 3) : 1;
+  const styleCnt = resolvedId === "style_matrix" ? (base.styleCount || 3) : 1;
   base.styleIds = pickDistinctFreeStyles(catalog, styleCnt, habits?.styleIds || []);
   return base;
 }
@@ -444,7 +459,7 @@ function makeCharacterRefNodes(count, view, startY = 48) {
  * Builds a guaranteed-valid workflow proposal for any of the 7 core presets.
  */
 export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } = {}) {
-  const def = getPresetDef(presetId) || CANVAS_PRESETS[1];
+  const def = resolvePresetDefOrLegacy(presetId) || CANVAS_PRESETS[1];
   const cfg = {
     ...defaultPresetConfig(def.id, catalog),
     ...(rawConfig || {}),

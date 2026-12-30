@@ -610,7 +610,7 @@ export async function renderArticle(root, ctx, params = {}) {
       }
     },
   }, "✨ AI 助手");
-  const openVaultBookInComic = async (bookDir, { startAtFirst = false } = {}) => {
+  const openVaultBookInComic = async (bookDir, { startAtFirst = false, tab = "read", chapterKey = "" } = {}) => {
     const cleanDir = String(bookDir || "").trim();
     if (!cleanDir) {
       ctx?.go?.("comic");
@@ -623,7 +623,8 @@ export async function renderArticle(root, ctx, params = {}) {
       });
       ctx?.go?.("comic", {
         projectDir: project?.dir || "",
-        tab: "read",
+        ...(chapterKey ? { chapterKey } : {}),
+        tab,
         startAtFirst,
       });
     } catch (e) {
@@ -637,44 +638,44 @@ export async function renderArticle(root, ctx, params = {}) {
       if (!(await flushAutoSave())) return;
     }
     const relPath = targetRelPath || state.activeFile || "";
-    if (!relPath) {
-      toast("请先保存或打开一篇文稿", { type: "warn" });
-      return;
-    }
     let content = (!targetRelPath || targetRelPath === state.activeFile) ? (state.content || "") : "";
-    if (!content) {
+    if (!content && relPath) {
       const fr = await api("GET", `/api/article/vault/file?path=${encodeURIComponent(relPath)}`).catch(() => null);
       content = fr?.content || "";
     }
-    const { meta } = parseFrontmatterQuick(content);
-    let bookDir = meta.bookDir || "";
-    let bookTitle = "";
-    let assetKitId = "";
-    let defaultStyleId = state.style || "";
-    let narrativePov = "";
-    let adaptStyle = "";
-    if (bookDir) {
-      const br = await api("GET", `/api/article/novel/book?dir=${encodeURIComponent(bookDir)}`).catch(() => null);
-      if (br?.meta) {
-        bookTitle = br.meta.title || bookDir;
-        assetKitId = br.meta.assetKitId || "";
-        defaultStyleId = br.meta.defaultStyleId || defaultStyleId;
-        narrativePov = br.meta.narrativePov || "";
-        adaptStyle = br.meta.adaptStyle || "";
-      }
+    if (!content.trim() && !relPath) {
+      toast("请先保存或打开一篇文稿", { type: "warn" });
+      return;
     }
+    const { meta } = parseFrontmatterQuick(content);
+    let bookDir = String(meta.bookDir || "").trim();
+    if (!bookDir && relPath && isNovelBookMarkdown(relPath, content)) {
+      bookDir = String(relPath).replace(/\\/g, "/").replace(/(?:^|\/)00-目录\.md$/i, "");
+    }
+    const fallbackTitle = relPath
+      ? String(relPath).replace(/\\/g, "/").split("/").pop().replace(/\.(md|markdown)$/i, "")
+      : "";
+    const articleTitle = String(
+      meta.title || ((!targetRelPath || targetRelPath === state.activeFile) ? state.title : "") || fallbackTitle || "未命名文章"
+    ).trim() || "未命名文章";
+
+    if (bookDir) {
+      const fileBase = String(relPath || "").replace(/\\/g, "/").split("/").pop() || "";
+      const mappedChapterKey = fileBase && !/^00-目录\.md$/i.test(fileBase) && /\.(md|markdown)$/i.test(fileBase)
+        ? `01-正文/${fileBase}`
+        : "";
+      await openVaultBookInComic(bookDir, { tab: "storyboard", chapterKey: mappedChapterKey });
+      return;
+    }
+
     await launchChapterToComic({
       ctx,
       chapterPath: relPath,
-      chapterTitle: meta.title || (relPath === state.activeFile ? state.title : relPath.split("/").pop().replace(/\.md$/i, "")),
-      bookDir,
-      bookTitle,
-      seq: Number(meta.seq) || 0,
-      assetKitId,
-      defaultStyleId,
-      narrativePov,
-      adaptStyle,
-      canvasId: meta.canvasId || "",
+      chapterTitle: articleTitle,
+      rawContent: content,
+      bookDir: "",
+      vaultDir: vault.dir || "",
+      defaultStyleId: (!targetRelPath || targetRelPath === state.activeFile) ? (state.style || "") : "",
     });
   };
   const openArticleToCanvasModal = async (targetRelPath = "") => {
@@ -719,7 +720,7 @@ export async function renderArticle(root, ctx, params = {}) {
         id: "novel_promo",
         icon: "🎬",
         title: "漫剧 / 漫画分镜",
-        desc: meta.canvasId ? "续接本章已关联的 3 节点漫剧画布" : "3 节点小说剧本 → 资产定妆 → 漫画导演台",
+        desc: "转入独立「有声漫」五步工作台（剧本改写 → 角色定妆 → 分镜生图 → 配音成片）",
         rec: isNovel,
         defaults: null,
       },
@@ -841,7 +842,7 @@ export async function renderArticle(root, ctx, params = {}) {
 
       tuneBtn.hidden = isNovelOpt;
       goBtn.textContent = isNovelOpt
-        ? (meta.canvasId ? "🎬 续接漫剧画布" : "🎬 进入漫剧画布")
+        ? "🎬 转入有声漫工作台"
         : "✨ 送入画布并 AI 拆页";
     };
 

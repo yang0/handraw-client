@@ -3080,7 +3080,7 @@ export async function renderCanvas(host, ctx, params = {}) {
         closeAllPopovers();
         openAddNodeDialog();
       },
-    }, el("span", null, "浏览全部 21 种节点…"), el("small", { class: "muted", style: { fontSize: "10.5px" } }, "搜索")));
+    }, el("span", null, `浏览全部 ${availableNodeMenuEntries().length} 种节点…`), el("small", { class: "muted", style: { fontSize: "10.5px" } }, "搜索")));
   }
 
   const undoBtn = el("button", {
@@ -3588,7 +3588,7 @@ export async function renderCanvas(host, ctx, params = {}) {
       type: "button",
       role: "menuitem",
       onClick: () => { closeCtxMenu(); openAddNodeDialog(); },
-    }, el("span", null, "浏览全部 21 种节点…"), el("small", { class: "muted", style: { fontSize: "10.5px" } }, "搜索")));
+    }, el("span", null, `浏览全部 ${availableNodeMenuEntries().length} 种节点…`), el("small", { class: "muted", style: { fontSize: "10.5px" } }, "搜索")));
     ctxMenuEl.appendChild(el("div", { class: "pc-ctx-sep", role: "separator" }));
     ctxMenuEl.appendChild(el("button", {
       type: "button",
@@ -3632,6 +3632,49 @@ export async function renderCanvas(host, ctx, params = {}) {
     ),
     drawerTabsBar,
     drawerBody
+  );
+
+  const novelMigrationBanner = el("div", {
+    class: "pc-xhs-recover-banner",
+    hidden: true,
+    role: "region",
+    "aria-label": "有声漫工作台升级提示",
+    style: {
+      background: "#fdf6f2",
+      borderBottom: "1px solid rgba(183, 66, 39, 0.24)",
+    },
+  },
+    el("span", {
+      style: {
+        color: "var(--ink, #231f1b)",
+        fontSize: "12.5px",
+        lineHeight: "1.5",
+      },
+    }, "🎬 有声漫已升级为独立五步工作台（无需连线画布，原分镜与成片自动保留）"),
+    el("button", {
+      type: "button",
+      class: "btn btn-sm",
+      style: {
+        borderColor: "rgba(183, 66, 39, 0.35)",
+        background: "var(--surface, #fffdf9)",
+        color: "var(--accent, #b74227)",
+        fontWeight: "600",
+        whiteSpace: "nowrap",
+        flexShrink: "0",
+      },
+      onClick: () => {
+        const nodes = Array.isArray(state.graph?.nodes) ? state.graph.nodes : [];
+        const ref = nodes.find((n) => n?.type === "novel_source")?.novelStudioRef
+          || (params?.fromNovelStudio?.projectDir ? params.fromNovelStudio : null);
+        ctx?.go?.("comic", ref?.projectDir ? {
+          projectDir: ref.projectDir,
+          chapterKey: ref.chapterKey || "",
+          adaptation: ref.adaptation || "",
+          adaptationPath: ref.adaptationPath || "",
+          tab: "storyboard",
+        } : {});
+      },
+    }, "在「有声漫」中打开 →")
   );
 
   const recoverableBanner = el("div", { class: "pc-xhs-recover-banner", hidden: true, role: "status" });
@@ -3761,54 +3804,60 @@ export async function renderCanvas(host, ctx, params = {}) {
     updateStatusAndSummaries: () => updateStatusAndSummaries(),
   });
 
-  const injectPresetQuickLinks = () => {
+  const injectPresetLaunchpadCallout = () => {
     if (!workspaceArea) return;
-    const cards = workspaceArea.querySelectorAll(".pc-architect-preset-card");
-    if (!cards.length) return;
-    cards.forEach((card) => {
-      if (card.querySelector("[data-preset-quick-link]")) return;
-      const titleText = String(card.querySelector(".pc-architect-preset-title")?.textContent || "").trim();
-      const pr = CANVAS_PRESETS.find((p) => p.quickLink && p.title === titleText);
-      if (!pr?.quickLink) return;
-      const ql = pr.quickLink;
-      const goLink = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        ctx?.go?.(ql.view || "comic", ql.params || {});
-      };
-      card.appendChild(el("span", {
-        role: "link",
-        tabindex: "0",
-        dataset: { presetQuickLink: pr.id },
+    const grids = workspaceArea.querySelectorAll(".pc-architect-presets");
+    grids.forEach((grid) => {
+      const parent = grid.parentElement;
+      if (!parent || parent.querySelector("[data-comic-launchpad-callout]")) return;
+      const titles = Array.from(grid.querySelectorAll(".pc-architect-preset-title"))
+        .map((node) => String(node.textContent || "").trim());
+      const isPresetLaunchpad = titles.some((t) => CANVAS_PRESETS.some((p) => p.title === t));
+      if (!isPresetLaunchpad) return;
+      const callout = el("div", {
+        dataset: { comicLaunchpadCallout: "1" },
         style: {
-          display: "inline-flex",
+          display: "flex",
           alignItems: "center",
-          gap: "4px",
-          marginTop: "6px",
-          padding: "3px 8px",
-          borderRadius: "6px",
-          border: "1px solid rgba(183, 66, 39, 0.28)",
-          background: "#fdf6f2",
-          color: "var(--accent, #b74227)",
-          fontSize: "11.5px",
-          fontWeight: "600",
-          cursor: "pointer",
-          alignSelf: "flex-start",
+          justifyContent: "space-between",
+          gap: "12px",
+          flexWrap: "wrap",
+          marginTop: "4px",
+          padding: "10px 14px",
+          borderRadius: "10px",
+          border: "1px solid rgba(183, 66, 39, 0.24)",
+          background: "var(--paper, #faf6ef)",
         },
-        title: ql.label,
-        onClick: goLink,
-        onKeydown: (e) => {
-          if (e.isComposing || e.keyCode === 229) return;
-          if (e.key === "Enter" || e.key === " ") goLink(e);
-        },
-      }, ql.label));
+      },
+        el("span", {
+          style: {
+            fontSize: "12.5px",
+            color: "var(--ink, #231f1b)",
+            lineHeight: "1.5",
+          },
+        }, "🎬 想把长篇小说拆章改写、角色定妆并配音合成有声漫视频？"),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          style: {
+            borderColor: "rgba(183, 66, 39, 0.35)",
+            background: "#fdf6f2",
+            color: "var(--accent, #b74227)",
+            fontWeight: "600",
+            whiteSpace: "nowrap",
+            flexShrink: "0",
+          },
+          onClick: () => ctx?.go?.("comic"),
+        }, "前往「有声漫」工作台 →")
+      );
+      grid.insertAdjacentElement("afterend", callout);
     });
   };
 
   const origArchitectPaint = canvasArchitect.paint.bind(canvasArchitect);
   canvasArchitect.paint = (...args) => {
     const res = origArchitectPaint(...args);
-    injectPresetQuickLinks();
+    injectPresetLaunchpadCallout();
     return res;
   };
 
@@ -3891,7 +3940,7 @@ export async function renderCanvas(host, ctx, params = {}) {
     },
   });
 
-  root.appendChild(el("div", { class: "pc-stage" }, headerBar, recoverableBanner, workspaceArea));
+  root.appendChild(el("div", { class: "pc-stage" }, headerBar, novelMigrationBanner, recoverableBanner, workspaceArea));
   xhsBatch.checkRecoverableBatches(recoverableBanner);
 
   // ==================== Coordinate, Pan, Zoom, Paste & Drop ====================
@@ -9039,6 +9088,20 @@ export async function renderCanvas(host, ctx, params = {}) {
       novelPromo.syncHeaderProjectSlot(novelProjectSlot);
       if (onboarding) novelProjectSlot.hidden = true;
     }
+    const showNovelMigration = !onboarding && !state.materializing && (state.graph?.nodes || []).some(
+      (n) => n && (n.type === "novel_source" || n.type === "novel_director" || n.type === "novel_video")
+    );
+    novelMigrationBanner.hidden = !showNovelMigration;
+    if (showNovelMigration && novelProjectSlot && !novelProjectSlot.hidden) {
+      Array.from(novelProjectSlot.querySelectorAll("button")).forEach((btn) => {
+        if (String(btn.textContent || "").includes("返回有声漫")) {
+          btn.remove();
+        }
+      });
+      if (!novelProjectSlot.children.length) {
+        novelProjectSlot.hidden = true;
+      }
+    }
     if (novelPromo && typeof novelPromo.syncPipelineStepperBar === "function") {
       novelPromo.syncPipelineStepperBar(novelStepperBar, { hidden: onboarding || Boolean(state.materializing) });
     }
@@ -9329,10 +9392,20 @@ export async function renderCanvas(host, ctx, params = {}) {
     return node;
   }
 
+  function hasLegacyNovelNodes() {
+    return (state.graph?.nodes || []).some((n) => String(n?.type || "").startsWith("novel_"));
+  }
+
+  function availableNodeMenuEntries() {
+    return hasLegacyNovelNodes()
+      ? NODE_MENU_ENTRIES
+      : NODE_MENU_ENTRIES.filter((it) => !String(it?.type || "").startsWith("novel_"));
+  }
+
   function inferActiveCanvasFlavor() {
     const nodes = Array.isArray(state.graph?.nodes) ? state.graph.nodes : [];
     const nm = String(state.name || "");
-    if (nodes.some((n) => ["novel_book", "novel_source", "novel_bible", "novel_director", "novel_video"].includes(n.type)) || /小说|漫剧/.test(nm)) {
+    if (hasLegacyNovelNodes()) {
       return "novel";
     }
     if (nodes.some((n) => ["persona", "topics", "batch_runner"].includes(n.type)) || /小红书/.test(nm)) {
@@ -9342,6 +9415,8 @@ export async function renderCanvas(host, ctx, params = {}) {
   }
 
   function openAddNodeDialog() {
+    const hasNovel = hasLegacyNovelNodes();
+    const entriesPool = availableNodeMenuEntries();
     const activeFlavor = inferActiveCanvasFlavor();
     let showAllNodes = false;
     const flavorMeta = {
@@ -9355,14 +9430,16 @@ export async function renderCanvas(host, ctx, params = {}) {
       },
       matrix: {
         badge: "🧩 当前：自由参数矩阵工坊",
-        groups: ["生成流程", "小红书批量", "小说推文"],
+        groups: hasNovel ? ["生成流程", "小红书批量", "小说推文"] : ["生成流程", "小红书批量"],
       },
     }[activeFlavor];
 
     const searchIn = el("input", { class: "input", type: "search", placeholder: "搜索任意节点，如：参考图、主题、画风、参数组合…" });
     const scopeBar = el("div", { class: "canvas-node-scope-bar" });
     const listBox = el("div", { class: "col", style: { gap: "6px", maxHeight: "52vh", overflowY: "auto" } });
-    const allGroups = ["小说推文", "小红书批量", "生成流程", "高级节点", "单项参数"];
+    const allGroups = hasNovel
+      ? ["小说推文", "小红书批量", "生成流程", "高级节点", "单项参数"]
+      : ["小红书批量", "生成流程", "高级节点", "单项参数"];
 
     const paint = () => {
       clear(scopeBar);
@@ -9371,12 +9448,12 @@ export async function renderCanvas(host, ctx, params = {}) {
       const visibleGroups = (q || showAllNodes) ? allGroups : flavorMeta.groups;
       const hiddenCount = (q || showAllNodes)
         ? 0
-        : NODE_MENU_ENTRIES.filter((it) => !visibleGroups.includes(it.group)).length;
+        : entriesPool.filter((it) => !visibleGroups.includes(it.group)).length;
 
       scopeBar.append(
-        el("span", { class: "muted", style: { fontSize: "12px" } }, q ? "🔍 搜索全部 21 种画布节点" : `${flavorMeta.badge} · 已默认精简显示常用关联节点`)
+        el("span", { class: "muted", style: { fontSize: "12px" } }, q ? `🔍 搜索全部 ${entriesPool.length} 种画布节点` : `${flavorMeta.badge} · 已默认精简显示常用关联节点`)
       );
-      if (!q) {
+      if (!q && hiddenCount > 0) {
         scopeBar.append(el("button", {
           type: "button",
           class: "btn btn-sm",
@@ -9385,10 +9462,19 @@ export async function renderCanvas(host, ctx, params = {}) {
             paint();
           },
         }, showAllNodes ? "收起不相关高级节点" : `展开全部节点 (+${hiddenCount})`));
+      } else if (!q && showAllNodes) {
+        scopeBar.append(el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          onClick: () => {
+            showAllNodes = false;
+            paint();
+          },
+        }, "收起不相关高级节点"));
       }
 
       visibleGroups.forEach((grp) => {
-        const items = NODE_MENU_ENTRIES.filter((it) => it.group === grp && `${it.name} ${it.detail} ${it.parameter || ""}`.toLowerCase().includes(q));
+        const items = entriesPool.filter((it) => it.group === grp && `${it.name} ${it.detail} ${it.parameter || ""}`.toLowerCase().includes(q));
         if (!items.length) return;
         listBox.appendChild(el("span", { class: "studio-row-label", style: { marginTop: "6px" } }, grp));
         items.forEach((it) => {
