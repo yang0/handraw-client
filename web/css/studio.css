@@ -1054,8 +1054,9 @@ dialog.modal-picker .modal-body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: nowrap;
-  gap: 8px;
+  flex-wrap: wrap;
+  row-gap: 6px;
+  column-gap: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--line);
   border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
@@ -1065,7 +1066,7 @@ dialog.modal-picker .modal-body {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: 1 1 auto;
+  flex: 1 1 156px;
   min-width: 0;
 }
 .studio-model-pill {
@@ -1288,6 +1289,7 @@ dialog.modal-picker .modal-body {
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: color 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
 }
 .make-image-clear-btn:hover:not(:disabled) {
@@ -1307,6 +1309,7 @@ dialog.modal-picker .modal-body {
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 @media (max-width: 900px) {
   .make-image-composer-bottom {
@@ -3253,15 +3256,18 @@ dialog.modal-picker .modal-body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  column-gap: 6px;
   min-width: 0;
 }
 .ic-vault-head-title {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 88px;
+  overflow: hidden;
 }
 .ic-vault-name {
   font-size: 13px;
@@ -3275,11 +3281,13 @@ dialog.modal-picker .modal-body {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  white-space: nowrap;
   flex-shrink: 0;
+  margin-left: auto;
 }
 .ic-vault-ico-btn {
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
@@ -3300,13 +3308,18 @@ dialog.modal-picker .modal-body {
   cursor: default;
 }
 .ic-vault-count-pill {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--ink-muted);
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: 999px;
-  padding: 1px 7px;
-  flex-shrink: 0;
+  padding: 1px 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ic-vault-search {
   font-size: 12px;
@@ -4890,18 +4903,19 @@ body.is-vault-dragging * {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 3px 9px 3px 4px;
+  min-height: 34px;
+  padding: 4px 10px;
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: 8px;
   color: var(--ink);
   cursor: pointer;
-  max-width: 210px;
+  max-width: 218px;
 }
 .ic-wechat-style-badge:hover { border-color: var(--accent); }
 .ic-wechat-style-thumb {
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border-radius: 5px;
   object-fit: cover;
   flex-shrink: 0;
@@ -4909,9 +4923,10 @@ body.is-vault-dragging * {
 .ic-wechat-style-meta {
   display: flex;
   flex-direction: column;
+  gap: 1px;
   min-width: 0;
   text-align: left;
-  line-height: 1.15;
+  line-height: 1.25;
 }
 .ic-wechat-style-id { font-size: 10.5px; font-weight: 700; color: var(--accent); }
 .ic-wechat-style-name {
@@ -22039,33 +22054,7 @@ dialog.modal-pick-chapter .modal-body {
   font-weight: 600;
 }
 
-/* --- Novel Studio (mounted inside Article sub-mode) (#660-#664) --- */
-.ns-mode-switch-wrap {
-  padding: 8px 10px 4px;
-}
-.ns-mode-switch {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 9px;
-  background: rgba(35, 31, 27, 0.06);
-}
-.ns-mode-btn {
-  border: 0;
-  background: transparent;
-  border-radius: 7px;
-  padding: 5px 8px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted, #6b6156);
-  cursor: pointer;
-}
-.ns-mode-btn.is-active {
-  background: var(--card, #fffdf9);
-  color: var(--ink, #231f1b);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
-}
+/* --- Audio-Comic & Novel Studio (#660-#664, #987) --- */
 .ns-root-host {
   position: relative;
   width: 100%;
@@ -22172,38 +22161,50 @@ dialog.modal-pick-chapter .modal-body {
 .ns-main-tabs {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 8px 16px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  row-gap: 6px;
+  column-gap: 8px;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--line, #e6dccd);
   background: var(--card, #fffdf9);
+  container: novel-tabs / inline-size;
 }
 .ns-tab-btn {
   border: 0;
   background: transparent;
-  padding: 6px 14px;
-  border-radius: 8px;
-  font-size: 13px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--muted, #6b6156);
   cursor: pointer;
+  white-space: nowrap;
 }
 .ns-tab-btn:hover { background: rgba(35, 31, 27, 0.04); color: var(--ink, #231f1b); }
 .ns-tab-btn.is-active {
   background: rgba(186, 62, 39, 0.1);
   color: var(--accent, #ba3e27);
 }
-.ns-main-tabs {
-  justify-content: space-between;
-  gap: 10px;
-  container: novel-tabs / inline-size;
+.ns-main-tabs .ak-style-cover-wrap {
+  min-width: 0;
+  max-width: 148px;
+  flex: 0 1 auto;
+  margin-left: 2px;
 }
 .ns-main-tabs .ak-style-cover-btn {
   min-width: 0;
-  max-width: 190px;
-  margin-left: 4px;
+  max-width: 148px;
+  overflow: hidden;
+}
+.ns-main-tabs .ak-style-cover-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 @container novel-tabs (max-width: 790px) {
-  .ns-tab-group .ns-tab-btn { padding-inline: 8px; }
+  .ns-tab-group .ns-tab-btn { padding-inline: 6px; }
   .ns-tab-group .ns-step-sep, .ns-tab-group .ak-style-mode { display: none; }
 }
 @container novel-tabs (max-width: 645px) {
@@ -22219,27 +22220,29 @@ dialog.modal-pick-chapter .modal-body {
 .ns-tab-group {
   display: flex;
   align-items: center;
-  gap: 4px;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  column-gap: 3px;
   min-width: 0;
-  white-space: nowrap;
-  overflow-x: auto;
-  scrollbar-width: thin;
+  flex: 1 1 auto;
 }
-.ns-tab-group > :not(.ak-style-cover-btn) { flex-shrink: 0; }
-.ns-tab-group .ak-style-cover-btn { min-width: 90px; outline-offset: -2px; }
+.ns-tab-group > :not(.ak-style-cover-wrap):not(.ak-style-cover-btn) { flex-shrink: 0; }
+.ns-tab-group .ak-style-cover-btn { min-width: 84px; outline-offset: -2px; }
 .ns-tab-step {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  padding: 4px 8px;
+  font-size: 12.5px;
 }
 .ns-step-num {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   background: rgba(35, 31, 27, 0.08);
   color: var(--muted, #6b6156);
@@ -22251,15 +22254,15 @@ dialog.modal-pick-chapter .modal-body {
 }
 .ns-step-sep {
   color: rgba(107, 97, 86, 0.42);
-  font-size: 13px;
+  font-size: 12px;
   user-select: none;
-  padding: 0 2px;
+  padding: 0 1px;
 }
 .ns-step-divider {
   width: 1px;
-  height: 16px;
+  height: 15px;
   background: var(--line, #e6dccd);
-  margin: 0 6px;
+  margin: 0 4px;
 }
 .ns-status-dot {
   width: 6px;
@@ -22277,16 +22280,20 @@ dialog.modal-pick-chapter .modal-body {
 .ns-kit-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 11px;
+  gap: 5px;
+  padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--line, #e6dccd);
   background: var(--paper, #f9f5ee);
   color: var(--ink, #231f1b);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: background 140ms ease, border-color 140ms ease;
 }
 .ns-kit-pill:hover {
@@ -30305,14 +30312,17 @@ dialog.modal.modal-wk-compare {
   position: relative;
   display: inline-flex;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
 }
 .sc-engine-capsule-btn {
   appearance: none;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   height: 30px;
-  padding: 0 11px;
+  padding: 0 9px;
   border-radius: 999px;
   border: 1px solid var(--line, #e2d8c9);
   background: var(--paper, #f6f3ec);
@@ -30322,7 +30332,10 @@ dialog.modal.modal-wk-compare {
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  max-width: 240px;
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 180px;
+  overflow: hidden;
   transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
 }
 .sc-engine-capsule-btn:hover,
@@ -30771,6 +30784,9 @@ dialog.modal.modal-wk-compare {
   gap: 3px;
   max-height: 240px;
   overflow-y: auto;
+}
+.wk-outcome-editor-pop.is-in-dialog {
+  position: absolute;
 }
 .wk-outcome-editor-opt {
   appearance: none;

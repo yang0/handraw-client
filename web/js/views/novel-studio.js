@@ -1286,14 +1286,14 @@ export async function renderNovelStudio(host, {
           class: "btn btn-sm",
           title: "折叠/展开章节目录",
           onClick: () => { st.sidebarCollapsed = !st.sidebarCollapsed; saveStudioState(); paintSidebar(); },
-        }, st.sidebarCollapsed ? "☰ 展开目录" : "☰"),
-        makeStepTab("read", 1, "导入与拆章", "read", { title: "第一步：导入小说分卷拆章并对照阅读" }),
+        }, st.sidebarCollapsed ? "☰ 目录" : "☰"),
+        makeStepTab("read", 1, "阅读拆章", "read", { title: "第一步：导入小说分卷拆章并对照阅读" }),
         el("span", { class: "ns-step-sep", "aria-hidden": "true" }, "›"),
         makeStepTab("rewrite", 2, "剧本改写", "rewrite", { title: "第二步：将章节改写为有声漫/漫剧脚本" }),
         el("span", { class: "ns-step-sep", "aria-hidden": "true" }, "›"),
-        makeStepTab("assets", 3, "角色与资产定妆", "assets", { title: "第三步：通盘提取角色、道具、场景并生成三视图定妆与配音" }),
+        makeStepTab("assets", 3, "资产定妆", "assets", { title: "第三步：通盘提取角色、道具、场景并生成三视图定妆与配音" }),
         el("span", { class: "ns-step-sep", "aria-hidden": "true" }, "›"),
-        makeStepTab("", 4, activeChapterCanvasId ? "分镜生图(继续)" : "分镜与批量生图", "storyboard", {
+        makeStepTab("", 4, "分镜生图", "storyboard", {
           title: activeChapterCanvasId ? "第四步：继续当前章节的分镜导演台与批量生图画布" : "第四步：一键检查改写稿与定妆资产，进入分镜画布批量生图",
           onClick: () => {
             if (!st.flatChapters.length) {
@@ -1304,7 +1304,7 @@ export async function renderNovelStudio(host, {
           },
         }),
         el("span", { class: "ns-step-sep", "aria-hidden": "true" }, "›"),
-        makeStepTab("video", 5, "配音合成有声漫", "video", {
+        makeStepTab("video", 5, "合成视频", "video", {
           title: activeChapterCanvasId
             ? "第五步：打开当前章节画布执行多角色配音与动态有声漫视频合成"
             : "第五步：查看各章出图完成进度并进入配音视频合成",

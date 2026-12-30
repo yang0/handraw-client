@@ -108,14 +108,6 @@ export function createStudioSidebar(state, catalog, opts = {}) {
     onChange();
   };
 
-  function flashEl(node) {
-    if (!node) return;
-    node.classList.remove("is-spec-flash");
-    void node.offsetWidth;
-    node.classList.add("is-spec-flash");
-    setTimeout(() => node.classList.remove("is-spec-flash"), 700);
-  }
-
   // ---------- 1. Top 4-Tab Header ----------
   const TAB_DEFS = [
     { id: "style", label: "画风" },

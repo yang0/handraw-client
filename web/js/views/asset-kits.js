@@ -4015,7 +4015,10 @@ export function renderAssetKits(root, ctx, params = {}) {
       const countLabel = el("span", { class: "ak-selection-count", "aria-live": "polite" });
       const actions = el("div", { class: "row ak-actions" });
       const isBatchGenRunning = ui.batchGenJob?.status === "running" && ui.batchGenJob.kitId === kit.id;
-      const hasLinkedNovel = Boolean(linkedNovelDirOf(kit));
+      const linkedNovelDir = linkedNovelDirOf(kit);
+      const hasLinkedNovel = Boolean(linkedNovelDir || kit.linkedNovelProjectId || kit.linkedArticleIndexPath);
+      if (!hasLinkedNovel && statusFilter === "对白待核对") statusFilter = "all";
+      const visibleVoiceFilters = hasLinkedNovel ? voiceFilters : voiceFilters.filter(v => v !== "对白待核对");
       const kitChChip = ui.chapterFilterKeys.length > 0 ? el("span", {
         class: "ak-ch-filter-chip",
         title: ui.chapterFilterTitles.join("、"),
@@ -4047,10 +4050,10 @@ export function renderAssetKits(root, ctx, params = {}) {
             ui.selectedKeys.clear();
             paint();
           } },
-            ...["all", "待确认", "待更新", "待核对", ...(["all", "character"].includes(ui.tab) ? voiceFilters : [])].map(value => el("option", { value, selected: value === statusFilter }, value === "all" ? "全部状态" : value))),
+            ...["all", "待确认", "待更新", "待核对", ...(["all", "character"].includes(ui.tab) ? visibleVoiceFilters : [])].map(value => el("option", { value, selected: value === statusFilter }, value === "all" ? "全部状态" : value))),
           embedded && params.currentChapterKey ? el("button", { type: "button", class: "btn btn-sm", onClick: () => void applyKitChapterFilter(kit, [params.currentChapterKey]) }, "本章") : null,
           el("button", { type: "button", class: "btn btn-sm" + (showExtras ? " btn-primary" : ""), "aria-pressed": String(showExtras), title: showExtras ? "隐藏龙套资产" : "显示龙套资产", onClick: () => { showExtras = !showExtras; ui.selectedKeys.clear(); paint(); } }, showExtras ? "隐藏龙套" : "显示龙套"),
-          hasLinkedNovel ? el("button", {
+          linkedNovelDir ? el("button", {
             type: "button",
             class: "btn btn-sm",
             disabled: ui.chapterFiltering,

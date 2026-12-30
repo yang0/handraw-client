@@ -2501,12 +2501,14 @@ export function createNovelPromoController({
     if (!bkNode && !sNode && !bNode && !dNode) return;
     const pid = getActiveProjectId();
     if (!pid) {
-      slotEl.appendChild(el("button", {
-        type: "button",
-        class: "pc-novel-proj-pill is-unbound",
-        title: "将当前画布升级为「连载小说项目」：串联多章节画布、沉淀全书资产总库、支持角色跨时期多套造型",
-        onClick: () => { void openNovelProjectModal(); },
-      }, "设为连载小说"));
+      if (!studioRef?.projectDir) {
+        slotEl.appendChild(el("button", {
+          type: "button",
+          class: "pc-novel-proj-pill is-unbound",
+          title: "将当前画布升级为「连载小说项目」：串联多章节画布、沉淀全书资产总库、支持角色跨时期多套造型",
+          onClick: () => { void openNovelProjectModal(); },
+        }, "设为连载小说"));
+      }
       slotEl.appendChild(el("button", {
         type: "button",
         class: "pc-ghost-btn pc-novel-theater-btn",

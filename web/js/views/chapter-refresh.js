@@ -19,7 +19,7 @@ async function readChapter(ref) {
   const cd = await read("/api/novel-studio/chapter/read?" + q);
   if (cd?.adaptation !== ref.adaptation || (ref.chapterKey && cd.key !== ref.chapterKey) ||
       (ref.adaptationPath && cd.adaptationPath !== ref.adaptationPath)) {
-    throw new Error("原改写稿已移动或关联有变，请先回小说工坊核对版本");
+    throw new Error("原改写稿已移动或关联有变，请先回有声漫核对版本");
   }
   return cd;
 }
@@ -103,7 +103,7 @@ export function createChapterRefresh({ state, xhsBatch, recordEdit, renderWorksp
         return toast("改写稿已是最新");
       if ((source.lastAnalyzedTextSig && signature(original) !== source.lastAnalyzedTextSig ||
            original !== ep.sourceExcerpt || batch && ![original, text].includes(batch.items[0].sourceExcerpt)) &&
-          !await confirmModal({ title: "更新画布中的改写稿？", message: "画布中有不同版本的文稿。刷新将采用小说工坊已保存的版本，保留手改提示词和成图。", confirmText: "使用已保存稿" })) return;
+          !await confirmModal({ title: "更新画布中的改写稿？", message: "画布中有不同版本的文稿。刷新将采用有声漫已保存的版本，保留手改提示词和成图。", confirmText: "使用已保存稿" })) return;
       patch.source = text;
     }
     valid();
@@ -145,7 +145,7 @@ export function createChapterRefresh({ state, xhsBatch, recordEdit, renderWorksp
     const button = el("button", {
       type: "button", class: "pc-chapter-refresh",
       title: assets ? "同步本章图片、音色和试听，保留手选画风与已有成图"
-        : "读取小说工坊已保存的改写稿，保留页数、手改提示词和成图",
+        : "读取有声漫已保存的改写稿，保留页数、手改提示词和成图",
       onClick: async e => {
         e.stopPropagation();
         if (busy) return toast("正在刷新，请稍候");

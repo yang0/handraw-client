@@ -38,7 +38,6 @@ const INTERACTIVE_SELECTOR = [
   ".preset-card",
   ".pc-preset-card",
   ".pc-node-head",
-  ".ns-mode-btn",
 ].join(", ");
 
 const lastSnapshotMeta = new Map();

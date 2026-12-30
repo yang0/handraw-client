@@ -620,7 +620,7 @@ const SAFE_CLICK_DENY = /删除|清空|移除|生成|运行|导出|发布|支付
 function isSafeAutoClickControl(node, stepHint = "") {
   if (!node) return false;
   const helpId = String(node.getAttribute?.("data-help-id") || "");
-  if (["article.novel_mode", "canvas.params.sheet"].includes(helpId)) {
+  if (helpId === "canvas.params.sheet") {
     return true;
   }
   const txt = String(node.textContent || node.getAttribute?.("title") || stepHint || "").trim();

@@ -2968,7 +2968,7 @@ function buildWorkOutcomeCard(run, onUpdated) {
   let noteDraft = String(initOc.note || "");
   let selectedEditorId = String(initTm.editorId || initOc.topicEditorId || "").trim();
   let selectedEditorName = String(initTm.editorName || "").trim();
-  let userUnlinkedEditor = false;
+  let userUnlinkedEditor = Boolean(rating && !selectedEditorId);
   let availableEditors = Array.isArray(_topicEditorsLightCache) ? _topicEditorsLightCache : [];
   let detailsOpen = Boolean(rating || likesDraft || collectsDraft || noteDraft);
   let saving = false;
@@ -3041,17 +3041,26 @@ function buildWorkOutcomeCard(run, onUpdated) {
     const curMeta = parseRunMeta(run);
     const existingTopicMeta = (curMeta && typeof curMeta.topicMeta === "object" && curMeta.topicMeta) ? curMeta.topicMeta : {};
     const nextTopicMeta = buildMergedTopicMeta(existingTopicMeta);
-    const nextMeta = { ...curMeta, topicMeta: nextTopicMeta };
-    if (!Object.keys(nextTopicMeta).length) delete nextMeta.topicMeta;
+    const topicMetaPatch = Object.keys(nextTopicMeta).length > 0 ? nextTopicMeta : null;
+    const nextMeta = { ...curMeta, topicMeta: topicMetaPatch };
+    const hasExistingOc = Boolean(curMeta && typeof curMeta.outcome === "object" && curMeta.outcome);
+    const ocPatch = hasExistingOc
+      ? { ...curMeta.outcome, topicEditorId: selectedEditorId ? String(selectedEditorId).trim() : "" }
+      : undefined;
+    if (ocPatch) nextMeta.outcome = ocPatch;
+    const patchBody = {
+      topicMeta: topicMetaPatch,
+      meta: nextMeta,
+    };
+    if (ocPatch) patchBody.outcome = ocPatch;
     try {
-      const res = await api("PATCH", `/api/works/${encodeURIComponent(run.id)}`, {
-        topicMeta: nextTopicMeta,
-        meta: nextMeta,
-      });
+      const res = await api("PATCH", `/api/works/${encodeURIComponent(run.id)}`, patchBody);
       if (res?.run?.meta !== undefined) {
         run.meta = res.run.meta;
       } else {
-        run.meta = nextMeta;
+        const localMeta = { ...nextMeta };
+        if (localMeta.topicMeta === null) delete localMeta.topicMeta;
+        run.meta = localMeta;
       }
       inkFeedback(selectedEditorId ? `已关联选题主编「${selectedEditorName || selectedEditorId}」` : "已取消关联主编", {
         anchor: anchorEl || card,
@@ -3074,28 +3083,29 @@ function buildWorkOutcomeCard(run, onUpdated) {
     const curMeta = parseRunMeta(run);
     const existingTopicMeta = (curMeta && typeof curMeta.topicMeta === "object" && curMeta.topicMeta) ? curMeta.topicMeta : {};
     const nextTopicMeta = buildMergedTopicMeta(existingTopicMeta);
+    const topicMetaPatch = Object.keys(nextTopicMeta).length > 0 ? nextTopicMeta : null;
     const payload = nextRating
       ? {
           rating: nextRating,
           likes: parseNonNegInt(likesDraft),
           collects: parseNonNegInt(collectsDraft),
           note: String(noteDraft || "").trim(),
-          topicEditorId: String(selectedEditorId || nextTopicMeta.editorId || "").trim(),
+          topicEditorId: selectedEditorId ? String(selectedEditorId).trim() : "",
           patternName: String(existingTopicMeta.patternName || initOc.patternName || "").trim(),
         }
-      : { rating: "" };
-    const nextMetaForPatch = { ...curMeta, topicMeta: nextTopicMeta };
-    if (!Object.keys(nextTopicMeta).length) delete nextMetaForPatch.topicMeta;
+      : { rating: "", topicEditorId: "" };
+    const nextMetaForPatch = { ...curMeta, topicMeta: topicMetaPatch };
     try {
       const res = await api("PATCH", `/api/works/${encodeURIComponent(run.id)}`, {
         outcome: payload,
-        topicMeta: nextTopicMeta,
+        topicMeta: topicMetaPatch,
         meta: nextMetaForPatch,
       });
       if (res && res.run && res.run.meta !== undefined) {
         run.meta = res.run.meta;
       } else {
         const nextMeta = { ...nextMetaForPatch };
+        if (nextMeta.topicMeta === null) delete nextMeta.topicMeta;
         if (nextRating) {
           nextMeta.outcome = { ...payload, updatedAt: new Date().toISOString() };
         } else {
@@ -3171,19 +3181,59 @@ function buildWorkOutcomeCard(run, onUpdated) {
       }, "✕ 暂不回流至选题主编"));
     }
 
-    document.body.appendChild(pop);
+    const hostDlg = anchorBtn.closest?.("dialog") || null;
+    const mountHost = hostDlg || document.body;
+    if (hostDlg) pop.classList.add("is-in-dialog");
+    mountHost.appendChild(pop);
+
     const rect = anchorBtn.getBoundingClientRect();
-    const vw = window.innerWidth || 1280;
     const popW = 248;
-    let left = Math.round(rect.left);
-    if (left + popW > vw - 12) left = Math.max(12, vw - popW - 12);
     pop.style.width = `${popW}px`;
-    pop.style.left = `${Math.max(12, left)}px`;
-    pop.style.top = `${Math.round(rect.bottom + 5)}px`;
+    if (hostDlg) {
+      const dlgRect = hostDlg.getBoundingClientRect();
+      const borderL = hostDlg.clientLeft || 0;
+      const borderT = hostDlg.clientTop || 0;
+      const boxW = hostDlg.clientWidth || dlgRect.width || 800;
+      const boxH = hostDlg.clientHeight || dlgRect.height || 600;
+      let left = Math.round(rect.left - dlgRect.left - borderL);
+      if (left + popW > boxW - 12) left = Math.max(12, boxW - popW - 12);
+      pop.style.left = `${Math.max(12, left)}px`;
+      const popH = pop.offsetHeight || 168;
+      const relTop = rect.top - dlgRect.top - borderT;
+      const belowTop = Math.round(rect.bottom - dlgRect.top - borderT + 5);
+      if (belowTop + popH > boxH - 12 && relTop > popH + 16) {
+        pop.style.top = "auto";
+        pop.style.bottom = `${Math.max(12, Math.round(boxH - relTop + 5))}px`;
+      } else {
+        pop.style.bottom = "auto";
+        pop.style.top = `${Math.max(12, belowTop)}px`;
+      }
+    } else {
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+      let left = Math.round(rect.left);
+      if (left + popW > vw - 12) left = Math.max(12, vw - popW - 12);
+      pop.style.left = `${Math.max(12, left)}px`;
+      const popH = pop.offsetHeight || 168;
+      const belowTop = Math.round(rect.bottom + 5);
+      if (belowTop + popH > vh - 12 && rect.top > popH + 16) {
+        pop.style.top = "auto";
+        pop.style.bottom = `${Math.max(12, Math.round(vh - rect.top + 5))}px`;
+      } else {
+        pop.style.bottom = "auto";
+        pop.style.top = `${Math.max(12, belowTop)}px`;
+      }
+    }
+    anchorBtn.setAttribute("aria-expanded", "true");
     editorPopEl = pop;
 
     const onDocDown = (ev) => {
       if (!anchorBtn.isConnected || (!pop.contains(ev.target) && !anchorBtn.contains(ev.target))) {
+        closeEditorPop();
+      }
+    };
+    const onScroll = (ev) => {
+      if (!pop.contains(ev.target)) {
         closeEditorPop();
       }
     };
@@ -3198,11 +3248,14 @@ function buildWorkOutcomeCard(run, onUpdated) {
     const raf = requestAnimationFrame(() => {
       document.addEventListener("pointerdown", onDocDown, true);
       document.addEventListener("keydown", onKey, true);
+      mountHost.addEventListener("scroll", onScroll, true);
     });
     editorPopCleanup = () => {
       cancelAnimationFrame(raf);
+      if (anchorBtn.isConnected) anchorBtn.setAttribute("aria-expanded", "false");
       document.removeEventListener("pointerdown", onDocDown, true);
       document.removeEventListener("keydown", onKey, true);
+      mountHost.removeEventListener("scroll", onScroll, true);
     };
   };
 

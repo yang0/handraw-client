@@ -95,11 +95,13 @@ function snapRatioFromDimensions(w, h, fallback = "3:4") {
 function extractRefPathFromUrl(rawUrl) {
   const s = String(rawUrl || "").trim();
   if (!s) return "";
-  if (s.startsWith("/files/local")) {
+  if (s.startsWith("/files/local") || /\/files\/local(?:[/?#]|$)/.test(s)) {
     try {
       const u = new URL(s, typeof location !== "undefined" ? location.origin : "http://127.0.0.1");
-      const p = u.searchParams.get("path");
-      if (p) return p;
+      if (u.pathname.startsWith("/files/local")) {
+        const p = u.searchParams.get("p") || u.searchParams.get("path");
+        if (p) return p;
+      }
     } catch {}
   }
   return s;
@@ -442,12 +444,19 @@ export async function openImageRegionEditorModal({
         const bm = (prov?.models || []).find((m) => m?.id === mid);
         if (bm?.priceCents > 0) return `预估 ${money(bm.priceCents)}`;
       }
+      const provCents = Number(latestQuote?.unitCents ?? latestQuote?.totalCents ?? 0);
+      if (provCents > 0) return `预估 ${money(provCents)}`;
       return "自带接口直出";
     }
     if (!isLoggedIn()) return "登录可用免费额度";
+    const qDisplay = String(latestQuote?.display || latestQuote?.priceText || "").trim();
+    if (qDisplay) return qDisplay;
     const free1k = Number(economyState?.tier1k?.remaining ?? latestQuote?.freeCount ?? 0);
     if (selectedResolution === "1k" && free1k > 0) {
       return `免额抵扣 1 张（剩 ${free1k}）`;
+    }
+    if (Number(latestQuote?.freeCount ?? 0) > 0 && Number(latestQuote?.totalCents ?? 0) <= 0) {
+      return `免额抵扣 1 张`;
     }
     const unitCents = Number(latestQuote?.unitCents ?? latestQuote?.totalCents ?? 0);
     if (unitCents > 0) {
@@ -457,19 +466,16 @@ export async function openImageRegionEditorModal({
   }
 
   async function refreshQuoteBadge() {
+    latestQuote = null;
     costBadgeEl.textContent = formatCostBadgeText();
     if (!isSiteImageModelRef(selectedModelRef) || !isLoggedIn()) return;
     const seq = ++quoteSeq;
-    const rawModel = selectedModelRef.slice(5);
     try {
       const q = await api("POST", "/api/quote", {
-        items: [{
-          model: rawModel,
-          resolution: selectedResolution,
-          quality: "standard",
-          ratio: effectiveRatio || "3:4",
-          count: 1,
-        }],
+        modelRef: selectedModelRef,
+        resolution: selectedResolution,
+        quality: "standard",
+        count: 1,
       });
       if (closed || seq !== quoteSeq) return;
       latestQuote = q || null;

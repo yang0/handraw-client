@@ -9,7 +9,6 @@ import { createArticleTypesetController } from "./article-typeset.js";
 import { openPublishModal } from "./publish-modal.js";
 import { importTempReferenceFile, openReferencePickerModal } from "./ref-picker.js";
 import { createVaultRecallController } from "../vault-recall.js";
-import { openNovelImportModal } from "./article-novel-import.js";
 import { isNovelBookMarkdown, launchChapterToComic, parseFrontmatterQuick, renderNovelBookDashboard } from "./article-novel-book.js";
 import {
   getFileExt,
@@ -633,24 +632,6 @@ export async function renderArticle(root, ctx, params = {}) {
     }
   };
 
-  const triggerOpenNovelImport = (parentDir = "") => {
-    void openNovelImportModal({
-      defaultParentDir: parentDir || "",
-      onImported: async (res) => {
-        if (res?.bookDir) {
-          expandedDirs.add(res.bookDir);
-          persistExpanded();
-          void refreshVaultTree();
-          await openVaultBookInComic(res.bookDir, { startAtFirst: true });
-          return;
-        }
-        if (res?.indexPath) {
-          novelBookMountedDir = "";
-          await openVaultFile(res.indexPath);
-        }
-      },
-    });
-  };
   const triggerTurnArticleToComic = async (targetRelPath = "") => {
     if (!targetRelPath && state.dirty) {
       if (!(await flushAutoSave())) return;
@@ -891,7 +872,6 @@ export async function renderArticle(root, ctx, params = {}) {
       el("div", { class: "ic-nav-hist-group" }, navBackBtn, navFwdBtn),
       activeBreadcrumb,
       el("button", { type: "button", class: "btn btn-sm", title: "导入本地 MD/TXT/DOCX 文档", onClick: () => fileIn.click() }, "📄 导入"),
-      el("button", { type: "button", class: "btn btn-sm", title: "导入小说并智能拆章（支持 TXT/MD/DOCX/EPUB/粘贴）", onClick: () => triggerOpenNovelImport(state.selectedDir || "") }, "📖 导入小说"),
       el("button", { type: "button", class: "btn btn-sm", title: "抓取网页正文", onClick: openURLImportDialog }, "🔗 抓取")
     ),
     toolsGroup,
@@ -1427,8 +1407,8 @@ export async function renderArticle(root, ctx, params = {}) {
   let articleEditorRoot = null;
 
   const sidebar = el("aside", { class: "ic-pv-outline ic-vault-sidebar", "aria-label": "本地 Markdown 文件树" },
-    el("div", { class: "ic-vault-head", style: { flexWrap: "wrap", rowGap: "4px" } },
-      el("div", { class: "ic-vault-head-title", style: { minWidth: "78px" } },
+    el("div", { class: "ic-vault-head" },
+      el("div", { class: "ic-vault-head-title" },
         el("strong", { class: "ic-vault-name", style: { flexShrink: "0", whiteSpace: "nowrap" } }, "本地文档"),
         sidebarCountBadge
       ),
@@ -2207,6 +2187,8 @@ export async function renderArticle(root, ctx, params = {}) {
     state.textModelRef = nextRef;
     try { localStorage.setItem(ARTICLE_TEXT_MODEL_KEY, nextRef || ""); } catch {}
     session.persist();
+  }, {
+    ariaLabel: "选择写作模型或智能助手",
   });
   state.textModelRef = textModelPicker.getValue();
   const newAiChatSessionId = () => `acs_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -7679,7 +7661,8 @@ export async function renderArticle(root, ctx, params = {}) {
     const noteCount = typeof vault.noteCount === "number" ? vault.noteCount : totalCount;
     const assetCount = Math.max(0, totalCount - noteCount);
     const truncHint = vault.truncated ? "\n（部分超大规模素材文件已省略，Markdown 文档已优先完整展示）" : "";
-    sidebarCountBadge.textContent = assetCount > 0 ? `${totalCount} 项` : `${noteCount} 篇`;
+    const fmtCompactCnt = (n) => (n >= 10000 ? `${(n / 10000).toFixed(1).replace(/\.0$/, "")}万` : String(n));
+    sidebarCountBadge.textContent = assetCount > 0 ? `${fmtCompactCnt(totalCount)} 项` : `${fmtCompactCnt(noteCount)} 篇`;
     sidebarCountBadge.title = (assetCount > 0
       ? `${vault.dir || ""}\n文档 ${noteCount} 篇 · 其他格式素材 ${assetCount} 个`
       : (vault.dir || "")) + truncHint;
@@ -7841,33 +7824,7 @@ export async function renderArticle(root, ctx, params = {}) {
         el("button", { type: "button", class: "btn", onClick: () => linksCtrl.openGraphModal("global") }, "🕸 关系图谱"),
         el("button", { type: "button", class: "btn", onClick: () => fileIn.click() }, "📄 导入文档"),
         el("button", { type: "button", class: "btn", onClick: () => ctx?.go?.("comic") }, "🎬 去有声漫导小说")
-      ),
-      (() => {
-        const slot = el("div", { class: "hidden", style: { marginTop: "6px" } });
-        void api("GET", "/api/article/novel/legacy-status").then((lr) => {
-          if (!slot.isConnected || !(lr?.pendingCount > 0)) return;
-          slot.classList.remove("hidden");
-          slot.appendChild(el("div", { class: "pc-art-link-banner is-legacy" },
-            el("span", null, `检测到 ${lr.pendingCount} 部历史画布小说项目，可一键迁入文章书目管理（保留关联资产库与画布进度）`),
-            el("button", {
-              type: "button",
-              class: "btn btn-sm btn-primary",
-              onClick: async () => {
-                try {
-                  const mr = await api("POST", "/api/article/novel/migrate-legacy", {});
-                  toast(`✓ 已迁移 ${mr?.migratedCount || 0} 部小说`);
-                  await refreshVaultTree();
-                  if (mr?.firstIndexPath) await openVaultFile(mr.firstIndexPath);
-                  else renderWelcome();
-                } catch (e) {
-                  toast(e?.message || "迁移失败", { type: "error" });
-                }
-              },
-            }, "✨ 一键迁移")
-          ));
-        }).catch(() => {});
-        return slot;
-      })()
+      )
     ));
   }
 
