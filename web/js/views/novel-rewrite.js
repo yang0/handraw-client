@@ -1245,14 +1245,14 @@ export function renderNovelRewrite(host, {
             class: "btn btn-sm btn-primary",
             "data-make-comic": "1",
             disabled: st.rewriting || st.saving,
-            title: "保存改写稿并检查本章图片，进入画布后先审分镜",
+            title: "保存改写稿并进入 ④ 分镜生图拆解漫画镜头",
             onClick: async () => {
               if (!st.draft.trim()) return toast("请先完成本章改写稿", { type: "warn" });
               if (st.saving || st.rewriting || st.batchJob?.status === "running") return toast("请等待改写和保存完成");
               if (st.dirty && !await saveDraft(true)) return;
               if (!disposed) await onTurnComic?.(() => !disposed && !st.dirty && !st.rewriting);
             },
-          }, chapterData.adaptationMeta?.canvasId ? "继续画布" : "制作分镜")
+          }, "🎬 分镜生图")
         )
       )
     );
@@ -1333,7 +1333,7 @@ export function renderNovelRewrite(host, {
 
     const hsIn = el("input", {
       class: "nsrw-handoff-in",
-      placeholder: "本章衔接摘要（供下一章改写与画布接力参考，AI 改写会自动生成）",
+      placeholder: "本章衔接摘要（供下一章改写与分镜接力参考，AI 改写会自动生成）",
       value: st.handoff,
     });
     hsIn.addEventListener("input", () => { st.handoff = hsIn.value; st.dirty = true; });

@@ -270,7 +270,7 @@ export function renderNovelReader(host, {
           }, fm.copyLabel);
         })() : null,
         el("button", { type: "button", class: "btn btn-sm", onClick: () => onGoRewrite?.() }, "✍️ 改写本章"),
-        el("button", { type: "button", class: "btn btn-sm btn-primary", "data-make-comic": "1", onClick: () => onTurnComic?.() }, chapterData.adaptationMeta?.canvasId ? "继续画布" : "制作分镜")
+        el("button", { type: "button", class: "btn btn-sm btn-primary", "data-make-comic": "1", onClick: () => onTurnComic?.() }, "🎬 分镜生图")
       )
     );
 
