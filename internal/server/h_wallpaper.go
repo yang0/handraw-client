@@ -10,7 +10,9 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	"image/png"
+	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -183,6 +185,106 @@ func (s *Server) findLosslessSiblingPath(previewPath string) string {
 	return ""
 }
 
+func isWallpaperBlockedIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return true
+	}
+	// Explicit RFC1918 / ULA / link-local / loopback guards for defense-in-depth
+	if v4 := ip.To4(); v4 != nil {
+		switch {
+		case v4[0] == 127: // 127.0.0.0/8
+			return true
+		case v4[0] == 10: // 10.0.0.0/8
+			return true
+		case v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31: // 172.16.0.0/12
+			return true
+		case v4[0] == 192 && v4[1] == 168: // 192.168.0.0/16
+			return true
+		case v4[0] == 169 && v4[1] == 254: // 169.254.0.0/16 (link-local / cloud metadata)
+			return true
+		case v4[0] == 0: // 0.0.0.0/8
+			return true
+		}
+	} else if len(ip) == net.IPv6len {
+		// fc00::/7 (ULA) and fe80::/10 (link-local)
+		if (ip[0]&0xfe) == 0xfc || (ip[0] == 0xfe && (ip[1]&0xc0) == 0x80) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateWallpaperRemoteURL(ctx context.Context, rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("无效的远端图片地址")
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return fmt.Errorf("远端图片地址缺少主机名")
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return fmt.Errorf("出于安全限制，不允许访问本机或内网图片地址")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if isWallpaperBlockedIP(ip) {
+			return fmt.Errorf("出于安全限制，不允许访问本机或内网图片地址")
+		}
+		return nil
+	}
+	resolveCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIPAddr(resolveCtx, host)
+	if err != nil || len(ips) == 0 {
+		return fmt.Errorf("无法解析远端图片主机：%s", host)
+	}
+	for _, ipa := range ips {
+		if isWallpaperBlockedIP(ipa.IP) {
+			return fmt.Errorf("出于安全限制，不允许访问解析到本机或内网的图片地址")
+		}
+	}
+	return nil
+}
+
+func fetchSafeWallpaperRemoteBytes(ctx context.Context, rawURL string) ([]byte, error) {
+	if err := validateWallpaperRemoteURL(ctx, rawURL); err != nil {
+		return nil, err
+	}
+	client := newSafeExtractHTTPClient(6 * time.Second)
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return fmt.Errorf("重定向次数过多")
+		}
+		return validateWallpaperRemoteURL(req.Context(), req.URL.String())
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("远端返回状态 %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 40<<20))
+	if err != nil {
+		return nil, err
+	}
+	if !isValidImageBytes(resp.Header.Get("Content-Type"), data) {
+		return nil, fmt.Errorf("远端返回内容不是有效图片")
+	}
+	return data, nil
+}
+
 // resolveWallpaperSource resolves a wallpaper image path (and optional remoteUrl)
 // enforcing allowed-root security and upgrading thumbnails/previews to lossless
 // full-resolution originals whenever available.
@@ -269,8 +371,14 @@ func (s *Server) resolveWallpaperSource(ctx context.Context, rawPath, remoteURL 
 
 	// Best-effort remote fetch if local is missing or preview-only (never fail offline if localFallback exists).
 	if remoteURL != "" && (strings.HasPrefix(strings.ToLower(remoteURL), "http://") || strings.HasPrefix(strings.ToLower(remoteURL), "https://")) {
+		if vErr := validateWallpaperRemoteURL(ctx, remoteURL); vErr != nil {
+			if localFallback != nil {
+				return localFallback, localStatus, nil
+			}
+			return nil, http.StatusForbidden, &apiError{Status: http.StatusForbidden, Msg: "出于安全限制，不允许访问本机或内网图片地址"}
+		}
 		fetchCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-		data, err := s.fetchWorkRefetchBytes(fetchCtx, remoteURL)
+		data, err := fetchSafeWallpaperRemoteBytes(fetchCtx, remoteURL)
 		cancel()
 		if err == nil && len(data) > 0 {
 			useRemote := true
@@ -1490,8 +1598,8 @@ func mockupLayoutForAspect(aspect string) (canvasW, canvasH int, deskRatio float
 			"laptop": {kind: "laptop", cx: 475, cy: 1180, screenW: 590, screenH: 384, zOrder: 2},
 			"pad":    {kind: "pad", cx: 475, cy: 1685, screenW: 540, screenH: 405, zOrder: 3},
 			"phone2": {kind: "phone2", cx: 455, cy: 1245, screenW: 280, screenH: 588, zOrder: 2, isHomeScreen: true},
-			"phone":  {kind: "phone", cx: 1070, cy: 1475, screenW: 300, screenH: 630, zOrder: 4},
-			"watch":  {kind: "watch", cx: 1280, cy: 1685, screenW: 152, screenH: 186, zOrder: 5},
+			"phone":  {kind: "phone", cx: 1025, cy: 1475, screenW: 300, screenH: 630, zOrder: 4},
+			"watch":  {kind: "watch", cx: 1308, cy: 1685, screenW: 152, screenH: 186, zOrder: 5},
 		}
 	case "16:9":
 		return 2400, 1350, 0.77, map[string]devicePlacement{
@@ -1500,7 +1608,7 @@ func mockupLayoutForAspect(aspect string) (canvasW, canvasH int, deskRatio float
 			"phone2": {kind: "phone2", cx: 610, cy: 925, screenW: 248, screenH: 520, zOrder: 2, isHomeScreen: true},
 			"pad":    {kind: "pad", cx: 1275, cy: 995, screenW: 500, screenH: 375, zOrder: 3},
 			"phone":  {kind: "phone", cx: 1790, cy: 945, screenW: 248, screenH: 520, zOrder: 4},
-			"watch":  {kind: "watch", cx: 2025, cy: 1070, screenW: 142, screenH: 172, zOrder: 5},
+			"watch":  {kind: "watch", cx: 2040, cy: 1070, screenW: 142, screenH: 172, zOrder: 5},
 		}
 	default: // "4:3"
 		return 2000, 1500, 0.78, map[string]devicePlacement{
@@ -1508,8 +1616,8 @@ func mockupLayoutForAspect(aspect string) (canvasW, canvasH int, deskRatio float
 			"laptop": {kind: "laptop", cx: 465, cy: 945, screenW: 600, screenH: 390, zOrder: 2},
 			"phone2": {kind: "phone2", cx: 440, cy: 980, screenW: 248, screenH: 520, zOrder: 2, isHomeScreen: true},
 			"pad":    {kind: "pad", cx: 1100, cy: 1065, screenW: 480, screenH: 360, zOrder: 3},
-			"phone":  {kind: "phone", cx: 1580, cy: 1015, screenW: 248, screenH: 520, zOrder: 4},
-			"watch":  {kind: "watch", cx: 1790, cy: 1145, screenW: 136, screenH: 166, zOrder: 5},
+			"phone":  {kind: "phone", cx: 1565, cy: 1015, screenW: 248, screenH: 520, zOrder: 4},
+			"watch":  {kind: "watch", cx: 1810, cy: 1145, screenW: 136, screenH: 166, zOrder: 5},
 		}
 	}
 }
@@ -1763,9 +1871,14 @@ func (s *Server) wallpaperMockup(w http.ResponseWriter, r *http.Request) (any, e
 // Lossless Resolution Pack Exporter (POST /api/wallpaper/export)
 // ============================================================================
 
-type preparedWallpaperExportFile struct {
-	fileName string
-	data     []byte
+type wallpaperExportPlanItem struct {
+	isMockup    bool
+	mockupName  string
+	label       string
+	source      *resolvedWallpaperSource
+	exactResize bool
+	targetW     int
+	targetH     int
 }
 
 func encodeImagePNG(img image.Image) ([]byte, error) {
@@ -1825,7 +1938,8 @@ func writeBytesAtomic(dstPath string, data []byte) error {
 
 // POST /api/wallpaper/export (#994)
 // Exports the wallpaper suite showcase mockup(s) and all device wallpapers via
-// "zip", "pick_dir", or "downloads", with optional exact pixel center-crop resize.
+// "zip", "pick_dir", or "downloads", streaming one image at a time to keep RAM
+// usage bounded even on large 4K packs.
 func (s *Server) wallpaperExport(w http.ResponseWriter, r *http.Request) (any, error) {
 	var body wallpaperExportReq
 	if err := decode(r, &body); err != nil {
@@ -1847,11 +1961,11 @@ func (s *Server) wallpaperExport(w http.ResponseWriter, r *http.Request) (any, e
 		return nil, bad("没有可导出的壁纸文件")
 	}
 
-	prepared := make([]preparedWallpaperExportFile, 0, len(body.Items)+2)
-	usedNames := make(map[string]bool)
+	// Pass 1: lightweight path validation & source resolution (0 full-res pixel buffering).
+	plan := make([]wallpaperExportPlanItem, 0, len(body.Items)+2)
 	skipped := 0
 
-	addMockupFile := func(rawPath, targetName string) error {
+	planMockup := func(rawPath, targetName string) error {
 		if strings.TrimSpace(rawPath) == "" {
 			return nil
 		}
@@ -1863,38 +1977,26 @@ func (s *Server) wallpaperExport(w http.ResponseWriter, r *http.Request) (any, e
 			skipped++
 			return nil
 		}
-		raw, rErr := src.readBytes()
-		if rErr != nil || len(raw) == 0 {
-			skipped++
-			return nil
-		}
-		outBytes := raw
-		if sniffImageExt(raw) != ".png" {
-			if img, _, dErr := image.Decode(bytes.NewReader(raw)); dErr == nil {
-				if encoded, eErr := encodeImagePNG(img); eErr == nil {
-					outBytes = encoded
-				}
-			}
-		}
-		prepared = append(prepared, preparedWallpaperExportFile{
-			fileName: deduplicateExportFileName(targetName, usedNames),
-			data:     outBytes,
+		plan = append(plan, wallpaperExportPlanItem{
+			isMockup:   true,
+			mockupName: targetName,
+			source:     src,
 		})
 		return nil
 	}
 
 	if body.IncludeMockup {
-		if err := addMockupFile(body.MockupPath, "00_五件套多设备展示首图.png"); err != nil {
+		if err := planMockup(body.MockupPath, "00_五件套多设备展示首图.png"); err != nil {
 			return nil, err
 		}
-		if err := addMockupFile(body.AIMockupPath, "00_AI实景桌搭展示图.png"); err != nil {
+		if err := planMockup(body.AIMockupPath, "00_AI实景桌搭展示图.png"); err != nil {
 			return nil, err
 		}
 	}
 
-	itemSeq := 0
+	plannedItems := 0
 	for _, it := range body.Items {
-		if itemSeq >= maxWallpaperExportSize {
+		if plannedItems >= maxWallpaperExportSize {
 			break
 		}
 		if strings.TrimSpace(it.ImagePath) == "" && strings.TrimSpace(it.RemoteURL) == "" {
@@ -1909,51 +2011,73 @@ func (s *Server) wallpaperExport(w http.ResponseWriter, r *http.Request) (any, e
 			skipped++
 			continue
 		}
-		raw, rErr := src.readBytes()
+		plannedItems++
+		label := sanitizeWallpaperFileStem(it.Label, sanitizeWallpaperFileStem(it.ID, fmt.Sprintf("壁纸_%02d", plannedItems)))
+		tw, th := 0, 0
+		exact := body.ExactResize && it.TargetWidth > 0 && it.TargetHeight > 0
+		if exact {
+			tw, th = clampWallpaperExportDims(it.TargetWidth, it.TargetHeight)
+		}
+		plan = append(plan, wallpaperExportPlanItem{
+			label:       label,
+			source:      src,
+			exactResize: exact,
+			targetW:     tw,
+			targetH:     th,
+		})
+	}
+
+	if len(plan) == 0 {
+		return nil, bad("没有找到可导出的壁纸文件")
+	}
+
+	// Render one entry at a time so only a single decoded/encoded image resides in RAM.
+	usedNames := make(map[string]bool, len(plan))
+	itemSeq := 0
+	materializeOne := func(p wallpaperExportPlanItem) (fileName string, data []byte, ok bool, err error) {
+		raw, rErr := p.source.readBytes()
 		if rErr != nil || len(raw) == 0 {
 			skipped++
-			continue
+			return "", nil, false, nil
+		}
+		if p.isMockup {
+			outBytes := raw
+			if sniffImageExt(raw) != ".png" {
+				if img, _, dErr := image.Decode(bytes.NewReader(raw)); dErr == nil {
+					if encoded, eErr := encodeImagePNG(img); eErr == nil {
+						outBytes = encoded
+					}
+				}
+			}
+			return deduplicateExportFileName(p.mockupName, usedNames), outBytes, true, nil
 		}
 
 		itemSeq++
-		label := sanitizeWallpaperFileStem(it.Label, sanitizeWallpaperFileStem(it.ID, fmt.Sprintf("壁纸_%02d", itemSeq)))
-
-		if body.ExactResize && it.TargetWidth > 0 && it.TargetHeight > 0 {
-			tw, th := clampWallpaperExportDims(it.TargetWidth, it.TargetHeight)
+		if p.exactResize && p.targetW > 0 && p.targetH > 0 {
 			img, _, dErr := image.Decode(bytes.NewReader(raw))
 			if dErr != nil {
 				skipped++
 				itemSeq--
-				continue
+				return "", nil, false, nil
 			}
-			resized := centerCropAndScale(img, tw, th)
+			resized := centerCropAndScale(img, p.targetW, p.targetH)
 			outBytes, eErr := encodeImagePNG(resized)
 			if eErr != nil {
-				return nil, fmt.Errorf("导出壁纸编码失败：%w", eErr)
+				return "", nil, false, fmt.Errorf("导出壁纸编码失败：%w", eErr)
 			}
-			name := fmt.Sprintf("%02d_%s_%dx%d.png", itemSeq, label, tw, th)
-			prepared = append(prepared, preparedWallpaperExportFile{
-				fileName: deduplicateExportFileName(name, usedNames),
-				data:     outBytes,
-			})
-		} else {
-			ext := src.ext
-			if ext == "" {
-				ext = sniffImageExt(raw)
-			}
-			if ext == "" {
-				ext = ".png"
-			}
-			name := fmt.Sprintf("%02d_%s%s", itemSeq, label, ext)
-			prepared = append(prepared, preparedWallpaperExportFile{
-				fileName: deduplicateExportFileName(name, usedNames),
-				data:     raw,
-			})
+			name := fmt.Sprintf("%02d_%s_%dx%d.png", itemSeq, p.label, p.targetW, p.targetH)
+			return deduplicateExportFileName(name, usedNames), outBytes, true, nil
 		}
-	}
 
-	if len(prepared) == 0 {
-		return nil, bad("没有找到可导出的壁纸文件")
+		ext := p.source.ext
+		if ext == "" {
+			ext = sniffImageExt(raw)
+		}
+		if ext == "" {
+			ext = ".png"
+		}
+		name := fmt.Sprintf("%02d_%s%s", itemSeq, p.label, ext)
+		return deduplicateExportFileName(name, usedNames), raw, true, nil
 	}
 
 	suiteStem := sanitizeWallpaperFileStem(body.SuiteName, "壁纸五件套")
@@ -1978,16 +2102,29 @@ func (s *Server) wallpaperExport(w http.ResponseWriter, r *http.Request) (any, e
 		}
 
 		zw := zip.NewWriter(tmpFile)
-		for _, pf := range prepared {
-			fw, err := zw.Create(pf.fileName)
+		written := 0
+		for _, p := range plan {
+			entryName, data, ok, mErr := materializeOne(p)
+			if mErr != nil {
+				_ = zw.Close()
+				cleanupTmp()
+				return nil, mErr
+			}
+			if !ok {
+				continue
+			}
+			fw, err := zw.Create(entryName)
 			if err != nil {
+				_ = zw.Close()
 				cleanupTmp()
 				return nil, fmt.Errorf("写入压缩包条目失败：%w", err)
 			}
-			if _, err := fw.Write(pf.data); err != nil {
+			if _, err := fw.Write(data); err != nil {
+				_ = zw.Close()
 				cleanupTmp()
 				return nil, fmt.Errorf("写入压缩包失败：%w", err)
 			}
+			written++
 		}
 		if err := zw.Close(); err != nil {
 			cleanupTmp()
@@ -1996,6 +2133,10 @@ func (s *Server) wallpaperExport(w http.ResponseWriter, r *http.Request) (any, e
 		if err := tmpFile.Close(); err != nil {
 			_ = os.Remove(tmpPath)
 			return nil, fmt.Errorf("关闭压缩包文件失败：%w", err)
+		}
+		if written == 0 {
+			_ = os.Remove(tmpPath)
+			return nil, bad("没有找到可导出的壁纸文件")
 		}
 		if err := os.Rename(tmpPath, outPath); err != nil {
 			_ = os.Remove(outPath)
@@ -2013,7 +2154,7 @@ func (s *Server) wallpaperExport(w http.ResponseWriter, r *http.Request) (any, e
 		return map[string]any{
 			"ok":          true,
 			"mode":        "zip",
-			"count":       len(prepared),
+			"count":       written,
 			"skipped":     skipped,
 			"path":        outPath,
 			"fileName":    fileName,
@@ -2052,13 +2193,23 @@ func (s *Server) wallpaperExport(w http.ResponseWriter, r *http.Request) (any, e
 		}
 	}
 
-	savedPaths := make([]string, 0, len(prepared))
-	for _, pf := range prepared {
-		dst := uniqueDestPath(dstDir, pf.fileName)
-		if err := writeBytesAtomic(dst, pf.data); err != nil {
-			return nil, fmt.Errorf("导出壁纸 %s 失败：%w", pf.fileName, err)
+	savedPaths := make([]string, 0, len(plan))
+	for _, p := range plan {
+		entryName, data, ok, mErr := materializeOne(p)
+		if mErr != nil {
+			return nil, mErr
+		}
+		if !ok {
+			continue
+		}
+		dst := uniqueDestPath(dstDir, entryName)
+		if err := writeBytesAtomic(dst, data); err != nil {
+			return nil, fmt.Errorf("导出壁纸 %s 失败：%w", entryName, err)
 		}
 		savedPaths = append(savedPaths, dst)
+	}
+	if len(savedPaths) == 0 {
+		return nil, bad("没有找到可导出的壁纸文件")
 	}
 	setLastSavedImageDir(dstDir)
 	revealed := false

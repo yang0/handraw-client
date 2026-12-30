@@ -3,11 +3,13 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -520,5 +522,86 @@ func TestWallpaperPathValidationAndMissingFiles(t *testing.T) {
 	})
 	if rr6.Code != http.StatusBadRequest {
 		t.Fatalf("export missing file expected 400, got %d %s", rr6.Code, rr6.Body.String())
+	}
+}
+
+func TestWallpaperRemoteURLSSRFGuard(t *testing.T) {
+	blockedURLs := []string{
+		"http://127.0.0.1:8080/a.png",
+		"http://127.0.1.1/a.png",
+		"http://[::1]:8080/a.png",
+		"http://localhost:18999/a.png",
+		"http://sub.localhost/a.png",
+		"http://10.0.0.1/a.png",
+		"http://172.16.0.1/a.png",
+		"http://172.31.255.254/a.png",
+		"http://192.168.1.10/a.png",
+		"http://[fc00::1]/a.png",
+		"http://[fd12:3456::1]/a.png",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://[fe80::1]/a.png",
+		"http://0.0.0.0/a.png",
+	}
+	for _, u := range blockedURLs {
+		if err := validateWallpaperRemoteURL(context.Background(), u); err == nil {
+			t.Fatalf("expected SSRF guard to reject %q, but got nil", u)
+		}
+	}
+
+	srv, _ := setupTestServer(t, "http://127.0.0.1:1")
+	h := srv.Handler()
+
+	// End-to-end 403 rejection on both /api/wallpaper/mockup and /api/wallpaper/export
+	rrMockup := doReq(t, h, srv.Token, http.MethodPost, "/api/wallpaper/mockup", map[string]any{
+		"slots": []map[string]any{
+			{"id": "pc", "device": "pc", "remoteUrl": "http://127.0.0.1:18999/secret.png"},
+		},
+	})
+	if rrMockup.Code != http.StatusForbidden {
+		t.Fatalf("mockup loopback remoteUrl expected 403, got %d %s", rrMockup.Code, rrMockup.Body.String())
+	}
+
+	rrExport := doReq(t, h, srv.Token, http.MethodPost, "/api/wallpaper/export", map[string]any{
+		"mode": "zip",
+		"items": []map[string]any{
+			{"id": "pc", "label": "台式宽屏", "remoteUrl": "http://169.254.169.254/latest/meta-data/"},
+		},
+	})
+	if rrExport.Code != http.StatusForbidden {
+		t.Fatalf("export metadata remoteUrl expected 403, got %d %s", rrExport.Code, rrExport.Body.String())
+	}
+
+	rrPrivate := doReq(t, h, srv.Token, http.MethodPost, "/api/wallpaper/export", map[string]any{
+		"mode": "zip",
+		"items": []map[string]any{
+			{"id": "pc", "label": "台式宽屏", "remoteUrl": "http://192.168.1.1/internal.png"},
+		},
+	})
+	if rrPrivate.Code != http.StatusForbidden {
+		t.Fatalf("export private RFC1918 remoteUrl expected 403, got %d %s", rrPrivate.Code, rrPrivate.Body.String())
+	}
+}
+
+func TestWallpaperMockupPhoneWatchSeparation(t *testing.T) {
+	for _, aspect := range []string{"4:3", "3:4", "16:9"} {
+		canvasW, _, _, placements := mockupLayoutForAspect(aspect)
+		ph := placements["phone"]
+		wt := placements["watch"]
+
+		phoneBezel := math.Max(10, ph.screenW*0.044)
+		phoneRight := ph.cx + (ph.screenW+phoneBezel*2)*0.5 + 4.5 // includes outer rim + side button
+
+		watchBezel := math.Max(11, wt.screenW*0.085)
+		watchBodyW := wt.screenW + watchBezel*2
+		watchLeft := wt.cx - watchBodyW*0.5 - 3.5
+		watchRight := wt.cx + watchBodyW*0.5 + math.Max(9, watchBodyW*0.072) + 2
+
+		gap := watchLeft - phoneRight
+		if gap < 14 {
+			t.Fatalf("aspect %s: phone-to-watch horizontal gap=%.1fpx, want >= 14px", aspect, gap)
+		}
+		if float64(canvasW)-watchRight < 60 {
+			t.Fatalf("aspect %s: watch right margin=%.1fpx, want >= 60px", aspect, float64(canvasW)-watchRight)
+		}
 	}
 }
