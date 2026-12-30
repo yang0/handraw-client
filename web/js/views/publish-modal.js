@@ -2111,6 +2111,11 @@ export async function openPublishModal(opts = {}) {
     style: { fontSize: "12px", lineHeight: "1.5", justifyContent: "flex-start", gap: "6px" },
   }, "🛡️ 推荐通过浏览器扩展存入草稿箱再手动检查发布；批量发稿请错峰、避免短时间高频连发，保护账号安全。");
 
+  const aiComplianceTip = el("div", {
+    class: "muted",
+    style: { fontSize: "11.5px", lineHeight: "1.45", padding: "0 2px" },
+  }, "平台发布提醒：按《人工智能生成合成内容标识办法》（GB 45438-2025），公开发布前请勾选平台 AI 生成或辅助标识。");
+
   const body = el("div", { class: "col pub-modal-body", style: { gap: "10px" } },
     ...[
       summaryLineBox,
@@ -2123,6 +2128,7 @@ export async function openPublishModal(opts = {}) {
       tuningBox,
       preflightBox,
       pacingTip,
+      aiComplianceTip,
       progressBox,
     ].filter(Boolean)
   );

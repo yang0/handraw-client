@@ -4073,15 +4073,19 @@ export async function renderRemix(root, ctx, params = {}) {
       class: "btn btn-sm btn-primary rx-ecom-handoff-btn",
       onClick: () => {
         const selectedPaths = d.images.filter((p) => d.selected.has(p));
-        const pool = selectedPaths.length ? selectedPaths : d.images;
+        const hasSelection = selectedPaths.length > 0;
+        const pool = hasSelection ? selectedPaths : d.images;
         let refPaths;
         const canBalanceSku =
           pool.length > 6 &&
           skuCount > 0 &&
-          pool.length === d.images.length &&
           mainCount > 0 &&
           d.images.length >= mainCount + skuCount;
         if (canBalanceSku) {
+          const filterBucket = (arr) => (hasSelection ? arr.filter((p) => d.selected.has(p)) : arr);
+          const mainBucket = filterBucket(d.images.slice(0, mainCount));
+          const skuBucket = filterBucket(d.images.slice(mainCount, mainCount + skuCount));
+          const detailBucket = filterBucket(d.images.slice(mainCount + skuCount));
           const picked = [];
           const seen = new Set();
           const pushSlice = (arr, limit) => {
@@ -4094,9 +4098,9 @@ export async function renderRemix(root, ctx, params = {}) {
               }
             }
           };
-          pushSlice(pool.slice(0, mainCount), 3);
-          pushSlice(pool.slice(mainCount, mainCount + skuCount), 2);
-          pushSlice(pool.slice(mainCount + skuCount), 1);
+          pushSlice(mainBucket, 3);
+          pushSlice(skuBucket, 2);
+          pushSlice(detailBucket, 1);
           pushSlice(pool, 6 - picked.length);
           refPaths = picked;
         } else {

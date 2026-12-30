@@ -8113,6 +8113,9 @@ dialog.modal.modal-viral-detail .modal-body {
   z-index: 4;
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  max-width: calc(100% - 16px);
   gap: 3px;
   padding: 3px 5px;
   border-radius: 8px;
@@ -9028,6 +9031,13 @@ dialog.modal.modal-radar-settings .modal-body {
   height: 100%;
   display: block;
   object-fit: cover;
+}
+.vr-wf-media .pp-card-hover-bar {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.vr-wf-media .pp-hover-btn {
+  padding: 4px 8px;
 }
 .vr-wf-media:hover .pp-card-hover-bar {
   opacity: 1;

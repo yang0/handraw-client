@@ -6057,44 +6057,66 @@ export async function renderViral(root, ctx, params = {}) {
       statItems.length ? el("div", { class: "vr-wx-stats" }, ...statItems) : null
     );
 
+    const canQuickRewriteWx = isLongFormArticleForWorkbench(post) && !isVideoContentItem(post);
+    const wxRewriteBtn = canQuickRewriteWx
+      ? el("button", {
+          type: "button",
+          class: "vr-x-act-btn",
+          title: "导入到文章工作台改写",
+          onClick: (e) => {
+            e.stopPropagation();
+            openImportToArticleModal({
+              ...post,
+              title: rawTitle,
+              fullText: post.fullText || post.rawText || summaryText || "",
+            }, {
+              radarPost: post,
+            });
+          },
+        }, "✍️ 改写")
+      : null;
+
     const hoverBar = el("div", { class: "vr-wx-hover-bar" },
-      el("button", {
-        type: "button",
-        class: "vr-x-act-btn vr-wx-hover-deep" + (hasLocalWx ? " is-saved" : ""),
-        "data-deep-btn-post": post.id,
-        disabled: Boolean(liveDeep),
-        title: hasLocalWx
-          ? "本地已有抓取内容 · 点击重新抓取正文、封面、插图与视频"
-          : "本地暂无全文 · 点击深度抓取正文、封面、插图与视频",
-        onClick: async (e) => {
-          e.stopPropagation();
-          const b = e.currentTarget;
-          const isRefetch = hasRadarPostLocalContent(post);
-          b.textContent = isRefetch ? "重抓中…" : "深抓中…";
-          b.disabled = true;
-          await triggerPostDeepFetch(post, isRefetch);
-          syncDeepFetchButtons();
-        },
-      }, liveDeep ? `深抓 ${deepFetchPercent(liveDeep)}%` : (hasLocalWx ? "↻ 重抓" : "深度抓取")),
-      quickSaveBtn,
-      el("button", {
-        type: "button",
-        class: "vr-x-act-btn",
-        title: post.isIgnored ? "恢复显示此动态" : "忽略此动态（保留去重与中位数基线）",
-        onClick: (e) => {
-          e.stopPropagation();
-          void toggleRadarPostIgnore(post, !post.isIgnored, card);
-        },
-      }, post.isIgnored ? "↩ 恢复" : "🙈 忽略"),
-      el("button", {
-        type: "button",
-        class: "vr-x-act-btn is-danger",
-        title: "删除此卡片",
-        onClick: (e) => {
-          e.stopPropagation();
-          void deleteRadarPost(post, card);
-        },
-      }, "🗑")
+      ...[
+        wxRewriteBtn,
+        el("button", {
+          type: "button",
+          class: "vr-x-act-btn vr-wx-hover-deep" + (hasLocalWx ? " is-saved" : ""),
+          "data-deep-btn-post": post.id,
+          disabled: Boolean(liveDeep),
+          title: hasLocalWx
+            ? "本地已有抓取内容 · 点击重新抓取正文、封面、插图与视频"
+            : "本地暂无全文 · 点击深度抓取正文、封面、插图与视频",
+          onClick: async (e) => {
+            e.stopPropagation();
+            const b = e.currentTarget;
+            const isRefetch = hasRadarPostLocalContent(post);
+            b.textContent = isRefetch ? "重抓中…" : "深抓中…";
+            b.disabled = true;
+            await triggerPostDeepFetch(post, isRefetch);
+            syncDeepFetchButtons();
+          },
+        }, liveDeep ? `深抓 ${deepFetchPercent(liveDeep)}%` : (hasLocalWx ? "↻ 重抓" : "深度抓取")),
+        quickSaveBtn,
+        el("button", {
+          type: "button",
+          class: "vr-x-act-btn",
+          title: post.isIgnored ? "恢复显示此动态" : "忽略此动态（保留去重与中位数基线）",
+          onClick: (e) => {
+            e.stopPropagation();
+            void toggleRadarPostIgnore(post, !post.isIgnored, card);
+          },
+        }, post.isIgnored ? "↩ 恢复" : "🙈 忽略"),
+        el("button", {
+          type: "button",
+          class: "vr-x-act-btn is-danger",
+          title: "删除此卡片",
+          onClick: (e) => {
+            e.stopPropagation();
+            void deleteRadarPost(post, card);
+          },
+        }, "🗑"),
+      ].filter(Boolean)
     );
 
     const card = el("article", {
@@ -6241,50 +6263,69 @@ export async function renderViral(root, ctx, params = {}) {
           )
         : null,
       el("div", { class: "pp-card-hover-bar" },
-        saveBtn,
-        (() => {
-          const isCloudOnlyChannels = post.platform === "wechat_channels"
-            && !/^https?:\/\/(?:weixin\.qq\.com\/sph\/|channels\.weixin\.qq\.com\/finder-preview\/)/i.test(String(post.sourceUrl || "").trim());
-          if (isCloudOnlyChannels) return null;
-          const liveDeepCard = activeDeepFetchForPost(post.id);
-          const hasLocalCard = hasRadarPostLocalContent(post);
-          return el("button", {
+        ...[
+          saveBtn,
+          (isLongFormArticleForWorkbench(post) && !isVideoContentItem(post))
+            ? el("button", {
+                type: "button",
+                class: "pp-hover-btn",
+                title: "导入到文章工作台改写",
+                onClick: (e) => {
+                  e.stopPropagation();
+                  openImportToArticleModal({
+                    ...post,
+                    title: post.title || "未命名复刻文章",
+                    fullText: post.fullText || post.rawText || post.summary || "",
+                  }, {
+                    radarPost: post,
+                  });
+                },
+              }, "✍️ 改写")
+            : null,
+          (() => {
+            const isCloudOnlyChannels = post.platform === "wechat_channels"
+              && !/^https?:\/\/(?:weixin\.qq\.com\/sph\/|channels\.weixin\.qq\.com\/finder-preview\/)/i.test(String(post.sourceUrl || "").trim());
+            if (isCloudOnlyChannels) return null;
+            const liveDeepCard = activeDeepFetchForPost(post.id);
+            const hasLocalCard = hasRadarPostLocalContent(post);
+            return el("button", {
+              type: "button",
+              class: "pp-hover-btn",
+              "data-deep-btn-post": post.id,
+              disabled: Boolean(liveDeepCard),
+              title: hasLocalCard
+                ? "本地已有抓取内容 · 点击重新抓取最新正文、配图、视频、字幕与评论"
+                : "本地暂无完整内容 · 点击深度抓取正文、配图、视频、字幕与评论",
+              onClick: async (e) => {
+                e.stopPropagation();
+                const b = e.currentTarget;
+                const isRefetch = hasRadarPostLocalContent(post);
+                b.textContent = isRefetch ? "重抓中…" : "深抓中…";
+                b.disabled = true;
+                await triggerPostDeepFetch(post, isRefetch);
+                syncDeepFetchButtons();
+              },
+            }, liveDeepCard ? `深抓 ${deepFetchPercent(liveDeepCard)}%` : (hasLocalCard ? "↻ 重抓" : "深度抓取"));
+          })(),
+          el("button", {
             type: "button",
             class: "pp-hover-btn",
-            "data-deep-btn-post": post.id,
-            disabled: Boolean(liveDeepCard),
-            title: hasLocalCard
-              ? "本地已有抓取内容 · 点击重新抓取最新正文、配图、视频、字幕与评论"
-              : "本地暂无完整内容 · 点击深度抓取正文、配图、视频、字幕与评论",
-            onClick: async (e) => {
+            title: post.isIgnored ? "恢复显示此动态" : "忽略此动态（保留去重与中位数基线）",
+            onClick: (e) => {
               e.stopPropagation();
-              const b = e.currentTarget;
-              const isRefetch = hasRadarPostLocalContent(post);
-              b.textContent = isRefetch ? "重抓中…" : "深抓中…";
-              b.disabled = true;
-              await triggerPostDeepFetch(post, isRefetch);
-              syncDeepFetchButtons();
+              void toggleRadarPostIgnore(post, !post.isIgnored, card);
             },
-          }, liveDeepCard ? `深抓 ${deepFetchPercent(liveDeepCard)}%` : (hasLocalCard ? "↻ 重抓" : "深度抓取"));
-        })(),
-        el("button", {
-          type: "button",
-          class: "pp-hover-btn",
-          title: post.isIgnored ? "恢复显示此动态" : "忽略此动态（保留去重与中位数基线）",
-          onClick: (e) => {
-            e.stopPropagation();
-            void toggleRadarPostIgnore(post, !post.isIgnored, card);
-          },
-        }, post.isIgnored ? "↩ 恢复" : "🙈"),
-        el("button", {
-          type: "button",
-          class: "pp-hover-btn",
-          title: "删除此卡片",
-          onClick: (e) => {
-            e.stopPropagation();
-            void deleteRadarPost(post, card);
-          },
-        }, "🗑")
+          }, post.isIgnored ? "↩ 恢复" : "🙈"),
+          el("button", {
+            type: "button",
+            class: "pp-hover-btn",
+            title: "删除此卡片",
+            onClick: (e) => {
+              e.stopPropagation();
+              void deleteRadarPost(post, card);
+            },
+          }, "🗑"),
+        ].filter(Boolean)
       )
     );
 

@@ -1193,14 +1193,14 @@ function renderMarketTab(stage, root, ctx, buildDshDiscover, subToggle) {
         actBtn = el("button", {
           type: "button",
           class: "pm-act done",
-          title: "打开插件工作区",
+          title: "打开插件工作区（如需停用或卸载请前往「已安装」）",
           onClick: (ev) => { ev.stopPropagation(); ctx.go(`dsh:${p.installedId}`); },
         }, "打开");
       } else if (p.installed) {
         actBtn = el("button", {
           type: "button",
           class: "pm-act done",
-          title: "查看已安装管理",
+          title: "前往「已安装」管理启用、更新或卸载",
           onClick: (ev) => { ev.stopPropagation(); state.pluginSubMode = "installed"; renderPlugins(root, ctx, { preserveScroll: true }); },
         }, "已安装");
       } else {
@@ -1530,6 +1530,39 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
     return;
   }
 
+  const cachedMarket =
+    getCachedApi(`/api/plugins/market?mirror=${encodeURIComponent(state.mirror)}`) ||
+    getCachedApi("/api/plugins/market?mirror=atomgit") ||
+    getCachedApi("/api/plugins/market?mirror=github") ||
+    null;
+  const marketById = new Map();
+  const marketByPkg = new Map();
+  (cachedMarket?.plugins || []).forEach((mp) => {
+    if (mp?.installedId) marketById.set(mp.installedId, mp);
+    if (mp?.name) marketByPkg.set(mp.name, mp);
+  });
+  const resolveOriginBadge = (c, instMeta) => {
+    const mp = marketById.get(c.id) || (instMeta?.package ? marketByPkg.get(instMeta.package) : null) || null;
+    const labels = Array.isArray(mp?.labels) ? mp.labels : [];
+    const repoOrSrc = String(instMeta?.repoUrl || c.source || "").toLowerCase();
+    if (labels.includes("official")) {
+      return { text: "官方维护", cls: "badge badge-accent", title: "由手绘风官方维护的扩展插件" };
+    }
+    if (labels.includes("handraw-verified")) {
+      return { text: "实测兼容", cls: "badge badge-ok", title: "经手绘风实测兼容的扩展插件" };
+    }
+    if (!mp && instMeta?.type !== "local" && /(?:github\.com|atomgit\.com|gitee\.com)\/(?:yang0|yang02010)\/(?:dsh-handraw-style|handraw-style|chatgpt2api-dsh)(?:\.git|\/|$)/.test(repoOrSrc)) {
+      return { text: "官方维护", cls: "badge badge-accent", title: "来自手绘风官方仓库的扩展插件" };
+    }
+    return {
+      text: "社区/第三方",
+      cls: "badge",
+      title: instMeta?.type === "local"
+        ? "来自本地目录的社区/第三方插件，非官方内置模块"
+        : "社区或第三方插件，非官方内置模块",
+    };
+  };
+
   const listCard = el("div", { class: "pm-installed-list" });
   community.forEach((c) => {
     const isDSH = c.kind === "dsh";
@@ -1562,6 +1595,8 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
     const badges = [];
     if (c.version) badges.push(el("span", { class: "pm-ver mono" }, `v${c.version}`));
     if (commitShort) badges.push(el("span", { class: "pm-ver mono", title: `已安装提交 ${instMeta.commit}` }, commitShort));
+    const origin = resolveOriginBadge(c, instMeta);
+    badges.push(el("span", { class: origin.cls, title: origin.title }, origin.text));
 
     if (hasUpdate) {
       const label = ck.reason === "new_commits" ? "有新提交" : (ck.latestVersion ? `v${ck.latestVersion} 可更新` : "有更新");
@@ -1642,6 +1677,7 @@ function renderInstalledTab(stage, root, ctx, community, dshRuntimeMap, permsMap
         el("button", {
           type: "button",
           class: "btn btn-sm btn-danger",
+          title: "卸载此插件",
           disabled: isUpdating || state.updatingAll,
           onClick: async () => {
             await api("DELETE", `/api/plugins/${encodeURIComponent(c.id)}`);

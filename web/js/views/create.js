@@ -576,7 +576,7 @@ export function buildGroupedModelSelect(modelsData = {}, currentRef = "", opts =
   const formatModelOption = (id, rawLabel) => {
     const base = String(rawLabel || id || "").trim();
     const key = `${id || ""} ${base}`.toLowerCase();
-    if (key.includes("sunburst") && !/文字海报|精绘/.test(base)) {
+    if (/\bsunburst\b/i.test(key) && !/文字海报|精绘/.test(base)) {
       return {
         text: `${base} · 文字海报/精绘推荐`,
         title: `${base}：适合文字海报、排版与精绘场景`,
