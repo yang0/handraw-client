@@ -367,13 +367,26 @@ func (s *Server) reconcileSitePublishedWork(ctx context.Context, run *store.Run)
 	}
 }
 
+func parseJSONObjectRaw(raw json.RawMessage) (map[string]any, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, false
+	}
+	var m map[string]any
+	if err := json.Unmarshal(trimmed, &m); err != nil || m == nil {
+		return nil, false
+	}
+	return m, true
+}
+
 func (s *Server) workPatch(w http.ResponseWriter, r *http.Request) (any, error) {
 	id := r.PathValue("id")
 	var body struct {
-		Title   *string         `json:"title"`
-		Starred *bool           `json:"starred"`
-		Meta    json.RawMessage `json:"meta"`
-		Outcome *WorkOutcome    `json:"outcome"`
+		Title     *string         `json:"title"`
+		Starred   *bool           `json:"starred"`
+		Meta      json.RawMessage `json:"meta"`
+		TopicMeta json.RawMessage `json:"topicMeta"`
+		Outcome   json.RawMessage `json:"outcome"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -385,10 +398,41 @@ func (s *Server) workPatch(w http.ResponseWriter, r *http.Request) (any, error) 
 	if body.Starred != nil {
 		fields["starred"] = *body.Starred
 	}
-	if body.Outcome != nil {
-		rating := strings.ToLower(strings.TrimSpace(body.Outcome.Rating))
-		if rating != "" && rating != "hot" && rating != "normal" && rating != "cold" {
-			return nil, bad("实战表现标记仅支持 hot / normal / cold")
+
+	outTrim := bytes.TrimSpace(body.Outcome)
+	hasOutcome := len(outTrim) > 0 && !bytes.Equal(outTrim, []byte("null"))
+	var parsedOutcome *WorkOutcome
+	outcomeHasEditorKey := false
+	if hasOutcome {
+		var oc WorkOutcome
+		if err := json.Unmarshal(outTrim, &oc); err != nil {
+			return nil, bad("无效的实战表现数据格式")
+		}
+		parsedOutcome = &oc
+		if rawOcMap, ok := parseJSONObjectRaw(outTrim); ok {
+			_, outcomeHasEditorKey = rawOcMap["topicEditorId"]
+		}
+	}
+
+	topTMTrim := bytes.TrimSpace(body.TopicMeta)
+	hasTopTM := len(topTMTrim) > 0
+	topTMIsNull := bytes.Equal(topTMTrim, []byte("null"))
+	topTMMap, topTMIsObj := parseJSONObjectRaw(topTMTrim)
+
+	extra, hasExtraObj := parseJSONObjectRaw(body.Meta)
+	var extraTMVal any
+	hasExtraTM := false
+	if hasExtraObj {
+		extraTMVal, hasExtraTM = extra["topicMeta"]
+	}
+
+	if parsedOutcome != nil || hasTopTM || hasExtraTM {
+		var rating string
+		if parsedOutcome != nil {
+			rating = strings.ToLower(strings.TrimSpace(parsedOutcome.Rating))
+			if rating != "" && rating != "hot" && rating != "normal" && rating != "cold" {
+				return nil, bad("实战表现标记仅支持 hot / normal / cold")
+			}
 		}
 		run, err := s.DB.GetRun(id)
 		if err != nil {
@@ -398,35 +442,138 @@ func (s *Server) workPatch(w http.ResponseWriter, r *http.Request) (any, error) 
 		if len(run.Meta) > 0 {
 			_ = json.Unmarshal(run.Meta, &metaMap)
 		}
-		if len(body.Meta) > 0 {
-			var extra map[string]any
-			if json.Unmarshal(body.Meta, &extra) == nil {
-				for k, v := range extra {
-					metaMap[k] = v
+		if hasExtraObj {
+			for k, v := range extra {
+				if k == "topicMeta" {
+					continue
+				}
+				metaMap[k] = v
+			}
+		}
+
+		existingTM := map[string]any{}
+		if tm, ok := metaMap["topicMeta"].(map[string]any); ok && tm != nil {
+			for k, v := range tm {
+				existingTM[k] = v
+			}
+		}
+		prevEditorID := strings.TrimSpace(asString(existingTM["editorId"]))
+
+		explicitUnlink := false
+		incomingTMEditorID := ""
+		incomingTMEditorName := ""
+		hasIncomingTMEditorName := false
+
+		applyIncomingTMMap := func(m map[string]any) {
+			for k, v := range m {
+				if k == "editorId" || k == "editorName" {
+					continue
+				}
+				existingTM[k] = v
+			}
+			edID := strings.TrimSpace(asString(m["editorId"]))
+			if edID != "" {
+				incomingTMEditorID = edID
+				if rawName, ok := m["editorName"]; ok {
+					incomingTMEditorName = strings.TrimSpace(asString(rawName))
+					hasIncomingTMEditorName = true
 				}
 			}
 		}
-		if rating == "" {
-			delete(metaMap, "outcome")
+
+		if hasExtraTM {
+			if extraTMVal == nil {
+				explicitUnlink = true
+			} else if em, ok := extraTMVal.(map[string]any); ok {
+				applyIncomingTMMap(em)
+				if strings.TrimSpace(asString(em["editorId"])) == "" {
+					explicitUnlink = true
+				}
+			}
+		}
+		if hasTopTM {
+			if topTMIsNull {
+				explicitUnlink = true
+				incomingTMEditorID = ""
+				hasIncomingTMEditorName = false
+			} else if topTMIsObj {
+				applyIncomingTMMap(topTMMap)
+				if strings.TrimSpace(asString(topTMMap["editorId"])) == "" {
+					explicitUnlink = true
+					incomingTMEditorID = ""
+					hasIncomingTMEditorName = false
+				} else {
+					explicitUnlink = false
+				}
+			}
+		}
+
+		ocEditorID := ""
+		if parsedOutcome != nil {
+			ocEditorID = strings.TrimSpace(parsedOutcome.TopicEditorID)
+			if ocEditorID == "" && outcomeHasEditorKey && incomingTMEditorID == "" {
+				explicitUnlink = true
+			}
+		}
+
+		linkedEditorID := firstStr(ocEditorID, incomingTMEditorID)
+		if linkedEditorID != "" {
+			explicitUnlink = false
+			existingTM["editorId"] = linkedEditorID
+			if hasIncomingTMEditorName {
+				if incomingTMEditorName != "" {
+					existingTM["editorName"] = incomingTMEditorName
+				} else {
+					delete(existingTM, "editorName")
+				}
+			} else if prevEditorID != "" && prevEditorID != linkedEditorID {
+				delete(existingTM, "editorName")
+			}
+			metaMap["topicMeta"] = existingTM
+		} else if explicitUnlink {
+			delete(existingTM, "editorId")
+			delete(existingTM, "editorName")
+			if len(existingTM) == 0 {
+				delete(metaMap, "topicMeta")
+			} else {
+				metaMap["topicMeta"] = existingTM
+			}
+		} else if len(existingTM) > 0 {
+			metaMap["topicMeta"] = existingTM
 		} else {
-			oc := *body.Outcome
-			oc.Rating = rating
-			oc.Platform = strings.TrimSpace(oc.Platform)
-			oc.Note = strings.TrimSpace(oc.Note)
-			oc.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-			if oc.TopicEditorID == "" {
-				if tm, ok := metaMap["topicMeta"].(map[string]any); ok {
-					oc.TopicEditorID = strings.TrimSpace(asString(tm["editorId"]))
-					if oc.PatternName == "" {
+			delete(metaMap, "topicMeta")
+		}
+
+		if parsedOutcome != nil {
+			if rating == "" {
+				delete(metaMap, "outcome")
+			} else {
+				oc := *parsedOutcome
+				oc.Rating = rating
+				oc.Platform = strings.TrimSpace(oc.Platform)
+				oc.Note = strings.TrimSpace(oc.Note)
+				oc.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+				if explicitUnlink {
+					oc.TopicEditorID = ""
+				} else if linkedEditorID != "" {
+					oc.TopicEditorID = linkedEditorID
+				} else if oc.TopicEditorID == "" {
+					if tm, ok := metaMap["topicMeta"].(map[string]any); ok {
+						oc.TopicEditorID = strings.TrimSpace(asString(tm["editorId"]))
+					}
+				}
+				if oc.PatternName == "" {
+					if tm, ok := metaMap["topicMeta"].(map[string]any); ok {
 						oc.PatternName = strings.TrimSpace(asString(tm["patternName"]))
 					}
 				}
-			}
-			metaMap["outcome"] = oc
-			if oc.TopicEditorID != "" {
-				s.bumpTopicEditorFeedback(oc.TopicEditorID)
+				metaMap["outcome"] = oc
+				if oc.TopicEditorID != "" {
+					s.bumpTopicEditorFeedback(oc.TopicEditorID)
+				}
 			}
 		}
+
 		if merged, mErr := json.Marshal(metaMap); mErr == nil {
 			fields["meta"] = json.RawMessage(merged)
 		}

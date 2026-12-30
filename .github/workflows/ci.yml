@@ -17,7 +17,7 @@ jobs:
       - name: Run frontend syntax & pitfalls audit
         run: |
           node --experimental-vm-modules .agents/skills/handraw-pitfalls-kb/scripts/audit-pitfalls.mjs web/js/*.js web/js/views/*.js
-          node --experimental-vm-modules .agents/skills/handraw-pitfalls-kb/scripts/audit-pitfalls.mjs --fail-on-colormix web/css/app.css
+          node --experimental-vm-modules .agents/skills/handraw-pitfalls-kb/scripts/audit-pitfalls.mjs --fail-on-colormix web/css/*.css
       - name: Run frontend Node tests
         run: node --test tools/*.test.mjs
 

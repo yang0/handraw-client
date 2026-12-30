@@ -221,6 +221,133 @@ func TestTopicEditorOutcomesStrictIsolation(t *testing.T) {
 	}
 }
 
+func TestWorkPatchLinkAndUnlinkDistilledTopicEditor(t *testing.T) {
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+
+	ed := &TopicEditorDoc{ID: "ed_1", Name: "测试主编1", Platform: "xiaohongshu"}
+	if err := srv.saveTopicEditor(ed); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := srv.DB.InsertRun(&store.Run{
+		ID:     "run_unlink_ed_1",
+		Title:  "日常生图复盘解绑测试",
+		Mode:   "single",
+		Status: "done",
+		Meta:   json.RawMessage(`{}`),
+		Recipe: json.RawMessage(`{"styleIds":["FA-002"]}`),
+	}, nil); err != nil {
+		t.Fatalf("InsertRun: %v", err)
+	}
+
+	// 1. Rate the work + link editorId="ed_1".
+	rrLink := doReq(t, h, srv.Token, http.MethodPatch, "/api/works/run_unlink_ed_1", map[string]any{
+		"topicMeta": map[string]any{
+			"editorId":    "ed_1",
+			"editorName":  "测试主编1",
+			"patternName": "反差图解卡",
+		},
+		"outcome": map[string]any{
+			"rating":        "hot",
+			"likes":         520,
+			"topicEditorId": "ed_1",
+		},
+	})
+	if rrLink.Code != http.StatusOK {
+		t.Fatalf("PATCH link editor failed: %d %s", rrLink.Code, rrLink.Body.String())
+	}
+	if got := srv.collectRecentWorkOutcomes("ed_1", 16); len(got) != 1 || got[0].RunID != "run_unlink_ed_1" {
+		t.Fatalf("expected run_unlink_ed_1 in ed_1 outcomes after linking, got %+v", got)
+	}
+
+	// 2. PATCH unlink with topicMeta: null and outcome.topicEditorId: "".
+	rrUnlink := doReq(t, h, srv.Token, http.MethodPatch, "/api/works/run_unlink_ed_1", map[string]any{
+		"topicMeta": nil,
+		"outcome": map[string]any{
+			"rating":        "hot",
+			"likes":         520,
+			"topicEditorId": "",
+		},
+	})
+	if rrUnlink.Code != http.StatusOK {
+		t.Fatalf("PATCH unlink editor failed: %d %s", rrUnlink.Code, rrUnlink.Body.String())
+	}
+
+	// 3. GET /api/works/{id} confirms outcome.topicEditorId == "" and meta.topicMeta has no editorId.
+	rrGet := doReq(t, h, srv.Token, http.MethodGet, "/api/works/run_unlink_ed_1", nil)
+	if rrGet.Code != http.StatusOK {
+		t.Fatalf("GET /api/works/run_unlink_ed_1 failed: %d %s", rrGet.Code, rrGet.Body.String())
+	}
+	var getResp struct {
+		Run struct {
+			Meta map[string]any `json:"meta"`
+		} `json:"run"`
+	}
+	if err := json.Unmarshal(rrGet.Body.Bytes(), &getResp); err != nil {
+		t.Fatalf("decode GET /api/works response: %v", err)
+	}
+	ocMap, _ := getResp.Run.Meta["outcome"].(map[string]any)
+	if ocMap == nil || asString(ocMap["rating"]) != "hot" {
+		t.Fatalf("expected outcome.rating=hot preserved after unlink, got %#v", getResp.Run.Meta)
+	}
+	if gotEdID := strings.TrimSpace(asString(ocMap["topicEditorId"])); gotEdID != "" {
+		t.Fatalf("outcome.topicEditorId = %q after unlink, want empty", gotEdID)
+	}
+	if tmMap, ok := getResp.Run.Meta["topicMeta"].(map[string]any); ok {
+		if gotTMEd := strings.TrimSpace(asString(tmMap["editorId"])); gotTMEd != "" {
+			t.Fatalf("meta.topicMeta.editorId = %q after unlink, want empty (%#v)", gotTMEd, tmMap)
+		}
+		if gotTMName := strings.TrimSpace(asString(tmMap["editorName"])); gotTMName != "" {
+			t.Fatalf("meta.topicMeta.editorName = %q after unlink, want empty (%#v)", gotTMName, tmMap)
+		}
+	}
+	if got := srv.collectRecentWorkOutcomes("ed_1", 16); len(got) != 0 {
+		t.Fatalf("expected 0 outcomes for ed_1 after unlink, got %+v", got)
+	}
+
+	// 4. Also verify frontend works.js payload shape (empty topicMeta map + meta.topicMeta=null when no patternName remains).
+	if err := srv.DB.InsertRun(&store.Run{
+		ID:     "run_unlink_ed_2",
+		Title:  "无母版日常作品解绑",
+		Mode:   "single",
+		Status: "done",
+		Meta:   json.RawMessage(`{"topicMeta":{"editorId":"ed_1","editorName":"测试主编1"},"outcome":{"rating":"hot","topicEditorId":"ed_1"}}`),
+		Recipe: json.RawMessage(`{}`),
+	}, nil); err != nil {
+		t.Fatalf("InsertRun 2: %v", err)
+	}
+	rrUnlink2 := doReq(t, h, srv.Token, http.MethodPatch, "/api/works/run_unlink_ed_2", map[string]any{
+		"topicMeta": map[string]any{},
+		"meta": map[string]any{
+			"topicMeta": nil,
+		},
+		"outcome": map[string]any{
+			"rating":        "hot",
+			"topicEditorId": "",
+		},
+	})
+	if rrUnlink2.Code != http.StatusOK {
+		t.Fatalf("PATCH unlink 2 failed: %d %s", rrUnlink2.Code, rrUnlink2.Body.String())
+	}
+	rrGet2 := doReq(t, h, srv.Token, http.MethodGet, "/api/works/run_unlink_ed_2", nil)
+	var getResp2 struct {
+		Run struct {
+			Meta map[string]any `json:"meta"`
+		} `json:"run"`
+	}
+	if err := json.Unmarshal(rrGet2.Body.Bytes(), &getResp2); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := getResp2.Run.Meta["topicMeta"]; exists {
+		t.Fatalf("expected empty meta.topicMeta key deleted after unlink, got %#v", getResp2.Run.Meta)
+	}
+	ocMap2, _ := getResp2.Run.Meta["outcome"].(map[string]any)
+	if gotEdID := strings.TrimSpace(asString(ocMap2["topicEditorId"])); gotEdID != "" {
+		t.Fatalf("outcome.topicEditorId = %q on run_unlink_ed_2, want empty", gotEdID)
+	}
+}
+
 func TestFFmpegCrossPlatformDiscoveryAndSelfHealingRetry(t *testing.T) {
 	missLookPath := func(string) (string, error) {
 		return "", exec.ErrNotFound

@@ -105,10 +105,10 @@ func TestAgentUIGuideToolsInspectAndHighlightLiveUnregisteredControls(t *testing
 		t.Fatalf("expected bare nav.settings sidebar-only step to be rejected, got OK: %+v", resNavOnly)
 	}
 
-	// 5. Cross-view inner-page static target resolves targetView, targetText, surface, region, nearbyControls, and defaults autoShow=false (#857).
+	// 5. Cross-view inner-page static target resolves standalone comic view, targetText, surface, region, nearbyControls, and defaults autoShow=false (#857, #987).
 	resCross := highlightTool.Handler(context.Background(), map[string]any{
 		"steps": []any{
-			map[string]any{"targetId": "article.novel_mode", "title": "切到小说工作台", "text": "点顶部「📖 小说」按钮进入有声漫全流程工作台。"},
+			map[string]any{"targetId": "comic.import", "title": "进入有声漫导入小说", "text": "在「🎬 有声漫」工作台导入小说自动拆章。"},
 		},
 	}, req, nil)
 	if !resCross.OK || len(resCross.Artifacts) != 1 {
@@ -119,11 +119,29 @@ func TestAgentUIGuideToolsInspectAndHighlightLiveUnregisteredControls(t *testing
 		t.Fatalf("expected default autoShow=false for inline diagram cards, got true")
 	}
 	cSteps, _ := cData["steps"].([]map[string]any)
-	if len(cSteps) != 1 || cSteps[0]["targetView"] != "article" || !strings.Contains(asString(cSteps[0]["targetText"]), "小说") {
-		t.Fatalf("expected targetView=article with inner targetText, got %#v", cSteps)
+	if len(cSteps) != 1 || cSteps[0]["targetView"] != "comic" || !strings.Contains(asString(cSteps[0]["targetText"]), "导入小说") {
+		t.Fatalf("expected targetView=comic with inner targetText, got %#v", cSteps)
 	}
-	if cSteps[0]["surface"] != "toolbar" || asString(cSteps[0]["region"]) == "" {
-		t.Fatalf("expected enriched surface=toolbar and region, got %#v", cSteps[0])
+	if cSteps[0]["surface"] != "workspace" || asString(cSteps[0]["region"]) == "" {
+		t.Fatalf("expected enriched surface=workspace and region, got %#v", cSteps[0])
+	}
+
+	// 5b. Dynamic cross-view step targeting standalone targetView="comic" succeeds (#987).
+	resCrossComic := highlightTool.Handler(context.Background(), map[string]any{
+		"steps": []any{
+			map[string]any{
+				"targetView":     "comic",
+				"targetText":     "剧本改写|合成视频",
+				"surface":        "toolbar",
+				"region":         "🎬 有声漫 · 5 步流水线顶栏",
+				"nearbyControls": []any{"① 阅读拆章", "② 剧本改写", "③ 资产定妆", "⑤ 合成视频"},
+				"title":          "改写剧本与合成视频",
+				"text":           "按有声漫 5 步流水线完成剧本改写、定妆与配音合成。",
+			},
+		},
+	}, req, nil)
+	if !resCrossComic.OK || len(resCrossComic.Artifacts) != 1 {
+		t.Fatalf("expected dynamic targetView=comic guide OK, got %+v", resCrossComic)
 	}
 
 	// 6. Cross-view dynamic targetView + targetText + surface + nearbyControls is accepted for inline diagrams (#857).
@@ -181,8 +199,8 @@ func TestAppHelpProfileAndKnowledgeSearch(t *testing.T) {
 	}
 
 	voicedRes := reg["search_app_help_docs"].Handler(context.Background(), map[string]any{"query": "有声漫"}, &AgentRunRequest{}, nil)
-	if !voicedRes.OK || !strings.Contains(voicedRes.Output, "有声漫") || !strings.Contains(voicedRes.Output, "📖 小说") || !strings.Contains(voicedRes.Output, "漫剧与视频") {
-		t.Fatalf("expected voiced-comic help doc to cover both Novel Studio and Canvas workflows, got: %+v", voicedRes)
+	if !voicedRes.OK || !strings.Contains(voicedRes.Output, "🎬 有声漫") || !strings.Contains(voicedRes.Output, "view=comic") || !strings.Contains(voicedRes.Output, "漫剧与视频") {
+		t.Fatalf("expected voiced-comic help doc to cover standalone 🎬 有声漫 (view=comic) and Canvas workflows, got: %+v", voicedRes)
 	}
 
 	// Colloquial Chinese paraphrases without spaces should still rank the right guides via bigram + synonym matching.
@@ -215,7 +233,10 @@ func TestAppHelpProfileAndKnowledgeSearch(t *testing.T) {
 		t.Fatalf("account_credits_checkin copy out of date: %+v", checkinRes.Output)
 	}
 
-	// Verify distill view is valid in UI guide & cross-view highlight resolves cleanly.
+	// Verify comic & distill views are valid in UI guide & cross-view highlight resolves cleanly.
+	if !validUIGuideViews["comic"] {
+		t.Fatal("expected validUIGuideViews to include comic")
+	}
 	if !validUIGuideViews["distill"] {
 		t.Fatal("expected validUIGuideViews to include distill")
 	}
@@ -233,10 +254,13 @@ func TestAppHelpProfileAndKnowledgeSearch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildSystem error: %v", err)
 	}
-	for _, mustKnow := range []string{"手绘风（Handraw）软件全景能力图谱", "📖 小说模式", "批量数据表", "素模基准", "爆款雷达", "蒸馏工坊", "视频提取字幕", "作品集归档", "AI 资产架构师", "第三方 API Key"} {
+	for _, mustKnow := range []string{"手绘风（Handraw）软件全景能力图谱", "🎬 有声漫工作台（view=comic）", "批量数据表", "素模基准", "爆款雷达", "蒸馏工坊", "视频提取字幕", "作品集归档", "AI 资产架构师", "第三方 API Key"} {
 		if !strings.Contains(sys, mustKnow) {
 			t.Fatalf("app_help system prompt missing core product capability %q", mustKnow)
 		}
+	}
+	if strings.Contains(sys, "article.novel_mode") || strings.Contains(sys, "📖 小说") {
+		t.Fatalf("app_help system prompt still references removed article.novel_mode / 📖 小说: %s", sys)
 	}
 
 	// HP-011 guardrail: zero implicit aesthetic words in help KB / UI guide copy.

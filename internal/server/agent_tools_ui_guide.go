@@ -23,6 +23,7 @@ type uiGuideCrossViewEntry struct {
 var validUIGuideViews = map[string]bool{
 	"home":         true,
 	"create":       true,
+	"comic":        true,
 	"remix":        true,
 	"canvas":       true,
 	"article":      true,
@@ -51,35 +52,32 @@ var validUIGuideSurfaces = map[string]bool{
 // the real Handraw interface (#855, #857).
 var staticCrossViewHelpEntries = []uiGuideCrossViewEntry{
 	{
-		View: "article", ViewLabel: "文章创作", TargetID: "article.novel_mode", TargetText: "小说|📖 小说",
-		Surface: "toolbar", Region: "文章工作台顶部模式栏",
-		NearbyControls: []string{"📝 文章", "📖 小说", "+ 新建文章", "AI 改稿", "发布"},
-		Label:          "📖 小说工作台（有声漫/漫剧）",
-		Description:    "在文章栏顶部切换到「📖 小说」工作台，开启长篇有声漫/漫剧全流程",
+		View: "comic", ViewLabel: "有声漫", TargetID: "comic.import", TargetText: "导入小说 / 新卷|新建有声漫项目|阅读拆章|导入与拆章",
+		Surface:        "workspace", Region: "🎬 有声漫 · 项目书架与导入拆章",
+		NearbyControls: []string{"＋ 导入小说 / 新卷", "① 阅读拆章", "② 剧本改写", "③ 资产定妆"},
+		Label:          "🎬 有声漫·导入小说与分卷拆章",
+		Description:    "进入左侧主导航「🎬 有声漫」，新建项目或导入 .txt / .epub / .md 小说原著，自动拆分为卷与章",
 	},
 	{
-		View: "article", ViewLabel: "文章创作", TargetID: "novel.import", TargetText: "导入小说 / 新卷|导入小说|新建小说",
-		ClickBefore:    []string{"article.novel_mode"},
-		Surface:        "workspace", Region: "📖 小说工作台 · 书架与导入区",
-		NearbyControls: []string{"＋ 导入小说 / 新卷", "章节列表", "改写", "资产盘点"},
-		Label:          "导入小说 / 分卷分章",
-		Description:    "导入 .txt / .epub / .md 小说原著，自动拆分为卷与章",
+		View: "comic", ViewLabel: "有声漫", TargetID: "comic.rewrite", TargetText: "剧本改写|改写",
+		Surface:        "toolbar", Region: "🎬 有声漫 · 5 步流水线顶栏",
+		NearbyControls: []string{"① 阅读拆章", "② 剧本改写", "③ 资产定妆", "④ 分镜生图", "⑤ 合成视频"},
+		Label:          "🎬 有声漫·剧本改写",
+		Description:    "在有声漫工作台用 AI 漫剧剧本把章节改编为带画面/旁白/SFX/对白的分场脚本",
 	},
 	{
-		View: "article", ViewLabel: "文章创作", TargetID: "novel.rewrite", TargetText: "改写|资产盘点|通盘资产盘点",
-		ClickBefore:    []string{"article.novel_mode"},
-		Surface:        "toolbar", Region: "📖 小说工作台 · 章节标签页",
-		NearbyControls: []string{"阅读", "改写", "资产盘点", "总览"},
-		Label:          "改写剧本与资产盘点",
-		Description:    "用 AI 漫剧剧本把章节改编为带画面/旁白/SFX/对白的分场脚本，并盘点角色资产锁脸",
+		View: "comic", ViewLabel: "有声漫", TargetID: "comic.assets", TargetText: "资产定妆|角色与资产定妆|资产盘点|通盘资产盘点",
+		Surface:        "toolbar", Region: "🎬 有声漫 · 角色与资产定妆",
+		NearbyControls: []string{"② 剧本改写", "③ 资产定妆", "④ 分镜生图", "📦 资产库"},
+		Label:          "🎬 有声漫·角色盘点与定妆锁脸",
+		Description:    "通盘盘点全书出场角色、场景与道具，进入角色工坊生成素模基准与三视图定妆",
 	},
 	{
-		View: "article", ViewLabel: "文章创作", TargetID: "novel.chapter_movie", TargetText: "资产盘点|通盘资产盘点|阅读|改写",
-		ClickBefore:    []string{"article.novel_mode"},
-		Surface:        "workspace", Region: "📖 小说工作台 · 资产与漫剧成片",
-		NearbyControls: []string{"阅读", "改写", "资产盘点", "总览"},
-		Label:          "资产盘点与有声漫筹备",
-		Description:    "在小说工作台完成资产盘点、素模锁脸与改写，再进画布漫剧视频合成节点配音出 MP4",
+		View: "comic", ViewLabel: "有声漫", TargetID: "comic.video", TargetText: "合成视频|配音合成有声漫|分镜生图|分镜与批量生图",
+		Surface:        "toolbar", Region: "🎬 有声漫 · 分镜生图与配音合成成片",
+		NearbyControls: []string{"③ 资产定妆", "④ 分镜生图", "⑤ 合成视频", "总览"},
+		Label:          "🎬 有声漫·分镜出图与配音合成 MP4",
+		Description:    "一键携带定妆资产进入分镜画布批量生图，搭配多角色配音、音效与字幕合成有声漫 MP4",
 	},
 	{
 		View: "article", ViewLabel: "文章创作", TargetID: "article.new", TargetText: "新建文章|新建",
@@ -394,24 +392,24 @@ func (s *Server) buildUIGuideAgentTools() []AgentToolSpec {
 						"properties": map[string]any{
 							"targetId": map[string]any{
 								"type":        "string",
-								"description": "来自 inspect_current_ui 的页面内部控件 ID（如 u12、article.novel_mode、canvas.params.sheet）；跨页按文案定位时可留空",
+								"description": "来自 inspect_current_ui 的页面内部控件 ID（如 u12、comic.import、canvas.params.sheet）；跨页按文案定位时可留空",
 							},
 							"targetView": map[string]any{
 								"type":        "string",
-								"description": "目标所在栏目 view（如 article / canvas / create / remix / asset-kits / atlas / works / viral / distill / plugins / settings）",
+								"description": "目标所在栏目 view（如 home / create / comic / remix / canvas / article / distill / works / asset-kits / atlas / inspirations / viral / plugins / settings）",
 							},
 							"targetText": map[string]any{
 								"type":        "string",
-								"description": "目标栏目页面内部按钮/输入框的真实文案关键词（支持 | 分隔备选词，如 \"📖 小说|小说\" 或 \"文件名 ✨|AI 取名\"）",
+								"description": "目标栏目页面内部按钮/输入框的真实文案关键词（支持 | 分隔备选词，如 \"导入小说 / 新卷|剧本改写\" 或 \"文件名 ✨|AI 取名\"）",
 							},
 							"surface": map[string]any{
 								"type":        "string",
 								"enum":        []string{"workspace", "toolbar", "node_card", "modal", "drawer", "topbar"},
-								"description": "该控件所在的界面形态：toolbar（顶部工具栏/模式切换）、node_card（画布节点卡片）、modal（弹窗/数据表）、drawer（侧滑抽屉）、topbar（全局顶栏）、workspace（页面主体区，默认）",
+								"description": "该控件所在的界面形态：toolbar（顶部工具栏/流水线栏）、node_card（画布节点卡片）、modal（弹窗/数据表）、drawer（侧滑抽屉）、topbar（全局顶栏）、workspace（页面主体区，默认）",
 							},
 							"region": map[string]any{
 								"type":        "string",
-								"description": "控件所属局部区域标题（如：文章顶部模式栏、画布节点「出图参数」、批量数据表弹窗）",
+								"description": "控件所属局部区域标题（如：🎬 有声漫顶部流水线栏、画布节点「出图参数」、批量数据表弹窗）",
 							},
 							"nearbyControls": map[string]any{
 								"type":        "array",
