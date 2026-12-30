@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	xdraw "golang.org/x/image/draw"
 
@@ -1818,8 +1819,41 @@ func (r *XHSBatchRunner) planNovelPromoSlides(ctx context.Context, b *XHSBatchDo
 
 func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, b *XHSBatchDoc, idx int, direction string) ([]BatchSlidePlan, string, string, error) {
 	it := b.Items[idx]
-	count := clampNovelImageCount(it.ImageCount, clampNovelImageCount(b.Persona.DefaultImageCount, 8))
+	explicitStrategyCount := 0
+	if b.StoryboardStrategy != nil && b.StoryboardStrategy.TargetImageCount > 0 {
+		explicitStrategyCount = b.StoryboardStrategy.TargetImageCount
+	}
+	isAutoCount := explicitStrategyCount == 0 && (it.ImageCountAuto || it.ImageCount <= 0)
+	defCount := clampNovelImageCount(b.Persona.DefaultImageCount, 8)
+	sc := scanNovelScript(it.SourceExcerpt)
+	var count int
+	if explicitStrategyCount > 0 {
+		count = clampNovelImageCount(explicitStrategyCount, defCount)
+	} else if sc.comicPages() > 0 && sc.Format() != ScriptFormatProse {
+		if isAutoCount {
+			count = clampNovelImageCount(sc.comicPages(), 8)
+		} else {
+			count = clampNovelImageCount(it.ImageCount, 8)
+		}
+	} else {
+		count = clampNovelImageCount(it.ImageCount, defCount)
+	}
 	script := parseNovelScript(it.SourceExcerpt, count)
+	autoProse := isAutoCount && len(script.pages) == 0
+	var minAuto, maxAuto int
+	if autoProse {
+		excerptRunes := utf8.RuneCountInString(strings.TrimSpace(it.SourceExcerpt))
+		est := clampNovelImageCount(excerptRunes/240, 6)
+		if excerptRunes < 200 {
+			minAuto = 1
+		} else {
+			minAuto = maxInt(3, est-2)
+		}
+		maxAuto = minInt(20, maxInt(est+4, 12))
+		if minAuto > maxAuto {
+			minAuto = maxAuto
+		}
+	}
 	strategy := NormalizeFormatStrategy(b.FormatStrategy)
 	fixedStyle, styleReason, aiCands := r.resolveDeterministicStyle(ctx, b, idx)
 	validLayouts := r.validLayoutMap(ctx)
@@ -1912,7 +1946,11 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 
 	var sys strings.Builder
 	sys.WriteString("你是顶级小说漫画推文分镜导演。请结合「设定圣经」与「本集原著情节」，规划一套人物/道具/场景前后严格连贯的高完读率推文分镜。\n")
-	sys.WriteString(fmt.Sprintf("硬性要求：\n1. 必须严格规划 %d 页分镜。\n", count))
+	if autoProse {
+		sys.WriteString(fmt.Sprintf("硬性要求：\n1. 请根据本集剧情节奏、冲突密度与台词量，在 %d~%d 页（最多 20 页）范围内自主决定最合适的分镜页数（不要为了凑页数注水，也不要把太多场戏硬塞进同一页）。\n", minAuto, maxAuto))
+	} else {
+		sys.WriteString(fmt.Sprintf("硬性要求：\n1. 必须严格规划 %d 页分镜。\n", count))
+	}
 	if len(script.pages) > 0 {
 		if strategy == FormatStrategyCustom && b.CustomLayoutStrategy != nil {
 			strategyGuide = customLayoutGuide(b.CustomLayoutStrategy, r.layoutNameMap(), validLayouts)
@@ -2047,7 +2085,11 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 			user.WriteString("【长线伏笔暗线】" + it.Suspense + "\n")
 		}
 	}
-	user.WriteString(fmt.Sprintf("【目标配图张数】%d 张（画幅比例 %s）\n", count, firstStr(b.VisualConfig.Ratio, "3:4")))
+	if autoProse {
+		user.WriteString(fmt.Sprintf("【目标配图张数】自动（建议 %d~%d 张，由你按剧情节奏决定最终页数，画幅比例 %s）\n", minAuto, maxAuto, firstStr(b.VisualConfig.Ratio, "3:4")))
+	} else {
+		user.WriteString(fmt.Sprintf("【目标配图张数】%d 张（画幅比例 %s）\n", count, firstStr(b.VisualConfig.Ratio, "3:4")))
+	}
 	if len(aiCands) > 0 {
 		user.WriteString("\n【可选画风候选列表（只能从中选 1 个编号）】\n")
 		for _, st := range aiCands {
@@ -2079,6 +2121,15 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 	}
 	parseRawToSlides := func(rawText string) (string, string, []BatchSlidePlan) {
 		parsedStyle, parsedReason, parsedSlides := parseNovelPromoSlidesResponse(rawText)
+		slideCap := count
+		totalHint := count
+		if autoProse {
+			slideCap = maxAuto
+			totalHint = minInt(len(parsedSlides), maxAuto)
+			if totalHint < 1 {
+				totalHint = 1
+			}
+		}
 		var out []BatchSlidePlan
 		for _, sl := range parsedSlides {
 			idxNow := len(out)
@@ -2098,7 +2149,7 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 			if role == "" {
 				if idxNow == 0 {
 					role = "cover"
-				} else if count >= 3 && idxNow == count-1 {
+				} else if totalHint >= 3 && idxNow == totalHint-1 {
 					role = "summary"
 				} else {
 					role = "body"
@@ -2114,12 +2165,12 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 					sl.Layout = "SB-006"
 				}
 			}
-			rawLayout := resolveSafeNovelLayout(sl.Layout, vk, strategy, b.VisualConfig.Layout, idxNow, count, validLayouts)
+			rawLayout := resolveSafeNovelLayout(sl.Layout, vk, strategy, b.VisualConfig.Layout, idxNow, totalHint, validLayouts)
 			if vk == "" {
 				switch {
 				case idxNow == 0 || role == "cover":
 					vk = "cover"
-				case count >= 3 && idxNow == count-1:
+				case totalHint >= 3 && idxNow == totalHint-1:
 					vk = "cliffhanger"
 				case strings.HasPrefix(rawLayout, "IP-"):
 					vk = "world_map"
@@ -2227,7 +2278,7 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 				UseRef:            useRef,
 				RefReason:         strings.TrimSpace(sl.RefReason),
 			})
-			if len(out) >= count {
+			if len(out) >= slideCap {
 				break
 			}
 		}
@@ -2238,7 +2289,11 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 	parsedStyle, parsedReason, slides := parseRawToSlides(raw)
 
 	minAcceptable := 1
-	if count >= 3 {
+	if autoProse {
+		if minAuto >= 2 {
+			minAcceptable = 2
+		}
+	} else if count >= 3 {
 		minAcceptable = maxInt(2, (count+1)/2)
 	}
 	// Retry incomplete JSON once. Visual interpretation belongs to the image model.
@@ -2286,8 +2341,12 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 
 	// Never silently flood an entire episode with generic placeholder text ("围绕「...」推进第 X 幕核心冲突情节")
 	// and waste image/video generation credits (#393)!
-	if len(slides) == 0 || (count >= 3 && len(slides) < 2) {
-		return nil, "", "", bad(fmt.Sprintf("文字模型只返回了 %d/%d 镜有效脚本，请重试或更换文字模型。", len(slides), count))
+	if len(slides) == 0 || (!autoProse && count >= 3 && len(slides) < 2) || (autoProse && minAcceptable >= 2 && len(slides) < 2) {
+		targetLabel := count
+		if autoProse {
+			targetLabel = minAuto
+		}
+		return nil, "", "", bad(fmt.Sprintf("文字模型只返回了 %d/%d 镜有效脚本，请重试或更换文字模型。", len(slides), targetLabel))
 	}
 
 	// Ensure every comic storyboard slide has at least one character (#829).
@@ -2305,7 +2364,7 @@ func (r *XHSBatchRunner) planNovelPromoSlidesWithDirection(ctx context.Context, 
 
 	// If LLM produced almost all slides (e.g. missing only the final cliffhanger card) and we have a real
 	// cliffhanger line, append that single real cliffhanger card rather than inventing generic filler.
-	if len(slides) < count && count >= 3 && strings.TrimSpace(it.Cliffhanger) != "" {
+	if !autoProse && len(slides) < count && count >= 3 && strings.TrimSpace(it.Cliffhanger) != "" {
 		last := slides[len(slides)-1]
 		if !strings.EqualFold(last.VisualKind, "cliffhanger") && !strings.EqualFold(last.Role, "summary") {
 			var defaultCharIDs []string

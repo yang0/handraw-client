@@ -403,6 +403,7 @@ type BatchTopicItem struct {
 	Cliffhanger      string           `json:"cliffhanger,omitempty"`   // episode cliffhanger hook (#310)
 	Suspense         string           `json:"suspense,omitempty"`      // longer-running unresolved thread (#323)
 	ImageCount       int              `json:"imageCount"`
+	ImageCountAuto   bool             `json:"imageCountAuto,omitempty"`
 	StyleOverride    string           `json:"styleOverride,omitempty"`
 	ResolvedStyle    string           `json:"resolvedStyle,omitempty"`
 	StyleReason      string           `json:"styleReason,omitempty"`
@@ -772,7 +773,7 @@ func NormalizeNovelAssetScope(raw, fallback string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "core", "常驻", "核心":
 		return "core"
-	case "ephemeral", "transient", "once", "过场", "临时", "单章":
+	case "ephemeral", "transient", "once", "过场", "临时", "单章", "龙套", "路人", "龙套角色", "配角龙套":
 		return "ephemeral"
 	case "arc", "阶段", "篇章":
 		return "arc"
@@ -1248,6 +1249,26 @@ func resolveCharacterLookForSlide(ch NovelCharacter, sl BatchSlidePlan, inlineLo
 	}
 }
 
+func firstValidVisualRef(ch NovelCharacter, lk NovelCharacterLook) (generateItemRef, bool) {
+	find := func(list []generateItemRef) (generateItemRef, bool) {
+		for _, sp := range list {
+			if strings.TrimSpace(firstStr(sp.Path, sp.LocalPath)) != "" {
+				return sp, true
+			}
+		}
+		return generateItemRef{}, false
+	}
+	if sp, ok := find(lk.RefSpecs); ok {
+		return sp, true
+	}
+	if len(ch.Looks) > 0 {
+		if sp, ok := find(ch.Looks[0].RefSpecs); ok {
+			return sp, true
+		}
+	}
+	return find(ch.RefSpecs)
+}
+
 func resolveSceneVariantForSlide(sc NovelScene, sl BatchSlidePlan, inlineVarID string) (label string, desc string, specs []generateItemRef) {
 	wanted := firstStr(strings.TrimSpace(inlineVarID), strings.TrimSpace(sl.SceneVariantID), strings.TrimSpace(sc.ActiveVariantID))
 	if wanted != "" && len(sc.Variants) > 0 {
@@ -1393,6 +1414,24 @@ func (sc novelScript) slideAssetsWithSceneFallback(bible *NovelBible, sl BatchSl
 			}
 		}
 		if desc == "" {
+			var fallbackParts []string
+			seenPart := map[string]bool{}
+			for _, rawPart := range []string{
+				strings.TrimSpace(ch.Appearance),
+				strings.TrimSpace(ch.Wardrobe),
+				strings.TrimSpace(lk.OutfitScene),
+				strings.TrimSpace(lk.Identity),
+				strings.TrimSpace(ch.RoleTag),
+			} {
+				if rawPart == "" || seenPart[rawPart] {
+					continue
+				}
+				seenPart[rawPart] = true
+				fallbackParts = append(fallbackParts, rawPart)
+			}
+			desc = strings.Join(fallbackParts, "；")
+		}
+		if desc == "" {
 			continue
 		}
 		tagParts := []string{}
@@ -1406,7 +1445,11 @@ func (sc novelScript) slideAssetsWithSceneFallback(bible *NovelBible, sl BatchSl
 		if len(tagParts) > 0 {
 			tag = "（" + strings.Join(tagParts, " · ") + "）"
 		}
-		anchorLines = append(anchorLines, fmt.Sprintf("- 出场人物「%s」%s：%s", ch.Name, tag, desc))
+		line := fmt.Sprintf("- 出场人物「%s」%s：%s", ch.Name, tag, desc)
+		if _, hasRef := firstValidVisualRef(ch, lk); !hasRef && NormalizeNovelAssetScope(ch.Scope, "arc") == "ephemeral" {
+			line += "（无参考图，请严格按以上文字外貌绘制）"
+		}
+		anchorLines = append(anchorLines, line)
 	}
 	for _, pr := range activeProps {
 		if strings.TrimSpace(pr.Description) != "" {
@@ -1473,15 +1516,8 @@ func (sc novelScript) slideAssetsWithSceneFallback(bible *NovelBible, sl BatchSl
 			break
 		}
 		lk := resolvedLooks[ch.ID]
-		refList := lk.RefSpecs
-		if len(refList) == 0 && len(ch.Looks) > 0 {
-			// Fallback to primary base look ref for facial identity if current look has no sheet yet.
-			refList = ch.Looks[0].RefSpecs
-		}
-		if len(refList) == 0 {
-			refList = ch.RefSpecs
-		}
-		if len(refList) == 0 {
+		refSpec, hasRef := firstValidVisualRef(ch, lk)
+		if !hasRef {
 			continue
 		}
 		chDesc := strings.TrimSpace(lk.Appearance)
@@ -1493,7 +1529,7 @@ func (sc novelScript) slideAssetsWithSceneFallback(bible *NovelBible, sl BatchSl
 			lookNote = "（当前造型：" + lk.Label + "）"
 		}
 		note := fmt.Sprintf("出场人物「%s」%s定妆基准：%s。必须严格保持该角色五官骨相与本造型服饰，严禁与其他角色混脸", ch.Name, lookNote, firstStr(chDesc, "保持参考图角色形象一致"))
-		addSpec(refList[0], "角色长相", ch.Name, note, charRefCap)
+		addSpec(refSpec, "角色长相", ch.Name, note, charRefCap)
 	}
 
 	propRefCap := len(specs) + 2
@@ -2098,7 +2134,15 @@ func normalizeBatchDoc(b *XHSBatchDoc) {
 		it.Suspense = strings.TrimSpace(it.Suspense)
 		it.StyleOverride = strings.TrimSpace(it.StyleOverride)
 		it.ResolvedStyle = strings.TrimSpace(it.ResolvedStyle)
-		if isNovel {
+		if it.ImageCountAuto {
+			if len(it.PlanSlides) > 0 {
+				it.ImageCount = len(it.PlanSlides)
+			} else if it.ImageCount < 0 {
+				it.ImageCount = 0
+			} else if it.ImageCount > 20 {
+				it.ImageCount = 20
+			}
+		} else if isNovel {
 			it.ImageCount = clampNovelImageCount(it.ImageCount, defCount)
 		} else {
 			it.ImageCount = clampBatchImageCount(it.ImageCount, defCount)
@@ -2434,7 +2478,18 @@ func MergeBatchTopicItems(existing, incoming []BatchTopicItem, defaultCount int)
 			if strings.TrimSpace(inc.Suspense) != "" {
 				merged.Suspense = strings.TrimSpace(inc.Suspense)
 			}
-			merged.ImageCount = clampBatchImageCount(inc.ImageCount, defaultCount)
+			merged.ImageCountAuto = inc.ImageCountAuto
+			if merged.ImageCountAuto {
+				if inc.ImageCount > 0 {
+					merged.ImageCount = clampBatchImageCount(inc.ImageCount, defaultCount)
+				} else if len(merged.PlanSlides) > 0 {
+					merged.ImageCount = len(merged.PlanSlides)
+				} else {
+					merged.ImageCount = 0
+				}
+			} else {
+				merged.ImageCount = clampBatchImageCount(inc.ImageCount, defaultCount)
+			}
 			nextOverride := strings.TrimSpace(inc.StyleOverride)
 			if !strings.EqualFold(merged.StyleOverride, nextOverride) {
 				merged.ResolvedStyle = ""
@@ -2464,7 +2519,17 @@ func MergeBatchTopicItems(existing, incoming []BatchTopicItem, defaultCount int)
 			ni.ID = "tp_" + newShortID()
 		}
 		ni.Topic = topic
-		ni.ImageCount = clampBatchImageCount(ni.ImageCount, defaultCount)
+		if ni.ImageCountAuto {
+			if len(ni.PlanSlides) > 0 {
+				ni.ImageCount = clampBatchImageCount(len(ni.PlanSlides), defaultCount)
+			} else if ni.ImageCount > 0 {
+				ni.ImageCount = clampBatchImageCount(ni.ImageCount, defaultCount)
+			} else {
+				ni.ImageCount = 0
+			}
+		} else {
+			ni.ImageCount = clampBatchImageCount(ni.ImageCount, defaultCount)
+		}
 		ni.StyleOverride = strings.TrimSpace(ni.StyleOverride)
 		if ni.Enabled {
 			ni.Status = "pending"

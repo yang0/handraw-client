@@ -815,6 +815,9 @@ func (r *XHSBatchRunner) PlanSingleTopic(ctx context.Context, batchID, topicID s
 	}
 	updated, err := r.updateItem(batchID, topicID, func(doc *XHSBatchDoc, it *BatchTopicItem) {
 		it.PlanSlides = slides
+		if len(slides) > 0 && it.ImageCountAuto {
+			it.ImageCount = len(slides)
+		}
 		it.ResolvedStyle = resolvedStyle
 		it.StyleReason = styleReason
 		it.Status = "plan_ready"
@@ -1969,6 +1972,9 @@ func (r *XHSBatchRunner) stepPlanOnly(ctx context.Context, batchID string, idx i
 	}
 	_, _ = r.updateItem(batchID, topicID, func(_ *XHSBatchDoc, it *BatchTopicItem) {
 		it.PlanSlides = slides
+		if len(slides) > 0 && it.ImageCountAuto {
+			it.ImageCount = len(slides)
+		}
 		it.ResolvedStyle = resolvedStyle
 		it.StyleReason = styleReason
 		it.Status = "plan_ready"
@@ -2046,6 +2052,9 @@ func (r *XHSBatchRunner) processOneTopic(ctx context.Context, batchID string, id
 		}
 		b, _ = r.updateItem(batchID, topicID, func(_ *XHSBatchDoc, item *BatchTopicItem) {
 			item.PlanSlides = slides
+			if len(slides) > 0 && item.ImageCountAuto {
+				item.ImageCount = len(slides)
+			}
 			item.ResolvedStyle = resolvedStyle
 			item.StyleReason = styleReason
 			item.Status = "plan_ready"
